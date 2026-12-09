@@ -12,6 +12,9 @@
 #include "world/open_world_async_streamer.h"
 
 namespace carview {
+
+std::filesystem::path resolve_world_game_root(const void* host_key);
+
 namespace {
 
 std::array<float, 3> transform_dir_3x3(const float m[16], const std::array<float, 3>& d) {
@@ -171,6 +174,7 @@ bool SceneHost::init(std::string& error) {
   set_multi_game_reverse_z_active(r_.reverse_z());
   primary_ = std::make_unique<Showroom>(r_);
   ShowroomOptions opt{};
+  opt.game_root = resolve_world_game_root(this);
   cars::bake::Bake empty{};
   if (!primary_->load_from_bakes(make_bootstrap_placeholder_car(), empty, empty, empty, empty, opt, error)) {
     primary_.reset();
@@ -240,6 +244,7 @@ bool SceneHost::ensure_primary_car_active(size_t asset_index) {
   if (primary_asset_idx_ == asset_index) return true;
   auto& slot = cars_[asset_index];
   ShowroomOptions opt{};
+  opt.game_root = resolve_world_game_root(this);
   std::string err;
   if (!primary_->reload_car_from_bakes(slot.car, slot.wheel, slot.tyre, slot.tyre_textures, slot.shared, opt, err)) {
     return false;
@@ -271,6 +276,7 @@ Showroom* SceneHost::ensure_guest_car(size_t asset_index, size_t clone_index) {
     gs->set_guest();
     ShowroomOptions opt{};
     opt.prefer_lod1 = true;
+    opt.game_root = resolve_world_game_root(this);
     std::string err;
     if (!gs->load_from_bakes(slot.car, slot.wheel, slot.tyre, slot.tyre_textures, slot.shared, opt, err) ||
         !gs->upload(err)) {

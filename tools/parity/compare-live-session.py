@@ -1453,6 +1453,7 @@ def main(argv: list[str] | None = None) -> int:
             "--size",
             f"{int(res[0])}x{int(res[1])}",
             "--no-fullscreen",
+            "--no-settings",
             "--skip-intro-movies" if skip_intro else "--no-skip-intro-movies",
             "--audio-tap",
             str(shift_tap_wav),

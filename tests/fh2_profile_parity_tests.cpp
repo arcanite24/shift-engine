@@ -208,7 +208,7 @@ void test_fh2_audio_snapshots_and_ui_fsb() {
   CHECK(fh2_snapshot_ambient_static_gain(Fh2AudioSnapshotMode::kPaused) == 0.0f);
   CHECK(fh2_snapshot_ambient_static_gain(Fh2AudioSnapshotMode::kRewind) == 0.0f);
   CHECK(fh2_snapshot_ambient_static_gain(Fh2AudioSnapshotMode::kVideo) == 0.0f);
-  CHECK(std::fabs(fh2_snapshot_ambient_static_gain(Fh2AudioSnapshotMode::kUiExterior) - 0.5f) < 1e-4f);
+  CHECK(std::fabs(fh2_snapshot_ambient_static_gain(Fh2AudioSnapshotMode::kUiExterior) - 1.0f) < 1e-4f);
   CHECK(std::fabs(fh2_snapshot_ambient_static_gain(Fh2AudioSnapshotMode::kUiInterior) - 1.0f) < 1e-4f);
   CHECK(fh2_snapshot_game_music_gain(Fh2AudioSnapshotMode::kVideo) == 0.0f);
   CHECK(std::fabs(fh2_snapshot_game_music_gain(Fh2AudioSnapshotMode::kLoading) - 0.20f) < 1e-4f);

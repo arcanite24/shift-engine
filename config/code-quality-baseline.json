@@ -423,10 +423,10 @@
       "max_capture_lambda_loc": 207
     },
     "apps/carview/showroom_vfx.cpp": {
-      "max_loc": 2186,
+      "max_loc": 2179,
       "max_func_loc": 598,
       "max_capture_lambda_loc": 111,
-      "max_nesting": 9
+      "max_nesting": 7
     },
     "apps/carview/showroom_world_gpu.cpp": {
       "max_loc": 1535,
@@ -686,7 +686,7 @@
       "max_func_loc": 137
     },
     "libs/audio/src/live_multi_title_mixer.cpp": {
-      "max_loc": 1496,
+      "max_loc": 1495,
       "max_func_loc": 581,
       "duplicate_helpers": 1
     },

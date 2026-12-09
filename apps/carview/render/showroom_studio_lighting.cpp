@@ -36,13 +36,14 @@ float parse_xml_tag_attr(const std::string& xml_lo, std::string_view tag_lo, std
 void recompute_ibl_ambient(StudioInteriorLighting& out) {
   const auto& m = out.cube_mean;
   const float lum = 0.2125f * m[0] + 0.7154f * m[1] + 0.0721f * m[2];
-  // Scale studio ambient gently from retail <LightAmbient> plus a low cubemap fill term so
-  // world_frag.glsl:1862 (`ip.x * (LM + (ao + 0.05) * ambient_color)`) stays a warm workshop
-  // rather than clipping interior walls to pure white at ip.x = 1.0.
+  // Scale studio ambient from retail <LightAmbient> plus ibl_ambient_scale-weighted cubemap
+  // radiance (matching hub_room.cpp) so concrete studio floors render medium-grey without
+  // clipping lit walls under filmic white.
+  const float scale = std::clamp(out.ibl_ambient_scale, 0.5f, 4.0f);
   for (size_t k = 0; k < 3u; ++k) {
     const float cube_c = lum + (m[k] - lum) * out.ibl_ambient_saturation;
-    const float raw = out.ambient[k] + cube_c * 0.14f;
-    out.ibl_ambient[k] = std::clamp(raw, 0.03f, 0.24f);
+    const float raw = out.ambient[k] + cube_c * scale * 0.90f;
+    out.ibl_ambient[k] = std::clamp(raw, 0.12f, 0.55f);
   }
 }
 
@@ -111,8 +112,10 @@ bool parse_studio_track_settings_from_vfs(const shift::vfs::VirtualFileSystem& v
       out.hable[size_t(i)] = parse_xml_tag_attr(xml_lo, "filmictone", kKeys[i], out.hable[size_t(i)]);
     }
     out.white = std::max(0.25f, parse_xml_tag_attr(xml_lo, "filmictone", "white", out.white));
-    out.exposure_ev = parse_xml_tag_attr(xml_lo, "filmictone", "exposure", out.exposure_ev) +
-                      parse_xml_tag_attr(xml_lo, "exposurebias", "value", 0.0f);
+    const int ver = int(parse_xml_tag_attr(xml_lo, "filmictone", "version", 1.0f));
+    const float raw_exp = parse_xml_tag_attr(xml_lo, "filmictone", "exposure", out.exposure_ev);
+    const float base_ev = (ver >= 2) ? std::log2(std::max(0.05f, raw_exp)) : raw_exp;
+    out.exposure_ev = base_ev + parse_xml_tag_attr(xml_lo, "exposurebias", "value", 0.0f);
   }
   out.desaturate = std::clamp(parse_xml_tag_attr(xml_lo, "desaturateamount", "value", out.desaturate), 0.75f, 1.15f);
   out.luminance[0] = parse_xml_tag_attr(xml_lo, "desatluminosity", "r", out.luminance[0]);
@@ -168,8 +171,7 @@ world::TodState build_studio_interior_tod(const StudioInteriorLighting& studio) 
   t.hl_top = studio.hemi_top;
   t.hl_bottom = studio.hemi_bottom;
   for (size_t k = 0; k < 3u; ++k) {
-    t.ambient_color[k] = studio.parsed_xml ? std::clamp(studio.ambient[k] + studio.ibl_ambient[k] * 0.45f, 0.03f, 0.20f)
-                                           : std::clamp(studio.ibl_ambient[k], 0.03f, 0.24f);
+    t.ambient_color[k] = std::clamp(studio.ibl_ambient[k], 0.12f, 0.55f);
   }
   for (size_t k = 0; k < 3u; ++k) {
     t.car_sun_color[k] = std::max(studio.car_key[k] * 1.15f, 0.58f);
@@ -209,7 +211,11 @@ void apply_studio_interior_post(const StudioInteriorLighting& studio, double cfg
   ps.bloom_lower_grad = 0.06f;
   ps.bloom_upper_grad = 3.0f;
   for (size_t k = 0; k < 5u; ++k) ps.bloom_weights[k] = studio.bloom_weights[k];
-  ps.vignette_amount = 0.04f;
+  ps.dof = true;
+  ps.dof_focal_distance = 4.2f;
+  ps.dof_focal_range = 7.5f;
+  ps.dof_max_blur = 0.45f;
+  ps.vignette_amount = 0.16f;
   ps.paired_vignette = false;
   ps.god_rays = false;
   ps.god_ray_strength = 0.0f;

@@ -35,17 +35,14 @@ class Fh2LiveAudioAdapter {
                   const std::string& car_media, const shift::games::fh2::Fh2ActiveCarUpgrades& upgrades,
                   double idle_rpm, double redline_rpm, const drive::Vec3& spawn_pos, bool wait_for_sfx_decode,
                   std::string* note = nullptr);
-
   void attach_tap_only(VfsAudioHost* host, const std::filesystem::path& wav_path, double max_seconds = 60.0);
-
   void enable_pcm_tap(const std::filesystem::path& wav_path, double max_seconds = 60.0, bool include_preroll = false);
   bool flush_pcm_tap(std::string* summary = nullptr);
-
   bool swap_car(const std::string& car_media, const shift::games::fh2::Fh2ActiveCarUpgrades& upgrades, double idle_rpm,
                 double redline_rpm, std::string* note = nullptr);
-
   void push_vehicle(const drive::Vehicle& vehicle, bool muted, bool vo_ducking);
   void sync_music_pcm(std::shared_ptr<const std::vector<float>> stereo_pcm, int src_rate);
+  bool play_radio_vo_subsound(uint32_t subsound_idx, float gain = 0.90f);
   void set_music_gain(float gain);
   void apply_audio_config(const AudioConfig& cfg);
   void set_snapshot_mode(shift::games::fh2::Fh2AudioSnapshotMode mode);

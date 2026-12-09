@@ -5,8 +5,15 @@
 #include <array>
 #include <cmath>
 #include <cstring>
+#include <unordered_set>
+
+#include "shift/core/string_utils.h"
+#include "world/open_world_async_streamer.h"
 
 namespace carview {
+
+std::vector<std::array<float, 4>> collect_world_hub_searchlight_anchors(const void* host_key);
+
 namespace {
 
 using V3 = std::array<float, 3>;
@@ -251,6 +258,151 @@ void append_event_balloons(const std::vector<EventBalloonGpuPose>& balloons, flo
   }
 }
 
+void push_beam_quad(std::vector<WorldVertex>& out, const V3& a, const V3& b, const V3& c, const V3& d, const V3& n,
+                    std::array<uint8_t, 4> ca, std::array<uint8_t, 4> cb, std::array<uint8_t, 4> cc,
+                    std::array<uint8_t, 4> cd) {
+  out.push_back(make_wv(a, n, ca, 0.25f, 0.25f));
+  out.push_back(make_wv(b, n, cb, 0.75f, 0.25f));
+  out.push_back(make_wv(c, n, cc, 0.75f, 0.75f));
+  out.push_back(make_wv(a, n, ca, 0.25f, 0.25f));
+  out.push_back(make_wv(c, n, cc, 0.75f, 0.75f));
+  out.push_back(make_wv(d, n, cd, 0.25f, 0.75f));
+}
+
+V3 vnorm3(const V3& v) {
+  const float l = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+  return l > 1e-5f ? V3{v[0] / l, v[1] / l, v[2] / l} : V3{1.0f, 0.0f, 0.0f};
+}
+
+V3 vcross3(const V3& a, const V3& b) {
+  return {a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]};
+}
+
+uint64_t quantize_xz_key(float x, float z, float cell_m) {
+  const int64_t qx = static_cast<int64_t>(std::llround(x / cell_m));
+  const int64_t qz = static_cast<int64_t>(std::llround(z / cell_m));
+  return (uint64_t(qx & 0xFFFFFFFFll) << 32u) ^ uint64_t(qz & 0xFFFFFFFFll);
+}
+
+struct SearchlightAnchor {
+  V3 pos{};
+  float yaw = 0.0f;
+  float phase = 0.0f;
+  float length_m = 130.0f;
+  float dist2 = 0.0f;
+  size_t color_idx = 0u;
+};
+
+void emit_sweeping_searchlight(const SearchlightAnchor& sl, float night_fade, double origin_x, double origin_z,
+                               float real_time_sec, std::vector<WorldVertex>& out) {
+  static constexpr std::array<std::array<float, 3>, 4> kBeamPal{{
+      {0.72f, 0.84f, 0.98f},
+      {0.80f, 0.88f, 1.00f},
+      {0.68f, 0.78f, 0.96f},
+      {0.76f, 0.82f, 0.96f},
+  }};
+  const float dist = std::sqrt(sl.dist2);
+  const float dist_fade = 1.0f - smoothstep_f(650.0f, 950.0f, dist);
+  const float peak = 0.11f * night_fade * dist_fade;
+  if (peak <= 0.01f) return;
+
+  const float az = sl.yaw + std::sin(real_time_sec * 0.72f + sl.phase) * 0.95f;
+  const float tilt = 0.24f + 0.22f * std::cos(real_time_sec * 0.95f + sl.phase * 1.4f);
+  const float st = std::sin(tilt), ct = std::cos(tilt);
+  const V3 bdir{std::sin(az) * st, ct, std::cos(az) * st};
+  const V3 ref = (std::fabs(bdir[2]) < 0.92f) ? V3{0.0f, 0.0f, 1.0f} : V3{1.0f, 0.0f, 0.0f};
+  const V3 side1 = vnorm3(vcross3(bdir, ref));
+  const V3 side2 = vnorm3(vcross3(bdir, side1));
+
+  const V3 base{float(double(sl.pos[0]) - origin_x), sl.pos[1], float(double(sl.pos[2]) - origin_z)};
+  const V3 mid{base[0] + bdir[0] * (sl.length_m * 0.32f), base[1] + bdir[1] * (sl.length_m * 0.32f),
+               base[2] + bdir[2] * (sl.length_m * 0.32f)};
+  const V3 tip{base[0] + bdir[0] * sl.length_m, base[1] + bdir[1] * sl.length_m, base[2] + bdir[2] * sl.length_m};
+
+  const auto& rgb = kBeamPal[sl.color_idx % kBeamPal.size()];
+  const uint8_t cr = f_to_u8(rgb[0]), cg = f_to_u8(rgb[1]), cb = f_to_u8(rgb[2]);
+  const std::array<uint8_t, 4> c_base{cr, cg, cb, f_to_u8(peak)};
+  const std::array<uint8_t, 4> c_mid{cr, cg, cb, f_to_u8(peak * 0.62f)};
+  const std::array<uint8_t, 4> c_zero{cr, cg, cb, 0u};
+
+  constexpr float kRBase = 0.45f, kRMid = 1.65f, kRTip = 3.80f;
+  for (int card = 0; card < 2; ++card) {
+    const V3& sd = (card == 0) ? side1 : side2;
+    const V3& nrm = (card == 0) ? side2 : side1;
+    auto off = [&](const V3& p, float r) -> V3 { return {p[0] + sd[0] * r, p[1] + sd[1] * r, p[2] + sd[2] * r}; };
+    push_beam_quad(out, off(base, -kRBase), base, mid, off(mid, -kRMid), nrm, c_zero, c_base, c_mid, c_zero);
+    push_beam_quad(out, base, off(base, kRBase), off(mid, kRMid), mid, nrm, c_base, c_zero, c_zero, c_mid);
+    push_beam_quad(out, off(mid, -kRMid), mid, tip, off(tip, -kRTip), nrm, c_zero, c_mid, c_zero, c_zero);
+    push_beam_quad(out, mid, off(mid, kRMid), off(tip, kRTip), tip, nrm, c_mid, c_zero, c_zero, c_zero);
+  }
+}
+
+void append_festival_searchlights(float night_factor, double origin_x, double origin_z, const V3& eye_world,
+                                  float real_time_sec, std::vector<WorldVertex>& out) {
+  if (night_factor <= 0.15f) return;
+  const float night_fade = smoothstep_f(0.15f, 0.45f, night_factor);
+  if (night_fade <= 0.01f) return;
+
+  constexpr float kMaxDist2 = 950.0f * 950.0f;
+  std::vector<SearchlightAnchor> anchors;
+  anchors.reserve(32u);
+  std::unordered_set<uint64_t> seen;
+
+  auto try_add = [&](const V3& p, float yaw, float phase, float len_m, size_t cidx) {
+    const float dx = p[0] - eye_world[0], dz = p[2] - eye_world[2];
+    const float d2 = dx * dx + dz * dz;
+    if (d2 > kMaxDist2 || !std::isfinite(d2)) return;
+    if (!seen.insert(quantize_xz_key(p[0], p[2], 6.0f)).second) return;
+    anchors.push_back({p, yaw, phase, len_m, d2, cidx});
+  };
+
+  const auto extras = world::latest_streamed_pgeo_extras();
+  for (size_t i = 0; i < extras.anim_props.size(); ++i) {
+    const auto& ap = extras.anim_props[i];
+    const std::string lo = shift::core::lower_ascii(ap.pgeo_name);
+    if (lo.find("lightstrobe") != std::string::npos || lo.find("mainstage_lights") != std::string::npos ||
+        lo.find("substage_lights") != std::string::npos || lo.find("autoshow_lights") != std::string::npos ||
+        lo.find("laser") != std::string::npos) {
+      try_add({ap.pos[0], ap.pos[1] + 2.5f, ap.pos[2]}, ap.yaw, float(i) * 1.15f, 130.0f, i);
+    }
+  }
+
+  const auto hubs = collect_world_hub_searchlight_anchors(nullptr);
+  static constexpr std::array<std::array<float, 2>, 4> kHubRing{{
+      {-9.0f, -7.0f},
+      {9.0f, -7.0f},
+      {-8.0f, 8.0f},
+      {8.0f, 8.0f},
+  }};
+  for (size_t hi = 0; hi < hubs.size(); ++hi) {
+    const auto& h = hubs[hi];
+    const float dx = h[0] - eye_world[0], dz = h[2] - eye_world[2];
+    if (dx * dx + dz * dz > kMaxDist2) continue;
+    size_t nearby = 0u;
+    for (const auto& a : anchors) {
+      const float ax = a.pos[0] - h[0], az = a.pos[2] - h[2];
+      if (ax * ax + az * az < 45.0f * 45.0f) ++nearby;
+    }
+    if (nearby >= 3u) continue;
+    const float len_m = (h[3] > 0.5f) ? 145.0f : 125.0f;
+    for (size_t k = 0; k < kHubRing.size(); ++k) {
+      try_add({h[0] + kHubRing[k][0], h[1] + 4.5f, h[2] + kHubRing[k][1]}, float(k) * 1.57f + float(hi) * 0.6f,
+              float(hi * 4u + k) * 1.37f, len_m, hi + k);
+    }
+  }
+
+  if (anchors.empty()) return;
+  constexpr size_t kMaxBeams = 16u;
+  if (anchors.size() > kMaxBeams) {
+    std::partial_sort(anchors.begin(), anchors.begin() + ptrdiff_t(kMaxBeams), anchors.end(),
+                      [](const SearchlightAnchor& a, const SearchlightAnchor& b) { return a.dist2 < b.dist2; });
+    anchors.resize(kMaxBeams);
+  }
+  for (const auto& sl : anchors) {
+    emit_sweeping_searchlight(sl, night_fade, origin_x, origin_z, real_time_sec, out);
+  }
+}
+
 void append_fallback_showcase_rival(const ShowcaseRivalGpuPose& rv, double origin_x, double origin_z,
                                     std::vector<WorldVertex>& out) {
   if (!rv.active) return;
@@ -343,6 +495,9 @@ void WorldPropsOverlay::build_overlay(double origin_x, double origin_z, const st
   if (!event_balloons_.empty()) {
     append_event_balloons(event_balloons_, ocean_night_factor_, origin_x, origin_z, eye_world, real_time_sec,
                           out_verts);
+  }
+  if (ocean_night_factor_ > 0.15f) {
+    append_festival_searchlights(ocean_night_factor_, origin_x, origin_z, eye_world, real_time_sec, out_verts);
   }
   if (showcase_rival_.active && !has_pgeo_showcase) {
     append_fallback_showcase_rival(showcase_rival_, origin_x, origin_z, out_verts);

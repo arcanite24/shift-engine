@@ -530,12 +530,12 @@ void Fh2SessionDirector::teleport_to_coastal_spawn(GameSession& s) {
   s.sys.drive_cam.reset();
   s.sys.drive_cam_stepped = false;
 
-  // Iconic Giallo Midas yellow cover paint for the FH2 Huracan arrival drive.
+  // Retail Combo_Colors 0xDCB402 Giallo Midas metallic paint for the FH2 Huracan arrival drive.
   if (!s.has_livery_base_paint && !s.sys.car_paints.empty()) {
-    constexpr std::array<float, 3> kGialloMidas{0.96f, 0.88f, 0.16f};
+    constexpr std::array<float, 3> kGialloMidas{0.863f, 0.706f, 0.008f};
     s.sys.car_paints[0] = kGialloMidas;
     s.livery_base_paint = kGialloMidas;
-    s.sys.gpu_host.set_player_body_paint(s.player_asset_idx, kGialloMidas);
+    s.sys.gpu_host.set_player_body_paint(s.player_asset_idx, kGialloMidas, cars::PaintFinish::kMetallic);
   }
 
   if (!s.cfg->hour_explicit) apply_tod_hour(s, live_arrival_drive ? 13.0 : 9.25, /*reset_exposure=*/true);

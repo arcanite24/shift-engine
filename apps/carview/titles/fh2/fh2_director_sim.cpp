@@ -14,6 +14,11 @@
 
 namespace carview {
 
+namespace {
+const Fh2SessionDirector* g_arrival_vo_dir = nullptr;
+bool g_arrival_vo_triggered = false;
+}  // namespace
+
 using shift::core::upper_ascii;
 
 RewindAuxSnapshot Fh2SessionDirector::build_rewind_aux(const GameSession& s) const {
@@ -54,12 +59,10 @@ void Fh2SessionDirector::reset_rewind_sidecar(GameSession& /*s*/) {
 }
 
 void Fh2SessionDirector::sync_assists(GameSession& s) {
-  if (s.sys.assists_cfg.damage_mode != DamageMode::kSimulation) {
+  if (s.sys.assists_cfg.damage_mode != DamageMode::kSimulation)
     h2h_rival_sim_damage_ = s.sys.assists_cfg.to_damage_mods_baseline();
-  }
-  if (traffic_host_) {
+  if (traffic_host_)
     traffic_host_->set_difficulty_scale(std::clamp(0.75 + 0.005 * double(s.sys.assists_cfg.ai_difficulty), 0.7, 1.5));
-  }
 }
 
 const traffic::Roads* Fh2SessionDirector::active_roads_for_surface() const {
@@ -148,19 +151,27 @@ bool Fh2SessionDirector::override_player_drive_input(GameSession& s, const drive
 }
 
 void Fh2SessionDirector::pre_step_field(GameSession& s, float /*dt_sec*/) {
-  if (s.sys.assists_cfg.damage_mode != DamageMode::kSimulation) {
+  if (s.sys.assists_cfg.damage_mode != DamageMode::kSimulation)
     h2h_rival_sim_damage_ = s.sys.assists_cfg.to_damage_mods_baseline();
-  }
   if (s.sys.racing_line && race_ui_flow_.phase == Fh2RaceFlowPhase::kCountdown &&
       s.sys.director.phase() == race::RacePhase::kPreRace) {
     s.sys.director.start_countdown(10.0);
   }
+  const bool in_arrival = boot_flow_.enabled() &&
+                          boot_flow_.controller().stage() == shift::games::fh2::Fh2FlowStage::kHuracanArrivalDrive &&
+                          !boot_flow_.is_blocking_driving();
+  if (g_arrival_vo_dir != this) g_arrival_vo_dir = this, g_arrival_vo_triggered = false;
+  if (!in_arrival) {
+    g_arrival_vo_triggered = false;
+  } else if (!g_arrival_vo_triggered && audio_bridge_.fh2_active()) {
+    g_arrival_vo_triggered = true;
+    if (!audio_bridge_.play_radio_vo_subsound(83u, 0.34f)) (void)audio_bridge_.play_radio_vo_subsound(82u, 0.34f);
+  }
 }
 
 void Fh2SessionDirector::step_extra_vehicles(GameSession& s, float dt_sec) {
-  if (!s.showroom_mode && h2h_.active() && !s.sys.vehicles.empty()) {
+  if (!s.showroom_mode && h2h_.active() && !s.sys.vehicles.empty())
     h2h_.step(double(dt_sec), *s.sys.ground, *s.sys.vehicles[0]);
-  }
 }
 
 bool Fh2SessionDirector::is_traffic_suppressed(const GameSession& s) const {
@@ -174,14 +185,9 @@ bool Fh2SessionDirector::is_traffic_suppressed(const GameSession& s) const {
 }
 
 void Fh2SessionDirector::start_race_green_flag(GameSession& s) {
-  champ_stage_awarded_ = false;
-  champ_next_stage_ready_ = false;
-  race_ui_flow_.crossed_start_line = false;
-  race_ui_flow_.race_clock_s = 0.0;
-  race_ui_flow_.lap_clock_s = 0.0;
-  s.prev_player_lap = 1u;
-  s.prev_player_lap_s = 0.0;
-  s.player_last_lap_s = 0.0;
+  champ_stage_awarded_ = champ_next_stage_ready_ = race_ui_flow_.crossed_start_line = false;
+  race_ui_flow_.race_clock_s = race_ui_flow_.lap_clock_s = 0.0;
+  s.prev_player_lap = 1u, s.prev_player_lap_s = s.player_last_lap_s = 0.0;
   if (s.sys.racing_line) s.sys.director.start_countdown(0.0);
   std::string title = race_ui_flow_.event_title.empty() ? "CITADEL CIRCUIT" : race_ui_flow_.event_title;
   uint32_t laps = (s.sys.racing_line && s.sys.racing_line->is_closed_circuit()) ? 3u : 1u;
@@ -190,18 +196,14 @@ void Fh2SessionDirector::start_race_green_flag(GameSession& s) {
   if (fh2_session_ && fh2_session_->championship().is_active()) {
     if (const auto* stg = fh2_session_->championship().current_stage()) {
       if (!stg->name.empty()) title = stg->name;
-      if (stg->laps > 0 && s.sys.racing_line && s.sys.racing_line->is_closed_circuit()) {
+      if (stg->laps > 0 && s.sys.racing_line && s.sys.racing_line->is_closed_circuit())
         laps = uint32_t(std::clamp(stg->laps, 1, 10));
-      }
       if (stg->base_credits > 0) base_cr = uint64_t(stg->base_credits);
       if (stg->base_xp > 0) base_xp = uint32_t(stg->base_xp);
     }
   }
   s.sys.race_flow.start_race(title, laps, base_cr, base_xp, /*countdown=*/false);
-  if (!s.sys.vehicles.empty()) {
-    s.sys.cam_rig.reset_smoothing(*s.sys.vehicles[0]);
-    s.sys.drive_cam.reset();
-  }
+  if (!s.sys.vehicles.empty()) s.sys.cam_rig.reset_smoothing(*s.sys.vehicles[0]), s.sys.drive_cam.reset();
   s.sys.has_vehicle_poses_before = false;
   s.reset_rewind_all();
 }
@@ -324,8 +326,10 @@ void Fh2SessionDirector::step_speed_and_roads(GameSession& s) {
     board_toast_timer_ = 3.6f;
     board_toast_title_ =
         "ROAD DISCOVERED  (" + std::to_string(hs.roads_discovered) + " / " + std::to_string(hs.roads_total) + ")";
-    board_toast_detail_ =
-        last_rev.road_name.empty() ? std::string("SOUTHERN EUROPE ROAD NETWORK") : upper_ascii(last_rev.road_name);
+    const std::string rloc = upper_ascii(s.resolve_localized_text(last_rev.road_name, ""));
+    board_toast_detail_ = (rloc.empty() || rloc.rfind("ROAD_", 0) == 0 || rloc.rfind("WAY_", 0) == 0)
+                              ? std::string("SOUTHERN EUROPE ROAD NETWORK")
+                              : rloc;
     sync_shell_and_map_state(s);
     queue_async_save(s);
   }

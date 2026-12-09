@@ -81,6 +81,15 @@ const AnimatedPgeoObject* match_catalog_pgeo(const SpectatorCatalog& cat, const 
   for (const auto& [needle, target] : kFallbacks) {
     if (const auto* hit = find_kw(needle, target)) return hit;
   }
+  const bool is_stage_light_name =
+      (key.find("lightstrobe") != std::string::npos || key.find("autoshow_lights") != std::string::npos ||
+       key.find("substage_lights") != std::string::npos || key.find("mainstage_lights") != std::string::npos ||
+       key.find("laser") != std::string::npos || key.find("smallfloorlightstrobe") != std::string::npos);
+  if (is_stage_light_name) {
+    for (const auto& obj : cat.pgeo_objects) {
+      if (!obj.submeshes.empty() && obj.category == AnimatedPgeoCategory::kStageLight) return &obj;
+    }
+  }
   return nullptr;
 }
 
@@ -146,21 +155,24 @@ void collect_kind5_anim(const fh1::PgeoTile& tile, const ResolvePgeoNameFn& reso
     if (target_name.empty()) continue;
     const std::string tlo = shift::core::lower_ascii(target_name);
     if (tlo.find("constantglow") != std::string::npos) {
-      const bool is_main = (tlo.find("main") != std::string::npos);
       StreamedLightGlow gl{};
-      gl.pos = {inst.translation[0], inst.translation[1] + (is_main ? 4.5f : 2.5f), inst.translation[2]};
-      gl.color = is_main ? std::array<float, 3>{0.95f, 0.36f, 0.92f} : std::array<float, 3>{1.0f, 0.76f, 0.38f};
-      gl.radius = is_main ? 3.2f : 1.8f;
+      gl.pos = {inst.translation[0], inst.translation[1] + 4.5f, inst.translation[2]};
+      gl.color = {1.0f, 0.18f, 0.80f};
+      gl.radius = 4.5f;
       out.light_glows.push_back(gl);
       continue;
     }
-    if (tlo.find("lightstrobe") != std::string::npos || tlo.find("sparkcannon") != std::string::npos) {
+    const bool is_stage_light =
+        (tlo.find("lightstrobe") != std::string::npos || tlo.find("autoshow_lights") != std::string::npos ||
+         tlo.find("substage_lights") != std::string::npos || tlo.find("mainstage_lights") != std::string::npos ||
+         tlo.find("laser") != std::string::npos);
+    if (is_stage_light || tlo.find("sparkcannon") != std::string::npos) {
       const bool is_spark = (tlo.find("sparkcannon") != std::string::npos);
       const bool is_floor = (tlo.find("smallfloor") != std::string::npos);
       StreamedLightGlow gl{};
-      gl.pos = {inst.translation[0], inst.translation[1] + (is_floor ? 1.2f : 3.0f), inst.translation[2]};
-      gl.color = is_spark ? std::array<float, 3>{1.0f, 0.78f, 0.28f} : std::array<float, 3>{0.35f, 0.82f, 1.0f};
-      gl.radius = is_floor ? 1.4f : 2.2f;
+      gl.pos = {inst.translation[0], inst.translation[1] + (is_floor ? 1.2f : 3.2f), inst.translation[2]};
+      gl.color = is_spark ? std::array<float, 3>{1.0f, 0.78f, 0.28f} : std::array<float, 3>{0.42f, 0.84f, 1.0f};
+      gl.radius = is_floor ? 1.5f : 2.4f;
       out.light_glows.push_back(gl);
     }
     const float rx = inst.rows[0][0];
@@ -238,11 +250,19 @@ bool sync_streamed_pgeo_to_anim_state(const void* state_key, const SpectatorCata
 
   const StreamedPgeoExtras extras = latest_streamed_pgeo_extras();
   std::unordered_set<uint64_t> seen_anim;
+  static constexpr std::array<std::array<uint8_t, 3>, 4> kStagePal{{
+      {242, 48, 160},
+      {42, 208, 250},
+      {216, 164, 255},
+      {254, 198, 48},
+  }};
   for (size_t i = 0; i < extras.anim_props.size(); ++i) {
     const auto& ap = extras.anim_props[i];
-    if (!seen_anim.insert(quantize_pos_key(ap.pos[0], ap.pos[1], ap.pos[2], 1.5f)).second) continue;
     const AnimatedPgeoObject* obj = match_catalog_pgeo(cat, ap.pgeo_name);
     if (!obj || obj->submeshes.empty()) continue;
+    const uint64_t dedup =
+        quantize_pos_key(ap.pos[0], ap.pos[1], ap.pos[2], 1.5f) ^ (uint64_t(obj->category) * 0x9e3779b97f4a7c15ull);
+    if (!seen_anim.insert(dedup).second) continue;
     AnimatedWorldPlacement pl{};
     pl.pgeo_name = obj->name;
     pl.category = obj->category;
@@ -251,9 +271,9 @@ bool sync_streamed_pgeo_to_anim_state(const void* state_key, const SpectatorCata
     pl.scale = ap.scale;
     pl.phase = float(i) * 0.73f;
     if (pl.category == AnimatedPgeoCategory::kStageLight) {
-      pl.primary_rgb = {242, 48, 160};
-      pl.secondary_rgb = {42, 208, 250};
-      pl.accent_rgb = {254, 198, 48};
+      pl.primary_rgb = kStagePal[i % kStagePal.size()];
+      pl.secondary_rgb = kStagePal[(i + 1u) % kStagePal.size()];
+      pl.accent_rgb = kStagePal[(i + 2u) % kStagePal.size()];
     } else if (pl.category == AnimatedPgeoCategory::kFerrisWheel) {
       pl.primary_rgb = {236, 46, 92};
       pl.secondary_rgb = {252, 212, 48};

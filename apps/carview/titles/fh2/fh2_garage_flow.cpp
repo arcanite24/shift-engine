@@ -103,44 +103,60 @@ void draw_hub_landing(ui::List& l, const Fh2RetailMenuContext& ctx, const Fh2Gar
   cfg.selected_tile = std::clamp(gf.hub_landing_cursor, 0, 2);
   cfg.bg_fade_alpha = 0.46f;
   cfg.tiles = {
-      {"PROGRESS", "", "T:UI4/Anthem/DestinationImages/Images_372x183/Dest_Sisteron_372x183", kWhite, kWhite, 0u,
-       320.0f, true, 0},
-      {"PC SETTINGS", "", "T:UI4/Anthem/DestinationImages/Hub_OnlineRoadtrip_372x183", kWhite, kInk, 0u, 320.0f, true,
-       1},
+      {"PROGRESS", "", "", 0u, kWhite, 0u, 320.0f, true, 0},
+      {"PC SETTINGS", "", "", 0u, kInk, 0u, 320.0f, true, 1},
       {"GARAGE", "", "", 0u, kInk, 0u, 154.0f, true, 2},
   };
   std::vector<int> tile_nodes;
   (void)ui4kit::bind_retail_grid_menu(sc, cfg, &tile_nodes);
   if (tile_nodes.size() >= 1u) {
+    sc.hide(sd.find("White_BG", tile_nodes[0]));
+    const std::string hlo = shift::core::lower_ascii(gf.hub_name);
+    const char* htok = (hlo.find("nice") != std::string::npos)          ? "Nice"
+                       : (hlo.find("montellino") != std::string::npos)  ? "Montellino"
+                       : (hlo.find("castelletto") != std::string::npos) ? "Castelletto"
+                       : (hlo.find("giovanni") != std::string::npos)    ? "SanGiovanni"
+                       : (hlo.find("martin") != std::string::npos)      ? "SaintMartin"
+                                                                        : "Sisteron";
+    if (const int ph = sd.find("Hub_OnlineRoadtrip_372x183", tile_nodes[0]); ph >= 0) {
+      sc.show(ph, 1.0f);
+      sc.at(ph).texture = std::string("T:UI4/Anthem/DestinationImages/Images_372x183/Dest_") + htok + "_372x183";
+      sc.at(ph).tint = kWhite;
+    }
     if (const int st = sd.find("STATS", tile_nodes[0]); st >= 0) {
       sc.show(st, 1.0f);
       const int ev_total = (ctx.hub_events_total > 0) ? ctx.hub_events_total : std::max(1, ctx.championships_total);
       const int ev_done = (ctx.hub_events_total > 0) ? std::clamp(ctx.hub_events_completed, 0, ev_total)
                                                      : std::max(0, ctx.championships_won);
-      const std::string done_s = std::to_string(ev_done);
-      const std::string max_s = std::to_string(ev_total);
-      for (const auto& [nm, val] : std::array<std::pair<const char*, const char*>, 4>{{
-               {"Stats_Title_Text", "EVENTS COMPLETE"},
+      const std::string done_s = std::to_string(ev_done), max_s = std::to_string(ev_total);
+      if (const int tn = sd.find("Stats_Title_Text", st); tn >= 0) {
+        sc.show(tn, 1.0f), sc.text(tn, "EVENTS\nCOMPLETE");
+        const float bw = sd.text_width(tn) > 16.0f ? sd.text_width(tn) : 57.0f;
+        const float mw = std::max(sd.measure(tn, "EVENTS"), sd.measure(tn, "COMPLETE"));
+        if (mw > bw && mw > 1.0f) sc.at(tn).scale = std::clamp(bw / mw, 0.65f, 1.0f);
+      }
+      for (const auto& [nm, val] : std::array<std::pair<const char*, const char*>, 3>{{
                {"Stats_Completed_Number_Text", done_s.c_str()},
                {"Stats_Slash_Text", "/"},
                {"Stats_Max_Number_Text", max_s.c_str()},
-           }}) {
-        if (const int tn = sd.find(nm, st); tn >= 0) {
-          sc.show(tn, 1.0f);
-          sc.text(tn, val);
-        }
-      }
+           }})
+        if (const int tn = sd.find(nm, st); tn >= 0) sc.show(tn, 1.0f), sc.text(tn, val);
     }
   }
   if (tile_nodes.size() >= 2u) {
+    sc.hide(sd.find("White_BG", tile_nodes[1]));
+    if (const int pho = sd.find("Pause_Home_Online", tile_nodes[1]); pho >= 0) sc.at(pho).dz = 20.0f;
+    if (const int bt = sd.find("Button_Text", tile_nodes[1]); bt >= 0) sc.at(bt).dz = -2.0f;
     if (const int fg = sd.find("FriendsOnline_Group", tile_nodes[1]); fg >= 0) {
-      sc.show(fg, 1.0f);
-      if (const int ft = sd.find("FriendsOnline_Text", fg); ft >= 0) {
-        sc.show(ft, 1.0f);
-        sc.text(ft, "0 FRIENDS ONLINE");
-      }
+      sc.show(fg, 1.0f), sc.at(fg).dz = -2.0f;
+      if (const int ft = sd.find("FriendsOnline_Text", fg); ft >= 0) sc.show(ft, 1.0f), sc.text(ft, "0 FRIENDS ONLINE");
     }
   }
+  for (size_t i = 0; i < tile_nodes.size(); ++i)
+    if (const int hl = sd.find("Orange_HL", tile_nodes[i]); hl >= 0) {
+      sc.at(hl).dz = -24.0f;
+      if (i == 0u) sc.at(hl).dy = 138.0f;
+    }
   bind_anthem_player_bar(sc, sc.node("PlayerBar"), ctx);
   prepare_inline_button_bar(sc, sc.node("ButtonBar"));
   (void)sc.draw(l, f);
@@ -176,11 +192,8 @@ void draw_garage_4tile(ui::List& l, const Fh2RetailMenuContext& ctx, const Fh2Ga
       {"MenuIcon_BarnFinds", "T:UI4/Anthem/MenuIcon_BarnFinds"},
   }};
   for (size_t i = 0; i < kGarIcons.size() && (i + 1u) < tile_nodes.size(); ++i) {
-    if (const int ic = sd.find(kGarIcons[i].first, tile_nodes[i + 1u]); ic >= 0) {
-      sc.show(ic, 1.0f);
-      sc.at(ic).texture = kGarIcons[i].second;
-      sc.at(ic).tint = kWhite;
-    }
+    if (const int ic = sd.find(kGarIcons[i].first, tile_nodes[i + 1u]); ic >= 0)
+      sc.show(ic, 1.0f), sc.at(ic).texture = kGarIcons[i].second, sc.at(ic).tint = kWhite;
   }
   bind_anthem_player_bar(sc, sc.node("PlayerBar"), ctx);
   prepare_inline_button_bar(sc, sc.node("ButtonBar"));
@@ -208,18 +221,12 @@ void draw_upgrades_3tile(ui::List& l, const Fh2RetailMenuContext& ctx, const Fh2
   std::vector<int> tile_nodes;
   (void)ui4kit::bind_retail_grid_menu(sc, cfg, &tile_nodes);
   if (tile_nodes.size() >= 1u) {
-    if (const int ic = sd.find("MenuIcon_Garage", tile_nodes[0]); ic >= 0) {
-      sc.show(ic, 1.0f);
-      sc.at(ic).texture = "T:UI4/Anthem/MenuIcon_UpgradeAuto";
-      sc.at(ic).tint = kWhite;
-    }
+    if (const int ic = sd.find("MenuIcon_Garage", tile_nodes[0]); ic >= 0)
+      sc.show(ic, 1.0f), sc.at(ic).texture = "T:UI4/Anthem/MenuIcon_UpgradeAuto", sc.at(ic).tint = kWhite;
   }
   if (tile_nodes.size() >= 2u) {
-    if (const int ic = sd.find("MenuIcon_Paint", tile_nodes[1]); ic >= 0) {
-      sc.show(ic, 1.0f);
-      sc.at(ic).texture = "T:UI4/Anthem/MenuIcon_UpgradeCustom";
-      sc.at(ic).tint = kWhite;
-    }
+    if (const int ic = sd.find("MenuIcon_Paint", tile_nodes[1]); ic >= 0)
+      sc.show(ic, 1.0f), sc.at(ic).texture = "T:UI4/Anthem/MenuIcon_UpgradeCustom", sc.at(ic).tint = kWhite;
   }
   if (tile_nodes.size() >= 3u) sc.hide(sd.find("MenuIcon_ChangeCar", tile_nodes[2]));
   bind_anthem_player_bar(sc, sc.node("PlayerBar"), ctx);
@@ -576,12 +583,10 @@ bool Fh2SessionDirector::step_and_render_garage_flow(GameSession& s, float dt_se
     }
     out_ui.clear();
     Fh2RetailMenuContext lctx = build_retail_menu_ctx(s, s.vfx_time);
-    lctx.loading_event = "SELECT CAR";
-    lctx.loading_group = "workshop";
+    lctx.loading_event = "SELECT CAR", lctx.loading_group = "workshop";
     (void)fh2ui::draw_fh2_loading_scene(lctx, &s.sys.ui4_host, fw, fh, out_ui);
     if (gf.load_tx.step(dt)) {
-      gf.phase = gf.opened_from_pause ? Fh2GaragePhase::kNone : Fh2GaragePhase::kGarageMenu;
-      gf.garage_menu_cursor = 2;
+      gf.phase = gf.opened_from_pause ? Fh2GaragePhase::kNone : Fh2GaragePhase::kGarageMenu, gf.garage_menu_cursor = 2;
       if (gf.opened_from_pause) s.sys.ui4_host.set_screen(MultiGameUiScreen::kHud);
     }
     return true;
@@ -589,18 +594,14 @@ bool Fh2SessionDirector::step_and_render_garage_flow(GameSession& s, float dt_se
   if (gf.phase == Fh2GaragePhase::kWorkshopLoading) {
     if (!gf.load_tx.work_executed) {
       (void)enter_garage_workshop_bay(s, gf.entered_workshop_paint);
-      gf.in_workshop_bay = true;
-      gf.load_tx.mark_work_done();
+      gf.in_workshop_bay = true, gf.load_tx.mark_work_done();
     }
     out_ui.clear();
     Fh2RetailMenuContext lctx = build_retail_menu_ctx(s, s.vfx_time);
     lctx.loading_event = gf.entered_workshop_paint ? "PAINT SHOP" : "UPGRADES";
     lctx.loading_group = gf.entered_workshop_paint ? "paintshop" : "workshop";
     (void)fh2ui::draw_fh2_loading_scene(lctx, &s.sys.ui4_host, fw, fh, out_ui);
-    if (gf.load_tx.step(dt)) {
-      gf.phase = gf.workshop_target_phase;
-      gf.phase_elapsed_s = 0.0;
-    }
+    if (gf.load_tx.step(dt)) gf.phase = gf.workshop_target_phase, gf.phase_elapsed_s = 0.0;
     return true;
   }
   if (gf.phase == Fh2GaragePhase::kAutoUpgradeSaving) {
@@ -608,27 +609,19 @@ bool Fh2SessionDirector::step_and_render_garage_flow(GameSession& s, float dt_se
     const Fh2RetailMenuContext mctx = build_retail_menu_ctx(s, s.vfx_time);
     fh2ui::draw_fh2_garage_top_bar(mctx, fw, fh, out_ui);
     fh2ui::draw_fh2_saving_spinner_toast(s.vfx_time, 1.0f, fw, fh, out_ui);
-    if (gf.load_tx.step(dt)) {
-      gf.phase = Fh2GaragePhase::kUpgradesMenu;
-      gf.upgrades_menu_cursor = 0;
-    }
+    if (gf.load_tx.step(dt)) gf.phase = Fh2GaragePhase::kUpgradesMenu, gf.upgrades_menu_cursor = 0;
     return true;
   }
   if (gf.phase == Fh2GaragePhase::kLeavingLoading) {
     if (!gf.load_tx.work_executed) {
       exit_garage_workshop_bay(s);
-      gf.in_workshop_bay = false;
-      gf.load_tx.mark_work_done();
+      gf.in_workshop_bay = false, gf.load_tx.mark_work_done();
     }
     out_ui.clear();
     Fh2RetailMenuContext lctx = build_retail_menu_ctx(s, s.vfx_time);
-    lctx.loading_event = gf.hub_name;
-    lctx.loading_group = "freeroam";
+    lctx.loading_event = gf.hub_name, lctx.loading_group = "freeroam";
     (void)fh2ui::draw_fh2_loading_scene(lctx, &s.sys.ui4_host, fw, fh, out_ui);
-    if (gf.load_tx.step(dt)) {
-      gf.phase = Fh2GaragePhase::kHubLanding;
-      gf.hub_landing_cursor = 0;
-    }
+    if (gf.load_tx.step(dt)) gf.phase = Fh2GaragePhase::kHubLanding, gf.hub_landing_cursor = 0;
     return true;
   }
 

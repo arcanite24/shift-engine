@@ -482,8 +482,7 @@ std::vector<Fh2RadioLstEntry> parse_fh2_radio_lst_impl(std::string_view lst_text
     const size_t dot = fname.find_last_of('.');
     std::string_view stem = (dot == std::string_view::npos) ? fname : fname.substr(0u, dot);
     const std::string low_stem = lower_ascii(stem);
-    if (low_stem.empty() || low_stem == "blank" || low_stem.rfind("blank_", 0) == 0 ||
-        low_stem.rfind("blank-", 0) == 0) {
+    if (low_stem.empty() || low_stem.find("blank") != std::string::npos) {
       continue;
     }
 

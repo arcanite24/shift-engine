@@ -582,20 +582,19 @@ void upload_workshop_sky_and_world(GameSession& s, const world::WorldManifest& m
 }  // namespace
 
 bool Fh2SessionDirector::enter_garage_workshop_bay(GameSession& s, bool is_paint_shop) {
-  if (garage_flow_.in_workshop_bay) {
-    garage_flow_.entered_workshop_paint = is_paint_shop;
-    return true;
+  if (garage_flow_.is_in_workshop_bay() && garage_flow_.entered_workshop_paint == is_paint_shop) return true;
+  if (!garage_flow_.in_workshop_bay) {
+    if (!s.sys.vehicles.empty()) {
+      const drive::Vec3 p = s.sys.vehicles[0]->position();
+      const drive::Vec3 fwd = drive::rotate(s.sys.vehicles[0]->orientation(), {0.0, 0.0, 1.0});
+      pre_workshop_pos_ = {p.x, p.y, p.z};
+      pre_workshop_heading_ = std::atan2(fwd.x, fwd.z);
+    }
+    pre_workshop_had_tod_ = s.has_tod;
+    pre_workshop_tod_hour_ = s.has_tod ? s.tod_clock.hour() : 12.0;
   }
-  if (!s.sys.vehicles.empty()) {
-    const drive::Vec3 p = s.sys.vehicles[0]->position();
-    const drive::Vec3 fwd = drive::rotate(s.sys.vehicles[0]->orientation(), {0.0, 0.0, 1.0});
-    pre_workshop_pos_ = {p.x, p.y, p.z};
-    pre_workshop_heading_ = std::atan2(fwd.x, fwd.z);
-  }
-  pre_workshop_had_tod_ = s.has_tod;
-  pre_workshop_tod_hour_ = s.has_tod ? s.tod_clock.hour() : 12.0;
   auto ow = std::make_unique<world::OpenWorldBackend>();
-  const world::WorldManifest manifest = fh2_mod_.showroom_manifest("uipaintshop");
+  const world::WorldManifest manifest = fh2_mod_.showroom_manifest(is_paint_shop ? "uipaintshop" : "uiworkshop");
   std::string rerr;
   if (!ow->open_from_vfs(s.vfs, manifest, 0.0, 0.0, 200.0, &rerr)) {
     std::fprintf(stderr, "[FH2] workshop bay open failed: %s\n", rerr.c_str());

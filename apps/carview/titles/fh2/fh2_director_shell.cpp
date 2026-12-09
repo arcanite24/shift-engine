@@ -167,9 +167,7 @@ std::string Fh2SessionDirector::initial_race_flow_title(const GameSession& /*s*/
 
 void Fh2SessionDirector::on_shell_ready(GameSession& s) {
   // Fresh profiles default to Imperial (MPH / MI); saved profiles hydrate Metric unless overridden.
-  if (have_retail_mirror_ || (has_preloaded_save_ && preloaded_save_.opening_completed)) {
-    s.live_metric_units = true;
-  }
+  s.live_metric_units = (have_retail_mirror_ || (has_preloaded_save_ && preloaded_save_.opening_completed));
   last_shell_credits_ = s.sys.game_shell.credits();
   sync_shell_and_map_state(s);
   sync_map_selection_to_hub(s, active_hub_name(s));

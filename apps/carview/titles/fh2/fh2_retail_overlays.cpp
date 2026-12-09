@@ -65,13 +65,18 @@ bool draw_fh2_video_calibration_scene(const Fh2RetailMenuContext& ctx, float fw,
   const int ss = sc.node("SUBTITLE_SPINNER");
 
   sc.show(sc.node("BG_Fade"), 0.25f);
+  sc.show(sc.node("Group_BLADE/Group_MENU/Old"), 1.0f);
   for (const char* p : {"Black", "PlayerBar", "Group_FOOTER/ButtonBar", "Group_BLADE/BG_Noise", "Group_BLADE/BG_Noise2",
-                        "Group_BLADE/Group_MENU/Old", "Group_BLADE/Group_MENU/Group_NINE_GRID_GAMMA",
-                        "Group_BLADE/Group_MENU/Group_NINE_GRID_GAMMA2", "Group_BLADE/Group_MENU/BigPane01",
-                        "Group_BLADE/Group_MENU/BigPane1", "Group_BLADE/Group_MENU/SELECTION_BAR2",
-                        "Group_BLADE/Group_MENU/SELECTION_BAR3"}) {
+                        "Group_BLADE/Group_MENU/Group_NINE_GRID_GAMMA", "Group_BLADE/Group_MENU/Group_NINE_GRID_GAMMA2",
+                        "Group_BLADE/Group_MENU/BigPane01", "Group_BLADE/Group_MENU/BigPane1",
+                        "Group_BLADE/Group_MENU/SELECTION_BAR2", "Group_BLADE/Group_MENU/SELECTION_BAR3"}) {
     sc.hide(sc.node(p));
   }
+  auto place_rect = [&](int n, float x0, float y0) {
+    if (n < 0) return;
+    const auto r = sd.rect(n);
+    sc.at(n).dx = x0 - r[0], sc.at(n).dy = y0 - r[1];
+  };
 
   const std::string video_lbl = loc_upper(ctx.loc, "Options", "IDS_Video", "VIDEO");
   if (const int tt = sc.node("TitleTape"); tt >= 0) {
@@ -92,25 +97,20 @@ bool draw_fh2_video_calibration_scene(const Fh2RetailMenuContext& ctx, float fw,
     const uint8_t luma = kTileLuma[i - 1];
     if (const int bx = child(sd, gn, "box_" + std::to_string(i)); bx >= 0)
       sc.at(bx).tint = ui::rgba(luma, luma, luma, 255);
-    if (const int tx = child(sd, gn, "Text_" + std::to_string(i)); tx >= 0) {
-      sc.text(tx, std::to_string(i));
-      sc.at(tx).tint = ui::rgba(0, 0, 0, 255);
-    }
+    if (const int tx = child(sd, gn, "Text_" + std::to_string(i)); tx >= 0)
+      sc.text(tx, std::to_string(i)), sc.at(tx).tint = ui::rgba(0, 0, 0, 255);
   }
-  if (const int gb = sc.node("Gamma_Backer"); gb >= 0) {
-    sc.show(gb, 1.0f);
-    sc.at(gb).tint = ui::rgba(4, 4, 6, 255);
-  }
+  if (const int gb = sc.node("Gamma_Backer"); gb >= 0)
+    sc.show(gb, 1.0f), sc.at(gb).tint = ui::rgba(4, 4, 6, 255), place_rect(gb, 384.2f, 266.0f);
+  if (const int slb = sc.node("SCROLLING_LIST/Backer"); slb >= 0) sc.show(slb, 1.0f), place_rect(slb, 384.2f, 378.0f);
   if (gs >= 0) {
     ui4kit::show_subtree_raised(sc, gs, 1.0f);
-    const int g = child(sd, gs, "Group");
-    const int glbl = child(sd, g, "Text_Label"), gset = child(sd, g, "Text_Setting");
-    sc.text(glbl, "Brightness");
-    sc.text(gset, "60");
+    const int g = child(sd, gs, "Group"), glbl = child(sd, g, "Text_Label"), gset = child(sd, g, "Text_Setting");
+    sc.text(glbl, "Brightness"), sc.text(gset, "60");
     for (int n : {glbl, gset})
       if (n >= 0) sc.at(n).dz = -4.0f;
-    if (const int sb = child(sd, g, "SELECTION_BAR"); sb >= 0)
-      if (const int r = child(sd, sb, "Rectangle"); r >= 0) sc.at(r).tint = ui::rgba(242, 82, 29, 255);
+    if (const int r = child_path(sd, g, "SELECTION_BAR/Rectangle"); r >= 0)
+      sc.at(r).tint = ui::rgba(242, 82, 29, 255), place_rect(r, 384.2f, 378.0f);
     if (const int ts = child(sd, g, "TUNING_SLIDER"); ts >= 0) {
       sc.at(ts).dz = -4.0f;
       sc.hide(child(sd, ts, "Slider_History"));
@@ -135,23 +135,19 @@ bool draw_fh2_video_calibration_scene(const Fh2RetailMenuContext& ctx, float fw,
       const int lbl = child(sd, g, "Text_Label"), cur = child(sd, g, "Text_Current");
       for (auto [n, txt] : std::array<std::pair<int, const char*>, 2>{{{lbl, "Subtitles"}, {cur, "Disable"}}}) {
         if (n < 0) continue;
-        sc.show(n, 1.0f);
-        sc.text(n, txt);
-        sc.at(n).dz = -4.0f;
-        sc.at(n).tint = ui::rgba(20, 22, 26, 255);
+        sc.show(n, 1.0f), sc.text(n, txt);
+        sc.at(n).dz = -4.0f, sc.at(n).tint = ui::rgba(20, 22, 26, 255);
       }
-      for (const char* h : {"Text_Prev", "Text_Next", "Text_Percent", "ARROWS", "SelectBar", "Divider"})
-        sc.hide(child(sd, g, h));
-      if (const int sb = child(sd, g, "SELECTION_BAR"); sb >= 0) {
-        sc.show(sb, 1.0f);
-        if (const int r = child(sd, sb, "Rectangle"); r >= 0)
-          sc.show(r, 1.0f), sc.at(r).tint = ui::rgba(246, 246, 248, 255);
-      }
+      for (const char* h : {"Text_Prev", "Text_Next", "Text_Percent", "ARROWS", "Divider"}) sc.hide(child(sd, g, h));
+      if (const int sb = child(sd, g, "SelectBar"); sb >= 0)
+        sc.show(sb, 1.0f), sc.at(sb).tint = ui::rgba(246, 246, 248, 255), place_rect(sb, 384.2f, 418.0f);
     }
   }
   if (const int gd = sc.node("Group_DESCRIPTION"); gd >= 0) {
     ui4kit::show_subtree_raised(sc, gd, 1.0f);
     sc.hide(child(sd, gd, "TEXT_TITLE"));
+    if (const int ib = child(sd, gd, "InfoBacker"); ib >= 0)
+      sc.show(ib, 0.85f), sc.at(ib).tint = ui::rgba(14, 16, 20, 255), place_rect(ib, 384.2f, 458.0f);
     int dn = child(sd, gd, "TEXT_DESCRIPTION");
     if (dn < 0) dn = child_path(sd, gd, "SCROLLING_TEXT/TEXT_DESCRIPTION");
     const std::string desc =

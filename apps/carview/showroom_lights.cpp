@@ -455,7 +455,7 @@ void Showroom::record_lights_before(VkCommandBuffer cmd) {
                            float power_scale, HeadlightBeamGpu& out) -> bool {
     if (head_amt <= 0.01f || power_scale <= 0.005f) return false;
     const auto origin = transform_point(render_from_body, origin_body);
-    const float pitch_rad = (fullbeam ? -1.8f : -6.0f) * (3.14159265f / 180.0f);
+    const float pitch_rad = (fullbeam ? -1.8f : -3.6f) * (3.14159265f / 180.0f);
     const float yaw_rad = yaw_deg * (3.14159265f / 180.0f);
     const float cp = std::cos(pitch_rad), sp = std::sin(pitch_rad);
     const float cy = std::cos(yaw_rad), sy = std::sin(yaw_rad);
@@ -466,8 +466,8 @@ void Showroom::record_lights_before(VkCommandBuffer cmd) {
     const auto up = transform_dir(render_from_body, up_b);
     const auto right = transform_dir(render_from_body, right_b);
     // High beam extends reach and widens spread (extra wide/long fallback when headlight_beam_full.xds is absent).
-    const float half_fov_x_deg = fullbeam ? (has_full_cookie ? 40.0f : 46.0f) : 40.0f;
-    const float half_fov_y_deg = fullbeam ? (has_full_cookie ? 19.5f : 21.5f) : 18.5f;
+    const float half_fov_x_deg = fullbeam ? (has_full_cookie ? 40.0f : 46.0f) : 58.0f;
+    const float half_fov_y_deg = fullbeam ? (has_full_cookie ? 19.5f : 21.5f) : 22.0f;
     const float tan_x = std::tan(half_fov_x_deg * (3.14159265f / 180.0f));
     const float tan_y = std::tan(half_fov_y_deg * (3.14159265f / 180.0f));
     const float dx = -(right[0] * origin[0] + right[1] * origin[1] + right[2] * origin[2]);
@@ -479,7 +479,7 @@ void Showroom::record_lights_before(VkCommandBuffer cmd) {
     p[1] = -up[0] / tan_y;    p[5] = -up[1] / tan_y;    p[9] = -up[2] / tan_y;     p[13] = -dy / tan_y;
     p[2] = fwd[0];            p[6] = fwd[1];            p[10] = fwd[2];            p[14] = dz;
     p[3] = fwd[0];            p[7] = fwd[1];            p[11] = fwd[2];            p[15] = dz;
-    const float range_m = fullbeam ? (has_full_cookie ? 105.0f : 115.0f) : 58.0f;
+    const float range_m = fullbeam ? (has_full_cookie ? 105.0f : 115.0f) : 72.0f;
     out.origin_range[0] = origin[0];
     out.origin_range[1] = origin[1];
     out.origin_range[2] = origin[2];
@@ -487,7 +487,7 @@ void Showroom::record_lights_before(VkCommandBuffer cmd) {
     out.dir_power[0] = fwd[0];
     out.dir_power[1] = fwd[1];
     out.dir_power[2] = fwd[2];
-    out.dir_power[3] = (fullbeam ? 5.6f : 3.6f) * head_amt * power_scale;
+    out.dir_power[3] = (fullbeam ? 5.6f : 3.9f) * head_amt * power_scale;
     out.color[0] = color[0];
     out.color[1] = color[1];
     out.color[2] = color[2];
@@ -538,15 +538,15 @@ void Showroom::record_lights_before(VkCommandBuffer cmd) {
         eval_headlight_corner_damage(damage_corners_[0], legacy_front_dmg, has_corner_dmg, tod_real_time_, 0.0f);
     const float fr_mult =
         eval_headlight_corner_damage(damage_corners_[1], legacy_front_dmg, has_corner_dmg, tod_real_time_, 1.73f);
-    // Calibrate dual overlapping beams (~0.56x each) so center road illumination stays natural
+    // Calibrate dual overlapping beams (~0.68x each) so center road illumination stays natural
     // while distinct L/R pools separate crisply on close walls and vehicles.
     if (fl_mult > 0.005f && beam_count < kMaxHeadlightBeams &&
-        build_beam_at(ltm, dual.left, spec.color, head_amt, player_fullbeam, -1.5f, 0.56f * fl_mult,
+        build_beam_at(ltm, dual.left, spec.color, head_amt, player_fullbeam, -4.0f, 0.58f * fl_mult,
                       hl.beams[beam_count])) {
       ++beam_count;
     }
     if (fr_mult > 0.005f && beam_count < kMaxHeadlightBeams &&
-        build_beam_at(ltm, dual.right, spec.color, head_amt, player_fullbeam, +1.5f, 0.56f * fr_mult,
+        build_beam_at(ltm, dual.right, spec.color, head_amt, player_fullbeam, +4.0f, 0.58f * fr_mult,
                       hl.beams[beam_count])) {
       ++beam_count;
     }
@@ -1001,11 +1001,11 @@ void Showroom::record_lights_before(VkCommandBuffer cmd) {
         if (is_floodlight) {
           // Warm metal-halide festival/outpost fixture tint (never sterile cyan-white UFO orb).
           vg.color = {1.0f * 0.95f, 0.92f * 0.95f, 0.76f * 0.95f};
-          vg.radius = std::clamp(g.radius * 0.36f, 0.28f, 0.65f);
+          vg.radius = g.radius >= 1.8f ? std::clamp(g.radius, 1.8f, 6.0f) : std::clamp(g.radius * 0.36f, 0.28f, 0.65f);
         } else {
           // Warm sodium-amber streetlamp halo.
           vg.color = {g.color[0] * 1.15f, g.color[1] * 1.15f, g.color[2] * 1.15f};
-          vg.radius = std::clamp(g.radius * 0.42f, 0.28f, 0.56f);
+          vg.radius = g.radius >= 1.8f ? std::clamp(g.radius, 1.8f, 6.0f) : std::clamp(g.radius * 0.42f, 0.28f, 0.56f);
         }
         vg.threshold = 0.16f + std::clamp(g.threshold, 0.0f, 1.0f) * 0.69f;
         s_wg_cache.glows.push_back(vg);

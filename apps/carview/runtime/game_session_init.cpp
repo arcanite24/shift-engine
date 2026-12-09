@@ -366,7 +366,14 @@ bool GameSession::init_all(const DriveConfig& config, const shift::IGameModule& 
   init_pillar4_subsystems();
   init_shell_and_audio();
   if (settings_menu) {
+    const bool has_explicit_units = std::any_of(cfg->args.begin(), cfg->args.end(), [](const std::string& a) {
+      return a == "--units" || a.rfind("--units=", 0) == 0;
+    });
+    const bool title_metric_units = live_metric_units;
     hydrate_session_settings(settings_menu->page(), cfg->args, make_settings_targets());
+    if (!has_explicit_units) {
+      live_metric_units = title_metric_units;
+    }
   }
   return true;
 }

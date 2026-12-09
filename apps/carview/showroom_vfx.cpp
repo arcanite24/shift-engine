@@ -18,6 +18,8 @@
 
 namespace carview {
 
+std::filesystem::path resolve_world_game_root(const void* host_key);
+
 namespace {
 
 // Expanded 10x10 mipmapped particle atlas (2560x2560 = 100 cells of 256x256, 9 mip levels
@@ -1253,9 +1255,6 @@ void Showroom::set_pgeo_instances(const std::vector<world::AnimatedPgeoInstance>
     const int v = int(x * 127.0f + (x >= 0.0f ? 0.5f : -0.5f));
     return int8_t(v < -127 ? -127 : (v > 127 ? 127 : v));
   };
-  auto clamp_u8 = [](float x) noexcept -> uint8_t {
-    return uint8_t(std::clamp(int(x + 0.5f), 0, 255));
-  };
   constexpr float kPi = 3.14159265f;
   pgeo_active_draws_.reserve(instances.size());
 
@@ -1266,76 +1265,77 @@ void Showroom::set_pgeo_instances(const std::vector<world::AnimatedPgeoInstance>
       const auto& sm = inst.obj->submeshes[inst.submesh_index];
       const size_t tri_count = sm.indices.size() / 3u;
       if (tri_count == 0) continue;
-      const float b_cx = inst.bounds_center[0];
-      const float b_cy = inst.bounds_center[1];
-      const float b_cz = inst.bounds_center[2];
-      const float b_h = std::max(inst.bounds_height, 1.0f);
-      const float b_min_y = sm.box_min[1];
-
-      // Resolve authentic .xds texture from animatedobjects.zip for textured .pgeo meshes
-      // (especially Colorado / Festival hot-air balloons: FEST_AUTOSHOW_HotAirBalloon*_DIFF).
+      const float b_cx = inst.bounds_center[0], b_cy = inst.bounds_center[1], b_cz = inst.bounds_center[2];
+      const float b_h = std::max(inst.bounds_height, 1.0f), b_min_y = sm.box_min[1];
+      const bool is_beam = inst.is_stage_light_beam || (inst.category == world::AnimatedPgeoCategory::kStageLight &&
+                                                        inst.obj->submeshes.size() == 1u);
+      const bool want_tex = (inst.category == world::AnimatedPgeoCategory::kBalloon ||
+                             inst.category == world::AnimatedPgeoCategory::kFerrisWheel);
+      const auto pgeo_root = !options_.game_root.empty() ? options_.game_root : resolve_world_game_root(nullptr);
       VkDescriptorSet pgeo_tex_set = VK_NULL_HANDLE;
-      if (sm.has_uvs && !inst.is_balloon_flame && !inst.is_stage_light_beam && !options_.game_root.empty() &&
-          !inst.obj->textures.empty() && inst.category == world::AnimatedPgeoCategory::kBalloon) {
-        std::vector<std::string> tex_candidates;
+      if (sm.has_uvs && !inst.is_balloon_flame && !is_beam && !pgeo_root.empty() && want_tex) {
+        std::vector<std::string> tex_cands;
+        std::string fallback_tex;
         for (const auto& tn : inst.obj->textures) {
-          std::string lo = tn;
-          for (char& ch : lo) ch = char(std::tolower(static_cast<unsigned char>(ch)));
+          const std::string lo = lower(tn);
           if (lo.find("_diff") != std::string::npos || lo.find("balloon") != std::string::npos) {
-            tex_candidates.push_back(tn);
+            tex_cands.push_back(tn);
+          } else if (fallback_tex.empty() && lo.find("_norm") == std::string::npos &&
+                     lo.find("_nrm") == std::string::npos && lo.find("_spec") == std::string::npos &&
+                     lo.find("_emis") == std::string::npos) {
+            fallback_tex = tn;
           }
         }
-        if (tex_candidates.empty()) tex_candidates.push_back(inst.obj->textures.front());
-        const size_t pick_idx = size_t(inst.variant_key % tex_candidates.size());
-        const std::string& chosen = tex_candidates[pick_idx];
-        auto sit = pgeo_tex_sets_.find(chosen);
+        if (tex_cands.empty() && !fallback_tex.empty()) tex_cands.push_back(fallback_tex);
+        if (tex_cands.empty() && !inst.obj->textures.empty()) tex_cands.push_back(inst.obj->textures.front());
+        if (tex_cands.empty() && inst.category == world::AnimatedPgeoCategory::kFerrisWheel) {
+          std::string stem = lower(inst.obj->name);
+          if (const auto p = stem.find("-anim"); p != std::string::npos) stem.resize(p);
+          if (!stem.empty()) tex_cands.push_back(stem + "_diff");
+        }
+        const std::string chosen =
+            tex_cands.empty() ? std::string{} : tex_cands[size_t(inst.variant_key % tex_cands.size())];
+        auto sit = chosen.empty() ? pgeo_tex_sets_.end() : pgeo_tex_sets_.find(chosen);
         if (sit != pgeo_tex_sets_.end()) {
           pgeo_tex_set = sit->second;
-        } else {
+        } else if (!chosen.empty()) {
           pgeo_tex_sets_[chosen] = VK_NULL_HANDLE;
-          const auto zip_path = cars::mods::resolve(options_.game_root / "media" / "animatedobjects.zip");
+          const auto zip_path = cars::mods::resolve(pgeo_root / "media" / "animatedobjects.zip");
           std::error_code ec;
-          if (std::filesystem::exists(zip_path, ec)) {
-            std::string aerr;
-            if (auto arc = fh1::Archive::open(zip_path, &aerr)) {
-              const std::string try_paths[2] = {"Textures/" + chosen + ".xds", chosen + ".xds"};
-              for (const std::string& mp : try_paths) {
-                const auto rd = arc->read(mp);
-                if (!rd.ok() || rd.data.empty()) continue;
-                auto xr = fh1::decode_xds(rd.data, false);
-                if (!xr.levels.empty() && xr.levels[0].width > 0 && xr.levels[0].height > 0 &&
-                    xr.levels[0].rgba.size() == size_t(xr.levels[0].width) * xr.levels[0].height * 4u) {
-                  bake::Texture bt;
-                  bt.format = bake::TextureFormat::kRgba8;
-                  bt.levels.push_back({xr.levels[0].width, xr.levels[0].height, std::move(xr.levels[0].rgba)});
-                  GpuTexture gt{};
-                  std::string terr;
-                  VkDescriptorSet ds = VK_NULL_HANDLE;
-                  if (upload_texture(&bt, true, gt, terr) && create_world_single_set(gt.view, ds, terr)) {
-                    pgeo_textures_[chosen] = gt;
-                    pgeo_tex_sets_[chosen] = ds;
-                    pgeo_tex_set = ds;
-                  } else {
-                    r_.destroy_image(gt);
-                  }
-                  break;
-                }
+          std::string aerr;
+          if (auto arc = std::filesystem::exists(zip_path, ec) ? fh1::Archive::open_shared(zip_path, &aerr) : nullptr) {
+            const size_t slash = chosen.find_last_of("/\\");
+            std::string key = lower(slash == std::string::npos ? chosen : chosen.substr(slash + 1u));
+            if (!ends_with(key, ".xds")) key += ".xds";
+            const auto bidx = arc->base_name_index();
+            const auto bit = bidx->by_name.find(key);
+            const auto rd = (bit != bidx->by_name.end()) ? arc->read(*bit->second) : arc->read("Textures/" + key);
+            auto xr = (rd.ok() && !rd.data.empty()) ? fh1::decode_xds(rd.data, false) : fh1::XdsResult{};
+            if (!xr.levels.empty() && xr.levels[0].width > 0 && xr.levels[0].height > 0 &&
+                xr.levels[0].rgba.size() == size_t(xr.levels[0].width) * xr.levels[0].height * 4u) {
+              bake::Texture bt;
+              bt.format = bake::TextureFormat::kRgba8;
+              bt.levels.push_back({xr.levels[0].width, xr.levels[0].height, std::move(xr.levels[0].rgba)});
+              GpuTexture gt{};
+              std::string terr;
+              VkDescriptorSet ds = VK_NULL_HANDLE;
+              if (upload_texture(&bt, true, gt, terr) && create_world_single_set(gt.view, ds, terr)) {
+                pgeo_textures_[chosen] = gt;
+                pgeo_tex_sets_[chosen] = ds;
+                pgeo_tex_set = ds;
+              } else {
+                r_.destroy_image(gt);
               }
             }
           }
         }
       }
 
-      // Build an indexed DEVICE_LOCAL mesh directly from sm.vertices / sm.indices (4-5x fewer
-      // vertices and VRAM bandwidth than duplicating unindexed triangles in HOST_COHERENT RAM).
-      std::vector<WorldVertex> verts;
-      verts.resize(sm.vertices.size());
+      std::vector<WorldVertex> verts(sm.vertices.size());
       float max_r2 = 0.25f;
       for (size_t vi = 0; vi < sm.vertices.size(); ++vi) {
         const auto& sv = sm.vertices[vi];
-        const float px = sv.pos[0] - b_cx;
-        const float py = sv.pos[1] - b_cy;
-        const float pz = sv.pos[2] - b_cz;
+        const float px = sv.pos[0] - b_cx, py = sv.pos[1] - b_cy, pz = sv.pos[2] - b_cz;
         max_r2 = std::max(max_r2, px * px + py * py + pz * pz);
         const float v_h = std::clamp((sv.pos[1] - b_min_y) / b_h, 0.0f, 1.0f);
         const float v_ang = std::atan2(pz, px);
@@ -1346,30 +1346,23 @@ void Showroom::set_pgeo_instances(const std::vector<world::AnimatedPgeoInstance>
         } else if (inst.is_balloon_flame) {
           rgba = {255, 180, 52, 170};
         } else if (inst.is_balloon_basket) {
-          rgba = (v_h < 0.11f) ? std::array<uint8_t, 4>{154, 108, 62, 255}
-                               : std::array<uint8_t, 4>{76, 70, 64, 255};
-        } else if (inst.is_stage_light_beam) {
-          rgba = {inst.primary_rgb[0], inst.primary_rgb[1], inst.primary_rgb[2], 24};
+          rgba = (v_h < 0.11f) ? std::array<uint8_t, 4>{154, 108, 62, 255} : std::array<uint8_t, 4>{76, 70, 64, 255};
+        } else if (is_beam) {
+          rgba = {inst.primary_rgb[0], inst.primary_rgb[1], inst.primary_rgb[2], 48};
         } else {
-          const auto& col = (v_h < 0.14f && inst.category == world::AnimatedPgeoCategory::kBalloon)
-                                ? std::array<uint8_t, 3>{152, 108, 64}
-                                : ((band % 3 == 0) ? inst.primary_rgb
-                                                   : ((band % 3 == 1) ? inst.secondary_rgb : inst.accent_rgb));
+          const auto& col =
+              (v_h < 0.14f && inst.category == world::AnimatedPgeoCategory::kBalloon)
+                  ? std::array<uint8_t, 3>{152, 108, 64}
+                  : ((band % 3 == 0) ? inst.primary_rgb : ((band % 3 == 1) ? inst.secondary_rgb : inst.accent_rgb));
           rgba = {col[0], col[1], col[2], 255};
         }
         WorldVertex& o = verts[vi];
-        o.position[0] = px;
-        o.position[1] = py;
-        o.position[2] = pz;
+        o.position[0] = px, o.position[1] = py, o.position[2] = pz;
         o.normal[0] = fast_snorm8(sv.normal[0]);
         o.normal[1] = fast_snorm8(sv.normal[1]);
         o.normal[2] = fast_snorm8(sv.normal[2]);
-        o.uv0[0] = sv.uv[0];
-        o.uv0[1] = sv.uv[1];
-        o.colour[0] = rgba[0];
-        o.colour[1] = rgba[1];
-        o.colour[2] = rgba[2];
-        o.colour[3] = rgba[3];
+        o.uv0[0] = sv.uv[0], o.uv0[1] = sv.uv[1];
+        o.colour[0] = rgba[0], o.colour[1] = rgba[1], o.colour[2] = rgba[2], o.colour[3] = rgba[3];
       }
       std::vector<uint16_t> idxs;
       idxs.reserve(tri_count * 3u);
@@ -1387,9 +1380,9 @@ void Showroom::set_pgeo_instances(const std::vector<world::AnimatedPgeoInstance>
       gpu_mesh.vertex_count = uint32_t(verts.size());
       gpu_mesh.index_count = uint32_t(idxs.size());
       gpu_mesh.bounds_radius = std::sqrt(max_r2) + 0.5f;
-      gpu_mesh.alpha_blend = inst.is_balloon_flame || inst.is_stage_light_beam;
+      gpu_mesh.alpha_blend = inst.is_balloon_flame || is_beam;
       gpu_mesh.is_balloon_flame = inst.is_balloon_flame;
-      gpu_mesh.is_stage_light_beam = inst.is_stage_light_beam;
+      gpu_mesh.is_stage_light_beam = is_beam;
       gpu_mesh.tex_set = pgeo_tex_set;
       if (!r_.upload_buffer(verts.data(), verts.size() * sizeof(WorldVertex), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
                             gpu_mesh.vb) ||
@@ -1405,11 +1398,9 @@ void Showroom::set_pgeo_instances(const std::vector<world::AnimatedPgeoInstance>
     ad.mesh = &it->second;
     std::memcpy(ad.model, inst.model, sizeof ad.model);
     ad.pulse = inst.pulse;
-    (void)clamp_u8;
     pgeo_active_draws_.push_back(ad);
   }
 }
-
 
 void Showroom::prepare_spectators() {
   if (!vfx_ready_ || !spectator_set_ || !spectator_buf_.ready() || !spectator_anim_.catalog().has_3d_spectators()) {
@@ -1735,14 +1726,18 @@ void Showroom::record_debris_pass(VkCommandBuffer cmd, bool blended) {
         }
       }
       if (!vis) continue;
+      const bool is_beam = ad.mesh->is_stage_light_beam;
       bind_pipe(use_alpha ? alpha_pipe : op_pipe);
       const bool has_tex = ad.mesh->tex_set != VK_NULL_HANDLE;
       bind_pgeo_set(has_tex ? ad.mesh->tex_set : world_white_set_);
-      ppc.params[0] = use_alpha ? 2.0f : 0.0f;  // kAlpha for flames/stage beams, kOpaque for rigid props
-      ppc.params[1] = has_tex ? 1.0f : 65536.0f;  // kFlagTextured when real .xds bound, else kFlagVertexLit
+      ppc.params[0] = is_beam ? 3.0f : (use_alpha ? 2.0f : 0.0f);  // kAdditive beams, kAlpha flames, kOpaque props
+      ppc.params[1] = has_tex ? 1.0f : 65536.0f;
       if (ad.mesh->is_balloon_flame) {
         ppc.tint[0] = ppc.tint[1] = ad.pulse;
-        ppc.tint[2] = 1.0f;
+        ppc.tint[2] = ppc.tint[3] = 1.0f;
+      } else if (is_beam) {
+        const float nf = std::clamp((frame_.sky_color[3] - 0.08f) / 0.28f, 0.0f, 1.0f) * ad.pulse;
+        ppc.tint[0] = ppc.tint[1] = ppc.tint[2] = nf;
         ppc.tint[3] = 1.0f;
       } else {
         ppc.tint[0] = ppc.tint[1] = ppc.tint[2] = ppc.tint[3] = 1.0f;
@@ -1791,7 +1786,6 @@ void Showroom::record_debris_pass(VkCommandBuffer cmd, bool blended) {
     }
   }
 }
-
 
 void Showroom::record_skidmarks_draw(VkCommandBuffer cmd) {
   if (!vfx_ready_ || !skid_pipe_ || (skid_asphalt_count_ == 0 && skid_rut_count_ == 0)) return;
@@ -2181,6 +2175,5 @@ void step_detached_car_parts(const void* owner_key, float dt, const drive::Groun
     showroom.set_detached_part_transform(pk, active_mask[pk], active_mask[pk] ? xforms[pk] : nullptr);
   }
 }
-
 
 }  // namespace carview

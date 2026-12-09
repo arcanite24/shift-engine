@@ -788,7 +788,7 @@ bool TrackPostConfig::load_xml(const std::string& xml_text) {
     white_night = f->num("whiteNight", white_night);
     const int ver = int(f->num("Version", 1.0f));
     const float exp_d = f->num("exposure", filmic_exposure), exp_n = f->num("exposureNight", exp_d);
-    filmic_exposure = (ver >= 2) ? std::log2(std::max(0.05f, exp_d)) : exp_d;
+    filmic_exposure = exp_d;
     filmic_exposure_night = (ver >= 2) ? std::log2(std::max(0.05f, exp_n)) : exp_n;
     const char* keys[6] = {"shoulderStrength", "linearStrength", "linearAngle",
                            "toeStrength",      "toeNumerator",   "toeDenominator"};
