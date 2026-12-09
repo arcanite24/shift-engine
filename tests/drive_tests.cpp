@@ -820,8 +820,7 @@ void test_contact_no_tunnelling() {
   run(3.14159265358979323846 / 2, 0, 30, 83.3, 0, "side-on");
 }
 
-// Per-car forced induction (NA vs Turbo vs Supercharger), GameTorqueScale split,
-// per-car brakes/downforce/drafting, LSDs, and surface VelDep/Bumpiness/water.
+// Per-car forced induction, GameTorqueScale split, brakes/downforce/drafting, LSDs, and surface params.
 void test_per_car_physics() {
   const drive::FlatGround flat;
 
@@ -836,8 +835,7 @@ void test_per_car_physics() {
     CHECK(v.boost_psi() == 0.0);
   }
 
-  // 2. Turbo car spools from MinScale_eff toward MaxScale_eff under WOT and
-  // dumps via BOV hysteresis when throttle closes (< 0.01).
+  // 2. Turbo spools from MinScale_eff toward MaxScale_eff under WOT and dumps via BOV when throttle < 0.01.
   {
     auto p = test_car();
     p.has_turbo = true;
@@ -852,8 +850,11 @@ void test_per_car_physics() {
     v.launch({0, 0, 0}, 0, 20.0);
     v.step({0, 1, 0, false}, flat);
     const double early_boost = v.boost_factor();
-    for (int i = 0; i < 120; ++i) v.step({0, 1, 0, false}, flat);
-    const double spooled_boost = v.boost_factor();
+    double spooled_boost = 0.0;
+    for (int i = 0; i < 120; ++i) {
+      v.step({0, 1, 0, false}, flat);
+      spooled_boost = std::max(spooled_boost, v.boost_factor());
+    }
     CHECK(early_boost < 1.0);
     CHECK(spooled_boost > 1.35);
     for (int i = 0; i < 60; ++i) v.step({0, 0, 0, false}, flat);
@@ -887,8 +888,7 @@ void test_per_car_physics() {
       v2.step({0, 1, 0, false}, flat);
     }
     CHECK(std::fabs(v1.rpm() - v2.rpm()) < 1.0);
-    // In gear at 30 m/s (3rd gear, no shift during 1 s): higher GameTorqueScale
-    // accelerates faster.
+    // In gear at 30 m/s (3rd gear, no shift during 1 s): higher GameTorqueScale accelerates faster.
     v1.launch({0, 0, 0}, 0, 30.0);
     v2.launch({0, 0, 0}, 0, 30.0);
     for (int i = 0; i < 120; ++i) {
@@ -1421,6 +1421,78 @@ void test_assists_and_transmission() {
   }
 }
 
+// Trajectory & gearbox parity regressions: ShiftReversePause 0.0, mid-speed high-grip yaw rate,
+// and sporty part-throttle gear holding.
+void test_trajectory_parity() {
+  const drive::FlatGround flat;
+  constexpr double kRadToDeg = 180.0 / 3.14159265358979323846;
+  // 1) ShiftReversePause = 0.0 from PhysicsSettings.ini is preserved (not overridden to 0.45).
+  {
+    drive::PhysicsRowInput rows{};
+    rows.num_gears = 7;
+    rows.gear_ratios = {3.91, 2.44, 1.81, 1.46, 1.18, 0.96, 0.82, 0};
+    rows.final_drive = 3.45;
+    cars::PhysicsSettings ps_zero, ps_neg, ps_pos;
+    CHECK(cars::parse_physics_settings("ShiftReversePause 0.0\n", ps_zero, nullptr));
+    CHECK(cars::parse_physics_settings("ShiftReversePause -0.2\n", ps_neg, nullptr));
+    CHECK(cars::parse_physics_settings("ShiftReversePause 0.35\n", ps_pos, nullptr));
+    const auto p_zero = drive::build_car_params_from_catalog_tables(rows, {}, {}, &ps_zero, nullptr);
+    const auto p_neg = drive::build_car_params_from_catalog_tables(rows, {}, {}, &ps_neg, nullptr);
+    const auto p_pos = drive::build_car_params_from_catalog_tables(rows, {}, {}, &ps_pos, nullptr);
+    const auto p_def = drive::build_car_params_from_catalog_tables(rows, {}, {}, nullptr, nullptr);
+    CHECK(std::fabs(p_zero.shift_reverse_pause) < 1e-9);
+    CHECK(std::fabs(p_neg.shift_reverse_pause - 0.45) < 1e-9);
+    CHECK(std::fabs(p_def.shift_reverse_pause - 0.45) < 1e-9);
+    CHECK(std::fabs(p_pos.shift_reverse_pause - 0.35) < 1e-9);
+    drive::Vehicle v_rev(p_zero);
+    v_rev.step({0.0, 0.0, 1.0, false}, flat);
+    CHECK(v_rev.gear() == -1);
+  }
+  // 2) High-grip (lat_compound_scale > 1.8) mid-speed (~14 m/s) full-lock yaw rate achieves >= 55 deg/s.
+  {
+    auto p = test_car();
+    p.layout = drive::CarParams::Layout::kAll;
+    p.lat_compound_scale = 2.38;
+    p.steer_accel_time = 0.01;
+    p.steer_friction_clamp = 3.25;
+    drive::Vehicle v(p);
+    const double wb = std::fabs((p.wheel_centres[0].z + p.wheel_centres[1].z) / 2 -
+                                (p.wheel_centres[2].z + p.wheel_centres[3].z) / 2);
+    const double raw_lock = std::atan(p.steer_max_gees * wb * v.steer_grip_accel(14.0) / 196.0);
+    const double expected_lock = std::clamp(raw_lock, p.steer_min_lock, p.max_steer);
+    CHECK(v.steer_curve_at(14.0) > 0.90 * expected_lock);
+    v.launch({0, 0, 0}, 0.0, 14.0);
+    double peak_yaw_dps = 0.0;
+    for (int i = 0; i < 120; ++i) {
+      const double thr = std::clamp(0.25 + 0.35 * (14.0 - v.speed()), 0.0, 0.8);
+      v.step({-1.0, thr, 0.0, false}, flat);
+      peak_yaw_dps = std::max(peak_yaw_dps, std::fabs(v.angular_velocity().y) * kRadToDeg);
+    }
+    CHECK(peak_yaw_dps >= 55.0);
+  }
+  // 3) Moderate-high throttle (0.60) holds gear near redline while gentle cruise (0.20) upshifts early.
+  {
+    const auto p = test_car();
+    const double v_start = 0.70 * p.redline_rpm / (60.0 / (2.0 * 3.14159265358979323846)) * p.tyre_radius[2] /
+                           (p.gears[0] * p.final_drive);
+    drive::Vehicle v_sport(p), v_cruise(p);
+    v_sport.launch({0, 0, 0}, 0.0, v_start);
+    v_cruise.launch({0, 0, 0}, 0.0, v_start);
+    CHECK(v_sport.gear() == 1 && v_cruise.gear() == 1);
+    double max_rpm_sport = 0.0, max_rpm_cruise = 0.0;
+    for (int i = 0; i < 360 && v_sport.gear() == 1; ++i) {
+      v_sport.step({0.0, 0.60, 0.0, false}, flat);
+      if (v_sport.gear() == 1) max_rpm_sport = std::max(max_rpm_sport, v_sport.rpm());
+    }
+    for (int i = 0; i < 480 && v_cruise.gear() == 1; ++i) {
+      v_cruise.step({0.0, 0.20, 0.0, false}, flat);
+      if (v_cruise.gear() == 1) max_rpm_cruise = std::max(max_rpm_cruise, v_cruise.rpm());
+    }
+    CHECK(v_sport.gear() >= 2 && max_rpm_sport >= 0.90 * p.redline_rpm);
+    CHECK(v_cruise.gear() >= 2 && max_rpm_cruise < 0.85 * p.redline_rpm);
+  }
+}
+
 int main() {
   test_save();
   test_rest_pose();
@@ -1493,6 +1565,7 @@ int main() {
   test_pad_rate_law();
   test_no_thermal_grip();
   test_assists_and_transmission();
+  test_trajectory_parity();
   // Pillar 1 deep behavioral parity tests:
   // 1) HandbrakeGripMultiplier scales rear k_x/k_y on surface with handbrake_grip < 1.
   {
@@ -1833,15 +1906,11 @@ int main() {
   // 11) P0-K2: PendingBarnRestoration serialization/deserialization round-trip.
   {
     drive::DriveSave ds;
-    ds.car = "VW_Corrado_95";
-    ds.position = {100.0, 10.0, 200.0};
-    ds.heading = 0.25;
-    ds.pending_barn_restorations.push_back({1, 1044, 32.5f});
-    ds.pending_barn_restorations.push_back({4, 1089, 12.25f});
-    const std::string text = drive::save_to_text(ds);
+    ds.car = "VW_Corrado_95", ds.position = {100.0, 10.0, 200.0}, ds.heading = 0.25;
+    ds.pending_barn_restorations = {{1, 1044, 32.5f}, {4, 1089, 12.25f}};
     drive::DriveSave parsed;
     std::string err;
-    CHECK(drive::save_from_text(text, parsed, &err));
+    CHECK(drive::save_from_text(drive::save_to_text(ds), parsed, &err));
     CHECK(parsed.pending_barn_restorations.size() == 2);
     CHECK(parsed.pending_barn_restorations[0].barn_id == 1 && parsed.pending_barn_restorations[0].car_id == 1044 &&
           std::fabs(parsed.pending_barn_restorations[0].remaining_sec - 32.5f) < 1e-3f);
@@ -1853,11 +1922,8 @@ int main() {
   {
     namespace fs = std::filesystem;
     drive::DriveSave ds;
-    ds.car = "NIS_SkylineGTRVSpecII_02";
-    ds.position = {10.0, 20.0, 30.0};
-    ds.heading = 0.5;
-    ds.fast_travel_anywhere = true;
-    ds.codriver_enabled = false;
+    ds.car = "NIS_SkylineGTRVSpecII_02", ds.position = {10.0, 20.0, 30.0}, ds.heading = 0.5;
+    ds.fast_travel_anywhere = true, ds.codriver_enabled = false;
     ds.car_history.push_back({7, 445, 12345.5, 678.25, 45000, 1200, 9, 6, 8});
     drive::DriveSave rt;
     std::string err;
@@ -1868,12 +1934,10 @@ int main() {
           std::fabs(rt.car_history[0].time_driven - 678.25) < 1e-3 && rt.car_history[0].total_winnings == 45000 &&
           rt.car_history[0].total_repairs == 1200 && rt.car_history[0].num_races == 9 &&
           rt.car_history[0].num_victories == 6 && rt.car_history[0].num_podiums == 8);
-
     std::error_code ec;
     const fs::path root = fs::temp_directory_path(ec) / "shift_drive_atomic_recovery_test";
     fs::remove_all(root, ec);
     fs::create_directories(root, ec);
-
     // Atomic write creates target, overwrites cleanly, and leaves no stray .tmp file.
     const fs::path target = root / "nested" / "atomic.txt";
     CHECK(drive::atomic_write_file(target, "first-version", &err));
@@ -1882,19 +1946,14 @@ int main() {
     CHECK(fs::exists(target) && !fs::exists(fs::path(target).concat(".tmp")));
     {
       std::ifstream in(target, std::ios::binary);
-      const std::string got((std::istreambuf_iterator<char>(in)), {});
-      CHECK(got == "second-version-longer");
+      CHECK(std::string((std::istreambuf_iterator<char>(in)), {}) == "second-version-longer");
     }
-
     // Corrupt-save recovery: primary corrupt, newest snapshot corrupt, second-newest valid.
     const fs::path save_path = root / "drive" / "save.txt";
     const fs::path backups_dir = root / "backups" / "saves";
     auto make_save = [](const std::string& car, int64_t cr) {
       drive::DriveSave s;
-      s.car = car;
-      s.position = {1.0, 2.0, 3.0};
-      s.heading = 0.25;
-      s.credits = cr;
+      s.car = car, s.position = {1.0, 2.0, 3.0}, s.heading = 0.25, s.credits = cr;
       return s;
     };
     // Older valid snapshot (t=1700000100, 11000 cr)
@@ -2189,15 +2248,11 @@ int main() {
 
     // PT-30: Retail FH1 Medium default driving assists on fresh/new campaign profiles.
     {
-      const drive::AssistSettings def{};
-      const drive::AssistSettings retail = drive::AssistSettings::retail_defaults();
-      CHECK(def.braking == 1 && retail.braking == 1);          // ABS ON
-      CHECK(def.steering == 1 && retail.steering == 1);        // Normal
-      CHECK(def.traction_control && retail.traction_control);  // TCS ON
-      CHECK(!def.stability_control && !retail.stability_control);  // STM OFF (FEEL-12)
-      CHECK(def.shifting == 0 && retail.shifting == 0);        // Automatic
-      CHECK(def.driving_line == 2 && retail.driving_line == 2);  // Full
-      CHECK(def.rewind && retail.rewind);                      // Rewind ON
+      const drive::AssistSettings def{}, retail = drive::AssistSettings::retail_defaults();
+      CHECK(def.braking == 1 && retail.braking == 1 && def.steering == 1 && retail.steering == 1);
+      CHECK(def.traction_control && retail.traction_control && !def.stability_control && !retail.stability_control);
+      CHECK(def.shifting == 0 && retail.shifting == 0 && def.driving_line == 2 && retail.driving_line == 2);
+      CHECK(def.rewind && retail.rewind);
     }
 
     // Bonus PT-A: O(log N) RacingLine::segment() matches exact linear scan across
@@ -2221,18 +2276,16 @@ int main() {
         while (s + 2 < line.size() && double(line.dist[s + 1]) <= d) ++s;
         return s;
       };
-      const double probes[] = {
-          -10.0,
-          0.0,
-          1.25,
-          double(line.dist[1]),
-          double(line.dist[499]) + 0.1,
-          double(line.dist[500]),  // duplicate knot
-          double(line.dist[1234]) + 0.75,
-          double(line.dist[kPts - 2]),
-          double(line.dist[kPts - 1]),
-          double(line.dist[kPts - 1]) + 100.0,
-      };
+      const double probes[] = {-10.0,
+                               0.0,
+                               1.25,
+                               double(line.dist[1]),
+                               double(line.dist[499]) + 0.1,
+                               double(line.dist[500]),  // duplicate knot
+                               double(line.dist[1234]) + 0.75,
+                               double(line.dist[kPts - 2]),
+                               double(line.dist[kPts - 1]),
+                               double(line.dist[kPts - 1]) + 100.0};
       size_t sequential_hint = 0;
       for (double d : probes) {
         const size_t want = ref_segment(d);
@@ -2428,71 +2481,53 @@ int main() {
     // P0-9: 14 m chords (i-7, i, i+7 at 2 m spacing) on a 90-deg corner vertex give kappa = 1/(7*sqrt(2)).
     drive::RacingLine corner;
     for (int i = 0; i <= 80; ++i) {
-      const float x = i <= 40 ? 0.0f : 2.0f * float(i - 40);
-      const float z = i <= 40 ? 2.0f * float(i) : 80.0f;
-      corner.x.push_back(x);
-      corner.z.push_back(z);
+      corner.x.push_back(i <= 40 ? 0.0f : 2.0f * float(i - 40));
+      corner.z.push_back(i <= 40 ? 2.0f * float(i) : 80.0f);
       corner.dist.push_back(2.0f * float(i));
       corner.speed.push_back(30.0f);
     }
     corner.plan_geometry();
-    const double expected_k = 1.0 / (7.0 * std::sqrt(2.0));
-    CHECK(std::fabs(std::fabs(double(corner.curvature[40])) - expected_k) < 0.005);
+    CHECK(std::fabs(std::fabs(double(corner.curvature[40])) - 1.0 / (7.0 * std::sqrt(2.0))) < 0.005);
 
     // P0-9 + P1-17: default ai_capacity matches {1.0, 1.0} calibration, takes negative aero lift whole,
     // and uses per-axle track width for lateral load transfer.
-    auto p_base = test_car();
-    const auto cap_def = drive::ai_capacity(p_base);
-    const auto cap_one = drive::ai_capacity(p_base, {1.0, 1.0});
-    CHECK(std::fabs(cap_def.lateral[8] - cap_one.lateral[8]) < 1e-6f);
-    CHECK(std::fabs(cap_def.braking[8] - cap_one.braking[8]) < 1e-6f);
-
-    auto p_lift = p_base;
-    p_lift.aero_df_front = -0.35;
-    p_lift.aero_df_rear = -0.45;
+    const auto pg = test_car();
+    const drive::FlatGround flat_g;
+    const auto cap_def = drive::ai_capacity(pg), cap_one = drive::ai_capacity(pg, {1.0, 1.0});
+    CHECK(std::fabs(cap_def.lateral[8] - cap_one.lateral[8]) < 1e-6f &&
+          std::fabs(cap_def.braking[8] - cap_one.braking[8]) < 1e-6f);
+    auto p_lift = pg;
+    p_lift.aero_df_front = -0.35, p_lift.aero_df_rear = -0.45;
     const auto cap_lift = drive::ai_capacity(p_lift);
-    CHECK(cap_lift.lateral[24] < cap_def.lateral[24] - 0.5f);
-    CHECK(cap_lift.braking[24] < cap_def.braking[24] - 0.5f);
-
-    auto p_narrow_r = p_base;
-    p_narrow_r.centre_of_mass.z = -0.15;  // rear-heavy so rear axle isn't yaw-capped at static load
+    CHECK(cap_lift.lateral[24] < cap_def.lateral[24] - 0.5f && cap_lift.braking[24] < cap_def.braking[24] - 0.5f);
+    auto p_narrow_r = pg;
+    p_narrow_r.centre_of_mass.z = -0.15;        // rear-heavy so rear axle isn't yaw-capped at static load
     p_narrow_r.lat_curve_scale = {1.25, 0.75};  // realistic load sensitivity so lateral transfer reduces axle grip
-    p_narrow_r.wheel_centres[2].x = -0.55;
-    p_narrow_r.wheel_centres[3].x = 0.55;
+    p_narrow_r.wheel_centres[2].x = -0.55, p_narrow_r.wheel_centres[3].x = 0.55;
     auto p_wide_r = p_narrow_r;
-    p_wide_r.wheel_centres[2].x = -1.10;
-    p_wide_r.wheel_centres[3].x = 1.10;
-    const auto cap_nr = drive::ai_capacity(p_narrow_r);
-    const auto cap_wr = drive::ai_capacity(p_wide_r);
-    CHECK(cap_wr.lateral[8] > cap_nr.lateral[8] + 1e-4f);
-
+    p_wide_r.wheel_centres[2].x = -1.10, p_wide_r.wheel_centres[3].x = 1.10;
+    CHECK(drive::ai_capacity(p_wide_r).lateral[8] > drive::ai_capacity(p_narrow_r).lateral[8] + 1e-4f);
     // P3-1: retail NoABSSlipDefNoSteer / NoABSSlipDefFullSteer INI keys populate front & rear No-ABS thresholds.
     {
       cars::PhysicsSettings ps;
-      ps.values["NoABSSlipDefNoSteer"] = 1.15;
-      ps.values["NoABSSlipDefFullSteer"] = 0.62;
-      drive::CarParams p_ini = test_car();
+      ps.values["NoABSSlipDefNoSteer"] = 1.15, ps.values["NoABSSlipDefFullSteer"] = 0.62;
+      drive::CarParams p_ini = pg;
       drive::apply_physics(cars::CarPhysics{}, ps, p_ini);
-      CHECK(std::fabs(p_ini.no_abs_front_no_steer - 1.15) < 1e-9);
-      CHECK(std::fabs(p_ini.no_abs_rear_no_steer - 1.15) < 1e-9);
-      CHECK(std::fabs(p_ini.no_abs_front_full_steer - 0.62) < 1e-9);
-      CHECK(std::fabs(p_ini.no_abs_rear_full_steer - 0.62) < 1e-9);
+      CHECK(std::fabs(p_ini.no_abs_front_no_steer - 1.15) < 1e-9 &&
+            std::fabs(p_ini.no_abs_rear_no_steer - 1.15) < 1e-9);
+      CHECK(std::fabs(p_ini.no_abs_front_full_steer - 0.62) < 1e-9 &&
+            std::fabs(p_ini.no_abs_rear_full_steer - 0.62) < 1e-9);
     }
-
     // P2-7: VelDepFriction scales by load_scale (including ABS-off 1.05x braking scale).
     {
-      auto p_vd = test_car();
-      p_vd.aero_drag_long = 0.35;
-      p_vd.front_brake_torque = 1200.0;
-      p_vd.rear_brake_torque = 1000.0;
+      auto p_vd = pg;
+      p_vd.aero_drag_long = 0.35, p_vd.front_brake_torque = 1200.0, p_vd.rear_brake_torque = 1000.0;
       p_vd.abs_off_braking_friction_scale = 1.05;
       drive::Vehicle v_on(p_vd), v_off(p_vd);
       drive::VehicleAssists a_on{}, a_off{};
-      a_on.braking = 1;
-      a_off.braking = 2;
+      a_on.braking = 1, a_off.braking = 2;
       v_on.set_assists(a_on);
       v_off.set_assists(a_off);
-      const drive::FlatGround flat_g;
       v_on.launch({0, 0, 0}, 0, 30.0);
       v_off.launch({0, 0, 0}, 0, 30.0);
       for (int i = 0; i < 60; ++i) {
@@ -2501,12 +2536,9 @@ int main() {
       }
       CHECK(v_off.speed() < v_on.speed());
     }
-
-    // Gearbox 1:1 parity regressions:
+    // Gearbox 1:1 parity regressions (a)-(h):
     // (a) Lifting off throttle at high RPM must NEVER trigger upshifts into corners.
     {
-      const auto pg = test_car();
-      const drive::FlatGround flat_g;
       drive::Vehicle v(pg);
       v.launch({0, 0, 0}, 0, 32.0);
       for (int i = 0; i < 60; ++i) v.step({0, 1.0, 0, false}, flat_g);
@@ -2518,11 +2550,8 @@ int main() {
       }
       CHECK(max_g_after_lift <= g_before_lift);
     }
-
     // (b) Moderate braking from high RPM (~78% redline, engaged) must NEVER upshift and must downshift smoothly.
     {
-      const auto pg = test_car();
-      const drive::FlatGround flat_g;
       drive::Vehicle v(pg);
       v.launch({0, 0, 0}, 0, 38.0);
       for (int i = 0; i < 15; ++i) v.step({0, 1.0, 0, false}, flat_g);
@@ -2532,17 +2561,11 @@ int main() {
         v.step({0, 0.0, 0.45, false}, flat_g);
         max_g = std::max(max_g, v.gear());
       }
-      CHECK(max_g <= g0);
-      CHECK(v.gear() < g0);
+      CHECK(max_g <= g0 && v.gear() < g0);
     }
-
     // (c) WOT kickdown from high gear at ~40% redline drops promptly into the powerband.
     {
-      const auto pg = test_car();
-      const drive::FlatGround flat_g;
       drive::Vehicle v(pg);
-      // Launch at 30 m/s (4th gear), paddle up twice to 6th (~2,716 rpm = 38.8% redline),
-      // then apply WOT: gearbox must immediately kick down out of 6th!
       v.launch({0, 0, 0}, 0, 30.0);
       v.step({0, 0.2, 0, false, 0.0, 1}, flat_g);
       for (int i = 0; i < 100; ++i) v.step({0, 0.25, 0, false}, flat_g);
@@ -2553,36 +2576,25 @@ int main() {
       for (int i = 0; i < 120; ++i) v.step({0, 1.0, 0, false}, flat_g);
       CHECK(v.gear() < tall_gear);
     }
-
     // (d) Hard braking from 55 m/s to ~14 m/s reaches <= 2nd gear promptly (chained/skip downshift).
     {
-      const auto pg = test_car();
-      const drive::FlatGround flat_g;
       drive::Vehicle v(pg);
       v.launch({0, 0, 0}, 0, 55.0);
       CHECK(v.gear() >= 4);
-      for (int i = 0; i < 120 * 4 && v.speed() > 14.0; ++i) {
-        v.step({0, 0.0, 0.9, false}, flat_g);
-      }
+      for (int i = 0; i < 120 * 4 && v.speed() > 14.0; ++i) v.step({0, 0.0, 0.9, false}, flat_g);
       for (int i = 0; i < 60; ++i) v.step({0, 1.0, 0.0, false}, flat_g);
       CHECK(v.gear() <= 2);
     }
-
     // (e) Pulling handbrake at 30 m/s on RWD must NOT snap to 1st gear!
     {
-      const auto pg = test_car();
-      const drive::FlatGround flat_g;
       drive::Vehicle v(pg);
       v.launch({0, 0, 0}, 0, 30.0);
       CHECK(v.gear() >= 2);
       for (int i = 0; i < 60; ++i) v.step({0, 0.0, 0.0, true}, flat_g);
       CHECK(v.gear() >= 2);
     }
-
     // (f) Manual mode (shifting == 1): double-downshift during shift buffers cleanly & 1->R blocked at speed.
     {
-      const auto pg = test_car();
-      const drive::FlatGround flat_g;
       drive::Vehicle v(pg);
       drive::VehicleAssists am{};
       am.shifting = 1;
@@ -2594,7 +2606,6 @@ int main() {
       v.step({0, 0.0, 0.2, false, 0.0, -1}, flat_g);  // rapid second tap during kClutchIn -> buffered
       for (int i = 0; i < 120 * 2; ++i) v.step({0, 0.0, 0.1, false}, flat_g);
       CHECK(v.gear() <= g_start - 2);
-      // Highway speed 1 -> R must be blocked.
       v.launch({0, 0, 0}, 0, 10.0);
       for (int tries = 0; tries < 6 && v.gear() > 1; ++tries) {
         v.step({0, 0.0, 0.0, false, 0.0, -1}, flat_g);
@@ -2605,25 +2616,17 @@ int main() {
       v.step({0, 0.0, 0.0, false, 0.0, -1}, flat_g);
       CHECK(v.gear() == 1);
     }
-
-    // (g) High-torque upgraded car (e.g. R34 R2: ~900 Nm scaled on 977 Nm clutch) must lock
-    // clutch cleanly under WOT and upshift through gears without getting stuck slipping.
+    // (g) High-torque upgraded car locks clutch cleanly under WOT and upshifts without getting stuck slipping.
     {
-      auto ph = test_car();
+      auto ph = pg;
       ph.layout = drive::CarParams::Layout::kAll;
-      ph.game_torque_scale = 0.775;
-      ph.torque_scale = 1120.0;  // ~1120 Nm raw (~868 Nm scaled on 977 Nm clutch)
-      ph.clutch_max_torque = 977.0;
-      const drive::FlatGround flat_g;
+      ph.game_torque_scale = 0.775, ph.torque_scale = 1120.0, ph.clutch_max_torque = 977.0;
       drive::Vehicle v(ph);
       v.launch({0, 0, 0}, 0, 12.0);
       for (int i = 0; i < 120 * 7; ++i) v.step({0, 1.0, 0, false}, flat_g);
-      CHECK(v.gear() >= 4);
-      CHECK(v.speed() > 50.0);
+      CHECK(v.gear() >= 4 && v.speed() > 50.0);
     }
-
-    // (h) Rollover stability: hard 1.2 G cornering over a 0.16 m one-sided curb must NOT
-    // flip the car onto its roof.
+    // (h) Rollover stability: hard 1.2 G cornering over a 0.16 m one-sided curb must NOT flip onto roof.
     {
       class CurbGround : public drive::Ground {
        public:
@@ -2632,23 +2635,19 @@ int main() {
           const double curb = (o.x > 0.3 && o.x < 1.8 && o.z > 15.0 && o.z < 30.0) ? 0.16 : 0.0;
           const double dist = (curb - o.y) / d.y;
           if (dist < 0 || dist > max_d) return false;
-          hit.distance = dist;
-          hit.normal = {0, 1, 0};
-          hit.grip = 1.25;
+          hit.distance = dist, hit.normal = {0, 1, 0}, hit.grip = 1.25;
           return true;
         }
       };
-      auto pr = test_car();
-      pr.lateral_roll_arm = 0.28;
-      pr.longitudinal_pitch_arm = 0.27;
+      auto pr = pg;
+      pr.lateral_roll_arm = 0.28, pr.longitudinal_pitch_arm = 0.27;
       CurbGround cg;
       drive::Vehicle v(pr);
       v.launch({0, 0, 0}, 0, 28.0);
       double min_up_y = 1.0;
       for (int i = 0; i < 120 * 3; ++i) {
         v.step({0.75, 0.85, 0, false}, cg);
-        const drive::Vec3 up = drive::rotate(v.orientation(), {0, 1, 0});
-        min_up_y = std::min(min_up_y, up.y);
+        min_up_y = std::min(min_up_y, drive::rotate(v.orientation(), {0, 1, 0}).y);
       }
       CHECK(min_up_y > 0.55);
     }

@@ -114,8 +114,11 @@ void draw_hub_landing(ui::List& l, const Fh2RetailMenuContext& ctx, const Fh2Gar
   if (tile_nodes.size() >= 1u) {
     if (const int st = sd.find("STATS", tile_nodes[0]); st >= 0) {
       sc.show(st, 1.0f);
-      const std::string done_s = std::to_string(std::max(0, ctx.championships_won));
-      const std::string max_s = std::to_string(std::max(1, ctx.championships_total));
+      const int ev_total = (ctx.hub_events_total > 0) ? ctx.hub_events_total : std::max(1, ctx.championships_total);
+      const int ev_done = (ctx.hub_events_total > 0) ? std::clamp(ctx.hub_events_completed, 0, ev_total)
+                                                     : std::max(0, ctx.championships_won);
+      const std::string done_s = std::to_string(ev_done);
+      const std::string max_s = std::to_string(ev_total);
       for (const auto& [nm, val] : std::array<std::pair<const char*, const char*>, 4>{{
                {"Stats_Title_Text", "EVENTS COMPLETE"},
                {"Stats_Completed_Number_Text", done_s.c_str()},

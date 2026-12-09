@@ -226,8 +226,8 @@ cars::PhysicsSettings catalog_settings(const cars::PhysicsSettings* supplied) {
   if (supplied) {
     for (const auto& [key, value] : supplied->values) {
       if (!usable(value)) continue;
-      // Preserve the near-stop reverse pause floor when a title INI ships ShiftReversePause 0.0.
-      if (key == "ShiftReversePause" && value <= 0.0) continue;
+      // Honor explicit ShiftReversePause = 0.0 from title INIs; ignore negative values.
+      if (key == "ShiftReversePause" && value < 0.0) continue;
       result.values[key] = value;
     }
   }

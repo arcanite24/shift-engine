@@ -395,7 +395,7 @@ void Fh2SessionDirector::update_world_map_cursor(GameSession& s, float dt_sec) {
   struct HubPin {
     std::string name;
     const char* sub1;
-    const char* sub2;
+    std::string sub2;
     double wx;
     double wz;
     int map_hub_idx;
@@ -407,8 +407,16 @@ void Fh2SessionDirector::update_world_map_cursor(GameSession& s, float dt_sec) {
   pins.reserve(kOrderedKeys.size() + cat.festival_hub_triggers.size());
   for (int i = 0; i < int(kOrderedKeys.size()); ++i) {
     if (const auto* h = cat.find_hub_by_key(kOrderedKeys[size_t(i)])) {
-      pins.push_back({shift::core::upper_ascii(h->display_name), "Destination Progress", "4/8 Events", h->position[0],
-                      h->position[2], i});
+      const int total = !h->event_ids.empty() ? int(h->event_ids.size()) : 8;
+      int done = 0;
+      if (fh2_session_ && !h->event_ids.empty()) {
+        const auto& done_ids = fh2_session_->road_trip().completed_championship_ids();
+        for (int64_t eid : h->event_ids)
+          if (done_ids.count(eid) > 0u) ++done;
+      }
+      pins.push_back({shift::core::upper_ascii(h->display_name), "Destination Progress",
+                      std::to_string(done) + "/" + std::to_string(total) + " Events", h->position[0], h->position[2],
+                      i});
     }
   }
   for (const auto& f : cat.festival_hub_triggers) {

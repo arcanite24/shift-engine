@@ -21,6 +21,14 @@ namespace {
 
 namespace fs = std::filesystem;
 
+bool pcm_has_audio_peak(const std::vector<float>& pcm) {
+  for (size_t i = 0; i < pcm.size(); i += 64u)
+    if (std::fabs(pcm[i]) > 1e-3f) return true;
+  for (float v : pcm)
+    if (std::fabs(v) > 1e-3f) return true;
+  return false;
+}
+
 void balance_single_exhaust_pan(audio::EngineSound& snd) {
   for (auto& g : snd.groups) {
     if (g.name != "ExhaustL") continue;
@@ -313,13 +321,15 @@ bool Fh2LiveAudioEngine::open(const fs::path& disc_root, const fs::path& cache_d
 
   load_anthem_acoustics(disc_root_, cache_dir_, spawn_pos);
   if (active_music_slot_.load(std::memory_order_acquire) < 0) {
-    const fs::path radio_fsb = disc_root_ / "media" / "audio" / "Radio" / "Radio_Music.fsb";
+    fs::path radio_fsb = disc_root_ / "media" / "audio" / "radio" / "Radio_Music.fsb";
+    if (!fs::is_regular_file(radio_fsb)) radio_fsb = disc_root_ / "media" / "audio" / "Radio" / "Radio_Music.fsb";
     if (fs::is_regular_file(radio_fsb)) {
-      for (uint32_t sub = 0u; sub < 8u; ++sub) {
+      static constexpr uint32_t kWorkshopSubs[] = {7u, 8u, 9u, 2u, 3u, 4u};
+      for (uint32_t sub : kWorkshopSubs) {
         auto pcm = std::make_shared<std::vector<float>>();
         int rate = 0;
         if (audio::decode_fsb_subsound_stereo(radio_fsb, sub, *pcm, rate, {}, cache_dir_) && pcm->size() >= 2u &&
-            rate > 0) {
+            rate > 0 && pcm_has_audio_peak(*pcm)) {
           install_music_pcm_locked(std::move(pcm), rate);
           break;
         }

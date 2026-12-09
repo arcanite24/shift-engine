@@ -2,7 +2,7 @@
   "game": "fh2",
   "name": "Forza Horizon 2 (Xbox 360)",
   "oracle_kind": "recomp",
-  "generated_at": "2026-12-09T16:28:04.188666+00:00",
+  "generated_at": "2026-12-09T19:41:41.921148+00:00",
   "verdict": "BROKEN_STABILITY",
   "headline_pct": 37.84,
   "behavioral_pct": 75.69,
@@ -31,42 +31,41 @@
         "verdict": "SMOKE ONLY (PARITY FAIL \u2014 GAPS OPEN)",
         "hard_fails": [],
         "gate_failures": [
-          "strict_visual_ms_ssim=0.4793 < 0.75",
-          "strict_visual_delta_e00=13.09 > 10.0",
-          "strict_audio_octave_delta=7.12dB > 6.0dB"
+          "strict_visual_ms_ssim=0.4713 < 0.75",
+          "strict_visual_delta_e00=14.97 > 10.0",
+          "strict_audio_envelope_corr=0.639 < 0.70",
+          "strict_audio_octave_delta=7.35dB > 6.0dB"
         ],
         "smoke_gate_failures": [],
-        "mean_ms_ssim": 0.4793,
-        "mean_ssim": 0.4722,
-        "mean_delta_e00": 13.09,
-        "audio_score_pct": 67.87,
-        "audio_lufs_delta_db": 0.021,
-        "audio_envelope_corr": 0.7446,
-        "audio_max_oct_band_delta_db": 7.117,
-        "generated_utc": "2026-12-09T16:17:10.118831+00:00"
+        "mean_ms_ssim": 0.4713,
+        "mean_ssim": 0.4663,
+        "mean_delta_e00": 14.97,
+        "audio_score_pct": 67.24,
+        "audio_lufs_delta_db": 0.232,
+        "audio_envelope_corr": 0.6395,
+        "audio_max_oct_band_delta_db": 7.35,
+        "generated_utc": "2026-12-09T19:27:44.788535+00:00"
       },
       "slice2_festival_hub": {
         "title": "Slice 2: Saved Profile Reload Continuity -> Sisteron Horizon Hub Approach & Menu",
         "passed": false,
         "strict_parity_passed": false,
-        "smoke_passed": false,
-        "verdict": "SLICE FAIL (HARD/SMOKE GAPS)",
-        "hard_fails": [
-          "cp02_saved_boot_loading: oracle_frame_black (luma=1.6)"
-        ],
+        "smoke_passed": true,
+        "verdict": "SMOKE ONLY (PARITY FAIL \u2014 GAPS OPEN)",
+        "hard_fails": [],
         "gate_failures": [
-          "strict_visual_ms_ssim=0.4544 < 0.75",
-          "strict_visual_delta_e00=18.42 > 10.0"
+          "strict_visual_ms_ssim=0.4870 < 0.75",
+          "strict_visual_delta_e00=16.94 > 10.0"
         ],
         "smoke_gate_failures": [],
-        "mean_ms_ssim": 0.4544,
-        "mean_ssim": 0.4529,
-        "mean_delta_e00": 18.42,
-        "audio_score_pct": 82.72,
-        "audio_lufs_delta_db": 2.313,
-        "audio_envelope_corr": 0.71,
-        "audio_max_oct_band_delta_db": 4.168,
-        "generated_utc": "2026-12-09T16:18:37.450630+00:00"
+        "mean_ms_ssim": 0.487,
+        "mean_ssim": 0.4858,
+        "mean_delta_e00": 16.94,
+        "audio_score_pct": 83.6,
+        "audio_lufs_delta_db": 2.199,
+        "audio_envelope_corr": 0.7196,
+        "audio_max_oct_band_delta_db": 4.033,
+        "generated_utc": "2026-12-09T19:39:55.186895+00:00"
       },
       "slice3_championship_race": {
         "title": "Slice 3: Sisteron Citadel Circuit Championship Race 1 Entry -> Grid -> Countdown -> Live 8-Car Race",
@@ -102,22 +101,22 @@
         "verdict": "SLICE FAIL (HARD/SMOKE GAPS)",
         "hard_fails": [],
         "gate_failures": [
-          "strict_visual_ms_ssim=0.4422 < 0.75",
-          "strict_visual_delta_e00=16.79 > 10.0",
-          "strict_audio_envelope_corr=0.481 < 0.70",
-          "strict_audio_octave_delta=13.50dB > 6.0dB"
+          "strict_visual_ms_ssim=0.4503 < 0.75",
+          "strict_visual_delta_e00=16.42 > 10.0",
+          "strict_audio_envelope_corr=0.443 < 0.70",
+          "strict_audio_octave_delta=12.19dB > 6.0dB"
         ],
         "smoke_gate_failures": [
-          "audio_octave_delta=13.50dB > 10.0dB"
+          "audio_octave_delta=12.19dB > 10.0dB"
         ],
-        "mean_ms_ssim": 0.4422,
-        "mean_ssim": 0.426,
-        "mean_delta_e00": 16.79,
-        "audio_score_pct": 59.89,
-        "audio_lufs_delta_db": 1.754,
-        "audio_envelope_corr": 0.481,
-        "audio_max_oct_band_delta_db": 13.503,
-        "generated_utc": "2026-12-09T16:22:07.103246+00:00"
+        "mean_ms_ssim": 0.4503,
+        "mean_ssim": 0.4394,
+        "mean_delta_e00": 16.42,
+        "audio_score_pct": 61.69,
+        "audio_lufs_delta_db": 2.582,
+        "audio_envelope_corr": 0.4426,
+        "audio_max_oct_band_delta_db": 12.187,
+        "generated_utc": "2026-12-09T19:32:41.485450+00:00"
       },
       "slice6_activities_rewind": {
         "title": "Slice 6: Live Freeroam Activities & Rewind \u2014 Nice Massena Fast Travel -> SPEEDCAMERA_004 Speed Trap & Autosave -> High-Speed Y Rewind & A Resume",
@@ -127,26 +126,26 @@
         "verdict": "SMOKE ONLY (PARITY FAIL \u2014 GAPS OPEN)",
         "hard_fails": [],
         "gate_failures": [
-          "strict_visual_ms_ssim=0.4136 < 0.75",
-          "strict_visual_delta_e00=18.41 > 10.0"
+          "strict_visual_ms_ssim=0.4380 < 0.75",
+          "strict_visual_delta_e00=14.24 > 10.0"
         ],
         "smoke_gate_failures": [],
-        "mean_ms_ssim": 0.4136,
-        "mean_ssim": 0.4194,
-        "mean_delta_e00": 18.41,
-        "audio_score_pct": 81.81,
-        "audio_lufs_delta_db": 2.638,
-        "audio_envelope_corr": 0.8339,
-        "audio_max_oct_band_delta_db": 3.259,
-        "generated_utc": "2026-12-09T16:24:55.792008+00:00"
+        "mean_ms_ssim": 0.438,
+        "mean_ssim": 0.453,
+        "mean_delta_e00": 14.24,
+        "audio_score_pct": 81.35,
+        "audio_lufs_delta_db": 1.904,
+        "audio_envelope_corr": 0.8345,
+        "audio_max_oct_band_delta_db": 3.718,
+        "generated_utc": "2026-12-09T19:35:36.546431+00:00"
       }
     },
-    "updated_utc": "2026-12-09T16:24:55.792008+00:00",
+    "updated_utc": "2026-12-09T19:39:55.186895+00:00",
     "slices_total": 7,
     "slices_passed": 0,
     "pass_rate_pct": 0.0,
-    "slices_smoke_passed": 5,
-    "smoke_pass_rate_pct": 71.43
+    "slices_smoke_passed": 6,
+    "smoke_pass_rate_pct": 85.71
   },
   "overall_archival_pct": 81.77,
   "overall_measured_pct": 75.69,
@@ -163,7 +162,7 @@
     "headline_pct": 37.84,
     "raw_archival_pct": 75.69,
     "live_slice_pass_rate_pct": 0.0,
-    "live_slice_smoke_pass_rate_pct": 71.43,
+    "live_slice_smoke_pass_rate_pct": 85.71,
     "tier0_passed": true,
     "tier0_reasons": [],
     "tier1_passed": false,

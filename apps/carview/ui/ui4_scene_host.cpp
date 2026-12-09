@@ -1,11 +1,13 @@
 #include "ui/ui4_gpu_bridge.h"
 
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <initializer_list>
 #include <unordered_map>
 #include <unordered_set>
 
+#include "screens/world_map_projection.h"
 #include "shift/core/string_utils.h"
 #include "titles/shared/forzatech_ui_codecs.h"
 
@@ -227,7 +229,6 @@ bool is_fullscreen_overlay_screen(MultiGameUiScreen screen) {
 bool MultiGameUi4Host::init(const shift::vfs::VirtualFileSystem& vfs, std::string_view game_id, std::string* error) {
   vfs_ = &vfs;
   game_id_ = lower_ascii(game_id);
-  use_satellite_map_overlay_ = title_uses_satellite_world_map_overlay(game_id_);
   last_cmds_.clear();
   last_cmd_count_ = 0;
   loading_defs_.clear();
@@ -387,30 +388,6 @@ bool MultiGameUi4Host::render_active(Renderer* renderer, Ui4GpuBridge& bridge, c
     return !out_ui.empty();
   }
 
-  if (use_satellite_map_overlay_ && active_screen_ == MultiGameUiScreen::kMapOrSeason && vfs_ != nullptr) {
-    const size_t map_idx = size_t(MultiGameUiScreen::kMapOrSeason);
-    if (slots_[map_idx].loaded && slots_[map_idx].runtime) {
-      step_and_emit_runtime(*slots_[map_idx].runtime, vm, dt, last_cmds_);
-      last_cmd_count_ = last_cmds_.size();
-    }
-    std::string_view active_hub;
-    for (const char* k : {"hub", "location", "track_name"}) {
-      if (auto hit = vm.strings.find(k); hit != vm.strings.end() && !hit->second.empty()) {
-        active_hub = hit->second;
-        break;
-      }
-    }
-    float px = 0.0f;
-    float pz = 0.0f;
-    if (auto it = vm.numbers.find("player_x"); it != vm.numbers.end()) px = it->second;
-    if (auto it = vm.numbers.find("player_z"); it != vm.numbers.end()) pz = it->second;
-
-    if (render_fh2_world_map(renderer, bridge, active_hub, px, pz, vm, fb_w, fb_h, out_ui)) {
-      if (last_cmd_count_ == 0u) last_cmd_count_ = out_ui.items().size();
-      return true;
-    }
-  }
-
   const size_t idx = size_t(active_screen_);
   if (idx >= kScreenCount || !slots_[idx].loaded || !slots_[idx].runtime) return false;
 
@@ -430,6 +407,44 @@ bool MultiGameUi4Host::render_active(Renderer* renderer, Ui4GpuBridge& bridge, c
   bridge.emit_to_ui_list(renderer, vfs_, slot.archive_vpath, last_cmds_, 1280.0f, 720.0f, dst_x, dst_y, dst_w, dst_h,
                          out_ui);
   return true;
+}
+
+namespace {
+constexpr WorldMapBounds kSouthernEuropeMapBounds{-7000.0, 20000.0, 1000.0, 12000.0};
+constexpr std::array<const char*, 6> kWorldMapHubNames = {
+    "Sisteron", "Saint-Martin", "Nice", "Castelletto", "San Giovanni", "Montellino",
+};
+}  // namespace
+
+bool fh2_map_world_to_uv(double wx, double wz, float& out_u, float& out_v) {
+  return world_to_map_uv(kSouthernEuropeMapBounds, wx, wz, out_u, out_v);
+}
+
+bool fh2_map_uv_to_world(float u, float v, double& out_wx, double& out_wz) {
+  return map_uv_to_world(kSouthernEuropeMapBounds, u, v, out_wx, out_wz);
+}
+
+const char* MultiGameUi4Host::fh2_map_hub_name(int idx) {
+  constexpr int kCount = int(kWorldMapHubNames.size());
+  int norm = idx % kCount;
+  if (norm < 0) norm += kCount;
+  return kWorldMapHubNames[size_t(norm)];
+}
+
+void MultiGameUi4Host::fh2_map_select_delta(int delta) {
+  constexpr int kCount = int(kWorldMapHubNames.size());
+  int next = (fh2_map_state_.selected_hub_idx + delta) % kCount;
+  if (next < 0) next += kCount;
+  fh2_map_state_.selected_hub_idx = next;
+}
+
+void MultiGameUi4Host::fh2_map_zoom_delta(float dz) {
+  fh2_map_state_.zoom = std::clamp(fh2_map_state_.zoom + dz, 1.0f, 2.6f);
+}
+
+void MultiGameUi4Host::fh2_map_pan_delta(float du, float dv) {
+  fh2_map_state_.pan_u = std::clamp(fh2_map_state_.pan_u + du, -0.35f, 0.35f);
+  fh2_map_state_.pan_v = std::clamp(fh2_map_state_.pan_v + dv, -0.35f, 0.35f);
 }
 
 }  // namespace carview

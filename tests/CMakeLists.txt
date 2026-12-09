@@ -769,7 +769,6 @@ if(SHIFT_BUILD_CARVIEW)
     ../apps/carview/ui/ui4_scene_emitter.cpp
     ../apps/carview/ui/ui4_scene_host.cpp
     ../apps/carview/ui/ui4_overlay_screens.cpp
-    ../apps/carview/titles/fh2/fh2_tach_and_map.cpp
     ../apps/carview/runtime/control_mapper.cpp)
   target_include_directories(multi_game_ui4_tests PRIVATE ../apps/carview)
   target_link_libraries(multi_game_ui4_tests PRIVATE carview_render shift_ui shift_vfs shift_forzatech360 shift_game_fh2)

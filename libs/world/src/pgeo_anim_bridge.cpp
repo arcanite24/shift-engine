@@ -56,12 +56,31 @@ const AnimatedPgeoObject* match_catalog_pgeo(const SpectatorCatalog& cat, const 
       if (ol.find(probe) != std::string::npos || probe.find(ol) != std::string::npos) return &obj;
     }
   }
-  if (key.find("ferris") != std::string::npos) return cat.find_pgeo("ferris");
-  if (key.find("laser") != std::string::npos) return cat.find_pgeo("lasers");
-  if (key.find("autoshow_lights") != std::string::npos) return cat.find_pgeo("autoshow_lights");
-  if (key.find("mainstage_lights") != std::string::npos) return cat.find_pgeo("mainstage_lights");
-  if (key.find("firework") != std::string::npos) return cat.find_pgeo("firework");
-  if (key.find("balloon") != std::string::npos) return cat.find_pgeo("balloon");
+  auto find_kw = [&](const char* needle, const char* target) -> const AnimatedPgeoObject* {
+    if (key.find(needle) == std::string::npos) return nullptr;
+    for (const auto& obj : cat.pgeo_objects) {
+      if (!obj.submeshes.empty() && shift::core::lower_ascii(obj.name).find(target) != std::string::npos) return &obj;
+    }
+    return cat.find_pgeo(target);
+  };
+  static constexpr std::pair<const char*, const char*> kFallbacks[] = {
+      {"ferris", "ferris"},
+      {"skymaster", "skymaster"},
+      {"equinox", "equinox"},
+      {"laser", "lasers"},
+      {"autoshow_lights", "autoshow_lights"},
+      {"mainstage_lights", "mainstage_lights"},
+      {"substage_lights", "substage_lights"},
+      {"smallfloorlightstrobe", "smallfloorlightstrobe"},
+      {"lightstrobe", "lightstrobe"},
+      {"constantglow", "constantglow"},
+      {"sparkcannon", "sparkcannon"},
+      {"firework", "firework"},
+      {"balloon", "balloon"},
+  };
+  for (const auto& [needle, target] : kFallbacks) {
+    if (const auto* hit = find_kw(needle, target)) return hit;
+  }
   return nullptr;
 }
 
@@ -134,6 +153,15 @@ void collect_kind5_anim(const fh1::PgeoTile& tile, const ResolvePgeoNameFn& reso
       gl.radius = is_main ? 3.2f : 1.8f;
       out.light_glows.push_back(gl);
       continue;
+    }
+    if (tlo.find("lightstrobe") != std::string::npos || tlo.find("sparkcannon") != std::string::npos) {
+      const bool is_spark = (tlo.find("sparkcannon") != std::string::npos);
+      const bool is_floor = (tlo.find("smallfloor") != std::string::npos);
+      StreamedLightGlow gl{};
+      gl.pos = {inst.translation[0], inst.translation[1] + (is_floor ? 1.2f : 3.0f), inst.translation[2]};
+      gl.color = is_spark ? std::array<float, 3>{1.0f, 0.78f, 0.28f} : std::array<float, 3>{0.35f, 0.82f, 1.0f};
+      gl.radius = is_floor ? 1.4f : 2.2f;
+      out.light_glows.push_back(gl);
     }
     const float rx = inst.rows[0][0];
     const float rz = inst.rows[0][2];

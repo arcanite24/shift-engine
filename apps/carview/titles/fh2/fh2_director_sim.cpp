@@ -94,8 +94,9 @@ bool Fh2SessionDirector::override_player_drive_input(GameSession& s, const drive
       s.sys.vehicles.empty()) {
     return false;
   }
+  constexpr double kArrivalHandoffMaxS = 9.0;
   if (raw_in.throttle > 0.08 || raw_in.brake > 0.08 || raw_in.handbrake || std::fabs(raw_in.steer) > 0.15 ||
-      arrival_handoff_elapsed_s_ >= 9.0) {
+      arrival_handoff_elapsed_s_ >= kArrivalHandoffMaxS) {
     arrival_handoff_active_ = false;
     return false;
   }
@@ -107,8 +108,7 @@ bool Fh2SessionDirector::override_player_drive_input(GameSession& s, const drive
   const double fx = (flen > 1e-4) ? (fwd3.x / flen) : 0.0;
   const double fz = (flen > 1e-4) ? (fwd3.z / flen) : 1.0;
 
-  double steer = 0.0;
-  double curv = 0.0;
+  double steer = 0.0, curv = 0.0;
   const traffic::Roads* roads_ptr = active_roads_for_surface();
   if (roads_ptr && !roads_ptr->roads().empty()) {
     const auto& fest = shift::games::fh2::Fh2FlowController::kFestivalDestinationHub;
@@ -117,8 +117,7 @@ bool Fh2SessionDirector::override_player_drive_input(GameSession& s, const drive
     bool used_roads = false;
     sample_fh2_nav_forward_chain(roads_ptr, p, fx, fz, true, fest[0], fest[2], 90.0, 4.0, path, unused_phase,
                                  used_roads);
-    Fh2GpsPathSample tgt_near{};
-    Fh2GpsPathSample tgt_far{};
+    Fh2GpsPathSample tgt_near{}, tgt_far{};
     if (used_roads && eval_fh2_path_at_s(path, 12.0, tgt_near)) {
       const auto rgt = traffic::right_of(fx, fz);
       auto signed_angle_to = [&](const Fh2GpsPathSample& t) {
@@ -132,18 +131,17 @@ bool Fh2SessionDirector::override_player_drive_input(GameSession& s, const drive
       curv = std::max(std::fabs(a_near), std::fabs(a_far));
     }
   }
-  // Match retail FH2's Castelletto arrival pace (160 km/h cruise) until manual control.
-  constexpr double kArrivalCruiseMps = 44.45;
-  const double sharp_curv = std::max(0.0, curv - 0.28);
-  const double target_mps = std::clamp(kArrivalCruiseMps / (1.0 + 0.85 * sharp_curv), 32.0, kArrivalCruiseMps);
+  // Match retail FH2's Castelletto arrival pace (~158 km/h in Gear 3) with smooth pre-handoff coast.
+  constexpr double kArrivalCruiseMps = 44.0;
+  const double bend = std::max(0.0, curv - 0.16);
+  const double target_mps = std::clamp(kArrivalCruiseMps / (1.0 + 1.10 * bend), 32.0, kArrivalCruiseMps);
   const double spd = v.velocity().x * fx + v.velocity().z * fz;
+  const bool pre_handoff_coast = (arrival_handoff_elapsed_s_ >= kArrivalHandoffMaxS - 0.5) || (bend > 0.04);
   out_in = drive::Input{};
   out_in.steer = steer;
-  if (spd < target_mps - 1.5) {
-    out_in.throttle = 1.0;
-  } else if (spd < target_mps + 0.5) {
-    out_in.throttle = std::clamp(0.35 + (target_mps - spd) * 0.35, 0.10, 1.0);
-  } else if (sharp_curv > 0.12 && spd > target_mps + 2.5) {
+  if (!pre_handoff_coast && spd < target_mps) {
+    out_in.throttle = std::clamp(0.45 + (target_mps - spd) * 0.16, 0.0, 0.70);
+  } else if (bend > 0.12 && spd > target_mps + 2.5) {
     out_in.brake = std::clamp((spd - target_mps - 2.5) * 0.12, 0.0, 0.65);
   }
   return true;

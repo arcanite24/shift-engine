@@ -111,15 +111,11 @@ void populate_fh2_grid_rows(const GameSession& s, Fh2RetailMenuContext& mctx) {
   }
   std::sort(sorted_grid.begin(), sorted_grid.end(),
             [](const GridSortEntry& a, const GridSortEntry& b) { return a.row.place < b.row.place; });
-  mctx.grid_rows.reserve(n_grid);
-  mctx.grid_cars.reserve(n_grid);
-  mctx.grid_classes.reserve(n_grid);
-  mctx.grid_pis.reserve(n_grid);
+  mctx.grid_rows.reserve(n_grid), mctx.grid_cars.reserve(n_grid);
+  mctx.grid_classes.reserve(n_grid), mctx.grid_pis.reserve(n_grid);
   for (auto& e : sorted_grid) {
-    mctx.grid_rows.push_back(std::move(e.row));
-    mctx.grid_cars.push_back(std::move(e.car));
-    mctx.grid_classes.push_back(std::move(e.cls));
-    mctx.grid_pis.push_back(e.pi);
+    mctx.grid_rows.push_back(std::move(e.row)), mctx.grid_cars.push_back(std::move(e.car));
+    mctx.grid_classes.push_back(std::move(e.cls)), mctx.grid_pis.push_back(e.pi);
   }
 }
 
@@ -456,23 +452,27 @@ Fh2RetailMenuContext Fh2SessionDirector::build_retail_menu_ctx(const GameSession
   if (fh2_session_) {
     const auto hs = fh2_session_->hud_summary();
     mctx.wristband_tier = std::max(1, fh2_session_->progression().wristband_tier() + 1);
-    mctx.boards_smashed = hs.bonus_boards_smashed;
+    mctx.boards_smashed = hs.bonus_boards_smashed,
     mctx.boards_total = std::max(1, fh2_session_->collectibles().total_boards());
-    mctx.barns_found = hs.barns_collected;
-    mctx.barns_total = std::max(1, fh2_session_->collectibles().total_barns());
+    mctx.barns_found = hs.barns_collected, mctx.barns_total = std::max(1, fh2_session_->collectibles().total_barns());
     mctx.speed_traps_cleared = int(hs.speed_traps_cleared);
     mctx.speed_traps_total = int(fh2_session_->catalog().speed_activities.traps.size());
     if (!fh2_session_->catalog().championships.empty())
       mctx.championships_total = int(fh2_session_->catalog().championships.size());
+    if (const auto* hub = fh2_session_->catalog().find_hub_by_key(mctx.hub_name); hub && !hub->event_ids.empty()) {
+      const auto& done_ids = fh2_session_->road_trip().completed_championship_ids();
+      int hub_done = 0;
+      for (int64_t eid : hub->event_ids)
+        if (done_ids.count(eid) > 0u) ++hub_done;
+      mctx.hub_events_completed = hub_done, mctx.hub_events_total = int(hub->event_ids.size());
+    }
     const int64_t ft_cost = fh2_session_->fast_travel_cost_cr();
     mctx.fast_travel_free = (ft_cost <= 0) || (hs.fast_travel_boards_smashed >= 50);
     mctx.fast_travel_cost_cr = mctx.fast_travel_free ? 0 : ft_cost;
-    if (fh2_session_->navigation().ready() && !fh2_session_->navigation().roads().roads().empty()) {
+    if (fh2_session_->navigation().ready() && !fh2_session_->navigation().roads().roads().empty())
       mctx.nav_roads = &fh2_session_->navigation().roads();
-    }
-    if (race_ui_flow_.phase == Fh2RaceFlowPhase::kNone && fh2_session_->navigation().gps_navigator().active()) {
+    if (race_ui_flow_.phase == Fh2RaceFlowPhase::kNone && fh2_session_->navigation().gps_navigator().active())
       fh2_session_->navigation().gps_navigator().remaining_polyline(mctx.gps_route, 4000.0);
-    }
     append_fh2_map_pois(s, *fh2_session_, mctx);
   }
   mctx.hubs_unlocked = std::max(1, s.sys.game_shell.context().fh2_championships_done + 1);
@@ -517,8 +517,7 @@ Fh2RetailMenuContext Fh2SessionDirector::build_retail_menu_ctx(const GameSession
     mctx.post_race_xp_award = int64_t(pr.xp_earned);
     if (pr.best_lap_s > 0.0 && race_ui_flow_.phase == Fh2RaceFlowPhase::kNone) mctx.post_race_time_s = pr.best_lap_s;
   } else {
-    mctx.post_race_cr_award = 18500;
-    mctx.post_race_xp_award = 3200;
+    mctx.post_race_cr_award = 18500, mctx.post_race_xp_award = 3200;
   }
   return mctx;
 }
@@ -562,8 +561,7 @@ void Fh2SessionDirector::handle_shell_launch_mode(GameSession& s, const ShellSte
       (void)showcase_dir_.start_showcase(1, &festival_anchor_, festival_anchor_heading_);
     }
     sync_showcase_pgeo_model(s);
-    intro_active_ = false;
-    car_meet_active_ = false;
+    intro_active_ = car_meet_active_ = false;
     car_meet_cars_.clear();
   } else if (lmode == "carmeet") {
     (void)enter_car_meet_live(s, active_hub_name(s));

@@ -85,8 +85,10 @@ void Vehicle::automatic_shift(double drive_pedal, double brake_pedal, double rpm
 
   if (!shifted_down && gear_ >= 1 && gear_ < top && (locked_ || redline_timeout_up) && brake_pedal < 0.04 &&
       raw_.brake < 0.04 && (ai_ || (driven_grounded && avg_driven_slip <= 1.0) || redline_timeout_up)) {
-    const double dp = std::clamp(drive_pedal, 0.0, 1.0);
-    const double up_at = lerp(0.56, p_.upshift_fraction, std::pow(dp, 0.75)) * red;
+    const double dp = std::clamp(std::max(drive_pedal, raw_.throttle), 0.0, 1.0);
+    // Gentle cruising (<0.25 throttle) upshifts early; sporty driving (>=0.55) holds gears near redline.
+    const double u = std::clamp(dp / 0.55, 0.0, 1.0);
+    const double up_at = lerp(0.58, p_.upshift_fraction, std::pow(u, 0.50)) * red;
     const double next_rpm = road * ratio(gear_ + 1) / ratio(gear_);
     // Never upshift while lifting off the throttle or decelerating into a corner.
     const bool throttle_held = drive_pedal > 0.08 && raw_.throttle >= drive_pedal - 0.05 && rpm_rate >= -150.0;

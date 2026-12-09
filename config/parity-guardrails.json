@@ -11,13 +11,13 @@
   "max_frozen_fh2_slice_index": 6,
   "title_glue_budgets": {
     "apps/carview/titles/fh2": {
-      "max_files": 44,
-      "max_loc": 17734,
+      "max_files": 43,
+      "max_loc": 17085,
       "forbid_new_files": true
     },
     "games/fh2": {
       "max_files": 28,
-      "max_loc": 11234,
+      "max_loc": 11229,
       "forbid_new_files": false
     }
   },

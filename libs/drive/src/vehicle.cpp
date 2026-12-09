@@ -511,15 +511,14 @@ double Vehicle::steer_grip_accel(double speed_mps) const {
 }
 
 void Vehicle::init_steer_curve() {
-  // Sample i at max(0.01, i / 0.4623) m/s (31 steps to 150 mph), atan(MaxGees x L x a(v) / v^2).
-  // High-scale compounds (>1.8x) taper mid-speed (<18 m/s) lock to 0.73 and restore 1.0 by 21 m/s.
+  // Built once per car (Q69): sample i at max(0.01, i / 0.4623) m/s (31 steps to 150 mph),
+  // atan(MaxGees x L x a(v) / v^2) clamped between MinMaxAngle and SteerMaxAngle.
   const double wb = std::fabs((p_.wheel_centres[0].z + p_.wheel_centres[1].z) / 2 -
                               (p_.wheel_centres[2].z + p_.wheel_centres[3].z) / 2);
   const double lo = std::min(p_.steer_min_lock, p_.max_steer), hi = std::max(p_.steer_min_lock, p_.max_steer);
   for (int i = 0; i < kSteerCurveSamples; ++i) {
     const double v = std::max(0.01, double(i) / kSteerCurvePerMps);
-    const double g = p_.steer_max_gees * (p_.lat_compound_scale > 1.8 ? lerp(0.73, 1.0, ramp(v, 18.0, 21.0)) : 1.0);
-    steer_curve_[size_t(i)] = std::clamp(std::atan(g * wb * steer_grip_accel(v) / (v * v)), lo, hi);
+    steer_curve_[size_t(i)] = std::clamp(std::atan(p_.steer_max_gees * wb * steer_grip_accel(v) / (v * v)), lo, hi);
   }
 }
 

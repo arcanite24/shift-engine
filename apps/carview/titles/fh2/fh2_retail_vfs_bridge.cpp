@@ -505,7 +505,6 @@ std::shared_ptr<Fh2RetailUiBridge> install_fh2_retail_ui_vfs(const shift::vfs::V
     if (state->ui_zip.read_member(stem + ".bgf", bgf, nullptr) && fh1::parse_ui_bgf(bgf, sc->bgf, nullptr)) {
       sc->has_bgf = true;
       fh1::apply_ui_bgf_defaults(*sc);
-      fh1::apply_ui_bgf_node_transforms(*sc);
     }
     slot = std::move(sc);
     return slot.get();

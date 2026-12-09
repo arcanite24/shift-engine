@@ -4,6 +4,7 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <initializer_list>
 #include <string>
 
@@ -22,36 +23,37 @@ constexpr const char* kEncounterPostScene = "H_POST_RACE_ENCOUNTER";
 constexpr const char* kInstallUpgradesSceneI = "554_I_INSTALL_UPGRADES";
 constexpr const char* kInstallUpgradesScene = "554_D_INSTALL_UPGRADES";
 
-constexpr float kSpeedCamPhase1DurationS = 1.5f;
-constexpr float kSpeedCamUnitGap = 10.0f;
-constexpr float kCreditIconGap = 8.0f;
-constexpr float kNotifyCentreX = 640.0f;
-constexpr float kNotifyPadL = 16.0f;
-constexpr float kNotifyPadR = 22.0f;
-constexpr float kNotifyIconW = 42.0f;
-constexpr float kNotifyGap = 12.0f;
-constexpr float kPromptTapePad = 24.0f;
+constexpr float kSpeedCamPhase1DurationS = 1.5f, kSpeedCamUnitGap = 10.0f, kCreditIconGap = 8.0f;
+constexpr float kNotifyCentreX = 640.0f, kNotifyPadL = 16.0f, kNotifyPadR = 22.0f;
+constexpr float kNotifyIconW = 42.0f, kNotifyGap = 12.0f, kPromptTapePad = 24.0f;
 
 std::string loc_upper(const shift::catalog::StringTableResolver* loc, std::string_view table, std::string_view id,
                       std::string_view fallback) {
-  if (loc) {
+  if (loc)
     if (auto res = loc->resolve_in_table(table, id); res && !res->empty()) return shift::core::upper_ascii(*res);
-  }
   return shift::core::upper_ascii(fallback);
 }
 
 std::string format_credits_comma(int64_t cr) {
   const bool neg = cr < 0;
   const std::string digits = std::to_string(neg ? -cr : cr);
-  std::string out;
-  out.reserve(digits.size() + digits.size() / 3u + 6u);
-  if (neg) out.push_back('-');
+  std::string out = neg ? "-" : "";
   for (size_t i = 0; i < digits.size(); ++i) {
     if (i > 0u && ((digits.size() - i) % 3u) == 0u) out.push_back(',');
     out.push_back(digits[i]);
   }
-  out += " CR";
-  return out;
+  return out + " CR";
+}
+
+double parse_stat_num(std::string_view s) {
+  std::string b;
+  for (char c : s) {
+    if ((c >= '0' && c <= '9') || c == '.' || (c == '-' && b.empty()))
+      b.push_back(c);
+    else if (c != ',' && !b.empty())
+      break;
+  }
+  return b.empty() ? 0.0 : std::strtod(b.c_str(), nullptr);
 }
 
 float left_align_dx(const SceneDraw& sd, int node, std::string_view text, float target_left) {
@@ -138,29 +140,25 @@ void bind_speed_camera_phase2(SceneScreen& sc, const SceneDraw& sd, int group, f
   const int offline_cr = ui4kit::find_child(sd, group, "OfflineCredits");
 
   if (!st.speed_camera_new_pb && st.speed_camera_best_kmh > 0.5) {
-    sc.hide(title);
-    sc.hide(pb_icon);
+    sc.hide(title), sc.hide(pb_icon);
     if (pb_group >= 0) {
-      const double disp_pb = st.metric_units ? st.speed_camera_best_kmh : (st.speed_camera_best_kmh * 0.62137119);
       char pb_buf[48];
-      std::snprintf(pb_buf, sizeof(pb_buf), "PB: %.2f", disp_pb);
+      std::snprintf(pb_buf, sizeof(pb_buf), "PB: %.2f",
+                    st.metric_units ? st.speed_camera_best_kmh : (st.speed_camera_best_kmh * 0.62137119));
       ui4kit::show_subtree_raised(sc, pb_group, 1.0f);
       sc.hide(ui4kit::find_child(sd, pb_group, "Bar"));
       center_text_at_y(sc, sd, ui4kit::find_child(sd, pb_group, "Text"), pb_buf, center_x, top_line_y);
     }
   } else if (st.speed_camera_new_pb) {
-    sc.hide(title);
-    sc.hide(pb_group);
+    sc.hide(title), sc.hide(pb_group);
     if (pb_icon >= 0) {
-      const std::string new_pb_s = loc_upper(st.loc, "Activities", "IDS_NewPB", "NEW PB!");
       ui4kit::show_subtree_raised(sc, pb_icon, 1.0f);
-      sc.hide(ui4kit::find_child(sd, pb_icon, "Rectangle"));
-      sc.hide(ui4kit::find_child(sd, pb_icon, "Tape"));
-      center_text_at_y(sc, sd, ui4kit::find_child(sd, pb_icon, "NEW_PB"), new_pb_s, center_x, top_line_y);
+      sc.hide(ui4kit::find_child(sd, pb_icon, "Rectangle")), sc.hide(ui4kit::find_child(sd, pb_icon, "Tape"));
+      center_text_at_y(sc, sd, ui4kit::find_child(sd, pb_icon, "NEW_PB"),
+                       loc_upper(st.loc, "Activities", "IDS_NewPB", "NEW PB!"), center_x, top_line_y);
     }
   } else {
-    sc.hide(pb_group);
-    sc.hide(pb_icon);
+    sc.hide(pb_group), sc.hide(pb_icon);
   }
 
   if (offline_cr < 0) return;
@@ -169,8 +167,7 @@ void bind_speed_camera_phase2(SceneScreen& sc, const SceneDraw& sd, int group, f
     return;
   }
   ui4kit::show_subtree_raised(sc, offline_cr, 1.0f);
-  const int cr_grp = ui4kit::find_child(sd, offline_cr, "Credits");
-  const int cr_parent = (cr_grp >= 0) ? cr_grp : offline_cr;
+  const int cr_grp = ui4kit::find_child(sd, offline_cr, "Credits"), cr_parent = (cr_grp >= 0) ? cr_grp : offline_cr;
   const int cr_txt = ui4kit::find_child(sd, cr_parent, "CreditsText");
   const int cr_icon = ui4kit::find_child(sd, cr_parent, "CreditIcon_38px");
   const std::string reward_s = "+ " + std::to_string(st.speed_camera_reward_cr);
@@ -182,10 +179,8 @@ void bind_speed_camera_phase2(SceneScreen& sc, const SceneDraw& sd, int group, f
     const float left = center_x - 0.5f * (tw + kCreditIconGap + iw);
     const float raw_cy = sd.at(cr_txt)[1];
     const float cr_dy = (std::fabs(raw_cy - speed_y) < 20.0f) ? ((speed_y + 44.0f) - raw_cy) : 0.0f;
-    sc.at(cr_txt).dx = left_align_dx(sd, cr_txt, reward_s, left);
-    sc.at(cr_txt).dy = cr_dy;
-    sc.at(cr_icon).dx = (left + tw + kCreditIconGap) - ir[0];
-    sc.at(cr_icon).dy = cr_dy;
+    sc.at(cr_txt).dx = left_align_dx(sd, cr_txt, reward_s, left), sc.at(cr_txt).dy = cr_dy;
+    sc.at(cr_icon).dx = (left + tw + kCreditIconGap) - ir[0], sc.at(cr_icon).dy = cr_dy;
   }
 }
 
@@ -627,9 +622,8 @@ bool render_hud_autosave_icon(double anim_time_s, float alpha, float dt_sec, uin
   ui4kit::show_subtree_raised(sc, root, 1.0f);
   const SceneDraw& sd = sc.scene();
   std::string save_lbl = "Saving";
-  if (loc) {
+  if (loc)
     if (auto res = loc->resolve_in_table("Main", "IDS_Saving_Short"); res && !res->empty()) save_lbl = *res;
-  }
   if (const int txt = ui4kit::find_child(sd, root, "Text"); txt >= 0) sc.text(txt, save_lbl);
   const float spin = float(std::fmod(anim_time_s * 4.5, 6.2831853));
   if (const int anim = ui4kit::find_child(sd, root, "IconAnimation"); anim >= 0) {
@@ -661,61 +655,63 @@ bool draw_install_upgrades_modal(ui::List& out_ui, const InstallUpgradesModalSpe
   SceneScreen sc(kInstallUpgradesSceneI);
   if (!sc.ok()) sc = SceneScreen(kInstallUpgradesScene);
   if (!sc.ok()) {
-    ui4kit::ModalSpec fb{
-        .title = spec.title,
-        .message = spec.message,
-        .options = {spec.buy_button_text.empty() ? ("BUY " + spec.price_text) : spec.buy_button_text, "CANCEL"},
-        .prompts = spec.prompts,
-        .draw_footer = spec.draw_footer};
-    return ui4kit::draw_retail_message_modal(out_ui, fb, fw, fh, dt_sec);
+    return ui4kit::draw_retail_message_modal(
+        out_ui,
+        {.title = spec.title,
+         .message = spec.message,
+         .options = {spec.buy_button_text.empty() ? ("BUY " + spec.price_text) : spec.buy_button_text, "CANCEL"},
+         .prompts = spec.prompts,
+         .draw_footer = spec.draw_footer},
+        fw, fh, dt_sec);
   }
   const SceneDraw& sd = sc.scene();
   const SceneFrame f = SceneScreen::frame(fw, fh);
   sc.bindings().fit_text = false;
   (void)ui4_timeline_cache().drive_slide(sc, "modal:" + sc.name(), "Slide1", std::max(dt_sec, 2.0f), 0u, false);
 
-  sc.show(sc.node("BackgroundFade"), 0.6f);
-  sc.show(sc.node("Darken"), 0.55f);
-  sc.show(sc.node("Background"), 1.0f);
+  sc.show(sc.node("BackgroundFade"), 0.6f), sc.show(sc.node("Darken"), 0.55f), sc.show(sc.node("Background"), 1.0f);
   if (const int popup = sc.node("Popup"); popup >= 0) sc.show(popup, 1.0f);
   if (const int pgrp = sc.node("Popup/Group"); pgrp >= 0) ui4kit::show_subtree_raised(sc, pgrp, 1.0f);
   if (const int dlg = sc.node("Group_DIALOG"); dlg >= 0) ui4kit::show_subtree_raised(sc, dlg, 1.0f);
-  for (const char* h : {"HELP_BUTTON_BAR", "ButtonBar", "Group_DETAIL_TEXT"}) sc.hide(sc.node(h));
+  for (const char* h : {"PlayerBar", "HELP_BUTTON_BAR", "ButtonBar", "Group_DETAIL_TEXT", "Text_CREDITS_LABEL",
+                        "TEXT_CREDITS", "Text_DISCOUNT"})
+    sc.hide(sc.node(h));
 
   const int title_n = (sc.node("TitleTapeText") >= 0) ? sc.node("TitleTapeText") : sc.node("Text_SCREEN_NAME");
   show_and_set_text(sc, title_n, spec.title);
-  if (const int tt = sc.node("TitleTape"); tt >= 0) {
-    sc.hide(sd.find("TitleTapeText_Previous", tt));
-    fit_title_tape(sc, tt, spec.title);
-  }
+  if (const int tt = sc.node("TitleTape"); tt >= 0)
+    sc.hide(sd.find("TitleTapeText_Previous", tt)), fit_title_tape(sc, tt, spec.title);
   if (const int msg = sc.node("TEXT_MESSAGE"); msg >= 0)
-    show_and_set_text(sc, msg, sc.wrap(msg, spec.message, sd.text_width(msg) > 80.0f ? sd.text_width(msg) : 440.0f));
+    show_and_set_text(sc, msg, sc.wrap(msg, spec.message, std::clamp(sd.text_width(msg), 260.0f, 395.0f)));
+  auto hide_cr = [&](int root) {
+    for (const char* h : {"Text_CREDITS_LABEL", "TEXT_CREDITS", "Text_DISCOUNT"}) sc.hide(sd.find(h, root));
+  };
   if (const int lbls = sc.node("Group_TEXT_LABELS"); lbls >= 0) {
     ui4kit::show_subtree_raised(sc, lbls, 1.0f);
-    static constexpr std::array<std::array<const char*, 3>, 8> kLabels = {{
-        {"Text_PRICE_LABEL", "IDS_price", "PRICE"},
-        {"Text_CREDITS_LABEL", "IDS_Available_Credits", "AVAILABLE CREDITS"},
-        {"Text_PREVIOUS_LABEL", "IDS_Previous", "PREVIOUS"},
-        {"Text_NEW_LABEL", "IDS_New", "NEW"},
-        {"Text_WEIGHT_LABEL", "IDS_UPGRADE_WEIGHT", "WEIGHT"},
-        {"Text_PEAK_POWER_LABEL", "IDS_Peak_Power", "PEAK POWER"},
-        {"Text_LATERAL_G_LABEL", "IDS_Lateral_G", "LATERAL G'S"},
-        {"Text_CLASS_LABEL", "IDS_Class", "CLASS"},
-    }};
-    for (const auto& [nm, ids, fb] : kLabels)
+    for (const auto& [nm, ids, fb] : std::array<std::array<const char*, 3>, 4>{{
+             {"Text_WEIGHT_LABEL", "IDS_UPGRADE_WEIGHT", "WEIGHT"},
+             {"Text_PEAK_POWER_LABEL", "IDS_Peak_Power", "PEAK POWER"},
+             {"Text_LATERAL_G_LABEL", "IDS_Lateral_G", "LATERAL G'S"},
+             {"Text_CLASS_LABEL", "IDS_Class", "CLASS"},
+         }})
       show_and_set_text(sc, sd.find(nm, lbls), loc_upper(spec.loc, "upgrades_flow", ids, fb));
+    hide_cr(lbls);
   }
-  const int pg = sc.node("GroupPrice");
-  if (pg >= 0) ui4kit::show_subtree_raised(sc, pg, 1.0f);
-  auto find_or = [&](int parent, std::string_view path, std::string_view fb) {
-    int n = (parent >= 0) ? ui4kit::find_child_path(sd, parent, path) : -1;
-    return (n >= 0) ? n : ((parent >= 0 && sd.find(fb, parent) >= 0) ? sd.find(fb, parent) : sc.node(fb));
+  auto find_or = [&](int p, std::string_view path, std::string_view fb) {
+    int n = (p >= 0) ? ui4kit::find_child_path(sd, p, path) : -1;
+    return (n >= 0) ? n : ((p >= 0 && sd.find(fb, p) >= 0) ? sd.find(fb, p) : sc.node(fb));
   };
-  show_and_set_text(sc, find_or(pg, "TEXT_PRICE", "TEXT_PRICE"), spec.price_text);
-  show_and_set_text(sc, find_or(pg, "TEXT_CREDITS", "TEXT_CREDITS"), spec.credits_text);
-
+  const int pg = sc.node("GroupPrice");
+  if (pg >= 0) {
+    ui4kit::show_subtree_raised(sc, pg, 1.0f);
+    show_and_set_text(sc, find_or(pg, "Text_PRICE_LABEL", "Text_PRICE_LABEL"), "BUY");
+    show_and_set_text(sc, find_or(pg, "TEXT_PRICE", "TEXT_PRICE"), spec.price_text);
+    hide_cr(pg);
+  }
   if (const int prev_g = sc.node("Group_PREVIOUS"); prev_g >= 0) {
     ui4kit::show_subtree_raised(sc, prev_g, 1.0f);
+    show_and_set_text(sc, sd.find("Text_PREVIOUS_LABEL", prev_g),
+                      loc_upper(spec.loc, "upgrades_flow", "IDS_Previous", "PREVIOUS"));
     show_and_set_text(sc, sd.find("TEXT_WEIGHT_PREVIOUS", prev_g), spec.prev_weight);
     show_and_set_text(sc, sd.find("TEXT_POWER_PREVIOUS", prev_g), spec.prev_power);
     show_and_set_text(sc, sd.find("TEXT_LATERALG_PREVIOUS", prev_g), spec.prev_lat_g);
@@ -723,20 +719,24 @@ bool draw_install_upgrades_modal(ui::List& out_ui, const InstallUpgradesModalSpe
   }
   if (const int new_g = sc.node("Group_NEW"); new_g >= 0) {
     ui4kit::show_subtree_raised(sc, new_g, 1.0f);
-    show_and_set_text(sc, find_or(new_g, "WEIGHT_NEW/Group/TEXT_WEIGHT_NEW", "TEXT_WEIGHT_NEW"), spec.new_weight);
-    show_and_set_text(sc, find_or(new_g, "POWER_NEW/Group2/TEXT_POWER_NEW", "TEXT_POWER_NEW"), spec.new_power);
-    show_and_set_text(sc, find_or(new_g, "LATERALG_NEW/Group/TEXT_LATERALG_NEW", "TEXT_LATERALG_NEW"), spec.new_lat_g);
+    show_and_set_text(sc, sd.find("Text_NEW_LABEL", new_g), loc_upper(spec.loc, "upgrades_flow", "IDS_New", "NEW"));
+    auto bnew = [&](int n, const std::string& val, bool better) {
+      show_and_set_text(sc, n, val, better ? ui::rgba(170, 224, 62, 255) : 0u);
+    };
+    const double pw = parse_stat_num(spec.prev_weight), nw = parse_stat_num(spec.new_weight);
+    bnew(find_or(new_g, "WEIGHT_NEW/Group/TEXT_WEIGHT_NEW", "TEXT_WEIGHT_NEW"), spec.new_weight,
+         nw > 0.0 && pw > 0.0 && nw < pw - 1e-4);
+    bnew(find_or(new_g, "POWER_NEW/Group2/TEXT_POWER_NEW", "TEXT_POWER_NEW"), spec.new_power,
+         parse_stat_num(spec.new_power) > parse_stat_num(spec.prev_power) + 1e-4);
+    bnew(find_or(new_g, "LATERALG_NEW/Group/TEXT_LATERALG_NEW", "TEXT_LATERALG_NEW"), spec.new_lat_g,
+         parse_stat_num(spec.new_lat_g) > parse_stat_num(spec.prev_lat_g) + 1e-4);
     bind_class_badge(sc, sd, find_or(new_g, "CARCLASS_NEW/CLASS_SM", "CLASS_SM"), spec.new_pi, spec.new_class_tex);
   }
 
   const int drawn = sc.draw(out_ui, f);
-  const std::string buy_lbl = spec.buy_button_text.empty() ? ("BUY  " + spec.price_text) : spec.buy_button_text;
-  const float x0 = f.x(414.0f), x1 = f.x(866.0f), y0 = f.y(534.0f), y1 = f.y(572.0f);
-  out_ui.rect(x0, y0, x1, y1, ui::rgba(242, 82, 29, 255));
-  ui::TextStyle bst{
-      .size = 17.0f * f.s, .color = ui::rgba(255, 255, 255, 255), .align = ui::Align::kCenter, .font = ui::Font::kE};
-  out_ui.text(0.5f * (x0 + x1), y0 + 9.0f * f.s, buy_lbl, bst);
-  out_ui.add_hit(x0, y0, x1, y1, ui::kHitConfirm, 0);
+  const int bar_n = find_or(pg, "Bar", "Bar");
+  if (!ui4kit::emit_scene_hit(out_ui, sd, f, bar_n >= 0 ? bar_n : pg, ui::kHitConfirm, 0))
+    out_ui.add_hit(f.x(414.0f), f.y(534.0f), f.x(866.0f), f.y(572.0f), ui::kHitConfirm, 0);
   if (spec.draw_footer && !spec.prompts.empty())
     (void)ui4kit::draw_retail_button_bar_scene(out_ui, fw, fh, spec.prompts, ui4::kHitButton, /*show_grad=*/false);
   return drawn > 0;

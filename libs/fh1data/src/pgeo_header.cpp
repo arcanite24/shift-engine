@@ -1,7 +1,9 @@
 #include "fh1data/pgeo_header.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
+#include <string_view>
 
 #include "fh1data/bytes.h"
 #include "fh1data/placements.h"
@@ -58,22 +60,45 @@ void decode_kind3_crowds(std::span<const uint8_t> d, size_t after, PgeoTile& out
   }
 }
 
-void decode_kind5_anim_scene(std::span<const uint8_t> d, size_t after, PgeoTile& out) {
-  const uint32_t nrefs = out.string_records;
-  if (nrefs == 0u || nrefs > 256u || after + size_t(nrefs) * 8u + 24u > d.size()) return;
-  std::vector<uint32_t> pgeo_ids(nrefs, 0u);
-  for (uint32_t i = 0; i < nrefs; ++i) {
-    pgeo_ids[i] = load_be32(&d[after + size_t(i) * 8u + 4u]);
+bool parse_anim_instances_name_id(std::string_view name, uint32_t& out_id) {
+  constexpr std::string_view kPrefix = "anim_instances(";
+  if (name.size() <= kPrefix.size() + 1u) return false;
+  size_t pos = std::string_view::npos;
+  for (size_t i = 0; i + kPrefix.size() <= name.size(); ++i) {
+    bool match = true;
+    for (size_t k = 0; k < kPrefix.size(); ++k) {
+      if (std::tolower(static_cast<unsigned char>(name[i + k])) != kPrefix[k]) {
+        match = false;
+        break;
+      }
+    }
+    if (match) {
+      pos = i + kPrefix.size();
+      break;
+    }
   }
-  const size_t start = align_up(after + size_t(nrefs) * 8u + 24u, 16u);
-  if (start >= d.size() || (d.size() - start) % 128u != 0u) return;
-  const size_t n = (d.size() - start) / 128u;
-  if (n == 0u || n > 1024u) return;
-  out.anim_instances.reserve(n);
-  for (size_t i = 0; i < n; ++i) {
+  if (pos == std::string_view::npos || pos >= name.size()) return false;
+  uint64_t val = 0u;
+  size_t digits = 0u;
+  while (pos < name.size() && std::isdigit(static_cast<unsigned char>(name[pos]))) {
+    val = val * 10u + uint64_t(name[pos] - '0');
+    if (val >= 1000000u) return false;
+    ++pos;
+    ++digits;
+  }
+  if (digits == 0u || pos >= name.size() || name[pos] != ')') return false;
+  out_id = static_cast<uint32_t>(val);
+  return true;
+}
+
+void decode_kind5_instances(std::span<const uint8_t> d, size_t start, size_t count,
+                            const std::vector<uint32_t>& pgeo_ids, PgeoTile& out) {
+  if (count == 0u || count > 1024u || pgeo_ids.empty() || start + count * 128u > d.size()) return;
+  out.anim_instances.reserve(count);
+  for (size_t i = 0; i < count; ++i) {
     const uint8_t* p = &d[start + i * 128u];
-    const uint32_t ref_idx = load_be32(p + 0x40u);
-    if (ref_idx >= pgeo_ids.size()) continue;
+    const uint32_t raw_ref = load_be32(p + 0x40u);
+    const uint32_t ref_idx = (raw_ref < pgeo_ids.size()) ? raw_ref : static_cast<uint32_t>(i % pgeo_ids.size());
     PgeoAnimInstance inst{};
     for (size_t r = 0; r < 3u; ++r) {
       inst.rows[r] = {load_bef32(p + r * 16u), load_bef32(p + r * 16u + 4u), load_bef32(p + r * 16u + 8u)};
@@ -85,6 +110,68 @@ void decode_kind5_anim_scene(std::span<const uint8_t> d, size_t after, PgeoTile&
     inst.max_dist = (std::isfinite(max_d) && max_d > 20.0f && max_d < 10000.0f) ? max_d : 800.0f;
     out.anim_instances.push_back(inst);
   }
+}
+
+void decode_kind5_anim_scene(std::span<const uint8_t> d, size_t name_end, size_t after16, PgeoTile& out) {
+  const uint32_t nrefs = (out.string_records > 0u) ? out.string_records : load_be32(&d[0x44u]);
+  if (nrefs == 0u || nrefs > 256u) return;
+
+  // Retail FH1 and FH2 kind-5 layout: immediately after align_up(header + name, 4) lie
+  // `nrefs` 8-byte `(pgeo_id, 0)` reference records, a 28-byte class header beginning with
+  // `inst_count`, and 16-byte-aligned 128-byte instance records through EOF.
+  const size_t after4 = align_up(name_end, 4u);
+  const size_t cls = after4 + size_t(nrefs) * 8u;
+  if (cls + 28u <= d.size()) {
+    const uint32_t inst_count = load_be32(&d[cls]);
+    const size_t start = align_up(cls + 28u, 16u);
+    if (inst_count > 0u && inst_count <= 1024u && start < d.size() && (d.size() - start) == size_t(inst_count) * 128u) {
+      std::vector<uint32_t> pgeo_ids(nrefs, 0u);
+      bool refs_ok = true;
+      for (uint32_t i = 0; i < nrefs; ++i) {
+        const uint32_t pid = load_be32(&d[after4 + size_t(i) * 8u]);
+        const uint32_t pad = load_be32(&d[after4 + size_t(i) * 8u + 4u]);
+        if (pid >= 1000000u || pad != 0u) {
+          refs_ok = false;
+          break;
+        }
+        pgeo_ids[i] = pid;
+      }
+      if (refs_ok) {
+        decode_kind5_instances(d, start, inst_count, pgeo_ids, out);
+        return;
+      }
+    }
+  }
+
+  // Fallback for 16-byte-aligned single-template `Anim_instances(<id>)` or `(0, pgeo_id)` tables.
+  uint32_t single_id = 0u;
+  if (nrefs == 1u && parse_anim_instances_name_id(out.name, single_id)) {
+    const size_t start = align_up(after16 + 32u, 16u);
+    if (start < d.size() && (d.size() - start) % 128u == 0u) {
+      decode_kind5_instances(d, start, (d.size() - start) / 128u, {single_id}, out);
+      return;
+    }
+  }
+
+  if (after16 + size_t(nrefs) * 8u + 24u > d.size()) return;
+  std::vector<uint32_t> pgeo_ids(nrefs, 0u);
+  for (uint32_t i = 0; i < nrefs; ++i) {
+    const uint32_t w0 = load_be32(&d[after16 + size_t(i) * 8u]);
+    const uint32_t w1 = load_be32(&d[after16 + size_t(i) * 8u + 4u]);
+    if (w0 == 0u && w1 < 1000000u) {
+      pgeo_ids[i] = w1;
+    } else if (w1 == 0u && w0 < 1000000u) {
+      pgeo_ids[i] = w0;
+    } else {
+      return;
+    }
+  }
+  size_t start = align_up(after16 + size_t(nrefs) * 8u + 24u, 16u);
+  if (start >= d.size() || (d.size() - start) % 128u != 0u) {
+    start = align_up(after16 + size_t(nrefs) * 8u + 32u, 16u);
+  }
+  if (start >= d.size() || (d.size() - start) % 128u != 0u) return;
+  decode_kind5_instances(d, start, (d.size() - start) / 128u, pgeo_ids, out);
 }
 
 void decode_glow_record(const uint8_t* p, size_t radius_off, size_t argb_off, std::vector<PgeoLightGlow>& out) {
@@ -179,11 +266,12 @@ void decode_pgeo_extra_kind(std::span<const uint8_t> d, PgeoTile& out) {
   if (d.size() < 0x60u) return;
   const uint32_t name_size = load_be32(&d[0x3Cu]);
   if (out.header_size + size_t(name_size) > d.size()) return;
-  const size_t after = align_up(out.header_size + size_t(name_size), 16u);
+  const size_t name_end = out.header_size + size_t(name_size);
+  const size_t after = align_up(name_end, 16u);
   if (out.kind == 3u) {
     decode_kind3_crowds(d, after, out);
   } else if (out.kind == 5u) {
-    decode_kind5_anim_scene(d, after, out);
+    decode_kind5_anim_scene(d, name_end, after, out);
   } else if (out.kind == 6u) {
     decode_kind6_light_glows(d, after, out);
   }

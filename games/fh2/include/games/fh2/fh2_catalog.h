@@ -28,6 +28,7 @@ struct Fh2DestinationHub {
   double hub_trigger_max_mph = 50.0;
   bool is_festival_central = false;
   int64_t road_trip_id = 0;
+  std::vector<int64_t> event_ids;
 };
 
 struct Fh2RoadTripDef {

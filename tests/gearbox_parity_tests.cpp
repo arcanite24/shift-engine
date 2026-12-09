@@ -203,7 +203,7 @@ void test_settle_on_ground_zero_reverse_pause_braking() {
   cars::PhysicsSettings fh2_ini;
   CHECK(cars::parse_physics_settings("ShiftReversePause 0.0\nMaxForwardVelShiftReverseMPH 15.0\n", fh2_ini, nullptr));
   const auto bridged = drive::build_car_params_from_catalog_tables(rows, {}, {}, &fh2_ini, nullptr);
-  CHECK(bridged.shift_reverse_pause >= 0.25);
+  CHECK(std::fabs(bridged.shift_reverse_pause) < 1e-9);
   CHECK(std::fabs(bridged.reverse_auto_enter_speed - 1.5) < 1e-9);
 
   // Even if shift_reverse_pause is explicitly 0.0, settle_on_ground must never leave pedal_swap_ armed

@@ -18,6 +18,7 @@
 
 #include "cars/bake.h"
 #include "drive/vehicle.h"
+#include "fh1data/placements.h"
 #include "fh1data/rmb.h"
 #include "settings_page.h"
 #include "shift/vfs/vfs.h"
@@ -63,6 +64,101 @@ std::string read_text(const std::filesystem::path& p) {
   std::ostringstream ss;
   ss << f.rdbuf();
   return ss.str();
+}
+
+void put_be32_at(std::vector<uint8_t>& buf, size_t off, uint32_t v) {
+  buf[off + 0] = uint8_t((v >> 24) & 0xFF);
+  buf[off + 1] = uint8_t((v >> 16) & 0xFF);
+  buf[off + 2] = uint8_t((v >> 8) & 0xFF);
+  buf[off + 3] = uint8_t(v & 0xFF);
+}
+
+void put_bef32_at(std::vector<uint8_t>& buf, size_t off, float f) {
+  uint32_t bits = 0;
+  std::memcpy(&bits, &f, 4);
+  put_be32_at(buf, off, bits);
+}
+
+std::vector<uint8_t> make_kind5_pgeo(std::string_view name, bool long_hdr, const std::vector<uint32_t>& ref_ids,
+                                     const std::vector<std::pair<uint32_t, std::array<float, 3>>>& insts,
+                                     bool legacy_zero_refs = false) {
+  const size_t hdr = long_hdr ? 0x98u : 0x60u;
+  const size_t nlen = name.size() + 1u;
+  const size_t a4 = (hdr + nlen + 3u) & ~size_t(3u);
+  const size_t a16 = (hdr + nlen + 15u) & ~size_t(15u);
+  const size_t start =
+      legacy_zero_refs ? ((a16 + 32u + 15u) & ~size_t(15u)) : ((a4 + ref_ids.size() * 8u + 28u + 15u) & ~size_t(15u));
+  std::vector<uint8_t> d(start + insts.size() * 128u, 0u);
+  std::memcpy(d.data(), "OEGP", 4);
+  put_be32_at(d, 0x30u, 5u);
+  put_be32_at(d, 0x3Cu, uint32_t(nlen));
+  put_be32_at(d, 0x44u, uint32_t(ref_ids.size()));
+  put_be32_at(d, 0x48u, uint32_t(d.size()));
+  if (long_hdr) put_be32_at(d, 0x58u, 1u);
+  std::memcpy(d.data() + hdr, name.data(), name.size());
+  if (!legacy_zero_refs) {
+    for (size_t i = 0; i < ref_ids.size(); ++i) put_be32_at(d, a4 + i * 8u, ref_ids[i]);
+    put_be32_at(d, a4 + ref_ids.size() * 8u, uint32_t(insts.size()));
+  }
+  for (size_t i = 0; i < insts.size(); ++i) {
+    const size_t base = start + i * 128u;
+    put_bef32_at(d, base + 0x00u, 1.0f);
+    put_bef32_at(d, base + 0x14u, 1.0f);
+    put_bef32_at(d, base + 0x28u, 1.0f);
+    put_bef32_at(d, base + 0x30u, insts[i].second[0]);
+    put_bef32_at(d, base + 0x34u, insts[i].second[1]);
+    put_bef32_at(d, base + 0x38u, insts[i].second[2]);
+    put_bef32_at(d, base + 0x3Cu, 1.0f);
+    put_be32_at(d, base + 0x40u, insts[i].first);
+    put_bef32_at(d, base + 0x4Cu, 600.0f);
+  }
+  return d;
+}
+
+void test_fh2_kind5_pgeo_decoder() {
+  std::string err;
+  // 1) FH2 single-template Anim_instances(12)_0 (288 B, short 0x60 header, w44=1 -> pgeo_id 21).
+  {
+    const auto d = make_kind5_pgeo("Anim_instances(12)_0", false, {21u}, {{0u, {-270.1f, 5.1f, -5791.8f}}});
+    CHECK(d.size() == 288u);
+    fh1::PgeoTile tile;
+    CHECK(fh1::parse_pgeo_any(d, tile, &err));
+    CHECK(tile.kind == 5u && tile.anim_instances.size() == 1u);
+    if (tile.anim_instances.size() == 1u) {
+      CHECK(tile.anim_instances[0].pgeo_id == 21u);
+      CHECK(std::fabs(tile.anim_instances[0].translation[0] - (-270.1f)) < 1e-2f);
+      CHECK(std::fabs(tile.anim_instances[0].max_dist - 600.0f) < 1e-2f);
+    }
+  }
+  // 2) FH2 multi-ref anim_sumo_proc_* (w44=3 -> pgeo_ids {0, 15, 17}, ref_idx 0 and 2).
+  {
+    const auto d = make_kind5_pgeo("anim_sumo_proc_animations_area_47_animations_0", false, {0u, 15u, 17u},
+                                   {{0u, {-364.0f, 6.6f, -5834.0f}}, {2u, {-370.0f, 6.6f, -5840.0f}}});
+    fh1::PgeoTile tile;
+    CHECK(fh1::parse_pgeo_any(d, tile, &err));
+    CHECK(tile.anim_instances.size() == 2u);
+    if (tile.anim_instances.size() == 2u) {
+      CHECK(tile.anim_instances[0].pgeo_id == 0u && tile.anim_instances[1].pgeo_id == 17u);
+    }
+  }
+  // 3) FH1 long-header (0x98) kind-5 scene (w44=2 -> pgeo_ids {0, 1}).
+  {
+    const auto d = make_kind5_pgeo("anim_proc_clrd_animated_fest_plns_001_ranch_0", true, {0u, 1u},
+                                   {{0u, {2000.0f, 144.0f, 950.0f}}, {1u, {2010.0f, 144.0f, 960.0f}}});
+    fh1::PgeoTile tile;
+    CHECK(fh1::parse_pgeo_any(d, tile, &err));
+    CHECK(tile.anim_instances.size() == 2u);
+    if (tile.anim_instances.size() == 2u) {
+      CHECK(tile.anim_instances[0].pgeo_id == 0u && tile.anim_instances[1].pgeo_id == 1u);
+    }
+  }
+  // 4) Single-template fallback when ref table is zeroed: parses <id> from Anim_instances(12)_0.
+  {
+    const auto d = make_kind5_pgeo("Anim_instances(12)_0", false, {0u}, {{0u, {-270.1f, 5.1f, -5791.8f}}}, true);
+    fh1::PgeoTile tile;
+    CHECK(fh1::parse_pgeo_any(d, tile, &err));
+    CHECK(tile.anim_instances.size() == 1u && tile.anim_instances[0].pgeo_id == 12u);
+  }
 }
 
 }  // namespace
@@ -724,14 +820,10 @@ int main() {
   // 5c. Spectators.zip `.skinbin` big-endian parser (valid mesh + outward winding + truncated rejection).
   {
     auto push_be16 = [](std::vector<uint8_t>& buf, uint16_t v) {
-      buf.push_back(uint8_t((v >> 8) & 0xFF));
-      buf.push_back(uint8_t(v & 0xFF));
+      buf.insert(buf.end(), {uint8_t(v >> 8), uint8_t(v)});
     };
     auto push_be32 = [](std::vector<uint8_t>& buf, uint32_t v) {
-      buf.push_back(uint8_t((v >> 24) & 0xFF));
-      buf.push_back(uint8_t((v >> 16) & 0xFF));
-      buf.push_back(uint8_t((v >> 8) & 0xFF));
-      buf.push_back(uint8_t(v & 0xFF));
+      buf.insert(buf.end(), {uint8_t(v >> 24), uint8_t(v >> 16), uint8_t(v >> 8), uint8_t(v)});
     };
     auto push_bef32 = [&](std::vector<uint8_t>& buf, float f) {
       uint32_t bits = 0;
@@ -740,62 +832,36 @@ int main() {
     };
 
     std::vector<uint8_t> bin(0x40, 0);
-    auto set_be32 = [&](size_t off, uint32_t v) {
-      bin[off + 0] = uint8_t((v >> 24) & 0xFF);
-      bin[off + 1] = uint8_t((v >> 16) & 0xFF);
-      bin[off + 2] = uint8_t((v >> 8) & 0xFF);
-      bin[off + 3] = uint8_t(v & 0xFF);
-    };
-    set_be32(0x04, 4);  // num_lods (4-LOD spectator layout: vert_count at 0x38, verts at 0x40)
-    set_be32(0x14, 3);  // lod0_count
-    set_be32(0x38, 3);  // vertex_count
+    put_be32_at(bin, 0x04, 4);  // num_lods (4-LOD spectator layout: vert_count at 0x38, verts at 0x40)
+    put_be32_at(bin, 0x14, 3);  // lod0_count
+    put_be32_at(bin, 0x38, 3);  // vertex_count
 
     const float verts[3][3] = {{0.0f, 0.0f, 0.0f}, {1.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}};
     for (int i = 0; i < 3; ++i) {
-      push_bef32(bin, verts[i][0]);
-      push_bef32(bin, verts[i][1]);
-      push_bef32(bin, verts[i][2]);
-      push_bef32(bin, 0.0f);
-      push_bef32(bin, 0.0f);
-      push_bef32(bin, 1.0f);  // +Z normal
+      for (float f : {verts[i][0], verts[i][1], verts[i][2], 0.0f, 0.0f, 1.0f}) push_bef32(bin, f);
       push_be16(bin, uint16_t(i * 16384));
       push_be16(bin, uint16_t(i * 8192));
-      bin.push_back(0);
-      bin.push_back(0);
-      bin.push_back(255);
-      bin.push_back(0);
+      bin.insert(bin.end(), {0u, 0u, 255u, 0u});
       push_be32(bin, 1);
     }
     push_be32(bin, 3);  // total_index_count
     // Intentionally CW relative to +Z normal; parser must flip to outward CCW.
-    push_be16(bin, 0);
-    push_be16(bin, 2);
-    push_be16(bin, 1);
+    for (uint16_t idx : {uint16_t(0), uint16_t(2), uint16_t(1)}) push_be16(bin, idx);
 
     world::SpectatorMeshLod mesh;
     CHECK(world::parse_skinbin(bin, mesh, 0));
-    CHECK(mesh.vertices.size() == 3);
-    CHECK(mesh.indices.size() == 3);
-    if (mesh.indices.size() == 3) {
-      CHECK(mesh.indices[0] == 0 && mesh.indices[1] == 1 && mesh.indices[2] == 2);
-    }
+    CHECK(mesh.vertices.size() == 3 && mesh.indices.size() == 3);
+    if (mesh.indices.size() == 3) CHECK(mesh.indices[0] == 0 && mesh.indices[1] == 1 && mesh.indices[2] == 2);
 
     // 1-LOD driver layout: vert_count at 0x20, verts at 0x28.
     std::vector<uint8_t> bin1(0x28, 0);
-    auto set_be32_1 = [&](size_t off, uint32_t v) {
-      bin1[off + 0] = uint8_t((v >> 24) & 0xFF);
-      bin1[off + 1] = uint8_t((v >> 16) & 0xFF);
-      bin1[off + 2] = uint8_t((v >> 8) & 0xFF);
-      bin1[off + 3] = uint8_t(v & 0xFF);
-    };
-    set_be32_1(0x04, 1);
-    set_be32_1(0x14, 3);
-    set_be32_1(0x20, 3);
+    put_be32_at(bin1, 0x04, 1);
+    put_be32_at(bin1, 0x14, 3);
+    put_be32_at(bin1, 0x20, 3);
     bin1.insert(bin1.end(), bin.begin() + 0x40, bin.end());
     world::SpectatorMeshLod mesh1;
     CHECK(world::parse_skinbin(bin1, mesh1, 0));
-    CHECK(mesh1.vertices.size() == 3);
-    CHECK(mesh1.indices.size() == 3);
+    CHECK(mesh1.vertices.size() == 3 && mesh1.indices.size() == 3);
 
     // Truncated buffer must fail cleanly.
     std::vector<uint8_t> bad(bin.begin(), bin.begin() + 32);
@@ -852,25 +918,16 @@ int main() {
   //     and FH2 Anthem hub spawn coordinates (100% synthetic in-memory VFS).
   {
     auto push_be32 = [](std::vector<uint8_t>& b, uint32_t v) {
-      b.push_back(uint8_t((v >> 24) & 0xFF));
-      b.push_back(uint8_t((v >> 16) & 0xFF));
-      b.push_back(uint8_t((v >> 8) & 0xFF));
-      b.push_back(uint8_t(v & 0xFF));
+      b.insert(b.end(), {uint8_t(v >> 24), uint8_t(v >> 16), uint8_t(v >> 8), uint8_t(v)});
     };
     auto push_bef32 = [&](std::vector<uint8_t>& b, float f) {
       uint32_t bits = 0;
       std::memcpy(&bits, &f, 4);
       push_be32(b, bits);
     };
-    auto push_le16 = [](std::vector<uint8_t>& b, uint16_t v) {
-      b.push_back(uint8_t(v & 0xFF));
-      b.push_back(uint8_t((v >> 8) & 0xFF));
-    };
+    auto push_le16 = [](std::vector<uint8_t>& b, uint16_t v) { b.insert(b.end(), {uint8_t(v), uint8_t(v >> 8)}); };
     auto push_le32 = [](std::vector<uint8_t>& b, uint32_t v) {
-      b.push_back(uint8_t(v & 0xFF));
-      b.push_back(uint8_t((v >> 8) & 0xFF));
-      b.push_back(uint8_t((v >> 16) & 0xFF));
-      b.push_back(uint8_t((v >> 24) & 0xFF));
+      b.insert(b.end(), {uint8_t(v), uint8_t(v >> 8), uint8_t(v >> 16), uint8_t(v >> 24)});
     };
     auto crc32_ieee = [](const std::vector<uint8_t>& data) -> uint32_t {
       uint32_t c = 0xFFFFFFFFu;
@@ -884,56 +941,35 @@ int main() {
       std::vector<uint8_t> z;
       struct CdRec {
         std::string name;
-        uint32_t offset;
-        uint32_t size;
-        uint32_t crc;
+        uint32_t offset, size, crc;
       };
       std::vector<CdRec> cd;
       for (const auto& [name, data] : entries) {
-        const uint32_t off = uint32_t(z.size());
-        const uint32_t crc = crc32_ieee(data);
-        push_le32(z, 0x04034B50u);  // local file header
-        push_le16(z, 20);
-        push_le16(z, 0);
-        push_le16(z, 0);  // stored
-        push_le16(z, 0);
-        push_le16(z, 0);
-        push_le32(z, crc);
-        push_le32(z, uint32_t(data.size()));
-        push_le32(z, uint32_t(data.size()));
+        const uint32_t off = uint32_t(z.size()), crc = crc32_ieee(data), sz = uint32_t(data.size());
+        push_le32(z, 0x04034B50u);
+        for (uint16_t w : {uint16_t(20), uint16_t(0), uint16_t(0), uint16_t(0), uint16_t(0)}) push_le16(z, w);
+        for (uint32_t w : {crc, sz, sz}) push_le32(z, w);
         push_le16(z, uint16_t(name.size()));
         push_le16(z, 0);
         z.insert(z.end(), name.begin(), name.end());
         z.insert(z.end(), data.begin(), data.end());
-        cd.push_back({name, off, uint32_t(data.size()), crc});
+        cd.push_back({name, off, sz, crc});
       }
       const uint32_t cd_off = uint32_t(z.size());
       for (const auto& r : cd) {
-        push_le32(z, 0x02014B50u);  // central dir header
-        push_le16(z, 20);
-        push_le16(z, 20);
-        push_le16(z, 0);
-        push_le16(z, 0);
-        push_le16(z, 0);
-        push_le16(z, 0);
-        push_le32(z, r.crc);
-        push_le32(z, r.size);
-        push_le32(z, r.size);
-        push_le16(z, uint16_t(r.name.size()));
-        push_le16(z, 0);
-        push_le16(z, 0);
-        push_le16(z, 0);
-        push_le16(z, 0);
+        push_le32(z, 0x02014B50u);
+        for (uint16_t w : {uint16_t(20), uint16_t(20), uint16_t(0), uint16_t(0), uint16_t(0), uint16_t(0)})
+          push_le16(z, w);
+        for (uint32_t w : {r.crc, r.size, r.size}) push_le32(z, w);
+        for (uint16_t w : {uint16_t(r.name.size()), uint16_t(0), uint16_t(0), uint16_t(0), uint16_t(0)})
+          push_le16(z, w);
         push_le32(z, 0);
         push_le32(z, r.offset);
         z.insert(z.end(), r.name.begin(), r.name.end());
       }
       const uint32_t cd_sz = uint32_t(z.size()) - cd_off;
-      push_le32(z, 0x06054B50u);  // EOCD
-      push_le16(z, 0);
-      push_le16(z, 0);
-      push_le16(z, uint16_t(cd.size()));
-      push_le16(z, uint16_t(cd.size()));
+      push_le32(z, 0x06054B50u);
+      for (uint16_t w : {uint16_t(0), uint16_t(0), uint16_t(cd.size()), uint16_t(cd.size())}) push_le16(z, w);
       push_le32(z, cd_sz);
       push_le32(z, cd_off);
       push_le16(z, 0);
@@ -942,33 +978,20 @@ int main() {
     auto build_flat_fiz = [&](float cx, float cz, float half_sz, float y_val) {
       // Block A layout: 128-byte header, 4 vertices (64 B), 2 triangles (64 B), 1 grid cell ptr (4 B) = 260 B.
       std::vector<uint8_t> a(128, 0);
-      auto put_be32 = [&](std::vector<uint8_t>& buf, size_t off, uint32_t v) {
-        buf[off + 0] = uint8_t((v >> 24) & 0xFF);
-        buf[off + 1] = uint8_t((v >> 16) & 0xFF);
-        buf[off + 2] = uint8_t((v >> 8) & 0xFF);
-        buf[off + 3] = uint8_t(v & 0xFF);
-      };
-      auto put_bef32 = [&](std::vector<uint8_t>& buf, size_t off, float f) {
-        uint32_t bits = 0;
-        std::memcpy(&bits, &f, 4);
-        put_be32(buf, off, bits);
-      };
-      const uint32_t v_off = 128;
-      const uint32_t t_off = v_off + 4 * 16;
-      const uint32_t g_off = t_off + 2 * 32;
-      put_be32(a, 0, 4);      // vertex_count
-      put_be32(a, 4, 2);      // triangle_count
-      put_be32(a, 8, v_off);  // vertex_offset
-      put_be32(a, 12, t_off); // triangle_offset
-      put_be32(a, 16, 1);     // grid_x
-      put_be32(a, 20, 1);     // grid_z
-      put_bef32(a, 24, cx - half_sz);  // box xmin
-      put_bef32(a, 28, cz - half_sz);  // box zmin
-      put_bef32(a, 32, cx + half_sz);  // box xmax
-      put_bef32(a, 36, cz + half_sz);  // box zmax
-      put_bef32(a, 40, half_sz * 2.0f);  // cell_x
-      put_bef32(a, 44, half_sz * 2.0f);  // cell_z
-      put_be32(a, 56, g_off);  // grid_offset (after 8B inverse cell sizes at 48..55)
+      const uint32_t v_off = 128, t_off = v_off + 4 * 16, g_off = t_off + 2 * 32;
+      put_be32_at(a, 0, 4);
+      put_be32_at(a, 4, 2);
+      put_be32_at(a, 8, v_off);
+      put_be32_at(a, 12, t_off);
+      put_be32_at(a, 16, 1);
+      put_be32_at(a, 20, 1);
+      put_bef32_at(a, 24, cx - half_sz);
+      put_bef32_at(a, 28, cz - half_sz);
+      put_bef32_at(a, 32, cx + half_sz);
+      put_bef32_at(a, 36, cz + half_sz);
+      put_bef32_at(a, 40, half_sz * 2.0f);
+      put_bef32_at(a, 44, half_sz * 2.0f);
+      put_be32_at(a, 56, g_off);
 
       const float vx[4] = {cx - half_sz, cx + half_sz, cx + half_sz, cx - half_sz};
       const float vz[4] = {cz - half_sz, cz - half_sz, cz + half_sz, cz + half_sz};
@@ -981,24 +1004,15 @@ int main() {
       // CCW winding in XZ so geometric normal points +Y.
       const uint32_t tris[2][3] = {{0, 2, 1}, {0, 3, 2}};
       for (int t = 0; t < 2; ++t) {
-        a.push_back(0);  // flags
-        a.push_back(0);  // surface = asphalt
-        a.push_back(0);
-        a.push_back(0);
+        push_be32(a, 0);  // flags + surface=asphalt
         for (int k = 0; k < 3; ++k) push_be32(a, v_off + tris[t][k] * 16);
-        push_bef32(a, 0.0f);
-        push_bef32(a, 1.0f);
-        push_bef32(a, 0.0f);
+        for (float nf : {0.0f, 1.0f, 0.0f}) push_bef32(a, nf);
         push_be32(a, 0);
       }
       push_be32(a, 0);  // empty grid cell pointer
 
-      std::vector<uint8_t> fiz;
-      fiz.insert(fiz.end(), {'f', 'i', 'z', ' '});
-      push_be32(fiz, 1);  // version
-      push_be32(fiz, uint32_t(a.size()));
-      push_be32(fiz, 0);  // block_b_size
-      push_be32(fiz, 0);  // block_b_records
+      std::vector<uint8_t> fiz{'f', 'i', 'z', ' '};
+      for (uint32_t w : {1u, uint32_t(a.size()), 0u, 0u}) push_be32(fiz, w);
       fiz.resize(32, 0);
       fiz.insert(fiz.end(), a.begin(), a.end());
       return fiz;
@@ -1008,38 +1022,14 @@ int main() {
     // tile 10 at cell (1, 1) -> center (50, 50), elevation y = 12.0 m
     // tile 20 at cell (5, 1) -> center (450, 50), elevation y = 28.0 m
     std::vector<uint8_t> col(96, 0);
-    auto set_col_u32 = [&](size_t off, uint32_t v) {
-      col[off + 0] = uint8_t((v >> 24) & 0xFF);
-      col[off + 1] = uint8_t((v >> 16) & 0xFF);
-      col[off + 2] = uint8_t((v >> 8) & 0xFF);
-      col[off + 3] = uint8_t(v & 0xFF);
-    };
-    auto set_col_f32 = [&](size_t off, float f) {
-      uint32_t bits = 0;
-      std::memcpy(&bits, &f, 4);
-      set_col_u32(off, bits);
-    };
-    set_col_u32(0, 8);          // width
-    set_col_u32(4, 4);          // height
-    set_col_f32(8, -100.0f);    // x0
-    set_col_f32(12, -100.0f);   // z0
-    set_col_f32(52, 100.0f);    // cell_size
-    set_col_u32(76, 2);         // record count
-    set_col_u32(80, 96);        // table offset
-    // Record 0: tile=10, cell = 1 * 8 + 1 = 9 -> center (50, 50)
-    push_be32(col, 0);
-    push_be32(col, 10);
-    push_be32(col, 9);
-    push_be32(col, 0);
-    push_be32(col, 0);
-    push_be32(col, 0);
-    // Record 1: tile=20, cell = 1 * 8 + 5 = 13 -> center (450, 50)
-    push_be32(col, 0);
-    push_be32(col, 20);
-    push_be32(col, 13);
-    push_be32(col, 0);
-    push_be32(col, 0);
-    push_be32(col, 0);
+    put_be32_at(col, 0, 8);
+    put_be32_at(col, 4, 4);
+    put_bef32_at(col, 8, -100.0f);
+    put_bef32_at(col, 12, -100.0f);
+    put_bef32_at(col, 52, 100.0f);
+    put_be32_at(col, 76, 2);
+    put_be32_at(col, 80, 96);
+    for (uint32_t w : {0u, 10u, 9u, 0u, 0u, 0u, 0u, 20u, 13u, 0u, 0u, 0u}) push_be32(col, w);
 
     const auto zip_bytes = build_stored_zip({
         {"10.fiz", build_flat_fiz(50.0f, 50.0f, 45.0f, 12.0f)},
@@ -1109,6 +1099,9 @@ int main() {
     CHECK(!world::try_hub_spawn_for_name("nonexistent_hub", unk));
     CHECK(world::hub_spawn_for_name("nonexistent_hub") == world::hub_spawn_for_name("Nice"));
   }
+
+  // 5f. FH2 & FH1 kind-5 .pgeo animated festival prop decoder.
+  test_fh2_kind5_pgeo_decoder();
 
   // 6. Retail Colorado corpus checks (when SHIFT_GAME_ROOT is set).
   if (const char* gr = std::getenv("SHIFT_GAME_ROOT"); gr && *gr) {

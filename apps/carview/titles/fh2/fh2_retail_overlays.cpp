@@ -31,21 +31,6 @@ namespace fh2ui {
 
 namespace {
 
-void settle_fh2_gamma_timeline(SceneScreen& sc, int gs, int ss) {
-  const fh1::UiScene* raw = sc.scene().scene();
-  if (!raw || !raw->has_bgf || !raw->bgf.has_timeline) return;
-  SceneTimeline& tl = ui4_timeline_cache().acquire("fh2:830_GAMMA_ADJUST", raw, true);
-  if (!tl.ok()) return;
-  const std::string_view root_slide = (raw->bgf.find_slide(0u, "FEEDBACK") >= 0) ? "FEEDBACK" : "DEFAULT";
-  if (raw->bgf.find_slide(0u, root_slide) >= 0 && tl.slide(0u) != root_slide) (void)tl.go_to(0u, root_slide);
-  if (const int si = tl.item_of_node(gs); si >= 0 && tl.slide(uint32_t(si)) != "Focused")
-    (void)tl.go_to(uint32_t(si), "Focused");
-  if (const int spi = tl.item_of_node(ss); spi >= 0 && tl.slide(uint32_t(spi)) != "Blurred")
-    (void)tl.go_to(uint32_t(spi), "Blurred");
-  tl.advance(2.0f);
-  tl.apply(sc.bindings());
-}
-
 float animated_node_y(SceneScreen& sc, int node) {
   const SceneDraw& sd = sc.scene();
   const fh1::UiScene* raw = sd.scene();
@@ -75,16 +60,16 @@ bool draw_fh2_video_calibration_scene(const Fh2RetailMenuContext& ctx, float fw,
   const SceneFrame f = SceneScreen::frame(fw, fh);
   sc.bindings().fit_text = false;
 
+  (void)ui4_timeline_cache().drive_slide(sc, "fh2:830_GAMMA_ADJUST", "DEFAULT", 1.0f / 60.0f, 0u, false);
   const int gs = sc.node("GAMMA_SLIDER");
   const int ss = sc.node("SUBTITLE_SPINNER");
-  settle_fh2_gamma_timeline(sc, gs, ss);
 
   sc.show(sc.node("BG_Fade"), 0.25f);
-  sc.show(sc.node("Group_BLADE/Group_MENU/Old"), 1.0f);
   for (const char* p : {"Black", "PlayerBar", "Group_FOOTER/ButtonBar", "Group_BLADE/BG_Noise", "Group_BLADE/BG_Noise2",
-                        "Group_BLADE/Group_MENU/Group_NINE_GRID_GAMMA", "Group_BLADE/Group_MENU/Group_NINE_GRID_GAMMA2",
-                        "Group_BLADE/Group_MENU/BigPane01", "Group_BLADE/Group_MENU/BigPane1",
-                        "Group_BLADE/Group_MENU/SELECTION_BAR2", "Group_BLADE/Group_MENU/SELECTION_BAR3"}) {
+                        "Group_BLADE/Group_MENU/Old", "Group_BLADE/Group_MENU/Group_NINE_GRID_GAMMA",
+                        "Group_BLADE/Group_MENU/Group_NINE_GRID_GAMMA2", "Group_BLADE/Group_MENU/BigPane01",
+                        "Group_BLADE/Group_MENU/BigPane1", "Group_BLADE/Group_MENU/SELECTION_BAR2",
+                        "Group_BLADE/Group_MENU/SELECTION_BAR3"}) {
     sc.hide(sc.node(p));
   }
 

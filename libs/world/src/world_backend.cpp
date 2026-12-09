@@ -1520,18 +1520,13 @@ void append_rmb_visual_batches(
           batch.aabb_max[size_t(k)] = std::max(batch.aabb_max[size_t(k)], v.pos[size_t(k)]);
         }
       }
-      // Skip only true debug/proxy markers; preserve festival spotlights, stage LED flipbooks, and light towers.
+      // Skip volumetric trigger/marker meshes (sumo_marker) and debug proxies; preserve festival lights & LED flipbooks.
       if (!is_showroom && !is_sky_model) {
-        const std::string elo = lower_ascii(batch.effect_name);
-        const std::string mlo = lower_ascii(sub.material);
-        auto is_debug_marker = [](const std::string& s) {
-          return s.find("sumo_marker") != std::string::npos || s.find("marker_states") != std::string::npos ||
-                 s.find("occluder") != std::string::npos || s.find("underground") != std::string::npos ||
+        auto is_dbg = [](const std::string& s) {
+          return has_any_substr(s, {"sumo_marker", "marker_states", "occluder", "underground"}) ||
                  (s.find("area_") != std::string::npos && s.find("_cubemap") != std::string::npos);
         };
-        if (is_debug_marker(elo) || is_debug_marker(mlo)) {
-          continue;
-        }
+        if (is_dbg(lower_ascii(batch.effect_name)) || is_dbg(lower_ascii(sub.material))) continue;
       }
 
       if (!is_sky_model) {
@@ -1736,8 +1731,8 @@ WorldManifest make_fh2_anthem_manifest() {
   m.cubemap_vpath = "media/tracks/anthem/staticcarcubemap.xpr";
   m.crowd_vpath = "media/tracks/anthem/ribbon_00/anthem_00.crowd";
   // Default spawn at Nice coastal promenade (hex zone 686, Cote d'Azur coast).
-  m.default_spawn = {-344.9f, 6.5f, -5813.2f};
-  m.default_heading_rad = 1.57f;
+  m.default_spawn = {-345.25f, 5.11f, -5812.53f};
+  m.default_heading_rad = 1.3441f;
   return m;
 }
 
@@ -1755,10 +1750,10 @@ bool try_hub_spawn_for_name(std::string_view hub_name, std::array<float, 3>& out
     float heading_rad;
   };
   static constexpr std::array<HubEntry, 15> kHubs{{
-      {"nice", {-344.9f, 6.5f, -5813.2f}, 1.57f},
-      {"westnice", {-344.9f, 6.5f, -5813.2f}, 1.57f},
-      {"nicemassena", {-344.9f, 6.5f, -5813.2f}, 1.57f},
-      {"sisteron", {-4150.0f, 67.8f, -1727.4f}, 0.80f},
+      {"nice", {-345.25f, 5.11f, -5812.53f}, 1.3441f},
+      {"westnice", {-345.25f, 5.11f, -5812.53f}, 1.3441f},
+      {"nicemassena", {-345.25f, 5.11f, -5812.53f}, 1.3441f},
+      {"sisteron", {-4150.0f, 67.8f, -1727.4f}, -1.506f},
       {"montellino", {8845.0f, 156.2f, -2810.0f}, -1.20f},
       {"montichello", {8845.0f, 156.2f, -2810.0f}, -1.20f},
       {"castelletto", {9544.5f, 3.8f, -7944.3f}, 0.45f},
@@ -1782,7 +1777,7 @@ bool try_hub_spawn_for_name(std::string_view hub_name, std::array<float, 3>& out
 }
 
 std::array<float, 3> hub_spawn_for_name(std::string_view hub_name) {
-  std::array<float, 3> pos{-344.9f, 6.5f, -5813.2f};
+  std::array<float, 3> pos{-345.25f, 5.11f, -5812.53f};
   (void)try_hub_spawn_for_name(hub_name, pos, nullptr);
   return pos;
 }

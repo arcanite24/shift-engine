@@ -591,8 +591,8 @@
       "duplicate_helpers": 2
     },
     "games/fh2/src/fh2_catalog.cpp": {
-      "max_loc": 2575,
-      "max_func_loc": 332
+      "max_loc": 2559,
+      "max_func_loc": 326
     },
     "games/fh2/src/fh2_challenges.cpp": {
       "duplicate_helpers": 1
@@ -865,7 +865,7 @@
       "duplicate_helpers": 1
     },
     "libs/drive/src/vehicle.cpp": {
-      "max_loc": 3168,
+      "max_loc": 3167,
       "max_func_loc": 966,
       "max_capture_lambda_loc": 54
     },
@@ -1225,14 +1225,14 @@
       "max_nesting": 9
     },
     "libs/world/src/world_anim.cpp": {
-      "max_loc": 4646,
+      "max_loc": 4645,
       "max_func_loc": 906,
       "max_capture_lambda_loc": 62,
       "max_nesting": 11,
       "duplicate_helpers": 2
     },
     "libs/world/src/world_backend.cpp": {
-      "max_loc": 3812,
+      "max_loc": 3807,
       "max_func_loc": 708,
       "max_capture_lambda_loc": 98,
       "max_nesting": 13,
@@ -1301,8 +1301,8 @@
       "max_capture_lambda_loc": 32
     },
     "tests/drive_tests.cpp": {
-      "max_loc": 2662,
-      "max_func_loc": 1239,
+      "max_loc": 2661,
+      "max_func_loc": 1166,
       "max_capture_lambda_loc": 34
     },
     "tests/fh1data_tests.cpp": {
@@ -1517,9 +1517,9 @@
       "max_func_loc": 230
     },
     "tests/world_polish_tests.cpp": {
-      "max_loc": 1270,
-      "max_func_loc": 1201,
-      "max_capture_lambda_loc": 64,
+      "max_loc": 1263,
+      "max_func_loc": 1098,
+      "max_capture_lambda_loc": 42,
       "max_nesting": 8
     },
     "tests/world_tests.cpp": {

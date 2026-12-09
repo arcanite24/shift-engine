@@ -286,7 +286,9 @@ bool Fh2SessionDirector::fast_travel_to_world_pos(GameSession& s, double wx, dou
     tx = hub->position[0], ty = hub->position[1], tz = hub->position[2];
     std::array<float, 3> hp{};
     float hh = 0.0f;
-    if (world::try_hub_spawn_for_name(label, hp, &hh)) thead = double(hh);
+    if (world::try_hub_spawn_for_name(label, hp, &hh)) {
+      tx = double(hp[0]), ty = double(hp[1]), tz = double(hp[2]), thead = double(hh);
+    }
   } else if (fh2_session_->navigation().ready() && !fh2_session_->navigation().roads().roads().empty()) {
     const auto& roads = fh2_session_->navigation().roads();
     const auto hit = roads.nearest(wx, wz, /*drivable_only=*/false, /*max_dist=*/2500.0);
@@ -472,8 +474,11 @@ void Fh2SessionDirector::toggle_map_waypoint_from_selection(GameSession& s) {
 void Fh2SessionDirector::teleport_to_coastal_spawn(GameSession& s) {
   if (s.showroom_mode || s.sys.vehicles.empty()) return;
   const auto sp = shift::games::fh2::Fh2FlowController::coastal_arrival_spawn();
+  constexpr int kCastellettoArrivalRoute = 3333;
+  if (s.smash_world_loaded) s.smash_world.set_active_route(kCastellettoArrivalRoute);
   if (s.current_hub_name != "Castelletto") {
     auto ow = std::make_unique<world::OpenWorldBackend>();
+    ow->set_active_route(kCastellettoArrivalRoute);
     auto manifest = fh2_mod_.default_world_manifest();
     manifest.default_spawn = {float(sp.x), float(sp.y), float(sp.z)};
     manifest.default_heading_rad = float(sp.heading_rad);
@@ -513,17 +518,13 @@ void Fh2SessionDirector::teleport_to_coastal_spawn(GameSession& s) {
   // Retail FH2 Castelletto arrival: stationary at 09:15 during intro, rolling 112.65 km/h (Gear 3) at 13:00 on drive.
   const bool live_arrival_drive =
       !boot_flow_.enabled() || boot_flow_.controller().stage() == shift::games::fh2::Fh2FlowStage::kHuracanArrivalDrive;
+  if (s.backend) s.backend->set_active_route(kCastellettoArrivalRoute);
+  arrival_handoff_active_ = live_arrival_drive;
+  arrival_handoff_elapsed_s_ = 0.0;
   if (live_arrival_drive) {
     constexpr double kArrivalRollSpeedMps = 31.29;
     const drive::Vec3 settled_pos = s.sys.vehicles[0]->position();
     s.sys.vehicles[0]->launch(settled_pos, sp.heading_rad, kArrivalRollSpeedMps);
-    if (s.backend) s.backend->set_active_route(11000);
-    if (s.smash_world_loaded) s.smash_world.set_active_route(11000);
-    arrival_handoff_active_ = true;
-    arrival_handoff_elapsed_s_ = 0.0;
-  } else {
-    arrival_handoff_active_ = false;
-    arrival_handoff_elapsed_s_ = 0.0;
   }
   s.sys.cam_rig.reset_smoothing(*s.sys.vehicles[0]);
   s.sys.drive_cam.reset();

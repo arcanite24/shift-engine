@@ -130,10 +130,6 @@ class MultiGameUi4Host {
   bool render_active(Renderer* renderer, Ui4GpuBridge& bridge, const shift::ui::UiViewModel& vm, float dt,
                      uint32_t fb_w, uint32_t fb_h, ui::List& out_ui);
 
-  bool render_fh2_world_map(Renderer* renderer, Ui4GpuBridge& bridge, std::string_view active_hub, float player_x,
-                            float player_z, const shift::ui::UiViewModel& vm, uint32_t fb_w, uint32_t fb_h,
-                            ui::List& out_ui);
-
   Fh2WorldMapState& fh2_map_state() { return fh2_map_state_; }
   const Fh2WorldMapState& fh2_map_state() const { return fh2_map_state_; }
   static const char* fh2_map_hub_name(int idx);
@@ -158,7 +154,6 @@ class MultiGameUi4Host {
 
   const shift::vfs::VirtualFileSystem* vfs_ = nullptr;
   std::string game_id_;
-  bool use_satellite_map_overlay_ = false;
   MultiGameUiScreen active_screen_ = MultiGameUiScreen::kHud;
   std::array<ScreenSlot, kScreenCount> slots_{};
   std::vector<shift::ui::UiDrawCommand> last_cmds_;

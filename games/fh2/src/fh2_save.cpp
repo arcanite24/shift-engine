@@ -569,38 +569,38 @@ bool LavenderShiftProfileImporter::import_to_fh2_state(const fs::path& export_di
     // Barn finds
     if (const std::string tbl = find_any_table({"Career_BarnFinds", "BarnFinds", "BarnfindState"}); !tbl.empty()) {
       const auto cols = list_cols(sg.db, tbl);
-      const std::string sql = select_all_sql(tbl, cols);
-      const int c_id = find_col_index(cols, {"BarnId", "Id"});
-      const int c_st = find_col_index(cols, {"State", "Status"});
-      const int c_dist = find_col_index(cols, {"FoundAt", "RestoreProgress"});
+      const int c_id = find_col_index(cols, {"BarnId", "Id"}), c_st = find_col_index(cols, {"State", "Status"}),
+                c_dist = find_col_index(cols, {"FoundAt", "RestoreProgress"});
       StmtGuard st;
-      if (!sql.empty() && sqlite3_prepare_v2(sg.db, sql.c_str(), -1, &st.st, nullptr) == SQLITE_OK) {
+      if (const std::string sql = select_all_sql(tbl, cols);
+          !sql.empty() && sqlite3_prepare_v2(sg.db, sql.c_str(), -1, &st.st, nullptr) == SQLITE_OK) {
         while (sqlite3_step(st.st) == SQLITE_ROW) {
-          Fh2BarnRuntime br;
-          br.id = static_cast<int>(col_i64(st.st, c_id, 0));
           const int st_val = static_cast<int>(col_i64(st.st, c_st, 0));
-          br.state = static_cast<Fh2BarnState>(std::clamp(st_val, 0, static_cast<int>(Fh2BarnState::kCollected)));
-          br.restore_progress_m = col_f64(st.st, c_dist, 0.0);
-          out.barns.push_back(br);
+          out.barns.push_back(
+              {static_cast<int>(col_i64(st.st, c_id, 0)),
+               static_cast<Fh2BarnState>(std::clamp(st_val, 0, static_cast<int>(Fh2BarnState::kCollected))),
+               col_f64(st.st, c_dist, 0.0)});
         }
       }
     }
-    // Championships
-    if (const std::string tbl = find_any_table({"Career_Championships", "Championships", "SeriesProgress"});
+    // Championships & retail RoadTripEventProgress
+    if (const std::string tbl =
+            find_any_table({"RoadTripEventProgress", "Career_Championships", "Championships", "SeriesProgress"});
         !tbl.empty()) {
       const auto cols = list_cols(sg.db, tbl);
-      const std::string sql = select_all_sql(tbl, cols);
-      const int c_id = find_col_index(cols, {"ChampionshipId", "SeriesId", "Id"});
-      const int c_done = find_col_index(cols, {"Completed", "Finished"});
-      const int c_won = find_col_index(cols, {"Won", "BestPlace", "Place"});
+      const int c_id = find_col_index(cols, {"EventId", "ChampionshipId", "SeriesId", "Id"}),
+                c_done = find_col_index(cols, {"Completed", "Finished"}),
+                c_won = find_col_index(cols, {"Won", "BestPlace", "Place"});
       StmtGuard st;
-      if (!sql.empty() && sqlite3_prepare_v2(sg.db, sql.c_str(), -1, &st.st, nullptr) == SQLITE_OK) {
+      if (const std::string sql = select_all_sql(tbl, cols);
+          !sql.empty() && sqlite3_prepare_v2(sg.db, sql.c_str(), -1, &st.st, nullptr) == SQLITE_OK) {
         while (sqlite3_step(st.st) == SQLITE_ROW) {
           const int64_t cid = col_i64(st.st, c_id, 0);
           if (cid <= 0) continue;
-          const bool done = (c_done < 0) || (col_i64(st.st, c_done, 1) != 0);
-          if (done) out.completed_championships.insert(cid);
-          if (c_won >= 0 && col_i64(st.st, c_won, 0) == 1) out.won_championships.insert(cid);
+          const int64_t place = (c_won >= 0) ? col_i64(st.st, c_won, 0) : 0;
+          if ((c_done >= 0) ? (col_i64(st.st, c_done, 1) != 0) : (c_won < 0 || place > 0))
+            out.completed_championships.insert(cid);
+          if (place == 1) out.won_championships.insert(cid);
         }
       }
     }

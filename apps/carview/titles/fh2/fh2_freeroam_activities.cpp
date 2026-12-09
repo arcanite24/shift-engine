@@ -299,8 +299,7 @@ void apply_fh2_saved_car_upgrades_and_tune(GameSession& s, const shift::games::f
     s.sys.base_params = build_vehicle_params_from_catalog_detailed(
         s.catalog.get(), s.vfs, s.car_stats.media_name, has_shell_upg ? &fitted : nullptr,
         has_tune ? &s.sys.tuning : nullptr, s.sys.handling_policy.substep_hz, s.badge, &pdet);
-    s.player_offroad_front_grip = pdet.offroad_front_grip;
-    s.player_offroad_rear_grip = pdet.offroad_rear_grip;
+    s.player_offroad_front_grip = pdet.offroad_front_grip, s.player_offroad_rear_grip = pdet.offroad_rear_grip;
     s.player_offroad_power = pdet.offroad_power;
     if (!s.sys.car_half_extents.empty()) s.sys.car_half_extents[0] = pdet.half_extents;
     if (!s.sys.car_offroad_front_grip.empty()) s.sys.car_offroad_front_grip[0] = pdet.offroad_front_grip;
@@ -351,20 +350,15 @@ void derive_fh2_audio_upgrades(const GameSession& s, const shift::games::fh2::Fh
   out = {};
   const auto& lv = s.sys.game_shell.fitted_upgrades().levels;
   auto cl = [&](UpgradeCategory c) { return std::clamp(lv[static_cast<size_t>(c)], 0, 3); };
-  out.camshaft_level = cl(UpgradeCategory::kEngine);
-  out.exhaust_level = cl(UpgradeCategory::kExhaust);
-  out.intake_level = cl(UpgradeCategory::kIntake);
-  out.clutch_level = cl(UpgradeCategory::kClutch);
-  out.transmission_level = cl(UpgradeCategory::kTransmission);
-  out.tire_compound_level = cl(UpgradeCategory::kTyres);
+  out.camshaft_level = cl(UpgradeCategory::kEngine), out.exhaust_level = cl(UpgradeCategory::kExhaust);
+  out.intake_level = cl(UpgradeCategory::kIntake), out.clutch_level = cl(UpgradeCategory::kClutch);
+  out.transmission_level = cl(UpgradeCategory::kTransmission), out.tire_compound_level = cl(UpgradeCategory::kTyres);
   if ((out.camshaft_level | out.exhaust_level | out.intake_level | cl(UpgradeCategory::kTurboSupercharger) |
        out.clutch_level | out.transmission_level | out.tire_compound_level) > 0) {
     out.valid = true;
     if (!s.sys.vehicles.empty()) {
       const auto& p = s.sys.vehicles[0]->params();
-      out.curb_weight_kg = p.mass;
-      out.sim_peak_torque_nm = p.torque_scale;
-      out.sim_redline_rpm = p.redline_rpm;
+      out.curb_weight_kg = p.mass, out.sim_peak_torque_nm = p.torque_scale, out.sim_redline_rpm = p.redline_rpm;
     }
     return;
   }
@@ -402,19 +396,25 @@ void restore_fh2_car_paint_and_selection(GameSession& s, shift::games::fh2::Fh2O
                                    std::clamp(float(it_g->second) * 0.001f, 0.0f, 1.0f),
                                    std::clamp(float(it_b->second) * 0.001f, 0.0f, 1.0f)};
     if (!s.sys.car_paints.empty()) s.sys.car_paints[0] = rgb;
-    s.livery_base_paint = rgb;
-    s.sys.gpu_host.set_player_body_paint(s.player_asset_idx, rgb);
+    s.livery_base_paint = rgb, s.sys.gpu_host.set_player_body_paint(s.player_asset_idx, rgb);
     sess.set_active_paint_rgb(rgb);
   }
-  if (const auto tune_it = sess.car_tunes().find(gcar->id); tune_it != sess.car_tunes().end()) {
-    s.sys.tuning = tune_it->second;
-    s.sys.game_shell.set_tuning(s.sys.tuning);
-  }
+  if (const auto tune_it = sess.car_tunes().find(gcar->id); tune_it != sess.car_tunes().end())
+    s.sys.tuning = tune_it->second, s.sys.game_shell.set_tuning(s.sys.tuning);
 }
 
 namespace {
 
 struct Fh2PartsDbContext {
+  struct CachedAutoPlan {
+    std::string car_media;
+    int64_t garage_id = 0;
+    int target_class = -1;
+    bool from_db = false;
+    Fh2AutoUpgradePreview prev{};
+    CarFittedUpgrades fitted{};
+    garage::AutoUpgradePlan plan{};
+  };
   const shift::vfs::VirtualFileSystem* vfs_key = nullptr;
   size_t mounts = 0;
   bool tried = false;
@@ -422,16 +422,12 @@ struct Fh2PartsDbContext {
   cars::PhysicsSettings phys{};
   garage::PiConfig pi_cfg = garage::synthetic_pi_config();
   std::vector<garage::ClassBand> bands;
+  CachedAutoPlan cached{};
 
   bool ensure(const shift::vfs::VirtualFileSystem& vfs) {
     if (tried && vfs_key == &vfs && mounts == vfs.mount_count()) return db && db->is_open();
-    vfs_key = &vfs;
-    mounts = vfs.mount_count();
-    tried = true;
-    db.reset();
-    phys = {};
-    pi_cfg = garage::synthetic_pi_config();
-    bands.clear();
+    vfs_key = &vfs, mounts = vfs.mount_count(), tried = true, cached.target_class = -1;
+    db.reset(), phys = {}, pi_cfg = garage::synthetic_pi_config(), bands.clear();
     std::vector<uint8_t> bytes;
     for (const char* p : {"media/db/gamedb.slt", "db/gamedb.slt", "media/gamedb.slt", "gamedb.slt"}) {
       if (vfs.read_file(p, bytes) && !bytes.empty()) break;
@@ -497,18 +493,15 @@ bool plan_with_parts_db(const GameSession& s, const shift::games::fh2::Fh2OpenWo
   auto lbl = [&](int cls) {
     return (cls >= 0 && size_t(cls) < ctx.bands.size()) ? ctx.bands[size_t(cls)].name : std::string("?");
   };
-  out_prev.prev_pi = before.shown_pi;
-  out_prev.new_pi = plan.result.shown_pi;
-  out_prev.prev_class = lbl(before.class_id);
-  out_prev.new_class = lbl(plan.result.class_id);
+  out_prev.prev_pi = before.shown_pi, out_prev.new_pi = plan.result.shown_pi;
+  out_prev.prev_class = lbl(before.class_id), out_prev.new_class = lbl(plan.result.class_id);
   out_prev.prev_weight_kg = std::max(400, int(std::lround(before.stats.curb_weight_kg)));
   out_prev.new_weight_kg = std::max(400, int(std::lround(plan.result.stats.curb_weight_kg)));
   out_prev.prev_power_kw = std::max(30, int(std::lround(before.stats.peak_power_kw)));
   out_prev.new_power_kw = std::max(30, int(std::lround(plan.result.stats.peak_power_kw)));
   out_prev.prev_lat_g = float(std::clamp(before.stats.lat_g_60, 0.40, 2.50));
   out_prev.new_lat_g = float(std::clamp(plan.result.stats.lat_g_60, 0.40, 2.50));
-  out_prev.cost_cr = plan.total_cost;
-  out_prev.valid = true;
+  out_prev.cost_cr = plan.total_cost, out_prev.valid = true;
   for (const auto& st : plan.steps) {
     const int cat = st.removal ? -1 : shell_cat_for_part_enum(st.part.part_enum);
     if (cat < 0 || size_t(cat) >= out_fitted.levels.size()) continue;
@@ -522,31 +515,47 @@ bool plan_with_parts_db(const GameSession& s, const shift::games::fh2::Fh2OpenWo
 bool plan_session_auto_upgrade(const GameSession& s, const shift::games::fh2::Fh2OpenWorldSession* sess,
                                int target_class_id, Fh2AutoUpgradePreview& out_prev, CarFittedUpgrades& out_fitted,
                                garage::AutoUpgradePlan* out_plan = nullptr, bool* out_from_db = nullptr) {
-  out_prev = {};
-  out_fitted = {};
+  out_prev = {}, out_fitted = {};
   if (out_from_db) *out_from_db = false;
   auto& ctx = fh2_parts_db_ctx();
-  if (ctx.ensure(s.vfs) && target_class_id >= 0 && size_t(target_class_id) < ctx.bands.size()) {
-    const bool ok = plan_with_parts_db(s, sess, ctx, target_class_id, out_prev, out_fitted, out_plan);
-    if (out_from_db) *out_from_db = ok;
-    return ok;
+  const std::string key_media = lower_ascii(s.car_stats.media_name);
+  const garage::Car* gcar =
+      sess ? find_active_garage_car_const(*sess, s.catalog.get(), s.car_stats.media_name) : nullptr;
+  const int64_t key_gid = gcar ? gcar->id : 0;
+  if (ctx.cached.target_class == target_class_id && ctx.cached.garage_id == key_gid &&
+      ctx.cached.car_media == key_media && ctx.cached.prev.valid) {
+    out_prev = ctx.cached.prev, out_fitted = ctx.cached.fitted;
+    if (out_plan) *out_plan = ctx.cached.plan;
+    if (out_from_db) *out_from_db = ctx.cached.from_db;
+    return true;
   }
-  const auto& bands = shift::catalog::fh2_default_pi_class_bands();
-  if (target_class_id < 0 || size_t(target_class_id) >= bands.size()) return false;
-  const int cur = std::clamp(s.sys.game_shell.active_car_pi(), 100, 999);
-  const int ceil_pi = bands[size_t(target_class_id)].display_max;
-  const int tgt = (ceil_pi < 999) ? (ceil_pi - 1) : 999;
-  if (cur >= tgt) return false;
-  const int dp = tgt - cur;
-  const double wt = s.sys.vehicles.empty() ? 1400.0 : s.sys.vehicles[0]->params().mass;
-  out_prev.prev_pi = cur, out_prev.new_pi = tgt, out_prev.valid = true;
-  out_prev.prev_class = shift::catalog::class_letter_for_shown_pi(cur, bands);
-  out_prev.new_class = shift::catalog::class_letter_for_shown_pi(tgt, bands);
-  out_prev.prev_weight_kg = int(std::lround(wt)), out_prev.new_weight_kg = std::max(500, int(std::lround(wt * 0.92)));
-  out_prev.prev_power_kw = 216, out_prev.new_power_kw = 216 + dp / 2;
-  out_prev.prev_lat_g = 0.78f, out_prev.new_lat_g = 0.85f;
-  out_prev.cost_cr = std::max<int64_t>(2500, int64_t(dp) * 400);
-  for (size_t i = 0; i < 8u; ++i) out_fitted.levels[i] = std::clamp(1 + dp / 110, 1, 3);
+  garage::AutoUpgradePlan plan_tmp{};
+  bool from_db = false, ok = false;
+  if (ctx.ensure(s.vfs) && target_class_id >= 0 && size_t(target_class_id) < ctx.bands.size()) {
+    ok = plan_with_parts_db(s, sess, ctx, target_class_id, out_prev, out_fitted, &plan_tmp);
+    from_db = ok;
+  } else {
+    const auto& bands = shift::catalog::fh2_default_pi_class_bands();
+    if (target_class_id < 0 || size_t(target_class_id) >= bands.size()) return false;
+    const int cur = std::clamp(s.sys.game_shell.active_car_pi(), 100, 999);
+    const int ceil_pi = bands[size_t(target_class_id)].display_max;
+    const int tgt = (ceil_pi < 999) ? (ceil_pi - 1) : 999;
+    if (cur >= tgt) return false;
+    const int dp = tgt - cur;
+    const double wt = s.sys.vehicles.empty() ? 1400.0 : s.sys.vehicles[0]->params().mass;
+    out_prev.prev_pi = cur, out_prev.new_pi = tgt, out_prev.valid = ok = true;
+    out_prev.prev_class = shift::catalog::class_letter_for_shown_pi(cur, bands);
+    out_prev.new_class = shift::catalog::class_letter_for_shown_pi(tgt, bands);
+    out_prev.prev_weight_kg = int(std::lround(wt)), out_prev.new_weight_kg = std::max(500, int(std::lround(wt * 0.92)));
+    out_prev.prev_power_kw = 216, out_prev.new_power_kw = 216 + dp / 2;
+    out_prev.prev_lat_g = 0.78f, out_prev.new_lat_g = 0.85f;
+    out_prev.cost_cr = std::max<int64_t>(2500, int64_t(dp) * 400);
+    for (size_t i = 0; i < 8u; ++i) out_fitted.levels[i] = std::clamp(1 + dp / 110, 1, 3);
+  }
+  if (!ok) return false;
+  ctx.cached = {key_media, key_gid, target_class_id, from_db, out_prev, out_fitted, plan_tmp};
+  if (out_plan) *out_plan = std::move(plan_tmp);
+  if (out_from_db) *out_from_db = from_db;
   return true;
 }
 
@@ -664,10 +673,11 @@ bool Fh2SessionDirector::apply_auto_upgrade_class(GameSession& s, int target_cla
   bool from_db = false;
   if (!plan_session_auto_upgrade(s, fh2_session_.get(), target_class_id, prev, fitted, &db_plan, &from_db))
     return false;
+  auto& ctx = fh2_parts_db_ctx();
+  ctx.cached.target_class = -1;
   garage::Car* gcar =
       fh2_session_ ? find_active_garage_car(*fh2_session_, s.catalog.get(), s.car_stats.media_name) : nullptr;
   bool applied_via_garage = false;
-  auto& ctx = fh2_parts_db_ctx();
   if (from_db && fh2_session_ && gcar && ctx.db && ctx.db->is_open()) {
     int64_t cr = fh2_session_->progression().credits();
     if (!garage::apply_auto_upgrade(fh2_session_->garage(), *ctx.db, gcar->id, db_plan, 0, cr, ctx.phys, ctx.pi_cfg,
@@ -702,8 +712,7 @@ bool Fh2SessionDirector::apply_auto_upgrade_class(GameSession& s, int target_cla
     if (prev.prev_power_kw > 0)
       s.sys.base_params.torque_scale *= double(prev.new_power_kw) / double(prev.prev_power_kw);
   }
-  s.player_offroad_front_grip = pdet.offroad_front_grip;
-  s.player_offroad_rear_grip = pdet.offroad_rear_grip;
+  s.player_offroad_front_grip = pdet.offroad_front_grip, s.player_offroad_rear_grip = pdet.offroad_rear_grip;
   s.player_offroad_power = pdet.offroad_power;
   s.rebuild_player_vehicle_preserving_pose();
   derive_fh2_audio_upgrades(s, fh2_session_.get(), s.car_stats.media_name, retail_mirror_.active_car_upgrades);
@@ -719,11 +728,9 @@ bool Fh2SessionDirector::apply_auto_upgrade_class(GameSession& s, int target_cla
 
 void Fh2SessionDirector::apply_garage_paint_color(GameSession& s, const std::array<float, 3>& rgb, int finish_tab,
                                                   bool save) {
-  s.sys.gpu_host.clear_car_livery(s.player_asset_idx);
-  s.has_livery_base_paint = false;
+  s.sys.gpu_host.clear_car_livery(s.player_asset_idx), s.has_livery_base_paint = false;
   if (!s.sys.car_paints.empty()) s.sys.car_paints[0] = rgb;
-  s.livery_base_paint = rgb;
-  s.sys.gpu_host.set_player_body_paint(s.player_asset_idx, rgb);
+  s.livery_base_paint = rgb, s.sys.gpu_host.set_player_body_paint(s.player_asset_idx, rgb);
   if (!save) return;
   if (fh2_session_) {
     fh2_session_->set_active_paint_rgb(rgb);

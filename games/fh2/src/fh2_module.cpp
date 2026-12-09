@@ -285,7 +285,7 @@ WorldSpawn Fh2GameModule::default_spawn() const {
 std::vector<WorldSpawn> Fh2GameModule::named_spawns() const {
   return {
       default_spawn(),
-      WorldSpawn{"nice", "Nice", -344.9, 6.5, -5813.2, 45.0, 0},
+      WorldSpawn{"nice", "Nice", -345.25, 5.11, -5812.53, 77.01, 0},
       WorldSpawn{"sisteron", "Sisteron", -4150.0, 67.8, -1727.4, 180.0, 0},
       WorldSpawn{"montellino", "Montellino", 8845.0, 156.2, -2810.0, 0.0, 0},
       WorldSpawn{"castelletto", "Castelletto", 9544.5, 3.8, -7944.3, 0.0, 0},

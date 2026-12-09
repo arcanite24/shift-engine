@@ -419,14 +419,6 @@ TitleHudHooks make_fh2_hud_hooks(const Fh2RetailMenuContext* fh2_menu_ctx) {
     return draw_fh2_retail_overlay_screen(screen, p.renderer, *p.ui_bridge, *p.ui4_host, *p.ui_vm, *fh2_menu_ctx,
                                           p.fb_w, p.fb_h, out_ui);
   };
-  hooks.try_draw_overlay_fallback = [](MultiGameUiScreen screen, const SessionHudParams& p, ui::List& out_ui) -> bool {
-    if (screen != MultiGameUiScreen::kMapOrSeason || !p.ui4_host || !p.renderer || !p.ui_bridge || !p.ui_vm) {
-      return false;
-    }
-    const drive::Vec3 pos = p.vehicle->position();
-    return p.ui4_host->render_fh2_world_map(p.renderer, *p.ui_bridge, p.active_hub, float(pos.x), float(pos.z),
-                                            *p.ui_vm, p.fb_w, p.fb_h, out_ui);
-  };
   hooks.try_draw_native_hud = [fh2_menu_ctx](const SessionHudParams& p, ui::List& out_ui) -> bool {
     return draw_fh2_native_driving_hud(p, fh2_menu_ctx, out_ui);
   };

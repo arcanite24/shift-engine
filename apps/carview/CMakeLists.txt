@@ -354,7 +354,6 @@ set(carview_sources
   ui/ui4_screen_stack.cpp
   ui/ui4_hud_widgets.cpp
   ui/ui4_rewind_overlay.cpp
-  titles/fh2/fh2_tach_and_map.cpp
   titles/fh2/fh2_retail_vfs_bridge.cpp
   titles/fh2/fh2_retail_map_tiles.cpp
   titles/fh2/fh2_retail_hud_gauge.cpp

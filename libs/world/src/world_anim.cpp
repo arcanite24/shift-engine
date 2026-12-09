@@ -444,9 +444,9 @@ AnimatedPgeoCategory classify_pgeo_name(const std::string& low_name) {
   if (low_name.find("balloon") != std::string::npos) {
     return AnimatedPgeoCategory::kBalloon;
   }
-  if (low_name.find("ferris") != std::string::npos) {
+  if (low_name.find("ferris") != std::string::npos || low_name.find("equinox") != std::string::npos ||
+      low_name.find("skymaster") != std::string::npos)
     return AnimatedPgeoCategory::kFerrisWheel;
-  }
   if (low_name.find("windmill") != std::string::npos || low_name.find("windturbine") != std::string::npos ||
       low_name.find("turbine") != std::string::npos) {
     return AnimatedPgeoCategory::kWindmill;
@@ -466,9 +466,9 @@ AnimatedPgeoCategory classify_pgeo_name(const std::string& low_name) {
     return AnimatedPgeoCategory::kAirwalker;
   }
   if (low_name.find("stage") != std::string::npos || low_name.find("light") != std::string::npos ||
-      low_name.find("laser") != std::string::npos || low_name.find("firework") != std::string::npos) {
+      low_name.find("laser") != std::string::npos || low_name.find("firework") != std::string::npos ||
+      low_name.find("sparkcannon") != std::string::npos || low_name.find("constantglow") != std::string::npos)
     return AnimatedPgeoCategory::kStageLight;
-  }
   return AnimatedPgeoCategory::kOther;
 }
 
@@ -1328,20 +1328,19 @@ bool SpectatorCatalog::load_from_media(const std::filesystem::path& media_dir, s
       };
       std::vector<PgeoJob> jobs;
       size_t geom_budget = 0;
-      constexpr size_t kMaxDecodedGeomPgeos = 64;
+      constexpr size_t kMaxDecodedGeomPgeos = 128;
       for (const auto& entry : ar->members()) {
         const std::string low = lower_ascii(entry.name);
         if (low.ends_with(".pgeo")) {
           ++animated_pgeos;
+          auto has_k = [&](std::string_view k) { return low.find(k) != std::string::npos; };
           const bool want_geom =
               (geom_budget < kMaxDecodedGeomPgeos) &&
-              (low.find("balloon") != std::string::npos || low.find("airwalker") != std::string::npos ||
-               low.find("windmill") != std::string::npos || low.find("windturbine") != std::string::npos ||
-               low.find("planebanner") != std::string::npos || low.find("mainstage_") != std::string::npos ||
-               low.find("autoshow_lights") != std::string::npos || low.find("substage_lights") != std::string::npos ||
-               low.find("laser") != std::string::npos || low.find("firework") != std::string::npos ||
-               low.find("ferris") != std::string::npos || low.find("blimp") != std::string::npos ||
-               low.find("traffic") != std::string::npos || low.find("flag") != std::string::npos);
+              (has_k("balloon") || has_k("airwalker") || has_k("windmill") || has_k("windturbine") ||
+               has_k("planebanner") || has_k("mainstage_") || has_k("autoshow_lights") || has_k("substage_lights") ||
+               has_k("constantglow") || has_k("lightstrobe") || has_k("smallfloorlightstrobe") || has_k("skymaster") ||
+               has_k("equinox") || has_k("sparkcannon") || has_k("laser") || has_k("firework") || has_k("ferris") ||
+               has_k("blimp") || has_k("traffic") || has_k("flag"));
           const bool want_meta = want_geom || low.rfind("anim_", 0) == 0;
           if (want_meta) {
             if (want_geom) ++geom_budget;
