@@ -64,6 +64,30 @@ XINPUT_BUTTONS: dict[str, int] = {
 ALLOWED_ACTIONS = {"tap", "hold", "release", "set"}
 FORBIDDEN_VERBS = {"jump_stage", "trigger_event", "teleport", "fake_finish", "cheat"}
 
+GUARDRAILS_PATH = ROOT / "config" / "parity-guardrails.json"
+DEFAULT_STRICT_PARITY_FLOORS: dict[str, float] = {
+    "min_mean_ms_ssim": 0.75,
+    "max_mean_delta_e00": 10.0,
+    "max_lufs_delta_db": 3.0,
+    "min_audio_envelope_corr": 0.70,
+    "max_audio_octave_delta_db": 6.0,
+}
+
+
+def load_strict_parity_floors() -> dict[str, float]:
+    floors = dict(DEFAULT_STRICT_PARITY_FLOORS)
+    if GUARDRAILS_PATH.is_file():
+        try:
+            doc = json.loads(GUARDRAILS_PATH.read_text(encoding="utf-8"))
+            raw = doc.get("strict_parity_floors") or {}
+            if isinstance(raw, dict):
+                for k, default_v in DEFAULT_STRICT_PARITY_FLOORS.items():
+                    if k in raw:
+                        floors[k] = float(raw[k])
+        except Exception:
+            pass
+    return floors
+
 CLEAN_ORACLE_TOML = """draw_resolution_scale_x = 1
 draw_resolution_scale_y = 1
 fh1_msaa_single_sample = false
@@ -830,29 +854,48 @@ def evaluate_session_comparison(
         pair["envelope_lag_ms"] = lag_ms
         audio_cmp["pair"] = pair
 
-    # Threshold gates (honest pass/fail).
-    gate_failures: list[str] = []
-    min_ms_ssim = float(gates.get("min_mean_ms_ssim", 0.72))
-    max_de00 = float(gates.get("max_mean_delta_e00", 18.0))
-    if mean_ms_ssim < min_ms_ssim:
-        gate_failures.append(f"visual_ms_ssim={mean_ms_ssim:.4f} < {min_ms_ssim:.2f}")
-    if mean_de00 > max_de00:
-        gate_failures.append(f"visual_delta_e00={mean_de00:.2f} > {max_de00:.1f}")
+    # Threshold gates: separate timeline smoke gates from non-negotiable 1:1 strict floors (Q018).
+    strict_floors = load_strict_parity_floors()
+    smoke_gate_failures: list[str] = []
+    strict_gate_failures: list[str] = []
+
+    tl_min_ms = float(gates.get("min_mean_ms_ssim", strict_floors["min_mean_ms_ssim"]))
+    tl_max_de = float(gates.get("max_mean_delta_e00", strict_floors["max_mean_delta_e00"]))
+    eff_min_ms = max(tl_min_ms, strict_floors["min_mean_ms_ssim"])
+    eff_max_de = min(tl_max_de, strict_floors["max_mean_delta_e00"])
+
+    if mean_ms_ssim < tl_min_ms:
+        smoke_gate_failures.append(f"visual_ms_ssim={mean_ms_ssim:.4f} < {tl_min_ms:.2f}")
+    if mean_de00 > tl_max_de:
+        smoke_gate_failures.append(f"visual_delta_e00={mean_de00:.2f} > {tl_max_de:.1f}")
+    if mean_ms_ssim < eff_min_ms:
+        strict_gate_failures.append(f"strict_visual_ms_ssim={mean_ms_ssim:.4f} < {eff_min_ms:.2f}")
+    if mean_de00 > eff_max_de:
+        strict_gate_failures.append(f"strict_visual_delta_e00={mean_de00:.2f} > {eff_max_de:.1f}")
 
     apair = audio_cmp.get("pair")
     if isinstance(apair, dict):
         d_lufs = float(apair.get("lufs_delta_db", 99.0))
         env_c = float(apair.get("envelope_corr", 0.0))
         oct_d = float(apair.get("max_oct_band_delta_db", 99.0))
-        max_lufs = float(gates.get("max_lufs_delta_db", 6.0))
-        min_env = float(gates.get("min_audio_envelope_corr", 0.45))
-        max_oct = float(gates.get("max_audio_octave_delta_db", 8.0))
-        if d_lufs > max_lufs:
-            gate_failures.append(f"audio_lufs_delta={d_lufs:.2f}dB > {max_lufs:.1f}dB")
-        if env_c < min_env:
-            gate_failures.append(f"audio_envelope_corr={env_c:.3f} < {min_env:.2f}")
-        if oct_d > max_oct:
-            gate_failures.append(f"audio_octave_delta={oct_d:.2f}dB > {max_oct:.1f}dB")
+        tl_max_lufs = float(gates.get("max_lufs_delta_db", strict_floors["max_lufs_delta_db"]))
+        tl_min_env = float(gates.get("min_audio_envelope_corr", strict_floors["min_audio_envelope_corr"]))
+        tl_max_oct = float(gates.get("max_audio_octave_delta_db", strict_floors["max_audio_octave_delta_db"]))
+        eff_max_lufs = min(tl_max_lufs, strict_floors["max_lufs_delta_db"])
+        eff_min_env = max(tl_min_env, strict_floors["min_audio_envelope_corr"])
+        eff_max_oct = min(tl_max_oct, strict_floors["max_audio_octave_delta_db"])
+        if d_lufs > tl_max_lufs:
+            smoke_gate_failures.append(f"audio_lufs_delta={d_lufs:.2f}dB > {tl_max_lufs:.1f}dB")
+        if env_c < tl_min_env:
+            smoke_gate_failures.append(f"audio_envelope_corr={env_c:.3f} < {tl_min_env:.2f}")
+        if oct_d > tl_max_oct:
+            smoke_gate_failures.append(f"audio_octave_delta={oct_d:.2f}dB > {tl_max_oct:.1f}dB")
+        if d_lufs > eff_max_lufs:
+            strict_gate_failures.append(f"strict_audio_lufs_delta={d_lufs:.2f}dB > {eff_max_lufs:.1f}dB")
+        if env_c < eff_min_env:
+            strict_gate_failures.append(f"strict_audio_envelope_corr={env_c:.3f} < {eff_min_env:.2f}")
+        if oct_d > eff_max_oct:
+            strict_gate_failures.append(f"strict_audio_octave_delta={oct_d:.2f}dB > {eff_max_oct:.1f}dB")
 
     video_cmp = {
         "oracle_mp4": oracle_meta.get("video_path"),
@@ -866,17 +909,28 @@ def evaluate_session_comparison(
         )
         video_cmp["side_by_side_mp4"] = str(stitched) if stitched else None
 
-    passed = len(hard_fails) == 0 and len(gate_failures) == 0
+    smoke_passed = len(hard_fails) == 0 and len(smoke_gate_failures) == 0
+    strict_parity_passed = len(hard_fails) == 0 and len(strict_gate_failures) == 0
+    verdict_label = (
+        "1:1 PARITY PASS"
+        if strict_parity_passed
+        else ("SMOKE ONLY (PARITY FAIL — GAPS OPEN)" if smoke_passed else "SLICE FAIL (HARD/SMOKE GAPS)")
+    )
     return {
-        "schema_version": 1,
+        "schema_version": 2,
         "generated_utc": datetime.now(timezone.utc).isoformat(),
         "slice_id": timeline["slice_id"],
         "title": timeline.get("title", timeline["slice_id"]),
         "game": timeline["game"],
         "seed": timeline.get("seed", "fresh"),
-        "passed": passed,
+        "passed": strict_parity_passed,
+        "strict_parity_passed": strict_parity_passed,
+        "smoke_passed": smoke_passed,
+        "verdict": verdict_label,
         "hard_fails": hard_fails,
-        "gate_failures": gate_failures,
+        "gate_failures": strict_gate_failures,
+        "smoke_gate_failures": smoke_gate_failures,
+        "strict_floors_applied": strict_floors,
         "visual_summary": {
             "checkpoints_total": len(checkpoint_results),
             "checkpoints_measured": len(ms_ssims),
@@ -920,7 +974,7 @@ def render_side_by_side_html(summary: dict[str, Any], out_dir: Path) -> Path:
     )
 
     verdict_cls = "pass" if summary["passed"] else "fail"
-    verdict_txt = "SLICE PASS" if summary["passed"] else "SLICE FAIL (GAPS EXPOSED)"
+    verdict_txt = str(summary.get("verdict") or ("1:1 PARITY PASS" if summary["passed"] else "SMOKE ONLY (PARITY FAIL)"))
     vs = summary["visual_summary"]
     apair = summary["audio"].get("pair") or {}
     o_as = summary["audio"].get("oracle_stats") or {}
@@ -1055,23 +1109,31 @@ def record_slice_result(game: str, summary: dict[str, Any]) -> Path:
     doc["updated_utc"] = summary["generated_utc"]
     doc["slices"][summary["slice_id"]] = {
         "title": summary["title"],
-        "passed": bool(summary["passed"]),
+        "passed": bool(summary["strict_parity_passed"]),
+        "strict_parity_passed": bool(summary["strict_parity_passed"]),
+        "smoke_passed": bool(summary["smoke_passed"]),
+        "verdict": summary.get("verdict"),
         "hard_fails": list(summary["hard_fails"]),
         "gate_failures": list(summary["gate_failures"]),
+        "smoke_gate_failures": list(summary.get("smoke_gate_failures", [])),
         "mean_ms_ssim": summary["visual_summary"]["mean_ms_ssim"],
         "mean_ssim": summary["visual_summary"]["mean_ssim"],
         "mean_delta_e00": summary["visual_summary"]["mean_delta_e00"],
         "audio_score_pct": apair.get("score_pct"),
         "audio_lufs_delta_db": apair.get("lufs_delta_db"),
         "audio_envelope_corr": apair.get("envelope_corr"),
+        "audio_max_oct_band_delta_db": apair.get("max_oct_band_delta_db"),
         "generated_utc": summary["generated_utc"],
     }
     slices = doc["slices"]
     n_total = len(slices)
-    n_passed = sum(1 for s in slices.values() if bool(s.get("passed")))
+    n_strict = sum(1 for s in slices.values() if bool(s.get("strict_parity_passed", False)))
+    n_smoke = sum(1 for s in slices.values() if bool(s.get("smoke_passed", s.get("passed", False))))
     doc["slices_total"] = n_total
-    doc["slices_passed"] = n_passed
-    doc["pass_rate_pct"] = round(100.0 * n_passed / max(1, n_total), 2)
+    doc["slices_passed"] = n_strict
+    doc["slices_smoke_passed"] = n_smoke
+    doc["pass_rate_pct"] = round(100.0 * n_strict / max(1, n_total), 2)
+    doc["smoke_pass_rate_pct"] = round(100.0 * n_smoke / max(1, n_total), 2)
     out_path.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
     return out_path
 
@@ -1217,7 +1279,27 @@ def run_self_test() -> int:
         assert any("shift_frame_black" in e for e in summary_bad["hard_fails"]), summary_bad["hard_fails"]
         assert any("shift_audio_silent" in e for e in summary_bad["hard_fails"]), summary_bad["hard_fails"]
 
-        # 4. Isolated Shift state-dir seeding.
+        # 4. Relaxed timeline gate MUST NOT bypass strict 1:1 parity floors (Q018 anti-hallucination).
+        relaxed_tl = dict(loaded)
+        relaxed_tl["gates"] = {
+            "min_mean_ms_ssim": 0.30,
+            "max_mean_delta_e00": 40.0,
+            "max_lufs_delta_db": 20.0,
+            "min_audio_envelope_corr": 0.0,
+            "max_audio_octave_delta_db": 40.0,
+        }
+        shifted = np.roll(grad, 40, axis=1).copy()
+        shifted[:, :, 0] = np.clip(shifted[:, :, 0].astype(np.int32) // 2 + 20, 0, 255).astype(np.uint8)
+        inv_png = tmp / "inv.png"
+        Image.fromarray(shifted).save(inv_png)
+        s_inv_meta = {"crashed": False, "wav_path": str(s_wav), "checkpoints": {"cp01": {"ok": True, "path": str(inv_png), "mean_luma": 100.0}}}
+        summary_relaxed = evaluate_session_comparison(relaxed_tl, o_meta, s_inv_meta, tmp / "rep_relaxed", diff_visual, diff_audio)
+        assert summary_relaxed["smoke_passed"], f"Expected relaxed smoke pass, got {summary_relaxed['smoke_gate_failures']}"
+        assert not summary_relaxed["strict_parity_passed"], "Relaxed timeline gate must NEVER pass strict 1:1 parity floor"
+        assert not summary_relaxed["passed"], "summary['passed'] must equal strict_parity_passed"
+        assert "SMOKE ONLY" in summary_relaxed["verdict"], summary_relaxed["verdict"]
+
+        # 5. Isolated Shift state-dir seeding.
         seeds_root = tmp / "seeds"
         seed_save = seeds_root / "freeroam" / "shift_state" / "games" / "fh2" / "saves" / "default"
         seed_save.mkdir(parents=True, exist_ok=True)
@@ -1364,10 +1446,11 @@ def main(argv: list[str] | None = None) -> int:
         print(f"[parity] recorded slice summary -> {rec_path}", flush=True)
 
     print(
-        f"[parity] slice={slice_id} passed={summary['passed']} "
+        f"[parity] slice={slice_id} verdict=\"{summary['verdict']}\" "
+        f"strict_parity={summary['strict_parity_passed']} smoke={summary['smoke_passed']} "
         f"ms_ssim={summary['visual_summary']['mean_ms_ssim']:.4f} "
         f"de00={summary['visual_summary']['mean_delta_e00']:.2f} "
-        f"hard_fails={len(summary['hard_fails'])} gate_fails={len(summary['gate_failures'])}",
+        f"hard_fails={len(summary['hard_fails'])} strict_gate_fails={len(summary['gate_failures'])}",
         flush=True,
     )
     print(f"[parity] report -> {html_path}", flush=True)

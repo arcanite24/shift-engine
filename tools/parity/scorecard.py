@@ -571,6 +571,50 @@ def evaluate_pillar_gate(pillar_key: str, pillar: dict[str, Any], gates: dict[st
     return None, "unknown_pillar"
 
 
+def _load_strict_parity_floors() -> dict[str, float]:
+    floors = {
+        "min_mean_ms_ssim": 0.75,
+        "max_mean_delta_e00": 10.0,
+        "max_lufs_delta_db": 3.0,
+        "min_audio_envelope_corr": 0.70,
+        "max_audio_octave_delta_db": 6.0,
+    }
+    gp = ROOT / "config" / "parity-guardrails.json"
+    if gp.is_file():
+        try:
+            doc = json.loads(gp.read_text(encoding="utf-8"))
+            raw = doc.get("strict_parity_floors") or {}
+            if isinstance(raw, dict):
+                for k in list(floors.keys()):
+                    if k in raw:
+                        floors[k] = float(raw[k])
+        except Exception:
+            pass
+    return floors
+
+
+def _slice_strict_passed(s: dict[str, Any], floors: dict[str, float]) -> bool:
+    """Re-verify each live slice against non-negotiable 1:1 strict floors (Q018)."""
+    if s.get("hard_fails"):
+        return False
+    ms = s.get("mean_ms_ssim")
+    de = s.get("mean_delta_e00")
+    lufs = s.get("audio_lufs_delta_db")
+    env = s.get("audio_envelope_corr")
+    oct_d = s.get("audio_max_oct_band_delta_db")
+    if ms is None or float(ms) < floors["min_mean_ms_ssim"]:
+        return False
+    if de is None or float(de) > floors["max_mean_delta_e00"]:
+        return False
+    if lufs is not None and float(lufs) > floors["max_lufs_delta_db"]:
+        return False
+    if env is not None and float(env) < floors["min_audio_envelope_corr"]:
+        return False
+    if oct_d is not None and float(oct_d) > floors["max_audio_octave_delta_db"]:
+        return False
+    return True
+
+
 def evaluate_tiers(
     game: str,
     pillars: dict[str, Any],
@@ -640,7 +684,19 @@ def evaluate_tiers(
     tier0_cap = float(tiers_cfg.get("tier0_cap_pct", 15.0))
     tier1_cap = float(tiers_cfg.get("tier1_cap_pct", 40.0))
     live_slice_pass_rate: float | None = None
-    if isinstance(live_slices, dict) and int(live_slices.get("slices_total", 0)) > 0:
+    live_slice_smoke_pass_rate: float | None = None
+    if isinstance(live_slices, dict) and isinstance(live_slices.get("slices"), dict) and len(live_slices["slices"]) > 0:
+        floors = _load_strict_parity_floors()
+        s_map = live_slices["slices"]
+        n_total = len(s_map)
+        n_strict = sum(1 for s in s_map.values() if isinstance(s, dict) and _slice_strict_passed(s, floors))
+        n_smoke = sum(
+            1 for s in s_map.values() if isinstance(s, dict) and bool(s.get("smoke_passed", s.get("passed", False)))
+        )
+        live_slice_pass_rate = round(100.0 * n_strict / n_total, 2)
+        live_slice_smoke_pass_rate = round(100.0 * n_smoke / n_total, 2)
+        effective_behavioral = 0.5 * raw_archival_pct + 0.5 * live_slice_pass_rate
+    elif isinstance(live_slices, dict) and int(live_slices.get("slices_total", 0)) > 0:
         live_slice_pass_rate = float(live_slices.get("pass_rate_pct", 0.0))
         effective_behavioral = 0.5 * raw_archival_pct + 0.5 * live_slice_pass_rate
     else:
@@ -661,6 +717,9 @@ def evaluate_tiers(
         "headline_pct": round(headline_pct, 2),
         "raw_archival_pct": round(raw_archival_pct, 2),
         "live_slice_pass_rate_pct": round(live_slice_pass_rate, 2) if live_slice_pass_rate is not None else None,
+        "live_slice_smoke_pass_rate_pct": (
+            round(live_slice_smoke_pass_rate, 2) if live_slice_smoke_pass_rate is not None else None
+        ),
         "tier0_passed": tier0_passed,
         "tier0_reasons": tier0_reasons,
         "tier1_passed": tier1_passed,

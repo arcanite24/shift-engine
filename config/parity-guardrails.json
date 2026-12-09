@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "strict_parity_floors": {
+    "min_mean_ms_ssim": 0.75,
+    "max_mean_delta_e00": 10.0,
+    "max_lufs_delta_db": 3.0,
+    "min_audio_envelope_corr": 0.70,
+    "max_audio_octave_delta_db": 6.0
+  },
+  "freeze_new_fh2_slices_below_tier2": true,
+  "max_frozen_fh2_slice_index": 6,
+  "title_glue_budgets": {
+    "apps/carview/titles/fh2": {
+      "max_files": 49,
+      "max_loc": 19757,
+      "forbid_new_files": true
+    },
+    "games/fh2": {
+      "max_files": 34,
+      "max_loc": 12435,
+      "forbid_new_files": false
+    }
+  },
+  "q020_legacy_caps": {
+    "apps/carview/titles/fh2/fh2_garage_flow.cpp": 13,
+    "apps/carview/titles/fh2/fh2_slice6_hud_scenes.cpp": 10,
+    "games/fh2/src/fh2_audio_stingers.cpp": 9
+  }
+}

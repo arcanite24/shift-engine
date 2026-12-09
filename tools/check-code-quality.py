@@ -29,6 +29,8 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 BASELINE_REL = "config/code-quality-baseline.json"
 BASELINE_PATH = ROOT / BASELINE_REL
+GUARDRAILS_REL = "config/parity-guardrails.json"
+GUARDRAILS_PATH = ROOT / GUARDRAILS_REL
 
 SCAN_ROOTS = ("apps/", "games/", "libs/", "tests/")
 IMPL_EXTS = {".cpp", ".mm"}
@@ -108,6 +110,18 @@ FORBIDDEN_OPEN_SYNTHETIC_CALL_RE = re.compile(r"\bopen_synthetic\s*\(")
 OPEN_SYNTHETIC_DECL_RE = re.compile(r"\bvoid\s+(?:[A-Za-z_][A-Za-z0-9_:]*::)?open_synthetic\s*\(")
 FORBIDDEN_FTUE_CPP_SHORTCUT_RE = re.compile(r"\bFtueStepKind::k(?:JumpStage|TriggerEvent)\b")
 FORBIDDEN_FTUE_SCRIPT_VERB_RE = re.compile(r"^\s*(jump_stage|trigger_event)\b", re.IGNORECASE)
+
+# Q020: Anti-slice-overfitting, fake sleep timers, and synthetic oscillator stingers in non-test C++.
+FORBIDDEN_SLICE_REF_RE = re.compile(
+    r"\.xpad\.json|\bslice[0-9]+_(?!runtime\b|modded_save\b)|\bfh2:slice[0-9]+\b",
+    re.IGNORECASE,
+)
+FORBIDDEN_FAKE_TIMER_RE = re.compile(r"\bk[A-Za-z0-9_]*(?:Load|Save)Sec\b")
+FORBIDDEN_SYNTH_STINGER_RE = re.compile(r"\b(?:std::)?sinf?\s*\([^)]*phase", re.IGNORECASE)
+PARITY_SLICE_INDEX_RE = re.compile(r"^slice([0-9]+)_", re.IGNORECASE)
+
+PARITY_GATE_HIGHER_IS_STRICTER = ("min_mean_ms_ssim", "min_audio_envelope_corr")
+PARITY_GATE_LOWER_IS_STRICTER = ("max_mean_delta_e00", "max_lufs_delta_db", "max_audio_octave_delta_db")
 
 FORBIDDEN_SHARED_ENGINE_INCLUDE_RE = re.compile(
     r"^(?:fh1data/|cars/sources\.h$|sqlite3\.h$)", re.IGNORECASE
@@ -211,6 +225,7 @@ class FileMetrics:
     forbidden_title_branch_lines: list[tuple[int, str]] = field(default_factory=list)
     forbidden_brand_table_lines: list[tuple[int, str]] = field(default_factory=list)
     forbidden_synthetic_fmv_lines: list[tuple[int, str]] = field(default_factory=list)
+    anti_fake_glue_lines: list[tuple[int, str]] = field(default_factory=list)
 
     @property
     def max_func_loc(self) -> int:
@@ -636,6 +651,10 @@ def analyze_source(rel_path: str, raw_bytes: bytes, generated_files: set[str]) -
     )
     is_shared_engine_file = rel_path.startswith(SHARED_ENGINE_SUBDIRS)
     is_brand_free_engine_file = rel_path.startswith(SHARED_ENGINE_BRAND_FREE_PREFIXES)
+    is_title_audio_file = (
+        (rel_path.startswith("games/") or rel_path.startswith("apps/carview/titles/"))
+        and ("audio" in Path(rel_path).name.lower() or "stinger" in Path(rel_path).name.lower())
+    )
     distinct_brand_literals: set[str] = set()
     first_brand_literal_line = 0
 
@@ -686,6 +705,19 @@ def analyze_source(rel_path: str, raw_bytes: bytes, generated_files: set[str]) -
             m_ft = FORBIDDEN_FTUE_CPP_SHORTCUT_RE.search(no_line_comment)
             if m_ft:
                 metrics.forbidden_synthetic_fmv_lines.append((line_no, m_ft.group(0)))
+
+        # Q020: Check raw lines (including comments) for slice overfitting, fake timers, and sine-wave audio.
+        if not is_test:
+            m_sr = FORBIDDEN_SLICE_REF_RE.search(raw_line)
+            if m_sr:
+                metrics.anti_fake_glue_lines.append((line_no, f"slice/timeline ref `{m_sr.group(0)}`"))
+            m_tm = FORBIDDEN_FAKE_TIMER_RE.search(no_line_comment)
+            if m_tm:
+                metrics.anti_fake_glue_lines.append((line_no, f"fake sleep timer `{m_tm.group(0)}`"))
+            if is_title_audio_file:
+                m_sy = FORBIDDEN_SYNTH_STINGER_RE.search(no_line_comment)
+                if m_sy:
+                    metrics.anti_fake_glue_lines.append((line_no, "synthetic sine-wave audio oscillator"))
 
     if is_brand_free_engine_file and len(distinct_brand_literals) >= 3:
         metrics.forbidden_brand_table_lines.append(
@@ -1010,6 +1042,7 @@ def check_file_metrics(
     metrics: FileMetrics,
     baseline: dict[str, Any],
     *,
+    guardrails: dict[str, Any] | None = None,
     auto_tighten: bool = False,
     check_slack: bool = False,
 ) -> tuple[list[str], list[str], bool]:
@@ -1072,6 +1105,22 @@ def check_file_metrics(
         errors.append(
             f"{rel}:{ln}: [Q016] Synthetic FMV fallback or self-faking FTUE shortcut (`{expr}`) forbidden in runtime code."
         )
+
+    # Q020: Slice-overfitting references, fake sleep timers, and synthetic sine-wave audio.
+    q020_caps = (guardrails or {}).get("q020_legacy_caps", {})
+    q020_cap = int(q020_caps.get(rel, 0))
+    if len(metrics.anti_fake_glue_lines) > q020_cap:
+        sample = ", ".join(f"L{ln} ({reason})" for ln, reason in metrics.anti_fake_glue_lines[:3])
+        if q020_cap > 0:
+            errors.append(
+                f"{rel}: [Q020] anti-fake-glue hits grew ({q020_cap} -> {len(metrics.anti_fake_glue_lines)}): "
+                f"{sample}. Remove slice refs, fake load/save timers, and sine-wave audio instead."
+            )
+        else:
+            errors.append(
+                f"{rel}: [Q020] forbidden slice-overfitting, fake sleep timer, or sine-wave audio "
+                f"({len(metrics.anti_fake_glue_lines)} hit(s): {sample})."
+            )
 
     ceil_loc = loc_ceiling_for(metrics, ceilings)
     func_limit = ceilings["func_max_loc"]
@@ -1300,6 +1349,219 @@ def git_show_baseline(git_ref: str) -> dict[str, Any] | None:
     return json.loads(proc.stdout)
 
 
+def load_guardrails(path: Path = GUARDRAILS_PATH) -> dict[str, Any]:
+    if not path.is_file():
+        return {}
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def save_guardrails(guardrails: dict[str, Any], path: Path = GUARDRAILS_PATH) -> None:
+    out = dict(guardrails)
+    if "q020_legacy_caps" in out and isinstance(out["q020_legacy_caps"], dict):
+        out["q020_legacy_caps"] = {k: out["q020_legacy_caps"][k] for k in sorted(out["q020_legacy_caps"])}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(out, indent=2) + "\n", encoding="utf-8")
+
+
+def git_show_json(git_ref: str, rel_path: str) -> dict[str, Any] | None:
+    proc = subprocess.run(
+        ["git", "show", f"{git_ref}:{rel_path}"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+    )
+    if proc.returncode != 0:
+        return None
+    try:
+        data = json.loads(proc.stdout)
+        return data if isinstance(data, dict) else None
+    except json.JSONDecodeError:
+        return None
+
+
+def fh2_scorecard_strict_passed(root: Path = ROOT) -> bool:
+    sc_path = root / "parity" / "fh2" / "scorecard.json"
+    if not sc_path.is_file():
+        return False
+    try:
+        sc = json.loads(sc_path.read_text(encoding="utf-8"))
+    except Exception:
+        return False
+    verdict = str((sc.get("tiers") or {}).get("verdict") or sc.get("verdict") or "")
+    return bool(sc.get("overall_gates_passed")) and verdict == "TIER2_ELIGIBLE"
+
+
+def verify_guardrails_monotonic(
+    old_g: dict[str, Any],
+    new_g: dict[str, Any],
+    *,
+    strict_scorecard_ok: bool = False,
+) -> list[str]:
+    """Anti-tamper check for config/parity-guardrails.json (shrink-only & floor-preserving)."""
+    errors: list[str] = []
+    old_floors = old_g.get("strict_parity_floors", {})
+    new_floors = new_g.get("strict_parity_floors", {})
+    for k in PARITY_GATE_HIGHER_IS_STRICTER:
+        if k in old_floors:
+            nv = new_floors.get(k)
+            if nv is None or float(nv) < float(old_floors[k]):
+                errors.append(
+                    f"guardrails tamper [Q018]: strict floor `{k}` lowered or removed ({old_floors[k]} -> {nv})."
+                )
+    for k in PARITY_GATE_LOWER_IS_STRICTER:
+        if k in old_floors:
+            nv = new_floors.get(k)
+            if nv is None or float(nv) > float(old_floors[k]):
+                errors.append(
+                    f"guardrails tamper [Q018]: strict floor `{k}` relaxed or removed ({old_floors[k]} -> {nv})."
+                )
+
+    if old_g.get("freeze_new_fh2_slices_below_tier2") and not strict_scorecard_ok:
+        if not new_g.get("freeze_new_fh2_slices_below_tier2"):
+            errors.append(
+                "guardrails tamper [Q018]: cannot disable `freeze_new_fh2_slices_below_tier2` while FH2 scorecard fails."
+            )
+        old_max_idx = int(old_g.get("max_frozen_fh2_slice_index", 6))
+        new_max_idx = int(new_g.get("max_frozen_fh2_slice_index", old_max_idx))
+        if new_max_idx > old_max_idx:
+            errors.append(
+                f"guardrails tamper [Q018]: `max_frozen_fh2_slice_index` raised ({old_max_idx} -> {new_max_idx}) "
+                f"while FH2 scorecard fails."
+            )
+
+    old_budgets = old_g.get("title_glue_budgets", {})
+    new_budgets = new_g.get("title_glue_budgets", {})
+    for sub, old_b in sorted(old_budgets.items()):
+        new_b = new_budgets.get(sub)
+        if not isinstance(new_b, dict):
+            errors.append(f"guardrails tamper [Q019]: removed title glue budget `{sub}`.")
+            continue
+        for k in ("max_files", "max_loc"):
+            if k in old_b and (k not in new_b or int(new_b[k]) > int(old_b[k])):
+                errors.append(
+                    f"guardrails tamper [Q019]: `{sub}.{k}` increased or removed ({old_b[k]} -> {new_b.get(k)})."
+                )
+        if old_b.get("forbid_new_files") and not new_b.get("forbid_new_files"):
+            errors.append(f"guardrails tamper [Q019]: cannot disable `{sub}.forbid_new_files`.")
+
+    old_caps = old_g.get("q020_legacy_caps", {})
+    new_caps = new_g.get("q020_legacy_caps", {})
+    for rel, nv in sorted(new_caps.items()):
+        if rel not in old_caps:
+            errors.append(f"guardrails tamper [Q020]: new file `{rel}` added to `q020_legacy_caps`.")
+        elif int(nv) > int(old_caps[rel]):
+            errors.append(f"guardrails tamper [Q020]: `{rel}` cap raised ({old_caps[rel]} -> {nv}).")
+
+    return errors
+
+
+def check_title_glue_budgets(
+    guardrails: dict[str, Any],
+    *,
+    root: Path = ROOT,
+    added_paths: list[str] | None = None,
+) -> list[str]:
+    """Q019: Enforce shrink-only file/LOC caps and new-file freezes on FH2 title-glue dirs."""
+    errors: list[str] = []
+    budgets = guardrails.get("title_glue_budgets", {})
+    if not isinstance(budgets, dict):
+        return errors
+
+    for sub, cfg in sorted(budgets.items()):
+        if not isinstance(cfg, dict):
+            continue
+        prefix = sub.rstrip("/") + "/"
+        if cfg.get("forbid_new_files") and added_paths:
+            for rel in added_paths:
+                if rel.startswith(prefix) and is_scannable(rel):
+                    errors.append(
+                        f"{rel}: [Q019] New file under frozen title-glue dir `{sub}` forbidden; "
+                        f"implement in shared core (`libs/` or `apps/carview/{{render,runtime,ui,screens,audio}}/`) "
+                        f"or replace existing FH2 glue."
+                    )
+        dir_path = root / sub
+        if not dir_path.is_dir():
+            continue
+        files = sorted(p for p in dir_path.rglob("*") if p.is_file() and p.suffix.lower() in ALL_EXTS)
+        file_count = len(files)
+        total_loc = sum(len(p.read_bytes().splitlines()) for p in files)
+        max_files = int(cfg.get("max_files", file_count))
+        max_loc = int(cfg.get("max_loc", total_loc))
+        if file_count > max_files:
+            errors.append(
+                f"{sub}: [Q019] title-glue file count grew ({max_files} -> {file_count}); "
+                f"build in shared core or delete legacy FH2 glue."
+            )
+        if total_loc > max_loc:
+            errors.append(
+                f"{sub}: [Q019] title-glue total LOC grew by +{total_loc - max_loc} ({max_loc} -> {total_loc}); "
+                f"shrink-only budget enforced by `{GUARDRAILS_REL}`."
+            )
+    return errors
+
+
+def check_parity_timelines(
+    guardrails: dict[str, Any],
+    *,
+    root: Path = ROOT,
+    only_paths: list[str] | None = None,
+    compare_ref: str | None = None,
+    strict_scorecard_ok: bool | None = None,
+) -> list[str]:
+    """Q018: Block Slice 7+ additions while FH2 fails strict Tier 2 and block relaxing .xpad.json gates."""
+    errors: list[str] = []
+    parity_dir = root / "config" / "parity"
+    if only_paths is not None:
+        targets = [root / p for p in only_paths if p.startswith("config/parity/") and p.endswith(".xpad.json") and (root / p).is_file()]
+    else:
+        targets = sorted(parity_dir.rglob("*.xpad.json")) if parity_dir.is_dir() else []
+
+    freeze_active = bool(guardrails.get("freeze_new_fh2_slices_below_tier2", False))
+    max_slice_idx = int(guardrails.get("max_frozen_fh2_slice_index", 6))
+    sc_ok = fh2_scorecard_strict_passed(root) if strict_scorecard_ok is None else strict_scorecard_ok
+
+    for p in targets:
+        rel = p.relative_to(root).as_posix()
+        try:
+            doc = json.loads(p.read_text(encoding="utf-8"))
+        except Exception as exc:
+            errors.append(f"{rel}: [Q018] invalid JSON in parity timeline ({exc}).")
+            continue
+        if not isinstance(doc, dict):
+            continue
+
+        game = str(doc.get("game", "")).strip().lower()
+        slice_id = str(doc.get("slice_id", p.stem)).strip()
+        if freeze_active and not sc_ok and game == "fh2":
+            m_idx = PARITY_SLICE_INDEX_RE.match(slice_id) or PARITY_SLICE_INDEX_RE.match(p.name)
+            if m_idx and int(m_idx.group(1)) > max_slice_idx:
+                errors.append(
+                    f"{rel}: [Q018] FH2 Slice {m_idx.group(1)} (`{slice_id}`) is frozen until Phases 0-5 pass "
+                    f"strict 1:1 parity gates (`parity/fh2/scorecard.json` `TIER2_ELIGIBLE`)."
+                )
+
+        if compare_ref:
+            old_doc = git_show_json(compare_ref, rel)
+            if isinstance(old_doc, dict):
+                old_g = old_doc.get("gates") or {}
+                new_g = doc.get("gates") or {}
+                for k in PARITY_GATE_HIGHER_IS_STRICTER:
+                    if k in old_g:
+                        nv = new_g.get(k)
+                        if nv is None or float(nv) < float(old_g[k]):
+                            errors.append(
+                                f"{rel}: [Q018] parity gate `{k}` was lowered ({old_g[k]} -> {nv}); gates are ratchet-only."
+                            )
+                for k in PARITY_GATE_LOWER_IS_STRICTER:
+                    if k in old_g:
+                        nv = new_g.get(k)
+                        if nv is None or float(nv) > float(old_g[k]):
+                            errors.append(
+                                f"{rel}: [Q018] parity gate `{k}` was relaxed ({old_g[k]} -> {nv}); gates are ratchet-only."
+                            )
+    return errors
+
+
 def get_staged_files() -> list[str]:
     proc = subprocess.run(
         ["git", "diff", "--cached", "--name-only", "--diff-filter=ACMR", "-z"],
@@ -1368,9 +1630,45 @@ def cmd_tighten() -> int:
 
     if tightened or graduated or removed_missing:
         save_baseline(baseline)
+
+    # Also tighten config/parity-guardrails.json downward (Q019 budgets & Q020 legacy caps).
+    guardrails = load_guardrails()
+    g_mutated = False
+    if guardrails:
+        for sub, cfg in (guardrails.get("title_glue_budgets") or {}).items():
+            dir_path = ROOT / sub
+            if not isinstance(cfg, dict) or not dir_path.is_dir():
+                continue
+            files = sorted(p for p in dir_path.rglob("*") if p.is_file() and p.suffix.lower() in ALL_EXTS)
+            fc = len(files)
+            loc = sum(len(p.read_bytes().splitlines()) for p in files)
+            if fc < int(cfg.get("max_files", fc)):
+                cfg["max_files"] = fc
+                g_mutated = True
+            if loc < int(cfg.get("max_loc", loc)):
+                cfg["max_loc"] = loc
+                g_mutated = True
+        q020_caps = guardrails.get("q020_legacy_caps") or {}
+        for rel in list(q020_caps.keys()):
+            p = ROOT / rel
+            if not p.is_file():
+                del q020_caps[rel]
+                g_mutated = True
+                continue
+            m = analyze_source(rel, p.read_bytes(), generated_files)
+            hits = len(m.anti_fake_glue_lines)
+            if hits == 0:
+                del q020_caps[rel]
+                g_mutated = True
+            elif hits < int(q020_caps[rel]):
+                q020_caps[rel] = hits
+                g_mutated = True
+        if g_mutated:
+            save_guardrails(guardrails)
+
     print(
         f"code-quality: tighten complete (tightened={tightened}, graduated={graduated}, "
-        f"removed_missing={removed_missing}, remaining={len(files_map)})."
+        f"removed_missing={removed_missing}, remaining={len(files_map)}, guardrails_tightened={g_mutated})."
     )
     return 0
 
@@ -1384,24 +1682,30 @@ def cmd_check_files(
     exit_code_on_error: int = 1,
 ) -> int:
     baseline = load_baseline()
+    guardrails = load_guardrails()
     generated_files = set(baseline.get("generated_files", DEFAULT_GENERATED_FILES))
 
     all_errors: list[str] = []
     all_warnings: list[str] = []
     any_mutated = False
     checked = 0
+    touched_rels: list[str] = []
 
     for raw_p in paths:
         p = Path(raw_p)
         if not p.is_absolute():
             p = (ROOT / p).resolve()
         rel = normalize_rel(p)
-        if rel is None or not is_scannable(rel) or not p.is_file():
+        if rel is None or not p.is_file():
+            continue
+        touched_rels.append(rel)
+        if not is_scannable(rel):
             continue
         metrics = analyze_source(rel, p.read_bytes(), generated_files)
         errs, warns, mutated = check_file_metrics(
             metrics,
             baseline,
+            guardrails=guardrails,
             auto_tighten=auto_tighten,
             check_slack=check_slack,
         )
@@ -1409,6 +1713,17 @@ def cmd_check_files(
         all_warnings.extend(warns)
         any_mutated = any_mutated or mutated
         checked += 1
+
+    # Q018/Q019 checks when editing parity timelines or frozen title-glue directories.
+    if touched_rels and guardrails:
+        parity_touched = [r for r in touched_rels if r.startswith("config/parity/") and r.endswith(".xpad.json")]
+        if parity_touched:
+            all_errors.extend(check_parity_timelines(guardrails, only_paths=parity_touched, compare_ref="HEAD"))
+        budgets = guardrails.get("title_glue_budgets") or {}
+        if any(any(r.startswith(sub.rstrip("/") + "/") for sub in budgets) for r in touched_rels):
+            untracked = get_added_files(["ls-files", "--others", "--exclude-standard"])
+            staged_added = get_added_files(["diff", "--cached", "--name-only", "--diff-filter=A"])
+            all_errors.extend(check_title_glue_budgets(guardrails, added_paths=sorted(set(untracked + staged_added))))
 
     for w in all_warnings:
         print(f"WARN: {w}", file=sys.stderr)
@@ -1516,6 +1831,7 @@ def get_added_files(git_args: list[str]) -> list[str]:
 
 def cmd_staged(auto_tighten: bool) -> int:
     staged = get_staged_files()
+    guardrails = load_guardrails()
 
     # Anti-tamper check if baseline itself is staged and HEAD already has one.
     if BASELINE_REL in staged:
@@ -1528,10 +1844,24 @@ def cmd_staged(auto_tighten: bool) -> int:
                     print(f"ERROR: {e}", file=sys.stderr)
                 return 1
 
-    flat_errs = check_new_flat_carview_files(get_added_files(["diff", "--cached", "--name-only", "--diff-filter=A"]))
+    if GUARDRAILS_REL in staged:
+        old_g = git_show_json("HEAD", GUARDRAILS_REL)
+        if old_g is not None:
+            g_tamper = verify_guardrails_monotonic(
+                old_g, guardrails, strict_scorecard_ok=fh2_scorecard_strict_passed()
+            )
+            if g_tamper:
+                for e in g_tamper:
+                    print(f"ERROR: {e}", file=sys.stderr)
+                return 1
+
+    added_staged = get_added_files(["diff", "--cached", "--name-only", "--diff-filter=A"])
+    flat_errs = check_new_flat_carview_files(added_staged)
     ftue_errs = check_ftue_scripts(only_paths=staged)
-    if flat_errs or ftue_errs:
-        for e in [*flat_errs, *ftue_errs]:
+    parity_errs = check_parity_timelines(guardrails, only_paths=staged, compare_ref="HEAD") if guardrails else []
+    glue_errs = check_title_glue_budgets(guardrails, added_paths=added_staged) if guardrails else []
+    if flat_errs or ftue_errs or parity_errs or glue_errs:
+        for e in [*flat_errs, *ftue_errs, *parity_errs, *glue_errs]:
             print(f"ERROR: {e}", file=sys.stderr)
         return 1
 
@@ -1548,7 +1878,9 @@ def cmd_staged(auto_tighten: bool) -> int:
 
 def cmd_ci(verify_ref: str | None) -> int:
     baseline = load_baseline()
+    guardrails = load_guardrails()
     errors: list[str] = []
+    added_since_ref: list[str] = []
 
     if verify_ref:
         old_b = git_show_baseline(verify_ref)
@@ -1556,10 +1888,16 @@ def cmd_ci(verify_ref: str | None) -> int:
             print(f"code-quality: note: {BASELINE_REL} not found at {verify_ref}; skipping baseline diff.")
         else:
             errors.extend(verify_baseline_monotonic(old_b, baseline))
-        errors.extend(
-            check_new_flat_carview_files(
-                get_added_files(["diff", "--name-only", "--diff-filter=A", verify_ref, "--", "apps/carview"])
+        old_g = git_show_json(verify_ref, GUARDRAILS_REL)
+        if old_g is not None:
+            errors.extend(
+                verify_guardrails_monotonic(
+                    old_g, guardrails, strict_scorecard_ok=fh2_scorecard_strict_passed()
+                )
             )
+        added_since_ref = get_added_files(["diff", "--name-only", "--diff-filter=A", verify_ref])
+        errors.extend(
+            check_new_flat_carview_files([p for p in added_since_ref if p.startswith("apps/carview/")])
         )
 
     generated_files = set(baseline.get("generated_files", DEFAULT_GENERATED_FILES))
@@ -1569,11 +1907,20 @@ def cmd_ci(verify_ref: str | None) -> int:
     for p in repo_files:
         rel = p.relative_to(ROOT).as_posix()
         metrics = analyze_source(rel, p.read_bytes(), generated_files)
-        errs, warns, _ = check_file_metrics(metrics, baseline, auto_tighten=False, check_slack=True)
+        errs, warns, _ = check_file_metrics(
+            metrics,
+            baseline,
+            guardrails=guardrails,
+            auto_tighten=False,
+            check_slack=True,
+        )
         errors.extend(errs)
         warnings.extend(warns)
 
     errors.extend(check_ftue_scripts())
+    if guardrails:
+        errors.extend(check_parity_timelines(guardrails, compare_ref=verify_ref))
+        errors.extend(check_title_glue_budgets(guardrails, added_paths=added_since_ref))
 
     for e in errors:
         print(f"ERROR: {e}", file=sys.stderr)
@@ -1791,6 +2138,66 @@ def cmd_self_test() -> int:
     )
     assert_eq("shared.Q016_ftue_count", len(ftue_bad), 2)
     assert_true("shared.Q016_ftue_code", all("[Q016]" in e for e in ftue_bad), str(ftue_bad))
+
+    # 11. Q018 (Slice 7+ freeze & floor anti-tamper), Q019 (FH2 title-glue freeze/budget), Q020 (anti-fake-glue).
+    sample_g = {
+        "strict_parity_floors": {
+            "min_mean_ms_ssim": 0.75,
+            "max_mean_delta_e00": 10.0,
+            "max_lufs_delta_db": 3.0,
+            "min_audio_envelope_corr": 0.70,
+            "max_audio_octave_delta_db": 6.0,
+        },
+        "freeze_new_fh2_slices_below_tier2": True,
+        "max_frozen_fh2_slice_index": 6,
+        "title_glue_budgets": {
+            "apps/carview/titles/fh2": {"max_files": 2, "max_loc": 20, "forbid_new_files": True},
+        },
+        "q020_legacy_caps": {"games/fh2/src/fh2_audio_stingers.cpp": 1},
+    }
+    bad_g = {
+        "strict_parity_floors": {"min_mean_ms_ssim": 0.50, "max_mean_delta_e00": 18.0},
+        "freeze_new_fh2_slices_below_tier2": False,
+        "max_frozen_fh2_slice_index": 8,
+        "title_glue_budgets": {
+            "apps/carview/titles/fh2": {"max_files": 3, "max_loc": 25, "forbid_new_files": False},
+        },
+        "q020_legacy_caps": {"games/fh2/src/fh2_audio_stingers.cpp": 2, "apps/carview/titles/fh2/new.cpp": 1},
+    }
+    gt_errs = verify_guardrails_monotonic(sample_g, bad_g, strict_scorecard_ok=False)
+    assert_true("guardrails.Q018_floor", any("[Q018]" in e for e in gt_errs), str(gt_errs))
+    assert_true("guardrails.Q019_budget", any("[Q019]" in e for e in gt_errs), str(gt_errs))
+    assert_true("guardrails.Q020_cap", any("[Q020]" in e for e in gt_errs), str(gt_errs))
+
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        (tmp / "config" / "parity").mkdir(parents=True)
+        (tmp / "config" / "parity" / "slice7_showcases.xpad.json").write_text(
+            json.dumps({"game": "fh2", "slice_id": "slice7_showcases", "gates": {"min_mean_ms_ssim": 0.40}}),
+            encoding="utf-8",
+        )
+        q018_errs = check_parity_timelines(sample_g, root=tmp, strict_scorecard_ok=False)
+        assert_true("guardrails.Q018_slice7_blocked", any("[Q018]" in e for e in q018_errs), str(q018_errs))
+
+        fh2_dir = tmp / "apps" / "carview" / "titles" / "fh2"
+        fh2_dir.mkdir(parents=True)
+        (fh2_dir / "a.cpp").write_text("int a() { return 1; }\n" * 15, encoding="utf-8")
+        (fh2_dir / "b.cpp").write_text("int b() { return 2; }\n" * 10, encoding="utf-8")
+        q019_errs = check_title_glue_budgets(
+            sample_g, root=tmp, added_paths=["apps/carview/titles/fh2/c.cpp"]
+        )
+        assert_true("guardrails.Q019_new_file", any("New file under frozen" in e for e in q019_errs), str(q019_errs))
+        assert_true("guardrails.Q019_loc_cap", any("total LOC grew" in e for e in q019_errs), str(q019_errs))
+
+    q020_bad = (
+        b"// synced to slice5_garage_upgrades_swap.xpad.json\n"
+        b"constexpr double kSwapLoadSec = 6.2;\n"
+        b"double synth(double phase1) { return std::sin(phase1); }\n"
+    )
+    m12 = analyze_source("games/fh2/src/new_audio_hack.cpp", q020_bad, set())
+    errs12, _, _ = check_file_metrics(m12, {"ceilings": DEFAULT_CEILINGS, "files": {}}, guardrails=sample_g)
+    assert_true("guardrails.Q020_new_file", any("[Q020]" in e for e in errs12), str(errs12))
+    assert_eq("guardrails.Q020_hit_count", len(m12.anti_fake_glue_lines), 3)
 
     if failures:
         for f in failures:
