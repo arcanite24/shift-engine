@@ -313,6 +313,19 @@ void Fh2SessionDirector::step_speed_and_roads(GameSession& s) {
       queue_async_save(s);
     }
   }
+  if (!seeded_spawn_roads_ && fh2_session_->collectibles().road_discovery().ready()) {
+    seeded_spawn_roads_ = true;
+    // Pre-seed already-driven starting-area roads when loading a progressed save without
+    // a serialized road_discovery bitset so ROAD DISCOVERED does not spam on reload.
+    if (has_preloaded_save_ && preloaded_save_.opening_completed && preloaded_save_.road_discovery_words.empty()) {
+      auto& rd = fh2_session_->collectibles().road_discovery();
+      (void)rd.update(preloaded_save_.position[0], preloaded_save_.position[2], 180.0, preloaded_save_.position[1]);
+      for (const auto& hub : fh2_session_->catalog().hubs) {
+        (void)rd.update(hub.position[0], hub.position[2], 140.0, hub.position[1]);
+      }
+      return;
+    }
+  }
   if (!fh2_session_->last_road_events().empty()) {
     const auto hs = fh2_session_->hud_summary();
     const auto& last_rev = fh2_session_->last_road_events().back();
@@ -365,47 +378,38 @@ void Fh2SessionDirector::step_boards_and_barns(GameSession& s, const drive::Vec3
     prev_barn_states_.clear();
     for (const auto& bs : bstates) prev_barn_states_.push_back(bs.state);
   }
+  using BSt = shift::games::fh2::Fh2BarnState;
   bool barns_changed = false;
   for (size_t bi = 0; bi < bdefs.size() && bi < bstates.size(); ++bi) {
     const auto& bdef = bdefs[bi];
     auto cur_st = bstates[bi].state;
     const double bdist = std::hypot(p_now.x - bdef.position[0], p_now.z - bdef.position[2]);
-    const double rdist = std::hypot(p_now.x - bdef.rumour_center[0], p_now.z - bdef.rumour_center[2]);
-    if (cur_st == shift::games::fh2::Fh2BarnState::kNotSpawned || cur_st == shift::games::fh2::Fh2BarnState::kPending) {
-      if (std::min(bdist, rdist) < 180.0) {
-        (void)fh2_session_->collectibles().trigger_barn_rumour(bdef.id);
-        cur_st = fh2_session_->collectibles().barn_state(bdef.id);
-      }
-    } else if (cur_st == shift::games::fh2::Fh2BarnState::kRumour && bdist < 30.0) {
+    // Only discover barns whose rumour is already unlocked; do not spam rumours from road proximity.
+    if (cur_st == BSt::kRumour && bdist < 30.0) {
       if (fh2_session_->collectibles().discover_barn(bdef.id)) {
         (void)fh2_session_->collectibles().begin_barn_restoration(bdef.id);
       }
       cur_st = fh2_session_->collectibles().barn_state(bdef.id);
     }
-    if (bi < prev_barn_states_.size() && cur_st != prev_barn_states_[bi]) {
-      const auto old_st = prev_barn_states_[bi];
-      prev_barn_states_[bi] = cur_st;
-      std::string car_lbl = s.resolve_car_label(bdef.car_media);
-      if (car_lbl.empty()) car_lbl = bdef.car_name;
-      if (static_cast<int>(old_st) < static_cast<int>(shift::games::fh2::Fh2BarnState::kRumour) &&
-          cur_st == shift::games::fh2::Fh2BarnState::kRumour) {
-        board_toast_timer_ = 4.5f;
-        board_toast_title_ = "BARN FIND RUMOUR IN AREA";
-        board_toast_detail_ = "SEARCH NEARBY BARNS TO DISCOVER A HIDDEN CLASSIC";
-        barns_changed = true;
-      } else if (static_cast<int>(old_st) < static_cast<int>(shift::games::fh2::Fh2BarnState::kFound) &&
-                 static_cast<int>(cur_st) >= static_cast<int>(shift::games::fh2::Fh2BarnState::kFound)) {
-        board_toast_timer_ = 4.5f;
-        board_toast_title_ = "BARN FIND DISCOVERED!";
-        board_toast_detail_ = car_lbl + "  -  SENT TO HORIZON GARAGE FOR RESTORATION";
-        barns_changed = true;
-      } else if (old_st != shift::games::fh2::Fh2BarnState::kReady &&
-                 cur_st == shift::games::fh2::Fh2BarnState::kReady) {
-        board_toast_timer_ = 4.5f;
-        board_toast_title_ = "BARN FIND RESTORED!";
-        board_toast_detail_ = car_lbl + "  -  READY TO CLAIM IN GARAGE";
-        barns_changed = true;
-      }
+    if (bi >= prev_barn_states_.size() || cur_st == prev_barn_states_[bi]) continue;
+    const auto old_st = prev_barn_states_[bi];
+    prev_barn_states_[bi] = cur_st;
+    std::string car_lbl = s.resolve_car_label(bdef.car_media);
+    if (car_lbl.empty()) car_lbl = bdef.car_name;
+    auto push_barn_toast = [&](const char* ttl, std::string dtl) {
+      board_toast_timer_ = 4.5f;
+      board_toast_title_ = ttl;
+      board_toast_detail_ = std::move(dtl);
+      barns_changed = true;
+    };
+    if (static_cast<int>(old_st) < static_cast<int>(BSt::kRumour) && cur_st == BSt::kRumour) {
+      if (fh2_session_->collectibles().total_distance_m() >= 500.0)
+        push_barn_toast("BARN FIND RUMOUR IN AREA", "SEARCH NEARBY BARNS TO DISCOVER A HIDDEN CLASSIC");
+    } else if (static_cast<int>(old_st) < static_cast<int>(BSt::kFound) &&
+               static_cast<int>(cur_st) >= static_cast<int>(BSt::kFound)) {
+      push_barn_toast("BARN FIND DISCOVERED!", car_lbl + "  -  SENT TO HORIZON GARAGE FOR RESTORATION");
+    } else if (old_st != BSt::kReady && cur_st == BSt::kReady) {
+      push_barn_toast("BARN FIND RESTORED!", car_lbl + "  -  READY TO CLAIM IN GARAGE");
     }
   }
   if (barns_changed) {

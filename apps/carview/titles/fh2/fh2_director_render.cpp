@@ -15,8 +15,8 @@
 #include "titles/fh2/fh2_hud_overlays.h"
 #include "titles/fh2/fh2_parity_hooks.h"
 #include "titles/fh2/fh2_retail_ui.h"
-#include "titles/fh2/fh2_slice6_hud_scenes.h"
 #include "ui.h"
+#include "ui/ui4_hud_widgets.h"
 
 namespace carview {
 
@@ -313,7 +313,7 @@ void Fh2SessionDirector::populate_mode_toasts(const GameSession& s, HudModeOverl
   const bool suppress_arrival_toasts =
       boot_flow_.enabled() && boot_flow_.controller().stage() == shift::games::fh2::Fh2FlowStage::kHuracanArrivalDrive;
   // Speed Trap, Speed Zone, Bonus Board Smash, and H2H notifications render natively via
-  // render_fh2_slice6_hud_scenes() (947_HUD SpeedCamera / CombinedNotification / RaceEncounter).
+  // ui4hud::render_hud_activity_widgets() (947_HUD SpeedCamera / CombinedNotification / RaceEncounter).
   if (skill_chain_.base_score > 0 && !suppress_arrival_toasts) {
     const bool song_active = fh2_session_ ? fh2_session_->hud_summary().skill_song_active : false;
     ov.show_skill_chain = true;
@@ -495,12 +495,6 @@ void Fh2SessionDirector::populate_mode_freeroam_banner(const GameSession& s, Hud
       ov.banner_detail =
           "HERO CAR: " + upper_ascii(hero) + "  -  REWARD +" + format_comma_int(int(bl->reward_credits)) + " CR";
       ov.banner_accent = ui::rgba(250, 184, 28, 255);
-    } else if (std::string hub_lbl; !is_near_citadel_circuit_trigger(ppos.x, ppos.z) &&
-                                    find_nearby_festival_or_hub(s, ppos.x, ppos.z, hub_lbl)) {
-      ov.show_banner = true;
-      ov.banner_title = "PRESS X TO ENTER HORIZON FESTIVAL";
-      ov.banner_detail = hub_lbl + "  -  GARAGE, AUTOSHOW, UPGRADES & EVENTS";
-      ov.banner_accent = ui::rgba(246, 134, 18, 255);
     }
   }
 }
@@ -583,7 +577,7 @@ void Fh2SessionDirector::render_post_hud_overlays(GameSession& s, double anim_ti
       saving_active ? float(std::clamp(freeroam_ui_.saving_toast_timer_s / 0.35, 0.0, 1.0)) : 0.0f;
   if (s.sys.ui4_host.active_screen() != MultiGameUiScreen::kHud) {
     if (saving_active) {
-      (void)render_fh2_native_autosave_icon(s.vfx_time, saving_alpha, post_dt, fb_w, fb_h, out_ui, &s.loc);
+      (void)ui4hud::render_hud_autosave_icon(s.vfx_time, saving_alpha, post_dt, fb_w, fb_h, out_ui, &s.loc);
     }
     return;
   }
@@ -602,28 +596,53 @@ void Fh2SessionDirector::render_post_hud_overlays(GameSession& s, double anim_ti
     return;
   }
 
-  const Fh2Slice6HudSources s6_src{
-      fh2_session_.get(),
-      &h2h_,
-      &s.loc,
-      !in_arrival && !s.showroom_mode,
-      s.live_metric_units,
-      post_dt,
-      speed_trap_banner_timer_,
-      speed_trap_banner_kmh_,
-      speed_trap_banner_best_kmh_,
-      speed_trap_banner_pb_,
-      speed_trap_banner_is_zone_,
-      speed_trap_banner_name_,
-      race_ui_flow_.phase == Fh2RaceFlowPhase::kNone,
-      board_toast_timer_,
-      board_toast_title_,
-      board_toast_detail_,
-      saving_active,
-      saving_alpha,
-      s.vfx_time,
-  };
-  (void)render_fh2_slice6_hud_from_sources(s6_src, fb_w, fb_h, out_ui);
+  ui4hud::HudActivityWidgetsState act_st{};
+  act_st.metric_units = s.live_metric_units;
+  act_st.dt_sec = post_dt;
+  act_st.loc = &s.loc;
+  act_st.saving_active = saving_active;
+  act_st.saving_alpha = saving_alpha;
+  act_st.saving_anim_time_s = s.vfx_time;
+  if (!in_arrival && !s.showroom_mode) {
+    if (speed_trap_banner_timer_ > 0.0f) {
+      const float total_dur = speed_trap_banner_is_zone_ ? 4.5f : 4.0f;
+      act_st.speed_camera_active = true;
+      act_st.speed_camera_is_zone = speed_trap_banner_is_zone_;
+      act_st.speed_camera_new_pb = speed_trap_banner_pb_;
+      act_st.speed_camera_kmh = speed_trap_banner_kmh_;
+      act_st.speed_camera_best_kmh = speed_trap_banner_best_kmh_;
+      act_st.speed_camera_elapsed_s = std::max(0.0f, total_dur - speed_trap_banner_timer_);
+      act_st.speed_camera_alpha = std::clamp(std::min(speed_trap_banner_timer_ / 0.45f, 1.0f), 0.0f, 1.0f);
+      act_st.speed_camera_reward_cr = speed_trap_banner_is_zone_ ? 250 : 100;
+      act_st.speed_camera_name = speed_trap_banner_name_;
+    } else if (fh2_session_) {
+      const auto hs = fh2_session_->hud_summary();
+      if (hs.speed_zone_active) {
+        act_st.speed_camera_active = true;
+        act_st.speed_camera_is_zone = true;
+        act_st.speed_camera_live_zone = true;
+        act_st.speed_camera_kmh = hs.active_speed_zone_avg_kmh;
+        act_st.speed_camera_name = hs.active_speed_zone_name;
+      }
+    }
+    if (race_ui_flow_.phase == Fh2RaceFlowPhase::kNone && board_toast_timer_ > 0.0f && !board_toast_title_.empty()) {
+      act_st.notify_active = true;
+      act_st.notify_is_barn = shift::core::icontains_ascii(board_toast_title_, "barn");
+      act_st.notify_alpha = std::clamp(std::min(board_toast_timer_ / 0.45f, 1.0f), 0.0f, 1.0f);
+      act_st.notify_title = board_toast_title_;
+      act_st.notify_detail = board_toast_detail_;
+    }
+    if (h2h_.active()) {
+      act_st.encounter_active = true;
+      act_st.encounter_leading = (h2h_.player_dist_to_finish_m() <= h2h_.rival_dist_to_finish_m());
+      act_st.encounter_dist_remaining_m = h2h_.player_dist_to_finish_m();
+      act_st.encounter_total_distance_m = h2h_.total_distance_m();
+      act_st.encounter_elapsed_s = h2h_.elapsed_s();
+      act_st.encounter_stake_cr = h2h_.stake_cr();
+      act_st.encounter_rival_name = h2h_.rival_name();
+    }
+  }
+  (void)ui4hud::render_hud_activity_widgets(act_st, fb_w, fb_h, out_ui);
 
   if (race_ui_flow_.phase == Fh2RaceFlowPhase::kRacing && race_ui_flow_.go_banner_remaining_s > 0.0) {
     (void)fh2ui::draw_fh2_countdown_words(0.0, true, race_ui_flow_.go_banner_remaining_s,
@@ -636,28 +655,23 @@ void Fh2SessionDirector::render_post_hud_overlays(GameSession& s, double anim_ti
   if (show_flow_banner) boot_flow_.render_hud_objective_banner(fb_w, fb_h, out_ui);
   const float w = float(std::max<uint32_t>(1u, fb_w)), h = float(std::max<uint32_t>(1u, fb_h));
   const float sc = std::min(w / 1280.0f, h / 720.0f);
+  auto draw_shadow_text = [&](float y_frac, float sz, float off, uint8_t a, uint8_t sa, const char* txt, bool kc) {
+    ui::TextStyle ts{
+        .size = sz * sc, .color = ui::rgba(0, 0, 0, sa), .align = ui::Align::kCenter, .font = ui::Font::kB};
+    ts.keep_case = kc;
+    out_ui.text(w * 0.5f + off * sc, h * y_frac + off * sc, txt, ts);
+    ts.color = ui::rgba(255, 255, 255, a);
+    out_ui.text(w * 0.5f, h * y_frac, txt, ts);
+  };
   if (in_arrival && arrival_el >= 2.0 && arrival_el <= 5.2) {
     const float k = std::min(std::clamp(float((arrival_el - 2.0) / 0.40), 0.0f, 1.0f),
                              std::clamp(float((5.2 - arrival_el) / 0.55), 0.0f, 1.0f));
     const uint8_t a = static_cast<uint8_t>(std::lround(k * 250.0f)), sa = static_cast<uint8_t>(std::lround(k * 185.0f));
-    ui::TextStyle sub{
-        .size = 20.0f * sc, .color = ui::rgba(0, 0, 0, sa), .align = ui::Align::kCenter, .font = ui::Font::kB};
-    out_ui.text(w * 0.5f + 1.5f * sc, h * 0.265f + 1.5f * sc, "RACE TO", sub);
-    sub.color = ui::rgba(255, 255, 255, a);
-    out_ui.text(w * 0.5f, h * 0.265f, "RACE TO", sub);
-    ui::TextStyle big{
-        .size = 42.0f * sc, .color = ui::rgba(0, 0, 0, sa), .align = ui::Align::kCenter, .font = ui::Font::kB};
-    out_ui.text(w * 0.5f + 2.0f * sc, h * 0.298f + 2.0f * sc, "THE FESTIVAL", big);
-    big.color = ui::rgba(255, 255, 255, a);
-    out_ui.text(w * 0.5f, h * 0.298f, "THE FESTIVAL", big);
+    draw_shadow_text(0.265f, 20.0f, 1.5f, a, sa, "RACE TO", false);
+    draw_shadow_text(0.298f, 42.0f, 2.0f, a, sa, "THE FESTIVAL", false);
   }
   if (arrival_handoff_active_ && in_arrival) {
-    ui::TextStyle ts{
-        .size = 18.0f * sc, .color = ui::rgba(0, 0, 0, 195), .align = ui::Align::kCenter, .font = ui::Font::kB};
-    ts.keep_case = true;
-    out_ui.text(w * 0.5f + 1.5f * sc, h * 0.922f + 1.5f * sc, "Press  RT  to accelerate", ts);
-    ts.color = ui::rgba(250, 252, 255, 248);
-    out_ui.text(w * 0.5f, h * 0.922f, "Press  RT  to accelerate", ts);
+    draw_shadow_text(0.922f, 18.0f, 1.5f, 248, 195, "Press  RT  to accelerate", true);
   }
 }
 

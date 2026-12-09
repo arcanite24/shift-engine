@@ -174,34 +174,67 @@ void load_glass_and_whoosh_banks(const std::filesystem::path& audio_dir, std::ve
   }
 }
 
+constexpr std::pair<SfxSoundId, const char*> kUiFsbStemMatches[] = {
+    {SfxSoundId::kRewindTapeStop, "tapestop"},
+    {SfxSoundId::kUiCountdownTick, "countdown_tick"},
+    {SfxSoundId::kUiCountdownTick, "countdowntick"},
+    {SfxSoundId::kUiCountdownTick, "countdown_beep"},
+    {SfxSoundId::kUiCountdownTick, "countdown_321"},
+    {SfxSoundId::kUiCountdownGo, "countdowngo"},
+    {SfxSoundId::kUiCheckpoint, "hud_checkpointpassed"},
+    {SfxSoundId::kUiLap, "hud_lap"},
+    {SfxSoundId::kUiLap, "lapcomplete"},
+    {SfxSoundId::kUiWristbandUnlock, "wristband"},
+    {SfxSoundId::kUiRaceFinish, "racefinishstreet_st"},
+    {SfxSoundId::kUiSkillMulti, "driving_skills_multi_slam"},
+    {SfxSoundId::kUiSkillBank, "ds_bankpoints"},
+    {SfxSoundId::kUiSkillBreak, "missionfail"},
+    {SfxSoundId::kUiRankUp, "skills_tracker_level_up"},
+    {SfxSoundId::kUiPhotoShutter, "ui_camera_photo"},
+    {SfxSoundId::kUiPurchase, "hud_buy"},
+    {SfxSoundId::kUiCarAdded, "caraddedtogarage"},
+    {SfxSoundId::kUiH2hGo, "hud_raceencounter_go"},
+    {SfxSoundId::kUiH2hLoss, "hud_raceencounter_lost"},
+    {SfxSoundId::kAchievementReward, "hz2_sfx_ui_perks_unlock"},
+    {SfxSoundId::kSignSmash, "hz2_sfx_hud_notification_boar"},
+    {SfxSoundId::kUiSpeedCamera, "hz2_sfx_hud_notification_spee"},
+    {SfxSoundId::kUiSkillMulti, "hz2_sfx_hud_drivingskills_mul"},
+    {SfxSoundId::kUiSkillAward, "hz2_sfx_hud_drivingskills_poi"},
+    {SfxSoundId::kUiSkillBank, "hz2_sfx_hud_drivingskills_ski"},
+    {SfxSoundId::kUiRankUp, "hz2_sfx_hud_drivingskills_xpe"},
+    {SfxSoundId::kUiSkillBreak, "hz2_sfx_hud_drivingskills_fai"},
+    {SfxSoundId::kUiSkillBreak, "hz2_sfx_ui_pausemenu_fail"},
+    {SfxSoundId::kUiCountdownGo, "countdown_go"},
+    {SfxSoundId::kUiCountdownGo, "hz2_sfx_ui_countdown_end"},
+    {SfxSoundId::kUiCountdownTick, "countdown_1"},
+    {SfxSoundId::kUiCountdownTick, "countdown_2"},
+    {SfxSoundId::kUiCountdownTick, "countdown_3"},
+    {SfxSoundId::kUiCountdownTick, "hz2_sfx_ui_countdown_low"},
+    {SfxSoundId::kUiCountdownTick, "hz2_sfx_ui_countdown_high"},
+    {SfxSoundId::kCountdown321, "countdown_3"},
+    {SfxSoundId::kCountdown321, "hz2_sfx_ui_countdown_low"},
+    {SfxSoundId::kUiAccept, "hz2_sfx_ui_pausemenu_select"},
+    {SfxSoundId::kUiCancel, "hz2_sfx_ui_pausemenu_back"},
+    {SfxSoundId::kUiMove, "hz2_sfx_ui_pausemenu_move"},
+    {SfxSoundId::kUiPause, "hz2_sfx_ui_pausemenu_open"},
+    {SfxSoundId::kUiUnPause, "hz2_sfx_ui_pausemenu_close"},
+    {SfxSoundId::kUiError, "hz2_sfx_ui_pausemenu_fail"},
+    {SfxSoundId::kUiVscroll, "hz2_sfx_ui_pausemenu_changeta"},
+    {SfxSoundId::kUiMenuOpen, "hz2_sfx_ui_pausemenu_popupope"},
+    {SfxSoundId::kUiMenuOpen, "hz2_sfx_ui_pausemenu_submenuo"},
+    {SfxSoundId::kUiMenuOpen, "hz2_sfx_ui_pausemenu_open"},
+    {SfxSoundId::kUiRaceFinish, "hz2_sfx_hud_post race_cashrew"},
+    {SfxSoundId::kUiPurchase, "hz2_sfx_hud_post race_cashrew"},
+    {SfxSoundId::kUiH2hGo, "countdown_go"},
+    {SfxSoundId::kUiH2hLoss, "hz2_sfx_hud_checkpoint_missed"},
+};
+
 void load_ui_fsb_and_countdowns(const std::filesystem::path& audio_dir, const FevProject& ui_fev,
                                 std::vector<DecodeJob>& jobs) {
   const auto ui_fsb = cars::mods::resolve(audio_dir / "UI/UIInGame/UIInGame.fsb");
   std::vector<FsbSample> fsb_s;
   if (read_fsb4_file_headers(ui_fsb, fsb_s, nullptr)) {
-    static constexpr std::pair<SfxSoundId, const char*> kFsbMatches[] = {
-        {SfxSoundId::kRewindTapeStop, "tapestop"},
-        {SfxSoundId::kUiCountdownTick, "countdown_tick"},
-        {SfxSoundId::kUiCountdownTick, "countdowntick"},
-        {SfxSoundId::kUiCountdownTick, "countdown_beep"},
-        {SfxSoundId::kUiCountdownTick, "countdown_321"},
-        {SfxSoundId::kUiCountdownGo, "countdowngo"},
-        {SfxSoundId::kUiCheckpoint, "hud_checkpointpassed"},
-        {SfxSoundId::kUiLap, "hud_lap"},
-        {SfxSoundId::kUiLap, "lapcomplete"},
-        {SfxSoundId::kUiWristbandUnlock, "wristband"},
-        {SfxSoundId::kUiRaceFinish, "racefinishstreet_st"},
-        {SfxSoundId::kUiSkillMulti, "driving_skills_multi_slam"},
-        {SfxSoundId::kUiSkillBank, "ds_bankpoints"},
-        {SfxSoundId::kUiSkillBreak, "missionfail"},
-        {SfxSoundId::kUiRankUp, "skills_tracker_level_up"},
-        {SfxSoundId::kUiPhotoShutter, "ui_camera_photo"},
-        {SfxSoundId::kUiPurchase, "hud_buy"},
-        {SfxSoundId::kUiCarAdded, "caraddedtogarage"},
-        {SfxSoundId::kUiH2hGo, "hud_raceencounter_go"},
-        {SfxSoundId::kUiH2hLoss, "hud_raceencounter_lost"},
-    };
-    for (const auto& [id, needle] : kFsbMatches) {
+    for (const auto& [id, needle] : kUiFsbStemMatches) {
       if (sfx_jobs_contain(jobs, id)) continue;
       const bool stereo_fanfare =
           (id == SfxSoundId::kCountdown321 || id == SfxSoundId::kUiRaceFinish || id == SfxSoundId::kUiWristbandUnlock);
@@ -447,42 +480,43 @@ void SfxEngineOps::load_collisions_and_glass(const SfxEngine& eng, const std::fi
 void SfxEngineOps::load_ui_and_hub_banks(SfxEngine& eng, const std::filesystem::path& audio_dir,
                                          std::vector<DecodeJob>& jobs, std::vector<DecodeJob>& ui_jobs) {
   FevProject ui_fev;
-  if (!load_fev(audio_dir / "UI/UIInGame/UIInGame.fev", ui_fev, nullptr)) return;
-  build_ui_catalog_jobs(eng, audio_dir, ui_fev, ui_jobs);
+  if (load_fev(audio_dir / "UI/UIInGame/UIInGame.fev", ui_fev, nullptr)) {
+    build_ui_catalog_jobs(eng, audio_dir, ui_fev, ui_jobs);
 
-  static constexpr struct {
-    SfxSoundId id;
-    const char* play_name;
-    const char* fallback;
-  } kUiBindings[] = {
-      {SfxSoundId::kUiAccept, "Accept", "UIInGame/UI/Nav/Accept"},
-      {SfxSoundId::kUiCancel, "Cancel", "UIInGame/UI/Nav/Back"},
-      {SfxSoundId::kUiMove, "GridScroll", "UIInGame/UI/Nav/Move"},
-      {SfxSoundId::kUiError, "DenyAccess", "UIInGame/UI/Nav/Error"},
-      {SfxSoundId::kUiMenuOpen, "MenuVisible", "UIInGame/UI/Nav/SidePanel"},
-      {SfxSoundId::kUiPause, "Pause", "UIInGame/UI/Nav/HUD_Pause"},
-      {SfxSoundId::kUiUnPause, "UnPause", "UIInGame/UI/Nav/HUD_UnPause"},
-      {SfxSoundId::kUiVscroll, "Vscroll", "UIInGame/UI/Nav/Move"},
-      {SfxSoundId::kRewindTapeStart, "Skip", "UIInGame/UI/Mulligan/TapeStart"},
-      {SfxSoundId::kRewindLoop, "Rewind", "UIInGame/UI/Mulligan/TapeLoop"},
-      {SfxSoundId::kRewindTapeStop, "RewindStop", "UIInGame/UI/Mulligan/TapeStop"},
-      {SfxSoundId::kSignSmash, "Hud_Collection", "UIInGame/UI/HorizonHud/COLLECTION"},
-      {SfxSoundId::kUiSkillAward, "Hud_SkillAward", "UIInGame/UI/HorizonHud/SKILL_AWARD"},
-      {SfxSoundId::kAchievementReward, "HUD_General_Notification_Reward",
-       "UIInGame/UI/HorizonHud/HUD_General_Notification_Reward"},
-      {SfxSoundId::kUiSpeedCamera, "SpeedCamera", "UIInGame/UI/HorizonHud/SPEED_CAMERA"},
-      {SfxSoundId::kUiLap, "Hud_Lap", "UIInGame/UI/HorizonHud/LAP"},
-      {SfxSoundId::kUiWristbandUnlock, "WristbandUnlock", "UIInGame/UI/HorizonHud/WRISTBAND_UNLOCK"},
-  };
-  for (const auto& b : kUiBindings) {
-    std::string path;
-    if (const auto* e = eng.ui_map_.resolve(b.play_name); e && !e->is_blank()) path = e->full_path();
-    if (path.empty()) path = b.fallback;
-    std::filesystem::path bank;
-    uint32_t sub = 0;
-    const bool stereo = (b.id == SfxSoundId::kCountdown321 || b.id == SfxSoundId::kUiRaceFinish ||
-                         b.id == SfxSoundId::kUiWristbandUnlock || UiAudioCatalog::is_stereo_fanfare_path(path));
-    if (sfx_resolve_event_sample(ui_fev, path, bank, sub)) jobs.push_back({b.id, bank, sub, -1, -1, stereo});
+    static constexpr struct {
+      SfxSoundId id;
+      const char* play_name;
+      const char* fallback;
+    } kUiBindings[] = {
+        {SfxSoundId::kUiAccept, "Accept", "UIInGame/UI/Nav/Accept"},
+        {SfxSoundId::kUiCancel, "Cancel", "UIInGame/UI/Nav/Back"},
+        {SfxSoundId::kUiMove, "GridScroll", "UIInGame/UI/Nav/Move"},
+        {SfxSoundId::kUiError, "DenyAccess", "UIInGame/UI/Nav/Error"},
+        {SfxSoundId::kUiMenuOpen, "MenuVisible", "UIInGame/UI/Nav/SidePanel"},
+        {SfxSoundId::kUiPause, "Pause", "UIInGame/UI/Nav/HUD_Pause"},
+        {SfxSoundId::kUiUnPause, "UnPause", "UIInGame/UI/Nav/HUD_UnPause"},
+        {SfxSoundId::kUiVscroll, "Vscroll", "UIInGame/UI/Nav/Move"},
+        {SfxSoundId::kRewindTapeStart, "Skip", "UIInGame/UI/Mulligan/TapeStart"},
+        {SfxSoundId::kRewindLoop, "Rewind", "UIInGame/UI/Mulligan/TapeLoop"},
+        {SfxSoundId::kRewindTapeStop, "RewindStop", "UIInGame/UI/Mulligan/TapeStop"},
+        {SfxSoundId::kSignSmash, "Hud_Collection", "UIInGame/UI/HorizonHud/COLLECTION"},
+        {SfxSoundId::kUiSkillAward, "Hud_SkillAward", "UIInGame/UI/HorizonHud/SKILL_AWARD"},
+        {SfxSoundId::kAchievementReward, "HUD_General_Notification_Reward",
+         "UIInGame/UI/HorizonHud/HUD_General_Notification_Reward"},
+        {SfxSoundId::kUiSpeedCamera, "SpeedCamera", "UIInGame/UI/HorizonHud/SPEED_CAMERA"},
+        {SfxSoundId::kUiLap, "Hud_Lap", "UIInGame/UI/HorizonHud/LAP"},
+        {SfxSoundId::kUiWristbandUnlock, "WristbandUnlock", "UIInGame/UI/HorizonHud/WRISTBAND_UNLOCK"},
+    };
+    for (const auto& b : kUiBindings) {
+      std::string path;
+      if (const auto* e = eng.ui_map_.resolve(b.play_name); e && !e->is_blank()) path = e->full_path();
+      if (path.empty()) path = b.fallback;
+      std::filesystem::path bank;
+      uint32_t sub = 0;
+      const bool stereo = (b.id == SfxSoundId::kCountdown321 || b.id == SfxSoundId::kUiRaceFinish ||
+                           b.id == SfxSoundId::kUiWristbandUnlock || UiAudioCatalog::is_stereo_fanfare_path(path));
+      if (sfx_resolve_event_sample(ui_fev, path, bank, sub)) jobs.push_back({b.id, bank, sub, -1, -1, stereo});
+    }
   }
 
   if (!sfx_jobs_contain(jobs, SfxSoundId::kUiSpeedCamera)) {

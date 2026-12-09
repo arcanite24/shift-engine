@@ -15,6 +15,7 @@
 
 #include "renderer.h"
 #include "shift/ui/anark_runtime.h"
+#include "shift/ui/loading_defs.h"
 #include "shift/vfs/vfs.h"
 #include "ui.h"
 
@@ -123,13 +124,11 @@ class MultiGameUi4Host {
 
   std::pair<std::string, std::string> loading_tip_keys(size_t index = 0) const;
   size_t loading_tip_count() const { return loading_tips_.size(); }
+  const shift::ui::LoadingDefsCatalog& loading_defs() const { return loading_defs_; }
+  const shift::ui::LoadingTipEntry* select_loading_tip(std::string_view group_name, double elapsed_s) const;
 
   bool render_active(Renderer* renderer, Ui4GpuBridge& bridge, const shift::ui::UiViewModel& vm, float dt,
                      uint32_t fb_w, uint32_t fb_h, ui::List& out_ui);
-
-  bool render_fh2_retail_tachometer(Renderer* renderer, Ui4GpuBridge& bridge, float rpm, float redline_rpm,
-                                    float speed_kmh, int gear, bool abs_active, bool tcs_active, uint32_t fb_w,
-                                    uint32_t fb_h, ui::List& out_ui);
 
   bool render_fh2_world_map(Renderer* renderer, Ui4GpuBridge& bridge, std::string_view active_hub, float player_x,
                             float player_z, const shift::ui::UiViewModel& vm, uint32_t fb_w, uint32_t fb_h,
@@ -166,6 +165,7 @@ class MultiGameUi4Host {
   size_t last_cmd_count_ = 0;
   float map_anim_time_ = 0.0f;
   Fh2WorldMapState fh2_map_state_{};
+  shift::ui::LoadingDefsCatalog loading_defs_{};
   std::vector<std::pair<std::string, std::string>> loading_tips_;
 };
 

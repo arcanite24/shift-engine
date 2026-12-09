@@ -158,7 +158,10 @@ std::string Fh2SessionDirector::initial_race_flow_title(const GameSession& /*s*/
 }
 
 void Fh2SessionDirector::on_shell_ready(GameSession& s) {
-  s.live_metric_units = true;
+  // Fresh profiles default to Imperial (MPH / MI); saved profiles hydrate Metric unless overridden.
+  if (have_retail_mirror_ || (has_preloaded_save_ && preloaded_save_.opening_completed)) {
+    s.live_metric_units = true;
+  }
   last_shell_credits_ = s.sys.game_shell.credits();
   sync_shell_and_map_state(s);
   sync_map_selection_to_hub(s, active_hub_name(s));
@@ -271,24 +274,9 @@ void Fh2SessionDirector::populate_shell_career_events(GameSession& s) {
   const size_t bl_limit = std::min<size_t>(cat.bucket_lists.size(), 30u);
   for (size_t bi = 0; bi < bl_limit; ++bi) {
     const auto& bl = cat.bucket_lists[bi];
-    const char* obj_tag = "SPEED";
-    switch (bl.objective) {
-      case shift::games::fh2::Fh2BucketListObjective::kSpeed:
-        obj_tag = "SPEED TARGET";
-        break;
-      case shift::games::fh2::Fh2BucketListObjective::kSkillScore:
-        obj_tag = "SKILL SCORE";
-        break;
-      case shift::games::fh2::Fh2BucketListObjective::kTimeToDestination:
-        obj_tag = "TIME RUN";
-        break;
-      case shift::games::fh2::Fh2BucketListObjective::kDrift:
-        obj_tag = "DRIFT SCORE";
-        break;
-      case shift::games::fh2::Fh2BucketListObjective::kNearMiss:
-        obj_tag = "NEAR MISS";
-        break;
-    }
+    static constexpr const char* kObjTags[] = {"SPEED TARGET", "SKILL SCORE", "TIME RUN", "DRIFT SCORE", "NEAR MISS"};
+    const size_t oi = size_t(bl.objective);
+    const char* obj_tag = (oi < 5u) ? kObjTags[oi] : "SPEED";
     std::string car_lbl = s.resolve_car_label(bl.hero_car_media);
     if (car_lbl.empty()) car_lbl = bl.hero_car_media;
     char sub[144];
@@ -338,12 +326,12 @@ void Fh2SessionDirector::populate_shell_starter_options(GameSession& s) {
     o.year = src[i].year;
     o.pi = src[i].pi;
     o.class_letter = src[i].class_letter;
-    if (i == 0u)
-      o.desc = "CLASSIC AMERICAN V8 MUSCLE - REAR-WHEEL DRIVE";
-    else if (i == 1u)
-      o.desc = "TWIN-TURBO GERMAN ROADSTER - BALANCED HANDLING";
-    else
-      o.desc = "LEGENDARY JDM GRAND TOURER - HIGH-RPM BOOST";
+    static constexpr const char* kStarterDesc[3] = {
+        "CLASSIC AMERICAN V8 MUSCLE - REAR-WHEEL DRIVE",
+        "TWIN-TURBO GERMAN ROADSTER - BALANCED HANDLING",
+        "LEGENDARY JDM GRAND TOURER - HIGH-RPM BOOST",
+    };
+    o.desc = kStarterDesc[std::min<size_t>(i, 2u)];
     opts.push_back(std::move(o));
   }
   s.sys.game_shell.set_fh2_starter_options(std::move(opts));
@@ -358,7 +346,8 @@ void Fh2SessionDirector::populate_shell_barn_finds(GameSession& s) {
   rows.reserve(defs.size());
   for (size_t i = 0; i < defs.size(); ++i) {
     const auto& d = defs[i];
-    const auto st = (i < states.size()) ? states[i].state : shift::games::fh2::Fh2BarnState::kNotSpawned;
+    using BSt = shift::games::fh2::Fh2BarnState;
+    const auto st = (i < states.size()) ? states[i].state : BSt::kNotSpawned;
     const double prog_m = (i < states.size()) ? states[i].restore_progress_m : 0.0;
     Fh2BarnFindRow r{};
     r.index = d.id;
@@ -368,21 +357,19 @@ void Fh2SessionDirector::populate_shell_barn_finds(GameSession& s) {
     std::string nearest_hub = "Southern Europe";
     double best_d = 1e30;
     for (const auto& h : hubs) {
-      const double hd = std::hypot(d.position[0] - h.position[0], d.position[2] - h.position[2]);
-      if (hd < best_d) {
+      if (const double hd = std::hypot(d.position[0] - h.position[0], d.position[2] - h.position[2]); hd < best_d) {
         best_d = hd;
         nearest_hub = s.resolve_localized_text(h.display_name, h.display_name);
       }
     }
     r.hub_name = nearest_hub;
-    r.discovered = (static_cast<int>(st) >= static_cast<int>(shift::games::fh2::Fh2BarnState::kFound));
-    r.restored = (st == shift::games::fh2::Fh2BarnState::kReady || st == shift::games::fh2::Fh2BarnState::kCollected);
-    r.claimed = (st == shift::games::fh2::Fh2BarnState::kCollected);
+    r.discovered = (static_cast<int>(st) >= static_cast<int>(BSt::kFound));
+    r.restored = (st == BSt::kReady || st == BSt::kCollected);
+    r.claimed = (st == BSt::kCollected);
     if (r.restored)
       r.restore_pct = 100.0f;
-    else if (st == shift::games::fh2::Fh2BarnState::kRestoring || st == shift::games::fh2::Fh2BarnState::kFound) {
+    else if (st == BSt::kRestoring || st == BSt::kFound)
       r.restore_pct = float(std::clamp((prog_m / std::max(1.0, d.restore_distance_m)) * 100.0, 0.0, 99.0));
-    }
     rows.push_back(std::move(r));
   }
   s.sys.game_shell.set_fh2_barn_finds(std::move(rows));
@@ -478,13 +465,29 @@ Fh2RetailMenuContext Fh2SessionDirector::build_retail_menu_ctx(const GameSession
   mctx.championships_won = s.sys.game_shell.context().fh2_championships_done;
   mctx.skill_points_avail = s.sys.game_shell.context().fh2_skill_points;
   fh2ui::set_fh2_live_perks_mask(s.sys.game_shell.context().fh2_perks_mask);
+  mctx.loading_group = garage_flow_.in_workshop_bay
+                           ? (garage_flow_.entered_workshop_paint ? "paintshop" : "workshop")
+                           : ((race_ui_flow_.phase != Fh2RaceFlowPhase::kNone) ? "festivalevent" : "freeroam");
   const size_t tip_cnt = s.sys.ui4_host.loading_tip_count();
-  mctx.loading_tip_index = (tip_cnt > 0u) ? int(size_t(std::max(0.0, anim_time_sec / 6.0)) % tip_cnt) : 0;
-  mctx.loading_bg_index = int(size_t(std::max(0.0, anim_time_sec / 8.0)) % 8u);
-  if (tip_cnt > 0u) {
+  mctx.loading_tip_index = (tip_cnt > 0u) ? int(size_t(std::max(0.0, anim_time_sec / 8.0)) % tip_cnt) : 0;
+  mctx.loading_bg_index = int(size_t(std::max(0.0, anim_time_sec / 8.0)) % 20u);
+  auto resolve_loading_str = [&](std::string_view tbl, std::string_view id, std::string_view raw) -> std::string {
+    if (!id.empty()) {
+      if (auto r = s.loc.resolve_in_table(tbl, id); r && !r->empty()) return *r;
+    }
+    if (!raw.empty()) {
+      if (auto r = s.loc.resolve(raw); r && !r->empty()) return *r;
+    }
+    return {};
+  };
+  if (const auto* entry = s.sys.ui4_host.select_loading_tip(mctx.loading_group, anim_time_sec)) {
+    mctx.loading_layout = std::clamp(entry->layout, 1, 3);
+    mctx.loading_title = resolve_loading_str(entry->title_table, entry->title_id, entry->title_raw);
+    mctx.loading_tip = resolve_loading_str(entry->message_table, entry->message_id, entry->message_raw);
+  } else if (tip_cnt > 0u) {
     const auto [tk, bk] = s.sys.ui4_host.loading_tip_keys(size_t(mctx.loading_tip_index));
-    if (auto t = s.loc.resolve(tk); t && !t->empty()) mctx.loading_title = *t;
-    if (auto b = s.loc.resolve(bk); b && !b->empty()) mctx.loading_tip = *b;
+    mctx.loading_title = resolve_loading_str({}, {}, tk);
+    mctx.loading_tip = resolve_loading_str({}, {}, bk);
   }
   if (const auto* ev = s.sys.game_shell.selected_event()) mctx.loading_event = ev->title;
   populate_fh2_grid_rows(s, mctx);

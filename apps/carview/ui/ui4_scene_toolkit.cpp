@@ -6,6 +6,7 @@
 
 #include "hud_screen.h"
 #include "shift/core/string_utils.h"
+#include "ui/ui4_hud_widgets.h"
 
 namespace carview {
 
@@ -31,12 +32,16 @@ void bind_grid_tile_contents(SceneScreen& sc, const SceneDraw& sd, int node, con
     return;
   }
   if (nm == "White_BG") {
-    sc.show(node, 1.0f);
     if (!sp.bg_texture.empty()) {
+      sc.show(node, 1.0f);
       sc.at(node).texture = sp.bg_texture;
       sc.at(node).tint = sp.bg_tint ? sp.bg_tint : ui::rgba(255, 255, 255, 255);
     } else if (sp.bg_tint != 0u) {
+      sc.show(node, 1.0f);
       sc.at(node).tint = sp.bg_tint;
+    } else {
+      sc.show(node, 0.90f);
+      sc.at(node).tint = ui::rgba(255, 255, 255, 232);
     }
   } else if (nm == "Button_Text") {
     ui4kit::bind_fitted_text(sc, node, sp.title, sp.max_title_w, sp.title_tint);
@@ -87,9 +92,31 @@ void bind_modal_common_nodes(SceneScreen& sc, const SceneDraw& sd, const ui4kit:
     ui4kit::show_subtree_raised(sc, db, 1.0f);
     int mn = ui4kit::find_child(sd, db, "Message");
     if (mn < 0) mn = ui4kit::find_first_text(sd, db);
+    size_t line_count = 1u;
     if (mn >= 0) {
       const float box_w = sd.text_width(mn) > 40.0f ? sd.text_width(mn) : 340.0f;
-      sc.text(mn, sc.wrap(mn, spec.message, box_w));
+      const std::string wrapped = sc.wrap(mn, spec.message, box_w);
+      line_count = 1u + size_t(std::count(wrapped.begin(), wrapped.end(), '\n'));
+      sc.text(mn, wrapped);
+    }
+    // Fit H_MESSAGE_POPUP DescriptionBox/Panel tightly to message height so no floating
+    // empty dark box appears beneath short messages like LEAVING GARAGE.
+    if (spec.options.empty()) {
+      if (const int panel = ui4kit::find_child(sd, db, "Panel"); panel >= 0) {
+        const auto rc = sd.rect(panel);
+        const float tall = rc[3] - rc[1];
+        const float shown = tall * 0.35f;
+        const float want = 78.0f + 32.0f * float(line_count);
+        if (shown > 1.0f) {
+          const float sy = std::clamp(want / shown, 0.15f, 1.0f);
+          sc.at(panel).stretch_y = sy;
+          const float top_y = (mn >= 0) ? (sd.at(mn)[1] - 24.0f) : 318.0f;
+          sc.at(panel).dy = top_y - (0.5f * (rc[1] + rc[3]) - 0.5f * sy * tall);
+        }
+      }
+      if (const int mb = sc.node("MessageBox"); mb >= 0) {
+        sc.hide(ui4kit::find_child(sd, mb, "Rectangle"));
+      }
     }
   }
 }
@@ -486,7 +513,7 @@ bool draw_retail_message_modal(ui::List& out_ui, const ModalSpec& spec, float fw
   for (size_t i = 0; i < opt_nodes.size(); ++i) {
     (void)emit_scene_hit(out_ui, sd, f, opt_nodes[i], ui::kHitRow, int(i));
   }
-  if (!spec.prompts.empty()) {
+  if (spec.draw_footer && !spec.prompts.empty()) {
     (void)draw_retail_button_bar_scene(out_ui, fw, fh, spec.prompts, ui4::kHitButton, /*show_grad=*/false);
   }
   return drawn > 0;
@@ -536,7 +563,7 @@ bool draw_retail_popup_menu(ui::List& out_ui, const ModalSpec& spec, float fw, f
   for (size_t i = 0; i < opt_nodes.size(); ++i) {
     (void)emit_scene_hit(out_ui, sd, f, opt_nodes[i], ui::kHitRow, int(i));
   }
-  if (!spec.prompts.empty()) {
+  if (spec.draw_footer && !spec.prompts.empty()) {
     (void)draw_retail_button_bar_scene(out_ui, fw, fh, spec.prompts, ui4::kHitButton, /*show_grad=*/false);
   }
   return drawn > 0;
@@ -568,22 +595,25 @@ bool bind_retail_grid_menu(SceneScreen& sc, const GridMenuConfig& cfg, std::vect
   sc.hide(find_child(sd, gm_root, "Guides"));
   sc.hide(find_child(sd, gm1, "Guides"));
 
-  if (const int tt = find_child_path(sd, gm1, "TitleTape/Group"); tt >= 0) {
-    const int tt_prev = find_child(sd, tt, "TitleTapeText_Previous");
-    const int tt_main = find_child(sd, tt, "TitleTapeText");
-    if (cfg.title_prefix.empty()) {
-      sc.hide(tt_prev);
-      sc.text(tt_main, cfg.title_main);
-      if (tt_prev >= 0 && tt_main >= 0) sc.at(tt_main).dx = sd.at(tt_prev)[0] - sd.at(tt_main)[0];
-    } else {
-      sc.show(tt_prev, 1.0f);
-      sc.text(tt_prev, cfg.title_prefix);
-      sc.show(tt_main, 1.0f);
-      sc.text(tt_main, cfg.title_main);
-      if (tt_prev >= 0 && tt_main >= 0) {
-        const float pw = sd.measure(tt_prev, cfg.title_prefix);
-        sc.at(tt_main).dx = (sd.at(tt_prev)[0] + pw + 12.0f) - sd.at(tt_main)[0];
+  if (const int tt_root = find_child(sd, gm1, "TitleTape"); tt_root >= 0) {
+    if (const int tt = find_child(sd, tt_root, "Group"); tt >= 0) {
+      const int tt_prev = find_child(sd, tt, "TitleTapeText_Previous");
+      const int tt_main = find_child(sd, tt, "TitleTapeText");
+      if (cfg.title_prefix.empty()) {
+        sc.hide(tt_prev);
+        sc.text(tt_main, cfg.title_main);
+        if (tt_prev >= 0 && tt_main >= 0) sc.at(tt_main).dx = sd.at(tt_prev)[0] - sd.at(tt_main)[0];
+      } else {
+        sc.show(tt_prev, 1.0f);
+        sc.text(tt_prev, cfg.title_prefix);
+        sc.show(tt_main, 1.0f);
+        sc.text(tt_main, cfg.title_main);
+        if (tt_prev >= 0 && tt_main >= 0) {
+          const float pw = sd.measure(tt_prev, cfg.title_prefix);
+          sc.at(tt_main).dx = (sd.at(tt_prev)[0] + pw + 12.0f) - sd.at(tt_main)[0];
+        }
       }
+      ui4hud::fit_title_tape(sc, tt_root, cfg.title_main);
     }
   }
 

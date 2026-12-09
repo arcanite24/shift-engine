@@ -17,6 +17,7 @@
 #include "titles/fh2/fh2_freeroam_menus.h"
 #include "titles/fh2/fh2_retail_ui_internal.h"
 #include "ui/ui4_scene_toolkit.h"
+#include "ui/ui4_screen_stack.h"
 
 namespace carview {
 namespace fh2ui {
@@ -26,13 +27,9 @@ constexpr uint32_t kYellow = ui::rgba(246, 237, 38, 255);
 constexpr uint32_t kOrange = ui::rgba(242, 82, 29, 255);
 constexpr uint32_t kInk = ui::rgba(20, 22, 26, 255);
 constexpr uint32_t kWhite = ui::rgba(255, 255, 255, 255);
-constexpr uint32_t kCardWhite = ui::rgba(250, 251, 253, 255);
 
-// Measured Oracle transition timings (synced to slice5_garage_upgrades_swap.xpad.json).
-constexpr double kSwapLoadSec = 6.2;
-constexpr double kWorkshopLoadSec = 2.4;
-constexpr double kAutoUpgradeSaveSec = 5.8;
-constexpr double kLeavingLoadSec = 2.4;
+// Real-work loading transition display floor (work executes immediately, UI stays legible).
+constexpr double kGarageTransitionFloorSec = Ui4WorkTransition::kDefaultMinDisplaySec;
 
 struct PadButtons {
   bool a = false, b = false, x = false, l = false, r = false, u = false, d = false, lb = false, rb = false,
@@ -113,23 +110,33 @@ void draw_hub_landing(ui::List& l, const Fh2RetailMenuContext& ctx, const Fh2Gar
        320.0f, true, 0},
       {"PC SETTINGS", "", "T:UI4/Anthem/DestinationImages/Hub_OnlineRoadtrip_372x183", kWhite, kInk, 0u, 320.0f, true,
        1},
-      {"GARAGE", "", "", kCardWhite, kInk, 0u, 154.0f, true, 2},
+      {"GARAGE", "", "", 0u, kInk, 0u, 154.0f, true, 2},
   };
   std::vector<int> tile_nodes;
   (void)ui4kit::bind_retail_grid_menu(sc, cfg, &tile_nodes);
   if (tile_nodes.size() >= 1u) {
     if (const int st = sd.find("STATS", tile_nodes[0]); st >= 0) {
-      ui4kit::show_subtree_raised(sc, st, 1.0f);
-      sc.text(sd.find("Stats_Title_Text", st), "EVENTS COMPLETE");
-      sc.text(sd.find("Stats_Completed_Number_Text", st), "5");
-      sc.text(sd.find("Stats_Slash_Text", st), "/");
-      sc.text(sd.find("Stats_Max_Number_Text", st), "8");
+      sc.show(st, 1.0f);
+      for (const auto& [nm, val] : std::array<std::pair<const char*, const char*>, 4>{{
+               {"Stats_Title_Text", "EVENTS COMPLETE"},
+               {"Stats_Completed_Number_Text", "5"},
+               {"Stats_Slash_Text", "/"},
+               {"Stats_Max_Number_Text", "8"},
+           }}) {
+        if (const int tn = sd.find(nm, st); tn >= 0) {
+          sc.show(tn, 1.0f);
+          sc.text(tn, val);
+        }
+      }
     }
   }
   if (tile_nodes.size() >= 2u) {
     if (const int fg = sd.find("FriendsOnline_Group", tile_nodes[1]); fg >= 0) {
-      ui4kit::show_subtree_raised(sc, fg, 1.0f);
-      sc.text(sd.find("FriendsOnline_Text", fg), "0 FRIENDS ONLINE");
+      sc.show(fg, 1.0f);
+      if (const int ft = sd.find("FriendsOnline_Text", fg); ft >= 0) {
+        sc.show(ft, 1.0f);
+        sc.text(ft, "0 FRIENDS ONLINE");
+      }
     }
   }
   bind_anthem_player_bar(sc, sc.node("PlayerBar"), ctx);
@@ -139,7 +146,8 @@ void draw_hub_landing(ui::List& l, const Fh2RetailMenuContext& ctx, const Fh2Gar
   draw_fh2_help_bar(l, fw, fh, {{"A", "Select"}, {"B", "Resume"}});
 }
 
-void draw_garage_4tile(ui::List& l, const Fh2RetailMenuContext& ctx, const Fh2GarageFlowState& gf, float fw, float fh) {
+void draw_garage_4tile(ui::List& l, const Fh2RetailMenuContext& ctx, const Fh2GarageFlowState& gf, float fw, float fh,
+                       bool draw_footer = true) {
   SceneScreen sc("Anth_Garage");
   if (!sc.ok()) return;
   const SceneDraw& sd = sc.scene();
@@ -153,9 +161,9 @@ void draw_garage_4tile(ui::List& l, const Fh2RetailMenuContext& ctx, const Fh2Ga
   cfg.bg_fade_alpha = gf.in_workshop_bay ? 0.28f : 0.48f;
   cfg.tiles = {
       {"PAINT SHOP", "", "T:UI4/Anthem/Pause_PaintJobs_372x372", kWhite, kWhite, 0u, 158.0f, true, 0},
-      {"UPGRADES", "", "", kCardWhite, kInk, 0u, 158.0f, true, 1},
-      {"MY CARS", "", "", kCardWhite, kInk, 0u, 158.0f, true, 2},
-      {"BARN FINDS", "", "", kCardWhite, kInk, 0u, 158.0f, true, 3},
+      {"UPGRADES", "", "", 0u, kInk, 0u, 158.0f, true, 1},
+      {"MY CARS", "", "", 0u, kInk, 0u, 158.0f, true, 2},
+      {"BARN FINDS", "", "", 0u, kInk, 0u, 158.0f, true, 3},
   };
   std::vector<int> tile_nodes;
   (void)ui4kit::bind_retail_grid_menu(sc, cfg, &tile_nodes);
@@ -176,7 +184,7 @@ void draw_garage_4tile(ui::List& l, const Fh2RetailMenuContext& ctx, const Fh2Ga
   prepare_inline_button_bar(sc, sc.node("ButtonBar"));
   (void)sc.draw(l, f);
   ui4kit::emit_grid_menu_hits(l, sd, f, tile_nodes, cfg.tiles);
-  draw_fh2_help_bar(l, fw, fh, {{"A", "Select"}, {"B", "Back"}});
+  if (draw_footer) draw_fh2_help_bar(l, fw, fh, {{"A", "Select"}, {"B", "Back"}});
 }
 
 void draw_upgrades_3tile(ui::List& l, const Fh2RetailMenuContext& ctx, const Fh2GarageFlowState& gf, float fw,
@@ -191,8 +199,8 @@ void draw_upgrades_3tile(ui::List& l, const Fh2RetailMenuContext& ctx, const Fh2
   cfg.selected_tile = std::clamp(gf.upgrades_menu_cursor, 0, 2);
   cfg.bg_fade_alpha = gf.in_workshop_bay ? 0.25f : 0.46f;
   cfg.tiles = {
-      {"AUTO UPGRADE", "", "", kCardWhite, kInk, 0u, 158.0f, true, 0},
-      {"CUSTOM UPGRADE", "", "", kCardWhite, kInk, 0u, 158.0f, true, 1},
+      {"AUTO UPGRADE", "", "", 0u, kInk, 0u, 158.0f, true, 0},
+      {"CUSTOM UPGRADE", "", "", 0u, kInk, 0u, 158.0f, true, 1},
       {"MY UPGRADE SETUPS", "", "T:UI4/Anthem/Upgrade_Image_Cars1", kWhite, kWhite, 0u, 158.0f, true, 2},
   };
   std::vector<int> tile_nodes;
@@ -287,11 +295,16 @@ void draw_paint_color_select(ui::List& l, const Fh2RetailMenuContext& ctx, const
 
 void draw_leaving_garage_modal(ui::List& l, const Fh2RetailMenuContext& ctx, const Fh2GarageFlowState& gf, float fw,
                                float fh) {
-  draw_garage_4tile(l, ctx, gf, fw, fh);
+  Ui4ScreenStack stack;
+  stack.push({"garage_base", Ui4LayerKind::kScreen, true, true, false, true, 0.0, 0.0});
+  stack.push({"leaving_modal", Ui4LayerKind::kModal, true, true, true, true, 0.0, 0.0});
+  // Single-footer arbitration: leaving_modal suppresses garage_base's BUTTON_BAR_SCENE.
+  draw_garage_4tile(l, ctx, gf, fw, fh, /*draw_footer=*/stack.should_draw_footer("garage_base"));
   ui4kit::ModalSpec ms{};
   ms.title = "LEAVING GARAGE";
   ms.message = "Are you sure you want to leave the Garage?";
   ms.prompts = {{"A", "Ok"}, {"B", "Cancel"}};
+  ms.draw_footer = stack.should_draw_footer("leaving_modal");
   (void)ui4kit::draw_retail_message_modal(l, ms, fw, fh, 1.0f / 60.0f);
 }
 
@@ -333,8 +346,7 @@ void handle_hub_and_garage_menu_input(Fh2GarageFlowState& gf, GameSession& s, co
       gf.entered_workshop_paint = true;
       gf.workshop_target_phase = Fh2GaragePhase::kPaintColorSelect;
       gf.phase = gf.in_workshop_bay ? Fh2GaragePhase::kPaintColorSelect : Fh2GaragePhase::kWorkshopLoading;
-      gf.load_remaining_s = kWorkshopLoadSec;
-      gf.load_action_executed = false;
+      if (gf.phase == Fh2GaragePhase::kWorkshopLoading) gf.load_tx.begin(kGarageTransitionFloorSec);
     } else if (gf.garage_menu_cursor == 1) {
       gf.phase = Fh2GaragePhase::kUpgradesMenu;
       gf.upgrades_menu_cursor = 0;
@@ -368,8 +380,7 @@ void handle_my_cars_input(Fh2GarageFlowState& gf, GameSession& s, const PadButto
           gf.pending_swap_media = c->media_name;
           gf.pending_swap_label = c->display_name;
           gf.phase = Fh2GaragePhase::kSwapLoading;
-          gf.load_remaining_s = kSwapLoadSec;
-          gf.load_action_executed = false;
+          gf.load_tx.begin(kGarageTransitionFloorSec);
         }
       }
     }
@@ -470,8 +481,7 @@ bool Fh2SessionDirector::handle_garage_flow_sdl_event(GameSession& s, const SDL_
                                      : Fh2GaragePhase::kCustomUpgradeCats;
       gf.auto_class_cursor = fh2ui::default_auto_class_for_pi(s.sys.game_shell.active_car_pi());
       gf.phase = gf.in_workshop_bay ? gf.workshop_target_phase : Fh2GaragePhase::kWorkshopLoading;
-      gf.load_remaining_s = fh2ui::kWorkshopLoadSec;
-      gf.load_action_executed = false;
+      if (gf.phase == Fh2GaragePhase::kWorkshopLoading) gf.load_tx.begin(fh2ui::kGarageTransitionFloorSec);
     }
   } else if (gf.phase == Fh2GaragePhase::kAutoUpgradeInfo) {
     if (p.b)
@@ -497,8 +507,8 @@ bool Fh2SessionDirector::handle_garage_flow_sdl_event(GameSession& s, const SDL_
     else if (p.a) {
       (void)apply_auto_upgrade_class(s, gf.auto_class_cursor);
       gf.phase = Fh2GaragePhase::kAutoUpgradeSaving;
-      gf.load_remaining_s = fh2ui::kAutoUpgradeSaveSec;
-      gf.load_action_executed = true;
+      gf.load_tx.begin(fh2ui::kGarageTransitionFloorSec);
+      gf.load_tx.mark_work_done();
     }
   } else if (gf.phase == Fh2GaragePhase::kCustomUpgradeCats) {
     if (p.l)
@@ -538,8 +548,7 @@ bool Fh2SessionDirector::handle_garage_flow_sdl_event(GameSession& s, const SDL_
       gf.phase = Fh2GaragePhase::kGarageMenu;
     else if (p.a) {
       gf.phase = Fh2GaragePhase::kLeavingLoading;
-      gf.load_remaining_s = fh2ui::kLeavingLoadSec;
-      gf.load_action_executed = false;
+      gf.load_tx.begin(fh2ui::kGarageTransitionFloorSec);
     }
   }
   return true;
@@ -555,20 +564,20 @@ bool Fh2SessionDirector::step_and_render_garage_flow(GameSession& s, float dt_se
   const float fh = float(std::max<uint32_t>(1u, fb_h));
 
   if (gf.phase == Fh2GaragePhase::kSwapLoading) {
-    gf.load_remaining_s = std::max(0.0, gf.load_remaining_s - dt);
-    if (!gf.load_action_executed && gf.load_remaining_s <= fh2ui::kSwapLoadSec * 0.55) {
-      gf.load_action_executed = true;
+    if (!gf.load_tx.work_executed) {
       if (!gf.pending_swap_media.empty()) {
         (void)s.hot_swap_player_car(gf.pending_swap_media, /*apply_shell_upgrades=*/true);
         sync_shell_and_map_state(s);
         gf.has_swapped_car = true;
       }
+      gf.load_tx.mark_work_done();
     }
     out_ui.clear();
     Fh2RetailMenuContext lctx = build_retail_menu_ctx(s, s.vfx_time);
     lctx.loading_event = "SELECT CAR";
+    lctx.loading_group = "workshop";
     (void)fh2ui::draw_fh2_loading_scene(lctx, &s.sys.ui4_host, fw, fh, out_ui);
-    if (gf.load_remaining_s <= 0.0) {
+    if (gf.load_tx.step(dt)) {
       gf.phase = gf.opened_from_pause ? Fh2GaragePhase::kNone : Fh2GaragePhase::kGarageMenu;
       gf.garage_menu_cursor = 2;
       if (gf.opened_from_pause) s.sys.ui4_host.set_screen(MultiGameUiScreen::kHud);
@@ -576,46 +585,45 @@ bool Fh2SessionDirector::step_and_render_garage_flow(GameSession& s, float dt_se
     return true;
   }
   if (gf.phase == Fh2GaragePhase::kWorkshopLoading) {
-    gf.load_remaining_s = std::max(0.0, gf.load_remaining_s - dt);
-    if (!gf.load_action_executed && gf.load_remaining_s <= fh2ui::kWorkshopLoadSec * 0.65) {
-      gf.load_action_executed = true;
+    if (!gf.load_tx.work_executed) {
       (void)enter_garage_workshop_bay(s, gf.entered_workshop_paint);
       gf.in_workshop_bay = true;
+      gf.load_tx.mark_work_done();
     }
     out_ui.clear();
     Fh2RetailMenuContext lctx = build_retail_menu_ctx(s, s.vfx_time);
     lctx.loading_event = gf.entered_workshop_paint ? "PAINT SHOP" : "UPGRADES";
+    lctx.loading_group = gf.entered_workshop_paint ? "paintshop" : "workshop";
     (void)fh2ui::draw_fh2_loading_scene(lctx, &s.sys.ui4_host, fw, fh, out_ui);
-    if (gf.load_remaining_s <= 0.0) {
+    if (gf.load_tx.step(dt)) {
       gf.phase = gf.workshop_target_phase;
       gf.phase_elapsed_s = 0.0;
     }
     return true;
   }
   if (gf.phase == Fh2GaragePhase::kAutoUpgradeSaving) {
-    gf.load_remaining_s = std::max(0.0, gf.load_remaining_s - dt);
     out_ui.clear();
     const Fh2RetailMenuContext mctx = build_retail_menu_ctx(s, s.vfx_time);
     fh2ui::draw_fh2_garage_top_bar(mctx, fw, fh, out_ui);
     fh2ui::draw_fh2_saving_spinner_toast(s.vfx_time, 1.0f, fw, fh, out_ui);
-    if (gf.load_remaining_s <= 0.0) {
+    if (gf.load_tx.step(dt)) {
       gf.phase = Fh2GaragePhase::kUpgradesMenu;
       gf.upgrades_menu_cursor = 0;
     }
     return true;
   }
   if (gf.phase == Fh2GaragePhase::kLeavingLoading) {
-    gf.load_remaining_s = std::max(0.0, gf.load_remaining_s - dt);
-    if (!gf.load_action_executed && gf.load_remaining_s <= fh2ui::kLeavingLoadSec * 0.65) {
-      gf.load_action_executed = true;
+    if (!gf.load_tx.work_executed) {
       exit_garage_workshop_bay(s);
       gf.in_workshop_bay = false;
+      gf.load_tx.mark_work_done();
     }
     out_ui.clear();
     Fh2RetailMenuContext lctx = build_retail_menu_ctx(s, s.vfx_time);
     lctx.loading_event = gf.hub_name;
+    lctx.loading_group = "freeroam";
     (void)fh2ui::draw_fh2_loading_scene(lctx, &s.sys.ui4_host, fw, fh, out_ui);
-    if (gf.load_remaining_s <= 0.0) {
+    if (gf.load_tx.step(dt)) {
       gf.phase = Fh2GaragePhase::kHubLanding;
       gf.hub_landing_cursor = 0;
     }

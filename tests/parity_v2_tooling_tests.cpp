@@ -182,31 +182,24 @@ void test_wave_b_car_filter_depth_and_swizzle() {
 }
 
 void test_wave_c_live_audio_contour_and_full_radio_decode() {
-  // 1. Stateful RT Fh2MasterContourFilter matches single-pass offline DSP bit-for-bit across 512-frame chunks.
-  constexpr size_t kFrames = 4800u;
-  std::vector<float> full(kFrames * 2u, 0.0f);
-  for (size_t i = 0; i < kFrames; ++i) {
-    const double t = double(i) / 48000.0;
-    const float s = float(0.25 * std::sin(2.0 * 3.14159265 * 68.0 * t) + 0.15 * std::sin(2.0 * 3.14159265 * 500.0 * t));
-    full[i * 2u] = s;
-    full[i * 2u + 1u] = s * 0.85f;
-  }
-  std::vector<float> chunked = full;
-  shift::games::fh2::Fh2MasterContourFilter f_full(48000);
-  f_full.process_interleaved(full.data(), kFrames);
-  shift::games::fh2::Fh2MasterContourFilter f_chunk(48000);
-  for (size_t off = 0; off < kFrames; off += 512u) {
-    const size_t n = std::min<size_t>(512u, kFrames - off);
-    f_chunk.process_interleaved(chunked.data() + off * 2u, n);
-  }
-  float max_diff = 0.0f;
-  for (size_t i = 0; i < full.size(); ++i) {
-    EXPECT(std::isfinite(chunked[i]));
-    max_diff = std::max(max_diff, std::fabs(full[i] - chunked[i]));
-  }
-  EXPECT(max_diff < 1e-6f);
+  // 1. Fh2LiveAudioEngine snapshot matrix transitions & clean zero-HF-boost ambience speed fade.
+  shift::games::fh2::Fh2LiveAudioEngine audio_eng;
+  EXPECT(audio_eng.music_gain() == 0.0f);
+  audio_eng.set_snapshot_mode(shift::games::fh2::Fh2AudioSnapshotMode::kUiExterior);
+  EXPECT(audio_eng.snapshot_mode() == shift::games::fh2::Fh2AudioSnapshotMode::kUiExterior);
+  audio_eng.set_snapshot_mode(shift::games::fh2::Fh2AudioSnapshotMode::kRewind);
+  EXPECT(audio_eng.snapshot_mode() == shift::games::fh2::Fh2AudioSnapshotMode::kRewind);
+  EXPECT(shift::games::fh2::fh2_quad_ambience_speed_atten(35.0f) == 1.0f);
+  EXPECT(shift::games::fh2::fh2_quad_ambience_speed_atten(40.0f) == 0.0f);
 
   // 2. WAV writer emits valid RIFF/WAVE PCM16 stereo header + payload.
+  constexpr size_t kFrames = 4800u;
+  std::vector<float> chunked(kFrames * 2u, 0.0f);
+  for (size_t i = 0; i < kFrames; ++i) {
+    const float v = static_cast<float>(int(i % 64u) - 32) / 128.0f;
+    chunked[i * 2u] = v;
+    chunked[i * 2u + 1u] = v * 0.85f;
+  }
   const std::filesystem::path wav_p = std::filesystem::temp_directory_path() / "shift_parity_v2_wave_c_test.wav";
   EXPECT(shift::games::fh2::write_fh2_pcm16_stereo_wav(wav_p, 48000, chunked.data(), kFrames));
   EXPECT(std::filesystem::file_size(wav_p) == 44u + kFrames * 4u);

@@ -10,6 +10,7 @@
 
 #include "shift/core/string_utils.h"
 #include "traffic/roads.h"
+#include "ui/ui4_hud_widgets.h"
 #include "ui/ui4_scene_toolkit.h"
 #include "ui4_chrome.h"
 
@@ -115,40 +116,14 @@ void draw_tex_box(ui::List& l, std::string_view key, float x0, float y0, float x
 void draw_native_activation_prompt(ui::List& out_ui, std::string_view region_lbl, std::string_view title_lbl,
                                    std::string_view action_lbl, std::string_view icon_tex, float fw, float fh,
                                    float sc_val) {
-  SceneScreen sc(kHudScene);
-  if (!sc.ok()) return;
-  const SceneDraw& sd = sc.scene();
-  const int ap = sc.node("ActivationPrompt");
-  if (ap < 0) return;
-  sc.bindings().fit_text = false;
-  ui4kit::show_subtree_raised(sc, ap, 1.0f);
-  for (const char* h : {"Locked", "CIRCLEFLASH", "SpeedCamera", "SpeedZone", "DottedLine", "Bar"}) {
-    sc.hide(sd.find(h, ap));
-  }
-  if (const int ic = sd.find("Icon", ap); ic >= 0) {
-    sc.show(ic, 1.0f);
-    if (!icon_tex.empty()) sc.at(ic).texture = std::string(icon_tex);
-  }
-  if (const int ev = sd.find("Event_Name", ap); ev >= 0) {
-    if (const int t = sd.find("Text", ev); t >= 0) {
-      sc.show(t, 1.0f);
-      sc.at(t).tint = ui::rgba(250, 236, 46, 255);
-      sc.text(t, std::string(region_lbl));
-    }
-    if (const int ti = sd.find("Title", ev); ti >= 0) {
-      sc.show(ti, 1.0f);
-      sc.at(ti).tint = ui::rgba(252, 253, 255, 255);
-      sc.text(ti, std::string(title_lbl));
-    }
-  }
-  if (const int cta = sd.find("Call_to_Action", ap); cta >= 0) {
-    if (const int tn = ui4kit::find_first_text(sd, cta); tn >= 0) {
-      sc.show(tn, 1.0f);
-      sc.at(tn).tint = ui::rgba(248, 250, 252, 252);
-      sc.text(tn, std::string(action_lbl));
-    }
-  }
-  (void)sc.draw(out_ui, hud_frame(HudAnchor::kTopLeft, fw, fh, sc_val), ap);
+  ui4hud::HudActivationPromptSpec spec{};
+  spec.sponsor = std::string(region_lbl);
+  spec.event_name = std::string(title_lbl);
+  spec.action_text = std::string(action_lbl);
+  spec.icon_tex = std::string(icon_tex);
+  spec.eligible = true;
+  spec.anchor = HudAnchor::kTopLeft;
+  (void)ui4hud::render_hud_activation_prompt(out_ui, spec, fw, fh, sc_val);
 }
 
 }  // namespace

@@ -284,7 +284,9 @@ void SfxEngineOps::render_lfe_and_exh(SfxEngine& eng, const SfxRenderCtx& ctx, f
       in[int(EvParam::kNormRpm)] = std::clamp(norm_rpm, 0.0f, 1.0f);
       in[int(EvParam::kEngineRpm)] = std::max(0.0f, st.rpm);
       in[int(EvParam::kThrottle)] = cur_thr;
-      const float fev_g = (!ctx.sim_live || st.is_electric) ? 0.0f : (eng.engine_lfe_level_ * ctx.view_lfe);
+      // Apply stereo LFE fold-down factor (0.22x) matching fallback path so EngineLFE.fev
+      // does not over-drive 31.5 Hz sub-bass when no dedicated .1 LFE bus is present.
+      const float fev_g = (!ctx.sim_live || st.is_electric) ? 0.0f : (0.22f * eng.engine_lfe_level_ * ctx.view_lfe);
       for (int i = 0; i < 6; ++i) {
         if (eng.engine_lfe_events_[size_t(i)].ok) {
           eng.mix_event(eng.engine_lfe_events_[size_t(i)], in, i == lfe_tier ? fev_g : 0.0f, 1.0f, 0.707f, 0.707f,

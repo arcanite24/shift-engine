@@ -393,6 +393,27 @@ bool decode_fsb_subsound_mono(const std::filesystem::path& bank_path, uint32_t s
     }
     return !out.data.empty();
   }
+  constexpr uint32_t kCompressedMask = 0x0BC00200u;  // MPEG | IMAADPCM | XMA | GCADPCM | CELT
+  if ((s.mode & 0x00000010u) != 0u && (s.mode & kCompressedMask) == 0u) {
+    std::vector<uint8_t> raw;
+    if (!read_file_range(bank_path, s.offset, s.bytes, raw)) return false;
+    const size_t ch = std::max<size_t>(1u, s.channels);
+    const size_t frames = raw.size() / (2u * ch);
+    if (frames == 0u) return false;
+    out.rate = rate;
+    out.data.resize(frames);
+    const float inv = 1.0f / float(ch);
+    for (size_t i = 0; i < frames; ++i) {
+      float acc = 0.0f;
+      for (size_t c = 0; c < ch; ++c) {
+        const size_t at = (i * ch + c) * 2u;
+        const int16_t v = static_cast<int16_t>(uint16_t(raw[at]) | (uint16_t(raw[at + 1u]) << 8));
+        acc += float(v) / 32768.0f;
+      }
+      out.data[i] = acc * inv;
+    }
+    return true;
+  }
   auto src = make_fsb_mpeg_source(bank_path, s.offset, s.bytes, rate);
   if (src && src->open()) {
     out.rate = src->rate();

@@ -69,6 +69,7 @@ struct Fh2RaceUiFlowState {
   int divisions_done = 1;
   int divisions_total = 10;
   bool grid_prepared = false;
+  Ui4WorkTransition grid_load_tx{};
   bool crossed_start_line = false;
   double race_clock_s = 0.0;
   double lap_clock_s = 0.0;
@@ -327,6 +328,8 @@ class Fh2SessionDirector final : public ITitleSessionDirector {
   Fh2RaceUiFlowState race_ui_flow_{};
   Fh2FreeroamUiFlowState freeroam_ui_{};
   Fh2GarageFlowState garage_flow_{};
+  Ui4ScreenStack ui_stack_{};
+  bool seeded_spawn_roads_ = false;
   std::array<double, 3> pre_workshop_pos_{0.0, 0.0, 0.0};
   double pre_workshop_heading_ = 0.0;
   double pre_workshop_tod_hour_ = 12.0;

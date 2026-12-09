@@ -389,14 +389,16 @@ bool SceneDraw::model(ui::List& l, const SceneFrame& f, int node, float opacity,
   } unturn{l, turning};
   const uint32_t c = tint ? ui::fade(tint, opacity) : colour_of(mat ? mat->colour : std::array<float, 4>{1, 1, 1, 1}, opacity);
   const uint32_t add_flag = (mat && mat->additive) ? ui::kUiFlagAdditive : 0u;
+  const float x1_vis = (visible > 0.0f && r[2] > r[0]) ? std::min(r[2], r[0] + visible) : r[2];
   if (!tex_override.empty()) {
     if (ui4::glyph_set() != ui4::GlyphSet::kXbox &&
-        ui4::draw_controller_texture(l, f.x(r[0]), f.y(r[1]), f.x(r[2]), f.y(r[3]), tex_override, opacity)) {
+        ui4::draw_controller_texture(l, f.x(r[0]), f.y(r[1]), f.x(x1_vis), f.y(r[3]), tex_override, opacity))
       return true;
-    }
     std::array<float, 4> uv{};
     if (!ui_texture(std::string(tex_override), uv)) return false;
-    l.image(f.x(r[0]), f.y(r[1]), f.x(r[2]), f.y(r[3]), uv, c, 0.0f, add_flag);
+    const float vf = (r[2] > r[0]) ? std::clamp((x1_vis - r[0]) / (r[2] - r[0]), 0.0f, 1.0f) : 1.0f;
+    l.image(f.x(r[0]), f.y(r[1]), f.x(x1_vis), f.y(r[3]), {uv[0], uv[1], uv[0] + (uv[2] - uv[0]) * vf, uv[3]}, c, 0.0f,
+            add_flag);
     return true;
   }
   if (ntex == 0) {
@@ -404,17 +406,13 @@ bool SceneDraw::model(ui::List& l, const SceneFrame& f, int node, float opacity,
       const auto [cx_n, cy_n] = at(node);
       const float stroke = std::max(1.5f, 2.0f * f.s);
       for (size_t vi = 0; vi < geo->vertices.size(); ++vi) {
-        const auto& a = geo->vertices[vi];
-        const auto& b = geo->vertices[(vi + 1) % geo->vertices.size()];
-        const float ax = f.x(cx_n + a[0] * n.sx * scale_x + dx);
-        const float ay = f.y(cy_n - a[1] * n.sy * scale_y + dy);
-        const float bx = f.x(cx_n + b[0] * n.sx * scale_x + dx);
-        const float by = f.y(cy_n - b[1] * n.sy * scale_y + dy);
-        l.line(ax, ay, bx, by, stroke, c);
+        const auto &a = geo->vertices[vi], &b = geo->vertices[(vi + 1) % geo->vertices.size()];
+        l.line(f.x(cx_n + a[0] * n.sx * scale_x + dx), f.y(cy_n - a[1] * n.sy * scale_y + dy),
+               f.x(cx_n + b[0] * n.sx * scale_x + dx), f.y(cy_n - b[1] * n.sy * scale_y + dy), stroke, c);
       }
       return true;
     }
-    l.rect(f.x(r[0]), f.y(r[1]), f.x(r[2]), f.y(r[3]), c);
+    l.rect(f.x(r[0]), f.y(r[1]), f.x(x1_vis), f.y(r[3]), c);
     return true;
   }
   if (ntex < 2) {
@@ -498,13 +496,15 @@ bool SceneDraw::model(ui::List& l, const SceneFrame& f, int node, float opacity,
       const float t_lo = std::clamp(std::min(t0, t1), 0.0f, 1.0f);
       const float t_hi = std::clamp(std::max(t0, t1), 0.0f, 1.0f);
       if (t_hi <= t_lo + 1e-4f) return false;
-      const float span_x = x1 - x0;
-      const float na = a + (b - a) * t_lo;
-      const float nb = a + (b - a) * t_hi;
+      const float span_x = x1 - x0, oa = a, ob = b;
       x0 = r[0] + span_x * t_lo;
       x1 = r[0] + span_x * t_hi;
-      a = std::clamp(na, 0.0f, 1.0f);
-      b = std::clamp(nb, 0.0f, 1.0f);
+      a = std::clamp(oa + (ob - oa) * t_lo, 0.0f, 1.0f);
+      b = std::clamp(oa + (ob - oa) * t_hi, 0.0f, 1.0f);
+    }
+    if (visible > 0.0f && x1_vis < x1 && x1 > x0 + 1e-4f) {
+      b = a + (b - a) * std::clamp((x1_vis - x0) / (x1 - x0), 0.0f, 1.0f);
+      x1 = x1_vis;
     }
     // Symmetric border-transparent V clip when AddressV == 2 (Border/Clamp).
     float y0 = r[1], y1 = r[3], va = v0, vb = v1;

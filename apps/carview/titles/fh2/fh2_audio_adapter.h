@@ -48,6 +48,9 @@ class Fh2LiveAudioAdapter {
   void sync_music_pcm(std::shared_ptr<const std::vector<float>> stereo_pcm, int src_rate);
   void set_music_gain(float gain);
   void apply_audio_config(const AudioConfig& cfg);
+  void set_snapshot_mode(shift::games::fh2::Fh2AudioSnapshotMode mode);
+  void trigger_ui(audio::UiCue cue);
+  void set_biome_hint(shift::games::fh2::Fh2AmbienceBiome biome);
   void trigger_freeroam_stinger(shift::games::fh2::Fh2FreeroamStinger kind);
   void step_offline_frames(size_t frames);
   void sync_rewind_tape_cue(int rewind_mode, uint32_t rewind_step_seq);
@@ -73,15 +76,20 @@ class Fh2LiveAudioAdapter {
 };
 
 struct Fh2AudioFrameMixParams {
-  bool mute_car_in_menu = false;
-  int menu_mode = 0;
+  shift::games::fh2::Fh2AudioSnapshotMode snapshot_mode = shift::games::fh2::Fh2AudioSnapshotMode::kFreeRoam;
+  shift::games::fh2::Fh2AmbienceBiome biome = shift::games::fh2::Fh2AmbienceBiome::kTown;
   int race_mode = 0;
   int stinger_stage = 0;
   int rewind_mode = 0;  // 0=normal, 1=scrubbing, 2=paused preview
   uint32_t rewind_step_seq = 0u;
+  bool radio_off = true;
   bool host_muted = false;
   bool vo_ducking = false;
 };
+
+shift::games::fh2::Fh2AmbienceBiome resolve_fh2_audio_biome(bool in_workshop,
+                                                            shift::games::fh2::Fh2AudioSnapshotMode snap,
+                                                            std::string_view hub_name);
 
 void apply_fh2_frame_audio_mix(Fh2LiveAudioAdapter& adapter, const AudioConfig& cfg, const drive::Vehicle& v,
                                const Fh2AudioFrameMixParams& p);

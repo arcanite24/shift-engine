@@ -230,6 +230,7 @@ bool MultiGameUi4Host::init(const shift::vfs::VirtualFileSystem& vfs, std::strin
   use_satellite_map_overlay_ = title_uses_satellite_world_map_overlay(game_id_);
   last_cmds_.clear();
   last_cmd_count_ = 0;
+  loading_defs_.clear();
   loading_tips_.clear();
   for (auto& s : slots_) s = ScreenSlot{};
 
@@ -248,7 +249,16 @@ bool MultiGameUi4Host::init(const shift::vfs::VirtualFileSystem& vfs, std::strin
   }
   if (have_defs && !loading_defs_bytes.empty()) {
     std::string_view xml(reinterpret_cast<const char*>(loading_defs_bytes.data()), loading_defs_bytes.size());
-    parse_forzatech_loading_tips_xml(xml, loading_tips_);
+    if (loading_defs_.parse_xml(xml)) {
+      for (const auto& grp : loading_defs_.groups()) {
+        for (const auto& tip : grp.tips) {
+          loading_tips_.emplace_back(tip.title_raw, tip.message_raw);
+        }
+      }
+    }
+    if (loading_tips_.empty()) {
+      parse_forzatech_loading_tips_xml(xml, loading_tips_);
+    }
   }
 
   std::vector<SceneCandidate> candidates;
@@ -347,6 +357,11 @@ void MultiGameUi4Host::cycle_screen() {
 std::pair<std::string, std::string> MultiGameUi4Host::loading_tip_keys(size_t index) const {
   if (loading_tips_.empty()) return {};
   return loading_tips_[index % loading_tips_.size()];
+}
+
+const shift::ui::LoadingTipEntry* MultiGameUi4Host::select_loading_tip(std::string_view group_name,
+                                                                       double elapsed_s) const {
+  return loading_defs_.select_tip(group_name, elapsed_s);
 }
 
 bool MultiGameUi4Host::render_active(Renderer* renderer, Ui4GpuBridge& bridge, const shift::ui::UiViewModel& vm,

@@ -441,7 +441,7 @@ void Fh2SessionDirector::on_overlay_nav(GameSession& s, int screen_id, int nav_i
 
 bool Fh2SessionDirector::handle_freeroam_ui_sdl_event(GameSession& s, const SDL_Event& ev) {
   auto& fu = freeroam_ui_;
-  if (fu.ft_loading_timer_s > 0.0 || fu.ft_rollout_timer_s > 0.0) return true;
+  if (fu.ft_transition.active || fu.ft_rollout_timer_s > 0.0) return true;
   const bool kd = (ev.type == SDL_EVENT_KEY_DOWN && !ev.key.repeat);
   const bool pd = (ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN);
   if (!kd && !pd) return false;
@@ -460,8 +460,8 @@ bool Fh2SessionDirector::handle_freeroam_ui_sdl_event(GameSession& s, const SDL_
     } else if (is_a) {
       fu.ft_confirm_open = false;
       s.sys.ui4_host.set_screen(MultiGameUiScreen::kHud);
-      fu.ft_loading_timer_s = 1.45;
-      fu.ft_executed = false;
+      fu.ft_transition.begin(Ui4WorkTransition::kDefaultMinDisplaySec);
+      fu.ft_loading_timer_s = fu.ft_transition.min_display_s;
     }
     return true;
   }
@@ -532,19 +532,25 @@ bool Fh2SessionDirector::step_and_render_freeroam_ui(GameSession& s, float dt_se
   const double dt = std::max(0.0, double(dt_sec));
   const float fw = float(std::max<uint32_t>(1u, fb_w));
   const float fh = float(std::max<uint32_t>(1u, fb_h));
-  if (fu.ft_loading_timer_s > 0.0) {
-    fu.ft_loading_timer_s = std::max(0.0, fu.ft_loading_timer_s - dt);
-    if (!fu.ft_executed && fu.ft_loading_timer_s <= 0.90) {
-      fu.ft_executed = true;
+  if (fu.ft_transition.active) {
+    if (!fu.ft_transition.work_executed) {
       (void)fast_travel_to_world_pos(s, fu.ft_confirm_wx, fu.ft_confirm_wz, fu.ft_confirm_label, true);
+      fu.ft_transition.mark_work_done();
     }
     out_ui.clear();
     Fh2RetailMenuContext lctx = build_retail_menu_ctx(s, s.vfx_time);
     lctx.loading_event = "FAST TRAVEL";
+    lctx.loading_group = "freeroam";
     (void)fh2ui::draw_fh2_loading_scene(lctx, &s.sys.ui4_host, fw, fh, out_ui);
-    if (fu.ft_loading_timer_s <= 0.0) fu.ft_rollout_timer_s = 2.4;
+    if (fu.ft_transition.step(dt)) {
+      fu.ft_loading_timer_s = 0.0;
+      fu.ft_rollout_timer_s = 2.4;
+    } else {
+      fu.ft_loading_timer_s = std::max(0.01, fu.ft_transition.min_display_s - fu.ft_transition.elapsed_s);
+    }
     return true;
   }
+  fu.ft_loading_timer_s = 0.0;
   if (fu.ft_rollout_timer_s > 0.0) {
     fu.ft_rollout_timer_s = std::max(0.0, fu.ft_rollout_timer_s - dt);
     out_ui.clear();

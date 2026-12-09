@@ -30,69 +30,6 @@ using shift::core::iends_with_ascii;
 using shift::core::lower_ascii;
 using namespace fh2ui;
 namespace fh2ui {
-void bind_fh2_garage_card_slot(SceneScreen& sc, const SceneDraw& sd, int btn, const char* icon_name, bool is_starter,
-                               bool sel, size_t idx, const std::vector<size_t>& vis, const MultiGameShell& shell,
-                               const Fh2RetailMenuContext& ctx, std::array<float, 4>& out_rect,
-                               const ShellCarEntry*& out_car) {
-  sc.show(btn, 1.0f);
-  sc.hide(child(sd, btn, "Guides"));
-  sc.hide(child(sd, btn, "MessageCount"));
-  if (const int hl = child(sd, btn, "Orange_HL"); hl >= 0) {
-    if (sel) {
-      sc.show(hl, 1.0f);
-      sc.at(hl).tint = ui::rgba(255, 136, 14, 255);
-    } else {
-      sc.hide(hl);
-    }
-  }
-  if (const int wb = child(sd, btn, "White_BG"); wb >= 0) {
-    sc.at(wb).tint = sel ? ui::rgba(255, 255, 255, 255) : ui::rgba(238, 240, 244, 232);
-  }
-  const int icon_n = child(sd, btn, icon_name);
-  if (icon_n >= 0) out_rect = sd.rect(icon_n);
-  std::string title_s, desc_s;
-  if (is_starter) {
-    const auto& opt = shell.fh2_starter_options()[idx];
-    title_s = opt.display_name;
-    desc_s = opt.class_letter + " " + std::to_string(opt.pi) + "  -  " + loc_upper(ctx.loc, "Main", "IDS_Free", "FREE");
-    const std::string opt_lo = lower_ascii(opt.media_name);
-    const size_t n_cars = shell.catalog_car_count();
-    for (size_t ci = 0; ci < n_cars; ++ci) {
-      const ShellCarEntry* cand = shell.catalog_car(ci);
-      if (cand && lower_ascii(cand->media_name) == opt_lo) {
-        out_car = cand;
-        break;
-      }
-    }
-    if (icon_n >= 0) {
-      if (out_car && out_car->has_thumb)
-        sc.hide(icon_n);
-      else
-        sc.show(icon_n, 0.90f);
-    }
-  } else if (const ShellCarEntry* car = shell.catalog_car(vis[idx])) {
-    out_car = car;
-    title_s = car->display_name;
-    desc_s = car->class_letter + " " + std::to_string(car->current_pi) + "  -  " +
-             (car->owned ? loc_upper(ctx.loc, "Garage", "IDS_Owned", "OWNED")
-                         : (format_credits(int64_t(car->price_cr)) + " CR"));
-    if (icon_n >= 0) {
-      if (car->has_thumb)
-        sc.hide(icon_n);
-      else
-        sc.show(icon_n, 0.85f);
-    }
-  }
-  const int bt = child(sd, btn, "Button_Text");
-  const int dt = child(sd, btn, "Desc_Text");
-  sc.show(bt, 1.0f);
-  sc.show(dt, 1.0f);
-  sc.text(bt, bt >= 0 ? sc.wrap(bt, title_s, 152.0f) : title_s);
-  sc.text(dt, clamp_text_width(sd, dt, desc_s, 154.0f));
-  if (bt >= 0) sc.at(bt).tint = ui::rgba(20, 22, 28, 255);
-  if (dt >= 0) sc.at(dt).tint = ui::rgba(74, 80, 94, 255);
-}
-
 bool draw_fh2_garage_scene(const MultiGameShell& shell, const Fh2RetailMenuContext& ctx, float fw, float fh,
                            ui::List& out_ui) {
   if (shell.active_screen() != ShellScreen::kStarterCar) {
@@ -102,99 +39,27 @@ bool draw_fh2_garage_scene(const MultiGameShell& shell, const Fh2RetailMenuConte
   if (!sc.ok()) return false;
   const SceneDraw& sd = sc.scene();
   const SceneFrame f = SceneScreen::frame(fw, fh);
-  sc.bindings().fit_text = false;
-
-  sc.show(sc.node("BG_Fade"), 0.50f);
-  sc.hide(sc.node("Multiplayer_Timer"));
-  sc.hide(sc.node("PopupTimeGroup"));
-  sc.hide(sc.node("EndOfRaceCountdown"));
-  sc.hide(sc.node("ScreenTitle"));
-
-  const bool is_starter = (shell.active_screen() == ShellScreen::kStarterCar);
-  const bool buy_mode = shell.garage_buy_mode();
-  const std::vector<size_t> vis = is_starter ? std::vector<size_t>{} : shell.visible_garage_indices();
-  const int gm1 = child_path(sd, sc.node("Grid_Menu"), "Group/Grid_Menu_01");
-  if (gm1 >= 0) {
-    if (const int title_tape = child(sd, gm1, "TitleTape"); title_tape >= 0) {
-      if (const int tt = child(sd, title_tape, "Group"); tt >= 0) {
-        const int tt_prev = child(sd, tt, "TitleTapeText_Previous");
-        const int tt_main = child(sd, tt, "TitleTapeText");
-        if (is_starter) {
-          sc.hide(tt_prev);
-          sc.text(tt_main, loc_upper(ctx.loc, "Garage", "IDS_ChooseFirstCar", "CHOOSE YOUR FIRST CAR"));
-          if (tt_prev >= 0 && tt_main >= 0) sc.at(tt_main).dx = sd.at(tt_prev)[0] - sd.at(tt_main)[0];
-        } else {
-          const std::string tab_lbl = shell.garage_tab() == 0
-                                          ? loc_upper(ctx.loc, "Garage", "IDS_Autoshow", "AUTOSHOW")
-                                          : loc_upper(ctx.loc, "AN_PauseMenu", "IDS_MyCars", "MY CARS");
-          const std::string filt_lbl =
-              loc_upper(ctx.loc, "Garage", "IDS_Make", "MAKE") + ": " + upper_utf8(shell.garage_make_filter());
-          sc.show(tt_prev, 1.0f);
-          sc.text(tt_prev, tab_lbl);
-          sc.show(tt_main, 1.0f);
-          sc.text(tt_main, filt_lbl);
-          if (tt_prev >= 0 && tt_main >= 0) {
-            sc.at(tt_main).dx = (sd.at(tt_prev)[0] + sd.measure(tt_prev, tab_lbl) + 10.0f) - sd.at(tt_main)[0];
-          }
-        }
-      }
-    }
-
-    const int grp = child(sd, gm1, "Group");
-    static constexpr const char* kIcons[5] = {"MenuIcon_Garage", "MenuIcon_Paint", "MenuIcon_ChangeCar",
-                                              "MenuIcon_BarnFinds", "MenuIcon_BarnFinds"};
-    const size_t total = is_starter ? shell.fh2_starter_options().size() : vis.size();
-    const size_t cursor =
-        (total == 0u) ? 0u : std::min(is_starter ? shell.starter_cursor() : shell.garage_cursor(), total - 1u);
-    const size_t window_start = (total <= 5u) ? 0u : std::min(cursor > 2u ? cursor - 2u : 0u, total - 5u);
-
-    std::array<std::array<float, 4>, 5> card_thumb_rects{};
-    std::array<const ShellCarEntry*, 5> card_cars{};
-    std::array<int, 5> card_btn_nodes{-1, -1, -1, -1, -1};
-    for (size_t i = 0; i < 5u; ++i) {
-      const int btn = child(sd, grp, "Button_" + std::to_string(i));
-      if (btn < 0) continue;
-      const size_t idx = window_start + i;
-      if (idx >= total) {
-        sc.hide(btn);
-        continue;
-      }
-      card_btn_nodes[i] = btn;
-      bind_fh2_garage_card_slot(sc, sd, btn, kIcons[i], is_starter, idx == cursor, idx, vis, shell, ctx,
-                                card_thumb_rects[i], card_cars[i]);
-    }
-
-    bind_anthem_player_bar(sc, sc.node("PlayerBar"), ctx);
-    prepare_inline_button_bar(sc, sc.node("ButtonBar"));
-    const int drawn = sc.draw(out_ui, f);
-
-    // Emit HitZones on visible cards from real Anark Button_i bounds + composite disc thumbnails.
-    for (size_t i = 0; i < 5u; ++i) {
-      if (card_btn_nodes[i] >= 0) {
-        (void)emit_node_hit(out_ui, sd, f, card_btn_nodes[i], ui::kHitRow, int(window_start + i));
-      }
-      if (!card_cars[i] || !card_cars[i]->has_thumb) continue;
-      const auto& r = card_thumb_rects[i];
-      if (r[2] <= r[0] || r[3] <= r[1]) continue;
-      out_ui.image(f.x(r[0] - 10.0f), f.y(r[1] + 10.0f), f.x(r[2] + 10.0f), f.y(r[3] - 12.0f), card_cars[i]->thumb_uv,
-                   ui::rgba(255, 255, 255, 255));
-    }
-
-    std::vector<std::pair<std::string, std::string>> prompts;
-    if (is_starter) {
-      prompts = {{"A", loc_upper(ctx.loc, "Garage", "IDS_ChooseCar", "CHOOSE CAR")}};
-    } else {
-      prompts = {
-          {"A", buy_mode ? loc_upper(ctx.loc, "Garage", "IDS_BuyDrive", "BUY / DRIVE")
-                         : loc_upper(ctx.loc, "Garage", "IDS_Drive", "DRIVE")},
-          {"Y", loc_upper(ctx.loc, "Garage", "IDS_FilterMake", "FILTER MAKE")},
-          {"B", loc_upper(ctx.loc, "HelpButtons", "IDS_Back", "BACK")},
-      };
-    }
-    draw_fh2_help_bar(out_ui, fw, fh, prompts);
-    return drawn > 0;
+  const auto& opts = shell.fh2_starter_options();
+  const size_t total = opts.size();
+  const size_t cursor = (total == 0u) ? 0u : std::min(shell.starter_cursor(), total - 1u);
+  ui4kit::GridMenuConfig cfg{};
+  cfg.title_main = loc_upper(ctx.loc, "Garage", "IDS_ChooseFirstCar", "CHOOSE YOUR FIRST CAR");
+  cfg.selected_tile = int(cursor);
+  cfg.bg_fade_alpha = 0.50f;
+  for (size_t i = 0; i < std::min<size_t>(5u, total); ++i) {
+    const std::string desc = opts[i].class_letter + " " + std::to_string(opts[i].pi) + "  -  " +
+                             loc_upper(ctx.loc, "Main", "IDS_Free", "FREE");
+    cfg.tiles.push_back({opts[i].display_name, desc, "", 0u, ui::rgba(20, 22, 28, 255), ui::rgba(74, 80, 94, 255),
+                         154.0f, false, int(i)});
   }
-  return false;
+  std::vector<int> tile_nodes;
+  if (!ui4kit::bind_retail_grid_menu(sc, cfg, &tile_nodes)) return false;
+  bind_anthem_player_bar(sc, sc.node("PlayerBar"), ctx);
+  prepare_inline_button_bar(sc, sc.node("ButtonBar"));
+  const int drawn = sc.draw(out_ui, f);
+  ui4kit::emit_grid_menu_hits(out_ui, sd, f, tile_nodes, cfg.tiles);
+  draw_fh2_help_bar(out_ui, fw, fh, {{"A", loc_upper(ctx.loc, "Garage", "IDS_ChooseCar", "CHOOSE CAR")}});
+  return drawn > 0;
 }
 
 void bind_fh2_skill_tree_panels(SceneScreen& sc, const SceneDraw& sd, const Fh2RetailMenuContext& ctx,
@@ -427,7 +292,10 @@ void bind_fh2_event_hub_slot(SceneScreen& sc, const SceneDraw& sd, int btn, size
                                 ? upper_utf8(row->reward_text)
                                 : loc_upper(ctx.loc, "Events", "IDS_SouthernEurope", "SOUTHERN EUROPE");
   if (const int timg = child(sd, btn, "TicketImage"); timg >= 0) {
-    sc.at(timg).texture = "LOADING/BGLOADINGIMAGES/IMAGE" + std::to_string(((ridx % 6u) + 1u));
+    char bg_buf[96];
+    std::snprintf(bg_buf, sizeof(bg_buf), "T:UI4/Anthem/LoadingImages_1280x720/Loading_%02d_1280x720",
+                  int((ridx % 20u) + 1u));
+    sc.at(timg).texture = bg_buf;
   }
   const int bt_node = child(sd, btn, "Button_Text");
   sc.text(bt_node, cat_s);

@@ -39,6 +39,16 @@ constexpr uint32_t kFh2RedZone = ui::rgba(235, 83, 37, 255);
 constexpr uint32_t kFh2LeadingZero = ui::rgba(215, 215, 220, 82);
 constexpr uint32_t kFh2White = ui::rgba(255, 255, 255, 255);
 
+DialScale fh2_dial_scale(double redline_rpm) {
+  const double clamped = std::clamp(redline_rpm, 1000.0, 20000.0);
+  // Cars with redline up to ~9,250 RPM (e.g. R8 V10 at 8,700-9,000 RPM) use a 0..10 scale.
+  const int top = (clamped <= 9250.0) ? std::min(10, int(std::ceil(clamped / 1000.0 - 1e-6)) + 1)
+                                      : (int(std::floor(clamped / 1000.0 + 1e-6)) + 2);
+  if (top <= 10) return {top, 1, top};
+  const int even = ((top + 1) / 2) * 2;
+  return {even, 2, even};
+}
+
 float fh2_dial_angle(double v_krpm, const DialScale& ds) {
   const double t = std::clamp(v_krpm / double(ds.top), 0.0, 1.0);
   return kFh2DialZero - 2.0f * kFh2DialZero * float(t);
@@ -126,7 +136,7 @@ bool draw_fh2_gauge_analog(ui::List& l, const Fh2RetailHudInput& in, const Scene
   const int elements = child(sd, rpm_root, "Elements");
   if (gauge < 0 || elements < 0) return false;
 
-  const DialScale ds = dial_scale(in.redline_rpm);
+  const DialScale ds = fh2_dial_scale(in.redline_rpm);
   const int marks = ds.top / ds.step;
   const int numerals = ds.last / ds.step;
 

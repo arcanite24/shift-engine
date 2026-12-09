@@ -11,6 +11,7 @@
 #include "shift/core/string_utils.h"
 #include "titles/fh2/fh2_garage_flow.h"
 #include "titles/fh2/fh2_retail_ui_tiles.h"
+#include "ui/ui4_hud_widgets.h"
 #include "ui/ui4_scene_toolkit.h"
 #include "ui4_chrome.h"
 
@@ -370,21 +371,29 @@ void draw_fh2_auto_upgrade_classes_scene(const Fh2RetailMenuContext& ctx, const 
 void draw_fh2_auto_upgrade_buy_modal_scene(const Fh2RetailMenuContext& ctx, const Fh2GarageFlowState& gf, float fw,
                                            float fh, ui::List& out_ui) {
   const auto& p = gf.auto_preview;
-  char body[256];
-  std::snprintf(body, sizeof(body),
-                "Weight: %s -> %s kg  |  Power: %d -> %d KW\nLat G: %.3f -> %.3f  |  Class: %s %d -> %s %d\nInstall "
-                "all parts for %s Cr?",
-                format_credits(p.prev_weight_kg).c_str(), format_credits(p.new_weight_kg).c_str(), p.prev_power_kw,
-                p.new_power_kw, double(p.prev_lat_g), double(p.new_lat_g), p.prev_class.c_str(), p.prev_pi,
-                p.new_class.c_str(), p.new_pi, format_credits(p.cost_cr).c_str());
   draw_fh2_garage_top_bar(ctx, fw, fh, out_ui);
-  ui4kit::ModalSpec ms{};
-  ms.title = "BUY AND INSTALL";
-  ms.message = body;
-  ms.options = {"BUY (" + format_credits(p.cost_cr) + " Cr)", "CANCEL"};
-  ms.selected_option = 0;
-  ms.prompts = {{"A", "Yes"}, {"B", "No"}};
-  (void)ui4kit::draw_retail_message_modal(out_ui, ms, fw, fh, 1.0f / 60.0f);
+  char lg_prev[24], lg_new[24];
+  std::snprintf(lg_prev, sizeof(lg_prev), "%.3f G", double(p.prev_lat_g));
+  std::snprintf(lg_new, sizeof(lg_new), "%.3f G", double(p.new_lat_g));
+  ui4hud::InstallUpgradesModalSpec spec{};
+  spec.title = "BUY AND INSTALL";
+  spec.message = "Would you like to buy and install the selected Auto Upgrade package?";
+  spec.prev_weight = format_credits(p.prev_weight_kg) + " KG";
+  spec.new_weight = format_credits(p.new_weight_kg) + " KG";
+  spec.prev_power = std::to_string(p.prev_power_kw) + " KW";
+  spec.new_power = std::to_string(p.new_power_kw) + " KW";
+  spec.prev_lat_g = lg_prev;
+  spec.new_lat_g = lg_new;
+  spec.prev_pi = p.prev_pi;
+  spec.new_pi = p.new_pi;
+  spec.prev_class_tex = class_sm_texture(p.prev_class);
+  spec.new_class_tex = class_sm_texture(p.new_class);
+  spec.price_text = format_credits(p.cost_cr) + " Cr";
+  spec.credits_text = format_credits(ctx.credits) + " Cr";
+  spec.buy_button_text = "BUY  " + spec.price_text;
+  spec.prompts = {{"A", "Select"}, {"B", "Cancel"}};
+  spec.loc = ctx.loc;
+  (void)ui4hud::draw_install_upgrades_modal(out_ui, spec, fw, fh, 1.0f / 60.0f);
 }
 
 void draw_fh2_custom_upgrade_cats_scene(const Fh2RetailMenuContext& ctx, const Fh2GarageFlowState& gf, float fw,

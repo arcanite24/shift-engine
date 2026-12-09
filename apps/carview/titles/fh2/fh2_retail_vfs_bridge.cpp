@@ -515,9 +515,10 @@ std::shared_ptr<Fh2RetailUiBridge> install_fh2_retail_ui_vfs(const shift::vfs::V
       fh1::convert_linear_premul_to_srgb_straight(x.levels[0]);
     }
 
-    const bool is_bg =
-        (rel_lo.find("bgloading") != std::string::npos || rel_lo.find("openingtitles") != std::string::npos);
-    const uint32_t max_dim = is_bg ? 1024u : 512u;
+    const bool is_anthem_loading = (rel_lo.find("loadingimages_1280x720") != std::string::npos);
+    const bool is_bg = is_anthem_loading || rel_lo.find("bgloading") != std::string::npos ||
+                       rel_lo.find("openingtitles") != std::string::npos;
+    const uint32_t max_dim = is_anthem_loading ? 1280u : (is_bg ? 1024u : 512u);
     fh1::RgbaImage img = std::move(x.levels[0]);
     downsample_halving_to_limit(img, max_dim);
     return carview::ui::atlas_image(path, img.width, img.height, img.rgba, uv);

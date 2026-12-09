@@ -139,10 +139,11 @@ void SDLCALL VfsAudioHost::sdl_audio_callback(void* userdata, SDL_AudioStream* s
 }
 
 bool VfsAudioHost::init(const shift::vfs::VirtualFileSystem& vfs, std::string_view game_id, bool start_muted,
-                        bool headless, std::string* error) {
+                        bool headless, std::string* error, bool start_radio_off) {
   shutdown();
   vfs_ = &vfs;
   headless_ = headless;
+  radio_off_ = start_radio_off;
   profile_ = audio::audio_profile_for_game(game_id);
   mixer_.configure(profile_, kSampleRate);
   mixer_.set_muted(start_muted);
@@ -151,7 +152,10 @@ bool VfsAudioHost::init(const shift::vfs::VirtualFileSystem& vfs, std::string_vi
   last_vo_cue_id_.clear();
 
   discover_music_tracks(vfs);
-  if (!tracks_.empty()) {
+  if (radio_off_) {
+    mixer_.set_music_pcm(nullptr, kSampleRate, {}, "Radio Off");
+    if (radio_pcm_observer_) radio_pcm_observer_(nullptr, kSampleRate);
+  } else if (!tracks_.empty()) {
     size_t initial_track = 0u;
     if (!stations_.empty()) {
       for (size_t i = 0; i < tracks_.size(); ++i) {
@@ -441,6 +445,7 @@ void VfsAudioHost::ensure_track_decoded(DiscoveredTrack& track) {
 
 void VfsAudioHost::activate_track(size_t index) {
   if (tracks_.empty()) return;
+  radio_off_ = false;
   current_track_index_ = index % tracks_.size();
   auto& tr = tracks_[current_track_index_];
   for (size_t i = 0; i < stations_.size(); ++i) {
@@ -483,12 +488,37 @@ void VfsAudioHost::update(const audio::LiveAudioTelemetry& tel, float dt) {
   }
 }
 
+void VfsAudioHost::set_radio_off(bool off) {
+  radio_off_ = off;
+  if (radio_off_) {
+    mixer_.set_music_pcm(nullptr, kSampleRate, {}, "Radio Off");
+    if (radio_pcm_observer_) radio_pcm_observer_(nullptr, kSampleRate);
+    return;
+  }
+  if (!tracks_.empty()) {
+    activate_track(current_track_index_);
+  } else if (!stations_.empty()) {
+    mixer_.set_music_pcm(nullptr, kSampleRate, {}, stations_[current_station_index_ % stations_.size()]);
+    if (radio_pcm_observer_) radio_pcm_observer_(nullptr, kSampleRate);
+  }
+}
+
 void VfsAudioHost::switch_station_delta(int delta) {
-  if (profile_.uses_loose_xma_music || stations_.size() <= 1u) {
+  if (profile_.uses_loose_xma_music || stations_.empty()) {
     if (!tracks_.empty()) delta >= 0 ? next_track() : prev_track();
     return;
   }
-  current_station_index_ = (current_station_index_ + stations_.size() + size_t(delta)) % stations_.size();
+  // Cycle through discovered stations plus one explicit "Radio Off" slot at index stations_.size().
+  const size_t total = stations_.size() + 1u;
+  const size_t cur_slot = radio_off_ ? stations_.size() : (current_station_index_ % stations_.size());
+  const size_t step = (delta >= 0) ? 1u : (total - 1u);
+  const size_t next_slot = (cur_slot + step) % total;
+  if (next_slot == stations_.size()) {
+    set_radio_off(true);
+    return;
+  }
+  radio_off_ = false;
+  current_station_index_ = next_slot;
   const std::string& target_station = stations_[current_station_index_];
   bool activated = false;
   for (size_t i = 0; i < tracks_.size(); ++i) {
@@ -498,7 +528,10 @@ void VfsAudioHost::switch_station_delta(int delta) {
       break;
     }
   }
-  if (!activated) mixer_.set_music_pcm(nullptr, kSampleRate, {}, target_station);
+  if (!activated) {
+    mixer_.set_music_pcm(nullptr, kSampleRate, {}, target_station);
+    if (radio_pcm_observer_) radio_pcm_observer_(nullptr, kSampleRate);
+  }
   enqueue_station_switch_vo(target_station);
 }
 
@@ -562,6 +595,7 @@ size_t VfsAudioHost::discovered_track_count() const {
 }
 
 std::string VfsAudioHost::now_playing_label() const {
+  if (radio_off_) return "Radio Off";
   if (!tracks_.empty() && current_track_index_ < tracks_.size()) {
     const auto& tr = tracks_[current_track_index_];
     const std::string& st = tr.meta.station.empty() ? std::string("Radio") : tr.meta.station;
@@ -585,7 +619,7 @@ bool VfsAudioHost::render_wav_capture(const std::filesystem::path& wav_path,
                                       audio::MultiTitleAudioStats* out_stats, std::string* error) {
   std::shared_ptr<const std::vector<float>> music_pcm;
   int music_rate = kSampleRate;
-  if (!muted() && !tracks_.empty() && current_track_index_ < tracks_.size()) {
+  if (!muted() && !radio_off_ && !tracks_.empty() && current_track_index_ < tracks_.size()) {
     auto& tr = tracks_[current_track_index_];
     ensure_track_decoded(tr);
     music_pcm = tr.decoded_pcm;
@@ -619,6 +653,7 @@ void VfsAudioHost::shutdown() {
   cached_radio_fsb_samples_.clear();
   radio_fsb_headers_loaded_ = false;
   current_track_index_ = current_station_index_ = 0u;
+  radio_off_ = false;
   last_vo_cue_id_.clear();
 }
 

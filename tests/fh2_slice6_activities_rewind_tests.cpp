@@ -10,9 +10,9 @@
 #include <vector>
 
 #include "drive/vehicle.h"
-#include "fh2_audio_stingers.h"
 #include "freeroam/board_smash.h"
 #include "freeroam/speed_zones.h"
+#include "games/fh2/fh2_live_audio_engine.h"
 #include "games/fh2/fh2_save.h"
 #include "games/fh2/fh2_session.h"
 #include "runtime/replay_rewind.h"
@@ -92,45 +92,36 @@ void test_rewind_buffer_step_seq_and_settle() {
 
 void test_fh2_rewind_and_activity_audio_stingers() {
   using namespace shift::games::fh2;
-  constexpr int kRate = 48000;
-  constexpr size_t kFrames = 12000;  // 0.25 s
+  Fh2LiveAudioEngine eng;
 
-  // 1. All 5 new Slice 6 stingers produce finite non-zero stereo PCM.
-  for (uint8_t kind : {uint8_t(Fh2FreeroamStinger::kRewindTapeStart), uint8_t(Fh2FreeroamStinger::kSpeedZoneEnter),
-                       uint8_t(Fh2FreeroamStinger::kH2hStart), uint8_t(Fh2FreeroamStinger::kH2hVictory),
-                       uint8_t(Fh2FreeroamStinger::kH2hDefeat)}) {
-    std::vector<float> buf(kFrames * 2u, 0.0f);
-    Fh2FreeroamStingerRtState st{};
-    mix_fh2_freeroam_stinger(buf.data(), kFrames, kRate, /*seq=*/1u, kind, 1.0f, st);
-    const double rms = compute_rms(buf);
-    CHECK(rms > 0.005 && rms < 0.8);
-  }
+  // 1. All Slice 6 activity cues route to real SfxEngine UiCues (zero synthetic oscillators).
+  audio::UiCue cue = audio::UiCue::kAccept;
+  CHECK(fh2_stinger_to_ui_cue(Fh2FreeroamStinger::kRewindTapeStart, cue) && cue == audio::UiCue::kRewindTapeStart);
+  CHECK(fh2_stinger_to_ui_cue(Fh2FreeroamStinger::kSpeedZoneEnter, cue) && cue == audio::UiCue::kSpeedCamera);
+  CHECK(fh2_stinger_to_ui_cue(Fh2FreeroamStinger::kH2hStart, cue) && cue == audio::UiCue::kH2hGo);
+  CHECK(fh2_stinger_to_ui_cue(Fh2FreeroamStinger::kH2hVictory, cue) && cue == audio::UiCue::kRaceFinish);
+  CHECK(fh2_stinger_to_ui_cue(Fh2FreeroamStinger::kH2hDefeat, cue) && cue == audio::UiCue::kH2hLoss);
 
-  // 2. Rewind audio filter: mode 0 is exact no-op, mode 1 ducks/filters, mode 2 ducks deeper.
-  std::vector<float> tone(kFrames * 2u, 0.0f);
-  for (size_t i = 0; i < kFrames; ++i) {
-    const float s = 0.5f * std::sin(2.0f * 3.14159265f * 440.0f * float(i) / float(kRate));
-    tone[i * 2u] = s;
-    tone[i * 2u + 1u] = s;
-  }
-  const double base_rms = compute_rms(tone);
+  // 2. Real SnapshotMatrix + GlobalDSPConfig Rewind mode transitions cleanly without synthetic hiss.
+  eng.set_snapshot_mode(Fh2AudioSnapshotMode::kRewind);
+  eng.set_rewinding(true);
+  CHECK(eng.snapshot_mode() == Fh2AudioSnapshotMode::kRewind);
+  CHECK(fh2_snapshot_ambient_static_gain(Fh2AudioSnapshotMode::kRewind) == 0.0f);
+  CHECK(std::fabs(fh2_snapshot_game_music_gain(Fh2AudioSnapshotMode::kRewind) - 0.20f) < 1e-4f);
+  eng.trigger_freeroam_stinger(Fh2FreeroamStinger::kRewindTapeStart);
+  CHECK(eng.ui_trigger_count() == 1u && eng.last_ui_cue() == audio::UiCue::kRewindTapeStart);
 
-  auto mode0 = tone;
-  Fh2MenuAudioRtState st0{};
-  apply_fh2_rewind_audio_filter(mode0.data(), kFrames, kRate, 0, st0);
-  CHECK(mode0 == tone);
+  // 3. Inactive engine renders exact silence (zero synthetic noise floor).
+  std::vector<float> buf(4800u * 2u, 1.0f);
+  eng.render_stereo_block(buf.data(), 4800u);
+  CHECK(compute_rms(buf) == 0.0);
 
-  auto mode1 = tone;
-  Fh2MenuAudioRtState st1{};
-  apply_fh2_rewind_audio_filter(mode1.data(), kFrames, kRate, 1, st1);
-  const double rms1 = compute_rms(mode1);
-  CHECK(rms1 > 0.02 && rms1 < base_rms * 0.50);
-
-  auto mode2 = tone;
-  Fh2MenuAudioRtState st2{};
-  apply_fh2_rewind_audio_filter(mode2.data(), kFrames, kRate, 2, st2);
-  const double rms2 = compute_rms(mode2);
-  CHECK(rms2 > 0.0 && rms2 < rms1 * 0.50);
+  // 4. Returning to FreeRoam restores ambience & music snapshot multipliers.
+  eng.set_rewinding(false);
+  eng.set_snapshot_mode(Fh2AudioSnapshotMode::kFreeRoam);
+  CHECK(eng.snapshot_mode() == Fh2AudioSnapshotMode::kFreeRoam);
+  CHECK(fh2_snapshot_ambient_static_gain(Fh2AudioSnapshotMode::kFreeRoam) == 1.0f);
+  CHECK(fh2_snapshot_game_music_gain(Fh2AudioSnapshotMode::kFreeRoam) == 1.0f);
 }
 
 void test_speed_zone_path_refinement_and_rewind_cancel() {

@@ -8,6 +8,7 @@
 
 #include "titles/fh2/fh2_retail_ui.h"
 #include "ui.h"
+#include "ui/ui4_screen_stack.h"
 
 namespace carview {
 
@@ -51,8 +52,7 @@ struct Fh2AutoUpgradePreview {
 struct Fh2GarageFlowState {
   Fh2GaragePhase phase = Fh2GaragePhase::kNone;
   double phase_elapsed_s = 0.0;
-  double load_remaining_s = 0.0;
-  bool load_action_executed = false;
+  Ui4WorkTransition load_tx{};
   bool in_workshop_bay = false;
   bool entered_workshop_paint = false;
   bool opened_from_pause = false;
@@ -86,6 +86,7 @@ struct Fh2GarageFlowState {
     return phase == Fh2GaragePhase::kSwapLoading || phase == Fh2GaragePhase::kWorkshopLoading ||
            phase == Fh2GaragePhase::kLeavingLoading;
   }
+  bool in_workshop() const { return in_workshop_bay; }
   bool is_in_workshop_bay() const { return in_workshop_bay; }
 };
 

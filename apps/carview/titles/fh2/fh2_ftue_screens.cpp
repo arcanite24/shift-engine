@@ -11,6 +11,7 @@
 #include "scene_screen.h"
 #include "shift/catalog/racing_catalog.h"
 #include "shift/core/string_utils.h"
+#include "ui/ui4_hud_widgets.h"
 #include "ui/ui4_scene_toolkit.h"
 
 namespace carview {
@@ -267,10 +268,8 @@ void Fh2BootFlowHost::init(const DriveConfig& cfg, const shift::vfs::VirtualFile
   fmv_.attach_audio_host(audio_host);
   const bool bypass = should_bypass_retail_boot(cfg);
   const bool live_fresh_loading = !bypass && !has_existing_save && cfg.ftue_script_path.empty() && !cfg.headless;
-  const bool live_saved_loading = !bypass && has_existing_save && cfg.ftue_script_path.empty() && !cfg.headless;
-  const double load_secs = live_fresh_loading
-                               ? shift::games::fh2::Fh2FlowController::kFreshBootLoadingSeconds
-                               : (live_saved_loading ? 5.6 : shift::games::fh2::Fh2FlowController::kMinLoadingSeconds);
+  const double load_secs = live_fresh_loading ? shift::games::fh2::Fh2FlowController::kFreshBootLoadingSeconds
+                                              : shift::games::fh2::Fh2FlowController::kMinLoadingSeconds;
   flow_.set_min_loading_seconds(load_secs);
   flow_.set_arrival_distance_meters(live_fresh_loading
                                         ? shift::games::fh2::Fh2FlowController::kLiveArrivalDistanceMeters
@@ -420,20 +419,13 @@ void Fh2BootFlowHost::render_hud_objective_banner(uint32_t fb_w, uint32_t fb_h, 
     const std::string detail = flow_.objective_detail();
     msg = detail.empty() ? title : (title + " - " + detail);
   }
-  SceneScreen sc(kHudScene);
-  if (!sc.ok()) return;
-  const SceneDraw& sd = sc.scene();
-  const int hi = sc.node("HUDInstruction");
-  if (hi < 0) return;
-  sc.bindings().fit_text = false;
-  (void)ui4_timeline_cache().drive_node_slide(sc, "fh2:947:HUDInstructionObj", hi, "SHOW", 1.0f / 60.0f);
-  ui4kit::show_subtree_raised(sc, hi, 1.0f);
-  sc.hide(sd.find("ObjectiveMiddle", hi));
-  sc.hide(sd.find("ObjectiveBottom", hi));
-  int tn = sd.find("InstructionText", hi);
-  if (tn < 0) tn = ui4kit::find_first_text(sd, hi);
-  if (tn >= 0) sc.text(tn, msg);
-  (void)sc.draw(out_ui, hud_frame(HudAnchor::kTopLeft, w, h, sc_val), hi);
+  ui4hud::HudInstructionSpec spec{};
+  spec.text = msg;
+  spec.show_info_icon = true;
+  spec.bottom_subtitle = false;
+  spec.max_width = 760.0f;
+  spec.anchor = HudAnchor::kTopLeft;
+  (void)ui4hud::render_hud_instruction(out_ui, spec, w, h, sc_val);
 }
 
 bool Fh2BootFlowHost::consume_sdl_event(const SDL_Event& ev, shift::games::fh2::Fh2FlowInput& in_out, bool& running,

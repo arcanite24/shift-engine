@@ -131,9 +131,22 @@ void Fh2LiveAudioAdapter::apply_audio_config(const AudioConfig& cfg) {
                                   cfg.bus_mix[static_cast<size_t>(audio::Bus::kAmbience)] +
                                   cfg.bus_mix[static_cast<size_t>(audio::Bus::kOtherCars)]);
   engine_->set_sfx_gain(sfx_gain);
+  const bool radio_enabled = cfg.radio_on && !(host_ && host_->radio_off());
   const float music_gain =
-      cfg.radio_on ? (0.35f * cfg.radio_volume * cfg.bus_mix[static_cast<size_t>(audio::Bus::kMusic)]) : 0.0f;
+      radio_enabled ? (0.35f * cfg.radio_volume * cfg.bus_mix[static_cast<size_t>(audio::Bus::kMusic)]) : 0.0f;
   engine_->set_music_gain(music_gain);
+}
+
+void Fh2LiveAudioAdapter::set_snapshot_mode(shift::games::fh2::Fh2AudioSnapshotMode mode) {
+  if (engine_) engine_->set_snapshot_mode(mode);
+}
+
+void Fh2LiveAudioAdapter::trigger_ui(audio::UiCue cue) {
+  if (engine_) engine_->trigger_ui(cue);
+}
+
+void Fh2LiveAudioAdapter::set_biome_hint(shift::games::fh2::Fh2AmbienceBiome biome) {
+  if (engine_) engine_->set_biome_hint(biome);
 }
 
 void Fh2LiveAudioAdapter::trigger_freeroam_stinger(shift::games::fh2::Fh2FreeroamStinger kind) {
@@ -219,9 +232,21 @@ bool load_vfs_car_engine_audio(Fh2LiveAudioAdapter& adapter, VfsAudioHost& audio
     }
   }
   if (adapter.fh2_active()) {
-    (void)adapter.swap_car(std::string(media_name), upgrades, idle_rpm, redline_rpm, nullptr);
+    return adapter.swap_car(std::string(media_name), upgrades, idle_rpm, redline_rpm, nullptr);
   }
   return audio_host.load_car_engine_bank(media_name, redline_rpm, cyl, asp, rot);
+}
+
+shift::games::fh2::Fh2AmbienceBiome resolve_fh2_audio_biome(bool in_workshop,
+                                                            shift::games::fh2::Fh2AudioSnapshotMode snap,
+                                                            std::string_view hub_name) {
+  using Snap = shift::games::fh2::Fh2AudioSnapshotMode;
+  using Biome = shift::games::fh2::Fh2AmbienceBiome;
+  if (in_workshop) return Biome::kWorkshopFestival;
+  if (snap == Snap::kRace || snap == Snap::kUiExterior) return Biome::kFestival;
+  const std::string hub_lo = shift::core::lower_ascii(hub_name);
+  if (hub_lo == "nice" || hub_lo == "castelletto") return Biome::kSeashore;
+  return Biome::kTown;
 }
 
 void apply_fh2_frame_audio_mix(Fh2LiveAudioAdapter& adapter, const AudioConfig& cfg, const drive::Vehicle& v,
@@ -229,35 +254,27 @@ void apply_fh2_frame_audio_mix(Fh2LiveAudioAdapter& adapter, const AudioConfig& 
   if (!adapter.fh2_active()) return;
   auto* eng = adapter.engine();
   if (eng) {
-    const int eff_rewind = (!p.mute_car_in_menu && p.menu_mode == 0) ? std::clamp(p.rewind_mode, 0, 2) : 0;
+    using Snap = shift::games::fh2::Fh2AudioSnapshotMode;
+    const bool in_rewind = (p.snapshot_mode == Snap::kRewind);
+    const int eff_rewind = in_rewind ? std::clamp(p.rewind_mode, 0, 2) : 0;
+    adapter.set_snapshot_mode(p.snapshot_mode);
+    adapter.set_biome_hint(p.biome);
     adapter.sync_rewind_tape_cue(eff_rewind, p.rewind_step_seq);
-    float eng_mult = (p.menu_mode == 2) ? 0.0f : ((p.menu_mode == 1) ? 0.15f : ((p.race_mode >= 2) ? 1.85f : 1.0f));
-    float sfx_mult = (p.menu_mode == 2) ? 0.0f : ((p.menu_mode == 1) ? 0.25f : ((p.race_mode >= 2) ? 1.45f : 1.0f));
-    if (eff_rewind == 1) {
-      eng_mult *= 0.175f;  // FH1 <Rewind> focus_car target
-      sfx_mult = 0.0f;     // Mute secondary SFX during rewind scrub
-    } else if (eff_rewind >= 2) {
-      eng_mult = 0.0f;  // Freeze engine during paused keyframe preview
-      sfx_mult = 0.0f;
-    }
-    const float eng_g = p.mute_car_in_menu ? 0.0f : (cfg.bus_mix[static_cast<size_t>(audio::Bus::kEngine)] * eng_mult);
-    const float sfx_g = p.mute_car_in_menu ? 0.0f
-                                           : 0.25f * sfx_mult *
-                                                 (cfg.bus_mix[static_cast<size_t>(audio::Bus::kTyres)] +
-                                                  cfg.bus_mix[static_cast<size_t>(audio::Bus::kWind)] +
-                                                  cfg.bus_mix[static_cast<size_t>(audio::Bus::kAmbience)] +
-                                                  cfg.bus_mix[static_cast<size_t>(audio::Bus::kOtherCars)]);
-    eng->set_menu_audio_mode(p.menu_mode);
-    eng->set_rewind_audio_mode(eff_rewind);
+    const float eng_g = (eff_rewind >= 2) ? 0.0f : cfg.bus_mix[static_cast<size_t>(audio::Bus::kEngine)];
+    const float sfx_g = 0.25f * (cfg.bus_mix[static_cast<size_t>(audio::Bus::kTyres)] +
+                                 cfg.bus_mix[static_cast<size_t>(audio::Bus::kWind)] +
+                                 cfg.bus_mix[static_cast<size_t>(audio::Bus::kAmbience)] +
+                                 cfg.bus_mix[static_cast<size_t>(audio::Bus::kOtherCars)]);
+    const float music_g = (!p.radio_off && cfg.radio_on)
+                              ? (0.35f * cfg.radio_volume * cfg.bus_mix[static_cast<size_t>(audio::Bus::kMusic)])
+                              : 0.0f;
+    eng->set_rewinding(eff_rewind == 1);
     eng->set_race_audio_state(p.race_mode, p.stinger_stage);
     eng->set_engine_gain(eng_g);
     eng->set_sfx_gain(sfx_g);
-    const float music_duck =
-        (eff_rewind == 1)
-            ? 0.25f
-            : ((eff_rewind >= 2) ? 0.20f : (p.vo_ducking ? audio::LiveMultiTitleMixer::kVoDuckGainLinear : 1.0f));
+    eng->set_music_gain(music_g);
     eng->set_muted(p.host_muted);
-    eng->set_music_duck_gain(music_duck);
+    eng->set_music_duck_gain(p.vo_ducking ? audio::LiveMultiTitleMixer::kVoDuckGainLinear : 1.0f);
     eng->push_vehicle(v);
     return;
   }

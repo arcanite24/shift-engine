@@ -21,6 +21,7 @@
 #include "shift/core/string_utils.h"
 #include "titles/fh2/fh2_retail_ui_tiles.h"
 #include "traffic/roads.h"
+#include "ui/ui4_hud_widgets.h"
 #include "ui/ui4_scene_toolkit.h"
 #include "ui4_chrome.h"
 
@@ -247,25 +248,13 @@ void draw_fh2_notification(ui::List& l, const Fh2RetailHudInput& in, float fw, f
 
 void draw_fh2_vo_subtitle(ui::List& l, const Fh2RetailHudInput& in, float fw, float fh, float sc_val) {
   if (in.vo_subtitle.empty()) return;
-  SceneScreen sc(kHudScene);
-  if (!sc.ok()) return;
-  const SceneDraw& sd = sc.scene();
-  const int hi = sc.node("HUDInstruction");
-  if (hi < 0) return;
-  sc.bindings().fit_text = false;
-  (void)ui4_timeline_cache().drive_node_slide(sc, "fh2:947:HUDInstruction", hi, "SHOW", 1.0f / 60.0f);
-  ui4kit::show_subtree_raised(sc, hi, 1.0f);
-  sc.hide(sd.find("ObjectiveIcon", hi));
-  sc.hide(sd.find("ObjectiveMiddle", hi));
-  const int ob = sd.find("ObjectiveBottom", hi);
-  int tn = (ob >= 0) ? sd.find("InstructionText", ob) : -1;
-  if (tn < 0) tn = sd.find("InstructionText", hi);
-  if (tn < 0) tn = ui4kit::find_first_text(sd, hi);
-  if (tn >= 0) {
-    sc.show(tn, 1.0f);
-    sc.text(tn, sc.wrap(tn, in.vo_subtitle, 760.0f));
-  }
-  (void)sc.draw(l, hud_frame(HudAnchor::kBottom, fw, fh, sc_val), hi);
+  ui4hud::HudInstructionSpec spec{};
+  spec.text = in.vo_subtitle;
+  spec.show_info_icon = false;
+  spec.bottom_subtitle = true;
+  spec.max_width = 760.0f;
+  spec.anchor = HudAnchor::kBottom;
+  (void)ui4hud::render_hud_instruction(l, spec, fw, fh, sc_val);
 }
 
 void draw_fh2_mode_banner(ui::List& l, const Fh2RetailHudInput& in, float fw, float fh, float sc_val) {

@@ -5,7 +5,6 @@
 #include <cstdio>
 #include <vector>
 
-#include "games/fh2/fh2_audio_master.h"
 #include "games/fh2/fh2_transmission_upgrades.h"
 #include "titles/fh2/fh2_audio_adapter.h"
 
@@ -112,11 +111,6 @@ void attach_fh2_parity_hooks(MultiGameHeadlessParityCallbacks& cb) {
   cb.flush_live_audio_tap = [](std::string* out_summary) -> bool {
     Fh2LiveAudioAdapter* live = active_fh2_audio_adapter();
     return live && live->fh2_active() && live->flush_pcm_tap(out_summary);
-  };
-  cb.postprocess_audio_wav = [](const std::filesystem::path& wav_path,
-                                const std::vector<audio::LiveAudioTelemetry>& frames) {
-    std::string merr;
-    (void)shift::games::fh2::apply_fh2_retail_master_wav(wav_path, frames, drive::Vehicle::kStep, &merr);
   };
   cb.transform_physics_jsonl = [](const drive::Vehicle& v, std::string& line) {
     const double r_mean = 0.5 * (v.params().tyre_radius[0] + v.params().tyre_radius[2]);

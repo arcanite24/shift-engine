@@ -769,7 +769,6 @@ if(SHIFT_BUILD_CARVIEW)
     ../apps/carview/ui/ui4_scene_emitter.cpp
     ../apps/carview/ui/ui4_scene_host.cpp
     ../apps/carview/ui/ui4_overlay_screens.cpp
-    ../apps/carview/titles/fh2/fh2_tachometer.cpp
     ../apps/carview/titles/fh2/fh2_tach_and_map.cpp
     ../apps/carview/runtime/control_mapper.cpp)
   target_include_directories(multi_game_ui4_tests PRIVATE ../apps/carview)
@@ -793,6 +792,19 @@ if(SHIFT_BUILD_CARVIEW)
     target_compile_options(multi_game_shell_tests PRIVATE -Wall -Wextra)
   endif()
   add_test(NAME multi_game_shell_tests COMMAND multi_game_shell_tests)
+
+  add_executable(ui4_phase3_tests ui4_phase3_tests.cpp
+    ../apps/carview/ui/ui4_screen_stack.cpp
+    ../apps/carview/ui/ui4_scene_toolkit.cpp
+    ../apps/carview/ui/ui4_hud_widgets.cpp)
+  target_include_directories(ui4_phase3_tests PRIVATE ../apps/carview "${PROJECT_SOURCE_DIR}")
+  target_link_libraries(ui4_phase3_tests PRIVATE carview_render carview_hud shift_ui shift_catalog shift_core)
+  if(MSVC)
+    target_compile_options(ui4_phase3_tests PRIVATE /W4)
+  else()
+    target_compile_options(ui4_phase3_tests PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME ui4_phase3_tests COMMAND ui4_phase3_tests)
 endif()
 
 add_executable(fm4_gameplay_tests fm4_gameplay_tests.cpp)

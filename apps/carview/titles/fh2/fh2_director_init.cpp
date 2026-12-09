@@ -8,6 +8,8 @@
 
 #include "runtime/game_session.h"
 #include "runtime/open_world_traffic_host.h"
+#include "screens/engine_pause_menu.h"
+#include "screens/engine_settings_menu.h"
 #include "shift/core/string_utils.h"
 #include "titles/fh2/fh2_async_save.h"
 #include "titles/fh2/fh2_freeroam_activities.h"
@@ -660,6 +662,8 @@ void Fh2SessionDirector::init_title_audio(GameSession& s, bool start_muted) {
   }
   const bool has_existing_save =
       !s.cfg->no_save && (have_retail_mirror_ || (fh2_session_ && fh2_session_->opening().is_completed()));
+  s.sys.audio_host.set_radio_off(has_existing_save);
+  if (has_existing_save) audio_bridge_.set_music_gain(0.0f);
   const bool arrived_at_festival =
       !s.cfg->no_save && !has_existing_save && fh2_session_ && fh2_session_->has_arrived_at_festival();
   boot_flow_.init(*s.cfg, s.vfs, /*is_fh2=*/true, has_existing_save, s.car_stats.media_name, s.sys.ui4_host,
@@ -693,30 +697,42 @@ bool Fh2SessionDirector::load_engine_audio_for_car(GameSession& s, std::string_v
 
 void Fh2SessionDirector::push_vehicle_audio(GameSession& s, const drive::Vehicle& v) {
   if (!audio_bridge_.fh2_active()) return;
+  using Snap = shift::games::fh2::Fh2AudioSnapshotMode;
   Fh2AudioFrameMixParams p{};
-  p.mute_car_in_menu = boot_flow_.enabled() && boot_flow_.is_blocking_driving();
-  const bool in_map_ui = !p.mute_car_in_menu && ((s.sys.ui4_host.active_screen() == MultiGameUiScreen::kMapOrSeason) ||
-                                                 freeroam_ui_.ft_confirm_open ||
-                                                 (freeroam_ui_.ft_loading_timer_s > 0.0) || garage_flow_.is_loading());
-  const bool in_pause_menu =
-      !p.mute_car_in_menu && !in_map_ui &&
-      (s.sys.game_shell.is_open() || freeroam_ui_.hub_garage_menu_open || garage_flow_.is_active());
-  p.menu_mode = in_map_ui ? 2 : (in_pause_menu ? 1 : 0);
-  if (!p.mute_car_in_menu && p.menu_mode == 0) {
-    if (s.sys.rewind_buf.is_rewinding_or_preview()) {
-      p.rewind_mode = (s.sys.rewind_buf.rewind_flow_state() == RewindFlowState::kPausedPreview) ? 2 : 1;
-      p.rewind_step_seq = s.sys.rewind_buf.rewind_step_seq();
-    } else if (race_ui_flow_.phase == Fh2RaceFlowPhase::kCountdown) {
-      p.race_mode = 2;
-      p.stinger_stage = (race_ui_flow_.phase_elapsed_s >= 2.25) ? 2 : ((race_ui_flow_.phase_elapsed_s >= 0.55) ? 1 : 0);
-    } else if (race_ui_flow_.phase == Fh2RaceFlowPhase::kRacing) {
-      p.race_mode = 3;
+  const auto rph = race_ui_flow_.phase;
+  const bool race_menu = rph == Fh2RaceFlowPhase::kEventEntryMenu || rph == Fh2RaceFlowPhase::kPreRaceMenu ||
+                         rph == Fh2RaceFlowPhase::kStartingGridView || rph == Fh2RaceFlowPhase::kDifficultyView;
+  const bool loading =
+      garage_flow_.is_loading() || freeroam_ui_.ft_loading_timer_s > 0.0 || rph == Fh2RaceFlowPhase::kSavingLoading;
+  const bool paused = s.sys.game_shell.is_open() || (s.pause_menu && s.pause_menu->is_open()) ||
+                      (s.settings_menu && s.settings_menu->is_open()) ||
+                      s.sys.ui4_host.active_screen() == MultiGameUiScreen::kMapOrSeason;
+  if (boot_flow_.enabled() && boot_flow_.is_blocking_driving()) {
+    const bool vid = boot_flow_.is_fmv_presenting() || boot_flow_.is_press_start_backdrop_active();
+    p.snapshot_mode = vid ? Snap::kVideo : Snap::kLoading;
+  } else if (loading) {
+    p.snapshot_mode = Snap::kLoading;
+  } else if (garage_flow_.is_in_workshop_bay()) {
+    p.snapshot_mode = Snap::kUiInterior;
+  } else if (garage_flow_.is_active() || freeroam_ui_.hub_garage_menu_open || freeroam_ui_.ft_confirm_open ||
+             race_menu) {
+    p.snapshot_mode = Snap::kUiExterior;
+  } else if (paused) {
+    p.snapshot_mode = Snap::kPaused;
+  } else if (s.sys.rewind_buf.is_rewinding_or_preview()) {
+    p.snapshot_mode = Snap::kRewind;
+    p.rewind_mode = (s.sys.rewind_buf.rewind_flow_state() == RewindFlowState::kPausedPreview) ? 2 : 1;
+    p.rewind_step_seq = s.sys.rewind_buf.rewind_step_seq();
+  } else if (rph != Fh2RaceFlowPhase::kNone || s.sys.race_flow.state() != RaceFlowState::kIdle) {
+    p.snapshot_mode = Snap::kRace;
+    p.race_mode = (rph == Fh2RaceFlowPhase::kRacing) ? 3 : ((rph == Fh2RaceFlowPhase::kCountdown) ? 2 : 1);
+    if (rph == Fh2RaceFlowPhase::kRacing)
       p.stinger_stage = 3;
-    } else if (race_ui_flow_.phase != Fh2RaceFlowPhase::kNone &&
-               race_ui_flow_.phase != Fh2RaceFlowPhase::kEventEntryMenu) {
-      p.race_mode = 1;
-    }
+    else if (rph == Fh2RaceFlowPhase::kCountdown)
+      p.stinger_stage = (race_ui_flow_.phase_elapsed_s >= 2.25) ? 2 : ((race_ui_flow_.phase_elapsed_s >= 0.55) ? 1 : 0);
   }
+  p.biome = resolve_fh2_audio_biome(garage_flow_.is_in_workshop_bay(), p.snapshot_mode, active_hub_name(s));
+  p.radio_off = s.sys.audio_host.radio_off();
   p.host_muted = s.sys.audio_host.muted();
   p.vo_ducking = !s.sys.audio_host.active_vo_subtitle().empty();
   apply_fh2_frame_audio_mix(audio_bridge_, s.live_audio_cfg, v, p);

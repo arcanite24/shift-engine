@@ -206,6 +206,8 @@ struct Fh2RetailMenuContext {
   std::string loading_title;
   std::string loading_tip;
   std::string loading_event;
+  std::string loading_group = "freeroam";
+  int loading_layout = 1;
   std::vector<RaceHudRow> grid_rows;
   std::vector<std::string> grid_cars;
   std::vector<std::string> grid_classes;

@@ -10,6 +10,7 @@
 #include "titles/fh2/fh2_retail_ui.h"
 #include "ui.h"
 #include "ui/map_cursor.h"
+#include "ui/ui4_screen_stack.h"
 
 namespace carview {
 
@@ -35,7 +36,7 @@ struct Fh2FreeroamUiFlowState {
   std::string ft_confirm_label;
   int64_t ft_confirm_cost_cr = 6600;
   double ft_loading_timer_s = 0.0;
-  bool ft_executed = false;
+  Ui4WorkTransition ft_transition{};
   double ft_rollout_timer_s = 0.0;
 
   // Snapped map POI readout (populated by update_world_map_cursor)

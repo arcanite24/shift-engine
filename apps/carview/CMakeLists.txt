@@ -351,8 +351,9 @@ set(carview_sources
   ui/ui4_scene_host.cpp
   ui/ui4_overlay_screens.cpp
   ui/ui4_scene_toolkit.cpp
+  ui/ui4_screen_stack.cpp
+  ui/ui4_hud_widgets.cpp
   ui/ui4_rewind_overlay.cpp
-  titles/fh2/fh2_tachometer.cpp
   titles/fh2/fh2_tach_and_map.cpp
   titles/fh2/fh2_retail_vfs_bridge.cpp
   titles/fh2/fh2_retail_map_tiles.cpp
@@ -433,7 +434,6 @@ set(carview_sources
   titles/fh2/fh2_freeroam_activities.cpp
   titles/fh2/fh2_freeroam_menus.cpp
   titles/fh2/fh2_garage_flow.cpp
-  titles/fh2/fh2_slice6_hud_scenes.cpp
   titles/fh2/fh2_director_sim.cpp
   titles/fh2/fh2_director_input.cpp
   titles/fh2/fh2_director_render.cpp)

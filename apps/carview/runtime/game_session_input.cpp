@@ -427,6 +427,14 @@ void GameSession::process_interactive_input(MultiGameControlActions& actions, bo
     if (next_p > 4) next_p = -1;
     tel_page = static_cast<TelemetryPage>(next_p);
   }
+  const bool radio_input_blocked = (settings_menu && settings_menu->is_open()) ||
+                                   (pause_menu && pause_menu->is_open()) || sys.game_shell.is_open() ||
+                                   (sys.ui4_host.active_screen() != MultiGameUiScreen::kHud) ||
+                                   title->is_driving_input_blocked(*this);
+  if (radio_input_blocked) {
+    actions.next_radio = false;
+    actions.prev_radio = false;
+  }
   if (actions.next_radio) sys.audio_host.next_station();
   if (actions.prev_radio) sys.audio_host.prev_station();
   const std::string cur_radio = sys.audio_host.now_playing_label();

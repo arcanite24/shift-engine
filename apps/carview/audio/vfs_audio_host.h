@@ -40,7 +40,7 @@ class VfsAudioHost {
   VfsAudioHost& operator=(const VfsAudioHost&) = delete;
 
   bool init(const shift::vfs::VirtualFileSystem& vfs, std::string_view game_id, bool start_muted, bool headless,
-            std::string* error = nullptr);
+            std::string* error = nullptr, bool start_radio_off = false);
   void update(const audio::LiveAudioTelemetry& tel, float dt);
 
   bool load_car_engine_bank(std::string_view car_media_name, double redline_rpm = 7500.0, int cylinder_count = 0,
@@ -54,6 +54,8 @@ class VfsAudioHost {
 
   void next_station();
   void prev_station();
+  void set_radio_off(bool off);
+  bool radio_off() const { return radio_off_; }
   void next_track();
   void prev_track();
   void toggle_mute();
@@ -127,6 +129,7 @@ class VfsAudioHost {
   std::vector<std::string> stations_;
   size_t current_track_index_ = 0;
   size_t current_station_index_ = 0;
+  bool radio_off_ = false;
 
   int prev_gear_ = 1;
   double prev_collision_ = 0.0;

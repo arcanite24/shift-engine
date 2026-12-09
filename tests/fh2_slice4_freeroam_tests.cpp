@@ -4,7 +4,6 @@
 #include <string>
 #include <vector>
 
-#include "fh2_audio_stingers.h"
 #include "freeroam/board_smash.h"
 #include "games/fh2/fh2_collectibles.h"
 #include "games/fh2/fh2_live_audio_engine.h"
@@ -290,43 +289,37 @@ void test_perk_unlock_garage_upgrades_paint_tune_reload() {
 
 void test_freeroam_audio_stingers() {
   namespace fh2 = shift::games::fh2;
-  fh2::Fh2FreeroamStingerRtState st{};
-  std::vector<float> buf(4800u * 2u, 0.0f);
+  fh2::Fh2LiveAudioEngine eng;
 
-  // Idle state adds zero samples (preserves bit-identical Slice 0-3 audio).
-  fh2::mix_fh2_freeroam_stinger(buf.data(), 4800u, 48000, 0u, 0u, 1.0f, st);
-  double idle_energy = 0.0;
-  for (float s : buf) idle_energy += double(s) * double(s);
-  CHECK(idle_energy == 0.0);
+  // 1. Default radio music gain is 0.0f until explicitly enabled; biome and snapshot switching are lock-free.
+  CHECK(eng.music_gain() == 0.0f);
+  eng.set_biome_hint(fh2::Fh2AmbienceBiome::kSeashore);
+  CHECK(eng.biome_hint() == fh2::Fh2AmbienceBiome::kSeashore);
+  eng.set_biome_hint(fh2::Fh2AmbienceBiome::kWorkshopFestival);
+  CHECK(eng.biome_hint() == fh2::Fh2AmbienceBiome::kWorkshopFestival);
 
-  // All 5 freeroam stinger kinds synthesize finite, bounded, non-silent stereo audio.
-  for (uint8_t kind = 1u; kind <= 5u; ++kind) {
-    std::fill(buf.begin(), buf.end(), 0.0f);
-    fh2::mix_fh2_freeroam_stinger(buf.data(), 4800u, 48000, uint32_t(kind), kind, 1.0f, st);
-    double energy = 0.0;
-    bool all_ok = true;
-    for (float s : buf) {
-      if (!std::isfinite(s) || std::fabs(s) > 1.0f) all_ok = false;
-      energy += double(s) * double(s);
-    }
-    CHECK(all_ok);
-    CHECK(energy > 1e-4);
-  }
+  // 2. Anthem_ambience.xml speed fade: 1.0 <= 35 mph, linear fade, 0.0 >= 40 mph (no 0.55 floor).
+  CHECK(std::fabs(fh2::fh2_quad_ambience_speed_atten(0.0f) - 1.0f) < 1e-5f);
+  CHECK(std::fabs(fh2::fh2_quad_ambience_speed_atten(35.0f) - 1.0f) < 1e-5f);
+  CHECK(std::fabs(fh2::fh2_quad_ambience_speed_atten(37.5f) - 0.5f) < 1e-5f);
+  CHECK(fh2::fh2_quad_ambience_speed_atten(40.0f) == 0.0f);
+  CHECK(fh2::fh2_quad_ambience_speed_atten(120.0f) == 0.0f);
 
-  // Menu audio filter: mode 0 is bit-identical no-op, mode 1 adds warm menu sub-bass, mode 2 ducks heavily.
-  fh2::Fh2MenuAudioRtState mst{};
-  std::vector<float> ref(2400u * 2u, 0.25f);
-  std::vector<float> m0 = ref;
-  fh2::apply_fh2_menu_audio_filter(m0.data(), 2400u, 48000, 0, mst);
-  CHECK(m0 == ref);
-  std::vector<float> m1(4800u * 2u, 0.0f);
-  fh2::apply_fh2_menu_audio_filter(m1.data(), 4800u, 48000, 1, mst);
-  double m1_energy = 0.0;
-  for (float s : m1) m1_energy += double(s) * double(s);
-  CHECK(m1_energy > 1e-3);
-  std::vector<float> m2 = ref;
-  fh2::apply_fh2_menu_audio_filter(m2.data(), 2400u, 48000, 2, mst);
-  CHECK(std::fabs(m2.back()) < 0.05f);
+  // 3. All freeroam stingers route to real retail SfxEngine UiCues (zero synthetic oscillators).
+  audio::UiCue cue = audio::UiCue::kAccept;
+  CHECK(!fh2::fh2_stinger_to_ui_cue(fh2::Fh2FreeroamStinger::kNone, cue));
+  CHECK(fh2::fh2_stinger_to_ui_cue(fh2::Fh2FreeroamStinger::kBoardSmash, cue) && cue == audio::UiCue::kSignSmash);
+  CHECK(fh2::fh2_stinger_to_ui_cue(fh2::Fh2FreeroamStinger::kSpeedTrapFlash, cue) && cue == audio::UiCue::kSpeedCamera);
+  CHECK(fh2::fh2_stinger_to_ui_cue(fh2::Fh2FreeroamStinger::kPerkUnlock, cue) &&
+        cue == audio::UiCue::kAchievementReward);
+  eng.trigger_freeroam_stinger(fh2::Fh2FreeroamStinger::kBoardSmash);
+  CHECK(eng.ui_trigger_count() == 1u && eng.last_ui_cue() == audio::UiCue::kSignSmash);
+  eng.trigger_freeroam_stinger(fh2::Fh2FreeroamStinger::kPerkUnlock);
+  CHECK(eng.ui_trigger_count() == 2u && eng.last_ui_cue() == audio::UiCue::kAchievementReward);
+  eng.set_race_audio_state(2, 1);
+  CHECK(eng.last_ui_cue() == audio::UiCue::kCountdownTick);
+  eng.set_race_audio_state(3, 3);
+  CHECK(eng.last_ui_cue() == audio::UiCue::kCountdownGo);
 }
 
 }  // namespace

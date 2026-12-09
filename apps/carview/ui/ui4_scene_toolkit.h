@@ -114,6 +114,7 @@ struct ModalSpec {
   std::vector<std::string> options;  // Empty -> info/confirm H_MESSAGE_POPUP; non-empty -> selectable options
   int selected_option = 0;
   std::vector<ButtonPrompt> prompts;
+  bool draw_footer = true;
   bool show_spinner = false;
   float spinner_angle_rad = 0.0f;
   float bg_alpha = 0.72f;

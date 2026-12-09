@@ -2,15 +2,20 @@
 // registry unit tests for Forza Horizon 2 (Xbox 360, 4D530AA4).
 #include <sqlite3.h>
 
+#include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <thread>
 #include <vector>
 
+#include "audio/sfx_engine.h"
 #include "fh1data/pgeo_header.h"
-#include "games/fh2/fh2_audio_master.h"
+#include "games/fh2/fh2_live_audio_engine.h"
 #include "games/fh2/fh2_profile_export.h"
 #include "games/fh2/fh2_transmission_upgrades.h"
 #include "profile/profile.h"
@@ -144,49 +149,115 @@ void test_transmission_upgrade_table() {
   sqlite3_close(db);
 }
 
-void test_audio_master_bus() {
-  const fs::path wav = fs::temp_directory_path() / "shift_fh2_audio_master_test.wav";
+void write_synthetic_pcm16_fsb4(const fs::path& fsb_path, const std::vector<std::string>& names) {
   std::error_code ec;
-  fs::remove(wav, ec);
-
-  // Synthesize a 0.5s stereo 48 kHz sine test WAV and run the FH2 mastering bus over it.
-  const uint32_t sr = 48000u;
-  const uint32_t n = sr / 2u;
-  const uint32_t data_bytes = n * 4u;
-  const uint32_t riff_sz = 36u + data_bytes;
-  const uint16_t fmt = 1u, ch = 2u, align = 4u, bits = 16u;
-  const uint32_t fmt_sz = 16u, byte_rate = sr * 4u;
-  {
-    std::ofstream ofs(wav, std::ios::binary | std::ios::trunc);
-    ofs.write("RIFF", 4);
-    ofs.write(reinterpret_cast<const char*>(&riff_sz), 4);
-    ofs.write("WAVEfmt ", 8);
-    ofs.write(reinterpret_cast<const char*>(&fmt_sz), 4);
-    ofs.write(reinterpret_cast<const char*>(&fmt), 2);
-    ofs.write(reinterpret_cast<const char*>(&ch), 2);
-    ofs.write(reinterpret_cast<const char*>(&sr), 4);
-    ofs.write(reinterpret_cast<const char*>(&byte_rate), 4);
-    ofs.write(reinterpret_cast<const char*>(&align), 2);
-    ofs.write(reinterpret_cast<const char*>(&bits), 2);
-    ofs.write("data", 4);
-    ofs.write(reinterpret_cast<const char*>(&data_bytes), 4);
-    std::vector<int16_t> pcm(n * 2u, 0);
-    for (uint32_t i = 0; i < n; ++i) {
-      const int16_t s = static_cast<int16_t>(std::sin(2.0 * 3.14159265 * 220.0 * double(i) / double(sr)) * 8000.0);
-      pcm[i * 2u] = s;
-      pcm[i * 2u + 1u] = s;
+  fs::create_directories(fsb_path.parent_path(), ec);
+  constexpr uint32_t kBankHdr = 48u;
+  constexpr uint32_t kSampleHdr = 80u;
+  constexpr uint32_t kFrames = 128u;
+  constexpr uint32_t kBytes = kFrames * 2u;  // 256 bytes (32-byte aligned)
+  const uint32_t count = static_cast<uint32_t>(names.size());
+  const uint32_t hdr_bytes = count * kSampleHdr;
+  const uint32_t data_off = (kBankHdr + hdr_bytes + 31u) & ~31u;
+  const uint32_t data_bytes = count * kBytes;
+  std::vector<uint8_t> buf(data_off + data_bytes, 0u);
+  auto put16 = [&](size_t at, uint16_t v) {
+    buf[at] = uint8_t(v & 0xFFu);
+    buf[at + 1u] = uint8_t((v >> 8) & 0xFFu);
+  };
+  auto put32 = [&](size_t at, uint32_t v) {
+    for (size_t b = 0; b < 4u; ++b) buf[at + b] = uint8_t((v >> (8u * b)) & 0xFFu);
+  };
+  std::memcpy(buf.data(), "FSB4", 4u);
+  put32(4u, count);
+  put32(8u, hdr_bytes);
+  put32(12u, data_bytes);
+  put32(16u, 0x00040000u);
+  for (uint32_t i = 0; i < count; ++i) {
+    const size_t sh = kBankHdr + size_t(i) * kSampleHdr;
+    put16(sh, static_cast<uint16_t>(kSampleHdr));
+    const size_t nlen = std::min<size_t>(names[i].size(), 29u);
+    std::memcpy(buf.data() + sh + 2u, names[i].data(), nlen);
+    put32(sh + 32u, kFrames);
+    put32(sh + 36u, kBytes);
+    put32(sh + 44u, kFrames - 1u);
+    put32(sh + 48u, 0x00000010u);  // PCM16
+    put32(sh + 52u, 48000u);
+    put16(sh + 62u, 1u);
+    const size_t sd = data_off + size_t(i) * kBytes;
+    for (uint32_t f = 0; f < kFrames; ++f) {
+      const int16_t pcm = static_cast<int16_t>(((f + i * 7u) & 15u) * 800 - 6000);
+      put16(sd + size_t(f) * 2u, static_cast<uint16_t>(pcm));
     }
-    ofs.write(reinterpret_cast<const char*>(pcm.data()), static_cast<std::streamsize>(pcm.size() * 2u));
   }
-  std::vector<audio::LiveAudioTelemetry> frames(60u);
-  for (size_t i = 0; i < frames.size(); ++i) {
-    frames[i].throttle = (i < 30u) ? 0.0 : 1.0;
-    frames[i].speed_mps = (i < 30u) ? 0.0 : 25.0;
+  std::ofstream ofs(fsb_path, std::ios::binary | std::ios::trunc);
+  ofs.write(reinterpret_cast<const char*>(buf.data()), static_cast<std::streamsize>(buf.size()));
+}
+
+void test_fh2_audio_snapshots_and_ui_fsb() {
+  // 1. Verify SnapshotMatrix mode names and AudioMixerSnapshots.xml AmbientStatic/GameMusic multipliers.
+  CHECK(std::string(fh2_snapshot_name(Fh2AudioSnapshotMode::kFreeRoam)) == "FreeRoam");
+  CHECK(std::string(fh2_snapshot_name(Fh2AudioSnapshotMode::kRace)) == "Race");
+  CHECK(std::string(fh2_snapshot_name(Fh2AudioSnapshotMode::kUiExterior)) == "UIExterior");
+  CHECK(std::string(fh2_snapshot_name(Fh2AudioSnapshotMode::kUiInterior)) == "UIInterior");
+  CHECK(std::string(fh2_snapshot_name(Fh2AudioSnapshotMode::kLoading)) == "Loading");
+  CHECK(std::string(fh2_snapshot_name(Fh2AudioSnapshotMode::kPaused)) == "Paused");
+  CHECK(std::string(fh2_snapshot_name(Fh2AudioSnapshotMode::kRewind)) == "Rewind");
+  CHECK(std::string(fh2_snapshot_name(Fh2AudioSnapshotMode::kVideo)) == "Video");
+  CHECK(fh2_snapshot_ambient_static_gain(Fh2AudioSnapshotMode::kLoading) == 0.0f);
+  CHECK(fh2_snapshot_ambient_static_gain(Fh2AudioSnapshotMode::kPaused) == 0.0f);
+  CHECK(fh2_snapshot_ambient_static_gain(Fh2AudioSnapshotMode::kRewind) == 0.0f);
+  CHECK(fh2_snapshot_ambient_static_gain(Fh2AudioSnapshotMode::kVideo) == 0.0f);
+  CHECK(std::fabs(fh2_snapshot_ambient_static_gain(Fh2AudioSnapshotMode::kUiExterior) - 0.5f) < 1e-4f);
+  CHECK(std::fabs(fh2_snapshot_ambient_static_gain(Fh2AudioSnapshotMode::kUiInterior) - 1.0f) < 1e-4f);
+  CHECK(fh2_snapshot_game_music_gain(Fh2AudioSnapshotMode::kVideo) == 0.0f);
+  CHECK(std::fabs(fh2_snapshot_game_music_gain(Fh2AudioSnapshotMode::kLoading) - 0.20f) < 1e-4f);
+
+  // 2. Fh2LiveAudioEngine defaults music_gain to 0.0f (radio silent until explicitly enabled).
+  Fh2LiveAudioEngine eng;
+  CHECK(eng.music_gain() == 0.0f);
+  CHECK(eng.snapshot_mode() == Fh2AudioSnapshotMode::kFreeRoam);
+  eng.set_snapshot_mode(Fh2AudioSnapshotMode::kUiInterior);
+  CHECK(eng.snapshot_mode() == Fh2AudioSnapshotMode::kUiInterior);
+  eng.set_snapshot_mode(Fh2AudioSnapshotMode::kLoading);
+  CHECK(eng.snapshot_mode() == Fh2AudioSnapshotMode::kLoading);
+
+  // 3. Shared SfxEngine resolves retail UIInGame.fsb stems into real PCM samples.
+  const fs::path tmp = fs::temp_directory_path() / "shift_fh2_ui_fsb_stem_test";
+  std::error_code ec;
+  fs::remove_all(tmp, ec);
+  const fs::path ui_fsb = tmp / "media" / "audio" / "UI" / "UIInGame" / "UIInGame.fsb";
+  write_synthetic_pcm16_fsb4(ui_fsb, {
+                                         "HZ2_SFX_UI_Perks_Unlock_01",
+                                         "HZ2_SFX_HUD_Notification_Boar",
+                                         "HZ2_SFX_HUD_Notification_Spee",
+                                         "HZ2_SFX_UI_PauseMenu_Select_0",
+                                         "HZ2_SFX_UI_PauseMenu_Back_01",
+                                         "HZ2_SFX_UI_PauseMenu_Move_01",
+                                         "HZ2_SFX_UI_PauseMenu_Open_02",
+                                         "HZ2_SFX_UI_PauseMenu_Close_01",
+                                         "countdown_1",
+                                         "countdown_go",
+                                     });
+  audio::SfxEngine sfx(48000);
+  CHECK(sfx.load(tmp, tmp / "cache"));
+  const auto t0 = std::chrono::steady_clock::now();
+  while (sfx.decoding() && std::chrono::steady_clock::now() - t0 < std::chrono::seconds(5)) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
   }
-  std::string err;
-  CHECK(apply_fh2_retail_master_wav(wav, frames, 1.0 / 120.0, &err));
-  CHECK(fs::file_size(wav, ec) == 44u + data_bytes);
-  fs::remove(wav, ec);
+  sfx.trigger_ui(audio::UiCue::kAchievementReward);
+  CHECK(sfx.loaded_sample_count() >= 7);
+  CHECK(sfx.is_one_shot_active(audio::SfxSoundId::kAchievementReward));
+  sfx.trigger_ui(audio::UiCue::kSignSmash);
+  sfx.trigger_ui(audio::UiCue::kSpeedCamera);
+  sfx.trigger_ui(audio::UiCue::kCountdownGo);
+  sfx.trigger_ui(audio::UiCue::kAccept);
+  CHECK(sfx.is_one_shot_active(audio::SfxSoundId::kSignSmash));
+  CHECK(sfx.is_one_shot_active(audio::SfxSoundId::kUiSpeedCamera));
+  CHECK(sfx.is_one_shot_active(audio::SfxSoundId::kUiCountdownGo));
+  CHECK(sfx.is_one_shot_active(audio::SfxSoundId::kUiAccept));
+  CHECK(sfx.active_one_shots() >= 5);
+  fs::remove_all(tmp, ec);
 }
 
 void test_world_lod() {
@@ -287,7 +358,7 @@ void test_profile_display_metrics() {
 int main() {
   test_active_save_mutation_roundtrip();
   test_transmission_upgrade_table();
-  test_audio_master_bus();
+  test_fh2_audio_snapshots_and_ui_fsb();
   test_world_lod();
   test_pgeo_header_layout();
   test_profile_display_metrics();
