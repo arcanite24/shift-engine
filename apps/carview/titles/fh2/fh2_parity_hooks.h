@@ -1,5 +1,5 @@
-// FH2-specific parity hooks: retail upgrade table loading, night exposure calibration,
-// profile export, and live PCM tap / physics CG offset wiring for MultiGameHeadlessParityCallbacks.
+// FH2-specific parity hooks: retail upgrade table loading, profile export,
+// and live PCM tap / physics CG offset wiring for MultiGameHeadlessParityCallbacks.
 #pragma once
 
 #include <filesystem>
@@ -15,19 +15,12 @@ struct sqlite3;
 namespace shift::vfs {
 class VirtualFileSystem;
 }
-namespace world {
-struct TodState;
-}
 
 namespace carview {
-
-struct PostSettings;
 
 void init_fh2_parity_runtime(const shift::vfs::VirtualFileSystem& vfs, sqlite3* catalog_db,
                              std::string_view locale_code);
 void apply_fh2_profile_upgrades(const shift::games::fh2::Fh2ActiveCarUpgrades& u, drive::CarParams& params);
-void apply_fh2_retail_render_calibration(const DriveConfig& cfg, const world::TodState& tod_state, PostSettings& ps);
-void apply_fh2_retail_tod_lighting(world::TodState& tod_state);
 void export_fh2_profile_snapshot(shift::games::fh2::Fh2RetailProfileMirror& mirror, bool has_mirror,
                                  const std::string& active_car_label, double driven_m, double peak_spd_mps,
                                  const std::filesystem::path& out_dir, const std::filesystem::path& import_dir);

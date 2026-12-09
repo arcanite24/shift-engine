@@ -167,12 +167,39 @@ void test_stage_name_parsing() {
   EXPECT(!shift::games::fh2::parse_fh2_flow_stage("not_a_stage", st));
 }
 
+void test_arrival_intro_duration_and_coastal_spawn() {
+  const auto sp = Fh2FlowController::coastal_arrival_spawn();
+  EXPECT(std::fabs(sp.x - 9466.671) < 1e-3 && std::fabs(sp.y - 4.406) < 1e-3 && std::fabs(sp.z - (-7882.727)) < 1e-3 &&
+         std::fabs(sp.heading_rad - (-1.306)) < 1e-3);
+
+  Fh2FlowController flow;
+  flow.set_arrival_intro_enabled(true);
+  (void)flow.jump_to_stage(Fh2FlowStage::kArrivalIntro);
+  // Must stay in kArrivalIntro past the legacy 1.7s threshold until 18.0s or two-press START.
+  (void)flow.update(5.0, Fh2FlowInput{}, false, true, 0.0);
+  EXPECT(flow.stage() == Fh2FlowStage::kArrivalIntro);
+  Fh2FlowInput start_in{};
+  start_in.press_start = true;
+  (void)flow.update(0.2, start_in, false, true, 0.0);
+  EXPECT(flow.stage() == Fh2FlowStage::kArrivalIntro);
+  EXPECT(flow.tone_skip_prompt_visible());
+  (void)flow.update(0.2, start_in, false, true, 0.0);
+  EXPECT(flow.stage() == Fh2FlowStage::kHuracanArrivalDrive);
+
+  (void)flow.jump_to_stage(Fh2FlowStage::kArrivalIntro);
+  (void)flow.update(17.5, Fh2FlowInput{}, false, true, 0.0);
+  EXPECT(flow.stage() == Fh2FlowStage::kArrivalIntro);
+  (void)flow.update(0.6, Fh2FlowInput{}, false, true, 0.0);
+  EXPECT(flow.stage() == Fh2FlowStage::kHuracanArrivalDrive);
+}
+
 }  // namespace
 
 int main() {
   test_fresh_profile_full_ftue_flow();
   test_existing_save_skips_tone_video_and_arrival();
   test_stage_name_parsing();
+  test_arrival_intro_duration_and_coastal_spawn();
   if (g_failures > 0) {
     std::cerr << g_failures << " test assertion(s) failed.\n";
     return 1;

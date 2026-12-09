@@ -303,7 +303,7 @@ Fh2FlowActions Fh2FlowController::update(double dt_s, const Fh2FlowInput& input,
     }
 
     case Fh2FlowStage::kArrivalIntro: {
-      const bool skip_done = input.skip_cutscene || stage_elapsed_s_ >= 1.7 ||
+      const bool skip_done = input.skip_cutscene || stage_elapsed_s_ >= 18.0 ||
                              advance_two_press_skip(dt_s, input.press_start, tone_skip_armed_, tone_skip_arm_timer_s_,
                                                     kToneSkipArmWindowSeconds);
       if (skip_done) return enter_stage(Fh2FlowStage::kHuracanArrivalDrive);

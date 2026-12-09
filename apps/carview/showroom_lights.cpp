@@ -686,11 +686,11 @@ void Showroom::record_lights_before(VkCommandBuffer cmd) {
       }
     }
     // 2) Active player brake lamp spill light (rear bumper, spoiler, trunk, close trailing rivals).
-    if (draw_car_ && lamp_vectors_.dynamic_lights_amount[0] > 0.05f &&
+    if (draw_car_ && lamp_vectors_.dynamic_lights_amount[0] > 0.50f &&
         (damage_corners_[2] < 0.45f || damage_corners_[3] < 0.45f)) {
-      const float brk = std::clamp(lamp_vectors_.dynamic_lights_amount[0], 0.0f, 1.0f);
-      const float gain = brk * (0.40f + 0.65f * night_factor);
-      push_dyn_light(0.0f, 0.78f, rear_z + 0.38f, 6.8f, 2.5f * gain, 0.14f * gain, 0.05f * gain, 1.15f);
+      const float brk = std::clamp((lamp_vectors_.dynamic_lights_amount[0] - 0.35f) / 0.65f, 0.0f, 1.0f);
+      const float gain = brk * (0.28f + 0.42f * night_factor);
+      push_dyn_light(0.0f, 0.78f, rear_z + 0.38f, 3.8f, 1.45f * gain, 0.08f * gain, 0.03f * gain, 1.0f);
     }
     // 3) Active player reverse lamp spill light.
     if (draw_car_ && lamp_vectors_.dynamic_lights_amount[1] > 0.05f) {

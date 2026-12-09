@@ -436,8 +436,7 @@ bool parse_pgeo(std::span<const uint8_t> d, PgeoTile& out, std::string* error) {
       throw FormatError("stated size " + std::to_string(total) + ", file " + std::to_string(d.size()));
     if (out.trailing_size > d.size()) throw FormatError("trailing block larger than the file");
     if (name_size > kMaximumString) throw FormatError("name of " + std::to_string(name_size) + " bytes");
-    // The header is 0x60 bytes, or 0x98 (FH1) / 0xAC (FH2) when the word at +0x58 is set.
-    if (!parse_pgeo_header_layout(d, name_size, out.header_size, out.has_routes, out.routes, true)) {
+    if (!parse_pgeo_header_layout(d, name_size, out.header_size, out.has_routes, out.routes, true, &out.routes_u16)) {
       throw FormatError("kind-7 long header or route list runs past the end");
     }
     r.seek(out.header_size);
@@ -577,7 +576,7 @@ bool parse_pgeo_any(std::span<const uint8_t> d, PgeoTile& out, std::string* erro
     }
     if (out.trailing_size > d.size()) throw FormatError("trailing block larger than the file");
     if (name_size > kMaximumString) throw FormatError("name of " + std::to_string(name_size) + " bytes");
-    if (!parse_pgeo_header_layout(d, name_size, out.header_size, out.has_routes, out.routes, false)) {
+    if (!parse_pgeo_header_layout(d, name_size, out.header_size, out.has_routes, out.routes, false, &out.routes_u16)) {
       throw FormatError("pgeo long header runs past the end");
     }
     r.seek(out.header_size);
@@ -646,6 +645,7 @@ bool parse_pgeo_any(std::span<const uint8_t> d, PgeoTile& out, std::string* erro
         }
       }
     }
+    decode_pgeo_extra_kind(d, out);
   } catch (const FormatError& e) {
     const uint32_t saved_kind = out.kind;
     out = PgeoTile{};

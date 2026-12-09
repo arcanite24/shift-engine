@@ -334,14 +334,9 @@ class IRacingCatalog {
                                       CatalogCarPhysicsRows& /*out*/, std::string* /*error*/ = nullptr) const {
     return false;
   }
-  virtual bool query_car_upgrades(int64_t /*car_id*/, CatalogCarUpgrades& /*out*/,
-                                  std::string* /*error*/ = nullptr) const {
-    return false;
-  }
-  virtual bool query_car_upgrades(std::string_view /*media_name*/, CatalogCarUpgrades& /*out*/,
-                                  std::string* /*error*/ = nullptr) const {
-    return false;
-  }
+  virtual bool query_car_upgrades(int64_t, CatalogCarUpgrades&, std::string* = nullptr) const { return false; }
+  virtual bool query_car_upgrades(std::string_view, CatalogCarUpgrades&, std::string* = nullptr) const { return false; }
+  virtual sqlite3* visual_database() const { return nullptr; }
 };
 class ForzaSqliteCatalog final : public IRacingCatalog {
  public:
@@ -381,9 +376,9 @@ class ForzaSqliteCatalog final : public IRacingCatalog {
   bool query_car_upgrades(int64_t car_id, CatalogCarUpgrades& out, std::string* error = nullptr) const override;
   bool query_car_upgrades(std::string_view media_name, CatalogCarUpgrades& out,
                           std::string* error = nullptr) const override;
+  sqlite3* visual_database() const override;
 
  private:
-  sqlite3* visual_database() const;
   struct SqliteState;
   std::unique_ptr<SqliteState> state_;
   std::string profile_hint_;

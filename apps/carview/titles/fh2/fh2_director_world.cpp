@@ -204,11 +204,12 @@ void Fh2SessionDirector::setup_fnf_finish_waypoint(GameSession& s) {
 bool Fh2SessionDirector::reload_world_or_hub(GameSession& s, std::string_view target_name, uint32_t /*target_laps*/,
                                              bool& out_success) {
   out_success = false;
-  std::array<double, 3> hpos_d{};
-  double hhead_d = 0.0;
-  if (!try_fh2_retail_hub_spawn(target_name, hpos_d, hhead_d)) return true;
-  const std::array<float, 3> hpos{float(hpos_d[0]), float(hpos_d[1]), float(hpos_d[2])};
-  const float hhead = float(hhead_d);
+  std::array<float, 3> hpos{};
+  float hhead = 0.0f;
+  const auto* hub = fh2_session_ ? fh2_session_->catalog().find_hub_by_key(target_name) : nullptr;
+  const bool have_world = world::try_hub_spawn_for_name(target_name, hpos, &hhead);
+  if (!hub && !have_world) return true;
+  if (hub) hpos = {float(hub->position[0]), float(hub->position[1]), float(hub->position[2])};
 
   auto ow = std::make_unique<world::OpenWorldBackend>();
   auto manifest = fh2_mod_.default_world_manifest();
@@ -285,11 +286,11 @@ bool Fh2SessionDirector::fast_travel_to_world_pos(GameSession& s, double wx, dou
   }
 
   double tx = wx, ty = 0.0, tz = wz, thead = 0.0;
-  std::array<double, 3> hub_sp{};
-  if (is_hub && try_fh2_retail_hub_spawn(label, hub_sp, thead)) {
-    tx = hub_sp[0];
-    ty = hub_sp[1];
-    tz = hub_sp[2];
+  if (const auto* hub = is_hub ? fh2_session_->catalog().find_hub_by_key(label) : nullptr) {
+    tx = hub->position[0], ty = hub->position[1], tz = hub->position[2];
+    std::array<float, 3> hp{};
+    float hh = 0.0f;
+    if (world::try_hub_spawn_for_name(label, hp, &hh)) thead = double(hh);
   } else if (fh2_session_->navigation().ready() && !fh2_session_->navigation().roads().roads().empty()) {
     const auto& roads = fh2_session_->navigation().roads();
     const auto hit = roads.nearest(wx, wz, /*drivable_only=*/false, /*max_dist=*/2500.0);
@@ -513,13 +514,15 @@ void Fh2SessionDirector::teleport_to_coastal_spawn(GameSession& s) {
   if (s.sys.vehicles[0]->position().y < sp.y - 0.40) {
     s.sys.vehicles[0]->reset(drive::Vec3{sp.x, sp.y + 0.12, sp.z}, sp.heading_rad);
   }
-  // Match retail FH2's rolling coastal arrival launch (~95-99 km/h) once live driving starts.
+  // Retail FH2 Castelletto arrival: stationary at 09:15 during intro, rolling 112.65 km/h (Gear 3) at 13:00 on drive.
   const bool live_arrival_drive =
       !boot_flow_.enabled() || boot_flow_.controller().stage() == shift::games::fh2::Fh2FlowStage::kHuracanArrivalDrive;
   if (live_arrival_drive) {
-    constexpr double kArrivalRollSpeedMps = 27.0;
+    constexpr double kArrivalRollSpeedMps = 31.29;
     const drive::Vec3 settled_pos = s.sys.vehicles[0]->position();
     s.sys.vehicles[0]->launch(settled_pos, sp.heading_rad, kArrivalRollSpeedMps);
+    if (s.backend) s.backend->set_active_route(11000);
+    if (s.smash_world_loaded) s.smash_world.set_active_route(11000);
     arrival_handoff_active_ = true;
     arrival_handoff_elapsed_s_ = 0.0;
   } else {
@@ -527,6 +530,8 @@ void Fh2SessionDirector::teleport_to_coastal_spawn(GameSession& s) {
     arrival_handoff_elapsed_s_ = 0.0;
   }
   s.sys.cam_rig.reset_smoothing(*s.sys.vehicles[0]);
+  s.sys.drive_cam.reset();
+  s.sys.drive_cam_stepped = false;
 
   // Iconic Giallo Midas yellow cover paint for the FH2 Huracan arrival drive.
   if (!s.has_livery_base_paint && !s.sys.car_paints.empty()) {
@@ -536,8 +541,7 @@ void Fh2SessionDirector::teleport_to_coastal_spawn(GameSession& s) {
     s.sys.gpu_host.set_player_body_paint(s.player_asset_idx, kGialloMidas);
   }
 
-  // Match retail midday Mediterranean sun (13:00) on fresh arrival launch.
-  if (!s.cfg->hour_explicit) apply_tod_hour(s, 13.0, /*reset_exposure=*/true);
+  if (!s.cfg->hour_explicit) apply_tod_hour(s, live_arrival_drive ? 13.0 : 9.25, /*reset_exposure=*/true);
 
   if (fh2_session_) {
     const auto& fest = shift::games::fh2::Fh2FlowController::kFestivalDestinationHub;
@@ -645,18 +649,11 @@ const shift::games::fh2::Fh2BucketListDef* Fh2SessionDirector::find_nearby_bucke
 bool Fh2SessionDirector::find_nearby_festival_or_hub(const GameSession& s, double px, double pz,
                                                      std::string& out_label) const {
   if (!fh2_session_) return false;
-  const auto& anchor = shift::games::fh2::Fh2Catalog::kFestivalHubAnchor;
-  if (std::hypot(px - anchor[0], pz - anchor[2]) < 55.0) {
-    out_label = "HORIZON FESTIVAL";
-    return true;
-  }
-  for (const auto& hub : fh2_session_->catalog().hubs) {
-    if (std::hypot(px - hub.position[0], pz - hub.position[2]) < 55.0) {
-      out_label = upper_ascii(s.resolve_localized_text(hub.display_name, hub.display_name));
-      return true;
-    }
-  }
-  return false;
+  const double speed_mph = s.sys.vehicles.empty() ? 0.0 : std::fabs(s.sys.vehicles[0]->speed()) * 2.23693629;
+  const auto* hub = fh2_session_->catalog().find_nearby_hub_trigger(px, pz, speed_mph);
+  if (!hub) return false;
+  out_label = upper_ascii(s.resolve_localized_text(hub->display_name, hub->display_name));
+  return true;
 }
 
 bool Fh2SessionDirector::is_near_citadel_circuit_trigger(double px, double pz) const {
@@ -664,9 +661,10 @@ bool Fh2SessionDirector::is_near_citadel_circuit_trigger(double px, double pz) c
       fh2_session_->championship().is_active() || fh2_session_->bucket_list().is_active()) {
     return false;
   }
-  // TrackRoute411 start_location_00 anchor (-4170.19, -1742.39) is 2.2 m from the
-  // Sisteron freeroam spawn (-4168, -1742) and >15 m from the Slice 2/5 Hub stop zone.
-  return std::hypot(px - (-4170.19), pz - (-1742.39)) <= 4.5;
+  const auto* obj = fh2_session_->catalog().find_game_obj("e443");
+  const double ex = obj ? obj->position[0] : -4155.52;
+  const double ez = obj ? obj->position[2] : -1741.41;
+  return std::hypot(px - ex, pz - ez) <= 12.0;
 }
 
 void Fh2SessionDirector::apply_tod_hour(GameSession& s, double hour, bool reset_exposure) {

@@ -10,16 +10,12 @@
 #include <unordered_map>
 
 #include "audio/xml.h"
+#include "shift/core/string_utils.h"
 
 namespace shift::games::fh2 {
 namespace {
 
-std::string lower_ascii(std::string_view s) {
-  std::string out;
-  out.reserve(s.size());
-  for (unsigned char c : s) out.push_back(static_cast<char>(std::tolower(c)));
-  return out;
-}
+using shift::core::lower_ascii;
 
 bool natural_less(std::string_view a, std::string_view b) {
   size_t ia = 0, ib = 0;
@@ -376,21 +372,77 @@ std::string read_xml_from_zip_or_vfs(const shift::vfs::VirtualFileSystem& vfs,
   return {};
 }
 
-void parse_destination_xml(std::string_view xml, std::vector<Fh2DestinationHub>& hubs) {
+std::string normalize_hub_alias(std::string_view raw) {
+  const std::string k = sanitize_key(raw);
+  if (k == "westnice" || k == "nicemassena" || k == "westnice_destination_hub") return "nice";
+  if (k == "sisteron_destination_hub") return "sisteron";
+  if (k == "montichello" || k == "montichello_destination_hub") return "montellino";
+  if (k == "antrani" || k == "amalfi" || k == "antrani_destination_hub") return "castelletto";
+  if (k == "sangiovanni" || k == "sangimignano" || k == "sangimignano_destination_hub") return "san_giovanni";
+  if (k == "saintmartin" || k == "eastnice" || k == "eastnice_destination_hub") return "saint_martin";
+  if (k == "festival_destination_hub" || k == "horizon_festival") return "festival";
+  return k;
+}
+
+void upsert_hub_trigger(std::vector<Fh2DestinationHub>& list, const std::string& key, const std::string& name,
+                        bool has_pos, const std::array<double, 3>& pos, double area_r, double trig_r, double max_mph,
+                        bool is_festival, int64_t& next_id) {
+  for (auto& h : list) {
+    if (h.key == key) {
+      if (has_pos) h.position = pos;
+      if (area_r > 5.0) h.radius_m = area_r;
+      if (trig_r > 1.0) h.hub_trigger_radius_m = trig_r;
+      if (max_mph > 1.0) h.hub_trigger_max_mph = max_mph;
+      return;
+    }
+  }
+  Fh2DestinationHub h{};
+  h.id = next_id++;
+  h.key = key;
+  h.display_name = name;
+  h.position = pos;
+  h.radius_m = area_r > 5.0 ? area_r : 140.0;
+  h.hub_trigger_radius_m = trig_r > 1.0 ? trig_r : 25.0;
+  h.hub_trigger_max_mph = max_mph > 1.0 ? max_mph : 50.0;
+  h.is_festival_central = is_festival || (key == "nice" || key == "festival" || key == "festival_garage");
+  list.push_back(std::move(h));
+}
+
+void parse_destination_xml(std::string_view xml, const std::map<std::string, Fh2GameObjPlacement>& game_objects,
+                           std::vector<Fh2DestinationHub>& hubs, std::vector<Fh2DestinationHub>& festival_triggers) {
   const auto tags = scan_xml_tags(xml);
   int64_t next_id = 1;
   for (const auto& h : hubs) next_id = std::max(next_id, h.id + 1);
-
   for (const auto& t : tags) {
+    const bool is_hub_tz = (t.name == "hubtriggerzone");
+    const bool is_area_tz = (t.name == "areatriggerzone");
+    const bool is_fest_garage = (t.name == "triggerzone" && lower_ascii(t.attr({"object"})) == "festival_garage");
+    if (is_hub_tz || is_area_tz || is_fest_garage) {
+      const std::string obj_lo = lower_ascii(t.attr({"object", "name"}));
+      if (obj_lo.empty()) continue;
+      const std::string key = normalize_hub_alias(obj_lo);
+      const bool is_fest = (key == "festival" || key == "festival_garage");
+      std::array<double, 3> pos{0.0, 0.0, 0.0};
+      bool has_pos = false;
+      if (const auto it = game_objects.find(obj_lo); it != game_objects.end()) {
+        pos = it->second.position;
+        has_pos = true;
+      }
+      const double rad = t.attr_f64({"radius"}, is_area_tz ? 350.0 : 25.0);
+      const double mph = t.attr_f64({"maxmph"}, is_fest_garage ? 60.0 : 50.0);
+      const std::string label = is_fest ? std::string("Horizon Festival") : humanize_id(key, key);
+      int64_t fest_id = 0;
+      upsert_hub_trigger(is_fest ? festival_triggers : hubs, key, label, has_pos, pos, is_area_tz ? rad : 0.0,
+                         is_area_tz ? 0.0 : rad, is_area_tz ? 0.0 : mph, is_fest, is_fest ? fest_id : next_id);
+      continue;
+    }
     if (t.name != "destination" && t.name != "hub" && t.name != "destinationhub" && t.name != "area" &&
         t.name != "destinationarea" && t.name != "location") {
       continue;
     }
     const std::string name = t.attr({"name", "displayname", "id", "hubname", "areaname"});
-    if (name.empty()) continue;
-    const std::string key = sanitize_key(name);
-    if (key.empty()) continue;
-
+    const std::string key = normalize_hub_alias(name);
+    if (name.empty() || key.empty()) continue;
     std::array<double, 3> pos{0.0, 0.0, 0.0};
     bool has_pos = parse_vec3_attr(t.attr({"pos", "position", "center", "centre", "location"}), pos);
     if (!has_pos && (t.attrs.count("x") || t.attrs.count("z"))) {
@@ -398,27 +450,9 @@ void parse_destination_xml(std::string_view xml, std::vector<Fh2DestinationHub>&
       has_pos = true;
     }
     const double radius = t.attr_f64({"radius", "triggerradius"}, 140.0);
-
-    Fh2DestinationHub* existing = nullptr;
-    for (auto& h : hubs) {
-      if (h.key == key || lower_ascii(h.display_name) == lower_ascii(name)) {
-        existing = &h;
-        break;
-      }
-    }
-    if (existing) {
-      if (has_pos) existing->position = pos;
-      if (radius > 5.0) existing->radius_m = radius;
-    } else {
-      Fh2DestinationHub h;
-      h.id = t.attr_i64({"id", "hubid"}, next_id++);
-      h.key = key;
-      h.display_name = name;
-      h.position = pos;
-      h.radius_m = std::max(25.0, radius);
-      h.is_festival_central = (key.find("nice") != std::string::npos || key.find("festival") != std::string::npos);
-      hubs.push_back(std::move(h));
-    }
+    int64_t id = t.attr_i64({"id", "hubid"}, next_id);
+    upsert_hub_trigger(hubs, key, name, has_pos, pos, std::max(25.0, radius), 0.0, 0.0, false, id);
+    next_id = std::max(next_id, id + 1);
   }
 }
 
@@ -1974,10 +2008,10 @@ bool Fh2Catalog::load_from_vfs(const shift::vfs::VirtualFileSystem& vfs, std::st
   };
 
   if (const std::string xml = load_gm_xml("Anthem_DestinationAreas.xml"); !xml.empty()) {
-    parse_destination_xml(xml, hubs);
+    parse_destination_xml(xml, game_objects, hubs, festival_hub_triggers);
   }
   if (const std::string xml = load_gm_xml("Anthem_DestinationHUB.xml"); !xml.empty()) {
-    parse_destination_xml(xml, hubs);
+    parse_destination_xml(xml, game_objects, hubs, festival_hub_triggers);
   }
   if (const std::string xml = load_gm_xml("Bucket_Challenges_StartEnd_Locations.xml"); !xml.empty()) {
     parse_bucket_xml(xml, bucket_lists, stats.bucket_transforms_parsed, bucket_has_start, bucket_has_end);
@@ -2106,8 +2140,8 @@ void Fh2Catalog::populate_canonical_fallbacks() {
   };
   static constexpr std::array<CanonicalHub, 6> kCanonicalHubs{{
       {1, "nice", "Nice", {-344.9, 6.5, -5813.2}, true},
-      {2, "sisteron", "Sisteron", {-4150.0, 67.8, -1727.4}, false},
-      {3, "montellino", "Montellino", {8845.0, 156.2, -2810.0}, false},
+      {2, "sisteron", "Sisteron", {-4254.51, 67.83, -1727.37}, false},
+      {3, "montellino", "Montellino", {8887.91, 156.20, -2859.76}, false},
       {4, "castelletto", "Castelletto", {9544.5, 3.8, -7944.3}, false},
       {5, "san_giovanni", "San Giovanni", {5221.8, 181.5, -3423.0}, false},
       {6, "saint_martin", "Saint-Martin", {1965.0, 146.0, -3075.0}, false},
@@ -2121,83 +2155,45 @@ void Fh2Catalog::populate_canonical_fallbacks() {
       }
     }
     if (existing) {
-      if (std::hypot(existing->position[0], existing->position[2]) < 1.0) {
-        existing->position = ch.pos;
-      }
+      if (std::hypot(existing->position[0], existing->position[2]) < 1.0) existing->position = ch.pos;
     } else {
-      Fh2DestinationHub h;
-      h.id = ch.id;
-      h.key = ch.key;
-      h.display_name = ch.name;
-      h.position = ch.pos;
-      h.radius_m = 140.0;
-      h.is_festival_central = ch.central;
-      h.road_trip_id = ch.id;
-      hubs.push_back(std::move(h));
+      hubs.push_back(Fh2DestinationHub{ch.id, ch.key, ch.name, ch.pos, 140.0, 25.0, 50.0, ch.central, ch.id});
     }
   }
   if (hubs.size() > 6) {
-    // Keep canonical 6 hubs first if extra non-hub areas appeared.
     std::vector<Fh2DestinationHub> ordered;
     for (const auto& ch : kCanonicalHubs) {
       if (const auto* found = find_hub_by_key(ch.key)) ordered.push_back(*found);
     }
     hubs = std::move(ordered);
   }
+  if (festival_hub_triggers.empty()) {
+    festival_hub_triggers.push_back(
+        Fh2DestinationHub{0, "festival", "Horizon Festival", kFestivalHubAnchor, 350.0, 25.0, 50.0, true, 0});
+  }
 
   if (road_trips.empty()) {
     for (size_t i = 0; i < hubs.size(); ++i) {
-      Fh2RoadTripDef rt;
-      rt.id = hubs[i].id;
-      rt.name = "Road Trip to " + hubs[i].display_name;
-      rt.destination_hub_id = hubs[i].id;
-      rt.order_index = static_cast<int>(i);
-      rt.event_set_id = hubs[i].id;
-      road_trips.push_back(std::move(rt));
+      road_trips.push_back(Fh2RoadTripDef{hubs[i].id, "Road Trip to " + hubs[i].display_name, hubs[i].id,
+                                          static_cast<int>(i), hubs[i].id});
     }
   }
 
-  // 2. CarBuckets divisions.
   if (car_buckets.empty()) {
-    Fh2CarBucketDef modern_supercars;
-    modern_supercars.id = 1;
-    modern_supercars.name = "Modern Supercars";
-    modern_supercars.restrictions.year_min = 2010u;
-    modern_supercars.min_pi = 700;
-    modern_supercars.max_pi = 999;
-    car_buckets.push_back(std::move(modern_supercars));
-
-    Fh2CarBucketDef retro_hatch;
-    retro_hatch.id = 2;
-    retro_hatch.name = "Retro Hot Hatch";
-    retro_hatch.restrictions.year_min = 1980u;
-    retro_hatch.restrictions.year_max = 1999u;
-    retro_hatch.min_pi = 300;
-    retro_hatch.max_pi = 700;
-    car_buckets.push_back(std::move(retro_hatch));
-
-    Fh2CarBucketDef classic_rally;
-    classic_rally.id = 3;
-    classic_rally.name = "Classic Rally";
-    classic_rally.restrictions.drive_type = shift::data::kDriveAwd;
-    classic_rally.min_pi = 500;
-    classic_rally.max_pi = 800;
-    car_buckets.push_back(std::move(classic_rally));
-
-    Fh2CarBucketDef hypercars;
-    hypercars.id = 4;
-    hypercars.name = "Hypercars";
-    hypercars.restrictions.value_min = 500000u;
-    hypercars.min_pi = 850;
-    hypercars.max_pi = 999;
-    car_buckets.push_back(std::move(hypercars));
-
-    Fh2CarBucketDef open_class;
-    open_class.id = 5;
-    open_class.name = "Anything Goes";
-    open_class.min_pi = 100;
-    open_class.max_pi = 999;
-    car_buckets.push_back(std::move(open_class));
+    auto add_bucket = [&](int64_t id, const char* name, int min_pi, int max_pi, auto setup) {
+      Fh2CarBucketDef b{};
+      b.id = id;
+      b.name = name;
+      b.min_pi = min_pi;
+      b.max_pi = max_pi;
+      setup(b.restrictions);
+      car_buckets.push_back(std::move(b));
+    };
+    add_bucket(1, "Modern Supercars", 700, 999, [](auto& r) { r.year_min = 2010u; });
+    add_bucket(2, "Retro Hot Hatch", 300, 700, [](auto& r) { r.year_min = 1980u, r.year_max = 1999u; });
+    add_bucket(3, "Classic Rally", 500, 800, [](auto& r) { r.drive_type = shift::data::kDriveAwd; });
+    add_bucket(4, "Hypercars", 850, 999, [](auto& r) { r.value_min = 500000u; });
+    add_bucket(5, "Anything Goes", 100, 999, [](auto&) {});
   }
 
   // 3. Championships (at least 1 four-stage championship per hub + Horizon Finale).
@@ -2378,44 +2374,13 @@ void Fh2Catalog::populate_canonical_fallbacks() {
     };
   }
 
-  // 7. 30 Bucket List challenges (all 5 objective types covered).
   for (int id = 1; id <= 30; ++id) {
     if (find_bucket_list(id)) continue;
-    Fh2BucketListDef b;
-    b.id = id;
-    b.name = "Bucket List #" + std::to_string(id);
-    b.hero_car_media = kFallbackBucketHeroCars[static_cast<size_t>((id - 1) % kFallbackBucketHeroCars.size())];
+    Fh2BucketListDef& b = ensure_bucket_entry(bucket_lists, id);
     const auto& hub = hubs[static_cast<size_t>((id - 1) % hubs.size())];
     b.start_pos = {hub.position[0] + static_cast<double>(id * 45), hub.position[1],
                    hub.position[2] - static_cast<double>(id * 20)};
     b.end_pos = {b.start_pos[0] + 850.0, b.start_pos[1], b.start_pos[2] + 350.0};
-    b.trigger_radius_m = 25.0;
-    b.objective = static_cast<Fh2BucketListObjective>((id - 1) % 5);
-    switch (b.objective) {
-      case Fh2BucketListObjective::kSpeed:
-        b.target_value = 140.0 + static_cast<double>((id % 5) * 15);
-        b.time_limit_s = 90.0;
-        break;
-      case Fh2BucketListObjective::kSkillScore:
-        b.target_value = 25000.0 + static_cast<double>((id % 4) * 10000);
-        b.time_limit_s = 120.0;
-        break;
-      case Fh2BucketListObjective::kTimeToDestination:
-        b.target_value = 1.0;
-        b.time_limit_s = 105.0;
-        break;
-      case Fh2BucketListObjective::kDrift:
-        b.target_value = 15000.0 + static_cast<double>((id % 3) * 5000);
-        b.time_limit_s = 110.0;
-        break;
-      case Fh2BucketListObjective::kNearMiss:
-        b.target_value = 5.0 + static_cast<double>(id % 6);
-        b.time_limit_s = 95.0;
-        break;
-    }
-    b.reward_credits = 12000 + static_cast<int64_t>(id * 500);
-    b.reward_xp = 2500 + id * 100;
-    bucket_lists.push_back(std::move(b));
   }
   std::sort(bucket_lists.begin(), bucket_lists.end(),
             [](const Fh2BucketListDef& a, const Fh2BucketListDef& b) { return a.id < b.id; });
@@ -2551,11 +2516,34 @@ const Fh2DestinationHub* Fh2Catalog::find_hub_by_id(int64_t id) const {
 }
 
 const Fh2DestinationHub* Fh2Catalog::find_hub_by_key(std::string_view key) const {
-  const std::string k = sanitize_key(key);
+  const std::string k = normalize_hub_alias(key);
   for (const auto& h : hubs) {
     if (h.key == k) return &h;
   }
   return nullptr;
+}
+
+const Fh2DestinationHub* Fh2Catalog::find_nearby_hub_trigger(double x, double z, double speed_mph) const {
+  const Fh2DestinationHub* best = nullptr;
+  double best_d = 1e18;
+  auto check_list = [&](const std::vector<Fh2DestinationHub>& list) {
+    for (const auto& h : list) {
+      if (h.hub_trigger_radius_m <= 0.0 || speed_mph > h.hub_trigger_max_mph) continue;
+      const double d = std::hypot(x - h.position[0], z - h.position[2]);
+      if (d <= h.hub_trigger_radius_m && d < best_d) {
+        best_d = d;
+        best = &h;
+      }
+    }
+  };
+  check_list(festival_hub_triggers);
+  check_list(hubs);
+  return best;
+}
+
+const Fh2GameObjPlacement* Fh2Catalog::find_game_obj(std::string_view gameplay_id) const {
+  const auto it = game_objects.find(lower_ascii(gameplay_id));
+  return it != game_objects.end() ? &it->second : nullptr;
 }
 
 const Fh2CarBucketDef* Fh2Catalog::find_bucket(int64_t id) const {

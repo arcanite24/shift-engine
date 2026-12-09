@@ -39,7 +39,8 @@ void apply_vsync_substep_pll(double dt, bool allow_pll, double& sim_accum) {
 }
 
 void eval_live_drive_camera(GameSession& s, float aspect, float dt_sec, float out_vp[16], std::array<float, 3>& out_eye,
-                            CameraProjParams& out_proj, bool& out_is_cockpit, std::string& out_cam_name) {
+                            CameraProjParams& out_proj, bool& out_is_cockpit, std::string& out_cam_name,
+                            double* out_vp_d = nullptr, std::array<double, 3>* out_eye_d = nullptr) {
   const drive::Vehicle::Pose render_pose = s.blended_vehicle_pose(0u);
   CameraFrame cframe{};
   if (s.sys.drive_cam_stepped) {
@@ -48,16 +49,19 @@ void eval_live_drive_camera(GameSession& s, float aspect, float dt_sec, float ou
     cframe = s.sys.drive_cam.update(*s.sys.vehicles[0], s.sys.ground, double(dt_sec), &render_pose);
     s.sys.drive_cam_stepped = true;
   }
-  const std::array<float, 3> eye_f{float(cframe.eye[0]), float(cframe.eye[1]), float(cframe.eye[2])};
-  const std::array<float, 3> tgt_f{float(cframe.target[0]), float(cframe.target[1]), float(cframe.target[2])};
-  const std::array<float, 3> up_f{float(cframe.up[0]), float(cframe.up[1]), float(cframe.up[2])};
+  const std::array<double, 3> eye_d{cframe.eye[0], cframe.eye[1], cframe.eye[2]};
+  const std::array<double, 3> tgt_d{cframe.target[0], cframe.target[1], cframe.target[2]};
+  const std::array<double, 3> up_d{cframe.up[0], cframe.up[1], cframe.up[2]};
   const float fov_f = std::clamp(float(cframe.fov_deg), 20.0f, 110.0f);
   const float near_f = std::max(float(cframe.near_clip), 0.05f);
   constexpr float kFarZ = 4500.0f;
-  out_eye = eye_f;
+  out_eye = {float(eye_d[0]), float(eye_d[1]), float(eye_d[2])};
+  if (out_eye_d) *out_eye_d = eye_d;
   out_is_cockpit = cframe.interior;
   out_cam_name = drive_camera_mode_name(s.sys.drive_cam.mode());
-  build_vulkan_camera_vp_with_up(eye_f, tgt_f, up_f, fov_f, aspect, near_f, kFarZ, out_vp);
+  double tmp_vp_d[16]{};
+  build_vulkan_camera_vp_with_up_d(eye_d, tgt_d, up_d, fov_f, aspect, near_f, kFarZ, out_vp_d ? out_vp_d : tmp_vp_d,
+                                   out_vp);
   out_proj = compute_vulkan_proj_params(fov_f, aspect, near_f, kFarZ);
 }
 
@@ -181,10 +185,12 @@ void step_interactive_sim(GameSession& s, const MultiGameControlActions& actions
 
 void evaluate_interactive_camera(GameSession& s, uint32_t rw, uint32_t rh, float dt_sec, float elapsed_sec,
                                  float out_vp[16], std::array<float, 3>& out_eye, CameraProjParams& out_proj,
-                                 bool& out_is_cockpit, std::string& out_cam_name) {
+                                 bool& out_is_cockpit, std::string& out_cam_name, double* out_vp_d,
+                                 std::array<double, 3>* out_eye_d, bool& out_has_vp_d) {
   const float aspect = rh > 0 ? float(rw) / float(rh) : (16.0f / 9.0f);
   out_proj = compute_vulkan_proj_params(52.0f, aspect, 0.25f, 4500.0f);
   out_is_cockpit = false;
+  out_has_vp_d = false;
   float title_near = 0.14f, title_far = 2500.0f;
 
   if (s.sys.photo_mode.active()) {
@@ -227,23 +233,22 @@ void evaluate_interactive_camera(GameSession& s, uint32_t rw, uint32_t rh, float
     const float gy = float(s.sys.vehicles[0]->position().y) + 0.55f;
     const float gz = float(s.sys.vehicles[0]->position().z);
     const float dist = std::hypot(view.eye[0] - gx, std::hypot(view.eye[1] - gy, view.eye[2] - gz));
+    float sr_fov = 38.0f;
     if (s.sys.game_shell.is_open()) {
       out_eye = {gx + std::sin(0.62f) * 7.0f, gy + 1.35f, gz + std::cos(0.62f) * 7.0f};
-      build_vulkan_camera_vp(out_eye, {gx, gy, gz}, 38.0f, aspect, 0.15f, 1200.0f, out_vp);
-      out_proj = compute_vulkan_proj_params(38.0f, aspect, 0.15f, 1200.0f);
     } else if (dist < 3.6f || dist > 18.0f) {
       const float ang = 0.65f + elapsed_sec * 0.25f;
       out_eye = {gx + std::sin(ang) * 5.6f, gy + 1.25f, gz + std::cos(ang) * 5.6f};
-      build_vulkan_camera_vp(out_eye, {gx, gy, gz}, 38.0f, aspect, 0.15f, 1200.0f, out_vp);
-      out_proj = compute_vulkan_proj_params(38.0f, aspect, 0.15f, 1200.0f);
     } else {
       out_eye = view.eye;
-      const float sr_fov = std::clamp(view.fovy_deg, 32.0f, 52.0f);
-      build_vulkan_camera_vp(view.eye, {gx, gy, gz}, sr_fov, aspect, 0.15f, 1200.0f, out_vp);
-      out_proj = compute_vulkan_proj_params(sr_fov, aspect, 0.15f, 1200.0f);
+      sr_fov = std::clamp(view.fovy_deg, 32.0f, 52.0f);
     }
+    build_vulkan_camera_vp(out_eye, {gx, gy, gz}, sr_fov, aspect, 0.15f, 1200.0f, out_vp);
+    out_proj = compute_vulkan_proj_params(sr_fov, aspect, 0.15f, 1200.0f);
   } else {
-    eval_live_drive_camera(s, aspect, dt_sec, out_vp, out_eye, out_proj, out_is_cockpit, out_cam_name);
+    eval_live_drive_camera(s, aspect, dt_sec, out_vp, out_eye, out_proj, out_is_cockpit, out_cam_name, out_vp_d,
+                           out_eye_d);
+    out_has_vp_d = true;
   }
 }
 
@@ -288,22 +293,11 @@ void record_interactive_frame_perf(GameSession& s, double elapsed_sec, double si
   const double cpu_ms = std::max(0.0, work_ms - gpu_wait_ms);
   s.perf_overlay.record_frame(s.sys.renderer, cpu_ms, paced_frame_ms);
   if (work_ms >= 30.0) {
-    const char* culprit = "prs";
-    double peak = present_ms;
-    if (sim_ms > peak) {
-      peak = sim_ms;
-      culprit = "sim";
-    }
-    if (stream_ms > peak) {
-      peak = stream_ms;
-      culprit = "str";
-    }
-    if (hud_ms > peak) {
-      peak = hud_ms;
-      culprit = "hud";
-    }
-    if (gpu_wait_ms > peak) culprit = "gpuw";
-    s.perf_overlay.record_hitch(elapsed_sec, work_ms, culprit, sim_ms, stream_ms, hud_ms, gpu_wait_ms, present_ms);
+    const std::pair<double, const char*> stages[] = {
+        {present_ms, "prs"}, {sim_ms, "sim"}, {stream_ms, "str"}, {hud_ms, "hud"}, {gpu_wait_ms, "gpuw"}};
+    const auto best = std::max_element(std::begin(stages), std::end(stages),
+                                       [](const auto& a, const auto& b) { return a.first < b.first; });
+    s.perf_overlay.record_hitch(elapsed_sec, work_ms, best->second, sim_ms, stream_ms, hud_ms, gpu_wait_ms, present_ms);
   }
 }
 
@@ -334,11 +328,15 @@ void render_interactive_frame(GameSession& s, const MultiGameControlActions& act
   s.fb_h = rh;
 
   float vp[16];
+  double vp_d[16]{};
   std::array<float, 3> eye{};
+  std::array<double, 3> eye_d{};
+  bool has_vp_d = false;
   CameraProjParams cam_proj{};
   bool is_cockpit = false;
   std::string cam_name;
-  evaluate_interactive_camera(s, rw, rh, float(dt), elapsed_sec, vp, eye, cam_proj, is_cockpit, cam_name);
+  evaluate_interactive_camera(s, rw, rh, float(dt), elapsed_sec, vp, eye, cam_proj, is_cockpit, cam_name, vp_d, &eye_d,
+                              has_vp_d);
 
   const MultiGameUiScreen scr = s.sys.ui4_host.active_screen();
   const bool fullscreen_ov = !s.sys.game_shell.is_open() && is_fullscreen_overlay_screen(scr);
@@ -388,7 +386,8 @@ void render_interactive_frame(GameSession& s, const MultiGameControlActions& act
   s.sync_frame_tod_and_tunnel(frame_dt_f, /*snap_zones=*/false);
   const auto poses = s.build_poses_with_fx(is_cockpit, frame_dt_f);
   sync_multi_game_motion_objects(s.sys.renderer, poses, s.sys.car_half_extents);
-  s.sys.gpu_host.set_frame_state(vp, eye, s.sky_sample, poses, s.has_tod ? &s.tod_state : nullptr, elapsed_sec);
+  s.sys.gpu_host.set_frame_state(vp, eye, s.sky_sample, poses, s.has_tod ? &s.tod_state : nullptr, elapsed_sec,
+                                 has_vp_d ? vp_d : nullptr, has_vp_d ? &eye_d : nullptr);
   s.push_frame_vfx(eye, elapsed_sec);
   s.sys.renderer.set_camera_projection(cam_proj.near_z, cam_proj.far_z, cam_proj.proj00, cam_proj.proj11);
   s.sys.renderer.set_camera_vp(vp);
@@ -469,14 +468,17 @@ void eval_headless_parity_camera(GameSession& s, int step, const drive::CameraVi
   const float aspect = s.fb_h > 0 ? float(s.fb_w) / float(s.fb_h) : (16.0f / 9.0f);
   CameraProjParams cp = compute_vulkan_proj_params(52.0f, aspect, 0.25f, 4500.0f);
   float t_near = 0.14f, t_far = 2500.0f;
+  out.has_vp_d = false;
   if (lock_view) {
-    out.eye = {float(lock_view->eye[0]), float(lock_view->eye[1]), float(lock_view->eye[2])};
-    const std::array<float, 3> tgt{float(lock_view->eye[0] + lock_view->forward[0] * 10.0),
-                                   float(lock_view->eye[1] + lock_view->forward[1] * 10.0),
-                                   float(lock_view->eye[2] + lock_view->forward[2] * 10.0)};
-    const std::array<float, 3> up{float(lock_view->up[0]), float(lock_view->up[1]), float(lock_view->up[2])};
-    build_vulkan_camera_vp_with_up(out.eye, tgt, up, float(lock_view->fov_degrees), aspect, float(lock_view->near_clip),
-                                   4500.0f, out.vp);
+    out.eye_d = {lock_view->eye[0], lock_view->eye[1], lock_view->eye[2]};
+    out.eye = {float(out.eye_d[0]), float(out.eye_d[1]), float(out.eye_d[2])};
+    const std::array<double, 3> tgt_d{lock_view->eye[0] + lock_view->forward[0] * 10.0,
+                                      lock_view->eye[1] + lock_view->forward[1] * 10.0,
+                                      lock_view->eye[2] + lock_view->forward[2] * 10.0};
+    const std::array<double, 3> up_d{lock_view->up[0], lock_view->up[1], lock_view->up[2]};
+    build_vulkan_camera_vp_with_up_d(out.eye_d, tgt_d, up_d, float(lock_view->fov_degrees), aspect,
+                                     float(lock_view->near_clip), 4500.0f, out.vp_d, out.vp);
+    out.has_vp_d = true;
     cp = compute_vulkan_proj_params(float(lock_view->fov_degrees), aspect, float(lock_view->near_clip), 4500.0f);
     out.cam_name = "LOCKED";
   } else if (s.cfg->photo_mode) {
@@ -507,7 +509,8 @@ void eval_headless_parity_camera(GameSession& s, int step, const drive::CameraVi
     build_vulkan_camera_vp(out.eye, {gx, gy, gz}, sr_fov, aspect, 0.15f, 1200.0f, out.vp);
     cp = compute_vulkan_proj_params(sr_fov, aspect, 0.15f, 1200.0f);
   } else {
-    eval_live_drive_camera(s, aspect, 0.0f, out.vp, out.eye, cp, out.is_cockpit, out.cam_name);
+    eval_live_drive_camera(s, aspect, 0.0f, out.vp, out.eye, cp, out.is_cockpit, out.cam_name, out.vp_d, &out.eye_d);
+    out.has_vp_d = true;
   }
   out.near_z = cp.near_z;
   out.far_z = cp.far_z;
@@ -669,7 +672,8 @@ int GameSession::run_headless_loop() {
     const auto poses = build_poses_with_fx(cam.is_cockpit, 0.0f);
     sync_multi_game_motion_objects(sys.renderer, poses, sys.car_half_extents);
     const float shot_t = float(double(step) * drive::Vehicle::kStep);
-    sys.gpu_host.set_frame_state(cam.vp, cam.eye, sky_sample, poses, has_tod ? &tod_state : nullptr, shot_t);
+    sys.gpu_host.set_frame_state(cam.vp, cam.eye, sky_sample, poses, has_tod ? &tod_state : nullptr, shot_t,
+                                 cam.has_vp_d ? cam.vp_d : nullptr, cam.has_vp_d ? &cam.eye_d : nullptr);
     push_frame_vfx(cam.eye, shot_t);
     sys.renderer.set_camera_projection(cam.near_z, cam.far_z, cam.proj00, cam.proj11);
     sys.renderer.set_camera_vp(cam.vp);

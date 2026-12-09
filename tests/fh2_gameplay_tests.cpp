@@ -1909,10 +1909,10 @@ void test_wave_c1_retail_xml_placements_and_cover_car() {
   const auto* san_giovanni = canon.find_hub_by_key("san_giovanni");
   const auto* saint_martin = canon.find_hub_by_key("saint_martin");
   CHECK(nice && std::fabs(nice->position[0] - (-344.9)) < 1e-3 && std::fabs(nice->position[2] - (-5813.2)) < 1e-3);
-  CHECK(sisteron && std::fabs(sisteron->position[0] - (-4150.0)) < 1e-3 &&
-        std::fabs(sisteron->position[2] - (-1727.4)) < 1e-3);
-  CHECK(montellino && std::fabs(montellino->position[0] - 8845.0) < 1e-3 &&
-        std::fabs(montellino->position[2] - (-2810.0)) < 1e-3);
+  CHECK(sisteron && std::fabs(sisteron->position[0] - (-4254.51)) < 1e-3 &&
+        std::fabs(sisteron->position[2] - (-1727.37)) < 1e-3);
+  CHECK(montellino && std::fabs(montellino->position[0] - 8887.91) < 1e-3 &&
+        std::fabs(montellino->position[2] - (-2859.76)) < 1e-3);
   CHECK(castelletto && std::fabs(castelletto->position[0] - 9544.5) < 1e-3 &&
         std::fabs(castelletto->position[2] - (-7944.3)) < 1e-3);
   CHECK(san_giovanni && std::fabs(san_giovanni->position[0] - 5221.8) < 1e-3 &&

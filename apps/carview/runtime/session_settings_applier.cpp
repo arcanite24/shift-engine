@@ -225,6 +225,7 @@ void apply_gameplay_live(const LiveSettings& ls, const SessionSettingsTargets& t
 
   if (t.input_host) {
     t.input_host->set_steering_mode(std::clamp(ls.controls.assists.steering, 0, 2));
+    t.input_host->set_deadzones(ls.controls.deadzones);
   }
 
   if (t.cam_rig && ls.camera_mode >= 0) {

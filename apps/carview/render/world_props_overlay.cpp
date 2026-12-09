@@ -70,12 +70,14 @@ void push_box(std::vector<WorldVertex>& out, const V3& center, float yaw_rad, co
 }
 
 void append_skid_ribbon(std::span<const world::SkidVertex> src, double origin_x, double origin_z, float y_lift,
-                        std::vector<WorldVertex>& out) {
+                        bool is_driving_line, std::vector<WorldVertex>& out) {
   const size_t n = (src.size() / 3u) * 3u;
   for (size_t i = 0; i < n; ++i) {
     const auto& s = src[i];
+    const float u = is_driving_line ? s.uv[0] : 0.5f;
+    const float v = is_driving_line ? s.uv[1] : 0.5f;
     out.push_back(make_wv({float(double(s.pos[0]) - origin_x), s.pos[1] + y_lift, float(double(s.pos[2]) - origin_z)},
-                          s.normal, s.rgba, s.uv[0], s.uv[1]));
+                          s.normal, s.rgba, u, v));
   }
 }
 
@@ -326,12 +328,14 @@ void WorldPropsOverlay::build_overlay(double origin_x, double origin_z, const st
                                       float real_time_sec, bool has_pgeo_showcase,
                                       std::vector<WorldVertex>& out_verts) const {
   out_verts.clear();
+  // Emit 3D driving-line ribbon FIRST so Showroom::set_world_overlay splits [0, dl_count)
+  // with params[3] = 2.0f (chevron shader) from all general overlays with params[3] = 1.0f.
+  if (!racing_line_.empty()) append_skid_ribbon(racing_line_, origin_x, origin_z, 0.045f, true, out_verts);
   if (ocean_enabled_) {
     append_ocean_grid(ocean_sea_level_y_, ocean_deep_color_, ocean_night_factor_, origin_x, origin_z, eye_world,
                       out_verts);
   }
-  if (!racing_line_.empty()) append_skid_ribbon(racing_line_, origin_x, origin_z, 0.045f, out_verts);
-  if (!gps_ribbon_.empty()) append_skid_ribbon(gps_ribbon_, origin_x, origin_z, 0.065f, out_verts);
+  if (!gps_ribbon_.empty()) append_skid_ribbon(gps_ribbon_, origin_x, origin_z, 0.065f, false, out_verts);
   if (!checkpoints_.empty()) append_checkpoints(checkpoints_, origin_x, origin_z, out_verts);
   // Real disc .pvsz Bonus Boards and Speed Camera poles stream natively in the world;
   // omit procedural placeholder boxes/gantries so disc props render unobstructed.

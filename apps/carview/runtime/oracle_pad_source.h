@@ -53,7 +53,8 @@ class OraclePadSource {
   void feed_state(const OraclePadShmState& next, std::vector<SDL_Event>& out_events);
 
   // Applies continuous analog triggers, sticks, and held buttons to live MultiGameControlActions.
-  void apply_continuous(double vehicle_speed_mps, int steering_mode, MultiGameControlActions& actions) const;
+  void apply_continuous(double vehicle_speed_mps, int steering_mode, MultiGameControlActions& actions,
+                        const drive::ControlDeadzones& dz = drive::ControlDeadzones{}) const;
 
  private:
   bool try_attach();

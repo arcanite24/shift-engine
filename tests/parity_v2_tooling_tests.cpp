@@ -257,8 +257,8 @@ void test_oracle_pad_bridge_and_live_telemetry() {
   carview::MultiGameControlActions act{};
   pad.apply_continuous(12.0, 1, act);
   EXPECT(act.drive_input.throttle > 0.99);
-  EXPECT(act.drive_input.brake > 0.24 && act.drive_input.brake < 0.26);
-  EXPECT(act.drive_input.steer > 0.10);
+  EXPECT(act.drive_input.brake > 0.12 && act.drive_input.brake < 0.14);
+  EXPECT(act.drive_input.steer > 0.35 && act.drive_input.steer < 0.38);
   EXPECT(act.drive_input.handbrake);
 
   evs.clear();
@@ -270,6 +270,16 @@ void test_oracle_pad_bridge_and_live_telemetry() {
     if (e.type == SDL_EVENT_GAMEPAD_BUTTON_UP && e.gbutton.button == SDL_GAMEPAD_BUTTON_SOUTH) saw_a_up = true;
   }
   EXPECT(saw_a_up);
+
+  carview::OraclePadShmState s_dz{};
+  s_dz.seq = 3;
+  s_dz.lx = 6000;  // ~0.183 < retail 0.24 steering_inside deadzone
+  s_dz.rt = 30;    // ~0.118 < retail 0.15 throttle_inside deadzone
+  pad.feed_state(s_dz, evs);
+  carview::MultiGameControlActions act_dz{};
+  pad.apply_continuous(12.0, 1, act_dz);
+  EXPECT(act_dz.drive_input.steer == 0.0);
+  EXPECT(act_dz.drive_input.throttle == 0.0);
   pad.shutdown();
 
   const auto tmp_jsonl = std::filesystem::temp_directory_path() / "shift_live_tel_unit_test.jsonl";

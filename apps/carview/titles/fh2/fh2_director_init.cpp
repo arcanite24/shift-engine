@@ -291,7 +291,7 @@ void Fh2SessionDirector::on_ui_init_before_host(GameSession& s) {
 }
 
 void Fh2SessionDirector::on_base_vehicle_params_ready(GameSession& s) {
-  init_fh2_parity_runtime(s.vfs, nullptr, "EN");
+  init_fh2_parity_runtime(s.vfs, s.catalog ? s.catalog->visual_database() : nullptr, "EN");
   if (!s.cfg->import_dir.empty()) {
     std::string imp_err;
     if (shift::games::fh2::import_fh2_retail_profile(s.cfg->import_dir, retail_mirror_, &imp_err)) {
@@ -593,7 +593,7 @@ void Fh2SessionDirector::on_world_and_grid_ready(GameSession& s) {
         }
         on_tod_hour_changed(saved_hr);
       }
-    } else {
+    } else if (s.cfg->have_spawn || s.current_hub_name != "Castelletto") {
       snap_initial_freeroam_spawn(s);
     }
 

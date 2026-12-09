@@ -263,8 +263,13 @@ void GameSession::push_frame_vfx(const std::array<float, 3>& cam_eye, float sim_
     anim_world.build_spectator_mesh(cam_eye[0], cam_eye[1], cam_eye[2], sim_time_s, sys.ground, spec_verts,
                                     &spec_shadows);
     sys.gpu_host.set_spectator_mesh(spec_verts, spec_shadows);
+    static thread_local std::vector<world::AnimatedPgeoInstance> pgeo_insts;
+    pgeo_insts.clear();
     anim_debris.clear();
-    anim_world.build_mesh(cam_eye[0], cam_eye[1], cam_eye[2], sim_time_s, sys.ground, anim_debris, true, false);
+    anim_world.build_pgeo_instances(cam_eye[0], cam_eye[1], cam_eye[2], sim_time_s, sys.ground, pgeo_insts,
+                                    anim_debris);
+    sys.gpu_host.set_pgeo_instances(pgeo_insts);
+    anim_world.build_mesh(cam_eye[0], cam_eye[1], cam_eye[2], sim_time_s, sys.ground, anim_debris, true, true);
     if (!anim_debris.empty()) debris_tris.insert(debris_tris.end(), anim_debris.begin(), anim_debris.end());
   }
   sys.gpu_host.set_debris_mesh(debris_tris);
@@ -301,10 +306,6 @@ void GameSession::push_frame_vfx(const std::array<float, 3>& cam_eye, float sim_
       sv.normal = {0.0f, 1.0f, 0.0f};
       sv.uv = {(idx & 1u) ? 1.0f : -1.0f, (node_i < node_arc_s.size()) ? node_arc_s[node_i] : 0.0f};
       for (int c = 0; c < 4; ++c) sv.rgba[c] = uint8_t(std::clamp(rv.rgba[c] * 255.0f, 0.0f, 255.0f));
-      if (rv.rgba[1] > rv.rgba[0] + 0.25f) {
-        sv.rgba[1] = uint8_t(float(sv.rgba[1]) * 0.82f);
-        sv.rgba[3] = uint8_t(float(sv.rgba[3]) * 0.35f);
-      }
       racing_line_verts.push_back(sv);
     }
   }

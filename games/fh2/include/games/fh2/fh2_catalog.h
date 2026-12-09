@@ -24,6 +24,8 @@ struct Fh2DestinationHub {
   std::string display_name;
   std::array<double, 3> position{0.0, 0.0, 0.0};
   double radius_m = 140.0;
+  double hub_trigger_radius_m = 25.0;
+  double hub_trigger_max_mph = 50.0;
   bool is_festival_central = false;
   int64_t road_trip_id = 0;
 };
@@ -224,9 +226,10 @@ struct Fh2CatalogLoadStats {
 };
 
 struct Fh2Catalog {
-  static constexpr std::array<double, 3> kFestivalHubAnchor{6276.0, 120.0, -5944.0};
+  static constexpr std::array<double, 3> kFestivalHubAnchor{6169.00, 118.00, -5935.00};
 
   std::vector<Fh2DestinationHub> hubs;
+  std::vector<Fh2DestinationHub> festival_hub_triggers;
   std::vector<Fh2RoadTripDef> road_trips;
   std::vector<Fh2CarBucketDef> car_buckets;
   std::vector<Fh2ChampionshipDef> championships;
@@ -256,6 +259,8 @@ struct Fh2Catalog {
 
   const Fh2DestinationHub* find_hub_by_id(int64_t id) const;
   const Fh2DestinationHub* find_hub_by_key(std::string_view key) const;
+  const Fh2DestinationHub* find_nearby_hub_trigger(double x, double z, double speed_mph) const;
+  const Fh2GameObjPlacement* find_game_obj(std::string_view gameplay_id) const;
   const Fh2CarBucketDef* find_bucket(int64_t id) const;
   const Fh2ChampionshipDef* find_championship(int64_t id) const;
   const Fh2BucketListDef* find_bucket_list(int id) const;

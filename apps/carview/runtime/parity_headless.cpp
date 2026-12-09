@@ -239,23 +239,29 @@ int run_fh1test_script_loop(const DriveConfig& cfg, Renderer& renderer, const st
   return 0;
 }
 
-std::array<float, 4> project_vehicle_screen_bbox(const drive::Vehicle* v, const float vp[16], uint32_t fb_w,
-                                                 uint32_t fb_h) {
+std::array<float, 4> project_vehicle_screen_bbox(const drive::Vehicle* v, const float vp[16], const double* vp_d,
+                                                 uint32_t fb_w, uint32_t fb_h) {
   if (!v) return {0.25f * float(fb_w), 0.35f * float(fb_h), 0.75f * float(fb_w), 0.85f * float(fb_h)};
   const drive::Vec3 p = v->position();
+  const auto& vp_params = v->params();
+  const double hx = std::clamp(vp_params.size.x * 0.5, 0.70, 1.35);
+  const double y_lo = std::clamp(vp_params.sill_height - 0.15, 0.0, 0.40);
+  const double y_hi = std::clamp(vp_params.sill_height + vp_params.size.y, 0.95, 2.20);
+  const double hz = std::clamp(vp_params.size.z * 0.5, 1.50, 2.80);
   float x0 = float(fb_w), y0 = float(fb_h), x1 = 0.0f, y1 = 0.0f;
   bool any = false;
+  auto m = [&](int idx) { return vp_d ? vp_d[idx] : double(vp[idx]); };
   for (int ix = -1; ix <= 1; ix += 2) {
     for (int iy = 0; iy <= 1; ++iy) {
       for (int iz = -1; iz <= 1; iz += 2) {
-        const drive::Vec3 wp =
-            p + drive::rotate(v->orientation(), {float(ix) * 1.15f, float(iy) * 1.55f, float(iz) * 2.4f});
-        const float cx = vp[0] * float(wp.x) + vp[4] * float(wp.y) + vp[8] * float(wp.z) + vp[12];
-        const float cy = vp[1] * float(wp.x) + vp[5] * float(wp.y) + vp[9] * float(wp.z) + vp[13];
-        const float cw = vp[3] * float(wp.x) + vp[7] * float(wp.y) + vp[11] * float(wp.z) + vp[15];
-        if (cw <= 0.05f) continue;
-        const float sx = (cx / cw * 0.5f + 0.5f) * float(fb_w);
-        const float sy = (cy / cw * 0.5f + 0.5f) * float(fb_h);
+        const drive::Vec3 wp = p + drive::rotate(v->orientation(), {double(ix) * hx, iy ? y_hi : y_lo,
+                                                                    vp_params.body_box_z + double(iz) * hz});
+        const double cx = m(0) * wp.x + m(4) * wp.y + m(8) * wp.z + m(12);
+        const double cy = m(1) * wp.x + m(5) * wp.y + m(9) * wp.z + m(13);
+        const double cw = m(3) * wp.x + m(7) * wp.y + m(11) * wp.z + m(15);
+        if (cw <= 0.05) continue;
+        const float sx = float((cx / cw * 0.5 + 0.5) * double(fb_w));
+        const float sy = float((cy / cw * 0.5 + 0.5) * double(fb_h));
         x0 = std::min(x0, sx);
         y0 = std::min(y0, sy);
         x1 = std::max(x1, sx);
@@ -283,26 +289,29 @@ int run_temporal_burst_capture(const DriveConfig& cfg, const std::string& game_i
          << "  \"width\": " << fb_w << ", \"height\": " << fb_h << ",\n"
          << "  \"frame_count\": " << cfg.burst_frames << ",\n  \"frames\": [\n";
   }
-  // Pre-settle vehicle suspension on the road surface for 0.5 s before frame 0 so parked-car
-  // spring bounce does not create spurious reverse-direction edge flips in the burst window.
+  // Pre-settle vehicle suspension under full service brake + handbrake for 0.5 s before frame 0,
+  // then freeze simulation (car pose + dynamic NPC traffic) during the stationary burst so curb
+  // chatter and stray traffic headlights never contaminate Tier-1 rasterization flicker metrics.
+  drive::Input settle_in{};
+  settle_in.brake = 1.0;
+  settle_in.handbrake = true;
   for (int settle = 0; settle < 30; ++settle) {
-    cb.step_sim(0, false, drive::Input{});
+    cb.step_sim(0, true, settle_in);
   }
+  const bool have_p0 = (cb.player_vehicle && cb.player_vehicle() != nullptr);
+  const drive::Vec3 p0 = have_p0 ? cb.player_vehicle()->position() : drive::Vec3{};
   for (uint32_t f = 0; f < cfg.burst_frames; ++f) {
-    cb.step_sim(int(f + 1u), false, drive::Input{});
     MultiGameParityFrame cam{};
     cam.hide_hud = !cfg.hud;
     drive::CameraView orbit_view{};
     const drive::CameraView* use_view = locked_view;
-    if (!use_view && cb.player_vehicle && cb.player_vehicle()) {
-      const drive::Vec3 p = cb.player_vehicle()->position();
-      // Smooth subpixel micro-sweep (~0.57 deg across 60 frames) exercises rasterization and
-      // depth precision for Z-fighting without 1.5 px/frame Nyquist aliasing on distant lattices.
+    if (!use_view && have_p0) {
+      // Smooth subpixel micro-sweep (~0.57 deg across 60 frames) around the locked settled pivot `p0`.
       const double ang = 0.62 + (double(f) / double(std::max<uint32_t>(1u, cfg.burst_frames))) * 0.010;
-      orbit_view.eye = {p.x + std::sin(ang) * 4.4, p.y + 1.35, p.z + std::cos(ang) * 4.4};
-      const double dx = p.x - orbit_view.eye[0];
-      const double dy = (p.y + 0.65) - orbit_view.eye[1];
-      const double dz = p.z - orbit_view.eye[2];
+      orbit_view.eye = {p0.x + std::sin(ang) * 4.4, p0.y + 1.35, p0.z + std::cos(ang) * 4.4};
+      const double dx = p0.x - orbit_view.eye[0];
+      const double dy = (p0.y + 0.65) - orbit_view.eye[1];
+      const double dz = p0.z - orbit_view.eye[2];
       const double dn = std::max(1e-6, std::sqrt(dx * dx + dy * dy + dz * dz));
       orbit_view.forward = {dx / dn, dy / dn, dz / dn};
       orbit_view.up = {0.0, 1.0, 0.0};
@@ -322,8 +331,8 @@ int run_temporal_burst_capture(const DriveConfig& cfg, const std::string& game_i
     char fname[32];
     std::snprintf(fname, sizeof(fname), "frame_%03u.png", f);
     if (!write_rgba_png(burst_dir / fname, fb_w, fb_h, rgba, err)) return 1;
-    const auto bbox =
-        project_vehicle_screen_bbox(cb.player_vehicle ? cb.player_vehicle() : nullptr, cam.vp, fb_w, fb_h);
+    const auto bbox = project_vehicle_screen_bbox(cb.player_vehicle ? cb.player_vehicle() : nullptr, cam.vp,
+                                                  cam.has_vp_d ? cam.vp_d : nullptr, fb_w, fb_h);
     if (meta) {
       meta << "    {\"frame\": " << f << ", \"file\": \"" << fname << "\", \"car_bbox_screen\": [" << bbox[0] << ", "
            << bbox[1] << ", " << bbox[2] << ", " << bbox[3] << "]}" << (f + 1u < cfg.burst_frames ? "," : "") << "\n";

@@ -783,18 +783,18 @@ TodState evaluate_tod(const TodPreset& p, double tod_sec) {
 bool TrackPostConfig::load_xml(const std::string& xml_text) {
   XmlElem root;
   if (!parse_xml_root(xml_text, root)) return false;
-
   if (const auto* f = root.child_ci("filmicTone")) {
     white_day = f->num("white", white_day);
     white_night = f->num("whiteNight", white_night);
-    filmic_exposure = f->num("exposure", filmic_exposure);
-    const char* day_k[6] = {"shoulderStrength", "linearStrength", "linearAngle",
-                            "toeStrength", "toeNumerator", "toeDenominator"};
-    const char* night_k[6] = {"shoulderStrengthNight", "linearStrengthNight", "linearAngleNight",
-                              "toeStrengthNight", "toeNumerator", "toeDenominator"};
+    const int ver = int(f->num("Version", 1.0f));
+    const float exp_d = f->num("exposure", filmic_exposure), exp_n = f->num("exposureNight", exp_d);
+    filmic_exposure = (ver >= 2) ? std::log2(std::max(0.05f, exp_d)) : exp_d;
+    filmic_exposure_night = (ver >= 2) ? std::log2(std::max(0.05f, exp_n)) : exp_n;
+    const char* keys[6] = {"shoulderStrength", "linearStrength", "linearAngle",
+                           "toeStrength",      "toeNumerator",   "toeDenominator"};
     for (int i = 0; i < 6; ++i) {
-      hable_day[i] = f->num(day_k[i], hable_day[i]);
-      hable_night[i] = f->num(night_k[i], hable_night[i]);
+      hable_day[i] = f->num(keys[i], hable_day[i]);
+      hable_night[i] = f->num((std::string(keys[i]) + "Night").c_str(), f->num(keys[i], hable_night[i]));
     }
   }
   auto read_exposure = [](const XmlElem* e, float keys[4], float ev[4]) {

@@ -142,6 +142,25 @@ struct PgeoBillboard {
   std::array<uint8_t, 4> extra{};     // the extra light colour, R, G, B, A
 };
 
+struct PgeoCrowdChar {
+  std::array<float, 3> position{};  // game frame
+  float yaw_rad = 0.0f;
+  uint8_t flags = 0;  // 2 = sitting
+};
+
+struct PgeoAnimInstance {
+  std::array<std::array<float, 3>, 3> rows{};
+  std::array<float, 3> translation{};  // game frame
+  uint32_t pgeo_id = 0;                // __R00G%05u.pgeo (kind-4 animated object)
+  float max_dist = 800.0f;
+};
+
+struct PgeoLightGlow {
+  std::array<float, 3> position{};  // game frame
+  std::array<float, 3> color{1.0f, 0.80f, 0.45f};
+  float radius = 0.70f;
+};
+
 struct PgeoTile {
   uint32_t kind = 0;  // 7
   std::array<float, 3> box_min{}, box_max{};  // game frame
@@ -152,12 +171,16 @@ struct PgeoTile {
   // after it (WORLD-GEOMETRY, "Which placements free roam draws").
   bool has_routes = false;
   std::vector<uint8_t> routes;
+  std::vector<uint16_t> routes_u16;
   std::vector<std::pair<uint32_t, uint32_t>> references;  // (value, flag)
   uint32_t string_records = 0;                             // 8-byte records, skipped
   std::vector<PgeoModelRecord> models;
   std::vector<PgeoGroup> groups;
   size_t trailing_size = 0;  // the block of 40-byte packed records at the end
   std::vector<PgeoBillboard> billboards;  // the trailing block, decoded
+  std::vector<PgeoCrowdChar> crowd_chars;        // kind-3 CProceduralCharacters
+  std::vector<PgeoAnimInstance> anim_instances;  // kind-5 CProceduralAnimatedScene
+  std::vector<PgeoLightGlow> light_glows;        // kind-6 CProceduralLightGlows
 };
 
 // Decodes one 40-byte billboard record over a tile box of `size`.

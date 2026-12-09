@@ -66,6 +66,44 @@ struct StreamedPlacedProp {
   ft360::Placement placement{};
 };
 
+struct StreamedAnimProp {
+  std::string pgeo_name;
+  std::array<float, 3> pos{};
+  float yaw = 0.0f;
+  float scale = 1.0f;
+};
+
+struct StreamedLightGlow {
+  std::array<float, 3> pos{};
+  std::array<float, 3> color{1.0f, 0.80f, 0.45f};
+  float radius = 0.70f;
+};
+
+struct StreamedCrowdSpot {
+  std::array<float, 3> origin{};
+  float dir_x = 1.0f;
+  float dir_z = 0.0f;
+  float face_x = 0.0f;
+  float face_z = 1.0f;
+  int count = 8;
+  float spacing = 1.15f;
+  bool sitting = false;
+  bool stage_lit = false;
+};
+
+struct StreamedPgeoExtras {
+  uint64_t generation = 0;
+  std::vector<StreamedAnimProp> anim_props;
+  std::vector<StreamedLightGlow> light_glows;
+  std::vector<StreamedCrowdSpot> crowd_spots;
+};
+
+// Publishes/queries the latest kind-3/4/5/6 procedural .pgeo props, glows, and crowds
+// gathered from active open-world hex PVS zones.
+void publish_streamed_pgeo_extras(StreamedPgeoExtras extras);
+uint64_t streamed_pgeo_extras_generation();
+StreamedPgeoExtras latest_streamed_pgeo_extras();
+
 struct HexPvsGatherResult {
   std::vector<uint32_t> primary_world_ids;
   std::vector<uint32_t> secondary_world_ids;

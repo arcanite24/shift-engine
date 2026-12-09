@@ -669,11 +669,9 @@ bool skipped_visual_object(std::string_view name, bool is_showroom) {
                           "underground", "terr_cube", "terrcube"}))
     return true;
   if (is_showroom) return false;
-  return has_any_substr(
-      lo, {"shadowmountain", "shadowbox",       "shadow_terrain", "terrainshadow", "uberlod",     "middist",
-           "cubemap",        "foothills_grass", "collision",      "skybeam",       "lightbeam",   "lightcone",
-           "lightshaft",     "searchlight",     "godray",         "beacon_beam",   "sumo_marker", "light_pollution",
-           "lightpollution", "marker_beam",     "festival_beam",  "beacon",        "flare_cone",  "volumetric"});
+  if (lo.find("area_") != std::string::npos && lo.find("_cubemap") != std::string::npos) return true;
+  return has_any_substr(lo, {"shadowmountain", "shadowbox", "shadow_terrain", "terrainshadow", "uberlod", "middist",
+                             "foothills_grass", "collision", "sumo_marker", "marker_states"});
 }
 bool is_uberlod_terrain_proxy(std::string_view obj_name, std::string_view eff_name) {
   if (eff_name != "H_BLND1_SPEC") return false;
@@ -1522,34 +1520,16 @@ void append_rmb_visual_batches(
           batch.aabb_max[size_t(k)] = std::max(batch.aabb_max[size_t(k)], v.pos[size_t(k)]);
         }
       }
-      // Filter out FH2 Horizon Festival additive volumetric sky-beams / light-shaft cones
-      // that otherwise appear as tall opaque vertical white columns in the opaque world pass.
+      // Skip only true debug/proxy markers; preserve festival spotlights, stage LED flipbooks, and light towers.
       if (!is_showroom && !is_sky_model) {
-        const float dx = batch.aabb_max[0] - batch.aabb_min[0];
-        const float dy = batch.aabb_max[1] - batch.aabb_min[1];
-        const float dz = batch.aabb_max[2] - batch.aabb_min[2];
-        const float max_xz = std::max(dx, dz);
         const std::string elo = lower_ascii(batch.effect_name);
         const std::string mlo = lower_ascii(sub.material);
-        auto has_beam_tok = [](const std::string& s) {
-          return s.find("sumo_marker") != std::string::npos || s.find("light_pollution") != std::string::npos ||
-                 s.find("diff_glow") != std::string::npos || s.find("beam") != std::string::npos ||
-                 s.find("shaft") != std::string::npos || s.find("flare") != std::string::npos ||
-                 s.find("godray") != std::string::npos || s.find("lightcone") != std::string::npos ||
-                 s.find("marker_states") != std::string::npos || s.find("flipbook_nolight") != std::string::npos;
+        auto is_debug_marker = [](const std::string& s) {
+          return s.find("sumo_marker") != std::string::npos || s.find("marker_states") != std::string::npos ||
+                 s.find("occluder") != std::string::npos || s.find("underground") != std::string::npos ||
+                 (s.find("area_") != std::string::npos && s.find("_cubemap") != std::string::npos);
         };
-        const bool looks_like_beam_fx = has_beam_tok(elo) || has_beam_tok(mlo);
-        const bool has_marker_or_glow =
-            (elo.find("marker") != std::string::npos || elo.find("glow") != std::string::npos ||
-             mlo.find("marker") != std::string::npos || mlo.find("glow") != std::string::npos);
-        const bool tall_sky_column =
-            (dx < 24.0f && dz < 24.0f && dy > 32.0f && dy > max_xz * 3.2f) ||
-            (dy > 42.0f && dx < 18.0f && dz < 18.0f);
-        const bool tall_narrow_pillar =
-            (dy > 18.0f && dx < 20.0f && dz < 20.0f && dy > max_xz * 2.2f &&
-             ((batch.material_flags & kMatTextured) == 0u || (batch.material_flags & kMatEmissive) != 0u ||
-              looks_like_beam_fx || has_marker_or_glow));
-        if (looks_like_beam_fx || tall_sky_column || tall_narrow_pillar) {
+        if (is_debug_marker(elo) || is_debug_marker(mlo)) {
           continue;
         }
       }
@@ -2445,7 +2425,7 @@ bool OpenWorldBackend::open_from_vfs(const shift::vfs::VirtualFileSystem& vfs, c
         bool footprint_clear = true;
         for (const auto& off : kWheelFootprint) {
           double wy = 0.0;
-          if (!collision_.sample_height(cx + off[0], cz + off[1], wy) || std::fabs(wy - gy) > 0.75) {
+          if (!collision_.sample_height(cx + off[0], cz + off[1], wy) || std::fabs(wy - gy) > 0.12) {
             footprint_clear = false;
             break;
           }

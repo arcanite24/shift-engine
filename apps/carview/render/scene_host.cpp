@@ -9,6 +9,7 @@
 #include "drive/from_bake.h"
 #include "render/render_depth.h"
 #include "render/world_lights.h"
+#include "world/open_world_async_streamer.h"
 
 namespace carview {
 namespace {
@@ -50,39 +51,6 @@ drive::CarLampState build_lamp_state(const GpuCarPose& pose) {
   st.ind_left = st.left_ind_active ? 1.0f : 0.0f;
   st.ind_right = st.right_ind_active ? 1.0f : 0.0f;
   return st;
-}
-
-void mat4_inv_rigid_d(const float m[16], double out_inv[16]) {
-  // Exact double-precision inverse for rigid-body model_to_world matrix (orthonormal 3x3 + translation).
-  const double r00 = m[0], r01 = m[4], r02 = m[8], tx = m[12];
-  const double r10 = m[1], r11 = m[5], r12 = m[9], ty = m[13];
-  const double r20 = m[2], r21 = m[6], r22 = m[10], tz = m[14];
-  out_inv[0] = r00;
-  out_inv[1] = r01;
-  out_inv[2] = r02;
-  out_inv[3] = 0.0;
-  out_inv[4] = r10;
-  out_inv[5] = r11;
-  out_inv[6] = r12;
-  out_inv[7] = 0.0;
-  out_inv[8] = r20;
-  out_inv[9] = r21;
-  out_inv[10] = r22;
-  out_inv[11] = 0.0;
-  out_inv[12] = -(r00 * tx + r10 * ty + r20 * tz);
-  out_inv[13] = -(r01 * tx + r11 * ty + r21 * tz);
-  out_inv[14] = -(r02 * tx + r12 * ty + r22 * tz);
-  out_inv[15] = 1.0;
-}
-
-void mat4_mul_d_to_f(const double a[16], const float b[16], float out[16]) {
-  for (int col = 0; col < 4; ++col) {
-    for (int row = 0; row < 4; ++row) {
-      double s = 0.0;
-      for (int k = 0; k < 4; ++k) s += a[k * 4 + row] * double(b[col * 4 + k]);
-      out[col * 4 + row] = float(s);
-    }
-  }
 }
 
 world::TodState synthesize_tod_from_sky(const world::SkyLightingSample& sky) {
@@ -283,7 +251,7 @@ bool SceneHost::ensure_primary_car_active(size_t asset_index) {
     spec.body.active = true;
     spec.body.rgb =
         (to_u8(slot.body_paint_rgb[0]) << 16u) | (to_u8(slot.body_paint_rgb[1]) << 8u) | to_u8(slot.body_paint_rgb[2]);
-    spec.body.finish = cars::PaintFinish::kMetallic;
+    spec.body.finish = slot.body_paint_finish;
     primary_->set_paint_spec(spec);
   }
   if (slot.has_custom_livery && !slot.custom_livery_rgba.empty()) {
@@ -347,11 +315,11 @@ void SceneHost::update_guest_instances(const double m_inv_d[16], const std::arra
       apply_car_wheels(*guest, ci);
       ++clone_used[ci.asset_index];
     }
-    float G[16];
-    drive::model_to_world(guest->car(), ci.orientation, ci.position, G);
+    double G_d[16];
+    model_to_world_d(guest->car().pitch, guest->car().lift, ci.orientation, ci.position, G_d);
     Showroom::Instance inst{};
     inst.car = guest;
-    mat4_mul_d_to_f(m_inv_d, G, inst.model);
+    mat4_mul_d_to_f(m_inv_d, G_d, inst.model);
     inst.has_paint = true;
     inst.paint_rgb[0] = ci.paint[0];
     inst.paint_rgb[1] = ci.paint[1];
@@ -366,7 +334,8 @@ void SceneHost::update_guest_instances(const double m_inv_d[16], const std::arra
 
 void SceneHost::set_frame_state(const float view_proj[16], const std::array<float, 3>& eye,
                                 const world::SkyLightingSample& sky, std::span<const GpuCarPose> cars,
-                                const world::TodState* tod_state, float real_time_sec) {
+                                const world::TodState* tod_state, float real_time_sec, const double* view_proj_d,
+                                const std::array<double, 3>* eye_d) {
   if (!primary_) return;
   sky_sample_ = sky;
   const float dt =
@@ -378,30 +347,31 @@ void SceneHost::set_frame_state(const float view_proj[16], const std::array<floa
                                                      : (tod_state ? *tod_state : synthesize_tod_from_sky(sky));
   grading_.update(r_, dt, sky, showroom_interior_ ? nullptr : tod_state);
 
-  float M[16], M_inv[16];
+  double M_d[16]{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
   double M_inv_d[16]{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
-  motion_math::mat4_identity(M);
+  float M_inv[16];
   motion_math::mat4_identity(M_inv);
   bool have_player = false;
   if (!cars.empty() && cars[0].asset_index < cars_.size()) {
     have_player = ensure_primary_car_active(cars[0].asset_index);
     if (have_player) {
-      drive::model_to_world(primary_->car(), cars[0].orientation, cars[0].position, M);
-      if (!motion_math::mat4_inv(M, M_inv)) motion_math::mat4_identity(M_inv);
-      mat4_inv_rigid_d(M, M_inv_d);
+      model_to_world_d(primary_->car().pitch, primary_->car().lift, cars[0].orientation, cars[0].position, M_d);
+      mat4_inv_rigid_d(M_d, M_inv_d);
+      for (int i = 0; i < 16; ++i) M_inv[i] = float(M_inv_d[i]);
     }
   }
   primary_->set_draw_car(have_player);
 
+  double vp_d[16];
+  for (int i = 0; i < 16; ++i) vp_d[i] = view_proj_d ? view_proj_d[i] : double(view_proj[i]);
   float vp_model[16];
-  motion_math::mat4_mul(view_proj, M, vp_model);
-  const auto eye_model = transform_pt_4x4(M_inv, eye);
+  mat4_mul_d_to_f(vp_d, M_d, vp_model);
+  const std::array<double, 3> eff_eye_d = eye_d ? *eye_d : std::array<double, 3>{eye[0], eye[1], eye[2]};
+  const auto eye_model = transform_pt_4x4_d(M_inv_d, eff_eye_d);
 
-  float t_orig[16], world_xform[16];
-  motion_math::mat4_identity(t_orig);
-  t_orig[12] = float(world_origin_x_);
-  t_orig[14] = float(world_origin_z_);
-  mat4_mul_d_to_f(M_inv_d, t_orig, world_xform);
+  double t_orig_d[16]{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, world_origin_x_, 0.0, world_origin_z_, 1.0};
+  float world_xform[16];
+  mat4_mul_d_to_f(M_inv_d, t_orig_d, world_xform);
   primary_->set_world_transform(world_xform);
 
   const auto sun_model = transform_dir_3x3(M_inv, eff_tod.sun_dir);
@@ -462,10 +432,13 @@ void SceneHost::set_frame_state(const float view_proj[16], const std::array<floa
   } else {
     if (!overlay_.has_event_balloons()) {
       auto balloons = collect_world_event_balloons(this);
-      if (!balloons.empty()) {
-        overlay_.set_event_balloons(balloons);
-        primary_->set_world_glows(collect_world_light_glows(this, world_origin_x_, world_origin_z_));
-      }
+      if (!balloons.empty()) overlay_.set_event_balloons(balloons);
+    }
+    const uint64_t glow_gen = world::streamed_pgeo_extras_generation();
+    if (!world_glows_synced_ || glow_gen != last_streamed_glow_gen_) {
+      primary_->set_world_glows(collect_world_light_glows(this, world_origin_x_, world_origin_z_));
+      world_glows_synced_ = true;
+      last_streamed_glow_gen_ = glow_gen;
     }
     overlay_.set_ocean_night_factor(eff_tod.switch_on_lights);
     overlay_.build_overlay(world_origin_x_, world_origin_z_, eye, real_time_sec, !showcase_pgeo_verts_.empty(),
@@ -551,6 +524,10 @@ void SceneHost::set_spectator_mesh(std::span<const world::SpectatorVertex> verts
                                    std::span<const std::array<float, 4>> /*shadow_discs*/) {
   crowd_spectators_ = verts.size() / 3u;
   if (primary_) primary_->set_external_spectator_mesh(verts);
+}
+
+void SceneHost::set_pgeo_instances(const std::vector<world::AnimatedPgeoInstance>& instances) {
+  if (primary_) primary_->set_pgeo_instances(instances);
 }
 
 void SceneHost::set_debris_mesh(std::span<const world::DebrisVertex> tris) {
@@ -663,17 +640,18 @@ void SceneHost::clear_car_livery(size_t asset_index) {
   }
 }
 
-void SceneHost::set_player_body_paint(size_t asset_index, const std::array<float, 3>& rgb) {
+void SceneHost::set_player_body_paint(size_t asset_index, const std::array<float, 3>& rgb, cars::PaintFinish finish) {
   if (asset_index >= cars_.size()) return;
   auto& slot = cars_[asset_index];
   slot.has_body_paint_override = true;
   slot.body_paint_rgb = rgb;
+  slot.body_paint_finish = finish;
   if (!primary_ || primary_asset_idx_ != asset_index || slot.has_custom_livery) return;
   auto to_u8 = [](float c) -> uint32_t { return uint32_t(std::clamp(int(std::lround(c * 255.0f)), 0, 255)); };
   cars::CarPaintSpec spec{};
   spec.body.active = true;
   spec.body.rgb = (to_u8(rgb[0]) << 16u) | (to_u8(rgb[1]) << 8u) | to_u8(rgb[2]);
-  spec.body.finish = cars::PaintFinish::kMetallic;
+  spec.body.finish = finish;
   primary_->set_paint_spec(spec);
 }
 
@@ -697,6 +675,8 @@ void SceneHost::shutdown() {
   world_chunk_count_ = 0;
   crowd_spectators_ = 0;
   vfx_initialized_ = false;
+  world_glows_synced_ = false;
+  last_streamed_glow_gen_ = 0u;
   has_xpr_cubemap_ = false;
   has_last_frame_time_ = false;
 }
@@ -706,6 +686,13 @@ void build_vulkan_camera_vp_with_up(const std::array<float, 3>& eye, const std::
                                     float far_z, float out_vp[16]) {
   build_multi_game_camera_vp(eye, target, up_vec, fovy_deg, aspect, near_z, far_z, multi_game_reverse_z_active(),
                              out_vp);
+}
+
+void build_vulkan_camera_vp_with_up_d(const std::array<double, 3>& eye, const std::array<double, 3>& target,
+                                      const std::array<double, 3>& up_vec, float fovy_deg, float aspect, float near_z,
+                                      float far_z, double out_vp_d[16], float out_vp_f[16]) {
+  build_multi_game_camera_vp_d(eye, target, up_vec, fovy_deg, aspect, near_z, far_z, multi_game_reverse_z_active(),
+                               out_vp_d, out_vp_f);
 }
 
 void build_vulkan_camera_vp(const std::array<float, 3>& eye, const std::array<float, 3>& target, float fovy_deg,

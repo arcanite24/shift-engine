@@ -615,6 +615,7 @@ def drive_live_process(
         # 3. Drive synchronized XInput schedule (dedicated 200 Hz thread so 4K
         #    PrintWindow captures never stall tap durations) & capture checkpoints.
         t0 = time.perf_counter()
+        meta["t0_since_launch_s"] = round(t0 - t_launch, 3)
 
         def _pump_pad() -> None:
             ev_idx = 0
@@ -919,7 +920,10 @@ def evaluate_session_comparison(
                 o_trace_p if (o_trace_p and o_trace_p.is_file()) else None,
                 s_tel_p if (s_tel_p and s_tel_p.is_file()) else None,
                 timeline.get("checkpoints", []),
-                oracle_t0_offset_s=float(oracle_meta.get("boot_s", 0.0) or 0.0),
+                oracle_t0_offset_s=float(
+                    oracle_meta.get("t0_since_launch_s")
+                    or (float(oracle_meta.get("window_boot_s", 0.0) or 0.0) + float(oracle_meta.get("first_frame_wait_s", 0.0) or 0.0))
+                ),
             )
             (report_dir / "oracle_trace_summary.json").write_text(
                 json.dumps(trace_diff, indent=2) + "\n", encoding="utf-8"

@@ -230,7 +230,7 @@ struct TrackPostConfig {
   float white_day = 1.0f;
   float hable_night[6] = {0.23f, 0.10f, 0.334f, 0.32f, 0.003f, 0.107f};
   float white_night = 11.0f;
-  float filmic_exposure = 0.31f;
+  float filmic_exposure = 0.31f, filmic_exposure_night = 0.31f;
 
   // 4-key piecewise-linear adaptive exposure tables (SPEC-SKY-AND-TOD §5.2).
   float exterior_keys[4] = {0.0f, 4.0f, 13.0f, 65.0f};

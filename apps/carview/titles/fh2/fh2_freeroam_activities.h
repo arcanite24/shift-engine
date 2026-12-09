@@ -60,8 +60,6 @@ bool cancel_fh2_speed_zone_on_rewind(shift::games::fh2::Fh2OpenWorldSession* ses
 
 void drain_fh2_async_world_for_teleport(GameSession& s);
 
-bool try_fh2_retail_hub_spawn(std::string_view hub_name, std::array<double, 3>& out_pos, double& out_heading_rad);
-
 double sample_fh2_safe_road_ground_y(const world::ICollisionWorld& col, double x, double z, double ref_y);
 
 void finalize_fh2_teleport_camera_and_state(GameSession& s, shift::games::fh2::Fh2OpenWorldSession* sess,

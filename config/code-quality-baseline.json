@@ -385,7 +385,7 @@
       "max_nesting": 8
     },
     "apps/carview/showroom_draw.cpp": {
-      "max_loc": 2090,
+      "max_loc": 2088,
       "max_func_loc": 495,
       "max_capture_lambda_loc": 146,
       "max_nesting": 7
@@ -591,9 +591,8 @@
       "duplicate_helpers": 2
     },
     "games/fh2/src/fh2_catalog.cpp": {
-      "max_loc": 2603,
-      "max_func_loc": 447,
-      "duplicate_helpers": 1
+      "max_loc": 2591,
+      "max_func_loc": 378
     },
     "games/fh2/src/fh2_challenges.cpp": {
       "duplicate_helpers": 1
@@ -1233,7 +1232,7 @@
       "duplicate_helpers": 2
     },
     "libs/world/src/world_backend.cpp": {
-      "max_loc": 3832,
+      "max_loc": 3812,
       "max_func_loc": 708,
       "max_capture_lambda_loc": 98,
       "max_nesting": 13,

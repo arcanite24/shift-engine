@@ -419,7 +419,7 @@ void GameSession::process_interactive_input(MultiGameControlActions& actions, bo
   const double player_speed = sys.vehicles.empty() ? 0.0 : std::fabs(sys.vehicles[0]->speed());
   sys.input_host.sample_continuous(player_speed, actions);
   if (oracle_pad && oracle_pad->enabled()) {
-    oracle_pad->apply_continuous(player_speed, int(sys.assists_cfg.steering_mode), actions);
+    oracle_pad->apply_continuous(player_speed, int(sys.assists_cfg.steering_mode), actions, sys.input_host.deadzones());
   }
   if (actions.quit) running = false;
   if (actions.cycle_telemetry) {

@@ -132,16 +132,19 @@ bool Fh2SessionDirector::override_player_drive_input(GameSession& s, const drive
       curv = std::max(std::fabs(a_near), std::fabs(a_far));
     }
   }
-  // Match retail FH2's Castelletto arrival pace (~90-99 km/h on straights, braking cleanly for the
-  // harbor apartment bend) until the player pulls RT to take manual control.
-  const double target_mps = std::clamp(29.5 / (1.0 + 1.15 * curv), 22.0, 29.5);
+  // Match retail FH2's Castelletto arrival pace (160 km/h cruise) until manual control.
+  constexpr double kArrivalCruiseMps = 44.45;
+  const double sharp_curv = std::max(0.0, curv - 0.28);
+  const double target_mps = std::clamp(kArrivalCruiseMps / (1.0 + 0.85 * sharp_curv), 32.0, kArrivalCruiseMps);
   const double spd = v.velocity().x * fx + v.velocity().z * fz;
   out_in = drive::Input{};
   out_in.steer = steer;
-  if (spd < target_mps) {
-    out_in.throttle = std::clamp(0.65 + (target_mps - spd) * 0.10, 0.40, 1.0);
-  } else if (spd > target_mps + 1.0) {
-    out_in.brake = std::clamp((spd - target_mps - 1.0) * 0.14, 0.0, 0.85);
+  if (spd < target_mps - 1.5) {
+    out_in.throttle = 1.0;
+  } else if (spd < target_mps + 0.5) {
+    out_in.throttle = std::clamp(0.35 + (target_mps - spd) * 0.35, 0.10, 1.0);
+  } else if (sharp_curv > 0.12 && spd > target_mps + 2.5) {
+    out_in.brake = std::clamp((spd - target_mps - 2.5) * 0.12, 0.0, 0.65);
   }
   return true;
 }

@@ -10,6 +10,7 @@
 
 #include "fh1data/bytes.h"
 #include "fh2_pgeo_billboards.h"
+#include "pgeo_anim_bridge.h"
 #include "world_backend_lod.h"
 #include "world_collision_filter.h"
 
@@ -332,8 +333,16 @@ void process_pvsz_legacy_objects(const fh1::PvszZone& old_z, bool allow_props, c
 
 void collect_pgeo_tile_instances(const fh1::PgeoTile& tile, const ft360::PvsObjectTable& pvs_table, double focus_x,
                                  double focus_z, double prop_rad, int active_route, PgeoBillboardCollector& bb,
-                                 PvszStreamWork& pvs_work) {
-  if (!route_list_visible(tile.routes, tile.has_routes, active_route)) return;
+                                 PvszStreamWork& pvs_work, const ResolvePgeoNameFn& resolve_pgeo_name,
+                                 StreamedPgeoExtras& extras) {
+  const bool visible_route = !tile.routes_u16.empty()
+                                 ? route_list_visible(tile.routes_u16, tile.has_routes, active_route)
+                                 : route_list_visible(tile.routes, tile.has_routes, active_route);
+  if (!visible_route) return;
+  if (tile.kind != 7u) {
+    collect_pgeo_extra_tile(tile, focus_x, focus_z, prop_rad, resolve_pgeo_name, extras);
+    return;
+  }
   const double min_x = std::min(double(tile.box_min[0]), double(tile.box_max[0]));
   const double max_x = std::max(double(tile.box_min[0]), double(tile.box_max[0]));
   const double min_z = std::min(double(tile.box_min[2]), double(tile.box_max[2]));
@@ -606,6 +615,16 @@ void OpenWorldStreamCache::gather_hex_pvs_zones(const shift::vfs::StreamingZipAr
   pvs_work.init(pvs_table);
   std::unordered_set<uint32_t> seen_pgeo_files;
   PgeoBillboardCollector bb_collector;
+  StreamedPgeoExtras streamed_extras;
+
+  const ResolvePgeoNameFn resolve_pgeo_name = [&](uint32_t pgeo_id) -> std::string {
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "__r00g%05u.pgeo", static_cast<unsigned>(pgeo_id));
+    std::string mem;
+    if (!bin_zip.find_by_basename(buf, mem)) return {};
+    auto ref_pgeo = impl_->get_or_load_pgeo(bin_zip, mem);
+    return (ref_pgeo && ref_pgeo->valid) ? ref_pgeo->tile.name : std::string{};
+  };
 
   auto process_pgeo_refs = [&](const std::vector<fh1data::PvszExternalRef>& refs) {
     for (const auto& ext : refs) {
@@ -616,7 +635,7 @@ void OpenWorldStreamCache::gather_hex_pvs_zones(const shift::vfs::StreamingZipAr
       auto cached_pgeo = impl_->get_or_load_pgeo(bin_zip, pgeo_mem);
       if (!cached_pgeo || !cached_pgeo->valid) continue;
       collect_pgeo_tile_instances(cached_pgeo->tile, pvs_table, focus_x, focus_z, prop_rad, active_route, bb_collector,
-                                  pvs_work);
+                                  pvs_work, resolve_pgeo_name, streamed_extras);
     }
   };
 
@@ -661,6 +680,7 @@ void OpenWorldStreamCache::gather_hex_pvs_zones(const shift::vfs::StreamingZipAr
     out.placed_items.push_back({item.mid, item.lod_rank, item.qx, item.qz, item.dist2, item.placement});
   }
   bb_collector.flush_into(out.billboard_batches);
+  publish_streamed_pgeo_extras(std::move(streamed_extras));
 }
 
 }  // namespace world

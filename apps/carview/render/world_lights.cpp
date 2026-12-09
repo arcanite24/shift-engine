@@ -15,6 +15,7 @@
 
 #include "shift/core/io_utils.h"
 #include "shift/core/string_utils.h"
+#include "world/open_world_async_streamer.h"
 
 namespace carview {
 namespace {
@@ -334,22 +335,34 @@ void clear_world_light_fixtures(const void* host_key) {
 
 std::vector<world::WorldGlow> collect_world_light_glows(const void* host_key, double origin_x, double origin_z) {
   std::vector<world::WorldGlow> glows;
-  auto it = fixture_store().find(host_key);
-  if (it == fixture_store().end()) return glows;
-  auto push = [&](const std::vector<WorldLightFixture>& list) {
-    for (const auto& fx : list) {
-      if (!fx.emit_halo) continue;
-      const float gain = fx.is_streetlamp ? 1.05f : 1.25f;
-      world::WorldGlow g{};
-      g.position = {float(double(fx.pos[0]) - origin_x), fx.pos[1], float(double(fx.pos[2]) - origin_z)};
-      g.color = {fx.color[0] * gain, fx.color[1] * gain, fx.color[2] * gain};
-      g.radius = fx.glow_radius_m;
-      g.threshold = 0.25f;
-      glows.push_back(g);
-    }
-  };
-  push(it->second.prop_lights);
-  push(it->second.batch_lights);
+  std::unordered_set<uint64_t> seen;
+  if (auto it = fixture_store().find(host_key); it != fixture_store().end()) {
+    auto push = [&](const std::vector<WorldLightFixture>& list) {
+      for (const auto& fx : list) {
+        if (!fx.emit_halo) continue;
+        if (!seen.insert(quantize_cell_key(fx.pos[0], fx.pos[1], fx.pos[2], 1.5f)).second) continue;
+        const float gain = fx.is_streetlamp ? 1.05f : 1.25f;
+        world::WorldGlow g{};
+        g.position = {float(double(fx.pos[0]) - origin_x), fx.pos[1], float(double(fx.pos[2]) - origin_z)};
+        g.color = {fx.color[0] * gain, fx.color[1] * gain, fx.color[2] * gain};
+        g.radius = fx.glow_radius_m;
+        g.threshold = 0.25f;
+        glows.push_back(g);
+      }
+    };
+    push(it->second.prop_lights);
+    push(it->second.batch_lights);
+  }
+  const auto extras = world::latest_streamed_pgeo_extras();
+  for (const auto& sg : extras.light_glows) {
+    if (!seen.insert(quantize_cell_key(sg.pos[0], sg.pos[1], sg.pos[2], 1.5f)).second) continue;
+    world::WorldGlow g{};
+    g.position = {float(double(sg.pos[0]) - origin_x), sg.pos[1], float(double(sg.pos[2]) - origin_z)};
+    g.color = sg.color;
+    g.radius = sg.radius;
+    g.threshold = 0.25f;
+    glows.push_back(g);
+  }
   return glows;
 }
 

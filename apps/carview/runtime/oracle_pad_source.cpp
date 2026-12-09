@@ -41,11 +41,6 @@ float norm_stick_i16(int16_t v) {
   return std::clamp(float(v) / 32767.0f, -1.0f, 1.0f);
 }
 
-float apply_symmetric_deadzone(float raw, float deadzone) {
-  const float magnitude = std::clamp((std::fabs(raw) - deadzone) / (1.0f - deadzone), 0.0f, 1.0f);
-  return std::copysign(magnitude, raw);
-}
-
 void push_axis_if_changed(SDL_GamepadAxis axis, int16_t prev_v, int16_t cur_v, std::vector<SDL_Event>& out) {
   if (std::abs(int(cur_v) - int(prev_v)) < 512) return;
   SDL_Event ev{};
@@ -150,18 +145,20 @@ void OraclePadSource::feed_state(const OraclePadShmState& next, std::vector<SDL_
 }
 
 void OraclePadSource::apply_continuous(double /*vehicle_speed_mps*/, int /*steering_mode*/,
-                                       MultiGameControlActions& actions) const {
+                                       MultiGameControlActions& actions, const drive::ControlDeadzones& dz) const {
   if (!enabled_) return;
   actions.drive_input.input_is_keyboard = false;
   const float raw_lx = norm_stick_i16(cur_.lx);
-  const float shaped_steer = apply_symmetric_deadzone(raw_lx, 0.08f);
-  if (std::fabs(shaped_steer) > std::fabs(float(actions.drive_input.steer))) {
-    actions.drive_input.steer = double(shaped_steer);
+  const double shaped_steer = drive::apply_deadzone_signed(raw_lx, dz.steering_inside, dz.steering_outside);
+  if (std::fabs(shaped_steer) > std::fabs(actions.drive_input.steer)) {
+    actions.drive_input.steer = shaped_steer;
   }
-  const double rt_norm = std::clamp(double(cur_.rt) / 255.0, 0.0, 1.0);
-  const double lt_norm = std::clamp(double(cur_.lt) / 255.0, 0.0, 1.0);
-  if (rt_norm > actions.drive_input.throttle) actions.drive_input.throttle = rt_norm;
-  if (lt_norm > actions.drive_input.brake) actions.drive_input.brake = lt_norm;
+  const double raw_rt = std::clamp(double(cur_.rt) / 255.0, 0.0, 1.0);
+  const double raw_lt = std::clamp(double(cur_.lt) / 255.0, 0.0, 1.0);
+  const double shaped_rt = drive::apply_deadzone_unsigned(raw_rt, dz.throttle_inside, dz.throttle_outside);
+  const double shaped_lt = drive::apply_deadzone_unsigned(raw_lt, dz.brake_inside, dz.brake_outside);
+  if (shaped_rt > actions.drive_input.throttle) actions.drive_input.throttle = shaped_rt;
+  if (shaped_lt > actions.drive_input.brake) actions.drive_input.brake = shaped_lt;
 
   if ((cur_.buttons & 0x1000u) != 0u) actions.drive_input.handbrake = true;
   if ((cur_.buttons & 0x0100u) != 0u) actions.clutch_hold = true;

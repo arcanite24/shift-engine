@@ -14,6 +14,7 @@
 #include "fh1data/cpu_features.h"
 #include "fh1data/worker_pool.h"
 #include "fh1data/xds.h"
+#include "pgeo_anim_bridge.h"
 
 #if defined(SHIFT_HAVE_X64_ASM) || defined(SHIFT_HAVE_ARM64_ASM)
 namespace {
@@ -465,7 +466,7 @@ AnimatedPgeoCategory classify_pgeo_name(const std::string& low_name) {
     return AnimatedPgeoCategory::kAirwalker;
   }
   if (low_name.find("stage") != std::string::npos || low_name.find("light") != std::string::npos ||
-      low_name.find("laser") != std::string::npos) {
+      low_name.find("laser") != std::string::npos || low_name.find("firework") != std::string::npos) {
     return AnimatedPgeoCategory::kStageLight;
   }
   return AnimatedPgeoCategory::kOther;
@@ -1327,7 +1328,7 @@ bool SpectatorCatalog::load_from_media(const std::filesystem::path& media_dir, s
       };
       std::vector<PgeoJob> jobs;
       size_t geom_budget = 0;
-      constexpr size_t kMaxDecodedGeomPgeos = 36;
+      constexpr size_t kMaxDecodedGeomPgeos = 64;
       for (const auto& entry : ar->members()) {
         const std::string low = lower_ascii(entry.name);
         if (low.ends_with(".pgeo")) {
@@ -1336,7 +1337,9 @@ bool SpectatorCatalog::load_from_media(const std::filesystem::path& media_dir, s
               (geom_budget < kMaxDecodedGeomPgeos) &&
               (low.find("balloon") != std::string::npos || low.find("airwalker") != std::string::npos ||
                low.find("windmill") != std::string::npos || low.find("windturbine") != std::string::npos ||
-               low.find("planebanner") != std::string::npos || low.find("mainstage_lights") != std::string::npos ||
+               low.find("planebanner") != std::string::npos || low.find("mainstage_") != std::string::npos ||
+               low.find("autoshow_lights") != std::string::npos || low.find("substage_lights") != std::string::npos ||
+               low.find("laser") != std::string::npos || low.find("firework") != std::string::npos ||
                low.find("ferris") != std::string::npos || low.find("blimp") != std::string::npos ||
                low.find("traffic") != std::string::npos || low.find("flag") != std::string::npos);
           const bool want_meta = want_geom || low.rfind("anim_", 0) == 0;
@@ -1674,14 +1677,7 @@ void AnimatedWorldSystem::set_world(const std::filesystem::path& media_dir, cons
   }
 }
 
-void AnimatedWorldSystem::populate_default_colorado() {
-  // WORLD-14/15: Colorado has no engine-placed props. The balloons, blimp,
-  // biplane, flags, windmills, wind turbines, Ferris wheels, stage light
-  // cones, traffic lights and crowd clusters that stood here at fixed
-  // positions are not in the original (the Gauntlet sign-up shows none of
-  // them); animated objects come from the animatedobjects.zip `.pgeo`
-  // placements (populate_pgeo_placements) and crowds from GameObjs.xml.
-}
+void AnimatedWorldSystem::populate_default_colorado() {}
 
 void AnimatedWorldSystem::populate_pgeo_placements() {
   state_->pgeo_placements.clear();
@@ -3176,7 +3172,11 @@ bool AnimatedWorldSystem::build_pgeo_instances(double eye_x, double eye_y, doubl
                                                const drive::Ground* ground,
                                                std::vector<AnimatedPgeoInstance>& out,
                                                std::vector<DebrisVertex>& flame_boxes_out) const {
-  if (!state_ || state_->rally_world || state_->pgeo_placements.empty()) return false;
+  if (!state_ || state_->rally_world) return false;
+  if (sync_streamed_pgeo_to_anim_state(state_.get(), state_->catalog, state_->pgeo_placements, state_->crowds)) {
+    invalidate_spectator_ground_cache();
+  }
+  if (state_->pgeo_placements.empty()) return false;
   const auto& post_cfg = state_->post_cfg;
   const float wind_spd = std::clamp(post_cfg.wind_speed, 0.0f, 3.0f);
   float wx = post_cfg.wind_dir[0], wz = post_cfg.wind_dir[2];
@@ -3446,6 +3446,10 @@ void AnimatedWorldSystem::build_spectator_mesh(double eye_x, double eye_y, doubl
                                                float* out_nearest_dist) const {
   (void)eye_y;
   if (out_nearest_dist) *out_nearest_dist = 1e6f;
+  if (!state_->rally_world &&
+      sync_streamed_pgeo_to_anim_state(state_.get(), state_->catalog, state_->pgeo_placements, state_->crowds)) {
+    invalidate_spectator_ground_cache();
+  }
   const auto& cat = state_->catalog;
   const auto& crowds = state_->crowds;
   const auto& post_cfg = state_->post_cfg;
@@ -3455,13 +3459,9 @@ void AnimatedWorldSystem::build_spectator_mesh(double eye_x, double eye_y, doubl
   const auto& stand_skel = cat.has_stand_skeleton_data ? cat.stand_skeleton : kDefaultStandSkeleton;
   const auto& sit_skel = cat.has_sit_skeleton_data ? cat.sit_skeleton : kDefaultSitSkeleton;
 #ifdef __ANDROID__
-  // Switch spectators from 3D CPU skinning to billboard sprites beyond 26 m on mobile
-  // and cap max 3D skinned spectators per rebuild so dense Festival grandstands never spike pose_cull_ms.
   const float sprite_dist = std::clamp(post_cfg.crowd_sprite_distance, 18.0f, 26.0f);
   const float max_crowd_dist = 72.0f;
 #elif defined(__APPLE__)
-  // Keep foreground crowds 3D out to 65 m on Apple Silicon 120 Hz while transitioning distant
-  // grandstands cleanly to billboards to prevent mid-race CPU skinning spikes.
   const float sprite_dist = std::clamp(post_cfg.crowd_sprite_distance, 25.0f, 65.0f);
   const float max_crowd_dist = std::max(120.0f, sprite_dist + 65.0f);
 #else

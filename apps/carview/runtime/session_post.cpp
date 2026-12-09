@@ -115,7 +115,8 @@ void apply_tod_post_settings(const DriveConfig& cfg, const world::TodSystem& tod
   const float* evs = is_cockpit ? pcfg.cockpit_ev : pcfg.exterior_ev;
   const float ev_min = std::min(pcfg.exposure_min, pcfg.exposure_max);
   const float ev_max = std::max(pcfg.exposure_min, pcfg.exposure_max);
-  ps.exposure = std::clamp(pcfg.filmic_exposure + cs.exposure_bias, ev_min, ev_max);
+  const float filmic_ev = pcfg.filmic_exposure + dn * (pcfg.filmic_exposure_night - pcfg.filmic_exposure);
+  ps.exposure = std::clamp(filmic_ev + cs.exposure_bias, ev_min, ev_max);
   for (int k = 0; k < 4; ++k) {
     ps.exp_keys[k] = keys[k];
     ps.exp_ev[k] = std::clamp(evs[k] + ps.exposure, ev_min, ev_max) - ps.exposure;
@@ -429,6 +430,13 @@ PostSettings build_session_post_settings(const DriveConfig& cfg, bool has_tod, c
   ps.lut_enabled = has_lut;
   ps.lens_flare = false;
   ps.lens_flare_strength = 0.0f;
+
+  if (showroom_mode) {
+    if (const StudioInteriorLighting* studio = active_studio_interior_lighting()) {
+      apply_studio_interior_post(*studio, cfg.exposure_given, ps);
+      return ps;
+    }
+  }
 
   if (has_tod) {
     apply_tod_post_settings(cfg, tod_system, tod_state, zone_blender, is_cockpit, vp, cam_proj, dt_sec, ps);

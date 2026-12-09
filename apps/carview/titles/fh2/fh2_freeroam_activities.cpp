@@ -221,28 +221,6 @@ void drain_fh2_async_world_for_teleport(GameSession& s) {
   s.sys.renderer.wait_idle();
 }
 
-bool try_fh2_retail_hub_spawn(std::string_view hub_name, std::array<double, 3>& out_pos, double& out_heading_rad) {
-  const std::string lo = lower_ascii(hub_name);
-  // Montellino Hub fast-travel paved apron pose (just outside the HORIZON concrete corner,
-  // facing -120.3 deg WSW across the open vineyard crest; matches retail Hub fast-travel exit).
-  if (lo == "montellino" || lo == "montichello") {
-    out_pos = {8885.0, 154.2, -2863.2};
-    out_heading_rad = -2.10;
-    return true;
-  }
-  if (lo == "nice" || lo == "westnice" || lo == "nicemassena") {
-    out_pos = {-344.9, 6.5, -5813.2};
-    out_heading_rad = 1.40;
-    return true;
-  }
-  std::array<float, 3> hpos{};
-  float hhead = 0.0f;
-  if (!world::try_hub_spawn_for_name(hub_name, hpos, &hhead)) return false;
-  out_pos = {double(hpos[0]), double(hpos[1]), double(hpos[2])};
-  out_heading_rad = double(hhead);
-  return true;
-}
-
 double sample_fh2_safe_road_ground_y(const world::ICollisionWorld& col, double x, double z, double ref_y) {
   double hit_y = ref_y;
   if (!col.sample_height(x, z, hit_y) || !std::isfinite(hit_y)) return ref_y;
@@ -412,6 +390,16 @@ void apply_fh2_saved_car_upgrades_and_tune(GameSession& s, const shift::games::f
   u.intake_level = u.exhaust_level = u.camshaft_level = std::min(3, 1 + steps);
   u.clutch_level = u.transmission_level = 3;
   u.tire_compound_level = 1;
+  if (const auto it = gcar->slots.find("Transmission"); it != gcar->slots.end() && it->second > 0) {
+    u.transmission_part_id = it->second;
+  } else if (shift::catalog::CatalogCarUpgrades cu{}; s.catalog->query_car_upgrades(stock_cc->id, cu)) {
+    for (const auto& opt : cu.options) {
+      if (opt.category == shift::catalog::UpgradeCategory::kTransmission && opt.level == u.transmission_level) {
+        u.transmission_part_id = opt.part_id;
+        break;
+      }
+    }
+  }
   apply_fh2_profile_upgrades(u, s.sys.base_params);
   retail_mirror.active_car_upgrades = u;
 }

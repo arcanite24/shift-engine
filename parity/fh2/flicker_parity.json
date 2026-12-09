@@ -1,6 +1,6 @@
 {
   "schema": "shift-engine.flicker-parity.v1",
-  "generated_at": "2026-12-09T02:17:32.892460+00:00",
+  "generated_at": "2026-12-09T06:11:17.520449+00:00",
   "burst_dir": ".local\\truth\\fh2\\reports\\flicker_burst",
   "car": "AUD_R8Plus_13",
   "frame_count": 60,
@@ -8,18 +8,18 @@
     960,
     540
   ],
-  "car_roi_pixels": 323125,
-  "car_roi_flip_rate_pct": 0.3695,
-  "car_roi_flip_p95_pct": 0.8493,
-  "world_roi_flip_rate_pct": 0.2865,
-  "hf_osc_ratio": 0.0913,
-  "median_step_l1": 0.562,
-  "max_step_l1": 6.097,
-  "lod_pop_spikes": 1,
+  "car_roi_pixels": 207459,
+  "car_roi_flip_rate_pct": 0.0832,
+  "car_roi_flip_p95_pct": 0.0979,
+  "world_roi_flip_rate_pct": 0.2208,
+  "hf_osc_ratio": 0.0353,
+  "median_step_l1": 0.807,
+  "max_step_l1": 0.835,
+  "lod_pop_spikes": 0,
   "thresholds": {
     "max_car_flip_pct": 0.15,
     "max_world_flip_pct": 0.3,
     "max_lod_pop_spikes": 0
   },
-  "passed": false
+  "passed": true
 }

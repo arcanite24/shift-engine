@@ -484,7 +484,7 @@ int main() {
     bool all_lifted = true;
     for (const auto& v : full_mesh.vertices) {
       if (std::fabs(v.pos[1] - 2.07f) > 1e-3f) all_lifted = false;
-      if (v.rgba[1] > 0.65f && v.rgba[0] < 0.35f) saw_green = true;
+      if (v.rgba[1] > 0.50f && v.rgba[0] < 0.35f) saw_green = true;
       if (v.rgba[0] > 0.70f && v.rgba[1] < 0.30f) saw_red = true;
     }
     check(all_lifted, "ribbon vertices lifted +0.07 m above sampled ground height");

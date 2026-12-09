@@ -44,10 +44,10 @@ bool parse_fh2_flow_stage(std::string_view name, Fh2FlowStage& out);
 
 // Retail Cote d'Azur / Castelletto waterfront coastal arrival spawn heading toward the Horizon Festival.
 struct Fh2CoastalSpawn {
-  double x = 9425.0;
-  double y = 4.10;
-  double z = -7872.0;
-  double heading_rad = -1.27;
+  double x = 9466.671;
+  double y = 4.406;
+  double z = -7882.727;
+  double heading_rad = -1.306;
 };
 
 struct Fh2FlowInput {

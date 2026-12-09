@@ -2,7 +2,7 @@
   "game": "fh2",
   "name": "Forza Horizon 2 (Xbox 360)",
   "oracle_kind": "recomp",
-  "generated_at": "2026-12-09T03:22:10.392682+00:00",
+  "generated_at": "2026-12-09T07:01:59.994892+00:00",
   "verdict": "BROKEN_STABILITY",
   "headline_pct": 37.84,
   "behavioral_pct": 75.69,
@@ -25,29 +25,46 @@
       },
       "slice1_huracan_arrival": {
         "title": "Slice 1: Skip ToneVideo & Ferry Intro -> Huracan Coastal Arrival Drive",
-        "passed": true,
+        "passed": false,
+        "strict_parity_passed": false,
+        "smoke_passed": true,
+        "verdict": "SMOKE ONLY (PARITY FAIL \u2014 GAPS OPEN)",
         "hard_fails": [],
-        "gate_failures": [],
-        "mean_ms_ssim": 0.4649,
-        "mean_ssim": 0.4845,
-        "mean_delta_e00": 16.75,
-        "audio_score_pct": 66.93,
-        "audio_lufs_delta_db": 0.479,
-        "audio_envelope_corr": 0.6733,
-        "generated_utc": "2026-12-09T00:54:04.163018+00:00"
+        "gate_failures": [
+          "strict_visual_ms_ssim=0.4718 < 0.75",
+          "strict_visual_delta_e00=13.56 > 10.0"
+        ],
+        "smoke_gate_failures": [],
+        "mean_ms_ssim": 0.4718,
+        "mean_ssim": 0.4641,
+        "mean_delta_e00": 13.56,
+        "audio_score_pct": 69.43,
+        "audio_lufs_delta_db": 0.464,
+        "audio_envelope_corr": 0.7351,
+        "audio_max_oct_band_delta_db": 4.467,
+        "generated_utc": "2026-12-09T06:54:51.939361+00:00"
       },
       "slice2_festival_hub": {
         "title": "Slice 2: Saved Profile Reload Continuity -> Sisteron Horizon Hub Approach & Menu",
-        "passed": true,
+        "passed": false,
+        "strict_parity_passed": false,
+        "smoke_passed": true,
+        "verdict": "SMOKE ONLY (PARITY FAIL \u2014 GAPS OPEN)",
         "hard_fails": [],
-        "gate_failures": [],
-        "mean_ms_ssim": 0.4478,
-        "mean_ssim": 0.4518,
-        "mean_delta_e00": 16.2,
-        "audio_score_pct": 67.89,
-        "audio_lufs_delta_db": 0.977,
-        "audio_envelope_corr": 0.7584,
-        "generated_utc": "2026-12-09T00:55:42.252725+00:00"
+        "gate_failures": [
+          "strict_visual_ms_ssim=0.4759 < 0.75",
+          "strict_visual_delta_e00=17.43 > 10.0",
+          "strict_audio_octave_delta=9.49dB > 6.0dB"
+        ],
+        "smoke_gate_failures": [],
+        "mean_ms_ssim": 0.4759,
+        "mean_ssim": 0.4805,
+        "mean_delta_e00": 17.43,
+        "audio_score_pct": 69.68,
+        "audio_lufs_delta_db": 0.464,
+        "audio_envelope_corr": 0.7776,
+        "audio_max_oct_band_delta_db": 9.49,
+        "generated_utc": "2026-12-09T06:52:21.405020+00:00"
       },
       "slice3_championship_race": {
         "title": "Slice 3: Sisteron Citadel Circuit Championship Race 1 Entry -> Grid -> Countdown -> Live 8-Car Race",
@@ -77,16 +94,26 @@
       },
       "slice5_garage_upgrades_swap": {
         "title": "Slice 5: Horizon Hub Garage \u2014 MY CARS Live Swap (1960 Corvette) -> Auto Upgrade C 600 Purchase -> Leave Garage -> Live Sisteron Drive",
-        "passed": true,
+        "passed": false,
+        "strict_parity_passed": false,
+        "smoke_passed": true,
+        "verdict": "SMOKE ONLY (PARITY FAIL \u2014 GAPS OPEN)",
         "hard_fails": [],
-        "gate_failures": [],
-        "mean_ms_ssim": 0.4646,
-        "mean_ssim": 0.4842,
-        "mean_delta_e00": 16.67,
-        "audio_score_pct": 67.42,
-        "audio_lufs_delta_db": 1.051,
-        "audio_envelope_corr": 0.5397,
-        "generated_utc": "2026-12-09T01:21:22.126195+00:00"
+        "gate_failures": [
+          "strict_visual_ms_ssim=0.4625 < 0.75",
+          "strict_visual_delta_e00=16.91 > 10.0",
+          "strict_audio_envelope_corr=0.561 < 0.70",
+          "strict_audio_octave_delta=6.52dB > 6.0dB"
+        ],
+        "smoke_gate_failures": [],
+        "mean_ms_ssim": 0.4625,
+        "mean_ssim": 0.4611,
+        "mean_delta_e00": 16.91,
+        "audio_score_pct": 68.59,
+        "audio_lufs_delta_db": 0.862,
+        "audio_envelope_corr": 0.5607,
+        "audio_max_oct_band_delta_db": 6.517,
+        "generated_utc": "2026-12-09T06:59:32.138632+00:00"
       },
       "slice6_activities_rewind": {
         "title": "Slice 6: Live Freeroam Activities & Rewind \u2014 Nice Massena Fast Travel -> SPEEDCAMERA_004 Speed Trap & Autosave -> High-Speed Y Rewind & A Resume",
@@ -102,10 +129,12 @@
         "generated_utc": "2026-12-09T01:24:52.984325+00:00"
       }
     },
-    "updated_utc": "2026-12-09T01:24:52.984325+00:00",
+    "updated_utc": "2026-12-09T06:59:32.138632+00:00",
     "slices_total": 7,
-    "slices_passed": 7,
-    "pass_rate_pct": 100.0
+    "slices_passed": 0,
+    "pass_rate_pct": 0.0,
+    "slices_smoke_passed": 7,
+    "smoke_pass_rate_pct": 100.0
   },
   "overall_archival_pct": 81.77,
   "overall_measured_pct": 75.69,
@@ -114,7 +143,8 @@
     "p4_visual_render (ms_ssim=0.5718>=0.88, dE00=7.70<=4.0, p05_tile=0.000>=0.65)",
     "p5_ui_ux (mean=0.5836>=0.98, min=0.3510>=0.95, anchor=0.00px<=2.0px)",
     "p6_audio_mix (lufs=0.50dB<=1.5dB, score=74.5%>=90%, env=0.124>=0.85, oct=2.38dB<=3.0dB, cent=29.9%<=15%)",
-    "tier1 (flicker_failed (car_flip=0.3695%<=0.15%, world_flip=0.2865%<=0.3%, spikes=1); audio_not_live_sdl_tap (offline-only audio bypass))"
+    "tier1 (audio_not_live_sdl_tap (offline-only audio bypass))",
+    "live_slices (0/7 passed)"
   ],
   "tiers": {
     "verdict": "BROKEN_STABILITY",
@@ -126,7 +156,6 @@
     "tier0_reasons": [],
     "tier1_passed": false,
     "tier1_reasons": [
-      "flicker_failed (car_flip=0.3695%<=0.15%, world_flip=0.2865%<=0.3%, spikes=1)",
       "audio_not_live_sdl_tap (offline-only audio bypass)"
     ]
   },

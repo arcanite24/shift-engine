@@ -36,11 +36,13 @@ float parse_xml_tag_attr(const std::string& xml_lo, std::string_view tag_lo, std
 void recompute_ibl_ambient(StudioInteriorLighting& out) {
   const auto& m = out.cube_mean;
   const float lum = 0.2125f * m[0] + 0.7154f * m[1] + 0.0721f * m[2];
-  // Match FH1 hub_room.cpp:217-219: cubemap mean radiance enters interior lightmap ambient at 2x gain.
-  constexpr float kGain = 2.0f;
+  // Scale studio ambient gently from retail <LightAmbient> plus a low cubemap fill term so
+  // world_frag.glsl:1862 (`ip.x * (LM + (ao + 0.05) * ambient_color)`) stays a warm workshop
+  // rather than clipping interior walls to pure white at ip.x = 1.0.
   for (size_t k = 0; k < 3u; ++k) {
-    const float raw = out.ibl_ambient_scale * kGain * (lum + (m[k] - lum) * out.ibl_ambient_saturation);
-    out.ibl_ambient[k] = std::clamp(raw, 0.35f, 3.60f);
+    const float cube_c = lum + (m[k] - lum) * out.ibl_ambient_saturation;
+    const float raw = out.ambient[k] + cube_c * 0.14f;
+    out.ibl_ambient[k] = std::clamp(raw, 0.03f, 0.24f);
   }
 }
 
@@ -165,7 +167,10 @@ world::TodState build_studio_interior_tod(const StudioInteriorLighting& studio) 
   t.sun_color = {0.0f, 0.0f, 0.0f};
   t.hl_top = studio.hemi_top;
   t.hl_bottom = studio.hemi_bottom;
-  t.ambient_color = studio.ibl_ambient;
+  for (size_t k = 0; k < 3u; ++k) {
+    t.ambient_color[k] = studio.parsed_xml ? std::clamp(studio.ambient[k] + studio.ibl_ambient[k] * 0.45f, 0.03f, 0.20f)
+                                           : std::clamp(studio.ibl_ambient[k], 0.03f, 0.24f);
+  }
   for (size_t k = 0; k < 3u; ++k) {
     t.car_sun_color[k] = std::max(studio.car_key[k] * 1.15f, 0.58f);
     t.car_hl_top[k] = std::max(studio.cube_mean[k] * 0.90f, 0.34f);

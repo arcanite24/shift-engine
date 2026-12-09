@@ -14,6 +14,7 @@
 #include "shift/vfs/vfs.h"
 #include "titles/shared/vfs_carbin_bake.h"
 #include "titles/shared/world_backend_render_source.h"
+#include "world/open_world_async_streamer.h"
 #include "world/world_backend.h"
 
 namespace carview {
@@ -29,15 +30,19 @@ bool SceneHost::upload_environment_cubemap(const shift::vfs::VirtualFileSystem& 
                                            const world::SkyLightingSample& /*sky*/, std::string& error) {
   has_xpr_cubemap_ = false;
   if (!primary_ || cubemap_vpath.empty()) return true;
+  (void)parse_studio_track_settings_from_vfs(vfs, cubemap_vpath, studio_lighting_);
   std::vector<uint8_t> raw;
-  if (!vfs.read_file(cubemap_vpath, raw) || raw.empty()) return true;
+  if (!vfs.read_file(cubemap_vpath, raw) || raw.empty()) {
+    if (showroom_interior_) set_active_studio_interior_lighting(&studio_lighting_);
+    return true;
+  }
   fh1::XprCubemap xpr{};
   std::string xerr;
   if (!fh1::decode_xpr_cubemap(raw, xpr, &xerr) || xpr.size == 0 || (xpr.size & (xpr.size - 1u)) != 0u) {
+    if (showroom_interior_) set_active_studio_interior_lighting(&studio_lighting_);
     return true;
   }
   if (!primary_->upload_environment_faces(xpr.size, xpr.faces, error)) return false;
-  (void)parse_studio_track_settings_from_vfs(vfs, cubemap_vpath, studio_lighting_);
   update_studio_cubemap_mean(xpr.faces, studio_lighting_);
   if (showroom_interior_) set_active_studio_interior_lighting(&studio_lighting_);
   has_xpr_cubemap_ = true;
@@ -65,6 +70,8 @@ bool SceneHost::upload_world(const world::IWorldBackend& backend, const world::M
   world_chunk_count_ = std::max<size_t>(wt.materials.size(), wt.positions.empty() ? 0u : 1u);
   if (!primary_->set_world(wt, error)) return false;
   primary_->set_world_glows(collect_world_light_glows(this, world_origin_x_, world_origin_z_));
+  world_glows_synced_ = false;
+  last_streamed_glow_gen_ = world::streamed_pgeo_extras_generation();
   overlay_.set_event_balloons(showroom_interior_ ? std::vector<EventBalloonGpuPose>{}
                                                  : collect_world_event_balloons(this));
   return true;

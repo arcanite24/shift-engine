@@ -24,7 +24,10 @@ class Renderer;
 
 struct MultiGameParityFrame {
   float vp[16]{};
+  double vp_d[16]{};
   std::array<float, 3> eye{0.0f, 0.0f, 0.0f};
+  std::array<double, 3> eye_d{0.0, 0.0, 0.0};
+  bool has_vp_d = false;
   bool is_cockpit = false;
   bool hide_hud = false;
   std::string cam_name;

@@ -16,13 +16,9 @@ namespace {
 
 struct DrivingLineAnchor {
   bool active = false;
+  uint32_t driving_line_count = 0;
   bool has_anchor = false;
-  double prev_wx = 0.0;
-  double prev_wz = 0.0;
-  double ref_wx = 0.0;
-  double ref_wz = 0.0;
-  double ref_s = 0.0;
-  double base_s = 0.0;
+  double prev_wx = 0.0, prev_wz = 0.0, ref_wx = 0.0, ref_wz = 0.0, ref_s = 0.0, base_s = 0.0;
 };
 
 std::unordered_map<const Showroom*, DrivingLineAnchor>& driving_line_anchors() {
@@ -52,37 +48,33 @@ void Showroom::set_world_overlay(std::span<const WorldVertex> triangles) {
 
   auto& anchor = driving_line_anchors()[this];
   anchor.active = false;
-  if (tri_n < 6 || (tri_n % 6) != 0) {
+  anchor.driving_line_count = 0;
+  if (tri_n < 6) {
     anchor.has_anchor = false;
     return;
   }
-  // Detect driving/braking line quad strip emitted by drive::build_driving_line_mesh:
-  // each quad is (al, ar, br, al, br, bl). When explicit spline UVs (uv0.x = +-1,
-  // uv0.y = continuous arc length s) are already supplied, keep exact lift & UVs
-  // without heuristic anchor tracking or kLiftDropM cancellation.
-  const auto& v0 = overlay_cpu_[0];
-  const auto& v1 = overlay_cpu_[1];
-  const auto& v2 = overlay_cpu_[2];
-  const auto& v3 = overlay_cpu_[3];
-  const auto& v4 = overlay_cpu_[4];
-  const bool is_quad_strip = same_pos3(v0.position, v3.position) && same_pos3(v2.position, v4.position);
-  if (is_quad_strip && std::fabs(v0.uv0[0] + 1.0f) < 1e-3f && std::fabs(v1.uv0[0] - 1.0f) < 1e-3f) {
+  auto is_dl_quad = [&](size_t b) {
+    return same_pos3(overlay_cpu_[b].position, overlay_cpu_[b + 3].position) &&
+           same_pos3(overlay_cpu_[b + 2].position, overlay_cpu_[b + 4].position) &&
+           std::fabs(overlay_cpu_[b].uv0[0] + 1.0f) < 1e-3f && std::fabs(overlay_cpu_[b + 1].uv0[0] - 1.0f) < 1e-3f;
+  };
+  size_t dl_quads = 0;
+  while (dl_quads * 6 + 6 <= tri_n && is_dl_quad(dl_quads * 6)) ++dl_quads;
+  if (dl_quads > 0) {
     anchor.active = true;
+    anchor.driving_line_count = uint32_t(dl_quads * 6);
     anchor.has_anchor = false;
-    const size_t quad_count = tri_n / 6;
-    for (size_t q = 0; q < quad_count; ++q) {
+    for (size_t q = 0; q < dl_quads; ++q) {
       const size_t base = q * 6;
-      const float p_a = float(q) / float(quad_count);
-      const float p_b = float(q + 1) / float(quad_count);
-      overlay_cpu_[base + 0].uv1[0] = p_a;
-      overlay_cpu_[base + 1].uv1[0] = p_a;
-      overlay_cpu_[base + 2].uv1[0] = p_b;
-      overlay_cpu_[base + 3].uv1[0] = p_a;
-      overlay_cpu_[base + 4].uv1[0] = p_b;
-      overlay_cpu_[base + 5].uv1[0] = p_b;
+      const float p_a = float(q) / float(dl_quads), p_b = float(q + 1) / float(dl_quads);
+      overlay_cpu_[base + 0].uv1[0] = overlay_cpu_[base + 1].uv1[0] = overlay_cpu_[base + 3].uv1[0] = p_a;
+      overlay_cpu_[base + 2].uv1[0] = overlay_cpu_[base + 4].uv1[0] = overlay_cpu_[base + 5].uv1[0] = p_b;
     }
     return;
   }
+  const auto& v0 = overlay_cpu_[0];
+  const bool is_quad_strip = (tri_n % 6) == 0 && same_pos3(v0.position, overlay_cpu_[3].position) &&
+                             same_pos3(overlay_cpu_[2].position, overlay_cpu_[4].position);
   if (!is_quad_strip || v0.uv0[0] != 0.0f || v0.uv0[1] != 0.0f) {
     anchor.has_anchor = false;
     return;
@@ -216,6 +208,7 @@ void Showroom::set_world_overlay(std::span<const WorldVertex> triangles) {
   anchor.prev_wz = wz0;
   anchor.has_anchor = true;
   anchor.active = true;
+  anchor.driving_line_count = overlay_count_;
 
   auto seat_edge = [&](WorldVertex& left, WorldVertex& right) {
     left.position[1] -= kLiftDropM;
@@ -1543,27 +1536,32 @@ void Showroom::record_world_blended(VkCommandBuffer cmd) {
   }
   if (overlay_count_ >= 3 && overlay_buf_.ready() && world_alpha_ && world_white_set_) {
     const auto it_anchor = driving_line_anchors().find(this);
-    const bool is_driving_line = it_anchor != driving_line_anchors().end() && it_anchor->second.active;
+    const uint32_t dl_n = (it_anchor != driving_line_anchors().end() && it_anchor->second.active)
+                              ? std::min(it_anchor->second.driving_line_count, overlay_count_)
+                              : 0u;
     vkCmdBindVertexBuffers(cmd, 0, 1, &overlay_buf_.buf.buffer, &overlay_vb_offset_);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_alpha_);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_pipeline_layout_, 1, 1, &world_white_set_, 0,
                             nullptr);
     const float sign = r_.reverse_z() ? 1.0f : -1.0f;
-    const float bias_scale = is_driving_line ? 1.5f : 1.0f;
-    vkCmdSetDepthBias(cmd, sign * kDecalBiasConstant * bias_scale, 0.0f, sign * kDecalBiasSlope * bias_scale);
     ShowroomPush push{};
     std::memcpy(push.model, world_transform_, sizeof push.model);
     std::memcpy(push.uv0, world_sun_, sizeof push.uv0);
-    push.uv0[3] = 2.0f;  // swap = none (world_frag.glsl reads draw.sun.w)
+    push.uv0[3] = 2.0f;
     std::memcpy(push.uv1, world_up_, sizeof push.uv1);
     push.tint[0] = push.tint[1] = push.tint[2] = push.tint[3] = 1.0f;
-    push.params[0] = 2.0f;                           // kAlpha
-    push.params[1] = 1024.0f;                        // kFlagUnlitVertexColor
-    push.params[2] = 0.0f;                           // near world (must NOT be >0.5 or world_vert pushes >=550m as UberLOD)
-    push.params[3] = is_driving_line ? 2.0f : 1.0f;  // 2.0 enables FH1 3D chevron driving-line shader
-    vkCmdPushConstants(cmd, world_pipeline_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
-                       sizeof(ShowroomPush), &push);
-    vkCmdDraw(cmd, overlay_count_, 1, 0, 0);
+    push.params[0] = 2.0f;
+    push.params[1] = 1024.0f;
+    push.params[2] = 0.0f;
+    auto emit_overlay = [&](uint32_t first, uint32_t count, float bias_scale, float mode) {
+      vkCmdSetDepthBias(cmd, sign * kDecalBiasConstant * bias_scale, 0.0f, sign * kDecalBiasSlope * bias_scale);
+      push.params[3] = mode;
+      vkCmdPushConstants(cmd, world_pipeline_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+                         sizeof(ShowroomPush), &push);
+      vkCmdDraw(cmd, count, 1, first, 0);
+    };
+    if (dl_n >= 3u) emit_overlay(0u, dl_n, 1.5f, 2.0f);
+    if (overlay_count_ > dl_n) emit_overlay(dl_n, overlay_count_ - dl_n, 1.0f, 1.0f);
     vkCmdSetDepthBias(cmd, 0.0f, 0.0f, 0.0f);
   }
 }

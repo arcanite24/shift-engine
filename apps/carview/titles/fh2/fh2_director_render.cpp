@@ -155,12 +155,10 @@ void Fh2SessionDirector::augment_audio_telemetry(const GameSession& s, audio::Li
 }
 
 PostCalibrationFn Fh2SessionDirector::post_calibration_fn(const GameSession& /*s*/) const {
-  return apply_fh2_retail_render_calibration;
+  return {};
 }
 
-void Fh2SessionDirector::calibrate_tod_state(world::TodState& tod_state) const {
-  apply_fh2_retail_tod_lighting(tod_state);
-}
+void Fh2SessionDirector::calibrate_tod_state(world::TodState& /*tod_state*/) const {}
 
 void Fh2SessionDirector::augment_ui_view_model(const GameSession& s, shift::ui::UiViewModel& vm,
                                                double /*sim_time_s*/) const {
@@ -593,10 +591,9 @@ void Fh2SessionDirector::render_post_hud_overlays(GameSession& s, double anim_ti
   const bool in_arrival =
       boot_flow_.enabled() && boot_flow_.controller().stage() == shift::games::fh2::Fh2FlowStage::kHuracanArrivalDrive;
   const double arrival_el = in_arrival ? boot_flow_.controller().snapshot().stage_elapsed_s : 99.0;
-  if (in_arrival && arrival_el < 2.60) {
-    // Retail FH2 fades smoothly from black onto the Castelletto crosswalk Huracan (~luma 10-15 at t=21.5s).
-    const float fade_t = std::clamp(float((arrival_el - 1.55) / 1.05), 0.0f, 1.0f);
-    const float alpha01 = 0.87f * (1.0f - fade_t * fade_t);
+  if (in_arrival && arrival_el < 1.10) {
+    const float fade_t = std::clamp(float(arrival_el / 1.10), 0.0f, 1.0f);
+    const float alpha01 = 0.85f * (1.0f - fade_t * fade_t);
     const uint8_t a = static_cast<uint8_t>(std::clamp(std::lround(alpha01 * 255.0f), 0l, 255l));
     if (a > 0u) {
       out_ui.rect(0.0f, 0.0f, float(std::max<uint32_t>(1u, fb_w)), float(std::max<uint32_t>(1u, fb_h)),

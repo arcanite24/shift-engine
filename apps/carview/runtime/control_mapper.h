@@ -111,7 +111,7 @@ class MultiGameInputHost {
   int8_t stick_nav_y_ = 0;
   uint8_t last_hat_value_ = 0;
   int steering_mode_ = 1;
-  drive::ControlDeadzones deadzones_{0.15, 0.95, 0.05, 0.90, 0.05, 0.90};
+  drive::ControlDeadzones deadzones_{};
   uint64_t last_sample_ns_ = 0;
 };
 

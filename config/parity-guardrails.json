@@ -4,7 +4,7 @@
     "min_mean_ms_ssim": 0.75,
     "max_mean_delta_e00": 10.0,
     "max_lufs_delta_db": 3.0,
-    "min_audio_envelope_corr": 0.70,
+    "min_audio_envelope_corr": 0.7,
     "max_audio_octave_delta_db": 6.0
   },
   "freeze_new_fh2_slices_below_tier2": true,
@@ -12,12 +12,12 @@
   "title_glue_budgets": {
     "apps/carview/titles/fh2": {
       "max_files": 49,
-      "max_loc": 19757,
+      "max_loc": 19630,
       "forbid_new_files": true
     },
     "games/fh2": {
       "max_files": 34,
-      "max_loc": 12435,
+      "max_loc": 12428,
       "forbid_new_files": false
     }
   },

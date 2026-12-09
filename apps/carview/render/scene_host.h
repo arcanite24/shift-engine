@@ -73,7 +73,8 @@ class SceneHost {
 
   void set_frame_state(const float view_proj[16], const std::array<float, 3>& eye, const world::SkyLightingSample& sky,
                        std::span<const GpuCarPose> cars, const world::TodState* tod_state = nullptr,
-                       float real_time_sec = 0.0f);
+                       float real_time_sec = 0.0f, const double* view_proj_d = nullptr,
+                       const std::array<double, 3>* eye_d = nullptr);
 
   bool update_cockpit_gauge_3d(const CockpitGaugeQuadPose& quad, std::span<const uint8_t> rgba, uint32_t w, uint32_t h);
   void clear_cockpit_gauge_3d();
@@ -93,6 +94,7 @@ class SceneHost {
   bool init_spectator_atlas(const world::SpectatorCatalog& cat, std::string& error);
   void set_spectator_mesh(std::span<const world::SpectatorVertex> verts,
                           std::span<const std::array<float, 4>> shadow_discs);
+  void set_pgeo_instances(const std::vector<world::AnimatedPgeoInstance>& instances);
   void set_debris_mesh(std::span<const world::DebrisVertex> tris);
 
   bool load_showcase_pgeo_model(const shift::vfs::VirtualFileSystem& vfs, std::string_view pgeo_stem,
@@ -123,7 +125,8 @@ class SceneHost {
   bool set_car_livery_rgba(size_t asset_index, std::span<const uint8_t> rgba, uint32_t width, uint32_t height,
                            std::string& error);
   void clear_car_livery(size_t asset_index);
-  void set_player_body_paint(size_t asset_index, const std::array<float, 3>& rgb);
+  void set_player_body_paint(size_t asset_index, const std::array<float, 3>& rgb,
+                             cars::PaintFinish finish = cars::PaintFinish::kMetallic);
   bool has_car_livery(size_t asset_index) const {
     return asset_index < cars_.size() && cars_[asset_index].has_custom_livery;
   }
@@ -162,6 +165,7 @@ class SceneHost {
     uint32_t custom_livery_h = 0;
     bool has_body_paint_override = false;
     std::array<float, 3> body_paint_rgb{0.92f, 0.80f, 0.10f};
+    cars::PaintFinish body_paint_finish = cars::PaintFinish::kMetallic;
   };
 
   bool register_car_bakes(cars::bake::Bake car, cars::bake::Bake wheel, cars::bake::Bake tyre,
@@ -195,6 +199,8 @@ class SceneHost {
   bool showroom_interior_ = false;
   bool has_xpr_cubemap_ = false;
   bool vfx_initialized_ = false;
+  bool world_glows_synced_ = false;
+  uint64_t last_streamed_glow_gen_ = 0u;
   struct AsyncWorldState;
   std::shared_ptr<AsyncWorldState> async_world_;
   bool mirror_enabled_ = false;

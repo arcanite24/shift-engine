@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdio>
 
+#include "drive/driving_line.h"
 #include "runtime/replay_internal.h"
 #include "shift/core/string_utils.h"
 
@@ -156,38 +157,13 @@ struct RibbonSampleNode {
 
 std::array<float, 4> evaluate_ribbon_rgba(double speed, const RibbonSampleNode& n, double behind_m, double lookahead,
                                           SuggestedLineMode mode) {
-  const double ratio = speed / std::max(1.0, n.target_v);
-  float r = 0.10f, g = 0.88f, b = 0.22f;
-  if (ratio > 0.88 && ratio < 0.965) {
-    const float t = static_cast<float>((ratio - 0.88) / (0.965 - 0.88));
-    r = lerp_f(0.10f, 0.98f, t);
-    g = lerp_f(0.88f, 0.84f, t);
-    b = lerp_f(0.22f, 0.08f, t);
-  } else if (ratio >= 0.965 && ratio < 1.05) {
-    const float t = static_cast<float>((ratio - 0.965) / (1.05 - 0.965));
-    r = lerp_f(0.98f, 0.96f, t);
-    g = lerp_f(0.84f, 0.14f, t);
-    b = lerp_f(0.08f, 0.10f, t);
-  } else if (ratio >= 1.05) {
-    r = 0.96f;
-    g = 0.14f;
-    b = 0.10f;
-  }
-
-  double mod_s = std::fmod(n.abs_s, 6.0);
-  if (mod_s < 0.0) mod_s += 6.0;
-  const float chevron = 0.86f + 0.14f * (0.5f + 0.5f * std::cos(static_cast<float>(mod_s / 6.0) * kTwoPiF));
-  r = std::clamp(r * chevron, 0.0f, 1.0f);
-  g = std::clamp(g * chevron, 0.0f, 1.0f);
-  b = std::clamp(b * chevron, 0.0f, 1.0f);
-
+  const drive::DrivingLineMode dl_mode =
+      (mode == SuggestedLineMode::kBrakingOnly) ? drive::DrivingLineMode::kBrakingOnly : drive::DrivingLineMode::kFull;
+  const drive::DrivingLineColor col = drive::driving_line_color(n.target_v, speed, dl_mode);
   const float fade_in = smoothstep_f(static_cast<float>((n.rel_s + behind_m) / 12.0));
   const float fade_out = smoothstep_f(static_cast<float>((lookahead - n.rel_s) / 35.0));
-  float alpha = 0.88f * fade_in * fade_out;
-  if (mode == SuggestedLineMode::kBrakingOnly) {
-    alpha = (ratio <= 0.88) ? 0.0f : (alpha * smoothstep_f(static_cast<float>((ratio - 0.88) / 0.04)));
-  }
-  return {r, g, b, alpha};
+  const float alpha = (float(col.a) / 255.0f) * fade_in * fade_out;
+  return {float(col.r) / 255.0f, float(col.g) / 255.0f, float(col.b) / 255.0f, alpha};
 }
 
 }  // namespace
@@ -368,7 +344,7 @@ RacingLineMesh build_3d_racing_line_ribbon(const race::IRacingLineProvider& line
   for (size_t i = 0; i + 1 < visible_count; ++i) {
     if (mode == SuggestedLineMode::kBrakingOnly && node_alpha[i] <= 1e-4f && node_alpha[i + 1] <= 1e-4f) continue;
     const uint32_t base = static_cast<uint32_t>(i * 2);
-    mesh.indices.insert(mesh.indices.end(), {base, base + 1, base + 2, base + 1, base + 3, base + 2});
+    mesh.indices.insert(mesh.indices.end(), {base, base + 1, base + 3, base, base + 3, base + 2});
   }
   return mesh;
 }
