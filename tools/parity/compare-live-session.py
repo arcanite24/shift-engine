@@ -909,6 +909,24 @@ def evaluate_session_comparison(
         )
         video_cmp["side_by_side_mp4"] = str(stitched) if stitched else None
 
+    trace_diff: dict[str, Any] | None = None
+    o_trace_p = Path(oracle_meta["trace_jsonl"]) if oracle_meta.get("trace_jsonl") else None
+    s_tel_p = Path(shift_meta["telemetry_jsonl"]) if shift_meta.get("telemetry_jsonl") else None
+    if (o_trace_p and o_trace_p.is_file()) or (s_tel_p and s_tel_p.is_file()):
+        try:
+            diff_trace_mod = _load_sibling_module("_cls_diff_trace", "diff-trace.py")
+            trace_diff = diff_trace_mod.analyze_traces(
+                o_trace_p if (o_trace_p and o_trace_p.is_file()) else None,
+                s_tel_p if (s_tel_p and s_tel_p.is_file()) else None,
+                timeline.get("checkpoints", []),
+                oracle_t0_offset_s=float(oracle_meta.get("boot_s", 0.0) or 0.0),
+            )
+            (report_dir / "oracle_trace_summary.json").write_text(
+                json.dumps(trace_diff, indent=2) + "\n", encoding="utf-8"
+            )
+        except Exception as exc:
+            trace_diff = {"error": str(exc)}
+
     smoke_passed = len(hard_fails) == 0 and len(smoke_gate_failures) == 0
     strict_parity_passed = len(hard_fails) == 0 and len(strict_gate_failures) == 0
     verdict_label = (
@@ -940,6 +958,7 @@ def evaluate_session_comparison(
         },
         "audio": audio_cmp,
         "video": video_cmp,
+        "trace_diff": trace_diff,
         "checkpoints": checkpoint_results,
         "oracle_run": oracle_meta,
         "shift_run": shift_meta,
@@ -1038,6 +1057,29 @@ def render_side_by_side_html(summary: dict[str, Any], out_dir: Path) -> Path:
             "</tr></table>"
         )
 
+    trace_html = ""
+    td = summary.get("trace_diff")
+    if isinstance(td, dict) and not td.get("error"):
+        traj = td.get("trajectory") or {}
+        xz = traj.get("pos_err_xz_m") or {}
+        sp = traj.get("speed_err_kmh") or {}
+        spawn = td.get("first_paired_spawn") or {}
+        assets = td.get("oracle_assets_opened") or {}
+        trace_html = (
+            "<section class='card'><h2 style='margin-top:0'>White-Box Oracle Trace &amp; Trajectory Diff</h2>"
+            "<table class='kv'><tr>"
+            f"<th>Spawn &Delta;XZ</th><td>{spawn.get('spawn_err_xz_m', 'n/a')} m</td>"
+            f"<th>Mean &Delta;XZ</th><td>{xz.get('mean', 'n/a')} m</td>"
+            f"<th>Max &Delta;XZ</th><td>{xz.get('max', 'n/a')} m</td>"
+            f"<th>Mean &Delta;Speed</th><td>{sp.get('mean', 'n/a')} km/h</td>"
+            f"<th>Oracle ToD Hour</th><td>{spawn.get('oracle_tod_hour', 'n/a')}</td>"
+            f"<th>World/UI/Audio Files Opened</th><td>"
+            f"{(assets.get('world_pvs_props') or {}).get('count', 0)} / "
+            f"{(assets.get('ui4_scenes') or {}).get('count', 0)} / "
+            f"{(assets.get('audio_banks') or {}).get('count', 0)}</td>"
+            "</tr></table></section>"
+        )
+
     doc = f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <title>Live Session Parity — {html.escape(summary['slice_id'])}</title>
@@ -1082,6 +1124,7 @@ audio{{width:100%;margin-top:6px}}
   </tr></table>
 </section>
 {issues_html}
+{trace_html}
 <section class="card"><h2 style="margin-top:0">Side-by-Side Live Audio</h2>{audio_players}{audio_table}</section>
 {video_html}
 {''.join(cp_blocks)}
@@ -1363,12 +1406,15 @@ def main(argv: list[str] | None = None) -> int:
 
     pad = OraclePadBridge("Local\\FH2OraclePad")
     try:
-        # 1. Run Oracle (lavender_shift.exe).
+        # 1. Run Oracle (lavender_shift.exe) with white-box runtime tracer enabled.
+        oracle_work.mkdir(parents=True, exist_ok=True)
+        oracle_trace_jsonl = oracle_work / "oracle_trace.jsonl"
         oracle_cmd = [
             str(oracle_exe),
             f"--game_data_root={args.disc_dir}",
             f"--update_data_root={args.update_dir}",
             f"--user_data_root={oracle_user}",
+            f"--lavender_oracle_trace={oracle_trace_jsonl}",
             "--xex_apply_patches=true",
             "--gpu_backend=vulkan",
             "--xam_xstudio_request_unsupported=true",
@@ -1388,6 +1434,7 @@ def main(argv: list[str] | None = None) -> int:
             record_video=not args.no_video,
             video_fps=args.video_fps,
         )
+        oracle_meta["trace_jsonl"] = str(oracle_trace_jsonl)
 
         # 2. Run Live Windowed Shift Engine (carview.exe) with identical Local\FH2OraclePad timeline.
         shift_tap_wav = shift_work / "shift_sdl_tap.wav"
