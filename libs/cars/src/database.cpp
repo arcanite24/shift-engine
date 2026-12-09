@@ -56,7 +56,7 @@ bool read_member(const fs::path& archive_path, const std::string& member, std::v
 
 // Loads bytes as an in-memory database under `schema` ("main" or an
 // attached name). sqlite takes ownership of a copy.
-bool deserialize(sqlite3* db, const char* schema, const std::vector<uint8_t>& bytes, std::string* error) {
+bool deserialize(sqlite3* db, const char* schema, std::span<const uint8_t> bytes, std::string* error) {
   auto* copy = static_cast<unsigned char*>(sqlite3_malloc64(bytes.size()));
   if (!copy) return false;
   std::memcpy(copy, bytes.data(), bytes.size());
@@ -153,37 +153,22 @@ struct Merged {
 };
 
 bool table_has_unique_key(sqlite3* db, const std::string& table) {
-  {
+  auto scan = [&](const std::string& pragma, int col, bool gt_zero) {
     sqlite3_stmt* st = nullptr;
-    const std::string sql = "PRAGMA main.table_info(" + quote(table) + ")";
-    if (sqlite3_prepare_v2(db, sql.c_str(), -1, &st, nullptr) == SQLITE_OK) {
-      bool has_pk = false;
-      while (sqlite3_step(st) == SQLITE_ROW) {
-        if (sqlite3_column_int(st, 5) > 0) {
-          has_pk = true;
-          break;
-        }
+    const std::string sql = "PRAGMA main." + pragma + "(" + quote(table) + ")";
+    if (sqlite3_prepare_v2(db, sql.c_str(), -1, &st, nullptr) != SQLITE_OK) return false;
+    bool found = false;
+    while (sqlite3_step(st) == SQLITE_ROW) {
+      const int v = sqlite3_column_int(st, col);
+      if (gt_zero ? (v > 0) : (v != 0)) {
+        found = true;
+        break;
       }
-      sqlite3_finalize(st);
-      if (has_pk) return true;
     }
-  }
-  {
-    sqlite3_stmt* st = nullptr;
-    const std::string sql = "PRAGMA main.index_list(" + quote(table) + ")";
-    if (sqlite3_prepare_v2(db, sql.c_str(), -1, &st, nullptr) == SQLITE_OK) {
-      bool has_unique = false;
-      while (sqlite3_step(st) == SQLITE_ROW) {
-        if (sqlite3_column_int(st, 2) != 0) {
-          has_unique = true;
-          break;
-        }
-      }
-      sqlite3_finalize(st);
-      if (has_unique) return true;
-    }
-  }
-  return false;
+    sqlite3_finalize(st);
+    return found;
+  };
+  return scan("table_info", 5, true) || scan("index_list", 2, false);
 }
 
 std::vector<std::string> natural_key_columns(const std::string& table, const std::vector<std::string>& shared) {
@@ -617,10 +602,6 @@ std::vector<double> samples_of(const Query& q, const char* count_column, const s
   return samples;
 }
 
-}  // namespace
-
-namespace {
-
 bool is_xml_tag_delim(char c) {
   return c == ' ' || c == '>' || c == '/' || c == '\t' || c == '\r' || c == '\n';
 }
@@ -992,6 +973,22 @@ bool PartsDb::open(const Install& install, std::string* error) {
   if (!open_merged(install, impl->merged, error)) return false;
   for (const auto& p : install.packages)
     if (p.puboffer >= 0) impl->offers[p.puboffer] |= p.licence_mask;
+  impl_ = std::move(impl);
+  return true;
+}
+
+bool PartsDb::open_sqlite_bytes(std::span<const uint8_t> db_bytes, std::string* error) {
+  if (db_bytes.empty()) {
+    if (error) *error = "empty sqlite buffer";
+    return false;
+  }
+  auto impl = std::make_unique<Impl>();
+  if (sqlite3_open_v2(":memory:", &impl->merged.db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_MEMORY | SQLITE_OPEN_NOMUTEX,
+                      nullptr) != SQLITE_OK) {
+    if (error) *error = "sqlite3_open_v2 failed";
+    return false;
+  }
+  if (!deserialize(impl->merged.db, "main", db_bytes, error)) return false;
   impl_ = std::move(impl);
   return true;
 }

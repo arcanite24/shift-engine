@@ -772,7 +772,7 @@ if(SHIFT_BUILD_CARVIEW)
     ../apps/carview/titles/fh2/fh2_tach_and_map.cpp
     ../apps/carview/runtime/control_mapper.cpp)
   target_include_directories(multi_game_ui4_tests PRIVATE ../apps/carview)
-  target_link_libraries(multi_game_ui4_tests PRIVATE carview_render shift_ui shift_vfs shift_forzatech360)
+  target_link_libraries(multi_game_ui4_tests PRIVATE carview_render shift_ui shift_vfs shift_forzatech360 shift_game_fh2)
   if(MSVC)
     target_compile_options(multi_game_ui4_tests PRIVATE /W4)
   else()
@@ -923,8 +923,7 @@ if(SHIFT_BUILD_CARVIEW)
   add_executable(fh2_road_gameplay_test fh2_road_gameplay_test.cpp
     ../apps/carview/runtime/open_world_traffic_host.cpp
     ../apps/carview/runtime/open_world_traffic_poses.cpp
-    ../apps/carview/titles/fh2/fh2_head_to_head.cpp
-    ../apps/carview/titles/fh2/fh2_skill_chain.cpp)
+    ../apps/carview/titles/fh2/fh2_head_to_head.cpp)
   target_include_directories(fh2_road_gameplay_test PRIVATE ../apps/carview)
   target_link_libraries(fh2_road_gameplay_test PRIVATE shift_drive shift_race shift_traffic shift_freeroam shift_world shift_core)
   if(MSVC)

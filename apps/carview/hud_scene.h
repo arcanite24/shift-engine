@@ -43,7 +43,7 @@ struct NodeOverride {
   std::optional<uint32_t> tint;        // replaces material colour (models) or text colour
   std::optional<std::string> texture;  // overrides model's main texture key
   std::optional<float> visible_width;  // overrides 2-tex crop width (canvas px)
-  float dx = 0.0f, dy = 0.0f;          // additional canvas px offset (propagates to descendants)
+  float dx = 0.0f, dy = 0.0f, dz = 0.0f;  // additional canvas/Z offset (propagates to descendants)
   // Extra rotation in radians (scene y up: counter-clockwise), added to the
   // node's and its descendants' own angles; each turns about its own centre
   // (a text about its anchor).

@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "cars/physics.h"
 #include "games/fh2/fh2_session.h"
 #include "garage/garage.h"
 #include "shift/catalog/pi_bands.h"
@@ -203,6 +204,61 @@ void test_auto_upgrade_math_corvette_d486_to_c599() {
   CHECK(cost == 45800);
 }
 
+void test_parts_db_open_sqlite_bytes_and_load_class_bands() {
+  cars::PartsDb empty_db;
+  std::string err;
+  CHECK(!empty_db.open_sqlite_bytes({}, &err));
+  CHECK(!empty_db.is_open());
+
+  auto check_bands = [](const char* ddl) {
+    sqlite3* raw_db = nullptr;
+    CHECK(sqlite3_open(":memory:", &raw_db) == SQLITE_OK && raw_db != nullptr);
+    CHECK(sqlite3_exec(raw_db, ddl, nullptr, nullptr, nullptr) == SQLITE_OK);
+    sqlite3_int64 sz = 0;
+    unsigned char* raw = sqlite3_serialize(raw_db, "main", &sz, 0);
+    CHECK(raw != nullptr && sz > 0);
+    std::vector<uint8_t> bytes(raw, raw + size_t(sz));
+    sqlite3_free(raw);
+    sqlite3_close(raw_db);
+
+    cars::PartsDb pdb;
+    std::string perr;
+    CHECK(pdb.open_sqlite_bytes(bytes, &perr));
+    CHECK(pdb.is_open());
+
+    std::vector<garage::ClassBand> bands;
+    CHECK(garage::load_class_bands(pdb, bands, &perr));
+    CHECK(bands.size() == 7u);
+    static constexpr const char* kExpected[7] = {"D", "C", "B", "A", "S1", "S2", "X"};
+    for (size_t i = 0; i < 7u && i < bands.size(); ++i) CHECK(bands[i].name == kExpected[i]);
+    CHECK(garage::class_of(0.506257, bands) == 0);
+    CHECK(garage::shown_index(0.506257, bands) == 486);
+    CHECK(garage::class_of(0.9319, bands) == 5);
+    CHECK(garage::shown_index(0.9319, bands) == 956);
+  };
+
+  check_bands(
+      "CREATE TABLE CarClasses (Id INT, MaxPerformanceIndex REAL, MaxDisplayPerformanceIndex INT, "
+      "BadgeTexturePathPrefix TEXT);"
+      "INSERT INTO CarClasses VALUES (0, 0.525628, 500, 'CLASS_D');"
+      "INSERT INTO CarClasses VALUES (1, 0.584622, 600, 'CLASS_C');"
+      "INSERT INTO CarClasses VALUES (2, 0.659986, 700, 'CLASS_B');"
+      "INSERT INTO CarClasses VALUES (3, 0.748432, 800, 'CLASS_A');"
+      "INSERT INTO CarClasses VALUES (4, 0.848113, 900, 'CLASS_S1');"
+      "INSERT INTO CarClasses VALUES (5, 0.997086, 998, 'CLASS_S2');"
+      "INSERT INTO CarClasses VALUES (6, 1.000000, 999, 'CLASS_X');");
+
+  check_bands(
+      "CREATE TABLE CarClasses (Id INT, MaxPerformanceIndex REAL, MaxDisplayPerformanceIndex INT);"
+      "INSERT INTO CarClasses VALUES (0, 0.525628, 500);"
+      "INSERT INTO CarClasses VALUES (1, 0.584622, 600);"
+      "INSERT INTO CarClasses VALUES (2, 0.659986, 700);"
+      "INSERT INTO CarClasses VALUES (3, 0.748432, 800);"
+      "INSERT INTO CarClasses VALUES (4, 0.848113, 900);"
+      "INSERT INTO CarClasses VALUES (5, 0.997086, 998);"
+      "INSERT INTO CarClasses VALUES (6, 1.000000, 999);");
+}
+
 }  // namespace
 
 int main() {
@@ -210,6 +266,7 @@ int main() {
   test_sqlite_load_pi_class_bands();
   test_seven_car_garage_swap_upgrade_paint_persistence();
   test_auto_upgrade_math_corvette_d486_to_c599();
+  test_parts_db_open_sqlite_bytes_and_load_class_bands();
   if (g_failures == 0) {
     std::printf("fh2_slice5_garage_tests: ALL PASSED\n");
     return 0;

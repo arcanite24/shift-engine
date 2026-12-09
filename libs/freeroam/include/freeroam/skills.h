@@ -89,13 +89,11 @@ struct SkillsData {
   const SkillConfig* find_skill(std::string_view id) const;
   const FameLevel* find_fame_level(int rank) const;
   size_t skill_def_count() const { return all_skills.size(); }
-
-  // Current popularity rank (250 down to 1) for cumulative `points`.
   int rank_for_points(double points) const;
-  // Fraction [0..1] progress from current rank's threshold to the next rank's.
   double progress_in_rank(double points) const;
-  // Points needed for the next rank (0 if already rank 1).
   double next_rank_points(double points) const;
+  // Standard HorizonFeats grade tables for titles/tests without gametunablesettings.zip.
+  static SkillsData make_default(double bank_timeout_s = 5.0);
 };
 
 // Parses Fame.xml, HorizonFeats.xml, and SponsorshipChallenges.xml.
@@ -138,10 +136,11 @@ struct SkillInput {
   int smashed_count = 0;          // > 0 overrides single-smash count (multi-prop smashes per tick)
   std::array<SmashObjectType, 8> smashed_types{};
   int64_t car_id = 0;             // Data_Car.Id for MaxSkillsCarOrdinal
+  bool has_extra_life = false;    // opt-in Extra Life perk (survives 1st hard crash per chain)
 };
 
 struct SkillEvent {
-  enum Kind { kSkillAwarded, kChainBanked, kChainLost, kRankUp, kFameSponsor, kSponsorChallenge };
+  enum Kind { kSkillAwarded, kChainBanked, kChainLost, kExtraLifeSaved, kRankUp, kFameSponsor, kSponsorChallenge };
   Kind kind = kSkillAwarded;
   std::string label;
   std::string skill_id;   // canonical HorizonFeats / SponsorChallenge id
@@ -174,16 +173,9 @@ struct SkillHudState {
   double rank_up_at = -1e9;
 };
 
-// The skill chain multiplier, decoded from the original's code (the
-// HorizonFeats.xml <Multiplier> grades are not read by it). The Multiplier
-// detector holds 41 built-in grades valued 10 to 50 and awards grade
-// min(n, 41) - 1 for n single skills in the chain (ids below the Multiplier:
-// combinations and specials do not count); the chain's multiplier is that
-// value times 0.1. So 1 skill is X1.0, 5 skills X1.4 (the oracle frame's
-// "583 X1.4"), 41 or more X5.0.
+// Skill chain multiplier: 41 base grades (1.0x..5.0x in 0.1x steps) for single skills.
 constexpr int kMultiplierGrades = 41;
 float chain_multiplier_for(int single_skills);
-// The banked popularity of a chain: float(points) * multiplier, truncated.
 int64_t banked_chain_points(int chain_points, float multiplier);
 
 struct SponsorProgress {
@@ -197,20 +189,23 @@ class SkillTracker {
                int64_t best_car = 0);
 
   std::vector<SkillEvent> step(const SkillInput& in);
-  // Triggers any named HorizonFeats skill directly (e.g. online/playground skills).
   std::vector<SkillEvent> award_named(std::string_view skill_id, int grade, double time);
-  // Resets an active chain cleanly (e.g. entering a menu/race).
+  void award_custom(std::string_view canonical_id, std::string_view label, int points, int grade, double time_s);
+  std::vector<SkillEvent> bank_now(double time_s);
   void clear_active_chain();
-  // Resets all session-clock timestamps/cooldowns across vehicle reloads.
   void reset_session_clock();
 
   SkillHudState hud() const;
   float chain_multiplier() const;
+  float effective_multiplier() const { return chain_multiplier() * (skill_song_active_ ? 2.0f : 1.0f); }
+  void set_extra_life_perk(bool enabled) { extra_life_perk_ = enabled; }
+  void set_max_multiplier_bonus(float bonus);
+  void set_skill_song_active(bool active) { skill_song_active_ = active; }
+  bool skill_song_active() const { return skill_song_active_; }
+  bool extra_life_used() const { return extra_life_used_; }
   double popularity_points() const { return popularity_; }
   void set_popularity_multiplier(double mult) { popularity_multiplier_ = std::clamp(mult, 0.5, 10.0); }
   double popularity_multiplier() const { return popularity_multiplier_; }
-  // Updates popularity and evaluates Popularity Rank transitions, Fame Sponsor
-  // CR payouts, and Showcase unlock triggers identically to bank_chain().
   std::vector<SkillEvent> add_popularity(double pts, double time = -1e9);
   int popularity_rank() const { return data_.rank_for_points(popularity_); }
   int fame_rewards_claimed() const { return fame_claimed_; }
@@ -261,6 +256,9 @@ class SkillTracker {
     int destruct_awarded_grade = 0;
     double destruct_last_t = -1e9;
     double destruct_retrigger_at = -1e9;
+    bool extra_life_used = false;
+    float max_mult_bonus = 0.0f;
+    bool skill_song_active = false;
   };
   RewindSnapshot capture_rewind() const;
   void restore_rewind(const RewindSnapshot& s);
@@ -308,6 +306,7 @@ class SkillTracker {
   void evaluate_popularity_transitions(int rank_before, double time, std::vector<SkillEvent>& out);
   void bank_chain(double time, std::vector<SkillEvent>& out);
   void cancel_chain(double time, std::vector<SkillEvent>& out);
+  void step_destruction(const SkillInput& in, std::vector<SkillEvent>& out);
 
   const SkillsData& data_;
   double popularity_ = 0.0;
@@ -330,6 +329,10 @@ class SkillTracker {
   double last_tag_at_ = -1e9;
   double lockout_until_ = -1e9;
   bool over9000_paid_ = false;
+  bool extra_life_perk_ = false;
+  bool extra_life_used_ = false;
+  float max_mult_bonus_ = 0.0f;
+  bool skill_song_active_ = false;
   std::deque<PendingTag> pending_tags_;
 
   // Recent HUD display.
@@ -350,10 +353,7 @@ class SkillTracker {
   bool jturn_active_ = false;
   double jturn_t_ = 0.0, jturn_yaw_ = 0.0, jturn_cd_ = -1e9;
   double air_t_ = 0.0, air_cd_ = -1e9;
-  // False from a session start (the car spawned or was placed) until all four
-  // wheels first touch down: the drop onto the road at a spawn is not an AIR
-  // (the original awards none at load; first30b).
-  bool air_armed_ = true;
+  bool air_armed_ = true;  // disarmed at reset until all 4 wheels touch down
   double two_wheels_t_ = 0.0, two_wheels_cd_ = -1e9;
   double drift_dist_ = 0.0, drift_hb_t_ = 0.0;
   bool drift_is_e_ = false;

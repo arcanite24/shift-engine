@@ -74,30 +74,19 @@ std::pair<int, int> best_grade_lte(const SkillConfig& cfg, double elapsed) {
   return {0, 0};
 }
 
-const char* special_id_for(SmashObjectType t) {
-  switch (t) {
-    case SmashObjectType::kFence: return "Landscaping";
-    case SmashObjectType::kMailbox: return "GoingPostal";
-    case SmashObjectType::kRoadClosedSign: return "RoadOpen";
-    case SmashObjectType::kTrashCan: return "Trashman";
-    case SmashObjectType::kLogPiles: return "Lumberjack";
-    case SmashObjectType::kFruitCart: return "FruitSalad";
-    case SmashObjectType::kFireHydrant: return "Waterworks";
-    default: return nullptr;
-  }
-}
-
-const char* special_label_for(SmashObjectType t) {
-  switch (t) {
-    case SmashObjectType::kFence: return "LANDSCAPING";
-    case SmashObjectType::kMailbox: return "GOING POSTAL";
-    case SmashObjectType::kRoadClosedSign: return "ROAD OPEN";
-    case SmashObjectType::kTrashCan: return "TRASHMAN";
-    case SmashObjectType::kLogPiles: return "LUMBERJACK";
-    case SmashObjectType::kFruitCart: return "FRUIT SALAD";
-    case SmashObjectType::kFireHydrant: return "WATERWORKS";
-    default: return nullptr;
-  }
+std::pair<const char*, const char*> special_info_for(SmashObjectType t) {
+  static constexpr std::pair<const char*, const char*> kMap[] = {
+      {nullptr, nullptr},
+      {"Landscaping", "LANDSCAPING"},
+      {"GoingPostal", "GOING POSTAL"},
+      {"RoadOpen", "ROAD OPEN"},
+      {"Trashman", "TRASHMAN"},
+      {"Lumberjack", "LUMBERJACK"},
+      {"FruitSalad", "FRUIT SALAD"},
+      {"Waterworks", "WATERWORKS"},
+  };
+  const int idx = int(t);
+  return (idx > 0 && idx < int(std::size(kMap))) ? kMap[idx] : kMap[0];
 }
 
 // The HorizonFeats ids below the Multiplier (27): the single skills whose
@@ -168,6 +157,53 @@ double SkillsData::next_rank_points(double points) const {
   return 0.0;
 }
 
+SkillsData SkillsData::make_default(double bank_timeout_s) {
+  SkillsData d;
+  d.bank_timeout = bank_timeout_s;
+  d.tag_award_interval = 0.0;
+  auto mk = [](const char* id, double cd, double a, double b, double c, double dp,
+               std::initializer_list<std::pair<double, int>> gs) {
+    SkillConfig sc;
+    sc.id = id;
+    sc.retrigger_delay = cd;
+    sc.param_a = a;
+    sc.param_b = b;
+    sc.param_c = c;
+    sc.param_d = dp;
+    for (const auto& [thr, pts] : gs) sc.grades.push_back({"", thr, pts});
+    return sc;
+  };
+  d.burnout = mk("Burnout", 1.5, 10.0, 5.0, 0.0, 0.0, {{4.0, 500}, {2.5, 350}, {1.5, 250}, {0.5, 100}});
+  d.donut = mk("Donut", 1.5, 0.0, 0.0, 0.0, 0.0, {{60.0, 500}, {40.0, 350}, {20.0, 200}, {5.0, 100}});
+  d.turn180 = mk("Turn180", 2.0, 30.0, 22.0, 140.0, 8.0, {{2.0, 500}, {3.5, 350}, {5.0, 200}, {6.5, 100}});
+  d.jturn = mk("JTurn", 2.0, 20.0, 20.0, 120.0, 0.0, {{1.8, 500}, {3.0, 350}, {4.2, 200}, {5.2, 100}});
+  d.air = mk("Air", 0.2, 0.0, 0.0, 0.0, 0.0, {{1.5, 500}, {1.0, 300}, {0.6, 200}, {0.35, 100}});
+  d.drift = mk("Drift", 0.5, 25.0, 15.0, 110.0, 0.0, {{120.0, 500}, {70.0, 300}, {35.0, 200}, {12.0, 100}});
+  d.edrift = mk("EDrift", 0.5, 25.0, 15.0, 110.0, 0.5, {{120.0, 550}, {70.0, 350}, {35.0, 250}, {12.0, 150}});
+  d.draft = mk("Draft", 1.0, 50.0, 0.1, 0.0, 0.0, {{3.0, 500}, {2.0, 300}, {1.0, 200}, {0.5, 100}});
+  d.two_wheels = mk("TwoWheels", 1.0, 45.0, 0.0, 0.0, 0.0, {{3.0, 500}, {2.0, 300}, {1.0, 200}, {0.4, 100}});
+  d.clean_speed =
+      mk("CleanSpeed", 0.5, 100.0, 450.0, 0.0, 0.0, {{180.0, 500}, {150.0, 300}, {125.0, 200}, {100.0, 100}});
+  d.near_miss = mk("NearMiss", 0.8, 50.0, 4.0, 0.0, 0.0, {{140.0, 500}, {100.0, 300}, {75.0, 200}, {50.0, 100}});
+  d.sketchy_overtake = mk("SketchyOvertake", 1.0, 4.0, 0.0, 0.0, 0.0, {{25.0, 250}, {10.0, 150}, {0.0, 50}});
+  d.trading_paint = mk("TradingPaint", 2.0, 50.0, 3.2, 0.0, 0.0, {{50.0, 100}});
+  d.pass = mk("Pass", 0.8, 4.0, 0.0, 0.0, 0.0, {{40.0, 500}, {25.0, 300}, {12.0, 200}, {0.0, 100}});
+  d.destruction = mk("Destruction", 1.5, 4.0, 0.0, 0.0, 0.0, {{7.0, 500}, {5.0, 300}, {3.0, 200}, {1.0, 100}});
+  d.all_skills = {d.burnout,       d.donut, d.turn180,    d.jturn,       d.air,       d.drift,
+                  d.edrift,        d.draft, d.two_wheels, d.clean_speed, d.near_miss, d.sketchy_overtake,
+                  d.trading_paint, d.pass,  d.destruction};
+  for (const char* cid : {"Kangaroo", "Daredevil", "TriplePass", "WreckingBall", "Weaver", "Stuntman", "Superman",
+                          "CrashLanding", "QuickOffTheMark", "SlingShot", "SideSwipe", "ESideSwipe", "ShowOff",
+                          "EShowOff", "EbisuStyle", "EEbisuStyle", "LuckyEscape", "ELuckyEscape", "Over9000"}) {
+    d.all_skills.push_back(mk(cid, 3.0, 0.0, 0.0, 0.0, 5.0, {{1.0, 1000}}));
+  }
+  for (const char* sid :
+       {"Landscaping", "GoingPostal", "RoadOpen", "Trashman", "Lumberjack", "FruitSalad", "Waterworks"}) {
+    d.all_skills.push_back(mk(sid, 1.0, 0.0, 0.0, 0.0, 0.0, {{1.0, 1000}}));
+  }
+  return d;
+}
+
 bool parse_skills_data(std::string_view fame_xml, std::string_view feats_xml, std::string_view sponsors_xml,
                        SkillsData& out, std::string* error) {
   out = SkillsData{};
@@ -203,76 +239,56 @@ bool parse_skills_data(std::string_view fame_xml, std::string_view feats_xml, st
     out.all_skills.push_back(std::move(sc));
   }
 
-  if (const auto* n = feats.child("Burnout")) {
-    read_grades(n, "Time", out.burnout);
-    out.burnout.param_a = n->number("WheelSpinThreshold", 10.0);
-    out.burnout.param_b = n->number("MaxSpeed", 5.0);
-  }
+  auto load_cfg = [&](const char* name, const char* measure, SkillConfig& dst, auto&& fn) {
+    if (const auto* n = feats.child(name)) {
+      read_grades(n, measure, dst);
+      fn(*n, dst);
+    }
+  };
+  auto num2 = [](const audio::XmlNode& n, const char* a, const char* b, double def) {
+    return n.has(a) ? n.number(a, def) : n.number(b, def);
+  };
+  load_cfg("Burnout", "Time", out.burnout, [](const auto& n, auto& c) {
+    c.param_a = n.number("WheelSpinThreshold", 10.0), c.param_b = n.number("MaxSpeed", 5.0);
+  });
   if (const auto* n = feats.child("Donut")) read_grades(n, "Distance", out.donut);
-  if (const auto* n = feats.child("Turn180")) {
-    read_grades(n, "Time", out.turn180);
-    out.turn180.param_a = n->number("MinSpeedToStart", 30.0);
-    out.turn180.param_b = n->number("MinSpeedToEnd", 22.0);
-    out.turn180.param_c = n->number("MinAngularChange", 140.0);
-    out.turn180.param_d = n->number("MinSpeedDuring180", 8.0);
-  }
-  if (const auto* n = feats.child("JTurn")) {
-    read_grades(n, "Time", out.jturn);
-    out.jturn.param_a = n->number("MinSpeedToStart", 20.0);
-    out.jturn.param_b = n->number("MinSpeedToEnd", 20.0);
-    out.jturn.param_c = n->number("MinAngularChange", 120.0);
-  }
+  load_cfg("Turn180", "Time", out.turn180, [](const auto& n, auto& c) {
+    c.param_a = n.number("MinSpeedToStart", 30.0), c.param_b = n.number("MinSpeedToEnd", 22.0);
+    c.param_c = n.number("MinAngularChange", 140.0), c.param_d = n.number("MinSpeedDuring180", 8.0);
+  });
+  load_cfg("JTurn", "Time", out.jturn, [](const auto& n, auto& c) {
+    c.param_a = n.number("MinSpeedToStart", 20.0), c.param_b = n.number("MinSpeedToEnd", 20.0);
+    c.param_c = n.number("MinAngularChange", 120.0);
+  });
   if (const auto* n = feats.child("Air")) read_grades(n, "Time", out.air);
-  if (const auto* n = feats.child("Drift")) {
-    read_grades(n, "Distance", out.drift);
-    out.drift.param_a = n->number("MinSpeed", 25.0);
-    out.drift.param_b = n->number("MinAngle", 15.0);
-    out.drift.param_c = n->number("MaxAngle", 110.0);
-  }
-  if (const auto* n = feats.child("EDrift")) {
-    read_grades(n, "Distance", out.edrift);
-    out.edrift.param_a = n->number("MinSpeed", 25.0);
-    out.edrift.param_b = n->number("MinAngle", 15.0);
-    out.edrift.param_c = n->number("MaxAngle", 110.0);
-    out.edrift.param_d = n->number("MinHandbrakeTime", 1.0);
-  }
-  if (const auto* n = feats.child("Draft")) {
-    read_grades(n, "Time", out.draft);
-    out.draft.param_a = n->has("MinSpeedThreshold") ? n->number("MinSpeedThreshold", 50.0) : n->number("MinSpeed", 50.0);
-    out.draft.param_b = n->has("MinDraftThreshold") ? n->number("MinDraftThreshold", 0.1) : n->number("MinDraftFactor", 0.1);
-  }
-  if (const auto* n = feats.child("TwoWheels")) {
-    read_grades(n, "Time", out.two_wheels);
-    out.two_wheels.param_a = n->number("MinSpeed", 45.0);
-  }
-  if (const auto* n = feats.child("CleanSpeed")) {
-    read_grades(n, "SpeedMPH", out.clean_speed);
-    out.clean_speed.param_a = n->number("SpeedThreshold", 100.0);
-    out.clean_speed.param_b = n->has("MetersPerAward") ? n->number("MetersPerAward", 450.0) : n->number("DistancePerAward", 450.0);
-  }
-  if (const auto* n = feats.child("NearMiss")) {
-    read_grades(n, "SpeedMPH", out.near_miss);
-    out.near_miss.param_a = n->has("MinPlayerSpeedMPH") ? n->number("MinPlayerSpeedMPH", 50.0) : n->number("MinSpeed", 50.0);
-    out.near_miss.param_b = n->number("MaxDistance", 4.0);
-  }
-  if (const auto* n = feats.child("SketchyOvertake")) {
-    read_grades(n, "SpeedDiffMPH", out.sketchy_overtake);
-    out.sketchy_overtake.param_a = n->number("PenaltyAgeThreshold", 4.0);
-  }
-  if (const auto* n = feats.child("TradingPaint")) {
-    read_grades(n, "SpeedMPH", out.trading_paint);
-    out.trading_paint.param_a = n->number("MinPlayerSpeedMPH", 50.0);
-    out.trading_paint.param_b = n->number("MaxDistance", 3.2);
-  }
-  if (const auto* n = feats.child("Pass")) {
-    read_grades(n, "SpeedDiffMPH", out.pass);
-    out.pass.param_a = n->number("PassResetTime", 4.0);
-  }
-  if (const auto* n = feats.child("Destruction")) {
-    read_grades(n, "NumChainedSmashables", out.destruction);
-    out.destruction.param_a = n->has("MaxTimeBetweenCollisions") ? n->number("MaxTimeBetweenCollisions", 4.0)
-                                                                 : n->number("ChainWindow", 4.0);
-  }
+  load_cfg("Drift", "Distance", out.drift, [](const auto& n, auto& c) {
+    c.param_a = n.number("MinSpeed", 25.0), c.param_b = n.number("MinAngle", 15.0),
+    c.param_c = n.number("MaxAngle", 110.0);
+  });
+  load_cfg("EDrift", "Distance", out.edrift, [](const auto& n, auto& c) {
+    c.param_a = n.number("MinSpeed", 25.0), c.param_b = n.number("MinAngle", 15.0);
+    c.param_c = n.number("MaxAngle", 110.0), c.param_d = n.number("MinHandbrakeTime", 1.0);
+  });
+  load_cfg("Draft", "Time", out.draft, [&](const auto& n, auto& c) {
+    c.param_a = num2(n, "MinSpeedThreshold", "MinSpeed", 50.0);
+    c.param_b = num2(n, "MinDraftThreshold", "MinDraftFactor", 0.1);
+  });
+  load_cfg("TwoWheels", "Time", out.two_wheels, [](const auto& n, auto& c) { c.param_a = n.number("MinSpeed", 45.0); });
+  load_cfg("CleanSpeed", "SpeedMPH", out.clean_speed, [&](const auto& n, auto& c) {
+    c.param_a = n.number("SpeedThreshold", 100.0), c.param_b = num2(n, "MetersPerAward", "DistancePerAward", 450.0);
+  });
+  load_cfg("NearMiss", "SpeedMPH", out.near_miss, [&](const auto& n, auto& c) {
+    c.param_a = num2(n, "MinPlayerSpeedMPH", "MinSpeed", 50.0), c.param_b = n.number("MaxDistance", 4.0);
+  });
+  load_cfg("SketchyOvertake", "SpeedDiffMPH", out.sketchy_overtake,
+           [](const auto& n, auto& c) { c.param_a = n.number("PenaltyAgeThreshold", 4.0); });
+  load_cfg("TradingPaint", "SpeedMPH", out.trading_paint, [](const auto& n, auto& c) {
+    c.param_a = n.number("MinPlayerSpeedMPH", 50.0), c.param_b = n.number("MaxDistance", 3.2);
+  });
+  load_cfg("Pass", "SpeedDiffMPH", out.pass,
+           [](const auto& n, auto& c) { c.param_a = n.number("PassResetTime", 4.0); });
+  load_cfg("Destruction", "NumChainedSmashables", out.destruction,
+           [&](const auto& n, auto& c) { c.param_a = num2(n, "MaxTimeBetweenCollisions", "ChainWindow", 4.0); });
 
   // Parse all SponsorshipChallenges.xml categories (Fame + all 13 SkillChallenge categories).
   for (const auto& ch : sponsors.children) {
@@ -349,6 +365,7 @@ void SkillTracker::clear_active_chain() {
   skill_count_ = 0;
   multiplier_skills_ = 0;
   over9000_paid_ = false;
+  extra_life_used_ = false;
   pending_tags_.clear();
   pending_sponsor_feats_.clear();
   burnout_t_ = donut_yaw_ = donut_dist_ = air_t_ = two_wheels_t_ = 0.0;
@@ -378,7 +395,17 @@ void SkillTracker::reset_session_clock() {
   air_armed_ = false;
 }
 
-float SkillTracker::chain_multiplier() const { return chain_multiplier_for(multiplier_skills_); }
+void SkillTracker::set_max_multiplier_bonus(float bonus) {
+  max_mult_bonus_ = std::max(0.0f, bonus);
+}
+
+float SkillTracker::chain_multiplier() const {
+  if (max_mult_bonus_ <= 0.0f) return chain_multiplier_for(multiplier_skills_);
+  if (multiplier_skills_ <= 0) return 1.0f;
+  const int max_grades = kMultiplierGrades + int(std::lround(max_mult_bonus_ * 10.0f));
+  const int grade = std::min(multiplier_skills_, std::max(kMultiplierGrades, max_grades));
+  return float(grade + 9) * 0.1f;
+}
 
 void SkillTracker::evaluate_popularity_transitions(int rank_before, double time, std::vector<SkillEvent>& out) {
   const int rank_after = popularity_rank();
@@ -462,7 +489,7 @@ void SkillTracker::emit_tag(const PendingTag& tag, double time, std::vector<Skil
   last_skill_ = tag.label;
   last_points_ = tag.points;
   last_skill_is_combo_ = tag.is_combo;
-  const float mult_f = chain_multiplier();
+  const float mult_f = effective_multiplier();
   const int mult_i = int(std::floor(mult_f));
   SkillEvent ev{SkillEvent::kSkillAwarded, tag.label, tag.canonical_id, tag.points, mult_i, popularity_rank(), 0,
                 tag.grade};
@@ -522,69 +549,106 @@ std::vector<SkillEvent> SkillTracker::award_named(std::string_view skill_id, int
   return out;
 }
 
+void SkillTracker::award_custom(std::string_view canonical_id, std::string_view label, int points, int grade,
+                                double time_s) {
+  if (points <= 0 || time_s < lockout_until_) return;
+  chain_points_ += points;
+  ++skill_count_;
+  ++multiplier_skills_;
+  last_award_at_ = time_s;
+  last_tag_at_ = time_s;
+  last_skill_ = std::string(label);
+  last_points_ = points;
+  last_skill_is_combo_ = false;
+  const int g = std::max(1, grade);
+  const float mult_f = effective_multiplier();
+  SkillEvent ev{SkillEvent::kSkillAwarded,
+                last_skill_,
+                std::string(canonical_id),
+                points,
+                int(std::floor(mult_f)),
+                popularity_rank(),
+                0,
+                g};
+  ev.multiplier_f = mult_f;
+  pending_pop_events_.push_back(std::move(ev));
+  pending_sponsor_feats_.push_back({std::string(canonical_id), g, false});
+}
+
+std::vector<SkillEvent> SkillTracker::bank_now(double time_s) {
+  std::vector<SkillEvent> out;
+  bank_chain(time_s, out);
+  return out;
+}
+
 void SkillTracker::check_combos(double time, std::vector<SkillEvent>& out) {
-  auto ready = [&](const std::string& name, double cd) {
+  auto ready = [&](const char* name, double cd) {
     for (auto& [k, t] : combo_cd_)
       if (k == name) {
         if (time - t < cd) return false;
         t = time;
         return true;
       }
-    combo_cd_.push_back({name, time});
+    combo_cd_.emplace_back(name, time);
     return true;
   };
-  auto count_recent = [&](SkillId id, double window) {
+  struct CountRule {
+    SkillId id;
+    double win;
+    int need;
+    const char* key;
+    double cd;
+    const char* cid;
+    const char* lbl;
+  };
+  static constexpr CountRule kCountRules[] = {
+      {kNearMiss, 10.0, 3, "DareDevil", 10.0, "Daredevil", "DAREDEVIL"},
+      {kAir, 5.0, 3, "Kangaroo", 5.0, "Kangaroo", "KANGAROO"},
+      {kPass, 2.0, 3, "TriplePass", 2.0, "TriplePass", "TRIPLE PASS"},
+      {kDestruction, 15.0, 8, "WreckingBall", 15.0, "WreckingBall", "WRECKING BALL"},
+      {kNearMiss, 0.8, 2, "Weaver", 1.5, "Weaver", "WEAVER"},
+  };
+  for (const auto& r : kCountRules) {
     int n = 0;
-    for (const auto& r : recent_)
-      if (r.id == id && time - r.time <= window) ++n;
-    return n;
+    for (const auto& rc : recent_)
+      if (rc.id == r.id && time - rc.time <= r.win) ++n;
+    if (n >= r.need && ready(r.key, r.cd)) queue_award(kCombo, r.cid, r.lbl, 1000, 4, true, time, out);
+  }
+  struct PairRule {
+    SkillId a;
+    SkillId b;
+    double win;
+    bool ordered;
+    int min_a;
+    double cd;
+    const char* cid;
+    const char* lbl;
   };
-  auto has_pair = [&](SkillId a, SkillId b, double window, bool ordered, int min_a_grade = 1) {
+  static constexpr PairRule kPairRules[] = {
+      {kAir, kNearMiss, 2.5, false, 1, 3.0, "Stuntman", "STUNTMAN"},
+      {kAir, kPass, 2.5, false, 1, 3.0, "Superman", "SUPERMAN"},
+      {kAir, kDestruction, 1.5, false, 1, 2.0, "CrashLanding", "CRASH LANDING"},
+      {kBurnout, kCleanSpeed, 35.0, true, 1, 35.0, "QuickOffTheMark", "QUICK OFF THE MARK"},
+      {kDraft, kPass, 5.0, true, 1, 5.0, "SlingShot", "SLINGSHOT"},
+      {kDrift, kDestruction, 3.0, true, 1, 3.0, "SideSwipe", "SIDESWIPE"},
+      {kEDrift, kDestruction, 3.0, true, 1, 3.0, "ESideSwipe", "E-SIDESWIPE"},
+      {kDrift, kPass, 2.5, true, 1, 3.0, "ShowOff", "SHOW OFF"},
+      {kEDrift, kPass, 2.5, true, 1, 3.0, "EShowOff", "E-SHOW OFF"},
+      {kDrift, kAir, 0.5, false, 2, 3.0, "EbisuStyle", "EBISU STYLE"},
+      {kEDrift, kAir, 0.5, false, 2, 3.0, "EEbisuStyle", "E-EBISU STYLE"},
+      {kDrift, kNearMiss, 2.5, true, 1, 3.0, "LuckyEscape", "LUCKY ESCAPE"},
+      {kEDrift, kNearMiss, 2.5, true, 1, 3.0, "ELuckyEscape", "E-LUCKY ESCAPE"},
+  };
+  for (const auto& r : kPairRules) {
     double ta = -1e9, tb = -1e9;
-    for (const auto& r : recent_) {
-      if (r.id == a && r.grade >= min_a_grade && time - r.time <= window) ta = std::max(ta, r.time);
-      if (r.id == b && time - r.time <= window) tb = std::max(tb, r.time);
+    for (const auto& rc : recent_) {
+      if (rc.id == r.a && rc.grade >= r.min_a && time - rc.time <= r.win) ta = std::max(ta, rc.time);
+      if (rc.id == r.b && time - rc.time <= r.win) tb = std::max(tb, rc.time);
     }
-    if (ta < 0 || tb < 0) return false;
-    return ordered ? (ta <= tb && tb - ta <= window) : (std::fabs(tb - ta) <= window);
-  };
-
-  if (count_recent(kNearMiss, 10.0) >= 3 && ready("DareDevil", 10.0))
-    queue_award(kCombo, "Daredevil", "DAREDEVIL", 1000, 4, true, time, out);
-  if (count_recent(kAir, 5.0) >= 3 && ready("Kangaroo", 5.0))
-    queue_award(kCombo, "Kangaroo", "KANGAROO", 1000, 4, true, time, out);
-  if (count_recent(kPass, 2.0) >= 3 && ready("TriplePass", 2.0))
-    queue_award(kCombo, "TriplePass", "TRIPLE PASS", 1000, 4, true, time, out);
-  if (count_recent(kDestruction, 15.0) >= 8 && ready("WreckingBall", 15.0))
-    queue_award(kCombo, "WreckingBall", "WRECKING BALL", 1000, 4, true, time, out);
-  if (count_recent(kNearMiss, 0.8) >= 2 && ready("Weaver", 1.5))
-    queue_award(kCombo, "Weaver", "WEAVER", 1000, 4, true, time, out);
-  if (has_pair(kAir, kNearMiss, 2.5, false) && ready("Stuntman", 3.0))
-    queue_award(kCombo, "Stuntman", "STUNTMAN", 1000, 4, true, time, out);
-  if (has_pair(kAir, kPass, 2.5, false) && ready("Superman", 3.0))
-    queue_award(kCombo, "Superman", "SUPERMAN", 1000, 4, true, time, out);
-  if (has_pair(kAir, kDestruction, 1.5, false) && ready("CrashLanding", 2.0))
-    queue_award(kCombo, "CrashLanding", "CRASH LANDING", 1000, 4, true, time, out);
-  if (has_pair(kBurnout, kCleanSpeed, 35.0, true) && ready("QuickOffTheMark", 35.0))
-    queue_award(kCombo, "QuickOffTheMark", "QUICK OFF THE MARK", 1000, 4, true, time, out);
-  if (has_pair(kDraft, kPass, 5.0, true) && ready("SlingShot", 5.0))
-    queue_award(kCombo, "SlingShot", "SLINGSHOT", 1000, 4, true, time, out);
-  if (has_pair(kDrift, kDestruction, 3.0, true) && ready("SideSwipe", 3.0))
-    queue_award(kCombo, "SideSwipe", "SIDESWIPE", 1000, 4, true, time, out);
-  if (has_pair(kEDrift, kDestruction, 3.0, true) && ready("ESideSwipe", 3.0))
-    queue_award(kCombo, "ESideSwipe", "E-SIDESWIPE", 1000, 4, true, time, out);
-  if (has_pair(kDrift, kPass, 2.5, true) && ready("ShowOff", 3.0))
-    queue_award(kCombo, "ShowOff", "SHOW OFF", 1000, 4, true, time, out);
-  if (has_pair(kEDrift, kPass, 2.5, true) && ready("EShowOff", 3.0))
-    queue_award(kCombo, "EShowOff", "E-SHOW OFF", 1000, 4, true, time, out);
-  if (has_pair(kDrift, kAir, 0.5, false, 2) && ready("EbisuStyle", 3.0))
-    queue_award(kCombo, "EbisuStyle", "EBISU STYLE", 1000, 4, true, time, out);
-  if (has_pair(kEDrift, kAir, 0.5, false, 2) && ready("EEbisuStyle", 3.0))
-    queue_award(kCombo, "EEbisuStyle", "E-EBISU STYLE", 1000, 4, true, time, out);
-  if (has_pair(kDrift, kNearMiss, 2.5, true) && ready("LuckyEscape", 3.0))
-    queue_award(kCombo, "LuckyEscape", "LUCKY ESCAPE", 1000, 4, true, time, out);
-  if (has_pair(kEDrift, kNearMiss, 2.5, true) && ready("ELuckyEscape", 3.0))
-    queue_award(kCombo, "ELuckyEscape", "E-LUCKY ESCAPE", 1000, 4, true, time, out);
+    const bool ok =
+        (ta >= 0.0 && tb >= 0.0) && (r.ordered ? (ta <= tb && tb - ta <= r.win) : (std::fabs(tb - ta) <= r.win));
+    if (ok && ready(r.cid, r.cd)) queue_award(kCombo, r.cid, r.lbl, 1000, 4, true, time, out);
+  }
 }
 
 void SkillTracker::bank_chain(double time, std::vector<SkillEvent>& out) {
@@ -595,7 +659,7 @@ void SkillTracker::bank_chain(double time, std::vector<SkillEvent>& out) {
     emit_tag(next, time, out);
   }
   if (chain_points_ <= 0) return;
-  const float mult_f = chain_multiplier();
+  const float mult_f = effective_multiplier();
   const int mult_i = int(std::floor(mult_f));
   const int64_t base_total = banked_chain_points(chain_points_, mult_f);
   const int total = std::max(1, int(std::llround(double(base_total) * popularity_multiplier_)));
@@ -649,9 +713,21 @@ std::vector<SkillEvent> SkillTracker::step(const SkillInput& in) {
   // Drain any pending tags respecting TagAwardInterval (0.3 s).
   flush_tags(in.time, out);
 
-  // Cancel on hard collision (World/CarCollisionThreshold 12 m/s).
+  // Cancel on hard collision (World/CarCollisionThreshold 12 m/s), respecting opt-in Extra Life perk.
   if (in.world_impact_ms >= data_.world_collision_threshold || in.car_impact_ms >= data_.car_collision_threshold) {
     last_collision_t_ = in.time;
+    if (chain_points_ > 0 && (in.has_extra_life || extra_life_perk_) && !extra_life_used_) {
+      extra_life_used_ = true;
+      last_award_at_ = in.time;
+      last_skill_ = "EXTRA LIFE SAVED CHAIN!";
+      last_points_ = 0;
+      const float mf = effective_multiplier();
+      SkillEvent ev{
+          SkillEvent::kExtraLifeSaved, last_skill_, "ExtraLife", 0, int(std::floor(mf)), popularity_rank(), 0};
+      ev.multiplier_f = mf;
+      out.push_back(std::move(ev));
+      return out;
+    }
     if (chain_points_ > 0 || burnout_t_ > 0 || drift_dist_ > 0 || air_t_ > 0) cancel_chain(in.time, out);
     return out;
   }
@@ -662,15 +738,8 @@ std::vector<SkillEvent> SkillTracker::step(const SkillInput& in) {
   // the accumulated Skill Chain — the chain lets bank_timeout expire and banks cleanly.
   const bool stationary_feat = burnout_t_ > 0.1 || donut_yaw_ > 0.5;
   if (mph < data_.min_speed_to_cancel && !stationary_feat && in.time - last_award_at_ > 1.0) {
-    drift_dist_ = 0.0;
-    drift_hb_t_ = 0.0;
-    drift_is_e_ = false;
-    draft_t_ = 0.0;
-    speed_dist_ = 0.0;
-    speed_peak_mph_ = 0.0;
-    two_wheels_t_ = 0.0;
-    turn180_active_ = false;
-    jturn_active_ = false;
+    drift_dist_ = drift_hb_t_ = draft_t_ = speed_dist_ = speed_peak_mph_ = two_wheels_t_ = 0.0;
+    drift_is_e_ = turn180_active_ = jturn_active_ = false;
   }
   if (chain_points_ > 0) {
     if (in.time - last_award_at_ >= data_.bank_timeout && pending_tags_.empty() && drift_dist_ <= 1.0 &&
@@ -913,68 +982,55 @@ std::vector<SkillEvent> SkillTracker::step(const SkillInput& in) {
     pass_cd_ = in.time + std::max(0.8, data_.pass.retrigger_delay);
   }
 
-  // 15. Destruction + 7 Smashable Object Specials (Landscaping, GoingPostal, RoadOpen, Trashman, Lumberjack, FruitSalad, Waterworks)
-  const int sm_count = (in.smashed_count > 0) ? in.smashed_count : (in.smashed_object ? 1 : 0);
-  if (sm_count > 0) {
-    const double win = data_.destruction.param_a > 0 ? data_.destruction.param_a : 4.0;
-    if (in.time - destruct_last_t_ > win) {
-      destruct_count_ = 0;
-      destruct_awarded_grade_ = 0;
-    }
-    destruct_count_ += sm_count;
-    destruct_last_t_ = in.time;
-    const auto [g, pts] = best_grade(data_.destruction, double(destruct_count_));
-    const int use_g = g > 0 ? g : 1;
-    const int use_pts = g > 0 ? pts : 100;
-    const int max_grade = data_.destruction.grades.empty() ? 1 : int(data_.destruction.grades.size());
-    // Gate WRECKAGE awards on crossing a new HorizonFeats grade threshold (1, 3, 5, 7)
-    // or after RetriggerDelay once at top grade — never spamming on every single fence post.
-    const bool crossed_grade = (use_g > destruct_awarded_grade_);
-    const bool retrigger_top = (use_g >= max_grade && in.time >= destruct_retrigger_at_);
-    if (crossed_grade || retrigger_top) {
-      destruct_awarded_grade_ = std::max(destruct_awarded_grade_, use_g);
-      const double d_cd = data_.destruction.retrigger_delay > 0.0 ? data_.destruction.retrigger_delay : 1.5;
-      destruct_retrigger_at_ = in.time + d_cd;
-      queue_award(kDestruction, "Destruction", std::string(grade_prefix(use_g)) + "WRECKAGE", use_pts, use_g, false,
-                  in.time, out);
-    }
-
-    const int n_types = (in.smashed_count > 0) ? std::min(in.smashed_count, int(in.smashed_types.size())) : 1;
-    for (int ti = 0; ti < n_types; ++ti) {
-      const SmashObjectType st = (in.smashed_count > 0) ? in.smashed_types[size_t(ti)] : in.smashed_type;
-      if (const char* sid = special_id_for(st)) {
-        const double cd = (data_.find_skill(sid) && data_.find_skill(sid)->retrigger_delay > 0)
-                              ? data_.find_skill(sid)->retrigger_delay
-                              : 1.0;
-        if (in.time >= special_cd_[sid]) {
-          special_cd_[sid] = in.time + cd;
-          queue_award(kSpecial, sid, special_label_for(st), 1000, 4, false, in.time, out);
-        }
-      }
-    }
-  }
-
+  step_destruction(in, out);
   return out;
 }
 
+void SkillTracker::step_destruction(const SkillInput& in, std::vector<SkillEvent>& out) {
+  const int sm_count = (in.smashed_count > 0) ? in.smashed_count : (in.smashed_object ? 1 : 0);
+  if (sm_count <= 0) return;
+  const double win = data_.destruction.param_a > 0 ? data_.destruction.param_a : 4.0;
+  if (in.time - destruct_last_t_ > win) {
+    destruct_count_ = 0;
+    destruct_awarded_grade_ = 0;
+  }
+  destruct_count_ += sm_count;
+  destruct_last_t_ = in.time;
+  const auto [g, pts] = best_grade(data_.destruction, double(destruct_count_));
+  const int use_g = g > 0 ? g : 1;
+  const int use_pts = g > 0 ? pts : 100;
+  const int max_grade = data_.destruction.grades.empty() ? 1 : int(data_.destruction.grades.size());
+  if (use_g > destruct_awarded_grade_ || (use_g >= max_grade && in.time >= destruct_retrigger_at_)) {
+    destruct_awarded_grade_ = std::max(destruct_awarded_grade_, use_g);
+    destruct_retrigger_at_ =
+        in.time + (data_.destruction.retrigger_delay > 0.0 ? data_.destruction.retrigger_delay : 1.5);
+    queue_award(kDestruction, "Destruction", std::string(grade_prefix(use_g)) + "WRECKAGE", use_pts, use_g, false,
+                in.time, out);
+  }
+  const int n_types = (in.smashed_count > 0) ? std::min(in.smashed_count, int(in.smashed_types.size())) : 1;
+  for (int ti = 0; ti < n_types; ++ti) {
+    const SmashObjectType st = (in.smashed_count > 0) ? in.smashed_types[size_t(ti)] : in.smashed_type;
+    if (const auto [sid, slbl] = special_info_for(st); sid != nullptr) {
+      const auto* cfg = data_.find_skill(sid);
+      const double cd = (cfg && cfg->retrigger_delay > 0) ? cfg->retrigger_delay : 1.0;
+      if (in.time >= special_cd_[sid]) {
+        special_cd_[sid] = in.time + cd;
+        queue_award(kSpecial, sid, slbl, 1000, 4, false, in.time, out);
+      }
+    }
+  }
+}
+
 SkillHudState SkillTracker::hud() const {
+  const float mf = effective_multiplier();
   SkillHudState h;
-  h.active = chain_points_ > 0;
-  h.chain_points = chain_points_;
-  h.multiplier_f = chain_multiplier();
-  h.multiplier = int(std::floor(h.multiplier_f));
-  h.skill_count = skill_count_;
-  h.last_skill = last_skill_;
-  h.last_points = last_points_;
-  h.last_skill_is_combo = last_skill_is_combo_;
-  h.last_skill_at = last_award_at_;
-  h.banked_total = banked_total_;
-  h.banked_at = banked_at_;
-  h.lost_at = lost_at_;
-  h.popularity_points = popularity_;
-  h.popularity_rank = data_.rank_for_points(popularity_);
-  h.popularity_progress = data_.progress_in_rank(popularity_);
-  h.rank_up_at = rank_up_at_;
+  std::tie(h.active, h.chain_points, h.multiplier, h.multiplier_f, h.skill_count, h.last_skill, h.last_points,
+           h.last_skill_is_combo, h.last_skill_at, h.banked_total, h.banked_at, h.lost_at, h.popularity_rank,
+           h.popularity_progress, h.popularity_points, h.rank_up_at) =
+      std::make_tuple(chain_points_ > 0, chain_points_, int(std::floor(mf)), mf, skill_count_, last_skill_,
+                      last_points_, last_skill_is_combo_, last_award_at_, banked_total_, banked_at_, lost_at_,
+                      data_.rank_for_points(popularity_), data_.progress_in_rank(popularity_), popularity_,
+                      rank_up_at_);
   return h;
 }
 
@@ -985,101 +1041,42 @@ double SkillTracker::chain_remaining_s(double now_s) const {
 
 SkillTracker::RewindSnapshot SkillTracker::capture_rewind() const {
   RewindSnapshot s;
-  s.chain_points = chain_points_;
-  s.skill_count = skill_count_;
-  s.multiplier_skills = multiplier_skills_;
-  s.last_award_at = last_award_at_;
-  s.last_tag_at = last_tag_at_;
-  s.lockout_until = lockout_until_;
-  s.over9000_paid = over9000_paid_;
-  s.last_skill = last_skill_;
-  s.last_points = last_points_;
-  s.last_skill_is_combo = last_skill_is_combo_;
-  s.lost_at = lost_at_;
-  s.burnout_t = burnout_t_;
-  s.burnout_cd = burnout_cd_;
-  s.donut_yaw = donut_yaw_;
-  s.donut_dist = donut_dist_;
-  s.donut_cd = donut_cd_;
-  s.turn180_active = turn180_active_;
-  s.turn180_t = turn180_t_;
-  s.turn180_yaw = turn180_yaw_;
-  s.turn180_cd = turn180_cd_;
-  s.jturn_active = jturn_active_;
-  s.jturn_t = jturn_t_;
-  s.jturn_yaw = jturn_yaw_;
-  s.jturn_cd = jturn_cd_;
-  s.air_t = air_t_;
-  s.air_cd = air_cd_;
-  s.two_wheels_t = two_wheels_t_;
-  s.two_wheels_cd = two_wheels_cd_;
-  s.drift_dist = drift_dist_;
-  s.drift_hb_t = drift_hb_t_;
-  s.drift_is_e = drift_is_e_;
-  s.drift_cd = drift_cd_;
-  s.draft_t = draft_t_;
-  s.draft_cd = draft_cd_;
-  s.speed_dist = speed_dist_;
-  s.speed_peak_mph = speed_peak_mph_;
-  s.in_near_miss = in_near_miss_;
-  s.near_miss_cd = near_miss_cd_;
-  s.paint_cd = paint_cd_;
-  s.pass_cd = pass_cd_;
-  s.last_collision_t = last_collision_t_;
-  s.destruct_count = destruct_count_;
-  s.destruct_awarded_grade = destruct_awarded_grade_;
-  s.destruct_last_t = destruct_last_t_;
-  s.destruct_retrigger_at = destruct_retrigger_at_;
+  std::tie(s.chain_points, s.skill_count, s.multiplier_skills, s.last_award_at, s.last_tag_at, s.lockout_until,
+           s.over9000_paid, s.last_skill, s.last_points, s.last_skill_is_combo, s.lost_at, s.burnout_t, s.burnout_cd,
+           s.donut_yaw, s.donut_dist, s.donut_cd, s.turn180_active, s.turn180_t, s.turn180_yaw, s.turn180_cd,
+           s.jturn_active, s.jturn_t, s.jturn_yaw, s.jturn_cd, s.air_t, s.air_cd, s.two_wheels_t, s.two_wheels_cd,
+           s.drift_dist, s.drift_hb_t, s.drift_is_e, s.drift_cd, s.draft_t, s.draft_cd, s.speed_dist, s.speed_peak_mph,
+           s.in_near_miss, s.near_miss_cd, s.paint_cd, s.pass_cd, s.last_collision_t, s.destruct_count,
+           s.destruct_awarded_grade, s.destruct_last_t, s.destruct_retrigger_at, s.extra_life_used, s.max_mult_bonus,
+           s.skill_song_active) =
+      std::tie(chain_points_, skill_count_, multiplier_skills_, last_award_at_, last_tag_at_, lockout_until_,
+               over9000_paid_, last_skill_, last_points_, last_skill_is_combo_, lost_at_, burnout_t_, burnout_cd_,
+               donut_yaw_, donut_dist_, donut_cd_, turn180_active_, turn180_t_, turn180_yaw_, turn180_cd_,
+               jturn_active_, jturn_t_, jturn_yaw_, jturn_cd_, air_t_, air_cd_, two_wheels_t_, two_wheels_cd_,
+               drift_dist_, drift_hb_t_, drift_is_e_, drift_cd_, draft_t_, draft_cd_, speed_dist_, speed_peak_mph_,
+               in_near_miss_, near_miss_cd_, paint_cd_, pass_cd_, last_collision_t_, destruct_count_,
+               destruct_awarded_grade_, destruct_last_t_, destruct_retrigger_at_, extra_life_used_, max_mult_bonus_,
+               skill_song_active_);
   return s;
 }
 
 void SkillTracker::restore_rewind(const RewindSnapshot& s) {
-  chain_points_ = s.chain_points;
-  skill_count_ = s.skill_count;
-  multiplier_skills_ = s.multiplier_skills;
-  last_award_at_ = s.last_award_at;
-  last_tag_at_ = s.last_tag_at;
-  lockout_until_ = s.lockout_until;
-  over9000_paid_ = s.over9000_paid;
+  std::tie(chain_points_, skill_count_, multiplier_skills_, last_award_at_, last_tag_at_, lockout_until_,
+           over9000_paid_, last_skill_, last_points_, last_skill_is_combo_, lost_at_, burnout_t_, burnout_cd_,
+           donut_yaw_, donut_dist_, donut_cd_, turn180_active_, turn180_t_, turn180_yaw_, turn180_cd_, jturn_active_,
+           jturn_t_, jturn_yaw_, jturn_cd_, air_t_, air_cd_, two_wheels_t_, two_wheels_cd_, drift_dist_, drift_hb_t_,
+           drift_is_e_, drift_cd_, draft_t_, draft_cd_, speed_dist_, speed_peak_mph_, in_near_miss_, near_miss_cd_,
+           paint_cd_, pass_cd_, last_collision_t_, destruct_count_, destruct_awarded_grade_, destruct_last_t_,
+           destruct_retrigger_at_, extra_life_used_, max_mult_bonus_, skill_song_active_) =
+      std::tie(s.chain_points, s.skill_count, s.multiplier_skills, s.last_award_at, s.last_tag_at, s.lockout_until,
+               s.over9000_paid, s.last_skill, s.last_points, s.last_skill_is_combo, s.lost_at, s.burnout_t,
+               s.burnout_cd, s.donut_yaw, s.donut_dist, s.donut_cd, s.turn180_active, s.turn180_t, s.turn180_yaw,
+               s.turn180_cd, s.jturn_active, s.jturn_t, s.jturn_yaw, s.jturn_cd, s.air_t, s.air_cd, s.two_wheels_t,
+               s.two_wheels_cd, s.drift_dist, s.drift_hb_t, s.drift_is_e, s.drift_cd, s.draft_t, s.draft_cd,
+               s.speed_dist, s.speed_peak_mph, s.in_near_miss, s.near_miss_cd, s.paint_cd, s.pass_cd,
+               s.last_collision_t, s.destruct_count, s.destruct_awarded_grade, s.destruct_last_t,
+               s.destruct_retrigger_at, s.extra_life_used, s.max_mult_bonus, s.skill_song_active);
   pending_tags_.clear();
-  last_skill_ = s.last_skill;
-  last_points_ = s.last_points;
-  last_skill_is_combo_ = s.last_skill_is_combo;
-  lost_at_ = s.lost_at;
-  burnout_t_ = s.burnout_t;
-  burnout_cd_ = s.burnout_cd;
-  donut_yaw_ = s.donut_yaw;
-  donut_dist_ = s.donut_dist;
-  donut_cd_ = s.donut_cd;
-  turn180_active_ = s.turn180_active;
-  turn180_t_ = s.turn180_t;
-  turn180_yaw_ = s.turn180_yaw;
-  turn180_cd_ = s.turn180_cd;
-  jturn_active_ = s.jturn_active;
-  jturn_t_ = s.jturn_t;
-  jturn_yaw_ = s.jturn_yaw;
-  jturn_cd_ = s.jturn_cd;
-  air_t_ = s.air_t;
-  air_cd_ = s.air_cd;
-  two_wheels_t_ = s.two_wheels_t;
-  two_wheels_cd_ = s.two_wheels_cd;
-  drift_dist_ = s.drift_dist;
-  drift_hb_t_ = s.drift_hb_t;
-  drift_is_e_ = s.drift_is_e;
-  drift_cd_ = s.drift_cd;
-  draft_t_ = s.draft_t;
-  draft_cd_ = s.draft_cd;
-  speed_dist_ = s.speed_dist;
-  speed_peak_mph_ = s.speed_peak_mph;
-  in_near_miss_ = s.in_near_miss;
-  near_miss_cd_ = s.near_miss_cd;
-  paint_cd_ = s.paint_cd;
-  pass_cd_ = s.pass_cd;
-  last_collision_t_ = s.last_collision_t;
-  destruct_count_ = s.destruct_count;
-  destruct_awarded_grade_ = s.destruct_awarded_grade;
-  destruct_last_t_ = s.destruct_last_t;
-  destruct_retrigger_at_ = s.destruct_retrigger_at;
   recent_.clear();
 }
 

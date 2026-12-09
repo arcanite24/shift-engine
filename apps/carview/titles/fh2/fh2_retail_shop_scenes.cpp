@@ -81,6 +81,20 @@ void bind_527_title_and_desc(SceneScreen& sc, const SceneDraw& sd, const std::st
   }
 }
 
+std::string format_upgrade_row_desc(const MultiGameShell& shell, size_t cat, int tier, int64_t fb_base) {
+  static constexpr std::array<const char*, 4> kTiers = {"STOCK", "STREET", "SPORT", "RACE"};
+  int max_lv = 0;
+  int64_t next_cost = fb_base * int64_t(tier + 1);
+  std::string next_lbl;
+  for (const auto& o : shell.available_upgrades_for_category(static_cast<UpgradeCategory>(cat))) {
+    max_lv = std::max(max_lv, o.level);
+    if (o.level == tier + 1) next_cost = int64_t(o.cost_cr), next_lbl = o.label;
+  }
+  const std::string pfx = std::string("Tier: ") + kTiers[size_t(std::clamp(tier, 0, 3))];
+  if (tier >= (max_lv > 0 ? max_lv : 3)) return pfx + " (MAXED)";
+  return pfx + "  |  " + (next_lbl.empty() ? "Next: " : (next_lbl + ": ")) + format_credits(next_cost) + " CR";
+}
+
 }  // namespace
 
 bool draw_fh2_upgrade_tuning_scene(const MultiGameShell& shell, const Fh2RetailMenuContext& ctx, float fw, float fh,
@@ -105,16 +119,12 @@ bool draw_fh2_upgrade_tuning_scene(const MultiGameShell& shell, const Fh2RetailM
                                                         "IDS_Upg_Weight", "IDS_Upg_Aero"};
     static constexpr std::array<const char*, 8> kFbs = {"ENGINE",     "EXHAUST", "TURBO",  "BRAKES",
                                                         "SUSPENSION", "TYRES",   "WEIGHT", "AERO"};
-    static constexpr std::array<const char*, 4> kTiers = {"STOCK", "STREET", "SPORT", "RACE"};
     static constexpr std::array<int64_t, 8> kCosts = {4500, 2200, 6000, 2800, 3200, 4000, 3500, 3000};
     sel = std::min<size_t>(7u, shell.upgrade_cursor());
     for (size_t i = 0; i < 8u; ++i) {
       const int tier = std::clamp(shell.upgrade_tier(i), 0, 3);
-      const std::string nm = loc_upper(ctx.loc, "Upgrades", kIds[i], kFbs[i]);
-      const std::string ds =
-          std::string("Tier: ") + kTiers[size_t(tier)] +
-          ((tier >= 3) ? " (MAXED)" : ("  |  Next: " + format_credits(kCosts[i] * int64_t(tier + 1)) + " CR"));
-      items.push_back({nm, ds, tier > 0});
+      items.push_back({loc_upper(ctx.loc, "Upgrades", kIds[i], kFbs[i]),
+                       format_upgrade_row_desc(shell, i, tier, kCosts[i]), tier > 0});
     }
   } else {
     const auto& t = shell.tuning();
@@ -157,20 +167,13 @@ bool draw_fh2_upgrade_tuning_scene(const MultiGameShell& shell, const Fh2RetailM
     const bool focused = (idx == sel);
     sc.text(sd.find("Text_TITLE_MAIN", n), items[idx].title);
     if (const int hl = sd.find("HL_Orange", n); hl >= 0) {
-      if (focused) {
-        sc.show(hl, 1.0f);
-        sc.at(hl).tint = ui::rgba(242, 82, 29, 255);
-      } else {
+      if (focused)
+        sc.show(hl, 1.0f), sc.at(hl).tint = ui::rgba(242, 82, 29, 255);
+      else
         sc.hide(hl);
-      }
     }
     sc.hide(sd.find("LOCK", n));
-    if (const int inst = sd.find("INSTALLED", n); inst >= 0) {
-      if (items[idx].installed)
-        sc.show(inst, 1.0f);
-      else
-        sc.hide(inst);
-    }
+    if (const int inst = sd.find("INSTALLED", n); inst >= 0) items[idx].installed ? sc.show(inst, 1.0f) : sc.hide(inst);
     sc.hide(sd.find("OWNED", n));
     item_hits.push_back({n, int(idx)});
   }
@@ -439,16 +442,12 @@ void draw_fh2_custom_upgrade_cats_scene(const Fh2RetailMenuContext& ctx, const F
     sc.text(sd.find("Text_TITLE_MAIN", n), kCats[size_t(i)].name);
     if (const int img = sd.find("Image", n); img >= 0) sc.at(img).texture = kCats[size_t(i)].tex;
     if (const int hl = sd.find("HL_Orange", n); hl >= 0) {
-      if (sel) {
-        sc.show(hl, 1.0f);
-        sc.at(hl).tint = ui::rgba(242, 82, 29, 255);
-      } else {
+      if (sel)
+        sc.show(hl, 1.0f), sc.at(hl).tint = ui::rgba(242, 82, 29, 255);
+      else
         sc.hide(hl);
-      }
     }
-    sc.hide(sd.find("LOCK", n));
-    sc.hide(sd.find("INSTALLED", n));
-    sc.hide(sd.find("OWNED", n));
+    for (const char* k : {"LOCK", "INSTALLED", "OWNED"}) sc.hide(sd.find(k, n));
   }
   bind_anthem_player_bar(sc, sc.node("PlayerBar"), ctx);
   prepare_inline_button_bar(sc, sc.node("ButtonBar"));

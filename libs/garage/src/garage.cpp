@@ -33,6 +33,51 @@ int slot_key_for_enum(int part_enum) {
   return 0;
 }
 
+constexpr const char* kCarClassesSqls[3] = {
+    "SELECT Id, MaxPerformanceIndex, MaxDisplayPerformanceIndex, BadgeTexturePathPrefix FROM CarClasses ORDER BY Id",
+    "SELECT Id, MaxPerformanceIndex, MaxDisplayPerformanceIndex, Name FROM CarClasses ORDER BY Id",
+    "SELECT Id, MaxPerformanceIndex, MaxDisplayPerformanceIndex, '' FROM CarClasses ORDER BY Id",
+};
+
+void finalize_class_band_names(std::vector<ClassBand>& bands, const std::vector<int>& ids) {
+  static constexpr const char* kFh2[7] = {"D", "C", "B", "A", "S1", "S2", "X"};
+  static constexpr const char* kFh1[11] = {"F", "E", "D", "C", "B", "A", "S", "R3", "R2", "R1", "X"};
+  const bool is_fh2 = (bands.size() == 7u);
+  for (size_t i = 0; i < bands.size(); ++i) {
+    std::string& n = bands[i].name;
+    if (n.rfind("CLASS_", 0) == 0 && n.size() > 6u) {
+      n = n.substr(6u);
+      continue;
+    }
+    if (!n.empty() && n.size() <= 4u) continue;
+    const int id = i < ids.size() ? ids[i] : int(i);
+    n = is_fh2 ? ((id >= 0 && id < 7) ? kFh2[id] : "?") : ((id >= 0 && id < 11) ? kFh1[id] : "?");
+  }
+}
+
+void restore_stock_fi(Car& car, const cars::PartsDb& db) {
+  if (!db.is_open()) return;
+  std::vector<cars::PartRow> opts;
+  if (!db.options(car.car_id, fitted(car), opts, nullptr)) return;
+  bool restored = false;
+  for (int e : {24, 25, 26, 27, 28}) {
+    const char* c = column_for_enum(e);
+    if (!c) continue;
+    int64_t best = -1;
+    for (const auto& o : opts)
+      if (o.part_enum == e && o.is_stock && (best < 0 || o.id < best)) best = o.id;
+    if (best >= 0) {
+      car.slots[c] = best;
+      restored = true;
+    }
+  }
+  if (!restored) return;
+  int64_t stock_ic = -1;
+  for (const auto& o : opts)
+    if (o.part_enum == 29 && o.is_stock && (stock_ic < 0 || o.id < stock_ic)) stock_ic = o.id;
+  if (stock_ic >= 0) car.slots["Intercooler"] = stock_ic;
+}
+
 }  // namespace
 
 Car* Garage::find(int64_t id) {
@@ -288,31 +333,7 @@ FitResult fit_part_full(Garage& g, const cars::PartsDb& db, int64_t garage_id, c
       // Removing a forced-induction conversion: restore stock forced-induction
       // and stock intercooler if the current engine comes stock with FI, else clear.
       car->slots["Intercooler"] = -1;
-      if (db.is_open()) {
-        std::vector<cars::PartRow> opts;
-        if (db.options(car->car_id, fitted(*car), opts, nullptr)) {
-          bool restored_stock_fi = false;
-          for (int e : {24, 25, 26, 27, 28}) {
-            const char* c = column_for_enum(e);
-            if (!c) continue;
-            int64_t best_stock = -1;
-            for (const auto& o : opts) {
-              if (o.part_enum == e && o.is_stock && (best_stock < 0 || o.id < best_stock)) best_stock = o.id;
-            }
-            if (best_stock >= 0) {
-              car->slots[c] = best_stock;
-              restored_stock_fi = true;
-            }
-          }
-          if (restored_stock_fi) {
-            int64_t stock_ic = -1;
-            for (const auto& o : opts) {
-              if (o.part_enum == 29 && o.is_stock && (stock_ic < 0 || o.id < stock_ic)) stock_ic = o.id;
-            }
-            if (stock_ic >= 0) car->slots["Intercooler"] = stock_ic;
-          }
-        }
-      }
+      restore_stock_fi(*car, db);
     }
     r.rekeyed = true;
   }
@@ -336,31 +357,7 @@ bool revert_to_naturally_aspirated(Garage& g, const cars::PartsDb* db, int64_t g
       if (it != car->slots.end() && it->second > 0) it->second = -1;
     }
   }
-  if (db && db->is_open()) {
-    std::vector<cars::PartRow> opts;
-    if (db->options(car->car_id, fitted(*car), opts, nullptr)) {
-      bool restored_stock_fi = false;
-      for (int e : {24, 25, 26, 27, 28}) {
-        const char* col = column_for_enum(e);
-        if (!col) continue;
-        int64_t best_stock = -1;
-        for (const auto& o : opts) {
-          if (o.part_enum == e && o.is_stock && (best_stock < 0 || o.id < best_stock)) best_stock = o.id;
-        }
-        if (best_stock >= 0) {
-          car->slots[col] = best_stock;
-          restored_stock_fi = true;
-        }
-      }
-      if (restored_stock_fi) {
-        int64_t stock_ic = -1;
-        for (const auto& o : opts) {
-          if (o.part_enum == 29 && o.is_stock && (stock_ic < 0 || o.id < stock_ic)) stock_ic = o.id;
-        }
-        if (stock_ic >= 0) car->slots["Intercooler"] = stock_ic;
-      }
-    }
-  }
+  if (db) restore_stock_fi(*car, *db);
   bool changed = false;
   for (const auto& [col, old_val] : prev_fi) {
     auto it = car->slots.find(col);
@@ -593,10 +590,10 @@ int class_of(double raw, const std::vector<ClassBand>& bands) {
 int shown_index(double raw, const std::vector<ClassBand>& bands) {
   if (bands.empty()) return 0;
   const int k = class_of(raw, bands);
-  const double r0 = k ? bands[size_t(k - 1)].raw_max : 0, d0 = k ? bands[size_t(k - 1)].shown_max : 0;
+  const double d0_base = (bands.size() <= 7u && bands[0].shown_max == 500.0) ? 100.0 : 0.0;
+  const double r0 = k ? bands[size_t(k - 1)].raw_max : 0, d0 = k ? bands[size_t(k - 1)].shown_max : d0_base;
   const double r1 = bands[size_t(k)].raw_max, d1 = bands[size_t(k)].shown_max;
   const double shown = r1 > r0 ? d0 + (raw - r0) / (r1 - r0) * (d1 - d0) : d1;
-  // Rounded up; an exact integer stays (to 1e-6).
   return int(std::ceil(shown - 1e-6));
 }
 
@@ -606,15 +603,15 @@ bool load_class_bands(const cars::PartsDb& db, std::vector<ClassBand>& out, std:
     if (error) *error = "database not open";
     return false;
   }
-  static const char* kNames[] = {"F", "E", "D", "C", "B", "A", "S", "R3", "R2", "R1", "X"};
-  db.each("SELECT Id, MaxPerformanceIndex, MaxDisplayPerformanceIndex FROM CarClasses ORDER BY Id", {},
-          [&](sqlite3_stmt* st) {
-            const int id = sqlite3_column_int(st, 0);
-            ClassBand b{sqlite3_column_double(st, 1), sqlite3_column_double(st, 2),
-                        id >= 0 && id < 11 ? kNames[id] : "?"};
-            out.push_back(b);
-          },
-          error);
+  std::vector<int> ids;
+  auto push_row = [&](sqlite3_stmt* st) {
+    ids.push_back(sqlite3_column_int(st, 0));
+    const unsigned char* txt = sqlite3_column_text(st, 3);
+    out.push_back(
+        {sqlite3_column_double(st, 1), sqlite3_column_double(st, 2), txt ? reinterpret_cast<const char*>(txt) : ""});
+  };
+  for (size_t i = 0; i < 3u && out.empty(); ++i) db.each(kCarClassesSqls[i], {}, push_row, i == 2u ? error : nullptr);
+  finalize_class_band_names(out, ids);
   if (out.empty() && error && error->empty()) *error = "merged db: no CarClasses rows";
   return !out.empty();
 }
@@ -622,10 +619,7 @@ bool load_class_bands(const cars::PartsDb& db, std::vector<ClassBand>& out, std:
 bool load_class_bands(const std::filesystem::path& game_root, std::vector<ClassBand>& out, std::string* error,
                       const std::filesystem::path& state_root, const cars::PartsDb* shared_db) {
   out.clear();
-  if (shared_db && shared_db->is_open()) {
-    return load_class_bands(*shared_db, out, error);
-  }
-  // Prefer the merged TU4 / DLC / mod database when available.
+  if (shared_db && shared_db->is_open()) return load_class_bands(*shared_db, out, error);
   std::filesystem::path eff_state = state_root;
   if (eff_state.empty()) {
     if (const char* env = std::getenv("SHIFT_STATE_ROOT"); env && *env) eff_state = env;
@@ -636,9 +630,7 @@ bool load_class_bands(const std::filesystem::path& game_root, std::vector<ClassB
     if (cars::discover_install(game_root, eff_state, "", install, &why) &&
         (!install.v4_media_zip.empty() || !install.packages.empty() || !cars::mods::active().empty())) {
       cars::PartsDb merged;
-      if (merged.open(install, &why) && load_class_bands(merged, out, nullptr)) {
-        return true;
-      }
+      if (merged.open(install, &why) && load_class_bands(merged, out, nullptr)) return true;
     }
   }
   const auto media = std::filesystem::is_directory(game_root / "media") ? game_root / "media" : game_root;
@@ -650,17 +642,22 @@ bool load_class_bands(const std::filesystem::path& game_root, std::vector<ClassB
     return false;
   }
   sqlite3_stmt* st = nullptr;
-  static const char* kNames[] = {"F", "E", "D", "C", "B", "A", "S", "R3", "R2", "R1", "X"};
-  if (sqlite3_prepare_v2(db, "SELECT Id, MaxPerformanceIndex, MaxDisplayPerformanceIndex FROM CarClasses ORDER BY Id",
-                         -1, &st, nullptr) == SQLITE_OK) {
+  std::vector<int> ids;
+  for (const char* sql : kCarClassesSqls) {
+    if (sqlite3_prepare_v2(db, sql, -1, &st, nullptr) == SQLITE_OK) break;
+    st = nullptr;
+  }
+  if (st) {
     while (sqlite3_step(st) == SQLITE_ROW) {
-      const int id = sqlite3_column_int(st, 0);
-      ClassBand b{sqlite3_column_double(st, 1), sqlite3_column_double(st, 2), id >= 0 && id < 11 ? kNames[id] : "?"};
-      out.push_back(b);
+      ids.push_back(sqlite3_column_int(st, 0));
+      const unsigned char* txt = sqlite3_column_text(st, 3);
+      out.push_back(
+          {sqlite3_column_double(st, 1), sqlite3_column_double(st, 2), txt ? reinterpret_cast<const char*>(txt) : ""});
     }
     sqlite3_finalize(st);
   }
   sqlite3_close(db);
+  finalize_class_band_names(out, ids);
   if (out.empty() && error) *error = path + ": no CarClasses rows";
   return !out.empty();
 }
@@ -694,12 +691,8 @@ std::string to_text(const Garage& g) {
       const std::string tt = tune_to_tokens(c.tune);
       if (!tt.empty()) o << "tune " << c.id << " " << tt << "\n";
     }
-    if (!c.livery_file.empty()) {
-      o << "livery " << c.id << " " << c.livery_file << "\n";
-    }
-    if (c.rim_paint_rgb >= 0) {
-      o << "rim_paint " << c.id << " " << (c.rim_paint_rgb & 0xFFFFFF) << "\n";
-    }
+    if (!c.livery_file.empty()) o << "livery " << c.id << " " << c.livery_file << "\n";
+    if (c.rim_paint_rgb >= 0) o << "rim_paint " << c.id << " " << (c.rim_paint_rgb & 0xFFFFFF) << "\n";
   }
   if (!g.club_shared_garage_ids.empty()) {
     o << "club_shared";
@@ -747,14 +740,12 @@ bool from_text(const std::string& text, Garage& out, std::string* error) {
       out.cars.push_back(std::move(c));
     } else if (key == "flags") {
       int64_t gid = 0;
-      if (l >> gid) {
-        if (Car* c = out.find(gid)) {
-          for (std::string kv; l >> kv;) {
-            if (kv == "favorite=1") c->favorite = true;
-            else if (kv == "favorite=0") c->favorite = false;
-            else if (kv == "prize=1") c->is_prize = true;
-            else if (kv == "prize=0") c->is_prize = false;
-          }
+      if (Car* c = (l >> gid) ? out.find(gid) : nullptr) {
+        for (std::string kv; l >> kv;) {
+          if (kv == "favorite=1" || kv == "favorite=0")
+            c->favorite = (kv.back() == '1');
+          else if (kv == "prize=1" || kv == "prize=0")
+            c->is_prize = (kv.back() == '1');
         }
       }
     } else if (key == "club_shared") {
@@ -769,10 +760,8 @@ bool from_text(const std::string& text, Garage& out, std::string* error) {
       }
     } else if (key == "tune") {
       int64_t gid = 0;
-      if (l >> gid) {
-        if (Car* c = out.find(gid)) {
-          for (std::string kv; l >> kv;) parse_tune_token(kv, c->tune);
-        }
+      if (Car* c = (l >> gid) ? out.find(gid) : nullptr) {
+        for (std::string kv; l >> kv;) parse_tune_token(kv, c->tune);
       }
     } else if (key == "livery") {
       int64_t gid = 0;
@@ -780,16 +769,12 @@ bool from_text(const std::string& text, Garage& out, std::string* error) {
       if (l >> gid && std::getline(l >> std::ws, path)) {
         while (!path.empty() && (path.back() == '\r' || path.back() == '\n' || path.back() == ' ' || path.back() == '\t'))
           path.pop_back();
-        if (!path.empty()) {
-          if (Car* c = out.find(gid)) c->livery_file = path;
-        }
+        if (Car* c = path.empty() ? nullptr : out.find(gid)) c->livery_file = path;
       }
     } else if (key == "rim_paint") {
       int64_t gid = 0;
       int32_t rgb = -1;
-      if (l >> gid >> rgb && rgb >= 0) {
-        if (Car* c = out.find(gid)) c->rim_paint_rgb = rgb & 0xFFFFFF;
-      }
+      if (Car* c = (l >> gid >> rgb && rgb >= 0) ? out.find(gid) : nullptr) c->rim_paint_rgb = rgb & 0xFFFFFF;
     } else if (key == "bought") {
       Bought b;
       if (l >> b.garage_id >> b.part_enum >> b.part_id >> b.manufacturer >> b.price_paid) out.bought.push_back(b);

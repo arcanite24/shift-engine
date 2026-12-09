@@ -47,12 +47,8 @@ bool handle_fh2_map_sdl_key(GameSession& s, const SDL_Event& ev, std::function<v
     s.sys.ui4_host.fh2_map_pan_delta(0.0f, (k == SDLK_UP || k == SDLK_W) ? -0.05f : +0.05f);
     return true;
   }
-  if (k == SDLK_EQUALS || k == SDLK_KP_PLUS) {
-    s.sys.ui4_host.fh2_map_zoom_delta(+0.35f);
-    return true;
-  }
-  if (ev.key.key == SDLK_MINUS || ev.key.key == SDLK_KP_MINUS) {
-    s.sys.ui4_host.fh2_map_zoom_delta(-0.35f);
+  if (k == SDLK_EQUALS || k == SDLK_KP_PLUS || k == SDLK_MINUS || k == SDLK_KP_MINUS) {
+    s.sys.ui4_host.fh2_map_zoom_delta((k == SDLK_EQUALS || k == SDLK_KP_PLUS) ? +0.35f : -0.35f);
     return true;
   }
   if (!ev.key.repeat && (ev.key.key == SDLK_TAB || ev.key.key == SDLK_F || ev.key.key == SDLK_Y)) {
@@ -79,53 +75,44 @@ bool handle_fh2_map_sdl_pad(GameSession& s, const SDL_Event& ev, float& stick_x,
                             std::function<void()> on_sync_wp, std::function<void()> on_toggle_wp,
                             std::function<void()> on_fast_travel) {
   if (ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
-    switch (ev.gbutton.button) {
-      case SDL_GAMEPAD_BUTTON_DPAD_LEFT:
-        s.sys.ui4_host.fh2_map_select_delta(-1);
-        on_sync_wp();
-        return true;
-      case SDL_GAMEPAD_BUTTON_DPAD_RIGHT:
-        s.sys.ui4_host.fh2_map_select_delta(+1);
-        on_sync_wp();
-        return true;
-      case SDL_GAMEPAD_BUTTON_DPAD_UP:
-        s.sys.ui4_host.fh2_map_pan_delta(0.0f, -0.05f);
-        return true;
-      case SDL_GAMEPAD_BUTTON_DPAD_DOWN:
-        s.sys.ui4_host.fh2_map_pan_delta(0.0f, +0.05f);
-        return true;
-      case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER:
-        s.sys.ui4_host.fh2_map_zoom_delta(+0.35f);
-        return true;
-      case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER: {
-        auto& ms = s.sys.ui4_host.fh2_map_state();
-        ms.filter_mode = (ms.filter_mode + 1) % 3;
-        return true;
-      }
-      case SDL_GAMEPAD_BUTTON_SOUTH:
-        on_toggle_wp();
-        return true;
-      case SDL_GAMEPAD_BUTTON_EAST:
-        s.sys.ui4_host.set_screen(MultiGameUiScreen::kHud);
-        return true;
-      case SDL_GAMEPAD_BUTTON_WEST:
-        on_fast_travel();
-        return true;
-      case SDL_GAMEPAD_BUTTON_NORTH:
-        return true;
-      default:
-        return false;
+    const auto b = ev.gbutton.button;
+    if (b == SDL_GAMEPAD_BUTTON_DPAD_LEFT || b == SDL_GAMEPAD_BUTTON_DPAD_RIGHT) {
+      s.sys.ui4_host.fh2_map_select_delta(b == SDL_GAMEPAD_BUTTON_DPAD_LEFT ? -1 : +1);
+      on_sync_wp();
+      return true;
     }
+    if (b == SDL_GAMEPAD_BUTTON_DPAD_UP || b == SDL_GAMEPAD_BUTTON_DPAD_DOWN) {
+      s.sys.ui4_host.fh2_map_pan_delta(0.0f, b == SDL_GAMEPAD_BUTTON_DPAD_UP ? -0.05f : +0.05f);
+      return true;
+    }
+    if (b == SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER) {
+      s.sys.ui4_host.fh2_map_zoom_delta(+0.35f);
+      return true;
+    }
+    if (b == SDL_GAMEPAD_BUTTON_LEFT_SHOULDER) {
+      auto& ms = s.sys.ui4_host.fh2_map_state();
+      ms.filter_mode = (ms.filter_mode + 1) % 3;
+      return true;
+    }
+    if (b == SDL_GAMEPAD_BUTTON_SOUTH) {
+      on_toggle_wp();
+      return true;
+    }
+    if (b == SDL_GAMEPAD_BUTTON_EAST) {
+      s.sys.ui4_host.set_screen(MultiGameUiScreen::kHud);
+      return true;
+    }
+    if (b == SDL_GAMEPAD_BUTTON_WEST) {
+      on_fast_travel();
+      return true;
+    }
+    return b == SDL_GAMEPAD_BUTTON_NORTH;
   }
   if (ev.type == SDL_EVENT_GAMEPAD_AXIS_MOTION) {
     const float v = std::clamp(float(ev.gaxis.value) / 32767.0f, -1.0f, 1.0f);
     const float shaped = (std::fabs(v) <= 0.20f) ? 0.0f : v;
-    if (ev.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTX) {
-      stick_x = shaped;
-      return true;
-    }
-    if (ev.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTY) {
-      stick_y = shaped;
+    if (ev.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTX || ev.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTY) {
+      (ev.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTX ? stick_x : stick_y) = shaped;
       return true;
     }
   }
@@ -141,17 +128,11 @@ void Fh2SessionDirector::begin_interactive_frame(GameSession& /*s*/) {
 void Fh2SessionDirector::on_sdl_event(GameSession& s, const SDL_Event& ev, bool overlay_open, int px_w, int px_h,
                                       bool& running, bool& out_consumed) {
   out_consumed = false;
-  if (race_ui_flow_.phase != Fh2RaceFlowPhase::kNone && race_ui_flow_.phase != Fh2RaceFlowPhase::kRacing) {
-    if (handle_race_flow_sdl_event(s, ev)) {
-      out_consumed = true;
-      return;
-    }
-  }
-  if (garage_flow_.is_active() && !s.sys.game_shell.is_open() && handle_garage_flow_sdl_event(s, ev)) {
-    out_consumed = true;
-    return;
-  }
-  if (handle_freeroam_ui_sdl_event(s, ev)) {
+  const bool race_blocking =
+      race_ui_flow_.phase != Fh2RaceFlowPhase::kNone && race_ui_flow_.phase != Fh2RaceFlowPhase::kRacing;
+  if ((race_blocking && handle_race_flow_sdl_event(s, ev)) ||
+      (garage_flow_.is_active() && !s.sys.game_shell.is_open() && handle_garage_flow_sdl_event(s, ev)) ||
+      handle_freeroam_ui_sdl_event(s, ev)) {
     out_consumed = true;
     return;
   }
@@ -241,12 +222,29 @@ void Fh2SessionDirector::on_interactive_actions(GameSession& s, const MultiGameC
   } else if (!h2h_.active() && !showdown_.active && !showcase_dir_.active() &&
              !fh2_session_->championship().is_active() && !fh2_session_->bucket_list().is_active()) {
     const drive::Vec3 p0 = s.sys.vehicles[0]->position();
-    if (race_ui_flow_.phase == Fh2RaceFlowPhase::kNone && is_near_citadel_circuit_trigger(p0.x, p0.z)) {
-      race_ui_flow_ = Fh2RaceUiFlowState{};
-      race_ui_flow_.phase = Fh2RaceFlowPhase::kEventEntryMenu;
-      race_ui_flow_.pending_champ_id = 1;
-      s.sys.ui4_host.set_screen(MultiGameUiScreen::kHud);
-      return;
+    if (race_ui_flow_.phase == Fh2RaceFlowPhase::kNone) {
+      if (const auto* et = find_nearby_event_trigger(p0.x, p0.z)) {
+        race_ui_flow_ = Fh2RaceUiFlowState{};
+        race_ui_flow_.phase = Fh2RaceFlowPhase::kEventEntryMenu;
+        race_ui_flow_.pending_champ_id = (et->championship_id > 0) ? et->championship_id : 1;
+        race_ui_flow_.pending_event_id = et->event_id;
+        race_ui_flow_.pending_route_id = et->route_id;
+        race_ui_flow_.pending_laps = std::max(1, et->laps);
+        race_ui_flow_.pending_tod_s = et->tod_start_s;
+        const auto* hub = fh2_session_->catalog().find_hub_by_key(et->hub_key);
+        const std::string hraw = hub ? hub->display_name : et->hub_key;
+        if (const std::string hl = shift::core::upper_ascii(s.resolve_localized_text(hraw, hraw)); !hl.empty())
+          race_ui_flow_.hub_title = hl;
+        if (const std::string el = shift::core::upper_ascii(s.resolve_localized_text(et->event_name, et->event_name));
+            !el.empty())
+          race_ui_flow_.event_title = el;
+        race_ui_flow_.event_subtitle = (et->laps > 1) ? ("ASPHALT CIRCUIT RACE - " + std::to_string(et->laps) + " LAPS")
+                                                      : "SOUTHERN EUROPE SPRINT RACE";
+        if (!fh2_session_->catalog().car_buckets.empty())
+          race_ui_flow_.divisions_total = int(fh2_session_->catalog().car_buckets.size());
+        s.sys.ui4_host.set_screen(MultiGameUiScreen::kHud);
+        return;
+      }
     }
     if (const auto* bl = find_nearby_bucket_list(p0.x, p0.z)) {
       (void)start_bucket_list_live(s, bl->id);
@@ -269,34 +267,21 @@ void Fh2SessionDirector::on_interactive_actions(GameSession& s, const MultiGameC
 namespace {
 
 void apply_shell_row_cursor(MultiGameShell& sh, size_t ridx) {
-  switch (sh.active_screen()) {
-    case ShellScreen::kMainMenu:
-      sh.set_main_cursor(ridx);
-      break;
-    case ShellScreen::kEventPicker:
-      sh.set_event_cursor(ridx);
-      break;
-    case ShellScreen::kGarage:
-      sh.set_garage_cursor(ridx);
-      break;
-    case ShellScreen::kUpgradeTuning:
-      if (sh.upgrade_tab() == 0)
-        sh.set_upgrade_cursor(ridx);
-      else
-        sh.set_tuning_cursor(ridx);
-      break;
-    case ShellScreen::kPerks:
-      sh.set_perk_cursor(ridx);
-      break;
-    case ShellScreen::kStarterCar:
-      sh.set_starter_cursor(ridx);
-      break;
-    case ShellScreen::kPreRace:
-      sh.set_prerace_cursor(ridx);
-      break;
-    default:
-      break;
-  }
+  const auto scr = sh.active_screen();
+  if (scr == ShellScreen::kMainMenu)
+    sh.set_main_cursor(ridx);
+  else if (scr == ShellScreen::kEventPicker)
+    sh.set_event_cursor(ridx);
+  else if (scr == ShellScreen::kGarage)
+    sh.set_garage_cursor(ridx);
+  else if (scr == ShellScreen::kUpgradeTuning)
+    (sh.upgrade_tab() == 0) ? sh.set_upgrade_cursor(ridx) : sh.set_tuning_cursor(ridx);
+  else if (scr == ShellScreen::kPerks)
+    sh.set_perk_cursor(ridx);
+  else if (scr == ShellScreen::kStarterCar)
+    sh.set_starter_cursor(ridx);
+  else if (scr == ShellScreen::kPreRace)
+    sh.set_prerace_cursor(ridx);
 }
 
 void apply_shell_tab_click(GameSession& s, int tab_index) {
@@ -569,8 +554,19 @@ bool Fh2SessionDirector::handle_race_flow_sdl_event(GameSession& s, const SDL_Ev
       rf.phase_elapsed_s = 0.0;
       rf.grid_prepared = false;
       rf.grid_load_tx.begin(Ui4WorkTransition::kDefaultMinDisplaySec);
-    } else if (is_a && rf.event_menu_cursor == 1) {
-      rf.division_name = (rf.division_name == "Supercars") ? "Hypercars" : "Supercars";
+    } else if (is_a && rf.event_menu_cursor == 1 && fh2_session_ && !fh2_session_->catalog().car_buckets.empty()) {
+      const auto& bks = fh2_session_->catalog().car_buckets;
+      size_t cur = 0u;
+      for (size_t i = 0; i < bks.size(); ++i) {
+        if (shift::core::iequals_ascii(s.resolve_localized_text(bks[i].name, bks[i].name), rf.division_name) ||
+            shift::core::iequals_ascii(bks[i].name, rf.division_name)) {
+          cur = i;
+          break;
+        }
+      }
+      const auto& nxt = bks[(cur + 1u) % bks.size()];
+      rf.division_name = s.resolve_localized_text(nxt.name, nxt.name);
+      rf.divisions_total = int(bks.size());
     }
   } else if (rf.phase == Fh2RaceFlowPhase::kGridIntro) {
     if (is_a || (pd && b == SDL_GAMEPAD_BUTTON_START)) {
@@ -699,15 +695,18 @@ bool Fh2SessionDirector::step_and_render_blocking_flow(GameSession& s, float dt_
       step_and_render_freeroam_ui(s, dt_sec, fb_w, fb_h, out_ui)) {
     return true;
   }
-  if (boot_flow_.enabled() && !s.sys.vehicles.empty()) {
+  if (!s.sys.vehicles.empty()) {
     const drive::Vec3 p_now = s.sys.vehicles[0]->position();
-    flow_stage_driven_m_ += std::hypot(p_now.x - flow_last_pos_.x, p_now.z - flow_last_pos_.z);
+    const double step_d = std::hypot(p_now.x - flow_last_pos_.x, p_now.z - flow_last_pos_.z);
+    if (step_d < 60.0) flow_stage_driven_m_ += step_d;
     flow_last_pos_ = p_now;
-    const std::array<double, 3> p_now_arr{p_now.x, p_now.y, p_now.z};
-    const auto* rp0 = s.sys.racing_line ? s.sys.director.racer(0) : nullptr;
-    apply_boot_flow_actions(
-        s, boot_flow_.step(s.vfs, s.sys.ui4_host, double(dt_sec), flow_in_, /*world_ready=*/true, flow_stage_driven_m_,
-                           rp0 != nullptr && rp0->finished, rp0 ? std::max(1, int(rp0->position)) : 1, &p_now_arr));
+    if (boot_flow_.enabled()) {
+      const std::array<double, 3> p_now_arr{p_now.x, p_now.y, p_now.z};
+      const auto* rp0 = s.sys.racing_line ? s.sys.director.racer(0) : nullptr;
+      apply_boot_flow_actions(s, boot_flow_.step(s.vfs, s.sys.ui4_host, double(dt_sec), flow_in_, /*world_ready=*/true,
+                                                 flow_stage_driven_m_, rp0 != nullptr && rp0->finished,
+                                                 rp0 ? std::max(1, int(rp0->position)) : 1, &p_now_arr));
+    }
   }
   if (boot_flow_.is_press_start_backdrop_active() && boot_flow_.fmv().active()) {
     out_ui.clear();

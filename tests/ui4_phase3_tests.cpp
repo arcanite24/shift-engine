@@ -272,6 +272,16 @@ void test_fit_title_tape_and_visible_width() {
             near_f(list_t1.items()[0].rect[2], 640.0f) && near_f(list_t1.items()[0].q[2], 0.5f, 0.01f),
         "ntex==1 crops quad to 100px and scales UV u1 proportionally (0.1 + 0.8 * 0.5 = 0.5)");
 
+  // 3) NodeOverride::dz defaults to 0 and shifts draw_subtree Z-sort order (negative dz draws in front).
+  const carview::NodeOverride def_ov{};
+  check(def_ov.dz == 0.0f, "NodeOverride::dz defaults to 0.0f");
+  carview::SceneBindings zb;
+  zb.index(solid_n).dz = -21.0f;
+  carview::ui::List list_z;
+  check(sd.draw_subtree(list_z, f, -1, zb) >= 2, "draw_subtree emits both SolidQuad and Tex1Quad");
+  check(list_z.items().size() >= 2u && list_z.items().back().kind == carview::ui::kRoundRect,
+        "negative NodeOverride::dz brings SolidQuad (kRoundRect) in front of Tex1Quad");
+
   carview::set_ui_scenes(nullptr);
   carview::set_ui_textures(nullptr);
 }

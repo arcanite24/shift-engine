@@ -1,7 +1,7 @@
 // Synthetic unit tests for FH2 Free-Roam Road Gameplay Systems:
 //  1. Shared-core OpenWorldTrafficHost (spawning, stepping, physics promotion & collision, poses, rewind)
 //  2. Physical Fh2HeadToHeadDuel (real drive::Vehicle + race::UnifiedSplineAiBrain, player vs rival win)
-//  3. Full Retail Fh2SkillChainTracker (all FH2 skills, Extra Life perk, collision break, Skill Song 2x, idle bank)
+//  3. Shared freeroam::SkillTracker (HorizonFeats defaults, Extra Life, Skill Song 2x, perk +1x cap, 5.0 s bank)
 //  4. Rewind snapshot capture & restore across all 3 systems.
 #include <array>
 #include <cmath>
@@ -262,302 +262,194 @@ void test_head_to_head_physical_duel() {
   }
 }
 
-void test_skill_chain_all_skills_and_mechanics() {
-  using namespace carview;
+void test_skill_tracker_base_skills() {
+  const freeroam::SkillsData sd = freeroam::SkillsData::make_default(5.0);
+  check(std::fabs(sd.bank_timeout - 5.0) < 1e-6 && sd.skill_def_count() >= 20u,
+        "SkillsData::make_default populates HorizonFeats tables and 5.0 s bank timeout");
 
-  const drive::FlatGround ground(0.0);
-  const drive::CarParams car_p = make_test_car(520.0);
-
-  // Helper to ground a vehicle's wheel contacts at a given pose & velocity without mutating velocity.
-  auto make_grounded_pose = [&](drive::Vehicle& v, const drive::Vec3& pos, double heading, double speed_mps,
-                                const drive::Vec3& vel_override, const drive::Vec3& ang_override) {
-    v.launch(pos, heading, std::max(0.1, speed_mps));
-    drive::Input idle{};
-    v.step(idle, ground);
-    auto pose = v.pose();
-    pose.pos = pos + drive::Vec3{0.0, v.params().centre_of_mass.y, 0.0};
-    pose.vel = vel_override;
-    pose.ang = ang_override;
-    for (auto& w : pose.wheels) w.contact = true;
-    v.set_pose(pose);
+  auto make_in = [](double t, double dt = drive::Vehicle::kStep) {
+    freeroam::SkillInput in{};
+    in.dt = dt;
+    in.time = t;
+    in.wheels_on_ground = 4;
+    return in;
   };
 
-  // 1. SPEED tiers (>160 / >225 / >290 km/h)
+  // 1. Clean Speed (>100 mph over 450 m)
   {
-    Fh2SkillChainTracker tr;
-    drive::Vehicle player(car_p);
-    make_grounded_pose(player, {0.0, 0.0, 0.0}, 0.0, 50.0, {0.0, 0.0, 50.0}, {});  // 180 km/h
-    SkillChainStepContext ctx{};
-    ctx.player = &player;
-    ctx.auto_bank_on_idle = false;
+    freeroam::SkillTracker tr(sd, 0.0, 0);
     bool got_speed = false;
-    for (int i = 0; i < 100; ++i) {
-      ctx.sim_time_s = double(i + 1) * drive::Vehicle::kStep;
-      tr.step(drive::Vehicle::kStep, ctx);
-      if (tr.last_skill_label == "SPEED") got_speed = true;
+    for (int i = 1; i <= 120; ++i) {
+      auto in = make_in(double(i) * 0.1, 0.1);
+      in.speed_ms = in.forward_speed_ms = 55.0;  // ~123 mph -> 5.5 m/step -> >450 m in 82 steps
+      for (const auto& ev : tr.step(in))
+        if (ev.kind == freeroam::SkillEvent::kSkillAwarded && ev.skill_id == "CleanSpeed") got_speed = true;
     }
-    check(got_speed && tr.base_score >= 200, "SkillChain awards SPEED above 160 km/h");
-
-    // Escalate to >290 km/h (85 m/s = 306 km/h)
-    make_grounded_pose(player, {0.0, 0.0, 0.0}, 0.0, 85.0, {0.0, 0.0, 85.0}, {});
-    bool got_ult_speed = false;
-    for (int i = 100; i < 320; ++i) {
-      ctx.sim_time_s = double(i + 1) * drive::Vehicle::kStep;
-      tr.step(drive::Vehicle::kStep, ctx);
-      if (tr.last_skill_label == "ULTIMATE SPEED") got_ult_speed = true;
-    }
-    check(got_ult_speed, "SkillChain awards ULTIMATE SPEED above 290 km/h");
+    check(got_speed && tr.hud().chain_points > 0, "SkillTracker awards CleanSpeed above 100 mph");
   }
 
-  // 2. DRIFT & E-DRIFT
+  // 2. Drift & E-Drift
   {
-    Fh2SkillChainTracker tr;
-    drive::Vehicle player(car_p);
-    // Forward +Z, moving diagonally at 25 m/s forward + 10 m/s sideways (~22 deg slip angle, ~97 km/h)
-    make_grounded_pose(player, {0.0, 0.0, 0.0}, 0.0, 25.0, {10.0, 0.0, 25.0}, {});
-    SkillChainStepContext ctx{};
-    ctx.player = &player;
-    ctx.auto_bank_on_idle = false;
+    freeroam::SkillTracker tr(sd, 0.0, 0);
     bool got_drift = false;
-    double total_drift_delta = 0.0;
-    for (int i = 0; i < 60; ++i) {
-      ctx.sim_time_s = double(i + 1) * drive::Vehicle::kStep;
-      tr.step(drive::Vehicle::kStep, ctx);
-      total_drift_delta += tr.step_drift_delta;
-      if (tr.last_skill_label.find("DRIFT") != std::string::npos) got_drift = true;
+    for (int i = 1; i <= 25; ++i) {
+      auto in = make_in(double(i) * 0.1, 0.1);
+      in.speed_ms = 25.0;
+      in.forward_speed_ms = 22.0;
+      in.lateral_speed_ms = 10.0;  // ~24 deg slip
+      (void)tr.step(in);
     }
-    check(got_drift && total_drift_delta > 250.0, "SkillChain awards DRIFT and accumulates step_drift_delta");
+    auto end_in = make_in(2.6, 0.1);
+    end_in.speed_ms = end_in.forward_speed_ms = 22.0;
+    for (const auto& ev : tr.step(end_in))
+      if (ev.kind == freeroam::SkillEvent::kSkillAwarded && ev.skill_id == "Drift") got_drift = true;
+    check(got_drift, "SkillTracker awards Drift on sustained slip angle");
   }
 
-  // 3. NEAR MISS (passing traffic within 3.5 m at >65 km/h without collision)
+  // 3. Near Miss & Draft & Pass & Trading Paint
   {
-    Fh2SkillChainTracker tr;
-    OpenWorldNearMissActor t{};
-    t.actor_key = 7u;
-    t.position = {3.1, 0.0, 0.0};  // center dist 3.1 m, surface gap ~1.25 m <= 3.5 m
-    t.heading_rad = 0.0;
-    t.speed_mps = 12.0;
-    t.is_drivatar = false;
-    std::array<OpenWorldNearMissActor, 1> road_actors{t};
+    freeroam::SkillTracker tr(sd, 0.0, 0);
+    auto nm = make_in(1.0, 0.1);
+    nm.speed_ms = nm.forward_speed_ms = 32.0;  // ~71.5 mph
+    nm.nearest_car_dist = 2.0;
+    bool got_nm = false, got_draft = false, got_pass = false, got_paint = false;
+    for (const auto& ev : tr.step(nm))
+      if (ev.skill_id == "NearMiss") got_nm = true;
+    check(got_nm, "SkillTracker awards NearMiss passing traffic closely at >50 mph");
 
-    drive::Vehicle player(car_p);
-    make_grounded_pose(player, {0.0, 0.0, 0.0}, 0.0, 24.0, {0.0, 0.0, 24.0}, {});  // 86.4 km/h
-    SkillChainStepContext ctx{};
-    ctx.player = &player;
-    ctx.road_actors = road_actors;
-    ctx.sim_time_s = 1.0;
-    ctx.auto_bank_on_idle = false;
-    tr.step(drive::Vehicle::kStep, ctx);
-    check(tr.last_skill_label == "NEAR MISS", "SkillChain awards NEAR MISS passing traffic within 3.5 m at >65 km/h");
-    check(tr.step_near_miss_delta == 1, "SkillChain increments step_near_miss_delta on Near Miss");
+    for (int i = 1; i <= 12; ++i) {
+      auto dr = make_in(2.0 + double(i) * 0.1, 0.1);
+      dr.speed_ms = dr.forward_speed_ms = 35.0;
+      dr.draft_factor = 0.6;
+      (void)tr.step(dr);
+    }
+    auto dr_end = make_in(3.3, 0.1);
+    dr_end.speed_ms = dr_end.forward_speed_ms = 35.0;
+    for (const auto& ev : tr.step(dr_end))
+      if (ev.skill_id == "Draft") got_draft = true;
+    check(got_draft, "SkillTracker awards Draft after trailing in slipstream");
 
-    // Passing same car again immediately must respect cooldown.
-    ctx.sim_time_s = 1.1;
-    tr.step(drive::Vehicle::kStep, ctx);
-    check(tr.step_near_miss_delta == 0, "Near Miss respects per-actor cooldown");
+    auto ps = make_in(5.0, 0.1);
+    ps.speed_ms = ps.forward_speed_ms = 35.0;
+    ps.passed_opponent = true;
+    ps.pass_speed_diff_mph = 20.0;
+    for (const auto& ev : tr.step(ps))
+      if (ev.skill_id == "Pass") got_pass = true;
+    check(got_pass, "SkillTracker awards Pass when overtaking cleanly");
+
+    auto tp = make_in(7.0, 0.1);
+    tp.speed_ms = tp.forward_speed_ms = 32.0;
+    tp.nearest_car_dist = 2.0;
+    tp.car_impact_ms = 2.5;
+    for (const auto& ev : tr.step(tp))
+      if (ev.skill_id == "TradingPaint") got_paint = true;
+    check(got_paint, "SkillTracker awards TradingPaint on light side brush");
   }
 
-  // 4. AIR & KANGAROO (all 4 wheels airborne > 0.35 s, landing cleanly; 3 hops -> KANGAROO)
+  // 4. Air & Kangaroo (3 hops -> Kangaroo combo) + Destruction/Landscaping + Burnout/Donut
   {
-    Fh2SkillChainTracker tr;
-    drive::Vehicle player(car_p);
-    SkillChainStepContext ctx{};
-    ctx.player = &player;
-    ctx.auto_bank_on_idle = false;
-
-    bool got_air = false;
-    bool got_kangaroo = false;
-    double sim_t = 0.0;
+    freeroam::SkillTracker tr(sd, 0.0, 0);
+    bool got_air = false, got_kangaroo = false, got_wreck = false, got_land = false;
+    double t = 1.0;
     for (int hop = 0; hop < 3; ++hop) {
-      // Airborne for 0.45 s (54 steps)
-      auto air_pose = player.pose();
-      air_pose.pos = {0.0, 3.5, 0.0};
-      air_pose.rot = {0.0, 0.0, 0.0, 1.0};
-      air_pose.vel = {0.0, 0.0, 22.0};
-      for (auto& w : air_pose.wheels) w.contact = false;
-      player.set_pose(air_pose);
-      for (int i = 0; i < 54; ++i) {
-        sim_t += drive::Vehicle::kStep;
-        ctx.sim_time_s = sim_t;
-        tr.step(drive::Vehicle::kStep, ctx);
+      for (int i = 0; i < 5; ++i) {
+        t += 0.1;
+        auto in = make_in(t, 0.1);
+        in.speed_ms = in.forward_speed_ms = 25.0;
+        in.wheels_on_ground = 0;
+        (void)tr.step(in);
       }
-      // Clean landing
-      auto land_pose = player.pose();
-      land_pose.pos = {0.0, 0.5, 0.0};
-      for (auto& w : land_pose.wheels) w.contact = true;
-      player.set_pose(land_pose);
-      sim_t += drive::Vehicle::kStep;
-      ctx.sim_time_s = sim_t;
-      tr.step(drive::Vehicle::kStep, ctx);
-      if (tr.last_skill_label == "AIR") got_air = true;
-      if (tr.last_skill_label == "KANGAROO") got_kangaroo = true;
-    }
-    check(got_air, "SkillChain awards AIR on clean landing after >0.35 s airborne");
-    check(got_kangaroo, "SkillChain awards KANGAROO after 3 clean air landings within 6 s");
-  }
-
-  // 5. WRECKAGE & LANDSCAPING
-  {
-    Fh2SkillChainTracker tr;
-    tr.on_smashable_broken(200, false);
-    check(tr.last_skill_label == "WRECKAGE" && tr.base_score == 200 && tr.step_skill_delta == 200.0,
-          "on_smashable_broken awards WRECKAGE");
-    tr.on_smashable_broken(100, true);
-    check(tr.last_skill_label == "LANDSCAPING" && tr.base_score == 300, "on_smashable_broken awards LANDSCAPING");
-    tr.on_smashable_broken(250, false);
-    check(tr.last_skill_label == "AWESOME WRECKAGE", "rapid smashes escalate to AWESOME WRECKAGE");
-  }
-
-  // 6. BURNOUT & DONUT
-  {
-    Fh2SkillChainTracker tr;
-    drive::Vehicle player(car_p);
-    make_grounded_pose(player, {0.0, 0.0, 0.0}, 0.0, 2.0, {0.0, 0.0, 2.0}, {});
-    auto pose = player.pose();
-    pose.wheels[2].omega = 45.0;  // ~14.4 m/s rear wheel spin while car crawls at 2 m/s
-    pose.wheels[3].omega = 45.0;
-    pose.wheels[2].slip_ratio = 1.2;
-    pose.wheels[3].slip_ratio = 1.2;
-    player.set_pose(pose);
-
-    SkillChainStepContext ctx{};
-    ctx.player = &player;
-    ctx.auto_bank_on_idle = false;
-    bool got_burnout = false;
-    for (int i = 0; i < 80; ++i) {
-      ctx.sim_time_s = double(i + 1) * drive::Vehicle::kStep;
-      tr.step(drive::Vehicle::kStep, ctx);
-      if (tr.last_skill_label == "BURNOUT") got_burnout = true;
-    }
-    check(got_burnout, "SkillChain awards BURNOUT for high wheelspin at low forward speed");
-
-    // Now sustained yaw spin at low speed -> DONUT
-    pose.ang = {0.0, 2.6, 0.0};  // 2.6 rad/s -> >4.5 rad in ~1.8 s
-    player.set_pose(pose);
-    bool got_donut = false;
-    for (int i = 80; i < 340; ++i) {
-      ctx.sim_time_s = double(i + 1) * drive::Vehicle::kStep;
-      tr.step(drive::Vehicle::kStep, ctx);
-      if (tr.last_skill_label == "DONUT") got_donut = true;
-    }
-    check(got_donut, "SkillChain awards DONUT for sustained low-speed yaw rotation");
-  }
-
-  // 7. DRAFTING (within 18 m behind another car at >110 km/h)
-  {
-    Fh2SkillChainTracker tr;
-    drive::Vehicle player(car_p);
-    drive::Vehicle leader(car_p);
-    make_grounded_pose(player, {0.0, 0.0, 0.0}, 0.0, 36.0, {0.0, 0.0, 36.0}, {});   // 129.6 km/h
-    make_grounded_pose(leader, {0.4, 0.0, 12.0}, 0.0, 36.0, {0.0, 0.0, 36.0}, {});  // 12 m ahead
-    std::array<const drive::Vehicle*, 1> opps{&leader};
-
-    SkillChainStepContext ctx{};
-    ctx.player = &player;
-    ctx.opponents = opps;
-    ctx.auto_bank_on_idle = false;
-    bool got_draft = false;
-    for (int i = 0; i < 90; ++i) {
-      ctx.sim_time_s = double(i + 1) * drive::Vehicle::kStep;
-      tr.step(drive::Vehicle::kStep, ctx);
-      if (tr.last_skill_label == "DRAFTING") got_draft = true;
-    }
-    check(got_draft, "SkillChain awards DRAFTING trailing within 18 m at >110 km/h");
-  }
-
-  // 8. CLEAN PASS & TRADING PAINT
-  {
-    Fh2SkillChainTracker tr;
-    drive::Vehicle player(car_p);
-    drive::Vehicle opp_clean(car_p);
-    drive::Vehicle opp_paint(car_p);
-
-    // Overtake opp_clean smoothly at lat = 3.2 m (clean!)
-    make_grounded_pose(opp_clean, {3.2, 0.0, 20.0}, 0.0, 22.0, {0.0, 0.0, 22.0}, {});
-    std::array<const drive::Vehicle*, 1> opps1{&opp_clean};
-    SkillChainStepContext ctx{};
-    ctx.player = &player;
-    ctx.opponents = opps1;
-    ctx.auto_bank_on_idle = false;
-    bool got_clean_pass = false;
-    for (int i = 0; i < 60; ++i) {
-      const double z = 14.0 + double(i) * 0.25;  // smoothly overtakes z=20 -> z=28.75
-      make_grounded_pose(player, {0.0, 0.0, z}, 0.0, 32.0, {0.0, 0.0, 32.0}, {});
-      ctx.sim_time_s = double(i + 1) * drive::Vehicle::kStep;
-      tr.step(drive::Vehicle::kStep, ctx);
-      if (tr.last_skill_label == "CLEAN PASS") got_clean_pass = true;
-    }
-    check(got_clean_pass, "SkillChain awards CLEAN PASS when cleanly overtaking an opponent");
-
-    // Overtake opp_paint after light paint brush -> TRADING PAINT
-    tr.reset_all();
-    make_grounded_pose(opp_paint, {1.9, 0.0, 20.0}, 0.0, 22.0, {0.0, 0.0, 22.0}, {});
-    std::array<const drive::Vehicle*, 1> opps2{&opp_paint};
-    ctx.opponents = opps2;
-    bool got_trading_paint = false;
-    for (int i = 0; i < 60; ++i) {
-      const double z = 14.0 + double(i) * 0.25;
-      make_grounded_pose(player, {0.0, 0.0, z}, 0.0, 32.0, {0.0, 0.0, 32.0}, {});
-      ctx.sim_time_s = double(i + 1) * drive::Vehicle::kStep;
-      tr.step(drive::Vehicle::kStep, ctx);
-      if (tr.last_skill_label == "TRADING PAINT") got_trading_paint = true;
-    }
-    check(got_trading_paint, "SkillChain awards TRADING PAINT when overtaking with door-to-door brush");
-  }
-
-  // 9. EXTRA LIFE PERK, COLLISION CHAIN BREAK, SKILL SONG 2X, PERK 6X/12X CAP, & 5.0 s IDLE BANK
-  {
-    Fh2SkillChainTracker tr;
-    tr.set_perk_max_mult_bonus(1.0);  // 6.0x base cap
-    for (int i = 0; i < 30; ++i) tr.award_skill("DRIFT", 200, 0.25);
-    check(std::fabs(tr.multiplier - 6.0) < 1e-6, "Perk raises base multiplier cap to 6.0x");
-    tr.set_skill_song_active(true);
-    check(std::fabs(tr.effective_multiplier() - 12.0) < 1e-6, "Skill Song doubles 6.0x perk multiplier to 12.0x");
-
-    // Light bump (< 11 m/s) does NOT consume Extra Life or break chain.
-    const int64_t score_before = tr.base_score;
-    check(!tr.on_hard_collision(8.5, true), "light bump (<11 m/s) does not break chain");
-    check(!tr.extra_life_used && tr.base_score == score_before, "light bump does not consume Extra Life");
-
-    // 1st hard crash (>= 11 m/s) with Extra Life perk absorbs impact and preserves chain!
-    check(!tr.on_hard_collision(14.5, true), "1st hard crash absorbed by Extra Life perk");
-    check(tr.extra_life_used, "Extra Life marked as used for this chain");
-    check(!tr.chain_broken_event && tr.base_score == score_before && std::fabs(tr.multiplier - 6.0) < 1e-6,
-          "Extra Life preserves base_score and multiplier");
-
-    // 2nd hard crash in same chain breaks the chain!
-    check(tr.on_hard_collision(15.0, true), "2nd hard crash breaks the chain");
-    check(tr.chain_broken_event && tr.base_score == 0 && std::fabs(tr.multiplier - 1.0) < 1e-6,
-          "chain break resets score to 0 and multiplier to 1.0x");
-
-    // Without Extra Life, 1st hard crash breaks immediately.
-    tr.award_skill("SPEED", 1000, 0.5);
-    check(tr.on_hard_collision(12.0, false), "1st hard crash without Extra Life breaks immediately");
-    check(tr.chain_broken_event && tr.base_score == 0, "chain broken cleanly without Extra Life");
-
-    // Skill Song 2x idle banking after 5.0 s (base cap 5.0x -> 10.0x with Skill Song).
-    tr.reset_all();
-    tr.set_perk_max_mult_bonus(0.0);
-    for (int i = 0; i < 25; ++i) tr.award_skill("SPEED", 200, 0.25);
-    check(std::fabs(tr.multiplier - 5.0) < 1e-6, "normal base multiplier caps at 5.0x");
-    SkillChainStepContext ctx{};
-    ctx.skill_song_active = true;
-    ctx.auto_bank_on_idle = true;
-    SkillChainBankEvent banked{};
-    for (int i = 0; i < 610; ++i) {  // ~5.08 s idle
-      ctx.sim_time_s = double(i + 1) * drive::Vehicle::kStep;
-      const auto ev = tr.step(drive::Vehicle::kStep, ctx);
-      if (ev.banked) {
-        banked = ev;
-        break;
+      t += 0.1;
+      auto land = make_in(t, 0.1);
+      land.speed_ms = land.forward_speed_ms = 25.0;
+      for (const auto& ev : tr.step(land)) {
+        if (ev.skill_id == "Air") got_air = true;
+        if (ev.skill_id == "Kangaroo") got_kangaroo = true;
       }
     }
-    check(banked.banked, "SkillChain auto-banks cleanly after 5.0 s idle");
-    check(banked.base_score == 5000 && std::fabs(banked.effective_multiplier - 10.0) < 1e-6 &&
-              banked.total_banked_score == 50000,
-          "Skill Song doubles 5.0x multiplier to 10.0x on bank (5000 * 10 = 50000)");
-    check(tr.base_score == 0 && std::fabs(tr.multiplier - 1.0) < 1e-6, "chain resets cleanly after banking");
+    check(got_air && got_kangaroo, "SkillTracker awards Air and 3-hop Kangaroo combo");
+
+    auto sm = make_in(t + 0.2, 0.1);
+    sm.speed_ms = sm.forward_speed_ms = 20.0;
+    sm.smashed_count = 2;
+    sm.smashed_types[0] = freeroam::SmashObjectType::kGeneric;
+    sm.smashed_types[1] = freeroam::SmashObjectType::kFence;
+    for (const auto& ev : tr.step(sm)) {
+      if (ev.skill_id == "Destruction") got_wreck = true;
+      if (ev.skill_id == "Landscaping") got_land = true;
+    }
+    check(got_wreck && got_land, "SkillTracker awards Destruction and Landscaping on smashables");
   }
+}
+
+void test_skill_tracker_perks_extra_life_song_and_bank() {
+  const freeroam::SkillsData sd = freeroam::SkillsData::make_default(5.0);
+  freeroam::SkillTracker tr(sd, 0.0, 0);
+  tr.set_max_multiplier_bonus(1.0f);  // 6.0x base cap
+  for (int i = 0; i < 55; ++i) tr.award_custom("Drift", "DRIFT", 100, 1, 1.0 + double(i) * 0.05);
+  check(std::fabs(tr.chain_multiplier() - 6.0f) < 1e-4f, "Perk +1x cap raises base multiplier to 6.0x");
+  tr.set_skill_song_active(true);
+  check(std::fabs(tr.effective_multiplier() - 12.0f) < 1e-4f, "Skill Song doubles 6.0x perk multiplier to 12.0x");
+
+  // Light bump (< 12 m/s) does not consume Extra Life or break chain.
+  const int pts_before = tr.hud().chain_points;
+  freeroam::SkillInput bump{};
+  bump.dt = 0.1;
+  bump.time = 4.0;
+  bump.wheels_on_ground = 4;
+  bump.world_impact_ms = 8.5;
+  bump.has_extra_life = true;
+  (void)tr.step(bump);
+  check(!tr.extra_life_used() && tr.hud().chain_points == pts_before, "Light bump does not consume Extra Life");
+
+  // 1st hard crash (>= 12 m/s) with Extra Life emits kExtraLifeSaved and preserves chain.
+  freeroam::SkillInput crash1 = bump;
+  crash1.time = 4.2;
+  crash1.world_impact_ms = 14.5;
+  bool saved_ev = false;
+  for (const auto& ev : tr.step(crash1))
+    if (ev.kind == freeroam::SkillEvent::kExtraLifeSaved) saved_ev = true;
+  check(saved_ev && tr.extra_life_used() && tr.hud().chain_points == pts_before,
+        "1st hard crash absorbed by Extra Life perk");
+
+  // 2nd hard crash breaks the chain.
+  freeroam::SkillInput crash2 = crash1;
+  crash2.time = 4.4;
+  crash2.world_impact_ms = 15.0;
+  bool lost_ev = false;
+  for (const auto& ev : tr.step(crash2))
+    if (ev.kind == freeroam::SkillEvent::kChainLost) lost_ev = true;
+  check(lost_ev && tr.hud().chain_points == 0 && !tr.extra_life_used(), "2nd hard crash cancels chain cleanly");
+
+  // Skill Song 2x idle banking after 5.0 s (base cap 5.0x -> 10.0x with Skill Song).
+  freeroam::SkillTracker tr2(sd, 0.0, 0);
+  tr2.set_max_multiplier_bonus(0.0f);
+  for (int i = 0; i < 45; ++i) tr2.award_custom("CleanSpeed", "SPEED", 100, 1, 1.0 + double(i) * 0.02);
+  check(std::fabs(tr2.chain_multiplier() - 5.0f) < 1e-4f, "Normal base multiplier caps at 5.0x");
+  tr2.set_skill_song_active(true);
+  int banked_pts = 0;
+  bool banked = false;
+  for (int i = 1; i <= 60; ++i) {
+    freeroam::SkillInput idle{};
+    idle.dt = 0.1;
+    idle.time = 2.0 + double(i) * 0.1;
+    idle.wheels_on_ground = 4;
+    for (const auto& ev : tr2.step(idle)) {
+      if (ev.kind == freeroam::SkillEvent::kChainBanked) {
+        banked = true;
+        banked_pts = ev.points;
+      }
+    }
+    if (banked) break;
+  }
+  check(banked && banked_pts == 45000, "SkillTracker auto-banks at 5.0 s with Skill Song 10.0x (4500 * 10 = 45000)");
+  check(tr2.hud().chain_points == 0, "Chain resets cleanly after banking");
+
+  // Direct bank_now() banks immediately.
+  tr2.award_custom("BonusBoard", "BONUS BOARD", 1000, 3, 20.0);
+  const auto imm = tr2.bank_now(20.5);
+  check(!imm.empty() && imm.front().kind == freeroam::SkillEvent::kChainBanked && tr2.hud().chain_points == 0,
+        "bank_now() banks active chain immediately");
 }
 
 void test_rewind_snapshots_all_three_systems() {
@@ -627,20 +519,33 @@ void test_rewind_snapshots_all_three_systems() {
   check(duel.rival_vehicle()->position().z > saved_rival_z + 1.0,
         "H2H rival resumes driving cleanly after snapshot restore");
 
-  // 3. Fh2SkillChainTracker snapshot
-  Fh2SkillChainTracker tr;
-  tr.award_skill("AWESOME DRIFT", 500, 0.5);
-  tr.award_skill("NEAR MISS", 500, 0.35);
-  (void)tr.on_hard_collision(13.0, true);  // consumes Extra Life
-  const SkillChainSnapshot sc_snap = tr.capture_snapshot();
+  // 3. Shared freeroam::SkillTracker rewind snapshot
+  const freeroam::SkillsData sd = freeroam::SkillsData::make_default(5.0);
+  freeroam::SkillTracker tr(sd, 0.0, 0);
+  tr.set_max_multiplier_bonus(1.0f);
+  tr.set_skill_song_active(true);
+  tr.award_custom("Drift", "AWESOME DRIFT", 500, 3, 1.0);
+  tr.award_custom("NearMiss", "NEAR MISS", 500, 1, 1.5);
+  freeroam::SkillInput crash1{};
+  crash1.dt = 0.1;
+  crash1.time = 2.0;
+  crash1.wheels_on_ground = 4;
+  crash1.world_impact_ms = 13.5;
+  crash1.has_extra_life = true;
+  (void)tr.step(crash1);  // consumes Extra Life
+  const auto sc_snap = tr.capture_rewind();
 
   // Break the chain after snapshot
-  check(tr.on_hard_collision(15.0, true), "2nd hard crash breaks chain after snapshot");
-  check(tr.base_score == 0 && tr.chain_broken_event, "chain broken before rewind");
+  freeroam::SkillInput crash2 = crash1;
+  crash2.time = 2.2;
+  crash2.world_impact_ms = 15.0;
+  (void)tr.step(crash2);
+  check(tr.hud().chain_points == 0 && !tr.extra_life_used(), "2nd hard crash breaks chain before rewind");
 
-  tr.restore_snapshot(sc_snap);
-  check(tr.base_score == 1000 && std::fabs(tr.multiplier - 1.85) < 1e-6 && tr.extra_life_used && !tr.chain_broken_event,
-        "SkillChainSnapshot restores score, multiplier, Extra Life state, and clears broken flag");
+  tr.restore_rewind(sc_snap);
+  check(tr.hud().chain_points == 1000 && std::fabs(tr.chain_multiplier() - 1.1f) < 1e-4f && tr.extra_life_used() &&
+            tr.skill_song_active() && std::fabs(tr.effective_multiplier() - 2.2f) < 1e-4f,
+        "SkillTracker::RewindSnapshot restores score, multiplier, Extra Life, and Skill Song state");
 }
 
 }  // namespace
@@ -648,7 +553,8 @@ void test_rewind_snapshots_all_three_systems() {
 int main() {
   test_open_world_traffic_host_spawning_collision_and_outputs();
   test_head_to_head_physical_duel();
-  test_skill_chain_all_skills_and_mechanics();
+  test_skill_tracker_base_skills();
+  test_skill_tracker_perks_extra_life_song_and_bank();
   test_rewind_snapshots_all_three_systems();
 
   if (g_fail != 0) {

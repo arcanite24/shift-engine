@@ -45,58 +45,19 @@ std::string upper_utf8(std::string_view s) {
 }
 
 int child(const SceneDraw& sd, int parent, std::string_view name) {
-  if (parent < 0) return -1;
-  for (int c : sd.children_of(parent)) {
-    if (sd.object_name(c) == name) return c;
-  }
-  return -1;
+  return ui4kit::find_child(sd, parent, name);
 }
-
 int child_ci(const SceneDraw& sd, int parent, std::string_view name) {
-  if (parent < 0) return -1;
-  const std::string want = lower_ascii(name);
-  for (int c : sd.children_of(parent)) {
-    if (lower_ascii(sd.object_name(c)) == want) return c;
-  }
-  return -1;
+  return ui4kit::find_child_ci(sd, parent, name);
 }
-
 int child_path(const SceneDraw& sd, int parent, std::string_view path) {
-  int n = parent;
-  while (n >= 0 && !path.empty()) {
-    const size_t cut = path.find('/');
-    n = child(sd, n, path.substr(0, cut));
-    path = (cut == std::string_view::npos) ? std::string_view{} : path.substr(cut + 1);
-  }
-  return n;
+  return ui4kit::find_child_path(sd, parent, path);
 }
-
 int first_text_child(const SceneDraw& sd, int parent) {
-  if (parent < 0 || !sd.scene()) return -1;
-  const auto& sc = *sd.scene();
-  for (int c : sd.children_of(parent)) {
-    const int oi = sc.nodes[size_t(c)].object_index;
-    if (oi >= 0 && size_t(oi) < sc.objects.size() && sc.objects[size_t(oi)].kind == fh1::UiObjectKind::kText) {
-      return c;
-    }
-    if (const int nested = first_text_child(sd, c); nested >= 0) return nested;
-  }
-  return -1;
+  return ui4kit::find_first_text(sd, parent);
 }
-
 void show_subtree_raised(SceneScreen& sc, int node, float root_alpha) {
-  if (node < 0) return;
-  sc.show(node, root_alpha);
-  const fh1::UiScene* scene = sc.scene().scene();
-  std::function<void(int)> walk = [&](int cur) {
-    for (int c : sc.scene().children_of(cur)) {
-      if (scene && scene->nodes[size_t(c)].opacity <= 1e-4f) {
-        sc.at(c).alpha = 1.0f;
-      }
-      walk(c);
-    }
-  };
-  walk(node);
+  ui4kit::show_subtree_raised(sc, node, root_alpha);
 }
 
 std::string format_credits(int64_t cr) {
@@ -544,6 +505,7 @@ std::shared_ptr<Fh2RetailUiBridge> install_fh2_retail_ui_vfs(const shift::vfs::V
     if (state->ui_zip.read_member(stem + ".bgf", bgf, nullptr) && fh1::parse_ui_bgf(bgf, sc->bgf, nullptr)) {
       sc->has_bgf = true;
       fh1::apply_ui_bgf_defaults(*sc);
+      fh1::apply_ui_bgf_node_transforms(*sc);
     }
     slot = std::move(sc);
     return slot.get();

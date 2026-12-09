@@ -8,6 +8,7 @@
 #include <string>
 #include <string_view>
 
+#include "games/fh2/fh2_catalog.h"
 #include "shift/core/string_utils.h"
 #include "traffic/roads.h"
 #include "ui/ui4_hud_widgets.h"
@@ -16,39 +17,6 @@
 
 namespace carview {
 namespace {
-
-struct HubCoord {
-  const char* name;
-  double wx;
-  double wz;
-  bool festival;
-};
-
-struct MapEventPin {
-  double wx;
-  double wz;
-  uint8_t kind;  // 0=CircuitRace_Done, 1=StreetRace_Done, 2=P2P_Done
-};
-
-// Verified Southern Europe championship event placements from Anthem/Ribbon_00/GameObjs.xml.
-constexpr std::array<MapEventPin, 28> kSouthernEuropeEvents = {{
-    {-4155.5, -1741.4, 0}, {-4000.2, -1962.5, 2}, {-4365.5, -1858.1, 1}, {-3585.8, -2026.5, 0}, {-3502.8, -2322.7, 2},
-    {-3511.9, -1685.5, 1}, {-3453.0, -2344.0, 0}, {-1392.0, -2094.0, 2}, {-1099.4, -5862.7, 0}, {-1220.2, -5698.1, 1},
-    {-1513.1, -6166.0, 2}, {-183.7, -5254.8, 0},  {-167.9, -5582.8, 1},  {-1693.4, -6303.9, 0}, {1327.9, -6191.9, 2},
-    {1989.5, -6537.1, 0},  {1387.7, -3788.0, 0},  {2191.7, -3368.9, 1},  {1815.1, -2739.3, 2},  {1910.0, -3062.2, 0},
-    {2012.3, -3193.0, 1},  {4233.1, -2851.6, 0},  {4418.8, -3237.6, 1},  {4761.4, -3061.3, 2},  {5161.7, -3163.8, 0},
-    {5177.1, -3681.3, 1},  {5280.2, -3852.1, 2},  {5296.1, -3558.4, 0},
-}};
-
-constexpr std::array<HubCoord, 7> kSouthernEuropeHubs = {{
-    {"SISTERON", -4254.5, -1727.4, false},
-    {"SAINT-MARTIN", 1965.0, -3075.0, false},
-    {"NICE", -344.9, -5813.2, false},
-    {"HORIZON", 6169.0, -5935.0, true},
-    {"CASTELLETTO", 9544.5, -7944.3, false},
-    {"SAN GIOVANNI", 5221.8, -3423.0, false},
-    {"MONTELLINO", 8887.9, -2859.8, false},
-}};
 
 void draw_player_chevron(ui::List& l, float cx, float cy, float r) {
   const uint32_t dark = ui::rgba(14, 24, 38, 165);
@@ -130,17 +98,20 @@ void draw_native_activation_prompt(ui::List& out_ui, std::string_view region_lbl
 
 std::string fh2_nearest_hub_name(double wx, double wz) {
   if (std::fabs(wx) < 1e-2 && std::fabs(wz) < 1e-2) return "SISTERON";
+  const auto& cat = shift::games::fh2::Fh2Catalog::active_or_canonical();
   double best_d2 = 1e30;
-  const char* best = "NICE";
-  for (const auto& h : kSouthernEuropeHubs) {
-    const double dx = wx - h.wx;
-    const double dz = wz - h.wz;
-    const double d2 = dx * dx + dz * dz;
-    if (d2 < best_d2) {
-      best_d2 = d2;
-      best = h.name;
+  std::string best = "NICE";
+  auto scan = [&](const std::vector<shift::games::fh2::Fh2DestinationHub>& list) {
+    for (const auto& h : list) {
+      const double dx = wx - h.position[0], dz = wz - h.position[2];
+      if (const double d2 = dx * dx + dz * dz; d2 < best_d2) {
+        best_d2 = d2;
+        best = shift::core::upper_ascii(h.display_name);
+      }
     }
-  }
+  };
+  scan(cat.hubs);
+  scan(cat.festival_hub_triggers);
   return best;
 }
 
@@ -236,35 +207,41 @@ void draw_fh2_map_roads_and_player(ui::List& out_ui, const Fh2RetailMenuContext&
     }
   }
 
-  // Retail FH2 championship event icons at verified Anthem/Ribbon_00/GameObjs.xml coordinates.
+  // Retail FH2 championship event icons from Fh2Catalog (GameObjs.xml e<EventId> + gamedb.slt).
+  const auto& cat = shift::games::fh2::Fh2Catalog::active_or_canonical();
   static constexpr std::array<const char*, 3> kEventTex = {
       "T:UI4/Anthem/HudEventIcons/CircuitRace_Done",
       "T:UI4/Anthem/HudEventIcons/StreetRace_Done",
       "T:UI4/Anthem/HudEventIcons/P2P_Done",
   };
-  for (const auto& ev : kSouthernEuropeEvents) {
+  for (const auto& ev : cat.event_triggers) {
     float eu = 0.0f, ev_v = 0.0f;
-    if (!fh2_map_world_to_uv(ev.wx, ev.wz, eu, ev_v)) continue;
+    if (!fh2_map_world_to_uv(ev.position[0], ev.position[2], eu, ev_v)) continue;
     const auto ep = uv_to_scr(eu, ev_v);
     if (ep[0] < 14.0f * sc_val || ep[0] > fw - 14.0f * sc_val || ep[1] < 64.0f * sc_val ||
         ep[1] > fh - 56.0f * sc_val) {
       continue;
     }
     const float er = 13.5f * sc_val;
-    draw_tex_box(out_ui, kEventTex[ev.kind % 3u], ep[0] - er, ep[1] - er, ep[0] + er, ep[1] + er);
+    const size_t kind_idx = (ev.laps > 1) ? 0u : size_t(std::max(0, ev.event_id) % 3);
+    draw_tex_box(out_ui, kEventTex[kind_idx], ep[0] - er, ep[1] - er, ep[0] + er, ep[1] + er);
   }
 
-  // Retail FH2 teardrop Hub pins on world map.
-  for (const auto& h : kSouthernEuropeHubs) {
-    float hu = 0.0f, hv = 0.0f;
-    if (!fh2_map_world_to_uv(h.wx, h.wz, hu, hv)) continue;
-    const auto hp = uv_to_scr(hu, hv);
-    if (hp[0] < -24.0f || hp[0] > fw + 24.0f || hp[1] < 50.0f || hp[1] > fh - 40.0f) continue;
-    const float pw = (h.festival ? 16.5f : 13.5f) * sc_val;
-    const float ph = (h.festival ? 22.0f : 18.0f) * sc_val;
-    draw_tex_box(out_ui, "T:UI4/Anthem/HudEventIcons/Hub", hp[0] - pw, hp[1] - ph * 1.9f, hp[0] + pw,
-                 hp[1] + ph * 0.1f);
-  }
+  // Retail FH2 teardrop Hub pins on world map from Fh2Catalog.
+  auto draw_hub_pins = [&](const std::vector<shift::games::fh2::Fh2DestinationHub>& list, bool festival) {
+    for (const auto& h : list) {
+      float hu = 0.0f, hv = 0.0f;
+      if (!fh2_map_world_to_uv(h.position[0], h.position[2], hu, hv)) continue;
+      const auto hp = uv_to_scr(hu, hv);
+      if (hp[0] < -24.0f || hp[0] > fw + 24.0f || hp[1] < 50.0f || hp[1] > fh - 40.0f) continue;
+      const float pw = (festival ? 16.5f : 13.5f) * sc_val;
+      const float ph = (festival ? 22.0f : 18.0f) * sc_val;
+      draw_tex_box(out_ui, "T:UI4/Anthem/HudEventIcons/Hub", hp[0] - pw, hp[1] - ph * 1.9f, hp[0] + pw,
+                   hp[1] + ph * 0.1f);
+    }
+  };
+  draw_hub_pins(cat.hubs, false);
+  draw_hub_pins(cat.festival_hub_triggers, true);
 
   float pu = 0.0f, pv = 0.0f;
   if ((std::fabs(ctx.map_player_x) > 1e-2f || std::fabs(ctx.map_player_z) > 1e-2f) &&
@@ -409,43 +386,62 @@ void draw_fh2_hud_minimap_overlays(ui::List& out_ui, const Fh2RetailHudInput& in
     return (sx - cx) * (sx - cx) + (sy - cy) * (sy - cy) <= max_r2;
   };
 
-  for (const auto& h : kSouthernEuropeHubs) {
-    float sx = 0.0f, sy = 0.0f;
-    if (!world_to_mm(h.wx, h.wz, sx, sy)) continue;
-    const float pw = 28.0f * sc_val;
-    const float ph = 33.5f * sc_val;
-    draw_tex_box(out_ui, "T:UI4/Anthem/HudEventIcons/Hub", sx - pw, sy - ph * 1.95f, sx + pw, sy + ph * 0.05f);
-  }
+  const auto& cat = shift::games::fh2::Fh2Catalog::active_or_canonical();
+  auto draw_mm_hubs = [&](const std::vector<shift::games::fh2::Fh2DestinationHub>& list) {
+    for (const auto& h : list) {
+      float sx = 0.0f, sy = 0.0f;
+      if (!world_to_mm(h.position[0], h.position[2], sx, sy)) continue;
+      const float pw = 28.0f * sc_val, ph = 33.5f * sc_val;
+      draw_tex_box(out_ui, "T:UI4/Anthem/HudEventIcons/Hub", sx - pw, sy - ph * 1.95f, sx + pw, sy + ph * 0.05f);
+    }
+  };
+  draw_mm_hubs(cat.hubs);
+  draw_mm_hubs(cat.festival_hub_triggers);
 
-  const double ds_x = in.player_x - (-4150.0);
-  const double ds_z = in.player_z - (-1727.4);
-  if (!in.in_race && std::hypot(ds_x, ds_z) < 220.0) {
-    float e2x = 0.0f, e2y = 0.0f;
-    if (world_to_mm(-4365.5, -1858.1, e2x, e2y)) {
-      const float er = 20.5f * sc_val;
-      std::array<float, 4> suv{};
-      if (carview::ui_texture("T:UI4/Anthem/HudEventIcons/StreetRace_Done", suv)) {
-        out_ui.image(e2x - er, e2y - er, e2x + er, e2y + er, suv, ui::rgba(255, 255, 255, 255));
+  if (!in.in_race) {
+    for (const auto& ev : cat.event_triggers) {
+      if (std::hypot(in.player_x - ev.position[0], in.player_z - ev.position[2]) > 260.0) continue;
+      float ex = 0.0f, ey = 0.0f;
+      if (!world_to_mm(ev.position[0], ev.position[2], ex, ey)) continue;
+      if (ev.laps > 1) {
+        draw_blue_circuit_badge(out_ui, ex, ey, 23.0f * sc_val);
       } else {
-        draw_blue_circuit_badge(out_ui, e2x, e2y, er);
+        const float er = 20.5f * sc_val;
+        std::array<float, 4> suv{};
+        if (carview::ui_texture("T:UI4/Anthem/HudEventIcons/StreetRace_Done", suv)) {
+          out_ui.image(ex - er, ey - er, ex + er, ey + er, suv, ui::rgba(255, 255, 255, 255));
+        } else {
+          draw_blue_circuit_badge(out_ui, ex, ey, er);
+        }
       }
     }
-    float ex = 0.0f, ey = 0.0f;
-    if (world_to_mm(-4170.19, -1742.39, ex, ey)) {
-      draw_blue_circuit_badge(out_ui, ex, ey, 23.0f * sc_val);
-    }
-  }
-  const bool near_citadel = !in.in_race && std::hypot(in.player_x - (-4170.19), in.player_z - (-1742.39)) <= 4.5;
-  if (near_citadel) {
-    draw_native_activation_prompt(out_ui, "SISTERON", "CITADEL CIRCUIT", "Enter Race",
-                                  "T:UI4/Anthem/HudEventIcons/CircuitRace_Done", fw, fh, sc_val);
-  } else if (!in.in_race) {
-    for (const auto& h : kSouthernEuropeHubs) {
-      if (std::hypot(in.player_x - h.wx, in.player_z - h.wz) < 65.0) {
-        draw_native_activation_prompt(out_ui, h.name, "HUB", "Enter Now", "T:UI4/Anthem/HudEventIcons/Hub", fw, fh,
-                                      sc_val);
-        break;
+    auto resolve_loc = [&](const std::string& raw) -> std::string {
+      if (in.loc && !raw.empty()) {
+        if (auto r = in.loc->resolve(raw); r && !r->empty()) return shift::core::upper_ascii(*r);
       }
+      return shift::core::upper_ascii(raw);
+    };
+    if (const auto* et = cat.find_nearby_event_trigger(in.player_x, in.player_z)) {
+      const auto* hub = cat.find_hub_by_key(et->hub_key);
+      const std::string hub_lbl = resolve_loc(hub ? hub->display_name : et->hub_key);
+      const std::string ev_lbl = resolve_loc(et->event_name);
+      draw_native_activation_prompt(out_ui, hub_lbl.empty() ? "SISTERON" : hub_lbl,
+                                    ev_lbl.empty() ? "CITADEL CIRCUIT" : ev_lbl, "Enter Race",
+                                    "T:UI4/Anthem/HudEventIcons/CircuitRace_Done", fw, fh, sc_val);
+    } else {
+      bool drew_hub_prompt = false;
+      auto check_hub_prompt = [&](const std::vector<shift::games::fh2::Fh2DestinationHub>& list) {
+        for (const auto& h : list) {
+          if (drew_hub_prompt) return;
+          if (std::hypot(in.player_x - h.position[0], in.player_z - h.position[2]) < 65.0) {
+            draw_native_activation_prompt(out_ui, resolve_loc(h.display_name), "HUB", "Enter Now",
+                                          "T:UI4/Anthem/HudEventIcons/Hub", fw, fh, sc_val);
+            drew_hub_prompt = true;
+          }
+        }
+      };
+      check_hub_prompt(cat.festival_hub_triggers);
+      check_hub_prompt(cat.hubs);
     }
   }
   draw_player_chevron(out_ui, cx, cy, 17.0f * sc_val);

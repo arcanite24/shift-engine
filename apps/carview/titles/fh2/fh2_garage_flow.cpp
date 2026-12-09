@@ -12,6 +12,7 @@
 #include "runtime/game_session.h"
 #include "scene_screen.h"
 #include "screens/shell_host.h"
+#include "shift/catalog/pi_bands.h"
 #include "shift/core/string_utils.h"
 #include "titles/fh2/fh2_director.h"
 #include "titles/fh2/fh2_freeroam_menus.h"
@@ -71,11 +72,7 @@ size_t find_active_owned_cursor(const MultiGameShell& shell, const std::vector<s
 }
 
 int default_auto_class_for_pi(int pi) {
-  if (pi <= 500) return 0;
-  if (pi <= 600) return 1;
-  if (pi <= 700) return 2;
-  if (pi <= 800) return 3;
-  return 4;
+  return std::clamp(shift::catalog::class_id_for_shown_pi(pi, shift::catalog::fh2_default_pi_class_bands()), 0, 4);
 }
 
 std::array<float, 3> swatch_grid_rgb(int col, int row) {
@@ -117,11 +114,13 @@ void draw_hub_landing(ui::List& l, const Fh2RetailMenuContext& ctx, const Fh2Gar
   if (tile_nodes.size() >= 1u) {
     if (const int st = sd.find("STATS", tile_nodes[0]); st >= 0) {
       sc.show(st, 1.0f);
+      const std::string done_s = std::to_string(std::max(0, ctx.championships_won));
+      const std::string max_s = std::to_string(std::max(1, ctx.championships_total));
       for (const auto& [nm, val] : std::array<std::pair<const char*, const char*>, 4>{{
                {"Stats_Title_Text", "EVENTS COMPLETE"},
-               {"Stats_Completed_Number_Text", "5"},
+               {"Stats_Completed_Number_Text", done_s.c_str()},
                {"Stats_Slash_Text", "/"},
-               {"Stats_Max_Number_Text", "8"},
+               {"Stats_Max_Number_Text", max_s.c_str()},
            }}) {
         if (const int tn = sd.find(nm, st); tn >= 0) {
           sc.show(tn, 1.0f);

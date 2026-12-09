@@ -166,6 +166,7 @@ void Fh2SessionDirector::augment_ui_view_model(const GameSession& s, shift::ui::
   vm.set_string("hub_name", s.resolve_localized_text(hub_now, hub_now));
   if (logo_slot_.valid) vm.set_string("logo_tex_id", "E3/LogoMedium.xds");
   if (fh2_session_) {
+    shift::games::fh2::Fh2Catalog::set_active_catalog(&fh2_session_->catalog());
     const auto hs = fh2_session_->hud_summary();
     const std::string eff_hub = !s.current_hub_name.empty() ? s.current_hub_name : hs.active_hub_name;
     vm.set_string("active_hub", eff_hub);
@@ -314,20 +315,22 @@ void Fh2SessionDirector::populate_mode_toasts(const GameSession& s, HudModeOverl
       boot_flow_.enabled() && boot_flow_.controller().stage() == shift::games::fh2::Fh2FlowStage::kHuracanArrivalDrive;
   // Speed Trap, Speed Zone, Bonus Board Smash, and H2H notifications render natively via
   // ui4hud::render_hud_activity_widgets() (947_HUD SpeedCamera / CombinedNotification / RaceEncounter).
-  if (skill_chain_.base_score > 0 && !suppress_arrival_toasts) {
+  const auto sk_hud = skill_chain_.hud();
+  if (sk_hud.active && sk_hud.chain_points > 0 && !suppress_arrival_toasts) {
     const bool song_active = fh2_session_ ? fh2_session_->hud_summary().skill_song_active : false;
     ov.show_skill_chain = true;
-    ov.skill_chain_label = skill_chain_.last_skill_label;
-    ov.skill_chain_points = skill_chain_.base_score;
-    ov.skill_chain_mult = float(skill_chain_.multiplier * (song_active ? 2.0 : 1.0));
-    ov.skill_chain_timer_01 = skill_chain_.combo_timer_remaining_01();
+    ov.skill_chain_label = sk_hud.last_skill;
+    ov.skill_chain_points = sk_hud.chain_points;
+    ov.skill_chain_mult = skill_chain_.effective_multiplier();
+    ov.skill_chain_timer_01 = float(std::clamp(
+        skill_chain_.chain_remaining_s(s.sim_elapsed_sec) / std::max(0.1, skills_data_.bank_timeout), 0.0, 1.0));
     ov.skill_chain_song_active = song_active;
   }
-  if (!suppress_arrival_toasts && skill_chain_.banked_toast_timer > 0.0f && !skill_chain_.banked_toast_title.empty()) {
+  if (!suppress_arrival_toasts && skill_banked_timer_ > 0.0f && !skill_banked_title_.empty()) {
     ov.show_skill_banked_toast = true;
-    ov.skill_banked_alpha = std::clamp(std::min(skill_chain_.banked_toast_timer / 0.40f, 1.0f), 0.0f, 1.0f);
-    ov.skill_banked_title = skill_chain_.banked_toast_title;
-    ov.skill_banked_detail = skill_chain_.banked_toast_detail;
+    ov.skill_banked_alpha = std::clamp(std::min(skill_banked_timer_ / 0.40f, 1.0f), 0.0f, 1.0f);
+    ov.skill_banked_title = skill_banked_title_;
+    ov.skill_banked_detail = skill_banked_detail_;
   }
   if (fast_travel_banner_timer_ > 0.0f && !fast_travel_banner_title_.empty()) {
     ov.show_fast_travel_banner = true;
@@ -554,6 +557,7 @@ void Fh2SessionDirector::augment_mode_overlay_hud(const GameSession& s, const fl
 }
 
 TitleHudHooks Fh2SessionDirector::make_title_hud_hooks(GameSession& s, double anim_time_s) {
+  if (fh2_session_) shift::games::fh2::Fh2Catalog::set_active_catalog(&fh2_session_->catalog());
   cached_hud_menu_ctx_ = std::make_unique<Fh2RetailMenuContext>(build_retail_menu_ctx(s, anim_time_s));
   return make_fh2_hud_hooks(cached_hud_menu_ctx_.get());
 }

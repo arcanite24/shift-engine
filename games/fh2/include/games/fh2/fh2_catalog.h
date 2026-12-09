@@ -173,6 +173,19 @@ struct Fh2GameObjPlacement {
   double yaw_rad = 0.0;
 };
 
+struct Fh2EventTriggerDef {
+  int event_id = 0;
+  std::string obj_name;
+  std::string hub_key;
+  std::string event_name;
+  int route_id = 0;
+  int laps = 3;
+  int championship_id = 0;
+  double tod_start_s = 48000.0;
+  std::array<double, 3> position{0.0, 0.0, 0.0};
+  double radius_m = 12.0;
+};
+
 struct Fh2ShowcaseTimingCheckpoint {
   double time_s = 0.0;
   double spline_dist_to_next = 0.0;
@@ -241,6 +254,7 @@ struct Fh2Catalog {
   std::vector<Fh2BarnFindDef> barn_finds;
   std::vector<Fh2ShowcaseSpec> showcases;
   std::vector<Fh2CarChallengeEntry> car_challenges;
+  std::vector<Fh2EventTriggerDef> event_triggers;
   std::map<std::string, Fh2GameObjPlacement> game_objects;
   freeroam::SpeedActivitiesData speed_activities;
   freeroam::club::Locations named_locations;
@@ -260,6 +274,7 @@ struct Fh2Catalog {
   const Fh2DestinationHub* find_hub_by_id(int64_t id) const;
   const Fh2DestinationHub* find_hub_by_key(std::string_view key) const;
   const Fh2DestinationHub* find_nearby_hub_trigger(double x, double z, double speed_mph) const;
+  const Fh2EventTriggerDef* find_nearby_event_trigger(double px, double pz) const;
   const Fh2GameObjPlacement* find_game_obj(std::string_view gameplay_id) const;
   const Fh2CarBucketDef* find_bucket(int64_t id) const;
   const Fh2ChampionshipDef* find_championship(int64_t id) const;
@@ -267,6 +282,10 @@ struct Fh2Catalog {
   const Fh2BarnFindDef* find_barn_find(int id) const;
   const Fh2PerkDef* find_perk(int id) const;
   const Fh2ShowcaseSpec* find_showcase_by_event_id(int event_id) const;
+
+  static void set_active_catalog(const Fh2Catalog* cat);
+  static const Fh2Catalog* active_catalog();
+  static const Fh2Catalog& active_or_canonical();
 };
 
 }  // namespace shift::games::fh2

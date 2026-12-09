@@ -2,7 +2,7 @@
 //  1. Road grounding & nav-graph walking utilities (quat_mul_norm, ground_road_vehicle_4wheels, walk_roads_along).
 //  2. Fh2HeadToHeadDuel    - Physical rival drive::Vehicle steered by race::UnifiedSplineAiBrain
 //                            along a road/destination spline to a 3D finish arch, with Rewind snapshots.
-//  3. Fh2SkillChainTracker - Full retail FH2 Skill Chain evaluator (in titles/fh2/fh2_skill_chain.h).
+//  3. Shared freeroam::SkillTracker (in freeroam/skills.h).
 // Open-world traffic & roaming Drivatars are hosted by shared-core OpenWorldTrafficHost.
 // Clean-room C++20; zero Vulkan/SDL dependencies; 100% headless-testable.
 #pragma once
@@ -16,9 +16,9 @@
 #include <vector>
 
 #include "drive/vehicle.h"
+#include "freeroam/skills.h"
 #include "race/race_director.h"
 #include "race/racing_line_provider.h"
-#include "titles/fh2/fh2_skill_chain.h"
 #include "traffic/roads.h"
 #include "world/world_backend.h"
 

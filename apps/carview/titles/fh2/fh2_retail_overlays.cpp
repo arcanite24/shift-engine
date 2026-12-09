@@ -29,6 +29,45 @@ using namespace fh2ui;
 namespace fh2ui {
 // --- Retail FH2 Overlay & Menu Scenes -------------------------------------
 
+namespace {
+
+void settle_fh2_gamma_timeline(SceneScreen& sc, int gs, int ss) {
+  const fh1::UiScene* raw = sc.scene().scene();
+  if (!raw || !raw->has_bgf || !raw->bgf.has_timeline) return;
+  SceneTimeline& tl = ui4_timeline_cache().acquire("fh2:830_GAMMA_ADJUST", raw, true);
+  if (!tl.ok()) return;
+  const std::string_view root_slide = (raw->bgf.find_slide(0u, "FEEDBACK") >= 0) ? "FEEDBACK" : "DEFAULT";
+  if (raw->bgf.find_slide(0u, root_slide) >= 0 && tl.slide(0u) != root_slide) (void)tl.go_to(0u, root_slide);
+  if (const int si = tl.item_of_node(gs); si >= 0 && tl.slide(uint32_t(si)) != "Focused")
+    (void)tl.go_to(uint32_t(si), "Focused");
+  if (const int spi = tl.item_of_node(ss); spi >= 0 && tl.slide(uint32_t(spi)) != "Blurred")
+    (void)tl.go_to(uint32_t(spi), "Blurred");
+  tl.advance(2.0f);
+  tl.apply(sc.bindings());
+}
+
+float animated_node_y(SceneScreen& sc, int node) {
+  const SceneDraw& sd = sc.scene();
+  const fh1::UiScene* raw = sd.scene();
+  if (!raw || node < 0 || size_t(node) >= raw->nodes.size()) return 0.0f;
+  std::vector<int> chain;
+  for (int cur = node; cur >= 0 && size_t(cur) < raw->nodes.size(); cur = raw->nodes[size_t(cur)].parent)
+    chain.push_back(cur);
+  SceneAnimMap m{};
+  for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
+    const auto ait = sc.bindings().anim.find(*it);
+    if (ait == sc.bindings().anim.end()) continue;
+    const NodeAnim& an = ait->second;
+    if (an.dx == 0.0f && an.dy == 0.0f && an.sx == 1.0f && an.sy == 1.0f) continue;
+    const auto c = sd.at(*it), p = m.apply(c[0], c[1]);
+    const float ax = m.ax * an.sx, ay = m.ay * an.sy;
+    m = {ax, ay, p[0] + m.ax * an.dx - ax * c[0], p[1] + m.ay * an.dy - ay * c[1]};
+  }
+  return m.apply(sd.at(node)[0], sd.at(node)[1])[1];
+}
+
+}  // namespace
+
 bool draw_fh2_video_calibration_scene(const Fh2RetailMenuContext& ctx, float fw, float fh, ui::List& out_ui) {
   SceneScreen sc("830_GAMMA_ADJUST");
   if (!sc.ok()) return false;
@@ -36,25 +75,27 @@ bool draw_fh2_video_calibration_scene(const Fh2RetailMenuContext& ctx, float fw,
   const SceneFrame f = SceneScreen::frame(fw, fh);
   sc.bindings().fit_text = false;
 
-  // FH2 830_GAMMA_ADJUST settled layout lives on the root DEFAULT slide.
-  (void)ui4_timeline_cache().drive_slide(sc, "fh2:830_GAMMA_ADJUST", "DEFAULT", 1.0f / 60.0f, 0u, false);
   const int gs = sc.node("GAMMA_SLIDER");
   const int ss = sc.node("SUBTITLE_SPINNER");
+  settle_fh2_gamma_timeline(sc, gs, ss);
 
   sc.show(sc.node("BG_Fade"), 0.25f);
+  sc.show(sc.node("Group_BLADE/Group_MENU/Old"), 1.0f);
   for (const char* p : {"Black", "PlayerBar", "Group_FOOTER/ButtonBar", "Group_BLADE/BG_Noise", "Group_BLADE/BG_Noise2",
-                        "Group_BLADE/Group_MENU/Old", "Group_BLADE/Group_MENU/Group_NINE_GRID_GAMMA",
-                        "Group_BLADE/Group_MENU/Group_NINE_GRID_GAMMA2", "Group_BLADE/Group_MENU/BigPane01",
-                        "Group_BLADE/Group_MENU/BigPane1", "Group_BLADE/Group_MENU/SELECTION_BAR2",
-                        "Group_BLADE/Group_MENU/SELECTION_BAR3"}) {
+                        "Group_BLADE/Group_MENU/Group_NINE_GRID_GAMMA", "Group_BLADE/Group_MENU/Group_NINE_GRID_GAMMA2",
+                        "Group_BLADE/Group_MENU/BigPane01", "Group_BLADE/Group_MENU/BigPane1",
+                        "Group_BLADE/Group_MENU/SELECTION_BAR2", "Group_BLADE/Group_MENU/SELECTION_BAR3"}) {
     sc.hide(sc.node(p));
   }
 
   const std::string video_lbl = loc_upper(ctx.loc, "Options", "IDS_Video", "VIDEO");
   if (const int tt = sc.node("TitleTape"); tt >= 0) {
     ui4kit::show_subtree_raised(sc, tt, 1.0f);
-    const int grp = child(sd, tt, "Group"), ttxt = child(sd, grp, "TitleTapeText");
-    sc.hide(child(sd, grp, "TitleTapeText_Previous"));
+    const int grp = child(sd, tt, "Group"), ttxt = child(sd, grp, "TitleTapeText"),
+              prev = child(sd, grp, "TitleTapeText_Previous");
+    sc.hide(prev);
+    if (ttxt >= 0 && prev >= 0) sc.at(ttxt).dx = sd.at(prev)[0] - sd.at(ttxt)[0];
+    if (ttxt >= 0) sc.at(ttxt).dz = -4.0f;
     sc.text(ttxt, video_lbl);
     ui4hud::fit_title_tape(sc, tt, video_lbl);
   }
@@ -64,9 +105,8 @@ bool draw_fh2_video_calibration_scene(const Fh2RetailMenuContext& ctx, float fw,
     if (gn < 0) continue;
     ui4kit::show_subtree_raised(sc, gn, 1.0f);
     const uint8_t luma = kTileLuma[i - 1];
-    if (const int bx = child(sd, gn, "box_" + std::to_string(i)); bx >= 0) {
+    if (const int bx = child(sd, gn, "box_" + std::to_string(i)); bx >= 0)
       sc.at(bx).tint = ui::rgba(luma, luma, luma, 255);
-    }
     if (const int tx = child(sd, gn, "Text_" + std::to_string(i)); tx >= 0) {
       sc.text(tx, std::to_string(i));
       sc.at(tx).tint = ui::rgba(0, 0, 0, 255);
@@ -76,21 +116,22 @@ bool draw_fh2_video_calibration_scene(const Fh2RetailMenuContext& ctx, float fw,
     sc.show(gb, 1.0f);
     sc.at(gb).tint = ui::rgba(4, 4, 6, 255);
   }
-
   if (gs >= 0) {
     ui4kit::show_subtree_raised(sc, gs, 1.0f);
     const int g = child(sd, gs, "Group");
-    sc.text(child(sd, g, "Text_Label"), "Brightness");
-    sc.text(child(sd, g, "Text_Setting"), "60");
-    if (const int sb = child(sd, g, "SELECTION_BAR"); sb >= 0) {
+    const int glbl = child(sd, g, "Text_Label"), gset = child(sd, g, "Text_Setting");
+    sc.text(glbl, "Brightness");
+    sc.text(gset, "60");
+    for (int n : {glbl, gset})
+      if (n >= 0) sc.at(n).dz = -4.0f;
+    if (const int sb = child(sd, g, "SELECTION_BAR"); sb >= 0)
       if (const int r = child(sd, sb, "Rectangle"); r >= 0) sc.at(r).tint = ui::rgba(242, 82, 29, 255);
-    }
     if (const int ts = child(sd, g, "TUNING_SLIDER"); ts >= 0) {
+      sc.at(ts).dz = -4.0f;
       sc.hide(child(sd, ts, "Slider_History"));
       sc.hide(child_path(sd, ts, "Slider_Fill/ARROWS"));
-      int empty = sd.find("StatsBar_Empty", ts);
+      int empty = sd.find("StatsBar_Empty", ts), fill = sd.find("StatsBar_Fill", ts);
       if (empty < 0) empty = sd.find("StatBarEmpty", ts);
-      int fill = sd.find("StatsBar_Fill", ts);
       if (fill < 0) fill = sd.find("StatBarFill", ts);
       float bar_len = 160.0f;
       if (empty >= 0) {
@@ -101,28 +142,37 @@ bool draw_fh2_video_calibration_scene(const Fh2RetailMenuContext& ctx, float fw,
       if (fill >= 0) sc.at(fill).visible_width = bar_len * 0.60f;
     }
   }
-
   if (ss >= 0) {
-    ui4kit::show_subtree_raised(sc, ss, 1.0f);
+    sc.show(ss, 1.0f);
     sc.hide(child(sd, ss, "EMPTY_BAR"));
-    const int g = child(sd, ss, "Group");
-    sc.text(child(sd, g, "Text_Label"), "Subtitles");
-    sc.text(child(sd, g, "Text_Current"), "Disable");
-    for (const char* h : {"Text_Prev", "Text_Next", "Text_Percent", "ARROWS"}) sc.hide(child(sd, g, h));
-    if (const int sb = child(sd, g, "SELECTION_BAR"); sb >= 0) {
-      if (const int r = child(sd, sb, "Rectangle"); r >= 0) sc.at(r).tint = ui::rgba(246, 246, 248, 255);
+    if (const int g = child(sd, ss, "Group"); g >= 0) {
+      sc.show(g, 1.0f);
+      const int lbl = child(sd, g, "Text_Label"), cur = child(sd, g, "Text_Current");
+      for (auto [n, txt] : std::array<std::pair<int, const char*>, 2>{{{lbl, "Subtitles"}, {cur, "Disable"}}}) {
+        if (n < 0) continue;
+        sc.show(n, 1.0f);
+        sc.text(n, txt);
+        sc.at(n).dz = -4.0f;
+        sc.at(n).tint = ui::rgba(20, 22, 26, 255);
+      }
+      for (const char* h : {"Text_Prev", "Text_Next", "Text_Percent", "ARROWS", "SelectBar", "Divider"})
+        sc.hide(child(sd, g, h));
+      if (const int sb = child(sd, g, "SELECTION_BAR"); sb >= 0) {
+        sc.show(sb, 1.0f);
+        if (const int r = child(sd, sb, "Rectangle"); r >= 0)
+          sc.show(r, 1.0f), sc.at(r).tint = ui::rgba(246, 246, 248, 255);
+      }
     }
   }
-
   if (const int gd = sc.node("Group_DESCRIPTION"); gd >= 0) {
     ui4kit::show_subtree_raised(sc, gd, 1.0f);
     sc.hide(child(sd, gd, "TEXT_TITLE"));
-    const int dn = child_path(sd, gd, "SCROLLING_TEXT/TEXT_DESCRIPTION");
+    int dn = child(sd, gd, "TEXT_DESCRIPTION");
+    if (dn < 0) dn = child_path(sd, gd, "SCROLLING_TEXT/TEXT_DESCRIPTION");
     const std::string desc =
         "To adjust the brightness of your screen, move the slider so that the '1' is barely visible.";
     if (dn >= 0) sc.text(dn, sc.wrap(dn, desc, 490.0f));
   }
-
   const int drawn = sc.draw(out_ui, f);
   out_ui.add_hit(0.0f, 0.0f, fw, fh, ui::kHitConfirm, 0);
   draw_fh2_help_bar(out_ui, fw, fh, {{"A", "Save"}, {"Y", "Reset to Default"}});
@@ -130,22 +180,18 @@ bool draw_fh2_video_calibration_scene(const Fh2RetailMenuContext& ctx, float fw,
 }
 
 bool draw_fh2_title_scene(const Fh2RetailMenuContext& ctx, float fw, float fh, ui::List& out_ui) {
-  if (const auto* bf = active_fh2_boot_flow_host(); bf && bf->is_video_calibration_active()) {
+  if (const auto* bf = active_fh2_boot_flow_host(); bf && bf->is_video_calibration_active())
     return draw_fh2_video_calibration_scene(ctx, fw, fh, out_ui);
-  }
   const SceneFrame f = SceneScreen::frame(fw, fh);
-  // Subtle dark bottom edge vignette matching retail FH2 PressStart screen.
   out_ui.fullscreen_band(0.0f, fh - 110.0f * f.s, fw, fh, ui::rgba(8, 12, 20, 0), ui::rgba(8, 12, 20, 195));
-
   bool drew_scene_logo = false;
   SceneScreen sc("120_P_PRE_SPLASH");
   if (sc.ok()) {
     (void)ui4_timeline_cache().drive_slide(sc, "fh2:120_P_PRE_SPLASH", "Start", 2.0f, 0u, false);
     sc.bindings().ignore_zero_alpha = true;
     sc.bindings().fit_text = false;
-    for (const char* n : {"Video", "Fader", "Start", "Install", "ButtonBar", "BREADCRUMB", "menu_shadow", "Menu"}) {
+    for (const char* n : {"Video", "Fader", "Start", "Install", "ButtonBar", "BREADCRUMB", "menu_shadow", "Menu"})
       sc.hide(sc.node(n));
-    }
     if (const int content = sc.node("Content"); content >= 0) {
       show_subtree_raised(sc, content, 1.0f);
       sc.at(content).dx = -405.0f;
@@ -157,9 +203,8 @@ bool draw_fh2_title_scene(const Fh2RetailMenuContext& ctx, float fw, float fh, u
   }
   if (!drew_scene_logo) {
     std::array<float, 4> logo_uv{};
-    if (ui4::texture("T:UI4/Common/Forza_Logo5_2", logo_uv) || ui4::texture("OpeningTitles/HorizonLogo", logo_uv)) {
+    if (ui4::texture("T:UI4/Common/Forza_Logo5_2", logo_uv) || ui4::texture("OpeningTitles/HorizonLogo", logo_uv))
       out_ui.image(f.x(928.0f), f.y(414.0f), f.x(1168.0f), f.y(592.0f), logo_uv, ui::rgba(255, 255, 255, 255));
-    }
     const ui::TextStyle pts = ui4::style(ui::Font::kB, 21.0f * f.s, ui::rgba(255, 255, 255, 245), ui::Align::kCenter);
     out_ui.text(f.x(1048.0f), f.y(605.0f), loc_upper(ctx.loc, "Main", "IDS_PressStart", "PRESS START"), pts);
   }
@@ -182,10 +227,7 @@ void bind_controller_callouts(SceneScreen& sc, const SceneDraw& sd, const Fh2Ret
   for (const auto& sp : specs) {
     const int g = child_ci(sd, gt, sp.grp);
     if (g < 0) continue;
-    if (reposition)
-      show_subtree_raised(sc, g, 1.0f);
-    else
-      sc.show(g, 1.0f);
+    reposition ? show_subtree_raised(sc, g, 1.0f) : (void)sc.show(g, 1.0f);
     int t = child_ci(sd, g, sp.txt);
     if (t < 0) t = first_text_child(sd, g);
     if (t >= 0) {
@@ -208,13 +250,11 @@ bool draw_fh2_controller_loading_scene(const Fh2RetailMenuContext& ctx, float fw
   const SceneFrame f = SceneScreen::frame(fw, fh);
   sc.bindings().fit_text = false;
   for (const char* h :
-       {"Group-360_WHEEL", "Group_BRISTOL", "Group_PEDALS", "OptionsBacker", "CONTROL_IMAGE", "Line", "Text_Anim"}) {
+       {"Group-360_WHEEL", "Group_BRISTOL", "Group_PEDALS", "OptionsBacker", "CONTROL_IMAGE", "Line", "Text_Anim"})
     sc.hide(sc.node(h));
-  }
   sc.show(sc.node("BG"), 1.0f);
   sc.show(sc.node("Dimmer"), 0.56f);
   sc.show(sc.node("Group_CONTROL"), 1.0f);
-
   static constexpr std::array<CtrlCalloutSpec, 7> kBootCtrls = {{
       {"Group_LT", "TEXT_LT", "IDS_Brake", "BRAKE", 482.0f, 236.0f},
       {"Group_LTS", "TEXT_LTS", "IDS_Steering", "STEERING", 472.0f, 366.0f},
@@ -226,9 +266,8 @@ bool draw_fh2_controller_loading_scene(const Fh2RetailMenuContext& ctx, float fw
   }};
   bind_controller_callouts(sc, sd, ctx, kBootCtrls, /*reposition=*/true);
   if (const int gt = sc.node("Group_TEXT"); gt >= 0) {
-    for (const char* hide_grp : {"Group_A", "Group_X", "Group_LB", "Group_DPadUp", "Group_BACK"}) {
+    for (const char* hide_grp : {"Group_A", "Group_X", "Group_LB", "Group_DPadUp", "Group_BACK"})
       sc.hide(child_ci(sd, gt, hide_grp));
-    }
   }
   if (const int info = sc.node("Info"); info >= 0) {
     show_subtree_raised(sc, info, 1.0f);
@@ -271,12 +310,10 @@ bool draw_fh2_loading_scene(const Fh2RetailMenuContext& ctx, const MultiGameUi4H
   if ((title_s.empty() || tip_s.empty()) && ui4_host) {
     if (const auto* entry = ui4_host->select_loading_tip(ctx.loading_group, ctx.anim_time)) {
       layout_idx = std::clamp(entry->layout, 1, 3);
-      if (title_s.empty() && !entry->title_id.empty()) {
+      if (title_s.empty() && !entry->title_id.empty())
         title_s = loc_table(ctx.loc, entry->title_table, entry->title_id, "");
-      }
-      if (tip_s.empty() && !entry->message_id.empty()) {
+      if (tip_s.empty() && !entry->message_id.empty())
         tip_s = loc_table(ctx.loc, entry->message_table, entry->message_id, "");
-      }
     } else if (ui4_host->loading_tip_count() > 0u) {
       const auto [tk, mk] = ui4_host->loading_tip_keys(size_t(std::max(0, ctx.loading_tip_index)));
       const auto [ttbl, tid] = shift::ui::split_loading_string_key(tk, "Tips");
@@ -301,17 +338,20 @@ bool draw_fh2_loading_scene(const Fh2RetailMenuContext& ctx, const MultiGameUi4H
     float title_y = 540.0f;
     if (const int tt_grp = child(sd, layout, "Title_Text"); tt_grp >= 0) {
       sc.show(tt_grp, 1.0f);
-      const int tt = child(sd, tt_grp, "TitleText");
-      sc.show(tt, 1.0f);
-      sc.text(tt, upper_utf8(title_s));
-      if (tt >= 0) title_y = sd.at(tt)[1];
+      if (const int tt = child(sd, tt_grp, "TitleText"); tt >= 0) {
+        sc.show(tt, 1.0f);
+        sc.at(tt).scale = 0.62f;
+        sc.text(tt, upper_utf8(title_s));
+        title_y = animated_node_y(sc, tt);
+      }
     }
     sc.hide(child(sd, layout, "Stat_Text"));
     if (const int body = child(sd, layout, "Body_Text"); body >= 0) {
       sc.show(body, 1.0f);
       const int l1_txt = child_path(sd, body, "Line_1/TipText");
-      if (l1_txt >= 0 && sd.at(l1_txt)[1] < title_y + 34.0f) {
-        sc.at(body).dy = (title_y + 34.0f) - sd.at(l1_txt)[1];
+      if (l1_txt >= 0) {
+        const float body_y = animated_node_y(sc, l1_txt);
+        if (body_y < title_y + 38.0f) sc.at(body).dy = (title_y + 38.0f) - body_y;
       }
       const std::string wrapped = (l1_txt >= 0) ? sc.wrap(l1_txt, tip_s, 720.0f) : tip_s;
       size_t p = 0;
@@ -326,9 +366,8 @@ bool draw_fh2_loading_scene(const Fh2RetailMenuContext& ctx, const MultiGameUi4H
           const int t = child(sd, ln, "TipText");
           sc.show(t, 1.0f);
           sc.text(t, seg);
-        } else {
+        } else
           sc.hide(ln);
-        }
       }
     }
     sc.hide(child(sd, layout, "Event_Info"));
@@ -336,6 +375,7 @@ bool draw_fh2_loading_scene(const Fh2RetailMenuContext& ctx, const MultiGameUi4H
 
   if (const int info = sc.node("Info"); info >= 0) {
     ui4kit::show_subtree_raised(sc, info, 1.0f);
+    sc.at(info).dz = -21.0f;
     sc.hide(child(sd, info, "TEXT_LOADING"));
     const int spin = sd.find("LoadSpinner", info);
     if (spin >= 0) {
@@ -353,9 +393,8 @@ bool draw_fh2_controls_scene(const Fh2RetailMenuContext& ctx, float fw, float fh
   const SceneDraw& sd = sc.scene();
   const SceneFrame f = SceneScreen::frame(fw, fh);
   sc.bindings().fit_text = false;
-  for (const char* h : {"Group-360_WHEEL", "Group_BRISTOL", "OptionsBacker", "Info", "CONTROL_IMAGE", "Line"}) {
+  for (const char* h : {"Group-360_WHEEL", "Group_BRISTOL", "OptionsBacker", "Info", "CONTROL_IMAGE", "Line"})
     sc.hide(sc.node(h));
-  }
   sc.show(sc.node("BG"), 1.0f);
   sc.show(sc.node("Dimmer"), 0.28f);
   sc.show(sc.node("Group_CONTROL"), 1.0f);
@@ -397,13 +436,8 @@ void handle_fh2_pause_4tab_nav(GameSession& s, int nav_input) {
   auto& sh = s.sys.game_shell;
   const int tab = std::clamp(sh.fh2_pause_tab(), 0, 3);
   int cur = int(sh.main_cursor());
-  if (nav == ShellNavInput::kTabNext) {
-    sh.set_fh2_pause_tab(std::min(3, tab + 1));
-    sh.set_main_cursor(0);
-    return;
-  }
-  if (nav == ShellNavInput::kTabPrev) {
-    sh.set_fh2_pause_tab(std::max(0, tab - 1));
+  if (nav == ShellNavInput::kTabNext || nav == ShellNavInput::kTabPrev) {
+    sh.set_fh2_pause_tab(nav == ShellNavInput::kTabNext ? std::min(3, tab + 1) : std::max(0, tab - 1));
     sh.set_main_cursor(0);
     return;
   }
@@ -425,12 +459,8 @@ void handle_fh2_pause_4tab_nav(GameSession& s, int nav_input) {
   if ((tab == 0 && cur == 0)) {
     s.sys.ui4_host.set_screen(MultiGameUiScreen::kMapOrSeason);
     s.title->on_toggle_map_opened(s);
-  } else if ((tab == 0 && cur == 2) || (tab == 2 && cur == 0)) {
-    sh.set_garage_buy_mode(true);
-    sh.set_garage_cursor(0);
-    sh.open(ShellScreen::kGarage);
-  } else if (tab == 2 && cur == 1) {
-    sh.set_garage_buy_mode(false);
+  } else if ((tab == 0 && cur == 2) || (tab == 2 && (cur == 0 || cur == 1))) {
+    sh.set_garage_buy_mode(!(tab == 2 && cur == 1));
     sh.set_garage_cursor(0);
     sh.open(ShellScreen::kGarage);
   } else if ((tab == 3 && cur == 2) || (tab == 2 && cur == 3)) {
@@ -540,10 +570,9 @@ void bind_car_select_showcase(SceneScreen& sc, const SceneDraw& sd, const ShellC
       sc.hide(sd.find("Rectangle_Back", row));
       if (const int emp = sd.find("StatBarEmpty", row); emp >= 0) {
         const auto er = sd.rect(emp);
-        const float full_w = (er[2] - er[0] > 20.0f) ? (er[2] - er[0]) : 170.0f;
         sc.show(emp, 0.45f);
         sc.at(emp).tint = ui::rgba(140, 148, 162, 255);
-        sc.at(emp).visible_width = full_w;
+        sc.at(emp).visible_width = (er[2] - er[0] > 20.0f) ? (er[2] - er[0]) : 170.0f;
       }
       if (const int fill = sd.find("StatBarFill", row); fill >= 0) {
         const auto fr = sd.rect(fill);
@@ -635,17 +664,14 @@ bool draw_car_select_scene_common(const MultiGameShell& shell, const Fh2RetailMe
         sc.show(icons, 1.0f);
         ui4kit::hide_siblings_except(sc, icons, std::array<int, 1>{eq});
         sc.show(eq, 1.0f);
-      } else {
+      } else
         sc.hide(icons);
-      }
     }
     if (const int hl = sd.find("HL_Orange", item); hl >= 0) {
-      if (is_sel) {
-        sc.show(hl, 1.0f);
-        sc.at(hl).tint = kOrange;
-      } else {
+      if (is_sel)
+        sc.show(hl, 1.0f), sc.at(hl).tint = kOrange;
+      else
         sc.hide(hl);
-      }
     }
     if (const int sh = sd.find("Shadow", item); sh >= 0) sc.show(sh, is_sel ? 0.85f : 0.40f);
     const int img = sd.find("CAR_IMAGE_NEW", item);
@@ -710,11 +736,10 @@ void draw_fh2_retail_my_cars_scene(const MultiGameShell& shell, const Fh2RetailM
                                    {"A", "Select"}, {"B", "Back"}, {"DPAD", "Toggle"}, {"X", "Sort"}, {"RT", "Filter"}};
   (void)draw_car_select_scene_common(shell, ctx, owned, cursor, false, "MY CARS", prompts, fw, fh, out_ui);
   if (gf.my_cars_action_open) {
-    ui4kit::ModalSpec ms{};
-    ms.title = "SELECT AN ACTION";
-    ms.options = {"GET IN CAR", "VIEW CAR", "SELL CAR", "VIEW HISTORY"};
-    ms.selected_option = std::clamp(gf.my_cars_action_cursor, 0, 3);
-    ms.prompts = {{"A", "Select"}, {"B", "Cancel"}};
+    ui4kit::ModalSpec ms{.title = "SELECT AN ACTION",
+                         .options = {"GET IN CAR", "VIEW CAR", "SELL CAR", "VIEW HISTORY"},
+                         .selected_option = std::clamp(gf.my_cars_action_cursor, 0, 3),
+                         .prompts = {{"A", "Select"}, {"B", "Cancel"}}};
     (void)ui4kit::draw_retail_popup_menu(out_ui, ms, fw, fh, 1.0f / 60.0f);
   }
 }

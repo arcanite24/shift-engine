@@ -777,12 +777,7 @@ int SceneDraw::draw_subtree(ui::List& l, const SceneFrame& f, int root_node, con
   struct SubtreeScratch {
     uint32_t stamp = 0;
     std::vector<uint32_t> in_sub_stamp;
-    std::vector<float> eff_alpha;
-    std::vector<float> acc_dx;
-    std::vector<float> acc_dy;
-    std::vector<float> acc_sx;
-    std::vector<float> acc_sy;
-    std::vector<float> acc_ang;
+    std::vector<float> eff_alpha, acc_dx, acc_dy, acc_dz, acc_sx, acc_sy, acc_ang;
     std::vector<uint32_t> bgf_tint;
     std::vector<AnimMap> acc_am;
     std::vector<float> acc_k, acc_bx, acc_by, acc_t;
@@ -797,6 +792,7 @@ int SceneDraw::draw_subtree(ui::List& l, const SceneFrame& f, int root_node, con
     s_sc.eff_alpha.resize(ncount);
     s_sc.acc_dx.resize(ncount);
     s_sc.acc_dy.resize(ncount);
+    s_sc.acc_dz.resize(ncount);
     s_sc.acc_sx.resize(ncount);
     s_sc.acc_sy.resize(ncount);
     s_sc.acc_ang.resize(ncount);
@@ -818,6 +814,7 @@ int SceneDraw::draw_subtree(ui::List& l, const SceneFrame& f, int root_node, con
   auto& eff_alpha = s_sc.eff_alpha;
   auto& acc_dx = s_sc.acc_dx;
   auto& acc_dy = s_sc.acc_dy;
+  auto& acc_dz = s_sc.acc_dz;
   auto& acc_sx = s_sc.acc_sx;
   auto& acc_sy = s_sc.acc_sy;
   auto& acc_ang = s_sc.acc_ang;
@@ -890,6 +887,7 @@ int SceneDraw::draw_subtree(ui::List& l, const SceneFrame& f, int root_node, con
     bgf_tint[i] = 0u;
     acc_dx[i] = (parent_in ? acc_dx[size_t(n.parent)] : bindings.dx) + (ov ? ov->dx : 0.0f);
     acc_dy[i] = (parent_in ? acc_dy[size_t(n.parent)] : bindings.dy) + (ov ? ov->dy : 0.0f);
+    acc_dz[i] = (parent_in ? acc_dz[size_t(n.parent)] : 0.0f) + (ov ? ov->dz : 0.0f);
     acc_sx[i] = (parent_in ? acc_sx[size_t(n.parent)] : 1.0f) * (ov ? ov->stretch_x : 1.0f);
     acc_sy[i] = (parent_in ? acc_sy[size_t(n.parent)] : 1.0f) * (ov ? ov->stretch_y : 1.0f);
     acc_ang[i] = (parent_in ? acc_ang[size_t(n.parent)] : 0.0f) + (ov ? ov->extra_angle : 0.0f);
@@ -936,7 +934,7 @@ int SceneDraw::draw_subtree(ui::List& l, const SceneFrame& f, int root_node, con
     if (a <= 1e-4f || n.object_index < 0) continue;
     const auto kind = sc_->objects[size_t(n.object_index)].kind;
     if (kind == fh1::UiObjectKind::kModel || kind == fh1::UiObjectKind::kText) {
-      drawables.push_back({int(i), n.z, int(i)});
+      drawables.push_back({int(i), n.z + acc_dz[i], int(i)});
     }
   }
 

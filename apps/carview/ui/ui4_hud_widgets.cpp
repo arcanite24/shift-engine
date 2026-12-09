@@ -19,6 +19,7 @@ namespace {
 constexpr const char* kHudSceneName = "947_HUD";
 constexpr const char* kEncounterIntroScene = "H_RACE_ENCOUNTER";
 constexpr const char* kEncounterPostScene = "H_POST_RACE_ENCOUNTER";
+constexpr const char* kInstallUpgradesSceneI = "554_I_INSTALL_UPGRADES";
 constexpr const char* kInstallUpgradesScene = "554_D_INSTALL_UPGRADES";
 
 constexpr float kSpeedCamPhase1DurationS = 1.5f;
@@ -30,15 +31,11 @@ constexpr float kNotifyPadR = 22.0f;
 constexpr float kNotifyIconW = 42.0f;
 constexpr float kNotifyGap = 12.0f;
 constexpr float kPromptTapePad = 24.0f;
-constexpr float kPromptPillLead = 14.0f;
-constexpr float kPromptPillTail = 36.0f;
 
 std::string loc_upper(const shift::catalog::StringTableResolver* loc, std::string_view table, std::string_view id,
                       std::string_view fallback) {
   if (loc) {
-    if (auto res = loc->resolve_in_table(table, id); res && !res->empty()) {
-      return shift::core::upper_ascii(*res);
-    }
+    if (auto res = loc->resolve_in_table(table, id); res && !res->empty()) return shift::core::upper_ascii(*res);
   }
   return shift::core::upper_ascii(fallback);
 }
@@ -88,26 +85,44 @@ void show_and_set_text(SceneScreen& sc, int node, std::string_view text, uint32_
   sc.text(node, std::string(text));
 }
 
+void center_text_at_y(SceneScreen& sc, const SceneDraw& sd, int node, std::string_view text, float cx, float y) {
+  if (node < 0) return;
+  sc.text(node, std::string(text));
+  sc.at(node).dx = left_align_dx(sd, node, text, cx - 0.5f * sd.measure(node, text));
+  sc.at(node).dy = y - sd.at(node)[1];
+}
+
+void settle_node_slide(SceneScreen& sc, std::string_view slot_key, int comp_node, std::string_view slide,
+                       float advance_s, int apply_root) {
+  const fh1::UiScene* raw = sc.scene().scene();
+  if (!raw || !raw->has_bgf || !raw->bgf.has_timeline || comp_node < 0) return;
+  SceneTimeline& tl = ui4_timeline_cache().acquire(slot_key, raw, /*init_all_components=*/false);
+  if (!tl.ok()) return;
+  const int item = tl.item_of_node(comp_node);
+  if (item < 0) return;
+  const uint32_t comp = uint32_t(item);
+  if (!slide.empty() && raw->bgf.find_slide(comp, slide) >= 0 && tl.slide(comp) != slide) (void)tl.go_to(comp, slide);
+  if (advance_s > 0.0f) tl.advance(advance_s);
+  tl.apply_subtree(sc.bindings(), sc.scene(), apply_root >= 0 ? apply_root : comp_node);
+}
+
 void fit_prompt_tape(SceneScreen& sc, const SceneDraw& sd, int tape, int txt_node, std::string_view label) {
   if (tape < 0 || txt_node < 0) return;
   sc.show(tape, 1.0f);
   const float right = sd.at(txt_node)[0] + sd.measure(txt_node, label) + kPromptTapePad;
   for (int c : sd.children_of(tape)) {
     const auto r = sd.rect(c);
-    if (sd.object_name(c) == "Dirt_Tile") {
-      const float want = std::max(0.0f, right - r[0]), orig = std::max(1.0f, r[2] - r[0]);
-      if (want <= 1.0f) {
-        sc.hide(c);
-      } else {
-        sc.show(c, 1.0f);
-        if (want < orig) {
-          sc.at(c).stretch_x = want / orig;
-          sc.at(c).dx = 0.5f * (r[0] + right) - 0.5f * (r[0] + r[2]);
-        }
-      }
-    } else {
+    if (sd.object_name(c) != "Dirt_Tile") {
       sc.show(c, 1.0f);
       sc.at(c).visible_width = std::max(0.0f, right - r[0]);
+      continue;
+    }
+    const float want = std::max(0.0f, right - r[0]), orig = std::max(1.0f, r[2] - r[0]);
+    if (want <= 1.0f) {
+      sc.hide(c);
+    } else {
+      sc.show(c, 1.0f);
+      if (want < orig) sc.at(c).stretch_x = want / orig, sc.at(c).dx = 0.5f * (r[0] + right) - 0.5f * (r[0] + r[2]);
     }
   }
 }
@@ -131,13 +146,7 @@ void bind_speed_camera_phase2(SceneScreen& sc, const SceneDraw& sd, int group, f
       std::snprintf(pb_buf, sizeof(pb_buf), "PB: %.2f", disp_pb);
       ui4kit::show_subtree_raised(sc, pb_group, 1.0f);
       sc.hide(ui4kit::find_child(sd, pb_group, "Bar"));
-      const int pb_txt = ui4kit::find_child(sd, pb_group, "Text");
-      sc.text(pb_txt, pb_buf);
-      if (pb_txt >= 0) {
-        const float tw = sd.measure(pb_txt, pb_buf);
-        sc.at(pb_txt).dx = left_align_dx(sd, pb_txt, pb_buf, center_x - 0.5f * tw);
-        sc.at(pb_txt).dy = top_line_y - sd.at(pb_txt)[1];
-      }
+      center_text_at_y(sc, sd, ui4kit::find_child(sd, pb_group, "Text"), pb_buf, center_x, top_line_y);
     }
   } else if (st.speed_camera_new_pb) {
     sc.hide(title);
@@ -147,12 +156,7 @@ void bind_speed_camera_phase2(SceneScreen& sc, const SceneDraw& sd, int group, f
       ui4kit::show_subtree_raised(sc, pb_icon, 1.0f);
       sc.hide(ui4kit::find_child(sd, pb_icon, "Rectangle"));
       sc.hide(ui4kit::find_child(sd, pb_icon, "Tape"));
-      if (const int t = ui4kit::find_child(sd, pb_icon, "NEW_PB"); t >= 0) {
-        sc.text(t, new_pb_s);
-        const float tw = sd.measure(t, new_pb_s);
-        sc.at(t).dx = left_align_dx(sd, t, new_pb_s, center_x - 0.5f * tw);
-        sc.at(t).dy = top_line_y - sd.at(t)[1];
-      }
+      center_text_at_y(sc, sd, ui4kit::find_child(sd, pb_icon, "NEW_PB"), new_pb_s, center_x, top_line_y);
     }
   } else {
     sc.hide(pb_group);
@@ -235,20 +239,15 @@ bool draw_speed_camera_widget(const HudActivityWidgetsState& st, float fw, float
   if (const int title = ui4kit::find_child(sd, group, "Title"); !in_phase2 && title >= 0) {
     ui4kit::show_subtree_raised(sc, title, 1.0f);
     sc.hide(ui4kit::find_child(sd, title, "Bar"));
-    const int title_txt = ui4kit::find_child(sd, title, "Text");
-    sc.text(title_txt, kind_title);
-    if (title_txt >= 0) {
-      sc.at(title_txt).dx =
-          left_align_dx(sd, title_txt, kind_title, center_x - 0.5f * sd.measure(title_txt, kind_title));
-      if (std::fabs(sd.at(title_txt)[1] - speed_y) < 18.0f)
-        sc.at(title_txt).dy = (speed_y - 34.0f) - sd.at(title_txt)[1];
+    if (const int tt = ui4kit::find_child(sd, title, "Text"); tt >= 0) {
+      const float ty = (std::fabs(sd.at(tt)[1] - speed_y) < 18.0f) ? (speed_y - 34.0f) : sd.at(tt)[1];
+      center_text_at_y(sc, sd, tt, kind_title, center_x, ty);
     }
   }
-  if (!in_phase2) {
+  if (!in_phase2)
     for (const char* h : {"SpeedPB", "PBIcon", "OfflineCredits"}) sc.hide(ui4kit::find_child(sd, group, h));
-  } else {
+  else
     bind_speed_camera_phase2(sc, sd, group, center_x, speed_y, st);
-  }
   sc.hide(ui4kit::find_child(sd, group, "Flash"));
   for (const char* h : {"CompLines", "Summary", "LeaderboardText"}) sc.hide(ui4kit::find_child(sd, root, h));
   return sc.draw(out_ui, hud_frame(HudAnchor::kBottom, fw, fh, sc_val), root) > 0;
@@ -274,14 +273,12 @@ bool draw_combined_notification_widget(const HudActivityWidgetsState& st, float 
           ? pick_component_slide(sc, "hud:947:CombinedNotification", anim_target, {"BARNFIND", "SHOW", "DEFAULT"})
           : pick_component_slide(sc, "hud:947:CombinedNotification", anim_target,
                                  {"CRASHBOARD", "SMASHBOARD", "SHOW", "DEFAULT"});
-  if (!slide.empty()) {
+  if (!slide.empty())
     (void)ui4_timeline_cache().drive_node_slide(sc, "hud:947:CombinedNotification", anim_target, slide, st.dt_sec,
                                                 root);
-  }
   (void)ui4_timeline_cache().fire_event(sc, "hud:947:CombinedNotification",
                                         st.notify_is_barn ? "SET_MODE_BARN_FIND" : "SET_MODE_SMASHBOARDS", 0.0f, root,
                                         false, root);
-
   sc.show(root, 1.0f);
   if (state_node >= 0) sc.show(state_node, 1.0f);
   sc.show(dt, 1.0f);
@@ -292,21 +289,17 @@ bool draw_combined_notification_widget(const HudActivityWidgetsState& st, float 
   const float tw = std::max(t2 >= 0 ? sd.measure(t2, st.notify_title) : 0.0f,
                             (one_line || t1 < 0) ? 0.0f : sd.measure(t1, st.notify_detail));
   const float total = std::clamp(kNotifyPadL + kNotifyIconW + kNotifyGap + tw + kNotifyPadR, 280.0f, 680.0f);
-  const float left = kNotifyCentreX - 0.5f * total;
-  const float text_x = left + kNotifyPadL + kNotifyIconW + kNotifyGap;
-
+  const float left = kNotifyCentreX - 0.5f * total, text_x = left + kNotifyPadL + kNotifyIconW + kNotifyGap;
   if (t2 >= 0) {
     show_and_set_text(sc, t2, st.notify_title);
     sc.at(t2).dx = left_align_dx(sd, t2, st.notify_title, text_x);
     if (one_line && t1 >= 0) sc.at(t2).dy = 0.5f * (sd.at(t1)[1] - sd.at(t2)[1]);
   }
   if (t1 >= 0) {
-    if (one_line) {
+    if (one_line)
       sc.hide(t1);
-    } else {
-      show_and_set_text(sc, t1, st.notify_detail);
-      sc.at(t1).dx = left_align_dx(sd, t1, st.notify_detail, text_x);
-    }
+    else
+      show_and_set_text(sc, t1, st.notify_detail), sc.at(t1).dx = left_align_dx(sd, t1, st.notify_detail, text_x);
   }
   for (const char* bg_name : {"Panel", "Panel2", "Speed_cam_bg"}) {
     if (const int bg = ui4kit::find_child(sd, dt, bg_name); bg >= 0) {
@@ -321,12 +314,10 @@ bool draw_combined_notification_widget(const HudActivityWidgetsState& st, float 
     int picked = ui4kit::find_child(sd, icons, want_icon);
     if (picked < 0) picked = ui4kit::find_child(sd, icons, "MiscIcon");
     for (int c : sd.children_of(icons)) {
-      if (c == picked) {
-        ui4kit::show_subtree_raised(sc, c, 1.0f);
-        sc.at(c).dx = icon_cx - sd.at(c)[0];
-      } else {
+      if (c == picked)
+        ui4kit::show_subtree_raised(sc, c, 1.0f), sc.at(c).dx = icon_cx - sd.at(c)[0];
+      else
         sc.hide(c);
-      }
     }
   }
   return sc.draw(out_ui, hud_frame(HudAnchor::kBottom, fw, fh, sc_val), root) > 0;
@@ -375,11 +366,7 @@ bool draw_encounter_widget(const HudActivityWidgetsState& st, float fw, float fh
   }
 
   if (!st.encounter_active) return false;
-  bool drew = false;
-  if (st.encounter_elapsed_s < 3.6) {
-    drew = draw_encounter_intro(st, fw, fh, out_ui) || drew;
-  }
-
+  bool drew = (st.encounter_elapsed_s < 3.6) && draw_encounter_intro(st, fw, fh, out_ui);
   SceneScreen sc(kHudSceneName);
   if (!sc.ok()) return drew;
   const int root = sc.node("RaceEncounter");
@@ -388,23 +375,17 @@ bool draw_encounter_widget(const HudActivityWidgetsState& st, float fw, float fh
   const std::string_view slide =
       pick_component_slide(sc, "hud:947:RaceEncounter", root,
                            {"SHOW_ENCOUNTER_INITIATED", "SHOW_ENCOUNTER_INITIATED_COMPLETE", "SHOW", "DEFAULT"});
-  if (!slide.empty()) {
+  if (!slide.empty())
     (void)ui4_timeline_cache().drive_node_slide(sc, "hud:947:RaceEncounter", root, slide, st.dt_sec, root);
-  } else {
+  else
     ui4kit::show_subtree_raised(sc, root, 1.0f);
-  }
   const SceneDraw& sd = sc.scene();
   char dist_buf[64];
-  if (st.metric_units) {
-    std::snprintf(dist_buf, sizeof(dist_buf), "%.0f M  |  %s", std::max(0.0, st.encounter_dist_remaining_m),
-                  st.encounter_leading ? "1ST" : "2ND");
-  } else {
-    const double yd = std::max(0.0, st.encounter_dist_remaining_m) * 1.09361;
-    std::snprintf(dist_buf, sizeof(dist_buf), "%.0f YD  |  %s", yd, st.encounter_leading ? "1ST" : "2ND");
-  }
-  if (const int tn = ui4kit::find_first_text(sd, root); tn >= 0) {
+  const double dval = std::max(0.0, st.encounter_dist_remaining_m) * (st.metric_units ? 1.0 : 1.09361);
+  std::snprintf(dist_buf, sizeof(dist_buf), "%.0f %s  |  %s", dval, st.metric_units ? "M" : "YD",
+                st.encounter_leading ? "1ST" : "2ND");
+  if (const int tn = ui4kit::find_first_text(sd, root); tn >= 0)
     sc.text(tn, "H2H VS " + shift::core::upper_ascii(st.encounter_rival_name) + "  " + dist_buf);
-  }
   return (sc.draw(out_ui, hud_frame(HudAnchor::kBottom, fw, fh, sc_val), root) > 0) || drew;
 }
 
@@ -443,14 +424,10 @@ void fit_title_tape(SceneScreen& sc, int title_tape_node, std::string_view text,
     if (strip < 0) strip = sd.find(strip_name, container);
     if (strip < 0) continue;
     const auto rr = sd.rect(strip);
-    const float full_w = rr[2] - rr[0];
-    if (full_w > 1.0f) {
+    if (const float full_w = rr[2] - rr[0]; full_w > 1.0f)
       sc.at(strip).visible_width = std::clamp(want_right - rr[0], 120.0f, full_w);
-    }
   }
-  if (const int clipon = ui4kit::find_child(sd, container, "Clipon"); clipon >= 0) {
-    sc.hide(clipon);
-  }
+  sc.hide(ui4kit::find_child(sd, container, "Clipon"));
 }
 
 bool render_hud_activation_prompt(ui::List& out_ui, const HudActivationPromptSpec& spec, float fw, float fh,
@@ -494,9 +471,8 @@ bool render_hud_activation_prompt(ui::List& out_ui, const HudActivationPromptSpe
       if (c == def_icon) {
         sc.show(c, 1.0f);
         if (!spec.icon_tex.empty()) sc.at(c).texture = spec.icon_tex;
-      } else {
+      } else
         sc.hide(c);
-      }
     }
   }
   fit_prompt_tape(sc, sd, ui4kit::find_child(sd, name_group, "Tape"), name_text, ev_name);
@@ -515,8 +491,10 @@ bool render_hud_activation_prompt(ui::List& out_ui, const HudActivationPromptSpe
     const float text_left = align_left + (spec.eligible ? 24.0f : 0.0f);
     if (cta_text >= 0) {
       sc.at(cta_text).dx = left_align_dx(sd, cta_text, prompt_up, text_left);
-      if (name_text >= 0 && sd.at(cta_text)[1] < sd.at(name_text)[1] + 28.0f) {
-        sc.at(cta).dy = (sd.at(name_text)[1] + 34.0f) - sd.at(cta_text)[1];
+      if (name_text >= 0) {
+        const size_t lines = 1u + size_t(std::count(ev_name.begin(), ev_name.end(), '\n'));
+        const float min_cta_y = sd.at(name_text)[1] + 64.0f + 42.0f * float(lines - 1u);
+        if (sd.at(cta_text)[1] < min_cta_y) sc.at(cta).dy = min_cta_y - sd.at(cta_text)[1];
       }
     }
     sc.hide(ui4kit::find_child(sd, active_cta, "Bar"));
@@ -548,57 +526,74 @@ bool render_hud_instruction(ui::List& out_ui, const HudInstructionSpec& spec, fl
   if (hi < 0) return false;
 
   sc.bindings().fit_text = false;
-  (void)ui4_timeline_cache().drive_node_slide(sc, "hud:947:HUDInstruction", hi, "SHOW", spec.dt_sec, hi);
-  sc.show(hi, 1.0f);
-
+  const int instr_node = sd.find("InstructionText", hi);
+  const int line1 = (instr_node >= 0) ? sd.find("Line1", instr_node) : -1;
   const int obj_icon = sd.find("ObjectiveIcon", hi);
-  const int obj_mid = sd.find("ObjectiveMiddle", hi);
   const int obj_bot = sd.find("ObjectiveBottom", hi);
-  sc.hide(obj_mid);
+  sc.hide(sd.find("ObjectiveMiddle", hi));
 
-  if (spec.bottom_subtitle) {
+  if (line1 >= 0 && !spec.bottom_subtitle) {
+    settle_node_slide(sc, "hud:947:HUDInstruction", instr_node, "SHOW", 1.2f, hi);
+    sc.show(hi, 1.0f);
     sc.hide(obj_icon);
-    if (obj_bot >= 0) sc.show(obj_bot, 1.0f);
-    int tn = (obj_bot >= 0) ? sd.find("InstructionText", obj_bot) : -1;
-    if (tn < 0) tn = sd.find("InstructionText", hi);
-    if (tn < 0) tn = ui4kit::find_first_text(sd, hi);
-    if (tn >= 0) {
-      sc.show(tn, 1.0f);
-      sc.text(tn, sc.wrap(tn, spec.text, spec.max_width));
+    sc.hide(obj_bot);
+    sc.show(instr_node, 1.0f);
+    const int l1_bar = ui4kit::find_child(sd, line1, "Bar");
+    const int l1_txt = ui4kit::find_child(sd, l1_bar, "Text");
+    const std::string wrapped = (l1_txt >= 0) ? sc.wrap(l1_txt, spec.text, spec.max_width) : spec.text;
+    const size_t nl = wrapped.find('\n');
+    const std::string s1 = (nl == std::string::npos) ? wrapped : wrapped.substr(0, nl);
+    const std::string s2 = (nl == std::string::npos) ? std::string{} : wrapped.substr(nl + 1u);
+    sc.show(line1, 1.0f);
+    if (l1_bar >= 0) sc.show(l1_bar, 1.0f);
+    if (const int l1_ic = ui4kit::find_child(sd, l1_bar, "Icon"); l1_ic >= 0)
+      spec.show_info_icon ? (void)sc.show(l1_ic, 1.0f) : (void)sc.hide(l1_ic);
+    show_and_set_text(sc, l1_txt, s1);
+    if (const int line2 = sd.find("Line2", instr_node); line2 >= 0) {
+      if (s2.empty())
+        sc.hide(line2);
+      else {
+        sc.show(line2, 1.0f);
+        const int l2_bar = ui4kit::find_child(sd, line2, "Bar");
+        if (l2_bar >= 0) sc.show(l2_bar, 1.0f);
+        show_and_set_text(sc, ui4kit::find_child(sd, l2_bar, "Text"), s2);
+      }
     }
     return sc.draw(out_ui, hud_frame(spec.anchor, fw, fh, sc_val), hi) > 0;
   }
 
+  (void)ui4_timeline_cache().drive_node_slide(sc, "hud:947:HUDInstruction", hi, "SHOW", spec.dt_sec, hi);
+  sc.show(hi, 1.0f);
+  if (spec.bottom_subtitle) {
+    sc.hide(obj_icon);
+    if (obj_bot >= 0) sc.show(obj_bot, 1.0f);
+    int tn = (obj_bot >= 0) ? sd.find("InstructionText", obj_bot) : -1;
+    if (tn < 0) tn = instr_node;
+    if (tn >= 0 && sd.find("Line1", tn) >= 0) tn = ui4kit::find_first_text(sd, tn);
+    if (tn < 0) tn = ui4kit::find_first_text(sd, hi);
+    if (tn >= 0) show_and_set_text(sc, tn, sc.wrap(tn, spec.text, spec.max_width));
+    return sc.draw(out_ui, hud_frame(spec.anchor, fw, fh, sc_val), hi) > 0;
+  }
+
   sc.hide(obj_bot);
-  // Explicitly hide all multiplayer mode sibling icons (Infected skull, King crown, Mouse)
-  // under ObjectiveIcon, showing ONLY the neutral info "Icon" node when requested.
   if (obj_icon >= 0) {
     if (spec.show_info_icon) {
       sc.show(obj_icon, 1.0f);
       const int info_icon = ui4kit::find_child(sd, obj_icon, "Icon");
-      for (int c : sd.children_of(obj_icon)) {
-        if (c == info_icon)
-          sc.show(c, 1.0f);
-        else
-          sc.hide(c);
-      }
-    } else {
+      for (int c : sd.children_of(obj_icon)) c == info_icon ? (void)sc.show(c, 1.0f) : (void)sc.hide(c);
+    } else
       sc.hide(obj_icon);
-    }
   }
 
-  const int instr_node = sd.find("InstructionText", hi);
   int tn = (instr_node >= 0) ? ui4kit::find_child(sd, instr_node, "Text") : -1;
   if (tn < 0) tn = instr_node;
   if (tn < 0) tn = ui4kit::find_first_text(sd, hi);
   if (const fh1::UiScene* raw = sd.scene(); raw && instr_node >= 0) {
-    for (int p = instr_node; p >= 0 && p != hi && size_t(p) < raw->nodes.size(); p = raw->nodes[size_t(p)].parent) {
+    for (int p = instr_node; p >= 0 && p != hi && size_t(p) < raw->nodes.size(); p = raw->nodes[size_t(p)].parent)
       sc.show(p, 1.0f);
-    }
   }
   if (tn >= 0) {
-    sc.show(tn, 1.0f);
-    sc.text(tn, sc.wrap(tn, spec.text, spec.max_width));
+    show_and_set_text(sc, tn, sc.wrap(tn, spec.text, spec.max_width));
     if (instr_node >= 0) {
       const float right = sd.at(tn)[0] + sd.measure(tn, spec.text) + kPromptTapePad;
       for (const char* tname : {"Crisp_Tape", "Smudge_Tape", "Bar"}) {
@@ -625,11 +620,10 @@ bool render_hud_autosave_icon(double anim_time_s, float alpha, float dt_sec, uin
   const float sc_val = std::min(fw / 1280.0f, fh / 720.0f);
   sc.bindings().fit_text = false;
   sc.bindings().opacity = a;
-  if (const auto slide =
+  if (const auto sl =
           pick_component_slide(sc, "hud:947:AutosaveIcon", root, {"SHOW", "SAVING", "ACTIVE", "ON", "DEFAULT"});
-      !slide.empty()) {
-    (void)ui4_timeline_cache().drive_node_slide(sc, "hud:947:AutosaveIcon", root, slide, dt_sec, root);
-  }
+      !sl.empty())
+    (void)ui4_timeline_cache().drive_node_slide(sc, "hud:947:AutosaveIcon", root, sl, dt_sec, root);
   ui4kit::show_subtree_raised(sc, root, 1.0f);
   const SceneDraw& sd = sc.scene();
   std::string save_lbl = "Saving";
@@ -641,25 +635,21 @@ bool render_hud_autosave_icon(double anim_time_s, float alpha, float dt_sec, uin
   if (const int anim = ui4kit::find_child(sd, root, "IconAnimation"); anim >= 0) {
     sc.at(anim).extra_angle = spin;
     if (const int icon = ui4kit::find_child(sd, anim, "Icon"); icon >= 0) sc.at(icon).extra_angle = spin;
-  } else {
+  } else
     for (int c : sd.children_of(root)) {
       const std::string nm = shift::core::lower_ascii(sd.object_name(c));
       if (nm.find("spin") != std::string::npos || nm.find("icon") != std::string::npos) sc.at(c).extra_angle = spin;
     }
-  }
   return sc.draw(out_ui, hud_frame(HudAnchor::kBottomRight, fw, fh, sc_val), root) > 0;
 }
 
 bool render_hud_activity_widgets(const HudActivityWidgetsState& st, uint32_t fb_w, uint32_t fb_h, ui::List& out_ui) {
   const float fw = float(std::max<uint32_t>(1u, fb_w)), fh = float(std::max<uint32_t>(1u, fb_h));
   const float sc_val = std::min(fw / 1280.0f, fh / 720.0f);
-  bool drew = false;
-  if (st.speed_camera_active)
-    drew = draw_speed_camera_widget(st, fw, fh, sc_val, out_ui) || drew;
-  else if (st.notify_active)
-    drew = draw_combined_notification_widget(st, fw, fh, sc_val, out_ui) || drew;
-  else if (st.encounter_active || st.encounter_finished)
-    drew = draw_encounter_widget(st, fw, fh, sc_val, out_ui) || drew;
+  bool drew = st.speed_camera_active ? draw_speed_camera_widget(st, fw, fh, sc_val, out_ui)
+              : st.notify_active     ? draw_combined_notification_widget(st, fw, fh, sc_val, out_ui)
+              : (st.encounter_active || st.encounter_finished) ? draw_encounter_widget(st, fw, fh, sc_val, out_ui)
+                                                               : false;
   if (st.saving_active)
     drew =
         render_hud_autosave_icon(st.saving_anim_time_s, st.saving_alpha, st.dt_sec, fb_w, fb_h, out_ui, st.loc) || drew;
@@ -668,35 +658,38 @@ bool render_hud_activity_widgets(const HudActivityWidgetsState& st, uint32_t fb_
 
 bool draw_install_upgrades_modal(ui::List& out_ui, const InstallUpgradesModalSpec& spec, float fw, float fh,
                                  float dt_sec) {
-  SceneScreen sc(kInstallUpgradesScene);
+  SceneScreen sc(kInstallUpgradesSceneI);
+  if (!sc.ok()) sc = SceneScreen(kInstallUpgradesScene);
   if (!sc.ok()) {
-    ui4kit::ModalSpec fb{};
-    fb.title = spec.title;
-    fb.message = spec.message;
-    fb.options = {spec.buy_button_text.empty() ? ("BUY " + spec.price_text) : spec.buy_button_text, "CANCEL"};
-    fb.prompts = spec.prompts;
-    fb.draw_footer = spec.draw_footer;
+    ui4kit::ModalSpec fb{
+        .title = spec.title,
+        .message = spec.message,
+        .options = {spec.buy_button_text.empty() ? ("BUY " + spec.price_text) : spec.buy_button_text, "CANCEL"},
+        .prompts = spec.prompts,
+        .draw_footer = spec.draw_footer};
     return ui4kit::draw_retail_message_modal(out_ui, fb, fw, fh, dt_sec);
   }
-
   const SceneDraw& sd = sc.scene();
   const SceneFrame f = SceneScreen::frame(fw, fh);
   sc.bindings().fit_text = false;
-  (void)ui4_timeline_cache().drive_slide(sc, "modal:554_D_INSTALL_UPGRADES", "Slide1", std::max(dt_sec, 2.0f), 0u,
-                                         false);
+  (void)ui4_timeline_cache().drive_slide(sc, "modal:" + sc.name(), "Slide1", std::max(dt_sec, 2.0f), 0u, false);
 
+  sc.show(sc.node("BackgroundFade"), 0.6f);
   sc.show(sc.node("Darken"), 0.55f);
   sc.show(sc.node("Background"), 1.0f);
-  const int dlg = sc.node("Group_DIALOG");
-  if (dlg >= 0) ui4kit::show_subtree_raised(sc, dlg, 1.0f);
-  sc.hide(sc.node("HELP_BUTTON_BAR"));
-  sc.hide(sc.node("Group_DETAIL_TEXT"));
+  if (const int popup = sc.node("Popup"); popup >= 0) sc.show(popup, 1.0f);
+  if (const int pgrp = sc.node("Popup/Group"); pgrp >= 0) ui4kit::show_subtree_raised(sc, pgrp, 1.0f);
+  if (const int dlg = sc.node("Group_DIALOG"); dlg >= 0) ui4kit::show_subtree_raised(sc, dlg, 1.0f);
+  for (const char* h : {"HELP_BUTTON_BAR", "ButtonBar", "Group_DETAIL_TEXT"}) sc.hide(sc.node(h));
 
-  show_and_set_text(sc, sc.node("Text_SCREEN_NAME"), spec.title);
-  if (const int msg = sc.node("TEXT_MESSAGE"); msg >= 0) {
-    const float w = (sd.text_width(msg) > 80.0f) ? sd.text_width(msg) : 440.0f;
-    show_and_set_text(sc, msg, sc.wrap(msg, spec.message, w));
+  const int title_n = (sc.node("TitleTapeText") >= 0) ? sc.node("TitleTapeText") : sc.node("Text_SCREEN_NAME");
+  show_and_set_text(sc, title_n, spec.title);
+  if (const int tt = sc.node("TitleTape"); tt >= 0) {
+    sc.hide(sd.find("TitleTapeText_Previous", tt));
+    fit_title_tape(sc, tt, spec.title);
   }
+  if (const int msg = sc.node("TEXT_MESSAGE"); msg >= 0)
+    show_and_set_text(sc, msg, sc.wrap(msg, spec.message, sd.text_width(msg) > 80.0f ? sd.text_width(msg) : 440.0f));
   if (const int lbls = sc.node("Group_TEXT_LABELS"); lbls >= 0) {
     ui4kit::show_subtree_raised(sc, lbls, 1.0f);
     static constexpr std::array<std::array<const char*, 3>, 8> kLabels = {{
@@ -709,12 +702,17 @@ bool draw_install_upgrades_modal(ui::List& out_ui, const InstallUpgradesModalSpe
         {"Text_LATERAL_G_LABEL", "IDS_Lateral_G", "LATERAL G'S"},
         {"Text_CLASS_LABEL", "IDS_Class", "CLASS"},
     }};
-    for (const auto& [node_nm, ids, fb] : kLabels) {
-      show_and_set_text(sc, sd.find(node_nm, lbls), loc_upper(spec.loc, "upgrades_flow", ids, fb));
-    }
+    for (const auto& [nm, ids, fb] : kLabels)
+      show_and_set_text(sc, sd.find(nm, lbls), loc_upper(spec.loc, "upgrades_flow", ids, fb));
   }
-  show_and_set_text(sc, sc.node("TEXT_PRICE"), spec.price_text);
-  show_and_set_text(sc, sc.node("TEXT_CREDITS"), spec.credits_text);
+  const int pg = sc.node("GroupPrice");
+  if (pg >= 0) ui4kit::show_subtree_raised(sc, pg, 1.0f);
+  auto find_or = [&](int parent, std::string_view path, std::string_view fb) {
+    int n = (parent >= 0) ? ui4kit::find_child_path(sd, parent, path) : -1;
+    return (n >= 0) ? n : ((parent >= 0 && sd.find(fb, parent) >= 0) ? sd.find(fb, parent) : sc.node(fb));
+  };
+  show_and_set_text(sc, find_or(pg, "TEXT_PRICE", "TEXT_PRICE"), spec.price_text);
+  show_and_set_text(sc, find_or(pg, "TEXT_CREDITS", "TEXT_CREDITS"), spec.credits_text);
 
   if (const int prev_g = sc.node("Group_PREVIOUS"); prev_g >= 0) {
     ui4kit::show_subtree_raised(sc, prev_g, 1.0f);
@@ -725,12 +723,10 @@ bool draw_install_upgrades_modal(ui::List& out_ui, const InstallUpgradesModalSpe
   }
   if (const int new_g = sc.node("Group_NEW"); new_g >= 0) {
     ui4kit::show_subtree_raised(sc, new_g, 1.0f);
-    show_and_set_text(sc, sd.find("TEXT_WEIGHT_NEW", new_g), spec.new_weight);
-    show_and_set_text(sc, sd.find("TEXT_POWER_NEW", new_g), spec.new_power);
-    show_and_set_text(sc, sd.find("TEXT_LATERALG_NEW", new_g), spec.new_lat_g);
-    const int cc_new = ui4kit::find_child(sd, new_g, "CARCLASS_NEW");
-    bind_class_badge(sc, sd, (cc_new >= 0) ? sd.find("CLASS_SM", cc_new) : sd.find("CLASS_SM", new_g), spec.new_pi,
-                     spec.new_class_tex);
+    show_and_set_text(sc, find_or(new_g, "WEIGHT_NEW/Group/TEXT_WEIGHT_NEW", "TEXT_WEIGHT_NEW"), spec.new_weight);
+    show_and_set_text(sc, find_or(new_g, "POWER_NEW/Group2/TEXT_POWER_NEW", "TEXT_POWER_NEW"), spec.new_power);
+    show_and_set_text(sc, find_or(new_g, "LATERALG_NEW/Group/TEXT_LATERALG_NEW", "TEXT_LATERALG_NEW"), spec.new_lat_g);
+    bind_class_badge(sc, sd, find_or(new_g, "CARCLASS_NEW/CLASS_SM", "CLASS_SM"), spec.new_pi, spec.new_class_tex);
   }
 
   const int drawn = sc.draw(out_ui, f);
@@ -741,9 +737,8 @@ bool draw_install_upgrades_modal(ui::List& out_ui, const InstallUpgradesModalSpe
       .size = 17.0f * f.s, .color = ui::rgba(255, 255, 255, 255), .align = ui::Align::kCenter, .font = ui::Font::kE};
   out_ui.text(0.5f * (x0 + x1), y0 + 9.0f * f.s, buy_lbl, bst);
   out_ui.add_hit(x0, y0, x1, y1, ui::kHitConfirm, 0);
-  if (spec.draw_footer && !spec.prompts.empty()) {
+  if (spec.draw_footer && !spec.prompts.empty())
     (void)ui4kit::draw_retail_button_bar_scene(out_ui, fw, fh, spec.prompts, ui4::kHitButton, /*show_grad=*/false);
-  }
   return drawn > 0;
 }
 

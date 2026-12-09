@@ -366,7 +366,6 @@ set(carview_sources
   titles/fh2/fh2_retail_shop_scenes.cpp
   titles/fh2/fh2_retail_ui_tiles.cpp
   titles/fh2/fh2_head_to_head.cpp
-  titles/fh2/fh2_skill_chain.cpp
   wave_d_physics_bridge.cpp
   telemetry_hud.cpp
   minimap_hud.cpp

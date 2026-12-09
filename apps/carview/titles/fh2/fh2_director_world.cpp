@@ -21,6 +21,7 @@ using shift::core::upper_ascii;
 void Fh2SessionDirector::populate_speed_traps(GameSession& s) {
   speed_traps_.clear();
   if (s.showroom_mode || !fh2_session_) return;
+  shift::games::fh2::Fh2Catalog::set_active_catalog(&fh2_session_->catalog());
   const traffic::Roads* roads_ptr = fh2_session_->navigation().ready() ? &fh2_session_->navigation().roads() : nullptr;
   const auto* st = fh2_session_->collectibles().speed_tracker();
 
@@ -131,30 +132,25 @@ void Fh2SessionDirector::sync_showcase_pgeo_model(GameSession& s, std::string_vi
     candidates.emplace_back(stem);
   };
   if (ev && !ev->pgeo_stem.empty()) push_unique(ev->pgeo_stem);
-  if (has_kw("train") || has_kw("scotsman")) {
+  if (has_kw("train") || has_kw("scotsman"))
     for (const char* st : {"Anim_WBTrain", "CutScene_VintageTrain", "Red_Arrows"}) push_unique(st);
-  } else if (has_kw("heli") || has_kw("chopper")) {
-    for (const char* st : {"ANIM_Attack_Helicopter_Showcase", "ANIM_Showcase_Event_Helicopter_Race", "Red_Arrows"}) {
+  else if (has_kw("heli") || has_kw("chopper"))
+    for (const char* st : {"ANIM_Attack_Helicopter_Showcase", "ANIM_Showcase_Event_Helicopter_Race", "Red_Arrows"})
       push_unique(st);
-    }
-  } else if (has_kw("cargo") || has_kw("c-130") || has_kw("c130") || has_kw("plane")) {
+  else if (has_kw("cargo") || has_kw("c-130") || has_kw("c130") || has_kw("plane"))
     for (const char* st : {"Anim_Cargo_Plane_Showcase", "ANIM_Exhib_PlaneFlyover_001",
-                           "ANIM_Showcase_Event_P51_Mustang_2", "Red_Arrows"}) {
+                           "ANIM_Showcase_Event_P51_Mustang_2", "Red_Arrows"})
       push_unique(st);
-    }
-  } else if (has_kw("crop") || has_kw("duster") || has_kw("biplane")) {
-    for (const char* st : {"ANIM_Crop_Duster_Showcase", "ANIM_Showcase_Event_Biplane_Race", "Red_Arrows"}) {
+  else if (has_kw("crop") || has_kw("duster") || has_kw("biplane"))
+    for (const char* st : {"ANIM_Crop_Duster_Showcase", "ANIM_Showcase_Event_Biplane_Race", "Red_Arrows"})
       push_unique(st);
-    }
-  } else if (has_kw("balloon") || has_kw("airship") || has_kw("blimp") || has_kw("dirigible")) {
-    for (const char* st : {"ANIM_Showcase_Event_Balloon_Race", "VEH_SC_AIRCRAFT_HotAirBalloon_A", "Red_Arrows"}) {
+  else if (has_kw("balloon") || has_kw("airship") || has_kw("blimp") || has_kw("dirigible"))
+    for (const char* st : {"ANIM_Showcase_Event_Balloon_Race", "VEH_SC_AIRCRAFT_HotAirBalloon_A", "Red_Arrows"})
       push_unique(st);
-    }
-  } else if (has_kw("boat") || has_kw("coastal")) {
+  else if (has_kw("boat") || has_kw("coastal"))
     for (const char* st : {"ANIM_Attack_Helicopter_Showcase", "Red_Arrows"}) push_unique(st);
-  } else {
+  else
     for (const char* st : {"Red_Arrows", "ANIM_Showcase_Event_P51_Mustang_2"}) push_unique(st);
-  }
   std::string last_err;
   for (const auto& stem : candidates) {
     std::string sc_err;
@@ -250,7 +246,7 @@ bool Fh2SessionDirector::reload_world_or_hub(GameSession& s, std::string_view ta
     repopulate_world_traffic_and_traps(s);
     sync_ocean_and_post_zone(s, /*log_startup=*/true);
   }
-  skill_chain_.reset_chain();
+  skill_chain_.clear_active_chain();
   car_meet_active_ = false;
   car_meet_cars_.clear();
   h2h_.cancel();
@@ -349,7 +345,7 @@ bool Fh2SessionDirector::fast_travel_to_world_pos(GameSession& s, double wx, dou
   finalize_fh2_teleport_camera_and_state(s, fh2_session_.get(), audio_bridge_, is_hub ? label : std::string_view{},
                                          /*play_audio_cue=*/true);
   repopulate_world_traffic_and_traps(s);
-  skill_chain_.reset_chain();
+  skill_chain_.clear_active_chain();
   car_meet_active_ = false;
   car_meet_cars_.clear();
   h2h_.cancel();
@@ -558,7 +554,7 @@ void Fh2SessionDirector::teleport_to_coastal_spawn(GameSession& s) {
   speed_traps_.clear();
   board_debris_.clear();
   sync_ocean_and_post_zone(s, /*log_startup=*/false);
-  skill_chain_.reset_chain();
+  skill_chain_.clear_active_chain();
   s.skid_sys.clear();
   s.reset_rewind_all();
   s.zone_blender.initialized = false;
@@ -622,7 +618,7 @@ void Fh2SessionDirector::teleport_to_festival_point(GameSession& s, const std::a
   } else {
     repopulate_world_traffic_and_traps(s);
   }
-  skill_chain_.reset_chain();
+  skill_chain_.clear_active_chain();
   s.skid_sys.clear();
   s.reset_rewind_all();
   s.zone_blender.initialized = false;
@@ -656,15 +652,12 @@ bool Fh2SessionDirector::find_nearby_festival_or_hub(const GameSession& s, doubl
   return true;
 }
 
-bool Fh2SessionDirector::is_near_citadel_circuit_trigger(double px, double pz) const {
+const shift::games::fh2::Fh2EventTriggerDef* Fh2SessionDirector::find_nearby_event_trigger(double px, double pz) const {
   if (!fh2_session_ || car_meet_active_ || showcase_dir_.active() || showdown_.active || h2h_.active() ||
       fh2_session_->championship().is_active() || fh2_session_->bucket_list().is_active()) {
-    return false;
+    return nullptr;
   }
-  const auto* obj = fh2_session_->catalog().find_game_obj("e443");
-  const double ex = obj ? obj->position[0] : -4155.52;
-  const double ez = obj ? obj->position[2] : -1741.41;
-  return std::hypot(px - ex, pz - ez) <= 12.0;
+  return fh2_session_->catalog().find_nearby_event_trigger(px, pz);
 }
 
 void Fh2SessionDirector::apply_tod_hour(GameSession& s, double hour, bool reset_exposure) {
@@ -693,10 +686,23 @@ bool Fh2SessionDirector::prepare_citadel_championship_grid(GameSession& s) {
   pre_race_freeroam_tod_hour_ = s.has_tod ? s.tod_clock.hour() : s.cfg->hour;
   has_pre_race_freeroam_tod_ = true;
 
-  // Match retail Event 443 daytime sun (TimeOfDayStart=48000s -> 13:20 sunny afternoon).
-  apply_tod_hour(s, 13.33, /*reset_exposure=*/true);
+  const double ev_hour =
+      (race_ui_flow_.pending_tod_s > 60.0) ? std::fmod(race_ui_flow_.pending_tod_s / 3600.0, 24.0) : 13.33;
+  apply_tod_hour(s, ev_hour, /*reset_exposure=*/true);
 
-  const auto def = shift::games::fh2::make_sisteron_citadel_championship_def(fh2_session_->catalog());
+  shift::games::fh2::Fh2ChampionshipDef def{};
+  const auto& cat = fh2_session_->catalog();
+  if (const auto* found = cat.find_championship(race_ui_flow_.pending_champ_id);
+      found && race_ui_flow_.pending_event_id != 443 && !found->stages.empty()) {
+    def = *found;
+    if (race_ui_flow_.pending_route_id > 0) {
+      def.stages[0].route_id = race_ui_flow_.pending_route_id;
+      def.stages[0].laps = std::max(1, race_ui_flow_.pending_laps);
+      if (!race_ui_flow_.event_title.empty()) def.stages[0].name = race_ui_flow_.event_title;
+    }
+  } else {
+    def = shift::games::fh2::make_sisteron_citadel_championship_def(cat);
+  }
   const auto* active_cc = s.catalog ? s.catalog->find_car_by_media(s.car_stats.media_name) : nullptr;
   if (!fh2_session_->championship().start(def, nullptr, build_eligibility_for_car(active_cc), &s.vfs, nullptr)) {
     return false;
@@ -724,24 +730,15 @@ bool Fh2SessionDirector::prepare_citadel_championship_grid(GameSession& s) {
 
 void Fh2SessionDirector::trigger_radio_toast(std::string_view label) {
   if (label.empty()) return;
-  std::string station(label);
-  std::string track;
-  size_t sep = label.find(" - ");
-  size_t sep_len = 3u;
-  if (sep == std::string_view::npos) {
-    sep = label.find(" | ");
-    sep_len = 3u;
+  radio_toast_station_ = std::string(label);
+  radio_toast_track_.clear();
+  for (std::string_view sep : {" - ", " | ", ": "}) {
+    if (const size_t pos = label.find(sep); pos != std::string_view::npos) {
+      radio_toast_station_ = std::string(label.substr(0, pos));
+      radio_toast_track_ = std::string(label.substr(pos + sep.size()));
+      break;
+    }
   }
-  if (sep == std::string_view::npos) {
-    sep = label.find(": ");
-    sep_len = 2u;
-  }
-  if (sep != std::string_view::npos) {
-    station = std::string(label.substr(0, sep));
-    track = std::string(label.substr(sep + sep_len));
-  }
-  radio_toast_station_ = std::move(station);
-  radio_toast_track_ = std::move(track);
   radio_toast_timer_ = 3.5f;
 }
 

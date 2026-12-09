@@ -17,7 +17,7 @@ namespace carview {
 using shift::core::upper_ascii;
 
 RewindAuxSnapshot Fh2SessionDirector::build_rewind_aux(const GameSession& s) const {
-  return build_fh2_rewind_aux(s.sys.racing_line, s.sys.director, skill_chain_, h2h_, showcase_dir_);
+  return build_fh2_rewind_aux(s.sys.racing_line, s.sys.director, skill_chain_, s.sim_elapsed_sec, h2h_, showcase_dir_);
 }
 
 void Fh2SessionDirector::record_rewind_sidecar(GameSession& s, double vfx_time) {
@@ -221,18 +221,10 @@ void Fh2SessionDirector::abort_race_to_freeroam(GameSession& s) {
   if (s.sys.vehicles.size() > 1u) {
     s.sys.vehicles.resize(1u);
     s.total_cars = 1u;
-    if (s.car_asset_indices.size() > 1u) s.car_asset_indices.resize(1u);
-    if (s.car_media_names.size() > 1u) s.car_media_names.resize(1u);
-    if (s.sys.car_paints.size() > 1u) s.sys.car_paints.resize(1u);
-    if (s.sys.car_half_extents.size() > 1u) s.sys.car_half_extents.resize(1u);
-    if (s.sys.car_offroad_front_grip.size() > 1u) s.sys.car_offroad_front_grip.resize(1u);
-    if (s.sys.car_offroad_rear_grip.size() > 1u) s.sys.car_offroad_rear_grip.resize(1u);
-    if (s.sys.car_offroad_power.size() > 1u) s.sys.car_offroad_power.resize(1u);
-    if (s.sys.car_sim_damage.size() > 1u) s.sys.car_sim_damage.resize(1u);
-    if (s.sys.consumables.size() > 1u) s.sys.consumables.resize(1u);
-    if (s.sys.pit_ctrls.size() > 1u) s.sys.pit_ctrls.resize(1u);
-    if (s.sys.field_fx.size() > 1u) s.sys.field_fx.resize(1u);
-    if (s.sys.grid_class_tiers.size() > 1u) s.sys.grid_class_tiers.resize(1u);
+    auto trim1 = [](auto&... vs) { ((vs.size() > 1u ? vs.resize(1u) : void()), ...); };
+    trim1(s.car_asset_indices, s.car_media_names, s.sys.car_paints, s.sys.car_half_extents,
+          s.sys.car_offroad_front_grip, s.sys.car_offroad_rear_grip, s.sys.car_offroad_power, s.sys.car_sim_damage,
+          s.sys.consumables, s.sys.pit_ctrls, s.sys.field_fx, s.sys.grid_class_tiers);
   }
   if (s.smash_world_loaded) s.smash_world.set_active_route(0);
   if (s.backend && s.backend->active_route() != 0) {
@@ -270,7 +262,7 @@ void Fh2SessionDirector::queue_async_save(const GameSession& s) {
 
 void Fh2SessionDirector::step_speed_and_roads(GameSession& s) {
   if (!fh2_session_->last_speed_events().empty()) {
-    skill_chain_.set_perk_max_mult_bonus(fh2_session_->progression().perks().skill_chain_multiplier_bonus());
+    skill_chain_.set_max_multiplier_bonus(float(fh2_session_->progression().perks().skill_chain_multiplier_bonus()));
     bool speed_changed = false;
     for (const auto& sev : fh2_session_->last_speed_events()) {
       if (sev.kind == freeroam::SpeedActivityEvent::kTrapTriggered) {
@@ -284,7 +276,7 @@ void Fh2SessionDirector::step_speed_and_roads(GameSession& s) {
         trigger_fh2_speed_activity_audio_and_flash(s, sev, speed_traps_, audio_bridge_);
         fh2_session_->progression().add_credits(100, false);
         freeroam_ui_.saving_toast_timer_s = std::max(freeroam_ui_.saving_toast_timer_s, 3.2);
-        skill_chain_.award_skill("SPEED TRAP", 1500, 0.50);
+        skill_chain_.award_custom("SpeedTrap", "SPEED TRAP", 1500, 3, s.sim_elapsed_sec);
         speed_changed = true;
       } else if (sev.kind == freeroam::SpeedActivityEvent::kZoneEntered) {
         speed_trap_flash_timer_ = 0.28f;
@@ -300,7 +292,7 @@ void Fh2SessionDirector::step_speed_and_roads(GameSession& s) {
         trigger_fh2_speed_activity_audio_and_flash(s, sev, speed_traps_, audio_bridge_);
         fh2_session_->progression().add_credits(100, false);
         freeroam_ui_.saving_toast_timer_s = std::max(freeroam_ui_.saving_toast_timer_s, 3.2);
-        skill_chain_.award_skill("SPEED ZONE", 2000, 0.60);
+        skill_chain_.award_custom("SpeedZone", "SPEED ZONE", 2000, 4, s.sim_elapsed_sec);
         speed_changed = true;
       } else if (sev.kind == freeroam::SpeedActivityEvent::kZoneCancelled) {
         board_toast_timer_ = 3.0f;
@@ -403,7 +395,7 @@ void Fh2SessionDirector::step_boards_and_barns(GameSession& s, const drive::Vec3
       barns_changed = true;
     };
     if (static_cast<int>(old_st) < static_cast<int>(BSt::kRumour) && cur_st == BSt::kRumour) {
-      if (fh2_session_->collectibles().total_distance_m() >= 500.0)
+      if (flow_stage_driven_m_ >= 500.0)
         push_barn_toast("BARN FIND RUMOUR IN AREA", "SEARCH NEARBY BARNS TO DISCOVER A HIDDEN CLASSIC");
     } else if (static_cast<int>(old_st) < static_cast<int>(BSt::kFound) &&
                static_cast<int>(cur_st) >= static_cast<int>(BSt::kFound)) {
@@ -629,46 +621,50 @@ void Fh2SessionDirector::step_side_modes(GameSession& s, const drive::Vec3& p_no
   }
 }
 
-void Fh2SessionDirector::step_skill_bank_and_timers(GameSession& s, const SkillChainBankEvent& pending_skill_bank,
+void Fh2SessionDirector::step_skill_bank_and_timers(GameSession& s, const Fh2SkillStepSummary& skill_step,
                                                     float step_dt_f) {
-  if (pending_skill_bank.banked && pending_skill_bank.base_score > 0) {
-    int xp_awarded = 0;
-    int64_t banked_pts = pending_skill_bank.total_banked_score;
-    int sp_earned = 0;
+  if (skill_banked_timer_ > 0.0f) skill_banked_timer_ = std::max(0.0f, skill_banked_timer_ - step_dt_f);
+  if (skill_step.banked && skill_step.base_score > 0) {
+    int xp_awarded = 0, sp_earned = 0;
+    int64_t banked_pts = skill_step.total_banked_score;
     if (fh2_session_) {
       const auto bank_res = fh2_session_->progression().bank_skill_chain(
-          pending_skill_bank.base_score, pending_skill_bank.base_multiplier, pending_skill_bank.skill_song_active);
+          skill_step.base_score, skill_step.base_multiplier, skill_step.skill_song_active);
       (void)fh2_session_->progression().record_sponsor_action("skills", 1);
-      xp_awarded = bank_res.xp_awarded;
-      banked_pts = bank_res.banked_points;
-      sp_earned = bank_res.skill_points_earned;
+      xp_awarded = bank_res.xp_awarded, banked_pts = bank_res.banked_points, sp_earned = bank_res.skill_points_earned;
       sync_shell_and_map_state(s);
       queue_async_save(s);
     } else {
       xp_awarded = std::max(50, int(banked_pts / 10));
     }
-    skill_chain_.banked_toast_timer = 2.5f;
-    skill_chain_.banked_toast_title = "SKILL CHAIN BANKED!  +" + format_comma_int(xp_awarded) + " XP";
-    skill_chain_.banked_toast_detail = format_comma_int(int(banked_pts)) + " SKILL PTS" +
-                                       (sp_earned > 0 ? ("  -  +" + std::to_string(sp_earned) + " SKILL POINT") : "");
+    skill_banked_timer_ = 2.5f;
+    skill_banked_title_ = "SKILL CHAIN BANKED!  +" + format_comma_int(xp_awarded) + " XP";
+    skill_banked_detail_ = format_comma_int(int(banked_pts)) + " SKILL PTS" +
+                           (sp_earned > 0 ? ("  -  +" + std::to_string(sp_earned) + " SKILL POINT") : "");
+  } else if (skill_step.extra_life_saved) {
+    skill_banked_timer_ = 2.4f, skill_banked_title_ = "EXTRA LIFE",
+    skill_banked_detail_ = "SKILL CHAIN PROTECTED FROM CRASH";
+  } else if (skill_step.chain_lost) {
+    skill_banked_timer_ = 2.6f, skill_banked_title_ = "SKILL CHAIN BROKEN",
+    skill_banked_detail_ = "HARD COLLISION LOST ACTIVE CHAIN";
   }
   if (speed_trap_flash_timer_ > 0.0f) speed_trap_flash_timer_ = std::max(0.0f, speed_trap_flash_timer_ - step_dt_f);
   if (speed_trap_banner_timer_ > 0.0f) speed_trap_banner_timer_ = std::max(0.0f, speed_trap_banner_timer_ - step_dt_f);
   if (board_toast_timer_ > 0.0f) board_toast_timer_ = std::max(0.0f, board_toast_timer_ - step_dt_f);
-  if (fast_travel_banner_timer_ > 0.0f) {
+  if (fast_travel_banner_timer_ > 0.0f)
     fast_travel_banner_timer_ = std::max(0.0f, fast_travel_banner_timer_ - step_dt_f);
-  }
   advance_board_debris(board_debris_, step_dt_f);
 }
 
 void Fh2SessionDirector::post_step_field(GameSession& s, bool /*interactive_player*/, const drive::Input& /*player_in*/,
                                          float dt_sec, const std::vector<drive::CarContactEvent>& car_contacts) {
   if (s.showroom_mode || s.sys.vehicles.empty()) return;
+  if (fh2_session_) shift::games::fh2::Fh2Catalog::set_active_catalog(&fh2_session_->catalog());
   const bool skill_song_active = fh2_session_ ? fh2_session_->hud_summary().skill_song_active : false;
   const bool step_offroad = (s.player_offroad_intensity > 0.25f);
   const bool traffic_suppressed = is_traffic_suppressed(s);
   const double tod_sec = s.has_tod ? s.tod_clock.tod_sec : (s.cfg->hour * 3600.0);
-  const SkillChainBankEvent pending_skill_bank = step_fh2_road_and_skills(
+  const Fh2SkillStepSummary skill_step = step_fh2_road_and_skills(
       s.sys.vehicles, s.total_cars, traffic_host_.get(), h2h_, skill_chain_, *s.sys.ground, s.sim_elapsed_sec, tod_sec,
       traffic_suppressed, /*reset_ghost_active=*/false, s.smash_world_loaded, s.smash_events, car_contacts,
       fh2_session_.get(), skill_song_active, s.particle_sys);
@@ -678,8 +674,8 @@ void Fh2SessionDirector::post_step_field(GameSession& s, bool /*interactive_play
 
   if (fh2_session_) {
     const bool freeze_pose = boot_flow_.enabled() && boot_flow_.is_blocking_driving();
-    fh2_session_->step(double(dt_sec), *s.sys.vehicles[0], skill_chain_.step_skill_delta, skill_chain_.step_drift_delta,
-                       skill_chain_.step_near_miss_delta, step_offroad, skill_song_active, freeze_pose);
+    fh2_session_->step(double(dt_sec), *s.sys.vehicles[0], skill_step.step_skill_delta, skill_step.step_drift_delta,
+                       skill_step.step_near_miss_delta, step_offroad, skill_song_active, freeze_pose);
     const drive::Vec3 p_now = s.sys.vehicles[0]->position();
     if (showcase_dir_.active()) {
       showcase_dir_.step(double(dt_sec), {float(p_now.x), float(p_now.y), float(p_now.z)});
@@ -725,7 +721,7 @@ void Fh2SessionDirector::post_step_field(GameSession& s, bool /*interactive_play
     step_championship_stage(s, p_now);
     step_side_modes(s, p_now);
   }
-  step_skill_bank_and_timers(s, pending_skill_bank, dt_sec);
+  step_skill_bank_and_timers(s, skill_step, dt_sec);
 }
 
 void Fh2SessionDirector::on_post_race_award(GameSession& s, uint32_t /*finish_pos*/, uint32_t /*total_racers*/,

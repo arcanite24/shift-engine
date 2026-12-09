@@ -62,6 +62,10 @@ struct Fh2RaceUiFlowState {
   int event_menu_cursor = 0;
   int prerace_menu_cursor = 0;
   int64_t pending_champ_id = 1;
+  int pending_event_id = 443;
+  int pending_route_id = 411;
+  int pending_laps = 3;
+  double pending_tod_s = 48000.0;
   std::string hub_title = "SISTERON";
   std::string event_title = "CITADEL CIRCUIT";
   std::string event_subtitle = "ASPHALT CIRCUIT RACE - 3 LAPS";
@@ -202,7 +206,7 @@ class Fh2SessionDirector final : public ITitleSessionDirector {
   void commit_starter_selection(GameSession& s, const shift::games::fh2::Fh2FlowActions& flow_act);
   const shift::games::fh2::Fh2BucketListDef* find_nearby_bucket_list(double px, double pz) const;
   bool find_nearby_festival_or_hub(const GameSession& s, double px, double pz, std::string& out_label) const;
-  bool is_near_citadel_circuit_trigger(double px, double pz) const;
+  const shift::games::fh2::Fh2EventTriggerDef* find_nearby_event_trigger(double px, double pz) const;
   void apply_tod_hour(GameSession& s, double hour, bool reset_exposure);
   void trigger_radio_toast(std::string_view label);
 
@@ -259,7 +263,7 @@ class Fh2SessionDirector final : public ITitleSessionDirector {
   void step_boards_and_barns(GameSession& s, const drive::Vec3& p_now);
   void step_championship_stage(GameSession& s, const drive::Vec3& p_now);
   void step_side_modes(GameSession& s, const drive::Vec3& p_now);
-  void step_skill_bank_and_timers(GameSession& s, const SkillChainBankEvent& pending_skill_bank, float step_dt_f);
+  void step_skill_bank_and_timers(GameSession& s, const Fh2SkillStepSummary& skill_step, float step_dt_f);
 
   // Render helpers (fh2_director_render.cpp)
   void populate_mode_toasts(const GameSession& s, HudModeOverlay& ov) const;
@@ -293,7 +297,11 @@ class Fh2SessionDirector final : public ITitleSessionDirector {
   shift::games::fh2::Fh2ShowcaseDirector showcase_dir_;
   std::set<int> completed_showcases_;
   std::unique_ptr<OpenWorldTrafficHost> traffic_host_;
-  Fh2SkillChainTracker skill_chain_;
+  freeroam::SkillsData skills_data_{freeroam::SkillsData::make_default(5.0)};
+  freeroam::SkillTracker skill_chain_{skills_data_, 0.0, 0};
+  float skill_banked_timer_ = 0.0f;
+  std::string skill_banked_title_;
+  std::string skill_banked_detail_;
   Fh2HeadToHeadDuel h2h_;
   WaveDRewindSidecarRing rewind_sidecar_;
 

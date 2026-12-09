@@ -8,6 +8,7 @@
 #include <string>
 #include <utility>
 
+#include "games/fh2/fh2_catalog.h"
 #include "shift/core/string_utils.h"
 #include "ui4_chrome.h"
 
@@ -25,22 +26,21 @@ constexpr float kTwoPi = 6.28318530717958647692f;
 constexpr float kHalfPi = 1.57079632679489661923f;
 constexpr float kQuarterPi = 0.78539816339744830962f;
 
-struct Fh2MapHubInfo {
+struct Fh2MapHubMeta {
+  const char* key;
   const char* name;
   const char* region;
   const char* status;
-  double wx;
-  double wz;
   bool is_festival;
 };
 
-constexpr std::array<Fh2MapHubInfo, 6> kFh2MapHubs = {{
-    {"Sisteron", "PROVENCE ALPS", "CHAMPIONSHIP HUB - 4 STAGES", -4150.0, -1727.4, false},
-    {"Saint-Martin", "FRENCH RIVIERA", "ROAD TRIP HUB - 4 STAGES", 1965.0, -3075.0, false},
-    {"Nice", "COTE D'AZUR", "CHAMPIONSHIP HUB - 4 STAGES", -344.9, -5813.2, false},
-    {"Castelletto", "ITALIAN RIVIERA", "HORIZON FESTIVAL - 6 EVENTS", 9544.5, -7944.3, true},
-    {"San Giovanni", "SAN GIOVANNI HILLS", "CHAMPIONSHIP HUB - 4 STAGES", 5221.8, -3423.0, false},
-    {"Montellino", "TUSCAN HILLS", "CHAMPIONSHIP HUB - 4 STAGES", 8845.0, -2810.0, false},
+constexpr std::array<Fh2MapHubMeta, 6> kFh2MapHubs = {{
+    {"sisteron", "Sisteron", "PROVENCE ALPS", "CHAMPIONSHIP HUB - 4 STAGES", false},
+    {"saint_martin", "Saint-Martin", "FRENCH RIVIERA", "ROAD TRIP HUB - 4 STAGES", false},
+    {"nice", "Nice", "COTE D'AZUR", "CHAMPIONSHIP HUB - 4 STAGES", false},
+    {"castelletto", "Castelletto", "ITALIAN RIVIERA", "HORIZON FESTIVAL - 6 EVENTS", true},
+    {"san_giovanni", "San Giovanni", "SAN GIOVANNI HILLS", "CHAMPIONSHIP HUB - 4 STAGES", false},
+    {"montellino", "Montellino", "TUSCAN HILLS", "CHAMPIONSHIP HUB - 4 STAGES", false},
 }};
 
 constexpr std::array<std::pair<size_t, size_t>, 8> kFh2MapRoutes = {{
@@ -589,10 +589,13 @@ bool MultiGameUi4Host::render_fh2_world_map(Renderer* renderer, Ui4GpuBridge& br
   if (raw_sel < 0) raw_sel += int(kFh2MapHubs.size());
   const size_t selected_idx = size_t(raw_sel);
 
+  const auto& cat = shift::games::fh2::Fh2Catalog::active_or_canonical();
   std::array<std::array<float, 2>, 6> hub_uv{};
   for (size_t i = 0; i < kFh2MapHubs.size(); ++i) {
     float hu = 0.5f, hv = 0.5f;
-    (void)fh2_map_world_to_uv(kFh2MapHubs[i].wx, kFh2MapHubs[i].wz, hu, hv);
+    if (const auto* h = cat.find_hub_by_key(kFh2MapHubs[i].key)) {
+      (void)fh2_map_world_to_uv(h->position[0], h->position[2], hu, hv);
+    }
     hub_uv[i] = {std::clamp(hu, 0.02f, 0.98f), std::clamp(hv, 0.02f, 0.98f)};
   }
 

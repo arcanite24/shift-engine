@@ -171,24 +171,16 @@ bool draw_fh2_map_scene(Renderer* renderer, Ui4GpuBridge& bridge, MultiGameUi4Ho
   const float pan_v = std::clamp(mstate.pan_v, -0.35f, 0.35f);
   const int filter_mode = std::clamp(mstate.filter_mode, 0, 2);
 
-  struct HubWorldDef {
-    const char* name;
-    double wx;
-    double wz;
-    bool festival;
+  static constexpr std::array<const char*, 6> kHubKeys = {
+      "sisteron", "saint_martin", "nice", "castelletto", "san_giovanni", "montellino",
   };
-  static constexpr std::array<HubWorldDef, 6> kHubDefs = {{
-      {"SISTERON", -4150.0, -1727.4, false},
-      {"SAINT-MARTIN", 1965.0, -3075.0, false},
-      {"NICE", -344.9, -5813.2, false},
-      {"CASTELLETTO", 9544.5, -7944.3, true},
-      {"SAN GIOVANNI", 5221.8, -3423.0, false},
-      {"MONTELLINO", 8845.0, -2810.0, false},
-  }};
+  const auto& cat = shift::games::fh2::Fh2Catalog::active_or_canonical();
   std::array<std::array<float, 2>, 6> hub_uv{};
-  for (size_t i = 0; i < 6u; ++i) {
+  for (size_t i = 0; i < kHubKeys.size(); ++i) {
     float hu = 0.5f, hv = 0.5f;
-    (void)fh2_map_world_to_uv(kHubDefs[i].wx, kHubDefs[i].wz, hu, hv);
+    if (const auto* h = cat.find_hub_by_key(kHubKeys[i])) {
+      (void)fh2_map_world_to_uv(h->position[0], h->position[2], hu, hv);
+    }
     hub_uv[i] = {std::clamp(hu, 0.02f, 0.98f), std::clamp(hv, 0.02f, 0.98f)};
   }
 
@@ -399,26 +391,35 @@ void Fh2SessionDirector::update_world_map_cursor(GameSession& s, float dt_sec) {
 
   const auto mf = fh2_default_map_framing(ms.zoom, ms.pan_u, ms.pan_v);
   const std::array<float, 4> exact_vis = {mf[0] - mf[2], mf[1] - mf[3], mf[0] + mf[2], mf[1] + mf[3]};
+  const auto& cat = fh2_session_ ? fh2_session_->catalog() : shift::games::fh2::Fh2Catalog::active_or_canonical();
   struct HubPin {
-    const char* name;
+    std::string name;
     const char* sub1;
     const char* sub2;
     double wx;
     double wz;
+    int map_hub_idx;
   };
-  static constexpr std::array<HubPin, 6> kHubs = {{
-      {"SISTERON", "Destination Progress", "4/8 Events", -4150.0, -1727.4},
-      {"SAINT-MARTIN", "Destination Progress", "4/8 Events", 1965.0, -3075.0},
-      {"NICE", "Destination Progress", "4/8 Events", -344.9, -5813.2},
-      {"HORIZON FESTIVAL", "Horizon Festival", "6/6 Events", 6169.0, -5935.0},
-      {"SAN GIOVANNI", "Destination Progress", "4/8 Events", 5221.8, -3423.0},
-      {"MONTELLINO", "Destination Progress", "4/8 Events", 8887.9, -2859.8},
-  }};
+  static constexpr std::array<const char*, 6> kOrderedKeys = {
+      "sisteron", "saint_martin", "nice", "castelletto", "san_giovanni", "montellino",
+  };
+  std::vector<HubPin> pins;
+  pins.reserve(kOrderedKeys.size() + cat.festival_hub_triggers.size());
+  for (int i = 0; i < int(kOrderedKeys.size()); ++i) {
+    if (const auto* h = cat.find_hub_by_key(kOrderedKeys[size_t(i)])) {
+      pins.push_back({shift::core::upper_ascii(h->display_name), "Destination Progress", "4/8 Events", h->position[0],
+                      h->position[2], i});
+    }
+  }
+  for (const auto& f : cat.festival_hub_triggers) {
+    pins.push_back(
+        {shift::core::upper_ascii(f.display_name), "Horizon Festival", "6/6 Events", f.position[0], f.position[2], 3});
+  }
   std::vector<MapCursorPoi> pois;
-  pois.reserve(kHubs.size());
-  for (int i = 0; i < int(kHubs.size()); ++i) {
+  pois.reserve(pins.size());
+  for (int i = 0; i < int(pins.size()); ++i) {
     float hu = 0.5f, hv = 0.5f;
-    if (fh2_map_world_to_uv(kHubs[size_t(i)].wx, kHubs[size_t(i)].wz, hu, hv)) {
+    if (fh2_map_world_to_uv(pins[size_t(i)].wx, pins[size_t(i)].wz, hu, hv)) {
       pois.push_back({hu, hv, i, true});
     }
   }
@@ -426,10 +427,10 @@ void Fh2SessionDirector::update_world_map_cursor(GameSession& s, float dt_sec) {
   const float fh = float(std::max<uint32_t>(1u, s.fb_h));
   const auto snap = fu.map_cursor.snap_to_poi(pois, exact_vis, fw, fh, params);
   fu.map_snapped = snap.snapped;
-  fu.map_snapped_is_hub = snap.snapped && snap.poi_id >= 0 && snap.poi_id < int(kHubs.size());
+  fu.map_snapped_is_hub = snap.snapped && snap.poi_id >= 0 && snap.poi_id < int(pins.size());
   if (fu.map_snapped_is_hub) {
-    const auto& hp = kHubs[size_t(snap.poi_id)];
-    fu.map_snapped_hub_idx = snap.poi_id;
+    const auto& hp = pins[size_t(snap.poi_id)];
+    fu.map_snapped_hub_idx = hp.map_hub_idx;
     fu.map_snapped_u = snap.snap_u;
     fu.map_snapped_v = snap.snap_v;
     fu.map_snapped_wx = hp.wx;
@@ -437,7 +438,7 @@ void Fh2SessionDirector::update_world_map_cursor(GameSession& s, float dt_sec) {
     fu.map_snapped_title = hp.name;
     fu.map_snapped_sub1 = hp.sub1;
     fu.map_snapped_sub2 = hp.sub2;
-    ms.selected_hub_idx = snap.poi_id;
+    ms.selected_hub_idx = hp.map_hub_idx;
   } else {
     fu.map_snapped_hub_idx = -1;
     fu.map_snapped_u = fu.map_cursor.u();

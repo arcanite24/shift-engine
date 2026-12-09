@@ -12,6 +12,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -124,6 +125,7 @@ class PartsDb {
   PartsDb(const PartsDb&) = delete;
   PartsDb& operator=(const PartsDb&) = delete;
   bool open(const Install& install, std::string* error);
+  bool open_sqlite_bytes(std::span<const uint8_t> db_bytes, std::string* error = nullptr);
   bool is_open() const { return impl_ != nullptr; }
   bool physics(int64_t car_id, const FittedParts& fit, CarPhysics& out, std::string* error) const;
   bool options(int64_t car_id, const FittedParts& fit, std::vector<PartRow>& out, std::string* error) const;

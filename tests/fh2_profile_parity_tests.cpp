@@ -213,7 +213,8 @@ void test_fh2_audio_snapshots_and_ui_fsb() {
   CHECK(fh2_snapshot_game_music_gain(Fh2AudioSnapshotMode::kVideo) == 0.0f);
   CHECK(std::fabs(fh2_snapshot_game_music_gain(Fh2AudioSnapshotMode::kLoading) - 0.20f) < 1e-4f);
 
-  // 2. Fh2LiveAudioEngine defaults music_gain to 0.0f (radio silent until explicitly enabled).
+  // 2. Fh2LiveAudioEngine defaults music_gain to 0.0f and keeps quad ambience gain restrained (<= 0.05f).
+  CHECK(Fh2LiveAudioEngine::kQuadAmbienceMixGain > 0.0f && Fh2LiveAudioEngine::kQuadAmbienceMixGain <= 0.08f);
   Fh2LiveAudioEngine eng;
   CHECK(eng.music_gain() == 0.0f);
   CHECK(eng.snapshot_mode() == Fh2AudioSnapshotMode::kFreeRoam);

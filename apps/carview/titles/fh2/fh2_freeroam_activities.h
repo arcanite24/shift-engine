@@ -8,12 +8,12 @@
 #include <string_view>
 #include <vector>
 
+#include "freeroam/skills.h"
 #include "freeroam/speed_zones.h"
 #include "games/fh2/fh2_save.h"
 #include "games/fh2/fh2_session.h"
 #include "screens/shell_types.h"
 #include "titles/fh2/fh2_audio_adapter.h"
-#include "titles/fh2/fh2_skill_chain.h"
 #include "titles/fh2/fh2_world_fx.h"
 
 namespace shift::catalog {
@@ -38,10 +38,6 @@ void derive_fh2_audio_upgrades(const GameSession& s, const shift::games::fh2::Fh
 void restore_fh2_car_paint_and_selection(GameSession& s, shift::games::fh2::Fh2OpenWorldSession& sess,
                                          std::string_view media_name);
 
-bool compute_fh2_auto_upgrade_plan(int cur_pi, int base_weight_kg, int base_power_kw, float base_lat_g,
-                                   int target_class_id, Fh2AutoUpgradePreview& out_preview,
-                                   CarFittedUpgrades& out_fitted);
-
 std::string localize_fh2_speed_camera_name(const GameSession& s, std::string_view raw_id, int scoreboard_id,
                                            bool is_zone, std::string_view fallback);
 
@@ -49,7 +45,7 @@ void hide_fh2_smashed_bonus_boards(GameSession& s, const shift::games::fh2::Fh2O
 
 bool handle_fh2_bonus_board_smash(GameSession& s, const shift::games::fh2::Fh2OpenWorldSession& sess, size_t board_idx,
                                   std::vector<BoardDebrisParticle>& board_debris, uint64_t& debris_rng_state,
-                                  Fh2SkillChainTracker& skill_chain, Fh2LiveAudioAdapter& audio_bridge,
+                                  freeroam::SkillTracker& skill_chain, Fh2LiveAudioAdapter& audio_bridge,
                                   float& toast_timer, std::string& toast_title, std::string& toast_detail);
 
 void trigger_fh2_speed_activity_audio_and_flash(GameSession& s, const freeroam::SpeedActivityEvent& sev,

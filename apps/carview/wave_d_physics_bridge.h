@@ -91,7 +91,7 @@ struct WaveDRewindSidecarEntry {
   std::vector<race::AiBrainSnapshot> brain_snapshots;
   OpenWorldTrafficHost::RewindSnapshot traffic_host{};
   H2hSnapshot h2h{};
-  SkillChainSnapshot skill_chain{};
+  freeroam::SkillTracker::RewindSnapshot skill_chain{};
   double showcase_elapsed_s = 0.0;
 };
 

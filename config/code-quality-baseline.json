@@ -228,7 +228,7 @@
       "max_loc": 403
     },
     "apps/carview/hud_scene.cpp": {
-      "max_loc": 1043,
+      "max_loc": 1041,
       "max_func_loc": 383
     },
     "apps/carview/hud_screen.cpp": {
@@ -591,8 +591,8 @@
       "duplicate_helpers": 2
     },
     "games/fh2/src/fh2_catalog.cpp": {
-      "max_loc": 2591,
-      "max_func_loc": 378
+      "max_loc": 2575,
+      "max_func_loc": 332
     },
     "games/fh2/src/fh2_challenges.cpp": {
       "duplicate_helpers": 1
@@ -739,7 +739,7 @@
       "max_nesting": 6
     },
     "libs/cars/src/database.cpp": {
-      "max_loc": 1192,
+      "max_loc": 1189,
       "max_func_loc": 219
     },
     "libs/cars/src/db_patch.cpp": {
@@ -933,8 +933,8 @@
       "max_nesting": 6
     },
     "libs/freeroam/src/skills.cpp": {
-      "max_loc": 1086,
-      "max_func_loc": 325
+      "max_loc": 1083,
+      "max_func_loc": 290
     },
     "libs/freeroam/src/speed_zones.cpp": {
       "max_func_loc": 139
@@ -944,8 +944,8 @@
       "max_capture_lambda_loc": 67
     },
     "libs/garage/src/garage.cpp": {
-      "max_loc": 885,
-      "max_func_loc": 156,
+      "max_loc": 870,
+      "max_func_loc": 132,
       "max_nesting": 6
     },
     "libs/garage/src/pi_calc.cpp": {
@@ -1313,9 +1313,6 @@
       "max_loc": 2635,
       "max_func_loc": 332,
       "relative_includes": 1
-    },
-    "tests/fh2_road_gameplay_test.cpp": {
-      "max_func_loc": 297
     },
     "tests/first_time_career_tests.cpp": {
       "max_func_loc": 134

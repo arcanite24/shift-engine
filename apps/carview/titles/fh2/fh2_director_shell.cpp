@@ -7,6 +7,7 @@
 #include <map>
 
 #include "runtime/game_session.h"
+#include "shift/catalog/pi_bands.h"
 #include "shift/core/string_utils.h"
 #include "titles/fh2/fh2_freeroam_activities.h"
 #include "titles/fh2/fh2_parity_hooks.h"
@@ -120,6 +121,17 @@ void populate_fh2_grid_rows(const GameSession& s, Fh2RetailMenuContext& mctx) {
     mctx.grid_classes.push_back(std::move(e.cls));
     mctx.grid_pis.push_back(e.pi);
   }
+}
+
+void award_fh2_catalog_car(const GameSession& s, garage::Garage& g, int64_t car_id, int fallback_pi) {
+  const auto& bands = shift::catalog::fh2_default_pi_class_bands();
+  const auto* cc = s.catalog ? s.catalog->find_car(car_id) : nullptr;
+  const int shown_pi = (cc && cc->performance_index >= 100) ? cc->performance_index : std::clamp(fallback_pi, 100, 999);
+  const int cls = (cc && cc->class_id >= 0 && cc->class_id < int(bands.size()))
+                      ? cc->class_id
+                      : shift::catalog::class_id_for_shown_pi(shown_pi, bands);
+  (void)garage::award_prize_car(g, car_id, shift::catalog::shown_pi_to_raw_pi(shown_pi, bands), cls, 0, {}, nullptr,
+                                true);
 }
 
 }  // namespace
@@ -450,6 +462,8 @@ Fh2RetailMenuContext Fh2SessionDirector::build_retail_menu_ctx(const GameSession
     mctx.barns_total = std::max(1, fh2_session_->collectibles().total_barns());
     mctx.speed_traps_cleared = int(hs.speed_traps_cleared);
     mctx.speed_traps_total = int(fh2_session_->catalog().speed_activities.traps.size());
+    if (!fh2_session_->catalog().championships.empty())
+      mctx.championships_total = int(fh2_session_->catalog().championships.size());
     const int64_t ft_cost = fh2_session_->fast_travel_cost_cr();
     mctx.fast_travel_free = (ft_cost <= 0) || (hs.fast_travel_boards_smashed >= 50);
     mctx.fast_travel_cost_cr = mctx.fast_travel_free ? 0 : ft_cost;
@@ -472,12 +486,8 @@ Fh2RetailMenuContext Fh2SessionDirector::build_retail_menu_ctx(const GameSession
   mctx.loading_tip_index = (tip_cnt > 0u) ? int(size_t(std::max(0.0, anim_time_sec / 8.0)) % tip_cnt) : 0;
   mctx.loading_bg_index = int(size_t(std::max(0.0, anim_time_sec / 8.0)) % 20u);
   auto resolve_loading_str = [&](std::string_view tbl, std::string_view id, std::string_view raw) -> std::string {
-    if (!id.empty()) {
-      if (auto r = s.loc.resolve_in_table(tbl, id); r && !r->empty()) return *r;
-    }
-    if (!raw.empty()) {
-      if (auto r = s.loc.resolve(raw); r && !r->empty()) return *r;
-    }
+    if (auto r = id.empty() ? std::nullopt : s.loc.resolve_in_table(tbl, id); r && !r->empty()) return *r;
+    if (auto r = raw.empty() ? std::nullopt : s.loc.resolve(raw); r && !r->empty()) return *r;
     return {};
   };
   if (const auto* entry = s.sys.ui4_host.select_loading_tip(mctx.loading_group, anim_time_sec)) {
@@ -517,10 +527,9 @@ bool Fh2SessionDirector::render_title_shell_screen(GameSession& s, double anim_t
                                                    ui::List& out_ui) {
   fh2ui::prefetch_fh2_buy_car_thumbnails(s);
   const Fh2RetailMenuContext mctx = build_retail_menu_ctx(s, anim_time_s);
-  if (s.sys.game_shell.active_screen() == ShellScreen::kPerks) {
+  if (s.sys.game_shell.active_screen() == ShellScreen::kPerks)
     return fh2ui::draw_fh2_retail_perks_grid(s.sys.game_shell, mctx, &freeroam_ui_, float(std::max<uint32_t>(1u, fb_w)),
                                              float(std::max<uint32_t>(1u, fb_h)), out_ui);
-  }
   return draw_fh2_retail_shell_screen(s.sys.game_shell, mctx, fb_w, fb_h, out_ui);
 }
 
@@ -595,10 +604,7 @@ void Fh2SessionDirector::handle_shell_result(GameSession& s, const ShellStepResu
       if (existing_gid > 0) {
         fh2_session_->garage().selected = existing_gid;
       } else {
-        const std::map<std::string, int64_t> stock;
-        int64_t gid = 0;
-        const double pi_norm = std::clamp(double(s.sys.game_shell.active_car_pi()) / 999.0, 0.1, 1.0);
-        (void)garage::award_prize_car(fh2_session_->garage(), cid, pi_norm, 5, 0, stock, &gid, true);
+        award_fh2_catalog_car(s, fh2_session_->garage(), cid, s.sys.game_shell.active_car_pi());
       }
     }
   }
@@ -655,9 +661,7 @@ void Fh2SessionDirector::handle_shell_result(GameSession& s, const ShellStepResu
     shift::games::fh2::Fh2WheelspinPrize prize{};
     if (fh2_session_->progression().spin_wheelspin(prize)) {
       if (prize.kind == shift::games::fh2::Fh2WheelspinPrize::Kind::kCar) {
-        const std::map<std::string, int64_t> stock;
-        int64_t gid = 0;
-        (void)garage::award_prize_car(fh2_session_->garage(), prize.car_id, 0.85, 5, 0, stock, &gid, true);
+        award_fh2_catalog_car(s, fh2_session_->garage(), prize.car_id, 850);
         sync_garage_ownership_to_shell(s);
       }
       sync_shell_and_map_state(s, prize.label);
@@ -732,19 +736,15 @@ std::string Fh2SessionDirector::build_career_status(const GameSession& s) const 
 
 std::string Fh2SessionDirector::active_hub_name(const GameSession& s) const {
   if (!s.current_hub_name.empty()) return s.current_hub_name;
-  if (fh2_session_) {
-    const auto hs = fh2_session_->hud_summary();
-    if (!hs.active_hub_name.empty()) return hs.active_hub_name;
-  }
+  if (fh2_session_ && !fh2_session_->hud_summary().active_hub_name.empty())
+    return fh2_session_->hud_summary().active_hub_name;
   return "Nice";
 }
 
 void Fh2SessionDirector::get_ui_progression(const GameSession& /*s*/, int64_t& credits, int64_t& xp, int& level) const {
   if (!fh2_session_) return;
   const auto hs = fh2_session_->hud_summary();
-  credits = hs.credits;
-  xp = hs.driver_xp;
-  level = hs.driver_level;
+  credits = hs.credits, xp = hs.driver_xp, level = hs.driver_level;
 }
 
 }  // namespace carview

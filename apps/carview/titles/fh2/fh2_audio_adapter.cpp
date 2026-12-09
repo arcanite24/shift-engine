@@ -265,7 +265,8 @@ void apply_fh2_frame_audio_mix(Fh2LiveAudioAdapter& adapter, const AudioConfig& 
                                  cfg.bus_mix[static_cast<size_t>(audio::Bus::kWind)] +
                                  cfg.bus_mix[static_cast<size_t>(audio::Bus::kAmbience)] +
                                  cfg.bus_mix[static_cast<size_t>(audio::Bus::kOtherCars)]);
-    const float music_g = (!p.radio_off && cfg.radio_on)
+    const bool allow_festival_music = (p.snapshot_mode == Snap::kUiInterior || p.snapshot_mode == Snap::kUiExterior);
+    const float music_g = ((!p.radio_off || allow_festival_music) && cfg.radio_on)
                               ? (0.35f * cfg.radio_volume * cfg.bus_mix[static_cast<size_t>(audio::Bus::kMusic)])
                               : 0.0f;
     eng->set_rewinding(eff_rewind == 1);

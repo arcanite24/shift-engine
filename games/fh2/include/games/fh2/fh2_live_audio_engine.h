@@ -72,7 +72,7 @@ class Fh2LiveAudioEngine {
   static constexpr int kSampleRate = 48000;
   static constexpr double kEngineMaster = 0.60;
   static constexpr int kPrerollFrames = 1440;  // ~30.0 ms @ 48 kHz
-  static constexpr float kQuadAmbienceMixGain = 0.20f;
+  static constexpr float kQuadAmbienceMixGain = 0.055f;
 
   Fh2LiveAudioEngine();
   ~Fh2LiveAudioEngine();
@@ -98,8 +98,7 @@ class Fh2LiveAudioEngine {
   bool active() const { return active_.load(std::memory_order_acquire); }
   std::string active_car_media() const { return active_car_media_; }
 
-  // Attaches a pre-decoded stereo radio music PCM buffer for live mixing
-  // (hazard-slot handoff, zero RT allocations).
+  // Attaches a pre-decoded stereo radio music PCM buffer for live mixing (lock-free handoff).
   void set_music_pcm(std::shared_ptr<const std::vector<float>> stereo_pcm, int src_rate);
   void set_master_gain(float gain);
   float master_gain() const { return master_gain_.load(std::memory_order_relaxed); }
@@ -133,9 +132,7 @@ class Fh2LiveAudioEngine {
   audio::UiCue last_ui_cue() const { return static_cast<audio::UiCue>(last_ui_cue_.load(std::memory_order_acquire)); }
   void set_fmv_audio(audio::AudioEngine::FmvAudioFn fn, void* ctx) { engine_.set_fmv_audio(fn, ctx); }
 
-  // Pre-allocates a lock-free PCM tap buffer before playback begins so
-  // `render_stereo_block` records the exact live speaker output with zero locks
-  // or heap allocations on the RT callback.
+  // Pre-allocates a lock-free PCM tap buffer so render_stereo_block records live speaker output.
   void enable_pcm_tap(const std::filesystem::path& wav_path, double max_seconds = 60.0, bool include_preroll = false);
   bool pcm_tap_enabled() const { return tap_enabled_.load(std::memory_order_acquire); }
   size_t pcm_tap_frames_recorded() const { return tap_write_frames_.load(std::memory_order_acquire); }
@@ -167,6 +164,7 @@ class Fh2LiveAudioEngine {
                           double redline_rpm, std::string* note);
   audio::EnginePlayer::Update build_engine_update(const drive::Vehicle& v) const;
   audio::VehicleAudioState build_vehicle_state(const drive::Vehicle& v, const audio::EnginePlayer::Update& u) const;
+  void install_music_pcm_locked(std::shared_ptr<const std::vector<float>> stereo_pcm, int src_rate);
   void mix_quad_ambience(float* out_interleaved, size_t frames);
   void mix_radio_music(float* out_interleaved, size_t frames);
   void record_tap_frames(const float* stereo, size_t frames);
@@ -203,6 +201,7 @@ class Fh2LiveAudioEngine {
   std::array<std::vector<float>, kBiomeCount> quad_amb_beds_{};
   size_t quad_amb_cursor_ = 0u;
   float quad_amb_gain_smooth_ = 0.0f;
+  std::array<float, 2> quad_hpf_x_{0.0f, 0.0f}, quad_hpf_y_{0.0f, 0.0f};
 
   std::array<MusicSlot, kMusicSlots> music_slots_{};
   std::atomic<int> active_music_slot_{-1};
