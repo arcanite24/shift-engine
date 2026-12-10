@@ -4,6 +4,7 @@
 #include <string>
 
 #include "games/fh2/fh2_flow_controller.h"
+#include "games/fh2/fh2_road_trip.h"
 
 namespace {
 
@@ -193,6 +194,31 @@ void test_arrival_intro_duration_and_coastal_spawn() {
   EXPECT(flow.stage() == Fh2FlowStage::kHuracanArrivalDrive);
 }
 
+void test_championship_advances_once_and_preserves_final_results() {
+  using namespace shift::games::fh2;
+  Fh2ChampionshipDef def{};
+  def.stages.resize(2);
+  def.stages[0].name = "First race";
+  def.stages[1].name = "Final race";
+  def.stages[1].stage_index = 1;
+
+  Fh2ChampionshipSession championship;
+  EXPECT(championship.start(def, nullptr, {}));
+  EXPECT(championship.complete_current_stage(2).place == 2);
+  EXPECT(championship.advance_to_next_stage());
+  EXPECT(championship.current_stage() && championship.current_stage()->name == "Final race");
+  EXPECT(!championship.advance_to_next_stage());
+
+  EXPECT(championship.complete_current_stage(1).place == 1);
+  EXPECT(!championship.advance_to_next_stage());
+  const auto outcome = championship.finalize();
+  championship.cancel();
+  EXPECT(outcome.finished);
+  EXPECT(outcome.standings.size() == 8u);
+  EXPECT(!championship.is_active());
+  EXPECT(championship.current_stage() == nullptr);
+}
+
 }  // namespace
 
 int main() {
@@ -200,6 +226,7 @@ int main() {
   test_existing_save_skips_tone_video_and_arrival();
   test_stage_name_parsing();
   test_arrival_intro_duration_and_coastal_spawn();
+  test_championship_advances_once_and_preserves_final_results();
   if (g_failures > 0) {
     std::cerr << g_failures << " test assertion(s) failed.\n";
     return 1;

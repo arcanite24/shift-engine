@@ -133,8 +133,8 @@ class Fh2ProgressionSystem {
   const std::map<int64_t, int>& sponsor_progress() const { return sponsor_progress_; }
   const std::set<int64_t>& sponsor_claimed() const { return sponsor_claimed_; }
 
-  void set_credits(int64_t cr) { credits_ = cr; }
-  void set_skill_points(int sp) { skill_points_ = sp; }
+  void set_credits(int64_t cr) { credits_ = cr < 0 ? 0 : cr; }
+  void set_skill_points(int sp) { skill_points_ = sp < 0 ? 0 : sp; }
   void set_pending_wheelspins(int w) { pending_wheelspins_ = w; }
   void restore_state(int64_t credits, int driver_xp, int driver_level, int wristband_tier, int skill_points,
                      int64_t skill_point_progress, uint32_t perks_mask, int pending_wheelspins,

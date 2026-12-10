@@ -24,7 +24,9 @@ bool Fh2TransmissionUpgradeTable::load(sqlite3* db) {
       "GearRatio0, GearRatio1, GearRatio2, GearRatio3, GearRatio4, GearRatio5, "
       "GearRatio6, GearRatio7, GearRatio8 FROM List_UpgradeDrivetrainTransmission";
   if (sqlite3_prepare_v2(db, sql, -1, &g.st, nullptr) != SQLITE_OK) return false;
-  while (sqlite3_step(g.st) == SQLITE_ROW) {
+  decltype(rows_) loaded;
+  int status = SQLITE_OK;
+  while ((status = sqlite3_step(g.st)) == SQLITE_ROW) {
     Fh2TransmissionUpgradeRow r{};
     r.id = sqlite3_column_int64(g.st, 0);
     r.drivetrain_id = sqlite3_column_int64(g.st, 1);
@@ -33,9 +35,11 @@ bool Fh2TransmissionUpgradeTable::load(sqlite3* db) {
     r.final_drive_ratio = sqlite3_column_double(g.st, 4);
     r.num_gears = sqlite3_column_int(g.st, 5);
     for (int k = 0; k < 9; ++k) r.ratios[k] = sqlite3_column_double(g.st, 6 + k);
-    rows_[r.id] = r;
+    loaded[r.id] = r;
   }
-  return !rows_.empty();
+  if (status != SQLITE_DONE || loaded.empty()) return false;
+  rows_ = std::move(loaded);
+  return true;
 }
 
 const Fh2TransmissionUpgradeRow* Fh2TransmissionUpgradeTable::find(int64_t upgrade_id) const {

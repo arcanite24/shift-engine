@@ -4,11 +4,14 @@
 #include <cmath>
 #include <fstream>
 #include <iomanip>
+#include <limits>
+#include <mutex>
 #include <sstream>
 #include <unordered_map>
 #include "drive/save.h"
 #include "freeroam/road_discovery.h"
 #include "profile/profile.h"
+#include "shift/core/io_utils.h"
 #include "shift/core/string_utils.h"
 namespace shift::games::fh2 {
 namespace fs = std::filesystem;
@@ -26,11 +29,6 @@ std::string quote_id(std::string_view id) {
   out.push_back('"');
   return out;
 }
-[[maybe_unused]] std::string col_text(sqlite3_stmt* st, int idx) {
-  if (idx < 0 || sqlite3_column_type(st, idx) == SQLITE_NULL) return {};
-  const unsigned char* t = sqlite3_column_text(st, idx);
-  return t ? reinterpret_cast<const char*>(t) : std::string{};
-}
 int64_t col_i64(sqlite3_stmt* st, int idx, int64_t fallback = 0) {
   if (idx < 0 || sqlite3_column_type(st, idx) == SQLITE_NULL) return fallback;
   return sqlite3_column_int64(st, idx);
@@ -40,16 +38,10 @@ double col_f64(sqlite3_stmt* st, int idx, double fallback = 0.0) {
   return sqlite3_column_double(st, idx);
 }
 std::string encode_token(std::string_view s) {
-  std::string out;
-  out.reserve(s.size());
-  for (char c : s) {
-    if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
-      out.push_back('_');
-    } else {
-      out.push_back(c);
-    }
-  }
-  return out.empty() ? std::string("_") : out;
+  std::string out(s);
+  for (char& c : out)
+    if (c == ' ' || c == '\t' || c == '\r' || c == '\n') c = '_';
+  return out.empty() ? "_" : out;
 }
 struct SqliteGuard {
   sqlite3* db = nullptr;
@@ -96,32 +88,38 @@ std::string select_all_sql(std::string_view table, const std::vector<std::string
   return sql;
 }
 
+template <class Set>
+void read_ids(std::istringstream& ls, Set& ids) {
+  typename Set::value_type id{};
+  while (!ls.eof() && (ls >> std::ws) && !ls.eof() && (ls >> id)) ids.insert(id);
+}
+
 void parse_save_field(std::istringstream& ls, const std::string& key, Fh2SaveState& out) {
-  if (key == "car") {
+  if (key == "car")
     ls >> out.active_car_media;
-  } else if (key == "position") {
+  else if (key == "position")
     ls >> out.position[0] >> out.position[1] >> out.position[2];
-  } else if (key == "heading") {
+  else if (key == "heading")
     ls >> out.heading_rad;
-  } else if (key == "tod_hour") {
+  else if (key == "tod_hour")
     ls >> out.tod_hour;
-  } else if (key == "distance") {
+  else if (key == "distance")
     ls >> out.total_distance_m;
-  } else if (key == "credits") {
+  else if (key == "credits")
     ls >> out.credits;
-  } else if (key == "driver_xp") {
+  else if (key == "driver_xp")
     ls >> out.driver_xp;
-  } else if (key == "driver_level") {
+  else if (key == "driver_level")
     ls >> out.driver_level;
-  } else if (key == "wristband") {
+  else if (key == "wristband")
     ls >> out.wristband_tier;
-  } else if (key == "skill_points") {
+  else if (key == "skill_points")
     ls >> out.skill_points >> out.skill_point_progress;
-  } else if (key == "perks_mask") {
+  else if (key == "perks_mask")
     ls >> out.perks_mask;
-  } else if (key == "wheelspins") {
+  else if (key == "wheelspins")
     ls >> out.pending_wheelspins >> out.wheelspin_rng_state >> out.wheelspins_spun;
-  } else if (key == "road_trip") {
+  else if (key == "road_trip") {
     int act = 0, arr = 0, fu = 0, fw = 0;
     ls >> act >> out.road_trip.active_hub_index >> arr >> out.road_trip.road_trips_completed >> fu >> fw >>
         out.road_trip.championships_required_for_finale;
@@ -138,20 +136,14 @@ void parse_save_field(std::istringstream& ls, const std::string& key, Fh2SaveSta
       out.hubs.push_back(std::move(hp));
     }
   } else if (key == "championships_done") {
-    int64_t id = 0;
-    while (ls >> id) out.completed_championships.insert(id);
+    read_ids(ls, out.completed_championships);
   } else if (key == "championships_won") {
-    int64_t id = 0;
-    while (ls >> id) out.won_championships.insert(id);
+    read_ids(ls, out.won_championships);
   } else if (key == "bucket_lists") {
-    int id = 0;
-    while (ls >> id) out.completed_bucket_lists.insert(id);
+    read_ids(ls, out.completed_bucket_lists);
   } else if (key == "car_challenges") {
     int64_t car_id = 0;
-    if (ls >> car_id) {
-      uint32_t h = 0;
-      while (ls >> h) out.completed_car_challenges[car_id].insert(h);
-    }
+    if (ls >> car_id) read_ids(ls, out.completed_car_challenges[car_id]);
   } else if (key == "sponsor") {
     int64_t deal_id = 0;
     int count = 0, claimed = 0;
@@ -162,43 +154,48 @@ void parse_save_field(std::istringstream& ls, const std::string& key, Fh2SaveSta
   } else if (key == "bonus_boards") {
     size_t count = 0;
     std::string hex;
-    if (ls >> count >> hex) {
-      (void)Fh2CollectiblesSystem::decode_boards_hex(hex, count, out.bonus_boards_smashed);
-    }
+    if ((ls >> count >> hex) && (hex.size() / 2 != count / 8 + (count % 8 != 0) ||
+                                 !Fh2CollectiblesSystem::decode_boards_hex(hex, count, out.bonus_boards_smashed)))
+      ls.setstate(std::ios::failbit);
   } else if (key == "barn") {
     Fh2BarnRuntime br;
     int st = 0;
     if (ls >> br.id >> st >> br.found_at_distance_m >> br.restore_progress_m) {
       br.state = static_cast<Fh2BarnState>(std::clamp(st, 0, static_cast<int>(Fh2BarnState::kCollected)));
       out.barns.push_back(br);
+      if (!std::isfinite(br.found_at_distance_m) || !std::isfinite(br.restore_progress_m))
+        ls.setstate(std::ios::failbit);
     }
-  } else if (key == "speed_trap") {
+  } else if (key == "speed_trap" || key == "speed_zone") {
     std::string id;
     double mph = 0.0;
-    if (ls >> id >> mph) out.speed_traps.emplace_back(std::move(id), mph);
-  } else if (key == "speed_zone") {
-    std::string id;
-    double mph = 0.0;
-    if (ls >> id >> mph) out.speed_zones.emplace_back(std::move(id), mph);
+    auto& records = key == "speed_trap" ? out.speed_traps : out.speed_zones;
+    if ((ls >> id >> mph) && std::isfinite(mph))
+      records.emplace_back(std::move(id), mph);
+    else
+      ls.setstate(std::ios::failbit);
   } else if (key == "road_discovery") {
     uint32_t nodes = 0;
     std::string hex;
     if (ls >> nodes >> hex) {
       out.road_discovery_nodes = nodes;
-      (void)freeroam::RoadDiscovery::decode_hex(hex, out.road_discovery_words);
+      if (!freeroam::RoadDiscovery::decode_hex(hex, out.road_discovery_words) ||
+          out.road_discovery_words.size() > (uint64_t(nodes) + 31) / 32)
+        ls.setstate(std::ios::failbit);
     }
   } else if (key == "car_tune") {
     int64_t gid = 0;
     std::string compact;
     if (ls >> gid >> compact) {
-      for (char& c : compact) {
-        if (c == ';') c = '\n';
-      }
+      std::ranges::replace(compact, ';', '\n');
       drive::MotorsportTuning tune{};
-      if (drive::parse_tuning(compact, tune)) {
+      if (drive::parse_tuning(compact, tune))
         out.car_tunes[gid] = tune;
-      }
+      else
+        ls.setstate(std::ios::failbit);
     }
+  } else {
+    ls.setstate(std::ios::eofbit);
   }
 }
 
@@ -210,7 +207,7 @@ profile::profiles::TitleSavePaths resolve_fh2_save_paths(const fs::path& state_r
 
 std::string serialize_fh2_save(const Fh2SaveState& s) {
   std::ostringstream os;
-  os << std::setprecision(10);
+  os << std::setprecision(std::numeric_limits<double>::max_digits10);
   os << "shift-fh2-save " << Fh2SaveState::kVersion << "\n";
   os << "car " << encode_token(s.active_car_media) << "\n";
   os << "arrived_at_festival " << s.arrived_at_festival << "\n";
@@ -239,21 +236,15 @@ std::string serialize_fh2_save(const Fh2SaveState& s) {
     os << "hub " << h.hub_id << " " << encode_token(h.key) << " " << (h.unlocked ? 1 : 0) << " " << (h.visited ? 1 : 0)
        << " " << h.championships_completed << " " << h.championships_won << "\n";
   }
-  if (!s.completed_championships.empty()) {
-    os << "championships_done";
-    for (int64_t id : s.completed_championships) os << " " << id;
-    os << "\n";
-  }
-  if (!s.won_championships.empty()) {
-    os << "championships_won";
-    for (int64_t id : s.won_championships) os << " " << id;
-    os << "\n";
-  }
-  if (!s.completed_bucket_lists.empty()) {
-    os << "bucket_lists";
-    for (int id : s.completed_bucket_lists) os << " " << id;
-    os << "\n";
-  }
+  auto write_ids = [&os](std::string_view key, const auto& ids) {
+    if (ids.empty()) return;
+    os << key;
+    for (auto id : ids) os << ' ' << id;
+    os << '\n';
+  };
+  write_ids("championships_done", s.completed_championships);
+  write_ids("championships_won", s.won_championships);
+  write_ids("bucket_lists", s.completed_bucket_lists);
   for (const auto& [car_id, hashes] : s.completed_car_challenges) {
     if (hashes.empty()) continue;
     os << "car_challenges " << car_id;
@@ -282,24 +273,18 @@ std::string serialize_fh2_save(const Fh2SaveState& s) {
        << freeroam::RoadDiscovery::encode_hex(s.road_discovery_words) << "\n";
   }
   for (const auto& [gid, tune] : s.car_tunes) {
-    std::string raw = drive::serialize_tuning(tune);
-    std::string compact;
-    compact.reserve(raw.size());
-    for (char c : raw) {
-      if (c == '\r') continue;
-      if (c == '\n') {
-        if (!compact.empty() && compact.back() != ';') compact.push_back(';');
-      } else {
-        compact.push_back(c);
-      }
-    }
+    std::string compact = drive::serialize_tuning(tune);
+    std::erase(compact, '\r');
+    std::ranges::replace(compact, '\n', ';');
     os << "car_tune " << gid << " " << compact << "\n";
   }
+  const std::string garage_text = garage::to_text(s.garage);
+  os << "garage " << garage_text.size() << "\n" << garage_text;
   return os.str();
 }
 
-bool parse_fh2_save(std::string_view text, Fh2SaveState& out, std::string* error) {
-  out = Fh2SaveState{};
+static bool parse_save(std::string_view text, Fh2SaveState& out, int& version, std::string* error) {
+  Fh2SaveState parsed;
   std::istringstream is{std::string(text)};
   std::string line;
   if (!std::getline(is, line)) {
@@ -309,7 +294,6 @@ bool parse_fh2_save(std::string_view text, Fh2SaveState& out, std::string* error
   {
     std::istringstream hs(line);
     std::string magic;
-    int version = 0;
     if (!(hs >> magic >> version) || magic != "shift-fh2-save") {
       if (error) *error = "bad FH2 save header";
       return false;
@@ -320,60 +304,76 @@ bool parse_fh2_save(std::string_view text, Fh2SaveState& out, std::string* error
     }
   }
   bool has_opening_completed = false;
+  bool has_garage = false;
   while (std::getline(is, line)) {
     if (line.empty()) continue;
     std::istringstream ls(line);
     std::string key;
     if (!(ls >> key)) continue;
+    if (version >= 2 && key == "garage") {
+      size_t size = 0;
+      const std::string payload((std::istreambuf_iterator<char>(is)), std::istreambuf_iterator<char>());
+      if (!(ls >> size) || size != payload.size() || !garage::from_text(payload, parsed.garage, error)) {
+        if (error) *error = "invalid FH2 garage";
+        return false;
+      }
+      has_garage = true;
+      break;
+    }
     if (key == "arrived_at_festival") {
-      ls >> out.arrived_at_festival;
+      ls >> parsed.arrived_at_festival;
     } else if (key == "opening_completed") {
       has_opening_completed = true;
-      ls >> out.opening_completed;
+      ls >> parsed.opening_completed;
     } else if (key == "flow_stage") {
       unsigned stage = 0;
       ls >> stage;
       if (stage > 255u) ls.setstate(std::ios::failbit);
-      out.flow_stage = static_cast<uint8_t>(stage);
+      parsed.flow_stage = static_cast<uint8_t>(stage);
     } else if (key == "selected_starter_index") {
-      ls >> out.selected_starter_index;
+      ls >> parsed.selected_starter_index;
     } else if (key == "active_hub") {
-      ls >> std::quoted(out.active_hub);
+      ls >> std::quoted(parsed.active_hub);
     } else if (key == "active_paint_rgb") {
-      ls >> out.active_paint_rgb[0] >> out.active_paint_rgb[1] >> out.active_paint_rgb[2];
+      ls >> parsed.active_paint_rgb[0] >> parsed.active_paint_rgb[1] >> parsed.active_paint_rgb[2];
     } else {
-      parse_save_field(ls, key, out);
-      continue;
+      parse_save_field(ls, key, parsed);
     }
-    if (ls.fail()) {
+    if (!ls.fail() && !ls.eof()) ls >> std::ws;
+    if (ls.fail() || !ls.eof()) {
       if (error) *error = "invalid FH2 save field: " + key;
       return false;
     }
   }
-  if (!has_opening_completed) {
-    out.opening_completed =
-        out.driver_xp > 0 || (!out.active_car_media.empty() && out.active_car_media != "LAM_Huracan_15");
+  if ((version >= 2 && !has_garage) ||
+      !std::ranges::all_of(parsed.position, [](double v) { return std::isfinite(v); }) ||
+      !std::ranges::all_of(parsed.active_paint_rgb, [](float v) { return std::isfinite(v); }) ||
+      !std::isfinite(parsed.heading_rad) || !std::isfinite(parsed.tod_hour) ||
+      !std::isfinite(parsed.total_distance_m) || parsed.credits < 0) {
+    if (error) *error = "incomplete or invalid FH2 save";
+    return false;
   }
+  if (!has_opening_completed) {
+    parsed.opening_completed =
+        parsed.driver_xp > 0 || (!parsed.active_car_media.empty() && parsed.active_car_media != "LAM_Huracan_15");
+  }
+  out = std::move(parsed);
+  if (error) error->clear();
   return true;
 }
 
+bool parse_fh2_save(std::string_view text, Fh2SaveState& out, std::string* error) {
+  int version = 0;
+  return parse_save(text, out, version, error);
+}
+
 bool save_fh2_state(const fs::path& state_root, const Fh2SaveState& state, std::string* error) {
+  static std::mutex save_mutex;
+  const std::lock_guard lock(save_mutex);
   const auto paths = resolve_fh2_save_paths(state_root);
-  std::error_code ec;
-  fs::create_directories(paths.default_save_dir, ec);
-  if (ec) {
-    if (error) *error = "create_directories failed: " + ec.message();
+  if (!drive::atomic_write_file(paths.default_save_dir / "fh2_save.txt", serialize_fh2_save(state), error))
     return false;
-  }
-  const fs::path save_path = paths.default_save_dir / "fh2_save.txt";
-  const fs::path garage_path = paths.default_save_dir / "garage.txt";
-  if (!drive::atomic_write_file(save_path, serialize_fh2_save(state), error)) {
-    return false;
-  }
-  if (!garage::write_garage(garage_path, state.garage, error)) {
-    return false;
-  }
-  return true;
+  return drive::atomic_write_file(paths.default_save_dir / "garage.txt", garage::to_text(state.garage), error);
 }
 
 bool load_fh2_state(const fs::path& state_root, Fh2SaveState& out, std::string* error) {
@@ -381,24 +381,25 @@ bool load_fh2_state(const fs::path& state_root, Fh2SaveState& out, std::string* 
   const fs::path save_path = paths.default_save_dir / "fh2_save.txt";
   std::error_code ec;
   if (!fs::is_regular_file(save_path, ec)) {
-    if (error) error->clear();
+    if (error) *error = ec && ec != std::errc::no_such_file_or_directory ? ec.message() : std::string{};
     return false;
   }
-  std::ifstream f(save_path, std::ios::binary);
-  if (!f) {
+  std::string text;
+  if (!shift::core::read_text_file(save_path, text)) {
     if (error) *error = "failed to open " + save_path.string();
     return false;
   }
-  const std::string text((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-  if (!parse_fh2_save(text, out, error)) return false;
+  Fh2SaveState parsed;
+  int version = 0;
+  if (!parse_save(text, parsed, version, error)) return false;
   const fs::path garage_path = paths.default_save_dir / "garage.txt";
-  if (fs::is_regular_file(garage_path, ec)) {
-    std::string gerr;
-    if (!garage::read_garage(garage_path, out.garage, &gerr) && !gerr.empty()) {
-      if (error) *error = gerr;
-      return false;
-    }
+  if (version == 1 && fs::is_regular_file(garage_path, ec) && !garage::read_garage(garage_path, parsed.garage, error))
+    return false;
+  if (parsed.garage.selected > 0 && !parsed.garage.find(parsed.garage.selected)) {
+    if (error) *error = "FH2 garage is missing its selected car";
+    return false;
   }
+  out = std::move(parsed);
   return true;
 }
 
@@ -412,6 +413,10 @@ int64_t fh2_discounted_autoshow_price(int64_t base_price, const Fh2PerksTree& pe
 
 garage::FitResult fh2_fit_upgrade_with_perks(garage::Garage& g, int64_t garage_id, const cars::PartRow& part,
                                              const char* column, const Fh2PerksTree& perks, int64_t& credits) {
+  if (const auto* car = g.find(garage_id)) {
+    const auto fitted = car->slots.find(column);
+    if (fitted != car->slots.end() && fitted->second == part.id) return {.ok = true, .refit = true};
+  }
   return garage::fit_part(g, garage_id, part, column, perks.upgrade_discount_pct(), credits);
 }
 

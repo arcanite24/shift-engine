@@ -81,7 +81,6 @@ class Fh2BucketListSession {
   double elapsed_s_ = 0.0;
   double current_value_ = 0.0;
   double start_to_end_dist_m_ = 1.0;
-  double last_dist_to_end_m_ = 1.0;
 };
 
 class Fh2CarChallengeRunner {

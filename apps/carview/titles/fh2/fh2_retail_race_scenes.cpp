@@ -2,43 +2,46 @@
 
 #include <algorithm>
 #include <array>
-#include <cctype>
-#include <cmath>
-#include <cstdio>
-#include <cstring>
-#include <functional>
-#include <memory>
 #include <string>
-#include <unordered_map>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
 #include "game_hud.h"
 #include "hud_scene.h"
 #include "scene_screen.h"
-#include "scene_timeline.h"
 #include "shift/core/string_utils.h"
 #include "titles/fh2/fh2_retail_ui_tiles.h"
-#include "traffic/roads.h"
 #include "ui/ui4_scene_toolkit.h"
 #include "ui4_chrome.h"
 
 namespace carview {
-using shift::core::iends_with_ascii;
 using shift::core::lower_ascii;
-using namespace fh2ui;
 namespace fh2ui {
+static void bind_race_row_car(SceneScreen& sc, const SceneDraw& sd, const Fh2RetailMenuContext& ctx, int pill,
+                              size_t index, float max_width) {
+  const int ci = child(sd, pill, "CarInfoGroup");
+  const int car_node = child(sd, ci, "TEXT_CAR");
+  const auto& car = index < ctx.grid_cars.size() ? ctx.grid_cars[index] : ctx.car_name;
+  sc.text(car_node, clamp_text_width(sd, car_node, car, max_width));
+  if (const int csm = child(sd, ci, "CLASS_SM"); csm >= 0) {
+    sc.show(csm, 1.0f);
+    const int pi = index < ctx.grid_pis.size() ? ctx.grid_pis[index] : ctx.car_pi;
+    sc.text(child_path(sd, csm, "Group/TEXT_PI"), std::to_string(pi));
+    if (const int badge = child_path(sd, csm, "Group/CLASS_A"); badge >= 0) {
+      sc.at(badge).texture =
+          class_sm_texture(index < ctx.grid_classes.size() ? ctx.grid_classes[index] : ctx.car_class);
+    }
+  }
+}
+
 bool draw_fh2_starting_grid_scene(const Fh2RetailMenuContext& ctx, float fw, float fh, ui::List& out_ui) {
   SceneScreen sc("Anth_STARTING_GRID");
   if (!sc.ok()) return false;
   const SceneDraw& sd = sc.scene();
   const SceneFrame f = SceneScreen::frame(fw, fh);
   sc.bindings().fit_text = false;
-
   sc.show(sc.node("BG_Fade"), 0.55f);
   sc.hide(sc.node("Timer"));
-
   const int rh = sc.node("RotationHelper");
   if (rh >= 0) {
     sc.show(rh, 1.0f);
@@ -81,19 +84,7 @@ bool draw_fh2_starting_grid_scene(const Fh2RetailMenuContext& ctx, float fw, flo
         sc.hide(child(sd, pill, "TEXT_CLUB"));
         sc.hide(child(sd, pill, "TeamColor"));
         sc.hide(child(sd, pill, "Wristband"));
-        const int ci = child(sd, pill, "CarInfoGroup");
-        const std::string car_s = (i < ctx.grid_cars.size()) ? ctx.grid_cars[i] : ctx.car_name;
-        const std::string cls_s = (i < ctx.grid_classes.size()) ? ctx.grid_classes[i] : ctx.car_class;
-        const int pi_val = (i < ctx.grid_pis.size()) ? ctx.grid_pis[i] : ctx.car_pi;
-        const int car_n = child(sd, ci, "TEXT_CAR");
-        sc.text(car_n, clamp_text_width(sd, car_n, car_s, 248.0f));
-        if (const int csm = child(sd, ci, "CLASS_SM"); csm >= 0) {
-          sc.show(csm, 1.0f);
-          sc.text(child_path(sd, csm, "Group/TEXT_PI"), std::to_string(pi_val));
-          if (const int badge = child_path(sd, csm, "Group/CLASS_A"); badge >= 0) {
-            sc.at(badge).texture = class_sm_texture(cls_s);
-          }
-        }
+        bind_race_row_car(sc, sd, ctx, pill, i, 248.0f);
         if (const int rect = child(sd, pill, "Rectangle"); rect >= 0) {
           sc.show(rect, row.player ? 0.92f : 0.72f);
           sc.at(rect).tint = row.player ? ui::rgba(246, 134, 18, 255) : ui::rgba(18, 22, 30, 255);
@@ -117,7 +108,6 @@ bool draw_fh2_prerace_assists_scene(const MultiGameShell& shell, const Fh2Retail
   const SceneDraw& sd = sc.scene();
   const SceneFrame f = SceneScreen::frame(fw, fh);
   sc.bindings().fit_text = false;
-
   const auto& a = shell.assists();
   const size_t cur = std::min<size_t>(4u, shell.prerace_cursor());
   const std::string on_s = loc_upper(ctx.loc, "Options", "IDS_On", "ON");
@@ -205,16 +195,10 @@ void bind_post_race_standings_rows(SceneScreen& sc, const SceneDraw& sd, int grp
     sc.hide(child(sd, pill, "TeamColor"));
     sc.hide(child(sd, pill, "Online"));
     sc.hide(child(sd, pill, "Wristband_LB"));
-
     bool is_player = false;
     std::string pos_s = std::to_string(i + 1u);
     std::string drv_s;
-    std::string car_s = (i < ctx.grid_cars.size()) ? ctx.grid_cars[i] : ctx.car_name;
-    std::string cls_s = (i < ctx.grid_classes.size()) ? ctx.grid_classes[i] : ctx.car_class;
-    int pi_val = (i < ctx.grid_pis.size()) ? ctx.grid_pis[i] : ctx.car_pi;
     std::string time_s = (best_lap > 0.01) ? hud_clock(best_lap + double(i) * 1.15) : "--:--.---";
-    std::string rew_s;
-
     if (use_pr_rows) {
       const std::string& raw = pr->standings_rows[i];
       is_player =
@@ -229,30 +213,18 @@ void bind_post_race_standings_rows(SceneScreen& sc, const SceneDraw& sd, int grp
         drv_s = drv_s.substr(0, dash);
       }
       if (is_player && !ctx.player_name.empty()) drv_s = ctx.player_name;
-      rew_s = is_player ? ("+" + format_credits(total_cr_award) + " CR") : "";
     } else {
       const RaceHudRow& row = ctx.grid_rows[i];
       is_player = row.player;
       pos_s = std::to_string(row.place);
       drv_s = row.name;
-      rew_s = is_player ? ("+" + format_credits(total_cr_award) + " CR") : "";
     }
-
     sc.text(child(sd, pill, "TEXT_POSITION"), pos_s);
     const int drv_n = child(sd, pill, "TEXT_PLAYER");
     sc.text(drv_n, clamp_text_width(sd, drv_n, drv_s, 210.0f));
-    const int ci = child(sd, pill, "CarInfoGroup");
-    const int car_n = child(sd, ci, "TEXT_CAR");
-    sc.text(car_n, clamp_text_width(sd, car_n, car_s, 200.0f));
-    if (const int csm = child(sd, ci, "CLASS_SM"); csm >= 0) {
-      sc.show(csm, 1.0f);
-      sc.text(child_path(sd, csm, "Group/TEXT_PI"), std::to_string(pi_val));
-      if (const int badge = child_path(sd, csm, "Group/CLASS_A"); badge >= 0) {
-        sc.at(badge).texture = class_sm_texture(cls_s);
-      }
-    }
+    bind_race_row_car(sc, sd, ctx, pill, i, 200.0f);
     sc.text(child(sd, pill, "TEXT_RESULT1"), time_s);
-    sc.text(child(sd, pill, "TEXT_RESULT2"), rew_s);
+    sc.text(child(sd, pill, "TEXT_RESULT2"), is_player ? ("+" + format_credits(total_cr_award) + " CR") : "");
     sc.hide(child(sd, pill, "TEXT_RESULT3"));
     if (const int rect = child(sd, bar, "Rectangle"); rect >= 0) {
       sc.show(rect, is_player ? 0.92f : 0.74f);
@@ -346,7 +318,6 @@ bool draw_fh2_post_race_scene(const Fh2RetailMenuContext& ctx, float fw, float f
   prepare_inline_button_bar(sc, sc.node("ButtonBar"));
   const int drawn = sc.draw(out_ui, f);
   draw_post_race_payout_strip(out_ui, ctx, pr, f, total_cr_award, xp_award);
-
   draw_fh2_help_bar(out_ui, fw, fh,
                     {{"A", loc_upper(ctx.loc, "HelpButtons", "IDS_Continue", "CONTINUE")},
                      {"X", loc_upper(ctx.loc, "PauseMenu", "IDS_Restart", "RESTART")}});
@@ -355,8 +326,8 @@ bool draw_fh2_post_race_scene(const Fh2RetailMenuContext& ctx, float fw, float f
 
 bool draw_fh2_championship_event_modal(const Fh2RetailMenuContext& ctx, int cursor, std::string_view hub_title,
                                        std::string_view event_title, std::string_view event_subtitle,
-                                       std::string_view division_name, int divs_done, int divs_total, float fw,
-                                       float fh, ui::List& out_ui) {
+                                       std::string_view division_name, std::string_view car_label, int divs_done,
+                                       int divs_total, float fw, float fh, ui::List& out_ui) {
   SceneScreen sc("Anth_EventHub");
   if (!sc.ok()) return false;
   const SceneDraw& sd = sc.scene();
@@ -369,8 +340,8 @@ bool draw_fh2_championship_event_modal(const Fh2RetailMenuContext& ctx, int curs
       {"ENTER RACE", "", "", ui::rgba(255, 255, 255, 255), ui::rgba(255, 255, 255, 255), 0u, 360.0f, true, 0},
       {"CHANGE DIVISION", std::string(division_name), "", ui::rgba(250, 251, 253, 255), ui::rgba(26, 28, 34, 255),
        ui::rgba(40, 44, 52, 245), 160.0f, false, 1},
-      {"SPONSORED CARS", "Finish on the podium\nin a HUMMER.", "", ui::rgba(250, 251, 253, 255),
-       ui::rgba(26, 28, 34, 255), ui::rgba(40, 44, 52, 245), 160.0f, false, 2},
+      {"SPONSORED CARS", std::string(car_label.empty() ? std::string_view(ctx.car_name) : car_label), "",
+       ui::rgba(250, 251, 253, 255), ui::rgba(26, 28, 34, 255), ui::rgba(40, 44, 52, 245), 160.0f, false, 2},
   };
   std::vector<int> tile_nodes;
   (void)ui4kit::bind_retail_grid_menu(sc, cfg, &tile_nodes);
@@ -466,8 +437,7 @@ bool draw_fh2_grid_intro_banner(std::string_view hub_title, std::string_view eve
     sc.text(tn, s);
     return sc.draw(out_ui, f, tn);
   };
-  int drawn = 0;
-  drawn += draw_line(std::string(hub_title), 92.0f, 134.0f, 1.15f, ui::rgba(246, 237, 38, 255));
+  int drawn = draw_line(std::string(hub_title), 92.0f, 134.0f, 1.15f, ui::rgba(246, 237, 38, 255));
   drawn += draw_line(std::string(event_title), 92.0f, 186.0f, 1.75f, ui::rgba(255, 255, 255, 255));
   return drawn > 0;
 }

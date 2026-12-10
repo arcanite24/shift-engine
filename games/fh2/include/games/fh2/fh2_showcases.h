@@ -5,6 +5,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <span>
 #include <string>
 #include <string_view>
@@ -40,6 +41,7 @@ struct Fh2ShowcaseEventDef {
   int64_t reward_cr = 35000;
   int reward_xp = 3200;
   std::vector<Fh2ShowcaseTimingCheckpoint> timing_checkpoints;
+  bool has_authored_duration = false;
 };
 
 using Fh2ShowcaseEvent = Fh2ShowcaseEventDef;
@@ -111,7 +113,7 @@ class Fh2ShowcaseDirector {
  private:
   std::vector<Fh2ShowcaseEventDef> events_;
   std::vector<std::vector<Fh2ShowcaseWaypoint>> vfs_tracks_;
-  std::vector<std::string> paired_vpaths_;
+  std::map<int64_t, int> paid_reward_quarters_;
   std::vector<std::string> discovered_recordings_;
 
   int active_index_ = -1;
@@ -124,6 +126,7 @@ class Fh2ShowcaseDirector {
   double elapsed_s_ = 0.0;
   double duration_s_ = 0.0;
   float finish_radius_m_ = 35.0f;
+  bool finish_armed_ = false;
   std::vector<Fh2ShowcaseWaypoint> active_track_;
 };
 

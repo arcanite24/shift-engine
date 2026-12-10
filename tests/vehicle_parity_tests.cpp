@@ -458,10 +458,54 @@ void test_r8_first_gear_acceleration_by_throttle() {
     return (vehicle.velocity().z - start_speed) / (kTicks * drive::Vehicle::kStep);
   };
   const double lower = acceleration(0.557);
-  const double higher = acceleration(0.635);
+  const double middle = acceleration(0.635);
+  const double higher = acceleration(0.820);
   const double full = acceleration(1.0);
-  CHECK(lower > 3.0 && higher > lower && full > 7.0);
-  CHECK(higher < 0.75 * full);
+  CHECK(lower >= 4.6 && lower <= 5.4 && lower > 0.50 * full);
+  CHECK(middle >= 5.4 && middle <= 6.2 && middle > 0.59 * full);
+  CHECK(higher >= 7.2 && higher <= 8.1 && higher > 0.78 * full);
+  CHECK(lower < middle && middle < higher && higher < full);
+
+  const drive::Vehicle torque_car(params);
+  constexpr double kRpm = 4680.0;
+  const double closed = -(kRpm - 800.0) / (8000.0 - 800.0) * params.engine_braking;
+  const double wot = torque_car.engine_torque(kRpm, 1.0);
+  CHECK(torque_car.engine_torque(kRpm, 0.0) == closed);
+  CHECK(torque_car.engine_torque(6000.0, 1.0) == params.torque_curve[6] * params.torque_scale);
+  CHECK(std::fabs(torque_car.engine_torque(kRpm, 0.2) - (0.2 * wot + 0.512 * closed)) < 1e-9);
+  double prev_torque = closed;
+  for (double throttle : {0.05, 0.10, 0.15, 0.20, 0.50, 0.80, 1.0}) {
+    const double torque = torque_car.engine_torque(kRpm, throttle);
+    const double vacuum = 1.0 - throttle;
+    CHECK(torque > prev_torque);
+    CHECK(std::fabs(torque - (throttle * wot + vacuum * vacuum * vacuum * closed)) < 1e-9);
+    prev_torque = torque;
+  }
+  const double idle_assist = 0.05 * params.engine_braking;
+  CHECK(torque_car.engine_torque(400.0, 0.0) == idle_assist);
+  CHECK(std::fabs(torque_car.engine_torque(400.0, 0.5) - 0.5 * (torque_car.engine_torque(400.0, 1.0) + idle_assist)) <
+        1e-9);
+
+  constexpr double kHoldSpeed = 12.0;
+  constexpr double kRpmToRadPerSec = 2.0 * 3.14159265358979323846 / 60.0;
+  params.idle_rpm = 700.0;
+  params.drag_quadratic = 0.0;
+  drive::Vehicle rolling_car(params);
+  rolling_car.launch({0, 0, 0}, 0, kHoldSpeed);
+  const double hold_rpm = rolling_car.rpm();
+  for (double throttle : {0.15, 0.50}) {
+    const double power =
+        rolling_car.engine_torque(hold_rpm, throttle) * hold_rpm * kRpmToRadPerSec * params.game_torque_scale;
+    params.drag_constant = power / kHoldSpeed;
+    drive::Vehicle hold_car(params);
+    CHECK(hold_car.hold_throttle() == 0.0);
+    hold_car.launch({0, 0, 0}, 0, kHoldSpeed);
+    CHECK(std::fabs(hold_car.hold_throttle() - throttle) < 2e-5);
+  }
+  params.drag_constant *= 4.0;
+  drive::Vehicle overloaded_car(params);
+  overloaded_car.launch({0, 0, 0}, 0, kHoldSpeed);
+  CHECK(overloaded_car.hold_throttle() == 1.0);
 }
 
 void test_rev_cut_forward_spin_uses_accel_scale() {
@@ -599,14 +643,15 @@ void test_braking_downshift_rev_match_uses_ref_speed() {
   const drive::FlatGround flat;
   v.launch({0, 0, 0}, 0, 32.0);
   for (int i = 0; i < 12; ++i) v.step({0, 0.5, 0, false}, flat);
-  CHECK(v.gear() >= 3);
+  const int start_gear = v.gear();
+  CHECK(start_gear >= 3);
 
   double peak_rev_match_rpm = 0.0;
   bool saw_rev_match = false;
   for (int i = 0; i < 360; ++i) {
     v.step({0, 0.0, 1.0, false}, flat);
-    if (v.gear() == 2 && (v.gear_state() == drive::Vehicle::GearState::kRevMatch ||
-                          v.gear_state() == drive::Vehicle::GearState::kClutchOut)) {
+    if (v.gear() == start_gear - 1 && (v.gear_state() == drive::Vehicle::GearState::kRevMatch ||
+                                       v.gear_state() == drive::Vehicle::GearState::kClutchOut)) {
       saw_rev_match = true;
       peak_rev_match_rpm = std::max(peak_rev_match_rpm, v.rpm());
     }

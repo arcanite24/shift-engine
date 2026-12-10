@@ -129,7 +129,7 @@ void test_seven_car_garage_swap_upgrade_paint_persistence() {
     }
     CHECK(sess.progression().credits() == 510551);
 
-    sess.garage().selected = 2;
+    CHECK(sess.select_owned_car(1093));
     sess.set_active_car_media("CHE_Corvette_60");
     CHECK(sess.progression().spend_credits(45800));
     CHECK(sess.progression().credits() == 464751);
@@ -180,9 +180,51 @@ void test_seven_car_garage_swap_upgrade_paint_persistence() {
     CHECK(std::fabs(exported.active_paint_rgb[0] - 0.12f) < 0.01f);
     CHECK(std::fabs(exported.active_paint_rgb[1] - 0.48f) < 0.01f);
     CHECK(std::fabs(exported.active_paint_rgb[2] - 0.91f) < 0.01f);
+    CHECK(reloaded.select_owned_car(2010));
+    CHECK(reloaded.active_paint_rgb()[0] < 0.0f);
+    CHECK(reloaded.select_owned_car(1093));
+    CHECK(std::fabs(reloaded.active_paint_rgb()[0] - 0.12f) < 0.01f);
   }
 
   fs::remove_all(tmp_root, ec);
+}
+
+void test_purchase_swap_and_refit_economy() {
+  namespace fh2 = shift::games::fh2;
+  fh2::Fh2OpenWorldSession session;
+  auto& owned = session.garage();
+  int64_t credits = 24000, purchase_id = 0, starter_id = 0;
+  CHECK(garage::award_prize_car(owned, 1093, 0.506257, 0, 0, {}, &starter_id, true));
+  CHECK(!garage::buy_car(owned, 2010, 25000, 0.9319, 5, 0, {}, credits, &purchase_id));
+  CHECK(credits == 24000 && owned.selected == starter_id && owned.cars.size() == 1);
+  CHECK(garage::buy_car(owned, 2010, 20000, 0.9319, 5, 0, {}, credits, &purchase_id));
+  CHECK(credits == 4000 && owned.selected == purchase_id && owned.cars.size() == 2);
+  CHECK(session.select_owned_car(1093));
+  CHECK(owned.selected == starter_id);
+  CHECK(!session.select_owned_car(123456));
+  CHECK(owned.selected == starter_id);
+  CHECK(session.select_owned_car(2010));
+
+  cars::PartRow part{};
+  part.part_enum = 31;
+  part.id = 2085003;
+  part.price = 5000;
+  fh2::Fh2PerksTree perks;
+  CHECK(!fh2::fh2_fit_upgrade_with_perks(owned, purchase_id, part, "Transmission", perks, credits).ok);
+  CHECK(credits == 4000 && owned.bought.empty());
+  part.price = 2000;
+  const auto installed = fh2::fh2_fit_upgrade_with_perks(owned, purchase_id, part, "Transmission", perks, credits);
+  CHECK(installed.ok && installed.charged > 0 && owned.bought.size() == 1);
+  CHECK(credits == 4000 - installed.charged);
+  CHECK(session.select_owned_car(1093) && session.select_owned_car(2010));
+  const auto fitted = fh2::fh2_fit_upgrade_with_perks(owned, purchase_id, part, "Transmission", perks, credits);
+  CHECK(fitted.ok && fitted.refit && fitted.charged == 0 && owned.bought.size() == 1);
+
+  // Legacy profiles can carry the fitted slot without a corresponding purchase row.
+  owned.bought.clear();
+  credits = 0;
+  const auto legacy = fh2::fh2_fit_upgrade_with_perks(owned, purchase_id, part, "Transmission", perks, credits);
+  CHECK(legacy.ok && legacy.refit && legacy.charged == 0 && credits == 0);
 }
 
 void test_auto_upgrade_math_corvette_d486_to_c599() {
@@ -266,6 +308,7 @@ int main() {
   test_sqlite_load_pi_class_bands();
   test_seven_car_garage_swap_upgrade_paint_persistence();
   test_auto_upgrade_math_corvette_d486_to_c599();
+  test_purchase_swap_and_refit_economy();
   test_parts_db_open_sqlite_bytes_and_load_class_bands();
   if (g_failures == 0) {
     std::printf("fh2_slice5_garage_tests: ALL PASSED\n");

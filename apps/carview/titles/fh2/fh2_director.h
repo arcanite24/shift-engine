@@ -61,6 +61,7 @@ struct Fh2RaceUiFlowState {
   double go_banner_remaining_s = 0.0;
   int event_menu_cursor = 0;
   int prerace_menu_cursor = 0;
+  int64_t pending_car_id = 0;
   int64_t pending_champ_id = 1;
   int pending_event_id = 443;
   int pending_route_id = 411;
@@ -70,6 +71,7 @@ struct Fh2RaceUiFlowState {
   std::string event_title = "CITADEL CIRCUIT";
   std::string event_subtitle = "ASPHALT CIRCUIT RACE - 3 LAPS";
   std::string division_name = "Supercars";
+  std::string pending_car_label;
   int divisions_done = 1;
   int divisions_total = 10;
   bool grid_prepared = false;
@@ -227,7 +229,9 @@ class Fh2SessionDirector final : public ITitleSessionDirector {
   bool enter_car_meet_live(GameSession& s, std::string_view hub_key);
   bool start_car_meet_showdown_live(GameSession& s);
 
-  // Interactive race flow, freeroam menu & Slice 5 garage flow UI hooks
+  // Interactive race, freeroam and garage UI
+  void cycle_event_entry_car(GameSession& s);
+  bool apply_event_entry_car(GameSession& s);
   bool handle_race_flow_sdl_event(GameSession& s, const SDL_Event& ev);
   bool step_and_render_race_flow(GameSession& s, float dt_sec, uint32_t fb_w, uint32_t fb_h, ui::List& out_ui);
   bool handle_freeroam_ui_sdl_event(GameSession& s, const SDL_Event& ev);

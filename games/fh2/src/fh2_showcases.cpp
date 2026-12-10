@@ -1,14 +1,14 @@
 #include "games/fh2/fh2_showcases.h"
 
 #include <algorithm>
-#include <cctype>
+#include <charconv>
 #include <cmath>
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
 #include <unordered_map>
 
 #include "fh1data/car_recording.h"
+#include "shift/core/string_utils.h"
 
 namespace shift::games::fh2 {
 namespace {
@@ -16,21 +16,9 @@ namespace {
 constexpr float kPi = 3.14159265358979323846f;
 constexpr float kTwoPi = 6.28318530717958647692f;
 
-std::string lower_ascii(std::string_view s) {
-  std::string out(s);
-  for (char& c : out) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-  return out;
-}
+using shift::core::lower_ascii;
 
-bool ends_with_ci(std::string_view s, std::string_view suffix) {
-  if (s.size() < suffix.size()) return false;
-  for (size_t i = 0; i < suffix.size(); ++i) {
-    const unsigned char a = static_cast<unsigned char>(s[s.size() - suffix.size() + i]);
-    const unsigned char b = static_cast<unsigned char>(suffix[i]);
-    if (std::tolower(a) != std::tolower(b)) return false;
-  }
-  return true;
-}
+using shift::core::iends_with_ascii;
 
 uint16_t rd_u16_be(const uint8_t* p) { return static_cast<uint16_t>((uint16_t(p[0]) << 8) | uint16_t(p[1])); }
 int16_t rd_i16_be(const uint8_t* p) { return static_cast<int16_t>(rd_u16_be(p)); }
@@ -45,9 +33,7 @@ float rd_f32_be(const uint8_t* p) {
 }
 
 float wrap_angle(float rad) {
-  while (rad > kPi) rad -= kTwoPi;
-  while (rad < -kPi) rad += kTwoPi;
-  return rad;
+  return std::remainder(rad, kTwoPi);
 }
 
 float lerp_angle(float a, float b, float t) {
@@ -120,7 +106,9 @@ bool parse_fcx_with_preroll(std::span<const uint8_t> bytes, std::vector<Fh2Showc
       break;
     }
 
-    frames.push_back(RawFrame{t, {x, y, z}, {q0, q1, q2}});
+    if (frames.empty() || t > frames.back().t) {
+      frames.push_back(RawFrame{t, {x, y, z}, {q0, q1, q2}});
+    }
     off += 34u;
   }
 
@@ -379,14 +367,18 @@ bool parse_showcase_recording(std::span<const uint8_t> bytes, std::vector<Fh2Sho
     for (const auto& fr : rec.frames) {
       Fh2ShowcaseWaypoint wp{};
       wp.time_s = std::max(0.0, static_cast<double>(fr.time_s) - t0);
+      if (!out.empty() && wp.time_s <= out.back().time_s) continue;
       wp.pos = fr.position;
       out.push_back(wp);
       ori.push_back(fr.orientation_q);
     }
-    populate_waypoint_kinematics(out, &ori);
-    return true;
+    if (out.size() >= 2u) {
+      populate_waypoint_kinematics(out, &ori);
+      return true;
+    }
   }
 
+  out.clear();
   if (parse_fcx_with_preroll(bytes, out)) {
     return true;
   }
@@ -398,7 +390,7 @@ bool parse_showcase_recording(std::span<const uint8_t> bytes, std::vector<Fh2Sho
 }
 
 Fh2ShowcaseWaypoint sample_showcase_waypoints(std::span<const Fh2ShowcaseWaypoint> waypoints, double time_s) {
-  if (waypoints.empty()) return Fh2ShowcaseWaypoint{};
+  if (waypoints.empty() || !std::isfinite(time_s)) return {};
   if (waypoints.size() == 1u || time_s <= waypoints.front().time_s) return waypoints.front();
   if (time_s >= waypoints.back().time_s) return waypoints.back();
 
@@ -423,10 +415,7 @@ Fh2ShowcaseWaypoint sample_showcase_waypoints(std::span<const Fh2ShowcaseWaypoin
   return out;
 }
 
-Fh2ShowcaseDirector::Fh2ShowcaseDirector()
-    : events_(canonical_fh2_showcases()),
-      vfs_tracks_(events_.size()),
-      paired_vpaths_(events_.size()) {}
+Fh2ShowcaseDirector::Fh2ShowcaseDirector() : events_(canonical_fh2_showcases()), vfs_tracks_(events_.size()) {}
 
 const Fh2ShowcaseEventDef* Fh2ShowcaseDirector::active_event() const {
   if (active_index_ < 0 || static_cast<size_t>(active_index_) >= events_.size()) return nullptr;
@@ -434,9 +423,9 @@ const Fh2ShowcaseEventDef* Fh2ShowcaseDirector::active_event() const {
 }
 
 size_t Fh2ShowcaseDirector::load_from_vfs(const shift::vfs::VirtualFileSystem& vfs) {
+  reset();
   events_ = canonical_fh2_showcases();
   vfs_tracks_.assign(events_.size(), {});
-  paired_vpaths_.assign(events_.size(), {});
   discovered_recordings_.clear();
   loaded_airborne_xml_ = false;
 
@@ -458,7 +447,10 @@ size_t Fh2ShowcaseDirector::load_from_vfs(const shift::vfs::VirtualFileSystem& v
               break;
             }
           }
+          const bool has_authored_duration = sp.in_race_anim_cross_finish_time > sp.in_race_anim_cross_start_time ||
+                                             sp.timing_checkpoints.size() >= 2u;
           if (target) {
+            target->has_authored_duration = has_authored_duration;
             if (sp.event_id > 0) target->event_id = sp.event_id;
             if (!sp.pgeo_stem.empty()) target->pgeo_stem = sp.pgeo_stem;
             if (sp.duration_s > 1.0) target->duration_s = sp.duration_s;
@@ -480,11 +472,11 @@ size_t Fh2ShowcaseDirector::load_from_vfs(const shift::vfs::VirtualFileSystem& v
             ev.reward_cr = 40000;
             ev.reward_xp = 3600;
             ev.timing_checkpoints = sp.timing_checkpoints;
+            ev.has_authored_duration = has_authored_duration;
             events_.push_back(std::move(ev));
           }
         }
         vfs_tracks_.assign(events_.size(), {});
-        paired_vpaths_.assign(events_.size(), {});
       }
       break;
     }
@@ -493,7 +485,7 @@ size_t Fh2ShowcaseDirector::load_from_vfs(const shift::vfs::VirtualFileSystem& v
   // 2. Discover all .fcx and .fcr files anywhere in VFS (real disc: media/carrecordings/*.fcx/.fcr).
   std::vector<std::string> candidates;
   for (const auto& vpath : vfs.list_files("")) {
-    if (ends_with_ci(vpath, ".fcx") || ends_with_ci(vpath, ".fcr")) {
+    if (iends_with_ascii(vpath, ".fcx") || iends_with_ascii(vpath, ".fcr")) {
       candidates.push_back(vpath);
     }
   }
@@ -513,11 +505,9 @@ size_t Fh2ShowcaseDirector::load_from_vfs(const shift::vfs::VirtualFileSystem& v
 
   if (discovered_recordings_.empty()) return 0u;
 
-  auto try_match_keywords = [&](std::initializer_list<std::string_view> keywords) -> std::string {
-    for (std::string_view kw : keywords) {
-      for (const auto& vpath : discovered_recordings_) {
-        if (vpath.find(kw) != std::string::npos) return vpath;
-      }
+  const auto match_keyword = [&](std::string_view keyword) -> std::string {
+    for (const auto& vpath : discovered_recordings_) {
+      if (vpath.find(keyword) != std::string::npos) return vpath;
     }
     return {};
   };
@@ -539,7 +529,7 @@ size_t Fh2ShowcaseDirector::load_from_vfs(const shift::vfs::VirtualFileSystem& v
       chosen = preferred;
     } else if (i < kKeywordSets.size()) {
       for (std::string_view kw : kKeywordSets[i]) {
-        chosen = try_match_keywords({kw});
+        chosen = match_keyword(kw);
         if (!chosen.empty()) break;
       }
     }
@@ -550,7 +540,6 @@ size_t Fh2ShowcaseDirector::load_from_vfs(const shift::vfs::VirtualFileSystem& v
     auto it = parsed_cache.find(chosen);
     if (it != parsed_cache.end() && it->second.size() >= 2u) {
       vfs_tracks_[i] = it->second;
-      paired_vpaths_[i] = chosen;
       events_[i].recording_vpath = chosen;
       ++paired_count;
     }
@@ -561,6 +550,7 @@ size_t Fh2ShowcaseDirector::load_from_vfs(const shift::vfs::VirtualFileSystem& v
 
 bool Fh2ShowcaseDirector::start_showcase(int index_or_id, const std::array<float, 3>* anchor_pos,
                                          float anchor_heading_rad) {
+  if (active_ || (finished_ && !completion_claimed_)) return false;
   int resolved = -1;
   if (index_or_id >= 0 && static_cast<size_t>(index_or_id) < events_.size()) {
     resolved = index_or_id;
@@ -578,31 +568,38 @@ bool Fh2ShowcaseDirector::start_showcase(int index_or_id, const std::array<float
   const std::array<float, 3> anchor = anchor_pos ? *anchor_pos : ev.start_pos;
   const float heading = anchor_pos ? anchor_heading_rad : ev.start_heading_rad;
 
+  if (!std::isfinite(heading) || !std::ranges::all_of(anchor, [](float v) { return std::isfinite(v); })) return false;
+  reset();
   active_index_ = resolved;
-  active_ = true;
-  finished_ = false;
-  player_won_ = false;
-  completion_claimed_ = false;
-  elapsed_s_ = 0.0;
 
   if (static_cast<size_t>(resolved) < vfs_tracks_.size() && vfs_tracks_[static_cast<size_t>(resolved)].size() >= 2u) {
     using_real_recording_ = true;
     const float extra_alt = showcase_altitude_offset(ev.slug);
     active_track_ = anchor_recording_track(vfs_tracks_[static_cast<size_t>(resolved)], anchor, heading, extra_alt);
+    if (ev.has_authored_duration) {
+      const double stretch = ev.duration_s / active_track_.back().time_s;
+      for (auto& waypoint : active_track_) {
+        waypoint.time_s *= stretch;
+        waypoint.speed_mps = static_cast<float>(waypoint.speed_mps / stretch);
+      }
+      active_track_.back().time_s = ev.duration_s;
+    }
   } else {
     using_real_recording_ = false;
     active_track_ = build_fallback_spline(ev, anchor, heading);
   }
 
-  duration_s_ = active_track_.empty() ? 0.0 : active_track_.back().time_s;
-  if (active_track_.size() >= 2u) {
-    const float track_len_xz = std::hypot(active_track_.back().pos[0] - active_track_.front().pos[0],
-                                          active_track_.back().pos[2] - active_track_.front().pos[2]);
-    finish_radius_m_ = std::clamp(track_len_xz * 0.15f, 3.0f, 35.0f);
-  } else {
-    finish_radius_m_ = 35.0f;
+  if (active_track_.size() < 2u || !(active_track_.back().time_s > 0.0)) {
+    reset();
+    return false;
   }
-  return !active_track_.empty();
+  duration_s_ = active_track_.back().time_s;
+  const auto& finish = active_track_.back().pos;
+  const float start_to_finish = std::hypot(finish[0] - anchor[0], finish[2] - anchor[2]);
+  finish_radius_m_ = std::clamp(start_to_finish * 0.15f, 3.0f, 35.0f);
+  finish_armed_ = start_to_finish > finish_radius_m_;
+  active_ = true;
+  return true;
 }
 
 bool Fh2ShowcaseDirector::start_showcase_by_name(std::string_view name, const std::array<float, 3>* anchor_pos,
@@ -611,22 +608,11 @@ bool Fh2ShowcaseDirector::start_showcase_by_name(std::string_view name, const st
   const std::string lo = lower_ascii(name);
 
   // Numeric index ("0".."5", 1-based "6", or retail event_id "92"/"210"/"544"/"560"/"561"/"562")
-  bool all_digits = true;
-  for (char ch : lo) {
-    if (!std::isdigit(static_cast<unsigned char>(ch))) {
-      all_digits = false;
-      break;
-    }
-  }
-  if (all_digits) {
-    const int n = std::atoi(lo.c_str());
-    if (start_showcase(n, anchor_pos, anchor_heading_rad)) {
-      return true;
-    }
-    if (n == static_cast<int>(events_.size())) {
-      return start_showcase(n - 1, anchor_pos, anchor_heading_rad);
-    }
-    return false;
+  if (lo.find_first_not_of("0123456789") == std::string::npos) {
+    int n = 0;
+    if (std::from_chars(lo.data(), lo.data() + lo.size(), n).ec != std::errc{}) return false;
+    if (start_showcase(n, anchor_pos, anchor_heading_rad)) return true;
+    return n == static_cast<int>(events_.size()) && start_showcase(n - 1, anchor_pos, anchor_heading_rad);
   }
 
   // Exact slug or pgeo_stem match first.
@@ -683,25 +669,16 @@ bool Fh2ShowcaseDirector::start_showcase_by_name(std::string_view name, const st
 }
 
 void Fh2ShowcaseDirector::step(double dt_sec, const std::array<float, 3>& player_pos) {
-  if (!active_ || finished_ || dt_sec <= 0.0 || active_track_.empty()) return;
+  if (!active_ || !std::isfinite(dt_sec) || dt_sec <= 0.0) return;
 
   elapsed_s_ += dt_sec;
-  const std::array<float, 3> fin = finish_pos();
-  const float dx = player_pos[0] - fin[0];
-  const float dz = player_pos[2] - fin[2];
-  const float dist_xz = std::hypot(dx, dz);
-
-  if (dist_xz <= finish_radius_m_ && elapsed_s_ < duration_s_) {
+  const auto fin = finish_pos();
+  const float dist_xz = std::hypot(player_pos[0] - fin[0], player_pos[2] - fin[2]);
+  if (dist_xz > finish_radius_m_) finish_armed_ = true;
+  player_won_ = finish_armed_ && dist_xz <= finish_radius_m_ && elapsed_s_ <= duration_s_;
+  if (player_won_ || elapsed_s_ >= duration_s_) {
+    elapsed_s_ = std::min(elapsed_s_, duration_s_);
     finished_ = true;
-    player_won_ = true;
-    active_ = false;
-    return;
-  }
-
-  if (elapsed_s_ >= duration_s_) {
-    elapsed_s_ = duration_s_;
-    finished_ = true;
-    player_won_ = (dist_xz <= finish_radius_m_);
     active_ = false;
   }
 }
@@ -751,12 +728,13 @@ bool Fh2ShowcaseDirector::claim_completion(int64_t& out_cr, int& out_xp) {
   const auto* ev = active_event();
   if (!ev) return false;
   completion_claimed_ = true;
-  if (player_won_) {
-    out_cr = ev->reward_cr;
-    out_xp = ev->reward_xp;
-  } else {
-    out_cr = ev->reward_cr / 4;
-    out_xp = ev->reward_xp / 4;
+  const int64_t event_key = ev->event_id > 0 ? ev->event_id : -int64_t(ev->id) - 1;
+  int& paid = paid_reward_quarters_[event_key];
+  const int earned = player_won_ ? 4 : 1;
+  if (earned > paid) {
+    out_cr = (earned == 4 ? ev->reward_cr : ev->reward_cr / 4) - (paid == 1 ? ev->reward_cr / 4 : 0);
+    out_xp = (earned == 4 ? ev->reward_xp : ev->reward_xp / 4) - (paid == 1 ? ev->reward_xp / 4 : 0);
+    paid = earned;
   }
   return true;
 }
@@ -770,6 +748,8 @@ void Fh2ShowcaseDirector::reset() {
   using_real_recording_ = false;
   elapsed_s_ = 0.0;
   duration_s_ = 0.0;
+  finish_radius_m_ = 35.0f;
+  finish_armed_ = false;
   active_track_.clear();
 }
 

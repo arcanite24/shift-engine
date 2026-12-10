@@ -2,7 +2,10 @@
 #include <array>
 #include <chrono>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <map>
+#include <set>
 #include <string>
 
 #include "games/fh2/fh2_flow_controller.h"
@@ -242,6 +245,104 @@ void test_completed_zero_xp_save_preserves_starter_and_pose() {
   CHECK(loaded.saved_heading_rad() == preview.heading_rad);
 }
 
+void test_career_save_round_trip() {
+  TempDir directory("career");
+  shift::vfs::VirtualFileSystem vfs;
+  fh2::Fh2OpenWorldSession session;
+  CHECK(session.init(vfs, directory.path));
+  CHECK(session.select_starter_car(2, false));
+  session.set_active_hub("sisteron");
+  const std::array<double, 3> position{-4151.878, 73.338, -1740.275};
+  fh2::Fh2VehicleInput pose;
+  pose.position = position;
+  pose.heading_rad = -1.5056;
+  session.step(0.0, pose);
+  session.set_tod_hour(23.5f);
+  session.progression().restore_state(424242, 55000, 35, 2, 7, 6250, 143616, 2, 9467, 3, {{11, 5}}, {11});
+  session.bucket_list().set_completed_ids({5, 12});
+  auto hubs = session.road_trip().hub_progress();
+  CHECK(!hubs.empty());
+  if (!hubs.empty()) hubs.front().championships_won = 2;
+  fh2::Fh2RoadTripState trip;
+  trip.active = true;
+  trip.active_hub_index = 0;
+  trip.road_trips_completed = 3;
+  session.road_trip().restore_state(trip, hubs, {5, 7}, {7});
+  auto* car = session.garage().find(session.garage().selected);
+  CHECK(car != nullptr);
+  if (!car) return;
+  car->slots["Transmission"] = 2085003;
+  car->livery_file = "designs/set a.txt";
+  session.car_tunes()[car->id] = {};
+  CHECK(session.save());
+
+  fh2::Fh2OpenWorldSession fresh;
+  CHECK(fresh.init(vfs, directory.path));
+  const auto saved = fresh.export_save_state();
+  CHECK(saved.active_car_media == "BMW_Z4_11");
+  CHECK(saved.active_hub == "sisteron");
+  CHECK(saved.position == position);
+  CHECK(saved.heading_rad == -1.5056 && saved.tod_hour == 23.5f);
+  CHECK(saved.credits == 424242 && saved.driver_xp == 55000 && saved.driver_level == 35);
+  CHECK(saved.skill_points == 7 && saved.skill_point_progress == 6250 && saved.perks_mask == 143616);
+  CHECK(saved.pending_wheelspins == 2 && saved.wheelspin_rng_state == 9467 && saved.wheelspins_spun == 3);
+  CHECK(saved.road_trip.active && saved.road_trip.active_hub_index == 0 && saved.road_trip.road_trips_completed == 3);
+  CHECK(saved.road_trip.distance_remaining_m > 0.0);
+  CHECK(saved.hubs.size() == hubs.size());
+  if (!saved.hubs.empty()) CHECK(saved.hubs.front().championships_won == 2);
+  CHECK(saved.completed_championships == (std::set<int64_t>{5, 7}));
+  CHECK(saved.won_championships == (std::set<int64_t>{7}));
+  CHECK(saved.completed_bucket_lists == (std::set<int>{5, 12}));
+  CHECK(saved.sponsor_progress == (std::map<int64_t, int>{{11, 5}}));
+  CHECK(saved.sponsor_claimed == (std::set<int64_t>{11}));
+  CHECK(saved.garage.selected == car->id);
+  CHECK(saved.car_tunes.contains(car->id));
+  if (const auto* loaded = saved.garage.find(car->id)) {
+    CHECK(loaded->slots.contains("Transmission") && loaded->slots.at("Transmission") == 2085003);
+    CHECK(loaded->livery_file == "designs/set a.txt");
+  } else {
+    CHECK(false);
+  }
+}
+
+void test_malformed_save_leaves_output_intact() {
+  fh2::Fh2SaveState state;
+  state.credits = 12345;
+  const auto original_position = state.position;
+  for (const char* field : {"position 1 2", "position nan 1 2", "credits 12oops", "credits -1", "skill_points 3",
+                            "wheelspins 2 4", "road_trip 1 0", "championships_done 1 bad",
+                            "bonus_boards 18446744073709551615 00", "road_discovery 32 zz000000"}) {
+    std::string error;
+    CHECK(!fh2::parse_fh2_save(std::string("shift-fh2-save 1\ncredits 20\n") + field + "\n", state, &error));
+    CHECK(!error.empty());
+    CHECK(state.credits == 12345 && state.position == original_position);
+  }
+  std::string text = fh2::serialize_fh2_save(state);
+  text.pop_back();
+  CHECK(!fh2::parse_fh2_save(text, state));
+  CHECK(state.credits == 12345);
+}
+
+void test_legacy_garage_sidecar() {
+  TempDir directory("legacy");
+  const auto paths = fh2::resolve_fh2_save_paths(directory.path);
+  CHECK(fs::create_directories(paths.default_save_dir));
+  std::ofstream(paths.default_save_dir / "fh2_save.txt")
+      << "shift-fh2-save 1\ncar AUD_R8Plus_13\nopening_completed 1\nactive_hub \"sisteron\"\n"
+         "credits 510551\nchampionships_done 5 92\nbonus_boards 9 ff01\n";
+  std::ofstream(paths.default_save_dir / "garage.txt")
+      << "shift-garage 2\nlast 1\nselected 1\ncar 1 2010 0.9319 5 0 0 Transmission=2085003\nflags 1 prize=1\n";
+  fh2::Fh2SaveState state;
+  CHECK(fh2::load_fh2_state(directory.path, state));
+  CHECK(state.active_car_media == "AUD_R8Plus_13" && state.garage.selected == 1);
+  CHECK(state.garage.cars.size() == 1);
+  CHECK(state.bonus_boards_smashed.size() == 9);
+  std::ofstream(paths.default_save_dir / "garage.txt") << "invalid garage";
+  state.credits = 99;
+  CHECK(!fh2::load_fh2_state(directory.path, state));
+  CHECK(state.credits == 99);
+}
+
 void test_legacy_opening_completion_inference() {
   fh2::Fh2SaveState state;
   CHECK(fh2::parse_fh2_save("shift-fh2-save 1\ncar LAM_Huracan_15\ndriver_xp 0\n", state));
@@ -269,6 +370,9 @@ int main() {
   test_arrived_save_resumes_festival_without_completing_opening();
   test_completed_zero_xp_save_preserves_starter_and_pose();
   test_legacy_opening_completion_inference();
+  test_career_save_round_trip();
+  test_malformed_save_leaves_output_intact();
+  test_legacy_garage_sidecar();
   if (g_failures != 0) return 1;
   std::cout << "fh2_slice2_save_flow_tests: all assertions passed.\n";
   return 0;

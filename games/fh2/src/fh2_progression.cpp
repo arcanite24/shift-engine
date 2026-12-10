@@ -2,18 +2,15 @@
 
 #include <algorithm>
 #include <array>
-#include <cctype>
 #include <cmath>
+#include <limits>
+
+#include "shift/core/string_utils.h"
 
 namespace shift::games::fh2 {
 namespace {
 
-std::string lower_ascii(std::string_view s) {
-  std::string out;
-  out.reserve(s.size());
-  for (unsigned char c : s) out.push_back(static_cast<char>(std::tolower(c)));
-  return out;
-}
+using shift::core::lower_ascii;
 
 constexpr uint32_t kAllPerksMask = (1u << Fh2PerksTree::kTotalPerks) - 1u;
 
@@ -58,9 +55,8 @@ bool Fh2PerksTree::is_adjacent_to_unlocked(int perk_id) const {
 
 bool Fh2PerksTree::can_unlock(int perk_id, int available_skill_points) const {
   const Fh2PerkDef* target = find_perk(perk_id);
-  if (!target) return false;
-  if (is_unlocked(perk_id)) return false;
-  if (available_skill_points < target->skill_point_cost) return false;
+  if (!target || perk_id < 0 || perk_id >= kTotalPerks || is_unlocked(perk_id)) return false;
+  if (target->skill_point_cost < 0 || available_skill_points < target->skill_point_cost) return false;
   return is_adjacent_to_unlocked(perk_id);
 }
 
@@ -171,7 +167,7 @@ void Fh2ProgressionSystem::init(const Fh2Catalog& catalog, uint64_t wheelspin_se
 Fh2SkillBankResult Fh2ProgressionSystem::bank_skill_chain(int64_t base_points, double chain_multiplier,
                                                           bool skill_song_active) {
   Fh2SkillBankResult res{};
-  if (base_points <= 0) return res;
+  if (base_points <= 0 || !std::isfinite(chain_multiplier)) return res;
 
   const double max_cap = 5.0 + perks_.skill_chain_multiplier_bonus();
   const double clamped_mult = std::clamp(chain_multiplier, 1.0, max_cap);
@@ -180,16 +176,18 @@ Fh2SkillBankResult Fh2ProgressionSystem::bank_skill_chain(int64_t base_points, d
   res.raw_points = base_points;
   res.skill_song_active = skill_song_active;
   res.applied_multiplier = clamped_mult * song_mult;
-  res.banked_points = static_cast<int64_t>(std::llround(static_cast<double>(base_points) * res.applied_multiplier));
+  const double points = static_cast<double>(base_points) * res.applied_multiplier;
+  constexpr int64_t kMaxScore = std::numeric_limits<int64_t>::max();
+  constexpr int kMaxPoints = std::numeric_limits<int>::max();
+  res.banked_points = points >= static_cast<double>(kMaxScore) ? kMaxScore : std::llround(points);
+  const int64_t remainder = res.banked_points % kSkillScorePerPoint + skill_point_progress_ % kSkillScorePerPoint;
+  const int64_t earned = res.banked_points / kSkillScorePerPoint + skill_point_progress_ / kSkillScorePerPoint +
+                         remainder / kSkillScorePerPoint;
+  skill_point_progress_ = remainder % kSkillScorePerPoint;
+  res.skill_points_earned = static_cast<int>(std::min<int64_t>(earned, kMaxPoints - skill_points_));
+  skill_points_ += res.skill_points_earned;
 
-  skill_point_progress_ += res.banked_points;
-  while (skill_point_progress_ >= kSkillScorePerPoint) {
-    skill_point_progress_ -= kSkillScorePerPoint;
-    ++skill_points_;
-    ++res.skill_points_earned;
-  }
-
-  const int raw_xp = std::max(50, static_cast<int>(res.banked_points / 10));
+  const int raw_xp = static_cast<int>(std::clamp<int64_t>(res.banked_points / 10, 50, kMaxPoints));
   const auto xp_res = add_xp(raw_xp, true);
   res.xp_awarded = xp_res.xp_added;
   return res;
@@ -204,7 +202,8 @@ Fh2XpAwardResult Fh2ProgressionSystem::add_xp(int raw_xp, bool apply_perk_mult) 
   }
 
   const double mult = apply_perk_mult ? perks_.xp_multiplier() : 1.0;
-  const int added = static_cast<int>(std::llround(static_cast<double>(raw_xp) * mult));
+  constexpr int kMax = std::numeric_limits<int>::max();
+  const int added = static_cast<int>(std::llround(std::min(double(raw_xp) * mult, double(kMax - driver_xp_))));
   driver_xp_ += added;
   res.xp_added = added;
 
@@ -213,7 +212,7 @@ Fh2XpAwardResult Fh2ProgressionSystem::add_xp(int raw_xp, bool apply_perk_mult) 
   if (computed_level > prev_level) {
     res.levels_gained = computed_level - prev_level;
     driver_level_ = computed_level;
-    res.wheelspins_earned = res.levels_gained;
+    res.wheelspins_earned = std::min(res.levels_gained, kMax - pending_wheelspins_);
     pending_wheelspins_ += res.wheelspins_earned;
   }
   res.new_level = driver_level_;
@@ -232,7 +231,7 @@ uint64_t Fh2ProgressionSystem::next_wheelspin_u64() {
 bool Fh2ProgressionSystem::spin_wheelspin(Fh2WheelspinPrize& out_prize) {
   if (pending_wheelspins_ <= 0) return false;
   --pending_wheelspins_;
-  ++wheelspins_spun_;
+  if (wheelspins_spun_ < std::numeric_limits<int>::max()) ++wheelspins_spun_;
 
   struct ReelSlot {
     Fh2WheelspinPrize::Kind kind;
@@ -267,7 +266,7 @@ bool Fh2ProgressionSystem::spin_wheelspin(Fh2WheelspinPrize& out_prize) {
   out_prize.rarity = slot.rarity;
 
   if (out_prize.kind == Fh2WheelspinPrize::Kind::kCredits) {
-    credits_ += out_prize.credits;
+    add_credits(out_prize.credits, false);
   }
   return true;
 }
@@ -305,12 +304,12 @@ std::vector<Fh2SponsorCompletion> Fh2ProgressionSystem::record_sponsor_action(st
     if (sponsor_claimed_.count(deal.id) > 0) continue;
     if (lower_ascii(deal.objective_type) != target) continue;
     int& cur = sponsor_progress_[deal.id];
-    cur += delta;
+    cur += std::min(delta, std::numeric_limits<int>::max() - std::max(0, cur));
     if (cur >= deal.target_count) {
       sponsor_claimed_.insert(deal.id);
-      const int64_t paid_cr = static_cast<int64_t>(
-          std::llround(static_cast<double>(deal.reward_credits) * perks_.credits_multiplier()));
-      credits_ += paid_cr;
+      const int64_t old_credits = credits_;
+      add_credits(deal.reward_credits, true);
+      const int64_t paid_cr = credits_ - old_credits;
       const auto xp_res = add_xp(deal.reward_xp, true);
       completions.push_back(Fh2SponsorCompletion{deal.id, deal.name, paid_cr, xp_res.xp_added});
     }
@@ -321,7 +320,9 @@ std::vector<Fh2SponsorCompletion> Fh2ProgressionSystem::record_sponsor_action(st
 void Fh2ProgressionSystem::add_credits(int64_t raw_credits, bool apply_perk_mult) {
   if (raw_credits <= 0) return;
   const double mult = apply_perk_mult ? perks_.credits_multiplier() : 1.0;
-  credits_ += static_cast<int64_t>(std::llround(static_cast<double>(raw_credits) * mult));
+  const int64_t room = std::numeric_limits<int64_t>::max() - credits_;
+  const double payout = static_cast<double>(raw_credits) * mult;
+  credits_ += payout >= static_cast<double>(room) ? room : std::llround(payout);
 }
 
 bool Fh2ProgressionSystem::spend_credits(int64_t amount) {
@@ -337,11 +338,11 @@ void Fh2ProgressionSystem::restore_state(int64_t credits, int driver_xp, int dri
                                          int pending_wheelspins, uint64_t wheelspin_rng_state, int wheelspins_spun,
                                          const std::map<int64_t, int>& sponsor_progress,
                                          const std::set<int64_t>& sponsor_claimed) {
-  credits_ = credits;
-  driver_xp_ = driver_xp;
+  set_credits(credits);
+  driver_xp_ = std::max(0, driver_xp);
   driver_level_ = std::max(1, driver_level);
   wristband_tier_ = std::max(0, wristband_tier);
-  skill_points_ = std::max(0, skill_points);
+  set_skill_points(skill_points);
   skill_point_progress_ = std::max<int64_t>(0, skill_point_progress);
   perks_.set_unlocked_mask(perks_mask);
   pending_wheelspins_ = std::max(0, pending_wheelspins);

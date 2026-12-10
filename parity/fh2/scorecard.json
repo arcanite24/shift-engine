@@ -2,10 +2,10 @@
   "game": "fh2",
   "name": "Forza Horizon 2 (Xbox 360)",
   "oracle_kind": "recomp",
-  "generated_at": "2026-12-10T13:48:56.212526+00:00",
+  "generated_at": "2026-12-10T15:09:56.936891+00:00",
   "verdict": "TIER2_ELIGIBLE",
-  "headline_pct": 36.78,
-  "behavioral_pct": 73.56,
+  "headline_pct": 37.18,
+  "behavioral_pct": 74.37,
   "live_slices": {
     "schema_version": 1,
     "game": "fh2",
@@ -64,19 +64,19 @@
         "verdict": "SMOKE ONLY (PARITY FAIL \u2014 GAPS OPEN)",
         "hard_fails": [],
         "gate_failures": [
-          "strict_visual_ms_ssim=0.4565 < 0.75",
-          "strict_visual_delta_e00=18.86 > 10.0",
-          "strict_audio_octave_delta=7.91dB > 6.0dB"
+          "strict_visual_ms_ssim=0.4816 < 0.75",
+          "strict_visual_delta_e00=18.67 > 10.0",
+          "strict_audio_octave_delta=6.95dB > 6.0dB"
         ],
         "smoke_gate_failures": [],
-        "mean_ms_ssim": 0.4565,
-        "mean_ssim": 0.4425,
-        "mean_delta_e00": 18.86,
-        "audio_score_pct": 80.6,
-        "audio_lufs_delta_db": 1.905,
-        "audio_envelope_corr": 0.7551,
-        "audio_max_oct_band_delta_db": 7.908,
-        "generated_utc": "2026-12-10T13:40:06.153045+00:00"
+        "mean_ms_ssim": 0.4816,
+        "mean_ssim": 0.4695,
+        "mean_delta_e00": 18.67,
+        "audio_score_pct": 81.67,
+        "audio_lufs_delta_db": 1.371,
+        "audio_envelope_corr": 0.747,
+        "audio_max_oct_band_delta_db": 6.946,
+        "generated_utc": "2026-12-10T15:07:20.312055+00:00"
       },
       "slice3_championship_race": {
         "title": "Slice 3: Sisteron Citadel Circuit Championship Race 1 Entry -> Grid -> Countdown -> Live 8-Car Race",
@@ -86,22 +86,22 @@
         "verdict": "SLICE FAIL (HARD/SMOKE GAPS)",
         "hard_fails": [],
         "gate_failures": [
-          "strict_visual_ms_ssim=0.3337 < 0.75",
-          "strict_visual_delta_e00=23.24 > 10.0",
-          "strict_audio_envelope_corr=0.667 < 0.70",
-          "strict_audio_octave_delta=7.79dB > 6.0dB"
+          "strict_visual_ms_ssim=0.3339 < 0.75",
+          "strict_visual_delta_e00=22.13 > 10.0",
+          "strict_audio_envelope_corr=0.674 < 0.70",
+          "strict_audio_octave_delta=7.75dB > 6.0dB"
         ],
         "smoke_gate_failures": [
-          "visual_delta_e00=23.24 > 22.0"
+          "visual_delta_e00=22.13 > 22.0"
         ],
-        "mean_ms_ssim": 0.3337,
-        "mean_ssim": 0.3376,
-        "mean_delta_e00": 23.24,
-        "audio_score_pct": 75.73,
-        "audio_lufs_delta_db": 0.301,
-        "audio_envelope_corr": 0.6675,
-        "audio_max_oct_band_delta_db": 7.788,
-        "generated_utc": "2026-12-10T13:42:36.563955+00:00"
+        "mean_ms_ssim": 0.3339,
+        "mean_ssim": 0.3402,
+        "mean_delta_e00": 22.13,
+        "audio_score_pct": 68.04,
+        "audio_lufs_delta_db": 0.598,
+        "audio_envelope_corr": 0.674,
+        "audio_max_oct_band_delta_db": 7.747,
+        "generated_utc": "2026-12-10T15:09:48.244332+00:00"
       },
       "slice4_freeroam_loop": {
         "title": "Slice 4: Freeroam Core Loop \u2014 Pause Menu -> Perks Unlock & Auto-Save -> Autoshow -> World Map Fast Travel -> Montellino Drive",
@@ -130,29 +130,24 @@
         "title": "Slice 5: Horizon Hub Garage \u2014 MY CARS Live Swap (1960 Corvette) -> Auto Upgrade C 600 Purchase -> Leave Garage -> Live Sisteron Drive",
         "passed": false,
         "strict_parity_passed": false,
-        "smoke_passed": false,
-        "verdict": "SLICE FAIL (HARD/SMOKE GAPS)",
+        "smoke_passed": true,
+        "verdict": "SMOKE ONLY (PARITY FAIL \u2014 GAPS OPEN)",
         "hard_fails": [],
         "gate_failures": [
-          "strict_visual_ms_ssim=0.3450 < 0.75",
-          "strict_visual_delta_e00=20.84 > 10.0",
-          "strict_audio_lufs_delta=7.91dB > 3.0dB",
-          "strict_audio_envelope_corr=0.000 < 0.70",
-          "strict_audio_octave_delta=18.11dB > 6.0dB"
+          "strict_visual_ms_ssim=0.4524 < 0.75",
+          "strict_visual_delta_e00=15.81 > 10.0",
+          "strict_audio_envelope_corr=0.455 < 0.70",
+          "strict_audio_octave_delta=7.39dB > 6.0dB"
         ],
-        "smoke_gate_failures": [
-          "visual_ms_ssim=0.3450 < 0.40",
-          "audio_envelope_corr=0.000 < 0.35",
-          "audio_octave_delta=18.11dB > 10.0dB"
-        ],
-        "mean_ms_ssim": 0.345,
-        "mean_ssim": 0.364,
-        "mean_delta_e00": 20.84,
-        "audio_score_pct": 44.82,
-        "audio_lufs_delta_db": 7.908,
-        "audio_envelope_corr": 0.0,
-        "audio_max_oct_band_delta_db": 18.114,
-        "generated_utc": "2026-12-10T06:45:20.731319+00:00"
+        "smoke_gate_failures": [],
+        "mean_ms_ssim": 0.4524,
+        "mean_ssim": 0.4538,
+        "mean_delta_e00": 15.81,
+        "audio_score_pct": 64.59,
+        "audio_lufs_delta_db": 0.106,
+        "audio_envelope_corr": 0.4549,
+        "audio_max_oct_band_delta_db": 7.386,
+        "generated_utc": "2026-12-10T14:55:16.541086+00:00"
       },
       "slice6_activities_rewind": {
         "title": "Slice 6: Live Freeroam Activities & Rewind \u2014 Nice Massena Fast Travel -> SPEEDCAMERA_004 Speed Trap & Autosave -> High-Speed Y Rewind & A Resume",
@@ -162,42 +157,42 @@
         "verdict": "SMOKE ONLY (PARITY FAIL \u2014 GAPS OPEN)",
         "hard_fails": [],
         "gate_failures": [
-          "strict_visual_ms_ssim=0.4283 < 0.75",
-          "strict_visual_delta_e00=19.09 > 10.0"
+          "strict_visual_ms_ssim=0.4249 < 0.75",
+          "strict_visual_delta_e00=19.45 > 10.0"
         ],
         "smoke_gate_failures": [],
-        "mean_ms_ssim": 0.4283,
-        "mean_ssim": 0.4233,
-        "mean_delta_e00": 19.09,
-        "audio_score_pct": 79.34,
-        "audio_lufs_delta_db": 1.746,
-        "audio_envelope_corr": 0.8214,
-        "audio_max_oct_band_delta_db": 4.511,
-        "generated_utc": "2026-12-10T13:48:45.607177+00:00"
+        "mean_ms_ssim": 0.4249,
+        "mean_ssim": 0.3883,
+        "mean_delta_e00": 19.45,
+        "audio_score_pct": 80.22,
+        "audio_lufs_delta_db": 0.612,
+        "audio_envelope_corr": 0.8704,
+        "audio_max_oct_band_delta_db": 4.868,
+        "generated_utc": "2026-12-10T14:58:17.436495+00:00"
       }
     },
-    "updated_utc": "2026-12-10T13:48:45.607177+00:00",
+    "updated_utc": "2026-12-10T15:09:48.244332+00:00",
     "slices_total": 7,
     "slices_passed": 0,
     "pass_rate_pct": 0.0,
-    "slices_smoke_passed": 4,
-    "smoke_pass_rate_pct": 57.14
+    "slices_smoke_passed": 5,
+    "smoke_pass_rate_pct": 71.43
   },
-  "overall_archival_pct": 80.17,
-  "overall_measured_pct": 73.56,
+  "overall_archival_pct": 80.77,
+  "overall_measured_pct": 74.37,
   "overall_gates_passed": false,
   "failed_gates": [
     "p4_visual_render (ms_ssim=0.5718>=0.88, dE00=7.70<=4.0, p05_tile=0.000>=0.65)",
     "p5_ui_ux (mean=0.5836>=0.98, min=0.3510>=0.95, anchor=0.00px<=2.0px)",
-    "p6_audio_mix (lufs=7.92dB<=1.5dB, score=63.8%>=90%, env=0.000>=0.85, oct=18.12dB<=3.0dB, cent=64.9%<=15%)",
+    "p6_audio_mix (lufs=1.37dB<=1.5dB, score=67.8%>=90%, env=0.001>=0.85, oct=8.86dB<=3.0dB, cent=71.3%<=15%)",
     "live_slices (0/7 passed)"
   ],
   "tiers": {
     "verdict": "TIER2_ELIGIBLE",
-    "headline_pct": 36.78,
-    "raw_archival_pct": 73.56,
+    "headline_pct": 37.18,
+    "raw_archival_pct": 74.37,
     "live_slice_pass_rate_pct": 0.0,
-    "live_slice_smoke_pass_rate_pct": 57.14,
+    "live_slice_smoke_pass_rate_pct": 71.43,
     "tier0_passed": true,
     "tier0_reasons": [],
     "tier1_passed": true,
@@ -431,14 +426,14 @@
     },
     "p6_audio_mix": {
       "status": "measured",
-      "score_pct": 63.8,
-      "max_lufs_delta_db": 7.923,
-      "min_envelope_corr": 0.0,
-      "max_oct_band_delta_db": 18.117,
-      "max_centroid_rel_err_pct": 64.91,
+      "score_pct": 67.85,
+      "max_lufs_delta_db": 1.374,
+      "min_envelope_corr": 0.0008,
+      "max_oct_band_delta_db": 8.857,
+      "max_centroid_rel_err_pct": 71.33,
       "passed": false,
       "gate_passed": false,
-      "gate_detail": "lufs=7.92dB<=1.5dB, score=63.8%>=90%, env=0.000>=0.85, oct=18.12dB<=3.0dB, cent=64.9%<=15%"
+      "gate_detail": "lufs=1.37dB<=1.5dB, score=67.8%>=90%, env=0.001>=0.85, oct=8.86dB<=3.0dB, cent=71.3%<=15%"
     }
   }
 }

@@ -594,26 +594,16 @@
       "max_loc": 2463,
       "max_func_loc": 315
     },
-    "games/fh2/src/fh2_challenges.cpp": {
-      "duplicate_helpers": 1
-    },
-    "games/fh2/src/fh2_collectibles.cpp": {
-      "duplicate_helpers": 2
-    },
     "games/fh2/src/fh2_module.cpp": {
       "duplicate_helpers": 2
-    },
-    "games/fh2/src/fh2_progression.cpp": {
-      "duplicate_helpers": 1
     },
     "games/fh2/src/fh2_save.cpp": {
       "max_func_loc": 185
     },
     "games/fh2/src/fh2_showcases.cpp": {
-      "max_loc": 813,
+      "max_loc": 793,
       "max_func_loc": 125,
-      "max_nesting": 6,
-      "duplicate_helpers": 2
+      "max_nesting": 6
     },
     "games/fm3/include/games/fm3/fm3_calendar.h": {
       "max_loc": 412
@@ -865,7 +855,7 @@
       "duplicate_helpers": 1
     },
     "libs/drive/src/vehicle.cpp": {
-      "max_loc": 3167,
+      "max_loc": 3165,
       "max_func_loc": 966,
       "max_capture_lambda_loc": 54
     },

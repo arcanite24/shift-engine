@@ -1,4 +1,4 @@
-// FH2-28: Isolated atomic FH2 save persistence (fh2_save.txt + garage.txt + MotorsportTuning),
+// Atomic FH2 save persistence,
 // perk-discounted upgrade/autoshow helpers, and read-only LavenderShiftProfileImporter.
 #pragma once
 
@@ -22,7 +22,7 @@
 namespace shift::games::fh2 {
 
 struct Fh2SaveState {
-  static constexpr int kVersion = 1;
+  static constexpr int kVersion = 2;
 
   std::string active_car_media = "LAM_Huracan_15";
   std::array<double, 3> position{6276.0, 120.0, -5944.0};
@@ -78,9 +78,9 @@ profile::profiles::TitleSavePaths resolve_fh2_save_paths(const std::filesystem::
 std::string serialize_fh2_save(const Fh2SaveState& state);
 bool parse_fh2_save(std::string_view text, Fh2SaveState& out, std::string* error = nullptr);
 
-// Atomically persists `fh2_save.txt` and `garage.txt` under `<state_root>/games/fh2/saves`.
+// Atomically persists career and garage together in `fh2_save.txt`.
 bool save_fh2_state(const std::filesystem::path& state_root, const Fh2SaveState& state, std::string* error = nullptr);
-// Loads `fh2_save.txt` and `garage.txt` from `<state_root>/games/fh2/saves`.
+// Version 1 profiles load their garage from the original `garage.txt` sidecar.
 // Returns false with empty `error` when no save file exists yet.
 bool load_fh2_state(const std::filesystem::path& state_root, Fh2SaveState& out, std::string* error = nullptr);
 

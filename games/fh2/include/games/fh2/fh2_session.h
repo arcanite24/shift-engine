@@ -253,6 +253,7 @@ class Fh2OpenWorldSession {
   const Fh2CollectiblesSystem& collectibles() const { return collectibles_; }
   Fh2CarMeetManager& car_meets() { return car_meets_; }
   const Fh2CarMeetManager& car_meets() const { return car_meets_; }
+  bool select_owned_car(int64_t car_id);
   garage::Garage& garage() { return garage_; }
   const garage::Garage& garage() const { return garage_; }
   std::map<int64_t, drive::MotorsportTuning>& car_tunes() { return car_tunes_; }

@@ -1,18 +1,14 @@
 #include "games/fh2/fh2_challenges.h"
 
 #include <algorithm>
-#include <cctype>
 #include <cmath>
+
+#include "shift/core/string_utils.h"
 
 namespace shift::games::fh2 {
 namespace {
 
-std::string lower_ascii(std::string_view s) {
-  std::string out;
-  out.reserve(s.size());
-  for (unsigned char c : s) out.push_back(static_cast<char>(std::tolower(c)));
-  return out;
-}
+using shift::core::lower_ascii;
 
 double dist_xz(const std::array<double, 3>& a, const std::array<double, 3>& b) {
   return std::hypot(b[0] - a[0], b[2] - a[2]);
@@ -39,6 +35,7 @@ int Fh2BucketListSession::find_nearby_trigger(const std::array<double, 3>& pos) 
 }
 
 bool Fh2BucketListSession::start(int challenge_id) {
+  if (is_active() || challenge_id <= 0) return false;
   for (size_t i = 0; i < defs_.size(); ++i) {
     if (defs_[i].id == challenge_id) {
       active_index_ = static_cast<int>(i);
@@ -46,7 +43,6 @@ bool Fh2BucketListSession::start(int challenge_id) {
       elapsed_s_ = 0.0;
       current_value_ = 0.0;
       start_to_end_dist_m_ = std::max(1.0, dist_xz(defs_[i].start_pos, defs_[i].end_pos));
-      last_dist_to_end_m_ = start_to_end_dist_m_;
       return true;
     }
   }
@@ -59,14 +55,14 @@ void Fh2BucketListSession::cancel() {
   elapsed_s_ = 0.0;
   current_value_ = 0.0;
   start_to_end_dist_m_ = 1.0;
-  last_dist_to_end_m_ = 1.0;
 }
 
 Fh2BucketListStatus Fh2BucketListSession::step(const Fh2BucketListSample& sample, Fh2BucketListOutcome* outcome_out) {
-  if (!is_active()) return status_;
+  if (outcome_out) *outcome_out = {};
+  if (!is_active() || !std::isfinite(sample.dt) || sample.dt <= 0.0) return status_;
 
   const Fh2BucketListDef& def = defs_[static_cast<size_t>(active_index_)];
-  elapsed_s_ += std::max(0.0, sample.dt);
+  elapsed_s_ += sample.dt;
 
   bool passed = false;
   switch (def.objective) {
@@ -78,11 +74,13 @@ Fh2BucketListStatus Fh2BucketListSession::step(const Fh2BucketListSample& sample
       current_value_ += std::max(0.0, sample.skill_score_delta);
       passed = (current_value_ >= def.target_value);
       break;
-    case Fh2BucketListObjective::kTimeToDestination:
-      last_dist_to_end_m_ = dist_xz(sample.position, def.end_pos);
-      current_value_ = std::clamp(1.0 - (last_dist_to_end_m_ / start_to_end_dist_m_), 0.0, 1.0);
-      passed = (last_dist_to_end_m_ <= def.trigger_radius_m);
+    case Fh2BucketListObjective::kTimeToDestination: {
+      const double distance = dist_xz(sample.position, def.end_pos);
+      if (!std::isfinite(distance)) break;
+      current_value_ = std::clamp(1.0 - distance / start_to_end_dist_m_, 0.0, 1.0);
+      passed = distance <= def.trigger_radius_m;
       break;
+    }
     case Fh2BucketListObjective::kDrift:
       current_value_ += std::max(0.0, sample.drift_score_delta);
       passed = (current_value_ >= def.target_value);
@@ -93,42 +91,25 @@ Fh2BucketListStatus Fh2BucketListSession::step(const Fh2BucketListSample& sample
       break;
   }
 
-  if (passed && elapsed_s_ <= def.time_limit_s + 1e-6) {
-    status_ = Fh2BucketListStatus::kPassed;
-    const bool first_time = completed_ids_.insert(def.id).second;
-    if (outcome_out) {
-      outcome_out->id = def.id;
-      outcome_out->name = def.name;
-      outcome_out->hero_car_media = def.hero_car_media;
-      outcome_out->objective = def.objective;
-      outcome_out->passed = true;
-      outcome_out->newly_completed = first_time;
-      outcome_out->elapsed_s = elapsed_s_;
-      outcome_out->achieved_value = current_value_;
-      outcome_out->credits_awarded = def.reward_credits;
-      outcome_out->xp_awarded = def.reward_xp;
-    }
-    return status_;
-  }
+  const bool won = passed && elapsed_s_ <= def.time_limit_s;
+  if (!won && elapsed_s_ < def.time_limit_s) return status_;
 
-  if (elapsed_s_ > def.time_limit_s) {
-    status_ = Fh2BucketListStatus::kFailed;
-    if (outcome_out) {
-      outcome_out->id = def.id;
-      outcome_out->name = def.name;
-      outcome_out->hero_car_media = def.hero_car_media;
-      outcome_out->objective = def.objective;
-      outcome_out->passed = false;
-      outcome_out->newly_completed = false;
-      outcome_out->elapsed_s = elapsed_s_;
-      outcome_out->achieved_value = current_value_;
-      outcome_out->credits_awarded = 0;
-      outcome_out->xp_awarded = 0;
-    }
-    return status_;
+  status_ = won ? Fh2BucketListStatus::kPassed : Fh2BucketListStatus::kFailed;
+  const bool first_time = won && completed_ids_.insert(def.id).second;
+  if (outcome_out) {
+    *outcome_out = {def.id,
+                    def.name,
+                    def.hero_car_media,
+                    def.objective,
+                    won,
+                    first_time,
+                    std::min(elapsed_s_, def.time_limit_s),
+                    current_value_,
+                    first_time ? def.reward_credits : 0,
+                    first_time ? def.reward_xp : 0};
   }
-
-  return Fh2BucketListStatus::kActive;
+  active_index_ = -1;
+  return status_;
 }
 
 int Fh2BucketListSession::active_id() const {

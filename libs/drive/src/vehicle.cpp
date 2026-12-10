@@ -1447,12 +1447,9 @@ double Vehicle::engine_torque(double rpm, double throttle) const {
   throttle = std::clamp(throttle, 0.0, 1.0);
   double full;
   if (p_.torque_curve.empty()) {
-    // The synthetic car's curve: rising from idle, flat 2,000-5,500 rpm,
-    // falling to the redline.
     const double r = std::max(rpm, 0.0);
     full = r < 2000 ? 0.6 + 0.4 * r / 2000 : r > 5500 ? 1 - 0.3 * ramp(r, 5500, p_.redline_rpm) : 1.0;
   } else {
-    // Sample i at i x TorqueCurveMaxRPM / (NumTorqueValues - 1).
     const double slots = p_.torque_curve_slots > 0 ? p_.torque_curve_slots : double(p_.torque_curve.size() - 1);
     const double x = std::max(rpm, 0.0) / (p_.torque_curve_max_rpm / slots);
     const size_t last = p_.torque_curve.size() - 1;
@@ -1462,14 +1459,9 @@ double Vehicle::engine_torque(double rpm, double throttle) const {
       full = lerp(p_.torque_curve[i], p_.torque_curve[i + 1], x - double(i));
     }
   }
-  // No limiter here: the original's rev limiter zeroes the throttle before
-  // the engine update (Vehicle::substep), so the curve itself runs on past
-  // the redline to TorqueCurveMaxRPM.
   const double wot = full * p_.torque_scale * boost_factor_ * torque_factor_;
-  // SPEC-CAR-PHYSICS, Engine item 1 (confirmed): for ICE, c_closed ramps
-  // linearly 0 -> -1.0 from 800 rpm to peak-power RPM, stays flat -1.0
-  // through RedlineRPM, and ramps -1.0 -> -2.63 above RedlineRPM toward
-  // TorqueCurveMaxRPM (below 800 rpm, small positive idle-assist 0.10 -> 0).
+  if (throttle == 1.0) return wot;
+  // SPEC-CAR-PHYSICS, Engine item 1: idle assist below 800 rpm, then engine braking.
   const double r_low = 800.0;
   const double r_peak = std::min(peak_power_rpm_, p_.redline_rpm);
   double c_closed = 0.0;
@@ -1484,14 +1476,15 @@ double Vehicle::engine_torque(double rpm, double throttle) const {
     c_closed = over_span > 1.0 ? -1.0 - 1.63 * std::clamp((rpm - p_.redline_rpm) / over_span, 0.0, 1.0) : -2.63;
   }
   const double closed = c_closed * p_.engine_braking;
-  return throttle * (wot - closed) + closed;
+  if (throttle == 0.0) return closed;
+  if (closed >= 0.0) return throttle * (wot - closed) + closed;
+  // Pumping drag decays cubically as the throttle opens, preserving low-throttle braking.
+  const double vacuum = 1.0 - throttle;
+  return throttle * wot + vacuum * vacuum * vacuum * closed;
 }
 
 double Vehicle::hold_throttle() const {
   const double r = rpm(), w = engine_omega_ * p_.game_torque_scale;
-  const double p0 = engine_torque(r, 0) * w, p1 = engine_torque(r, 1) * w;
-  // The forward drag at the forward speed (the step's aero terms; the
-  // surface's drag scale is the step's own and is left out here).
   const double v = rotate_inverse(rot_, vel_).z, va = std::fabs(v);
   double f;
   if (p_.aero_drag_long > 0) {
@@ -1504,9 +1497,14 @@ double Vehicle::hold_throttle() const {
   } else {
     f = p_.drag_quadratic * va * va + p_.drag_constant * std::min(1.0, va);
   }
-  const double pd = f * va, lo = std::min(p0, p1), hi = std::max(p0, p1);
-  if (hi - lo < 1e-9) return pd > lo ? 1.0 : 0.0;
-  return std::clamp((pd - lo) / (hi - lo), 0.0, 1.0);
+  const double pd = f * va;
+  if (pd <= engine_torque(r, 0.0) * w) return 0.0;
+  double lo = 0.0, hi = 1.0;
+  for (int i = 0; i < 16; ++i) {
+    const double mid = (lo + hi) * 0.5;
+    (engine_torque(r, mid) * w < pd ? lo : hi) = mid;
+  }
+  return hi;
 }
 
 void Vehicle::update_gearbox(double dt) {

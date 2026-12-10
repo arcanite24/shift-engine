@@ -87,9 +87,7 @@ void Fh2SessionDirector::on_tod_hour_changed(double hour) {
 
 bool Fh2SessionDirector::is_driving_input_blocked(const GameSession& /*s*/) const {
   if (garage_flow_.is_active()) return true;
-  if (race_ui_flow_.phase != Fh2RaceFlowPhase::kNone && race_ui_flow_.phase != Fh2RaceFlowPhase::kRacing) {
-    return true;
-  }
+  if (race_ui_flow_.phase != Fh2RaceFlowPhase::kNone && race_ui_flow_.phase != Fh2RaceFlowPhase::kRacing) return true;
   return boot_flow_.enabled() && boot_flow_.is_blocking_driving();
 }
 
@@ -156,9 +154,8 @@ void Fh2SessionDirector::pre_step_field(GameSession& s, float /*dt_sec*/) {
   if (s.sys.assists_cfg.damage_mode != DamageMode::kSimulation)
     h2h_rival_sim_damage_ = s.sys.assists_cfg.to_damage_mods_baseline();
   if (s.sys.racing_line && race_ui_flow_.phase == Fh2RaceFlowPhase::kCountdown &&
-      s.sys.director.phase() == race::RacePhase::kPreRace) {
+      s.sys.director.phase() == race::RacePhase::kPreRace)
     s.sys.director.start_countdown(10.0);
-  }
   const bool in_arrival = boot_flow_.enabled() &&
                           boot_flow_.controller().stage() == shift::games::fh2::Fh2FlowStage::kHuracanArrivalDrive &&
                           !boot_flow_.is_blocking_driving();
@@ -212,17 +209,17 @@ void Fh2SessionDirector::start_race_green_flag(GameSession& s) {
 
 void Fh2SessionDirector::abort_race_to_freeroam(GameSession& s) {
   if (fh2_session_) fh2_session_->championship().cancel();
-  champ_stage_awarded_ = false;
-  champ_next_stage_ready_ = false;
-  has_race_start_line_ = false;
-  race_ui_flow_ = Fh2RaceUiFlowState{};
+  champ_stage_awarded_ = champ_next_stage_ready_ = has_race_start_line_ = false;
+  race_ui_flow_ = {};
   s.sys.race_flow.reset();
-  s.sys.owt_provider.reset();
+  s.sys.director = {};
   s.sys.racing_line = nullptr;
+  s.sys.grid.clear();
   s.sys.brains.clear();
+  s.sys.owt_provider.reset();
+  s.total_cars = 1u;
   if (s.sys.vehicles.size() > 1u) {
     s.sys.vehicles.resize(1u);
-    s.total_cars = 1u;
     auto trim1 = [](auto&... vs) { ((vs.size() > 1u ? vs.resize(1u) : void()), ...); };
     trim1(s.car_asset_indices, s.car_media_names, s.sys.car_paints, s.sys.car_half_extents,
           s.sys.car_offroad_front_grip, s.sys.car_offroad_rear_grip, s.sys.car_offroad_power, s.sys.car_sim_damage,
@@ -230,7 +227,7 @@ void Fh2SessionDirector::abort_race_to_freeroam(GameSession& s) {
   }
   if (s.smash_world_loaded) s.smash_world.set_active_route(0);
   if (s.backend && s.backend->active_route() != 0) {
-    s.sys.renderer.wait_idle();
+    drain_fh2_async_world_for_teleport(s);
     s.backend->set_active_route(0);
     if (s.backend->update_streaming(pre_race_freeroam_pos_[0], pre_race_freeroam_pos_[2], 500.0)) {
       if (const drive::Ground* cg = s.backend->collision().ground()) s.sys.ground = cg;
@@ -244,10 +241,14 @@ void Fh2SessionDirector::abort_race_to_freeroam(GameSession& s) {
     apply_tod_hour(s, pre_race_freeroam_tod_hour_, /*reset_exposure=*/true);
     if (!s.sys.vehicles.empty()) {
       double gy = pre_race_freeroam_pos_[1];
-      (void)s.backend->collision().sample_height(pre_race_freeroam_pos_[0], pre_race_freeroam_pos_[2], gy);
+      if (s.backend)
+        (void)s.backend->collision().sample_height(pre_race_freeroam_pos_[0], pre_race_freeroam_pos_[2], gy);
       s.sys.vehicles[0]->reset(drive::Vec3{pre_race_freeroam_pos_[0], gy + 0.18, pre_race_freeroam_pos_[2]},
                                pre_race_freeroam_heading_);
       s.sys.vehicles[0]->settle_on_ground(*s.sys.ground);
+      s.sys.cam_rig.reset_smoothing(*s.sys.vehicles[0]);
+      s.sys.drive_cam.reset();
+      s.sys.drive_cam_stepped = s.sys.has_vehicle_poses_before = false;
     }
     has_pre_race_freeroam_tod_ = false;
   }
@@ -429,7 +430,6 @@ void Fh2SessionDirector::step_championship_stage(GameSession& s, const drive::Ve
       s.sys.game_shell.open_starter_car_picker();
     }
   }
-
   if (race_ui_flow_.phase == Fh2RaceFlowPhase::kRacing) {
     race_ui_flow_.race_clock_s += drive::Vehicle::kStep;
     if (!race_ui_flow_.crossed_start_line && has_race_start_line_ && s.sys.has_vehicle_poses_before &&
@@ -444,7 +444,6 @@ void Fh2SessionDirector::step_championship_stage(GameSession& s, const drive::Ve
       race_ui_flow_.lap_clock_s += drive::Vehicle::kStep;
     }
   }
-
   if (!fh2_session_->championship().is_active() || champ_stage_awarded_ || champ_next_stage_ready_ ||
       !s.sys.racing_line) {
     return;
@@ -456,7 +455,6 @@ void Fh2SessionDirector::step_championship_stage(GameSession& s, const drive::Ve
     if (std::hypot(p_now.x - double(fin_pt.x), p_now.z - double(fin_pt.z)) <= 35.0) stage_fin = true;
   }
   if (!stage_fin) return;
-
   const int place = std::clamp(int(rp0 ? rp0->position : 1u), 1, 8);
   std::vector<int> ai_places;
   for (size_t ri = 1; ri < s.total_cars; ++ri) {
@@ -467,13 +465,12 @@ void Fh2SessionDirector::step_championship_stage(GameSession& s, const drive::Ve
                                       : fh2_session_->championship().definition().name;
   const int total_stages = std::max(1, int(fh2_session_->championship().total_stages()));
   const auto payout = fh2_session_->complete_championship_stage(place, ai_places);
-  const bool has_next = fh2_session_->advance_championship_stage();
+  champ_stage_awarded_ = true;
+  champ_next_stage_ready_ = fh2_session_->advance_championship_stage();
   int64_t bonus_cr = 0;
   int bonus_xp = 0;
   char ctitle[160], cdet[160];
-  if (has_next && !fh2_session_->championship().is_championship_complete()) {
-    champ_stage_awarded_ = true;
-    champ_next_stage_ready_ = true;
+  if (champ_next_stage_ready_) {
     champ_last_completed_stage_ = payout.stage_index + 1;
     std::snprintf(ctitle, sizeof(ctitle), "STAGE %d/%d COMPLETE  //  NEXT STAGE READY", champ_last_completed_stage_,
                   total_stages);
@@ -484,8 +481,6 @@ void Fh2SessionDirector::step_championship_stage(GameSession& s, const drive::Ve
     board_toast_title_ = ctitle;
     board_toast_detail_ = cdet;
   } else {
-    champ_stage_awarded_ = true;
-    champ_next_stage_ready_ = false;
     const auto outcome = fh2_session_->finalize_championship();
     if (outcome.finished) {
       bonus_cr = outcome.bonus_credits;
@@ -516,7 +511,10 @@ void Fh2SessionDirector::step_championship_stage(GameSession& s, const drive::Ve
   race_ui_flow_.phase = Fh2RaceFlowPhase::kNone;
   s.sys.race_flow.reset();
   s.sys.game_shell.set_post_race(sum);
-  if (!s.cfg->headless) s.sys.game_shell.open(ShellScreen::kPostRace);
+  if (!s.cfg->headless)
+    s.sys.game_shell.open(ShellScreen::kPostRace);
+  else if (!champ_next_stage_ready_)
+    abort_race_to_freeroam(s);
   populate_shell_career_events(s);
   sync_shell_and_map_state(s);
   queue_async_save(s);

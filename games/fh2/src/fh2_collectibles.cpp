@@ -1,29 +1,29 @@
 #include "games/fh2/fh2_collectibles.h"
 
 #include <algorithm>
-#include <cctype>
 #include <cmath>
-#include <map>
+#include <limits>
 
 #include "freeroam/board_smash.h"
+#include "shift/core/string_utils.h"
 
 namespace shift::games::fh2 {
 namespace {
 
-std::string lower_ascii(std::string_view s) {
-  std::string out;
-  out.reserve(s.size());
-  for (unsigned char c : s) out.push_back(static_cast<char>(std::tolower(c)));
-  return out;
-}
+using shift::core::lower_ascii;
 
 double dist_xz(double ax, double az, double bx, double bz) {
   return std::hypot(bx - ax, bz - az);
 }
 
-bool ends_with_ci(std::string_view s, std::string_view suffix) {
-  if (s.size() < suffix.size()) return false;
-  return lower_ascii(s.substr(s.size() - suffix.size())) == lower_ascii(suffix);
+using shift::core::iends_with_ascii;
+
+bool advance_restoration(Fh2BarnRuntime& barn, double required_m, double moved_m) {
+  if (moved_m > 0.0) barn.state = Fh2BarnState::kRestoring;
+  barn.restore_progress_m = std::min(required_m, barn.restore_progress_m + moved_m);
+  if (barn.restore_progress_m < required_m) return false;
+  barn.state = Fh2BarnState::kReady;
+  return true;
 }
 
 }  // namespace
@@ -73,8 +73,8 @@ Fh2CollectiblesStepResult Fh2CollectiblesSystem::step(double dt, double time_s, 
                                                       double distance_delta_m, bool off_road, double heading_rad,
                                                       bool has_heading) {
   Fh2CollectiblesStepResult res{};
-  const double moved = std::max(0.0, distance_delta_m);
-  total_distance_m_ += moved;
+  const double moved = std::isfinite(distance_delta_m) ? std::max(0.0, distance_delta_m) : 0.0;
+  total_distance_m_ = std::min(total_distance_m_ + moved, std::numeric_limits<double>::max());
 
   // 1. Bonus Boards swept-OBB physical smash detection (shared FH1-derived freeroam::test_board_obb_hit).
   if (std::fabs(speed_mps) > freeroam::kDefaultBoardBreakSpeedMps) {
@@ -120,20 +120,9 @@ Fh2CollectiblesStepResult Fh2CollectiblesSystem::step(double dt, double time_s, 
         rt.restore_progress_m = 0.0;
         res.barns_found.push_back(def.id);
       }
-    } else if (rt.state == Fh2BarnState::kFound && moved > 0.0) {
-      rt.state = Fh2BarnState::kRestoring;
-      rt.restore_progress_m += moved;
-      res.barns_restoring.push_back(def.id);
-      if (rt.restore_progress_m >= def.restore_distance_m) {
-        rt.state = Fh2BarnState::kReady;
-        res.barns_ready.push_back(def.id);
-      }
-    } else if (rt.state == Fh2BarnState::kRestoring && moved > 0.0) {
-      rt.restore_progress_m += moved;
-      if (rt.restore_progress_m >= def.restore_distance_m) {
-        rt.state = Fh2BarnState::kReady;
-        res.barns_ready.push_back(def.id);
-      }
+    } else if (rt.state == Fh2BarnState::kFound || rt.state == Fh2BarnState::kRestoring) {
+      if (rt.state == Fh2BarnState::kFound && moved > 0.0) res.barns_restoring.push_back(def.id);
+      if (advance_restoration(rt, def.restore_distance_m, moved)) res.barns_ready.push_back(def.id);
     }
   }
 
@@ -214,11 +203,9 @@ int64_t Fh2CollectiblesSystem::fast_travel_cost(int64_t base_cost) const {
   if (base_cost <= 0) return 0;
   const int total_ft = fast_travel_boards_total();
   if (total_ft <= 0) return base_cost;
-  const int smashed = std::clamp(fast_travel_boards_smashed(), 0, total_ft);
-  if (smashed >= total_ft) return 0;
-  const double remaining_frac = 1.0 - (static_cast<double>(smashed) / static_cast<double>(total_ft));
-  return std::clamp<int64_t>(static_cast<int64_t>(std::llround(static_cast<double>(base_cost) * remaining_frac)), 0,
-                             base_cost);
+  const int64_t remaining = total_ft - fast_travel_boards_smashed();
+  // Split the quotient and remainder to round exactly without overflowing base_cost * remaining.
+  return (base_cost / total_ft) * remaining + ((base_cost % total_ft) * remaining + total_ft / 2) / total_ft;
 }
 
 void Fh2CollectiblesSystem::set_board_smashed_flags(const std::vector<uint8_t>& flags) {
@@ -275,20 +262,12 @@ bool Fh2CollectiblesSystem::begin_barn_restoration(int barn_id) {
 }
 
 bool Fh2CollectiblesSystem::advance_barn_restoration(int barn_id, double driven_distance_m) {
-  if (driven_distance_m <= 0.0) return false;
-  for (size_t i = 0; i < barns_.size() && i < barn_runtime_.size(); ++i) {
-    if (barn_runtime_[i].id == barn_id) {
-      if (barn_runtime_[i].state == Fh2BarnState::kFound) {
-        barn_runtime_[i].state = Fh2BarnState::kRestoring;
-      }
-      if (barn_runtime_[i].state != Fh2BarnState::kRestoring) return false;
-      barn_runtime_[i].restore_progress_m += driven_distance_m;
-      if (barn_runtime_[i].restore_progress_m >= barns_[i].restore_distance_m) {
-        barn_runtime_[i].state = Fh2BarnState::kReady;
-        return true;
-      }
-      return false;
-    }
+  if (!std::isfinite(driven_distance_m) || driven_distance_m < 0.0) return false;
+  for (size_t i = 0; i < barn_runtime_.size(); ++i) {
+    auto& barn = barn_runtime_[i];
+    if (barn.id != barn_id) continue;
+    if (barn.state != Fh2BarnState::kFound && barn.state != Fh2BarnState::kRestoring) return false;
+    return advance_restoration(barn, barns_[i].restore_distance_m, driven_distance_m);
   }
   return false;
 }
@@ -297,11 +276,11 @@ bool Fh2CollectiblesSystem::collect_barn(int barn_id, garage::Garage* garage_out
   for (size_t i = 0; i < barns_.size() && i < barn_runtime_.size(); ++i) {
     if (barn_runtime_[i].id == barn_id) {
       if (barn_runtime_[i].state != Fh2BarnState::kReady) return false;
-      barn_runtime_[i].state = Fh2BarnState::kCollected;
-      if (garage_out) {
-        const std::map<std::string, int64_t> stock;
-        (void)garage::award_prize_car(*garage_out, barns_[i].car_id, 0.65, 4, 0, stock, awarded_garage_id, false);
+      if (garage_out &&
+          !garage::award_prize_car(*garage_out, barns_[i].car_id, 0.65, 4, 0, {}, awarded_garage_id, false)) {
+        return false;
       }
+      barn_runtime_[i].state = Fh2BarnState::kCollected;
       return true;
     }
   }
@@ -332,11 +311,14 @@ int Fh2CollectiblesSystem::barns_collected_count() const {
 }
 
 void Fh2CollectiblesSystem::set_barn_states(const std::vector<Fh2BarnRuntime>& states, double total_distance_m) {
-  total_distance_m_ = std::max(0.0, total_distance_m);
+  total_distance_m_ = std::clamp(total_distance_m, 0.0, std::numeric_limits<double>::max());
+  if (!std::isfinite(total_distance_m_)) total_distance_m_ = 0.0;
   for (const auto& s : states) {
     for (auto& rt : barn_runtime_) {
       if (rt.id == s.id) {
         rt = s;
+        if (!std::isfinite(rt.restore_progress_m)) rt.restore_progress_m = 0.0;
+        rt.restore_progress_m = std::max(0.0, rt.restore_progress_m);
         break;
       }
     }
@@ -451,7 +433,7 @@ void Fh2CarMeetManager::load_hub_recordings(const shift::vfs::VirtualFileSystem*
   if (!vfs) return;
   std::vector<std::string> rec_paths;
   for (const std::string& p : vfs->list_files("media")) {
-    if (ends_with_ci(p, ".fcx") || ends_with_ci(p, ".fcr")) {
+    if (iends_with_ascii(p, ".fcx") || iends_with_ascii(p, ".fcr")) {
       rec_paths.push_back(p);
       if (rec_paths.size() >= entries_.size()) break;
     }

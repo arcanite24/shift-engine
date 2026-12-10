@@ -176,14 +176,12 @@ void Fh2HeadToHeadDuel::reset() {
   elapsed_s_ = 0.0;
   step_accum_s_ = 0.0;
   rival_vehicle_.reset();
-  line_provider_.reset();
   ai_brain_.reset();
+  line_provider_.reset();
 }
 
 void Fh2HeadToHeadDuel::cancel() {
-  active_ = false;
-  finished_ = false;
-  winner_ = H2hWinner::kNone;
+  reset();
 }
 
 void Fh2HeadToHeadDuel::build_spline_and_brain() {
@@ -297,47 +295,38 @@ void Fh2HeadToHeadDuel::start(const drive::CarParams& rival_params, const drive:
   rival_vehicle_ = std::make_unique<drive::Vehicle>(clean_params);
   rival_vehicle_->set_ai_controls(true);
   rival_vehicle_->reset(start_pos_, start_heading_);
-  rival_settled_ = false;
-
   build_spline_and_brain();
 
   const double d_start = std::hypot(start_pos_.x - finish_pos_.x, start_pos_.z - finish_pos_.z);
   player_dist_to_finish_m_ = d_start;
   rival_dist_to_finish_m_ = d_start;
-  player_lead_m_ = 0.0;
-  elapsed_s_ = 0.0;
-  step_accum_s_ = 0.0;
   active_ = true;
-  finished_ = false;
-  winner_ = H2hWinner::kNone;
 }
 
 void Fh2HeadToHeadDuel::update_distances_and_finish(const drive::Vehicle& player) {
+  const double prev_player = player_dist_to_finish_m_;
+  const double prev_rival = rival_dist_to_finish_m_;
   const drive::Vec3 pp = player.position();
   const drive::Vec3 rp = rival_vehicle_->position();
   player_dist_to_finish_m_ = std::hypot(pp.x - finish_pos_.x, pp.z - finish_pos_.z);
   rival_dist_to_finish_m_ = std::hypot(rp.x - finish_pos_.x, rp.z - finish_pos_.z);
   player_lead_m_ = rival_dist_to_finish_m_ - player_dist_to_finish_m_;
 
-  const bool player_crossed = (player_dist_to_finish_m_ <= kFinishArchRadiusM);
-  const bool rival_crossed = (rival_dist_to_finish_m_ <= kFinishArchRadiusM);
-  if (player_crossed && rival_crossed) {
-    winner_ = (player_dist_to_finish_m_ <= rival_dist_to_finish_m_) ? H2hWinner::kPlayer : H2hWinner::kRival;
-    finished_ = true;
-    active_ = false;
-  } else if (player_crossed) {
-    winner_ = H2hWinner::kPlayer;
-    finished_ = true;
-    active_ = false;
-  } else if (rival_crossed) {
-    winner_ = H2hWinner::kRival;
-    finished_ = true;
-    active_ = false;
-  }
+  const auto crossing = [](double previous, double current) {
+    if (!(current <= kFinishArchRadiusM)) return 2.0;
+    if (previous <= kFinishArchRadiusM) return 0.0;
+    return (previous - kFinishArchRadiusM) / (previous - current);
+  };
+  const double player_crossing = crossing(prev_player, player_dist_to_finish_m_);
+  const double rival_crossing = crossing(prev_rival, rival_dist_to_finish_m_);
+  if (std::min(player_crossing, rival_crossing) > 1.0) return;
+  winner_ = player_crossing <= rival_crossing ? H2hWinner::kPlayer : H2hWinner::kRival;
+  finished_ = true;
+  active_ = false;
 }
 
 void Fh2HeadToHeadDuel::step(double dt_s, const drive::Ground& ground, const drive::Vehicle& player) {
-  if (!active_ || finished_ || !rival_vehicle_ || !ai_brain_ || dt_s <= 0.0) return;
+  if (!active_ || !rival_vehicle_ || !ai_brain_ || !std::isfinite(dt_s) || dt_s <= 0.0) return;
 
   if (!rival_settled_) {
     rival_vehicle_->settle_on_ground(ground);
@@ -387,7 +376,7 @@ H2hSnapshot Fh2HeadToHeadDuel::capture_snapshot() const {
 
 void Fh2HeadToHeadDuel::restore_snapshot(const H2hSnapshot& snap) {
   reset();
-  active_ = snap.active;
+  active_ = snap.active && snap.rival_vehicle.has_value();
   finished_ = snap.finished;
   winner_ = snap.winner;
   rival_settled_ = snap.rival_settled;

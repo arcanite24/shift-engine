@@ -4,7 +4,6 @@
 #include <cctype>
 #include <cmath>
 #include <cstdio>
-#include <map>
 
 #include "runtime/game_session.h"
 #include "shift/catalog/pi_bands.h"
@@ -566,26 +565,22 @@ void Fh2SessionDirector::handle_shell_launch_mode(GameSession& s, const ShellSte
 }
 
 void Fh2SessionDirector::handle_shell_result(GameSession& s, const ShellStepResult& sres) {
+  if (champ_stage_awarded_ && s.sys.game_shell.active_screen() == ShellScreen::kMainMenu) {
+    bool handled = false;
+    try_handle_restart_race(s, handled);
+    return;
+  }
   if (sres.swap_car && !sres.selected_car_media.empty() && fh2_session_) {
-    int64_t cid = 0;
-    if (const auto* ac = s.sys.game_shell.active_car(); ac && ac->ordinal > 0)
-      cid = int64_t(ac->ordinal);
-    else if (s.catalog) {
-      if (const auto* cc = s.catalog->find_car_by_media(sres.selected_car_media)) cid = int64_t(cc->id);
-    }
+    const auto* ac = s.sys.game_shell.active_car();
+    const auto* cc = s.catalog ? s.catalog->find_car_by_media(sres.selected_car_media) : nullptr;
+    const int64_t cid = (ac && ac->ordinal > 0) ? int64_t(ac->ordinal) : (cc ? cc->id : 0);
     if (cid > 0) {
-      int64_t existing_gid = 0;
-      for (const auto& gc : fh2_session_->garage().cars) {
-        if (gc.car_id == cid) {
-          existing_gid = gc.id;
-          break;
-        }
-      }
-      if (existing_gid > 0) {
-        fh2_session_->garage().selected = existing_gid;
-      } else {
-        award_fh2_catalog_car(s, fh2_session_->garage(), cid, s.sys.game_shell.active_car_pi());
-      }
+      auto& player_garage = fh2_session_->garage();
+      const auto owned = std::ranges::find(player_garage.cars, cid, &garage::Car::car_id);
+      if (owned != player_garage.cars.end() && owned->id > 0)
+        player_garage.selected = owned->id;
+      else
+        award_fh2_catalog_car(s, player_garage, cid, s.sys.game_shell.active_car_pi());
     }
   }
   if (!sres.starter_car_media.empty()) {
@@ -674,14 +669,34 @@ void Fh2SessionDirector::on_shell_credits_mutated(GameSession& s, const ShellSte
 }
 
 void Fh2SessionDirector::try_handle_restart_race(GameSession& s, bool& out_handled) {
-  out_handled = false;
-  if (!fh2_session_ || !champ_next_stage_ready_ || !launch_next_championship_stage(s)) return;
-  s.reset_rewind_all();
-  const auto& ch = fh2_session_->championship();
-  const std::string stg_title = ch.current_stage() ? ch.current_stage()->name : ch.definition().name;
-  const uint32_t stg_laps = (s.sys.racing_line && s.sys.racing_line->is_closed_circuit()) ? 3u : 1u;
-  s.sys.race_flow.start_race(stg_title, stg_laps, 15000u, 2500u, /*countdown=*/!s.showroom_mode);
-  out_handled = true;
+  out_handled = champ_stage_awarded_;
+  if (!out_handled) return;
+  s.sys.game_shell.close();
+  s.sys.ui4_host.set_screen(MultiGameUiScreen::kHud);
+  if (champ_next_stage_ready_ && launch_next_championship_stage(s)) {
+    s.sync_assists_to_runtime();
+    s.sys.cam_rig.reset_smoothing(*s.sys.vehicles[0]);
+    s.sys.drive_cam.reset();
+    s.sys.drive_cam_stepped = s.sys.has_vehicle_poses_before = false;
+    s.reset_rewind_all();
+  } else if (champ_stage_awarded_) {
+    abort_race_to_freeroam(s);
+  }
+}
+
+bool Fh2SessionDirector::apply_event_entry_car(GameSession& s) {
+  if (!race_ui_flow_.pending_car_id) return true;
+  if (!fh2_session_ || !s.catalog) return false;
+  auto& player_garage = fh2_session_->garage();
+  const auto owned = std::ranges::find(player_garage.cars, race_ui_flow_.pending_car_id, &garage::Car::car_id);
+  const auto* car = s.catalog->find_car(race_ui_flow_.pending_car_id);
+  if (owned == player_garage.cars.end() || !car) return false;
+  if (shift::core::iequals_ascii(car->media_name, s.car_stats.media_name)) return true;
+  if (!s.hot_swap_player_car(car->media_name, /*apply_shell_upgrades=*/true) ||
+      !shift::core::iequals_ascii(car->media_name, s.car_stats.media_name))
+    return false;
+  player_garage.selected = owned->id;
+  return true;
 }
 
 void Fh2SessionDirector::save_session(GameSession& s) {

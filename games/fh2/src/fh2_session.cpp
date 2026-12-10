@@ -147,6 +147,7 @@ bool Fh2OpenWorldSession::init(const shift::vfs::VirtualFileSystem& vfs, const s
   active_paint_rgb_ = {-1.0f, -1.0f, -1.0f};
   last_pos_ = Fh2Catalog::kFestivalHubAnchor;
   last_heading_ = 0.0;
+  tod_hour_ = -1.0f;
   vfs_ = &vfs;
   state_root_ = state_root;
   session_time_s_ = 0.0;
@@ -164,10 +165,7 @@ bool Fh2OpenWorldSession::init(const shift::vfs::VirtualFileSystem& vfs, const s
   last_road_discovered_name_.clear();
   last_speed_events_.clear();
   last_road_events_.clear();
-  if (!catalog_.load_from_vfs(vfs, error)) {
-    return false;
-  }
-  // Navigation is optional if a purely synthetic VFS has no anthem.nav; load cleanly when present.
+  if (!catalog_.load_from_vfs(vfs, error)) return false;
   std::string nav_err;
   (void)navigation_.load_from_vfs(vfs, 2014, &nav_err);
   if (navigation_.ready() && !catalog_.speed_activities.zones.empty()) {
@@ -190,10 +188,7 @@ bool Fh2OpenWorldSession::init(const shift::vfs::VirtualFileSystem& vfs, const s
     fnf_events_.clear();
     active_car_media_ = "LAM_Huracan_15";
   }
-  if (!catalog_.hubs.empty()) {
-    last_pos_ = catalog_.hubs.front().position;
-  }
-  // Restore existing isolated FH2 save if present.
+  if (!catalog_.hubs.empty()) last_pos_ = catalog_.hubs.front().position;
   if (!state_root_.empty()) {
     Fh2SaveState loaded;
     std::string load_err;
@@ -205,11 +200,8 @@ bool Fh2OpenWorldSession::init(const shift::vfs::VirtualFileSystem& vfs, const s
       return false;
     }
   }
-  // Ensure starter car in garage if brand-new profile.
   if (garage_.cars.empty()) {
-    const std::map<std::string, int64_t> stock;
-    int64_t gid = 0;
-    (void)garage::award_prize_car(garage_, 2001, 0.86, 5, 0, stock, &gid, true);
+    (void)garage::award_prize_car(garage_, 2001, 0.86, 5, 0, {}, nullptr, true);
   }
   initialized_ = true;
   return true;
@@ -233,19 +225,22 @@ void Fh2OpenWorldSession::apply_save_state(const Fh2SaveState& s) {
                              s.skill_point_progress, s.perks_mask, s.pending_wheelspins, s.wheelspin_rng_state,
                              s.wheelspins_spun, s.sponsor_progress, s.sponsor_claimed);
   road_trip_.restore_state(s.road_trip, s.hubs, s.completed_championships, s.won_championships);
+  if (s.road_trip.active && !s.road_trip.convoy_arrived) (void)start_road_trip(s.road_trip.active_hub_index);
   bucket_list_.set_completed_ids(s.completed_bucket_lists);
   car_challenges_.set_completed_map(s.completed_car_challenges);
-  if (!s.bonus_boards_smashed.empty()) {
-    collectibles_.set_board_smashed_flags(s.bonus_boards_smashed);
-  }
+  if (!s.bonus_boards_smashed.empty()) collectibles_.set_board_smashed_flags(s.bonus_boards_smashed);
   collectibles_.set_barn_states(s.barns, s.total_distance_m);
-  if (collectibles_.speed_tracker()) {
-    collectibles_.speed_tracker()->load_records(s.speed_traps, s.speed_zones);
-  }
+  if (auto* tracker = collectibles_.speed_tracker()) tracker->load_records(s.speed_traps, s.speed_zones);
   if (s.road_discovery_nodes > 0 && !s.road_discovery_words.empty()) {
     collectibles_.road_discovery().load_words(s.road_discovery_nodes, s.road_discovery_words);
   }
   garage_ = s.garage;
+  if (auto* car = garage_.find(garage_.selected);
+      car && std::ranges::all_of(active_paint_rgb_, [](float v) { return v >= 0.0f && v <= 1.0f; })) {
+    car->slots.try_emplace("ShellPaintR", std::lround(active_paint_rgb_[0] * 1000.0f));
+    car->slots.try_emplace("ShellPaintG", std::lround(active_paint_rgb_[1] * 1000.0f));
+    car->slots.try_emplace("ShellPaintB", std::lround(active_paint_rgb_[2] * 1000.0f));
+  }
   car_tunes_ = s.car_tunes;
 }
 
@@ -449,6 +444,19 @@ void Fh2OpenWorldSession::step_challenges(double dt, const Fh2VehicleInput& in) 
   }
 }
 
+bool Fh2OpenWorldSession::select_owned_car(int64_t car_id) {
+  const auto car = std::ranges::find(garage_.cars, car_id, &garage::Car::car_id);
+  if (car == garage_.cars.end()) return false;
+  garage_.selected = car->id;
+  active_paint_rgb_ = {-1.0f, -1.0f, -1.0f};
+  const auto r = car->slots.find("ShellPaintR"), g = car->slots.find("ShellPaintG"), b = car->slots.find("ShellPaintB");
+  if (r != car->slots.end() && g != car->slots.end() && b != car->slots.end())
+    active_paint_rgb_ = {std::clamp(float(r->second) * 0.001f, 0.0f, 1.0f),
+                         std::clamp(float(g->second) * 0.001f, 0.0f, 1.0f),
+                         std::clamp(float(b->second) * 0.001f, 0.0f, 1.0f)};
+  return true;
+}
+
 bool Fh2OpenWorldSession::save(std::string* error) {
   if (state_root_.empty()) {
     if (error) *error = "state_root is empty";
@@ -622,33 +630,16 @@ bool Fh2OpenWorldSession::complete_fnf_event(int idx) {
   auto& ev = fnf_events_[static_cast<size_t>(idx)];
   if (ev.completed) return false;
   ev.completed = true;
-  if (ev.reward_cr > 0) {
-    progression_.add_credits(ev.reward_cr, true);
-  }
+  if (ev.reward_cr > 0) progression_.add_credits(ev.reward_cr, true);
   (void)progression_.add_xp(2500, true);
   active_car_media_ = ev.hero_car_media;
   const int64_t hero_car_id = 9000 + static_cast<int64_t>(idx);
-  bool already_owned = false;
-  for (const auto& c : garage_.cars) {
-    if (c.car_id == hero_car_id) {
-      garage_.selected = c.id;
-      already_owned = true;
-      break;
-    }
-  }
-  if (!already_owned) {
-    const std::map<std::string, int64_t> stock;
-    int64_t gid = 0;
-    (void)garage::award_prize_car(garage_, hero_car_id, 0.78, 5, 0, stock, &gid, true);
-  }
+  if (!select_owned_car(hero_car_id))
+    (void)garage::award_prize_car(garage_, hero_car_id, 0.78, 5, 0, {}, nullptr, true);
   return true;
 }
 size_t Fh2OpenWorldSession::fnf_completed_count() const {
-  size_t count = 0;
-  for (const auto& ev : fnf_events_) {
-    if (ev.completed) ++count;
-  }
-  return count;
+  return static_cast<size_t>(std::ranges::count(fnf_events_, true, &Fh2FnfCampaignEvent::completed));
 }
 
 bool Fh2OpenWorldSession::fnf_campaign_completed() const {
