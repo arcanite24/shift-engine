@@ -3,6 +3,7 @@
 // - FH2 Rewind audio filter (mode 0 no-op, mode 1 scrub duck, mode 2 paused freeze) & stingers
 // - Speed Zone road-path corridor refinement (refine_speed_zone_paths) & one-shot rewind cancel
 // - Bonus Board swept-OBB physical smash, 20 kg break impulse, and save/reload continuity
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
@@ -11,6 +12,7 @@
 
 #include "drive/vehicle.h"
 #include "freeroam/board_smash.h"
+#include "freeroam/road_discovery.h"
 #include "freeroam/speed_zones.h"
 #include "games/fh2/fh2_live_audio_engine.h"
 #include "games/fh2/fh2_save.h"
@@ -124,7 +126,7 @@ void test_fh2_rewind_and_activity_audio_stingers() {
   CHECK(fh2_snapshot_game_music_gain(Fh2AudioSnapshotMode::kFreeRoam) == 1.0f);
 }
 
-void test_speed_zone_path_refinement_and_rewind_cancel() {
+void test_speed_zone_path_and_average() {
   // Build an L-shaped road network: (0,0) -> (200,0) -> (200,200) (400 m road vs 282.8 m chord).
   traffic::NavMap nav{};
   for (int i = 0; i <= 4; ++i) {
@@ -177,6 +179,32 @@ void test_speed_zone_path_refinement_and_rewind_cancel() {
   CHECK(sdata.zones[0].corridor_distance_m > 380.0);
   CHECK(sdata.zones[0].has_inward_dirs);
 
+  freeroam::SpeedActivityTracker tracker(sdata);
+  const auto entry = tracker.step(1.0, 1.0, -5, 0, 15, 0, 20.0, 0.0);
+  CHECK(entry.size() == 1 && entry.front().kind == freeroam::SpeedActivityEvent::kZoneEntered);
+  CHECK(std::fabs(tracker.hud(1.0).zone_elapsed_s - 0.75) < 1e-6);
+  CHECK(tracker.step(9.25, 10.25, 15, 0, 200, 0, 20.0, 0.0).empty());
+  CHECK(tracker.step(9.5, 19.75, 200, 0, 200, 190, 20.0, 0.0).empty());
+  const auto finish = tracker.step(2.0, 21.75, 200, 190, 200, 230, 20.0, 0.0);
+  CHECK(finish.size() == 1 && finish.front().kind == freeroam::SpeedActivityEvent::kZoneCompleted);
+  const double expected_mph = sdata.zones[0].corridor_distance_m / 20.0 * 2.23693629;
+  CHECK(finish.size() == 1 && finish.front().is_new_pb && std::fabs(finish.front().speed_mph - expected_mph) < 0.001);
+  const double pb = tracker.best_zone_mph(z.id);
+
+  CHECK(tracker.step(1.0, 31.0, -5, 0, 15, 0, 20.0, 0.0).size() == 1);
+  tracker.cancel_active();
+  CHECK(tracker.step(2.0, 33.0, 200, 190, 200, 230, 20.0, 0.0).empty());
+  CHECK(tracker.best_zone_mph(z.id) == pb);
+
+  freeroam::RoadDiscovery discovery;
+  CHECK(discovery.build(nav));
+  discovery.rebase_after_teleport(0, 0);
+  CHECK(discovery.update(0.1, 0, 28.0, 0.0).empty() && discovery.visited_node_count() == 0u);
+  (void)discovery.update(2.0, 0, 28.0, 0.0);
+  CHECK(discovery.is_node_discovered(0));
+}
+
+void test_fh2_rewind_cancel_and_board_save() {
   // Verify Fh2OpenWorldSession::cancel_active_speed_zone() is one-shot and clears HUD immediately.
   const fs::path tmp = fs::temp_directory_path() / "shift_fh2_slice6_test";
   std::error_code ec;
@@ -215,11 +243,36 @@ void test_speed_zone_path_refinement_and_rewind_cancel() {
   CHECK(sess.collectibles().boards_smashed() == before_smashed + 1);
   const auto imp = freeroam::compute_board_break_impulse({0.0, 0.0, 18.0}, 1500.0);
   CHECK(imp[2] < -10.0);
+
+  using namespace shift::games::fh2;
+  const auto& boards = sess.collectibles().boards();
+  const auto discount_board = std::find_if(boards.begin(), boards.end(), [&](const auto& board) {
+    return board.kind == Fh2BonusBoardKind::kFastTravel && !sess.collectibles().is_board_smashed(board.id);
+  });
+  CHECK(discount_board != boards.end());
+  const auto cost_before = sess.fast_travel_cost_cr();
+  if (discount_board != boards.end()) {
+    CHECK(sess.collectibles().smash_board(discount_board->id));
+    CHECK(sess.fast_travel_cost_cr() < cost_before);
+  }
+
+  Fh2BucketListDef challenge;
+  challenge.id = 1;
+  challenge.target_value = 40.0;
+  sess.bucket_list().init({challenge});
+  CHECK(sess.start_bucket_list(challenge.id));
+  vin.speed_mps = 25.0;
+  sess.step(0.1, vin);
+  CHECK(sess.bucket_list().is_completed(challenge.id));
+  const int smashed_count = sess.collectibles().boards_smashed();
   CHECK(sess.save(nullptr));
 
   shift::games::fh2::Fh2OpenWorldSession reloaded;
   CHECK(reloaded.init(vfs, tmp, nullptr));
-  CHECK(reloaded.collectibles().boards_smashed() == before_smashed + 1);
+  CHECK(reloaded.collectibles().boards_smashed() == smashed_count);
+  CHECK(reloaded.fast_travel_cost_cr() == sess.fast_travel_cost_cr());
+  CHECK(reloaded.bucket_list().is_completed(challenge.id));
+  CHECK(!reloaded.collectibles().smash_board(b0.id));
   fs::remove_all(tmp, ec);
 }
 
@@ -228,7 +281,8 @@ void test_speed_zone_path_refinement_and_rewind_cancel() {
 int main() {
   test_rewind_buffer_step_seq_and_settle();
   test_fh2_rewind_and_activity_audio_stingers();
-  test_speed_zone_path_refinement_and_rewind_cancel();
+  test_speed_zone_path_and_average();
+  test_fh2_rewind_cancel_and_board_save();
   std::printf("fh2_slice6_activities_rewind_tests: %d failure(s)\n", g_failures);
   return g_failures ? 1 : 0;
 }

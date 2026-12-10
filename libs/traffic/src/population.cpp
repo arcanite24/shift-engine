@@ -343,7 +343,7 @@ bool Population::spawn(const P3& player, double player_speed, bool initial, bool
     Car car;
     car.id = next_id_++;
     car.model = model;
-    car.base_speed = road_speed(r) * (1 + config_.speed_variance * uniform(-1, 1));
+    car.base_speed = std::max(config_.speed_min, road_speed(r) * (1 + config_.speed_variance * uniform(-1, 1)));
     car.speed = car.target = car.base_speed;
     estimate_traffic_gear_rpm(car.speed, config_.gear_max_speed, car.gear, car.rpm);
     const int lane_idx = (is_multilane(r) && uniform(0, 1) < 0.35) ? 1 : 0;
@@ -356,7 +356,6 @@ bool Population::spawn(const P3& player, double player_speed, bool initial, bool
       stats_.spawn_distances.push_back(d);
       if (has_heading && c->behind) stats_.spawned_behind++;
       if (!r.oneway) {
-        // Away: its travel takes it farther from the player.
         std::array<double, 2> t;
         roads_.point_at(car.road, car.s, nullptr, &t);
         const double out = (car.position.x - player.x) * t[0] * dir + (car.position.z - player.z) * t[1] * dir;
@@ -364,7 +363,6 @@ bool Population::spawn(const P3& player, double player_speed, bool initial, bool
       }
     }
     cars_.push_back(car);
-    // Occasional 2-3 car traffic convoys when TrafficGroupSpawns is active.
     if (!initial && config_.traffic_group_spawns && double(cars_.size()) < target_ &&
         uniform(0.0, 1.0) < std::clamp(config_.traffic_convoy_chance, 0.0, 1.0)) {
       const int extra = uniform(0.0, 1.0) < 0.5 ? 1 : 2;
@@ -382,10 +380,12 @@ bool Population::spawn(const P3& player, double player_speed, bool initial, bool
         Car follower;
         follower.id = next_id_++;
         follower.model = fmodel;
-        follower.base_speed = car.base_speed * (1.0 + 0.002 * uniform(-1.0, 1.0));
+        follower.base_speed = std::max(config_.speed_min, car.base_speed * (1.0 + 0.002 * uniform(-1.0, 1.0)));
         follower.speed = follower.target = follower.base_speed;
         estimate_traffic_gear_rpm(follower.speed, config_.gear_max_speed, follower.gear, follower.rpm);
-        if (!place(follower, c->road, fs, dir, lane_idx)) break;
+        if (!place(follower, c->road, fs, dir, lane_idx) ||
+            hdist(follower.position, player) < config_.initial_min_distance)
+          break;
         stats_.spawned++;
         stats_.spawn_distances.push_back(hdist(follower.position, player));
         if (has_heading && c->behind) stats_.spawned_behind++;
@@ -590,6 +590,8 @@ void Population::advance(Car& car, double distance) const {
       car.last_node = int(node);
       continue;
     }
+    const double speed_ratio = road_speed(roads[size_t(o.road)]) / std::max(0.1, road_speed(r));
+    car.base_speed = std::max(config_.speed_min, car.base_speed * speed_ratio);
     car.road = o.road;
     car.dir = o.dir;
     car.s = roads[size_t(o.road)].s[size_t(o.index)] + o.dir * 1e-6;
@@ -859,8 +861,6 @@ void Population::drive(Car& car, double dt, const P3& player, const P3& player_v
 
   bool emergency_brake = false;
 
-  // Junction approach: turn indicators, SpeedAtGivewayJunctions, per-junction right-of-way
-  // reservation, and cross-traffic give-way checks.
   {
     uint32_t jnode = 0;
     double jdist = 0, turn_angle = 0;

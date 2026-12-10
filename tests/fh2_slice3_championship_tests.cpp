@@ -252,11 +252,33 @@ void test_route_grid_builder_and_start_line() {
   CHECK(std::fabs(grid[0].heading_rad - std::atan2(3.92, 0.77)) < 1e-6);
   CHECK(std::fabs(grid[1].x - (-4170.19)) < 0.05);
   CHECK(std::fabs(grid[7].x - (-4228.81)) < 0.05);
+  for (size_t place = 0; place < 7u; ++place) {
+    const auto& a = grid[place + 1u];
+    const auto& b = grid[(place + 2u) % grid.size()];
+    const double stagger = (a.x - b.x) * std::sin(a.heading_rad) + (a.z - b.z) * std::cos(a.heading_rad);
+    const double lateral = (a.x - b.x) * std::cos(a.heading_rad) - (a.z - b.z) * std::sin(a.heading_rad);
+    CHECK(stagger >= 7.0 && stagger <= 12.0);
+    CHECK(std::fabs(lateral) >= 3.0);
+  }
+  race::Route narrow_route = route;
+  narrow_route.transforms[6].z = -1743.0;
+  const auto narrow_grid = race::build_grid_from_route_slots(narrow_route, 8u, 7u);
+  CHECK(narrow_grid[0].x == grid[0].x && narrow_grid[0].z == grid[0].z);
+  CHECK(std::hypot(narrow_grid[7].x - grid[7].x, narrow_grid[7].z - grid[7].z) > 0.5);
+  narrow_route.transforms.resize(6u);
+  const auto extended_grid = race::build_grid_from_route_slots(narrow_route, 8u, 7u);
+  CHECK(std::fabs(std::hypot(extended_grid[0].x - extended_grid[6].x, extended_grid[0].z - extended_grid[6].z) - 18.0) <
+        0.01);
 
   std::array<double, 2> lpos{}, ldir{};
   CHECK(race::extract_route_start_line(route, lpos, ldir));
   CHECK(std::fabs(lpos[0] - (-4156.83)) < 0.05);
   CHECK(ldir[0] > 0.95);
+  race::CheckpointGate goal{};
+  goal.dir_x = -1.0;
+  race::align_finish_checkpoint(route, goal);
+  CHECK(goal.x == lpos[0] && goal.z == lpos[1]);
+  CHECK(goal.dir_x < 0.0);
   CHECK(race::crossed_start_line_forward(lpos, ldir, {-4160.0, -1739.5}, {-4153.0, -1739.5}, 24.0));
   CHECK(!race::crossed_start_line_forward(lpos, ldir, {-4170.0, -1739.5}, {-4160.0, -1739.5}, 24.0));
   CHECK(!race::crossed_start_line_forward(lpos, ldir, {-4153.0, -1739.5}, {-4160.0, -1739.5}, 24.0));
@@ -271,7 +293,7 @@ void test_route_grid_builder_and_start_line() {
   CHECK(race::grid_lane_bias(grid[4], line) > 0.0);
 }
 
-void test_race_director_pre_start_grid_ordering_and_3lap_finish() {
+int test_race_director_pre_start_grid_ordering_and_3lap_finish() {
   const auto line = make_oval_ai_line(260.0, 120u);
   race::OwtRacingLineProvider provider(line);
   race::RaceDirector dir;
@@ -325,9 +347,11 @@ void test_race_director_pre_start_grid_ordering_and_3lap_finish() {
   CHECK(dir.racer(0)->finished);
   CHECK(dir.racer(0)->lap_times_s.size() == 3u);
   CHECK(dir.racer(0)->finish_order == 1u);
+  CHECK(dir.racer(0)->best_lap_s > 0.0);
+  return int(dir.racer(0)->position);
 }
 
-void test_road_trip_championship_podium_payout_and_save_continuity() {
+void test_road_trip_championship_podium_payout_and_save_continuity(int circuit_finish_place) {
   TempDir dir("champ_save");
   shift::vfs::VirtualFileSystem vfs;
   fh2::Fh2OpenWorldSession session;
@@ -360,17 +384,31 @@ void test_road_trip_championship_podium_payout_and_save_continuity() {
   CHECK(session.championship().start(def, nullptr, elig, &vfs, &err));
   const int64_t cr_before = session.progression().credits();
   const int xp_before = session.progression().driver_xp();
+  CHECK(!session.advance_championship_stage());
+  CHECK(!session.finalize_championship().finished);
+  CHECK(session.championship().current_stage_index() == 0u);
 
-  const std::array<int, 4> places = {2, 1, 1, 1};
+  const std::array<int, 4> places = {circuit_finish_place, 2, 1, 1};
   int total_stage_pts = 0;
   for (size_t s = 0; s < 4u; ++s) {
-    const auto pay = session.complete_championship_stage(places[s]);
+    const auto pay = session.complete_championship_stage(places[s], {0, 3, 3, 9});
     CHECK(pay.place == places[s]);
     CHECK(pay.credits > 0);
     CHECK(pay.xp > 0);
+    std::array<bool, 9> assigned{};
+    for (const auto& row : session.championship().standings()) {
+      const int place = row.last_race_place;
+      CHECK(place >= 1 && place <= 8);
+      if (place < 1 || place > 8) continue;
+      CHECK(!assigned[size_t(place)]);
+      assigned[size_t(place)] = true;
+      if (row.racer_index == 2u) CHECK(place == 3);
+    }
     total_stage_pts += pay.points_awarded;
     const bool has_next = session.advance_championship_stage();
     CHECK(has_next == (s < 3u));
+    CHECK(!session.advance_championship_stage());
+    CHECK(session.championship().current_stage_index() == s + 1u);
   }
   CHECK(total_stage_pts == 16 + 20 + 20 + 20);
   const auto outcome = session.finalize_championship();
@@ -385,6 +423,17 @@ void test_road_trip_championship_podium_payout_and_save_continuity() {
   CHECK(session.progression().driver_xp() > xp_before + outcome.bonus_xp);
   CHECK(session.road_trip().completed_championship_ids().count(def.id) == 1u);
   CHECK(session.road_trip().won_championship_ids().count(def.id) == 1u);
+  const int road_trip_count = session.road_trip().total_championships_completed();
+  session.road_trip().record_championship_result(outcome);
+  CHECK(session.road_trip().total_championships_completed() == road_trip_count);
+  CHECK(!session.finalize_championship().finished);
+  CHECK(session.championship().start(def, nullptr, elig, &vfs, &err));
+  session.championship().cancel();
+  CHECK(!session.championship().current_stage());
+  CHECK(session.championship().total_stages() == 0u);
+  CHECK(session.championship().standings().empty());
+  CHECK(session.championship().active_waypoints().empty());
+  CHECK(!session.championship().has_owt_route());
 
   // 3. Save & reload continuity.
   const int64_t saved_cr = session.progression().credits();
@@ -424,6 +473,38 @@ class UphillSlopeGround final : public drive::Ground {
  private:
   double slope_ = 0.0;
 };
+
+void test_pack_follows_own_column() {
+  race::AiLineFile line{};
+  for (int i = 0; i < 50; ++i) {
+    race::AiLinePoint p{};
+    p.z = float(i * 2);
+    p.lx = -5.0f;
+    p.offset = -0.55f;
+    line.points.push_back(p);
+  }
+  const race::OwtRacingLineProvider provider(line);
+  race::AiDriverProfile profile{};
+  profile.preferred_lane = 0.40;
+  profile.hold_grid_lane = true;
+  race::UnifiedSplineAiBrain brain(provider, profile);
+  drive::Vehicle self(drive::CarParams{}), peer(drive::CarParams{});
+  const std::array<const drive::Vehicle*, 2> field{&self, &peer};
+  self.launch({-2.0, 0.0, 20.0}, 0.0, 30.0);
+  peer.launch({2.0, 0.0, 28.0}, 0.0, 15.0);
+  const auto adjacent = brain.compute_input(0, self, field, nullptr, nullptr, drive::Vehicle::kStep);
+  CHECK(adjacent.throttle > 0.0 && adjacent.brake == 0.0);
+  CHECK(std::fabs(adjacent.steer) < 0.05);
+
+  peer.launch({-2.0, 0.0, 28.0}, 0.0, 15.0);
+  const auto closing = brain.compute_input(0, self, field, nullptr, nullptr, drive::Vehicle::kStep);
+  CHECK(closing.brake > 0.0 && closing.throttle == 0.0);
+  CHECK(std::fabs(closing.steer) < 0.05);
+
+  peer.launch({-2.0, 0.0, 32.0}, 0.0, 30.0);
+  const auto matched = brain.compute_input(0, self, field, nullptr, nullptr, drive::Vehicle::kStep);
+  CHECK(matched.brake == 0.0);
+}
 
 void test_countdown_rev_and_uphill_launch_physics() {
   // 1. RaceDirector::start_countdown(10.0) must hold kCountdown and keep race_clock_s()==0.0
@@ -502,8 +583,9 @@ int main() {
   test_citadel_championship_def_and_retail_owt_loading();
   test_championship_divisions_and_retail_rivals();
   test_route_grid_builder_and_start_line();
-  test_race_director_pre_start_grid_ordering_and_3lap_finish();
-  test_road_trip_championship_podium_payout_and_save_continuity();
+  const int circuit_finish_place = test_race_director_pre_start_grid_ordering_and_3lap_finish();
+  test_road_trip_championship_podium_payout_and_save_continuity(circuit_finish_place);
+  test_pack_follows_own_column();
   test_countdown_rev_and_uphill_launch_physics();
   if (g_failures != 0) return 1;
   std::cout << "fh2_slice3_championship_tests: all assertions passed.\n";

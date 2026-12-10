@@ -112,6 +112,18 @@ class TunnelFlatGround final : public drive::Ground {
   double roof_y_ = 0.0;
 };
 
+class StackedRoadGround final : public drive::Ground {
+ public:
+  bool raycast(const drive::Vec3& origin, const drive::Vec3& dir, double max_distance, drive::Hit& hit) const override {
+    if (dir.y >= 0.0) return false;
+    const double height = origin.y >= 3.0 ? 3.0 : 0.0;
+    const double distance = (height - origin.y) / dir.y;
+    if (distance < 0.0 || distance > max_distance) return false;
+    hit = {distance, {0.0, 1.0, 0.0}, 0};
+    return true;
+  }
+};
+
 void test_fh2_nav_schema_and_flags() {
   NavBuilder b;
   // Way 0: traffic_density_name="b", node-level oneway_forward on 2/3 nodes -> oneway=true
@@ -198,7 +210,7 @@ void test_junction_flags_yield_and_roll() {
   b.add_way({j_start, j_mid}, {{"road_type", "a"}, {"traffic_density_name", "a"}});          // road 0
   b.add_way({j_mid, j_disabled}, {{"road_type", "a"}, {"traffic_density_name", "a"}});       // road 1 (ai_disabled)
   b.add_way({j_mid, j_dead}, {{"road_type", "a"}, {"traffic_density_name", "a"}});           // road 2 (deadend)
-  b.add_way({j_mid, j_open, j_open2}, {{"road_type", "a"}, {"traffic_density_name", "a"}});  // road 3 (valid)
+  b.add_way({j_mid, j_open, j_open2}, {{"road_type", "b"}, {"traffic_density_name", "b"}});  // road 3 (valid)
 
   traffic::Roads roads;
   roads.build(b.map);
@@ -212,6 +224,9 @@ void test_junction_flags_yield_and_roll() {
   de.id = 3;
   de.speed_mph = 35;
   cfg.traffic[3] = de;
+  de.id = 2;
+  de.speed_mph = 25;
+  cfg.traffic[2] = de;
   cfg.models = {{101, 0, false, false}};
   traffic::Population pop(roads, cfg, 11);
   traffic::Car c{};
@@ -226,6 +241,8 @@ void test_junction_flags_yield_and_roll() {
   }
   check(!pop.cars().empty() && pop.cars()[0].road == 3,
         "traffic car skips ai_disabled & deadend branches and takes clean left turn onto road 3");
+  check(!pop.cars().empty() && std::fabs(pop.cars()[0].base_speed - 10.0) < 0.01,
+        "traffic follows the new road's speed profile after a junction");
   check(max_abs_roll > 0.01 && max_abs_roll <= 0.11, "kinematic traffic car exhibits smooth bounded lateral body roll");
 
   // 2. Give-way vs no-give-way node flag test on a straight crossing.
@@ -492,6 +509,29 @@ void test_open_world_traffic_host_rewind_and_suppression() {
   host.step(drive::Vehicle::kStep, sim_t, player, flat, {}, false, noon_sec, true);
   check(host.traffic_count() == 0u && host.drivatar_count() == 0u && host.physics_body_count() == 0u,
         "suppressed step cleanly clears active traffic, Drivatars, and physics bodies");
+  host.step(drive::Vehicle::kStep, sim_t + 1.0, player, flat, {&player}, false, noon_sec, true);
+  std::vector<carview::OpenWorldMapMarker> markers;
+  std::vector<carview::OpenWorldDrivatarTag> tags;
+  host.collect_minimap_markers(markers);
+  host.collect_drivatar_tags(tags);
+  check(markers.empty() && tags.empty(), "traffic and Drivatar HUD actors stay absent during a race or garage visit");
+
+  host.step(drive::Vehicle::kStep, sim_t + 1.1, player, flat, {}, false, noon_sec);
+  check(host.traffic_count() >= 2u && host.drivatar_count() >= 1u, "return to freeroam runs both initial spawn passes");
+
+  const drive::Vec3 destination{2.2, 0.0, 730.0};
+  const StackedRoadGround stacked_road;
+  host.repopulate(destination, {0.0, 0.0, 1.0}, stacked_road, noon_sec);
+  check(host.traffic_count() >= 2u && host.drivatar_count() >= 1u, "fast travel repopulates at the destination");
+  host.collect_minimap_markers(markers);
+  for (const auto& marker : markers) {
+    const double gap = std::hypot(marker.world_x - destination.x, marker.world_z - destination.z);
+    check(gap >= 40.0 && gap <= cfg.spawn_in + 5.0, "fast-travel actors spawn in the destination road annulus");
+  }
+  for (const auto& car : host.population()->cars())
+    check(std::fabs(car.position.y) < 0.01, "civilian traffic stays on the lower road deck");
+  for (const auto& car : host.festival()->cars())
+    check(std::fabs(car.position.y) < 0.01, "roaming Drivatars stay on the lower road deck");
 }
 
 }  // namespace

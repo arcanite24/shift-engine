@@ -213,6 +213,7 @@ class Population {
     next_rotation_ = s.next_rotation;
     next_overspawn_ = s.next_overspawn;
     junction_reservations_ = s.junction_reservations;
+    if (!s.started) within_at_ = {1e30, 0, 1e30};
   }
 
  private:

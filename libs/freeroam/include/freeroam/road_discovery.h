@@ -8,6 +8,7 @@
 #include <array>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -49,6 +50,7 @@ class RoadDiscovery {
   // Restores bitset from DriveSave or ForzaProfile CRoadDiscovery words.
   void load_words(uint32_t node_count, const std::vector<uint32_t>& words);
   void reset();
+  void rebase_after_teleport(double x, double z) { teleport_origin_ = std::array{x, z}; }
 
   // Marks drawn road nodes within `radius_m` of (car_x, car_z) as driven
   // (without prematurely marking far segment endpoints) and returns any
@@ -85,6 +87,7 @@ class RoadDiscovery {
   int discovered_roads_ = 0;
   size_t visited_node_count_ = 0;
   size_t visited_segment_count_ = 0;
+  std::optional<std::array<double, 2>> teleport_origin_;
 
   // Spatial grid over drawn road segments for fast per-frame updates.
   std::vector<DrawnSegment> segs_;

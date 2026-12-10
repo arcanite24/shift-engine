@@ -105,6 +105,7 @@ Fh2ChampionshipDef make_sisteron_citadel_championship_def(const Fh2Catalog& cata
     stg.name = kStageNames[i];
     stg.race_type = kStageTypes[i];
     stg.laps = kStageLaps[i];
+    if (stg.route_id != kStageRoutes[i]) stg.owt_vpath.clear();
     stg.route_id = kStageRoutes[i];
     if (stg.base_credits <= 0) stg.base_credits = 15000;
     if (stg.base_xp <= 0) stg.base_xp = 2500;
@@ -159,6 +160,7 @@ bool Fh2ChampionshipSession::start(const Fh2ChampionshipDef& def, const Fh2CarBu
 }
 
 void Fh2ChampionshipSession::cancel() {
+  def_ = {};
   active_ = false;
   stage_index_ = 0;
   stage_just_advanced_ = false;
@@ -182,11 +184,10 @@ bool Fh2ChampionshipSession::load_stage_route(const shift::vfs::VirtualFileSyste
   if (vfs) {
     std::vector<uint8_t> owt_bytes;
     bool found = false;
-    if (!stg->owt_vpath.empty() && vfs->read_file(stg->owt_vpath, owt_bytes)) {
-      found = true;
-    } else if (stg->route_id > 0) {
+    if (stg->route_id > 0) {
       found = race::read_owt_route(*vfs, stg->route_id, "anthem", "ribbon_00", owt_bytes);
     }
+    if (!found && !stg->owt_vpath.empty()) found = vfs->read_file(stg->owt_vpath, owt_bytes);
     if (found && !owt_bytes.empty()) {
       race::AiLineFile parsed;
       if (race::parse_owt(owt_bytes, parsed, error)) {
@@ -229,10 +230,16 @@ Fh2StagePayout Fh2ChampionshipSession::complete_current_stage(int player_place, 
       std::llround(static_cast<double>(stg->base_credits) * place_scale * std::max(1.0, credits_mult)));
   payout.xp = static_cast<int>(std::llround(static_cast<double>(stg->base_xp) * place_scale * std::max(1.0, xp_mult)));
 
-  // Build available places for the 7 AI drivers.
   std::vector<int> remaining_places;
   for (int p = 1; p <= static_cast<int>(standings_.size()); ++p) {
     if (p != clamped_place) remaining_places.push_back(p);
+  }
+  std::vector<int> rival_places(standings_.size() - 1u);
+  for (size_t i = 0; i < std::min(ai_places.size(), rival_places.size()); ++i) {
+    const auto place = std::ranges::find(remaining_places, ai_places[i]);
+    if (place == remaining_places.end()) continue;
+    rival_places[i] = *place;
+    remaining_places.erase(place);
   }
   for (auto& st : standings_) {
     if (st.is_player) {
@@ -241,10 +248,8 @@ Fh2StagePayout Fh2ChampionshipSession::complete_current_stage(int player_place, 
       if (clamped_place == 1) ++st.wins;
     } else {
       const size_t ai_cursor = st.racer_index - 1u;
-      int p = 2;
-      if (ai_cursor < ai_places.size() && ai_places[ai_cursor] >= 1) {
-        p = ai_places[ai_cursor];
-      } else if (!remaining_places.empty()) {
+      int p = rival_places[ai_cursor];
+      if (p == 0) {
         // Rotate AI consistency across stages so standings stay competitive.
         const size_t pick = (ai_cursor + stage_index_) % remaining_places.size();
         p = remaining_places[pick];
@@ -259,32 +264,21 @@ Fh2StagePayout Fh2ChampionshipSession::complete_current_stage(int player_place, 
   sort_standings();
   ++stage_index_;
   stage_just_advanced_ = true;
-  if (stage_index_ < def_.stages.size()) {
-    (void)load_stage_route(vfs, nullptr);
-  }
+  (void)load_stage_route(vfs, nullptr);
   return payout;
 }
 
 bool Fh2ChampionshipSession::advance_to_next_stage(const shift::vfs::VirtualFileSystem* vfs) {
-  if (!active_) return false;
-  if (stage_just_advanced_) {
-    stage_just_advanced_ = false;
-    if (stage_index_ >= def_.stages.size()) return false;
-    if (vfs && !has_owt_) {
-      (void)load_stage_route(vfs, nullptr);
-    }
-    return true;
-  }
+  if (!active_ || !stage_just_advanced_) return false;
+  stage_just_advanced_ = false;
   if (stage_index_ >= def_.stages.size()) return false;
-  ++stage_index_;
-  if (stage_index_ >= def_.stages.size()) return false;
-  (void)load_stage_route(vfs, nullptr);
+  if (vfs && !has_owt_) (void)load_stage_route(vfs, nullptr);
   return true;
 }
 
 Fh2ChampionshipOutcome Fh2ChampionshipSession::finalize(double credits_mult, double xp_mult) {
   Fh2ChampionshipOutcome out{};
-  if (!active_) return out;
+  if (!is_complete()) return out;
 
   sort_standings();
   out.finished = true;
@@ -435,15 +429,15 @@ bool Fh2RoadTripDirector::update_convoy(const traffic::P3& player_pos, Fh2Naviga
 
 void Fh2RoadTripDirector::record_championship_result(const Fh2ChampionshipOutcome& outcome) {
   if (!outcome.finished) return;
-  completed_championships_.insert(outcome.championship_id);
-  if (outcome.won) won_championships_.insert(outcome.championship_id);
+  const bool first_completion = completed_championships_.insert(outcome.championship_id).second;
+  const bool first_win = outcome.won && won_championships_.insert(outcome.championship_id).second;
 
   for (auto& hp : progress_) {
     if (hp.hub_id == outcome.hub_id) {
       hp.unlocked = true;
       hp.visited = true;
-      ++hp.championships_completed;
-      if (outcome.won) ++hp.championships_won;
+      if (first_completion) ++hp.championships_completed;
+      if (first_win) ++hp.championships_won;
       break;
     }
   }

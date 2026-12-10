@@ -15,12 +15,13 @@ struct RetailMixLevels {
   float player = kPlayerReference, opponent = 0.25f, tyre = 0.25f, wind = 1.0f, ambience = 1.0f,
         music = kMusicReference;
   float ambience_dynamic = 1.0f;
+  float driving_bed_gain = 1.0f;
   std::array<float, kBuses> countdown{};
   float speech_music = 0.3f, speech_engine = 0.7f, speech_fade = 0.2f;
 
   RetailMixLevels() { countdown.fill(1.0f); }
   void load(const std::filesystem::path& game_root);
-  float scale(Bus bus) const;
+  float scale(Bus bus, std::string_view gameplay = {}) const;
 };
 
 std::filesystem::path find_track_audio_bank(const std::filesystem::path& game_root, std::string_view track,

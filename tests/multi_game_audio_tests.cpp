@@ -933,53 +933,52 @@ void test_fh2_engine_bank_signature_scoring() {
 
 void test_retail_bed_settings() {
   const auto root = std::filesystem::temp_directory_path() / "shift_retail_bed_settings";
-  const auto track = root / "media/audio/tracks/Anthem";
-  std::filesystem::create_directories(track);
-  const auto bank = track / "AMB_Festival.fsb";
+  const auto bank = root / "media/audio/tracks/Anthem/AMB_Festival.fsb";
+  std::filesystem::create_directories(bank.parent_path());
   std::ofstream(bank).put('0');
   CHECK(audio::find_track_audio_bank(root, "Anthem", "AMB_Festival.fsb") == bank);
   CHECK(audio::find_track_audio_bank(root, "Anthem", "missing.fsb").empty());
   std::ofstream(root / "media/audio/AudioEngineConfig.xml")
       << R"xml(<AudioEngineConfig gameOpponentEngine="0.30" gameTire="0.20" gameCarWind="0.90"/>)xml";
+  using audio::Bus;
   audio::RetailMixLevels mix;
   mix.load(root);
-  CHECK(mix.scale(audio::Bus::kEngine) == 1.0f && mix.scale(audio::Bus::kOtherCars) == 0.30f);
-  CHECK(mix.scale(audio::Bus::kTyres) == 0.20f && mix.scale(audio::Bus::kWind) == 0.90f);
-  CHECK(mix.scale(audio::Bus::kAmbience) == 1.0f && mix.countdown[int(audio::Bus::kTyres)] == 1.0f);
+  CHECK(mix.scale(Bus::kEngine, "FreeRoam") == 1.0f && mix.scale(Bus::kOtherCars) == 0.30f);
+  CHECK(mix.scale(Bus::kTyres) == 0.20f && mix.scale(Bus::kWind) == 0.90f);
+  CHECK(mix.scale(Bus::kAmbience, "FreeRoam") == 1.0f && mix.countdown[int(Bus::kTyres)] == 1.0f);
+  mix.driving_bed_gain = 1.4f;
   float stereo[] = {1.0f, 1.0f};
-  const auto before = audio::apply_radio_duck(stereo, 1, 1.0f, true, {}, 100);
-  const auto after = audio::apply_radio_duck(stereo, 1, 0.30f, false, {}, 100);
-  CHECK(std::abs(before - 0.93f) < 1e-5f && std::abs(after - 0.314f) < 1e-5f);
-  using audio::Bus;
+  CHECK(std::abs(audio::apply_radio_duck(stereo, 1, 1.0f, true, {}, 100) - 0.93f) < 1e-5f);
+  CHECK(std::abs(audio::apply_radio_duck(stereo, 1, 0.30f, false, {}, 100) - 0.314f) < 1e-5f);
   audio::AudioEngine engine(48000);
   CHECK(engine.load_snapshot_matrix_xml(R"xml(<AudioMixerSnapshots>
-    <FreeRoam group="Gameplay"><GameMusic active="1" destvolume="1.0"/><FocusCar active="1" destvolume="0.35"/></FreeRoam>
-    <UIExterior group="Gameplay"><GameMusic active="1" destvolume="0.22"/><FocusCar active="1" destvolume="0.175"/></UIExterior>
-    <UIInterior group="Gameplay"><GameMusic active="1" destvolume="0.40"/><FocusCar active="1" destvolume="0"/></UIInterior>
-    <Race group="Gameplay"><GameMusic active="1" destvolume="1.0"/><FocusCar active="1" destvolume="0.35"/></Race>
-    <Loading group="Gameplay"><GameMusic active="1" destvolume="0.20"/><FocusCar active="1" destvolume="0"/></Loading>
+    <FreeRoam group="Gameplay"><GameMusic active="1" destvolume="1.0"/><FocusCar active="1" destvolume="0.35"/><AmbientStatic active="1" destvolume="1.0"/></FreeRoam>
+    <UIExterior group="Gameplay"><GameMusic active="1" destvolume="0.22"/><FocusCar active="1" destvolume="0.175"/><AmbientStatic active="1" destvolume="0.5"/></UIExterior>
+    <UIInterior group="Gameplay"><GameMusic active="1" destvolume="0.40"/><FocusCar active="1" destvolume="0"/><AmbientStatic active="1" destvolume="1.0"/></UIInterior>
+    <Race group="Gameplay"><GameMusic active="1" destvolume="1.0"/><FocusCar active="1" destvolume="0.35"/><AmbientStatic active="1" destvolume="1.0"/></Race>
+    <Loading group="Gameplay"><GameMusic active="1" destvolume="0.20"/><FocusCar active="1" destvolume="0"/><AmbientStatic active="1" destvolume="0"/></Loading>
   </AudioMixerSnapshots>)xml"));
   engine.set_master_dsp_config({.compressor_bypass = true, .saturator_bypass = true});
   engine.set_external_buses(
       [](void*, Bus bus, float* out, int frames) {
-        if (bus != Bus::kMusic) return false;
-        std::fill_n(out, 2 * frames, 0.2f);
+        if (bus != Bus::kMusic && bus != Bus::kAmbience) return false;
+        for (int i = 0; i < frames; ++i) out[2 * i + (bus == Bus::kAmbience)] = 0.2f;
         return true;
       },
       nullptr, &mix);
   engine.set_bus_level(Bus::kMusic, 0.5f);
   engine.set_master_volume(0.5f);
-  float samples[4096 * 2]{};
-  constexpr std::tuple<const char*, float, float> snapshots[] = {{"FreeRoam", 0.35f, 1.0f},
-                                                                 {"UIExterior", 0.175f, 0.22f},
-                                                                 {"UIInterior", 0.0f, 0.40f},
-                                                                 {"Race", 0.35f, 1.0f},
-                                                                 {"Loading", 0.0f, 0.20f}};
-  for (const auto& [name, focus_gain, music_gain] : snapshots) {
+  constexpr std::tuple<const char*, float, float, float> snapshots[] = {{"FreeRoam", 0.49f, 1.0f, 1.4f},
+                                                                        {"UIExterior", 0.245f, 0.22f, 0.7f},
+                                                                        {"UIInterior", 0.0f, 0.40f, 1.0f},
+                                                                        {"Race", 0.49f, 1.0f, 1.4f},
+                                                                        {"Loading", 0.0f, 0.20f, 0.0f}};
+  for (float samples[4096 * 2]{}; const auto& [name, focus_gain, music_gain, ambient_gain] : snapshots) {
     engine.activate_matrix_snapshot(name);
     for (int i = 0; i < 4; ++i) engine.render_offline(samples, 4096);
-    CHECK(engine.matrix_bus_gain(Bus::kEngine) * mix.scale(Bus::kEngine) == focus_gain);
-    CHECK(std::abs(samples[8191] - 0.2f * 0.5f * 0.5f * music_gain) < 1e-5f);
+    CHECK(std::abs(engine.matrix_bus_gain(Bus::kEngine) * mix.scale(Bus::kEngine, name) - focus_gain) < 1e-5f);
+    CHECK(std::abs(samples[8190] - 0.05f * music_gain) < 1e-5f);
+    CHECK(std::abs(samples[8191] - 0.1f * ambient_gain) < 1e-5f);
   }
   std::filesystem::remove_all(root);
 }

@@ -923,7 +923,7 @@
       "max_nesting": 7
     },
     "libs/freeroam/src/festival_ai.cpp": {
-      "max_loc": 1477,
+      "max_loc": 1475,
       "max_func_loc": 482,
       "max_capture_lambda_loc": 107
     },
@@ -1006,8 +1006,8 @@
       "max_capture_lambda_loc": 50
     },
     "libs/race/src/race_director.cpp": {
-      "max_loc": 1216,
-      "max_func_loc": 188,
+      "max_loc": 1215,
+      "max_func_loc": 186,
       "max_capture_lambda_loc": 53
     },
     "libs/race/src/racing_line_provider.cpp": {
@@ -1127,7 +1127,7 @@
     },
     "libs/traffic/src/population.cpp": {
       "max_loc": 1350,
-      "max_func_loc": 262,
+      "max_func_loc": 260,
       "max_capture_lambda_loc": 32
     },
     "libs/traffic/src/scripted.cpp": {
@@ -1365,7 +1365,7 @@
       "max_nesting": 6
     },
     "tests/multi_game_audio_tests.cpp": {
-      "max_loc": 1009,
+      "max_loc": 1008,
       "relative_includes": 1
     },
     "tests/multi_game_camera_controls_tests.cpp": {

@@ -42,25 +42,25 @@ SpeedGate make_gate(const std::array<double, 3>& l, const std::array<double, 3>&
 // gate segment (left -> right) padded by `pad` m on each side so cars on wide
 // verges still trigger cleanly. When `car_y` is finite, requires |dy| <= 6 m
 // so overpasses/underpasses do not trigger gates on another deck.
-bool crossed_gate(double x0, double z0, double x1, double z1, const SpeedGate& gate, double pad = 4.5,
-                  double car_y = std::numeric_limits<double>::quiet_NaN()) {
-  if (std::isfinite(car_y) && std::fabs(car_y - gate.center[1]) > 6.0) return false;
+double gate_crossing_fraction(double x0, double z0, double x1, double z1, const SpeedGate& gate, double car_y) {
+  if (std::isfinite(car_y) && std::fabs(car_y - gate.center[1]) > 6.0) return -1.0;
   const double gx = gate.right[0] - gate.left[0];
   const double gz = gate.right[2] - gate.left[2];
   const double gl = std::hypot(gx, gz);
-  if (gl < 0.5) return false;
+  if (gl < 0.5) return -1.0;
   const double ux = gx / gl, uz = gz / gl;
+  constexpr double pad = 4.5;
   const double ax = gate.left[0] - ux * pad, az = gate.left[2] - uz * pad;
   const double bx = gate.right[0] + ux * pad, bz = gate.right[2] + uz * pad;
 
   const double rx = x1 - x0, rz = z1 - z0;
   const double sx = bx - ax, sz = bz - az;
   const double denom = rx * sz - rz * sx;
-  if (std::fabs(denom) < 1e-9) return false;
+  if (std::fabs(denom) < 1e-9) return -1.0;
   const double qpx = ax - x0, qpz = az - z0;
   const double t = (qpx * sz - qpz * sx) / denom;
   const double u = (qpx * rz - qpz * rx) / denom;
-  return t >= 0.0 && t <= 1.0 && u >= 0.0 && u <= 1.0;
+  return t > 0.0 && t <= 1.0 && u >= 0.0 && u <= 1.0 ? t : -1.0;
 }
 
 std::string resolve_str(const fh1::StringTable* tbl, std::string_view key) {
@@ -397,6 +397,12 @@ void SpeedActivityTracker::cancel_active() {
   zone_off_road_t_ = 0.0;
 }
 
+void SpeedActivityTracker::rebase_after_teleport(double x, double z) {
+  cancel_active();
+  teleport_origin_ = std::array{x, z};
+  banner_at_ = flash_at_ = abort_at_ = -1e9;
+}
+
 void SpeedActivityTracker::note_abort(const SpeedZoneDef& z, double time) {
   abort_title_ = display_label_for(z);
   abort_speed_ = zone_elapsed_ > 0.05 ? (zone_corridor_progress_ / zone_elapsed_) * kMsToMph : 0.0;
@@ -411,6 +417,7 @@ void SpeedActivityTracker::set_off_road(bool off_road) {
 void SpeedActivityTracker::reset_session_clock() {
   trap_cd_.clear();
   zone_cd_.clear();
+  teleport_origin_.reset();
   cancel_active();
   off_road_ = false;
   banner_title_.clear();
@@ -421,46 +428,45 @@ void SpeedActivityTracker::reset_session_clock() {
 std::vector<SpeedActivityEvent> SpeedActivityTracker::step(double dt, double time, double x0, double z0, double x1,
                                                            double z1, double speed_mps, double car_y) {
   std::vector<SpeedActivityEvent> out;
-  if (dt <= 0.0) return out;
+  if (!(dt > 0.0) || !std::isfinite(dt) || !std::isfinite(speed_mps)) return out;
+  if (teleport_origin_) {
+    x0 = (*teleport_origin_)[0];
+    z0 = (*teleport_origin_)[1];
+    teleport_origin_.reset();
+  }
   const double mph = std::fabs(speed_mps) * kMsToMph;
   const bool moving_forward = speed_mps >= 0.0;
   const double dx_move = x1 - x0, dz_move = z1 - z0;
   const double moved = std::hypot(dx_move, dz_move);
-
-  // 1. Check Speed Traps (single gate crossing at >= minimumSpeed; allow reverse for 1000 Club reverse traps).
+  // Reverse crossings count for 1000 Club.
   for (const auto& t : data_.traps) {
     if (std::hypot(x1 - t.gate.center[0], z1 - t.gate.center[2]) > t.gate.width + 25.0) continue;
-    if (time < trap_cd_[t.id]) continue;
-    if (crossed_gate(x0, z0, x1, z1, t.gate, 4.5, car_y)) {
+    if (mph < t.min_speed_mph || time < trap_cd_[t.id]) continue;
+    if (gate_crossing_fraction(x0, z0, x1, z1, t.gate, car_y) > 0.0) {
       trap_cd_[t.id] = time + 8.0;
-      if (mph >= t.min_speed_mph) {
-        const double prev = best_trap_mph(t.id);
-        const bool pb = mph > prev + 0.05;
-        if (pb) best_traps_[t.id] = mph;
-        banner_is_zone_ = false;
-        banner_title_ = display_label_for(t);
-        banner_speed_ = mph;
-        banner_best_ = std::max(prev, mph);
-        banner_new_pb_ = pb;
-        banner_at_ = time;
-        flash_at_ = time;
-        out.push_back({SpeedActivityEvent::kTrapTriggered, t.id, banner_title_, mph, prev, pb, true});
-      }
+      const double prev = best_trap_mph(t.id);
+      const bool pb = mph > prev + 0.05;
+      if (pb) best_traps_[t.id] = mph;
+      banner_is_zone_ = false;
+      banner_title_ = display_label_for(t);
+      banner_speed_ = mph;
+      banner_best_ = std::max(prev, mph);
+      banner_new_pb_ = pb;
+      banner_at_ = flash_at_ = time;
+      out.push_back({SpeedActivityEvent::kTrapTriggered, t.id, banner_title_, mph, prev, pb, true});
     }
   }
 
-  // 2. Active Speed Zone progress / completion / cancellation.
   if (active_zone_idx_ >= 0 && size_t(active_zone_idx_) < data_.zones.size()) {
     const auto& z = data_.zones[size_t(active_zone_idx_)];
-    zone_elapsed_ += dt;
-    zone_dist_ += moved;
-    if (mph < 10.0) zone_slow_t_ += dt;
-    else zone_slow_t_ = 0.0;
-    if (off_road_) zone_off_road_t_ += dt;
-    else zone_off_road_t_ = 0.0;
-
     const SpeedGate& entry_gate = entry_gate_ == 1 ? z.gate1 : z.gate2;
     const SpeedGate& exit_gate = entry_gate_ == 1 ? z.gate2 : z.gate1;
+    const double exit_fraction = gate_crossing_fraction(x0, z0, x1, z1, exit_gate, car_y);
+    const double elapsed = dt * (exit_fraction > 0.0 ? exit_fraction : 1.0);
+    zone_elapsed_ += elapsed;
+    zone_dist_ += moved * (elapsed / dt);
+    zone_slow_t_ = mph < 10.0 ? zone_slow_t_ + elapsed : 0.0;
+    zone_off_road_t_ = off_road_ ? zone_off_road_t_ + elapsed : 0.0;
     const double d_mid = std::hypot(x1 - z.midpoint[0], z1 - z.midpoint[2]);
     const double span = std::hypot(z.gate2.center[0] - z.gate1.center[0], z.gate2.center[2] - z.gate1.center[2]);
     const double corridor_len = z.corridor_distance_m > 1.0 ? z.corridor_distance_m : span;
@@ -484,7 +490,7 @@ std::vector<SpeedActivityEvent> SpeedActivityTracker::step(double dt, double tim
       zone_cd_[z.id] = time + 3.0;
       note_abort(z, time);
       cancel_active();
-    } else if (zone_elapsed_ > 0.5 && crossed_gate(x0, z0, x1, z1, exit_gate, 4.5, car_y)) {
+    } else if (zone_elapsed_ > 0.5 && exit_fraction > 0.0) {
       // Score strictly against authored/road-path corridor length (clamped from gate geometry),
       // never raw zig-zag odometer distance.
       const double scored_dist = corridor_len > 1.0 ? corridor_len : zone_dist_;
@@ -502,15 +508,15 @@ std::vector<SpeedActivityEvent> SpeedActivityTracker::step(double dt, double tim
       zone_cd_[z.id] = time + 8.0;
       out.push_back({SpeedActivityEvent::kZoneCompleted, z.id, banner_title_, avg_mph, prev, pb, true});
       cancel_active();
-    } else if (zone_slow_t_ > 4.0 || zone_elapsed_ > 90.0 || d_mid > std::max(800.0, span * 1.5)) {
+    } else if (zone_slow_t_ > 4.0 || zone_elapsed_ > 90.0 || d_mid > std::max(800.0, span * 1.5) ||
+               gate_crossing_fraction(x0, z0, x1, z1, entry_gate, car_y) > 0.0) {
       out.push_back({SpeedActivityEvent::kZoneCancelled, z.id, display_label_for(z), 0.0, 0.0, false, false});
       note_abort(z, time);
       cancel_active();
     }
   } else {
-    // Check Speed Zone entry (either gate 1 or gate 2), requiring forward motion into the zone.
+    if (!moving_forward || moved < 1e-6 || mph < 15.0) return out;
     auto inward_entry_ok = [&](const SpeedZoneDef& z, int gate_num) -> bool {
-      if (!moving_forward || moved < 1e-6) return false;
       double ix = 0.0, iz = 0.0;
       if (z.has_inward_dirs) {
         const auto& d = (gate_num == 1) ? z.gate1_inward_dir : z.gate2_inward_dir;
@@ -532,18 +538,19 @@ std::vector<SpeedActivityEvent> SpeedActivityTracker::step(double dt, double tim
     for (size_t i = 0; i < data_.zones.size(); ++i) {
       const auto& z = data_.zones[i];
       if (time < zone_cd_[z.id]) continue;
+      const double f1 = gate_crossing_fraction(x0, z0, x1, z1, z.gate1, car_y);
+      const double f2 = gate_crossing_fraction(x0, z0, x1, z1, z.gate2, car_y);
       int hit_gate = 0;
-      if (std::hypot(x1 - z.gate1.center[0], z1 - z.gate1.center[2]) <= z.gate1.width + 25.0 &&
-          crossed_gate(x0, z0, x1, z1, z.gate1, 4.5, car_y) && inward_entry_ok(z, 1))
+      if (f1 > 0.0 && inward_entry_ok(z, 1))
         hit_gate = 1;
-      else if (std::hypot(x1 - z.gate2.center[0], z1 - z.gate2.center[2]) <= z.gate2.width + 25.0 &&
-               crossed_gate(x0, z0, x1, z1, z.gate2, 4.5, car_y) && inward_entry_ok(z, 2))
+      else if (f2 > 0.0 && inward_entry_ok(z, 2))
         hit_gate = 2;
-      if (hit_gate > 0 && mph >= 15.0) {
+      if (hit_gate != 0) {
+        const double remaining = 1.0 - (hit_gate == 1 ? f1 : f2);
         active_zone_idx_ = int(i);
         entry_gate_ = hit_gate;
-        zone_elapsed_ = 0.0;
-        zone_dist_ = 0.0;
+        zone_elapsed_ = dt * remaining;
+        zone_dist_ = moved * remaining;
         zone_corridor_progress_ = 0.0;
         zone_slow_t_ = 0.0;
         zone_off_road_t_ = 0.0;

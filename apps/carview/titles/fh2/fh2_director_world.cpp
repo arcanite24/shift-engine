@@ -19,6 +19,13 @@ namespace carview {
 using shift::core::lower_ascii;
 using shift::core::upper_ascii;
 
+static void reset_relocated_activities(shift::games::fh2::Fh2OpenWorldSession* session, const drive::Vec3& pos) {
+  if (!session) return;
+  (void)session->cancel_active_speed_zone();
+  if (auto* speed = session->collectibles().speed_tracker()) speed->rebase_after_teleport(pos.x, pos.z);
+  session->collectibles().road_discovery().rebase_after_teleport(pos.x, pos.z);
+}
+
 void Fh2SessionDirector::populate_speed_traps(GameSession& s) {
   speed_traps_.clear();
   if (s.showroom_mode || !fh2_session_) return;
@@ -235,23 +242,16 @@ bool Fh2SessionDirector::reload_world_or_hub(GameSession& s, std::string_view ta
   }
   size_t ntris = 0, ntex = 0;
   (void)s.sys.gpu_host.upload_world(*s.backend, s.mat_profile, nullptr, s.vfs, ntris, ntex, rerr);
-  s.current_hub_name = std::string(target_name);
-  s.track_label = s.default_world + " (" + s.current_hub_name + ")";
-
   const auto sp = s.backend->manifest().default_spawn;
   const double gy = sample_fh2_safe_road_ground_y(s.backend->collision(), double(sp[0]), double(sp[2]), double(sp[1]));
   s.sys.vehicles[0]->reset(drive::Vec3{double(sp[0]), gy + 0.18, double(sp[2])}, double(hhead));
   s.sys.vehicles[0]->settle_on_ground(*s.sys.ground);
   finalize_fh2_teleport_camera_and_state(s, fh2_session_.get(), audio_bridge_, target_name, /*play_audio_cue=*/false);
-  if (!s.showroom_mode && !s.sys.vehicles.empty()) {
-    repopulate_world_traffic_and_traps(s);
-    sync_ocean_and_post_zone(s, /*log_startup=*/true);
-  }
+  repopulate_world_traffic_and_traps(s);
   skill_chain_.clear_active_chain();
   car_meet_active_ = false;
   car_meet_cars_.clear();
   h2h_.cancel();
-  if (traffic_host_) traffic_host_->set_hidden_drivatar(-1);
   if (fh2_session_) {
     fh2_session_->leave_car_meet();
     populate_shell_career_events(s);
@@ -308,7 +308,7 @@ bool Fh2SessionDirector::fast_travel_to_world_pos(GameSession& s, double wx, dou
     }
   } else if (nav.ready() && !nav.roads().roads().empty()) {
     const auto& roads = nav.roads();
-    const auto hit = roads.nearest(wx, wz, /*drivable_only=*/false, /*max_dist=*/2500.0);
+    const auto hit = roads.nearest(wx, wz, /*drivable_only=*/true, /*max_dist=*/2500.0);
     if (hit.road >= 0) {
       std::array<double, 2> tan{0.0, 1.0};
       const traffic::P3 pt = roads.point_at(hit.road, hit.s, nullptr, &tan);
@@ -363,7 +363,6 @@ bool Fh2SessionDirector::fast_travel_to_world_pos(GameSession& s, double wx, dou
   car_meet_active_ = false;
   car_meet_cars_.clear();
   h2h_.cancel();
-  if (traffic_host_) traffic_host_->set_hidden_drivatar(-1);
   showdown_.active = false;
   fh2_session_->leave_car_meet();
   map_waypoint_active_ = false;
@@ -528,7 +527,7 @@ void Fh2SessionDirector::teleport_to_coastal_spawn(GameSession& s) {
     }
   }
   const drive::Vec3 p0 = s.sys.vehicles[0]->position();
-  // Retail FH2 keeps the Castelletto waterfront clear of oncoming traffic and speed-trap arches during arrival.
+  reset_relocated_activities(fh2_session_.get(), p0);
   if (traffic_host_) traffic_host_->clear_agents();
   speed_traps_.clear();
   board_debris_.clear();
@@ -544,11 +543,10 @@ void Fh2SessionDirector::teleport_to_coastal_spawn(GameSession& s) {
 void Fh2SessionDirector::repopulate_world_traffic_and_traps(GameSession& s) {
   if (s.showroom_mode || s.sys.vehicles.empty()) return;
   const drive::Vec3 p0 = s.sys.vehicles[0]->position();
+  reset_relocated_activities(fh2_session_.get(), p0);
   const drive::Vec3 f0 = drive::rotate(s.sys.vehicles[0]->orientation(), {0.0, 0.0, 1.0});
-  if (traffic_host_) {
-    const double tod_sec = s.has_tod ? s.tod_clock.tod_sec : (s.cfg->hour * 3600.0);
-    traffic_host_->repopulate(p0, f0, *s.sys.ground, tod_sec);
-  }
+  if (traffic_host_)
+    traffic_host_->repopulate(p0, f0, *s.sys.ground, s.has_tod ? s.tod_clock.tod_sec : s.cfg->hour * 3600.0);
   populate_speed_traps(s);
   board_debris_.clear();
   sync_ocean_and_post_zone(s, /*log_startup=*/false);
@@ -566,7 +564,7 @@ void Fh2SessionDirector::teleport_to_festival_point(GameSession& s, const std::a
     manifest.default_heading_rad = float(heading_rad);
     std::string rerr;
     if (ow->open_from_vfs(s.vfs, manifest, target_pos[0], target_pos[2], 500.0, &rerr)) {
-      s.sys.renderer.wait_idle();
+      drain_fh2_async_world_for_teleport(s);
       world::AnimatedWorldSystem::clear_last_ground(nullptr);
       s.backend = std::move(ow);
       s.uploaded_world_gen = s.backend->visual_generation();
@@ -590,6 +588,7 @@ void Fh2SessionDirector::teleport_to_festival_point(GameSession& s, const std::a
   arrival_handoff_elapsed_s_ = 0.0;
   s.sys.cam_rig.reset_smoothing(*s.sys.vehicles[0]);
   if (is_autoshow_stage) {
+    reset_relocated_activities(fh2_session_.get(), s.sys.vehicles[0]->position());
     if (traffic_host_) traffic_host_->clear_agents();
     speed_traps_.clear();
     board_debris_.clear();

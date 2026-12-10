@@ -166,11 +166,17 @@ void OpenWorldTrafficHost::sync_available_models() {
 }
 
 bool OpenWorldTrafficHost::sample_ground_height(double x, double z, double y_hint, double& out_y) const {
-  if (!active_ground_) return false;
+  if (!active_ground_ || !std::isfinite(y_hint)) return false;
   drive::Hit h{};
-  if (!active_ground_->raycast({x, y_hint + 4.0, z}, {0.0, -1.0, 0.0}, 12.0, h)) return false;
-  out_y = y_hint + 4.0 - h.distance;
-  return true;
+  // Probe the authored deck before widening the search to nearby geometry.
+  for (const double above : {1.0, 4.0}) {
+    if (active_ground_->raycast({x, y_hint + above, z}, {0.0, -1.0, 0.0}, above + 8.0, h) && h.normal.y > 0.25 &&
+        std::isfinite(h.distance)) {
+      out_y = y_hint + above - h.distance;
+      return true;
+    }
+  }
+  return false;
 }
 
 const drive::CarParams* OpenWorldTrafficHost::lookup_model_params(int64_t model_id) const {
@@ -211,17 +217,10 @@ const TrafficModelSlot* OpenWorldTrafficHost::resolve_drivatar_slot(const freero
 }
 
 void OpenWorldTrafficHost::clear_agents() {
-  if (population_) {
-    auto snap = population_->snapshot();
-    snap.cars.clear();
-    snap.junction_reservations.clear();
-    population_->restore(snap);
-  }
+  if (population_) population_->restore({});
   if (bodies_) bodies_->restore({});
-  if (festival_) {
-    if (festival_->h2h_active()) festival_->cancel_head_to_head();
-    festival_->restore_rewind({});
-  }
+  if (festival_) festival_->restore_rewind({});
+  hidden_drivatar_id_ = -1;
   before_traffic_.clear();
   before_drivatars_.clear();
   traffic_lamps_.clear();
@@ -436,8 +435,8 @@ void OpenWorldTrafficHost::publish_camera_obbs(const drive::Vec3& player_pos,
   }
   drive::set_camera_vehicle_obbs(drive::CameraObstacleSource::kTraffic, std::move(traffic_obbs));
 
-  if (festival_ && hidden_drivatar_id_ >= 0) {
-    std::vector<drive::CameraVehicleObb> fest_obbs;
+  std::vector<drive::CameraVehicleObb> fest_obbs;
+  if (festival_) {
     for (const auto& fc : festival_->cars()) {
       if (fc.ghosted() || is_drivatar_hidden(fc.id)) continue;
       const double dx = fc.position.x - player_pos.x, dz = fc.position.z - player_pos.z;
@@ -454,8 +453,8 @@ void OpenWorldTrafficHost::publish_camera_obbs(const drive::Vec3& player_pos,
       obb.center = {fc.position.x + ay.x * 0.72, fc.position.y + ay.y * 0.72, fc.position.z + ay.z * 0.72};
       fest_obbs.push_back(obb);
     }
-    drive::set_camera_vehicle_obbs(drive::CameraObstacleSource::kFestivalAi, std::move(fest_obbs));
   }
+  drive::set_camera_vehicle_obbs(drive::CameraObstacleSource::kFestivalAi, std::move(fest_obbs));
 
   std::vector<drive::CameraVehicleObb> race_obbs;
   race_obbs.reserve(race_obs.size());

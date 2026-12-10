@@ -203,6 +203,28 @@ void timed() {
   CHECK(screen_name(S::kEncounterIntro) == "encounter_intro");
 }
 
+void quit_clears_pending_race_flow() {
+  Flow flow;
+  flow.start(pre_steps(PreFacts{}));
+  CHECK(flow.update(2.0));
+  CHECK(flow.screen() == S::kGridMenu);
+
+  PostFacts quit{};
+  quit.quit = true;
+  quit.credits = 5000;
+  flow.start(post_steps(quit));
+  CHECK(flow.screen() == S::kBlackOut);
+  CHECK(flow.update(timing::kBlackFade + timing::kBlackHold + 0.01));
+  CHECK(flow.screen() == S::kDone);
+  flow.stop();
+  CHECK(!flow.active());
+  CHECK(flow.steps().empty());
+  CHECK(flow.elapsed() == 0.0);
+  flow.start(pre_steps(PreFacts{}));
+  CHECK(flow.screen() == S::kTitleCard);
+  CHECK(flow.elapsed() == 0.0);
+}
+
 void disc_ticket_strings() {
   const char* root_env = std::getenv("SHIFT_GAME_ROOT");
   if (!root_env || !*root_env) return;
@@ -410,6 +432,7 @@ int main() {
   post_race();
   entry();
   timed();
+  quit_clears_pending_race_flow();
   disc_ticket_strings();
   nemesis_grid_placement();
   missed_checkpoint_hairpin_and_fade();

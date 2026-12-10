@@ -243,6 +243,7 @@ struct AiDriverProfile {
   double class_pace_scale = 1.0;  // scales target speed smoothly by class tier (e.g. LMP1 1.05x vs GT2 0.78x)
   bool yield_under_blue_flag = true;
   bool rubberband_enabled = true;
+  bool hold_grid_lane = false;  // preferred_lane is measured from the road centre
 };
 
 struct BlueFlagTelemetry {

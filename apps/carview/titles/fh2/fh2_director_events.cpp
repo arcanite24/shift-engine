@@ -9,6 +9,7 @@
 #include "runtime/game_session.h"
 #include "runtime/open_world_traffic_host.h"
 #include "shift/core/string_utils.h"
+#include "titles/fh2/fh2_freeroam_activities.h"
 #include "titles/fh2/fh2_gps_checkpoints.h"
 #include "wave_d_physics_bridge.h"
 
@@ -29,40 +30,6 @@ static constexpr std::array<std::array<float, 3>, 8> kFh2GridPaints{{
     {0.22f, 0.24f, 0.28f},
     {0.58f, 0.14f, 0.76f},
 }};
-
-bool probe_closest_owt_from_vfs(const shift::vfs::VirtualFileSystem& vfs, const world::IWorldBackend& backend,
-                                const drive::Vec3& p0, race::AiLineFile& out_line, std::string& out_source) {
-  shift::vfs::StreamingZipArchive owt_zip;
-  if (!owt_zip.open(vfs, "media/aiopenworld.zip", nullptr)) return false;
-  const auto members = owt_zip.list_members_with_suffix(".owt");
-  const race::GroundHeightSampler sampler = [&](double x, double z, double& hy) {
-    return backend.collision().sample_height(x, z, hy);
-  };
-  double best_dist = 1e30;
-  std::string best_member;
-  race::AiLineFile best_cand;
-  const size_t scan_limit = std::min<size_t>(members.size(), 64u);
-  const size_t stride = std::max<size_t>(1u, members.size() / std::max<size_t>(1u, scan_limit));
-  std::vector<uint8_t> bytes;
-  for (size_t mi = 0; mi < members.size(); mi += stride) {
-    bytes.clear();
-    if (!owt_zip.read_member(members[mi], bytes, nullptr)) continue;
-    race::AiLineFile parsed{};
-    if (!race::parse_owt(bytes, parsed, nullptr) || parsed.points.size() < 16u) continue;
-    if (race::centre_length(parsed) < 260.0) continue;
-    const auto& spt = parsed.points.front();
-    const double d = std::hypot(double(spt.x) - p0.x, double(spt.z) - p0.z);
-    if (d < best_dist && race::validate_and_ground_owt(sampler, p0.x, p0.z, parsed, 480.0)) {
-      best_dist = d;
-      best_member = members[mi];
-      best_cand = std::move(parsed);
-    }
-  }
-  if (best_cand.points.empty()) return false;
-  out_line = std::move(best_cand);
-  out_source = std::move(best_member);
-  return true;
-}
 
 void build_nav_fallback_owt(const world::IWorldBackend& backend, const traffic::Roads* roads_ptr, const drive::Vec3& p0,
                             double h0, race::AiLineFile& out_line, std::string& out_source) {
@@ -99,31 +66,61 @@ void build_nav_fallback_owt(const world::IWorldBackend& backend, const traffic::
 
 void Fh2SessionDirector::ensure_race_ai_grid(GameSession& s, size_t desired_total_cars) {
   if (s.showroom_mode || s.sys.vehicles.empty()) return;
-  const size_t target_cars = std::clamp<size_t>(desired_total_cars, s.sys.vehicles.size(), 8u);
+  const size_t target_cars = std::min<size_t>(desired_total_cars, 8u);
   if (s.sys.vehicles.size() >= target_cars) {
     s.total_cars = s.sys.vehicles.size();
     if (s.sys.field_fx.size() < s.total_cars) s.sys.field_fx.resize(s.total_cars);
     return;
   }
 
-  std::vector<std::pair<size_t, std::string>> loaded_pool;
-  auto add_pool_entry = [&](size_t aidx, std::string_view media) {
-    for (const auto& ex : loaded_pool) {
-      if (ex.first == aidx) return;
+  const auto& catalog = fh2_session_->catalog();
+  const auto* bucket = catalog.find_bucket(fh2_session_->championship().definition().car_bucket_id);
+  if (!race_ui_flow_.division_name.empty() && race_ui_flow_.phase == Fh2RaceFlowPhase::kSavingLoading) {
+    for (const auto& candidate : catalog.car_buckets) {
+      if (shift::core::iequals_ascii(s.resolve_localized_text(candidate.name, candidate.name),
+                                     race_ui_flow_.division_name)) {
+        bucket = &candidate;
+        break;
+      }
     }
-    loaded_pool.emplace_back(aidx, media.empty() ? s.car_stats.media_name : std::string(media));
+  }
+  std::vector<std::pair<size_t, std::string>> loaded_pool;
+  const auto matches_bucket = [&](const shift::catalog::CatalogCar& car) {
+    if (!bucket) return true;
+    const auto* division = catalog.find_car_division(car.id);
+    const int64_t selected_division = bucket->is_division() ? bucket->id : bucket->parent_bucket_id;
+    if (division && division->id != selected_division) return false;
+    if (!division && !catalog.car_bucket_ids.empty()) return false;
+    return shift::games::fh2::check_car_bucket_eligibility(*bucket, build_eligibility_for_car(&car));
+  };
+  auto add_pool_entry = [&](size_t aidx, std::string_view media) {
+    if (media.empty()) return;
+    if (bucket && s.catalog) {
+      const auto* car = s.catalog->find_car_by_media(media);
+      if (!car || !matches_bucket(*car)) return;
+    }
+    if (std::ranges::none_of(loaded_pool, [aidx](const auto& entry) { return entry.first == aidx; }))
+      loaded_pool.emplace_back(aidx, media);
   };
   for (size_t di = 0; di < drivatar_asset_indices_.size(); ++di) {
     add_pool_entry(drivatar_asset_indices_[di],
                    di < drivatar_asset_media_.size() ? drivatar_asset_media_[di] : s.car_stats.media_name);
   }
-  // Prefer high-LOD performance cars (drivatars + player model in distinct OEM paints) over
-  // low-LOD traffic models (e.g. traffic AUD_S4_04) on championship starting grids.
   add_pool_entry(s.player_asset_idx, s.car_stats.media_name);
-
-  const drive::Vec3 p0 = s.sys.vehicles[0]->position();
-  const drive::Vec3 f0 = drive::rotate(s.sys.vehicles[0]->orientation(), {0.0, 0.0, 1.0});
-  const double h0 = std::atan2(f0.x, f0.z);
+  if (loaded_pool.empty() && bucket && s.catalog) {
+    for (const auto& car : s.catalog->cars()) {
+      if (!car.drivable || !matches_bucket(car)) continue;
+      LoadedCarStats stats{};
+      size_t asset_idx = 0;
+      std::string err;
+      if (!s.sys.gpu_host.load_and_upload_car(s.vfs, *s.catalog, car.media_name, s.default_car, s.mat_profile, stats,
+                                              asset_idx, err))
+        continue;
+      add_pool_entry(asset_idx, stats.media_name);
+      if (!loaded_pool.empty()) break;
+    }
+  }
+  if (loaded_pool.empty()) loaded_pool.emplace_back(s.player_asset_idx, s.car_stats.media_name);
 
   while (s.sys.vehicles.size() < target_cars) {
     const size_t i = s.sys.vehicles.size();
@@ -143,40 +140,15 @@ void Fh2SessionDirector::ensure_race_ai_grid(GameSession& s, size_t desired_tota
     s.sys.car_offroad_power.push_back(rdet.offroad_power);
     s.sys.car_sim_damage.push_back(drive::Vehicle::DamageMods{});
 
-    auto veh = std::make_unique<drive::Vehicle>(rival_params);
-    const double sx = p0.x + ((i % 2u == 0u) ? -2.0 : 2.0);
-    const double sz = p0.z + double(i) * 6.5;
-    double gy = p0.y;
-    (void)s.backend->collision().sample_height(sx, sz, gy);
-    veh->reset(drive::Vec3{sx, gy + 0.18, sz}, h0);
-    veh->settle_on_ground(*s.sys.ground);
-    s.sys.vehicles.push_back(std::move(veh));
+    s.sys.vehicles.push_back(std::make_unique<drive::Vehicle>(rival_params));
 
     drive::ConsumablesState cs{};
-    drive::init_consumables(cs, rival_params, s.sys.tuning, 55.0);
     s.sys.consumables.push_back(cs);
     s.sys.pit_ctrls.push_back(drive::PitStopController{});
     s.sys.field_fx.push_back(VehicleVisualEffectsState{});
-
-    if (s.sys.racing_line) {
-      race::AiDriverProfile prof{};
-      prof.skill = std::clamp(0.84 + double(i % 4) * 0.04, 0.78, 0.98);
-      prof.preferred_lane = (i % 2 == 0) ? -0.22 : 0.22;
-      auto brain = std::make_unique<race::UnifiedSplineAiBrain>(*s.sys.racing_line, prof);
-      brain->configure_for_vehicle(s.sys.vehicles.back()->params());
-      s.sys.brains.push_back(std::move(brain));
-    }
   }
 
   s.total_cars = s.sys.vehicles.size();
-  if (s.sys.racing_line) {
-    race::RaceRulesConfig rcfg{};
-    rcfg.mode =
-        s.sys.racing_line->is_closed_circuit() ? race::RaceModeKind::kCircuitRace : race::RaceModeKind::kPointToPoint;
-    rcfg.total_laps = s.sys.racing_line->is_closed_circuit() ? 3u : 1u;
-    s.sys.director.configure(*s.sys.racing_line, rcfg, s.total_cars);
-    configure_race_director_checkpoints(s.sys.director, *s.sys.racing_line, /*is_cross_country=*/false);
-  }
   std::printf("[FH2] dynamic-ai-grid: spawned championship field -> total_cars=%zu (pool=%zu loaded models)\n",
               s.total_cars, loaded_pool.size());
 }
@@ -191,6 +163,8 @@ shift::games::fh2::Fh2CarEligibilityInput Fh2SessionDirector::build_eligibility_
     elig.props.value = (cc->base_cost > 0) ? uint32_t(cc->base_cost) : 0u;
     elig.props.make = (cc->make_id > 0) ? uint16_t(cc->make_id) : 0u;
     elig.props.drive_type = (cc->drive_type_id > 0) ? uint8_t(cc->drive_type_id) : 0u;
+    elig.props.region = (cc->region_id > 0) ? uint8_t(cc->region_id) : 0u;
+    elig.props.country = (cc->country_id > 0) ? uint8_t(cc->country_id) : 0u;
   } else {
     elig.pi = 750;
     elig.class_id = 4;
@@ -199,33 +173,35 @@ shift::games::fh2::Fh2CarEligibilityInput Fh2SessionDirector::build_eligibility_
 }
 
 bool Fh2SessionDirector::setup_championship_route(GameSession& s) {
-  if (s.showroom_mode || s.sys.vehicles.empty()) return false;
-  const drive::Vec3 p0 = s.sys.vehicles[0]->position();
+  if (s.showroom_mode || !s.backend || !fh2_session_ || s.sys.vehicles.empty()) return false;
+  auto& championship = fh2_session_->championship();
+  const auto* stage = championship.current_stage();
+  if (!stage || (stage->route_id > 0 && !championship.has_owt_route())) {
+    abort_race_to_freeroam(s);
+    return false;
+  }
+  drive::Vec3 p0 = s.sys.vehicles[0]->position();
   const drive::Vec3 f0 = drive::rotate(s.sys.vehicles[0]->orientation(), {0.0, 0.0, 1.0});
   const double h0 = std::atan2(f0.x, f0.z);
   const race::GroundHeightSampler sampler = [&](double x, double z, double& hy) {
     return s.backend->collision().sample_height(x, z, hy);
   };
 
-  int target_route = 0;
-  int stg_laps = 3;
-  if (fh2_session_ && fh2_session_->championship().is_active()) {
-    auto& championship = fh2_session_->championship();
-    if (s.catalog && championship.current_stage_index() == 0)
-      championship.set_rival_names(race::load_freeroam_ai_player_names(
-          s.catalog->visual_database(), [&s](const std::string& raw) { return s.resolve_localized_text(raw, {}); }));
-    if (const auto* stg = championship.current_stage()) {
-      if (stg->route_id > 0) target_route = stg->route_id;
-      if (stg->laps > 0) stg_laps = stg->laps;
-    }
+  const int target_route = std::max(0, stage->route_id);
+  if (s.catalog && championship.current_stage_index() == 0)
+    championship.set_rival_names(race::load_freeroam_ai_player_names(
+        s.catalog->visual_database(), [&s](const std::string& raw) { return s.resolve_localized_text(raw, {}); }));
+  if (championship.has_owt_route() && !championship.active_owt().points.empty()) {
+    const auto& start = championship.active_owt().points.front();
+    p0 = {start.x, start.y, start.z};
+  }
+  race::Route route_xml{};
+  if (race::load_route(s.vfs, target_route, route_xml, "Anthem", "Ribbon_00")) {
+    if (const auto* pole = route_xml.find("start_location_00")) p0 = {pole->x, pole->y, pole->z};
   }
   if (s.smash_world_loaded) s.smash_world.set_active_route(target_route);
-  if (s.backend && s.backend->active_route() != target_route) {
-    const drive::Ground* pending_g = nullptr;
-    bool swapped = false;
-    (void)s.sys.gpu_host.poll_async_world_stream(pending_g, &swapped);
-    if (pending_g) s.sys.ground = pending_g;
-    s.sys.renderer.wait_idle();
+  if (s.backend->active_route() != target_route) {
+    drain_fh2_async_world_for_teleport(s);
     s.backend->set_active_route(target_route);
     if (s.backend->update_streaming(p0.x, p0.z, 500.0)) {
       if (const drive::Ground* cg = s.backend->collision().ground()) s.sys.ground = cg;
@@ -238,22 +214,24 @@ bool Fh2SessionDirector::setup_championship_route(GameSession& s) {
 
   race::AiLineFile chosen_line{};
   std::string route_source;
-  if (fh2_session_ && fh2_session_->championship().has_owt_route()) {
-    race::AiLineFile cand = fh2_session_->championship().active_owt();
-    if (race::validate_and_ground_owt(sampler, p0.x, p0.z, cand, 600.0)) {
+  if (championship.has_owt_route()) {
+    race::AiLineFile cand = championship.active_owt();
+    if (race::validate_and_ground_owt(sampler, p0.x, p0.z, cand, 0.0)) {
       chosen_line = std::move(cand);
       route_source = "championship_owt";
     }
   }
-  if (chosen_line.points.empty()) (void)probe_closest_owt_from_vfs(s.vfs, *s.backend, p0, chosen_line, route_source);
-  if (chosen_line.points.empty()) {
+  if (target_route == 0 && chosen_line.points.empty()) {
     const traffic::Roads* roads_ptr =
         (fh2_session_ && fh2_session_->navigation().ready() && !fh2_session_->navigation().roads().roads().empty())
             ? &fh2_session_->navigation().roads()
             : nullptr;
     build_nav_fallback_owt(*s.backend, roads_ptr, p0, h0, chosen_line, route_source);
   }
-  if (chosen_line.points.size() < 4u) return false;
+  if (chosen_line.points.size() < 4u) {
+    abort_race_to_freeroam(s);
+    return false;
+  }
 
   s.sys.owt_provider = std::make_unique<race::OwtRacingLineProvider>(std::move(chosen_line));
   s.sys.racing_line = s.sys.owt_provider.get();
@@ -261,25 +239,16 @@ bool Fh2SessionDirector::setup_championship_route(GameSession& s) {
   race::RaceRulesConfig rcfg{};
   rcfg.mode =
       s.sys.racing_line->is_closed_circuit() ? race::RaceModeKind::kCircuitRace : race::RaceModeKind::kPointToPoint;
-  rcfg.total_laps = s.sys.racing_line->is_closed_circuit() ? uint32_t(std::clamp(stg_laps, 1, 10)) : 1u;
+  rcfg.total_laps = s.sys.racing_line->is_closed_circuit() ? uint32_t(std::clamp(stage->laps, 1, 10)) : 1u;
   s.sys.director.configure(*s.sys.racing_line, rcfg, s.total_cars);
-  bool is_cc_route = false;
-  if (fh2_session_ && fh2_session_->championship().is_active()) {
-    const auto& ch = fh2_session_->championship();
-    const std::string rname =
-        lower_ascii(ch.definition().name + " " + (ch.current_stage() ? ch.current_stage()->name : std::string()));
-    is_cc_route = (rname.find("cross") != std::string::npos || rname.find("country") != std::string::npos ||
-                   rname.find("offroad") != std::string::npos || rname.find("rally") != std::string::npos);
-  }
-  configure_race_director_checkpoints(s.sys.director, *s.sys.racing_line, is_cc_route);
+  const bool is_cc_route = championship.current_race_type() == shift::games::fh2::Fh2RaceType::kCrossCountry;
+  auto gates = race::RaceDirector::build_checkpoint_gates_from_spline(
+      s.sys.racing_line->ai_line().points, 250.0, is_cc_route ? 24.0 : 16.0, s.sys.racing_line->is_closed_circuit());
+  if (!gates.empty()) race::align_finish_checkpoint(route_xml, gates.back());
+  s.sys.director.set_checkpoint_gates(std::move(gates));
 
-  race::Route route_xml{};
-  has_race_start_line_ = false;
-  s.sys.grid.clear();
-  if (race::load_route(s.vfs, target_route, route_xml, "Anthem", "Ribbon_00")) {
-    has_race_start_line_ = race::extract_route_start_line(route_xml, race_start_line_pos_, race_start_line_dir_);
-    s.sys.grid = race::build_grid_from_route_slots(route_xml, s.total_cars, s.total_cars - 1u);
-  }
+  has_race_start_line_ = race::extract_route_start_line(route_xml, race_start_line_pos_, race_start_line_dir_);
+  s.sys.grid = race::build_grid_from_route_slots(route_xml, s.total_cars, s.total_cars - 1u);
   if (s.sys.grid.size() < s.total_cars) {
     s.sys.grid = s.sys.director.build_starting_grid(s.total_cars, /*row_spacing_m=*/7.5, /*lateral_offset_m=*/2.0);
     if (!s.sys.grid.empty()) std::rotate(s.sys.grid.begin(), s.sys.grid.end() - 1, s.sys.grid.end());
@@ -296,14 +265,24 @@ bool Fh2SessionDirector::setup_championship_route(GameSession& s) {
     drive::init_consumables(s.sys.consumables[i], s.sys.vehicles[i]->params(), s.sys.tuning, 55.0);
     s.sys.pit_ctrls[i] = drive::PitStopController{};
     race::AiDriverProfile prof{};
-    prof.skill = (i == 0) ? 0.96 : std::clamp(0.84 + double(i % 4) * 0.04, 0.78, 0.98);
+    prof.skill = 0.94;
     prof.preferred_lane = race::grid_lane_bias(s.sys.grid[i], s.sys.racing_line->ai_line());
+    prof.hold_grid_lane = true;
     auto brain = std::make_unique<race::UnifiedSplineAiBrain>(*s.sys.racing_line, prof);
     brain->configure_for_vehicle(s.sys.vehicles[i]->params());
     s.sys.brains.push_back(std::move(brain));
     vptrs.push_back(s.sys.vehicles[i].get());
   }
   s.sys.director.step(vptrs, 1e-6);
+  if (!s.cfg->headless && race_ui_flow_.phase != Fh2RaceFlowPhase::kSavingLoading) {
+    race_ui_flow_ = {};
+    race_ui_flow_.phase = Fh2RaceFlowPhase::kPreRaceMenu;
+    race_ui_flow_.hub_title = upper_ascii(active_hub_name(s));
+    race_ui_flow_.event_title = upper_ascii(stage->name);
+    race_ui_flow_.grid_prepared = true;
+    s.sys.race_flow.reset();
+    s.sys.director.set_phase(race::RacePhase::kPreRace);
+  }
   std::printf("[FH2] championship-route: source=%s route=%d pts=%zu len=%.1fm closed=%d laps=%u cars=%zu\n",
               route_source.c_str(), target_route, s.sys.racing_line->ai_line().points.size(),
               s.sys.racing_line->lap_length_m(), s.sys.racing_line->is_closed_circuit() ? 1 : 0, rcfg.total_laps,
@@ -327,7 +306,8 @@ void Fh2SessionDirector::clear_active_side_modes(GameSession& s) {
 }
 
 bool Fh2SessionDirector::start_championship_live(GameSession& s, int64_t champ_id) {
-  if (!fh2_session_) return false;
+  if (!fh2_session_ || fh2_session_->championship().is_active() || s.showroom_mode || s.sys.vehicles.empty())
+    return false;
   const auto* def = fh2_session_->catalog().find_championship(champ_id);
   if (!def && !fh2_session_->catalog().championships.empty()) def = &fh2_session_->catalog().championships.front();
   if (!def) return false;
@@ -382,11 +362,15 @@ bool Fh2SessionDirector::start_championship_live(GameSession& s, int64_t champ_i
   champ_stage_awarded_ = false;
   champ_next_stage_ready_ = false;
   champ_last_completed_stage_ = 0;
-  if (s.backend) s.backend->set_active_route(0);
-  if (s.smash_world_loaded) s.smash_world.set_active_route(0);
+  const auto pos = s.sys.vehicles[0]->position();
+  const auto fwd = drive::rotate(s.sys.vehicles[0]->orientation(), {0.0, 0.0, 1.0});
+  pre_race_freeroam_pos_ = {pos.x, pos.y, pos.z};
+  pre_race_freeroam_heading_ = std::atan2(fwd.x, fwd.z);
+  pre_race_freeroam_tod_hour_ = s.has_tod ? s.tod_clock.hour() : s.cfg->hour;
+  has_pre_race_freeroam_tod_ = true;
   ensure_race_ai_grid(s, 8u);
-  (void)setup_championship_route(s);
-  if (!s.showroom_mode && s.sys.racing_line) {
+  if (!setup_championship_route(s)) return false;
+  if (s.cfg->headless) {
     const auto* stg = fh2_session_->championship().current_stage();
     const uint32_t laps =
         s.sys.racing_line->is_closed_circuit() ? uint32_t(std::clamp(stg ? stg->laps : 3, 1, 10)) : 1u;
@@ -410,16 +394,16 @@ bool Fh2SessionDirector::launch_next_championship_stage(GameSession& s) {
     champ_next_stage_ready_ = false;
     return false;
   }
-  champ_next_stage_ready_ = false;
-  champ_stage_awarded_ = false;
   ensure_race_ai_grid(s, 8u);
   if (!setup_championship_route(s)) return false;
+  champ_next_stage_ready_ = false;
+  champ_stage_awarded_ = false;
   s.skid_sys.clear();
   s.prev_player_lap = 1u;
   s.prev_player_lap_s = 0.0;
   s.player_last_lap_s = 0.0;
   const auto& ch = fh2_session_->championship();
-  if (!s.showroom_mode && s.sys.racing_line) {
+  if (s.cfg->headless) {
     const auto* stg = ch.current_stage();
     const uint32_t laps =
         s.sys.racing_line->is_closed_circuit() ? uint32_t(std::clamp(stg ? stg->laps : 3, 1, 10)) : 1u;

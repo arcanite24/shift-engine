@@ -234,6 +234,7 @@ bool Fh2LiveAudioEngine::open(const fs::path& disc_root, const fs::path& cache_d
   engine_.set_title_screen(false);
   engine_.set_radio_held(true);
   mix_levels_.load(disc_root_);
+  mix_levels_.driving_bed_gain = 1.4f;  // +2.92 dB on the driving bed before master DSP.
   for (auto bus : {audio::Bus::kOtherCars, audio::Bus::kTyres, audio::Bus::kWind, audio::Bus::kAmbience})
     set_mix_bus_gain(bus, 1.0f);
   set_engine_gain(engine_gain());
@@ -256,7 +257,6 @@ bool Fh2LiveAudioEngine::open(const fs::path& disc_root, const fs::path& cache_d
   last_snapshot_mode_ = Fh2AudioSnapshotMode::kFreeRoam;
   engine_.activate_matrix_snapshot(fh2_snapshot_name(Fh2AudioSnapshotMode::kFreeRoam));
   engine_.set_car_bus_dsp_mode(audio::CarDspMode::kOff);
-
   auto sfx = std::make_unique<audio::SfxEngine>(kSampleRate);
   sfx->set_engine_lfe_level(0.0f);
   (void)sfx->load(disc_root_, cache_dir_, baked_->loaded.sound.burble.wavebank);

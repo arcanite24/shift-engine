@@ -11,6 +11,7 @@
 
 #include "drive/save.h"
 #include "freeroam/freeroam_challenges.h"
+#include "freeroam/speed_zones.h"
 
 namespace {
 
@@ -386,6 +387,29 @@ void test_save() {
   CHECK(w.completed_count() == 0 && w.progress("DriveFar") == 10 && w.save().size() == 1);
 }
 
+void test_speed_trap_gate_and_cooldown() {
+  freeroam::SpeedActivitiesData data;
+  freeroam::SpeedTrapDef trap;
+  trap.id = "SPEEDCAMERA_004";
+  trap.gate = {{-8.0, 0.0, 0.0}, {8.0, 0.0, 0.0}, {0.0, 0.0, 0.0}, 16.0};
+  data.traps.push_back(trap);
+  freeroam::SpeedActivityTracker tracker(data);
+  CHECK(tracker.step(0.2, 1.0, 0, -2, 0, 2, 8.0, 0.0).empty());
+  CHECK(tracker.step(0.2, 1.2, 0, 2, 0, -2, 20.0, 10.0).empty());
+  const auto first = tracker.step(0.2, 1.4, 0, 2, 0, 0, 20.0, 0.0);
+  CHECK(first.size() == 1 && first.front().is_new_pb);
+  tracker.cancel_active();
+  CHECK(tracker.step(0.2, 2.0, 0, 2, 0, -2, 20.0, 0.0).empty());
+  CHECK(tracker.step(0.2, 10.0, 0, 0, 0, -2, 20.0, 0.0).empty());
+  tracker.rebase_after_teleport(0.0, 2.0);
+  CHECK(tracker.step(0.2, 10.2, 0, -10, 0, 3, 20.0, 0.0).empty());
+  const auto replay = tracker.step(0.2, 10.4, 0, 3, 0, -1, 19.0, 0.0);
+  CHECK(replay.size() == 1 && !replay.front().is_new_pb);
+  freeroam::SpeedActivityTracker loaded(data);
+  loaded.load_records(tracker.save_traps(), {});
+  CHECK(loaded.best_trap_mph(trap.id) == tracker.best_trap_mph(trap.id));
+}
+
 int corpus() {
   const char* root = std::getenv("SHIFT_GAME_ROOT");
   if (!root) {
@@ -482,6 +506,7 @@ int main(int argc, char** argv) {
   test_a_to_b();
   test_active();
   test_save();
+  test_speed_trap_gate_and_cooldown();
   if (failures) {
     std::printf("%d failure(s)\n", failures);
     return 1;

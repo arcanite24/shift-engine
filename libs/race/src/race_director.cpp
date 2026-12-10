@@ -4,6 +4,8 @@
 #include <cmath>
 #include <numeric>
 
+#include "race/session.h"
+
 namespace race {
 namespace {
 
@@ -182,8 +184,6 @@ std::vector<CheckpointGate> build_checkpoint_gates_from_spline(const std::vector
                                                                double half_width_m, bool closed) {
   return build_gates_impl(spline, spacing_m, half_width_m, closed);
 }
-
-// ---- RaceDirector (ARCH-34) ----
 
 std::vector<CheckpointGate> RaceDirector::build_checkpoint_gates_from_spline(const std::vector<SplinePoint>& spline,
                                                                              double spacing_m, double half_width_m,
@@ -730,8 +730,6 @@ bool RaceDirector::all_finished() const {
   return true;
 }
 
-// ---- UnifiedSplineAiBrain (ARCH-35) ----
-
 UnifiedSplineAiBrain::UnifiedSplineAiBrain(const IRacingLineProvider& line_provider, AiDriverProfile profile)
     : points_(line_provider.ai_line().points),
       closed_(line_provider.is_closed_circuit()),
@@ -914,16 +912,20 @@ void UnifiedSplineAiBrain::rebuild_target_speeds() {
   const double min_v = 11.0 * std::min(1.0, pace_scale);
   const double brake_decel = std::clamp(vehicle_brake_decel_mps2_ * brake_scale, 4.0, 38.0);
 
+  const auto lane_pose = [this](size_t i) {
+    const auto& p = points_[i];
+    const double lane = profile_.hold_grid_lane ? profile_.preferred_lane : p.offset;
+    return drive::Vec3{p.x + lane * p.lx, 0.0, p.z + lane * p.lz};
+  };
   for (size_t i = 0; i < n; ++i) {
-    const size_t i0 = (i + n - 3) % n;
-    const size_t i2 = (i + 3) % n;
-    const double ax = double(points_[i].race_x() - points_[i0].race_x());
-    const double az = double(points_[i].race_z() - points_[i0].race_z());
-    const double bx = double(points_[i2].race_x() - points_[i].race_x());
-    const double bz = double(points_[i2].race_z() - points_[i].race_z());
-    const double la = std::max(0.5, std::hypot(ax, az));
-    const double lb = std::max(0.5, std::hypot(bx, bz));
-    const double cross = std::fabs(ax * bz - az * bx);
+    const bool wrap = closed_ || !profile_.hold_grid_lane;
+    const size_t i0 = wrap ? (i + n - 3) % n : (i > 3 ? i - 3 : 0);
+    const size_t i2 = wrap ? (i + 3) % n : std::min(i + 3, n - 1);
+    const auto a = lane_pose(i) - lane_pose(i0);
+    const auto b = lane_pose(i2) - lane_pose(i);
+    const double la = std::max(0.5, std::hypot(a.x, a.z));
+    const double lb = std::max(0.5, std::hypot(b.x, b.z));
+    const double cross = std::fabs(a.x * b.z - a.z * b.x);
     const double sin_th = std::clamp(cross / (la * lb), 0.0, 1.0);
     const double kappa = sin_th / std::max(1.0, 0.5 * (la + lb));
 
@@ -944,7 +946,6 @@ void UnifiedSplineAiBrain::rebuild_target_speeds() {
     target_speeds_[i] = std::clamp(v_corner * eff_skill, min_v, straight_cap);
   }
 
-  // Backward braking pass so AI brakes cleanly ahead of hairpins (e.g., Laguna Seca Corkscrew / Turn 2).
   for (int pass = 0; pass < 3; ++pass) {
     for (size_t k = n; k > 0; --k) {
       const size_t i = k - 1;
@@ -1034,7 +1035,6 @@ drive::Input UnifiedSplineAiBrain::compute_input(size_t self_index, const drive:
     return in;
   }
 
-  // Trigger pit stop request when tyres or fuel cross threshold and a pit lane exists.
   if (pit_ctrl && consumables && pit_lane_ && pit_lane_->valid() && pit_ctrl->state == drive::PitState::kOnTrack &&
       (consumables->max_tyre_wear() >= profile_.pit_wear_threshold ||
        consumables->fuel_fraction() <= profile_.pit_fuel_threshold)) {
@@ -1046,18 +1046,16 @@ drive::Input UnifiedSplineAiBrain::compute_input(size_t self_index, const drive:
   const drive::Vec3 right = drive::rotate(self.orientation(), {1.0, 0.0, 0.0});
   const double spd = std::fabs(self.speed());
 
-  if (spd < 1.5) {
-    recovery_timer_s_ += std::max(0.0, dt);
-  } else {
-    recovery_timer_s_ = 0.0;
-  }
+  recovery_timer_s_ = spd < 1.5 ? recovery_timer_s_ + std::max(0.0, dt) : 0.0;
 
   last_idx_ = find_nearest_index(pos);
   last_blue_flag_ = {};
 
-  // Multi-class awareness: faster-class cars pick an uncluttered passing lane (+2.4/-2.4 m)
-  // within 45 m of slower-class traffic; slower-class cars under blue flag hold a predictable
-  // yielding offset (+/-2.2 m) and gently ease throttle (~6%) when a faster class closes within 55 m.
+  const auto lane_m = [](const AiLinePoint& pt, const drive::Vec3& p) {
+    const double half_width = std::max(1e-6, std::hypot(double(pt.lx), double(pt.lz)));
+    return ((p.x - pt.x) * pt.lx + (p.z - pt.z) * pt.lz) / half_width;
+  };
+  const double my_lane = profile_.hold_grid_lane ? lane_m(points_[last_idx_], pos) : 0.0;
   const int my_class_tier = (self_index < field_class_tiers_.size() && field_class_tiers_[self_index] > 0)
                                 ? field_class_tiers_[self_index]
                                 : profile_.race_class_tier;
@@ -1097,13 +1095,10 @@ drive::Input UnifiedSplineAiBrain::compute_input(size_t self_index, const drive:
     if (multi_class_active && peer_tier > 0 && peer_tier != my_class_tier) {
       const double lat_window = 5.0 + 0.12 * std::fabs(lon);
       if (peer_tier < my_class_tier && lon > -4.0 && lon < 45.0 && std::fabs(lat) < lat_window) {
-        // Faster class approaching slower-class traffic within 45 m.
         overtaking_slower = true;
         handled_by_multiclass = true;
         if (lon < closest_slower_lon) {
           closest_slower_lon = lon;
-          // Prefer left (-2.4 m) when slower car is centered or right (matching GT2 right-hand yield),
-          // otherwise pass opposite the slower car; swap sides if another car clutters the preferred lane.
           const double preferred = (lat < -0.35) ? 2.4 : -2.4;
           const double alternate = -preferred;
           if (is_lane_clear(preferred, i) || !is_lane_clear(alternate, i)) {
@@ -1112,13 +1107,11 @@ drive::Input UnifiedSplineAiBrain::compute_input(size_t self_index, const drive:
             overtake_lane_m = alternate;
           }
         }
-        // Maintain emergency rear-end protection only if still directly nose-to-tail at close range.
         if (lon > 0.5 && lon < 7.5 && std::fabs(lat) < 2.2) {
           ahead_speed_cap = std::min(ahead_speed_cap, std::fabs(field[i]->speed()) + 1.5);
         }
       } else if (profile_.yield_under_blue_flag && peer_tier > my_class_tier && lon > -55.0 && lon < 4.0 &&
                  std::fabs(lat) < lat_window) {
-        // Slower class with faster-class traffic closing within 55 m behind.
         const double peer_spd = std::fabs(field[i]->speed());
         const bool closing = (lon > -35.0) || (peer_spd > spd - 1.5);
         if (closing) {
@@ -1126,16 +1119,21 @@ drive::Input UnifiedSplineAiBrain::compute_input(size_t self_index, const drive:
           const double behind_dist = std::fabs(lon);
           if (behind_dist < closest_faster_dist) {
             closest_faster_dist = behind_dist;
-            // Deterministically yield right (+2.2 m) when faster car is centered/left, or left (-2.2 m)
-            // when the faster car has already committed to the right side.
             blue_flag_yield_m = (lat > 0.35) ? -2.2 : 2.2;
           }
         }
       }
     }
 
-    if (!handled_by_multiclass && lon > 0.5 && lon < 16.0 && std::fabs(lat) < 3.4) {
-      // Dynamic pack avoidance: smoothly shift lateral offset away from slower cars directly ahead.
+    if (profile_.hold_grid_lane && lon > 0.0 && lon < std::max(14.0, spd * 0.8) && std::fabs(d.y) < 3.0) {
+      const auto& peer = *field[i];
+      const double width = 0.5 * (self.params().size.x + peer.params().size.x);
+      const double peer_lane = lane_m(points_[find_nearest_index(peer.position())], peer.position());
+      if (std::fabs(peer_lane - my_lane) < width + 0.25 || (lon < 6.0 && std::fabs(lat) < width)) {
+        const double gap = lon - 0.5 * (self.params().size.z + peer.params().size.z);
+        ahead_speed_cap = std::min(ahead_speed_cap, pack_follow_speed_cap(gap, std::fabs(peer.speed())));
+      }
+    } else if (!profile_.hold_grid_lane && !handled_by_multiclass && lon > 0.5 && lon < 16.0 && std::fabs(lat) < 3.4) {
       target_avoid += (lat >= 0.0 ? -2.6 : 2.6) * (1.0 - lon / 16.0);
       if (lon < 7.5 && std::fabs(lat) < 2.2) {
         ahead_speed_cap = std::min(ahead_speed_cap, std::fabs(field[i]->speed()) + 1.5);
@@ -1156,20 +1154,21 @@ drive::Input UnifiedSplineAiBrain::compute_input(size_t self_index, const drive:
   const double blend = std::clamp(dt * blend_rate, 0.0, 1.0);
   avoid_offset_m_ += (std::clamp(target_avoid, -3.5, 3.5) - avoid_offset_m_) * blend;
 
-  // Lookahead point scaled with current speed (extended smoothly for uncapped 90-125 m/s hypercars).
   size_t look_steps = std::clamp<size_t>(size_t(5.0 + spd * 0.35), 5, 32);
   if (blue_flag_yielding || overtaking_slower) {
     look_steps = std::min<size_t>(look_steps, 12);
   }
-  const size_t aim_idx =
-      closed_ ? ((last_idx_ + look_steps) % points_.size()) : std::min(points_.size() - 1, last_idx_ + look_steps);
+  size_t aim_idx =
+      closed_ ? (last_idx_ + look_steps) % points_.size() : std::min(points_.size() - 1, last_idx_ + look_steps);
+  if (profile_.hold_grid_lane) aim_idx = pack_steering_target(points_, last_idx_, closed_, spd);
   const auto& ap = points_[aim_idx];
 
   const AiDifficultyTuning tuning = ai_difficulty_tuning(difficulty_tier_);
   const double line_acc = difficulty_configured_ ? tuning.line_accuracy : 1.0;
-  // Lower difficulty tiers hug the optimal apex offset less tightly.
   const double effective_offset = double(ap.offset) * line_acc;
-  const double lane_bias = std::clamp(effective_offset + profile_.preferred_lane, -0.85, 0.85);
+  const double lane_bias = profile_.hold_grid_lane
+                               ? profile_.preferred_lane
+                               : std::clamp(effective_offset + profile_.preferred_lane, -0.85, 0.85);
   const double tx = double(ap.x) + double(ap.lx) * lane_bias + right.x * avoid_offset_m_;
   const double tz = double(ap.z) + double(ap.lz) * lane_bias + right.z * avoid_offset_m_;
 
@@ -1179,11 +1178,11 @@ drive::Input UnifiedSplineAiBrain::compute_input(size_t self_index, const drive:
   const double lon_err = std::max(1.0, dx * fwd.x + dz * fwd.z);
   in.steer = std::clamp(std::atan2(lat_err, lon_err) * 1.55, -0.95, 0.95);
 
-  // Apply bounded rubberbanding strictly within [0.88, 1.12] when enabled.
   const double rb_mult = rubberband_enabled_
                              ? std::clamp(rubberband_multiplier_, kMinRubberbandMultiplier, kMaxRubberbandMultiplier)
                              : 1.0;
-  const double v_target = std::min(target_speeds_[aim_idx] * rb_mult, ahead_speed_cap);
+  const size_t pace_idx = profile_.hold_grid_lane ? last_idx_ : aim_idx;
+  const double v_target = std::min(target_speeds_[pace_idx] * rb_mult, ahead_speed_cap);
 
   double raw_throttle = 0.0;
   if (spd < v_target - 1.2) {

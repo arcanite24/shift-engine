@@ -50,22 +50,32 @@ std::vector<GridSlotPose> build_grid_from_route_slots(const Route& route, size_t
     if (k < slots.size()) {
       ordered.push_back(to_pose(*slots[k]));
     } else {
-      // Extrapolate behind the final authored slot if total_cars exceeds authored count.
-      const GridSlotPose& tail = ordered.back();
-      const double step_back = 9.0;
-      const double lat = (k % 2u == 0u) ? -2.2 : 2.2;
-      const double fx = std::sin(tail.heading_rad);
-      const double fz = std::cos(tail.heading_rad);
-      const double rx = fz;
-      const double rz = -fx;
-      GridSlotPose extra = tail;
-      extra.x -= fx * step_back - rx * lat * 0.25;
-      extra.z -= fz * step_back - rz * lat * 0.25;
+      // Continue the same column from the preceding row.
+      GridSlotPose extra = ordered[k - 2u];
+      extra.x -= std::sin(extra.heading_rad) * 18.0;
+      extra.z -= std::cos(extra.heading_rad) * 18.0;
       ordered.push_back(extra);
     }
   }
 
   const size_t clamped_player = std::min(player_slot_index, total_cars - 1u);
+  const double heading = ordered.front().heading_rad;
+  const auto lateral_separation = [&ordered](size_t k, double yaw) {
+    const auto& a = ordered[k];
+    const auto& b = ordered[k + 1u];
+    return (b.x - a.x) * std::cos(yaw) - (b.z - a.z) * std::sin(yaw);
+  };
+  const double side = total_cars > 1u && lateral_separation(0, heading) < 0.0 ? -1.0 : 1.0;
+  for (size_t k = 0; k + 1u < total_cars; k += 2u) {
+    const double yaw = ordered[k].heading_rad;
+    const double clearance = 3.0 - side * lateral_separation(k, yaw);
+    if (clearance <= 0.0) continue;
+    const bool preserve_second = k + 1u == clamped_player;
+    auto& moved = ordered[preserve_second ? k : k + 1u];
+    const double shift = preserve_second ? -side * clearance : side * clearance;
+    moved.x += shift * std::cos(yaw);
+    moved.z -= shift * std::sin(yaw);
+  }
   grid.reserve(total_cars);
   grid.push_back(ordered[clamped_player]);
   for (size_t k = 0; k < total_cars; ++k) {
@@ -82,7 +92,19 @@ double grid_lane_bias(const GridSlotPose& slot, const AiLineFile& line) {
   const double width_sq = double(nearest->lx) * nearest->lx + double(nearest->lz) * nearest->lz;
   if (width_sq < 1e-6) return 0.0;
   const double lane = ((slot.x - nearest->x) * nearest->lx + (slot.z - nearest->z) * nearest->lz) / width_sq;
-  return std::clamp(lane - nearest->offset, -0.22, 0.22);
+  return std::clamp(lane, -0.65, 0.65);
+}
+
+void align_finish_checkpoint(const Route& route, CheckpointGate& gate) {
+  const auto* finish = route.find("finish_line");
+  if (!finish) return;
+  gate.x = finish->x;
+  gate.y = finish->y;
+  gate.z = finish->z;
+  if (std::hypot(finish->fx, finish->fz) <= 1e-6) return;
+  const double sign = finish->fx * gate.dir_x + finish->fz * gate.dir_z < 0.0 ? -1.0 : 1.0;
+  gate.dir_x = sign * finish->fx;
+  gate.dir_z = sign * finish->fz;
 }
 
 bool extract_route_start_line(const Route& route, std::array<double, 2>& out_pos_xz,

@@ -411,6 +411,59 @@ void test_locked_first_gear_full_throttle_force_balance() {
   CHECK(std::fabs(net_force - expected_force) < 0.06 * expected_force);
 }
 
+void test_r8_first_gear_acceleration_by_throttle() {
+  // Audi R8 V10 Plus with the race transmission and the fitted build's mass and peak torque.
+  cars::CarPhysics car;
+  car.values["Data_CarBody.ModelWheelbase"] = 2.648355;
+  car.values["Data_CarBody.ModelFrontTrackOuter"] = 1.864589;
+  car.values["Data_CarBody.ModelRearTrackOuter"] = 1.860927;
+  car.values["Data_Car.FrontTireWidthMM"] = 235.0;
+  car.values["Data_Car.FrontTireAspect"] = 35.0;
+  car.values["Data_Car.FrontWheelDiameterIN"] = 19.0;
+  car.values["Data_Car.RearTireWidthMM"] = 295.0;
+  car.values["Data_Car.RearTireAspect"] = 30.0;
+  car.values["Data_Car.RearWheelDiameterIN"] = 19.0;
+  drive::CarParams params;
+  drive::geometry_from_physics(car, params);
+  params.mass = 1306.6;
+  params.layout = drive::CarParams::Layout::kAll;
+  params.rear_split = 0.7;
+  params.gears = {2.89, 1.99, 1.51, 1.2, 1.0, 0.85, 0.526};
+  params.final_drive = 3.3;
+  params.torque_scale = 661.4;
+  params.engine_braking = 350.0;
+  params.engine_inertia = 0.3278239325;
+  params.gearbox_inertia = 0.0074;
+  params.driveline_inertia = 0.0078;
+  params.game_torque_scale = 0.876;
+  params.redline_rpm = 8600.0;
+  params.torque_curve_max_rpm = 10000.0;
+  // Approximate the normalized retail curve at 1,000 rpm intervals.
+  params.torque_curve = {0.803, 0.814, 0.846, 0.890, 0.936, 0.975, 0.997, 0.986, 0.893, 0.769};
+  params.torque_curve_slots = 10.0;
+
+  const drive::FlatGround flat;
+  const auto acceleration = [&params, &flat](double throttle) {
+    drive::Vehicle vehicle(params);
+    vehicle.launch({0, 0, 0}, 0, 12.0);
+    const drive::Input input{0, throttle, 0, false};
+    for (int tick = 0; tick < 36; ++tick) vehicle.step(input, flat);
+    const double start_speed = vehicle.velocity().z;
+    constexpr int kTicks = 36;
+    for (int tick = 0; tick < kTicks; ++tick) {
+      vehicle.step(input, flat);
+      CHECK(vehicle.gear() == 1 && vehicle.clutch_locked());
+      CHECK(std::fabs(vehicle.applied_throttle() - throttle) < 1e-9);
+    }
+    return (vehicle.velocity().z - start_speed) / (kTicks * drive::Vehicle::kStep);
+  };
+  const double lower = acceleration(0.557);
+  const double higher = acceleration(0.635);
+  const double full = acceleration(1.0);
+  CHECK(lower > 3.0 && higher > lower && full > 7.0);
+  CHECK(higher < 0.75 * full);
+}
+
 void test_rev_cut_forward_spin_uses_accel_scale() {
   // During a 1st-gear burnout on the rev limiter, fuel cuts drop engine torque
   // negative while rear wheels still spin forward (omega * R > vx). Rear Fx
@@ -601,6 +654,7 @@ int main() {
   test_standing_launch_tcs_no_low_speed_slip_spike();
   test_awd_partial_throttle_standing_launch();
   test_locked_first_gear_full_throttle_force_balance();
+  test_r8_first_gear_acceleration_by_throttle();
   test_rev_cut_forward_spin_uses_accel_scale();
   test_surface_baseline_drag_subtracted();
   test_mesh_ground_smooth_road_normals();

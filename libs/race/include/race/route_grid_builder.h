@@ -20,12 +20,14 @@ using GroundHeightSampler = std::function<bool(double x, double z, double& out_y
 bool validate_and_ground_owt(const GroundHeightSampler& sampler, double ref_x, double ref_z, AiLineFile& line,
                              double max_start_dist_m);
 
-// Builds an exact starting grid from authored `start_location_00..N` transforms in `route`.
+// Builds the starting grid from authored poses, with clearance between columns.
 // Places player (index 0) at `player_slot_index` (0-based from pole; e.g. 7 for P8 on an 8-car grid)
 // and AI racers (indices 1..N-1) in the remaining slots in pole-to-back order.
 // Returns empty vector if `route` has fewer than 2 authored start slots.
 std::vector<GridSlotPose> build_grid_from_route_slots(const Route& route, size_t total_cars, size_t player_slot_index);
+// Grid position measured from the road centre in fractions of the half width.
 double grid_lane_bias(const GridSlotPose& slot, const AiLineFile& line);
+void align_finish_checkpoint(const Route& route, CheckpointGate& gate);
 
 // Extracts the authored start/finish line position and unit forward direction from `route`
 // (`finish_line` or `start_gantry_cannon_00` / `route_waypoint_00`).

@@ -95,7 +95,7 @@ class Fh2ChampionshipSession {
                                         double credits_mult = 1.0, double xp_mult = 1.0,
                                         const shift::vfs::VirtualFileSystem* vfs = nullptr);
 
-  // Advances to the next stage (1..4) and loads its route; returns false once all stages are finished.
+  // Acknowledges the next stage after a finish. Repeated calls cannot skip a race.
   bool advance_to_next_stage(const shift::vfs::VirtualFileSystem* vfs = nullptr);
 
   // Finalizes championship standings and calculates podium/victory bonus payout & trophy award.

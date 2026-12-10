@@ -251,7 +251,7 @@ class FestivalManager {
                             std::array<double, 2>& tangent_out) const;
   void sync_roaming_cursor(FestivalAiCar& car, double max_advance) const;
   void steer_towards(FestivalAiCar& car, const traffic::P3& aim, double dt, double max_lat_g) const;
-  bool spawn_roaming(const traffic::P3& player, bool initial);
+  bool spawn_roaming(const traffic::P3& player, bool initial, const std::vector<traffic::Car>* traffic_cars);
   void advance_roaming(FestivalAiCar& car, double dist) const;
   void pose_roaming(FestivalAiCar& car) const;
   bool build_h2h_route(const traffic::P3& start, double heading, double min_len, double max_len);

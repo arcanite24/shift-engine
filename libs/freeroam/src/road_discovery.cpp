@@ -34,6 +34,7 @@ bool RoadDiscovery::build(const traffic::NavMap& nav) {
   discovered_roads_ = 0;
   visited_node_count_ = 0;
   visited_segment_count_ = 0;
+  teleport_origin_.reset();
 
   std::map<std::string, int> name_to_group;
   double max_x = -1e30, max_z = -1e30;
@@ -119,6 +120,7 @@ void RoadDiscovery::reset() {
   discovered_roads_ = 0;
   visited_node_count_ = 0;
   visited_segment_count_ = 0;
+  teleport_origin_.reset();
 }
 
 bool RoadDiscovery::is_road_complete(int road_group) const {
@@ -209,6 +211,10 @@ bool RoadDiscovery::mark_node(uint32_t node, std::vector<RoadDiscoveredEvent>& e
 std::vector<RoadDiscoveredEvent> RoadDiscovery::update(double car_x, double car_z, double radius_m, double car_y) {
   std::vector<RoadDiscoveredEvent> events;
   if (!ready() || grid_.empty()) return events;
+  if (teleport_origin_) {
+    if (std::hypot(car_x - (*teleport_origin_)[0], car_z - (*teleport_origin_)[1]) < 1.0) return events;
+    teleport_origin_.reset();
+  }
   const int x0 = std::max(0, int(std::floor((car_x - radius_m - min_x_) / cell_)));
   const int x1 = std::min(nx_ - 1, int(std::floor((car_x + radius_m - min_x_) / cell_)));
   const int z0 = std::max(0, int(std::floor((car_z - radius_m - min_z_) / cell_)));

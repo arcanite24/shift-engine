@@ -44,11 +44,14 @@ void RetailMixLevels::load(const std::filesystem::path& game_root) {
   }
 }
 
-float RetailMixLevels::scale(Bus bus) const {
+float RetailMixLevels::scale(Bus bus, std::string_view gameplay) const {
   // EnginePlayer and external radio PCM use their own source levels. Apply only deviations from the retail reference.
+  const bool driving = gameplay == "FreeRoam" || gameplay == "Race" || gameplay == "PreEvent" ||
+                       gameplay == "RaceEncounter" || gameplay == "UIExterior";
+  const float bed_gain = driving ? driving_bed_gain : 1.0f;
   switch (bus) {
     case Bus::kEngine:
-      return player / kPlayerReference;
+      return (player / kPlayerReference) * bed_gain;
     case Bus::kOtherCars:
       return opponent;
     case Bus::kTyres:
@@ -56,7 +59,7 @@ float RetailMixLevels::scale(Bus bus) const {
     case Bus::kWind:
       return wind;
     case Bus::kAmbience:
-      return ambience;
+      return ambience * bed_gain;
     case Bus::kMusic:
       return music / kMusicReference;
     default:
@@ -148,7 +151,8 @@ void AudioEngine::apply_music_highpass(float* stereo, int frames) {
 float AudioEngine::external_mix_scale(Bus bus, bool dynamic_ambience) const {
   if (!external_mix_levels_) return 1.0f;
   const auto& levels = *external_mix_levels_;
-  float gain = dynamic_ambience ? levels.ambience_dynamic : levels.scale(bus);
+  const auto gameplay = matrix_.active_name(SnapshotGroup::kGameplay);
+  float gain = dynamic_ambience ? levels.ambience_dynamic : levels.scale(bus, gameplay);
   if (car_dsp_mode_ == CarDspMode::kCountdown) gain *= levels.countdown[int(bus)];
   return gain;
 }

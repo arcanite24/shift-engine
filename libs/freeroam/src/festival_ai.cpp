@@ -458,7 +458,8 @@ void FestivalManager::measure(const traffic::P3& player, bool first) {
   target_ = config_.festival.empty() ? cap : std::min(smoothed_, cap);
 }
 
-bool FestivalManager::spawn_roaming(const traffic::P3& player, bool initial) {
+bool FestivalManager::spawn_roaming(const traffic::P3& player, bool initial,
+                                    const std::vector<traffic::Car>* traffic_cars) {
   if (roster_.empty() || roads_.roads().empty()) return false;
   const double v = traffic::time_factor(hour_, config_);
   const auto& roads = roads_.roads();
@@ -477,25 +478,22 @@ bool FestivalManager::spawn_roaming(const traffic::P3& player, bool initial) {
     if (ri == prev_ri) continue;
     prev_ri = ri;
     const auto& r = roads[size_t(ri)];
-    if (r.disabled || r.type == "none" || r.type == "shortcut" || r.points.size() < 2) continue;
+    if (!r.drivable || r.type == "shortcut" || r.length <= 0.0) continue;
     double w = config_.festival.empty() ? 0.2 : 0.0;
     if (const auto* fe = config_.festival_density(r.density)) w = traffic::density_at(*fe, v);
     if (w <= 0.0) continue;
-    for (double s = 0; s <= r.length; s += 25.0) {
+    for (double s = std::min(12.5, r.length * 0.5); s < r.length; s += 25.0) {
       const traffic::P3 pt = roads_.point_at(ri, s);
       const double d = hdist(pt, player);
       if (d < rmin || d > rmax) continue;
-      bool clear = true;
-      for (const auto& other : cars_) {
-        if (hdist(other.position, pt) < kMinFestivalSpawnGap) {
-          clear = false;
-          break;
-        }
-      }
-      if (clear) {
-        cands.push_back({ri, s, w});
-        total += w;
-      }
+      if (std::any_of(cars_.begin(), cars_.end(),
+                      [&](const auto& other) { return hdist(other.position, pt) < kMinFestivalSpawnGap; }))
+        continue;
+      if (traffic_cars && std::any_of(traffic_cars->begin(), traffic_cars->end(),
+                                      [&](const auto& other) { return hdist(other.position, pt) < config_.min_gap; }))
+        continue;
+      cands.push_back({ri, s, w});
+      total += w;
     }
   }
   if (cands.empty() || total <= 0.0) return false;
@@ -826,8 +824,8 @@ bool FestivalManager::step(double dt, double time, const traffic::P3& player_pos
   if (dt <= 0.0) return false;
   if (!started_) {
     started_ = true;
-    const int init_n = std::clamp(config_.initial_festival_cars, 1, int(config_.max_festival));
-    for (int i = 0; i < init_n; ++i) spawn_roaming(player_pos, true);
+    const int init_n = std::clamp(config_.initial_festival_cars, 0, std::max(0, int(config_.max_festival)));
+    for (int i = 0; i < init_n; ++i) spawn_roaming(player_pos, true, traffic_cars);
     next_spawn_ = time + 4.0;
     measure(player_pos, true);
     next_test_ = time + config_.density_test_interval;
@@ -848,7 +846,7 @@ bool FestivalManager::step(double dt, double time, const traffic::P3& player_pos
     }
   }
   if (!h2h_active_ && time >= next_spawn_ && double(cars_.size()) < target_) {
-    spawn_roaming(player_pos, false);
+    spawn_roaming(player_pos, false, traffic_cars);
     next_spawn_ = time + 5.0;
   }
 

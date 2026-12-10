@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <limits>
 #include <map>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -140,6 +141,7 @@ class SpeedActivityTracker {
                                        double speed_mps, double car_y = std::numeric_limits<double>::quiet_NaN());
   // Cancels any active Speed Zone run cleanly (e.g. on Rewind).
   void cancel_active();
+  void rebase_after_teleport(double x, double z);
   // Records whether the car is currently off-road so step() fails the active Speed Zone
   // after continuous off-road time exceeds kOffRoadFailGraceS (~1.5 s).
   void set_off_road(bool off_road);
@@ -153,6 +155,7 @@ class SpeedActivityTracker {
   std::map<std::string, double> best_zones_;
   std::map<std::string, double> trap_cd_;
   std::map<std::string, double> zone_cd_;
+  std::optional<std::array<double, 2>> teleport_origin_;
 
   // Active Speed Zone state
   int active_zone_idx_ = -1;

@@ -24,6 +24,22 @@ drive::Input countdown_grid_input(const drive::Input& user, bool autopilot, doub
   return held;
 }
 
+size_t pack_steering_target(std::span<const AiLinePoint> line, size_t from, bool closed, double speed_mps) {
+  double remaining = std::clamp(6.0 + speed_mps * 0.32, 6.0, 22.0);
+  for (size_t count = 1; count < line.size() && remaining > 0.0; ++count) {
+    if (!closed && from + 1u == line.size()) break;
+    const size_t next = (from + 1u) % line.size();
+    remaining -= std::hypot(line[next].x - line[from].x, line[next].z - line[from].z);
+    from = next;
+  }
+  return from;
+}
+
+double pack_follow_speed_cap(double gap_m, double leader_speed_mps) {
+  const double desired_gap = 1.0 + leader_speed_mps * 0.20;
+  return std::max(0.0, leader_speed_mps + (gap_m - desired_gap) * 1.4);
+}
+
 int faked_pi_offset(int64_t ordinal, bool flagged) {
   if (flagged) return 5;
   const uint32_t x = uint32_t(214013u * uint32_t(ordinal) + 2531011u);

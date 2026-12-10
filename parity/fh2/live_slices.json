@@ -56,20 +56,19 @@
       "verdict": "SMOKE ONLY (PARITY FAIL \u2014 GAPS OPEN)",
       "hard_fails": [],
       "gate_failures": [
-        "strict_visual_ms_ssim=0.4403 < 0.75",
-        "strict_visual_delta_e00=20.28 > 10.0",
-        "strict_audio_lufs_delta=3.92dB > 3.0dB",
-        "strict_audio_octave_delta=7.12dB > 6.0dB"
+        "strict_visual_ms_ssim=0.4565 < 0.75",
+        "strict_visual_delta_e00=18.86 > 10.0",
+        "strict_audio_octave_delta=7.91dB > 6.0dB"
       ],
       "smoke_gate_failures": [],
-      "mean_ms_ssim": 0.4403,
-      "mean_ssim": 0.4204,
-      "mean_delta_e00": 20.28,
-      "audio_score_pct": 80.24,
-      "audio_lufs_delta_db": 3.923,
-      "audio_envelope_corr": 0.7158,
-      "audio_max_oct_band_delta_db": 7.121,
-      "generated_utc": "2026-12-10T06:36:06.163612+00:00"
+      "mean_ms_ssim": 0.4565,
+      "mean_ssim": 0.4425,
+      "mean_delta_e00": 18.86,
+      "audio_score_pct": 80.6,
+      "audio_lufs_delta_db": 1.905,
+      "audio_envelope_corr": 0.7551,
+      "audio_max_oct_band_delta_db": 7.908,
+      "generated_utc": "2026-12-10T13:40:06.153045+00:00"
     },
     "slice3_championship_race": {
       "title": "Slice 3: Sisteron Citadel Circuit Championship Race 1 Entry -> Grid -> Countdown -> Live 8-Car Race",
@@ -79,22 +78,22 @@
       "verdict": "SLICE FAIL (HARD/SMOKE GAPS)",
       "hard_fails": [],
       "gate_failures": [
-        "strict_visual_ms_ssim=0.3264 < 0.75",
-        "strict_visual_delta_e00=23.71 > 10.0",
-        "strict_audio_envelope_corr=0.611 < 0.70",
-        "strict_audio_octave_delta=8.44dB > 6.0dB"
+        "strict_visual_ms_ssim=0.3337 < 0.75",
+        "strict_visual_delta_e00=23.24 > 10.0",
+        "strict_audio_envelope_corr=0.667 < 0.70",
+        "strict_audio_octave_delta=7.79dB > 6.0dB"
       ],
       "smoke_gate_failures": [
-        "visual_delta_e00=23.71 > 22.0"
+        "visual_delta_e00=23.24 > 22.0"
       ],
-      "mean_ms_ssim": 0.3264,
-      "mean_ssim": 0.3308,
-      "mean_delta_e00": 23.71,
-      "audio_score_pct": 65.34,
-      "audio_lufs_delta_db": 2.1,
-      "audio_envelope_corr": 0.6113,
-      "audio_max_oct_band_delta_db": 8.435,
-      "generated_utc": "2026-12-10T06:38:34.357381+00:00"
+      "mean_ms_ssim": 0.3337,
+      "mean_ssim": 0.3376,
+      "mean_delta_e00": 23.24,
+      "audio_score_pct": 75.73,
+      "audio_lufs_delta_db": 0.301,
+      "audio_envelope_corr": 0.6675,
+      "audio_max_oct_band_delta_db": 7.788,
+      "generated_utc": "2026-12-10T13:42:36.563955+00:00"
     },
     "slice4_freeroam_loop": {
       "title": "Slice 4: Freeroam Core Loop \u2014 Pause Menu -> Perks Unlock & Auto-Save -> Autoshow -> World Map Fast Travel -> Montellino Drive",
@@ -104,20 +103,20 @@
       "verdict": "SMOKE ONLY (PARITY FAIL \u2014 GAPS OPEN)",
       "hard_fails": [],
       "gate_failures": [
-        "strict_visual_ms_ssim=0.5047 < 0.75",
-        "strict_visual_delta_e00=13.48 > 10.0",
-        "strict_audio_envelope_corr=0.492 < 0.70",
-        "strict_audio_octave_delta=9.54dB > 6.0dB"
+        "strict_visual_ms_ssim=0.5052 < 0.75",
+        "strict_visual_delta_e00=13.29 > 10.0",
+        "strict_audio_envelope_corr=0.515 < 0.70",
+        "strict_audio_octave_delta=8.85dB > 6.0dB"
       ],
       "smoke_gate_failures": [],
-      "mean_ms_ssim": 0.5047,
-      "mean_ssim": 0.4942,
-      "mean_delta_e00": 13.48,
-      "audio_score_pct": 64.28,
-      "audio_lufs_delta_db": 1.81,
-      "audio_envelope_corr": 0.492,
-      "audio_max_oct_band_delta_db": 9.536,
-      "generated_utc": "2026-12-10T06:41:40.522440+00:00"
+      "mean_ms_ssim": 0.5052,
+      "mean_ssim": 0.4944,
+      "mean_delta_e00": 13.29,
+      "audio_score_pct": 65.54,
+      "audio_lufs_delta_db": 0.321,
+      "audio_envelope_corr": 0.5151,
+      "audio_max_oct_band_delta_db": 8.852,
+      "generated_utc": "2026-12-10T13:45:42.197594+00:00"
     },
     "slice5_garage_upgrades_swap": {
       "title": "Slice 5: Horizon Hub Garage \u2014 MY CARS Live Swap (1960 Corvette) -> Auto Upgrade C 600 Purchase -> Leave Garage -> Live Sisteron Drive",
@@ -151,31 +150,28 @@
       "title": "Slice 6: Live Freeroam Activities & Rewind \u2014 Nice Massena Fast Travel -> SPEEDCAMERA_004 Speed Trap & Autosave -> High-Speed Y Rewind & A Resume",
       "passed": false,
       "strict_parity_passed": false,
-      "smoke_passed": false,
-      "verdict": "SLICE FAIL (HARD/SMOKE GAPS)",
+      "smoke_passed": true,
+      "verdict": "SMOKE ONLY (PARITY FAIL \u2014 GAPS OPEN)",
       "hard_fails": [],
       "gate_failures": [
-        "strict_visual_ms_ssim=0.4180 < 0.75",
-        "strict_visual_delta_e00=23.29 > 10.0",
-        "strict_audio_lufs_delta=3.81dB > 3.0dB"
+        "strict_visual_ms_ssim=0.4283 < 0.75",
+        "strict_visual_delta_e00=19.09 > 10.0"
       ],
-      "smoke_gate_failures": [
-        "visual_delta_e00=23.29 > 22.0"
-      ],
-      "mean_ms_ssim": 0.418,
-      "mean_ssim": 0.4104,
-      "mean_delta_e00": 23.29,
-      "audio_score_pct": 76.69,
-      "audio_lufs_delta_db": 3.81,
-      "audio_envelope_corr": 0.7355,
-      "audio_max_oct_band_delta_db": 5.882,
-      "generated_utc": "2026-12-10T06:48:22.857018+00:00"
+      "smoke_gate_failures": [],
+      "mean_ms_ssim": 0.4283,
+      "mean_ssim": 0.4233,
+      "mean_delta_e00": 19.09,
+      "audio_score_pct": 79.34,
+      "audio_lufs_delta_db": 1.746,
+      "audio_envelope_corr": 0.8214,
+      "audio_max_oct_band_delta_db": 4.511,
+      "generated_utc": "2026-12-10T13:48:45.607177+00:00"
     }
   },
-  "updated_utc": "2026-12-10T06:48:22.857018+00:00",
+  "updated_utc": "2026-12-10T13:48:45.607177+00:00",
   "slices_total": 7,
   "slices_passed": 0,
   "pass_rate_pct": 0.0,
-  "slices_smoke_passed": 3,
-  "smoke_pass_rate_pct": 42.86
+  "slices_smoke_passed": 4,
+  "smoke_pass_rate_pct": 57.14
 }
