@@ -47,6 +47,8 @@ struct Fh2CarBucketDef {
   int min_pi = 100;
   int max_pi = 999;
   int target_class = -1;  // <0: any class
+  int64_t parent_bucket_id = 0;
+  bool is_division() const { return parent_bucket_id == 0; }
 };
 
 struct Fh2RaceStageDef {
@@ -97,6 +99,11 @@ struct Fh2PerkDef {
   bool unlocked_by_default = false;
   Fh2PerkEffect effect = Fh2PerkEffect::kNone;
   double effect_value = 0.0;
+  std::string display_name_id;
+  std::string large_icon;
+  std::string modifier_unit;
+  double description_modifier = 0.0;
+  int modifier_digits = 0;
 };
 
 struct Fh2WristbandDef {
@@ -246,6 +253,7 @@ struct Fh2Catalog {
   std::vector<Fh2DestinationHub> festival_hub_triggers;
   std::vector<Fh2RoadTripDef> road_trips;
   std::vector<Fh2CarBucketDef> car_buckets;
+  std::map<int64_t, int64_t> car_bucket_ids;
   std::vector<Fh2ChampionshipDef> championships;
   std::vector<Fh2PerkDef> perks;
   std::vector<Fh2WristbandDef> wristbands;
@@ -277,7 +285,9 @@ struct Fh2Catalog {
   const Fh2DestinationHub* find_nearby_hub_trigger(double x, double z, double speed_mph) const;
   const Fh2EventTriggerDef* find_nearby_event_trigger(double px, double pz) const;
   const Fh2GameObjPlacement* find_game_obj(std::string_view gameplay_id) const;
+  const freeroam::club::Location* find_destination_exit(std::string_view hub_key) const;
   const Fh2CarBucketDef* find_bucket(int64_t id) const;
+  const Fh2CarBucketDef* find_car_division(int64_t car_id) const;
   const Fh2ChampionshipDef* find_championship(int64_t id) const;
   const Fh2BucketListDef* find_bucket_list(int id) const;
   const Fh2BarnFindDef* find_barn_find(int id) const;

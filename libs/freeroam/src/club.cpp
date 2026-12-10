@@ -893,23 +893,6 @@ bool Location::inside_first(double x, double z) const {
   return dx * dx + dz * dz <= radius[0] * radius[0];
 }
 
-bool parse_named_transforms(std::string_view xml, Locations& out, std::string* error) {
-  audio::XmlNode root;
-  if (!audio::parse_xml(xml, root, error)) return false;
-  out.clear();
-  for (const auto& t : root.children) {
-    if (!audio::iequals(t.name, "NamedTransform")) continue;
-    Location& l = out[lower(t.attr("name"))];
-    for (const auto& p : t.children) {
-      if (!audio::iequals(p.name, "Transform")) continue;
-      l.points.push_back({p.number("pos.x"), p.number("pos.y"), p.number("pos.z")});
-      l.radius.push_back(p.number("radius", kDefaultRadius));
-    }
-  }
-  if (out.empty()) return fail(error, "no NamedTransform");
-  return true;
-}
-
 size_t ClubData::challenges() const {
   size_t n = 0;
   for (const auto& [id, list] : cars) n += list.size();

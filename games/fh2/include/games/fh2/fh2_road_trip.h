@@ -54,6 +54,7 @@ struct Fh2ChampionshipStanding {
   int total_points = 0;
   int last_race_place = 0;
   int wins = 0;
+  size_t racer_index = 0;
 };
 
 struct Fh2StagePayout {
@@ -115,6 +116,8 @@ class Fh2ChampionshipSession {
   double active_route_length_m() const;
 
   const std::vector<Fh2ChampionshipStanding>& standings() const { return standings_; }
+  void set_rival_names(const std::vector<std::string>& names);
+  std::string_view rival_name(size_t racer_index) const;
   int player_standing_rank() const;
 
  private:
@@ -172,6 +175,7 @@ class Fh2RoadTripDirector {
   const std::set<int64_t>& won_championship_ids() const { return won_championships_; }
 
   int total_championships_completed() const;
+  int completed_destination_events(const Fh2DestinationHub& hub) const;
   int total_championships_won() const;
   int championship_trophies() const { return total_championships_won(); }
   int visited_hub_count() const;

@@ -147,6 +147,7 @@ struct ShellFh2PerkEntry {
   int cost_sp = 1;
   std::string title;
   std::string desc;
+  std::string icon_key;
 };
 
 enum class ShellNavInput : uint8_t {

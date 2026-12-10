@@ -25,6 +25,7 @@ bool validate_and_ground_owt(const GroundHeightSampler& sampler, double ref_x, d
 // and AI racers (indices 1..N-1) in the remaining slots in pole-to-back order.
 // Returns empty vector if `route` has fewer than 2 authored start slots.
 std::vector<GridSlotPose> build_grid_from_route_slots(const Route& route, size_t total_cars, size_t player_slot_index);
+double grid_lane_bias(const GridSlotPose& slot, const AiLineFile& line);
 
 // Extracts the authored start/finish line position and unit forward direction from `route`
 // (`finish_line` or `start_gantry_cannon_00` / `route_waypoint_00`).

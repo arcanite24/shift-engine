@@ -17,6 +17,7 @@ struct RaceDb {
   const cars::PartsDb* shared = nullptr;
   std::unique_ptr<cars::PartsDb> owned;
   sqlite3* raw = nullptr;
+  sqlite3* borrowed = nullptr;
 
   ~RaceDb() {
     if (raw) sqlite3_close(raw);
@@ -55,13 +56,14 @@ struct RaceDb {
   bool each(const std::string& sql, const std::vector<std::string>& params,
             const std::function<void(sqlite3_stmt*)>& row, std::string* error) const {
     if (shared) return shared->each(sql, params, row, error);
-    if (!raw) {
+    sqlite3* database = raw ? raw : borrowed;
+    if (!database) {
       if (error) *error = "database not open";
       return false;
     }
     sqlite3_stmt* st = nullptr;
-    if (sqlite3_prepare_v2(raw, sql.c_str(), -1, &st, nullptr) != SQLITE_OK) {
-      if (error) *error = std::string("gamedb: ") + sqlite3_errmsg(raw);
+    if (sqlite3_prepare_v2(database, sql.c_str(), -1, &st, nullptr) != SQLITE_OK) {
+      if (error) *error = std::string("gamedb: ") + sqlite3_errmsg(database);
       return false;
     }
     for (size_t i = 0; i < params.size(); ++i)
@@ -69,7 +71,7 @@ struct RaceDb {
     int rc = SQLITE_OK;
     while ((rc = sqlite3_step(st)) == SQLITE_ROW) row(st);
     const bool ok = rc == SQLITE_DONE;
-    if (!ok && error) *error = std::string("gamedb: ") + sqlite3_errmsg(raw);
+    if (!ok && error) *error = std::string("gamedb: ") + sqlite3_errmsg(database);
     sqlite3_finalize(st);
     return ok;
   }

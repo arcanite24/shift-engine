@@ -607,13 +607,16 @@ int GameSession::run_interactive_loop() {
     record_interactive_frame_perf(*this, double(elapsed_sec), sim_ms, stream_ms, hud_ms, work_ms, paced_frame_ms,
                                   draw_ms);
     if (live_tel.is_open()) {
-      const drive::Vec3 p0 = sys.vehicles.empty() ? drive::Vec3{} : sys.vehicles[0]->position();
-      const double spd_kmh = sys.vehicles.empty() ? 0.0 : std::fabs(sys.vehicles[0]->speed()) * 3.6;
-      live_tel.write_sample({double(elapsed_sec), frames, multi_game_ui_screen_name(sys.ui4_host.active_screen()),
-                             sys.game_shell.is_open(), car_stats.media_name, p0.x, p0.y, p0.z, spd_kmh, atel.rpm,
-                             atel.gear, sys.audio_host.using_real_xma_engine(), last_radio_label});
+      live_tel.write_vehicle_sample({.elapsed_s = double(elapsed_sec),
+                                     .frame = frames,
+                                     .screen = multi_game_ui_screen_name(sys.ui4_host.active_screen()),
+                                     .shell_open = sys.game_shell.is_open(),
+                                     .car_media = car_stats.media_name,
+                                     .xma_engine = sys.audio_host.using_real_xma_engine(),
+                                     .radio_label = last_radio_label},
+                                    sys.vehicles.empty() ? nullptr : sys.vehicles.front().get());
     }
-    if (cfg->window_frames_limit > 0 && ++frames >= cfg->window_frames_limit) running = false;
+    if (++frames >= cfg->window_frames_limit && cfg->window_frames_limit > 0) running = false;
   }
 
   live_tel.close();

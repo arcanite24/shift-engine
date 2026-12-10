@@ -1,5 +1,8 @@
 // Wave 5 Slice 3: Sisteron Citadel Circuit Championship, TrackRoute411 8-car grid,
 // RaceDirector Lap-1 pre-start monotonicity, 4-stage podium/CR/XP payouts, and save continuity.
+#include <sqlite3.h>
+
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cmath>
@@ -15,11 +18,13 @@
 #include "games/fh2/fh2_road_trip.h"
 #include "games/fh2/fh2_save.h"
 #include "games/fh2/fh2_session.h"
+#include "race/event.h"
 #include "race/owt.h"
 #include "race/race_director.h"
 #include "race/racing_line_provider.h"
 #include "race/route.h"
 #include "race/route_grid_builder.h"
+#include "race/session.h"
 #include "shift/vfs/vfs.h"
 
 namespace {
@@ -147,6 +152,55 @@ void test_citadel_championship_def_and_retail_owt_loading() {
   CHECK(champ.active_owt().points.size() == 96u);
 }
 
+void test_championship_divisions_and_retail_rivals() {
+  sqlite3* db = nullptr;
+  const int open_result = sqlite3_open(":memory:", &db);
+  std::unique_ptr<sqlite3, decltype(&sqlite3_close)> database(db, sqlite3_close);
+  CHECK(open_result == SQLITE_OK);
+  if (open_result != SQLITE_OK) return;
+  const char* sql = R"(
+    CREATE TABLE CarBuckets(Id INT, Name TEXT, ParentBucketId INT);
+    INSERT INTO CarBuckets VALUES(1,'Division A',0),(2,'Division B',0),(3,'Subclass',1);
+    CREATE TABLE Data_Car_Buckets(CarId INTEGER, CarBucket INTEGER);
+    INSERT INTO Data_Car_Buckets VALUES(2001,3),(2002,2),(2003,999);
+    CREATE TABLE AIPlayers(Id INT, Name TEXT, IsFreeRoam INT);
+    INSERT INTO AIPlayers VALUES(1,'Story Driver',0),(2,'_&1234',1),(3,'Other Rival',1),(4,'_&99',1);
+  )";
+  CHECK(sqlite3_exec(db, sql, nullptr, nullptr, nullptr) == SQLITE_OK);
+  sqlite3_int64 size = 0;
+  const auto bytes =
+      std::unique_ptr<unsigned char, decltype(&sqlite3_free)>(sqlite3_serialize(db, "main", &size, 0), sqlite3_free);
+  CHECK(bytes && size > 0);
+  if (!bytes || size <= 0) return;
+  auto mem = std::make_shared<shift::vfs::MemoryMount>("championship_data");
+  mem->add_file("media/db/gamedb.slt", std::vector<uint8_t>(bytes.get(), bytes.get() + size));
+  shift::vfs::VirtualFileSystem vfs;
+  vfs.mount(mem, shift::vfs::MountLayer::kBaseDisc);
+  fh2::Fh2Catalog cat;
+  CHECK(cat.load_from_vfs(vfs));
+  CHECK(cat.car_buckets.size() == 3);
+  CHECK(std::ranges::count_if(cat.car_buckets, &fh2::Fh2CarBucketDef::is_division) == 2);
+  CHECK(cat.find_car_division(2001) == cat.find_bucket(1));
+  CHECK(cat.find_car_division(2002) == cat.find_bucket(2));
+  CHECK(cat.find_car_division(2003) == nullptr);
+  CHECK(cat.find_car_division(2004) == nullptr);
+
+  const auto names = race::load_freeroam_ai_player_names(
+      db, [](const std::string& raw) { return raw == "_&1234" ? "Localized Rival" : raw; });
+  CHECK((names == std::vector<std::string>{"Localized Rival", "Other Rival"}));
+  fh2::Fh2ChampionshipSession champ;
+  CHECK(champ.start(fh2::make_sisteron_citadel_championship_def(cat), nullptr, {}));
+  champ.set_rival_names(names);
+  CHECK(champ.rival_name(1) == "Localized Rival");
+  CHECK(champ.rival_name(2) == "Other Rival");
+  (void)champ.complete_current_stage(8, {2, 1, 3, 4, 5, 6, 7});
+  CHECK(champ.standings().front().driver_name == "Other Rival");
+  (void)champ.complete_current_stage(8, {7, 6, 5, 4, 3, 2, 1});
+  CHECK(champ.rival_name(1) == "Localized Rival");
+  for (const auto& row : champ.standings())
+    if (row.racer_index == 1) CHECK(row.last_race_place == 7);
+}
+
 void test_route_grid_builder_and_start_line() {
   constexpr const char* kRouteXml = R"(
 <TrackRoute>
@@ -182,8 +236,12 @@ void test_route_grid_builder_and_start_line() {
 </TrackRoute>
 )";
   race::Route route{};
-  std::string err;
-  CHECK(race::parse_route(kRouteXml, route, &err));
+  auto mem = std::make_shared<shift::vfs::MemoryMount>("authored_grid");
+  mem->add_file("media/tracks/Anthem/Ribbon_00/TrackRoute411.xml",
+                std::vector<uint8_t>(kRouteXml, kRouteXml + std::strlen(kRouteXml)));
+  shift::vfs::VirtualFileSystem vfs;
+  vfs.mount(mem, shift::vfs::MountLayer::kBaseDisc);
+  CHECK(race::load_route(vfs, 411, route, "Anthem", "Ribbon_00"));
   CHECK(route.slots().size() == 8u);
 
   const auto grid = race::build_grid_from_route_slots(route, 8u, 7u);
@@ -191,6 +249,7 @@ void test_route_grid_builder_and_start_line() {
   // Player (index 0) occupies P8 (start_location_07); AI 1 occupies P1 (start_location_00).
   CHECK(std::fabs(grid[0].x - (-4239.59)) < 0.05);
   CHECK(std::fabs(grid[0].z - (-1744.19)) < 0.05);
+  CHECK(std::fabs(grid[0].heading_rad - std::atan2(3.92, 0.77)) < 1e-6);
   CHECK(std::fabs(grid[1].x - (-4170.19)) < 0.05);
   CHECK(std::fabs(grid[7].x - (-4228.81)) < 0.05);
 
@@ -202,6 +261,14 @@ void test_route_grid_builder_and_start_line() {
   CHECK(!race::crossed_start_line_forward(lpos, ldir, {-4170.0, -1739.5}, {-4160.0, -1739.5}, 24.0));
   CHECK(!race::crossed_start_line_forward(lpos, ldir, {-4153.0, -1739.5}, {-4160.0, -1739.5}, 24.0));
   CHECK(!race::crossed_start_line_forward(lpos, ldir, {-4160.0, -1700.0}, {-4153.0, -1700.0}, 24.0));
+  race::AiLineFile line{};
+  race::AiLinePoint center{};
+  center.x = -4210.0f;
+  center.z = -1741.7f;
+  center.lz = 8.0f;
+  line.points.push_back(center);
+  CHECK(race::grid_lane_bias(grid[3], line) < 0.0);
+  CHECK(race::grid_lane_bias(grid[4], line) > 0.0);
 }
 
 void test_race_director_pre_start_grid_ordering_and_3lap_finish() {
@@ -382,6 +449,12 @@ void test_countdown_rev_and_uphill_launch_physics() {
   veh.reset({0.0, 0.85, 0.0}, 0.0);
   veh.settle_on_ground(ground);
   std::vector<const drive::Vehicle*> ptrs{&veh};
+  const auto idle_hold = race::countdown_grid_input({});
+  CHECK(idle_hold.throttle == 0.0 && idle_hold.handbrake > 0.0 && idle_hold.brake < 0.5);
+  drive::Input player_rev{};
+  player_rev.throttle = 0.52;
+  const auto rev_hold = race::countdown_grid_input(player_rev);
+  CHECK(rev_hold.throttle == player_rev.throttle && rev_hold.handbrake > 0.0 && rev_hold.brake > 0.5);
 
   // Pre-race stationary hold (brake=0.25, throttle=0.0).
   for (int k = 0; k < 30; ++k) {
@@ -427,6 +500,7 @@ void test_countdown_rev_and_uphill_launch_physics() {
 
 int main() {
   test_citadel_championship_def_and_retail_owt_loading();
+  test_championship_divisions_and_retail_rivals();
   test_route_grid_builder_and_start_line();
   test_race_director_pre_start_grid_ordering_and_3lap_finish();
   test_road_trip_championship_podium_payout_and_save_continuity();

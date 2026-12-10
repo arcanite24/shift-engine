@@ -7,6 +7,7 @@
 #include <iterator>
 
 #include "fh1data/archive.h"
+#include "shift/vfs/vfs.h"
 
 namespace race {
 namespace {
@@ -103,6 +104,26 @@ bool load_owt_file(const std::filesystem::path& path, AiLineFile& out, std::stri
   }
   const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
   return parse_owt(bytes, out, error);
+}
+
+bool read_owt_route(const shift::vfs::VirtualFileSystem& vfs, int route_id, std::string_view world,
+                    std::string_view ribbon, std::vector<uint8_t>& out) {
+  if (route_id <= 0) return false;
+  char retail_name[64];
+  char legacy_name[64];
+  std::snprintf(retail_name, sizeof(retail_name), "Route%d.owt", route_id);
+  std::snprintf(legacy_name, sizeof(legacy_name), "route_%03d.owt", route_id);
+  const std::string directory = "media/aiopenworld/" + std::string(world) + "/" + std::string(ribbon) + "/";
+  for (const char* candidate : {retail_name, legacy_name}) {
+    if (vfs.read_file(directory + candidate, out)) return true;
+  }
+  shift::vfs::StreamingZipArchive zip;
+  if (!zip.open(vfs, "media/aiopenworld.zip", nullptr)) return false;
+  std::string member;
+  for (const char* candidate : {retail_name, legacy_name}) {
+    if (zip.find_by_basename(candidate, member) && zip.read_member(member, out)) return true;
+  }
+  return false;
 }
 
 std::vector<std::string> owt_members(const std::filesystem::path& game_root, std::string* error) {

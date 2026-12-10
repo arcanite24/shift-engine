@@ -648,21 +648,36 @@ std::string CarNames::year_make(const std::string& media) const {
   return make.empty() ? std::to_string(it->second.year) : std::to_string(it->second.year) + " " + make;
 }
 
-bool load_ai_player_names(const std::filesystem::path& game_root, std::vector<std::string>& out,
-                          const CarNames* names, const std::filesystem::path& state_root,
-                          const cars::PartsDb* db_in) {
+static void read_ai_player_names(const Db& db, const char* query, std::vector<std::string>& out,
+                                 const std::function<std::string(const std::string&)>& resolve) {
+  db.each(
+      query, {},
+      [&](sqlite3_stmt* s) {
+        std::string raw = txt(s, 0);
+        if (raw.empty()) return;
+        if (resolve) raw = resolve(raw);
+        if (!raw.empty() && !fh1::StringTables::is_reference(raw)) out.push_back(std::move(raw));
+      },
+      nullptr);
+}
+
+bool load_ai_player_names(const std::filesystem::path& game_root, std::vector<std::string>& out, const CarNames* names,
+                          const std::filesystem::path& state_root, const cars::PartsDb* db_in) {
   out.clear();
   Db db;
   if (!db.open(game_root, state_root, db_in, nullptr)) return false;
-  db.each("select coalesce(Name, '') from AIPlayers order by Id", {},
-          [&](sqlite3_stmt* s) {
-            std::string raw = txt(s, 0);
-            if (raw.empty()) return;
-            if (names) raw = names->text(raw);
-            if (!raw.empty() && !fh1::StringTables::is_reference(raw)) out.push_back(std::move(raw));
-          },
-          nullptr);
+  read_ai_player_names(db, "select Name from AIPlayers order by Id", out,
+                       [names](const std::string& raw) { return names ? names->text(raw) : raw; });
   return !out.empty();
+}
+
+std::vector<std::string> load_freeroam_ai_player_names(
+    sqlite3* database, const std::function<std::string(const std::string&)>& resolve_name) {
+  Db db;
+  db.borrowed = database;
+  std::vector<std::string> names;
+  read_ai_player_names(db, "select Name from AIPlayers where IsFreeRoam <> 0 order by Id", names, resolve_name);
+  return names;
 }
 
 bool load_ai_player_colors(const std::filesystem::path& game_root, std::vector<AiPlayerColor>& out,

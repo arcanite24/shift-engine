@@ -349,6 +349,28 @@ void test_standing_launch_tcs_no_low_speed_slip_spike() {
   CHECK(tcs_low > 0);
 }
 
+void test_awd_partial_throttle_standing_launch() {
+  auto params = make_rwd_roadster();
+  params.layout = drive::CarParams::Layout::kAll;
+  params.rear_split = 0.65;
+  drive::Vehicle vehicle(params);
+  const drive::FlatGround flat;
+  vehicle.reset({0, 0, 0}, 0);
+  for (int tick = 0; tick < 60; ++tick) vehicle.step({}, flat);
+  CHECK(vehicle.rest_hold() && std::fabs(vehicle.speed()) < 0.05);
+  bool slipping_launch = false;
+  for (int tick = 0; tick < 180; ++tick) {
+    vehicle.step({0, 0.55, 0, false}, flat);
+    if (vehicle.gear_state() == drive::Vehicle::GearState::kLaunch && vehicle.clutch() > 0.0) {
+      slipping_launch = slipping_launch || vehicle.rpm() > vehicle.clutch_output_rpm();
+    }
+  }
+  CHECK(slipping_launch);
+  CHECK(vehicle.clutch_locked());
+  CHECK(vehicle.speed() > 8.0);
+  CHECK(std::fabs(vehicle.position().x) < 0.3);
+}
+
 void test_rev_cut_forward_spin_uses_accel_scale() {
   // During a 1st-gear burnout on the rev limiter, fuel cuts drop engine torque
   // negative while rear wheels still spin forward (omega * R > vx). Rear Fx
@@ -537,6 +559,7 @@ int main() {
   test_guardrail_high_speed_glance_parity();
   test_steep_bank_no_catapult_negative_elasticity();
   test_standing_launch_tcs_no_low_speed_slip_spike();
+  test_awd_partial_throttle_standing_launch();
   test_rev_cut_forward_spin_uses_accel_scale();
   test_surface_baseline_drag_subtracted();
   test_mesh_ground_smooth_road_normals();

@@ -1,3 +1,5 @@
+#include <sqlite3.h>
+
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
@@ -5,6 +7,7 @@
 #include <vector>
 
 #include "freeroam/board_smash.h"
+#include "freeroam/fast_travel.h"
 #include "games/fh2/fh2_collectibles.h"
 #include "games/fh2/fh2_live_audio_engine.h"
 #include "games/fh2/fh2_save.h"
@@ -30,6 +33,101 @@ std::filesystem::path make_temp_state_dir(const char* tag) {
   std::filesystem::remove_all(dir, ec);
   std::filesystem::create_directories(dir, ec);
   return dir;
+}
+
+void test_retail_destination_event_and_perk_schema() {
+  namespace fh2 = shift::games::fh2;
+  sqlite3* db = nullptr;
+  const int open = sqlite3_open(":memory:", &db);
+  CHECK(open == SQLITE_OK);
+  if (open != SQLITE_OK) {
+    sqlite3_close(db);
+    return;
+  }
+  const char* sql = R"sql(
+    CREATE TABLE RoadTripLocations(Id, Name, ImagePath);
+    INSERT INTO RoadTripLocations VALUES (4, 'Nice', 'NiceMassena'), (7, 'Montellino', 'Montellino');
+    CREATE TABLE DestinationEventSets(Id, DestinationId);
+    INSERT INTO DestinationEventSets VALUES (1, 4), (2, 7), (3, 7);
+    CREATE TABLE DestinationEvents(Id, DestinationEventSetId, EventId, RoadTripEventType);
+    INSERT INTO DestinationEvents VALUES (1, 1, 301, 0), (2, 1, 302, 0), (3, 2, 401, 0),
+                                         (4, 3, 402, 0), (5, 3, 403, 0), (6, 3, 404, 2);
+    CREATE TABLE Perks(Id, SlotId, Name, DisplayName, Cost, Modifier, UnitType, FractionDigits, Description, LargeIcon);
+    INSERT INTO Perks VALUES
+      (100, 12, 'Chameleon', 'Perks:IDS_Chameleon', 1, 25, 'Percentage', 0,
+       'Win {0} more Credits when you earn a new Wristband', 'Chameleon.tga'),
+      (101, 17, 'It''s Not Easy Being Clean', 'Perks:IDS_CleanDriving', 1, 25, 'Percentage', 0,
+       'Earn {0} more XP for Clean Racing', 'CleanDriving.tga'),
+      (102, 22, 'Life in the Fast Lane', 'Perks:IDS_FastLane', 3, 10, 'Percentage', 0,
+       'Permanent {0} increase in Event Finish XP', 'FastLane.tga');
+    WITH RECURSIVE slots(n) AS (VALUES(0) UNION ALL SELECT n + 1 FROM slots WHERE n < 24)
+    INSERT INTO Perks(Id, SlotId, Name, Cost) SELECT n, n, 'Perk ' || n, 1 FROM slots WHERE n NOT IN (12, 17, 22);
+    CREATE TABLE NewProfile_PerkUnlock(UnlockId);
+    INSERT INTO NewProfile_PerkUnlock VALUES (100), (101), (8), (13);
+  )sql";
+  CHECK(sqlite3_exec(db, sql, nullptr, nullptr, nullptr) == SQLITE_OK);
+  auto mount = std::make_shared<shift::vfs::MemoryMount>("retail_schema_fixture");
+  sqlite3_int64 size = 0;
+  unsigned char* bytes = sqlite3_serialize(db, "main", &size, 0);
+  CHECK(bytes != nullptr && size > 0);
+  if (bytes && size > 0) mount->add_file("media/db/gamedb.slt", std::vector<uint8_t>(bytes, bytes + size));
+  sqlite3_free(bytes);
+  sqlite3_close(db);
+
+  shift::vfs::VirtualFileSystem vfs;
+  vfs.mount(std::move(mount), shift::vfs::MountLayer::kBaseDisc);
+  fh2::Fh2Catalog catalog;
+  CHECK(catalog.load_from_vfs(vfs) && catalog.stats.used_db);
+  const auto* nice = catalog.find_hub_by_key("nice");
+  const auto* montellino = catalog.find_hub_by_key("montellino");
+  CHECK(nice && nice->event_ids.size() == 2);
+  CHECK(montellino && montellino->event_ids.size() == 3);
+  fh2::Fh2RoadTripDirector trip;
+  trip.init(catalog.hubs);
+  trip.restore_state({}, {}, {301, 302, 401, 404}, {301});
+  if (nice) CHECK(trip.completed_destination_events(*nice) == 2);
+  if (montellino) CHECK(trip.completed_destination_events(*montellino) == 1);
+
+  CHECK(catalog.perks.size() == 25u);
+  const auto* chameleon = catalog.find_perk(12);
+  CHECK(chameleon && chameleon->description == "Win {0} more Credits when you earn a new Wristband" &&
+        chameleon->description_modifier == 25.0 && chameleon->modifier_unit == "Percentage" &&
+        chameleon->large_icon == "Chameleon.tga");
+  const auto* clean = catalog.find_perk(17);
+  CHECK(clean && clean->description_modifier == 25.0 && clean->skill_point_cost == 1);
+  const auto* fast_lane = catalog.find_perk(22);
+  CHECK(fast_lane && fast_lane->description == "Permanent {0} increase in Event Finish XP" &&
+        fast_lane->description_modifier == 10.0 && fast_lane->modifier_digits == 0 && fast_lane->skill_point_cost == 3);
+  fh2::Fh2PerksTree perks;
+  perks.init(catalog.perks);
+  CHECK(perks.unlocked_count() == 4);
+  int skill_points = 5;
+  CHECK(perks.unlock(22, skill_points));
+  CHECK(perks.unlocked_count() == 5 && skill_points == 2);
+}
+
+void test_fast_travel_projects_hub_to_road_exit() {
+  freeroam::club::Locations locs;
+  CHECK(
+      freeroam::club::parse_named_transforms("<TrackRoute><NamedTransforms><NamedTransform name='destination_exit'>"
+                                             "<Transform pos.x='10' pos.y='0' pos.z='0' facing.x='-4' facing.z='0'/>"
+                                             "</NamedTransform></NamedTransforms></TrackRoute>",
+                                             locs, nullptr));
+  const auto exit = locs.find("destination_exit");
+  CHECK(exit != locs.end() && !exit->second.forward.empty());
+  if (exit == locs.end() || exit->second.forward.empty()) return;
+  traffic::NavMap map;
+  map.nodes = {{0, -30, 0, 0}, {1, 30, 0, 0}};
+  map.ways = {{2, 0, 1, 0}};
+  map.way_nodes = {0, 1};
+  map.keys = {"road_type"};
+  map.values = {"b"};
+  map.tags = {{0, 0}};
+  traffic::Roads roads;
+  roads.build(map);
+  const auto pose = freeroam::project_hub_spawn_to_road(roads, {0.0, 1.0, 1.0}, 25.0, exit->second.forward.front());
+  CHECK(pose && std::abs(pose->position[0]) < 0.001 && pose->position[2] < 0.0 && std::sin(pose->yaw_rad) < -0.999);
+  CHECK(!freeroam::project_hub_spawn_to_road(roads, {0.0, 1.0, 30.0}, 25.0, exit->second.forward.front()));
 }
 
 void test_shared_board_smash_obb_and_impulse() {
@@ -325,6 +423,8 @@ void test_freeroam_audio_stingers() {
 }  // namespace
 
 int main() {
+  test_retail_destination_event_and_perk_schema();
+  test_fast_travel_projects_hub_to_road_exit();
   test_shared_board_smash_obb_and_impulse();
   test_bonus_board_smash_discount_and_reload_continuity();
   test_speed_trap_pb_rewind_cancel_and_reload();
@@ -335,6 +435,6 @@ int main() {
     std::fprintf(stderr, "fh2_slice4_freeroam_tests: %d failure(s)\n", g_fails);
     return 1;
   }
-  std::printf("fh2_slice4_freeroam_tests: all 6 suites passed\n");
+  std::printf("fh2_slice4_freeroam_tests: all 8 suites passed\n");
   return 0;
 }

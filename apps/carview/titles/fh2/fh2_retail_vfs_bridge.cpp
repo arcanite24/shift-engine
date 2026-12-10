@@ -85,23 +85,6 @@ bool has_unformatted_placeholder(std::string_view s) {
   return false;
 }
 
-std::string loc_format_1(std::string_view tmpl, std::string_view arg0) {
-  std::string out;
-  out.reserve(tmpl.size() + arg0.size());
-  size_t pos = 0;
-  while (pos < tmpl.size()) {
-    const size_t hit = tmpl.find("{0}", pos);
-    if (hit == std::string_view::npos) {
-      out.append(tmpl.substr(pos));
-      break;
-    }
-    out.append(tmpl.substr(pos, hit - pos));
-    out.append(arg0);
-    pos = hit + 3u;
-  }
-  return out;
-}
-
 std::string loc_table_raw(const shift::catalog::StringTableResolver* loc, std::string_view table, std::string_view id) {
   if (!loc || id.empty()) return {};
   // Support qualified "Table:IDS_..." references (e.g. LoadingDefs.xml "Tips:IDS_*").
@@ -146,52 +129,6 @@ std::string loc_lang_fallback(std::string_view lang, std::string_view en, std::s
   if (l.rfind("de", 0) == 0 && !de.empty()) return std::string(de);
   if (l.rfind("it", 0) == 0 && !it.empty()) return std::string(it);
   return std::string(en);
-}
-
-std::string format_fh2_perk_desc(std::string_view title, std::string_view raw_desc) {
-  if (raw_desc.empty()) return "Unlock this Horizon Festival perk.";
-  if (!has_unformatted_placeholder(raw_desc)) return std::string(raw_desc);
-  const std::string t = lower_ascii(title);
-  const std::string d = lower_ascii(raw_desc);
-  std::string val = "10%";
-  if (d.find("0.1") != std::string::npos || t.find("shortcut") != std::string::npos) {
-    val = "0.2";
-  } else if (d.find("later") != std::string::npos || t.find("hang on") != std::string::npos) {
-    val = "1.5s";
-  } else if (d.find("multiplier") != std::string::npos || t.find("legend") != std::string::npos) {
-    val = "6x";
-  } else if (d.find("vote") != std::string::npos || t.find("bribe") != std::string::npos) {
-    val = "2x";
-  } else if (d.find("infected") != std::string::npos || d.find("ghost") != std::string::npos ||
-             t.find("immune") != std::string::npos || t.find("ghost") != std::string::npos) {
-    val = "5s";
-  } else if (d.find("150mph") != std::string::npos || t.find("fast lane") != std::string::npos) {
-    val = "10,000";
-  } else if (d.find("paint") != std::string::npos || t.find("chameleon") != std::string::npos) {
-    val = "100%";
-  } else if (d.find("sponsor") != std::string::npos || d.find("combo") != std::string::npos ||
-             d.find("challenge") != std::string::npos || d.find("range") != std::string::npos ||
-             t.find("sell-out") != std::string::npos || t.find("eagle") != std::string::npos ||
-             t.find("show off") != std::string::npos) {
-    val = "25%";
-  } else if (d.find("clean") != std::string::npos || d.find("drift") != std::string::npos ||
-             d.find("near miss") != std::string::npos || d.find("wristband") != std::string::npos ||
-             t.find("drift") != std::string::npos || t.find("clean") != std::string::npos) {
-    val = "20%";
-  } else if (d.find("head to head") != std::string::npos || d.find("rivals") != std::string::npos ||
-             t.find("bounty") != std::string::npos || t.find("brute") != std::string::npos) {
-    val = "15%";
-  } else if (d.find("discount") != std::string::npos || d.find("upgrade") != std::string::npos ||
-             d.find("autoshow") != std::string::npos || d.find("xp") != std::string::npos ||
-             t.find("discount") != std::string::npos || t.find("bargain") != std::string::npos) {
-    val = "10%";
-  }
-  std::string out = loc_format_1(raw_desc, val);
-  // Guard against any secondary {1} placeholder in unexpected strings.
-  if (has_unformatted_placeholder(out)) {
-    return "Permanent " + val + " Horizon Festival perk bonus.";
-  }
-  return out;
 }
 
 // Computes tight canvas-space bounding box of a scene node or its visible model descendants

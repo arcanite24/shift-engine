@@ -85,9 +85,8 @@ void append_fh2_map_pois(const GameSession& s, const shift::games::fh2::Fh2OpenW
   }
 }
 
-void populate_fh2_grid_rows(const GameSession& s, Fh2RetailMenuContext& mctx) {
-  static constexpr const char* kRivalNames[8] = {"User",       "Marco Di Serio", "Joong-ho Kang",    "Kirill Panov",
-                                                 "Liam Byrne", "Elena Moreau",   "Alessandro Conti", "Kenji Takahashi"};
+void populate_fh2_grid_rows(const GameSession& s, const shift::games::fh2::Fh2ChampionshipSession* championship,
+                            Fh2RetailMenuContext& mctx) {
   struct GridSortEntry {
     RaceHudRow row;
     std::string car;
@@ -102,7 +101,7 @@ void populate_fh2_grid_rows(const GameSession& s, Fh2RetailMenuContext& mctx) {
     const auto* rp = (s.sys.racing_line && i < s.total_cars) ? s.sys.director.racer(i) : nullptr;
     e.row.place = rp ? int(rp->position) : int(i + 1);
     e.row.player = (i == 0);
-    e.row.name = (i == 0 && !mctx.player_name.empty()) ? mctx.player_name : kRivalNames[i % 8u];
+    e.row.name = i == 0 ? std::string_view(mctx.player_name) : championship ? championship->rival_name(i) : "Drivatar";
     const std::string cmedia = (i < s.car_media_names.size()) ? s.car_media_names[i] : s.active_car_label;
     e.car = (i == 0) ? s.active_car_label : s.resolve_car_label(cmedia);
     e.pi = (i == 0) ? mctx.car_pi : std::clamp(mctx.car_pi - int(i) * 8, 300, 999);
@@ -381,18 +380,6 @@ void Fh2SessionDirector::populate_shell_barn_finds(GameSession& s) {
   s.sys.game_shell.set_fh2_barn_finds(std::move(rows));
 }
 
-void Fh2SessionDirector::populate_shell_perks(GameSession& s) {
-  if (!fh2_session_) return;
-  const auto& src = fh2_session_->progression().perks().perks();
-  std::vector<ShellFh2PerkEntry> out;
-  out.reserve(src.size());
-  for (const auto& p : src) {
-    out.push_back({p.id, p.row, p.col, std::max(1, p.skill_point_cost), s.resolve_localized_text(p.name, p.name),
-                   s.resolve_localized_text(p.description, p.description)});
-  }
-  s.sys.game_shell.set_fh2_perks(std::move(out));
-}
-
 void Fh2SessionDirector::sync_garage_ownership_to_shell(GameSession& s) {
   if (!fh2_session_) return;
   const size_t n = s.sys.game_shell.catalog_car_count();
@@ -458,11 +445,8 @@ Fh2RetailMenuContext Fh2SessionDirector::build_retail_menu_ctx(const GameSession
     if (!fh2_session_->catalog().championships.empty())
       mctx.championships_total = int(fh2_session_->catalog().championships.size());
     if (const auto* hub = fh2_session_->catalog().find_hub_by_key(mctx.hub_name); hub && !hub->event_ids.empty()) {
-      const auto& done_ids = fh2_session_->road_trip().completed_championship_ids();
-      int hub_done = 0;
-      for (int64_t eid : hub->event_ids)
-        if (done_ids.count(eid) > 0u) ++hub_done;
-      mctx.hub_events_completed = hub_done, mctx.hub_events_total = int(hub->event_ids.size());
+      mctx.hub_events_completed = fh2_session_->road_trip().completed_destination_events(*hub);
+      mctx.hub_events_total = int(hub->event_ids.size());
     }
     const int64_t ft_cost = fh2_session_->fast_travel_cost_cr();
     mctx.fast_travel_free = (ft_cost <= 0) || (hs.fast_travel_boards_smashed >= 50);
@@ -498,7 +482,7 @@ Fh2RetailMenuContext Fh2SessionDirector::build_retail_menu_ctx(const GameSession
     mctx.loading_tip = resolve_loading_str({}, {}, bk);
   }
   if (const auto* ev = s.sys.game_shell.selected_event()) mctx.loading_event = ev->title;
-  populate_fh2_grid_rows(s, mctx);
+  populate_fh2_grid_rows(s, fh2_session_ ? &fh2_session_->championship() : nullptr, mctx);
   if (const auto* rp0 = s.sys.racing_line ? s.sys.director.racer(0) : nullptr) {
     mctx.post_race_place = std::max(1, int(rp0->position));
     mctx.post_race_time_s =

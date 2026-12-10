@@ -462,8 +462,8 @@ void handle_fh2_pause_4tab_nav(GameSession& s, int nav_input) {
 
 namespace {
 
-void bind_car_select_showcase(SceneScreen& sc, const SceneDraw& sd, const ShellCarEntry& car, bool buy_mode,
-                              std::array<float, 4>& out_car_rect) {
+void bind_car_select_showcase(SceneScreen& sc, const SceneDraw& sd, const ShellCarEntry& car,
+                              const Fh2RetailMenuContext& ctx, bool buy_mode, std::array<float, 4>& out_car_rect) {
   constexpr uint32_t kWhite = ui::rgba(255, 255, 255, 255);
   const int cs = sc.node("CAR_STATS");
   if (cs < 0) return;
@@ -484,10 +484,11 @@ void bind_car_select_showcase(SceneScreen& sc, const SceneDraw& sd, const ShellC
   }
   if (const int info = sd.find("INFO", cs); info >= 0) {
     ui4kit::show_subtree_raised(sc, info, 1.0f);
-    for (const char* th : {"FLAG", "CAR_LEVEL", "Tokens_Stacker", "Token_Icon_white", "TEXT_PRICE_TOKENS",
-                           "TEXT_PRICE_DISCOUNT", "TEXT_MANUFACTURER"}) {
+    for (const char* th :
+         {"FLAG", "CAR_LEVEL", "Tokens_Stacker", "Token_Icon_white", "TEXT_PRICE_TOKENS", "TEXT_PRICE_DISCOUNT"}) {
       sc.hide(sd.find(th, info));
     }
+    sc.text(sd.find("TEXT_MANUFACTURER", info), car.make_name);
     sc.text(sd.find("TEXT_YEAR", info), std::to_string(car.year > 1900 ? car.year : 1968));
     const std::string cls =
         car.class_letter.empty() ? MultiGameShell::class_letter_for_pi("fh2", car.current_pi) : car.class_letter;
@@ -516,12 +517,12 @@ void bind_car_select_showcase(SceneScreen& sc, const SceneDraw& sd, const ShellC
       std::replace(make_tok.begin(), make_tok.end(), '-', '_');
       sc.at(lg).texture = "T:UI4/Logos/Manufacturer_Logos_LG/L_MAN_" + make_tok + "_Logo";
     }
-    const char* div_str = (car.current_pi < 400) ? "Cult Classics"
-                          : (car.year > 0 && car.year <= 1974 && car.current_pi < 620)
-                              ? "Classic Performance"
-                              : (car.current_pi >= 801 ? "Supercars" : "Sports Cars");
-    sc.text(sd.find("TEXT_BUCKET_TITLE", info), "RACE DIVISION");
-    sc.text(sd.find("TEXT_BUCKET", info), div_str);
+    if (const auto* division = shift::games::fh2::Fh2Catalog::active_or_canonical().find_car_division(car.ordinal)) {
+      sc.text(sd.find("TEXT_BUCKET_TITLE", info), "RACE DIVISION");
+      sc.text(sd.find("TEXT_BUCKET", info), ctx.loc ? ctx.loc->resolve(division->name).value_or("") : division->name);
+    } else {
+      sc.hide(sd.find("BUCKET", info));
+    }
     if (const int pr = sd.find("PRICE", info); pr >= 0) {
       if (buy_mode) {
         ui4kit::show_subtree_raised(sc, pr, 1.0f);
@@ -602,7 +603,7 @@ bool draw_car_select_scene_common(const MultiGameShell& shell, const Fh2RetailMe
   }
 
   std::array<float, 4> hero_rect{404.0f, 228.0f, 878.0f, 500.0f};
-  bind_car_select_showcase(sc, sd, *cur, buy_mode, hero_rect);
+  bind_car_select_showcase(sc, sd, *cur, ctx, buy_mode, hero_rect);
 
   struct SlotThumb {
     int node = -1, list_idx = -1;

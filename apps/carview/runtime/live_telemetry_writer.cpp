@@ -1,7 +1,8 @@
 #include "runtime/live_telemetry_writer.h"
 
-#include <cstdio>
+#include <cmath>
 
+#include "drive/vehicle.h"
 #include "shift/core/string_utils.h"
 
 namespace carview {
@@ -27,8 +28,32 @@ void LiveTelemetryWriter::write_sample(const LiveTelemetrySample& s) {
        << ",\"car\":\"" << shift::core::json_escape(s.car_media) << "\",\"pos\":[" << s.pos_x << "," << s.pos_y << ","
        << s.pos_z << "],\"speed_kmh\":" << s.speed_kmh << ",\"rpm\":" << s.rpm << ",\"gear\":" << s.gear
        << ",\"xma_engine\":" << (s.xma_engine ? "true" : "false") << ",\"radio\":\""
-       << shift::core::json_escape(s.radio_label) << "\"}\n";
+       << shift::core::json_escape(s.radio_label) << "\",\"yaw_rad\":" << s.yaw_rad << ",\"gas\":" << s.gas
+       << ",\"brake\":" << s.brake << ",\"steer\":" << s.steer << ",\"clutch\":" << s.clutch
+       << ",\"clutch_output_rpm\":" << s.clutch_output_rpm << ",\"engine_torque_nm\":" << s.engine_torque_nm << "}\n";
   if ((++written_ % 10u) == 0u) ofs_.flush();
+}
+
+void LiveTelemetryWriter::write_vehicle_sample(LiveTelemetrySample sample, const drive::Vehicle* vehicle) {
+  if (vehicle) {
+    const auto position = vehicle->position();
+    const auto forward = drive::rotate(vehicle->orientation(), {0, 0, 1});
+    const auto& input = vehicle->shaped_input();
+    sample.pos_x = position.x;
+    sample.pos_y = position.y;
+    sample.pos_z = position.z;
+    sample.speed_kmh = std::fabs(vehicle->speed()) * 3.6;
+    sample.rpm = vehicle->rpm();
+    sample.gear = vehicle->gear();
+    sample.yaw_rad = std::atan2(forward.x, forward.z);
+    sample.gas = input.throttle;
+    sample.brake = input.brake;
+    sample.steer = input.steer;
+    sample.clutch = vehicle->clutch();
+    sample.clutch_output_rpm = vehicle->clutch_output_rpm();
+    sample.engine_torque_nm = vehicle->engine_torque(sample.rpm, vehicle->applied_throttle());
+  }
+  write_sample(sample);
 }
 
 void LiveTelemetryWriter::close() {

@@ -9,12 +9,15 @@
 #include <array>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <memory>
 #include <string>
 #include <vector>
 
 #include "fh1data/stringtables.h"
+
+struct sqlite3;
 
 namespace cars {
 class PartsDb;
@@ -244,6 +247,8 @@ class CarNames {
 bool load_ai_player_names(const std::filesystem::path& game_root, std::vector<std::string>& out,
                           const CarNames* names = nullptr, const std::filesystem::path& state_root = {},
                           const cars::PartsDb* db = nullptr);
+std::vector<std::string> load_freeroam_ai_player_names(
+    sqlite3* db, const std::function<std::string(const std::string&)>& resolve_name);
 
 // Loads AIPlayerColors rows from gamedb.slt (159 rows on the disc).
 bool load_ai_player_colors(const std::filesystem::path& game_root, std::vector<AiPlayerColor>& out,

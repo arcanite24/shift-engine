@@ -667,12 +667,10 @@ bool draw_install_upgrades_modal(ui::List& out_ui, const InstallUpgradesModalSpe
   const SceneDraw& sd = sc.scene();
   const SceneFrame f = SceneScreen::frame(fw, fh);
   sc.bindings().fit_text = false;
-  (void)ui4_timeline_cache().drive_slide(sc, "modal:" + sc.name(), "Slide1", std::max(dt_sec, 2.0f), 0u, false);
 
-  sc.show(sc.node("BackgroundFade"), 0.6f), sc.show(sc.node("Darken"), 0.55f), sc.show(sc.node("Background"), 1.0f);
-  if (const int popup = sc.node("Popup"); popup >= 0) sc.show(popup, 1.0f);
-  if (const int pgrp = sc.node("Popup/Group"); pgrp >= 0) ui4kit::show_subtree_raised(sc, pgrp, 1.0f);
-  if (const int dlg = sc.node("Group_DIALOG"); dlg >= 0) ui4kit::show_subtree_raised(sc, dlg, 1.0f);
+  const int popup = sc.node("Popup");
+  ui4kit::show_subtree_raised(sc, popup >= 0 ? popup : sc.node("Group_DIALOG"), 1.0f);
+  sc.show(sc.node("BackgroundFade"), 0.6f);
   for (const char* h : {"PlayerBar", "HELP_BUTTON_BAR", "ButtonBar", "Group_DETAIL_TEXT", "Text_CREDITS_LABEL",
                         "TEXT_CREDITS", "Text_DISCOUNT"})
     sc.hide(sc.node(h));
@@ -702,11 +700,20 @@ bool draw_install_upgrades_modal(ui::List& out_ui, const InstallUpgradesModalSpe
     return (n >= 0) ? n : ((p >= 0 && sd.find(fb, p) >= 0) ? sd.find(fb, p) : sc.node(fb));
   };
   const int pg = sc.node("GroupPrice");
+  const int bar = find_or(pg, "Bar/Rectangle", "Rectangle");
   if (pg >= 0) {
     ui4kit::show_subtree_raised(sc, pg, 1.0f);
     show_and_set_text(sc, find_or(pg, "Text_PRICE_LABEL", "Text_PRICE_LABEL"), "BUY");
     show_and_set_text(sc, find_or(pg, "TEXT_PRICE", "TEXT_PRICE"), spec.price_text);
     hide_cr(pg);
+  }
+  if (const int panel = sc.node("MainPanel02"); panel >= 0 && bar >= 0) {
+    const auto rect = sd.rect(panel);
+    const float top = sd.rect(sc.node("MainPanel"))[3] + 4.0f;
+    const float bottom = top + 88.0f;
+    sc.at(panel).stretch_y = (bottom - top) / std::max(1.0f, rect[3] - rect[1]);
+    sc.at(panel).dy = 0.5f * (top + bottom - rect[1] - rect[3]);
+    sc.at(pg).dy = bottom + 4.0f - sd.rect(bar)[1];
   }
   if (const int prev_g = sc.node("Group_PREVIOUS"); prev_g >= 0) {
     ui4kit::show_subtree_raised(sc, prev_g, 1.0f);
@@ -734,9 +741,7 @@ bool draw_install_upgrades_modal(ui::List& out_ui, const InstallUpgradesModalSpe
   }
 
   const int drawn = sc.draw(out_ui, f);
-  const int bar_n = find_or(pg, "Bar", "Bar");
-  if (!ui4kit::emit_scene_hit(out_ui, sd, f, bar_n >= 0 ? bar_n : pg, ui::kHitConfirm, 0))
-    out_ui.add_hit(f.x(414.0f), f.y(534.0f), f.x(866.0f), f.y(572.0f), ui::kHitConfirm, 0);
+  if (bar >= 0) (void)ui4kit::emit_scene_hit(out_ui, sd, f, bar, ui::kHitConfirm, 0, 0.0f, sc.at(pg).dy);
   if (spec.draw_footer && !spec.prompts.empty())
     (void)ui4kit::draw_retail_button_bar_scene(out_ui, fw, fh, spec.prompts, ui4::kHitButton, /*show_grad=*/false);
   return drawn > 0;

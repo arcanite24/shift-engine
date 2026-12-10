@@ -14,6 +14,10 @@
 #include <string_view>
 #include <vector>
 
+namespace shift::vfs {
+class VirtualFileSystem;
+}
+
 namespace race {
 
 struct AiLinePoint {
@@ -41,6 +45,8 @@ bool parse_owt(std::span<const uint8_t> bytes, AiLineFile& out, std::string* err
 // loose Media/AIOpenWorld/<world>/<ribbon>/route_NNN.owt, e.g. ColoradoDirt).
 bool load_owt(const std::filesystem::path& game_root, int route_id, AiLineFile& out, std::string* error,
               std::string_view world = "Colorado", std::string_view ribbon = "Ribbon_00");
+bool read_owt_route(const shift::vfs::VirtualFileSystem& vfs, int route_id, std::string_view world,
+                    std::string_view ribbon, std::vector<uint8_t>& out);
 // A loose .owt file (the Rally package's Media/AIOpenWorld/coloradodirt).
 bool load_owt_file(const std::filesystem::path& path, AiLineFile& out, std::string* error);
 // Every member name ending .owt in the archive (the census).

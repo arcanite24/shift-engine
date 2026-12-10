@@ -5,12 +5,13 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
-#include <fstream>
 #include <thread>
 
 #include "audio/engine_focus_dsp.h"
 #include "audio/sfx_engine.h"
 #include "audio/sources.h"
+#include "audio/stream.h"
+#include "audio/vo_player.h"
 #include "audio/xma_decode.h"
 #include "cars/sources.h"
 #include "shift/core/io_utils.h"
@@ -20,14 +21,6 @@ namespace shift::games::fh2 {
 namespace {
 
 namespace fs = std::filesystem;
-
-bool pcm_has_audio_peak(const std::vector<float>& pcm) {
-  for (size_t i = 0; i < pcm.size(); i += 64u)
-    if (std::fabs(pcm[i]) > 1e-3f) return true;
-  for (float v : pcm)
-    if (std::fabs(v) > 1e-3f) return true;
-  return false;
-}
 
 void balance_single_exhaust_pan(audio::EngineSound& snd) {
   for (auto& g : snd.groups) {
@@ -65,35 +58,11 @@ void copy_et_cmt_scales(const audio::EngineSound& snd, audio::VehicleAudioState&
   }
 }
 
-bool blend_fsb_subsound_48k(const fs::path& fsb, const fs::path& cache_dir, uint32_t sub, float gain,
-                            std::vector<float>& out, bool clear_first, bool require_peak = false) {
-  std::vector<float> src;
-  int rate = 0;
-  if (!audio::decode_fsb_subsound_stereo(fsb, sub, src, rate, {}, cache_dir) || src.size() < 2u || rate <= 0)
-    return false;
-  if (require_peak && !pcm_has_audio_peak(src)) return false;
-  const size_t in_frames = src.size() / 2u;
-  const double ratio = double(rate) / 48000.0;
-  if (clear_first || out.empty())
-    out.assign(std::max<size_t>(1u, static_cast<size_t>(std::llround(double(in_frames) / ratio))) * 2u, 0.0f);
-  const size_t out_frames = out.size() / 2u;
-  for (size_t i = 0; i < out_frames; ++i) {
-    const double s = double(i) * ratio;
-    const size_t i0 = static_cast<size_t>(s) % in_frames, i1 = (i0 + 1u) % in_frames;
-    const float t = static_cast<float>(s - std::floor(s));
-    const float l = src[i0 * 2u] * (1.0f - t) + src[i1 * 2u] * t;
-    const float r = src[i0 * 2u + 1u] * (1.0f - t) + src[i1 * 2u + 1u] * t;
-    out[i * 2u] = std::clamp(out[i * 2u] + gain * l, -1.0f, 1.0f);
-    out[i * 2u + 1u] = std::clamp(out[i * 2u + 1u] + gain * r, -1.0f, 1.0f);
-  }
-  return true;
-}
-
 void decode_anthem_quad_pair(const fs::path& fsb, const fs::path& cache_dir, uint32_t front_sub, uint32_t rear_sub,
                              std::vector<float>& out) {
   out.clear();
-  if (!blend_fsb_subsound_48k(fsb, cache_dir, front_sub, 1.0f, out, true)) return;
-  if (rear_sub != ~uint32_t{0}) (void)blend_fsb_subsound_48k(fsb, cache_dir, rear_sub, 0.7071f, out, false);
+  if (!audio::blend_fsb_subsound_48k(fsb, cache_dir, front_sub, 1.0f, out, true)) return;
+  if (rear_sub != ~uint32_t{0}) (void)audio::blend_fsb_subsound_48k(fsb, cache_dir, rear_sub, 0.7071f, out, false);
 }
 
 struct SnapshotMeta {
@@ -106,24 +75,6 @@ constexpr SnapshotMeta kSnapshotMeta[] = {
     {"FreeRoam", 1.0f, 1.0f}, {"Race", 1.0f, 1.0f},    {"UIExterior", 1.0f, 0.46f}, {"UIInterior", 1.0f, 0.40f},
     {"Loading", 0.0f, 0.20f}, {"Paused", 0.0f, 0.20f}, {"Rewind", 0.0f, 0.20f},     {"Video", 0.0f, 0.0f},
 };
-
-bool mix_stereo_resampled(const float* src, size_t src_frames, int src_rate, float gain, bool loop, double& cursor,
-                          float* out, size_t frames) {
-  const double step = double(src_rate) / double(Fh2LiveAudioEngine::kSampleRate);
-  for (size_t i = 0; i < frames; ++i) {
-    if (!loop && cursor >= double(src_frames - 1u)) return false;
-    const size_t i0 = loop ? (static_cast<size_t>(cursor) % src_frames) : static_cast<size_t>(cursor);
-    const size_t i1 = loop ? ((i0 + 1u) % src_frames) : (i0 + 1u);
-    const float frac = static_cast<float>(cursor - std::floor(cursor));
-    const float vl = src[i0 * 2u] * (1.0f - frac) + src[i1 * 2u] * frac;
-    const float vr = src[i0 * 2u + 1u] * (1.0f - frac) + src[i1 * 2u + 1u] * frac;
-    out[i * 2u] = std::clamp(out[i * 2u] + vl * gain, -1.0f, 1.0f);
-    out[i * 2u + 1u] = std::clamp(out[i * 2u + 1u] + vr * gain, -1.0f, 1.0f);
-    cursor += step;
-    if (loop && cursor >= double(src_frames)) cursor -= double(src_frames);
-  }
-  return true;
-}
 
 const SnapshotMeta& snapshot_meta(Fh2AudioSnapshotMode mode) noexcept {
   const size_t idx = static_cast<size_t>(mode);
@@ -182,24 +133,7 @@ bool fh2_stinger_to_ui_cue(Fh2FreeroamStinger kind, audio::UiCue& out_cue) noexc
 }
 
 bool write_fh2_pcm16_stereo_wav(const fs::path& path, int rate, const float* stereo, size_t frames) {
-  std::error_code ec;
-  if (!path.parent_path().empty()) fs::create_directories(path.parent_path(), ec);
-  std::ofstream ofs(path, std::ios::binary | std::ios::trunc);
-  if (!ofs) return false;
-  const uint32_t db = static_cast<uint32_t>(frames) * 4u, sr = static_cast<uint32_t>(rate), br = sr * 4u;
-  const uint32_t h32[2] = {36u + db, 16u};
-  const uint16_t h16[4] = {1u, 2u, 4u, 16u};
-  ofs.write("RIFF", 4).write(reinterpret_cast<const char*>(&h32[0]), 4).write("WAVEfmt ", 8);
-  ofs.write(reinterpret_cast<const char*>(&h32[1]), 4).write(reinterpret_cast<const char*>(&h16[0]), 4);
-  ofs.write(reinterpret_cast<const char*>(&sr), 4).write(reinterpret_cast<const char*>(&br), 4);
-  ofs.write(reinterpret_cast<const char*>(&h16[2]), 4).write("data", 4).write(reinterpret_cast<const char*>(&db), 4);
-  std::vector<int16_t> s16(frames * 2u);
-  for (size_t i = 0; i < s16.size(); ++i) {
-    const float v = std::isfinite(stereo[i]) ? std::clamp(stereo[i], -1.0f, 1.0f) : 0.0f;
-    s16[i] = static_cast<int16_t>(std::lrint(v * 32767.0f));
-  }
-  if (!s16.empty()) ofs.write(reinterpret_cast<const char*>(s16.data()), std::streamsize(s16.size() * 2u));
-  return ofs.good();
+  return audio::write_pcm16_stereo_wav(path, rate, stereo, frames);
 }
 
 Fh2LiveAudioEngine::Fh2LiveAudioEngine() = default;
@@ -233,8 +167,8 @@ void Fh2LiveAudioEngine::load_anthem_acoustics(const fs::path& disc_root, const 
   if (!fs::is_regular_file(fest_fsb)) fest_fsb = disc_root / "media" / "audio" / "Ambience" / "AMB_Festival.fsb";
   if (fs::is_regular_file(fest_fsb)) {
     auto& fbed = quad_amb_beds_[size_t(Fh2AmbienceBiome::kFestival)];
-    if (!blend_fsb_subsound_48k(fest_fsb, cache_dir, 7u, 0.35f, fbed, false, true))
-      (void)blend_fsb_subsound_48k(fest_fsb, cache_dir, 10u, 0.35f, fbed, false, true);
+    if (!audio::blend_fsb_subsound_48k(fest_fsb, cache_dir, 7u, 0.35f, fbed, false, true))
+      (void)audio::blend_fsb_subsound_48k(fest_fsb, cache_dir, 10u, 0.35f, fbed, false, true);
   }
   auto& ws_bed = quad_amb_beds_[size_t(Fh2AmbienceBiome::kWorkshopFestival)];
   const fs::path paint_fsb = disc_root / "media" / "audio" / "tracks" / "UIPaintshop" / "AMB_FA_Paintshop.fsb";
@@ -304,6 +238,13 @@ bool Fh2LiveAudioEngine::open(const fs::path& disc_root, const fs::path& cache_d
   engine_.set_radio_held(true);
   engine_.set_bus_level(audio::Bus::kMusic, 0.0f);
   engine_.set_bus_level(audio::Bus::kEngine, engine_gain_.load(std::memory_order_relaxed));
+  if (!homespace_radio_ && audio::load_radio(disc_root_, homespace_radio_data_, nullptr)) {
+    homespace_radio_ = std::make_unique<audio::Radio>(homespace_radio_data_, 0x52414449u, false);
+    engine_.set_radio(homespace_radio_.get(),
+                      std::make_unique<audio::RadioPlayer>(*homespace_radio_, kSampleRate, !wait_for_sfx_decode));
+  }
+  auto vo = std::make_unique<audio::VoPlayer>(kSampleRate, !wait_for_sfx_decode);
+  if (vo->load(disc_root_)) engine_.set_vo_player(std::move(vo));
   set_sfx_gain(sfx_gain_.load(std::memory_order_relaxed));
   snapshot_mode_.store(static_cast<uint8_t>(Fh2AudioSnapshotMode::kFreeRoam), std::memory_order_release);
   last_snapshot_mode_ = Fh2AudioSnapshotMode::kFreeRoam;
@@ -329,7 +270,7 @@ bool Fh2LiveAudioEngine::open(const fs::path& disc_root, const fs::path& cache_d
         auto pcm = std::make_shared<std::vector<float>>();
         int rate = 0;
         if (audio::decode_fsb_subsound_stereo(radio_fsb, sub, *pcm, rate, {}, cache_dir_) && pcm->size() >= 2u &&
-            rate > 0 && pcm_has_audio_peak(*pcm)) {
+            rate > 0 && audio::pcm_has_audio_peak(*pcm)) {
           install_music_pcm_locked(std::move(pcm), rate);
           break;
         }
@@ -502,7 +443,7 @@ bool Fh2LiveAudioEngine::play_radio_vo_subsound(uint32_t subsound_idx, float gai
   auto pcm = std::make_shared<std::vector<float>>();
   int rate = 0;
   if (!audio::decode_fsb_subsound_stereo(vo_fsb, subsound_idx, *pcm, rate, {}, cache_dir_) || pcm->size() < 2u ||
-      rate <= 0 || !pcm_has_audio_peak(*pcm)) {
+      rate <= 0 || !audio::pcm_has_audio_peak(*pcm)) {
     return false;
   }
   const int slot = next_vo_slot_ & 1;
@@ -558,6 +499,16 @@ void Fh2LiveAudioEngine::set_race_audio_state(int /*mode*/, int countdown_stage)
   last_countdown_stage_ = std::max(0, countdown_stage);
 }
 
+void Fh2LiveAudioEngine::set_homespace_mode(int mode) {
+  if (mode == homespace_mode_) return;
+  homespace_mode_ = mode;
+  engine_.set_homespace_mode(mode);
+  using Music = audio::AudioEngine::UiMusicMode;
+  engine_.set_ui_music(mode == 0 ? Music::kNone : Music::kHomespace);
+  homespace_music_active_.store(mode != 0 && homespace_radio_ != nullptr, std::memory_order_release);
+  if (mode == 1) engine_.trigger_vo("AutoshowGreet");
+}
+
 void Fh2LiveAudioEngine::trigger_ui(audio::UiCue cue) {
   last_ui_cue_.store(static_cast<uint8_t>(cue), std::memory_order_release);
   ui_trigger_count_.fetch_add(1u, std::memory_order_acq_rel);
@@ -578,6 +529,10 @@ void Fh2LiveAudioEngine::play_ui_event(std::string_view play_name, std::string_v
 }
 
 void Fh2LiveAudioEngine::trigger_freeroam_stinger(Fh2FreeroamStinger kind) {
+  if (kind == Fh2FreeroamStinger::kPerkUnlock && ui_catalog_ && ui_catalog_->resolve("Perks_Activate") >= 0) {
+    play_ui_event("Perks_Activate");
+    return;
+  }
   audio::UiCue cue = audio::UiCue::kAccept;
   if (fh2_stinger_to_ui_cue(kind, cue)) trigger_ui(cue);
 }
@@ -656,7 +611,8 @@ void Fh2LiveAudioEngine::mix_radio_music(float* out_interleaved, size_t frames) 
   const MusicSlot& ms = music_slots_[size_t(slot)];
   if (!ms.data || ms.frames < 2u || ms.src_rate <= 0) return;
   if (slot != rt_music_slot_) rt_music_slot_ = slot, rt_music_cursor_ = 0.0;
-  (void)mix_stereo_resampled(ms.data, ms.frames, ms.src_rate, g, true, rt_music_cursor_, out_interleaved, frames);
+  (void)audio::mix_stereo_resampled(ms.data, ms.frames, ms.src_rate, kSampleRate, g, true, rt_music_cursor_,
+                                    out_interleaved, frames);
 }
 
 void Fh2LiveAudioEngine::mix_radio_vo(float* out_interleaved, size_t frames) {
@@ -668,7 +624,8 @@ void Fh2LiveAudioEngine::mix_radio_vo(float* out_interleaved, size_t frames) {
   const MusicSlot& vs = vo_slots_[size_t(rt_vo_slot_)];
   const float g = vo_gain_.load(std::memory_order_relaxed) * sfx_gain_.load(std::memory_order_relaxed);
   if (!vs.data || vs.frames < 2u || vs.src_rate <= 0 ||
-      !mix_stereo_resampled(vs.data, vs.frames, vs.src_rate, g, false, rt_vo_cursor_, out_interleaved, frames)) {
+      !audio::mix_stereo_resampled(vs.data, vs.frames, vs.src_rate, kSampleRate, g, false, rt_vo_cursor_,
+                                   out_interleaved, frames)) {
     vo_playing_.store(false, std::memory_order_release);
     rt_vo_slot_ = -1;
     engine_.set_bus_level(audio::Bus::kEngine, engine_gain_.load(std::memory_order_relaxed));
@@ -694,7 +651,7 @@ void Fh2LiveAudioEngine::render_stereo_block(float* out_interleaved, size_t fram
   }
   engine_.render_offline(out_interleaved, static_cast<int>(frames));
   mix_quad_ambience(out_interleaved, frames);
-  mix_radio_music(out_interleaved, frames);
+  if (!homespace_music_active_.load(std::memory_order_acquire)) mix_radio_music(out_interleaved, frames);
   mix_radio_vo(out_interleaved, frames);
   if (std::fabs(mg - 1.0f) > 1e-5f) {
     for (size_t i = 0; i < frames * 2u; ++i) out_interleaved[i] = std::clamp(out_interleaved[i] * mg, -1.0f, 1.0f);

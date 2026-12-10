@@ -1,5 +1,6 @@
 // Phase 3 unit tests: LoadingDefsCatalog, Ui4ScreenStack / Ui4WorkTransition,
 // ui4hud::fit_title_tape, and SceneDraw::model visible_width cropping.
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdio>
@@ -286,12 +287,71 @@ void test_fit_title_tape_and_visible_width() {
   carview::set_ui_textures(nullptr);
 }
 
+void test_install_upgrades_modal() {
+  fh1::UiScene scene;
+  auto add = [&](const char* name, fh1::UiObjectKind kind, int parent, float x, float y, float width = 0.0f,
+                 float height = 0.0f) {
+    const int index = static_cast<int>(scene.nodes.size());
+    fh1::UiObject obj{};
+    obj.id = static_cast<uint32_t>(index + 1);
+    obj.kind = kind;
+    obj.name = name;
+    obj.text_size = 20;
+    scene.objects.push_back(std::move(obj));
+    fh1::UiNode node{};
+    node.object = scene.objects.back().id;
+    node.object_index = index;
+    node.parent = parent;
+    node.x = x - 640.0f;
+    node.y = 360.0f - y;
+    node.sx = node.sy = node.sz = 1.0f;
+    node.drawable = kind != fh1::UiObjectKind::kGroup;
+    node.bounds_min = {-width / 2.0f, -height / 2.0f, 0.0f};
+    node.bounds_max = {width / 2.0f, height / 2.0f, 0.0f};
+    scene.nodes.push_back(node);
+    return index;
+  };
+  using Kind = fh1::UiObjectKind;
+  const int popup = add("Popup", Kind::kGroup, -1, 640, 360);
+  const int group = add("Group", Kind::kGroup, popup, 640, 360);
+  add("TitleTapeText", Kind::kText, group, 423, 159);
+  add("MainPanel", Kind::kModel, group, 640, 331, 434, 192);
+  add("MainPanel02", Kind::kModel, group, 640, 660, 434, 68);
+  const int dialog = add("Group_DIALOG", Kind::kGroup, group, 640, 360);
+  const int previous = add("Group_PREVIOUS", Kind::kGroup, dialog, 443, 290);
+  add("TEXT_WEIGHT_PREVIOUS", Kind::kText, previous, 443, 275);
+  const int updated = add("Group_NEW", Kind::kGroup, dialog, 833, 290);
+  add("TEXT_WEIGHT_NEW", Kind::kText, updated, 833, 275);
+  const int price = add("GroupPrice", Kind::kGroup, dialog, 640, 521);
+  add("TEXT_PRICE", Kind::kText, price, 822, 521);
+  const int bar = add("Bar", Kind::kGroup, price, 640, 521);
+  add("Rectangle", Kind::kModel, bar, 640, 521, 450, 34);
+  carview::set_ui_scenes([&scene](const std::string& name) -> const fh1::UiScene* {
+    return name == "554_I_INSTALL_UPGRADES" ? &scene : nullptr;
+  });
+
+  carview::ui4hud::InstallUpgradesModalSpec spec{
+      .prev_weight = "1,397 kg", .new_weight = "1,290 kg", .price_text = "45,800 Cr", .draw_footer = false};
+  carview::ui::List out;
+  check(carview::ui4hud::draw_install_upgrades_modal(out, spec, 1280, 720), "closed retail branches draw bound fields");
+  carview::ui::HitZone hit{};
+  check(out.hit_test(640, 547, hit) && hit.group == carview::ui::kHitConfirm, "Buy hit follows the comparison panel");
+  for (const float x : {423.0f, 443.0f, 833.0f, 822.0f}) {
+    const auto at_bound_text = [x](const auto& item) {
+      return item.kind == carview::ui::kGlyph && item.rect[0] >= x - 5.0f && item.rect[0] < x + 20.0f;
+    };
+    check(std::ranges::any_of(out.items(), at_bound_text), "modal renders title, both weights and price");
+  }
+  carview::set_ui_scenes(nullptr);
+}
+
 }  // namespace
 
 int main() {
   test_loading_defs_catalog();
   test_screen_stack_and_work_transition();
   test_fit_title_tape_and_visible_width();
+  test_install_upgrades_modal();
   if (g_failures > 0) {
     std::fprintf(stderr, "ui4_phase3_tests: %d failure(s)\n", g_failures);
     return 1;

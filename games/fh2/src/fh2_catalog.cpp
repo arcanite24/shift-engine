@@ -6,15 +6,21 @@
 #include <cctype>
 #include <cmath>
 #include <cstdlib>
-#include <cstring>
 #include <unordered_map>
 
 #include "audio/xml.h"
+#include "shift/catalog/sqlite_columns.h"
 #include "shift/core/string_utils.h"
 
 namespace shift::games::fh2 {
 namespace {
 
+using shift::catalog::col_f64;
+using shift::catalog::col_i64;
+using shift::catalog::col_text;
+using shift::catalog::ColSelector;
+using shift::catalog::deserialize_into;
+using shift::catalog::list_table_columns;
 using shift::core::lower_ascii;
 
 bool natural_less(std::string_view a, std::string_view b) {
@@ -74,28 +80,6 @@ std::string sanitize_key(std::string_view s) {
   return out;
 }
 
-std::string quote_id(std::string_view id) {
-  std::string out = "\"";
-  for (char c : id) out += (c == '"') ? "\"\"" : std::string(1, c);
-  return out + '"';
-}
-
-std::string col_text(sqlite3_stmt* st, int idx) {
-  if (idx < 0 || sqlite3_column_type(st, idx) == SQLITE_NULL) return {};
-  const unsigned char* t = sqlite3_column_text(st, idx);
-  return t ? reinterpret_cast<const char*>(t) : std::string{};
-}
-
-int64_t col_i64(sqlite3_stmt* st, int idx, int64_t fallback = 0) {
-  if (idx < 0 || sqlite3_column_type(st, idx) == SQLITE_NULL) return fallback;
-  return sqlite3_column_int64(st, idx);
-}
-
-double col_f64(sqlite3_stmt* st, int idx, double fallback = 0.0) {
-  if (idx < 0 || sqlite3_column_type(st, idx) == SQLITE_NULL) return fallback;
-  return sqlite3_column_double(st, idx);
-}
-
 struct SqliteGuard {
   sqlite3* db = nullptr;
   ~SqliteGuard() {
@@ -109,75 +93,6 @@ struct StmtGuard {
     if (st) sqlite3_finalize(st);
   }
 };
-
-struct ColSelector {
-  std::unordered_map<std::string, std::string> avail;  // lower -> exact
-  std::vector<std::string> selected;
-  std::unordered_map<std::string, int> index_by_lower;
-
-  explicit ColSelector(const std::vector<std::string>& cols) {
-    for (const auto& c : cols) avail[lower_ascii(c)] = c;
-  }
-
-  int pick(std::initializer_list<std::string_view> candidates) {
-    for (std::string_view cand : candidates) {
-      const std::string low = lower_ascii(cand);
-      auto it = avail.find(low);
-      if (it == avail.end()) continue;
-      auto ex = index_by_lower.find(low);
-      if (ex != index_by_lower.end()) return ex->second;
-      const int idx = static_cast<int>(selected.size());
-      selected.push_back(it->second);
-      index_by_lower[low] = idx;
-      return idx;
-    }
-    return -1;
-  }
-
-  std::string build_select(std::string_view table) const {
-    if (selected.empty()) return {};
-    std::string sql = "SELECT ";
-    for (size_t i = 0; i < selected.size(); ++i) {
-      if (i > 0) sql += ", ";
-      sql += quote_id(selected[i]);
-    }
-    sql += " FROM " + quote_id(table);
-    return sql;
-  }
-};
-
-std::vector<std::string> list_table_columns(sqlite3* db, std::string_view table) {
-  std::vector<std::string> out;
-  StmtGuard sg;
-  const std::string sql = "PRAGMA table_info(" + quote_id(table) + ")";
-  if (sqlite3_prepare_v2(db, sql.c_str(), -1, &sg.st, nullptr) != SQLITE_OK) return out;
-  while (sqlite3_step(sg.st) == SQLITE_ROW) {
-    const unsigned char* t = sqlite3_column_text(sg.st, 1);
-    if (t) out.emplace_back(reinterpret_cast<const char*>(t));
-  }
-  return out;
-}
-
-bool deserialize_db(sqlite3* db, std::span<const uint8_t> bytes, std::string* error) {
-  if (bytes.empty()) {
-    if (error) *error = "empty SQLite bytes";
-    return false;
-  }
-  auto* copy = static_cast<unsigned char*>(sqlite3_malloc64(bytes.size()));
-  if (!copy) {
-    if (error) *error = "sqlite3_malloc64 failed";
-    return false;
-  }
-  std::memcpy(copy, bytes.data(), bytes.size());
-  const int rc = sqlite3_deserialize(db, "main", copy, static_cast<sqlite3_int64>(bytes.size()),
-                                     static_cast<sqlite3_int64>(bytes.size()),
-                                     SQLITE_DESERIALIZE_FREEONCLOSE | SQLITE_DESERIALIZE_RESIZEABLE);
-  if (rc != SQLITE_OK) {
-    if (error) *error = std::string("sqlite3_deserialize: ") + sqlite3_errmsg(db);
-    return false;
-  }
-  return true;
-}
 
 // Lightweight clean-room XML tag & attribute scanner for FH2 gamemodes XML files.
 struct XmlTag {
@@ -361,10 +276,10 @@ std::string read_xml_from_zip_or_vfs(const shift::vfs::VirtualFileSystem& vfs,
 
 std::string normalize_hub_alias(std::string_view raw) {
   const std::string k = sanitize_key(raw);
-  if (k == "westnice" || k == "nicemassena" || k == "westnice_destination_hub") return "nice";
+  if (k == "westnice" || k == "nicemassena" || k == "nice_massna" || k == "westnice_destination_hub") return "nice";
   if (k == "sisteron_destination_hub") return "sisteron";
   if (k == "montichello" || k == "montichello_destination_hub") return "montellino";
-  if (k == "antrani" || k == "amalfi" || k == "antrani_destination_hub") return "castelletto";
+  if (k == "atrani" || k == "antrani" || k == "amalfi" || k == "antrani_destination_hub") return "castelletto";
   if (k == "sangiovanni" || k == "sangimignano" || k == "sangimignano_destination_hub") return "san_giovanni";
   if (k == "saintmartin" || k == "eastnice" || k == "eastnice_destination_hub") return "saint_martin";
   if (k == "festival_destination_hub" || k == "horizon_festival") return "festival";
@@ -1526,7 +1441,7 @@ void read_sqlite_event_table(sqlite3* db, const std::string& tbl,
                              std::unordered_map<int, Fh2EventTriggerDef>& db_events,
                              const std::unordered_map<int64_t, int64_t>* set_to_dest = nullptr) {
   if (tbl.empty()) return;
-  ColSelector sel(list_table_columns(db, tbl));
+  ColSelector sel(list_table_columns(db, "main", tbl));
   const int c_id = sel.pick({"EventId", "Id", "DestinationEventId"});
   const int c_nm = sel.pick({"DisplayName", "Name", "EventName", "Title", "StringId"});
   const int c_rt = sel.pick({"TrackRouteId", "RouteId"}), c_tr = sel.pick({"TrackId"});
@@ -1582,7 +1497,7 @@ void load_sqlite_events(sqlite3* db, const std::unordered_map<std::string, std::
   };
   std::unordered_map<int, std::pair<std::string, int>> track_meta;
   if (const std::string tbl = find_tbl("Tracks"); !tbl.empty()) {
-    ColSelector sel(list_table_columns(db, tbl));
+    ColSelector sel(list_table_columns(db, "main", tbl));
     const int c_id = sel.pick({"Id", "TrackId"}), c_nm = sel.pick({"DisplayName", "Name", "TrackName"});
     const int c_rt = sel.pick({"RouteId", "TrackRouteId", "RibbonId"});
     StmtGuard sg;
@@ -1596,7 +1511,7 @@ void load_sqlite_events(sqlite3* db, const std::unordered_map<std::string, std::
   }
   std::unordered_map<int64_t, int64_t> set_to_dest;
   if (const std::string tbl = find_tbl("DestinationEventSets"); !tbl.empty()) {
-    ColSelector sel(list_table_columns(db, tbl));
+    ColSelector sel(list_table_columns(db, "main", tbl));
     const int c_id = sel.pick({"Id", "DestinationEventSetId", "EventSetId"});
     const int c_dest = sel.pick({"DestinationId", "DestinationLocationId", "RoadTripLocationId", "LocationId"});
     StmtGuard sg;
@@ -1618,11 +1533,7 @@ void load_sqlite_tables(sqlite3* db, Fh2Catalog& cat, std::unordered_map<int, Fh
     StmtGuard sg;
     if (sqlite3_prepare_v2(db, "SELECT name FROM sqlite_master WHERE type='table'", -1, &sg.st, nullptr) == SQLITE_OK) {
       while (sqlite3_step(sg.st) == SQLITE_ROW) {
-        const unsigned char* t = sqlite3_column_text(sg.st, 0);
-        if (t) {
-          std::string name(reinterpret_cast<const char*>(t));
-          tables[lower_ascii(name)] = name;
-        }
+        if (const std::string name = col_text(sg.st, 0); !name.empty()) tables[lower_ascii(name)] = name;
       }
     }
   }
@@ -1635,9 +1546,8 @@ void load_sqlite_tables(sqlite3* db, Fh2Catalog& cat, std::unordered_map<int, Fh
     return it->second;
   };
 
-  // 1. RoadTripLocations -> Destination Hubs
   if (const std::string tbl = find_table("RoadTripLocations"); !tbl.empty()) {
-    ColSelector sel(list_table_columns(db, tbl));
+    ColSelector sel(list_table_columns(db, "main", tbl));
     const int c_id = sel.pick({"Id", "LocationId", "RoadTripLocationId"});
     const int c_name = sel.pick({"DisplayName", "Name", "LocationName", "MediaName", "StringId"});
     const int c_img = sel.pick({"ImagePath"}), c_lt = sel.pick({"LocationType"});
@@ -1654,7 +1564,7 @@ void load_sqlite_tables(sqlite3* db, Fh2Catalog& cat, std::unordered_map<int, Fh
         hub.key = normalize_hub_alias(!img.empty() ? img : hub.display_name);
         if ((c_lt >= 0 && col_i64(sg.st, c_lt, 1) == 0) || hub.key == "festival") continue;
         if (hub.display_name.empty() || hub.display_name.rfind("_&", 0) == 0)
-          hub.display_name = humanize_id(hub.key, !img.empty() ? img : ("Destination " + std::to_string(hub.id)));
+          hub.display_name = hub.key == "nice" ? "Nice Masséna" : humanize_id(hub.key, img);
         hub.position = {col_f64(sg.st, c_x, 0.0), col_f64(sg.st, c_y, 0.0), col_f64(sg.st, c_z, 0.0)};
         hub.radius_m = std::max(30.0, col_f64(sg.st, c_rad, 140.0));
         hub.is_festival_central = (hub.key.find("nice") != std::string::npos || (c_lt < 0 && seq == 1));
@@ -1663,9 +1573,8 @@ void load_sqlite_tables(sqlite3* db, Fh2Catalog& cat, std::unordered_map<int, Fh
     }
   }
 
-  // 2. RoadTrips
   if (const std::string tbl = find_table("RoadTrips"); !tbl.empty()) {
-    ColSelector sel(list_table_columns(db, tbl));
+    ColSelector sel(list_table_columns(db, "main", tbl));
     const int c_id = sel.pick({"Id", "RoadTripId"}), c_name = sel.pick({"Name", "DisplayName", "RoadTripName"});
     const int c_dest = sel.pick({"DestinationLocationId", "LocationId", "DestinationId", "HubId"});
     const int c_order = sel.pick({"OrderIndex", "Sequence", "SortOrder", "Order"});
@@ -1686,11 +1595,11 @@ void load_sqlite_tables(sqlite3* db, Fh2Catalog& cat, std::unordered_map<int, Fh
     }
   }
 
-  // 3. CarBuckets
   if (const std::string tbl = find_table("CarBuckets"); !tbl.empty()) {
-    ColSelector sel(list_table_columns(db, tbl));
+    ColSelector sel(list_table_columns(db, "main", tbl));
     const int c_id = sel.pick({"Id", "CarBucketId", "BucketId"});
     const int c_name = sel.pick({"Name", "DisplayName", "BucketName", "Description"});
+    const int c_parent = sel.pick({"ParentBucketId"});
     const int c_val = sel.pick({"RestrictionValue", "Value", "Restriction", "Filter"});
     const int c_min_pi = sel.pick({"MinPI", "MinPerformanceIndex"});
     const int c_max_pi = sel.pick({"MaxPI", "MaxPerformanceIndex"});
@@ -1702,6 +1611,7 @@ void load_sqlite_tables(sqlite3* db, Fh2Catalog& cat, std::unordered_map<int, Fh
       for (int64_t seq = 1; sqlite3_step(sg.st) == SQLITE_ROW; ++seq) {
         Fh2CarBucketDef b;
         b.id = col_i64(sg.st, c_id, seq);
+        b.parent_bucket_id = col_i64(sg.st, c_parent, 0);
         b.name = col_text(sg.st, c_name);
         if (b.name.empty()) b.name = "Car Division " + std::to_string(b.id);
         b.restriction_hex = col_text(sg.st, c_val);
@@ -1715,12 +1625,10 @@ void load_sqlite_tables(sqlite3* db, Fh2Catalog& cat, std::unordered_map<int, Fh
       }
     }
   }
-
-  // 4. Tracks / Events / DestinationEventSets / DestinationEvents / MultiStageSeriesEvents / Races
   load_sqlite_events(db, tables, cat, db_events);
 
   if (const std::string tbl = find_table("MultiStageSeriesEvents"); !tbl.empty()) {
-    ColSelector sel(list_table_columns(db, tbl));
+    ColSelector sel(list_table_columns(db, "main", tbl));
     const int c_id = sel.pick({"Id", "SeriesId", "EventId", "MultiStageSeriesEventId"});
     const int c_name = sel.pick({"Name", "DisplayName", "SeriesName", "Title"});
     const int c_hub = sel.pick({"DestinationLocationId", "LocationId", "HubId", "DestinationId"});
@@ -1749,7 +1657,7 @@ void load_sqlite_tables(sqlite3* db, Fh2Catalog& cat, std::unordered_map<int, Fh
   }
 
   if (const std::string tbl = find_table("MultiStageSeriesRaces"); !tbl.empty()) {
-    ColSelector sel(list_table_columns(db, tbl));
+    ColSelector sel(list_table_columns(db, "main", tbl));
     const int c_id = sel.pick({"Id", "RaceId", "StageId"});
     const int c_series = sel.pick({"MultiStageSeriesEventId", "SeriesId", "ChampionshipId", "EventId"});
     const int c_idx = sel.pick({"StageIndex", "RaceIndex", "OrderIndex", "Order"});
@@ -1787,11 +1695,10 @@ void load_sqlite_tables(sqlite3* db, Fh2Catalog& cat, std::unordered_map<int, Fh
     }
   }
 
-  // 5. Perks & NewProfile_PerkUnlock
   std::unordered_map<int, bool> default_unlocked_perks;
   if (const std::string tbl = find_table("NewProfile_PerkUnlock"); !tbl.empty()) {
-    ColSelector sel(list_table_columns(db, tbl));
-    const int c_pid = sel.pick({"PerkId", "Id"});
+    ColSelector sel(list_table_columns(db, "main", tbl));
+    const int c_pid = sel.pick({"UnlockId", "PerkId", "Id"});
     const std::string sql = sel.build_select(tbl);
     StmtGuard sg;
     if (!sql.empty() && sqlite3_prepare_v2(db, sql.c_str(), -1, &sg.st, nullptr) == SQLITE_OK) {
@@ -1801,11 +1708,14 @@ void load_sqlite_tables(sqlite3* db, Fh2Catalog& cat, std::unordered_map<int, Fh
     }
   }
   if (const std::string tbl = find_table("Perks"); !tbl.empty()) {
-    ColSelector sel(list_table_columns(db, tbl));
+    ColSelector sel(list_table_columns(db, "main", tbl));
     const int c_id = sel.pick({"Id", "PerkId"}), c_slot = sel.pick({"SlotId", "Slot", "GridSlot"});
     const int c_row = sel.pick({"Row", "GridRow", "Y"}), c_col = sel.pick({"Col", "Column", "GridCol", "X"});
     const int c_name = sel.pick({"Name", "DisplayName", "PerkName", "Title"});
     const int c_desc = sel.pick({"Description", "Desc"}), c_cost = sel.pick({"Cost", "SkillPointCost", "PointsCost"});
+    const int c_display = sel.pick({"DisplayName"}), c_icon = sel.pick({"LargeIcon"});
+    const int c_value = sel.pick({"Modifier"}), c_unit = sel.pick({"UnitType"}),
+              c_digits = sel.pick({"FractionDigits"});
     const std::string sql = sel.build_select(tbl);
     StmtGuard sg;
     if (!sql.empty() && sqlite3_prepare_v2(db, sql.c_str(), -1, &sg.st, nullptr) == SQLITE_OK) {
@@ -1822,29 +1732,27 @@ void load_sqlite_tables(sqlite3* db, Fh2Catalog& cat, std::unordered_map<int, Fh
         p.key = sanitize_key(p.name);
         p.description = col_text(sg.st, c_desc);
         p.skill_point_cost = std::max(1, static_cast<int>(col_i64(sg.st, c_cost, 1)));
-        p.unlocked_by_default = default_unlocked_perks.count(db_id) > 0 || default_unlocked_perks.count(slot) > 0;
+        p.unlocked_by_default = default_unlocked_perks.contains(db_id);
+        p.display_name_id = col_text(sg.st, c_display);
+        p.large_icon = col_text(sg.st, c_icon);
+        p.description_modifier = col_f64(sg.st, c_value, 0.0);
+        p.modifier_unit = col_text(sg.st, c_unit);
+        p.modifier_digits = std::clamp(int(col_i64(sg.st, c_digits, 0)), 0, 6);
         const std::string low = lower_ascii(p.name + " " + p.description);
         if (low.find("fast travel") != std::string::npos) {
-          p.effect = Fh2PerkEffect::kFastTravelAnywhere;
-          p.effect_value = 1.0;
+          p.effect = Fh2PerkEffect::kFastTravelAnywhere, p.effect_value = 1.0;
         } else if (low.find("upgrade") != std::string::npos || low.find("mechanic") != std::string::npos) {
-          p.effect = Fh2PerkEffect::kUpgradeDiscount;
-          p.effect_value = 10.0;
+          p.effect = Fh2PerkEffect::kUpgradeDiscount, p.effect_value = col_f64(sg.st, c_value, 10.0);
         } else if (low.find("autoshow") != std::string::npos || low.find("dealer") != std::string::npos) {
-          p.effect = Fh2PerkEffect::kAutoshowDiscount;
-          p.effect_value = 10.0;
+          p.effect = Fh2PerkEffect::kAutoshowDiscount, p.effect_value = col_f64(sg.st, c_value, 10.0);
         } else if (low.find("car meet") != std::string::npos || low.find("showdown") != std::string::npos) {
-          p.effect = Fh2PerkEffect::kCarMeetBonus;
-          p.effect_value = 1.0;
+          p.effect = Fh2PerkEffect::kCarMeetBonus, p.effect_value = 1.0;
         } else if (low.find("multiplier") != std::string::npos || low.find("6x") != std::string::npos) {
-          p.effect = Fh2PerkEffect::kSkillMultiplierCap;
-          p.effect_value = 1.0;
+          p.effect = Fh2PerkEffect::kSkillMultiplierCap, p.effect_value = 1.0;
         } else if (low.find("xp") != std::string::npos) {
-          p.effect = Fh2PerkEffect::kXpBonus;
-          p.effect_value = 0.10;
+          p.effect = Fh2PerkEffect::kXpBonus, p.effect_value = col_f64(sg.st, c_value, 10.0) / 100.0;
         } else if (low.find("credit") != std::string::npos || low.find("payout") != std::string::npos) {
-          p.effect = Fh2PerkEffect::kCreditsBonus;
-          p.effect_value = 0.10;
+          p.effect = Fh2PerkEffect::kCreditsBonus, p.effect_value = col_f64(sg.st, c_value, 10.0) / 100.0;
         }
         cat.perks.push_back(std::move(p));
         ++idx;
@@ -1854,9 +1762,8 @@ void load_sqlite_tables(sqlite3* db, Fh2Catalog& cat, std::unordered_map<int, Fh
     }
   }
 
-  // 6. Wristbands
   if (const std::string tbl = find_table("Wristbands"); !tbl.empty()) {
-    ColSelector sel(list_table_columns(db, tbl));
+    ColSelector sel(list_table_columns(db, "main", tbl));
     const int c_id = sel.pick({"Id", "Tier", "WristbandId"});
     const int c_name = sel.pick({"Name", "DisplayName", "Color", "WristbandName"});
     const int c_lvl = sel.pick({"MinLevel", "Level", "RequiredLevel"});
@@ -1880,9 +1787,8 @@ void load_sqlite_tables(sqlite3* db, Fh2Catalog& cat, std::unordered_map<int, Fh
     }
   }
 
-  // 7. SponsorshipDeals
   if (const std::string tbl = find_table("SponsorshipDeals"); !tbl.empty()) {
-    ColSelector sel(list_table_columns(db, tbl));
+    ColSelector sel(list_table_columns(db, "main", tbl));
     const int c_id = sel.pick({"Id", "DealId", "SponsorshipDealId"});
     const int c_name = sel.pick({"Name", "DisplayName", "SponsorName", "Title"});
     const int c_obj = sel.pick({"ObjectiveType", "Objective", "Type"});
@@ -1909,9 +1815,8 @@ void load_sqlite_tables(sqlite3* db, Fh2Catalog& cat, std::unordered_map<int, Fh
     }
   }
 
-  // 8. BarnfindCars
   if (const std::string tbl = find_table("BarnfindCars"); !tbl.empty()) {
-    ColSelector sel(list_table_columns(db, tbl));
+    ColSelector sel(list_table_columns(db, "main", tbl));
     const int c_id = sel.pick({"Id", "BarnfindId", "OrderIndex"});
     const int c_car = sel.pick({"CarId", "DataCarId", "UnlockCarId"});
     const int c_media = sel.pick({"MediaName", "CarMediaName", "CarName"});
@@ -1935,7 +1840,6 @@ void load_sqlite_tables(sqlite3* db, Fh2Catalog& cat, std::unordered_map<int, Fh
     }
   }
 
-  // 9. CarChallenges (metadata table presence check)
   (void)find_table("CarChallenges");
 }
 
@@ -2029,15 +1933,19 @@ bool Fh2Catalog::load_from_vfs(const shift::vfs::VirtualFileSystem& vfs, std::st
     if (vfs.read_file(p, db_bytes) && !db_bytes.empty()) {
       SqliteGuard guard;
       if (sqlite3_open_v2(":memory:", &guard.db, SQLITE_OPEN_READWRITE, nullptr) == SQLITE_OK &&
-          deserialize_db(guard.db, db_bytes, error)) {
+          deserialize_into(guard.db, "main", db_bytes, error)) {
         stats.used_db = true;
         load_sqlite_tables(guard.db, *this, db_events);
+        StmtGuard buckets;
+        if (sqlite3_prepare_v2(guard.db, "SELECT CarId, CarBucket FROM Data_Car_Buckets", -1, &buckets.st, nullptr) ==
+            SQLITE_OK)
+          while (sqlite3_step(buckets.st) == SQLITE_ROW)
+            car_bucket_ids.emplace(col_i64(buckets.st, 0), col_i64(buckets.st, 1));
       }
       break;
     }
   }
 
-  // 2. Load retail media/tracks/anthem/ribbon_00/gameobjs.xml if present in VFS.
   std::string gameobjs_xml;
   std::vector<Fh2GameObjPlacement> all_game_objs;
   for (std::string_view p : {"media/tracks/anthem/ribbon_00/gameobjs.xml", "tracks/anthem/ribbon_00/gameobjs.xml"}) {
@@ -2119,6 +2027,11 @@ bool Fh2Catalog::load_from_vfs(const shift::vfs::VirtualFileSystem& vfs, std::st
   if (const std::string xml = load_gm_xml("named_transforms.xml"); !xml.empty()) {
     (void)freeroam::club::parse_named_transforms(xml, named_locations, nullptr);
   }
+  freeroam::club::Locations route_locations;
+  if (freeroam::club::parse_named_transforms(
+          read_xml_from_zip_or_vfs(vfs, nullptr, "TrackRoute000.xml", "media/tracks/anthem/ribbon_00"), route_locations,
+          nullptr))
+    named_locations.merge(route_locations);
 
   const std::string speed_cam_xml = load_gm_xml("speed_camera.xml");
   const std::string avg_speed_xml = load_gm_xml("average_speed.xml");
@@ -2224,7 +2137,7 @@ void Fh2Catalog::populate_canonical_fallbacks() {
     bool central;
   };
   static constexpr std::array<CanonicalHub, 6> kCanonicalHubs{{
-      {1, "nice", "Nice", {-345.25, 5.11, -5812.53}, true},
+      {1, "nice", "Nice Masséna", {-345.25, 5.11, -5812.53}, true},
       {2, "sisteron", "Sisteron", {-4254.51, 67.83, -1727.37}, false},
       {3, "montellino", "Montellino", {8887.91, 156.20, -2859.76}, false},
       {4, "castelletto", "Castelletto", {9544.5, 3.8, -7944.3}, false},
@@ -2510,19 +2423,6 @@ const Fh2DestinationHub* Fh2Catalog::find_hub_by_key(std::string_view key) const
   const std::string k = normalize_hub_alias(key);
   return find_in(hubs, [&k](const auto& h) { return h.key == k; });
 }
-const Fh2DestinationHub* Fh2Catalog::find_nearby_hub_trigger(double x, double z, double speed_mph) const {
-  const Fh2DestinationHub* best = nullptr;
-  double best_d = 1e18;
-  auto check = [&](const std::vector<Fh2DestinationHub>& list) {
-    for (const auto& h : list) {
-      if (h.hub_trigger_radius_m <= 0.0 || speed_mph > h.hub_trigger_max_mph) continue;
-      if (const double d = std::hypot(x - h.position[0], z - h.position[2]); d <= h.hub_trigger_radius_m && d < best_d)
-        best_d = d, best = &h;
-    }
-  };
-  check(festival_hub_triggers), check(hubs);
-  return best;
-}
 const Fh2EventTriggerDef* Fh2Catalog::find_nearby_event_trigger(double px, double pz) const {
   const Fh2EventTriggerDef* best = nullptr;
   double best_d = 1e18;
@@ -2537,8 +2437,12 @@ const Fh2GameObjPlacement* Fh2Catalog::find_game_obj(std::string_view gameplay_i
   const auto it = game_objects.find(lower_ascii(gameplay_id));
   return it != game_objects.end() ? &it->second : nullptr;
 }
-const Fh2CarBucketDef* Fh2Catalog::find_bucket(int64_t id) const {
-  return find_in(car_buckets, [id](const auto& b) { return b.id == id; });
+const freeroam::club::Location* Fh2Catalog::find_destination_exit(std::string_view hub_key) const {
+  constexpr std::string_view prefix = "destination_car_place_exit_locator_";
+  for (const auto& [key, location] : named_locations)
+    if (key.starts_with(prefix) && normalize_hub_alias(std::string_view(key).substr(prefix.size())) == hub_key)
+      return &location;
+  return nullptr;
 }
 const Fh2ChampionshipDef* Fh2Catalog::find_championship(int64_t id) const {
   return find_in(championships, [id](const auto& c) { return c.id == id; });

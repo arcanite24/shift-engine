@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstdio>
 
 #include "shift/core/string_utils.h"
 
@@ -15,25 +14,31 @@ double dist_xz(double ax, double az, double bx, double bz) {
   return std::hypot(bx - ax, bz - az);
 }
 
-bool read_owt_by_route_id(const shift::vfs::VirtualFileSystem& vfs, int route_id, std::vector<uint8_t>& out_bytes) {
-  if (route_id <= 0) return false;
-  char retail_name[64];
-  char legacy_name[64];
-  std::snprintf(retail_name, sizeof(retail_name), "Route%d.owt", route_id);
-  std::snprintf(legacy_name, sizeof(legacy_name), "route_%03d.owt", route_id);
-  for (const char* cand : {retail_name, legacy_name}) {
-    if (vfs.read_file(std::string("media/aiopenworld/anthem/ribbon_00/") + cand, out_bytes)) return true;
+}  // namespace
+
+const Fh2DestinationHub* Fh2Catalog::find_nearby_hub_trigger(double x, double z, double speed_mph) const {
+  const Fh2DestinationHub* best = nullptr;
+  double best_d = 1e18;
+  for (const auto* list : {&festival_hub_triggers, &hubs}) {
+    for (const auto& h : *list) {
+      if (h.hub_trigger_radius_m <= 0.0 || speed_mph > h.hub_trigger_max_mph) continue;
+      if (const double d = dist_xz(x, z, h.position[0], h.position[2]); d <= h.hub_trigger_radius_m && d < best_d)
+        best_d = d, best = &h;
+    }
   }
-  shift::vfs::StreamingZipArchive zip;
-  if (!zip.open(vfs, "media/aiopenworld.zip", nullptr)) return false;
-  std::string member;
-  for (const char* cand : {retail_name, legacy_name}) {
-    if (zip.find_by_basename(cand, member) && zip.read_member(member, out_bytes)) return true;
-  }
-  return false;
+  return best;
 }
 
-}  // namespace
+const Fh2CarBucketDef* Fh2Catalog::find_bucket(int64_t id) const {
+  const auto it = std::ranges::find(car_buckets, id, &Fh2CarBucketDef::id);
+  return it == car_buckets.end() ? nullptr : &*it;
+}
+
+const Fh2CarBucketDef* Fh2Catalog::find_car_division(int64_t car_id) const {
+  const auto it = car_bucket_ids.find(car_id);
+  const auto* bucket = it == car_bucket_ids.end() ? nullptr : find_bucket(it->second);
+  return bucket && !bucket->is_division() ? find_bucket(bucket->parent_bucket_id) : bucket;
+}
 
 const char* to_string(Fh2RaceType type) {
   switch (type) {
@@ -146,14 +151,8 @@ bool Fh2ChampionshipSession::start(const Fh2ChampionshipDef& def, const Fh2CarBu
   active_owt_ = {};
   active_waypoints_.clear();
 
-  static constexpr std::array<const char*, 7> kDrivatarNames = {
-      "Luca Rossi", "Camille Laurent", "Matteo Conti", "Sophie Moreau", "Marco Bianchi", "Julien Fabre", "Elena Ricci",
-  };
-  standings_.clear();
-  standings_.push_back(Fh2ChampionshipStanding{"Player", true, 0, 0, 0});
-  for (const char* name : kDrivatarNames) {
-    standings_.push_back(Fh2ChampionshipStanding{name, false, 0, 0, 0});
-  }
+  standings_ = {{"Player", true}};
+  for (size_t i = 1; i < 8; ++i) standings_.push_back({"Drivatar " + std::to_string(i), false, 0, 0, 0, i});
 
   (void)load_stage_route(vfs, nullptr);
   return true;
@@ -186,7 +185,7 @@ bool Fh2ChampionshipSession::load_stage_route(const shift::vfs::VirtualFileSyste
     if (!stg->owt_vpath.empty() && vfs->read_file(stg->owt_vpath, owt_bytes)) {
       found = true;
     } else if (stg->route_id > 0) {
-      found = read_owt_by_route_id(*vfs, stg->route_id, owt_bytes);
+      found = race::read_owt_route(*vfs, stg->route_id, "anthem", "ribbon_00", owt_bytes);
     }
     if (found && !owt_bytes.empty()) {
       race::AiLineFile parsed;
@@ -235,13 +234,13 @@ Fh2StagePayout Fh2ChampionshipSession::complete_current_stage(int player_place, 
   for (int p = 1; p <= static_cast<int>(standings_.size()); ++p) {
     if (p != clamped_place) remaining_places.push_back(p);
   }
-  size_t ai_cursor = 0;
   for (auto& st : standings_) {
     if (st.is_player) {
       st.total_points += player_pts;
       st.last_race_place = clamped_place;
       if (clamped_place == 1) ++st.wins;
     } else {
+      const size_t ai_cursor = st.racer_index - 1u;
       int p = 2;
       if (ai_cursor < ai_places.size() && ai_places[ai_cursor] >= 1) {
         p = ai_places[ai_cursor];
@@ -254,7 +253,6 @@ Fh2StagePayout Fh2ChampionshipSession::complete_current_stage(int player_place, 
       st.total_points += championship_points_for_place(p);
       st.last_race_place = p;
       if (p == 1) ++st.wins;
-      ++ai_cursor;
     }
   }
 
@@ -341,6 +339,17 @@ double Fh2ChampionshipSession::active_route_length_m() const {
     total += std::sqrt((b[0] - a[0]) * (b[0] - a[0]) + (b[1] - a[1]) * (b[1] - a[1]) + (b[2] - a[2]) * (b[2] - a[2]));
   }
   return total;
+}
+
+void Fh2ChampionshipSession::set_rival_names(const std::vector<std::string>& names) {
+  for (auto& row : standings_)
+    if (!row.is_player && row.racer_index <= names.size()) row.driver_name = names[row.racer_index - 1u];
+}
+
+std::string_view Fh2ChampionshipSession::rival_name(size_t racer_index) const {
+  for (const auto& row : standings_)
+    if (row.racer_index == racer_index) return row.driver_name;
+  return "Drivatar";
 }
 
 int Fh2ChampionshipSession::player_standing_rank() const {
@@ -467,6 +476,11 @@ void Fh2RoadTripDirector::evaluate_finale_unlock() {
 const Fh2DestinationHub* Fh2RoadTripDirector::active_hub() const {
   if (state_.active_hub_index < 0 || state_.active_hub_index >= static_cast<int>(hubs_.size())) return nullptr;
   return &hubs_[static_cast<size_t>(state_.active_hub_index)];
+}
+
+int Fh2RoadTripDirector::completed_destination_events(const Fh2DestinationHub& hub) const {
+  return static_cast<int>(
+      std::ranges::count_if(hub.event_ids, [this](int64_t id) { return completed_championships_.contains(id); }));
 }
 
 int Fh2RoadTripDirector::total_championships_completed() const {

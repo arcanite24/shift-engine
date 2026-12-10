@@ -704,6 +704,7 @@ void Fh2SessionDirector::push_vehicle_audio(GameSession& s, const drive::Vehicle
                          rph == Fh2RaceFlowPhase::kStartingGridView || rph == Fh2RaceFlowPhase::kDifficultyView;
   const bool loading =
       garage_flow_.is_loading() || freeroam_ui_.ft_loading_timer_s > 0.0 || rph == Fh2RaceFlowPhase::kSavingLoading;
+  const bool autoshow = s.sys.game_shell.active_screen() == ShellScreen::kGarage && s.sys.game_shell.garage_buy_mode();
   const bool paused = s.sys.game_shell.is_open() || (s.pause_menu && s.pause_menu->is_open()) ||
                       (s.settings_menu && s.settings_menu->is_open()) ||
                       s.sys.ui4_host.active_screen() == MultiGameUiScreen::kMapOrSeason;
@@ -712,7 +713,7 @@ void Fh2SessionDirector::push_vehicle_audio(GameSession& s, const drive::Vehicle
     p.snapshot_mode = vid ? Snap::kVideo : Snap::kLoading;
   } else if (loading) {
     p.snapshot_mode = Snap::kLoading;
-  } else if (garage_flow_.is_in_workshop_bay()) {
+  } else if (garage_flow_.is_in_workshop_bay() || autoshow) {
     p.snapshot_mode = Snap::kUiInterior;
   } else if (garage_flow_.is_active() || freeroam_ui_.hub_garage_menu_open || freeroam_ui_.ft_confirm_open ||
              race_menu) {
@@ -735,6 +736,8 @@ void Fh2SessionDirector::push_vehicle_audio(GameSession& s, const drive::Vehicle
   p.radio_off = s.sys.audio_host.radio_off();
   p.host_muted = s.sys.audio_host.muted();
   p.vo_ducking = !s.sys.audio_host.active_vo_subtitle().empty();
+  const int room = autoshow ? 1 : garage_flow_.entered_workshop_paint ? 2 : 3;
+  audio_bridge_.engine()->set_homespace_mode(p.snapshot_mode == Snap::kUiInterior ? room : 0);
   apply_fh2_frame_audio_mix(audio_bridge_, s.live_audio_cfg, v, p);
 }
 

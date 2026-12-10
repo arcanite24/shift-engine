@@ -3,10 +3,12 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <cmath>
 #include <cstring>
 #include <fstream>
 
 #include "audio/radio.h"
+#include "audio/xma_decode.h"
 
 #if defined(_MSC_VER)
 #pragma warning(push, 0)
@@ -284,6 +286,77 @@ std::unique_ptr<PcmSource> make_file_source(const std::filesystem::path& file) {
 }
 
 // ------------------------------------------------------------------ stream
+
+bool pcm_has_audio_peak(const std::vector<float>& pcm) {
+  for (size_t i = 0; i < pcm.size(); i += 64u)
+    if (std::fabs(pcm[i]) > 1e-3f) return true;
+  for (float v : pcm)
+    if (std::fabs(v) > 1e-3f) return true;
+  return false;
+}
+
+bool blend_fsb_subsound_48k(const std::filesystem::path& fsb, const std::filesystem::path& cache_dir, uint32_t sub,
+                            float gain, std::vector<float>& out, bool clear_first, bool require_peak) {
+  std::vector<float> src;
+  int rate = 0;
+  if (!audio::decode_fsb_subsound_stereo(fsb, sub, src, rate, {}, cache_dir) || src.size() < 2u || rate <= 0)
+    return false;
+  if (require_peak && !pcm_has_audio_peak(src)) return false;
+  const size_t in_frames = src.size() / 2u;
+  const double ratio = double(rate) / 48000.0;
+  if (clear_first || out.empty())
+    out.assign(std::max<size_t>(1u, static_cast<size_t>(std::llround(double(in_frames) / ratio))) * 2u, 0.0f);
+  const size_t out_frames = out.size() / 2u;
+  for (size_t i = 0; i < out_frames; ++i) {
+    const double s = double(i) * ratio;
+    const size_t i0 = static_cast<size_t>(s) % in_frames, i1 = (i0 + 1u) % in_frames;
+    const float t = static_cast<float>(s - std::floor(s));
+    const float l = src[i0 * 2u] * (1.0f - t) + src[i1 * 2u] * t;
+    const float r = src[i0 * 2u + 1u] * (1.0f - t) + src[i1 * 2u + 1u] * t;
+    out[i * 2u] = std::clamp(out[i * 2u] + gain * l, -1.0f, 1.0f);
+    out[i * 2u + 1u] = std::clamp(out[i * 2u + 1u] + gain * r, -1.0f, 1.0f);
+  }
+  return true;
+}
+
+bool mix_stereo_resampled(const float* src, size_t src_frames, int src_rate, int out_rate, float gain, bool loop,
+                          double& cursor, float* out, size_t frames) {
+  const double step = double(src_rate) / double(out_rate);
+  for (size_t i = 0; i < frames; ++i) {
+    if (!loop && cursor >= double(src_frames - 1u)) return false;
+    const size_t i0 = loop ? (static_cast<size_t>(cursor) % src_frames) : static_cast<size_t>(cursor);
+    const size_t i1 = loop ? ((i0 + 1u) % src_frames) : (i0 + 1u);
+    const float frac = static_cast<float>(cursor - std::floor(cursor));
+    const float vl = src[i0 * 2u] * (1.0f - frac) + src[i1 * 2u] * frac;
+    const float vr = src[i0 * 2u + 1u] * (1.0f - frac) + src[i1 * 2u + 1u] * frac;
+    out[i * 2u] = std::clamp(out[i * 2u] + vl * gain, -1.0f, 1.0f);
+    out[i * 2u + 1u] = std::clamp(out[i * 2u + 1u] + vr * gain, -1.0f, 1.0f);
+    cursor += step;
+    if (loop && cursor >= double(src_frames)) cursor -= double(src_frames);
+  }
+  return true;
+}
+
+bool write_pcm16_stereo_wav(const std::filesystem::path& path, int rate, const float* stereo, size_t frames) {
+  std::error_code ec;
+  if (!path.parent_path().empty()) std::filesystem::create_directories(path.parent_path(), ec);
+  std::ofstream ofs(path, std::ios::binary | std::ios::trunc);
+  if (!ofs) return false;
+  const uint32_t db = static_cast<uint32_t>(frames) * 4u, sr = static_cast<uint32_t>(rate), br = sr * 4u;
+  const uint32_t h32[2] = {36u + db, 16u};
+  const uint16_t h16[4] = {1u, 2u, 4u, 16u};
+  ofs.write("RIFF", 4).write(reinterpret_cast<const char*>(&h32[0]), 4).write("WAVEfmt ", 8);
+  ofs.write(reinterpret_cast<const char*>(&h32[1]), 4).write(reinterpret_cast<const char*>(&h16[0]), 4);
+  ofs.write(reinterpret_cast<const char*>(&sr), 4).write(reinterpret_cast<const char*>(&br), 4);
+  ofs.write(reinterpret_cast<const char*>(&h16[2]), 4).write("data", 4).write(reinterpret_cast<const char*>(&db), 4);
+  std::vector<int16_t> s16(frames * 2u);
+  for (size_t i = 0; i < s16.size(); ++i) {
+    const float v = std::isfinite(stereo[i]) ? std::clamp(stereo[i], -1.0f, 1.0f) : 0.0f;
+    s16[i] = static_cast<int16_t>(std::lrint(v * 32767.0f));
+  }
+  if (!s16.empty()) ofs.write(reinterpret_cast<const char*>(s16.data()), std::streamsize(s16.size() * 2u));
+  return ofs.good();
+}
 
 void PcmStream::load(std::unique_ptr<PcmSource> src, size_t ring_frames) {
   src_ = std::move(src);

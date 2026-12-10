@@ -279,13 +279,17 @@ void test_oracle_pad_bridge_and_live_telemetry() {
   {
     carview::LiveTelemetryWriter w;
     EXPECT(w.open(tmp_jsonl));
-    w.write_sample({1.25, 75u, "hud", false, "LAM_Huracan_15", 1.0, 2.0, 3.0, 112.5, 6400.0, 3, true, "Horizon Pulse"});
+    w.write_sample({1.25,  75u,    "hud",  false, "LAM_Huracan_15", 1.0,  2.0, 3.0,
+                    112.5, 6400.0, 3,      true,  "Horizon Pulse",  0.25, 0.5, 0.0,
+                    -0.25, 1.0,    6400.0, 280.0});
   }
   std::ifstream ifs(tmp_jsonl);
   std::string line;
   EXPECT(static_cast<bool>(std::getline(ifs, line)));
   EXPECT(line.find("\"car\":\"LAM_Huracan_15\"") != std::string::npos);
   EXPECT(line.find("\"xma_engine\":true") != std::string::npos);
+  EXPECT(line.find("\"yaw_rad\":0.25,\"gas\":0.5,\"brake\":0,\"steer\":-0.25") != std::string::npos);
+  EXPECT(line.find("\"clutch\":1,\"clutch_output_rpm\":6400,\"engine_torque_nm\":280") != std::string::npos);
   std::error_code ec;
   std::filesystem::remove(tmp_jsonl, ec);
 }

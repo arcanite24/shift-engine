@@ -123,6 +123,7 @@ bool parse_challenges(std::string_view xml, std::vector<Challenge>& out, std::st
 
 // named_transforms.xml: each name's points (game coordinates) and radii.
 struct Location {
+  std::vector<std::array<double, 2>> forward;
   std::vector<std::array<double, 3>> points;
   std::vector<double> radius;
   bool inside(double x, double z) const;

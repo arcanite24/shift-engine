@@ -293,7 +293,7 @@
       "max_func_loc": 269
     },
     "apps/carview/race_view.cpp": {
-      "max_loc": 3137,
+      "max_loc": 3127,
       "max_func_loc": 526,
       "max_capture_lambda_loc": 83
     },
@@ -591,8 +591,8 @@
       "duplicate_helpers": 2
     },
     "games/fh2/src/fh2_catalog.cpp": {
-      "max_loc": 2559,
-      "max_func_loc": 326
+      "max_loc": 2463,
+      "max_func_loc": 315
     },
     "games/fh2/src/fh2_challenges.cpp": {
       "duplicate_helpers": 1
@@ -790,7 +790,7 @@
       "max_nesting": 7
     },
     "libs/catalog/src/racing_catalog.cpp": {
-      "max_loc": 4038,
+      "max_loc": 3941,
       "max_func_loc": 1540,
       "max_capture_lambda_loc": 163,
       "max_nesting": 7
@@ -913,7 +913,7 @@
       "max_nesting": 7
     },
     "libs/freeroam/src/club.cpp": {
-      "max_loc": 2192,
+      "max_loc": 2175,
       "max_func_loc": 244,
       "max_capture_lambda_loc": 40,
       "max_nesting": 7

@@ -333,6 +333,8 @@ void handle_hub_and_garage_menu_input(Fh2GarageFlowState& gf, GameSession& s, co
       if (gf.hub_landing_cursor == 2) {
         gf.phase = Fh2GaragePhase::kGarageMenu;
         gf.garage_menu_cursor = 0;
+        if (auto* bridge = active_fh2_audio_adapter(); bridge && bridge->engine())
+          bridge->engine()->audio_engine().trigger_vo("GarageGreet");
       } else if (gf.hub_landing_cursor == 0) {
         gf.phase = Fh2GaragePhase::kNone;
         s.sys.game_shell.open(ShellScreen::kEventPicker);

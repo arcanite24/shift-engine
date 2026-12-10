@@ -22,13 +22,26 @@
 #include <array>
 #include <cstdint>
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <string_view>
+
+namespace traffic {
+class Roads;
+}
 
 namespace freeroam {
 
 struct OutpostCatalog;
 struct OutpostProgress;
+
+struct FastTravelPose {
+  std::array<double, 3> position;
+  double yaw_rad = 0.0;
+};
+
+std::optional<FastTravelPose> project_hub_spawn_to_road(const traffic::Roads& roads, std::array<double, 3> anchor,
+                                                        double radius_m, std::array<double, 2> exit_forward);
 
 struct FastTravelTunables {
   int64_t total_cost = 10000;                     // Activities/Outposts/TotalCost

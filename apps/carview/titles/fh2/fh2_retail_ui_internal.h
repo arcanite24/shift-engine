@@ -103,7 +103,6 @@ int first_text_child(const SceneDraw& sd, int parent);
 void show_subtree_raised(SceneScreen& sc, int node, float root_alpha = 1.0f);
 std::string format_credits(int64_t cr);
 bool has_unformatted_placeholder(std::string_view s);
-std::string loc_format_1(std::string_view tmpl, std::string_view arg0);
 std::string loc_table_raw(const shift::catalog::StringTableResolver* loc, std::string_view table, std::string_view id);
 std::string loc_table(const shift::catalog::StringTableResolver* loc, std::string_view table, std::string_view id,
                       std::string_view fallback, size_t max_len = 0u);
@@ -111,7 +110,6 @@ std::string loc_upper(const shift::catalog::StringTableResolver* loc, std::strin
                       std::string_view fallback, size_t max_len = 0u);
 std::string loc_lang_fallback(std::string_view lang, std::string_view en, std::string_view es, std::string_view fr,
                               std::string_view de, std::string_view it);
-std::string format_fh2_perk_desc(std::string_view title, std::string_view raw_desc);
 bool node_subtree_bounds(const SceneDraw& sd, int node, std::array<float, 4>& out_rect);
 bool emit_node_hit(ui::List& out_ui, const SceneDraw& sd, const SceneFrame& f, int node, uint32_t group, int index,
                    float dx_canvas = 0.0f, float dy_canvas = 0.0f, float stretch_x = 1.0f);

@@ -98,6 +98,7 @@ class Fh2LiveAudioEngine {
     music_duck_gain_.store(std::clamp(duck_gain, 0.0f, 1.0f), std::memory_order_release);
   }
   void set_snapshot_mode(Fh2AudioSnapshotMode mode);
+  void set_homespace_mode(int mode);
   Fh2AudioSnapshotMode snapshot_mode() const {
     return static_cast<Fh2AudioSnapshotMode>(snapshot_mode_.load(std::memory_order_acquire));
   }
@@ -144,6 +145,8 @@ class Fh2LiveAudioEngine {
   void mix_radio_vo(float* out_interleaved, size_t frames);
   void record_tap_frames(const float* stereo, size_t frames);
 
+  audio::RadioData homespace_radio_data_;
+  std::unique_ptr<audio::Radio> homespace_radio_;
   audio::AudioEngine engine_{kSampleRate};
   audio::WorldAcousticsData acoustics_{};
   std::shared_ptr<const audio::UiAudioCatalog> ui_catalog_;
@@ -153,7 +156,8 @@ class Fh2LiveAudioEngine {
   audio::EnginePlayer* engine_ptr_ = nullptr;
   std::mutex control_mu_;
   std::string active_car_media_;
-  int prev_gear_ = 1, last_countdown_stage_ = 0;
+  int prev_gear_ = 1, last_countdown_stage_ = 0, homespace_mode_ = 0;
+  std::atomic<bool> homespace_music_active_{false};
   std::atomic<bool> active_{false}, muted_{false}, rewinding_{false};
   std::atomic<float> last_speed_mph_{0.0f}, master_gain_{1.0f}, engine_gain_{1.0f}, sfx_gain_{1.0f}, music_gain_{0.0f},
       music_duck_gain_{1.0f};

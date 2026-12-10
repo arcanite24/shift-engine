@@ -521,8 +521,6 @@ void Fh2SessionDirector::augment_mode_overlay_hud(const GameSession& s, const fl
   std::copy(vp, vp + 16, ov.view_proj.begin());
   ov.camera_eye = eye;
   if (s.total_cars > 1u && s.sys.vehicles.size() > 1u) {
-    static constexpr const char* kLastNames[8] = {"User",  "Di Serio", "Kang",  "Panov",
-                                                  "Byrne", "Moreau",   "Conti", "Takahashi"};
     for (size_t i = 1u; i < s.total_cars && i < s.sys.vehicles.size(); ++i) {
       if (!s.sys.vehicles[i]) continue;
       const drive::Vec3 rp = s.sys.vehicles[i]->position();
@@ -538,8 +536,9 @@ void Fh2SessionDirector::augment_mode_overlay_hud(const GameSession& s, const fl
       }
       const auto* prog = s.sys.racing_line ? s.sys.director.racer(i) : nullptr;
       const int rank = prog ? int(prog->position) : int(i);
+      const auto name = fh2_session_ ? fh2_session_->championship().rival_name(i) : "Drivatar";
       ov.drivatar_tags.push_back(
-          DrivatarHudTag{{float(rp.x), float(rp.y), float(rp.z)}, kLastNames[i % 8u], "RACE", rank});
+          DrivatarHudTag{{float(rp.x), float(rp.y), float(rp.z)}, std::string(name), "RACE", rank});
     }
   } else if (traffic_host_) {
     std::vector<OpenWorldDrivatarTag> tags;

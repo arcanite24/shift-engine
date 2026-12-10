@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdio>
 
+#include "race/event.h"
 #include "race/route_grid_builder.h"
 #include "runtime/game_session.h"
 #include "runtime/open_world_traffic_host.h"
@@ -28,21 +29,6 @@ static constexpr std::array<std::array<float, 3>, 8> kFh2GridPaints{{
     {0.22f, 0.24f, 0.28f},
     {0.58f, 0.14f, 0.76f},
 }};
-
-bool load_track_route_xml(const shift::vfs::VirtualFileSystem& vfs, int route_id, race::Route& out) {
-  if (route_id <= 0) return false;
-  char fname[48];
-  std::snprintf(fname, sizeof(fname), "TrackRoute%d.xml", route_id);
-  std::vector<uint8_t> bytes;
-  for (const char* dir : {"media/tracks/Anthem/Ribbon_00/", "media/tracks/anthem/ribbon_00/"}) {
-    if (vfs.read_file(std::string(dir) + fname, bytes, nullptr) && !bytes.empty()) {
-      out.id = route_id;
-      return race::parse_route(std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()), out,
-                               nullptr);
-    }
-  }
-  return false;
-}
 
 bool probe_closest_owt_from_vfs(const shift::vfs::VirtualFileSystem& vfs, const world::IWorldBackend& backend,
                                 const drive::Vec3& p0, race::AiLineFile& out_line, std::string& out_source) {
@@ -134,12 +120,6 @@ void Fh2SessionDirector::ensure_race_ai_grid(GameSession& s, size_t desired_tota
   // Prefer high-LOD performance cars (drivatars + player model in distinct OEM paints) over
   // low-LOD traffic models (e.g. traffic AUD_S4_04) on championship starting grids.
   add_pool_entry(s.player_asset_idx, s.car_stats.media_name);
-  if (loaded_pool.empty()) {
-    for (size_t ti = 0; ti < traffic_asset_indices_.size(); ++ti) {
-      add_pool_entry(traffic_asset_indices_[ti],
-                     ti < traffic_asset_media_.size() ? traffic_asset_media_[ti] : s.car_stats.media_name);
-    }
-  }
 
   const drive::Vec3 p0 = s.sys.vehicles[0]->position();
   const drive::Vec3 f0 = drive::rotate(s.sys.vehicles[0]->orientation(), {0.0, 0.0, 1.0});
@@ -230,7 +210,11 @@ bool Fh2SessionDirector::setup_championship_route(GameSession& s) {
   int target_route = 0;
   int stg_laps = 3;
   if (fh2_session_ && fh2_session_->championship().is_active()) {
-    if (const auto* stg = fh2_session_->championship().current_stage()) {
+    auto& championship = fh2_session_->championship();
+    if (s.catalog && championship.current_stage_index() == 0)
+      championship.set_rival_names(race::load_freeroam_ai_player_names(
+          s.catalog->visual_database(), [&s](const std::string& raw) { return s.resolve_localized_text(raw, {}); }));
+    if (const auto* stg = championship.current_stage()) {
       if (stg->route_id > 0) target_route = stg->route_id;
       if (stg->laps > 0) stg_laps = stg->laps;
     }
@@ -292,13 +276,13 @@ bool Fh2SessionDirector::setup_championship_route(GameSession& s) {
   race::Route route_xml{};
   has_race_start_line_ = false;
   s.sys.grid.clear();
-  if (load_track_route_xml(s.vfs, target_route, route_xml)) {
+  if (race::load_route(s.vfs, target_route, route_xml, "Anthem", "Ribbon_00")) {
     has_race_start_line_ = race::extract_route_start_line(route_xml, race_start_line_pos_, race_start_line_dir_);
     s.sys.grid = race::build_grid_from_route_slots(route_xml, s.total_cars, s.total_cars - 1u);
   }
   if (s.sys.grid.size() < s.total_cars) {
     s.sys.grid = s.sys.director.build_starting_grid(s.total_cars, /*row_spacing_m=*/7.5, /*lateral_offset_m=*/2.0);
-    if (s.total_cars >= 2u) std::reverse(s.sys.grid.begin(), s.sys.grid.end());
+    if (!s.sys.grid.empty()) std::rotate(s.sys.grid.begin(), s.sys.grid.end() - 1, s.sys.grid.end());
   }
   race::ground_grid_poses(s.sys.grid, sampler);
 
@@ -313,7 +297,7 @@ bool Fh2SessionDirector::setup_championship_route(GameSession& s) {
     s.sys.pit_ctrls[i] = drive::PitStopController{};
     race::AiDriverProfile prof{};
     prof.skill = (i == 0) ? 0.96 : std::clamp(0.84 + double(i % 4) * 0.04, 0.78, 0.98);
-    prof.preferred_lane = (i % 2 == 0) ? -0.22 : 0.22;
+    prof.preferred_lane = race::grid_lane_bias(s.sys.grid[i], s.sys.racing_line->ai_line());
     auto brain = std::make_unique<race::UnifiedSplineAiBrain>(*s.sys.racing_line, prof);
     brain->configure_for_vehicle(s.sys.vehicles[i]->params());
     s.sys.brains.push_back(std::move(brain));

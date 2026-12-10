@@ -303,7 +303,7 @@ void draw_fh2_map_cursor_and_ft_modal(const Fh2RetailMenuContext& ctx, const Fh2
           sc.text(sd.find("TEXT_INFO", ib >= 0 ? ib : pop_n), tip);
           const auto pp = sd.at(pop_n);
           sc.at(pop_n).dx = std::clamp(cx_canvas, 130.0f, 1130.0f) - pp[0];
-          sc.at(pop_n).dy = std::max(120.0f, cy_canvas - 72.0f) - pp[1];
+          sc.at(pop_n).dy = std::max(120.0f, cy_canvas - 104.0f) - pp[1];
         }
       } else {
         sc.hide(snap_n);
@@ -366,8 +366,7 @@ void Fh2SessionDirector::update_world_map_cursor(GameSession& s, float dt_sec) {
     ms.pan_v = 0.0f;
   }
   MapCursorParams params{};
-  // Calibrated to retail Xbox 360 FH2 H_MAP isotropic cursor speed and playable landmass bounds
-  // (matches both Slice 4 Top-Right -> Montellino and Slice 6 Bottom-Left -> Nice Massena snaps).
+  // Retail H_MAP cursor speed and playable landmass bounds.
   params.pan_speed_u_per_s = 0.2296f;
   params.pan_speed_v_per_s = 0.2512f;
   params.min_u = 0.1029f;
@@ -407,16 +406,11 @@ void Fh2SessionDirector::update_world_map_cursor(GameSession& s, float dt_sec) {
   pins.reserve(kOrderedKeys.size() + cat.festival_hub_triggers.size());
   for (int i = 0; i < int(kOrderedKeys.size()); ++i) {
     if (const auto* h = cat.find_hub_by_key(kOrderedKeys[size_t(i)])) {
-      const int total = !h->event_ids.empty() ? int(h->event_ids.size()) : 8;
-      int done = 0;
-      if (fh2_session_ && !h->event_ids.empty()) {
-        const auto& done_ids = fh2_session_->road_trip().completed_championship_ids();
-        for (int64_t eid : h->event_ids)
-          if (done_ids.count(eid) > 0u) ++done;
-      }
-      pins.push_back({shift::core::upper_ascii(h->display_name), "Destination Progress",
-                      std::to_string(done) + "/" + std::to_string(total) + " Events", h->position[0], h->position[2],
-                      i});
+      const int done = fh2_session_ ? fh2_session_->road_trip().completed_destination_events(*h) : 0;
+      const auto name = s.loc.resolve_in_table("RoadTripLocations", "IDS_Name_" + std::to_string(h->id));
+      pins.push_back({upper_utf8(name.value_or(h->display_name)), "Destination Progress",
+                      std::to_string(done) + "/" + std::to_string(h->event_ids.size()) + " Events", h->position[0],
+                      h->position[2], i});
     }
   }
   for (const auto& f : cat.festival_hub_triggers) {

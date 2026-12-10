@@ -10,6 +10,10 @@
 #include <string_view>
 #include <vector>
 
+namespace shift::vfs {
+class VirtualFileSystem;
+}
+
 namespace race {
 
 struct RouteTransform {
@@ -77,6 +81,8 @@ std::filesystem::path route_path(const std::filesystem::path& game_root, int rou
                                  std::string_view world = "Colorado", std::string_view ribbon = "Ribbon_00");
 bool load_route(const std::filesystem::path& game_root, int route_id, Route& out, std::string* error,
                 std::string_view world = "Colorado", std::string_view ribbon = "Ribbon_00");
+bool load_route(const shift::vfs::VirtualFileSystem& vfs, int route_id, Route& out, std::string_view world,
+                std::string_view ribbon);
 // A route file by its path (another world's Ribbon_00: ColoradoDirt).
 bool load_route_file(const std::filesystem::path& path, int route_id, Route& out, std::string* error);
 

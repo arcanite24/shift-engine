@@ -7,6 +7,8 @@
 #include <fstream>
 #include <sstream>
 
+#include "shift/vfs/vfs.h"
+
 namespace race {
 namespace {
 
@@ -227,6 +229,17 @@ std::filesystem::path route_path(const std::filesystem::path& game_root, int rou
 bool load_route(const std::filesystem::path& game_root, int route_id, Route& out, std::string* error,
                 std::string_view world, std::string_view ribbon) {
   return load_route_file(route_path(game_root, route_id, world, ribbon), route_id, out, error);
+}
+
+bool load_route(const shift::vfs::VirtualFileSystem& vfs, int route_id, Route& out, std::string_view world,
+                std::string_view ribbon) {
+  if (route_id <= 0) return false;
+  const std::string path = "media/tracks/" + std::string(world) + "/" + std::string(ribbon) + "/TrackRoute" +
+                           std::to_string(route_id) + ".xml";
+  std::vector<uint8_t> bytes;
+  if (!vfs.read_file(path, bytes) || bytes.empty()) return false;
+  out.id = route_id;
+  return parse_route(std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()), out, nullptr);
 }
 
 bool load_route_file(const std::filesystem::path& p, int route_id, Route& out, std::string* error) {

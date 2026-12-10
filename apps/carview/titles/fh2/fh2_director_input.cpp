@@ -240,8 +240,8 @@ void Fh2SessionDirector::on_interactive_actions(GameSession& s, const MultiGameC
           race_ui_flow_.event_title = el;
         race_ui_flow_.event_subtitle = (et->laps > 1) ? ("ASPHALT CIRCUIT RACE - " + std::to_string(et->laps) + " LAPS")
                                                       : "SOUTHERN EUROPE SPRINT RACE";
-        if (!fh2_session_->catalog().car_buckets.empty())
-          race_ui_flow_.divisions_total = int(fh2_session_->catalog().car_buckets.size());
+        race_ui_flow_.divisions_total = int(std::ranges::count_if(fh2_session_->catalog().car_buckets,
+                                                                  &shift::games::fh2::Fh2CarBucketDef::is_division));
         s.sys.ui4_host.set_screen(MultiGameUiScreen::kHud);
         return;
       }
@@ -566,7 +566,6 @@ bool Fh2SessionDirector::handle_race_flow_sdl_event(GameSession& s, const SDL_Ev
       }
       const auto& nxt = bks[(cur + 1u) % bks.size()];
       rf.division_name = s.resolve_localized_text(nxt.name, nxt.name);
-      rf.divisions_total = int(bks.size());
     }
   } else if (rf.phase == Fh2RaceFlowPhase::kGridIntro) {
     if (is_a || (pd && b == SDL_GAMEPAD_BUTTON_START)) {

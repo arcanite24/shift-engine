@@ -1501,6 +1501,9 @@ void apply_bone_xform(const BoneXform& x, const std::array<float, 3>& p, const s
 }
 
 bool is_road_surface(int surface) {
+  if (surface == 10 || (surface >= 28 && surface <= 29) || (surface >= 34 && surface <= 48)) {
+    return true;  // Brick, concrete, and cobblestone can also form drivable forecourts.
+  }
   switch (surface) {
     case 0:   // Asphalt
     case 5:   // Asphault2
@@ -1508,9 +1511,6 @@ bool is_road_surface(int surface) {
     case 20:  // AsphaultNoPenalty
     case 21:  // Asphault2NoPenalty
     case 26:  // SlowAsphault
-    case 39:  // BumpyAsphaltSlight
-    case 40:  // BumpyAsphaltModerate
-    case 41:  // BumpyAsphaltExtreme
     case 57:  // Trackway
     case 58:  // Kerb
       return true;
@@ -2086,7 +2086,7 @@ void AnimatedWorldSystem::populate_gameobjs_crowds(const std::filesystem::path& 
     pos = gid_end + 1;
 
     const bool is_festival = low.rfind("festival_", 0) == 0 || low.rfind("workshop_", 0) == 0;
-    const bool is_outpost = low.rfind("outpost_", 0) == 0 || low.find("destination_hub") != std::string::npos;
+    const bool is_outpost = low.starts_with("outpost_");  // Destination anchors can sit in driveways.
     const bool is_race_node =
         (low.size() >= 8 && low[0] == 'f' && low[1] == 'r' && std::isdigit(static_cast<unsigned char>(low[2])) &&
          low.find("_node") != std::string::npos) ||

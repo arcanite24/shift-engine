@@ -10,6 +10,7 @@
 
 #include "games/fh2/fh2_catalog.h"
 #include "shift/core/string_utils.h"
+#include "titles/fh2/fh2_retail_ui_internal.h"
 #include "traffic/roads.h"
 #include "ui/ui4_hud_widgets.h"
 #include "ui/ui4_scene_toolkit.h"
@@ -100,19 +101,17 @@ std::string fh2_nearest_hub_name(double wx, double wz) {
   if (std::fabs(wx) < 1e-2 && std::fabs(wz) < 1e-2) return "SISTERON";
   const auto& cat = shift::games::fh2::Fh2Catalog::active_or_canonical();
   double best_d2 = 1e30;
-  std::string best = "NICE";
-  auto scan = [&](const std::vector<shift::games::fh2::Fh2DestinationHub>& list) {
-    for (const auto& h : list) {
+  std::string_view best = "Nice";
+  for (const auto* hubs : {&cat.hubs, &cat.festival_hub_triggers}) {
+    for (const auto& h : *hubs) {
       const double dx = wx - h.position[0], dz = wz - h.position[2];
       if (const double d2 = dx * dx + dz * dz; d2 < best_d2) {
         best_d2 = d2;
-        best = shift::core::upper_ascii(h.display_name);
+        best = h.display_name;
       }
     }
-  };
-  scan(cat.hubs);
-  scan(cat.festival_hub_triggers);
-  return best;
+  }
+  return fh2ui::upper_utf8(best);
 }
 
 std::string fh2_wristband_pb_texture(int driver_level) {
@@ -366,8 +365,6 @@ void fh2_minimap_project_persp(double local_r, double local_f, double range_m, f
 
 void draw_fh2_hud_minimap_overlays(ui::List& out_ui, const Fh2RetailHudInput& in, float cx, float cy, float rad,
                                    double range_m, float fw, float fh, float sc_val) {
-  (void)fw;
-  (void)fh;
   const double fwd_x = std::sin(in.player_heading_rad);
   const double fwd_z = std::cos(in.player_heading_rad);
   const double right_x = fwd_z;
@@ -415,11 +412,9 @@ void draw_fh2_hud_minimap_overlays(ui::List& out_ui, const Fh2RetailHudInput& in
         }
       }
     }
-    auto resolve_loc = [&](const std::string& raw) -> std::string {
-      if (in.loc && !raw.empty()) {
-        if (auto r = in.loc->resolve(raw); r && !r->empty()) return shift::core::upper_ascii(*r);
-      }
-      return shift::core::upper_ascii(raw);
+    auto resolve_loc = [&](const std::string& raw) {
+      const auto localized = in.loc ? in.loc->resolve(raw) : std::nullopt;
+      return fh2ui::upper_utf8(localized && !localized->empty() ? *localized : raw);
     };
     if (const auto* et = cat.find_nearby_event_trigger(in.player_x, in.player_z)) {
       const auto* hub = cat.find_hub_by_key(et->hub_key);
@@ -429,19 +424,17 @@ void draw_fh2_hud_minimap_overlays(ui::List& out_ui, const Fh2RetailHudInput& in
                                     ev_lbl.empty() ? "CITADEL CIRCUIT" : ev_lbl, "Enter Race",
                                     "T:UI4/Anthem/HudEventIcons/CircuitRace_Done", fw, fh, sc_val);
     } else {
-      bool drew_hub_prompt = false;
       auto check_hub_prompt = [&](const std::vector<shift::games::fh2::Fh2DestinationHub>& list) {
         for (const auto& h : list) {
-          if (drew_hub_prompt) return;
           if (std::hypot(in.player_x - h.position[0], in.player_z - h.position[2]) < 65.0) {
             draw_native_activation_prompt(out_ui, resolve_loc(h.display_name), "HUB", "Enter Now",
                                           "T:UI4/Anthem/HudEventIcons/Hub", fw, fh, sc_val);
-            drew_hub_prompt = true;
+            return true;
           }
         }
+        return false;
       };
-      check_hub_prompt(cat.festival_hub_triggers);
-      check_hub_prompt(cat.hubs);
+      if (!check_hub_prompt(cat.festival_hub_triggers)) check_hub_prompt(cat.hubs);
     }
   }
   draw_player_chevron(out_ui, cx, cy, 17.0f * sc_val);

@@ -12,6 +12,18 @@ int player_slot(int p, int cars) {
   return std::max(0, cars - 1);
 }
 
+drive::Input countdown_grid_input(const drive::Input& user, bool autopilot, double clock_s) {
+  const double throttle = autopilot ? (clock_s >= -3.09 ? 1.0 : 0.0)
+                                    : (std::isfinite(user.throttle) ? std::clamp(user.throttle, 0.0, 1.0) : 0.0);
+  // Keep brake below the reverse-select threshold when there is no throttle.
+  drive::Input held{};
+  held.throttle = throttle;
+  held.brake = throttle > 0.0 ? 1.0 : 0.4;
+  held.handbrake = 1.0;
+  held.clutch = 1.0;
+  return held;
+}
+
 int faked_pi_offset(int64_t ordinal, bool flagged) {
   if (flagged) return 5;
   const uint32_t x = uint32_t(214013u * uint32_t(ordinal) + 2531011u);

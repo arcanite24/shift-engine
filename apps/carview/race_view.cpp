@@ -1265,17 +1265,7 @@ drive::Input RaceView::player_input(const drive::Vehicle& player, const drive::I
 }
 
 drive::Input RaceView::countdown_grid_input(const drive::Input& user, bool autopilot, double clock_s) {
-  const double thr = autopilot ? (clock_s >= -3.09 ? 1.0 : 0.0)
-                               : (std::isfinite(user.throttle) ? std::clamp(user.throttle, 0.0, 1.0) : 0.0);
-  // Keep brake = 1.0 when revving (thr > 0) and 0.4 when off-throttle so automatic
-  // transmission never triggers the > 0.5 reverse-select hold while sitting on the grid.
-  drive::Input held{};
-  held.steer = 0.0;
-  held.throttle = thr;
-  held.brake = thr > 0.0 ? 1.0 : 0.4;
-  held.handbrake = true;
-  held.clutch = 1.0;
-  return held;
+  return race::countdown_grid_input(user, autopilot, clock_s);
 }
 
 void RaceView::replay_player(drive::Vehicle& player) const {

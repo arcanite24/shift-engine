@@ -6,6 +6,10 @@
 #include <fstream>
 #include <string_view>
 
+namespace drive {
+class Vehicle;
+}
+
 namespace carview {
 
 struct LiveTelemetrySample {
@@ -22,6 +26,13 @@ struct LiveTelemetrySample {
   int gear = 1;
   bool xma_engine = false;
   std::string_view radio_label;
+  double yaw_rad = 0.0;
+  double gas = 0.0;
+  double brake = 0.0;
+  double steer = 0.0;
+  double clutch = 0.0;
+  double clutch_output_rpm = 0.0;
+  double engine_torque_nm = 0.0;
 };
 
 class LiveTelemetryWriter {
@@ -35,6 +46,7 @@ class LiveTelemetryWriter {
   bool open(const std::filesystem::path& path);
   bool is_open() const { return ofs_.is_open(); }
   void write_sample(const LiveTelemetrySample& sample);
+  void write_vehicle_sample(LiveTelemetrySample sample, const drive::Vehicle* vehicle);
   void close();
 
  private:

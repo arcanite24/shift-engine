@@ -5,10 +5,13 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <unordered_set>
 #include <vector>
 
 #include "drive/mesh_ground.h"
+#include "world/world_anim.h"
 #include "world_collision_filter.h"
 
 namespace {
@@ -198,6 +201,23 @@ void test_surface_table_and_far_origin_sphere_contacts() {
   CHECK(sh.depth > 0.05 && sh.surface == 1 && std::fabs(sh.grip - 0.62) < 1e-4);
 }
 
+void test_destination_anchor_does_not_spawn_spectators() {
+  const auto media = std::filesystem::current_path() / "crowd_anchor_fixture";
+  const auto world_dir = media / "Tracks" / "Anthem";
+  const auto ribbon = world_dir / "Ribbon_00";
+  const auto game_objects = ribbon / "GameObjs.xml";
+  std::filesystem::create_directories(ribbon);
+  std::ofstream(game_objects) << R"(<Obj1 GameplayID="town_destination_hub"><Pos x="100" y="0" z="100"/></Obj1>
+<Obj2 GameplayID="outpost_roadsafe"><Pos x="300" y="0" z="300"/></Obj2>)";
+  world::AnimatedWorldSystem animation;
+  animation.set_world(media, world_dir, {});
+  CHECK(animation.crowds().size() == 2);
+  for (const auto& crowd : animation.crowds()) CHECK(crowd.origin[0] > 300.f);
+  for (const auto& entry : {game_objects, ribbon, world_dir, world_dir.parent_path(), media}) {
+    std::filesystem::remove(entry);
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -205,6 +225,7 @@ int main() {
   test_event_route_word_filtering();
   test_apron_centroid_deduplication();
   test_surface_table_and_far_origin_sphere_contacts();
+  test_destination_anchor_does_not_spawn_spectators();
   if (g_failures != 0) {
     std::fprintf(stderr, "world_collision_filter_tests: %d failure(s)\n", g_failures);
     return 1;

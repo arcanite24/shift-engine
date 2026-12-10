@@ -37,6 +37,13 @@ std::unique_ptr<PcmSource> make_fsb_mpeg_source(const std::filesystem::path& ban
 std::unique_ptr<PcmSource> make_file_source(const std::filesystem::path& file);
 bool is_music_file(const std::filesystem::path& file);  // .mp3 or .wav (case-insensitive)
 
+bool pcm_has_audio_peak(const std::vector<float>& pcm);
+bool blend_fsb_subsound_48k(const std::filesystem::path& fsb, const std::filesystem::path& cache_dir, uint32_t sub,
+                            float gain, std::vector<float>& out, bool clear_first, bool require_peak = false);
+bool mix_stereo_resampled(const float* src, size_t src_frames, int src_rate, int out_rate, float gain, bool loop,
+                          double& cursor, float* out, size_t frames);
+bool write_pcm16_stereo_wav(const std::filesystem::path& path, int rate, const float* stereo, size_t frames);
+
 class PcmStream {
  public:
   enum State : int { kEmpty, kLoading, kReady, kFailed };

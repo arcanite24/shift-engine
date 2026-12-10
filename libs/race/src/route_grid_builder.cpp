@@ -75,6 +75,16 @@ std::vector<GridSlotPose> build_grid_from_route_slots(const Route& route, size_t
   return grid;
 }
 
+double grid_lane_bias(const GridSlotPose& slot, const AiLineFile& line) {
+  const auto distance = [&slot](const AiLinePoint& point) { return std::hypot(point.x - slot.x, point.z - slot.z); };
+  const auto nearest = std::ranges::min_element(line.points, {}, distance);
+  if (nearest == line.points.end()) return 0.0;
+  const double width_sq = double(nearest->lx) * nearest->lx + double(nearest->lz) * nearest->lz;
+  if (width_sq < 1e-6) return 0.0;
+  const double lane = ((slot.x - nearest->x) * nearest->lx + (slot.z - nearest->z) * nearest->lz) / width_sq;
+  return std::clamp(lane - nearest->offset, -0.22, 0.22);
+}
+
 bool extract_route_start_line(const Route& route, std::array<double, 2>& out_pos_xz,
                               std::array<double, 2>& out_dir_xz) {
   const RouteTransform* tr = route.find("finish_line");
