@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <utility>
 
 #include "audio/vfs_audio_host.h"
 #include "hud_screen.h"
@@ -294,7 +295,7 @@ void Fh2BootFlowHost::apply_stage_actions(const shift::vfs::VirtualFileSystem& v
   }
   if (!act.request_fmv_vpath.empty()) {
     std::string note;
-    (void)fmv_.start(vfs, act.request_fmv_vpath, /*skippable=*/!act.request_fmv_loop, act.request_fmv_loop, 1.5, &note);
+    (void)fmv_.start(vfs, act.request_fmv_vpath, !act.request_fmv_loop, act.request_fmv_loop, 1.5, &note);
     if (!note.empty()) std::printf("[FH2] %s\n", note.c_str());
   } else if ((act.new_stage == shift::games::fh2::Fh2FlowStage::kVideoCalibration ||
               act.new_stage == shift::games::fh2::Fh2FlowStage::kLoading) &&
@@ -310,29 +311,19 @@ void Fh2BootFlowHost::apply_stage_actions(const shift::vfs::VirtualFileSystem& v
 
 shift::games::fh2::Fh2FlowActions Fh2BootFlowHost::step(const shift::vfs::VirtualFileSystem& vfs,
                                                         MultiGameUi4Host& ui4_host, double dt_s,
-                                                        const shift::games::fh2::Fh2FlowInput& input, bool world_ready,
-                                                        double stage_driven_m, bool race_finished, int race_position,
-                                                        const std::array<double, 3>* player_pos) {
+                                                        shift::games::fh2::Fh2FlowInput& pending_input,
+                                                        bool world_ready, double stage_driven_m, bool race_finished,
+                                                        int race_position, const std::array<double, 3>* player_pos) {
   if (!enabled_) return {};
-  if (flow_.is_fmv_stage()) {
-    const bool two_press_fmv = (flow_.stage() == shift::games::fh2::Fh2FlowStage::kToneVideo ||
-                                flow_.stage() == shift::games::fh2::Fh2FlowStage::kFestivalArrive);
-    if (!two_press_fmv && (input.skip_cutscene || input.press_a || input.press_start)) {
-      fmv_.skip();
-    } else if (two_press_fmv && input.skip_cutscene) {
-      fmv_.skip();
-    }
-  } else if (flow_.stage() == shift::games::fh2::Fh2FlowStage::kLoading && fmv_.active() &&
-             flow_.snapshot().stage_elapsed_s >= (flow_.is_fresh_boot_loading() ? 1.4 : 1.6)) {
+  if (flow_.stage() == shift::games::fh2::Fh2FlowStage::kLoading && fmv_.active() &&
+      flow_.snapshot().stage_elapsed_s >= (flow_.is_fresh_boot_loading() ? 1.4 : 1.6)) {
     // Match Oracle's silence transition from PressStart "LOADING..." into the loading card.
     fmv_.stop();
   }
   const bool fmv_done = !flow_.is_fmv_stage() || fmv_.finished() || !fmv_.active();
-  const auto act =
-      flow_.update(dt_s, input, fmv_done, world_ready, stage_driven_m, race_finished, race_position, player_pos);
-  if (act.stage_changed) {
-    apply_stage_actions(vfs, ui4_host, act);
-  }
+  const auto act = flow_.update(dt_s, std::exchange(pending_input, {}), fmv_done, world_ready, stage_driven_m,
+                                race_finished, race_position, player_pos);
+  apply_stage_actions(vfs, ui4_host, act);
   return act;
 }
 
@@ -429,7 +420,7 @@ void Fh2BootFlowHost::render_hud_objective_banner(uint32_t fb_w, uint32_t fb_h, 
 }
 
 bool Fh2BootFlowHost::consume_sdl_event(const SDL_Event& ev, shift::games::fh2::Fh2FlowInput& in_out, bool& running,
-                                        MultiGameUiScreen active_screen) {
+                                        MultiGameUiScreen /*active_screen*/) {
   if (!is_blocking_driving()) {
     stick_nav_dir_ = 0;
     return false;
@@ -467,7 +458,10 @@ bool Fh2BootFlowHost::consume_sdl_event(const SDL_Event& ev, shift::games::fh2::
       in_out.nav_right = true;
     }
   }
-  return is_fmv_presenting() || is_starter_picker_open() || active_screen == MultiGameUiScreen::kTitle;
+  return ev.type == SDL_EVENT_KEY_DOWN || ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN ||
+         ev.type == SDL_EVENT_GAMEPAD_AXIS_MOTION || ev.type == SDL_EVENT_JOYSTICK_HAT_MOTION ||
+         ev.type == SDL_EVENT_MOUSE_BUTTON_DOWN || ev.type == SDL_EVENT_MOUSE_MOTION ||
+         ev.type == SDL_EVENT_MOUSE_WHEEL;
 }
 
 Fh2BootFlowHost* active_fh2_boot_flow_host() {

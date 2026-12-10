@@ -11,6 +11,7 @@
 #include "games/fh2/fh2_flow_controller.h"
 #include "games/fh2/fh2_save.h"
 #include "games/fh2/fh2_session.h"
+#include "games/fh2/fh2_showcases.h"
 #include "shift/vfs/vfs.h"
 
 namespace {
@@ -305,6 +306,100 @@ void test_career_save_round_trip() {
   }
 }
 
+void test_showcase_payout_round_trip() {
+  TempDir directory("showcase");
+  shift::vfs::VirtualFileSystem vfs;
+  fh2::Fh2OpenWorldSession session;
+  std::string error;
+  CHECK(session.init(vfs, directory.path, &error));
+  const auto& event = fh2::canonical_fh2_showcases().front();
+  session.progression().perks().set_unlocked_mask(0);
+  const auto settle = [&event](fh2::Fh2OpenWorldSession& world, bool won) {
+    return world.complete_showcase(event.event_id, won, event.reward_cr, event.reward_xp);
+  };
+  const auto starting_credits = session.progression().credits();
+  const auto starting_xp = session.progression().driver_xp();
+  const auto starting_cars = session.garage().cars.size();
+  CHECK(settle(session, false) == std::make_pair(event.reward_cr / 4, event.reward_xp / 4));
+  CHECK(session.garage().cars.size() == starting_cars);
+  CHECK(session.save(&error));
+
+  fh2::Fh2OpenWorldSession retry;
+  CHECK(retry.init(vfs, directory.path, &error));
+  CHECK(retry.has_loaded_save());
+  CHECK(retry.showcase_completed(event.event_id));
+  CHECK(retry.export_save_state().won_showcases.empty());
+  CHECK(settle(retry, false) == std::make_pair(int64_t{0}, 0));
+  CHECK(settle(retry, true) ==
+        std::make_pair(event.reward_cr - event.reward_cr / 4, event.reward_xp - event.reward_xp / 4));
+  CHECK(retry.progression().credits() == starting_credits + event.reward_cr);
+  CHECK(retry.progression().driver_xp() == starting_xp + event.reward_xp);
+  CHECK(retry.garage().cars.size() == starting_cars + 1);
+  if (!retry.garage().cars.empty())
+    CHECK(retry.garage().cars.back().car_id == 1093 && retry.garage().cars.back().is_prize);
+  CHECK(retry.save(&error));
+
+  fh2::Fh2OpenWorldSession replay;
+  CHECK(replay.init(vfs, directory.path, &error));
+  CHECK(replay.has_loaded_save());
+  CHECK(error.empty());
+  const auto saved = replay.export_save_state();
+  CHECK(saved.completed_showcases == std::set<int>{event.event_id});
+  CHECK(saved.won_showcases == std::set<int>{event.event_id});
+  CHECK(settle(replay, true) == std::make_pair(int64_t{0}, 0));
+  CHECK(settle(replay, false) == std::make_pair(int64_t{0}, 0));
+  CHECK(replay.progression().credits() == saved.credits && saved.credits == starting_credits + event.reward_cr);
+  CHECK(replay.progression().driver_xp() == saved.driver_xp && saved.driver_xp == starting_xp + event.reward_xp);
+  CHECK(replay.garage().cars.size() == starting_cars + 1);
+}
+
+void test_showcase_unlock_progression() {
+  shift::vfs::VirtualFileSystem vfs;
+  fh2::Fh2OpenWorldSession session;
+  CHECK(session.init(vfs, {}));
+  CHECK(!session.showcase_unlocked(561));
+  session.opening().mark_completed();
+  CHECK(session.showcase_unlocked(561));
+  CHECK(!session.showcase_unlocked(544));
+  CHECK(!session.showcase_unlocked(92));
+
+  const auto hub = session.road_trip().hub_progress().front().hub_id;
+  for (int event = 1; event <= 4; ++event) {
+    fh2::Fh2ChampionshipOutcome result{};
+    result.finished = result.won = true;
+    result.championship_id = event;
+    result.hub_id = hub;
+    session.road_trip().record_championship_result(result);
+  }
+  CHECK(session.showcase_unlocked(544));
+  CHECK(!session.showcase_unlocked(92));
+  auto state = session.export_save_state();
+  state.road_trip.road_trips_completed = 5;
+  session.road_trip().restore_state(state.road_trip, state.hubs, state.completed_championships,
+                                    state.won_championships);
+  CHECK(session.showcase_unlocked(92));
+  CHECK(!session.showcase_unlocked(210));
+}
+
+void test_legacy_saves_without_showcases() {
+  TempDir directory("no_showcases");
+  const auto paths = fh2::resolve_fh2_save_paths(directory.path);
+  CHECK(fs::create_directories(paths.default_save_dir));
+  shift::vfs::VirtualFileSystem vfs;
+  for (const auto& text :
+       {std::string("shift-fh2-save 1\ncredits 42000\n"), fh2::serialize_fh2_save(fh2::Fh2SaveState{})}) {
+    CHECK(text.find("showcases_") == std::string::npos);
+    std::ofstream(paths.default_save_dir / "fh2_save.txt", std::ios::binary) << text;
+    std::string error;
+    fh2::Fh2OpenWorldSession loaded;
+    CHECK(loaded.init(vfs, directory.path, &error));
+    CHECK(error.empty() && loaded.has_loaded_save());
+    const auto saved = loaded.export_save_state();
+    CHECK(saved.completed_showcases.empty());
+    CHECK(saved.won_showcases.empty());
+  }
+}
+
 void test_malformed_save_leaves_output_intact() {
   fh2::Fh2SaveState state;
   state.credits = 12345;
@@ -371,6 +466,9 @@ int main() {
   test_completed_zero_xp_save_preserves_starter_and_pose();
   test_legacy_opening_completion_inference();
   test_career_save_round_trip();
+  test_showcase_payout_round_trip();
+  test_showcase_unlock_progression();
+  test_legacy_saves_without_showcases();
   test_malformed_save_leaves_output_intact();
   test_legacy_garage_sidecar();
   if (g_failures != 0) return 1;

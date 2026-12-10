@@ -86,7 +86,7 @@ struct CheckpointGate {
   double z = 0.0;
   double dir_x = 0.0;          // unit forward tangent X
   double dir_z = 1.0;          // unit forward tangent Z
-  double half_width_m = 14.0;  // ~14 m street/circuit, ~22 m cross-country
+  double half_width_m = 14.0;  // Allowed lateral distance on either side of the gate centre.
   bool is_finish = false;
 };
 

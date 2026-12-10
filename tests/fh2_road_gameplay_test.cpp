@@ -6,6 +6,7 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -14,6 +15,7 @@
 #include "runtime/open_world_traffic_host.h"
 #include "titles/fh2/fh2_road_director.h"
 #include "traffic/config.h"
+#include "traffic/gps.h"
 #include "traffic/nav.h"
 #include "traffic/roads.h"
 
@@ -26,6 +28,68 @@ void check(bool cond, const char* msg) {
     std::fprintf(stderr, "FAIL: %s\n", msg);
     ++g_fail;
   }
+}
+
+void test_gps_route_lifecycle() {
+  using Prompt = traffic::GpsPromptEvent::Kind;
+  using Dest = traffic::GpsDestKind;
+  traffic::NavMap map;
+  map.keys = {"road_type"};
+  map.values = {"a"};
+  map.tags = {{0, 0}};
+  map.nodes = {{.z = 0},
+               {.z = 200},
+               {.z = 400},
+               {.x = 100, .z = 100},
+               {.x = 100, .z = 300},
+               {.x = 300, .z = 100},
+               {.x = 300, .z = 200}};
+  map.way_nodes = {0, 1, 1, 2, 0, 3, 4, 2, 5, 6};
+  map.ways = {{2, 0, 1, 0}, {2, 2, 1, 0}, {4, 4, 1, 0}, {2, 8, 1, 0}};
+  traffic::GpsSolver solver;
+  solver.build(map);
+  traffic::GpsNavigator gps(&solver);
+  check(gps.set_destination(0, 375, Dest::kFestival, "Festival", 0, 25).kind == Prompt::kDestinationSet,
+        "connected destination sets a route");
+  check(gps.route().valid && std::abs(gps.route().total_length - 350.0) < 0.01,
+        "A* takes the shorter path through the shared junction");
+
+  check(gps.update(300, 150, 0, 25, 3.0).kind != Prompt::kRecalculating && gps.active(),
+        "deviation onto a disconnected road keeps the previous guidance");
+  check(gps.update(100, 150, 0, 25, 2.5).kind == Prompt::kRecalculating, "a connected deviation reroutes");
+  check(gps.update(0, 200, 0, 25, 0.1).kind != Prompt::kRecalculating && !gps.route().points.empty() &&
+            gps.route().points.front().x > 90,
+        "the reroute cooldown suppresses an immediate second solve from another road");
+  check(gps.update(100, 290, 0, 50, 0.1).kind != Prompt::kRecalculating,
+        "continued driving on the new route does not recalculate again");
+  check(gps.guidance().route_progress_m > 130.0 && std::isfinite(gps.guidance().dist_to_dest_m) &&
+            gps.guidance().dist_to_dest_m > 0.0 && gps.guidance().dist_to_dest_m < gps.route().total_length,
+        "one large move advances route progress and reduces remaining distance");
+
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  const double inf = std::numeric_limits<double>::infinity();
+  check(!solver.solve(nan, 25, 0, 375).valid && !solver.solve(0, 25, inf, 375).valid,
+        "non-finite start and destination do not produce routes");
+  check(gps.update(0, 375, 0, 10, 0.1).kind == Prompt::kArrived && gps.guidance().arrived && !gps.active() &&
+            !gps.route().valid && gps.guidance().dist_to_dest_m == 0.0,
+        "arrival clears route and remaining distance");
+  std::vector<std::array<double, 2>> remaining = {{0, 375}};
+  gps.remaining_polyline(remaining);
+  check(remaining.empty(), "arrival clears the remaining map polyline");
+  check(gps.set_destination(0, 375, Dest::kFestival, "Festival", 0, 375).kind == Prompt::kDestinationSet &&
+            gps.update(0, 375, 0, 0, 0.1).kind == Prompt::kArrived,
+        "starting at the destination still completes arrival");
+  check(gps.set_destination(0, 375, Dest::kFestival, "Festival", 0, 25).kind == Prompt::kDestinationSet &&
+            gps.set_destination(300, 150, Dest::kGeneric, "Island", 0, 25).kind == Prompt::kDestinationCannotBeSet &&
+            !gps.active() && !gps.route().valid,
+        "a disconnected replacement clears the old route and reports failure");
+  check(gps.set_destination(inf, 375, Dest::kFestival, "Invalid", 0, 25).kind == Prompt::kDestinationCannotBeSet &&
+            !gps.active(),
+        "a non-finite destination is rejected");
+  solver.build({});
+  check(gps.set_destination(0, 375, Dest::kFestival, "Empty", 0, 25).kind == Prompt::kDestinationCannotBeSet &&
+            !gps.active() && !gps.route().valid,
+        "empty graph rejects the destination with no retained route");
 }
 
 drive::CarParams make_test_car(double torque_scale = 420.0) {
@@ -603,6 +667,7 @@ void test_rewind_snapshots_all_three_systems() {
 }  // namespace
 
 int main() {
+  test_gps_route_lifecycle();
   test_open_world_traffic_host_spawning_collision_and_outputs();
   test_head_to_head_physical_duel();
   test_skill_tracker_base_skills();

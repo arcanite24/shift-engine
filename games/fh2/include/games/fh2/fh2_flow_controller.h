@@ -1,17 +1,6 @@
-// Unified Forza Horizon 2 retail boot, title, loading, and First-30-Minute
-// FTUE career flow state machine (FLOW-201 & FLOW-202).
-//
-// Drives the exact retail progression from cold boot:
-//   BootSplash (Forza_Intro.wmv)
-//     -> TitleScreen (e3_startscreen / Press Start)
-//     -> ToneVideo (ToneVideo.wmv; fresh profile only)
-//     -> Loading (2_c_ini_loading)
-//     -> HuracanArrivalDrive (LAM_Huracan_15 coastal highway -> Nice Festival)
-//     -> FestivalArrive (FestivalArrive.wmv)
-//     -> StarterCarPicker (CHE_CamaroSS_69 / TOY_SupraRZ_98 / BMW_Z4_11)
-//     -> RoadTripConvoy (Nice -> Castelletto convoy)
-//     -> ChampionshipRace1 (first Horizon Championship event)
-//     -> FreeroamCareer (Pause / Map / Perks / Garage / Bonus Board / Speed Trap)
+// Fresh boot: Splash -> Title -> Calibration -> Loading -> Tone Video -> Ferry
+// -> Coastal Drive -> Festival Arrival -> Starter Picker -> Road Trip -> Championship -> Freeroam.
+// Completed save: Splash -> Title -> Loading -> Freeroam.
 #pragma once
 
 #include <array>
@@ -42,7 +31,6 @@ enum class Fh2FlowStage : uint8_t {
 const char* to_string(Fh2FlowStage stage);
 bool parse_fh2_flow_stage(std::string_view name, Fh2FlowStage& out);
 
-// Retail Cote d'Azur / Castelletto waterfront coastal arrival spawn heading toward the Horizon Festival.
 struct Fh2CoastalSpawn {
   double x = 9466.671;
   double y = 4.406;
@@ -50,6 +38,7 @@ struct Fh2CoastalSpawn {
   double heading_rad = -1.306;
 };
 
+// Button presses and navigation are one-shot events for a single update.
 struct Fh2FlowInput {
   bool press_a = false;
   bool press_b = false;
@@ -135,10 +124,7 @@ class Fh2FlowController {
 
   Fh2FlowController();
 
-  // Starts the boot flow. When `bypass_boot_flow` is true (explicit --spawn /
-  // --ui-screen / --fh1test / --showroom override), lands straight in kFreeroamCareer.
-  // When `skip_intro_movies` is true, starts directly at kTitleScreen (matching retail
-  // --skip_intro_movies behavior).
+  // Bypass starts in Freeroam. Skipping splash movies starts at the title screen.
   Fh2FlowActions start(bool has_existing_completed_save, bool bypass_boot_flow = false,
                        std::string_view initial_car_media = "LAM_Huracan_15", bool skip_intro_movies = false,
                        bool arrived_at_festival = false);
@@ -154,7 +140,7 @@ class Fh2FlowController {
   bool tone_skip_prompt_visible() const {
     return (stage_ == Fh2FlowStage::kToneVideo || stage_ == Fh2FlowStage::kArrivalIntro ||
             stage_ == Fh2FlowStage::kFestivalArrive) &&
-           tone_skip_armed_;
+           tone_skip_arm_timer_s_ > 0.0;
   }
   bool is_arrival_intro() const { return stage_ == Fh2FlowStage::kArrivalIntro; }
 
@@ -166,7 +152,6 @@ class Fh2FlowController {
                         double stage_driven_m, bool race_finished = false, int race_position = 1,
                         const std::array<double, 3>* player_pos = nullptr);
 
-  // Career progression hooks (M4 / M5 milestones).
   void record_bonus_board_smash(int xp_bonus = 1000);
   void record_speed_trap_clear(double speed_kmh);
   void record_perk_unlock();
@@ -174,6 +159,7 @@ class Fh2FlowController {
   void record_save_persisted();
 
   Fh2FlowStage stage() const { return stage_; }
+  bool opening_completed() const { return opening_.is_completed(); }
   Fh2FlowUiScreen desired_ui_screen() const;
   bool is_blocking_driving() const;
   bool is_starter_picker_open() const { return stage_ == Fh2FlowStage::kStarterCarPicker; }
@@ -211,7 +197,6 @@ class Fh2FlowController {
   double min_loading_s_ = kMinLoadingSeconds;
   double arrival_distance_m_ = kArrivalDistanceMeters;
   bool enable_arrival_intro_ = false;
-  bool tone_skip_armed_ = false;
   double tone_skip_arm_timer_s_ = 0.0;
   double stage_elapsed_s_ = 0.0;
   double stage_driven_m_ = 0.0;

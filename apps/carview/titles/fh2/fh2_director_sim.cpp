@@ -58,6 +58,11 @@ void Fh2SessionDirector::restore_pre_rewind_sidecar(GameSession& s) {
 void Fh2SessionDirector::reset_rewind_sidecar(GameSession& /*s*/) {
   rewind_sidecar_.clear();
   skill_sampling_.reset();
+  h2h_.cancel();
+  if (traffic_host_) traffic_host_->set_hidden_drivatar(-1);
+  if (fh2_session_ && fh2_session_->navigation().gps_navigator().guidance().dest_label == "H2H Finish")
+    fh2_session_->navigation().clear_gps();
+  if (board_toast_title_.starts_with("HEAD-TO-HEAD VS ")) board_toast_timer_ = 0.0f;
 }
 
 void Fh2SessionDirector::sync_assists(GameSession& s) {
@@ -151,6 +156,16 @@ bool Fh2SessionDirector::override_player_drive_input(GameSession& s, const drive
 }
 
 void Fh2SessionDirector::pre_step_field(GameSession& s, float /*dt_sec*/) {
+  if (const auto* event = showcase_dir_.active_event(); showcase_dir_.active() && event && fh2_session_ &&
+                                                        s.mode_lo != "showcase" && s.cfg->showcase_name.empty() &&
+                                                        !fh2_session_->showcase_unlocked(event->event_id)) {
+    showcase_dir_.reset();
+    s.sys.gpu_host.clear_showcase_pgeo_model();
+    board_toast_timer_ = 4.0f;
+    board_toast_title_ = "SHOWCASE LOCKED";
+    board_toast_detail_ = "PROGRESS THROUGH THE HORIZON ROAD TRIP TO UNLOCK";
+  }
+  if (h2h_.rival_vehicle() && (garage_flow_.is_active() || showcase_dir_.active())) s.reset_rewind_all();
   if (s.sys.assists_cfg.damage_mode != DamageMode::kSimulation)
     h2h_rival_sim_damage_ = s.sys.assists_cfg.to_damage_mods_baseline();
   if (s.sys.racing_line && race_ui_flow_.phase == Fh2RaceFlowPhase::kCountdown &&
@@ -174,13 +189,9 @@ void Fh2SessionDirector::step_extra_vehicles(GameSession& s, float dt_sec) {
 }
 
 bool Fh2SessionDirector::is_traffic_suppressed(const GameSession& s) const {
-  if (s.showroom_mode || garage_flow_.is_in_workshop_bay()) return true;
-  if (race_ui_flow_.phase != Fh2RaceFlowPhase::kNone) return true;
-  if (boot_flow_.enabled() && boot_flow_.is_blocking_driving()) return true;
-  if (car_meet_active_ || showcase_dir_.active() || showdown_.active) return true;
-  if (fh2_session_ && fh2_session_->championship().is_active()) return true;
-  if (s.total_cars > 1u) return true;
-  return false;
+  return s.showroom_mode || garage_flow_.is_in_workshop_bay() || race_ui_flow_.phase != Fh2RaceFlowPhase::kNone ||
+         (boot_flow_.enabled() && boot_flow_.is_blocking_driving()) || car_meet_active_ || showcase_dir_.active() ||
+         showdown_.active || (fh2_session_ && fh2_session_->championship().is_active()) || s.total_cars > 1u;
 }
 
 void Fh2SessionDirector::start_race_green_flag(GameSession& s) {
@@ -310,8 +321,7 @@ void Fh2SessionDirector::step_speed_and_roads(GameSession& s) {
   }
   if (!seeded_spawn_roads_ && fh2_session_->collectibles().road_discovery().ready()) {
     seeded_spawn_roads_ = true;
-    // Pre-seed already-driven starting-area roads when loading a progressed save without
-    // a serialized road_discovery bitset so ROAD DISCOVERED does not spam on reload.
+    // Pre-seed starting-area roads for older progressed saves to suppress repeat discovery toasts.
     if (has_preloaded_save_ && preloaded_save_.opening_completed && preloaded_save_.road_discovery_words.empty()) {
       auto& rd = fh2_session_->collectibles().road_discovery();
       (void)rd.update(preloaded_save_.position[0], preloaded_save_.position[2], 180.0, preloaded_save_.position[1]);
@@ -550,10 +560,7 @@ void Fh2SessionDirector::step_side_modes(GameSession& s, const drive::Vec3& p_no
     const bool won = h2h_.player_won();
     const std::string rival_nm = h2h_.rival_name();
     const int64_t stake = h2h_.stake_cr();
-    h2h_.reset();
-    if (traffic_host_) traffic_host_->set_hidden_drivatar(-1);
-    map_waypoint_active_ = false;
-    fh2_session_->navigation().clear_gps();
+    s.reset_rewind_all();
     if (won) {
       audio_bridge_.trigger_freeroam_stinger(shift::games::fh2::Fh2FreeroamStinger::kH2hVictory);
       fh2_session_->progression().add_credits(stake, true);
@@ -683,41 +690,36 @@ void Fh2SessionDirector::post_step_field(GameSession& s, bool interactive_player
                        boot_flow_.is_blocking_driving());
     const drive::Vec3 p_now = s.sys.vehicles[0]->position();
     if (showcase_dir_.active()) showcase_dir_.step(double(dt_sec), {float(p_now.x), float(p_now.y), float(p_now.z)});
-    if (showcase_dir_.finished() && !showcase_dir_.completion_claimed()) {
-      int64_t sc_cr = 0;
-      int sc_xp = 0;
-      if (showcase_dir_.claim_completion(sc_cr, sc_xp)) {
-        const auto* sev = showcase_dir_.active_event();
-        if (sev) {
-          completed_showcases_.insert(sev->id);
-          if (sev->event_id > 0) completed_showcases_.insert(sev->event_id);
-        }
-        if (sc_cr > 0) fh2_session_->progression().add_credits(sc_cr, true);
-        if (sc_xp > 0) (void)fh2_session_->progression().add_xp(sc_xp, true);
-        board_toast_timer_ = 5.2f;
-        const std::string sc_title = sev ? upper_ascii(sev->title) : std::string("HORIZON SHOWCASE");
-        board_toast_title_ =
-            (showcase_dir_.player_won() ? "SHOWCASE VICTORY!  //  " : "SHOWCASE COMPLETE  //  ") + sc_title;
-        board_toast_detail_ = "+" + format_comma_int(int(sc_cr)) + " CR  //  +" + format_comma_int(sc_xp) + " XP";
-        PostRaceSummary sc_sum{};
-        sc_sum.event_title = sev ? sev->title : std::string("Horizon Showcase");
-        sc_sum.finish_position = showcase_dir_.player_won() ? 1u : 2u;
-        sc_sum.total_racers = 2u;
-        sc_sum.best_lap_s = showcase_dir_.elapsed_sec();
-        sc_sum.clean_lap = true;
-        sc_sum.base_cr = uint64_t(std::max<int64_t>(0, sc_cr));
-        sc_sum.xp_earned = uint32_t(std::max(0, sc_xp));
-        sc_sum.driver_level = uint32_t(std::max(1, fh2_session_->progression().driver_level()));
-        const std::string r_lbl = sev ? sev->rival_vehicle : std::string("SHOWCASE RIVAL");
-        sc_sum.standings_rows = {
-            showcase_dir_.player_won() ? ("1. PLAYER (" + s.active_car_label + ")") : ("1. " + r_lbl),
-            showcase_dir_.player_won() ? ("2. " + r_lbl) : ("2. PLAYER (" + s.active_car_label + ")"),
-        };
-        s.sys.game_shell.set_post_race(sc_sum);
-        populate_shell_career_events(s);
-        sync_shell_and_map_state(s);
-        queue_async_save(s);
-      }
+    int64_t claimed_cr = 0;
+    int claimed_xp = 0;
+    if (showcase_dir_.claim_completion(claimed_cr, claimed_xp)) {
+      const auto& event = *showcase_dir_.active_event();
+      const bool won = showcase_dir_.player_won();
+      completed_showcases_.insert(event.id);
+      const auto [sc_cr, sc_xp] =
+          fh2_session_->complete_showcase(event.event_id, won, event.reward_cr, event.reward_xp);
+      if (won) sync_garage_ownership_to_shell(s);
+      board_toast_timer_ = 5.2f;
+      board_toast_title_ = (won ? "SHOWCASE VICTORY!  //  " : "SHOWCASE COMPLETE  //  ") + upper_ascii(event.title);
+      board_toast_detail_ = "+" + format_comma_int(int(sc_cr)) + " CR  //  +" + format_comma_int(sc_xp) + " XP";
+      PostRaceSummary sc_sum{};
+      sc_sum.event_title = event.title;
+      sc_sum.finish_position = won ? 1u : 2u;
+      sc_sum.total_racers = 2u;
+      sc_sum.best_lap_s = showcase_dir_.elapsed_sec();
+      sc_sum.clean_lap = true;
+      sc_sum.base_cr = uint64_t(std::max<int64_t>(0, sc_cr));
+      sc_sum.xp_earned = uint32_t(std::max(0, sc_xp));
+      sc_sum.driver_level = uint32_t(std::max(1, fh2_session_->progression().driver_level()));
+      const std::string player = "PLAYER (" + s.active_car_label + ")";
+      sc_sum.standings_rows = {
+          "1. " + (won ? player : event.rival_vehicle),
+          "2. " + (won ? event.rival_vehicle : player),
+      };
+      s.sys.game_shell.set_post_race(sc_sum);
+      populate_shell_career_events(s);
+      sync_shell_and_map_state(s);
+      queue_async_save(s);
     }
     step_speed_and_roads(s);
     step_boards_and_barns(s, p_now);

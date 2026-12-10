@@ -240,9 +240,8 @@ std::string Fh2SessionDirector::default_showroom_cam_seq(const GameSession& /*s*
 }
 
 std::string Fh2SessionDirector::override_initial_car_media(const GameSession& s, std::string_view mode_lo) const {
-  if (!s.showroom_mode && mode_lo.empty() && has_preloaded_save_ && preloaded_save_.opening_completed &&
-      !preloaded_save_.active_car_media.empty() &&
-      s.vfs.exists("media/cars/" + lower_ascii(preloaded_save_.active_car_media) + ".zip")) {
+  if (!s.showroom_mode && (mode_lo.empty() || mode_lo == "freeroam") && has_preloaded_save_ &&
+      preloaded_save_.opening_completed && !preloaded_save_.active_car_media.empty()) {
     return preloaded_save_.active_car_media;
   }
   const bool fresh_boot_arrival = !s.showroom_mode && !s.cfg->headless && !s.cfg->no_title &&
@@ -566,11 +565,12 @@ void Fh2SessionDirector::on_world_and_grid_ready(GameSession& s) {
   if (s.showroom_mode) return;
   fh2_session_ = std::make_unique<shift::games::fh2::Fh2OpenWorldSession>();
   std::string serr;
-  if (fh2_session_->init(s.vfs, s.base_state_root, &serr)) {
+  if (fh2_session_->init(s.vfs, s.cfg->no_save ? std::filesystem::path{} : s.base_state_root, &serr)) {
     fh2_session_->set_external_traffic_host(true);
     fh2_session_->navigation().set_hour(s.cfg->hour);
 
-    const bool resume_saved_pose = !s.cfg->have_spawn && has_preloaded_save_ && preloaded_save_.opening_completed;
+    const bool resume_saved_pose =
+        !s.cfg->have_spawn && s.cfg->hub_name.empty() && has_preloaded_save_ && preloaded_save_.opening_completed;
     if (resume_saved_pose && !s.sys.vehicles.empty()) {
       double gy = preloaded_save_.position[1];
       (void)s.backend->collision().sample_height(preloaded_save_.position[0], preloaded_save_.position[2], gy);
@@ -672,17 +672,6 @@ void Fh2SessionDirector::init_title_audio(GameSession& s, bool start_muted) {
   boot_flow_registered_ = true;
   flow_stage_driven_m_ = 0.0;
   flow_last_pos_ = s.sys.vehicles.empty() ? drive::Vec3{} : s.sys.vehicles[0]->position();
-  if (!has_existing_save && !arrived_at_festival && fh2_session_ && !s.sys.vehicles.empty() &&
-      boot_flow_.controller().stage() == shift::games::fh2::Fh2FlowStage::kHuracanArrivalDrive) {
-    const auto& fest_dest = shift::games::fh2::Fh2FlowController::kFestivalDestinationHub;
-    map_waypoint_active_ = true;
-    map_waypoint_pos_ = fest_dest;
-    if (fh2_session_->navigation().ready()) {
-      const drive::Vec3 p0 = s.sys.vehicles[0]->position();
-      (void)fh2_session_->navigation().set_gps_destination(fest_dest[0], fest_dest[2], traffic::GpsDestKind::kFestival,
-                                                           "Horizon Festival", p0.x, p0.z);
-    }
-  }
 }
 
 bool Fh2SessionDirector::load_engine_audio_for_car(GameSession& s, std::string_view media_name, double redline_rpm,

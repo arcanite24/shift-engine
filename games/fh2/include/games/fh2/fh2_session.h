@@ -22,7 +22,7 @@
 
 namespace shift::games::fh2 {
 
-// FH2-21 Opening Sequence state machine stages.
+// Opening stages in career order.
 enum class Fh2OpeningStage : uint8_t {
   kSplashIntros = 0,
   kPressStart,
@@ -219,6 +219,9 @@ class Fh2OpenWorldSession {
   // Mode triggers
   bool start_road_trip(int hub_idx);
   bool start_bucket_list(int id);
+  bool showcase_unlocked(int event_id) const;
+  bool showcase_completed(int event_id) const { return completed_showcases_.contains(event_id); }
+  std::pair<int64_t, int> complete_showcase(int event_id, bool won, int64_t reward_cr, int reward_xp);
   bool start_championship(int64_t id, const Fh2CarEligibilityInput& player_car = {}, std::string* error = nullptr);
   Fh2StagePayout complete_championship_stage(int player_place, const std::vector<int>& ai_places = {});
   bool advance_championship_stage();
@@ -287,6 +290,7 @@ class Fh2OpenWorldSession {
   Fh2RoadTripDirector road_trip_;
   Fh2ChampionshipSession championship_;
   Fh2BucketListSession bucket_list_;
+  std::set<int> completed_showcases_, won_showcases_;
   Fh2CarChallengeRunner car_challenges_;
   Fh2ProgressionSystem progression_;
   Fh2CollectiblesSystem collectibles_;

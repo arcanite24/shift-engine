@@ -18,9 +18,6 @@ namespace carview {
 
 bool eval_fh2_path_at_s(const std::vector<Fh2GpsPathSample>& path, double target_s, Fh2GpsPathSample& out);
 
-bool resample_fh2_polyline_xz(const std::vector<std::array<double, 2>>& poly, double fallback_y, double max_dist_m,
-                              double step_m, std::vector<Fh2GpsPathSample>& out);
-
 void sample_fh2_nav_forward_chain(const traffic::Roads* roads, const drive::Vec3& ppos, double pfx, double pfz,
                                   bool has_dest, double dest_x, double dest_z, double max_dist_m, double step_m,
                                   std::vector<Fh2GpsPathSample>& out, double& out_anchor_phase_m, bool& out_used_roads);

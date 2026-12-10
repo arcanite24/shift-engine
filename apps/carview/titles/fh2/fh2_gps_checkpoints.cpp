@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include "titles/fh2/fh2_freeroam_activities.h"
 #include "titles/fh2/fh2_road_director.h"
 
 namespace carview {
@@ -75,13 +76,11 @@ bool walk_road_toward_dest(const traffic::Roads* roads, bool has_dest, double de
     d = best_d;
     s = best_s;
   }
-  return true;
+  return false;
 }
 
 float sample_ground_y(const world::ICollisionWorld& col, double x, double z, double fallback_y) {
-  double hy = fallback_y;
-  if (col.sample_height(x, z, hy) && std::isfinite(hy)) return float(hy);
-  return float(fallback_y);
+  return float(sample_fh2_safe_road_ground_y(col, x, z, fallback_y));
 }
 
 void compute_road_aligned_heading(const traffic::Roads* roads_ptr, double x, double z, double search_r, double& fx,
@@ -168,18 +167,23 @@ bool build_event_line_checkpoints(const drive::Vec3& ppos, double pfx, double pf
   const double total_len = cum_s.back();
   if (total_len <= 20.0) return false;
 
-  size_t best_i = 0;
+  double s_player = 0.0;
   double best_d2 = 1e30;
-  for (size_t i = 0; i < n; ++i) {
-    const double dx = double(pts[i].x) - ppos.x;
-    const double dz = double(pts[i].z) - ppos.z;
-    const double d2 = dx * dx + dz * dz;
+  for (size_t i = 0; i + 1 < cum_s.size(); ++i) {
+    const auto& a = pts[i];
+    const auto& b = pts[(i + 1) % n];
+    const double dx = double(b.x) - a.x, dz = double(b.z) - a.z;
+    const double len2 = dx * dx + dz * dz;
+    if (len2 == 0.0) continue;
+    const double t = std::clamp(((ppos.x - a.x) * dx + (ppos.z - a.z) * dz) / len2, 0.0, 1.0);
+    const double ex = a.x + t * dx - ppos.x, ey = std::lerp(double(a.y), double(b.y), t) - ppos.y;
+    const double ez = a.z + t * dz - ppos.z;
+    const double d2 = ex * ex + ey * ey + ez * ez;
     if (d2 < best_d2) {
       best_d2 = d2;
-      best_i = i;
+      s_player = std::lerp(cum_s[i], cum_s[i + 1], t);
     }
   }
-  const double s_player = cum_s[best_i];
   constexpr double kCpStepM = 180.0;
   constexpr double kFirstAnchorM = 65.0;
   const double min_ahead_s = s_player + 30.0;
@@ -236,9 +240,8 @@ struct NavDestinationInfo {
   double dest_x = 0.0;
   double dest_y = 0.0;
   double dest_z = 0.0;
-  bool has_gps_nav_route = false;
+  const traffic::GpsRoute* route = nullptr;
   double gps_route_progress_m = 0.0;
-  std::vector<std::array<double, 2>> gps_nav_poly;
 };
 
 NavDestinationInfo resolve_fh2_destination(const shift::games::fh2::Fh2OpenWorldSession* fh2_session,
@@ -248,13 +251,14 @@ NavDestinationInfo resolve_fh2_destination(const shift::games::fh2::Fh2OpenWorld
   d.dest_y = ppos.y;
   if (fh2_session && fh2_session->navigation().gps_navigator().active()) {
     const auto& gnav = fh2_session->navigation().gps_navigator();
-    d.dest_x = gnav.route().dest_x;
-    d.dest_z = gnav.route().dest_z;
+    d.route = &gnav.route();
+    d.dest_x = d.route->dest_x;
+    d.dest_z = d.route->dest_z;
+    if (std::hypot(d.dest_x - d.route->snapped_dest_x, d.dest_z - d.route->snapped_dest_z) <= 24.0)
+      d.dest_y = d.route->points.back().y;
     d.has_dest = true;
     d.gps_route_progress_m = gnav.guidance().route_progress_m;
-    gnav.remaining_polyline(d.gps_nav_poly, 340.0);
-    d.has_gps_nav_route = (d.gps_nav_poly.size() >= 2u);
-  } else if (fh2_session && fh2_session->road_trip().active_hub() != nullptr) {
+  } else if (fh2_session && !fh2_session->navigation().ready() && fh2_session->road_trip().active_hub()) {
     const auto* hub = fh2_session->road_trip().active_hub();
     d.dest_x = hub->position[0];
     d.dest_y = hub->position[1];
@@ -278,17 +282,17 @@ void build_event_nav_checkpoints(const drive::Vec3& ppos, double pfx, double pfz
   std::vector<Fh2GpsPathSample> path_samples;
   double anchor_phase_m = 0.0;
   bool world_locked_phase = false;
-  if (dst.has_gps_nav_route && resample_fh2_polyline_xz(dst.gps_nav_poly, ppos.y, 320.0, 4.0, path_samples) &&
-      path_samples.back().s_m >= 55.0) {
+  double path_len = 0.0;
+  if (dst.route) {
     anchor_phase_m = dst.gps_route_progress_m;
     world_locked_phase = true;
+    path_len = std::min(320.0, dst.route->total_length - anchor_phase_m);
   } else {
     sample_fh2_nav_forward_chain(roads_ptr, ppos, pfx, pfz, dst.has_dest, dst.dest_x, dst.dest_z, 300.0, 4.0,
                                  path_samples, anchor_phase_m, world_locked_phase);
+    if (path_samples.size() >= 2u) path_len = path_samples.back().s_m;
   }
-  if (path_samples.size() < 2u) return;
 
-  const double path_len = path_samples.back().s_m;
   constexpr double kChainStepM = 135.0;
   double d1 = 62.0;
   if (world_locked_phase) {
@@ -298,23 +302,33 @@ void build_event_nav_checkpoints(const drive::Vec3& ppos, double pfx, double pfz
   }
   const double d2 = d1 + kChainStepM;
 
-  auto push_arch_at = [&](double dist_s, bool is_fin) {
+  auto push_arch_at = [&](double dist_s) {
+    if (dist_s < 30.0 || dist_s > path_len) return;
     Fh2GpsPathSample smp{};
-    if (!eval_fh2_path_at_s(path_samples, dist_s, smp)) return;
+    if (const auto* route = dst.route) {
+      const double s = std::min(anchor_phase_m + dist_s, route->total_length);
+      const auto end = std::lower_bound(route->s.begin(), route->s.end(), s);
+      const size_t i = size_t(end - route->s.begin());
+      const auto& a = route->points[i - 1];
+      const auto& b = route->points[i];
+      const double t = std::clamp((s - route->s[i - 1]) / (route->s[i] - route->s[i - 1]), 0.0, 1.0);
+      smp = {std::lerp(a.x, b.x, t), std::lerp(a.y, b.y, t), std::lerp(a.z, b.z, t), b.x - a.x, b.z - a.z, s};
+    } else if (!eval_fh2_path_at_s(path_samples, dist_s, smp)) {
+      return;
+    }
     CheckpointArchGpuPose cp{};
     cp.center = {float(smp.x), sample_ground_y(col, smp.x, smp.z, smp.y), float(smp.z)};
     cp.heading_rad = float(std::atan2(smp.tx, smp.tz));
-    cp.width_m = is_fin ? 16.0f : 14.0f;
-    cp.accent_rgb = is_fin ? std::array<float, 3>{1.00f, 0.78f, 0.14f} : event_accent;
-    cp.is_finish = is_fin;
+    cp.width_m = 14.0f;
+    cp.accent_rgb = event_accent;
     out_checkpoints.push_back(cp);
   };
 
-  push_arch_at(d1, false);
+  push_arch_at(d1);
   if (d2 <= path_len) {
-    push_arch_at(d2, false);
+    push_arch_at(d2);
   } else if (path_len > d1 + 45.0) {
-    push_arch_at(path_len - 8.0, false);
+    push_arch_at(path_len - 8.0);
   }
 
   if (dst.has_dest) {
@@ -340,7 +354,8 @@ void build_event_nav_checkpoints(const drive::Vec3& ppos, double pfx, double pfz
 }  // namespace
 
 bool eval_fh2_path_at_s(const std::vector<Fh2GpsPathSample>& path, double target_s, Fh2GpsPathSample& out) {
-  if (path.size() < 2u || target_s < path.front().s_m || target_s > path.back().s_m) return false;
+  if (path.size() < 2u || !std::isfinite(target_s) || target_s < path.front().s_m || target_s > path.back().s_m)
+    return false;
   auto it = std::lower_bound(path.begin(), path.end(), target_s,
                              [](const Fh2GpsPathSample& p, double s) { return p.s_m < s; });
   if (it == path.begin()) {
@@ -365,34 +380,6 @@ bool eval_fh2_path_at_s(const std::vector<Fh2GpsPathSample>& path, double target
   out.tz = (tl > 1e-5) ? (tz / tl) : a.tz;
   out.s_m = target_s;
   return true;
-}
-
-bool resample_fh2_polyline_xz(const std::vector<std::array<double, 2>>& poly, double fallback_y, double max_dist_m,
-                              double step_m, std::vector<Fh2GpsPathSample>& out) {
-  out.clear();
-  if (poly.size() < 2u) return false;
-  std::vector<double> cum(poly.size(), 0.0);
-  for (size_t i = 1; i < poly.size(); ++i) {
-    cum[i] = cum[i - 1u] + std::hypot(poly[i][0] - poly[i - 1u][0], poly[i][1] - poly[i - 1u][1]);
-  }
-  const double total = cum.back();
-  if (total < 12.0) return false;
-  const double lim = std::min(total, max_dist_m);
-  const double ds = std::max(1.0, step_m);
-  size_t seg = 0;
-  for (double s = 0.0; s <= lim + 1e-4; s += ds) {
-    const double sc = std::min(s, lim);
-    while (seg + 2u < poly.size() && cum[seg + 1u] < sc) ++seg;
-    const double seg_len = std::max(1e-5, cum[seg + 1u] - cum[seg]);
-    const double u = std::clamp((sc - cum[seg]) / seg_len, 0.0, 1.0);
-    const double dx = poly[seg + 1u][0] - poly[seg][0];
-    const double dz = poly[seg + 1u][1] - poly[seg][1];
-    const double dl = std::hypot(dx, dz);
-    out.push_back(Fh2GpsPathSample{poly[seg][0] + dx * u, fallback_y, poly[seg][1] + dz * u,
-                                   (dl > 1e-5) ? (dx / dl) : 0.0, (dl > 1e-5) ? (dz / dl) : 1.0, sc});
-    if (s >= lim) break;
-  }
-  return out.size() >= 2u;
 }
 
 void sample_fh2_nav_forward_chain(const traffic::Roads* roads, const drive::Vec3& ppos, double pfx, double pfz,
@@ -481,16 +468,11 @@ void build_fh2_checkpoints(
     return;
   }
 
-  const NavDestinationInfo dst = resolve_fh2_destination(fh2_session, ppos, has_map_waypoint, map_waypoint_pos);
-  if (active_event_mode) {
+  if (active_event_mode && (!fh2_session || !fh2_session->navigation().gps_navigator().guidance().arrived)) {
+    const NavDestinationInfo dst = resolve_fh2_destination(fh2_session, ppos, has_map_waypoint, map_waypoint_pos);
     build_event_nav_checkpoints(ppos, pfx, pfz, roads_ptr, col, dst, event_accent, time_sec, out_checkpoints,
                                 alpha_sprites, add_sprites);
-    append_extra_finish_arch(extra_finish_arch, ppos, col, time_sec, out_checkpoints, alpha_sprites, add_sprites);
-    return;
   }
-
-  // In free-roam, let real world Festival / hub scenery speak for itself; only emit
-  // procedural finish arches for active events or H2H duels (`extra_finish_arch`).
   append_extra_finish_arch(extra_finish_arch, ppos, col, time_sec, out_checkpoints, alpha_sprites, add_sprites);
 }
 

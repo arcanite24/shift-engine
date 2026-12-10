@@ -2,10 +2,10 @@
   "game": "fh2",
   "name": "Forza Horizon 2 (Xbox 360)",
   "oracle_kind": "recomp",
-  "generated_at": "2026-12-10T15:09:56.936891+00:00",
+  "generated_at": "2026-12-10T16:27:30.792626+00:00",
   "verdict": "TIER2_ELIGIBLE",
-  "headline_pct": 37.18,
-  "behavioral_pct": 74.37,
+  "headline_pct": 37.33,
+  "behavioral_pct": 74.65,
   "live_slices": {
     "schema_version": 1,
     "game": "fh2",
@@ -18,20 +18,20 @@
         "verdict": "SLICE FAIL (HARD/SMOKE GAPS)",
         "hard_fails": [],
         "gate_failures": [
-          "strict_visual_ms_ssim=0.6341 < 0.75",
-          "strict_visual_delta_e00=13.49 > 10.0"
+          "strict_visual_ms_ssim=0.6121 < 0.75",
+          "strict_visual_delta_e00=15.82 > 10.0"
         ],
         "smoke_gate_failures": [
-          "visual_ms_ssim=0.6341 < 0.64"
+          "visual_ms_ssim=0.6121 < 0.64"
         ],
-        "mean_ms_ssim": 0.6341,
-        "mean_ssim": 0.6287,
-        "mean_delta_e00": 13.49,
-        "audio_score_pct": 56.61,
-        "audio_lufs_delta_db": 0.175,
-        "audio_envelope_corr": 0.8818,
-        "audio_max_oct_band_delta_db": 4.835,
-        "generated_utc": "2026-12-10T06:32:48.397994+00:00"
+        "mean_ms_ssim": 0.6121,
+        "mean_ssim": 0.6009,
+        "mean_delta_e00": 15.82,
+        "audio_score_pct": 56.75,
+        "audio_lufs_delta_db": 0.156,
+        "audio_envelope_corr": 0.8788,
+        "audio_max_oct_band_delta_db": 4.785,
+        "generated_utc": "2026-12-10T16:05:30.185980+00:00"
       },
       "slice1_huracan_arrival": {
         "title": "Slice 1: Skip ToneVideo & Ferry Intro -> Huracan Coastal Arrival Drive",
@@ -41,20 +41,19 @@
         "verdict": "SMOKE ONLY (PARITY FAIL \u2014 GAPS OPEN)",
         "hard_fails": [],
         "gate_failures": [
-          "strict_visual_ms_ssim=0.4782 < 0.75",
-          "strict_visual_delta_e00=15.88 > 10.0",
-          "strict_audio_envelope_corr=0.700 < 0.70",
-          "strict_audio_octave_delta=6.23dB > 6.0dB"
+          "strict_visual_ms_ssim=0.4773 < 0.75",
+          "strict_visual_delta_e00=15.82 > 10.0",
+          "strict_audio_envelope_corr=0.693 < 0.70"
         ],
         "smoke_gate_failures": [],
-        "mean_ms_ssim": 0.4782,
-        "mean_ssim": 0.4567,
-        "mean_delta_e00": 15.88,
-        "audio_score_pct": 59.28,
-        "audio_lufs_delta_db": 1.166,
-        "audio_envelope_corr": 0.6996,
-        "audio_max_oct_band_delta_db": 6.228,
-        "generated_utc": "2026-12-10T06:34:33.170911+00:00"
+        "mean_ms_ssim": 0.4773,
+        "mean_ssim": 0.4535,
+        "mean_delta_e00": 15.82,
+        "audio_score_pct": 66.91,
+        "audio_lufs_delta_db": 0.321,
+        "audio_envelope_corr": 0.693,
+        "audio_max_oct_band_delta_db": 5.031,
+        "generated_utc": "2026-12-10T16:27:24.947524+00:00"
       },
       "slice2_festival_hub": {
         "title": "Slice 2: Saved Profile Reload Continuity -> Sisteron Horizon Hub Approach & Menu",
@@ -82,26 +81,24 @@
         "title": "Slice 3: Sisteron Citadel Circuit Championship Race 1 Entry -> Grid -> Countdown -> Live 8-Car Race",
         "passed": false,
         "strict_parity_passed": false,
-        "smoke_passed": false,
-        "verdict": "SLICE FAIL (HARD/SMOKE GAPS)",
+        "smoke_passed": true,
+        "verdict": "SMOKE ONLY (PARITY FAIL \u2014 GAPS OPEN)",
         "hard_fails": [],
         "gate_failures": [
-          "strict_visual_ms_ssim=0.3339 < 0.75",
-          "strict_visual_delta_e00=22.13 > 10.0",
-          "strict_audio_envelope_corr=0.674 < 0.70",
-          "strict_audio_octave_delta=7.75dB > 6.0dB"
+          "strict_visual_ms_ssim=0.3459 < 0.75",
+          "strict_visual_delta_e00=21.51 > 10.0",
+          "strict_audio_envelope_corr=0.667 < 0.70",
+          "strict_audio_octave_delta=8.06dB > 6.0dB"
         ],
-        "smoke_gate_failures": [
-          "visual_delta_e00=22.13 > 22.0"
-        ],
-        "mean_ms_ssim": 0.3339,
-        "mean_ssim": 0.3402,
-        "mean_delta_e00": 22.13,
-        "audio_score_pct": 68.04,
-        "audio_lufs_delta_db": 0.598,
-        "audio_envelope_corr": 0.674,
-        "audio_max_oct_band_delta_db": 7.747,
-        "generated_utc": "2026-12-10T15:09:48.244332+00:00"
+        "smoke_gate_failures": [],
+        "mean_ms_ssim": 0.3459,
+        "mean_ssim": 0.3561,
+        "mean_delta_e00": 21.51,
+        "audio_score_pct": 68.77,
+        "audio_lufs_delta_db": 0.628,
+        "audio_envelope_corr": 0.6672,
+        "audio_max_oct_band_delta_db": 8.057,
+        "generated_utc": "2026-12-10T16:09:44.300100+00:00"
       },
       "slice4_freeroam_loop": {
         "title": "Slice 4: Freeroam Core Loop \u2014 Pause Menu -> Perks Unlock & Auto-Save -> Autoshow -> World Map Fast Travel -> Montellino Drive",
@@ -111,20 +108,20 @@
         "verdict": "SMOKE ONLY (PARITY FAIL \u2014 GAPS OPEN)",
         "hard_fails": [],
         "gate_failures": [
-          "strict_visual_ms_ssim=0.5052 < 0.75",
-          "strict_visual_delta_e00=13.29 > 10.0",
-          "strict_audio_envelope_corr=0.515 < 0.70",
+          "strict_visual_ms_ssim=0.5227 < 0.75",
+          "strict_visual_delta_e00=12.67 > 10.0",
+          "strict_audio_envelope_corr=0.524 < 0.70",
           "strict_audio_octave_delta=8.85dB > 6.0dB"
         ],
         "smoke_gate_failures": [],
-        "mean_ms_ssim": 0.5052,
-        "mean_ssim": 0.4944,
-        "mean_delta_e00": 13.29,
-        "audio_score_pct": 65.54,
-        "audio_lufs_delta_db": 0.321,
-        "audio_envelope_corr": 0.5151,
+        "mean_ms_ssim": 0.5227,
+        "mean_ssim": 0.5146,
+        "mean_delta_e00": 12.67,
+        "audio_score_pct": 65.73,
+        "audio_lufs_delta_db": 0.242,
+        "audio_envelope_corr": 0.5241,
         "audio_max_oct_band_delta_db": 8.852,
-        "generated_utc": "2026-12-10T13:45:42.197594+00:00"
+        "generated_utc": "2026-12-10T16:12:50.379146+00:00"
       },
       "slice5_garage_upgrades_swap": {
         "title": "Slice 5: Horizon Hub Garage \u2014 MY CARS Live Swap (1960 Corvette) -> Auto Upgrade C 600 Purchase -> Leave Garage -> Live Sisteron Drive",
@@ -171,28 +168,28 @@
         "generated_utc": "2026-12-10T14:58:17.436495+00:00"
       }
     },
-    "updated_utc": "2026-12-10T15:09:48.244332+00:00",
+    "updated_utc": "2026-12-10T16:27:24.947524+00:00",
     "slices_total": 7,
     "slices_passed": 0,
     "pass_rate_pct": 0.0,
-    "slices_smoke_passed": 5,
-    "smoke_pass_rate_pct": 71.43
+    "slices_smoke_passed": 6,
+    "smoke_pass_rate_pct": 85.71
   },
-  "overall_archival_pct": 80.77,
-  "overall_measured_pct": 74.37,
+  "overall_archival_pct": 80.99,
+  "overall_measured_pct": 74.65,
   "overall_gates_passed": false,
   "failed_gates": [
     "p4_visual_render (ms_ssim=0.5718>=0.88, dE00=7.70<=4.0, p05_tile=0.000>=0.65)",
     "p5_ui_ux (mean=0.5836>=0.98, min=0.3510>=0.95, anchor=0.00px<=2.0px)",
-    "p6_audio_mix (lufs=1.37dB<=1.5dB, score=67.8%>=90%, env=0.001>=0.85, oct=8.86dB<=3.0dB, cent=71.3%<=15%)",
+    "p6_audio_mix (lufs=1.37dB<=1.5dB, score=69.3%>=90%, env=0.049>=0.85, oct=8.86dB<=3.0dB, cent=71.3%<=15%)",
     "live_slices (0/7 passed)"
   ],
   "tiers": {
     "verdict": "TIER2_ELIGIBLE",
-    "headline_pct": 37.18,
-    "raw_archival_pct": 74.37,
+    "headline_pct": 37.33,
+    "raw_archival_pct": 74.65,
     "live_slice_pass_rate_pct": 0.0,
-    "live_slice_smoke_pass_rate_pct": 71.43,
+    "live_slice_smoke_pass_rate_pct": 85.71,
     "tier0_passed": true,
     "tier0_reasons": [],
     "tier1_passed": true,
@@ -426,14 +423,14 @@
     },
     "p6_audio_mix": {
       "status": "measured",
-      "score_pct": 67.85,
+      "score_pct": 69.28,
       "max_lufs_delta_db": 1.374,
-      "min_envelope_corr": 0.0008,
-      "max_oct_band_delta_db": 8.857,
+      "min_envelope_corr": 0.0494,
+      "max_oct_band_delta_db": 8.856,
       "max_centroid_rel_err_pct": 71.33,
       "passed": false,
       "gate_passed": false,
-      "gate_detail": "lufs=1.37dB<=1.5dB, score=67.8%>=90%, env=0.001>=0.85, oct=8.86dB<=3.0dB, cent=71.3%<=15%"
+      "gate_detail": "lufs=1.37dB<=1.5dB, score=69.3%>=90%, env=0.049>=0.85, oct=8.86dB<=3.0dB, cent=71.3%<=15%"
     }
   }
 }

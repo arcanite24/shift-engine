@@ -20,11 +20,8 @@ using shift::core::lower_ascii;
 std::string quote_id(std::string_view id) {
   std::string out = "\"";
   for (char c : id) {
-    if (c == '"') {
-      out += "\"\"";
-    } else {
-      out.push_back(c);
-    }
+    if (c == '"') out.push_back('"');
+    out.push_back(c);
   }
   out.push_back('"');
   return out;
@@ -135,10 +132,10 @@ void parse_save_field(std::istringstream& ls, const std::string& key, Fh2SaveSta
       hp.visited = (vis != 0);
       out.hubs.push_back(std::move(hp));
     }
-  } else if (key == "championships_done") {
-    read_ids(ls, out.completed_championships);
-  } else if (key == "championships_won") {
-    read_ids(ls, out.won_championships);
+  } else if (key == "championships_done" || key == "championships_won") {
+    read_ids(ls, key == "championships_done" ? out.completed_championships : out.won_championships);
+  } else if (key == "showcases_done" || key == "showcases_won") {
+    read_ids(ls, key == "showcases_done" ? out.completed_showcases : out.won_showcases);
   } else if (key == "bucket_lists") {
     read_ids(ls, out.completed_bucket_lists);
   } else if (key == "car_challenges") {
@@ -215,8 +212,9 @@ std::string serialize_fh2_save(const Fh2SaveState& s) {
   os << "flow_stage " << static_cast<unsigned>(s.flow_stage) << "\n";
   os << "selected_starter_index " << s.selected_starter_index << "\n";
   os << "active_hub " << std::quoted(s.active_hub) << "\n";
-  os << "active_paint_rgb " << s.active_paint_rgb[0] << " " << s.active_paint_rgb[1] << " " << s.active_paint_rgb[2]
-     << "\n";
+  os << "active_paint_rgb";
+  for (float channel : s.active_paint_rgb) os << ' ' << channel;
+  os << '\n';
   if (s.tod_hour >= 0.0f) os << "tod_hour " << s.tod_hour << "\n";
   os << "position " << s.position[0] << " " << s.position[1] << " " << s.position[2] << "\n";
   os << "heading " << s.heading_rad << "\n";
@@ -244,6 +242,8 @@ std::string serialize_fh2_save(const Fh2SaveState& s) {
   };
   write_ids("championships_done", s.completed_championships);
   write_ids("championships_won", s.won_championships);
+  write_ids("showcases_done", s.completed_showcases);
+  write_ids("showcases_won", s.won_showcases);
   write_ids("bucket_lists", s.completed_bucket_lists);
   for (const auto& [car_id, hashes] : s.completed_car_challenges) {
     if (hashes.empty()) continue;

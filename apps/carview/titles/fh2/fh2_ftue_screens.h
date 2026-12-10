@@ -61,7 +61,7 @@ class Fh2BootFlowHost {
                              ui::List& out_ui);
 
   shift::games::fh2::Fh2FlowActions step(const shift::vfs::VirtualFileSystem& vfs, MultiGameUi4Host& ui4_host,
-                                         double dt_s, const shift::games::fh2::Fh2FlowInput& input, bool world_ready,
+                                         double dt_s, shift::games::fh2::Fh2FlowInput& pending_input, bool world_ready,
                                          double stage_driven_m, bool race_finished, int race_position,
                                          const std::array<double, 3>* player_pos = nullptr);
 
@@ -79,7 +79,7 @@ class Fh2BootFlowHost {
   void render_hud_objective_banner(uint32_t fb_w, uint32_t fb_h, ui::List& out_ui) const;
 
   // Translates SDL key/gamepad events while the boot flow blocks driving.
-  // Returns true when the event was consumed by an active FMV/Title/Starter screen.
+  // Keeps events within the boot flow while it owns input.
   bool consume_sdl_event(const SDL_Event& ev, shift::games::fh2::Fh2FlowInput& in_out, bool& running,
                          MultiGameUiScreen active_screen);
 

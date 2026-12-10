@@ -77,6 +77,15 @@ void Fh2SessionDirector::populate_speed_traps(GameSession& s) {
 }
 
 void Fh2SessionDirector::sync_ocean_and_post_zone(GameSession& s, bool log_startup) {
+  if (map_waypoint_active_ && fh2_session_) {
+    const auto& gps = fh2_session_->navigation().gps_navigator();
+    if (gps.guidance().arrived ||
+        (map_waypoint_hub_idx_ >= 0 &&
+         (!gps.active() || gps.route().dest_x != map_waypoint_pos_[0] || gps.route().dest_z != map_waypoint_pos_[2]))) {
+      map_waypoint_active_ = false;
+      map_waypoint_hub_idx_ = -1;
+    }
+  }
   if (s.showroom_mode || s.sys.vehicles.empty()) {
     s.sys.gpu_host.set_regional_grading(RegionalGradingParams{});
     s.sys.gpu_host.set_ocean_plane(false, -100.0f);
@@ -198,6 +207,7 @@ void Fh2SessionDirector::setup_fnf_finish_waypoint(GameSession& s) {
   }
   fnf_has_finish_ = true;
   map_waypoint_active_ = true;
+  map_waypoint_hub_idx_ = -1;
   map_waypoint_pos_ = fnf_finish_pos_;
   if (fh2_session_->navigation().ready()) {
     (void)fh2_session_->navigation().set_gps_destination(
@@ -252,7 +262,10 @@ bool Fh2SessionDirector::reload_world_or_hub(GameSession& s, std::string_view ta
   car_meet_active_ = false;
   car_meet_cars_.clear();
   h2h_.cancel();
+  map_waypoint_active_ = false;
+  map_waypoint_hub_idx_ = -1;
   if (fh2_session_) {
+    fh2_session_->navigation().clear_gps();
     fh2_session_->leave_car_meet();
     populate_shell_career_events(s);
   }
@@ -274,7 +287,8 @@ bool Fh2SessionDirector::reload_world_or_hub(GameSession& s, std::string_view ta
 
 bool Fh2SessionDirector::fast_travel_to_world_pos(GameSession& s, double wx, double wz, std::string_view label,
                                                   bool is_hub) {
-  if (!fh2_session_ || s.sys.vehicles.empty()) return false;
+  if (!fh2_session_ || s.sys.vehicles.empty() || !shift::games::fh2::Fh2GpsNavigator::valid_position(wx, wz))
+    return false;
   if (!fh2_session_->can_fast_travel(is_hub)) {
     fast_travel_banner_timer_ = 3.2f;
     fast_travel_banner_title_ = "FAST TRAVEL ANYWHERE LOCKED";
@@ -308,7 +322,7 @@ bool Fh2SessionDirector::fast_travel_to_world_pos(GameSession& s, double wx, dou
     }
   } else if (nav.ready() && !nav.roads().roads().empty()) {
     const auto& roads = nav.roads();
-    const auto hit = roads.nearest(wx, wz, /*drivable_only=*/true, /*max_dist=*/2500.0);
+    const auto hit = roads.nearest(wx, wz, /*traffic_only=*/true, /*max_distance=*/2500.0);
     if (hit.road >= 0) {
       std::array<double, 2> tan{0.0, 1.0};
       const traffic::P3 pt = roads.point_at(hit.road, hit.s, nullptr, &tan);
@@ -335,7 +349,9 @@ bool Fh2SessionDirector::fast_travel_to_world_pos(GameSession& s, double wx, dou
   std::string rerr;
   if (!ow->open_from_vfs(s.vfs, manifest, tx, tz, 500.0, &rerr) || !fh2_session_->fast_travel_to({tx, ty, tz}, is_hub))
     return false;
-
+  map_waypoint_active_ = false;
+  map_waypoint_hub_idx_ = -1;
+  fh2_session_->navigation().clear_gps();
   drain_fh2_async_world_for_teleport(s);
   world::AnimatedWorldSystem::clear_last_ground(nullptr);
   s.backend = std::move(ow);
@@ -365,9 +381,6 @@ bool Fh2SessionDirector::fast_travel_to_world_pos(GameSession& s, double wx, dou
   h2h_.cancel();
   showdown_.active = false;
   fh2_session_->leave_car_meet();
-  map_waypoint_active_ = false;
-  map_waypoint_hub_idx_ = -1;
-  fh2_session_->navigation().clear_gps();
   s.skid_sys.clear();
   s.reset_rewind_all();
   s.zone_blender.initialized = false;
@@ -412,20 +425,21 @@ void Fh2SessionDirector::try_map_fast_travel(GameSession& s) {
 }
 
 void Fh2SessionDirector::sync_map_waypoint_from_selection(GameSession& s) {
-  if (s.sys.vehicles.empty()) return;
+  if (!fh2_session_ || s.sys.vehicles.empty()) return;
   const int sel_idx = s.sys.ui4_host.fh2_map_state().selected_hub_idx;
   const char* hub_cstr = MultiGameUi4Host::fh2_map_hub_name(sel_idx);
   if (!hub_cstr || hub_cstr[0] == '\0') return;
   std::array<float, 3> hub_pos{};
   if (!world::try_hub_spawn_for_name(hub_cstr, hub_pos)) return;
-  map_waypoint_active_ = true;
-  map_waypoint_hub_idx_ = sel_idx;
-  map_waypoint_pos_ = {double(hub_pos[0]), double(hub_pos[1]), double(hub_pos[2])};
-  if (fh2_session_ && fh2_session_->navigation().ready()) {
+  auto& nav = fh2_session_->navigation();
+  const auto& gps = nav.gps_navigator();
+  if (!gps.active() || gps.route().dest_x != hub_pos[0] || gps.route().dest_z != hub_pos[2]) {
     const drive::Vec3 vp = s.sys.vehicles[0]->position();
-    (void)fh2_session_->navigation().set_gps_destination(double(hub_pos[0]), double(hub_pos[2]),
-                                                         traffic::GpsDestKind::kFestival, hub_cstr, vp.x, vp.z);
+    (void)nav.set_gps_destination(hub_pos[0], hub_pos[2], traffic::GpsDestKind::kFestival, hub_cstr, vp.x, vp.z);
   }
+  map_waypoint_active_ = gps.active();
+  map_waypoint_hub_idx_ = map_waypoint_active_ ? sel_idx : -1;
+  map_waypoint_pos_ = {double(hub_pos[0]), double(hub_pos[1]), double(hub_pos[2])};
 }
 
 void Fh2SessionDirector::toggle_map_waypoint_from_selection(GameSession& s) {
@@ -443,7 +457,7 @@ void Fh2SessionDirector::toggle_map_waypoint_from_selection(GameSession& s) {
   } else {
     sync_map_waypoint_from_selection(s);
     board_toast_timer_ = 3.2f;
-    board_toast_title_ = "GPS ROUTE SET";
+    board_toast_title_ = map_waypoint_active_ ? "GPS ROUTE SET" : "GPS ROUTE UNAVAILABLE";
     board_toast_detail_ = "DESTINATION: " + upper_ascii(hub_cstr);
   }
 }
@@ -517,16 +531,17 @@ void Fh2SessionDirector::teleport_to_coastal_spawn(GameSession& s) {
 
   if (!s.cfg->hour_explicit) apply_tod_hour(s, live_arrival_drive ? 13.0 : 9.25, /*reset_exposure=*/true);
 
+  const drive::Vec3 p0 = s.sys.vehicles[0]->position();
   if (fh2_session_) {
     const auto& fest = shift::games::fh2::Fh2FlowController::kFestivalDestinationHub;
     map_waypoint_active_ = true;
+    map_waypoint_hub_idx_ = -1;
     map_waypoint_pos_ = fest;
     if (fh2_session_->navigation().ready()) {
       (void)fh2_session_->navigation().set_gps_destination(fest[0], fest[2], traffic::GpsDestKind::kFestival,
-                                                           "Horizon Festival", sp.x, sp.z);
+                                                           "Horizon Festival", p0.x, p0.z);
     }
   }
-  const drive::Vec3 p0 = s.sys.vehicles[0]->position();
   reset_relocated_activities(fh2_session_.get(), p0);
   if (traffic_host_) traffic_host_->clear_agents();
   speed_traps_.clear();

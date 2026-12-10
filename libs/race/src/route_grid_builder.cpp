@@ -34,48 +34,55 @@ std::vector<GridSlotPose> build_grid_from_route_slots(const Route& route, size_t
   const auto slots = route.slots();
   if (slots.size() < 2u || total_cars == 0u) return grid;
 
-  auto to_pose = [](const RouteTransform& t) {
-    GridSlotPose g{};
-    g.x = t.x;
-    g.y = t.y;
-    g.z = t.z;
-    const double fl = std::hypot(t.fx, t.fz);
-    g.heading_rad = (fl > 1e-6) ? std::atan2(t.fx, t.fz) : 0.0;
-    return g;
-  };
+  if (total_cars == 1u) {
+    const auto& pole = *slots.front();
+    const double yaw = std::hypot(pole.fx, pole.fz) > 1e-6 ? std::atan2(pole.fx, pole.fz) : 0.0;
+    return {GridSlotPose{pole.x, pole.y, pole.z, yaw}};
+  }
 
+  const size_t authored_rows = slots.size() / 2u;
+  const auto row_heading = [&slots, authored_rows](size_t row) {
+    const size_t front = 2u * (row == 0u ? row : row - 1u);
+    const size_t back = 2u * std::min(row + 1u, authored_rows - 1u);
+    const double dx = (slots[front]->x - slots[back]->x) + (slots[front + 1u]->x - slots[back + 1u]->x);
+    const double dz = (slots[front]->z - slots[back]->z) + (slots[front + 1u]->z - slots[back + 1u]->z);
+    return std::hypot(dx, dz) > 1e-6 ? std::atan2(dx, dz) : std::atan2(slots[2u * row]->fx, slots[2u * row]->fz);
+  };
+  const auto extend_column = [](GridSlotPose pose) {
+    pose.x -= std::sin(pose.heading_rad) * 18.0;
+    pose.z -= std::cos(pose.heading_rad) * 18.0;
+    return pose;
+  };
   std::vector<GridSlotPose> ordered;
   ordered.reserve(total_cars);
-  for (size_t k = 0; k < total_cars; ++k) {
-    if (k < slots.size()) {
-      ordered.push_back(to_pose(*slots[k]));
-    } else {
-      // Continue the same column from the preceding row.
-      GridSlotPose extra = ordered[k - 2u];
-      extra.x -= std::sin(extra.heading_rad) * 18.0;
-      extra.z -= std::cos(extra.heading_rad) * 18.0;
-      ordered.push_back(extra);
+  double side = 1.0;
+  for (size_t k = 0; k < total_cars; k += 2u) {
+    if (k >= slots.size()) {
+      ordered.push_back(extend_column(ordered[k - 2u]));
+      if (k + 1u < total_cars) ordered.push_back(extend_column(ordered[k - 1u]));
+      continue;
     }
+
+    GridSlotPose first{slots[k]->x, slots[k]->y, slots[k]->z};
+    const auto* companion = k + 1u < slots.size() ? slots[k + 1u] : nullptr;
+    auto second = companion ? GridSlotPose{companion->x, companion->y, companion->z} : extend_column(ordered[k - 1u]);
+    // Adjacent row centres describe the launch corridor even when slot facings point into a bend.
+    first.heading_rad = second.heading_rad = row_heading(std::min(k / 2u, authored_rows - 1u));
+    const double right_x = std::cos(first.heading_rad);
+    const double right_z = -std::sin(first.heading_rad);
+    const double gap = (second.x - first.x) * right_x + (second.z - first.z) * right_z;
+    if (k == 0u && gap < 0.0) side = -1.0;
+    // Keep the authored midpoint and longitudinal stagger when adjusting the column gap.
+    const double shift = (side * std::clamp(side * gap, 3.0, 4.0) - gap) * 0.5;
+    first.x -= shift * right_x;
+    first.z -= shift * right_z;
+    second.x += shift * right_x;
+    second.z += shift * right_z;
+    ordered.push_back(first);
+    if (k + 1u < total_cars) ordered.push_back(second);
   }
 
   const size_t clamped_player = std::min(player_slot_index, total_cars - 1u);
-  const double heading = ordered.front().heading_rad;
-  const auto lateral_separation = [&ordered](size_t k, double yaw) {
-    const auto& a = ordered[k];
-    const auto& b = ordered[k + 1u];
-    return (b.x - a.x) * std::cos(yaw) - (b.z - a.z) * std::sin(yaw);
-  };
-  const double side = total_cars > 1u && lateral_separation(0, heading) < 0.0 ? -1.0 : 1.0;
-  for (size_t k = 0; k + 1u < total_cars; k += 2u) {
-    const double yaw = ordered[k].heading_rad;
-    const double clearance = 3.0 - side * lateral_separation(k, yaw);
-    if (clearance <= 0.0) continue;
-    const bool preserve_second = k + 1u == clamped_player;
-    auto& moved = ordered[preserve_second ? k : k + 1u];
-    const double shift = preserve_second ? -side * clearance : side * clearance;
-    moved.x += shift * std::cos(yaw);
-    moved.z -= shift * std::sin(yaw);
-  }
   grid.reserve(total_cars);
   grid.push_back(ordered[clamped_player]);
   for (size_t k = 0; k < total_cars; ++k) {

@@ -15,6 +15,20 @@ double dist_xz(const AiLinePoint& a, const AiLinePoint& b) {
   return std::hypot(double(b.x - a.x), double(b.z - a.z));
 }
 
+void fit_gate_to_road(CheckpointGate& gate, const AiLinePoint& a, const AiLinePoint& b, double alpha) {
+  const double lx = std::lerp(double(a.lx), double(b.lx), alpha);
+  const double lz = std::lerp(double(a.lz), double(b.lz), alpha);
+  const double width = std::hypot(lx, lz);
+  const double alignment = lx * gate.dir_z - lz * gate.dir_x;
+  // Follow the OWT cross section through bends, when consistent with route travel.
+  if (width > 1e-6 && std::abs(alignment) >= width * 0.5) {
+    const double scale = std::copysign(1.0, alignment) / width;
+    gate.dir_x = -lz * scale;
+    gate.dir_z = lx * scale;
+  }
+  gate.half_width_m = std::max(gate.half_width_m, width + 1.0);  // Allow a metre at the road edge.
+}
+
 template <typename Pt>
 std::vector<CheckpointGate> build_gates_impl(const std::vector<Pt>& spline, double spacing_m, double half_width_m,
                                              bool closed) {
@@ -75,17 +89,15 @@ std::vector<CheckpointGate> build_gates_impl(const std::vector<Pt>& spline, doub
     const double tx = x1 - x0;
     const double tz = z1 - z0;
     const double tlen = std::hypot(tx, tz);
-    const double dx = (tlen > 1e-6) ? (tx / tlen) : 0.0;
-    const double dz = (tlen > 1e-6) ? (tz / tlen) : 1.0;
-
     CheckpointGate g{};
     g.index = uint32_t(gates.size());
-    g.x = x0 + (x1 - x0) * alpha;
-    g.y = y0 + (y1 - y0) * alpha;
-    g.z = z0 + (z1 - z0) * alpha;
-    g.dir_x = dx;
-    g.dir_z = dz;
+    g.x = std::lerp(x0, x1, alpha);
+    g.y = std::lerp(y0, y1, alpha);
+    g.z = std::lerp(z0, z1, alpha);
+    g.dir_x = tlen > 1e-6 ? tx / tlen : 0.0;
+    g.dir_z = tlen > 1e-6 ? tz / tlen : 1.0;
     g.half_width_m = hw;
+    if constexpr (requires(const Pt& p) { p.lx; }) fit_gate_to_road(g, spline[i0], spline[i1], alpha);
     g.is_finish = is_finish;
     return g;
   };
@@ -98,33 +110,33 @@ std::vector<CheckpointGate> build_gates_impl(const std::vector<Pt>& spline, doub
 }
 
 struct GateEval {
-  double s0 = 0.0;
   double s1 = 0.0;
   double lat1 = 0.0;
   double cross_lat = 1e9;
   bool crossed_forward = false;
+  bool crossed_backward = false;
   bool passed_cleanly = false;
 };
 
 GateEval evaluate_gate(const CheckpointGate& g, double x0, double z0, double x1, double z1) {
   GateEval e{};
-  const double flen = std::hypot(g.dir_x, g.dir_z);
-  const double fx = (flen > 1e-6) ? (g.dir_x / flen) : 0.0;
-  const double fz = (flen > 1e-6) ? (g.dir_z / flen) : 1.0;
+  const double fx = g.dir_x;
+  const double fz = g.dir_z;
   const double rx = fz;
   const double rz = -fx;
 
-  e.s0 = (x0 - g.x) * fx + (z0 - g.z) * fz;
+  const double s0 = (x0 - g.x) * fx + (z0 - g.z) * fz;
   e.s1 = (x1 - g.x) * fx + (z1 - g.z) * fz;
   e.lat1 = std::fabs((x1 - g.x) * rx + (z1 - g.z) * rz);
 
-  if (e.s0 <= 0.0 && e.s1 >= 0.0 && (e.s1 - e.s0 > 1e-6 || e.s0 < 0.0)) {
-    e.crossed_forward = true;
-    const double t = std::clamp(-e.s0 / std::max(1e-9, e.s1 - e.s0), 0.0, 1.0);
+  e.crossed_forward = s0 <= 0.0 && e.s1 >= 0.0 && e.s1 - s0 > 1e-6;
+  e.crossed_backward = s0 >= 0.0 && e.s1 <= 0.0 && s0 - e.s1 > 1e-6;
+  if (e.crossed_forward || e.crossed_backward) {
+    const double t = -s0 / (e.s1 - s0);
     const double cx = x0 + (x1 - x0) * t;
     const double cz = z0 + (z1 - z0) * t;
     e.cross_lat = std::fabs((cx - g.x) * rx + (cz - g.z) * rz);
-    e.passed_cleanly = (e.cross_lat <= g.half_width_m);
+    e.passed_cleanly = e.crossed_forward && e.cross_lat <= g.half_width_m;
   }
   return e;
 }
@@ -306,8 +318,10 @@ void RaceDirector::set_checkpoint_gates(std::vector<CheckpointGate> gates) {
     g.half_width_m = std::max(1.0, g.half_width_m);
 
     if (!points_.empty()) {
-      const size_t nearest = find_nearest_spline_index(g.x, g.z, 0);
-      checkpoint_gate_s_.push_back(cum_s_[nearest]);
+      // A lookup seeded at the start can stop on a nearby leg of a switchback.
+      const auto nearest = std::ranges::min_element(
+          points_, {}, [&g](const AiLinePoint& p) { return std::hypot(p.x - g.x, p.z - g.z); });
+      checkpoint_gate_s_.push_back(cum_s_[size_t(nearest - points_.begin())]);
     }
   }
 
@@ -492,9 +506,7 @@ void RaceDirector::update_racer_checkpoints(RacerProgress& r, RacerCheckpointTra
   while (r.next_checkpoint_index < gate_count && !r.finished) {
     const auto& gate = checkpoint_gates_[r.next_checkpoint_index];
     const GateEval ev = evaluate_gate(gate, x0, z0, x1, z1);
-    const bool recovered_at_gate = r.missed_checkpoint && std::fabs(ev.s1) <= 2.5 && ev.lat1 <= gate.half_width_m;
-
-    if (ev.passed_cleanly || recovered_at_gate) {
+    if (ev.passed_cleanly) {
       r.last_valid_checkpoint_pos = {gate.x, gate.y, gate.z};
       r.last_valid_checkpoint_yaw = std::atan2(gate.dir_x, gate.dir_z);
       trk.has_last_valid_checkpoint = true;
@@ -511,9 +523,7 @@ void RaceDirector::update_racer_checkpoints(RacerProgress& r, RacerCheckpointTra
         break;
       }
     } else {
-      if (ev.crossed_forward && ev.cross_lat > gate.half_width_m) {
-        trk.crossed_gate_plane_wide = true;
-      }
+      if (ev.crossed_forward) trk.crossed_gate_plane_wide = true;
       break;
     }
   }
@@ -525,41 +535,23 @@ void RaceDirector::update_racer_checkpoints(RacerProgress& r, RacerCheckpointTra
     const GateEval req_ev = evaluate_gate(req_gate, x0, z0, x1, z1);
 
     if (!r.missed_checkpoint) {
-      // 1. Skipping ahead past gate next_checkpoint_index + 1 (or any later gate).
-      for (size_t k = idx + 1; k < gate_count; ++k) {
-        const auto& later = checkpoint_gates_[k];
-        const GateEval lev = evaluate_gate(later, x0, z0, x1, z1);
-        const double skip_lat_window = std::max(later.half_width_m * 2.5, 40.0);
-        if ((lev.crossed_forward && lev.cross_lat <= skip_lat_window) ||
-            (std::fabs(lev.s1) <= 4.0 && lev.lat1 <= later.half_width_m)) {
-          r.missed_checkpoint = true;
-          break;
-        }
-      }
-
-      // 1b. Spline-based skip detection past gate next_checkpoint_index + 1.
-      if (!r.missed_checkpoint && !points_.empty() && idx + 1 < checkpoint_gate_s_.size()) {
-        const double s_req = checkpoint_gate_s_[idx];
-        const double s_next = checkpoint_gate_s_[idx + 1];
-        if (s_next > s_req && new_s > s_next + 5.0 && (new_s - s_req) < lap_length_m_ * 0.75) {
-          r.missed_checkpoint = true;
-        }
-      }
-
-      // 2. Travelling > 80 m past gate next_checkpoint_index without passing between its flags.
-      if (!r.missed_checkpoint && req_ev.s1 > kMissedCheckpointDistanceM) {
-        if (trk.crossed_gate_plane_wide) {
-          r.missed_checkpoint = true;
-        } else if (!points_.empty() && idx < checkpoint_gate_s_.size()) {
-          double ds = new_s - checkpoint_gate_s_[idx];
-          if (closed_ && checkpoint_gate_s_[idx] > lap_length_m_ * 0.75 && new_s < lap_length_m_ * 0.25) {
-            ds += lap_length_m_;
-          }
-          if (ds > kMissedCheckpointDistanceM && ds < lap_length_m_ * 0.65) {
+      const bool has_progress = idx < checkpoint_gate_s_.size();
+      double ds = has_progress ? new_s - checkpoint_gate_s_[idx] : req_ev.s1;
+      if (has_progress && closed_ && req_gate.is_finish) ds = std::remainder(ds, lap_length_m_);
+      constexpr double kGateGraceM = 5.0;
+      const bool beyond_gate = req_ev.s1 > kGateGraceM && ds >= -req_gate.half_width_m;
+      // A spline snap or a nearby gate plane alone cannot establish a skip.
+      r.missed_checkpoint =
+          (req_ev.crossed_backward && req_ev.cross_lat <= req_gate.half_width_m) ||
+          (beyond_gate && trk.crossed_gate_plane_wide && req_ev.lat1 > req_gate.half_width_m + 25.0) ||
+          (req_ev.s1 > kMissedCheckpointDistanceM && ds > kMissedCheckpointDistanceM &&
+           (!has_progress || ds < lap_length_m_ * 0.65));
+      if (!r.missed_checkpoint && ds > kGateGraceM && (beyond_gate || trk.crossed_gate_plane_wide)) {
+        for (size_t k = idx + 1; k < gate_count; ++k) {
+          if (evaluate_gate(checkpoint_gates_[k], x0, z0, x1, z1).passed_cleanly) {
             r.missed_checkpoint = true;
+            break;
           }
-        } else if (req_ev.lat1 < 350.0) {
-          r.missed_checkpoint = true;
         }
       }
     }

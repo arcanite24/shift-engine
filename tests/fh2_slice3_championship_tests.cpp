@@ -246,12 +246,16 @@ void test_route_grid_builder_and_start_line() {
 
   const auto grid = race::build_grid_from_route_slots(route, 8u, 7u);
   CHECK(grid.size() == 8u);
-  // Player (index 0) occupies P8 (start_location_07); AI 1 occupies P1 (start_location_00).
-  CHECK(std::fabs(grid[0].x - (-4239.59)) < 0.05);
-  CHECK(std::fabs(grid[0].z - (-1744.19)) < 0.05);
-  CHECK(std::fabs(grid[0].heading_rad - std::atan2(3.92, 0.77)) < 1e-6);
-  CHECK(std::fabs(grid[1].x - (-4170.19)) < 0.05);
-  CHECK(std::fabs(grid[7].x - (-4228.81)) < 0.05);
+  // Keep each car's authored longitudinal position, including the player's P8 slot.
+  const auto slots = route.slots();
+  for (size_t place = 0; place < grid.size(); ++place) {
+    const auto& pose = grid[(place + 1u) % grid.size()];
+    const double shift = (pose.x - slots[place]->x) * std::sin(pose.heading_rad) +
+                         (pose.z - slots[place]->z) * std::cos(pose.heading_rad);
+    CHECK(std::fabs(shift) < 1e-6);
+  }
+  CHECK(grid[0].heading_rad == grid[7].heading_rad);
+  CHECK(grid[0].heading_rad < grid[1].heading_rad);
   for (size_t place = 0; place < 7u; ++place) {
     const auto& a = grid[place + 1u];
     const auto& b = grid[(place + 2u) % grid.size()];
@@ -260,13 +264,9 @@ void test_route_grid_builder_and_start_line() {
     CHECK(stagger >= 7.0 && stagger <= 12.0);
     CHECK(std::fabs(lateral) >= 3.0);
   }
-  race::Route narrow_route = route;
-  narrow_route.transforms[6].z = -1743.0;
-  const auto narrow_grid = race::build_grid_from_route_slots(narrow_route, 8u, 7u);
-  CHECK(narrow_grid[0].x == grid[0].x && narrow_grid[0].z == grid[0].z);
-  CHECK(std::hypot(narrow_grid[7].x - grid[7].x, narrow_grid[7].z - grid[7].z) > 0.5);
-  narrow_route.transforms.resize(6u);
-  const auto extended_grid = race::build_grid_from_route_slots(narrow_route, 8u, 7u);
+  race::Route short_grid_route = route;
+  short_grid_route.transforms.resize(6u);
+  const auto extended_grid = race::build_grid_from_route_slots(short_grid_route, 8u, 7u);
   CHECK(std::fabs(std::hypot(extended_grid[0].x - extended_grid[6].x, extended_grid[0].z - extended_grid[6].z) - 18.0) <
         0.01);
 
@@ -291,6 +291,31 @@ void test_route_grid_builder_and_start_line() {
   line.points.push_back(center);
   CHECK(race::grid_lane_bias(grid[3], line) < 0.0);
   CHECK(race::grid_lane_bias(grid[4], line) > 0.0);
+
+  // A narrow launch corridor with canted slot facings and insufficient authored P7/P8 clearance.
+  auto straight_route = route;
+  for (size_t place = 0; place < 8u; ++place) {
+    auto& slot = straight_route.transforms[place];
+    const double side = place % 2u == 0u ? -1.0 : 1.0;
+    slot.x = side * (place < 6u ? 3.4 : 0.5);
+    slot.z = -7.5 * double(place);
+    slot.fx = -0.6;
+    slot.fz = 1.0;
+  }
+  const auto centred_grid = race::build_grid_from_route_slots(straight_route, 8u, 7u);
+  CHECK(centred_grid.size() == 8u);
+  for (size_t place = 0; place < centred_grid.size(); ++place) {
+    const auto& car = centred_grid[(place + 1u) % centred_grid.size()];
+    const double side = place % 2u == 0u ? -1.0 : 1.0;
+    CHECK(std::fabs(car.x - side * (place < 6u ? 2.0 : 1.5)) < 1e-6);
+    CHECK(std::fabs(car.heading_rad) < 1e-6);
+    CHECK(std::fabs(car.z + 7.5 * double(place)) < 1e-6);
+    CHECK(std::fabs(car.x) + 1.0 < 3.2);
+    for (size_t other = 0; other < place; ++other) {
+      const auto& rival = centred_grid[(other + 1u) % centred_grid.size()];
+      CHECK(std::fabs(car.x - rival.x) >= 2.0 || std::fabs(car.z - rival.z) >= 4.8);
+    }
+  }
 }
 
 int test_race_director_pre_start_grid_ordering_and_3lap_finish() {
@@ -331,6 +356,8 @@ int test_race_director_pre_start_grid_ordering_and_3lap_finish() {
   vehs[1]->reset({double(pts[3].x), 0.2, double(pts[3].z)}, 0.0);
   dir.step(ptrs, 0.05);
   CHECK(dir.racer(1)->position == 1u);
+  CHECK(dir.racer(1)->next_checkpoint_index == 0u);
+  CHECK(!dir.racer(1)->missed_checkpoint);
   CHECK(dir.racer(0)->position == 8u);
   CHECK(!dir.racer(0)->missed_checkpoint);
 

@@ -31,18 +31,11 @@ const char* ui_screen_name_for(Fh2FlowUiScreen s) {
   return "hud";
 }
 
-bool advance_two_press_skip(double dt_s, bool press_start, bool& armed, double& timer_s, double window_s) {
-  if (armed) {
-    timer_s -= std::max(0.0, dt_s);
-    if (timer_s <= 0.0) {
-      armed = false;
-      timer_s = 0.0;
-    }
-  }
+bool advance_two_press_skip(double dt_s, bool press_start, double& timer_s) {
+  timer_s = std::max(0.0, timer_s - dt_s);
   if (!press_start) return false;
-  if (armed) return true;
-  armed = true;
-  timer_s = window_s;
+  if (timer_s > 0.0) return true;
+  timer_s = Fh2FlowController::kToneSkipArmWindowSeconds;
   return false;
 }
 
@@ -151,17 +144,14 @@ bool Fh2FlowController::is_fmv_stage() const {
 }
 
 bool Fh2FlowController::is_blocking_driving() const {
-  return stage_ == Fh2FlowStage::kBootSplash || stage_ == Fh2FlowStage::kTitleScreen ||
-         stage_ == Fh2FlowStage::kVideoCalibration || stage_ == Fh2FlowStage::kToneVideo ||
-         stage_ == Fh2FlowStage::kArrivalIntro || stage_ == Fh2FlowStage::kLoading ||
-         stage_ == Fh2FlowStage::kFestivalArrive || stage_ == Fh2FlowStage::kStarterCarPicker;
+  return is_fmv_stage() || stage_ == Fh2FlowStage::kTitleScreen || stage_ == Fh2FlowStage::kVideoCalibration ||
+         stage_ == Fh2FlowStage::kArrivalIntro || stage_ == Fh2FlowStage::kLoading || is_starter_picker_open();
 }
 
 Fh2FlowActions Fh2FlowController::enter_stage(Fh2FlowStage next) {
   stage_ = next;
   stage_elapsed_s_ = 0.0;
   stage_driven_m_ = 0.0;
-  tone_skip_armed_ = false;
   tone_skip_arm_timer_s_ = 0.0;
 
   Fh2FlowActions act{};
@@ -184,19 +174,16 @@ Fh2FlowActions Fh2FlowController::enter_stage(Fh2FlowStage next) {
       act.request_fmv_vpath = Fh2OpeningSequence::video_vpath_for_stage(Fh2OpeningStage::kToneVideo);
       break;
     case Fh2FlowStage::kArrivalIntro:
-      // Preload cover car and Castelletto waterfront behind the brief arrival intro fade.
-      active_car_media_ = opening_.cover_car_media();
-      act.request_car_swap = active_car_media_;
-      act.request_coastal_spawn = true;
-      break;
-    case Fh2FlowStage::kLoading:
-      break;
     case Fh2FlowStage::kHuracanArrivalDrive:
       active_car_media_ = opening_.cover_car_media();
       act.request_car_swap = active_car_media_;
       act.request_coastal_spawn = true;
-      act.toast_title = "WELCOME TO SOUTHERN EUROPE";
-      act.toast_detail = "DRIVE THE HURACAN TO THE HORIZON FESTIVAL";
+      if (stage_ == Fh2FlowStage::kHuracanArrivalDrive) {
+        act.toast_title = "WELCOME TO SOUTHERN EUROPE";
+        act.toast_detail = "DRIVE THE HURACAN TO THE HORIZON FESTIVAL";
+      }
+      break;
+    case Fh2FlowStage::kLoading:
       break;
     case Fh2FlowStage::kFestivalArrive:
       act.request_arrived_save = true;
@@ -255,8 +242,9 @@ Fh2FlowActions Fh2FlowController::jump_to_stage(Fh2FlowStage stage) {
 Fh2FlowActions Fh2FlowController::update(double dt_s, const Fh2FlowInput& input, bool fmv_finished, bool world_ready,
                                          double stage_driven_m, bool race_finished, int race_position,
                                          const std::array<double, 3>* player_pos) {
-  stage_elapsed_s_ += std::max(0.0, dt_s);
-  stage_driven_m_ = std::max(0.0, stage_driven_m);
+  dt_s = std::isfinite(dt_s) ? std::max(0.0, dt_s) : 0.0;
+  stage_elapsed_s_ += dt_s;
+  stage_driven_m_ = std::isfinite(stage_driven_m) ? std::max(0.0, stage_driven_m) : 0.0;
   const bool confirm = input.press_a || input.press_start;
   const bool skip = input.skip_cutscene || confirm;
 
@@ -291,8 +279,7 @@ Fh2FlowActions Fh2FlowController::update(double dt_s, const Fh2FlowInput& input,
 
     case Fh2FlowStage::kToneVideo: {
       const bool skip_done = fmv_finished || input.skip_cutscene ||
-                             advance_two_press_skip(dt_s, input.press_start, tone_skip_armed_, tone_skip_arm_timer_s_,
-                                                    kToneSkipArmWindowSeconds);
+                             advance_two_press_skip(dt_s, input.press_start, tone_skip_arm_timer_s_);
       if (skip_done) {
         const Fh2FlowStage next =
             fresh_profile_ ? (enable_arrival_intro_ ? Fh2FlowStage::kArrivalIntro : Fh2FlowStage::kHuracanArrivalDrive)
@@ -304,8 +291,7 @@ Fh2FlowActions Fh2FlowController::update(double dt_s, const Fh2FlowInput& input,
 
     case Fh2FlowStage::kArrivalIntro: {
       const bool skip_done = input.skip_cutscene || stage_elapsed_s_ >= 18.0 ||
-                             advance_two_press_skip(dt_s, input.press_start, tone_skip_armed_, tone_skip_arm_timer_s_,
-                                                    kToneSkipArmWindowSeconds);
+                             advance_two_press_skip(dt_s, input.press_start, tone_skip_arm_timer_s_);
       if (skip_done) return enter_stage(Fh2FlowStage::kHuracanArrivalDrive);
       break;
     }
@@ -320,8 +306,7 @@ Fh2FlowActions Fh2FlowController::update(double dt_s, const Fh2FlowInput& input,
 
     case Fh2FlowStage::kFestivalArrive:
       if (fmv_finished || input.skip_cutscene ||
-          advance_two_press_skip(dt_s, input.press_start, tone_skip_armed_, tone_skip_arm_timer_s_,
-                                 kToneSkipArmWindowSeconds)) {
+          advance_two_press_skip(dt_s, input.press_start, tone_skip_arm_timer_s_)) {
         return enter_stage(Fh2FlowStage::kStarterCarPicker);
       }
       break;
@@ -411,8 +396,7 @@ Fh2FlowActions Fh2FlowController::update_starter_picker(const Fh2FlowInput& inpu
     act.paint_preview_changed = true;
     act.preview_paint_rgb = selected_paint_rgb();
   }
-  if (!confirm) return act;
-  (void)opening_.select_starter_car(static_cast<size_t>(selected_starter_index_), false);
+  if (!confirm || !opening_.select_starter_car(static_cast<size_t>(selected_starter_index_), true)) return act;
   active_car_media_ = opening_.starter_options()[static_cast<size_t>(selected_starter_index_)].media_name;
   act = enter_stage(Fh2FlowStage::kRoadTripConvoy);
   act.request_car_swap = active_car_media_;
@@ -494,7 +478,7 @@ Fh2FlowSnapshot Fh2FlowController::snapshot() const {
   s.controls_locked = is_blocking_driving();
   s.stage_elapsed_s = stage_elapsed_s_;
   s.loading_progress_01 =
-      (stage_ == Fh2FlowStage::kLoading) ? std::clamp(float(stage_elapsed_s_ / kMinLoadingSeconds), 0.0f, 1.0f) : 1.0f;
+      stage_ == Fh2FlowStage::kLoading ? float(std::min(1.0, stage_elapsed_s_ / min_loading_s_)) : 1.0f;
   s.arrival_progress_01 = std::clamp(float(stage_driven_m_ / std::max(1.0, arrival_distance_m_)), 0.0f, 1.0f);
   s.road_trip_progress_01 = std::clamp(float(stage_driven_m_ / kRoadTripDistanceMeters), 0.0f, 1.0f);
   s.selected_starter_index = selected_starter_index_;

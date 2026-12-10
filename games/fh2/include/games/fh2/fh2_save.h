@@ -1,5 +1,3 @@
-// Atomic FH2 save persistence,
-// perk-discounted upgrade/autoshow helpers, and read-only LavenderShiftProfileImporter.
 #pragma once
 
 #include <array>
@@ -53,6 +51,8 @@ struct Fh2SaveState {
   std::vector<Fh2HubProgress> hubs;
   std::set<int64_t> completed_championships;
   std::set<int64_t> won_championships;
+  std::set<int> completed_showcases;
+  std::set<int> won_showcases;
 
   // Challenges & Sponsorships
   std::set<int> completed_bucket_lists;

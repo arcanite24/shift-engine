@@ -1,10 +1,34 @@
 #include "games/fh2/fh2_session.h"
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 namespace shift::games::fh2 {
 namespace {
 constexpr double kMpsToMph = 2.2369362920544;
 constexpr double kMphToKmh = 1.609344;
+// DestinationEvents, DestinationEventSets and Rewards_EventCars, ordered by tour and destination.
+constexpr int kTrophiesPerDestination = 4;
+struct ShowcaseMilestone {
+  int event_id, destination, prize_car, prize_class;
+  double prize_pi;
+};
+constexpr ShowcaseMilestone kShowcaseMilestones[] = {
+    {561, 1, 513, 0, 0.522825},
+    {544, 2, 1494, 3, 0.710951},
+    {92, 5, 1093, 0, 0.506257},
+    {210, 9, 1683, 4, 0.767595},
+};
+// Indexed by Fh2OpeningStage, in career order.
+constexpr const char* kOpeningStageNames[] = {
+    "SplashIntros",     "PressStart",       "ToneVideo", "HuracanArrivalDrive",
+    "StarterCarChoice", "RoadTripBriefing", "Completed",
+};
+constexpr const char* kOpeningVideos[] = {"Media/ui/Videos/splash_intros/Forza_Intro.wmv",
+                                          "Media/ui/Videos/PressStart.wmv",
+                                          "Media/ui/Videos/anthem/ToneVideo.wmv",
+                                          "",
+                                          "",
+                                          "Media/ui/Videos/anthem/FestivalArrive.wmv"};
 int class_id_from_letter(std::string_view letter) {
   if (letter == "D") return 1;
   if (letter == "C") return 2;
@@ -17,23 +41,7 @@ int class_id_from_letter(std::string_view letter) {
 }
 }  // namespace
 const char* to_string(Fh2OpeningStage stage) {
-  switch (stage) {
-    case Fh2OpeningStage::kSplashIntros:
-      return "SplashIntros";
-    case Fh2OpeningStage::kPressStart:
-      return "PressStart";
-    case Fh2OpeningStage::kToneVideo:
-      return "ToneVideo";
-    case Fh2OpeningStage::kHuracanArrivalDrive:
-      return "HuracanArrivalDrive";
-    case Fh2OpeningStage::kStarterCarChoice:
-      return "StarterCarChoice";
-    case Fh2OpeningStage::kRoadTripBriefing:
-      return "RoadTripBriefing";
-    case Fh2OpeningStage::kCompleted:
-      return "Completed";
-  }
-  return "Completed";
+  return kOpeningStageNames[std::min(size_t(stage), std::size(kOpeningStageNames) - 1)];
 }
 Fh2OpeningSequence::Fh2OpeningSequence() {
   starter_options_ = {
@@ -50,65 +58,24 @@ void Fh2OpeningSequence::mark_completed() {
   stage_ = Fh2OpeningStage::kCompleted;
 }
 std::string Fh2OpeningSequence::video_vpath_for_stage(Fh2OpeningStage stage) {
-  switch (stage) {
-    case Fh2OpeningStage::kSplashIntros:
-      return "Media/ui/Videos/splash_intros/Forza_Intro.wmv";
-    case Fh2OpeningStage::kPressStart:
-      return "Media/ui/Videos/PressStart.wmv";
-    case Fh2OpeningStage::kToneVideo:
-      return "Media/ui/Videos/anthem/ToneVideo.wmv";
-    case Fh2OpeningStage::kRoadTripBriefing:
-      return "Media/ui/Videos/anthem/FestivalArrive.wmv";
-    case Fh2OpeningStage::kHuracanArrivalDrive:
-    case Fh2OpeningStage::kStarterCarChoice:
-    case Fh2OpeningStage::kCompleted:
-      return {};
-  }
-  return {};
+  return size_t(stage) < std::size(kOpeningVideos) ? kOpeningVideos[size_t(stage)] : "";
 }
 std::string Fh2OpeningSequence::active_video_vpath() const {
   return video_vpath_for_stage(stage_);
 }
 const Fh2StarterCarOption* Fh2OpeningSequence::selected_starter() const {
-  if (selected_starter_index_ < 0 || static_cast<size_t>(selected_starter_index_) >= starter_options_.size()) {
-    return nullptr;
-  }
-  return &starter_options_[static_cast<size_t>(selected_starter_index_)];
+  const auto index = static_cast<size_t>(selected_starter_index_);
+  return index < starter_options_.size() ? &starter_options_[index] : nullptr;
 }
 bool Fh2OpeningSequence::advance_stage() {
-  switch (stage_) {
-    case Fh2OpeningStage::kSplashIntros:
-      stage_ = Fh2OpeningStage::kPressStart;
-      return true;
-    case Fh2OpeningStage::kPressStart:
-      stage_ = Fh2OpeningStage::kToneVideo;
-      return true;
-    case Fh2OpeningStage::kToneVideo:
-      stage_ = Fh2OpeningStage::kHuracanArrivalDrive;
-      return true;
-    case Fh2OpeningStage::kHuracanArrivalDrive:
-      stage_ = Fh2OpeningStage::kStarterCarChoice;
-      return true;
-    case Fh2OpeningStage::kStarterCarChoice:
-      stage_ = Fh2OpeningStage::kRoadTripBriefing;
-      return true;
-    case Fh2OpeningStage::kRoadTripBriefing:
-      stage_ = Fh2OpeningStage::kCompleted;
-      return true;
-    case Fh2OpeningStage::kCompleted:
-      return false;
-  }
-  return false;
+  if (stage_ >= Fh2OpeningStage::kCompleted) return false;
+  stage_ = static_cast<Fh2OpeningStage>(static_cast<int>(stage_) + 1);
+  return true;
 }
 bool Fh2OpeningSequence::select_starter_car(size_t idx, bool complete_immediately) {
-  if (idx >= starter_options_.size() || stage_ == Fh2OpeningStage::kCompleted) {
-    return false;
-  }
+  if (idx >= starter_options_.size() || is_completed()) return false;
   selected_starter_index_ = static_cast<int>(idx);
-  stage_ = Fh2OpeningStage::kRoadTripBriefing;
-  if (complete_immediately) {
-    stage_ = Fh2OpeningStage::kCompleted;
-  }
+  stage_ = complete_immediately ? Fh2OpeningStage::kCompleted : Fh2OpeningStage::kRoadTripBriefing;
   return true;
 }
 
@@ -173,6 +140,8 @@ bool Fh2OpenWorldSession::init(const shift::vfs::VirtualFileSystem& vfs, const s
   }
   road_trip_.init(catalog_.hubs, 6);
   bucket_list_.init(catalog_.bucket_lists);
+  completed_showcases_.clear();
+  won_showcases_.clear();
   car_challenges_.init(catalog_.car_challenges, catalog_.named_locations);
   progression_.init(catalog_, 0x464832575350494EULL);
   collectibles_.init(catalog_, navigation_.ready() ? &navigation_.nav() : nullptr);
@@ -227,6 +196,9 @@ void Fh2OpenWorldSession::apply_save_state(const Fh2SaveState& s) {
   road_trip_.restore_state(s.road_trip, s.hubs, s.completed_championships, s.won_championships);
   if (s.road_trip.active && !s.road_trip.convoy_arrived) (void)start_road_trip(s.road_trip.active_hub_index);
   bucket_list_.set_completed_ids(s.completed_bucket_lists);
+  completed_showcases_ = s.completed_showcases;
+  won_showcases_ = s.won_showcases;
+  completed_showcases_.insert(won_showcases_.begin(), won_showcases_.end());
   car_challenges_.set_completed_map(s.completed_car_challenges);
   if (!s.bonus_boards_smashed.empty()) collectibles_.set_board_smashed_flags(s.bonus_boards_smashed);
   collectibles_.set_barn_states(s.barns, s.total_distance_m);
@@ -493,6 +465,8 @@ Fh2SaveState Fh2OpenWorldSession::export_save_state() const {
   s.completed_championships = road_trip_.completed_championship_ids();
   s.won_championships = road_trip_.won_championship_ids();
   s.completed_bucket_lists = bucket_list_.completed_ids();
+  s.completed_showcases = completed_showcases_;
+  s.won_showcases = won_showcases_;
   s.completed_car_challenges = car_challenges_.completed_map();
   s.sponsor_progress = progression_.sponsor_progress();
   s.sponsor_claimed = progression_.sponsor_claimed();
@@ -602,25 +576,15 @@ bool Fh2OpenWorldSession::select_starter_car_with_id(size_t idx, int32_t db_car_
   }
   const Fh2StarterCarOption* chosen = opening_.selected_starter();
   if (!chosen) return false;
-  const std::map<std::string, int64_t> stock;
   const double raw_pi = static_cast<double>(chosen->pi) / 1000.0;
   const int class_id = class_id_from_letter(chosen->class_letter);
-  int64_t new_gid = 0;
-  (void)garage::award_prize_car(garage_, db_car_id, raw_pi, class_id, 0, stock, &new_gid, true);
+  (void)garage::award_prize_car(garage_, db_car_id, raw_pi, class_id, 0, {}, nullptr, true);
   active_car_media_ = chosen->media_name;
-  if (!auto_start_road_trip) return true;
   // Kick off the initial Horizon Road Trip to Nice.
-  int nice_idx = -1;
   const auto& hubs = road_trip_.hubs();
-  for (size_t i = 0; i < hubs.size(); ++i) {
-    if (hubs[i].key == "nice") {
-      nice_idx = static_cast<int>(i);
-      break;
-    }
-  }
-  if (nice_idx < 0 && !hubs.empty()) nice_idx = 0;
-  if (nice_idx >= 0) {
-    (void)start_road_trip(nice_idx);
+  if (auto_start_road_trip && !hubs.empty()) {
+    const auto nice = std::ranges::find_if(hubs, [](const Fh2DestinationHub& hub) { return hub.key == "nice"; });
+    (void)start_road_trip(nice == hubs.end() ? 0 : static_cast<int>(nice - hubs.begin()));
   }
   return true;
 }
@@ -653,6 +617,38 @@ bool Fh2OpenWorldSession::start_road_trip(int hub_idx) {
 
 bool Fh2OpenWorldSession::start_bucket_list(int id) {
   return bucket_list_.start(id);
+}
+
+bool Fh2OpenWorldSession::showcase_unlocked(int event_id) const {
+  if (showcase_completed(event_id)) return true;
+  if (!opening_.is_completed()) return false;
+  const auto milestone = std::ranges::find(kShowcaseMilestones, event_id, &ShowcaseMilestone::event_id);
+  if (milestone != std::end(kShowcaseMilestones))
+    return road_trip_.state().road_trips_completed >= milestone->destination ||
+           road_trip_.total_championships_won() >= kTrophiesPerDestination * (milestone->destination - 1);
+  const std::string_view hub = event_id == 560 ? "montellino" : event_id == 562 ? "saint_martin" : "";
+  return !hub.empty() && std::ranges::any_of(road_trip_.hub_progress(), [hub](const Fh2HubProgress& progress) {
+    return progress.visited && progress.key == hub;
+  });
+}
+
+std::pair<int64_t, int> Fh2OpenWorldSession::complete_showcase(int event_id, bool won, int64_t reward_cr,
+                                                               int reward_xp) {
+  if (event_id <= 0 || won_showcases_.contains(event_id)) return {};
+  const bool first_finish = completed_showcases_.insert(event_id).second;
+  if (!won && !first_finish) return {};
+  if (won) {
+    won_showcases_.insert(event_id);
+    const auto prize = std::ranges::find(kShowcaseMilestones, event_id, &ShowcaseMilestone::event_id);
+    if (prize != std::end(kShowcaseMilestones))
+      (void)garage::award_prize_car(garage_, prize->prize_car, prize->prize_pi, prize->prize_class, 1, {}, nullptr,
+                                    false);
+  }
+  const int64_t credits = won ? reward_cr - (first_finish ? 0 : reward_cr / 4) : reward_cr / 4;
+  const int xp = won ? reward_xp - (first_finish ? 0 : reward_xp / 4) : reward_xp / 4;
+  progression_.add_credits(credits, true);
+  (void)progression_.add_xp(xp, true);
+  return {credits, xp};
 }
 
 bool Fh2OpenWorldSession::start_championship(int64_t id, const Fh2CarEligibilityInput& player_car, std::string* error) {

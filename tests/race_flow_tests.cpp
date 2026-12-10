@@ -13,6 +13,7 @@
 #include "game_hud.h"
 #include "race/career.h"
 #include "race/event.h"
+#include "race/race_director.h"
 #include "race/session.h"
 #include "race_flow.h"
 #include "race_screens.h"
@@ -315,6 +316,70 @@ void nemesis_grid_placement() {
   }
 }
 
+void street_chicane_checkpoint_crossings() {
+  race::AiLineFile line{};
+  // Left-right chicane with diagonal road cross sections at the two apexes.
+  line.points = {{0, 0, 0, 18, 0, 0, 0},
+                 {0, 0, 20, 13, 0, 13, -0.8f},
+                 {-20, 0, 20, 13, 0, 13, 0.8f},
+                 {-20, 0, 40, 18, 0, 0, 0},
+                 {-20, 0, 80, 18, 0, 0, 0}};
+  const race::OwtRacingLineProvider provider(line);
+  const auto gates = race::build_checkpoint_gates_from_spline(line.points, 20.0, 16.0);
+  CHECK(gates.size() == 5u);
+  if (gates.size() != 5u) return;
+  CHECK(gates[0].x == 0.0 && gates[0].z == 20.0);
+  CHECK(gates[0].dir_x < -0.7 && gates[0].dir_z > 0.7);
+  CHECK(gates[0].half_width_m > 18.0);
+
+  race::RaceRulesConfig rules{};
+  rules.mode = race::RaceModeKind::kPointToPoint;
+  race::RaceDirector director;
+  drive::Vehicle car(drive::CarParams{});
+  const drive::Vehicle* const field[] = {&car};
+  const auto start = [&] {
+    director.configure(provider, rules, 1);
+    director.set_checkpoint_gates(gates);
+  };
+  const auto move = [&](double x, double z, double dt = 0.05) {
+    car.place({x, 0.0, z}, 0.0);
+    director.step(field, dt);
+  };
+
+  start();
+  const drive::Vec3 outer_edge[] = {{18, 0, 0}, {13, 0, 33}, {-7, 0, 33}, {-2, 0, 40}, {-2, 0, 60}, {-2, 0, 81}};
+  uint32_t expected_checkpoint = 0;
+  for (const auto& edge : outer_edge) {
+    move(edge.x, edge.z);
+    CHECK(!director.racer(0)->missed_checkpoint);
+    CHECK(director.racer(0)->next_checkpoint_index == expected_checkpoint++);
+  }
+  CHECK(director.racer(0)->finished);
+
+  start();
+  move(18, 0);
+  move(13, 33);
+  move(20, 60);                                  // Cross the second gate plane over 25 m beyond its outer flag.
+  CHECK(!director.racer(0)->missed_checkpoint);  // Still in the longitudinal grace distance.
+  move(16, 68);
+  CHECK(director.racer(0)->missed_checkpoint);
+  CHECK(director.racer(0)->next_checkpoint_index == 1);
+  move(16, 68, race::RaceDirector::kMissedCheckpointResetDelayS);
+  CHECK(director.needs_checkpoint_reset(0));
+  const auto reset = director.reset_pose_for_missed_checkpoint(0);
+  CHECK(reset.x == gates[0].x && reset.z == gates[0].z);
+
+  start();
+  move(0, 24);
+  move(0, 18);
+  CHECK(director.racer(0)->missed_checkpoint);
+  move(0, 18);
+  CHECK(director.racer(0)->next_checkpoint_index == 0);
+  move(0, 24);
+  CHECK(director.racer(0)->next_checkpoint_index == 1);
+  CHECK(!director.racer(0)->missed_checkpoint);
+}
+
 void missed_checkpoint_hairpin_and_fade() {
   carview::MissedCheckpointTracker tr;
   // Approach gate at progress 600 on incoming leg of a tight hairpin.
@@ -435,6 +500,7 @@ int main() {
   quit_clears_pending_race_flow();
   disc_ticket_strings();
   nemesis_grid_placement();
+  street_chicane_checkpoint_crossings();
   missed_checkpoint_hairpin_and_fade();
   career_restriction_engine_placement_and_cylinders();
   if (failures) {

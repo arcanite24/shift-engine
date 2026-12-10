@@ -292,8 +292,7 @@ bool Fh2SessionDirector::setup_championship_route(GameSession& s) {
 
 void Fh2SessionDirector::clear_active_side_modes(GameSession& s) {
   intro_active_ = false;
-  h2h_.cancel();
-  if (traffic_host_) traffic_host_->set_hidden_drivatar(-1);
+  if (h2h_.rival_vehicle()) s.reset_rewind_all();
   showdown_.active = false;
   car_meet_active_ = false;
   car_meet_cars_.clear();
@@ -425,6 +424,7 @@ bool Fh2SessionDirector::start_road_trip_live(GameSession& s, int hub_idx) {
   if (!fh2_session_ || s.sys.vehicles.empty()) return false;
   const auto& hubs = fh2_session_->catalog().hubs;
   if (hubs.empty()) return false;
+  if (h2h_.rival_vehicle()) s.reset_rewind_all();
   if (s.backend) s.backend->set_active_route(0);
   const int clamped_idx = std::clamp(hub_idx, 0, int(hubs.size()) - 1);
   (void)fh2_session_->start_road_trip(clamped_idx);
@@ -446,9 +446,7 @@ bool Fh2SessionDirector::start_road_trip_live(GameSession& s, int hub_idx) {
 
 bool Fh2SessionDirector::start_bucket_list_live_core(GameSession& s, int bl_id) {
   if (!fh2_session_ || s.sys.vehicles.empty()) return false;
-  if (!fh2_session_->start_bucket_list(bl_id)) {
-    if (!fh2_session_->start_bucket_list(1)) return false;
-  }
+  if (!fh2_session_->start_bucket_list(bl_id) && !fh2_session_->start_bucket_list(1)) return false;
   clear_active_side_modes(s);
   if (s.backend) s.backend->set_active_route(0);
   bl_was_active_ = fh2_session_->bucket_list().is_active();
@@ -484,7 +482,9 @@ bool Fh2SessionDirector::start_bucket_list_live(GameSession& s, int bl_id) {
 }
 
 bool Fh2SessionDirector::start_h2h_live(GameSession& s, uint8_t h2h_ai_diff) {
-  if (s.showroom_mode || !fh2_session_ || s.sys.vehicles.empty()) return false;
+  if (!fh2_session_ || s.sys.vehicles.empty() || is_traffic_suppressed(s) || garage_flow_.is_active() ||
+      fh2_session_->bucket_list().is_active())
+    return false;
   if (s.backend) s.backend->set_active_route(0);
   const drive::Vec3 p0 = s.sys.vehicles[0]->position();
   const drive::Vec3 f0 = drive::rotate(s.sys.vehicles[0]->orientation(), {0.0, 0.0, 1.0});
@@ -508,8 +508,6 @@ bool Fh2SessionDirector::start_h2h_live(GameSession& s, uint8_t h2h_ai_diff) {
       traffic_host_->set_hidden_drivatar(-1);
     }
   }
-  (void)fh2_session_->start_head_to_head(chosen_id);
-
   const traffic::Roads* roads_ptr =
       (fh2_session_->navigation().ready() && !fh2_session_->navigation().roads().roads().empty())
           ? &fh2_session_->navigation().roads()
@@ -581,8 +579,8 @@ bool Fh2SessionDirector::start_h2h_live(GameSession& s, uint8_t h2h_ai_diff) {
   }
   h2h_.start(rival_params, rival_start, rival_heading, fin_pos, route_pts, chosen_name, stake_cr, h2h_ai_diff);
   audio_bridge_.trigger_freeroam_stinger(shift::games::fh2::Fh2FreeroamStinger::kH2hStart);
-  map_waypoint_active_ = true;
-  map_waypoint_pos_ = {fin_pos.x, fin_pos.y, fin_pos.z};
+  map_waypoint_active_ = false;
+  map_waypoint_hub_idx_ = -1;
   if (fh2_session_->navigation().ready()) {
     (void)fh2_session_->navigation().set_gps_destination(fin_pos.x, fin_pos.z, traffic::GpsDestKind::kFestivalRace,
                                                          "H2H Finish", p0.x, p0.z);
@@ -684,8 +682,7 @@ bool Fh2SessionDirector::start_car_meet_showdown_live(GameSession& s) {
 
   car_meet_active_ = false;
   car_meet_cars_.clear();
-  h2h_.cancel();
-  if (traffic_host_) traffic_host_->set_hidden_drivatar(-1);
+  if (h2h_.rival_vehicle()) s.reset_rewind_all();
   if (s.backend) s.backend->set_active_route(0);
   showdown_ = Fh2LiveShowdownState{};
   showdown_.active = true;
