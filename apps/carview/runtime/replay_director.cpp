@@ -377,8 +377,17 @@ void MultiGameReplayDirector::record_frame(double time_s, const std::vector<driv
   record_frame(time_s, poses);
 }
 
+void MultiGameReplayDirector::truncate_after(double time_s) {
+  if (!std::isfinite(time_s)) return;
+  while (!frames_.empty() && frames_.back().time_s > time_s) {
+    frames_.pop_back();
+  }
+  if (frames_.empty()) exit_replay();
+  playback_time_s_ = std::clamp(playback_time_s_, start_time_s(), end_time_s());
+}
+
 bool MultiGameReplayDirector::enter_replay() {
-  if (frames_.empty()) return false;
+  if (frames_.empty() || (rewind_ && rewind_->is_rewinding_or_preview())) return false;
   active_ = true;
   paused_ = false;
   speed_ = 1.0f;
@@ -389,6 +398,7 @@ bool MultiGameReplayDirector::enter_replay() {
 void MultiGameReplayDirector::exit_replay() {
   active_ = false;
   paused_ = false;
+  speed_ = 1.0f;
 }
 
 void MultiGameReplayDirector::set_speed(float speed) {
@@ -401,7 +411,7 @@ void MultiGameReplayDirector::scrub_to_normalized(float t01) {
   const float u = std::isfinite(t01) ? std::clamp(t01, 0.0f, 1.0f) : 0.0f;
   const double start = frames_.front().time_s;
   const double end = frames_.back().time_s;
-  playback_time_s_ = start + double(u) * (end - start);
+  playback_time_s_ = std::lerp(start, end, double(u));
 }
 
 float MultiGameReplayDirector::normalized_time_01() const {
@@ -456,9 +466,10 @@ std::vector<ReplayCarPose> MultiGameReplayDirector::evaluate_cars() const {
   const double seg_dt = fb.time_s - fa.time_s;
   const float alpha = (seg_dt > 1e-9) ? static_cast<float>(std::clamp((t - fa.time_s) / seg_dt, 0.0, 1.0)) : 0.0f;
 
+  if (alpha <= 0.0f) return fa.cars;
+  if (alpha >= 1.0f) return fb.cars;
   const size_t n = std::min(fa.cars.size(), fb.cars.size());
-  std::vector<ReplayCarPose> out;
-  out.reserve(n);
+  std::vector<ReplayCarPose> out = alpha < 0.5f ? fa.cars : fb.cars;
 
   for (size_t i = 0; i < n; ++i) {
     const ReplayCarPose& ca = fa.cars[i];
@@ -469,7 +480,6 @@ std::vector<ReplayCarPose> MultiGameReplayDirector::evaluate_cars() const {
     const float dz = cb.pos[2] - ca.pos[2];
     const float dist2 = dx * dx + dy * dy + dz * dz;
     if (dist2 > 62500.0f) {
-      out.push_back((alpha < 0.5f) ? ca : cb);
       continue;
     }
 
@@ -487,7 +497,7 @@ std::vector<ReplayCarPose> MultiGameReplayDirector::evaluate_cars() const {
     p.brake = lerp_f(ca.brake, cb.brake, alpha);
     p.gear = (alpha < 0.5f) ? ca.gear : cb.gear;
     p.rpm = lerp_f(ca.rpm, cb.rpm, alpha);
-    out.push_back(p);
+    out[i] = p;
   }
   return out;
 }

@@ -160,6 +160,7 @@ class ITitleSessionDirector {
   virtual void on_interactive_actions(GameSession&, const MultiGameControlActions&, bool, float) {}
   virtual bool on_toggle_pause_from_hud(GameSession&) { return false; }
   virtual void on_toggle_map_opened(GameSession&) {}
+  virtual void on_photo_captured(GameSession& /*s*/, const std::string& /*png_path*/) {}
   virtual void on_overlay_nav(GameSession&, int, int, bool& out_handled) { out_handled = false; }
   virtual void handle_title_pointer(GameSession&, float, float, int, int, bool, bool, const std::vector<ui::HitZone>&,
                                     bool& out_handled) {

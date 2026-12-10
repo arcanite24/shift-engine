@@ -1354,7 +1354,7 @@
       "max_nesting": 6
     },
     "tests/multi_game_audio_tests.cpp": {
-      "max_loc": 1008,
+      "max_loc": 1007,
       "relative_includes": 1
     },
     "tests/multi_game_camera_controls_tests.cpp": {

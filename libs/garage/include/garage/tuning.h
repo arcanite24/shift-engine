@@ -8,6 +8,7 @@
 
 #include "cars/physics.h"
 #include "drive/from_physics.h"
+#include "drive/motorsport_sim.h"
 
 namespace garage {
 
@@ -67,5 +68,9 @@ void reset_tune_category(drive::CarTune& tune, TuneCategory category);
 std::string tune_to_tokens(const drive::CarTune& tune);
 // Parses a single "Tuning_xxx=val" token into `tune`; returns true if recognized.
 bool parse_tune_token(const std::string& kv, drive::CarTune& tune);
+
+// Validates garage inputs before handing them to the Motorsport physics bridge.
+// Invalid gear sets restore the stock transmission ratios as a group.
+void sanitize_motorsport_tuning(drive::MotorsportTuning& tune, const drive::CarParams& stock);
 
 }  // namespace garage

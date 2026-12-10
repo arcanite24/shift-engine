@@ -1,7 +1,6 @@
-// FH2 Slice 5 Horizon Hub Garage, MY CARS live swap, 3D uiworkshop Auto/Custom Upgrades,
-// Paint Shop Color Select, and LEAVING GARAGE interactive UI state machine.
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -14,7 +13,6 @@ namespace carview {
 
 struct GameSession;
 class MultiGameShell;
-
 enum class Fh2GaragePhase : uint8_t {
   kNone = 0,
   kHubLanding,           // SISTERON landing menu (PROGRESS 5/8 | PC SETTINGS | GARAGE)
@@ -66,7 +64,8 @@ struct Fh2GarageFlowState {
   int paint_tab = 0;             // 0=NORMAL, 1=METALLIC, 2=MATTE, 3=SPECIAL, 4=MANUFACTURER
   int paint_col = 1;             // 0..23 swatch column
   int paint_row = 4;             // 0..9 swatch row
-
+  int saved_paint_tab = 1;
+  std::array<float, 3> saved_paint_rgb{};
   size_t my_cars_cursor = 0u;
   bool my_cars_action_open = false;
   int my_cars_action_cursor = 0;  // 0=GET IN CAR, 1=VIEW CAR, 2=SELL CAR, 3=VIEW HISTORY
@@ -85,29 +84,18 @@ struct Fh2GarageFlowState {
 };
 
 namespace fh2ui {
-
 void open_fh2_hub_landing_menu(Fh2GarageFlowState& gf, std::string_view hub_name);
-
 void open_fh2_my_cars_from_pause(Fh2GarageFlowState& gf, GameSession& s);
-
-// Returns owned catalog indices in retail MY CARS order (active car first, then PI ascending).
 std::vector<size_t> collect_fh2_owned_garage_order(const MultiGameShell& shell);
-
 void draw_fh2_retail_my_cars_scene(const MultiGameShell& shell, const Fh2RetailMenuContext& ctx,
                                    const Fh2GarageFlowState& gf, float fw, float fh, ui::List& out_ui);
-
 void draw_fh2_auto_upgrade_classes_scene(const Fh2RetailMenuContext& ctx, const Fh2GarageFlowState& gf, float fw,
                                          float fh, ui::List& out_ui);
-
 void draw_fh2_auto_upgrade_buy_modal_scene(const Fh2RetailMenuContext& ctx, const Fh2GarageFlowState& gf, float fw,
                                            float fh, ui::List& out_ui);
-
 void draw_fh2_custom_upgrade_cats_scene(const Fh2RetailMenuContext& ctx, const Fh2GarageFlowState& gf, float fw,
                                         float fh, ui::List& out_ui);
-
 void draw_fh2_garage_top_bar(const Fh2RetailMenuContext& ctx, float fw, float fh, ui::List& out_ui);
-
-// Draws FH2 yellow breadcrumb banner (dim prefix + bold dark title).
 void draw_fh2_yellow_breadcrumb(ui::List& l, float fw, float fh, float x0_c, float y0_c, float min_w_c,
                                 const std::string& dim_prefix, const std::string& bold_title);
 

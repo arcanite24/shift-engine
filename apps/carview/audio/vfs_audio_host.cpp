@@ -96,15 +96,16 @@ void VfsAudioHost::set_pcm_tap(PcmTapFn fn, void* ctx) {
 
 void VfsAudioHost::set_radio_pcm_observer(RadioPcmObserverFn fn) {
   radio_pcm_observer_ = std::move(fn);
-  if (!radio_pcm_observer_ || radio_off_ || current_track_index_ >= tracks_.size()) return;
-  const auto& track = tracks_[current_track_index_];
-  if (track.decoded_pcm) radio_pcm_observer_(track.decoded_pcm, track.decoded_rate);
+  if (radio_pcm_observer_ && radio_track_active_) {
+    const auto& track = tracks_[current_track_index_];
+    publish_radio_pcm(&track, track.meta.station);
+  }
 }
 
 void SDLCALL VfsAudioHost::sdl_audio_callback(void* userdata, SDL_AudioStream* stream, int additional_amount,
                                               int /*total_amount*/) {
   if (!userdata || !stream || additional_amount <= 0) return;
-  auto* self = static_cast<VfsAudioHost*>(userdata);
+  auto& self = *static_cast<VfsAudioHost*>(userdata);
   constexpr int kChunkFrames = 512;
   constexpr int kFrameBytes = static_cast<int>(2u * sizeof(float));
   float chunk[kChunkFrames * 2];
@@ -112,20 +113,27 @@ void SDLCALL VfsAudioHost::sdl_audio_callback(void* userdata, SDL_AudioStream* s
   while (bytes_remaining > 0) {
     const int needed_frames = (bytes_remaining + kFrameBytes - 1) / kFrameBytes;
     const int frames = std::min(kChunkFrames, needed_frames);
-    const auto tap_fn = self->pcm_tap_fn_;
-    if (tap_fn) self->pcm_tap_clock_.record(size_t(frames), bytes_remaining == additional_amount);
-    auto fmv_fn = self->fmv_audio_fn_.load(std::memory_order_acquire);
-    auto ext_fn = self->external_render_fn_.load(std::memory_order_acquire);
+    const auto tap_fn = self.pcm_tap_fn_;
+    if (tap_fn) self.pcm_tap_clock_.record(size_t(frames), bytes_remaining == additional_amount);
+    const auto fmv_fn = self.fmv_audio_fn_.load(std::memory_order_acquire);
     if (fmv_fn) {
       std::memset(chunk, 0, static_cast<size_t>(frames) * 2u * sizeof(float));
-      fmv_fn(self->fmv_audio_ctx_.load(std::memory_order_acquire), chunk, frames);
-    } else if (self->gameplay_audio_suppressed_.load(std::memory_order_acquire)) {
+      fmv_fn(self.fmv_audio_ctx_.load(std::memory_order_acquire), chunk, frames);
+    } else if (self.gameplay_audio_suppressed_.load(std::memory_order_acquire)) {
       std::memset(chunk, 0, static_cast<size_t>(frames) * 2u * sizeof(float));
-    } else if (!(ext_fn && ext_fn(self->external_render_ctx_.load(std::memory_order_acquire), chunk,
-                                  static_cast<size_t>(frames)))) {
-      self->mixer_.render_interleaved_f32(chunk, static_cast<size_t>(frames));
+    } else {
+      const auto ext_fn = self.external_render_fn_.load(std::memory_order_acquire);
+      const bool master_muted = self.mixer_.muted() || self.mixer_.master_volume() <= 1.0e-6f;
+      const bool has_music_gain = self.mixer_.music_volume() > 1.0e-5f;
+      const bool external =
+          ext_fn && ext_fn(self.external_render_ctx_.load(std::memory_order_acquire), chunk, size_t(frames));
+      if (!external) self.mixer_.render_interleaved_f32(chunk, size_t(frames));
+      // The mixer advances under master mute. External renderers expose only block completion.
+      if (external ? (!master_muted && has_music_gain) : (master_muted || has_music_gain)) {
+        self.radio_clock_.advance(size_t(frames));
+      }
     }
-    if (tap_fn) tap_fn(self->pcm_tap_ctx_, chunk, size_t(frames));
+    if (tap_fn) tap_fn(self.pcm_tap_ctx_, chunk, size_t(frames));
     SDL_PutAudioStreamData(stream, chunk, frames * kFrameBytes);
     bytes_remaining -= frames * kFrameBytes;
   }
@@ -136,7 +144,6 @@ bool VfsAudioHost::init(const shift::vfs::VirtualFileSystem& vfs, std::string_vi
   shutdown();
   vfs_ = &vfs;
   headless_ = headless;
-  radio_off_ = start_radio_off;
   profile_ = audio::audio_profile_for_game(game_id);
   mixer_.configure(profile_, kSampleRate);
   mixer_.set_muted(start_muted);
@@ -145,24 +152,7 @@ bool VfsAudioHost::init(const shift::vfs::VirtualFileSystem& vfs, std::string_vi
   last_vo_cue_id_.clear();
 
   discover_music_tracks(vfs);
-  if (radio_off_) {
-    mixer_.set_music_pcm(nullptr, kSampleRate, {}, "Radio Off");
-    if (radio_pcm_observer_) radio_pcm_observer_(nullptr, kSampleRate);
-  } else if (!tracks_.empty()) {
-    size_t initial_track = 0u;
-    if (!stations_.empty()) {
-      for (size_t i = 0; i < tracks_.size(); ++i) {
-        if (tracks_[i].meta.station == stations_[0]) {
-          initial_track = i;
-          break;
-        }
-      }
-    }
-    activate_track(initial_track);
-  } else if (!stations_.empty()) {
-    current_station_index_ = 0u;
-    mixer_.set_music_pcm(nullptr, kSampleRate, {}, stations_[0]);
-  }
+  set_radio_off(start_radio_off);
 
   (void)load_car_engine_bank("", 7500.0);
 
@@ -361,8 +351,7 @@ void VfsAudioHost::ensure_track_decoded(DiscoveredTrack& track) {
                                       cached_radio_fsb_samples_[idx], kSampleRate, stereo, rate, nullptr)) {
       return;
     }
-    music_director_.clear_playlist();
-    music_director_.load_pcm_track(track.meta, stereo, 2, rate);
+    if (stereo.size() < 4u || rate <= 0) return;
     track.decoded_pcm = std::make_shared<const std::vector<float>>(std::move(stereo));
     track.decoded_rate = rate;
     return;
@@ -375,13 +364,14 @@ void VfsAudioHost::ensure_track_decoded(DiscoveredTrack& track) {
     if (!music_director_.load_loose_xma_track(track.meta, raw, &err)) return;
     const size_t frames = music_director_.decoded_track_frames(0);
     const int rate = music_director_.decoded_track_rate(0);
-    if (frames == 0u || rate <= 0) return;
+    if (frames < 2u || rate <= 0) return;
     auto pcm = std::make_shared<std::vector<float>>(frames * 2u, 0.0f);
     music_director_.set_volume(1.0f);
     music_director_.set_duck_gain(1.0f);
     music_director_.set_paused(false);
     music_director_.select_track(0);
     music_director_.mix_into(pcm->data(), frames, rate);
+    music_director_.clear_playlist();
     track.decoded_pcm = std::move(pcm);
     track.decoded_rate = rate;
     return;
@@ -392,37 +382,57 @@ void VfsAudioHost::ensure_track_decoded(DiscoveredTrack& track) {
     if (!vfs_->read_file(track.meta.vfs_path, raw, &err) || raw.empty()) return;
     std::vector<float> stereo;
     int rate = 0;
-    if (!audio::decode_mp3_stereo_interleaved(raw, stereo, rate, &err) || stereo.empty() || rate <= 0) return;
-    music_director_.clear_playlist();
-    music_director_.load_pcm_track(track.meta, stereo, 2, rate);
+    if (!audio::decode_mp3_stereo_interleaved(raw, stereo, rate, &err) || stereo.size() < 4u || rate <= 0) return;
     track.decoded_pcm = std::make_shared<const std::vector<float>>(std::move(stereo));
     track.decoded_rate = rate;
   }
 }
 
 void VfsAudioHost::activate_track(size_t index) {
-  if (tracks_.empty()) return;
-  radio_off_ = false;
-  current_track_index_ = index % tracks_.size();
-  auto& tr = tracks_[current_track_index_];
-  for (size_t i = 0; i < stations_.size(); ++i) {
-    if (stations_[i] == tr.meta.station) {
-      current_station_index_ = i;
-      break;
+  const auto& track = tracks_[index];
+  if (!publish_radio_pcm(&track, track.meta.station)) return;
+  if (index != current_track_index_) {
+    // Keep one decoded song resident. Remember failed decodes for this mount.
+    auto& previous = tracks_[current_track_index_];
+    if (previous.decoded_pcm) {
+      previous.decoded_pcm.reset();
+      previous.decode_attempted = false;
     }
+    current_track_index_ = index;
   }
-  ensure_track_decoded(tr);
-  const std::string display_title = format_track_display_title(tr.meta);
-  if (tr.decoded_pcm && !tr.decoded_pcm->empty()) {
-    mixer_.set_music_pcm(tr.decoded_pcm, tr.decoded_rate, display_title, tr.meta.station);
-    if (radio_pcm_observer_) radio_pcm_observer_(tr.decoded_pcm, tr.decoded_rate);
-  } else {
-    mixer_.set_music_pcm(nullptr, kSampleRate, display_title, tr.meta.station);
-    if (radio_pcm_observer_) radio_pcm_observer_(nullptr, kSampleRate);
+}
+
+bool VfsAudioHost::publish_radio_pcm(const DiscoveredTrack* track, std::string_view station) {
+  std::string title = track ? format_track_display_title(track->meta) : std::string{};
+  std::string station_label(station);
+  const auto pcm = track ? track->decoded_pcm : nullptr;
+  const int rate = track ? track->decoded_rate : kSampleRate;
+  if (stream_ && !SDL_LockAudioStream(stream_)) return false;
+  const std::unique_ptr<SDL_AudioStream, decltype(&SDL_UnlockAudioStream)> lock(stream_, SDL_UnlockAudioStream);
+  mixer_.set_music_pcm(pcm, rate, std::move(title), std::move(station_label));
+  if (radio_pcm_observer_) radio_pcm_observer_(pcm, rate);
+  radio_track_active_ = bool(pcm);
+  radio_clock_.reset(pcm ? pcm->size() / 2u : 0u, std::clamp(rate, 8000, 192000), kSampleRate);
+  return true;
+}
+
+void VfsAudioHost::play_station_from(size_t first, bool reverse) {
+  if (stations_.empty()) return;
+  const auto& station = stations_[current_station_index_];
+  if (!detail::visit_radio_tracks(tracks_.size(), first, reverse, [&](size_t i) {
+        auto& track = tracks_[i];
+        if (track.meta.station != station) return false;
+        ensure_track_decoded(track);
+        if (!track.decoded_pcm) return false;
+        activate_track(i);
+        return true;
+      })) {
+    publish_radio_pcm(nullptr, station);
   }
 }
 
 void VfsAudioHost::update(const audio::LiveAudioTelemetry& tel, float dt) {
+  if (!radio_off_ && radio_track_active_ && radio_clock_.finished()) play_station_from(current_track_index_ + 1u);
   mixer_.set_telemetry(tel);
   if (tel.gear != prev_gear_) {
     if (prev_gear_ > 0 && tel.gear > 0 && tel.rpm > tel.redline_rpm * 0.45) mixer_.trigger_gearshift_pop();
@@ -432,8 +442,8 @@ void VfsAudioHost::update(const audio::LiveAudioTelemetry& tel, float dt) {
     mixer_.trigger_collision_thud(static_cast<float>(tel.collision_impulse));
   }
   prev_collision_ = tel.collision_impulse;
-  if (dt > 0.0f) {
-    vo_director_.step(static_cast<double>(dt));
+  if (const double step_dt = detail::bounded_audio_frame_dt(dt); step_dt > 0.0) {
+    vo_director_.step(step_dt);
     if (const auto* sub = vo_director_.active_subtitle()) {
       if (sub->cue_id != last_vo_cue_id_) {
         last_vo_cue_id_ = sub->cue_id;
@@ -448,15 +458,9 @@ void VfsAudioHost::update(const audio::LiveAudioTelemetry& tel, float dt) {
 void VfsAudioHost::set_radio_off(bool off) {
   radio_off_ = off;
   if (radio_off_) {
-    mixer_.set_music_pcm(nullptr, kSampleRate, {}, "Radio Off");
-    if (radio_pcm_observer_) radio_pcm_observer_(nullptr, kSampleRate);
-    return;
-  }
-  if (!tracks_.empty()) {
-    activate_track(current_track_index_);
-  } else if (!stations_.empty()) {
-    mixer_.set_music_pcm(nullptr, kSampleRate, {}, stations_[current_station_index_ % stations_.size()]);
-    if (radio_pcm_observer_) radio_pcm_observer_(nullptr, kSampleRate);
+    publish_radio_pcm(nullptr, "Radio Off");
+  } else {
+    play_station_from(current_track_index_);
   }
 }
 
@@ -477,19 +481,7 @@ void VfsAudioHost::switch_station_delta(int delta) {
   radio_off_ = false;
   current_station_index_ = next_slot;
   const std::string& target_station = stations_[current_station_index_];
-  bool activated = false;
-  for (size_t i = 0; i < tracks_.size(); ++i) {
-    if (tracks_[i].meta.station != target_station) continue;
-    ensure_track_decoded(tracks_[i]);
-    if (!tracks_[i].decoded_pcm) continue;
-    activate_track(i);
-    activated = true;
-    break;
-  }
-  if (!activated) {
-    mixer_.set_music_pcm(nullptr, kSampleRate, {}, target_station);
-    if (radio_pcm_observer_) radio_pcm_observer_(nullptr, kSampleRate);
-  }
+  play_station_from(0u);
   enqueue_station_switch_vo(target_station);
 }
 
@@ -498,7 +490,8 @@ void VfsAudioHost::next_track() {
     next_station();
     return;
   }
-  activate_track((current_track_index_ + 1u) % tracks_.size());
+  radio_off_ = false;
+  play_station_from(current_track_index_ + 1u);
 }
 
 void VfsAudioHost::prev_track() {
@@ -506,7 +499,8 @@ void VfsAudioHost::prev_track() {
     prev_station();
     return;
   }
-  activate_track((current_track_index_ + tracks_.size() - 1u) % tracks_.size());
+  radio_off_ = false;
+  play_station_from(current_track_index_ + tracks_.size() - 1u, true);
 }
 
 void VfsAudioHost::next_station() {
@@ -554,7 +548,7 @@ size_t VfsAudioHost::discovered_track_count() const {
 
 std::string VfsAudioHost::now_playing_label() const {
   if (radio_off_) return "Radio Off";
-  if (!tracks_.empty() && current_track_index_ < tracks_.size()) {
+  if (radio_track_active_) {
     const auto& tr = tracks_[current_track_index_];
     const std::string& st = tr.meta.station.empty() ? std::string("Radio") : tr.meta.station;
     const std::string track_desc = format_track_display_title(tr.meta);
@@ -575,11 +569,15 @@ std::string VfsAudioHost::active_vo_subtitle() const {
 bool VfsAudioHost::render_wav_capture(const std::filesystem::path& wav_path,
                                       std::span<const audio::LiveAudioTelemetry> frames, double frame_dt_s,
                                       audio::MultiTitleAudioStats* out_stats, std::string* error) {
+  frame_dt_s = detail::bounded_audio_frame_dt(frame_dt_s);
+  if (frame_dt_s == 0.0) {
+    if (error) *error = "Invalid audio capture frame delta";
+    return false;
+  }
   std::shared_ptr<const std::vector<float>> music_pcm;
   int music_rate = kSampleRate;
-  if (!muted() && !radio_off_ && !tracks_.empty() && current_track_index_ < tracks_.size()) {
+  if (!muted() && !radio_off_ && radio_track_active_) {
     auto& tr = tracks_[current_track_index_];
-    ensure_track_decoded(tr);
     music_pcm = tr.decoded_pcm;
     music_rate = tr.decoded_rate;
   }
@@ -612,6 +610,7 @@ void VfsAudioHost::shutdown() {
   radio_fsb_headers_loaded_ = false;
   current_track_index_ = current_station_index_ = 0u;
   radio_off_ = false;
+  radio_track_active_ = false;
   last_vo_cue_id_.clear();
 }
 

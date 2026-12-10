@@ -2,10 +2,10 @@
   "game": "fh2",
   "name": "Forza Horizon 2 (Xbox 360)",
   "oracle_kind": "recomp",
-  "generated_at": "2026-12-10T19:45:23.555300+00:00",
+  "generated_at": "2026-12-10T22:27:06.906292+00:00",
   "verdict": "TIER2_ELIGIBLE",
-  "headline_pct": 37.32,
-  "behavioral_pct": 74.64,
+  "headline_pct": 37.24,
+  "behavioral_pct": 74.48,
   "live_slices": {
     "schema_version": 1,
     "game": "fh2",
@@ -108,20 +108,20 @@
         "verdict": "SMOKE ONLY (PARITY FAIL \u2014 GAPS OPEN)",
         "hard_fails": [],
         "gate_failures": [
-          "strict_visual_ms_ssim=0.5211 < 0.75",
-          "strict_visual_delta_e00=12.59 > 10.0",
-          "strict_audio_envelope_corr=0.518 < 0.70",
-          "strict_audio_octave_delta=8.86dB > 6.0dB"
+          "strict_visual_ms_ssim=0.5178 < 0.75",
+          "strict_visual_delta_e00=12.77 > 10.0",
+          "strict_audio_envelope_corr=0.508 < 0.70",
+          "strict_audio_octave_delta=8.85dB > 6.0dB"
         ],
         "smoke_gate_failures": [],
-        "mean_ms_ssim": 0.5211,
-        "mean_ssim": 0.5153,
-        "mean_delta_e00": 12.59,
-        "audio_score_pct": 65.54,
-        "audio_lufs_delta_db": 0.33,
-        "audio_envelope_corr": 0.518,
-        "audio_max_oct_band_delta_db": 8.863,
-        "generated_utc": "2026-12-10T19:42:09.577131+00:00"
+        "mean_ms_ssim": 0.5178,
+        "mean_ssim": 0.508,
+        "mean_delta_e00": 12.77,
+        "audio_score_pct": 59.97,
+        "audio_lufs_delta_db": 0.347,
+        "audio_envelope_corr": 0.5084,
+        "audio_max_oct_band_delta_db": 8.845,
+        "generated_utc": "2026-12-10T22:13:42.421892+00:00"
       },
       "slice5_garage_upgrades_swap": {
         "title": "Slice 5: Horizon Hub Garage \u2014 MY CARS Live Swap (1960 Corvette) -> Auto Upgrade C 600 Purchase -> Leave Garage -> Live Sisteron Drive",
@@ -131,20 +131,20 @@
         "verdict": "SMOKE ONLY (PARITY FAIL \u2014 GAPS OPEN)",
         "hard_fails": [],
         "gate_failures": [
-          "strict_visual_ms_ssim=0.4550 < 0.75",
-          "strict_visual_delta_e00=15.80 > 10.0",
-          "strict_audio_envelope_corr=0.446 < 0.70",
-          "strict_audio_octave_delta=7.11dB > 6.0dB"
+          "strict_visual_ms_ssim=0.4629 < 0.75",
+          "strict_visual_delta_e00=15.98 > 10.0",
+          "strict_audio_envelope_corr=0.466 < 0.70",
+          "strict_audio_octave_delta=7.63dB > 6.0dB"
         ],
         "smoke_gate_failures": [],
-        "mean_ms_ssim": 0.455,
-        "mean_ssim": 0.464,
-        "mean_delta_e00": 15.8,
-        "audio_score_pct": 64.26,
-        "audio_lufs_delta_db": 0.166,
-        "audio_envelope_corr": 0.4463,
-        "audio_max_oct_band_delta_db": 7.113,
-        "generated_utc": "2026-12-10T19:26:19.203254+00:00"
+        "mean_ms_ssim": 0.4629,
+        "mean_ssim": 0.4608,
+        "mean_delta_e00": 15.98,
+        "audio_score_pct": 64.39,
+        "audio_lufs_delta_db": 0.286,
+        "audio_envelope_corr": 0.4655,
+        "audio_max_oct_band_delta_db": 7.633,
+        "generated_utc": "2026-12-10T22:17:31.186814+00:00"
       },
       "slice6_activities_rewind": {
         "title": "Slice 6: Live Freeroam Activities & Rewind \u2014 Nice Massena Fast Travel -> SPEEDCAMERA_004 Speed Trap & Autosave -> High-Speed Y Rewind & A Resume",
@@ -154,40 +154,40 @@
         "verdict": "SMOKE ONLY (PARITY FAIL \u2014 GAPS OPEN)",
         "hard_fails": [],
         "gate_failures": [
-          "strict_visual_ms_ssim=0.4662 < 0.75",
-          "strict_visual_delta_e00=14.71 > 10.0"
+          "strict_visual_ms_ssim=0.4229 < 0.75",
+          "strict_visual_delta_e00=19.20 > 10.0"
         ],
         "smoke_gate_failures": [],
-        "mean_ms_ssim": 0.4662,
-        "mean_ssim": 0.457,
-        "mean_delta_e00": 14.71,
-        "audio_score_pct": 81.34,
-        "audio_lufs_delta_db": 0.205,
-        "audio_envelope_corr": 0.8654,
-        "audio_max_oct_band_delta_db": 5.297,
-        "generated_utc": "2026-12-10T19:45:11.753847+00:00"
+        "mean_ms_ssim": 0.4229,
+        "mean_ssim": 0.4074,
+        "mean_delta_e00": 19.2,
+        "audio_score_pct": 80.86,
+        "audio_lufs_delta_db": 0.404,
+        "audio_envelope_corr": 0.8755,
+        "audio_max_oct_band_delta_db": 5.447,
+        "generated_utc": "2026-12-10T22:26:54.259511+00:00"
       }
     },
-    "updated_utc": "2026-12-10T19:45:11.753847+00:00",
+    "updated_utc": "2026-12-10T22:26:54.259511+00:00",
     "slices_total": 7,
     "slices_passed": 0,
     "pass_rate_pct": 0.0,
     "slices_smoke_passed": 6,
     "smoke_pass_rate_pct": 85.71
   },
-  "overall_archival_pct": 80.98,
-  "overall_measured_pct": 74.64,
+  "overall_archival_pct": 80.86,
+  "overall_measured_pct": 74.48,
   "overall_gates_passed": false,
   "failed_gates": [
     "p4_visual_render (ms_ssim=0.5718>=0.88, dE00=7.70<=4.0, p05_tile=0.000>=0.65)",
     "p5_ui_ux (mean=0.5836>=0.98, min=0.3510>=0.95, anchor=0.00px<=2.0px)",
-    "p6_audio_mix (lufs=1.37dB<=1.5dB, score=69.2%>=90%, env=0.049>=0.85, oct=8.87dB<=3.0dB, cent=69.5%<=15%)",
+    "p6_audio_mix (lufs=1.37dB<=1.5dB, score=68.4%>=90%, env=0.049>=0.85, oct=8.85dB<=3.0dB, cent=74.7%<=15%)",
     "live_slices (0/7 passed)"
   ],
   "tiers": {
     "verdict": "TIER2_ELIGIBLE",
-    "headline_pct": 37.32,
-    "raw_archival_pct": 74.64,
+    "headline_pct": 37.24,
+    "raw_archival_pct": 74.48,
     "live_slice_pass_rate_pct": 0.0,
     "live_slice_smoke_pass_rate_pct": 85.71,
     "tier0_passed": true,
@@ -423,14 +423,14 @@
     },
     "p6_audio_mix": {
       "status": "measured",
-      "score_pct": 69.24,
+      "score_pct": 68.4,
       "max_lufs_delta_db": 1.374,
       "min_envelope_corr": 0.0494,
-      "max_oct_band_delta_db": 8.868,
-      "max_centroid_rel_err_pct": 69.52,
+      "max_oct_band_delta_db": 8.849,
+      "max_centroid_rel_err_pct": 74.66,
       "passed": false,
       "gate_passed": false,
-      "gate_detail": "lufs=1.37dB<=1.5dB, score=69.2%>=90%, env=0.049>=0.85, oct=8.87dB<=3.0dB, cent=69.5%<=15%"
+      "gate_detail": "lufs=1.37dB<=1.5dB, score=68.4%>=90%, env=0.049>=0.85, oct=8.85dB<=3.0dB, cent=74.7%<=15%"
     }
   }
 }

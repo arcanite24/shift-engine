@@ -2,9 +2,11 @@
 // 7-car garage hydration, MY CARS swap, Auto Upgrade D 486 -> C 599, Paint Shop, and save reload).
 #include <sqlite3.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
+#include <limits>
 #include <map>
 #include <string>
 #include <vector>
@@ -12,6 +14,7 @@
 #include "cars/physics.h"
 #include "games/fh2/fh2_session.h"
 #include "garage/garage.h"
+#include "garage/tuning.h"
 #include "shift/catalog/pi_bands.h"
 #include "shift/vfs/vfs.h"
 
@@ -145,6 +148,7 @@ void test_seven_car_garage_swap_upgrade_paint_persistence() {
       vette->slots["ShellPaintR"] = 120;
       vette->slots["ShellPaintG"] = 480;
       vette->slots["ShellPaintB"] = 910;
+      vette->slots["ShellPaintFinish"] = 2;
     }
     sess.set_active_paint_rgb({0.12f, 0.48f, 0.91f});
     sess.set_active_hub("sisteron");
@@ -175,6 +179,7 @@ void test_seven_car_garage_swap_upgrade_paint_persistence() {
       CHECK(vette->slots.count("ShellPaintR") == 1u && vette->slots.at("ShellPaintR") == 120);
       CHECK(vette->slots.count("ShellPaintG") == 1u && vette->slots.at("ShellPaintG") == 480);
       CHECK(vette->slots.count("ShellPaintB") == 1u && vette->slots.at("ShellPaintB") == 910);
+      CHECK(vette->slots.count("ShellPaintFinish") == 1u && vette->slots.at("ShellPaintFinish") == 2);
     }
     const auto exported = reloaded.export_save_state();
     CHECK(std::fabs(exported.active_paint_rgb[0] - 0.12f) < 0.01f);
@@ -216,15 +221,117 @@ void test_purchase_swap_and_refit_economy() {
   const auto installed = fh2::fh2_fit_upgrade_with_perks(owned, purchase_id, part, "Transmission", perks, credits);
   CHECK(installed.ok && installed.charged > 0 && owned.bought.size() == 1);
   CHECK(credits == 4000 - installed.charged);
+  const int64_t remaining = credits;
+  cars::PartRow expensive = part;
+  ++expensive.id;
+  expensive.price = 5000;
+  CHECK(!fh2::fh2_fit_upgrade_with_perks(owned, purchase_id, expensive, "Transmission", perks, credits).ok);
+  CHECK(credits == remaining && owned.bought.size() == 1);
+  const auto* car = owned.find(purchase_id);
+  CHECK(car && car->slots.contains("Transmission") && car->slots.at("Transmission") == part.id);
   CHECK(session.select_owned_car(1093) && session.select_owned_car(2010));
   const auto fitted = fh2::fh2_fit_upgrade_with_perks(owned, purchase_id, part, "Transmission", perks, credits);
   CHECK(fitted.ok && fitted.refit && fitted.charged == 0 && owned.bought.size() == 1);
+  CHECK(credits == remaining);
+
+  cars::PartRow alternative = expensive;
+  alternative.price = remaining;
+  CHECK(fh2::fh2_fit_upgrade_with_perks(owned, purchase_id, alternative, "Transmission", perks, credits).ok);
+  CHECK(owned.bought.size() == 2 && car && car->slots.at("Transmission") == alternative.id);
+  credits = 0;
+  const auto owned_refit = fh2::fh2_fit_upgrade_with_perks(owned, purchase_id, part, "Transmission", perks, credits);
+  CHECK(owned_refit.ok && owned_refit.refit && owned_refit.charged == 0);
+  CHECK(credits == 0 && owned.bought.size() == 2 && car && car->slots.at("Transmission") == part.id);
 
   // Legacy profiles can carry the fitted slot without a corresponding purchase row.
   owned.bought.clear();
   credits = 0;
   const auto legacy = fh2::fh2_fit_upgrade_with_perks(owned, purchase_id, part, "Transmission", perks, credits);
   CHECK(legacy.ok && legacy.refit && legacy.charged == 0 && credits == 0);
+}
+
+void test_motorsport_tuning_sanitization() {
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  const double inf = std::numeric_limits<double>::infinity();
+  drive::CarParams stock{};
+  stock.gears = {3.50, 2.28, 1.68, 1.32, 1.07, 0.88, 0.72, 0.61};
+  stock.final_drive = 3.95;
+  const drive::MotorsportTuning defaults{};
+  auto tune = defaults;
+  tune.tyre_psi_front = nan;
+  tune.tyre_psi_rear = 99.0;
+  tune.final_drive = 0.0;
+  tune.gears[1] = 4.0;
+  tune.camber_front_deg = -60.0;
+  tune.toe_rear_deg = 70.0;
+  tune.caster_deg = -10.0;
+  tune.arb_front = 0.0;
+  tune.spring_front_n_per_mm = -200.0;
+  tune.spring_rear_n_per_mm = inf;
+  tune.ride_height_front_m = -2.0;
+  tune.rebound_front = -3.0;
+  tune.bump_rear = 90.0;
+  tune.downforce_front_n = -10.0;
+  tune.downforce_rear_n = 7000.0;
+  tune.brake_balance_front = 2.0;
+  tune.brake_pressure_scale = 0.0;
+  tune.diff_accel_front = inf;
+  tune.diff_decel_rear = -4.0;
+  tune.diff_center_split = 5.0;
+  garage::sanitize_motorsport_tuning(tune, stock);
+  CHECK(tune.tyre_psi_front == defaults.tyre_psi_front && tune.tyre_psi_rear == 55.0);
+  CHECK(tune.final_drive == 2.20 && tune.gears == defaults.gears);
+  CHECK(tune.camber_front_deg == -5.0 && tune.toe_rear_deg == 5.0 && tune.caster_deg == 1.0);
+  CHECK(tune.arb_front == 1.0 && tune.spring_front_n_per_mm == 25.0);
+  CHECK(tune.spring_rear_n_per_mm == defaults.spring_rear_n_per_mm && tune.ride_height_front_m == -0.06);
+  CHECK(tune.rebound_front == 1.0 && tune.bump_rear == 20.0);
+  CHECK(tune.downforce_front_n == 0.0 && tune.downforce_rear_n == 6000.0);
+  CHECK(tune.brake_balance_front == 0.75 && tune.brake_pressure_scale == 0.50);
+  CHECK(tune.diff_accel_front == defaults.diff_accel_front && tune.diff_decel_rear == 0.0);
+  CHECK(tune.diff_center_split == 1.0);
+  auto params = stock;
+  drive::apply_tuning_to_car_params(tune, params);
+  CHECK(params.gears == stock.gears && params.final_drive == 2.20);
+  CHECK(params.spring_rate[0] == 25000.0 && std::isfinite(params.spring_rate[1]));
+  CHECK(params.brake_bias_slider == 0.75 && std::isfinite(params.front_brake_torque));
+
+  tune = defaults;
+  tune.gears[6] = 0.74;
+  tune.gears[7] = 0.60;
+  tune.diff_accel_front = 0.51;
+  garage::sanitize_motorsport_tuning(tune, stock);
+  drive::MotorsportTuning parsed;
+  const auto serialized = drive::serialize_tuning(tune);
+  CHECK(drive::parse_tuning(serialized, parsed));
+  CHECK(parsed.gears == tune.gears && parsed.diff_accel_front == tune.diff_accel_front);
+  CHECK(drive::serialize_tuning(parsed) == serialized);
+
+  tune = {};
+  tune.final_drive = stock.final_drive;
+  std::copy(stock.gears.begin(), stock.gears.end(), tune.gears.begin());
+  garage::sanitize_motorsport_tuning(tune, stock);
+  params = stock;
+  drive::apply_tuning_to_car_params(tune, params);
+  CHECK(drive::serialize_tuning(tune) == drive::serialize_tuning(defaults));
+  CHECK(params.gears == stock.gears && params.final_drive == stock.final_drive);
+  CHECK(params.spring_rate == stock.spring_rate);
+}
+
+void test_garage_tune_token_validation() {
+  drive::CarTune tune;
+  CHECK(garage::parse_tune_token("Tuning_frontSpring=0.12345678901234567", tune));
+  const auto saved = garage::tune_to_tokens(tune);
+  for (const char* value : {"", "nan", "inf", "1e999", "0.5junk", "+-0.5"}) {
+    CHECK(!garage::parse_tune_token(std::string("Tuning_frontSpring=") + value, tune));
+    CHECK(garage::tune_to_tokens(tune) == saved);
+  }
+  drive::CarTune reloaded;
+  CHECK(garage::parse_tune_token(saved, reloaded));
+  CHECK(reloaded.front_spring == tune.front_spring);
+  CHECK(garage::parse_tune_token("Tuning_finalDriveRatio=0", reloaded) && reloaded.final_drive == 1.5);
+  CHECK(garage::parse_tune_token("Tuning_brakeBalance=2", reloaded) && reloaded.brake_balance == 1.0);
+  garage::reset_tune(reloaded);
+  CHECK(reloaded.is_default() && garage::tune_to_tokens(reloaded).empty());
 }
 
 void test_auto_upgrade_math_corvette_d486_to_c599() {
@@ -309,6 +416,8 @@ int main() {
   test_seven_car_garage_swap_upgrade_paint_persistence();
   test_auto_upgrade_math_corvette_d486_to_c599();
   test_purchase_swap_and_refit_economy();
+  test_motorsport_tuning_sanitization();
+  test_garage_tune_token_validation();
   test_parts_db_open_sqlite_bytes_and_load_class_bands();
   if (g_failures == 0) {
     std::printf("fh2_slice5_garage_tests: ALL PASSED\n");

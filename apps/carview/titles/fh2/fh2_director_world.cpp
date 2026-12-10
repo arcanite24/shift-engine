@@ -654,16 +654,17 @@ const shift::games::fh2::Fh2EventTriggerDef* Fh2SessionDirector::find_nearby_eve
 }
 
 void Fh2SessionDirector::apply_tod_hour(GameSession& s, double hour, bool reset_exposure) {
+  if (!std::isfinite(hour)) return;
   s.tod_clock.set_hour(hour);
   if (s.has_tod) {
     s.tod_state = s.tod_system.evaluate(s.tod_clock);
     calibrate_tod_state(s.tod_state);
     if (s.sky_model) {
-      s.sky_sample = s.sky_model->evaluate(float(hour));
+      s.sky_sample = s.sky_model->evaluate(float(s.tod_clock.hour()));
       std::string sky_err;
       (void)s.sys.gpu_host.upload_sky_dome(s.sky_sample, sky_err);
     }
-    on_tod_hour_changed(hour);
+    on_tod_hour_changed(s.tod_clock.hour());
   }
   s.zone_blender.initialized = false;
   s.have_uploaded_tod_lut = false;
@@ -678,9 +679,8 @@ bool Fh2SessionDirector::prepare_citadel_championship_grid(GameSession& s) {
   pre_race_freeroam_heading_ = std::atan2(cur_f.x, cur_f.z);
   pre_race_freeroam_tod_hour_ = s.has_tod ? s.tod_clock.hour() : s.cfg->hour;
   has_pre_race_freeroam_tod_ = true;
-
-  const double ev_hour =
-      (race_ui_flow_.pending_tod_s > 60.0) ? std::fmod(race_ui_flow_.pending_tod_s / 3600.0, 24.0) : 13.33;
+  const double event_tod_s = race_ui_flow_.pending_tod_s;
+  const double ev_hour = (std::isfinite(event_tod_s) && event_tod_s > 60.0) ? event_tod_s / 3600.0 : 13.33;
   apply_tod_hour(s, ev_hour, /*reset_exposure=*/true);
 
   shift::games::fh2::Fh2ChampionshipDef def{};

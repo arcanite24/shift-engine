@@ -100,8 +100,9 @@ Vec3 hermite_pos(const Vec3& p0, const Vec3& v0, const Vec3& p1, const Vec3& v1,
 RewindActorPose blend_actor_pose(const RewindActorPose& a, const RewindActorPose& b, double dt, double t) {
   const Vec3 d = b.pos - a.pos;
   // True wrap / respawn guard (> 250 m displacement snaps cleanly).
-  if (t >= 1.0 || dot(d, d) > 62500.0) return b;
+  if (t >= 1.0) return b;
   if (t <= 0.0) return a;
+  if (dot(d, d) > 62500.0) return t < 0.5 ? a : b;
   RewindActorPose out = b;
   out.pos = hermite_pos(a.pos, a.vel, b.pos, b.vel, dt, t);
   out.rot = blend_quat_shortest(a.rot, b.rot, t);
@@ -128,6 +129,9 @@ RewindBuffer::RewindBuffer(const RewindConfig& config)
     : cfg_(config),
       next_capture_time_(config.first_keyframe_delay_s),
       hints_remaining_(config.hint_max_shows) {
+  if (!std::isfinite(cfg_.reverse_playback_rate) || cfg_.reverse_playback_rate >= 0.0) {
+    cfg_.reverse_playback_rate = RewindConfig{}.reverse_playback_rate;
+  }
   keyframes_.reserve(size_t(RewindConfig::kMaxKeyframes));
 }
 
@@ -140,6 +144,7 @@ void RewindBuffer::start_session(double start_replay_time) {
 }
 
 void RewindBuffer::reset_history(double current_replay_time) {
+  if (!std::isfinite(current_replay_time)) current_replay_time = 0.0;
   keyframes_.clear();
   stream_.clear();
   cancel_snapshot_.reset();
@@ -190,7 +195,7 @@ uint64_t RewindBuffer::record_step(double replay_time, double race_clock, const 
                                    const RewindCameraState& camera, bool capture_allowed,
                                    uint64_t skill_chain_score, int skill_chain_mult,
                                    double skill_chain_timer, const RewindExtraState* extra) {
-  if (state_ != RewindState::kIdle && state_ != RewindState::kSettling) return 0u;
+  if (!std::isfinite(replay_time) || (state_ != RewindState::kIdle && state_ != RewindState::kSettling)) return 0u;
 
   if (extra) {
     last_extra_ = *extra;
@@ -242,7 +247,11 @@ bool RewindBuffer::can_trigger() const {
 bool RewindBuffer::trigger(double current_replay_time, double race_clock, const Vehicle& current_vehicle,
                            const RewindCameraState& current_camera, uint64_t skill_chain_score,
                            int skill_chain_mult, double skill_chain_timer, const RewindExtraState* extra) {
-  if (!can_trigger()) return false;
+  if (!can_trigger() || !std::isfinite(current_replay_time) || current_replay_time < keyframes_.back().replay_time ||
+      (keyframes_.size() == 1 && current_replay_time == keyframes_.back().replay_time) ||
+      (!stream_.empty() && current_replay_time < stream_.back().replay_time)) {
+    return false;
+  }
 
   // Capture end-state snapshot so Cancel can return to the exact trigger point.
   cancel_snapshot_.emplace(current_vehicle);
@@ -256,14 +265,14 @@ bool RewindBuffer::trigger(double current_replay_time, double race_clock, const 
   store_extra(*cancel_snapshot_, extra ? extra : (has_last_extra_ ? &last_extra_ : nullptr));
 
   // Append exact trigger-point stream sample so reverse scrub starts seamlessly.
-  if (stream_.empty() || current_replay_time > stream_.back().replay_time + 1e-6) {
-    RewindStreamSample s;
-    s.replay_time = current_replay_time;
-    s.pose = current_vehicle.pose();
-    s.camera_view = current_camera.view;
-    s.has_camera_view = current_camera.has_view;
-    stream_.push_back(s);
+  if (stream_.empty() || current_replay_time > stream_.back().replay_time) {
+    stream_.emplace_back();
   }
+  RewindStreamSample& sample = stream_.back();
+  sample.replay_time = current_replay_time;
+  sample.pose = current_vehicle.pose();
+  sample.camera_view = current_camera.view;
+  sample.has_camera_view = current_camera.has_view;
 
   // First-Keyframe Ignore rule (SPEC-REWIND section 3):
   // If count > 2 and (current_replay_time - latest_slot_time) < 1.0 s, step 2
@@ -292,7 +301,7 @@ bool RewindBuffer::trigger(double current_replay_time, double race_clock, const 
 }
 
 void RewindBuffer::update(double dt) {
-  if (dt < 0.0) dt = 0.0;
+  if (!std::isfinite(dt) || dt < 0.0) return;
 
   // Ramp mixer snapshot ducking (0.2 s fade-in, 0.1 s return-fade).
   if (audio_.snapshot_active) {
@@ -348,7 +357,7 @@ void RewindBuffer::update(double dt) {
 
 bool RewindBuffer::rewind_further() {
   if (state_ != RewindState::kPausedAtKeyframe && state_ != RewindState::kRewinding) return false;
-  if (selected_slot_ <= 0 || keyframes_.empty()) return false;
+  if (selected_slot_ <= 0 || selected_slot_ >= int(keyframes_.size())) return false;
 
   target_slot_ = selected_slot_ - 1;
   selected_slot_ = target_slot_;
@@ -390,6 +399,8 @@ bool RewindBuffer::resume(Vehicle& out_vehicle, RewindCameraState* out_camera, d
 
   cancel_snapshot_.reset();
   lap_uncertified_ = true;
+  view_replay_requested_ = false;
+  audio_.tape_start_cue = false;
   target_slot_ = RewindConfig::kIdleSlot;
   settle_timer_ = 0.0;
   state_ = RewindState::kSettling;
@@ -420,6 +431,8 @@ bool RewindBuffer::cancel(Vehicle& out_vehicle, RewindCameraState* out_camera, d
 
   playback_time_ = kf.replay_time;
   cancel_snapshot_.reset();
+  view_replay_requested_ = false;
+  audio_.tape_start_cue = false;
   target_slot_ = RewindConfig::kIdleSlot;
   selected_slot_ = RewindConfig::kIdleSlot;
   settle_timer_ = 0.0;
@@ -523,7 +536,7 @@ bool RewindBuffer::sampled_camera(CameraView& out) const {
 }
 
 bool RewindBuffer::will_record_stream(double replay_time) const {
-  if (state_ != RewindState::kIdle && state_ != RewindState::kSettling) return false;
+  if (!std::isfinite(replay_time) || (state_ != RewindState::kIdle && state_ != RewindState::kSettling)) return false;
   return !stream_started_ || replay_time >= next_stream_time_ - 1e-9;
 }
 

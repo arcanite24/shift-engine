@@ -17,7 +17,9 @@
 #include "audio/multi_title_audio.h"
 #include "audio/snapshot_routing.h"
 
-#include "../apps/carview/audio/engine_bank_scorer.h"
+#define SHIFT_VFS_AUDIO_PLAYBACK_ONLY
+#include "../apps/carview/audio/vfs_audio_host.h"
+#undef SHIFT_VFS_AUDIO_PLAYBACK_ONLY
 
 namespace {
 
@@ -660,6 +662,46 @@ void test_render_wav_capture() {
   }
 }
 
+void test_vfs_radio_rollover_and_frame_dt() {
+  using namespace carview::detail;
+  audio::LiveMultiTitleMixer mixer;
+  mixer.configure(audio::audio_profile_for_game("fm3"), 48000);
+  mixer.set_engine_volume(0.0f);
+  mixer.set_sfx_volume(0.0f);
+  mixer.set_music_volume(1.0f);
+  constexpr std::string_view stations[] = {"Pulse", "Pulse", "Bass", "Pulse"};
+  size_t active = 0;
+  RadioPlaybackClock clock;
+  auto play = [&](size_t i) {
+    if (stations[i] != stations[active] || i == 1u) return false;
+    active = i;
+    mixer.set_music_pcm(std::make_shared<const std::vector<float>>(8u, i == 0u ? 0.1f : 0.3f), 24000, {},
+                        std::string(stations[i]));
+    clock.reset(4u, 24000, mixer.sample_rate());
+    return true;
+  };
+  CHECK(play(0u));
+  float block[16]{};
+  mixer.render_interleaved_f32(block, 7u);
+  clock.advance(7u);
+  CHECK(!clock.finished() && block[0] > 0.09f && block[0] < 0.11f);
+  mixer.render_interleaved_f32(block, 1u);
+  clock.advance(1u);
+  CHECK(clock.finished() && visit_radio_tracks(4u, active + 1u, false, play) && active == 3u);
+  mixer.render_interleaved_f32(block, 8u);
+  clock.advance(8u);
+  CHECK(block[0] > 0.28f && block[0] < 0.32f && clock.finished());
+  CHECK(visit_radio_tracks(4u, active + 1u, false, play) && active == 0u && !clock.finished());
+  audio::MultiTitleVoDirector vo;
+  CHECK(vo.enqueue({.cue_id = "dj", .duration_s = 1.0}));
+  const auto inf = std::numeric_limits<double>::infinity();
+  for (const double dt : {std::numeric_limits<double>::quiet_NaN(), inf, -inf, -1.0, 0.0})
+    vo.step(bounded_audio_frame_dt(dt));
+  CHECK(vo.active_subtitle() && vo.active_subtitle()->remaining_s == 1.0);
+  vo.step(bounded_audio_frame_dt(1000.0));
+  CHECK(vo.active_subtitle() && vo.active_subtitle()->remaining_s == 0.75);
+}
+
 void test_fh2_radio_lst_parsing() {
   const std::string music_lst =
       "Z:\\Media\\Src\\Audio\\Radio\\music\\Blank.wav, quality=0, fsound_loop_off\r\n"
@@ -675,45 +717,24 @@ void test_fh2_radio_lst_parsing() {
       "Z:\\Media\\Src\\Audio\\Radio\\music\\paintshop\\HZ2_PaintShop_Phoenix_1901.wav, quality=0, fsound_loop_off\n";
   const auto tracks = audio::parse_fh2_radio_music_lst(music_lst);
   CHECK(tracks.size() == 9u);
-  if (tracks.size() == 9u) {
-    // Subsound 0 was Blank, so first playable track has exact 0-based FSB index 1.
-    CHECK(tracks[0].fsb_subsound_index == 1);
-    CHECK(tracks[0].station == "Festival Autoshow");
-    CHECK(tracks[0].artist == "Duke Dumont");
-    CHECK(tracks[0].title == "I Got U");
-    CHECK(tracks[1].fsb_subsound_index == 2);
-    CHECK(tracks[1].station == "Horizon Pulse");
-    CHECK(tracks[1].artist == "Chvrches");
-    CHECK(tracks[1].title == "The Mother We Share");
-    CHECK(tracks[2].fsb_subsound_index == 3);
-    CHECK(tracks[2].station == "Horizon Bass Arena");
-    CHECK(tracks[2].artist == "Eric Prydz");
-    CHECK(tracks[2].title == "Liberate");
-    // Subsound 4 was Blank -> r3 jumps cleanly to index 5.
-    CHECK(tracks[3].fsb_subsound_index == 5);
-    CHECK(tracks[3].station == "Horizon XS");
-    CHECK(tracks[3].artist == "The Clash");
-    CHECK(tracks[3].title == "Train In Vain");
-    CHECK(tracks[4].fsb_subsound_index == 6);
-    CHECK(tracks[4].station == "Hospital Records");
-    CHECK(tracks[4].artist == "London Elektricity");
-    CHECK(tracks[4].title == "Just One Second");
-    CHECK(tracks[5].fsb_subsound_index == 7);
-    CHECK(tracks[5].station == "Ninja Tune");
-    CHECK(tracks[5].artist == "DJ Shadow");
-    CHECK(tracks[5].title == "Six Days");
-    CHECK(tracks[6].fsb_subsound_index == 8);
-    CHECK(tracks[6].station == "Levante FM");
-    CHECK(tracks[6].artist == "Vivaldi");
-    CHECK(tracks[6].title == "Four Seasons Spring");
-    CHECK(tracks[7].fsb_subsound_index == 9);
-    CHECK(tracks[7].station == "Festival Pre-Race");
-    CHECK(tracks[7].artist == "M83");
-    CHECK(tracks[7].title == "Midnight City");
-    CHECK(tracks[8].fsb_subsound_index == 10);
-    CHECK(tracks[8].station == "Festival Paintshop");
-    CHECK(tracks[8].artist == "Phoenix");
-    CHECK(tracks[8].title == "1901");
+  constexpr std::tuple<int, std::string_view, std::string_view, std::string_view> expected[] = {
+      {1, "Festival Autoshow", "Duke Dumont", "I Got U"},
+      {2, "Horizon Pulse", "Chvrches", "The Mother We Share"},
+      {3, "Horizon Bass Arena", "Eric Prydz", "Liberate"},
+      {5, "Horizon XS", "The Clash", "Train In Vain"},
+      {6, "Hospital Records", "London Elektricity", "Just One Second"},
+      {7, "Ninja Tune", "DJ Shadow", "Six Days"},
+      {8, "Levante FM", "Vivaldi", "Four Seasons Spring"},
+      {9, "Festival Pre-Race", "M83", "Midnight City"},
+      {10, "Festival Paintshop", "Phoenix", "1901"},
+  };
+  if (tracks.size() == std::size(expected)) {
+    for (size_t i = 0; i < tracks.size(); ++i) {
+      const auto& [index, station, artist, title] = expected[i];
+      const auto& track = tracks[i];
+      CHECK(track.fsb_subsound_index == index && track.station == station && track.artist == artist &&
+            track.title == title);
+    }
   }
   const std::string vo_lst =
       "r1\\HZ2_VO_Stinger_HorizonPulse_01.wav, quality=0, fsound_loop_off\n"
@@ -723,15 +744,9 @@ void test_fh2_radio_lst_parsing() {
   const auto vo_cues = audio::parse_fh2_radio_vo_lst(vo_lst);
   CHECK(vo_cues.size() == 3u);
   if (vo_cues.size() == 3u) {
-    CHECK(vo_cues[0].fsb_subsound_index == 0);
-    CHECK(vo_cues[0].station == "Horizon Pulse");
-    CHECK(vo_cues[0].is_stinger);
-    CHECK(vo_cues[1].fsb_subsound_index == 2);
-    CHECK(vo_cues[1].station == "Horizon Bass Arena");
-    CHECK(vo_cues[1].is_stinger);
-    CHECK(vo_cues[2].fsb_subsound_index == 3);
-    CHECK(vo_cues[2].artist == "Ben");
-    CHECK(!vo_cues[2].is_stinger);
+    CHECK(vo_cues[0].fsb_subsound_index == 0 && vo_cues[0].station == "Horizon Pulse" && vo_cues[0].is_stinger);
+    CHECK(vo_cues[1].fsb_subsound_index == 2 && vo_cues[1].station == "Horizon Bass Arena" && vo_cues[1].is_stinger);
+    CHECK(vo_cues[2].fsb_subsound_index == 3 && vo_cues[2].artist == "Ben" && !vo_cues[2].is_stinger);
   }
 }
 void test_fh2_offroad_gravel_and_traffic_doppler() {
@@ -870,62 +885,45 @@ void test_fh2_engine_bank_signature_scoring() {
     }
     return best;
   };
-  const int integra_4n =
-      carview::score_fh2_engine_bank_candidate(kPrefix + "4N3_2ZZ_v2_Exh.fsb", "ACU_IntegraR_01", 4, 'N', false);
-  const int integra_12n = carview::score_fh2_engine_bank_candidate(kPrefix + "12N2_VanWallV12_EngAmb.fsb",
-                                                                   "ACU_IntegraR_01", 4, 'N', false);
-  const int integra_traffic = carview::score_fh2_engine_bank_candidate(kPrefix + "Traffic_4N3_2ZZ_v2_Exh.fsb",
-                                                                       "ACU_IntegraR_01", 4, 'N', false);
+  auto score = [&](const char* bank, const char* car, int cyl, char asp, bool rotary = false) {
+    return carview::score_fh2_engine_bank_candidate(kPrefix + bank, car, cyl, asp, rotary);
+  };
+  const int integra_4n = score("4N3_2ZZ_v2_Exh.fsb", "ACU_IntegraR_01", 4, 'N');
+  const int integra_12n = score("12N2_VanWallV12_EngAmb.fsb", "ACU_IntegraR_01", 4, 'N');
+  const int integra_traffic = score("Traffic_4N3_2ZZ_v2_Exh.fsb", "ACU_IntegraR_01", 4, 'N');
   CHECK(integra_4n > integra_12n + 500);
   CHECK(integra_4n >= integra_traffic + 400);
   CHECK(best_bank("ACU_IntegraR_01", 4, 'N', false) == kPrefix + "4N3_2ZZ_v2_Exh.fsb");
-  const int f40_8t =
-      carview::score_fh2_engine_bank_candidate(kPrefix + "8T3_SR9_Exh.fsb", "FER_F40_87", 8, 'T', false);
-  const int f40_8n =
-      carview::score_fh2_engine_bank_candidate(kPrefix + "8N2_430Scud_Exh.fsb", "FER_F40_87", 8, 'T', false);
-  const int f40_12n =
-      carview::score_fh2_engine_bank_candidate(kPrefix + "12N2_VanWallV12_EngAmb.fsb", "FER_F40_87", 8, 'T', false);
+  const int f40_8t = score("8T3_SR9_Exh.fsb", "FER_F40_87", 8, 'T');
+  const int f40_8n = score("8N2_430Scud_Exh.fsb", "FER_F40_87", 8, 'T');
+  const int f40_12n = score("12N2_VanWallV12_EngAmb.fsb", "FER_F40_87", 8, 'T');
   CHECK(f40_8t > f40_8n);
   CHECK(f40_8n > f40_12n);
   CHECK(best_bank("FER_F40_87", 8, 'T', false) == kPrefix + "8T3_SR9_Exh.fsb");
-  const int huracan_10n =
-      carview::score_fh2_engine_bank_candidate(kPrefix + "10N3_ViperGTS_EngAmb.fsb", "LAM_Huracan_14", 10, 'N', false);
-  const int huracan_12n = carview::score_fh2_engine_bank_candidate(kPrefix + "12N2_VanWallV12_EngAmb.fsb",
-                                                                   "LAM_Huracan_14", 10, 'N', false);
+  const int huracan_10n = score("10N3_ViperGTS_EngAmb.fsb", "LAM_Huracan_14", 10, 'N');
+  const int huracan_12n = score("12N2_VanWallV12_EngAmb.fsb", "LAM_Huracan_14", 10, 'N');
   CHECK(huracan_10n > huracan_12n + 500);
-  const std::string huracan_best = best_bank("LAM_Huracan_14", 10, 'N', false);
-  CHECK(huracan_best.find("/10N") != std::string::npos);
-  const int m5_e60 =
-      carview::score_fh2_engine_bank_candidate(kPrefix + "10N3_E60M5_EngAmb.fsb", "BMW_E60M5", 10, 'N', false);
-  const int m5_viper =
-      carview::score_fh2_engine_bank_candidate(kPrefix + "10N3_ViperGTS_EngAmb.fsb", "BMW_E60M5", 10, 'N', false);
+  CHECK(best_bank("LAM_Huracan_14", 10, 'N', false).find("/10N") != std::string::npos);
+  const int m5_e60 = score("10N3_E60M5_EngAmb.fsb", "BMW_E60M5", 10, 'N');
+  const int m5_viper = score("10N3_ViperGTS_EngAmb.fsb", "BMW_E60M5", 10, 'N');
   CHECK(m5_e60 > m5_viper);
   CHECK(best_bank("CHE_Corvette_60_slod", 8, 'N', false) == kPrefix + "8N2_Corvette_Exh.fsb");
   CHECK(best_bank("BMW_E60M5", 10, 'N', false) == kPrefix + "10N3_E60M5_EngAmb.fsb");
-  const int enzo_match =
-      carview::score_fh2_engine_bank_candidate(kPrefix + "12N2_Enzo_Exh.fsb", "FER_Enzo_02", 12, 'N', false);
-  const int enzo_vanwall =
-      carview::score_fh2_engine_bank_candidate(kPrefix + "12N2_VanWallV12_EngAmb.fsb", "FER_Enzo_02", 12, 'N', false);
-  const int enzo_db7 =
-      carview::score_fh2_engine_bank_candidate(kPrefix + "12N3_DB7LB2_Int.fsb", "FER_Enzo_02", 12, 'N', false);
+  const int enzo_match = score("12N2_Enzo_Exh.fsb", "FER_Enzo_02", 12, 'N');
+  const int enzo_vanwall = score("12N2_VanWallV12_EngAmb.fsb", "FER_Enzo_02", 12, 'N');
+  const int enzo_db7 = score("12N3_DB7LB2_Int.fsb", "FER_Enzo_02", 12, 'N');
   CHECK(enzo_match > enzo_vanwall && enzo_match > enzo_db7);
   CHECK(carview::score_fh2_engine_bank_candidate(kPrefix + "12N2_F365_Exh.fsb", "FER_Enzo_02", 12, 'N', false) >
         enzo_db7);
-  const int rx7_rotary =
-      carview::score_fh2_engine_bank_candidate(kPrefix + "2RN3_FBRX7_EngAmb.fsb", "MAZ_RX7_97", 2, 'N', true);
-  const int rx7_4n =
-      carview::score_fh2_engine_bank_candidate(kPrefix + "4N3_2ZZ_v2_Exh.fsb", "MAZ_RX7_97", 2, 'N', true);
+  const int rx7_rotary = score("2RN3_FBRX7_EngAmb.fsb", "MAZ_RX7_97", 2, 'N', true);
+  const int rx7_4n = score("4N3_2ZZ_v2_Exh.fsb", "MAZ_RX7_97", 2, 'N', true);
   CHECK(rx7_rotary > rx7_4n + 800);
   CHECK(best_bank("MAZ_RX7_97", 2, 'N', true) == kPrefix + "2RN3_FBRX7_EngAmb.fsb");
   CHECK(best_bank("FOR_GT_05", 8, 'S', false) == kPrefix + "8S2_LS2_EngAmb.fsb");
-  const int s_engamb =
-      carview::score_fh2_engine_bank_candidate(kPrefix + "8N2_Test_EngAmb.fsb", "GEN_Car_01", 8, 'N', false);
-  const int s_exh =
-      carview::score_fh2_engine_bank_candidate(kPrefix + "8N2_Test_Exh.fsb", "GEN_Car_01", 8, 'N', false);
-  const int s_int =
-      carview::score_fh2_engine_bank_candidate(kPrefix + "8N2_Test_Int.fsb", "GEN_Car_01", 8, 'N', false);
-  const int s_traffic =
-      carview::score_fh2_engine_bank_candidate(kPrefix + "Traffic_8N2_Test_EngAmb.fsb", "GEN_Car_01", 8, 'N', false);
+  const int s_engamb = score("8N2_Test_EngAmb.fsb", "GEN_Car_01", 8, 'N');
+  const int s_exh = score("8N2_Test_Exh.fsb", "GEN_Car_01", 8, 'N');
+  const int s_int = score("8N2_Test_Int.fsb", "GEN_Car_01", 8, 'N');
+  const int s_traffic = score("Traffic_8N2_Test_EngAmb.fsb", "GEN_Car_01", 8, 'N');
   CHECK(s_engamb > s_exh);
   CHECK(s_exh > s_int);
   CHECK(s_int > s_traffic);
@@ -994,6 +992,7 @@ int main() {
   test_engine_sample_bank_lock_free_hotswap();
   test_engine_bank_gearshift_turbo_and_tyre_samples();
   test_render_wav_capture();
+  test_vfs_radio_rollover_and_frame_dt();
   test_fh2_radio_lst_parsing();
   test_fh2_offroad_gravel_and_traffic_doppler();
   test_fh2_engine_bank_signature_scoring();

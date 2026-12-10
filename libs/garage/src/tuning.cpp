@@ -1,9 +1,11 @@
 #include "garage/tuning.h"
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <cstdio>
-#include <cstdlib>
+#include <limits>
+#include <locale>
 #include <sstream>
 
 namespace garage {
@@ -250,7 +252,7 @@ bool set_tune_slider_impl(drive::CarTune& tune, const cars::CarPhysics& car, con
       def = &s;
       break;
     }
-  if (!def || !def->unlocked) return false;
+  if (!def || !def->unlocked || !std::isfinite(value)) return false;
   const double v = std::clamp(value, def->min_val, def->max_val);
   const double u = inv_lerp(def->min_val, def->max_val, v);
   const double tp_inv = (mode == UnitMode::kMetric) ? (1.0 / kPsiToBar) : 1.0;
@@ -260,8 +262,15 @@ bool set_tune_slider_impl(drive::CarTune& tune, const cars::CarPhysics& car, con
   if (key == "Tuning_finalDriveRatio") { tune.final_drive = v; return true; }
   static const char* kGearKeys[8] = {"Tuning_firstGear",  "Tuning_secondGear", "Tuning_thirdGear",  "Tuning_fourthGear",
                                      "Tuning_fifthGear",  "Tuning_sixthGear",  "Tuning_seventhGear", "Tuning_eighthGear"};
-  for (size_t i = 0; i < 8; ++i)
-    if (key == kGearKeys[i]) { tune.gears[i] = v; return true; }
+  for (size_t i = 0; i < 8; ++i) {
+    if (key != kGearKeys[i]) continue;
+    for (const auto& neighbor : sliders) {
+      if (i > 0 && neighbor.key == kGearKeys[i - 1] && v >= neighbor.value) return false;
+      if (i + 1 < 8 && neighbor.key == kGearKeys[i + 1] && v <= neighbor.value) return false;
+    }
+    tune.gears[i] = v;
+    return true;
+  }
   if (key == "Tuning_frontCamber") { tune.front_camber_deg = v; return true; }
   if (key == "Tuning_rearCamber") { tune.rear_camber_deg = v; return true; }
   if (key == "Tuning_frontToe") { tune.front_toe_deg = v; return true; }
@@ -391,9 +400,10 @@ void reset_tune_category(drive::CarTune& tune, TuneCategory category) {
 
 std::string tune_to_tokens(const drive::CarTune& t) {
   std::ostringstream o;
-  o.precision(6);
+  o.imbue(std::locale::classic());
+  o.precision(std::numeric_limits<double>::max_digits10);
   auto emit = [&](const char* k, double v, bool active) {
-    if (!active) return;
+    if (!active || !std::isfinite(v)) return;
     if (o.tellp() > 0) o << " ";
     o << k << "=" << v;
   };
@@ -435,39 +445,126 @@ bool parse_tune_token(const std::string& kv, drive::CarTune& t) {
   if (eq == std::string::npos) return false;
   const std::string key = kv.substr(0, eq);
   if (key.rfind("Tuning_", 0) != 0) return false;
-  const double v = std::strtod(kv.c_str() + eq + 1, nullptr);
-  if (key == "Tuning_frontTirePressure") { t.front_tire_pressure_psi = v; return true; }
-  if (key == "Tuning_rearTirePressure") { t.rear_tire_pressure_psi = v; return true; }
-  if (key == "Tuning_finalDriveRatio") { t.final_drive = v; return true; }
-  static const char* kGearKeys[8] = {"Tuning_firstGear",  "Tuning_secondGear", "Tuning_thirdGear",  "Tuning_fourthGear",
-                                     "Tuning_fifthGear",  "Tuning_sixthGear",  "Tuning_seventhGear", "Tuning_eighthGear"};
-  for (size_t i = 0; i < 8; ++i)
-    if (key == kGearKeys[i]) { t.gears[i] = v; return true; }
-  if (key == "Tuning_frontCamber") { t.front_camber_deg = v; return true; }
-  if (key == "Tuning_rearCamber") { t.rear_camber_deg = v; return true; }
-  if (key == "Tuning_frontToe") { t.front_toe_deg = v; return true; }
-  if (key == "Tuning_rearToe") { t.rear_toe_deg = v; return true; }
-  if (key == "Tuning_frontCaster") { t.front_caster_deg = v; return true; }
-  if (key == "Tuning_frontSwaybar") { t.front_arb = v; return true; }
-  if (key == "Tuning_rearSwaybar") { t.rear_arb = v; return true; }
-  if (key == "Tuning_frontSpring") { t.front_spring = v; return true; }
-  if (key == "Tuning_rearSpring") { t.rear_spring = v; return true; }
-  if (key == "Tuning_frontRideHeight") { t.front_ride_height = v; return true; }
-  if (key == "Tuning_rearRideHeight") { t.rear_ride_height = v; return true; }
-  if (key == "Tuning_frontDampingStiffness") { t.front_rebound = v; return true; }
-  if (key == "Tuning_rearDampingStiffness") { t.rear_rebound = v; return true; }
-  if (key == "Tuning_frontBumpRatio") { t.front_bump = v; return true; }
-  if (key == "Tuning_rearBumpRatio") { t.rear_bump = v; return true; }
-  if (key == "Tuning_frontDownforce") { t.front_downforce = v; return true; }
-  if (key == "Tuning_rearDownforce") { t.rear_downforce = v; return true; }
-  if (key == "Tuning_brakeBalance") { t.brake_balance = v; return true; }
-  if (key == "Tuning_brakePressure") { t.brake_pressure = v; return true; }
-  if (key == "Tuning_frontAccel") { t.front_diff_accel = v; return true; }
-  if (key == "Tuning_frontDecel") { t.front_diff_decel = v; return true; }
-  if (key == "Tuning_rearAccel") { t.rear_diff_accel = v; return true; }
-  if (key == "Tuning_rearDecel") { t.rear_diff_decel = v; return true; }
-  if (key == "Tuning_centerTorque") { t.center_diff_split = v; return true; }
+  const char* first = kv.data() + eq + 1;
+  const char* last = kv.data() + kv.size();
+  if (first != last && *first == '+') {
+    ++first;
+    if (first != last && *first == '-') return false;
+  }
+  double v = 0.0;
+  const auto result = std::from_chars(first, last, v);
+  if (result.ec != std::errc{} || result.ptr != last || !std::isfinite(v)) return false;
+  const drive::CarTune stock{};
+  const auto bounded = [v](double low, double high, double fallback) {
+    if ((fallback == -1.0 && v < 0.0) || (fallback == -100.0 && v <= -90.0)) return fallback;
+    return std::clamp(v, low, high);
+  };
+  static constexpr const char* kGearKeys[] = {"Tuning_firstGear",   "Tuning_secondGear", "Tuning_thirdGear",
+                                              "Tuning_fourthGear",  "Tuning_fifthGear",  "Tuning_sixthGear",
+                                              "Tuning_seventhGear", "Tuning_eighthGear"};
+  for (size_t i = 0; i < t.gears.size(); ++i) {
+    if (key != kGearKeys[i]) continue;
+    t.gears[i] = bounded(0.40, 6.0, stock.gears[i]);
+    return true;
+  }
+  using Tune = drive::CarTune;
+  static constexpr struct {
+    const char* key;
+    double Tune::* value;
+    double low = 0.0;
+    double high = 1.0;
+  } kSliders[] = {
+      {"Tuning_frontTirePressure", &Tune::front_tire_pressure_psi, 15.0, 55.0},
+      {"Tuning_rearTirePressure", &Tune::rear_tire_pressure_psi, 15.0, 55.0},
+      {"Tuning_finalDriveRatio", &Tune::final_drive, 1.5, 6.5},
+      {"Tuning_frontCamber", &Tune::front_camber_deg, -5.0, 5.0},
+      {"Tuning_rearCamber", &Tune::rear_camber_deg, -5.0, 5.0},
+      {"Tuning_frontToe", &Tune::front_toe_deg, -5.0, 5.0},
+      {"Tuning_rearToe", &Tune::rear_toe_deg, -5.0, 5.0},
+      {"Tuning_frontCaster", &Tune::front_caster_deg, 1.0, 7.0},
+      {"Tuning_frontSwaybar", &Tune::front_arb},
+      {"Tuning_rearSwaybar", &Tune::rear_arb},
+      {"Tuning_frontSpring", &Tune::front_spring},
+      {"Tuning_rearSpring", &Tune::rear_spring},
+      {"Tuning_frontRideHeight", &Tune::front_ride_height},
+      {"Tuning_rearRideHeight", &Tune::rear_ride_height},
+      {"Tuning_frontDampingStiffness", &Tune::front_rebound},
+      {"Tuning_rearDampingStiffness", &Tune::rear_rebound},
+      {"Tuning_frontBumpRatio", &Tune::front_bump},
+      {"Tuning_rearBumpRatio", &Tune::rear_bump},
+      {"Tuning_frontDownforce", &Tune::front_downforce},
+      {"Tuning_rearDownforce", &Tune::rear_downforce},
+      {"Tuning_brakeBalance", &Tune::brake_balance},
+      {"Tuning_brakePressure", &Tune::brake_pressure, 0.0, 2.0},
+      {"Tuning_frontAccel", &Tune::front_diff_accel},
+      {"Tuning_frontDecel", &Tune::front_diff_decel},
+      {"Tuning_rearAccel", &Tune::rear_diff_accel},
+      {"Tuning_rearDecel", &Tune::rear_diff_decel},
+      {"Tuning_centerTorque", &Tune::center_diff_split},
+  };
+  for (const auto& slider : kSliders) {
+    if (key != slider.key) continue;
+    t.*slider.value = bounded(slider.low, slider.high, stock.*slider.value);
+    return true;
+  }
   return false;
+}
+
+void sanitize_motorsport_tuning(drive::MotorsportTuning& tune, const drive::CarParams& stock) {
+  const drive::MotorsportTuning defaults{};
+  const auto clamp = [&](double drive::MotorsportTuning::* slider, double low, double high) {
+    double& value = tune.*slider;
+    value = std::isfinite(value) ? std::clamp(value, low, high) : defaults.*slider;
+  };
+  using Tune = drive::MotorsportTuning;
+  clamp(&Tune::tyre_psi_front, 15.0, 55.0);
+  clamp(&Tune::tyre_psi_rear, 15.0, 55.0);
+  clamp(&Tune::final_drive, 2.20, 6.10);
+  if (tune.final_drive == stock.final_drive) tune.final_drive = defaults.final_drive;
+  clamp(&Tune::camber_front_deg, -5.0, 5.0);
+  clamp(&Tune::camber_rear_deg, -5.0, 5.0);
+  clamp(&Tune::toe_front_deg, -5.0, 5.0);
+  clamp(&Tune::toe_rear_deg, -5.0, 5.0);
+  clamp(&Tune::caster_deg, 1.0, 7.0);
+  clamp(&Tune::arb_front, 1.0, 65.0);
+  clamp(&Tune::arb_rear, 1.0, 65.0);
+  clamp(&Tune::spring_front_n_per_mm, 25.0, 350.0);
+  clamp(&Tune::spring_rear_n_per_mm, 25.0, 350.0);
+  clamp(&Tune::ride_height_front_m, -0.06, 0.06);
+  clamp(&Tune::ride_height_rear_m, -0.06, 0.06);
+  clamp(&Tune::rebound_front, 1.0, 20.0);
+  clamp(&Tune::rebound_rear, 1.0, 20.0);
+  clamp(&Tune::bump_front, 1.0, 20.0);
+  clamp(&Tune::bump_rear, 1.0, 20.0);
+  clamp(&Tune::downforce_front_n, 0.0, 4500.0);
+  clamp(&Tune::downforce_rear_n, 0.0, 6000.0);
+  clamp(&Tune::brake_balance_front, 0.30, 0.75);
+  clamp(&Tune::brake_pressure_scale, 0.50, 2.00);
+  if (tune.diff_accel_front != defaults.diff_accel_front) clamp(&Tune::diff_accel_front, 0.0, 1.0);
+  if (tune.diff_decel_front != defaults.diff_decel_front) clamp(&Tune::diff_decel_front, 0.0, 1.0);
+  clamp(&Tune::diff_accel_rear, 0.0, 1.0);
+  clamp(&Tune::diff_decel_rear, 0.0, 1.0);
+  clamp(&Tune::diff_center_split, 0.0, 1.0);
+
+  double previous = std::numeric_limits<double>::infinity();
+  const auto count = stock.gears.empty() ? tune.gears.size() : std::min(stock.gears.size(), tune.gears.size());
+  for (size_t i = 0; i < tune.gears.size(); ++i) {
+    double& ratio = tune.gears[i];
+    ratio = std::isfinite(ratio) && ratio > 0.0 ? std::clamp(ratio, 0.45, 5.5) : defaults.gears[i];
+    if (i >= count) continue;
+    if (!stock.gears.empty() && ratio == stock.gears[i]) ratio = defaults.gears[i];
+    const bool unchanged = std::fabs(ratio - defaults.gears[i]) <= 1e-9;
+    const double effective = unchanged && !stock.gears.empty() ? stock.gears[i] : ratio;
+    if (stock.gears.empty() && effective == -1.0) {
+      previous = effective;
+      continue;
+    }
+    if (!std::isfinite(effective) || effective <= 0.0 || effective >= previous) {
+      tune.gears = defaults.gears;
+      return;
+    }
+    previous = effective;
+  }
 }
 
 }  // namespace garage

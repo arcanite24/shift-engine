@@ -190,7 +190,7 @@ class RewindBuffer {
                        uint64_t skill_chain_score = 0, int skill_chain_mult = 1,
                        double skill_chain_timer = 0.0, const RewindExtraState* extra = nullptr);
 
-  // Trigger eligibility (SPEC-REWIND section 2).
+  // Trigger eligibility (SPEC-REWIND section 2). A lone anchor needs a later live sample.
   bool can_trigger() const;
 
   // Enter rewind from active driving (SPEC-REWIND section 3).

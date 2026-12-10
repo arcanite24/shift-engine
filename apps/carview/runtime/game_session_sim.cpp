@@ -216,6 +216,46 @@ void apply_grid_hill_start_assist(const GameSession& s, drive::Input& in) {
   }
 }
 
+void restore_rewind_session(GameSession& s, const RewindWorldFrame& frame) {
+  s.sim_elapsed_sec = frame.sim_time_s;
+  s.sys.replay_dir.truncate_after(frame.sim_time_s);
+  s.sys.car_sim_damage = frame.session.damage;
+  if (!s.sys.racing_line || frame.session.race_state.racers.empty()) return;
+
+  s.sys.director.restore_snapshot(frame.session.race_state);
+  const size_t n = std::min(s.sys.brains.size(), frame.session.brains.size());
+  for (size_t i = 0; i < n; ++i) {
+    if (s.sys.brains[i]) s.sys.brains[i]->restore_snapshot(frame.session.brains[i]);
+  }
+}
+
+void record_rewind_and_replay(GameSession& s) {
+  auto& sys = s.sys;
+  if (s.showroom_mode || sys.vehicles.empty()) return;
+  if (sys.rewind_buf.frame_count() == 0) {
+    sys.rewind_buf.set_resume_handler([&s](const RewindWorldFrame& frame) { restore_rewind_session(s, frame); });
+    sys.replay_dir.set_rewind_buffer(sys.rewind_buf);
+  }
+
+  auto vehicles = s.snapshot_vehicles_vec();
+  sys.replay_dir.record_frame(s.vfx_time, vehicles);
+  RewindWorldFrame::SessionState session;
+  if (sys.rewind_buf.will_record(s.vfx_time)) {
+    session.damage = sys.car_sim_damage;
+    if (sys.racing_line) {
+      session.race_state = sys.director.capture_snapshot();
+      session.brains.reserve(sys.brains.size());
+      for (const auto& brain : sys.brains) {
+        session.brains.push_back(brain ? brain->capture_snapshot() : race::AiBrainSnapshot{});
+      }
+    }
+  }
+  const RewindAuxSnapshot aux = s.title->build_rewind_aux(s);
+  if (sys.rewind_buf.record(s.vfx_time, std::move(vehicles), sys.consumables, sys.pit_ctrls, aux, std::move(session))) {
+    s.title->record_rewind_sidecar(s, s.vfx_time);
+  }
+}
+
 }  // namespace
 
 void GameSession::update_field_fx(float dt_sec) {
@@ -297,15 +337,8 @@ void GameSession::step_field(bool interactive_player, const drive::Input& player
 
   title->step_extra_vehicles(*this, step_dt_f);
   vfx_time += drive::Vehicle::kStep;
+  sim_elapsed_sec = vfx_time;
   update_field_fx(step_dt_f);
-
-  if (!showroom_mode) {
-    const auto vcopy = snapshot_vehicles_vec();
-    const RewindAuxSnapshot aux = title->build_rewind_aux(*this);
-    sys.rewind_buf.record(vfx_time, vcopy, sys.consumables, sys.pit_ctrls, aux);
-    title->record_rewind_sidecar(*this, vfx_time);
-    sys.replay_dir.record_frame(vfx_time, vcopy);
-  }
 
   const size_t vfx_car_count = std::min(total_cars, size_t(8));
   for (size_t i = 0; i < vfx_car_count; ++i) emit_vehicle_skids_and_particles(*this, i);
@@ -335,6 +368,7 @@ void GameSession::step_field(bool interactive_player, const drive::Input& player
     }
   }
   title->post_step_field(*this, interactive_player, player_in, step_dt_f, car_contacts);
+  record_rewind_and_replay(*this);
   if (!showroom_mode && !sys.vehicles.empty() && !title->is_driving_input_blocked(*this)) {
     sys.drive_cam.step_substep(*sys.vehicles[0], sys.ground, drive::Vehicle::kStep);
     sys.drive_cam_stepped = true;

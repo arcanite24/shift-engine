@@ -59,6 +59,13 @@ void MultiCarRewindBuffer::set_max_frames(size_t max_frames) {
   while (frames_.size() > max_frames_) {
     frames_.pop_front();
   }
+  if (is_rewinding_or_preview()) {
+    const double oldest = frames_.front().sim_time_s;
+    scrub_time_s_ = std::max(scrub_time_s_, oldest);
+    step_start_time_s_ = std::max(step_start_time_s_, oldest);
+    step_target_time_s_ = std::max(step_target_time_s_, oldest);
+    evaluate_preview_at(scrub_time_s_);
+  }
 }
 
 void MultiCarRewindBuffer::reset() {
@@ -72,57 +79,61 @@ void MultiCarRewindBuffer::reset() {
   step_anim_duration_s_ = kStepAnimDurationS;
   step_seq_ = 0u;
   settle_timer_s_ = 0.0;
-  has_pre_rewind_snapshot_ = false;
-  pre_rewind_snapshot_ = RewindWorldFrame{};
+  live_frame_ = {};
   preview_vehicles_.clear();
   preview_consumables_.clear();
   preview_pits_.clear();
   preview_aux_ = RewindAuxSnapshot{};
 }
 
-void MultiCarRewindBuffer::record(double sim_time_s, const std::vector<drive::Vehicle>& vehicles,
+bool MultiCarRewindBuffer::will_record(double sim_time_s) const {
+  return !is_rewinding_or_preview() && std::isfinite(sim_time_s) &&
+         (frames_.empty() || sim_time_s - frames_.back().sim_time_s >= kSampleIntervalS - 1e-6);
+}
+
+bool MultiCarRewindBuffer::record(double sim_time_s, std::vector<drive::Vehicle> vehicles,
                                   const std::vector<drive::ConsumablesState>& consumables,
-                                  const std::vector<drive::PitStopController>& pits, const RewindAuxSnapshot& aux) {
-  if (is_rewinding_or_preview() || !std::isfinite(sim_time_s)) return;
-  if (!frames_.empty() && (sim_time_s - frames_.back().sim_time_s) < (kSampleIntervalS - 1e-6)) {
-    return;
+                                  const std::vector<drive::PitStopController>& pits, const RewindAuxSnapshot& aux,
+                                  RewindWorldFrame::SessionState session) {
+  if (is_rewinding_or_preview() || !std::isfinite(sim_time_s) || vehicles.empty() ||
+      (!frames_.empty() && sim_time_s < live_frame_.sim_time_s)) {
+    return false;
   }
 
-  RewindWorldFrame frame{};
-  frame.sim_time_s = sim_time_s;
-  frame.vehicles = vehicles;
-  frame.consumables = consumables;
-  frame.pit_controllers = pits;
-  frame.aux = aux;
-
+  // Cancel needs the latest physics step even when it falls between history samples.
+  live_frame_.sim_time_s = sim_time_s;
+  live_frame_.vehicles = std::move(vehicles);
+  live_frame_.consumables = consumables;
+  live_frame_.pit_controllers = pits;
+  live_frame_.aux = aux;
+  live_frame_.session = std::move(session);
+  scrub_time_s_ = sim_time_s;
+  if (!will_record(sim_time_s)) return false;
   if (frames_.size() >= max_frames_) {
     frames_.pop_front();
   }
-  frames_.push_back(std::move(frame));
-  scrub_time_s_ = sim_time_s;
+  frames_.push_back(live_frame_);
+  return true;
 }
 
 void MultiCarRewindBuffer::evaluate_preview_at(double t_s) {
-  if (frames_.empty()) return;
-  const double clamped_t = std::clamp(t_s, frames_.front().sim_time_s, frames_.back().sim_time_s);
+  if (frames_.empty() || !std::isfinite(t_s)) return;
+  const double clamped_t = std::clamp(t_s, frames_.front().sim_time_s, live_frame_.sim_time_s);
 
   auto it = std::lower_bound(frames_.begin(), frames_.end(), clamped_t,
                              [](const RewindWorldFrame& f, double t) { return f.sim_time_s < t; });
 
-  size_t idx_b = static_cast<size_t>(it - frames_.begin());
-  if (idx_b >= frames_.size()) idx_b = frames_.size() - 1;
-  const size_t idx_a = (idx_b > 0) ? (idx_b - 1) : 0;
-
-  const RewindWorldFrame& fa = frames_[idx_a];
-  const RewindWorldFrame& fb = frames_[idx_b];
+  const RewindWorldFrame& fa = it == frames_.begin() ? *it : *(it - 1);
+  const RewindWorldFrame& fb = it == frames_.end() ? live_frame_ : *it;
   const double seg_dt = fb.sim_time_s - fa.sim_time_s;
   const double alpha = (seg_dt > 1e-9) ? std::clamp((clamped_t - fa.sim_time_s) / seg_dt, 0.0, 1.0) : 0.0;
 
   preview_vehicles_ = (alpha < 0.5) ? fa.vehicles : fb.vehicles;
   const size_t shared_cars = std::min({preview_vehicles_.size(), fa.vehicles.size(), fb.vehicles.size()});
-  for (size_t i = 0; i < shared_cars; ++i) {
-    const drive::Vehicle::Pose blended = drive::Vehicle::blend(fa.vehicles[i].pose(), fb.vehicles[i].pose(), alpha);
-    preview_vehicles_[i].set_pose(blended);
+  if (alpha > 0.0 && alpha < 1.0) {
+    for (size_t i = 0; i < shared_cars; ++i) {
+      preview_vehicles_[i].set_pose(drive::Vehicle::blend(fa.vehicles[i].pose(), fb.vehicles[i].pose(), alpha));
+    }
   }
 
   preview_consumables_ = (alpha < 0.5) ? fa.consumables : fb.consumables;
@@ -136,12 +147,10 @@ void MultiCarRewindBuffer::evaluate_preview_at(double t_s) {
 }
 
 bool MultiCarRewindBuffer::begin_rewind() {
-  if (!can_rewind()) return false;
+  if (!can_rewind() || is_rewinding_or_preview()) return false;
   rewinding_ = true;
   flow_state_ = RewindFlowState::kInactive;
-  scrub_time_s_ = frames_.back().sim_time_s;
-  pre_rewind_snapshot_ = frames_.back();
-  has_pre_rewind_snapshot_ = true;
+  scrub_time_s_ = live_frame_.sim_time_s;
   evaluate_preview_at(scrub_time_s_);
   return true;
 }
@@ -157,9 +166,7 @@ bool MultiCarRewindBuffer::begin_rewind_step(double step_s, double anim_duration
   }
 
   if (flow_state_ == RewindFlowState::kInactive) {
-    pre_rewind_snapshot_ = frames_.back();
-    has_pre_rewind_snapshot_ = true;
-    scrub_time_s_ = frames_.back().sim_time_s;
+    scrub_time_s_ = live_frame_.sim_time_s;
   } else if (scrub_time_s_ <= frames_.front().sim_time_s + 1e-6) {
     // Already rewound to the oldest frame in history.
     return false;
@@ -185,10 +192,10 @@ bool MultiCarRewindBuffer::step_rewind_flow(double dt_s, std::vector<drive::Vehi
 
   const double clamped_dt = (std::isfinite(dt_s) && dt_s > 0.0) ? dt_s : 0.0;
   if (flow_state_ == RewindFlowState::kRewindingStep) {
-    step_anim_elapsed_s_ += clamped_dt;
+    step_anim_elapsed_s_ = std::min(step_anim_duration_s_, step_anim_elapsed_s_ + clamped_dt);
     const double raw_u = std::clamp(step_anim_elapsed_s_ / std::max(1e-4, step_anim_duration_s_), 0.0, 1.0);
     const double eased_u = raw_u * raw_u * (3.0 - 2.0 * raw_u);
-    scrub_time_s_ = lerp_d(step_start_time_s_, step_target_time_s_, eased_u);
+    scrub_time_s_ = std::lerp(step_start_time_s_, step_target_time_s_, eased_u);
     if (step_anim_elapsed_s_ >= step_anim_duration_s_ - 1e-9) {
       scrub_time_s_ = step_target_time_s_;
       flow_state_ = RewindFlowState::kPausedPreview;
@@ -225,23 +232,23 @@ void MultiCarRewindBuffer::resume_from_rewind(std::vector<drive::Vehicle>& vehic
                                               std::vector<drive::ConsumablesState>& consumables,
                                               std::vector<drive::PitStopController>& pits, double& out_sim_time_s,
                                               RewindAuxSnapshot* out_aux) {
+  if (!is_rewinding_or_preview() || frames_.empty()) return;
   rewinding_ = false;
   flow_state_ = RewindFlowState::kInactive;
-  has_pre_rewind_snapshot_ = false;
   settle_timer_s_ = 0.35;
-  if (frames_.empty()) return;
 
   // Pick exact snapshot at or immediately before scrub_time_s_.
   size_t idx = 0;
   for (size_t i = 0; i < frames_.size(); ++i) {
-    if (frames_[i].sim_time_s <= scrub_time_s_ + 1e-6) {
+    if (frames_[i].sim_time_s <= scrub_time_s_) {
       idx = i;
     } else {
       break;
     }
   }
 
-  const RewindWorldFrame& snap = frames_[idx];
+  live_frame_ = frames_[idx];
+  const RewindWorldFrame& snap = live_frame_;
   vehicles = snap.vehicles;
   consumables = snap.consumables;
   pits = snap.pit_controllers;
@@ -258,6 +265,7 @@ void MultiCarRewindBuffer::resume_from_rewind(std::vector<drive::Vehicle>& vehic
   if (idx + 1 < frames_.size()) {
     frames_.erase(frames_.begin() + static_cast<std::ptrdiff_t>(idx + 1), frames_.end());
   }
+  if (resume_handler_) resume_handler_(snap);
 }
 
 bool MultiCarRewindBuffer::confirm_resume(std::vector<drive::Vehicle>& vehicles,
@@ -284,12 +292,11 @@ void MultiCarRewindBuffer::cancel_rewind(std::vector<drive::Vehicle>& vehicles,
                                          std::vector<drive::ConsumablesState>& consumables,
                                          std::vector<drive::PitStopController>& pits, double& out_sim_time_s,
                                          RewindAuxSnapshot* out_aux) {
+  if (!is_rewinding_or_preview()) return;
   rewinding_ = false;
   flow_state_ = RewindFlowState::kInactive;
   settle_timer_s_ = 0.35;
-  if (frames_.empty() && !has_pre_rewind_snapshot_) return;
-
-  const RewindWorldFrame& latest = has_pre_rewind_snapshot_ ? pre_rewind_snapshot_ : frames_.back();
+  const RewindWorldFrame& latest = live_frame_;
   vehicles = latest.vehicles;
   consumables = latest.consumables;
   pits = latest.pit_controllers;
@@ -301,11 +308,10 @@ void MultiCarRewindBuffer::cancel_rewind(std::vector<drive::Vehicle>& vehicles,
   preview_consumables_ = latest.consumables;
   preview_pits_ = latest.pit_controllers;
   preview_aux_ = latest.aux;
-  has_pre_rewind_snapshot_ = false;
 }
 
 bool MultiCarRewindBuffer::cancel_rewind() {
-  if (!is_rewinding_or_preview() || (frames_.empty() && !has_pre_rewind_snapshot_)) return false;
+  if (!is_rewinding_or_preview()) return false;
   std::vector<drive::Vehicle> v;
   std::vector<drive::ConsumablesState> c;
   std::vector<drive::PitStopController> p;
@@ -317,7 +323,7 @@ bool MultiCarRewindBuffer::cancel_rewind() {
 
 float MultiCarRewindBuffer::scrub_progress_01() const {
   if (frames_.empty()) return 0.0f;
-  const double span = frames_.back().sim_time_s - frames_.front().sim_time_s;
+  const double span = live_frame_.sim_time_s - frames_.front().sim_time_s;
   if (span <= 1e-6) return 1.0f;
   return static_cast<float>(std::clamp((scrub_time_s_ - frames_.front().sim_time_s) / span, 0.0, 1.0));
 }

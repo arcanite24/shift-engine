@@ -182,12 +182,10 @@ class Fh2OpenWorldSession {
             int near_miss_delta = 0, bool off_road = false, bool skill_song_active = false,
             bool freeze_pose_tracking = false);
   void step(double dt, const Fh2VehicleInput& input, bool skill_song_active = false, bool freeze_pose_tracking = false);
-
   bool save(std::string* error = nullptr);
   Fh2SaveState export_save_state() const;
   const std::filesystem::path& state_root() const { return state_root_; }
   Fh2HudSummary hud_summary() const;
-
   // Opening sequence (FH2-21)
   void start_opening_sequence();
   bool select_starter_car(size_t idx, bool auto_start_road_trip = true);
@@ -208,16 +206,15 @@ class Fh2OpenWorldSession {
   Fh2OpeningSequence& opening() { return opening_; }
   const Fh2OpeningSequence& opening() const { return opening_; }
   const std::string& active_car_media() const { return active_car_media_; }
-
   // Fast & Furious standalone campaign (FH2-36)
   Fh2EditionKind edition() const { return edition_; }
   const std::vector<Fh2FnfCampaignEvent>& fnf_events() const { return fnf_events_; }
   bool complete_fnf_event(int idx);
   size_t fnf_completed_count() const;
   bool fnf_campaign_completed() const;
-
   // Mode triggers
   bool start_road_trip(int hub_idx);
+  size_t record_photo(const std::vector<int>& car_ids);
   bool start_bucket_list(int id);
   bool showcase_unlocked(int event_id) const;
   bool showcase_completed(int event_id) const { return completed_showcases_.contains(event_id); }
@@ -226,18 +223,15 @@ class Fh2OpenWorldSession {
   Fh2StagePayout complete_championship_stage(int player_place, const std::vector<int>& ai_places = {});
   bool advance_championship_stage();
   Fh2ChampionshipOutcome finalize_championship();
-
   bool start_head_to_head(uint32_t car_id = 0);
   bool enter_car_meet(std::string_view hub_key);
   void leave_car_meet();
   int64_t fast_travel_cost_cr() const;
   bool can_fast_travel(bool is_hub = false) const;
   bool fast_travel_to(const std::array<double, 3>& dest, bool is_hub = false, std::string* error = nullptr);
-
   const std::vector<freeroam::SpeedActivityEvent>& last_speed_events() const { return last_speed_events_; }
   const std::vector<freeroam::RoadDiscoveredEvent>& last_road_events() const { return last_road_events_; }
   bool cancel_active_speed_zone();
-
   // Subsystem accessors
   const Fh2Catalog& catalog() const { return catalog_; }
   Fh2NavigationSystem& navigation() { return navigation_; }
@@ -261,7 +255,6 @@ class Fh2OpenWorldSession {
   const garage::Garage& garage() const { return garage_; }
   std::map<int64_t, drive::MotorsportTuning>& car_tunes() { return car_tunes_; }
   const std::map<int64_t, drive::MotorsportTuning>& car_tunes() const { return car_tunes_; }
-
   bool initialized() const { return initialized_; }
   void set_external_traffic_host(bool enabled) noexcept { external_traffic_host_ = enabled; }
   bool external_traffic_host() const noexcept { return external_traffic_host_; }
@@ -273,7 +266,6 @@ class Fh2OpenWorldSession {
  private:
   void apply_save_state(const Fh2SaveState& state);
   void step_challenges(double dt, const Fh2VehicleInput& input);
-
   bool initialized_ = false;
   bool external_traffic_host_ = false;
   bool has_loaded_save_ = false;
@@ -284,6 +276,8 @@ class Fh2OpenWorldSession {
   float tod_hour_ = -1.0f;
   const shift::vfs::VirtualFileSystem* vfs_ = nullptr;
   std::filesystem::path state_root_;
+  std::set<int> photographed_cars_;
+  std::set<int64_t> completed_finales_;
 
   Fh2Catalog catalog_;
   Fh2NavigationSystem navigation_;

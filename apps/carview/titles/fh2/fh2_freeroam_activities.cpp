@@ -1,43 +1,34 @@
 #include "titles/fh2/fh2_freeroam_activities.h"
-
 #include <algorithm>
 #include <array>
-#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <memory>
-
 #include "freeroam/board_smash.h"
 #include "garage/garage.h"
+#include "photo_mode.h"
 #include "runtime/game_session.h"
+#include "runtime/open_world_traffic_host.h"
 #include "shift/catalog/pi_bands.h"
 #include "shift/core/string_utils.h"
 #include "titles/fh2/fh2_director.h"
 #include "titles/fh2/fh2_parity_hooks.h"
 #include "wave_d_physics_bridge.h"
-
 namespace carview {
 namespace {
-
 using shift::core::lower_ascii;
-
 std::string extract_trailing_digits(std::string_view id) {
-  std::string num;
-  for (size_t i = id.size(); i-- > 0;) {
-    if (std::isdigit(static_cast<unsigned char>(id[i])))
-      num.insert(num.begin(), id[i]);
-    else if (!num.empty())
-      break;
-  }
-  return num;
+  // Speed camera IDs can end in a non-numeric suffix.
+  const size_t end = id.find_last_of("0123456789");
+  if (end == std::string_view::npos) return {};
+  const size_t start = id.find_last_not_of("0123456789", end) + 1;
+  return std::string(id.substr(start, end - start + 1));
 }
-
 std::string strip_leading_zeros(std::string_view num) {
   size_t i = 0;
   while (i + 1u < num.size() && num[i] == '0') ++i;
   return std::string(num.substr(i));
 }
-
 const garage::Car* find_active_garage_car_const(const shift::games::fh2::Fh2OpenWorldSession& sess,
                                                 const shift::catalog::IRacingCatalog* cat,
                                                 std::string_view active_media) {
@@ -51,7 +42,6 @@ const garage::Car* find_active_garage_car_const(const shift::games::fh2::Fh2Open
   }
   return g.cars.empty() ? nullptr : &g.cars.front();
 }
-
 garage::Car* find_active_garage_car(shift::games::fh2::Fh2OpenWorldSession& sess,
                                     const shift::catalog::IRacingCatalog* cat, std::string_view active_media) {
   if (const garage::Car* c = find_active_garage_car_const(sess, cat, active_media)) {
@@ -60,9 +50,45 @@ garage::Car* find_active_garage_car(shift::games::fh2::Fh2OpenWorldSession& sess
   }
   return nullptr;
 }
-
 }  // namespace
-
+void Fh2SessionDirector::on_photo_captured(GameSession& s, const std::string&) {
+  if (!fh2_session_ || !s.catalog || s.sys.vehicles.empty() || s.showroom_mode) return;
+  const auto camera = s.sys.photo_mode.evaluate_pose();
+  float vp[16];
+  build_vulkan_camera_vp_with_up(camera.eye, camera.target, camera.up, camera.fovy_deg,
+                                 float(s.fb_w) / float(std::max(1u, s.fb_h)), camera.near_z, camera.far_z, vp);
+  std::vector<PromoCarCandidate> candidates;
+  const auto add = [&](std::string_view media, const drive::Vec3& p) {
+    if (const auto* car = s.catalog->find_car_by_media(media))
+      candidates.push_back({int(car->id), {}, {p.x, p.y, p.z}, 2.2, false});
+  };
+  const auto player_pos = s.sys.vehicles.front()->position();
+  add(s.car_stats.media_name, player_pos);
+  for (size_t i = 1; i < std::min(s.sys.vehicles.size(), s.car_media_names.size()); ++i)
+    add(s.car_media_names[i], s.sys.vehicles[i]->position());
+  std::vector<GpuCarPose> guests;
+  if (traffic_host_) {
+    const double tod = s.has_tod ? s.tod_clock.tod_sec : s.cfg->hour * 3600.0;
+    traffic_host_->append_gpu_poses(player_pos, tod, s.render_pose_alpha, guests);
+  }
+  if (h2h_.active() && h2h_.rival_vehicle())
+    guests.push_back({.position = h2h_.rival_vehicle()->position(), .asset_index = h2h_rival_asset_idx_});
+  for (const auto& guest : guests) {
+    for (const auto& [assets, media] : {std::pair{&traffic_asset_indices_, &traffic_asset_media_},
+                                        std::pair{&drivatar_asset_indices_, &drivatar_asset_media_}}) {
+      const size_t slot = size_t(std::ranges::find(*assets, guest.asset_index) - assets->begin());
+      if (slot < media->size()) add((*media)[slot], guest.position);
+    }
+  }
+  const auto visible =
+      HorizonPromoTracker{}.evaluate(vp, {camera.eye[0], camera.eye[1], camera.eye[2]}, candidates, false);
+  const size_t added = fh2_session_->record_photo(visible.visible_car_ids);
+  if (added == 0) return;
+  board_toast_title_ = "HORIZON PROMO: +" + std::to_string(added) + (added == 1 ? " NEW CAR" : " NEW CARS");
+  board_toast_detail_.clear();
+  board_toast_timer_ = 4.5f;
+  queue_async_save(s);
+}
 std::string localize_fh2_speed_camera_name(const GameSession& s, std::string_view raw_id, int scoreboard_id,
                                            bool is_zone, std::string_view fallback) {
   auto try_key = [&](const std::string& key) -> std::string {
@@ -94,7 +120,6 @@ std::string localize_fh2_speed_camera_name(const GameSession& s, std::string_vie
   }
   return is_zone ? "SPEED ZONE" : "SPEED TRAP";
 }
-
 void hide_fh2_smashed_bonus_boards(GameSession& s, const shift::games::fh2::Fh2OpenWorldSession& sess) {
   if (s.showroom_mode || !s.backend) return;
   const auto& boards = sess.catalog().bonus_boards;
@@ -110,7 +135,6 @@ void hide_fh2_smashed_bonus_boards(GameSession& s, const shift::games::fh2::Fh2O
     if (s.smash_world_loaded) s.smash_world.record_hidden_prop(bpos, 3.5f);
   }
 }
-
 bool handle_fh2_bonus_board_smash(GameSession& s, const shift::games::fh2::Fh2OpenWorldSession& sess, size_t board_idx,
                                   std::vector<BoardDebrisParticle>& board_debris, uint64_t& debris_rng_state,
                                   freeroam::SkillTracker& skill_chain, Fh2LiveAudioAdapter& audio_bridge,
@@ -152,7 +176,6 @@ bool handle_fh2_bonus_board_smash(GameSession& s, const shift::games::fh2::Fh2Op
   (void)skill_chain.award_custom("BonusBoard", "BONUS BOARD", 1000, 4, s.sim_elapsed_sec);
   return true;
 }
-
 void trigger_fh2_speed_activity_audio_and_flash(GameSession& s, const freeroam::SpeedActivityEvent& sev,
                                                 std::vector<Fh2SpeedTrapInstance>& speed_traps,
                                                 Fh2LiveAudioAdapter& audio_bridge) {
@@ -177,23 +200,19 @@ void trigger_fh2_speed_activity_audio_and_flash(GameSession& s, const freeroam::
     audio_bridge.trigger_freeroam_stinger(sev.is_new_pb ? St::kSpeedTrapPb : St::kSpeedTrapFlash);
   }
 }
-
 bool cancel_fh2_speed_zone_on_rewind(shift::games::fh2::Fh2OpenWorldSession* sess) {
   return sess ? sess->cancel_active_speed_zone() : false;
 }
-
 void drain_fh2_async_world_for_teleport(GameSession& s) {
   s.sys.gpu_host.shutdown_async_world_stream();
   s.sys.renderer.wait_idle();
 }
-
 double sample_fh2_safe_road_ground_y(const world::ICollisionWorld& col, double x, double z, double ref_y) {
   double hit_y = ref_y;
   if (!col.sample_height(x, z, hit_y) || !std::isfinite(hit_y)) return ref_y;
   if (std::fabs(ref_y) > 0.01 && std::fabs(hit_y - ref_y) > 4.0) return ref_y;
   return hit_y;
 }
-
 void finalize_fh2_teleport_camera_and_state(GameSession& s, shift::games::fh2::Fh2OpenWorldSession* sess,
                                             Fh2LiveAudioAdapter& audio_bridge, std::string_view hub_name,
                                             bool play_audio_cue) {
@@ -210,7 +229,6 @@ void finalize_fh2_teleport_camera_and_state(GameSession& s, shift::games::fh2::F
   }
   if (play_audio_cue) audio_bridge.trigger_freeroam_stinger(shift::games::fh2::Fh2FreeroamStinger::kFastTravel);
 }
-
 bool fh2_is_car_owned_in_garage(const shift::games::fh2::Fh2OpenWorldSession* sess,
                                 const shift::catalog::IRacingCatalog* cat, int64_t car_id) {
   if (!sess) return false;
@@ -221,7 +239,6 @@ bool fh2_is_car_owned_in_garage(const shift::games::fh2::Fh2OpenWorldSession* se
   }
   return false;
 }
-
 bool fh2_extract_saved_upgrades(const garage::Car& gcar, CarFittedUpgrades& out) {
   out = CarFittedUpgrades{};
   bool any = false;
@@ -240,7 +257,6 @@ bool fh2_extract_saved_upgrades(const garage::Car& gcar, CarFittedUpgrades& out)
   read_slot("ShellAspSwap", 0, out.fitted_aspiration_swap, true);
   return any;
 }
-
 void fh2_store_fitted_upgrades(const CarFittedUpgrades& fitted, int active_pi, std::string_view /*game_id*/,
                                garage::Car& gcar) {
   auto set_or_erase = [&](const std::string& k, int64_t v, int64_t min_keep) {
@@ -262,7 +278,6 @@ void fh2_store_fitted_upgrades(const CarFittedUpgrades& fitted, int active_pi, s
     gcar.class_id = shift::catalog::class_id_for_shown_pi(active_pi, bands);
   }
 }
-
 void sync_fh2_shell_persistence(GameSession& s, shift::games::fh2::Fh2OpenWorldSession& sess,
                                 const ShellStepResult& sres) {
   if ((sres.apply_custom_livery || sres.apply_livery) && !s.sys.car_paints.empty())
@@ -275,13 +290,11 @@ void sync_fh2_shell_persistence(GameSession& s, shift::games::fh2::Fh2OpenWorldS
   }
   sync_fh2_exit_state(s, sess);
 }
-
 void sync_fh2_exit_state(const GameSession& s, shift::games::fh2::Fh2OpenWorldSession& sess) {
   if (!s.car_stats.media_name.empty()) sess.set_active_car_media(s.car_stats.media_name);
   if (!s.current_hub_name.empty()) sess.set_active_hub(lower_ascii(s.current_hub_name));
   if (s.has_tod) sess.set_tod_hour(float(s.tod_clock.hour()));
 }
-
 void apply_fh2_saved_car_upgrades_and_tune(GameSession& s, const shift::games::fh2::Fh2SaveState& save,
                                            shift::games::fh2::Fh2RetailProfileMirror& retail_mirror) {
   const garage::Car* gcar = save.garage.find(save.garage.selected);
@@ -327,7 +340,6 @@ void apply_fh2_saved_car_upgrades_and_tune(GameSession& s, const shift::games::f
   apply_fh2_profile_upgrades(u, s.sys.base_params);
   retail_mirror.active_car_upgrades = u;
 }
-
 void hydrate_fh2_garage_to_shell(GameSession& s, shift::games::fh2::Fh2OpenWorldSession& sess) {
   if (!s.catalog) return;
   const auto& bands = shift::catalog::fh2_default_pi_class_bands();
@@ -341,7 +353,6 @@ void hydrate_fh2_garage_to_shell(GameSession& s, shift::games::fh2::Fh2OpenWorld
   }
   if (!s.car_stats.media_name.empty()) (void)s.sys.game_shell.set_active_car_by_media(s.car_stats.media_name);
 }
-
 void derive_fh2_audio_upgrades(const GameSession& s, const shift::games::fh2::Fh2OpenWorldSession* sess,
                                std::string_view media_name, shift::games::fh2::Fh2ActiveCarUpgrades& out) {
   out = {};
@@ -373,7 +384,6 @@ void derive_fh2_audio_upgrades(const GameSession& s, const shift::games::fh2::Fh
     break;
   }
 }
-
 void restore_fh2_car_paint_and_selection(GameSession& s, shift::games::fh2::Fh2OpenWorldSession& sess,
                                          std::string_view media_name) {
   const auto* cc = (s.catalog && !media_name.empty()) ? s.catalog->find_car_by_media(media_name) : nullptr;
@@ -399,9 +409,7 @@ void restore_fh2_car_paint_and_selection(GameSession& s, shift::games::fh2::Fh2O
   if (const auto tune_it = sess.car_tunes().find(gcar->id); tune_it != sess.car_tunes().end())
     s.sys.tuning = tune_it->second, s.sys.game_shell.set_tuning(s.sys.tuning);
 }
-
 namespace {
-
 struct Fh2PartsDbContext {
   struct CachedAutoPlan {
     std::string car_media;
@@ -420,7 +428,6 @@ struct Fh2PartsDbContext {
   garage::PiConfig pi_cfg = garage::synthetic_pi_config();
   std::vector<garage::ClassBand> bands;
   CachedAutoPlan cached{};
-
   bool ensure(const shift::vfs::VirtualFileSystem& vfs) {
     if (tried && vfs_key == &vfs && mounts == vfs.mount_count()) return db && db->is_open();
     vfs_key = &vfs, mounts = vfs.mount_count(), tried = true, cached.target_class = -1;
@@ -447,12 +454,10 @@ struct Fh2PartsDbContext {
     return true;
   }
 };
-
 Fh2PartsDbContext& fh2_parts_db_ctx() {
   static Fh2PartsDbContext ctx;
   return ctx;
 }
-
 int shell_cat_for_part_enum(int pe) {
   static constexpr int8_t kCat[42] = {
       13, 14, -1, -1, 3, 4, 9, 9, 5, 7,  -1, -1, 0,  0, 0, 0, 0, 0, 1, 8, 0,
@@ -460,7 +465,6 @@ int shell_cat_for_part_enum(int pe) {
   };
   return (pe >= 0 && pe < 42) ? int(kCat[pe]) : -1;
 }
-
 bool plan_with_parts_db(const GameSession& s, const shift::games::fh2::Fh2OpenWorldSession* sess,
                         Fh2PartsDbContext& ctx, int target_class_id, Fh2AutoUpgradePreview& out_prev,
                         CarFittedUpgrades& out_fitted, garage::AutoUpgradePlan* out_plan) {
@@ -508,7 +512,6 @@ bool plan_with_parts_db(const GameSession& s, const shift::games::fh2::Fh2OpenWo
   if (out_plan) *out_plan = std::move(plan);
   return true;
 }
-
 bool plan_session_auto_upgrade(const GameSession& s, const shift::games::fh2::Fh2OpenWorldSession* sess,
                                int target_class_id, Fh2AutoUpgradePreview& out_prev, CarFittedUpgrades& out_fitted,
                                garage::AutoUpgradePlan* out_plan = nullptr, bool* out_from_db = nullptr) {
@@ -555,7 +558,6 @@ bool plan_session_auto_upgrade(const GameSession& s, const shift::games::fh2::Fh
   if (out_from_db) *out_from_db = from_db;
   return true;
 }
-
 void swap_workshop_backend(GameSession& s, std::unique_ptr<world::OpenWorldBackend> ow, bool is_interior) {
   drain_fh2_async_world_for_teleport(s);
   world::AnimatedWorldSystem::clear_last_ground(nullptr);
@@ -566,7 +568,6 @@ void swap_workshop_backend(GameSession& s, std::unique_ptr<world::OpenWorldBacke
   s.skid_sys.clear();
   s.sys.gpu_host.set_showroom_interior(is_interior);
 }
-
 void upload_workshop_sky_and_world(GameSession& s, const world::WorldManifest& manifest, float hour,
                                    std::string& rerr) {
   s.sky_sample = s.sky_model->evaluate(hour);
@@ -575,9 +576,7 @@ void upload_workshop_sky_and_world(GameSession& s, const world::WorldManifest& m
   size_t ntris = 0, ntex = 0;
   (void)s.sys.gpu_host.upload_world(*s.backend, s.mat_profile, nullptr, s.vfs, ntris, ntex, rerr);
 }
-
 }  // namespace
-
 bool Fh2SessionDirector::enter_garage_workshop_bay(GameSession& s, bool is_paint_shop) {
   if (garage_flow_.is_in_workshop_bay() && garage_flow_.entered_workshop_paint == is_paint_shop) return true;
   if (!garage_flow_.in_workshop_bay) {
@@ -615,7 +614,6 @@ bool Fh2SessionDirector::enter_garage_workshop_bay(GameSession& s, bool is_paint
   garage_flow_.entered_workshop_paint = is_paint_shop;
   return true;
 }
-
 void Fh2SessionDirector::exit_garage_workshop_bay(GameSession& s) {
   if (!garage_flow_.in_workshop_bay) return;
   auto ow = std::make_unique<world::OpenWorldBackend>();
@@ -655,13 +653,11 @@ void Fh2SessionDirector::exit_garage_workshop_bay(GameSession& s) {
   sync_ocean_and_post_zone(s, false);
   garage_flow_.in_workshop_bay = garage_flow_.entered_workshop_paint = false;
 }
-
 bool Fh2SessionDirector::preview_auto_upgrade_class(const GameSession& s, int target_class_id,
                                                     Fh2AutoUpgradePreview& out) const {
   CarFittedUpgrades unused{};
   return plan_session_auto_upgrade(s, fh2_session_.get(), target_class_id, out, unused);
 }
-
 bool Fh2SessionDirector::apply_auto_upgrade_class(GameSession& s, int target_class_id) {
   Fh2AutoUpgradePreview prev{};
   CarFittedUpgrades fitted{};
@@ -721,7 +717,6 @@ bool Fh2SessionDirector::apply_auto_upgrade_class(GameSession& s, int target_cla
   }
   return true;
 }
-
 void Fh2SessionDirector::apply_garage_paint_color(GameSession& s, const std::array<float, 3>& rgb, int finish_tab,
                                                   bool save) {
   s.sys.gpu_host.clear_car_livery(s.player_asset_idx), s.has_livery_base_paint = false;
@@ -740,5 +735,4 @@ void Fh2SessionDirector::apply_garage_paint_color(GameSession& s, const std::arr
   }
   audio_bridge_.trigger_freeroam_stinger(shift::games::fh2::Fh2FreeroamStinger::kPerkUnlock);
 }
-
 }  // namespace carview

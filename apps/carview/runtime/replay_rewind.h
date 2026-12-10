@@ -11,11 +11,12 @@
 #include <functional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "drive/motorsport_sim.h"
 #include "drive/vehicle.h"
-#include "race/racing_line_provider.h"
+#include "race/race_director.h"
 #include "runtime/camera_rig.h"
 #include "runtime/driving_assists.h"
 
@@ -36,7 +37,7 @@ struct RewindAuxSnapshot {
   bool clean_lap = true;
   std::vector<uint8_t> race_state_bytes;
 
-  // Skill chain state (FH2 open-world freeroam)
+  // Freeroam skill chain state
   double skill_chain_points = 0.0;
   double skill_chain_multiplier = 1.0;
   double skill_chain_timer_s = 0.0;
@@ -69,6 +70,11 @@ struct RewindWorldFrame {
   std::vector<drive::ConsumablesState> consumables;
   std::vector<drive::PitStopController> pit_controllers;
   RewindAuxSnapshot aux{};
+  struct SessionState {
+    race::RaceDirectorSnapshot race_state;
+    std::vector<race::AiBrainSnapshot> brains;
+    std::vector<drive::Vehicle::DamageMods> damage;
+  } session;
 };
 
 class MultiCarRewindBuffer {
@@ -86,9 +92,16 @@ class MultiCarRewindBuffer {
 
   void reset();
 
-  void record(double sim_time_s, const std::vector<drive::Vehicle>& vehicles,
+  bool will_record(double sim_time_s) const;
+  // Every live call updates the Cancel state. The return value reports a new history sample.
+  bool record(double sim_time_s, std::vector<drive::Vehicle> vehicles,
               const std::vector<drive::ConsumablesState>& consumables,
-              const std::vector<drive::PitStopController>& pits, const RewindAuxSnapshot& aux = {});
+              const std::vector<drive::PitStopController>& pits, const RewindAuxSnapshot& aux = {},
+              RewindWorldFrame::SessionState session = {});
+
+  void set_resume_handler(std::function<void(const RewindWorldFrame&)> handler) {
+    resume_handler_ = std::move(handler);
+  }
 
   bool can_rewind() const { return frames_.size() >= 2; }
   bool is_rewinding() const { return rewinding_; }
@@ -114,7 +127,7 @@ class MultiCarRewindBuffer {
 
   // Forza step-back Rewind state machine:
   //   Y -> begin_rewind_step(4.0) -> kRewindingStep (~0.65 s smooth reverse) -> kPausedPreview
-  //   Y (in kPausedPreview) -> steps back another ~4.0 s chunk up to full buffer history
+  //   Further (in kPausedPreview) -> steps back another chunk up to full buffer history
   //   A -> confirm_resume(...) -> commits snapshot, truncates future frames -> kInactive
   //   B -> cancel_rewind(...) -> restores pre-rewind live snapshot -> kInactive
   bool begin_rewind_step(double step_s = kDefaultStepBackS, double anim_duration_s = kStepAnimDurationS);
@@ -138,6 +151,7 @@ class MultiCarRewindBuffer {
   size_t frame_count() const { return frames_.size(); }
   double oldest_time_s() const { return frames_.empty() ? 0.0 : frames_.front().sim_time_s; }
   double newest_time_s() const { return frames_.empty() ? 0.0 : frames_.back().sim_time_s; }
+  double live_time_s() const { return frames_.empty() ? 0.0 : live_frame_.sim_time_s; }
   double current_scrub_time_s() const { return scrub_time_s_; }
   float scrub_progress_01() const;
   float rewind_progress_01() const { return scrub_progress_01(); }
@@ -158,8 +172,8 @@ class MultiCarRewindBuffer {
   uint32_t step_seq_ = 0u;
   double settle_timer_s_ = 0.0;
 
-  bool has_pre_rewind_snapshot_ = false;
-  RewindWorldFrame pre_rewind_snapshot_{};
+  RewindWorldFrame live_frame_{};
+  std::function<void(const RewindWorldFrame&)> resume_handler_;
   std::vector<drive::Vehicle> preview_vehicles_;
   std::vector<drive::ConsumablesState> preview_consumables_;
   std::vector<drive::PitStopController> preview_pits_;
@@ -226,6 +240,8 @@ class MultiGameReplayDirector {
 
   void record_frame(double time_s, const std::vector<ReplayCarPose>& cars);
   void record_frame(double time_s, const std::vector<drive::Vehicle>& vehicles);
+  void truncate_after(double time_s);
+  void set_rewind_buffer(const MultiCarRewindBuffer& rewind) { rewind_ = &rewind; }
 
   bool enter_replay();
   void exit_replay();
@@ -265,6 +281,7 @@ class MultiGameReplayDirector {
  private:
   std::deque<ReplayFrame> frames_;
   std::vector<TracksideCameraPod> tv_pods_;
+  const MultiCarRewindBuffer* rewind_ = nullptr;
   float lap_length_m_ = 0.0f;
 
   bool active_ = false;

@@ -4,26 +4,66 @@
 // live engines (e.g. FH2), FMV stereo PCM, and WAV tap capture.
 #pragma once
 
-#include <SDL3/SDL.h>
-
+#include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <filesystem>
 #include <functional>
 #include <memory>
-#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
 
-#include "audio/engine_bank_scorer.h"
+#include "engine_bank_scorer.h"
+
+#ifndef SHIFT_VFS_AUDIO_PLAYBACK_ONLY
+#include <SDL3/SDL.h>
+
 #include "audio/fsb4.h"
 #include "audio/live_multi_title_mixer.h"
-#include "audio/multi_title_audio.h"
 #include "audio/pcm_tap_clock.h"
 #include "shift/vfs/vfs.h"
+#endif
 
 namespace carview {
 
+namespace detail {
+
+inline double bounded_audio_frame_dt(double dt) {
+  return std::isfinite(dt) && dt > 0.0 ? std::min(dt, 0.25) : 0.0;
+}
+
+template <typename TryTrack>
+bool visit_radio_tracks(size_t count, size_t first, bool reverse, TryTrack try_track) {
+  for (size_t offset = 0; offset < count; ++offset) {
+    const size_t i = (first + (reverse ? count - offset : offset)) % count;
+    if (try_track(i)) return true;
+  }
+  return false;
+}
+
+// Reset alongside the PCM swap, with the SDL callback excluded.
+class RadioPlaybackClock {
+ public:
+  void reset(size_t source_frames, int source_rate, int output_rate) {
+    const size_t frames =
+        source_rate > 0 ? static_cast<size_t>(std::ceil(double(source_frames) * output_rate / source_rate)) : 0u;
+    remaining_.store(frames, std::memory_order_relaxed);
+  }
+  void advance(size_t frames) {
+    const size_t remaining = remaining_.load(std::memory_order_relaxed);
+    remaining_.store(remaining - std::min(remaining, frames), std::memory_order_relaxed);
+  }
+  bool finished() const { return remaining_.load(std::memory_order_relaxed) == 0u; }
+
+ private:
+  std::atomic<size_t> remaining_{0u};
+};
+
+}  // namespace detail
+
+// The mixer test target links shift_audio without SDL or the VFS.
+#ifndef SHIFT_VFS_AUDIO_PLAYBACK_ONLY
 class VfsAudioHost {
  public:
   static constexpr int kSampleRate = 48000;
@@ -114,6 +154,8 @@ class VfsAudioHost {
   void discover_loose_xma_tracks(const shift::vfs::VirtualFileSystem& vfs);
   void discover_radio_bank_tracks(const shift::vfs::VirtualFileSystem& vfs);
   void activate_track(size_t index);
+  void play_station_from(size_t first, bool reverse = false);
+  bool publish_radio_pcm(const DiscoveredTrack* track, std::string_view station);
   void ensure_track_decoded(DiscoveredTrack& track);
   bool ensure_radio_fsb_headers_loaded(std::string_view fsb_vpath);
   void enqueue_station_switch_vo(std::string_view station);
@@ -135,6 +177,8 @@ class VfsAudioHost {
   size_t current_track_index_ = 0;
   size_t current_station_index_ = 0;
   bool radio_off_ = false;
+  bool radio_track_active_ = false;
+  detail::RadioPlaybackClock radio_clock_;
 
   int prev_gear_ = 1;
   double prev_collision_ = 0.0;
@@ -161,5 +205,6 @@ class VfsAudioHost {
   RadioPcmObserverFn radio_pcm_observer_;
   std::function<void(uint32_t)> radio_vo_observer_;
 };
+#endif
 
 }  // namespace carview

@@ -406,6 +406,7 @@ void render_interactive_frame(GameSession& s, const MultiGameControlActions& act
       char fname[128];
       std::snprintf(fname, sizeof(fname), "shift_photo_%03u.png", ++photo_seq);
       if (stbi_write_png(fname, int(rw), int(rh), 4, prgba.data(), int(rw * 4u))) {
+        if (s.title) s.title->on_photo_captured(s, fname);
         std::printf("[%s] photo-wrote %s (%ux%u, preset=%s)\n", s.badge.c_str(), fname, rw, rh,
                     photo_filter_preset_name(s.sys.photo_mode.settings().preset));
       }

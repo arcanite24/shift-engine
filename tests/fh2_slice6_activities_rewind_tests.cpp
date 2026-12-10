@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -90,6 +91,184 @@ void test_rewind_buffer_step_seq_and_settle() {
   CHECK(buf.begin_rewind_step(2.0, 0.2));
   CHECK(buf.cancel_rewind());
   CHECK(buf.is_settling());
+}
+
+void check_vehicle_state(const drive::Vehicle& actual, const drive::Vehicle& expected) {
+  const auto a = actual.pose();
+  const auto e = expected.pose();
+  CHECK(a.pos.x == e.pos.x && a.pos.y == e.pos.y && a.pos.z == e.pos.z);
+  CHECK(a.vel.x == e.vel.x && a.vel.y == e.vel.y && a.vel.z == e.vel.z);
+  CHECK(a.ang.x == e.ang.x && a.ang.y == e.ang.y && a.ang.z == e.ang.z);
+  CHECK(a.rot.x == e.rot.x && a.rot.y == e.rot.y && a.rot.z == e.rot.z && a.rot.w == e.rot.w);
+  CHECK(actual.time() == expected.time());
+  CHECK(actual.gear() == expected.gear());
+  CHECK(actual.rpm() == expected.rpm());
+  CHECK(actual.applied_throttle() == expected.applied_throttle());
+  CHECK(actual.shaped_input().steer == expected.shaped_input().steer);
+  CHECK(actual.shaped_input().throttle == expected.shaped_input().throttle);
+  CHECK(actual.shaped_input().brake == expected.shaped_input().brake);
+  for (size_t i = 0; i < a.wheels.size(); ++i) {
+    CHECK(a.wheels[i].steer == e.wheels[i].steer);
+    CHECK(a.wheels[i].omega == e.wheels[i].omega);
+  }
+}
+
+void test_rewind_empty_single_frame_and_reset() {
+  carview::MultiCarRewindBuffer buf;
+  std::vector<drive::Vehicle> cars{drive::Vehicle(drive::CarParams{})};
+  cars.front().launch({12.0, 1.0, 7.0}, 0.7, 30.0);
+  const auto live = cars.front();
+  std::vector<drive::ConsumablesState> cons(1);
+  std::vector<drive::PitStopController> pits(1);
+  double out_time = 8.0;
+
+  for (int frames = 0; frames <= 1; ++frames) {
+    CHECK(buf.frame_count() == static_cast<size_t>(frames));
+    CHECK(!buf.can_rewind());
+    CHECK(!buf.begin_rewind());
+    CHECK(!buf.begin_rewind_step());
+    CHECK(!buf.step_rewind_flow(1.0, &cars, &cons, &pits));
+    CHECK(!buf.confirm_resume(cars, cons, pits, out_time));
+    buf.resume_from_rewind(cars, cons, pits, out_time);
+    buf.cancel_rewind(cars, cons, pits, out_time);
+    CHECK(!buf.is_rewinding_or_preview() && !buf.is_settling());
+    CHECK(out_time == 8.0 && cars.size() == 1);
+    check_vehicle_state(cars.front(), live);
+    if (frames == 0) CHECK(buf.record(0.0, cars, cons, pits));
+  }
+
+  CHECK(buf.record(0.25, cars, cons, pits));
+  CHECK(buf.begin_rewind_step());
+  buf.reset();
+  CHECK(!buf.is_rewinding_or_preview());
+  CHECK(!buf.cancel_rewind());
+  CHECK(!buf.begin_rewind_step());
+}
+
+drive::CarParams make_rewind_test_car() {
+  drive::CarParams params{};
+  params.wheel_centres = {{{-0.8, 0.35, 1.35}, {0.8, 0.35, 1.35}, {-0.8, 0.35, -1.35}, {0.8, 0.35, -1.35}}};
+  params.tyre_radius = {0.35, 0.35, 0.35, 0.35};
+  return params;
+}
+
+void test_rewind_cancel_and_resume_vehicle_fidelity() {
+  carview::MultiCarRewindBuffer buf(4);
+  const drive::FlatGround flat;
+  std::vector<drive::Vehicle> cars(2, drive::Vehicle(make_rewind_test_car()));
+  std::vector<drive::ConsumablesState> cons(2);
+  std::vector<drive::PitStopController> pits(2);
+  const drive::Input input{0.3, 0.7, 0.1, false};
+  for (size_t i = 0; i < cars.size(); ++i) {
+    cars[i].launch({4.0 * double(i), 0.4, 2.0}, 0.2, 20.0 + 8.0 * double(i));
+    cars[i].set_velocity({2.0, -0.1, 20.0 + 8.0 * double(i)}, {0.1, 0.3, -0.2});
+    cars[i].step(input, flat);
+  }
+  CHECK(buf.record(0.0, cars, cons, pits));
+  for (auto& car : cars) car.step(input, flat);
+  CHECK(buf.record(0.25, cars, cons, pits));
+  auto anchor = cars;
+  for (auto& car : cars) car.step({}, flat);
+  CHECK(buf.record(0.5, cars, cons, pits));
+  for (auto& car : cars) car.step({-0.4, 0.2, 0.4, false}, flat);
+  cars.front().set_velocity({3.0, -0.5, 26.0}, {-0.2, 0.7, 0.4});
+  cons.front().fuel_liters = 17.0;
+  CHECK(!buf.record(0.515625, cars, cons, pits));
+  const auto live = cars;
+
+  CHECK(buf.begin_rewind_step(0.265625, 0.5));
+  CHECK(buf.current_scrub_time_s() == 0.515625);
+  CHECK(buf.step_rewind_flow(0.5, &cars, &cons, &pits));
+  CHECK(cars.front().position().z != live.front().position().z);
+  double time = -1.0;
+  buf.cancel_rewind(cars, cons, pits, time);
+  CHECK(time == 0.515625 && cons.front().fuel_liters == 17.0);
+  CHECK(buf.frame_count() == 3);
+  for (size_t i = 0; i < cars.size(); ++i) check_vehicle_state(cars[i], live[i]);
+
+  CHECK(buf.begin_rewind_step(0.265625, 0.5));
+  CHECK(buf.step_rewind_flow(0.5));
+  CHECK(buf.confirm_resume(cars, cons, pits, time));
+  CHECK(time == 0.25 && buf.newest_time_s() == time && buf.frame_count() == 2);
+  for (size_t i = 0; i < cars.size(); ++i) {
+    check_vehicle_state(cars[i], anchor[i]);
+    cars[i].step(input, flat);
+    anchor[i].step(input, flat);
+    check_vehicle_state(cars[i], anchor[i]);
+  }
+
+  CHECK(buf.record(0.375, cars, cons, pits));
+  CHECK(buf.begin_rewind_step(0.125, 0.5));
+  CHECK(buf.current_scrub_time_s() == 0.375);
+  CHECK(buf.step_rewind_flow(0.5));
+  CHECK(buf.current_scrub_time_s() == 0.25);
+  CHECK(buf.begin_rewind_step(0.25, 0.5));
+  CHECK(buf.step_rewind_flow(0.5));
+  CHECK(buf.current_scrub_time_s() == 0.0);
+  CHECK(!buf.begin_rewind_step(0.125, 0.5));
+}
+
+void test_rewind_restores_checkpoint_tracking() {
+  carview::MultiCarRewindBuffer buf;
+  race::AiLineFile line;
+  for (int i = 0; i < 100; ++i) {
+    line.points.push_back({0.0f, 0.0f, float(i) * 10.0f, 14.0f, 0.0f, 0.0f, 0.0f});
+  }
+  const race::OwtRacingLineProvider provider(line);
+  race::RaceRulesConfig rules{};
+  rules.mode = race::RaceModeKind::kPointToPoint;
+  race::RaceDirector director;
+  director.configure(provider, rules, 1);
+  director.set_checkpoint_gates({
+      {0, 0.0, 0.0, 200.0, 0.0, 1.0, 14.0, false},
+      {1, 0.0, 0.0, 600.0, 0.0, 1.0, 14.0, true},
+  });
+  std::vector<drive::Vehicle> cars{drive::Vehicle(drive::CarParams{})};
+  std::vector<drive::ConsumablesState> cons(1);
+  std::vector<drive::PitStopController> pits(1);
+  auto move = [&](double time, double x, double z, double dt) {
+    cars.front().place({x, 0.0, z}, 0.0);
+    const drive::Vehicle* field[] = {&cars.front()};
+    director.step(field, dt);
+    carview::RewindWorldFrame::SessionState session;
+    session.race_state = director.capture_snapshot();
+    CHECK(buf.record(time, cars, cons, pits, {}, std::move(session)));
+  };
+  buf.set_resume_handler(
+      [&director](const carview::RewindWorldFrame& frame) { director.restore_snapshot(frame.session.race_state); });
+  move(0.0, 30.0, 150.0, 0.1);
+  move(0.25, 30.0, 240.0, 0.1);
+  move(0.5, 30.0, 290.0, race::RaceDirector::kMissedCheckpointResetDelayS + 1.0);
+  CHECK(director.needs_checkpoint_reset(0));
+  CHECK(buf.begin_rewind_step(0.5, 0.5));
+  const double infinity = std::numeric_limits<double>::infinity();
+  for (double dt : {std::numeric_limits<double>::quiet_NaN(), infinity, -infinity, -1.0}) {
+    CHECK(buf.step_rewind_flow(dt));
+    CHECK(buf.current_scrub_time_s() == 0.5 && buf.step_anim_progress_01() == 0.0f);
+  }
+  CHECK(buf.step_rewind_flow(std::numeric_limits<double>::max()));
+  CHECK(buf.rewind_flow_state() == carview::RewindFlowState::kPausedPreview);
+  CHECK(buf.step_anim_progress_01() == 1.0f && buf.current_scrub_time_s() == 0.0);
+
+  double time = -1.0;
+  buf.cancel_rewind(cars, cons, pits, time);
+  CHECK(time == 0.5 && director.needs_checkpoint_reset(0));
+  CHECK(buf.begin_rewind_step(0.5, 0.5));
+  CHECK(buf.step_rewind_flow(0.5));
+  CHECK(buf.confirm_resume(cars, cons, pits, time));
+  CHECK(time == 0.0 && !director.racer(0)->missed_checkpoint && !director.needs_checkpoint_reset(0));
+  CHECK(director.racer(0)->missed_checkpoint_timer_s == 0.0);
+  CHECK(director.racer(0)->next_checkpoint_index == 0);
+  CHECK(director.race_clock_s() == 0.1);
+  move(0.25, 0.0, 210.0, 0.1);
+  CHECK(director.racer(0)->next_checkpoint_index == 1 && !director.racer(0)->missed_checkpoint);
+  move(0.5, 0.0, 620.0, 0.1);
+  CHECK(director.racer(0)->finished && director.racer(0)->lap_times_s.size() == 1);
+  CHECK(buf.begin_rewind_step(0.25, 0.5));
+  CHECK(buf.step_rewind_flow(0.5));
+  CHECK(buf.confirm_resume(cars, cons, pits, time));
+  CHECK(time == 0.25 && !director.racer(0)->finished && director.finish_order().empty());
+  CHECK(director.racer(0)->lap_times_s.empty() && director.phase() == race::RacePhase::kRacing);
 }
 
 void test_fh2_rewind_and_activity_audio_stingers() {
@@ -280,6 +459,9 @@ void test_fh2_rewind_cancel_and_board_save() {
 
 int main() {
   test_rewind_buffer_step_seq_and_settle();
+  test_rewind_empty_single_frame_and_reset();
+  test_rewind_cancel_and_resume_vehicle_fidelity();
+  test_rewind_restores_checkpoint_tracking();
   test_fh2_rewind_and_activity_audio_stingers();
   test_speed_zone_path_and_average();
   test_fh2_rewind_cancel_and_board_save();

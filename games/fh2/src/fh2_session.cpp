@@ -78,7 +78,6 @@ bool Fh2OpeningSequence::select_starter_car(size_t idx, bool complete_immediatel
   stage_ = complete_immediately ? Fh2OpeningStage::kCompleted : Fh2OpeningStage::kRoadTripBriefing;
   return true;
 }
-
 std::vector<Fh2FnfCampaignEvent> build_fnf_campaign_events() {
   return {
       Fh2FnfCampaignEvent{0, "Tej's Call: Charger Delivery", "DOD_ChargerRT_70_FnF",
@@ -103,7 +102,6 @@ std::vector<Fh2FnfCampaignEvent> build_fnf_campaign_events() {
                           "Beat the cargo plane finale in the 2011 Bugatti Veyron Super Sport", 100000, false},
   };
 }
-
 bool Fh2OpenWorldSession::init(const shift::vfs::VirtualFileSystem& vfs, const std::filesystem::path& state_root,
                                std::string* error) {
   initialized_ = false;
@@ -117,6 +115,8 @@ bool Fh2OpenWorldSession::init(const shift::vfs::VirtualFileSystem& vfs, const s
   tod_hour_ = -1.0f;
   vfs_ = &vfs;
   state_root_ = state_root;
+  photographed_cars_.clear();
+  completed_finales_.clear();
   session_time_s_ = 0.0;
   skill_song_active_ = false;
   active_skill_chain_pts_ = 0;
@@ -175,7 +175,6 @@ bool Fh2OpenWorldSession::init(const shift::vfs::VirtualFileSystem& vfs, const s
   initialized_ = true;
   return true;
 }
-
 void Fh2OpenWorldSession::apply_save_state(const Fh2SaveState& s) {
   active_car_media_ = s.active_car_media;
   arrived_at_festival_ = s.arrived_at_festival;
@@ -193,7 +192,10 @@ void Fh2OpenWorldSession::apply_save_state(const Fh2SaveState& s) {
   progression_.restore_state(s.credits, s.driver_xp, s.driver_level, s.wristband_tier, s.skill_points,
                              s.skill_point_progress, s.perks_mask, s.pending_wheelspins, s.wheelspin_rng_state,
                              s.wheelspins_spun, s.sponsor_progress, s.sponsor_claimed);
-  road_trip_.restore_state(s.road_trip, s.hubs, s.completed_championships, s.won_championships);
+  auto completed = s.completed_championships;
+  for (const auto& def : catalog_.championships)
+    if (def.is_finale && completed.erase(def.id)) completed_finales_.insert(def.id);
+  road_trip_.restore_state(s.road_trip, s.hubs, completed, s.won_championships);
   if (s.road_trip.active && !s.road_trip.convoy_arrived) (void)start_road_trip(s.road_trip.active_hub_index);
   bucket_list_.set_completed_ids(s.completed_bucket_lists);
   completed_showcases_ = s.completed_showcases;
@@ -215,12 +217,10 @@ void Fh2OpenWorldSession::apply_save_state(const Fh2SaveState& s) {
   }
   car_tunes_ = s.car_tunes;
 }
-
 void Fh2OpenWorldSession::step(double dt, const drive::Vehicle& vehicle, bool skill_song_active,
                                bool freeze_pose_tracking) {
   step(dt, vehicle, 0.0, 0.0, 0, false, skill_song_active, freeze_pose_tracking);
 }
-
 void Fh2OpenWorldSession::step(double dt, const drive::Vehicle& vehicle, double skill_score_delta,
                                double drift_score_delta, int near_miss_delta, bool off_road, bool skill_song_active,
                                bool freeze_pose_tracking) {
@@ -248,7 +248,6 @@ void Fh2OpenWorldSession::step(double dt, const drive::Vehicle& vehicle, double 
   in.near_miss_delta = near_miss_delta;
   step(dt, in, skill_song_active, freeze_pose_tracking);
 }
-
 void Fh2OpenWorldSession::step(double dt, const Fh2VehicleInput& in, bool skill_song_active,
                                bool freeze_pose_tracking) {
   if (!initialized_ || dt < 0.0) return;
@@ -263,7 +262,6 @@ void Fh2OpenWorldSession::step(double dt, const Fh2VehicleInput& in, bool skill_
     last_heading_ = in.heading_rad;
     has_last_pos_ = true;
   }
-  // 1. Navigation, right-hand European traffic, GPS & Drivatars / Head-to-Head.
   if (navigation_.ready()) {
     if (external_traffic_host_) {
       if (navigation_.gps_navigator().active()) {
@@ -283,14 +281,12 @@ void Fh2OpenWorldSession::step(double dt, const Fh2VehicleInput& in, bool skill_
       }
     }
   }
-  // 2. Road Trip convoy arrival check.
   if (road_trip_.state().active) {
     const traffic::P3 p{in.position[0], in.position[1], in.position[2]};
     if (road_trip_.update_convoy(p, navigation_.ready() ? &navigation_ : nullptr)) {
       (void)progression_.add_xp(1500, true);
     }
   }
-  // 3. Collectibles (Bonus Boards, Barn Finds, Speed Traps/Zones, Road Discovery).
   const auto col_res = collectibles_.step(dt, session_time_s_, prev_x, prev_z, in.position, in.speed_mps, dist_delta,
                                           in.off_road, in.heading_rad, /*has_heading=*/true);
   last_speed_events_ = col_res.speed_events;
@@ -344,9 +340,7 @@ void Fh2OpenWorldSession::step(double dt, const Fh2VehicleInput& in, bool skill_
   }
   step_challenges(dt, in);
 }
-
 void Fh2OpenWorldSession::step_challenges(double dt, const Fh2VehicleInput& in) {
-  // 4. Skill chain accumulation & Skill Song 2x banking.
   const double effective_skill_delta =
       (in.skill_score_delta > 0.0) ? in.skill_score_delta : std::max(0.0, in.drift_score_delta);
   if (in.collided) {
@@ -368,7 +362,6 @@ void Fh2OpenWorldSession::step_challenges(double dt, const Fh2VehicleInput& in) 
       skill_chain_idle_s_ = 0.0;
     }
   }
-  // 5. Bucket List step.
   if (bucket_list_.is_active()) {
     Fh2BucketListSample sample{};
     sample.dt = dt;
@@ -387,7 +380,6 @@ void Fh2OpenWorldSession::step_challenges(double dt, const Fh2VehicleInput& in) 
       }
     }
   }
-  // 6. Car Challenges step.
   if (car_challenges_.active_challenge_count() > 0) {
     freeroam::club::Signal sig{};
     sig.time = session_time_s_;
@@ -415,7 +407,6 @@ void Fh2OpenWorldSession::step_challenges(double dt, const Fh2VehicleInput& in) 
     }
   }
 }
-
 bool Fh2OpenWorldSession::select_owned_car(int64_t car_id) {
   const auto car = std::ranges::find(garage_.cars, car_id, &garage::Car::car_id);
   if (car == garage_.cars.end()) return false;
@@ -428,7 +419,6 @@ bool Fh2OpenWorldSession::select_owned_car(int64_t car_id) {
                          std::clamp(float(b->second) * 0.001f, 0.0f, 1.0f)};
   return true;
 }
-
 bool Fh2OpenWorldSession::save(std::string* error) {
   if (state_root_.empty()) {
     if (error) *error = "state_root is empty";
@@ -436,7 +426,6 @@ bool Fh2OpenWorldSession::save(std::string* error) {
   }
   return save_fh2_state(state_root_, export_save_state(), error);
 }
-
 Fh2SaveState Fh2OpenWorldSession::export_save_state() const {
   Fh2SaveState s{};
   s.active_car_media = active_car_media_;
@@ -463,6 +452,7 @@ Fh2SaveState Fh2OpenWorldSession::export_save_state() const {
   s.road_trip = road_trip_.state();
   s.hubs = road_trip_.hub_progress();
   s.completed_championships = road_trip_.completed_championship_ids();
+  s.completed_championships.insert(completed_finales_.begin(), completed_finales_.end());
   s.won_championships = road_trip_.won_championship_ids();
   s.completed_bucket_lists = bucket_list_.completed_ids();
   s.completed_showcases = completed_showcases_;
@@ -482,7 +472,6 @@ Fh2SaveState Fh2OpenWorldSession::export_save_state() const {
   s.car_tunes = car_tunes_;
   return s;
 }
-
 Fh2HudSummary Fh2OpenWorldSession::hud_summary() const {
   Fh2HudSummary hud{};
   hud.credits = progression_.credits();
@@ -615,6 +604,17 @@ bool Fh2OpenWorldSession::start_road_trip(int hub_idx) {
   return road_trip_.start_road_trip(hub_idx, p, navigation_.ready() ? &navigation_ : nullptr);
 }
 
+size_t Fh2OpenWorldSession::record_photo(const std::vector<int>& car_ids) {
+  const size_t before = photographed_cars_.size();
+  for (const int id : car_ids)
+    if (id > 0) photographed_cars_.insert(id);
+  const size_t added = photographed_cars_.size() - before;
+  const size_t milestones = photographed_cars_.size() / 10 - before / 10;
+  if (added > 0) progression_.add_credits(1000 * int64_t(added) + 10000 * int64_t(milestones), false);
+  if (milestones > 0) (void)progression_.add_xp(1000 * int(milestones), false);
+  return added;
+}
+
 bool Fh2OpenWorldSession::start_bucket_list(int id) {
   return bucket_list_.start(id);
 }
@@ -662,7 +662,10 @@ bool Fh2OpenWorldSession::start_championship(int64_t id, const Fh2CarEligibility
     return false;
   }
   const Fh2CarBucketDef* bucket = catalog_.find_bucket(def->car_bucket_id);
-  return championship_.start(*def, bucket, player_car, vfs_, error);
+  if (!championship_.start(*def, bucket, player_car, vfs_, error)) return false;
+  championship_.set_finale_replay(def->is_finale &&
+                                  (road_trip_.state().finale_won || road_trip_.won_championship_ids().contains(id)));
+  return true;
 }
 
 Fh2StagePayout Fh2OpenWorldSession::complete_championship_stage(int player_place, const std::vector<int>& ai_places) {
@@ -683,9 +686,12 @@ Fh2ChampionshipOutcome Fh2OpenWorldSession::finalize_championship() {
   if (out.finished) {
     if (out.bonus_credits > 0) progression_.add_credits(out.bonus_credits, false);
     if (out.bonus_xp > 0) (void)progression_.add_xp(out.bonus_xp, false);
+    const bool first_finish =
+        out.is_finale ? completed_finales_.insert(out.championship_id).second && !road_trip_.state().finale_won
+                      : !road_trip_.completed_championship_ids().contains(out.championship_id);
     road_trip_.record_championship_result(out);
     (void)progression_.refresh_wristband(road_trip_.total_championships_completed());
-    (void)progression_.record_sponsor_action("championships", 1);
+    if (first_finish) (void)progression_.record_sponsor_action("championships", 1);
   }
   return out;
 }

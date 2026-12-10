@@ -272,7 +272,7 @@ int main() {
     check(!rewind.is_rewinding(), "cancel_rewind exits rewind");
     check(rewind.frame_count() == MultiCarRewindBuffer::kMaxFrames,
           "cancel_rewind preserves full frame history");
-    check(std::fabs(cancel_time - rewind.newest_time_s()) < 1e-5, "cancel_rewind restores newest sim time");
+    check(std::fabs(cancel_time - rewind.live_time_s()) < 1e-5, "cancel_rewind restores live sim time");
     check(std::fabs(scrub_cars[0].position().z - latest_z0) < 0.25, "cancel_rewind restores latest car pose");
 
     // Now rewind and resume: must truncate future frames and resume physics cleanly.

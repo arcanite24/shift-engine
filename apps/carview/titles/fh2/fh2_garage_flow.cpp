@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include "garage/tuning.h"
 #include "runtime/game_session.h"
 #include "runtime/session_post.h"
 #include "scene_screen.h"
@@ -19,7 +20,6 @@
 #include "titles/fh2/fh2_freeroam_menus.h"
 #include "titles/fh2/fh2_retail_ui_internal.h"
 #include "ui/ui4_scene_toolkit.h"
-#include "ui/ui4_screen_stack.h"
 
 namespace carview {
 namespace fh2ui {
@@ -40,8 +40,8 @@ bool decode_pad_event(const SDL_Event& ev, PadButtons& out) {
   const bool kd = (ev.type == SDL_EVENT_KEY_DOWN && !ev.key.repeat);
   const bool pd = (ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN);
   if (!kd && !pd) return false;
-  const auto k = ev.key.key;
-  const auto b = ev.gbutton.button;
+  const auto k = kd ? ev.key.key : 0;
+  const auto b = pd ? ev.gbutton.button : 0;
   out.a = (pd && b == SDL_GAMEPAD_BUTTON_SOUTH) || (kd && (k == SDLK_RETURN || k == SDLK_KP_ENTER));
   out.b = (pd && b == SDL_GAMEPAD_BUTTON_EAST) || (kd && (k == SDLK_ESCAPE || k == SDLK_BACKSPACE));
   out.x = (pd && b == SDL_GAMEPAD_BUTTON_WEST) || (kd && k == SDLK_X);
@@ -64,7 +64,12 @@ int default_auto_class_for_pi(int pi) {
   return std::clamp(shift::catalog::class_id_for_shown_pi(pi, shift::catalog::fh2_default_pi_class_bands()), 0, 4);
 }
 
-std::array<float, 3> swatch_grid_rgb(int col, int row) {
+std::array<float, 3> swatch_grid_rgb(int col, int row, const Showroom* showroom) {
+  if (showroom && !showroom->colours().empty()) {
+    const auto& colours = showroom->colours();
+    const auto rgb = colours[size_t(row * 24 + col) % colours.size()].rgb;
+    return {float((rgb >> 16) & 255u) / 255.0f, float((rgb >> 8) & 255u) / 255.0f, float(rgb & 255u) / 255.0f};
+  }
   if (col <= 0) {
     const float g = std::clamp(0.04f + float(row) * (0.94f / 9.0f), 0.0f, 1.0f);
     return {g, g, g};
@@ -82,6 +87,11 @@ std::array<float, 3> swatch_grid_rgb(int col, int row) {
           std::clamp(kRgb[size_t(sec)][2] + m, 0.0f, 1.0f)};
 }
 
+void draw_with_player_bar(SceneScreen& sc, const Fh2RetailMenuContext& ctx, ui::List& l, const SceneFrame& f) {
+  bind_anthem_player_bar(sc, sc.node("PlayerBar"), ctx);
+  prepare_inline_button_bar(sc, sc.node("ButtonBar"));
+  (void)sc.draw(l, f);
+}
 void draw_hub_landing(ui::List& l, const Fh2RetailMenuContext& ctx, const Fh2GarageFlowState& gf, float fw, float fh) {
   SceneScreen sc("Anth_DestinationHub");
   if (!sc.ok()) return;
@@ -98,7 +108,7 @@ void draw_hub_landing(ui::List& l, const Fh2RetailMenuContext& ctx, const Fh2Gar
   };
   std::vector<int> tile_nodes;
   (void)ui4kit::bind_retail_grid_menu(sc, cfg, &tile_nodes);
-  if (tile_nodes.size() >= 1u) {
+  if (!tile_nodes.empty()) {
     sc.hide(sd.find("White_BG", tile_nodes[0]));
     const std::string hlo = shift::core::lower_ascii(gf.hub_name);
     const char* htok = (hlo.find("nice") != std::string::npos)          ? "Nice"
@@ -146,9 +156,7 @@ void draw_hub_landing(ui::List& l, const Fh2RetailMenuContext& ctx, const Fh2Gar
       sc.at(hl).dz = -24.0f;
       if (i == 0u) sc.at(hl).dy = 138.0f;
     }
-  bind_anthem_player_bar(sc, sc.node("PlayerBar"), ctx);
-  prepare_inline_button_bar(sc, sc.node("ButtonBar"));
-  (void)sc.draw(l, f);
+  draw_with_player_bar(sc, ctx, l, f);
   ui4kit::emit_grid_menu_hits(l, sd, f, tile_nodes, cfg.tiles);
   draw_fh2_help_bar(l, fw, fh, {{"A", "Select"}, {"B", "Resume"}});
 }
@@ -174,7 +182,7 @@ void draw_garage_4tile(ui::List& l, const Fh2RetailMenuContext& ctx, const Fh2Ga
   };
   std::vector<int> tile_nodes;
   (void)ui4kit::bind_retail_grid_menu(sc, cfg, &tile_nodes);
-  if (tile_nodes.size() >= 1u) sc.hide(sd.find("MenuIcon_Garage", tile_nodes[0]));
+  if (!tile_nodes.empty()) sc.hide(sd.find("MenuIcon_Garage", tile_nodes[0]));
   static constexpr std::array<std::pair<const char*, const char*>, 3> kGarIcons = {{
       {"MenuIcon_Paint", "T:UI4/Anthem/MenuIcon_Upgrades"},
       {"MenuIcon_ChangeCar", "T:UI4/Anthem/MenuIcon_ChangeCar"},
@@ -184,9 +192,7 @@ void draw_garage_4tile(ui::List& l, const Fh2RetailMenuContext& ctx, const Fh2Ga
     if (const int ic = sd.find(kGarIcons[i].first, tile_nodes[i + 1u]); ic >= 0)
       sc.show(ic, 1.0f), sc.at(ic).texture = kGarIcons[i].second, sc.at(ic).tint = kWhite;
   }
-  bind_anthem_player_bar(sc, sc.node("PlayerBar"), ctx);
-  prepare_inline_button_bar(sc, sc.node("ButtonBar"));
-  (void)sc.draw(l, f);
+  draw_with_player_bar(sc, ctx, l, f);
   ui4kit::emit_grid_menu_hits(l, sd, f, tile_nodes, cfg.tiles);
   if (draw_footer) draw_fh2_help_bar(l, fw, fh, {{"A", "Select"}, {"B", "Back"}});
 }
@@ -209,18 +215,14 @@ void draw_upgrades_3tile(ui::List& l, const Fh2RetailMenuContext& ctx, const Fh2
   };
   std::vector<int> tile_nodes;
   (void)ui4kit::bind_retail_grid_menu(sc, cfg, &tile_nodes);
-  if (tile_nodes.size() >= 1u) {
+  if (!tile_nodes.empty())
     if (const int ic = sd.find("MenuIcon_Garage", tile_nodes[0]); ic >= 0)
       sc.show(ic, 1.0f), sc.at(ic).texture = "T:UI4/Anthem/MenuIcon_UpgradeAuto", sc.at(ic).tint = kWhite;
-  }
-  if (tile_nodes.size() >= 2u) {
+  if (tile_nodes.size() >= 2u)
     if (const int ic = sd.find("MenuIcon_Paint", tile_nodes[1]); ic >= 0)
       sc.show(ic, 1.0f), sc.at(ic).texture = "T:UI4/Anthem/MenuIcon_UpgradeCustom", sc.at(ic).tint = kWhite;
-  }
   if (tile_nodes.size() >= 3u) sc.hide(sd.find("MenuIcon_ChangeCar", tile_nodes[2]));
-  bind_anthem_player_bar(sc, sc.node("PlayerBar"), ctx);
-  prepare_inline_button_bar(sc, sc.node("ButtonBar"));
-  (void)sc.draw(l, f);
+  draw_with_player_bar(sc, ctx, l, f);
   ui4kit::emit_grid_menu_hits(l, sd, f, tile_nodes, cfg.tiles);
   draw_fh2_help_bar(l, fw, fh, {{"A", "Select"}, {"B", "Back"}});
 }
@@ -235,8 +237,8 @@ void draw_auto_upgrade_info(ui::List& l, float fw, float fh) {
   (void)ui4kit::draw_retail_message_modal(l, ms, fw, fh, 1.0f / 60.0f);
 }
 
-void draw_paint_color_select(ui::List& l, const Fh2RetailMenuContext& ctx, const Fh2GarageFlowState& gf, float fw,
-                             float fh) {
+void draw_paint_color_select(ui::List& l, const Fh2RetailMenuContext& ctx, const Fh2GarageFlowState& gf,
+                             const Showroom* showroom, float fw, float fh) {
   SceneScreen sc("114_C_BUY_BUYCAR_COLOR");
   if (!sc.ok()) sc = SceneScreen("501_C_LIV_COLOR");
   if (!sc.ok()) return;
@@ -245,7 +247,6 @@ void draw_paint_color_select(ui::List& l, const Fh2RetailMenuContext& ctx, const
   sc.bindings().fit_text = false;
   sc.hide(sc.node("BUY_CAR_INFO"));
   sc.hide(sc.node("PlayerCredits"));
-
   static constexpr std::array<const char*, 5> kTabs = {"NORMAL COLORS", "METALLIC COLORS", "MATTE COLORS",
                                                        "SPECIAL COLORS", "MANUFACTURER COLORS"};
   const int cur_tab = std::clamp(gf.paint_tab, 0, 4);
@@ -273,37 +274,37 @@ void draw_paint_color_select(ui::List& l, const Fh2RetailMenuContext& ctx, const
     const int chip = sc.node(cname);
     if (chip < 0) continue;
     sc.show(chip, 1.0f);
-    const auto rgb = swatch_grid_rgb(idx % 24, idx / 24);
+    const auto rgb = swatch_grid_rgb(idx % 24, idx / 24, cur_tab == 4 ? showroom : nullptr);
     const uint32_t col = ui::rgba(uint8_t(rgb[0] * 255.0f), uint8_t(rgb[1] * 255.0f), uint8_t(rgb[2] * 255.0f), 255);
     if (const int pc = child(sd, chip, "PRIMARY_COLOR"); pc >= 0) sc.at(pc).tint = col;
-    if (const int fc = child(sd, chip, "FOCUS"); fc >= 0) {
-      if (idx == focus_idx)
-        sc.show(fc, 1.0f);
-      else
-        sc.hide(fc);
-    }
+    sc.show(child(sd, chip, "FOCUS"), idx == focus_idx ? 1.0f : 0.0f);
   }
-  bind_anthem_player_bar(sc, sc.node("PlayerBar"), ctx);
-  prepare_inline_button_bar(sc, sc.node("ButtonBar"));
-  (void)sc.draw(l, f);
+  draw_with_player_bar(sc, ctx, l, f);
   draw_fh2_yellow_breadcrumb(l, fw, fh, 52.0f, 76.0f, 412.0f, "PAINT SHOP / ", "COLOR SELECT");
-  draw_fh2_help_bar(
-      l, fw, fh, {{"A", "Ok"}, {"B", "Back"}, {"X", "Color Fine Tune"}, {"LS", "Advanced Camera"}, {"START", "Save"}});
+  draw_fh2_help_bar(l, fw, fh, {{"A", "Ok"}, {"B", "Back"}, {"START", "Save"}});
 }
 
 void draw_leaving_garage_modal(ui::List& l, const Fh2RetailMenuContext& ctx, const Fh2GarageFlowState& gf, float fw,
                                float fh) {
-  Ui4ScreenStack stack;
-  stack.push({"garage_base", Ui4LayerKind::kScreen, true, true, false, true, 0.0, 0.0});
-  stack.push({"leaving_modal", Ui4LayerKind::kModal, true, true, true, true, 0.0, 0.0});
-  // Single-footer arbitration: leaving_modal suppresses garage_base's BUTTON_BAR_SCENE.
-  draw_garage_4tile(l, ctx, gf, fw, fh, /*draw_footer=*/stack.should_draw_footer("garage_base"));
-  ui4kit::ModalSpec ms{};
-  ms.title = "LEAVING GARAGE";
-  ms.message = "Are you sure you want to leave the Garage?";
-  ms.prompts = {{"A", "Ok"}, {"B", "Cancel"}};
-  ms.draw_footer = stack.should_draw_footer("leaving_modal");
+  draw_garage_4tile(l, ctx, gf, fw, fh, /*draw_footer=*/false);
+  const ui4kit::ModalSpec ms{.title = "LEAVING GARAGE",
+                             .message = "Are you sure you want to leave the Garage?",
+                             .prompts = {{"A", "Ok"}, {"B", "Cancel"}}};
   (void)ui4kit::draw_retail_message_modal(l, ms, fw, fh, 1.0f / 60.0f);
+}
+
+int saved_paint_tab(const shift::games::fh2::Fh2OpenWorldSession* session) {
+  const auto* car = session ? session->garage().find(session->garage().selected) : nullptr;
+  if (!car || !car->slots.contains("ShellPaintFinish")) return 1;
+  return int(std::clamp<int64_t>(car->slots.at("ShellPaintFinish"), 0, 4));
+}
+
+void show_workshop_paint(GameSession& s, const std::array<float, 3>& rgb, int tab) {
+  using Finish = cars::PaintFinish;
+  constexpr std::array finishes{Finish::kNormal, Finish::kMetallic, Finish::kMatte, Finish::kTwoTone,
+                                Finish::kMetallic};
+  if (!s.sys.car_paints.empty()) s.sys.car_paints[0] = rgb;
+  s.sys.gpu_host.set_player_body_paint(s.player_asset_idx, rgb, finishes[size_t(tab)]);
 }
 
 void handle_hub_and_garage_menu_input(Fh2GarageFlowState& gf, GameSession& s, const PadButtons& p) {
@@ -423,7 +424,11 @@ bool swap_owned_car(GameSession& s, std::string_view media, shift::games::fh2::F
     session.set_active_paint_rgb(previous_paint);
     return false;
   }
+  if (auto it = session.car_tunes().find(session.garage().selected); it != session.car_tunes().end())
+    garage::sanitize_motorsport_tuning(it->second, s.sys.player_stock_params);
   apply_fh2_saved_car_upgrades_and_tune(s, session.export_save_state(), mirror);
+  if (session.active_paint_rgb()[0] >= 0.0f)
+    show_workshop_paint(s, session.active_paint_rgb(), saved_paint_tab(&session));
   if (!session.car_tunes().contains(session.garage().selected))
     sync_tuning_defaults_from_car_params(s.sys.base_params, s.sys.tuning);
   s.sys.game_shell.set_tuning(s.sys.tuning);
@@ -479,9 +484,14 @@ bool Fh2SessionDirector::handle_garage_flow_sdl_event(GameSession& s, const SDL_
   if (gf.is_loading() || gf.phase == Fh2GaragePhase::kAutoUpgradeSaving) return true;
   fh2ui::PadButtons p{};
   if (!fh2ui::decode_pad_event(ev, p)) return false;
-
   if (gf.phase == Fh2GaragePhase::kHubLanding || gf.phase == Fh2GaragePhase::kGarageMenu) {
     fh2ui::handle_hub_and_garage_menu_input(gf, s, p);
+    if (p.a && gf.workshop_target_phase == Fh2GaragePhase::kPaintColorSelect &&
+        (gf.phase == Fh2GaragePhase::kPaintColorSelect || gf.phase == Fh2GaragePhase::kWorkshopLoading)) {
+      gf.saved_paint_rgb = s.sys.car_paints.empty() ? s.livery_base_paint : s.sys.car_paints[0];
+      gf.paint_tab = gf.saved_paint_tab = fh2ui::saved_paint_tab(fh2_session_.get());
+      fh2ui::show_workshop_paint(s, gf.saved_paint_rgb, gf.saved_paint_tab);
+    }
   } else if (gf.phase == Fh2GaragePhase::kMyCarsBrowser) {
     fh2ui::handle_my_cars_input(gf, s, p);
   } else if (gf.phase == Fh2GaragePhase::kUpgradesMenu) {
@@ -529,38 +539,33 @@ bool Fh2SessionDirector::handle_garage_flow_sdl_event(GameSession& s, const SDL_
       gf.load_tx.mark_work_done();
     }
   } else if (gf.phase == Fh2GaragePhase::kCustomUpgradeCats) {
-    if (p.l)
-      gf.custom_cat_cursor = std::max(0, gf.custom_cat_cursor - 1);
-    else if (p.r)
-      gf.custom_cat_cursor = std::min(5, gf.custom_cat_cursor + 1);
+    if (p.l || p.r)
+      gf.custom_cat_cursor = std::clamp(gf.custom_cat_cursor + (p.l ? -1 : 1), 0, 5);
     else if (p.b)
       gf.phase = Fh2GaragePhase::kUpgradesMenu;
     else if (p.a) {
+      using Cat = UpgradeCategory;
+      constexpr std::array categories{Cat::kAero,   Cat::kTyres,        Cat::kEngine,
+                                      Cat::kBrakes, Cat::kTransmission, Cat::kEngineSwap};
+      s.sys.game_shell.set_upgrade_cursor(size_t(categories[size_t(gf.custom_cat_cursor)]));
+      garage::sanitize_motorsport_tuning(s.sys.tuning, s.sys.player_stock_params);
+      s.sys.game_shell.set_tuning(s.sys.tuning);
       s.sys.game_shell.set_upgrade_tab(0);
       s.sys.game_shell.open(ShellScreen::kUpgradeTuning);
     }
   } else if (gf.phase == Fh2GaragePhase::kPaintColorSelect) {
-    if (p.lb)
-      gf.paint_tab = (gf.paint_tab + 4) % 5;
-    else if (p.rb)
-      gf.paint_tab = (gf.paint_tab + 1) % 5;
-    else if (p.l)
-      gf.paint_col = std::max(0, gf.paint_col - 1);
-    else if (p.r)
-      gf.paint_col = std::min(23, gf.paint_col + 1);
-    else if (p.u)
-      gf.paint_row = std::max(0, gf.paint_row - 1);
-    else if (p.d)
-      gf.paint_row = std::min(9, gf.paint_row + 1);
-    if (p.l || p.r || p.u || p.d || p.lb || p.rb) {
-      apply_garage_paint_color(s, fh2ui::swatch_grid_rgb(gf.paint_col, gf.paint_row), gf.paint_tab, false);
-    }
-    if (p.a || p.start || p.b) {
-      if (p.a || p.start)
-        apply_garage_paint_color(s, fh2ui::swatch_grid_rgb(gf.paint_col, gf.paint_row), gf.paint_tab, true);
-      gf.phase = Fh2GaragePhase::kGarageMenu;
-      gf.garage_menu_cursor = 0;
-    }
+    if (p.lb || p.rb) gf.paint_tab = (gf.paint_tab + (p.lb ? 4 : 1)) % 5;
+    if (p.l || p.r) gf.paint_col = std::clamp(gf.paint_col + (p.l ? -1 : 1), 0, 23);
+    if (p.u || p.d) gf.paint_row = std::clamp(gf.paint_row + (p.u ? -1 : 1), 0, 9);
+    auto* showroom = gf.paint_tab == 4 ? s.sys.gpu_host.showroom() : nullptr;
+    const auto rgb = fh2ui::swatch_grid_rgb(gf.paint_col, gf.paint_row, showroom);
+    const bool save = !p.b && (p.a || p.start);
+    if (save) apply_garage_paint_color(s, rgb, gf.paint_tab, true);
+    if (p.b)
+      fh2ui::show_workshop_paint(s, gf.saved_paint_rgb, gf.saved_paint_tab);
+    else if (save || p.l || p.r || p.u || p.d || p.lb || p.rb)
+      fh2ui::show_workshop_paint(s, rgb, gf.paint_tab);
+    if (save || p.b) gf.phase = Fh2GaragePhase::kGarageMenu;
   } else if (gf.phase == Fh2GaragePhase::kLeavingGarageModal) {
     if (p.b)
       gf.phase = Fh2GaragePhase::kGarageMenu;
@@ -580,7 +585,6 @@ bool Fh2SessionDirector::step_and_render_garage_flow(GameSession& s, float dt_se
   gf.phase_elapsed_s += dt;
   const float fw = float(std::max<uint32_t>(1u, fb_w));
   const float fh = float(std::max<uint32_t>(1u, fb_h));
-
   auto draw_loading = [&](const std::string& event, const char* group) {
     out_ui.clear();
     Fh2RetailMenuContext ctx = build_retail_menu_ctx(s, s.vfx_time);
@@ -588,7 +592,6 @@ bool Fh2SessionDirector::step_and_render_garage_flow(GameSession& s, float dt_se
     ctx.loading_group = group;
     (void)fh2ui::draw_fh2_loading_scene(ctx, &s.sys.ui4_host, fw, fh, out_ui);
   };
-
   if (gf.phase == Fh2GaragePhase::kSwapLoading) {
     if (!gf.load_tx.work_executed) {
       if (fh2_session_ && fh2ui::swap_owned_car(s, gf.pending_swap_media, *fh2_session_, retail_mirror_)) {
@@ -636,8 +639,18 @@ bool Fh2SessionDirector::step_and_render_garage_flow(GameSession& s, float dt_se
     }
     return true;
   }
-
-  if (s.sys.game_shell.is_open()) return false;
+  auto& shell = s.sys.game_shell;
+  if (gf.phase == Fh2GaragePhase::kCustomUpgradeCats && gf.upgrades_menu_cursor == 2 && !shell.is_open()) {
+    garage::sanitize_motorsport_tuning(s.sys.tuning, s.sys.player_stock_params);
+    shell.set_tuning(s.sys.tuning);
+    shell.set_upgrade_tab(1);
+    shell.open(ShellScreen::kUpgradeTuning);
+  }
+  if (shell.is_open()) {
+    if (gf.phase != Fh2GaragePhase::kCustomUpgradeCats || shell.active_screen() != ShellScreen::kMainMenu) return false;
+    shell.close();
+    if (gf.upgrades_menu_cursor == 2) gf.phase = Fh2GaragePhase::kUpgradesMenu;
+  }
   out_ui.clear();
   const Fh2RetailMenuContext mctx = build_retail_menu_ctx(s, s.vfx_time);
   switch (gf.phase) {
@@ -666,7 +679,7 @@ bool Fh2SessionDirector::step_and_render_garage_flow(GameSession& s, float dt_se
       fh2ui::draw_fh2_custom_upgrade_cats_scene(mctx, gf, fw, fh, out_ui);
       break;
     case Fh2GaragePhase::kPaintColorSelect:
-      fh2ui::draw_paint_color_select(out_ui, mctx, gf, fw, fh);
+      fh2ui::draw_paint_color_select(out_ui, mctx, gf, s.sys.gpu_host.showroom(), fw, fh);
       break;
     case Fh2GaragePhase::kLeavingGarageModal:
       fh2ui::draw_leaving_garage_modal(out_ui, mctx, gf, fw, fh);
@@ -687,7 +700,6 @@ bool Fh2SessionDirector::eval_garage_camera(const GameSession& s, uint32_t fb_w,
   const float aspect = fb_h > 0u ? float(fb_w) / float(fb_h) : (16.0f / 9.0f);
   out_near_z = 0.15f;
   out_far_z = 500.0f;
-
   const bool paint_cam = (garage_flow_.phase == Fh2GaragePhase::kPaintColorSelect);
   const float sway = std::sin(float(garage_flow_.phase_elapsed_s) * 0.16f) * 0.03f;
   const float ang = paint_cam ? (hdg - 0.54f + sway) : (hdg + 0.56f + sway);

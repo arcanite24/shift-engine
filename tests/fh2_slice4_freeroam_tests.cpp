@@ -1,5 +1,6 @@
 #include <sqlite3.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
@@ -35,6 +36,58 @@ std::filesystem::path make_temp_state_dir(const char* tag) {
   return dir;
 }
 
+void check_championship_replays_after_reload(const shift::vfs::VirtualFileSystem& vfs) {
+  namespace fh2 = shift::games::fh2;
+  const auto state_dir = make_temp_state_dir("championship_replays");
+  fh2::Fh2SaveState seed;
+  seed.road_trip.finale_unlocked = true;
+  CHECK(fh2::save_fh2_state(state_dir, seed));
+  fh2::Fh2OpenWorldSession session;
+  if (!session.init(vfs, state_dir)) {
+    CHECK(false);
+    return;
+  }
+  const auto& championships = session.catalog().championships;
+  const auto finale = std::ranges::find(championships, true, &fh2::Fh2ChampionshipDef::is_finale);
+  const auto regular = std::ranges::find(championships, false, &fh2::Fh2ChampionshipDef::is_finale);
+  CHECK(finale != championships.end() && regular != championships.end());
+  if (finale == championships.end() || regular == championships.end()) return;
+  const auto finish = [](fh2::Fh2OpenWorldSession& career, int64_t id, int place, bool finale_replay) {
+    const bool started = career.start_championship(id);
+    CHECK(started);
+    if (!started) return;
+    const size_t stages = career.championship().total_stages();
+    for (size_t i = 0; i < stages; ++i) {
+      const auto payout = career.complete_championship_stage(place);
+      CHECK((payout.credits > 0) == !finale_replay && (payout.xp > 0) == !finale_replay);
+      CHECK(career.advance_championship_stage() == (i + 1 < stages));
+    }
+    const auto outcome = career.finalize_championship();
+    const bool won = place == 1;
+    CHECK(outcome.finished && outcome.won == won && outcome.trophy_awarded == (won && !finale_replay));
+    CHECK((outcome.bonus_credits > 0) == !finale_replay && (outcome.bonus_xp > 0) == !finale_replay);
+  };
+  finish(session, finale->id, 8, false);
+  finish(session, regular->id, 1, false);
+  CHECK(session.progression().sponsor_progress().contains(81) && session.progression().sponsor_progress().at(81) == 2);
+  CHECK(session.save());
+  fh2::Fh2OpenWorldSession reloaded;
+  CHECK(reloaded.init(vfs, state_dir));
+  const auto sponsor_before = reloaded.progression().sponsor_progress();
+  finish(reloaded, finale->id, 1, false);
+  CHECK(reloaded.road_trip().state().finale_won);
+  CHECK(reloaded.save());
+  fh2::Fh2OpenWorldSession won;
+  CHECK(won.init(vfs, state_dir));
+  const auto credits = won.progression().credits();
+  const auto xp = won.progression().driver_xp();
+  finish(won, finale->id, 1, true);
+  CHECK(won.progression().credits() == credits && won.progression().driver_xp() == xp);
+  finish(won, regular->id, 1, false);
+  CHECK(won.progression().sponsor_progress() == sponsor_before);
+  CHECK(!won.progression().sponsor_claimed().contains(81));
+}
+
 void test_retail_destination_event_and_perk_schema() {
   namespace fh2 = shift::games::fh2;
   sqlite3* db = nullptr;
@@ -64,6 +117,8 @@ void test_retail_destination_event_and_perk_schema() {
     INSERT INTO Perks(Id, SlotId, Name, Cost) SELECT n, n, 'Perk ' || n, 1 FROM slots WHERE n NOT IN (12, 17, 22);
     CREATE TABLE NewProfile_PerkUnlock(UnlockId);
     INSERT INTO NewProfile_PerkUnlock VALUES (100), (101), (8), (13);
+    CREATE TABLE SponsorshipDeals(Id, ObjectiveType, TargetCount);
+    INSERT INTO SponsorshipDeals VALUES (81, 'championships', 3);
   )sql";
   CHECK(sqlite3_exec(db, sql, nullptr, nullptr, nullptr) == SQLITE_OK);
   auto mount = std::make_shared<shift::vfs::MemoryMount>("retail_schema_fixture");
@@ -104,6 +159,7 @@ void test_retail_destination_event_and_perk_schema() {
   int skill_points = 5;
   CHECK(perks.unlock(22, skill_points));
   CHECK(perks.unlocked_count() == 5 && skill_points == 2);
+  check_championship_replays_after_reload(vfs);
 }
 
 void test_fast_travel_projects_hub_to_road_exit() {
@@ -467,6 +523,24 @@ void test_freeroam_audio_stingers() {
   CHECK(eng.last_ui_cue() == audio::UiCue::kCountdownGo);
 }
 
+void test_horizon_promo_rewards_each_model_once() {
+  shift::vfs::VirtualFileSystem vfs;
+  shift::games::fh2::Fh2OpenWorldSession session;
+  CHECK(session.init(vfs, {}));
+  const auto credits = session.progression().credits();
+  const auto xp = session.progression().driver_xp();
+  CHECK(session.record_photo({1, 1, 0, -1}) == 1);
+  CHECK(session.record_photo({1}) == 0);
+  CHECK(session.progression().credits() == credits + 1000);
+  CHECK(session.progression().driver_xp() == xp);
+  CHECK(session.record_photo({2, 3, 4, 5, 6, 7, 8, 9, 10}) == 9);
+  CHECK(session.progression().credits() == credits + 20000);
+  CHECK(session.progression().driver_xp() == xp + 1000);
+  CHECK(session.record_photo({1, 9, 10}) == 0);
+  CHECK(session.progression().credits() == credits + 20000);
+  CHECK(session.progression().driver_xp() == xp + 1000);
+}
+
 }  // namespace
 
 int main() {
@@ -479,10 +553,11 @@ int main() {
   test_perk_unlock_garage_upgrades_paint_tune_reload();
   test_showcase_progress_survives_reload();
   test_freeroam_audio_stingers();
+  test_horizon_promo_rewards_each_model_once();
   if (g_fails != 0) {
     std::fprintf(stderr, "fh2_slice4_freeroam_tests: %d failure(s)\n", g_fails);
     return 1;
   }
-  std::printf("fh2_slice4_freeroam_tests: all 9 suites passed\n");
+  std::printf("fh2_slice4_freeroam_tests: all 10 suites passed\n");
   return 0;
 }

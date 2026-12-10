@@ -6,7 +6,6 @@
 #include <set>
 #include <string>
 #include <vector>
-
 #include "games/fh2/fh2_module.h"
 #include "games/fh2/fh2_profile_export.h"
 #include "games/fh2/fh2_session.h"
@@ -18,13 +17,11 @@
 #include "titles/fh2/fh2_ftue_screens.h"
 #include "titles/fh2/fh2_garage_flow.h"
 #include "titles/fh2/fh2_world_fx.h"
-
 namespace carview {
 
 struct Fh2RetailMenuContext;
 struct Fh2RetailUiBridge;
 class OpenWorldTrafficHost;
-
 struct Fh2LiveShowdownState {
   bool active = false;
   size_t opponent_idx = 0;
@@ -35,14 +32,12 @@ struct Fh2LiveShowdownState {
   double distance_m = 804.67;
   double elapsed_s = 0.0;
 };
-
 struct Fh2CarMeetShowcaseCar {
   drive::Vec3 position{};
   drive::Quat orientation{};
   size_t asset_index = 0;
   std::array<float, 3> paint{0.85f, 0.14f, 0.14f};
 };
-
 enum class Fh2RaceFlowPhase : uint8_t {
   kNone = 0,
   kEventEntryMenu,
@@ -54,7 +49,6 @@ enum class Fh2RaceFlowPhase : uint8_t {
   kCountdown,
   kRacing,
 };
-
 struct Fh2RaceUiFlowState {
   Fh2RaceFlowPhase phase = Fh2RaceFlowPhase::kNone;
   double phase_elapsed_s = 0.0;
@@ -80,12 +74,10 @@ struct Fh2RaceUiFlowState {
   double race_clock_s = 0.0;
   double lap_clock_s = 0.0;
 };
-
 class Fh2SessionDirector final : public ITitleSessionDirector {
  public:
   Fh2SessionDirector();
   ~Fh2SessionDirector() override;
-
   TitleSessionCaps caps() const override;
   bool mount_and_open_catalog(GameSession& s, int& out_exit_code) override;
   bool open_world_backend(GameSession& s, int& out_exit_code) override;
@@ -95,7 +87,6 @@ class Fh2SessionDirector final : public ITitleSessionDirector {
   std::vector<std::string> discover_hot_swap_tracks(const GameSession& s) const override;
   int adjust_effective_ai_count(const GameSession& s, int current_ai_count, bool ai_count_explicit,
                                 std::string_view mode_lo) const override;
-
   void on_gpu_ready(GameSession& s) override;
   void on_ui_init_before_host(GameSession& s) override;
   void on_base_vehicle_params_ready(GameSession& s) override;
@@ -106,7 +97,6 @@ class Fh2SessionDirector final : public ITitleSessionDirector {
   void push_vehicle_audio(GameSession& s, const drive::Vehicle& v) override;
   void on_audio_settings_changed(GameSession& s, const AudioConfig& cfg) override;
   void shutdown_title_audio(GameSession& s) override;
-
   void get_initial_shell_progression(const GameSession& s, uint64_t& start_cr, uint32_t& start_lv,
                                      uint64_t& start_xp) const override;
   bool is_car_owned_in_garage(int64_t car_id) const override;
@@ -114,11 +104,9 @@ class Fh2SessionDirector final : public ITitleSessionDirector {
   std::string initial_race_flow_title(const GameSession& s) const override;
   void on_shell_ready(GameSession& s) override;
   void ensure_title_shell_artwork(GameSession& s) override;
-
   bool reload_world_or_hub(GameSession& s, std::string_view target_name, uint32_t target_laps,
                            bool& out_success) override;
   void on_after_car_swap(GameSession& s, std::string_view media_name) override;
-
   RewindAuxSnapshot build_rewind_aux(const GameSession& s) const override;
   void record_rewind_sidecar(GameSession& s, double vfx_time) override;
   void capture_pre_rewind_sidecar(GameSession& s, double vfx_time) override;
@@ -131,7 +119,6 @@ class Fh2SessionDirector final : public ITitleSessionDirector {
                                void*& out_dmg_mods) override;
   void on_tod_hour_changed(double hour) override;
   bool pause_sim_on_map_overlay() const override { return true; }
-
   bool is_driving_input_blocked(const GameSession& s) const override;
   bool override_player_drive_input(GameSession& s, const drive::Input& raw_in, drive::Input& out_in) override;
   void pre_step_field(GameSession& s, float dt_sec) override;
@@ -141,7 +128,6 @@ class Fh2SessionDirector final : public ITitleSessionDirector {
   void on_post_race_award(GameSession& s, uint32_t finish_pos, uint32_t total_racers, uint64_t base_cr,
                           uint64_t total_award_cr, uint32_t xp_earned, bool clean_lap) override;
   void on_shell_credits_mutated(GameSession& s, const ShellStepResult& sres) override;
-
   void begin_interactive_frame(GameSession& s) override;
   void on_sdl_event(GameSession& s, const SDL_Event& ev, bool overlay_open, int px_w, int px_h, bool& running,
                     bool& out_consumed) override;
@@ -150,13 +136,13 @@ class Fh2SessionDirector final : public ITitleSessionDirector {
   bool on_toggle_pause_from_hud(GameSession& s) override;
   void on_toggle_map_opened(GameSession& s) override;
   void on_overlay_nav(GameSession& s, int screen_id, int nav_input, bool& out_handled) override;
+  void on_photo_captured(GameSession& s, const std::string& png_path) override;
   void handle_title_pointer(GameSession& s, float mx_px, float my_px, int px_w, int px_h, bool clicked,
                             bool overlay_open, const std::vector<ui::HitZone>& hits, bool& out_handled) override;
   void try_handle_restart_race(GameSession& s, bool& out_handled) override;
   void update_radio_hud(GameSession& s, std::string_view label, bool eligible, float dt_sec) override;
   bool step_and_render_blocking_flow(GameSession& s, float dt_sec, uint32_t fb_w, uint32_t fb_h,
                                      ui::List& out_ui) override;
-
   void handle_shell_result(GameSession& s, const ShellStepResult& sres) override;
   void augment_audio_telemetry(const GameSession& s, audio::LiveAudioTelemetry& tel) const override;
   PostCalibrationFn post_calibration_fn(const GameSession& s) const override;
@@ -185,14 +171,11 @@ class Fh2SessionDirector final : public ITitleSessionDirector {
   bool eval_title_camera(const GameSession& s, uint32_t fb_w, uint32_t fb_h, float out_vp[16],
                          std::array<float, 3>& out_eye, float& out_near_z, float& out_far_z,
                          std::string& out_cam_name) const override;
-
   void save_session(GameSession& s) override;
   void export_profile(const GameSession& s, const std::filesystem::path& out_dir, double driven_m,
                       double peak_spd_mps) override;
   void attach_parity_hooks(GameSession& s, MultiGameHeadlessParityCallbacks& cb) override;
-
  private:
-  // World helpers (fh2_director_world.cpp)
   void populate_speed_traps(GameSession& s);
   void sync_ocean_and_post_zone(GameSession& s, bool log_startup);
   void sync_showcase_pgeo_model(GameSession& s, std::string_view hint = {});
@@ -211,8 +194,6 @@ class Fh2SessionDirector final : public ITitleSessionDirector {
   bool find_nearby_festival_or_hub(const GameSession& s, double px, double pz, std::string& out_label) const;
   const shift::games::fh2::Fh2EventTriggerDef* find_nearby_event_trigger(double px, double pz) const;
   void apply_tod_hour(GameSession& s, double hour, bool reset_exposure);
-
-  // Event & mode launchers (fh2_director_events.cpp)
   void clear_active_side_modes(GameSession& s);
   void ensure_race_ai_grid(GameSession& s, size_t desired_total_cars);
   shift::games::fh2::Fh2CarEligibilityInput build_eligibility_for_car(const shift::catalog::CatalogCar* cc) const;
@@ -228,8 +209,6 @@ class Fh2SessionDirector final : public ITitleSessionDirector {
   bool start_h2h_live(GameSession& s, uint8_t h2h_ai_diff = 3u);
   bool enter_car_meet_live(GameSession& s, std::string_view hub_key);
   bool start_car_meet_showdown_live(GameSession& s);
-
-  // Interactive race, freeroam and garage UI
   void cycle_event_entry_car(GameSession& s);
   bool apply_event_entry_car(GameSession& s);
   bool handle_race_flow_sdl_event(GameSession& s, const SDL_Event& ev);
@@ -248,8 +227,6 @@ class Fh2SessionDirector final : public ITitleSessionDirector {
   void apply_garage_paint_color(GameSession& s, const std::array<float, 3>& rgb, int finish_tab, bool save);
   void update_world_map_cursor(GameSession& s, float dt_sec);
   void draw_world_map_cursor_and_modals(const GameSession& s, float fw, float fh, ui::List& out_ui) const;
-
-  // Shell & retail menu helpers (fh2_director_shell.cpp)
   void sync_map_selection_to_hub(GameSession& s, std::string_view hub_name);
   void sync_shell_and_map_state(GameSession& s, std::string_view wheelspin_label_override = {});
   void populate_shell_career_events(GameSession& s);
@@ -259,8 +236,6 @@ class Fh2SessionDirector final : public ITitleSessionDirector {
   void sync_garage_ownership_to_shell(GameSession& s);
   void handle_shell_launch_mode(GameSession& s, const ShellStepResult& sres);
   Fh2RetailMenuContext build_retail_menu_ctx(const GameSession& s, double anim_time_sec) const;
-
-  // Sim helpers (fh2_director_sim.cpp)
   bool is_traffic_suppressed(const GameSession& s) const;
   void queue_async_save(const GameSession& s);
   void step_speed_and_roads(GameSession& s);
@@ -268,18 +243,13 @@ class Fh2SessionDirector final : public ITitleSessionDirector {
   void step_championship_stage(GameSession& s, const drive::Vec3& p_now);
   void step_side_modes(GameSession& s, const drive::Vec3& p_now);
   void step_skill_bank_and_timers(GameSession& s, const Fh2SkillStepSummary& skill_step, float step_dt_f);
-
-  // Render helpers (fh2_director_render.cpp)
   void populate_mode_toasts(const GameSession& s, HudModeOverlay& ov) const;
   void populate_mode_event_banner(const GameSession& s, HudModeOverlay& ov) const;
   void populate_mode_freeroam_banner(const GameSession& s, HudModeOverlay& ov) const;
-
-  // Init helpers (fh2_director_init.cpp)
   void snap_initial_freeroam_spawn(GameSession& s);
   void load_traffic_and_drivatar_pools(GameSession& s);
   void configure_traffic_host(GameSession& s);
   void trigger_boot_mode(GameSession& s);
-
   shift::games::fh2::Fh2GameModule fh2_mod_;
   ft360::Forza360Layout layout_{};
   std::unique_ptr<shift::games::fh2::Fh2OpenWorldSession> fh2_session_;
@@ -297,7 +267,6 @@ class Fh2SessionDirector final : public ITitleSessionDirector {
   bool boot_flow_registered_ = false;
   bool arrival_handoff_active_ = false;
   double arrival_handoff_elapsed_s_ = 0.0;
-
   shift::games::fh2::Fh2ShowcaseDirector showcase_dir_;
   std::set<int> completed_showcases_;
   std::unique_ptr<OpenWorldTrafficHost> traffic_host_;
@@ -309,7 +278,6 @@ class Fh2SessionDirector final : public ITitleSessionDirector {
   std::string skill_banked_detail_;
   Fh2HeadToHeadDuel h2h_;
   WaveDRewindSidecarRing rewind_sidecar_;
-
   std::vector<size_t> traffic_asset_indices_;
   std::vector<size_t> drivatar_asset_indices_;
   std::vector<std::string> traffic_asset_media_;
@@ -320,7 +288,6 @@ class Fh2SessionDirector final : public ITitleSessionDirector {
   std::vector<uint8_t> prev_board_smashed_;
   std::vector<shift::games::fh2::Fh2BarnState> prev_barn_states_;
   size_t prev_car_challenges_completed_ = 0u;
-
   std::array<float, 3> festival_anchor_{0.0f, 0.0f, 0.0f};
   float festival_anchor_heading_ = 0.0f;
   bool has_festival_anchor_ = false;
@@ -329,7 +296,6 @@ class Fh2SessionDirector final : public ITitleSessionDirector {
   int map_waypoint_hub_idx_ = -1;
   float map_stick_x_ = 0.0f;
   float map_stick_y_ = 0.0f;
-
   bool intro_active_ = false;
   bool intro_picker_opened_ = false;
   double intro_driven_m_ = 0.0;
@@ -357,7 +323,6 @@ class Fh2SessionDirector final : public ITitleSessionDirector {
   bool bl_was_active_ = false;
   int bl_active_id_ = 0;
   double bl_peak_kmh_ = 0.0;
-
   size_t h2h_rival_asset_idx_ = 0;
   std::array<float, 3> h2h_rival_paint_{0.92f, 0.14f, 0.62f};
   std::array<float, 3> h2h_rival_extents_{0.95f, 0.68f, 2.25f};
@@ -369,7 +334,6 @@ class Fh2SessionDirector final : public ITitleSessionDirector {
   int fnf_event_idx_ = 0;
   bool fnf_has_finish_ = false;
   std::array<double, 3> fnf_finish_pos_{};
-
   float speed_trap_flash_timer_ = 0.0f;
   float speed_trap_banner_timer_ = 0.0f;
   double speed_trap_banner_kmh_ = 0.0;
