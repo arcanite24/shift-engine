@@ -16,6 +16,7 @@
 #include "shift/core/io_utils.h"
 #include "shift/core/string_utils.h"
 #include "world/open_world_async_streamer.h"
+#include "world/tod.h"
 
 namespace carview {
 namespace {
@@ -140,6 +141,7 @@ bool classify_emissive_batch(const world::WorldVisualBatch& b, WorldLightFixture
     out.point_radius_m = 30.0f;
     out.point_intensity = 14.0f;
     out.emit_halo = true;
+    out.is_streetlamp = true;
     return true;
   }
   if (max_ext <= 28.0f) {
@@ -267,8 +269,23 @@ void ingest_game_obj_hub_lights_and_balloons(const std::filesystem::path& world_
 
 }  // namespace
 
-void compute_night_reflect_tint(float night_amt, float out_rgba[4]) {
-  const float n = std::clamp(night_amt, 0.0f, 1.0f);
+std::array<float, 3> transform_render_direction(const float m[16], const std::array<float, 3>& d) {
+  const float x = m[0] * d[0] + m[4] * d[1] + m[8] * d[2];
+  const float y = m[1] * d[0] + m[5] * d[1] + m[9] * d[2];
+  const float z = m[2] * d[0] + m[6] * d[1] + m[10] * d[2];
+  const float len = std::sqrt(x * x + y * y + z * z);
+  if (len <= 1e-6f) return {0.0f, 1.0f, 0.0f};
+  return {x / len, y / len, z / len};
+}
+
+std::array<float, 3> shadow_direction_in_model_space(const world::TodState& tod, const float transform[16],
+                                                     const std::array<float, 3>& sun_model) {
+  if (tod.shadow_light_dir == std::array<float, 3>{}) return sun_model;
+  return transform_render_direction(transform, tod.shadow_light_dir);
+}
+
+void compute_night_reflect_tint(float night_amt, float out_rgba[4], bool live_cube) {
+  const float n = live_cube ? 0.0f : std::clamp(night_amt, 0.0f, 1.0f);
   const float s = 1.0f - 0.88f * n;
   out_rgba[0] = s * (1.0f - 0.14f * n);
   out_rgba[1] = s * (1.0f - 0.06f * n);
@@ -406,6 +423,20 @@ void clear_world_light_fixtures(const void* host_key) {
 std::vector<world::WorldGlow> collect_world_light_glows(const void* host_key, double origin_x, double origin_z) {
   std::vector<world::WorldGlow> glows;
   std::unordered_set<uint64_t> seen;
+  const auto extras = world::latest_streamed_pgeo_extras();
+  auto push_streamed = [&](const world::StreamedLightGlow& sg) {
+    if (!seen.insert(quantize_cell_key(sg.pos[0], sg.pos[1], sg.pos[2], 1.5f)).second) return;
+    world::WorldGlow g{};
+    g.position = {float(double(sg.pos[0]) - origin_x), sg.pos[1], float(double(sg.pos[2]) - origin_z)};
+    g.color = sg.color;
+    g.radius = sg.radius;
+    g.threshold = 0.25f;
+    g.point = {sg.color, sg.point_radius};
+    glows.push_back(g);
+  };
+  for (const auto& sg : extras.light_glows) {
+    if (sg.point_radius > 0.0f) push_streamed(sg);
+  }
   if (auto it = fixture_store().find(host_key); it != fixture_store().end()) {
     auto push = [&](const std::vector<WorldLightFixture>& list) {
       for (const auto& fx : list) {
@@ -417,21 +448,15 @@ std::vector<world::WorldGlow> collect_world_light_glows(const void* host_key, do
         g.color = {fx.color[0] * gain, fx.color[1] * gain, fx.color[2] * gain};
         g.radius = fx.glow_radius_m;
         g.threshold = 0.25f;
+        g.point = {{fx.color[0], fx.color[1], fx.color[2]}, fx.point_radius_m, fx.point_intensity, fx.is_streetlamp};
         glows.push_back(g);
       }
     };
     push(it->second.prop_lights);
     push(it->second.batch_lights);
   }
-  const auto extras = world::latest_streamed_pgeo_extras();
   for (const auto& sg : extras.light_glows) {
-    if (!seen.insert(quantize_cell_key(sg.pos[0], sg.pos[1], sg.pos[2], 1.5f)).second) continue;
-    world::WorldGlow g{};
-    g.position = {float(double(sg.pos[0]) - origin_x), sg.pos[1], float(double(sg.pos[2]) - origin_z)};
-    g.color = sg.color;
-    g.radius = sg.radius;
-    g.threshold = 0.25f;
-    glows.push_back(g);
+    if (!(sg.point_radius > 0.0f)) push_streamed(sg);
   }
   return glows;
 }
@@ -449,6 +474,7 @@ void fill_showroom_world_point_lights(std::span<const world::WorldGlow> world_gl
     float d2;
     float score;
     const world::WorldGlow* g;
+    bool festival;
   };
   std::vector<Cand> fest_cands;
   std::vector<Cand> lamp_cands;
@@ -469,13 +495,14 @@ void fill_showroom_world_point_lights(std::span<const world::WorldGlow> world_gl
     const float dz = rz - eye_render[2];
     const float d2 = dx * dx + dy * dy + dz * dz;
     if (!std::isfinite(d2)) continue;
-    if (g.radius >= 1.4f) {
+    const bool festival = g.point.radius > 0.0f ? !g.point.streetlamp : g.radius >= 1.4f;
+    if (festival) {
       if (d2 <= kFestMaxDist2) {
         const float score = (car_space && rz > -6.0f) ? (d2 * 0.45f) : d2;
-        fest_cands.push_back({rx, ry, rz, d2, score, &g});
+        fest_cands.push_back({rx, ry, rz, d2, score, &g, true});
       }
     } else if (d2 <= kLampMaxDist2) {
-      lamp_cands.push_back({rx, ry, rz, d2, d2, &g});
+      lamp_cands.push_back({rx, ry, rz, d2, d2, &g, false});
     }
   }
   if (fest_cands.empty() && lamp_cands.empty()) return;
@@ -520,16 +547,18 @@ void fill_showroom_world_point_lights(std::span<const world::WorldGlow> world_gl
   for (const Cand* cp : chosen) {
     if (dyn_count >= 6) break;
     const auto& c = *cp;
-    const bool is_fest = (c.g->radius >= 1.4f);
-    const float radius_m = is_fest ? 42.0f : std::clamp(c.g->radius * 36.0f, 18.0f, 34.0f);
-    const float gain = (is_fest ? 5.5f : 3.6f) * fade;
+    const auto& point = c.g->point;
+    const bool authored = point.radius > 0.0f;
+    const float fallback_radius = c.festival ? 42.0f : std::clamp(c.g->radius * 36.0f, 18.0f, 34.0f);
+    const float gain = (authored ? point.intensity : c.festival ? 5.5f : 3.6f) * fade;
+    const auto& color = authored ? point.color : c.g->color;
     dyn_pos[dyn_count][0] = c.rx;
     dyn_pos[dyn_count][1] = c.ry;
     dyn_pos[dyn_count][2] = c.rz;
-    dyn_pos[dyn_count][3] = radius_m;
-    dyn_col[dyn_count][0] = c.g->color[0] * gain;
-    dyn_col[dyn_count][1] = c.g->color[1] * gain;
-    dyn_col[dyn_count][2] = c.g->color[2] * gain;
+    dyn_pos[dyn_count][3] = authored ? point.radius : fallback_radius;
+    dyn_col[dyn_count][0] = color[0] * gain;
+    dyn_col[dyn_count][1] = color[1] * gain;
+    dyn_col[dyn_count][2] = color[2] * gain;
     dyn_col[dyn_count][3] = 1.25f;
     ++dyn_count;
   }

@@ -11,6 +11,9 @@
 
 namespace carview {
 
+class DrivingMinimapProjection;
+struct MapProfileStyle;
+
 // Maps a Southern Europe world coordinate (wx, wz) to its nearest Horizon Festival hub name.
 std::string fh2_nearest_hub_name(double wx, double wz);
 
@@ -22,13 +25,15 @@ std::string fh2_wristband_pb_texture(int driver_level);
 void apply_fh2_mirror_to_menu_ctx(const shift::games::fh2::Fh2RetailProfileMirror& mirror, bool has_mirror,
                                   int car_year, double player_x, double player_z, Fh2RetailMenuContext& ctx);
 
-// Returns calibrated default H_MAP framing (center_u, center_v, half_u, half_v) matching retail.
-std::array<float, 4> fh2_default_map_framing(float state_zoom, float pan_u, float pan_v);
+inline constexpr std::array<float, 2> kFh2MapCenter = {0.4210f, 0.3812f};
+std::array<float, 2> fh2_map_half_size(float state_zoom);
+std::array<float, 4> fh2_map_viewport(float state_zoom, float pan_u, float pan_v);
 
 // Renders the Anthem.nav road network, nearby hub race icons, and retail player level/name
 // badge (`35 User`) onto the H_MAP viewport.
 void draw_fh2_map_roads_and_player(ui::List& out_ui, const Fh2RetailMenuContext& ctx, float vis_u0, float vis_v0,
-                                   float vis_u1, float vis_v1, float fw, float fh, float sc_val);
+                                   float vis_u1, float vis_v1, float fw, float fh, float sc_val,
+                                   const MapProfileStyle& profile);
 
 // Returns the 256-entry Xbox 360 map gamma lift LUT for H_MAP satellite tiles.
 const std::array<uint8_t, 256>& fh2_map_gamma_lut();
@@ -38,13 +43,9 @@ const std::array<uint8_t, 256>& fh2_map_gamma_lut();
 void clean_fh2_gauge_redline_nodes(SceneScreen& sc, int rpm_root, int needle, double rpm, double redline_rpm,
                                    double rpm_rate);
 
-// Projects local minimap (right_m, fwd_m) with retail 3D tilted radar perspective.
-void fh2_minimap_project_persp(double local_r, double local_f, double range_m, float half_sz, float& out_x,
-                               float& out_y);
-
 // Draws retail HUD minimap hub/event icons, crisp white player arrow, and proximity event
 // entry prompt (`SISTERON / CITADEL CIRCUIT / (X) Enter Race`) when parked at an event.
 void draw_fh2_hud_minimap_overlays(ui::List& out_ui, const Fh2RetailHudInput& in, float cx, float cy, float rad,
-                                   double range_m, float fw, float fh, float sc_val);
+                                   const DrivingMinimapProjection& projection, float fw, float fh, float sc_val);
 
 }  // namespace carview

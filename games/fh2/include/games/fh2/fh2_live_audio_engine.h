@@ -2,9 +2,9 @@
 // EnginePlayer + 5.1 Focus DSP, SfxEngine FEV1/FSB4, SnapshotMatrix, GlobalDSPConfig, Anthem acoustics).
 #pragma once
 
-#include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <filesystem>
 #include <memory>
 #include <mutex>
@@ -14,6 +14,7 @@
 
 #include "audio/audio_engine.h"
 #include "audio/bake.h"
+#include "audio/snapshot_routing.h"
 #include "audio/world_acoustics.h"
 #include "drive/vehicle.h"
 #include "games/fh2/fh2_profile_export.h"
@@ -90,13 +91,9 @@ class Fh2LiveAudioEngine {
   float master_gain() const { return master_gain_.load(std::memory_order_relaxed); }
   void set_engine_gain(float gain);
   float engine_gain() const { return engine_gain_.load(std::memory_order_relaxed); }
-  void set_sfx_gain(float gain);
-  float sfx_gain() const { return sfx_gain_.load(std::memory_order_relaxed); }
+  void set_mix_bus_gain(audio::Bus bus, float gain);
   void set_music_gain(float gain);
   float music_gain() const { return music_gain_.load(std::memory_order_relaxed); }
-  void set_music_duck_gain(float duck_gain) {
-    music_duck_gain_.store(std::clamp(duck_gain, 0.0f, 1.0f), std::memory_order_release);
-  }
   void set_snapshot_mode(Fh2AudioSnapshotMode mode);
   void set_homespace_mode(int mode);
   Fh2AudioSnapshotMode snapshot_mode() const {
@@ -107,7 +104,8 @@ class Fh2LiveAudioEngine {
   }
   Fh2AmbienceBiome biome_hint() const { return static_cast<Fh2AmbienceBiome>(biome_.load(std::memory_order_acquire)); }
   void set_rewinding(bool active) { rewinding_.store(active, std::memory_order_release); }
-  void set_race_audio_state(int mode, int countdown_stage);
+  void set_race_audio_state(int mode, int countdown_stage, audio::UiRaceKind kind = audio::UiRaceKind::kFestival,
+                            double sequence_s = -1.0);
   void trigger_ui(audio::UiCue cue);
   void play_ui_event(std::string_view play_name, std::string_view scene = {}, float gain = 1.0f);
   void trigger_freeroam_stinger(Fh2FreeroamStinger kind);
@@ -140,9 +138,9 @@ class Fh2LiveAudioEngine {
   audio::EnginePlayer::Update build_engine_update(const drive::Vehicle& v) const;
   audio::VehicleAudioState build_vehicle_state(const drive::Vehicle& v, const audio::EnginePlayer::Update& u) const;
   void install_music_pcm_locked(std::shared_ptr<const std::vector<float>> stereo_pcm, int src_rate);
-  void mix_quad_ambience(float* out_interleaved, size_t frames);
-  void mix_radio_music(float* out_interleaved, size_t frames);
-  void mix_radio_vo(float* out_interleaved, size_t frames);
+  bool mix_quad_ambience(float* out_interleaved, size_t frames);
+  bool mix_radio_music(float* out_interleaved, size_t frames);
+  bool mix_radio_vo(float* out_interleaved, size_t frames);
   void record_tap_frames(const float* stereo, size_t frames);
 
   audio::RadioData homespace_radio_data_;
@@ -156,11 +154,10 @@ class Fh2LiveAudioEngine {
   audio::EnginePlayer* engine_ptr_ = nullptr;
   std::mutex control_mu_;
   std::string active_car_media_;
-  int prev_gear_ = 1, last_countdown_stage_ = 0, homespace_mode_ = 0;
-  std::atomic<bool> homespace_music_active_{false};
+  int prev_gear_ = 1, last_race_mode_ = 0, last_countdown_stage_ = 0, homespace_mode_ = 0;
+  std::chrono::steady_clock::time_point countdown_started_{};
   std::atomic<bool> active_{false}, muted_{false}, rewinding_{false};
-  std::atomic<float> last_speed_mph_{0.0f}, master_gain_{1.0f}, engine_gain_{1.0f}, sfx_gain_{1.0f}, music_gain_{0.0f},
-      music_duck_gain_{1.0f};
+  std::atomic<float> last_speed_mph_{0.0f}, master_gain_{1.0f}, engine_gain_{1.0f}, music_gain_{0.0f};
   std::atomic<uint8_t> snapshot_mode_{static_cast<uint8_t>(Fh2AudioSnapshotMode::kFreeRoam)};
   Fh2AudioSnapshotMode last_snapshot_mode_ = Fh2AudioSnapshotMode::kFreeRoam;
   std::atomic<uint8_t> biome_{static_cast<uint8_t>(Fh2AmbienceBiome::kTown)};
@@ -169,7 +166,8 @@ class Fh2LiveAudioEngine {
   std::array<std::vector<float>, kBiomeCount> quad_amb_beds_{};
   size_t quad_amb_cursor_ = 0u;
   float quad_amb_gain_smooth_ = 0.0f;
-  std::array<float, 2> quad_hpf_x_{0.0f, 0.0f}, quad_hpf_y_{0.0f, 0.0f};
+  audio::RetailMixLevels mix_levels_;
+  float radio_duck_ = 1.0f;
   std::array<MusicSlot, kMusicSlots> music_slots_{};
   std::atomic<int> active_music_slot_{-1};
   int next_music_slot_ = 0, rt_music_slot_ = -1;

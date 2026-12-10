@@ -5,6 +5,12 @@
 
 namespace carview {
 
+std::array<float, 4> clamp_map_viewport(float center_u, float center_v, float half_u, float half_v) {
+  const float u0 = std::clamp(center_u - half_u, 0.0f, 1.0f - 2.0f * half_u);
+  const float v0 = std::clamp(center_v - half_v, 0.0f, 1.0f - 2.0f * half_v);
+  return {u0, v0, u0 + 2.0f * half_u, v0 + 2.0f * half_v};
+}
+
 void SharedMapCursor::reset(float u, float v) {
   cursor_u_ = std::clamp(u, 0.02f, 0.98f);
   cursor_v_ = std::clamp(v, 0.02f, 0.98f);
@@ -17,20 +23,16 @@ void SharedMapCursor::step(float stick_x, float stick_y, float dt_sec, const Map
   if (!initialized_) return;
   const float dt = std::clamp(dt_sec, 0.0f, 0.25f);
   if (dt <= 0.0f) return;
-  auto shape = [](float v) {
-    const float a = std::fabs(v);
-    return (a <= 1e-4f) ? 0.0f : std::copysign(std::pow(a, 2.6f), v);
+  const float dead_zone = std::clamp(params.stick_dead_zone, 0.0f, 0.99f);
+  auto shape = [dead_zone](float v) {
+    const float amount = std::min(std::fabs(v), 1.0f);
+    return amount <= dead_zone ? 0.0f : std::copysign(std::pow(amount, 2.6f), v);
   };
   cursor_u_ = std::clamp(cursor_u_ + shape(stick_x) * params.pan_speed_u_per_s * dt, params.min_u, params.max_u);
   cursor_v_ = std::clamp(cursor_v_ + shape(stick_y) * params.pan_speed_v_per_s * dt, params.min_v, params.max_v);
 }
 
-std::array<float, 4> SharedMapCursor::update_viewport(float zoom, float base_half_u, float base_half_v,
-                                                      const MapCursorParams& params) {
-  const float z = std::clamp(zoom, 0.85f, 3.0f);
-  const float half_u = std::clamp(base_half_u / z, 0.08f, 0.50f);
-  const float half_v = std::clamp(base_half_v / z, 0.08f, 0.50f);
-
+std::array<float, 4> SharedMapCursor::update_viewport(float half_u, float half_v, const MapCursorParams& params) {
   const float allow_u = std::max(0.01f, half_u * (1.0f - 2.0f * params.follow_margin_x));
   const float allow_v = std::max(0.01f, half_v * (1.0f - 2.0f * params.follow_margin_y));
 
@@ -39,9 +41,10 @@ std::array<float, 4> SharedMapCursor::update_viewport(float zoom, float base_hal
   if (cursor_v_ < cam_v_ - allow_v) cam_v_ = cursor_v_ + allow_v;
   if (cursor_v_ > cam_v_ + allow_v) cam_v_ = cursor_v_ - allow_v;
 
-  cam_u_ = std::clamp(cam_u_, half_u, 1.0f - half_u);
-  cam_v_ = std::clamp(cam_v_, half_v, 1.0f - half_v);
-  return {cam_u_ - half_u, cam_v_ - half_v, cam_u_ + half_u, cam_v_ + half_v};
+  const auto view = clamp_map_viewport(cam_u_, cam_v_, half_u, half_v);
+  cam_u_ = view[0] + half_u;
+  cam_v_ = view[1] + half_v;
+  return view;
 }
 
 MapCursorSnapResult SharedMapCursor::snap_to_poi(const std::vector<MapCursorPoi>& pois,
@@ -60,7 +63,7 @@ MapCursorSnapResult SharedMapCursor::snap_to_poi(const std::vector<MapCursorPoi>
     const auto& poi = pois[i];
     const float px = ((poi.u - vis_uv[0]) / du) * fw;
     const float py = ((poi.v - vis_uv[1]) / dv) * fh;
-    if (px < -max_r || px > fw + max_r || py < -max_r || py > fh + max_r) continue;
+    if (px < 0.0f || px > fw || py < 0.0f || py > fh) continue;
     const float dist = std::hypot(px - cx, py - cy);
     if (dist > max_r) continue;
     const float score = poi.priority ? (dist * 0.72f) : dist;

@@ -9,8 +9,10 @@
 
 #include "drive/cameras.h"
 #include "drive/from_physics.h"
+#include "render/driving_line_overlay.h"
 #include "runtime/drive_camera_controller.h"
 #include "runtime/driving_assists.h"
+#include "runtime/driving_hud_state.h"
 #include "runtime/oracle_pad_source.h"
 #include "shift/vfs/vfs.h"
 #include "wave_d_physics_bridge.h"
@@ -386,6 +388,72 @@ void test_catalog_collision_coordinates() {
   CHECK(near(sphere.centre.y, 0.6));
   CHECK(near(sphere.centre.z, 0.8));
 }
+void test_initial_radio_and_track_delay() {
+  constexpr std::string_view pulse = "Horizon Pulse - Bombay Bicycle Club - Luna";
+  carview::DrivingRadioHudState radio;
+  radio.update(pulse, false, false, 30.0f);
+  CHECK(radio.alpha() == 0.0f);
+  radio.update(pulse, true, false, 0.0f);
+  CHECK(radio.alpha() == 1.0f && !radio.show_track());
+  CHECK(radio.track.station == "Horizon Pulse");
+  CHECK(radio.track.track == "Luna" && radio.track.artist == "Bombay Bicycle Club");
+  radio.update(pulse, true, false, 1.9f);
+  radio.update(pulse, false, false, 10.0f);
+  CHECK(radio.alpha() == 0.0f);
+  radio.update(pulse, true, false, 0.1f);
+  CHECK(radio.show_track() && radio.alpha() == 1.0f);
+  radio.update(pulse, true, false, 6.0f);
+  radio.update(pulse, true, false, 0.0f);
+  CHECK(radio.alpha() == 0.0f);
+
+  carview::DrivingRadioHudState race_radio;
+  race_radio.update("Radio Off", true, true, 0.0f);
+  CHECK(race_radio.track.off && !race_radio.show_track() && race_radio.alpha() == 1.0f);
+  race_radio.update(pulse, true, true, 0.0f);
+  race_radio.update(pulse, true, true, 3.0f);
+  CHECK(!race_radio.show_track());
+  race_radio.update(pulse, true, true, 1.0f);
+  CHECK(race_radio.show_track());
+  race_radio.update("Horizon Pulse - Another song", true, true, 0.0f);
+  CHECK(race_radio.alpha() == 0.0f && race_radio.track.artist.empty());
+}
+void test_overlay_route_and_grounding() {
+  using carview::DrivingLineSource;
+  CHECK(carview::driving_line_source(true, true) == DrivingLineSource::kRace);
+  CHECK(carview::driving_line_source(false, true) == DrivingLineSource::kGps);
+  CHECK(carview::driving_line_source(false, false) == DrivingLineSource::kNone);
+
+  const std::array<float, 5> x = {-50.0f, 50.0f, 50.0f, -50.0f, -50.0f};
+  const std::array<float, 5> z = {0.0f, 0.0f, 0.0f, 0.0f, 40.0f};
+  const auto crossing = drive::RacingLine::from_points(x, z);
+  const double first = carview::local_driving_line_progress(crossing, {0, 0, 0}, 50.0, 20.0);
+  const double second = carview::local_driving_line_progress(crossing, {0, 0, 0}, 150.0, 20.0);
+  CHECK(near(first, 50.0));
+  CHECK(near(second, 150.0));
+
+  class BankedDeck final : public drive::Ground {
+   public:
+    bool raycast(const drive::Vec3& origin, const drive::Vec3&, double max_distance, drive::Hit& hit) const override {
+      const double deck = (origin.y >= 10.0 ? 10.0 : 4.0) + origin.x * 0.2;
+      hit.distance = origin.y - deck;
+      return hit.distance >= 0.0 && hit.distance <= max_distance;
+    }
+  };
+  const BankedDeck ground;
+  drive::DrivingLineSample sample;
+  sample.y = 4.0f;
+  carview::ground_driving_line_edges(ground, sample, 0.75, 2.5);
+  auto next = sample;
+  next.z = 2.0f;
+  std::vector<drive::DrivingLineVertex> mesh;
+  drive::build_driving_line_mesh({sample, next}, 0.75, 0.065, mesh);
+  CHECK(mesh.size() == 6);
+  if (mesh.size() >= 2) {
+    CHECK(std::abs(mesh[0].y - 3.915) < 1e-4);
+    CHECK(std::abs(mesh[1].y - 4.215) < 1e-4);
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -398,5 +466,7 @@ int main() {
   test_chase_body_coordinates();
   test_camera_slope_and_views();
   test_catalog_collision_coordinates();
+  test_initial_radio_and_track_delay();
+  test_overlay_route_and_grounding();
   return failures == 0 ? 0 : 1;
 }

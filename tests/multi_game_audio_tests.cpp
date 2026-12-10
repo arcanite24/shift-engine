@@ -10,10 +10,13 @@
 #include <memory>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <vector>
 
+#include "audio/audio_engine.h"
 #include "audio/live_multi_title_mixer.h"
 #include "audio/multi_title_audio.h"
+#include "audio/snapshot_routing.h"
 
 #include "../apps/carview/audio/engine_bank_scorer.h"
 
@@ -56,11 +59,8 @@ BlockMetrics analyze_stereo(const std::vector<float>& pcm) {
   return m;
 }
 
-std::shared_ptr<const std::vector<float>> make_stereo_sine(int sample_rate,
-                                                           size_t frames,
-                                                           double freq_l_hz,
-                                                           double freq_r_hz,
-                                                           float amp) {
+std::shared_ptr<const std::vector<float>> make_stereo_sine(int sample_rate, size_t frames, double freq_l_hz,
+                                                           double freq_r_hz, float amp) {
   auto buf = std::make_shared<std::vector<float>>(frames * 2u, 0.0f);
   for (size_t i = 0; i < frames; ++i) {
     const double t = static_cast<double>(i) / static_cast<double>(sample_rate);
@@ -84,7 +84,6 @@ void test_driving_states_and_limiter() {
     constexpr size_t kFrames = 4800;  // 100 ms blocks
     std::vector<float> buf(kFrames * 2u, 0.0f);
 
-    // 1. Idle
     audio::LiveAudioTelemetry tel{};
     tel.rpm = 900.0;
     tel.redline_rpm = 7500.0;
@@ -98,7 +97,6 @@ void test_driving_states_and_limiter() {
     CHECK(idle_m.peak <= 0.99f);
     CHECK(idle_m.rms > 0.01f);
 
-    // 2. WOT acceleration + active aero
     tel.rpm = 6200.0;
     tel.throttle = 1.0;
     tel.speed_mps = 55.0;
@@ -112,7 +110,6 @@ void test_driving_states_and_limiter() {
     CHECK(wot_m.rms > 0.05f);
     CHECK(wot_m.rms > idle_m.rms);
 
-    // 3. Gearshift pop
     mixer.trigger_gearshift_pop();
     mixer.render_interleaved_f32(buf.data(), kFrames);
     const auto pop_m = analyze_stereo(buf);
@@ -120,7 +117,6 @@ void test_driving_states_and_limiter() {
     CHECK(pop_m.peak <= 0.99f);
     CHECK(pop_m.rms > 0.01f);
 
-    // 4. Tyre slip (asphalt + curb)
     tel.slip_mag = 0.95;
     tel.speed_mps = 32.0;
     tel.surface = 0;
@@ -139,7 +135,6 @@ void test_driving_states_and_limiter() {
     CHECK(slip_curb_m.peak <= 0.99f);
     CHECK(slip_curb_m.rms > 0.01f);
 
-    // 5. Collision thud + master overdrive limiter check (peak must never exceed 0.98)
     mixer.set_master_volume(2.0f);
     tel.rpm = 7450.0;  // near redline limiter
     tel.collision_impulse = 1.25;
@@ -208,17 +203,14 @@ void test_music_resampling_and_vo_ducking() {
   tel.speed_mps = 0.0;
   mixer.set_telemetry(tel);
 
-  // Settle engine-off envelope first.
   std::vector<float> settle(4800u * 2u, 0.0f);
   mixer.render_interleaved_f32(settle.data(), 4800u);
 
-  // 44.1 kHz stereo sine wave (440 Hz L, 660 Hz R) resampled to 48 kHz.
   auto music_44k = make_stereo_sine(44100, 44100, 440.0, 660.0, 0.65f);
   mixer.set_music_pcm(music_44k, 44100, "Festival Drive", "Horizon Pulse");
   CHECK(mixer.current_music_title() == "Festival Drive");
   CHECK(mixer.current_music_station() == "Horizon Pulse");
 
-  // Render 100 ms of unducked music at 48 kHz.
   std::vector<float> unducked(4800u * 2u, 0.0f);
   mixer.render_interleaved_f32(unducked.data(), 4800u);
   const auto unducked_m = analyze_stereo(unducked);
@@ -234,7 +226,6 @@ void test_music_resampling_and_vo_ducking() {
       ++crossings;
     }
   }
-  // 440 Hz over 0.1 s = ~44 cycles (allow small margin +/- 2 cycles).
   CHECK(crossings >= 42 && crossings <= 46);
 
   // Trigger VO duck (-8 dB) for 0.30 s with subtitle.
@@ -251,7 +242,6 @@ void test_music_resampling_and_vo_ducking() {
   const auto ducked_m = analyze_stereo(ducked);
   CHECK(ducked_m.all_finite);
   CHECK(ducked_m.rms > 0.05f);
-  // -8 dB attenuation => ~0.398x linear amplitude (verify clearly < 0.55x unducked RMS).
   CHECK(ducked_m.rms < unducked_m.rms * 0.55f);
 
   // Render past VO expiry (250 ms more) + release tail (250 ms), verify subtitle clears & music recovers.
@@ -429,7 +419,6 @@ void test_engine_sample_bank_rpm_and_load_crossfade() {
   std::vector<float> throttle_on_buf(kFrames * 2u, 0.0f);
   std::vector<float> throttle_off_buf(kFrames * 2u, 0.0f);
 
-  // Low RPM, full throttle.
   audio::LiveAudioTelemetry tel{};
   tel.rpm = 1600.0;
   tel.redline_rpm = 7500.0;
@@ -445,7 +434,6 @@ void test_engine_sample_bank_rpm_and_load_crossfade() {
   CHECK(low_m.rms > 0.01f);
   CHECK(mixer.stats().using_real_engine_samples);
 
-  // High RPM, full throttle (pitch-tracked higher loop).
   tel.rpm = 6600.0;
   tel.throttle = 1.0;
   tel.speed_mps = 50.0;
@@ -462,7 +450,6 @@ void test_engine_sample_bank_rpm_and_load_crossfade() {
   const int high_zc = count_left_zero_crossings(high_rpm_buf);
   CHECK(high_zc > low_zc * 2);
 
-  // Mid RPM: compare throttle=1.0 (on_load) vs throttle=0.0 (off_load crossfade).
   tel.rpm = 4000.0;
   tel.throttle = 1.0;
   tel.speed_mps = 30.0;
@@ -500,7 +487,6 @@ void test_engine_sample_bank_rpm_and_load_crossfade() {
   CHECK(on_only_coast.rms > 0.01f);
   CHECK(on_only_wot.rms > on_only_coast.rms * 1.25f);
 
-  // Clearing bank returns cleanly to procedural synth fallback.
   mixer.set_engine_sample_bank(nullptr);
   CHECK(!mixer.using_real_engine_samples());
   mixer.render_interleaved_f32(settle.data(), kFrames);
@@ -590,7 +576,6 @@ void test_engine_bank_gearshift_turbo_and_tyre_samples() {
   CHECK(base_m.all_finite);
   CHECK(base_m.peak <= 0.99f);
 
-  // 2. Gearshift pop one-shot from bank->gearshift_pcm.
   mixer.trigger_gearshift_pop();
   mixer.render_interleaved_f32(buf.data(), kFrames);
   const auto pop_m = analyze_stereo(buf);
@@ -598,11 +583,9 @@ void test_engine_bank_gearshift_turbo_and_tyre_samples() {
   CHECK(pop_m.peak <= 0.99f);
   CHECK(pop_m.rms > base_m.rms * 2.5f);
 
-  // Let gearshift sample finish.
   mixer.render_interleaved_f32(buf.data(), kFrames);
   mixer.render_interleaved_f32(buf.data(), kFrames);
 
-  // 3. Sharp throttle lift at boost RPM -> turbo_blowoff_pcm one-shot.
   tel.throttle = 0.10;
   mixer.set_telemetry(tel);
   mixer.render_interleaved_f32(buf.data(), kFrames);
@@ -610,13 +593,11 @@ void test_engine_bank_gearshift_turbo_and_tyre_samples() {
   CHECK(turbo_m.all_finite);
   CHECK(turbo_m.peak <= 0.99f);
 
-  // Compare against settled coast after blowoff finishes.
   mixer.render_interleaved_f32(buf.data(), kFrames);
   mixer.render_interleaved_f32(buf.data(), kFrames);
   const auto coast_after_m = analyze_stereo(buf);
   CHECK(turbo_m.rms > coast_after_m.rms * 2.5f);
 
-  // 4. Tyre slip -> real bank->tyre_screech_pcm loop.
   tel.slip_mag = 0.95;
   tel.speed_mps = 35.0;
   mixer.set_telemetry(tel);
@@ -659,7 +640,6 @@ void test_render_wav_capture() {
   CHECK(wav_stats.peak_abs > 0.02);
   CHECK(wav_stats.peak_abs <= 0.99);
 
-  // Verify RIFF/WAVE header and file byte length.
   std::ifstream in(wav_path, std::ios::binary);
   CHECK(static_cast<bool>(in));
   std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
@@ -696,7 +676,6 @@ void test_fh2_radio_lst_parsing() {
       "Z:\\Media\\Src\\Audio\\Radio\\music\\r6\\HZ2_R6_Vivaldi_FourSeasonsSpring.wav, quality=0, fsound_loop_off\n"
       "Z:\\Media\\Src\\Audio\\Radio\\music\\prerace\\HZ2_PreRace_M83_MidnightCity.wav, quality=0, fsound_loop_off\n"
       "Z:\\Media\\Src\\Audio\\Radio\\music\\paintshop\\HZ2_PaintShop_Phoenix_1901.wav, quality=0, fsound_loop_off\n";
-
   const auto tracks = audio::parse_fh2_radio_music_lst(music_lst);
   CHECK(tracks.size() == 9u);
   if (tracks.size() == 9u) {
@@ -705,81 +684,66 @@ void test_fh2_radio_lst_parsing() {
     CHECK(tracks[0].station == "Festival Autoshow");
     CHECK(tracks[0].artist == "Duke Dumont");
     CHECK(tracks[0].title == "I Got U");
-
     CHECK(tracks[1].fsb_subsound_index == 2);
     CHECK(tracks[1].station == "Horizon Pulse");
     CHECK(tracks[1].artist == "Chvrches");
     CHECK(tracks[1].title == "The Mother We Share");
-
     CHECK(tracks[2].fsb_subsound_index == 3);
     CHECK(tracks[2].station == "Horizon Bass Arena");
     CHECK(tracks[2].artist == "Eric Prydz");
     CHECK(tracks[2].title == "Liberate");
-
     // Subsound 4 was Blank -> r3 jumps cleanly to index 5.
     CHECK(tracks[3].fsb_subsound_index == 5);
     CHECK(tracks[3].station == "Horizon XS");
     CHECK(tracks[3].artist == "The Clash");
     CHECK(tracks[3].title == "Train In Vain");
-
     CHECK(tracks[4].fsb_subsound_index == 6);
     CHECK(tracks[4].station == "Hospital Records");
     CHECK(tracks[4].artist == "London Elektricity");
     CHECK(tracks[4].title == "Just One Second");
-
     CHECK(tracks[5].fsb_subsound_index == 7);
     CHECK(tracks[5].station == "Ninja Tune");
     CHECK(tracks[5].artist == "DJ Shadow");
     CHECK(tracks[5].title == "Six Days");
-
     CHECK(tracks[6].fsb_subsound_index == 8);
     CHECK(tracks[6].station == "Levante FM");
     CHECK(tracks[6].artist == "Vivaldi");
     CHECK(tracks[6].title == "Four Seasons Spring");
-
     CHECK(tracks[7].fsb_subsound_index == 9);
     CHECK(tracks[7].station == "Festival Pre-Race");
     CHECK(tracks[7].artist == "M83");
     CHECK(tracks[7].title == "Midnight City");
-
     CHECK(tracks[8].fsb_subsound_index == 10);
     CHECK(tracks[8].station == "Festival Paintshop");
     CHECK(tracks[8].artist == "Phoenix");
     CHECK(tracks[8].title == "1901");
   }
-
   const std::string vo_lst =
       "r1\\HZ2_VO_Stinger_HorizonPulse_01.wav, quality=0, fsound_loop_off\n"
       "Blank.wav, quality=0, fsound_loop_off\n"
       "r2\\HZ2_VO_Stinger_HorizonBassArena_01.wav, quality=0, fsound_loop_off\n"
       "festival\\HZ2_VO_Ben_RoadTripIntro_01.wav, quality=0, fsound_loop_off\n";
-
   const auto vo_cues = audio::parse_fh2_radio_vo_lst(vo_lst);
   CHECK(vo_cues.size() == 3u);
   if (vo_cues.size() == 3u) {
     CHECK(vo_cues[0].fsb_subsound_index == 0);
     CHECK(vo_cues[0].station == "Horizon Pulse");
     CHECK(vo_cues[0].is_stinger);
-
     CHECK(vo_cues[1].fsb_subsound_index == 2);
     CHECK(vo_cues[1].station == "Horizon Bass Arena");
     CHECK(vo_cues[1].is_stinger);
-
     CHECK(vo_cues[2].fsb_subsound_index == 3);
     CHECK(vo_cues[2].artist == "Ben");
     CHECK(!vo_cues[2].is_stinger);
   }
 }
-
 void test_fh2_offroad_gravel_and_traffic_doppler() {
   audio::LiveMultiTitleMixer mixer;
   mixer.configure(audio::audio_profile_for_game("fh2"), 48000);
   mixer.set_master_volume(1.0f);
-
   constexpr size_t kFrames = 4800;  // 100 ms
   std::vector<float> settle(kFrames * 2u, 0.0f);
   std::vector<float> buf(kFrames * 2u, 0.0f);
-
   // Isolate off-road & traffic layers with engine off and no music.
   audio::LiveAudioTelemetry tel{};
   tel.rpm = 0.0;
@@ -794,8 +758,6 @@ void test_fh2_offroad_gravel_and_traffic_doppler() {
   const auto silent_m = analyze_stereo(buf);
   CHECK(silent_m.all_finite);
   CHECK(silent_m.rms < 1.0e-4f);
-
-  // 1. Off-road gravel / dirt tyre crunch + chassis rumble at driving speed.
   tel.speed_mps = 26.0;
   tel.offroad_surface_01 = 0.90f;
   mixer.set_telemetry(tel);
@@ -806,7 +768,6 @@ void test_fh2_offroad_gravel_and_traffic_doppler() {
   CHECK(gravel_m.peak <= 0.985f);
   CHECK(gravel_m.rms > 0.015f);
 
-  // Confirm stereo decorrelation between L and R gravel spray.
   double diff_sq = 0.0;
   for (size_t i = 0; i < kFrames; ++i) {
     const double d = static_cast<double>(buf[i * 2u] - buf[i * 2u + 1u]);
@@ -815,7 +776,6 @@ void test_fh2_offroad_gravel_and_traffic_doppler() {
   const double stereo_diff_rms = std::sqrt(diff_sq / static_cast<double>(kFrames));
   CHECK(stereo_diff_rms > 0.005);
 
-  // 2. Traffic Doppler pass-by: approaching (+) vs receding (-).
   tel.offroad_surface_01 = 0.0f;
   tel.speed_mps = 0.0;
   tel.traffic_passby_01 = 0.90f;
@@ -856,7 +816,6 @@ void test_fh2_offroad_gravel_and_traffic_doppler() {
   CHECK(chan_rms(approach_buf, 1u) > chan_rms(approach_buf, 0u));
   CHECK(chan_rms(recede_buf, 0u) > chan_rms(recede_buf, 1u));
 
-  // 3. Full combined FH2 stereo mix (engine bank + music + off-road gravel + Doppler traffic) stays bounded.
   auto bank = make_synthetic_engine_bank("fh2_huracan_v10", true);
   auto music = make_stereo_sine(48000, 4800, 392.0, 493.88, 0.55f);
   mixer.set_engine_sample_bank(bank);
@@ -900,7 +859,6 @@ void test_fh2_engine_bank_signature_scoring() {
       kPrefix + "12N2_VanWallV12_EngAmb.fsb",
       kPrefix + "2RN3_FBRX7_EngAmb.fsb",
   };
-
   auto best_bank = [&](std::string_view car, int cyl, char asp, bool rotary) -> std::string {
     std::string best;
     int best_score = -1000000;
@@ -913,8 +871,6 @@ void test_fh2_engine_bank_signature_scoring() {
     }
     return best;
   };
-
-  // 1. 4-cyl NA Integra selects 4N bank over 12N Vanwall and over Traffic_4N.
   const int integra_4n =
       carview::score_fh2_engine_bank_candidate(kPrefix + "4N3_2ZZ_v2_Exh.fsb", "ACU_IntegraR_01", 4, 'N', false);
   const int integra_12n = carview::score_fh2_engine_bank_candidate(kPrefix + "12N2_VanWallV12_EngAmb.fsb",
@@ -924,8 +880,6 @@ void test_fh2_engine_bank_signature_scoring() {
   CHECK(integra_4n > integra_12n + 500);
   CHECK(integra_4n >= integra_traffic + 400);
   CHECK(best_bank("ACU_IntegraR_01", 4, 'N', false) == kPrefix + "4N3_2ZZ_v2_Exh.fsb");
-
-  // 2. V8 Twin-Turbo Ferrari F40 selects 8T bank over 12N Vanwall and over 8N.
   const int f40_8t =
       carview::score_fh2_engine_bank_candidate(kPrefix + "8T3_SR9_Exh.fsb", "FER_F40_87", 8, 'T', false);
   const int f40_8n =
@@ -935,8 +889,6 @@ void test_fh2_engine_bank_signature_scoring() {
   CHECK(f40_8t > f40_8n);
   CHECK(f40_8n > f40_12n);
   CHECK(best_bank("FER_F40_87", 8, 'T', false) == kPrefix + "8T3_SR9_Exh.fsb");
-
-  // 3. V10 NA Huracan & BMW E60 M5 select 10N banks (and E60 M5 selects exact E60M5 bank).
   const int huracan_10n =
       carview::score_fh2_engine_bank_candidate(kPrefix + "10N3_ViperGTS_EngAmb.fsb", "LAM_Huracan_14", 10, 'N', false);
   const int huracan_12n = carview::score_fh2_engine_bank_candidate(kPrefix + "12N2_VanWallV12_EngAmb.fsb",
@@ -944,15 +896,12 @@ void test_fh2_engine_bank_signature_scoring() {
   CHECK(huracan_10n > huracan_12n + 500);
   const std::string huracan_best = best_bank("LAM_Huracan_14", 10, 'N', false);
   CHECK(huracan_best.find("/10N") != std::string::npos);
-
   const int m5_e60 =
       carview::score_fh2_engine_bank_candidate(kPrefix + "10N3_E60M5_EngAmb.fsb", "BMW_E60M5", 10, 'N', false);
   const int m5_viper =
       carview::score_fh2_engine_bank_candidate(kPrefix + "10N3_ViperGTS_EngAmb.fsb", "BMW_E60M5", 10, 'N', false);
   CHECK(m5_e60 > m5_viper);
   CHECK(best_bank("BMW_E60M5", 10, 'N', false) == kPrefix + "10N3_E60M5_EngAmb.fsb");
-
-  // 4. V12 NA Ferrari Enzo selects matching 12N bank over generic 12N Vanwall & Aston.
   const int enzo_match =
       carview::score_fh2_engine_bank_candidate(kPrefix + "12N2_Enzo_Exh.fsb", "FER_Enzo_02", 12, 'N', false);
   const int enzo_vanwall =
@@ -962,16 +911,12 @@ void test_fh2_engine_bank_signature_scoring() {
   CHECK(enzo_match > enzo_vanwall && enzo_match > enzo_db7);
   CHECK(carview::score_fh2_engine_bank_candidate(kPrefix + "12N2_F365_Exh.fsb", "FER_Enzo_02", 12, 'N', false) >
         enzo_db7);
-
-  // 5. 2-rotor rotary RX-7 selects 2RN rotary bank cleanly over all piston banks.
   const int rx7_rotary =
       carview::score_fh2_engine_bank_candidate(kPrefix + "2RN3_FBRX7_EngAmb.fsb", "MAZ_RX7_97", 2, 'N', true);
   const int rx7_4n =
       carview::score_fh2_engine_bank_candidate(kPrefix + "4N3_2ZZ_v2_Exh.fsb", "MAZ_RX7_97", 2, 'N', true);
   CHECK(rx7_rotary > rx7_4n + 800);
   CHECK(best_bank("MAZ_RX7_97", 2, 'N', true) == kPrefix + "2RN3_FBRX7_EngAmb.fsb");
-
-  // 6. Supercharged V8 & player variant ordering (_EngAmb > _Exh > _Int > Traffic_).
   CHECK(best_bank("FOR_GT_05", 8, 'S', false) == kPrefix + "8S2_LS2_EngAmb.fsb");
   const int s_engamb =
       carview::score_fh2_engine_bank_candidate(kPrefix + "8N2_Test_EngAmb.fsb", "GEN_Car_01", 8, 'N', false);
@@ -984,6 +929,59 @@ void test_fh2_engine_bank_signature_scoring() {
   CHECK(s_engamb > s_exh);
   CHECK(s_exh > s_int);
   CHECK(s_int > s_traffic);
+}
+
+void test_retail_bed_settings() {
+  const auto root = std::filesystem::temp_directory_path() / "shift_retail_bed_settings";
+  const auto track = root / "media/audio/tracks/Anthem";
+  std::filesystem::create_directories(track);
+  const auto bank = track / "AMB_Festival.fsb";
+  std::ofstream(bank).put('0');
+  CHECK(audio::find_track_audio_bank(root, "Anthem", "AMB_Festival.fsb") == bank);
+  CHECK(audio::find_track_audio_bank(root, "Anthem", "missing.fsb").empty());
+  std::ofstream(root / "media/audio/AudioEngineConfig.xml")
+      << R"xml(<AudioEngineConfig gameOpponentEngine="0.30" gameTire="0.20" gameCarWind="0.90"/>)xml";
+  audio::RetailMixLevels mix;
+  mix.load(root);
+  CHECK(mix.scale(audio::Bus::kEngine) == 1.0f && mix.scale(audio::Bus::kOtherCars) == 0.30f);
+  CHECK(mix.scale(audio::Bus::kTyres) == 0.20f && mix.scale(audio::Bus::kWind) == 0.90f);
+  CHECK(mix.scale(audio::Bus::kAmbience) == 1.0f && mix.countdown[int(audio::Bus::kTyres)] == 1.0f);
+  float stereo[] = {1.0f, 1.0f};
+  const auto before = audio::apply_radio_duck(stereo, 1, 1.0f, true, {}, 100);
+  const auto after = audio::apply_radio_duck(stereo, 1, 0.30f, false, {}, 100);
+  CHECK(std::abs(before - 0.93f) < 1e-5f && std::abs(after - 0.314f) < 1e-5f);
+  using audio::Bus;
+  audio::AudioEngine engine(48000);
+  CHECK(engine.load_snapshot_matrix_xml(R"xml(<AudioMixerSnapshots>
+    <FreeRoam group="Gameplay"><GameMusic active="1" destvolume="1.0"/><FocusCar active="1" destvolume="0.35"/></FreeRoam>
+    <UIExterior group="Gameplay"><GameMusic active="1" destvolume="0.22"/><FocusCar active="1" destvolume="0.175"/></UIExterior>
+    <UIInterior group="Gameplay"><GameMusic active="1" destvolume="0.40"/><FocusCar active="1" destvolume="0"/></UIInterior>
+    <Race group="Gameplay"><GameMusic active="1" destvolume="1.0"/><FocusCar active="1" destvolume="0.35"/></Race>
+    <Loading group="Gameplay"><GameMusic active="1" destvolume="0.20"/><FocusCar active="1" destvolume="0"/></Loading>
+  </AudioMixerSnapshots>)xml"));
+  engine.set_master_dsp_config({.compressor_bypass = true, .saturator_bypass = true});
+  engine.set_external_buses(
+      [](void*, Bus bus, float* out, int frames) {
+        if (bus != Bus::kMusic) return false;
+        std::fill_n(out, 2 * frames, 0.2f);
+        return true;
+      },
+      nullptr, &mix);
+  engine.set_bus_level(Bus::kMusic, 0.5f);
+  engine.set_master_volume(0.5f);
+  float samples[4096 * 2]{};
+  constexpr std::tuple<const char*, float, float> snapshots[] = {{"FreeRoam", 0.35f, 1.0f},
+                                                                 {"UIExterior", 0.175f, 0.22f},
+                                                                 {"UIInterior", 0.0f, 0.40f},
+                                                                 {"Race", 0.35f, 1.0f},
+                                                                 {"Loading", 0.0f, 0.20f}};
+  for (const auto& [name, focus_gain, music_gain] : snapshots) {
+    engine.activate_matrix_snapshot(name);
+    for (int i = 0; i < 4; ++i) engine.render_offline(samples, 4096);
+    CHECK(engine.matrix_bus_gain(Bus::kEngine) * mix.scale(Bus::kEngine) == focus_gain);
+    CHECK(std::abs(samples[8191] - 0.2f * 0.5f * 0.5f * music_gain) < 1e-5f);
+  }
+  std::filesystem::remove_all(root);
 }
 
 }  // namespace
@@ -1000,6 +998,7 @@ int main() {
   test_fh2_radio_lst_parsing();
   test_fh2_offroad_gravel_and_traffic_doppler();
   test_fh2_engine_bank_signature_scoring();
+  test_retail_bed_settings();
 
   if (g_failures == 0) {
     std::printf("multi_game_audio_tests: ALL PASSED\n");

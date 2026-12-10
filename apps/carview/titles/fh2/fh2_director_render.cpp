@@ -245,11 +245,14 @@ void Fh2SessionDirector::append_extra_poses(GameSession& s, bool /*dusk_or_night
   }
 }
 
+const traffic::GpsNavigator* Fh2SessionDirector::driving_line_gps() const {
+  return fh2_session_ ? &fh2_session_->navigation().gps_navigator() : nullptr;
+}
+
 void Fh2SessionDirector::push_title_vfx(GameSession& s, const std::array<float, 3>& /*cam_eye*/, float /*sim_time_s*/,
                                         std::vector<world::ParticleSprite>& alpha_sprites,
                                         std::vector<world::ParticleSprite>& add_sprites,
-                                        std::vector<CheckpointArchGpuPose>& frame_checkpoints,
-                                        std::vector<world::SkidVertex>& gps_ribbon_tris) {
+                                        std::vector<CheckpointArchGpuPose>& frame_checkpoints) {
   if (!board_debris_.empty()) {
     alpha_sprites.reserve(alpha_sprites.size() + board_debris_.size());
     add_sprites.reserve(add_sprites.size() + board_debris_.size() / 2u + 1u);
@@ -284,8 +287,6 @@ void Fh2SessionDirector::push_title_vfx(GameSession& s, const std::array<float, 
       (s.total_cars > 1u) || (s.mode_lo == "race") || (s.mode_lo == "championship") || (s.mode_lo == "showcase") ||
       (s.mode_lo == "bucketlist") || showcase_dir_.active() || intro_active_ ||
       (fh2_session_ && (fh2_session_->championship().is_active() || fh2_session_->bucket_list().is_active()));
-  const bool suppress_ribbon =
-      s.sys.photo_mode.active() || (!active_event_mode && !map_waypoint_active_ && !h2h_.active());
   CheckpointArchGpuPose h2h_fin_arch{};
   const CheckpointArchGpuPose* h2h_arch_ptr = nullptr;
   if (h2h_.active()) {
@@ -299,10 +300,9 @@ void Fh2SessionDirector::push_title_vfx(GameSession& s, const std::array<float, 
     h2h_fin_arch.is_finish = true;
     h2h_arch_ptr = &h2h_fin_arch;
   }
-  build_fh2_checkpoints_and_gps(*s.sys.vehicles[0], s.backend->collision(), s.sys.racing_line, fh2_session_.get(),
-                                active_event_mode, s.mode_lo, map_waypoint_active_, map_waypoint_pos_, suppress_ribbon,
-                                float(s.vfx_time), frame_checkpoints, gps_ribbon_tris, alpha_sprites, add_sprites,
-                                h2h_arch_ptr);
+  build_fh2_checkpoints(*s.sys.vehicles[0], s.backend->collision(), s.sys.racing_line, fh2_session_.get(),
+                        active_event_mode, s.mode_lo, map_waypoint_active_, map_waypoint_pos_, float(s.vfx_time),
+                        frame_checkpoints, alpha_sprites, add_sprites, h2h_arch_ptr);
   if (boot_flow_.enabled() &&
       boot_flow_.controller().stage() == shift::games::fh2::Fh2FlowStage::kHuracanArrivalDrive) {
     frame_checkpoints.clear();
@@ -338,11 +338,12 @@ void Fh2SessionDirector::populate_mode_toasts(const GameSession& s, HudModeOverl
     ov.fast_travel_title = fast_travel_banner_title_;
     ov.fast_travel_detail = fast_travel_banner_detail_;
   }
-  if (radio_toast_timer_ > 0.0f && !radio_toast_station_.empty()) {
-    ov.show_radio_toast = true;
-    ov.radio_station = radio_toast_station_;
-    ov.radio_track = radio_toast_track_;
-    ov.radio_toast_alpha = std::clamp(std::min(radio_toast_timer_ / 0.45f, 1.0f), 0.0f, 1.0f);
+  if ((ov.radio_toast_alpha = radio_hud_.alpha()) > 0.0f) {
+    ov.radio = radio_hud_.track;
+    if (!radio_hud_.show_track()) {
+      ov.radio.track.clear();
+      ov.radio.artist.clear();
+    }
   }
 }
 
@@ -558,6 +559,11 @@ void Fh2SessionDirector::augment_mode_overlay_hud(const GameSession& s, const fl
 TitleHudHooks Fh2SessionDirector::make_title_hud_hooks(GameSession& s, double anim_time_s) {
   if (fh2_session_) shift::games::fh2::Fh2Catalog::set_active_catalog(&fh2_session_->catalog());
   cached_hud_menu_ctx_ = std::make_unique<Fh2RetailMenuContext>(build_retail_menu_ctx(s, anim_time_s));
+  if (fh2_session_ && !cached_hud_menu_ctx_->gps_route.empty()) {
+    const auto& gps = fh2_session_->navigation().gps_navigator();
+    if (gps.route().total_length - gps.guidance().route_progress_m > 4000.0)
+      gps.remaining_polyline(cached_hud_menu_ctx_->gps_route);
+  }
   return make_fh2_hud_hooks(cached_hud_menu_ctx_.get());
 }
 

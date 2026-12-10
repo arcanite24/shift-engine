@@ -151,7 +151,7 @@ class Fh2SessionDirector final : public ITitleSessionDirector {
   void handle_title_pointer(GameSession& s, float mx_px, float my_px, int px_w, int px_h, bool clicked,
                             bool overlay_open, const std::vector<ui::HitZone>& hits, bool& out_handled) override;
   void try_handle_restart_race(GameSession& s, bool& out_handled) override;
-  void on_radio_changed(GameSession& s, std::string_view label) override;
+  void update_radio_hud(GameSession& s, std::string_view label, bool eligible, float dt_sec) override;
   bool step_and_render_blocking_flow(GameSession& s, float dt_sec, uint32_t fb_w, uint32_t fb_h,
                                      ui::List& out_ui) override;
 
@@ -168,11 +168,12 @@ class Fh2SessionDirector final : public ITitleSessionDirector {
   void append_minimap_markers(const GameSession& s, std::vector<MinimapCarMarker>& out) const override;
   void append_extra_poses(GameSession& s, bool dusk_or_night, bool night_lights,
                           std::vector<GpuCarPose>& poses) override;
+  const traffic::GpsNavigator* driving_line_gps() const override;
+  bool use_vertex_color_driving_line() const override { return true; }
   void push_title_vfx(GameSession& s, const std::array<float, 3>& cam_eye, float sim_time_s,
                       std::vector<world::ParticleSprite>& alpha_sprites,
                       std::vector<world::ParticleSprite>& add_sprites,
-                      std::vector<CheckpointArchGpuPose>& frame_checkpoints,
-                      std::vector<world::SkidVertex>& gps_ribbon_tris) override;
+                      std::vector<CheckpointArchGpuPose>& frame_checkpoints) override;
   void populate_mode_overlay(const GameSession& s, bool capture_clean_photo, HudModeOverlay& ov) const override;
   void augment_mode_overlay_hud(const GameSession& s, const float vp[16], const std::array<float, 3>& eye,
                                 bool fullscreen_overlay, HudModeOverlay& ov) const override;
@@ -208,7 +209,6 @@ class Fh2SessionDirector final : public ITitleSessionDirector {
   bool find_nearby_festival_or_hub(const GameSession& s, double px, double pz, std::string& out_label) const;
   const shift::games::fh2::Fh2EventTriggerDef* find_nearby_event_trigger(double px, double pz) const;
   void apply_tod_hour(GameSession& s, double hour, bool reset_exposure);
-  void trigger_radio_toast(std::string_view label);
 
   // Event & mode launchers (fh2_director_events.cpp)
   void clear_active_side_modes(GameSession& s);
@@ -299,6 +299,7 @@ class Fh2SessionDirector final : public ITitleSessionDirector {
   std::unique_ptr<OpenWorldTrafficHost> traffic_host_;
   freeroam::SkillsData skills_data_{freeroam::SkillsData::make_default(5.0)};
   freeroam::SkillTracker skill_chain_{skills_data_, 0.0, 0};
+  DrivingSkillSampling skill_sampling_;
   float skill_banked_timer_ = 0.0f;
   std::string skill_banked_title_;
   std::string skill_banked_detail_;
@@ -378,9 +379,7 @@ class Fh2SessionDirector final : public ITitleSessionDirector {
   float fast_travel_banner_timer_ = 0.0f;
   std::string fast_travel_banner_title_;
   std::string fast_travel_banner_detail_;
-  float radio_toast_timer_ = 0.0f;
-  std::string radio_toast_station_;
-  std::string radio_toast_track_;
+  DrivingRadioHudState radio_hud_;
   Ui4AtlasSlot logo_slot_{};
   uint64_t last_shell_credits_ = 0;
   std::unique_ptr<Fh2RetailMenuContext> cached_hud_menu_ctx_;

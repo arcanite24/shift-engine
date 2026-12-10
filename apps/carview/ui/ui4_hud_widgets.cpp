@@ -12,6 +12,7 @@
 #include "scene_timeline.h"
 #include "shift/catalog/string_table_resolver.h"
 #include "shift/core/string_utils.h"
+#include "ui/driving_hud_widgets.h"
 #include "ui4_chrome.h"
 
 namespace carview::ui4hud {
@@ -521,10 +522,10 @@ bool render_hud_instruction(ui::List& out_ui, const HudInstructionSpec& spec, fl
   if (hi < 0) return false;
 
   sc.bindings().fit_text = false;
-  const int instr_node = sd.find("InstructionText", hi);
-  const int line1 = (instr_node >= 0) ? sd.find("Line1", instr_node) : -1;
-  const int obj_icon = sd.find("ObjectiveIcon", hi);
-  const int obj_bot = sd.find("ObjectiveBottom", hi);
+  const int instr_node = ui4kit::find_child(sd, hi, "InstructionText");
+  const int line1 = ui4kit::find_child(sd, instr_node, "Line1");
+  const int obj_icon = ui4kit::find_child(sd, hi, "ObjectiveIcon");
+  const int obj_bot = ui4kit::find_child(sd, hi, "ObjectiveBottom");
   sc.hide(sd.find("ObjectiveMiddle", hi));
 
   if (line1 >= 0 && !spec.bottom_subtitle) {
@@ -533,28 +534,14 @@ bool render_hud_instruction(ui::List& out_ui, const HudInstructionSpec& spec, fl
     sc.hide(obj_icon);
     sc.hide(obj_bot);
     sc.show(instr_node, 1.0f);
-    const int l1_bar = ui4kit::find_child(sd, line1, "Bar");
-    const int l1_txt = ui4kit::find_child(sd, l1_bar, "Text");
+    const int l1_txt = ui4kit::find_child_path(sd, line1, "Bar/Text");
     const std::string wrapped = (l1_txt >= 0) ? sc.wrap(l1_txt, spec.text, spec.max_width) : spec.text;
     const size_t nl = wrapped.find('\n');
     const std::string s1 = (nl == std::string::npos) ? wrapped : wrapped.substr(0, nl);
     const std::string s2 = (nl == std::string::npos) ? std::string{} : wrapped.substr(nl + 1u);
-    sc.show(line1, 1.0f);
-    if (l1_bar >= 0) sc.show(l1_bar, 1.0f);
-    if (const int l1_ic = ui4kit::find_child(sd, l1_bar, "Icon"); l1_ic >= 0)
-      spec.show_info_icon ? (void)sc.show(l1_ic, 1.0f) : (void)sc.hide(l1_ic);
-    show_and_set_text(sc, l1_txt, s1);
-    if (const int line2 = sd.find("Line2", instr_node); line2 >= 0) {
-      if (s2.empty())
-        sc.hide(line2);
-      else {
-        sc.show(line2, 1.0f);
-        const int l2_bar = ui4kit::find_child(sd, line2, "Bar");
-        if (l2_bar >= 0) sc.show(l2_bar, 1.0f);
-        show_and_set_text(sc, ui4kit::find_child(sd, l2_bar, "Text"), s2);
-      }
-    }
-    return sc.draw(out_ui, hud_frame(spec.anchor, fw, fh, sc_val), hi) > 0;
+    bind_objective_line(sc, line1, s1, spec.show_info_icon);
+    bind_objective_line(sc, ui4kit::find_child(sd, instr_node, "Line2"), s2, false);
+    return draw_safe_objective(sc, out_ui, hud_frame(spec.anchor, fw, fh, sc_val), hi, fw, fh);
   }
 
   (void)ui4_timeline_cache().drive_node_slide(sc, "hud:947:HUDInstruction", hi, "SHOW", spec.dt_sec, hi);
@@ -562,6 +549,11 @@ bool render_hud_instruction(ui::List& out_ui, const HudInstructionSpec& spec, fl
   if (spec.bottom_subtitle) {
     sc.hide(obj_icon);
     if (obj_bot >= 0) sc.show(obj_bot, 1.0f);
+    if (const int states = ui4kit::find_child(sd, obj_bot, "States"); states >= 0) {
+      sc.hide(instr_node);
+      bind_objective_line(sc, states, spec.text, false);
+      return draw_safe_objective(sc, out_ui, hud_frame(spec.anchor, fw, fh, sc_val), hi, fw, fh);
+    }
     int tn = (obj_bot >= 0) ? sd.find("InstructionText", obj_bot) : -1;
     if (tn < 0) tn = instr_node;
     if (tn >= 0 && sd.find("Line1", tn) >= 0) tn = ui4kit::find_first_text(sd, tn);

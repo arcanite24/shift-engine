@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "fh1data/worker_pool.h"
+#include "render/driving_line_overlay.h"
 #include "traffic/scripted.h"
 
 namespace carview {
@@ -2895,9 +2896,7 @@ void DriveSession::update_driving_line_overlay(bool suppress, bool paused) {
     if (dl_state.gps_line.size() >= 2) {
       const drive::Vec3 vp = vehicle.position();
       const double approx_d = std::clamp(gg.route_progress_m, 0.0, dl_state.gps_line.length());
-      const double lo_d = std::max(0.0, approx_d - 90.0);
-      const double hi_d = std::min(dl_state.gps_line.length(), approx_d + 90.0);
-      const double gps_prog = dl_state.gps_line.nearest(vp.x, vp.z, lo_d, hi_d);
+      const double gps_prog = local_driving_line_progress(dl_state.gps_line, vp, approx_d, 90.0);
       // Wrong-way gating: hide GPS braking line when driving backwards away from route.
       double lx = 0, ly = 0, lz = 0, lhdg = 0;
       dl_state.gps_line.pose(gps_prog, 0.0, lx, ly, lz, lhdg);
@@ -2942,14 +2941,11 @@ void DriveSession::update_driving_line_overlay(bool suppress, bool paused) {
     bool have_prev = false;
     double prev_x = 0.0, prev_y = car_y, prev_z = 0.0;
     auto probe_pt = [&](double x, double z, double hint_y, double& out_y, drive::Hit& out_hit) -> bool {
-      const double low_top = hint_y + 2.0;
-      if (host.ground->raycast({x, low_top, z}, {0.0, -1.0, 0.0}, is_gps_route ? 10.0 : 6.0, out_hit) &&
-          out_hit.normal.y >= 0.55) {
-        const double hy = low_top - out_hit.distance;
-        if (std::fabs(hy - hint_y) <= max_hint_delta) {
-          out_y = hy;
-          return true;
-        }
+      double hy = hint_y;
+      if (probe_driving_line_height(*host.ground, x, z, hint_y, is_gps_route ? 8.0 : 4.0, hy, out_hit) &&
+          std::fabs(hy - hint_y) <= max_hint_delta) {
+        out_y = hy;
+        return true;
       }
       double ry = hint_y;
       if (world::road_ground_height(*host.ground, x, z, hint_y, ry, &out_hit) && out_hit.normal.y >= 0.55 &&

@@ -13,6 +13,7 @@
 
 #include "hud_screen.h"
 #include "race/rally_dialogue.h"
+#include "runtime/driving_skill_input.h"
 #include "world/road_follow.h"
 
 namespace carview {
@@ -2025,13 +2026,12 @@ bool DriveSession::step(const drive::Input& user_in) {
           }
         }
         // SPEC-SKILLS-POPULARITY: step driving skill detectors in free roam and active races.
-        // No skills while the career's AI drives the car under a cutscene,
-        // nor in the career's opening before PopularitySkillsFlow (none
-        // score on the initial drive or the race to the festival in the
-        // original; first30a captures).
-        if (app.skill_tracker && !app.campaign.cutscene_drives_player() &&
-            (!app.campaign.ftc_active() || app.campaign.ftc().skills_unlocked()) &&
-            (!app.race || (app.race->session().started() && !app.race->player_finished()))) {
+        // The original unlocks scoring at PopularitySkillsFlow (first30a captures).
+        if (app.skill_tracker &&
+            driving_skills_eligible(!app.campaign.cutscene_drives_player(),
+                                    !app.campaign.ftc_active() || app.campaign.ftc().skills_unlocked(), bool(app.race),
+                                    app.race && app.race->session().started(),
+                                    app.race && app.race->player_finished())) {
           freeroam::SkillInput si;
           si.dt = drive::Vehicle::kStep;
           si.time = vehicle.time();

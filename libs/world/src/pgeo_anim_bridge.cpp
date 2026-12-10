@@ -190,7 +190,7 @@ void collect_pgeo_extra_tile(const fh1::PgeoTile& tile, double focus_x, double f
     }
   } else if (tile.kind == 6u) {
     for (const auto& g : tile.light_glows) {
-      out_extras.light_glows.push_back({g.position, g.color, g.radius});
+      out_extras.light_glows.push_back({g.position, g.color, StreamedLightGlow{}.radius, g.radius});
     }
   }
 }

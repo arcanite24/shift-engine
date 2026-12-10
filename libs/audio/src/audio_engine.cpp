@@ -1757,9 +1757,10 @@ void AudioEngine::render_block(float* out, int frames) {
 
   const bool ui_music_active =
       homespace_radio_active || (want_ui_mode != UiMusicMode::kNone) || (ui_music_cur_ != UiMusicMode::kNone);
-  const bool have_radio_source = (user_music_on || runtime_radio_on || radio_player_ != nullptr);
-  const bool want_radio_audible =
-      have_radio_source && !homespace_radio_active && (want_ui_mode == UiMusicMode::kNone) && !on_title && !radio_held;
+  const bool external_radio = external_bus_fn_ && !homespace_radio_active && !on_title;
+  const bool have_radio_source = external_radio || user_music_on || runtime_radio_on || radio_player_ != nullptr;
+  const bool want_radio_audible = external_radio || (have_radio_source && !homespace_radio_active &&
+                                                     want_ui_mode == UiMusicMode::kNone && !on_title && !radio_held);
   if (have_radio_source && !radio_gate_inited_) {
     radio_gate_gain_ = want_radio_audible ? 1.0f : 0.0f;
     radio_gate_inited_ = true;
@@ -1767,9 +1768,12 @@ void AudioEngine::render_block(float* out, int frames) {
   // Smooth 50 ms crossfade envelope on radio/UI/title/hold transitions (zero hard-cut clicks, AUD-01).
   if (have_radio_source && (want_radio_audible || radio_gate_gain_ > 1e-4f)) {
     auto& mbuf = bus_bufs_[int(Bus::kMusic)];
-    std::fill(mbuf.begin(), mbuf.begin() + ptrdiff_t(samples), 0.0f);
-    if (user_music_on) {
-      // Your Music mutes the game's radio while keeping all other buses.
+    std::fill_n(mbuf.data(), samples, 0.0f);
+    const float* music = mbuf.data();
+    bool have_music = true;
+    if (external_radio) {
+      have_music = mix_external_bus(Bus::kMusic, music, frames);
+    } else if (user_music_on) {
       user_music_->render(mbuf.data(), frames);
     } else if (runtime_radio_on) {
       runtime_radio_->render(mbuf.data(), frames);
@@ -1787,33 +1791,7 @@ void AudioEngine::render_block(float* out, int frames) {
         mbuf[2 * size_t(i) + 1] *= radio_gate_gain_;
       }
     }
-    // DynamicsData MusicHighpass (SPEC-AUDIO-EVENTS Part 3): smooth 1-pole HPF
-    // on Bus::kMusic while AverageSpeedEnter is active in SnapshotGroup::kSpeedZones.
-    // fadeinrate / fadeoutrate are linear mix slew rates per second (3.0 / 33.0 s^-1).
-    if (use_matrix_) {
-      const auto& dyn = matrix_.dynamics();
-      const bool hp_active = matrix_.active_name(SnapshotGroup::kSpeedZones) == "AverageSpeedEnter";
-      const float target_mix = hp_active ? 1.0f : 0.0f;
-      if (target_mix > 1e-4f || music_hp_mix_ > 1e-4f) {
-        const float rate_per_s = std::max(0.05f, hp_active ? dyn.music_hp_fadein : dyn.music_hp_fadeout);
-        const float mix_step = rate_per_s / float(rate_);
-        const float fc = std::clamp(dyn.music_hp_cutoff, 20.0f, 4000.0f);
-        const float rc = 1.0f / (2.0f * 3.14159265f * fc);
-        const float alpha = rc / (rc + 1.0f / float(rate_));
-        for (int i = 0; i < frames; ++i) {
-          music_hp_mix_ = target_mix > music_hp_mix_ ? std::min(target_mix, music_hp_mix_ + mix_step)
-                                                     : std::max(target_mix, music_hp_mix_ - mix_step);
-          for (int ch = 0; ch < 2; ++ch) {
-            const float x = safe_f(mbuf[2 * size_t(i) + size_t(ch)], 0.0f);
-            float y = alpha * (music_hp_prev_out_[ch] + x - music_hp_prev_in_[ch]);
-            if (!std::isfinite(y) || std::fabs(y) < 1e-20f) y = 0.0f;
-            music_hp_prev_in_[ch] = x;
-            music_hp_prev_out_[ch] = y;
-            mbuf[2 * size_t(i) + size_t(ch)] = x + (y - x) * music_hp_mix_;
-          }
-        }
-      }
-    }
+    apply_music_highpass(mbuf.data(), frames);
     // Radio Rally Mode: in matrix mode, retail RaceRally + RallyCoDriverPlaying
     // snapshots handle GameMusic ducking directly (avoid duplicate 0.50x ducking
     // and permanent 260 Hz HPF). Keep gentle attenuation only in non-matrix mode.
@@ -1842,7 +1820,7 @@ void AudioEngine::render_block(float* out, int frames) {
         }
       }
     }
-    buses[int(Bus::kMusic)] = mbuf.data();
+    if (have_music) buses[int(Bus::kMusic)] = music;
   }
 
   std::fill_n(amb_dynamic_buf_.data(), samples, 0.0f);
@@ -1938,6 +1916,9 @@ void AudioEngine::render_block(float* out, int frames) {
       }
     }
   }
+
+  const bool external_dj = !on_title && mix_external_bus(Bus::kVo, buses[int(Bus::kVo)], frames);
+  if (!on_title) mix_external_bus(Bus::kAmbience, buses[int(Bus::kAmbience)], frames);
 
   // Closed-cabin cockpit ambience LPF & subtle attenuation (AUD-06); bypassed for open-top convertibles.
   {
@@ -2052,7 +2033,7 @@ void AudioEngine::render_block(float* out, int frames) {
     // Gate DJ ducking on !ui_music_active and !radio_held so DJ ducking never sticks when UI music takes over (AUD-01).
     const bool dj_gate =
         !on_title && !ui_music_active && !radio_held && !user_music_on && !runtime_radio_on && radio_player_;
-    const bool dj_now = dj_gate && radio_player_->dj_speaking();
+    const bool dj_now = external_dj || (dj_gate && radio_player_->dj_speaking());
     const bool fest_now = dj_gate && radio_player_->festival_update_playing();
     if (fest_now != last_festival_update_ || dj_now != last_dj_speaking_) {
       last_festival_update_ = fest_now;
@@ -2113,7 +2094,7 @@ void AudioEngine::render_block(float* out, int frames) {
         snap_g = matrix_.gain_excluding_group(Category::kMenuMusic, SnapshotGroup::kGameplay);
       }
       // Align Bus::kCollision directly with the snapshot matrix (removed ad-hoc 0.75x multiplier, AUD-15).
-      const float target = mixer_.bus_level(Bus(b)) * snap_g;
+      const float target = mixer_.bus_level(Bus(b)) * snap_g * external_mix_scale(Bus(b));
       float& s = matrix_bus_smooth_[size_t(b)];
       const float* in = buses[b];
       if (!in) {
@@ -2142,8 +2123,8 @@ void AudioEngine::render_block(float* out, int frames) {
     }
     // Mix AmbientDynamic (roadside reflections + 3D PA radio) with its own snapshot gain (AUD-29).
     {
-      const float target_dyn =
-          mixer_.bus_level(Bus::kAmbience) * (on_title ? 0.0f : matrix_.ambient_dynamic_gain());
+      const float target_dyn = mixer_.bus_level(Bus::kAmbience) * (on_title ? 0.0f : matrix_.ambient_dynamic_gain()) *
+                               external_mix_scale(Bus::kAmbience, true);
       if (has_amb_dynamic) {
         for (int i = 0; i < frames; ++i) {
           matrix_amb_dyn_smooth_ += (target_dyn - matrix_amb_dyn_smooth_) * a;
@@ -2321,15 +2302,6 @@ void AudioEngine::publish_telemetry(double block_ms, double budget_ms) {
 bool AudioEngine::sfx_decoding() const {
   std::lock_guard<std::mutex> lk(sfx_reload_mu_);
   return sfx_control_ptr_ && sfx_control_ptr_->decoding();
-}
-
-void AudioEngine::render_offline(float* out, int frames) {
-  int done = 0;
-  while (done < frames) {
-    const int n = std::min(frames - done, 4096);
-    render_block(out + size_t(done) * 2, n);
-    done += n;
-  }
 }
 
 void AudioEngine::thread_main() {

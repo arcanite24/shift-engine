@@ -415,6 +415,8 @@ void test_freeroam_audio_stingers() {
   eng.trigger_freeroam_stinger(fh2::Fh2FreeroamStinger::kPerkUnlock);
   CHECK(eng.ui_trigger_count() == 2u && eng.last_ui_cue() == audio::UiCue::kAchievementReward);
   eng.set_race_audio_state(2, 1);
+  CHECK(eng.last_ui_cue() == audio::UiCue::kCountdown321);
+  eng.set_race_audio_state(2, 2);
   CHECK(eng.last_ui_cue() == audio::UiCue::kCountdownTick);
   eng.set_race_audio_state(3, 3);
   CHECK(eng.last_ui_cue() == audio::UiCue::kCountdownGo);

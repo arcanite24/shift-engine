@@ -147,9 +147,8 @@ bool eval_racing_line_at_s(const std::vector<race::AiLinePoint>& pts, const std:
 
 bool build_event_line_checkpoints(const drive::Vec3& ppos, double pfx, double pfz, const world::ICollisionWorld& col,
                                   const race::IRacingLineProvider& racing_line, std::string_view mode_lo,
-                                  const std::array<float, 3>& event_accent, bool suppress_ribbon, float time_sec,
+                                  const std::array<float, 3>& event_accent, float time_sec,
                                   std::vector<CheckpointArchGpuPose>& out_checkpoints,
-                                  std::vector<world::SkidVertex>& out_gps_tris,
                                   std::vector<world::ParticleSprite>& alpha_sprites,
                                   std::vector<world::ParticleSprite>& add_sprites) {
   const auto& pts = racing_line.ai_line().points;
@@ -227,20 +226,6 @@ bool build_event_line_checkpoints(const drive::Vec3& ppos, double pfx, double pf
     }
   }
 
-  if (!suppress_ribbon) {
-    std::vector<Fh2GpsPathSample> ribbon_samples;
-    ribbon_samples.reserve(44u);
-    for (double rel = 12.0; rel <= 160.0 + 1e-4; rel += 4.0) {
-      double cx = 0.0, cy = 0.0, cz = 0.0, tx = 0.0, tz = 1.0;
-      float hw = 6.0f;
-      if (!eval_racing_line_at_s(pts, cum_s, closed, total_len, s_player + rel, pfx, pfz, cx, cy, cz, tx, tz, hw)) {
-        break;
-      }
-      ribbon_samples.push_back(Fh2GpsPathSample{cx, cy, cz, tx, tz, rel});
-    }
-    build_fh2_gps_ribbon_mesh(ribbon_samples, col, 12.0, 160.0, time_sec, out_gps_tris);
-  }
-
   append_fh2_checkpoint_smoke_flares(out_checkpoints, col, {float(ppos.x), float(ppos.y), float(ppos.z)}, time_sec,
                                      alpha_sprites, add_sprites);
   return true;
@@ -286,9 +271,8 @@ NavDestinationInfo resolve_fh2_destination(const shift::games::fh2::Fh2OpenWorld
 
 void build_event_nav_checkpoints(const drive::Vec3& ppos, double pfx, double pfz, const traffic::Roads* roads_ptr,
                                  const world::ICollisionWorld& col, const NavDestinationInfo& dst,
-                                 const std::array<float, 3>& event_accent, bool suppress_ribbon, float time_sec,
+                                 const std::array<float, 3>& event_accent, float time_sec,
                                  std::vector<CheckpointArchGpuPose>& out_checkpoints,
-                                 std::vector<world::SkidVertex>& out_gps_tris,
                                  std::vector<world::ParticleSprite>& alpha_sprites,
                                  std::vector<world::ParticleSprite>& add_sprites) {
   std::vector<Fh2GpsPathSample> path_samples;
@@ -349,9 +333,6 @@ void build_event_nav_checkpoints(const drive::Vec3& ppos, double pfx, double pfz
     }
   }
 
-  if (!suppress_ribbon) {
-    build_fh2_gps_ribbon_mesh(path_samples, col, 4.5, 160.0, time_sec, out_gps_tris);
-  }
   append_fh2_checkpoint_smoke_flares(out_checkpoints, col, {float(ppos.x), float(ppos.y), float(ppos.z)}, time_sec,
                                      alpha_sprites, add_sprites);
 }
@@ -464,15 +445,13 @@ void sample_fh2_nav_forward_chain(const traffic::Roads* roads, const drive::Vec3
   }
 }
 
-void build_fh2_checkpoints_and_gps(
+void build_fh2_checkpoints(
     const drive::Vehicle& player, const world::ICollisionWorld& col, const race::IRacingLineProvider* racing_line,
     const shift::games::fh2::Fh2OpenWorldSession* fh2_session, bool active_event_mode, std::string_view mode_lo,
-    bool has_map_waypoint, const std::array<double, 3>& map_waypoint_pos, bool suppress_ribbon, float time_sec,
-    std::vector<CheckpointArchGpuPose>& out_checkpoints, std::vector<world::SkidVertex>& out_gps_tris,
-    std::vector<world::ParticleSprite>& alpha_sprites, std::vector<world::ParticleSprite>& add_sprites,
-    const CheckpointArchGpuPose* extra_finish_arch) {
+    bool has_map_waypoint, const std::array<double, 3>& map_waypoint_pos, float time_sec,
+    std::vector<CheckpointArchGpuPose>& out_checkpoints, std::vector<world::ParticleSprite>& alpha_sprites,
+    std::vector<world::ParticleSprite>& add_sprites, const CheckpointArchGpuPose* extra_finish_arch) {
   out_checkpoints.clear();
-  out_gps_tris.clear();
 
   const drive::Vec3 ppos = player.position();
   const drive::Vec3 pfwd = drive::rotate(player.orientation(), {0.0, 0.0, 1.0});
@@ -497,31 +476,19 @@ void build_fh2_checkpoints_and_gps(
                                                            : std::array<float, 3>{1.00f, 0.38f, 0.06f});
 
   if (active_event_mode && racing_line &&
-      build_event_line_checkpoints(ppos, pfx, pfz, col, *racing_line, mode_lo, event_accent, suppress_ribbon, time_sec,
-                                   out_checkpoints, out_gps_tris, alpha_sprites, add_sprites)) {
+      build_event_line_checkpoints(ppos, pfx, pfz, col, *racing_line, mode_lo, event_accent, time_sec, out_checkpoints,
+                                   alpha_sprites, add_sprites)) {
     return;
   }
 
   const NavDestinationInfo dst = resolve_fh2_destination(fh2_session, ppos, has_map_waypoint, map_waypoint_pos);
   if (active_event_mode) {
-    build_event_nav_checkpoints(ppos, pfx, pfz, roads_ptr, col, dst, event_accent, suppress_ribbon, time_sec,
-                                out_checkpoints, out_gps_tris, alpha_sprites, add_sprites);
+    build_event_nav_checkpoints(ppos, pfx, pfz, roads_ptr, col, dst, event_accent, time_sec, out_checkpoints,
+                                alpha_sprites, add_sprites);
     append_extra_finish_arch(extra_finish_arch, ppos, col, time_sec, out_checkpoints, alpha_sprites, add_sprites);
     return;
   }
 
-  if (dst.has_dest || !suppress_ribbon) {
-    std::vector<Fh2GpsPathSample> path_samples;
-    double unused_phase = 0.0;
-    bool unused_used = false;
-    if (!dst.has_gps_nav_route || !resample_fh2_polyline_xz(dst.gps_nav_poly, ppos.y, 165.0, 4.0, path_samples)) {
-      sample_fh2_nav_forward_chain(roads_ptr, ppos, pfx, pfz, dst.has_dest, dst.dest_x, dst.dest_z, 155.0, 4.0,
-                                   path_samples, unused_phase, unused_used);
-    }
-    if (!suppress_ribbon && path_samples.size() >= 2u) {
-      build_fh2_gps_ribbon_mesh(path_samples, col, 4.5, 135.0, time_sec, out_gps_tris);
-    }
-  }
   // In free-roam, let real world Festival / hub scenery speak for itself; only emit
   // procedural finish arches for active events or H2H duels (`extra_finish_arch`).
   append_extra_finish_arch(extra_finish_arch, ppos, col, time_sec, out_checkpoints, alpha_sprites, add_sprites);

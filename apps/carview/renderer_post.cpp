@@ -718,17 +718,7 @@ void Renderer::record_post(VkCommandBuffer cmd, VkImageView final_view, VkPipeli
   const float safe_white = std::clamp(finite_or(s.white, 4.0f), 0.25f, 64.0f);
   const float safe_bloom_cutoff = std::clamp(finite_or(s.bloom_cutoff, 1.0f), 0.05f, 32.0f);
   const float safe_bloom_scale = std::clamp(finite_or(s.bloom_scale, 0.25f), 0.0f, 4.0f);
-  // Retail ToneMapeDelay = 0.075 current-frame weight at 30 fps (tau = -1 / (30 * ln(1 - 0.075)) = 0.42725 s).
-  // Rescale drive_world_sync's 0.75 s EMA alpha into exact retail 0.42725 s tau while preserving 0 (pause) and 1 (snap).
-  constexpr float kRetailAdaptTau = 0.4272515f;
-  const float raw_adapt_alpha = finite_or(s.adapt_alpha, 0.075f);
-  float safe_adapt_alpha = 0.0f;
-  if (raw_adapt_alpha >= 0.999f) {
-    safe_adapt_alpha = 1.0f;
-  } else if (raw_adapt_alpha > 0.0f) {
-    constexpr float kTauRatio = 0.75f / kRetailAdaptTau;
-    safe_adapt_alpha = std::clamp(1.0f - std::pow(1.0f - raw_adapt_alpha, kTauRatio), 0.001f, 1.0f);
-  }
+  const float safe_adapt_alpha = std::clamp(finite_or(s.adapt_alpha, 0.075f), 0.0f, 1.0f);
   const bool lut_perceptual = !graphics_.lut.empty() || (lut_image_size_ != 16u);
   const uint32_t flags = (s.bloom ? 1u : 0u) | (s.lut_enabled ? 2u : 0u) | (s.auto_exposure ? 4u : 0u) |
                          (lut_perceptual ? 8u : 0u);
@@ -804,8 +794,8 @@ void Renderer::record_post(VkCommandBuffer cmd, VkImageView final_view, VkPipeli
   // hdr_ was transitioned to SHADER_READ_ONLY_OPTIMAL in record_scene before SSR/Volumetrics.
 
   // 1. Adaptive auto-exposure: 16x16 centre-weighted reduction -> 1x1 temporal adaptation.
-  // On Android 120 Hz, update eye adaptation every 2nd frame (60 Hz with doubled alpha,
-  // still 2x retail 30 Hz against tau=0.43 s) to drop 2 tiny TBDR render passes + 6 barriers on odd frames.
+  // On Android 120 Hz, update eye adaptation every 2nd frame with doubled alpha
+  // to drop 2 tiny TBDR render passes + 6 barriers on odd frames.
 #ifdef __ANDROID__
   const bool run_lum_update = s.auto_exposure && (lum_reset_ || (frames_submitted_ & 1ull) == 0ull);
   const float eff_adapt_alpha = lum_reset_ ? 1.0f : std::min(1.0f, safe_adapt_alpha * 2.0f);

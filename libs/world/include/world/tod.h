@@ -141,10 +141,10 @@ struct TodState {
   float cube_refl_ground_scale = 1.0f;
   float cube_far_distance = 200.0f;
 
-  // Shadow cascade ends & tint forwarded from TrackSettings.xml.
   float shadow_near = 25.0f;
   float shadow_far = 202.0f;
   std::array<float, 3> shadow_color{0.35f, 0.35f, 0.35f};
+  std::array<float, 3> shadow_light_dir{};  // towards the light in game space; zero uses sun_dir
 
   // Atmospheric distance/height/scatter fog.
   std::array<float, 3> fog_color{0.091f, 0.1374f, 0.1446f};
@@ -263,10 +263,10 @@ struct TrackPostConfig {
   float bloom_upper_grad = 1.0f;
   float bloom_weights[5] = {1.0f, 1.0f, 1.0f, 1.0f, 1.0f};
 
-  // Shadow cascade ends & tint (ShadowEnds / ShadowColor).
   float shadow_near = 25.0f;
   float shadow_far = 202.0f;
   float shadow_color[3] = {0.35f, 0.35f, 0.35f};
+  std::array<float, 3> shadow_light_dir{};  // normalized toward-light override
 
   // Sun disc angular bounds (SunSize).
   float sun_size_min = 10.0f;

@@ -4,12 +4,16 @@
 
 #include "cars/bake.h"
 #include "cars/visual_setup.h"
+#include "shift/catalog/racing_catalog.h"
 #include "shift/core/string_utils.h"
+#include "titles/shared/vfs_carbin_bake.h"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstring>
+#include <map>
+#include <mutex>
 #include <regex>
 #include <set>
 #include <string>
@@ -21,6 +25,16 @@ namespace {
 using shift::core::iends_with_ascii;
 using shift::core::istarts_with_ascii;
 using shift::core::lower_ascii;
+
+std::mutex vfs_paint_mutex;
+std::map<const SceneHost*, std::map<size_t, std::shared_ptr<const VfsCarPaint>>> vfs_paint_assets;
+
+uint32_t pack_vfs_paint_rgb(const std::array<float, 3>& rgb) {
+  const auto channel = [](float value) {
+    return std::isfinite(value) ? uint32_t(std::lround(std::clamp(value, 0.0f, 1.0f) * 255.0f)) : 0u;
+  };
+  return (channel(rgb[0]) << 16u) | (channel(rgb[1]) << 8u) | channel(rgb[2]);
+}
 
 const std::vector<bake::Vertex>* best_vertex_pool(const bake::Part& p) {
   const int32_t b = best_lod(p);
@@ -322,6 +336,87 @@ void select_car_models(const std::vector<bake::Model>& models, const bake::Model
 
 }  // namespace
 
+thread_local const VfsCarPaintScope* VfsCarPaintScope::active_ = nullptr;
+
+void store_vfs_car_paint(const SceneHost* host, size_t asset, VfsCarPaint paint) {
+  const std::lock_guard lock(vfs_paint_mutex);
+  vfs_paint_assets[host][asset] = std::make_shared<const VfsCarPaint>(std::move(paint));
+}
+
+void clear_vfs_car_paint(const SceneHost* host) {
+  const std::lock_guard lock(vfs_paint_mutex);
+  vfs_paint_assets.erase(host);
+}
+
+VfsCarPaintScope::VfsCarPaintScope(const ShowroomOptions& options, const SceneHost* host, size_t asset)
+    : previous_(active_), options_(options) {
+  const std::lock_guard lock(vfs_paint_mutex);
+  if (const auto entry = vfs_paint_assets.find(host); entry != vfs_paint_assets.end()) {
+    if (const auto settings = entry->second.find(asset); settings != entry->second.end()) paint_ = settings->second;
+  }
+  active_ = this;
+}
+
+VfsCarPaintScope::~VfsCarPaintScope() {
+  active_ = previous_;
+}
+
+const VfsCarPaint* VfsCarPaintScope::get(const ShowroomOptions& options) {
+  return active_ && &active_->options_ == &options ? active_->paint_.get() : nullptr;
+}
+
+void append_vfs_oem_colours(std::span<const shift::catalog::CatalogPaintSwatch> swatches,
+                            const cars::bake::Colour& atlas, std::vector<cars::bake::Colour>& colours) {
+  for (const auto& swatch : swatches) {
+    auto colour = atlas;
+    colour.id = colour.sequence = swatch.sequence;
+    colour.metallic = swatch.metallic;
+    colour.rgb = pack_vfs_paint_rgb(swatch.rgb);
+    colours.push_back(std::move(colour));
+  }
+}
+
+void add_vfs_color_override(VfsCarPaint& paint, std::span<const cars::bake::Colour> colours, int sequence,
+                            std::string_view xml) {
+  auto swatch = std::find_if(colours.begin(), colours.end(),
+                             [sequence](const auto& colour) { return colour.sequence == sequence; });
+  if (swatch == colours.end() && sequence > 0 && size_t(sequence) <= colours.size()) {
+    swatch = colours.begin() + (sequence - 1);
+  }
+  auto params = swatch != colours.end() && swatch->metallic ? paint.settings.metallic : paint.settings.normal;
+  if (cars::parse_shader_settings_xml(xml, params)) {
+    paint.overrides.color_overrides[sequence] = params;
+    paint.overrides.loaded_any = true;
+  }
+}
+
+size_t vfs_oem_colour_index(const cars::bake::CarInfo& car, const std::array<float, 3>& rgb) {
+  const uint32_t packed = pack_vfs_paint_rgb(rgb);
+  const auto it = std::find_if(car.colours.begin(), car.colours.end(),
+                               [packed](const auto& colour) { return colour.rgb == packed; });
+  return it != car.colours.end() ? size_t(it - car.colours.begin()) : SIZE_MAX;
+}
+
+std::array<float, 3> vfs_oem_linear_rgb(const cars::bake::Colour& colour) {
+  return {srgb_to_linear(float((colour.rgb >> 16u) & 0xffu) / 255.0f),
+          srgb_to_linear(float((colour.rgb >> 8u) & 0xffu) / 255.0f),
+          srgb_to_linear(float(colour.rgb & 0xffu) / 255.0f)};
+}
+
+void apply_vfs_body_paint(Showroom& showroom, const std::array<float, 3>& rgb, cars::PaintFinish finish) {
+  const size_t index = vfs_oem_colour_index(showroom.car(), rgb);
+  if (index != SIZE_MAX && (finish == cars::PaintFinish::kMetallic ||
+                            (finish == cars::PaintFinish::kNormal && !showroom.colours()[index].metallic))) {
+    showroom.preview_colour(index);
+    return;
+  }
+  cars::CarPaintSpec spec{};
+  spec.body.active = true;
+  spec.body.rgb = pack_vfs_paint_rgb(rgb);
+  spec.body.finish = finish;
+  showroom.set_paint_spec(spec);
+}
+
 void Showroom::reset_car_load_state() {
   vertices_.clear();
   indices_.clear();
@@ -518,6 +613,11 @@ bool Showroom::load_from_bakes(cars::bake::Bake car, cars::bake::Bake wheel, car
                                std::string& error) {
   options_ = options;
   reset_car_load_state();
+  shader_settings_ = {};
+  if (const auto* paint = VfsCarPaintScope::get(options)) {
+    shader_settings_ = paint->settings;
+    car_shader_overrides_ = paint->overrides;
+  }
   car_ = std::move(car);
   wheel_ = std::move(wheel);
   tyre_ = std::move(tyre);
@@ -526,6 +626,9 @@ bool Showroom::load_from_bakes(cars::bake::Bake car, cars::bake::Bake wheel, car
   if (tyre_textures_.textures.empty() && !tyre_.textures.empty()) tyre_textures_ = tyre_;
 
   const bake::CarInfo& info = car_.car;
+  if (options_.colour < info.colours.size()) {
+    paint_finish_[0] = info.colours[options_.colour].metallic ? 1.0f : 0.0f;
+  }
   const std::array<int64_t, 2> stock_rim_in = {info.rim_inches[0], info.rim_inches[1]};
   const std::array<int64_t, 2> stock_width_mm = {info.tyre_width_mm[0], info.tyre_width_mm[1]};
   const std::array<int64_t, 2> stock_aspect = {info.tyre_aspect[0], info.tyre_aspect[1]};

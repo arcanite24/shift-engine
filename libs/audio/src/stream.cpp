@@ -320,7 +320,7 @@ bool blend_fsb_subsound_48k(const std::filesystem::path& fsb, const std::filesys
 }
 
 bool mix_stereo_resampled(const float* src, size_t src_frames, int src_rate, int out_rate, float gain, bool loop,
-                          double& cursor, float* out, size_t frames) {
+                          double& cursor, float* out, size_t frames, bool clamp_output) {
   const double step = double(src_rate) / double(out_rate);
   for (size_t i = 0; i < frames; ++i) {
     if (!loop && cursor >= double(src_frames - 1u)) return false;
@@ -329,8 +329,10 @@ bool mix_stereo_resampled(const float* src, size_t src_frames, int src_rate, int
     const float frac = static_cast<float>(cursor - std::floor(cursor));
     const float vl = src[i0 * 2u] * (1.0f - frac) + src[i1 * 2u] * frac;
     const float vr = src[i0 * 2u + 1u] * (1.0f - frac) + src[i1 * 2u + 1u] * frac;
-    out[i * 2u] = std::clamp(out[i * 2u] + vl * gain, -1.0f, 1.0f);
-    out[i * 2u + 1u] = std::clamp(out[i * 2u + 1u] + vr * gain, -1.0f, 1.0f);
+    const float l = out[i * 2u] + vl * gain;
+    const float r = out[i * 2u + 1u] + vr * gain;
+    out[i * 2u] = clamp_output ? std::clamp(l, -1.0f, 1.0f) : l;
+    out[i * 2u + 1u] = clamp_output ? std::clamp(r, -1.0f, 1.0f) : r;
     cursor += step;
     if (loop && cursor >= double(src_frames)) cursor -= double(src_frames);
   }

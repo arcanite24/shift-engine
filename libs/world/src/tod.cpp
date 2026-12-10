@@ -3,39 +3,22 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
-#include <fstream>
-#include <sstream>
+#include <limits>
 
 #include "fh1data/archive.h"
 #include "fh1data/bytes.h"
+#include "shift/core/io_utils.h"
+#include "shift/core/string_utils.h"
 #include "world/world.h"
 
 namespace world {
 namespace {
 
-std::string lower_ascii(std::string_view s) {
-  std::string out(s.size(), '\0');
-  for (size_t i = 0; i < s.size(); ++i) out[i] = char(std::tolower(static_cast<unsigned char>(s[i])));
-  return out;
-}
-
-bool read_text_file(const std::filesystem::path& path, std::string& out) {
-  std::ifstream in(path, std::ios::binary);
-  if (!in) return false;
-  out.assign((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-  return true;
-}
-
-bool read_binary_file(const std::filesystem::path& path, std::vector<uint8_t>& out) {
-  std::ifstream in(path, std::ios::binary | std::ios::ate);
-  if (!in) return false;
-  const auto sz = in.tellg();
-  if (sz < 0) return false;
-  out.resize(size_t(sz));
-  in.seekg(0);
-  return bool(in.read(reinterpret_cast<char*>(out.data()), sz));
-}
+using shift::core::lower_ascii;
+using shift::core::read_binary_file;
+using shift::core::read_text_file;
 
 bool is_rally_world_dir(const std::filesystem::path& world_dir) {
   if (world_dir.empty()) return false;
@@ -110,11 +93,6 @@ struct XmlElem {
   std::map<std::string, std::string> attrs;  // original case
   std::vector<XmlElem> children;
 
-  const XmlElem* child(std::string_view name) const {
-    for (const auto& c : children)
-      if (c.tag == name) return &c;
-    return nullptr;
-  }
   const XmlElem* child_ci(std::string_view name) const {
     const std::string want = lower_ascii(name);
     for (const auto& c : children)
@@ -248,7 +226,7 @@ bool parse_xml_root(std::string_view text, XmlElem& root) {
 
 std::array<float, 3> normalize3(std::array<float, 3> v, std::array<float, 3> fallback = {0.0f, 1.0f, 0.0f}) {
   const float len2 = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
-  if (len2 < 1e-10f) return fallback;
+  if (!std::isfinite(len2) || len2 < 1e-10f) return fallback;
   const float inv = 1.0f / std::sqrt(len2);
   return {v[0] * inv, v[1] * inv, v[2] * inv};
 }
@@ -781,8 +759,16 @@ TodState evaluate_tod(const TodPreset& p, double tod_sec) {
 }
 
 bool TrackPostConfig::load_xml(const std::string& xml_text) {
+  shadow_light_dir = {};
   XmlElem root;
   if (!parse_xml_root(xml_text, root)) return false;
+  const auto* shadow_override = root.child_ci("OverrideShadowLightDirection");
+  const auto* shadow_dir = root.child_ci("ShadowLightDirection");
+  if (shadow_override && shadow_dir && shadow_override->num("value") >= 0.5f) {
+    const float missing = std::numeric_limits<float>::quiet_NaN();
+    shadow_light_dir = normalize3(
+        {-shadow_dir->num("x", missing), -shadow_dir->num("y", missing), -shadow_dir->num("z", missing)}, {});
+  }
   if (const auto* f = root.child_ci("filmicTone")) {
     white_day = f->num("white", white_day);
     white_night = f->num("whiteNight", white_night);
@@ -944,8 +930,7 @@ float TrackPostConfig::evaluate_ev_linear(float adapted_linear_lum, bool cockpit
 float TrackPostConfig::adaptation_alpha(float dt) const {
   if (!(dt > 0.0f) || !std::isfinite(dt)) return 0.0f;
   const float delay = std::clamp(std::isfinite(tonemap_delay) ? tonemap_delay : 0.075f, 0.001f, 0.999f);
-  // Exact retail ToneMapeDelay = 0.075 current-frame weight at 30 fps (tau = 0.42725 s):
-  // alpha(dt) = 1 - (1 - delay)^(30 * dt).
+  // ToneMapeDelay is the current-frame weight at 30 fps.
   return std::clamp(1.0f - std::pow(1.0f - delay, 30.0f * dt), 0.0f, 1.0f);
 }
 
@@ -1822,8 +1807,8 @@ bool RealTimeSkyAssets::load_from_vfs(const shift::vfs::VirtualFileSystem& vfs, 
 
 bool TodSystem::load(const std::filesystem::path& world_dir, std::string* error,
                      const std::filesystem::path& fallback_media_dir) {
-  loaded_tod = false;
-  loaded_sky = false;
+  loaded_tod = loaded_sky = false;
+  post_config.shadow_light_dir = {};
 
   std::unique_ptr<fh1::Archive> rally_ar;
   bool rally_ar_tried = false;
@@ -1896,8 +1881,8 @@ bool TodSystem::load(const std::filesystem::path& world_dir, std::string* error,
 
 bool TodSystem::load_from_vfs(const shift::vfs::VirtualFileSystem& vfs, std::string_view world_prefix,
                               std::string* error) {
-  loaded_tod = false;
-  loaded_sky = false;
+  loaded_tod = loaded_sky = false;
+  post_config.shadow_light_dir = {};
 
   std::string ts_xml;
   if (read_vfs_text(vfs, join_vpath(world_prefix, "tracksettings.xml"), ts_xml)) {
@@ -1962,6 +1947,7 @@ TodState TodSystem::evaluate(const TodClock& clock) const {
   s.shadow_near = post_config.shadow_near;
   s.shadow_far = post_config.shadow_far;
   s.shadow_color = {post_config.shadow_color[0], post_config.shadow_color[1], post_config.shadow_color[2]};
+  s.shadow_light_dir = post_config.shadow_light_dir;
   return s;
 }
 

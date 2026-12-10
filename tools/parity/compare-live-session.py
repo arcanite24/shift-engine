@@ -484,6 +484,7 @@ def measure_wav_stats(wav_path: Path, diff_audio_mod: Any) -> dict[str, Any]:
     return {
         "exists": True,
         "sample_rate": int(sr),
+        "frames": len(samples),
         "channels": int(samples.shape[1]) if samples.ndim == 2 else 1,
         "duration_s": round(dur, 3),
         "rms_db": round(rms, 2),
@@ -526,6 +527,7 @@ def drive_live_process(
     log_path = out_dir / f"{label}_stdout.log"
     wav_path = out_dir / f"{label}_audio.wav"
     wav_path.unlink(missing_ok=True)
+    wav_path.with_suffix('.wav.clock.csv').unlink(missing_ok=True)
     res_wh = (int(timeline.get("resolution", [1280, 720])[0]), int(timeline.get("resolution", [1280, 720])[1]))
     duration_s = float(timeline["duration_s"])
     audio_s = float(timeline.get("audio_capture_s", max(2.0, duration_s - 2.0)))
@@ -615,7 +617,8 @@ def drive_live_process(
 
         # 3. Drive synchronized XInput schedule (dedicated 200 Hz thread so 4K
         #    PrintWindow captures never stall tap durations) & capture checkpoints.
-        t0 = time.perf_counter()
+        meta["timeline_zero_qpc_ns"] = time.perf_counter_ns()
+        t0 = meta["timeline_zero_qpc_ns"] / 1_000_000_000
         meta["t0_since_launch_s"] = round(t0 - t_launch, 3)
 
         def _pump_pad() -> None:
@@ -689,11 +692,9 @@ def drive_live_process(
                 _terminate_proc(wasapi_proc)
         if label == "shift" and not meta["crashed"]:
             # SDL flushes the PCM tap only when carview leaves its event loop.
-            tap_end_s = time.perf_counter() - t0
             if _u32.PostMessageW(ctypes.c_void_p(hwnd_info[0]), 0x0010, 0, 0):  # WM_CLOSE
                 try:
                     meta["exit_code"] = proc.wait(timeout=15.0)
-                    meta["audio_tap_end_s"] = tap_end_s
                 except subprocess.TimeoutExpired:
                     meta["audio_tap_error"] = "carview did not exit after WM_CLOSE"
     finally:
@@ -828,13 +829,15 @@ def evaluate_session_comparison(
     mean_ssim = round(sum(ssims) / len(ssims), 4) if ssims else 0.0
     mean_de00 = round(sum(delta_e00s) / len(delta_e00s), 2) if delta_e00s else 100.0
 
-    # Audio comparison (prefer WASAPI capture; fall back to Shift --audio-tap if WASAPI missing).
+    # Prefer WASAPI capture. The instrumented tap uses the session clock when selected.
     o_wav = Path(oracle_meta.get("wav_path", "")) if oracle_meta.get("wav_path") else None
     s_wav = Path(shift_meta.get("wav_path", "")) if shift_meta.get("wav_path") else None
+    using_tap = False
     if (s_wav is None or not s_wav.is_file() or s_wav.stat().st_size <= 44) and shift_meta.get("audio_tap_wav"):
         cand = Path(shift_meta["audio_tap_wav"])
         if cand.is_file() and cand.stat().st_size > 44:
             s_wav = cand
+            using_tap = True
 
     o_astats = measure_wav_stats(o_wav, diff_audio_mod) if o_wav else {"exists": False, "silent": True}
     s_astats = measure_wav_stats(s_wav, diff_audio_mod) if s_wav else {"exists": False, "silent": True}
@@ -852,16 +855,26 @@ def evaluate_session_comparison(
         hard_fails.append(f"shift_audio_silent_or_missing (rms={s_astats.get('rms_db')}dB)")
 
     if o_wav and o_wav.is_file() and s_wav and s_wav.is_file() and o_astats.get("exists") and s_astats.get("exists"):
+        alignment = sdl_audio_windows(o_wav, s_wav, oracle_meta, shift_meta, o_astats, s_astats,
+                                      diff_audio_mod) if using_tap else None
+        windows = alignment[0] if alignment else (None, None)
+        if using_tap and shift_meta.get("timeline_zero_qpc_ns") is not None and not alignment:
+            hard_fails.append("shift_audio_tap_clock_missing_or_no_overlap")
         pair = diff_audio_mod.compare_audio_pair(
             o_wav,
             s_wav,
             probe_name=timeline["slice_id"],
             max_lufs_delta_db=float(gates.get("max_lufs_delta_db", 6.0)),
+            oracle_window_s=windows[0],
+            shift_window_s=windows[1],
         )
         zero_lag_env = float(pair.get("envelope_corr", 0.0))
         aligned_env, lag_ms = compute_live_envelope_alignment(o_wav, s_wav, diff_audio_mod, win_ms=20, max_lag_ms=500)
         pair["envelope_corr_zero_lag"] = round(zero_lag_env, 4)
-        pair["envelope_corr"] = max(zero_lag_env, aligned_env)
+        if not using_tap:
+            pair["envelope_corr"] = max(zero_lag_env, aligned_env)
+        if alignment:
+            pair["tap_clock_source"] = alignment[2]
         pair["envelope_lag_ms"] = lag_ms
         audio_cmp["pair"] = pair
 
@@ -1195,11 +1208,71 @@ def record_slice_result(game: str, summary: dict[str, Any]) -> Path:
     return out_path
 
 
+def clocked_wav_start(wav: Path, zero_ns: int, stats: dict[str, Any]) -> float | None:
+    """Place the PCM frame containing timeline zero using the SDL callback clock."""
+    path = wav.with_suffix(wav.suffix + ".clock.csv")
+    rate = stats["sample_rate"]
+    points: list[tuple[int, int]] = []
+    try:
+        with path.open(encoding="ascii") as clock:
+            if clock.readline().strip() != "frame,qpc_ns":
+                return None
+            for line in clock:
+                frame, stamp_ns = map(int, line.strip().split(","))
+                if frame < 0 or frame >= stats["frames"] or stamp_ns <= 0:
+                    return None
+                if points and (frame <= points[-1][0] or stamp_ns <= points[-1][1]):
+                    return None
+                points.append((frame, stamp_ns))
+    except (OSError, ValueError):
+        return None
+    if not points or points[0][0] != 0:
+        return None
+
+    if zero_ns <= points[0][1]:
+        return (points[0][1] - zero_ns) / 1e9
+    before, after = points[-1], None
+    for left, right in zip(points, points[1:]):
+        if zero_ns <= right[1]:
+            before, after = left, right
+            break
+    elapsed_s = (zero_ns - before[1]) / 1e9
+    frames_at_zero = before[0] + elapsed_s * rate
+    if after:
+        callback_duration = (after[1] - before[1]) / 1e9
+        frames_at_zero = before[0] + (after[0] - before[0]) * elapsed_s / callback_duration
+    if frames_at_zero >= stats["frames"]:
+        return None
+    return -frames_at_zero / rate
+
+
+def sdl_audio_windows(oracle_wav: Path, tap_wav: Path, oracle: dict[str, Any], shift: dict[str, Any],
+                      oracle_stats: dict[str, Any], tap_stats: dict[str, Any], diff_audio: Any) -> Any:
+    tap_zero = shift.get("timeline_zero_qpc_ns")
+    oracle_zero = oracle.get("timeline_zero_qpc_ns")
+    if tap_zero is not None:
+        tap_start = clocked_wav_start(tap_wav, tap_zero, tap_stats)
+        if tap_start is None:
+            return None
+        oracle_start = clocked_wav_start(oracle_wav, oracle_zero, oracle_stats) if oracle_zero is not None else None
+        source = "sdl_callback_qpc" if oracle_start is None else "both_qpc"
+        oracle_start = oracle_start if oracle_start is not None else 0.0
+    elif "audio_tap_end_s" in shift:
+        # Compatibility for archived runs recorded before callback timestamps existed.
+        tap_start = shift["audio_tap_end_s"] - tap_stats["duration_s"]
+        oracle_start, source = 0.0, "legacy_close_estimate"
+    else:
+        return None
+    windows = diff_audio.audio_overlap_windows(oracle_start, oracle_stats["duration_s"],
+                                               tap_start, tap_stats["duration_s"])
+    return (windows, tap_start, source) if windows else None
+
+
 def record_live_audio(out_path: Path, game: str, slice_id: str, oracle: dict[str, Any],
                       shift: dict[str, Any], diff_audio: Any) -> bool:
     if oracle.get("crashed") or shift.get("crashed") or shift.get("exit_code") != 0:
         return False
-    if not oracle.get("wav_path") or not shift.get("audio_tap_wav") or "audio_tap_end_s" not in shift:
+    if not oracle.get("wav_path") or not shift.get("audio_tap_wav"):
         return False
     oracle_wav, tap_wav = Path(oracle["wav_path"]), Path(shift["audio_tap_wav"])
     oracle_stats = measure_wav_stats(oracle_wav, diff_audio)
@@ -1207,15 +1280,14 @@ def record_live_audio(out_path: Path, game: str, slice_id: str, oracle: dict[str
     if oracle_stats["silent"] or tap_stats["silent"]:
         return False
 
-    # The callback runs before t=0 and until close. Use the close request as
-    # the approximate end of its PCM clock and keep Oracle's capture window.
-    tap_start_s = shift["audio_tap_end_s"] - tap_stats["duration_s"]
-    start = max(0.0, -tap_start_s)
-    end = min(tap_stats["duration_s"], oracle_stats["duration_s"] - tap_start_s)
-    if end - start < 0.25:
+    alignment = sdl_audio_windows(oracle_wav, tap_wav, oracle, shift, oracle_stats, tap_stats, diff_audio)
+    if alignment is None:
         return False
-    probe = diff_audio.compare_audio_pair(oracle_wav, tap_wav, probe_name=slice_id, shift_window_s=(start, end))
-    probe["tap_start_relative_to_timeline_s"] = round(tap_start_s, 3)
+    windows, tap_start_s, source = alignment
+    probe = diff_audio.compare_audio_pair(oracle_wav, tap_wav, probe_name=slice_id,
+                                         oracle_window_s=windows[0], shift_window_s=windows[1])
+    probe["tap_start_relative_to_timeline_s"] = round(tap_start_s, 6)
+    probe["tap_clock_source"] = source
     probe["tap_total_duration_s"] = tap_stats["duration_s"]
     probes = {}
     if out_path.is_file():
@@ -1385,6 +1457,17 @@ def run_self_test() -> int:
         report = json.loads(audio_report.read_text(encoding="utf-8"))
         assert report["capture_source"] == "live_sdl_tap" and report["probes_compared"] == 2 and report["passed"]
 
+        clock = s_tap.with_suffix(".wav.clock.csv")
+        epoch = 10_000_000_000
+        audio_meta["timeline_zero_qpc_ns"] = epoch + 1_000_000_000
+        tap_stats = measure_wav_stats(s_tap, diff_audio)
+        clock.write_text(f"frame,qpc_ns\n0,{epoch}\n{sr},{epoch + 1_000_000_000}\n", encoding="ascii")
+        assert clocked_wav_start(s_tap, audio_meta["timeline_zero_qpc_ns"], tap_stats) == -1.0
+        assert clocked_wav_start(s_tap, epoch - 250_000_000, tap_stats) == 0.25
+        assert record_live_audio(audio_report, "fh2", "probe", o_meta, audio_meta, diff_audio)
+        clock.unlink()
+        assert not record_live_audio(audio_report, "fh2", "probe", o_meta, audio_meta, diff_audio)
+
         # 4. Relaxed timeline gate MUST NOT bypass strict 1:1 parity floors (Q018 anti-hallucination).
         relaxed_tl = dict(loaded)
         relaxed_tl["gates"] = {
@@ -1502,6 +1585,7 @@ def main(argv: list[str] | None = None) -> int:
         # 2. Run Live Windowed Shift Engine (carview.exe) with identical Local\FH2OraclePad timeline.
         shift_tap_wav = shift_work / "shift_sdl_tap.wav"
         shift_tap_wav.unlink(missing_ok=True)
+        shift_tap_wav.with_suffix(".wav.clock.csv").unlink(missing_ok=True)
         shift_tel_jsonl = shift_work / "shift_telemetry.jsonl"
         skip_intro = bool(timeline.get("skip_intro_movies", True))
         shift_cmd = [

@@ -18,6 +18,7 @@
 #include "race/screen_fade.h"
 #include "scene_screen.h"
 #include "settings_page.h"
+#include "ui/driving_hud_widgets.h"
 #include "ui4_chrome.h"
 
 namespace carview {
@@ -94,116 +95,28 @@ void draw_radio_popup_gpu(ui::List& l, const RadioPopupGpuState& st, float scree
   const std::string artist = st.off ? std::string{} : st.artist;
   const std::string tex = radio_logo_texture_path(st.station_name, st.off);
 
-  // Bind authentic H_RADIO_ONLY/RadioStation scene when loaded.
-  {
-    SceneScreen sc("H_RADIO_ONLY");
-    const int rs = sc.ok() ? sc.node("RadioStation") : -1;
-    if (sc.ok() && rs >= 0) {
-      const SceneDraw& sd = sc.scene();
-      const SceneFrame f = SceneScreen::frame(screen_w, screen_h);
-      sc.bindings().fit_text = false;
-      sc.bindings().opacity = a;
-      sc.hide(sc.node("HUDInstruction"));
-      const int content = sc.node("CompleteElement/Content", rs);
-      if (content >= 0) sc.show(content);
-      const int logos = sc.node("RSLogos", content);
-      const int off_grp = sc.node("RadioOffIcon", logos);
-      if (st.off) {
-        if (logos >= 0) {
-          for (int c : sd.children_of(logos))
-            if (c != off_grp) sc.hide(c);
-        }
-        if (off_grp >= 0) {
-          sc.show(off_grp);
-          const int ot = sc.node("Text", off_grp);
-          const int ob = sc.node("Bar", off_grp);
-          sc.text(ot, title);
-          if (ob >= 0 && ot >= 0) {
-            const float tw = sd.measure(ot, title);
-            const auto br = sd.rect(ob);
-            const float want_l = sd.at(ot)[0] - tw - 18.0f;
-            sc.at(ob).dx = want_l - br[0];
-            sc.at(ob).visible_width = std::clamp(tw + 32.0f, 80.0f, br[2] - br[0]);
-            sc.at(ob).tint = ui4::kPillGrey;
-          }
-        }
-        sc.hide(sc.node("Track", content));
-        sc.hide(sc.node("Artist", content));
-      } else {
-        sc.hide(off_grp);
-        if (logos >= 0) {
-          bool set_logo = false;
-          for (int c : sd.children_of(logos)) {
-            if (c == off_grp) continue;
-            if (!set_logo) {
-              sc.show(c);
-              if (!tex.empty()) sc.at(c).texture = tex;
-              set_logo = true;
-            } else {
-              sc.hide(c);
-            }
-          }
-        }
-        const int track = sc.node("Track", content);
-        if (track >= 0) {
-          if (!title.empty()) {
-            const int tt = sc.node("Text", track);
-            const int tb = sc.node("Bar", track);
-            sc.text(tt, title);
-            if (tb >= 0 && tt >= 0) {
-              const float tw = sd.measure(tt, title);
-              const auto br = sd.rect(tb);
-              const float want_l = sd.at(tt)[0] - tw - 18.0f;
-              sc.at(tb).dx = want_l - br[0];
-              sc.at(tb).visible_width = std::clamp(tw + 32.0f, 80.0f, br[2] - br[0]);
-              sc.at(tb).tint = ui4::kPillGrey;
-            }
-          } else {
-            sc.hide(track);
-          }
-        }
-        const int art = sc.node("Artist", content);
-        if (art >= 0) {
-          if (!artist.empty()) {
-            const int at = sc.node("Text", art);
-            const int ab = sc.node("Bar", art);
-            sc.text(at, artist);
-            if (ab >= 0 && at >= 0) {
-              const float aw = sd.measure(at, artist);
-              const auto br = sd.rect(ab);
-              const float want_l = sd.at(at)[0] - aw - 18.0f;
-              sc.at(ab).dx = want_l - br[0];
-              sc.at(ab).visible_width = std::clamp(aw + 32.0f, 80.0f, br[2] - br[0]);
-              sc.at(ab).tint = kPink;
-            }
-          } else {
-            sc.hide(art);
-          }
+  RadioHudWidgetSpec native{title, artist, tex, st.off, a};
+  native.reuse_first_logo = true;
+  if (render_radio_hud(l, native, screen_w, screen_h)) {
+    // Draw dimmed adjacent radio carousel logos flanking the active station logo when metadata is provided.
+    if (!st.prev_station_name.empty() || !st.next_station_name.empty()) {
+      const float adj_w = 96.0f * s, adj_h = 46.0f * s;
+      const float adj_y = top_y + 18.0f * s;
+      std::array<float, 4> adj_uv{};
+      if (!st.prev_station_name.empty() &&
+          ui_texture(radio_logo_texture_path(st.prev_station_name, st.prev_station_name == "Radio4_Silent"), adj_uv)) {
+        const float px1 = right_x - 176.0f * s;
+        l.image(px1 - adj_w, adj_y, px1, adj_y + adj_h, adj_uv, ui::fade(kWhite, a * 0.42f));
+      }
+      if (!st.next_station_name.empty() &&
+          ui_texture(radio_logo_texture_path(st.next_station_name, st.next_station_name == "Radio4_Silent"), adj_uv)) {
+        const float nx0 = std::min(screen_w - adj_w - 8.0f * s, right_x + 8.0f * s);
+        if (nx0 > right_x - 16.0f * s) {
+          l.image(nx0, adj_y, nx0 + adj_w, adj_y + adj_h, adj_uv, ui::fade(kWhite, a * 0.42f));
         }
       }
-      sc.draw(l, f, rs);
-      // Draw dimmed adjacent radio carousel logos flanking the active station logo when metadata is provided.
-      if (!st.prev_station_name.empty() || !st.next_station_name.empty()) {
-        const float adj_w = 96.0f * s, adj_h = 46.0f * s;
-        const float adj_y = top_y + 18.0f * s;
-        std::array<float, 4> adj_uv{};
-        if (!st.prev_station_name.empty() &&
-            ui_texture(radio_logo_texture_path(st.prev_station_name, st.prev_station_name == "Radio4_Silent"),
-                       adj_uv)) {
-          const float px1 = right_x - 176.0f * s;
-          l.image(px1 - adj_w, adj_y, px1, adj_y + adj_h, adj_uv, ui::fade(kWhite, a * 0.42f));
-        }
-        if (!st.next_station_name.empty() &&
-            ui_texture(radio_logo_texture_path(st.next_station_name, st.next_station_name == "Radio4_Silent"),
-                       adj_uv)) {
-          const float nx0 = std::min(screen_w - adj_w - 8.0f * s, right_x + 8.0f * s);
-          if (nx0 > right_x - 16.0f * s) {
-            l.image(nx0, adj_y, nx0 + adj_w, adj_y + adj_h, adj_uv, ui::fade(kWhite, a * 0.42f));
-          }
-        }
-      }
-      return;
     }
+    return;
   }
 
   if (ui4::suppress_retail_fallback("H_RADIO_ONLY")) return;

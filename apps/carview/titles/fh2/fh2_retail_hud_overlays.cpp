@@ -16,99 +16,27 @@
 
 #include "game_hud.h"
 #include "hud_scene.h"
+#include "runtime/driving_hud_state.h"
 #include "scene_screen.h"
 #include "scene_timeline.h"
+#include "screens/map/driving_minimap.h"
 #include "shift/core/string_utils.h"
 #include "titles/fh2/fh2_retail_ui_tiles.h"
-#include "traffic/roads.h"
+#include "ui/driving_hud_widgets.h"
 #include "ui/ui4_hud_widgets.h"
 #include "ui/ui4_scene_toolkit.h"
 #include "ui4_chrome.h"
 
 namespace carview {
 using shift::core::iends_with_ascii;
-using shift::core::lower_ascii;
 using namespace fh2ui;
 namespace fh2ui {
 // --- 947_HUD Notifications (Priority Queue: Speed Trap > Barn/Board > Skill Banked > Fast Travel > Radio) ---
 
-bool draw_fh2_radio_toast_scene(ui::List& l, const Fh2RetailHudInput& in, float fw, float fh, float sc_val) {
-  const float alpha = std::clamp(in.radio_toast_alpha > 0.0f ? in.radio_toast_alpha : 1.0f, 0.0f, 1.0f);
-  if (alpha <= 0.01f) return false;
-  SceneScreen sc("H_RADIO_ONLY");
-  const int rs = sc.ok() ? sc.node("RadioStation") : -1;
-  if (!sc.ok() || rs < 0) return false;
-  const SceneDraw& sd = sc.scene();
-  const SceneFrame f = SceneScreen::frame(fw, fh);
-  sc.bindings().fit_text = false;
-  sc.bindings().opacity = alpha;
-  sc.hide(sc.node("HUDInstruction"));
-
-  const int content = sc.node("CompleteElement/Content", rs);
-  if (content >= 0) sc.show(content, 1.0f);
-  const int logos = sc.node("RSLogos", content);
-  const int off_grp = sc.node("RadioOffIcon", logos);
-  const bool radio_off = in.radio_track.empty() && lower_ascii(in.radio_station).find("off") != std::string::npos;
-  if (radio_off) {
-    if (logos >= 0) {
-      for (int c : sd.children_of(logos)) {
-        if (c != off_grp) sc.hide(c);
-      }
-    }
-    if (off_grp >= 0) {
-      sc.show(off_grp, 1.0f);
-      sc.text(sc.node("Text", off_grp),
-              in.radio_station.empty() ? loc_upper(in.loc, "InGame", "IDS_RadioOff", "RADIO OFF") : in.radio_station);
-    }
-    sc.hide(sc.node("Track", content));
-    sc.hide(sc.node("Artist", content));
-  } else {
-    sc.hide(off_grp);
-    if (logos >= 0) {
-      bool shown_one = false;
-      for (int c : sd.children_of(logos)) {
-        if (c == off_grp) continue;
-        if (!shown_one) {
-          sc.show(c, 1.0f);
-          shown_one = true;
-        } else {
-          sc.hide(c);
-        }
-      }
-    }
-    const std::string track_s =
-        in.radio_track.empty() ? loc_upper(in.loc, "Radio", "IDS_HorizonRadio", "HORIZON RADIO") : in.radio_track;
-    const std::string station_s =
-        in.radio_station.empty() ? loc_upper(in.loc, "Radio", "IDS_HorizonPulse", "HORIZON PULSE") : in.radio_station;
-    if (const int trk = sc.node("Track", content); trk >= 0) {
-      sc.show(trk, 1.0f);
-      const int tt = sc.node("Text", trk);
-      const int tb = sc.node("Bar", trk);
-      sc.text(tt, track_s);
-      if (tb >= 0 && tt >= 0) {
-        const float tw = sd.measure(tt, track_s);
-        const auto br = sd.rect(tb);
-        sc.at(tb).dx = (sd.at(tt)[0] - tw - 18.0f) - br[0];
-        sc.at(tb).visible_width = std::clamp(tw + 32.0f, 84.0f, std::max(84.0f, br[2] - br[0]));
-        sc.at(tb).tint = ui::rgba(16, 20, 28, 240);
-      }
-    }
-    if (const int art = sc.node("Artist", content); art >= 0) {
-      sc.show(art, 1.0f);
-      const int at = sc.node("Text", art);
-      const int ab = sc.node("Bar", art);
-      sc.text(at, station_s);
-      if (ab >= 0 && at >= 0) {
-        const float aw = sd.measure(at, station_s);
-        const auto br = sd.rect(ab);
-        sc.at(ab).dx = (sd.at(at)[0] - aw - 18.0f) - br[0];
-        sc.at(ab).visible_width = std::clamp(aw + 32.0f, 84.0f, std::max(84.0f, br[2] - br[0]));
-        sc.at(ab).tint = ui::rgba(246, 134, 18, 248);
-      }
-    }
-  }
-  (void)sc_val;
-  return sc.draw(l, f, rs) > 0;
+std::string_view station_logo(std::string_view station) {
+  if (shift::core::iequals_ascii(station, "Horizon Pulse")) return "Hud/Radio/RS_Pulse";
+  if (shift::core::iequals_ascii(station, "Horizon Bass Arena")) return "Hud/Radio/RS_BassArena";
+  return {};
 }
 
 bool draw_fh2_speed_camera_native(ui::List& l, const Fh2RetailHudInput& in, float fw, float fh, float sc_val) {
@@ -201,12 +129,19 @@ void draw_fh2_notification(ui::List& l, const Fh2RetailHudInput& in, float fw, f
     detail = in.fast_travel_detail;
     card_alpha = std::clamp(in.fast_travel_alpha > 0.0f ? in.fast_travel_alpha : 1.0f, 0.0f, 1.0f);
     icon_pick = "MiscIcon";
-  } else if (in.show_radio_toast) {
-    if (draw_fh2_radio_toast_scene(l, in, fw, fh, sc_val)) return;
-    title = in.radio_station.empty() ? loc_upper(in.loc, "Radio", "IDS_HorizonRadio", "HORIZON RADIO")
-                                     : upper_utf8(in.radio_station);
-    detail = in.radio_track;
-    card_alpha = std::clamp(in.radio_toast_alpha > 0.0f ? in.radio_toast_alpha : 1.0f, 0.0f, 1.0f);
+  } else if (in.radio && in.radio_toast_alpha > 0.0f) {
+    const auto& radio = *in.radio;
+    const std::string label =
+        radio.off ? loc_upper(in.loc, "InGame", "IDS_RadioOff", "RADIO OFF") : upper_utf8(radio.station);
+    const std::string_view track = radio.track.empty() ? label : radio.track;
+    if (render_radio_hud(l,
+                         {track, radio.artist, station_logo(radio.station), radio.off, in.radio_toast_alpha,
+                          ui::rgba(246, 134, 18, 248)},
+                         fw, fh))
+      return;
+    title = label;
+    detail = radio.track;
+    card_alpha = in.radio_toast_alpha;
     icon_pick = "MiscIcon";
   } else {
     return;
@@ -290,238 +225,64 @@ void draw_fh2_mirror_bezel(ui::List& l, const Fh2RetailHudInput& in, float fw, f
   (void)sc.draw(l, hud_frame(HudAnchor::kTop, fw, fh, sc_val), mir);
 }
 
-// --- Circular Heading-Up 947_HUD Minimap (3x5 Tiles + nav_roads + GPS + Line + Compass) ---
-
-void raster_minimap_capsule(std::vector<uint8_t>& buf, uint32_t sz, float ax, float ay, float bx, float by, float width,
-                            uint8_t cr, uint8_t cg, uint8_t cb, uint8_t ca) {
-  if (ca == 0u) return;
-  const float half_r = 0.5f * width;
-  const float r_out = half_r + 0.65f;
-  const float r_in = std::max(0.0f, half_r - 0.5f);
-  const float r_out2 = r_out * r_out;
-  const float r_in2 = r_in * r_in;
-  const int x0 = std::max(0, int(std::floor(std::min(ax, bx) - r_out)));
-  const int x1 = std::min(int(sz) - 1, int(std::ceil(std::max(ax, bx) + r_out)));
-  const int y0 = std::max(0, int(std::floor(std::min(ay, by) - r_out)));
-  const int y1 = std::min(int(sz) - 1, int(std::ceil(std::max(ay, by) + r_out)));
-  if (x0 > x1 || y0 > y1) return;
-
-  const float dx = bx - ax;
-  const float dy = by - ay;
-  const float len2 = dx * dx + dy * dy;
-  const float inv_len2 = (len2 > 1e-5f) ? (1.0f / len2) : 0.0f;
-  const float base_a = float(ca) / 255.0f;
-
-  for (int y = y0; y <= y1; ++y) {
-    const float py = float(y) + 0.5f - ay;
-    uint8_t* row = &buf[size_t(y) * size_t(sz) * 4u];
-    for (int x = x0; x <= x1; ++x) {
-      const float px = float(x) + 0.5f - ax;
-      const float t = (len2 > 1e-5f) ? std::clamp((px * dx + py * dy) * inv_len2, 0.0f, 1.0f) : 0.0f;
-      const float ex = px - t * dx;
-      const float ey = py - t * dy;
-      const float d2 = ex * ex + ey * ey;
-      if (d2 >= r_out2) continue;
-      const float cov = (d2 <= r_in2) ? 1.0f : std::clamp((r_out - std::sqrt(d2)) / (r_out - r_in), 0.0f, 1.0f);
-      const float a = cov * base_a;
-      if (a <= 1e-3f) continue;
-      uint8_t* dst = row + size_t(x) * 4u;
-      const float dst_a = float(dst[3]) / 255.0f;
-      const float out_a = a + dst_a * (1.0f - a);
-      const float k = (out_a > 1e-4f) ? (1.0f / out_a) : 0.0f;
-      const float dmul = dst_a * (1.0f - a);
-      dst[0] = uint8_t(std::clamp(int((float(dst[0]) * dmul + float(cr) * a) * k + 0.5f), 0, 255));
-      dst[1] = uint8_t(std::clamp(int((float(dst[1]) * dmul + float(cg) * a) * k + 0.5f), 0, 255));
-      dst[2] = uint8_t(std::clamp(int((float(dst[2]) * dmul + float(cb) * a) * k + 0.5f), 0, 255));
-      dst[3] = uint8_t(std::clamp(int(out_a * 255.0f + 0.5f), 0, 255));
-    }
-  }
-}
-
-void raster_minimap_routes_and_feather(std::vector<uint8_t>& buf, uint32_t sz, const Fh2RetailHudInput& in,
-                                       const Fh2RetailUiBridge* bridge, double range_m, double fwd_x, double fwd_z,
-                                       double right_x, double right_z) {
-  const float half_sz = 0.5f * float(sz);
-  auto world_to_buf = [&](double wx, double wz, float& bx, float& by) {
-    const double dx = wx - in.player_x;
-    const double dz = wz - in.player_z;
-    fh2_minimap_project_persp(dx * right_x + dz * right_z, dx * fwd_x + dz * fwd_z, range_m, half_sz, bx, by);
-  };
-  if (in.minimap_line && in.minimap_line->lap_length_m() > 10.0) {
-    const auto& pts = in.minimap_line->ai_line().points;
-    const size_t stride = std::max<size_t>(1u, pts.size() / 240u);
-    const ProfileColor rcol = in.in_race ? ProfileColor{44, 152, 62, 252} : ProfileColor{214, 222, 234, 225};
-    const float w0 = in.in_race ? 9.2f : 7.0f;
-    const float w1 = in.in_race ? 6.0f : 4.2f;
-    for (int pass = 0; pass < 2; ++pass) {
-      for (size_t i = stride; i < pts.size(); i += stride) {
-        float ax = 0.0f, ay = 0.0f, bx = 0.0f, by = 0.0f;
-        world_to_buf(double(pts[i - stride].x), double(pts[i - stride].z), ax, ay);
-        world_to_buf(double(pts[i].x), double(pts[i].z), bx, by);
-        if ((ax < -8.0f && bx < -8.0f) || (ax > float(sz) + 8.0f && bx > float(sz) + 8.0f) ||
-            (ay < -8.0f && by < -8.0f) || (ay > float(sz) + 8.0f && by > float(sz) + 8.0f)) {
-          continue;
-        }
-        raster_minimap_capsule(buf, sz, ax, ay, bx, by, pass == 0 ? w0 : w1, pass == 0 ? 18u : rcol.r,
-                               pass == 0 ? 24u : rcol.g, pass == 0 ? 34u : rcol.b, pass == 0 ? 220u : rcol.a);
-      }
-    }
-  }
-  if (in.gps_route.size() >= 2u) {
-    const ProfileColor g_edge =
-        (bridge && bridge->mini_profile.parsed) ? bridge->mini_profile.route_edge : ProfileColor{8, 72, 108, 235};
-    const ProfileColor g_core =
-        (bridge && bridge->mini_profile.parsed) ? bridge->mini_profile.route_core : ProfileColor{24, 220, 255, 255};
-    for (int pass = 0; pass < 2; ++pass) {
-      for (size_t i = 1; i < in.gps_route.size(); ++i) {
-        float ax = 0.0f, ay = 0.0f, bx = 0.0f, by = 0.0f;
-        world_to_buf(in.gps_route[i - 1][0], in.gps_route[i - 1][1], ax, ay);
-        world_to_buf(in.gps_route[i][0], in.gps_route[i][1], bx, by);
-        if ((ax < -8.0f && bx < -8.0f) || (ax > float(sz) + 8.0f && bx > float(sz) + 8.0f) ||
-            (ay < -8.0f && by < -8.0f) || (ay > float(sz) + 8.0f && by > float(sz) + 8.0f)) {
-          continue;
-        }
-        const ProfileColor& c = (pass == 0) ? g_edge : g_core;
-        raster_minimap_capsule(buf, sz, ax, ay, bx, by, pass == 0 ? 7.6f : 4.6f, c.r, c.g, c.b, c.a);
-      }
-    }
-  }
-  const float disc_r = half_sz - 2.0f;
-  const float feather_r0 = disc_r * 0.58f;
-  for (uint32_t y = 0; y < sz; ++y) {
-    const float dy_px = (float(y) + 0.5f) - half_sz;
-    const float dy2 = dy_px * dy_px;
-    uint8_t* row = &buf[size_t(y) * size_t(sz) * 4u];
-    for (uint32_t x = 0; x < sz; ++x) {
-      const float dx_px = (float(x) + 0.5f) - half_sz;
-      const float r = std::sqrt(dx_px * dx_px + dy2);
-      uint8_t& a = row[size_t(x) * 4u + 3u];
-      if (r >= disc_r) {
-        a = 0u;
-      } else if (r > feather_r0 && a > 0u) {
-        const float edge_a = std::clamp((disc_r - r) / (disc_r - feather_r0), 0.0f, 1.0f);
-        a = uint8_t(std::clamp(int(float(a) * edge_a + 0.5f), 0, 255));
-      }
-    }
-  }
-}
-
 void draw_fh2_retail_minimap(ui::List& l, const Fh2RetailHudInput& in, float fw, float fh, float sc_val) {
-  (void)fw;
   const float rad = 104.0f * sc_val;
   const float cx = 179.0f * sc_val;
   const float cy = 537.0f * sc_val;
+  constexpr uint32_t kSize = Fh2RetailUiBridge::kMinimapSize;
+  const DrivingMinimapProjection projection(in.player_x, in.player_z, in.player_heading_rad,
+                                            in.in_race ? 160.0 : 155.0);
 
-  constexpr uint32_t kSz = Fh2RetailUiBridge::kMinimapSize;
-  const float half_sz = 0.5f * float(kSz);
-  const double range_m = in.in_race ? 160.0 : 155.0;
-
-  // Heading-up basis: forward=(sin h, cos h), right=(cos h, -sin h) in ForzaTech (+X right, +Z north).
-  const double fwd_x = std::sin(in.player_heading_rad);
-  const double fwd_z = std::cos(in.player_heading_rad);
-  const double right_x = fwd_z;
-  const double right_z = -fwd_x;
-
-  auto world_to_buf = [&](double wx, double wz, float& bx, float& by) {
-    const double dx = wx - in.player_x;
-    const double dz = wz - in.player_z;
-    fh2_minimap_project_persp(dx * right_x + dz * right_z, dx * fwd_x + dz * fwd_z, range_m, half_sz, bx, by);
-  };
-
-  auto bridge = fh2ui::active_bridge();
+  const auto bridge = active_bridge();
   if (bridge) {
     ensure_map_profiles_loaded(*bridge, in.vfs);
     ensure_map_icon_sheets_loaded(*bridge, in.vfs, in.lang);
-    ensure_low_map_loaded(*bridge, in.vfs);
-    float pu = 0.5f, pv = 0.5f;
-    if (fh2_map_world_to_uv(in.player_x, in.player_z, pu, pv)) {
-      const int cc = std::clamp(int(pu * float(Fh2RetailUiBridge::kHighCols)), 0, Fh2RetailUiBridge::kHighCols - 1);
-      const int rr = std::clamp(int(pv * float(Fh2RetailUiBridge::kHighRows)), 0, Fh2RetailUiBridge::kHighRows - 1);
-      for (int dr = -1; dr <= 1; ++dr) {
-        for (int dc = -1; dc <= 1; ++dc) {
-          ensure_high_tile_loaded(*bridge, in.vfs, rr + dr, cc + dc);
-        }
-      }
-    }
   }
-
+  const auto& profile = bridge ? bridge->mini_profile : default_minimap_profile();
   std::vector<uint8_t> local_buf;
-  std::vector<uint8_t>& buf = bridge ? bridge->minimap_rgba : local_buf;
-  buf.assign(size_t(kSz) * size_t(kSz) * 4u, 0u);
+  auto& buf = bridge ? bridge->minimap_rgba : local_buf;
+  std::span<const race::AiLinePoint> track;
+  if (in.minimap_line && in.minimap_line->lap_length_m() > 10.0) track = in.minimap_line->ai_line().points;
+  raster_driving_minimap(buf, kSize, projection, in.nav_roads, track, in.gps_route, profile);
 
-  // 1. Retail FH2 translucent feathered road radar (transparent background, no opaque satellite disc).
-  const float disc_r = half_sz - 2.0f;
-  const float feather_r0 = disc_r * 0.58f;
+  std::array<float, 4> uv{};
+  if (ui::atlas_update("fh2.hud.minimap", kSize, kSize, buf, uv))
+    l.image(cx - rad, cy - rad, cx + rad, cy + rad, uv, ui::rgba(255, 255, 255, 255));
 
-  // 2. Rasterize real nav_roads segments around the player (free roam & races).
-  if (in.nav_roads && !in.nav_roads->roads().empty()) {
-    const auto segs = in.nav_roads->segments_within(in.player_x, in.player_z, range_m * 1.15);
-    const auto& roads = in.nav_roads->roads();
-    for (int pass = 0; pass < 2; ++pass) {
-      for (const auto& [ri, si] : segs) {
-        if (ri < 0 || size_t(ri) >= roads.size()) continue;
-        const auto& rd = roads[size_t(ri)];
-        if (si < 0 || size_t(si + 1) >= rd.points.size()) continue;
-        float ax = 0.0f, ay = 0.0f, bx = 0.0f, by = 0.0f;
-        world_to_buf(rd.points[size_t(si)].x, rd.points[size_t(si)].z, ax, ay);
-        world_to_buf(rd.points[size_t(si + 1)].x, rd.points[size_t(si + 1)].z, bx, by);
-        const bool is_dirt = lower_ascii(rd.type).find("dirt") != std::string::npos;
-        const bool is_hwy = lower_ascii(rd.type).find("freeway") != std::string::npos;
-        float w = is_hwy ? 18.0f : (is_dirt ? 11.5f : 15.5f);
-        ProfileColor col = (pass == 0)
-                               ? ProfileColor{14, 18, 26, 200}
-                               : (is_dirt ? ProfileColor{215, 198, 174, 248} : ProfileColor{246, 248, 252, 252});
-        raster_minimap_capsule(buf, kSz, ax, ay, bx, by, pass == 0 ? (w + 4.0f) : w, col.r, col.g, col.b, col.a);
-      }
-    }
-  }
-
-  raster_minimap_routes_and_feather(buf, kSz, in, bridge.get(), range_m, fwd_x, fwd_z, right_x, right_z);
-
-  std::array<float, 4> mm_uv{};
-  if (ui::atlas_update("fh2.hud.minimap", kSz, kSz, buf, mm_uv)) {
-    if (bridge) bridge->minimap_uv = mm_uv;
-    l.image(cx - rad, cy - rad, cx + rad, cy + rad, mm_uv, ui::rgba(255, 255, 255, 255));
-  }
-
-  // Rival car dots inside radar.
-  const float scale_screen = (rad - 6.0f * sc_val) / float(range_m);
-  const float max_dot_r2 = (rad - 7.0f * sc_val) * (rad - 7.0f * sc_val);
+  const bool has_icons = bridge && bridge->has_icon_sheet_small;
+  const auto ai = profile.icon_cells.find("ai");
+  const auto ai_cell = ai != profile.icon_cells.end() ? ai->second : std::pair{5, 3};
   for (const auto& car : in.minimap_cars) {
     if (car.is_player) continue;
-    const double dx = car.x - in.player_x;
-    const double dz = car.z - in.player_z;
-    const double local_r = dx * right_x + dz * right_z;
-    const double local_f = dx * fwd_x + dz * fwd_z;
-    const float sx = cx + float(local_r) * scale_screen;
-    const float sy = cy - float(local_f) * scale_screen;
-    if ((sx - cx) * (sx - cx) + (sy - cy) * (sy - cy) > max_dot_r2) continue;
-    if (bridge && bridge->has_icon_sheet_small) {
-      const auto cell = resolve_profile_icon_cell(bridge->mini_profile, "ai", 4, 3);
-      const float ir = 7.5f * sc_val;
-      l.image(sx - ir, sy - ir, sx + ir, sy + ir,
-              map_icon_cell_uv(bridge->icon_sheet_small_uv, cell.first, cell.second),
-              car.color ? car.color : ui::rgba(255, 255, 255, 245));
+    const auto p = projection.project(car.x, car.z);
+    if (std::hypot(p.x, p.y) > 0.92f) continue;
+    const auto [x, y] = projection.to_radar(p, cx, cy, rad);
+    const float r = 7.5f * sc_val;
+    if (has_icons) {
+      l.image(x - r, y - r, x + r, y + r, map_icon_cell_uv(bridge->icon_sheet_small_uv, ai_cell.first, ai_cell.second),
+              ui::rgba(255, 255, 255, 245));
     } else {
-      l.circle(sx, sy, 4.2f * sc_val, ui::rgba(10, 12, 16, 220));
-      l.circle(sx, sy, 3.0f * sc_val, car.color ? car.color : ui::rgba(255, 255, 255, 240));
+      l.circle(x, y, 4.2f * sc_val, ui::rgba(10, 12, 16, 220));
+      l.circle(x, y, 3.0f * sc_val, ui::rgba(255, 255, 255, 240));
     }
   }
 
-  if (!in.in_race) {
-    draw_fh2_hud_minimap_overlays(l, in, cx, cy, rad, range_m, fw, fh, sc_val);
-  } else {
-    const float cr = 17.0f * sc_val;
-    for (int i = 0; i < 6; ++i) {
-      const float t = float(i) / 5.0f;
-      const float y_tip = cy - cr * (0.78f - 0.14f * t);
-      const float y_base = cy + cr * (0.56f - 0.18f * t);
-      const float w = cr * (1.05f * (1.0f - 0.68f * t));
-      const uint32_t col = (i == 0) ? ui::rgba(14, 24, 38, 165) : ui::rgba(255, 255, 255, 255);
-      l.line(cx, y_tip, cx - w, y_base, std::max(2.0f, cr * 0.22f), col);
-      l.line(cx, y_tip, cx + w, y_base, std::max(2.0f, cr * 0.22f), col);
+  const auto& icon = profile.endpoint;
+  if (has_icons && icon.valid() && in.gps_route.size() >= 2) {
+    const auto& destination = in.gps_route.back();
+    auto p = projection.project(destination[0], destination[1]);
+    const float distance = std::hypot(p.x, p.y);
+    if (distance > 0.82f) {
+      p.x *= 0.82f / distance;
+      p.y *= 0.82f / distance;
     }
+    const auto [x, y] = projection.to_radar(p, cx, cy, rad);
+    const float r = icon.size * 0.31f * sc_val * std::clamp(p.scale, 0.50f, 1.0f);
+    const auto c = icon.color;
+    l.image(x - r, y - r, x + r, y + r, map_icon_cell_uv(bridge->icon_sheet_small_uv, icon.cell_x, icon.cell_y),
+            ui::rgba(c.r, c.g, c.b, c.a));
   }
+  draw_fh2_hud_minimap_overlays(l, in, cx, cy, rad, projection, fw, fh, sc_val);
 }
 
 }  // namespace fh2ui

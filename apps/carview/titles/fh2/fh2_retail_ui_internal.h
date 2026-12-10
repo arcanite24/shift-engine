@@ -11,6 +11,7 @@
 #include "fh1data/xds.h"
 #include "hud_scene.h"
 #include "scene_screen.h"
+#include "screens/map/map_profile.h"
 #include "shift/vfs/vfs.h"
 #include "titles/fh2/fh2_retail_ui.h"
 
@@ -22,30 +23,6 @@ struct MapTileRgba {
   std::vector<uint8_t> rgba;
   bool attempted = false;
   bool valid = false;
-};
-
-struct ProfileColor {
-  uint8_t r = 255;
-  uint8_t g = 255;
-  uint8_t b = 255;
-  uint8_t a = 255;
-};
-
-struct ProfileRoadStyle {
-  float width = 3.0f;
-  float outline_width = 5.0f;
-  ProfileColor edge{24, 28, 36, 230};
-  ProfileColor core{210, 214, 222, 240};
-};
-
-struct Fh2MapProfile {
-  bool parsed = false;
-  std::unordered_map<std::string, ProfileRoadStyle> roads;
-  ProfileColor route_edge{8, 74, 108, 225};
-  ProfileColor route_core{32, 216, 255, 255};
-  ProfileColor track_edge{92, 12, 42, 225};
-  ProfileColor track_core{250, 48, 112, 255};
-  std::unordered_map<std::string, std::pair<int, int>> icon_cells;
 };
 
 struct Fh2RetailUiBridge {
@@ -77,7 +54,6 @@ struct Fh2RetailUiBridge {
   uint32_t last_loaded_mask = 0u;
 
   std::vector<uint8_t> minimap_rgba;
-  std::array<float, 4> minimap_uv{0.0f, 0.0f, 0.0f, 0.0f};
 
   std::string icon_sheet_lang;
   std::array<float, 4> icon_sheet_large_uv{0.0f, 0.0f, 0.0f, 0.0f};
@@ -86,8 +62,8 @@ struct Fh2RetailUiBridge {
   bool has_icon_sheet_small = false;
 
   bool profiles_loaded = false;
-  Fh2MapProfile full_profile;
-  Fh2MapProfile mini_profile;
+  MapProfileStyle full_profile = default_minimap_profile();
+  MapProfileStyle mini_profile = default_minimap_profile();
 };
 
 namespace fh2ui {
@@ -125,7 +101,6 @@ void ensure_map_profiles_loaded(Fh2RetailUiBridge& bridge, const shift::vfs::Vir
 void ensure_map_icon_sheets_loaded(Fh2RetailUiBridge& bridge, const shift::vfs::VirtualFileSystem* vfs,
                                    std::string_view lang);
 std::array<float, 4> map_icon_cell_uv(const std::array<float, 4>& sheet_uv, int cx, int cy);
-std::pair<int, int> resolve_profile_icon_cell(const Fh2MapProfile& prof, std::string_view key, int def_x, int def_y);
 void ensure_low_map_loaded(Fh2RetailUiBridge& bridge, const shift::vfs::VirtualFileSystem* vfs);
 void ensure_high_tile_loaded(Fh2RetailUiBridge& bridge, const shift::vfs::VirtualFileSystem* vfs, int r, int c);
 bool sample_map_uv_rgb(const Fh2RetailUiBridge& bridge, float u, float v, uint8_t out_rgb[3]);

@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "drive/vehicle.h"
+#include "runtime/driving_skill_input.h"
 #include "runtime/open_world_traffic_host.h"
 #include "titles/fh2/fh2_road_director.h"
 #include "traffic/config.h"
@@ -382,6 +383,57 @@ void test_skill_tracker_base_skills() {
   }
 }
 
+void test_skill_eligibility_at_green_and_rewind() {
+  using carview::driving_skills_eligible;
+  check(!driving_skills_eligible(true, true, true, false, false), "Grid and countdown suppress skill sampling");
+  check(!driving_skills_eligible(false, true, true, true, false), "Scripted driving suppresses skill sampling");
+  check(!driving_skills_eligible(true, true, true, true, true), "Finished racers stop sampling skills");
+  check(!driving_skills_eligible(true, false, false, false, false), "Locked career skills cannot score");
+  check(driving_skills_eligible(true, true, true, true, false), "Player-controlled racing enables skills");
+  check(driving_skills_eligible(true, true, false, false, false), "Player-controlled free roam enables skills");
+
+  const auto data = freeroam::SkillsData::make_default(5.0);
+  freeroam::SkillTracker tracker(data, 0.0, 0);
+  carview::DrivingSkillSampling sampling;
+  int near_misses = 0;
+  bool draft = false;
+  bool lucky_escape = false;
+  auto step = [&](double time, double traffic_gap, double draft_factor, double lateral_speed = 0.0) {
+    freeroam::SkillInput input{};
+    input.time = time;
+    input.dt = 0.1;
+    input.speed_ms = 32.0;
+    input.forward_speed_ms = lateral_speed == 0.0 ? 32.0 : 22.0;
+    input.lateral_speed_ms = lateral_speed;
+    input.draft_factor = draft_factor;
+    input.nearest_car_dist = sampling.traffic_near_miss_gap(traffic_gap, data.near_miss.param_b);
+    for (const auto& event : tracker.step(input)) {
+      if (event.skill_id == "NearMiss") ++near_misses;
+      if (event.skill_id == "Draft") draft = true;
+      if (event.skill_id == "LuckyEscape") lucky_escape = true;
+    }
+  };
+
+  for (int i = 1; i <= 12; ++i) step(i * 0.1, 2.0, 0.6);
+  step(1.3, 10.0, 0.0);
+  check(near_misses == 0 && !lucky_escape, "Existing proximity at green is ignored until separation");
+  check(draft, "Drafting accrues during eligible race samples even with proximity suppressed");
+  for (int i = 14; i <= 38; ++i) step(i * 0.1, 10.0, 0.0, 10.0);
+  step(3.9, 10.0, 0.0);
+  step(4.3, 2.0, 0.0);
+  step(4.7, 2.0, 0.0);
+  check(near_misses == 1 && lucky_escape, "A fresh near miss after drifting still earns Lucky Escape");
+
+  const auto saved = tracker.capture_rewind();
+  tracker.restore_rewind(saved);
+  sampling.reset();
+  step(4.8, 2.0, 0.0);
+  step(5.3, 2.0, 0.0);
+  check(near_misses == 1, "Rewinding into an existing close encounter does not duplicate its near miss");
+  check(sampling.body_impact_speed(42, 10.0) == 0.0 && sampling.body_impact_speed(43, 6.0) == 6.0,
+        "Resume discards a pre-existing body impact and detects a new one");
+}
+
 void test_skill_tracker_perks_extra_life_song_and_bank() {
   const freeroam::SkillsData sd = freeroam::SkillsData::make_default(5.0);
   freeroam::SkillTracker tr(sd, 0.0, 0);
@@ -554,6 +606,7 @@ int main() {
   test_open_world_traffic_host_spawning_collision_and_outputs();
   test_head_to_head_physical_duel();
   test_skill_tracker_base_skills();
+  test_skill_eligibility_at_green_and_rewind();
   test_skill_tracker_perks_extra_life_song_and_bank();
   test_rewind_snapshots_all_three_systems();
 

@@ -9,6 +9,7 @@
 #include <string_view>
 #include <vector>
 
+#include "runtime/driving_hud_state.h"
 #include "telemetry_hud.h"
 #include "ui.h"
 #include "ui/ui4_gpu_bridge.h"
@@ -94,9 +95,7 @@ struct HudModeOverlay {
   std::string fast_travel_title;
   std::string fast_travel_detail;
   float fast_travel_alpha = 1.0f;
-  bool show_radio_toast = false;
-  std::string radio_station;
-  std::string radio_track;
+  RadioHudMetadata radio;
   float radio_toast_alpha = 0.0f;
 };
 

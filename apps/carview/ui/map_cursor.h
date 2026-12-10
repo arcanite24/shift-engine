@@ -3,7 +3,6 @@
 #pragma once
 
 #include <array>
-#include <cstddef>
 #include <vector>
 
 namespace carview {
@@ -27,6 +26,7 @@ struct MapCursorSnapResult {
 struct MapCursorParams {
   float pan_speed_u_per_s = 0.145f;
   float pan_speed_v_per_s = 0.145f;
+  float stick_dead_zone = 0.20f;
   float min_u = 0.02f;
   float max_u = 0.98f;
   float min_v = 0.02f;
@@ -36,6 +36,9 @@ struct MapCursorParams {
   float follow_margin_y = 0.24f;
 };
 
+// Bounds a UV viewport to its source image without changing its size.
+std::array<float, 4> clamp_map_viewport(float center_u, float center_v, float half_u, float half_v);
+
 class SharedMapCursor {
  public:
   void reset(float u, float v);
@@ -43,7 +46,7 @@ class SharedMapCursor {
 
   // Computes viewport UV rectangle [vis_u0, vis_v0, vis_u1, vis_v1] around the current
   // pan center while keeping the cursor comfortably inside the visible screen margin.
-  std::array<float, 4> update_viewport(float zoom, float base_half_u, float base_half_v, const MapCursorParams& params);
+  std::array<float, 4> update_viewport(float half_u, float half_v, const MapCursorParams& params);
 
   // Finds the nearest POI within params.snap_radius_px (scaled by fw/1280, fh/720).
   MapCursorSnapResult snap_to_poi(const std::vector<MapCursorPoi>& pois, const std::array<float, 4>& vis_uv, float fw,

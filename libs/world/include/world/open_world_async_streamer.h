@@ -77,6 +77,7 @@ struct StreamedLightGlow {
   std::array<float, 3> pos{};
   std::array<float, 3> color{1.0f, 0.80f, 0.45f};
   float radius = 0.70f;
+  float point_radius = 0.0f;
 };
 
 struct StreamedCrowdSpot {

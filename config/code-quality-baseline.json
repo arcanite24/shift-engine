@@ -85,7 +85,7 @@
       "max_nesting": 6
     },
     "apps/carview/drive_frame_render.cpp": {
-      "max_loc": 3055,
+      "max_loc": 3051,
       "max_func_loc": 2617,
       "max_nesting": 7,
       "empty_catches": 1
@@ -170,7 +170,7 @@
     },
     "apps/carview/drive_simulation.cpp": {
       "max_loc": 2799,
-      "max_func_loc": 1510,
+      "max_func_loc": 1509,
       "max_nesting": 7
     },
     "apps/carview/drive_world_host.cpp": {
@@ -253,7 +253,7 @@
       "max_capture_lambda_loc": 33
     },
     "apps/carview/map_view.cpp": {
-      "max_loc": 2660,
+      "max_loc": 2625,
       "max_func_loc": 402,
       "max_capture_lambda_loc": 103,
       "max_nesting": 7,
@@ -330,8 +330,8 @@
       "max_capture_lambda_loc": 59
     },
     "apps/carview/renderer_post.cpp": {
-      "max_loc": 980,
-      "max_func_loc": 472
+      "max_loc": 970,
+      "max_func_loc": 462
     },
     "apps/carview/renderer_resources.cpp": {
       "max_loc": 1046,
@@ -471,7 +471,7 @@
       "max_capture_lambda_loc": 37
     },
     "apps/carview/ui_widgets.cpp": {
-      "max_loc": 1674,
+      "max_loc": 1587,
       "max_func_loc": 295
     },
     "apps/carview/upgrade_shop.cpp": {
@@ -660,8 +660,8 @@
       "max_loc": 578
     },
     "libs/audio/src/audio_engine.cpp": {
-      "max_loc": 2415,
-      "max_func_loc": 702,
+      "max_loc": 2387,
+      "max_func_loc": 683,
       "max_nesting": 6,
       "raw_new_delete": 37
     },
@@ -1170,7 +1170,7 @@
       "max_loc": 516
     },
     "libs/world/include/world/world.h": {
-      "max_loc": 461
+      "max_loc": 460
     },
     "libs/world/include/world/world_anim.h": {
       "max_loc": 538
@@ -1207,10 +1207,9 @@
       "max_capture_lambda_loc": 48
     },
     "libs/world/src/tod.cpp": {
-      "max_loc": 1968,
+      "max_loc": 1954,
       "max_func_loc": 215,
-      "max_nesting": 6,
-      "duplicate_helpers": 1
+      "max_nesting": 6
     },
     "libs/world/src/vfx.cpp": {
       "max_loc": 2565,
@@ -1366,7 +1365,7 @@
       "max_nesting": 6
     },
     "tests/multi_game_audio_tests.cpp": {
-      "max_loc": 1010,
+      "max_loc": 1009,
       "relative_includes": 1
     },
     "tests/multi_game_camera_controls_tests.cpp": {

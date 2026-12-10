@@ -7,7 +7,6 @@
 #include <SDL3/SDL.h>
 
 #include <atomic>
-#include <cstddef>
 #include <filesystem>
 #include <functional>
 #include <memory>
@@ -20,6 +19,7 @@
 #include "audio/fsb4.h"
 #include "audio/live_multi_title_mixer.h"
 #include "audio/multi_title_audio.h"
+#include "audio/pcm_tap_clock.h"
 #include "shift/vfs/vfs.h"
 
 namespace carview {
@@ -80,7 +80,12 @@ class VfsAudioHost {
   void set_gameplay_audio_suppressed(bool suppressed);
   void set_external_renderer(ExternalRenderFn fn, void* ctx);
   void set_pcm_tap(PcmTapFn fn, void* ctx);
+  // Call after disabling the PCM tap.
+  bool write_pcm_tap_clock(const std::filesystem::path& wav, size_t frames) const {
+    return pcm_tap_clock_.write(wav, frames);
+  }
   void set_radio_pcm_observer(RadioPcmObserverFn fn);
+  void set_radio_vo_observer(std::function<void(uint32_t)> fn) { radio_vo_observer_.swap(fn); }
 
   void shutdown();
 
@@ -150,9 +155,11 @@ class VfsAudioHost {
   std::atomic<bool> gameplay_audio_suppressed_{false};
   std::atomic<ExternalRenderFn> external_render_fn_{nullptr};
   std::atomic<void*> external_render_ctx_{nullptr};
-  std::atomic<PcmTapFn> pcm_tap_fn_{nullptr};
-  std::atomic<void*> pcm_tap_ctx_{nullptr};
+  audio::PcmTapClock pcm_tap_clock_;
+  PcmTapFn pcm_tap_fn_ = nullptr;
+  void* pcm_tap_ctx_ = nullptr;
   RadioPcmObserverFn radio_pcm_observer_;
+  std::function<void(uint32_t)> radio_vo_observer_;
 };
 
 }  // namespace carview

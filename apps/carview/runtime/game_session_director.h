@@ -11,6 +11,7 @@
 #include <string_view>
 #include <vector>
 
+#include "render/driving_line_overlay.h"
 #include "runtime/session_hud.h"
 #include "runtime/session_post.h"
 #include "shift/game_module.h"
@@ -26,6 +27,7 @@ struct Input;
 class Vehicle;
 }  // namespace drive
 namespace traffic {
+class GpsNavigator;
 class Roads;
 }
 namespace shift::ui {
@@ -37,7 +39,6 @@ class List;
 }  // namespace ui
 namespace world {
 struct ParticleSprite;
-struct SkidVertex;
 }  // namespace world
 
 namespace carview {
@@ -165,7 +166,7 @@ class ITitleSessionDirector {
     out_handled = false;
   }
   virtual void try_handle_restart_race(GameSession&, bool& out_handled) { out_handled = false; }
-  virtual void on_radio_changed(GameSession&, std::string_view) {}
+  virtual void update_radio_hud(GameSession&, std::string_view, bool, float) {}
   virtual bool step_and_render_blocking_flow(GameSession&, float, uint32_t, uint32_t, ui::List&) { return false; }
 
   // Shell, Audio telemetry, Post calibration, Camera, Poses, VFX, and HUD hooks.
@@ -180,9 +181,11 @@ class ITitleSessionDirector {
   virtual bool render_title_shell_screen(GameSession&, double, uint32_t, uint32_t, ui::List&) { return false; }
   virtual void append_minimap_markers(const GameSession&, std::vector<MinimapCarMarker>&) const {}
   virtual void append_extra_poses(GameSession&, bool, bool, std::vector<GpuCarPose>&) {}
+  DrivingLineOverlay& driving_line_overlay() { return driving_line_overlay_; }
+  virtual const traffic::GpsNavigator* driving_line_gps() const { return nullptr; }
+  virtual bool use_vertex_color_driving_line() const { return false; }
   virtual void push_title_vfx(GameSession&, const std::array<float, 3>&, float, std::vector<world::ParticleSprite>&,
-                              std::vector<world::ParticleSprite>&, std::vector<CheckpointArchGpuPose>&,
-                              std::vector<world::SkidVertex>&) {}
+                              std::vector<world::ParticleSprite>&, std::vector<CheckpointArchGpuPose>&) {}
   virtual void populate_mode_overlay(const GameSession&, bool, HudModeOverlay&) const {}
   virtual void augment_mode_overlay_hud(const GameSession&, const float[16], const std::array<float, 3>&, bool,
                                         HudModeOverlay&) const {}
@@ -200,6 +203,9 @@ class ITitleSessionDirector {
   virtual void save_session(GameSession&) {}
   virtual void export_profile(const GameSession&, const std::filesystem::path&, double, double) {}
   virtual void attach_parity_hooks(GameSession&, MultiGameHeadlessParityCallbacks&) {}
+
+ private:
+  DrivingLineOverlay driving_line_overlay_;
 };
 
 // Implemented in apps/carview/titles/shared/title_director_registry.cpp (the sole game_id dispatch).

@@ -9,9 +9,11 @@
 #include <string_view>
 
 #include "games/fh2/fh2_catalog.h"
+#include "screens/map/driving_minimap.h"
 #include "shift/core/string_utils.h"
 #include "titles/fh2/fh2_retail_ui_internal.h"
 #include "traffic/roads.h"
+#include "ui/map_cursor.h"
 #include "ui/ui4_hud_widgets.h"
 #include "ui/ui4_scene_toolkit.h"
 #include "ui4_chrome.h"
@@ -154,18 +156,21 @@ void apply_fh2_mirror_to_menu_ctx(const shift::games::fh2::Fh2RetailProfileMirro
   }
 }
 
-std::array<float, 4> fh2_default_map_framing(float state_zoom, float pan_u, float pan_v) {
+std::array<float, 2> fh2_map_half_size(float state_zoom) {
   const float zoom = std::clamp((state_zoom <= 1.01f) ? 1.51f : state_zoom, 1.0f, 2.6f);
   const float half_u = 0.5f / zoom;
   // Exact 5120x3072 (5:3) onto 1280x720 (16:9) square-pixel vertical ratio = 45/48 = 0.9375.
-  const float half_v = half_u * 0.9375f;
-  const float cu = std::clamp(0.4210f + pan_u, half_u, 1.0f - half_u);
-  const float cv = std::clamp(0.3812f + pan_v, half_v, 1.0f - half_v);
-  return {cu, cv, half_u, half_v};
+  return {half_u, half_u * 0.9375f};
+}
+
+std::array<float, 4> fh2_map_viewport(float state_zoom, float pan_u, float pan_v) {
+  const auto [half_u, half_v] = fh2_map_half_size(state_zoom);
+  return clamp_map_viewport(kFh2MapCenter[0] + pan_u, kFh2MapCenter[1] + pan_v, half_u, half_v);
 }
 
 void draw_fh2_map_roads_and_player(ui::List& out_ui, const Fh2RetailMenuContext& ctx, float vis_u0, float vis_v0,
-                                   float vis_u1, float vis_v1, float fw, float fh, float sc_val) {
+                                   float vis_u1, float vis_v1, float fw, float fh, float sc_val,
+                                   const MapProfileStyle& profile) {
   const float du = std::max(1e-4f, vis_u1 - vis_u0);
   const float dv = std::max(1e-4f, vis_v1 - vis_v0);
   auto uv_to_scr = [&](float u, float v) -> std::array<float, 2> {
@@ -173,22 +178,17 @@ void draw_fh2_map_roads_and_player(ui::List& out_ui, const Fh2RetailMenuContext&
   };
 
   if (ctx.nav_roads && !ctx.nav_roads->roads().empty()) {
-    const auto& roads = ctx.nav_roads->roads();
-    for (int pass = 0; pass < 2; ++pass) {
-      for (const auto& rd : roads) {
-        if (rd.points.size() < 2u) continue;
-        const std::string tlo = shift::core::lower_ascii(rd.type);
-        const bool is_hwy = tlo.find("freeway") != std::string::npos || tlo.find("highway") != std::string::npos;
-        const bool is_dirt = tlo.find("dirt") != std::string::npos || tlo.find("offroad") != std::string::npos;
+    const float pixels_per_meter = fw / (du * 5120.0f);
+    for (const auto& symbol : profile.roads) {
+      const float w = std::max(0.8f, symbol.width * pixels_per_meter) + (symbol.fade ? 1.6f * sc_val : 0.0f);
+      const auto c = symbol.color;
+      const uint32_t col = ui::rgba(c.r, c.g, c.b, symbol.fade ? std::min<uint8_t>(c.a, 145) : c.a);
+      const bool is_hwy = symbol.filter_value == "freeway";
+      for (const auto& rd : ctx.nav_roads->roads()) {
+        if (rd.points.size() < 2u || !shift::core::iequals_ascii(rd.type, symbol.filter_value)) continue;
         const bool in_aerodrome = (!is_hwy && rd.points[0].x > -1500.0 && rd.points[0].x < 1100.0 &&
                                    rd.points[0].z > -1900.0 && rd.points[0].z < 400.0);
         if (in_aerodrome) continue;
-        const float w = (pass == 0) ? ((is_hwy ? 3.4f : (is_dirt ? 1.8f : 2.3f)) * sc_val)
-                                    : ((is_hwy ? 1.8f : (is_dirt ? 0.8f : 1.2f)) * sc_val);
-        const uint32_t col = (pass == 0)
-                                 ? ui::rgba(22, 26, 32, 145)
-                                 : (is_hwy ? ui::rgba(220, 206, 118, 215)
-                                           : (is_dirt ? ui::rgba(176, 142, 108, 170) : ui::rgba(220, 224, 230, 215)));
         const size_t step = (rd.points.size() > 60u) ? 2u : 1u;
         float pu0 = 0.0f, pv0 = 0.0f;
         if (!fh2_map_world_to_uv(rd.points[0].x, rd.points[0].z, pu0, pv0)) continue;
@@ -352,35 +352,18 @@ void clean_fh2_gauge_redline_nodes(SceneScreen& sc, int rpm_root, int needle, do
   walk(rpm_root);
 }
 
-void fh2_minimap_project_persp(double local_r, double local_f, double range_m, float half_sz, float& out_x,
-                               float& out_y) {
-  // 3D tilted radar homography (~46 deg pitch): matches retail foreshortening where
-  // landmarks 124m ahead project ~40px above the player center instead of 76px flat 2D.
-  const double cam_d = range_m * 1.95;
-  const double z_cam = std::max(range_m * 0.45, cam_d + local_f * 0.695);
-  const double scale = (double(half_sz - 6.0f) * cam_d) / (range_m * z_cam);
-  out_x = half_sz + float(local_r * scale);
-  out_y = half_sz - float(local_f * 0.64 * scale);
-}
-
 void draw_fh2_hud_minimap_overlays(ui::List& out_ui, const Fh2RetailHudInput& in, float cx, float cy, float rad,
-                                   double range_m, float fw, float fh, float sc_val) {
-  const double fwd_x = std::sin(in.player_heading_rad);
-  const double fwd_z = std::cos(in.player_heading_rad);
-  const double right_x = fwd_z;
-  const double right_z = -fwd_x;
-  const float max_r2 = (rad + 28.0f * sc_val) * (rad + 28.0f * sc_val);
-
+                                   const DrivingMinimapProjection& projection, float fw, float fh, float sc_val) {
+  if (in.in_race) {
+    draw_player_chevron(out_ui, cx, cy, 17.0f * sc_val);
+    return;
+  }
   auto world_to_mm = [&](double wx, double wz, float& sx, float& sy) -> bool {
-    const double dx = wx - in.player_x;
-    const double dz = wz - in.player_z;
-    const double lr = dx * right_x + dz * right_z;
-    const double lf = dx * fwd_x + dz * fwd_z;
-    float ox = 0.0f, oy = 0.0f;
-    fh2_minimap_project_persp(lr, lf, range_m, rad, ox, oy);
-    sx = (cx - rad) + ox;
-    sy = (cy - rad) + oy;
-    return (sx - cx) * (sx - cx) + (sy - cy) * (sy - cy) <= max_r2;
+    const auto p = projection.project(wx, wz);
+    const auto screen = projection.to_radar(p, cx, cy, rad);
+    sx = screen[0];
+    sy = screen[1];
+    return std::hypot(p.x, p.y) <= 1.0f;
   };
 
   const auto& cat = shift::games::fh2::Fh2Catalog::active_or_canonical();

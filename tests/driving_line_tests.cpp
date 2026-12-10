@@ -427,6 +427,22 @@ void test_temporal_smoother() {
   CHECK(near(sm.update(0.0, 1.0 / 60.0), 0.0, 1e-6));
 }
 
+void test_braking_only_uses_current_speed() {
+  auto table = drive::BrakingTable::build(test_car());
+  table.lateral_mps2.fill(9.0);
+  const auto line = make_corner_line();
+  drive::DrivingLineSmoother speed;
+  std::vector<drive::DrivingLineSample> samples;
+  drive::build_driving_line(line, table, 185.0, speed.update(8.0, 1.0 / 60.0), drive::DrivingLineMode::kBrakingOnly,
+                            samples);
+  CHECK(!samples.empty());
+  const auto visible = [](const auto& sample) { return sample.color.a > 0; };
+  CHECK(std::none_of(samples.begin(), samples.end(), visible));
+  drive::build_driving_line(line, table, 185.0, speed.update(34.0, 1.0 / 60.0), drive::DrivingLineMode::kBrakingOnly,
+                            samples);
+  CHECK(std::any_of(samples.begin(), samples.end(), visible));
+}
+
 }  // namespace
 
 void test_auto_brake_target() {
@@ -473,6 +489,7 @@ int main() {
   test_3d_physics_grade_bank_crest_dirt_and_loop();
   test_near_far_fades_width_and_braking_only();
   test_temporal_smoother();
+  test_braking_only_uses_current_speed();
   test_auto_brake_target();
   if (failures) {
     std::printf("driving_line_tests: %d failure(s)\n", failures);

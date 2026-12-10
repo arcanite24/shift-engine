@@ -437,11 +437,10 @@ void GameSession::process_interactive_input(MultiGameControlActions& actions, bo
   }
   if (actions.next_radio) sys.audio_host.next_station();
   if (actions.prev_radio) sys.audio_host.prev_station();
-  const std::string cur_radio = sys.audio_host.now_playing_label();
-  if (actions.next_radio || actions.prev_radio || (!cur_radio.empty() && cur_radio != last_radio_label)) {
-    last_radio_label = cur_radio;
-    title->on_radio_changed(*this, cur_radio);
-  }
+  last_radio_label = sys.audio_host.now_playing_label();
+  const bool radio_hud_eligible = !radio_input_blocked && !showroom_mode && !sys.photo_mode.active() &&
+                                  !sys.replay_dir.is_active() && !sys.rewind_buf.is_rewinding_or_preview();
+  title->update_radio_hud(*this, last_radio_label, radio_hud_eligible, dt_sec);
   if (actions.toggle_mute) sys.audio_host.toggle_mute();
   if (actions.cycle_braking_line && !showroom_mode) {
     sys.assists_cfg.suggested_line =

@@ -1,11 +1,5 @@
-// Dedicated non-blocking audio render thread and mix host (ours): owns the
-// Mixer, EnginePlayer, RadioPlayer, and UserMusicPlayer, and replaces
-// main-thread audio rendering. All main-thread calls are lock-free: discrete
-// changes go through an SPSC command queue, per-frame engine parameters use
-// a TripleBuffer, and audio-thread state (radio popup, meters, timing) comes
-// back through a TripleBuffer. Swapped players are returned through a retire
-// queue so the audio thread never allocates or frees heap memory in steady
-// state.
+// Audio render host. Commands use an SPSC queue and frame state uses triple buffers.
+// A retire queue keeps player destruction off the render thread.
 #pragma once
 
 #include <array>
@@ -35,6 +29,7 @@
 
 namespace audio {
 
+struct RetailMixLevels;
 enum class CarDspMode : uint8_t { kOff = 0, kRewind, kCountdown, kCockpit };
 
 struct AudioTelemetry {
@@ -84,13 +79,12 @@ class AudioEngine {
 
   int rate() const { return rate_; }
 
-  // Starts/stops the dedicated render thread.
   void start(Sink sink);
   void stop();
   bool running() const { return running_.load(std::memory_order_acquire); }
-
-  // Synchronous offline rendering (for headless --audio-out and tests; call
-  // only when the render thread is not running).
+  // Sources add stereo PCM and report whether they contributed. Configure before rendering.
+  using ExternalBusFn = bool (*)(void*, Bus, float*, int);
+  void set_external_buses(ExternalBusFn fn, void* ctx, const RetailMixLevels* levels = nullptr);
   void render_offline(float* out, int frames);
   // True while the SFX engine's background bank decoders still run.
   bool sfx_decoding() const;
@@ -343,6 +337,12 @@ class AudioEngine {
   void retire_ptr(Retired::Kind kind, void* ptr, uint8_t aux = 0);
   void sanitize_output(float* out, int frames);
   void render_block(float* out, int frames);
+  bool mix_external_bus(Bus bus, const float*& input, int frames);
+  ExternalBusFn external_bus_fn_ = nullptr;
+  void* external_bus_ctx_ = nullptr;
+  const RetailMixLevels* external_mix_levels_ = nullptr;
+  float external_mix_scale(Bus bus, bool dynamic_ambience = false) const;
+  void apply_music_highpass(float* stereo, int frames);
   void publish_telemetry(double block_ms, double budget_ms);
   void thread_main();
 

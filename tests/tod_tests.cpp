@@ -22,6 +22,35 @@ void check(bool cond, const char* msg) {
 
 bool near(float a, float b, float eps = 1e-3f) { return std::fabs(a - b) <= eps; }
 
+void test_track_shadow_override_and_exposure_clock() {
+  world::TodSystem tod;
+  const auto load = [&](std::string_view enabled, std::string_view direction) {
+    return tod.post_config.load_xml("<TrackSettings><ToneMapeDelay val='0.05'/>" + std::string(enabled) +
+                                    std::string(direction) + "</TrackSettings>");
+  };
+  constexpr std::string_view on = "<OverrideShadowLightDirection value='1'/>";
+  constexpr std::string_view valid_direction = "<ShadowLightDirection x='0.75' y='-0.65' z='0.59'/>";
+  check(load(on, valid_direction), "parse track shadow direction and exposure");
+  const auto state = tod.evaluate({});
+  check(near(state.shadow_light_dir[0], -0.650f) && near(state.shadow_light_dir[1], 0.563f) &&
+            near(state.shadow_light_dir[2], -0.511f),
+        "shadow light direction is normalized toward the light");
+  check(near(state.shadow_near, 25.0f) && near(state.shadow_far, 202.0f), "preserve cascade distances");
+  const float a30 = tod.post_config.adaptation_alpha(1.0f / 30.0f);
+  const float a60 = tod.post_config.adaptation_alpha(1.0f / 60.0f);
+  check(near(a30, 0.05f, 1e-6f) && near(a60 * (2.0f - a60), a30, 1e-6f), "adapt by elapsed time");
+  check(tod.post_config.adaptation_alpha(0.0f) == 0.0f, "paused exposure has zero weight");
+
+  check(load("<OverrideShadowLightDirection value='0'/>", valid_direction), "parse disabled shadow override");
+  check(tod.evaluate({}).shadow_light_dir == std::array<float, 3>{}, "disabled override resets on reload");
+  for (const auto direction :
+       {"", "<ShadowLightDirection x='0' y='0' z='0'/>", "<ShadowLightDirection x='nan' y='-0.65' z='0.59'/>",
+        "<ShadowLightDirection x='0.75' y='-0.65'/>"}) {
+    check(load(on, direction), "parse track with missing or invalid shadow vector");
+    check(tod.evaluate({}).shadow_light_dir == std::array<float, 3>{}, "invalid shadow vector uses sun direction");
+  }
+}
+
 void test_synthetic_tod() {
   const std::string xml = R"xml(<?xml version="1.0" encoding="utf-8"?>
 <TOD version="2">
@@ -688,6 +717,7 @@ void test_re01_sky_exposure_and_zone_fallback() {
 }  // namespace
 
 int main() {
+  test_track_shadow_override_and_exposure_clock();
   test_synthetic_tod();
   test_clock();
   test_exposure_and_lut();

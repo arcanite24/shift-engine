@@ -63,17 +63,6 @@ std::string format_track_display_title(const audio::MusicTrackEntry& meta) {
   return meta.title;
 }
 
-std::string default_dj_speaker(std::string_view station) {
-  const std::string low = lower_ascii(station);
-  if (low.find("pulse") != std::string::npos) return "Amy Simpson";
-  if (low.find("bass") != std::string::npos) return "Scott Tyler";
-  if (low.find("xs") != std::string::npos) return "Rob da Bank";
-  if (low.find("hospital") != std::string::npos) return "Hospital Records";
-  if (low.find("ninja") != std::string::npos) return "Ninja Tune";
-  if (low.find("levante") != std::string::npos) return "Don Thompson";
-  return "Festival Radio";
-}
-
 }  // namespace
 
 VfsAudioHost::~VfsAudioHost() {
@@ -91,19 +80,25 @@ void VfsAudioHost::set_gameplay_audio_suppressed(bool suppressed) {
 }
 
 void VfsAudioHost::set_external_renderer(ExternalRenderFn fn, void* ctx) {
-  external_render_fn_.store(nullptr, std::memory_order_release);
+  if (stream_ && !SDL_LockAudioStream(stream_)) return;
   external_render_ctx_.store(ctx, std::memory_order_release);
   external_render_fn_.store(fn, std::memory_order_release);
+  if (stream_) SDL_UnlockAudioStream(stream_);
 }
 
 void VfsAudioHost::set_pcm_tap(PcmTapFn fn, void* ctx) {
-  pcm_tap_fn_.store(nullptr, std::memory_order_release);
-  pcm_tap_ctx_.store(ctx, std::memory_order_release);
-  pcm_tap_fn_.store(fn, std::memory_order_release);
+  if (stream_ && !SDL_LockAudioStream(stream_)) return;
+  if (fn) pcm_tap_clock_.reset();
+  pcm_tap_fn_ = fn;
+  pcm_tap_ctx_ = ctx;
+  if (stream_) SDL_UnlockAudioStream(stream_);
 }
 
 void VfsAudioHost::set_radio_pcm_observer(RadioPcmObserverFn fn) {
   radio_pcm_observer_ = std::move(fn);
+  if (!radio_pcm_observer_ || radio_off_ || current_track_index_ >= tracks_.size()) return;
+  const auto& track = tracks_[current_track_index_];
+  if (track.decoded_pcm) radio_pcm_observer_(track.decoded_pcm, track.decoded_rate);
 }
 
 void SDLCALL VfsAudioHost::sdl_audio_callback(void* userdata, SDL_AudioStream* stream, int additional_amount,
@@ -113,11 +108,12 @@ void SDLCALL VfsAudioHost::sdl_audio_callback(void* userdata, SDL_AudioStream* s
   constexpr int kChunkFrames = 512;
   constexpr int kFrameBytes = static_cast<int>(2u * sizeof(float));
   float chunk[kChunkFrames * 2];
-
   int bytes_remaining = additional_amount;
   while (bytes_remaining > 0) {
     const int needed_frames = (bytes_remaining + kFrameBytes - 1) / kFrameBytes;
     const int frames = std::min(kChunkFrames, needed_frames);
+    const auto tap_fn = self->pcm_tap_fn_;
+    if (tap_fn) self->pcm_tap_clock_.record(size_t(frames), bytes_remaining == additional_amount);
     auto fmv_fn = self->fmv_audio_fn_.load(std::memory_order_acquire);
     auto ext_fn = self->external_render_fn_.load(std::memory_order_acquire);
     if (fmv_fn) {
@@ -129,8 +125,7 @@ void SDLCALL VfsAudioHost::sdl_audio_callback(void* userdata, SDL_AudioStream* s
                                   static_cast<size_t>(frames)))) {
       self->mixer_.render_interleaved_f32(chunk, static_cast<size_t>(frames));
     }
-    const auto tap_fn = self->pcm_tap_fn_.load(std::memory_order_acquire);
-    if (tap_fn) tap_fn(self->pcm_tap_ctx_.load(std::memory_order_acquire), chunk, static_cast<size_t>(frames));
+    if (tap_fn) tap_fn(self->pcm_tap_ctx_, chunk, size_t(frames));
     SDL_PutAudioStreamData(stream, chunk, frames * kFrameBytes);
     bytes_remaining -= frames * kFrameBytes;
   }
@@ -351,42 +346,6 @@ bool VfsAudioHost::ensure_radio_fsb_headers_loaded(std::string_view fsb_vpath) {
     }
   }
   return false;
-}
-
-void VfsAudioHost::enqueue_station_switch_vo(std::string_view station) {
-  if (radio_vo_cues_.empty() || station.empty()) return;
-  std::vector<const audio::Fh2RadioLstEntry*> matches;
-  for (const auto& cue : radio_vo_cues_) {
-    if (cue.station == station && cue.is_stinger) matches.push_back(&cue);
-  }
-  if (matches.empty()) {
-    for (const auto& cue : radio_vo_cues_) {
-      if (cue.station == station) matches.push_back(&cue);
-    }
-  }
-  if (matches.empty()) {
-    for (const auto& cue : radio_vo_cues_) {
-      if (!cue.artist.empty() || cue.station == "Horizon Festival") matches.push_back(&cue);
-    }
-  }
-  const audio::Fh2RadioLstEntry* chosen = matches.empty() ? &radio_vo_cues_[radio_vo_rr_cursor_ % radio_vo_cues_.size()]
-                                                          : matches[radio_vo_rr_cursor_ % matches.size()];
-  ++radio_vo_rr_cursor_;
-
-  audio::VoCueRequest req{};
-  req.cue_id = "radio_vo_" + std::to_string(chosen->fsb_subsound_index);
-  req.speaker = !chosen->artist.empty() ? chosen->artist : default_dj_speaker(station);
-  req.locale = "en";
-  req.subtitle_text = req.speaker + ": You're listening to " + std::string(station);
-  req.priority = audio::VoPriority::kNavigation;
-  req.duration_s = 2.6;
-  req.duck_music_gain = profile_.vo_duck_gain;
-  if (vo_director_.enqueue(req)) {
-    if (const auto* active = vo_director_.active_subtitle()) {
-      last_vo_cue_id_ = active->cue_id;
-      mixer_.trigger_vo_duck(static_cast<float>(active->remaining_s), active->text);
-    }
-  }
 }
 
 void VfsAudioHost::ensure_track_decoded(DiscoveredTrack& track) {

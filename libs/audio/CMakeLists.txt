@@ -13,6 +13,8 @@ add_library(shift_audio STATIC
   src/user_music.cpp
   src/mixer.cpp
   src/snapshots.cpp
+  src/snapshot_routing.cpp
+  src/pcm_tap_clock.cpp
   src/fev.cpp
   src/fh1_bank_catalog.cpp
   src/event_configs.cpp

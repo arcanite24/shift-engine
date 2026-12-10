@@ -27,6 +27,8 @@ class Roads;
 
 namespace carview {
 
+struct RadioHudMetadata;
+
 // HitZone group IDs emitted by FH2 retail Anark UI4 screens (paired with ui::kHitRow..kHitCancel).
 inline constexpr uint16_t kFh2HitWheelspin = 10;
 inline constexpr uint16_t kFh2HitFilter = 11;
@@ -140,9 +142,7 @@ struct Fh2RetailHudInput {
   std::string fast_travel_title;
   std::string fast_travel_detail;
   float fast_travel_alpha = 0.0f;
-  bool show_radio_toast = false;
-  std::string radio_station;
-  std::string radio_track;
+  const RadioHudMetadata* radio = nullptr;
   float radio_toast_alpha = 0.0f;
   std::string vo_subtitle;
   bool show_mode_banner = false;

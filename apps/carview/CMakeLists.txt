@@ -176,7 +176,7 @@ target_compile_definitions(carview_render PUBLIC
   SHIFT_GIT_COMMIT="${SHIFT_GIT_COMMIT}"
   SHIFT_BUILD_CONFIG="$<IF:$<BOOL:$<CONFIG>>,$<CONFIG>,${CMAKE_BUILD_TYPE}>"
   $<$<BOOL:${SHIFT_ENABLE_RAY_TRACING}>:SHIFT_ENABLE_RAY_TRACING=1>)
-target_link_libraries(carview_render PUBLIC fh1data shift_vfs shift_ui shift_cars shift_drive shift_world shift_rhi shift_volk shift_vma SDL3::SDL3-static)
+target_link_libraries(carview_render PUBLIC fh1data shift_vfs shift_catalog shift_ui shift_cars shift_drive shift_world shift_rhi shift_volk shift_vma SDL3::SDL3-static)
 if(EMSCRIPTEN)
   target_sources(carview_render PRIVATE webgpu/vk_wgpu_shim.cpp)
   target_include_directories(carview_render PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/webgpu")
@@ -206,6 +206,10 @@ else()
 endif()
 
 add_library(carview_hud STATIC
+  screens/map/driving_minimap.cpp
+  screens/map/map_profile.cpp
+  ui/driving_hud_widgets.cpp
+  ui/map_cursor.cpp
   game_hud_core.cpp
   game_hud_race.cpp
   game_hud_freeroam.cpp
@@ -241,7 +245,7 @@ add_library(carview_audio STATIC
   titles/fh1/fh1_audio_sources.cpp)
 set_target_properties(carview_audio PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(carview_audio PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
-target_link_libraries(carview_audio PUBLIC shift_audio shift_drive shift_cars shift_core SDL3::SDL3-static)
+target_link_libraries(carview_audio PUBLIC shift_audio shift_vfs shift_drive shift_cars shift_core SDL3::SDL3-static)
 
 add_library(carview_fmv STATIC
   fmv/fmv_dsp_and_parsers.cpp
@@ -345,7 +349,6 @@ set(carview_sources
   display_hdr_win.cpp
   titles/shared/forzatech_ui_codecs.cpp
   ui/car_stat_widgets.cpp
-  ui/map_cursor.cpp
   ui/ui4_atlas.cpp
   ui/ui4_scene_emitter.cpp
   ui/ui4_scene_host.cpp
@@ -386,6 +389,8 @@ set(carview_sources
   runtime/replay_buffer.cpp
   runtime/replay_director.cpp
   runtime/driving_assists.cpp
+  runtime/driving_hud_state.cpp
+  runtime/driving_skill_input.cpp
   screens/photo_mode_session.cpp
   titles/fm4/fm4_autovista.cpp
   titles/fm4/fm4_autovista_ui.cpp
@@ -412,6 +417,7 @@ set(carview_sources
   runtime/game_session_sim.cpp
   runtime/game_session_shell.cpp
   runtime/game_session_render.cpp
+  render/driving_line_overlay.cpp
   runtime/game_session_input.cpp
   runtime/game_session_loop.cpp
   runtime/session_settings_applier.cpp

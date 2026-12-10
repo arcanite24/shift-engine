@@ -3,15 +3,55 @@
 #pragma once
 
 #include <array>
+#include <memory>
+#include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "cars/bake_format.h"
+#include "cars/shader_settings.h"
 #include "render/scene_types.h"
 #include "shift/catalog/racing_catalog.h"
 #include "shift/vfs/vfs.h"
 
 namespace carview {
+
+class SceneHost;
+class Showroom;
+struct ShowroomOptions;
+
+struct VfsCarPaint {
+  cars::ShaderSettingsSet settings;
+  cars::CarShaderOverrides overrides;
+};
+
+void append_vfs_oem_colours(std::span<const shift::catalog::CatalogPaintSwatch> swatches,
+                            const cars::bake::Colour& atlas, std::vector<cars::bake::Colour>& colours);
+void add_vfs_color_override(VfsCarPaint& paint, std::span<const cars::bake::Colour> colours, int sequence,
+                            std::string_view xml);
+size_t vfs_oem_colour_index(const cars::bake::CarInfo& car, const std::array<float, 3>& rgb);
+std::array<float, 3> vfs_oem_linear_rgb(const cars::bake::Colour& colour);
+void apply_vfs_body_paint(Showroom& showroom, const std::array<float, 3>& rgb, cars::PaintFinish finish);
+
+void store_vfs_car_paint(const SceneHost* host, size_t asset, VfsCarPaint paint);
+void clear_vfs_car_paint(const SceneHost* host);
+
+// The synchronous Showroom load borrows the asset's settings for these options.
+class VfsCarPaintScope {
+ public:
+  VfsCarPaintScope(const ShowroomOptions& options, const SceneHost* host, size_t asset);
+  VfsCarPaintScope(const VfsCarPaintScope&) = delete;
+  VfsCarPaintScope& operator=(const VfsCarPaintScope&) = delete;
+  ~VfsCarPaintScope();
+  static const VfsCarPaint* get(const ShowroomOptions& options);
+
+ private:
+  static thread_local const VfsCarPaintScope* active_;
+  const VfsCarPaintScope* previous_;
+  const ShowroomOptions& options_;
+  std::shared_ptr<const VfsCarPaint> paint_;
+};
 
 struct VfsCarBakeBundle {
   cars::bake::Bake car;
@@ -19,6 +59,7 @@ struct VfsCarBakeBundle {
   cars::bake::Bake tyre;
   cars::bake::Bake tyre_textures;
   cars::bake::Bake shared;
+  VfsCarPaint paint;
   LoadedCarStats stats;
   float body_lift_y = 0.0f;
   std::array<float, 3> half_extents{0.95f, 0.68f, 2.25f};

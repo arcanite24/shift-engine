@@ -32,6 +32,7 @@ void Fh2SessionDirector::record_rewind_sidecar(GameSession& s, double vfx_time) 
 }
 
 void Fh2SessionDirector::capture_pre_rewind_sidecar(GameSession& s, double vfx_time) {
+  skill_sampling_.reset();
   rewind_sidecar_.capture_pre_rewind(capture_fh2_rewind_sidecar(vfx_time, s.sys.racing_line, s.sys.director,
                                                                 s.sys.brains, traffic_host_.get(), h2h_, skill_chain_,
                                                                 showcase_dir_.elapsed_sec()));
@@ -56,6 +57,7 @@ void Fh2SessionDirector::restore_pre_rewind_sidecar(GameSession& s) {
 
 void Fh2SessionDirector::reset_rewind_sidecar(GameSession& /*s*/) {
   rewind_sidecar_.clear();
+  skill_sampling_.reset();
 }
 
 void Fh2SessionDirector::sync_assists(GameSession& s) {
@@ -658,30 +660,31 @@ void Fh2SessionDirector::step_skill_bank_and_timers(GameSession& s, const Fh2Ski
   advance_board_debris(board_debris_, step_dt_f);
 }
 
-void Fh2SessionDirector::post_step_field(GameSession& s, bool /*interactive_player*/, const drive::Input& /*player_in*/,
+void Fh2SessionDirector::post_step_field(GameSession& s, bool interactive_player, const drive::Input& /*player_in*/,
                                          float dt_sec, const std::vector<drive::CarContactEvent>& car_contacts) {
   if (s.showroom_mode || s.sys.vehicles.empty()) return;
   if (fh2_session_) shift::games::fh2::Fh2Catalog::set_active_catalog(&fh2_session_->catalog());
-  const bool skill_song_active = fh2_session_ ? fh2_session_->hud_summary().skill_song_active : false;
-  const bool step_offroad = (s.player_offroad_intensity > 0.25f);
-  const bool traffic_suppressed = is_traffic_suppressed(s);
-  const double tod_sec = s.has_tod ? s.tod_clock.tod_sec : (s.cfg->hour * 3600.0);
+  const bool skill_song_active = fh2_session_ && fh2_session_->hud_summary().skill_song_active;
+  const auto* racer = s.sys.racing_line ? s.sys.director.racer(0u) : nullptr;
+  const bool player_control = interactive_player && !arrival_handoff_active_ && !is_driving_input_blocked(s) &&
+                              !s.sys.race_flow.controls_locked();
+  const bool eligible =
+      driving_skills_eligible(player_control, true, s.sys.racing_line != nullptr,
+                              s.sys.director.phase() == race::RacePhase::kRacing, racer && racer->finished);
+  if (!eligible) skill_sampling_.reset();
   const Fh2SkillStepSummary skill_step = step_fh2_road_and_skills(
-      s.sys.vehicles, s.total_cars, traffic_host_.get(), h2h_, skill_chain_, *s.sys.ground, s.sim_elapsed_sec, tod_sec,
-      traffic_suppressed, /*reset_ghost_active=*/false, s.smash_world_loaded, s.smash_events, car_contacts,
-      fh2_session_.get(), skill_song_active, s.particle_sys);
-  if (fh2_session_ && traffic_host_) {
+      s.sys.vehicles, s.total_cars, traffic_host_.get(), h2h_, skill_chain_, *s.sys.ground, s.sim_elapsed_sec,
+      s.has_tod ? s.tod_clock.tod_sec : s.cfg->hour * 3600.0, is_traffic_suppressed(s), /*reset_ghost_active=*/false,
+      s.smash_world_loaded, s.smash_events, car_contacts, fh2_session_.get(), skill_song_active, s.particle_sys,
+      eligible ? &skill_sampling_ : nullptr, skills_data_.near_miss.param_b);
+  if (fh2_session_ && traffic_host_)
     fh2_session_->set_external_traffic_counts(traffic_host_->traffic_count(), traffic_host_->drivatar_count());
-  }
-
   if (fh2_session_) {
-    const bool freeze_pose = boot_flow_.enabled() && boot_flow_.is_blocking_driving();
     fh2_session_->step(double(dt_sec), *s.sys.vehicles[0], skill_step.step_skill_delta, skill_step.step_drift_delta,
-                       skill_step.step_near_miss_delta, step_offroad, skill_song_active, freeze_pose);
+                       skill_step.step_near_miss_delta, s.player_offroad_intensity > 0.25f, skill_song_active,
+                       boot_flow_.is_blocking_driving());
     const drive::Vec3 p_now = s.sys.vehicles[0]->position();
-    if (showcase_dir_.active()) {
-      showcase_dir_.step(double(dt_sec), {float(p_now.x), float(p_now.y), float(p_now.z)});
-    }
+    if (showcase_dir_.active()) showcase_dir_.step(double(dt_sec), {float(p_now.x), float(p_now.y), float(p_now.z)});
     if (showcase_dir_.finished() && !showcase_dir_.completion_claimed()) {
       int64_t sc_cr = 0;
       int sc_xp = 0;

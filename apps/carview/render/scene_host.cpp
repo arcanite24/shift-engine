@@ -9,6 +9,7 @@
 #include "drive/from_bake.h"
 #include "render/render_depth.h"
 #include "render/world_lights.h"
+#include "titles/shared/vfs_carbin_bake.h"
 #include "world/open_world_async_streamer.h"
 
 namespace carview {
@@ -16,15 +17,6 @@ namespace carview {
 std::filesystem::path resolve_world_game_root(const void* host_key);
 
 namespace {
-
-std::array<float, 3> transform_dir_3x3(const float m[16], const std::array<float, 3>& d) {
-  const float x = m[0] * d[0] + m[4] * d[1] + m[8] * d[2];
-  const float y = m[1] * d[0] + m[5] * d[1] + m[9] * d[2];
-  const float z = m[2] * d[0] + m[6] * d[1] + m[10] * d[2];
-  const float len = std::sqrt(x * x + y * y + z * z);
-  if (len <= 1e-6f) return {0.0f, 1.0f, 0.0f};
-  return {x / len, y / len, z / len};
-}
 
 std::array<float, 3> transform_pt_4x4(const float m[16], const std::array<float, 3>& p) {
   return {m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12], m[1] * p[0] + m[5] * p[1] + m[9] * p[2] + m[13],
@@ -245,19 +237,16 @@ bool SceneHost::ensure_primary_car_active(size_t asset_index) {
   auto& slot = cars_[asset_index];
   ShowroomOptions opt{};
   opt.game_root = resolve_world_game_root(this);
+  const size_t colour = vfs_oem_colour_index(slot.car.car, slot.body_paint_rgb);
+  if (slot.has_body_paint_override && colour != SIZE_MAX) opt.colour = colour;
+  const VfsCarPaintScope paint_scope(opt, this, asset_index);
   std::string err;
   if (!primary_->reload_car_from_bakes(slot.car, slot.wheel, slot.tyre, slot.tyre_textures, slot.shared, opt, err)) {
     return false;
   }
   primary_asset_idx_ = asset_index;
   if (slot.has_body_paint_override && !slot.has_custom_livery) {
-    auto to_u8 = [](float c) -> uint32_t { return uint32_t(std::clamp(int(std::lround(c * 255.0f)), 0, 255)); };
-    cars::CarPaintSpec spec{};
-    spec.body.active = true;
-    spec.body.rgb =
-        (to_u8(slot.body_paint_rgb[0]) << 16u) | (to_u8(slot.body_paint_rgb[1]) << 8u) | to_u8(slot.body_paint_rgb[2]);
-    spec.body.finish = slot.body_paint_finish;
-    primary_->set_paint_spec(spec);
+    apply_vfs_body_paint(*primary_, slot.body_paint_rgb, slot.body_paint_finish);
   }
   if (slot.has_custom_livery && !slot.custom_livery_rgba.empty()) {
     std::string lerr;
@@ -277,6 +266,7 @@ Showroom* SceneHost::ensure_guest_car(size_t asset_index, size_t clone_index) {
     ShowroomOptions opt{};
     opt.prefer_lod1 = true;
     opt.game_root = resolve_world_game_root(this);
+    const VfsCarPaintScope paint_scope(opt, this, asset_index);
     std::string err;
     if (!gs->load_from_bakes(slot.car, slot.wheel, slot.tyre, slot.tyre_textures, slot.shared, opt, err) ||
         !gs->upload(err)) {
@@ -317,8 +307,11 @@ void SceneHost::update_guest_instances(const double m_inv_d[16], const std::arra
     const bool unique_clone = (clone_idx < kMaxGuestWheelClones);
     Showroom* guest = ensure_guest_car(ci.asset_index, unique_clone ? clone_idx : 0u);
     if (!guest) continue;
+    const size_t colour = vfs_oem_colour_index(guest->car(), ci.paint);
     if (unique_clone) {
       apply_car_wheels(*guest, ci);
+      const size_t stock = colour == SIZE_MAX ? 0u : colour;
+      if (stock != guest->colour_index()) guest->preview_colour(stock);
       ++clone_used[ci.asset_index];
     }
     double G_d[16];
@@ -327,9 +320,14 @@ void SceneHost::update_guest_instances(const double m_inv_d[16], const std::arra
     inst.car = guest;
     mat4_mul_d_to_f(m_inv_d, G_d, inst.model);
     inst.has_paint = true;
-    inst.paint_rgb[0] = ci.paint[0];
-    inst.paint_rgb[1] = ci.paint[1];
-    inst.paint_rgb[2] = ci.paint[2];
+    const auto rgb = colour == SIZE_MAX ? ci.paint : vfs_oem_linear_rgb(guest->colours()[colour]);
+    std::copy(rgb.begin(), rgb.end(), inst.paint_rgb);
+    if (colour != SIZE_MAX) inst.paint_finish = guest->colours()[colour].metallic ? 1 : 0;
+    const auto& slot = cars_[ci.asset_index];
+    if (slot.has_body_paint_override && slot.body_paint_rgb == ci.paint &&
+        (colour == SIZE_MAX || slot.body_paint_finish != cars::PaintFinish::kMetallic)) {
+      inst.paint_finish = static_cast<int8_t>(slot.body_paint_finish);
+    }
     inst.has_lamps = true;
     inst.lamps = ci.has_lamp_vectors ? ci.lamp_vectors : build_lamp_state(ci).vectors();
     inst.fade_alpha = std::clamp(ci.fade_alpha, 0.0f, 1.0f);
@@ -380,11 +378,12 @@ void SceneHost::set_frame_state(const float view_proj[16], const std::array<floa
   mat4_mul_d_to_f(M_inv_d, t_orig_d, world_xform);
   primary_->set_world_transform(world_xform);
 
-  const auto sun_model = transform_dir_3x3(M_inv, eff_tod.sun_dir);
-  const auto up_model = transform_dir_3x3(M_inv, {0.0f, 1.0f, 0.0f});
+  const auto sun_model = transform_render_direction(M_inv, eff_tod.sun_dir);
+  const auto shadow_model = shadow_direction_in_model_space(eff_tod, M_inv, sun_model);
+  const auto up_model = transform_render_direction(M_inv, {0.0f, 1.0f, 0.0f});
   const float world_gain = (showroom_interior_ || tod_state != nullptr) ? 1.0f : std::max(0.25f, sky.exposure);
   primary_->set_world_light(sun_model.data(), up_model.data(), world_gain);
-  primary_->set_shadow_direction(sun_model.data());
+  primary_->set_shadow_direction(shadow_model.data());
   primary_->set_sky_hidden(showroom_interior_);
   primary_->set_hub_room_active(showroom_interior_);
   primary_->set_tod(eff_tod, moon_phase_, real_time_sec, eye[1]);
@@ -414,7 +413,9 @@ void SceneHost::set_frame_state(const float view_proj[16], const std::array<floa
     frame.reflect_tint[3] = 1.0f;
     frame.ground_color[3] = -1.0f;
   } else {
-    compute_night_reflect_tint(eff_tod.switch_on_lights, frame.reflect_tint);
+    // The draw pass sets this flag once the live cube is bound and initialized.
+    const bool live_tod_cube = tod_state && frame.shadow_far_bias[2] > 0.5f;
+    compute_night_reflect_tint(eff_tod.switch_on_lights, frame.reflect_tint, live_tod_cube);
   }
   primary_->set_frame(frame);
 
@@ -471,7 +472,7 @@ void SceneHost::update_showcase_mesh() {
     const auto& s = showcase_pgeo_verts_[i];
     auto& d = showcase_transformed_[i];
     d.pos = transform_pt_4x4(m, s.pos);
-    d.normal = transform_dir_3x3(m, s.normal);
+    d.normal = transform_render_direction(m, s.normal);
     d.uv = s.uv;
     d.rgba = s.rgba;
   }
@@ -640,7 +641,10 @@ void SceneHost::clear_car_livery(size_t asset_index) {
   slot.has_custom_livery = false;
   slot.custom_livery_rgba.clear();
   slot.custom_livery_w = slot.custom_livery_h = 0;
-  if (primary_ && primary_asset_idx_ == asset_index) primary_->clear_custom_livery();
+  if (primary_ && primary_asset_idx_ == asset_index) {
+    primary_->clear_custom_livery();
+    if (slot.has_body_paint_override) apply_vfs_body_paint(*primary_, slot.body_paint_rgb, slot.body_paint_finish);
+  }
   for (auto& g : slot.guests) {
     if (g) g->clear_custom_livery();
   }
@@ -653,17 +657,13 @@ void SceneHost::set_player_body_paint(size_t asset_index, const std::array<float
   slot.body_paint_rgb = rgb;
   slot.body_paint_finish = finish;
   if (!primary_ || primary_asset_idx_ != asset_index || slot.has_custom_livery) return;
-  auto to_u8 = [](float c) -> uint32_t { return uint32_t(std::clamp(int(std::lround(c * 255.0f)), 0, 255)); };
-  cars::CarPaintSpec spec{};
-  spec.body.active = true;
-  spec.body.rgb = (to_u8(rgb[0]) << 16u) | (to_u8(rgb[1]) << 8u) | to_u8(rgb[2]);
-  spec.body.finish = finish;
-  primary_->set_paint_spec(spec);
+  apply_vfs_body_paint(*primary_, rgb, finish);
 }
 
 void SceneHost::shutdown() {
   set_active_studio_interior_lighting(nullptr);
   clear_world_light_fixtures(this);
+  clear_vfs_car_paint(this);
   if (primary_) primary_->set_instances({});
   cockpit_gauge_.shutdown();
   for (auto& slot : cars_) {

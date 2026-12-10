@@ -20,10 +20,13 @@
 #include "pgeo_anim_bridge.h"
 #include "render/showroom_vfs_assets.h"
 #include "render/tod_post_sync.h"
+#include "render/world_lights.h"
 #include "render/world_props_overlay.h"
 #include "renderer.h"
 #include "runtime/session_post.h"
 #include "shift/vfs/vfs.h"
+#include "showroom.h"
+#include "titles/shared/vfs_carbin_bake.h"
 #include "titles/shared/world_backend_render_source.h"
 #include "world/material_profile.h"
 #include "world/sky_lighting.h"
@@ -392,6 +395,7 @@ void test_session_post_vignette_and_desaturate_guard() {
   cfg.exposure_given = -1.0;
 
   world::TodSystem tod_sys{};
+  tod_sys.post_config.tonemap_delay = 0.05f;
   tod_sys.zones.vignette_templates["top"] = world::VignetteTemplate{};
 
   world::TodState tod_state{};
@@ -427,13 +431,136 @@ void test_session_post_vignette_and_desaturate_guard() {
   CHECK(ps.vig_top_opacity > 0.9f);
   CHECK(near_f(ps.vig_bot_opacity, 0.65f));
   CHECK(ps.auto_exposure);
+  CHECK(near_f(ps.adapt_alpha * (2.0f - ps.adapt_alpha), 0.05f));
 
   // Also test low non-zero desaturation value gets clamped safely >= 0.82.
   blender.color.desat_amount = 0.40f;
   const carview::PostSettings ps2 =
       carview::build_session_post_settings(cfg, /*has_tod=*/true, tod_sys, tod_state, blender, tl, sky, false, false,
-                                           false, false, vp, cam, 1.0f / 60.0f, 1.0f);
+                                           false, false, vp, cam, 1.0f / 30.0f, 1.0f);
   CHECK(ps2.desaturate >= 0.82f);
+  CHECK(near_f(ps2.adapt_alpha, 0.05f));
+  cfg.headless = true;
+  const auto snap = carview::build_session_post_settings(cfg, true, tod_sys, tod_state, blender, tl, sky, false, false,
+                                                         false, false, vp, cam, 0.0f, 1.0f);
+  CHECK(snap.adapt_alpha == 1.0f);
+}
+
+void test_shadow_direction_uses_vehicle_rotation_and_falls_back_to_sun() {
+  world::TodSystem tod;
+  CHECK(tod.post_config.load_xml(R"xml(<TrackSettings>
+    <OverrideShadowLightDirection value="1"/>
+    <ShadowLightDirection x="0.75" y="-0.65" z="0.59"/>
+  </TrackSettings>)xml"));
+  const float rotated[16] = {0, 0, -1, 0, 0, 1, 0, 0, 1, 0, 0, 0, 4, 5, 6, 1};
+  const auto state = tod.evaluate({});
+  const auto sun = carview::transform_render_direction(rotated, state.sun_dir);
+  const auto shadow = carview::shadow_direction_in_model_space(state, rotated, sun);
+  CHECK(shadow != sun);
+  CHECK(near_f(shadow[0], state.shadow_light_dir[2]));
+  CHECK(near_f(shadow[1], state.shadow_light_dir[1]));
+  CHECK(near_f(shadow[2], -state.shadow_light_dir[0]));
+  CHECK(tod.post_config.load_xml("<TrackSettings/>"));
+  CHECK(carview::shadow_direction_in_model_space(tod.evaluate({}), rotated, sun) == sun);
+}
+
+void test_vfs_factory_finish_uses_stock_selection_and_xml() {
+  const std::array<shift::catalog::CatalogPaintSwatch, 2> swatches{
+      {{{218.0f / 255.0f, 218.0f / 255.0f, 219.0f / 255.0f}, false, 1},
+       {{229.0f / 255.0f, 120.0f / 255.0f, 10.0f / 255.0f}, true, 7}}};
+  cars::bake::Bake car;
+  car.car.media_name = "paint_fixture";
+  carview::append_vfs_oem_colours(swatches, {}, car.car.colours);
+  CHECK(car.car.colours[0].rgb == 0xDADADBu && !car.car.colours[0].metallic);
+  CHECK(car.car.colours[1].rgb == 0xE5780Au && car.car.colours[1].metallic && car.car.colours[1].sequence == 7);
+  cars::bake::Model body;
+  cars::bake::Part panel;
+  panel.name = "body";
+  panel.lod_vertices.resize(25);
+  panel.lod_vertices[1].position = {1.0f, 0.0f, 0.0f};
+  panel.lod_vertices[2].position = {0.0f, 1.0f, 0.0f};
+  auto& paint_draw = panel.subsections.emplace_back();
+  paint_draw.technique = "body";
+  paint_draw.material = cars::bake::MaterialClass::kPaint;
+  paint_draw.lod = 1;
+  paint_draw.indices = {0, 1, 2};
+  body.parts.push_back(std::move(panel));
+  car.models.push_back(std::move(body));
+
+  carview::VfsCarPaint paint;
+  paint.settings.normal.specular_cube_scalar = 0.5f;
+  carview::add_vfs_color_override(paint, car.car.colours, 7, R"xml(<ShaderSettings>
+    <SpecularCubeScalar value="0.75"/><SpecularAmount2 value="5"/><SpecularPower2 value="6"/>
+    <SpecularAmount3 value="3"/><SpecularPower3 value="3"/>
+  </ShaderSettings>)xml");
+  carview::store_vfs_car_paint(nullptr, 0u, std::move(paint));
+  carview::Renderer renderer;
+  for (bool guest : {false, true}) {
+    carview::Showroom showroom(renderer);
+    if (guest) showroom.set_guest();
+    carview::ShowroomOptions options;
+    options.prefer_lod1 = guest;
+    options.colour = 1u;
+    const carview::VfsCarPaintScope scope(options, nullptr, 0u);
+    std::string error;
+    CHECK(showroom.load_from_bakes(car, {}, {}, {}, {}, options, error));
+    CHECK(near_f(showroom.frame().paint_shader_a[2], 0.75f));
+    CHECK(near_f(showroom.frame().paint_shader_b[0], 5.0f) && near_f(showroom.frame().paint_shader_b[1], 6.0f));
+    CHECK(near_f(showroom.frame().paint_shader_b[2], 3.0f) && near_f(showroom.frame().paint_shader_b[3], 3.0f));
+    carview::apply_vfs_body_paint(showroom, swatches[0].rgb, cars::PaintFinish::kMetallic);
+    CHECK(showroom.colour_index() == 0u && near_f(showroom.frame().paint_finish[0], 0.0f));
+    carview::apply_vfs_body_paint(showroom, {0.2f, 0.3f, 0.4f}, cars::PaintFinish::kMatte);
+    CHECK(near_f(showroom.frame().paint_finish[0], 2.0f));
+    carview::apply_vfs_body_paint(showroom, swatches[1].rgb, cars::PaintFinish::kMetallic);
+    CHECK(showroom.colour_index() == 1u && near_f(showroom.frame().paint_shader_a[2], 0.75f));
+  }
+  carview::clear_vfs_car_paint(nullptr);
+  carview::Showroom showroom(renderer);
+  carview::ShowroomOptions options;
+  std::string error;
+  CHECK(showroom.load_from_bakes(car, {}, {}, {}, {}, options, error));
+  CHECK(showroom.car_shader_overrides().color_overrides.empty());
+  CHECK(near_f(showroom.frame().paint_shader_a[2], cars::ShaderSettingsSet{}.normal.specular_cube_scalar));
+}
+
+void test_authored_night_lights_and_live_reflection_gain() {
+  fh1::PgeoTile tile{};
+  tile.kind = 6u;
+  tile.light_glows.push_back({{9.0f, 0.0f, 0.0f}, {0.20f, 0.40f, 0.80f}, 19.0f});
+  world::StreamedPgeoExtras extras;
+  world::collect_pgeo_extra_tile(tile, 0.0, 0.0, 100.0, {}, extras);
+  world::publish_streamed_pgeo_extras(std::move(extras));
+  const auto glows = carview::collect_world_light_glows(nullptr);
+  world::publish_streamed_pgeo_extras({});
+  CHECK(glows.size() == 1u);
+  if (glows.empty()) return;
+  CHECK(near_f(glows[0].point.radius, 19.0f) && !near_f(glows[0].radius, glows[0].point.radius));
+
+  world::WorldGlow lamp{};
+  lamp.position = {4.0f, 0.0f, 0.0f};
+  lamp.radius = 0.44f;
+  lamp.point = {{1.0f, 0.86f, 0.68f}, 28.0f, 6.5f, true};
+  const std::array fixtures{glows[0], lamp};
+  const float identity[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+  const float eye[3]{};
+  float pos[6][4]{}, color[6][4]{};
+  int count = 4;
+  carview::fill_showroom_world_point_lights(fixtures, identity, eye, 0.0f, 0.0f, pos, color, count);
+  CHECK(count == 4);
+  carview::fill_showroom_world_point_lights(fixtures, identity, eye, 0.0f, 1.0f, pos, color, count);
+  CHECK(count == 6);
+  CHECK(near_f(pos[4][3], 19.0f) && near_f(color[4][0], 0.20f) && near_f(color[4][1], 0.40f) &&
+        near_f(color[4][2], 0.80f));
+  CHECK(near_f(pos[5][3], 28.0f) && near_f(color[5][0], 6.5f) && near_f(color[5][1], 0.86f * 6.5f) &&
+        near_f(color[5][2], 0.68f * 6.5f));
+  count = 0;
+  carview::fill_showroom_world_point_lights(fixtures, identity, eye, 0.30f, 0.0f, pos, color, count);
+  CHECK(count == 2 && near_f(color[0][0], 0.10f) && near_f(color[1][0], 3.25f));
+  float tint[4]{};
+  carview::compute_night_reflect_tint(1.0f, tint);
+  CHECK(near_f(tint[0], 0.1032f) && near_f(tint[1], 0.1128f) && near_f(tint[2], 0.162f));
+  carview::compute_night_reflect_tint(1.0f, tint, true);
+  CHECK(near_f(tint[0], 1.0f) && near_f(tint[1], 1.0f) && near_f(tint[2], 1.0f) && near_f(tint[3], 1.0f));
 }
 
 void test_tod_post_sync_zone_fog_and_helpers() {
@@ -543,6 +670,9 @@ int main() {
   test_render_source_foliage_flag_and_bark();
   test_render_source_road_emissive_and_far_materials();
   test_session_post_vignette_and_desaturate_guard();
+  test_shadow_direction_uses_vehicle_rotation_and_falls_back_to_sun();
+  test_vfs_factory_finish_uses_stock_selection_and_xml();
+  test_authored_night_lights_and_live_reflection_gain();
   test_tod_post_sync_zone_fog_and_helpers();
   test_ocean_horizon_fade_and_vfs_carlights();
 

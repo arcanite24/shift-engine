@@ -371,6 +371,46 @@ void test_awd_partial_throttle_standing_launch() {
   CHECK(std::fabs(vehicle.position().x) < 0.3);
 }
 
+void test_locked_first_gear_full_throttle_force_balance() {
+  auto params = make_rwd_roadster();
+  params.mass = 1300.0;
+  params.layout = drive::CarParams::Layout::kAll;
+  params.rear_split = 0.5;
+  params.gears = {2.9};
+  params.final_drive = 3.3;
+  params.torque_curve = {1.0, 1.0, 1.0};
+  params.torque_scale = 400.0;
+  params.game_torque_scale = 0.876;
+  params.drag_constant = params.drag_quadratic = 0.0;
+  drive::Vehicle vehicle(params);
+  const drive::FlatGround flat;
+  vehicle.launch({0, 0, 0}, 0, 12.0);
+  for (int tick = 0; tick < 48; ++tick) vehicle.step({0, 1.0, 0, false}, flat);
+
+  const double start_speed = vehicle.velocity().z;
+  const double start_rpm = vehicle.rpm();
+  bool locked_at_full_throttle = true;
+  constexpr int kTicks = 36;
+  for (int tick = 0; tick < kTicks; ++tick) {
+    vehicle.step({0, 1.0, 0, false}, flat);
+    locked_at_full_throttle &= vehicle.gear() == 1 && vehicle.clutch_locked() && vehicle.applied_throttle() == 1.0;
+  }
+  CHECK(locked_at_full_throttle);
+
+  constexpr double kRpmToRadPerSec = 2.0 * 3.14159265358979323846 / 60.0;
+  constexpr double kElapsed = kTicks * drive::Vehicle::kStep;
+  const double ratio = params.gears.front() * params.final_drive;
+  const double wheel_accel = (vehicle.rpm() - start_rpm) * kRpmToRadPerSec / (ratio * kElapsed);
+  const double wheel_side_inertia = 4.0 * params.wheel_inertia +
+                                    (params.engine_inertia + params.gearbox_inertia) * ratio * ratio +
+                                    params.driveline_inertia * params.final_drive * params.final_drive;
+  const double drive_torque = params.torque_scale * params.game_torque_scale * ratio;
+  const double expected_force = (drive_torque - wheel_side_inertia * wheel_accel) / params.tyre_radius.front();
+  const double net_force = params.mass * (vehicle.velocity().z - start_speed) / kElapsed;
+  CHECK(expected_force > 0.0);
+  CHECK(std::fabs(net_force - expected_force) < 0.06 * expected_force);
+}
+
 void test_rev_cut_forward_spin_uses_accel_scale() {
   // During a 1st-gear burnout on the rev limiter, fuel cuts drop engine torque
   // negative while rear wheels still spin forward (omega * R > vx). Rear Fx
@@ -560,6 +600,7 @@ int main() {
   test_steep_bank_no_catapult_negative_elasticity();
   test_standing_launch_tcs_no_low_speed_slip_spike();
   test_awd_partial_throttle_standing_launch();
+  test_locked_first_gear_full_throttle_force_balance();
   test_rev_cut_forward_spin_uses_accel_scale();
   test_surface_baseline_drag_subtracted();
   test_mesh_ground_smooth_road_normals();

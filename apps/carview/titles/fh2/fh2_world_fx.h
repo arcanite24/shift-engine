@@ -9,6 +9,7 @@
 #include <string_view>
 #include <vector>
 
+#include "runtime/driving_skill_input.h"
 #include "runtime/replay_rewind.h"
 #include "titles/fh2/fh2_road_director.h"
 #include "wave_d_physics_bridge.h"
@@ -109,18 +110,13 @@ void restore_fh2_rewind_sidecar(const WaveDRewindSidecarEntry* se, const race::I
                                 OpenWorldTrafficHost* traffic_host, Fh2HeadToHeadDuel& h2h,
                                 freeroam::SkillTracker& skill_chain);
 
-Fh2SkillStepSummary step_fh2_road_and_skills(std::vector<std::unique_ptr<drive::Vehicle>>& vehicles, size_t total_cars,
-                                             OpenWorldTrafficHost* traffic_host, Fh2HeadToHeadDuel& fh2_h2h,
-                                             freeroam::SkillTracker& fh2_skill_chain, const drive::Ground& ground,
-                                             double sim_time, double tod_sec, bool traffic_suppressed,
-                                             bool reset_ghost_active, bool smash_world_loaded,
-                                             const std::vector<world::SmashEvent>& smash_events,
-                                             const std::vector<drive::CarContactEvent>& car_contacts,
-                                             const shift::games::fh2::Fh2OpenWorldSession* fh2_session,
-                                             bool skill_song_active, world::ParticleSystem& particle_sys);
-
-void build_fh2_gps_ribbon_mesh(const std::vector<Fh2GpsPathSample>& samples, const world::ICollisionWorld& col,
-                               double near_m, double far_m, float time_sec, std::vector<world::SkidVertex>& out_tris);
+Fh2SkillStepSummary step_fh2_road_and_skills(
+    std::vector<std::unique_ptr<drive::Vehicle>>& vehicles, size_t total_cars, OpenWorldTrafficHost* traffic_host,
+    Fh2HeadToHeadDuel& fh2_h2h, freeroam::SkillTracker& fh2_skill_chain, const drive::Ground& ground, double sim_time,
+    double tod_sec, bool traffic_suppressed, bool reset_ghost_active, bool smash_world_loaded,
+    const std::vector<world::SmashEvent>& smash_events, const std::vector<drive::CarContactEvent>& car_contacts,
+    const shift::games::fh2::Fh2OpenWorldSession* fh2_session, bool skill_song_active,
+    world::ParticleSystem& particle_sys, DrivingSkillSampling* sampling, double near_miss_distance);
 
 void append_fh2_checkpoint_smoke_flares(const std::vector<CheckpointArchGpuPose>& checkpoints,
                                         const world::ICollisionWorld& col, const std::array<float, 3>& player_pos,

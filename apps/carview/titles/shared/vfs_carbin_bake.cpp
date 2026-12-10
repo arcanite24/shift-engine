@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cfloat>
+#include <charconv>
 #include <cmath>
 #include <cstdint>
 #include <set>
@@ -12,6 +13,7 @@
 #include "cars/bake.h"
 #include "fh1data/carbin.h"
 #include "fh1data/xds.h"
+#include "shift/catalog/racing_catalog.h"
 #include "shift/core/string_utils.h"
 #include "titles/shared/forzatech_car_filter.h"
 
@@ -431,14 +433,17 @@ void populate_car_info_defaults(const VfsCarSource& src, const shift::catalog::I
   info.rim_inches = {19, 19};
   info.caliper_rgb = {0xB81410u, 0xB81410u};
 
-  uint32_t oem_rgb = 0xD2241Eu;
-  if (const auto* entry = catalog.find_car_by_media(src.media_name)) {
+  shift::catalog::CatalogPaintSwatch fallback{{0.831f, 0.141f, 0.118f}, true, 1};
+  const auto* entry = catalog.find_car_by_media(src.media_name);
+  if (!entry && shift::core::iends_with_ascii(src.media_name, "_slod")) {
+    entry = catalog.find_car_by_media(std::string_view(src.media_name).substr(0, src.media_name.size() - 5u));
+  }
+  if (entry) {
     if (!entry->display_name.empty()) info.display_name = entry->display_name;
     info.car_id = entry->id;
     if (entry->has_oem_paint) {
-      auto to_u8 = [](float c) -> uint32_t { return uint32_t(std::clamp(int(std::lround(c * 255.0f)), 0, 255)); };
-      oem_rgb = (to_u8(entry->oem_paint_rgb[0]) << 16u) | (to_u8(entry->oem_paint_rgb[1]) << 8u) |
-                to_u8(entry->oem_paint_rgb[2]);
+      fallback.rgb = entry->oem_paint_rgb;
+      fallback.metallic = entry->oem_paint_metallic;
     }
   }
   shift::catalog::CatalogCarVisualGeometry vg;
@@ -448,10 +453,6 @@ void populate_car_info_defaults(const VfsCarSource& src, const shift::catalog::I
   std::set<std::string> own;
   for (const auto& t : car_bake.textures) own.insert(t.name);
   cars::bake::Colour col{};
-  col.id = 1;
-  col.sequence = 1;
-  col.metallic = true;
-  col.rgb = oem_rgb;
   const CarAtlasSelection atlas_sel = select_car_atlas_members(src.members, src.media_name, true);
   const std::string l0_base = basename_lower(atlas_sel.body_lod0_xds);
   const std::string l1_base = basename_lower(atlas_sel.body_lod1_xds);
@@ -462,7 +463,12 @@ void populate_car_info_defaults(const VfsCarSource& src, const shift::catalog::I
   col.atlas_lod = (!l1_base.empty() && own.count(l1_base))
                       ? l1_base
                       : (own.count("nodamage.xds") ? "nodamage.xds" : col.atlas_lod0);
-  info.colours.push_back(std::move(col));
+  const auto swatches = catalog.query_car_oem_paints(info.car_id);
+  if (swatches.empty()) {
+    append_vfs_oem_colours(std::span<const shift::catalog::CatalogPaintSwatch>(&fallback, 1), col, info.colours);
+  } else {
+    append_vfs_oem_colours(swatches, col, info.colours);
+  }
 
   std::array<float, 3> bmin{FLT_MAX, FLT_MAX, FLT_MAX};
   std::array<float, 3> bmax{-FLT_MAX, -FLT_MAX, -FLT_MAX};
@@ -487,6 +493,39 @@ void populate_car_info_defaults(const VfsCarSource& src, const shift::catalog::I
     apply_visual_stance(vg, info, hx, hz, bmin[1]);
     out_lift_y = info.lift;
     if (!vg.has_part_position[9]) info.part_positions[9] = {-hx * 0.38f, bmin[1] + hy * 0.42f, -0.05f};
+  }
+}
+
+void load_vfs_paint_settings(const VfsCarSource& src, const VfsCarSource& shared,
+                             const shift::vfs::VirtualFileSystem& vfs, VfsCarBakeBundle& out) {
+  std::vector<uint8_t> bytes;
+  auto read_xml = [&](const VfsCarSource& source, const std::string& member) -> std::string_view {
+    bytes.clear();
+    if (!source.read_member(member, bytes, vfs)) return {};
+    return {reinterpret_cast<const char*>(bytes.data()), bytes.size()};
+  };
+  auto& settings = out.paint.settings;
+  if (cars::parse_shader_settings_xml(read_xml(shared, "ShaderSettings/Normal.xml"), settings.normal)) {
+    settings.metallic = settings.matte = settings.normal;
+    settings.gauge_emissive_scale = settings.normal.gauge_emissive_scale;
+    settings.loaded_from_xml = true;
+  }
+  settings.loaded_from_xml |=
+      cars::parse_shader_settings_xml(read_xml(shared, "ShaderSettings/Metallic.xml"), settings.metallic);
+  settings.loaded_from_xml |=
+      cars::parse_shader_settings_xml(read_xml(shared, "ShaderSettings/Matte.xml"), settings.matte);
+
+  constexpr std::string_view prefix = "colorshadersettings";
+  constexpr std::string_view suffix = ".xml";
+  for (const auto& member : src.members) {
+    const std::string name = basename_lower(member);
+    if (!name.starts_with(prefix) || !name.ends_with(suffix) || name.size() <= prefix.size() + suffix.size()) continue;
+    const char* end = name.data() + name.size() - suffix.size();
+    int sequence = 0;
+    const auto parsed = std::from_chars(name.data() + prefix.size(), end, sequence);
+    if (parsed.ec == std::errc{} && parsed.ptr == end && sequence >= 0 && sequence <= 256) {
+      add_vfs_color_override(out.paint, out.car.car.colours, sequence, read_xml(src, member));
+    }
   }
 }
 
@@ -551,6 +590,7 @@ bool build_car_bake_from_vfs(const shift::vfs::VirtualFileSystem& vfs, const shi
     out.shared.kind = cars::bake::Kind::kShared;
     decode_all_xds_into_bake(shared_src, vfs, out.shared, nullptr);
   }
+  load_vfs_paint_settings(src, shared_src, vfs, out);
   (void)load_wheel_or_tyre_from_vfs(vfs, cars::kTyreModel, true, out.tyre);
   if (!load_wheel_or_tyre_from_vfs(vfs, cars::kTyreTextures, true, out.tyre_textures)) {
     out.tyre_textures = out.tyre;

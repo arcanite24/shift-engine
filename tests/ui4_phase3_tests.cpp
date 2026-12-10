@@ -6,13 +6,19 @@
 #include <cstdio>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "fh1data/ui_scene.h"
 #include "game_hud.h"
 #include "hud_scene.h"
 #include "scene_screen.h"
+#include "screens/map/driving_minimap.h"
+#include "screens/map/map_profile.h"
+#include "shift/core/string_utils.h"
 #include "shift/ui/loading_defs.h"
 #include "ui.h"
+#include "ui/driving_hud_widgets.h"
+#include "ui/map_cursor.h"
 #include "ui/ui4_hud_widgets.h"
 #include "ui/ui4_screen_stack.h"
 
@@ -287,30 +293,33 @@ void test_fit_title_tape_and_visible_width() {
   carview::set_ui_textures(nullptr);
 }
 
+int add_hud_node(fh1::UiScene& scene, const char* name, fh1::UiObjectKind kind, int parent, float x, float y,
+                 float width = 0.0f, float height = 0.0f) {
+  const int index = static_cast<int>(scene.nodes.size());
+  fh1::UiObject obj{};
+  obj.id = static_cast<uint32_t>(scene.objects.size() + 1);
+  obj.kind = kind;
+  obj.name = name;
+  obj.text_size = 20;
+  scene.objects.push_back(std::move(obj));
+  fh1::UiNode node{};
+  node.object = scene.objects.back().id;
+  node.object_index = static_cast<int>(scene.objects.size() - 1);
+  node.parent = parent;
+  node.x = x - 640.0f;
+  node.y = 360.0f - y;
+  node.sx = node.sy = node.sz = 1.0f;
+  node.drawable = kind != fh1::UiObjectKind::kGroup;
+  node.bounds_min = {-width / 2.0f, -height / 2.0f, 0.0f};
+  node.bounds_max = {width / 2.0f, height / 2.0f, 0.0f};
+  scene.nodes.push_back(node);
+  return index;
+}
+
 void test_install_upgrades_modal() {
   fh1::UiScene scene;
-  auto add = [&](const char* name, fh1::UiObjectKind kind, int parent, float x, float y, float width = 0.0f,
-                 float height = 0.0f) {
-    const int index = static_cast<int>(scene.nodes.size());
-    fh1::UiObject obj{};
-    obj.id = static_cast<uint32_t>(index + 1);
-    obj.kind = kind;
-    obj.name = name;
-    obj.text_size = 20;
-    scene.objects.push_back(std::move(obj));
-    fh1::UiNode node{};
-    node.object = scene.objects.back().id;
-    node.object_index = index;
-    node.parent = parent;
-    node.x = x - 640.0f;
-    node.y = 360.0f - y;
-    node.sx = node.sy = node.sz = 1.0f;
-    node.drawable = kind != fh1::UiObjectKind::kGroup;
-    node.bounds_min = {-width / 2.0f, -height / 2.0f, 0.0f};
-    node.bounds_max = {width / 2.0f, height / 2.0f, 0.0f};
-    scene.nodes.push_back(node);
-    return index;
-  };
+  auto add = [&scene](const char* name, fh1::UiObjectKind kind, int parent, float x, float y, float width = 0.0f,
+                      float height = 0.0f) { return add_hud_node(scene, name, kind, parent, x, y, width, height); };
   using Kind = fh1::UiObjectKind;
   const int popup = add("Popup", Kind::kGroup, -1, 640, 360);
   const int group = add("Group", Kind::kGroup, popup, 640, 360);
@@ -345,6 +354,187 @@ void test_install_upgrades_modal() {
   carview::set_ui_scenes(nullptr);
 }
 
+void test_driving_objective_safe_area() {
+  using Kind = fh1::UiObjectKind;
+  fh1::UiScene scene;
+  const int root = add_hud_node(scene, "HUDInstruction", Kind::kGroup, -1, 0, 0);
+  const int instruction = add_hud_node(scene, "InstructionText", Kind::kGroup, root, 0, 0);
+  const int line = add_hud_node(scene, "Line1", Kind::kGroup, instruction, 0, 0);
+  const int bar = add_hud_node(scene, "Bar", Kind::kGroup, line, 0, 0);
+  add_hud_node(scene, "Text", Kind::kText, bar, -25, -3);
+  add_hud_node(scene, "Icon", Kind::kModel, bar, -48, -3, 16, 16);
+  const int bottom = add_hud_node(scene, "ObjectiveBottom", Kind::kGroup, root, 640, 675);
+  const int states = add_hud_node(scene, "States", Kind::kGroup, bottom, 640, 675);
+  const int subtitle = add_hud_node(scene, "Bar", Kind::kGroup, states, 640, 675);
+  add_hud_node(scene, "Text", Kind::kText, subtitle, 605, 675);
+  carview::set_ui_scenes([&scene](const std::string& name) { return name == "947_HUD" ? &scene : nullptr; });
+
+  carview::ui4hud::HudInstructionSpec spec{.text = "Drive to the Festival"};
+  carview::ui::List out;
+  check(carview::ui4hud::render_hud_instruction(out, spec, 1280, 720, 1), "renders native arrival instruction");
+  check(std::ranges::all_of(out.items(),
+                            [](const auto& item) {
+                              return item.rect[0] >= 23 && item.rect[1] >= 23 && item.rect[2] < 600 &&
+                                     item.rect[3] < 150;
+                            }),
+        "arrival label and icon remain within the top-left safe area");
+  check(std::ranges::any_of(out.items(), [](const auto& item) { return item.kind == carview::ui::kRoundRect; }),
+        "arrival binds Bar/Icon alongside Bar/Text");
+  out.clear();
+  spec.text = "Subtitle";
+  spec.bottom_subtitle = true;
+  check(carview::ui4hud::render_hud_instruction(out, spec, 1280, 720, 1), "renders native subtitle bar");
+  check(std::ranges::all_of(out.items(), [](const auto& item) { return item.rect[0] > 550 && item.rect[1] > 610; }),
+        "subtitle binds ObjectiveBottom/States/Bar without drawing arrival");
+  carview::set_ui_scenes(nullptr);
+}
+
+void test_native_radio_binding() {
+  using Kind = fh1::UiObjectKind;
+  fh1::UiScene scene;
+  const int root = add_hud_node(scene, "RadioStation", Kind::kGroup, -1, 0, 0);
+  const int full = add_hud_node(scene, "CompleteElement", Kind::kGroup, root, 0, 0);
+  const int content = add_hud_node(scene, "Content", Kind::kGroup, full, 0, 0);
+  const int logos = add_hud_node(scene, "RSLogos", Kind::kGroup, content, 0, 0);
+  const int off = add_hud_node(scene, "RadioOffIcon", Kind::kGroup, logos, 0, 0);
+  add_hud_node(scene, "Text", Kind::kText, off, 985, 350);
+  for (const char* logo : {"Hud/Radio/RS_BassArena.tga", "Hud/Radio/RS_Pulse.tga"}) {
+    add_hud_node(scene, "Logo", Kind::kModel, logos, 1000, 350, 80, 30);
+    const auto mat_id = uint32_t(scene.objects.size() + 1);
+    scene.objects.push_back({.kind = Kind::kMaterial, .id = mat_id, .colour = {1, 1, 1, 1}});
+    scene.objects.push_back({.kind = Kind::kTexture,
+                             .owner = mat_id,
+                             .path = logo,
+                             .matrix = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1},
+                             .tex_sampler_enums = {0, 0, 1, 1}});
+  }
+  const int track = add_hud_node(scene, "Track", Kind::kGroup, content, 0, 0);
+  const int artist = add_hud_node(scene, "Artist", Kind::kGroup, content, 0, 0);
+  add_hud_node(scene, "Text", Kind::kText, track, 985, 395);
+  add_hud_node(scene, "Text", Kind::kText, artist, 985, 430);
+  carview::set_ui_scenes([&scene](const std::string& name) { return name == "H_RADIO_ONLY" ? &scene : nullptr; });
+  carview::set_ui_textures([](const std::string& key, std::array<float, 4>& uv) {
+    const bool pulse = shift::core::iends_with_ascii(key, "RS_Pulse");
+    uv = pulse ? std::array{0.5f, 0.5f, 0.8f, 0.8f} : std::array{0.1f, 0.1f, 0.4f, 0.4f};
+    return true;
+  });
+  carview::ui::List out;
+  check(carview::render_radio_hud(out, {"Luna", "Bombay Bicycle Club", "RS_Pulse"}, 1280, 720),
+        "renders native radio with track and artist");
+  check(std::ranges::count_if(out.items(), [](const auto& item) { return item.kind == carview::ui::kImage; }) == 1 &&
+            std::ranges::any_of(
+                out.items(),
+                [](const auto& item) { return item.kind == carview::ui::kImage && near_f(item.q[0], 0.5f, 0.01f); }),
+        "binds the authored Pulse texture rather than the first station");
+  for (const float y : {395.0f, 430.0f}) {
+    check(std::ranges::any_of(out.items(),
+                              [y](const auto& item) {
+                                return item.kind == carview::ui::kGlyph && std::fabs(item.rect[1] - y) < 16.0f;
+                              }),
+          "radio binds both metadata lines");
+  }
+  out.clear();
+  check(carview::render_radio_hud(out, {.title = "RADIO OFF", .off = true}, 1280, 720), "renders the native off pill");
+  check(std::ranges::all_of(out.items(),
+                            [](const auto& item) {
+                              return item.kind == carview::ui::kGlyph && std::fabs(item.rect[1] - 350.0f) < 16.0f;
+                            }),
+        "RadioOffIcon suppresses station logo, artist, and track");
+  carview::set_ui_scenes(nullptr);
+  carview::set_ui_textures(nullptr);
+}
+
+void test_driving_map_profile_and_cursor() {
+  carview::MapProfileStyle profile;
+  const auto xml = R"(<MapRenderProfiles><Profile>
+    <Group><Filter tag='road_type' value='freeway'/>
+      <Symbolizer type='line_coloured_noalpha' sort_order='130'><Size value='14'/>
+        <ColourSecondary r='199' g='182' b='99' a='255'/></Symbolizer>
+      <Symbolizer type='line_fade_lr' sort_order='90'><Size value='14'/></Symbolizer></Group>
+    <Group><Filter tag='road_type' value='dirt'/>
+      <Symbolizer type='line_coloured' sort_order='100'><Size value='10'/></Symbolizer></Group>
+    <Group><Filter tag='type' value='route'/>
+      <Symbolizer type='line_coloured' sort_order='165'><Size value='14'/><ColourPrimary r='74' g='238' b='97'/>
+        <ColourSecondary r='74' g='238' b='97' a='0'/></Symbolizer>
+      <Symbolizer type='icon_facing'><DynamicSize value='75'/><Atlas x='3' y='5'/></Symbolizer></Group>
+  </Profile></MapRenderProfiles>)";
+  check(carview::parse_map_profile(xml, profile), "map profile parses retail wrapper and symbolizers");
+  check(profile.roads.size() == 3 && profile.roads[0].fade && profile.roads[1].filter_value == "dirt" &&
+            profile.roads[2].color.r == 199,
+        "road passes honor sort_order across road groups");
+  check(profile.route.size() == 1 && profile.route[0].width == 14 && profile.route[0].color.g == 238 &&
+            profile.route[0].color.a == 255,
+        "route keeps the opaque green stroke and profile width");
+  check(profile.endpoint.valid() && profile.endpoint.cell_x == 3 && profile.endpoint.cell_y == 5,
+        "route endpoint gets its atlas cell");
+
+  carview::MapCursorParams params;
+  carview::SharedMapCursor cursor;
+  cursor.reset(0.5f, 0.5f);
+  cursor.step(0.15f, -0.15f, 0.1f, params);
+  check(cursor.u() == 0.5f && cursor.v() == 0.5f, "cursor ignores stick input inside the dead zone");
+  cursor.reset(0.98f, 0.02f);
+  const auto view = cursor.update_viewport(0.25f, 0.20f, params);
+  check(near_f(view[0], 0.5f, 1e-5f) && view[1] == 0.0f && view[2] == 1.0f && near_f(view[3], 0.4f, 1e-5f),
+        "viewport follows the cursor without sampling beyond the map");
+  const auto snap = cursor.snap_to_poi({{0.98f, 0.02f, 7, true}}, view, 1280, 720, params);
+  check(snap.snapped && snap.poi_id == 7, "POI snapping uses the clamped viewport");
+
+  const carview::DrivingMinimapProjection projection(10.0, 20.0, 0.0, 155.0);
+  const auto p = projection.project(50.0, 80.0);
+  const auto raster = projection.to_radar(p, 112.0f, 112.0f, 112.0f);
+  const auto radar = projection.to_radar(p, 179.0f, 537.0f, 104.0f);
+  check(near_f((raster[0] - 112.0f) / 112.0f, (radar[0] - 179.0f) / 104.0f, 1e-5f) &&
+            near_f((raster[1] - 112.0f) / 112.0f, (radar[1] - 537.0f) / 104.0f, 1e-5f),
+        "raster and icon positions use the same perspective");
+}
+
+void test_fh2_world_map_cursor_travel() {
+  const carview::MapCursorParams params{.pan_speed_u_per_s = 0.2526f,
+                                        .pan_speed_v_per_s = 0.2529f,
+                                        .min_u = 0.1029f,
+                                        .max_u = 0.9270f,
+                                        .min_v = 0.2129f,
+                                        .max_v = 0.7871f,
+                                        .snap_radius_px = 64.0f,
+                                        .follow_margin_x = 0.18f,
+                                        .follow_margin_y = 0.18f};
+  constexpr float kSisteronU = 0.1372745f;
+  constexpr float kSisteronV = 0.2272808f;
+  constexpr float kCornerStick = 32000.0f / 32767.0f;
+  constexpr float kGlideStick = 22000.0f / 32767.0f;
+  constexpr float kHalfU = 0.5f / 1.51f;
+  constexpr float kHalfV = kHalfU * 0.9375f;
+  const std::vector<carview::MapCursorPoi> hubs{{0.794535f, 0.322108f, 0, true}, {0.3327375f, 0.567711f, 1, true}};
+  carview::SharedMapCursor cursor;
+  const auto hold = [&cursor, &params](float x, float y, int ticks) {
+    for (int tick = 0; tick < ticks; ++tick) {
+      cursor.step(x, y, 0.02f, params);
+      cursor.update_viewport(kHalfU, kHalfV, params);
+    }
+  };
+
+  cursor.reset(kSisteronU, kSisteronV);
+  hold(kCornerStick, -kCornerStick, 190);  // 3.80 s to the northeast corner.
+  check(cursor.u() == params.max_u && cursor.v() == params.min_v, "Montellino approach reaches the northeast bounds");
+  hold(0.0f, kGlideStick, 61);
+  hold(-kGlideStick, 0.0f, 63);
+  check(near_f(cursor.u() - params.max_u, -0.1129711f, 1e-5f) && near_f(cursor.v() - params.min_v, 0.1095147f, 1e-5f),
+        "Montellino approach travels the calibrated UV distance in 1.22 s south and 1.26 s west");
+  const auto montellino = cursor.snap_to_poi(hubs, cursor.update_viewport(kHalfU, kHalfV, params), 1280, 720, params);
+  check(montellino.snapped && montellino.poi_id == 0 && montellino.dist_px < 40.0f, "cursor snaps to Montellino Hub");
+
+  cursor.reset(kSisteronU, kSisteronV);
+  hold(-kCornerStick, kCornerStick, 175);  // 3.50 s to the southwest corner.
+  check(cursor.u() == params.min_u && cursor.v() == params.max_v, "Nice approach reaches the southwest bounds");
+  hold(kGlideStick, 0.0f, 139);
+  hold(0.0f, -kGlideStick, 122);
+  check(near_f(cursor.u() - params.min_u, 0.2492538f, 1e-5f) && near_f(cursor.v() - params.max_v, -0.2190293f, 1e-5f),
+        "Nice approach travels the calibrated UV distance in 2.78 s east and 2.44 s north");
+  const auto nice = cursor.snap_to_poi(hubs, cursor.update_viewport(kHalfU, kHalfV, params), 1280, 720, params);
+  check(nice.snapped && nice.poi_id == 1 && nice.dist_px < 40.0f, "cursor snaps to Nice Massena Hub");
+}
+
 }  // namespace
 
 int main() {
@@ -352,6 +542,10 @@ int main() {
   test_screen_stack_and_work_transition();
   test_fit_title_tape_and_visible_width();
   test_install_upgrades_modal();
+  test_driving_objective_safe_area();
+  test_native_radio_binding();
+  test_driving_map_profile_and_cursor();
+  test_fh2_world_map_cursor_travel();
   if (g_failures > 0) {
     std::fprintf(stderr, "ui4_phase3_tests: %d failure(s)\n", g_failures);
     return 1;

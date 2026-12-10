@@ -541,7 +541,7 @@ int GameSession::run_interactive_loop() {
   modern::FramePacer frame_pacer;
   double sim_accum = 0.0;
   float elapsed_sec = 0.0f;
-  last_radio_label = sys.audio_host.now_playing_label();
+  last_radio_label.clear();
 
   while (running) {
     const auto now_clock = std::chrono::steady_clock::now();

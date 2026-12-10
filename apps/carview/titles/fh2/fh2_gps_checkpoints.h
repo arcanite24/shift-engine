@@ -1,4 +1,4 @@
-// FH2 GPS path sampling, Anthem.nav forward chaining, and 3D checkpoint arch + GPS ribbon builder.
+// FH2 GPS path sampling, Anthem.nav forward chaining, and 3D checkpoint arch builder.
 #pragma once
 
 #include <array>
@@ -25,12 +25,11 @@ void sample_fh2_nav_forward_chain(const traffic::Roads* roads, const drive::Vec3
                                   bool has_dest, double dest_x, double dest_z, double max_dist_m, double step_m,
                                   std::vector<Fh2GpsPathSample>& out, double& out_anchor_phase_m, bool& out_used_roads);
 
-void build_fh2_checkpoints_and_gps(
+void build_fh2_checkpoints(
     const drive::Vehicle& player, const world::ICollisionWorld& col, const race::IRacingLineProvider* racing_line,
     const shift::games::fh2::Fh2OpenWorldSession* fh2_session, bool active_event_mode, std::string_view mode_lo,
-    bool has_map_waypoint, const std::array<double, 3>& map_waypoint_pos, bool suppress_ribbon, float time_sec,
-    std::vector<CheckpointArchGpuPose>& out_checkpoints, std::vector<world::SkidVertex>& out_gps_tris,
-    std::vector<world::ParticleSprite>& alpha_sprites, std::vector<world::ParticleSprite>& add_sprites,
-    const CheckpointArchGpuPose* extra_finish_arch = nullptr);
+    bool has_map_waypoint, const std::array<double, 3>& map_waypoint_pos, float time_sec,
+    std::vector<CheckpointArchGpuPose>& out_checkpoints, std::vector<world::ParticleSprite>& alpha_sprites,
+    std::vector<world::ParticleSprite>& add_sprites, const CheckpointArchGpuPose* extra_finish_arch = nullptr);
 
 }  // namespace carview

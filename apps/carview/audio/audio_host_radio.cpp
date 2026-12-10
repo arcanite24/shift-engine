@@ -1,11 +1,67 @@
 #include "audio/audio_host_internal.h"
+#include "audio/vfs_audio_host.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <system_error>
 
+#include "shift/core/string_utils.h"
+
 namespace carview {
+namespace {
+
+std::string default_dj_speaker(std::string_view station) {
+  const std::string low = shift::core::lower_ascii(station);
+  if (low.find("pulse") != std::string::npos) return "Amy Simpson";
+  if (low.find("bass") != std::string::npos) return "Scott Tyler";
+  if (low.find("xs") != std::string::npos) return "Rob da Bank";
+  if (low.find("hospital") != std::string::npos) return "Hospital Records";
+  if (low.find("ninja") != std::string::npos) return "Ninja Tune";
+  if (low.find("levante") != std::string::npos) return "Don Thompson";
+  return "Festival Radio";
+}
+
+}  // namespace
+
+void VfsAudioHost::enqueue_station_switch_vo(std::string_view station) {
+  if (radio_vo_cues_.empty() || station.empty()) return;
+  std::vector<const audio::Fh2RadioLstEntry*> matches;
+  for (const auto& cue : radio_vo_cues_) {
+    if (cue.station == station && cue.is_stinger) matches.push_back(&cue);
+  }
+  if (matches.empty()) {
+    for (const auto& cue : radio_vo_cues_) {
+      if (cue.station == station) matches.push_back(&cue);
+    }
+  }
+  if (matches.empty()) {
+    for (const auto& cue : radio_vo_cues_) {
+      if (!cue.artist.empty() || cue.station == "Horizon Festival") matches.push_back(&cue);
+    }
+  }
+  const audio::Fh2RadioLstEntry* chosen = matches.empty() ? &radio_vo_cues_[radio_vo_rr_cursor_ % radio_vo_cues_.size()]
+                                                          : matches[radio_vo_rr_cursor_ % matches.size()];
+  ++radio_vo_rr_cursor_;
+  if (radio_vo_observer_ && chosen->fsb_subsound_index >= 0) {
+    radio_vo_observer_(uint32_t(chosen->fsb_subsound_index));
+  }
+
+  audio::VoCueRequest req{};
+  req.cue_id = "radio_vo_" + std::to_string(chosen->fsb_subsound_index);
+  req.speaker = !chosen->artist.empty() ? chosen->artist : default_dj_speaker(station);
+  req.locale = "en";
+  req.subtitle_text = req.speaker + ": You're listening to " + std::string(station);
+  req.priority = audio::VoPriority::kNavigation;
+  req.duration_s = 2.6;
+  req.duck_music_gain = profile_.vo_duck_gain;
+  if (vo_director_.enqueue(req)) {
+    if (const auto* active = vo_director_.active_subtitle()) {
+      last_vo_cue_id_ = active->cue_id;
+      mixer_.trigger_vo_duck(static_cast<float>(active->remaining_s), active->text);
+    }
+  }
+}
 
 void AudioHost::init_runtime_radio(const std::filesystem::path& user_dir, const std::filesystem::path& play_dir) {
   std::filesystem::path resolved_user = user_dir;

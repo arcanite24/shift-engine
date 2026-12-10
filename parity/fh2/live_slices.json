@@ -6,21 +6,24 @@
       "title": "Slice 0: Title Screen (PressStart) -> Video Calibration -> Controller Loading -> ToneVideo",
       "passed": false,
       "strict_parity_passed": false,
-      "smoke_passed": true,
-      "verdict": "SMOKE ONLY (PARITY FAIL \u2014 GAPS OPEN)",
+      "smoke_passed": false,
+      "verdict": "SLICE FAIL (HARD/SMOKE GAPS)",
       "hard_fails": [],
       "gate_failures": [
-        "strict_visual_ms_ssim=0.6825 < 0.75"
+        "strict_visual_ms_ssim=0.6341 < 0.75",
+        "strict_visual_delta_e00=13.49 > 10.0"
       ],
-      "smoke_gate_failures": [],
-      "mean_ms_ssim": 0.6825,
-      "mean_ssim": 0.6931,
-      "mean_delta_e00": 9.95,
-      "audio_score_pct": 57.78,
-      "audio_lufs_delta_db": 0.201,
-      "audio_envelope_corr": 0.8362,
-      "audio_max_oct_band_delta_db": 4.549,
-      "generated_utc": "2026-12-10T02:55:07.455344+00:00"
+      "smoke_gate_failures": [
+        "visual_ms_ssim=0.6341 < 0.64"
+      ],
+      "mean_ms_ssim": 0.6341,
+      "mean_ssim": 0.6287,
+      "mean_delta_e00": 13.49,
+      "audio_score_pct": 56.61,
+      "audio_lufs_delta_db": 0.175,
+      "audio_envelope_corr": 0.8818,
+      "audio_max_oct_band_delta_db": 4.835,
+      "generated_utc": "2026-12-10T06:32:48.397994+00:00"
     },
     "slice1_huracan_arrival": {
       "title": "Slice 1: Skip ToneVideo & Ferry Intro -> Huracan Coastal Arrival Drive",
@@ -30,19 +33,20 @@
       "verdict": "SMOKE ONLY (PARITY FAIL \u2014 GAPS OPEN)",
       "hard_fails": [],
       "gate_failures": [
-        "strict_visual_ms_ssim=0.4796 < 0.75",
-        "strict_visual_delta_e00=15.62 > 10.0",
-        "strict_audio_envelope_corr=0.624 < 0.70"
+        "strict_visual_ms_ssim=0.4782 < 0.75",
+        "strict_visual_delta_e00=15.88 > 10.0",
+        "strict_audio_envelope_corr=0.700 < 0.70",
+        "strict_audio_octave_delta=6.23dB > 6.0dB"
       ],
       "smoke_gate_failures": [],
-      "mean_ms_ssim": 0.4796,
-      "mean_ssim": 0.4685,
-      "mean_delta_e00": 15.62,
-      "audio_score_pct": 66.78,
-      "audio_lufs_delta_db": 1.125,
-      "audio_envelope_corr": 0.6235,
-      "audio_max_oct_band_delta_db": 5.801,
-      "generated_utc": "2026-12-10T02:53:26.793705+00:00"
+      "mean_ms_ssim": 0.4782,
+      "mean_ssim": 0.4567,
+      "mean_delta_e00": 15.88,
+      "audio_score_pct": 59.28,
+      "audio_lufs_delta_db": 1.166,
+      "audio_envelope_corr": 0.6996,
+      "audio_max_oct_band_delta_db": 6.228,
+      "generated_utc": "2026-12-10T06:34:33.170911+00:00"
     },
     "slice2_festival_hub": {
       "title": "Slice 2: Saved Profile Reload Continuity -> Sisteron Horizon Hub Approach & Menu",
@@ -52,116 +56,126 @@
       "verdict": "SMOKE ONLY (PARITY FAIL \u2014 GAPS OPEN)",
       "hard_fails": [],
       "gate_failures": [
-        "strict_visual_ms_ssim=0.4738 < 0.75",
-        "strict_visual_delta_e00=17.97 > 10.0",
-        "strict_audio_envelope_corr=0.683 < 0.70"
+        "strict_visual_ms_ssim=0.4403 < 0.75",
+        "strict_visual_delta_e00=20.28 > 10.0",
+        "strict_audio_lufs_delta=3.92dB > 3.0dB",
+        "strict_audio_octave_delta=7.12dB > 6.0dB"
       ],
       "smoke_gate_failures": [],
-      "mean_ms_ssim": 0.4738,
-      "mean_ssim": 0.4698,
-      "mean_delta_e00": 17.97,
-      "audio_score_pct": 79.62,
-      "audio_lufs_delta_db": 0.143,
-      "audio_envelope_corr": 0.6831,
-      "audio_max_oct_band_delta_db": 4.096,
-      "generated_utc": "2026-12-10T02:51:33.881151+00:00"
+      "mean_ms_ssim": 0.4403,
+      "mean_ssim": 0.4204,
+      "mean_delta_e00": 20.28,
+      "audio_score_pct": 80.24,
+      "audio_lufs_delta_db": 3.923,
+      "audio_envelope_corr": 0.7158,
+      "audio_max_oct_band_delta_db": 7.121,
+      "generated_utc": "2026-12-10T06:36:06.163612+00:00"
     },
     "slice3_championship_race": {
       "title": "Slice 3: Sisteron Citadel Circuit Championship Race 1 Entry -> Grid -> Countdown -> Live 8-Car Race",
-      "passed": false,
-      "strict_parity_passed": false,
-      "smoke_passed": true,
-      "verdict": "SMOKE ONLY (PARITY FAIL \u2014 GAPS OPEN)",
-      "hard_fails": [],
-      "gate_failures": [
-        "strict_visual_ms_ssim=0.3459 < 0.75",
-        "strict_visual_delta_e00=21.63 > 10.0",
-        "strict_audio_octave_delta=9.25dB > 6.0dB"
-      ],
-      "smoke_gate_failures": [],
-      "mean_ms_ssim": 0.3459,
-      "mean_ssim": 0.3563,
-      "mean_delta_e00": 21.63,
-      "audio_score_pct": 74.37,
-      "audio_lufs_delta_db": 1.93,
-      "audio_envelope_corr": 0.7362,
-      "audio_max_oct_band_delta_db": 9.249,
-      "generated_utc": "2026-12-10T02:46:48.495740+00:00"
-    },
-    "slice4_freeroam_loop": {
-      "title": "Slice 4: Freeroam Core Loop \u2014 Pause Menu -> Perks Unlock & Auto-Save -> Autoshow -> World Map Fast Travel -> Montellino Drive",
       "passed": false,
       "strict_parity_passed": false,
       "smoke_passed": false,
       "verdict": "SLICE FAIL (HARD/SMOKE GAPS)",
       "hard_fails": [],
       "gate_failures": [
-        "strict_visual_ms_ssim=0.5270 < 0.75",
-        "strict_visual_delta_e00=12.51 > 10.0",
-        "strict_audio_envelope_corr=0.428 < 0.70",
-        "strict_audio_octave_delta=10.24dB > 6.0dB"
+        "strict_visual_ms_ssim=0.3264 < 0.75",
+        "strict_visual_delta_e00=23.71 > 10.0",
+        "strict_audio_envelope_corr=0.611 < 0.70",
+        "strict_audio_octave_delta=8.44dB > 6.0dB"
       ],
       "smoke_gate_failures": [
-        "audio_octave_delta=10.24dB > 10.0dB"
+        "visual_delta_e00=23.71 > 22.0"
       ],
-      "mean_ms_ssim": 0.527,
-      "mean_ssim": 0.5136,
-      "mean_delta_e00": 12.51,
-      "audio_score_pct": 62.27,
-      "audio_lufs_delta_db": 0.14,
-      "audio_envelope_corr": 0.4282,
-      "audio_max_oct_band_delta_db": 10.244,
-      "generated_utc": "2026-12-10T02:49:54.798556+00:00"
+      "mean_ms_ssim": 0.3264,
+      "mean_ssim": 0.3308,
+      "mean_delta_e00": 23.71,
+      "audio_score_pct": 65.34,
+      "audio_lufs_delta_db": 2.1,
+      "audio_envelope_corr": 0.6113,
+      "audio_max_oct_band_delta_db": 8.435,
+      "generated_utc": "2026-12-10T06:38:34.357381+00:00"
+    },
+    "slice4_freeroam_loop": {
+      "title": "Slice 4: Freeroam Core Loop \u2014 Pause Menu -> Perks Unlock & Auto-Save -> Autoshow -> World Map Fast Travel -> Montellino Drive",
+      "passed": false,
+      "strict_parity_passed": false,
+      "smoke_passed": true,
+      "verdict": "SMOKE ONLY (PARITY FAIL \u2014 GAPS OPEN)",
+      "hard_fails": [],
+      "gate_failures": [
+        "strict_visual_ms_ssim=0.5047 < 0.75",
+        "strict_visual_delta_e00=13.48 > 10.0",
+        "strict_audio_envelope_corr=0.492 < 0.70",
+        "strict_audio_octave_delta=9.54dB > 6.0dB"
+      ],
+      "smoke_gate_failures": [],
+      "mean_ms_ssim": 0.5047,
+      "mean_ssim": 0.4942,
+      "mean_delta_e00": 13.48,
+      "audio_score_pct": 64.28,
+      "audio_lufs_delta_db": 1.81,
+      "audio_envelope_corr": 0.492,
+      "audio_max_oct_band_delta_db": 9.536,
+      "generated_utc": "2026-12-10T06:41:40.522440+00:00"
     },
     "slice5_garage_upgrades_swap": {
       "title": "Slice 5: Horizon Hub Garage \u2014 MY CARS Live Swap (1960 Corvette) -> Auto Upgrade C 600 Purchase -> Leave Garage -> Live Sisteron Drive",
       "passed": false,
       "strict_parity_passed": false,
-      "smoke_passed": true,
-      "verdict": "SMOKE ONLY (PARITY FAIL \u2014 GAPS OPEN)",
+      "smoke_passed": false,
+      "verdict": "SLICE FAIL (HARD/SMOKE GAPS)",
       "hard_fails": [],
       "gate_failures": [
-        "strict_visual_ms_ssim=0.4500 < 0.75",
-        "strict_visual_delta_e00=16.62 > 10.0",
-        "strict_audio_envelope_corr=0.351 < 0.70",
-        "strict_audio_octave_delta=7.62dB > 6.0dB"
+        "strict_visual_ms_ssim=0.3450 < 0.75",
+        "strict_visual_delta_e00=20.84 > 10.0",
+        "strict_audio_lufs_delta=7.91dB > 3.0dB",
+        "strict_audio_envelope_corr=0.000 < 0.70",
+        "strict_audio_octave_delta=18.11dB > 6.0dB"
       ],
-      "smoke_gate_failures": [],
-      "mean_ms_ssim": 0.45,
-      "mean_ssim": 0.4511,
-      "mean_delta_e00": 16.62,
-      "audio_score_pct": 62.56,
-      "audio_lufs_delta_db": 1.311,
-      "audio_envelope_corr": 0.3512,
-      "audio_max_oct_band_delta_db": 7.622,
-      "generated_utc": "2026-12-10T02:44:09.288317+00:00"
+      "smoke_gate_failures": [
+        "visual_ms_ssim=0.3450 < 0.40",
+        "audio_envelope_corr=0.000 < 0.35",
+        "audio_octave_delta=18.11dB > 10.0dB"
+      ],
+      "mean_ms_ssim": 0.345,
+      "mean_ssim": 0.364,
+      "mean_delta_e00": 20.84,
+      "audio_score_pct": 44.82,
+      "audio_lufs_delta_db": 7.908,
+      "audio_envelope_corr": 0.0,
+      "audio_max_oct_band_delta_db": 18.114,
+      "generated_utc": "2026-12-10T06:45:20.731319+00:00"
     },
     "slice6_activities_rewind": {
       "title": "Slice 6: Live Freeroam Activities & Rewind \u2014 Nice Massena Fast Travel -> SPEEDCAMERA_004 Speed Trap & Autosave -> High-Speed Y Rewind & A Resume",
       "passed": false,
       "strict_parity_passed": false,
-      "smoke_passed": true,
-      "verdict": "SMOKE ONLY (PARITY FAIL \u2014 GAPS OPEN)",
+      "smoke_passed": false,
+      "verdict": "SLICE FAIL (HARD/SMOKE GAPS)",
       "hard_fails": [],
       "gate_failures": [
-        "strict_visual_ms_ssim=0.4275 < 0.75",
-        "strict_visual_delta_e00=18.11 > 10.0"
+        "strict_visual_ms_ssim=0.4180 < 0.75",
+        "strict_visual_delta_e00=23.29 > 10.0",
+        "strict_audio_lufs_delta=3.81dB > 3.0dB"
       ],
-      "smoke_gate_failures": [],
-      "mean_ms_ssim": 0.4275,
-      "mean_ssim": 0.4237,
-      "mean_delta_e00": 18.11,
-      "audio_score_pct": 77.04,
-      "audio_lufs_delta_db": 1.507,
-      "audio_envelope_corr": 0.7751,
-      "audio_max_oct_band_delta_db": 4.098,
-      "generated_utc": "2026-12-10T02:33:33.096535+00:00"
+      "smoke_gate_failures": [
+        "visual_delta_e00=23.29 > 22.0"
+      ],
+      "mean_ms_ssim": 0.418,
+      "mean_ssim": 0.4104,
+      "mean_delta_e00": 23.29,
+      "audio_score_pct": 76.69,
+      "audio_lufs_delta_db": 3.81,
+      "audio_envelope_corr": 0.7355,
+      "audio_max_oct_band_delta_db": 5.882,
+      "generated_utc": "2026-12-10T06:48:22.857018+00:00"
     }
   },
-  "updated_utc": "2026-12-10T02:55:07.455344+00:00",
+  "updated_utc": "2026-12-10T06:48:22.857018+00:00",
   "slices_total": 7,
   "slices_passed": 0,
   "pass_rate_pct": 0.0,
-  "slices_smoke_passed": 6,
-  "smoke_pass_rate_pct": 85.71
+  "slices_smoke_passed": 3,
+  "smoke_pass_rate_pct": 42.86
 }

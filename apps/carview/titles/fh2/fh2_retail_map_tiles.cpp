@@ -6,7 +6,6 @@
 #include <string>
 #include <vector>
 
-#include "audio/xml.h"
 #include "shift/core/string_utils.h"
 #include "titles/fh2/fh2_retail_ui_tiles.h"
 
@@ -85,72 +84,6 @@ void downsample_halving_to_limit(fh1::RgbaImage& img, uint32_t max_dim) {
   }
 }
 
-ProfileColor xml_color_or(const audio::XmlNode* n, ProfileColor fb) {
-  if (!n) return fb;
-  return {
-      uint8_t(std::clamp(int(std::lround(n->number("r", fb.r))), 0, 255)),
-      uint8_t(std::clamp(int(std::lround(n->number("g", fb.g))), 0, 255)),
-      uint8_t(std::clamp(int(std::lround(n->number("b", fb.b))), 0, 255)),
-      uint8_t(std::clamp(int(std::lround(n->number("a", fb.a))), 0, 255)),
-  };
-}
-
-void parse_fh2_map_profile_xml(std::string_view xml_text, Fh2MapProfile& out) {
-  audio::XmlNode root;
-  if (!audio::parse_xml(xml_text, root, nullptr)) return;
-  const audio::XmlNode* profile = audio::iequals(root.name, "Profile") ? &root : root.child("Profile");
-  if (!profile) return;
-  out.parsed = true;
-  for (const auto& g : profile->children) {
-    if (!audio::iequals(g.name, "Group")) continue;
-    const audio::XmlNode* filter = g.child("Filter");
-    if (!filter) continue;
-    const std::string tag = lower_ascii(filter->attr("tag"));
-    const std::string val = lower_ascii(filter->attr("value"));
-    if (tag == "road_type") {
-      ProfileRoadStyle rs{};
-      for (const auto& sym : g.children) {
-        if (!audio::iequals(sym.name, "Symbolizer")) continue;
-        const std::string st = lower_ascii(sym.attr("type"));
-        const audio::XmlNode* sz = sym.child("Size");
-        if (st.find("fade") != std::string::npos) {
-          rs.outline_width = float(sz ? sz->number("value", 5.0) : 5.0);
-          rs.edge = xml_color_or(sym.child("ColourPrimary"), rs.edge);
-        } else if (st.rfind("line_coloured", 0) == 0) {
-          rs.width = float(sz ? sz->number("value", 3.0) : 3.0);
-          rs.edge = xml_color_or(sym.child("ColourPrimary"), rs.edge);
-          rs.core = xml_color_or(sym.child("ColourSecondary"), rs.edge);
-          rs.core.a = 255;
-        }
-      }
-      out.roads[val] = rs;
-    } else if (tag == "type" && (val == "route" || val == "track")) {
-      for (const auto& sym : g.children) {
-        if (!audio::iequals(sym.name, "Symbolizer")) continue;
-        const std::string st = lower_ascii(sym.attr("type"));
-        if (st.rfind("line_coloured", 0) == 0) {
-          if (val == "route") {
-            out.route_edge = xml_color_or(sym.child("ColourPrimary"), out.route_edge);
-            out.route_core = xml_color_or(sym.child("ColourSecondary"), out.route_core);
-          } else {
-            out.track_edge = xml_color_or(sym.child("ColourPrimary"), out.track_edge);
-            out.track_core = xml_color_or(sym.child("ColourSecondary"), out.track_core);
-          }
-        }
-      }
-    } else if (tag == "activity_type" || tag == "vehicle_type") {
-      for (const auto& sym : g.children) {
-        if (!audio::iequals(sym.name, "Symbolizer")) continue;
-        const audio::XmlNode* atlas = sym.child("Atlas");
-        if (!atlas) continue;
-        if (!out.icon_cells.count(val)) {
-          out.icon_cells[val] = {int(atlas->number("x", 0)), int(atlas->number("y", 0))};
-        }
-      }
-    }
-  }
-}
-
 void ensure_map_profiles_loaded(Fh2RetailUiBridge& bridge, const shift::vfs::VirtualFileSystem* vfs) {
   if (bridge.profiles_loaded) return;
   bridge.profiles_loaded = true;
@@ -158,12 +91,12 @@ void ensure_map_profiles_loaded(Fh2RetailUiBridge& bridge, const shift::vfs::Vir
   if (read_bridge_asset(bridge, vfs, "media/ui/mapprofilefullscreen.xml", bytes) ||
       read_bridge_asset(bridge, vfs, "mapprofilefullscreen.xml", bytes)) {
     std::string_view sv(reinterpret_cast<const char*>(bytes.data()), bytes.size());
-    parse_fh2_map_profile_xml(sv, bridge.full_profile);
+    parse_map_profile(sv, bridge.full_profile);
   }
   if (read_bridge_asset(bridge, vfs, "media/ui/mapprofileminimap.xml", bytes) ||
       read_bridge_asset(bridge, vfs, "mapprofileminimap.xml", bytes)) {
     std::string_view sv(reinterpret_cast<const char*>(bytes.data()), bytes.size());
-    parse_fh2_map_profile_xml(sv, bridge.mini_profile);
+    parse_map_profile(sv, bridge.mini_profile);
   }
 }
 
@@ -217,13 +150,6 @@ std::array<float, 4> map_icon_cell_uv(const std::array<float, 4>& sheet_uv, int 
       sheet_uv[0] + float(cx + 1) * du - eps_u,
       sheet_uv[1] + float(cy + 1) * dv - eps_v,
   };
-}
-
-std::pair<int, int> resolve_profile_icon_cell(const Fh2MapProfile& prof, std::string_view key, int def_x, int def_y) {
-  if (auto it = prof.icon_cells.find(lower_ascii(key)); it != prof.icon_cells.end()) {
-    return it->second;
-  }
-  return {def_x, def_y};
 }
 
 void ensure_low_map_loaded(Fh2RetailUiBridge& bridge, const shift::vfs::VirtualFileSystem* vfs) {

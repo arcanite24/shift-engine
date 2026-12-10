@@ -1309,11 +1309,11 @@ void DriveSession::place_world() {
                 ps.exp_ev[k] = std::clamp(evs[k] + ps.exposure, ev_min, ev_max) - ps.exposure;
               }
               const float tau = std::max(cfg.tonemap_delay * 10.0f * (1.0f - 0.35f * tunnel_t), 0.05f);
-              ps.adapt_alpha = app.headless
-                                   ? 1.0f
-                                   : (sim_visual_dt <= 0.0
-                                          ? 0.0f
-                                          : float(1.0 - std::exp(-sim_visual_dt / double(tau))));
+              const float alpha = float(1.0 - std::exp(-sim_visual_dt / double(tau)));
+              constexpr float kTauRatio = 0.75f / 0.4272515f;
+              ps.adapt_alpha = app.headless || alpha >= 0.999f ? 1.0f
+                               : alpha > 0.0f ? std::clamp(1.0f - std::pow(1.0f - alpha, kTauRatio), 0.001f, 1.0f)
+                                              : 0.0f;
             }
             // A hub room drawn as the world (MENU-02) has its own post chain
             // (Q222).

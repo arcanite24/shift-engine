@@ -69,6 +69,7 @@ bool Fh2LiveAudioAdapter::attach_fh2(VfsAudioHost* host, const std::filesystem::
     host_->set_external_renderer(&Fh2LiveAudioAdapter::external_render_trampoline, this);
     host_->set_radio_pcm_observer(
         [this](std::shared_ptr<const std::vector<float>> pcm, int rate) { sync_music_pcm(std::move(pcm), rate); });
+    host_->set_radio_vo_observer([this](uint32_t subsound) { (void)play_radio_vo_subsound(subsound, 1.0f); });
   }
   g_active_adapter.store(this, std::memory_order_release);
   return true;
@@ -78,6 +79,7 @@ void Fh2LiveAudioAdapter::attach_tap_only(VfsAudioHost* host, const std::filesys
                                           double max_seconds) {
   if (host_ && host_ != host) detach();
   host_ = host;
+  if (host_) host_->set_pcm_tap(nullptr, nullptr);
   generic_tap_enabled_.store(false, std::memory_order_release);
   generic_tap_path_ = wav_path;
   const double clamped_s = std::clamp(max_seconds, 1.0, 180.0);
@@ -101,10 +103,12 @@ void Fh2LiveAudioAdapter::enable_pcm_tap(const std::filesystem::path& wav_path, 
 bool Fh2LiveAudioAdapter::flush_pcm_tap(std::string* summary) {
   if (engine_ && engine_->pcm_tap_enabled()) return engine_->flush_pcm_tap(summary);
   if (!generic_tap_enabled_.load(std::memory_order_acquire)) return false;
+  if (host_) host_->set_pcm_tap(nullptr, nullptr);
   generic_tap_enabled_.store(false, std::memory_order_release);
   const size_t n = std::min(generic_tap_frames_.load(std::memory_order_acquire), generic_tap_cap_frames_);
   if (n == 0u || generic_tap_path_.empty()) return false;
   const bool ok = shift::games::fh2::write_fh2_pcm16_stereo_wav(generic_tap_path_, 48000, generic_tap_pcm_.data(), n);
+  if (ok && host_) (void)host_->write_pcm_tap_clock(generic_tap_path_, n);
   if (ok && summary) {
     char buf[192];
     std::snprintf(buf, sizeof(buf), "live-audio-tap: wrote %s (%zu frames, %.3fs @ 48000 Hz, source=live_sdl_tap)",
@@ -120,10 +124,9 @@ bool Fh2LiveAudioAdapter::swap_car(const std::string& car_media,
   return engine_ ? engine_->swap_car(car_media, upgrades, idle_rpm, redline_rpm, note) : false;
 }
 
-void Fh2LiveAudioAdapter::push_vehicle(const drive::Vehicle& vehicle, bool muted, bool vo_ducking) {
+void Fh2LiveAudioAdapter::push_vehicle(const drive::Vehicle& vehicle, bool muted, bool /*vo_ducking*/) {
   if (!engine_ || !engine_->active()) return;
   engine_->set_muted(muted);
-  engine_->set_music_duck_gain(vo_ducking ? audio::LiveMultiTitleMixer::kVoDuckGainLinear : 1.0f);
   engine_->push_vehicle(vehicle);
 }
 
@@ -144,15 +147,12 @@ void Fh2LiveAudioAdapter::apply_audio_config(const AudioConfig& cfg) {
   engine_->set_muted(cfg.mute || !cfg.sound);
   engine_->set_master_gain(cfg.master_volume);
   engine_->set_engine_gain(cfg.bus_mix[static_cast<size_t>(audio::Bus::kEngine)]);
-  const float sfx_gain = 0.25f * (cfg.bus_mix[static_cast<size_t>(audio::Bus::kTyres)] +
-                                  cfg.bus_mix[static_cast<size_t>(audio::Bus::kWind)] +
-                                  cfg.bus_mix[static_cast<size_t>(audio::Bus::kAmbience)] +
-                                  cfg.bus_mix[static_cast<size_t>(audio::Bus::kOtherCars)]);
-  engine_->set_sfx_gain(sfx_gain);
+  for (auto bus : {audio::Bus::kOtherCars, audio::Bus::kTyres, audio::Bus::kWind, audio::Bus::kAmbience,
+                   audio::Bus::kMusic, audio::Bus::kUi, audio::Bus::kVo}) {
+    engine_->set_mix_bus_gain(bus, cfg.bus_mix[static_cast<size_t>(bus)]);
+  }
   const bool radio_enabled = cfg.radio_on && !(host_ && host_->radio_off());
-  const float music_gain =
-      radio_enabled ? (0.65f * cfg.radio_volume * cfg.bus_mix[static_cast<size_t>(audio::Bus::kMusic)]) : 0.0f;
-  engine_->set_music_gain(music_gain);
+  engine_->set_music_gain(radio_enabled ? cfg.radio_volume : 0.0f);
 }
 
 void Fh2LiveAudioAdapter::set_snapshot_mode(shift::games::fh2::Fh2AudioSnapshotMode mode) {
@@ -188,6 +188,7 @@ void Fh2LiveAudioAdapter::detach() {
     host_->set_external_renderer(nullptr, nullptr);
     host_->set_pcm_tap(nullptr, nullptr);
     host_->set_radio_pcm_observer({});
+    host_->set_radio_vo_observer({});
   }
   generic_tap_enabled_.store(false, std::memory_order_release);
   if (engine_) engine_->shutdown(), engine_.reset();
@@ -269,28 +270,11 @@ void apply_fh2_frame_audio_mix(Fh2LiveAudioAdapter& adapter, const AudioConfig& 
     adapter.set_snapshot_mode(p.snapshot_mode);
     adapter.set_biome_hint(eff_biome);
     adapter.sync_rewind_tape_cue(eff_rewind, p.rewind_step_seq);
-    const float base_eng = cfg.bus_mix[static_cast<size_t>(audio::Bus::kEngine)];
-    const float eng_g = (eff_rewind >= 2 || p.snapshot_mode == Snap::kLoading || p.snapshot_mode == Snap::kUiInterior)
-                            ? 0.0f
-                            : (p.snapshot_mode == Snap::kUiExterior ? (0.08f * base_eng) : base_eng);
-    const float sfx_g = 0.25f * (cfg.bus_mix[static_cast<size_t>(audio::Bus::kTyres)] +
-                                 cfg.bus_mix[static_cast<size_t>(audio::Bus::kWind)] +
-                                 cfg.bus_mix[static_cast<size_t>(audio::Bus::kAmbience)] +
-                                 cfg.bus_mix[static_cast<size_t>(audio::Bus::kOtherCars)]);
-    const bool ui_snap = (p.snapshot_mode == Snap::kUiInterior || p.snapshot_mode == Snap::kUiExterior);
-    const bool allow_festival_music = ui_snap || (eff_biome == Biome::kFestival);
-    const float music_bus = cfg.bus_mix[static_cast<size_t>(audio::Bus::kMusic)];
-    const float music_g = (!p.radio_off && cfg.radio_on)
-                              ? (0.42f * cfg.radio_volume * music_bus)
-                              : (allow_festival_music ? ((ui_snap ? 0.85f : 0.55f) * music_bus) : 0.0f);
+    adapter.apply_audio_config(cfg);
+    if (p.radio_off) eng->set_music_gain(0.0f);
     eng->set_rewinding(eff_rewind == 1);
     eng->set_race_audio_state(p.race_mode, p.stinger_stage);
-    eng->set_engine_gain(eng_g);
-    eng->set_sfx_gain(sfx_g);
-    eng->set_music_gain(music_g);
-    eng->set_muted(p.host_muted);
-    eng->set_music_duck_gain(p.vo_ducking ? audio::LiveMultiTitleMixer::kVoDuckGainLinear : 1.0f);
-    eng->push_vehicle(v);
+    adapter.push_vehicle(v, p.host_muted, p.vo_ducking);
     return;
   }
   adapter.push_vehicle(v, p.host_muted, p.vo_ducking);

@@ -167,8 +167,6 @@ bool draw_fh2_map_scene(Renderer* renderer, Ui4GpuBridge& bridge, MultiGameUi4Ho
 
   const auto& mstate = ui4_host.fh2_map_state();
   const int sel_idx = std::clamp(mstate.selected_hub_idx, 0, 5);
-  const float pan_u = std::clamp(mstate.pan_u, -0.35f, 0.35f);
-  const float pan_v = std::clamp(mstate.pan_v, -0.35f, 0.35f);
   const int filter_mode = std::clamp(mstate.filter_mode, 0, 2);
 
   static constexpr std::array<const char*, 6> kHubKeys = {
@@ -184,15 +182,7 @@ bool draw_fh2_map_scene(Renderer* renderer, Ui4GpuBridge& bridge, MultiGameUi4Ho
     hub_uv[i] = {std::clamp(hu, 0.02f, 0.98f), std::clamp(hv, 0.02f, 0.98f)};
   }
 
-  const auto mf = fh2_default_map_framing(mstate.zoom, pan_u, pan_v);
-  const float center_u = mf[0];
-  const float center_v = mf[1];
-  const float half_u = mf[2];
-  const float half_v = mf[3];
-  const float vis_u0 = center_u - half_u;
-  const float vis_u1 = center_u + half_u;
-  const float vis_v0 = center_v - half_v;
-  const float vis_v1 = center_v + half_v;
+  const auto [vis_u0, vis_v0, vis_u1, vis_v1] = fh2_map_viewport(mstate.zoom, mstate.pan_u, mstate.pan_v);
 
   auto uv_to_screen = [&](float u, float v) -> std::array<float, 2> {
     const float nu = (u - vis_u0) / std::max(1e-4f, vis_u1 - vis_u0);
@@ -226,14 +216,14 @@ bool draw_fh2_map_scene(Renderer* renderer, Ui4GpuBridge& bridge, MultiGameUi4Ho
   }
 
   // Subtle top/bottom vignette so H_MAP's PlayerBar and ButtonBar stay legible.
-  draw_fh2_map_roads_and_player(out_ui, ctx, vis_u0, vis_v0, vis_u1, vis_v1, fw, fh, sc_val);
+  const auto& profile = retail_bridge ? retail_bridge->full_profile : default_minimap_profile();
+  draw_fh2_map_roads_and_player(out_ui, ctx, vis_u0, vis_v0, vis_u1, vis_v1, fw, fh, sc_val, profile);
   out_ui.fullscreen_band(0.0f, 0.0f, fw, 92.0f * sc_val, ui::rgba(8, 12, 20, 130), ui::rgba(8, 12, 20, 0));
   out_ui.fullscreen_band(0.0f, fh - 96.0f * sc_val, fw, fh, ui::rgba(8, 12, 20, 0), ui::rgba(8, 12, 20, 115));
 
   // GPS route polyline projected through fh2_map_world_to_uv().
   if (ctx.gps_route.size() >= 2u) {
-    const uint32_t glow_col = ui::rgba(24, 212, 255, 120);
-    const uint32_t core_col = ui::rgba(88, 238, 255, 252);
+    const float pixels_per_meter = fw / ((vis_u1 - vis_u0) * 5120.0f);
     for (size_t i = 1; i < ctx.gps_route.size(); ++i) {
       float u0 = 0.0f, v0 = 0.0f, u1 = 0.0f, v1 = 0.0f;
       if (!fh2_map_world_to_uv(ctx.gps_route[i - 1][0], ctx.gps_route[i - 1][1], u0, v0) ||
@@ -246,8 +236,24 @@ bool draw_fh2_map_scene(Renderer* renderer, Ui4GpuBridge& bridge, MultiGameUi4Ho
           (p0[1] < -24.0f && p1[1] < -24.0f) || (p0[1] > fh + 24.0f && p1[1] > fh + 24.0f)) {
         continue;
       }
-      out_ui.line(p0[0], p0[1], p1[0], p1[1], 7.0f * sc_val, glow_col);
-      out_ui.line(p0[0], p0[1], p1[0], p1[1], 3.0f * sc_val, core_col);
+      for (const auto& symbol : profile.route) {
+        const auto c = symbol.color;
+        out_ui.line(p0[0], p0[1], p1[0], p1[1], std::max(1.0f, symbol.width * pixels_per_meter),
+                    ui::rgba(c.r, c.g, c.b, c.a));
+      }
+    }
+    const auto& icon = profile.endpoint;
+    float u = 0.0f, v = 0.0f;
+    const auto& destination = ctx.gps_route.back();
+    if (retail_bridge && retail_bridge->has_icon_sheet_large && icon.valid() &&
+        fh2_map_world_to_uv(destination[0], destination[1], u, v) && u >= vis_u0 && u <= vis_u1 && v >= vis_v0 &&
+        v <= vis_v1) {
+      const auto [x, y] = uv_to_screen(u, v);
+      const float r = 0.5f * icon.size * pixels_per_meter;
+      const auto c = icon.color;
+      out_ui.image(x - r, y - r, x + r, y + r,
+                   map_icon_cell_uv(retail_bridge->icon_sheet_large_uv, icon.cell_x, icon.cell_y),
+                   ui::rgba(c.r, c.g, c.b, c.a));
     }
   }
 
@@ -356,7 +362,7 @@ void Fh2SessionDirector::update_world_map_cursor(GameSession& s, float dt_sec) {
   auto& ms = s.sys.ui4_host.fh2_map_state();
   auto& fu = freeroam_ui_;
   if (!fu.map_cursor.initialized()) {
-    float pu = 0.4210f, pv = 0.3812f;
+    auto [pu, pv] = kFh2MapCenter;
     if (!s.sys.vehicles.empty()) {
       const drive::Vec3 p0 = s.sys.vehicles[0]->position();
       (void)fh2_map_world_to_uv(p0.x, p0.z, pu, pv);
@@ -366,9 +372,9 @@ void Fh2SessionDirector::update_world_map_cursor(GameSession& s, float dt_sec) {
     ms.pan_v = 0.0f;
   }
   MapCursorParams params{};
-  // Retail H_MAP cursor speed and playable landmass bounds.
-  params.pan_speed_u_per_s = 0.2296f;
-  params.pan_speed_v_per_s = 0.2512f;
+  // H_MAP cursor speeds calibrated against the Nice and Montellino hub approaches.
+  params.pan_speed_u_per_s = 0.2526f;
+  params.pan_speed_v_per_s = 0.2529f;
   params.min_u = 0.1029f;
   params.max_u = 0.9270f;
   params.min_v = 0.2129f;
@@ -379,17 +385,10 @@ void Fh2SessionDirector::update_world_map_cursor(GameSession& s, float dt_sec) {
   if (!fu.ft_confirm_open) {
     fu.map_cursor.step(map_stick_x_, map_stick_y_, dt_sec, params);
   }
-  const float eff_zoom = std::clamp((ms.zoom <= 1.01f) ? 1.51f : ms.zoom, 1.0f, 2.6f);
-  const float base_hu = 0.5f / eff_zoom;
-  const float base_hv = base_hu * 0.9375f;
-  const auto vis_uv = fu.map_cursor.update_viewport(1.0f, base_hu, base_hv, params);
-  const float cam_u = 0.5f * (vis_uv[0] + vis_uv[2]);
-  const float cam_v = 0.5f * (vis_uv[1] + vis_uv[3]);
-  ms.pan_u = std::clamp(cam_u - 0.4210f, -0.35f, 0.35f);
-  ms.pan_v = std::clamp(cam_v - 0.3812f, -0.35f, 0.35f);
-
-  const auto mf = fh2_default_map_framing(ms.zoom, ms.pan_u, ms.pan_v);
-  const std::array<float, 4> exact_vis = {mf[0] - mf[2], mf[1] - mf[3], mf[0] + mf[2], mf[1] + mf[3]};
+  const auto [half_u, half_v] = fh2_map_half_size(ms.zoom);
+  const auto vis_uv = fu.map_cursor.update_viewport(half_u, half_v, params);
+  ms.pan_u = fu.map_cursor.cam_u() - kFh2MapCenter[0];
+  ms.pan_v = fu.map_cursor.cam_v() - kFh2MapCenter[1];
   const auto& cat = fh2_session_ ? fh2_session_->catalog() : shift::games::fh2::Fh2Catalog::active_or_canonical();
   struct HubPin {
     std::string name;
@@ -427,7 +426,7 @@ void Fh2SessionDirector::update_world_map_cursor(GameSession& s, float dt_sec) {
   }
   const float fw = float(std::max<uint32_t>(1u, s.fb_w));
   const float fh = float(std::max<uint32_t>(1u, s.fb_h));
-  const auto snap = fu.map_cursor.snap_to_poi(pois, exact_vis, fw, fh, params);
+  const auto snap = fu.map_cursor.snap_to_poi(pois, vis_uv, fw, fh, params);
   fu.map_snapped = snap.snapped;
   fu.map_snapped_is_hub = snap.snapped && snap.poi_id >= 0 && snap.poi_id < int(pins.size());
   if (fu.map_snapped_is_hub) {
@@ -452,9 +451,7 @@ void Fh2SessionDirector::update_world_map_cursor(GameSession& s, float dt_sec) {
 void Fh2SessionDirector::draw_world_map_cursor_and_modals(const GameSession& s, float fw, float fh,
                                                           ui::List& out_ui) const {
   const auto& ms = s.sys.ui4_host.fh2_map_state();
-  const auto mf =
-      fh2_default_map_framing(ms.zoom, std::clamp(ms.pan_u, -0.35f, 0.35f), std::clamp(ms.pan_v, -0.35f, 0.35f));
-  const std::array<float, 4> vis_uv = {mf[0] - mf[2], mf[1] - mf[3], mf[0] + mf[2], mf[1] + mf[3]};
+  const auto vis_uv = fh2_map_viewport(ms.zoom, ms.pan_u, ms.pan_v);
   const Fh2RetailMenuContext mctx = build_retail_menu_ctx(s, s.vfx_time);
   fh2ui::draw_fh2_map_cursor_and_ft_modal(mctx, freeroam_ui_, vis_uv, map_waypoint_active_, fw, fh, out_ui);
 }

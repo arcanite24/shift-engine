@@ -147,25 +147,6 @@ void apply_legacy_wheel_assists(const DrivingAssistsConfig& cfg, const drive::Ve
   }
 }
 
-struct RibbonSampleNode {
-  double rel_s = 0.0;
-  double abs_s = 0.0;
-  SampledPolyline::Eval eval{};
-  double target_v = 95.0;
-  bool visible = false;
-};
-
-std::array<float, 4> evaluate_ribbon_rgba(double speed, const RibbonSampleNode& n, double behind_m, double lookahead,
-                                          SuggestedLineMode mode) {
-  const drive::DrivingLineMode dl_mode =
-      (mode == SuggestedLineMode::kBrakingOnly) ? drive::DrivingLineMode::kBrakingOnly : drive::DrivingLineMode::kFull;
-  const drive::DrivingLineColor col = drive::driving_line_color(n.target_v, speed, dl_mode);
-  const float fade_in = smoothstep_f(static_cast<float>((n.rel_s + behind_m) / 12.0));
-  const float fade_out = smoothstep_f(static_cast<float>((lookahead - n.rel_s) / 35.0));
-  const float alpha = (float(col.a) / 255.0f) * fade_in * fade_out;
-  return {float(col.r) / 255.0f, float(col.g) / 255.0f, float(col.b) / 255.0f, alpha};
-}
-
 }  // namespace
 
 DrivingAssistsConfig DrivingAssistsConfig::assists_preset(std::string_view name) {
@@ -280,70 +261,55 @@ RacingLineMesh build_3d_racing_line_ribbon(const race::IRacingLineProvider& line
   const SampledPolyline poly = SampledPolyline::build(line);
   if (poly.empty()) return mesh;
 
-  const double ds = std::max(0.5, std::isfinite(step_m) ? step_m : 3.0);
-  const double lookahead = std::max(10.0, std::isfinite(lookahead_m) ? lookahead_m : 260.0);
-  constexpr double kBehindM = 10.0;
-  constexpr double kExtraBrakeLookaheadM = 160.0;
-  constexpr double kBrakeDecel = 11.5;
-  constexpr float kHalfWidthM = 0.55f;
-  constexpr float kLiftY = 0.07f;
-
-  const double s_car = poly.project_xz(double(car_pos[0]), double(car_pos[2]));
-  std::vector<RibbonSampleNode> nodes;
-  nodes.reserve(static_cast<size_t>((kBehindM + lookahead + kExtraBrakeLookaheadM) / ds) + 4);
-
-  for (double rel_s = -kBehindM; rel_s <= lookahead + kExtraBrakeLookaheadM + 1e-6; rel_s += ds) {
-    const double raw_s = s_car + rel_s;
-    if (!poly.closed) {
-      if (raw_s < 0.0) continue;
-      if (raw_s > poly.total_length) break;
-    }
-    const double wrapped_s = poly.normalize_s(raw_s);
-    const double kappa = std::fabs(poly.curvature_at(wrapped_s, 10.0));
-    const double v_corner = (kappa > 1e-4) ? std::sqrt(10.5 / kappa) : 95.0;
-    nodes.push_back(RibbonSampleNode{rel_s, raw_s, poly.evaluate(wrapped_s), std::clamp(v_corner, 14.0, 95.0),
-                                     rel_s <= lookahead + 1e-6});
+  drive::RacingLine path;
+  for (const auto& p : poly.pts) {
+    path.x.push_back(float(p.x));
+    path.y.push_back(float(p.y));
+    path.z.push_back(float(p.z));
+    path.dist.push_back(float(p.s));
   }
-  if (nodes.size() < 2) return mesh;
-
-  for (size_t i = nodes.size() - 1; i-- > 0;) {
-    const double seg_ds = std::max(0.1, nodes[i + 1].rel_s - nodes[i].rel_s);
-    const double next_v = nodes[i + 1].target_v;
-    const double brake_v = std::sqrt(next_v * next_v + 2.0 * kBrakeDecel * seg_ds);
-    nodes[i].target_v = std::clamp(std::min(nodes[i].target_v, brake_v), 14.0, 95.0);
+  if (poly.closed && poly.total_length - path.dist.back() > 1e-4) {
+    path.x.push_back(path.x.front());
+    path.y.push_back(path.y.front());
+    path.z.push_back(path.z.front());
+    path.dist.push_back(float(poly.total_length));
   }
+  path.plan_geometry();
 
-  size_t visible_count = 0;
-  while (visible_count < nodes.size() && nodes[visible_count].visible) ++visible_count;
-  if (visible_count < 2) return mesh;
-
-  mesh.vertices.reserve(visible_count * 2);
-  mesh.indices.reserve((visible_count - 1) * 6);
+  drive::BrakingTable braking;
+  braking.decel_mps2.fill(11.5);
+  braking.lateral_mps2.fill(10.5);
+  drive::DrivingLineOptions options;
+  options.behind_m = 10.0;
+  options.ahead_m = std::max(10.0, std::isfinite(lookahead_m) ? lookahead_m : 260.0);
+  options.brake_lookahead_m = 160.0;
+  options.sample_step_m = std::max(0.5, std::isfinite(step_m) ? step_m : 3.0);
+  options.loop_length_m = poly.closed ? poly.total_length : 0.0;
+  options.max_speed_mps = 120.0;
+  options.safety_factor = 1.0;
+  options.exit_accel_mps2 = 0.0;
+  options.color_smooth_sigma_m = 0.0;
+  constexpr float kHalfWidth = 0.55f;
+  constexpr float kLift = 0.07f;
   const double speed = std::max(0.0, std::isfinite(car_speed_mps) ? car_speed_mps : 0.0);
-  std::vector<float> node_alpha(visible_count, 0.0f);
-
-  for (size_t i = 0; i < visible_count; ++i) {
-    const auto& n = nodes[i];
-    double gy = n.eval.y;
-    if (sample_ground_y) {
-      double sampled = gy;
-      if (sample_ground_y(n.eval.x, n.eval.z, sampled) && std::isfinite(sampled)) gy = sampled;
+  std::vector<drive::DrivingLineSample> samples;
+  drive::build_driving_line(path, braking, poly.project_xz(car_pos[0], car_pos[2]), speed,
+                            static_cast<drive::DrivingLineMode>(mode), samples, options);
+  mesh.vertices.reserve(samples.size() * 2);
+  for (size_t i = 0; i < samples.size(); ++i) {
+    const auto& sample = samples[i];
+    const auto color = sample.color;
+    const std::array<float, 4> rgba = {color.r / 255.0f, color.g / 255.0f, color.b / 255.0f, color.a / 255.0f};
+    for (const float edge : {-kHalfWidth, kHalfWidth}) {
+      const float x = sample.x + sample.right_x * edge;
+      const float z = sample.z + sample.right_z * edge;
+      double y = sample.y;
+      double ground_y = y;
+      if (sample_ground_y && sample_ground_y(x, z, ground_y) && std::isfinite(ground_y)) y = ground_y;
+      mesh.vertices.push_back({{x, float(y) + kLift, z}, rgba});
     }
-    const float y = static_cast<float>(gy) + kLiftY;
-    const auto rgba = evaluate_ribbon_rgba(speed, n, kBehindM, lookahead, mode);
-    node_alpha[i] = rgba[3];
-
-    const float rx = static_cast<float>(n.eval.tz) * kHalfWidthM;
-    const float rz = static_cast<float>(-n.eval.tx) * kHalfWidthM;
-    const float cx = static_cast<float>(n.eval.x);
-    const float cz = static_cast<float>(n.eval.z);
-    mesh.vertices.push_back(RacingLineVertex{{cx - rx, y, cz - rz}, rgba});
-    mesh.vertices.push_back(RacingLineVertex{{cx + rx, y, cz + rz}, rgba});
-  }
-
-  for (size_t i = 0; i + 1 < visible_count; ++i) {
-    if (mode == SuggestedLineMode::kBrakingOnly && node_alpha[i] <= 1e-4f && node_alpha[i + 1] <= 1e-4f) continue;
-    const uint32_t base = static_cast<uint32_t>(i * 2);
+    if (i == 0 || (mode == SuggestedLineMode::kBrakingOnly && color.a == 0 && samples[i - 1].color.a == 0)) continue;
+    const uint32_t base = uint32_t((i - 1) * 2);
     mesh.indices.insert(mesh.indices.end(), {base, base + 1, base + 3, base, base + 3, base + 2});
   }
   return mesh;

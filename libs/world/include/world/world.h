@@ -11,13 +11,7 @@
 // frame's z, as FORMAT-CARS's model-to-body pose does), so the body is
 // placed in it by a rotation. The z negation happens once, here.
 //
-// Ours, not the spec's: the surface classes (by mesh object name, then
-// material name), the LOD choice (the lowest LOD of each object family among
-// the gathered models; props by distance), leaving out the geometry the
-// main view does not draw near the car (TERR_CUBE models of the reflection
-// views, the distant UberLOD and middle-distance terrain, occluders), and
-// the streaming radii. The surface classes stand in for COLLISION.md's
-// surfaces.
+// Local driving meshes exclude reflection-only models, distant terrain and occluders.
 #pragma once
 #include <array>
 #include <cstdint>
@@ -279,12 +273,17 @@ ResolvedMaterialSlots resolve_effect_material(
     const TrackMaterialSettings& track_settings = {},
     uint32_t albedo_tex_id = 0);
 
-// Staggered night streetlamp / festival / outpost glow sprite (SPEC-SKY-AND-TOD §6.3).
 struct WorldGlow {
   std::array<float, 3> position{};  // game frame
   std::array<float, 3> color{1.0f, 0.78f, 0.42f};
   float radius = 1.6f;
   float threshold = 0.35f;          // switches on when SwitchOnLights >= threshold
+  struct Point {
+    std::array<float, 3> color{};
+    float radius = 0.0f;
+    float intensity = 1.0f;
+    bool streetlamp = false;
+  } point;  // zero radius keeps legacy sprite-derived lighting
 };
 
 struct Mesh {

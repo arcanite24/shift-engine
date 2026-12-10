@@ -1,4 +1,5 @@
 #include "audio/audio_host_internal.h"
+#include "audio/snapshot_routing.h"
 
 #include <algorithm>
 #include <cmath>
@@ -503,14 +504,13 @@ void AudioHost::update_vehicle(const audio::VehicleAudioState& st, bool in_race,
   if (countdown_active) {
     const auto& gdsp = engine_.global_dsp();
     const double start_s = double(gdsp.countdown_start_s);
-    const double end_s = double(std::max(gdsp.countdown_end_s, gdsp.countdown_start_s + 0.1f));
     if (eff_countdown_seq_s >= 0.0f) {
-      countdown_dsp_in_window = double(eff_countdown_seq_s) >= start_s && double(eff_countdown_seq_s) <= end_s;
+      countdown_dsp_in_window = audio::countdown_dsp_active(gdsp, eff_countdown_seq_s);
     } else {
       if (!last_countdown_active_) countdown_t0_ = std::chrono::steady_clock::now();
       const double elapsed_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - countdown_t0_).count();
       const double seq_s = start_s + elapsed_s;
-      countdown_dsp_in_window = (seq_s >= start_s && seq_s <= end_s);
+      countdown_dsp_in_window = audio::countdown_dsp_active(gdsp, seq_s);
     }
   }
 

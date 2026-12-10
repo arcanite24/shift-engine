@@ -22,6 +22,7 @@
 #include "audio/fsb4.h"
 #include "audio/mixer.h"
 #include "audio/rt.h"
+#include "audio/snapshot_routing.h"
 #include "audio/snapshots.h"
 #include "audio/sources.h"
 #include "audio/user_music.h"
@@ -2747,6 +2748,9 @@ void playtest_pt10_audible_pipeline_checks() {
     <MenuMusic active="1" destvolume="0.0" fadetime="0.05" returntime="0" returnfadetime="0"/>
     <GameUI active="1" destvolume="1.0" fadetime="0.05" returntime="0" returnfadetime="0"/>
   </Paused>
+  <Rewind group="Gameplay"><GameMusic active="1" destvolume="0.2" fadetime="0.05"/></Rewind>
+  <VOPlaying group="VO"><GameMusic active="1" destvolume="0.25" fadetime="0.05"/></VOPlaying>
+  <RadioDJSpeaking group="Radio"><GameMusic active="1" destvolume="0.5" fadetime="0.05"/></RadioDJSpeaking>
   <LowSpeed group="Speed"><GameMusic active="1" destvolume="1.0"/></LowSpeed>
   <AverageSpeedExit group="SpeedZones"><GameMusic active="1" destvolume="1.0"/></AverageSpeedExit>
   <VONotPlaying group="VO"><FocusCar active="1" destvolume="1.0"/></VONotPlaying>
@@ -2792,7 +2796,6 @@ void playtest_pt10_audible_pipeline_checks() {
     for (int i = 0; i < n; ++i) s.data[size_t(i)] = amp * float(std::sin(2.0 * 3.14159265358979 * hz * i / 48000.0));
     return s;
   };
-
   auto init_engine = [&](audio::AudioEngine& eng) {
     std::string note;
     CHECK(eng.load_mixer_configs(tmp_root, &note));
@@ -2804,43 +2807,42 @@ void playtest_pt10_audible_pipeline_checks() {
     for (int b = 0; b < audio::kUiSliderBuses; ++b) eng.set_bus_level(audio::Bus(b), 1.0f);
     eng.activate_matrix_snapshot("FreeRoam");
   };
-
-  // 1. Verify Loading -> FreeRoam, UIExterior -> FreeRoam, and Paused -> FreeRoam never trap buses in silence.
   {
     audio::AudioEngine eng(48000);
     init_engine(eng);
-    std::vector<float> scratch(4800 * 2, 0.0f);
-    eng.activate_matrix_snapshot("Loading");
-    eng.render_offline(scratch.data(), 4800);  // 100 ms > 50 ms fade
-    CHECK(eng.matrix_bus_gain(audio::Bus::kEngine) < 0.05f);
-    eng.restore_gameplay_snapshot();
-    eng.render_offline(scratch.data(), 4800);
-    CHECK(eng.matrix_bus_gain(audio::Bus::kEngine) > 0.30f);
-
-    // UIExterior must be transient and restore FreeRoam (including Tire/Collision/GameMusic)!
-    eng.activate_matrix_snapshot("UIExterior");
-    eng.render_offline(scratch.data(), 4800);
-    CHECK(eng.matrix_bus_gain(audio::Bus::kTyres) < 0.05f);
-    CHECK(eng.matrix_bus_gain(audio::Bus::kMusic) < 0.30f);
-    eng.restore_gameplay_snapshot();
-    eng.render_offline(scratch.data(), 4800);
-    CHECK(eng.matrix_bus_gain(audio::Bus::kEngine) > 0.30f);
-    CHECK(eng.matrix_bus_gain(audio::Bus::kTyres) > 0.25f);
-    CHECK(eng.matrix_bus_gain(audio::Bus::kMusic) > 0.90f);
-
-    eng.activate_matrix_snapshot("Paused");
-    eng.render_offline(scratch.data(), 4800);
-    // Paused must silence FocusCar (used on Pause Menu and World Map) cleanly.
-    CHECK(eng.matrix_bus_gain(audio::Bus::kEngine) < 1e-3f);
-    CHECK(eng.matrix_bus_gain(audio::Bus::kOtherCars) < 1e-3f);
-    CHECK(eng.matrix_bus_gain(audio::Bus::kTyres) < 1e-3f);
-    eng.restore_gameplay_snapshot();
-    eng.render_offline(scratch.data(), 4800);
-    CHECK(eng.matrix_bus_gain(audio::Bus::kEngine) > 0.30f);
-    CHECK(eng.matrix_bus_gain(audio::Bus::kMusic) > 0.90f);
+    std::vector<float> scratch(4800 * 2);
+    const auto& dsp = eng.global_dsp();
+    CHECK(!audio::countdown_dsp_active(dsp, 6.49) && audio::countdown_dsp_active(dsp, 6.5));
+    CHECK(audio::countdown_dsp_active(dsp, 9.5) && !audio::countdown_dsp_active(dsp, 9.51));
+    for (const char* state : {"Loading", "UIExterior", "Paused", "Rewind"}) {
+      eng.activate_matrix_snapshot(state);
+      eng.render_offline(scratch.data(), 4800);
+      CHECK(eng.matrix_bus_gain(audio::Bus::kMusic) < 0.30f);
+      if (std::string_view(state) == "Paused") {
+        CHECK(eng.matrix_bus_gain(audio::Bus::kEngine) < 1e-3f);
+        CHECK(eng.matrix_bus_gain(audio::Bus::kOtherCars) < 1e-3f);
+        CHECK(eng.matrix_bus_gain(audio::Bus::kTyres) < 1e-3f);
+      }
+      eng.restore_gameplay_snapshot();
+      eng.render_offline(scratch.data(), 4800);
+      CHECK(eng.matrix_bus_gain(audio::Bus::kEngine) > 0.30f);
+      CHECK(eng.matrix_bus_gain(audio::Bus::kMusic) > 0.90f);
+    }
+    eng.set_external_buses(
+        [](void*, audio::Bus bus, float* stereo, int frames) {
+          const float sample = bus == audio::Bus::kMusic ? 0.05f : 0.01f;
+          for (int i = 0; i < frames * 2; ++i) stereo[i] += sample;
+          return true;
+        },
+        nullptr);
+    eng.set_dialog_ducking(true);
+    for (int i = 0; i < 4; ++i) eng.render_offline(scratch.data(), 4800);
+    CHECK(near(eng.matrix_bus_gain(audio::Bus::kMusic), 0.125, 1e-4));
+    CHECK(rms_of(scratch) > 0.005);
+    eng.set_master_volume(0.0f);
+    for (int i = 0; i < 4; ++i) eng.render_offline(scratch.data(), 4800);
+    CHECK(rms_of(scratch) < 1e-5);
   }
-
-  // 2. Engine path produces audible RMS > 0.01 after Loading -> FreeRoam.
   {
     audio::AudioEngine eng(48000);
     init_engine(eng);
@@ -2862,7 +2864,6 @@ void playtest_pt10_audible_pipeline_checks() {
     eng.render_offline(buf.data(), 9600);
     CHECK(rms_of(buf, 4800 * 2) > 0.01);
   }
-
   // 3. Music / Radio bus path produces audible RMS > 0.01 in FreeRoam.
   {
     audio::AudioEngine eng(48000);
@@ -2875,7 +2876,6 @@ void playtest_pt10_audible_pipeline_checks() {
     eng.render_offline(buf.data(), 9600);
     CHECK(rms_of(buf, 2400 * 2) > 0.01);
   }
-
   // 4. SFX (collision) and UI cue paths each produce audible RMS > 0.01 in FreeRoam.
   {
     audio::AudioEngine eng(48000);

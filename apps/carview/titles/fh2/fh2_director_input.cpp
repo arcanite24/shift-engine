@@ -110,9 +110,8 @@ bool handle_fh2_map_sdl_pad(GameSession& s, const SDL_Event& ev, float& stick_x,
   }
   if (ev.type == SDL_EVENT_GAMEPAD_AXIS_MOTION) {
     const float v = std::clamp(float(ev.gaxis.value) / 32767.0f, -1.0f, 1.0f);
-    const float shaped = (std::fabs(v) <= 0.20f) ? 0.0f : v;
     if (ev.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTX || ev.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTY) {
-      (ev.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTX ? stick_x : stick_y) = shaped;
+      (ev.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTX ? stick_x : stick_y) = v;
       return true;
     }
   }
@@ -202,7 +201,6 @@ void Fh2SessionDirector::on_sdl_event(GameSession& s, const SDL_Event& ev, bool 
 
 void Fh2SessionDirector::on_interactive_actions(GameSession& s, const MultiGameControlActions& actions,
                                                 bool overlay_open, float dt_sec) {
-  if (radio_toast_timer_ > 0.0f) radio_toast_timer_ = std::max(0.0f, radio_toast_timer_ - dt_sec);
   const double fdt = std::max(0.0, double(dt_sec));
   freeroam_ui_.perk_flash_timer_s = std::max(0.0, freeroam_ui_.perk_flash_timer_s - fdt);
   freeroam_ui_.saving_toast_timer_s = std::max(0.0, freeroam_ui_.saving_toast_timer_s - fdt);
@@ -303,20 +301,9 @@ void apply_shell_tab_click(GameSession& s, int tab_index) {
 bool compute_map_click_world(const GameSession& s, float mx_px, float my_px, int px_w, int px_h, double& wx,
                              double& wz) {
   const auto& ms = s.sys.ui4_host.fh2_map_state();
-  const float zoom = std::clamp(ms.zoom, 1.0f, 2.6f);
-  const float half_u = 0.5f / zoom;
-  const float half_v = 0.5f / zoom;
-  float hu = 0.5f;
-  float hv = 0.5f;
-  const char* sel_hub = MultiGameUi4Host::fh2_map_hub_name(ms.selected_hub_idx);
-  std::array<float, 3> hpos{};
-  if (sel_hub && world::try_hub_spawn_for_name(sel_hub, hpos)) {
-    (void)fh2_map_world_to_uv(double(hpos[0]), double(hpos[2]), hu, hv);
-  }
-  const float cu = std::clamp(0.5f + ms.pan_u + (zoom > 1.05f ? (hu - 0.5f) * 0.65f : 0.0f), half_u, 1.0f - half_u);
-  const float cv = std::clamp(0.5f + ms.pan_v + (zoom > 1.05f ? (hv - 0.5f) * 0.65f : 0.0f), half_v, 1.0f - half_v);
-  const float click_u = (cu - half_u) + std::clamp(mx_px / float(px_w), 0.0f, 1.0f) * (2.0f * half_u);
-  const float click_v = (cv - half_v) + std::clamp(my_px / float(px_h), 0.0f, 1.0f) * (2.0f * half_v);
+  const auto [u0, v0, u1, v1] = fh2_map_viewport(ms.zoom, ms.pan_u, ms.pan_v);
+  const float click_u = std::lerp(u0, u1, std::clamp(mx_px / float(px_w), 0.0f, 1.0f));
+  const float click_v = std::lerp(v0, v1, std::clamp(my_px / float(px_h), 0.0f, 1.0f));
   return fh2_map_uv_to_world(click_u, click_v, wx, wz);
 }
 
@@ -417,8 +404,12 @@ void Fh2SessionDirector::handle_title_pointer(GameSession& s, float mx_px, float
   }
 }
 
-void Fh2SessionDirector::on_radio_changed(GameSession& /*s*/, std::string_view label) {
-  trigger_radio_toast(label);
+void Fh2SessionDirector::update_radio_hud(GameSession& s, std::string_view label, bool eligible, float dt_sec) {
+  if (eligible) radio_hud_.load_delays(s.vfs);
+  const bool in_race = race_ui_flow_.phase == Fh2RaceFlowPhase::kRacing || h2h_.active() || showdown_.active ||
+                       showcase_dir_.active() ||
+                       (s.sys.racing_line && s.sys.director.phase() == race::RacePhase::kRacing);
+  radio_hud_.update(label, eligible, in_race, dt_sec);
 }
 
 void Fh2SessionDirector::commit_starter_selection(GameSession& s, const shift::games::fh2::Fh2FlowActions& flow_act) {

@@ -249,12 +249,10 @@ void GameSession::push_frame_vfx(const std::array<float, 3>& cam_eye, float sim_
   skid_sys.build_geometry(asphalt_skids, rut_skids);
   particle_sys.build_sprites(cam_eye, alpha_sprites, add_sprites);
   frame_checkpoints.clear();
-  gps_ribbon_tris.clear();
-  title->push_title_vfx(*this, cam_eye, sim_time_s, alpha_sprites, add_sprites, frame_checkpoints, gps_ribbon_tris);
+  title->push_title_vfx(*this, cam_eye, sim_time_s, alpha_sprites, add_sprites, frame_checkpoints);
 
   sys.gpu_host.set_vfx(asphalt_skids, rut_skids, alpha_sprites, add_sprites, particle_sys.used_textures());
   sys.gpu_host.set_checkpoints(frame_checkpoints);
-  sys.gpu_host.set_gps_ribbon(gps_ribbon_tris);
 
   debris_tris.clear();
   if (smash_world_loaded && !showroom_mode) smash_world.build_debris_mesh(debris_tris);
@@ -290,41 +288,19 @@ void GameSession::push_frame_vfx(const std::array<float, 3>& cam_eye, float sim_
   sys.gpu_host.set_debris_mesh(debris_tris);
 
   racing_line_verts.clear();
-  if (!showroom_mode && !sys.photo_mode.active() && sys.racing_line &&
-      sys.director.phase() != race::RacePhase::kCountdown &&
-      sys.assists_cfg.suggested_line != SuggestedLineMode::kOff && !sys.vehicles.empty()) {
-    const drive::Vec3 p = sys.vehicles[0]->position();
-    const auto sampler = [&](double x, double z, double& out_y) -> bool {
-      return backend->collision().sample_height(x, z, out_y);
-    };
-    const RacingLineMesh rl = build_3d_racing_line_ribbon(*sys.racing_line, {float(p.x), float(p.y), float(p.z)},
-                                                          std::max(std::fabs(sys.vehicles[0]->speed()), 34.0),
-                                                          sys.assists_cfg.suggested_line, sampler, 260.0, 3.0);
-    const size_t node_count = rl.vertices.size() / 2u;
-    std::vector<float> node_arc_s(node_count, 0.0f);
-    for (size_t k = 1; k < node_count; ++k) {
-      const auto& l0 = rl.vertices[(k - 1u) * 2u].pos;
-      const auto& r0 = rl.vertices[(k - 1u) * 2u + 1u].pos;
-      const auto& l1 = rl.vertices[k * 2u].pos;
-      const auto& r1 = rl.vertices[k * 2u + 1u].pos;
-      node_arc_s[k] = node_arc_s[k - 1u] + std::hypot(0.5f * (l1[0] + r1[0]) - 0.5f * (l0[0] + r0[0]),
-                                                      std::hypot(0.5f * (l1[1] + r1[1]) - 0.5f * (l0[1] + r0[1]),
-                                                                 0.5f * (l1[2] + r1[2]) - 0.5f * (l0[2] + r0[2])));
-    }
-    racing_line_verts.reserve(rl.indices.size());
-    for (uint32_t idx : rl.indices) {
-      if (idx >= rl.vertices.size()) continue;
-      const auto& rv = rl.vertices[idx];
-      const size_t node_i = size_t(idx / 2u);
-      world::SkidVertex sv{};
-      sv.pos = rv.pos;
-      sv.normal = {0.0f, 1.0f, 0.0f};
-      sv.uv = {(idx & 1u) ? 1.0f : -1.0f, (node_i < node_arc_s.size()) ? node_arc_s[node_i] : 0.0f};
-      for (int c = 0; c < 4; ++c) sv.rgba[c] = uint8_t(std::clamp(rv.rgba[c] * 255.0f, 0.0f, 255.0f));
-      racing_line_verts.push_back(sv);
-    }
+  gps_ribbon_tris.clear();
+  const bool chevrons = title->use_vertex_color_driving_line();
+  const auto phase = sys.director.phase();
+  if (!showroom_mode && !sys.photo_mode.active() && !sys.vehicles.empty() && phase != race::RacePhase::kCountdown &&
+      (!chevrons || !sys.racing_line || phase == race::RacePhase::kRacing)) {
+    const auto* racer = sys.racing_line ? sys.director.racer(0) : nullptr;
+    title->driving_line_overlay().build(sys.racing_line, racer ? racer->lap_distance_m : 0.0, title->driving_line_gps(),
+                                        *sys.vehicles[0], sys.ground, vfx_time,
+                                        static_cast<drive::DrivingLineMode>(sys.assists_cfg.suggested_line), chevrons,
+                                        chevrons ? gps_ribbon_tris : racing_line_verts);
   }
   sys.gpu_host.set_racing_line(racing_line_verts);
+  sys.gpu_host.set_gps_ribbon(gps_ribbon_tris);
 }
 
 HudModeOverlay GameSession::build_mode_overlay(bool capture_clean_photo) const {

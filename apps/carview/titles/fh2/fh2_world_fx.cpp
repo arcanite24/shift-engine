@@ -184,62 +184,31 @@ freeroam::SkillInput build_fh2_skill_input(const drive::Vehicle& player,
                                            const std::vector<OpenWorldNearMissActor>& road_actors,
                                            const std::vector<const drive::Vehicle*>& opponents, double sim_time,
                                            double max_car_impact_ms, bool smash_world_loaded,
-                                           const std::vector<world::SmashEvent>& smash_events, bool has_extra_life) {
-  freeroam::SkillInput in{};
-  in.dt = drive::Vehicle::kStep;
-  in.time = sim_time;
+                                           const std::vector<world::SmashEvent>& smash_events, bool has_extra_life,
+                                           DrivingSkillSampling& sampling, double near_miss_distance) {
+  auto in = sample_driving_skill_motion(player, sampling, sim_time);
   in.has_extra_life = has_extra_life;
-  const drive::Vec3 pos = player.position();
-  const drive::Vec3 vel = player.velocity();
-  const drive::Vec3 fwd = drive::rotate(player.orientation(), {0.0, 0.0, 1.0});
-  const drive::Vec3 rgt = drive::rotate(player.orientation(), {1.0, 0.0, 0.0});
-  in.forward_speed_ms = vel.x * fwd.x + vel.z * fwd.z;
-  in.lateral_speed_ms = vel.x * rgt.x + vel.z * rgt.z;
-  in.speed_ms = std::max(std::fabs(player.speed()), std::hypot(vel.x, vel.z));
-  in.yaw_rate = player.angular_velocity().y;
-  in.handbrake = player.shaped_input().handbrake;
-  in.wheels_on_ground = 0;
-  for (int wi = 0; wi < drive::kWheels; ++wi) {
-    const auto& w = player.wheels()[size_t(wi)];
-    if (!w.contact) continue;
-    ++in.wheels_on_ground;
-    const double tr = std::max(0.25, player.params().tyre_radius[size_t(wi)]);
-    in.wheel_spin = std::max(in.wheel_spin, std::fabs(w.omega) * tr - std::fabs(in.forward_speed_ms));
-  }
-  static thread_local const drive::Vehicle* s_last_veh = nullptr;
-  static thread_local uint64_t s_last_imp_cnt = 0;
-  const auto& imp = player.last_body_impact();
-  if (s_last_veh != &player) {
-    s_last_veh = &player;
-    s_last_imp_cnt = imp.count;
-  } else if (imp.count != s_last_imp_cnt) {
-    s_last_imp_cnt = imp.count;
-    in.world_impact_ms = imp.speed;
-  }
   in.car_impact_ms = max_car_impact_ms;
-
-  const double phw = 0.5 * player.params().size.x, phl = 0.5 * player.params().size.z;
-  auto check_other = [&](const drive::Vec3& opos, double ofx, double ofz, double ospd, double ohw, double ohl) {
-    const drive::Vec3 d = opos - pos;
-    if (std::fabs(d.y) > 2.8) return;
-    const double lat = std::fabs(d.x * rgt.x + d.z * rgt.z);
-    const double lon = d.x * fwd.x + d.z * fwd.z;
-    const double gap = std::hypot(std::max(0.0, lat - (phw + ohw)), std::max(0.0, std::fabs(lon) - (phl + ohl)));
-    in.nearest_car_dist = std::min(in.nearest_car_dist, gap);
-    if (ospd >= 15.0 && (fwd.x * ofx + fwd.z * ofz) >= 0.65 && lon >= 2.5 && lon <= 18.0 && lat <= 2.6) {
-      in.draft_factor = std::max(in.draft_factor, std::clamp(1.0 - (lon - 2.5) / 18.0, 0.2, 1.0));
-    }
-  };
   for (const auto& a : road_actors) {
-    check_other(a.position, std::sin(a.heading_rad), std::cos(a.heading_rad), a.speed_mps, a.half_extents.x,
-                a.half_extents.z);
+    const auto sample = sample_driving_skill_actor(player, a.position, std::sin(a.heading_rad), std::cos(a.heading_rad),
+                                                   a.speed_mps, a.half_extents.x, a.half_extents.z);
+    in.nearest_car_dist = std::min(in.nearest_car_dist, sample.gap_m);
+    in.draft_factor = std::max(in.draft_factor, sample.draft_factor);
   }
+  const double traffic_gap =
+      sampling.traffic_near_miss_gap(in.nearest_car_dist, near_miss_distance > 0.0 ? near_miss_distance : 4.0);
+  // Race rivals contribute drafting and contact-based trading paint. Near misses use road traffic.
+  constexpr double kTradingPaintImpactMps = 0.4;  // Shared SkillTracker contact threshold.
   for (const drive::Vehicle* opp : opponents) {
     if (!opp || opp == &player) continue;
     const drive::Vec3 ofwd = drive::rotate(opp->orientation(), {0.0, 0.0, 1.0});
     const double ospd = std::max(std::fabs(opp->speed()), std::hypot(opp->velocity().x, opp->velocity().z));
-    check_other(opp->position(), ofwd.x, ofwd.z, ospd, 0.5 * opp->params().size.x, 0.5 * opp->params().size.z);
+    const auto sample = sample_driving_skill_actor(player, opp->position(), ofwd.x, ofwd.z, ospd,
+                                                   0.5 * opp->params().size.x, 0.5 * opp->params().size.z);
+    in.nearest_car_dist = std::min(in.nearest_car_dist, sample.gap_m);
+    in.draft_factor = std::max(in.draft_factor, sample.draft_factor);
   }
+  if (max_car_impact_ms < kTradingPaintImpactMps) in.nearest_car_dist = traffic_gap;
   if (smash_world_loaded && !smash_events.empty()) {
     in.smashed_object = true;
     int sc = 0;
@@ -259,15 +228,13 @@ freeroam::SkillInput build_fh2_skill_input(const drive::Vehicle& player,
 
 }  // namespace
 
-Fh2SkillStepSummary step_fh2_road_and_skills(std::vector<std::unique_ptr<drive::Vehicle>>& vehicles, size_t total_cars,
-                                             OpenWorldTrafficHost* traffic_host, Fh2HeadToHeadDuel& fh2_h2h,
-                                             freeroam::SkillTracker& fh2_skill_chain, const drive::Ground& ground,
-                                             double sim_time, double tod_sec, bool traffic_suppressed,
-                                             bool reset_ghost_active, bool smash_world_loaded,
-                                             const std::vector<world::SmashEvent>& smash_events,
-                                             const std::vector<drive::CarContactEvent>& car_contacts,
-                                             const shift::games::fh2::Fh2OpenWorldSession* fh2_session,
-                                             bool skill_song_active, world::ParticleSystem& particle_sys) {
+Fh2SkillStepSummary step_fh2_road_and_skills(
+    std::vector<std::unique_ptr<drive::Vehicle>>& vehicles, size_t total_cars, OpenWorldTrafficHost* traffic_host,
+    Fh2HeadToHeadDuel& fh2_h2h, freeroam::SkillTracker& fh2_skill_chain, const drive::Ground& ground, double sim_time,
+    double tod_sec, bool traffic_suppressed, bool reset_ghost_active, bool smash_world_loaded,
+    const std::vector<world::SmashEvent>& smash_events, const std::vector<drive::CarContactEvent>& car_contacts,
+    const shift::games::fh2::Fh2OpenWorldSession* fh2_session, bool skill_song_active,
+    world::ParticleSystem& particle_sys, DrivingSkillSampling* sampling, double near_miss_distance) {
   thread_local std::vector<drive::Vehicle*> ai_ptrs;
   thread_local std::vector<const drive::Vehicle*> opp_const_ptrs;
   thread_local std::vector<OpenWorldNearMissActor> road_actors;
@@ -310,8 +277,9 @@ Fh2SkillStepSummary step_fh2_road_and_skills(std::vector<std::unique_ptr<drive::
             float(std::max(4.0, fcol.closing_speed_mps)), true);
       }
     }
-    if (!traffic_suppressed) traffic_host->collect_near_miss_actors(road_actors);
+    if (sampling && !traffic_suppressed) traffic_host->collect_near_miss_actors(road_actors);
   }
+  if (!sampling) return {};
   for (const auto& ce : car_contacts) {
     if (ce.vehicle_a == 0u || ce.vehicle_b == 0u) max_car_impact_ms = std::max(max_car_impact_ms, ce.relative_speed_ms);
   }
@@ -325,7 +293,7 @@ Fh2SkillStepSummary step_fh2_road_and_skills(std::vector<std::unique_ptr<drive::
 
   const freeroam::SkillInput in =
       build_fh2_skill_input(*vehicles[0], road_actors, opp_const_ptrs, sim_time, max_car_impact_ms, smash_world_loaded,
-                            smash_events, fh2_perks_has_extra_life(fh2_session));
+                            smash_events, fh2_perks_has_extra_life(fh2_session), *sampling, near_miss_distance);
   const auto events = fh2_skill_chain.step(in);
 
   Fh2SkillStepSummary sum{};
@@ -347,93 +315,6 @@ Fh2SkillStepSummary step_fh2_road_and_skills(std::vector<std::unique_ptr<drive::
     }
   }
   return sum;
-}
-
-void build_fh2_gps_ribbon_mesh(const std::vector<Fh2GpsPathSample>& samples, const world::ICollisionWorld& col,
-                               double near_m, double far_m, float time_sec, std::vector<world::SkidVertex>& out_tris) {
-  if (samples.size() < 2u || far_m <= near_m + 1.0) return;
-
-  constexpr double kStepM = 3.8;
-  constexpr double kHalfWidthM = 1.15;
-  constexpr double kArrowLenM = 2.45;
-  constexpr double kLiftY = 0.14;
-  constexpr float kBaseR = 0.18f;
-  constexpr float kBaseG = 0.94f;
-  constexpr float kBaseB = 0.24f;
-  constexpr float kBaseA = 0.86f;
-
-  auto smoothstep01 = [](float t) -> float {
-    const float c = std::clamp(t, 0.0f, 1.0f);
-    return c * c * (3.0f - 2.0f * c);
-  };
-  auto to_u8 = [](float v) -> uint8_t { return static_cast<uint8_t>(std::clamp(v * 255.0f, 0.0f, 255.0f)); };
-  double track_y = samples.front().y;
-  {
-    double h0 = track_y;
-    if (col.sample_height(samples.front().x, samples.front().z, h0) && std::isfinite(h0)) track_y = h0;
-  }
-  auto safe_y = [&](double x, double z) -> float {
-    double hy = track_y;
-    if (col.sample_height(x, z, hy) && std::isfinite(hy)) {
-      if (std::fabs(hy - track_y) <= 4.5) return float(hy + kLiftY);
-      return float(std::clamp(hy, track_y - 2.5, track_y + 2.5) + kLiftY);
-    }
-    return float(track_y + kLiftY);
-  };
-
-  const double eff_far = std::min(far_m, samples.back().s_m - kArrowLenM);
-  if (eff_far <= near_m + 1.0) return;
-
-  size_t si = 0u;
-  for (double s = near_m; s <= eff_far; s += kStepM) {
-    while (si + 2u < samples.size() && samples[si + 1u].s_m < s) ++si;
-    const auto& a = samples[si];
-    const auto& b = samples[si + 1u];
-    const double seg = std::max(1e-4, b.s_m - a.s_m);
-    const double u = std::clamp((s - a.s_m) / seg, 0.0, 1.0);
-    const double px = a.x + (b.x - a.x) * u;
-    const double pz = a.z + (b.z - a.z) * u;
-    {
-      double cy = track_y;
-      if (col.sample_height(px, pz, cy) && std::isfinite(cy) && std::fabs(cy - track_y) <= 4.5) track_y = cy;
-    }
-    double tx = a.tx + (b.tx - a.tx) * u;
-    double tz = a.tz + (b.tz - a.tz) * u;
-    const double tl = std::hypot(tx, tz);
-    if (tl > 1e-5) {
-      tx /= tl;
-      tz /= tl;
-    } else {
-      tx = 0.0;
-      tz = 1.0;
-    }
-    const auto rgt = traffic::right_of(tx, tz);
-    const double rx = rgt[0] * kHalfWidthM;
-    const double rz = rgt[1] * kHalfWidthM;
-
-    const float fade_near = smoothstep01(float((s - near_m + 2.5) / 5.5));
-    const float fade_far = smoothstep01(float((eff_far - s) / 28.0));
-    const float pulse = 0.92f + 0.08f * std::sin(float(s) * 0.45f - time_sec * 5.0f);
-    const std::array<uint8_t, 4> col_u8{to_u8(kBaseR * pulse), to_u8(kBaseG * pulse), to_u8(kBaseB * pulse),
-                                        to_u8(kBaseA * fade_near * fade_far)};
-
-    const double tip_x = px + tx * kArrowLenM;
-    const double tip_z = pz + tz * kArrowLenM;
-    const double base_lx = px - rx;
-    const double base_lz = pz - rz;
-    const double base_rx = px + rx;
-    const double base_rz = pz + rz;
-
-    world::SkidVertex v_tip{
-        {float(tip_x), safe_y(tip_x, tip_z), float(tip_z)}, {0.0f, 1.0f, 0.0f}, {0.5f, 1.0f}, col_u8};
-    world::SkidVertex v_l{
-        {float(base_lx), safe_y(base_lx, base_lz), float(base_lz)}, {0.0f, 1.0f, 0.0f}, {0.0f, 0.0f}, col_u8};
-    world::SkidVertex v_r{
-        {float(base_rx), safe_y(base_rx, base_rz), float(base_rz)}, {0.0f, 1.0f, 0.0f}, {1.0f, 0.0f}, col_u8};
-    out_tris.push_back(v_l);
-    out_tris.push_back(v_r);
-    out_tris.push_back(v_tip);
-  }
 }
 
 void append_fh2_checkpoint_smoke_flares(const std::vector<CheckpointArchGpuPose>& checkpoints,

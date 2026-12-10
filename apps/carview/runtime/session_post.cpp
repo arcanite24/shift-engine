@@ -121,8 +121,7 @@ void apply_tod_post_settings(const DriveConfig& cfg, const world::TodSystem& tod
     ps.exp_keys[k] = keys[k];
     ps.exp_ev[k] = std::clamp(evs[k] + ps.exposure, ev_min, ev_max) - ps.exposure;
   }
-  const float tau = std::max(pcfg.tonemap_delay * 10.0f, 0.05f);
-  ps.adapt_alpha = cfg.headless ? 1.0f : (dt_sec <= 0.0f ? 0.0f : float(1.0 - std::exp(-double(dt_sec) / double(tau))));
+  ps.adapt_alpha = cfg.headless ? 1.0f : pcfg.adaptation_alpha(dt_sec);
 }
 
 void apply_circuit_post_settings(const DriveConfig& cfg, const world::SkyLightingSample& sky_sample,

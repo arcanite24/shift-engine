@@ -528,6 +528,16 @@ def _discover_wavs(directory: Path, recursive: bool = True) -> dict[str, Path]:
     return {p.relative_to(directory).with_suffix("").as_posix(): p for p in sorted(it) if p.is_file()}
 
 
+def audio_overlap_windows(
+    oracle_start: float, oracle_duration: float, shift_start: float, shift_duration: float,
+) -> tuple[tuple[float, float], tuple[float, float]] | None:
+    start = max(0.0, oracle_start, shift_start)
+    end = min(oracle_start + oracle_duration, shift_start + shift_duration)
+    if end - start < 0.25:
+        return None
+    return (start - oracle_start, end - oracle_start), (start - shift_start, end - shift_start)
+
+
 def compare_audio_pair(
     oracle_wav: Path,
     shift_wav: Path,
@@ -535,10 +545,14 @@ def compare_audio_pair(
     strict_sample_rate: bool = False,
     max_lufs_delta_db: float = 1.5,
     *,
+    oracle_window_s: tuple[float, float] | None = None,
     shift_window_s: tuple[float, float] | None = None,
 ) -> dict[str, Any]:
     sr_o, sa = read_wav_multichannel(oracle_wav)
     sr_s, sb = read_wav_multichannel(shift_wav)
+    if oracle_window_s is not None:
+        start, end = oracle_window_s
+        sa = sa[round(start * sr_o):round(end * sr_o)]
     if shift_window_s is not None:
         start, end = shift_window_s
         sb = sb[round(start * sr_s):round(end * sr_s)]
@@ -687,6 +701,16 @@ def run_self_test() -> int:
         write_wav_multichannel(w16, sr, stereo, bit_depth=16)
         write_wav_multichannel(w24, sr, stereo, bit_depth=24)
         write_wav_multichannel(w32, sr, stereo, bit_depth=32, ieee_float=True)
+
+        assert audio_overlap_windows(0.0, 1.0, 0.25, 1.0) == ((0.25, 1.0), (0.0, 0.75))
+        assert audio_overlap_windows(0.0, 1.0, -0.25, 1.0) == ((0.0, 0.75), (0.25, 1.0))
+        assert audio_overlap_windows(0.0, 1.0, 1.0, 1.0) is None
+        late = tmp / "late.wav"
+        silence = np.zeros_like(stereo[:sr // 10])
+        write_wav_multichannel(late, sr, np.concatenate((silence, silence, stereo)), bit_depth=16)
+        windows = audio_overlap_windows(0.0, dur, -0.1, dur + 0.2)
+        aligned = compare_audio_pair(w16, late, oracle_window_s=windows[0], shift_window_s=windows[1])
+        assert aligned["onset_delta_ms"] >= 90.0, aligned
 
         m24 = compare_audio_pair(w16, w24, "pcm24")
         m32 = compare_audio_pair(w16, w32, "float32")

@@ -87,6 +87,7 @@ bool SceneHost::load_and_upload_car(const shift::vfs::VirtualFileSystem& vfs,
     return false;
   }
   out_stats = bundle.stats;
+  if (primary_) store_vfs_car_paint(this, cars_.size(), std::move(bundle.paint));
   return register_car_bakes(std::move(bundle.car), std::move(bundle.wheel), std::move(bundle.tyre),
                             std::move(bundle.tyre_textures), std::move(bundle.shared), std::move(bundle.stats),
                             bundle.body_lift_y, out_asset_index, error);

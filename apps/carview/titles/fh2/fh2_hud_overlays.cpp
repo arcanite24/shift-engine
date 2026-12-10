@@ -293,9 +293,7 @@ void populate_fh2_hud_toasts(const HudModeOverlay& mo, Fh2RetailHudInput& hin) {
   hin.fast_travel_title = mo.fast_travel_title;
   hin.fast_travel_detail = mo.fast_travel_detail;
   hin.fast_travel_alpha = mo.fast_travel_alpha;
-  hin.show_radio_toast = mo.show_radio_toast;
-  hin.radio_station = mo.radio_station;
-  hin.radio_track = mo.radio_track;
+  hin.radio = &mo.radio;
   hin.radio_toast_alpha = mo.radio_toast_alpha;
 }
 

@@ -707,18 +707,4 @@ bool Fh2SessionDirector::prepare_citadel_championship_grid(GameSession& s) {
   return true;
 }
 
-void Fh2SessionDirector::trigger_radio_toast(std::string_view label) {
-  if (label.empty()) return;
-  radio_toast_station_ = std::string(label);
-  radio_toast_track_.clear();
-  for (std::string_view sep : {" - ", " | ", ": "}) {
-    if (const size_t pos = label.find(sep); pos != std::string_view::npos) {
-      radio_toast_station_ = std::string(label.substr(0, pos));
-      radio_toast_track_ = std::string(label.substr(pos + sep.size()));
-      break;
-    }
-  }
-  radio_toast_timer_ = 3.5f;
-}
-
 }  // namespace carview
