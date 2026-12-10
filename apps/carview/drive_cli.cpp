@@ -78,6 +78,8 @@ void drive_usage() {
       "           --menu-png file.png --map-png prefix (the pause map and the minimap at the end)\n"
       "  ray tracing: --rt off|hybrid|pt|photo-pt --rt-bounces 1..4 --rt-spp 1..16 --rt-denoise|--no-rt-denoise\n"
       "  graphics api: --backend auto|vulkan|metal|dx12 --list-backends\n"
+      "           --gpu <name> (or --adapter): preferred GPU, case-insensitive substring\n"
+      "           (e.g. --gpu \"GTX 570\"); SHIFT_GPU env var is the fallback\n"
       "  multi-game: --game fh1|fh2|fm3|fm4|demo_arcade (--title/--game-dir/--state-root) --list-games\n"
       "           --tu <zip|stfs|dir> --disc2 <dir|iso> --dlc-dir <dir> --tod morning|noon|afternoon|dusk|night\n"
       "           --sim-steering --showcase <index|name> --mode <...|showcase>\n"
@@ -489,6 +491,9 @@ bool DriveConfig::parse(int argc, char** argv, int& exit_code) {
         return false;
       }
       graphics_backend = (parsed == shift::rhi::BackendKind::D3D12) ? "dx12" : shift::rhi::backend_kind_name(parsed);
+    }
+    else if (a == "--gpu" || a == "--adapter") {
+      graphics_gpu = next();
     }
     else if (a == "--list-backends") {
       list_backends = true;

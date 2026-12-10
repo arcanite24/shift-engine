@@ -417,6 +417,17 @@ void load_synced_settings(launcher::LauncherUiState& st) {
       }
     }
   }
+  {
+    const std::string gpu = launcher::load_graphics_gpu_setting(st.paths.settings_file);
+    const auto choices = launcher::available_gpu_choices();
+    st.selected_gpu = 0;
+    for (int i = 0; i < int(choices.size()); ++i) {
+      if (gpu == choices[size_t(i)].id) {
+        st.selected_gpu = i;
+        break;
+      }
+    }
+  }
   st.save_profiles = launcher::scan_save_profiles(st.paths);
   if (st.selected_save_profile >= int(st.save_profiles.size())) {
     st.selected_save_profile = std::max(0, int(st.save_profiles.size()) - 1);
@@ -535,6 +546,13 @@ bool launch_carview(const launcher::LauncherUiState& st, std::string& notice, bo
     if (!backends.empty()) {
       const auto& choice = backends[size_t(std::clamp(st.selected_backend, 0, int(backends.size()) - 1))];
       lopts.backend = choice.id;
+    }
+  }
+  {
+    const auto gpus = launcher::available_gpu_choices();
+    if (!gpus.empty()) {
+      const auto& choice = gpus[size_t(std::clamp(st.selected_gpu, 0, int(gpus.size()) - 1))];
+      lopts.gpu = choice.id;
     }
   }
   {
@@ -1029,6 +1047,15 @@ int main(int argc, char** argv) {
         launcher::save_graphics_backend_setting(state.paths.settings_file, choice.id);
         record_sync_mtimes();
         state.banner_notice = std::string("Graphics backend set to ") + choice.label + ".";
+      }
+    } else if (id.rfind("gpu:", 0) == 0) {
+      const auto gpus = launcher::available_gpu_choices();
+      if (!gpus.empty()) {
+        state.selected_gpu = std::clamp(std::atoi(id.c_str() + 4), 0, int(gpus.size()) - 1);
+        const auto& choice = gpus[size_t(state.selected_gpu)];
+        launcher::save_graphics_gpu_setting(state.paths.settings_file, choice.id);
+        record_sync_mtimes();
+        state.banner_notice = std::string("GPU set to ") + choice.label + ".";
       }
     } else if (id.rfind("game_career:", 0) == 0) {
       const std::string gid = id.substr(12);

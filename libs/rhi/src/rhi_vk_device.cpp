@@ -841,7 +841,7 @@ bool VkDeviceImpl::create_instance(const DeviceDesc& desc, std::string& error) {
   return true;
 }
 
-bool VkDeviceImpl::pick_physical_device(const DeviceDesc&, std::string& error) {
+bool VkDeviceImpl::pick_physical_device(const DeviceDesc& desc, std::string& error) {
   uint32_t count = 0;
   vkEnumeratePhysicalDevices(instance_, &count, nullptr);
   if (count == 0) {
@@ -851,11 +851,24 @@ bool VkDeviceImpl::pick_physical_device(const DeviceDesc&, std::string& error) {
   std::vector<VkPhysicalDevice> devices(count);
   vkEnumeratePhysicalDevices(instance_, &count, devices.data());
 
+  // When desc.preferred_adapter is set, only a device whose name contains
+  // it (case-insensitive) is accepted; there is no silent fallback to a
+  // different GPU in that case.
+  auto name_matches = [&desc](const char* device_name) {
+    if (desc.preferred_adapter.empty()) return true;
+    std::string hay = device_name ? device_name : "";
+    std::string ndl = desc.preferred_adapter;
+    for (char& c : hay) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    for (char& c : ndl) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return hay.find(ndl) != std::string::npos;
+  };
+
   int best_score = -1;
   for (VkPhysicalDevice candidate : devices) {
     VkPhysicalDeviceProperties props{};
     vkGetPhysicalDeviceProperties(candidate, &props);
     if (props.apiVersion < VK_API_VERSION_1_3) continue;
+    if (!name_matches(props.deviceName)) continue;
 
     VkPhysicalDeviceVulkan13Features f13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
     VkPhysicalDeviceFeatures2 f2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
@@ -891,7 +904,12 @@ bool VkDeviceImpl::pick_physical_device(const DeviceDesc&, std::string& error) {
   }
 
   if (!physical_) {
-    error = "no Vulkan 1.3 device with dynamicRendering and synchronization2 found";
+    if (!desc.preferred_adapter.empty()) {
+      error = "no Vulkan 1.3 device matching '" + desc.preferred_adapter +
+              "' with dynamicRendering and synchronization2 found";
+    } else {
+      error = "no Vulkan 1.3 device with dynamicRendering and synchronization2 found";
+    }
     return false;
   }
 

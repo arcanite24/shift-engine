@@ -23,6 +23,12 @@ namespace shift::rhi {
 // -----------------------------------------------------------------------------
 struct DeviceDesc {
   BackendKind backend = BackendKind::Auto;
+  // Preferred adapter, matched as a case-insensitive substring of the
+  // adapter name (e.g. "GTX 570", "RX 5700 XT"). Empty means automatic:
+  // the backend picks its preferred (usually fastest) adapter. When set
+  // and no adapter matches, device creation fails instead of silently
+  // running on a different GPU.
+  std::string preferred_adapter;
   bool enable_validation = false;
   bool enable_ray_tracing = true;
   bool enable_bindless = true;

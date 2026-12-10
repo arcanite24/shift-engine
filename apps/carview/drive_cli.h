@@ -179,6 +179,7 @@ struct DriveConfig {
   TouchControls touch_controls;
   std::string android_gpu_driver = "auto";
   std::string graphics_backend = "auto";
+  std::string graphics_gpu;  // --gpu <name>: preferred adapter (case-insensitive substring); empty = auto
   int display_brightness = 60;  // 0..100 (Main/Gamma * 100, default 60)
   bool display_brightness_explicit = false;
   bool subtitles_enabled = false;  // Main/Subtitles (default DISABLE when UI/audio languages match)

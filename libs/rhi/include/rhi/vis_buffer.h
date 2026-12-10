@@ -102,6 +102,11 @@ class VisBufferPipeline {
   TextureViewHandle vis_view() const noexcept { return vis_view_; }
   TextureViewHandle depth_view() const noexcept { return depth_view_; }
 
+  // Direct handle accessors for the cull's indirect draw data (probe use).
+  BufferHandle draw_command_buffer() const noexcept { return draw_cmd_buf_; }
+  BufferHandle visible_draw_buffer() const noexcept { return visible_draw_buf_; }
+  BufferHandle tile_list_buffer() const noexcept { return tile_list_buf_; }
+
  private:
   Device& device_;
   ClusteredLightSystem lights_;

@@ -87,6 +87,10 @@ enum class BackendKind : uint8_t {
   Vulkan = 1,
   Metal = 2,
   D3D12 = 3,
+  // DirectX 11, Feature Level 11_0. Target for pre-DX12 hardware (Fermi
+  // GTX 570): no mesh shaders, no ray tracing, no bindless beyond 128 SRV
+  // slots per stage, no indirect-count draws.
+  D3D11 = 4,
 };
 
 const char* backend_kind_name(BackendKind kind) noexcept;

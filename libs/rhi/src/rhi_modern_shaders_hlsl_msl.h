@@ -24,6 +24,11 @@ inline ShaderModuleDesc make_shader(BackendKind backend,
   } else if (backend == BackendKind::D3D12) {
     sm.dxil = std::span<const uint8_t>(
         reinterpret_cast<const uint8_t*>(hlsl.data()), hlsl.size());
+  } else if (backend == BackendKind::D3D11) {
+    // D3D11 consumes the same HLSL source text as D3D12 (carried in the dxil
+    // span); the D3D11 backend compiles it with D3DCompile to SM 5.0 DXBC.
+    sm.dxil = std::span<const uint8_t>(
+        reinterpret_cast<const uint8_t*>(hlsl.data()), hlsl.size());
   } else if (backend == BackendKind::Metal) {
     sm.msl = std::span<const uint8_t>(
         reinterpret_cast<const uint8_t*>(msl.data()), msl.size());
