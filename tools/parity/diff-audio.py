@@ -534,9 +534,14 @@ def compare_audio_pair(
     probe_name: str | None = None,
     strict_sample_rate: bool = False,
     max_lufs_delta_db: float = 1.5,
+    *,
+    shift_window_s: tuple[float, float] | None = None,
 ) -> dict[str, Any]:
     sr_o, sa = read_wav_multichannel(oracle_wav)
     sr_s, sb = read_wav_multichannel(shift_wav)
+    if shift_window_s is not None:
+        start, end = shift_window_s
+        sb = sb[round(start * sr_s):round(end * sr_s)]
 
     resampled_from = None
     if sr_o != sr_s:
@@ -823,6 +828,35 @@ def run_self_test() -> int:
     return 0
 
 
+def write_audio_report(out_path: Path, game: str, probes: list[dict[str, Any]], capture_source: str) -> dict[str, Any]:
+    score_pct = round(sum(p["score_pct"] for p in probes) / len(probes), 2)
+    report = {
+        "game": game,
+        "status": "measured",
+        "capture_source": capture_source,
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "probes_compared": len(probes),
+        "max_lufs_delta_db": round(max(p["lufs_delta_db"] for p in probes), 3),
+        "min_envelope_corr": round(min(p["envelope_corr"] for p in probes), 4),
+        "max_oct_band_delta_db": round(max(p["max_oct_band_delta_db"] for p in probes), 3),
+        "max_centroid_rel_err_pct": round(max(p["centroid_rel_err_pct"] for p in probes), 2),
+        "passed": all(p["passed"] for p in probes) and score_pct >= 90.0,
+        "score_pct": score_pct,
+        "probes": probes,
+    }
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = tempfile.NamedTemporaryFile(dir=out_path.parent, delete=False, mode="w", encoding="utf-8")
+    tmp_path = Path(tmp.name)
+    try:
+        with tmp:
+            json.dump(report, tmp, indent=2)
+            tmp.write("\n")
+        tmp_path.replace(out_path)
+    finally:
+        tmp_path.unlink(missing_ok=True)
+    return report
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="SPVA Pillar 6 Audio, BS.1770-4 LUFS & Stereo Parity Diff.")
     parser.add_argument("--self-test", action="store_true", help="Run synthetic & negative-control self-tests")
@@ -832,7 +866,7 @@ def main() -> None:
     parser.add_argument("--strict-sample-rate", action="store_true", help="Fail instead of resampling if sr_o != sr_s")
     parser.add_argument(
         "--capture-source",
-        default="live_sdl_tap",
+        default="offline",
         choices=("live_sdl_tap", "offline"),
         help="Record whether Shift WAVs came from the unified live SDL callback tap or offline render",
     )
@@ -859,32 +893,13 @@ def main() -> None:
         print(f"[diff-audio] VALIDATION ERROR: {exc}", file=sys.stderr)
         sys.exit(2)
 
-    score_pct = round(sum(p["score_pct"] for p in probes) / len(probes), 2)
-    max_lufs_d = round(max(p["lufs_delta_db"] for p in probes), 3)
-    min_env_corr = round(min(p["envelope_corr"] for p in probes), 4)
-    max_oct_d = round(max(p["max_oct_band_delta_db"] for p in probes), 3)
-    max_centroid_err = round(max(p["centroid_rel_err_pct"] for p in probes), 2)
-    report = {
-        "game": args.game,
-        "status": "measured",
-        "capture_source": args.capture_source,
-        "generated_at": datetime.now(timezone.utc).isoformat(),
-        "probes_compared": len(probes),
-        "max_lufs_delta_db": max_lufs_d,
-        "min_envelope_corr": min_env_corr,
-        "max_oct_band_delta_db": max_oct_d,
-        "max_centroid_rel_err_pct": max_centroid_err,
-        "passed": all(p["passed"] for p in probes) and score_pct >= 90.0,
-        "score_pct": score_pct,
-        "probes": probes,
-    }
     out_path = ROOT / "parity" / args.game / "audio_parity.json"
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    report = write_audio_report(out_path, args.game, probes, args.capture_source)
     print(
-        f"[diff-audio] {args.game}: {len(probes)} probes, max LUFS delta={max_lufs_d:.2f} dB, "
-        f"min_env={min_env_corr:.3f}, max_oct={max_oct_d:.2f} dB, centroid_err={max_centroid_err:.1f}% "
-        f"-> {score_pct:.2f}% (passed={report['passed']})"
+        f"[diff-audio] {args.game}: {len(probes)} probes, max LUFS delta={report['max_lufs_delta_db']:.2f} dB, "
+        f"min_env={report['min_envelope_corr']:.3f}, max_oct={report['max_oct_band_delta_db']:.2f} dB, "
+        f"centroid_err={report['max_centroid_rel_err_pct']:.1f}% "
+        f"-> {report['score_pct']:.2f}% (passed={report['passed']})"
     )
 
 

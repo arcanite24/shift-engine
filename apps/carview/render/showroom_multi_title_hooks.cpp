@@ -4,19 +4,9 @@
 
 #include <algorithm>
 #include <array>
-#include <cmath>
-#include <cstring>
 #include <vector>
 
 namespace carview {
-namespace {
-
-int8_t pack_snorm8(float v) {
-  const float c = std::clamp(v, -1.0f, 1.0f);
-  return int8_t(std::clamp(int(std::lround(c * 127.0f)), -127, 127));
-}
-
-}  // namespace
 
 bool Showroom::reload_car(const std::filesystem::path& bake_dir, const std::string& car, const ShowroomOptions& options,
                           std::string& error) {
@@ -136,29 +126,9 @@ void Showroom::set_external_spectator_mesh(std::span<const world::SpectatorVerte
     return;
   }
   const size_t max_v = size_t(spectator_buf_.cap / sizeof(WorldVertex));
-  const size_t n = std::min(verts.size(), max_v);
-  auto* dst = static_cast<WorldVertex*>(spectator_buf_.data());
-  for (size_t i = 0; i < n; ++i) {
-    const auto& sv = verts[i];
-    WorldVertex& wv = dst[i];
-    std::memset(&wv, 0, sizeof(wv));
-    wv.position[0] = float(double(sv.pos[0]) - world_origin_[0]);
-    wv.position[1] = sv.pos[1];
-    wv.position[2] = float(double(sv.pos[2]) - world_origin_[2]);
-    wv.normal[0] = pack_snorm8(sv.normal[0]);
-    wv.normal[1] = pack_snorm8(sv.normal[1]);
-    wv.normal[2] = pack_snorm8(sv.normal[2]);
-    wv.normal[3] = 0;
-    wv.uv0[0] = sv.uv[0];
-    wv.uv0[1] = sv.uv[1];
-    wv.uv1[0] = sv.uv[0];
-    wv.uv1[1] = sv.uv[1];
-    wv.colour[0] = sv.rgba[0];
-    wv.colour[1] = sv.rgba[1];
-    wv.colour[2] = sv.rgba[2];
-    wv.colour[3] = sv.rgba[3];
-  }
-  spectator_count_ = uint32_t(n);
+  spectator_count_ = uint32_t(std::min(verts.size(), max_v) / 3u * 3u);
+  world::pack_spectator_world_verts(verts.data(), spectator_buf_.data(), spectator_count_, world_origin_[0],
+                                    world_origin_[1]);
   ++spectator_buf_.ver;
 }
 

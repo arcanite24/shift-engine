@@ -3648,7 +3648,7 @@ void AnimatedWorldSystem::build_spectator_mesh(double eye_x, double eye_y, doubl
     if (pool_n == 0) continue;
 
     auto& cl_ground_cache = state_->crowd_ground_cache[ci];
-    if (cl.count > 0 && cl_ground_cache.size() != size_t(cl.count)) {
+    if (cl.spacing != 0.0f && cl.count > 0 && cl_ground_cache.size() != size_t(cl.count)) {
       cl_ground_cache.assign(size_t(cl.count), CachedSpectatorGround{});
     }
 
@@ -3709,8 +3709,8 @@ void AnimatedWorldSystem::build_spectator_mesh(double eye_x, double eye_y, doubl
       }
       prev_along = along;
 
-      // Non-negative perpendicular offset pushes slightly back behind barrier rails, never into them.
-      const float perp = r1 * 0.26f;
+      const bool authored = cl.spacing == 0.0f;
+      const float perp = authored ? 0.0f : r1 * 0.26f;
       const float px = cl.origin[0] + cl.dir_x * along - cl.face_x * perp;
       const float pz = cl.origin[2] + cl.dir_z * along - cl.face_z * perp;
 
@@ -3720,20 +3720,20 @@ void AnimatedWorldSystem::build_spectator_mesh(double eye_x, double eye_y, doubl
       const double d2 = dx * dx + dz * dz;
       if (d2 > double(max_crowd_dist) * double(max_crowd_dist)) continue;
 
-      // Use cached ground height once probed with a real terrain hit (eliminates per-frame raycasts).
+      // Authored elevations include bleachers, terraces, and other surfaces absent from the ground mesh.
       float py = cl.origin[1] + cl.dir_y * along;
-      auto& gcache = cl_ground_cache[size_t(i)];
-      if (gcache.valid) {
-        if (gcache.culled) continue;
-        py = gcache.y;
-      } else if (ground && new_ground_raycasts < kMaxNewSpectatorRaycastsPerBuild) {
+      auto* gcache = authored ? nullptr : &cl_ground_cache[size_t(i)];
+      if (gcache && gcache->valid) {
+        if (gcache->culled) continue;
+        py = gcache->y;
+      } else if (gcache && ground && new_ground_raycasts < kMaxNewSpectatorRaycastsPerBuild) {
         ++new_ground_raycasts;
         const GroundSample gs = sample_ground_uncached(px, pz, py);
         if (gs.hit) {
-          gcache.valid = true;
-          gcache.y = gs.y;
-          gcache.culled = (gs.blocked || gs.steep || (cl.require_offroad && gs.on_road));
-          if (gcache.culled) continue;
+          gcache->valid = true;
+          gcache->y = gs.y;
+          gcache->culled = (gs.blocked || gs.steep || (cl.require_offroad && gs.on_road));
+          if (gcache->culled) continue;
           py = gs.y;
         }
       }
@@ -3748,7 +3748,7 @@ void AnimatedWorldSystem::build_spectator_mesh(double eye_x, double eye_y, doubl
       const auto diff_off = slot_uv_off(asset.atlas_slot);
       const auto lm_off = slot_uv_off(cl.stage_lit ? SpectatorCatalog::kNightLitSlot : SpectatorCatalog::kNightDimSlot);
 
-      const float yaw = base_yaw + (r2 - 0.5f) * 0.38f;
+      const float yaw = authored ? base_yaw : base_yaw + (r2 - 0.5f) * 0.38f;
       const float cyaw = std::cos(yaw);
       const float syaw = std::sin(yaw);
       // Natural human height variation (~1.68 m to 1.86 m for FH1's ~1.79 m rigs).

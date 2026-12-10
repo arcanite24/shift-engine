@@ -6,6 +6,7 @@
 
 #include "minimap_hud.h"
 #include "render/tod_post_sync.h"
+#include "rhi/meshlet.h"
 #include "shift/core/string_utils.h"
 #include "ui.h"
 #include "ui/ui4_rewind_overlay.h"
@@ -258,10 +259,24 @@ void GameSession::push_frame_vfx(const std::array<float, 3>& cam_eye, float sim_
   debris_tris.clear();
   if (smash_world_loaded && !showroom_mode) smash_world.build_debris_mesh(debris_tris);
   if (anim_world_loaded && !showroom_mode) {
+    world::SpectatorFrustum frustum{};
+    if (const auto* scene = sys.gpu_host.showroom()) {
+      // The frame view-projection expects car space and the world transform maps rebased scenery into it.
+      float clip[16], planes[6][4];
+      motion_math::mat4_mul(scene->frame().view_projection, scene->world_transform(), clip);
+      shift::rhi::extract_frustum_planes(clip, planes);
+      for (size_t i = 0; i < 4u; ++i) {
+        std::copy_n(planes[i], 4u, frustum.planes[i].begin());
+      }
+      std::copy_n(planes[sys.renderer.reverse_z() ? 5 : 4], 4u, frustum.planes[4].begin());
+      frustum.origin_x = scene->world_origin_x();
+      frustum.origin_z = scene->world_origin_z();
+      frustum.active = true;
+    }
     spec_verts.clear();
     spec_shadows.clear();
     anim_world.build_spectator_mesh(cam_eye[0], cam_eye[1], cam_eye[2], sim_time_s, sys.ground, spec_verts,
-                                    &spec_shadows);
+                                    &spec_shadows, &frustum, nullptr);
     sys.gpu_host.set_spectator_mesh(spec_verts, spec_shadows);
     static thread_local std::vector<world::AnimatedPgeoInstance> pgeo_insts;
     pgeo_insts.clear();

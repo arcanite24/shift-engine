@@ -197,7 +197,6 @@ void Fh2LiveAudioAdapter::detach() {
 Fh2LiveAudioAdapter* active_fh2_audio_adapter() {
   return g_active_adapter.load(std::memory_order_acquire);
 }
-
 void configure_vfs_audio_adapter(Fh2LiveAudioAdapter& adapter, VfsAudioHost& audio_host,
                                  const std::filesystem::path& game_root, const std::filesystem::path& sound_dir,
                                  const std::filesystem::path& audio_tap_path, std::string_view game_id,
@@ -217,10 +216,11 @@ void configure_vfs_audio_adapter(Fh2LiveAudioAdapter& adapter, VfsAudioHost& aud
       std::fprintf(stderr, "[%.*s] fh2-live-audio fallback: %s\n", int(badge.size()), badge.data(), note.c_str());
     }
   }
-  if (!audio_tap_path.empty()) {
+  if (audio_tap_path.empty()) return;
+  if (headless && adapter.fh2_active())
     adapter.enable_pcm_tap(audio_tap_path, 90.0, /*include_preroll=*/false);
-    if (!adapter.fh2_active()) adapter.attach_tap_only(&audio_host, audio_tap_path, 90.0);
-  }
+  else
+    adapter.attach_tap_only(&audio_host, audio_tap_path, 90.0);
 }
 
 bool load_vfs_car_engine_audio(Fh2LiveAudioAdapter& adapter, VfsAudioHost& audio_host,

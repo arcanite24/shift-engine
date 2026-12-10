@@ -100,50 +100,16 @@ void collect_kind3_crowds(const fh1::PgeoTile& tile, StreamedPgeoExtras& out) {
                           nlo.find("hub") != std::string::npos || nlo.find("fairground") != std::string::npos);
   const bool name_sit = (nlo.find("sitting") != std::string::npos || nlo.find("_sit") != std::string::npos);
 
-  // Split large crowd tiles into compact rows of up to 12 spectators anchored at real decoded positions.
-  constexpr size_t kChunk = 12u;
-  const size_t n = tile.crowd_chars.size();
-  for (size_t base = 0u; base < n; base += kChunk) {
-    const size_t end = std::min(n, base + kChunk);
-    const size_t cnt = end - base;
-    const auto& c0 = tile.crowd_chars[base];
-    const auto& c1 = tile.crowd_chars[end - 1u];
-    float dx = c1.position[0] - c0.position[0];
-    float dz = c1.position[2] - c0.position[2];
-    const float span = std::hypot(dx, dz);
-    float fx = 0.0f;
-    float fz = 0.0f;
-    bool sitting = name_sit;
-    for (size_t i = base; i < end; ++i) {
-      fx += std::sin(tile.crowd_chars[i].yaw_rad);
-      fz += std::cos(tile.crowd_chars[i].yaw_rad);
-      if (tile.crowd_chars[i].flags == 2u) sitting = true;
-    }
-    const float flen = std::hypot(fx, fz);
-    if (flen > 1e-4f) {
-      fx /= flen;
-      fz /= flen;
-    } else {
-      fx = 0.0f;
-      fz = 1.0f;
-    }
-    if (span > 0.5f) {
-      dx /= span;
-      dz /= span;
-    } else {
-      dx = -fz;
-      dz = fx;
-    }
-    StreamedCrowdSpot sp{};
-    sp.origin = c0.position;
-    sp.dir_x = dx;
-    sp.dir_z = dz;
-    sp.face_x = fx;
-    sp.face_z = fz;
-    sp.count = int(cnt);
-    sp.spacing = (cnt > 1u && span > 0.5f) ? std::clamp(span / float(cnt - 1u), 0.75f, 2.2f) : 1.15f;
-    sp.sitting = sitting;
-    sp.stage_lit = stage_lit;
+  // A zero-spacing cluster preserves the authored position, elevation, and facing of one spectator.
+  StreamedCrowdSpot sp{};
+  sp.count = 1;
+  sp.spacing = 0.0f;
+  sp.stage_lit = stage_lit;
+  for (const auto& spectator : tile.crowd_chars) {
+    sp.origin = spectator.position;
+    sp.face_x = std::sin(spectator.yaw_rad);
+    sp.face_z = std::cos(spectator.yaw_rad);
+    sp.sitting = name_sit || spectator.flags == 2u;
     out.crowd_spots.push_back(sp);
   }
 }
@@ -186,10 +152,10 @@ void collect_kind5_anim(const fh1::PgeoTile& tile, const ResolvePgeoNameFn& reso
 }  // namespace
 
 void publish_streamed_pgeo_extras(StreamedPgeoExtras extras) {
-  const uint64_t next_gen = g_streamed_extras_gen.fetch_add(1u, std::memory_order_acq_rel) + 1u;
-  extras.generation = next_gen;
   std::lock_guard<std::mutex> lock(g_streamed_extras_mu);
+  extras.generation = g_streamed_extras_gen.load(std::memory_order_relaxed) + 1u;
   g_streamed_extras = std::move(extras);
+  g_streamed_extras_gen.store(g_streamed_extras.generation, std::memory_order_release);
 }
 
 uint64_t streamed_pgeo_extras_generation() {
@@ -234,6 +200,7 @@ bool sync_streamed_pgeo_to_anim_state(const void* state_key, const SpectatorCata
                                       std::vector<CrowdCluster>& crowds) {
   const uint64_t cur_gen = streamed_pgeo_extras_generation();
   if (cur_gen == 0u || !state_key) return false;
+  bool removed_crowds = false;
   {
     std::lock_guard<std::mutex> lk(g_sync_mu);
     auto& tr = g_sync_state[state_key];
@@ -245,7 +212,8 @@ bool sync_streamed_pgeo_to_anim_state(const void* state_key, const SpectatorCata
     }
     tr.gen = cur_gen;
     if (pgeo_placements.size() > tr.base_pgeo_count) pgeo_placements.resize(tr.base_pgeo_count);
-    if (crowds.size() > tr.base_crowd_count) crowds.resize(tr.base_crowd_count);
+    removed_crowds = crowds.size() > tr.base_crowd_count;
+    if (removed_crowds) crowds.resize(tr.base_crowd_count);
   }
 
   const StreamedPgeoExtras extras = latest_streamed_pgeo_extras();
@@ -282,13 +250,7 @@ bool sync_streamed_pgeo_to_anim_state(const void* state_key, const SpectatorCata
     pgeo_placements.push_back(std::move(pl));
   }
 
-  bool crowds_changed = !extras.crowd_spots.empty();
-  std::unordered_set<uint64_t> seen_crowd;
-  for (const auto& c : crowds) {
-    seen_crowd.insert(quantize_pos_key(c.origin[0], 0.0f, c.origin[2], 4.0f));
-  }
   for (const auto& cs : extras.crowd_spots) {
-    if (!seen_crowd.insert(quantize_pos_key(cs.origin[0], 0.0f, cs.origin[2], 4.0f)).second) continue;
     CrowdCluster cl{};
     cl.origin = cs.origin;
     cl.dir_x = cs.dir_x;
@@ -301,7 +263,7 @@ bool sync_streamed_pgeo_to_anim_state(const void* state_key, const SpectatorCata
     cl.stage_lit = cs.stage_lit;
     crowds.push_back(std::move(cl));
   }
-  return crowds_changed;
+  return removed_crowds || !extras.crowd_spots.empty();
 }
 
 }  // namespace world

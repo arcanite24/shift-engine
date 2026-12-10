@@ -17,6 +17,7 @@
 
 #include "drive_cli.h"
 #include "fh2_pgeo_billboards.h"
+#include "pgeo_anim_bridge.h"
 #include "render/showroom_vfs_assets.h"
 #include "render/tod_post_sync.h"
 #include "render/world_props_overlay.h"
@@ -94,6 +95,39 @@ world::WorldVisualBatch make_quad_batch(const std::array<float, 3>& origin, floa
   b.aabb_min = {origin[0] - size, origin[1], origin[2] - size};
   b.aabb_max = {origin[0] + size, origin[1] + size * 2.0f, origin[2] + size};
   return b;
+}
+
+void test_pgeo_crowd_preserves_authored_spectators() {
+  fh1::PgeoTile tile{};
+  tile.kind = 3u;
+  tile.name = "crowd_hub";
+  tile.box_min = {10.0f, 3.0f, -19.0f};
+  tile.box_max = {12.0f, 4.0f, -17.0f};
+  tile.crowd_chars = {
+      {{10.0f, 3.0f, -19.0f}, 0.0f, 0u},
+      {{11.0f, 4.0f, -17.0f}, 1.5707963f, 2u},
+      {{12.0f, 3.0f, -19.0f}, 0.0f, 0u},
+  };
+  world::StreamedPgeoExtras extras;
+  world::collect_pgeo_extra_tile(tile, 10.0, -19.0, 125.0, {}, extras);
+  world::publish_streamed_pgeo_extras(std::move(extras));
+  const world::SpectatorCatalog catalog{};
+  std::vector<world::AnimatedWorldPlacement> placements;
+  std::vector<world::CrowdCluster> crowds(1);
+  CHECK(world::sync_streamed_pgeo_to_anim_state(&catalog, catalog, placements, crowds));
+  CHECK(crowds.size() == 4u);
+  if (crowds.size() == 4u) {
+    for (size_t i = 0; i < tile.crowd_chars.size(); ++i) {
+      CHECK(crowds[i + 1u].origin == tile.crowd_chars[i].position);
+      CHECK(crowds[i + 1u].count == 1 && crowds[i + 1u].spacing == 0.0f);
+    }
+    CHECK(crowds[1].crowdclass == "GigCheer01" && crowds[2].crowdclass == "Sit_Idle");
+    CHECK(std::fabs(crowds[2].face_x - 1.0f) < 1e-5f && std::fabs(crowds[2].face_z) < 1e-5f);
+  }
+
+  world::publish_streamed_pgeo_extras({});
+  CHECK(world::sync_streamed_pgeo_to_anim_state(&catalog, catalog, placements, crowds));
+  CHECK(crowds.size() == 1u);
 }
 
 void test_pgeo_billboard_z_negation_and_filters() {
@@ -503,6 +537,7 @@ void test_ocean_horizon_fade_and_vfs_carlights() {
 }  // namespace
 
 int main() {
+  test_pgeo_crowd_preserves_authored_spectators();
   test_pgeo_billboard_z_negation_and_filters();
   test_placed_lod_deduplicator_keeps_trunk_and_canopy();
   test_render_source_foliage_flag_and_bark();

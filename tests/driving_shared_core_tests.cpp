@@ -308,6 +308,33 @@ void test_camera_motion() {
   check_frame(after);
 }
 
+void test_chase_body_coordinates() {
+  auto params = drive::build_car_params_from_rows({});
+  params.centre_of_mass = {0.12, 0.48, -0.34};
+  params.body_box_z = 0.2;
+  const drive::Vec3 body_origin{10.0, 1.5, 20.0};
+  drive::Vehicle vehicle(params);
+  vehicle.reset(body_origin, 0.0);
+
+  carview::DriveCameraController controller;
+  drive::CameraTuning tuning;
+  tuning.chase[0].height = 0.9;
+  tuning.chase[0].height_max = 10.0;
+  tuning.chase[0].radius = -0.15;
+  controller.set_tuning(tuning);
+  const auto frame = controller.update(vehicle, nullptr, 1.0 / 60);
+  CHECK(near(frame.eye[0], body_origin.x + params.centre_of_mass.x));
+  CHECK(near(frame.eye[1], body_origin.y + params.sill_height + params.size.y + 0.9 + 0.35));
+  CHECK(near(frame.eye[2], body_origin.z + params.body_box_z - params.size.z * 0.5 - 2.95 + 0.15));
+
+  tuning.chase[0].height_min = tuning.chase[0].height_max = 1.8;
+  controller.set_tuning(tuning);
+  controller.reset();
+  const auto clamped = controller.update(vehicle, nullptr, 1.0 / 60);
+  const double rear_ground_y = body_origin.y + params.wheel_centres[2].y - params.tyre_radius[2];
+  CHECK(near(clamped.eye[1], rear_ground_y + tuning.chase[0].height_max));
+}
+
 class SlopedGround final : public drive::Ground {
  public:
   bool raycast(const drive::Vec3& origin, const drive::Vec3& direction, double reach, drive::Hit& hit) const override {
@@ -368,6 +395,7 @@ int main() {
   test_native_manual_clutch();
   test_camera_vfs();
   test_camera_motion();
+  test_chase_body_coordinates();
   test_camera_slope_and_views();
   test_catalog_collision_coordinates();
   return failures == 0 ? 0 : 1;

@@ -120,19 +120,17 @@ void SDLCALL VfsAudioHost::sdl_audio_callback(void* userdata, SDL_AudioStream* s
     const int frames = std::min(kChunkFrames, needed_frames);
     auto fmv_fn = self->fmv_audio_fn_.load(std::memory_order_acquire);
     auto ext_fn = self->external_render_fn_.load(std::memory_order_acquire);
-    auto tap_fn = self->pcm_tap_fn_.load(std::memory_order_acquire);
     if (fmv_fn) {
       std::memset(chunk, 0, static_cast<size_t>(frames) * 2u * sizeof(float));
       fmv_fn(self->fmv_audio_ctx_.load(std::memory_order_acquire), chunk, frames);
-      if (tap_fn) tap_fn(self->pcm_tap_ctx_.load(std::memory_order_acquire), chunk, static_cast<size_t>(frames));
     } else if (self->gameplay_audio_suppressed_.load(std::memory_order_acquire)) {
       std::memset(chunk, 0, static_cast<size_t>(frames) * 2u * sizeof(float));
-      if (tap_fn) tap_fn(self->pcm_tap_ctx_.load(std::memory_order_acquire), chunk, static_cast<size_t>(frames));
     } else if (!(ext_fn && ext_fn(self->external_render_ctx_.load(std::memory_order_acquire), chunk,
                                   static_cast<size_t>(frames)))) {
       self->mixer_.render_interleaved_f32(chunk, static_cast<size_t>(frames));
-      if (tap_fn) tap_fn(self->pcm_tap_ctx_.load(std::memory_order_acquire), chunk, static_cast<size_t>(frames));
     }
+    const auto tap_fn = self->pcm_tap_fn_.load(std::memory_order_acquire);
+    if (tap_fn) tap_fn(self->pcm_tap_ctx_.load(std::memory_order_acquire), chunk, static_cast<size_t>(frames));
     SDL_PutAudioStreamData(stream, chunk, frames * kFrameBytes);
     bytes_remaining -= frames * kFrameBytes;
   }

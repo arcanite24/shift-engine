@@ -525,6 +525,7 @@ def drive_live_process(
     out_dir.mkdir(parents=True, exist_ok=True)
     log_path = out_dir / f"{label}_stdout.log"
     wav_path = out_dir / f"{label}_audio.wav"
+    wav_path.unlink(missing_ok=True)
     res_wh = (int(timeline.get("resolution", [1280, 720])[0]), int(timeline.get("resolution", [1280, 720])[1]))
     duration_s = float(timeline["duration_s"])
     audio_s = float(timeline.get("audio_capture_s", max(2.0, duration_s - 2.0)))
@@ -686,6 +687,15 @@ def drive_live_process(
                 wasapi_proc.wait(timeout=max(5.0, audio_s + 4.0))
             except subprocess.TimeoutExpired:
                 _terminate_proc(wasapi_proc)
+        if label == "shift" and not meta["crashed"]:
+            # SDL flushes the PCM tap only when carview leaves its event loop.
+            tap_end_s = time.perf_counter() - t0
+            if _u32.PostMessageW(ctypes.c_void_p(hwnd_info[0]), 0x0010, 0, 0):  # WM_CLOSE
+                try:
+                    meta["exit_code"] = proc.wait(timeout=15.0)
+                    meta["audio_tap_end_s"] = tap_end_s
+                except subprocess.TimeoutExpired:
+                    meta["audio_tap_error"] = "carview did not exit after WM_CLOSE"
     finally:
         pad_stop.set()
         if pad_thread is not None:
@@ -1185,6 +1195,38 @@ def record_slice_result(game: str, summary: dict[str, Any]) -> Path:
     return out_path
 
 
+def record_live_audio(out_path: Path, game: str, slice_id: str, oracle: dict[str, Any],
+                      shift: dict[str, Any], diff_audio: Any) -> bool:
+    if oracle.get("crashed") or shift.get("crashed") or shift.get("exit_code") != 0:
+        return False
+    if not oracle.get("wav_path") or not shift.get("audio_tap_wav") or "audio_tap_end_s" not in shift:
+        return False
+    oracle_wav, tap_wav = Path(oracle["wav_path"]), Path(shift["audio_tap_wav"])
+    oracle_stats = measure_wav_stats(oracle_wav, diff_audio)
+    tap_stats = measure_wav_stats(tap_wav, diff_audio)
+    if oracle_stats["silent"] or tap_stats["silent"]:
+        return False
+
+    # The callback runs before t=0 and until close. Use the close request as
+    # the approximate end of its PCM clock and keep Oracle's capture window.
+    tap_start_s = shift["audio_tap_end_s"] - tap_stats["duration_s"]
+    start = max(0.0, -tap_start_s)
+    end = min(tap_stats["duration_s"], oracle_stats["duration_s"] - tap_start_s)
+    if end - start < 0.25:
+        return False
+    probe = diff_audio.compare_audio_pair(oracle_wav, tap_wav, probe_name=slice_id, shift_window_s=(start, end))
+    probe["tap_start_relative_to_timeline_s"] = round(tap_start_s, 3)
+    probe["tap_total_duration_s"] = tap_stats["duration_s"]
+    probes = {}
+    if out_path.is_file():
+        prior = json.loads(out_path.read_text(encoding="utf-8"))
+        if prior.get("game") == game and prior.get("capture_source") == "live_sdl_tap":
+            probes = {p["probe"]: p for p in prior["probes"]}
+    probes[slice_id] = probe
+    diff_audio.write_audio_report(out_path, game, [probes[key] for key in sorted(probes)], "live_sdl_tap")
+    return True
+
+
 def prepare_oracle_user_dir(seed: str, dst_dir: Path, seeds_root: Path) -> None:
     dst_dir.mkdir(parents=True, exist_ok=True)
     # Reset only profile/save directories so lavender_shift's Vulkan shader cache stays warm across runs.
@@ -1326,6 +1368,23 @@ def run_self_test() -> int:
         assert any("shift_frame_black" in e for e in summary_bad["hard_fails"]), summary_bad["hard_fails"]
         assert any("shift_audio_silent" in e for e in summary_bad["hard_fails"]), summary_bad["hard_fails"]
 
+        audio_report = tmp / "audio_parity.json"
+        audio_meta = {"exit_code": 0, "wav_path": str(s_wav), "audio_tap_end_s": 1.0}
+        assert not record_live_audio(audio_report, "fh2", "probe", o_meta, audio_meta, diff_audio)
+        audio_meta["audio_tap_wav"] = str(s_silent)
+        assert not record_live_audio(audio_report, "fh2", "probe", o_meta, audio_meta, diff_audio)
+        assert not audio_report.exists()
+        s_tap = tmp / "s_tap.wav"
+        diff_audio.write_wav_multichannel(
+            s_tap, sr, np.concatenate((np.zeros_like(stereo), stereo, np.zeros_like(stereo))), bit_depth=16
+        )
+        audio_meta.update(wav_path=str(s_silent), audio_tap_wav=str(s_tap), audio_tap_end_s=2.0)
+        assert record_live_audio(audio_report, "fh2", "probe", o_meta, audio_meta, diff_audio)
+        assert record_live_audio(audio_report, "fh2", "second_probe", o_meta, audio_meta, diff_audio)
+        assert record_live_audio(audio_report, "fh2", "probe", o_meta, audio_meta, diff_audio)
+        report = json.loads(audio_report.read_text(encoding="utf-8"))
+        assert report["capture_source"] == "live_sdl_tap" and report["probes_compared"] == 2 and report["passed"]
+
         # 4. Relaxed timeline gate MUST NOT bypass strict 1:1 parity floors (Q018 anti-hallucination).
         relaxed_tl = dict(loaded)
         relaxed_tl["gates"] = {
@@ -1368,7 +1427,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--update-dir", type=Path, default=ROOT / ".local" / "truth" / "fh2" / "assets" / "update")
     parser.add_argument("--seeds-dir", type=Path, default=ROOT / ".local" / "truth" / "fh2" / "oracles" / "seeds")
     parser.add_argument("--seed", type=str, default=None, help="Optional seed override (defaults to timeline seed).")
-    parser.add_argument("--record-slice", action="store_true", help="Record result into parity/<game>/live_slices.json.")
+    parser.add_argument("--record-slice", action="store_true", help="Record live slice and SDL audio measurements.")
     parser.add_argument("--self-test", action="store_true", help="Run deterministic unit self-test.")
     parser.add_argument("--no-video", action="store_true", help="Disable continuous MP4 video recording.")
     parser.add_argument("--video-fps", type=int, default=15, help="Video frame rate (default: 15).")
@@ -1388,7 +1447,7 @@ def main(argv: list[str] | None = None) -> int:
     slice_id = str(timeline["slice_id"])
     seed = str(args.seed if args.seed else timeline.get("seed", "fresh"))
     res = timeline.get("resolution", [1280, 720])
-    out_dir = args.out_dir or (ROOT / ".local" / "truth" / game / "reports" / "live_sessions" / slice_id)
+    out_dir = (args.out_dir or (ROOT / ".local" / "truth" / game / "reports" / "live_sessions" / slice_id)).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
 
     diff_visual = _load_sibling_module("_cls_diff_visual", "diff-visual.py")
@@ -1442,6 +1501,7 @@ def main(argv: list[str] | None = None) -> int:
 
         # 2. Run Live Windowed Shift Engine (carview.exe) with identical Local\FH2OraclePad timeline.
         shift_tap_wav = shift_work / "shift_sdl_tap.wav"
+        shift_tap_wav.unlink(missing_ok=True)
         shift_tel_jsonl = shift_work / "shift_telemetry.jsonl"
         skip_intro = bool(timeline.get("skip_intro_movies", True))
         shift_cmd = [
@@ -1496,6 +1556,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.record_slice:
         rec_path = record_slice_result(game, summary)
         print(f"[parity] recorded slice summary -> {rec_path}", flush=True)
+        audio_path = ROOT / "parity" / game / "audio_parity.json"
+        if record_live_audio(audio_path, game, slice_id, oracle_meta, shift_meta, diff_audio):
+            print(f"[parity] recorded SDL audio tap comparison -> {audio_path}", flush=True)
+        else:
+            print("[parity] No completed non-silent Oracle and SDL audio tap pair to record.", flush=True)
 
     print(
         f"[parity] slice={slice_id} verdict=\"{summary['verdict']}\" "

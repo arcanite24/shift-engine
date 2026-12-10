@@ -136,6 +136,7 @@ void DriveCameraController::reset() {
 
 void DriveCameraController::sample_wheels(drive::CameraInput& in, const drive::Vehicle& v,
                                           const drive::Vehicle::Pose& pose, const drive::Ground* ground, double dt) {
+  const auto body_origin = v.position();
   double contacts = 0;
   for (size_t i = 0; i < pose.wheels.size(); ++i) {
     const auto& wheel = pose.wheels[i];
@@ -147,7 +148,7 @@ void DriveCameraController::sample_wheels(drive::CameraInput& in, const drive::V
       in.surface_bump[i] = std::clamp((wheel.compression - previous_compression_[i]) / (60 * dt), -0.25, 0.25);
     }
     if (wheel.contact && ground) {
-      const auto point = pose.pos + drive::rotate(pose.rot, wheel.centre);
+      const auto point = body_origin + drive::rotate(pose.rot, wheel.centre);
       drive::Hit hit;
       if (ground->raycast(point + drive::Vec3{0, 0.25, 0}, {0, -1, 0}, v.params().tyre_radius[i] + 1, hit)) {
         in.surface_bump[i] += drive::eval_surface_bumpiness(hit.tyre, point.x, point.z).height;
@@ -168,7 +169,8 @@ drive::CameraInput DriveCameraController::sample(const drive::Vehicle& v, const 
   const auto forward = drive::rotate(pose.rot, {0, 0, 1});
   const auto right = drive::rotate(pose.rot, {1, 0, 0});
   const auto up = drive::rotate(pose.rot, {0, 1, 0});
-  const drive::Vec3 axes[] = {right, up, forward, pose.pos};
+  // Wheel centres and collision bounds share the body frame's origin.
+  const drive::Vec3 axes[] = {right, up, forward, v.position()};
   for (size_t i = 0; i < 4; ++i) {
     in.car_to_world[i * 4] = axes[i].x;
     in.car_to_world[i * 4 + 1] = axes[i].y;
@@ -221,7 +223,7 @@ void DriveCameraController::step_substep(const drive::Vehicle& v, const drive::G
     drive::CameraCar car;
     const auto& p = v.params();
     car.box_min = {-p.size.x * 0.5, 0, p.body_box_z - p.size.z * 0.5};
-    car.box_max = {p.size.x * 0.5, p.size.y, p.body_box_z + p.size.z * 0.5};
+    car.box_max = {p.size.x * 0.5, p.sill_height + p.size.y, p.body_box_z + p.size.z * 0.5};
     car.com = array(p.centre_of_mass);
     car.steering_wheel = {-0.34, 0.87, 0.37};
     rig_.set_car(car);
