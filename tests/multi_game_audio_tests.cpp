@@ -1,5 +1,3 @@
-// Synthetic unit tests for LiveMultiTitleMixer (FH2-17, FH2-18, FM3-23, FM3-24).
-// 100% synthetic — zero retail disc files, zero SDL/Vulkan dependencies.
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -7,6 +5,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <memory>
 #include <string>
 #include <thread>
@@ -196,16 +195,9 @@ void test_music_resampling_and_vo_ducking() {
   mixer.set_master_volume(1.0f);
   mixer.set_music_volume(0.80f);
 
-  // Engine off (rpm == 0) so we cleanly isolate resampled music & VO ducking envelope.
-  audio::LiveAudioTelemetry tel{};
-  tel.rpm = 0.0;
-  tel.throttle = 0.0;
-  tel.speed_mps = 0.0;
-  mixer.set_telemetry(tel);
-
-  std::vector<float> settle(4800u * 2u, 0.0f);
+  mixer.set_telemetry({.rpm = 0.0});
+  std::vector<float> settle(4800u * 2u);
   mixer.render_interleaved_f32(settle.data(), 4800u);
-
   auto music_44k = make_stereo_sine(44100, 44100, 440.0, 660.0, 0.65f);
   mixer.set_music_pcm(music_44k, 44100, "Festival Drive", "Horizon Pulse");
   CHECK(mixer.current_music_title() == "Festival Drive");
@@ -219,7 +211,6 @@ void test_music_resampling_and_vo_ducking() {
   CHECK(unducked_m.rms > 0.25f);
   CHECK(mixer.stats().music_playing);
 
-  // Estimate left-channel fundamental via positive-going zero crossings to verify 44.1->48 kHz resampling.
   int crossings = 0;
   for (size_t i = 1; i < 4800u; ++i) {
     if (unducked[(i - 1u) * 2u] <= 0.0f && unducked[i * 2u] > 0.0f) {
@@ -228,11 +219,9 @@ void test_music_resampling_and_vo_ducking() {
   }
   CHECK(crossings >= 42 && crossings <= 46);
 
-  // Trigger VO duck (-8 dB) for 0.30 s with subtitle.
   mixer.trigger_vo_duck(0.30f, "Turn left at the next junction.");
   CHECK(mixer.active_subtitle() == "Turn left at the next junction.");
 
-  // Advance 50 ms so the smooth ducking attack settles, then measure 100 ms while ducked.
   std::vector<float> attack(2400u * 2u, 0.0f);
   mixer.render_interleaved_f32(attack.data(), 2400u);
   CHECK(mixer.active_subtitle() == "Turn left at the next junction.");
@@ -244,16 +233,25 @@ void test_music_resampling_and_vo_ducking() {
   CHECK(ducked_m.rms > 0.05f);
   CHECK(ducked_m.rms < unducked_m.rms * 0.55f);
 
-  // Render past VO expiry (250 ms more) + release tail (250 ms), verify subtitle clears & music recovers.
-  std::vector<float> release(12000u * 2u, 0.0f);
-  mixer.render_interleaved_f32(release.data(), 12000u);
+  std::vector<float> recovered(24000u * 2u);
+  mixer.render_interleaved_f32(recovered.data(), 12000u);
   CHECK(mixer.active_subtitle().empty());
+  mixer.render_interleaved_f32(recovered.data(), 24000u);
+  CHECK(analyze_stereo(recovered).rms > ducked_m.rms * 1.6f);
 
-  std::vector<float> recovered(14400u * 2u, 0.0f);
-  mixer.render_interleaved_f32(recovered.data(), 14400u);
-  const auto rec_m = analyze_stereo(recovered);
-  CHECK(rec_m.all_finite);
-  CHECK(rec_m.rms > ducked_m.rms * 1.6f);
+  mixer.trigger_vo_duck(10.0f, "Interrupted DJ");
+  mixer.render_interleaved_f32(settle.data(), 4800u);
+  const auto nan = std::numeric_limits<float>::quiet_NaN();
+  mixer.trigger_vo_duck(nan, {});
+  mixer.set_music_pcm(nullptr, 48000, {}, "Radio Off");
+  mixer.render_interleaved_f32(settle.data(), 4800u);
+  CHECK(mixer.active_subtitle().empty() && !mixer.stats().music_playing);
+  CHECK(analyze_stereo(settle).rms < 0.001f);
+  mixer.set_music_volume(nan);
+  mixer.set_music_pcm(music_44k, 44100, "Festival Drive", "Horizon Pulse");
+  mixer.render_interleaved_f32(recovered.data(), 24000u);
+  const auto resumed = analyze_stereo(recovered);
+  CHECK(resumed.all_finite && resumed.rms > 0.10f && mixer.stats().music_playing);
 }
 
 void test_multithread_lock_free_stress() {
@@ -468,7 +466,6 @@ void test_engine_sample_bank_rpm_and_load_crossfade() {
   CHECK(on_m.rms > 0.01f && off_m.rms > 0.01f);
   CHECK(on_m.rms > off_m.rms * 1.35f);
 
-  // Also test on_load-only bank coasting lowpass fallback (off_load_loops empty).
   auto on_only_bank = make_synthetic_engine_bank("synthetic_on_only", false);
   mixer.set_engine_sample_bank(on_only_bank);
   tel.rpm = 5500.0;
@@ -858,6 +855,8 @@ void test_fh2_engine_bank_signature_scoring() {
       kPrefix + "12N3_DB7LB2_Int.fsb",
       kPrefix + "12N2_VanWallV12_EngAmb.fsb",
       kPrefix + "2RN3_FBRX7_EngAmb.fsb",
+      kPrefix + "8N2_Corvette_Exh.fsb",
+      kPrefix + "10N3_CHE_Corvette_60_slod_EngAmb.fsb",
   };
   auto best_bank = [&](std::string_view car, int cyl, char asp, bool rotary) -> std::string {
     std::string best;
@@ -901,6 +900,7 @@ void test_fh2_engine_bank_signature_scoring() {
   const int m5_viper =
       carview::score_fh2_engine_bank_candidate(kPrefix + "10N3_ViperGTS_EngAmb.fsb", "BMW_E60M5", 10, 'N', false);
   CHECK(m5_e60 > m5_viper);
+  CHECK(best_bank("CHE_Corvette_60_slod", 8, 'N', false) == kPrefix + "8N2_Corvette_Exh.fsb");
   CHECK(best_bank("BMW_E60M5", 10, 'N', false) == kPrefix + "10N3_E60M5_EngAmb.fsb");
   const int enzo_match =
       carview::score_fh2_engine_bank_candidate(kPrefix + "12N2_Enzo_Exh.fsb", "FER_Enzo_02", 12, 'N', false);

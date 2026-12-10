@@ -1,6 +1,3 @@
-// FH2-22 & FH2-23: Horizon Road Trip Director (6 Destination Hubs + Convoy GPS + Horizon Finale)
-// and 4-Race Multi-Stage Championship Session (CarBuckets eligibility, 20/16/14/12/10/8/6/4 points,
-// Circuit/Sprint/CrossCountry/Street race types, OWTM .owt or waypoint routing, podium & payout).
 #pragma once
 
 #include <array>
@@ -86,6 +83,7 @@ class Fh2ChampionshipSession {
   bool start(const Fh2ChampionshipDef& def, const Fh2CarBucketDef* bucket, const Fh2CarEligibilityInput& player_car,
              const shift::vfs::VirtualFileSystem* vfs = nullptr, std::string* error = nullptr);
   void cancel();
+  void set_finale_replay(bool replay) { finale_replay_ = replay; }
 
   bool load_stage_route(const shift::vfs::VirtualFileSystem* vfs, std::string* error = nullptr);
 
@@ -124,6 +122,7 @@ class Fh2ChampionshipSession {
   void sort_standings();
 
   bool active_ = false;
+  bool finale_replay_ = false;
   Fh2ChampionshipDef def_{};
   size_t stage_index_ = 0;
   bool stage_just_advanced_ = false;
@@ -151,12 +150,12 @@ struct Fh2RoadTripState {
   int road_trips_completed = 0;
   bool finale_unlocked = false;
   bool finale_won = false;
-  int championships_required_for_finale = 6;
+  int championships_required_for_finale = 15;
 };
 
 class Fh2RoadTripDirector {
  public:
-  void init(const std::vector<Fh2DestinationHub>& hubs, int finale_unlock_threshold = 6);
+  void init(const std::vector<Fh2DestinationHub>& hubs, int finale_unlock_threshold = 15);
 
   // Launches a Road Trip convoy route toward destination hub `hub_index` (0..hubs.size()-1).
   bool start_road_trip(int hub_index, const traffic::P3& player_pos, Fh2NavigationSystem* nav = nullptr);

@@ -16,7 +16,7 @@ namespace carview {
 namespace detail {
 
 inline bool audio_host_ends_with(std::string_view s, std::string_view suffix) {
-  return s.size() >= suffix.size() && s.substr(s.size() - suffix.size()) == suffix;
+  return s.ends_with(suffix);
 }
 
 inline bool audio_host_is_all_digits(std::string_view s) {
@@ -132,7 +132,7 @@ inline int score_engine_cylinder_match(std::string_view low, const EngineBankSig
     if (sig.cylinders == cylinder_count && sig.is_rotary == is_rotary) {
       return (sig.aspiration == target_asp) ? 600 : 220;
     }
-    return -250;
+    return -650;
   }
   int inferred_cyl = 0;
   bool inferred_rotary = false;
@@ -197,9 +197,11 @@ inline int score_car_token_affinity(std::string_view low, std::string_view low_c
 
 inline int score_engine_bank_candidate(std::string_view candidate_vpath, std::string_view car_media_name,
                                        int cylinder_count, char aspiration_code, bool is_rotary) {
-  const std::string low = shift::core::lower_ascii(candidate_vpath);
+  std::string low = shift::core::lower_ascii(candidate_vpath);
+  std::replace(low.begin(), low.end(), '\\', '/');
   const auto sig = detail::parse_engine_bank_signature(low);
-  const std::string low_car = shift::core::lower_ascii(car_media_name);
+  std::string low_car = shift::core::lower_ascii(car_media_name);
+  if (low_car.ends_with("_slod")) low_car.resize(low_car.size() - 5u);
 
   int score = 10 + sig.variant_bonus;
   if (low.find("/cars/engines/") != std::string::npos || low.find("cars/engines/") != std::string::npos) {
@@ -214,7 +216,7 @@ inline int score_engine_bank_candidate(std::string_view candidate_vpath, std::st
       low.find("/gearbox/") != std::string::npos || low.find("/transmission/") != std::string::npos) {
     score -= 120;
   }
-  if (sig.is_traffic && low_car.rfind("traffic", 0) != 0u) score -= 400;
+  if (sig.is_traffic && !low_car.starts_with("traffic")) score -= 1000;
   score += detail::score_engine_cylinder_match(low, sig, cylinder_count, aspiration_code, is_rotary);
   if (!sig.valid) {
     static constexpr const char* kEngineKeywords[] = {

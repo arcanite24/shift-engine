@@ -480,6 +480,123 @@ void test_road_trip_championship_podium_payout_and_save_continuity(int circuit_f
   CHECK(std::fabs(reloaded.saved_tod_hour() - 23.5f) < 0.01f);
 }
 
+void test_full_campaign() {
+  TempDir dir("career");
+  sqlite3* db = nullptr;
+  const int opened = sqlite3_open(":memory:", &db);
+  const std::unique_ptr<sqlite3, decltype(&sqlite3_close)> database(db, sqlite3_close);
+  CHECK(opened == SQLITE_OK);
+  if (opened != SQLITE_OK) return;
+  const char* sql = R"(
+    CREATE TABLE RoadTripLocations(Id INT, Name TEXT, ImagePath TEXT, LocationType INT);
+    INSERT INTO RoadTripLocations VALUES(3,'Sisteron','Sisteron',1),(4,'Nice','NiceMassena',1),
+      (5,'Saint-Martin','SaintMartin',1),(6,'Castelletto','Castelletto',1),
+      (7,'Montellino','Montellino',1),(8,'San Giovanni','SanGimignano',1);
+    CREATE TABLE CarBuckets(Id INT, Name TEXT, ParentBucketId INT);
+    WITH RECURSIVE divisions(id) AS (VALUES(1) UNION ALL SELECT id+1 FROM divisions WHERE id<28)
+      INSERT INTO CarBuckets SELECT id,'Division '||id,0 FROM divisions;
+    CREATE TABLE Data_Car_Buckets(CarId INT, CarBucket INT);
+    INSERT INTO Data_Car_Buckets VALUES(2001,1);
+    CREATE TABLE DestinationEventSets(Id INT, DestinationId INT);
+    INSERT INTO DestinationEventSets SELECT Id,Id FROM RoadTripLocations;
+    CREATE TABLE DestinationEvents(Id INT, DestinationEventSetId INT, EventId INT, RoadTripEventType INT);
+    WITH stages(idx) AS (VALUES(1),(2),(3),(4))
+      INSERT INTO DestinationEvents SELECT Id*10+idx,Id,Id*10+idx,0 FROM RoadTripLocations, stages;
+    INSERT INTO DestinationEvents VALUES(201,-1,201,3);
+    CREATE TABLE Events(Id INT, Name TEXT, CashPrize INT);
+    INSERT INTO Events SELECT EventId,'Race '||EventId,20000 FROM DestinationEvents;
+    CREATE TABLE Races(EventId INT, TrackId INT, NumLaps INT, RaceModeId INT);
+    INSERT INTO Races SELECT Id,Id,CASE WHEN Id=201 THEN 2 ELSE 3 END,0 FROM Events;
+    CREATE TABLE Tracks(Id INT, RouteId INT);
+    INSERT INTO Tracks SELECT Id,Id+1000 FROM Events;
+  )";
+  CHECK(sqlite3_exec(db, sql, nullptr, nullptr, nullptr) == SQLITE_OK);
+  sqlite3_int64 size = 0;
+  const auto bytes =
+      std::unique_ptr<unsigned char, decltype(&sqlite3_free)>(sqlite3_serialize(db, "main", &size, 0), sqlite3_free);
+  CHECK(bytes && size > 0);
+  if (!bytes || size <= 0) return;
+  auto mem = std::make_shared<shift::vfs::MemoryMount>("career_data");
+  mem->add_file("media/db/gamedb.slt", std::vector<uint8_t>(bytes.get(), bytes.get() + size));
+  const auto owt = serialize_owt_v1(make_oval_ai_line(80, 64));
+  for (int hub = 3; hub <= 8; ++hub)
+    for (int stage = 1; stage <= 4; ++stage)
+      mem->add_file("media/aiopenworld/anthem/ribbon_00/Route" + std::to_string(1000 + hub * 10 + stage) + ".owt", owt);
+  mem->add_file("media/aiopenworld/anthem/ribbon_00/Route1201.owt", owt);
+  shift::vfs::VirtualFileSystem vfs;
+  vfs.mount(mem, shift::vfs::MountLayer::kBaseDisc);
+  fh2::Fh2OpenWorldSession session;
+  CHECK(session.init(vfs, dir.path));
+  auto& trip = session.road_trip();
+  const auto& catalog = session.catalog();
+  CHECK(catalog.hubs.size() == 6);
+  CHECK(catalog.championships.size() == 169);
+  CHECK(!session.start_championship(201));
+  auto finish = [](fh2::Fh2OpenWorldSession& career, int64_t id, bool replay = false) {
+    CHECK(career.start_championship(id));
+    auto& championship = career.championship();
+    championship.set_finale_replay(replay);
+    const size_t stages = championship.total_stages();
+    CHECK(stages == (id == 201 ? 1u : 4u));
+    for (size_t i = 0; i < stages; ++i) {
+      const auto* stage = championship.current_stage();
+      CHECK(stage && stage->championship_id == id && stage->id > 0 && stage->route_id == stage->id + 1000);
+      CHECK(stage && stage->laps == (id == 201 ? 2 : 3) && championship.has_owt_route());
+      const auto payout = career.complete_championship_stage(1);
+      CHECK((payout.credits > 0) == !replay);
+      CHECK(career.advance_championship_stage() == (i + 1 < stages));
+    }
+    const auto result = career.finalize_championship();
+    CHECK(result.finished && result.won && result.trophy_awarded == !replay);
+    CHECK((result.bonus_credits > 0) == !replay && (result.bonus_xp > 0) == !replay);
+  };
+
+  CHECK(trip.start_road_trip(0, {}));
+  for (int completed = 0; completed < 15; ++completed) {
+    const int hub_index = trip.state().active_hub_index;
+    const auto& hub = catalog.hubs.at(completed % 6);
+    const traffic::P3 pos{hub.position[0], hub.position[1], hub.position[2]};
+    CHECK(trip.active_hub() && trip.active_hub()->id == hub.id);
+    CHECK(trip.update_convoy(pos));
+    CHECK(!trip.update_convoy(pos));
+    CHECK(!trip.start_road_trip(hub_index, pos));
+    CHECK(trip.state().road_trips_completed == completed + 1);
+    const auto* division = catalog.find_hub_championship(hub.id, 2001, {});
+    const auto* next = catalog.find_hub_championship(hub.id, 2001, trip.completed_championship_ids());
+    CHECK((next != nullptr) == (completed < 6));
+    CHECK(division && division->hub_id == hub.id && division->car_bucket_id == 1);
+    if (!division) return;
+    const int64_t champ_id = division->id + completed / 6;
+    CHECK(session.start_championship(champ_id));
+    session.championship().cancel();
+    CHECK(!session.finalize_championship().finished);
+    CHECK(trip.total_championships_completed() == completed);
+    finish(session, champ_id);
+    if (completed == 0) finish(session, champ_id);
+    CHECK(trip.total_championships_completed() == completed + 1);
+    CHECK(trip.total_championships_won() == completed + 1);
+    CHECK(trip.state().finale_unlocked == (completed == 14));
+    CHECK(trip.state().active == (completed < 14));
+    if (completed < 14) CHECK(trip.state().active_hub_index != hub_index);
+  }
+
+  finish(session, 201);
+  CHECK(trip.state().finale_won && trip.total_championships_won() == 15);
+  CHECK(session.save());
+  fh2::Fh2OpenWorldSession reloaded;
+  CHECK(reloaded.init(vfs, dir.path));
+  const auto& progress = reloaded.road_trip();
+  CHECK(progress.state().finale_unlocked && progress.state().finale_won);
+  CHECK(progress.total_championships_completed() == 15 && progress.total_championships_won() == 15);
+  const auto credits = reloaded.progression().credits();
+  const auto xp = reloaded.progression().driver_xp();
+  finish(reloaded, 201, progress.state().finale_won);
+  CHECK(reloaded.progression().credits() == credits && reloaded.progression().driver_xp() == xp);
+  for (const auto& ch : reloaded.catalog().championships)
+    if (!ch.is_finale && !progress.completed_championship_ids().contains(ch.id)) finish(reloaded, ch.id);
+  CHECK(progress.total_championships_completed() == 168 && progress.total_championships_won() == 168);
+}
+
 class UphillSlopeGround final : public drive::Ground {
  public:
   explicit UphillSlopeGround(double slope_dz) : slope_(slope_dz) {}
@@ -612,6 +729,7 @@ int main() {
   test_route_grid_builder_and_start_line();
   const int circuit_finish_place = test_race_director_pre_start_grid_ordering_and_3lap_finish();
   test_road_trip_championship_podium_payout_and_save_continuity(circuit_finish_place);
+  test_full_campaign();
   test_pack_follows_own_column();
   test_countdown_rev_and_uphill_launch_physics();
   if (g_failures != 0) return 1;

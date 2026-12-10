@@ -15,6 +15,18 @@ double vec_length(const Vec3& a) {
   return std::sqrt(dot(a, a));
 }
 
+bool valid_contact(SphereHit& hit) {
+  if (!(hit.depth > 0.0) || !std::isfinite(hit.depth)) return false;
+  const double length_sq = dot(hit.normal, hit.normal);
+  if (!(length_sq > 1e-12) || !std::isfinite(length_sq)) return false;
+  hit.normal = hit.normal * (1.0 / std::sqrt(length_sq));
+  return true;
+}
+
+bool positive_finite(double value) {
+  return value > 1e-12 && std::isfinite(value);
+}
+
 const std::vector<CarParams::CollSphere>& select_collision_spheres(const CarParams& p,
                                                                    std::vector<CarParams::CollSphere>& fallback) {
   if (!p.body_collision.spheres.empty()) return p.body_collision.spheres;
@@ -48,9 +60,13 @@ Vec3 apply_scaled_inv_inertia(const Quat& rot, const Vec3& inertia, const Vec3& 
 }  // namespace
 
 void solve_body_contacts(const CarParams& p, double dt, double step_dt, const Ground& ground, BodyContactState& s) {
+  s.body_force = 0.0;
+  if (!positive_finite(p.mass) || !positive_finite(dt) || !positive_finite(s.inertia.x) ||
+      !positive_finite(s.inertia.y) || !positive_finite(s.inertia.z)) {
+    return;
+  }
   const auto& bc = p.body_collision;
   const Vec3 up = rotate(s.rot, {0, 1, 0});
-  s.body_force = 0.0;
 
   thread_local std::vector<CarParams::CollSphere> box_spheres;
   const auto& spheres = select_collision_spheres(p, box_spheres);
@@ -75,7 +91,7 @@ void solve_body_contacts(const CarParams& p, double dt, double step_dt, const Gr
   int order[kMaxSpheres];
   int n = 0;
   for (int k = 0; k < n_spheres; ++k)
-    if (hits[k].depth > 0.0) order[n++] = k;
+    if (valid_contact(hits[k])) order[n++] = k;
   std::sort(order, order + n, [&](int a, int b) { return hits[a].depth > hits[b].depth; });
   n = std::min(n, kMaxContacts);
   if (n == 0) {
@@ -89,6 +105,7 @@ void solve_body_contacts(const CarParams& p, double dt, double step_dt, const Gr
     const double rem = h.depth - dot(push, h.normal);
     if (rem > 0.0) push = push + h.normal * rem;
   }
+  const Vec3 queried_pos = s.pos;
   s.pos = s.pos + push;
   const double lift_along_up = dot(push, up);
   for (int i = 0; i < kWheels; ++i) s.prev_compression[i] -= lift_along_up;
@@ -108,8 +125,11 @@ void solve_body_contacts(const CarParams& p, double dt, double step_dt, const Gr
 
   for (int i = 0; i < n; ++i) {
     const SphereHit& h = hits[order[i]];
-    const Vec3 at = query[order[i]].centre - h.normal * query[order[i]].radius;
-    const Vec3 arm = at - s.pos;
+    const SphereQuery& sphere = query[order[i]];
+    const bool is_wall = std::fabs(h.normal.y) < 0.25;
+    const Vec3 at = sphere.centre - h.normal * sphere.radius;
+    // Wall push-out moves the body and sphere together. It cannot lengthen the torque arm.
+    const Vec3 arm = at - (is_wall ? queried_pos : s.pos);
     const Vec3 u = s.vel + cross(s.ang, arm);
     const double vn = dot(u, h.normal);
     if (vn >= 0.0) continue;
@@ -117,13 +137,14 @@ void solve_body_contacts(const CarParams& p, double dt, double step_dt, const Gr
       closing = -vn;
       closing_normal = h.normal;
     }
-    const bool is_wall = std::fabs(h.normal.y) < 0.25;
     const Vec3& c_scale = is_wall ? wall_t_scale : t_scale;
-    const double eff_e = is_wall ? std::max(0.0, h.tyre.coll_elasticity) : h.tyre.coll_elasticity;
+    const double elasticity = std::isfinite(h.tyre.coll_elasticity) ? h.tyre.coll_elasticity : 0.0;
+    const double max_restitution = h.depth > sphere.radius ? 0.0 : 1.0;
+    const double eff_e = std::clamp(elasticity, is_wall ? 0.0 : -1.0, max_restitution);
     const Vec3 rot_n = apply_scaled_inv_inertia(s.rot, s.inertia, unit_scale, cross(arm, h.normal));
     const double k_n = inv_mass + dot(h.normal, cross(rot_n, arm));
     const double j = k_n > 1e-12 ? std::max(0.0, -(1.0 + eff_e) * vn / k_n) : 0.0;
-    const double mu = blend_contact_friction(h.tyre, bc, vec_length(is_wall ? s.vel : u));
+    const double mu = blend_contact_friction(h.tyre, bc, is_wall ? -vn : vec_length(u));
     const Vec3 v_ref = is_wall ? s.vel : u;
     const Vec3 vt = v_ref - h.normal * dot(v_ref, h.normal);
     const double vt2 = dot(vt, vt);

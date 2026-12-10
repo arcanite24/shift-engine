@@ -25,7 +25,7 @@ std::string default_dj_speaker(std::string_view station) {
 }  // namespace
 
 void VfsAudioHost::enqueue_station_switch_vo(std::string_view station) {
-  if (radio_vo_cues_.empty() || station.empty()) return;
+  if (station.empty()) return;
   std::vector<const audio::Fh2RadioLstEntry*> matches;
   for (const auto& cue : radio_vo_cues_) {
     if (cue.station == station && cue.is_stinger) matches.push_back(&cue);
@@ -35,16 +35,12 @@ void VfsAudioHost::enqueue_station_switch_vo(std::string_view station) {
       if (cue.station == station) matches.push_back(&cue);
     }
   }
-  if (matches.empty()) {
-    for (const auto& cue : radio_vo_cues_) {
-      if (!cue.artist.empty() || cue.station == "Horizon Festival") matches.push_back(&cue);
-    }
-  }
-  const audio::Fh2RadioLstEntry* chosen = matches.empty() ? &radio_vo_cues_[radio_vo_rr_cursor_ % radio_vo_cues_.size()]
-                                                          : matches[radio_vo_rr_cursor_ % matches.size()];
+  if (matches.empty()) return;
+  const auto* chosen = matches[radio_vo_rr_cursor_ % matches.size()];
   ++radio_vo_rr_cursor_;
-  if (radio_vo_observer_ && chosen->fsb_subsound_index >= 0) {
-    radio_vo_observer_(uint32_t(chosen->fsb_subsound_index));
+  if (radio_vo_observer_) {
+    if (chosen->fsb_subsound_index >= 0) radio_vo_observer_(uint32_t(chosen->fsb_subsound_index));
+    return;
   }
 
   audio::VoCueRequest req{};
@@ -104,6 +100,8 @@ void AudioHost::sync_runtime_radio(bool preserve_selection) {
   if (preserve_selection) {
     if (active_custom_idx_ >= 0 && size_t(active_custom_idx_) < custom_stations_.size()) {
       prev_custom_id = custom_stations_[size_t(active_custom_idx_)].config.id;
+    } else if (custom_stations_.empty() && radio_) {
+      prev_station_idx = telemetry().radio_selected;
     } else if (!unified_cycle_.empty() && unified_pos_ >= 0 && size_t(unified_pos_) < unified_cycle_.size()) {
       prev_station_idx = unified_cycle_[size_t(unified_pos_)];
     }
@@ -166,7 +164,7 @@ void AudioHost::sync_runtime_radio(bool preserve_selection) {
   if (!custom_stations_.empty()) {
     auto player = std::make_unique<audio::RuntimeRadioPlayer>(
         kAudioRate, next_prng_seed(0x52554E54u, radio_non_blocking_), radio_non_blocking_);
-    player->set_volume(cfg_.radio_on ? cfg_.radio_volume : 0.0f);
+    player->set_volume(cfg_.radio_on && std::isfinite(cfg_.radio_volume) ? cfg_.radio_volume : 0.0f);
     player->set_stations(custom_stations_, runtime_radio_mgr_.cache_dir());
     engine_.set_runtime_radio(std::move(player));
   } else {
@@ -222,7 +220,7 @@ void AudioHost::select_unified_station(int unified_pos, bool show_popup) {
       engine_.radio_select(stock_off_station_, show_popup);
     }
     engine_.runtime_radio_select(custom_idx);
-    engine_.runtime_radio_set_volume(cfg_.radio_on ? cfg_.radio_volume : 0.0f);
+    engine_.runtime_radio_set_volume(cfg_.radio_on && std::isfinite(cfg_.radio_volume) ? cfg_.radio_volume : 0.0f);
     if (show_popup) {
       custom_popup_t0_ = std::chrono::steady_clock::now();
       custom_popup_active_ = true;
@@ -297,7 +295,7 @@ bool AudioHost::init_radio(const std::filesystem::path& game_root, std::string_v
   if (radio_) {
     auto rp = std::make_unique<audio::RadioPlayer>(*radio_, kAudioRate, non_blocking);
     rp->master = kRadioMaster;
-    rp->volume = cfg_.radio_on ? double(cfg_.radio_volume) : 0.0;
+    rp->volume = cfg_.radio_on && std::isfinite(cfg_.radio_volume) ? double(cfg_.radio_volume) : 0.0;
     // Register canonical Colorado 3D location stations (Festival stages, Autoshow,
     // Workshop, Paintshop, Street Race Hubs, and Outposts).
     auto locs = audio::default_colorado_location_emitters(*radio_);
@@ -470,16 +468,17 @@ void AudioHost::radio_festival_event_finished(int event_level, int position) {
 }
 
 void AudioHost::radio_schedule_special(std::string_view gameplay_event, double delay_s) {
-  if (gameplay_event.empty()) return;
+  if (gameplay_event.empty() || !std::isfinite(delay_s)) return;
   if (delay_s <= 0.0) {
     radio_trigger_special(gameplay_event);
     return;
   }
+  const auto now = std::chrono::steady_clock::now();
+  if (delay_s >= std::chrono::duration<double>(std::chrono::steady_clock::time_point::max() - now).count()) return;
   radio_cancel_scheduled(gameplay_event);
   radio_scheduled_.push_back(
       {std::string(gameplay_event),
-       std::chrono::steady_clock::now() +
-           std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(delay_s))});
+       now + std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(delay_s))});
 }
 
 void AudioHost::radio_cancel_scheduled(std::string_view gameplay_event) {
@@ -567,14 +566,12 @@ void AudioHost::radio_cancel_playlist() {
 
 bool AudioHost::radio_select_station_by_name(std::string_view substr) {
   if (!has_radio() || substr.empty()) return false;
-  auto lower = [](std::string_view sv) {
-    std::string out(sv);
-    for (char& c : out) c = char(std::tolower(static_cast<unsigned char>(c)));
-    return out;
-  };
-  const std::string want = lower(substr);
+  if (shift::core::iequals_ascii(substr, "Radio Off") && stock_off_station_ >= 0) {
+    select_unified_station(int(unified_cycle_.size()) - 1, false);
+    return true;
+  }
   for (size_t i = 0; i < radio_data_.stations.size(); ++i) {
-    if (lower(radio_data_.stations[i].name).find(want) != std::string::npos) {
+    if (shift::core::icontains_ascii(radio_data_.stations[i].name, substr)) {
       for (size_t p = 0; p < unified_cycle_.size(); ++p) {
         if (unified_cycle_[p] == int(i)) {
           select_unified_station(int(p), false);

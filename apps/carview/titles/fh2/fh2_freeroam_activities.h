@@ -71,7 +71,7 @@ void fh2_store_fitted_upgrades(const CarFittedUpgrades& fitted, int active_pi, s
                                garage::Car& gcar);
 
 void sync_fh2_shell_persistence(GameSession& s, shift::games::fh2::Fh2OpenWorldSession& sess,
-                                const ShellStepResult& sres, Fh2LiveAudioAdapter& audio_bridge);
+                                const ShellStepResult& sres);
 
 void sync_fh2_exit_state(const GameSession& s, shift::games::fh2::Fh2OpenWorldSession& sess);
 

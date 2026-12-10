@@ -87,6 +87,7 @@ class Fh2LiveAudioEngine {
 
   void set_music_pcm(std::shared_ptr<const std::vector<float>> stereo_pcm, int src_rate);
   bool play_radio_vo_subsound(uint32_t subsound_idx, float gain = 0.90f);
+  void stop_radio_vo();
   void set_master_gain(float gain);
   float master_gain() const { return master_gain_.load(std::memory_order_relaxed); }
   void set_engine_gain(float gain);
@@ -122,13 +123,11 @@ class Fh2LiveAudioEngine {
   audio::AudioEngine& audio_engine() { return engine_; }
 
  private:
-  struct MusicSlot {
-    std::shared_ptr<const std::vector<float>> owner;
-    const float* data = nullptr;
-    size_t frames = 0;
-    int src_rate = kSampleRate;
+  struct RadioPcm {
+    std::shared_ptr<const std::vector<float>> samples;
+    int rate = kSampleRate;
+    double cursor = 0.0;
   };
-  static constexpr size_t kMusicSlots = 8u;
   static constexpr size_t kBiomeCount = static_cast<size_t>(Fh2AmbienceBiome::kCount);
 
   void load_anthem_acoustics(const std::filesystem::path& disc_root, const std::filesystem::path& cache_dir,
@@ -137,7 +136,6 @@ class Fh2LiveAudioEngine {
                           double redline_rpm, std::string* note);
   audio::EnginePlayer::Update build_engine_update(const drive::Vehicle& v) const;
   audio::VehicleAudioState build_vehicle_state(const drive::Vehicle& v, const audio::EnginePlayer::Update& u) const;
-  void install_music_pcm_locked(std::shared_ptr<const std::vector<float>> stereo_pcm, int src_rate);
   bool mix_quad_ambience(float* out_interleaved, size_t frames);
   bool mix_radio_music(float* out_interleaved, size_t frames);
   bool mix_radio_vo(float* out_interleaved, size_t frames);
@@ -152,7 +150,7 @@ class Fh2LiveAudioEngine {
   std::shared_ptr<audio::BakedSound> baked_;
   Fh2ActiveCarUpgrades upgrades_{};
   audio::EnginePlayer* engine_ptr_ = nullptr;
-  std::mutex control_mu_;
+  std::mutex control_mu_, render_mu_;
   std::string active_car_media_;
   int prev_gear_ = 1, last_race_mode_ = 0, last_countdown_stage_ = 0, homespace_mode_ = 0;
   std::chrono::steady_clock::time_point countdown_started_{};
@@ -168,18 +166,9 @@ class Fh2LiveAudioEngine {
   float quad_amb_gain_smooth_ = 0.0f;
   audio::RetailMixLevels mix_levels_;
   float radio_duck_ = 1.0f;
-  std::array<MusicSlot, kMusicSlots> music_slots_{};
-  std::atomic<int> active_music_slot_{-1};
-  int next_music_slot_ = 0, rt_music_slot_ = -1;
-  double rt_music_cursor_ = 0.0;
-  std::array<MusicSlot, 2u> vo_slots_{};
-  std::atomic<int> active_vo_slot_{-1};
-  std::atomic<uint32_t> vo_gen_{0u};
-  std::atomic<bool> vo_playing_{false};
-  std::atomic<float> vo_gain_{0.90f};
-  int next_vo_slot_ = 0, rt_vo_slot_ = -1;
-  uint32_t rt_vo_gen_ = 0u;
-  double rt_vo_cursor_ = 0.0;
+  RadioPcm music_, radio_vo_;
+  bool radio_vo_playing_ = false;
+  float vo_gain_ = 0.90f;
   std::filesystem::path tap_wav_path_;
   std::vector<float> tap_pcm_;
   size_t tap_capacity_frames_ = 0u;

@@ -7,13 +7,16 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
 #include <string>
 #include <vector>
 
 #include "cars/physics.h"
 #include "cars/sources.h"
+#include "drive/controls.h"
 #include "drive/from_physics.h"
 #include "drive/mesh_ground.h"
+#include "drive/surface_types.h"
 #include "drive/vehicle.h"
 
 namespace {
@@ -277,6 +280,67 @@ void test_guardrail_high_speed_glance_parity() {
   CHECK(max_yaw_delta_deg < 15.0);
   CHECK(max_vy < 1.5);
   CHECK(max_z < 25.0);
+}
+
+void test_shallow_barrier_and_invalid_contact() {
+  class Barrier : public drive::Ground {
+   public:
+    drive::Vec3 normal{0, 0, -1};
+    bool raycast(const drive::Vec3&, const drive::Vec3&, double, drive::Hit&) const override { return false; }
+    void sphere_contacts(const drive::Vec3&, const drive::SphereQuery* spheres, int n,
+                         drive::SphereHit* hits) const override {
+      if (n == 0) return;
+      hits[0].depth = spheres[0].radius + spheres[0].centre.z;
+      hits[0].normal = normal;
+      hits[0].tyre = make_guardrail_surface();
+      hits[0].tyre.coll_elasticity = 0.8;
+    }
+  } barrier;
+  drive::CarParams p = make_rwd_roadster();
+  p.body_collision.spheres = {{p.centre_of_mass, 0.15, 0}};
+  drive::Vehicle v(p);
+  v.launch({0, 2, 0.05}, 1.45, 30.0);
+  v.step({}, barrier);
+  CHECK(v.last_body_impact().count > 0);
+  CHECK(v.velocity().x > 29.0 && std::fabs(v.velocity().z) < 0.1);
+  CHECK(std::fabs(v.velocity().y) < 0.5 && std::fabs(v.angular_velocity().y) < 0.05);
+
+  barrier.normal.y = std::numeric_limits<double>::quiet_NaN();
+  drive::Vehicle invalid(p);
+  invalid.launch({0, 2, 0.05}, 1.45, 30.0);
+  invalid.step({}, barrier);
+  CHECK(invalid.last_body_impact().count == 0);
+  CHECK(std::isfinite(invalid.position().y) && invalid.velocity().z > 3.0);
+}
+
+void test_surface_lookup_and_control_input_bounds() {
+  constexpr auto xml = R"(<Root>
+    <SurfaceTypesList><SurfaceType value="Asphalt"/><SurfaceType value="BeachSand"/>
+      <SurfaceType value="WetAsphalt"/><SurfaceType value="Undefined"/></SurfaceTypesList>
+    <SurfaceTypes><BeachSand grip_mult="0.45" rolling_resistance="0.14"/>
+      <WetAsphalt grip_mult="0.8"/><asphalt grip_mult="1.05"/></SurfaceTypes></Root>)";
+  drive::SurfacePhysicsTable table;
+  CHECK(drive::parse_surface_types_xml(xml, table));
+  const auto& sand = table.lookup_by_name(" bEACH sAND ");
+  CHECK(sand.id == 1 && sand.grip_mult < table.lookup(0).grip_mult && sand.rolling_resistance > 0.1);
+  CHECK(drive::surface_to_vehicle_mods(sand).aero_drag > 1.0);
+  CHECK(table.lookup_by_name("wet tarmac").id == 2);
+  CHECK(table.classify_from_ground_material(2, true).grip_mult == 0.8);
+  CHECK(table.lookup(0).grip_mult == 1.05 && table.lookup(3).grip_mult == 1.05);
+  CHECK(drive::parse_surface_types_xml(
+      R"(<SurfaceTypes><Dirt id="4294967297" grip_mult="-1" rolling_resistance="nan"
+        aero_drag_mult="2junk" rumble_amp="-3"/></SurfaceTypes>)",
+      table));
+  const auto& dirt = table.lookup_by_name("dirt");
+  CHECK(dirt.id == 0 && dirt.grip_mult == 0.15 && dirt.rolling_resistance == 0.015);
+  CHECK(dirt.aero_drag_mult == 1.0 && dirt.rumble_amp == 0.0);
+
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  CHECK(drive::apply_deadzone_signed(nan, 0.2, 0.9) == 0.0);
+  CHECK(drive::apply_deadzone_unsigned(0.0, -1.0, 1.0) == 0.0);
+  CHECK(drive::apply_deadzone_unsigned(2.0, 1.0, 1.0) == 1.0);
+  CHECK(drive::apply_deadzone_signed(-2.0, nan, nan) == -1.0);
+  CHECK(drive::apply_deadzone_signed(-0.5, nan, nan) == -drive::apply_deadzone_signed(0.5, nan, nan));
 }
 
 void test_steep_bank_no_catapult_negative_elasticity() {
@@ -695,6 +759,8 @@ int main() {
   test_wheelspin_upshift_guard_and_abs_decel();
   test_miata_upgrade_tire_radius_and_aspect();
   test_guardrail_high_speed_glance_parity();
+  test_shallow_barrier_and_invalid_contact();
+  test_surface_lookup_and_control_input_bounds();
   test_steep_bank_no_catapult_negative_elasticity();
   test_standing_launch_tcs_no_low_speed_slip_spike();
   test_awd_partial_throttle_standing_launch();

@@ -162,17 +162,14 @@ std::vector<BankCandidate> collect_engine_bank_candidates(const shift::vfs::Virt
       zip_archives.push_back(vpath);
     }
   }
-  if (candidates.empty() && !zip_archives.empty()) {
-    for (const auto& zip_vpath : zip_archives) {
-      shift::vfs::StreamingZipArchive zarch;
-      std::string err;
-      if (!zarch.open(vfs, zip_vpath, &err)) continue;
-      for (const auto& member : zarch.list_members_with_suffix(".fsb")) {
-        if (is_excluded_non_engine_bank(member)) continue;
-        std::string label = zip_vpath + "::" + member;
-        const int sc = score_engine_bank_candidate(label, car_media_name, cylinder_count, aspiration_code, is_rotary);
-        candidates.push_back({zip_vpath, member, std::move(label), sc});
-      }
+  for (const auto& zip_vpath : zip_archives) {
+    shift::vfs::StreamingZipArchive zarch;
+    if (!zarch.open(vfs, zip_vpath, nullptr)) continue;
+    for (const auto& member : zarch.list_members_with_suffix(".fsb")) {
+      if (is_excluded_non_engine_bank(member)) continue;
+      std::string label = zip_vpath + "::" + member;
+      const int sc = score_engine_bank_candidate(label, car_media_name, cylinder_count, aspiration_code, is_rotary);
+      candidates.push_back({zip_vpath, member, std::move(label), sc});
     }
   }
   std::sort(candidates.begin(), candidates.end(), [](const BankCandidate& a, const BankCandidate& b) {
@@ -279,13 +276,15 @@ std::shared_ptr<audio::EngineSampleBank> decode_candidate_bank(const shift::vfs:
 bool VfsAudioHost::load_car_engine_bank(std::string_view car_media_name, double redline_rpm, int cylinder_count,
                                         char aspiration_code, bool is_rotary) {
   if (!vfs_) return false;
-  const double clamped_redline = std::clamp(redline_rpm, 3000.0, 16000.0);
+  const double clamped_redline = std::isfinite(redline_rpm) ? std::clamp(redline_rpm, 3000.0, 16000.0) : 7500.0;
   const auto candidates =
       collect_engine_bank_candidates(*vfs_, car_media_name, cylinder_count, aspiration_code, is_rotary);
   const size_t limit = std::min<size_t>(candidates.size(), 24u);
   for (size_t ci = 0; ci < limit; ++ci) {
     auto bank = decode_candidate_bank(*vfs_, candidates[ci], clamped_redline);
     if (!bank) continue;
+    prev_gear_ = 0;
+    prev_collision_ = 0.0;
     loaded_engine_loops_ = bank->on_load_loops.size() + bank->off_load_loops.size();
     engine_bank_ = bank;
     mixer_.set_engine_sample_bank(bank);
@@ -300,6 +299,9 @@ bool VfsAudioHost::load_car_engine_bank(std::string_view car_media_name, double 
                  bank->tyre_screech_pcm.empty() ? 0 : 1);
     return true;
   }
+  loaded_engine_loops_ = 0;
+  engine_bank_.reset();
+  mixer_.set_engine_sample_bank(nullptr);
   return false;
 }
 

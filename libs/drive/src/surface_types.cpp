@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <cmath>
 #include <cstdlib>
 #include <unordered_map>
@@ -12,14 +13,13 @@ namespace drive {
 namespace {
 
 constexpr double kBaselineRollingResistance = 0.015;
+constexpr double kMinGrip = 0.15;
+
+using shift::core::ascii_is_space;
 
 bool fail(std::string* error, std::string_view msg) {
   if (error) *error = std::string(msg);
   return false;
-}
-
-bool is_space(char c) {
-  return c == ' ' || c == '\t' || c == '\r' || c == '\n';
 }
 
 bool is_tag_name_char(char c) {
@@ -28,41 +28,22 @@ bool is_tag_name_char(char c) {
 }
 
 bool parse_double(std::string_view text, double& out) {
+  text = shift::core::trim_ascii(text);
   if (text.empty()) return false;
   std::string tmp(text);
   char* end = nullptr;
   const double v = std::strtod(tmp.c_str(), &end);
-  if (end == tmp.c_str() || !std::isfinite(v)) return false;
+  if (end != tmp.c_str() + tmp.size() || !std::isfinite(v)) return false;
   out = v;
   return true;
 }
 
 bool parse_u32(std::string_view text, uint32_t& out) {
+  text = shift::core::trim_ascii(text);
   if (text.empty()) return false;
-  std::string tmp(text);
-  char* end = nullptr;
-  const unsigned long v = std::strtoul(tmp.c_str(), &end, 10);
-  if (end == tmp.c_str()) return false;
-  out = static_cast<uint32_t>(v);
-  return true;
-}
-
-std::string strip_xml_comments(std::string_view xml) {
-  std::string out;
-  out.reserve(xml.size());
-  size_t pos = 0;
-  while (pos < xml.size()) {
-    const size_t open = xml.find("<!--", pos);
-    if (open == std::string_view::npos) {
-      out.append(xml.substr(pos));
-      break;
-    }
-    out.append(xml.substr(pos, open - pos));
-    const size_t close = xml.find("-->", open + 4);
-    if (close == std::string_view::npos) break;
-    pos = close + 3;
-  }
-  return out;
+  const char* end = text.data() + text.size();
+  const auto result = std::from_chars(text.data(), end, out);
+  return result.ec == std::errc{} && result.ptr == end;
 }
 
 size_t find_tag_end(std::string_view xml, size_t open_lt, size_t limit) {
@@ -85,7 +66,7 @@ size_t find_tag_end(std::string_view xml, size_t open_lt, size_t limit) {
 bool is_self_closing(std::string_view xml, size_t open_lt, size_t gt) {
   if (gt <= open_lt) return false;
   size_t i = gt;
-  while (i > open_lt && is_space(xml[i - 1])) --i;
+  while (i > open_lt && ascii_is_space(xml[i - 1])) --i;
   return i > open_lt && xml[i - 1] == '/';
 }
 
@@ -96,7 +77,7 @@ size_t find_element(std::string_view xml, std::string_view tag, size_t from, siz
     if (lt == std::string_view::npos || lt >= to) return std::string_view::npos;
     if (lt + 1 + tag.size() <= to && xml.compare(lt + 1, tag.size(), tag) == 0) {
       const size_t after = lt + 1 + tag.size();
-      if (after < to && (xml[after] == '>' || xml[after] == '/' || is_space(xml[after]))) {
+      if (after < to && (xml[after] == '>' || xml[after] == '/' || ascii_is_space(xml[after]))) {
         return lt;
       }
     }
@@ -112,7 +93,7 @@ size_t find_closing_tag(std::string_view xml, std::string_view tag, size_t from,
     const size_t hit = xml.find(needle, pos);
     if (hit == std::string_view::npos || hit >= to) return std::string_view::npos;
     size_t after = hit + needle.size();
-    while (after < to && is_space(xml[after])) ++after;
+    while (after < to && ascii_is_space(xml[after])) ++after;
     if (after < to && xml[after] == '>') return hit;
     pos = hit + 2;
   }
@@ -128,20 +109,19 @@ bool read_attribute(std::string_view xml, size_t open_lt, size_t limit, std::str
   size_t i = open_lt + 1;
   while (i < gt && is_tag_name_char(xml[i])) ++i;
 
-  const std::string target_lower = shift::core::lower_ascii(attr_name);
   while (i < gt) {
-    while (i < gt && (is_space(xml[i]) || xml[i] == '/')) ++i;
+    while (i < gt && (ascii_is_space(xml[i]) || xml[i] == '/')) ++i;
     if (i >= gt) break;
     const size_t name_start = i;
     while (i < gt && is_tag_name_char(xml[i])) ++i;
     const std::string_view found_name = xml.substr(name_start, i - name_start);
-    while (i < gt && is_space(xml[i])) ++i;
+    while (i < gt && ascii_is_space(xml[i])) ++i;
     if (i >= gt || xml[i] != '=') {
-      while (i < gt && !is_space(xml[i]) && xml[i] != '>') ++i;
+      while (i < gt && !ascii_is_space(xml[i]) && xml[i] != '>') ++i;
       continue;
     }
     ++i;  // skip '='
-    while (i < gt && is_space(xml[i])) ++i;
+    while (i < gt && ascii_is_space(xml[i])) ++i;
     if (i >= gt) break;
 
     std::string_view val;
@@ -153,11 +133,11 @@ bool read_attribute(std::string_view xml, size_t open_lt, size_t limit, std::str
       if (i < gt && xml[i] == q) ++i;
     } else {
       const size_t val_start = i;
-      while (i < gt && !is_space(xml[i]) && xml[i] != '/' && xml[i] != '>') ++i;
+      while (i < gt && !ascii_is_space(xml[i]) && xml[i] != '/' && xml[i] != '>') ++i;
       val = xml.substr(val_start, i - val_start);
     }
 
-    if (shift::core::lower_ascii(found_name) == target_lower) {
+    if (shift::core::iequals_ascii(found_name, attr_name)) {
       out_value = std::string(val);
       return true;
     }
@@ -247,6 +227,20 @@ const SurfacePhysicsEntry& default_asphalt_entry() {
   return kAsphalt;
 }
 
+void read_aero_drag(std::string_view xml, size_t from, size_t to, SurfacePhysicsEntry& entry) {
+  find_sub_range(xml, from, to, "Aerodynamics", from, to);
+  double scale = 1.0;
+  if ((read_child_value_double(xml, from, to, "DragScale", scale) ||
+       read_child_value_double(xml, from, to, "DragMultiplier", scale)) &&
+      scale > 0.0) {
+    entry.aero_drag_mult = std::clamp(scale, 0.5, 4.0);
+  }
+  double linear_drag = 0.0;
+  if (read_child_value_double(xml, from, to, "LinearDrag", linear_drag) && linear_drag > 0.0) {
+    entry.aero_drag_mult = std::clamp(entry.aero_drag_mult + linear_drag * 0.5, 0.5, 4.0);
+  }
+}
+
 SurfacePhysicsEntry parse_surface_block(std::string_view xml, size_t open_lt, size_t block_end,
                                         std::string_view tag_name, uint32_t default_id) {
   SurfacePhysicsEntry entry{};
@@ -255,7 +249,7 @@ SurfacePhysicsEntry parse_surface_block(std::string_view xml, size_t open_lt, si
 
   std::string attr_name;
   if (read_attribute(xml, open_lt, block_end, "name", attr_name) && !attr_name.empty()) {
-    entry.name = attr_name;
+    entry.name = shift::core::trim_ascii(attr_name);
   }
   std::string attr_id;
   if (read_attribute(xml, open_lt, block_end, "id", attr_id)) {
@@ -292,7 +286,7 @@ SurfacePhysicsEntry parse_surface_block(std::string_view xml, size_t open_lt, si
   std::string attr_val;
   double v = 0.0;
   if (read_attribute(xml, open_lt, block_end, "grip_mult", attr_val) && parse_double(attr_val, v)) {
-    entry.grip_mult = std::clamp(v, 0.0, 2.0);
+    entry.grip_mult = std::clamp(v, kMinGrip, 2.0);
   }
   if (read_attribute(xml, open_lt, block_end, "rolling_resistance", attr_val) && parse_double(attr_val, v)) {
     entry.rolling_resistance = std::clamp(v, 0.005, 0.50);
@@ -318,7 +312,7 @@ SurfacePhysicsEntry parse_surface_block(std::string_view xml, size_t open_lt, si
   if (find_sub_range(xml, open_lt, block_end, "Friction", g0, g1)) {
     double fric = 1.0;
     if (read_child_value_double(xml, g0, g1, "FrictionScale", fric)) {
-      entry.grip_mult = std::clamp(fric, 0.0, 2.0);
+      entry.grip_mult = std::clamp(fric, kMinGrip, 2.0);
     }
     double explicit_rr = 0.0;
     if (read_child_value_double(xml, g0, g1, "RollingResistance", explicit_rr)) {
@@ -339,7 +333,7 @@ SurfacePhysicsEntry parse_surface_block(std::string_view xml, size_t open_lt, si
     // Allow ungrouped child tags directly inside the surface block.
     double fric = 1.0;
     if (read_child_value_double(xml, open_lt, block_end, "FrictionScale", fric)) {
-      entry.grip_mult = std::clamp(fric, 0.0, 2.0);
+      entry.grip_mult = std::clamp(fric, kMinGrip, 2.0);
     }
     double rr = 0.0;
     if (read_child_value_double(xml, open_lt, block_end, "RollingResistance", rr)) {
@@ -347,24 +341,14 @@ SurfacePhysicsEntry parse_surface_block(std::string_view xml, size_t open_lt, si
     }
   }
 
-  // <Aerodynamics> block (optional in FH1/FH2/synthetic XMLs)
-  if (find_sub_range(xml, open_lt, block_end, "Aerodynamics", g0, g1)) {
-    double drag_s = 1.0;
-    if (read_child_value_double(xml, g0, g1, "DragScale", drag_s) ||
-        read_child_value_double(xml, g0, g1, "DragMultiplier", drag_s)) {
-      if (drag_s > 0.0) entry.aero_drag_mult = std::clamp(drag_s, 0.5, 4.0);
-    }
-    double lin_drag = 0.0;
-    if (read_child_value_double(xml, g0, g1, "LinearDrag", lin_drag) && lin_drag > 0.0) {
-      entry.aero_drag_mult = std::clamp(entry.aero_drag_mult + lin_drag * 0.5, 0.5, 4.0);
-    }
-  }
+  read_aero_drag(xml, open_lt, block_end, entry);
 
   // <Bumpiness> block
   if (find_sub_range(xml, open_lt, block_end, "Bumpiness", g0, g1)) {
     std::string noise_type;
     read_child_value_str(xml, g0, g1, "NoiseType", noise_type);
-    const bool has_noise = !noise_type.empty() && shift::core::lower_ascii(noise_type) != "none";
+    const auto noise = shift::core::trim_ascii(noise_type);
+    const bool has_noise = !noise.empty() && noise != "0" && !shift::core::iequals_ascii(noise, "none");
 
     double rumble = 0.0;
     if (read_child_value_double(xml, g0, g1, "Rumble", rumble)) {
@@ -412,6 +396,15 @@ const SurfacePhysicsEntry* find_by_category(const std::vector<SurfacePhysicsEntr
     if (e.category == cat) return &e;
   }
   return nullptr;
+}
+
+std::string_view wet_road_variant(std::string_view name) {
+  using shift::core::icontains_ascii;
+  if (icontains_ascii(name, "asphalt") || icontains_ascii(name, "asphault") || icontains_ascii(name, "tarmac")) {
+    if (icontains_ascii(name, "wet")) return "wet";
+    if (icontains_ascii(name, "damp")) return "damp";
+  }
+  return {};
 }
 
 }  // namespace
@@ -470,40 +463,45 @@ const SurfacePhysicsEntry& SurfacePhysicsTable::lookup(uint32_t surface_id) cons
   for (const auto& e : entries_) {
     if (e.id == surface_id) return e;
   }
-  if (!entries_.empty()) return entries_[0];
+  if (surface_id != 0) return lookup(0);
   return default_asphalt_entry();
 }
 
 const SurfacePhysicsEntry& SurfacePhysicsTable::lookup_by_name(std::string_view name) const {
-  const std::string needle = shift::core::lower_ascii(name);
+  name = shift::core::trim_ascii(name);
   for (const auto& e : entries_) {
-    if (shift::core::lower_ascii(e.name) == needle) return e;
+    if (shift::core::iequals_ascii(e.name, name)) return e;
   }
-  // Common category alias fallback (e.g. "gravel_trap" -> Gravel, "rumble_curb" -> RumbleStrip).
-  const SurfaceCategory alias_cat = classify_surface_category(name, {});
-  if (const SurfacePhysicsEntry* by_cat = find_by_category(entries_, alias_cat)) {
-    if (alias_cat != SurfaceCategory::kAsphalt || needle.find("asphalt") != std::string::npos ||
-        needle.find("asphault") != std::string::npos) {
-      return *by_cat;
+  if (const auto variant = wet_road_variant(name); !variant.empty()) {
+    for (const auto& e : entries_) {
+      if (e.category == SurfaceCategory::kAsphalt && wet_road_variant(e.name) == variant) return e;
     }
   }
-  if (!entries_.empty()) return entries_[0];
-  return default_asphalt_entry();
+  const SurfaceCategory alias_cat = classify_surface_category(name, {});
+  if (alias_cat != SurfaceCategory::kAsphalt) {
+    if (const auto* by_cat = find_by_category(entries_, alias_cat)) return *by_cat;
+  }
+  return lookup(0);
 }
 
 SurfacePhysicsEntry SurfacePhysicsTable::classify_from_ground_material(uint8_t ground_surface_id,
                                                                        bool is_fh2_offroad) const {
   const uint32_t sid = static_cast<uint32_t>(ground_surface_id);
-  const bool table_has_vineyard = find_by_category(entries_, SurfaceCategory::kVineyard) != nullptr;
+  static const SurfacePhysicsTable fm3 = make_fm3_defaults();
+  static const SurfacePhysicsTable fh2 = make_fh2_offroad_defaults();
 
   for (const auto& e : entries_) {
     if (e.id == sid) {
-      if (!is_fh2_offroad || table_has_vineyard) {
-        return e;
-      }
-      // Adapt circuit surface categories onto FH2 off-road grip/dust characteristics.
-      const SurfacePhysicsTable fh2 = make_fh2_offroad_defaults();
-      if (const SurfacePhysicsEntry* mapped = find_by_category(fh2.entries(), e.category)) {
+      // Only the stock FM3 fallback table needs Horizon's category-based adaptation.
+      const bool use_fh2_defaults =
+          is_fh2_offroad && std::equal(entries_.begin(), entries_.end(), fm3.entries_.begin(), fm3.entries_.end(),
+                                       [](const SurfacePhysicsEntry& a, const SurfacePhysicsEntry& b) {
+                                         return a.id == b.id && a.name == b.name && a.grip_mult == b.grip_mult &&
+                                                a.rolling_resistance == b.rolling_resistance;
+                                       });
+      if (use_fh2_defaults) {
+        const auto* mapped = find_by_category(fh2.entries_, e.category);
+        if (mapped == nullptr) return e;
         SurfacePhysicsEntry out = *mapped;
         out.id = e.id;
         return out;
@@ -512,9 +510,7 @@ SurfacePhysicsEntry SurfacePhysicsTable::classify_from_ground_material(uint8_t g
     }
   }
 
-  const SurfacePhysicsTable fallback =
-      is_fh2_offroad ? make_fh2_offroad_defaults() : make_fm3_defaults();
-  return fallback.lookup(sid);
+  return (is_fh2_offroad ? fh2 : fm3).lookup(sid);
 }
 
 bool parse_surface_types_xml(std::string_view xml_text, SurfacePhysicsTable& out, std::string* error) {
@@ -523,7 +519,7 @@ bool parse_surface_types_xml(std::string_view xml_text, SurfacePhysicsTable& out
     return fail(error, "empty surfaceTypes.xml");
   }
 
-  const std::string clean = strip_xml_comments(xml_text);
+  const std::string clean = shift::core::strip_xml_comments(xml_text);
   const std::string_view xml = clean;
 
   // Optional <SurfaceTypesList> (present in FH1/FH2/FM4; absent in FM3).
@@ -542,9 +538,10 @@ bool parse_surface_types_xml(std::string_view xml_text, SurfacePhysicsTable& out
          p != std::string_view::npos;
          p = find_element(xml, "SurfaceType", p + 1, list_close)) {
       std::string name;
-      if (read_attribute(xml, p, list_close, "value", name) && !name.empty()) {
-        ordered_names.push_back(std::move(name));
+      if (!read_attribute(xml, p, list_close, "value", name) || shift::core::trim_ascii(name).empty()) {
+        return fail(error, "<SurfaceType> without a value");
       }
+      ordered_names.emplace_back(shift::core::trim_ascii(name));
     }
   }
 
@@ -610,7 +607,8 @@ bool parse_surface_types_xml(std::string_view xml_text, SurfacePhysicsTable& out
   }
 
   if (!ordered_names.empty()) {
-    const SurfacePhysicsEntry fallback = parsed_blocks[0];
+    const auto base = block_by_lower_name.find(shift::core::lower_ascii(ordered_names.front()));
+    const auto& fallback = base != block_by_lower_name.end() ? parsed_blocks[base->second] : default_asphalt_entry();
     for (size_t i = 0; i < ordered_names.size(); ++i) {
       const auto it = block_by_lower_name.find(shift::core::lower_ascii(ordered_names[i]));
       SurfacePhysicsEntry e = (it != block_by_lower_name.end()) ? parsed_blocks[it->second] : fallback;
@@ -632,13 +630,16 @@ bool parse_surface_types_xml(std::string_view xml_text, SurfacePhysicsTable& out
 
 DamageMods surface_to_vehicle_mods(const SurfacePhysicsEntry& s, const DamageMods& base) {
   DamageMods out = base;
-  const double grip_scale = std::clamp(s.grip_mult, 0.15, 1.50);
+  const double grip_scale = std::isfinite(s.grip_mult) ? std::clamp(s.grip_mult, kMinGrip, 1.50) : 1.0;
   for (double& g : out.tyre_grip) {
     g *= grip_scale;
   }
 
-  const double extra_rr = std::max(0.0, s.rolling_resistance - kBaselineRollingResistance);
-  const double drag_mult = std::clamp(s.aero_drag_mult * (1.0 + extra_rr * 45.0), 0.50, 12.00);
+  const double rr =
+      std::isfinite(s.rolling_resistance) ? std::clamp(s.rolling_resistance, 0.005, 0.50) : kBaselineRollingResistance;
+  const double aero = std::isfinite(s.aero_drag_mult) ? std::clamp(s.aero_drag_mult, 0.50, 4.0) : 1.0;
+  const double extra_rr = std::max(0.0, rr - kBaselineRollingResistance);
+  const double drag_mult = std::clamp(aero * (1.0 + extra_rr * 45.0), 0.50, 12.00);
   out.aero_drag *= drag_mult;
   return out;
 }

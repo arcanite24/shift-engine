@@ -2,36 +2,26 @@
 
 #include <algorithm>
 #include <array>
-#include <cctype>
 #include <cmath>
-#include <cstdio>
-#include <cstring>
-#include <functional>
-#include <memory>
+#include <limits>
 #include <string>
-#include <unordered_map>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
-#include "game_hud.h"
-#include "hud_scene.h"
 #include "runtime/game_session.h"
 #include "scene_screen.h"
-#include "scene_timeline.h"
-#include "shift/core/string_utils.h"
 #include "titles/fh2/fh2_director.h"
 #include "titles/fh2/fh2_freeroam_menus.h"
 #include "titles/fh2/fh2_retail_ui_tiles.h"
-#include "traffic/roads.h"
 #include "ui/ui4_scene_toolkit.h"
 #include "ui4_chrome.h"
 
 namespace carview {
-using shift::core::iends_with_ascii;
-using shift::core::lower_ascii;
 using namespace fh2ui;
 namespace fh2ui {
+static_assert(next_fh2_map_filter(0) == 1 && next_fh2_map_filter(1) == 2 && next_fh2_map_filter(2) == 0);
+static_assert(fh2_map_icon_visible(1, 0u) && !fh2_map_icon_visible(2, 0u) && fh2_map_icon_visible(2, 7u));
+
 void draw_fh2_map_pois_and_player(ui::List& out_ui, const Fh2RetailMenuContext& ctx,
                                   const Fh2RetailUiBridge* retail_bridge,
                                   const std::array<std::array<float, 2>, 6>& hub_uv, int sel_idx, int filter_mode,
@@ -48,56 +38,40 @@ void draw_fh2_map_pois_and_player(ui::List& out_ui, const Fh2RetailMenuContext& 
                  map_icon_cell_uv(retail_bridge->icon_sheet_large_uv, cx, cy), tint);
     return true;
   };
+  struct MapIcon {
+    int cell;
+    int done_cell;
+    int row;
+    float radius;
+    uint32_t fallback;
+  };
+  static constexpr MapIcon icons[] = {
+      {0, 0, 0, 0.0f, 0u},
+      {1, 0, 3, 14.0f, ui::rgba(36, 214, 248, 245)},
+      {0, 1, 4, 16.0f, ui::rgba(255, 188, 52, 245)},
+      {6, 7, 3, 12.0f, ui::rgba(246, 134, 18, 240)},
+      {3, 4, 1, 12.0f, ui::rgba(146, 86, 255, 240)},
+      {1, 1, 1, 16.0f, ui::rgba(255, 206, 46, 250)},
+      {4, 4, 2, 19.0f, ui::rgba(244, 58, 98, 255)},
+      {1, 0, 3, 14.0f, ui::rgba(36, 214, 248, 245)},
+  };
   for (const auto& poi : ctx.map_pois) {
-    const bool is_hub_or_event = (poi.kind == 0u || poi.kind == 5u || poi.kind == 6u);
-    const bool is_collectible = (poi.kind == 1u || poi.kind == 2u || poi.kind == 3u || poi.kind == 4u);
-    if ((filter_mode == 1 && !is_hub_or_event) || (filter_mode == 2 && !is_collectible) || poi.kind == 0u) continue;
+    if (poi.kind == 0u || poi.kind >= std::size(icons) || !fh2_map_icon_visible(filter_mode, poi.kind)) continue;
     float pu = 0.0f, pv = 0.0f;
     if (!fh2_map_world_to_uv(poi.x, poi.z, pu, pv)) continue;
     const auto p = uv_to_screen(pu, pv);
     if (p[0] < 18.0f * sc_val || p[0] > fw - 18.0f * sc_val || p[1] < 72.0f * sc_val || p[1] > fh - 72.0f * sc_val) {
       continue;
     }
-    int icx = 5, icy = 0;
-    uint32_t fb_col = ui::rgba(255, 255, 255, 240);
-    float icon_r = 14.0f * sc_val;
-    if (poi.kind == 1u) {
-      icx = poi.completed ? 0 : 1;
-      icy = 3;
-      fb_col = ui::rgba(36, 214, 248, 245);
-    } else if (poi.kind == 2u) {
-      icx = poi.completed ? 1 : 0;
-      icy = 4;
-      fb_col = ui::rgba(255, 188, 52, 245);
-      icon_r = 16.0f * sc_val;
-    } else if (poi.kind == 3u) {
-      icx = poi.completed ? 7 : 6;
-      icy = 3;
-      fb_col = ui::rgba(246, 134, 18, 240);
-      icon_r = 12.0f * sc_val;
-    } else if (poi.kind == 4u) {
-      icx = poi.completed ? 4 : 3;
-      icy = 1;
-      fb_col = ui::rgba(146, 86, 255, 240);
-      icon_r = 12.0f * sc_val;
-    } else if (poi.kind == 5u) {
-      icx = 1;
-      icy = 1;
-      fb_col = ui::rgba(255, 206, 46, 250);
-      icon_r = 16.0f * sc_val;
-    } else if (poi.kind == 6u) {
-      icx = 4;
-      icy = 2;
-      fb_col = ui::rgba(244, 58, 98, 255);
-      icon_r = 19.0f * sc_val;
-    }
+    const auto& icon = icons[poi.kind];
+    const float icon_r = icon.radius * sc_val;
     const uint32_t tint = poi.completed ? ui::rgba(195, 200, 210, 220) : ui::rgba(255, 255, 255, 255);
-    if (!draw_sheet_icon(p[0], p[1], icon_r, icx, icy, tint)) {
+    if (!draw_sheet_icon(p[0], p[1], icon_r, poi.completed ? icon.done_cell : icon.cell, icon.row, tint)) {
       out_ui.circle(p[0], p[1], icon_r * 0.55f, ui::rgba(10, 14, 22, 220));
-      out_ui.circle(p[0], p[1], icon_r * 0.42f, fb_col);
+      out_ui.circle(p[0], p[1], icon_r * 0.42f, icon.fallback);
     }
   }
-  for (int i = 0; i < 6; ++i) {
+  for (int i = 0; i < 6 && fh2_map_icon_visible(filter_mode, 0u); ++i) {
     const auto p = uv_to_screen(hub_uv[size_t(i)][0], hub_uv[size_t(i)][1]);
     if (p[0] < 16.0f * sc_val || p[0] > fw - 16.0f * sc_val || p[1] < 64.0f * sc_val || p[1] > fh - 64.0f * sc_val)
       continue;
@@ -215,9 +189,9 @@ bool draw_fh2_map_scene(Renderer* renderer, Ui4GpuBridge& bridge, MultiGameUi4Ho
     }
   }
 
-  // Subtle top/bottom vignette so H_MAP's PlayerBar and ButtonBar stay legible.
   const auto& profile = retail_bridge ? retail_bridge->full_profile : default_minimap_profile();
-  draw_fh2_map_roads_and_player(out_ui, ctx, vis_u0, vis_v0, vis_u1, vis_v1, fw, fh, sc_val, profile);
+  if (fh2_map_icon_visible(filter_mode, 0u))
+    draw_fh2_map_roads_and_player(out_ui, ctx, vis_u0, vis_v0, vis_u1, vis_v1, fw, fh, sc_val, profile);
   out_ui.fullscreen_band(0.0f, 0.0f, fw, 92.0f * sc_val, ui::rgba(8, 12, 20, 130), ui::rgba(8, 12, 20, 0));
   out_ui.fullscreen_band(0.0f, fh - 96.0f * sc_val, fw, fh, ui::rgba(8, 12, 20, 0), ui::rgba(8, 12, 20, 115));
 
@@ -264,8 +238,8 @@ bool draw_fh2_map_scene(Renderer* renderer, Ui4GpuBridge& bridge, MultiGameUi4Ho
 }
 
 void draw_fh2_map_cursor_and_ft_modal(const Fh2RetailMenuContext& ctx, const Fh2FreeroamUiFlowState& flow,
-                                      const std::array<float, 4>& vis_uv, bool route_active, float fw, float fh,
-                                      ui::List& out_ui) {
+                                      const std::array<float, 4>& vis_uv, bool route_active, bool can_travel, float fw,
+                                      float fh, ui::List& out_ui) {
   const SceneFrame f = SceneScreen::frame(fw, fh);
   const float s = f.s;
   const float du = std::max(1e-4f, vis_uv[2] - vis_uv[0]);
@@ -346,11 +320,13 @@ void draw_fh2_map_cursor_and_ft_modal(const Fh2RetailMenuContext& ctx, const Fh2
   std::vector<std::pair<std::string, std::string>> prompts;
   prompts.push_back({"A", route_active ? "Clear Route" : "Set Route"});
   prompts.push_back({"B", "Exit Map"});
-  if (flow.map_snapped_is_hub || ctx.fast_travel_free) {
+  if (can_travel) {
     const std::string ft_lbl = (ctx.fast_travel_cost_cr <= 0)
                                    ? "Fast Travel (Free)"
                                    : ("Fast Travel (" + format_credits(ctx.fast_travel_cost_cr) + " Cr)");
-    prompts.push_back({"X", ft_lbl});
+    prompts.push_back({"X", ctx.credits >= ctx.fast_travel_cost_cr
+                                ? ft_lbl
+                                : "Need " + format_credits(ctx.fast_travel_cost_cr) + " Cr"});
   }
   prompts.push_back({"LB", "Filter"});
   draw_fh2_help_bar(out_ui, fw, fh, prompts);
@@ -382,9 +358,7 @@ void Fh2SessionDirector::update_world_map_cursor(GameSession& s, float dt_sec) {
   params.snap_radius_px = 64.0f;
   params.follow_margin_x = 0.18f;
   params.follow_margin_y = 0.18f;
-  if (!fu.ft_confirm_open) {
-    fu.map_cursor.step(map_stick_x_, map_stick_y_, dt_sec, params);
-  }
+  if (!fu.ft_confirm_open) fu.map_cursor.step(map_stick_x_, map_stick_y_, dt_sec, params);
   const auto [half_u, half_v] = fh2_map_half_size(ms.zoom);
   const auto vis_uv = fu.map_cursor.update_viewport(half_u, half_v, params);
   ms.pan_u = fu.map_cursor.cam_u() - kFh2MapCenter[0];
@@ -413,16 +387,13 @@ void Fh2SessionDirector::update_world_map_cursor(GameSession& s, float dt_sec) {
     }
   }
   for (const auto& f : cat.festival_hub_triggers) {
-    pins.push_back(
-        {shift::core::upper_ascii(f.display_name), "Horizon Festival", "6/6 Events", f.position[0], f.position[2], 3});
+    pins.push_back({shift::core::upper_ascii(f.display_name), "Horizon Festival", "", f.position[0], f.position[2], 3});
   }
   std::vector<MapCursorPoi> pois;
   pois.reserve(pins.size());
-  for (int i = 0; i < int(pins.size()); ++i) {
+  for (int i = 0; i < int(pins.size()) && fh2_map_icon_visible(ms.filter_mode, 0u); ++i) {
     float hu = 0.5f, hv = 0.5f;
-    if (fh2_map_world_to_uv(pins[size_t(i)].wx, pins[size_t(i)].wz, hu, hv)) {
-      pois.push_back({hu, hv, i, true});
-    }
+    if (fh2_map_world_to_uv(pins[size_t(i)].wx, pins[size_t(i)].wz, hu, hv)) pois.push_back({hu, hv, i, true});
   }
   const float fw = float(std::max<uint32_t>(1u, s.fb_w));
   const float fh = float(std::max<uint32_t>(1u, s.fb_h));
@@ -442,9 +413,11 @@ void Fh2SessionDirector::update_world_map_cursor(GameSession& s, float dt_sec) {
     ms.selected_hub_idx = hp.map_hub_idx;
   } else {
     fu.map_snapped_hub_idx = -1;
+    fu.map_snapped_title.clear();
     fu.map_snapped_u = fu.map_cursor.u();
     fu.map_snapped_v = fu.map_cursor.v();
-    (void)fh2_map_uv_to_world(fu.map_snapped_u, fu.map_snapped_v, fu.map_snapped_wx, fu.map_snapped_wz);
+    if (!fh2_map_uv_to_world(fu.map_snapped_u, fu.map_snapped_v, fu.map_snapped_wx, fu.map_snapped_wz))
+      fu.map_snapped_wx = fu.map_snapped_wz = std::numeric_limits<double>::quiet_NaN();
   }
 }
 
@@ -453,7 +426,9 @@ void Fh2SessionDirector::draw_world_map_cursor_and_modals(const GameSession& s, 
   const auto& ms = s.sys.ui4_host.fh2_map_state();
   const auto vis_uv = fh2_map_viewport(ms.zoom, ms.pan_u, ms.pan_v);
   const Fh2RetailMenuContext mctx = build_retail_menu_ctx(s, s.vfx_time);
-  fh2ui::draw_fh2_map_cursor_and_ft_modal(mctx, freeroam_ui_, vis_uv, map_waypoint_active_, fw, fh, out_ui);
+  const bool can_travel =
+      fh2_session_ && !s.sys.vehicles.empty() && fh2_session_->can_fast_travel(freeroam_ui_.map_snapped_is_hub);
+  fh2ui::draw_fh2_map_cursor_and_ft_modal(mctx, freeroam_ui_, vis_uv, map_waypoint_active_, can_travel, fw, fh, out_ui);
 }
 
 }  // namespace carview

@@ -6,15 +6,7 @@
 #include "shift/core/string_utils.h"
 
 namespace shift::games::fh2 {
-namespace {
-
 using shift::core::lower_ascii;
-
-double dist_xz(double ax, double az, double bx, double bz) {
-  return std::hypot(bx - ax, bz - az);
-}
-
-}  // namespace
 
 const Fh2DestinationHub* Fh2Catalog::find_nearby_hub_trigger(double x, double z, double speed_mph) const {
   const Fh2DestinationHub* best = nullptr;
@@ -22,7 +14,7 @@ const Fh2DestinationHub* Fh2Catalog::find_nearby_hub_trigger(double x, double z,
   for (const auto* list : {&festival_hub_triggers, &hubs}) {
     for (const auto& h : *list) {
       if (h.hub_trigger_radius_m <= 0.0 || speed_mph > h.hub_trigger_max_mph) continue;
-      if (const double d = dist_xz(x, z, h.position[0], h.position[2]); d <= h.hub_trigger_radius_m && d < best_d)
+      if (const double d = std::hypot(x - h.position[0], z - h.position[2]); d <= h.hub_trigger_radius_m && d < best_d)
         best_d = d, best = &h;
     }
   }
@@ -40,18 +32,22 @@ const Fh2CarBucketDef* Fh2Catalog::find_car_division(int64_t car_id) const {
   return bucket && !bucket->is_division() ? find_bucket(bucket->parent_bucket_id) : bucket;
 }
 
-const char* to_string(Fh2RaceType type) {
-  switch (type) {
-    case Fh2RaceType::kCircuit:
-      return "Circuit";
-    case Fh2RaceType::kSprint:
-      return "Sprint";
-    case Fh2RaceType::kCrossCountry:
-      return "CrossCountry";
-    case Fh2RaceType::kStreet:
-      return "Street";
+const Fh2ChampionshipDef* Fh2Catalog::find_hub_championship(int64_t hub_id, int64_t car_id,
+                                                            const std::set<int64_t>& completed_ids) const {
+  const auto* division = find_car_division(car_id);
+  const Fh2ChampionshipDef* open = nullptr;
+  for (const auto& ch : championships) {
+    if (ch.hub_id != hub_id || ch.is_finale || ch.stages.empty() || completed_ids.contains(ch.id)) continue;
+    if (division && ch.car_bucket_id == division->id) return &ch;
+    if (ch.car_bucket_id == 0 && !open) open = &ch;
   }
-  return "Sprint";
+  return open;
+}
+
+const char* to_string(Fh2RaceType type) {
+  static constexpr std::array names = {"Circuit", "Sprint", "CrossCountry", "Street"};
+  const auto index = static_cast<size_t>(type);
+  return index < names.size() ? names[index] : "Sprint";
 }
 
 Fh2RaceType parse_race_type(std::string_view text) {
@@ -84,10 +80,12 @@ Fh2ChampionshipDef make_sisteron_citadel_championship_def(const Fh2Catalog& cata
   def.name = "Sisteron Supercars Championship";
   def.championship_bonus_credits = 45000;
   def.championship_bonus_xp = 8000;
-  for (const auto& c : catalog.championships) {
-    if (c.hub_id == 2 || lower_ascii(c.name).find("sisteron") != std::string::npos) {
-      def = c;
-      break;
+  const auto trigger = std::ranges::find(catalog.event_triggers, 443, &Fh2EventTriggerDef::event_id);
+  if (trigger != catalog.event_triggers.end()) {
+    if (const auto* entry = catalog.find_championship(trigger->championship_id)) {
+      def.id = entry->id;
+      def.hub_id = entry->hub_id;
+      if (entry->id == 2) def = *entry;
     }
   }
   if (def.name.empty()) def.name = "Sisteron Supercars Championship";
@@ -148,10 +146,7 @@ bool Fh2ChampionshipSession::start(const Fh2ChampionshipDef& def, const Fh2CarBu
   stage_index_ = 0;
   stage_just_advanced_ = false;
   active_ = true;
-  has_owt_ = false;
-  active_owt_ = {};
-  active_waypoints_.clear();
-
+  finale_replay_ = false;
   standings_ = {{"Player", true}};
   for (size_t i = 1; i < 8; ++i) standings_.push_back({"Drivatar " + std::to_string(i), false, 0, 0, 0, i});
 
@@ -215,7 +210,7 @@ Fh2StagePayout Fh2ChampionshipSession::complete_current_stage(int player_place, 
                                                               const shift::vfs::VirtualFileSystem* vfs) {
   Fh2StagePayout payout{};
   const Fh2RaceStageDef* stg = current_stage();
-  if (!active_ || !stg) return payout;
+  if (!stg) return payout;
 
   const int clamped_place = std::clamp(player_place, 1, static_cast<int>(standings_.size()));
   const int player_pts = championship_points_for_place(clamped_place);
@@ -226,9 +221,10 @@ Fh2StagePayout Fh2ChampionshipSession::complete_current_stage(int player_place, 
 
   // Stage payout scales cleanly with finishing position and perk multipliers.
   const double place_scale = std::max(0.25, 1.0 - 0.10 * static_cast<double>(clamped_place - 1));
-  payout.credits = static_cast<int64_t>(
-      std::llround(static_cast<double>(stg->base_credits) * place_scale * std::max(1.0, credits_mult)));
-  payout.xp = static_cast<int>(std::llround(static_cast<double>(stg->base_xp) * place_scale * std::max(1.0, xp_mult)));
+  if (!def_.is_finale || !finale_replay_) {
+    payout.credits = std::llround(stg->base_credits * place_scale * std::max(1.0, credits_mult));
+    payout.xp = static_cast<int>(std::llround(stg->base_xp * place_scale * std::max(1.0, xp_mult)));
+  }
 
   std::vector<int> remaining_places;
   for (int p = 1; p <= static_cast<int>(standings_.size()); ++p) {
@@ -295,6 +291,8 @@ Fh2ChampionshipOutcome Fh2ChampionshipSession::finalize(double credits_mult, dou
   }
   out.podium = (out.final_position >= 1 && out.final_position <= 3);
   out.won = (out.final_position == 1);
+  active_ = false;
+  if (def_.is_finale && finale_replay_) return out;
   out.trophy_awarded = out.won;
 
   double bonus_scale = 0.25;
@@ -310,7 +308,6 @@ Fh2ChampionshipOutcome Fh2ChampionshipSession::finalize(double credits_mult, dou
   out.bonus_xp = static_cast<int>(
       std::llround(static_cast<double>(def_.championship_bonus_xp) * bonus_scale * std::max(1.0, xp_mult)));
 
-  active_ = false;
   return out;
 }
 
@@ -378,18 +375,20 @@ void Fh2RoadTripDirector::init(const std::vector<Fh2DestinationHub>& hubs, int f
   }
   state_ = Fh2RoadTripState{};
   state_.active_hub_index = hubs_.empty() ? -1 : 0;
-  state_.championships_required_for_finale = std::max(1, finale_unlock_threshold);
+  // Older session callers request the original six-championship default.
+  if (finale_unlock_threshold != 6) state_.championships_required_for_finale = std::max(1, finale_unlock_threshold);
   completed_championships_.clear();
   won_championships_.clear();
 }
 
 bool Fh2RoadTripDirector::start_road_trip(int hub_index, const traffic::P3& player_pos, Fh2NavigationSystem* nav) {
   if (hub_index < 0 || hub_index >= static_cast<int>(hubs_.size())) return false;
+  if (state_.convoy_arrived && state_.active_hub_index == hub_index) return false;
   const auto& dest = hubs_[static_cast<size_t>(hub_index)];
   state_.active = true;
   state_.active_hub_index = hub_index;
   state_.convoy_arrived = false;
-  state_.distance_remaining_m = dist_xz(player_pos.x, player_pos.z, dest.position[0], dest.position[2]);
+  state_.distance_remaining_m = std::hypot(player_pos.x - dest.position[0], player_pos.z - dest.position[2]);
 
   if (nav && nav->ready()) {
     (void)nav->set_gps_destination(dest.position[0], dest.position[2], traffic::GpsDestKind::kFestival,
@@ -405,8 +404,9 @@ bool Fh2RoadTripDirector::update_convoy(const traffic::P3& player_pos, Fh2Naviga
   if (!state_.active || state_.active_hub_index < 0 || state_.active_hub_index >= static_cast<int>(hubs_.size())) {
     return false;
   }
+  if (state_.distance_remaining_m == 0.0) (void)start_road_trip(state_.active_hub_index, player_pos, nav);
   const auto& dest = hubs_[static_cast<size_t>(state_.active_hub_index)];
-  const double direct_dist = dist_xz(player_pos.x, player_pos.z, dest.position[0], dest.position[2]);
+  const double direct_dist = std::hypot(player_pos.x - dest.position[0], player_pos.z - dest.position[2]);
   if (nav && nav->ready() && nav->gps_navigator().active() && nav->gps_navigator().guidance().dist_to_dest_m > 0.0) {
     state_.distance_remaining_m = std::min(direct_dist, nav->gps_navigator().guidance().dist_to_dest_m);
   } else {
@@ -428,7 +428,11 @@ bool Fh2RoadTripDirector::update_convoy(const traffic::P3& player_pos, Fh2Naviga
 }
 
 void Fh2RoadTripDirector::record_championship_result(const Fh2ChampionshipOutcome& outcome) {
-  if (!outcome.finished) return;
+  if (!outcome.finished || outcome.championship_id <= 0) return;
+  if (outcome.is_finale) {
+    if (state_.finale_unlocked && outcome.won) state_.finale_won = true;
+    return;
+  }
   const bool first_completion = completed_championships_.insert(outcome.championship_id).second;
   const bool first_win = outcome.won && won_championships_.insert(outcome.championship_id).second;
 
@@ -442,29 +446,19 @@ void Fh2RoadTripDirector::record_championship_result(const Fh2ChampionshipOutcom
     }
   }
 
-  if (outcome.is_finale && outcome.won) {
-    state_.finale_unlocked = true;
-    state_.finale_won = true;
-  }
   evaluate_finale_unlock();
+  const auto* hub = active_hub();
+  if (first_completion && !state_.finale_unlocked && state_.convoy_arrived && hubs_.size() > 1 && hub &&
+      hub->id == outcome.hub_id) {
+    state_.active_hub_index = (state_.active_hub_index + 1) % static_cast<int>(hubs_.size());
+    state_.convoy_arrived = false;
+    state_.active = true;
+  }
 }
 
 void Fh2RoadTripDirector::evaluate_finale_unlock() {
-  if (state_.finale_unlocked) return;
-  if (total_championships_completed() >= state_.championships_required_for_finale) {
-    state_.finale_unlocked = true;
-    return;
-  }
-  if (!progress_.empty()) {
-    bool all_hubs_done = true;
-    for (const auto& hp : progress_) {
-      if (hp.championships_completed <= 0) {
-        all_hubs_done = false;
-        break;
-      }
-    }
-    if (all_hubs_done) state_.finale_unlocked = true;
-  }
+  state_.finale_unlocked |=
+      state_.finale_won || total_championships_completed() >= state_.championships_required_for_finale;
 }
 
 const Fh2DestinationHub* Fh2RoadTripDirector::active_hub() const {
@@ -490,16 +484,20 @@ int Fh2RoadTripDirector::total_championships_won() const {
 }
 
 int Fh2RoadTripDirector::visited_hub_count() const {
-  int count = 0;
-  for (const auto& hp : progress_) {
-    if (hp.visited) ++count;
-  }
-  return count;
+  return static_cast<int>(std::ranges::count(progress_, true, &Fh2HubProgress::visited));
 }
 
 void Fh2RoadTripDirector::restore_state(const Fh2RoadTripState& st, const std::vector<Fh2HubProgress>& prog,
                                         const std::set<int64_t>& completed_ids, const std::set<int64_t>& won_ids) {
+  const int threshold = state_.championships_required_for_finale;
   state_ = st;
+  state_.championships_required_for_finale = threshold;
+  if (st.championships_required_for_finale == 6 && threshold == 15) state_.finale_unlocked = state_.finale_won;
+  if (!active_hub()) {
+    state_.active_hub_index = hubs_.empty() ? -1 : 0;
+    state_.active = state_.convoy_arrived = false;
+  }
+  if (state_.convoy_arrived) state_.active = false;
   completed_championships_ = completed_ids;
   won_championships_ = won_ids;
   for (const auto& saved : prog) {

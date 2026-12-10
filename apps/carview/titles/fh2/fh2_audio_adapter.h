@@ -40,11 +40,13 @@ class Fh2LiveAudioAdapter {
   bool flush_pcm_tap(std::string* summary = nullptr);
   bool swap_car(const std::string& car_media, const shift::games::fh2::Fh2ActiveCarUpgrades& upgrades, double idle_rpm,
                 double redline_rpm, std::string* note = nullptr);
-  void push_vehicle(const drive::Vehicle& vehicle, bool muted, bool vo_ducking);
+  void push_vehicle(const drive::Vehicle& vehicle, bool muted = false, bool /*vo_ducking*/ = false) {
+    if (engine_ && engine_->active()) engine_->set_muted(muted), engine_->push_vehicle(vehicle);
+  }
   void sync_music_pcm(std::shared_ptr<const std::vector<float>> stereo_pcm, int src_rate);
   bool play_radio_vo_subsound(uint32_t subsound_idx, float gain = 0.90f);
   void set_music_gain(float gain);
-  void apply_audio_config(const AudioConfig& cfg);
+  void apply_audio_config(const AudioConfig& cfg, bool host_muted = false);
   void set_snapshot_mode(shift::games::fh2::Fh2AudioSnapshotMode mode);
   void trigger_ui(audio::UiCue cue);
   void set_biome_hint(shift::games::fh2::Fh2AmbienceBiome biome);
@@ -68,6 +70,7 @@ class Fh2LiveAudioAdapter {
   std::atomic<size_t> generic_tap_frames_{0u};
   std::atomic<bool> generic_tap_enabled_{false};
   std::vector<float> offline_scratch_;
+  bool radio_dj_enabled_ = true;
   int last_rewind_mode_ = 0;
   uint32_t last_rewind_step_seq_ = 0u;
 };

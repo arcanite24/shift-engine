@@ -314,6 +314,14 @@ void test_fast_travel_cost_deduction_and_hub_spawn_reload() {
   CHECK(exported.active_hub == "montellino");
   CHECK(std::fabs(exported.position[0] - 2500.0) < 1e-3);
   CHECK(std::fabs(exported.position[2] - (-3200.0)) < 1e-3);
+
+  for (const auto& board : reloaded.collectibles().boards()) {
+    if (board.kind == fh2::Fh2BonusBoardKind::kFastTravel) (void)reloaded.collectibles().smash_board(board.id);
+  }
+  CHECK(reloaded.fast_travel_cost_cr() == 0);
+  CHECK(!reloaded.fast_travel_to({0.0, 0.0, 0.0}, false, &err));
+  CHECK(reloaded.fast_travel_to({0.0, 0.0, 0.0}, true, &err));
+  CHECK(reloaded.progression().credits() == 518551 - 6600);
 }
 
 void test_perk_unlock_garage_upgrades_paint_tune_reload() {
@@ -342,6 +350,12 @@ void test_perk_unlock_garage_upgrades_paint_tune_reload() {
   CHECK(sess.progression().skill_points() == expected_sp);
   CHECK(sess.progression().perks().unlocked_count() == 5);
   CHECK(sess.progression().perks().is_unlocked(7));
+  CHECK(!sess.progression().unlock_perk(7));
+  CHECK(sess.progression().skill_points() == expected_sp);
+  sess.progression().set_skill_points(0);
+  CHECK(!sess.progression().unlock_perk(6));
+  CHECK(sess.progression().skill_points() == 0);
+  sess.progression().set_skill_points(expected_sp);
 
   // Verify perk discount helpers apply correctly.
   CHECK(fh2::fh2_discounted_autoshow_price(30000, sess.progression().perks()) <= 30000);
@@ -383,6 +397,37 @@ void test_perk_unlock_garage_upgrades_paint_tune_reload() {
   if (reloaded.car_tunes().count(bought_gid) == 1u) {
     CHECK(std::fabs(reloaded.car_tunes().at(bought_gid).final_drive - 3.85) < 1e-3);
   }
+}
+
+void test_showcase_progress_survives_reload() {
+  namespace fh2 = shift::games::fh2;
+  constexpr int first_event = 561, later_event = 210;
+  const auto state_dir = make_temp_state_dir("showcases");
+  shift::vfs::VirtualFileSystem vfs;
+  fh2::Fh2OpenWorldSession sess;
+  CHECK(sess.init(vfs, state_dir));
+  CHECK(!sess.showcase_unlocked(later_event));
+  CHECK(!sess.showcase_completed(first_event));
+  CHECK(sess.complete_showcase(first_event, false, 16000, 400).first == 4000);
+  CHECK(sess.showcase_completed(first_event));
+  CHECK(sess.export_save_state().won_showcases.empty());
+  CHECK(sess.save());
+
+  fh2::Fh2OpenWorldSession reloaded;
+  CHECK(reloaded.init(vfs, state_dir));
+  CHECK(reloaded.showcase_unlocked(first_event));
+  CHECK(reloaded.showcase_completed(first_event));
+  CHECK(!reloaded.export_save_state().won_showcases.contains(first_event));
+  CHECK(reloaded.complete_showcase(first_event, false, 16000, 400).first == 0);
+  CHECK(reloaded.complete_showcase(first_event, true, 16000, 400).first == 12000);
+  CHECK(reloaded.complete_showcase(first_event, true, 16000, 400).first == 0);
+  CHECK(reloaded.save());
+
+  fh2::Fh2OpenWorldSession won;
+  CHECK(won.init(vfs, state_dir));
+  CHECK(won.showcase_completed(first_event));
+  CHECK(won.export_save_state().won_showcases.contains(first_event));
+  CHECK(!won.showcase_unlocked(later_event));
 }
 
 void test_freeroam_audio_stingers() {
@@ -432,11 +477,12 @@ int main() {
   test_speed_trap_pb_rewind_cancel_and_reload();
   test_fast_travel_cost_deduction_and_hub_spawn_reload();
   test_perk_unlock_garage_upgrades_paint_tune_reload();
+  test_showcase_progress_survives_reload();
   test_freeroam_audio_stingers();
   if (g_fails != 0) {
     std::fprintf(stderr, "fh2_slice4_freeroam_tests: %d failure(s)\n", g_fails);
     return 1;
   }
-  std::printf("fh2_slice4_freeroam_tests: all 8 suites passed\n");
+  std::printf("fh2_slice4_freeroam_tests: all 9 suites passed\n");
   return 0;
 }

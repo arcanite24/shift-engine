@@ -61,7 +61,7 @@ void append_fh2_map_pois(const GameSession& s, const shift::games::fh2::Fh2OpenW
                              t.display_name.empty() ? "Speed Trap" : t.display_name});
   }
   for (const auto& z : cat.speed_activities.zones) {
-    mctx.map_pois.push_back({z.midpoint[0], z.midpoint[2], 1u, st != nullptr && st->best_zone_mph(z.id) > 0.0,
+    mctx.map_pois.push_back({z.midpoint[0], z.midpoint[2], 7u, st != nullptr && st->best_zone_mph(z.id) > 0.0,
                              z.display_name.empty() ? "Speed Zone" : z.display_name});
   }
   for (size_t bi = 0; bi < barn_defs.size(); ++bi) {
@@ -187,7 +187,6 @@ void Fh2SessionDirector::ensure_title_shell_artwork(GameSession& s) {
 }
 
 void Fh2SessionDirector::sync_map_selection_to_hub(GameSession& s, std::string_view hub_name) {
-  if (hub_name.empty()) return;
   const std::string target_key = normalize_hub_key(hub_name);
   if (target_key.empty()) return;
   for (int hi = 0; hi < 6; ++hi) {
@@ -225,10 +224,8 @@ void Fh2SessionDirector::sync_shell_and_map_state(GameSession& s, std::string_vi
     s.sys.game_shell.set_context(ctx);
 
     auto& ms = s.sys.ui4_host.fh2_map_state();
-    const int64_t ft_cost = fh2_session_->fast_travel_cost_cr();
-    const bool ft_free = (ft_cost <= 0) || (hs.fast_travel_boards_smashed >= 50);
-    ms.fast_travel_free = ft_free;
-    ms.fast_travel_cost_cr = ft_free ? 0 : ft_cost;
+    ms.fast_travel_cost_cr = fh2_session_->fast_travel_cost_cr();
+    ms.fast_travel_free = ms.fast_travel_cost_cr == 0;
   } else if (!wheelspin_label_override.empty()) {
     ShellContext ctx = s.sys.game_shell.context();
     ctx.fh2_last_wheelspin_label = std::string(wheelspin_label_override);
@@ -241,7 +238,6 @@ void Fh2SessionDirector::populate_shell_career_events(GameSession& s) {
   const auto& cat = fh2_session_->catalog();
   std::vector<Fh2CareerEventRow> rows;
   rows.reserve(cat.championships.size() + cat.hubs.size() + std::min<size_t>(cat.bucket_lists.size(), 30u) + 8u);
-
   const auto& done_champs = fh2_session_->road_trip().completed_championship_ids();
   for (const auto& ch : cat.championships) {
     Fh2CareerEventRow row{"championship",
@@ -269,7 +265,8 @@ void Fh2SessionDirector::populate_shell_career_events(GameSession& s) {
 
   const auto& hub_prog = fh2_session_->road_trip().hub_progress();
   for (size_t hi = 0; hi < cat.hubs.size(); ++hi) {
-    const std::string hub_disp = s.resolve_localized_text(cat.hubs[hi].display_name, cat.hubs[hi].display_name);
+    const auto& hub = cat.hubs[hi];
+    const std::string hub_disp = s.resolve_localized_text(hub.display_name, hub.display_name);
     rows.push_back({"roadtrip", int64_t(hi), "ROAD TRIP", "Road Trip: " + hub_disp,
                     upper_ascii(hub_disp) + " // CONVOY GPS // HORIZON HUB", "1,500 XP",
                     hi < hub_prog.size() && hub_prog[hi].visited});
@@ -281,33 +278,32 @@ void Fh2SessionDirector::populate_shell_career_events(GameSession& s) {
     static constexpr const char* kObjTags[] = {"SPEED TARGET", "SKILL SCORE", "TIME RUN", "DRIFT SCORE", "NEAR MISS"};
     const size_t oi = size_t(bl.objective);
     const char* obj_tag = (oi < 5u) ? kObjTags[oi] : "SPEED";
-    std::string car_lbl = s.resolve_car_label(bl.hero_car_media);
-    if (car_lbl.empty()) car_lbl = bl.hero_car_media;
+    const std::string car_lbl = s.resolve_car_label(bl.hero_car_media);
     char sub[144];
-    std::snprintf(sub, sizeof(sub), "%s // %s // %.0FS", upper_ascii(car_lbl).c_str(), obj_tag, bl.time_limit_s);
+    std::snprintf(sub, sizeof(sub), "%s // %s // %.0FS",
+                  upper_ascii(car_lbl.empty() ? bl.hero_car_media : car_lbl).c_str(), obj_tag, bl.time_limit_s);
     rows.push_back({"bucketlist", int64_t(bl.id), "BUCKET LIST", s.resolve_localized_text(bl.name, bl.name), sub,
                     format_comma_int(int(bl.reward_credits)) + " CR", fh2_session_->bucket_list().is_completed(bl.id)});
   }
 
-  const auto& sc_events = showcase_dir_.events();
-  for (size_t si = 0; si < std::min<size_t>(sc_events.size(), 6u); ++si) {
-    const auto& sc = sc_events[si];
-    const bool done =
-        (completed_showcases_.count(sc.id) > 0) || (sc.event_id > 0 && completed_showcases_.count(sc.event_id) > 0);
+  const auto showcase_save = fh2_session_->export_save_state();
+  for (const auto& sc : showcase_dir_.events()) {
+    const bool done = fh2_session_->showcase_completed(sc.event_id);
+    const char* status = showcase_save.won_showcases.contains(sc.event_id) ? "WON"
+                         : done                                            ? "COMPLETED"
+                         : fh2_session_->showcase_unlocked(sc.event_id)    ? "AVAILABLE"
+                                                                           : "LOCKED";
     rows.push_back({"showcase", int64_t(sc.id), "SHOWCASE", s.resolve_localized_text(sc.title, sc.title),
                     upper_ascii(s.resolve_localized_text(sc.hub, sc.hub)) + " // VS " +
-                        upper_ascii(s.resolve_localized_text(sc.rival_vehicle, sc.rival_vehicle)),
+                        upper_ascii(s.resolve_localized_text(sc.rival_vehicle, sc.rival_vehicle)) + " // " + status,
                     format_comma_int(int(sc.reward_cr)) + " CR", done});
   }
-
-  const std::string hub_now = active_hub_name(s);
+  const auto hub_now = active_hub_name(s);
   rows.push_back({"carmeet", 0, "CAR MEET", "Horizon Car Meet (" + s.resolve_localized_text(hub_now, hub_now) + ")",
-                  "6 SHOWCASE CARS // SHOWDOWN & DRAG", "10,000 CR", fh2_session_->car_meets().in_car_meet()});
-
-  for (const auto& fev : fh2_session_->fnf_events()) {
+                  "6 SHOWCASE CARS // SHOWDOWN & DRAG", "", fh2_session_->car_meets().in_car_meet()});
+  for (const auto& fev : fh2_session_->fnf_events())
     rows.push_back({"fnf", int64_t(fev.index), "FAST & FURIOUS", fev.title, upper_ascii(fev.objective),
                     format_comma_int(int(fev.reward_cr)) + " CR", fev.completed});
-  }
   s.sys.game_shell.set_fh2_career_events(std::move(rows));
 }
 
@@ -321,11 +317,8 @@ void Fh2SessionDirector::populate_shell_starter_options(GameSession& s) {
     o.media_name = src[i].media_name;
     o.display_name = s.resolve_car_label(src[i].media_name);
     if (o.display_name.empty()) o.display_name = src[i].display_name;
-    if (s.catalog) {
-      if (const auto* cc = s.catalog->find_car_by_media(src[i].media_name)) {
-        o.make_name = s.resolve_make_label(cc->make_id, cc->media_name);
-      }
-    }
+    if (const auto* cc = s.catalog ? s.catalog->find_car_by_media(src[i].media_name) : nullptr)
+      o.make_name = s.resolve_make_label(cc->make_id, cc->media_name);
     if (o.make_name.empty()) o.make_name = s.resolve_localized_text(src[i].make_name, src[i].make_name);
     o.year = src[i].year;
     o.pi = src[i].pi;
@@ -447,9 +440,8 @@ Fh2RetailMenuContext Fh2SessionDirector::build_retail_menu_ctx(const GameSession
       mctx.hub_events_completed = fh2_session_->road_trip().completed_destination_events(*hub);
       mctx.hub_events_total = int(hub->event_ids.size());
     }
-    const int64_t ft_cost = fh2_session_->fast_travel_cost_cr();
-    mctx.fast_travel_free = (ft_cost <= 0) || (hs.fast_travel_boards_smashed >= 50);
-    mctx.fast_travel_cost_cr = mctx.fast_travel_free ? 0 : ft_cost;
+    mctx.fast_travel_cost_cr = fh2_session_->fast_travel_cost_cr();
+    mctx.fast_travel_free = mctx.fast_travel_cost_cr == 0;
     if (fh2_session_->navigation().ready() && !fh2_session_->navigation().roads().roads().empty())
       mctx.nav_roads = &fh2_session_->navigation().roads();
     if (race_ui_flow_.phase == Fh2RaceFlowPhase::kNone && fh2_session_->navigation().gps_navigator().active())
@@ -463,9 +455,9 @@ Fh2RetailMenuContext Fh2SessionDirector::build_retail_menu_ctx(const GameSession
   mctx.loading_group = garage_flow_.in_workshop_bay
                            ? (garage_flow_.entered_workshop_paint ? "paintshop" : "workshop")
                            : ((race_ui_flow_.phase != Fh2RaceFlowPhase::kNone) ? "festivalevent" : "freeroam");
-  const size_t tip_cnt = s.sys.ui4_host.loading_tip_count();
-  mctx.loading_tip_index = (tip_cnt > 0u) ? int(size_t(std::max(0.0, anim_time_sec / 8.0)) % tip_cnt) : 0;
-  mctx.loading_bg_index = int(size_t(std::max(0.0, anim_time_sec / 8.0)) % 20u);
+  const size_t tip_cnt = s.sys.ui4_host.loading_tip_count(), interval = size_t(std::max(0.0, anim_time_sec / 8.0));
+  mctx.loading_tip_index = tip_cnt > 0u ? int(interval % tip_cnt) : 0;
+  mctx.loading_bg_index = int(interval % 20u);
   auto resolve_loading_str = [&](std::string_view tbl, std::string_view id, std::string_view raw) -> std::string {
     if (auto r = id.empty() ? std::nullopt : s.loc.resolve_in_table(tbl, id); r && !r->empty()) return *r;
     if (auto r = raw.empty() ? std::nullopt : s.loc.resolve(raw); r && !r->empty()) return *r;
@@ -515,6 +507,15 @@ bool Fh2SessionDirector::render_title_shell_screen(GameSession& s, double anim_t
 
 void Fh2SessionDirector::handle_shell_launch_mode(GameSession& s, const ShellStepResult& sres) {
   const std::string lmode = lower_ascii(sres.launch_fh2_mode);
+  if (lmode == "showcase") {
+    const auto& events = showcase_dir_.events();
+    const auto sc = std::ranges::find(events, sres.launch_fh2_id, &shift::games::fh2::Fh2ShowcaseEventDef::id);
+    if (sc == events.end() || showdown_.active || !fh2_session_->showcase_unlocked(sc->event_id) ||
+        !showcase_dir_.start_showcase(int(sc - events.begin()), &festival_anchor_, festival_anchor_heading_)) {
+      s.sys.game_shell.open(ShellScreen::kEventPicker);
+      return;
+    }
+  }
   s.sys.game_shell.close();
   s.sys.ui4_host.set_screen(MultiGameUiScreen::kHud);
   if (lmode == "championship") {
@@ -535,17 +536,18 @@ void Fh2SessionDirector::handle_shell_launch_mode(GameSession& s, const ShellSte
   } else if (lmode == "roadtrip") {
     (void)start_road_trip_live(s, (sres.launch_fh2_id >= 0) ? int(sres.launch_fh2_id) : 0);
   } else if (lmode == "bucketlist") {
-    (void)start_bucket_list_live(s, (sres.launch_fh2_id > 0) ? int(sres.launch_fh2_id) : 1);
+    if (fh2_session_->catalog().find_bucket_list(int(sres.launch_fh2_id)))
+      (void)start_bucket_list_live(s, int(sres.launch_fh2_id));
   } else if (lmode == "showcase") {
-    const int sc_id = (sres.launch_fh2_id >= 0) ? int(sres.launch_fh2_id) : 1;
-    if (!showcase_dir_.start_showcase(sc_id, &festival_anchor_, festival_anchor_heading_)) {
-      (void)showcase_dir_.start_showcase(1, &festival_anchor_, festival_anchor_heading_);
-    }
+    if (h2h_.active()) s.reset_rewind_all();
     sync_showcase_pgeo_model(s);
     intro_active_ = car_meet_active_ = false;
     car_meet_cars_.clear();
+    fh2_session_->leave_car_meet();
   } else if (lmode == "carmeet") {
-    (void)enter_car_meet_live(s, active_hub_name(s));
+    if (showdown_.active || car_meet_active_ || !s.backend || !enter_car_meet_live(s, active_hub_name(s)) ||
+        !fh2_session_->car_meets().in_car_meet())
+      return;
     board_toast_timer_ = 3.6f;
     board_toast_title_ = "ENTERED HORIZON CAR MEET";
     board_toast_detail_ = active_hub_name(s) + "  -  PRESS [X] FOR HALF-MILE SHOWDOWN";
@@ -565,6 +567,7 @@ void Fh2SessionDirector::handle_shell_launch_mode(GameSession& s, const ShellSte
 }
 
 void Fh2SessionDirector::handle_shell_result(GameSession& s, const ShellStepResult& sres) {
+  if (h2h_.active() && s.sys.game_shell.active_screen() == ShellScreen::kGarage) s.reset_rewind_all();
   if (champ_stage_awarded_ && s.sys.game_shell.active_screen() == ShellScreen::kMainMenu) {
     bool handled = false;
     try_handle_restart_race(s, handled);
@@ -628,9 +631,9 @@ void Fh2SessionDirector::handle_shell_result(GameSession& s, const ShellStepResu
   }
   if (!sres.launch_fh2_mode.empty() && fh2_session_) handle_shell_launch_mode(s, sres);
   if (sres.unlock_fh2_perk_id >= 0 && fh2_session_) {
-    const bool unlocked = fh2_session_->progression().unlock_perk(sres.unlock_fh2_perk_id);
+    if (fh2_session_->progression().unlock_perk(sres.unlock_fh2_perk_id))
+      audio_bridge_.trigger_freeroam_stinger(shift::games::fh2::Fh2FreeroamStinger::kPerkUnlock);
     sync_shell_and_map_state(s);
-    if (unlocked && !s.cfg->no_save) (void)fh2_session_->save(nullptr);
   }
   if (sres.spin_fh2_wheelspin && fh2_session_) {
     shift::games::fh2::Fh2WheelspinPrize prize{};
@@ -647,9 +650,8 @@ void Fh2SessionDirector::handle_shell_result(GameSession& s, const ShellStepResu
   }
   if (sres.open_fh2_world_map) {
     s.sys.game_shell.close();
-    sync_shell_and_map_state(s);
-    sync_map_selection_to_hub(s, active_hub_name(s));
     s.sys.ui4_host.set_screen(MultiGameUiScreen::kMapOrSeason);
+    on_toggle_map_opened(s);
   }
   if (sres.open_fh2_showroom) {
     s.sys.game_shell.close();
@@ -663,7 +665,7 @@ void Fh2SessionDirector::on_shell_credits_mutated(GameSession& s, const ShellSte
   if (!sres.spin_fh2_wheelspin && sres.unlock_fh2_perk_id < 0 && s.sys.game_shell.credits() < last_shell_credits_) {
     (void)fh2_session_->progression().spend_credits(int64_t(last_shell_credits_ - s.sys.game_shell.credits()));
   }
-  sync_fh2_shell_persistence(s, *fh2_session_, sres, audio_bridge_);
+  sync_fh2_shell_persistence(s, *fh2_session_, sres);
   last_shell_credits_ = s.sys.game_shell.credits();
   if (!s.cfg->no_save) (void)fh2_session_->save(nullptr);
 }

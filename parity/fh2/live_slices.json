@@ -77,20 +77,20 @@
       "verdict": "SMOKE ONLY (PARITY FAIL \u2014 GAPS OPEN)",
       "hard_fails": [],
       "gate_failures": [
-        "strict_visual_ms_ssim=0.3459 < 0.75",
-        "strict_visual_delta_e00=21.51 > 10.0",
-        "strict_audio_envelope_corr=0.667 < 0.70",
-        "strict_audio_octave_delta=8.06dB > 6.0dB"
+        "strict_visual_ms_ssim=0.3565 < 0.75",
+        "strict_visual_delta_e00=21.66 > 10.0",
+        "strict_audio_envelope_corr=0.659 < 0.70",
+        "strict_audio_octave_delta=7.81dB > 6.0dB"
       ],
       "smoke_gate_failures": [],
-      "mean_ms_ssim": 0.3459,
-      "mean_ssim": 0.3561,
-      "mean_delta_e00": 21.51,
-      "audio_score_pct": 68.77,
-      "audio_lufs_delta_db": 0.628,
-      "audio_envelope_corr": 0.6672,
-      "audio_max_oct_band_delta_db": 8.057,
-      "generated_utc": "2026-12-10T16:09:44.300100+00:00"
+      "mean_ms_ssim": 0.3565,
+      "mean_ssim": 0.3645,
+      "mean_delta_e00": 21.66,
+      "audio_score_pct": 68.24,
+      "audio_lufs_delta_db": 0.487,
+      "audio_envelope_corr": 0.6588,
+      "audio_max_oct_band_delta_db": 7.813,
+      "generated_utc": "2026-12-10T19:19:25.210041+00:00"
     },
     "slice4_freeroam_loop": {
       "title": "Slice 4: Freeroam Core Loop \u2014 Pause Menu -> Perks Unlock & Auto-Save -> Autoshow -> World Map Fast Travel -> Montellino Drive",
@@ -100,20 +100,20 @@
       "verdict": "SMOKE ONLY (PARITY FAIL \u2014 GAPS OPEN)",
       "hard_fails": [],
       "gate_failures": [
-        "strict_visual_ms_ssim=0.5227 < 0.75",
-        "strict_visual_delta_e00=12.67 > 10.0",
-        "strict_audio_envelope_corr=0.524 < 0.70",
-        "strict_audio_octave_delta=8.85dB > 6.0dB"
+        "strict_visual_ms_ssim=0.5211 < 0.75",
+        "strict_visual_delta_e00=12.59 > 10.0",
+        "strict_audio_envelope_corr=0.518 < 0.70",
+        "strict_audio_octave_delta=8.86dB > 6.0dB"
       ],
       "smoke_gate_failures": [],
-      "mean_ms_ssim": 0.5227,
-      "mean_ssim": 0.5146,
-      "mean_delta_e00": 12.67,
-      "audio_score_pct": 65.73,
-      "audio_lufs_delta_db": 0.242,
-      "audio_envelope_corr": 0.5241,
-      "audio_max_oct_band_delta_db": 8.852,
-      "generated_utc": "2026-12-10T16:12:50.379146+00:00"
+      "mean_ms_ssim": 0.5211,
+      "mean_ssim": 0.5153,
+      "mean_delta_e00": 12.59,
+      "audio_score_pct": 65.54,
+      "audio_lufs_delta_db": 0.33,
+      "audio_envelope_corr": 0.518,
+      "audio_max_oct_band_delta_db": 8.863,
+      "generated_utc": "2026-12-10T19:42:09.577131+00:00"
     },
     "slice5_garage_upgrades_swap": {
       "title": "Slice 5: Horizon Hub Garage \u2014 MY CARS Live Swap (1960 Corvette) -> Auto Upgrade C 600 Purchase -> Leave Garage -> Live Sisteron Drive",
@@ -123,20 +123,20 @@
       "verdict": "SMOKE ONLY (PARITY FAIL \u2014 GAPS OPEN)",
       "hard_fails": [],
       "gate_failures": [
-        "strict_visual_ms_ssim=0.4524 < 0.75",
-        "strict_visual_delta_e00=15.81 > 10.0",
-        "strict_audio_envelope_corr=0.455 < 0.70",
-        "strict_audio_octave_delta=7.39dB > 6.0dB"
+        "strict_visual_ms_ssim=0.4550 < 0.75",
+        "strict_visual_delta_e00=15.80 > 10.0",
+        "strict_audio_envelope_corr=0.446 < 0.70",
+        "strict_audio_octave_delta=7.11dB > 6.0dB"
       ],
       "smoke_gate_failures": [],
-      "mean_ms_ssim": 0.4524,
-      "mean_ssim": 0.4538,
-      "mean_delta_e00": 15.81,
-      "audio_score_pct": 64.59,
-      "audio_lufs_delta_db": 0.106,
-      "audio_envelope_corr": 0.4549,
-      "audio_max_oct_band_delta_db": 7.386,
-      "generated_utc": "2026-12-10T14:55:16.541086+00:00"
+      "mean_ms_ssim": 0.455,
+      "mean_ssim": 0.464,
+      "mean_delta_e00": 15.8,
+      "audio_score_pct": 64.26,
+      "audio_lufs_delta_db": 0.166,
+      "audio_envelope_corr": 0.4463,
+      "audio_max_oct_band_delta_db": 7.113,
+      "generated_utc": "2026-12-10T19:26:19.203254+00:00"
     },
     "slice6_activities_rewind": {
       "title": "Slice 6: Live Freeroam Activities & Rewind \u2014 Nice Massena Fast Travel -> SPEEDCAMERA_004 Speed Trap & Autosave -> High-Speed Y Rewind & A Resume",
@@ -146,21 +146,21 @@
       "verdict": "SMOKE ONLY (PARITY FAIL \u2014 GAPS OPEN)",
       "hard_fails": [],
       "gate_failures": [
-        "strict_visual_ms_ssim=0.4249 < 0.75",
-        "strict_visual_delta_e00=19.45 > 10.0"
+        "strict_visual_ms_ssim=0.4662 < 0.75",
+        "strict_visual_delta_e00=14.71 > 10.0"
       ],
       "smoke_gate_failures": [],
-      "mean_ms_ssim": 0.4249,
-      "mean_ssim": 0.3883,
-      "mean_delta_e00": 19.45,
-      "audio_score_pct": 80.22,
-      "audio_lufs_delta_db": 0.612,
-      "audio_envelope_corr": 0.8704,
-      "audio_max_oct_band_delta_db": 4.868,
-      "generated_utc": "2026-12-10T14:58:17.436495+00:00"
+      "mean_ms_ssim": 0.4662,
+      "mean_ssim": 0.457,
+      "mean_delta_e00": 14.71,
+      "audio_score_pct": 81.34,
+      "audio_lufs_delta_db": 0.205,
+      "audio_envelope_corr": 0.8654,
+      "audio_max_oct_band_delta_db": 5.297,
+      "generated_utc": "2026-12-10T19:45:11.753847+00:00"
     }
   },
-  "updated_utc": "2026-12-10T16:27:24.947524+00:00",
+  "updated_utc": "2026-12-10T19:45:11.753847+00:00",
   "slices_total": 7,
   "slices_passed": 0,
   "pass_rate_pct": 0.0,

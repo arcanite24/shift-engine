@@ -169,10 +169,9 @@ void trigger_fh2_speed_activity_audio_and_flash(GameSession& s, const freeroam::
     }
     audio_bridge.trigger_freeroam_stinger(sev.is_new_pb ? St::kSpeedTrapPb : St::kSpeedTrapFlash);
   } else if (sev.kind == freeroam::SpeedActivityEvent::kZoneEntered) {
-    if (!s.sys.vehicles.empty()) {
-      const drive::Vec3 p0 = s.sys.vehicles[0]->position();
-      s.particle_sys.trigger_speed_camera_flash({float(p0.x), float(p0.y + 2.2), float(p0.z)});
-    }
+    if (s.sys.vehicles.empty()) return;
+    const auto p0 = s.sys.vehicles[0]->position();
+    s.particle_sys.trigger_speed_camera_flash({float(p0.x), float(p0.y + 2.2), float(p0.z)});
     audio_bridge.trigger_freeroam_stinger(St::kSpeedZoneEnter);
   } else if (sev.kind == freeroam::SpeedActivityEvent::kZoneCompleted) {
     audio_bridge.trigger_freeroam_stinger(sev.is_new_pb ? St::kSpeedTrapPb : St::kSpeedTrapFlash);
@@ -265,9 +264,7 @@ void fh2_store_fitted_upgrades(const CarFittedUpgrades& fitted, int active_pi, s
 }
 
 void sync_fh2_shell_persistence(GameSession& s, shift::games::fh2::Fh2OpenWorldSession& sess,
-                                const ShellStepResult& sres, Fh2LiveAudioAdapter& audio_bridge) {
-  if (sres.unlock_fh2_perk_id >= 0)
-    audio_bridge.trigger_freeroam_stinger(shift::games::fh2::Fh2FreeroamStinger::kPerkUnlock);
+                                const ShellStepResult& sres) {
   if ((sres.apply_custom_livery || sres.apply_livery) && !s.sys.car_paints.empty())
     sess.set_active_paint_rgb(s.sys.car_paints[0]);
   if (sres.apply_tuning || sres.dirty_physics_rebuild || sres.save_requested) {

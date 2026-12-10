@@ -1,6 +1,7 @@
 #include "audio_host.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 
 #include "cars/mods.h"
@@ -176,6 +177,9 @@ bool AudioHost::load_car(const std::filesystem::path& sound_dir, const std::file
     ok = audio::load_baked_sound(sound_dir, car, *baked, &err, {0, 0});
   }
   if (ok && !baked->loaded.sound.groups.empty()) {
+    if (!std::isfinite(idle_rpm) || idle_rpm <= 0.0) idle_rpm = baked->loaded.sound.audio_rpm_idle;
+    if (!std::isfinite(redline_rpm) || redline_rpm <= idle_rpm)
+      redline_rpm = std::max(baked->loaded.sound.audio_rpm_redline, idle_rpm + 1000.0);
     auto ep = std::make_unique<audio::EnginePlayer>(baked->loaded.sound, baked->table(), kAudioRate, idle_rpm,
                                                     redline_rpm, baked->intake_chuff());
     ep->master = kEngineMaster;
@@ -184,22 +188,11 @@ bool AudioHost::load_car(const std::filesystem::path& sound_dir, const std::file
     // the audio thread retires and the main thread reclaims the old EnginePlayer.
     ep->attach_owner(baked);
     baked_sound_ = baked;
+    engine_.set_engine_input({.rpm = idle_rpm});
     engine_.set_engine_player(std::move(ep));
     has_car_ = true;
-    {
-      bool open_cockpit = false;
-      [&](const auto& es) {
-        if constexpr (requires { es.open_cockpit; }) {
-          open_cockpit = es.open_cockpit;
-        }
-      }(baked_sound_->loaded.sound);
-      car_open_cockpit_ = open_cockpit;
-      [&](auto& eng) {
-        if constexpr (requires { eng.set_open_cockpit(true); }) {
-          eng.set_open_cockpit(open_cockpit);
-        }
-      }(engine_);
-    }
+    car_open_cockpit_ = baked_sound_->loaded.sound.open_cockpit;
+    engine_.set_open_cockpit(car_open_cockpit_);
     if (has_sfx_ && !sfx_game_root_.empty()) {
       const auto& burble = baked_sound_->loaded.sound.burble;
       if (!burble.wavebank.empty()) {
@@ -224,11 +217,7 @@ void AudioHost::clear_car() {
   baked_sound_.reset();
   has_car_ = false;
   car_open_cockpit_ = false;
-  [&](auto& eng) {
-    if constexpr (requires { eng.set_open_cockpit(false); }) {
-      eng.set_open_cockpit(false);
-    }
-  }(engine_);
+  engine_.set_open_cockpit(false);
 }
 
 std::string AudioHost::car_burble_bank() const {

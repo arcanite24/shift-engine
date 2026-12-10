@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstdio>
 #include <string>
@@ -220,7 +221,7 @@ void bind_pause_tile_infographic(SceneScreen& sc, const SceneDraw& sd, int btn, 
     if (rp >= 0) {
       ui4kit::show_subtree_raised(sc, rp, 1.0f);
       for (const char* hc : {"Half_Circle2", "Half_Circle3", "Half_Circle4"}) sc.hide(sd.find(hc, rp));
-      const int pct = std::clamp(ctx.completion_pct > 0 ? ctx.completion_pct : 26, 0, 100);
+      const int pct = std::clamp(ctx.completion_pct, 0, 100);
       sc.text(sd.find("Text_Percent_Number", rp), std::to_string(pct) + "%");
       sc.hide(sd.find("Text_Percent", rp));
     }
@@ -232,13 +233,12 @@ void bind_pause_tile_infographic(SceneScreen& sc, const SceneDraw& sd, int btn, 
                "/ " + std::to_string(std::max(1, ctx.speed_traps_total)));
   } else if (info_kind == 5) {
     const uint32_t mask = shell ? shell->context().fh2_perks_mask : g_live_perks_mask;
-    int cnt = 0;
-    for (int b = 0; b < 25; ++b) {
-      if (mask & (1u << uint32_t(b))) ++cnt;
-    }
-    show_ratio(set1, "Perks", std::to_string(cnt), "/ 25");
+    show_ratio(set1, "Perks", std::to_string(std::popcount(mask & ((1u << 25) - 1u))), "/ 25");
   } else if (info_kind == 6) {
-    show_ratio(set2, "SpeedZones", "4", "/ 12");
+    const auto zones = std::ranges::count(ctx.map_pois, 7u, &Fh2RetailMapPoi::kind);
+    const auto cleared =
+        std::ranges::count_if(ctx.map_pois, [](const auto& poi) { return poi.kind == 7u && poi.completed; });
+    show_ratio(set2, "SpeedZones", std::to_string(cleared), "/ " + std::to_string(zones));
   }
 }
 
@@ -421,14 +421,52 @@ void Fh2SessionDirector::on_toggle_map_opened(GameSession& s) {
   freeroam_ui_.ft_confirm_open = false;
   s.sys.ui4_host.fh2_map_state().pan_u = 0.0f;
   s.sys.ui4_host.fh2_map_state().pan_v = 0.0f;
+  update_world_map_cursor(s, 0.0f);
 }
 
 void Fh2SessionDirector::on_overlay_nav(GameSession& s, int screen_id, int nav_input, bool& out_handled) {
   out_handled = false;
   const auto scr = static_cast<MultiGameUiScreen>(screen_id);
   const auto nav = static_cast<ShellNavInput>(nav_input);
-  if (scr == MultiGameUiScreen::kPause && nav != ShellNavInput::kBack) {
+  if (scr == MultiGameUiScreen::kMapOrSeason && (nav == ShellNavInput::kFilter || nav == ShellNavInput::kSecondary)) {
+    out_handled = true;
+    auto& fu = freeroam_ui_;
+    if (fu.ft_confirm_open) return;
+    auto& ms = s.sys.ui4_host.fh2_map_state();
+    if (nav == ShellNavInput::kFilter) {
+      ms.filter_mode = next_fh2_map_filter(ms.filter_mode);
+      update_world_map_cursor(s, 0.0f);
+      return;
+    }
+    if (!fh2_session_ || s.sys.vehicles.empty() || !fh2_session_->can_fast_travel(fu.map_snapped_is_hub)) return;
+    const int64_t cost = fh2_session_->fast_travel_cost_cr();
+    if (cost > fh2_session_->progression().credits() ||
+        !shift::games::fh2::Fh2GpsNavigator::valid_position(fu.map_snapped_wx, fu.map_snapped_wz))
+      return;
+    fu.ft_confirm_open = true;
+    fu.ft_confirm_hub_idx = fu.map_snapped_hub_idx;
+    fu.ft_confirm_wx = fu.map_snapped_wx;
+    fu.ft_confirm_wz = fu.map_snapped_wz;
+    fu.ft_confirm_label = fu.map_snapped_title.empty() ? "SOUTHERN EUROPE" : fu.map_snapped_title;
+    fu.ft_confirm_cost_cr = cost;
+  } else if (scr == MultiGameUiScreen::kPause && nav != ShellNavInput::kBack) {
+    auto& shell = s.sys.game_shell;
+    const int tab = shell.fh2_pause_tab();
+    const size_t cursor = shell.main_cursor();
+    if (nav == ShellNavInput::kConfirm && ((tab == 3 && cursor <= 1u) || (tab == 0 && cursor == 3u))) {
+      populate_shell_career_events(s);
+      const auto& rows = shell.fh2_career_events();
+      const auto row =
+          std::ranges::find(rows, tab == 3 && cursor == 1u ? "showcase" : "roadtrip", &Fh2CareerEventRow::mode);
+      out_handled = true;
+      if (row == rows.end()) return;
+      shell.open(ShellScreen::kEventPicker);
+      shell.set_event_cursor(size_t(row - rows.begin()));
+      s.sys.ui4_host.set_screen(MultiGameUiScreen::kHud);
+      return;
+    }
     fh2ui::handle_fh2_pause_4tab_nav(s, nav_input);
+    if (h2h_.active() && shell.active_screen() == ShellScreen::kGarage) s.reset_rewind_all();
     out_handled = true;
   } else if (scr == MultiGameUiScreen::kPostRace && nav == ShellNavInput::kConfirm) {
     if (fh2_session_ && champ_next_stage_ready_ && launch_next_championship_stage(s)) {
@@ -444,9 +482,12 @@ bool Fh2SessionDirector::handle_freeroam_ui_sdl_event(GameSession& s, const SDL_
   if (fu.ft_transition.active || fu.ft_rollout_timer_s > 0.0) return true;
   const bool kd = (ev.type == SDL_EVENT_KEY_DOWN && !ev.key.repeat);
   const bool pd = (ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN);
-  if (!kd && !pd) return false;
-  const auto k = ev.key.key;
-  const auto b = ev.gbutton.button;
+  auto& shell = s.sys.game_shell;
+  if (shell.active_screen() != ShellScreen::kPerks) fu.perk_confirm_open = false;
+  if (s.sys.ui4_host.active_screen() != MultiGameUiScreen::kMapOrSeason) fu.ft_confirm_open = false;
+  if (!kd && !pd) return ev.type == SDL_EVENT_KEY_DOWN && (fu.ft_confirm_open || fu.perk_confirm_open);
+  const auto k = kd ? ev.key.key : SDLK_UNKNOWN;
+  const int b = pd ? ev.gbutton.button : -1;
   const bool is_a = (pd && b == SDL_GAMEPAD_BUTTON_SOUTH) || (kd && (k == SDLK_RETURN || k == SDLK_KP_ENTER));
   const bool is_b = (pd && b == SDL_GAMEPAD_BUTTON_EAST) || (kd && (k == SDLK_ESCAPE || k == SDLK_BACKSPACE));
   const bool is_l = (pd && b == SDL_GAMEPAD_BUTTON_DPAD_LEFT) || (kd && (k == SDLK_LEFT || k == SDLK_A));
@@ -466,62 +507,47 @@ bool Fh2SessionDirector::handle_freeroam_ui_sdl_event(GameSession& s, const SDL_
     return true;
   }
 
-  if (s.sys.game_shell.is_open()) {
-    const auto scr = s.sys.game_shell.active_screen();
-    if (scr == ShellScreen::kPerks) {
-      if (fu.perk_confirm_open) {
-        if (is_u || is_d)
-          fu.perk_confirm_cursor = 1 - fu.perk_confirm_cursor;
-        else if (is_b)
-          fu.perk_confirm_open = false;
-        else if (is_a) {
-          const bool do_unlock = (fu.perk_confirm_cursor == 0);
-          fu.perk_confirm_open = false;
-          if (do_unlock) {
-            const ShellStepResult r = s.sys.game_shell.handle_input(ShellNavInput::kConfirm);
-            s.handle_shell_result(r);
-            fu.perk_flash_timer_s = 0.45;
-            fu.saving_toast_timer_s = 1.85;
-          }
-        }
-        return true;
-      }
-      if (is_u || is_d || is_l || is_r) {
-        const int idx = int(std::min<size_t>(24u, s.sys.game_shell.perk_cursor()));
-        const int r = std::clamp((idx / 5) + (is_d ? 1 : (is_u ? -1 : 0)), 0, 4);
-        const int c = std::clamp((idx % 5) + (is_r ? 1 : (is_l ? -1 : 0)), 0, 4);
-        s.sys.game_shell.set_perk_cursor(size_t(r * 5 + c));
-        return true;
-      }
-      if (is_a) {
-        const size_t sel = std::min<size_t>(24u, s.sys.game_shell.perk_cursor());
-        const auto& sctx = s.sys.game_shell.context();
-        const uint32_t mask = sctx.fh2_perks_mask;
-        auto is_un = [&](size_t i) { return i < 25u && ((mask & (1u << uint32_t(i))) != 0u); };
-        const size_t rr = sel / 5u, cc = sel % 5u;
-        const bool adj =
-            !is_un(sel) && ((rr > 0u && is_un((rr - 1u) * 5u + cc)) || (rr + 1u < 5u && is_un((rr + 1u) * 5u + cc)) ||
-                            (cc > 0u && is_un(rr * 5u + cc - 1u)) || (cc + 1u < 5u && is_un(rr * 5u + cc + 1u)));
-        const int cost =
-            (sel < s.sys.game_shell.fh2_perks().size()) ? std::max(1, s.sys.game_shell.fh2_perks()[sel].cost_sp) : 1;
-        if (adj && sctx.fh2_skill_points >= cost) {
-          fu.perk_confirm_open = true;
-          fu.perk_confirm_cursor = 0;
-          fu.perk_confirm_id = int(sel);
-          fu.perk_confirm_cost = cost;
-        }
-        return true;
-      }
-      if (is_b) {
-        s.sys.game_shell.close();
-        s.sys.ui4_host.set_screen(MultiGameUiScreen::kPause);
-        return true;
-      }
-    } else if (scr == ShellScreen::kGarage && is_b) {
-      s.sys.game_shell.close();
-      s.sys.ui4_host.set_screen(MultiGameUiScreen::kPause);
-      return true;
+  const auto scr = shell.active_screen();
+  if (!shell.is_open() || (scr != ShellScreen::kGarage && scr != ShellScreen::kPerks)) return false;
+  if (fu.perk_confirm_open) {
+    if (is_u || is_d) fu.perk_confirm_cursor = 1 - fu.perk_confirm_cursor;
+    if (is_b || is_a) fu.perk_confirm_open = false;
+    if (!is_a || fu.perk_confirm_cursor != 0 || !fh2_session_) return true;
+    const auto& prog = fh2_session_->progression();
+    if (!prog.perks().can_unlock(fu.perk_confirm_id, prog.skill_points())) return true;
+    ShellStepResult result{};
+    result.unlock_fh2_perk_id = fu.perk_confirm_id;
+    result.save_requested = true;
+    s.handle_shell_result(result);
+    fu.perk_flash_timer_s = 0.45;
+    fu.saving_toast_timer_s = 1.85;
+    return true;
+  }
+  if (is_b) {
+    shell.close();
+    s.sys.ui4_host.set_screen(MultiGameUiScreen::kPause);
+    return true;
+  }
+  if (scr != ShellScreen::kPerks) return false;
+  const int slot = int(std::min<size_t>(24u, shell.perk_cursor()));
+  if (is_u || is_d || is_l || is_r) {
+    const int row = std::clamp(slot / 5 + (is_d ? 1 : (is_u ? -1 : 0)), 0, 4);
+    const int col = std::clamp(slot % 5 + (is_r ? 1 : (is_l ? -1 : 0)), 0, 4);
+    shell.set_perk_cursor(size_t(row * 5 + col));
+    return true;
+  }
+  if (is_a && fh2_session_) {
+    const auto& prog = fh2_session_->progression();
+    const auto& perks = shell.fh2_perks();
+    const auto perk =
+        std::ranges::find_if(perks, [slot](const auto& p) { return p.row == slot / 5 && p.col == slot % 5; });
+    if (perk != perks.end() && prog.perks().can_unlock(perk->id, prog.skill_points())) {
+      fu.perk_confirm_open = true;
+      fu.perk_confirm_cursor = 0;
+      fu.perk_confirm_id = perk->id;
+      fu.perk_confirm_cost = perk->cost_sp;
     }
+    return true;
   }
   return false;
 }
@@ -534,7 +560,13 @@ bool Fh2SessionDirector::step_and_render_freeroam_ui(GameSession& s, float dt_se
   const float fh = float(std::max<uint32_t>(1u, fb_h));
   if (fu.ft_transition.active) {
     if (!fu.ft_transition.work_executed) {
-      (void)fast_travel_to_world_pos(s, fu.ft_confirm_wx, fu.ft_confirm_wz, fu.ft_confirm_label, true);
+      if (!fast_travel_to_world_pos(s, fu.ft_confirm_wx, fu.ft_confirm_wz, fu.ft_confirm_label,
+                                    fu.ft_confirm_hub_idx >= 0)) {
+        fu.ft_transition = {};
+        fu.ft_loading_timer_s = 0.0;
+        s.sys.ui4_host.set_screen(MultiGameUiScreen::kMapOrSeason);
+        return false;
+      }
       fu.ft_transition.mark_work_done();
     }
     out_ui.clear();

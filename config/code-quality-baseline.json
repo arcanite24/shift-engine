@@ -592,7 +592,7 @@
     },
     "games/fh2/src/fh2_catalog.cpp": {
       "max_loc": 2463,
-      "max_func_loc": 315
+      "max_func_loc": 310
     },
     "games/fh2/src/fh2_module.cpp": {
       "duplicate_helpers": 2
@@ -851,8 +851,7 @@
       "max_nesting": 7
     },
     "libs/drive/src/surface_types.cpp": {
-      "max_func_loc": 158,
-      "duplicate_helpers": 1
+      "max_func_loc": 148
     },
     "libs/drive/src/vehicle.cpp": {
       "max_loc": 3165,

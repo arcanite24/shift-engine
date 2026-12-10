@@ -1,23 +1,18 @@
 #include "drive/controls.h"
 
 #include <algorithm>
-#include <cctype>
 #include <cmath>
+
+#include "shift/core/string_utils.h"
 
 namespace drive {
 namespace {
 
-bool iequals(std::string_view a, std::string_view b) {
-  if (a.size() != b.size()) return false;
-  for (size_t i = 0; i < a.size(); ++i) {
-    if (std::tolower(static_cast<unsigned char>(a[i])) != std::tolower(static_cast<unsigned char>(b[i]))) return false;
-  }
-  return true;
-}
+using shift::core::iequals_ascii;
 
 void clamp_pair(double& inside, double& outside) {
-  inside = std::clamp(inside, 0.0, 0.90);
-  outside = std::clamp(outside, inside + 0.05, 1.0);
+  inside = std::isfinite(inside) ? std::clamp(inside, 0.0, 0.90) : 0.0;
+  outside = std::isfinite(outside) ? std::clamp(outside, inside + 0.05, 1.0) : 1.0;
 }
 
 constexpr const char* kActionNames[size_t(ControlAction::kCount)] = {
@@ -36,7 +31,7 @@ const char* control_action_name(ControlAction a) {
 
 bool parse_control_action(std::string_view name, ControlAction& out) {
   for (size_t i = 0; i < size_t(ControlAction::kCount); ++i) {
-    if (iequals(name, kActionNames[i])) {
+    if (iequals_ascii(name, kActionNames[i])) {
       out = ControlAction(i);
       return true;
     }
@@ -63,6 +58,9 @@ ControlDeadzones ControlDeadzones::wheel_defaults() {
 }
 
 double right_stick_look_target(double rx, double ry) {
+  if (!std::isfinite(rx) || !std::isfinite(ry)) return 0.0;
+  rx = std::clamp(rx, -1.0, 1.0);
+  ry = std::clamp(ry, -1.0, 1.0);
   constexpr double kPi = 3.14159265358979323846;
   if (ry > 0.5 && ry > std::fabs(rx)) return kPi;
   if (std::fabs(rx) > 0.5 && std::fabs(rx) >= std::fabs(ry)) return rx > 0 ? 0.5 * kPi : -0.5 * kPi;
@@ -70,22 +68,21 @@ double right_stick_look_target(double rx, double ry) {
 }
 
 double apply_deadzone_signed(double raw, double inside, double outside) {
-  const double a = std::fabs(raw);
-  if (a <= inside) return 0.0;
-  const double span = std::max(1e-6, outside - inside);
-  const double mag = std::clamp((a - inside) / span, 0.0, 1.0);
+  const double mag = apply_deadzone_unsigned(std::fabs(raw), inside, outside);
   return raw < 0.0 ? -mag : mag;
 }
 
 double apply_deadzone_unsigned(double raw, double inside, double outside) {
+  if (!std::isfinite(raw)) return 0.0;
+  if (!(0.0 <= inside && inside < outside && outside <= 1.0)) clamp_pair(inside, outside);
   if (raw <= inside) return 0.0;
-  const double span = std::max(1e-6, outside - inside);
-  return std::clamp((raw - inside) / span, 0.0, 1.0);
+  if (raw >= outside) return 1.0;
+  return (raw - inside) / (outside - inside);
 }
 
 PadControl ControllerLayout::control_for(std::string_view action) const {
   for (size_t i = 1; i < size_t(PadControl::kCount); ++i) {
-    if (iequals(bindings[i], action)) return PadControl(i);
+    if (iequals_ascii(bindings[i], action)) return PadControl(i);
   }
   return PadControl::kNone;
 }
@@ -167,8 +164,10 @@ ControllerLayout apply_handbrake_clutch_swap(const ControllerLayout& layout, boo
   if (!swap) return layout;
   ControllerLayout out = layout;
   for (size_t i = 1; i < size_t(PadControl::kCount); ++i) {
-    if (iequals(out.bindings[i], "Handbrake")) out.bindings[i] = "Clutch";
-    else if (iequals(out.bindings[i], "Clutch")) out.bindings[i] = "Handbrake";
+    if (iequals_ascii(out.bindings[i], "Handbrake"))
+      out.bindings[i] = "Clutch";
+    else if (iequals_ascii(out.bindings[i], "Clutch"))
+      out.bindings[i] = "Handbrake";
   }
   return out;
 }
@@ -240,8 +239,8 @@ void KeyBindings::set_secondary(ControlAction a, std::string key) {
 bool KeyBindings::matches(ControlAction a, std::string_view key) const {
   const size_t i = size_t(a);
   if (i >= map.size() || key.empty()) return false;
-  if (!map[i].primary.empty() && iequals(map[i].primary, key)) return true;
-  if (!map[i].secondary.empty() && iequals(map[i].secondary, key)) return true;
+  if (!map[i].primary.empty() && iequals_ascii(map[i].primary, key)) return true;
+  if (!map[i].secondary.empty() && iequals_ascii(map[i].secondary, key)) return true;
   return false;
 }
 

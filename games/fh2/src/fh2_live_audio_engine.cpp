@@ -116,7 +116,7 @@ float fh2_snapshot_game_music_gain(Fh2AudioSnapshotMode mode) noexcept {
 
 float fh2_quad_ambience_speed_atten(float speed_mph) noexcept {
   // Matches Anthem_ambience.xml: BackgroundStreamStartBelowSpeed=35.0, StopAboveSpeed=40.0.
-  return std::clamp((40.0f - speed_mph) / 5.0f, 0.0f, 1.0f);
+  return std::isfinite(speed_mph) ? std::clamp((40.0f - speed_mph) / 5.0f, 0.0f, 1.0f) : 1.0f;
 }
 
 bool fh2_stinger_to_ui_cue(Fh2FreeroamStinger kind, audio::UiCue& out_cue) noexcept {
@@ -182,30 +182,43 @@ void Fh2LiveAudioEngine::load_anthem_acoustics(const fs::path& disc_root, const 
 
 bool Fh2LiveAudioEngine::load_engine_player(const std::string& car_media, const Fh2ActiveCarUpgrades& upgrades,
                                             double idle_rpm, double redline_rpm, std::string* note) {
-  cars::Install install{};
   std::string err;
-  if (!cars::discover_install(disc_root_, {}, {}, install, &err))
-    return (note ? (*note = "discover_install failed: " + err, false) : false);
-  audio::SoundFiles files;
-  if (!files.open(install, &err)) return (note ? (*note = "SoundFiles::open failed: " + err, false) : false);
   auto baked = std::make_shared<audio::BakedSound>();
   const audio::UpgradeLevels lvls{upgrades.intake_level, upgrades.exhaust_level};
-  if (!audio::decode_engine_sound_runtime(files, car_media, cache_dir_, *baked, &err, lvls))
-    return (note ? (*note = "decode_engine_sound_runtime(" + car_media + ") failed: " + err, false) : false);
+  if (!audio::load_baked_sound(cache_dir_, car_media, *baked, nullptr, lvls)) {
+    cars::Install install{};
+    audio::SoundFiles files;
+    const bool opened = cars::discover_install(disc_root_, {}, {}, install, &err) && files.open(install, &err);
+    const bool upgraded = lvls.intake != 0 || lvls.exhaust != 0;
+    const bool decoded = opened && audio::decode_engine_sound_runtime(files, car_media, cache_dir_, *baked, &err, lvls);
+    if (!decoded &&
+        !(upgraded && (audio::load_baked_sound(cache_dir_, car_media, *baked, nullptr) ||
+                       (opened && audio::decode_engine_sound_runtime(files, car_media, cache_dir_, *baked, &err))))) {
+      if (note) *note = "engine sound for " + car_media + ": " + err;
+      return false;
+    }
+  }
 
   balance_single_exhaust_pan(baked->loaded.sound);
-  const double safe_idle = std::clamp(idle_rpm > 100.0 ? idle_rpm : 850.0, 400.0, 2500.0);
-  const double safe_red = std::clamp(redline_rpm > safe_idle + 1000.0 ? redline_rpm : 7500.0, 3500.0, 14000.0);
+  const double safe_idle = std::clamp(std::isfinite(idle_rpm) && idle_rpm > 100.0 ? idle_rpm : 850.0, 400.0, 2500.0);
+  const double safe_red = std::clamp(
+      std::isfinite(redline_rpm) && redline_rpm > safe_idle + 1000.0 ? redline_rpm : 7500.0, 3500.0, 14000.0);
   auto ep = std::make_unique<audio::EnginePlayer>(baked->loaded.sound, baked->table(), kSampleRate, safe_idle, safe_red,
                                                   baked->intake_chuff());
   ep->master = kEngineMaster;
   ep->descriptor_scalar = audio::EnginePlayer::descriptor_dsp_scalar(upgrades.intake_level, upgrades.exhaust_level,
                                                                      upgrades.camshaft_level);
   ep->attach_owner(baked);
+  std::lock_guard<std::mutex> render_lock(render_mu_);
+  engine_.reclaim();
   engine_ptr_ = ep.get();
   baked_ = std::move(baked);
   upgrades_ = upgrades;
   active_car_media_ = car_media;
+  prev_gear_ = 0;
+  engine_.set_open_cockpit(baked_->loaded.sound.open_cockpit);
+  engine_.set_engine_input({.rpm = safe_idle});
+  engine_.set_vehicle_state({.rpm = float(safe_idle), .idle_rpm = float(safe_idle), .redline_rpm = float(safe_red)});
   engine_.set_engine_player(std::move(ep));
   if (note) {
     char buf[256];
@@ -248,6 +261,12 @@ bool Fh2LiveAudioEngine::open(const fs::path& disc_root, const fs::path& cache_d
       this, &mix_levels_);
   if (!homespace_radio_ && audio::load_radio(disc_root_, homespace_radio_data_, nullptr)) {
     homespace_radio_ = std::make_unique<audio::Radio>(homespace_radio_data_, 0x52414449u, false);
+    auto& levels = homespace_radio_data_.levels;
+    const audio::RadioLevels defaults;
+    if (!std::isfinite(levels.master)) levels.master = defaults.master;
+    if (!std::isfinite(levels.music)) levels.music = defaults.music;
+    if (!std::isfinite(levels.dialogue)) levels.dialogue = defaults.dialogue;
+    if (!std::isfinite(levels.duck)) levels.duck = defaults.duck;
     engine_.set_radio(homespace_radio_.get(),
                       std::make_unique<audio::RadioPlayer>(*homespace_radio_, kSampleRate, !wait_for_sfx_decode));
   }
@@ -268,21 +287,6 @@ bool Fh2LiveAudioEngine::open(const fs::path& disc_root, const fs::path& cache_d
       std::this_thread::sleep_for(std::chrono::milliseconds(10));
   }
   load_anthem_acoustics(disc_root_, cache_dir_, spawn_pos);
-  if (active_music_slot_.load(std::memory_order_acquire) < 0) {
-    fs::path radio_fsb = disc_root_ / "media" / "audio" / "radio" / "Radio_Music.fsb";
-    if (!fs::is_regular_file(radio_fsb)) radio_fsb = disc_root_ / "media" / "audio" / "Radio" / "Radio_Music.fsb";
-    if (fs::is_regular_file(radio_fsb)) {
-      for (uint32_t sub : {7u, 8u, 9u, 2u, 3u, 4u}) {
-        auto pcm = std::make_shared<std::vector<float>>();
-        int rate = 0;
-        if (audio::decode_fsb_subsound_stereo(radio_fsb, sub, *pcm, rate, {}, cache_dir_) && pcm->size() >= 2u &&
-            rate > 0 && audio::pcm_has_audio_peak(*pcm)) {
-          install_music_pcm_locked(std::move(pcm), rate);
-          break;
-        }
-      }
-    }
-  }
   engine_.drain_commands_if_stopped();
   audio::EnginePlayer::Update u0{};
   u0.rpm = std::max(500.0, idle_rpm), u0.throttle = 0.16, u0.pos_torque = 0.28, u0.view = audio::View::kFollow;
@@ -304,15 +308,29 @@ bool Fh2LiveAudioEngine::open(const fs::path& disc_root, const fs::path& cache_d
 bool Fh2LiveAudioEngine::swap_car(const std::string& car_media, const Fh2ActiveCarUpgrades& upgrades, double idle_rpm,
                                   double redline_rpm, std::string* note) {
   std::lock_guard<std::mutex> lk(control_mu_);
-  if (disc_root_.empty() || !load_engine_player(car_media, upgrades, idle_rpm, redline_rpm, note)) return false;
-  if (baked_) engine_.reload_sfx_burble(disc_root_, cache_dir_, baked_->loaded.sound.burble.wavebank);
-  return true;
+  if (disc_root_.empty()) return false;
+  const bool loaded = load_engine_player(car_media, upgrades, idle_rpm, redline_rpm, note);
+  std::lock_guard<std::mutex> render_lock(render_mu_);
+  if (loaded) {
+    const auto& burble = baked_->loaded.sound.burble;
+    engine_.reload_sfx_burble(disc_root_, cache_dir_, burble.wavebank, burble.burbles, burble.backfires);
+  } else {
+    engine_.set_engine_player(nullptr);
+    engine_.set_open_cockpit(false);
+    engine_ptr_ = nullptr;
+    baked_.reset();
+    active_car_media_.clear();
+    upgrades_ = {};
+    prev_gear_ = 0;
+  }
+  return loaded;
 }
 
 audio::EnginePlayer::Update Fh2LiveAudioEngine::build_engine_update(const drive::Vehicle& v) const {
   audio::EnginePlayer::Update u{};
-  const double rpm = v.rpm();
-  double thr = v.applied_throttle();
+  const double idle = std::isfinite(v.params().idle_rpm) ? std::max(1.0, v.params().idle_rpm) : 850.0;
+  const double rpm = std::isfinite(v.rpm()) ? v.rpm() : idle;
+  double thr = std::isfinite(v.applied_throttle()) ? v.applied_throttle() : 0.0;
   if (v.shifting() && v.assists().shifting != 2) {
     thr = std::max(thr, v.shaped_input().throttle) * 0.75;
   }
@@ -323,7 +341,6 @@ audio::EnginePlayer::Update Fh2LiveAudioEngine::build_engine_update(const drive:
   u.throttle = thr;
   u.pos_torque = (torque > 0.0 && full > 0.0) ? (torque / full) : 0.0;
   u.neg_torque = (torque < 0.0 && closed < 0.0) ? (torque / closed) : 0.0;
-  const double idle = std::max(1.0, v.params().idle_rpm);
   const double idle_blend =
       std::clamp((1.28 * idle - rpm) / (0.32 * idle), 0.0, 1.0) * (1.0 - std::clamp(thr, 0.0, 1.0));
   u.throttle = std::max(u.throttle, 0.16 * idle_blend);
@@ -366,8 +383,7 @@ audio::VehicleAudioState Fh2LiveAudioEngine::build_vehicle_state(const drive::Ve
   vst.rewind_speed = vst.rewinding ? 1.0f : 0.0f;
   vst.sim_paused = (snap == Fh2AudioSnapshotMode::kPaused || snap == Fh2AudioSnapshotMode::kLoading ||
                     snap == Fh2AudioSnapshotMode::kVideo);
-  vst.music_active = (music_gain_.load(std::memory_order_relaxed) > 1e-4f) &&
-                     (active_music_slot_.load(std::memory_order_relaxed) >= 0);
+  vst.music_active = music_gain() > 1e-4f && bool(music_.samples);
   if (baked_) copy_et_cmt_scales(baked_->loaded.sound, vst);
 
   const auto& ws = v.wheels();
@@ -393,7 +409,8 @@ audio::VehicleAudioState Fh2LiveAudioEngine::build_vehicle_state(const drive::Ve
 }
 
 void Fh2LiveAudioEngine::push_vehicle(const drive::Vehicle& vehicle) {
-  if (!active_.load(std::memory_order_acquire)) return;
+  std::lock_guard<std::mutex> lock(render_mu_);
+  if (!active()) return;
   const int cur_gear = vehicle.gear();
   if (engine_ptr_ && cur_gear != prev_gear_ && cur_gear >= 1 && prev_gear_ >= 1) {
     engine_ptr_->trigger_shift_boost(cur_gear > prev_gear_);
@@ -405,9 +422,10 @@ void Fh2LiveAudioEngine::push_vehicle(const drive::Vehicle& vehicle) {
     const Fh2AudioSnapshotMode snap = snapshot_mode();
     const bool drive_snap = (snap == Fh2AudioSnapshotMode::kFreeRoam || snap == Fh2AudioSnapshotMode::kRace);
     const double idle = std::max(1.0, vehicle.params().idle_rpm);
-    const double ib = drive_snap ? (std::clamp((1.28 * idle - vehicle.rpm()) / (0.32 * idle), 0.0, 1.0) *
-                                    (1.0 - std::clamp(vehicle.applied_throttle(), 0.0, 1.0)))
-                                 : 0.0;
+    const double ib = drive_snap && std::isfinite(vehicle.rpm()) && std::isfinite(vehicle.applied_throttle())
+                          ? (std::clamp((1.28 * idle - vehicle.rpm()) / (0.32 * idle), 0.0, 1.0) *
+                             (1.0 - std::clamp(vehicle.applied_throttle(), 0.0, 1.0)))
+                          : 0.0;
     engine_ptr_->master = kEngineMaster * (1.0 + 0.52 * ib);
   }
   const auto vst = build_vehicle_state(vehicle, u);
@@ -422,45 +440,37 @@ void Fh2LiveAudioEngine::push_vehicle(const drive::Vehicle& vehicle) {
   engine_.set_acoustics_sample(acoustics_.evaluate(float(p.x), float(p.y), float(p.z), hdg));
 }
 
-void Fh2LiveAudioEngine::install_music_pcm_locked(std::shared_ptr<const std::vector<float>> stereo_pcm, int src_rate) {
-  if (!stereo_pcm || stereo_pcm->size() < 2u || src_rate <= 0) {
-    // Keep preloaded Radio_Music.fsb slot alive for Hub/Workshop PA playback; freeroam
-    // RADIO OFF silence is governed by music_gain_ == 0.0f.
-    return;
-  }
-  const int slot = next_music_slot_;
-  next_music_slot_ = (next_music_slot_ + 1) % int(kMusicSlots);
-  music_slots_[size_t(slot)] = {std::move(stereo_pcm), nullptr, 0u, src_rate};
-  music_slots_[size_t(slot)].data = music_slots_[size_t(slot)].owner->data();
-  music_slots_[size_t(slot)].frames = music_slots_[size_t(slot)].owner->size() / 2u;
-  active_music_slot_.store(slot, std::memory_order_release);
-}
-
 void Fh2LiveAudioEngine::set_music_pcm(std::shared_ptr<const std::vector<float>> stereo_pcm, int src_rate) {
-  std::lock_guard<std::mutex> lk(control_mu_);
-  install_music_pcm_locked(std::move(stereo_pcm), src_rate);
+  std::lock_guard<std::mutex> lock(render_mu_);
+  music_ =
+      stereo_pcm && stereo_pcm->size() >= 4u && src_rate > 0 ? RadioPcm{std::move(stereo_pcm), src_rate} : RadioPcm{};
+  radio_vo_playing_ = false;
+  radio_duck_ = 1.0f;
 }
 
 bool Fh2LiveAudioEngine::play_radio_vo_subsound(uint32_t subsound_idx, float gain) {
   std::lock_guard<std::mutex> lk(control_mu_);
+  stop_radio_vo();
   if (disc_root_.empty()) return false;
   fs::path vo_fsb = disc_root_ / "media" / "audio" / "radio" / "Radio_VO_EN.fsb";
   if (!fs::is_regular_file(vo_fsb)) vo_fsb = disc_root_ / "media" / "audio" / "Radio" / "Radio_VO_EN.fsb";
   if (!fs::is_regular_file(vo_fsb)) return false;
   auto pcm = std::make_shared<std::vector<float>>();
   int rate = 0;
-  if (!audio::decode_fsb_subsound_stereo(vo_fsb, subsound_idx, *pcm, rate, {}, cache_dir_) || pcm->size() < 2u ||
+  if (!audio::decode_fsb_subsound_stereo(vo_fsb, subsound_idx, *pcm, rate, {}, cache_dir_) || pcm->size() < 4u ||
       rate <= 0 || !audio::pcm_has_audio_peak(*pcm)) {
     return false;
   }
-  const int slot = next_vo_slot_ & 1;
-  next_vo_slot_ = (next_vo_slot_ + 1) & 1;
-  vo_slots_[size_t(slot)] = {pcm, pcm->data(), pcm->size() / 2u, rate};
-  vo_gain_.store(std::isfinite(gain) ? std::clamp(gain, 0.0f, 1.5f) : 0.90f, std::memory_order_release);
-  active_vo_slot_.store(slot, std::memory_order_release);
-  vo_gen_.fetch_add(1u, std::memory_order_acq_rel);
-  vo_playing_.store(true, std::memory_order_release);
+  std::lock_guard<std::mutex> render_lock(render_mu_);
+  radio_vo_ = {std::move(pcm), rate};
+  vo_gain_ = std::isfinite(gain) ? std::clamp(gain, 0.0f, 1.5f) : 0.90f;
+  radio_vo_playing_ = vo_gain_ > 0.0f;
   return true;
+}
+
+void Fh2LiveAudioEngine::stop_radio_vo() {
+  std::lock_guard<std::mutex> lock(render_mu_);
+  radio_vo_playing_ = false;
 }
 
 void Fh2LiveAudioEngine::set_master_gain(float gain) {
@@ -489,7 +499,8 @@ void Fh2LiveAudioEngine::set_snapshot_mode(Fh2AudioSnapshotMode mode) {
   if (mode == last_snapshot_mode_) return;
   last_snapshot_mode_ = mode;
   engine_.activate_matrix_snapshot(fh2_snapshot_name(mode));
-  if (mode == Fh2AudioSnapshotMode::kRewind) engine_.set_car_bus_dsp_mode(audio::CarDspMode::kRewind);
+  engine_.set_car_bus_dsp_mode(mode == Fh2AudioSnapshotMode::kRewind ? audio::CarDspMode::kRewind
+                                                                     : audio::CarDspMode::kOff);
 }
 
 void Fh2LiveAudioEngine::set_race_audio_state(int mode, int countdown_stage, audio::UiRaceKind kind,
@@ -606,34 +617,26 @@ bool Fh2LiveAudioEngine::mix_quad_ambience(float* out, size_t frames) {
 }
 
 bool Fh2LiveAudioEngine::mix_radio_music(float* out, size_t frames) {
-  const int slot = active_music_slot_.load(std::memory_order_acquire);
   const auto& levels = homespace_radio_data_.levels;
   const float gain = float(levels.music * levels.master) * music_gain();
-  if (slot < 0 || slot >= int(kMusicSlots) || gain <= 1e-4f) return false;
-  const MusicSlot& music = music_slots_[size_t(slot)];
-  if (!music.data || music.frames < 2 || music.src_rate <= 0) return false;
-  if (slot != rt_music_slot_) rt_music_slot_ = slot, rt_music_cursor_ = 0.0;
-  (void)audio::mix_stereo_resampled(music.data, music.frames, music.src_rate, kSampleRate, gain, true, rt_music_cursor_,
-                                    out, frames, false);
-  radio_duck_ = audio::apply_radio_duck(out, frames, radio_duck_, vo_playing_.load(std::memory_order_acquire), levels,
-                                        kSampleRate);
+  if (!music_.samples || !std::isfinite(gain) || gain <= 1e-4f) return false;
+  if (snapshot_mode() == Fh2AudioSnapshotMode::kVideo) return false;
+  audio::mix_stereo_resampled(music_.samples->data(), music_.samples->size() / 2u, music_.rate, kSampleRate, gain, true,
+                              music_.cursor, out, frames, false);
+  radio_duck_ = audio::apply_radio_duck(out, frames, radio_duck_, radio_vo_playing_, levels, kSampleRate);
   return true;
 }
 
 bool Fh2LiveAudioEngine::mix_radio_vo(float* out, size_t frames) {
-  const uint32_t gen = vo_gen_.load(std::memory_order_acquire);
-  if (gen != rt_vo_gen_) {
-    rt_vo_gen_ = gen, rt_vo_slot_ = active_vo_slot_.load(std::memory_order_acquire), rt_vo_cursor_ = 0.0;
-  }
-  if (rt_vo_slot_ < 0 || !vo_playing_.load(std::memory_order_acquire)) return false;
-  const MusicSlot& vo = vo_slots_[size_t(rt_vo_slot_)];
+  if (!radio_vo_playing_) return false;
   const auto& levels = homespace_radio_data_.levels;
-  const float gain = vo_gain_.load() * float(levels.dialogue * levels.master);
-  if (!audio::mix_stereo_resampled(vo.data, vo.frames, vo.src_rate, kSampleRate, gain, false, rt_vo_cursor_, out,
-                                   frames, false)) {
-    if (gen == vo_gen_.load(std::memory_order_acquire)) vo_playing_.store(false, std::memory_order_release);
-    rt_vo_slot_ = -1;
-  }
+  const float gain = vo_gain_ * float(levels.dialogue * levels.master);
+  radio_vo_playing_ =
+      music_gain() > 1e-4f && snapshot_mode() != Fh2AudioSnapshotMode::kVideo && std::isfinite(gain) && gain > 0.0f;
+  if (!radio_vo_playing_) return false;
+  radio_vo_playing_ =
+      audio::mix_stereo_resampled(radio_vo_.samples->data(), radio_vo_.samples->size() / 2u, radio_vo_.rate,
+                                  kSampleRate, gain, false, radio_vo_.cursor, out, frames, false);
   return true;
 }
 
@@ -648,6 +651,7 @@ void Fh2LiveAudioEngine::record_tap_frames(const float* stereo, size_t frames) {
 
 void Fh2LiveAudioEngine::render_stereo_block(float* out_interleaved, size_t frames) {
   if (!out_interleaved || frames == 0u) return;
+  std::lock_guard<std::mutex> lock(render_mu_);
   const float mg = master_gain_.load(std::memory_order_acquire);
   if (!active_.load(std::memory_order_acquire) || muted_.load(std::memory_order_acquire) || mg <= 1e-5f) {
     std::memset(out_interleaved, 0, frames * 2u * sizeof(float));
@@ -662,9 +666,9 @@ void Fh2LiveAudioEngine::shutdown() {
   std::lock_guard<std::mutex> lk(control_mu_);
   active_.store(false, std::memory_order_release);
   tap_enabled_.store(false, std::memory_order_release);
-  active_music_slot_.store(-1, std::memory_order_release);
-  active_vo_slot_.store(-1, std::memory_order_release);
-  vo_playing_.store(false, std::memory_order_release);
+  std::lock_guard<std::mutex> render_lock(render_mu_);
+  music_ = radio_vo_ = {};
+  radio_vo_playing_ = false;
   engine_.stop();
   engine_ptr_ = nullptr;
   ui_catalog_.reset();

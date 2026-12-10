@@ -479,11 +479,12 @@ void VfsAudioHost::switch_station_delta(int delta) {
   const std::string& target_station = stations_[current_station_index_];
   bool activated = false;
   for (size_t i = 0; i < tracks_.size(); ++i) {
-    if (tracks_[i].meta.station == target_station) {
-      activate_track(i);
-      activated = true;
-      break;
-    }
+    if (tracks_[i].meta.station != target_station) continue;
+    ensure_track_decoded(tracks_[i]);
+    if (!tracks_[i].decoded_pcm) continue;
+    activate_track(i);
+    activated = true;
+    break;
   }
   if (!activated) {
     mixer_.set_music_pcm(nullptr, kSampleRate, {}, target_station);

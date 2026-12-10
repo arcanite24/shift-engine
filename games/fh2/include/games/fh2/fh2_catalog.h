@@ -7,6 +7,7 @@
 #include <array>
 #include <cstdint>
 #include <map>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -289,6 +290,8 @@ struct Fh2Catalog {
   const Fh2CarBucketDef* find_bucket(int64_t id) const;
   const Fh2CarBucketDef* find_car_division(int64_t car_id) const;
   const Fh2ChampionshipDef* find_championship(int64_t id) const;
+  const Fh2ChampionshipDef* find_hub_championship(int64_t hub_id, int64_t car_id,
+                                                  const std::set<int64_t>& completed_ids) const;
   const Fh2BucketListDef* find_bucket_list(int id) const;
   const Fh2BarnFindDef* find_barn_find(int id) const;
   const Fh2PerkDef* find_perk(int id) const;

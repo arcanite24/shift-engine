@@ -305,15 +305,19 @@ void Fh2SessionDirector::clear_active_side_modes(GameSession& s) {
 }
 
 bool Fh2SessionDirector::start_championship_live(GameSession& s, int64_t champ_id) {
-  if (!fh2_session_ || fh2_session_->championship().is_active() || s.showroom_mode || s.sys.vehicles.empty())
+  if (!fh2_session_ || fh2_session_->championship().is_active() || !s.backend || s.showroom_mode ||
+      s.sys.vehicles.empty())
     return false;
-  const auto* def = fh2_session_->catalog().find_championship(champ_id);
-  if (!def && !fh2_session_->catalog().championships.empty()) def = &fh2_session_->catalog().championships.front();
-  if (!def) return false;
-
+  const auto& catalog = fh2_session_->catalog();
+  const auto& trip = fh2_session_->road_trip();
   const auto* active_cc = s.catalog ? s.catalog->find_car_by_media(s.car_stats.media_name) : nullptr;
-  const shift::games::fh2::Fh2CarEligibilityInput elig = build_eligibility_for_car(active_cc);
-  const auto* bucket = fh2_session_->catalog().find_bucket(def->car_bucket_id);
+  const auto elig = build_eligibility_for_car(active_cc);
+  const auto* def = catalog.find_championship(champ_id);
+  if (!def && champ_id == 1 && trip.active_hub())
+    def = catalog.find_hub_championship(trip.active_hub()->id, active_cc ? active_cc->id : 0,
+                                        trip.completed_championship_ids());
+  if (!def || (def->is_finale && !trip.state().finale_unlocked)) return false;
+  const auto* bucket = catalog.find_bucket(def->car_bucket_id);
 
   std::string elig_reason;
   bool bucket_fallback_used = false;
@@ -351,11 +355,11 @@ bool Fh2SessionDirector::start_championship_live(GameSession& s, int64_t champ_i
                   elig_reason.c_str(), owned_elig_label.c_str());
       return false;
     }
-    std::string cerr;
-    started = fh2_session_->championship().start(*def, nullptr, elig, &s.vfs, &cerr);
+    started = fh2_session_->championship().start(*def, nullptr, elig, &s.vfs);
     bucket_fallback_used = started;
   }
   if (!started) return false;
+  fh2_session_->championship().set_finale_replay(trip.state().finale_won);
 
   clear_active_side_modes(s);
   champ_stage_awarded_ = false;
@@ -422,13 +426,10 @@ bool Fh2SessionDirector::launch_next_championship_stage(GameSession& s) {
 
 bool Fh2SessionDirector::start_road_trip_live(GameSession& s, int hub_idx) {
   if (!fh2_session_ || s.sys.vehicles.empty()) return false;
-  const auto& hubs = fh2_session_->catalog().hubs;
-  if (hubs.empty()) return false;
+  if (!fh2_session_->start_road_trip(hub_idx)) return false;
   if (h2h_.rival_vehicle()) s.reset_rewind_all();
   if (s.backend) s.backend->set_active_route(0);
-  const int clamped_idx = std::clamp(hub_idx, 0, int(hubs.size()) - 1);
-  (void)fh2_session_->start_road_trip(clamped_idx);
-  const auto& hub = hubs[size_t(clamped_idx)];
+  const auto& hub = *fh2_session_->road_trip().active_hub();
   map_waypoint_active_ = true;
   map_waypoint_pos_ = hub.position;
   const drive::Vec3 p0 = s.sys.vehicles[0]->position();
@@ -440,7 +441,7 @@ bool Fh2SessionDirector::start_road_trip_live(GameSession& s, int hub_idx) {
   board_toast_timer_ = 4.0f;
   board_toast_title_ = "HORIZON ROAD TRIP  ->  " + up_hub;
   board_toast_detail_ = "FOLLOW CYAN GPS RIBBON TO " + up_hub + " FESTIVAL HUB";
-  std::printf("[FH2] roadtrip started -> hub=%s (idx=%d)\n", hub.display_name.c_str(), clamped_idx);
+  std::printf("[FH2] roadtrip started -> hub=%s (idx=%d)\n", hub.display_name.c_str(), hub_idx);
   return true;
 }
 

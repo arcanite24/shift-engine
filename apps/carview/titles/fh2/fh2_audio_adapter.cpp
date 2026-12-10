@@ -69,7 +69,9 @@ bool Fh2LiveAudioAdapter::attach_fh2(VfsAudioHost* host, const std::filesystem::
     host_->set_external_renderer(&Fh2LiveAudioAdapter::external_render_trampoline, this);
     host_->set_radio_pcm_observer(
         [this](std::shared_ptr<const std::vector<float>> pcm, int rate) { sync_music_pcm(std::move(pcm), rate); });
-    host_->set_radio_vo_observer([this](uint32_t subsound) { (void)play_radio_vo_subsound(subsound, 1.0f); });
+    host_->set_radio_vo_observer([this](uint32_t subsound) {
+      if (radio_dj_enabled_) (void)play_radio_vo_subsound(subsound, 1.0f);
+    });
   }
   g_active_adapter.store(this, std::memory_order_release);
   return true;
@@ -82,7 +84,7 @@ void Fh2LiveAudioAdapter::attach_tap_only(VfsAudioHost* host, const std::filesys
   if (host_) host_->set_pcm_tap(nullptr, nullptr);
   generic_tap_enabled_.store(false, std::memory_order_release);
   generic_tap_path_ = wav_path;
-  const double clamped_s = std::clamp(max_seconds, 1.0, 180.0);
+  const double clamped_s = std::isfinite(max_seconds) ? std::clamp(max_seconds, 1.0, 180.0) : 60.0;
   generic_tap_cap_frames_ = static_cast<size_t>(clamped_s * 48000.0);
   generic_tap_pcm_.assign(generic_tap_cap_frames_ * 2u, 0.0f);
   generic_tap_frames_.store(0u, std::memory_order_release);
@@ -124,12 +126,6 @@ bool Fh2LiveAudioAdapter::swap_car(const std::string& car_media,
   return engine_ ? engine_->swap_car(car_media, upgrades, idle_rpm, redline_rpm, note) : false;
 }
 
-void Fh2LiveAudioAdapter::push_vehicle(const drive::Vehicle& vehicle, bool muted, bool /*vo_ducking*/) {
-  if (!engine_ || !engine_->active()) return;
-  engine_->set_muted(muted);
-  engine_->push_vehicle(vehicle);
-}
-
 void Fh2LiveAudioAdapter::sync_music_pcm(std::shared_ptr<const std::vector<float>> stereo_pcm, int src_rate) {
   if (engine_) engine_->set_music_pcm(std::move(stereo_pcm), src_rate);
 }
@@ -142,9 +138,11 @@ void Fh2LiveAudioAdapter::set_music_gain(float gain) {
   if (engine_) engine_->set_music_gain(gain);
 }
 
-void Fh2LiveAudioAdapter::apply_audio_config(const AudioConfig& cfg) {
+void Fh2LiveAudioAdapter::apply_audio_config(const AudioConfig& cfg, bool host_muted) {
   if (!engine_) return;
-  engine_->set_muted(cfg.mute || !cfg.sound);
+  engine_->set_muted(host_muted || cfg.mute || !cfg.sound);
+  if (radio_dj_enabled_ && !cfg.radio_dj) engine_->stop_radio_vo();
+  radio_dj_enabled_ = cfg.radio_dj;
   engine_->set_master_gain(cfg.master_volume);
   engine_->set_engine_gain(cfg.bus_mix[static_cast<size_t>(audio::Bus::kEngine)]);
   for (auto bus : {audio::Bus::kOtherCars, audio::Bus::kTyres, audio::Bus::kWind, audio::Bus::kAmbience,
@@ -193,6 +191,7 @@ void Fh2LiveAudioAdapter::detach() {
   generic_tap_enabled_.store(false, std::memory_order_release);
   if (engine_) engine_->shutdown(), engine_.reset();
   host_ = nullptr;
+  radio_dj_enabled_ = true;
 }
 
 Fh2LiveAudioAdapter* active_fh2_audio_adapter() {
@@ -228,22 +227,12 @@ bool load_vfs_car_engine_audio(Fh2LiveAudioAdapter& adapter, VfsAudioHost& audio
                                const shift::catalog::IRacingCatalog* catalog, std::string_view media_name,
                                double idle_rpm, double redline_rpm,
                                const shift::games::fh2::Fh2ActiveCarUpgrades& upgrades) {
-  int cyl = 0;
-  char asp = 'N';
-  bool rot = false;
-  if (catalog && !media_name.empty()) {
-    std::string lk(media_name);
-    if (shift::core::iends_with_ascii(lk, "_slod") && lk.size() > 5u) lk.resize(lk.size() - 5u);
-    if (const auto* c = catalog->find_car_by_media(lk)) {
-      cyl = static_cast<int>(c->cylinder_count);
-      if (c->aspiration_code != '\0') asp = c->aspiration_code;
-      rot = c->is_rotary;
-    }
-  }
-  if (adapter.fh2_active()) {
-    return adapter.swap_car(std::string(media_name), upgrades, idle_rpm, redline_rpm, nullptr);
-  }
-  return audio_host.load_car_engine_bank(media_name, redline_rpm, cyl, asp, rot);
+  std::string media(media_name);
+  if (shift::core::iends_with_ascii(media, "_slod")) media.resize(media.size() - 5u);
+  if (adapter.fh2_active()) return adapter.swap_car(media, upgrades, idle_rpm, redline_rpm, nullptr);
+  const auto* car = catalog && !media.empty() ? catalog->find_car_by_media(media) : nullptr;
+  return audio_host.load_car_engine_bank(media, redline_rpm, car ? car->cylinder_count : 0,
+                                         car ? car->aspiration_code : 'N', car && car->is_rotary);
 }
 
 shift::games::fh2::Fh2AmbienceBiome resolve_fh2_audio_biome(bool in_workshop,
@@ -261,23 +250,20 @@ shift::games::fh2::Fh2AmbienceBiome resolve_fh2_audio_biome(bool in_workshop,
 void apply_fh2_frame_audio_mix(Fh2LiveAudioAdapter& adapter, const AudioConfig& cfg, const drive::Vehicle& v,
                                const Fh2AudioFrameMixParams& p) {
   if (!adapter.fh2_active()) return;
-  if (auto* eng = adapter.engine()) {
-    using Snap = shift::games::fh2::Fh2AudioSnapshotMode;
-    using Biome = shift::games::fh2::Fh2AmbienceBiome;
-    const int eff_rewind = (p.snapshot_mode == Snap::kRewind) ? std::clamp(p.rewind_mode, 0, 2) : 0;
-    const Biome eff_biome =
-        (p.biome != Biome::kWorkshopFestival && is_near_fh2_festival_hub(v.position())) ? Biome::kFestival : p.biome;
-    adapter.set_snapshot_mode(p.snapshot_mode);
-    adapter.set_biome_hint(eff_biome);
-    adapter.sync_rewind_tape_cue(eff_rewind, p.rewind_step_seq);
-    adapter.apply_audio_config(cfg);
-    if (p.radio_off) eng->set_music_gain(0.0f);
-    eng->set_rewinding(eff_rewind == 1);
-    eng->set_race_audio_state(p.race_mode, p.stinger_stage);
-    adapter.push_vehicle(v, p.host_muted, p.vo_ducking);
-    return;
-  }
-  adapter.push_vehicle(v, p.host_muted, p.vo_ducking);
+  auto& eng = *adapter.engine();
+  using Snap = shift::games::fh2::Fh2AudioSnapshotMode;
+  using Biome = shift::games::fh2::Fh2AmbienceBiome;
+  const int eff_rewind = p.snapshot_mode == Snap::kRewind ? std::clamp(p.rewind_mode, 0, 2) : 0;
+  const Biome eff_biome =
+      p.biome != Biome::kWorkshopFestival && is_near_fh2_festival_hub(v.position()) ? Biome::kFestival : p.biome;
+  adapter.set_snapshot_mode(p.snapshot_mode);
+  adapter.set_biome_hint(eff_biome);
+  adapter.sync_rewind_tape_cue(eff_rewind, p.rewind_step_seq);
+  adapter.apply_audio_config(cfg, p.host_muted);
+  if (p.radio_off) eng.set_music_gain(0.0f);
+  eng.set_rewinding(eff_rewind == 1);
+  eng.set_race_audio_state(p.race_mode, p.stinger_stage);
+  eng.push_vehicle(v);
 }
 
 void shutdown_vfs_audio_adapter(Fh2LiveAudioAdapter& adapter, VfsAudioHost& audio_host, std::string_view badge,

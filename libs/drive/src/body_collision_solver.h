@@ -22,8 +22,8 @@ struct BodyContactState {
 };
 
 // Solves car-to-world collision-sphere push-out and rigid-body impulses for
-// one physics substep (non-negative effective restitution, consistent
-// torque-scaled inverse inertia, and non-reversing Coulomb friction).
+// one physics substep. Wall brushes blend friction by normal closing speed
+// and skip restitution when the sphere centre has crossed the surface.
 void solve_body_contacts(const CarParams& params, double dt, double step_dt, const Ground& ground,
                          BodyContactState& state);
 
