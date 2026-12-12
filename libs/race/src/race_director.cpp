@@ -4,6 +4,7 @@
 #include <cmath>
 #include <numeric>
 
+#include "drive/ai_pursuit.h"
 #include "race/session.h"
 
 namespace race {
@@ -346,6 +347,8 @@ void RaceDirector::set_checkpoint_gates(std::vector<CheckpointGate> gates) {
 bool RaceDirector::needs_checkpoint_reset(size_t car_index) const {
   const RacerProgress* r = racer(car_index);
   if (!r) return false;
+  if (r->is_player && rules_.player_reset)
+    return r->missed_checkpoint && r->missed_checkpoint_timer_s > player_checkpoint_delay_s();
   return r->missed_checkpoint && r->missed_checkpoint_timer_s >= kMissedCheckpointResetDelayS;
 }
 
@@ -361,20 +364,6 @@ GridSlotPose RaceDirector::reset_pose_for_missed_checkpoint(size_t car_index) co
     pose.spline_index = find_nearest_spline_index(pose.x, pose.z, r->spline_index);
   }
   return pose;
-}
-
-void RaceDirector::clear_missed_checkpoint(size_t car_index) {
-  for (size_t i = 0; i < racers_.size(); ++i) {
-    if (racers_[i].car_index == car_index) {
-      racers_[i].missed_checkpoint = false;
-      racers_[i].missed_checkpoint_timer_s = 0.0;
-      if (i < checkpoint_tracking_.size()) {
-        checkpoint_tracking_[i].has_prev_pos = false;
-        checkpoint_tracking_[i].crossed_gate_plane_wide = false;
-      }
-      break;
-    }
-  }
 }
 
 void RaceDirector::start_countdown(double seconds) {
@@ -405,12 +394,6 @@ double RaceDirector::rubberband_multiplier_for(size_t car_index) const {
   const RacerProgress* target = racer(car_index);
   if (!target || target->is_player) return 1.0;
   return UnifiedSplineAiBrain::compute_rubberband_multiplier(distance_gap_to_player_m(car_index), rubberband_enabled_);
-}
-
-void RaceDirector::sync_ai_brain(size_t car_index, UnifiedSplineAiBrain& brain) const {
-  brain.set_ai_difficulty(ai_difficulty_);
-  brain.set_rubberbanding(rubberband_enabled_);
-  brain.set_distance_gap_to_player(distance_gap_to_player_m(car_index));
 }
 
 void RaceDirector::mark_dirty_lap(size_t car_index) {
@@ -633,13 +616,11 @@ void RaceDirector::step(std::span<const drive::Vehicle* const> vehicles, double 
       continue;
     }
 
-    // Find closest spline point locally around previous cursor (falling back to global scan if needed).
     const size_t best_i = find_nearest_spline_index(pos.x, pos.z, r.spline_index);
     const double dx_pt = double(points_[best_i].x) - pos.x;
     const double dz_pt = double(points_[best_i].z) - pos.z;
     const double best_d2 = dx_pt * dx_pt + dz_pt * dz_pt;
 
-    // Check off-track dirty-lap excursion beyond road half-width + margin.
     const double hw = std::max(3.0, double(points_[best_i].half_width()));
     if (std::sqrt(best_d2) > hw + rules_.off_track_margin_m) {
       r.dirty_lap = true;
@@ -658,6 +639,7 @@ void RaceDirector::step(std::span<const drive::Vehicle* const> vehicles, double 
     }
 
     r.spline_index = best_i;
+    if (r.is_player && rules_.wrong_way) update_direction(r, v, dt);
     r.lap_distance_m = new_s;
     r.total_distance_m = double(r.lap - 1) * lap_length_m_ + eff_s;
   }
@@ -720,15 +702,6 @@ bool RaceDirector::all_finished() const {
     if (!r.finished && !r.eliminated) return false;
   }
   return true;
-}
-
-UnifiedSplineAiBrain::UnifiedSplineAiBrain(const IRacingLineProvider& line_provider, AiDriverProfile profile)
-    : points_(line_provider.ai_line().points),
-      closed_(line_provider.is_closed_circuit()),
-      pit_lane_(line_provider.pit_lane()),
-      profile_(profile),
-      rubberband_enabled_(profile.rubberband_enabled) {
-  rebuild_target_speeds();
 }
 
 void UnifiedSplineAiBrain::configure_for_vehicle(const drive::CarParams& params) {
@@ -853,6 +826,7 @@ void UnifiedSplineAiBrain::configure_for_vehicle(const drive::CarParams& params)
 }
 
 void UnifiedSplineAiBrain::set_ai_difficulty(AiDifficultyTier tier) {
+  if (difficulty_configured_ && difficulty_tier_ == tier) return;
   difficulty_tier_ = tier;
   difficulty_configured_ = true;
   rebuild_target_speeds();
@@ -860,11 +834,7 @@ void UnifiedSplineAiBrain::set_ai_difficulty(AiDifficultyTier tier) {
 
 void UnifiedSplineAiBrain::set_rubberbanding(bool enabled) {
   rubberband_enabled_ = enabled;
-  if (!rubberband_enabled_) {
-    rubberband_multiplier_ = 1.0;
-  } else {
-    rubberband_multiplier_ = compute_rubberband_multiplier(distance_gap_to_player_m_, true);
-  }
+  rubberband_multiplier_ = compute_rubberband_multiplier(distance_gap_to_player_m_, enabled);
 }
 
 double UnifiedSplineAiBrain::compute_rubberband_multiplier(double gap_ahead_of_player_m, bool enabled) {
@@ -901,12 +871,12 @@ void UnifiedSplineAiBrain::rebuild_target_speeds() {
   target_speeds_.assign(n, std::min(48.0 * eff_skill, straight_cap));
   if (n < 5) return;
 
-  const double min_v = 11.0 * std::min(1.0, pace_scale);
+  const double min_v = profile_.hold_grid_lane ? 0.0 : 11.0 * std::min(1.0, pace_scale);
   const double brake_decel = std::clamp(vehicle_brake_decel_mps2_ * brake_scale, 4.0, 38.0);
 
   const auto lane_pose = [this](size_t i) {
     const auto& p = points_[i];
-    const double lane = profile_.hold_grid_lane ? profile_.preferred_lane : p.offset;
+    const double lane = p.offset;
     return drive::Vec3{p.x + lane * p.lx, 0.0, p.z + lane * p.lz};
   };
   for (size_t i = 0; i < n; ++i) {
@@ -918,9 +888,8 @@ void UnifiedSplineAiBrain::rebuild_target_speeds() {
     const double la = std::max(0.5, std::hypot(a.x, a.z));
     const double lb = std::max(0.5, std::hypot(b.x, b.z));
     const double cross = std::fabs(a.x * b.z - a.z * b.x);
-    const double sin_th = std::clamp(cross / (la * lb), 0.0, 1.0);
-    const double kappa = sin_th / std::max(1.0, 0.5 * (la + lb));
-
+    const double chord = profile_.hold_grid_lane ? std::hypot(a.x + b.x, a.z + b.z) : std::max(2.0, la + lb);
+    const double kappa = chord > 0.0 ? 2.0 * cross / (la * lb * chord) : 0.0;
     double v_corner = vehicle_top_speed_mps_;
     if (kappa > 1e-4) {
       v_corner = std::min(vehicle_top_speed_mps_, std::sqrt(vehicle_lat_accel_mps2_ / kappa));
@@ -943,7 +912,8 @@ void UnifiedSplineAiBrain::rebuild_target_speeds() {
       const size_t i = k - 1;
       const size_t nxt = (i + 1) % n;
       if (!closed_ && nxt == 0) continue;
-      const double ds = dist_xz(points_[i], points_[nxt]);
+      const auto step = lane_pose(nxt) - lane_pose(i);
+      const double ds = profile_.hold_grid_lane ? std::hypot(step.x, step.z) : dist_xz(points_[i], points_[nxt]);
       const double v_allow = std::sqrt(target_speeds_[nxt] * target_speeds_[nxt] + 2.0 * brake_decel * ds);
       target_speeds_[i] = std::min(target_speeds_[i], v_allow);
     }
@@ -957,6 +927,8 @@ void UnifiedSplineAiBrain::set_field_class_tiers(std::vector<int> tiers) {
 AiBrainSnapshot UnifiedSplineAiBrain::capture_snapshot() const {
   AiBrainSnapshot snap{};
   snap.last_idx = last_idx_;
+  snap.runout_rank = runout_rank_;
+  snap.parked = parked_;
   snap.avoid_offset_m = avoid_offset_m_;
   snap.smoothed_throttle = smoothed_throttle_;
   snap.rubberband_multiplier = rubberband_multiplier_;
@@ -973,6 +945,8 @@ void UnifiedSplineAiBrain::restore_snapshot(const AiBrainSnapshot& snap) {
   const bool need_rebuild =
       (difficulty_tier_ != snap.difficulty_tier) || (difficulty_configured_ != snap.difficulty_configured);
   last_idx_ = snap.last_idx;
+  runout_rank_ = snap.runout_rank;
+  parked_ = snap.parked;
   avoid_offset_m_ = snap.avoid_offset_m;
   smoothed_throttle_ = snap.smoothed_throttle;
   rubberband_multiplier_ = std::clamp(snap.rubberband_multiplier, kMinRubberbandMultiplier, kMaxRubberbandMultiplier);
@@ -985,36 +959,6 @@ void UnifiedSplineAiBrain::restore_snapshot(const AiBrainSnapshot& snap) {
   if (need_rebuild) {
     rebuild_target_speeds();
   }
-}
-
-size_t UnifiedSplineAiBrain::find_nearest_index(const drive::Vec3& pos) const {
-  const size_t n = points_.size();
-  if (n == 0) return 0;
-  size_t best = last_idx_ % n;
-  double best_d2 = 1e30;
-  const size_t win = std::min<size_t>(n, 48);
-  for (size_t k = 0; k < win; ++k) {
-    const size_t idx = (last_idx_ + n - win / 4 + k) % n;
-    const double dx = double(points_[idx].x) - pos.x;
-    const double dz = double(points_[idx].z) - pos.z;
-    const double d2 = dx * dx + dz * dz;
-    if (d2 < best_d2) {
-      best_d2 = d2;
-      best = idx;
-    }
-  }
-  if (best_d2 > 35.0 * 35.0) {
-    for (size_t idx = 0; idx < n; ++idx) {
-      const double dx = double(points_[idx].x) - pos.x;
-      const double dz = double(points_[idx].z) - pos.z;
-      const double d2 = dx * dx + dz * dz;
-      if (d2 < best_d2) {
-        best_d2 = d2;
-        best = idx;
-      }
-    }
-  }
-  return best;
 }
 
 drive::Input UnifiedSplineAiBrain::compute_input(size_t self_index, const drive::Vehicle& self,
@@ -1038,9 +982,15 @@ drive::Input UnifiedSplineAiBrain::compute_input(size_t self_index, const drive:
   const drive::Vec3 right = drive::rotate(self.orientation(), {1.0, 0.0, 0.0});
   const double spd = std::fabs(self.speed());
 
+  if (runout_rank_ && (parked_ || spd < 1.0)) {
+    parked_ = true;
+    in.handbrake = 1.0;
+    return in;
+  }
   recovery_timer_s_ = spd < 1.5 ? recovery_timer_s_ + std::max(0.0, dt) : 0.0;
 
   last_idx_ = find_nearest_index(pos);
+  if (runout_rank_) runout_rank_ = 1;
   last_blue_flag_ = {};
 
   const auto lane_m = [](const AiLinePoint& pt, const drive::Vec3& p) {
@@ -1077,6 +1027,7 @@ drive::Input UnifiedSplineAiBrain::compute_input(size_t self_index, const drive:
 
   for (size_t i = 0; i < field.size(); ++i) {
     if (i == self_index || !field[i]) continue;
+    if (runout_rank_ && find_nearest_index(field[i]->position()) > last_idx_) ++runout_rank_;
     const drive::Vec3 d = field[i]->position() - pos;
     const double lon = d.x * fwd.x + d.z * fwd.z;
     const double lat = d.x * right.x + d.z * right.z;
@@ -1158,24 +1109,31 @@ drive::Input UnifiedSplineAiBrain::compute_input(size_t self_index, const drive:
   const AiDifficultyTuning tuning = ai_difficulty_tuning(difficulty_tier_);
   const double line_acc = difficulty_configured_ ? tuning.line_accuracy : 1.0;
   const double effective_offset = double(ap.offset) * line_acc;
-  const double lane_bias = profile_.hold_grid_lane
-                               ? profile_.preferred_lane
-                               : std::clamp(effective_offset + profile_.preferred_lane, -0.85, 0.85);
+  const double lane_bias =
+      profile_.hold_grid_lane ? ap.offset : std::clamp(effective_offset + profile_.preferred_lane, -0.85, 0.85);
   const double tx = double(ap.x) + double(ap.lx) * lane_bias + right.x * avoid_offset_m_;
   const double tz = double(ap.z) + double(ap.lz) * lane_bias + right.z * avoid_offset_m_;
 
-  const double dx = tx - pos.x;
-  const double dz = tz - pos.z;
+  const double dx = tx - pos.x, dz = tz - pos.z;
   const double lat_err = dx * right.x + dz * right.z;
-  const double lon_err = std::max(1.0, dx * fwd.x + dz * fwd.z);
-  in.steer = std::clamp(std::atan2(lat_err, lon_err) * 1.55, -0.95, 0.95);
-
+  const double lon_err = dx * fwd.x + dz * fwd.z;
+  in.steer = profile_.hold_grid_lane ? drive::pack_steering_input(self, lat_err, lon_err)
+                                     : std::clamp(std::atan2(lat_err, std::max(1.0, lon_err)) * 1.55, -0.95, 0.95);
   const double rb_mult = rubberband_enabled_
                              ? std::clamp(rubberband_multiplier_, kMinRubberbandMultiplier, kMaxRubberbandMultiplier)
                              : 1.0;
   const size_t pace_idx = profile_.hold_grid_lane ? last_idx_ : aim_idx;
   const double v_target = std::min(target_speeds_[pace_idx] * rb_mult, ahead_speed_cap);
 
+  apply_pace(in, spd, v_target, dt, tuning);
+  if (blue_flag_yielding && in.throttle > 0.0) {
+    in.throttle *= 0.94;
+  }
+  return runout_rank_ ? finish_controls(in, self) : in;
+}
+
+void UnifiedSplineAiBrain::apply_pace(drive::Input& in, double spd, double v_target, double dt,
+                                      const AiDifficultyTuning& tuning) {
   double raw_throttle = 0.0;
   if (spd < v_target - 1.2) {
     raw_throttle = std::clamp((v_target - spd) * 0.18 + 0.35, 0.35, 1.0);
@@ -1197,11 +1155,6 @@ drive::Input UnifiedSplineAiBrain::compute_input(size_t self_index, const drive:
     smoothed_throttle_ = raw_throttle;
     in.throttle = raw_throttle;
   }
-
-  if (blue_flag_yielding && in.throttle > 0.0) {
-    in.throttle *= 0.94;
-  }
-  return in;
 }
 
 }  // namespace race

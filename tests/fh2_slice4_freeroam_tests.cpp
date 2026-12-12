@@ -83,9 +83,148 @@ void check_championship_replays_after_reload(const shift::vfs::VirtualFileSystem
   const auto xp = won.progression().driver_xp();
   finish(won, finale->id, 1, true);
   CHECK(won.progression().credits() == credits && won.progression().driver_xp() == xp);
-  finish(won, regular->id, 1, false);
+  CHECK(regular->trophies_required == 4);
+  CHECK(won.championship().destination_results().podiums(regular->destination_event_set_id) == 4);
+  CHECK(!won.start_championship(regular->id));
+  CHECK(won.progression().credits() == credits && won.progression().driver_xp() == xp);
   CHECK(won.progression().sponsor_progress() == sponsor_before);
   CHECK(!won.progression().sponsor_claimed().contains(81));
+}
+
+void check_legacy_destination_resume(const shift::vfs::VirtualFileSystem& vfs,
+                                     const shift::games::fh2::Fh2Catalog& cat) {
+  namespace fh2 = shift::games::fh2;
+  const auto* hub = cat.find_hub_by_key("montellino");
+  const auto series = std::ranges::find(cat.championships, 2, &fh2::Fh2ChampionshipDef::destination_event_set_id);
+  CHECK(hub && series != cat.championships.end());
+  if (!hub || series == cat.championships.end()) return;
+  const auto state_dir = make_temp_state_dir("legacy_destinations");
+  fh2::Fh2SaveState seed;
+  const auto* other = cat.find_hub_by_key("nice");
+  CHECK(other && hub != cat.hubs.data());
+  if (!other || hub == cat.hubs.data()) return;
+  seed.hubs.push_back({.hub_id = other->id, .key = hub->key, .championships_won = 2});
+  seed.road_trip.active_hub_index = 0;
+  seed.road_trip.convoy_arrived = true;
+  seed.road_trip.road_trips_completed = 3;
+  const auto check_reload = [&](int64_t expected_set, bool pending = false) {
+    CHECK(fh2::save_fh2_state(state_dir, seed));
+    fh2::Fh2OpenWorldSession loaded;
+    CHECK(loaded.init(vfs, state_dir) && loaded.has_loaded_save());
+    CHECK(loaded.road_trip().state().destination_event_set_id == expected_set);
+    CHECK(loaded.championship().destination_results().podiums(expected_set) == 0);
+    CHECK(loaded.road_trip().state().awaiting_choice() == pending);
+    if (pending) loaded.road_trip().dismiss_choice();
+    CHECK(loaded.save());
+    fh2::Fh2OpenWorldSession continued;
+    CHECK(continued.init(vfs, state_dir) && continued.has_loaded_save());
+    CHECK(continued.road_trip().state().destination_event_set_id == expected_set);
+    CHECK(!continued.road_trip().state().awaiting_choice());
+    CHECK(loaded.road_trip().active_hub() && loaded.road_trip().active_hub()->key == hub->key);
+    const auto& progress = loaded.road_trip().hub_progress();
+    CHECK(progress[size_t(hub - cat.hubs.data())].championships_won == 2);
+    CHECK(progress[size_t(other - cat.hubs.data())].championships_won == 0);
+  };
+  check_reload(3);
+  // An explicit destination survives Continue until selected or backed out of.
+  seed.road_trip.active_hub_index = int(hub - cat.hubs.data());
+  seed.road_trip.destination_event_set_id = 3;
+  check_reload(3, true);
+  fh2::Fh2RoadTripDirector trip;
+  trip.init(cat.hubs);
+  trip.dismiss_choice();
+  CHECK(trip.start_road_trip(seed.road_trip.active_hub_index, {}, nullptr, seed.road_trip.destination_event_set_id));
+  CHECK(!trip.state().awaiting_choice());
+  CHECK(trip.update_convoy({hub->position[0], hub->position[1], hub->position[2]}));
+  CHECK(trip.state().awaiting_choice());
+  seed.road_trip.active_hub_index = 0;
+  seed.road_trip.destination_event_set_id = 0;
+  fh2::Fh2ChampionshipSession championship;
+  CHECK(championship.start(*series, nullptr, {}));
+  (void)championship.complete_current_stage(2);
+  seed.active_series = championship.checkpoint();
+  check_reload(2);
+  seed.active_series = {};
+  seed.completed_championships = {402, 403, 408};
+  check_reload(3);
+  seed.completed_championships.insert(409);
+  // Legacy event IDs can be non-podium finishes. Only a series ID proves completion.
+  check_reload(3);
+  // Two sets share this hub. Require both a saved visit and a matching mounted volume.
+  seed.position = {710, 12, 90};
+  check_reload(3);
+  seed.completed_championships.insert(405);
+  check_reload(2);
+  seed.position[1] += 40;
+  check_reload(3);
+  const auto prior = std::ranges::find(cat.championships, 3, &fh2::Fh2ChampionshipDef::destination_event_set_id);
+  CHECK(prior != cat.championships.end());
+  if (prior == cat.championships.end()) return;
+  seed.completed_championships.insert(prior->id);
+  check_reload(2);
+  seed.completed_championships.insert(series->id);
+  check_reload(0);
+  seed.road_trip.active = true;
+  seed.road_trip.convoy_arrived = false;
+  check_reload(0);
+}
+
+void check_destination_podiums(const shift::vfs::VirtualFileSystem& vfs) {
+  namespace fh2 = shift::games::fh2;
+  const auto dir = make_temp_state_dir("destination_podiums");
+  fh2::Fh2OpenWorldSession career;
+  CHECK(career.init(vfs, dir));
+  const auto& catalog = career.catalog();
+  const auto series = std::ranges::find(catalog.championships, 3, &fh2::Fh2ChampionshipDef::destination_event_set_id);
+  CHECK(series != catalog.championships.end());
+  if (series == catalog.championships.end()) return;
+  auto& trip = career.road_trip();
+  const auto hub = std::ranges::find(catalog.hubs, series->hub_id, &fh2::Fh2DestinationHub::id);
+  CHECK(hub != catalog.hubs.end());
+  if (hub == catalog.hubs.end()) return;
+  const traffic::P3 pos{hub->position[0], hub->position[1], hub->position[2]};
+  CHECK(trip.start_road_trip(int(hub - catalog.hubs.begin()), pos, nullptr, 3));
+  CHECK(trip.update_convoy(pos));
+  const auto id = series->id;
+  auto finish = [&](fh2::Fh2OpenWorldSession& session, int event, int place, int expected) {
+    auto& ch = session.championship();
+    const auto* def = session.catalog().find_championship(id);
+    CHECK(def && ch.start(*def, nullptr, {}, &vfs, nullptr, event));
+    CHECK(ch.current_stage() && ch.current_stage()->id == event);
+    CHECK(session.complete_championship_stage(place).place == place);
+    CHECK(ch.destination_results().podiums(3) == expected);
+    CHECK(session.advance_championship_stage() == (expected < 4));
+    if (expected < 4) ch.suspend();
+    CHECK(session.finalize_championship().finished == (expected == 4));
+    CHECK(!session.finalize_championship().finished);
+    ch.cancel();
+    CHECK(session.save());
+  };
+  for (int event : {402, 403, 408, 409}) finish(career, event, 8, 0);
+  CHECK(trip.total_championships_completed() == 0 && trip.state().destination_event_set_id == 3);
+  finish(career, 408, 3, 1);
+  finish(career, 408, 3, 1);
+  finish(career, 408, 1, 1);
+  finish(career, 408, 8, 1);
+  fh2::Fh2OpenWorldSession resumed;
+  CHECK(resumed.init(vfs, dir));
+  const auto& ch = resumed.championship();
+  CHECK(!ch.is_active() && ch.destination_results().best(3, 408) == 1);
+  CHECK(ch.preferred_event(*series) == 402);
+  const auto marker = std::ranges::find(catalog.event_triggers, 408, &fh2::Fh2EventTriggerDef::event_id);
+  CHECK(marker != catalog.event_triggers.end() && resumed.destination_event_available(*marker, &*series));
+  finish(resumed, 403, 2, 2);
+  finish(resumed, 402, 3, 3);
+  CHECK(ch.preferred_event(*series) == 409);
+  finish(resumed, 409, 3, 4);
+  CHECK(!resumed.start_championship(id));
+  fh2::Fh2OpenWorldSession after;
+  CHECK(after.init(vfs, dir));
+  CHECK(after.road_trip().total_championships_completed() == 1);
+  CHECK(after.road_trip().state().destination_event_set_id == 2);
+  CHECK(marker != catalog.event_triggers.end() && !after.destination_event_available(*marker, &*series));
+  CHECK(after.progression().credits() == resumed.progression().credits());
+  CHECK(!after.start_championship(id));
 }
 
 void test_retail_destination_event_and_perk_schema() {
@@ -100,11 +239,23 @@ void test_retail_destination_event_and_perk_schema() {
   const char* sql = R"sql(
     CREATE TABLE RoadTripLocations(Id, Name, ImagePath);
     INSERT INTO RoadTripLocations VALUES (4, 'Nice', 'NiceMassena'), (7, 'Montellino', 'Montellino');
-    CREATE TABLE DestinationEventSets(Id, DestinationId);
-    INSERT INTO DestinationEventSets VALUES (1, 4), (2, 7), (3, 7);
+    CREATE TABLE RoadTrips(Id INT, Name TEXT, [Order] INT);
+    INSERT INTO RoadTrips VALUES (1,'Tour',1);
+    CREATE TABLE DestinationEventSets(Id INT, DestinationId INT, RoadTripId INT, [Order] INT, TrophiesRequired INT);
+    INSERT INTO DestinationEventSets VALUES (1,4,1,1,4), (2,7,1,3,4), (3,7,1,2,4);
+    CREATE TABLE CarBuckets(Id INT, Name TEXT, ParentBucketId INT);
+    INSERT INTO CarBuckets VALUES (1,'Division',0);
     CREATE TABLE DestinationEvents(Id, DestinationEventSetId, EventId, RoadTripEventType);
     INSERT INTO DestinationEvents VALUES (1, 1, 301, 0), (2, 1, 302, 0), (3, 2, 401, 0),
-                                         (4, 3, 402, 0), (5, 3, 403, 0), (6, 3, 404, 2);
+                                         (4, 3, 402, 0), (5, 3, 403, 0), (6, 3, 404, 2),
+                                         (7, 2, 405, 0), (8, 2, 406, 0), (9, 2, 407, 0),
+                                         (10, 3, 408, 0), (11, 3, 409, 0);
+    CREATE TABLE Events(Id, Name, CashPrize);
+    INSERT INTO Events SELECT EventId,'Race '||EventId,20000 FROM DestinationEvents;
+    CREATE TABLE Races(EventId, TrackId, NumLaps, RaceModeId);
+    INSERT INTO Races SELECT Id,Id,1,CASE WHEN Id=301 THEN 1 ELSE 0 END FROM Events;
+    CREATE TABLE Tracks(Id, RouteId);
+    INSERT INTO Tracks SELECT Id,Id+1000 FROM Events;
     CREATE TABLE Perks(Id, SlotId, Name, DisplayName, Cost, Modifier, UnitType, FractionDigits, Description, LargeIcon);
     INSERT INTO Perks VALUES
       (100, 12, 'Chameleon', 'Perks:IDS_Chameleon', 1, 25, 'Percentage', 0,
@@ -126,6 +277,25 @@ void test_retail_destination_event_and_perk_schema() {
   unsigned char* bytes = sqlite3_serialize(db, "main", &size, 0);
   CHECK(bytes != nullptr && size > 0);
   if (bytes && size > 0) mount->add_file("media/db/gamedb.slt", std::vector<uint8_t>(bytes, bytes + size));
+  const std::string placements = R"(<GameObjs>
+    <Obj1 GameplayID="e301"><Pos x="22" y="1" z="-430"/></Obj1>
+    <Obj2 GameplayID="e404"><Pos x="140" y="2" z="-231"/></Obj2>
+    <Obj3 GameplayID="montellino"><Pos x="140" y="2" z="-233"/></Obj3>
+    <Obj4 GameplayID="e408"><Pos x="140" y="2" z="-240"/></Obj4>
+    <Obj5 GameplayID="e405"><Pos x="710" y="12" z="90"/></Obj5>
+  </GameObjs>)";
+  mount->add_file("media/tracks/Anthem/Ribbon_00/GameObjs.xml",
+                  std::vector<uint8_t>(placements.begin(), placements.end()));
+  mount->add_text("media/gamemodes/Anthem/Anthem_DestinationAreas.xml", R"(<Activities><Activity>
+    <AreaTriggerZone object="montellino" radius="100" maxMPH="80" requires_input="false"/>
+    <RoadTrip locationId="7"/>
+  </Activity></Activities>)");
+  mount->add_text("media/gamemodes/Anthem/career_event_activations.xml", R"(<Activities>
+    <Activity type="ActivityCareerEventActivation" name="e408"><TriggerZone object="e408" radius="30" maxMPH="150"/></Activity>
+    <Activity type="ActivityCareerEventActivation" name="e405"><TriggerZone object="e405" radius="30" maxMPH="150"/></Activity>
+    <Activity type="ActivityCareerEventActivation" name="e301"><TriggerZone object="e301" radius="30" maxMPH="150"/></Activity>
+    <Activity type="ActivityCareerEventActivation" name="e404"><TriggerZone object="e404" radius="12" maxMPH="60"/></Activity>
+  </Activities>)");
   sqlite3_free(bytes);
   sqlite3_close(db);
 
@@ -133,15 +303,26 @@ void test_retail_destination_event_and_perk_schema() {
   vfs.mount(std::move(mount), shift::vfs::MountLayer::kBaseDisc);
   fh2::Fh2Catalog catalog;
   CHECK(catalog.load_from_vfs(vfs) && catalog.stats.used_db);
+  CHECK(std::ranges::none_of(catalog.championships, [](const auto& c) { return c.destination_event_set_id == 1; }));
+  const auto race = std::ranges::find(catalog.event_triggers, 301, &fh2::Fh2EventTriggerDef::event_id);
+  const auto showcase = std::ranges::find(catalog.event_triggers, 404, &fh2::Fh2EventTriggerDef::event_id);
+  CHECK(race != catalog.event_triggers.end() && race->destination_event_set_id == 1 && race->route_id == 1301 &&
+        race->road_trip_event_type == fh2::Fh2RoadTripEventType::kCareerRace && race->position[0] == 22 &&
+        race->position[2] == -430 && race->map_activity_type == "streetrace" && race->radius_m == 30 &&
+        race->max_mph == 150);
+  CHECK(showcase != catalog.event_triggers.end() && showcase->destination_event_set_id == 3 &&
+        showcase->route_id == 1404 && showcase->road_trip_event_type == fh2::Fh2RoadTripEventType::kShowcase);
   const auto* nice = catalog.find_hub_by_key("nice");
   const auto* montellino = catalog.find_hub_by_key("montellino");
   CHECK(nice && nice->event_ids.size() == 2);
-  CHECK(montellino && montellino->event_ids.size() == 3);
+  CHECK(montellino && montellino->event_ids.size() == 8);
   fh2::Fh2RoadTripDirector trip;
   trip.init(catalog.hubs);
   trip.restore_state({}, {}, {301, 302, 401, 404}, {301});
   if (nice) CHECK(trip.completed_destination_events(*nice) == 2);
   if (montellino) CHECK(trip.completed_destination_events(*montellino) == 1);
+  check_legacy_destination_resume(vfs, catalog);
+  check_destination_podiums(vfs);
 
   CHECK(catalog.perks.size() == 25u);
   const auto* chameleon = catalog.find_perk(12);

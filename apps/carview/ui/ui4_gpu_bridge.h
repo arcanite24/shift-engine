@@ -98,7 +98,7 @@ const char* multi_game_ui_screen_name(MultiGameUiScreen screen);
 bool is_fullscreen_overlay_screen(MultiGameUiScreen screen);
 
 struct Fh2WorldMapState {
-  int selected_hub_idx = 2;
+  std::array<float, 4> frame_uv{0.0f, 0.0f, 1.0f, 1.0f};
   float zoom = 1.0f;
   float pan_u = 0.0f;
   float pan_v = 0.0f;
@@ -132,9 +132,6 @@ class MultiGameUi4Host {
 
   Fh2WorldMapState& fh2_map_state() { return fh2_map_state_; }
   const Fh2WorldMapState& fh2_map_state() const { return fh2_map_state_; }
-  static const char* fh2_map_hub_name(int idx);
-  void fh2_map_select_delta(int delta);
-  void fh2_map_zoom_delta(float dz);
   void fh2_map_pan_delta(float du, float dv);
 
  private:

@@ -15,6 +15,7 @@
 
 #include "drive/from_physics.h"
 #include "drive/vehicle.h"
+#include "fh2_opening_fixture.h"
 #include "games/fh2/fh2_road_trip.h"
 #include "games/fh2/fh2_save.h"
 #include "games/fh2/fh2_session.h"
@@ -127,8 +128,7 @@ std::vector<uint8_t> serialize_owt_v1(const race::AiLineFile& line) {
 }
 
 void test_citadel_championship_def_and_retail_owt_loading() {
-  const fh2::Fh2Catalog cat = fh2::Fh2Catalog::make_canonical_fallback();
-  const fh2::Fh2ChampionshipDef def = fh2::make_sisteron_citadel_championship_def(cat);
+  const auto def = fh2_test::citadel_championship_fixture();
   CHECK(def.stages.size() == 4u);
   CHECK(def.stages[0].name == "Citadel Circuit");
   CHECK(def.stages[0].route_id == 411);
@@ -189,7 +189,7 @@ void test_championship_divisions_and_retail_rivals() {
       db, [](const std::string& raw) { return raw == "_&1234" ? "Localized Rival" : raw; });
   CHECK((names == std::vector<std::string>{"Localized Rival", "Other Rival"}));
   fh2::Fh2ChampionshipSession champ;
-  CHECK(champ.start(fh2::make_sisteron_citadel_championship_def(cat), nullptr, {}));
+  CHECK(champ.start(fh2_test::citadel_championship_fixture(), nullptr, {}));
   champ.set_rival_names(names);
   CHECK(champ.rival_name(1) == "Localized Rival");
   CHECK(champ.rival_name(2) == "Other Rival");
@@ -199,6 +199,18 @@ void test_championship_divisions_and_retail_rivals() {
   CHECK(champ.rival_name(1) == "Localized Rival");
   for (const auto& row : champ.standings())
     if (row.racer_index == 1) CHECK(row.last_race_place == 7);
+}
+
+void test_authored_route_anchor() {
+  race::Route route{0, {{"start_location_00", 100.0}, {"finish_line", 200.0}}};
+  race::AiLineFile sprint{};
+  for (float x : {0.0f, 50.0f, 100.0f, 150.0f, 200.0f, 250.0f, 300.0f}) sprint.points.push_back({x});
+  auto circuit = sprint;
+  circuit.closed = true;
+  race::align_racing_line_to_route(route, circuit);
+  CHECK(circuit.points.size() == 7 && circuit.points[0].x == 200.0f && circuit.points[1].x == 250.0f);
+  race::align_racing_line_to_route(route, sprint);
+  CHECK(sprint.points.size() == 5 && sprint.points.front().x == 50.0f && sprint.points.back().x == 250.0f);
 }
 
 void test_route_grid_builder_and_start_line() {
@@ -404,7 +416,7 @@ void test_road_trip_championship_podium_payout_and_save_continuity(int circuit_f
   CHECK(session.progression().driver_xp() >= xp_before_rt + 1500);
 
   // 2. Run all 4 stages of Sisteron Citadel Circuit Championship -> Podium/Victory payout.
-  const auto def = fh2::make_sisteron_citadel_championship_def(session.catalog());
+  const auto def = fh2_test::citadel_championship_fixture();
   fh2::Fh2CarEligibilityInput elig{};
   elig.pi = 956;
   elig.class_id = 6;
@@ -480,6 +492,50 @@ void test_road_trip_championship_podium_payout_and_save_continuity(int circuit_f
   CHECK(std::fabs(reloaded.saved_tod_hour() - 23.5f) < 0.01f);
 }
 
+void test_between_stage_checkpoint(const shift::vfs::VirtualFileSystem& vfs, int64_t series_id) {
+  TempDir dir("series_checkpoint");
+  fh2::Fh2OpenWorldSession session;
+  CHECK(session.init(vfs, dir.path));
+  const auto& definition = *session.catalog().find_championship(series_id);
+  CHECK(session.championship().start(definition, nullptr, {}, &vfs, nullptr, int(definition.stages.back().id)));
+  session.championship().set_rival_names({"Driver One"});
+  const auto payout = session.complete_championship_stage(1);
+  CHECK(session.advance_championship_stage() && payout.credits > 0);
+  const auto earned = session.export_save_state();
+  CHECK(session.save());
+  fh2::Fh2OpenWorldSession loaded;
+  CHECK(loaded.init(vfs, dir.path));
+  const auto& series = loaded.championship();
+  CHECK(series.is_active() && series.current_stage_index() == 1);
+  CHECK(series.current_stage() && series.current_stage()->id == definition.stages.front().id);
+  CHECK(series.rival_name(1) == "Driver One");
+  CHECK(!series.standings().empty() && series.standings().front().total_points == payout.points_awarded);
+  CHECK(!loaded.advance_championship_stage());
+  CHECK(loaded.progression().credits() == earned.credits && loaded.progression().driver_xp() == earned.driver_xp);
+  CHECK(loaded.complete_championship_stage(1).stage_index == 1);
+}
+
+void test_authored_next_objective() {
+  std::vector<fh2::Fh2DestinationHub> hubs(3);
+  for (size_t i = 0; i < hubs.size(); ++i) {
+    hubs[i].id = static_cast<int64_t>(i + 1);
+    hubs[i].area_trigger_max_mph = 100.0;
+    hubs[i].radius_m = 25.0;
+  }
+  const std::array<fh2::Fh2RoadTripDef, 2> itinerary{{{1, {}, 1, 1, 17}, {1, {}, 3, 1, 41}}};
+  fh2::Fh2RoadTripDirector trip;
+  trip.init(hubs);
+  CHECK(trip.start_road_trip(0, {}, nullptr, 17) && trip.update_convoy({}));
+  fh2::Fh2ChampionshipOutcome outbound{.finished = true, .championship_id = 3, .hub_id = 1};
+  trip.record_championship_result(outbound, itinerary, 99);
+  CHECK(!trip.state().active && trip.state().destination_event_set_id == 17);
+  trip.record_championship_result(outbound, itinerary, 17);
+  CHECK(trip.state().active && trip.state().active_hub_index == 2 && trip.state().destination_event_set_id == 41);
+  trip.record_championship_result(outbound, itinerary, 17);
+  CHECK(trip.state().destination_event_set_id == 41);
+  CHECK(trip.total_championships_completed() == 1 && trip.total_championships_won() == 0);
+}
+
 void test_full_campaign() {
   TempDir dir("career");
   sqlite3* db = nullptr;
@@ -499,16 +555,15 @@ void test_full_campaign() {
     INSERT INTO Data_Car_Buckets VALUES(2001,1);
     CREATE TABLE DestinationEventSets(Id INT, DestinationId INT);
     INSERT INTO DestinationEventSets SELECT Id,Id FROM RoadTripLocations;
-    CREATE TABLE DestinationEvents(Id INT, DestinationEventSetId INT, EventId INT, RoadTripEventType INT);
+    CREATE TABLE DestinationEvents(Id INT, DestinationEventSetId INT, EventId INT, RoadTripEventType INT, ImagePath TEXT);
     WITH stages(idx) AS (VALUES(1),(2),(3),(4))
-      INSERT INTO DestinationEvents SELECT Id*10+idx,Id,Id*10+idx,0 FROM RoadTripLocations, stages;
-    INSERT INTO DestinationEvents VALUES(201,-1,201,3);
-    CREATE TABLE Events(Id INT, Name TEXT, CashPrize INT);
-    INSERT INTO Events SELECT EventId,'Race '||EventId,20000 FROM DestinationEvents;
+      INSERT INTO DestinationEvents SELECT Id*10+idx,Id,Id*10+idx,0,printf('%03d',idx) FROM RoadTripLocations, stages;
+    INSERT INTO DestinationEvents VALUES(201,-1,201,3,'');
+    CREATE TABLE Events AS SELECT EventId AS Id,'Race '||EventId AS Name,20000 AS CashPrize FROM DestinationEvents;
     CREATE TABLE Races(EventId INT, TrackId INT, NumLaps INT, RaceModeId INT);
     INSERT INTO Races SELECT Id,Id,CASE WHEN Id=201 THEN 2 ELSE 3 END,0 FROM Events;
-    CREATE TABLE Tracks(Id INT, RouteId INT);
-    INSERT INTO Tracks SELECT Id,Id+1000 FROM Events;
+    CREATE TABLE Tracks(Id INT, RouteId INT, RibbonConfiguration INT);
+    INSERT INTO Tracks SELECT Id,Id+1000,CASE WHEN Id%2=0 THEN 2 ELSE 0 END FROM Events;
   )";
   CHECK(sqlite3_exec(db, sql, nullptr, nullptr, nullptr) == SQLITE_OK);
   sqlite3_int64 size = 0;
@@ -531,6 +586,9 @@ void test_full_campaign() {
   const auto& catalog = session.catalog();
   CHECK(catalog.hubs.size() == 6);
   CHECK(catalog.championships.size() == 169);
+  const auto* opening = catalog.find_hub_championship(catalog.hubs.front().id, 2001, {});
+  CHECK(opening);
+  if (opening) test_between_stage_checkpoint(vfs, opening->id);
   CHECK(!session.start_championship(201));
   auto finish = [](fh2::Fh2OpenWorldSession& career, int64_t id, bool replay = false) {
     CHECK(career.start_championship(id));
@@ -542,6 +600,8 @@ void test_full_campaign() {
       const auto* stage = championship.current_stage();
       CHECK(stage && stage->championship_id == id && stage->id > 0 && stage->route_id == stage->id + 1000);
       CHECK(stage && stage->laps == (id == 201 ? 2 : 3) && championship.has_owt_route());
+      CHECK(stage && stage->point_to_point == (stage->id % 2 == 0));
+      CHECK(stage && stage->ticket_image_key == (id == 201 ? "" : "00" + std::to_string(i + 1)));
       const auto payout = career.complete_championship_stage(1);
       CHECK((payout.credits > 0) == !replay);
       CHECK(career.advance_championship_stage() == (i + 1 < stages));
@@ -727,8 +787,10 @@ int main() {
   test_citadel_championship_def_and_retail_owt_loading();
   test_championship_divisions_and_retail_rivals();
   test_route_grid_builder_and_start_line();
+  test_authored_route_anchor();
   const int circuit_finish_place = test_race_director_pre_start_grid_ordering_and_3lap_finish();
   test_road_trip_championship_podium_payout_and_save_continuity(circuit_finish_place);
+  test_authored_next_objective();
   test_full_campaign();
   test_pack_follows_own_column();
   test_countdown_rev_and_uphill_launch_physics();

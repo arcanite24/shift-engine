@@ -100,6 +100,6 @@ void resolve_obb_multi_car_contacts(std::vector<std::unique_ptr<drive::Vehicle>>
                                     drive::Vehicle* extra_rival_veh, const std::array<float, 3>& extra_rival_extents,
                                     drive::Vehicle::DamageMods* extra_rival_sim_damage, bool sim_damage_enabled,
                                     world::ParticleSystem& particle_sys,
-                                    std::vector<drive::CarContactEvent>& out_contacts);
+                                    std::vector<drive::CarContactEvent>& out_contacts, bool player_ghost = false);
 
 }  // namespace carview

@@ -112,10 +112,6 @@ void read_fh2_sqlite_extras(sqlite3* db, Fh2RetailProfileMirror& out) {
         row.sponsor_complete = sqlite3_column_int64(st.st, 4);
         row.reward_awarded = sqlite3_column_int64(st.st, 5);
         out.road_trip_events.push_back(row);
-        if (row.place > 0) {
-          out.save.completed_championships.insert(row.event_id);
-          if (row.place == 1) out.save.won_championships.insert(row.event_id);
-        }
       }
     }
   }

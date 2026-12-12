@@ -232,7 +232,7 @@
       "max_func_loc": 383
     },
     "apps/carview/hud_screen.cpp": {
-      "max_loc": 1898,
+      "max_loc": 1897,
       "max_func_loc": 294,
       "max_capture_lambda_loc": 49
     },
@@ -253,7 +253,7 @@
       "max_capture_lambda_loc": 33
     },
     "apps/carview/map_view.cpp": {
-      "max_loc": 2625,
+      "max_loc": 2596,
       "max_func_loc": 402,
       "max_capture_lambda_loc": 103,
       "max_nesting": 7,
@@ -385,7 +385,7 @@
       "max_nesting": 8
     },
     "apps/carview/showroom_draw.cpp": {
-      "max_loc": 2088,
+      "max_loc": 2062,
       "max_func_loc": 495,
       "max_capture_lambda_loc": 146,
       "max_nesting": 7
@@ -434,8 +434,8 @@
       "max_capture_lambda_loc": 34
     },
     "apps/carview/showroom_world_stream.cpp": {
-      "max_loc": 1598,
-      "max_func_loc": 572,
+      "max_loc": 1543,
+      "max_func_loc": 507,
       "max_capture_lambda_loc": 37,
       "max_nesting": 6,
       "raw_new_delete": 10
@@ -443,9 +443,6 @@
     "apps/carview/slice12_runtime.h": {
       "max_loc": 590,
       "max_includes": 21
-    },
-    "apps/carview/telemetry_hud.cpp": {
-      "max_func_loc": 127
     },
     "apps/carview/touch_controls.cpp": {
       "max_func_loc": 125
@@ -591,14 +588,14 @@
       "duplicate_helpers": 2
     },
     "games/fh2/src/fh2_catalog.cpp": {
-      "max_loc": 2463,
-      "max_func_loc": 310
+      "max_loc": 2397,
+      "max_func_loc": 293
     },
     "games/fh2/src/fh2_module.cpp": {
       "duplicate_helpers": 2
     },
     "games/fh2/src/fh2_save.cpp": {
-      "max_func_loc": 185
+      "max_func_loc": 182
     },
     "games/fh2/src/fh2_showcases.cpp": {
       "max_loc": 793,
@@ -806,9 +803,9 @@
       "max_loc": 1010
     },
     "libs/drive/src/ai_driver.cpp": {
-      "max_loc": 1009,
-      "max_func_loc": 275,
-      "max_capture_lambda_loc": 268
+      "max_loc": 1007,
+      "max_func_loc": 272,
+      "max_capture_lambda_loc": 265
     },
     "libs/drive/src/cameras.cpp": {
       "max_loc": 1189,
@@ -855,7 +852,7 @@
     },
     "libs/drive/src/vehicle.cpp": {
       "max_loc": 3165,
-      "max_func_loc": 966,
+      "max_func_loc": 965,
       "max_capture_lambda_loc": 54
     },
     "libs/drive/src/wheel_ffb.cpp": {
@@ -995,8 +992,8 @@
       "max_capture_lambda_loc": 50
     },
     "libs/race/src/race_director.cpp": {
-      "max_loc": 1207,
-      "max_func_loc": 186,
+      "max_loc": 1160,
+      "max_func_loc": 170,
       "max_capture_lambda_loc": 51
     },
     "libs/race/src/racing_line_provider.cpp": {
@@ -1007,9 +1004,6 @@
       "max_loc": 1018,
       "max_func_loc": 277,
       "max_nesting": 7
-    },
-    "libs/race/src/route.cpp": {
-      "duplicate_helpers": 1
     },
     "libs/race/src/showcase.cpp": {
       "max_loc": 1045,
@@ -1111,7 +1105,7 @@
       "max_capture_lambda_loc": 58
     },
     "libs/traffic/src/gps.cpp": {
-      "max_loc": 916,
+      "max_loc": 913,
       "max_func_loc": 271
     },
     "libs/traffic/src/population.cpp": {
@@ -1163,10 +1157,6 @@
     },
     "libs/world/include/world/world_anim.h": {
       "max_loc": 538
-    },
-    "libs/world/include/world/world_backend.h": {
-      "max_loc": 411,
-      "max_includes": 16
     },
     "libs/world/src/cell_streamer.cpp": {
       "max_func_loc": 162,
@@ -1220,7 +1210,7 @@
       "duplicate_helpers": 2
     },
     "libs/world/src/world_backend.cpp": {
-      "max_loc": 3807,
+      "max_loc": 3757,
       "max_func_loc": 708,
       "max_capture_lambda_loc": 98,
       "max_nesting": 13,
@@ -1263,7 +1253,7 @@
       "max_func_loc": 123
     },
     "tests/carview_wave_d_assists_rewind_test.cpp": {
-      "max_func_loc": 424
+      "max_func_loc": 376
     },
     "tests/catalog_physics_upgrades_test.cpp": {
       "max_func_loc": 244
@@ -1298,8 +1288,8 @@
       "max_func_loc": 288
     },
     "tests/fh2_gameplay_tests.cpp": {
-      "max_loc": 2635,
-      "max_func_loc": 332,
+      "max_loc": 2627,
+      "max_func_loc": 325,
       "relative_includes": 1
     },
     "tests/first_time_career_tests.cpp": {
@@ -1354,7 +1344,7 @@
       "max_nesting": 6
     },
     "tests/multi_game_audio_tests.cpp": {
-      "max_loc": 1007,
+      "max_loc": 1005,
       "relative_includes": 1
     },
     "tests/multi_game_camera_controls_tests.cpp": {
@@ -1368,7 +1358,7 @@
       "max_func_loc": 1304
     },
     "tests/multi_game_ui4_tests.cpp": {
-      "max_loc": 920,
+      "max_loc": 889,
       "max_func_loc": 131,
       "max_capture_lambda_loc": 48
     },

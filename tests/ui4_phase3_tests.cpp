@@ -447,6 +447,12 @@ void test_native_radio_binding() {
 void test_driving_map_profile_and_cursor() {
   carview::MapProfileStyle profile;
   const auto xml = R"(<MapRenderProfiles><Profile>
+    <animations><animation name='visit'>
+      <frame><key type='posX' value='10'/><key type='posY' value='30'/>
+        <key type='posX2' value='20'/><key type='posY2' value='40'/></frame>
+      <frame advance='0.6'><trigger type='reveal' value='next'/></frame>
+      <frame advance='0.6'><trigger type='set_cursor' value='set'/></frame>
+    </animation></animations>
     <Group><Filter tag='road_type' value='freeway'/>
       <Symbolizer type='line_coloured_noalpha' sort_order='130'><Size value='14'/>
         <ColourSecondary r='199' g='182' b='99' a='255'/></Symbolizer>
@@ -457,8 +463,33 @@ void test_driving_map_profile_and_cursor() {
       <Symbolizer type='line_coloured' sort_order='165'><Size value='14'/><ColourPrimary r='74' g='238' b='97'/>
         <ColourSecondary r='74' g='238' b='97' a='0'/></Symbolizer>
       <Symbolizer type='icon_facing'><DynamicSize value='75'/><Atlas x='3' y='5'/></Symbolizer></Group>
+    <Group><Filter tag='grid_control' value='north'/>
+      <Symbolizer type='tiles'><Texture value='terrain/fine.tga'/><Tiles horizontal='5' vertical='3'/>
+        <Size value='12000'/><Offset x='-7000' z='-11000'/></Symbolizer></Group>
+    <Group><Filter tag='activity_type' value='destinationarea'/>
+      <Symbolizer type='icon_up'><DynamicSize value='45'/><DynamicSnapSize value='35'/>
+        <Atlas x='5' y='0' h='2' x_slots='8' y_slots='8'/>
+        <ColourPrimary r='192' g='190' b='195' a='230'/></Symbolizer></Group>
+    <Group><Filter tag='activity_type' value='bucket_list_slot'/>
+      <Symbolizer type='icon_facing_stunt' sort_order='480'><DynamicSize value='45'/><DynamicSnapSize value='36'/>
+        <Atlas x='1' y='1' x_slots='8' y_slots='8'/></Symbolizer></Group>
   </Profile></MapRenderProfiles>)";
   check(carview::parse_map_profile(xml, profile), "map profile parses retail wrapper and symbolizers");
+  const auto reveal = profile.reveals.find("visit");
+  check(reveal != profile.reveals.end() && reveal->second.cues.size() == 2, "reads the authored reveal cues");
+  if (reveal != profile.reveals.end()) {
+    carview::MapRevealPlayback playback;
+    playback.pending = {{1, {11.0, 0.0, 30.0}}, {2, {20.0, 4.0, 40.0}}};
+    for (int tick = 0; tick < 17; ++tick) (void)playback.step(reveal->second, 0.10f);
+    check(playback.hides(1) && playback.hides(2), "long render frames cannot skip a reveal cue");
+    (void)playback.step(reveal->second, 0.10f);
+    check(playback.hides(1) && !playback.hides(2), "reveals the marker nearest the secondary focus first");
+    std::optional<std::array<double, 2>> cursor;
+    for (int tick = 0; tick < 19; ++tick)
+      if (auto next = playback.step(reveal->second, 0.10f)) cursor = next;
+    check(!playback.hides(1) && cursor && *cursor == std::array{20.0, 40.0},
+          "final cursor cue uses the secondary focus and drains unconsumed markers");
+  }
   check(profile.roads.size() == 3 && profile.roads[0].fade && profile.roads[1].filter_value == "dirt" &&
             profile.roads[2].color.r == 199,
         "road passes honor sort_order across road groups");
@@ -467,6 +498,26 @@ void test_driving_map_profile_and_cursor() {
         "route keeps the opaque green stroke and profile width");
   check(profile.endpoint.valid() && profile.endpoint.cell_x == 3 && profile.endpoint.cell_y == 5,
         "route endpoint gets its atlas cell");
+  check(profile.backgrounds.size() == 1, "map profile carries the authored background");
+  if (!profile.backgrounds.empty()) {
+    const auto& layer = profile.backgrounds.front();
+    const auto bounds = layer.bounds();
+    check(layer.texture == "terrain/fine.tga" && bounds.west_x == -7000.0 && bounds.width_x == 20000.0 &&
+              bounds.north_z == 1000.0 && bounds.height_z == 12000.0,
+          "tile grid and offset define the same world extent for roads and imagery");
+    float u = 0.0f, v = 0.0f;
+    check(carview::world_to_map_uv(bounds, 13000.0, -11000.0, u, v) && u == 1.0f && v == 1.0f,
+          "authored southeast corner reaches the southeast map pixel");
+  }
+  const auto destination = profile.activity_icons.find("destinationarea");
+  check(destination != profile.activity_icons.end() && destination->second.h == 2 &&
+            destination->second.size == 45.0f && destination->second.snap_size == 35.0f &&
+            destination->second.color.a == 230,
+        "destination marker carries its two-cell extent, authored size, snap and tint");
+  const auto bucket = profile.activity_icons.find("bucket_list_slot");
+  check(bucket != profile.activity_icons.end() && bucket->second.x == 1 && bucket->second.y == 1 &&
+            bucket->second.size == 45.0f && bucket->second.snap_size == 36.0f && bucket->second.sort_order == 480,
+        "stunt markers use their authored atlas icon, snap radius and drawing order");
 
   carview::MapCursorParams params;
   carview::SharedMapCursor cursor;
@@ -535,6 +586,25 @@ void test_fh2_world_map_cursor_travel() {
   check(nice.snapped && nice.poi_id == 1 && nice.dist_px < 40.0f, "cursor snaps to Nice Massena Hub");
 }
 
+void test_fullscreen_map_zoom_and_snap() {
+  carview::MapZoom zoom;
+  check(near_f(zoom.step(0.0f, 0.0f), 1.0f, 1e-5f), "map zoom starts at authored overview");
+  float rate = 1.0f;
+  for (int i = 0; i < 60; ++i) rate = zoom.step(1.0f, 1.0f / 60.0f);
+  check(near_f(rate, 3.8f, 0.01f), "continuous input reaches authors' nearest zoom");
+  for (int i = 0; i < 60; ++i) rate = zoom.step(-1.0f, 1.0f / 60.0f);
+  check(near_f(rate, 1.0f, 0.01f), "reversing the input restores the overview");
+
+  const auto view = carview::clamp_map_viewport(0.01f, 0.99f, 0.2f, 0.3f, {0.10f, 0.12f, 0.9f, 0.88f});
+  check(near_f(view[0], 0.1f, 1e-5f) && near_f(view[3], 0.88f, 1e-5f),
+        "camera pans to authored image edges without sampling past them");
+  carview::SharedMapCursor cursor;
+  cursor.reset(0.5f, 0.5f);
+  const auto snap = cursor.snap_to_poi({{0.522f, 0.5f, 1, false, 20.0f}, {0.522f, 0.5f, 2, false, 35.0f}},
+                                       carview::kWholeMapUv, 1280.0f, 720.0f, {});
+  check(snap.poi_id == 2, "a race acquires the cursor outside an overlapping board's smaller authored radius");
+}
+
 }  // namespace
 
 int main() {
@@ -546,6 +616,7 @@ int main() {
   test_native_radio_binding();
   test_driving_map_profile_and_cursor();
   test_fh2_world_map_cursor_travel();
+  test_fullscreen_map_zoom_and_snap();
   if (g_failures > 0) {
     std::fprintf(stderr, "ui4_phase3_tests: %d failure(s)\n", g_failures);
     return 1;

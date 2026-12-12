@@ -11,29 +11,16 @@
 #include "drive/save.h"
 #include "freeroam/road_discovery.h"
 #include "profile/profile.h"
+#include "shift/catalog/sqlite_columns.h"
 #include "shift/core/io_utils.h"
 #include "shift/core/string_utils.h"
 namespace shift::games::fh2 {
 namespace fs = std::filesystem;
 namespace {
+using shift::catalog::col_f64;
+using shift::catalog::col_i64;
+using shift::catalog::ColSelector;
 using shift::core::lower_ascii;
-std::string quote_id(std::string_view id) {
-  std::string out = "\"";
-  for (char c : id) {
-    if (c == '"') out.push_back('"');
-    out.push_back(c);
-  }
-  out.push_back('"');
-  return out;
-}
-int64_t col_i64(sqlite3_stmt* st, int idx, int64_t fallback = 0) {
-  if (idx < 0 || sqlite3_column_type(st, idx) == SQLITE_NULL) return fallback;
-  return sqlite3_column_int64(st, idx);
-}
-double col_f64(sqlite3_stmt* st, int idx, double fallback = 0.0) {
-  if (idx < 0 || sqlite3_column_type(st, idx) == SQLITE_NULL) return fallback;
-  return sqlite3_column_double(st, idx);
-}
 std::string encode_token(std::string_view s) {
   std::string out(s);
   for (char& c : out)
@@ -52,39 +39,6 @@ struct StmtGuard {
     if (st) sqlite3_finalize(st);
   }
 };
-std::vector<std::string> list_cols(sqlite3* db, std::string_view table) {
-  std::vector<std::string> out;
-  StmtGuard sg;
-  const std::string sql = "PRAGMA table_info(" + quote_id(table) + ")";
-  if (sqlite3_prepare_v2(db, sql.c_str(), -1, &sg.st, nullptr) != SQLITE_OK) return out;
-  while (sqlite3_step(sg.st) == SQLITE_ROW) {
-    const unsigned char* t = sqlite3_column_text(sg.st, 1);
-    if (t) out.emplace_back(reinterpret_cast<const char*>(t));
-  }
-  return out;
-}
-
-int find_col_index(const std::vector<std::string>& cols, std::initializer_list<std::string_view> names) {
-  for (std::string_view cand : names) {
-    const std::string low = lower_ascii(cand);
-    for (size_t i = 0; i < cols.size(); ++i) {
-      if (lower_ascii(cols[i]) == low) return static_cast<int>(i);
-    }
-  }
-  return -1;
-}
-
-std::string select_all_sql(std::string_view table, const std::vector<std::string>& cols) {
-  if (cols.empty()) return {};
-  std::string sql = "SELECT ";
-  for (size_t i = 0; i < cols.size(); ++i) {
-    if (i > 0) sql += ", ";
-    sql += quote_id(cols[i]);
-  }
-  sql += " FROM " + quote_id(table);
-  return sql;
-}
-
 template <class Set>
 void read_ids(std::istringstream& ls, Set& ids) {
   typename Set::value_type id{};
@@ -116,10 +70,13 @@ void parse_save_field(std::istringstream& ls, const std::string& key, Fh2SaveSta
     ls >> out.perks_mask;
   else if (key == "wheelspins")
     ls >> out.pending_wheelspins >> out.wheelspin_rng_state >> out.wheelspins_spun;
+  else if (key == "destination_choice_dismissed")
+    ls >> out.road_trip.choice_dismissed;
   else if (key == "road_trip") {
     int act = 0, arr = 0, fu = 0, fw = 0;
     ls >> act >> out.road_trip.active_hub_index >> arr >> out.road_trip.road_trips_completed >> fu >> fw >>
         out.road_trip.championships_required_for_finale;
+    if (!ls.fail() && !ls.eof() && (ls >> std::ws) && !ls.eof()) ls >> out.road_trip.destination_event_set_id;
     out.road_trip.active = (act != 0);
     out.road_trip.convoy_arrived = (arr != 0);
     out.road_trip.finale_unlocked = (fu != 0);
@@ -132,6 +89,10 @@ void parse_save_field(std::istringstream& ls, const std::string& key, Fh2SaveSta
       hp.visited = (vis != 0);
       out.hubs.push_back(std::move(hp));
     }
+  } else if (key == "active_series") {
+    if (!out.active_series.read(ls)) ls.setstate(std::ios::failbit);
+  } else if (key == "destination_result") {
+    if (!out.destination_results.read(ls)) ls.setstate(std::ios::failbit);
   } else if (key == "championships_done" || key == "championships_won") {
     read_ids(ls, key == "championships_done" ? out.completed_championships : out.won_championships);
   } else if (key == "showcases_done" || key == "showcases_won") {
@@ -209,6 +170,8 @@ std::string serialize_fh2_save(const Fh2SaveState& s) {
   os << "car " << encode_token(s.active_car_media) << "\n";
   os << "arrived_at_festival " << s.arrived_at_festival << "\n";
   os << "opening_completed " << s.opening_completed << "\n";
+  os << "seen_first_map_discovery " << s.seen_first_map_discovery << "\n";
+  if (s.road_trip.choice_dismissed) os << "destination_choice_dismissed 1\n";
   os << "flow_stage " << static_cast<unsigned>(s.flow_stage) << "\n";
   os << "selected_starter_index " << s.selected_starter_index << "\n";
   os << "active_hub " << std::quoted(s.active_hub) << "\n";
@@ -229,7 +192,7 @@ std::string serialize_fh2_save(const Fh2SaveState& s) {
   os << "road_trip " << (s.road_trip.active ? 1 : 0) << " " << s.road_trip.active_hub_index << " "
      << (s.road_trip.convoy_arrived ? 1 : 0) << " " << s.road_trip.road_trips_completed << " "
      << (s.road_trip.finale_unlocked ? 1 : 0) << " " << (s.road_trip.finale_won ? 1 : 0) << " "
-     << s.road_trip.championships_required_for_finale << "\n";
+     << s.road_trip.championships_required_for_finale << ' ' << s.road_trip.destination_event_set_id << '\n';
   for (const auto& h : s.hubs) {
     os << "hub " << h.hub_id << " " << encode_token(h.key) << " " << (h.unlocked ? 1 : 0) << " " << (h.visited ? 1 : 0)
        << " " << h.championships_completed << " " << h.championships_won << "\n";
@@ -242,15 +205,17 @@ std::string serialize_fh2_save(const Fh2SaveState& s) {
   };
   write_ids("championships_done", s.completed_championships);
   write_ids("championships_won", s.won_championships);
+  s.destination_results.write(os);
+  if (s.active_series.series_id > 0) {
+    os << "active_series ";
+    s.active_series.write(os);
+    os << '\n';
+  }
   write_ids("showcases_done", s.completed_showcases);
   write_ids("showcases_won", s.won_showcases);
   write_ids("bucket_lists", s.completed_bucket_lists);
-  for (const auto& [car_id, hashes] : s.completed_car_challenges) {
-    if (hashes.empty()) continue;
-    os << "car_challenges " << car_id;
-    for (uint32_t h : hashes) os << " " << h;
-    os << "\n";
-  }
+  for (const auto& [car_id, hashes] : s.completed_car_challenges)
+    write_ids("car_challenges " + std::to_string(car_id), hashes);
   for (const auto& [deal_id, count] : s.sponsor_progress) {
     os << "sponsor " << deal_id << " " << count << " " << (s.sponsor_claimed.count(deal_id) > 0 ? 1 : 0) << "\n";
   }
@@ -262,12 +227,8 @@ std::string serialize_fh2_save(const Fh2SaveState& s) {
     os << "barn " << b.id << " " << static_cast<int>(b.state) << " " << b.found_at_distance_m << " "
        << b.restore_progress_m << "\n";
   }
-  for (const auto& [id, mph] : s.speed_traps) {
-    os << "speed_trap " << encode_token(id) << " " << mph << "\n";
-  }
-  for (const auto& [id, mph] : s.speed_zones) {
-    os << "speed_zone " << encode_token(id) << " " << mph << "\n";
-  }
+  for (const auto& [id, mph] : s.speed_traps) os << "speed_trap " << encode_token(id) << " " << mph << "\n";
+  for (const auto& [id, mph] : s.speed_zones) os << "speed_zone " << encode_token(id) << " " << mph << "\n";
   if (s.road_discovery_nodes > 0 && !s.road_discovery_words.empty()) {
     os << "road_discovery " << s.road_discovery_nodes << " "
        << freeroam::RoadDiscovery::encode_hex(s.road_discovery_words) << "\n";
@@ -325,6 +286,8 @@ static bool parse_save(std::string_view text, Fh2SaveState& out, int& version, s
     } else if (key == "opening_completed") {
       has_opening_completed = true;
       ls >> parsed.opening_completed;
+    } else if (key == "seen_first_map_discovery") {
+      ls >> parsed.seen_first_map_discovery;
     } else if (key == "flow_stage") {
       unsigned stage = 0;
       ls >> stage;
@@ -508,16 +471,16 @@ bool LavenderShiftProfileImporter::import_to_fh2_state(const fs::path& export_di
     };
     // Garage cars
     if (const std::string tbl = find_any_table({"Career_Garage", "Garage", "PlayerCars"}); !tbl.empty()) {
-      const auto cols = list_cols(sg.db, tbl);
-      const std::string sql = select_all_sql(tbl, cols);
-      const int c_id = find_col_index(cols, {"Id", "GarageId"});
-      const int c_car = find_col_index(cols, {"CarId", "Ordinal", "DataCarId"});
-      const int c_pi = find_col_index(cols, {"PerformanceIndex", "PI"});
-      const int c_cls = find_col_index(cols, {"ClassId", "CarClassId"});
-      const int c_col = find_col_index(cols, {"ColorIndex", "ColourIndex", "Color"});
-      const int c_prize = find_col_index(cols, {"IsPrize", "PrizeCar", "IsGift"});
+      ColSelector columns(shift::catalog::list_table_columns(sg.db, "main", tbl));
+      const int c_id = columns.pick({"Id", "GarageId"});
+      const int c_car = columns.pick({"CarId", "Ordinal", "DataCarId"});
+      const int c_pi = columns.pick({"PerformanceIndex", "PI"});
+      const int c_cls = columns.pick({"ClassId", "CarClassId"});
+      const int c_col = columns.pick({"ColorIndex", "ColourIndex", "Color"});
+      const int c_prize = columns.pick({"IsPrize", "PrizeCar", "IsGift"});
       StmtGuard st;
-      if (!sql.empty() && sqlite3_prepare_v2(sg.db, sql.c_str(), -1, &st.st, nullptr) == SQLITE_OK) {
+      if (const std::string sql = columns.build_select(tbl);
+          !sql.empty() && sqlite3_prepare_v2(sg.db, sql.c_str(), -1, &st.st, nullptr) == SQLITE_OK) {
         int64_t next_id = 1;
         while (sqlite3_step(st.st) == SQLITE_ROW) {
           garage::Car car;
@@ -539,12 +502,12 @@ bool LavenderShiftProfileImporter::import_to_fh2_state(const fs::path& export_di
     }
     // Perks
     if (const std::string tbl = find_any_table({"Career_Perks", "Perks", "PlayerPerks"}); !tbl.empty()) {
-      const auto cols = list_cols(sg.db, tbl);
-      const std::string sql = select_all_sql(tbl, cols);
-      const int c_id = find_col_index(cols, {"PerkId", "Id"});
-      const int c_unl = find_col_index(cols, {"Unlocked", "IsUnlocked", "Owned"});
+      ColSelector columns(shift::catalog::list_table_columns(sg.db, "main", tbl));
+      const int c_id = columns.pick({"PerkId", "Id"});
+      const int c_unl = columns.pick({"Unlocked", "IsUnlocked", "Owned"});
       StmtGuard st;
-      if (!sql.empty() && sqlite3_prepare_v2(sg.db, sql.c_str(), -1, &st.st, nullptr) == SQLITE_OK) {
+      if (const std::string sql = columns.build_select(tbl);
+          !sql.empty() && sqlite3_prepare_v2(sg.db, sql.c_str(), -1, &st.st, nullptr) == SQLITE_OK) {
         while (sqlite3_step(st.st) == SQLITE_ROW) {
           const int pid = static_cast<int>(col_i64(st.st, c_id, -1));
           const bool unlocked = (c_unl < 0) || (col_i64(st.st, c_unl, 1) != 0);
@@ -556,12 +519,12 @@ bool LavenderShiftProfileImporter::import_to_fh2_state(const fs::path& export_di
     }
     // Bonus boards
     if (const std::string tbl = find_any_table({"Career_BonusBoards", "BonusBoards", "Boards"}); !tbl.empty()) {
-      const auto cols = list_cols(sg.db, tbl);
-      const std::string sql = select_all_sql(tbl, cols);
-      const int c_id = find_col_index(cols, {"BoardId", "Id"});
-      const int c_sm = find_col_index(cols, {"Smashed", "Found", "Collected"});
+      ColSelector columns(shift::catalog::list_table_columns(sg.db, "main", tbl));
+      const int c_id = columns.pick({"BoardId", "Id"});
+      const int c_sm = columns.pick({"Smashed", "Found", "Collected"});
       StmtGuard st;
-      if (!sql.empty() && sqlite3_prepare_v2(sg.db, sql.c_str(), -1, &st.st, nullptr) == SQLITE_OK) {
+      if (const std::string sql = columns.build_select(tbl);
+          !sql.empty() && sqlite3_prepare_v2(sg.db, sql.c_str(), -1, &st.st, nullptr) == SQLITE_OK) {
         while (sqlite3_step(st.st) == SQLITE_ROW) {
           const int bid = static_cast<int>(col_i64(st.st, c_id, -1));
           const bool smashed = (c_sm < 0) || (col_i64(st.st, c_sm, 1) != 0);
@@ -573,11 +536,11 @@ bool LavenderShiftProfileImporter::import_to_fh2_state(const fs::path& export_di
     }
     // Barn finds
     if (const std::string tbl = find_any_table({"Career_BarnFinds", "BarnFinds", "BarnfindState"}); !tbl.empty()) {
-      const auto cols = list_cols(sg.db, tbl);
-      const int c_id = find_col_index(cols, {"BarnId", "Id"}), c_st = find_col_index(cols, {"State", "Status"}),
-                c_dist = find_col_index(cols, {"FoundAt", "RestoreProgress"});
+      ColSelector columns(shift::catalog::list_table_columns(sg.db, "main", tbl));
+      const int c_id = columns.pick({"BarnId", "Id"}), c_st = columns.pick({"State", "Status"}),
+                c_dist = columns.pick({"FoundAt", "RestoreProgress"});
       StmtGuard st;
-      if (const std::string sql = select_all_sql(tbl, cols);
+      if (const std::string sql = columns.build_select(tbl);
           !sql.empty() && sqlite3_prepare_v2(sg.db, sql.c_str(), -1, &st.st, nullptr) == SQLITE_OK) {
         while (sqlite3_step(st.st) == SQLITE_ROW) {
           const int st_val = static_cast<int>(col_i64(st.st, c_st, 0));
@@ -588,16 +551,13 @@ bool LavenderShiftProfileImporter::import_to_fh2_state(const fs::path& export_di
         }
       }
     }
-    // Championships & retail RoadTripEventProgress
-    if (const std::string tbl =
-            find_any_table({"RoadTripEventProgress", "Career_Championships", "Championships", "SeriesProgress"});
-        !tbl.empty()) {
-      const auto cols = list_cols(sg.db, tbl);
-      const int c_id = find_col_index(cols, {"EventId", "ChampionshipId", "SeriesId", "Id"}),
-                c_done = find_col_index(cols, {"Completed", "Finished"}),
-                c_won = find_col_index(cols, {"Won", "BestPlace", "Place"});
+    // Individual RoadTripEventProgress rows carry no championship completion flag.
+    if (const auto tbl = find_any_table({"Career_Championships", "Championships", "SeriesProgress"}); !tbl.empty()) {
+      ColSelector columns(shift::catalog::list_table_columns(sg.db, "main", tbl));
+      const int c_id = columns.pick({"ChampionshipId", "SeriesId", "Id"}),
+                c_done = columns.pick({"Completed", "Finished"}), c_won = columns.pick({"Won", "BestPlace", "Place"});
       StmtGuard st;
-      if (const std::string sql = select_all_sql(tbl, cols);
+      if (const std::string sql = columns.build_select(tbl);
           !sql.empty() && sqlite3_prepare_v2(sg.db, sql.c_str(), -1, &st.st, nullptr) == SQLITE_OK) {
         while (sqlite3_step(st.st) == SQLITE_ROW) {
           const int64_t cid = col_i64(st.st, c_id, 0);

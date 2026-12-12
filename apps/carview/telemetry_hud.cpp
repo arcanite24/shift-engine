@@ -36,6 +36,25 @@ void draw_bar(ui::List& list, float x, float y, float w, float h, double frac, u
   }
 }
 
+void draw_body_acceleration(ui::List& out, const drive::Vehicle& vehicle, float bx, float by,
+                            const ui::TextStyle& lbl) {
+  const float cx = bx + 58.0f;
+  const float cy = by + 58.0f;
+  const float rad = 46.0f;
+  out.circle(cx, cy, rad, ui::rgba(28, 36, 48, 220));
+  out.frame(cx - rad, cy - rad, cx + rad, cy + rad, ui::rgba(110, 128, 152, 200), 1.5f, rad);
+  out.line(cx - rad, cy, cx + rad, cy, 1.0f, ui::rgba(80, 96, 118, 180));
+  out.line(cx, cy - rad, cx, cy + rad, 1.0f, ui::rgba(80, 96, 118, 180));
+  const double lat = vehicle.lateral_g(), lon = vehicle.longitudinal_g();
+  const double norm = std::max(1.5, std::hypot(lat, lon));
+  const float gx = float(lat / norm) * (rad - 6.0f);
+  const float gy = float(-lon / norm) * (rad - 6.0f);
+  out.circle(cx + gx, cy + gy, 5.5f, ui::rgba(248, 72, 48, 255));
+  char accel[64];
+  std::snprintf(accel, sizeof(accel), "LAT %+.2f g   LONG %+.2f g", lat, lon);
+  out.text(bx, cy + rad + 8.0f, accel, lbl);
+}
+
 }  // namespace
 
 uint32_t thermal_gradient_color(double temp_c) {
@@ -89,18 +108,7 @@ void draw_motorsport_telemetry_hud(TelemetryPage page, const drive::Vehicle& veh
     draw_bar(out, bx, by + 96.0f, bw, 12.0f, in.brake, ui::rgba(236, 48, 42, 245), "BRK");
     draw_bar(out, bx, by + 112.0f, bw, 12.0f, consumables.fuel_fraction(), ui::rgba(245, 198, 38, 245), "FUEL");
   } else if (page == TelemetryPage::kFriction) {
-    const float cx = bx + 58.0f;
-    const float cy = by + 58.0f;
-    const float rad = 46.0f;
-    out.circle(cx, cy, rad, ui::rgba(28, 36, 48, 220));
-    out.frame(cx - rad, cy - rad, cx + rad, cy + rad, ui::rgba(110, 128, 152, 200), 1.5f, rad);
-    out.line(cx - rad, cy, cx + rad, cy, 1.0f, ui::rgba(80, 96, 118, 180));
-    out.line(cx, cy - rad, cx, cy + rad, 1.0f, ui::rgba(80, 96, 118, 180));
-    const float gx = float(std::clamp(vehicle.lateral_g() / 1.5, -1.0, 1.0)) * (rad - 6.0f);
-    const float gy = float(std::clamp(-vehicle.shaped_input().throttle * 0.45 + vehicle.shaped_input().brake * 0.7,
-                                      -1.0, 1.0)) *
-                     (rad - 6.0f);
-    out.circle(cx + gx, cy + gy, 5.5f, ui::rgba(248, 72, 48, 255));
+    draw_body_acceleration(out, vehicle, bx, by, lbl);
 
     const float rx = bx + 124.0f;
     const float rw = bw - 124.0f;

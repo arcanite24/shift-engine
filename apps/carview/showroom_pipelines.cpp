@@ -907,7 +907,7 @@ bool Showroom::create_pipelines(std::string& error) {
   VkShaderModule cs_v = VK_NULL_HANDLE, cs_f = VK_NULL_HANDLE;
   if (!guest_) {
     if (!contact_shadow_pipe_layout_) {
-      VkPushConstantRange cs_push{VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 96};
+      VkPushConstantRange cs_push{VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 128};
       VkPipelineLayoutCreateInfo cs_pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
       cs_pl.setLayoutCount = 1;
       cs_pl.pSetLayouts = &frame_layout_;

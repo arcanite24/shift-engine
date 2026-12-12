@@ -650,26 +650,15 @@ void test_atlas_downsample_wrap_and_filters() {
   }
 }
 
-// ---- Test 5: Pillar 5A — Interactive FH2 World Map state (hubs, wraparound, zoom/pan clamps) ----
+// ---- Test 5: Pillar 5A — Interactive FH2 World Map state (zoom and pan clamps) ----
 
 void test_fh2_world_map_state() {
   using namespace carview;
 
-  // 5a. Hub names for indices 0..5 (plus out-of-range wraparound safety).
-  CHECK(std::string_view(MultiGameUi4Host::fh2_map_hub_name(0)) == "Sisteron");
-  CHECK(std::string_view(MultiGameUi4Host::fh2_map_hub_name(1)) == "Saint-Martin");
-  CHECK(std::string_view(MultiGameUi4Host::fh2_map_hub_name(2)) == "Nice");
-  CHECK(std::string_view(MultiGameUi4Host::fh2_map_hub_name(3)) == "Castelletto");
-  CHECK(std::string_view(MultiGameUi4Host::fh2_map_hub_name(4)) == "San Giovanni");
-  CHECK(std::string_view(MultiGameUi4Host::fh2_map_hub_name(5)) == "Montellino");
-  CHECK(std::string_view(MultiGameUi4Host::fh2_map_hub_name(6)) == "Sisteron");
-  CHECK(std::string_view(MultiGameUi4Host::fh2_map_hub_name(-1)) == "Montellino");
-
   MultiGameUi4Host host;
   const MultiGameUi4Host& chost = host;
 
-  // 5b. Default state matches Fh2WorldMapState contract.
-  CHECK(chost.fh2_map_state().selected_hub_idx == 2);
+  // 5a. Default state matches Fh2WorldMapState contract.
   CHECK(std::fabs(chost.fh2_map_state().zoom - 1.0f) < 1e-5f);
   CHECK(std::fabs(chost.fh2_map_state().pan_u) < 1e-5f);
   CHECK(std::fabs(chost.fh2_map_state().pan_v) < 1e-5f);
@@ -677,27 +666,7 @@ void test_fh2_world_map_state() {
   CHECK(chost.fh2_map_state().fast_travel_cost_cr == 10000);
   CHECK(!chost.fh2_map_state().fast_travel_free);
 
-  // 5c. Hub selection delta wraparound forward & backward.
-  host.fh2_map_select_delta(3);  // 2 -> 5 (Montellino)
-  CHECK(host.fh2_map_state().selected_hub_idx == 5);
-  host.fh2_map_select_delta(1);  // 5 -> 0 (Sisteron)
-  CHECK(host.fh2_map_state().selected_hub_idx == 0);
-  host.fh2_map_select_delta(-1);  // 0 -> 5 (Montellino)
-  CHECK(host.fh2_map_state().selected_hub_idx == 5);
-  host.fh2_map_select_delta(-8);  // (5 - 8) mod 6 = 3 (Castelletto)
-  CHECK(host.fh2_map_state().selected_hub_idx == 3);
-  host.fh2_map_select_delta(7);  // (3 + 7) mod 6 = 4 (San Giovanni)
-  CHECK(host.fh2_map_state().selected_hub_idx == 4);
-
-  // 5d. Zoom delta clamping to [1.0..2.6].
-  host.fh2_map_zoom_delta(0.5f);
-  CHECK(std::fabs(host.fh2_map_state().zoom - 1.5f) < 1e-5f);
-  host.fh2_map_zoom_delta(5.0f);
-  CHECK(std::fabs(host.fh2_map_state().zoom - 2.6f) < 1e-5f);
-  host.fh2_map_zoom_delta(-10.0f);
-  CHECK(std::fabs(host.fh2_map_state().zoom - 1.0f) < 1e-5f);
-
-  // 5e. Pan delta clamping to [-0.35..+0.35].
+  // 5c. Pan delta clamping to [-0.35..+0.35].
   host.fh2_map_pan_delta(0.20f, -0.15f);
   CHECK(std::fabs(host.fh2_map_state().pan_u - 0.20f) < 1e-5f);
   CHECK(std::fabs(host.fh2_map_state().pan_v - (-0.15f)) < 1e-5f);

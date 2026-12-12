@@ -7,6 +7,7 @@
 #include <fstream>
 #include <sstream>
 
+#include "shift/core/string_utils.h"
 #include "shift/vfs/vfs.h"
 
 namespace race {
@@ -33,25 +34,6 @@ std::vector<std::pair<std::string_view, std::string_view>> attributes(std::strin
     if (i < s.size()) ++i;
   }
   end = i;
-  return out;
-}
-
-std::string strip_xml_comments(std::string_view xml) {
-  if (xml.find("<!--") == std::string_view::npos) return std::string(xml);
-  std::string out;
-  out.reserve(xml.size());
-  size_t pos = 0;
-  while (pos < xml.size()) {
-    const size_t open = xml.find("<!--", pos);
-    if (open == std::string_view::npos) {
-      out.append(xml.substr(pos));
-      break;
-    }
-    out.append(xml.substr(pos, open - pos));
-    const size_t close = xml.find("-->", open + 4);
-    if (close == std::string_view::npos) break;
-    pos = close + 3;
-  }
   return out;
 }
 
@@ -169,7 +151,7 @@ std::optional<Gate> Route::sprint_finish() const {
 
 bool parse_route(std::string_view raw_s, Route& out, std::string* error) {
   out.transforms.clear();
-  const std::string clean = strip_xml_comments(raw_s);
+  const std::string clean = shift::core::strip_xml_comments(raw_s);
   const std::string_view s = clean;
   constexpr std::string_view kNamed = "<NamedTransform", kTransform = "<Transform", kClose = "</NamedTransform>";
   size_t at = 0;
@@ -186,6 +168,10 @@ bool parse_route(std::string_view raw_s, Route& out, std::string* error) {
       if (k == "name") t.name = v;
       else if (k == "width") t.width = number(v);
       else if (k == "tag") t.tag = v;
+      else if (k == "isCheckpoint")
+        t.is_checkpoint = v == "1" || v == "true";
+      else if (k == "useRoadWidth")
+        t.use_road_width = v == "1" || v == "true";
     }
     const size_t close = s.find(kClose, end);
     const size_t tr = s.find(kTransform, end);

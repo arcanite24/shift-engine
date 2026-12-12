@@ -2,6 +2,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
+
+#include "traffic/roads.h"
 
 namespace race {
 
@@ -102,6 +105,76 @@ double grid_lane_bias(const GridSlotPose& slot, const AiLineFile& line) {
   return std::clamp(lane, -0.65, 0.65);
 }
 
+static RouteTransform terminal_node(const RouteTransform& waypoint, const traffic::Roads* roads) {
+  if (!roads) return waypoint;
+  RouteTransform terminal = waypoint;
+  double best = std::numeric_limits<double>::infinity();
+  for (const auto& road : roads->roads()) {
+    if (!road.drivable) continue;
+    for (const auto& p : road.points) {
+      const double distance = std::hypot(p.x - waypoint.x, p.y - waypoint.y, p.z - waypoint.z);
+      if (distance >= best) continue;
+      best = distance;
+      terminal.x = p.x;
+      terminal.y = p.y;
+      terminal.z = p.z;
+    }
+  }
+  return terminal;
+}
+
+void align_racing_line_to_route(const Route& route, AiLineFile& line, const traffic::Roads* roads) {
+  const auto* finish = route.find("finish_line");
+  auto& points = line.points;
+  if (!finish || points.size() < 2) return;
+  const auto nearest = [&](auto from, const RouteTransform& transform) {
+    return std::ranges::min_element(from, points.end(), {}, [&transform](const AiLinePoint& point) {
+      return std::hypot(point.x - transform.x, point.y - transform.y, point.z - transform.z);
+    });
+  };
+  if (line.closed) {
+    std::rotate(points.begin(), nearest(points.begin(), *finish), points.end());
+    return;
+  }
+  const auto slots = route.slots();
+  if (slots.empty()) return;
+  const auto first = nearest(points.begin(), *slots.back());
+  const auto last = nearest(first, *finish);
+  if (first == last) return;
+  if (last + 1 != points.end() && last + 2 != points.end()) {
+    // Use the unflagged route continuation for steering. The OWT can extend
+    // kilometres beyond the final navigation waypoint.
+    const auto waypoints = route.waypoints();
+    if (!waypoints.empty() && !waypoints.back()->is_checkpoint) {
+      const auto terminal = nearest(last, terminal_node(*waypoints.back(), roads));
+      if (terminal > last + 1) line.runout.assign(last + 2, terminal + 1);
+    }
+    points.erase(last + 2, points.end());
+  }
+  if (first != points.begin()) points.erase(points.begin(), first - 1);
+}
+
+std::vector<CheckpointGate> route_checkpoint_gates(const Route& route, double width_scale) {
+  const auto* finish = route.find("finish_line");
+  if (!finish) return {};
+  std::vector<CheckpointGate> gates;
+  for (const auto* point : route.waypoints()) {
+    if (!point->is_checkpoint) continue;
+    const double len = std::hypot(point->fx, point->fz);
+    if (!(len > 0.0)) return {};
+    if (!point->width) return {};
+    const double half_width_m = *point->width * width_scale;
+    if (!std::isfinite(half_width_m) || half_width_m <= 0.0) return {};
+    gates.push_back({static_cast<uint32_t>(gates.size()), point->x, point->y, point->z, point->fx / len,
+                     point->fz / len, half_width_m, false});
+  }
+  if (gates.empty()) return {};
+  auto& last = gates.back();
+  if (last.x != finish->x || last.y != finish->y || last.z != finish->z) return {};
+  last.is_finish = true;
+  return gates;
+}
+
 void align_finish_checkpoint(const Route& route, CheckpointGate& gate) {
   const auto* finish = route.find("finish_line");
   if (!finish) return;
@@ -112,6 +185,20 @@ void align_finish_checkpoint(const Route& route, CheckpointGate& gate) {
   const double sign = finish->fx * gate.dir_x + finish->fz * gate.dir_z < 0.0 ? -1.0 : 1.0;
   gate.dir_x = sign * finish->fx;
   gate.dir_z = sign * finish->fz;
+}
+
+std::vector<std::array<double, 2>> load_route_polyline_xz(const shift::vfs::VirtualFileSystem& vfs, int route_id,
+                                                          std::string_view world, std::string_view ribbon) {
+  AiLineFile line;
+  if (route_id <= 0 || !load_owt_route(vfs, route_id, world, ribbon, {}, line, nullptr) || line.points.size() < 2)
+    return {};
+  Route timing;
+  if (load_route(vfs, route_id, timing, world, ribbon)) align_racing_line_to_route(timing, line);
+  std::vector<std::array<double, 2>> points;
+  points.reserve(line.points.size() + size_t(line.closed));
+  for (const auto& point : line.points) points.push_back({point.x, point.z});
+  if (line.closed) points.push_back(points.front());
+  return points;
 }
 
 bool extract_route_start_line(const Route& route, std::array<double, 2>& out_pos_xz,

@@ -36,6 +36,7 @@ struct FilteredFizTile {
   const fh1::FizTile* tile = nullptr;
   uint32_t cell = 0;
   bool has_cell = false;
+  int64_t tile_id = -1;
 };
 
 struct CollisionFilterStats {
@@ -92,7 +93,7 @@ bool fiz_triangle_in_core_cell(const std::array<float, 3>& a, const std::array<f
 std::shared_ptr<drive::MeshGround> build_filtered_fiz_mesh_ground(
     std::span<const FilteredFizTile> tiles, int active_route, const fh1::ColIndex* col_index = nullptr,
     const std::unordered_set<uint32_t>* occupied_cells = nullptr, const CollisionSurfaceTable* surfaces = nullptr,
-    CollisionFilterStats* out_stats = nullptr, bool allow_untagged_fallback = false);
+    CollisionFilterStats* out_stats = nullptr, bool allow_untagged_fallback = false, uint64_t trace_id = 0);
 
 // Appends filtered non-vertical .fiz triangles as fallback debug scenery.
 void append_filtered_fiz_scenery(std::span<const FilteredFizTile> tiles, int active_route,

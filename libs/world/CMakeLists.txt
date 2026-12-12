@@ -10,6 +10,8 @@ add_library(shift_world STATIC
   src/world_pvs.cpp
   src/cell_streamer.cpp
   src/world_backend.cpp
+  src/mesh_collision_world.cpp
+  src/collision_trace.cpp
   src/world_backend_lod.cpp
   src/world_collision_filter.cpp
   src/open_world_async_streamer.cpp

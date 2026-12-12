@@ -175,7 +175,8 @@ bool draw_hud_countdown(ui::List& l, const RaceHud& r, float w, float h, float s
 // The wrong way sign (WrongWay/Sign_Top) while `r.wrong_way`, lowered `dy`
 // canvas px (below the engine's missed checkpoint card); false when the
 // scene is missing.
-bool draw_hud_wrong_way(ui::List& l, const RaceHud& r, float w, float h, float s, float dy);
+bool draw_hud_wrong_way(ui::List& l, const RaceHud& r, float w, float h, float s, float dy,
+                        bool direction_icon = false);
 
 // --- The help bar (BUTTON_BAR_SCENE) ---------------------------------------
 

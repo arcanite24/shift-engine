@@ -603,7 +603,7 @@ float sun_shadow(highp vec3 p, vec3 n, bool allow_pcss, bool fast_1tap) {
   if (!select_sun_cascade(p, n, sc, layer, c_scale, fade_out, use_pcss, sc2, layer2, blend)) return 1.0;
   float pcss_mode = (allow_pcss && use_pcss) ? frame.shadow_mid_bias.z : 0.0;
   float lit = sample_cascade_pcss(sc, layer, pcss_mode, c_scale, fast_1tap || !use_pcss);
-  if (!fast_1tap && blend > 0.001) {
+  if (blend > 0.001) {
     lit = mix(lit, sample_cascade_pcf(sc2, layer2, true), blend);
   }
   return clamp(mix(lit, 1.0, fade_out), 0.0, 1.0);

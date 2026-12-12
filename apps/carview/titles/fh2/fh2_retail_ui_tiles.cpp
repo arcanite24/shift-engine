@@ -4,7 +4,6 @@
 #include <array>
 #include <cctype>
 #include <cmath>
-#include <functional>
 #include <string>
 #include <string_view>
 
@@ -32,14 +31,6 @@ void draw_player_chevron(ui::List& l, float cx, float cy, float r) {
     l.line(cx, y_tip, cx - w, y_base, std::max(2.0f, r * 0.22f), (i == 0) ? dark : white);
     l.line(cx, y_tip, cx + w, y_base, std::max(2.0f, r * 0.22f), (i == 0) ? dark : white);
   }
-}
-
-int child_named(const SceneDraw& sd, int parent, std::string_view name) {
-  if (parent < 0) return -1;
-  for (int c : sd.children_of(parent)) {
-    if (sd.object_name(c) == name) return c;
-  }
-  return -1;
 }
 
 std::string class_letter_from_fh2_id(int class_id, int pi) {
@@ -82,19 +73,6 @@ void draw_tex_box(ui::List& l, std::string_view key, float x0, float y0, float x
   if (carview::ui_texture(std::string(key), uv)) {
     l.image(x0, y0, x1, y1, uv, tint);
   }
-}
-
-void draw_native_activation_prompt(ui::List& out_ui, std::string_view region_lbl, std::string_view title_lbl,
-                                   std::string_view action_lbl, std::string_view icon_tex, float fw, float fh,
-                                   float sc_val) {
-  ui4hud::HudActivationPromptSpec spec{};
-  spec.sponsor = std::string(region_lbl);
-  spec.event_name = std::string(title_lbl);
-  spec.action_text = std::string(action_lbl);
-  spec.icon_tex = std::string(icon_tex);
-  spec.eligible = true;
-  spec.anchor = HudAnchor::kTopLeft;
-  (void)ui4hud::render_hud_activation_prompt(out_ui, spec, fw, fh, sc_val);
 }
 
 }  // namespace
@@ -156,46 +134,44 @@ void apply_fh2_mirror_to_menu_ctx(const shift::games::fh2::Fh2RetailProfileMirro
   }
 }
 
-std::array<float, 2> fh2_map_half_size(float state_zoom) {
-  const float zoom = std::clamp((state_zoom <= 1.01f) ? 1.51f : state_zoom, 1.0f, 2.6f);
-  const float half_u = 0.5f / zoom;
-  // Exact 5120x3072 (5:3) onto 1280x720 (16:9) square-pixel vertical ratio = 45/48 = 0.9375.
-  return {half_u, half_u * 0.9375f};
+std::array<float, 2> fh2_map_half_size(float zoom, float aspect, const std::array<float, 4>& uv) {
+  const auto bounds = fh2_map_bounds();
+  const float ratio = bounds.height_z > 0.0 ? float(bounds.width_x / bounds.height_z) / aspect : 1.0f;
+  const float half_u = 0.5f * std::min(uv[2] - uv[0], (uv[3] - uv[1]) / ratio) / std::max(1.0f, zoom);
+  return {half_u, half_u * ratio};
 }
 
-std::array<float, 4> fh2_map_viewport(float state_zoom, float pan_u, float pan_v) {
-  const auto [half_u, half_v] = fh2_map_half_size(state_zoom);
-  return clamp_map_viewport(kFh2MapCenter[0] + pan_u, kFh2MapCenter[1] + pan_v, half_u, half_v);
+std::array<float, 4> fh2_map_viewport(const Fh2WorldMapState& state, float aspect) {
+  const auto [half_u, half_v] = fh2_map_half_size(state.zoom, aspect, state.frame_uv);
+  return clamp_map_viewport(kFh2MapCenter[0] + state.pan_u, kFh2MapCenter[1] + state.pan_v, half_u, half_v,
+                            state.frame_uv);
 }
 
-void draw_fh2_map_roads_and_player(ui::List& out_ui, const Fh2RetailMenuContext& ctx, float vis_u0, float vis_v0,
-                                   float vis_u1, float vis_v1, float fw, float fh, float sc_val,
-                                   const MapProfileStyle& profile) {
+void draw_fh2_map_roads(ui::List& out_ui, const Fh2RetailMenuContext& ctx, float vis_u0, float vis_v0, float vis_u1,
+                        float vis_v1, float fw, float fh, float sc_val, const MapProfileStyle& profile) {
   const float du = std::max(1e-4f, vis_u1 - vis_u0);
   const float dv = std::max(1e-4f, vis_v1 - vis_v0);
+  const auto bounds = fh2_map_bounds();
+  if (!(bounds.width_x > 0.0)) return;
   auto uv_to_scr = [&](float u, float v) -> std::array<float, 2> {
     return {((u - vis_u0) / du) * fw, ((v - vis_v0) / dv) * fh};
   };
 
   if (ctx.nav_roads && !ctx.nav_roads->roads().empty()) {
-    const float pixels_per_meter = fw / (du * 5120.0f);
+    const float pixels_per_meter = fw / (du * float(bounds.width_x));
     for (const auto& symbol : profile.roads) {
       const float w = std::max(0.8f, symbol.width * pixels_per_meter) + (symbol.fade ? 1.6f * sc_val : 0.0f);
       const auto c = symbol.color;
       const uint32_t col = ui::rgba(c.r, c.g, c.b, symbol.fade ? std::min<uint8_t>(c.a, 145) : c.a);
-      const bool is_hwy = symbol.filter_value == "freeway";
       for (const auto& rd : ctx.nav_roads->roads()) {
         if (rd.points.size() < 2u || !shift::core::iequals_ascii(rd.type, symbol.filter_value)) continue;
-        const bool in_aerodrome = (!is_hwy && rd.points[0].x > -1500.0 && rd.points[0].x < 1100.0 &&
-                                   rd.points[0].z > -1900.0 && rd.points[0].z < 400.0);
-        if (in_aerodrome) continue;
         const size_t step = (rd.points.size() > 60u) ? 2u : 1u;
         float pu0 = 0.0f, pv0 = 0.0f;
-        if (!fh2_map_world_to_uv(rd.points[0].x, rd.points[0].z, pu0, pv0)) continue;
+        if (!world_to_map_uv(bounds, rd.points[0].x, rd.points[0].z, pu0, pv0)) continue;
         auto p0 = uv_to_scr(pu0, pv0);
         for (size_t i = step; i < rd.points.size(); i += step) {
           float pu1 = 0.0f, pv1 = 0.0f;
-          if (!fh2_map_world_to_uv(rd.points[i].x, rd.points[i].z, pu1, pv1)) continue;
+          if (!world_to_map_uv(bounds, rd.points[i].x, rd.points[i].z, pu1, pv1)) continue;
           const auto p1 = uv_to_scr(pu1, pv1);
           const bool off = (p0[0] < -20.0f && p1[0] < -20.0f) || (p0[0] > fw + 20.0f && p1[0] > fw + 20.0f) ||
                            (p0[1] < -20.0f && p1[1] < -20.0f) || (p0[1] > fh + 20.0f && p1[1] > fh + 20.0f);
@@ -203,95 +179,6 @@ void draw_fh2_map_roads_and_player(ui::List& out_ui, const Fh2RetailMenuContext&
           p0 = p1;
         }
       }
-    }
-  }
-
-  // Retail FH2 championship event icons from Fh2Catalog (GameObjs.xml e<EventId> + gamedb.slt).
-  const auto& cat = shift::games::fh2::Fh2Catalog::active_or_canonical();
-  static constexpr std::array<const char*, 3> kEventTex = {
-      "T:UI4/Anthem/HudEventIcons/CircuitRace_Done",
-      "T:UI4/Anthem/HudEventIcons/StreetRace_Done",
-      "T:UI4/Anthem/HudEventIcons/P2P_Done",
-  };
-  for (const auto& ev : cat.event_triggers) {
-    float eu = 0.0f, ev_v = 0.0f;
-    if (!fh2_map_world_to_uv(ev.position[0], ev.position[2], eu, ev_v)) continue;
-    const auto ep = uv_to_scr(eu, ev_v);
-    if (ep[0] < 14.0f * sc_val || ep[0] > fw - 14.0f * sc_val || ep[1] < 64.0f * sc_val ||
-        ep[1] > fh - 56.0f * sc_val) {
-      continue;
-    }
-    const float er = 13.5f * sc_val;
-    const size_t kind_idx = (ev.laps > 1) ? 0u : size_t(std::max(0, ev.event_id) % 3);
-    draw_tex_box(out_ui, kEventTex[kind_idx], ep[0] - er, ep[1] - er, ep[0] + er, ep[1] + er);
-  }
-
-  // Retail FH2 teardrop Hub pins on world map from Fh2Catalog.
-  auto draw_hub_pins = [&](const std::vector<shift::games::fh2::Fh2DestinationHub>& list, bool festival) {
-    for (const auto& h : list) {
-      float hu = 0.0f, hv = 0.0f;
-      if (!fh2_map_world_to_uv(h.position[0], h.position[2], hu, hv)) continue;
-      const auto hp = uv_to_scr(hu, hv);
-      if (hp[0] < -24.0f || hp[0] > fw + 24.0f || hp[1] < 50.0f || hp[1] > fh - 40.0f) continue;
-      const float pw = (festival ? 16.5f : 13.5f) * sc_val;
-      const float ph = (festival ? 22.0f : 18.0f) * sc_val;
-      draw_tex_box(out_ui, "T:UI4/Anthem/HudEventIcons/Hub", hp[0] - pw, hp[1] - ph * 1.9f, hp[0] + pw,
-                   hp[1] + ph * 0.1f);
-    }
-  };
-  draw_hub_pins(cat.hubs, false);
-  draw_hub_pins(cat.festival_hub_triggers, true);
-
-  float pu = 0.0f, pv = 0.0f;
-  if ((std::fabs(ctx.map_player_x) > 1e-2f || std::fabs(ctx.map_player_z) > 1e-2f) &&
-      fh2_map_world_to_uv(double(ctx.map_player_x), double(ctx.map_player_z), pu, pv)) {
-    const auto pp = uv_to_scr(pu, pv);
-    draw_player_chevron(out_ui, pp[0], pp[1], 16.0f * sc_val);
-    const std::string lv = std::to_string(std::max(1, ctx.driver_level));
-    const std::string nm = ctx.player_name.empty() ? "User" : ctx.player_name;
-    ui::TextStyle st_lv{};
-    st_lv.font = ui::Font::kE;
-    st_lv.size = 15.0f * sc_val;
-    st_lv.align = ui::Align::kCenter;
-    st_lv.color = ui::rgba(255, 255, 255, 255);
-    ui::TextStyle st_nm = st_lv;
-    st_nm.size = 14.0f * sc_val;
-    st_nm.align = ui::Align::kLeft;
-    st_nm.keep_case = true;
-    const float bw_lv = 32.0f * sc_val;
-    const float bw_nm = std::max(44.0f * sc_val, ui::List::measure(nm, st_nm) + 14.0f * sc_val);
-    const float bh = 25.0f * sc_val;
-    const float bx = pp[0] - 0.5f * (bw_lv + bw_nm);
-    const float by = pp[1] - 66.0f * sc_val;
-    out_ui.rect(bx, by, bx + bw_lv, by + bh, ui::rgba(245, 224, 24, 248));
-    out_ui.rect(bx + bw_lv, by, bx + bw_lv + bw_nm, by + bh, ui::rgba(16, 20, 28, 232));
-    out_ui.text(bx + 0.5f * bw_lv, by + 5.0f * sc_val, lv, st_lv);
-    out_ui.text(bx + bw_lv + 7.0f * sc_val, by + 5.5f * sc_val, nm, st_nm);
-  }
-}
-
-void draw_blue_circuit_badge(ui::List& l, float cx, float cy, float r) {
-  std::array<float, 4> uv{};
-  if (carview::ui_texture("T:UI4/Anthem/HudEventIcons/CircuitRace_Done", uv)) {
-    const float ir = r * 1.15f;
-    l.image(cx - ir, cy - ir, cx + ir, cy + ir, uv, ui::rgba(255, 255, 255, 255));
-    return;
-  }
-  l.circle(cx, cy, r, ui::rgba(14, 152, 244, 252));
-  const uint32_t w = ui::rgba(255, 255, 255, 252);
-  const uint32_t b = ui::rgba(14, 152, 244, 252);
-  l.arc(cx - r * 0.14f, cy + r * 0.72f, r * 0.74f, r * 0.24f, -0.70f, 0.95f, w, false);
-  l.line(cx - r * 0.78f, cy + r * 0.18f, cx + r * 0.62f, cy + r * 0.28f, std::max(1.5f, r * 0.15f), w);
-  const float fx = cx - r * 0.36f;
-  const float fy = cy - r * 0.54f;
-  const float cw = r * 0.17f;
-  const float ch = r * 0.15f;
-  l.line(fx, fy - r * 0.04f, fx + r * 0.14f, fy + r * 0.68f, std::max(1.6f, r * 0.075f), w);
-  for (int row = 0; row < 3; ++row) {
-    for (int col = 0; col < 4; ++col) {
-      const float x0 = fx + float(col) * cw + float(row) * r * 0.03f;
-      const float y0 = fy + float(row) * ch - float(col) * r * 0.035f;
-      l.rect(x0, y0, x0 + cw, y0 + ch, ((row + col) % 2 == 0) ? w : b);
     }
   }
 }
@@ -305,51 +192,6 @@ const std::array<uint8_t, 256>& fh2_map_gamma_lut() {
     return t;
   }();
   return kLut;
-}
-
-void clean_fh2_gauge_redline_nodes(SceneScreen& sc, int rpm_root, int needle, double rpm, double redline_rpm,
-                                   double rpm_rate) {
-  if (rpm_root < 0) return;
-  const SceneDraw& sd = sc.scene();
-  const fh1::UiScene* raw = sd.scene();
-  const bool near_redline = (redline_rpm > 1000.0 && rpm >= redline_rpm * 0.94);
-  if (needle >= 0) {
-    const int grp = child_named(sd, needle, "Group");
-    const int sw = child_named(sd, grp, "Swooshes");
-    const float rate =
-        (rpm >= 1500.0 && std::fabs(rpm_rate) >= 900.0) ? float(std::clamp(rpm_rate / 6000.0, -1.0, 1.0)) : 0.0f;
-    if (sw >= 0 && rate == 0.0f) {
-      sc.hide(sw);
-    } else if (sw >= 0) {
-      if (const int up = child_named(sd, child_named(sd, sw, "Up"), "Uptrail"); up >= 0) {
-        sc.at(up).alpha = std::max(0.0f, rate);
-        sc.at(up).dx = 18.0f;
-        sc.at(up).dy = 1.0f;
-      }
-      if (const int dn = child_named(sd, child_named(sd, sw, "Down"), "DownTrail"); dn >= 0) {
-        sc.at(dn).alpha = std::max(0.0f, -rate);
-        sc.at(dn).dx = -18.0f;
-        sc.at(dn).dy = 1.0f;
-      }
-    }
-  }
-  std::function<void(int)> walk = [&](int n) {
-    const std::string nm = shift::core::lower_ascii(sd.object_name(n));
-    const std::string tk = shift::core::lower_ascii(sd.texture_key_of(n));
-    const int oi = (raw && n >= 0 && size_t(n) < raw->nodes.size()) ? raw->nodes[size_t(n)].object_index : -1;
-    const bool untextured_model = (oi >= 0 && size_t(oi) < raw->objects.size() &&
-                                   raw->objects[size_t(oi)].kind == fh1::UiObjectKind::kModel && tk.empty());
-    const bool is_red = untextured_model || nm.find("redline") != std::string::npos ||
-                        nm.find("redzone") != std::string::npos || nm.find("red_zone") != std::string::npos ||
-                        nm.find("shift") != std::string::npos || nm.find("glow") != std::string::npos ||
-                        tk.find("redline") != std::string::npos || tk.find("red_zone") != std::string::npos;
-    if (is_red && !near_redline) {
-      sc.hide(n);
-      return;
-    }
-    for (int c : sd.children_of(n)) walk(c);
-  };
-  walk(rpm_root);
 }
 
 void draw_fh2_hud_minimap_overlays(ui::List& out_ui, const Fh2RetailHudInput& in, float cx, float cy, float rad,
@@ -378,48 +220,21 @@ void draw_fh2_hud_minimap_overlays(ui::List& out_ui, const Fh2RetailHudInput& in
   draw_mm_hubs(cat.hubs);
   draw_mm_hubs(cat.festival_hub_triggers);
 
-  if (!in.in_race) {
-    for (const auto& ev : cat.event_triggers) {
-      if (std::hypot(in.player_x - ev.position[0], in.player_z - ev.position[2]) > 260.0) continue;
-      float ex = 0.0f, ey = 0.0f;
-      if (!world_to_mm(ev.position[0], ev.position[2], ex, ey)) continue;
-      if (ev.laps > 1) {
-        draw_blue_circuit_badge(out_ui, ex, ey, 23.0f * sc_val);
-      } else {
-        const float er = 20.5f * sc_val;
-        std::array<float, 4> suv{};
-        if (carview::ui_texture("T:UI4/Anthem/HudEventIcons/StreetRace_Done", suv)) {
-          out_ui.image(ex - er, ey - er, ex + er, ey + er, suv, ui::rgba(255, 255, 255, 255));
-        } else {
-          draw_blue_circuit_badge(out_ui, ex, ey, er);
-        }
-      }
+  auto check_hub_prompt = [&](const std::vector<shift::games::fh2::Fh2DestinationHub>& hubs) {
+    for (const auto& hub : hubs) {
+      if (std::hypot(in.player_x - hub.position[0], in.player_z - hub.position[2]) >= hub.hub_trigger_radius_m)
+        continue;
+      const auto localized = in.loc ? in.loc->resolve(hub.display_name) : std::nullopt;
+      const ui4hud::HudActivationPromptSpec prompt{.sponsor = localized.value_or(hub.display_name),
+                                                   .event_name = "HUB",
+                                                   .action_text = "Enter Now",
+                                                   .icon_name = "Hub"};
+      (void)ui4hud::render_hud_activation_prompt(out_ui, prompt, fw, fh, sc_val);
+      return true;
     }
-    auto resolve_loc = [&](const std::string& raw) {
-      const auto localized = in.loc ? in.loc->resolve(raw) : std::nullopt;
-      return fh2ui::upper_utf8(localized && !localized->empty() ? *localized : raw);
-    };
-    if (const auto* et = cat.find_nearby_event_trigger(in.player_x, in.player_z)) {
-      const auto* hub = cat.find_hub_by_key(et->hub_key);
-      const std::string hub_lbl = resolve_loc(hub ? hub->display_name : et->hub_key);
-      const std::string ev_lbl = resolve_loc(et->event_name);
-      draw_native_activation_prompt(out_ui, hub_lbl.empty() ? "SISTERON" : hub_lbl,
-                                    ev_lbl.empty() ? "CITADEL CIRCUIT" : ev_lbl, "Enter Race",
-                                    "T:UI4/Anthem/HudEventIcons/CircuitRace_Done", fw, fh, sc_val);
-    } else {
-      auto check_hub_prompt = [&](const std::vector<shift::games::fh2::Fh2DestinationHub>& list) {
-        for (const auto& h : list) {
-          if (std::hypot(in.player_x - h.position[0], in.player_z - h.position[2]) < 65.0) {
-            draw_native_activation_prompt(out_ui, resolve_loc(h.display_name), "HUB", "Enter Now",
-                                          "T:UI4/Anthem/HudEventIcons/Hub", fw, fh, sc_val);
-            return true;
-          }
-        }
-        return false;
-      };
-      if (!check_hub_prompt(cat.festival_hub_triggers)) check_hub_prompt(cat.hubs);
-    }
-  }
+    return false;
+  };
+  if (!in.show_mode_banner && !check_hub_prompt(cat.festival_hub_triggers)) check_hub_prompt(cat.hubs);
   draw_player_chevron(out_ui, cx, cy, 17.0f * sc_val);
 }
 

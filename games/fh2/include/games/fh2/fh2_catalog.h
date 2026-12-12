@@ -15,6 +15,7 @@
 #include "data/event_restrictions.h"
 #include "freeroam/club.h"
 #include "freeroam/speed_zones.h"
+#include "race/rewards.h"
 #include "shift/vfs/vfs.h"
 
 namespace shift::games::fh2 {
@@ -30,6 +31,7 @@ struct Fh2DestinationHub {
   bool is_festival_central = false;
   int64_t road_trip_id = 0;
   std::vector<int64_t> event_ids;
+  double area_trigger_max_mph = 0.0;
 };
 
 struct Fh2RoadTripDef {
@@ -64,6 +66,9 @@ struct Fh2RaceStageDef {
   std::vector<std::array<double, 3>> waypoints;
   int64_t base_credits = 15000;
   int base_xp = 2500;
+  std::string ticket_image_key{};
+  bool point_to_point = false;
+  bool distance_award = false;
 };
 
 struct Fh2ChampionshipDef {
@@ -75,6 +80,8 @@ struct Fh2ChampionshipDef {
   std::vector<Fh2RaceStageDef> stages;
   int64_t championship_bonus_credits = 45000;
   int championship_bonus_xp = 8000;
+  int64_t destination_event_set_id = 0;
+  int trophies_required = 0;
 };
 
 enum class Fh2PerkEffect : uint8_t {
@@ -182,17 +189,21 @@ struct Fh2GameObjPlacement {
   double yaw_rad = 0.0;
 };
 
+enum class Fh2RoadTripEventType { kUnknown = -1, kCareerRace = 0, kShowcase = 2, kFinale = 3 };
+
 struct Fh2EventTriggerDef {
   int event_id = 0;
-  std::string obj_name;
-  std::string hub_key;
   std::string event_name;
   int route_id = 0;
   int laps = 3;
-  int championship_id = 0;
-  double tod_start_s = 48000.0;
+  double tod_start_s = 0.0;
   std::array<double, 3> position{0.0, 0.0, 0.0};
-  double radius_m = 12.0;
+  double radius_m = 0.0;
+  double max_mph = 0.0;
+  std::string ticket_image_key{};
+  int64_t destination_event_set_id = 0;
+  Fh2RoadTripEventType road_trip_event_type = Fh2RoadTripEventType::kUnknown;
+  std::string_view map_activity_type{};
 };
 
 struct Fh2ShowcaseTimingCheckpoint {
@@ -256,6 +267,8 @@ struct Fh2Catalog {
   std::vector<Fh2CarBucketDef> car_buckets;
   std::map<int64_t, int64_t> car_bucket_ids;
   std::vector<Fh2ChampionshipDef> championships;
+  race::ProgressionTables levels;
+  race::OfflineEconomy economy;
   std::vector<Fh2PerkDef> perks;
   std::vector<Fh2WristbandDef> wristbands;
   std::vector<Fh2SponsorshipDealDef> sponsorship_deals;
@@ -284,14 +297,14 @@ struct Fh2Catalog {
   const Fh2DestinationHub* find_hub_by_id(int64_t id) const;
   const Fh2DestinationHub* find_hub_by_key(std::string_view key) const;
   const Fh2DestinationHub* find_nearby_hub_trigger(double x, double z, double speed_mph) const;
-  const Fh2EventTriggerDef* find_nearby_event_trigger(double px, double pz) const;
   const Fh2GameObjPlacement* find_game_obj(std::string_view gameplay_id) const;
   const freeroam::club::Location* find_destination_exit(std::string_view hub_key) const;
   const Fh2CarBucketDef* find_bucket(int64_t id) const;
   const Fh2CarBucketDef* find_car_division(int64_t car_id) const;
   const Fh2ChampionshipDef* find_championship(int64_t id) const;
   const Fh2ChampionshipDef* find_hub_championship(int64_t hub_id, int64_t car_id,
-                                                  const std::set<int64_t>& completed_ids) const;
+                                                  const std::set<int64_t>& completed_ids,
+                                                  int64_t event_set_id = 0) const;
   const Fh2BucketListDef* find_bucket_list(int id) const;
   const Fh2BarnFindDef* find_barn_find(int id) const;
   const Fh2PerkDef* find_perk(int id) const;

@@ -98,6 +98,7 @@ struct Fh2VehicleInput {
   double skill_score_delta = 0.0;
   double drift_score_delta = 0.0;
   int near_miss_delta = 0;
+  double skill_chain_score = 0.0;
 };
 
 struct Fh2HudSummary {
@@ -180,7 +181,7 @@ class Fh2OpenWorldSession {
             bool freeze_pose_tracking = false);
   void step(double dt, const drive::Vehicle& vehicle, double skill_score_delta, double drift_score_delta,
             int near_miss_delta = 0, bool off_road = false, bool skill_song_active = false,
-            bool freeze_pose_tracking = false);
+            bool freeze_pose_tracking = false, double skill_chain_score = 0.0);
   void step(double dt, const Fh2VehicleInput& input, bool skill_song_active = false, bool freeze_pose_tracking = false);
   bool save(std::string* error = nullptr);
   Fh2SaveState export_save_state() const;
@@ -190,9 +191,12 @@ class Fh2OpenWorldSession {
   void start_opening_sequence();
   bool select_starter_car(size_t idx, bool auto_start_road_trip = true);
   bool select_starter_car_with_id(size_t index, int32_t db_car_id, bool auto_start_road_trip = true);
+  int first_road_trip_hub_index() const;
   bool has_loaded_save() const noexcept { return has_loaded_save_; }
   bool has_arrived_at_festival() const noexcept { return arrived_at_festival_; }
   void mark_arrived_at_festival() noexcept { arrived_at_festival_ = true; }
+  bool has_seen_first_map_discovery() const noexcept { return seen_first_map_discovery_; }
+  void mark_first_map_discovery_seen() noexcept { seen_first_map_discovery_ = true; }
   void set_active_car_media(std::string_view media) { active_car_media_ = media; }
   void set_active_hub(std::string_view hub_key) { active_hub_ = hub_key; }
   void set_active_paint_rgb(const std::array<float, 3>& rgb) noexcept { active_paint_rgb_ = rgb; }
@@ -217,10 +221,13 @@ class Fh2OpenWorldSession {
   size_t record_photo(const std::vector<int>& car_ids);
   bool start_bucket_list(int id);
   bool showcase_unlocked(int event_id) const;
+  const Fh2ChampionshipDef* destination_championship(int64_t car_id) const;
+  bool destination_event_available(const Fh2EventTriggerDef& event, const Fh2ChampionshipDef* series) const;
   bool showcase_completed(int event_id) const { return completed_showcases_.contains(event_id); }
   std::pair<int64_t, int> complete_showcase(int event_id, bool won, int64_t reward_cr, int reward_xp);
   bool start_championship(int64_t id, const Fh2CarEligibilityInput& player_car = {}, std::string* error = nullptr);
-  Fh2StagePayout complete_championship_stage(int player_place, const std::vector<int>& ai_places = {});
+  Fh2StagePayout complete_championship_stage(int player_place, const std::vector<int>& ai_places = {},
+                                             int difficulty_percent = 0, int64_t race_skill_points = 0);
   bool advance_championship_stage();
   Fh2ChampionshipOutcome finalize_championship();
   bool start_head_to_head(uint32_t car_id = 0);
@@ -270,6 +277,7 @@ class Fh2OpenWorldSession {
   bool external_traffic_host_ = false;
   bool has_loaded_save_ = false;
   bool arrived_at_festival_ = false;
+  bool seen_first_map_discovery_ = false;
   uint8_t flow_stage_ = 0u;
   std::string active_hub_;
   std::array<float, 3> active_paint_rgb_ = {-1.0f, -1.0f, -1.0f};
@@ -302,9 +310,6 @@ class Fh2OpenWorldSession {
   bool has_last_pos_ = false;
   double session_time_s_ = 0.0;
   bool skill_song_active_ = false;
-  int64_t active_skill_chain_pts_ = 0;
-  double active_skill_chain_mult_ = 1.0;
-  double skill_chain_idle_s_ = 0.0;
   size_t last_traffic_count_ = 0;
   size_t last_drivatar_count_ = 0;
   bool speed_zone_active_ = false;

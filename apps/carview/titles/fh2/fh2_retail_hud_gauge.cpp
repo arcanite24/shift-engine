@@ -140,13 +140,8 @@ bool draw_fh2_gauge_analog(ui::List& l, const Fh2RetailHudInput& in, const Scene
   const int marks = ds.top / ds.step;
   const int numerals = ds.last / ds.step;
 
-  std::vector<float> large, mid, small;
+  std::vector<float> large;
   for (int i = 0; i <= marks; ++i) large.push_back(fh2_dial_angle(i * ds.step, ds));
-  for (int i = 0; i < marks; ++i) {
-    mid.push_back(fh2_dial_angle((i + 0.5) * ds.step, ds));
-    small.push_back(fh2_dial_angle((i + 0.25) * ds.step, ds));
-    small.push_back(fh2_dial_angle((i + 0.75) * ds.step, ds));
-  }
   fh2_place_slots(sc, child(sd, elements, "Large_Hatches"), large);
   sc.hide(child(sd, elements, "Mid_Hatches"));
   sc.hide(child(sd, elements, "Small_Hatches"));
@@ -172,12 +167,12 @@ bool draw_fh2_gauge_analog(ui::List& l, const Fh2RetailHudInput& in, const Scene
     sc.hide(child(sd, needle, "rotation"));
     sc.hide(child(sd, needle, "rotation2"));
     sc.hide(child(sd, needle, "Redline"));
+    sc.hide(child_path(sd, needle, "Group/Swooshes"));
     sc.at(needle).turn = (fh2_dial_angle(in.rpm / 1000.0, ds) - 1.82f) - sd.angle(needle);
     if (const int bar = child_path(sd, needle, "Group/Rectangle"); bar >= 0) {
       sc.at(bar).dy = -14.0f;
     }
   }
-  clean_fh2_gauge_redline_nodes(sc, gauge, needle, in.rpm, in.redline_rpm, in.rpm_rate);
 
   // Speed: 3 digits, dimmed leading zeros.
   const double shown = in.metric_units ? std::fabs(in.speed_kmh) : std::fabs(in.speed_kmh) * 0.62137119;
@@ -202,7 +197,7 @@ bool draw_fh2_gauge_analog(ui::List& l, const Fh2RetailHudInput& in, const Scene
   for (int n : over) {
     if (n >= 0) sc.at(n).visible = false;
   }
-  const int drawn = sc.draw(l, f, gauge);
+  if (sc.draw(l, f, gauge) <= 0) return false;
 
   // Clipped RPM sweep and redline arcs inside MainBackRing's radius [59..84 px].
   const auto hub = sd.at(rpm_root);
@@ -232,7 +227,7 @@ bool draw_fh2_gauge_analog(ui::List& l, const Fh2RetailHudInput& in, const Scene
     sc.at(n).visible.reset();
     sc.draw(l, f, n);
   }
-  return drawn > 0;
+  return true;
 }
 
 // --- 947_HUD Race Blocks (EndConditionBlock, PlaceBlock, HUDTimes, PositionIndicators) ---
@@ -297,7 +292,7 @@ void draw_fh2_hud_times_block(SceneScreen& sc, const SceneDraw& sd, ui::List& l,
   };
   std::vector<Row> rows;
   rows.push_back({loc_upper(in.loc, "InGame", "IDS_Race", "RACE"), hud_clock(in.race_clock_s)});
-  if (in.circuit) {
+  if (in.circuit && in.current_lap_s >= 0.0) {
     rows.push_back({loc_upper(in.loc, "InGame", "IDS_CurrentLapTimeLabel", "LAP"), hud_clock(in.current_lap_s)});
     if (in.last_lap_s > 0.01)
       rows.push_back({loc_upper(in.loc, "InGame", "IDS_Last", "LAST"), hud_clock(in.last_lap_s)});
@@ -391,7 +386,7 @@ bool draw_fh2_race_blocks(ui::List& l, const Fh2RetailHudInput& in, float fw, fl
   draw_fh2_hud_times_block(sc, sd, l, in, tl);
 
   // 3. PlaceBlock (top-right)
-  if (const int pb = sc.node("PlaceBlock"); pb >= 0) {
+  if (const int pb = sc.node("PlaceBlock"); in.total_cars > 1 && pb >= 0) {
     sc.show(pb, 1.0f);
     const int lbl = child(sd, pb, "TEXT_PLACE_LABEL");
     const int pos = child(sd, pb, "TEXT_PLACE");

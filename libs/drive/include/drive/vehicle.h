@@ -857,8 +857,8 @@ class Vehicle {
   double decel_table_at(double speed_ms) const;
   // The static load the springs are preloaded with, per wheel (N).
   double static_load(int wheel) const { return preload_[wheel]; }
-  // Body-frame signed lateral acceleration in g (+X right in a right turn).
-  double lateral_g() const { return lateral_g_; }
+  double lateral_g() const { return body_acceleration_g_.x; }
+  double longitudinal_g() const { return body_acceleration_g_.z; }
   // World-space Y component of the body's +Y up vector (< 0.5 indicates rollover).
   double up_y() const { return rotate(rot_, {0, 1, 0}).y; }
   bool is_rolled_over() const { return up_y() < 0.5; }
@@ -980,7 +980,7 @@ class Vehicle {
   DraftState draft_{};
   DamageMods damage_{};
   double body_force_ = 0;
-  double lateral_g_ = 0;
+  Vec3 body_acceleration_g_{};
   BodyContact strongest_;
   BodyImpact impact_;
   double body_free_time_ = 1.0;  // s since a body contact last pushed

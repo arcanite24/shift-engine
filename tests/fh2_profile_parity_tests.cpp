@@ -86,6 +86,12 @@ void test_active_save_mutation_roundtrip() {
   CHECK(live.save.credits == 505551);
   CHECK(live.save.skill_points == 12);
   CHECK(live.unlocked_perks.size() == 4u);
+  CHECK(live.road_trip_events.size() == 1u && live.road_trip_events.front().place == 1);
+  CHECK(live.save.completed_championships.empty() && live.save.won_championships.empty());
+  Fh2SaveState native;
+  CHECK(LavenderShiftProfileImporter{}.import_to_fh2_state(tmp / "seed", native));
+  CHECK(native.completed_championships.empty() && native.won_championships.empty());
+  CHECK(serialize_fh2_save(native).find("destination_result ") == std::string::npos);
 
   live.save.credits += 5000;
   live.save.driver_xp += 12500;

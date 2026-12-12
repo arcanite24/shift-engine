@@ -76,21 +76,16 @@ void test_driving_states_and_limiter() {
     audio::LiveMultiTitleMixer mixer;
     const auto profile = audio::audio_profile_for_game(game_id);
     mixer.configure(profile, 48000);
-    if (std::string(game_id) == "fm3") {
-      CHECK(mixer.fev_version() == audio::LiveMultiTitleMixer::kFevVersionFm3);
-    } else {
-      CHECK(mixer.fev_version() == audio::LiveMultiTitleMixer::kFevVersionFh2);
-    }
+    using Mixer = audio::LiveMultiTitleMixer;
+    CHECK(mixer.fev_version() == (std::string(game_id) == "fm3" ? Mixer::kFevVersionFm3 : Mixer::kFevVersionFh2));
+    audio::MixSnapshotDef pause;
+    pause.categories[size_t(audio::Category::kFocusCar)] = {.active = true, .dest_volume = 0, .fade_time = 0.05f};
+    mixer.configure_pause_mix(&pause);
 
     constexpr size_t kFrames = 4800;  // 100 ms blocks
     std::vector<float> buf(kFrames * 2u, 0.0f);
 
     audio::LiveAudioTelemetry tel{};
-    tel.rpm = 900.0;
-    tel.redline_rpm = 7500.0;
-    tel.throttle = 0.0;
-    tel.speed_mps = 0.0;
-    tel.gear = 1;
     mixer.set_telemetry(tel);
     mixer.render_interleaved_f32(buf.data(), kFrames);
     const auto idle_m = analyze_stereo(buf);
@@ -114,9 +109,7 @@ void test_driving_states_and_limiter() {
     mixer.trigger_gearshift_pop();
     mixer.render_interleaved_f32(buf.data(), kFrames);
     const auto pop_m = analyze_stereo(buf);
-    CHECK(pop_m.all_finite);
-    CHECK(pop_m.peak <= 0.99f);
-    CHECK(pop_m.rms > 0.01f);
+    CHECK(pop_m.all_finite && pop_m.peak <= 0.99f && pop_m.rms > 0.01f);
 
     tel.slip_mag = 0.95;
     tel.speed_mps = 32.0;
@@ -124,17 +117,13 @@ void test_driving_states_and_limiter() {
     mixer.set_telemetry(tel);
     mixer.render_interleaved_f32(buf.data(), kFrames);
     const auto slip_asphalt_m = analyze_stereo(buf);
-    CHECK(slip_asphalt_m.all_finite);
-    CHECK(slip_asphalt_m.peak <= 0.99f);
-    CHECK(slip_asphalt_m.rms > 0.01f);
+    CHECK(slip_asphalt_m.all_finite && slip_asphalt_m.peak <= 0.99f && slip_asphalt_m.rms > 0.01f);
 
     tel.surface = 3;  // curb rumble
     mixer.set_telemetry(tel);
     mixer.render_interleaved_f32(buf.data(), kFrames);
     const auto slip_curb_m = analyze_stereo(buf);
-    CHECK(slip_curb_m.all_finite);
-    CHECK(slip_curb_m.peak <= 0.99f);
-    CHECK(slip_curb_m.rms > 0.01f);
+    CHECK(slip_curb_m.all_finite && slip_curb_m.peak <= 0.99f && slip_curb_m.rms > 0.01f);
 
     mixer.set_master_volume(2.0f);
     tel.rpm = 7450.0;  // near redline limiter
@@ -151,6 +140,14 @@ void test_driving_states_and_limiter() {
     CHECK(st.frames_rendered == kFrames * 6u);
     CHECK(st.peak_abs <= 0.985f);
     CHECK(st.rms > 0.01f);
+    mixer.set_gameplay_paused(true);
+    mixer.render_interleaved_f32(buf.data(), kFrames);
+    CHECK(analyze_stereo(buf).rms > 0.01f);
+    mixer.render_interleaved_f32(buf.data(), kFrames);
+    CHECK(analyze_stereo(buf).peak < 1e-5f);
+    mixer.set_gameplay_paused(false);
+    mixer.render_interleaved_f32(buf.data(), kFrames);
+    CHECK(analyze_stereo(buf).rms > 0.01f);
   }
 }
 
@@ -184,6 +181,7 @@ void test_mute_zeroes_output() {
 
   mixer.set_muted(false);
   CHECK(!mixer.muted());
+  mixer.set_gameplay_paused(true);
   mixer.render_interleaved_f32(buf.data(), 2048u);
   const auto unmuted_m = analyze_stereo(buf);
   CHECK(unmuted_m.all_finite);

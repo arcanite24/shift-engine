@@ -460,15 +460,22 @@ bool render_hud_activation_prompt(ui::List& out_ui, const HudActivationPromptSpe
   const std::string ev_name = shift::core::upper_ascii(spec.event_name);
   const int name_text = ui4kit::find_child(sd, name_group, "Text");
   show_and_set_text(sc, name_text, ev_name, ui::rgba(252, 253, 255, 255));
-  if (const int icon_group = ui4kit::find_child(sd, name_group, "Icon"); icon_group >= 0) {
+  if (const int icon_group = ui4kit::find_child(sd, all, "Icon"); icon_group >= 0) {
     sc.show(icon_group, 1.0f);
-    const int def_icon = ui4kit::find_child(sd, icon_group, "DEFAULT");
+    const int icon = ui4kit::find_child(sd, icon_group, spec.icon_name);
     for (int c : sd.children_of(icon_group)) {
-      if (c == def_icon) {
-        sc.show(c, 1.0f);
-        if (!spec.icon_tex.empty()) sc.at(c).texture = spec.icon_tex;
-      } else
-        sc.hide(c);
+      if (c != icon) sc.hide(c);
+    }
+    if (icon >= 0 && name_text >= 0) {
+      const auto rect = sd.rect(icon);
+      const auto text = sd.at(name_text);
+      const float width = 0.5f * (rect[2] - rect[0]);
+      const float height = 0.5f * (rect[3] - rect[1]);
+      sc.show(icon, 1.0f);
+      sc.at(icon).stretch_x = sc.at(icon).stretch_y = 0.5f;
+      sc.at(icon).dx = text[0] + 0.5f * (width - rect[0] - rect[2]);
+      sc.at(icon).dy = text[1] + 0.5f * (height - rect[1] - rect[3]);
+      sc.at(name_text).dx = width + 8.0f;
     }
   }
   fit_prompt_tape(sc, sd, ui4kit::find_child(sd, name_group, "Tape"), name_text, ev_name);

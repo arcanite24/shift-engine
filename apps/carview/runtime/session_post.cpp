@@ -503,14 +503,14 @@ void resolve_obb_multi_car_contacts(std::vector<std::unique_ptr<drive::Vehicle>>
                                     drive::Vehicle* extra_rival_veh, const std::array<float, 3>& extra_rival_extents,
                                     drive::Vehicle::DamageMods* extra_rival_sim_damage, bool sim_damage_enabled,
                                     world::ParticleSystem& particle_sys,
-                                    std::vector<drive::CarContactEvent>& out_contacts) {
+                                    std::vector<drive::CarContactEvent>& out_contacts, bool player_ghost) {
   std::vector<drive::Vehicle*> obb_ptrs;
   std::vector<std::array<float, 3>> obb_extents;
   obb_ptrs.reserve(total_cars + 1u);
   obb_extents.reserve(total_cars + 1u);
   for (size_t i = 0; i < total_cars; ++i) {
     if (sim_damage_enabled && i < car_sim_damage.size()) vehicles[i]->set_damage_mods(car_sim_damage[i]);
-    obb_ptrs.push_back(vehicles[i].get());
+    obb_ptrs.push_back(i == 0 && player_ghost ? nullptr : vehicles[i].get());
     obb_extents.push_back((i < car_half_extents.size()) ? car_half_extents[i]
                                                         : std::array<float, 3>{0.92f, 0.65f, 2.20f});
   }

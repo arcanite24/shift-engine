@@ -117,6 +117,9 @@ struct Fh2CareerEventRow {
   std::string subtitle;
   std::string reward_text;
   bool completed = false;
+  std::string ticket_image_key{};
+  size_t stage_count = 0;
+  size_t stages_completed = 0;
 };
 
 struct Fh2StarterOption {
@@ -208,10 +211,13 @@ struct ShellStepResult {
   std::string starter_car_media;
   int claim_barn_find_idx = -1;
   bool restart_race = false;
+  bool accept_race_result = false;
   bool open_photo_mode = false;
   bool open_controls = false;
   bool open_engine_settings = false;
 };
+
+enum class ResultPage : uint8_t { kStandard, kStandings, kRestartPrompt, kRewards };
 
 struct PostRaceSummary {
   std::string event_title;
@@ -228,6 +234,7 @@ struct PostRaceSummary {
   uint32_t car_level = 2;
   int affinity_discount_pct = 10;
   std::vector<std::string> standings_rows;
+  ResultPage page = ResultPage::kStandard;
 };
 
 enum class RaceFlowState : uint8_t {

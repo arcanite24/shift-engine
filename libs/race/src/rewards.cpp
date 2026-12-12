@@ -2,17 +2,20 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <cmath>
 #include <cstdlib>
 #include <iterator>
 #include <string_view>
 #include <utility>
 
+#include "audio/xml.h"
 #include "cars/sources.h"
 #include "cars/strings.h"
 #include "db_util.h"
 #include "fh1data/archive.h"
 #include "fh1data/stringtables.h"
+#include "shift/vfs/archive_text.h"
 
 namespace race {
 namespace {
@@ -45,7 +48,82 @@ std::string resolve_wristband_name(const std::string& raw, const std::string& th
   return raw;
 }
 
+OfflineEconomy parse_economy(std::string_view xml) {
+  audio::XmlNode root;
+  if (xml.empty() || !audio::parse_xml(xml, root, nullptr)) return {};
+  const auto read = [&root](std::string_view key) {
+    const auto* node = root.child(key);
+    const auto value = node ? node->number("Value", -1) : -1;
+    return std::isfinite(value) && value >= 0 ? float(value) : -1.0f;
+  };
+  OfflineEconomy result{read("CreditsPerKm"), read("OfflineXPPerKm"), read("minFinishLineXP")};
+  if (result.credits_per_km < 0 || result.xp_per_km < 0 || result.min_finish_xp < 0) return {};
+  const float level_bonus = read("CreditsBonusPerXPLevel");
+  if (level_bonus > 0 && level_bonus < float(INT32_MAX)) result.credits_per_level = int(level_bonus);
+  return result;
+}
+
+std::vector<OfflineEconomy::SkillThreshold> parse_skill_thresholds(std::string_view xml) {
+  audio::XmlNode root;
+  if (!audio::parse_xml(xml, root, nullptr) || !audio::iequals(root.name, "EventSkillsThresholds")) return {};
+  std::vector<OfflineEconomy::SkillThreshold> rows;
+  for (const auto& node : root.children) {
+    if (!audio::iequals(node.name, "EventSkillsThreshold")) continue;
+    const auto read = [&node](std::string_view key, uint32_t& value) {
+      const auto attr = node.attr(key);
+      const auto end = attr.data() + attr.size();
+      const auto parsed = std::from_chars(attr.data(), end, value);
+      return parsed.ec == std::errc{} && parsed.ptr == end;
+    };
+    OfflineEconomy::SkillThreshold row;
+    if (!read("MinRequiredPoints", row.min_points) || !read("SkillPointsMultiple", row.multiple) ||
+        !read("XPPerMultiple", row.xp_per_multiple) || row.multiple == 0)
+      return {};
+    rows.push_back(row);
+  }
+  return rows;
+}
+
 }  // namespace
+
+OfflineEconomy OfflineEconomy::load(const shift::vfs::VirtualFileSystem& vfs) {
+  shift::vfs::StreamingZipArchive zip;
+  if (!zip.open(vfs, "media/gametunablesettings.zip", nullptr)) zip.open(vfs, "gametunablesettings.zip", nullptr);
+  const auto read = [&](std::string_view key) {
+    return read_archive_text(vfs, &zip, key, "media/gametunablesettings");
+  };
+  auto result = parse_economy(read("Economy.xml"));
+  result.skill_thresholds = parse_skill_thresholds(read("EventSkillsXPThresholds.xml"));
+  return result;
+}
+
+int OfflineEconomy::event_skill_xp(int64_t points) const {
+  // The last qualifying row prices the entire event score, including points below its threshold.
+  for (auto it = skill_thresholds.rbegin(); it != skill_thresholds.rend(); ++it) {
+    if (points < it->min_points) continue;
+    if (!it->multiple || !it->xp_per_multiple) return 0;
+    const auto units = points / it->multiple;
+    return units > INT32_MAX / it->xp_per_multiple ? 0 : int(units * it->xp_per_multiple);
+  }
+  return 0;
+}
+
+FinishAward OfflineEconomy::finish_award(int track_metres, int laps) const {
+  if (track_metres <= 0 || laps <= 0) return {};
+  const float km = float(int64_t(track_metres) * laps) * 0.001f;
+  const float credits = km * credits_per_km;
+  const float xp = std::max(min_finish_xp, std::trunc(km) * xp_per_km);
+  if (!(credits >= 0 && credits < float(INT32_MAX) && xp >= 0 && xp < float(INT32_MAX))) return {};
+  return {int64_t(credits), int(xp)};
+}
+
+int64_t distance_race_credits(int64_t base, int racers, int place, int difficulty_percent) {
+  if (base <= 0 || base > INT32_MAX || racers <= 0 || place < 1 || place > racers) return 0;
+  // Only the integer place share is rounded to two significant figures.
+  // Assists pay against the full unrounded distance award.
+  const auto share = base * (racers - place + 1) / racers;
+  return round_prize(double(share)) + std::llround(float(base) * (float(difficulty_percent) / 100.0f));
+}
 
 Winnings winnings_for_career_type(int t) {
   if (t == 12) return Winnings::kWinnerTakesAll;
@@ -227,6 +305,29 @@ int64_t ProgressionTables::affinity_bonus_for_level(int level) const {
   return 0;
 }
 
+static bool read_driver_levels(const detail::RaceDb& db, std::vector<DriverLevelRow>& rows, int first_level,
+                               std::string* error) {
+  return db.each(
+      "select Id, XP, coalesce(MaxGiftCars, 0) from PlayerLevelDef order by Id", {},
+      [&](sqlite3_stmt* s) {
+        DriverLevelRow r;
+        r.level = sqlite3_column_int(s, 0) - first_level;
+        r.xp = sqlite3_column_int(s, 1);
+        r.max_gift_cars = sqlite3_column_int(s, 2);
+        if (r.level >= 0) rows.push_back(r);
+      },
+      error);
+}
+
+bool ProgressionTables::load_driver_levels(sqlite3* database, int first_level) {
+  detail::RaceDb db;
+  db.borrowed = database;
+  std::vector<DriverLevelRow> rows;
+  if (!read_driver_levels(db, rows, first_level, nullptr) || rows.empty()) return false;
+  driver_levels = std::move(rows);
+  return true;
+}
+
 bool load_progression_tables(const std::filesystem::path& root, ProgressionTables& out, std::string* error) {
   return load_progression_tables(root, {}, nullptr, out, error);
 }
@@ -236,23 +337,15 @@ bool load_progression_tables(const std::filesystem::path& root, const std::files
   detail::RaceDb db;
   if (!db.open(root, state_root, shared_db, error)) return false;
   out = ProgressionTables{};
-  if (!db.each("select Id, XP, coalesce(MaxGiftCars, 0) from PlayerLevelDef order by Id", {},
-               [&](sqlite3_stmt* s) {
-                 DriverLevelRow r;
-                 r.level = sqlite3_column_int(s, 0);
-                 r.xp = sqlite3_column_int(s, 1);
-                 r.max_gift_cars = sqlite3_column_int(s, 2);
-                 out.driver_levels.push_back(r);
-               },
-               error))
-    return false;
-  if (!db.each("select DriverLevel, RewardCarId from Rewards_DriverLevelv3 order by DriverLevel, SortOrder", {},
-               [&](sqlite3_stmt* s) {
-                 const int lvl = sqlite3_column_int(s, 0);
-                 const int64_t cid = sqlite3_column_int64(s, 1);
-                 if (cid > 0) out.driver_level_cars[lvl].push_back(cid);
-               },
-               error))
+  if (!read_driver_levels(db, out.driver_levels, 0, error)) return false;
+  if (!db.each(
+          "select DriverLevel, RewardCarId from Rewards_DriverLevelv3 order by DriverLevel, SortOrder", {},
+          [&](sqlite3_stmt* s) {
+            const int lvl = sqlite3_column_int(s, 0);
+            const int64_t cid = sqlite3_column_int64(s, 1);
+            if (cid > 0) out.driver_level_cars[lvl].push_back(cid);
+          },
+          error))
     return false;
   return db.each("select Id, XP, coalesce(Discount, 0), coalesce(BonusCredits, 0) from AffinityLevelDef order by Id", {},
                  [&](sqlite3_stmt* s) {

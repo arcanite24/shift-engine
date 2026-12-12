@@ -4,6 +4,8 @@
 #include <cmath>
 #include <string>
 
+#include "world/collision_trace.h"
+
 namespace world {
 namespace {
 
@@ -298,7 +300,7 @@ std::shared_ptr<drive::MeshGround> build_filtered_fiz_mesh_ground(std::span<cons
                                                                   const std::unordered_set<uint32_t>* occupied_cells,
                                                                   const CollisionSurfaceTable* surfaces,
                                                                   CollisionFilterStats* out_stats,
-                                                                  bool allow_untagged_fallback) {
+                                                                  bool allow_untagged_fallback, uint64_t trace_id) {
   if (out_stats) *out_stats = CollisionFilterStats{};
   const bool ignore_tags = allow_untagged_fallback && tiles_all_untagged(tiles);
 
@@ -313,8 +315,10 @@ std::shared_ptr<drive::MeshGround> build_filtered_fiz_mesh_ground(std::span<cons
   grip.reserve(total_tris);
   surface.reserve(total_tris);
 
+  std::vector<collision_trace::TileRange> ranges;
   for (const auto& entry : tiles) {
     if (!entry.tile) continue;
+    const size_t first = surface.size();
     const auto& tile = *entry.tile;
     const uint16_t mask = compute_fiz_route_mask(tile, active_route);
     const TileCellRect rect = resolve_tile_cell(entry, col_index);
@@ -326,11 +330,13 @@ std::shared_ptr<drive::MeshGround> build_filtered_fiz_mesh_ground(std::span<cons
       grip.push_back(surfaces ? surfaces->grip(int(tri.surface)) : 1.0f);
       surface.push_back(tri.surface);
     }
+    if (trace_id) ranges.push_back({entry.tile_id, entry.cell, first, surface.size()});
   }
   if (positions.empty()) return nullptr;
 
   auto mesh = std::make_shared<drive::MeshGround>(std::move(positions), std::move(grip), std::move(surface));
   if (surfaces && !surfaces->empty()) mesh->set_surface_tyres(surfaces->build_surface_tyres());
+  if (trace_id) collision_trace::prepared(mesh, trace_id, std::move(ranges));
   return mesh;
 }
 

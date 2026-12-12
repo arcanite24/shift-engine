@@ -265,8 +265,8 @@ bool draw_fh2_skill_tree_scene(const MultiGameShell& shell, const Fh2RetailMenuC
   return draw_fh2_retail_perks_grid(shell, ctx, nullptr, fw, fh, out_ui);
 }
 
-void bind_fh2_event_hub_slot(SceneScreen& sc, const SceneDraw& sd, int btn, size_t slot, size_t ridx,
-                             const Fh2CareerEventRow* row, bool is_sel, const Fh2RetailMenuContext& ctx) {
+void bind_fh2_event_hub_slot(SceneScreen& sc, const SceneDraw& sd, int btn, size_t slot, const Fh2CareerEventRow& row,
+                             bool is_sel, const Fh2RetailMenuContext& ctx) {
   sc.show(btn, 1.0f);
   sc.hide(child(sd, btn, "Guides"));
   sc.hide(child(sd, btn, "MessageCount"));
@@ -279,21 +279,14 @@ void bind_fh2_event_hub_slot(SceneScreen& sc, const SceneDraw& sd, int btn, size
       sc.hide(hl);
     }
   }
-  const std::string cat_s = row ? upper_utf8(row->category.empty() ? row->mode : row->category)
-                                : loc_upper(ctx.loc, "Events", "IDS_Championship", "CHAMPIONSHIP");
-  const std::string title_s =
-      row ? upper_utf8(row->title)
-          : (upper_utf8(ctx.hub_name) + " " + loc_upper(ctx.loc, "Events", "IDS_Championship", "CHAMPIONSHIP"));
-  const std::string sub_s =
-      row ? upper_utf8(row->subtitle) : loc_upper(ctx.loc, "Events", "IDS_SeriesDesc", "4-EVENT HORIZON SERIES");
-  const std::string rew_s = (row && !row->reward_text.empty())
-                                ? upper_utf8(row->reward_text)
-                                : loc_upper(ctx.loc, "Events", "IDS_SouthernEurope", "SOUTHERN EUROPE");
+  const std::string cat_s = upper_utf8(row.category.empty() ? row.mode : row.category);
+  const std::string title_s = upper_utf8(row.title);
+  const std::string sub_s = upper_utf8(row.subtitle);
   if (const int timg = child(sd, btn, "TicketImage"); timg >= 0) {
-    char bg_buf[96];
-    std::snprintf(bg_buf, sizeof(bg_buf), "T:UI4/Anthem/LoadingImages_1280x720/Loading_%02d_1280x720",
-                  int((ridx % 20u) + 1u));
-    sc.at(timg).texture = bg_buf;
+    if (!row.ticket_image_key.empty())
+      sc.at(timg).texture = "T:UI4/Anthem/EventTickets/FestivalRaces/466x236/" + row.ticket_image_key + "_466";
+    else
+      sc.hide(timg);
   }
   const int bt_node = child(sd, btn, "Button_Text");
   sc.text(bt_node, cat_s);
@@ -301,17 +294,26 @@ void bind_fh2_event_hub_slot(SceneScreen& sc, const SceneDraw& sd, int btn, size
     const float bw = sd.measure(bt_node, cat_s);
     if (bw > 144.0f) sc.at(bt_node).scale *= std::clamp(144.0f / bw, 0.68f, 0.92f);
   }
+  const int rc = child(sd, btn, "Races_Completed");
+  const bool stage_progress = rc >= 0 && row.stage_count > 0;
+  const std::string completed = std::to_string(row.completed ? row.stage_count : row.stages_completed);
+  const int number = child(sd, rc, "Races_Completed_Number_Text");
   if (const int rd = child(sd, btn, "RaceDetails"); rd >= 0) {
     sc.text(child(sd, rd, "Race_Title_01_Text"), title_s);
-    sc.text(child(sd, rd, "Race_Title_02_Text"), sub_s);
-    sc.text(child(sd, rd, "Race_Details_Text"), rew_s);
+    const int subtitle = child(sd, rd, "Race_Title_02_Text");
+    const float available = sd.at(number)[0] - sd.at(subtitle)[0] - sd.measure(number, completed);
+    sc.text(subtitle, stage_progress && number >= 0 && available > 0.0f
+                          ? clamp_text_width(sd, subtitle, sub_s, available)
+                          : sub_s);
+    sc.text(child(sd, rd, "Race_Details_Text"), upper_utf8(row.reward_text));
   }
-  if (const int rc = child(sd, btn, "Races_Completed"); rc >= 0) {
+  if (stage_progress) {
     sc.text(child(sd, rc, "Races_Title_Text"), loc_upper(ctx.loc, "Events", "IDS_Completed", "COMPLETED"));
-    sc.text(child(sd, rc, "Races_Completed_Number_Text"), std::to_string(ctx.championships_won));
+    sc.text(number, completed);
     sc.text(child(sd, rc, "Race_Slash_Text"), "/");
-    sc.text(child(sd, rc, "Races_Max_Number_Text"), std::to_string(std::max(1, ctx.championships_total)));
-  }
+    sc.text(child(sd, rc, "Races_Max_Number_Text"), std::to_string(row.stage_count));
+  } else
+    sc.hide(rc);
   if (const int d1 = child(sd, btn, "Desc_Text"); d1 >= 0) sc.text(d1, clamp_text_width(sd, d1, title_s, 152.0f));
   if (const int clg = child(sd, btn, "CLASS_LG"); clg >= 0) {
     sc.show(clg, 1.0f);
@@ -389,15 +391,13 @@ bool draw_fh2_event_hub_scene(const MultiGameShell& shell, const Fh2RetailMenuCo
       const int btn = child(sd, grp, "Button_" + std::to_string(slot));
       if (btn < 0) continue;
       const size_t ridx = window_start + slot;
-      const bool has_row = (ridx < n);
-      if (n > 0u && !has_row) {
+      if (ridx >= n) {
         sc.hide(btn);
         continue;
       }
       btn_nodes[slot] = btn;
-      btn_row_idx[slot] = has_row ? int(ridx) : int(slot);
-      const bool is_sel = has_row ? (ridx == sel) : (slot == 0u);
-      bind_fh2_event_hub_slot(sc, sd, btn, slot, ridx, has_row ? &rows[ridx] : nullptr, is_sel, ctx);
+      btn_row_idx[slot] = int(ridx);
+      bind_fh2_event_hub_slot(sc, sd, btn, slot, rows[ridx], ridx == sel, ctx);
     }
   }
 

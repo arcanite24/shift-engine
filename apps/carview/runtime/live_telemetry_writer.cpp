@@ -1,5 +1,6 @@
 #include "runtime/live_telemetry_writer.h"
 
+#include <chrono>
 #include <cmath>
 
 #include "drive/vehicle.h"
@@ -23,15 +24,20 @@ bool LiveTelemetryWriter::open(const std::filesystem::path& path) {
 
 void LiveTelemetryWriter::write_sample(const LiveTelemetrySample& s) {
   if (!ofs_.is_open()) return;
-  ofs_ << "{\"t_s\":" << s.elapsed_s << ",\"frame\":" << s.frame << ",\"screen\":\""
-       << shift::core::json_escape(s.screen) << "\",\"shell_open\":" << (s.shell_open ? "true" : "false")
-       << ",\"car\":\"" << shift::core::json_escape(s.car_media) << "\",\"pos\":[" << s.pos_x << "," << s.pos_y << ","
-       << s.pos_z << "],\"speed_kmh\":" << s.speed_kmh << ",\"rpm\":" << s.rpm << ",\"gear\":" << s.gear
+  // Windows MSVC steady_clock and the controller's perf_counter_ns share the QPC epoch.
+  using namespace std::chrono;
+  const auto timestamp = duration_cast<nanoseconds>(steady_clock::now().time_since_epoch()).count();
+  ofs_ << "{\"qpc_ns\":" << timestamp << ",\"sample_seq\":" << written_ << ",\"t_s\":" << s.elapsed_s
+       << ",\"frame\":" << s.frame << ",\"screen\":\"" << shift::core::json_escape(s.screen)
+       << "\",\"shell_open\":" << (s.shell_open ? "true" : "false") << ",\"car\":\""
+       << shift::core::json_escape(s.car_media) << "\",\"pos\":[" << s.pos_x << "," << s.pos_y << "," << s.pos_z
+       << "],\"speed_kmh\":" << s.speed_kmh << ",\"rpm\":" << s.rpm << ",\"gear\":" << s.gear
        << ",\"xma_engine\":" << (s.xma_engine ? "true" : "false") << ",\"radio\":\""
        << shift::core::json_escape(s.radio_label) << "\",\"yaw_rad\":" << s.yaw_rad << ",\"gas\":" << s.gas
        << ",\"brake\":" << s.brake << ",\"steer\":" << s.steer << ",\"clutch\":" << s.clutch
        << ",\"clutch_output_rpm\":" << s.clutch_output_rpm << ",\"engine_torque_nm\":" << s.engine_torque_nm << "}\n";
-  if ((++written_ % 10u) == 0u) ofs_.flush();
+  ++written_;
+  ofs_.flush();
 }
 
 void LiveTelemetryWriter::write_vehicle_sample(LiveTelemetrySample sample, const drive::Vehicle* vehicle) {

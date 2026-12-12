@@ -18,7 +18,6 @@ namespace {
 const Fh2SessionDirector* g_arrival_vo_dir = nullptr;
 bool g_arrival_vo_triggered = false;
 }  // namespace
-
 using shift::core::upper_ascii;
 
 RewindAuxSnapshot Fh2SessionDirector::build_rewind_aux(const GameSession& s) const {
@@ -65,17 +64,6 @@ void Fh2SessionDirector::reset_rewind_sidecar(GameSession& /*s*/) {
   if (board_toast_title_.starts_with("HEAD-TO-HEAD VS ")) board_toast_timer_ = 0.0f;
 }
 
-void Fh2SessionDirector::sync_assists(GameSession& s) {
-  if (s.sys.assists_cfg.damage_mode != DamageMode::kSimulation)
-    h2h_rival_sim_damage_ = s.sys.assists_cfg.to_damage_mods_baseline();
-  if (traffic_host_)
-    traffic_host_->set_difficulty_scale(std::clamp(0.75 + 0.005 * double(s.sys.assists_cfg.ai_difficulty), 0.7, 1.5));
-}
-
-const traffic::Roads* Fh2SessionDirector::active_roads_for_surface() const {
-  return (fh2_session_ && fh2_session_->navigation().ready()) ? &fh2_session_->navigation().roads() : nullptr;
-}
-
 void Fh2SessionDirector::get_extra_contact_rival(drive::Vehicle*& out_veh, std::array<float, 3>& out_extents,
                                                  void*& out_dmg_mods) {
   out_veh = h2h_.active() ? h2h_.rival_vehicle() : nullptr;
@@ -119,7 +107,7 @@ bool Fh2SessionDirector::override_player_drive_input(GameSession& s, const drive
   double steer = 0.0, curv = 0.0;
   const traffic::Roads* roads_ptr = active_roads_for_surface();
   if (roads_ptr && !roads_ptr->roads().empty()) {
-    const auto& fest = shift::games::fh2::Fh2FlowController::kFestivalDestinationHub;
+    const auto& fest = boot_flow_.controller().festival_waypoint();
     std::vector<Fh2GpsPathSample> path;
     double unused_phase = 0.0;
     bool used_roads = false;
@@ -199,26 +187,19 @@ void Fh2SessionDirector::start_race_green_flag(GameSession& s) {
   race_ui_flow_.race_clock_s = race_ui_flow_.lap_clock_s = 0.0;
   s.prev_player_lap = 1u, s.prev_player_lap_s = s.player_last_lap_s = 0.0;
   if (s.sys.racing_line) s.sys.director.start_countdown(0.0);
-  std::string title = race_ui_flow_.event_title.empty() ? "CITADEL CIRCUIT" : race_ui_flow_.event_title;
-  uint32_t laps = (s.sys.racing_line && s.sys.racing_line->is_closed_circuit()) ? 3u : 1u;
-  uint64_t base_cr = 15000u;
-  uint32_t base_xp = 2500u;
-  if (fh2_session_ && fh2_session_->championship().is_active()) {
-    if (const auto* stg = fh2_session_->championship().current_stage()) {
-      if (!stg->name.empty()) title = stg->name;
-      if (stg->laps > 0 && s.sys.racing_line && s.sys.racing_line->is_closed_circuit())
-        laps = uint32_t(std::clamp(stg->laps, 1, 10));
-      if (stg->base_credits > 0) base_cr = uint64_t(stg->base_credits);
-      if (stg->base_xp > 0) base_xp = uint32_t(stg->base_xp);
-    }
-  }
-  s.sys.race_flow.start_race(title, laps, base_cr, base_xp, /*countdown=*/false);
+  const auto* stage = fh2_session_ ? fh2_session_->championship().current_stage() : nullptr;
+  const bool circuit = s.sys.racing_line && s.sys.racing_line->is_closed_circuit();
+  const uint32_t laps = circuit && stage ? uint32_t(std::clamp(stage->laps, 1, 10)) : 1u;
+  s.sys.race_flow.start_race(stage ? stage->name : race_ui_flow_.event_title, laps,
+                             stage ? uint64_t(stage->base_credits) : 0, stage ? uint32_t(stage->base_xp) : 0, false);
   if (!s.sys.vehicles.empty()) s.sys.cam_rig.reset_smoothing(*s.sys.vehicles[0]), s.sys.drive_cam.reset();
   s.sys.has_vehicle_poses_before = false;
   s.reset_rewind_all();
 }
 
 void Fh2SessionDirector::abort_race_to_freeroam(GameSession& s) {
+  skill_chain_.clear_active_chain();
+  skill_chain_.reset_race_skills_banked();
   if (fh2_session_) fh2_session_->championship().cancel();
   champ_stage_awarded_ = champ_next_stage_ready_ = has_race_start_line_ = false;
   race_ui_flow_ = {};
@@ -240,7 +221,7 @@ void Fh2SessionDirector::abort_race_to_freeroam(GameSession& s) {
   if (s.backend && s.backend->active_route() != 0) {
     drain_fh2_async_world_for_teleport(s);
     s.backend->set_active_route(0);
-    if (s.backend->update_streaming(pre_race_freeroam_pos_[0], pre_race_freeroam_pos_[2], 500.0)) {
+    if (s.backend->update_streaming(freeroam_return_pos_[0], freeroam_return_pos_[2], 500.0)) {
       if (const drive::Ground* cg = s.backend->collision().ground()) s.sys.ground = cg;
     }
     size_t ntris = 0, ntex = 0;
@@ -248,20 +229,20 @@ void Fh2SessionDirector::abort_race_to_freeroam(GameSession& s) {
     (void)s.sys.gpu_host.upload_world(*s.backend, s.mat_profile, nullptr, s.vfs, ntris, ntex, werr);
     s.uploaded_world_gen = s.backend->visual_generation();
   }
-  if (has_pre_race_freeroam_tod_) {
-    apply_tod_hour(s, pre_race_freeroam_tod_hour_, /*reset_exposure=*/true);
+  if (has_freeroam_return_) {
+    s.tod_clock.paused = return_clock_paused_;
+    apply_tod_hour(s, freeroam_return_tod_hour_, /*reset_exposure=*/true);
     if (!s.sys.vehicles.empty()) {
-      double gy = pre_race_freeroam_pos_[1];
-      if (s.backend)
-        (void)s.backend->collision().sample_height(pre_race_freeroam_pos_[0], pre_race_freeroam_pos_[2], gy);
-      s.sys.vehicles[0]->reset(drive::Vec3{pre_race_freeroam_pos_[0], gy + 0.18, pre_race_freeroam_pos_[2]},
-                               pre_race_freeroam_heading_);
+      double gy = freeroam_return_pos_[1];
+      if (s.backend) (void)s.backend->collision().sample_height(freeroam_return_pos_[0], freeroam_return_pos_[2], gy);
+      s.sys.vehicles[0]->reset(drive::Vec3{freeroam_return_pos_[0], gy + 0.18, freeroam_return_pos_[2]},
+                               freeroam_return_heading_);
       s.sys.vehicles[0]->settle_on_ground(*s.sys.ground);
       s.sys.cam_rig.reset_smoothing(*s.sys.vehicles[0]);
       s.sys.drive_cam.reset();
       s.sys.drive_cam_stepped = s.sys.has_vehicle_poses_before = false;
     }
-    has_pre_race_freeroam_tod_ = false;
+    has_freeroam_return_ = false;
   }
   repopulate_world_traffic_and_traps(s);
   s.skid_sys.clear();
@@ -271,7 +252,14 @@ void Fh2SessionDirector::abort_race_to_freeroam(GameSession& s) {
 void Fh2SessionDirector::queue_async_save(const GameSession& s) {
   if (s.cfg->no_save || !fh2_session_ || fh2_session_->state_root().empty()) return;
   if (!async_save_) async_save_ = std::make_unique<Fh2AsyncSaveQueue>();
-  async_save_->enqueue(fh2_session_->state_root(), fh2_session_->export_save_state());
+  auto state = fh2_session_->export_save_state();
+  // Resume at the same world pose as leaving the event, even for mid-race autosaves.
+  if (has_freeroam_return_) {
+    state.position = freeroam_return_pos_;
+    state.heading_rad = freeroam_return_heading_;
+    state.tod_hour = float(freeroam_return_tod_hour_);
+  }
+  async_save_->enqueue(fh2_session_->state_root(), std::move(state));
 }
 
 void Fh2SessionDirector::step_speed_and_roads(GameSession& s) {
@@ -454,80 +442,22 @@ void Fh2SessionDirector::step_championship_stage(GameSession& s, const drive::Ve
       race_ui_flow_.lap_clock_s += drive::Vehicle::kStep;
     }
   }
-  if (!fh2_session_->championship().is_active() || champ_stage_awarded_ || champ_next_stage_ready_ ||
-      !s.sys.racing_line) {
-    return;
-  }
+  auto& series = fh2_session_->championship();
+  if (!series.is_active() || champ_stage_awarded_ || champ_next_stage_ready_ || !s.sys.racing_line) return;
   const auto* rp0 = s.sys.director.racer(0);
-  bool stage_fin = (rp0 != nullptr && rp0->finished);
-  if (!stage_fin && !s.sys.racing_line->is_closed_circuit() && !s.sys.racing_line->ai_line().points.empty()) {
-    const auto& fin_pt = s.sys.racing_line->ai_line().points.back();
-    if (std::hypot(p_now.x - double(fin_pt.x), p_now.z - double(fin_pt.z)) <= 35.0) stage_fin = true;
-  }
-  if (!stage_fin) return;
-  const int place = std::clamp(int(rp0 ? rp0->position : 1u), 1, 8);
-  std::vector<int> ai_places;
-  for (size_t ri = 1; ri < s.total_cars; ++ri) {
-    if (const auto* rpi = s.sys.director.racer(ri)) ai_places.push_back(std::clamp(int(rpi->position), 1, 8));
-  }
-  const std::string stage_title = fh2_session_->championship().current_stage()
-                                      ? fh2_session_->championship().current_stage()->name
-                                      : fh2_session_->championship().definition().name;
-  const int total_stages = std::max(1, int(fh2_session_->championship().total_stages()));
-  const auto payout = fh2_session_->complete_championship_stage(place, ai_places);
-  champ_stage_awarded_ = true;
-  champ_next_stage_ready_ = fh2_session_->advance_championship_stage();
-  int64_t bonus_cr = 0;
-  int bonus_xp = 0;
-  char ctitle[160], cdet[160];
-  if (champ_next_stage_ready_) {
-    champ_last_completed_stage_ = payout.stage_index + 1;
-    std::snprintf(ctitle, sizeof(ctitle), "STAGE %d/%d COMPLETE  //  NEXT STAGE READY", champ_last_completed_stage_,
-                  total_stages);
-    std::snprintf(cdet, sizeof(cdet), "P%d (+%d PTS, +%s CR, +%s XP) - PRESS [X] OR [ENTER] FOR NEXT STAGE",
-                  payout.place, payout.points_awarded, format_comma_int(int(payout.credits)).c_str(),
-                  format_comma_int(payout.xp).c_str());
-    board_toast_timer_ = 5.5f;
-    board_toast_title_ = ctitle;
-    board_toast_detail_ = cdet;
-  } else {
-    const auto outcome = fh2_session_->finalize_championship();
-    if (outcome.finished) {
-      bonus_cr = outcome.bonus_credits;
-      bonus_xp = outcome.bonus_xp;
-      std::snprintf(ctitle, sizeof(ctitle),
-                    (outcome.trophy_awarded || outcome.won) ? "CHAMPIONSHIP TROPHY WON!  //  P%d (%d PTS)"
-                                                            : "CHAMPIONSHIP FINISHED P%d  (%d PTS)",
-                    outcome.final_position, outcome.player_points);
-      std::snprintf(cdet, sizeof(cdet), "CHAMPIONSHIP BONUS +%s CR  //  +%s XP",
-                    format_comma_int(int(outcome.bonus_credits)).c_str(), format_comma_int(outcome.bonus_xp).c_str());
-      board_toast_timer_ = 5.5f;
-      board_toast_title_ = ctitle;
-      board_toast_detail_ = cdet;
-    }
-  }
-  PostRaceSummary sum{};
-  sum.event_title = stage_title;
-  sum.finish_position = uint32_t(payout.place);
-  sum.total_racers = uint32_t(std::max<size_t>(1u, s.total_cars));
-  sum.best_lap_s = (rp0 && rp0->best_lap_s > 0.5) ? rp0->best_lap_s : race_ui_flow_.race_clock_s;
-  sum.clean_lap = rp0 ? !rp0->dirty_lap : true;
-  sum.base_cr = uint64_t(std::max<int64_t>(0, payout.credits + bonus_cr));
-  sum.xp_earned = uint32_t(std::max(0, payout.xp + bonus_xp));
-  sum.driver_level = uint32_t(std::max(1, fh2_session_->progression().driver_level()));
-  for (const auto& st : fh2_session_->championship().standings()) {
-    sum.standings_rows.push_back(st.driver_name + " (" + std::to_string(st.total_points) + " PTS)");
-  }
+  if (!rp0 || !rp0->finished) return;
+  if (!series.definition().trophies_required || s.cfg->headless) return settle_championship_stage(s);
+  if (s.sys.game_shell.active_screen() == ShellScreen::kPostRace) return;
+  PostRaceSummary pending{};
+  pending.page = ResultPage::kStandings;
+  const auto& name = series.current_stage() ? series.current_stage()->name : series.definition().name;
+  pending.event_title = s.resolve_localized_text(name, name);
+  pending.finish_position = rp0->position;
+  pending.base_cr = pending.assist_bonus_cr = pending.clean_bonus_cr = pending.xp_earned = 0;
   race_ui_flow_.phase = Fh2RaceFlowPhase::kNone;
   s.sys.race_flow.reset();
-  s.sys.game_shell.set_post_race(sum);
-  if (!s.cfg->headless)
-    s.sys.game_shell.open(ShellScreen::kPostRace);
-  else if (!champ_next_stage_ready_)
-    abort_race_to_freeroam(s);
-  populate_shell_career_events(s);
-  sync_shell_and_map_state(s);
-  queue_async_save(s);
+  s.sys.game_shell.set_post_race(pending);
+  s.sys.game_shell.open(ShellScreen::kPostRace);
 }
 
 void Fh2SessionDirector::step_side_modes(GameSession& s, const drive::Vec3& p_now) {
@@ -637,17 +567,18 @@ void Fh2SessionDirector::step_skill_bank_and_timers(GameSession& s, const Fh2Ski
     int xp_awarded = 0, sp_earned = 0;
     int64_t banked_pts = skill_step.total_banked_score;
     if (fh2_session_) {
-      const auto bank_res = fh2_session_->progression().bank_skill_chain(
-          skill_step.base_score, skill_step.base_multiplier, skill_step.skill_song_active);
+      const auto* stage = fh2_session_->championship().current_stage();
+      const auto bank_res =
+          fh2_session_->progression().bank_skill_chain(skill_step.base_score, skill_step.base_multiplier,
+                                                       skill_step.skill_song_active, stage && stage->distance_award);
       (void)fh2_session_->progression().record_sponsor_action("skills", 1);
       xp_awarded = bank_res.xp_awarded, banked_pts = bank_res.banked_points, sp_earned = bank_res.skill_points_earned;
       sync_shell_and_map_state(s);
       queue_async_save(s);
-    } else {
-      xp_awarded = std::max(50, int(banked_pts / 10));
     }
     skill_banked_timer_ = 2.5f;
-    skill_banked_title_ = "SKILL CHAIN BANKED!  +" + format_comma_int(xp_awarded) + " XP";
+    skill_banked_title_ = "SKILL CHAIN BANKED!";
+    if (xp_awarded > 0) skill_banked_title_ += "  +" + format_comma_int(xp_awarded) + " XP";
     skill_banked_detail_ = format_comma_int(int(banked_pts)) + " SKILL PTS" +
                            (sp_earned > 0 ? ("  -  +" + std::to_string(sp_earned) + " SKILL POINT") : "");
   } else if (skill_step.extra_life_saved) {
@@ -685,9 +616,25 @@ void Fh2SessionDirector::post_step_field(GameSession& s, bool interactive_player
   if (fh2_session_ && traffic_host_)
     fh2_session_->set_external_traffic_counts(traffic_host_->traffic_count(), traffic_host_->drivatar_count());
   if (fh2_session_) {
+    const auto& trip = fh2_session_->road_trip();
+    const bool was_on_road_trip = trip.state().active;
     fh2_session_->step(double(dt_sec), *s.sys.vehicles[0], skill_step.step_skill_delta, skill_step.step_drift_delta,
                        skill_step.step_near_miss_delta, s.player_offroad_intensity > 0.25f, skill_song_active,
-                       boot_flow_.is_blocking_driving());
+                       boot_flow_.is_blocking_driving(), skill_chain_.chain_score());
+    if (was_on_road_trip && trip.state().convoy_arrived) {
+      s.current_hub_name = trip.active_hub()->key;
+      if (fh2_session_->saved_flow_stage() == static_cast<uint8_t>(shift::games::fh2::Fh2FlowStage::kRoadTripConvoy)) {
+        fh2_session_->set_flow_stage(static_cast<uint8_t>(shift::games::fh2::Fh2FlowStage::kFreeroamCareer));
+      }
+      if (!s.cfg->headless && trip.state().road_trips_completed == 1) {
+        freeroam_ui_.map_destination_arrival_open = true;
+        s.sys.ui4_host.fh2_map_state().filter_mode = 0;
+        s.sys.ui4_host.set_screen(MultiGameUiScreen::kMapOrSeason);
+        on_toggle_map_opened(s);
+      } else if (!s.cfg->headless)
+        populate_shell_career_events(s, /*open_destination_picker=*/true);
+      queue_async_save(s);
+    }
     const drive::Vec3 p_now = s.sys.vehicles[0]->position();
     if (showcase_dir_.active()) showcase_dir_.step(double(dt_sec), {float(p_now.x), float(p_now.y), float(p_now.z)});
     int64_t claimed_cr = 0;

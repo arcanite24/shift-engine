@@ -3,6 +3,7 @@
 #include <iostream>
 #include <string>
 
+#include "fh2_opening_fixture.h"
 #include "games/fh2/fh2_flow_controller.h"
 #include "games/fh2/fh2_road_trip.h"
 
@@ -25,6 +26,7 @@ using shift::games::fh2::Fh2FlowUiScreen;
 
 void test_fresh_profile_full_ftue_flow() {
   Fh2FlowController flow;
+  EXPECT(fh2_test::load_arrival_settings(flow));
   // M0: Cold boot -> BootSplash (Forza_Intro.wmv)
   auto act = flow.start(/*has_existing_completed_save=*/false, /*bypass_boot_flow=*/false);
   EXPECT(act.stage_changed);
@@ -84,8 +86,8 @@ void test_fresh_profile_full_ftue_flow() {
   EXPECT(act.request_coastal_spawn);
   EXPECT(!flow.is_blocking_driving());
 
-  // Drive arrival distance -> FestivalArrive FMV
-  act = flow.update(1.0, Fh2FlowInput{}, false, true, 300.0);
+  EXPECT(!flow.update(1.0, {}, false, true, 12000.0).stage_changed);
+  act = flow.update(1.0, {}, false, true, 0.0, false, 1, &fh2_test::kRevealPosition);
   EXPECT(flow.stage() == Fh2FlowStage::kFestivalArrive);
   EXPECT(act.request_fmv_vpath.find("FestivalArrive.wmv") != std::string::npos);
 
@@ -113,13 +115,8 @@ void test_fresh_profile_full_ftue_flow() {
   EXPECT(act.request_start_road_trip);
   EXPECT(act.request_save_profile);
 
-  // M3: Complete Road Trip -> ChampionshipRace1
-  act = flow.update(1.0, Fh2FlowInput{}, false, true, 400.0);
-  EXPECT(flow.stage() == Fh2FlowStage::kChampionshipRace1);
-  EXPECT(act.request_start_championship);
-
-  // Finish Race 1 in P1 -> FreeroamCareer with credits + XP + save
-  act = flow.update(1.0, Fh2FlowInput{}, false, true, 500.0, /*race_finished=*/true, /*race_position=*/1);
+  EXPECT(!flow.update(1.0, {}, false, true, 400.0).stage_changed);
+  act = flow.update(1.0, {}, false, true, 0.0, false, 1, nullptr, /*road_trip_arrived=*/true);
   EXPECT(flow.stage() == Fh2FlowStage::kFreeroamCareer);
   EXPECT(act.request_save_profile);
 
@@ -130,9 +127,9 @@ void test_fresh_profile_full_ftue_flow() {
   flow.record_save_persisted();
   const auto snap = flow.snapshot();
   EXPECT(snap.active_car_media == "TOY_SupraRZ_98");
-  EXPECT(snap.credits == 40000);
-  EXPECT(snap.xp == 5000);
-  EXPECT(snap.races_completed == 1);
+  EXPECT(snap.credits == 25000);
+  EXPECT(snap.xp == 1500);
+  EXPECT(snap.races_completed == 0);
   EXPECT(snap.boards_smashed == 1);
   EXPECT(snap.speed_traps_cleared == 1);
   EXPECT(snap.perks_unlocked == 1);
@@ -168,7 +165,7 @@ void test_stage_name_parsing() {
   EXPECT(!shift::games::fh2::parse_fh2_flow_stage("not_a_stage", st));
 }
 
-void test_arrival_intro_duration_and_coastal_spawn() {
+void test_arrival_intro_completion_skip_and_coastal_spawn() {
   const auto sp = Fh2FlowController::coastal_arrival_spawn();
   EXPECT(std::fabs(sp.x - 9466.671) < 1e-3 && std::fabs(sp.y - 4.406) < 1e-3 && std::fabs(sp.z - (-7882.727)) < 1e-3 &&
          std::fabs(sp.heading_rad - (-1.306)) < 1e-3);
@@ -176,7 +173,6 @@ void test_arrival_intro_duration_and_coastal_spawn() {
   Fh2FlowController flow;
   flow.set_arrival_intro_enabled(true);
   (void)flow.jump_to_stage(Fh2FlowStage::kArrivalIntro);
-  // Must stay in kArrivalIntro past the legacy 1.7s threshold until 18.0s or two-press START.
   (void)flow.update(5.0, Fh2FlowInput{}, false, true, 0.0);
   EXPECT(flow.stage() == Fh2FlowStage::kArrivalIntro);
   Fh2FlowInput start_in{};
@@ -188,9 +184,9 @@ void test_arrival_intro_duration_and_coastal_spawn() {
   EXPECT(flow.stage() == Fh2FlowStage::kHuracanArrivalDrive);
 
   (void)flow.jump_to_stage(Fh2FlowStage::kArrivalIntro);
-  (void)flow.update(17.5, Fh2FlowInput{}, false, true, 0.0);
+  (void)flow.update(20.0, Fh2FlowInput{}, false, true, 0.0);
   EXPECT(flow.stage() == Fh2FlowStage::kArrivalIntro);
-  (void)flow.update(0.6, Fh2FlowInput{}, false, true, 0.0);
+  (void)flow.update(0.0, Fh2FlowInput{}, true, true, 0.0);
   EXPECT(flow.stage() == Fh2FlowStage::kHuracanArrivalDrive);
 }
 
@@ -225,7 +221,7 @@ int main() {
   test_fresh_profile_full_ftue_flow();
   test_existing_save_skips_tone_video_and_arrival();
   test_stage_name_parsing();
-  test_arrival_intro_duration_and_coastal_spawn();
+  test_arrival_intro_completion_skip_and_coastal_spawn();
   test_championship_advances_once_and_preserves_final_results();
   if (g_failures > 0) {
     std::cerr << g_failures << " test assertion(s) failed.\n";

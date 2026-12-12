@@ -61,6 +61,7 @@ struct HudModeOverlay {
   int countdown_digit = 0;
   std::string banner_title;
   std::string banner_detail;
+  std::string_view activation_icon;
   float banner_progress = -1.0f;
   uint32_t banner_accent = 0;
   std::string assist_badge;
@@ -112,6 +113,7 @@ struct SessionHudParams {
   const race::IRacingLineProvider* minimap_line = nullptr;
   std::span<const MinimapCarMarker> minimap_cars{};
   size_t total_cars = 1;
+  uint32_t total_laps = 1;
   TelemetryPage tel_page = TelemetryPage::kOff;
   uint32_t accent_rgba = ui::rgba(246, 152, 24, 255);
   bool suppress_showroom_dev_hud = false;

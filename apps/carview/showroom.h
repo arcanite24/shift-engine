@@ -177,7 +177,7 @@ constexpr uint32_t kNoWorldTexture = 0xFFFFFFFFu;
 constexpr float kDecalBiasConstant = 480.0f, kDecalBiasSlope = 2.5f;
 
 struct WorldTriangles {
-  std::vector<std::array<float, 3>> positions;  // three per triangle
+  std::vector<std::array<float, 3>> positions;
   std::vector<uint8_t> group;                   // per triangle: index into colours
   std::vector<std::array<float, 3>> colours;    // linear rgb per group
   struct Material {
@@ -211,12 +211,12 @@ struct WorldTriangles {
   std::vector<uint32_t> material;  // per triangle: index into materials
   std::vector<std::array<float, 3>> instance;  // per triangle: its prop's origin (world::Mesh::instance)
   std::vector<Material> materials;
-  // World-space origin subtracted from positions/instance, preserved so build_textured_world()
-  // buckets spatial cells in world-absolute coordinates (stable d.key across regathers).
+  // Origin subtracted from positions and instances. Draw cells use absolute coordinates.
   double origin_x = 0.0;
   double origin_z = 0.0;
   // Textures not uploaded before, to upload with this scenery.
   std::vector<std::shared_ptr<const WorldTextureData>> textures;
+  std::vector<uint32_t> corner_indices;  // Textured batches. Empty for legacy three-vertices-per-triangle data.
 };
 
 // The textured world's vertex (world.vert).

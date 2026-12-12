@@ -3,8 +3,10 @@
 // order, and key-value tags on both. Big-endian 32-bit words throughout:
 // ten header words, nine tables, and the magic again as the last word.
 #pragma once
+#include <array>
 #include <cstdint>
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -48,6 +50,7 @@ struct NavMap {
   // The node index of a way's k-th node.
   uint32_t way_node(uint32_t way, uint32_t k) const { return way_nodes[ways[way].node_first + k]; }
   double way_length(uint32_t way) const;  // m, along its segments (3-D)
+  std::optional<std::array<double, 4>> cursor_area_bounds() const;  // west, east, south, north
 };
 
 bool parse_nav(const std::vector<uint8_t>& bytes, NavMap& out, std::string* error);

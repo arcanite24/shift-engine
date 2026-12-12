@@ -4,32 +4,13 @@
 #include <cmath>
 #include <string_view>
 
+#include "shift/vfs/archive_text.h"
+
 namespace shift::games::fh2 {
-namespace {
-
-std::string read_tunable_member(const shift::vfs::VirtualFileSystem& vfs,
-                                const shift::vfs::StreamingZipArchive* zip, std::string_view basename) {
-  std::vector<uint8_t> bytes;
-  if (zip && zip->is_open()) {
-    std::string member;
-    if (zip->find_by_basename(basename, member) && zip->read_member(member, bytes)) {
-      return std::string(bytes.begin(), bytes.end());
-    }
-  }
-  const std::string loose = "media/gametunablesettings/" + std::string(basename);
-  return vfs.read_file(loose, bytes) ? std::string(bytes.begin(), bytes.end()) : std::string{};
-}
-
-}  // namespace
-
 bool Fh2NavigationSystem::load_from_vfs(const shift::vfs::VirtualFileSystem& vfs, uint64_t seed, std::string* error) {
   static constexpr std::array<std::string_view, 6> kNavPaths = {
-      "media/tracks/anthem/anthem.nav",
-      "media/navigation/anthem.nav",
-      "media/tracks/anthem/ribbon_00/anthem.nav",
-      "tracks/anthem/anthem.nav",
-      "navigation/anthem.nav",
-      "anthem.nav",
+      "media/tracks/anthem/anthem.nav", "media/navigation/anthem.nav", "media/tracks/anthem/ribbon_00/anthem.nav",
+      "tracks/anthem/anthem.nav",       "navigation/anthem.nav",       "anthem.nav",
   };
   std::vector<uint8_t> nav_bytes;
   for (std::string_view p : kNavPaths) {
@@ -45,10 +26,12 @@ bool Fh2NavigationSystem::load_from_vfs(const shift::vfs::VirtualFileSystem& vfs
   if (!traffic::parse_nav(nav_bytes, parsed_nav, error)) return false;
   traffic::TrafficConfig cfg;
   shift::vfs::StreamingZipArchive zip;
-  const bool has_zip = zip.open(vfs, "media/gametunablesettings.zip", nullptr) ||
-                       zip.open(vfs, "gametunablesettings.zip", nullptr);
-  const std::string ai_xml = read_tunable_member(vfs, has_zip ? &zip : nullptr, "AIOpenWorld.xml");
-  const std::string reg_xml = read_tunable_member(vfs, has_zip ? &zip : nullptr, "GlobalRegistry.xml");
+  const bool has_zip =
+      zip.open(vfs, "media/gametunablesettings.zip", nullptr) || zip.open(vfs, "gametunablesettings.zip", nullptr);
+  const std::string ai_xml =
+      read_archive_text(vfs, has_zip ? &zip : nullptr, "AIOpenWorld.xml", "media/gametunablesettings");
+  const std::string reg_xml =
+      read_archive_text(vfs, has_zip ? &zip : nullptr, "GlobalRegistry.xml", "media/gametunablesettings");
   loaded_tunables_ =
       (!ai_xml.empty() || !reg_xml.empty()) && traffic::parse_traffic_config(ai_xml, reg_xml, cfg, nullptr, false);
   return init_from_nav(std::move(parsed_nav), std::move(cfg), seed);
@@ -100,8 +83,8 @@ void Fh2NavigationSystem::set_hour(double hour) {
 
 traffic::GpsPromptEvent Fh2NavigationSystem::set_gps_destination(double dest_x, double dest_z,
                                                                  traffic::GpsDestKind kind, const std::string& label,
-                                                                 double car_x, double car_z) {
-  const auto prompt = gps_nav_.set_destination(dest_x, dest_z, kind, label, car_x, car_z);
+                                                                 double car_x, double car_z, traffic::GpsRouting mode) {
+  const auto prompt = gps_nav_.set_destination(dest_x, dest_z, kind, label, car_x, car_z, mode);
   if (gps_nav_.active() || !gps_solver_.ready() || !Fh2GpsNavigator::valid_position(car_x, car_z) ||
       !Fh2GpsNavigator::valid_position(dest_x, dest_z))
     return prompt;
@@ -125,7 +108,7 @@ traffic::GpsPromptEvent Fh2NavigationSystem::set_gps_destination(double dest_x, 
       approach = {x, 0.0, z};
     }
   }
-  return best < kApproachRadiusM ? gps_nav_.set_destination(dest_x, dest_z, kind, label, approach.x, approach.z)
+  return best < kApproachRadiusM ? gps_nav_.set_destination(dest_x, dest_z, kind, label, approach.x, approach.z, mode)
                                  : prompt;
 }
 

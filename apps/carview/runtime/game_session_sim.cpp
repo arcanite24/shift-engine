@@ -7,6 +7,8 @@
 #include "drive/contact.h"
 #include "minimap_hud.h"
 #include "race/session.h"
+#include "runtime/race_field.h"
+#include "runtime/race_trace.h"
 #include "wave_d_physics_bridge.h"
 
 namespace carview {
@@ -294,6 +296,7 @@ void GameSession::step_field(bool interactive_player, const drive::Input& player
       in = (i == 0 && interactive_player && sys.racing_line)
                ? race::countdown_grid_input(countdown_rev ? player_in : drive::Input{})
                : compute_grid_hold_input(*sys.vehicles[i], countdown_rev);
+      if (i == 0 && title->apply_parking_brake()) in.handbrake = true;
     } else if (i == 0 && interactive_player) {
       if (!title->override_player_drive_input(*this, player_in, in)) in = player_in;
       apply_grid_hill_start_assist(*this, in);
@@ -350,22 +353,15 @@ void GameSession::step_field(bool interactive_player, const drive::Input& player
   std::array<float, 3> extra_extents{};
   void* extra_dmg_ptr = nullptr;
   title->get_extra_contact_rival(extra_rival, extra_extents, extra_dmg_ptr);
+  const auto* player = sys.racing_line ? sys.director.racer(0) : nullptr;
   resolve_obb_multi_car_contacts(sys.vehicles, total_cars, sys.car_half_extents, sys.car_sim_damage, extra_rival,
                                  extra_extents, static_cast<drive::Vehicle::DamageMods*>(extra_dmg_ptr),
-                                 sim_damage_enabled, particle_sys, car_contacts);
+                                 sim_damage_enabled, particle_sys, car_contacts,
+                                 player && player->recovery.non_contact_s > 0);
   if (sys.racing_line) {
     sys.director.step(const_ptrs, drive::Vehicle::kStep);
-    if (!showroom_mode && !sys.vehicles.empty() && sys.director.needs_checkpoint_reset(0u)) {
-      const race::GridSlotPose rp = sys.director.reset_pose_for_missed_checkpoint(0u);
-      double gy = rp.y;
-      (void)backend->collision().sample_height(rp.x, rp.z, gy);
-      sys.vehicles[0]->reset(drive::Vec3{rp.x, gy + 0.18, rp.z}, rp.heading_rad);
-      sys.vehicles[0]->settle_on_ground(*sys.ground);
-      sys.director.clear_missed_checkpoint(0u);
-      sys.drive_cam.reset();
-      sys.drive_cam_stepped = false;
-      sys.has_vehicle_poses_before = false;
-    }
+    trace_race_step(sys.director, const_ptrs, car_contacts);
+    if (!showroom_mode) recover_race_field(*this);
   }
   title->post_step_field(*this, interactive_player, player_in, step_dt_f, car_contacts);
   record_rewind_and_replay(*this);

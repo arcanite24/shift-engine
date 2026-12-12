@@ -11,6 +11,10 @@
 #include "race/race_director.h"
 #include "race/route.h"
 
+namespace traffic {
+class Roads;
+}
+
 namespace race {
 
 // Ground height sampler callback: returns true and writes ground Y when valid.
@@ -27,6 +31,11 @@ bool validate_and_ground_owt(const GroundHeightSampler& sampler, double ref_x, d
 std::vector<GridSlotPose> build_grid_from_route_slots(const Route& route, size_t total_cars, size_t player_slot_index);
 // Grid position measured from the road centre in fractions of the half width.
 double grid_lane_bias(const GridSlotPose& slot, const AiLineFile& line);
+void align_racing_line_to_route(const Route& route, AiLineFile& line, const traffic::Roads* roads = nullptr);
+std::vector<std::array<double, 2>> load_route_polyline_xz(const shift::vfs::VirtualFileSystem& vfs, int route_id,
+                                                          std::string_view world, std::string_view ribbon);
+// The ordered waypoint flags include the finish on authored courses.
+std::vector<CheckpointGate> route_checkpoint_gates(const Route& route, double width_scale);
 void align_finish_checkpoint(const Route& route, CheckpointGate& gate);
 
 // Extracts the authored start/finish line position and unit forward direction from `route`

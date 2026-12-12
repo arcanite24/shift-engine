@@ -1139,40 +1139,11 @@ bool MapView::open(const std::filesystem::path& game_root, std::string* error, c
   const auto media = game_root / "media";
   traffic::NavMap nav;
   if (!traffic::read_nav(media / "tracks" / "colorado" / "colorado.nav", nav, error)) return false;
-  // Extract optional `.nav` cursor_area boundary way so MapView::clamp_camera() honors it.
-  {
-    CursorAreaBounds ca{1e30, -1e30, 1e30, -1e30};
-    bool found_ca = false;
-    for (uint32_t w = 0; w < nav.ways.size(); ++w) {
-      const auto& way = nav.ways[w];
-      bool is_cursor_area = false;
-      for (uint32_t ti = 0; ti < way.tag_count; ++ti) {
-        const uint32_t idx = way.tag_first + ti;
-        if (idx >= nav.tags.size()) break;
-        const auto& tg = nav.tags[idx];
-        const std::string_view k = tg.key < nav.keys.size() ? std::string_view(nav.keys[tg.key]) : std::string_view{};
-        const std::string_view v =
-            tg.value < nav.values.size() ? std::string_view(nav.values[tg.value]) : std::string_view{};
-        if (audio::iequals(k, "cursor_area") || audio::iequals(v, "cursor_area")) {
-          is_cursor_area = true;
-          break;
-        }
-      }
-      if (!is_cursor_area || way.node_count < 2) continue;
-      for (uint32_t ni = 0; ni < way.node_count; ++ni) {
-        const uint32_t nidx = nav.way_node(w, ni);
-        if (nidx >= nav.nodes.size()) continue;
-        const auto& nd = nav.nodes[nidx];
-        ca.west = std::min(ca.west, double(nd.x));
-        ca.east = std::max(ca.east, double(nd.x));
-        ca.south = std::min(ca.south, double(nd.z));
-        ca.north = std::max(ca.north, double(nd.z));
-        found_ca = true;
-      }
-    }
-    if (found_ca && ca.east > ca.west && ca.north > ca.south) set_cursor_area(this, &ca);
-    else set_cursor_area(this, nullptr);
-  }
+  if (const auto bounds = nav.cursor_area_bounds()) {
+    const CursorAreaBounds area{(*bounds)[0], (*bounds)[1], (*bounds)[2], (*bounds)[3]};
+    set_cursor_area(this, &area);
+  } else
+    set_cursor_area(this, nullptr);
   traffic::Roads built;
   built.build(nav);
   roads_.clear();

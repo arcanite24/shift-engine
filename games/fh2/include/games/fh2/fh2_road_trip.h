@@ -11,6 +11,7 @@
 #include "games/fh2/fh2_catalog.h"
 #include "games/fh2/fh2_navigation.h"
 #include "race/owt.h"
+#include "race/series_progress.h"
 #include "shift/vfs/vfs.h"
 #include "traffic/roads.h"
 
@@ -33,7 +34,6 @@ int championship_points_for_place(int place_1_based);
 
 // Builds the canonical Sisteron Citadel Circuit 4-stage championship definition
 // anchored to retail Route411 (3-lap asphalt circuit) + Sisteron companion stages.
-Fh2ChampionshipDef make_sisteron_citadel_championship_def(const Fh2Catalog& catalog);
 
 struct Fh2CarEligibilityInput {
   shift::data::CarProperties props{};
@@ -45,14 +45,7 @@ struct Fh2CarEligibilityInput {
 bool check_car_bucket_eligibility(const Fh2CarBucketDef& bucket, const Fh2CarEligibilityInput& car,
                                   std::string* reason = nullptr);
 
-struct Fh2ChampionshipStanding {
-  std::string driver_name;
-  bool is_player = false;
-  int total_points = 0;
-  int last_race_place = 0;
-  int wins = 0;
-  size_t racer_index = 0;
-};
+using Fh2ChampionshipStanding = race::SeriesStanding;
 
 struct Fh2StagePayout {
   int stage_index = 0;
@@ -78,11 +71,18 @@ struct Fh2ChampionshipOutcome {
   std::vector<Fh2ChampionshipStanding> standings;
 };
 
-class Fh2ChampionshipSession {
+class Fh2ChampionshipSession : public race::SeriesGrid {
  public:
   bool start(const Fh2ChampionshipDef& def, const Fh2CarBucketDef* bucket, const Fh2CarEligibilityInput& player_car,
-             const shift::vfs::VirtualFileSystem* vfs = nullptr, std::string* error = nullptr);
+             const shift::vfs::VirtualFileSystem* vfs = nullptr, std::string* error = nullptr, int first_event_id = 0);
   void cancel();
+  void suspend() { active_ = false; }
+  race::SeriesResults& destination_results() { return results_; }
+  const race::SeriesResults& destination_results() const { return results_; }
+  int64_t preferred_event(const Fh2ChampionshipDef& def) const;
+  race::SeriesCheckpoint checkpoint() const;
+  bool restore_checkpoint(const Fh2ChampionshipDef& def, const race::SeriesCheckpoint& checkpoint,
+                          const shift::vfs::VirtualFileSystem* vfs);
   void set_finale_replay(bool replay) { finale_replay_ = replay; }
 
   bool load_stage_route(const shift::vfs::VirtualFileSystem* vfs, std::string* error = nullptr);
@@ -91,7 +91,7 @@ class Fh2ChampionshipSession {
   // (for the 7 AI drivers; auto-assigned deterministically when omitted).
   Fh2StagePayout complete_current_stage(int player_place, const std::vector<int>& ai_places = {},
                                         double credits_mult = 1.0, double xp_mult = 1.0,
-                                        const shift::vfs::VirtualFileSystem* vfs = nullptr);
+                                        const shift::vfs::VirtualFileSystem* vfs = nullptr, int difficulty_percent = 0);
 
   // Acknowledges the next stage after a finish. Repeated calls cannot skip a race.
   bool advance_to_next_stage(const shift::vfs::VirtualFileSystem* vfs = nullptr);
@@ -113,23 +113,16 @@ class Fh2ChampionshipSession {
   const std::vector<std::array<double, 3>>& active_waypoints() const { return active_waypoints_; }
   double active_route_length_m() const;
 
-  const std::vector<Fh2ChampionshipStanding>& standings() const { return standings_; }
-  void set_rival_names(const std::vector<std::string>& names);
-  std::string_view rival_name(size_t racer_index) const;
-  int player_standing_rank() const;
-
  private:
-  void sort_standings();
-
   bool active_ = false;
   bool finale_replay_ = false;
   Fh2ChampionshipDef def_{};
+  race::SeriesResults results_;
   size_t stage_index_ = 0;
   bool stage_just_advanced_ = false;
   bool has_owt_ = false;
   race::AiLineFile active_owt_{};
   std::vector<std::array<double, 3>> active_waypoints_;
-  std::vector<Fh2ChampionshipStanding> standings_;
 };
 
 struct Fh2HubProgress {
@@ -151,6 +144,10 @@ struct Fh2RoadTripState {
   bool finale_unlocked = false;
   bool finale_won = false;
   int championships_required_for_finale = 15;
+  int64_t destination_event_set_id = 0;
+  bool choice_dismissed = false;
+
+  bool awaiting_choice() const { return convoy_arrived && destination_event_set_id > 0 && !choice_dismissed; }
 };
 
 class Fh2RoadTripDirector {
@@ -158,17 +155,20 @@ class Fh2RoadTripDirector {
   void init(const std::vector<Fh2DestinationHub>& hubs, int finale_unlock_threshold = 15);
 
   // Launches a Road Trip convoy route toward destination hub `hub_index` (0..hubs.size()-1).
-  bool start_road_trip(int hub_index, const traffic::P3& player_pos, Fh2NavigationSystem* nav = nullptr);
+  bool start_road_trip(int hub_index, const traffic::P3& player_pos, Fh2NavigationSystem* nav = nullptr,
+                       int64_t event_set_id = 0);
 
   // Updates convoy GPS tracking; returns true on the exact tick the player arrives at the destination hub.
-  bool update_convoy(const traffic::P3& player_pos, Fh2NavigationSystem* nav = nullptr);
+  bool update_convoy(const traffic::P3& player_pos, Fh2NavigationSystem* nav = nullptr, double speed_mph = 0.0);
 
   // Records a completed Championship (and checks Horizon Finale unlock / victory).
-  void record_championship_result(const Fh2ChampionshipOutcome& outcome);
+  void record_championship_result(const Fh2ChampionshipOutcome& outcome, std::span<const Fh2RoadTripDef> itinerary = {},
+                                  int64_t event_set_id = 0);
 
   const std::vector<Fh2DestinationHub>& hubs() const { return hubs_; }
   const std::vector<Fh2HubProgress>& hub_progress() const { return progress_; }
   const Fh2RoadTripState& state() const { return state_; }
+  void dismiss_choice() { state_.choice_dismissed = true; }
   const Fh2DestinationHub* active_hub() const;
   const std::set<int64_t>& completed_championship_ids() const { return completed_championships_; }
   const std::set<int64_t>& won_championship_ids() const { return won_championships_; }
@@ -188,6 +188,7 @@ class Fh2RoadTripDirector {
   std::vector<Fh2DestinationHub> hubs_;
   std::vector<Fh2HubProgress> progress_;
   Fh2RoadTripState state_{};
+  bool gps_pending_ = false;
   std::set<int64_t> completed_championships_;
   std::set<int64_t> won_championships_;
 };

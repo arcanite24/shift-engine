@@ -230,6 +230,11 @@ add_executable(race_flow_tests race_flow_tests.cpp)
 target_include_directories(race_flow_tests PRIVATE ../apps/carview)
 target_link_libraries(race_flow_tests PRIVATE carview_hud)
 add_test(NAME race_flow_tests COMMAND race_flow_tests)
+
+add_executable(event_skill_xp_tests event_skill_xp_tests.cpp)
+target_link_libraries(event_skill_xp_tests PRIVATE shift_race shift_vfs)
+add_test(NAME event_skill_xp_tests COMMAND event_skill_xp_tests)
+
 # Slice 11: render scale / HUD / HDR / upscaler fallbacks / .cube reader / frame stats (no Vulkan).
 add_executable(render_modern_tests render_modern_tests.cpp ../apps/carview/render/modern_core.cpp
                ../apps/carview/render/modern_settings.cpp ../apps/carview/rt_logic.cpp
@@ -781,6 +786,12 @@ if(SHIFT_BUILD_CARVIEW)
   add_test(NAME multi_game_ui4_corpus COMMAND multi_game_ui4_tests --corpus)
   set_tests_properties(multi_game_ui4_corpus PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300 LABELS corpus)
 
+  add_executable(post_race_decision_tests post_race_decision_tests.cpp ../apps/carview/ui.cpp
+                 ../apps/carview/ui4_chrome.cpp ../games/fh1/gameplay/events_page.cpp ../apps/carview/hud.cpp)
+  target_include_directories(post_race_decision_tests PRIVATE ../apps/carview "${PROJECT_SOURCE_DIR}")
+  target_link_libraries(post_race_decision_tests PRIVATE carview_shell carview_hud shift_stb shift_garage shift_freeroam)
+  add_test(NAME post_race_decision_tests COMMAND post_race_decision_tests)
+
   add_executable(multi_game_shell_tests multi_game_shell_tests.cpp
     ../apps/carview/ui.cpp)
   target_include_directories(multi_game_shell_tests PRIVATE ../apps/carview)
@@ -902,6 +913,10 @@ else()
   target_compile_options(race_director_wave_d_test PRIVATE -Wall -Wextra)
 endif()
 add_test(NAME race_director_wave_d_test COMMAND race_director_wave_d_test)
+
+add_executable(opponent_recovery_tests opponent_recovery_tests.cpp)
+target_link_libraries(opponent_recovery_tests PRIVATE shift_race)
+add_test(NAME opponent_recovery_tests COMMAND opponent_recovery_tests)
 
 if(SHIFT_BUILD_CARVIEW)
   add_executable(carview_wave_d_assists_rewind_test carview_wave_d_assists_rewind_test.cpp

@@ -10,14 +10,13 @@
 #include <unordered_map>
 #include <vector>
 
-#include "drive/mesh_ground.h"
-#include "forzatech360/collision.h"
 #include "forzatech360/crowd.h"
 #include "forzatech360/hex_pvs.h"
 #include "forzatech360/placements.h"
 #include "forzatech360/rmb.h"
 #include "forzatech360/world_texture.h"
 #include "shift/vfs/vfs.h"
+#include "world/mesh_collision_world.h"
 
 namespace world {
 struct OpenWorldStreamCache;
@@ -216,15 +215,6 @@ struct WorldBounds {
   bool valid = false;
 };
 
-// Title-agnostic collision query interface (ARCH-17).
-class ICollisionWorld {
- public:
-  virtual ~ICollisionWorld() = default;
-  virtual const drive::Ground* ground() const = 0;
-  virtual size_t triangle_count() const = 0;
-  virtual bool sample_height(double x, double z, double& out_y, int* out_surface = nullptr) const = 0;
-};
-
 // Title-agnostic world/track backend interface (ARCH-17).
 class IWorldBackend {
  public:
@@ -256,28 +246,17 @@ class IWorldBackend {
   }
   virtual bool commit_stream_snapshot(OpenWorldStreamSnapshot&& /*snapshot*/) { return false; }
   virtual void set_active_route(int /*route*/) {}
+  virtual bool pin_route_collision(std::span<const drive::Vec3>) { return false; }
   virtual int active_route() const { return 0; }
   virtual WorldPostGradingSample sample_post_zone(double /*x*/, double /*z*/) const { return {}; }
   virtual size_t post_zone_count() const { return 0; }
   virtual std::string summary() const = 0;
 };
 
-// Concrete BVH8-backed collision world.
-class MeshCollisionWorld final : public ICollisionWorld {
- public:
-  void build_from_tiles(const std::vector<ft360::FizTile>& tiles);
-  void build_flat_fallback(float half_extent = 500.0f, float y = 0.0f);
-  void set_ground(std::shared_ptr<drive::MeshGround> mesh) { mesh_ = std::move(mesh); }
-  const drive::Ground* ground() const override { return mesh_.get(); }
-  size_t triangle_count() const override { return mesh_ ? mesh_->triangle_count() : 0; }
-  bool sample_height(double x, double z, double& out_y, int* out_surface = nullptr) const override;
- private:
-  std::shared_ptr<drive::MeshGround> mesh_;
-};
-
 // Parameterized ForzaTech 360 Open-World backend (FH1 Colorado & FH2 Anthem, ARCH-18).
 class OpenWorldBackend final : public IWorldBackend {
  public:
+  static constexpr double kStreamRecenterDistanceM = 120.0;
   OpenWorldBackend();
   ~OpenWorldBackend() override;
   bool open_from_vfs(const shift::vfs::VirtualFileSystem& vfs, const WorldManifest& manifest,
@@ -304,6 +283,7 @@ class OpenWorldBackend final : public IWorldBackend {
                                     OpenWorldStreamSnapshot& out) const override;
   bool commit_stream_snapshot(OpenWorldStreamSnapshot&& snapshot) override;
   void set_active_route(int route) override;
+  bool pin_route_collision(std::span<const drive::Vec3> samples) override;
   int active_route() const override { return active_route_; }
   WorldPostGradingSample sample_post_zone(double x, double z) const override {
     return sample_post_processing_zones(post_zones_, x, z);
@@ -321,7 +301,6 @@ class OpenWorldBackend final : public IWorldBackend {
   double stream_focus_z() const { return stream_focus_z_; }
 
  private:
-  static constexpr double kStreamRecenterDistanceM = 120.0;
   bool reload_collision_window(double focus_x, double focus_z, double radius_m,
                                std::vector<ft360::FizTile>& out_tiles);
   bool stream_visual_batches(double focus_x, double focus_z, double radius_m);

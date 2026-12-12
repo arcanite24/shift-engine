@@ -6,11 +6,13 @@
 #include <cstdio>
 #include <list>
 #include <mutex>
+#include <type_traits>
 #include <unordered_set>
 
 #include "fh1data/bytes.h"
 #include "fh2_pgeo_billboards.h"
 #include "pgeo_anim_bridge.h"
+#include "world/collision_trace.h"
 #include "world_backend_lod.h"
 #include "world_collision_filter.h"
 
@@ -71,6 +73,8 @@ class BoundedLruCache {
   void evict_locked() {
     while (order_.size() > max_entries_ || (max_bytes_ > 0u && total_bytes_ > max_bytes_ && order_.size() > 1u)) {
       const auto& tail = order_.back();
+      if constexpr (std::is_same_v<ValuePtr, std::shared_ptr<const ft360::FizTile>>)
+        collision_trace::cache_evict(tail.key);
       total_bytes_ -= tail.bytes;
       map_.erase(tail.key);
       order_.pop_back();
@@ -290,7 +294,7 @@ void process_pvsz_modern_objects(const CachedPvszData& cz, uint8_t ring, bool al
                                    ? route_list_visible(cz.placement_routes_u16[oi], pl_rec.has_extra, active_route)
                                    : route_list_visible(pl_rec.routes, pl_rec.has_extra, active_route);
     if (!visible_route) continue;
-    if (!pvs_placement_visible_main(pvs_table, oid, pl_rec, focus_game)) {
+    if (!pvs_placement_visible_main(pvs_table, oid, pl_rec, focus_game, OpenWorldBackend::kStreamRecenterDistanceM)) {
       pvs_work.pvs_rejected.insert(mid);
       continue;
     }
@@ -533,8 +537,7 @@ bool OpenWorldStreamCache::gather_collision_window(const shift::vfs::StreamingZi
 
   struct CandTile {
     double dist2;
-    uint32_t tile_id;
-    uint32_t cell;
+    ft360::ColRecord record;
   };
   std::vector<CandTile> cands;
   cands.reserve(160);
@@ -546,18 +549,42 @@ bool OpenWorldStreamCache::gather_collision_window(const shift::vfs::StreamingZi
     const double dx = cx - focus_x;
     const double dz = cz - focus_z;
     const double d2 = dx * dx + dz * dz;
-    if (d2 <= rad2) cands.push_back({d2, rec.tile, rec.cell});
+    if (d2 <= rad2) cands.push_back({d2, rec});
   }
   std::sort(cands.begin(), cands.end(), [](const CandTile& a, const CandTile& b) { return a.dist2 < b.dist2; });
+  std::vector<ft360::ColRecord> records;
+  records.reserve(cands.size());
+  for (const auto& c : cands) records.push_back(c.record);
+  const auto id = collision_trace::select_tiles(records, active_route, max_tiles, focus_x, focus_z, radius_m);
+  return build_collision_tiles(bin_zip, col_index, records, active_route, max_tiles, out_tiles, out_ground,
+                               &out_scenery, id);
+}
 
+bool OpenWorldStreamCache::build_route_ground(const shift::vfs::StreamingZipArchive& bin_zip,
+                                              const ft360::ColIndex& col_index,
+                                              std::span<const ft360::ColRecord> records, int active_route,
+                                              std::shared_ptr<drive::MeshGround>& out_ground) const {
+  std::vector<LoadedFizTile> loaded;
+  const auto id = collision_trace::select_tiles(records, active_route, records.size());
+  return build_collision_tiles(bin_zip, col_index, records, active_route, records.size(), loaded, out_ground, nullptr,
+                               id);
+}
+
+bool OpenWorldStreamCache::build_collision_tiles(const shift::vfs::StreamingZipArchive& bin_zip,
+                                                 const ft360::ColIndex& col_index,
+                                                 std::span<const ft360::ColRecord> records, int active_route,
+                                                 size_t max_tiles, std::vector<LoadedFizTile>& out_tiles,
+                                                 std::shared_ptr<drive::MeshGround>& out_ground,
+                                                 std::vector<WorldTriangle>* scenery, uint64_t trace_id) const {
   std::unordered_set<uint32_t> seen_tiles;
   std::vector<FilteredFizTile> filtered_inputs;
-  filtered_inputs.reserve(std::min<size_t>(cands.size(), max_tiles));
-  for (const auto& c : cands) {
-    if (!seen_tiles.insert(c.tile_id).second) continue;
-    auto ft = impl_->get_or_load_fiz(bin_zip, c.tile_id);
+  filtered_inputs.reserve(std::min(records.size(), max_tiles));
+  for (const auto& c : records) {
+    if (!seen_tiles.insert(c.tile).second) continue;
+    auto ft = impl_->get_or_load_fiz(bin_zip, c.tile);
+    if (!ft && !scenery) return false;
     if (!ft) continue;
-    filtered_inputs.push_back({ft.get(), c.cell, true});
+    filtered_inputs.push_back({ft.get(), c.cell, true, c.tile});
     out_tiles.push_back({std::move(ft), c.cell});
     if (out_tiles.size() >= max_tiles) break;
   }
@@ -566,10 +593,11 @@ bool OpenWorldStreamCache::gather_collision_window(const shift::vfs::StreamingZi
   const CollisionSurfaceTable* surf_ptr = impl_->surfaces.empty() ? nullptr : &impl_->surfaces;
   const std::unordered_set<uint32_t>* occ_ptr = impl_->occupied_cells.empty() ? nullptr : &impl_->occupied_cells;
   out_ground = build_filtered_fiz_mesh_ground(filtered_inputs, active_route, &col_index, occ_ptr, surf_ptr, nullptr,
-                                              /*allow_untagged_fallback=*/true);
-  append_filtered_fiz_scenery(filtered_inputs, active_route, &col_index, occ_ptr, out_scenery,
-                              /*allow_untagged_fallback=*/true);
-  return true;
+                                              /*allow_untagged_fallback=*/true, trace_id);
+  if (scenery)
+    append_filtered_fiz_scenery(filtered_inputs, active_route, &col_index, occ_ptr, *scenery,
+                                /*allow_untagged_fallback=*/true);
+  return out_ground && out_ground->triangle_count() != 0;
 }
 
 std::shared_ptr<const CachedRmbData> OpenWorldStreamCache::get_or_load_rmb(

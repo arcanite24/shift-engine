@@ -12,6 +12,7 @@
 #include "audio/xml.h"
 #include "shift/catalog/sqlite_columns.h"
 #include "shift/core/string_utils.h"
+#include "shift/vfs/archive_text.h"
 
 namespace shift::games::fh2 {
 namespace {
@@ -44,10 +45,6 @@ bool natural_less(std::string_view a, std::string_view b) {
     }
   }
   return ia == a.size() && ib < b.size();
-}
-
-bool ends_with(std::string_view s, std::string_view suffix) {
-  return s.size() >= suffix.size() && s.substr(s.size() - suffix.size()) == suffix;
 }
 
 std::string humanize_id(std::string_view id, std::string_view prefix_label) {
@@ -251,30 +248,6 @@ Fh2BucketListObjective parse_bucket_objective(std::string_view text, int index_f
   return static_cast<Fh2BucketListObjective>(index_fallback % 5);
 }
 
-std::string read_xml_from_zip_or_vfs(const shift::vfs::VirtualFileSystem& vfs,
-                                     const shift::vfs::StreamingZipArchive* zip, std::string_view basename,
-                                     std::string_view loose_prefix, std::string* matched_name = nullptr) {
-  std::vector<uint8_t> bytes;
-  if (zip && zip->is_open()) {
-    std::string member;
-    if (zip->find_by_basename(basename, member) && zip->read_member(member, bytes)) {
-      if (matched_name) *matched_name = member;
-      return std::string(bytes.begin(), bytes.end());
-    }
-  }
-  const std::string loose_a = std::string(loose_prefix) + "/" + std::string(basename);
-  if (vfs.read_file(loose_a, bytes)) {
-    if (matched_name) *matched_name = loose_a;
-    return std::string(bytes.begin(), bytes.end());
-  }
-  const std::string loose_b = std::string(loose_prefix) + "/anthem/" + std::string(basename);
-  if (vfs.read_file(loose_b, bytes)) {
-    if (matched_name) *matched_name = loose_b;
-    return std::string(bytes.begin(), bytes.end());
-  }
-  return {};
-}
-
 std::string normalize_hub_alias(std::string_view raw) {
   const std::string k = sanitize_key(raw);
   if (k == "westnice" || k == "nicemassena" || k == "nice_massna" || k == "westnice_destination_hub") return "nice";
@@ -316,7 +289,17 @@ void parse_destination_xml(std::string_view xml, const std::map<std::string, Fh2
   const auto tags = scan_xml_tags(xml);
   int64_t next_id = 1;
   for (const auto& h : hubs) next_id = std::max(next_id, h.id + 1);
+  std::string authored_area_key;
+  double authored_max_mph = 0.0;
   for (const auto& t : tags) {
+    if (t.name == "activity") authored_area_key.clear();
+    if (t.name == "roadtrip" && !authored_area_key.empty()) {
+      auto& list = authored_area_key == "festival" ? festival_triggers : hubs;
+      const auto id = t.attr_i64({"locationid"}, -1);
+      const auto hub = std::ranges::find(list, authored_area_key, &Fh2DestinationHub::key);
+      if (hub != list.end() && id >= 0 && hub->id == id) hub->area_trigger_max_mph = authored_max_mph;
+      authored_area_key.clear();
+    }
     const bool is_hub_tz = (t.name == "hubtriggerzone");
     const bool is_area_tz = (t.name == "areatriggerzone");
     const bool is_fest_garage = (t.name == "triggerzone" && lower_ascii(t.attr({"object"})) == "festival_garage");
@@ -333,6 +316,11 @@ void parse_destination_xml(std::string_view xml, const std::map<std::string, Fh2
       }
       const double rad = t.attr_f64({"radius"}, is_area_tz ? 350.0 : 25.0);
       const double mph = t.attr_f64({"maxmph"}, is_fest_garage ? 60.0 : 50.0);
+      if (is_area_tz && has_pos && t.attr_f64({"radius"}) > 5.0 && t.attr_f64({"maxmph"}) > 0.0 &&
+          lower_ascii(t.attr({"requires_input"})) == "false") {
+        authored_area_key = key;
+        authored_max_mph = mph;
+      }
       const std::string label = is_fest ? std::string("Horizon Festival") : humanize_id(key, key);
       int64_t fest_id = 0;
       upsert_hub_trigger(is_fest ? festival_triggers : hubs, key, label, has_pos, pos, is_area_tz ? rad : 0.0,
@@ -525,7 +513,7 @@ std::string normalize_speed_trap_base_id(std::string_view low) {
   while (changed) {
     changed = false;
     for (std::string_view suf : kSuffixes) {
-      if (ends_with(s, suf) && s.size() > suf.size() + 1u) {
+      if (s.ends_with(suf) && s.size() > suf.size() + 1u) {
         s.resize(s.size() - suf.size());
         changed = true;
         break;
@@ -570,7 +558,7 @@ std::string normalize_speed_zone_base_id(std::string_view low) {
   while (changed) {
     changed = false;
     for (std::string_view suf : kSuffixes) {
-      if (ends_with(s, suf) && s.size() > prefix_len + suf.size()) {
+      if (s.ends_with(suf) && s.size() > prefix_len + suf.size()) {
         s.resize(s.size() - suf.size());
         changed = true;
         break;
@@ -578,7 +566,7 @@ std::string normalize_speed_zone_base_id(std::string_view low) {
     }
     if (changed) continue;
     for (std::string_view suf : kShortSuffixes) {
-      if (ends_with(s, suf) && s.size() > prefix_len + suf.size()) {
+      if (s.ends_with(suf) && s.size() > prefix_len + suf.size()) {
         s.resize(s.size() - suf.size());
         changed = true;
         break;
@@ -586,7 +574,7 @@ std::string normalize_speed_zone_base_id(std::string_view low) {
     }
     if (changed) continue;
     // Strip secondary gate index `_1` / `_2` only when another underscore already exists after prefix.
-    if ((ends_with(s, "_1") || ends_with(s, "_2")) && s.size() > prefix_len + 2u) {
+    if ((s.ends_with("_1") || s.ends_with("_2")) && s.size() > prefix_len + 2u) {
       const std::string_view tail = std::string_view(s).substr(prefix_len, s.size() - prefix_len - 2u);
       if (tail.find('_') != std::string_view::npos || !tail.empty()) {
         // Keep `speedcamerazone_1` intact (tail would be empty); strip `speedcamerazone_01_1` -> `speedcamerazone_01`.
@@ -608,14 +596,14 @@ std::string normalize_speed_zone_base_id(std::string_view low) {
 int speed_zone_end_hint(std::string_view low) {
   if (low.find("_start") != std::string_view::npos || low.find("_entry") != std::string_view::npos ||
       low.find("_gate1") != std::string_view::npos || low.find("_gate_1") != std::string_view::npos ||
-      ends_with(low, "_left1") || ends_with(low, "_right1") || ends_with(low, "_1") || ends_with(low, "_1a") ||
-      ends_with(low, "_1b") || ends_with(low, "_a1") || ends_with(low, "_b1")) {
+      low.ends_with("_left1") || low.ends_with("_right1") || low.ends_with("_1") || low.ends_with("_1a") ||
+      low.ends_with("_1b") || low.ends_with("_a1") || low.ends_with("_b1")) {
     return 1;
   }
   if (low.find("_end") != std::string_view::npos || low.find("_exit") != std::string_view::npos ||
       low.find("_gate2") != std::string_view::npos || low.find("_gate_2") != std::string_view::npos ||
-      ends_with(low, "_left2") || ends_with(low, "_right2") || ends_with(low, "_2") || ends_with(low, "_2a") ||
-      ends_with(low, "_2b") || ends_with(low, "_a2") || ends_with(low, "_b2")) {
+      low.ends_with("_left2") || low.ends_with("_right2") || low.ends_with("_2") || low.ends_with("_2a") ||
+      low.ends_with("_2b") || low.ends_with("_a2") || low.ends_with("_b2")) {
     return 2;
   }
   return 0;
@@ -1385,47 +1373,28 @@ void parse_fallback_speed_xml(std::string_view trap_xml, std::string_view zone_x
   }
 }
 
-void fill_event_hub(Fh2EventTriggerDef& event, const std::vector<Fh2DestinationHub>& hubs) {
-  if (!event.hub_key.empty()) return;
-  double best = 1e30;
-  for (const auto& hub : hubs) {
-    if (const double d = std::hypot(event.position[0] - hub.position[0], event.position[2] - hub.position[2]);
-        d < best) {
-      best = d;
-      event.hub_key = hub.key;
-    }
-  }
-}
-
-void extract_event_triggers_from_gameobjs(const std::vector<Fh2GameObjPlacement>& objs,
-                                          const std::unordered_map<int, Fh2EventTriggerDef>& db_events,
-                                          const std::vector<Fh2DestinationHub>& hubs,
-                                          std::vector<Fh2EventTriggerDef>& out) {
+void parse_event_activations(std::string_view xml, const std::map<std::string, Fh2GameObjPlacement>& objects,
+                             const std::unordered_map<int, Fh2EventTriggerDef>& db_events,
+                             std::vector<Fh2EventTriggerDef>& out) {
   out.clear();
-  std::unordered_map<int, bool> seen;
-  for (const auto& obj : objs) {
-    const std::string low = lower_ascii(obj.gameplay_id);
+  audio::XmlNode root;
+  if (!audio::parse_xml(xml, root, nullptr)) return;
+  for (const auto& act : root.children) {
+    if (!audio::iequals(act.attr("type"), "ActivityCareerEventActivation")) continue;
+    const auto* trigger = act.child("TriggerZone");
+    if (!trigger) continue;
+    const std::string low = lower_ascii(act.attr("name"));
     if (low.size() < 2u || low[0] != 'e') continue;
     int eid = 0;
     const auto [end, error] = std::from_chars(low.data() + 1, low.data() + low.size(), eid);
-    if (error != std::errc{} || end != low.data() + low.size() || eid <= 0 || !seen.emplace(eid, true).second) continue;
-    Fh2EventTriggerDef ev{};
-    if (auto it = db_events.find(eid); it != db_events.end()) ev = it->second;
-    ev.event_id = eid;
-    ev.obj_name = obj.gameplay_id;
-    ev.position = obj.position;
-    ev.radius_m = 12.0;
-    fill_event_hub(ev, hubs);
-    if (eid == 443) {
-      if (ev.hub_key.empty()) ev.hub_key = "sisteron";
-      if (ev.event_name.empty() || ev.event_name.rfind("IDS_", 0) == 0) ev.event_name = "Citadel Circuit";
-      if (ev.route_id <= 0) ev.route_id = 411;
-      if (ev.laps <= 0) ev.laps = 3;
-      if (ev.championship_id <= 0) ev.championship_id = 2;
-      if (ev.tod_start_s <= 0.0) ev.tod_start_s = 48000.0;
-    } else if (ev.event_name.empty()) {
-      ev.event_name = "Event #" + std::to_string(eid);
-    }
+    if (error != std::errc{} || end != low.data() + low.size() || eid <= 0) continue;
+    const auto data = db_events.find(eid);
+    const auto obj = objects.find(lower_ascii(trigger->attr("object")));
+    if (data == db_events.end() || obj == objects.end()) continue;
+    auto ev = data->second;
+    ev.position = obj->second.position;
+    ev.radius_m = trigger->number("radius", 0.0);
+    ev.max_mph = trigger->number("maxMPH", 0.0);
     out.push_back(std::move(ev));
   }
   std::ranges::sort(out, {}, &Fh2EventTriggerDef::event_id);
@@ -1443,8 +1412,7 @@ void read_sqlite_event_table(sqlite3* db, const std::string& tbl,
   const int c_lp = sel.pick({"Laps", "NumLaps", "LapCount"});
   const int c_ch = sel.pick({"ChampionshipId", "MultiStageSeriesEventId", "DestinationEventSetId", "EventSetId"});
   const int c_tod = sel.pick({"TimeOfDayStart", "TimeOfDay", "StartTime"});
-  const int c_hub = sel.pick({"DestinationLocationId", "LocationId", "HubId", "DestinationId"});
-  const int c_rtet = sel.pick({"RoadTripEventType"});
+  const int c_rtet = sel.pick({"RoadTripEventType"}), c_image = sel.pick({"ImagePath"});
   StmtGuard sg;
   const std::string sql = sel.build_select(tbl);
   if (sql.empty() || sqlite3_prepare_v2(db, sql.c_str(), -1, &sg.st, nullptr) != SQLITE_OK) return;
@@ -1453,29 +1421,20 @@ void read_sqlite_event_table(sqlite3* db, const std::string& tbl,
     if (eid <= 0) continue;
     auto& ev = db_events[eid];
     ev.event_id = eid;
+    if (set_to_dest) ev.ticket_image_key = col_text(sg.st, c_image);
     if (const std::string nm = col_text(sg.st, c_nm); !nm.empty()) ev.event_name = nm;
     if (const int rt = int(col_i64(sg.st, c_rt, 0)); rt > 0) ev.route_id = rt;
-    if (const int tid = int(col_i64(sg.st, c_tr, 0)); tid > 0) {
-      if (auto it = track_meta.find(tid); it != track_meta.end()) {
-        if (ev.event_name.empty()) ev.event_name = it->second.first;
-        if (ev.route_id <= 0 && it->second.second > 0) ev.route_id = it->second.second;
-      }
+    if (auto it = track_meta.find(int(col_i64(sg.st, c_tr, 0))); it != track_meta.end()) {
+      if (ev.event_name.empty()) ev.event_name = it->second.first;
+      if (ev.route_id <= 0 && it->second.second > 0) ev.route_id = it->second.second;
     }
     if (const int lp = int(col_i64(sg.st, c_lp, 0)); lp > 0) ev.laps = lp;
-    if (const int ch = int(col_i64(sg.st, c_ch, 0)); ch > 0) ev.championship_id = ch;
-    if (const double tod = col_f64(sg.st, c_tod, 0.0); tod > 1.0) ev.tod_start_s = tod;
-    if (const int64_t hid = col_i64(sg.st, c_hub, 0); hid > 0) {
-      if (const auto* h = cat.find_hub_by_id(hid)) ev.hub_key = h->key;
-    }
+    if (const double tod = col_f64(sg.st, c_tod, 0.0); tod > 0.0) ev.tod_start_s = tod;
     if (set_to_dest && c_ch >= 0 && col_i64(sg.st, c_rtet, 0) != 2) {
       if (auto dit = set_to_dest->find(col_i64(sg.st, c_ch, -1)); dit != set_to_dest->end()) {
-        for (auto& h : cat.hubs) {
-          if (h.id != dit->second) continue;
-          if (std::find(h.event_ids.begin(), h.event_ids.end(), int64_t(eid)) == h.event_ids.end())
-            h.event_ids.push_back(int64_t(eid));
-          if (ev.hub_key.empty()) ev.hub_key = h.key;
-          break;
-        }
+        const auto hub = std::ranges::find(cat.hubs, dit->second, &Fh2DestinationHub::id);
+        if (hub != cat.hubs.end() && std::ranges::find(hub->event_ids, eid) == hub->event_ids.end())
+          hub->event_ids.push_back(eid);
       }
     }
   }
@@ -1523,53 +1482,65 @@ void load_sqlite_events(sqlite3* db, const std::unordered_map<std::string, std::
                           &set_to_dest);
 }
 
-// Xbox 360 destination sets carry the campaign races; MultiStageSeriesEvents also contains inherited series.
 bool load_destination_championships(sqlite3* db, Fh2Catalog& cat, std::unordered_map<int, Fh2EventTriggerDef>& events) {
-  constexpr auto sql =
-      "SELECT d.EventId,s.Id,s.DestinationId,d.RoadTripEventType,r.NumLaps,t.RouteId,r.RaceModeId,e.CashPrize "
+  ColSelector fields(list_table_columns(db, "main", "DestinationEventSets"));
+  const bool trophies = fields.pick({"TrophiesRequired"}) >= 0;
+  ColSelector tracks(list_table_columns(db, "main", "Tracks"));
+  const bool ribbon = tracks.pick({"RibbonConfiguration"}) >= 0;
+  const bool length = tracks.pick({"Length"}) >= 0;
+  const std::string sql =
+      "SELECT d.EventId,s.Id,s.DestinationId,d.RoadTripEventType,r.NumLaps,t.RouteId,r.RaceModeId,e.CashPrize," +
+      std::string(trophies ? "s.TrophiesRequired," : "0,") + (ribbon ? "t.RibbonConfiguration IN (2,3,4,6,8)," : "0,") +
+      (length ? "t.Length " : "0 ") +
       "FROM DestinationEvents d LEFT JOIN DestinationEventSets s ON s.Id=d.DestinationEventSetId "
       "JOIN Races r ON r.EventId=d.EventId JOIN Tracks t ON t.Id=r.TrackId JOIN Events e ON e.Id=d.EventId "
-      "WHERE d.RoadTripEventType IN (0,3) AND d.EventId>0 AND t.RouteId>0 ORDER BY d.Id";
+      "WHERE d.EventId>0 AND t.RouteId>0 ORDER BY d.Id";
   StmtGuard rows;
-  if (sqlite3_prepare_v2(db, sql, -1, &rows.st, nullptr) != SQLITE_OK) return false;
+  if (sqlite3_prepare_v2(db, sql.c_str(), -1, &rows.st, nullptr) != SQLITE_OK) return false;
   std::map<int64_t, Fh2ChampionshipDef> sets;
   while (sqlite3_step(rows.st) == SQLITE_ROW) {
-    auto* row = rows.st;
-    const int id = sqlite3_column_int(row, 0), set = sqlite3_column_int(row, 1), mode = sqlite3_column_int(row, 6);
-    const auto* hub = cat.find_hub_by_id(sqlite3_column_int(row, 2));
-    const bool finale = sqlite3_column_int(row, 3) == 3;
-    if ((!hub || set <= 0) && !finale) continue;
-    auto& ch = sets[finale ? -id : set];
-    ch.id = finale ? id : set;
-    ch.hub_id = hub ? hub->id : 0;
-    ch.is_finale = finale;
-    ch.name = finale ? "Horizon Finale" : hub->display_name;
+    const int id = sqlite3_column_int(rows.st, 0), set = sqlite3_column_int(rows.st, 1);
     auto& ev = events[id];
-    ev.route_id = sqlite3_column_int(row, 5);
-    ev.laps = std::max(1, sqlite3_column_int(row, 4));
+    ev.destination_event_set_id = set;
+    ev.road_trip_event_type = static_cast<Fh2RoadTripEventType>(sqlite3_column_int(rows.st, 3));
+    ev.route_id = sqlite3_column_int(rows.st, 5);
+    ev.laps = std::max(1, sqlite3_column_int(rows.st, 4));
+    const bool finale = ev.road_trip_event_type == Fh2RoadTripEventType::kFinale;
+    if (!finale && ev.road_trip_event_type != Fh2RoadTripEventType::kCareerRace) continue;
+    const auto* hub = cat.find_hub_by_id(sqlite3_column_int(rows.st, 2));
+    if ((!hub || set <= 0) && !finale) continue;
+    auto& ch = sets.try_emplace(finale ? -id : set, finale ? id : set, hub ? hub->id : 0, 0,
+                                finale ? "Horizon Finale" : hub->display_name, finale)
+                   .first->second;
+    ch.destination_event_set_id = set;
+    ch.trophies_required = finale ? 0 : sqlite3_column_int(rows.st, 8);
     if (std::ranges::find(ch.stages, id, &Fh2RaceStageDef::id) != ch.stages.end()) continue;
+    const int mode = sqlite3_column_int(rows.st, 6);
+    ev.map_activity_type = mode == 1 ? "streetrace" : "race";
     const char* type = mode == 1 ? "Street" : mode == 2 ? "CrossCountry" : ev.laps > 1 ? "Circuit" : "Sprint";
-    const int64_t prize = std::max<int64_t>(15000, col_i64(row, 7, 0));
     Fh2RaceStageDef st{id, ch.id, int(ch.stages.size()), finale ? ch.name : ev.event_name, type, ev.laps, ev.route_id};
-    st.base_credits = prize, st.base_xp = 2500;
+    if (!finale && length) {
+      const auto award = cat.economy.finish_award(sqlite3_column_int(rows.st, 10), ev.laps);
+      st.base_credits = award.credits;
+      st.base_xp = award.xp;
+      st.distance_award = true;
+    } else {
+      st.base_credits = std::max<int64_t>(st.base_credits, col_i64(rows.st, 7, 0));
+    }
+    st.ticket_image_key = ev.ticket_image_key;
+    st.point_to_point = sqlite3_column_int(rows.st, 9) != 0;
     ch.stages.push_back(std::move(st));
+    if (finale) cat.championships.push_back(ch);
   }
   for (const auto& [set, ch] : sets) {
-    if (ch.is_finale) {
-      cat.championships.push_back(ch);
-      continue;
-    }
-    if (ch.stages.size() != 4) continue;
+    if (ch.is_finale) continue;
+    if (trophies && (ch.trophies_required < 1 || ch.trophies_required > int(ch.stages.size()))) continue;
     for (const auto& bucket : cat.car_buckets) {
       if (!bucket.is_division() || bucket.id <= 0 || bucket.id >= 100) continue;
       auto entry = ch;
       entry.id = 10000 + set * 100 + bucket.id;
       entry.car_bucket_id = bucket.id;
-      for (auto& st : entry.stages) {
-        st.championship_id = entry.id;
-        auto& ref = events[static_cast<int>(st.id)].championship_id;
-        if (ref == set) ref = static_cast<int>(entry.id);
-      }
+      for (auto& st : entry.stages) st.championship_id = entry.id;
       cat.championships.push_back(std::move(entry));
     }
   }
@@ -1578,13 +1549,10 @@ bool load_destination_championships(sqlite3* db, Fh2Catalog& cat, std::unordered
 
 void load_sqlite_tables(sqlite3* db, Fh2Catalog& cat, std::unordered_map<int, Fh2EventTriggerDef>& db_events) {
   std::unordered_map<std::string, std::string> tables;
-  {
-    StmtGuard sg;
-    if (sqlite3_prepare_v2(db, "SELECT name FROM sqlite_master WHERE type='table'", -1, &sg.st, nullptr) == SQLITE_OK) {
-      while (sqlite3_step(sg.st) == SQLITE_ROW) {
-        if (const std::string name = col_text(sg.st, 0); !name.empty()) tables[lower_ascii(name)] = name;
-      }
-    }
+  if (StmtGuard sg;
+      sqlite3_prepare_v2(db, "SELECT name FROM sqlite_master WHERE type='table'", -1, &sg.st, nullptr) == SQLITE_OK) {
+    while (sqlite3_step(sg.st) == SQLITE_ROW)
+      if (const std::string name = col_text(sg.st, 0); !name.empty()) tables[lower_ascii(name)] = name;
   }
 
   const auto find_table = [&](std::string_view name) { return find_sqlite_table(tables, cat, name); };
@@ -1614,29 +1582,15 @@ void load_sqlite_tables(sqlite3* db, Fh2Catalog& cat, std::unordered_map<int, Fh
       }
     }
   }
-
-  if (const std::string tbl = find_table("RoadTrips"); !tbl.empty()) {
-    ColSelector sel(list_table_columns(db, "main", tbl));
-    const int c_id = sel.pick({"Id", "RoadTripId"}), c_name = sel.pick({"Name", "DisplayName", "RoadTripName"});
-    const int c_dest = sel.pick({"DestinationLocationId", "LocationId", "DestinationId", "HubId"});
-    const int c_order = sel.pick({"OrderIndex", "Sequence", "SortOrder", "Order"});
-    const int c_set = sel.pick({"DestinationEventSetId", "EventSetId"});
-    StmtGuard sg;
-    if (const std::string sql = sel.build_select(tbl);
-        !sql.empty() && sqlite3_prepare_v2(db, sql.c_str(), -1, &sg.st, nullptr) == SQLITE_OK) {
-      for (int order_seq = 0; sqlite3_step(sg.st) == SQLITE_ROW; ++order_seq) {
-        Fh2RoadTripDef rt;
-        rt.id = col_i64(sg.st, c_id, order_seq + 1);
-        rt.name = col_text(sg.st, c_name);
-        if (rt.name.empty()) rt.name = "Road Trip " + std::to_string(rt.id);
-        rt.destination_hub_id = col_i64(sg.st, c_dest, order_seq + 1);
-        rt.order_index = static_cast<int>(col_i64(sg.st, c_order, order_seq));
-        rt.event_set_id = col_i64(sg.st, c_set, rt.id);
-        cat.road_trips.push_back(std::move(rt));
-      }
-    }
+  if (StmtGuard rows; !find_table("RoadTrips").empty()) {
+    constexpr auto sql =
+        "SELECT r.Id,r.Name,l.Id,r.[Order],s.Id FROM RoadTrips r JOIN DestinationEventSets s "
+        "ON s.RoadTripId=r.Id JOIN RoadTripLocations l ON l.Id=s.DestinationId ORDER BY r.[Order],s.[Order]";
+    if (sqlite3_prepare_v2(db, sql, -1, &rows.st, nullptr) == SQLITE_OK)
+      while (sqlite3_step(rows.st) == SQLITE_ROW)
+        cat.road_trips.push_back({col_i64(rows.st, 0), col_text(rows.st, 1), col_i64(rows.st, 2),
+                                  sqlite3_column_int(rows.st, 3), col_i64(rows.st, 4)});
   }
-
   if (const std::string tbl = find_table("CarBuckets"); !tbl.empty()) {
     ColSelector sel(list_table_columns(db, "main", tbl));
     const int c_id = sel.pick({"Id", "CarBucketId", "BucketId"});
@@ -1974,6 +1928,8 @@ bool Fh2Catalog::load_from_vfs(const shift::vfs::VirtualFileSystem& vfs, std::st
       if (sqlite3_open_v2(":memory:", &guard.db, SQLITE_OPEN_READWRITE, nullptr) == SQLITE_OK &&
           deserialize_into(guard.db, "main", db_bytes, error)) {
         stats.used_db = true;
+        levels.load_driver_levels(guard.db, 1);
+        economy = race::OfflineEconomy::load(vfs);
         load_sqlite_tables(guard.db, *this, db_events);
         StmtGuard buckets;
         if (sqlite3_prepare_v2(guard.db, "SELECT CarId, CarBucket FROM Data_Car_Buckets", -1, &buckets.st, nullptr) ==
@@ -2029,7 +1985,7 @@ bool Fh2Catalog::load_from_vfs(const shift::vfs::VirtualFileSystem& vfs, std::st
 
   auto load_gm_xml = [&](std::string_view basename) -> std::string {
     std::string matched;
-    std::string text = read_xml_from_zip_or_vfs(vfs, gm_ptr, basename, "media/gamemodes", &matched);
+    std::string text = read_archive_text(vfs, gm_ptr, basename, "media/gamemodes", &matched, "anthem");
     if (!text.empty()) {
       ++stats.xml_files_loaded;
       stats.loaded_xmls.push_back(matched);
@@ -2037,14 +1993,14 @@ bool Fh2Catalog::load_from_vfs(const shift::vfs::VirtualFileSystem& vfs, std::st
     return text;
   };
 
-  if (const std::string xml = load_gm_xml("Anthem_DestinationAreas.xml"); !xml.empty()) {
+  if (const std::string xml = load_gm_xml("Anthem/Anthem_DestinationAreas.xml"); !xml.empty()) {
     parse_destination_xml(xml, game_objects, hubs, festival_hub_triggers);
   }
   if (const std::string xml = load_gm_xml("Anthem_DestinationHUB.xml"); !xml.empty()) {
     parse_destination_xml(xml, game_objects, hubs, festival_hub_triggers);
   }
-  if (!all_game_objs.empty()) {
-    extract_event_triggers_from_gameobjs(all_game_objs, db_events, hubs, event_triggers);
+  if (const std::string xml = load_gm_xml("Anthem/career_event_activations.xml"); !xml.empty()) {
+    parse_event_activations(xml, game_objects, db_events, event_triggers);
   }
   if (const std::string xml = load_gm_xml("Bucket_Challenges_StartEnd_Locations.xml"); !xml.empty()) {
     parse_bucket_xml(xml, bucket_lists, stats.bucket_transforms_parsed, bucket_has_start, bucket_has_end);
@@ -2068,8 +2024,8 @@ bool Fh2Catalog::load_from_vfs(const shift::vfs::VirtualFileSystem& vfs, std::st
   }
   freeroam::club::Locations route_locations;
   if (freeroam::club::parse_named_transforms(
-          read_xml_from_zip_or_vfs(vfs, nullptr, "TrackRoute000.xml", "media/tracks/anthem/ribbon_00"), route_locations,
-          nullptr))
+          read_archive_text(vfs, nullptr, "TrackRoute000.xml", "media/tracks/anthem/ribbon_00", nullptr, "anthem"),
+          route_locations, nullptr))
     named_locations.merge(route_locations);
 
   const std::string speed_cam_xml = load_gm_xml("speed_camera.xml");
@@ -2197,10 +2153,6 @@ void Fh2Catalog::populate_canonical_fallbacks() {
     festival_hub_triggers.push_back(
         Fh2DestinationHub{0, "festival", "Horizon Festival", kFestivalHubAnchor, 350.0, 25.0, 50.0, true, 0});
   }
-  if (road_trips.empty()) {
-    for (size_t i = 0; i < hubs.size(); ++i)
-      road_trips.push_back({hubs[i].id, "Road Trip to " + hubs[i].display_name, hubs[i].id, int(i), hubs[i].id});
-  }
   if (car_buckets.empty()) {
     auto add_b = [&](int64_t id, const char* name, int lo, int hi, auto setup) {
       Fh2CarBucketDef b{id, name, {}, {}, lo, hi, -1};
@@ -2223,7 +2175,7 @@ void Fh2Catalog::populate_canonical_fallbacks() {
   }
   for (auto& ch : championships) {
     std::ranges::stable_sort(ch.stages, {}, &Fh2RaceStageDef::stage_index);
-    while (ch.stages.size() < (ch.is_finale ? 1u : 4u)) {
+    while (!ch.trophies_required && ch.stages.size() < (ch.is_finale ? 1u : 4u)) {
       const auto* hub = find_hub_by_id(ch.hub_id);
       const auto& anchor = hub ? hub->position : kFestivalHubAnchor;
       const int idx = int(ch.stages.size());
@@ -2385,10 +2337,6 @@ void Fh2Catalog::populate_canonical_fallbacks() {
     for (const auto& [eid, sl, ti, rv, hb, pg, du] : kSc)
       showcases.push_back({eid, sl, ti, rv, hb, {}, pg, {}, {}, {}, 0.0, du, du, {}});
   }
-  for (auto& event : event_triggers) fill_event_hub(event, hubs);
-  if (std::ranges::find(event_triggers, 443, &Fh2EventTriggerDef::event_id) == event_triggers.end())
-    event_triggers.push_back(
-        {443, "e443", "sisteron", "Citadel Circuit", 411, 3, 2, 48000.0, {-4155.52, 67.83, -1741.41}, 12.0});
 }
 
 namespace {
@@ -2418,20 +2366,6 @@ const Fh2DestinationHub* Fh2Catalog::find_hub_by_id(int64_t id) const {
 const Fh2DestinationHub* Fh2Catalog::find_hub_by_key(std::string_view key) const {
   const std::string k = normalize_hub_alias(key);
   return find_in(hubs, [&k](const auto& h) { return h.key == k; });
-}
-const Fh2EventTriggerDef* Fh2Catalog::find_nearby_event_trigger(double px, double pz) const {
-  const Fh2EventTriggerDef* best = nullptr;
-  double best_d = 1e18;
-  for (const auto& et : event_triggers) {
-    if (et.radius_m <= 0.0) continue;
-    if (et.event_id != 443) {
-      const auto* ch = find_championship(et.championship_id);
-      if (!ch || ch->is_finale || ch->stages.empty() || ch->stages.front().id != et.event_id) continue;
-    }
-    if (const double d = std::hypot(px - et.position[0], pz - et.position[2]); d <= et.radius_m && d < best_d)
-      best_d = d, best = &et;
-  }
-  return best;
 }
 const Fh2GameObjPlacement* Fh2Catalog::find_game_obj(std::string_view gameplay_id) const {
   const auto it = game_objects.find(lower_ascii(gameplay_id));

@@ -138,8 +138,11 @@ void test_turns_reroute_and_arrival() {
     check(nav.route().turns[0].kind == traffic::GpsTurnKind::kRight, "turn at corner classified as RIGHT");
   }
 
+  check(std::abs(nav.remaining_distance({0, 0, 10}) - 1180) < 0.01, "HUD follows both legs of the bend");
+  check(nav.remaining_distance({12, 20, 10}) > 1180, "HUD includes lateral offset and elevation to next node");
   // Approach corner from z=250 (350 m away -> Far turn prompt).
   const auto far_ev = nav.update(0, 250, 0.0, 25.0, 0.05);
+  check(std::abs(nav.remaining_distance({0, 0, 250}) - 940) < 0.01, "HUD advances with the car");
   check(far_ev.kind == traffic::GpsPromptEvent::Kind::kTurnFar && far_ev.turn == traffic::GpsTurnKind::kRight,
         "far right turn prompt fired at ~350 m");
 
@@ -649,7 +652,30 @@ void test_r3_ui_12_minimap_compass_legend_and_filter_tabs() {
 
 }  // namespace
 
+void test_opening_routing() {
+  NavBuilder b;
+  const auto west = b.add_node(0, 0), east = b.add_node(1000, 0);
+  const auto north = b.add_node(0, 800), goal = b.add_node(1000, 800);
+  const auto spur = b.add_node(200, -300), join = b.add_node(200, 0);
+  b.add_way({east, join, west, north, goal}, "b");
+  b.map.tags.push_back({b.add_key("initial_experience"), b.add_val("true")});
+  ++b.map.ways.back().tag_count;
+  b.add_way({east, goal}, "a");
+  b.add_way({spur, join}, "a");
+  traffic::GpsSolver solver;
+  solver.build(b.map);
+  traffic::GpsNavigator nav(&solver);
+  const auto festival = traffic::GpsDestKind::kFestival;
+  nav.set_destination(1000, 800, festival, "Opening", 800, 0, traffic::GpsRouting::kInitialExperience);
+  check(nav.active() && nav.route().total_length > 2500, "opening takes the longer marked route west");
+  nav.update(200, -250, 0, 10, 3);
+  check(nav.active() && std::fabs(nav.route().total_length - 2250) < 1, "reroute rejoins marked roads from spur");
+  nav.set_destination(1000, 800, festival, "Road trip", 800, 0);
+  check(nav.active() && std::fabs(nav.route().total_length - 1000) < 1, "normal festival routing takes shortcut");
+}
+
 int main() {
+  test_opening_routing();
   test_astar_and_oneway();
   test_turns_reroute_and_arrival();
   test_travel_time_and_turn_delay();

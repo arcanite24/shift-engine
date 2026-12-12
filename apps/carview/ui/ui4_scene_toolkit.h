@@ -50,6 +50,19 @@ Ui4SceneTimelineCache& ui4_timeline_cache();
 
 // Reusable SceneDraw / SceneScreen traversal, layout, and hit-zone helpers.
 namespace ui4kit {
+struct DeferredHit {
+  int node = -1;
+  uint32_t group = 0;
+  int index = -1;
+  float dx = 0.0f;
+  float stretch_x = 1.0f;
+};
+void bind_tab_strip(SceneScreen& sc, const SceneDraw& sd, int tc, std::span<const std::string> labels, int active_tab,
+                    bool show_notif, int enabled, std::vector<DeferredHit>& hits);
+int select_grid(SceneScreen& sc, const SceneDraw& sd, int tab, int count);
+void fit_tile_highlight(SceneScreen& sc, const SceneDraw& sd, int btn);
+void bind_tile_ratio(SceneScreen& sc, const SceneDraw& sd, int parent_set, std::string_view child_name,
+                     const std::string& num, const std::string& denom);
 
 int find_child(const SceneDraw& sd, int parent, std::string_view name);
 int find_child_ci(const SceneDraw& sd, int parent, std::string_view name);
@@ -90,8 +103,7 @@ struct ButtonPrompt {
 };
 
 struct ButtonHitSlot {
-  int node = -1;
-  float dx_canvas = 0.0f;
+  std::array<float, 4> rect{};
   int prompt_index = -1;
 };
 

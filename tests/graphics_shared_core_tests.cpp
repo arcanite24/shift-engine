@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <limits>
 #include <memory>
 #include <string>
@@ -18,6 +19,7 @@
 #include "drive_cli.h"
 #include "fh2_pgeo_billboards.h"
 #include "pgeo_anim_bridge.h"
+#include "render/contact_shadow.h"
 #include "render/showroom_vfs_assets.h"
 #include "render/tod_post_sync.h"
 #include "render/world_lights.h"
@@ -76,6 +78,7 @@ class StubWorldBackend final : public world::IWorldBackend {
     lvl.width = 4;
     lvl.height = 4;
     lvl.blocks.assign(4u * 4u * 4u, 255u);
+    if (tex_record_id == 19u) lvl.blocks[3] = 0;  // billboard cutout
     out.blocks.levels.push_back(std::move(lvl));
     return true;
   }
@@ -191,6 +194,27 @@ void test_pgeo_billboard_z_negation_and_filters() {
   }
 }
 
+void test_world_lod_coverage_between_recenters() {
+  fh1::PvsObjectTable table;
+  table.objects.resize(1);
+  table.objects[0].member = 1;
+  table.objects[0].field_6 = world::pvs_flags::kLod0;
+  table.model_lists_zero_based = false;
+  table.model_obbs.resize(1);
+  table.model_obbs[0].values = {1, 0, 0, 0, 1, 0, 0, 0, 1, 140, 0, 0, 10, 1, 10};
+  fh1data::PvszPlacement pl{};
+  pl.distances = {100, 1000, 8000};
+  const std::array<double, 3> focus{};
+  CHECK(!world::pvs_placement_visible_main(table, 0, pl, focus));
+  CHECK(!world::pvs_placement_visible_main(table, 0, pl, focus, 30));
+  CHECK(world::pvs_placement_visible_main(table, 0, pl, focus, 31));
+  pl.position[0] = 1;
+  CHECK(!world::pvs_placement_visible_main(table, 0, pl, focus, 120));
+  pl.position[0] = 0;
+  table.objects[0].field_4 = world::pvs_flags::kShadowOnly >> 16;
+  CHECK(!world::pvs_placement_visible_main(table, 0, pl, focus, 120));
+}
+
 void test_placed_lod_deduplicator_keeps_trunk_and_canopy() {
   fh1::PvsObjectTable pvs{};
   pvs.objects.resize(3);
@@ -246,6 +270,62 @@ void test_placed_lod_deduplicator_keeps_trunk_and_canopy() {
   CHECK(dedup.accept_emitted_rmb(20, -40, trunk_rmb, false, nullptr));
   CHECK(dedup.accept_emitted_rmb(20, -40, canopy_rmb, false, nullptr));
   CHECK(!dedup.accept_emitted_rmb(20, -40, canopy_lod2, false, nullptr));
+}
+
+void test_indexed_world_matches_expanded_corners() {
+  StubWorldBackend backend;
+  auto smooth = make_quad_batch({100.f, 4.f, -320.f}, 1.f);
+  smooth.indices.insert(smooth.indices.end(), {3u, 4u, 0u});  // discard invalid triangle
+  smooth.vertices[0].uv0 = {0.25f, 0.75f};
+  auto flat = make_quad_batch({150.f, 4.f, -320.f}, 1.f);
+  flat.vertices[2].pos[1] += 2.f;
+  for (auto& v : flat.vertices) v.normal = {};
+  auto tree = make_quad_batch({170.f, 4.f, -320.f}, 1.f);
+  tree.tex_record_id = 19;
+  tree.layers = 4;
+  tree.lod_tier = 2;
+  tree.indices = {0, 1, 2, 2, 3, 0};  // different per-triangle fade anchors
+  auto split = make_quad_batch({256.f, 4.f, -320.f}, 1.f);
+  split.indices = {0, 1, 2, 2, 3, 0};  // shared vertices on opposite sides of a draw boundary
+  const std::vector<world::WorldVisualBatch> batches{smooth, flat, tree, split};
+  carview::WorldTriangles indexed;
+  size_t tris = 0, tex = 0;
+  std::string error;
+  CHECK(carview::build_world_triangles_from_batches(backend, batches, {}, nullptr, 100., -300., indexed, tris, tex,
+                                                    error));
+  CHECK(tris == 8);
+  CHECK(indexed.positions.size() == 16);
+  CHECK(indexed.corner_indices.size() == 24);
+  CHECK(indexed.positions.front() == (std::array<float, 3>{-1.f, 4.f, -21.f}));
+  auto expanded = indexed;
+  auto expand = [&indexed](auto& data) {
+    const auto src = data;
+    data.clear();
+    for (uint32_t i : indexed.corner_indices) data.push_back(src.at(i));
+  };
+  expand(expanded.positions);
+  expand(expanded.normals);
+  expand(expanded.uv0);
+  expand(expanded.uv1);
+  expand(expanded.uv2);
+  expand(expanded.vertex_colours);
+  expanded.corner_indices.clear();
+  const auto actual = carview::build_world(indexed);
+  const auto reference = carview::build_world(expanded);
+  CHECK(actual.indices == reference.indices);
+  CHECK(actual.triangles == 8);
+  CHECK(actual.textured_vertices.size() == reference.textured_vertices.size());
+  CHECK(actual.draws.size() == reference.draws.size());
+  for (size_t i = 0; i < actual.textured_vertices.size(); ++i)
+    CHECK(std::memcmp(&actual.textured_vertices[i], &reference.textured_vertices.at(i), sizeof(carview::WorldVertex)) ==
+          0);
+  for (size_t i = 0; i < actual.draws.size(); ++i) {
+    const auto& a = actual.draws[i];
+    const auto& b = reference.draws.at(i);
+    CHECK(a.first_index == b.first_index && a.index_count == b.index_count);
+    CHECK(a.flags_u32 == b.flags_u32 && a.prop_reach == b.prop_reach);
+    for (int k = 0; k < 3; ++k) CHECK(a.box_min[k] == b.box_min[k] && a.box_max[k] == b.box_max[k]);
+  }
 }
 
 void test_render_source_foliage_flag_and_bark() {
@@ -523,6 +603,27 @@ void test_vfs_factory_finish_uses_stock_selection_and_xml() {
   CHECK(near_f(showroom.frame().paint_shader_a[2], cars::ShaderSettingsSet{}.normal.specular_cube_scalar));
 }
 
+void test_contact_shadow_receiver() {
+  struct Banked : drive::Ground {
+    bool raycast(const drive::Vec3& from, const drive::Vec3&, double, drive::Hit& hit) const override {
+      const double z = from.z - 200.0;
+      hit.distance = from.y - (z > 0 ? 0.2 * z : 0.0);
+      return true;
+    }
+  } road;
+  const float world[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+  const double origin[2] = {100, 200};
+  carview::ContactShadowPush push{};
+  push.model[0] = push.model[5] = push.model[10] = push.model[15] = 1;
+  float strength = 1, clearance = 0;
+  carview::fit_contact_shadow(push, road, world, origin, true, strength, clearance);
+  CHECK(near_f(push.model[13], 0.032f) && near_f(strength, 1));
+  CHECK(near_f(push.edge_height[1], 0) && near_f(push.edge_height[5], 0.2f));
+  push.model[13] = 2;
+  carview::fit_contact_shadow(push, road, world, origin, true, strength, clearance);
+  CHECK(near_f(strength, 0));
+}
+
 void test_authored_night_lights_and_live_reflection_gain() {
   fh1::PgeoTile tile{};
   tile.kind = 6u;
@@ -556,6 +657,14 @@ void test_authored_night_lights_and_live_reflection_gain() {
   count = 0;
   carview::fill_showroom_world_point_lights(fixtures, identity, eye, 0.30f, 0.0f, pos, color, count);
   CHECK(count == 2 && near_f(color[0][0], 0.10f) && near_f(color[1][0], 3.25f));
+  const auto intensity = [&](float x) {
+    lamp.position[0] = x;
+    count = 0;
+    carview::fill_showroom_world_point_lights({&lamp, 1}, identity, eye, 1, 0, pos, color, count);
+    return count ? color[0][0] : 0.0f;
+  };
+  CHECK(near_f(intensity(50), 3.25f));
+  CHECK(near_f(intensity(64), 0) && near_f(intensity(65), 0));
   float tint[4]{};
   carview::compute_night_reflect_tint(1.0f, tint);
   CHECK(near_f(tint[0], 0.1032f) && near_f(tint[1], 0.1128f) && near_f(tint[2], 0.162f));
@@ -664,14 +773,17 @@ void test_ocean_horizon_fade_and_vfs_carlights() {
 }  // namespace
 
 int main() {
+  test_world_lod_coverage_between_recenters();
   test_pgeo_crowd_preserves_authored_spectators();
   test_pgeo_billboard_z_negation_and_filters();
   test_placed_lod_deduplicator_keeps_trunk_and_canopy();
+  test_indexed_world_matches_expanded_corners();
   test_render_source_foliage_flag_and_bark();
   test_render_source_road_emissive_and_far_materials();
   test_session_post_vignette_and_desaturate_guard();
   test_shadow_direction_uses_vehicle_rotation_and_falls_back_to_sun();
   test_vfs_factory_finish_uses_stock_selection_and_xml();
+  test_contact_shadow_receiver();
   test_authored_night_lights_and_live_reflection_gain();
   test_tod_post_sync_zone_fog_and_helpers();
   test_ocean_horizon_fade_and_vfs_carlights();

@@ -293,9 +293,9 @@
       "stage": "vertex",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 1672,
+      "spirv_bytes": 2700,
       "local_size": null,
-      "push_constant_bytes": 96,
+      "push_constant_bytes": 128,
       "spec_constants": [],
       "bindings": [
         {
@@ -312,7 +312,7 @@
       ],
       "uses_point_size": false,
       "uses_point_coord": false,
-      "uses_instance_index": false,
+      "uses_instance_index": true,
       "uses_frag_coord": false,
       "uses_bda": false,
       "uses_ray_query": false,
@@ -3531,7 +3531,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 217528,
+      "spirv_bytes": 224612,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -3874,7 +3874,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 224164,
+      "spirv_bytes": 231248,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -4118,7 +4118,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 112500,
+      "spirv_bytes": 112464,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -4273,7 +4273,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 106856,
+      "spirv_bytes": 106820,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [

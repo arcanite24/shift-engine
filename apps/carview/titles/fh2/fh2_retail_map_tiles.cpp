@@ -9,9 +9,32 @@
 #include "shift/core/string_utils.h"
 #include "titles/fh2/fh2_retail_ui_tiles.h"
 
-namespace carview::fh2ui {
+namespace carview {
+const MapTileLayer* Fh2RetailUiBridge::map_layer(bool high) const {
+  const auto matches = [high](const MapTileLayer& layer) { return (layer.columns * layer.rows > 1) == high; };
+  const auto it = std::ranges::find_if(full_profile.backgrounds, matches);
+  return it == full_profile.backgrounds.end() ? nullptr : &*it;
+}
+
+WorldMapBounds fh2_map_bounds() {
+  if (auto bridge = fh2ui::active_bridge()) {
+    fh2ui::ensure_map_profiles_loaded(*bridge, bridge->vfs);
+    if (const auto* layer = bridge->map_layer(true)) return layer->bounds();
+    if (const auto* layer = bridge->map_layer(false)) return layer->bounds();
+  }
+  return {0.0, 0.0, 0.0, 0.0};
+}
+
+bool fh2_map_world_to_uv(double wx, double wz, float& out_u, float& out_v) {
+  return world_to_map_uv(fh2_map_bounds(), wx, wz, out_u, out_v);
+}
+
+bool fh2_map_uv_to_world(float u, float v, double& out_wx, double& out_wz) {
+  return map_uv_to_world(fh2_map_bounds(), u, v, out_wx, out_wz);
+}
+
+namespace fh2ui {
 using shift::core::lower_ascii;
-// --- Horizon.zip Map Tile Cache, MapProfile XML & MapIconSheet -------------
 
 bool read_bridge_asset(Fh2RetailUiBridge& bridge, const shift::vfs::VirtualFileSystem* vfs, std::string_view rel_path,
                        std::vector<uint8_t>& out) {
@@ -29,10 +52,6 @@ bool read_bridge_asset(Fh2RetailUiBridge& bridge, const shift::vfs::VirtualFileS
     }
     return false;
   };
-  if (try_zip(bridge.horizon_zip)) return true;
-  if (try_zip(bridge.tex_zip)) return true;
-  if (try_zip(bridge.ui_zip)) return true;
-
   const shift::vfs::VirtualFileSystem* use_vfs = vfs ? vfs : bridge.vfs;
   if (use_vfs) {
     if (use_vfs->read_file(lo, out, nullptr) && !out.empty()) return true;
@@ -40,20 +59,7 @@ bool read_bridge_asset(Fh2RetailUiBridge& bridge, const shift::vfs::VirtualFileS
     if (use_vfs->read_file("media/ui/textures/" + lo, out, nullptr) && !out.empty()) return true;
     if (use_vfs->read_file("media/ui/textures/horizon/" + lo, out, nullptr) && !out.empty()) return true;
   }
-  return false;
-}
-
-bool decode_xds_into_tile(std::span<const uint8_t> raw, MapTileRgba& dst) {
-  fh1::XdsResult x = fh1::decode_xds(raw, /*base_only=*/true);
-  if (x.levels.empty() || x.levels[0].rgba.empty()) return false;
-  if (!x.header.gamma && x.header.format == 6u) {
-    fh1::convert_linear_premul_to_srgb_straight(x.levels[0]);
-  }
-  dst.w = x.levels[0].width;
-  dst.h = x.levels[0].height;
-  dst.rgba = std::move(x.levels[0].rgba);
-  dst.valid = (dst.w > 0u && dst.h > 0u);
-  return dst.valid;
+  return try_zip(bridge.horizon_zip) || try_zip(bridge.tex_zip) || try_zip(bridge.ui_zip);
 }
 
 void downsample_halving_to_limit(fh1::RgbaImage& img, uint32_t max_dim) {
@@ -152,170 +158,115 @@ std::array<float, 4> map_icon_cell_uv(const std::array<float, 4>& sheet_uv, int 
   };
 }
 
-void ensure_low_map_loaded(Fh2RetailUiBridge& bridge, const shift::vfs::VirtualFileSystem* vfs) {
-  if (bridge.low_map.attempted) return;
-  bridge.low_map.attempted = true;
-  std::vector<uint8_t> raw;
-  if (read_bridge_asset(bridge, vfs, "map/background/low-0-0.xds", raw)) {
-    (void)decode_xds_into_tile(raw, bridge.low_map);
-  }
+namespace {
+
+std::string map_tile_path(const MapTileLayer& layer, int row, int column) {
+  std::string path = lower_ascii(layer.texture);
+  std::ranges::replace(path, '\\', '/');
+  if (path.starts_with("horizon/")) path.erase(0, sizeof("horizon/") - 1);
+  if (const auto dot = path.find_last_of('.'); dot != std::string::npos) path.resize(dot);
+  return path + "-" + std::to_string(row) + "-" + std::to_string(column) + ".xds";
 }
 
-void detect_high_tile_order(Fh2RetailUiBridge& bridge) {
-  if (bridge.high_tile_order != 0 || !bridge.horizon_zip.is_open()) return;
-  // Probe an asymmetric (r=0, c=3) coordinate to tell high-{r}-{c}.xds from high-{c}-{r}.xds cleanly.
-  if (bridge.horizon_zip.has_member("map/background/high-0-3.xds")) {
-    bridge.high_tile_order = 1;
-  } else if (bridge.horizon_zip.has_member("map/background/high-3-0.xds")) {
-    bridge.high_tile_order = 2;
-  } else {
-    bridge.high_tile_order = 1;
-  }
-}
-
-void ensure_high_tile_loaded(Fh2RetailUiBridge& bridge, const shift::vfs::VirtualFileSystem* vfs, int r, int c) {
-  if (r < 0 || r >= Fh2RetailUiBridge::kHighRows || c < 0 || c >= Fh2RetailUiBridge::kHighCols) return;
-  MapTileRgba& tile = bridge.high_tiles[size_t(r * Fh2RetailUiBridge::kHighCols + c)];
+void load_map_tile(Fh2RetailUiBridge& bridge, const shift::vfs::VirtualFileSystem* vfs, const MapTileLayer& layer,
+                   int row, int col, uint32_t limit, MapTileRgba& tile) {
   if (tile.attempted) return;
   tile.attempted = true;
-  detect_high_tile_order(bridge);
-
-  const std::string rc_path = "map/background/high-" + std::to_string(r) + "-" + std::to_string(c) + ".xds";
-  const std::string cr_path = "map/background/high-" + std::to_string(c) + "-" + std::to_string(r) + ".xds";
-  const std::string& primary = (bridge.high_tile_order == 2) ? cr_path : rc_path;
-  const std::string& fallback = (bridge.high_tile_order == 2) ? rc_path : cr_path;
-
   std::vector<uint8_t> raw;
-  bool got = false;
-  if (bridge.horizon_zip.is_open()) {
-    if (bridge.horizon_zip.has_member(primary)) {
-      got = bridge.horizon_zip.read_member(primary, raw, nullptr);
-    } else if (bridge.horizon_zip.has_member(fallback)) {
-      got = bridge.horizon_zip.read_member(fallback, raw, nullptr);
-    }
+  if (!read_bridge_asset(bridge, vfs, map_tile_path(layer, row, col), raw)) return;
+  auto x = fh1::decode_xds(raw, /*base_only=*/true);
+  if (x.levels.empty() || x.levels[0].rgba.empty()) return;
+  auto& image = x.levels[0];
+  if (!x.header.gamma && x.header.format == 6u) fh1::convert_linear_premul_to_srgb_straight(image);
+  downsample_halving_to_limit(image, limit);
+  const auto& gamma = fh2_map_gamma_lut();
+  for (size_t i = 0; i < image.rgba.size(); i += 4) {
+    for (size_t ch = 0; ch < 3; ++ch) image.rgba[i + ch] = gamma[image.rgba[i + ch]];
+    image.rgba[i + 3] = 255;
   }
-  if (!got) {
-    got = read_bridge_asset(bridge, vfs, primary, raw) || read_bridge_asset(bridge, vfs, fallback, raw);
-  }
-  if (got && !raw.empty()) {
-    (void)decode_xds_into_tile(raw, tile);
-  }
+  tile = {image.width, image.height, std::move(image.rgba), true};
 }
 
-inline void sample_tile_bilinear(const MapTileRgba& tile, float fx, float fy, uint8_t out_rgb[3]) {
-  const float px = std::clamp(fx * float(tile.w) - 0.5f, 0.0f, float(tile.w - 1u));
-  const float py = std::clamp(fy * float(tile.h) - 0.5f, 0.0f, float(tile.h - 1u));
-  const uint32_t x0 = uint32_t(px);
-  const uint32_t y0 = uint32_t(py);
-  const uint32_t x1 = std::min(x0 + 1u, tile.w - 1u);
-  const uint32_t y1 = std::min(y0 + 1u, tile.h - 1u);
-  const float tx = px - float(x0);
-  const float ty = py - float(y0);
-  const float w00 = (1.0f - tx) * (1.0f - ty);
-  const float w10 = tx * (1.0f - ty);
-  const float w01 = (1.0f - tx) * ty;
-  const float w11 = tx * ty;
-  const uint8_t* p00 = &tile.rgba[(size_t(y0) * tile.w + x0) * 4u];
-  const uint8_t* p10 = &tile.rgba[(size_t(y0) * tile.w + x1) * 4u];
-  const uint8_t* p01 = &tile.rgba[(size_t(y1) * tile.w + x0) * 4u];
-  const uint8_t* p11 = &tile.rgba[(size_t(y1) * tile.w + x1) * 4u];
-  for (int ch = 0; ch < 3; ++ch) {
-    const float v = p00[ch] * w00 + p10[ch] * w10 + p01[ch] * w01 + p11[ch] * w11;
-    out_rgb[ch] = uint8_t(std::clamp(int(v + 0.5f), 0, 255));
-  }
+MapTileRgba& high_tile(Fh2RetailUiBridge& bridge, const shift::vfs::VirtualFileSystem* vfs, const MapTileLayer& layer,
+                       int row, int col) {
+  if (bridge.high_tiles.empty()) bridge.high_tiles.resize(size_t(layer.rows * layer.columns));
+  auto& tile = bridge.high_tiles[size_t(row * layer.columns + col)];
+  load_map_tile(bridge, vfs, layer, row, col, 512u, tile);
+  return tile;
 }
 
-bool sample_map_uv_rgb(const Fh2RetailUiBridge& bridge, float u, float v, uint8_t out_rgb[3]) {
-  const float cu = std::clamp(u, 0.0f, 0.99999f);
-  const float cv = std::clamp(v, 0.0f, 0.99999f);
-  const float gx = cu * float(Fh2RetailUiBridge::kHighCols);
-  const float gy = cv * float(Fh2RetailUiBridge::kHighRows);
-  const int c = std::clamp(int(gx), 0, Fh2RetailUiBridge::kHighCols - 1);
-  const int r = std::clamp(int(gy), 0, Fh2RetailUiBridge::kHighRows - 1);
-  const MapTileRgba& ht = bridge.high_tiles[size_t(r * Fh2RetailUiBridge::kHighCols + c)];
-  if (ht.valid) {
-    sample_tile_bilinear(ht, gx - float(c), gy - float(r), out_rgb);
-    return true;
+float tile_padding(const MapTileRgba& tile, bool right) {
+  if (tile.rgba.empty()) return 0.0f;
+  for (uint32_t i = 0; i < tile.w; ++i) {
+    const uint32_t x = right ? tile.w - 1 - i : i;
+    for (uint32_t y = 0; y < tile.h; ++y) {
+      const auto* pixel = &tile.rgba[(size_t(y) * tile.w + x) * 4];
+      if (pixel[0] || pixel[1] || pixel[2]) return float(i) / float(tile.w);
+    }
   }
-  if (bridge.low_map.valid) {
-    sample_tile_bilinear(bridge.low_map, cu, cv, out_rgb);
-    return true;
-  }
-  out_rgb[0] = 18;
-  out_rgb[1] = 32;
-  out_rgb[2] = 48;
-  return false;
+  return 1.0f;
 }
 
-bool update_map_viewport_composite(Fh2RetailUiBridge& bridge, const shift::vfs::VirtualFileSystem* vfs, float vis_u0,
-                                   float vis_v0, float vis_u1, float vis_v1, std::array<float, 4>& out_uv) {
-  ensure_low_map_loaded(bridge, vfs);
-  const int c0 =
-      std::clamp(int(std::floor(vis_u0 * float(Fh2RetailUiBridge::kHighCols))), 0, Fh2RetailUiBridge::kHighCols - 1);
-  const int c1 =
-      std::clamp(int(std::floor(vis_u1 * float(Fh2RetailUiBridge::kHighCols))), 0, Fh2RetailUiBridge::kHighCols - 1);
-  const int r0 =
-      std::clamp(int(std::floor(vis_v0 * float(Fh2RetailUiBridge::kHighRows))), 0, Fh2RetailUiBridge::kHighRows - 1);
-  const int r1 =
-      std::clamp(int(std::floor(vis_v1 * float(Fh2RetailUiBridge::kHighRows))), 0, Fh2RetailUiBridge::kHighRows - 1);
-  uint32_t loaded_mask = bridge.low_map.valid ? (1u << 16u) : 0u;
-  for (int r = r0; r <= r1; ++r) {
-    for (int c = c0; c <= c1; ++c) {
-      ensure_high_tile_loaded(bridge, vfs, r, c);
-      const size_t idx = size_t(r * Fh2RetailUiBridge::kHighCols + c);
-      if (bridge.high_tiles[idx].valid) loaded_mask |= (1u << uint32_t(idx));
+std::array<float, 4> map_content(Fh2RetailUiBridge& bridge) {
+  if (const auto* layer = bridge.map_layer(true)) {
+    // Outside tiles include black padding across all rows of the authored map.
+    std::array<float, 2> padding{1.0f, 1.0f};
+    for (int row = 0; row < layer->rows; ++row) {
+      padding[0] = std::min(padding[0], tile_padding(high_tile(bridge, bridge.vfs, *layer, row, 0), false));
+      padding[1] =
+          std::min(padding[1], tile_padding(high_tile(bridge, bridge.vfs, *layer, row, layer->columns - 1), true));
     }
+    const float left = padding[0] / float(layer->columns), right = padding[1] / float(layer->columns);
+    if (left + right < 1.0f) return {left, 0.0f, 1.0f - right, 1.0f};
   }
-  if (loaded_mask == 0u) return false;
+  return {0.0f, 0.0f, 1.0f, 1.0f};
+}
 
-  const bool same_view = bridge.viewport_valid && std::fabs(bridge.last_vis_u0 - vis_u0) < 1e-4f &&
-                         std::fabs(bridge.last_vis_v0 - vis_v0) < 1e-4f &&
-                         std::fabs(bridge.last_vis_u1 - vis_u1) < 1e-4f &&
-                         std::fabs(bridge.last_vis_v1 - vis_v1) < 1e-4f && bridge.last_loaded_mask == loaded_mask;
-  if (same_view && ui::atlas_find("fh2.map.viewport", out_uv)) {
-    return true;
-  }
-
-  constexpr uint32_t W = Fh2RetailUiBridge::kMapViewW;
-  constexpr uint32_t H = Fh2RetailUiBridge::kMapViewH;
-  bridge.viewport_rgba.resize(size_t(W) * size_t(H) * 4u);
-  const float du = (vis_u1 - vis_u0) / float(W);
-  const float dv = (vis_v1 - vis_v0) / float(H);
-
-  const auto& map_gamma = fh2_map_gamma_lut();
-  static constexpr float kTap[4][2] = {{-0.25f, -0.25f}, {0.25f, -0.25f}, {-0.25f, 0.25f}, {0.25f, 0.25f}};
-  for (uint32_t y = 0; y < H; ++y) {
-    const float v = vis_v0 + (float(y) + 0.5f) * dv;
-    uint8_t* row = &bridge.viewport_rgba[size_t(y) * size_t(W) * 4u];
-    for (uint32_t x = 0; x < W; ++x) {
-      const float u = vis_u0 + (float(x) + 0.5f) * du;
-      int acc[3] = {0, 0, 0};
-      for (const auto& t : kTap) {
-        uint8_t rgb[3];
-        (void)sample_map_uv_rgb(bridge, u + t[0] * du, v + t[1] * dv, rgb);
-        acc[0] += rgb[0];
-        acc[1] += rgb[1];
-        acc[2] += rgb[2];
-      }
-      uint8_t* dst = row + size_t(x) * 4u;
-      dst[0] = map_gamma[acc[0] >> 2];
-      dst[1] = map_gamma[acc[1] >> 2];
-      dst[2] = map_gamma[acc[2] >> 2];
-      dst[3] = 255u;
-    }
-  }
-
-  if (!ui::atlas_update("fh2.map.viewport", W, H, bridge.viewport_rgba, bridge.viewport_uv)) {
-    return false;
-  }
-  bridge.viewport_valid = true;
-  bridge.last_vis_u0 = vis_u0;
-  bridge.last_vis_v0 = vis_v0;
-  bridge.last_vis_u1 = vis_u1;
-  bridge.last_vis_v1 = vis_v1;
-  bridge.last_loaded_mask = loaded_mask;
-  out_uv = bridge.viewport_uv;
+bool draw_map_tile(ui::List& out, const MapTileRgba& tile, const std::string& key, const std::array<float, 4>& bounds,
+                   const std::array<float, 4>& viewport, float width, float height) {
+  const float u0 = std::max(bounds[0], viewport[0]), v0 = std::max(bounds[1], viewport[1]);
+  const float u1 = std::min(bounds[2], viewport[2]), v1 = std::min(bounds[3], viewport[3]);
+  if (tile.rgba.empty() || u1 <= u0 || v1 <= v0) return false;
+  std::array<float, 4> uv;
+  if (!ui::atlas_image(key, tile.w, tile.h, tile.rgba, uv, /*transient=*/true)) return false;
+  const auto [x0, y0] = map_uv_to_screen(viewport, u0, v0, width, height);
+  const auto [x1, y1] = map_uv_to_screen(viewport, u1, v1, width, height);
+  const auto u = [&](float p) { return std::lerp(uv[0], uv[2], (p - bounds[0]) / (bounds[2] - bounds[0])); };
+  const auto v = [&](float p) { return std::lerp(uv[1], uv[3], (p - bounds[1]) / (bounds[3] - bounds[1])); };
+  out.image(x0, y0, x1, y1, {u(u0), v(v0), u(u1), v(v1)}, ui::rgba(255, 255, 255, 255));
   return true;
 }
 
-}  // namespace carview::fh2ui
+}  // namespace
+
+bool draw_fh2_map_background(ui::List& out, Fh2RetailUiBridge& bridge, const shift::vfs::VirtualFileSystem* vfs,
+                             const std::array<float, 4>& viewport, float width, float height) {
+  if (const auto* low = bridge.map_layer(false)) load_map_tile(bridge, vfs, *low, 0, 0, 1024u, bridge.low_map);
+  bool drawn = draw_map_tile(out, bridge.low_map, "fh2.map.low", {0.0f, 0.0f, 1.0f, 1.0f}, viewport, width, height);
+  if (const auto* layer = bridge.map_layer(true)) {
+    const auto index = [](float uv, int span) { return std::clamp(int(uv * float(span)), 0, span - 1); };
+    for (int r = index(viewport[1], layer->rows); r <= index(viewport[3], layer->rows); ++r) {
+      for (int c = index(viewport[0], layer->columns); c <= index(viewport[2], layer->columns); ++c) {
+        const std::array bounds{float(c) / layer->columns, float(r) / layer->rows, float(c + 1) / layer->columns,
+                                float(r + 1) / layer->rows};
+        const auto& tile = high_tile(bridge, vfs, *layer, r, c);
+        const auto key = "fh2.map.tile." + std::to_string(r * layer->columns + c);
+        drawn |= draw_map_tile(out, tile, key, bounds, viewport, width, height);
+      }
+    }
+  }
+  return drawn;
+}
+
+}  // namespace fh2ui
+
+std::array<float, 4> fh2_map_content_uv() {
+  if (const auto bridge = fh2ui::active_bridge()) {
+    fh2ui::ensure_map_profiles_loaded(*bridge, bridge->vfs);
+    if (!bridge->map_content_uv) bridge->map_content_uv = fh2ui::map_content(*bridge);
+    return *bridge->map_content_uv;
+  }
+  return {0.0f, 0.0f, 1.0f, 1.0f};
+}
+
+}  // namespace carview

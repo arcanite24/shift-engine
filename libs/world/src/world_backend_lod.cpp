@@ -186,7 +186,7 @@ bool pvs_object_allows_main_view(const fh1::PvsObject& obj) {
 }
 
 bool pvs_placement_visible_main(const fh1::PvsObjectTable& pvs_table, uint32_t obj_id, const fh1data::PvszPlacement& pl,
-                                const std::array<double, 3>& focus_game) {
+                                const std::array<double, 3>& focus_game, double travel_m) {
   if (obj_id >= pvs_table.objects.size()) return false;
   const fh1::PvsObject& obj = pvs_table.objects[obj_id];
   if (obj.member == 0u) return false;
@@ -205,7 +205,12 @@ bool pvs_placement_visible_main(const fh1::PvsObjectTable& pvs_table, uint32_t o
           pvs_table.model_obbs[obb_idx].values.begin(), pvs_table.model_obbs[obb_idx].values.end(),
           [](float v) { return std::isfinite(v); })) {
     const PvsObb obb = PvsObb::from_model_obb(pvs_table.model_obbs[obb_idx]).transformed_by_placement(pl);
-    return PvsEvaluator::evaluate_lod_tiers(flags, obb.closest_distance_sq_game(focus_game), d, PvsViewKind::kMain);
+    const double distance_sq = obb.closest_distance_sq_game(focus_game);
+    if (PvsEvaluator::evaluate_lod_tiers(flags, distance_sq, d)) return true;
+    // A streamed snapshot outlives its focus point. Keep near world geometry reachable before recentering.
+    if (!pl.is_world_space() || travel_m <= 0.0 || !(flags & pvs_flags::kLod0)) return false;
+    const double nearest = std::max(0.0, std::sqrt(distance_sq) - travel_m);
+    return PvsEvaluator::evaluate_lod_tiers(flags, nearest * nearest, d);
   }
   if (!pl.is_world_space()) {
     const double dx = focus_game[0] - static_cast<double>(pl.position[0]);

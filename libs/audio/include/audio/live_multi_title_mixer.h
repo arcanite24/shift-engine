@@ -22,6 +22,7 @@
 
 #include "audio/multi_title_audio.h"
 #include "audio/rt.h"
+#include "audio/snapshots.h"
 
 namespace audio {
 
@@ -130,6 +131,14 @@ class LiveMultiTitleMixer {
   // Configures per-title acoustic calibration and output sample rate.
   // Safe to call before starting audio or live while rendering.
   void configure(const AudioTitleProfile& profile, int sample_rate = 48000);
+  // Load once before the device starts. Keep UI/music separate from the frozen driving bed.
+  void configure_pause_mix(const MixSnapshotDef* paused) {
+    vehicle_pause_.configure(paused, Category::kFocusCar, 0.0f);
+    effects_pause_.configure(paused, Category::kTire, 0.0f);
+    music_pause_.configure(paused, Category::kGameMusic, 1.0f);
+    set_gameplay_paused(false);
+  }
+  void set_gameplay_paused(bool paused) { gameplay_paused_.store(paused, std::memory_order_relaxed); }
   void set_fev_version(uint32_t fev_version);
   uint32_t fev_version() const;
   int sample_rate() const;
@@ -185,6 +194,30 @@ class LiveMultiTitleMixer {
   LiveMixerStats stats() const;
 
  private:
+  // Only the callback advances these ramps. User gain settings survive pause and resume.
+  struct PauseGain {
+    float target, fade_in = 0.0f, fade_out = 0.0f;
+    float gain = 1.0f;
+    void configure(const MixSnapshotDef* paused, Category category, float fallback) {
+      const auto entry = paused ? paused->categories[static_cast<size_t>(category)] : SnapshotEntry{};
+      target = entry.active ? entry.dest_volume : fallback;
+      fade_in = entry.fade_time;
+      fade_out = entry.return_fade_time;
+      gain = 1.0f;
+    }
+    float advance(bool paused, float dt) {
+      const float end = paused ? target : 1.0f;
+      const float duration = paused ? fade_in : fade_out;
+      if (gain == end || duration <= 0.0f) return gain = end;
+      const float step = dt * (1.0f - target) / duration;
+      gain += paused ? -step : step;
+      if (gain < target || gain > 1.0f) gain = end;
+      return gain;
+    }
+  };
+  PauseGain vehicle_pause_{0.0f}, effects_pause_{0.0f}, music_pause_{1.0f};
+  std::atomic<bool> gameplay_paused_{false};
+
   struct ProfileParams {
     int sample_rate = 48000;
     uint32_t fev_version = kFevVersionFh2;

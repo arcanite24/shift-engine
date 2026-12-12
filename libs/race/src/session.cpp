@@ -29,7 +29,7 @@ size_t pack_steering_target(std::span<const AiLinePoint> line, size_t from, bool
   for (size_t count = 1; count < line.size() && remaining > 0.0; ++count) {
     if (!closed && from + 1u == line.size()) break;
     const size_t next = (from + 1u) % line.size();
-    remaining -= std::hypot(line[next].x - line[from].x, line[next].z - line[from].z);
+    remaining -= std::hypot(line[next].race_x() - line[from].race_x(), line[next].race_z() - line[from].race_z());
     from = next;
   }
   return from;
@@ -199,8 +199,7 @@ void apply_hand_of_god(const HandOfGodReset& h, Session::Options& o) {
 // points stand in for the route's waypoints, the speed is the forward
 // speed (the original's is horizontal), and the original's upside-down
 // rule also needs at most two wheels on something (not modelled).
-const char* Session::step_ai_rules(Car& c, const CarSample& q, double dt, const AiResetRules& r) {
-  Car::AiTimers& a = c.ai;
+const char* Session::step_ai_rules(AiResetTimers& a, const CarSample& q, double dt, const AiResetRules& r) {
   if (a.near_set && std::hypot(q.x1 - a.near_x, q.z1 - a.near_z) > r.cancel_moved_m) a = {};
   const double speed = std::fabs(q.speed);
   if (q.waypoint >= 0) {
@@ -317,7 +316,7 @@ void Session::step(double dt, std::span<const CarSample> s) {
         if (t > 0.0) min_rem = std::min(min_rem, std::max(0.0, limit - t));
       };
       if (by_ai_rules) {
-        c.reason = step_ai_rules(c, q, dt, *o_.ai_rules);
+        c.reason = step_ai_rules(c.ai, q, dt, *o_.ai_rules);
         const AiResetRules& r = *o_.ai_rules;
         if (c.ai.waypoint_tier >= 0)
           left(c.ai.waypoint_t, r.stuck_waypoints[size_t(c.ai.waypoint_tier)].min_time);

@@ -432,12 +432,15 @@ void sample_fh2_nav_forward_chain(const traffic::Roads* roads, const drive::Vec3
   }
 }
 
-void build_fh2_checkpoints(
-    const drive::Vehicle& player, const world::ICollisionWorld& col, const race::IRacingLineProvider* racing_line,
-    const shift::games::fh2::Fh2OpenWorldSession* fh2_session, bool active_event_mode, std::string_view mode_lo,
-    bool has_map_waypoint, const std::array<double, 3>& map_waypoint_pos, float time_sec,
-    std::vector<CheckpointArchGpuPose>& out_checkpoints, std::vector<world::ParticleSprite>& alpha_sprites,
-    std::vector<world::ParticleSprite>& add_sprites, const CheckpointArchGpuPose* extra_finish_arch) {
+void build_fh2_checkpoints(const drive::Vehicle& player, const world::ICollisionWorld& col,
+                           const race::IRacingLineProvider* racing_line, const race::RaceDirector& director,
+                           const shift::games::fh2::Fh2OpenWorldSession* fh2_session, bool active_event_mode,
+                           std::string_view mode_lo, bool has_map_waypoint,
+                           const std::array<double, 3>& map_waypoint_pos, float time_sec,
+                           std::vector<CheckpointArchGpuPose>& out_checkpoints,
+                           std::vector<world::ParticleSprite>& alpha_sprites,
+                           std::vector<world::ParticleSprite>& add_sprites,
+                           const CheckpointArchGpuPose* extra_finish_arch) {
   out_checkpoints.clear();
 
   const drive::Vec3 ppos = player.position();
@@ -461,6 +464,25 @@ void build_fh2_checkpoints(
       (mode_lo == "showcase") ? std::array<float, 3>{0.10f, 0.80f, 1.00f}
                               : ((mode_lo == "bucketlist") ? std::array<float, 3>{1.00f, 0.72f, 0.12f}
                                                            : std::array<float, 3>{1.00f, 0.38f, 0.06f});
+
+  if (active_event_mode && fh2_session && fh2_session->championship().is_active() && racing_line) {
+    const auto* racer = director.racer(0);
+    if (!racer || racer->finished) return;
+    const auto& gates = director.checkpoint_gates();
+    for (size_t i = racer->next_checkpoint_index; i < gates.size() && out_checkpoints.size() < 3; ++i) {
+      const auto& gate = gates[i];
+      CheckpointArchGpuPose arch{};
+      arch.center = {float(gate.x), sample_ground_y(col, gate.x, gate.z, gate.y), float(gate.z)};
+      arch.heading_rad = float(std::atan2(gate.dir_x, gate.dir_z));
+      arch.width_m = float(2.0 * gate.half_width_m);
+      arch.is_finish = gate.is_finish;
+      arch.accent_rgb = gate.is_finish ? std::array<float, 3>{1.00f, 0.82f, 0.14f} : event_accent;
+      out_checkpoints.push_back(arch);
+    }
+    append_fh2_checkpoint_smoke_flares(out_checkpoints, col, {float(ppos.x), float(ppos.y), float(ppos.z)}, time_sec,
+                                       alpha_sprites, add_sprites);
+    return;
+  }
 
   if (active_event_mode && racing_line &&
       build_event_line_checkpoints(ppos, pfx, pfz, col, *racing_line, mode_lo, event_accent, time_sec, out_checkpoints,

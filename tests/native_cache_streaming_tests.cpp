@@ -3,6 +3,8 @@
 //   2. NativeCache (SHNC0001) typed codecs, fingerprint invalidation, checksum rejection, LRU budget trim, AsyncNativeCacheWriter
 //   3. 128 m fixed-grid CellGridStreamer incremental entering/leaving deltas, hysteresis, deferred retirement, cache-warm reload
 //   4. CarAssetPool refcounted GPU handle deduplication and weak-handle cleanup
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -19,7 +21,9 @@
 
 #include "drive/mesh_ground.h"
 #include "fh1data/native_cache.h"
+#include "shift/vfs/range_read_probe.h"
 #include "world/cell_streamer.h"
+#include "world/mesh_collision_world.h"
 
 namespace {
 
@@ -66,6 +70,53 @@ std::unique_ptr<drive::MeshGround> make_test_terrain(float origin_x, float origi
     }
   }
   return std::make_unique<drive::MeshGround>(std::move(pos), std::move(grip), std::move(surf));
+}
+
+bool test_route_collision_cells() {
+  ft360::ColIndex index{};
+  index.width = 50;
+  index.height = 5;
+  index.cell_size = 80;
+  index.x0 = -400;
+  index.z0 = -160;
+  for (uint32_t cell = 0; cell < index.width * index.height; ++cell) index.records.push_back({0, 700 + cell, cell, 0});
+  const std::array<drive::Vec3, 3> course{{{-370, 1, 10}, {3520, 2, 10}, {-370, 1, 10}}};
+  const auto records = world::route_collision_records(index, course);
+  CHECK(records.size() == 150, "corridor should be continuous beyond the local tile cap, with no duplicate laps");
+  for (size_t i = 0; i < records.size(); ++i) {
+    CHECK(records[i].cell == 50 + i && records[i].tile == 750 + i, "wrong lattice cell or FIZ identity");
+  }
+  const std::array<drive::Vec3, 1> corner{{{-399, 2, -159}}};
+  CHECK(world::route_collision_records(index, corner).size() == 4, "grid edge must not wrap");
+  const std::array<drive::Vec3, 1> invalid{{{std::numeric_limits<double>::quiet_NaN(), 1, 0}}};
+  CHECK(world::route_collision_records(index, invalid).empty(), "invalid position must not select arbitrary cells");
+  CHECK(world::route_collision_records(index, {}).empty(), "empty course cannot pin terrain");
+  return true;
+}
+
+bool test_resident_route_ground() {
+  world::MeshCollisionWorld collision;
+  collision.set_ground(make_test_terrain(0, 0));
+  const auto* ground = collision.ground();
+  double y = 0;
+  CHECK(ground && !collision.sample_height(2020, 20, y), "distant course should start outside player collision");
+  collision.set_route_ground(make_test_terrain(2000, 0));
+  CHECK(ground == collision.ground(), "pinning must preserve live field ground pointer");
+  CHECK(collision.sample_height(2020, 20, y), "distant vehicle has no ground");
+  std::array<drive::SphereQuery, 33> spheres{};
+  for (auto& q : spheres) q = {{2020, y + 0.1, 20}, 0.5};
+  std::array<drive::SphereHit, 33> hits{};
+  ground->sphere_contacts({2020, y + 2, 20}, spheres.data(), int(spheres.size()), hits.data());
+  for (auto& hit : hits) CHECK(hit.depth > 0.3, "distant body sphere missed the course");
+  collision.set_ground(make_test_terrain(-2000, 0));
+  CHECK(ground == collision.ground(), "recenter must preserve live field ground pointer");
+  drive::Hit ray{};
+  CHECK(ground->raycast({2020, y + 1, 20}, {0, -1, 0}, 2, ray), "course dropped by player recenter");
+  CHECK(ground->raycast({-1980, 100, 20}, {0, -1, 0}, 200, ray), "off-course player window dropped");
+  collision.set_route_ground(nullptr);
+  CHECK(ground == collision.ground() && !collision.sample_height(2020, 20, y), "stale race surface after unpin");
+  CHECK(collision.sample_height(-1980, 20, y), "unpin dropped local player window");
+  return true;
 }
 
 bool test_mesh_ground_bvh4_serialization() {
@@ -409,6 +460,36 @@ bool test_cell_streamer_and_car_pool(const std::filesystem::path& tmp_root) {
   return true;
 }
 
+bool test_stream_read_accounting() {
+  shift::vfs::VirtualFileSystem vfs;
+  auto source = std::make_shared<shift::vfs::MemoryMount>();
+  source->add_text("track.bin", "abcdef");
+  vfs.mount(source, shift::vfs::MountLayer::kBaseDisc);
+  shift::vfs::RangeReadStats outer, nested;
+  std::vector<uint8_t> bytes;
+  {
+    shift::vfs::RangeReadProbe scope(&outer);
+    CHECK(vfs.read_file_range("track.bin", 2, 3, bytes, nullptr), "traced read failed");
+    CHECK(bytes.size() == 3 && bytes.front() == 'c', "read changed by probe");
+    {
+      shift::vfs::RangeReadProbe child(&nested);
+      CHECK(!vfs.read_file_range("track.bin", 5, 2, bytes, nullptr), "invalid range succeeded");
+    }
+    bool read_ok = false;
+    std::thread unrelated([&vfs, &read_ok] {
+      std::vector<uint8_t> data;
+      read_ok = vfs.read_file_range("track.bin", 0, 6, data, nullptr);
+    });
+    unrelated.join();
+    CHECK(read_ok && vfs.read_file_range("track.bin", 0, 1, bytes, nullptr), "parallel or resumed read failed");
+  }
+  CHECK(vfs.read_file_range("track.bin", 1, 2, bytes, nullptr), "untraced read failed");
+  CHECK(outer.reads == 2 && outer.bytes == 4, "worker or scope isolation failed");
+  CHECK(nested.reads == 1 && nested.bytes == 0, "failed read charged payload bytes");
+  CHECK(outer.longest_ms <= outer.elapsed_ms && outer.longest_ms >= 0, "inconsistent durations");
+  return true;
+}
+
 }  // namespace
 
 int main() {
@@ -417,6 +498,7 @@ int main() {
   std::error_code ec;
   std::filesystem::remove_all(tmp_root, ec);
 
+  if (!test_stream_read_accounting() || !test_route_collision_cells() || !test_resident_route_ground()) return 1;
   const bool ok = test_mesh_ground_bvh4_serialization() &&
                   test_native_cache(tmp_root) &&
                   test_cell_streamer_and_car_pool(tmp_root);

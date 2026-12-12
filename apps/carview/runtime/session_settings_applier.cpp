@@ -3,7 +3,6 @@
 #include <SDL3/SDL.h>
 
 #include <algorithm>
-#include <array>
 #include <cmath>
 #include <cstdio>
 
@@ -14,6 +13,7 @@
 #include "runtime/camera_rig.h"
 #include "runtime/control_mapper.h"
 #include "runtime/driving_assists.h"
+#include "runtime/opponent_difficulty.h"
 #include "runtime/replay_rewind.h"
 #include "screens/shell_host.h"
 #include "settings.h"
@@ -38,11 +38,6 @@ DriveCameraMode map_camera_mode(int cam_mode) {
     default:
       return DriveCameraMode::kChase;
   }
-}
-
-uint8_t map_difficulty_tier(int difficulty) {
-  static constexpr std::array<uint8_t, 5> kTiers = {1u, 3u, 4u, 6u, 7u};
-  return kTiers[static_cast<size_t>(std::clamp(difficulty, 0, 4))];
 }
 
 float draw_distance_multiplier(modern::LodQuality q) {

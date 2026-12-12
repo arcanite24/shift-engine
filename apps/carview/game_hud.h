@@ -336,7 +336,7 @@ struct RaceHudRow {
   double gap = -1;   // s behind the leader while racing (-1: the leader)
   std::string car, car_class;
   int pi = -1;
-  double best_lap = -1;
+  double best_lap = -1, progress_01 = -1;
 };
 
 struct RaceHud {

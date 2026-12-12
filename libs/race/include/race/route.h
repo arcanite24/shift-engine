@@ -22,7 +22,9 @@ struct RouteTransform {
   double fx = 0, fz = 1;  // horizontal facing
   std::optional<double> width;
   std::string tag;
-  double fy = 0;          // vertical facing component
+  double fy = 0;  // vertical facing component
+  bool is_checkpoint = false;
+  bool use_road_width = true;
 };
 
 // A vertical plane (x, z) with its horizontal unit normal: a gate crossed

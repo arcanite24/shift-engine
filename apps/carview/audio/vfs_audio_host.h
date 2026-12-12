@@ -118,6 +118,7 @@ class VfsAudioHost {
 
   void set_fmv_audio(FmvAudioFn fn, void* ctx);
   void set_gameplay_audio_suppressed(bool suppressed);
+  std::string_view mixer_snapshots() const { return mixer_snapshots_; }
   void set_external_renderer(ExternalRenderFn fn, void* ctx);
   void set_pcm_tap(PcmTapFn fn, void* ctx);
   // Call after disabling the PCM tap.
@@ -167,6 +168,7 @@ class VfsAudioHost {
   audio::MultiTitleVoDirector vo_director_;
 
   const shift::vfs::VirtualFileSystem* vfs_ = nullptr;
+  std::string mixer_snapshots_;
   SDL_AudioStream* stream_ = nullptr;
   bool sdl_audio_inited_by_us_ = false;
   bool device_active_ = false;

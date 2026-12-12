@@ -77,6 +77,16 @@ bool texture_has_cutout_alpha(const bake::Texture& tex) {
   return false;
 }
 
+size_t hash_world_vertex(const WorldVertex& v) {
+  // Mix all attributes, including UV seams on coincident world vertices.
+  static_assert(sizeof(WorldVertex) % sizeof(uint64_t) == 0);
+  uint64_t words[sizeof(WorldVertex) / sizeof(uint64_t)];
+  std::memcpy(words, &v, sizeof(v));
+  uint64_t hash = 0;
+  for (uint64_t word : words) hash = (hash ^ word) * 0x9e3779b97f4a7c15ull;
+  return size_t(hash ^ (hash >> 32));
+}
+
 // The textured world: one vertex per corner, one draw per material, the
 // the sky dome first, then opaque materials, then the cut-outs, then the
 // blended ones.
@@ -140,99 +150,16 @@ WorldGeometry build_textured_world(const WorldTriangles& world,
 #endif
   if (const char* e = std::getenv("SHIFT_WORLD_CELL")) std::sscanf(e, "%f %f", &near_cell, &far_cell);
   near_cell = std::max(near_cell, 1.0f), far_cell = std::max(far_cell, 1.0f);
-  // Within a draw, corners with the same attributes share one vertex, so
-  // the post-transform cache can reuse it (SHIFT_WORLD_SHARE=0: one per
-  // corner, for comparison). Flat generation-tagged open-addressed hash table
-  // eliminates >1M heap node allocations per gather.
-  struct VertexKey {
-    WorldVertex v;
-    bool operator==(const VertexKey& o) const { return std::memcmp(&v, &o.v, sizeof v) == 0; }
-  };
-  static auto hash_vertex = [](const WorldVertex& v) -> uint64_t {
-    const auto* p = reinterpret_cast<const uint8_t*>(&v);
-    uint64_t h = 0x9e3779b97f4a7c15ull;
-    size_t i = 0;
-    for (; i + 8 <= sizeof(WorldVertex); i += 8) {
-      uint64_t x = 0;
-      std::memcpy(&x, p + i, 8);
-      x ^= x >> 30;
-      x *= 0xbf58476d1ce4e5b9ull;
-      x ^= x >> 27;
-      x *= 0x94d049bb133111ebull;
-      h ^= x + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2);
-    }
-    if (i < sizeof(WorldVertex)) {
-      uint64_t tail = 0;
-      std::memcpy(&tail, p + i, sizeof(WorldVertex) - i);
-      tail ^= tail >> 30;
-      tail *= 0xbf58476d1ce4e5b9ull;
-      h ^= tail + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2);
-    }
-    return h;
-  };
-  struct FlatVertexMap {
-    struct Entry {
-      WorldVertex key{};
-      uint32_t value = 0;
-      uint32_t gen = 0;
-    };
-    std::vector<Entry> table;
-    uint32_t cur_gen = 1;
-    size_t count = 0;
-
-    void reset(size_t expected_verts) {
-      size_t cap = 64;
-      const size_t need = std::max<size_t>(32, expected_verts * 2);
-      while (cap < need) cap <<= 1;
-      if (table.size() < cap) {
-        table.assign(cap, Entry{});
-        cur_gen = 1;
-      } else {
-        if (++cur_gen == 0u) {
-          for (auto& e : table) e.gen = 0;
-          cur_gen = 1;
-        }
-      }
-      count = 0;
-    }
-
-    void grow() {
-      std::vector<Entry> old = std::move(table);
-      const uint32_t old_gen = cur_gen;
-      table.assign(std::max<size_t>(64, old.size() * 2), Entry{});
-      cur_gen = 1;
-      const size_t mask = table.size() - 1;
-      for (const auto& e : old) {
-        if (e.gen != old_gen) continue;
-        size_t slot = size_t(hash_vertex(e.key)) & mask;
-        while (table[slot].gen == cur_gen) slot = (slot + 1) & mask;
-        table[slot] = {e.key, e.value, cur_gen};
-      }
-    }
-
-    std::pair<uint32_t, bool> insert_or_get(const WorldVertex& v, uint32_t next_idx) {
-      if ((count + 1) * 10 >= table.size() * 7) grow();
-      const size_t mask = table.size() - 1;
-      size_t slot = size_t(hash_vertex(v)) & mask;
-      for (;;) {
-        Entry& e = table[slot];
-        if (e.gen != cur_gen) {
-          e.key = v;
-          e.value = next_idx;
-          e.gen = cur_gen;
-          ++count;
-          return {next_idx, true};
-        }
-        if (std::memcmp(&e.key, &v, sizeof(WorldVertex)) == 0) {
-          return {e.value, false};
-        }
-        slot = (slot + 1) & mask;
-      }
-    }
-  };
-  FlatVertexMap shared;
+  // Draws append vertices monotonically after the sky. A previous draw's indices are
+  // smaller than first_vertex, so both lookup tables can be reused without clearing.
   const char* share_env = std::getenv("SHIFT_WORLD_SHARE");
   const bool share = !(share_env && *share_env == '0');
+  const bool indexed = !world.corner_indices.empty();
+  const auto vertex_at = [&world, indexed](size_t corner) {
+    return indexed ? size_t(world.corner_indices[corner]) : corner;
+  };
+  std::vector<uint32_t> packed_index(indexed && share ? world.positions.size() : 0);
+  std::vector<uint32_t> slots;
   // Cache cutout-alpha status per texture record on the owning Showroom (or per-call
   // local cache when invoked standalone) so distant-tree billboards whose model_textures[0]
   // is an opaque bark/rock texture (0% transparent texels) are never emitted as solid cards
@@ -297,7 +224,7 @@ WorldGeometry build_textured_world(const WorldTriangles& world,
 #endif
     cells.clear();
     for (uint32_t t : by_material[m]) {
-      const auto& p = world.positions[size_t(t) * 3];
+      const auto& p = world.positions[vertex_at(size_t(t) * 3)];
       // Bucket in world-absolute coordinates so regathers never shift cell boundaries and
       // invalidate static mountain/building d.key hashes across 120 m streaming steps.
       // On Android, coalesce distant (>180 m) tree billboards into 256 m cells (4x fewer
@@ -329,7 +256,12 @@ WorldGeometry build_textured_world(const WorldTriangles& world,
     for (int i = 0; i < 3; ++i) d.box_min[i] = 1e30f, d.box_max[i] = -1e30f;
     float reach = 0;
     float draw_prop_reach = 0;
-    shared.reset((last - first) * 3);
+    const uint32_t first_vertex = uint32_t(out.textured_vertices.size());
+    if (share) {
+      size_t cap = 64;
+      while (cap < (last - first) * 6) cap <<= 1;
+      if (slots.size() < cap) slots.resize(cap);
+    }
     // LED displays (anim_flag 2 countdown, 3 flipbook) are unlit and their
     // normals point into the gantry, so turning their faces toward the normals
     // (or keeping the file's order) left the FR16 panels back-facing and
@@ -372,23 +304,24 @@ WorldGeometry build_textured_world(const WorldTriangles& world,
       } else {
         have_cur_prop = false;
       }
-      int corners[3] = {0, 1, 2};
+      const size_t base = size_t(t) * 3;
+      const size_t c0 = vertex_at(base), c1 = vertex_at(base + 1), c2 = vertex_at(base + 2);
+      size_t corners[3] = {c0, c1, c2};
       if (led_panel) {
-        corners[1] = 2;
-        corners[2] = 1;
+        corners[1] = c2;
+        corners[2] = c1;
       } else if (normalize_ccw) {
-        const size_t c0 = size_t(t) * 3;
         const auto& p0 = world.positions[c0];
-        const auto& p1 = world.positions[c0 + 1];
-        const auto& p2 = world.positions[c0 + 2];
+        const auto& p1 = world.positions[c1];
+        const auto& p2 = world.positions[c2];
         const float e1[3] = {p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]};
         const float e2[3] = {p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]};
         const float g_x = e1[1] * e2[2] - e1[2] * e2[1];
         const float g_y = e1[2] * e2[0] - e1[0] * e2[2];
         const float g_z = e1[0] * e2[1] - e1[1] * e2[0];
-        const float nx = world.normals[c0][0] + world.normals[c0 + 1][0] + world.normals[c0 + 2][0];
-        const float ny = world.normals[c0][1] + world.normals[c0 + 1][1] + world.normals[c0 + 2][1];
-        const float nz = world.normals[c0][2] + world.normals[c0 + 1][2] + world.normals[c0 + 2][2];
+        const float nx = world.normals[c0][0] + world.normals[c1][0] + world.normals[c2][0];
+        const float ny = world.normals[c0][1] + world.normals[c1][1] + world.normals[c2][1];
+        const float nz = world.normals[c0][2] + world.normals[c1][2] + world.normals[c2][2];
         // Preserve authored winding when vertex normals cancel out across a sharp
         // overhang, while orienting normal-less terrain/far hill faces upward so
         // backface culling never punches transparent holes out of hillsides.
@@ -398,8 +331,8 @@ WorldGeometry build_textured_world(const WorldTriangles& world,
                                    g == uint8_t(world::Surface::kRoad);
         const bool flip_ground_no_n = !have_n && is_ground_tri && g_y < -1e-4f;
         if (flip_for_n || flip_ground_no_n) {
-          corners[1] = 2;
-          corners[2] = 1;
+          corners[1] = c2;
+          corners[2] = c1;
         }
       }
       // Precompute exact geometric face normal on CPU for zero-normal meshes (stride-16 foliage,
@@ -407,15 +340,14 @@ WorldGeometry build_textured_world(const WorldTriangles& world,
       float flat_n[3] = {0.0f, 0.0f, 0.0f};
       bool need_flat_n = false;
       if (!billboard) {
-        const size_t c0 = size_t(t) * 3;
         auto nlen2 = [&](size_t idx) {
           const auto& nn = world.normals[idx];
           return nn[0] * nn[0] + nn[1] * nn[1] + nn[2] * nn[2];
         };
-        if (nlen2(c0) <= 1e-4f || nlen2(c0 + 1) <= 1e-4f || nlen2(c0 + 2) <= 1e-4f) {
-          const auto& p0 = world.positions[c0 + size_t(corners[0])];
-          const auto& p1 = world.positions[c0 + size_t(corners[1])];
-          const auto& p2 = world.positions[c0 + size_t(corners[2])];
+        if (nlen2(c0) <= 1e-4f || nlen2(c1) <= 1e-4f || nlen2(c2) <= 1e-4f) {
+          const auto& p0 = world.positions[corners[0]];
+          const auto& p1 = world.positions[corners[1]];
+          const auto& p2 = world.positions[corners[2]];
           const float e1[3] = {p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]};
           const float e2[3] = {p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]};
           const float gx = e1[1] * e2[2] - e1[2] * e2[1];
@@ -430,10 +362,15 @@ WorldGeometry build_textured_world(const WorldTriangles& world,
           }
         }
       }
-      for (int k : corners) {
-        const size_t c = size_t(t) * 3 + size_t(k);
-        VertexKey key{};
-        WorldVertex& v = key.v;
+      // Flat normals and billboard centres can differ per triangle. Prop spans
+      // also need bounds per instance even when their packed vertices match.
+      const bool reuse = indexed && share && !need_flat_n && !is_prop_tri && !(billboard && fade_class);
+      for (size_t c : corners) {
+        if (reuse && packed_index[c] >= first_vertex) {
+          out.indices.push_back(packed_index[c]);
+          continue;
+        }
+        WorldVertex v{};
         for (int i = 0; i < 3; ++i) v.position[i] = world.positions[c][size_t(i)];
         const auto& wn_src = world.normals[c];
         const bool corner_zero_n =
@@ -481,9 +418,17 @@ WorldGeometry build_textured_world(const WorldTriangles& world,
           out.textured_vertices.push_back(v);
           continue;
         }
-        const auto [v_idx, added] = shared.insert_or_get(v, uint32_t(out.textured_vertices.size()));
-        if (added) out.textured_vertices.push_back(v);
-        out.indices.push_back(v_idx);
+        // Distinct source indices can still have identical packed attributes.
+        // Keep the first match in draw order, checking bytes for every hash collision.
+        size_t slot = hash_world_vertex(v) & (slots.size() - 1);
+        while (slots[slot] >= first_vertex && std::memcmp(&out.textured_vertices[slots[slot]], &v, sizeof(v)) != 0)
+          slot = (slot + 1) & (slots.size() - 1);
+        if (slots[slot] < first_vertex) {
+          slots[slot] = uint32_t(out.textured_vertices.size());
+          out.textured_vertices.push_back(v);
+        }
+        if (reuse) packed_index[c] = slots[slot];
+        out.indices.push_back(slots[slot]);
       }
       ++out.triangles;
     }

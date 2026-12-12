@@ -26,6 +26,7 @@ class Roads;
 }  // namespace traffic
 
 namespace carview {
+struct MapRevealPlayback;
 
 struct RadioHudMetadata;
 
@@ -62,11 +63,23 @@ struct Fh2RetailMinimapCar {
   uint32_t color = 0;
 };
 
+struct Fh2RetailMapPoi {
+  double x = 0.0;
+  double z = 0.0;
+  uint8_t kind = 0;
+  bool completed = false;
+  std::string label;
+  int route_id = 0;
+  int hub_index = -1;
+  int reveal_event_id = 0;
+  double altitude = 0.0;
+  std::string_view activity_type{};
+};
+
 struct Fh2RetailHudInput {
   // Vehicle telemetry
   double speed_kmh = 0.0;
   double rpm = 0.0;
-  double rpm_rate = 0.0;
   double redline_rpm = 7500.0;
   int gear = 1;
   bool metric_units = false;
@@ -127,6 +140,7 @@ struct Fh2RetailHudInput {
   const traffic::Roads* nav_roads = nullptr;
   std::vector<std::array<double, 2>> gps_route;
   std::vector<Fh2RetailMinimapCar> minimap_cars;
+  const std::vector<Fh2RetailMapPoi>* minimap_pois = nullptr;
   double player_x = 0.0;
   double player_z = 0.0;
   double player_heading_rad = 0.0;
@@ -149,8 +163,7 @@ struct Fh2RetailHudInput {
   bool mode_banner_top_right = false;
   std::string mode_banner_title;
   std::string mode_banner_detail;
-  float mode_banner_progress = -1.0f;
-  uint32_t mode_banner_accent = 0;
+  std::string_view activation_icon;
   bool show_mirror_bezel = false;
   std::string lang = "EN";
   const shift::vfs::VirtualFileSystem* vfs = nullptr;
@@ -162,14 +175,6 @@ struct Fh2RetailHudInput {
 // CombinedNotification, I_321_Go, retail circular minimap, and Drivatar nameplates).
 // Zero developer telemetry chrome.
 bool draw_fh2_retail_hud(ui::List& out_ui, const Fh2RetailHudInput& in, uint32_t fb_w, uint32_t fb_h);
-
-struct Fh2RetailMapPoi {
-  double x = 0.0;
-  double z = 0.0;
-  uint8_t kind = 0;  // 0=hub, 1=speed_trap, 2=barn, 3=board_xp, 4=board_ft, 5=bucket_list, 6=festival
-  bool completed = false;
-  std::string label;
-};
 
 struct Fh2RetailMenuContext {
   std::string hub_name = "Nice";
@@ -194,12 +199,11 @@ struct Fh2RetailMenuContext {
   int speed_traps_cleared = 0;
   int speed_traps_total = 28;
   int skill_points_avail = 2;
-  int pending_wheelspins = 0;
-  std::string last_wheelspin_label;
+  bool pause_racing = false;
   int pause_tab = 0;
   int pause_tile = 0;
   int loading_tip_index = 0;
-  int loading_bg_index = 0;
+  size_t loading_bg_index = 0;
   double anim_time = 0.0;
   bool fast_travel_free = false;
   int64_t fast_travel_cost_cr = 10000;
@@ -211,17 +215,14 @@ struct Fh2RetailMenuContext {
   std::string loading_group = "freeroam";
   int loading_layout = 1;
   std::vector<RaceHudRow> grid_rows;
-  std::vector<std::string> grid_cars;
-  std::vector<std::string> grid_classes;
-  std::vector<int> grid_pis;
-  int64_t post_race_cr_award = 0;
-  int64_t post_race_xp_award = 0;
-  int post_race_place = 1;
+  bool result_by_completion = false;
   double post_race_time_s = 0.0;
   const PostRaceSummary* post_race = nullptr;
   const traffic::Roads* nav_roads = nullptr;
   std::vector<std::array<double, 2>> gps_route;
   std::vector<Fh2RetailMapPoi> map_pois;
+  const std::vector<std::array<double, 2>>* map_course_preview = nullptr;
+  const MapRevealPlayback* map_reveal = nullptr;
   std::string lang = "EN";
   const shift::vfs::VirtualFileSystem* vfs = nullptr;
   const shift::catalog::StringTableResolver* loc = nullptr;

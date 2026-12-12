@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstdio>
 #include <string>
 #include <vector>
 
@@ -13,6 +12,7 @@
 #include "race/racing_line_provider.h"
 #include "renderer.h"
 #include "runtime/session_post.h"
+#include "titles/fh2/fh2_ftue_screens.h"
 #include "titles/fh2/fh2_retail_ui_internal.h"
 #include "titles/fh2/fh2_world_fx.h"
 
@@ -117,153 +117,6 @@ void draw_fh2_race_rival_tags(const SessionHudParams& p, ui::List& out_ui) {
   }
 }
 
-void draw_fh2_oracle_position_indicators(SceneScreen& sc, const SceneDraw& sd, ui::List& l, const Fh2RetailHudInput& in,
-                                         const SceneFrame& tr) {
-  if (in.standings.empty()) return;
-  const int pi_root = sc.node("PositionIndicators");
-  const int bars = fh2ui::child(sd, pi_root, "LeaderboardBars");
-  if (pi_root < 0 || bars < 0) return;
-  sc.show(pi_root, 1.0f);
-  sc.at(pi_root).dy = -34.0f;
-  const std::vector<int> slots = sd.children_of(bars);
-  std::vector<size_t> pick;
-  const size_t n = in.standings.size();
-  size_t me = 0;
-  for (size_t i = 0; i < n; ++i) {
-    if (in.standings[i].player) me = i;
-  }
-  if (n <= 4 || me < 3) {
-    for (size_t i = 0; i < std::min<size_t>(n, 4); ++i) pick.push_back(i);
-  } else {
-    const size_t last = std::min(n - 1, me + 1);
-    pick = {0, last - 2, last - 1, last};
-  }
-  for (size_t k = 0; k < slots.size(); ++k) {
-    if (k >= pick.size()) {
-      sc.hide(slots[k]);
-      continue;
-    }
-    sc.show(slots[k], 1.0f);
-    sc.hide(fh2ui::child(sd, slots[k], "M_LOB_Mic"));
-    sc.hide(fh2ui::child(sd, slots[k], "HUDPositionTime"));
-    const RaceHudRow& row = in.standings[pick[k]];
-    const int bar_grp = fh2ui::child_path(sd, slots[k], "HUDPositionBar/Bar");
-    sc.show(bar_grp, 1.0f);
-    sc.hide(fh2ui::child(sd, bar_grp, "icon"));
-    std::string gname = row.name;
-    if (gname.size() > 16) gname = gname.substr(0, 15) + ".";
-    sc.text(fh2ui::child(sd, bar_grp, "TEXT_GAMERTAG"), gname);
-    sc.text(fh2ui::child(sd, bar_grp, "TEXT_POSITION"), std::to_string(row.place));
-    if (const int bg1 = fh2ui::child_path(sd, bar_grp, "Bar/Bar"); bg1 >= 0) {
-      sc.show(bg1, row.player ? 0.94f : 0.62f);
-      sc.at(bg1).tint = row.player ? ui::rgba(242, 82, 29, 255) : ui::rgba(14, 18, 26, 255);
-      sc.at(bg1).visible_width = 216.0f;
-      sc.at(bg1).dx = (1204.0f - 216.0f) - sd.rect(bg1)[0];
-    }
-    if (const int bg2 = fh2ui::child_path(sd, bar_grp, "Bar/Bar2"); bg2 >= 0) {
-      sc.show(bg2, row.player ? 0.96f : 0.45f);
-      sc.at(bg2).tint = row.player ? ui::rgba(255, 118, 56, 255) : ui::rgba(255, 255, 255, 255);
-    }
-  }
-  sc.draw(l, tr, pi_root);
-}
-
-void draw_fh2_oracle_hud_times(SceneScreen& sc, const SceneDraw& sd, ui::List& l, const Fh2RetailHudInput& in,
-                               bool show_lap_row, const SceneFrame& tl) {
-  const int lines = fh2ui::child_path(sd, sc.node("HUDTimes"), "HUDTimes");
-  if (lines < 0) return;
-  struct Row {
-    std::string title;
-    std::string value;
-  };
-  std::vector<Row> rows;
-  rows.push_back({fh2ui::loc_upper(in.loc, "InGame", "IDS_Race", "RACE"), hud_clock(in.race_clock_s)});
-  if (in.circuit && show_lap_row) {
-    rows.push_back({fh2ui::loc_upper(in.loc, "InGame", "IDS_CurrentLapTimeLabel", "LAP"), hud_clock(in.current_lap_s)});
-    if (in.last_lap_s > 0.01) {
-      rows.push_back({fh2ui::loc_upper(in.loc, "InGame", "IDS_Last", "LAST"), hud_clock(in.last_lap_s)});
-    }
-    if (in.best_lap_s > 0.01) {
-      rows.push_back({fh2ui::loc_upper(in.loc, "InGame", "IDS_Best", "BEST"), hud_clock(in.best_lap_s)});
-    }
-  }
-  for (int i = 0; i < 5; ++i) {
-    const std::string n = std::to_string(i + 1);
-    const int line = fh2ui::child(sd, lines, "LINE" + n);
-    if (line < 0) continue;
-    if (i >= int(rows.size())) {
-      sc.hide(line);
-      continue;
-    }
-    sc.show(line, 1.0f);
-    const int title = fh2ui::child(sd, line, "TEXT_TITLE_" + n);
-    const int vg = fh2ui::child(sd, line, "value");
-    const int val = fh2ui::child(sd, vg, "TEXT_VALUE_" + n);
-    sc.show(title, 1.0f);
-    sc.show(vg, 1.0f);
-    sc.show(val, 1.0f);
-    sc.text(title, rows[size_t(i)].title);
-    sc.text(val, rows[size_t(i)].value);
-    for (int c : sd.children_of(vg)) {
-      if (c != val) sc.hide(c);
-    }
-    if (const int bar = fh2ui::child(sd, line, "Bar"); bar >= 0) {
-      sc.show(bar, 0.55f);
-      sc.at(bar).tint = ui::rgba(14, 18, 26, 255);
-      sc.at(bar).visible_width = 172.0f;
-    }
-  }
-  sc.draw(l, tl, lines);
-}
-
-void draw_fh2_oracle_race_blocks(ui::List& l, const Fh2RetailHudInput& in, bool show_lap_row, float fw, float fh,
-                                 float sc_val) {
-  SceneScreen sc(kHudScene);
-  if (!sc.ok()) return;
-  const SceneDraw& sd = sc.scene();
-  sc.bindings().fit_text = false;
-  const SceneFrame tl = hud_frame(HudAnchor::kTopLeft, fw, fh, sc_val);
-  const SceneFrame tr = hud_frame(HudAnchor::kTopRight, fw, fh, sc_val);
-  if (const int ec = sc.node("EndConditionBlock"); ec >= 0) {
-    sc.show(ec, 1.0f);
-    const int units = fh2ui::child(sd, ec, "TEXT_ENDCON_UNITS");
-    const int cur = fh2ui::child(sd, ec, "TEXT_ENDCON_CURRENT");
-    const int slash = fh2ui::child(sd, ec, "TEXT_ENDCON_SLASH");
-    const int fin = fh2ui::child(sd, ec, "TEXT_ENDCON_FINAL");
-    if (in.circuit) {
-      const std::string u_str = fh2ui::loc_upper(in.loc, "InGame", "IDS_Laps", "LAPS");
-      const std::string c_str = std::to_string(std::clamp(in.lap, 1, std::max(1, in.total_laps)));
-      const std::string s_str = "/";
-      const std::string f_str = std::to_string(std::max(1, in.total_laps));
-      sc.text(units, u_str);
-      sc.text(cur, c_str);
-      sc.text(slash, s_str);
-      sc.text(fin, f_str);
-      if (units >= 0 && cur >= 0 && slash >= 0 && fin >= 0) {
-        const float cur_r = sd.at(units)[0] + sd.measure(units, u_str) + 14.0f + sd.measure(cur, c_str);
-        const float slash_r = cur_r + 4.0f + sd.measure(slash, s_str);
-        const float fin_r = slash_r + 4.0f + sd.measure(fin, f_str);
-        sc.at(cur).dx = cur_r - sd.at(cur)[0];
-        sc.at(slash).dx = slash_r - sd.at(slash)[0];
-        sc.at(fin).dx = fin_r - sd.at(fin)[0];
-      }
-    } else {
-      const std::string pct = std::to_string(int(std::lround(std::clamp(in.progress_01, 0.0, 1.0) * 100.0))) + "%";
-      const std::string lbl = fh2ui::loc_upper(in.loc, "InGame", "IDS_Progress", "PROGRESS");
-      sc.text(units, pct);
-      sc.text(cur, lbl);
-      sc.hide(slash);
-      sc.hide(fin);
-      if (units >= 0 && cur >= 0) {
-        sc.at(cur).dx = (sd.at(units)[0] + sd.measure(units, pct) + 14.0f + sd.measure(cur, lbl)) - sd.at(cur)[0];
-      }
-    }
-    sc.draw(l, tl, ec);
-  }
-  draw_fh2_oracle_hud_times(sc, sd, l, in, show_lap_row, tl);
-  draw_fh2_oracle_position_indicators(sc, sd, l, in, tr);
-}
-
 void populate_fh2_hud_toasts(const HudModeOverlay& mo, Fh2RetailHudInput& hin) {
   hin.show_skill_chain = mo.show_skill_chain;
   hin.skill_points = int(mo.skill_chain_points);
@@ -303,7 +156,6 @@ bool draw_fh2_native_driving_hud(const SessionHudParams& p, const Fh2RetailMenuC
   Fh2RetailHudInput hin{};
   hin.speed_kmh = std::fabs(p.vehicle->speed()) * 3.6;
   hin.rpm = p.vehicle->rpm();
-  hin.rpm_rate = mo.rpm_rate;
   hin.redline_rpm = p.vehicle->params().redline_rpm;
   hin.gear = p.vehicle->gear();
   hin.metric_units = p.metric_units;
@@ -315,34 +167,33 @@ bool draw_fh2_native_driving_hud(const SessionHudParams& p, const Fh2RetailMenuC
   hin.stm_active = mo.stm_active;
   hin.sim_time = p.vehicle->time();
 
-  if (p.player_prog && p.total_cars > 1u) {
+  if (p.player_prog) {
     hin.in_race = true;
     hin.circuit = (p.minimap_line != nullptr && p.minimap_line->is_closed_circuit());
     hin.place = int(p.player_prog->position);
     hin.total_cars = int(p.total_cars);
     hin.lap = int(p.player_prog->lap);
-    hin.total_laps = hin.circuit ? 3 : 1;
+    hin.total_laps = int(p.total_laps);
     hin.progress_01 = (p.minimap_line && p.minimap_line->lap_length_m() > 1.0)
                           ? std::clamp(p.player_prog->lap_distance_m / p.minimap_line->lap_length_m(), 0.0, 1.0)
                           : 0.0;
     hin.race_clock_s = std::max(0.0, p.player_prog->total_race_s);
-    hin.current_lap_s = std::max(0.0, p.player_prog->current_lap_s);
+    hin.current_lap_s = (fh2_menu_ctx && hin.lap == 1) ? fh2_menu_ctx->post_race_time_s : p.player_prog->current_lap_s;
     hin.last_lap_s = mo.last_lap_s;
     hin.best_lap_s = p.player_prog->best_lap_s;
     if (fh2_menu_ctx) hin.standings = fh2_menu_ctx->grid_rows;
   }
-
   hin.in_countdown = mo.in_countdown;
   hin.countdown_remaining_s = mo.countdown_remaining_s;
   hin.countdown_digit = mo.countdown_digit;
   populate_fh2_hud_toasts(mo, hin);
-  hin.vo_subtitle = std::string(p.vo_subtitle);
+  const auto* boot = active_fh2_boot_flow_host();
+  if (!boot || boot->video_settings().subtitles) hin.vo_subtitle = p.vo_subtitle;
   hin.show_mode_banner = mo.show_banner;
   hin.mode_banner_top_right = mo.banner_top_right;
   hin.mode_banner_title = mo.banner_title;
   hin.mode_banner_detail = mo.banner_detail;
-  hin.mode_banner_progress = mo.banner_progress;
-  hin.mode_banner_accent = mo.banner_accent;
+  hin.activation_icon = mo.activation_icon;
   hin.show_mirror_bezel = mo.show_mirror;
   hin.has_view_proj = mo.has_view_proj;
   hin.view_proj = mo.view_proj;
@@ -360,6 +211,7 @@ bool draw_fh2_native_driving_hud(const SessionHudParams& p, const Fh2RetailMenuC
     hin.lang = fh2_menu_ctx->lang;
     hin.nav_roads = fh2_menu_ctx->nav_roads;
     hin.gps_route = fh2_menu_ctx->gps_route;
+    if (!hin.in_race) hin.minimap_pois = &fh2_menu_ctx->map_pois;
   }
   hin.minimap_cars.reserve(p.minimap_cars.size());
   for (const auto& mc : p.minimap_cars) {
@@ -371,25 +223,16 @@ bool draw_fh2_native_driving_hud(const SessionHudParams& p, const Fh2RetailMenuC
   hin.player_z = vp.z;
   hin.player_heading_rad = p.minimap_cars.empty() ? 0.0 : p.minimap_cars[0].heading_rad;
 
-  const int race_total_cars = hin.total_cars;
-  const bool show_lap_row = !fh2_menu_ctx || fh2_menu_ctx->post_race_time_s >= 0.0;
-  if (hin.in_race && fh2_menu_ctx && fh2_menu_ctx->post_race_time_s >= 0.0) {
-    hin.current_lap_s = fh2_menu_ctx->post_race_time_s;
-  }
-  if (hin.in_race) hin.total_cars = 1;
   if (!draw_fh2_retail_hud(out_ui, hin, p.fb_w, p.fb_h)) return false;
-  hin.total_cars = race_total_cars;
   const float fw = float(std::max<uint32_t>(1u, p.fb_w));
   const float fh = float(std::max<uint32_t>(1u, p.fb_h));
   const float sc = std::min(fw / 1280.0f, fh / 720.0f);
-  if (hin.in_race) {
-    if (hin.total_cars > 1) draw_fh2_oracle_race_blocks(out_ui, hin, show_lap_row, fw, fh, sc);
-    draw_fh2_race_rival_tags(p, out_ui);
-  }
-  if (hin.in_countdown && hin.countdown_digit == 0) {
-    carview::RaceHud go_rh{};
-    go_rh.phase = carview::RaceHud::kRacing;
-    go_rh.clock = 0.15;
+  if (hin.in_race) draw_fh2_race_rival_tags(p, out_ui);
+  if (p.player_prog && p.player_prog->wrong_way && !hin.in_countdown && !p.player_prog->missed_checkpoint) {
+    const RaceHud sign{.wrong_way = true};
+    draw_hud_wrong_way(out_ui, sign, fw, fh, sc, 0, true);
+  } else if (hin.in_countdown && hin.countdown_digit == 0) {
+    const RaceHud go_rh{.phase = RaceHud::kRacing, .clock = 0.15};
     (void)carview::draw_hud_countdown(out_ui, go_rh, fw, fh, sc);
   }
   if (p.tel_page != TelemetryPage::kOff) {

@@ -2,7 +2,7 @@
 #pragma once
 
 #include <cstdint>
-#include <span>
+#include <optional>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -22,36 +22,25 @@ struct MapTileRgba {
   uint32_t h = 0;
   std::vector<uint8_t> rgba;
   bool attempted = false;
-  bool valid = false;
 };
 
 struct Fh2RetailUiBridge {
-  static constexpr int kHighRows = 3;
-  static constexpr int kHighCols = 5;
-  static constexpr uint32_t kMapViewW = 1024;
-  static constexpr uint32_t kMapViewH = 576;
   static constexpr uint32_t kMinimapSize = 224;
 
   shift::vfs::StreamingZipArchive ui_zip;
   shift::vfs::StreamingZipArchive tex_zip;
   shift::vfs::StreamingZipArchive horizon_zip;
+  std::vector<std::string> loading_backgrounds;
   std::unordered_map<std::string, std::unique_ptr<fh1::UiScene>> scene_cache;
   std::unordered_set<std::string> failed_textures;
   const shift::vfs::VirtualFileSystem* vfs = nullptr;
   const shift::catalog::StringTableResolver* loc = nullptr;
 
   MapTileRgba low_map;
-  std::array<MapTileRgba, kHighRows * kHighCols> high_tiles;
-  int high_tile_order = 0;
+  std::vector<MapTileRgba> high_tiles;
+  const MapTileLayer* map_layer(bool high) const;
 
-  std::vector<uint8_t> viewport_rgba;
-  std::array<float, 4> viewport_uv{0.0f, 0.0f, 0.0f, 0.0f};
-  bool viewport_valid = false;
-  float last_vis_u0 = -1.0f;
-  float last_vis_v0 = -1.0f;
-  float last_vis_u1 = -1.0f;
-  float last_vis_v1 = -1.0f;
-  uint32_t last_loaded_mask = 0u;
+  std::optional<std::array<float, 4>> map_content_uv;
 
   std::vector<uint8_t> minimap_rgba;
 
@@ -95,17 +84,13 @@ std::string clamp_text_width(const SceneDraw& sd, int node, std::string_view raw
 
 bool read_bridge_asset(Fh2RetailUiBridge& bridge, const shift::vfs::VirtualFileSystem* vfs, std::string_view rel_path,
                        std::vector<uint8_t>& out);
-bool decode_xds_into_tile(std::span<const uint8_t> raw, MapTileRgba& dst);
 void downsample_halving_to_limit(fh1::RgbaImage& img, uint32_t max_dim);
 void ensure_map_profiles_loaded(Fh2RetailUiBridge& bridge, const shift::vfs::VirtualFileSystem* vfs);
 void ensure_map_icon_sheets_loaded(Fh2RetailUiBridge& bridge, const shift::vfs::VirtualFileSystem* vfs,
                                    std::string_view lang);
 std::array<float, 4> map_icon_cell_uv(const std::array<float, 4>& sheet_uv, int cx, int cy);
-void ensure_low_map_loaded(Fh2RetailUiBridge& bridge, const shift::vfs::VirtualFileSystem* vfs);
-void ensure_high_tile_loaded(Fh2RetailUiBridge& bridge, const shift::vfs::VirtualFileSystem* vfs, int r, int c);
-bool sample_map_uv_rgb(const Fh2RetailUiBridge& bridge, float u, float v, uint8_t out_rgb[3]);
-bool update_map_viewport_composite(Fh2RetailUiBridge& bridge, const shift::vfs::VirtualFileSystem* vfs, float vis_u0,
-                                   float vis_v0, float vis_u1, float vis_v1, std::array<float, 4>& out_uv);
+bool draw_fh2_map_background(ui::List& out, Fh2RetailUiBridge& bridge, const shift::vfs::VirtualFileSystem* vfs,
+                             const std::array<float, 4>& viewport, float width, float height);
 
 void bind_anthem_player_bar(SceneScreen& sc, int player_bar, const Fh2RetailMenuContext& ctx);
 void prepare_inline_button_bar(SceneScreen& sc, int button_bar);
@@ -140,10 +125,6 @@ bool draw_fh2_skill_tree_scene(const MultiGameShell& shell, const Fh2RetailMenuC
                                ui::List& out_ui);
 bool draw_fh2_event_hub_scene(const MultiGameShell& shell, const Fh2RetailMenuContext& ctx, float fw, float fh,
                               ui::List& out_ui);
-bool draw_fh2_upgrade_tuning_scene(const MultiGameShell& shell, const Fh2RetailMenuContext& ctx, float fw, float fh,
-                                   ui::List& out_ui);
-bool draw_fh2_paint_livery_scene(const MultiGameShell& shell, const Fh2RetailMenuContext& ctx, float fw, float fh,
-                                 ui::List& out_ui);
 bool draw_fh2_wheelspin_scene(const MultiGameShell& shell, const Fh2RetailMenuContext& ctx, float fw, float fh,
                               ui::List& out_ui);
 

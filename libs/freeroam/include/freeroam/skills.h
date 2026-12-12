@@ -197,6 +197,7 @@ class SkillTracker {
 
   SkillHudState hud() const;
   float chain_multiplier() const;
+  double chain_score() const { return chain_points_ * double(chain_multiplier()); }
   float effective_multiplier() const { return chain_multiplier() * (skill_song_active_ ? 2.0f : 1.0f); }
   void set_extra_life_perk(bool enabled) { extra_life_perk_ = enabled; }
   void set_max_multiplier_bonus(float bonus);

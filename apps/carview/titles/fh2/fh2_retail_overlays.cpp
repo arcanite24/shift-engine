@@ -53,7 +53,8 @@ float animated_node_y(SceneScreen& sc, int node) {
 
 }  // namespace
 
-bool draw_fh2_video_calibration_scene(const Fh2RetailMenuContext& ctx, float fw, float fh, ui::List& out_ui) {
+bool draw_fh2_video_calibration_scene(const Fh2RetailMenuContext& ctx, const TitleMenu& video, float fw, float fh,
+                                      ui::List& out_ui) {
   SceneScreen sc("830_GAMMA_ADJUST");
   if (!sc.ok()) return false;
   const SceneDraw& sd = sc.scene();
@@ -63,6 +64,7 @@ bool draw_fh2_video_calibration_scene(const Fh2RetailMenuContext& ctx, float fw,
   (void)ui4_timeline_cache().drive_slide(sc, "fh2:830_GAMMA_ADJUST", "DEFAULT", 1.0f / 60.0f, 0u, false);
   const int gs = sc.node("GAMMA_SLIDER");
   const int ss = sc.node("SUBTITLE_SPINNER");
+  const bool gamma_selected = video.video_row == int(TitleMenu::VideoRow::kBrightness);
 
   sc.show(sc.node("BG_Fade"), 0.25f);
   sc.show(sc.node("Group_BLADE/Group_MENU/Old"), 1.0f);
@@ -106,11 +108,13 @@ bool draw_fh2_video_calibration_scene(const Fh2RetailMenuContext& ctx, float fw,
   if (gs >= 0) {
     ui4kit::show_subtree_raised(sc, gs, 1.0f);
     const int g = child(sd, gs, "Group"), glbl = child(sd, g, "Text_Label"), gset = child(sd, g, "Text_Setting");
-    sc.text(glbl, "Brightness"), sc.text(gset, "60");
+    sc.text(glbl, loc_table(ctx.loc, "MyProfile", "IDS_Brightness", "Brightness"));
+    sc.text(gset, std::to_string(video.brightness));
     for (int n : {glbl, gset})
       if (n >= 0) sc.at(n).dz = -4.0f;
     if (const int r = child_path(sd, g, "SELECTION_BAR/Rectangle"); r >= 0)
-      sc.at(r).tint = ui::rgba(242, 82, 29, 255), place_rect(r, 384.2f, 378.0f);
+      sc.at(r).tint = gamma_selected ? ui::rgba(242, 82, 29, 255) : ui::rgba(20, 22, 26, 255),
+      place_rect(r, 384.2f, 378.0f);
     if (const int ts = child(sd, g, "TUNING_SLIDER"); ts >= 0) {
       sc.at(ts).dz = -4.0f;
       sc.hide(child(sd, ts, "Slider_History"));
@@ -118,13 +122,11 @@ bool draw_fh2_video_calibration_scene(const Fh2RetailMenuContext& ctx, float fw,
       int empty = sd.find("StatsBar_Empty", ts), fill = sd.find("StatsBar_Fill", ts);
       if (empty < 0) empty = sd.find("StatBarEmpty", ts);
       if (fill < 0) fill = sd.find("StatBarFill", ts);
-      float bar_len = 160.0f;
-      if (empty >= 0) {
-        const auto er = sd.rect(empty);
-        if (er[2] - er[0] > 24.0f && er[2] - er[0] < 400.0f) bar_len = er[2] - er[0];
-        sc.at(empty).visible_width = bar_len;
-      }
-      if (fill >= 0) sc.at(fill).visible_width = bar_len * 0.60f;
+      if (empty >= 0 && fill >= 0 && video.brightness > 0) {
+        const auto bounds = sd.rect(empty);
+        sc.at(fill).visible_width = std::max(0.0f, bounds[2] - bounds[0]) * float(video.brightness) / 100.0f;
+      } else
+        sc.hide(fill);
     }
   }
   if (ss >= 0) {
@@ -133,14 +135,20 @@ bool draw_fh2_video_calibration_scene(const Fh2RetailMenuContext& ctx, float fw,
     if (const int g = child(sd, ss, "Group"); g >= 0) {
       sc.show(g, 1.0f);
       const int lbl = child(sd, g, "Text_Label"), cur = child(sd, g, "Text_Current");
-      for (auto [n, txt] : std::array<std::pair<int, const char*>, 2>{{{lbl, "Subtitles"}, {cur, "Disable"}}}) {
+      const auto label = loc_table(ctx.loc, "MyProfile", "IDS_Subtitles", "Subtitles");
+      const auto value = video.subtitles ? loc_table(ctx.loc, "MyProfile", "IDS_Enable", "Enable")
+                                         : loc_table(ctx.loc, "MyProfile", "IDS_Disable", "Disable");
+      sc.text(lbl, label);
+      sc.text(cur, value);
+      for (const int n : {lbl, cur}) {
         if (n < 0) continue;
-        sc.show(n, 1.0f), sc.text(n, txt);
+        sc.show(n, 1.0f);
         sc.at(n).dz = -4.0f, sc.at(n).tint = ui::rgba(20, 22, 26, 255);
       }
       for (const char* h : {"Text_Prev", "Text_Next", "Text_Percent", "ARROWS", "Divider"}) sc.hide(child(sd, g, h));
       if (const int sb = child(sd, g, "SelectBar"); sb >= 0)
-        sc.show(sb, 1.0f), sc.at(sb).tint = ui::rgba(246, 246, 248, 255), place_rect(sb, 384.2f, 418.0f);
+        sc.show(sb, 1.0f), sc.at(sb).tint = gamma_selected ? ui::rgba(246, 246, 248, 255) : ui::rgba(242, 82, 29, 255),
+                           place_rect(sb, 384.2f, 418.0f);
     }
   }
   if (const int gd = sc.node("Group_DESCRIPTION"); gd >= 0) {
@@ -150,19 +158,24 @@ bool draw_fh2_video_calibration_scene(const Fh2RetailMenuContext& ctx, float fw,
       sc.show(ib, 0.85f), sc.at(ib).tint = ui::rgba(14, 16, 20, 255), place_rect(ib, 384.2f, 458.0f);
     int dn = child(sd, gd, "TEXT_DESCRIPTION");
     if (dn < 0) dn = child_path(sd, gd, "SCROLLING_TEXT/TEXT_DESCRIPTION");
-    const std::string desc =
-        "To adjust the brightness of your screen, move the slider so that the '1' is barely visible.";
+    const std::string desc = gamma_selected ? loc_table(ctx.loc, "MyProfile", "IDS_VideoOption_Brightness_Desc",
+                                                        "Adjust brightness until the first mark is barely visible.")
+                                            : loc_table(ctx.loc, "MyProfile", "IDS_VideoOption_Subtitles_Desc",
+                                                        "Enable or disable subtitles.");
     if (dn >= 0) sc.text(dn, sc.wrap(dn, desc, 490.0f));
   }
   const int drawn = sc.draw(out_ui, f);
-  out_ui.add_hit(0.0f, 0.0f, fw, fh, ui::kHitConfirm, 0);
-  draw_fh2_help_bar(out_ui, fw, fh, {{"A", "Save"}, {"Y", "Reset to Default"}});
+  emit_node_hit(out_ui, sd, f, gs, ui::kHitRow, int(TitleMenu::VideoRow::kBrightness));
+  emit_node_hit(out_ui, sd, f, ss, ui::kHitRow, int(TitleMenu::VideoRow::kSubtitles));
+  draw_fh2_help_bar(out_ui, fw, fh,
+                    {{"A", loc_table(ctx.loc, "HelpButtons", "IDS_Save", "Save")},
+                     {"Y", loc_table(ctx.loc, "HelpButtons", "IDS_ResetDefault", "Reset to Default")}});
   return drawn > 0;
 }
 
 bool draw_fh2_title_scene(const Fh2RetailMenuContext& ctx, float fw, float fh, ui::List& out_ui) {
   if (const auto* bf = active_fh2_boot_flow_host(); bf && bf->is_video_calibration_active())
-    return draw_fh2_video_calibration_scene(ctx, fw, fh, out_ui);
+    return draw_fh2_video_calibration_scene(ctx, bf->video_settings(), fw, fh, out_ui);
   const SceneFrame f = SceneScreen::frame(fw, fh);
   out_ui.fullscreen_band(0.0f, fh - 110.0f * f.s, fw, fh, ui::rgba(8, 12, 20, 0), ui::rgba(8, 12, 20, 195));
   bool drew_scene_logo = false;
@@ -273,24 +286,30 @@ bool draw_fh2_loading_scene(const Fh2RetailMenuContext& ctx, const MultiGameUi4H
   const SceneFrame f = SceneScreen::frame(fw, fh);
   sc.bindings().fit_text = false;
 
-  // Retail Anthem full-HD loading backdrops (Loading_01_1280x720..Loading_20_1280x720).
-  const int bg = sc.node("BG");
-  if (bg >= 0) {
-    const int bg_num = ((ctx.loading_bg_index % 20) + 20) % 20 + 1;
-    char bg_buf[96];
-    std::snprintf(bg_buf, sizeof(bg_buf), "T:UI4/Anthem/LoadingImages_1280x720/Loading_%02d_1280x720", bg_num);
-    sc.show(bg, 1.0f);
-    sc.at(bg).texture = bg_buf;
+  if (const auto bridge = active_bridge(); bridge && !bridge->loading_backgrounds.empty()) {
+    const auto& backgrounds = bridge->loading_backgrounds;
+    const int bg = sc.node("BG");
+    if (bg >= 0) {
+      sc.show(bg, 1.0f);
+      sc.at(bg).texture = backgrounds[ctx.loading_bg_index % backgrounds.size()];
+    }
+  } else {
+    sc.hide(sc.node("BG"));
   }
   sc.hide(sc.node("Fade"));
-  sc.hide(sc.node("TipImage"));
+  const int tip_image = sc.node("TipImage");
+  sc.hide(tip_image);
 
   std::string title_s = ctx.loading_title;
   std::string tip_s = ctx.loading_tip;
   int layout_idx = std::clamp(ctx.loading_layout, 1, 3);
-  if ((title_s.empty() || tip_s.empty()) && ui4_host) {
+  if (ui4_host) {
     if (const auto* entry = ui4_host->select_loading_tip(ctx.loading_group, ctx.anim_time)) {
       layout_idx = std::clamp(entry->layout, 1, 3);
+      if (tip_image >= 0 && !entry->texture_path.empty()) {
+        sc.show(tip_image, 1.0f);
+        sc.at(tip_image).texture = entry->texture_path;
+      }
       if (title_s.empty() && !entry->title_id.empty())
         title_s = loc_table(ctx.loc, entry->title_table, entry->title_id, "");
       if (tip_s.empty() && !entry->message_id.empty())
@@ -304,12 +323,7 @@ bool draw_fh2_loading_scene(const Fh2RetailMenuContext& ctx, const MultiGameUi4H
     }
   }
   if (title_s.empty()) title_s = ctx.hub_name;
-  if (tip_s.empty()) {
-    tip_s = loc_table(ctx.loc, "Loading", "IDS_LoadingTip_Default",
-                      "Explore Southern Europe across " + std::to_string(std::max(1, ctx.hubs_total)) +
-                          " Road Trip hubs, " + std::to_string(std::max(1, ctx.boards_total)) + " Bonus Boards, and " +
-                          std::to_string(std::max(1, ctx.barns_total)) + " Barn Finds.");
-  }
+  if (tip_s.empty()) tip_s = loc_table(ctx.loc, "Loading", "IDS_LoadingTip_Default", "");
 
   const int layout = sc.node("TipLayout");
   if (layout >= 0) {

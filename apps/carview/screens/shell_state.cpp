@@ -8,6 +8,8 @@
 #include <cstdio>
 #include <utility>
 
+#include "race/rewards.h"
+#include "runtime/opponent_difficulty.h"
 #include "screens/shell_internal.h"
 #include "shift/core/string_utils.h"
 
@@ -32,6 +34,7 @@ void MultiGameShell::init(std::string game_id, std::string badge, uint64_t start
   tuning_cursor_ = 0;
   prerace_tab_ = 0;
   prerace_cursor_ = 4;
+  assist_list_cursor_ = 0;
   perk_cursor_ = 12;
   starter_cursor_ = 0;
   livery_idx_ = 0;
@@ -561,12 +564,51 @@ void MultiGameShell::rebuild_garage_makes() {
   garage_make_idx_ = 0;
 }
 
+namespace {
+race::DifficultyAssists race_assists(const DrivingAssistsConfig& cfg) {
+  race::DifficultyAssists d;
+  d.braking = cfg.autobrake ? 0 : cfg.abs ? 1 : 2;
+  d.steering = static_cast<int>(cfg.steering_mode);
+  d.shifting = static_cast<int>(cfg.effective_shifting_mode());
+  d.driving_line = static_cast<int>(cfg.suggested_line);
+  d.tcs_on = cfg.tcs;
+  d.rewind_on = cfg.rewind_enabled;
+  return d;
+}
+
+// Split the combined braking bonus over the two independently adjustable controls.
+int assist_contribution(std::string_view key, race::DifficultyAssists d) {
+  const int total = race::assist_difficulty_bonus_percent(d);
+  if (key == "abs") d.braking = std::min(1, d.braking);
+  if (key == "autobrake") d.braking = std::max(0, d.braking - 1);
+  if (key == "steering_mode") d.steering = 0;
+  if (key == "shifting_mode") d.shifting = 0;
+  if (key == "suggested_line") d.driving_line = 2;
+  if (key == "tcs") d.tcs_on = true;
+  if (key == "rewind_enabled") d.rewind_on = true;
+  return total - race::assist_difficulty_bonus_percent(d);
+}
+}  // namespace
+
 int MultiGameShell::difficulty_credit_bonus_pct() const {
-  return carview::difficulty_credit_bonus_pct(assists_);
+  if (!shell_titles::resolve_shell_title_profile(game_id_, badge_).is_horizon_festival)
+    return carview::difficulty_credit_bonus_pct(assists_);
+  return race::total_difficulty_bonus_percent(opponent_choice(assists_.ai_difficulty), race_assists(assists_));
 }
 
 int MultiGameShell::assist_cr_bonus_pct() const {
   return difficulty_credit_bonus_pct();
+}
+
+void MultiGameShell::navigate_assist_list(ShellNavInput nav) {
+  const auto rows = difficulty_assist_rows();
+  if (rows.empty()) return;
+  auto& cursor = assist_list_cursor_;
+  if (nav == ShellNavInput::kUp || nav == ShellNavInput::kDown) {
+    cursor = (cursor + (nav == ShellNavInput::kUp ? rows.size() - 1 : 1)) % rows.size();
+  } else if (nav == ShellNavInput::kLeft || nav == ShellNavInput::kRight) {
+    step_assist_setting(rows[cursor].key, nav == ShellNavInput::kRight ? 1 : -1);
+  }
 }
 
 std::vector<AssistSettingRow> MultiGameShell::difficulty_assist_rows() const {
@@ -595,6 +637,18 @@ std::vector<AssistSettingRow> MultiGameShell::difficulty_assist_rows() const {
       {"rewind_enabled", "REWIND", assists_.rewind_enabled ? "ON" : "OFF", assists_.rewind_enabled ? 0 : 15});
   rows.push_back(
       {"ai_difficulty", "DRIVATAR DIFFICULTY", ai_difficulty_name(static_cast<uint8_t>(ai_tier)), ai_tier * 5});
+  if (shell_titles::resolve_shell_title_profile(game_id_, badge_).is_horizon_festival) {
+    const auto d = race_assists(assists_);
+    for (auto& row : rows) {
+      if (row.key == "ai_difficulty") {
+        static constexpr std::array names{"Easy", "Medium", "Hard", "Insane"};
+        const int choice = opponent_choice(assists_.ai_difficulty);
+        row = {row.key, "OPPONENT DIFFICULTY", names[size_t(choice)], race::difficulty_bonus_percent(choice)};
+      } else {
+        row.bonus_pct = assist_contribution(row.key, d);
+      }
+    }
+  }
   return rows;
 }
 
@@ -641,6 +695,11 @@ bool MultiGameShell::step_assist_setting(std::string_view key, int delta) {
     return true;
   }
   if (key == "ai_difficulty") {
+    if (shell_titles::resolve_shell_title_profile(game_id_, badge_).is_horizon_festival) {
+      const int choice = opponent_choice(assists_.ai_difficulty);
+      assists_.ai_difficulty = map_difficulty_tier((choice + step + 4) % 4);
+      return true;
+    }
     const int cur = std::clamp(static_cast<int>(assists_.ai_difficulty), 0, 7);
     assists_.ai_difficulty = static_cast<uint8_t>((cur + (step > 0 ? 1 : 7)) % 8);
     return true;

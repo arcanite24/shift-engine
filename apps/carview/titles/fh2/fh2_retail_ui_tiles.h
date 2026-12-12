@@ -12,7 +12,9 @@
 namespace carview {
 
 class DrivingMinimapProjection;
+struct Fh2WorldMapState;
 struct MapProfileStyle;
+struct WorldMapBounds;
 
 // Maps a Southern Europe world coordinate (wx, wz) to its nearest Horizon Festival hub name.
 std::string fh2_nearest_hub_name(double wx, double wz);
@@ -26,22 +28,16 @@ void apply_fh2_mirror_to_menu_ctx(const shift::games::fh2::Fh2RetailProfileMirro
                                   int car_year, double player_x, double player_z, Fh2RetailMenuContext& ctx);
 
 inline constexpr std::array<float, 2> kFh2MapCenter = {0.4210f, 0.3812f};
-std::array<float, 2> fh2_map_half_size(float state_zoom);
-std::array<float, 4> fh2_map_viewport(float state_zoom, float pan_u, float pan_v);
+WorldMapBounds fh2_map_bounds();
+std::array<float, 4> fh2_map_content_uv();
+std::array<float, 2> fh2_map_half_size(float zoom, float aspect, const std::array<float, 4>& frame_uv);
+std::array<float, 4> fh2_map_viewport(const Fh2WorldMapState& state, float aspect);
 
-// Renders the Anthem.nav road network, nearby hub race icons, and retail player level/name
-// badge (`35 User`) onto the H_MAP viewport.
-void draw_fh2_map_roads_and_player(ui::List& out_ui, const Fh2RetailMenuContext& ctx, float vis_u0, float vis_v0,
-                                   float vis_u1, float vis_v1, float fw, float fh, float sc_val,
-                                   const MapProfileStyle& profile);
+void draw_fh2_map_roads(ui::List& out_ui, const Fh2RetailMenuContext& ctx, float vis_u0, float vis_v0, float vis_u1,
+                        float vis_v1, float fw, float fh, float sc_val, const MapProfileStyle& profile);
 
 // Returns the 256-entry Xbox 360 map gamma lift LUT for H_MAP satellite tiles.
 const std::array<uint8_t, 256>& fh2_map_gamma_lut();
-
-// Hides stray Anark redline/shift-glow sprites under RPM_ANALOG when below redline,
-// and binds needle swooshes only during high-RPM rapid transients.
-void clean_fh2_gauge_redline_nodes(SceneScreen& sc, int rpm_root, int needle, double rpm, double redline_rpm,
-                                   double rpm_rate);
 
 // Draws retail HUD minimap hub/event icons, crisp white player arrow, and proximity event
 // entry prompt (`SISTERON / CITADEL CIRCUIT / (X) Enter Race`) when parked at an event.

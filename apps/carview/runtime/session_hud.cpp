@@ -186,7 +186,7 @@ void draw_gauge_and_assists(const SessionHudParams& p, const HudModeOverlay& mo,
   tel.gear = p.vehicle->gear();
   tel.fuel_norm = float(p.consumables->fuel_fraction());
   tel.lap = p.player_prog ? int(p.player_prog->lap) : 1;
-  tel.total_laps = (p.minimap_line != nullptr) ? 3 : 1;
+  tel.total_laps = int(p.total_laps);
   tel.lap_time_s = float(p.vehicle->time());
 
   const bool used_title_tach = hooks.try_draw_native_tachometer && hooks.try_draw_native_tachometer(p, tel, out_ui);

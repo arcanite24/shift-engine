@@ -146,6 +146,14 @@ bool VfsAudioHost::init(const shift::vfs::VirtualFileSystem& vfs, std::string_vi
   headless_ = headless;
   profile_ = audio::audio_profile_for_game(game_id);
   mixer_.configure(profile_, kSampleRate);
+  std::vector<uint8_t> snapshots;
+  audio::SnapshotMatrix matrix;
+  mixer_snapshots_.clear();
+  if (vfs.read_file("media/audio/AudioMixerSnapshots.xml", snapshots) && !snapshots.empty()) {
+    const std::string_view xml(reinterpret_cast<const char*>(snapshots.data()), snapshots.size());
+    if (matrix.parse(xml)) mixer_snapshots_ = xml;
+  }
+  mixer_.configure_pause_mix(matrix.def(matrix.find("Paused")));
   mixer_.set_muted(start_muted);
   prev_gear_ = 1;
   prev_collision_ = 0.0;

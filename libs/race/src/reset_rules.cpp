@@ -45,6 +45,8 @@ bool parse_hand_of_god_reset(std::string_view ini_text, HandOfGodReset& out, std
     v = it->second;
     ++found;
   };
+  const auto missed = s.values.find("HandOfGodReset\\MissedCheckpointTimeBeforeReset");
+  out.missed_checkpoint_time = missed == s.values.end() ? 0.0 : missed->second;
   g("FacingSpeedThresholdMPH", out.facing_speed_mph);
   g("FacingCosAngle", out.facing_cos);
   g("FacingTimeBeforeReset", out.facing_time);
@@ -98,6 +100,8 @@ bool parse_ai_reset_rules(std::string_view airacing_xml, std::string_view set, A
   g("ResetIfGoingThisSlowUpsideDown_MinTime", out.upside_down_time);
   g("ResetIfGoingThisSlowUpsideDown_UpVectorYRolloverThreshold", out.upside_down_up_y);
   g("ResetIfFellThisLow", out.fell_low);
+  const auto* car = settings->find("Batch/AICar");
+  out.falling_speed = car ? car->number("VerticalSpeedConsideredFalling_mpers", 0) : 0;
   g("CancelResetIfMovedThisFar_m", out.cancel_moved_m);
   if (!absent.empty())
     return fail(error, "AIRacing.xml: set " + std::string(set) + " ResetParameters lacks " + absent);

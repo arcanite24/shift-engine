@@ -29,7 +29,7 @@ struct HudActivationPromptSpec {
   std::string sponsor;      // Optional upper Title strip (e.g. hub / sponsor name)
   std::string event_name;   // Main Event_Name label
   std::string action_text;  // Call_to_Action label (e.g. "Enter Now", "Enter Race")
-  std::string icon_tex;     // Optional texture override for Event_Name/Icon/DEFAULT
+  std::string icon_name;    // Optional authored model under All/Icon
   bool eligible = true;
   HudAnchor anchor = HudAnchor::kTopLeft;
 };

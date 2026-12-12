@@ -530,9 +530,9 @@ void Fh2SessionDirector::trigger_boot_mode(GameSession& s) {
     map_waypoint_active_ = true;
     map_waypoint_pos_ = fest_dest;
     if (fh2_session_->navigation().ready()) {
-      const drive::Vec3 p0 = s.sys.vehicles[0]->position();
       (void)fh2_session_->navigation().set_gps_destination(fest_dest[0], fest_dest[2], traffic::GpsDestKind::kFestival,
-                                                           "Horizon Festival", p0.x, p0.z);
+                                                           "Horizon Festival", intro_last_pos_.x, intro_last_pos_.z,
+                                                           traffic::GpsRouting::kInitialExperience);
     }
     std::printf("[FH2] intro-sequence started: car=%s stage=%s\n", s.car_stats.media_name.c_str(),
                 shift::games::fh2::to_string(fh2_session_->opening().stage()));
@@ -685,7 +685,6 @@ bool Fh2SessionDirector::load_engine_audio_for_car(GameSession& s, std::string_v
 }
 
 void Fh2SessionDirector::push_vehicle_audio(GameSession& s, const drive::Vehicle& v) {
-  if (!audio_bridge_.fh2_active()) return;
   using Snap = shift::games::fh2::Fh2AudioSnapshotMode;
   Fh2AudioFrameMixParams p{};
   const auto rph = race_ui_flow_.phase;
@@ -694,9 +693,16 @@ void Fh2SessionDirector::push_vehicle_audio(GameSession& s, const drive::Vehicle
   const bool loading =
       garage_flow_.is_loading() || freeroam_ui_.ft_loading_timer_s > 0.0 || rph == Fh2RaceFlowPhase::kSavingLoading;
   const bool autoshow = s.sys.game_shell.active_screen() == ShellScreen::kGarage && s.sys.game_shell.garage_buy_mode();
+  const auto screen = s.sys.ui4_host.active_screen();
   const bool paused = s.sys.game_shell.is_open() || (s.pause_menu && s.pause_menu->is_open()) ||
-                      (s.settings_menu && s.settings_menu->is_open()) ||
-                      s.sys.ui4_host.active_screen() == MultiGameUiScreen::kMapOrSeason;
+                      (s.settings_menu && s.settings_menu->is_open()) || s.sys.photo_mode.active() ||
+                      screen == MultiGameUiScreen::kMapOrSeason || screen == MultiGameUiScreen::kPostRace ||
+                      screen == MultiGameUiScreen::kPause || screen == MultiGameUiScreen::kControls;
+  if (!audio_bridge_.fh2_active()) {
+    s.sys.audio_host.mixer().set_gameplay_paused(paused || loading || race_menu ||
+                                                 screen == MultiGameUiScreen::kPreRace);
+    return;
+  }
   if (boot_flow_.enabled() && boot_flow_.is_blocking_driving()) {
     const bool vid = boot_flow_.is_fmv_presenting() || boot_flow_.is_press_start_backdrop_active();
     p.snapshot_mode = vid ? Snap::kVideo : Snap::kLoading;

@@ -141,6 +141,7 @@ class ITitleSessionDirector {
   virtual bool pause_sim_on_map_overlay() const { return false; }
 
   // Simulation, Autovista, and interactive flow hooks.
+  virtual bool apply_parking_brake() const { return false; }
   virtual bool is_driving_input_blocked(const GameSession&) const { return false; }
   virtual bool override_player_drive_input(GameSession&, const drive::Input&, drive::Input&) { return false; }
   virtual bool is_autovista_active(const GameSession&) const { return false; }

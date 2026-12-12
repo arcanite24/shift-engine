@@ -60,6 +60,10 @@ class MultiGameShell {
   static const char* upgrade_category_name(UpgradeCategory cat);
   static bool is_conversion_category(UpgradeCategory cat);
   void set_post_race(const PostRaceSummary& summary);
+  void set_committed_post_race(const PostRaceSummary& summary) {
+    set_post_race(summary);
+    post_race_claimed_ = true;
+  }
   const PostRaceSummary& post_race() const { return post_race_; }
   void set_context(const ShellContext& ctx);
   const ShellContext& context() const { return context_; }
@@ -136,6 +140,8 @@ class MultiGameShell {
   int assist_cr_bonus_pct() const;
   int difficulty_credit_bonus_pct() const;
   std::vector<AssistSettingRow> difficulty_assist_rows() const;
+  size_t assist_list_cursor() const { return assist_list_cursor_; }
+  void navigate_assist_list(ShellNavInput nav);
   bool step_assist_setting(std::string_view key, int delta = 1);
   std::string active_livery() const;
   std::string status_banner() const { return status_banner_; }
@@ -314,6 +320,7 @@ class MultiGameShell {
   size_t tuning_cursor_ = 0;
   int prerace_tab_ = 0;
   size_t prerace_cursor_ = 4;
+  size_t assist_list_cursor_ = 0;
   size_t perk_cursor_ = 12;
   size_t starter_cursor_ = 0;
 

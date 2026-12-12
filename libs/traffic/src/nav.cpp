@@ -1,10 +1,13 @@
 #include "traffic/nav.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <fstream>
 #include <mutex>
 #include <unordered_map>
+
+#include "shift/core/string_utils.h"
 
 namespace traffic {
 namespace {
@@ -70,6 +73,32 @@ double NavMap::way_length(uint32_t way) const {
     s += std::sqrt(dx * dx + dy * dy + dz * dz);
   }
   return s;
+}
+
+std::optional<std::array<double, 4>> NavMap::cursor_area_bounds() const {
+  std::array<double, 4> bounds{1e30, -1e30, 1e30, -1e30};
+  for (uint32_t i = 0; i < ways.size(); ++i) {
+    const auto& way = ways[i];
+    const auto cursor_area = [this](const NavTag& tag) {
+      return (tag.key < keys.size() && shift::core::iequals_ascii(keys[tag.key], "cursor_area")) ||
+             (tag.value < values.size() && shift::core::iequals_ascii(values[tag.value], "cursor_area"));
+    };
+    const auto first = tags.begin() + std::min<size_t>(way.tag_first, tags.size());
+    const auto last = first + std::min<size_t>(way.tag_count, size_t(tags.end() - first));
+    if (way.node_count < 2 || !std::any_of(first, last, cursor_area)) continue;
+    if (size_t(way.node_first) + way.node_count > way_nodes.size()) continue;
+    for (uint32_t k = 0; k < way.node_count; ++k) {
+      const uint32_t node = way_node(i, k);
+      if (node >= nodes.size() || !std::isfinite(nodes[node].x) || !std::isfinite(nodes[node].z)) continue;
+      const auto& point = nodes[node];
+      bounds[0] = std::min(bounds[0], double(point.x));
+      bounds[1] = std::max(bounds[1], double(point.x));
+      bounds[2] = std::min(bounds[2], double(point.z));
+      bounds[3] = std::max(bounds[3], double(point.z));
+    }
+  }
+  if (bounds[1] <= bounds[0] || bounds[3] <= bounds[2]) return std::nullopt;
+  return bounds;
 }
 
 bool parse_nav(const std::vector<uint8_t>& bytes, NavMap& out, std::string* error) {

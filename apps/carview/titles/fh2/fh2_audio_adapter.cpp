@@ -60,12 +60,14 @@ bool Fh2LiveAudioAdapter::attach_fh2(VfsAudioHost* host, const std::filesystem::
   detach();
   auto eng = std::make_unique<shift::games::fh2::Fh2LiveAudioEngine>();
   if (!eng->open(disc_root, cache_dir, car_media, upgrades, idle_rpm, redline_rpm, spawn_pos, wait_for_sfx_decode,
-                 note)) {
+                 note))
     return false;
-  }
   host_ = host;
   engine_ = std::move(eng);
   if (host_) {
+    auto& mixer = engine_->audio_engine();
+    if (!mixer.has_snapshot_matrix() && mixer.load_snapshot_matrix_xml(host_->mixer_snapshots()))
+      mixer.activate_matrix_snapshot(shift::games::fh2::fh2_snapshot_name(engine_->snapshot_mode()));
     host_->set_external_renderer(&Fh2LiveAudioAdapter::external_render_trampoline, this);
     host_->set_radio_pcm_observer(
         [this](std::shared_ptr<const std::vector<float>> pcm, int rate) { sync_music_pcm(std::move(pcm), rate); });

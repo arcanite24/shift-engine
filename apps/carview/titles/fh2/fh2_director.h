@@ -18,6 +18,7 @@
 #include "titles/fh2/fh2_garage_flow.h"
 #include "titles/fh2/fh2_world_fx.h"
 namespace carview {
+enum class ShellNavInput : uint8_t;
 
 struct Fh2RetailMenuContext;
 struct Fh2RetailUiBridge;
@@ -56,19 +57,19 @@ struct Fh2RaceUiFlowState {
   int event_menu_cursor = 0;
   int prerace_menu_cursor = 0;
   int64_t pending_car_id = 0;
-  int64_t pending_champ_id = 1;
-  int pending_event_id = 443;
-  int pending_route_id = 411;
-  int pending_laps = 3;
-  double pending_tod_s = 48000.0;
-  std::string hub_title = "SISTERON";
-  std::string event_title = "CITADEL CIRCUIT";
-  std::string event_subtitle = "ASPHALT CIRCUIT RACE - 3 LAPS";
-  std::string division_name = "Supercars";
+  int pending_event_id = 0;
+  double pending_tod_s = 0.0;
+  std::string hub_title;
+  std::string event_title;
+  std::string event_subtitle;
+  std::string division_name;
   std::string pending_car_label;
-  int divisions_done = 1;
-  int divisions_total = 10;
+  int divisions_done = 0;
+  int divisions_total = 0;
   bool grid_prepared = false;
+  bool point_to_point = false;
+  std::array<double, 3> finish_pos{};
+  double finish_heading = 0.0;
   Ui4WorkTransition grid_load_tx{};
   bool crossed_start_line = false;
   double race_clock_s = 0.0;
@@ -100,8 +101,6 @@ class Fh2SessionDirector final : public ITitleSessionDirector {
   void get_initial_shell_progression(const GameSession& s, uint64_t& start_cr, uint32_t& start_lv,
                                      uint64_t& start_xp) const override;
   bool is_car_owned_in_garage(int64_t car_id) const override;
-  std::vector<ShellEventEntry> build_initial_shell_events(const GameSession& s) const override;
-  std::string initial_race_flow_title(const GameSession& s) const override;
   void on_shell_ready(GameSession& s) override;
   void ensure_title_shell_artwork(GameSession& s) override;
   bool reload_world_or_hub(GameSession& s, std::string_view target_name, uint32_t target_laps,
@@ -118,6 +117,7 @@ class Fh2SessionDirector final : public ITitleSessionDirector {
   void get_extra_contact_rival(drive::Vehicle*& out_veh, std::array<float, 3>& out_extents,
                                void*& out_dmg_mods) override;
   void on_tod_hour_changed(double hour) override;
+  bool apply_parking_brake() const override { return race_ui_flow_.phase == Fh2RaceFlowPhase::kEventEntryMenu; }
   bool pause_sim_on_map_overlay() const override { return true; }
   bool is_driving_input_blocked(const GameSession& s) const override;
   bool override_player_drive_input(GameSession& s, const drive::Input& raw_in, drive::Input& out_in) override;
@@ -181,9 +181,7 @@ class Fh2SessionDirector final : public ITitleSessionDirector {
   void sync_showcase_pgeo_model(GameSession& s, std::string_view hint = {});
   void setup_fnf_finish_waypoint(GameSession& s);
   bool fast_travel_to_world_pos(GameSession& s, double wx, double wz, std::string_view label, bool is_hub);
-  void try_map_fast_travel(GameSession& s);
-  void sync_map_waypoint_from_selection(GameSession& s);
-  void toggle_map_waypoint_from_selection(GameSession& s);
+  void toggle_map_waypoint_from_selection(GameSession& s, int hub_index = -1);
   void teleport_to_coastal_spawn(GameSession& s);
   void teleport_to_festival_point(GameSession& s, const std::array<double, 3>& target_pos, double heading_rad,
                                   bool is_autoshow_stage);
@@ -192,13 +190,15 @@ class Fh2SessionDirector final : public ITitleSessionDirector {
   void commit_starter_selection(GameSession& s, const shift::games::fh2::Fh2FlowActions& flow_act);
   const shift::games::fh2::Fh2BucketListDef* find_nearby_bucket_list(double px, double pz) const;
   bool find_nearby_festival_or_hub(const GameSession& s, double px, double pz, std::string& out_label) const;
-  const shift::games::fh2::Fh2EventTriggerDef* find_nearby_event_trigger(double px, double pz) const;
+  const shift::games::fh2::Fh2EventTriggerDef* find_nearby_event_trigger(const GameSession& s) const;
   void apply_tod_hour(GameSession& s, double hour, bool reset_exposure);
   void clear_active_side_modes(GameSession& s);
   void ensure_race_ai_grid(GameSession& s, size_t desired_total_cars);
   shift::games::fh2::Fh2CarEligibilityInput build_eligibility_for_car(const shift::catalog::CatalogCar* cc) const;
+  void handle_pause_page(GameSession& s, ShellNavInput nav);
   bool setup_championship_route(GameSession& s);
-  bool prepare_citadel_championship_grid(GameSession& s);
+  void store_freeroam_return(const GameSession& s);
+  bool prepare_destination_championship_grid(GameSession& s);
   void start_race_green_flag(GameSession& s);
   void abort_race_to_freeroam(GameSession& s);
   bool start_championship_live(GameSession& s, int64_t champ_id);
@@ -226,10 +226,10 @@ class Fh2SessionDirector final : public ITitleSessionDirector {
   bool apply_auto_upgrade_class(GameSession& s, int target_class_id);
   void apply_garage_paint_color(GameSession& s, const std::array<float, 3>& rgb, int finish_tab, bool save);
   void update_world_map_cursor(GameSession& s, float dt_sec);
+  void open_first_destination_map(GameSession& s);
   void draw_world_map_cursor_and_modals(const GameSession& s, float fw, float fh, ui::List& out_ui) const;
-  void sync_map_selection_to_hub(GameSession& s, std::string_view hub_name);
   void sync_shell_and_map_state(GameSession& s, std::string_view wheelspin_label_override = {});
-  void populate_shell_career_events(GameSession& s);
+  void populate_shell_career_events(GameSession& s, bool open_destination_picker = false);
   void populate_shell_starter_options(GameSession& s);
   void populate_shell_barn_finds(GameSession& s);
   void populate_shell_perks(GameSession& s);
@@ -240,6 +240,7 @@ class Fh2SessionDirector final : public ITitleSessionDirector {
   void queue_async_save(const GameSession& s);
   void step_speed_and_roads(GameSession& s);
   void step_boards_and_barns(GameSession& s, const drive::Vec3& p_now);
+  void settle_championship_stage(GameSession& s);
   void step_championship_stage(GameSession& s, const drive::Vec3& p_now);
   void step_side_modes(GameSession& s, const drive::Vec3& p_now);
   void step_skill_bank_and_timers(GameSession& s, const Fh2SkillStepSummary& skill_step, float step_dt_f);
@@ -316,10 +317,10 @@ class Fh2SessionDirector final : public ITitleSessionDirector {
   bool has_race_start_line_ = false;
   std::array<double, 2> race_start_line_pos_{0.0, 0.0};
   std::array<double, 2> race_start_line_dir_{1.0, 0.0};
-  bool has_pre_race_freeroam_tod_ = false;
-  double pre_race_freeroam_tod_hour_ = 13.0;
-  std::array<double, 3> pre_race_freeroam_pos_{0.0, 0.0, 0.0};
-  double pre_race_freeroam_heading_ = 0.0;
+  bool has_freeroam_return_ = false, return_clock_paused_ = false;
+  double freeroam_return_tod_hour_ = 13.0;
+  std::array<double, 3> freeroam_return_pos_{0.0, 0.0, 0.0};
+  double freeroam_return_heading_ = 0.0;
   bool bl_was_active_ = false;
   int bl_active_id_ = 0;
   double bl_peak_kmh_ = 0.0;

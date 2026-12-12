@@ -29,11 +29,7 @@ int g_failures = 0;
   } while (0)
 
 bool bit_equal(double a, double b) {
-  uint64_t ua = 0;
-  uint64_t ub = 0;
-  std::memcpy(&ua, &a, sizeof(ua));
-  std::memcpy(&ub, &b, sizeof(ub));
-  return ua == ub;
+  return std::memcmp(&a, &b, sizeof(a)) == 0;
 }
 
 drive::CarParams make_hypercar_params() {
@@ -91,15 +87,7 @@ race::OwtRacingLineProvider make_straight_line(size_t count, double spacing_m) {
   line.closed = false;
   line.points.reserve(count);
   for (size_t i = 0; i < count; ++i) {
-    race::AiLinePoint pt{};
-    pt.x = 0.0f;
-    pt.y = 0.0f;
-    pt.z = float(double(i) * spacing_m);
-    pt.lx = 8.0f;
-    pt.ly = 0.0f;
-    pt.lz = 0.0f;
-    pt.offset = 0.0f;
-    line.points.push_back(pt);
+    line.points.push_back({0, 0, float(double(i) * spacing_m), 8, 0, 0, 0});
   }
   return race::OwtRacingLineProvider(std::move(line));
 }
@@ -112,25 +100,38 @@ race::OwtRacingLineProvider make_oval_line(double radius_x, double radius_z, siz
   constexpr double kTwoPi = 2.0 * 3.14159265358979323846;
   for (size_t i = 0; i < count; ++i) {
     const double a = (double(i) / double(count)) * kTwoPi;
-    const double x = std::cos(a) * radius_x;
-    const double z = std::sin(a) * radius_z;
-    const double tx = -std::sin(a) * radius_x;
-    const double tz = std::cos(a) * radius_z;
+    const double x = std::cos(a) * radius_x, z = std::sin(a) * radius_z;
+    const double tx = -std::sin(a) * radius_x, tz = std::cos(a) * radius_z;
     const double tlen = std::max(1e-6, std::hypot(tx, tz));
     // Left vector in XZ relative to forward tangent.
-    const double lx = -tz / tlen;
-    const double lz = tx / tlen;
-    race::AiLinePoint pt{};
-    pt.x = float(x);
-    pt.y = 0.0f;
-    pt.z = float(z);
-    pt.lx = float(lx * 9.0);
-    pt.ly = 0.0f;
-    pt.lz = float(lz * 9.0);
-    pt.offset = 0.25f;
-    line.points.push_back(pt);
+    const double lx = -tz / tlen, lz = tx / tlen;
+    line.points.push_back({float(x), 0, float(z), float(lx * 9.0), 0, float(lz * 9.0), 0.25f});
   }
   return race::OwtRacingLineProvider(std::move(line));
+}
+
+void test_grid_lane_cornering() {
+  race::AiDriverProfile profile{};
+  profile.hold_grid_lane = true;
+  profile.skill = 0.85;
+  // Check steering under varying sample spacing and speed-dependent lock.
+  constexpr double radius = 35.0;
+  drive::Vehicle car(make_economy_car_params());
+  const std::array<const drive::Vehicle*, 1> field{&car};
+  for (const size_t count : {110u, 220u}) {
+    const auto circle = make_oval_line(radius, radius, count);
+    race::UnifiedSplineAiBrain brain(circle, profile);
+    for (const double speed : {6.0, 17.0}) {
+      car.launch({radius, 0.0, 0.0}, 0.0, speed);
+      const auto input = brain.compute_input(0, car, field, nullptr, nullptr, drive::Vehicle::kStep);
+      CHECK(input.steer < 0.0 && input.steer >= -1.0);
+      CHECK(-input.steer * car.steer_lock() >= std::min(car.steer_lock(), std::atan(2.45 / radius)) - 1e-5);
+    }
+  }
+  const auto tight = make_oval_line(12.0, 12.0, 38);
+  race::UnifiedSplineAiBrain brain(tight, profile);
+  const double expected = std::sqrt(12.0 * brain.configured_lat_accel_mps2()) * profile.skill;
+  CHECK(std::fabs(brain.target_speed_at(5) - expected) < 0.01);
 }
 
 void test_uncapped_hypercar_and_vehicle_config() {
@@ -646,6 +647,7 @@ void test_multiclass_overtake_backward_compat() {
 }  // namespace
 
 int main() {
+  test_grid_lane_cornering();
   test_uncapped_hypercar_and_vehicle_config();
   test_difficulty_tiers_and_rubberbanding();
   test_checkpoint_gate_anti_cut_and_missed_detection();

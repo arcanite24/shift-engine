@@ -299,11 +299,16 @@ void test_udp_telemetry_layouts() {
   const auto moving = sampler.build(veh, true, 1.0 / 60.0, true);
   check(moving.driving && moving.speed_mps > 1.0f && moving.rpm > 1000.0f,
         "Sampler reads live RPM and speed from Vehicle");
+  check(veh.longitudinal_g() > 0.0, "Telemetry measures forward acceleration under power");
 
   // Simulate paused clock (same veh.time() for 0.6 s) -> auto race-off.
   Sample frozen{};
   for (int i = 0; i < 40; ++i) frozen = sampler.build(veh, true, 1.0 / 60.0, false);
   check(!frozen.driving, "Sampler auto-silences shakers after 0.5 s frozen sim");
+  drive::Input brake;
+  brake.brake = 1.0;
+  for (int i = 0; i < 8; ++i) veh.step(brake, ground);
+  check(veh.longitudinal_g() < 0.0, "Telemetry measures deceleration when braking");
 
   // Probe CSV logger.
   const auto csv = std::filesystem::temp_directory_path() / "shift_s12_telemetry_probe.csv";

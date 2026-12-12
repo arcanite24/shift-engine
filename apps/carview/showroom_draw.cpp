@@ -1,3 +1,4 @@
+#include "render/contact_shadow.h"
 #include "showroom_car_material.h"
 #include "showroom_internal.h"
 
@@ -717,12 +718,6 @@ void Showroom::add_instances(const std::vector<Instance>& more) {
 
 void Showroom::record_contact_shadows(VkCommandBuffer cmd) {
   if (!world_lit_ || !contact_shadow_pipe_ || !contact_shadow_pipe_layout_ || !frame_set_) return;
-  struct ContactPush {
-    float model[16];
-    float params[4];
-    float wheels_uv[4];
-  };
-  static_assert(sizeof(ContactPush) == 96);
   vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, contact_shadow_pipe_);
   vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, contact_shadow_pipe_layout_, 0, 1, &frame_set_, 0,
                           nullptr);
@@ -801,35 +796,14 @@ void Showroom::record_contact_shadows(VkCommandBuffer cmd) {
     }
 
     float local[16] = {hx, hx * tilt_x, 0, 0,  0, 1, 0, 0,  0, hz * tilt_z, hz, 0,  cx, cy, cz, 1};
-    ContactPush push{};
+    ContactShadowPush push{};
     if (car_model) {
       multiply(car_model, local, push.model);
     } else {
       std::memcpy(push.model, local, sizeof push.model);
     }
-    // CAR-20: Fade airborne contact shadow smoothly to 0 over 0.05..0.85 m height above ground
-    // so jumping cars never carry a dark shadow plate floating underneath them in mid-air.
-    if (active_ground) {
-      const float rpx = push.model[12] - world_transform_[12];
-      const float rpy = push.model[13] - world_transform_[13];
-      const float rpz = push.model[14] - world_transform_[14];
-      const float sx = world_transform_[0] * rpx + world_transform_[1] * rpy + world_transform_[2] * rpz;
-      const float sy = world_transform_[4] * rpx + world_transform_[5] * rpy + world_transform_[6] * rpz;
-      const float sz = world_transform_[8] * rpx + world_transform_[9] * rpy + world_transform_[10] * rpz;
-      drive::Hit gh;
-      const double start_y = double(sy) + 0.65;
-      if (active_ground->raycast({world_origin_[0] + double(sx), start_y, world_origin_[1] + double(sz)},
-                                 {0.0, -1.0, 0.0}, 12.0, gh)) {
-        const float gy = float(start_y - gh.distance);
-        const float airborne_h = (sy - 0.032f) - gy;
-        if (airborne_h > 0.05f) {
-          const float u = std::clamp((airborne_h - 0.05f) / 0.80f, 0.0f, 1.0f);
-          const float fade = 1.0f - (u * u * (3.0f - 2.0f * u));
-          strength *= fade;
-          clearance = std::clamp(clearance + u * 0.75f, 0.0f, 1.0f);
-        }
-      }
-    }
+    if (active_ground)
+      fit_contact_shadow(push, *active_ground, world_transform_, world_origin_, car_sr == this, strength, clearance);
     if (strength <= 0.005f) return;
     push.params[0] = strength;
     push.params[1] = min_dark;
@@ -839,9 +813,9 @@ void Showroom::record_contact_shadows(VkCommandBuffer cmd) {
     push.wheels_uv[1] = f_v;
     push.wheels_uv[2] = r_u;
     push.wheels_uv[3] = r_v;
-    vkCmdPushConstants(cmd, contact_shadow_pipe_layout_,
-                       VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(ContactPush), &push);
-    vkCmdDraw(cmd, 6, 1, 0, 0);
+    vkCmdPushConstants(cmd, contact_shadow_pipe_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+                       sizeof(push), &push);
+    vkCmdDraw(cmd, car_sr == this ? 24 : 6, 1, 0, car_sr == this ? 1 : 0);
   };
 
   if (draw_car_ && !cockpit_camera_active_ && have_bounds_) {

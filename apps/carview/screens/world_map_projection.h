@@ -1,6 +1,8 @@
 // Title-agnostic linear world-space (wx, wz) <-> normalized map UV [0..1] projection.
 #pragma once
 
+#include <algorithm>
+#include <array>
 #include <cmath>
 
 namespace carview {
@@ -24,6 +26,12 @@ inline bool map_uv_to_world(const WorldMapBounds& b, float u, float v, double& o
   out_wx = b.west_x + double(u) * b.width_x;
   out_wz = b.north_z - double(v) * b.height_z;
   return true;
+}
+
+inline std::array<float, 2> map_uv_to_screen(const std::array<float, 4>& viewport, float u, float v, float width,
+                                             float height) {
+  return {(u - viewport[0]) / std::max(1e-4f, viewport[2] - viewport[0]) * width,
+          (v - viewport[1]) / std::max(1e-4f, viewport[3] - viewport[1]) * height};
 }
 
 }  // namespace carview

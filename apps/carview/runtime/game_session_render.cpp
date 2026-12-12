@@ -343,15 +343,16 @@ HudModeOverlay GameSession::build_mode_overlay(bool capture_clean_photo) const {
     ov.banner_title = sys.photo_mode.status_summary();
     ov.banner_detail = "MOUSE/WASD: ORBIT/DOLLY  -  F: PRESET  -  ENTER: SAVE PNG  -  F6: EXIT";
     ov.banner_accent = ui::rgba(72, 188, 252, 255);
-  } else if (sys.racing_line && sys.director.racer(0) && sys.director.racer(0)->missed_checkpoint) {
-    const double rem_s = std::max(
-        0.0, race::RaceDirector::kMissedCheckpointResetDelayS - sys.director.racer(0)->missed_checkpoint_timer_s);
+  } else if (sys.racing_line && sys.director.racer(0) && sys.director.racer(0)->missed_checkpoint &&
+             sys.director.player_fade() == 0) {
+    const double delay = sys.director.player_checkpoint_delay_s();
+    const double rem_s = std::max(0.0, delay - sys.director.racer(0)->missed_checkpoint_timer_s);
     char mcbuf[128];
     std::snprintf(mcbuf, sizeof(mcbuf), "AUTO-RESET TO LAST CHECKPOINT IN %.1FS", rem_s);
     ov.show_banner = true;
     ov.banner_title = "MISSED CHECKPOINT - PRESS Y TO REWIND";
     ov.banner_detail = mcbuf;
-    ov.banner_progress = std::clamp(float(rem_s / race::RaceDirector::kMissedCheckpointResetDelayS), 0.0f, 1.0f);
+    ov.banner_progress = std::clamp(float(rem_s / delay), 0.0f, 1.0f);
     ov.banner_accent = ui::rgba(236, 56, 48, 255);
   } else if (sys.replay_dir.is_active()) {
     ov.show_banner = true;
@@ -445,6 +446,7 @@ void GameSession::build_session_frame_hud(double anim_time_s, float dt_sec, cons
   sp.minimap_line = sys.racing_line;
   sp.minimap_cars = mm_cars;
   sp.total_cars = total_cars;
+  sp.total_laps = sys.racing_line ? sys.director.rules().total_laps : 1u;
   sp.tel_page = tel_page;
   sp.accent_rgba = caps.hud_accent_rgba;
   sp.suppress_showroom_dev_hud = caps.suppress_showroom_dev_hud;
@@ -467,6 +469,11 @@ void GameSession::build_session_frame_hud(double anim_time_s, float dt_sec, cons
   // Rewind overlay labels match FH2 retail Title Case (e.g. "Resume From Here", "Rewind Further", "Cancel").
   const bool rewind_active = sys.rewind_buf.is_rewinding_or_preview();
   const bool rewind_settling = !rewind_active && sys.rewind_buf.is_settling();
+  if (sys.racing_line && !rewind_active && !sys.game_shell.is_open() &&
+      sys.ui4_host.active_screen() == MultiGameUiScreen::kHud) {
+    const auto alpha = static_cast<uint8_t>(255 * sys.director.player_fade());
+    if (alpha) out_ui.rect(0, 0, float(fb_w), float(fb_h), ui::rgba(0, 0, 0, alpha));
+  }
   if (!hide_hud && (rewind_active || rewind_settling)) {
     auto loc_label = [this](std::string_view table, std::string_view id, std::string_view fallback) -> std::string {
       if (auto res = loc.resolve_in_table(table, id); res && !res->empty()) return *res;

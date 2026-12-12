@@ -6,6 +6,7 @@
 // and version again). The racing line is centre + offset x lateral.
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -37,6 +38,8 @@ struct AiLineFile {
   bool closed = false;
   std::vector<AiLinePoint> points;
   std::vector<float> surface_grip;  // optional per-point surface grip multiplier (empty = 1.0)
+  // Continuation of an open route for steering after classification. Excluded from timing and distance.
+  std::vector<AiLinePoint> runout;
 };
 
 // Decodes one file; the size must be exactly header + points + trailer.
@@ -47,6 +50,9 @@ bool load_owt(const std::filesystem::path& game_root, int route_id, AiLineFile& 
               std::string_view world = "Colorado", std::string_view ribbon = "Ribbon_00");
 bool read_owt_route(const shift::vfs::VirtualFileSystem& vfs, int route_id, std::string_view world,
                     std::string_view ribbon, std::vector<uint8_t>& out);
+bool load_owt_route(const shift::vfs::VirtualFileSystem& vfs, int route_id, std::string_view world,
+                    std::string_view ribbon, std::string_view fallback_path, AiLineFile& out, std::string* error);
+std::vector<std::array<double, 3>> centre_waypoints(const AiLineFile& line);
 // A loose .owt file (the Rally package's Media/AIOpenWorld/coloradodirt).
 bool load_owt_file(const std::filesystem::path& path, AiLineFile& out, std::string* error);
 // Every member name ending .owt in the archive (the census).

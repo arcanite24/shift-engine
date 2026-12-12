@@ -636,11 +636,10 @@ bool draw_hud_countdown(ui::List& l, const RaceHud& r, float w, float h, float s
   return sc.draw(l, hud_frame(HudAnchor::kCentre, w, h, s), root) >= 0;
 }
 
-bool draw_hud_wrong_way(ui::List& l, const RaceHud& r, float w, float h, float s, float dy) {
+bool draw_hud_wrong_way(ui::List& l, const RaceHud& r, float w, float h, float s, float dy, bool direction_icon) {
   SceneScreen sc(kHudScene);
-  const SceneDraw& sd = sc.scene();
-  const int root = sc.node("WrongWay"), sign = child(sd, root, "Sign_Top");
-  if (root < 0 || sign < 0) return false;
+  const int root = sc.node(direction_icon ? "DirectionArrows/graphics/Component/Group/Wrong_Way_Icon" : "WrongWay");
+  if (root < 0 || (!direction_icon && child(sc.scene(), root, "Sign_Top") < 0)) return false;
   if (!r.wrong_way) return true;
   show_all(sc, root);
   sc.bindings().dy = dy;

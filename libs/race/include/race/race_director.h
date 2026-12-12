@@ -4,8 +4,10 @@
 // IRacingLineProvider (FH1/FH2 OWTM .owt or FM3/FM4 MLPDataStart .geo/.seg/.pit).
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
@@ -14,6 +16,7 @@
 #include "drive/motorsport_sim.h"
 #include "drive/vehicle.h"
 #include "race/racing_line_provider.h"
+#include "race/reset_rules.h"
 
 namespace race {
 
@@ -56,12 +59,21 @@ struct AiDifficultyTuning {
 
 AiDifficultyTuning ai_difficulty_tuning(AiDifficultyTier tier);
 
+struct WrongWayRules {
+  double min_speed_mps;
+  double activation_s;
+  double deactivation_s = 2.0;  // Compiled default when the registry omits the clear interval.
+};
+
 struct RaceRulesConfig {
   RaceModeKind mode = RaceModeKind::kCircuitRace;
   uint32_t total_laps = 3;
   double drag_distance_m = 402.336;  // 1/4 mile default
   double off_track_margin_m = 1.6;   // beyond half-width -> dirty lap
   double wall_hit_dirty_force_n = 15000.0;
+  std::optional<AiResetRules> ai_reset;
+  std::optional<WrongWayRules> wrong_way;
+  std::optional<HandOfGodReset> player_reset;
 };
 
 struct GridSlotPose {
@@ -98,7 +110,20 @@ std::vector<CheckpointGate> build_checkpoint_gates_from_spline(const std::vector
                                                                double spacing_m = 250.0, double half_width_m = 14.0,
                                                                bool closed = false);
 
+enum class RecoveryCause { kNone, kFacing, kProgress, kMissedGate, kOffRoute };
+
+struct PlayerRecovery {
+  RecoveryCause cause = RecoveryCause::kNone;
+  double facing_s = 0;
+  double progress_s = 0;
+  double off_route_s = 0;
+  double fade_out_s = 0;
+  double fade_in_s = 0;
+  double non_contact_s = 0;
+};
+
 struct RacerProgress {
+  PlayerRecovery recovery;
   size_t car_index = 0;
   std::string label;
   bool is_player = false;
@@ -118,10 +143,18 @@ struct RacerProgress {
   std::vector<double> lap_times_s;
   uint32_t finish_order = 0;  // 1-based finish rank, 0 while unfinished
   uint32_t next_checkpoint_index = 0;
+  bool wrong_way = false;
+  double wrong_s = 0.0;
+  double correct_s = 0.0;
   bool missed_checkpoint = false;
   double missed_checkpoint_timer_s = 0.0;
   drive::Vec3 last_valid_checkpoint_pos{};
   double last_valid_checkpoint_yaw = 0.0;
+
+  // Race standings can include dirty laps even when a clean record cannot.
+  double fastest_completed_lap_s() const {
+    return lap_times_s.empty() ? 0.0 : *std::min_element(lap_times_s.begin(), lap_times_s.end());
+  }
 };
 
 struct RacerCheckpointTracking {
@@ -130,6 +163,10 @@ struct RacerCheckpointTracking {
   bool has_prev_pos = false;
   bool has_last_valid_checkpoint = false;
   bool crossed_gate_plane_wide = false;
+  AiResetTimers ai;
+  size_t last_grounded = 0;
+  bool recovery_pending = false;
+  size_t recovery_index = 0;
 };
 
 // Complete serializable snapshot of RaceDirector state for step-back Rewind.
@@ -151,7 +188,14 @@ class RaceDirector {
  public:
   static constexpr double kMissedCheckpointDistanceM = 80.0;
   static constexpr double kMissedCheckpointResetDelayS = 3.5;
+  double player_checkpoint_delay_s() const {
+    return rules_.player_reset && rules_.player_reset->missed_checkpoint_time > 0
+               ? rules_.player_reset->missed_checkpoint_time
+               : kMissedCheckpointResetDelayS;
+  }
 
+  const char* player_recovery(const drive::Vehicle& car, double throttle, double dt, GridSlotPose& pose);
+  double player_fade() const;
   void configure(const IRacingLineProvider& line_provider, const RaceRulesConfig& rules, size_t car_count);
 
   // Computes a clean 2-wide staggered starting grid behind start/finish along the spline.
@@ -194,6 +238,7 @@ class RaceDirector {
 
   void step(std::span<const drive::Vehicle* const> vehicles, double dt_seconds);
 
+  const char* opponent_recovery(size_t slot, const drive::Vehicle& car, double dt, GridSlotPose& pose);
   void mark_dirty_lap(size_t car_index);
 
   // Step-back Rewind state capture and restore.
@@ -210,6 +255,7 @@ class RaceDirector {
 
  private:
   size_t find_nearest_spline_index(double x, double z, size_t hint) const;
+  void update_direction(RacerProgress& racer, const drive::Vehicle& vehicle, double dt) const;
   void complete_lap_or_finish(RacerProgress& r);
   void record_finish(RacerProgress& r);
   void update_racer_checkpoints(RacerProgress& r, RacerCheckpointTracking& trk, const drive::Vec3& pos, double new_s,
@@ -263,6 +309,8 @@ struct AiBrainSnapshot {
   BlueFlagTelemetry last_blue_flag{};
   AiDifficultyTier difficulty_tier = AiDifficultyTier::kAboveAverage;
   bool difficulty_configured = false;
+  uint32_t runout_rank = 0;
+  bool parked = false;
   bool rubberband_enabled = true;
 };
 
@@ -316,10 +364,16 @@ class UnifiedSplineAiBrain final : public IRacingAiBrain {
                              drive::PitStopController* pit_ctrl, double dt_seconds) override;
 
  private:
+  friend class RaceDirector;
+  drive::Input finish_controls(drive::Input in, const drive::Vehicle& car) const;
+  void apply_pace(drive::Input& in, double spd, double target, double dt, const AiDifficultyTuning& tuning);
   void rebuild_target_speeds();
   size_t find_nearest_index(const drive::Vec3& pos) const;
-
   std::vector<AiLinePoint> points_;
+  size_t course_size_ = 0;
+  std::vector<double> remaining_m_;
+  uint32_t runout_rank_ = 0;
+  bool parked_ = false;
   std::vector<double> target_speeds_;
   bool closed_ = true;
   const PitLaneData* pit_lane_ = nullptr;

@@ -11,6 +11,8 @@
 #include <vector>
 
 #include "drive/mesh_ground.h"
+#include "world/collision_trace.h"
+#include "world/mesh_collision_world.h"
 #include "world/world_anim.h"
 #include "world_collision_filter.h"
 
@@ -40,6 +42,38 @@ void add_quad_tri(fh1::FizTile& tile, float cx, float y, float cz, float half_sz
   tri.v = {base, base + 2u, base + 1u};
   tri.normal = {0.0f, 1.0f, 0.0f};
   tile.triangles.push_back(tri);
+}
+
+void test_collision_provenance() {
+  namespace trace = world::collision_trace;
+  const auto ground = [](uint32_t tile_id, bool local) {
+    fh1::FizTile tile{};
+    add_quad_tri(tile, 0.f, 0.f, 0.f, 20.f, 0, 8, 0x8000);
+    const std::array<world::FilteredFizTile, 1> inputs{{{&tile, 4, true, tile_id}}};
+    const std::array<fh1::ColRecord, 1> records{{{0, tile_id, 4, 0}}};
+    const auto id = trace::select_tiles(records, 11, 1, 0, 0, local ? 50 : 0);
+    return world::build_filtered_fiz_mesh_ground(inputs, 11, nullptr, nullptr, nullptr, nullptr, false, id);
+  };
+  world::MeshCollisionWorld world;
+  trace::begin_route(11);
+  world.set_route_ground(ground(20, false));
+  world.set_ground(ground(30, true));
+  drive::CarParams params;
+  params.wheel_centres = {drive::Vec3{-0.78, 0.32, 1.3}, drive::Vec3{0.78, 0.32, 1.3}, drive::Vec3{-0.79, 0.32, -1.25},
+                          drive::Vec3{0.79, 0.32, -1.25}};
+  params.tyre_radius.fill(0.32);
+  drive::Vehicle car(params);
+  for (int i = 1; i <= 3; ++i) {
+    if (i == 2) world.set_ground(nullptr);
+    if (i == 3) car.reset({100, 0, 100});
+    car.step({}, *world.ground());
+    for (const auto& wheel : car.wheels()) CHECK(wheel.contact == (i != 3));
+    trace::observe_car(1, i * drive::Vehicle::kStep, trace::qpc_ns(), 1, 0, 1, car);
+    trace::clear_probes();
+  }
+  trace::cache_evict(20);
+  trace::recovery(1, 3 * drive::Vehicle::kStep, "test", car.position(), {0, 0, 0});
+  world.set_route_ground(nullptr);
 }
 
 void test_camera_collision_and_flags_exclusion() {
@@ -221,6 +255,7 @@ void test_destination_anchor_does_not_spawn_spectators() {
 }  // namespace
 
 int main() {
+  test_collision_provenance();
   test_camera_collision_and_flags_exclusion();
   test_event_route_word_filtering();
   test_apron_centroid_deduplication();

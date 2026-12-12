@@ -14,6 +14,7 @@
 #include "race/career.h"
 #include "race/event.h"
 #include "race/race_director.h"
+#include "race/route_grid_builder.h"
 #include "race/session.h"
 #include "race_flow.h"
 #include "race_screens.h"
@@ -316,6 +317,53 @@ void nemesis_grid_placement() {
   }
 }
 
+void authored_checkpoint_crossings() {
+  constexpr auto xml = R"(<TrackRoute><NamedTransforms>
+    <NamedTransform name="route_waypoint_00"><Transform pos.z="0"/></NamedTransform>
+    <NamedTransform name="route_waypoint_01" isCheckpoint="1" useRoadWidth="0" width="2.1">
+      <Transform pos.z="20" facing.z="4"/></NamedTransform>
+    <NamedTransform name="route_waypoint_02"><Transform pos.z="40"/></NamedTransform>
+    <NamedTransform name="route_waypoint_03" width="3.25" isCheckpoint="1"><Transform pos.z="60"/></NamedTransform>
+    <NamedTransform name="finish_line"><Transform pos.z="60"/></NamedTransform>
+  </NamedTransforms></TrackRoute>)";
+  race::Route route;
+  CHECK(race::parse_route(xml, route, nullptr));
+  CHECK(route.waypoints().size() == 4);
+  const auto gates = race::route_checkpoint_gates(route, 4.0);
+  CHECK(gates.size() == 2);
+  if (gates.size() != 2) return;
+  CHECK(!route.waypoints()[1]->use_road_width && route.waypoints()[3]->use_road_width);
+  CHECK(gates[0].half_width_m == 8.4 && gates[1].half_width_m == 13);
+  CHECK(gates[0].dir_z == 1 && !gates[0].is_finish && gates[0].z == 20);
+  CHECK(gates[1].index == 1 && gates[1].is_finish && gates[1].z == 60);
+
+  race::AiLineFile line{};
+  line.points = {{0, 0, 0}, {0, 0, 20}, {0, 0, 40}, {0, 0, 60}, {0, 0, 80}};
+  const race::OwtRacingLineProvider provider(line);
+  race::RaceDirector director;
+  race::RaceRulesConfig rules{};
+  rules.mode = race::RaceModeKind::kPointToPoint;
+  director.configure(provider, rules, 1);
+  director.set_checkpoint_gates(gates);
+  drive::Vehicle car(drive::CarParams{});
+  const drive::Vehicle* const field[] = {&car};
+  const auto move = [&](double x, double z) {
+    car.place({x, 0, z}, 0);
+    director.step(field, 0.05);
+  };
+  move(9, 0);
+  move(9, 21);
+  CHECK(director.racer(0)->next_checkpoint_index == 0);
+  move(9, 0);
+  move(0, 19);
+  move(0, 41);
+  CHECK(director.racer(0)->next_checkpoint_index == 1 && !director.racer(0)->finished);
+  move(0, 61);
+  CHECK(director.racer(0)->finished);
+  route.transforms.pop_back();
+  CHECK(race::route_checkpoint_gates(route, 4.0).empty());
+}
+
 void street_chicane_checkpoint_crossings() {
   race::AiLineFile line{};
   // Left-right chicane with diagonal road cross sections at the two apexes.
@@ -490,9 +538,22 @@ void career_restriction_engine_placement_and_cylinders() {
   CHECK(r3.eligible);
 }
 
+void completed_lap_standings() {
+  race::RacerProgress car;
+  car.current_lap_s = 3;
+  CHECK(car.fastest_completed_lap_s() == 0);
+  car.lap_times_s = {623.558, 492.858, 565.225};
+  CHECK(car.fastest_completed_lap_s() == 492.858);
+  CHECK(car.best_lap_s == 0);
+  car.best_lap_s = car.lap_times_s.back();
+  CHECK(car.fastest_completed_lap_s() == 492.858);
+  CHECK(car.best_lap_s == 565.225);
+}
+
 }  // namespace
 
 int main() {
+  completed_lap_standings();
   pre_race();
   post_race();
   entry();
@@ -500,6 +561,7 @@ int main() {
   quit_clears_pending_race_flow();
   disc_ticket_strings();
   nemesis_grid_placement();
+  authored_checkpoint_crossings();
   street_chicane_checkpoint_crossings();
   missed_checkpoint_hairpin_and_fade();
   career_restriction_engine_placement_and_cylinders();

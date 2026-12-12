@@ -21,13 +21,13 @@ class Fh2GpsNavigator : public traffic::GpsNavigator {
   explicit Fh2GpsNavigator(const traffic::GpsSolver& solver) : GpsNavigator(&solver), solver_(solver) {}
 
   traffic::GpsPromptEvent set_destination(double x, double z, traffic::GpsDestKind kind, const std::string& label,
-                                          double car_x, double car_z) {
+                                          double car_x, double car_z,
+                                          traffic::GpsRouting mode = traffic::GpsRouting::kNormal) {
     clear();
     retry_delay_ = 0.0;
-    if (!valid_position(x, z) || !valid_position(car_x, car_z)) {
+    if (!valid_position(x, z) || !valid_position(car_x, car_z))
       return {traffic::GpsPromptEvent::Kind::kDestinationCannotBeSet, traffic::GpsTurnKind::kNone, kind};
-    }
-    return GpsNavigator::set_destination(x, z, kind, label, car_x, car_z);
+    return GpsNavigator::set_destination(x, z, kind, label, car_x, car_z, mode);
   }
 
   traffic::GpsPromptEvent update(double x, double z, double heading, double speed, double dt) {
@@ -38,7 +38,6 @@ class Fh2GpsNavigator : public traffic::GpsNavigator {
     if (!may_reroute) set_solver(nullptr);
     const auto prompt = GpsNavigator::update(x, z, heading, speed, dt);
     if (!may_reroute) set_solver(&solver_);
-    // The shared navigator throttles successful solves. Failed solves need the same backoff.
     if (may_reroute && guidance().off_route_m > kOffRouteMeters) retry_delay_ = kRerouteCooldownSec;
     return prompt;
   }
@@ -87,7 +86,8 @@ class Fh2NavigationSystem {
   void set_hour(double hour);
 
   traffic::GpsPromptEvent set_gps_destination(double dest_x, double dest_z, traffic::GpsDestKind kind,
-                                              const std::string& label, double car_x, double car_z);
+                                              const std::string& label, double car_x, double car_z,
+                                              traffic::GpsRouting mode = traffic::GpsRouting::kNormal);
   void clear_gps();
 
   uint32_t spawn_drivatar_ahead(const traffic::P3& player_pos, double player_heading, double distance_m = 20.0);

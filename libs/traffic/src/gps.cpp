@@ -16,7 +16,7 @@ constexpr double kMphFreeway = 75.0;
 constexpr double kMphARoad = 60.0;
 constexpr double kMphBRoad = 40.0;
 constexpr double kMphDirtRoad = 35.0;
-constexpr double kMphNone = 1.0;
+constexpr double kInitialSpeed = 200.0;
 constexpr double kMaxSpeedMps = kMphFreeway * kMphToMps;
 constexpr double kOneWayMultiplier = 999.0;
 constexpr double kTurnDelaySeconds = 5.0;
@@ -32,11 +32,11 @@ double road_speed_mps(const std::string& t) {
   if (t == "a") return kMphARoad * kMphToMps;
   if (t == "b") return kMphBRoad * kMphToMps;
   if (t == "dirt") return kMphDirtRoad * kMphToMps;
-  return kMphNone * kMphToMps;
+  return kMphToMps;
 }
 
-double edge_travel_time(double len_m, const std::string& t, bool wrong_way = false) {
-  const double base = std::max(1e-4, len_m / road_speed_mps(t));
+double edge_travel_time(double len_m, double speed, bool wrong_way) {
+  const double base = std::max(1e-4, len_m / speed);
   return wrong_way ? (base * kOneWayMultiplier) : base;
 }
 
@@ -139,6 +139,7 @@ void GpsSolver::build(const NavMap& nav) {
   const size_t n_nodes = nav.nodes.size();
   const auto& rds = roads_.roads();
 
+  initial_experience_.assign(rds.size(), 0);
   drivable_road_.assign(rds.size(), 0);
   ignore_turn_node_.assign(n_nodes, 0);
   roundabout_node_.assign(n_nodes, 0);
@@ -174,20 +175,19 @@ void GpsSolver::build(const NavMap& nav) {
   for (size_t ri = 0; ri < rds.size(); ++ri) {
     const Road& r = rds[ri];
     if (!is_drivable_type(r.type) || r.nodes.size() < 2) continue;
+    initial_experience_[ri] = !nav.way_tag(r.way, "initial_experience").empty();
     drivable_road_[ri] = 1;
     for (size_t k = 0; k + 1 < r.nodes.size(); ++k) {
       const uint32_t u = r.nodes[k];
       const uint32_t v = r.nodes[k + 1];
       const double len = r.s[k + 1] - r.s[k];
-      const double cost = edge_travel_time(len, r.type, false);
+      const double cost = edge_travel_time(len, road_speed_mps(r.type), false);
       push_edge(u, v, int(ri), int(k), true, len, cost, false);
       if (!r.oneway) {
         push_edge(v, u, int(ri), int(k), false, len, cost, false);
       } else {
-        // Store wrong-way edge marked wrong_way=true with OneWayMultiplier=999.0
-        // so fallback can recover from isolated one-way stubs while strongly
-        // preferring any legal detour.
-        push_edge(v, u, int(ri), int(k), false, len, edge_travel_time(len, r.type, true), true);
+        // Keep wrong-way edges for isolated one-way stubs only.
+        push_edge(v, u, int(ri), int(k), false, len, cost * kOneWayMultiplier, true);
       }
     }
   }
@@ -242,16 +242,20 @@ RoadHit GpsSolver::nearest_road(double x, double z, double max_distance, bool ha
   return best;
 }
 
-GpsRoute GpsSolver::run_astar(const RoadHit& sh, const RoadHit& gh, double goal_x, double goal_z,
-                              bool allow_wrong_way) const {
+GpsRoute GpsSolver::run_astar(const RoadHit& sh, const RoadHit& gh, double goal_x, double goal_z, bool allow_wrong_way,
+                              GpsRouting mode) const {
   GpsRoute out;
   if (sh.road < 0 || gh.road < 0) return out;
   const auto& rds = roads_.roads();
+  // Initial-experience way speeds are routing weights, independent of civilian traffic speed.
+  const bool opening = mode == GpsRouting::kInitialExperience;
+  const auto speed = [this, opening, &rds](int road) {
+    return opening ? (initial_experience_[road] ? kInitialSpeed : 1.0) : road_speed_mps(rds[road].type);
+  };
   const Road& sr = rds[size_t(sh.road)];
   const Road& gr = rds[size_t(gh.road)];
   const P3 sp = roads_.point_at(sh.road, sh.s);
   const P3 gp = roads_.point_at(gh.road, gh.s);
-
   // Direct same-road candidate (when on the same way and direction permits).
   GpsRoute direct;
   double direct_cost = std::numeric_limits<double>::infinity();
@@ -259,7 +263,7 @@ GpsRoute GpsSolver::run_astar(const RoadHit& sh, const RoadHit& gh, double goal_
     const bool forward = gh.s >= sh.s;
     if (forward || !sr.oneway || allow_wrong_way) {
       const bool wrong_way = !forward && sr.oneway;
-      direct_cost = edge_travel_time(std::fabs(gh.s - sh.s), sr.type, wrong_way);
+      direct_cost = edge_travel_time(std::fabs(gh.s - sh.s), speed(sh.road), wrong_way);
       std::vector<int> pnodes;
       direct.points.push_back(sp);
       pnodes.push_back(-1);
@@ -311,10 +315,6 @@ GpsRoute GpsSolver::run_astar(const RoadHit& sh, const RoadHit& gh, double goal_
     }
   }
 
-  // Edge-state A* in travel-time seconds:
-  // States 0..n_edges-1 represent arriving via directed edge `eid` (preserving exact
-  // incoming tangent for TurnDelaySeconds); n_edges = seed s_b, n_edges+1 = seed s_a,
-  // n_edges+2 = virtual goal.
   const uint32_t n_edges = uint32_t(edge_to_node_.size());
   const uint32_t kSeedSb = n_edges;
   const uint32_t kSeedSa = n_edges + 1;
@@ -334,7 +334,7 @@ GpsRoute GpsSolver::run_astar(const RoadHit& sh, const RoadHit& gh, double goal_
   std::priority_queue<OpenItem, std::vector<OpenItem>, std::greater<OpenItem>> open;
 
   auto h_node = [&](uint32_t u) -> double {
-    return std::hypot(node_xz_[u][0] - gp.x, node_xz_[u][1] - gp.z) / kMaxSpeedMps;
+    return std::hypot(node_xz_[u][0] - gp.x, node_xz_[u][1] - gp.z) / (opening ? kInitialSpeed : kMaxSpeedMps);
   };
 
   auto unit_dir = [](double x0, double z0, double x1, double z1, bool& valid) -> std::array<double, 2> {
@@ -346,7 +346,6 @@ GpsRoute GpsSolver::run_astar(const RoadHit& sh, const RoadHit& gh, double goal_
     valid = false;
     return {0.0, 1.0};
   };
-
   // Seed start segment endpoints.
   const uint32_t s_a = sr.nodes[size_t(sh.segment)];
   const uint32_t s_b = sr.nodes[size_t(sh.segment + 1)];
@@ -358,14 +357,14 @@ GpsRoute GpsSolver::run_astar(const RoadHit& sh, const RoadHit& gh, double goal_
 
   // Forward along start segment -> s_b
   {
-    const double c = d_sb > 1e-4 ? edge_travel_time(d_sb, sr.type, false) : 0.0;
+    const double c = d_sb > 1e-4 ? edge_travel_time(d_sb, speed(sh.road), false) : 0.0;
     g_score[kSeedSb] = c;
     parent[kSeedSb] = -2;
     open.push({c + h_node(s_b), kSeedSb});
   }
   // Backward along start segment -> s_a (if two-way or fallback)
   if (!sr.oneway || allow_wrong_way) {
-    const double c = d_sa > 1e-4 ? edge_travel_time(d_sa, sr.type, sr.oneway) : 0.0;
+    const double c = d_sa > 1e-4 ? edge_travel_time(d_sa, speed(sh.road), sr.oneway) : 0.0;
     g_score[kSeedSa] = c;
     parent[kSeedSa] = -2;
     open.push({c + h_node(s_a), kSeedSa});
@@ -417,7 +416,7 @@ GpsRoute GpsSolver::run_astar(const RoadHit& sh, const RoadHit& gh, double goal_
     if (u == g_a) {
       double tp = 0.0;
       if (has_in_dir && ga_dir_ok && d_ga > 1e-4) tp = turn_penalty_s(in_dir[0], in_dir[1], ga_dir[0], ga_dir[1], ign_turn);
-      const double c = gu + (d_ga > 1e-4 ? edge_travel_time(d_ga, gr.type, false) : 0.0) + tp;
+      const double c = gu + (d_ga > 1e-4 ? edge_travel_time(d_ga, speed(gh.road), false) : 0.0) + tp;
       if (c < g_score[kGoalVirtual]) {
         g_score[kGoalVirtual] = c;
         parent[kGoalVirtual] = int(st);
@@ -427,7 +426,7 @@ GpsRoute GpsSolver::run_astar(const RoadHit& sh, const RoadHit& gh, double goal_
     if (u == g_b && (!gr.oneway || allow_wrong_way)) {
       double tp = 0.0;
       if (has_in_dir && gb_dir_ok && d_gb > 1e-4) tp = turn_penalty_s(in_dir[0], in_dir[1], gb_dir[0], gb_dir[1], ign_turn);
-      const double c = gu + (d_gb > 1e-4 ? edge_travel_time(d_gb, gr.type, gr.oneway) : 0.0) + tp;
+      const double c = gu + (d_gb > 1e-4 ? edge_travel_time(d_gb, speed(gh.road), gr.oneway) : 0.0) + tp;
       if (c < g_score[kGoalVirtual]) {
         g_score[kGoalVirtual] = c;
         parent[kGoalVirtual] = int(st);
@@ -439,7 +438,8 @@ GpsRoute GpsSolver::run_astar(const RoadHit& sh, const RoadHit& gh, double goal_
       if (e.wrong_way && !allow_wrong_way) continue;
       if (closed[e.id]) continue;
       const double tp = has_in_dir ? turn_penalty_s(in_dir[0], in_dir[1], e.dir_x, e.dir_z, ign_turn) : 0.0;
-      const double ng = gu + e.cost + tp;
+      const double cost = opening ? edge_travel_time(e.length, speed(e.road), e.wrong_way) : e.cost;
+      const double ng = gu + cost + tp;
       if (ng < g_score[e.id]) {
         g_score[e.id] = ng;
         parent[e.id] = int(st);
@@ -628,20 +628,16 @@ void GpsSolver::extract_turns(GpsRoute& route, const std::vector<int>& point_nod
 }
 
 GpsRoute GpsSolver::solve(double start_x, double start_z, double goal_x, double goal_z, bool has_heading,
-                          double start_heading_rad) const {
+                          double start_heading_rad, GpsRouting mode) const {
   if (!ready()) return {};
   const RoadHit sh = nearest_road(start_x, start_z, 2500.0, has_heading, start_heading_rad);
   const RoadHit gh = nearest_road(goal_x, goal_z, 2500.0);
   if (sh.road < 0 || gh.road < 0) return {};
 
-  GpsRoute r = run_astar(sh, gh, goal_x, goal_z, false);
-  if (!r.valid) r = run_astar(sh, gh, goal_x, goal_z, true);
+  GpsRoute r = run_astar(sh, gh, goal_x, goal_z, false, mode);
+  if (!r.valid) r = run_astar(sh, gh, goal_x, goal_z, true, mode);
   return r;
 }
-
-// ---------------------------------------------------------------------------
-// GpsNavigator
-// ---------------------------------------------------------------------------
 
 void GpsNavigator::reset_prompt_milestones() {
   last_seg_hint_ = 0;
@@ -657,7 +653,8 @@ void GpsNavigator::reset_prompt_milestones() {
 }
 
 GpsPromptEvent GpsNavigator::set_destination(double dest_x, double dest_z, GpsDestKind kind, const std::string& label,
-                                             double car_x, double car_z) {
+                                             double car_x, double car_z, GpsRouting mode) {
+  routing_ = mode;
   dest_x_ = dest_x;
   dest_z_ = dest_z;
   guidance_ = GpsGuidance{};
@@ -672,7 +669,7 @@ GpsPromptEvent GpsNavigator::set_destination(double dest_x, double dest_z, GpsDe
   if (!solver_ || !solver_->ready()) {
     return {GpsPromptEvent::Kind::kDestinationCannotBeSet, GpsTurnKind::kNone, kind};
   }
-  route_ = solver_->solve(car_x, car_z, dest_x, dest_z);
+  route_ = solver_->solve(car_x, car_z, dest_x, dest_z, false, 0.0, routing_);
   if (!route_.valid) {
     return {GpsPromptEvent::Kind::kDestinationCannotBeSet, GpsTurnKind::kNone, kind};
   }
@@ -759,7 +756,7 @@ GpsPromptEvent GpsNavigator::update(double car_x, double car_z, double car_headi
         cur_hit.distance >= last_reroute_road_dist_ - 15.0) {
       reroute_cooldown_ = kRerouteCooldownSec;
     } else {
-      GpsRoute fresh = solver_->solve(car_x, car_z, dest_x_, dest_z_, true, car_heading_rad);
+      GpsRoute fresh = solver_->solve(car_x, car_z, dest_x_, dest_z_, true, car_heading_rad, routing_);
       if (fresh.valid) {
         route_ = std::move(fresh);
         reset_prompt_milestones();

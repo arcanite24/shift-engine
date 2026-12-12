@@ -25,7 +25,6 @@
 #include "ui4_chrome.h"
 
 namespace carview {
-using shift::core::iends_with_ascii;
 using shift::core::lower_ascii;
 using namespace fh2ui;
 
@@ -61,14 +60,7 @@ void show_subtree_raised(SceneScreen& sc, int node, float root_alpha) {
 }
 
 std::string format_credits(int64_t cr) {
-  std::string s = std::to_string(std::max<int64_t>(0, cr));
-  std::string out;
-  out.reserve(s.size() + s.size() / 3);
-  for (size_t i = 0; i < s.size(); ++i) {
-    if (i > 0 && (s.size() - i) % 3 == 0) out.push_back(',');
-    out.push_back(s[i]);
-  }
-  return out;
+  return ui4::thousands_str(std::max<int64_t>(0, cr));
 }
 
 bool has_unformatted_placeholder(std::string_view s) {
@@ -351,6 +343,15 @@ std::shared_ptr<Fh2RetailUiBridge> install_fh2_retail_ui_vfs(const shift::vfs::V
   (void)state->ui_zip.open(vfs, "media/ui.zip", nullptr);
   (void)state->tex_zip.open(vfs, "media/ui/textures.zip", nullptr);
   (void)state->horizon_zip.open(vfs, "media/ui/textures/horizon.zip", nullptr);
+  constexpr std::string_view textures_root = "media/ui/textures/";
+  constexpr std::string_view loading_prefix = "ui4/anthem/loadingimages_1280x720/";
+  auto& backgrounds = state->loading_backgrounds;
+  for (const auto& member : state->tex_zip.list_members_with_suffix(".xds"))
+    if (member.starts_with(loading_prefix)) backgrounds.push_back("T:" + member);
+  for (const auto& path : vfs.list_files(std::string(textures_root) + std::string(loading_prefix)))
+    if (path.ends_with(".xds")) backgrounds.push_back("T:" + path.substr(textures_root.size()));
+  std::ranges::sort(backgrounds);
+  backgrounds.erase(std::unique(backgrounds.begin(), backgrounds.end()), backgrounds.end());
   fh2ui::set_active_bridge(state);
 
   carview::set_game_text([state](const std::string& raw) -> std::string {
@@ -359,46 +360,25 @@ std::shared_ptr<Fh2RetailUiBridge> install_fh2_retail_ui_vfs(const shift::vfs::V
     return raw;
   });
 
-  carview::set_ui_textures([state](const std::string& path, std::array<float, 4>& uv) -> bool {
+  carview::set_ui_textures([state, &vfs](const std::string& path, std::array<float, 4>& uv) -> bool {
     if (carview::ui::atlas_find(path, uv)) return true;
     if (state->failed_textures.count(path)) return false;
 
-    std::string rel = path;
-    bool prefer_tex_zip = false;
-    if (rel.size() >= 2 && rel[0] == 'T' && rel[1] == ':') {
-      prefer_tex_zip = true;
-      rel.erase(0, 2);
-    }
-    for (char& ch : rel) {
-      if (ch == '\\') ch = '/';
-    }
-    if (!iends_with_ascii(rel, ".xds")) rel += ".xds";
-    const std::string rel_lo = lower_ascii(rel);
-    const size_t slash = rel_lo.find_last_of('/');
-    const std::string base = (slash == std::string::npos) ? rel_lo : rel_lo.substr(slash + 1);
-
-    auto try_read_zip = [&](shift::vfs::StreamingZipArchive& z, std::vector<uint8_t>& out) -> bool {
-      if (!z.is_open()) return false;
-      std::string resolved;
-      if (z.has_member(rel_lo)) {
-        resolved = rel_lo;
-      } else if (!z.find_by_basename(base, resolved)) {
-        return false;
-      }
-      return z.read_member(resolved, out, nullptr);
-    };
-
+    const bool common = shift::core::istarts_with_ascii(path, "T:");
+    std::string rel = shift::vfs::normalize_vpath(common ? std::string_view(path).substr(2) : path);
+    if (rel.empty()) return false;
+    if (!rel.ends_with(".xds")) rel += ".xds";
+    auto& first = common ? state->tex_zip : state->horizon_zip;
+    auto& second = common ? state->horizon_zip : state->tex_zip;
     std::vector<uint8_t> raw;
-    bool got = false;
-    if (prefer_tex_zip) {
-      got = try_read_zip(state->tex_zip, raw) || try_read_zip(state->horizon_zip, raw);
-    } else {
-      got = try_read_zip(state->horizon_zip, raw) || try_read_zip(state->tex_zip, raw);
-    }
-    if (!got && state->vfs) {
-      got = state->vfs->read_file("media/ui/textures/" + rel_lo, raw, nullptr) ||
-            state->vfs->read_file("media/ui/" + rel_lo, raw, nullptr);
-    }
+    const auto read_leaf = [&](const shift::vfs::StreamingZipArchive& archive) {
+      std::string resolved;
+      return archive.find_by_basename(rel, resolved) && archive.read_member(resolved, raw);
+    };
+    const bool got = (!common && vfs.read_file("media/ui/textures/horizon/" + rel, raw)) ||
+                     vfs.read_file("media/ui/textures/" + rel, raw) || vfs.read_file("media/ui/" + rel, raw) ||
+                     first.read_member(rel, raw) || second.read_member(rel, raw) || read_leaf(first) ||
+                     read_leaf(second);
     if (!got || raw.empty()) {
       state->failed_textures.insert(path);
       return false;
@@ -413,33 +393,33 @@ std::shared_ptr<Fh2RetailUiBridge> install_fh2_retail_ui_vfs(const shift::vfs::V
       fh1::convert_linear_premul_to_srgb_straight(x.levels[0]);
     }
 
-    const bool is_anthem_loading = (rel_lo.find("loadingimages_1280x720") != std::string::npos);
-    const bool is_bg = is_anthem_loading || rel_lo.find("bgloading") != std::string::npos ||
-                       rel_lo.find("openingtitles") != std::string::npos;
+    const bool is_anthem_loading = rel.find("loadingimages_1280x720") != std::string::npos;
+    const bool is_bg = is_anthem_loading || rel.find("bgloading") != std::string::npos ||
+                       rel.find("openingtitles") != std::string::npos;
     const uint32_t max_dim = is_anthem_loading ? 1280u : (is_bg ? 1024u : 512u);
     fh1::RgbaImage img = std::move(x.levels[0]);
     downsample_halving_to_limit(img, max_dim);
     return carview::ui::atlas_image(path, img.width, img.height, img.rgba, uv);
   });
 
-  carview::set_ui_scenes([state](const std::string& name) -> const fh1::UiScene* {
+  carview::set_ui_scenes([state, &vfs](const std::string& name) -> const fh1::UiScene* {
     const std::string key = lower_ascii(name);
     if (auto it = state->scene_cache.find(key); it != state->scene_cache.end()) {
       return it->second.get();
     }
     auto& slot = state->scene_cache[key];
-    if (!state->ui_zip.is_open()) return nullptr;
     const std::string stem = "scenes/ui4/" + key;
+    const auto read = [&](std::string_view extension, std::vector<uint8_t>& bytes) {
+      const std::string member = stem + std::string(extension);
+      return vfs.read_file("media/ui/" + member, bytes) || state->ui_zip.read_member(member, bytes);
+    };
     std::vector<uint8_t> fbf, bsg, bgf;
-    if (!state->ui_zip.read_member(stem + ".fbf", fbf, nullptr) ||
-        !state->ui_zip.read_member(stem + ".bsg", bsg, nullptr)) {
-      return nullptr;
-    }
+    if (!read(".fbf", fbf) || !read(".bsg", bsg)) return nullptr;
     auto sc = std::make_unique<fh1::UiScene>();
     if (!fh1::parse_ui_fbf(fbf, *sc, nullptr) || !fh1::parse_ui_bsg(bsg, *sc, nullptr)) {
       return nullptr;
     }
-    if (state->ui_zip.read_member(stem + ".bgf", bgf, nullptr) && fh1::parse_ui_bgf(bgf, sc->bgf, nullptr)) {
+    if (read(".bgf", bgf) && fh1::parse_ui_bgf(bgf, sc->bgf, nullptr)) {
       sc->has_bgf = true;
       fh1::apply_ui_bgf_defaults(*sc);
     }
@@ -495,10 +475,6 @@ bool draw_fh2_retail_shell_screen(const MultiGameShell& shell, const Fh2RetailMe
       return draw_fh2_skill_tree_scene(shell, ctx, fw, fh, out_ui);
     case ShellScreen::kEventPicker:
       return draw_fh2_event_hub_scene(shell, ctx, fw, fh, out_ui);
-    case ShellScreen::kUpgradeTuning:
-      return draw_fh2_upgrade_tuning_scene(shell, ctx, fw, fh, out_ui);
-    case ShellScreen::kLiveryEditor:
-      return draw_fh2_paint_livery_scene(shell, ctx, fw, fh, out_ui);
     case ShellScreen::kWheelspin:
       return draw_fh2_wheelspin_scene(shell, ctx, fw, fh, out_ui);
     case ShellScreen::kPreRace:

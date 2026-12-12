@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <limits>
 
+#include "drive/ai_pursuit.h"
 #include "fh1data/worker_pool.h"
 
 namespace drive {
@@ -799,12 +800,9 @@ void AiField::drive(std::span<const AiCarState> states, std::span<Input> inputs)
     const float tz = L.z[ts] + tf * tez - (tlen > 0 ? aim_lane * tex / tlen : 0.0f);
     const float rx = tx - c.x, rz = tz - c.z;
     const float lz = rx * c.fwd_x + rz * c.fwd_z, lx = rx * c.fwd_z - rz * c.fwd_x;  // car frame: x right
-    const float ld = std::sqrt(lx * lx + lz * lz);
-    const float alpha = std::atan2(lx, lz);
-    // Pure pursuit scaled for front tyre slip angle, with a speed-safe cap.
-    const float ai_cap = std::min(c.steer_lock, std::max(c.max_delta * 1.55f, 0.08f));
-    float delta = std::clamp(ld > 1e-4f ? 1.55f * std::atan(2 * c.wheelbase * std::sin(alpha) / ld) : 0.0f, -ai_cap, ai_cap);
+    float delta = pursuit_wheel_angle(c, lx, lz);
     if (o_.slip_rule) {
+      const float alpha = std::atan2(lx, lz);
       // SPEC-RACE-AI, Steering at speed: delta = 0.27 alpha + 0.29 beta,
       // clamped only by the full lock (no speed-narrowed turn-in cap).
       const float vz = c.vel_x * c.fwd_x + c.vel_z * c.fwd_z, vx = c.vel_x * c.fwd_z - c.vel_z * c.fwd_x;

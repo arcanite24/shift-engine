@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "autopilot_pad.h"
+#include "fh2_opening_fixture.h"
 #include "ftue_script_runner.h"
 #include "games/fh2/fh2_flow_controller.h"
 #include "shift/vfs/vfs.h"
@@ -37,11 +38,27 @@ void expect_transition(const fh2::Fh2FlowActions& action, Stage next) {
   EXPECT(action.new_stage == next);
 }
 
+void test_authored_destination_arrival() {
+  fh2::Fh2DestinationHub hub;
+  hub.position = {1500.0, 25.0, 600.0};
+  hub.radius_m = 50.0;
+  hub.area_trigger_max_mph = 100.0;
+  fh2::Fh2RoadTripDirector trip;
+  trip.init({hub});
+  EXPECT(trip.start_road_trip(0, {0.0, 25.0, 0.0}));
+  EXPECT(!trip.update_convoy({350.0, 25.0, 0.0}));
+  EXPECT(!trip.update_convoy({1500.0, 100.0, 600.0}));
+  EXPECT(!trip.update_convoy({1500.0, 25.0, 600.0}, nullptr, 101.0));
+  EXPECT(trip.update_convoy({1500.0, 25.0, 600.0}, nullptr, 100.0));
+  EXPECT(trip.state().convoy_arrived);
+  EXPECT(!trip.update_convoy({1500.0, 25.0, 600.0}));
+}
+
 void test_new_career(int index, const char* media) {
   Flow flow;
   flow.set_min_loading_seconds(Flow::kFreshBootLoadingSeconds);
   flow.set_arrival_intro_enabled(true);
-  flow.set_arrival_distance_meters(Flow::kLiveArrivalDistanceMeters);
+  EXPECT(fh2_test::load_arrival_settings(flow));
   flow.set_two_step_starter_picker(true);
 
   expect_transition(flow.start(false), Stage::kBootSplash);
@@ -65,18 +82,19 @@ void test_new_career(int index, const char* media) {
   EXPECT(!flow.tone_skip_prompt_visible());
   const auto ferry = flow.update(0.0, {}, true, true, 0.0);
   expect_transition(ferry, Stage::kArrivalIntro);
-  EXPECT(ferry.request_fmv_vpath.empty());
+  EXPECT(ferry.request_fmv_vpath.ends_with("/Ferry.wmv"));
   EXPECT(ferry.request_coastal_spawn);
   EXPECT(flow.is_blocking_driving());
-  EXPECT(!flow.update(17.75, {}, false, true, 0.0).stage_changed);
-  const auto launch = flow.update(0.25, {}, false, true, 0.0);
+  EXPECT(flow.is_fmv_stage());
+  EXPECT(!flow.update(20.0, {}, false, true, 0.0).stage_changed);
+  const auto launch = flow.update(0.0, {}, true, true, 0.0);
   expect_transition(launch, Stage::kHuracanArrivalDrive);
   EXPECT(launch.request_coastal_spawn);
   EXPECT(launch.request_car_swap == "LAM_Huracan_15");
   EXPECT(!flow.is_blocking_driving());
 
-  auto position = Flow::kFestivalDestinationHub;
-  position[0] += Flow::kFestivalTriggerRadiusMeters + 1.0;
+  auto position = fh2_test::kRevealPosition;
+  position[0] += 21.0;
   EXPECT(!flow.update(0.0, {}, false, true, 280.0, false, 1, &position).stage_changed);
   position[0] -= 1.0;
   const auto festival = flow.update(0.0, {}, false, true, 280.0, false, 1, &position);
@@ -106,18 +124,17 @@ void test_new_career(int index, const char* media) {
   EXPECT(!flow.is_blocking_driving() && !flow.is_starter_picker_open());
   EXPECT(flow.snapshot().active_car_media == media);
   EXPECT(!flow.update(0.0, kConfirm, false, true, 0.0).request_starter_commit);
-  const auto championship = flow.update(0.0, {}, false, true, Flow::kRoadTripDistanceMeters);
-  expect_transition(championship, Stage::kChampionshipRace1);
-  EXPECT(championship.request_start_championship);
-  const auto career = flow.update(0.0, {}, false, true, 0.0, true, 1);
+  EXPECT(!flow.update(0.0, {}, false, true, 350.0).stage_changed);
+  const auto career = flow.update(0.0, {}, false, true, 0.0, false, 1, nullptr, true);
   expect_transition(career, Stage::kFreeroamCareer);
   EXPECT(career.request_save_profile);
-  EXPECT(flow.snapshot().races_completed == 1);
+  EXPECT(flow.snapshot().races_completed == 0);
   EXPECT(flow.snapshot().active_car_media == media);
 }
 
 void test_video_skips_and_invalid_deltas() {
   Flow flow;
+  EXPECT(fh2_test::load_arrival_settings(flow));
   flow.set_arrival_intro_enabled(true);
   expect_transition(flow.start(false, false, "LAM_Huracan_15", true), Stage::kTitleScreen);
   expect_transition(flow.update(0.0, kStart, false, true, 0.0), Stage::kVideoCalibration);
@@ -142,7 +159,8 @@ void test_video_skips_and_invalid_deltas() {
   EXPECT(!flow.update(0.0, {}, false, true, 0.0).stage_changed);
   expect_transition(flow.update(0.0, kStart, false, true, 0.0), Stage::kHuracanArrivalDrive);
   EXPECT(!flow.update(0.0, {}, false, true, inf).stage_changed);
-  expect_transition(flow.update(0.0, {}, false, true, Flow::kArrivalDistanceMeters), Stage::kFestivalArrive);
+  expect_transition(flow.update(0.0, {}, false, true, 0.0, false, 1, &fh2_test::kRevealPosition),
+                    Stage::kFestivalArrive);
   expect_transition(flow.update(0.0, kSkip, false, true, 0.0), Stage::kStarterCarPicker);
 
   flow.set_selected_starter_index(std::numeric_limits<int>::min());
@@ -313,6 +331,7 @@ void test_autopilot_pad_10km_curved_corridor() {
 }  // namespace
 
 int main() {
+  test_authored_destination_arrival();
   constexpr std::array<const char*, 3> starters{"CHE_CamaroSS_69", "TOY_SupraRZ_98", "BMW_Z4_11"};
   for (size_t index = 0; index < starters.size(); ++index) {
     test_new_career(static_cast<int>(index), starters[index]);

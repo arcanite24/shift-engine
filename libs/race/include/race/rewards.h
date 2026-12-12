@@ -13,11 +13,43 @@
 #include <string_view>
 #include <vector>
 
+struct sqlite3;
+
 namespace cars {
 class PartsDb;
 }
 
+namespace shift::vfs {
+class VirtualFileSystem;
+}
+
 namespace race {
+
+struct FinishAward {
+  int64_t credits = 0;
+  int xp = 0;
+};
+
+// Distance-based offline events use different units for money and finish XP.
+struct OfflineEconomy {
+  struct SkillThreshold {
+    uint32_t min_points = 0;
+    uint32_t multiple = 0;
+    uint32_t xp_per_multiple = 0;
+  };
+
+  float credits_per_km = 0;
+  float xp_per_km = 0;
+  float min_finish_xp = 0;
+  int credits_per_level = 0;
+  std::vector<SkillThreshold> skill_thresholds{};
+
+  static OfflineEconomy load(const shift::vfs::VirtualFileSystem& vfs);
+  FinishAward finish_award(int track_metres, int laps) const;
+  int event_skill_xp(int64_t points) const;
+};
+
+int64_t distance_race_credits(int64_t base, int racers, int place, int difficulty_percent);
 
 enum class Winnings { kDefault, kWinnerTakesAll, kTopThree };
 
@@ -62,6 +94,9 @@ struct AffinityLevelRow {
 };
 
 struct ProgressionTables {
+  // The in-memory table stores zero-based ranks. Some databases already
+  // number the first displayed driver level as one.
+  bool load_driver_levels(sqlite3* database, int first_level);
   std::vector<DriverLevelRow> driver_levels;                // ascending by level
   std::map<int, std::vector<int64_t>> driver_level_cars;    // DriverLevel -> RewardCarIds
   std::vector<AffinityLevelRow> affinity_levels;            // ascending by level

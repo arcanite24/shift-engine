@@ -23,6 +23,7 @@ namespace race {
 // fallbacks used only when a key is missing from the file (they are the
 // file's own values); `missing` lists the keys the file did not give.
 struct HandOfGodReset {
+  double missed_checkpoint_time = 0;  // Optional player override in later settings sets.
   double facing_speed_mph = 40;      // FacingSpeedThresholdMPH
   double facing_cos = 0.342;         // FacingCosAngle
   double facing_time = 3;            // FacingTimeBeforeReset (s)
@@ -41,6 +42,16 @@ struct HandOfGodReset {
   std::vector<std::string> missing;  // "HandOfGodReset\\<key>" not in the file
 };
 
+struct AiResetTimers {
+  double waypoint_t = 0;  // since the car was last N3 waypoints past waypoint_anchor
+  double waypoint_anchor = -1;
+  int waypoint_tier = -1;         // the N_k band the car is in (-1: none)
+  double near_t = 0;              // within the stuck distance of (near_x, near_z)
+  double near_x = 0, near_z = 0;  // also the cancel distance's anchor
+  bool near_set = false;
+  double slow_t = 0, upside_down_t = 0;
+};
+
 // The AI's ResetParameters (every attribute required; no fallbacks).
 struct AiResetRules {
   struct Waypoints {
@@ -56,6 +67,8 @@ struct AiResetRules {
   double upside_down_time = 0;     // ResetIfGoingThisSlowUpsideDown_MinTime (s)
   double upside_down_up_y = 0;     // ResetIfGoingThisSlowUpsideDown_UpVectorYRolloverThreshold
   double fell_low = 0;             // ResetIfFellThisLow (m, world height)
+  double min_human_clearance_m = 0;  // GlobalRegistry AI/Recovery
+  double falling_speed = 0;          // AICar downward speed gate when present
   double cancel_moved_m = 0;       // CancelResetIfMovedThisFar_m
 };
 

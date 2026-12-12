@@ -7,7 +7,6 @@
 #include <unordered_map>
 #include <unordered_set>
 
-#include "screens/world_map_projection.h"
 #include "shift/core/string_utils.h"
 #include "titles/shared/forzatech_ui_codecs.h"
 
@@ -407,39 +406,6 @@ bool MultiGameUi4Host::render_active(Renderer* renderer, Ui4GpuBridge& bridge, c
   bridge.emit_to_ui_list(renderer, vfs_, slot.archive_vpath, last_cmds_, 1280.0f, 720.0f, dst_x, dst_y, dst_w, dst_h,
                          out_ui);
   return true;
-}
-
-namespace {
-constexpr WorldMapBounds kSouthernEuropeMapBounds{-7000.0, 20000.0, 1000.0, 12000.0};
-constexpr std::array<const char*, 6> kWorldMapHubNames = {
-    "Sisteron", "Saint-Martin", "Nice", "Castelletto", "San Giovanni", "Montellino",
-};
-}  // namespace
-
-bool fh2_map_world_to_uv(double wx, double wz, float& out_u, float& out_v) {
-  return world_to_map_uv(kSouthernEuropeMapBounds, wx, wz, out_u, out_v);
-}
-
-bool fh2_map_uv_to_world(float u, float v, double& out_wx, double& out_wz) {
-  return map_uv_to_world(kSouthernEuropeMapBounds, u, v, out_wx, out_wz);
-}
-
-const char* MultiGameUi4Host::fh2_map_hub_name(int idx) {
-  constexpr int kCount = int(kWorldMapHubNames.size());
-  int norm = idx % kCount;
-  if (norm < 0) norm += kCount;
-  return kWorldMapHubNames[size_t(norm)];
-}
-
-void MultiGameUi4Host::fh2_map_select_delta(int delta) {
-  constexpr int kCount = int(kWorldMapHubNames.size());
-  int next = (fh2_map_state_.selected_hub_idx + delta) % kCount;
-  if (next < 0) next += kCount;
-  fh2_map_state_.selected_hub_idx = next;
-}
-
-void MultiGameUi4Host::fh2_map_zoom_delta(float dz) {
-  fh2_map_state_.zoom = std::clamp(fh2_map_state_.zoom + dz, 1.0f, 2.6f);
 }
 
 void MultiGameUi4Host::fh2_map_pan_delta(float du, float dv) {

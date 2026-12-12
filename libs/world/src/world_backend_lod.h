@@ -49,7 +49,7 @@ bool pvs_object_allows_main_view(const fh1::PvsObject& obj);
 
 // Evaluates main-view PVS flags and 4-tier OBB/placement LOD distance thresholds.
 bool pvs_placement_visible_main(const fh1::PvsObjectTable& pvs_table, uint32_t obj_id, const fh1data::PvszPlacement& pl,
-                                const std::array<double, 3>& focus_game);
+                                const std::array<double, 3>& focus_game, double travel_m = 0.0);
 
 // Legacy fh1::PvszRecord overload (resolves negative distance sentinels).
 bool pvs_legacy_record_visible_main(const fh1::PvsObjectTable& pvs_table, uint32_t obj_id, const fh1::PvszRecord& rec,

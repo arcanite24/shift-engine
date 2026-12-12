@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstdio>
 
 #include "shift/core/string_utils.h"
 
@@ -139,19 +138,19 @@ Fh2FlowUiScreen Fh2FlowController::desired_ui_screen() const {
 }
 
 bool Fh2FlowController::is_fmv_stage() const {
-  return stage_ == Fh2FlowStage::kBootSplash || stage_ == Fh2FlowStage::kToneVideo ||
+  return stage_ == Fh2FlowStage::kBootSplash || stage_ == Fh2FlowStage::kToneVideo || is_arrival_intro() ||
          stage_ == Fh2FlowStage::kFestivalArrive;
 }
 
 bool Fh2FlowController::is_blocking_driving() const {
   return is_fmv_stage() || stage_ == Fh2FlowStage::kTitleScreen || stage_ == Fh2FlowStage::kVideoCalibration ||
-         stage_ == Fh2FlowStage::kArrivalIntro || stage_ == Fh2FlowStage::kLoading || is_starter_picker_open();
+         stage_ == Fh2FlowStage::kLoading || is_starter_picker_open();
 }
 
 Fh2FlowActions Fh2FlowController::enter_stage(Fh2FlowStage next) {
   stage_ = next;
   stage_elapsed_s_ = 0.0;
-  stage_driven_m_ = 0.0;
+  festival_arrival_.reset();
   tone_skip_arm_timer_s_ = 0.0;
 
   Fh2FlowActions act{};
@@ -174,6 +173,8 @@ Fh2FlowActions Fh2FlowController::enter_stage(Fh2FlowStage next) {
       act.request_fmv_vpath = Fh2OpeningSequence::video_vpath_for_stage(Fh2OpeningStage::kToneVideo);
       break;
     case Fh2FlowStage::kArrivalIntro:
+      act.request_fmv_vpath = "Media/ui/Videos/anthem/Ferry.wmv";
+      [[fallthrough]];
     case Fh2FlowStage::kHuracanArrivalDrive:
       active_car_media_ = opening_.cover_car_media();
       act.request_car_swap = active_car_media_;
@@ -200,10 +201,9 @@ Fh2FlowActions Fh2FlowController::enter_stage(Fh2FlowStage next) {
     case Fh2FlowStage::kRoadTripConvoy:
       act.request_start_road_trip = true;
       act.toast_title = "HORIZON ROAD TRIP";
-      act.toast_detail = "FOLLOW THE CONVOY TO CASTELLETTO";
+      act.toast_detail = "FOLLOW THE ROAD TRIP ROUTE";
       break;
     case Fh2FlowStage::kChampionshipRace1:
-      act.request_start_championship = true;
       act.toast_title = "CASTELLETTO CHAMPIONSHIP";
       act.toast_detail = "RACE 1 OF 4 - FINISH ON THE PODIUM";
       break;
@@ -216,6 +216,10 @@ Fh2FlowActions Fh2FlowController::enter_stage(Fh2FlowStage next) {
       break;
   }
   return act;
+}
+
+bool Fh2FlowController::load_arrival_settings(const shift::vfs::VirtualFileSystem& vfs) {
+  return festival_arrival_.load(vfs, "FirstTimeCareerAnthem.xml");
 }
 
 Fh2FlowActions Fh2FlowController::start(bool has_existing_completed_save, bool bypass_boot_flow,
@@ -240,11 +244,10 @@ Fh2FlowActions Fh2FlowController::jump_to_stage(Fh2FlowStage stage) {
 }
 
 Fh2FlowActions Fh2FlowController::update(double dt_s, const Fh2FlowInput& input, bool fmv_finished, bool world_ready,
-                                         double stage_driven_m, bool race_finished, int race_position,
-                                         const std::array<double, 3>* player_pos) {
+                                         double /*stage_driven_m*/, bool race_finished, int race_position,
+                                         const std::array<double, 3>* player_pos, bool road_trip_arrived) {
   dt_s = std::isfinite(dt_s) ? std::max(0.0, dt_s) : 0.0;
   stage_elapsed_s_ += dt_s;
-  stage_driven_m_ = std::isfinite(stage_driven_m) ? std::max(0.0, stage_driven_m) : 0.0;
   const bool confirm = input.press_a || input.press_start;
   const bool skip = input.skip_cutscene || confirm;
 
@@ -290,16 +293,14 @@ Fh2FlowActions Fh2FlowController::update(double dt_s, const Fh2FlowInput& input,
     }
 
     case Fh2FlowStage::kArrivalIntro: {
-      const bool skip_done = input.skip_cutscene || stage_elapsed_s_ >= 18.0 ||
+      const bool skip_done = fmv_finished || input.skip_cutscene ||
                              advance_two_press_skip(dt_s, input.press_start, tone_skip_arm_timer_s_);
       if (skip_done) return enter_stage(Fh2FlowStage::kHuracanArrivalDrive);
       break;
     }
 
     case Fh2FlowStage::kHuracanArrivalDrive:
-      if (stage_driven_m_ >= arrival_distance_m_ ||
-          (player_pos && std::hypot((*player_pos)[0] - kFestivalDestinationHub[0],
-                                    (*player_pos)[2] - kFestivalDestinationHub[2]) <= kFestivalTriggerRadiusMeters)) {
+      if (player_pos && festival_arrival_.update(*player_pos)) {
         return enter_stage(Fh2FlowStage::kFestivalArrive);
       }
       break;
@@ -315,8 +316,10 @@ Fh2FlowActions Fh2FlowController::update(double dt_s, const Fh2FlowInput& input,
       return update_starter_picker(input);
 
     case Fh2FlowStage::kRoadTripConvoy:
-      if (stage_driven_m_ >= kRoadTripDistanceMeters) {
-        return enter_stage(Fh2FlowStage::kChampionshipRace1);
+      if (road_trip_arrived) {
+        auto act = enter_stage(Fh2FlowStage::kFreeroamCareer);
+        act.request_road_trip_map = true;
+        return act;
       }
       break;
 
@@ -449,18 +452,11 @@ std::string Fh2FlowController::objective_title() const {
 }
 
 std::string Fh2FlowController::objective_detail() const {
-  char buf[160];
   switch (stage_) {
-    case Fh2FlowStage::kHuracanArrivalDrive: {
-      const double rem = std::max(0.0, arrival_distance_m_ - stage_driven_m_);
-      std::snprintf(buf, sizeof(buf), "Drive the Huracan to the Horizon Festival (%.0fm remaining)", rem);
-      return buf;
-    }
-    case Fh2FlowStage::kRoadTripConvoy: {
-      const double rem = std::max(0.0, kRoadTripDistanceMeters - stage_driven_m_);
-      std::snprintf(buf, sizeof(buf), "Follow the Horizon Road Trip to Castelletto (%.0fm remaining)", rem);
-      return buf;
-    }
+    case Fh2FlowStage::kHuracanArrivalDrive:
+      return "Drive the Huracan to the Horizon Festival";
+    case Fh2FlowStage::kRoadTripConvoy:
+      return "Follow the route to the next destination";
     case Fh2FlowStage::kChampionshipRace1:
       return "Complete Race 1 to earn credits, XP, and unlock Free Roam";
     default:
@@ -479,8 +475,6 @@ Fh2FlowSnapshot Fh2FlowController::snapshot() const {
   s.stage_elapsed_s = stage_elapsed_s_;
   s.loading_progress_01 =
       stage_ == Fh2FlowStage::kLoading ? float(std::min(1.0, stage_elapsed_s_ / min_loading_s_)) : 1.0f;
-  s.arrival_progress_01 = std::clamp(float(stage_driven_m_ / std::max(1.0, arrival_distance_m_)), 0.0f, 1.0f);
-  s.road_trip_progress_01 = std::clamp(float(stage_driven_m_ / kRoadTripDistanceMeters), 0.0f, 1.0f);
   s.selected_starter_index = selected_starter_index_;
   if (!opening_.starter_options().empty() && selected_starter_index_ >= 0 &&
       static_cast<size_t>(selected_starter_index_) < opening_.starter_options().size()) {

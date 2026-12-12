@@ -164,6 +164,21 @@ ShellStepResult MultiGameShell::handle_input_pre_race(ShellNavInput nav) {
 
 ShellStepResult MultiGameShell::handle_input_post_race(ShellNavInput nav) {
   ShellStepResult res{};
+  auto& page = post_race_.page;
+  if (page == ResultPage::kStandings) {
+    if (nav == ShellNavInput::kSecondary) page = ResultPage::kRestartPrompt;
+    if (nav == ShellNavInput::kConfirm) res.accept_race_result = true;
+    return res;
+  }
+  if (page == ResultPage::kRestartPrompt) {
+    if (nav == ShellNavInput::kBack) page = ResultPage::kStandings;
+    if (nav == ShellNavInput::kConfirm) res.restart_race = true;
+    return res;
+  }
+  if (page == ResultPage::kRewards) {
+    if (nav == ShellNavInput::kConfirm) open(ShellScreen::kMainMenu);
+    return res;
+  }
   if (nav == ShellNavInput::kConfirm) {
     if (!post_race_claimed_) {
       credits_ += post_race_.base_cr + post_race_.assist_bonus_cr + post_race_.clean_bonus_cr;

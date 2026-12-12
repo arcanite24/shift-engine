@@ -263,13 +263,16 @@ WorldTriangles::Material build_batch_material(const world::WorldVisualBatch& b, 
 }
 
 void append_batch_triangles(const world::WorldVisualBatch& b, uint32_t mat_idx, double origin_x, double origin_z,
-                            WorldTriangles& out, size_t& out_tris) {
+                            WorldTriangles& out, size_t& out_tris, std::vector<uint32_t>& remap) {
   if (b.vertices.empty() || b.indices.size() < 3u) return;
   const size_t tri_count = b.indices.size() / 3u;
   const uint8_t grp = ((b.material_flags & world::kMatRoad) != 0u) ? 0u : 1u;
   const bool is_billboard = (b.layers == 4u);
   const std::array<float, 3> batch_anchor = compute_batch_anchor(b, origin_x, origin_z);
 
+  // Preserve sharing across triangles in this batch. Vertex attributes, including tint and
+  // UV transforms, depend on the batch, so equal local indices from other batches must stay separate.
+  remap.assign(b.vertices.size(), UINT32_MAX);
   for (size_t t = 0; t < tri_count; ++t) {
     const uint32_t i0 = b.indices[t * 3u + 0u];
     const uint32_t i1 = b.indices[t * 3u + 1u];
@@ -277,6 +280,13 @@ void append_batch_triangles(const world::WorldVisualBatch& b, uint32_t mat_idx, 
     if (i0 >= b.vertices.size() || i1 >= b.vertices.size() || i2 >= b.vertices.size()) continue;
     const uint32_t idxs[3] = {i0, i1, i2};
     for (int k = 0; k < 3; ++k) {
+      auto& index = remap[idxs[k]];
+      if (index != UINT32_MAX) {
+        out.corner_indices.push_back(index);
+        continue;
+      }
+      index = uint32_t(out.positions.size());
+      out.corner_indices.push_back(index);
       const auto& v = b.vertices[idxs[k]];
       out.positions.push_back({float(double(v.pos[0]) - origin_x), v.pos[1], float(double(v.pos[2]) - origin_z)});
       out.normals.push_back(v.normal);
@@ -418,12 +428,13 @@ bool build_world_triangles_from_batches(const world::IWorldBackend& backend,
   // Prioritize largest surfaces first so texture budget always favors roads, terrain, and buildings.
   std::vector<size_t> order;
   order.reserve(batches.size());
-  size_t est_tris = 0;
+  size_t est_tris = 0, est_vertices = 0;
   for (size_t i = 0; i < batches.size(); ++i) {
     if ((batches[i].material_flags & world::kMatSky) != 0u) continue;
     if (batches[i].vertices.empty() || batches[i].indices.size() < 3u) continue;
     order.push_back(i);
     est_tris += batches[i].indices.size() / 3u;
+    est_vertices += std::min(batches[i].vertices.size(), batches[i].indices.size());
   }
   std::sort(order.begin(), order.end(),
             [&](size_t a, size_t b) { return batches[a].indices.size() > batches[b].indices.size(); });
@@ -432,12 +443,13 @@ bool build_world_triangles_from_batches(const world::IWorldBackend& backend,
       {mat.asphalt_albedo[0], mat.asphalt_albedo[1], mat.asphalt_albedo[2]},
       {mat.grass_albedo[0], mat.grass_albedo[1], mat.grass_albedo[2]},
   };
-  out_triangles.positions.reserve(est_tris * 3u);
-  out_triangles.normals.reserve(est_tris * 3u);
-  out_triangles.uv0.reserve(est_tris * 3u);
-  out_triangles.uv1.reserve(est_tris * 3u);
-  out_triangles.uv2.reserve(est_tris * 3u);
-  out_triangles.vertex_colours.reserve(est_tris * 3u);
+  out_triangles.positions.reserve(est_vertices);
+  out_triangles.normals.reserve(est_vertices);
+  out_triangles.uv0.reserve(est_vertices);
+  out_triangles.uv1.reserve(est_vertices);
+  out_triangles.uv2.reserve(est_vertices);
+  out_triangles.vertex_colours.reserve(est_vertices);
+  out_triangles.corner_indices.reserve(est_tris * 3u);
   out_triangles.group.reserve(est_tris);
   out_triangles.material.reserve(est_tris);
   out_triangles.instance.reserve(est_tris);
@@ -446,6 +458,7 @@ bool build_world_triangles_from_batches(const world::IWorldBackend& backend,
   WorldTextureCollector tex_collector(backend, out_triangles, out_xds_textures_used, resident_check);
   std::unordered_map<MaterialKey, uint32_t, MaterialKeyHash> material_map;
   material_map.reserve(std::min<size_t>(order.size(), 2048u));
+  std::vector<uint32_t> remap;
   for (size_t idx : order) {
     const auto& b = batches[idx];
     WorldTriangles::Material bm = build_batch_material(b, tex_collector);
@@ -458,7 +471,7 @@ bool build_world_triangles_from_batches(const world::IWorldBackend& backend,
       material_map.emplace(mk, mat_idx);
       out_triangles.materials.push_back(std::move(bm));
     }
-    append_batch_triangles(b, mat_idx, origin_x, origin_z, out_triangles, out_world_tris);
+    append_batch_triangles(b, mat_idx, origin_x, origin_z, out_triangles, out_world_tris, remap);
   }
   active_multi_game_asset_audit().world_textures_loaded += tex_collector.loaded_count();
   active_multi_game_asset_audit().world_textures_dropped_by_cap += tex_collector.dropped_count();

@@ -288,7 +288,6 @@ void Fh2SessionDirector::push_title_vfx(GameSession& s, const std::array<float, 
       (s.mode_lo == "bucketlist") || showcase_dir_.active() || intro_active_ ||
       (fh2_session_ && (fh2_session_->championship().is_active() || fh2_session_->bucket_list().is_active()));
   CheckpointArchGpuPose h2h_fin_arch{};
-  const CheckpointArchGpuPose* h2h_arch_ptr = nullptr;
   if (h2h_.active()) {
     const drive::Vec3 hfin = h2h_.finish_pos();
     double fin_y = hfin.y;
@@ -298,15 +297,13 @@ void Fh2SessionDirector::push_title_vfx(GameSession& s, const std::array<float, 
     h2h_fin_arch.width_m = 16.0f;
     h2h_fin_arch.accent_rgb = {0.96f, 0.16f, 0.78f};
     h2h_fin_arch.is_finish = true;
-    h2h_arch_ptr = &h2h_fin_arch;
   }
-  build_fh2_checkpoints(*s.sys.vehicles[0], s.backend->collision(), s.sys.racing_line, fh2_session_.get(),
-                        active_event_mode, s.mode_lo, map_waypoint_active_, map_waypoint_pos_, float(s.vfx_time),
-                        frame_checkpoints, alpha_sprites, add_sprites, h2h_arch_ptr);
-  if (boot_flow_.enabled() &&
-      boot_flow_.controller().stage() == shift::games::fh2::Fh2FlowStage::kHuracanArrivalDrive) {
+  build_fh2_checkpoints(*s.sys.vehicles[0], s.backend->collision(), s.sys.racing_line, s.sys.director,
+                        fh2_session_.get(), active_event_mode, s.mode_lo, map_waypoint_active_, map_waypoint_pos_,
+                        float(s.vfx_time), frame_checkpoints, alpha_sprites, add_sprites,
+                        h2h_.active() ? &h2h_fin_arch : nullptr);
+  if (boot_flow_.enabled() && boot_flow_.controller().stage() == shift::games::fh2::Fh2FlowStage::kHuracanArrivalDrive)
     frame_checkpoints.clear();
-  }
 }
 
 void Fh2SessionDirector::populate_mode_toasts(const GameSession& s, HudModeOverlay& ov) const {
@@ -480,18 +477,25 @@ void Fh2SessionDirector::populate_mode_freeroam_banner(const GameSession& s, Hud
     ov.banner_detail = upper_ascii(fev.objective + "  -  REWARD +" + format_comma_int(int(fev.reward_cr)) + " CR");
     ov.banner_accent = ui::rgba(244, 108, 28, 255);
   } else if (fh2_session_ && fh2_session_->road_trip().state().active) {
+    if (board_toast_timer_ > 0.0f && !board_toast_title_.empty()) return;
     const auto* ahub = fh2_session_->road_trip().active_hub();
-    const std::string up_hub = upper_ascii(ahub ? ahub->display_name : active_hub_name(s));
-    char rtitle[144];
-    std::snprintf(rtitle, sizeof(rtitle), "HORIZON ROAD TRIP  //  DESTINATION: %s  //  %.0fM", up_hub.c_str(),
-                  std::max(0.0, fh2_session_->road_trip().state().distance_remaining_m));
+    const auto meters = std::lround(std::max(0.0, fh2_session_->road_trip().state().distance_remaining_m));
     ov.show_banner = true;
-    ov.banner_title = rtitle;
-    ov.banner_detail = "FOLLOW THE GLOWING CYAN GPS RIBBON TO THE FESTIVAL HUB";
+    ov.banner_title = "HORIZON ROAD TRIP  //  " + upper_ascii(ahub ? ahub->display_name : active_hub_name(s)) +
+                      (meters > 0 ? "  //  " + std::to_string(meters) + "M" : "");
+    ov.banner_detail = "FOLLOW THE GPS ROUTE TO THE FESTIVAL HUB";
     ov.banner_accent = ui::rgba(36, 198, 246, 255);
   } else if (!s.showroom_mode && fh2_session_ && !s.sys.vehicles.empty()) {
     const drive::Vec3 ppos = s.sys.vehicles[0]->position();
-    if (const auto* bl = find_nearby_bucket_list(ppos.x, ppos.z)) {
+    if (const auto* event = find_nearby_event_trigger(s)) {
+      ov.show_banner = true;
+      ov.banner_title = upper_ascii(s.resolve_localized_text(event->event_name, event->event_name));
+      ov.banner_detail = "PRESS X TO ENTER EVENT";
+      if (!event->map_activity_type.empty())
+        ov.activation_icon = event->map_activity_type == "streetrace" ? "StreetRace"
+                             : event->laps > 1                        ? "CircuitRace"
+                                                                      : "P2P";
+    } else if (const auto* bl = find_nearby_bucket_list(ppos.x, ppos.z)) {
       ov.show_banner = true;
       ov.banner_title = "PRESS X TO START BUCKET LIST: " + upper_ascii(s.resolve_localized_text(bl->name, bl->name));
       std::string hero = s.resolve_car_label(bl->hero_car_media);

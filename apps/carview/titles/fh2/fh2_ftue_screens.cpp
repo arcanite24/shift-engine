@@ -10,8 +10,10 @@
 #include "audio/vfs_audio_host.h"
 #include "hud_screen.h"
 #include "scene_screen.h"
+#include "settings.h"
 #include "shift/catalog/racing_catalog.h"
 #include "shift/core/string_utils.h"
+#include "titles/fh2/fh2_retail_ui.h"
 #include "ui/ui4_hud_widgets.h"
 #include "ui/ui4_scene_toolkit.h"
 
@@ -19,6 +21,17 @@ namespace carview {
 namespace {
 
 Fh2BootFlowHost* g_active_boot_flow = nullptr;
+
+void write_boot_video_settings(const TitleMenu& video) {
+  const auto file = settings_path();
+  if (file.empty() || settings_file_disabled()) return;
+  auto tokens = read_settings(file, nullptr);
+  tokens.insert(tokens.end(),
+                {"--brightness", std::to_string(video.brightness), video.subtitles ? "--subtitles" : "--no-subtitles"});
+  std::string error;
+  if (!write_settings(file, tokens, &error))
+    std::fprintf(stderr, "[FH2] video settings could not be saved: %s\n", error.c_str());
+}
 
 MultiGameUiScreen map_flow_screen(shift::games::fh2::Fh2FlowUiScreen s) {
   switch (s) {
@@ -265,6 +278,12 @@ void Fh2BootFlowHost::init(const DriveConfig& cfg, const shift::vfs::VirtualFile
   enabled_ = is_fh2;
   audio_host_ = audio_host;
   stick_nav_dir_ = 0;
+  video_settings_.phase = TitleMenu::Phase::kVideo;
+  video_settings_.video_row = 0;
+  video_settings_.brightness = TitleMenu::snap_brightness(cfg.display_brightness);
+  video_settings_.subtitles = cfg.subtitles_enabled;
+  fmv_.set_subtitles_enabled(video_settings_.subtitles);
+  persist_video_settings_ = !cfg.headless && !cfg.no_save;
   if (!enabled_) return;
   fmv_.attach_audio_host(audio_host);
   const bool bypass = should_bypass_retail_boot(cfg);
@@ -272,9 +291,7 @@ void Fh2BootFlowHost::init(const DriveConfig& cfg, const shift::vfs::VirtualFile
   const double load_secs = live_fresh_loading ? shift::games::fh2::Fh2FlowController::kFreshBootLoadingSeconds
                                               : shift::games::fh2::Fh2FlowController::kMinLoadingSeconds;
   flow_.set_min_loading_seconds(load_secs);
-  flow_.set_arrival_distance_meters(live_fresh_loading
-                                        ? shift::games::fh2::Fh2FlowController::kLiveArrivalDistanceMeters
-                                        : shift::games::fh2::Fh2FlowController::kArrivalDistanceMeters);
+  if (!flow_.load_arrival_settings(vfs)) std::printf("[FH2] missing festival trigger settings\n");
   flow_.set_arrival_intro_enabled(live_fresh_loading);
   flow_.set_two_step_starter_picker(live_fresh_loading || arrived_at_festival);
   const bool skip_intros = cfg.skip_intro_movies && cfg.ftue_script_path.empty();
@@ -313,8 +330,16 @@ shift::games::fh2::Fh2FlowActions Fh2BootFlowHost::step(const shift::vfs::Virtua
                                                         MultiGameUi4Host& ui4_host, double dt_s,
                                                         shift::games::fh2::Fh2FlowInput& pending_input,
                                                         bool world_ready, double stage_driven_m, bool race_finished,
-                                                        int race_position, const std::array<double, 3>* player_pos) {
+                                                        int race_position, const std::array<double, 3>* player_pos,
+                                                        bool road_trip_arrived, Renderer* renderer) {
   if (!enabled_) return {};
+  if (is_video_calibration_active()) {
+    video_settings_.adjust(int(pending_input.nav_right) - int(pending_input.nav_left));
+    fmv_.set_subtitles_enabled(video_settings_.subtitles);
+    if (renderer) renderer->set_display_brightness_offset(Renderer::brightness_offset_for(video_settings_.brightness));
+    if (persist_video_settings_ && (pending_input.press_a || pending_input.press_start))
+      write_boot_video_settings(video_settings_);
+  }
   if (flow_.stage() == shift::games::fh2::Fh2FlowStage::kLoading && fmv_.active() &&
       flow_.snapshot().stage_elapsed_s >= (flow_.is_fresh_boot_loading() ? 1.4 : 1.6)) {
     // Match Oracle's silence transition from PressStart "LOADING..." into the loading card.
@@ -322,7 +347,7 @@ shift::games::fh2::Fh2FlowActions Fh2BootFlowHost::step(const shift::vfs::Virtua
   }
   const bool fmv_done = !flow_.is_fmv_stage() || fmv_.finished() || !fmv_.active();
   const auto act = flow_.update(dt_s, std::exchange(pending_input, {}), fmv_done, world_ready, stage_driven_m,
-                                race_finished, race_position, player_pos);
+                                race_finished, race_position, player_pos, road_trip_arrived);
   apply_stage_actions(vfs, ui4_host, act);
   return act;
 }
@@ -349,12 +374,6 @@ bool Fh2BootFlowHost::render_fullscreen_stage(Renderer* renderer, Ui4GpuBridge& 
     }
     return drew;
   }
-  if (flow_.is_arrival_intro()) {
-    out_ui.clear();
-    out_ui.rect(0.0f, 0.0f, w, h, ui::rgba(5, 5, 5, 255));
-    if (flow_.tone_skip_prompt_visible()) draw_skip_prompt(out_ui, w, h);
-    return true;
-  }
   if (!flow_.is_starter_picker_open()) return false;
 
   out_ui.clear();
@@ -365,12 +384,20 @@ bool Fh2BootFlowHost::render_fullscreen_stage(Renderer* renderer, Ui4GpuBridge& 
   return draw_starter_paint_select_native(out_ui, w, h, flow_);
 }
 
-bool Fh2BootFlowHost::handle_starter_pointer(float mx_px, float my_px, bool clicked,
-                                             const std::vector<ui::HitZone>& hits,
-                                             shift::games::fh2::Fh2FlowInput& in_out) {
-  if (!is_starter_picker_open() || hits.empty()) return false;
+bool Fh2BootFlowHost::handle_boot_pointer(float mx_px, float my_px, bool clicked, const std::vector<ui::HitZone>& hits,
+                                          shift::games::fh2::Fh2FlowInput& in_out) {
   ui::HitZone hz{};
   if (!ui::hit_test_zones(hits, mx_px, my_px, hz)) return false;
+  if (is_video_calibration_active()) {
+    if (clicked && hz.group == kFh2HitHelpBtn && hz.index == 0) in_out.press_a = true;
+    if (clicked && hz.group == kFh2HitHelpBtn && hz.index == 1) video_settings_.reset_video();
+    if (clicked && hz.group == ui::kHitRow && hz.index >= 0 && hz.index < 2) {
+      video_settings_.video_row = hz.index;
+      video_settings_.adjust(mx_px < (hz.x0 + hz.x1) * 0.5f ? -1 : 1);
+    }
+    return true;
+  }
+  if (!is_starter_picker_open()) return false;
 
   if (hz.group == ui::kHitRow && hz.index >= 0) {
     if (flow_.starter_picker_step() == 0) {
@@ -430,6 +457,11 @@ bool Fh2BootFlowHost::consume_sdl_event(const SDL_Event& ev, shift::games::fh2::
     return true;
   }
   if (ev.type == SDL_EVENT_KEY_DOWN && !ev.key.repeat) {
+    if (is_video_calibration_active()) {
+      const auto key = ev.key.key;
+      if (key == SDLK_UP || key == SDLK_DOWN || key == SDLK_W || key == SDLK_S) video_settings_.move(1);
+      if (key == SDLK_Y) video_settings_.reset_video();
+    }
     if (ev.key.key == SDLK_RETURN || ev.key.key == SDLK_KP_ENTER || ev.key.key == SDLK_SPACE) in_out.press_a = true;
     if (ev.key.key == SDLK_BACKSPACE) in_out.press_b = true;
     if (ev.key.key == SDLK_ESCAPE) {
@@ -441,6 +473,11 @@ bool Fh2BootFlowHost::consume_sdl_event(const SDL_Event& ev, shift::games::fh2::
     if (ev.key.key == SDLK_LEFT || ev.key.key == SDLK_A) in_out.nav_left = true;
     if (ev.key.key == SDLK_RIGHT || ev.key.key == SDLK_D) in_out.nav_right = true;
   } else if (ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
+    if (is_video_calibration_active()) {
+      const auto button = ev.gbutton.button;
+      if (button == SDL_GAMEPAD_BUTTON_DPAD_UP || button == SDL_GAMEPAD_BUTTON_DPAD_DOWN) video_settings_.move(1);
+      if (button == SDL_GAMEPAD_BUTTON_NORTH) video_settings_.reset_video();
+    }
     if (ev.gbutton.button == SDL_GAMEPAD_BUTTON_SOUTH) in_out.press_a = true;
     if (ev.gbutton.button == SDL_GAMEPAD_BUTTON_EAST) in_out.press_b = true;
     if (ev.gbutton.button == SDL_GAMEPAD_BUTTON_START) in_out.press_start = true;

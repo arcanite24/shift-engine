@@ -6,6 +6,7 @@
 #include <sstream>
 
 #include "body_collision_solver.h"
+#include "drive/wheel_probe.h"
 
 namespace drive {
 namespace {
@@ -739,7 +740,7 @@ void Vehicle::reset(const Vec3& position, double heading) {
   trans_damage_ = 0;
   clutch_damage_ = 0;
   stall_timer_ = 0;
-  lateral_g_ = 0;
+  body_acceleration_g_ = {};
   raw_ = shaped_ = {};
   for (int i = 0; i < kWheels; ++i) {
     w_[i] = {};
@@ -879,7 +880,7 @@ void Vehicle::settle_on_ground(const Ground& ground) {
   body_force_ = 0;
   strongest_ = {};
   impact_ = {};
-  lateral_g_ = 0;
+  body_acceleration_g_ = {};
   hand_of_god_ = false;
   raw_ = shaped_ = {};
   for (int i = 0; i < kWheels; ++i) {
@@ -2044,13 +2045,10 @@ void Vehicle::substep(double dt, const Ground& ground) {
     const Vec3 probe = hard - down * p.probe_height;
     double compression = -droop_[i];
     w.contact = up.y > 0.2 && ground.raycast(probe, down, reach, hit);
-    // The original's wheel query (SPEC_QUESTIONS Q101): the wheel sweeps
-    // its tyre sphere from the top of its travel (the bump stop plus the
-    // tyre's own maximum compression) down to where it is. A face whose
-    // normal is within 0.17 of perpendicular to the car's up axis does not
-    // carry a wheel, and neither does a face the sphere at the top of the
-    // sweep is already more than 0.3 m into: such a step is the body
-    // spheres' to meet. The ray looks past a face it skips.
+    // SPEC_QUESTIONS Q101: sweep from the bump stop plus maximum tyre compression.
+    // Reject a face within 0.17 of perpendicular to the up axis or already more
+    // than 0.3 m inside the tyre at the top of travel. The body spheres handle
+    // those steps and the wheel ray looks past each skipped face.
     bool accepted = false;
     for (int pass = 0; w.contact && pass < 5; ++pass) {
       const double c = axle_rest - (hit.distance - p.probe_height - radius);
@@ -2077,6 +2075,8 @@ void Vehicle::substep(double dt, const Ground& ground) {
       compression = axle_rest - (hit.distance - p.probe_height - radius);
       if (compression < -droop_[i]) w.contact = false, compression = -droop_[i];
     }
+    // Preserve both the last ray hit and whether it survived the travel limit.
+    if (wheel_probe_observer) wheel_probe_observer(this, i, probe, down, reach, hit, up.y > 0.2, w.contact);
     if (w.contact) {
       normal[i] = hit.normal;
       grip[i] = hit.grip;
@@ -2945,8 +2945,8 @@ void Vehicle::substep(double dt, const Ground& ground) {
     }
   }
 
-  // Record body-frame signed lateral G (+X right in a right turn) for FFB & telemetry.
-  lateral_g_ = rotate_inverse(rot_, force * (1.0 / p.mass)).x / std::max(1.0, p.gravity);
+  // Store body-frame acceleration for force feedback and telemetry.
+  body_acceleration_g_ = rotate_inverse(rot_, force * (1.0 / p.mass)) * (1.0 / std::max(1.0, p.gravity));
 
   // Integrate (semi-implicit Euler): the velocities, then the body
   // contacts' impulses and push-out and GimbalLock on them, then the pose.

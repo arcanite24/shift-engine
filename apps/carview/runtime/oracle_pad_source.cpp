@@ -41,8 +41,9 @@ float norm_stick_i16(int16_t v) {
   return std::clamp(float(v) / 32767.0f, -1.0f, 1.0f);
 }
 
-void push_axis_if_changed(SDL_GamepadAxis axis, int16_t prev_v, int16_t cur_v, std::vector<SDL_Event>& out) {
-  if (std::abs(int(cur_v) - int(prev_v)) < 512) return;
+void push_axis_if_changed(SDL_GamepadAxis axis, int16_t prev_v, int16_t cur_v, std::vector<SDL_Event>& out,
+                          int threshold = 512) {
+  if (std::abs(int(cur_v) - int(prev_v)) < threshold) return;
   SDL_Event ev{};
   ev.type = SDL_EVENT_GAMEPAD_AXIS_MOTION;
   ev.gaxis.which = kOraclePadJoystickId;
@@ -121,6 +122,9 @@ void OraclePadSource::poll_events(std::vector<SDL_Event>& out_events) {
 }
 
 void OraclePadSource::feed_state(const OraclePadShmState& next, std::vector<SDL_Event>& out_events) {
+  auto trigger_axis = [](uint8_t raw) { return int16_t((int(raw) * 32767 + 127) / 255); };
+  push_axis_if_changed(SDL_GAMEPAD_AXIS_LEFT_TRIGGER, trigger_axis(cur_.lt), trigger_axis(next.lt), out_events, 1);
+  push_axis_if_changed(SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, trigger_axis(cur_.rt), trigger_axis(next.rt), out_events, 1);
   cur_ = next;
   const uint16_t changed = static_cast<uint16_t>(next.buttons ^ prev_buttons_);
   if (changed != 0u) {

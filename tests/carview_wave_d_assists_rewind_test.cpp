@@ -12,6 +12,7 @@
 
 #include "drive/motorsport_sim.h"
 #include "drive/vehicle.h"
+#include "race/rewards.h"
 #include "runtime/control_mapper.h"
 #include "runtime/replay_rewind.h"
 #include "screens/shell_host.h"
@@ -42,6 +43,70 @@ std::vector<carview::ShellCarEntry> make_test_cars() {
   c.owned = true;
   c.stats_0_10 = {8.1f, 7.9f, 8.6f, 8.8f, 8.0f};
   return {c};
+}
+
+void test_assist_settings(carview::MultiGameShell& shell) {
+  using namespace carview;
+  shell.set_assists(DrivingAssistsConfig::assists_preset("normal"));
+  int shown = 0;
+  for (const auto& row : shell.difficulty_assist_rows()) shown += row.bonus_pct;
+  check(shown == 25 && shell.assist_cr_bonus_pct() == shown, "fresh Medium bonus matches the assist rows");
+  check(race::distance_race_credits(5556, 8, 8, shown) == 2079, "Medium position and assist shares");
+  check(shell.step_assist_setting("ai_difficulty", 1) && shell.assist_cr_bonus_pct() == 35 &&
+            race::distance_race_credits(5556, 8, 8, shell.assist_cr_bonus_pct()) == 2635,
+        "earned Hard profile reproduces the observed payout");
+  shell.set_assists(DrivingAssistsConfig::assists_preset("easy"));
+  const int bonus_easy = shell.difficulty_credit_bonus_pct();
+  check(bonus_easy == 0, "shell difficulty_credit_bonus_pct starts at 0% on easy");
+
+  const auto rows = shell.difficulty_assist_rows();
+  check(rows.size() == 10, "difficulty_assist_rows exposes all 10 retail assist/difficulty rows");
+
+  shell.open(ShellScreen::kPreRace);
+  (void)shell.handle_input(ShellNavInput::kTabNext);  // switch to DIFFICULTY tab
+  check(shell.prerace_tab() == 1, "PreRace TabNext switches to DIFFICULTY tab");
+  shell.navigate_assist_list(ShellNavInput::kUp);
+  check(rows.at(shell.assist_list_cursor()).key == "ai_difficulty", "single assist list reaches AI difficulty");
+  shell.navigate_assist_list(ShellNavInput::kRight);
+  check(shell.assists().ai_difficulty == 3 && shell.prerace_tab() == 1, "difficulty adjustment preserves tab");
+  shell.navigate_assist_list(ShellNavInput::kLeft);
+  shell.navigate_assist_list(ShellNavInput::kDown);
+  check(shell.assists().ai_difficulty == 1 && shell.assist_list_cursor() == 0, "return to first assist");
+
+  // Step Steering (Assisted->Normal->Simulation), Shifting (Auto->Manual->Manual+Clutch),
+  // Damage (None->Cosmetic->Simulation), Rewind (On->Off), AI Difficulty (Easy to Insane).
+  check(shell.step_assist_setting("steering_mode", +1), "step steering -> Normal");
+  check(shell.assists().steering_mode == SteeringAssistMode::kNormal, "steering is Normal");
+  const int bonus_norm_steer = shell.difficulty_credit_bonus_pct();
+  check(bonus_norm_steer == bonus_easy + 10, "Normal steering adds +10% CR");
+
+  check(shell.step_assist_setting("steering_mode", +1), "step steering -> Simulation");
+  check(shell.assists().steering_mode == SteeringAssistMode::kSimulation, "steering is Simulation");
+  check(shell.difficulty_credit_bonus_pct() == bonus_easy + 20, "Simulation steering adds +20% CR");
+
+  check(shell.step_assist_setting("shifting_mode", +1), "step shifting -> Manual");
+  check(shell.step_assist_setting("shifting_mode", +1), "step shifting -> Manual+Clutch");
+  check(shell.assists().shifting_mode == ShiftingMode::kManualWithClutch && !shell.assists().auto_shift,
+        "shifting is Manual+Clutch with auto_shift=false");
+
+  check(shell.step_assist_setting("damage_mode", +1), "step damage -> Cosmetic");
+  check(shell.step_assist_setting("damage_mode", +1), "step damage -> Simulation");
+  check(shell.assists().damage_mode == DamageMode::kSimulation, "damage is Simulation");
+
+  check(shell.step_assist_setting("rewind_enabled", +1), "toggle rewind Off");
+  check(!shell.assists().rewind_enabled, "rewind is Off (+20% CR)");
+
+  for (int k = 0; k < 3; ++k) {
+    check(shell.step_assist_setting("ai_difficulty", +1), "advance AI difficulty");
+  }
+  check(shell.assists().ai_difficulty == 6, "Insane uses the Pro simulation tier");
+  check(shell.difficulty_credit_bonus_pct() == 85, "steering, shifting, rewind and opponent terms only");
+  // Render PreRace Difficulty tab at 1280x720 and 2560x1440 to verify clean HiDPI parity.
+  ui::List pre720, pre1440;
+  shell.render(pre720, 1280, 720, "CASTELLETTO", "2014 Lamborghini Huracan");
+  shell.render(pre1440, 2560, 1440, "CASTELLETTO", "2014 Lamborghini Huracan");
+  check(pre720.items().size() >= 30 && pre720.items().size() == pre1440.items().size(),
+        "PreRace DIFFICULTY tab renders cleanly with 720p/1440p parity");
 }
 
 }  // namespace
@@ -412,55 +477,7 @@ int main() {
     check(shell.tuning().camber_front_deg > cam0, "expanded tuning slider updates camber_front_deg");
     shell.clear_dirty_physics_rebuild();
 
-    // Difficulty & Assists rows + realistic credit bonus % progression.
-    shell.set_assists(DrivingAssistsConfig::assists_preset("easy"));
-    const int bonus_easy = shell.difficulty_credit_bonus_pct();
-    check(bonus_easy == 0, "shell difficulty_credit_bonus_pct starts at 0% on easy");
-
-    const auto rows = shell.difficulty_assist_rows();
-    check(rows.size() == 10, "difficulty_assist_rows exposes all 10 retail assist/difficulty rows");
-
-    shell.open(ShellScreen::kPreRace);
-    (void)shell.handle_input(ShellNavInput::kTabNext);  // switch to DIFFICULTY tab
-    check(shell.prerace_tab() == 1, "PreRace TabNext switches to DIFFICULTY tab");
-
-    // Step Steering (Assisted->Normal->Simulation), Shifting (Auto->Manual->Manual+Clutch),
-    // Damage (None->Cosmetic->Simulation), Rewind (On->Off), AI Difficulty (0->7).
-    check(shell.step_assist_setting("steering_mode", +1), "step steering -> Normal");
-    check(shell.assists().steering_mode == SteeringAssistMode::kNormal, "steering is Normal");
-    const int bonus_norm_steer = shell.difficulty_credit_bonus_pct();
-    check(bonus_norm_steer == bonus_easy + 5, "Normal steering adds +5% CR");
-
-    check(shell.step_assist_setting("steering_mode", +1), "step steering -> Simulation");
-    check(shell.assists().steering_mode == SteeringAssistMode::kSimulation, "steering is Simulation");
-    check(shell.difficulty_credit_bonus_pct() == bonus_easy + 10, "Simulation steering adds +10% CR");
-
-    check(shell.step_assist_setting("shifting_mode", +1), "step shifting -> Manual");
-    check(shell.step_assist_setting("shifting_mode", +1), "step shifting -> Manual+Clutch");
-    check(shell.assists().shifting_mode == ShiftingMode::kManualWithClutch && !shell.assists().auto_shift,
-          "shifting is Manual+Clutch with auto_shift=false");
-
-    check(shell.step_assist_setting("damage_mode", +1), "step damage -> Cosmetic");
-    check(shell.step_assist_setting("damage_mode", +1), "step damage -> Simulation");
-    check(shell.assists().damage_mode == DamageMode::kSimulation, "damage is Simulation");
-
-    check(shell.step_assist_setting("rewind_enabled", +1), "toggle rewind Off");
-    check(!shell.assists().rewind_enabled, "rewind is Off (+15% CR)");
-
-    for (int k = 0; k < 7; ++k) {
-      check(shell.step_assist_setting("ai_difficulty", +1), "advance AI difficulty");
-    }
-    check(shell.assists().ai_difficulty == 7, "AI difficulty reaches 7 (Unbeatable)");
-    // Steering (+10) + Shifting (+10) + Damage (+10) + Rewind Off (+15) + Unbeatable AI (+35) = +80%
-    check(shell.difficulty_credit_bonus_pct() == 80,
-          "difficulty_credit_bonus_pct accurately totals +80% for all difficulty toggles");
-
-    // Render PreRace Difficulty tab at 1280x720 and 2560x1440 to verify clean HiDPI parity.
-    ui::List pre720, pre1440;
-    shell.render(pre720, 1280, 720, "CASTELLETTO", "2014 Lamborghini Huracan");
-    shell.render(pre1440, 2560, 1440, "CASTELLETTO", "2014 Lamborghini Huracan");
-    check(pre720.items().size() >= 30 && pre720.items().size() == pre1440.items().size(),
-          "PreRace DIFFICULTY tab renders cleanly with 720p/1440p parity");
+    test_assist_settings(shell);
   }
 
   if (g_fail == 0) {

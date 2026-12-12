@@ -9,6 +9,7 @@ layout(push_constant) uniform ShadowQuad {
   mat4 model;
   vec4 params;     // x strength [0..1], y min_floor [0..1], z corner_radius, w suspension_clearance [0..1]
   vec4 wheels_uv;  // x front_track_u, y front_axle_v, z rear_track_u, w rear_axle_v (normalized [-1..1])
+  vec4 edge_height[2];
 } q;
 
 layout(location = 0) out vec2 v_uv;
@@ -19,10 +20,21 @@ void main() {
   const vec2 corners[6] = vec2[6](
       vec2(-1.0, -1.0), vec2( 1.0, -1.0), vec2( 1.0,  1.0),
       vec2(-1.0, -1.0), vec2( 1.0,  1.0), vec2(-1.0,  1.0));
-  vec2 c = corners[gl_VertexIndex];
+  const vec2 ring[8] = vec2[8](vec2(-1,-1), vec2(0,-1), vec2(1,-1), vec2(1,0),
+                               vec2(1,1), vec2(0,1), vec2(-1,1), vec2(-1,0));
+  vec2 c;
+  float height = 0.0;
+  if (gl_InstanceIndex == 1) {
+    int corner = gl_VertexIndex % 3;
+    int i = (gl_VertexIndex / 3 + corner + 7) % 8;
+    c = corner == 0 ? vec2(0.0) : ring[i];
+    height = corner == 0 ? 0.0 : q.edge_height[i / 4][i % 4];
+  } else {
+    c = corners[gl_VertexIndex];
+  }
   v_uv = c;
   v_params = q.params;
   v_wheels = q.wheels_uv;
-  vec4 world = q.model * vec4(c.x, 0.0, c.y, 1.0);
+  vec4 world = q.model * vec4(c.x, height, c.y, 1.0);
   gl_Position = frame.view_projection * world;
 }

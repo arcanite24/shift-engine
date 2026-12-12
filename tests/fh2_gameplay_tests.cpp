@@ -31,6 +31,8 @@
 #include "drive/vehicle.h"
 #include "fh1data/car_recording.h"
 #include "fh1data/carbin.h"
+#include "fh2_route_corpus.h"
+#include "freeroam/skills.h"
 #include "games/fh2/fh2_catalog.h"
 #include "games/fh2/fh2_challenges.h"
 #include "games/fh2/fh2_collectibles.h"
@@ -803,7 +805,7 @@ void test_fh2_26_perks_skills_wheelspin_progression() {
     fh2::Fh2WheelspinPrize pa{}, pb{};
     CHECK(prog_a.spin_wheelspin(pa));
     CHECK(prog_b.spin_wheelspin(pb));
-    CHECK(pa.kind == pb.kind && pa.credits == pb.credits && pa.car_id == pb.car_id && pa.label == pb.label);
+    CHECK(pa.kind == pb.kind && pa.credits == pb.credits && pa.car_media == pb.car_media && pa.label == pb.label);
     if (pa.kind == fh2::Fh2WheelspinPrize::Kind::kCredits) saw_credits = true;
     if (pa.kind == fh2::Fh2WheelspinPrize::Kind::kCar) saw_car = true;
   }
@@ -1429,7 +1431,7 @@ void test_fh2_21_opening_sequence() {
   // Out-of-bounds starter index rejected.
   CHECK(!session.select_starter_car(99));
 
-  // Selecting starter 0 (1969 Camaro SS) adds car to garage, activates it, kicks off Nice Road Trip, and completes.
+  // This fixture has no authored destination activity, so selecting a starter does not launch a trip.
   const size_t garage_before = session.garage().cars.size();
   CHECK(session.select_starter_car(0));
   CHECK(session.opening().is_completed());
@@ -1439,10 +1441,8 @@ void test_fh2_21_opening_sequence() {
   CHECK(session.active_car_media() == "CHE_CamaroSS_69");
   CHECK(session.garage().cars.size() == garage_before + 1u);
   CHECK(session.garage().selected_car() != nullptr);
-  CHECK(session.road_trip().state().active);
-  CHECK(session.road_trip().active_hub() != nullptr);
-  CHECK(session.road_trip().active_hub()->key == "nice");
-  CHECK(session.road_trip().state().distance_remaining_m > 100.0);
+  CHECK(session.first_road_trip_hub_index() == -1);
+  CHECK(!session.road_trip().state().active);
 
   // Completed sequence refuses further stage advance or re-selection.
   CHECK(!session.opening().advance_stage());
@@ -1603,33 +1603,29 @@ void test_fh2_35_e2e_career_playtest() {
     CHECK(session.opening().is_completed());
     CHECK(session.active_car_media() == "CHE_CamaroSS_69");
     CHECK(session.garage().cars.size() == garage_before_starter + 1u);
-    CHECK(session.road_trip().state().active);
+    CHECK(!session.road_trip().state().active);
     CHECK(session.road_trip().active_hub() != nullptr && session.road_trip().active_hub()->key == "nice");
 
-    // 2. Drive & accumulate Skill Chain -> bank Skill Points -> unlock a Perk -> claim a Horizon Wheelspin reward.
+    // The shared tracker banks once. Coasting must not bank the same raw samples again.
+    freeroam::SkillsData data{};
+    freeroam::SkillTracker chain(data, 0, 0);
+    fh2::Fh2VehicleInput sample{};
+    sample.speed_mps = 40;
+    sample.skill_score_delta = 5000;
     for (int i = 0; i < 12; ++i) {
-      const double z = 50.0 + static_cast<double>(i) * 20.0;
-      fh2::Fh2VehicleInput in{};
-      in.position = {0.0, 0.0, z};
-      in.velocity = {0.0, 0.0, 40.0};
-      in.speed_mps = 40.0;
-      in.gear = 4;
-      in.is_drifting = true;
-      in.player_pi = 865;
-      in.skill_score_delta = 5000.0;
-      session.step(0.5, in, /*skill_song_active=*/true);
+      sample.position[2] = 50.0 + i * 20.0;
+      chain.award_custom("Drift", "Drift", 5000, 1, i * 0.5);
+      session.step(0.5, sample, true);
     }
-    // Coast cleanly for >= 4.0 s to bank the active Skill Chain with Skill Song 2x multiplier.
-    for (int i = 0; i < 9; ++i) {
-      const double z = 290.0 + static_cast<double>(i) * 15.0;
-      fh2::Fh2VehicleInput in{};
-      in.position = {0.0, 0.0, z};
-      in.velocity = {0.0, 0.0, 30.0};
-      in.speed_mps = 30.0;
-      in.gear = 3;
-      in.player_pi = 865;
-      session.step(0.5, in, /*skill_song_active=*/true);
-    }
+    const auto base = chain.hud().chain_points;
+    const auto mult = chain.chain_multiplier();
+    CHECK(!chain.bank_now(6).empty());
+    const auto bank = session.progression().bank_skill_chain(base, mult, true);
+    const auto xp = session.progression().driver_xp();
+    sample.skill_score_delta = 0;
+    for (int i = 0; i < 9; ++i) session.step(0.5, sample, true);
+    CHECK(session.progression().driver_xp() == xp);
+    CHECK(session.progression().skill_points() == bank.skill_points_earned);
     CHECK(session.progression().skill_points() >= 5);
     CHECK(session.progression().driver_level() >= 2);
     CHECK(session.progression().pending_wheelspins() >= 1);
@@ -1655,11 +1651,8 @@ void test_fh2_35_e2e_career_playtest() {
       CHECK(ws_prize.credits > 0);
       CHECK(session.progression().credits() == cr_before_ws + ws_prize.credits);
     } else {
-      CHECK(ws_prize.car_id > 0);
-      const std::map<std::string, int64_t> stock;
-      int64_t prize_gid = 0;
-      CHECK(garage::award_prize_car(session.garage(), ws_prize.car_id, 0.88, 5, 0, stock, &prize_gid, false));
-      CHECK(session.garage().cars.size() == garage_before_ws + 1u);
+      CHECK(!ws_prize.car_media.empty() && ws_prize.car_id == 0);
+      CHECK(session.garage().cars.size() == garage_before_ws);
     }
 
     // 3. Trigger Speed Trap (z=500) & Speed Zone (z=1000..1400) -> verify records saved.
@@ -2309,11 +2302,11 @@ int run_corpus() {
     CHECK(db_origin.has_value() && db_origin->layer == shift::vfs::MountLayer::kTitleUpdate);
   }
 
-  // 1. Validate FH2 Catalog from real gamedb.slt + gamemodes.zip + carchallenges.zip.
   fh2::Fh2Catalog cat;
   CHECK(cat.load_from_vfs(vfs, &err));
-  CHECK(cat.stats.used_db);
-  CHECK(cat.stats.db_tables_found >= 6u);
+  CHECK(cat.stats.used_db && cat.stats.db_tables_found >= 6u);
+  CHECK(fh2_test::check_destination_routes(vfs));
+  if (!tu_path.empty()) CHECK(fh2_test::check_destination_awards(vfs, TempDir("earnings").path));
   CHECK(cat.hubs.size() == 6u);
   CHECK(cat.perks.size() == 25u);
   CHECK(cat.bucket_lists.size() >= 30u);
@@ -2323,8 +2316,7 @@ int run_corpus() {
   // 2. Validate real Anthem.nav & GPS routing.
   fh2::Fh2NavigationSystem nav;
   CHECK(nav.load_from_vfs(vfs, 2014, &err));
-  CHECK(nav.ready());
-  CHECK(nav.nav().nodes.size() > 1000u);
+  CHECK(nav.ready() && nav.nav().nodes.size() > 1000u);
   CHECK(nav.roads().roads().size() > 100u);
   CHECK(nav.gps_solver().ready());
 
@@ -2560,12 +2552,12 @@ int run_corpus() {
   }
   CHECK(ui4_payloads >= 780u);
 
-  // 11. Anthem collision tiles in Media/Tracks/Anthem/bin.zip (7,804 unique .col lattice tiles indexed via StreamingZipArchive).
   shift::vfs::StreamingZipArchive anthem_bin;
   CHECK(anthem_bin.open(vfs, "media/tracks/anthem/bin.zip", &err));
   const auto fiz_tiles = anthem_bin.list_members_with_suffix(".fiz");
   std::printf("  anthem bin.zip: total_members=%zu fiz_tiles=%zu\n", anthem_bin.member_count(), fiz_tiles.size());
   CHECK(fiz_tiles.size() >= 7800u);
+  CHECK(fh2_test::check_tunnel_surface(vfs, anthem_bin) && fh2_test::check_streamed_road(vfs));
 
   // 12. Retail 16^3 3D LUTs (ColorGradingLookup.dds & ColorGradingLookup_Night.dds).
   {

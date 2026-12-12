@@ -8,6 +8,7 @@
 #include <set>
 #include <string>
 
+#include "fh2_opening_fixture.h"
 #include "games/fh2/fh2_flow_controller.h"
 #include "games/fh2/fh2_save.h"
 #include "games/fh2/fh2_session.h"
@@ -57,6 +58,7 @@ fh2::Fh2FlowActions finish_loading(fh2::Fh2FlowController& flow) {
 }
 
 void drive_to_festival(fh2::Fh2FlowController& flow) {
+  CHECK(fh2_test::load_arrival_settings(flow));
   (void)flow.start(false, false, "LAM_Huracan_15", true);
   (void)finish_loading(flow);
   CHECK(flow.stage() == fh2::Fh2FlowStage::kToneVideo);
@@ -67,13 +69,12 @@ void drive_to_festival(fh2::Fh2FlowController& flow) {
 void test_spatial_festival_arrival() {
   fh2::Fh2FlowController flow;
   drive_to_festival(flow);
-  auto position = fh2::Fh2FlowController::kFestivalDestinationHub;
-  position[0] += fh2::Fh2FlowController::kFestivalTriggerRadiusMeters + 1.0;
+  auto position = fh2_test::kRevealPosition;
+  position[1] += 21.0;
   auto action = flow.update(0.1, {}, false, true, 0.0, false, 1, &position);
   CHECK(flow.stage() == fh2::Fh2FlowStage::kHuracanArrivalDrive);
   CHECK(!action.request_arrived_save);
-  position[0] -= 1.0;
-  position[1] += 1000.0;  // The retail trigger measures ground-plane distance.
+  position[1] -= 42.0;
   action = flow.update(0.1, {}, false, true, 0.0, false, 1, &position);
   CHECK(flow.stage() == fh2::Fh2FlowStage::kFestivalArrive);
   CHECK(action.stage_changed);
@@ -86,7 +87,7 @@ void test_spatial_festival_arrival() {
 void test_festival_requires_two_start_presses() {
   fh2::Fh2FlowController flow;
   drive_to_festival(flow);
-  (void)flow.update(0.1, {}, false, true, fh2::Fh2FlowController::kArrivalDistanceMeters);
+  (void)flow.update(0.1, {}, false, true, 0.0, false, 1, &fh2_test::kRevealPosition);
   CHECK(flow.stage() == fh2::Fh2FlowStage::kFestivalArrive);
   auto action = flow.update(0.1, confirm_input(), false, true, 0.0);
   CHECK(!action.stage_changed);
@@ -114,7 +115,7 @@ void test_two_step_starter_picker() {
   fh2::Fh2FlowController flow;
   flow.set_two_step_starter_picker(true);
   drive_to_festival(flow);
-  (void)flow.update(0.1, {}, false, true, fh2::Fh2FlowController::kArrivalDistanceMeters);
+  (void)flow.update(0.1, {}, false, true, 0.0, false, 1, &fh2_test::kRevealPosition);
   (void)flow.update(0.1, {}, true, true, 0.0);
   CHECK(flow.stage() == fh2::Fh2FlowStage::kStarterCarPicker);
   CHECK(flow.starter_picker_step() == 0);
@@ -198,6 +199,8 @@ void test_completed_zero_xp_save_preserves_starter_and_pose() {
   session.set_active_paint_rgb(paint);
   session.set_active_hub("nice");
   session.set_flow_stage(static_cast<uint8_t>(fh2::Fh2FlowStage::kRoadTripConvoy));
+  CHECK(!session.has_seen_first_map_discovery());
+  session.mark_first_map_discovery_seen();
   fh2::Fh2VehicleInput pose;
   pose.position = {6176.0, 120.0, -6024.0};
   pose.heading_rad = 1.25;
@@ -206,6 +209,7 @@ void test_completed_zero_xp_save_preserves_starter_and_pose() {
   fh2::Fh2SaveState saved;
   CHECK(fh2::load_fh2_state(directory.path, saved, &error));
   CHECK(saved.opening_completed);
+  CHECK(saved.seen_first_map_discovery);
   CHECK(saved.driver_xp == 0);
   CHECK(saved.selected_starter_index == 1);
   CHECK(saved.active_car_media == "TOY_SupraRZ_98");
@@ -215,6 +219,7 @@ void test_completed_zero_xp_save_preserves_starter_and_pose() {
   CHECK(loaded.init(vfs, directory.path, &error));
   CHECK(loaded.has_loaded_save());
   CHECK(loaded.opening().is_completed());
+  CHECK(loaded.has_seen_first_map_discovery());
   CHECK(loaded.opening().selected_starter_index() == 1);
   CHECK(loaded.active_car_media() == "TOY_SupraRZ_98");
   CHECK(loaded.active_paint_rgb() == paint);
@@ -288,7 +293,7 @@ void test_career_save_round_trip() {
   CHECK(saved.skill_points == 7 && saved.skill_point_progress == 6250 && saved.perks_mask == 143616);
   CHECK(saved.pending_wheelspins == 2 && saved.wheelspin_rng_state == 9467 && saved.wheelspins_spun == 3);
   CHECK(saved.road_trip.active && saved.road_trip.active_hub_index == 0 && saved.road_trip.road_trips_completed == 3);
-  CHECK(saved.road_trip.distance_remaining_m > 0.0);
+  CHECK(saved.road_trip.distance_remaining_m == 0.0);  // Empty VFS has no navigation route.
   CHECK(saved.hubs.size() == hubs.size());
   if (!saved.hubs.empty()) CHECK(saved.hubs.front().championships_won == 2);
   CHECK(saved.completed_championships == (std::set<int64_t>{5, 7}));
@@ -400,12 +405,40 @@ void test_legacy_saves_without_showcases() {
   }
 }
 
+void test_destination_results_round_trip() {
+  TempDir directory("destination_results");
+  shift::vfs::VirtualFileSystem vfs;
+  fh2::Fh2OpenWorldSession session;
+  CHECK(session.init(vfs, directory.path));
+  auto& results = session.championship().destination_results();
+  CHECK(results.record(7, 45, 8));
+  CHECK(results.record(7, 46, 3));
+  CHECK(results.record(8, 45, 1));
+  session.championship().cancel();
+  CHECK(session.save());
+  fh2::Fh2OpenWorldSession resumed;
+  CHECK(resumed.init(vfs, directory.path) && resumed.has_loaded_save());
+  auto& progress = resumed.championship().destination_results();
+  CHECK(progress.best(7, 45) == 8 && progress.podiums(7) == 1);
+  CHECK(progress.best(8, 45) == 1 && progress.podiums(8) == 1);
+  CHECK(!progress.record(7, 46, 8));
+  CHECK(progress.record(7, 46, 2));
+  CHECK(!progress.record(7, 46, 2));
+  CHECK(resumed.save());
+  fh2::Fh2SaveState saved;
+  CHECK(fh2::load_fh2_state(directory.path, saved));
+  CHECK(saved.destination_results.best(7, 46) == 2 && saved.destination_results.podiums(7) == 1);
+  CHECK(saved.completed_championships.empty() && saved.won_championships.empty());
+}
+
 void test_malformed_save_leaves_output_intact() {
   fh2::Fh2SaveState state;
   state.credits = 12345;
   const auto original_position = state.position;
   for (const char* field : {"position 1 2", "position nan 1 2", "credits 12oops", "credits -1", "skill_points 3",
-                            "wheelspins 2 4", "road_trip 1 0", "championships_done 1 bad",
+                            "wheelspins 2 4", "road_trip 1 0", "championships_done 1 bad", "destination_result 1 2",
+                            "destination_result 1 2 0", "destination_result 0 2 1", "destination_result 1 -1 1",
+                            "destination_result 1 2 1 extra", "destination_result 1 2 3\ndestination_result 1 2 1",
                             "bonus_boards 18446744073709551615 00", "road_discovery 32 zz000000"}) {
     std::string error;
     CHECK(!fh2::parse_fh2_save(std::string("shift-fh2-save 1\ncredits 20\n") + field + "\n", state, &error));
@@ -442,6 +475,7 @@ void test_legacy_opening_completion_inference() {
   fh2::Fh2SaveState state;
   CHECK(fh2::parse_fh2_save("shift-fh2-save 1\ncar LAM_Huracan_15\ndriver_xp 0\n", state));
   CHECK(!state.opening_completed);
+  CHECK(!state.seen_first_map_discovery);
   CHECK(fh2::parse_fh2_save("shift-fh2-save 1\ncar LAM_Huracan_15\ndriver_xp 1\n", state));
   CHECK(state.opening_completed);
   state.opening_completed = false;
@@ -466,6 +500,7 @@ int main() {
   test_completed_zero_xp_save_preserves_starter_and_pose();
   test_legacy_opening_completion_inference();
   test_career_save_round_trip();
+  test_destination_results_round_trip();
   test_showcase_payout_round_trip();
   test_showcase_unlock_progression();
   test_legacy_saves_without_showcases();

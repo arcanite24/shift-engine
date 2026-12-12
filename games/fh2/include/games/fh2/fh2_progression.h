@@ -12,6 +12,10 @@
 
 #include "games/fh2/fh2_catalog.h"
 
+namespace shift::catalog {
+class IRacingCatalog;
+}
+
 namespace shift::games::fh2 {
 
 class Fh2PerksTree {
@@ -45,6 +49,7 @@ class Fh2PerksTree {
   bool car_meet_perk_active() const;
 
  private:
+  double effect_total(Fh2PerkEffect effect) const;
   std::vector<Fh2PerkDef> perks_;
   uint32_t unlocked_mask_ = 0;
   int root_perk_id_ = 12;  // center (2, 2)
@@ -90,20 +95,20 @@ struct Fh2SponsorCompletion {
 
 class Fh2ProgressionSystem {
  public:
-  static constexpr int64_t kSkillScorePerPoint = 25000;
+  static constexpr int64_t kSkillScorePerPoint = 20000;
   static constexpr int kXpPerDriverLevel = 15000;
 
   void init(const Fh2Catalog& catalog, uint64_t wheelspin_seed = 0x464832575350494EULL);
 
-  // Banks a completed Skill Chain; doubles the effective multiplier when `skill_song_active` is true,
-  // accrues Skill Points, and awards Driver XP.
-  Fh2SkillBankResult bank_skill_chain(int64_t base_points, double chain_multiplier, bool skill_song_active = false);
+  // Event chains still earn spendable points. The race pays XP on the combined banked score.
+  Fh2SkillBankResult bank_skill_chain(int64_t base_points, double chain_multiplier, bool skill_song_active = false,
+                                      bool defer_event_xp = false);
 
   // Awards Driver XP, triggers Level-ups & Horizon Wheelspin grants, and updates Wristband tier.
   Fh2XpAwardResult add_xp(int raw_xp, bool apply_perk_mult = true);
 
   // Deterministic seeded Horizon Wheelspin prize reel (credits or prize car).
-  bool spin_wheelspin(Fh2WheelspinPrize& out_prize);
+  bool spin_wheelspin(Fh2WheelspinPrize& out_prize, const shift::catalog::IRacingCatalog* cars = nullptr);
 
   // Updates Wristband tier from current level / XP / championships completed.
   bool refresh_wristband(int championships_completed = 0);
@@ -155,6 +160,7 @@ class Fh2ProgressionSystem {
   int wheelspins_spun_ = 0;
 
   Fh2PerksTree perks_;
+  race::ProgressionTables levels_;
   std::vector<Fh2WristbandDef> wristbands_;
   std::vector<Fh2SponsorshipDealDef> sponsors_;
   std::map<int64_t, int> sponsor_progress_;

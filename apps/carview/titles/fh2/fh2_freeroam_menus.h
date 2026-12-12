@@ -1,9 +1,11 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <string>
 #include <string_view>
 #include <vector>
+#include "screens/map/map_profile.h"
 #include "titles/fh2/fh2_retail_ui.h"
 #include "ui.h"
 #include "ui/map_cursor.h"
@@ -13,14 +15,14 @@ constexpr int next_fh2_map_filter(int mode) {
   return mode == 0 ? 1 : mode == 1 ? 2 : 0;
 }
 constexpr bool fh2_map_icon_visible(int mode, uint8_t kind) {
-  return mode == 1   ? (kind == 0u || kind == 5u || kind == 6u)
+  return mode == 1   ? (kind == 0u || kind == 5u || kind == 6u || kind == 8u)
          : mode == 2 ? ((kind >= 1u && kind <= 4u) || kind == 7u)
                      : true;
 }
 struct GameSession;
 class MultiGameShell;
 struct Fh2FreeroamUiFlowState {
-  enum class PausePage { kNone, kStats, kRivals };
+  enum class PausePage { kNone, kStats, kRivals, kOffline, kLocked, kRestart, kQuit };
   struct RivalEvent {
     std::string name, target;
     double x, z;
@@ -35,6 +37,18 @@ struct Fh2FreeroamUiFlowState {
   double perk_flash_timer_s = 0.0;
   double saving_toast_timer_s = 0.0;
   SharedMapCursor map_cursor{};
+  MapCursorParams map_cursor_params{};
+  MapZoom map_zoom;
+  std::array<float, 2> map_zoom_triggers{};
+  float map_cursor_m = 100.0f;
+  float map_cursor_reference_m = 200.0f;
+  float map_cursor_anark_size = 256.0f;
+  std::array<float, 2> map_camera_distance_m{500.0f, 9000.0f};
+  bool map_tuning_loaded = false;
+  bool map_cursor_params_loaded = false;
+  bool map_first_discovery_open = false;
+  bool map_destination_arrival_open = false;
+  MapRevealPlayback map_reveal;
   bool ft_confirm_open = false;
   int ft_confirm_hub_idx = -1;
   double ft_confirm_wx = 0.0;
@@ -52,13 +66,13 @@ struct Fh2FreeroamUiFlowState {
   double map_snapped_wx = 0.0;
   double map_snapped_wz = 0.0;
   std::string map_snapped_title;
-  std::string map_snapped_sub1;
-  std::string map_snapped_sub2;
+  int map_preview_route_id = 0;
+  std::vector<std::array<double, 2>> map_course_preview;
   bool hub_garage_menu_open = false;
 };
 namespace fh2ui {
 bool draw_fh2_retail_pause_4tab(const Fh2RetailMenuContext& ctx, const MultiGameShell* shell, float fw, float fh,
-                                ui::List& out_ui);
+                                ui::List& out_ui, bool interactive = true);
 bool draw_fh2_retail_perks_grid(const MultiGameShell& shell, const Fh2RetailMenuContext& ctx,
                                 const Fh2FreeroamUiFlowState* flow, float fw, float fh, ui::List& out_ui);
 bool draw_fh2_retail_buy_car_scene(const MultiGameShell& shell, const Fh2RetailMenuContext& ctx, float fw, float fh,

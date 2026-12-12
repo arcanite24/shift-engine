@@ -2136,58 +2136,6 @@ bool parse_dds_3d_lut_rgba16(std::span<const uint8_t> dds_bytes, std::vector<uin
   return true;
 }
 
-// ---- MeshCollisionWorld ----
-
-void MeshCollisionWorld::build_from_tiles(const std::vector<fh1::FizTile>& tiles) {
-  std::vector<std::array<float, 3>> positions;
-  std::vector<float> grip;
-  std::vector<uint8_t> surface;
-  size_t total_tris = 0;
-  for (const auto& t : tiles) total_tris += t.triangles.size();
-  positions.reserve(total_tris * 3);
-  grip.reserve(total_tris);
-  surface.reserve(total_tris);
-
-  for (const auto& tile : tiles) {
-    for (const auto& tri : tile.triangles) {
-      if (tri.v[0] >= tile.vertices.size() || tri.v[1] >= tile.vertices.size() || tri.v[2] >= tile.vertices.size()) {
-        continue;
-      }
-      positions.push_back(tile.vertices[tri.v[0]]);
-      positions.push_back(tile.vertices[tri.v[1]]);
-      positions.push_back(tile.vertices[tri.v[2]]);
-      grip.push_back(1.0f);
-      surface.push_back(tri.surface);
-    }
-  }
-  if (!positions.empty()) {
-    mesh_ = std::make_shared<drive::MeshGround>(std::move(positions), std::move(grip), std::move(surface));
-  } else {
-    mesh_.reset();
-  }
-}
-
-void MeshCollisionWorld::build_flat_fallback(float half_extent, float y) {
-  std::vector<std::array<float, 3>> pos = {
-      {-half_extent, y, -half_extent}, {half_extent, y, -half_extent}, {half_extent, y, half_extent},
-      {-half_extent, y, -half_extent}, {half_extent, y, half_extent},  {-half_extent, y, half_extent},
-  };
-  std::vector<float> grip = {1.0f, 1.0f};
-  std::vector<uint8_t> surf = {0u, 0u};
-  mesh_ = std::make_shared<drive::MeshGround>(std::move(pos), std::move(grip), std::move(surf));
-}
-
-bool MeshCollisionWorld::sample_height(double x, double z, double& out_y, int* out_surface) const {
-  if (!mesh_) return false;
-  drive::Hit hit{};
-  const drive::Vec3 origin{x, 2000.0, z};
-  const drive::Vec3 dir{0.0, -1.0, 0.0};
-  if (!mesh_->raycast(origin, dir, 4000.0, hit)) return false;
-  out_y = origin.y + dir.y * hit.distance;
-  if (out_surface) *out_surface = hit.surface;
-  return true;
-}
-
 // ---- OpenWorldBackend (ARCH-18: FH1 Colorado & FH2 Anthem + Showrooms) ----
 
 OpenWorldBackend::OpenWorldBackend() : stream_cache_(std::make_unique<OpenWorldStreamCache>()) {}
@@ -2246,6 +2194,7 @@ bool OpenWorldBackend::open_from_vfs(const shift::vfs::VirtualFileSystem& vfs, c
   post_zones_.clear();
   crowd_ = fh1::CrowdData{};
   if (!stream_cache_) stream_cache_ = std::make_unique<OpenWorldStreamCache>();
+  collision_.set_route_ground(nullptr);
   stream_cache_->clear();
   stream_cache_->load_surfaces(vfs);
   stream_cache_->set_active_route(active_route_);
@@ -2718,7 +2667,7 @@ bool OpenWorldBackend::gather_stream_snapshot_async(double focus_x, double focus
 }
 
 bool OpenWorldBackend::commit_stream_snapshot(OpenWorldStreamSnapshot&& snapshot) {
-  if (!loaded_ || !snapshot.valid) return false;
+  if (!loaded_ || !snapshot.valid || snapshot.active_route != active_route_) return false;
   if (snapshot.ground) {
     collision_.set_ground(std::move(snapshot.ground));
     loaded_tiles_ = snapshot.loaded_fiz_tiles;
@@ -2770,6 +2719,7 @@ bool OpenWorldBackend::update_streaming(double focus_x, double focus_z, double r
 
 void OpenWorldBackend::set_active_route(int route) {
   if (route == active_route_) return;
+  collision_.set_route_ground(nullptr);
   active_route_ = route;
   if (stream_cache_) stream_cache_->set_active_route(route);
   if (loaded_ && !manifest_.is_showroom) {

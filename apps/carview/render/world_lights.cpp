@@ -170,7 +170,7 @@ void append_glow_list(const std::vector<WorldLightFixture>& list, const std::arr
     const float d2 = dx * dx + dy * dy + dz * dz;
     if (d2 > kMaxDist2 || d2 < 2.25f) continue;
     const float dist = std::sqrt(d2);
-    const float atten = fade * std::clamp(1.0f - (dist - 180.0f) / 180.0f, 0.25f, 1.0f);
+    const float atten = fade * std::clamp(1.0f - (dist - 180.0f) / 180.0f, 0.0f, 1.0f);
     const float gain = (fx.is_streetlamp ? 1.05f : 1.25f) * atten * hdr_scale;
 
     WorldGlowSpritePod s{};
@@ -550,12 +550,19 @@ void fill_showroom_world_point_lights(std::span<const world::WorldGlow> world_gl
     const auto& point = c.g->point;
     const bool authored = point.radius > 0.0f;
     const float fallback_radius = c.festival ? 42.0f : std::clamp(c.g->radius * 36.0f, 18.0f, 34.0f);
-    const float gain = (authored ? point.intensity : c.festival ? 5.5f : 3.6f) * fade;
+    // Fade through the fixture's influence radius before the candidate is culled.
+    const float radius = authored ? point.radius : fallback_radius;
+    const float limit = std::sqrt(c.festival ? kFestMaxDist2 : kLampMaxDist2);
+    const float remaining = (limit - std::sqrt(c.d2)) / std::min(radius, limit);
+    const float gain = (authored     ? point.intensity
+                        : c.festival ? 5.5f
+                                     : 3.6f) *
+                       fade * std::clamp(remaining, 0.0f, 1.0f);
     const auto& color = authored ? point.color : c.g->color;
     dyn_pos[dyn_count][0] = c.rx;
     dyn_pos[dyn_count][1] = c.ry;
     dyn_pos[dyn_count][2] = c.rz;
-    dyn_pos[dyn_count][3] = authored ? point.radius : fallback_radius;
+    dyn_pos[dyn_count][3] = radius;
     dyn_col[dyn_count][0] = color[0] * gain;
     dyn_col[dyn_count][1] = color[1] * gain;
     dyn_col[dyn_count][2] = color[2] * gain;

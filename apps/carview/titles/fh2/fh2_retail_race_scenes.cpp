@@ -3,33 +3,35 @@
 #include <algorithm>
 #include <array>
 #include <string>
-#include <utility>
 #include <vector>
 
 #include "game_hud.h"
 #include "hud_scene.h"
 #include "scene_screen.h"
-#include "shift/core/string_utils.h"
+#include "screens/result_table.h"
 #include "titles/fh2/fh2_retail_ui_tiles.h"
 #include "ui/ui4_scene_toolkit.h"
 #include "ui4_chrome.h"
 
 namespace carview {
-using shift::core::lower_ascii;
 namespace fh2ui {
 static void bind_race_row_car(SceneScreen& sc, const SceneDraw& sd, const Fh2RetailMenuContext& ctx, int pill,
                               size_t index, float max_width) {
   const int ci = child(sd, pill, "CarInfoGroup");
   const int car_node = child(sd, ci, "TEXT_CAR");
-  const auto& car = index < ctx.grid_cars.size() ? ctx.grid_cars[index] : ctx.car_name;
+  const auto& car = index < ctx.grid_rows.size() ? ctx.grid_rows[index].car : ctx.car_name;
   sc.text(car_node, clamp_text_width(sd, car_node, car, max_width));
   if (const int csm = child(sd, ci, "CLASS_SM"); csm >= 0) {
+    const int pi = index < ctx.grid_rows.size() ? ctx.grid_rows[index].pi : 0;
+    if (pi <= 0) {
+      sc.hide(csm);
+      return;
+    }
     sc.show(csm, 1.0f);
-    const int pi = index < ctx.grid_pis.size() ? ctx.grid_pis[index] : ctx.car_pi;
     sc.text(child_path(sd, csm, "Group/TEXT_PI"), std::to_string(pi));
     if (const int badge = child_path(sd, csm, "Group/CLASS_A"); badge >= 0) {
       sc.at(badge).texture =
-          class_sm_texture(index < ctx.grid_classes.size() ? ctx.grid_classes[index] : ctx.car_class);
+          class_sm_texture(index < ctx.grid_rows.size() ? ctx.grid_rows[index].car_class : ctx.car_class);
     }
   }
 }
@@ -58,13 +60,11 @@ bool draw_fh2_starting_grid_scene(const Fh2RetailMenuContext& ctx, float fw, flo
       if (const int hd = child(sd, dl, "Heading"); hd >= 0) {
         sc.show(hd, 1.0f);
         const int ht = child(sd, hd, "Text");
-        sc.text(child(sd, ht, "TEXT_POSITION"), loc_upper(ctx.loc, "InGame", "IDS_Place", "POS"));
+        sc.text(child(sd, ht, "TEXT_POSITION"), loc_upper(ctx.loc, "Scoreboard", "IDS_Pos", "POS"));
         sc.text(child(sd, ht, "TEXT_PLAYER"), loc_upper(ctx.loc, "PreRace", "IDS_Driver", "DRIVER"));
         sc.text(child(sd, ht, "TEXT_CAR"), loc_upper(ctx.loc, "PreRace", "IDS_Car", "CAR"));
-        sc.text(child(sd, ht, "TEXT_CLASS"), loc_upper(ctx.loc, "MyProfile", "IDS_Class", "CLASS"));
-        if (const int hr = child(sd, hd, "Rectangle"); hr >= 0) {
-          sc.at(hr).tint = ui::rgba(14, 18, 26, 232);
-        }
+        sc.text(child(sd, ht, "TEXT_CLASS"), loc_upper(ctx.loc, "Scoreboard", "IDS_Class", "CLASS"));
+        if (const int hr = child(sd, hd, "Rectangle"); hr >= 0) sc.at(hr).tint = ui::rgba(14, 18, 26, 232);
       }
       const int grp = child(sd, dl, "Group");
       const size_t n = std::min<size_t>(8u, ctx.grid_rows.size());
@@ -107,82 +107,69 @@ bool draw_fh2_prerace_assists_scene(const MultiGameShell& shell, const Fh2Retail
   if (!sc.ok()) return false;
   const SceneDraw& sd = sc.scene();
   const SceneFrame f = SceneScreen::frame(fw, fh);
-  sc.bindings().fit_text = false;
-  const auto& a = shell.assists();
-  const size_t cur = std::min<size_t>(4u, shell.prerace_cursor());
-  const std::string on_s = loc_upper(ctx.loc, "Options", "IDS_On", "ON");
-  const std::string off_s = loc_upper(ctx.loc, "Options", "IDS_Off", "OFF");
-  const std::string line_s = (a.suggested_line == SuggestedLineMode::kOff) ? off_s
-                             : (a.suggested_line == SuggestedLineMode::kBrakingOnly)
-                                 ? loc_upper(ctx.loc, "Options", "IDS_BrakingOnly", "BRAKING")
-                                 : loc_upper(ctx.loc, "Options", "IDS_Full", "FULL");
-  const std::array<std::pair<std::string, std::string>, 10> rows = {{
-      {loc_upper(ctx.loc, "InGame", "IDS_ABS", "ABS"), a.abs ? on_s : off_s},
-      {loc_upper(ctx.loc, "InGame", "IDS_TCS", "TCS"), a.tcs ? on_s : off_s},
-      {loc_upper(ctx.loc, "InGame", "IDS_STM", "STM"), a.stm ? on_s : off_s},
-      {loc_upper(ctx.loc, "Options", "IDS_BrakingLine", "BRAKING LINE"), line_s},
-      {loc_upper(ctx.loc, "HelpButtons", "IDS_StartRace", "START RACE"),
-       "+" + std::to_string(shell.assist_cr_bonus_pct()) + "% CR"},
-      {"DRIVATAR DIFFICULTY", upper_utf8(ai_difficulty_name(a.ai_difficulty))},
-      {"STEERING", upper_utf8(steering_assist_mode_name(a.steering_mode))},
-      {"SHIFTING", upper_utf8(shifting_mode_name(a.effective_shifting_mode()))},
-      {"DAMAGE & TYRE WEAR", upper_utf8(damage_mode_name(a.damage_mode))},
-      {"REWIND", a.rewind_enabled ? on_s : off_s},
-  }};
-
-  sc.hide(sc.node("NAV_POSITION_INDICATOR"));
+  SceneTimeline timeline;
+  timeline.bind(sd.scene(), false);
+  if (!timeline.go_to(0, "INTRO")) return false;
+  const auto& bgf = sd.scene()->bgf;
+  timeline.set_time(0, float(bgf.slides[size_t(bgf.find_slide(0, "INTRO"))].end_ms));
+  auto rows = shell.difficulty_assist_rows();
+  if (rows.empty()) return false;
+  const size_t cur = std::min(shell.assist_list_cursor(), rows.size() - 1);
+  for (auto& row : rows) {
+    if (row.key == "abs") row.label = loc_upper(ctx.loc, "InGame", "IDS_ABS", "ABS");
+    if (row.key == "tcs") row.label = loc_upper(ctx.loc, "InGame", "IDS_TCS", "TCS");
+    if (row.key == "stm") row.label = loc_upper(ctx.loc, "InGame", "IDS_STM", "STM");
+    if (row.key == "suggested_line") row.label = loc_upper(ctx.loc, "Options", "IDS_BrakingLine", "BRAKING LINE");
+    if (row.key == "ai_difficulty") {
+      row.label = loc_upper(ctx.loc, "Assists", "IDS_AIDifficulty", row.label);
+      const auto id = "IDS_AIDifficulty_" + (row.value_label == "Insane" ? "Pro" : row.value_label);
+      row.value_label = loc_upper(ctx.loc, "GameOptions2", id, row.value_label);
+    }
+    row.value_label = upper_utf8(row.value_label);
+    if (row.value_label == "ON") row.value_label = loc_upper(ctx.loc, "Options", "IDS_On", "ON");
+    if (row.value_label == "OFF") row.value_label = loc_upper(ctx.loc, "Options", "IDS_Off", "OFF");
+  }
+  for (auto node : {"NAV_POSITION_INDICATOR", "Group_FOOTER", "Text_MENU_TITLE_1", "Text_MENU_TITLE_2"})
+    sc.hide(sc.node(node));
   sc.text(sc.node("TEXT_SCREEN_TITLE"), loc_upper(ctx.loc, "Options", "IDS_DifficultyAssists", "DIFFICULTY & ASSISTS"));
+  sc.show(sc.node("TEXT_SUBMENU"), 1.0f);
   sc.text(sc.node("TEXT_SUBMENU"), loc_upper(ctx.loc, "PreRace", "IDS_AssistBonus", "BONUS") + ": +" +
                                        std::to_string(shell.difficulty_credit_bonus_pct()) + "% CR");
-  if (const int desc = sc.node("Description"); desc >= 0) {
-    ui4kit::show_subtree_raised(sc, desc, 1.0f);
-    sc.text(sd.find("TEXT_TITLE", desc), rows[cur].first);
-    sc.text(sd.find("TEXT_DESCRIPTION", desc),
-            "Adjust driving assists and Drivatar difficulty to increase your credit bonus.");
-  }
-
-  std::vector<int> row_nodes;
-  const int gi = sc.node("Group_Items");
-  for (int i = 0; i < 12; ++i) {
-    const std::string nm = (i == 0) ? "I_SPINNER_ITEM_LG" : ("I_SPINNER_ITEM_LG" + std::to_string(i + 1));
-    const int item = (gi >= 0) ? child(sd, gi, nm) : sc.node(nm);
-    if (item < 0) continue;
-    if (size_t(i) >= rows.size()) {
-      sc.hide(item);
-      continue;
-    }
-    ui4kit::show_subtree_raised(sc, item, 1.0f);
-    const bool sel = (size_t(i) == cur);
-    sc.text(sd.find("Text_Label", item), rows[size_t(i)].first);
-    sc.text(sd.find("Text_Current", item), rows[size_t(i)].second);
+  sc.text(sc.node("TEXT_TITLE"), rows[cur].label);
+  sc.text(sc.node("TEXT_DESCRIPTION"), rows[cur].value_label + "  +" + std::to_string(rows[cur].bonus_pct) + "%");
+  const auto items = sd.children_of(sc.node("Group_Items"));
+  if (items.size() < rows.size()) return false;
+  for (size_t i = rows.size(); i < items.size(); ++i) sc.hide(items[i]);
+  for (size_t i = 0; i < rows.size(); ++i) {
+    const int item = items[i];
+    const int component = timeline.item_of_node(item);
+    if (component < 0 || !timeline.go_to(uint32_t(component), i == cur ? "Focused" : "Blurred")) return false;
+    sc.text(sd.find("Text_Label", item), rows[i].label);
+    sc.text(sd.find("Text_Current", item), rows[i].value_label);
+    const int percent = sd.find("Text_Percent", item);
+    sc.show(percent, 1.0f);
+    sc.text(percent, "+" + std::to_string(rows[i].bonus_pct) + "%");
     sc.hide(sd.find("Text_Prev", item));
     sc.hide(sd.find("Text_Next", item));
-    sc.hide(sd.find("Text_Percent", item));
-    if (const int bg = sd.find("MENU_BG_35L", item); bg >= 0) {
-      sc.at(bg).tint = sel ? ui::rgba(242, 82, 29, 255) : ui::rgba(26, 32, 46, 232);
-    }
-    row_nodes.push_back(item);
   }
-  for (int b = 0; b < 5; ++b) sc.hide(sc.node("HelpButton" + std::to_string(b)));
+  timeline.apply(sc.bindings());
+  const float dx = sc.bindings().anim[sc.node("Group_BLADE")].dx;
   const int drawn = sc.draw(out_ui, f);
-  for (size_t i = 0; i < std::min<size_t>(5u, row_nodes.size()); ++i) {
-    (void)ui4kit::emit_scene_hit(out_ui, sd, f, row_nodes[i], (i == 4u) ? ui::kHitConfirm : ui::kHitRow, int(i));
-  }
+  for (size_t i = 0; i < rows.size(); ++i)
+    ui4kit::emit_scene_hit(out_ui, sd, f, sd.find("MENU_BG_35L", items[i]), ui::kHitRow, int(i), dx);
   draw_fh2_help_bar(out_ui, fw, fh,
-                    {{"A", loc_upper(ctx.loc, "HelpButtons", "IDS_StartRace", "START RACE")},
+                    {{"A", loc_upper(ctx.loc, "HelpButtons", "IDS_Accept", "ACCEPT")},
                      {"B", loc_upper(ctx.loc, "HelpButtons", "IDS_Back", "BACK")}});
   return drawn > 0;
 }
 
 void bind_post_race_standings_rows(SceneScreen& sc, const SceneDraw& sd, int grp, const Fh2RetailMenuContext& ctx,
-                                   const PostRaceSummary* pr, int finish_pos, int64_t total_cr_award, double best_lap) {
-  const bool use_pr_rows = (pr && !pr->standings_rows.empty());
-  const size_t n = std::min<size_t>(8u, use_pr_rows ? pr->standings_rows.size() : ctx.grid_rows.size());
+                                   const ResultTable& table) {
   for (size_t i = 0; i < 8u; ++i) {
     const std::string nm = (i == 0) ? "I_LIST_ITEM" : ("I_LIST_ITEM" + std::to_string(i + 1));
     const int item = child(sd, grp, nm);
     if (item < 0) continue;
-    if (i >= n) {
+    if (i >= table.size()) {
       sc.hide(item);
       continue;
     }
@@ -195,63 +182,18 @@ void bind_post_race_standings_rows(SceneScreen& sc, const SceneDraw& sd, int grp
     sc.hide(child(sd, pill, "TeamColor"));
     sc.hide(child(sd, pill, "Online"));
     sc.hide(child(sd, pill, "Wristband_LB"));
-    bool is_player = false;
-    std::string pos_s = std::to_string(i + 1u);
-    std::string drv_s;
-    std::string time_s = (best_lap > 0.01) ? hud_clock(best_lap + double(i) * 1.15) : "--:--.---";
-    if (use_pr_rows) {
-      const std::string& raw = pr->standings_rows[i];
-      is_player =
-          (int(i + 1u) == finish_pos) || (lower_ascii(raw).find("player") != std::string::npos) ||
-          (!ctx.player_name.empty() && lower_ascii(raw).find(lower_ascii(ctx.player_name)) != std::string::npos);
-      drv_s = raw;
-      if (const size_t dot = drv_s.find(". "); dot != std::string::npos && dot <= 2u) {
-        drv_s = drv_s.substr(dot + 2u);
-      }
-      if (const size_t dash = drv_s.rfind(" - "); dash != std::string::npos) {
-        time_s = drv_s.substr(dash + 3u);
-        drv_s = drv_s.substr(0, dash);
-      }
-      if (is_player && !ctx.player_name.empty()) drv_s = ctx.player_name;
-    } else {
-      const RaceHudRow& row = ctx.grid_rows[i];
-      is_player = row.player;
-      pos_s = std::to_string(row.place);
-      drv_s = row.name;
-    }
-    sc.text(child(sd, pill, "TEXT_POSITION"), pos_s);
+    const auto row = table.row(i);
+    sc.text(child(sd, pill, "TEXT_POSITION"), std::to_string(row.place));
     const int drv_n = child(sd, pill, "TEXT_PLAYER");
-    sc.text(drv_n, clamp_text_width(sd, drv_n, drv_s, 210.0f));
+    sc.text(drv_n, clamp_text_width(sd, drv_n, row.driver, 210.0f));
     bind_race_row_car(sc, sd, ctx, pill, i, 200.0f);
-    sc.text(child(sd, pill, "TEXT_RESULT1"), time_s);
-    sc.text(child(sd, pill, "TEXT_RESULT2"), is_player ? ("+" + format_credits(total_cr_award) + " CR") : "");
+    sc.text(child(sd, pill, "TEXT_RESULT1"), row.detail);
+    sc.text(child(sd, pill, "TEXT_RESULT2"), row.total);
     sc.hide(child(sd, pill, "TEXT_RESULT3"));
     if (const int rect = child(sd, bar, "Rectangle"); rect >= 0) {
-      sc.show(rect, is_player ? 0.92f : 0.74f);
-      sc.at(rect).tint = is_player ? ui::rgba(246, 134, 18, 255) : ui::rgba(18, 22, 30, 255);
+      sc.show(rect, row.player ? 0.92f : 0.74f);
+      sc.at(rect).tint = row.player ? ui::rgba(246, 134, 18, 255) : ui::rgba(18, 22, 30, 255);
     }
-  }
-}
-
-void draw_post_race_payout_strip(ui::List& out_ui, const Fh2RetailMenuContext& ctx, const PostRaceSummary* pr,
-                                 const SceneFrame& f, int64_t total_cr_award, int64_t xp_award) {
-  if (!pr && total_cr_award <= 0 && xp_award <= 0) return;
-  SceneScreen sc("H_POST_RACE_CREDITS_BREAKDOWN");
-  if (!sc.ok()) return;
-  const SceneDraw& sd = sc.scene();
-  sc.bindings().fit_text = false;
-  sc.hide(sc.node("ScreenTitle"));
-  sc.hide(sc.node("Breakdown"));
-  sc.hide(sc.node("ButtonBar"));
-  if (const int tot = sc.node("Total"); tot >= 0) {
-    ui4kit::show_subtree_raised(sc, tot, 1.0f);
-    sc.text(sd.find("TEXT_WINNING", tot), "+" + format_credits(total_cr_award) + " CR");
-    sc.text(sd.find("TEXT_WINNING_ECHO", tot), "+" + format_credits(xp_award) + " XP");
-    sc.text(sd.find("TEXT_BALANCE_TITLE", tot),
-            loc_upper(ctx.loc, "MyProfile", "IDS_Level", "LEVEL") + " " +
-                std::to_string(pr ? int(std::max<uint32_t>(1u, pr->driver_level)) : std::max(1, ctx.driver_level)));
-    sc.text(sd.find("TEXT_BALANCE", tot), format_credits(ctx.credits) + " CR");
-    (void)sc.draw(out_ui, f, tot);
   }
 }
 
@@ -260,18 +202,29 @@ bool draw_fh2_post_race_scene(const Fh2RetailMenuContext& ctx, float fw, float f
   if (!sc.ok()) return false;
   const SceneDraw& sd = sc.scene();
   const SceneFrame f = SceneScreen::frame(fw, fh);
-  sc.bindings().fit_text = false;
+  sc.bindings().fit_text = true;
 
   const PostRaceSummary* pr = ctx.post_race;
-  const int finish_pos = pr ? int(std::max<uint32_t>(1u, pr->finish_position)) : std::max(1, ctx.post_race_place);
-  const int total_racers =
-      pr ? int(std::max<uint32_t>(1u, pr->total_racers)) : int(std::max<size_t>(1u, ctx.grid_rows.size()));
   const std::string event_lbl =
       (pr && !pr->event_title.empty()) ? upper_utf8(pr->event_title) : upper_utf8(ctx.hub_name);
-  const int64_t total_cr_award = pr ? int64_t(pr->base_cr + pr->assist_bonus_cr + pr->clean_bonus_cr)
-                                    : std::max<int64_t>(0, ctx.post_race_cr_award);
-  const int64_t xp_award = pr ? int64_t(pr->xp_earned) : std::max<int64_t>(0, ctx.post_race_xp_award);
-  const double best_lap = (pr && pr->best_lap_s > 0.01) ? pr->best_lap_s : ctx.post_race_time_s;
+  const auto credits = pr ? pr->base_cr + pr->assist_bonus_cr + pr->clean_bonus_cr : 0;
+  const auto award = pr ? "+" + format_credits(credits) + " CR  +" + format_credits(pr->xp_earned) + " XP" : "";
+  const auto next = loc_upper(ctx.loc, "HelpButtons", "IDS_Continue", "CONTINUE");
+  if (pr && pr->page == ResultPage::kRestartPrompt) {
+    ui4kit::ModalSpec spec{};
+    spec.title = loc_upper(ctx.loc, "PauseMenu", "IDS_Restart", "RESTART");
+    spec.message = loc_table(ctx.loc, "PauseMenu", "IDS_RestartDesc", "Discard this result?", std::string::npos);
+    spec.prompts = {{"A", loc_table(ctx.loc, "HelpButtons", "IDS_OK", "OK")},
+                    {"B", loc_table(ctx.loc, "HelpButtons", "IDS_Cancel", "Cancel")}};
+    return ui4kit::draw_retail_message_modal(out_ui, spec, fw, fh);
+  } else if (pr && pr->page == ResultPage::kRewards) {
+    ui4kit::ModalSpec spec{};
+    spec.title = event_lbl;
+    spec.message = award;
+    spec.prompts = {{"A", next}};
+    return ui4kit::draw_retail_message_modal(out_ui, spec, fw, fh);
+  }
+  const ResultTable table(ctx.grid_rows, pr, ctx.player_name, award, ctx.result_by_completion);
 
   sc.hide(sc.node("Timer"));
   const int rh = sc.node("RotationHelper");
@@ -287,40 +240,42 @@ bool draw_fh2_post_race_scene(const Fh2RetailMenuContext& ctx, float fw, float f
           sc.show(tt, 1.0f);
           const int g = child(sd, tt, "Group");
           sc.hide(child(sd, g, "TitleTapeText_Previous"));
-          sc.text(child(sd, g, "TitleTapeText"), loc_upper(ctx.loc, "PostRace", "IDS_RaceResults", "RACE RESULTS"));
+          sc.text(child(sd, g, "TitleTapeText"),
+                  loc_upper(ctx.loc, "ScreenTitles", "IDS_PostRace_RaceResults", "RACE RESULTS"));
         }
         if (const int et = child(sd, st, "EventTape"); et >= 0) {
           sc.show(et, 1.0f);
-          const int g = child(sd, et, "Group");
-          sc.text(child(sd, g, "Text_Event"), event_lbl);
-          sc.text(child(sd, g, "Text_Event_Number"), std::to_string(finish_pos));
-          sc.text(child(sd, g, "Text_Slash"), "/");
-          sc.text(child(sd, g, "Text_Event_Max_Number"), std::to_string(total_racers));
+          sc.text(sc.node("Text_Event", et), event_lbl);
+          for (const char* node : {"Text_Event_Number", "Text_Slash", "Text_Event_Max_Number"})
+            sc.hide(sc.node(node, et));
         }
       }
       if (const int hd = child(sd, dl, "Heading"); hd >= 0) {
         sc.show(hd, 1.0f);
         const int ht = child(sd, hd, "Text");
-        sc.text(child(sd, ht, "TEXT_POSITION"), loc_upper(ctx.loc, "InGame", "IDS_Place", "POS"));
-        sc.text(child(sd, ht, "TEXT_PLAYER"), loc_upper(ctx.loc, "PostRace", "IDS_Driver", "DRIVER"));
-        sc.text(child(sd, ht, "TEXT_CAR"), loc_upper(ctx.loc, "PostRace", "IDS_Car", "CAR"));
-        sc.text(child(sd, ht, "TEXT_CLASS"), loc_upper(ctx.loc, "MyProfile", "IDS_Class", "CLASS"));
-        sc.text(child(sd, ht, "TEXT_HEADER1"), loc_upper(ctx.loc, "InGame", "IDS_Time", "TIME"));
-        sc.text(child(sd, ht, "TEXT_HEADER2"), loc_upper(ctx.loc, "PostRace", "IDS_Reward", "REWARD"));
-        sc.hide(child(sd, ht, "TEXT_HEADER3"));
-        if (const int hr = child(sd, hd, "Rectangle"); hr >= 0) {
-          sc.at(hr).tint = ui::rgba(14, 18, 26, 232);
+        sc.text(child(sd, ht, "TEXT_POSITION"), loc_upper(ctx.loc, "Scoreboard", "IDS_Pos", "POS"));
+        sc.text(child(sd, ht, "TEXT_PLAYER"), loc_upper(ctx.loc, "Scoreboard", "IDS_Driver", "DRIVER"));
+        sc.text(child(sd, ht, "TEXT_CAR"), loc_upper(ctx.loc, "Scoreboard", "IDS_Car", "CAR"));
+        sc.text(child(sd, ht, "TEXT_CLASS"), loc_upper(ctx.loc, "Scoreboard", "IDS_Class", "CLASS"));
+        if (table.measured()) {
+          const auto detail = ctx.result_by_completion
+                                  ? loc_upper(ctx.loc, "InGame", "IDS_Header_PercentComplete", "% COMPLETE")
+                                  : loc_upper(ctx.loc, "InGame", "IDS_Header_Best_Lap", "BEST LAP");
+          sc.text(child(sd, ht, "TEXT_HEADER1"), detail);
+          sc.text(child(sd, ht, "TEXT_HEADER2"), loc_upper(ctx.loc, "InGame", "IDS_Header_Total", "TOTAL"));
+        } else {
+          sc.text(child(sd, ht, "TEXT_HEADER1"), loc_upper(ctx.loc, "InGame", "IDS_Time", "TIME"));
+          sc.text(child(sd, ht, "TEXT_HEADER2"), loc_upper(ctx.loc, "PostRace", "IDS_Reward", "REWARD"));
         }
+        sc.hide(child(sd, ht, "TEXT_HEADER3"));
+        if (const int hr = child(sd, hd, "Rectangle"); hr >= 0) sc.at(hr).tint = ui::rgba(14, 18, 26, 232);
       }
-      bind_post_race_standings_rows(sc, sd, child(sd, dl, "Group"), ctx, pr, finish_pos, total_cr_award, best_lap);
+      bind_post_race_standings_rows(sc, sd, child(sd, dl, "Group"), ctx, table);
     }
   }
   prepare_inline_button_bar(sc, sc.node("ButtonBar"));
   const int drawn = sc.draw(out_ui, f);
-  draw_post_race_payout_strip(out_ui, ctx, pr, f, total_cr_award, xp_award);
-  draw_fh2_help_bar(out_ui, fw, fh,
-                    {{"A", loc_upper(ctx.loc, "HelpButtons", "IDS_Continue", "CONTINUE")},
-                     {"X", loc_upper(ctx.loc, "PauseMenu", "IDS_Restart", "RESTART")}});
+  draw_fh2_help_bar(out_ui, fw, fh, {{"A", next}, {"X", loc_upper(ctx.loc, "HelpButtons", "IDS_Restart", "RESTART")}});
   return drawn > 0;
 }
 

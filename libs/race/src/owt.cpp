@@ -51,6 +51,7 @@ bool parse_owt(std::span<const uint8_t> b, AiLineFile& out, std::string* error) 
   }
   const uint8_t* t = b.data() + pts_offset + size_t(n) * kPoint;
   if (std::memcmp(t, "OWTM", 4) != 0) return fail("owt: no trailer magic");
+  out = {};
   out.version = ver;
   out.closed = be32(b.data() + 20) != 0;
   out.points.resize(n);
@@ -59,7 +60,8 @@ bool parse_owt(std::span<const uint8_t> b, AiLineFile& out, std::string* error) 
     AiLinePoint& q = out.points[i];
     q.x = bef(p), q.y = bef(p + 4), q.z = bef(p + 8);
     q.lx = bef(p + 16), q.ly = bef(p + 20), q.lz = bef(p + 24);
-    q.offset = bef(p + 32);
+    // Version 2 stores two lane values before the racing-line displacement.
+    q.offset = bef(p + (ver == 2u ? 40 : 32));
   }
   return true;
 }
@@ -157,6 +159,21 @@ double racing_length(const AiLineFile& l) {
   return length_of(l, [](const AiLinePoint& p, float& x, float& y, float& z) {
     x = p.race_x(), y = p.race_y(), z = p.race_z();
   });
+}
+
+bool load_owt_route(const shift::vfs::VirtualFileSystem& vfs, int route_id, std::string_view world,
+                    std::string_view ribbon, std::string_view fallback_path, AiLineFile& out, std::string* error) {
+  std::vector<uint8_t> bytes;
+  const bool found = (route_id > 0 && read_owt_route(vfs, route_id, world, ribbon, bytes)) ||
+                     (!fallback_path.empty() && vfs.read_file(fallback_path, bytes));
+  return found && !bytes.empty() && parse_owt(bytes, out, error);
+}
+
+std::vector<std::array<double, 3>> centre_waypoints(const AiLineFile& line) {
+  std::vector<std::array<double, 3>> points;
+  points.reserve(line.points.size());
+  for (const auto& p : line.points) points.push_back({p.x, p.y, p.z});
+  return points;
 }
 
 }  // namespace race

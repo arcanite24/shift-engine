@@ -19,9 +19,14 @@ add_library(shift_race STATIC
   src/campaign_flow.cpp
   src/campaign_tables.cpp
   src/first_time_career.cpp
+  src/festival_arrival.cpp
+  src/series_progress.cpp
   src/driving_tutor.cpp
   src/racing_line_provider.cpp
   src/race_director.cpp
+  src/spline_ai_path.cpp
+  src/opponent_recovery.cpp
+  src/player_recovery.cpp
   src/route_grid_builder.cpp)
 target_include_directories(shift_race PUBLIC include)
 target_link_libraries(shift_race PUBLIC shift_drive shift_traffic shift_data fh1data shift_cars PRIVATE shift_sqlite3 shift_audio shift_vfs)

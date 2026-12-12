@@ -1,13 +1,21 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <unordered_map>
 #include <utility>
 #include <vector>
 
+#include "screens/world_map_projection.h"
+
 namespace carview {
+
+namespace ui {
+class List;
+}
 
 struct MapProfileColor {
   uint8_t r = 255;
@@ -33,15 +41,70 @@ struct MapRouteEndpoint {
   bool valid() const { return cell_x >= 0 && cell_x < 8 && cell_y >= 0 && cell_y < 8 && size > 0.0f; }
 };
 
+struct MapTileLayer {
+  std::string texture;
+  int columns = 0;
+  int rows = 0;
+  double west = 0.0;
+  double south = 0.0;
+  double height = 0.0;
+
+  WorldMapBounds bounds() const;
+};
+
+struct MapActivityIcon {
+  int x = 0, y = 0, w = 1, h = 1;
+  int columns = 0, rows = 0;
+  float size = 0.0f;
+  MapProfileColor color;
+
+  std::array<float, 4> atlas_uv(const std::array<float, 4>& sheet) const;
+  float snap_size = 0.0f;
+  int sort_order = 0;
+};
+
+struct MapRevealCue {
+  enum class Action { kReveal, kSetCursor };
+  double time = 0.0;
+  std::array<double, 2> focus{};
+  Action action = Action::kReveal;
+};
+
+struct MapRevealTimeline {
+  double duration = 0.0;
+  std::vector<MapRevealCue> cues;
+};
+
+struct MapRevealMarker {
+  int event_id = 0;
+  std::array<double, 3> position{};
+};
+
+struct MapRevealPlayback {
+  bool started = false;
+  std::vector<MapRevealMarker> pending;
+  double time = 0.0;
+  size_t next_cue = 0;
+
+  bool hides(int event_id) const;
+  std::optional<std::array<double, 2>> step(const MapRevealTimeline& timeline, float dt);
+};
+
 struct MapProfileStyle {
   std::vector<MapLineSymbolizer> roads;
   std::vector<MapLineSymbolizer> track;
   std::vector<MapLineSymbolizer> route;
   MapRouteEndpoint endpoint;
   std::unordered_map<std::string, std::pair<int, int>> icon_cells;
+  std::vector<MapTileLayer> backgrounds;
+  std::unordered_map<std::string, MapActivityIcon> activity_icons;
+  std::unordered_map<std::string, MapRevealTimeline> reveals;
 };
 
 bool parse_map_profile(std::string_view xml, MapProfileStyle& out);
 const MapProfileStyle& default_minimap_profile();
+void draw_map_polyline(ui::List& out, std::span<const std::array<double, 2>> points,
+                       std::span<const MapLineSymbolizer> symbols, const WorldMapBounds& bounds,
+                       const std::array<float, 4>& viewport, float width, float height);
 
 }  // namespace carview

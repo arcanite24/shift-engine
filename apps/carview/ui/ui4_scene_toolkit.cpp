@@ -95,7 +95,16 @@ void bind_modal_common_nodes(SceneScreen& sc, const SceneDraw& sd, const ui4kit:
     size_t line_count = 1u;
     if (mn >= 0) {
       const float box_w = sd.text_width(mn) > 40.0f ? sd.text_width(mn) : 340.0f;
-      const std::string wrapped = sc.wrap(mn, spec.message, box_w);
+      float wrap_width = box_w;
+      if (spec.options.empty()) {
+        if (const int panel = ui4kit::find_child(sd, db, "Panel"); panel >= 0) {
+          const auto bounds = sd.rect(panel);
+          const float margin = std::max(0.0f, sd.at(mn)[0] - bounds[0]);
+          const float usable = bounds[2] - bounds[0] - 2.0f * margin;
+          if (usable > 0.0f) wrap_width = std::min(wrap_width, usable);
+        }
+      }
+      const std::string wrapped = sc.wrap(mn, spec.message, wrap_width);
       line_count = 1u + size_t(std::count(wrapped.begin(), wrapped.end(), '\n'));
       sc.text(mn, wrapped);
     }
@@ -117,15 +126,6 @@ void bind_modal_common_nodes(SceneScreen& sc, const SceneDraw& sd, const ui4kit:
       if (const int mb = sc.node("MessageBox"); mb >= 0) {
         sc.hide(ui4kit::find_child(sd, mb, "Rectangle"));
       }
-    }
-  }
-}
-
-void emit_button_bar_hits(ui::List& out_ui, const SceneDraw& sd, const SceneFrame& f,
-                          const std::vector<ui4kit::ButtonHitSlot>& slots, uint32_t group) {
-  for (const auto& sl : slots) {
-    if (sl.node >= 0 && sl.prompt_index >= 0) {
-      (void)ui4kit::emit_scene_hit(out_ui, sd, f, sl.node, group, sl.prompt_index, sl.dx_canvas, 0.0f, 1.0f);
     }
   }
 }
@@ -411,7 +411,11 @@ int bind_scene_button_bar(SceneScreen& sc, int button_bar_node, std::span<const 
       sc.at(txt).dx = want_txt_x - cur_txt_x;
       item_w = logo_w + icon_gap + text_w;
     }
-    if (out_hit_slots) out_hit_slots->push_back({hb, dx, bound});
+    if (out_hit_slots && logo >= 0) {
+      const auto rect = sd.rect(logo);
+      if (rect[3] > rect[1])
+        out_hit_slots->push_back({{cursor_x - 4.0f, rect[1] - 4.0f, cursor_x + item_w + 4.0f, rect[3] + 4.0f}, bound});
+    }
     cursor_x += item_w + 22.0f;
     ++bound;
   }
@@ -430,7 +434,9 @@ bool draw_retail_button_bar_scene(ui::List& out_ui, float fw, float fh, std::spa
   const float s = fh / 720.0f;
   const SceneFrame f = hud_frame(HudAnchor::kBottomLeft, fw, fh, s);
   const int drawn = sc.draw(out_ui, f, bb);
-  emit_button_bar_hits(out_ui, sc.scene(), f, hit_slots, hit_group);
+  for (const auto& [rect, index] : hit_slots) {
+    out_ui.add_hit(f.x(rect[0]), f.y(rect[1]), f.x(rect[2]), f.y(rect[3]), hit_group, index);
+  }
   return drawn > 0;
 }
 

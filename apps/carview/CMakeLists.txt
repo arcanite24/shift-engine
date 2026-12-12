@@ -354,6 +354,7 @@ set(carview_sources
   ui/ui4_scene_host.cpp
   ui/ui4_overlay_screens.cpp
   ui/ui4_scene_toolkit.cpp
+  ui/ui4_grid_layout.cpp
   ui/ui4_screen_stack.cpp
   ui/ui4_hud_widgets.cpp
   ui/ui4_rewind_overlay.cpp
@@ -415,6 +416,8 @@ set(carview_sources
   runtime/game_session_world.cpp
   runtime/game_session_vehicles.cpp
   runtime/game_session_sim.cpp
+  runtime/race_trace.cpp
+  runtime/race_field.cpp
   runtime/game_session_shell.cpp
   runtime/game_session_render.cpp
   render/driving_line_overlay.cpp

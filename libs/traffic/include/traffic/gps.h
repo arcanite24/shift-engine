@@ -4,6 +4,7 @@
 #pragma once
 
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -112,6 +113,8 @@ GpsLookahead gps_lookahead_for_speed(double speed_mps);
 
 const char* gps_turn_label(GpsTurnKind k);
 
+enum class GpsRouting { kNormal, kInitialExperience };
+
 class GpsSolver {
  public:
   // Builds the directed road graph from `nav` (uses drawn drivable roads:
@@ -129,7 +132,7 @@ class GpsSolver {
 
   // Computes the shortest path from (start_x, start_z) to (goal_x, goal_z).
   GpsRoute solve(double start_x, double start_z, double goal_x, double goal_z, bool has_heading = false,
-                 double start_heading_rad = 0.0) const;
+                 double start_heading_rad = 0.0, GpsRouting mode = GpsRouting::kNormal) const;
 
  private:
   struct Edge {
@@ -147,10 +150,11 @@ class GpsSolver {
   };
 
   GpsRoute run_astar(const RoadHit& start_hit, const RoadHit& goal_hit, double goal_x, double goal_z,
-                     bool allow_wrong_way) const;
+                     bool allow_wrong_way, GpsRouting mode) const;
   void extract_turns(GpsRoute& route, const std::vector<int>& point_nodes) const;
 
   Roads roads_;
+  std::vector<uint8_t> initial_experience_;
   std::vector<uint8_t> drivable_road_;      // 1 if road_type in {dirt, b, a, freeway}
   std::vector<uint8_t> ignore_turn_node_;   // 1 if node tagged ignore_turn_flags=true
   std::vector<uint8_t> roundabout_node_;    // 1 if node tagged sat_nav_junction=roundabout
@@ -171,9 +175,23 @@ class GpsNavigator {
   const GpsRoute& route() const { return route_; }
   const GpsGuidance& guidance() const { return guidance_; }
 
+  // HUD distance follows the planned nodes in 3D, starting from the car itself.
+  // Keep horizontal progress for steering, prompt thresholds and route projection.
+  double remaining_distance(const P3& car) const {
+    if (!active() || !route_.valid) return 0.0;
+    double distance = 0.0;
+    auto previous = car;
+    for (size_t i = size_t(last_seg_hint_) + 1; i < route_.points.size(); ++i) {
+      const auto& next = route_.points[i];
+      distance += std::hypot(next.x - previous.x, next.y - previous.y, next.z - previous.z);
+      previous = next;
+    }
+    return distance;
+  }
+
   // Sets a destination and solves an immediate route from (car_x, car_z).
-  GpsPromptEvent set_destination(double dest_x, double dest_z, GpsDestKind kind, const std::string& label,
-                                 double car_x, double car_z);
+  GpsPromptEvent set_destination(double dest_x, double dest_z, GpsDestKind kind, const std::string& label, double car_x,
+                                 double car_z, GpsRouting mode = GpsRouting::kNormal);
   void clear();
 
   // Advances GPS tracking for one frame. May trigger live re-routing or arrival
@@ -195,6 +213,7 @@ class GpsNavigator {
   void reset_prompt_milestones();
 
   const GpsSolver* solver_ = nullptr;
+  GpsRouting routing_ = GpsRouting::kNormal;
   GpsRoute route_{};
   GpsGuidance guidance_{};
   double dest_x_ = 0.0, dest_z_ = 0.0;

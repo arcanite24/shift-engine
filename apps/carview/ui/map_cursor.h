@@ -7,11 +7,14 @@
 
 namespace carview {
 
+inline constexpr std::array<float, 4> kWholeMapUv{0.0f, 0.0f, 1.0f, 1.0f};
+
 struct MapCursorPoi {
   float u = 0.5f;
   float v = 0.5f;
   int id = -1;
   bool priority = false;  // Hubs / major destinations win ties over nearby clutter.
+  float snap_radius_px = -1.0f;  // Negative uses the cursor's default. Zero is non-selectable.
 };
 
 struct MapCursorSnapResult {
@@ -27,6 +30,7 @@ struct MapCursorParams {
   float pan_speed_u_per_s = 0.145f;
   float pan_speed_v_per_s = 0.145f;
   float stick_dead_zone = 0.20f;
+  float stick_power = 2.6f;
   float min_u = 0.02f;
   float max_u = 0.98f;
   float min_v = 0.02f;
@@ -37,7 +41,29 @@ struct MapCursorParams {
 };
 
 // Bounds a UV viewport to its source image without changing its size.
-std::array<float, 4> clamp_map_viewport(float center_u, float center_v, float half_u, float half_v);
+std::array<float, 4> clamp_map_viewport(float center_u, float center_v, float half_u, float half_v,
+                                        const std::array<float, 4>& limits = kWholeMapUv);
+
+struct MapZoomParams {
+  float min_scale = 0.10f;
+  float max_scale = 0.38f;
+  float default_scale = 0.38f;
+  float speed = 1.20f;
+  float spring = 300.0f;
+  float damping = 40.0f;
+};
+
+class MapZoom {
+ public:
+  void reset(const MapZoomParams& params);
+  void adjust(float amount);
+  float step(float axis, float dt);
+  float authored_scale() const { return scale_; }
+
+ private:
+  MapZoomParams params_;
+  float target_ = 0.38f, scale_ = 0.38f, velocity_ = 0.0f;
+};
 
 class SharedMapCursor {
  public:
@@ -46,7 +72,8 @@ class SharedMapCursor {
 
   // Computes viewport UV rectangle [vis_u0, vis_v0, vis_u1, vis_v1] around the current
   // pan center while keeping the cursor comfortably inside the visible screen margin.
-  std::array<float, 4> update_viewport(float half_u, float half_v, const MapCursorParams& params);
+  std::array<float, 4> update_viewport(float half_u, float half_v, const MapCursorParams& params,
+                                       const std::array<float, 4>& limits = kWholeMapUv);
 
   // Finds the nearest POI within params.snap_radius_px (scaled by fw/1280, fh/720).
   MapCursorSnapResult snap_to_poi(const std::vector<MapCursorPoi>& pois, const std::array<float, 4>& vis_uv, float fw,

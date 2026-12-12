@@ -194,6 +194,11 @@ void draw_fh2_vo_subtitle(ui::List& l, const Fh2RetailHudInput& in, float fw, fl
 
 void draw_fh2_mode_banner(ui::List& l, const Fh2RetailHudInput& in, float fw, float fh, float sc_val) {
   if (!in.show_mode_banner || in.mode_banner_title.empty()) return;
+  if (!in.activation_icon.empty()) {
+    const ui4hud::HudActivationPromptSpec prompt{
+        .event_name = in.mode_banner_title, .action_text = "Enter Event", .icon_name = std::string(in.activation_icon)};
+    if (ui4hud::render_hud_activation_prompt(l, prompt, fw, fh, sc_val)) return;
+  }
   SceneScreen sc(kHudScene);
   if (!sc.ok()) return;
   const SceneDraw& sd = sc.scene();
@@ -250,6 +255,21 @@ void draw_fh2_retail_minimap(ui::List& l, const Fh2RetailHudInput& in, float fw,
     l.image(cx - rad, cy - rad, cx + rad, cy + rad, uv, ui::rgba(255, 255, 255, 255));
 
   const bool has_icons = bridge && bridge->has_icon_sheet_small;
+  if (has_icons && in.minimap_pois) {
+    for (const auto& poi : *in.minimap_pois) {
+      if (poi.activity_type.empty()) continue;
+      const auto found = profile.activity_icons.find(std::string(poi.activity_type));
+      if (found == profile.activity_icons.end()) continue;
+      const auto p = projection.project(poi.x, poi.z);
+      if (std::hypot(p.x, p.y) > 0.82f) continue;
+      const auto [x, y] = projection.to_radar(p, cx, cy, rad);
+      const auto& icon = found->second;
+      const float r = icon.size * 0.31f * sc_val * std::clamp(p.scale, 0.50f, 1.0f);
+      const auto c = icon.color;
+      l.image(x - r * icon.w, y - r * icon.h, x + r * icon.w, y + r * icon.h,
+              icon.atlas_uv(bridge->icon_sheet_small_uv), ui::rgba(c.r, c.g, c.b, c.a));
+    }
+  }
   const auto ai = profile.icon_cells.find("ai");
   const auto ai_cell = ai != profile.icon_cells.end() ? ai->second : std::pair{5, 3};
   for (const auto& car : in.minimap_cars) {
@@ -292,6 +312,7 @@ bool draw_fh2_retail_hud(ui::List& out_ui, const Fh2RetailHudInput& in, uint32_t
   const float fw = float(std::max<uint32_t>(1u, fb_w));
   const float fh = float(std::max<uint32_t>(1u, fb_h));
   const float sc = std::min(fw / 1280.0f, fh / 720.0f);
+  if (!draw_fh2_gauge_analog(out_ui, in, hud_frame(HudAnchor::kBottomRight, fw, fh, sc))) return false;
 
   // 1. Real 3D-to-2D Drivatar overhead nameplates.
   if (in.has_view_proj && !in.drivatars.empty()) {
@@ -326,11 +347,8 @@ bool draw_fh2_retail_hud(ui::List& out_ui, const Fh2RetailHudInput& in, uint32_t
     }
   }
 
-  // 2. Real 947_HUD Analog Tachometer / Speedo / Gear / Assist Icons.
-  const bool drew_dial = draw_fh2_gauge_analog(out_ui, in, hud_frame(HudAnchor::kBottomRight, fw, fh, sc));
-
   // 3. Real 947_HUD Race Blocks.
-  if (in.in_race && in.total_cars > 1) {
+  if (in.in_race) {
     (void)draw_fh2_race_blocks(out_ui, in, fw, fh, sc);
   }
 
@@ -357,7 +375,7 @@ bool draw_fh2_retail_hud(ui::List& out_ui, const Fh2RetailHudInput& in, uint32_t
   draw_fh2_mirror_bezel(out_ui, in, fw, fh, sc);
   draw_fh2_vo_subtitle(out_ui, in, fw, fh, sc);
 
-  return drew_dial;
+  return true;
 }
 
 }  // namespace carview

@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <limits>
 
 #include "freeroam/fast_travel.h"
 #include "runtime/game_session.h"
@@ -18,6 +19,17 @@ namespace carview {
 
 using shift::core::lower_ascii;
 using shift::core::upper_ascii;
+
+void Fh2SessionDirector::sync_assists(GameSession& s) {
+  if (s.sys.assists_cfg.damage_mode != DamageMode::kSimulation)
+    h2h_rival_sim_damage_ = s.sys.assists_cfg.to_damage_mods_baseline();
+  if (traffic_host_)
+    traffic_host_->set_difficulty_scale(std::clamp(0.75 + 0.005 * double(s.sys.assists_cfg.ai_difficulty), 0.7, 1.5));
+}
+
+const traffic::Roads* Fh2SessionDirector::active_roads_for_surface() const {
+  return (fh2_session_ && fh2_session_->navigation().ready()) ? &fh2_session_->navigation().roads() : nullptr;
+}
 
 static void reset_relocated_activities(shift::games::fh2::Fh2OpenWorldSession* session, const drive::Vec3& pos) {
   if (!session) return;
@@ -269,14 +281,13 @@ bool Fh2SessionDirector::reload_world_or_hub(GameSession& s, std::string_view ta
     fh2_session_->leave_car_meet();
     populate_shell_career_events(s);
   }
-  sync_map_selection_to_hub(s, s.current_hub_name);
   sync_shell_and_map_state(s);
   s.skid_sys.clear();
   s.reset_rewind_all();
   s.zone_blender.initialized = false;
   s.have_uploaded_tod_lut = false;
   if (s.win) {
-    const std::string wt = "Shift Engine [" + s.badge + "] — " + s.track_label;
+    const std::string wt = "Shift Engine [" + s.badge + "] â€” " + s.track_label;
     SDL_SetWindowTitle(s.win, wt.c_str());
   }
   std::printf("[%s] hot-reload hub -> %s (chunks=%zu tris=%zu)\n", s.badge.c_str(), s.track_label.c_str(),
@@ -397,69 +408,33 @@ bool Fh2SessionDirector::fast_travel_to_world_pos(GameSession& s, double wx, dou
   return true;
 }
 
-void Fh2SessionDirector::try_map_fast_travel(GameSession& s) {
-  const auto& ms = s.sys.ui4_host.fh2_map_state();
-  if (fh2_session_ && fh2_session_->can_fast_travel(/*is_hub=*/false) && std::hypot(ms.pan_u, ms.pan_v) > 0.02f) {
-    const float zoom = std::clamp(ms.zoom, 1.0f, 2.6f);
-    const float half_u = 0.5f / zoom;
-    const float half_v = 0.5f / zoom;
-    float hu = 0.5f, hv = 0.5f;
-    const char* sel_hub = MultiGameUi4Host::fh2_map_hub_name(ms.selected_hub_idx);
-    std::array<float, 3> hpos{};
-    if (sel_hub && world::try_hub_spawn_for_name(sel_hub, hpos)) {
-      (void)fh2_map_world_to_uv(double(hpos[0]), double(hpos[2]), hu, hv);
-    }
-    const float cu = std::clamp(0.5f + ms.pan_u + (zoom > 1.05f ? (hu - 0.5f) * 0.65f : 0.0f), half_u, 1.0f - half_u);
-    const float cv = std::clamp(0.5f + ms.pan_v + (zoom > 1.05f ? (hv - 0.5f) * 0.65f : 0.0f), half_v, 1.0f - half_v);
-    double wx = 0.0, wz = 0.0;
-    if (fh2_map_uv_to_world(cu, cv, wx, wz)) {
-      (void)fast_travel_to_world_pos(s, wx, wz, "SOUTHERN EUROPE ROAD", /*is_hub=*/false);
-      return;
-    }
-  }
-
-  const char* hub_cstr = MultiGameUi4Host::fh2_map_hub_name(ms.selected_hub_idx);
-  if (!hub_cstr || hub_cstr[0] == '\0') return;
-  const auto* hub = fh2_session_ ? fh2_session_->catalog().find_hub_by_key(hub_cstr) : nullptr;
-  if (hub) (void)fast_travel_to_world_pos(s, hub->position[0], hub->position[2], hub_cstr, /*is_hub=*/true);
-}
-
-void Fh2SessionDirector::sync_map_waypoint_from_selection(GameSession& s) {
+void Fh2SessionDirector::toggle_map_waypoint_from_selection(GameSession& s, int hub_index) {
   if (!fh2_session_ || s.sys.vehicles.empty()) return;
-  const int sel_idx = s.sys.ui4_host.fh2_map_state().selected_hub_idx;
-  const char* hub_cstr = MultiGameUi4Host::fh2_map_hub_name(sel_idx);
-  if (!hub_cstr || hub_cstr[0] == '\0') return;
-  std::array<float, 3> hub_pos{};
-  if (!world::try_hub_spawn_for_name(hub_cstr, hub_pos)) return;
+  const auto& cursor = freeroam_ui_;
+  const auto& hubs = fh2_session_->catalog().hubs;
+  const auto* hub = hub_index >= 0 && size_t(hub_index) < hubs.size() ? &hubs[size_t(hub_index)] : nullptr;
+  if (!hub && !cursor.map_cursor.initialized()) return;
+  const double wx = hub ? hub->position[0] : cursor.map_snapped_wx;
+  const double wz = hub ? hub->position[2] : cursor.map_snapped_wz;
+  const bool is_hub = hub || cursor.map_snapped_is_hub;
+  const std::string label = hub ? hub->display_name : cursor.map_snapped_title;
+  if (!shift::games::fh2::Fh2GpsNavigator::valid_position(wx, wz)) return;
   auto& nav = fh2_session_->navigation();
   const auto& gps = nav.gps_navigator();
-  if (!gps.active() || gps.route().dest_x != hub_pos[0] || gps.route().dest_z != hub_pos[2]) {
-    const drive::Vec3 vp = s.sys.vehicles[0]->position();
-    (void)nav.set_gps_destination(hub_pos[0], hub_pos[2], traffic::GpsDestKind::kFestival, hub_cstr, vp.x, vp.z);
+  if (gps.active() && std::hypot(gps.route().dest_x - wx, gps.route().dest_z - wz) < 1.0) {
+    nav.clear_gps();
+    board_toast_title_ = "GPS WAYPOINT CLEARED";
+  } else {
+    const auto vp = s.sys.vehicles.front()->position();
+    const auto kind = is_hub ? traffic::GpsDestKind::kFestival : traffic::GpsDestKind::kGeneric;
+    (void)nav.set_gps_destination(wx, wz, kind, label, vp.x, vp.z);
+    board_toast_title_ = gps.active() ? "GPS ROUTE SET" : "GPS ROUTE UNAVAILABLE";
   }
   map_waypoint_active_ = gps.active();
-  map_waypoint_hub_idx_ = map_waypoint_active_ ? sel_idx : -1;
-  map_waypoint_pos_ = {double(hub_pos[0]), double(hub_pos[1]), double(hub_pos[2])};
-}
-
-void Fh2SessionDirector::toggle_map_waypoint_from_selection(GameSession& s) {
-  if (s.sys.vehicles.empty()) return;
-  const int sel_idx = s.sys.ui4_host.fh2_map_state().selected_hub_idx;
-  const char* hub_cstr = MultiGameUi4Host::fh2_map_hub_name(sel_idx);
-  if (!hub_cstr || hub_cstr[0] == '\0') return;
-  if (map_waypoint_active_ && map_waypoint_hub_idx_ == sel_idx) {
-    map_waypoint_active_ = false;
-    map_waypoint_hub_idx_ = -1;
-    if (fh2_session_) fh2_session_->navigation().clear_gps();
-    board_toast_timer_ = 2.8f;
-    board_toast_title_ = "GPS WAYPOINT CLEARED";
-    board_toast_detail_ = upper_ascii(hub_cstr);
-  } else {
-    sync_map_waypoint_from_selection(s);
-    board_toast_timer_ = 3.2f;
-    board_toast_title_ = map_waypoint_active_ ? "GPS ROUTE SET" : "GPS ROUTE UNAVAILABLE";
-    board_toast_detail_ = "DESTINATION: " + upper_ascii(hub_cstr);
-  }
+  map_waypoint_hub_idx_ = map_waypoint_active_ && is_hub ? (hub ? hub_index : cursor.map_snapped_hub_idx) : -1;
+  map_waypoint_pos_ = {wx, 0.0, wz};
+  board_toast_timer_ = 3.2f;
+  board_toast_detail_ = upper_ascii(label);
 }
 
 void Fh2SessionDirector::teleport_to_coastal_spawn(GameSession& s) {
@@ -506,7 +481,6 @@ void Fh2SessionDirector::teleport_to_coastal_spawn(GameSession& s) {
   if (s.sys.vehicles[0]->position().y < sp.y - 0.40) {
     s.sys.vehicles[0]->reset(drive::Vec3{sp.x, sp.y + 0.12, sp.z}, sp.heading_rad);
   }
-  // Retail FH2 Castelletto arrival: stationary at 09:15 during intro, rolling 112.65 km/h (Gear 3) at 13:00 on drive.
   const bool live_arrival_drive =
       !boot_flow_.enabled() || boot_flow_.controller().stage() == shift::games::fh2::Fh2FlowStage::kHuracanArrivalDrive;
   if (s.backend) s.backend->set_active_route(kCastellettoArrivalRoute);
@@ -533,13 +507,14 @@ void Fh2SessionDirector::teleport_to_coastal_spawn(GameSession& s) {
 
   const drive::Vec3 p0 = s.sys.vehicles[0]->position();
   if (fh2_session_) {
-    const auto& fest = shift::games::fh2::Fh2FlowController::kFestivalDestinationHub;
+    const auto& fest = boot_flow_.controller().festival_waypoint();
     map_waypoint_active_ = true;
     map_waypoint_hub_idx_ = -1;
     map_waypoint_pos_ = fest;
     if (fh2_session_->navigation().ready()) {
       (void)fh2_session_->navigation().set_gps_destination(fest[0], fest[2], traffic::GpsDestKind::kFestival,
-                                                           "Horizon Festival", p0.x, p0.z);
+                                                           "Horizon Festival", p0.x, p0.z,
+                                                           traffic::GpsRouting::kInitialExperience);
     }
   }
   reset_relocated_activities(fh2_session_.get(), p0);
@@ -645,12 +620,24 @@ bool Fh2SessionDirector::find_nearby_festival_or_hub(const GameSession& s, doubl
   return true;
 }
 
-const shift::games::fh2::Fh2EventTriggerDef* Fh2SessionDirector::find_nearby_event_trigger(double px, double pz) const {
-  if (!fh2_session_ || car_meet_active_ || showcase_dir_.active() || showdown_.active || h2h_.active() ||
-      fh2_session_->championship().is_active() || fh2_session_->bucket_list().is_active()) {
+const shift::games::fh2::Fh2EventTriggerDef* Fh2SessionDirector::find_nearby_event_trigger(const GameSession& s) const {
+  if (!fh2_session_ || s.sys.vehicles.empty() || garage_flow_.is_active() || car_meet_active_ ||
+      showcase_dir_.active() || showdown_.active || h2h_.active() || fh2_session_->bucket_list().is_active()) {
     return nullptr;
   }
-  return fh2_session_->catalog().find_nearby_event_trigger(px, pz);
+  const auto* car = s.catalog ? s.catalog->find_car_by_media(s.car_stats.media_name) : nullptr;
+  const auto* series = fh2_session_->destination_championship(car ? car->id : 0);
+  const auto pos = s.sys.vehicles[0]->position();
+  const double speed_mph = std::fabs(s.sys.vehicles[0]->speed()) * 2.23693629;
+  const shift::games::fh2::Fh2EventTriggerDef* best = nullptr;
+  double best_dist = std::numeric_limits<double>::infinity();
+  for (const auto& event : fh2_session_->catalog().event_triggers) {
+    const double dist = std::hypot(pos.x - event.position[0], pos.y - event.position[1], pos.z - event.position[2]);
+    if (dist <= event.radius_m && dist < best_dist && speed_mph <= event.max_mph &&
+        fh2_session_->destination_event_available(event, series))
+      best = &event, best_dist = dist;
+  }
+  return best;
 }
 
 void Fh2SessionDirector::apply_tod_hour(GameSession& s, double hour, bool reset_exposure) {
@@ -671,39 +658,27 @@ void Fh2SessionDirector::apply_tod_hour(GameSession& s, double hour, bool reset_
   if (reset_exposure) s.sys.renderer.reset_auto_exposure();
 }
 
-bool Fh2SessionDirector::prepare_citadel_championship_grid(GameSession& s) {
-  if (s.showroom_mode || !fh2_session_ || s.sys.vehicles.empty()) return false;
+void Fh2SessionDirector::store_freeroam_return(const GameSession& s) {
   const drive::Vec3 cur_p = s.sys.vehicles[0]->position();
   const drive::Vec3 cur_f = drive::rotate(s.sys.vehicles[0]->orientation(), {0.0, 0.0, 1.0});
-  pre_race_freeroam_pos_ = {cur_p.x, cur_p.y, cur_p.z};
-  pre_race_freeroam_heading_ = std::atan2(cur_f.x, cur_f.z);
-  pre_race_freeroam_tod_hour_ = s.has_tod ? s.tod_clock.hour() : s.cfg->hour;
-  has_pre_race_freeroam_tod_ = true;
-  const double event_tod_s = race_ui_flow_.pending_tod_s;
-  const double ev_hour = (std::isfinite(event_tod_s) && event_tod_s > 60.0) ? event_tod_s / 3600.0 : 13.33;
-  apply_tod_hour(s, ev_hour, /*reset_exposure=*/true);
+  freeroam_return_pos_ = {cur_p.x, cur_p.y, cur_p.z};
+  freeroam_return_heading_ = std::atan2(cur_f.x, cur_f.z);
+  freeroam_return_tod_hour_ = s.has_tod ? s.tod_clock.hour() : s.cfg->hour;
+  return_clock_paused_ = s.tod_clock.paused;
+  has_freeroam_return_ = true;
+}
 
-  shift::games::fh2::Fh2ChampionshipDef def{};
+bool Fh2SessionDirector::prepare_destination_championship_grid(GameSession& s) {
+  if (s.showroom_mode || !fh2_session_ || s.sys.vehicles.empty()) return false;
   const auto& cat = fh2_session_->catalog();
-  if (const auto* found = cat.find_championship(race_ui_flow_.pending_champ_id);
-      found && race_ui_flow_.pending_event_id != 443 && !found->stages.empty()) {
-    def = *found;
-    if (race_ui_flow_.pending_route_id > 0) {
-      def.stages[0].route_id = race_ui_flow_.pending_route_id;
-      def.stages[0].laps = std::max(1, race_ui_flow_.pending_laps);
-      if (!race_ui_flow_.event_title.empty()) def.stages[0].name = race_ui_flow_.event_title;
-    }
-  } else {
-    def = shift::games::fh2::make_sisteron_citadel_championship_def(cat);
-  }
   const auto* active_cc = s.catalog ? s.catalog->find_car_by_media(s.car_stats.media_name) : nullptr;
-  if (!fh2_session_->championship().start(def, nullptr, build_eligibility_for_car(active_cc), &s.vfs, nullptr)) {
+  const auto* series = fh2_session_->destination_championship(active_cc ? active_cc->id : 0);
+  if (!series || !fh2_session_->championship().start(*series, cat.find_bucket(series->car_bucket_id),
+                                                     build_eligibility_for_car(active_cc), &s.vfs, nullptr,
+                                                     race_ui_flow_.pending_event_id)) {
     return false;
   }
   clear_active_side_modes(s);
-  champ_stage_awarded_ = false;
-  champ_next_stage_ready_ = false;
-  champ_last_completed_stage_ = 0;
   if (traffic_host_) traffic_host_->clear_agents();
   ensure_race_ai_grid(s, 8u);
   if (!setup_championship_route(s)) return false;
@@ -714,9 +689,6 @@ bool Fh2SessionDirector::prepare_citadel_championship_grid(GameSession& s) {
   s.skid_sys.clear();
   s.reset_rewind_all();
   race_ui_flow_.grid_prepared = true;
-  race_ui_flow_.crossed_start_line = false;
-  race_ui_flow_.race_clock_s = 0.0;
-  race_ui_flow_.lap_clock_s = 0.0;
   queue_async_save(s);
   return true;
 }

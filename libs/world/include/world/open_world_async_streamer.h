@@ -142,6 +142,9 @@ struct OpenWorldStreamCache {
                                std::vector<LoadedFizTile>& out_tiles, std::shared_ptr<drive::MeshGround>& out_ground,
                                std::vector<WorldTriangle>& out_scenery,
                                size_t max_tiles = kDefaultMaxCollisionTiles) const;
+  bool build_route_ground(const shift::vfs::StreamingZipArchive& bin_zip, const ft360::ColIndex& col_index,
+                          std::span<const ft360::ColRecord> records, int active_route,
+                          std::shared_ptr<drive::MeshGround>& out_ground) const;
 
   // Fetches or parses & caches a .rmb.bin model with materials already resolved.
   std::shared_ptr<const CachedRmbData> get_or_load_rmb(const shift::vfs::StreamingZipArchive& bin_zip,
@@ -157,6 +160,10 @@ struct OpenWorldStreamCache {
                             double prop_rad, int active_route, HexPvsGatherResult& out) const;
 
  private:
+  bool build_collision_tiles(const shift::vfs::StreamingZipArchive& bin_zip, const ft360::ColIndex& col_index,
+                             std::span<const ft360::ColRecord> records, int active_route, size_t max_tiles,
+                             std::vector<LoadedFizTile>& out_tiles, std::shared_ptr<drive::MeshGround>& out_ground,
+                             std::vector<WorldTriangle>* scenery, uint64_t trace_id) const;
   struct Impl;
   std::unique_ptr<Impl> impl_;
 };

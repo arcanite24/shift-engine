@@ -26,6 +26,7 @@ struct Fh2SaveState {
   std::array<double, 3> position{6276.0, 120.0, -5944.0};
   bool arrived_at_festival = false;
   bool opening_completed = false;
+  bool seen_first_map_discovery = false;
   uint8_t flow_stage = 0u;
   int selected_starter_index = -1;
   std::string active_hub;
@@ -51,6 +52,8 @@ struct Fh2SaveState {
   std::vector<Fh2HubProgress> hubs;
   std::set<int64_t> completed_championships;
   std::set<int64_t> won_championships;
+  race::SeriesCheckpoint active_series;
+  race::SeriesResults destination_results;
   std::set<int> completed_showcases;
   std::set<int> won_showcases;
 
