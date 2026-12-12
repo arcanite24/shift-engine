@@ -147,7 +147,6 @@ bool eval_racing_line_at_s(const std::vector<race::AiLinePoint>& pts, const std:
 bool build_event_line_checkpoints(const drive::Vec3& ppos, double pfx, double pfz, const world::ICollisionWorld& col,
                                   const race::IRacingLineProvider& racing_line, std::string_view mode_lo,
                                   const std::array<float, 3>& event_accent, float time_sec,
-                                  std::vector<CheckpointArchGpuPose>& out_checkpoints,
                                   std::vector<world::ParticleSprite>& alpha_sprites,
                                   std::vector<world::ParticleSprite>& add_sprites) {
   const auto& pts = racing_line.ai_line().points;
@@ -193,13 +192,10 @@ bool build_event_line_checkpoints(const drive::Vec3& ppos, double pfx, double pf
   const double rem_to_finish = closed ? (total_len - s_player) : std::max(0.0, total_len - s_player);
   const bool show_finish = rem_to_finish >= 20.0 && rem_to_finish <= 680.0;
 
-  // Closed asphalt circuits (e.g. Sisteron Citadel Circuit) use real disc Horizon barriers,
-  // start/finish gantries, and the 3D green/yellow/red driving line rather than procedural
-  // smoke-flare arches or an overlapping cyan GPS ribbon.
-  if (closed && mode_lo != "showcase" && mode_lo != "bucketlist") {
-    return true;
-  }
+  if (closed && mode_lo != "showcase" && mode_lo != "bucketlist") return true;
+  if (mode_lo != "bucketlist" && mode_lo != "showcase") return true;
 
+  std::vector<CheckpointArchGpuPose> flare_gates;
   for (int k = 0; k < 3; ++k) {
     const double sc = first_s + double(k) * kCpStepM;
     if (!closed && sc > total_len - 40.0) break;
@@ -212,25 +208,9 @@ bool build_event_line_checkpoints(const drive::Vec3& ppos, double pfx, double pf
     cp.heading_rad = float(std::atan2(tx, tz));
     cp.width_m = std::clamp(hw > 1.0f ? (hw * 2.0f + 2.5f) : 14.0f, 12.0f, 18.0f);
     cp.accent_rgb = event_accent;
-    out_checkpoints.push_back(cp);
+    flare_gates.push_back(cp);
   }
-
-  if (show_finish) {
-    double cx = 0.0, cy = 0.0, cz = 0.0, tx = 0.0, tz = 1.0;
-    float hw = 7.0f;
-    if (eval_racing_line_at_s(pts, cum_s, closed, total_len, closed ? 0.0 : total_len, pfx, pfz, cx, cy, cz, tx, tz,
-                              hw)) {
-      CheckpointArchGpuPose fin{};
-      fin.center = {float(cx), sample_ground_y(col, cx, cz, cy), float(cz)};
-      fin.heading_rad = float(std::atan2(tx, tz));
-      fin.width_m = std::clamp(hw > 1.0f ? (hw * 2.0f + 3.5f) : 16.0f, 14.0f, 20.0f);
-      fin.accent_rgb = {1.00f, 0.82f, 0.14f};
-      fin.is_finish = true;
-      out_checkpoints.push_back(fin);
-    }
-  }
-
-  append_fh2_checkpoint_smoke_flares(out_checkpoints, col, {float(ppos.x), float(ppos.y), float(ppos.z)}, time_sec,
+  append_fh2_checkpoint_smoke_flares(flare_gates, col, {float(ppos.x), float(ppos.y), float(ppos.z)}, time_sec,
                                      alpha_sprites, add_sprites);
   return true;
 }
@@ -466,27 +446,29 @@ void build_fh2_checkpoints(const drive::Vehicle& player, const world::ICollision
                                                            : std::array<float, 3>{1.00f, 0.38f, 0.06f});
 
   if (active_event_mode && fh2_session && fh2_session->championship().is_active() && racing_line) {
+    // Disc PVS route layers own Start/Finish gantries and checkpoint flags; emit only open-course flares.
     const auto* racer = director.racer(0);
-    if (!racer || racer->finished) return;
+    if (!racer || racer->finished || racing_line->is_closed_circuit()) return;
+    std::vector<CheckpointArchGpuPose> flare_gates;
     const auto& gates = director.checkpoint_gates();
-    for (size_t i = racer->next_checkpoint_index; i < gates.size() && out_checkpoints.size() < 3; ++i) {
+    for (size_t i = racer->next_checkpoint_index; i < gates.size() && flare_gates.size() < 2; ++i) {
       const auto& gate = gates[i];
+      if (gate.is_finish) continue;
       CheckpointArchGpuPose arch{};
       arch.center = {float(gate.x), sample_ground_y(col, gate.x, gate.z, gate.y), float(gate.z)};
       arch.heading_rad = float(std::atan2(gate.dir_x, gate.dir_z));
       arch.width_m = float(2.0 * gate.half_width_m);
-      arch.is_finish = gate.is_finish;
-      arch.accent_rgb = gate.is_finish ? std::array<float, 3>{1.00f, 0.82f, 0.14f} : event_accent;
-      out_checkpoints.push_back(arch);
+      arch.accent_rgb = event_accent;
+      flare_gates.push_back(arch);
     }
-    append_fh2_checkpoint_smoke_flares(out_checkpoints, col, {float(ppos.x), float(ppos.y), float(ppos.z)}, time_sec,
+    append_fh2_checkpoint_smoke_flares(flare_gates, col, {float(ppos.x), float(ppos.y), float(ppos.z)}, time_sec,
                                        alpha_sprites, add_sprites);
     return;
   }
 
   if (active_event_mode && racing_line &&
-      build_event_line_checkpoints(ppos, pfx, pfz, col, *racing_line, mode_lo, event_accent, time_sec, out_checkpoints,
-                                   alpha_sprites, add_sprites)) {
+      build_event_line_checkpoints(ppos, pfx, pfz, col, *racing_line, mode_lo, event_accent, time_sec, alpha_sprites,
+                                   add_sprites)) {
     return;
   }
 
