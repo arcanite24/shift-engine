@@ -1,7 +1,4 @@
 // Title-Agnostic RaceDirector & Generalized Racing AI Brain (ARCH-34, ARCH-35).
-// Orchestrates Circuit Race, Point-to-Point, Time Trial/Hot Lap (dirty-lap
-// detection), Drag, Drift, Showcase, Elimination, and Head-to-Head over any
-// IRacingLineProvider (FH1/FH2 OWTM .owt or FM3/FM4 MLPDataStart .geo/.seg/.pit).
 #pragma once
 
 #include <algorithm>
@@ -298,11 +295,11 @@ struct BlueFlagTelemetry {
   double lateral_yield_offset_m = 0.0;
 };
 
-// Serializable stateful snapshot for UnifiedSplineAiBrain during Rewind.
 struct AiBrainSnapshot {
   size_t last_idx = 0;
   double avoid_offset_m = 0.0;
   double smoothed_throttle = 0.0;
+  float traction_cap = 1.0f;
   double rubberband_multiplier = 1.0;
   double distance_gap_to_player_m = 0.0;
   double recovery_timer_s = 0.0;
@@ -331,18 +328,13 @@ class UnifiedSplineAiBrain final : public IRacingAiBrain {
   static constexpr double kMaxRubberbandMultiplier = 1.12;
 
   UnifiedSplineAiBrain(const IRacingLineProvider& line_provider, AiDriverProfile profile = {});
-
-  // Computes realistic top speed (up to ~125 m/s), lateral-G cornering limits (tyre grip + downforce),
-  // and braking deceleration from the vehicle's actual CarParams.
   void configure_for_vehicle(const drive::CarParams& params);
-
   void set_ai_difficulty(AiDifficultyTier tier);
   AiDifficultyTier ai_difficulty() const { return difficulty_tier_; }
 
   void set_rubberbanding(bool enabled);
   bool rubberbanding() const { return rubberband_enabled_; }
 
-  // Smoothly modulates AI pace within [0.88, 1.12] from distance gap ahead of player (+ = ahead, - = behind).
   static double compute_rubberband_multiplier(double gap_ahead_of_player_m, bool enabled);
   void set_distance_gap_to_player(double gap_ahead_of_player_m);
   double current_rubberband_multiplier() const { return rubberband_enabled_ ? rubberband_multiplier_ : 1.0; }
@@ -367,6 +359,12 @@ class UnifiedSplineAiBrain final : public IRacingAiBrain {
   friend class RaceDirector;
   drive::Input finish_controls(drive::Input in, const drive::Vehicle& car) const;
   void apply_pace(drive::Input& in, double spd, double target, double dt, const AiDifficultyTuning& tuning);
+  void apply_pack_stability(const drive::Vehicle& car, double dt, drive::Input& in);
+  double pack_peer_speed_cap(const drive::Vehicle& self, const drive::Vehicle& peer, double lon, double lat,
+                             double my_lane) const;
+  double stalled_pack_avoid_m(size_t self_index, const drive::Vehicle& self,
+                              std::span<const drive::Vehicle* const> field, const drive::Vec3& fwd,
+                              const drive::Vec3& right, double my_lane) const;
   void rebuild_target_speeds();
   size_t find_nearest_index(const drive::Vec3& pos) const;
   std::vector<AiLinePoint> points_;
@@ -392,6 +390,7 @@ class UnifiedSplineAiBrain final : public IRacingAiBrain {
   size_t last_idx_ = 0;
   double avoid_offset_m_ = 0.0;
   double smoothed_throttle_ = 0.0;
+  float traction_cap_ = 1.0f;
   double recovery_timer_s_ = 0.0;
   std::vector<int> field_class_tiers_;
   BlueFlagTelemetry last_blue_flag_{};

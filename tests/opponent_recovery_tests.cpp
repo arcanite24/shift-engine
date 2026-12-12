@@ -285,10 +285,55 @@ void test_runout(bool circuit) {
   expect(!controls(95, 0).handbrake && !brain.capture_snapshot().runout_rank, "rewind before finish restores racing");
 }
 
+void test_pack_stability_and_stalled_avoidance() {
+  // 1. Downhill braking envelope must produce lower entry speed than flat road.
+  auto make_approach = [](float drop_per_pt) {
+    race::AiLineFile line{};
+    for (int i = 0; i < 60; ++i) {
+      const float x = i < 40 ? 0.0f : float((i - 40) * (i - 40)) * 0.25f;
+      const float z = float(i * 4);
+      const float y = -drop_per_pt * float(i);
+      line.points.push_back({x, y, z, -5.0f, 0.0f, 0.0f, 0.0f});
+    }
+    return race::OwtRacingLineProvider(std::move(line));
+  };
+  race::AiDriverProfile profile{};
+  profile.hold_grid_lane = true;
+  const auto flat = make_approach(0.0f);
+  const auto downhill = make_approach(0.56f);
+  race::UnifiedSplineAiBrain flat_brain(flat, profile);
+  race::UnifiedSplineAiBrain hill_brain(downhill, profile);
+  expect(hill_brain.target_speed_at(28) < flat_brain.target_speed_at(28),
+         "downhill braking envelope slows entry into corners");
+
+  // 2. Stalled car directly ahead under hold_grid_lane triggers lateral bypass steering.
+  race::AiLineFile straight{};
+  for (int i = 0; i < 50; ++i) straight.points.push_back({0, 0, float(i * 4), -5.0f, 0, 0, 0});
+  const race::OwtRacingLineProvider road(std::move(straight));
+  race::UnifiedSplineAiBrain brain(road, profile);
+  drive::Vehicle self(drive::CarParams{}), stalled(drive::CarParams{});
+  self.launch({0.0, 0.0, 20.0}, 0.0, 20.0);
+  stalled.launch({0.2, 0.0, 36.0}, 0.0, 0.0);
+  const std::array<const drive::Vehicle*, 2> field{&self, &stalled};
+  drive::Input out{};
+  for (int step = 0; step < 30; ++step) out = brain.compute_input(0, self, field, nullptr, nullptr, 0.02);
+  expect(std::fabs(out.steer) > 0.05 && std::fabs(brain.capture_snapshot().avoid_offset_m) > 1.0,
+         "stalled car ahead triggers lateral bypass under hold_grid_lane");
+
+  // 3. High yaw-rate / slip-angle slide triggers active counter-steer instead of slamming into the slide.
+  drive::Vehicle sliding(drive::CarParams{});
+  sliding.place({0.0, 0.0, 40.0}, 0.0);
+  sliding.set_velocity({6.0, 0.0, 22.0}, {0.0, -1.2, 0.0});
+  const std::array<const drive::Vehicle*, 1> solo{&sliding};
+  const auto guarded = brain.compute_input(0, sliding, solo, nullptr, nullptr, drive::Vehicle::kStep);
+  expect(guarded.steer > 0.0, "body slip + negative yaw rate counter-steers positive");
+}
+
 }  // namespace
 
 int main() {
   test_route_displacement();
+  test_pack_stability_and_stalled_avoidance();
   test_runout(false);
   test_runout(true);
   test_direction();

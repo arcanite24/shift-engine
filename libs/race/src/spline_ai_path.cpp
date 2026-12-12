@@ -1,4 +1,6 @@
+#include "drive/ai_driver.h"
 #include "race/race_director.h"
+#include "race/session.h"
 
 #include <algorithm>
 #include <cmath>
@@ -95,6 +97,90 @@ size_t UnifiedSplineAiBrain::find_nearest_index(const drive::Vec3& pos) const {
     }
   }
   return best;
+}
+
+void UnifiedSplineAiBrain::apply_pace(drive::Input& in, double spd, double v_target, double dt,
+                                      const AiDifficultyTuning& tuning) {
+  double raw_throttle = 0.0;
+  if (spd < v_target - 1.2) {
+    raw_throttle = std::clamp((v_target - spd) * 0.18 + 0.35, 0.35, 1.0);
+    in.brake = 0.0;
+  } else if (spd > v_target + 1.5) {
+    raw_throttle = 0.0;
+    in.brake = std::clamp((spd - v_target) * 0.14, 0.15, 0.95);
+  } else {
+    raw_throttle = 0.30;
+    in.brake = 0.0;
+  }
+
+  if (difficulty_configured_ && dt > 0.0) {
+    const double throttle_rate = 4.0 + 18.0 * tuning.throttle_smoothness;
+    const double t_blend = std::clamp(dt * throttle_rate, 0.0, 1.0);
+    smoothed_throttle_ += (raw_throttle - smoothed_throttle_) * t_blend;
+    in.throttle = (in.brake > 0.0) ? 0.0 : std::clamp(smoothed_throttle_, 0.0, 1.0);
+  } else {
+    smoothed_throttle_ = raw_throttle;
+    in.throttle = raw_throttle;
+  }
+}
+
+void UnifiedSplineAiBrain::apply_pack_stability(const drive::Vehicle& car, double dt, drive::Input& in) {
+  if (dt <= 0.0) return;
+  drive::ai_traction(car, traction_cap_, dt, in, /*steer_guard=*/true);
+  const double spd = std::fabs(car.speed());
+  const double yaw_rate = car.angular_velocity().y;
+  if (spd > 10.0 && std::fabs(yaw_rate) > 0.35) {
+    const double lock = std::max(0.05, car.steer_lock());
+    const double damp = std::copysign(std::fabs(yaw_rate) - 0.35, yaw_rate);
+    in.steer = std::clamp(in.steer - 0.08 * damp / lock, -1.0, 1.0);
+  }
+}
+
+double UnifiedSplineAiBrain::pack_peer_speed_cap(const drive::Vehicle& self, const drive::Vehicle& peer, double lon,
+                                                 double lat, double my_lane) const {
+  const double width = 0.5 * (self.params().size.x + peer.params().size.x);
+  const auto& pt = points_[find_nearest_index(peer.position())];
+  const double hw = pt.half_width();
+  const double peer_lane =
+      hw > 1e-4 ? ((peer.position().x - pt.x) * pt.lx + (peer.position().z - pt.z) * pt.lz) / hw : 0.0;
+  const double peer_spd = std::fabs(peer.speed());
+  const bool stalled_bypass =
+      peer_spd < 4.0 && std::fabs(avoid_offset_m_) > 1.2 && std::fabs(lat - avoid_offset_m_) >= width;
+  if (stalled_bypass || (std::fabs(peer_lane - my_lane) >= width + 0.25 && (lon >= 6.0 || std::fabs(lat) >= width)))
+    return 1e9;
+  const double gap = lon - 0.5 * (self.params().size.z + peer.params().size.z);
+  return pack_follow_speed_cap(gap, peer_spd);
+}
+
+double UnifiedSplineAiBrain::stalled_pack_avoid_m(size_t self_index, const drive::Vehicle& self,
+                                                  std::span<const drive::Vehicle* const> field, const drive::Vec3& fwd,
+                                                  const drive::Vec3& right, double my_lane) const {
+  const drive::Vec3 pos = self.position();
+  double nearest_lon = 24.0;
+  double bypass = 0.0;
+  for (size_t i = 0; i < field.size(); ++i) {
+    if (i == self_index || !field[i]) continue;
+    const auto& peer = *field[i];
+    if (std::fabs(peer.speed()) >= 4.0) continue;
+    const drive::Vec3 d = peer.position() - pos;
+    if (std::fabs(d.y) >= 3.0) continue;
+    const double lon = d.x * fwd.x + d.z * fwd.z;
+    const double lat = d.x * right.x + d.z * right.z;
+    const double width = 0.5 * (self.params().size.x + peer.params().size.x);
+    if (lon <= 0.5 || lon >= nearest_lon || std::fabs(lat) >= width + 0.6) continue;
+    nearest_lon = lon;
+    const size_t pidx = find_nearest_index(peer.position());
+    const double hw = std::max(3.0, double(points_[pidx].half_width()) - 1.1);
+    const double shift = std::min(3.2, width + 0.9);
+    const double left_target = std::clamp(my_lane + shift, -hw, hw);
+    const double right_target = std::clamp(my_lane - shift, -hw, hw);
+    const double left_clear = std::fabs(left_target - (my_lane - lat));
+    const double right_clear = std::fabs(right_target - (my_lane - lat));
+    const double chosen = (left_clear >= right_clear) ? (left_target - my_lane) : (right_target - my_lane);
+    bypass = (lat >= 0.0 ? -shift : shift);
+    if (std::fabs(chosen) >= width * 0.65) bypass = -chosen;
+  }
+  return std::clamp(bypass, -3.2, 3.2);
 }
 
 }  // namespace race

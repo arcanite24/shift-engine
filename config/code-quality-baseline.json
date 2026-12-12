@@ -992,8 +992,8 @@
       "max_capture_lambda_loc": 50
     },
     "libs/race/src/race_director.cpp": {
-      "max_loc": 1160,
-      "max_func_loc": 170,
+      "max_loc": 1136,
+      "max_func_loc": 165,
       "max_capture_lambda_loc": 51
     },
     "libs/race/src/racing_line_provider.cpp": {
