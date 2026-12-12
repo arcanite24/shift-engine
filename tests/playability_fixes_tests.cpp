@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <limits>
 #include <string>
 
 #include "drive/controls.h"
@@ -368,6 +369,102 @@ void test_building_lod_reach_and_culling() {
   CHECK(std::fabs(promoted.near_prop_reach - carview::Showroom::kPropReach) < 1e-3f);
 }
 
+// Traffic wheels often ship with a 3-vertex stub LOD0 plus header_bounds[1]/[3] width
+// while header_bounds[0]/[2] are +/-FLT_MAX. Wheel assembly must never fall back to the
+// stub LOD0 pool or let a tiny stub width inflate rim_scale outside the vehicle body.
+void test_traffic_wheel_bounds_ignore_stub_lod0() {
+  auto make_car_and_tyre = [](cars::bake::Bake& car, cars::bake::Bake& tyre) {
+    car.car.has_body = true;
+    car.car.rim_inches = {16, 16};
+    car.car.tyre_width_mm = {215, 215};
+    car.car.wheel_centres_body = {
+        {{-0.78f, 0.30f, 1.35f}, {0.78f, 0.30f, 1.35f}, {-0.78f, 0.30f, -1.35f}, {0.78f, 0.30f, -1.35f}}};
+    cars::bake::Model body;
+    body.role = cars::bake::Role::kExterior;
+    cars::bake::Part bp;
+    bp.name = "body";
+    bp.lod_vertices.resize(24);
+    bp.lod_vertices[0].position = {-0.85f, 0.10f, -2.0f};
+    bp.lod_vertices[1].position = {0.85f, 0.10f, 2.0f};
+    bp.lod_vertices[2].position = {0.0f, 1.20f, 0.0f};
+    auto& bs = bp.subsections.emplace_back();
+    bs.technique = "body";
+    bs.material = cars::bake::MaterialClass::kPaint;
+    bs.lod = 1;
+    bs.indices = {0, 1, 2};
+    body.parts.push_back(std::move(bp));
+    car.models.push_back(std::move(body));
+
+    cars::bake::Model tm;
+    tm.role = cars::bake::Role::kTyre;
+    cars::bake::Part tp;
+    tp.name = "TireC";
+    tp.lod_vertices.resize(24);
+    tp.lod_vertices[0].position = {-0.5f, -0.30f, -0.30f};
+    tp.lod_vertices[1].position = {0.5f, 0.30f, 0.30f};
+    tp.lod_vertices[2].position = {0.0f, 0.30f, -0.30f};
+    auto& ts = tp.subsections.emplace_back();
+    ts.technique = "tread";
+    ts.material = cars::bake::MaterialClass::kTyre;
+    ts.lod = 1;
+    ts.indices = {0, 1, 2};
+    tm.parts.push_back(std::move(tp));
+    tyre.models.push_back(std::move(tm));
+  };
+
+  auto make_wheel = [](uint32_t header_kind, std::array<float, 4> hb) {
+    cars::bake::Bake wheel;
+    cars::bake::Model wm;
+    wm.role = cars::bake::Role::kWheel;
+    wm.header_kind = header_kind;
+    wm.header_bounds = hb;
+    cars::bake::Part wp;
+    wp.name = "wheel";
+    // Tiny 3-vertex stub LOD0 (0.001 m wide) that previously caused 200x rim_scale blowup.
+    wp.lod0_vertices.resize(3);
+    wp.lod0_vertices[0].position = {-0.0005f, 0.0f, 0.0f};
+    wp.lod0_vertices[1].position = {0.0005f, 0.001f, 0.0f};
+    wp.lod0_vertices[2].position = {0.0f, 0.0f, 0.001f};
+    auto& s0 = wp.subsections.emplace_back();
+    s0.technique = "rim";
+    s0.material = cars::bake::MaterialClass::kRim;
+    s0.lod = 0;
+    s0.indices = {0, 1, 2};
+    // Real LOD1 wheel geometry (0.24 m wide).
+    wp.lod_vertices.resize(32);
+    wp.lod_vertices[0].position = {-0.12f, -0.22f, -0.22f};
+    wp.lod_vertices[1].position = {0.12f, 0.22f, 0.22f};
+    wp.lod_vertices[2].position = {0.0f, 0.22f, -0.22f};
+    auto& s1 = wp.subsections.emplace_back();
+    s1.technique = "rim";
+    s1.material = cars::bake::MaterialClass::kRim;
+    s1.lod = 1;
+    s1.indices = {0, 1, 2};
+    wm.parts.push_back(std::move(wp));
+    wheel.models.push_back(std::move(wm));
+    return wheel;
+  };
+
+  const float big = std::numeric_limits<float>::max();
+  cars::bake::Bake car, tyre;
+  make_car_and_tyre(car, tyre);
+  carview::Renderer renderer;
+  {
+    carview::Showroom showroom(renderer);
+    std::string err;
+    const auto wheel = make_wheel(3u, {big, 0.13f, -big, -0.13f});
+    CHECK(showroom.load_from_bakes(car, wheel, tyre, {}, {}, carview::ShowroomOptions{}, err));
+    CHECK(showroom.bounds_min()[0] > -1.25f && showroom.bounds_max()[0] < 1.25f);
+  }
+  {
+    carview::Showroom showroom(renderer);
+    std::string err;
+    const auto wheel = make_wheel(0u, {0.0f, 0.0f, 0.0f, 0.0f});
+    CHECK(showroom.load_from_bakes(car, wheel, tyre, {}, {}, carview::ShowroomOptions{}, err));
+    CHECK(showroom.bounds_min()[0] > -1.25f && showroom.bounds_max()[0] < 1.25f);
+  }
+}
+
 int main() {
   test_gamepad_db_and_8bitdo();
   test_raw_joystick_and_wheel_calibration();
@@ -376,6 +473,7 @@ int main() {
   test_water_material_detection();
   test_led_panel_winding();
   test_building_lod_reach_and_culling();
+  test_traffic_wheel_bounds_ignore_stub_lod0();
   if (g_failures == 0) {
     std::printf("playability_fixes_tests: all checks passed\n");
     return 0;
