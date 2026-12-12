@@ -2,6 +2,10 @@
 
 All contributors and AI agents working in `shift-engine` MUST follow these rules.
 
+## FH2 start here
+
+Read [FH2 milestones and current handoff](docs/FH2.md) before choosing work. It is the only FH2 plan. Keep one active player journey and one earliest unresolved transition. Reproduce it on the integrated build, trace TU2 and mounted data, fix it, then replay through the next transition. Update the handoff in place. Historical findings, tool examples, test scores and issue lists cannot assign parallel priorities or establish playability.
+
 ## 1. Hard C++20 Code Quality Ceilings
 
 Enforced mechanically by `tools/check-code-quality.py` (in-turn PostToolUse hook, pre-commit, pre-push, and CI):
@@ -20,7 +24,7 @@ Enforced mechanically by `tools/check-code-quality.py` (in-turn PostToolUse hook
 - Existing oversized files are frozen at their exact current ceilings in `config/code-quality-baseline.json` with **+0 lines tolerance**.
 - **Never add +1 line** to any baselined monolith (`sfx_engine.cpp`, `launcher_core.cpp`, `drive_*.cpp`, etc.). Extract new features into a focused `<750 LOC` translation unit under `apps/carview/{render,audio,fmv,ui,screens,runtime}/` or `libs/*/` and register it in `CMakeLists.txt` (`Q015` enforces title-agnostic shared engine subdirs; `Q017` blocks new flat files in `apps/carview/`).
 - **Never edit `config/code-quality-baseline.json` or `config/parity-guardrails.json` upward**, add files to them, or lower strict parity floors — `--verify-baseline` rejects any weakening. When a refactor shrinks a baselined file or deletes FH2 glue, run `python tools/check-code-quality.py --tighten` and commit the tightened baseline/guardrails.
-- **`Q018` — Strict 1:1 Parity Gate Floors & Slice Freeze:** Never lower any threshold in `config/parity/*.xpad.json`, and NEVER add new FH2 slices (`slice7+`) while `parity/fh2/scorecard.json` is not `overall_gates_passed: true` (`TIER2_ELIGIBLE`). Follow the active subsystem-first roadmap in `docs/backlog/FH2_1TO1_ENGINE_REFACTOR_AND_ORACLE_PARITY.md`.
+- **`Q018` — Strict 1:1 Parity Gate Floors & Slice Freeze:** Never lower any threshold in `config/parity/*.xpad.json`, and NEVER add new FH2 slices (`slice7+`) while `parity/fh2/scorecard.json` is not `overall_gates_passed: true` (`TIER2_ELIGIBLE`).
 - **`Q019` — FH2 Title-Glue Freeze & Shrink-Only Ratchet:** `apps/carview/titles/fh2/` is hard-frozen (`forbid_new_files: true`, shrink-only total LOC cap in `config/parity-guardrails.json`); `games/fh2/` is LOC-capped shrink-only. **Retire-Before-Build:** build real features in the shared ForzaTech core (`libs/*/` and `apps/carview/{render,audio,fmv,ui,screens,runtime}/`) and delete the duplicated FH2 glue as each shared subsystem comes online.
 - **`Q020` — Zero Slice-Overfitting, Fake Sleep Timers, or Sine-Wave Audio:** Never reference `.xpad.json` or `slice[0-9]_`/`fh2:slice[0-9]` inside non-test engine C++ (code or comments), never add fake `k*LoadSec`/`k*SaveSec` sleep timers synced to test scripts, and never synthesize SFX/stingers with `std::sin`/`sinf` oscillators instead of playing real retail FMOD `.fev`/`.fsb` cues.
 
@@ -55,19 +59,31 @@ Enforced mechanically by `tools/check-code-quality.py` (in-turn PostToolUse hook
 
 ## 6. Sub-Agents & Parallel CLI Delegation
 
-- **Proactively parallelize whenever a task splits into 2+ independent workstreams** (implementation across separate files/subsystems, parallel codebase audits, isolated module refactors, unit-test authoring, or parity diagnostics) so work completes significantly faster instead of running everything serially in one thread. Always partition file ownership cleanly so parallel workers never edit the same file concurrently.
+- For FH2, one lead owns the integrated build, profile and live controller. Parallelize independent TU2 tracing, implementation and verification of the same blocker with separate file ownership. Reproduce on the combined build before closing it. Outside FH2, parallelize independent workstreams with separate ownership.
 - For Antigravity sub-agents (`invoke_subagent`), use `Model: "inherit"` (active Claude subscription) or Gemini sub-agents (`pro` / `flash` as appropriate for task complexity) — both Claude and Gemini sub-agents are approved for parallel delegation.
 - Leverage the local **Codex CLI** (`codex exec ...` via `codex.ps1`) in parallel for independent implementation, refactoring, and test-authoring tasks on non-overlapping files, then review, build, and verify all changes through the local quality gates before committing.
 
 ## 7. Clean-Room Provenance, White-Box Oracle Parity & Anti-Hallucination Contract
 
 - **Clean-room boundary:** Engine code under `libs/`, `apps/`, `games/`, and `tests/` must be independently written — never paste decompiler output, guest symbols (`sub_82...`), or retail assets (`python tools/check-provenance.py`). Any white-box runtime instrumentation (telemetry, active PVS/prop sets, UI4 scenes, FMOD events) lives strictly on the `lavender-shift` oracle / tooling side, never inside `shift-engine` C++.
-- **Subsystem-First, White-Box Oracle Verification (No Blind Guessing):** Follow `docs/backlog/FH2_1TO1_ENGINE_REFACTOR_AND_ORACLE_PARITY.md` (Phases 0–6). Do NOT guess physics, world props, lighting RGB floors, UI layouts, or audio cues from screenshots when `lavender_shift.exe` can emit exact runtime ground truth. Fix one core subsystem at a time and re-run **all 7 existing `.xpad.json` timelines** as a regression suite.
-- **Zero self-referential test theater (`Q016` / `Q018`):** Never use `jump_stage`, `trigger_event`, headless-only parity forks, fake sleep timers, or synthetic FMV/audio fallbacks. Drive both live `lavender_shift.exe` (`Local\FH2OraclePad`) and live windowed `carview.exe` with identical pure `.xpad.json` inputs (`python tools/parity/compare-live-session.py --timeline config/parity/<slice>.xpad.json --record-slice`).
+- **Evidence and regression:** Follow the [source rules](docs/FH2.md#source-rules-for-gameplay-changes). Run all seven existing live timelines as a regression suite for integrated gameplay changes. Keep player acceptance and strict parity verdicts separate.
+- **Zero self-referential test theater (`Q016` / `Q018`):** Never use `jump_stage`, `trigger_event`, headless-only parity forks, fake sleep timers, or synthetic FMV/audio fallbacks. Drive both live `lavender_shift.exe` (`Local\FH2OraclePad`) and live windowed `carview.exe` with identical pure `.xpad.json` inputs (`python tools/parity/compare-live-session.py --timeline config/parity/<slice>.xpad.json --out-dir <new-private-directory>`).
 - **Anti-Hallucination Reporting Law (MANDATORY):**
   - **NEVER** claim `"PASS"`, `"100%"`, `"complete"`, or `"1:1 parity"` on any slice unless `strict_parity_passed == true` under the non-negotiable floors in `config/parity-guardrails.json` (`MS-SSIM >= 0.75`, `ΔE00 <= 10.0`, `LUFS <= 3.0 dB`, `env_corr >= 0.70`, `oct <= 6.0 dB`). Anything below those floors MUST be reported honestly as **`SMOKE_ONLY (PARITY FAIL — GAPS OPEN)`**.
   - **Mandatory 5-Axis Video Defect Audit:** Whenever inspecting synchronized `side_by_side.mp4` via `read_file`, explicitly report visible mismatches across all 5 axes before claiming any improvement: **(1) World/Festival Props & Layers, (2) Car Spawn & Road Trajectory, (3) Lighting/Materials/Car Paint/Flicker, (4) Anark UI4 Layout/Icons/Loading Screens, (5) Live Audio Mix & Events**.
 - Follow the **SPVA** loop (**S**pec -> **P**lan -> **V**erify -> **A**udit): inspect `side_by_side.mp4` and checkpoint PNGs, run temporal flicker detection (`python tools/parity/detect-flicker.py`) on 3D driving changes, regenerate honest scorecards (`python tools/parity/scorecard.py --game fh2`), verify `ctest --test-dir build -LE corpus -j 8 --output-on-failure`, and preserve multi-title (especially FH1) compatibility.
+
+### FH2 porting tools and evidence workflow
+
+Use the [tool reference](tools/re/FH2_WORKFLOW.md) for the current blocker only. Use FH1 for shared architecture, the mounted disc plus TU2 for data and the matching TU2 code and Lavender observations for behavior.
+
+1. **Identify the build.** Follow [mounted setup](tools/re/MOUNTED_EVIDENCE.md) for `SHIFT_RE_TOOL`, `SHIFT_FH2_ISO` and `SHIFT_FH2_TU`. Freeze matching `SHIFT_RE_TOOL`, `SHIFT_ORACLE_BIN` and `SHIFT_CARVIEW` outside the build tree. Relinking the reader invalidates earlier receipts. Check `python -B tools/parity/ghidra-mcp.py --game fh2 --print-target`. Use the shared resolver and isolated `export-decomp.py` workflow. Preserve previous exports. Labels and directory names cannot establish identity.
+2. **Resolve the source.** Use `shift-re-tool explain` with the full virtual path and explicit `--tu`. Check winner, alternatives, hashes and row differences. Use `python -B tools/re/fh2_index.py query <field-or-address>` and `fh2_evidence.py` to follow readers to consumers. Unresolved calls, static coverage and file opens alone cannot establish runtime behavior.
+3. **Choose the right observation.** Use `tools/re/fh2_inspect.py` for UI4, draws, FMOD and event data, `fh2_activation.py` for triggers and `fh2_progress.py` for closed saves. Distinguish availability, entry, finish, trophy, payout and persisted unlocks. For driving, correlate collision meshes, tile lifetimes, wheel hits and recovery requests with the same car and grid position. Contact returning alone cannot prove a reset.
+4. **Protect saves and live results.** Follow the [career guide](tools/parity/ORACLE_CAREER.md) for controller-only diagnostics on private copies. Record fresh versus earned seeds and verify profile handoffs. Use one shared-pad session at a time and a new ignored output directory. Follow the [live guide](tools/parity/LIVE_EVIDENCE.md) for all seven timelines. Omit `--out-dir <new-private-directory>` during investigations because it replaces tracked results. Run `tools/parity/verify-live-runs.py` on the suite. Reject missing clock brackets, mixed builds and incomplete evidence. Career diagnostics cannot replace parity runs.
+5. **Share verified findings.** Query `python -B tools/re/fh2_claims.py query <term>` and inspect invalidations. Publish a versioned successor with the exact inputs, consumer, observation, negative case and independent test. Keep claims, exports, traces, saves and retail bytes private under ignored paths. The optional read-only `tools/re/fh2_mcp.py` stdio server exposes the same local evidence. Share behavioral conclusions and reproducible commands in the repo.
+
+For tooling changes run `python -B -m unittest discover -s tools/re`, then repeat for `tools/parity` and `tools/race`. Report skipped mounted or MCP checks separately. Keep private corpus checks local.
 
 ## 8. Commit Messages
 

@@ -1,5 +1,7 @@
 # Core Multi-Game Racing Architecture & Future-Readiness (`ARCH-*`, `FUT-*`)
 
+> For FH2, use the [current handoff](../FH2.md). This cross-title reference cannot set FH2 priorities or certify gameplay.
+
 > **Scope:** Refactoring Shift Engine from an FH1-coupled codebase into a clean, acyclic, **racing-games-only** C++20 multi-game engine supporting **FH1, FH2 (360), FM3 (360), and FM4 (360)**, with explicit architectural seams ready for **Xbox One ForzaTech** (`FUT-01`–`FUT-10`) and **non-Forza racing games** (`FUT-11`–`FUT-20`).
 
 ---

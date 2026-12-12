@@ -2,6 +2,8 @@
   <img src=".github/shift-engine-banner.png" alt="Shift Engine" width="100%" />
 </p>
 
+[FH2 development and current handoff](docs/FH2.md)
+
 <p align="center">
   <a href="https://arcanite24.github.io/shift-engine/play/">
     <img src=".github/play-webgpu-button.svg" alt="Play in Browser (WebGPU) — Drop your .iso and drive" width="500" />

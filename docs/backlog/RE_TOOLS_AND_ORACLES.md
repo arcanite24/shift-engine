@@ -1,5 +1,7 @@
 # Reverse-Engineering Tooling, Asset Hygiene & Per-Game Oracles (`RE-*`)
 
+> For FH2, use the [current handoff](../FH2.md). This cross-title reference cannot set FH2 priorities or certify gameplay.
+
 > **Scope:** Every reverse-engineering tool, specification helper, static analyzer, cross-title matcher, live recompilation/emulator oracle harness, and automated UI parity verifier required to port **FH2 (360)**, **FM3 (360)**, and **FM4 (360)** into Shift Engine — and to repeat the workflow for **Xbox One ForzaTech** and **non-Forza racing games**.
 >
 > **Placement rule:** Format/behavior specifications (`docs/specs/`, `docs/formats/`) and offline static/format/DB/UI RE workbench tools (`tools/re/`) live directly inside **`shift-engine`** (and may include technical RE notes/addresses without embedding retail assets or decompiler code). Live executable hooks, memory probes, and runtime capture runners live in their respective **oracle repositories** (Pinyon Shift, Lavender Shift, Cobalt Shift, and the FM4 oracle repo). Contributors and agents may run RE and engine implementation in the same session, while keeping `libs/`, `apps/`, and `tests/` independently written and release binaries free of retail assets/keys/PPC code.

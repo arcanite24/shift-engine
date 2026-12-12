@@ -1,7 +1,8 @@
 # Wave 0 Plan — Full-Engine Convergence (FH1 + FH2 + FM3 + FM4 + Demo)
 
+> For FH2, use the [current handoff](../FH2.md). This cross-title reference cannot set FH2 priorities or certify gameplay.
+
 **Status:** Complete (Wave 0.1 – 0.4 converged; verified on full Release build, CTest suite, and multi-title live Vulkan smoke)  
-**Parent Goal:** [FH2_1TO1_ENGINE_REFACTOR_AND_ORACLE_PARITY.md](FH2_1TO1_ENGINE_REFACTOR_AND_ORACLE_PARITY.md)  
 **Mandate:** Transform `shift-engine` into **ONE general racing game engine + thin per-game specifics** — refactoring **BOTH** FH1 (`showroom_*`, `drive_*`, `audio_host`, `sfx_engine`, `map_view`, `settings_page`, `photo_mode`, `livery_editor`, `upgrade_shop`, `ui4_*`) and Multi-Game/FH2 (`multi_game_*`, `fh2_*`, `fm4_*`) onto the exact same shared core subsystems, deleting **~41,400 LOC** of duplicated engine code and removing the root `if (mod->descriptor().id != "fh1")` split in `apps/carview/showroom_main.cpp`.
 
 ---

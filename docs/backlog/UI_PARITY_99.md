@@ -1,5 +1,7 @@
 # 99% UI Parity Architecture, Anark UI4 Engine & Verification Plan (`UI-*`)
 
+> For FH2, use the [current handoff](../FH2.md). This cross-title reference cannot set FH2 priorities or certify gameplay.
+
 > **Goal:** Achieve **≥99% UI parity** with the retail Xbox 360 games across **FH1, FH2 (360), FM3 (360), and FM4 (360)** — including FM3/FM4's 151 in-cockpit `DigitalGauges` — while isolating UI runtimes behind a clean `IUiRuntime` boundary ready for **Xbox One ForzaTech** (Scaleform/UI5) and **non-Forza racing games**.
 
 ---
