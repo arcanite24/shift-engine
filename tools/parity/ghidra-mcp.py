@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Multi-game Ghidra MCP stdio launcher backed by parity/games.toml (Dual Base + TU4).
+"""Multi-game Ghidra MCP stdio launcher backed by parity/games.toml (base, TU2, TU4).
 
 Usage:
   python tools/parity/ghidra-mcp.py --game fh1                 # auto: tu4 if built, else base
@@ -15,7 +15,8 @@ import subprocess
 import sys
 import tomllib
 from pathlib import Path
-from typing import Any
+
+import re_build
 
 ROOT = Path(__file__).resolve().parents[2]
 GAMES_TOML = ROOT / "parity" / "games.toml"
@@ -30,47 +31,14 @@ def find_one(base: Path, pattern: str) -> Path | None:
     return found[-1] if found else None
 
 
-def resolve_target(cfg: dict[str, Any], requested: str) -> tuple[str, Path, str, str]:
-    tu_dir_raw = cfg.get("ghidra_tu_project_dir", "")
-    tu_name = cfg.get("ghidra_tu_project_name", "")
-    tu_prog = cfg.get("ghidra_tu_program", "default_tu4.xex")
-    tu_dir = expand_path(tu_dir_raw) if tu_dir_raw else None
-    tu_ready = bool(tu_dir and tu_name and (tu_dir / f"{tu_name}.gpr").is_file())
-
-    base_dir = expand_path(cfg["ghidra_project_dir"])
-    base_name = cfg["ghidra_project_name"]
-    base_prog = cfg["ghidra_program"]
-
-    if requested == "auto":
-        if tu_ready and tu_dir is not None:
-            return "tu4", tu_dir, tu_name, tu_prog
-        return "base", base_dir, base_name, base_prog
-
-    if requested == "tu4":
-        if not tu_dir or not tu_name:
-            sys.exit(
-                "TU4 Ghidra project is not configured for this game in parity/games.toml."
-            )
-        if not tu_ready:
-            tu_bin = cfg.get("ghidra_tu_binary", "")
-            hint = f" (decoded TU4 image at {tu_bin})" if tu_bin and expand_path(tu_bin).is_file() else ""
-            sys.exit(
-                f"TU4 Ghidra project not found: {tu_dir / (tu_name + '.gpr')}{hint}. "
-                "Use --program base to open the base executable."
-            )
-        return "tu4", tu_dir, tu_name, tu_prog
-
-    return "base", base_dir, base_name, base_prog
-
-
 def main() -> None:
     parser = argparse.ArgumentParser(description="Serve local Ghidra project over MCP stdio.")
     parser.add_argument("--game", default="fh1")
     parser.add_argument(
         "--program",
-        choices=["auto", "base", "tu4"],
+        choices=re_build.PROGRAMS,
         default="auto",
-        help="Target build: tu4 (default when available), base, or auto fallback (default: auto)",
+        help="Target build: base or configured update (auto selects FH2 TU2 and prefers installed FH1 TU4)",
     )
     parser.add_argument("--save", action="store_true")
     parser.add_argument("--transport", default="stdio")
@@ -86,7 +54,8 @@ def main() -> None:
         sys.exit(f"Unknown game '{args.game}' in {GAMES_TOML}")
     cfg = reg["games"][args.game]
 
-    selected, proj_dir, proj_name, prog_name = resolve_target(cfg, args.program)
+    selected, = re_build.targets(args.game, cfg, args.program, prefer_update=True)
+    proj_dir, proj_name, prog_name = re_build.project(cfg, selected)
     if args.print_target:
         print(
             f"game={args.game} selected={selected} "
@@ -129,4 +98,7 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except (ValueError, KeyError, OSError) as exc:
+        sys.exit(str(exc))

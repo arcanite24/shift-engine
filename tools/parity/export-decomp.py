@@ -1,25 +1,32 @@
 #!/usr/bin/env python3
 """Batch-export decompiled C++, symbol tables, RTTI vtables, call graph,
 ASCII/UTF-16 string xrefs, and cross-build Base->TU4 address maps from local
-Ghidra projects into `.local/truth/<game>/code/<base|tu4>/` (SPVA-07 / SPVA-12).
+Ghidra projects into `.local/truth/<game>/code/exports/<program>/<backend>/<run>/` (SPVA-07 / SPVA-12).
 
 Usage:
   python tools/parity/export-decomp.py --game fh1 --program base --mode named
   python tools/parity/export-decomp.py --game fh1 --program tu4 --mode all
   python tools/parity/export-decomp.py --game fh1 --program both --mode named
   python tools/parity/export-decomp.py --game fh1 --program base --mode filter --filter CCarDynamics
+  python tools/parity/export-decomp.py --game fh1 --program tu4 --backend zword --mode named
+  python tools/parity/export-decomp.py --game fh2 --program tu2 --backend both --mode filter --filter CCarDynamics
 """
 from __future__ import annotations
 
 import argparse
+from contextlib import nullcontext
 import json
 import os
 import re
 import subprocess
 import sys
+import time
 import tomllib
 from pathlib import Path
 from typing import Any
+
+import re_build
+import re_export
 
 ROOT = Path(__file__).resolve().parents[2]
 GAMES_TOML = ROOT / "parity" / "games.toml"
@@ -183,62 +190,13 @@ def generate_base_to_tu4_map(cfg: dict[str, Any], code_root: Path) -> Path | Non
 
     out_path = code_root / "addr_map_base_to_tu4.json"
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    re_build.atomic_json(out_path, payload)
     print(
         f"[export-decomp] wrote {out_path} "
         f"({len(base_to_tu4)} addr mappings, {len(offsets_out)} offsets, "
         f"{len(changed_offsets)} changed offsets)"
     )
     return out_path
-
-
-def resolve_classes_json(cfg: dict[str, Any], target_prog: str, override: str) -> Path | None:
-    if override:
-        p = expand_path(override)
-        return p if p.is_file() else None
-    if target_prog == "base":
-        raw = cfg.get("ghidra_classes_json", "")
-        if raw:
-            p = expand_path(raw)
-            if p.is_file():
-                return p
-        oracle_repo = cfg.get("oracle_repo", "")
-        if oracle_repo:
-            cand = expand_path(oracle_repo) / ".local" / "generated" / "default" / "classes.json"
-            if cand.is_file():
-                return cand
-    elif target_prog == "tu4":
-        raw = cfg.get("ghidra_tu_classes_json", "")
-        if raw:
-            p = expand_path(raw)
-            if p.is_file():
-                return p
-        oracle_repo = cfg.get("oracle_repo", "")
-        if oracle_repo:
-            for sub in ("generated-v4", "generated-tu4", "generated-v4-probe"):
-                cand = expand_path(oracle_repo) / ".local" / sub / "default" / "classes.json"
-                if cand.is_file():
-                    return cand
-    return None
-
-
-def resolve_program_spec(cfg: dict[str, Any], target_prog: str) -> tuple[Path, str, str]:
-    if target_prog == "base":
-        proj_dir = expand_path(cfg["ghidra_project_dir"])
-        proj_name = cfg["ghidra_project_name"]
-        program = cfg["ghidra_program"]
-        return proj_dir, proj_name, program
-    if target_prog == "tu4":
-        if "ghidra_tu_project_dir" not in cfg or "ghidra_tu_project_name" not in cfg:
-            sys.exit(
-                "TU4 Ghidra project keys (`ghidra_tu_project_dir`, `ghidra_tu_project_name`, "
-                "`ghidra_tu_program`) are not configured for this game in parity/games.toml."
-            )
-        proj_dir = expand_path(cfg["ghidra_tu_project_dir"])
-        proj_name = cfg["ghidra_tu_project_name"]
-        program = cfg.get("ghidra_tu_program", "default_tu4.xex")
-        return proj_dir, proj_name, program
-    sys.exit(f"Unsupported program target: {target_prog}")
 
 
 def run_export_one(
@@ -248,31 +206,26 @@ def run_export_one(
     target_prog: str,
     mode: str,
     filter_str: str,
-    classes_override: str,
+    classes_json: Path | None,
     run_fix_xenon: bool,
     save_fixes: bool,
     ghidra_dir: Path,
     jdk_dir: Path,
-    code_root: Path,
+    out_dir: Path,
 ) -> int:
-    proj_dir, proj_name, program = resolve_program_spec(cfg, target_prog)
+    proj_dir, proj_name, program = re_build.project(cfg, target_prog)
     gpr_path = proj_dir / f"{proj_name}.gpr"
     if not gpr_path.is_file():
         hint = ""
-        if target_prog == "tu4":
+        if target_prog != "base":
             tu_bin = cfg.get("ghidra_tu_binary", "")
             if tu_bin and expand_path(tu_bin).is_file():
                 hint = (
-                    f"\n  Local decoded TU4 image found at: {tu_bin}\n"
-                    f"  Import it into {gpr_path} (program '{program}') before running --program tu4."
+                    f"\n  Local decoded {target_prog} image found at: {tu_bin}\n"
+                    f"  Import it into {gpr_path} (program '{program}') before running --program {target_prog}."
                 )
         print(f"[export-decomp] Ghidra project not found: {gpr_path}{hint}", file=sys.stderr)
         return 2
-
-    out_dir = code_root / target_prog
-    out_dir.mkdir(parents=True, exist_ok=True)
-
-    classes_json = resolve_classes_json(cfg, target_prog, classes_override)
 
     headless = ghidra_dir / "support" / ("analyzeHeadless.bat" if os.name == "nt" else "analyzeHeadless")
     env = os.environ.copy()
@@ -316,16 +269,226 @@ def run_export_one(
     return res.returncode
 
 
+def run_zword_export_one(
+    *,
+    game: str,
+    cfg: dict[str, Any],
+    target_prog: str,
+    mode: str,
+    filter_str: str,
+    code_root: Path,
+    out_dir: Path,
+    prog_info: dict,
+    zword_exe: Path,
+    workers: int,
+    max_funcs: int,
+) -> int:
+    store_dir = Path(prog_info["store_dir"])
+    binary_id = prog_info["binary_id"]
+    t0 = time.perf_counter()
+
+    if mode == "all":
+        tsv_out = out_dir / "sweep_export.tsv"
+        cmd = [
+            str(zword_exe),
+            "sweep-export",
+            binary_id,
+            "--output",
+            str(tsv_out),
+            "--store",
+            str(store_dir),
+            "--workers",
+            str(workers),
+        ]
+        print(f"[export-decomp:zword] running whole-binary sweep-export -> {tsv_out} (workers={workers})...")
+        res = subprocess.run(cmd, stdin=subprocess.DEVNULL)
+        elapsed = round(time.perf_counter() - t0, 3)
+        summary = {
+            "backend": "zword",
+            "program": Path(prog_info.get("source_pe", "")).name,
+            "binary_id": binary_id,
+            "mode": mode,
+            "output": str(tsv_out),
+            "elapsed_sec": elapsed,
+            "returncode": res.returncode,
+        }
+        (out_dir / "export_summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+        return res.returncode
+
+    # Build target list from symbols JSON (Ghidra symbols.json if available, else zword symbols)
+    targets: list[tuple[str, str]] = []
+    ghidra_syms = re_build.export_dir(code_root, target_prog, prefer_index=True) / "symbols.json"
+    if ghidra_syms.is_file():
+        sj = json.loads(ghidra_syms.read_text(encoding="utf-8"))
+        for fn in sj.get("functions", []):
+            addr = str(fn.get("addr", ""))
+            name = str(fn.get("name", ""))
+            if not addr or not name:
+                continue
+            is_default = bool(re.match(r"^(?:FUN_|sub_|thunk_FUN_)[0-9A-Fa-f]+$", name))
+            if mode == "named" and is_default:
+                continue
+            if mode == "filter" and filter_str:
+                fl = filter_str.lower()
+                if fl not in name.lower() and fl not in addr.lower():
+                    continue
+            targets.append((addr, name))
+    else:
+        proc = subprocess.run(
+            [str(zword_exe), "symbols", binary_id, "--view", "static", "--store", str(store_dir), "--limit", "5000"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        if proc.returncode == 0:
+            doc = json.loads(proc.stdout)
+            for item in doc.get("symbols", doc.get("items", [])):
+                addr = str(item.get("address", ""))
+                name = str(item.get("name", ""))
+                if not addr or not name:
+                    continue
+                is_default = bool(re.match(r"^(?:FUN_|sub_|thunk_FUN_)[0-9A-Fa-f]+$", name))
+                if mode == "named" and is_default:
+                    continue
+                if mode == "filter" and filter_str and filter_str.lower() not in name.lower() and filter_str.lower() not in addr.lower():
+                    continue
+                targets.append((addr, name))
+
+    if mode == "index":
+        (out_dir / "symbols_index.json").write_text(
+            json.dumps({"count": len(targets), "functions": [{"addr": a, "name": n} for a, n in targets]}, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        summary = {
+            "backend": "zword",
+            "program": Path(prog_info.get("source_pe", "")).name,
+            "binary_id": binary_id,
+            "mode": mode,
+            "selected_funcs": len(targets),
+            "limited_source": not ghidra_syms.is_file(),
+            "elapsed_sec": round(time.perf_counter() - t0, 3),
+        }
+        (out_dir / "export_summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+        print(f"[export-decomp:zword] wrote index ({len(targets)} functions) in {summary['elapsed_sec']}s")
+        return 0
+
+    if max_funcs > 0:
+        targets = targets[:max_funcs]
+
+    decomp_dir = out_dir / "decomp"
+    decomp_dir.mkdir(parents=True, exist_ok=True)
+    ok_complete = ok_partial = failed = 0
+    out_lines: list[str] = [
+        f"// Auto-exported from Zword (binary_id={binary_id}, arch=ppc64) for local Shift Parity comparison.\n"
+    ]
+    print(f"[export-decomp:zword] decompiling {len(targets)} functions (game={game}, program={target_prog}, mode={mode})...")
+    for addr, name in targets:
+        proc = subprocess.run(
+            [str(zword_exe), "decompile-at", binary_id, addr, "--store", str(store_dir)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        if proc.returncode != 0:
+            failed += 1
+            continue
+        try:
+            res_json = json.loads(proc.stdout)
+        except Exception:
+            failed += 1
+            continue
+        decomp = res_json.get("decompilation") if isinstance(res_json.get("decompilation"), dict) else res_json
+        status = str(decomp.get("status", "unknown"))
+        if status == "complete":
+            ok_complete += 1
+        elif status == "partial":
+            ok_partial += 1
+        else:
+            failed += 1
+        lines_raw = decomp.get("lines")
+        if isinstance(lines_raw, list):
+            pseudo_lines = [
+                str(x.get("text", x)) if isinstance(x, dict) else str(x) for x in lines_raw
+            ]
+            artifact_id = decomp.get("artifact_id")
+            next_off = decomp.get("next_offset")
+            pages = 0
+            while artifact_id and next_off is not None and pages < 16:
+                rp = subprocess.run(
+                    [
+                        str(zword_exe),
+                        "read-decompilation",
+                        binary_id,
+                        addr,
+                        str(artifact_id),
+                        "--offset",
+                        str(next_off),
+                        "--store",
+                        str(store_dir),
+                    ],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                )
+                if rp.returncode != 0:
+                    break
+                try:
+                    rj = json.loads(rp.stdout)
+                except Exception:
+                    break
+                rdec = rj.get("decompilation") if isinstance(rj.get("decompilation"), dict) else rj
+                for x in rdec.get("lines", []):
+                    pseudo_lines.append(str(x.get("text", x)) if isinstance(x, dict) else str(x))
+                next_off = rdec.get("next_offset")
+                pages += 1
+            re_build.require(next_off is None, f"Truncated Zword result at {addr}")
+            pseudo = "\n".join(pseudo_lines)
+        else:
+            pseudo = str(decomp.get("pseudocode") or decomp.get("code") or "")
+        re_build.require(pseudo.strip(), f"Empty Zword output at {addr}")
+        out_lines.append(
+            f"// =========================================================================\n"
+            f"// @addr {addr}  @name {name}  @status {status}\n"
+            f"// =========================================================================\n"
+            f"{pseudo}\n\n"
+        )
+
+    out_c = decomp_dir / f"zword_{mode}.c"
+    out_c.write_text("".join(out_lines), encoding="utf-8")
+    elapsed = round(time.perf_counter() - t0, 3)
+    summary = {
+        "backend": "zword",
+        "program": Path(prog_info.get("source_pe", "")).name,
+        "binary_id": binary_id,
+        "mode": mode,
+        "selected_funcs": len(targets),
+        "limited_source": not ghidra_syms.is_file(),
+        "decompiled_complete": ok_complete,
+        "decompiled_partial": ok_partial,
+        "decompiled_fail": failed,
+        "elapsed_sec": elapsed,
+        "output": str(out_c),
+    }
+    (out_dir / "export_summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+    print(
+        f"[export-decomp:zword] done in {elapsed}s: complete={ok_complete}, partial={ok_partial}, fail={failed} -> {out_c}"
+    )
+    return 0
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Batch-export Ghidra decompilation into .local/truth/<game>/code/<base|tu4>/"
+        description="Batch-export Ghidra decompilation into .local/truth/<game>/code/exports/<program>/<backend>/<run>/"
     )
     parser.add_argument("--game", default="fh1")
     parser.add_argument(
         "--program",
-        choices=["base", "tu4", "both"],
-        default="base",
-        help="Which executable build to export (default: base)",
+        choices=[*re_build.PROGRAMS, "both"],
+        default="auto",
+        help="Executable build (FH2 TU2, otherwise base)",
     )
     parser.add_argument("--mode", choices=["index", "named", "filter", "all"], default="named")
     parser.add_argument("--filter", default="", help="Substring, hex address, or class name when --mode filter")
@@ -340,45 +503,91 @@ def main() -> None:
         action="store_true",
         help="Persist FixXenonProgram.java changes to the .gpr project (omits -readOnly)",
     )
+    parser.add_argument(
+        "--backend",
+        choices=["ghidra", "zword", "both"],
+        default="ghidra",
+        help="Decompiler backend: ghidra (default), zword, or both",
+    )
+    parser.add_argument("--workers", type=int, default=8, help="Zword worker count for --mode all (default: 8)")
+    parser.add_argument(
+        "--max-funcs",
+        type=int,
+        default=0,
+        help="Optional cap on number of functions exported by zword in named/filter mode (0 = unlimited)",
+    )
+    parser.add_argument("--print-target", action="store_true")
+    parser.add_argument("--oracle-bin-dir", type=Path, help="Directory containing the observed lavender_shift.exe")
     args = parser.parse_args()
 
     reg = tomllib.loads(GAMES_TOML.read_text(encoding="utf-8"))
     if args.game not in reg["games"]:
         sys.exit(f"Unknown game '{args.game}' in {GAMES_TOML}")
     cfg = reg["games"][args.game]
-
-    tools_dir = expand_path(cfg["ghidra_tools_dir"])
-    ghidra_dir = find_one(tools_dir, "ghidra_*")
-    jdk_dir = find_one(tools_dir, "jdk-*")
-    if not ghidra_dir or not jdk_dir:
-        sys.exit(f"Missing Ghidra or JDK under {tools_dir}")
+    if args.oracle_bin_dir:
+        cfg["oracle_build_dir"] = str(args.oracle_bin_dir.resolve())
 
     code_root = ROOT / ".local" / "truth" / args.game / "code"
-    code_root.mkdir(parents=True, exist_ok=True)
+    targets = re_build.targets(args.game, cfg, args.program)
+    backends = ("ghidra", "zword") if args.backend == "both" else (args.backend,)
+    if args.mode == "filter" and not args.filter.strip():
+        parser.error("--mode filter requires --filter")
+    if args.max_funcs < 0 or args.workers < 1:
+        parser.error("Expected non-negative cap and positive worker count")
+    if args.save_fixes and args.mode == "filter":
+        parser.error("Filtered exports require a read-only project")
+    manifests = []
+    for target in targets:
+        build = re_build.identity(args.game, cfg, target, code_root)
+        for backend in backends:
+            info = re_build.checked_zword(code_root, cfg, target) if backend == "zword" else None
+            if args.print_target:
+                print(f"game={args.game} selected={target} backend={backend} "
+                      f"program={build['ghidra_program']} pe_sha256={build.get('pe_sha256')}"
+                      + (f" binary_id={info['binary_id']}" if info else ""))
+                continue
+            out_dir = re_export.stage(code_root, target, backend)
+            common = dict(game=args.game, cfg=cfg, target_prog=target, out_dir=out_dir,
+                          mode=args.mode, filter_str=args.filter)
+            settings = dict(filter=args.filter, exporter_sha256=re_build.sha256(Path(__file__)))
+            if backend == "ghidra":
+                tools = expand_path(cfg["ghidra_tools_dir"])
+                ghidra, jdk = find_one(tools, "ghidra_*"), find_one(tools, "jdk-*")
+                if not ghidra or not jdk:
+                    sys.exit(f"Missing Ghidra or JDK under {tools}")
+                classes = re_build.classes_json(cfg, target, args.classes_json)
+                launcher = ghidra / "support" / ("analyzeHeadless.bat" if os.name == "nt" else "analyzeHeadless")
+                settings.update(ghidra=str(ghidra), jdk=str(jdk), analysis=False,
+                                launcher_sha256=re_build.sha256(launcher),
+                                scripts={p.name: re_build.sha256(p) for p in SCRIPT_DIR.glob("*.java")},
+                                fix_xenon=not args.no_fix_xenon, save_fixes=args.save_fixes,
+                                classes_sha256=re_build.sha256(classes) if classes else None)
+                # An explicitly requested persistent fix remains opt-in. Normal runs use an
+                # independent project so two agents never contend for a writer on the vault.
+                settings["isolated_project"] = not args.save_fixes
+                with (nullcontext(cfg) if args.save_fixes else re_export.isolated_project(cfg, target)) as project:
+                    common["cfg"] = project
+                    rc = run_export_one(**common, classes_json=classes, run_fix_xenon=not args.no_fix_xenon,
+                                        save_fixes=args.save_fixes, ghidra_dir=ghidra, jdk_dir=jdk)
+            else:
+                exe = expand_path(cfg["zword_tools_dir"]) / ("zword.exe" if os.name == "nt" else "zword")
+                settings.update(workers=args.workers, max_funcs=args.max_funcs, loader="ELF64",
+                                language=info["arch"], binary_id=info["binary_id"],
+                                executable_sha256=re_build.sha256(exe))
+                rc = run_zword_export_one(**common, code_root=code_root, prog_info=info, zword_exe=exe,
+                                          workers=args.workers, max_funcs=args.max_funcs)
+            if rc:
+                sys.exit(rc)
+            manifests.append(re_export.seal(out_dir, build, backend, args.mode, settings))
 
-    # Always generate/refresh cross-build Base->TU4 address map when configured.
-    generate_base_to_tu4_map(cfg, code_root)
-
-    targets = ["base", "tu4"] if args.program == "both" else [args.program]
-    rc = 0
-    for target_prog in targets:
-        prog_rc = run_export_one(
-            game=args.game,
-            cfg=cfg,
-            target_prog=target_prog,
-            mode=args.mode,
-            filter_str=args.filter,
-            classes_override=args.classes_json,
-            run_fix_xenon=not args.no_fix_xenon,
-            save_fixes=args.save_fixes,
-            ghidra_dir=ghidra_dir,
-            jdk_dir=jdk_dir,
-            code_root=code_root,
-        )
-        if prog_rc != 0:
-            rc = prog_rc
-    sys.exit(rc)
+    for manifest in manifests:
+        re_export.publish(manifest)
+    if manifests and args.game == "fh1" and args.mode != "filter" and not args.max_funcs:
+        generate_base_to_tu4_map(cfg, code_root)
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except (ValueError, KeyError, OSError) as exc:
+        sys.exit(str(exc))

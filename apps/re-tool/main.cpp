@@ -6,13 +6,14 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
-#include <fstream>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <unordered_map>
 #include <vector>
 
+#include "asset_query.h"
 #include "audio/fev.h"
 #include "fh1data/archive.h"
 #include "fh1data/carbin.h"
@@ -42,104 +43,6 @@ bool mount_source(shift::vfs::VirtualFileSystem& vfs, const fs::path& src, std::
   if (!m) return false;
   vfs.mount(std::move(m), shift::vfs::MountLayer::kBaseDisc);
   return true;
-}
-
-bool write_bytes(const fs::path& p, const std::vector<uint8_t>& data) {
-  if (p.has_parent_path()) {
-    std::error_code ec;
-    fs::create_directories(p.parent_path(), ec);
-  }
-  std::ofstream out(p, std::ios::binary);
-  if (!out) return false;
-  out.write(reinterpret_cast<const char*>(data.data()), std::streamsize(data.size()));
-  return out.good();
-}
-
-void dump_hex(const std::vector<uint8_t>& data, size_t max_bytes) {
-  const size_t n = std::min(data.size(), max_bytes);
-  for (size_t i = 0; i < n; i += 16) {
-    std::printf("%06zx: ", i);
-    for (size_t j = 0; j < 16; ++j) {
-      if (i + j < n) std::printf("%02X ", data[i + j]);
-      else std::printf("   ");
-    }
-    std::printf(" ");
-    for (size_t j = 0; j < 16 && i + j < n; ++j) {
-      const uint8_t b = data[i + j];
-      std::printf("%c", (b >= 32 && b < 127) ? char(b) : '.');
-    }
-    std::printf("\n");
-  }
-}
-
-int cmd_extract(const fs::path& src, const std::string& vfs_path, const std::string& member, const fs::path& out_path,
-                size_t hex_bytes) {
-  shift::vfs::VirtualFileSystem vfs;
-  std::string err;
-  if (!mount_source(vfs, src, err)) {
-    std::fprintf(stderr, "mount failed: %s\n", err.c_str());
-    return 1;
-  }
-  std::vector<uint8_t> bytes;
-  const bool ok = member.empty() ? vfs.read_file(vfs_path, bytes, &err)
-                                 : vfs.read_nested_member(vfs_path, member, bytes, &err);
-  if (!ok) {
-    std::fprintf(stderr, "read failed: %s\n", err.c_str());
-    return 1;
-  }
-  if (!out_path.empty()) {
-    if (!write_bytes(out_path, bytes)) {
-      std::fprintf(stderr, "write failed: %s\n", out_path.string().c_str());
-      return 1;
-    }
-    std::printf("extracted %zu bytes -> %s\n", bytes.size(), out_path.string().c_str());
-  }
-  if (hex_bytes > 0) {
-    std::printf("size=%zu bytes\n", bytes.size());
-    dump_hex(bytes, hex_bytes);
-  }
-  return 0;
-}
-
-int cmd_list(const fs::path& src, const std::string& prefix, size_t limit) {
-  shift::vfs::VirtualFileSystem vfs;
-  std::string err;
-  if (!mount_source(vfs, src, err)) {
-    std::fprintf(stderr, "mount failed: %s\n", err.c_str());
-    return 1;
-  }
-  auto files = vfs.list_files(prefix);
-  std::printf("total=%zu\n", files.size());
-  const size_t n = limit > 0 ? std::min(files.size(), limit) : files.size();
-  for (size_t i = 0; i < n; ++i) std::printf("%s\n", files[i].c_str());
-  return 0;
-}
-
-int cmd_list_zip(const fs::path& src, const std::string& zip_path, size_t limit) {
-  shift::vfs::VirtualFileSystem vfs;
-  std::string err;
-  if (!mount_source(vfs, src, err)) {
-    std::fprintf(stderr, "mount failed: %s\n", err.c_str());
-    return 1;
-  }
-  std::vector<uint8_t> zbytes;
-  if (!vfs.read_file(zip_path, zbytes, &err)) {
-    std::fprintf(stderr, "read zip failed: %s\n", err.c_str());
-    return 1;
-  }
-  std::vector<shift::vfs::ZipMemberInfo> members;
-  if (!shift::vfs::list_zip_members_from_bytes(zbytes, members, &err)) {
-    std::fprintf(stderr, "list_zip failed: %s\n", err.c_str());
-    return 1;
-  }
-  std::printf("entries=%zu\n", members.size());
-  const size_t n = limit > 0 ? std::min(members.size(), limit) : members.size();
-  for (size_t i = 0; i < n; ++i) {
-    const auto& e = members[i];
-    std::printf("%s\tmethod=%u\tcsize=%u\tusize=%u\n", e.name.c_str(), e.method, e.compressed_size,
-                e.uncompressed_size);
-  }
-  return 0;
 }
 
 int cmd_census_fev(const fs::path& src) {
@@ -359,64 +262,38 @@ int cmd_census_carbins(const fs::path& src, size_t max_zips) {
 }  // namespace
 
 int main(int argc, char** argv) {
-  if (argc < 3) {
-    std::fprintf(stderr,
-                 "usage:\n"
-                 "  shift-re-tool list <root|iso> [prefix] [--limit N]\n"
-                 "  shift-re-tool list-zip <root|iso> <zip_vfs_path> [--limit N]\n"
-                 "  shift-re-tool extract <root|iso> <vfs_path> [--member <inner>] [--out <file>] [--hex N]\n"
-                 "  shift-re-tool census-fev <root|iso>\n"
-                 "  shift-re-tool census-ui4 <root|iso> [--gauges]\n"
-                 "  shift-re-tool census-carbins <root|iso> [--max-zips N]\n");
+  const char* help =
+      "usage:\n"
+      "  shift-re-tool list <root|iso> [prefix] [--limit N] [--tu path] [--json]\n"
+      "  shift-re-tool list-zip <root|iso> <zip_path> [--limit N] [--tu path] [--json]\n"
+      "  shift-re-tool explain <root|iso> <path> [--tu path] [--member key] [--raw-member] [--expect-layer layer]\n"
+      "  shift-re-tool extract <root|iso> <path> [as above] [--out file] [--hex N] [--json]\n"
+      "  shift-re-tool census-fev <root|iso>\n"
+      "  shift-re-tool census-ui4 <root|iso> [--gauges] [--json]\n"
+      "  shift-re-tool census-carbins <root|iso> [--max-zips N]\n"
+      "  --out creates a new file. --hex previews at most 1 MiB.\n"
+      "  --inspect-collision adds the shared parser summary to JSON for a .col or .fiz asset.\n"
+      "  --inspect-ui4, --inspect-fev or --inspect-fsb reads the selected file with the shared parser (64 MiB).\n"
+      "  --inspect-snapshots reads AudioMixerSnapshots.xml. --inspect-ui-audio reads UI4Audio.xml.\n"
+      "  --tu mounts an FH2 update. Layers are base_disc and title_update.\n"
+      "  --member uses an exact logical key with overlays. Use ./name for a ZIP root member.\n"
+      "  --raw-member limits lookup to the physical archive. explain always returns JSON.\n";
+  if (argc == 2 && std::string_view(argv[1]) == "--help") {
+    std::fputs(help, stdout);
+    return 0;
+  }
+  try {
+    const auto options = re_tool::parse_options(argc, argv);
+    if (options.command == "census-fev") return cmd_census_fev(options.source);
+    if (options.command == "census-ui4") return cmd_census_ui4(options.source, options.gauges, options.json);
+    if (options.command == "census-carbins") return cmd_census_carbins(options.source, options.limit);
+    re_tool::run_query(options);
+    return 0;
+  } catch (const std::invalid_argument& e) {
+    std::fprintf(stderr, "%s\n%s", e.what(), help);
     return 2;
+  } catch (const std::exception& e) {
+    std::fprintf(stderr, "asset query failed: %s\n", e.what());
+    return 1;
   }
-  const std::string cmd = argv[1];
-  const fs::path src = argv[2];
-  if (cmd == "list") {
-    std::string prefix;
-    size_t limit = 0;
-    for (int i = 3; i < argc; ++i) {
-      if (std::string_view(argv[i]) == "--limit" && i + 1 < argc) limit = std::stoull(argv[++i]);
-      else prefix = argv[i];
-    }
-    return cmd_list(src, prefix, limit);
-  }
-  if (cmd == "list-zip" && argc >= 4) {
-    size_t limit = 0;
-    for (int i = 4; i < argc; ++i) {
-      if (std::string_view(argv[i]) == "--limit" && i + 1 < argc) limit = std::stoull(argv[++i]);
-    }
-    return cmd_list_zip(src, argv[3], limit);
-  }
-  if (cmd == "extract" && argc >= 4) {
-    std::string member;
-    fs::path out_path;
-    size_t hex_bytes = 0;
-    for (int i = 4; i < argc; ++i) {
-      const std::string_view a = argv[i];
-      if (a == "--member" && i + 1 < argc) member = argv[++i];
-      else if (a == "--out" && i + 1 < argc) out_path = argv[++i];
-      else if (a == "--hex" && i + 1 < argc) hex_bytes = std::stoull(argv[++i]);
-    }
-    return cmd_extract(src, argv[3], member, out_path, hex_bytes);
-  }
-  if (cmd == "census-fev") return cmd_census_fev(src);
-  if (cmd == "census-ui4") {
-    bool gauges = false;
-    bool as_json = false;
-    for (int i = 3; i < argc; ++i) {
-      if (std::string_view(argv[i]) == "--gauges") gauges = true;
-      if (std::string_view(argv[i]) == "--json") as_json = true;
-    }
-    return cmd_census_ui4(src, gauges, as_json);
-  }
-  if (cmd == "census-carbins") {
-    size_t max_zips = 0;
-    for (int i = 3; i < argc; ++i) {
-      if (std::string_view(argv[i]) == "--max-zips" && i + 1 < argc) max_zips = std::stoull(argv[++i]);
-    }
-    return cmd_census_carbins(src, max_zips);
-  }
-  std::fprintf(stderr, "unknown command: %s\n", cmd.c_str());
-  return 2;
 }

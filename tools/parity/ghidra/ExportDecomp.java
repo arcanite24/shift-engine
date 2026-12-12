@@ -1,6 +1,6 @@
 // Batch-export symbols, call graph, RTTI vtables, ASCII/UTF-16 string xrefs,
 // and decompiled C++ pseudocode from a local Ghidra project into
-// `.local/truth/<game>/code/<base|tu4>/` (SPVA-07 / SPVA-12).
+// `.local/truth/<game>/code/exports/<program>/ghidra/<run>/` (SPVA-07 / SPVA-12).
 //
 // Run headlessly via `tools/parity/export-decomp.py`:
 //   analyzeHeadless <projDir> <projName> -process <program> -noanalysis -readOnly
@@ -20,6 +20,7 @@
 
 import java.io.BufferedWriter;
 import java.io.File;
+import java.io.IOException;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStreamReader;
@@ -55,12 +56,15 @@ import ghidra.app.decompiler.DecompileResults;
 import ghidra.app.script.GhidraScript;
 import ghidra.program.model.address.Address;
 import ghidra.program.model.address.AddressIterator;
+import ghidra.program.model.address.AddressRange;
 import ghidra.program.model.address.AddressSet;
 import ghidra.program.model.listing.Data;
 import ghidra.program.model.listing.DataIterator;
 import ghidra.program.model.listing.Function;
 import ghidra.program.model.listing.FunctionIterator;
 import ghidra.program.model.listing.FunctionManager;
+import ghidra.program.model.listing.Instruction;
+import ghidra.program.model.listing.InstructionIterator;
 import ghidra.program.model.mem.Memory;
 import ghidra.program.model.mem.MemoryBlock;
 import ghidra.program.model.symbol.Reference;
@@ -480,8 +484,13 @@ public class ExportDecomp extends GhidraScript {
         ? new File(args[3])
         : null;
     File decompDir = new File(outDir, "decomp");
-    outDir.mkdirs();
-    decompDir.mkdirs();
+    if (!outDir.isDirectory() && !outDir.mkdirs()) {
+      throw new IllegalArgumentException("Cannot create export directory: " + outDir);
+    }
+    String[] existing = outDir.list();
+    if (existing == null || existing.length != 0 || !decompDir.mkdir()) {
+      throw new IllegalArgumentException("Export needs a fresh, empty directory: " + outDir);
+    }
 
     String langId = currentProgram.getLanguageID().getIdAsString();
     String cspecId = currentProgram.getCompilerSpec().getCompilerSpecID().getIdAsString();
@@ -624,7 +633,6 @@ public class ExportDecomp extends GhidraScript {
         boolean isThunk = fn.isThunk();
         String ownerClass = funcToOwnerClass.getOrDefault(offset, "");
         String plate = getPlateComment(fn.getEntryPoint());
-        boolean hasPlate = plate != null && !plate.isEmpty();
         if (plate != null && plate.length() > 240) plate = plate.substring(0, 240);
 
         sw.write("    {\"addr\": " + jstr(addr)
@@ -638,27 +646,42 @@ public class ExportDecomp extends GhidraScript {
         if (i + 1 < allFuncs.size()) sw.write(",");
         sw.write("\n");
 
-        if (isNamed || hasPlate || allVtableFuncAddrs.contains(offset) || mode.equals("all")) {
-          Set<Function> callees = fn.getCalledFunctions(monitor);
-          Set<Function> callers = fn.getCallingFunctions(monitor);
-          if (!callees.isEmpty() || !callers.isEmpty()) {
-            if (!firstCg) cw.write(",\n");
-            firstCg = false;
-            cw.write("  " + jstr(addr) + ": {\"name\": " + jstr(name) + ", \"callers\": [");
-            int ci = 0;
-            for (Function c : callers) {
-              if (ci++ > 0) cw.write(", ");
-              cw.write(jstr(c.getEntryPoint().toString()));
-            }
-            cw.write("], \"callees\": [");
-            ci = 0;
-            for (Function c : callees) {
-              if (ci++ > 0) cw.write(", ");
-              cw.write(jstr(c.getEntryPoint().toString()));
-            }
-            cw.write("]}");
-          }
+        // Inventory all functions even in index/filter mode. A missing node means a broken
+        // snapshot. An empty direct-call list may still have computed calls.
+        monitor.checkCancelled();
+        Set<Function> callees = fn.getCalledFunctions(monitor);
+        Set<Function> callers = fn.getCallingFunctions(monitor);
+        if (!firstCg) cw.write(",\n");
+        firstCg = false;
+        cw.write("  " + jstr(addr) + ": {\"name\": " + jstr(name) + ", \"callers\": [");
+        int ci = 0;
+        for (Function c : callers) {
+          if (ci++ > 0) cw.write(", ");
+          cw.write(jstr(c.getEntryPoint().toString()));
         }
+        cw.write("], \"callees\": [");
+        ci = 0;
+        for (Function c : callees) {
+          if (ci++ > 0) cw.write(", ");
+          cw.write(jstr(c.getEntryPoint().toString()));
+        }
+        cw.write("], \"body_ranges\": [");
+        ci = 0;
+        for (AddressRange range : fn.getBody().getAddressRanges()) {
+          if (ci++ > 0) cw.write(", ");
+          cw.write("[" + jstr(range.getMinAddress().toString()) + ", "
+              + jstr(range.getMaxAddress().toString()) + "]");
+        }
+        cw.write("], \"computed_calls\": [");
+        ci = 0;
+        InstructionIterator insns = currentProgram.getListing().getInstructions(fn.getBody(), true);
+        while (insns.hasNext()) {
+          Instruction ins = insns.next();
+          if (!ins.getFlowType().isCall() || !ins.getFlowType().isComputed()) continue;
+          if (ci++ > 0) cw.write(", ");
+          cw.write(jstr(ins.getAddress().toString()));
+        }
+        cw.write("]}");
       }
       sw.write("  ]\n}\n");
       cw.write("\n}\n");
@@ -798,15 +821,6 @@ public class ExportDecomp extends GhidraScript {
     }
     println("[ExportDecomp] decompiling " + targets.size() + " functions...");
 
-    // Clean stale .c files in decompDir for full/named runs so old monoliths
-    // like sym_function.c cannot linger.
-    if (mode.equals("named") || mode.equals("all")) {
-      File[] existing = decompDir.listFiles((dir, fname) -> fname.endsWith(".c"));
-      if (existing != null) {
-        for (File f : existing) f.delete();
-      }
-    }
-
     // 6. Parallel decompilation across worker threads (each with its own DecompInterface).
     int numThreads = Math.min(8, Math.max(2, Runtime.getRuntime().availableProcessors() / 2));
     if (targets.size() < 64) numThreads = 1;
@@ -877,6 +891,10 @@ public class ExportDecomp extends GhidraScript {
       for (Future<Void> fut : futures) {
         fut.get();
       }
+    }
+
+    if (okCount.get() + failCount.get() != targets.size()) {
+      throw new IOException("Worker stopped before decompiling all selected functions");
     }
 
     // 7. Write deterministic bucketed .c files, splitting any bucket > 1.8 MB
@@ -1012,11 +1030,14 @@ public class ExportDecomp extends GhidraScript {
       int haltBaddataOcc,
       int filesWritten,
       long maxFileBytes) throws Exception {
+    if (monitor.isCancelled()) return;
     File summaryFile = new File(outDir, "export_summary.json");
     try (BufferedWriter bw = new BufferedWriter(
         new OutputStreamWriter(new FileOutputStream(summaryFile), StandardCharsets.UTF_8))) {
       bw.write("{\n");
       bw.write("  \"program\": " + jstr(currentProgram.getName()) + ",\n");
+      bw.write("  \"executable_sha256\": " + jstr(currentProgram.getExecutableSHA256()) + ",\n");
+      bw.write("  \"loader\": " + jstr(currentProgram.getExecutableFormat()) + ",\n");
       bw.write("  \"language_id\": " + jstr(langId) + ",\n");
       bw.write("  \"compiler_spec\": " + jstr(cspecId) + ",\n");
       bw.write("  \"vmx128_supported\": " + (hasVmx128 ? "true" : "false") + ",\n");

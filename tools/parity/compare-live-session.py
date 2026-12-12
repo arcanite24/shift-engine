@@ -37,56 +37,17 @@ from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[2]
-
-# Standard Xbox 360 XInput wButtons bitmask (matches xinput_shim.cpp and oracle_pad_source.cpp).
-XINPUT_BUTTONS: dict[str, int] = {
-    "DPAD_UP": 0x0001,
-    "UP": 0x0001,
-    "DPAD_DOWN": 0x0002,
-    "DOWN": 0x0002,
-    "DPAD_LEFT": 0x0004,
-    "LEFT": 0x0004,
-    "DPAD_RIGHT": 0x0008,
-    "RIGHT": 0x0008,
-    "START": 0x0010,
-    "BACK": 0x0020,
-    "VIEW": 0x0020,
-    "LS": 0x0040,
-    "RS": 0x0080,
-    "LB": 0x0100,
-    "RB": 0x0200,
-    "A": 0x1000,
-    "B": 0x2000,
-    "X": 0x4000,
-    "Y": 0x8000,
-}
-
-ALLOWED_ACTIONS = {"tap", "hold", "release", "set"}
-FORBIDDEN_VERBS = {"jump_stage", "trigger_event", "teleport", "fake_finish", "cheat"}
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import live_evidence as evidence
+from xpad_inputs import encode_button_mask, expand_xpad_schedule, load_and_validate_timeline, number
 
 GUARDRAILS_PATH = ROOT / "config" / "parity-guardrails.json"
-DEFAULT_STRICT_PARITY_FLOORS: dict[str, float] = {
-    "min_mean_ms_ssim": 0.75,
-    "max_mean_delta_e00": 10.0,
-    "max_lufs_delta_db": 3.0,
-    "min_audio_envelope_corr": 0.70,
-    "max_audio_octave_delta_db": 6.0,
-}
+DEFAULT_STRICT_PARITY_FLOORS = evidence.FLOORS
 
 
 def load_strict_parity_floors() -> dict[str, float]:
-    floors = dict(DEFAULT_STRICT_PARITY_FLOORS)
-    if GUARDRAILS_PATH.is_file():
-        try:
-            doc = json.loads(GUARDRAILS_PATH.read_text(encoding="utf-8"))
-            raw = doc.get("strict_parity_floors") or {}
-            if isinstance(raw, dict):
-                for k, default_v in DEFAULT_STRICT_PARITY_FLOORS.items():
-                    if k in raw:
-                        floors[k] = float(raw[k])
-        except Exception:
-            pass
-    return floors
+    return evidence.strict_floors(GUARDRAILS_PATH)
+
 
 CLEAN_ORACLE_TOML = """draw_resolution_scale_x = 1
 draw_resolution_scale_y = 1
@@ -116,109 +77,6 @@ def _load_sibling_module(name: str, filename: str) -> Any:
     sys.modules[name] = mod
     spec.loader.exec_module(mod)
     return mod
-
-
-def encode_button_mask(buttons: list[str] | int | None) -> int:
-    if buttons is None:
-        return 0
-    if isinstance(buttons, int):
-        return int(buttons) & 0xFFFF
-    mask = 0
-    for b in buttons:
-        key = str(b).strip().upper()
-        if key not in XINPUT_BUTTONS:
-            raise ValueError(f"Unknown XInput button '{b}'")
-        mask |= XINPUT_BUTTONS[key]
-    return mask
-
-
-def load_and_validate_timeline(path: Path) -> dict[str, Any]:
-    raw = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(raw, dict):
-        raise ValueError("Timeline JSON root must be an object")
-    for key in ("slice_id", "game", "duration_s", "events", "checkpoints"):
-        if key not in raw:
-            raise ValueError(f"Timeline missing required key '{key}'")
-
-    events = raw["events"]
-    if not isinstance(events, list):
-        raise ValueError("Timeline 'events' must be a list")
-    for idx, ev in enumerate(events):
-        if not isinstance(ev, dict):
-            raise ValueError(f"Event[{idx}] must be an object")
-        act = str(ev.get("action", "")).strip().lower()
-        if act in FORBIDDEN_VERBS or any(k in FORBIDDEN_VERBS for k in ev.keys()):
-            raise ValueError(f"Event[{idx}] uses forbidden self-faking verb '{act}'; only real XInput actions allowed")
-        if act not in ALLOWED_ACTIONS:
-            raise ValueError(f"Event[{idx}] invalid action '{act}' (allowed: {sorted(ALLOWED_ACTIONS)})")
-        if float(ev.get("t_s", -1.0)) < 0.0:
-            raise ValueError(f"Event[{idx}] must have non-negative t_s")
-        encode_button_mask(ev.get("buttons", []))
-
-    checkpoints = raw["checkpoints"]
-    if not isinstance(checkpoints, list) or not checkpoints:
-        raise ValueError("Timeline 'checkpoints' must be a non-empty list")
-    seen_ids: set[str] = set()
-    for idx, cp in enumerate(checkpoints):
-        cid = str(cp.get("id", "")).strip()
-        if not cid or cid in seen_ids:
-            raise ValueError(f"Checkpoint[{idx}] missing or duplicate id '{cid}'")
-        seen_ids.add(cid)
-        if float(cp.get("t_s", -1.0)) < 0.0:
-            raise ValueError(f"Checkpoint[{idx}] must have non-negative t_s")
-
-    return raw
-
-
-def expand_xpad_schedule(events: list[dict[str, Any]]) -> list[tuple[float, dict[str, int]]]:
-    """Expand high-level tap/hold/release/set events into ordered (t_s, pad_state) transitions."""
-    transitions: list[tuple[float, str, dict[str, int]]] = []
-    for ev in events:
-        t = float(ev["t_s"])
-        act = str(ev["action"]).strip().lower()
-        mask = encode_button_mask(ev.get("buttons", []))
-        state = {
-            "buttons": mask,
-            "lt": max(0, min(255, int(ev.get("lt", 0)))),
-            "rt": max(0, min(255, int(ev.get("rt", 0)))),
-            "lx": max(-32768, min(32767, int(ev.get("lx", 0)))),
-            "ly": max(-32768, min(32767, int(ev.get("ly", 0)))),
-            "rx": max(-32768, min(32767, int(ev.get("rx", 0)))),
-            "ry": max(-32768, min(32767, int(ev.get("ry", 0)))),
-        }
-        if act == "tap":
-            hold_s = max(0.05, float(ev.get("hold_s", 0.12)))
-            transitions.append((t, "press", state))
-            transitions.append((t + hold_s, "release_mask", {"buttons": mask}))
-        elif act == "hold":
-            transitions.append((t, "press", state))
-        elif act == "release":
-            if mask:
-                transitions.append((t, "release_mask", {"buttons": mask}))
-            else:
-                transitions.append((t, "clear", {}))
-        elif act == "set":
-            transitions.append((t, "set", state))
-
-    transitions.sort(key=lambda item: item[0])
-    cur = {"buttons": 0, "lt": 0, "rt": 0, "lx": 0, "ly": 0, "rx": 0, "ry": 0}
-    out: list[tuple[float, dict[str, int]]] = []
-    for t, kind, payload in transitions:
-        if kind == "press":
-            cur = dict(cur)
-            cur["buttons"] |= payload["buttons"]
-            for k in ("lt", "rt", "lx", "ly", "rx", "ry"):
-                if payload[k] != 0:
-                    cur[k] = payload[k]
-        elif kind == "release_mask":
-            cur = dict(cur)
-            cur["buttons"] &= ~payload["buttons"]
-        elif kind == "clear":
-            cur = {"buttons": 0, "lt": 0, "rt": 0, "lx": 0, "ly": 0, "rx": 0, "ry": 0}
-        elif kind == "set":
-            cur = dict(payload)
-        out.append((t, dict(cur)))
-    return out
 
 
 class OraclePadBridge:
@@ -590,16 +448,22 @@ def drive_live_process(
                 meta["exit_code"] = proc.returncode
                 meta["error"] = f"{label} exited while waiting for first rendered frame (rc={proc.returncode})"
                 return meta
+            probe_ns = time.perf_counter_ns()
             cap0 = capture_window_png(proc.pid, probe_png, target_size=(320, 180))
             if cap0.get("ok") and measure_image_luma(probe_png) >= 25.0:
+                meta["first_frame_qpc_ns"] = probe_ns
+                meta["first_frame_source"] = "controller_first_non_black_probe_start"
                 break
             time.sleep(0.05)
+        else:
+            meta.update(crashed=True, error=f"{label} timed out waiting for first non-black frame")
+            return meta
         try:
             probe_png.unlink(missing_ok=True)
         except Exception:
             pass
         meta["first_frame_wait_s"] = round(time.perf_counter() - t_first_wait, 2)
-        print(f"[{label}] first non-black frame presented after +{meta['first_frame_wait_s']:.2f}s", flush=True)
+        print(f"[{label}] first non-black frame observed after +{meta['first_frame_wait_s']:.2f}s", flush=True)
 
         if record_video and shutil.which("ffmpeg"):
             try:
@@ -621,6 +485,8 @@ def drive_live_process(
         t0 = meta["timeline_zero_qpc_ns"] / 1_000_000_000
         meta["t0_since_launch_s"] = round(t0 - t_launch, 3)
 
+        meta["pad_writes"] = []
+
         def _pump_pad() -> None:
             ev_idx = 0
             while ev_idx < len(schedule) and not pad_stop.is_set():
@@ -636,6 +502,7 @@ def drive_live_process(
                         rx=st["rx"],
                         ry=st["ry"],
                     )
+                    meta["pad_writes"].append({"qpc_ns": time.perf_counter_ns(), "state": st})
                     ev_idx += 1
                 if ev_idx >= len(schedule):
                     break
@@ -659,8 +526,10 @@ def drive_live_process(
                 cp = checkpoints[cp_idx]
                 cid = str(cp["id"])
                 png_path = out_dir / f"{cid}.png"
+                capture_ns = time.perf_counter_ns()
                 cap = capture_window_png(proc.pid, png_path, target_size=res_wh)
-                cap["t_actual_s"] = round(now, 3)
+                cap["qpc_ns"] = capture_ns
+                cap["t_actual_s"] = (capture_ns - meta["timeline_zero_qpc_ns"]) / 1e9
                 cap["t_target_s"] = float(cp["t_s"])
                 if cap.get("ok"):
                     cap["mean_luma"] = round(measure_image_luma(png_path), 2)
@@ -690,13 +559,13 @@ def drive_live_process(
                 wasapi_proc.wait(timeout=max(5.0, audio_s + 4.0))
             except subprocess.TimeoutExpired:
                 _terminate_proc(wasapi_proc)
-        if label == "shift" and not meta["crashed"]:
-            # SDL flushes the PCM tap only when carview leaves its event loop.
+        if not meta["crashed"]:
+            # Allow both trace writers and the SDL PCM tap to flush before inspection.
             if _u32.PostMessageW(ctypes.c_void_p(hwnd_info[0]), 0x0010, 0, 0):  # WM_CLOSE
                 try:
                     meta["exit_code"] = proc.wait(timeout=15.0)
                 except subprocess.TimeoutExpired:
-                    meta["audio_tap_error"] = "carview did not exit after WM_CLOSE"
+                    meta["shutdown_error"] = f"{label} did not exit after WM_CLOSE"
     finally:
         pad_stop.set()
         if pad_thread is not None:
@@ -748,7 +617,7 @@ def compute_live_envelope_alignment(
         if r > best_r:
             best_r = r
             best_lag_ms = k * win_ms
-    return round(best_r, 4), int(best_lag_ms)
+    return best_r, int(best_lag_ms)
 
 
 def evaluate_session_comparison(
@@ -815,6 +684,9 @@ def evaluate_session_comparison(
             row["metrics"] = m
             if hm_path.is_file():
                 row["heatmap_png"] = str(hm_path)
+            if "error" not in m and (not all(number(m.get(k)) for k in ("ms_ssim", "ssim", "mean_delta_e00"))
+                                     or not 0 <= m["ms_ssim"] <= 1 or m["mean_delta_e00"] < 0):
+                row["metrics"] = m = {"error": "invalid or missing visual metrics"}
             if "error" not in m:
                 ms_ssims.append(float(m.get("ms_ssim", 0.0)))
                 ssims.append(float(m.get("ssim", 0.0)))
@@ -825,9 +697,9 @@ def evaluate_session_comparison(
 
         checkpoint_results.append(row)
 
-    mean_ms_ssim = round(sum(ms_ssims) / len(ms_ssims), 4) if ms_ssims else 0.0
+    mean_ms_ssim = sum(ms_ssims) / len(ms_ssims) if ms_ssims else 0.0
     mean_ssim = round(sum(ssims) / len(ssims), 4) if ssims else 0.0
-    mean_de00 = round(sum(delta_e00s) / len(delta_e00s), 2) if delta_e00s else 100.0
+    mean_de00 = sum(delta_e00s) / len(delta_e00s) if delta_e00s else 100.0
 
     # Prefer WASAPI capture. The instrumented tap uses the session clock when selected.
     o_wav = Path(oracle_meta.get("wav_path", "")) if oracle_meta.get("wav_path") else None
@@ -868,10 +740,15 @@ def evaluate_session_comparison(
             oracle_window_s=windows[0],
             shift_window_s=windows[1],
         )
+        if (not all(number(pair.get(k)) for k in ("lufs_delta_db", "envelope_corr", "max_oct_band_delta_db"))
+                or pair["lufs_delta_db"] < 0 or pair["max_oct_band_delta_db"] < 0
+                or not -1 <= pair["envelope_corr"] <= 1):
+            hard_fails.append("invalid or missing audio metrics")
+            pair = {}
         zero_lag_env = float(pair.get("envelope_corr", 0.0))
         aligned_env, lag_ms = compute_live_envelope_alignment(o_wav, s_wav, diff_audio_mod, win_ms=20, max_lag_ms=500)
         pair["envelope_corr_zero_lag"] = round(zero_lag_env, 4)
-        if not using_tap:
+        if not using_tap and number(aligned_env):
             pair["envelope_corr"] = max(zero_lag_env, aligned_env)
         if alignment:
             pair["tap_clock_source"] = alignment[2]
@@ -898,7 +775,9 @@ def evaluate_session_comparison(
         strict_gate_failures.append(f"strict_visual_delta_e00={mean_de00:.2f} > {eff_max_de:.1f}")
 
     apair = audio_cmp.get("pair")
-    if isinstance(apair, dict):
+    if not isinstance(apair, dict):
+        strict_gate_failures.append("missing measured audio pair")
+    else:
         d_lufs = float(apair.get("lufs_delta_db", 99.0))
         env_c = float(apair.get("envelope_corr", 0.0))
         oct_d = float(apair.get("max_oct_band_delta_db", 99.0))
@@ -943,10 +822,8 @@ def evaluate_session_comparison(
                 o_trace_p if (o_trace_p and o_trace_p.is_file()) else None,
                 s_tel_p if (s_tel_p and s_tel_p.is_file()) else None,
                 timeline.get("checkpoints", []),
-                oracle_t0_offset_s=float(
-                    oracle_meta.get("t0_since_launch_s")
-                    or (float(oracle_meta.get("window_boot_s", 0.0) or 0.0) + float(oracle_meta.get("first_frame_wait_s", 0.0) or 0.0))
-                ),
+                oracle_timeline_zero_qpc_ns=oracle_meta.get("timeline_zero_qpc_ns"),
+                shift_timeline_zero_qpc_ns=shift_meta.get("timeline_zero_qpc_ns"),
             )
             (report_dir / "oracle_trace_summary.json").write_text(
                 json.dumps(trace_diff, indent=2) + "\n", encoding="utf-8"
@@ -954,6 +831,11 @@ def evaluate_session_comparison(
         except Exception as exc:
             trace_diff = {"error": str(exc)}
 
+    if not trace_diff or trace_diff.get("valid") is not True:
+        strict_gate_failures.append("missing or invalid synchronized traces")
+    for side, run in (("oracle", oracle_meta), ("shift", shift_meta)):
+        if not evidence.clock_valid(run, timeline):
+            strict_gate_failures.append(f"{side}: incomplete input schedule, bad clock or unclean shutdown")
     smoke_passed = len(hard_fails) == 0 and len(smoke_gate_failures) == 0
     strict_parity_passed = len(hard_fails) == 0 and len(strict_gate_failures) == 0
     verdict_label = (
@@ -1094,6 +976,9 @@ def render_side_by_side_html(summary: dict[str, Any], out_dir: Path) -> Path:
         assets = td.get("oracle_assets_opened") or {}
         trace_html = (
             "<section class='card'><h2 style='margin-top:0'>White-Box Oracle Trace &amp; Trajectory Diff</h2>"
+            f"<p>Clock coverage valid: {td.get('valid')} | Dropped: {html.escape(str(td.get('dropped')))} | "
+            f"Coordinate transform supplied: {td.get('positions_comparable')}</p>"
+            f"<p>{html.escape(', '.join(td.get('errors', [])))}</p>"
             "<table class='kv'><tr>"
             f"<th>Spawn &Delta;XZ</th><td>{spawn.get('spawn_err_xz_m', 'n/a')} m</td>"
             f"<th>Mean &Delta;XZ</th><td>{xz.get('mean', 'n/a')} m</td>"
@@ -1162,25 +1047,32 @@ audio{{width:100%;margin-top:6px}}
     return report_html
 
 
-def record_slice_result(game: str, summary: dict[str, Any]) -> Path:
+def record_slice_result(game: str, summary: dict[str, Any], args: argparse.Namespace) -> Path:
     """Update `parity/<game>/live_slices.json` with this slice's verified Oracle-vs-Shift result."""
     out_path = ROOT / "parity" / game / "live_slices.json"
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    doc: dict[str, Any] = {"schema_version": 1, "game": game, "slices": {}}
+    if game != "fh2" or not summary.get("manifest"):
+        raise ValueError("live recording requires an FH2 run manifest")
+    doc = {"schema_version": evidence.SCHEMA, "game": game, "slices": {}}
     if out_path.is_file():
-        try:
-            loaded = json.loads(out_path.read_text(encoding="utf-8"))
-            if isinstance(loaded, dict) and isinstance(loaded.get("slices"), dict):
-                doc = loaded
-        except Exception:
-            pass
+        prior = evidence.parse_json(out_path.read_bytes())
+        if prior.get("schema_version") == evidence.SCHEMA and prior.get("game") == game:
+            # Never carry an older build's measurements forward into a new campaign.
+            doc["slices"] = {k: v for k, v in prior["slices"].items()
+                             if v.get("manifest", {}).get("build") == summary["manifest"]["build"]}
 
     apair = summary["audio"].get("pair") or {}
     doc["updated_utc"] = summary["generated_utc"]
     doc["slices"][summary["slice_id"]] = {
         "title": summary["title"],
-        "passed": bool(summary["strict_parity_passed"]),
-        "strict_parity_passed": bool(summary["strict_parity_passed"]),
+        "manifest": summary["manifest"],
+        "clocks": {side: evidence.clock_record(summary[f"{side}_run"]) for side in ("oracle", "shift")},
+        "trace": evidence.trace_record(summary.get("trace_diff") or {}),
+        "visual_samples": [{"id": p["id"], "ms_ssim": (p.get("metrics") or {}).get("ms_ssim"),
+                            "mean_delta_e00": (p.get("metrics") or {}).get("mean_delta_e00")}
+                           for p in summary["checkpoints"]],
+        "passed": summary["strict_parity_passed"] is True,
+        "strict_parity_passed": summary["strict_parity_passed"] is True,
         "smoke_passed": bool(summary["smoke_passed"]),
         "verdict": summary.get("verdict"),
         "hard_fails": list(summary["hard_fails"]),
@@ -1195,16 +1087,9 @@ def record_slice_result(game: str, summary: dict[str, Any]) -> Path:
         "audio_max_oct_band_delta_db": apair.get("max_oct_band_delta_db"),
         "generated_utc": summary["generated_utc"],
     }
-    slices = doc["slices"]
-    n_total = len(slices)
-    n_strict = sum(1 for s in slices.values() if bool(s.get("strict_parity_passed", False)))
-    n_smoke = sum(1 for s in slices.values() if bool(s.get("smoke_passed", s.get("passed", False))))
-    doc["slices_total"] = n_total
-    doc["slices_passed"] = n_strict
-    doc["slices_smoke_passed"] = n_smoke
-    doc["pass_rate_pct"] = round(100.0 * n_strict / max(1, n_total), 2)
-    doc["smoke_pass_rate_pct"] = round(100.0 * n_smoke / max(1, n_total), 2)
-    out_path.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+    doc.update(evidence.validate_live(doc, args, build=summary["manifest"]["build"]))
+    from re_build import atomic_json
+    atomic_json(out_path, doc)
     return out_path
 
 
@@ -1300,12 +1185,13 @@ def record_live_audio(out_path: Path, game: str, slice_id: str, oracle: dict[str
 
 
 def prepare_oracle_user_dir(seed: str, dst_dir: Path, seeds_root: Path) -> None:
+    evidence.seed_identity(seeds_root, seed)
     dst_dir.mkdir(parents=True, exist_ok=True)
     # Reset only profile/save directories so lavender_shift's Vulkan shader cache stays warm across runs.
     for sub in ("B13EBABEBABEBABE", "0000000000000000"):
         target = dst_dir / sub
         if target.exists():
-            shutil.rmtree(target, ignore_errors=True)
+            shutil.rmtree(target)
     if seed != "fresh":
         src = seeds_root / seed
         if not src.is_dir():
@@ -1318,8 +1204,10 @@ def prepare_oracle_user_dir(seed: str, dst_dir: Path, seeds_root: Path) -> None:
 
 
 def prepare_shift_state_dir(seed: str, dst_dir: Path, seeds_root: Path) -> Path:
+    if seed != "fresh":
+        evidence.require_file(seeds_root / seed / "shift_state/games/fh2/saves/default/fh2_save.txt")
     if dst_dir.exists():
-        shutil.rmtree(dst_dir, ignore_errors=True)
+        shutil.rmtree(dst_dir)
     dst_dir.mkdir(parents=True, exist_ok=True)
     if seed != "fresh":
         src = seeds_root / seed / "shift_state"
@@ -1419,6 +1307,16 @@ def run_self_test() -> int:
             assert stitched is not None and stitched.stat().st_size > 0
         else:
             print("compare-live-session self-test: ffmpeg not on PATH; MP4 checks skipped.")
+        for i, (meta, key) in enumerate(((o_meta, "trace_jsonl"), (s_meta, "telemetry_jsonl")), 1):
+            zero = i * 10**10
+            meta.update(first_frame_qpc_ns=zero - 100, timeline_zero_qpc_ns=zero, exit_code=0,
+                        pad_writes=[{"qpc_ns": zero + round(t * 1e9), "state": state}
+                                    for t, state in expand_xpad_schedule(loaded["events"])])
+            path = tmp / f"{key}.jsonl"
+            meta[key] = str(path)
+            path.write_text("".join(json.dumps({"event": "sim_tick", "mode": -1, "screen": "menu",
+                                                "sample_seq": seq, "qpc_ns": zero + stamp}) + "\n"
+                                    for seq, stamp in enumerate((990_000_000, 1_010_000_000))), encoding="utf-8")
         rep_dir = tmp / "rep_pass"
         summary_ok = evaluate_session_comparison(loaded, o_meta, s_meta, rep_dir, diff_visual, diff_audio)
         assert summary_ok["passed"], f"Expected identical pair to pass, got {summary_ok['hard_fails']} {summary_ok['gate_failures']}"
@@ -1504,11 +1402,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Live Oracle vs Shift side-by-side parity harness.")
     parser.add_argument("--timeline", type=Path, help="Path to .xpad.json input timeline.")
     parser.add_argument("--out-dir", type=Path, help="Output directory for report.html and session_parity.json.")
-    parser.add_argument("--carview", type=Path, default=ROOT / "build" / "apps" / "carview" / "carview.exe")
-    parser.add_argument("--oracle-bin-dir", type=Path, default=ROOT / ".local" / "truth" / "fh2" / "oracle-bin")
-    parser.add_argument("--disc-dir", type=Path, default=ROOT / ".local" / "truth" / "fh2" / "assets" / "disc")
-    parser.add_argument("--update-dir", type=Path, default=ROOT / ".local" / "truth" / "fh2" / "assets" / "update")
-    parser.add_argument("--seeds-dir", type=Path, default=ROOT / ".local" / "truth" / "fh2" / "oracles" / "seeds")
+    evidence.add_paths(parser)
     parser.add_argument("--seed", type=str, default=None, help="Optional seed override (defaults to timeline seed).")
     parser.add_argument("--record-slice", action="store_true", help="Record live slice and SDL audio measurements.")
     parser.add_argument("--self-test", action="store_true", help="Run deterministic unit self-test.")
@@ -1525,10 +1419,25 @@ def main(argv: list[str] | None = None) -> int:
         print("ERROR: --timeline <file.xpad.json> is required.", file=sys.stderr)
         return 2
 
+    for attr in ("carview", "disc_dir", "update_dir", "oracle_bin_dir", "seeds_dir"):
+        setattr(args, attr, getattr(args, attr).resolve())
     timeline = load_and_validate_timeline(args.timeline)
     game = str(timeline["game"])
     slice_id = str(timeline["slice_id"])
     seed = str(args.seed if args.seed else timeline.get("seed", "fresh"))
+    try:
+        if game != "fh2":
+            raise ValueError("expected an FH2 timeline")
+        if args.record_slice:
+            expected_path, expected_tl = evidence.configured(ROOT)[slice_id]
+            if seed != expected_tl["seed"] or args.timeline.read_bytes() != expected_path.read_bytes():
+                raise ValueError("recording requires the configured input and seed, without overrides")
+        seed_hash = evidence.seed_identity(args.seeds_dir, seed)
+        print("[parity] hashing executables, disc and update for the live manifest", flush=True)
+        run_manifest = evidence.manifest(args.timeline, timeline, seed_hash, evidence.build_identity(args))
+    except (KeyError, ValueError, OSError) as exc:
+        parser.error(f"invalid live inputs: {exc}")
+    timeline["seed"] = seed
     res = timeline.get("resolution", [1280, 720])
     out_dir = (args.out_dir or (ROOT / ".local" / "truth" / game / "reports" / "live_sessions" / slice_id)).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -1555,6 +1464,7 @@ def main(argv: list[str] | None = None) -> int:
         # 1. Run Oracle (lavender_shift.exe) with white-box runtime tracer enabled.
         oracle_work.mkdir(parents=True, exist_ok=True)
         oracle_trace_jsonl = oracle_work / "oracle_trace.jsonl"
+        oracle_trace_jsonl.unlink(missing_ok=True)
         oracle_cmd = [
             str(oracle_exe),
             f"--game_data_root={args.disc_dir}",
@@ -1587,6 +1497,7 @@ def main(argv: list[str] | None = None) -> int:
         shift_tap_wav.unlink(missing_ok=True)
         shift_tap_wav.with_suffix(".wav.clock.csv").unlink(missing_ok=True)
         shift_tel_jsonl = shift_work / "shift_telemetry.jsonl"
+        shift_tel_jsonl.unlink(missing_ok=True)
         skip_intro = bool(timeline.get("skip_intro_movies", True))
         shift_cmd = [
             str(args.carview),
@@ -1604,16 +1515,14 @@ def main(argv: list[str] | None = None) -> int:
             "--physics-jsonl",
             str(shift_tel_jsonl),
         ]
-        if args.update_dir.is_dir():
-            shift_cmd.extend(["--tu", str(args.update_dir)])
+        shift_cmd.extend(["--tu", str(args.update_dir)])
         shift_env = dict(os.environ)
         shift_env["SHIFT_ORACLE_PAD"] = "Local\\FH2OraclePad"
         if seed == "fresh":
             shift_cmd.append("--no-save")
-        else:
-            shift_state = prepare_shift_state_dir(seed, out_dir / "_shift_state", args.seeds_dir)
-            shift_cmd.extend(["--state-root", str(shift_state)])
-            shift_env["SHIFT_STATE_ROOT"] = str(shift_state)
+        shift_state = prepare_shift_state_dir(seed, out_dir / "_shift_state", args.seeds_dir)
+        shift_cmd.extend(["--state-root", str(shift_state)])
+        shift_env["SHIFT_STATE_ROOT"] = str(shift_state)
         print(f"=== Running Live Shift ({slice_id}, seed={seed}) ===", flush=True)
         shift_meta = drive_live_process(
             "shift",
@@ -1633,12 +1542,13 @@ def main(argv: list[str] | None = None) -> int:
         pad.close()
 
     summary = evaluate_session_comparison(timeline, oracle_meta, shift_meta, out_dir, diff_visual, diff_audio)
+    summary["manifest"] = run_manifest
     json_path = out_dir / "session_parity.json"
     json_path.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     html_path = render_side_by_side_html(summary, out_dir)
 
     if args.record_slice:
-        rec_path = record_slice_result(game, summary)
+        rec_path = record_slice_result(game, summary, args)
         print(f"[parity] recorded slice summary -> {rec_path}", flush=True)
         audio_path = ROOT / "parity" / game / "audio_parity.json"
         if record_live_audio(audio_path, game, slice_id, oracle_meta, shift_meta, diff_audio):

@@ -553,7 +553,7 @@ def compute_pair_metrics(
         "shot": label,
         "resolution": f"{ow}x{oh}",
         "ssim": round(mean_ssim, 4),
-        "ms_ssim": round(ms_ssim, 4),
+        "ms_ssim": ms_ssim,
         "p05_tile_ms_ssim": round(p05_tile_ms_ssim, 4),
         "p05_window_ssim": round(p05_ssim, 4),
         "p01_window_ssim": round(p01_ssim, 4),
@@ -561,7 +561,7 @@ def compute_pair_metrics(
         "worst_tile": worst_tile,
         "psnr_db": round(psnr, 2),
         "mean_abs_rgb": round(mean_abs, 2),
-        "mean_delta_e00": round(mean_de00, 3),
+        "mean_delta_e00": mean_de00,
         "p95_delta_e00": round(p95_de00, 3),
         "regional_delta_e00": regional_de00,
         "flip_edge_error": round(flip_mean, 4),
@@ -1180,7 +1180,7 @@ def run_self_test() -> int:
         m_exact = compute_pair_metrics(ref_p, ppm_p)
         assert (
             m_exact["ssim"] == 1.0
-            and m_exact["ms_ssim"] == 1.0
+            and math.isclose(m_exact["ms_ssim"], 1.0, rel_tol=1e-11)
             and m_exact["p05_tile_ms_ssim"] == 1.0
             and m_exact["mean_delta_e00"] == 0.0
             and m_exact["regional_delta_e00"] == {"sky": 0.0, "center": 0.0, "ground": 0.0}
@@ -1200,7 +1200,7 @@ def run_self_test() -> int:
         # 1c. `--exclude-ui-mask` (invert_mask=True) excludes white HUD pixels so 3D render parity passes cleanly!
         m_hud_excl = compute_pair_metrics(ref_p, cand_p, mask_img=mask_p, invert_mask=True)
         assert (
-            m_hud_excl["ms_ssim"] == 1.0
+            math.isclose(m_hud_excl["ms_ssim"], 1.0, rel_tol=1e-11)
             and m_hud_excl["mean_delta_e00"] == 0.0
             and m_hud_excl["hud_excluded_pct"] > 0.5
             and m_hud_excl["passed"]
@@ -1500,7 +1500,7 @@ def main() -> None:
             "mean_p05_window_ssim": round(mean_p05, 4),
             "worst_tile_ssim": round(worst_tile_ssim, 4),
             "mean_psnr_db": round(mean_psnr, 2),
-            "mean_delta_e00": round(mean_de00, 3),
+            "mean_delta_e00": mean_de00,
             "max_p95_delta_e00": round(p95_de00, 3),
             "mean_regional_delta_e00": mean_reg_de,
             "mean_flip_edge_error": round(mean_flip, 4),

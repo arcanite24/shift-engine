@@ -776,6 +776,16 @@ def audit_from_inputs(
     base_root: Path = ROOT,
     key_tables_override: set[str] | None = None,
 ) -> dict[str, Any]:
+    if game == "fh2":
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from coverage_inputs import manifest_errors
+
+        errors = manifest_errors(manifest)
+        if errors:
+            raise ValueError("Unusable FH2 inventory: " + ", ".join(errors))
+        missing = FH2_KEY_DB_TABLES.difference(manifest["db_schema"])
+        if missing:
+            raise ValueError(f"Missing FH2 key tables: {sorted(missing)}")
     unused_scenes = {k.lower(): str(v) for k, v in known_unused.get("ui4_scenes", {}).items()}
     unused_xml_attrs = {k.lower(): str(v) for k, v in known_unused.get("xml_attributes", {}).items()}
     unused_db_tables = {k.lower(): str(v) for k, v in known_unused.get("db_tables", {}).items()}
@@ -1077,6 +1087,11 @@ def audit_from_inputs(
         },
     }
 
+    if game == "fh2":
+        for category, summary in subscores.items():
+            if "total" in summary and summary["total"] <= 0:
+                raise ValueError(f"Missing FH2 coverage denominator: {category}")
+
     # Pillar 1 aggregate across retail content dimensions (includes 10% weight on db_all_tables!).
     db_key_combined = 0.60 * subscores["db_key_tables"]["pct"] + 0.40 * subscores["db_key_columns"]["pct"]
     pillar_pct = round(
@@ -1118,19 +1133,23 @@ def audit_from_inputs(
     }
 
 
-def audit_game(game: str) -> dict[str, Any]:
-    reg = tomllib.loads(GAMES_TOML.read_text(encoding="utf-8"))
+def measure_game(game: str, root: Path = ROOT) -> dict[str, Any]:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from coverage_inputs import proof
+
+    reg = tomllib.loads((root / "parity/games.toml").read_text(encoding="utf-8"))
     cfg = reg["games"][game]
-    truth_dir = ROOT / ".local" / "truth" / game
+    truth_dir = root / ".local" / "truth" / game
     manifest_path = truth_dir / "manifest.json"
     if not manifest_path.is_file():
-        sys.exit(f"Missing {manifest_path}; run `python tools/parity/setup-truth.py --game {game}` first.")
+        raise ValueError(f"Missing {manifest_path}; run `python tools/parity/setup-truth.py --game {game}` first.")
+    prior = proof(root, game) if game == "fh2" else None
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
 
-    unused_path = ROOT / "parity" / game / "known_unused.toml"
+    unused_path = root / "parity" / game / "known_unused.toml"
     known_unused = tomllib.loads(unused_path.read_text(encoding="utf-8")) if unused_path.is_file() else {}
 
-    bindings_path = ROOT / "parity" / game / "parser_bindings.toml"
+    bindings_path = root / "parity" / game / "parser_bindings.toml"
     bindings_cfg = tomllib.loads(bindings_path.read_text(encoding="utf-8")) if bindings_path.is_file() else {}
 
     report = audit_from_inputs(
@@ -1139,12 +1158,23 @@ def audit_game(game: str) -> dict[str, Any]:
         known_unused=known_unused,
         bindings_cfg=bindings_cfg,
         engine_roots=cfg.get("engine_code_roots", ["apps/carview", f"games/{game}", "libs"]),
-        base_root=ROOT,
+        base_root=root,
     )
 
-    out_dir = ROOT / "parity" / game
-    out_dir.mkdir(parents=True, exist_ok=True)
-    (out_dir / "coverage.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    if prior:
+        if prior != proof(root, game):
+            raise ValueError("Inputs changed during coverage audit")
+        report["coverage_inputs"] = prior
+    return report
+
+
+def audit_game(game: str, output: Path | None = None) -> dict[str, Any]:
+    report = measure_game(game)
+    from coverage_inputs import atomic_json
+
+    output = output or ROOT / "parity" / game / "coverage.json"
+    output.parent.mkdir(parents=True, exist_ok=True)
+    atomic_json(output, report)
     return report
 
 
@@ -1385,12 +1415,16 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="SPVA Pillar 1 coverage & ignored-data auditor.")
     parser.add_argument("--self-test", action="store_true", help="Run comment-stripping, reachability & SQL/XML self-tests")
     parser.add_argument("--game", default="fh1")
+    parser.add_argument("--out", type=Path, help="Write an isolated report instead of updating tracked coverage")
     args = parser.parse_args()
 
     if args.self_test:
         sys.exit(run_self_test())
 
-    r = audit_game(args.game)
+    try:
+        r = audit_game(args.game, args.out)
+    except (ValueError, OSError, KeyError, RuntimeError) as exc:
+        sys.exit(f"Coverage unavailable: {exc}")
     s = r["subscores"]
     print(f"=== SPVA Pillar 1 Coverage Audit ({args.game}) : {r['score_pct']:.2f}% ===")
     if r.get("staged_unwired_files"):

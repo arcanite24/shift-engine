@@ -38,6 +38,10 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[2]
 GAMES_TOML = ROOT / "parity" / "games.toml"
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import live_evidence as evidence
+from xpad_inputs import number, parse_json
+from re_build import export_dir
 
 _HEX_ADDR_RE = re.compile(r"^0x[0-9a-fA-F]{8}$")
 _FINDING_ADDR_RE = re.compile(r"(?:sub_|0x)(82[0-9a-fA-F]{6})\b")
@@ -61,7 +65,8 @@ def load_json_if(path: Path) -> dict[str, Any] | None:
     if not path.is_file():
         return None
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        doc = parse_json(path.read_bytes())
+        return doc if isinstance(doc, dict) else None
     except Exception:
         return None
 
@@ -199,7 +204,9 @@ def _collect_symbol_inventory(game: str, cfg: dict[str, Any], base_root: Path = 
     """Gather retail function inventory metadata from Ghidra + oracle repo findings."""
     code_dir = base_root / ".local" / "truth" / game / "code"
     decomp_files: list[Path] = []
-    for cand_dir in (code_dir / "decomp", code_dir / "base" / "decomp", code_dir / "tu4" / "decomp"):
+    programs = ("tu2",) if game == "fh2" else ("base", "tu4") if game == "fh1" else ()
+    roots = {program: export_dir(code_dir, program) for program in programs} or {"legacy": code_dir}
+    for cand_dir in {base / "decomp" for base in roots.values()}:
         if cand_dir.is_dir():
             decomp_files.extend(cand_dir.rglob("*.c"))
 
@@ -208,16 +215,10 @@ def _collect_symbol_inventory(game: str, cfg: dict[str, Any], base_root: Path = 
     symbol_addrs_base: set[str] = set()
     symbol_addrs_tu4: set[str] = set()
 
-    sym_sources = [
-        ("base", code_dir / "base" / "symbols.json"),
-        ("tu4", code_dir / "tu4" / "symbols.json"),
-        ("legacy", code_dir / "symbols.json"),
-    ]
+    sym_sources = [(program, base / "symbols.json") for program, base in roots.items()]
     seen_sym_files = 0
     for tag, sp in sym_sources:
         if not sp.is_file():
-            continue
-        if tag == "legacy" and seen_sym_files > 0:
             continue
         try:
             sj = json.loads(sp.read_text(encoding="utf-8"))
@@ -477,11 +478,28 @@ def compute_code_trace(game: str, cfg: dict[str, Any], base_root: Path = ROOT) -
     }
 
 
-def evaluate_pillar_gate(pillar_key: str, pillar: dict[str, Any], gates: dict[str, Any]) -> tuple[bool | None, str]:
+def evaluate_pillar_gate(pillar_key: str, pillar: dict[str, Any], gates: dict[str, Any], *, strict=False) -> tuple[bool | None, str]:
     """Evaluate `[gates]` from parity/games.toml for one pillar. Returns `(gate_passed, detail)`."""
     if pillar.get("status") != "measured" or pillar.get("score_pct") is None:
         return None, "pending_oracle"
 
+    if strict:
+        required = {
+            "p3_physics_gameplay": ("physics_score_pct", "gameplay_score_pct"),
+            "p4_visual_render": ("mean_ms_ssim", "mean_delta_e00", "mean_p05_tile_ms_ssim"),
+            "p5_ui_ux": ("mean_ssim", "min_ssim", "median_anchor_px"),
+            "p6_audio_mix": ("max_lufs_delta_db", "min_envelope_corr", "max_oct_band_delta_db",
+                             "max_centroid_rel_err_pct"),
+        }
+        fields = ("score_pct",) + required.get(pillar_key, ())
+        for key in fields:
+            maximum = 1 if "ssim" in key or "corr" in key else 100 if "score_pct" in key else 1e100
+            if not number(pillar.get(key)) or not 0 <= pillar[key] <= maximum:
+                return False, f"missing or invalid {key}"
+        if pillar_key in ("p4_visual_render", "p5_ui_ux", "p6_audio_mix") and pillar.get("passed") is not True:
+            return False, "missing or failed measurement"
+        if pillar_key == "p5_ui_ux" and pillar.get("anchor_measured") is not True:
+            return False, "UI anchors not measured"
     score = float(pillar["score_pct"])
     if pillar_key == "p1_coverage":
         req = float(gates.get("p1_coverage", 100.0))
@@ -572,47 +590,12 @@ def evaluate_pillar_gate(pillar_key: str, pillar: dict[str, Any], gates: dict[st
 
 
 def _load_strict_parity_floors() -> dict[str, float]:
-    floors = {
-        "min_mean_ms_ssim": 0.75,
-        "max_mean_delta_e00": 10.0,
-        "max_lufs_delta_db": 3.0,
-        "min_audio_envelope_corr": 0.70,
-        "max_audio_octave_delta_db": 6.0,
-    }
-    gp = ROOT / "config" / "parity-guardrails.json"
-    if gp.is_file():
-        try:
-            doc = json.loads(gp.read_text(encoding="utf-8"))
-            raw = doc.get("strict_parity_floors") or {}
-            if isinstance(raw, dict):
-                for k in list(floors.keys()):
-                    if k in raw:
-                        floors[k] = float(raw[k])
-        except Exception:
-            pass
-    return floors
+    return evidence.strict_floors(ROOT / "config/parity-guardrails.json")
 
 
 def _slice_strict_passed(s: dict[str, Any], floors: dict[str, float]) -> bool:
-    """Re-verify each live slice against non-negotiable 1:1 strict floors (Q018)."""
-    if s.get("hard_fails"):
-        return False
-    ms = s.get("mean_ms_ssim")
-    de = s.get("mean_delta_e00")
-    lufs = s.get("audio_lufs_delta_db")
-    env = s.get("audio_envelope_corr")
-    oct_d = s.get("audio_max_oct_band_delta_db")
-    if ms is None or float(ms) < floors["min_mean_ms_ssim"]:
-        return False
-    if de is None or float(de) > floors["max_mean_delta_e00"]:
-        return False
-    if lufs is not None and float(lufs) > floors["max_lufs_delta_db"]:
-        return False
-    if env is not None and float(env) < floors["min_audio_envelope_corr"]:
-        return False
-    if oct_d is not None and float(oct_d) > floors["max_audio_octave_delta_db"]:
-        return False
-    return True
+    """A recorded success alone cannot substitute for all five raw gate measurements."""
+    return evidence.metrics_pass(s, floors)
 
 
 def evaluate_tiers(
@@ -626,15 +609,16 @@ def evaluate_tiers(
     audio_raw: dict[str, Any] | None,
     ui_raw: dict[str, Any] | None,
     live_slices: dict[str, Any] | None = None,
+    live_args: argparse.Namespace | None = None,
 ) -> dict[str, Any]:
     """Lexicographic Tier-0 / Tier-1 / Tier-2 gating preventing vanity scores on unplayable builds."""
     tier0_reasons: list[str] = []
     tier1_reasons: list[str] = []
 
     # Tier 0 — Boot & Playability
-    if not ftue_smoke or not bool(ftue_smoke.get("boot_flow_passed", False)):
+    if not ftue_smoke or ftue_smoke.get("boot_flow_passed") is not True:
         tier0_reasons.append("boot_flow_unverified_or_failed (no Splash->Title->Loading->Playable smoke)")
-    if ftue_smoke and int(ftue_smoke.get("crashes", 0)) > 0:
+    if ftue_smoke and (type(ftue_smoke.get("crashes")) is not int or ftue_smoke["crashes"] != 0):
         tier0_reasons.append(f"live_smoke_crashes={ftue_smoke.get('crashes')}")
     p1 = pillars.get("p1_coverage", {})
     unwired_files = p1.get("staged_unwired_files") or []
@@ -649,7 +633,15 @@ def evaluate_tiers(
     max_world_flip = float(tiers_cfg.get("tier1_max_world_flip_pct", 0.30))
     if not flicker:
         tier1_reasons.append("flicker_parity_missing (no 60f temporal burst check)")
-    elif not bool(flicker.get("passed", False)):
+    elif flicker.get("passed") is not True or (game == "fh2" and (
+        flicker.get("schema") != "shift-engine.flicker-parity.v1"
+        or not number(flicker.get("car_roi_flip_rate_pct"))
+        or not 0 <= flicker["car_roi_flip_rate_pct"] <= max_car_flip
+        or not number(flicker.get("world_roi_flip_rate_pct"))
+        or not 0 <= flicker["world_roi_flip_rate_pct"] <= max_world_flip
+        or flicker.get("lod_pop_spikes") != 0
+        or not number(flicker.get("frame_count")) or flicker["frame_count"] < 60
+    )):
         tier1_reasons.append(
             f"flicker_failed (car_flip={flicker.get('car_roi_flip_rate_pct')}%<={max_car_flip}%, "
             f"world_flip={flicker.get('world_roi_flip_rate_pct')}%<={max_world_flip}%, "
@@ -660,10 +652,14 @@ def evaluate_tiers(
     if not asset_audit:
         tier1_reasons.append("asset_audit_missing (no multi-car integrity sweep)")
     else:
-        swept = int(asset_audit.get("cars_swept", asset_audit.get("cars_audited", 0)))
+        swept = asset_audit.get("cars_swept", asset_audit.get("cars_audited", 0))
+        if type(swept) is not int:
+            swept = 0
         if swept < min_cars:
             tier1_reasons.append(f"cars_swept={swept}<{min_cars}")
-        if not bool(asset_audit.get("passed", False)):
+        if asset_audit.get("passed") is not True or (
+            game == "fh2" and asset_audit.get("schema") != "shift-engine.asset-audit-sweep.v1"
+        ):
             tier1_reasons.append(
                 f"asset_audit_failed (overlaps={asset_audit.get('car_upgrade_part_overlap_count')}, "
                 f"fallback_tex={asset_audit.get('car_fallback_texture_count')}, "
@@ -676,7 +672,7 @@ def evaluate_tiers(
             tier1_reasons.append("audio_not_live_sdl_tap (offline-only audio bypass)")
 
     if bool(tiers_cfg.get("tier1_require_real_ui4_tree", True)):
-        if ui_raw and bool(ui_raw.get("synthetic_ui_anchors", False)):
+        if (game == "fh2" and not ui_raw) or (ui_raw and bool(ui_raw.get("synthetic_ui_anchors", False))):
             tier1_reasons.append("ui_uses_synthetic_anchors")
 
     tier1_passed = len(tier1_reasons) == 0
@@ -685,7 +681,17 @@ def evaluate_tiers(
     tier1_cap = float(tiers_cfg.get("tier1_cap_pct", 40.0))
     live_slice_pass_rate: float | None = None
     live_slice_smoke_pass_rate: float | None = None
-    if isinstance(live_slices, dict) and isinstance(live_slices.get("slices"), dict) and len(live_slices["slices"]) > 0:
+    live_check = None
+    if game == "fh2":
+        if live_args is None:
+            parser = argparse.ArgumentParser(add_help=False)
+            evidence.add_paths(parser)
+            live_args = parser.parse_args([])
+        live_check = evidence.validate_live(live_slices, live_args)
+        live_slice_pass_rate = live_check["pass_rate_pct"]
+        live_slice_smoke_pass_rate = live_check["smoke_pass_rate_pct"]
+        effective_behavioral = 0.5 * raw_archival_pct + 0.5 * live_slice_pass_rate
+    elif isinstance(live_slices, dict) and isinstance(live_slices.get("slices"), dict) and len(live_slices["slices"]) > 0:
         floors = _load_strict_parity_floors()
         s_map = live_slices["slices"]
         n_total = len(s_map)
@@ -708,12 +714,16 @@ def evaluate_tiers(
     elif not tier1_passed:
         verdict = "BROKEN_STABILITY"
         headline_pct = min(effective_behavioral, tier1_cap)
+    elif live_check is not None and not live_check["valid"]:
+        verdict = "SMOKE_ONLY (PARITY FAIL — GAPS OPEN)"
+        headline_pct = effective_behavioral
     else:
         verdict = "TIER2_ELIGIBLE"
         headline_pct = effective_behavioral
 
     return {
         "verdict": verdict,
+        "live_check": live_check,
         "headline_pct": round(headline_pct, 2),
         "raw_archival_pct": round(raw_archival_pct, 2),
         "live_slice_pass_rate_pct": round(live_slice_pass_rate, 2) if live_slice_pass_rate is not None else None,
@@ -1009,8 +1019,9 @@ def run_self_test() -> int:
         80.0,
         tiers_cfg,
         ftue_smoke={"boot_flow_passed": True, "crashes": 0},
-        flicker={"passed": True},
-        asset_audit={"passed": True, "cars_swept": 32},
+        flicker={"passed": True, "schema": "shift-engine.flicker-parity.v1", "car_roi_flip_rate_pct": 0.04,
+                 "world_roi_flip_rate_pct": 0.1, "frame_count": 60, "lod_pop_spikes": 0},
+        asset_audit={"passed": True, "schema": "shift-engine.asset-audit-sweep.v1", "cars_swept": 32},
         audio_raw={"capture_source": "live_sdl_tap"},
         ui_raw={"synthetic_ui_anchors": False},
         live_slices={"slices_total": 1, "slices_passed": 0, "pass_rate_pct": 0.0},
@@ -1044,7 +1055,7 @@ def run_self_test() -> int:
         tiers_cfg,
         ftue_smoke={"boot_flow_passed": True, "crashes": 0},
         flicker={"passed": False, "car_roi_flip_rate_pct": 12.5},
-        asset_audit={"passed": True, "cars_swept": 24},
+        asset_audit={"passed": True, "schema": "shift-engine.asset-audit-sweep.v1", "cars_swept": 24},
         audio_raw={"capture_source": "live_sdl_tap"},
         ui_raw={"synthetic_ui_anchors": False},
     )
@@ -1056,12 +1067,13 @@ def run_self_test() -> int:
         92.5,
         tiers_cfg,
         ftue_smoke={"boot_flow_passed": True, "crashes": 0},
-        flicker={"passed": True, "car_roi_flip_rate_pct": 0.04},
-        asset_audit={"passed": True, "cars_swept": 24},
+        flicker={"passed": True, "schema": "shift-engine.flicker-parity.v1", "car_roi_flip_rate_pct": 0.04,
+                 "world_roi_flip_rate_pct": 0.1, "frame_count": 60, "lod_pop_spikes": 0},
+        asset_audit={"passed": True, "schema": "shift-engine.asset-audit-sweep.v1", "cars_swept": 24},
         audio_raw={"capture_source": "live_sdl_tap"},
         ui_raw={"synthetic_ui_anchors": False},
     )
-    assert t_ok["verdict"] == "TIER2_ELIGIBLE" and t_ok["headline_pct"] == 92.5, t_ok
+    assert t_ok["verdict"].startswith("SMOKE_ONLY") and t_ok["headline_pct"] == 46.25, t_ok
 
     print("scorecard self-test: PASSED")
     return 0
@@ -1073,6 +1085,8 @@ def main() -> None:
     parser.add_argument("--game", default="fh1")
     parser.add_argument("--refresh-p1", action="store_true", help="Re-run audit-coverage.py first")
     parser.add_argument("--check-gates", action="store_true", help="Exit non-zero if any measured pillar fails its [gates] threshold")
+    parser.add_argument("--out-dir", type=Path, help="Write scorecard.json and index.html here without changing tracked reports")
+    evidence.add_paths(parser)
     args = parser.parse_args()
 
     if args.self_test:
@@ -1088,6 +1102,10 @@ def main() -> None:
 
     pdir = ROOT / "parity" / args.game
     p1 = load_json_if(pdir / "coverage.json")
+    if args.game == "fh2":
+        from coverage_inputs import validate_report
+        if not validate_report(ROOT, args.game, p1 or {}):
+            p1 = None
     p2 = compute_code_trace(args.game, cfg)
     inv_den = max(1, int(p2.get("ghidra_named_funcs") or p2.get("inventory_denominator") or 1))
     p2["inventory_coverage_pct"] = round(100.0 * float(p2.get("verified", 0)) / float(inv_den), 2)
@@ -1142,6 +1160,9 @@ def main() -> None:
     def wrap(d: dict[str, Any] | None) -> dict[str, Any]:
         if not d:
             return {"status": "pending_oracle", "score_pct": None}
+        if args.game == "fh2" and (d.get("game") != args.game or d.get("status") != "measured"
+                                    or not number(d.get("score_pct")) or not 0 <= d["score_pct"] <= 100):
+            return {"status": "invalid_evidence", "score_pct": None}
         return {
             "status": d.get("status", "measured"),
             "score_pct": d.get("score_pct", 0.0),
@@ -1168,7 +1189,9 @@ def main() -> None:
 
     for k, w in weights.items():
         p = pillars[k]
-        gp, gdetail = evaluate_pillar_gate(k, p, gates)
+        gp, gdetail = evaluate_pillar_gate(k, p, gates, strict=args.game == "fh2")
+        if args.game == "fh2" and gp is None:
+            failed_gates.append(f"{k} (missing or invalid evidence)")
         p["gate_passed"] = gp
         p["gate_detail"] = gdetail
         sc = p.get("score_pct")
@@ -1190,14 +1213,22 @@ def main() -> None:
     live_slices = load_json_if(pdir / "live_slices.json")
     tiers_cfg = reg.get("tiers", {})
     tier_info = evaluate_tiers(
-        args.game, pillars, behavioral_pct, tiers_cfg, ftue_smoke, flicker, asset_audit, p6, p5, live_slices=live_slices
+        args.game, pillars, behavioral_pct, tiers_cfg, ftue_smoke, flicker, asset_audit, p6, p5, live_slices=live_slices,
+        live_args=args
     )
+    live_ok = True
+    if args.game == "fh2":
+        live_slices = tier_info.pop("live_check")
+        live_ok = live_slices["valid"] and len(measured_gate_results) == len(pillars)
+        failed_gates.extend(live_slices["errors"])
+    elif live_slices:
+        live_ok = tier_info["live_slice_pass_rate_pct"] == 100.0
     overall_gates_passed = (
         bool(measured_gate_results)
         and all(measured_gate_results)
         and tier_info["tier0_passed"]
         and tier_info["tier1_passed"]
-        and (live_slices is None or float(live_slices.get("pass_rate_pct", 0.0)) >= 100.0)
+        and live_ok
     )
     if not tier_info["tier0_passed"]:
         failed_gates.append("tier0 (" + "; ".join(tier_info["tier0_reasons"]) + ")")
@@ -1227,10 +1258,10 @@ def main() -> None:
         "pillars": pillars,
     }
 
-    pdir.mkdir(parents=True, exist_ok=True)
-    out_json = pdir / "scorecard.json"
+    (args.out_dir or pdir).mkdir(parents=True, exist_ok=True)
+    out_json = (args.out_dir or pdir) / "scorecard.json"
     out_json.write_text(json.dumps(scorecard, indent=2) + "\n", encoding="utf-8")
-    out_html = ROOT / ".local" / "truth" / args.game / "reports" / "latest" / "index.html"
+    out_html = (args.out_dir or ROOT / ".local" / "truth" / args.game / "reports" / "latest") / "index.html"
     render_html(scorecard, out_html)
 
     print(f"=== SPVA Scorecard v2 ({args.game}) ===")

@@ -4,7 +4,11 @@ Deterministic, source-of-truth parity verification for porting retail Xbox 360 t
 
 All copyrighted retail assets, Ghidra databases, decompiled C++ pseudocode, and golden oracle captures live strictly inside gitignored `.local/truth/<game>/`.
 
-## Quick Start
+## FH2 TU2
+
+Choose work from the [FH2 handoff](../../docs/FH2.md). For diagnostics use the [tool reference](../re/FH2_WORKFLOW.md), [mounted media checks](../re/MOUNTED_EVIDENCE.md) and [live evidence rules](LIVE_EVIDENCE.md). On a populated local vault run `python -B tools/re/fh2_evidence.py --field ResetIfFellThisLow`. Use `tu2` for FH2. A historical `base` folder can contain TU2. Rebuild `shift-re-tool` before relying on its explicit `--tu` and `--expect-layer` options.
+
+## FH1 quick start
 
 ```powershell
 # 1. Build local archival truth vault + manifest.json (disc + TU + DLCs + decoded strings)
@@ -14,6 +18,13 @@ python tools/parity/setup-truth.py --game fh1
 python tools/parity/export-decomp.py --game fh1 --mode named
 # Or launch live Ghidra MCP (stdio):
 python tools/parity/ghidra-mcp.py --game fh1
+
+# 2b. Zword alternative backend (fast Rust decompiler + native MCP, side-by-side comparison with Ghidra)
+python tools/parity/zword-workspace.py --game fh1 --program both
+python tools/parity/zword-workspace.py --game fh2 --program tu2
+python tools/parity/zword-mcp.py --game fh1
+python tools/parity/export-decomp.py --game fh1 --program tu4 --backend zword --mode named
+python tools/parity/compare-decomp.py --game fh1 --program tu4 --sample 15
 
 # 3. Pillar 1 — Automated coverage & ignored-data audit
 python tools/parity/audit-coverage.py --game fh1

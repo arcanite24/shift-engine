@@ -239,6 +239,19 @@ class VirtualFileSystem {
   bool read_file_range(std::string_view vpath, uint64_t offset, size_t length, std::vector<uint8_t>& out,
                        std::string* error = nullptr) const;
   std::optional<MountOrigin> resolve_origin(std::string_view vpath) const;
+  // Inspection only. Preserve lookup order, including shadowed mounts for this exact key.
+  std::vector<MountOrigin> resolve_candidates(std::string_view vpath) const {
+    const std::string key = normalize_vpath(vpath);
+    std::vector<MountOrigin> result;
+    if (key.empty()) return result;
+    std::shared_lock lock(mutex_);
+    std::string rel;
+    for (const auto& m : mounts_) {
+      if (strip_prefix(key, m.prefix, rel) && m.source->exists(rel))
+        result.push_back({m.priority.layer, m.priority.sub_priority, m.source->describe(), rel});
+    }
+    return result;
+  }
   std::optional<std::filesystem::path> resolve_host_path(std::string_view vpath) const;
 
   // Reads a member inside a ZIP/LZX archive located at `archive_vpath` (works
@@ -297,6 +310,11 @@ class StreamingZipArchive {
   bool is_open() const { return vfs_ != nullptr && !entries_.empty(); }
   size_t member_count() const { return entries_.size(); }
   bool has_member(std::string_view member_name) const;
+  std::optional<Entry> member_info(std::string_view member_name) const {
+    const auto it = entries_.find(normalize_vpath(member_name));
+    if (it == entries_.end()) return std::nullopt;
+    return it->second;
+  }
   bool read_member(std::string_view member_name, std::vector<uint8_t>& out, std::string* error = nullptr) const;
   std::vector<std::string> list_members() const;
   std::vector<std::string> list_members_with_suffix(std::string_view suffix) const;

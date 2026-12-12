@@ -12,6 +12,7 @@
 #include "fh1data/archive.h"
 #include "fh1data/inflate.h"
 #include "fh1data/xmem.h"
+#include "shift/vfs/range_read_probe.h"
 
 namespace shift::vfs {
 namespace fs = std::filesystem;
@@ -941,9 +942,8 @@ bool VirtualFileSystem::read_file_range(std::string_view vpath, uint64_t offset,
   std::shared_lock<std::shared_mutex> lock(mutex_);
   std::string rel;
   for (const auto& m : mounts_) {
-    if (strip_prefix(key, m.prefix, rel) && m.source->exists(rel)) {
-      return m.source->read_file_range(rel, offset, length, out, error);
-    }
+    if (strip_prefix(key, m.prefix, rel) && m.source->exists(rel))
+      return RangeReadProbe::read(*m.source, rel, offset, length, out, error);
   }
   if (error) *error = "file not found in VFS: " + key;
   return false;

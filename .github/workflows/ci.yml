@@ -36,6 +36,11 @@ jobs:
         run: python3 tools/android-apk.py --validate-only
       - name: Self-test benchmark runner
         run: python3 tools/benchmark.py --self-test
+      - name: Validate replay evidence and inventory with synthetic inputs
+        run: |
+          python3 -B -m unittest discover -s tools/parity
+          python3 -B -m unittest discover -s tools/race
+          python3 -B tools/parity/audit-coverage.py --self-test
       - name: Build docs site and verify internal links
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -91,6 +96,8 @@ jobs:
         run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
       - name: Build
         run: cmake --build build -j "$(nproc)"
+      - name: Exercise asset resolution and code lookup with synthetic inputs
+        run: python3 -B -m unittest discover -s tools/re
       - name: Run unit tests
         run: ctest --test-dir build -LE corpus --output-on-failure -j "$(nproc)"
 

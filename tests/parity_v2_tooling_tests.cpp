@@ -241,11 +241,20 @@ void test_oracle_pad_bridge_and_live_telemetry() {
   pad.feed_state(s1, evs);
   bool saw_a_down = false;
   bool saw_start_down = false;
+  bool saw_triggers = false;
+  bool saw_right_trigger = false;
   for (const auto& e : evs) {
     if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && e.gbutton.button == SDL_GAMEPAD_BUTTON_SOUTH) saw_a_down = true;
     if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && e.gbutton.button == SDL_GAMEPAD_BUTTON_START) saw_start_down = true;
+    if (e.type == SDL_EVENT_GAMEPAD_AXIS_MOTION && e.gaxis.axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER &&
+        e.gaxis.value == 8224)
+      saw_triggers = true;
+    if (e.type == SDL_EVENT_GAMEPAD_AXIS_MOTION && e.gaxis.axis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER &&
+        e.gaxis.value == 32767)
+      saw_right_trigger = true;
   }
   EXPECT(saw_a_down && saw_start_down);
+  EXPECT(saw_triggers && saw_right_trigger);
 
   carview::MultiGameControlActions act{};
   pad.apply_continuous(12.0, 1, act);
@@ -282,14 +291,23 @@ void test_oracle_pad_bridge_and_live_telemetry() {
     w.write_sample({1.25,  75u,    "hud",  false, "LAM_Huracan_15", 1.0,  2.0, 3.0,
                     112.5, 6400.0, 3,      true,  "Horizon Pulse",  0.25, 0.5, 0.0,
                     -0.25, 1.0,    6400.0, 280.0});
+    w.write_sample({});
   }
   std::ifstream ifs(tmp_jsonl);
   std::string line;
   EXPECT(static_cast<bool>(std::getline(ifs, line)));
   EXPECT(line.find("\"car\":\"LAM_Huracan_15\"") != std::string::npos);
+  EXPECT(line.starts_with("{\"qpc_ns\":"));
+  EXPECT(line.find("\"sample_seq\":0,") != std::string::npos);
+  const auto timestamp = std::stoll(line.substr(10));
+  EXPECT(timestamp > 0);
   EXPECT(line.find("\"xma_engine\":true") != std::string::npos);
   EXPECT(line.find("\"yaw_rad\":0.25,\"gas\":0.5,\"brake\":0,\"steer\":-0.25") != std::string::npos);
   EXPECT(line.find("\"clutch\":1,\"clutch_output_rpm\":6400,\"engine_torque_nm\":280") != std::string::npos);
+  EXPECT(static_cast<bool>(std::getline(ifs, line)));
+  EXPECT(line.find("\"sample_seq\":1,") != std::string::npos);
+  EXPECT(std::stoll(line.substr(10)) >= timestamp);
+  ifs.close();
   std::error_code ec;
   std::filesystem::remove(tmp_jsonl, ec);
 }
