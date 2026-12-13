@@ -32,6 +32,10 @@ StreamDemandTarget WorldDemandPlanner::evaluate(double x, double z, double vel_x
   out.focus_z = z;
   out.lead_x = x;
   out.lead_z = z;
+  out.gather_x = x;
+  out.gather_z = z;
+  out.col_gather_x = x;
+  out.col_gather_z = z;
   const double speed = std::hypot(vel_x, vel_z);
   out.speed_mps = std::isfinite(speed) ? speed : 0.0;
 
@@ -52,10 +56,22 @@ StreamDemandTarget WorldDemandPlanner::evaluate(double x, double z, double vel_x
   }
 
   if (out.speed_mps > 5.0) {
-    // Clamp predictive lead strictly within safe PVS coverage margin + tier horizon.
+    const double dir_x = vel_x / out.speed_mps;
+    const double dir_z = vel_z / out.speed_mps;
+    // Full predictive horizon for prefetch/deadline scoring.
     const double lead_m = std::clamp(out.speed_mps * policy_.prefetch_lead_s, 0.0, policy_.prefetch_max_lead_m);
-    out.lead_x += (vel_x / out.speed_mps) * lead_m;
-    out.lead_z += (vel_z / out.speed_mps) * lead_m;
+    out.lead_x += dir_x * lead_m;
+    out.lead_z += dir_z * lead_m;
+    // Snapshot gather centers stay strictly below recenter triggers so committing stream_focus_
+    // never re-triggers an immediate recenter on the next frame and keeps PVS LOD00 centered near the car.
+    const double max_vis_lead = std::max(0.0, policy_.visual_recenter_m * 0.70);
+    const double vis_lead = std::min(lead_m, max_vis_lead);
+    out.gather_x += dir_x * vis_lead;
+    out.gather_z += dir_z * vis_lead;
+    const double max_col_lead = std::max(0.0, policy_.collision_recenter_m * 0.60);
+    const double col_lead = std::clamp(out.speed_mps * 0.6, 0.0, max_col_lead);
+    out.col_gather_x += dir_x * col_lead;
+    out.col_gather_z += dir_z * col_lead;
     out.deadline_s = compute_deadline_s(policy_.visual_recenter_m, out.speed_mps, p99_prep_s, publication_margin_s);
   }
   return out;

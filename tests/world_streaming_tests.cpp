@@ -58,11 +58,21 @@ void test_demand_planner_lead_teleport_and_rewind() {
   CHECK(std::fabs(s0.lead_x - 100.0) < 1e-6);
   CHECK(std::fabs(s0.lead_z - 200.0) < 1e-6);
 
-  // Highway speed (60 m/s = 216 km/h) leads ahead in velocity direction within cap.
+  // Highway speed (60 m/s = 216 km/h) leads ahead in velocity direction within cap,
+  // while snapshot gather centers stay strictly below recenter triggers to prevent thrash.
   const auto s1 = planner.evaluate(120.0, 200.0, 60.0, 0.0);
   CHECK(!s1.is_teleport);
   CHECK(s1.lead_x > 120.0 && s1.lead_x <= 120.0 + policy.prefetch_max_lead_m + 1e-6);
   CHECK(std::fabs(s1.lead_z - 200.0) < 1e-6);
+  CHECK(s1.gather_x > 120.0 && (s1.gather_x - 120.0) < policy.visual_recenter_m);
+  CHECK(std::fabs(s1.gather_z - 200.0) < 1e-6);
+  CHECK(s1.col_gather_x > 120.0 && (s1.col_gather_x - 120.0) < policy.collision_recenter_m);
+  CHECK(std::fabs(s1.col_gather_z - 200.0) < 1e-6);
+
+  // Supercar speed (110 m/s = 396 km/h) still keeps gather centers strictly below recenter triggers.
+  const auto s_fast = planner.evaluate(130.0, 200.0, 110.0, 0.0);
+  CHECK((s_fast.gather_x - 130.0) < policy.visual_recenter_m);
+  CHECK((s_fast.col_gather_x - 130.0) < policy.collision_recenter_m);
 
   // Rewind corridor retains recent driven points.
   const auto s2 = planner.evaluate(160.0, 200.0, 60.0, 0.0);

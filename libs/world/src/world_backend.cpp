@@ -2580,7 +2580,7 @@ bool OpenWorldBackend::stream_visual_batches_into(
         (void)emit_rmb(rmb_members_[i], nullptr, true, true);
       }
     }
-    if (out_batches.empty() && !scenery_ref.empty()) {
+    if (out_batches.empty() && (!out_batch_groups || out_batch_groups->empty()) && !scenery_ref.empty()) {
       WorldVisualBatch road_b{}, terrain_b{};
       road_b.aabb_min = terrain_b.aabb_min = {1e30f, 1e30f, 1e30f};
       road_b.aabb_max = terrain_b.aabb_max = {-1e30f, -1e30f, -1e30f};

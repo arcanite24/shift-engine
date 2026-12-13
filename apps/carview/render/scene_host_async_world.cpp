@@ -281,18 +281,12 @@ bool SceneHost::request_async_world_stream(world::IWorldBackend* backend, double
   bool launched = false;
   // Priority-0: independent local collision window (never gated on visuals or textures).
   if (!async_world_->collision_in_flight && backend->needs_collision_recenter(focus_x, focus_z)) {
-    double col_x = focus_x;
-    double col_z = focus_z;
-    if (demand.speed_mps > 5.0 && std::isfinite(demand.speed_mps)) {
-      const double col_lead = std::clamp(demand.speed_mps * 0.8, 0.0, 56.0);
-      col_x += (vel_x / demand.speed_mps) * col_lead;
-      col_z += (vel_z / demand.speed_mps) * col_lead;
-    }
     async_world_->collision_cancel->store(false, std::memory_order_release);
     const uint64_t col_gen = ++async_world_->active_collision_gen;
     const double col_radius = world::detect_streaming_policy().collision_radius_m;
-    async_world_->collision_future = std::async(std::launch::async, run_async_collision_gather, col_gen, backend,
-                                                async_world_->collision_cancel, col_x, col_z, col_radius);
+    async_world_->collision_future =
+        std::async(std::launch::async, run_async_collision_gather, col_gen, backend, async_world_->collision_cancel,
+                   demand.col_gather_x, demand.col_gather_z, col_radius);
     async_world_->collision_in_flight = true;
     launched = true;
   }
@@ -304,11 +298,11 @@ bool SceneHost::request_async_world_stream(world::IWorldBackend* backend, double
   const uint64_t req_gen = ++async_world_->active_request_gen;
   Showroom* primary = primary_.get();
   const bool arena_active = world_upload_scheduler::is_arena_active(primary);
-  auto sample = async_world_->trace.start(focus_x, focus_z, demand.lead_x, demand.lead_z, demand.speed_mps);
+  auto sample = async_world_->trace.start(focus_x, focus_z, demand.gather_x, demand.gather_z, demand.speed_mps);
   async_world_->future =
       std::async(std::launch::async, run_async_world_gather, req_gen, backend, primary, async_world_->render_cache,
-                 async_world_->live_draw_keys, arena_active, async_world_->cancel_flag, demand.lead_x, demand.lead_z,
-                 radius_m, std::move(sample));
+                 async_world_->live_draw_keys, arena_active, async_world_->cancel_flag, demand.gather_x,
+                 demand.gather_z, radius_m, std::move(sample));
   async_world_->in_flight = true;
   return true;
 }

@@ -24,6 +24,12 @@ struct StreamDemandTarget {
   double focus_z = 0.0;
   double lead_x = 0.0;
   double lead_z = 0.0;
+  // Safe snapshot gather centers: biased along velocity but bounded strictly below
+  // visual_recenter_m / collision_recenter_m so committing never re-triggers recenter thrash.
+  double gather_x = 0.0;
+  double gather_z = 0.0;
+  double col_gather_x = 0.0;
+  double col_gather_z = 0.0;
   double speed_mps = 0.0;
   bool is_teleport = false;
   double deadline_s = 0.0;
