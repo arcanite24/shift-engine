@@ -143,6 +143,7 @@ class MultiGameShell {
   void set_prerace_tab(int tab);
   bool garage_buy_mode() const { return garage_tab_ == 0; }
   void set_garage_buy_mode(bool buy_mode);
+  void set_garage_sort_by_pi(bool sort_by_pi) { garage_sort_by_pi_ = sort_by_pi; }
   int assist_cr_bonus_pct() const;
   int difficulty_credit_bonus_pct() const;
   std::vector<AssistSettingRow> difficulty_assist_rows() const;
@@ -318,6 +319,7 @@ class MultiGameShell {
   size_t main_cursor_ = 0;
   size_t event_cursor_ = 0;
   int garage_tab_ = 0;
+  bool garage_sort_by_pi_ = false;
   size_t garage_cursor_ = 0;
   std::vector<std::string> garage_makes_{"ALL"};
   size_t garage_make_idx_ = 0;

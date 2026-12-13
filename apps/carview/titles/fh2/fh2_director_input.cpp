@@ -725,15 +725,8 @@ namespace fh2ui {
 void prefetch_fh2_buy_car_thumbnails(GameSession& s) {
   const auto& sh = s.sys.game_shell;
   if (sh.active_screen() != ShellScreen::kGarage) return;
-  std::vector<size_t> vis = sh.visible_garage_indices();
+  const std::vector<size_t> vis = sh.visible_garage_indices();
   if (vis.empty()) return;
-  if (sh.garage_buy_mode()) {
-    std::stable_sort(vis.begin(), vis.end(), [&](size_t a, size_t b) {
-      const auto *ca = sh.catalog_car(a), *cb = sh.catalog_car(b);
-      const int pa = ca ? ca->current_pi : 999, pb = cb ? cb->current_pi : 999;
-      return (pa != pb) ? (pa < pb) : ((ca ? ca->make_name : "") < (cb ? cb->make_name : ""));
-    });
-  }
   const size_t cur = std::min(sh.garage_cursor(), vis.size() - 1u);
   for (size_t i = (cur > 2u) ? (cur - 2u) : 0u; i < std::min(vis.size(), cur + 6u); ++i)
     (void)s.ensure_shell_car_artwork(vis[i]);

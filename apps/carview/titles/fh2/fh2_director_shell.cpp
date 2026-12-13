@@ -127,7 +127,8 @@ void populate_fh2_grid_rows(const GameSession& s, const shift::games::fh2::Fh2Ch
   std::ranges::stable_sort(mctx.grid_rows, {}, &RaceHudRow::place);
 }
 
-void award_fh2_catalog_car(const GameSession& s, garage::Garage& g, int64_t car_id, int fallback_pi) {
+void award_fh2_catalog_car(const GameSession& s, garage::Garage& g, int64_t car_id, int fallback_pi,
+                           bool is_prize = true) {
   const auto& bands = shift::catalog::fh2_default_pi_class_bands();
   const auto* cc = s.catalog ? s.catalog->find_car(car_id) : nullptr;
   const int shown_pi = (cc && cc->performance_index >= 100) ? cc->performance_index : std::clamp(fallback_pi, 100, 999);
@@ -136,6 +137,9 @@ void award_fh2_catalog_car(const GameSession& s, garage::Garage& g, int64_t car_
                       : shift::catalog::class_id_for_shown_pi(shown_pi, bands);
   (void)garage::award_prize_car(g, car_id, shift::catalog::shown_pi_to_raw_pi(shown_pi, bands), cls, 0, {}, nullptr,
                                 true);
+  if (!is_prize) {
+    if (auto* nc = g.find(g.selected)) nc->is_prize = false;
+  }
 }
 
 }  // namespace
@@ -556,7 +560,7 @@ void Fh2SessionDirector::handle_shell_result(GameSession& s, const ShellStepResu
       if (owned != player_garage.cars.end() && owned->id > 0)
         player_garage.selected = owned->id;
       else
-        award_fh2_catalog_car(s, player_garage, cid, s.sys.game_shell.active_car_pi());
+        award_fh2_catalog_car(s, player_garage, cid, s.sys.game_shell.active_car_pi(), /*is_prize=*/false);
     }
   }
   if (!sres.starter_car_media.empty()) {

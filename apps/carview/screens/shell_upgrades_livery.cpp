@@ -312,6 +312,12 @@ std::vector<size_t> MultiGameShell::visible_garage_indices() const {
   for (size_t i = 0; i < cars_.size(); ++i) {
     if (matches_make(cars_[i])) out.push_back(i);
   }
+  if (garage_tab_ == 0 && garage_sort_by_pi_) {
+    std::stable_sort(out.begin(), out.end(), [&](size_t a, size_t b) {
+      if (cars_[a].current_pi != cars_[b].current_pi) return cars_[a].current_pi < cars_[b].current_pi;
+      return cars_[a].make_name < cars_[b].make_name;
+    });
+  }
   return out;
 }
 

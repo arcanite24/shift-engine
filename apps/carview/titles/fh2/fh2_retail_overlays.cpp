@@ -455,6 +455,7 @@ void handle_fh2_pause_4tab_nav(GameSession& s, int nav_input) {
     s.sys.ui4_host.set_screen(MultiGameUiScreen::kMapOrSeason);
     s.title->on_toggle_map_opened(s);
   } else if ((tab == 0 && cur == 2) || (tab == 2 && (cur == 0 || cur == 1))) {
+    sh.set_garage_sort_by_pi(true);
     sh.set_garage_buy_mode(!(tab == 2 && cur == 1));
     sh.set_garage_cursor(0);
     sh.open(ShellScreen::kGarage);
@@ -697,17 +698,8 @@ bool draw_car_select_scene_common(const MultiGameShell& shell, const Fh2RetailMe
 bool draw_fh2_retail_buy_car_scene(const MultiGameShell& shell, const Fh2RetailMenuContext& ctx, float fw, float fh,
                                    ui::List& out_ui) {
   const bool buy_mode = shell.garage_buy_mode();
-  std::vector<size_t> vis = shell.visible_garage_indices();
+  const std::vector<size_t> vis = shell.visible_garage_indices();
   if (vis.empty()) return false;
-  if (buy_mode) {
-    std::stable_sort(vis.begin(), vis.end(), [&](size_t a, size_t b) {
-      const auto* ca = shell.catalog_car(a);
-      const auto* cb = shell.catalog_car(b);
-      const int pa = ca ? ca->current_pi : 999, pb = cb ? cb->current_pi : 999;
-      if (pa != pb) return pa < pb;
-      return (ca ? ca->make_name : "") < (cb ? cb->make_name : "");
-    });
-  }
   const size_t cursor = std::min(shell.garage_cursor(), vis.size() - 1u);
   const std::string title = buy_mode ? "BUY CAR" : "MY CARS";
   const std::vector<std::pair<std::string, std::string>> prompts = {
