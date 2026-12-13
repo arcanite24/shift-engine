@@ -530,6 +530,45 @@ void test_high_fps_camera_interpolation() {
   }
 }
 
+void test_rewind_sidecar_race_clocks() {
+  carview::WaveDRewindSidecarRing ring;
+  for (int i = 0; i <= 20; ++i) {
+    carview::WaveDRewindSidecarEntry se{};
+    se.sim_time_s = double(i);
+    se.ui_race_clock_s = double(i);
+    se.ui_crossed_start_line = (i >= 5);
+    se.ui_lap_clock_s = se.ui_crossed_start_line ? double(i - 5) : 0.0;
+    ring.record(se.sim_time_s, se);
+  }
+  carview::WaveDRewindSidecarEntry pre{};
+  pre.sim_time_s = 20.5;
+  pre.ui_race_clock_s = 20.5;
+  pre.ui_crossed_start_line = true;
+  pre.ui_lap_clock_s = 15.5;
+  ring.capture_pre_rewind(pre);
+
+  // Rewind before start-line crossing restores crossed_start_line=false and zero lap clock.
+  const auto* early = ring.find_nearest(3.0);
+  CHECK(early != nullptr);
+  CHECK(near(early->ui_race_clock_s, 3.0));
+  CHECK(!early->ui_crossed_start_line);
+  CHECK(near(early->ui_lap_clock_s, 0.0));
+
+  // Cancel rewind restores exact pre-rewind live clocks.
+  const auto* live = ring.pre_rewind();
+  CHECK(live != nullptr);
+  CHECK(near(live->ui_race_clock_s, 20.5));
+  CHECK(live->ui_crossed_start_line);
+  CHECK(near(live->ui_lap_clock_s, 15.5));
+
+  // Confirm rewind truncates future entries cleanly.
+  ring.truncate_after(10.0);
+  const auto* after_trunc = ring.find_nearest(18.0);
+  CHECK(after_trunc != nullptr);
+  CHECK(near(after_trunc->sim_time_s, 10.0));
+  CHECK(near(after_trunc->ui_lap_clock_s, 5.0));
+}
+
 }  // namespace
 
 int main() {
@@ -545,5 +584,6 @@ int main() {
   test_initial_radio_and_track_delay();
   test_overlay_route_and_grounding();
   test_high_fps_camera_interpolation();
+  test_rewind_sidecar_race_clocks();
   return failures == 0 ? 0 : 1;
 }

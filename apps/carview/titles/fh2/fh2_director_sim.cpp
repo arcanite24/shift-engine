@@ -19,38 +19,38 @@ const Fh2SessionDirector* g_arrival_vo_dir = nullptr;
 bool g_arrival_vo_triggered = false;
 }  // namespace
 using shift::core::upper_ascii;
-
 RewindAuxSnapshot Fh2SessionDirector::build_rewind_aux(const GameSession& s) const {
   return build_fh2_rewind_aux(s.sys.racing_line, s.sys.director, skill_chain_, s.sim_elapsed_sec, h2h_, showcase_dir_);
 }
 
 void Fh2SessionDirector::record_rewind_sidecar(GameSession& s, double vfx_time) {
-  rewind_sidecar_.record(
-      vfx_time, capture_fh2_rewind_sidecar(vfx_time, s.sys.racing_line, s.sys.director, s.sys.brains,
-                                           traffic_host_.get(), h2h_, skill_chain_, showcase_dir_.elapsed_sec()));
+  auto se = capture_fh2_rewind_sidecar(vfx_time, s.sys.racing_line, s.sys.director, s.sys.brains, traffic_host_.get(),
+                                       h2h_, skill_chain_, showcase_dir_.elapsed_sec());
+  se.capture_race_ui(race_ui_flow_.race_clock_s, race_ui_flow_.lap_clock_s, race_ui_flow_.crossed_start_line);
+  rewind_sidecar_.record(vfx_time, std::move(se));
 }
-
 void Fh2SessionDirector::capture_pre_rewind_sidecar(GameSession& s, double vfx_time) {
   skill_sampling_.reset();
-  rewind_sidecar_.capture_pre_rewind(capture_fh2_rewind_sidecar(vfx_time, s.sys.racing_line, s.sys.director,
-                                                                s.sys.brains, traffic_host_.get(), h2h_, skill_chain_,
-                                                                showcase_dir_.elapsed_sec()));
+  auto se = capture_fh2_rewind_sidecar(vfx_time, s.sys.racing_line, s.sys.director, s.sys.brains, traffic_host_.get(),
+                                       h2h_, skill_chain_, showcase_dir_.elapsed_sec());
+  se.capture_race_ui(race_ui_flow_.race_clock_s, race_ui_flow_.lap_clock_s, race_ui_flow_.crossed_start_line);
+  rewind_sidecar_.capture_pre_rewind(std::move(se));
 }
-
 void Fh2SessionDirector::restore_rewind_sidecar_at(GameSession& s, double time_s, bool truncate_after) {
-  restore_fh2_rewind_sidecar(rewind_sidecar_.find_nearest(time_s), s.sys.racing_line, s.sys.director, s.sys.brains,
-                             traffic_host_.get(), h2h_, skill_chain_);
-  if (cancel_fh2_speed_zone_on_rewind(fh2_session_.get())) {
-    board_toast_timer_ = 3.0f;
-    board_toast_title_ = "SPEED ZONE CANCELLED";
+  const auto* se = rewind_sidecar_.find_nearest(time_s);
+  restore_fh2_rewind_sidecar(se, s.sys.racing_line, s.sys.director, s.sys.brains, traffic_host_.get(), h2h_,
+                             skill_chain_);
+  if (se) se->restore_race_ui(race_ui_flow_.race_clock_s, race_ui_flow_.lap_clock_s, race_ui_flow_.crossed_start_line);
+  if (cancel_fh2_speed_zone_on_rewind(fh2_session_.get()))
+    board_toast_timer_ = 3.0f, board_toast_title_ = "SPEED ZONE CANCELLED",
     board_toast_detail_ = "REWIND USED IN SPEED ZONE";
-  }
   if (truncate_after) rewind_sidecar_.truncate_after(time_s);
 }
-
 void Fh2SessionDirector::restore_pre_rewind_sidecar(GameSession& s) {
-  restore_fh2_rewind_sidecar(rewind_sidecar_.pre_rewind(), s.sys.racing_line, s.sys.director, s.sys.brains,
-                             traffic_host_.get(), h2h_, skill_chain_);
+  const auto* se = rewind_sidecar_.pre_rewind();
+  restore_fh2_rewind_sidecar(se, s.sys.racing_line, s.sys.director, s.sys.brains, traffic_host_.get(), h2h_,
+                             skill_chain_);
+  if (se) se->restore_race_ui(race_ui_flow_.race_clock_s, race_ui_flow_.lap_clock_s, race_ui_flow_.crossed_start_line);
   (void)cancel_fh2_speed_zone_on_rewind(fh2_session_.get());
 }
 

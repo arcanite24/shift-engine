@@ -96,40 +96,23 @@ void step_interactive_sim(GameSession& s, const MultiGameControlActions& actions
         double resumed_t = s.vfx_time;
         (void)s.sys.rewind_buf.confirm_resume(vcopy, s.sys.consumables, s.sys.pit_ctrls, resumed_t, &aux);
         s.restore_vehicles_vec(vcopy);
-        s.vfx_time = resumed_t;
+        s.vfx_time = s.sim_elapsed_sec = resumed_t;
         s.title->restore_rewind_sidecar_at(s, resumed_t, /*truncate_after=*/true);
-        sim_accum = 0.0;
-        s.sys.has_vehicle_poses_before = false;
-        s.render_pose_alpha = 1.0f;
-        if (!s.sys.vehicles.empty()) {
-          s.sys.drive_cam.snap_interpolation();
-          s.sys.drive_cam.step_substep(*s.sys.vehicles[0], s.sys.ground, drive::Vehicle::kStep);
-          s.sys.drive_cam_stepped = true;
-        }
+        s.sync_post_rewind_state(/*final_transition=*/true, sim_accum, drive::Vehicle::kStep);
       } else if (actions.rewind_cancel) {
         double restored_t = s.vfx_time;
         s.sys.rewind_buf.cancel_rewind(vcopy, s.sys.consumables, s.sys.pit_ctrls, restored_t, &aux);
         s.restore_vehicles_vec(vcopy);
-        s.vfx_time = restored_t;
+        s.vfx_time = s.sim_elapsed_sec = restored_t;
         s.title->restore_pre_rewind_sidecar(s);
-        sim_accum = 0.0;
-        s.sys.has_vehicle_poses_before = false;
-        s.render_pose_alpha = 1.0f;
-        if (!s.sys.vehicles.empty()) {
-          s.sys.drive_cam.snap_interpolation();
-          s.sys.drive_cam.step_substep(*s.sys.vehicles[0], s.sys.ground, drive::Vehicle::kStep);
-          s.sys.drive_cam_stepped = true;
-        }
+        s.sync_post_rewind_state(/*final_transition=*/true, sim_accum, drive::Vehicle::kStep);
       } else {
         (void)s.sys.rewind_buf.step_rewind_flow(dt, &vcopy, &s.sys.consumables, &s.sys.pit_ctrls, &aux);
         s.restore_vehicles_vec(vcopy);
-        s.title->restore_rewind_sidecar_at(s, s.sys.rewind_buf.current_scrub_time_s(), /*truncate_after=*/false);
+        s.sim_elapsed_sec = s.sys.rewind_buf.current_scrub_time_s();
+        s.title->restore_rewind_sidecar_at(s, s.sim_elapsed_sec, /*truncate_after=*/false);
         s.update_field_fx(float(dt));
-        s.render_pose_alpha = 1.0f;
-        if (!s.sys.vehicles.empty()) {
-          s.sys.drive_cam.step_substep(*s.sys.vehicles[0], s.sys.ground, dt);
-          s.sys.drive_cam_stepped = true;
-        }
+        s.sync_post_rewind_state(/*final_transition=*/false, sim_accum, dt);
       }
     } else {
       apply_vsync_substep_pll(dt, !s.cfg->headless && !s.cfg->bench, sim_accum);

@@ -10,6 +10,8 @@
 #include "runtime/race_field.h"
 #include "runtime/race_trace.h"
 #include "wave_d_physics_bridge.h"
+#include "world/open_world_async_streamer.h"
+#include "world/streaming_policy.h"
 
 namespace carview {
 
@@ -229,6 +231,10 @@ void restore_rewind_session(GameSession& s, const RewindWorldFrame& frame) {
   for (size_t i = 0; i < n; ++i) {
     if (s.sys.brains[i]) s.sys.brains[i]->restore_snapshot(frame.session.brains[i]);
   }
+  if (const auto* rp0 = s.sys.director.racer(0)) {
+    s.prev_player_lap = rp0->lap;
+    s.prev_player_lap_s = rp0->current_lap_s;
+  }
 }
 
 void record_rewind_and_replay(GameSession& s) {
@@ -268,6 +274,43 @@ void GameSession::update_field_fx(float dt_sec) {
     const float rb = float(0.5 * (sys.consumables[i].tyres[2].brake_temp_c + sys.consumables[i].tyres[3].brake_temp_c));
     sys.field_fx[i] =
         MultiGameCameraRig::update_vehicle_effects(sys.field_fx[i], *sys.vehicles[i], fb, rb, cur_hr, dt_sec);
+  }
+}
+
+void GameSession::sync_post_rewind_state(bool final_transition, double& sim_accum, double cam_dt) {
+  if (backend && backend->kind() == world::WorldKind::kOpenWorld && !sys.vehicles.empty()) {
+    const drive::Vec3 p = sys.vehicles[0]->position();
+    double gy = 0.0;
+    if (!backend->collision().sample_height(p.x, p.z, gy)) {
+      world::OpenWorldCollisionSnapshot snap;
+      const double col_radius = world::detect_streaming_policy().collision_radius_m;
+      if (backend->gather_collision_snapshot_async(p.x, p.z, col_radius, snap) && snap.valid &&
+          backend->commit_collision_snapshot(std::move(snap))) {
+        sys.ground = backend->collision().ground();
+      }
+    }
+  }
+  if (const auto* rp0 = sys.racing_line ? sys.director.racer(0) : nullptr) {
+    prev_player_lap = rp0->lap;
+    prev_player_lap_s = rp0->current_lap_s;
+  }
+  render_pose_alpha = 1.0f;
+  if (final_transition) {
+    skid_sys.break_all();
+    have_prev_player_rpm = false;
+    player_rpm_rate = 0.0;
+    sim_accum = 0.0;
+    sys.has_vehicle_poses_before = false;
+    if (!sys.vehicles.empty()) {
+      sys.drive_cam.snap_interpolation();
+      sys.drive_cam.step_substep(*sys.vehicles[0], sys.ground, drive::Vehicle::kStep);
+      sys.drive_cam_stepped = true;
+    }
+    return;
+  }
+  if (!sys.vehicles.empty()) {
+    sys.drive_cam.step_substep(*sys.vehicles[0], sys.ground, cam_dt);
+    sys.drive_cam_stepped = true;
   }
 }
 

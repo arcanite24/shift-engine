@@ -93,6 +93,15 @@ struct WaveDRewindSidecarEntry {
   H2hSnapshot h2h{};
   freeroam::SkillTracker::RewindSnapshot skill_chain{};
   double showcase_elapsed_s = 0.0;
+  double ui_race_clock_s = 0.0;
+  double ui_lap_clock_s = 0.0;
+  bool ui_crossed_start_line = false;
+  void capture_race_ui(double race_s, double lap_s, bool crossed) {
+    ui_race_clock_s = race_s, ui_lap_clock_s = lap_s, ui_crossed_start_line = crossed;
+  }
+  void restore_race_ui(double& race_s, double& lap_s, bool& crossed) const {
+    race_s = ui_race_clock_s, lap_s = ui_lap_clock_s, crossed = ui_crossed_start_line;
+  }
 };
 
 class WaveDRewindSidecarRing {

@@ -215,6 +215,7 @@ struct GameSession {
 
   // Simulation & Audio Telemetry (game_session_sim.cpp)
   void update_field_fx(float dt_sec);
+  void sync_post_rewind_state(bool final_transition, double& sim_accum, double cam_dt);
   void step_field(bool interactive_player, const drive::Input& player_in);
   audio::LiveAudioTelemetry build_live_audio_telemetry(bool handbrake_override) const;
   std::vector<MinimapCarMarker> build_minimap_markers() const;
