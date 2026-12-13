@@ -93,7 +93,7 @@ bool draw_starter_car_select_native(Renderer* renderer, Ui4GpuBridge& bridge, co
   const SceneFrame f = SceneScreen::frame(w, h);
   sc.bindings().fit_text = false;
 
-  sc.show(sc.node("BG_Fade"), 0.36f);
+  sc.show(sc.node("BG_Fade"), 0.42f);
   for (const char* hn : {"Timer", "BlackOut", "OnlineRoadtrip_Background", "PACK_NAME", "PRICE_INFO", "SPINNER",
                          "PlayerBar", "ButtonBar"}) {
     sc.hide(sc.node(hn));
@@ -101,52 +101,36 @@ bool draw_starter_car_select_native(Renderer* renderer, Ui4GpuBridge& bridge, co
   if (const int tt = sc.node("TitleTape"); tt >= 0) {
     ui4kit::show_subtree_raised(sc, tt, 1.0f);
     const int grp = ui4kit::find_child(sd, tt, "Group");
-    sc.text(ui4kit::find_child(sd, grp, "TitleTapeText_Previous"), "HORIZON RECOMMENDS /");
-    sc.text(ui4kit::find_child(sd, grp, "TitleTapeText"), "CHOOSE YOUR FIRST CAR");
+    const int prev = ui4kit::find_child(sd, grp, "TitleTapeText_Previous");
+    const int main = ui4kit::find_child(sd, grp, "TitleTapeText");
+    sc.hide(prev);
+    sc.show(main, 1.0f);
+    const std::string title = "CHOOSE YOUR FIRST CAR";
+    sc.text(main, title);
+    if (prev >= 0 && main >= 0) sc.at(main).dx = sd.at(prev)[0] - sd.at(main)[0];
+    ui4hud::fit_title_tape(sc, tt, title);
   }
 
   const shift::catalog::CatalogCar* cc = catalog ? catalog->find_car_by_media(opt.media_name) : nullptr;
-  const int year = (cc && cc->year > 0) ? cc->year : opt.year;
-  const int pi = (cc && cc->performance_index > 0) ? cc->performance_index : opt.pi;
-  std::array<float, 5> stats{5.6f, 5.4f, 6.2f, 5.8f, 5.5f};
-  if (cc && cc->has_ratings) stats = cc->ratings_0_10;
-
-  if (const int cs = sc.node("CAR_STATS"); cs >= 0) {
-    sc.show(cs, 1.0f);
-    sc.hide(sd.find("CAR_RENTAL", cs));
-    sc.hide(sd.find("BUY_CAR", cs));
-    sc.hide(sd.find("BARNFIND_TEXT", cs));
-    sc.hide(sd.find("Car_Thumb_", cs));
-    if (const int info = sd.find("INFO", cs); info >= 0) {
-      ui4kit::show_subtree_raised(sc, info, 1.0f);
-      sc.text(sd.find("TEXT_MANUFACTURER", info), opt.make_name);
-      sc.text(sd.find("TEXT_CAR_NAME", info), opt.display_name);
-      sc.text(sd.find("TEXT_YEAR", info), std::to_string(year));
-      if (const int csm = sd.find("CLASS_SM", info); csm >= 0) sc.text(sd.find("TEXT_PI", csm), std::to_string(pi));
-      sc.text(sd.find("TEXT_BUCKET_TITLE", info), "HORIZON FESTIVAL");
-      sc.text(sd.find("TEXT_BUCKET", info), "FESTIVAL GIFT - FREE");
-      sc.hide(sd.find("PRICE", info));
-    }
-    static constexpr std::array<const char*, 5> kStatNames = {"SPEED", "HANDLING", "ACCELERATION", "LAUNCH", "BRAKING"};
-    if (const int st = sd.find("STATS", cs); st >= 0) {
-      ui4kit::show_subtree_raised(sc, st, 1.0f);
-      for (int i = 0; i < 5; ++i) {
-        const std::string bn =
-            (i == 0) ? "CAR_STATS_PERFORMANCE_BARS" : ("CAR_STATS_PERFORMANCE_BARS" + std::to_string(i + 1));
-        const int row = sd.find(bn, st);
-        if (row < 0) continue;
-        const float val = std::clamp(stats[size_t(i)], 0.0f, 10.0f);
-        char vb[16];
-        std::snprintf(vb, sizeof(vb), "%.1f", val);
-        sc.text(sd.find("TEXT_NAME", row), kStatNames[size_t(i)]);
-        sc.text(sd.find("TEXT_VALUE", row), vb);
-        if (const int fill = sd.find("StatBarFill", row); fill >= 0) {
-          const auto fr = sd.rect(fill);
-          sc.at(fill).visible_width = std::max(1.0f, std::max(40.0f, fr[2] - fr[0]) * (val * 0.1f));
-        }
-      }
-    }
+  ui4kit::CarSelect108CardSpec card{};
+  card.make_name = opt.make_name;
+  card.model_name = opt.display_name;
+  if (card.model_name.size() > 5u && std::isdigit(static_cast<unsigned char>(card.model_name[0])))
+    card.model_name = card.model_name.substr(5u);
+  if (!opt.make_name.empty() && card.model_name.rfind(opt.make_name, 0) == 0) {
+    card.model_name = card.model_name.substr(opt.make_name.size());
+    while (!card.model_name.empty() && card.model_name.front() == ' ') card.model_name.erase(card.model_name.begin());
   }
+  card.year = (cc && cc->year > 0) ? cc->year : opt.year;
+  card.pi = (cc && cc->performance_index > 0) ? cc->performance_index : opt.pi;
+  const std::string cls = (card.pi <= 500) ? "D" : (card.pi <= 600 ? "C" : (card.pi <= 700 ? "B" : "A"));
+  card.class_badge_tex = "PICLASS/CLASS_" + cls;
+  card.drivetrain = "RWD";
+  card.bucket_title = "HORIZON FESTIVAL";
+  card.bucket_value = "FESTIVAL GIFT - FREE";
+  card.stats_0_10 = (cc && cc->has_ratings) ? cc->ratings_0_10 : std::array<float, 5>{5.6f, 5.4f, 6.2f, 5.8f, 5.5f};
+  card.hide_car_thumb = true;
+  ui4kit::bind_car_select_108_card(sc, sd, card);
 
   struct StarterSlot {
     int node = -1;
@@ -156,8 +140,18 @@ bool draw_starter_car_select_native(Renderer* renderer, Ui4GpuBridge& bridge, co
   };
   std::vector<StarterSlot> slots;
   const int clist = sc.node("CAR_LIST");
+  float list_dx = 0.0f;
+  if (clist >= 0) {
+    sc.show(clist, 1.0f);
+    sc.show(sd.find("Group", clist), 1.0f);
+    if (const int s0 = sd.find("CAR_LIST_ITEM_0", clist); s0 >= 0) {
+      const int bg0 = sd.find("Rectangle", s0);
+      const float x0 = (bg0 >= 0) ? sd.rect(bg0)[0] : sd.at(s0)[0];
+      if (x0 < 220.0f) sc.at(clist).dx = (list_dx = 260.0f - x0);
+    }
+  }
   for (int i = 0; i < 15; ++i) {
-    const int item = (clist >= 0) ? ui4kit::find_child(sd, clist, "CAR_LIST_ITEM_" + std::to_string(i)) : -1;
+    const int item = (clist >= 0) ? sd.find("CAR_LIST_ITEM_" + std::to_string(i), clist) : -1;
     if (item < 0) continue;
     if (size_t(i) >= opts.size()) {
       sc.hide(item);
@@ -173,6 +167,7 @@ bool draw_starter_car_select_native(Renderer* renderer, Ui4GpuBridge& bridge, co
         sc.hide(hl);
       }
     }
+    if (const int sh = sd.find("Shadow", item); sh >= 0) sc.show(sh, active ? 0.85f : 0.40f);
     sc.hide(sd.find("Icons", item));
     sc.hide(sd.find("CLUB_IMAGE", item));
     const Ui4AtlasSlot thumb =
@@ -188,9 +183,9 @@ bool draw_starter_car_select_native(Renderer* renderer, Ui4GpuBridge& bridge, co
 
   const int drawn = sc.draw(out_ui, f);
   for (const auto& sl : slots) {
-    (void)ui4kit::emit_scene_hit(out_ui, sd, f, sl.node, ui::kHitRow, sl.idx);
+    (void)ui4kit::emit_scene_hit(out_ui, sd, f, sl.node, ui::kHitRow, sl.idx, list_dx, 0.0f, 1.0f);
     if (sl.thumb.valid && sl.rect[2] > sl.rect[0] && sl.rect[3] > sl.rect[1]) {
-      out_ui.image(f.x(sl.rect[0]), f.y(sl.rect[1]), f.x(sl.rect[2]), f.y(sl.rect[3]), sl.thumb.uv,
+      out_ui.image(f.x(sl.rect[0] + list_dx), f.y(sl.rect[1]), f.x(sl.rect[2] + list_dx), f.y(sl.rect[3]), sl.thumb.uv,
                    ui::rgba(255, 255, 255, 255));
     }
   }
@@ -286,6 +281,7 @@ void Fh2BootFlowHost::init(const DriveConfig& cfg, const shift::vfs::VirtualFile
   persist_video_settings_ = !cfg.headless && !cfg.no_save;
   if (!enabled_) return;
   fmv_.attach_audio_host(audio_host);
+  fmv_.set_show_skip_hint(false);
   const bool bypass = should_bypass_retail_boot(cfg);
   const bool live_fresh_loading = !bypass && !has_existing_save && cfg.ftue_script_path.empty() && !cfg.headless;
   const double load_secs = live_fresh_loading ? shift::games::fh2::Fh2FlowController::kFreshBootLoadingSeconds

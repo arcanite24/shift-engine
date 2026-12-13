@@ -206,7 +206,12 @@ void evaluate_interactive_camera(GameSession& s, uint32_t rw, uint32_t rh, float
         }
       }
     }
-    const auto rview = s.sys.replay_dir.evaluate_camera(focus, track_s);
+    auto rview = s.sys.replay_dir.evaluate_camera(focus, track_s);
+    drive::Hit ghit{};
+    const double ray_top = std::max(rview.eye[1], focus.pos[1]) + 40.0;
+    const bool hit_g =
+        s.sys.ground && s.sys.ground->raycast({rview.eye[0], ray_top, rview.eye[2]}, {0.0, -1.0, 0.0}, 120.0, ghit);
+    MultiGameReplayDirector::clamp_camera_above_ground(rview, focus, float(ray_top - ghit.distance), hit_g);
     out_eye = rview.eye;
     out_is_cockpit = rview.is_cockpit;
     out_cam_name = replay_camera_mode_name(s.sys.replay_dir.camera_mode());

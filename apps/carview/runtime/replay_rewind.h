@@ -271,6 +271,9 @@ class MultiGameReplayDirector {
 
   DriveCameraView evaluate_tv_camera(const ReplayCarPose& focus_car, float track_s_m) const;
   DriveCameraView evaluate_camera(const ReplayCarPose& focus_car, float track_s_m) const;
+  // Keeps exterior replay cameras cleanly above the sampled ground surface.
+  static void clamp_camera_above_ground(DriveCameraView& view, const ReplayCarPose& focus_car, float ground_y,
+                                        bool has_ground);
 
   size_t frame_count() const { return frames_.size(); }
   double playback_time_s() const { return playback_time_s_; }

@@ -84,6 +84,24 @@ race::AiLineFile make_synthetic_hairpin_circuit() {
   return f;
 }
 
+void test_replay_remote_tv_and_ground_clamp(carview::MultiGameReplayDirector& director,
+                                            const carview::ReplayCarPose& focus_car) {
+  carview::ReplayCarPose remote_car{};
+  remote_car.pos = {9500.0f, 140.0f, -6500.0f};
+  auto tv_remote = director.evaluate_tv_camera(remote_car, 0.0f);
+  const float dist_remote = std::hypot(tv_remote.eye[0] - remote_car.pos[0], tv_remote.eye[2] - remote_car.pos[2]);
+  check(dist_remote < 40.0f, "TV broadcast falls back near focus car when pods are >160 m away");
+  tv_remote.eye[1] = 120.0f;
+  carview::MultiGameReplayDirector::clamp_camera_above_ground(tv_remote, remote_car, 145.0f, true);
+  check(tv_remote.eye[1] >= 147.1f, "clamp_camera_above_ground lifts exterior replay eye above ground");
+  for (int m = 0; m < 5; ++m) {
+    const auto cv = director.evaluate_camera(focus_car, 50.0f);
+    check(std::isfinite(cv.eye[0]) && std::isfinite(cv.eye[1]) && std::isfinite(cv.eye[2]),
+          "replay camera finite across all 5 modes");
+    director.cycle_camera();
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -379,13 +397,7 @@ int main() {
     check(tv_near.fovy_deg > tv_far.fovy_deg + 10.0f,
           "TV broadcast camera widens FOV as car blasts past pod and zooms in at distance");
 
-    // Cycle all 5 replay cameras cleanly.
-    for (int m = 0; m < 5; ++m) {
-      const auto cv = director.evaluate_camera(interp_cars[0], 50.0f);
-      check(std::isfinite(cv.eye[0]) && std::isfinite(cv.eye[1]) && std::isfinite(cv.eye[2]),
-            "replay camera finite across all 5 modes");
-      director.cycle_camera();
-    }
+    test_replay_remote_tv_and_ground_clamp(director, interp_cars[0]);
     check(director.camera_mode() == ReplayCameraMode::kTvBroadcast,
           "5 cycle_camera calls wrap back to kTvBroadcast");
     director.exit_replay();

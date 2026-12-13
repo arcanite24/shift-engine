@@ -118,12 +118,64 @@ std::string SceneScreen::wrap(int n, std::string_view s, float width) const {
 
 SceneFrame SceneScreen::frame(float w, float h) {
   const float s = std::min(w / 1280.0f, h / 720.0f);
-  return {0.5f * w - 640.0f * s, 0.5f * h - 360.0f * s, s};
+  return {0.5f * w - 640.0f * s, 0.5f * h - 360.0f * s, s, w, h};
 }
+
+namespace {
+
+bool is_backdrop_node_name(std::string_view nm) {
+  return nm == "BG_Fade" || nm == "Background" || nm == "Dimmer" || nm == "BG" || nm == "Fade" || nm == "Black" ||
+         nm == "BlackOut" || nm == "Vignette" || nm == "BG_Noise" || nm == "BG_Noise2";
+}
+
+void expand_non_16x9_backdrops(const SceneDraw& draw, const SceneFrame& f, SceneBindings& b) {
+  const fh1::UiScene* raw = draw.scene();
+  if (!raw || f.s <= 1e-4f || f.vp_w <= 0.0f || f.vp_h <= 0.0f) return;
+  const float req_sx = std::max(1.0f, f.vp_w / (1280.0f * f.s));
+  const float req_sy = std::max(1.0f, f.vp_h / (720.0f * f.s));
+  if (req_sx <= 1.002f && req_sy <= 1.002f) return;
+  const float cover = std::max(req_sx, req_sy);
+
+  for (size_t i = 0; i < raw->nodes.size(); ++i) {
+    const fh1::UiNode& n = raw->nodes[i];
+    if (n.object_index < 0 || size_t(n.object_index) >= raw->objects.size()) continue;
+    if (raw->objects[size_t(n.object_index)].kind != fh1::UiObjectKind::kModel) continue;
+    const auto it_id = b.by_node.find(int(i));
+    if (it_id != b.by_node.end() && it_id->second.visible.has_value() && !*it_id->second.visible) continue;
+    const std::string_view nm = draw.object_name(int(i));
+    const auto r = draw.rect(int(i));
+    const float rw = r[2] - r[0];
+    const float rh = r[3] - r[1];
+    const bool covers_canvas = (rw >= 1240.0f && rh >= 690.0f && r[0] <= 24.0f && r[1] <= 24.0f);
+    const bool is_full_width_grad = (nm == "ButtonGrad" && rw >= 1240.0f && r[0] <= 24.0f);
+    if (is_full_width_grad) {
+      b.by_node[int(i)].stretch_x = std::max(b.by_node[int(i)].stretch_x, req_sx);
+      continue;
+    }
+    if (!covers_canvas && !(is_backdrop_node_name(nm) && rw >= 1100.0f && rh >= 600.0f)) continue;
+    auto& ov = b.by_node[int(i)];
+    if (nm == "BG") {
+      ov.stretch_x = std::max(ov.stretch_x, cover);
+      ov.stretch_y = std::max(ov.stretch_y, cover);
+    } else {
+      ov.stretch_x = std::max(ov.stretch_x, req_sx);
+      ov.stretch_y = std::max(ov.stretch_y, req_sy);
+    }
+  }
+}
+
+}  // namespace
 
 int SceneScreen::draw(ui::List& l, const SceneFrame& f, int root) const {
   if (!draw_.ok()) return 0;
-  const int drawn = draw_.draw_subtree(l, f, root, b_);
+  int drawn = 0;
+  if (root < 0 && f.vp_w > 0.0f && f.vp_h > 0.0f && (std::fabs(f.ox) > 1.0f || std::fabs(f.oy) > 1.0f)) {
+    SceneBindings expanded = b_;
+    expand_non_16x9_backdrops(draw_, f, expanded);
+    drawn = draw_.draw_subtree(l, f, root, expanded);
+  } else {
+    drawn = draw_.draw_subtree(l, f, root, b_);
+  }
   if (drawn > 0) ui4::record_scene_screen_draw(name_);
   return drawn;
 }

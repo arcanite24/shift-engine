@@ -178,5 +178,49 @@ bool bind_retail_grid_menu(SceneScreen& sc, const GridMenuConfig& cfg, std::vect
 void emit_grid_menu_hits(ui::List& out_ui, const SceneDraw& sd, const SceneFrame& f, std::span<const int> tile_nodes,
                          std::span<const GridTileSpec> tiles);
 
+// ---- Shared 108_C_BUY_CARSELECT Showcase Card Binder ----
+
+struct CarSelect108CardSpec {
+  std::string make_name;
+  std::string model_name;
+  int year = 1998;
+  int pi = 500;
+  std::string class_badge_tex;  // Large class badge texture key (e.g. T:UI4/Icons/Class/Class_B_LG)
+  std::string drivetrain = "RWD";
+  std::string bucket_title;  // Empty -> hide BUCKET block
+  std::string bucket_value;
+  bool show_price = false;
+  std::string price_text;
+  std::array<float, 5> stats_0_10{5.0f, 5.0f, 5.0f, 5.0f, 5.0f};
+  bool hide_car_thumb = false;
+};
+
+// Binds CAR_STATS (TitleBar, INFO, LOGO, CLASS_SM, DRIVETRAIN, BUCKET, PRICE, STATS)
+// on a 108_C_BUY_CARSELECT scene, hiding unused placeholder flags/tokens/badges.
+void bind_car_select_108_card(SceneScreen& sc, const SceneDraw& sd, const CarSelect108CardSpec& spec,
+                              std::array<float, 4>* out_car_rect = nullptr);
+
+// ---- Shared H_POST_RACE_CREDITS_BREAKDOWN Rewards Screen ----
+
+struct PostRaceCreditRow {
+  std::string label;
+  std::string bonus;
+  std::string value;
+  bool show_credit_icon = true;
+};
+
+struct PostRaceCreditsSpec {
+  std::string title;
+  std::vector<PostRaceCreditRow> rows;
+  std::string total_label = "TOTAL";
+  std::string total_value;
+  std::string balance_label = "BALANCE";
+  std::string balance_value;
+  std::vector<ButtonPrompt> prompts;
+};
+
+// Draws the retail H_POST_RACE_CREDITS_BREAKDOWN awards scene (replaces bare popups).
+bool draw_post_race_credits_breakdown(ui::List& out_ui, const PostRaceCreditsSpec& spec, float fw, float fh);
+
 }  // namespace ui4kit
 }  // namespace carview

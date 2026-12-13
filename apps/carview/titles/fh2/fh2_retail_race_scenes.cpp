@@ -218,6 +218,24 @@ bool draw_fh2_post_race_scene(const Fh2RetailMenuContext& ctx, float fw, float f
                     {"B", loc_table(ctx.loc, "HelpButtons", "IDS_Cancel", "Cancel")}};
     return ui4kit::draw_retail_message_modal(out_ui, spec, fw, fh);
   } else if (pr && pr->page == ResultPage::kRewards) {
+    ui4kit::PostRaceCreditsSpec cs{};
+    cs.title = event_lbl;
+    const int pos = std::max(1, int(pr->finish_position));
+    const char* suf = (pos == 1) ? "ST" : (pos == 2 ? "ND" : (pos == 3 ? "RD" : "TH"));
+    cs.rows.push_back({"FINISHED " + std::to_string(pos) + suf, "", "+" + format_credits(pr->base_cr), true});
+    if (pr->assist_bonus_cr > 0 || pr->clean_bonus_cr > 0) {
+      cs.rows.push_back(
+          {"RACE & ASSIST BONUS", "", "+" + format_credits(pr->assist_bonus_cr + pr->clean_bonus_cr), true});
+    }
+    if (pr->xp_earned > 0) {
+      cs.rows.push_back({"DRIVER XP EARNED", "", "+" + format_credits(pr->xp_earned) + " XP", false});
+    }
+    cs.total_label = loc_upper(ctx.loc, "PostRace", "IDS_Total", "TOTAL");
+    cs.total_value = "+" + format_credits(credits);
+    cs.balance_label = loc_upper(ctx.loc, "PostRace", "IDS_Balance", "BALANCE");
+    cs.balance_value = format_credits(ctx.credits);
+    cs.prompts = {{"A", next}};
+    if (ui4kit::draw_post_race_credits_breakdown(out_ui, cs, fw, fh)) return true;
     ui4kit::ModalSpec spec{};
     spec.title = event_lbl;
     spec.message = award;

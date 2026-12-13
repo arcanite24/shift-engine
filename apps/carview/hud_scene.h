@@ -31,6 +31,7 @@ SceneDraw resolve_scene_draw(const std::string& name, bool turn = false);
 // Canvas (1280x720, y down) to screen: ox + x * s, oy + y * s.
 struct SceneFrame {
   float ox = 0, oy = 0, s = 1;
+  float vp_w = 0, vp_h = 0;  // Full viewport pixels (0 = unknown/16:9); used to extend full-canvas backdrops.
   float x(float cx) const { return ox + cx * s; }
   float y(float cy) const { return oy + cy * s; }
 };

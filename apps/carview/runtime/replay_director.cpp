@@ -510,6 +510,7 @@ DriveCameraView MultiGameReplayDirector::evaluate_tv_camera(const ReplayCarPose&
   view.target = {focus_car.pos[0], focus_car.pos[1] + 0.85f, focus_car.pos[2]};
 
   TracksideCameraPod active_pod{};
+  bool have_pod = false;
   if (!tv_pods_.empty()) {
     float s = std::isfinite(track_s_m) ? track_s_m : 0.0f;
     if (lap_length_m_ > 1e-3f) {
@@ -526,16 +527,37 @@ DriveCameraView MultiGameReplayDirector::evaluate_tv_camera(const ReplayCarPose&
         break;
       }
     }
-    active_pod = tv_pods_[chosen];
-  } else {
-    // Fallback elevated trackside vantage if no pods have been configured.
+    auto horiz_d2 = [&](const TracksideCameraPod& pod) {
+      const float dxp = pod.pos[0] - focus_car.pos[0];
+      const float dzp = pod.pos[2] - focus_car.pos[2];
+      return dxp * dxp + dzp * dzp;
+    };
+    constexpr float kMaxPodDist2 = 160.0f * 160.0f;
+    if (horiz_d2(tv_pods_[chosen]) <= kMaxPodDist2) {
+      active_pod = tv_pods_[chosen];
+      have_pod = true;
+    } else {
+      // Stale race pods in free-roam or mismatched track_s: pick nearest pod within 160 m.
+      float best_d2 = kMaxPodDist2;
+      for (const auto& pod : tv_pods_) {
+        const float d2 = horiz_d2(pod);
+        if (d2 < best_d2) {
+          best_d2 = d2;
+          active_pod = pod;
+          have_pod = true;
+        }
+      }
+    }
+  }
+  if (!have_pod) {
+    // Fallback elevated trackside vantage right near focus_car when no nearby pod exists.
     const drive::Quat rot = to_drive_quat(focus_car.ori_wxyz);
     const drive::Vec3 right = drive::rotate(rot, {1.0, 0.0, 0.0});
     const drive::Vec3 fwd = drive::rotate(rot, {0.0, 0.0, 1.0});
     active_pod.pos = {
-        focus_car.pos[0] + static_cast<float>(right.x * 14.0 + fwd.x * 18.0),
-        focus_car.pos[1] + 6.5f,
-        focus_car.pos[2] + static_cast<float>(right.z * 14.0 + fwd.z * 18.0),
+        focus_car.pos[0] + static_cast<float>(right.x * 11.0 + fwd.x * 15.0),
+        focus_car.pos[1] + 5.5f,
+        focus_car.pos[2] + static_cast<float>(right.z * 11.0 + fwd.z * 15.0),
     };
     active_pod.min_fov_deg = 22.0f;
     active_pod.max_fov_deg = 50.0f;
@@ -629,6 +651,16 @@ DriveCameraView MultiGameReplayDirector::evaluate_camera(const ReplayCarPose& fo
       return evaluate_tv_camera(focus_car, track_s_m);
   }
   return view;
+}
+
+void MultiGameReplayDirector::clamp_camera_above_ground(DriveCameraView& view, const ReplayCarPose& focus_car,
+                                                        float ground_y, bool has_ground) {
+  if (view.is_cockpit) return;
+  float min_y = focus_car.pos[1] + 0.65f;
+  if (has_ground && std::isfinite(ground_y)) {
+    min_y = std::max(min_y, ground_y + 2.2f);
+  }
+  if (view.eye[1] < min_y) view.eye[1] = min_y;
 }
 
 }  // namespace carview

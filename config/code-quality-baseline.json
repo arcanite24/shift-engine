@@ -1347,7 +1347,7 @@
       "relative_includes": 1
     },
     "tests/multi_game_camera_controls_tests.cpp": {
-      "max_func_loc": 482
+      "max_func_loc": 476
     },
     "tests/multi_game_localization_tests.cpp": {
       "max_loc": 857

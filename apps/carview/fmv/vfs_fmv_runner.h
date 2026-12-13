@@ -28,6 +28,7 @@ class VfsFmvRunner {
 
   void attach_audio_host(VfsAudioHost* audio_host);
   void set_subtitles_enabled(bool enabled) { wmv_player_.set_subtitles_enabled(enabled); }
+  void set_show_skip_hint(bool show) { show_skip_hint_ = show; }
 
   bool start(const shift::vfs::VirtualFileSystem& vfs, std::string_view vpath, bool skippable = true, bool loop = false,
              double fallback_duration_s = 1.5, std::string* note = nullptr);
@@ -66,6 +67,7 @@ class VfsFmvRunner {
   bool active_ = false;
   bool finished_ = false;
   bool skippable_ = true;
+  bool show_skip_hint_ = true;
   bool loop_ = false;
   std::string active_vpath_;
 };

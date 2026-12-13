@@ -479,111 +479,37 @@ namespace {
 
 void bind_car_select_showcase(SceneScreen& sc, const SceneDraw& sd, const ShellCarEntry& car,
                               const Fh2RetailMenuContext& ctx, bool buy_mode, std::array<float, 4>& out_car_rect) {
-  constexpr uint32_t kWhite = ui::rgba(255, 255, 255, 255);
-  const int cs = sc.node("CAR_STATS");
-  if (cs < 0) return;
-  sc.show(cs, 1.0f);
-  for (const char* h : {"CAR_RENTAL", "BUY_CAR", "BARNFIND_TEXT", "Infobar", "Pill02", "CatagoryBar1", "CatagoryBar2"})
-    sc.hide(sd.find(h, cs));
-  std::string model_s = car.display_name;
-  if (model_s.size() > 5 && std::isdigit(static_cast<unsigned char>(model_s[0]))) model_s = model_s.substr(5);
-  if (!car.make_name.empty() && model_s.rfind(car.make_name, 0) == 0) {
-    model_s = model_s.substr(car.make_name.size());
-    while (!model_s.empty() && model_s.front() == ' ') model_s.erase(model_s.begin());
+  ui4kit::CarSelect108CardSpec card{};
+  card.make_name = car.make_name;
+  card.model_name = car.display_name;
+  if (card.model_name.size() > 5u && std::isdigit(static_cast<unsigned char>(card.model_name[0])))
+    card.model_name = card.model_name.substr(5u);
+  if (!car.make_name.empty() && card.model_name.rfind(car.make_name, 0) == 0) {
+    card.model_name = card.model_name.substr(car.make_name.size());
+    while (!card.model_name.empty() && card.model_name.front() == ' ') card.model_name.erase(card.model_name.begin());
   }
-  if (const int cn = sd.find("TEXT_CAR_NAME", cs); cn >= 0) {
-    sc.show(sd.find("TitleBar", cs), 1.0f);
-    sc.show(cn, 1.0f);
-    sc.text(cn, model_s);
-    sc.at(cn).tint = kWhite;
+  card.year = car.year;
+  card.pi = car.current_pi;
+  const std::string cls =
+      car.class_letter.empty() ? MultiGameShell::class_letter_for_pi("fh2", car.current_pi) : car.class_letter;
+  card.class_badge_tex = class_lg_texture(cls);
+  const std::string disp_lo = shift::core::lower_ascii(car.display_name);
+  const bool is_awd = (disp_lo.find("quattro") != std::string::npos || disp_lo.find("bowler") != std::string::npos ||
+                       disp_lo.find("awd") != std::string::npos || disp_lo.find("r8") != std::string::npos ||
+                       disp_lo.find("huracan") != std::string::npos);
+  const bool is_fwd =
+      !is_awd && (disp_lo.find("civic") != std::string::npos || disp_lo.find("gti") != std::string::npos ||
+                  disp_lo.find("focus") != std::string::npos || disp_lo.find("megane") != std::string::npos);
+  card.drivetrain = is_awd ? "AWD" : (is_fwd ? "FWD" : "RWD");
+  if (const auto* division = shift::games::fh2::Fh2Catalog::active_or_canonical().find_car_division(car.ordinal)) {
+    card.bucket_title = "RACE DIVISION";
+    card.bucket_value = ctx.loc ? ctx.loc->resolve(division->name).value_or("") : division->name;
   }
-  if (const int info = sd.find("INFO", cs); info >= 0) {
-    ui4kit::show_subtree_raised(sc, info, 1.0f);
-    for (const char* th :
-         {"FLAG", "CAR_LEVEL", "Tokens_Stacker", "Token_Icon_white", "TEXT_PRICE_TOKENS", "TEXT_PRICE_DISCOUNT"}) {
-      sc.hide(sd.find(th, info));
-    }
-    sc.text(sd.find("TEXT_MANUFACTURER", info), car.make_name);
-    sc.text(sd.find("TEXT_YEAR", info), std::to_string(car.year > 1900 ? car.year : 1968));
-    const std::string cls =
-        car.class_letter.empty() ? MultiGameShell::class_letter_for_pi("fh2", car.current_pi) : car.class_letter;
-    if (const int csm = sd.find("CLASS_SM", info); csm >= 0) {
-      sc.hide(sd.find("CLASS_Gradient", csm));
-      sc.text(sd.find("TEXT_PI", csm), std::to_string(car.current_pi));
-      if (const int cln = sd.find("CLASS", csm); cln >= 0) sc.at(cln).texture = class_lg_texture(cls);
-    }
-    const std::string disp_lo = shift::core::lower_ascii(car.display_name);
-    const bool is_awd = (disp_lo.find("quattro") != std::string::npos || disp_lo.find("bowler") != std::string::npos ||
-                         disp_lo.find("awd") != std::string::npos || disp_lo.find("r8") != std::string::npos ||
-                         disp_lo.find("huracan") != std::string::npos);
-    const bool is_fwd =
-        !is_awd && (disp_lo.find("civic") != std::string::npos || disp_lo.find("gti") != std::string::npos ||
-                    disp_lo.find("focus") != std::string::npos || disp_lo.find("megane") != std::string::npos);
-    sc.text(sd.find("TEXT_DRIVETRAIN", info), is_awd ? "AWD" : (is_fwd ? "FWD" : "RWD"));
-    if (const int dt = sd.find("DRIVETRAIN", info); dt >= 0) {
-      sc.show(dt, 1.0f);
-      sc.at(dt).texture = is_awd ? "T:UI4/Common/Drivetrain_AWD_Front"
-                                 : (is_fwd ? "T:UI4/Common/Drivetrain_FWD_Front" : "T:UI4/Common/Drivetrain_RWD_Front");
-      sc.at(dt).tint = kWhite;
-    }
-    if (const int lg = sd.find("LOGO", info); lg >= 0) {
-      std::string make_tok = car.make_name;
-      std::replace(make_tok.begin(), make_tok.end(), ' ', '_');
-      std::replace(make_tok.begin(), make_tok.end(), '-', '_');
-      sc.at(lg).texture = "T:UI4/Logos/Manufacturer_Logos_LG/L_MAN_" + make_tok + "_Logo";
-    }
-    if (const auto* division = shift::games::fh2::Fh2Catalog::active_or_canonical().find_car_division(car.ordinal)) {
-      sc.text(sd.find("TEXT_BUCKET_TITLE", info), "RACE DIVISION");
-      sc.text(sd.find("TEXT_BUCKET", info), ctx.loc ? ctx.loc->resolve(division->name).value_or("") : division->name);
-    } else {
-      sc.hide(sd.find("BUCKET", info));
-    }
-    if (const int pr = sd.find("PRICE", info); pr >= 0) {
-      if (buy_mode) {
-        ui4kit::show_subtree_raised(sc, pr, 1.0f);
-        sc.text(sd.find("TEXT_PRICE_TITLE", pr), "PRICE");
-        sc.text(sd.find("TEXT_PRICE_CREDITS", pr), format_credits(int64_t(car.price_cr)));
-        for (const char* th : {"Tokens_Stacker", "Token_Icon_white", "TEXT_PRICE_TOKENS", "TEXT_PRICE_DISCOUNT"})
-          sc.hide(sd.find(th, pr));
-      } else {
-        sc.hide(pr);
-      }
-    }
-  }
-  static constexpr std::array<const char*, 5> kStatNames = {"SPEED", "HANDLING", "ACCELERATION", "LAUNCH", "BRAKING"};
-  if (const int st = sd.find("STATS", cs); st >= 0) {
-    ui4kit::show_subtree_raised(sc, st, 1.0f);
-    for (int i = 0; i < 5; ++i) {
-      const std::string bname =
-          (i == 0) ? "CAR_STATS_PERFORMANCE_BARS" : ("CAR_STATS_PERFORMANCE_BARS" + std::to_string(i + 1));
-      const int row = sd.find(bname, st);
-      if (row < 0) continue;
-      const float val = std::clamp(car.stats_0_10[size_t(i)], 0.0f, 10.0f);
-      char vbuf[16];
-      std::snprintf(vbuf, sizeof(vbuf), "%.1f", val);
-      sc.text(sd.find("TEXT_NAME", row), kStatNames[size_t(i)]);
-      sc.text(sd.find("TEXT_VALUE", row), vbuf);
-      if (const int bar = sd.find("Bar", row); bar >= 0) ui4kit::show_subtree_raised(sc, bar, 1.0f);
-      sc.hide(sd.find("Rectangle_Back", row));
-      if (const int emp = sd.find("StatBarEmpty", row); emp >= 0) {
-        const auto er = sd.rect(emp);
-        sc.show(emp, 0.45f);
-        sc.at(emp).tint = ui::rgba(140, 148, 162, 255);
-        sc.at(emp).visible_width = (er[2] - er[0] > 20.0f) ? (er[2] - er[0]) : 170.0f;
-      }
-      if (const int fill = sd.find("StatBarFill", row); fill >= 0) {
-        const auto fr = sd.rect(fill);
-        const float full_w = (fr[2] - fr[0] > 20.0f) ? (fr[2] - fr[0]) : 170.0f;
-        sc.show(fill, 1.0f);
-        sc.at(fill).tint = kWhite;
-        sc.at(fill).visible_width = std::max(2.0f, full_w * (val * 0.1f));
-      }
-    }
-  }
-  if (const int ct = sd.find("Car_Thumb_", cs); ct >= 0) {
-    out_car_rect = sd.rect(ct);
-    if (car.has_thumb) sc.hide(ct);
-  }
+  card.show_price = buy_mode;
+  card.price_text = format_credits(int64_t(car.price_cr));
+  card.stats_0_10 = car.stats_0_10;
+  card.hide_car_thumb = car.has_thumb;
+  ui4kit::bind_car_select_108_card(sc, sd, card, &out_car_rect);
 }
 
 bool draw_car_select_scene_common(const MultiGameShell& shell, const Fh2RetailMenuContext& ctx,

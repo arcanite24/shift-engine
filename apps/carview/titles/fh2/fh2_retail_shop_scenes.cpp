@@ -43,7 +43,15 @@ void bind_527_title_and_desc(SceneScreen& sc, const SceneDraw& sd, const std::st
   }
   if (const int gd = sc.node("Group_DESCRIPTION"); gd >= 0) {
     ui4kit::show_subtree_raised(sc, gd, 1.0f);
-    sc.text(sd.find("Text_DESCRIPTION_TITLE", gd), desc_title);
+    const int tm = sd.find("Text_TITLE_MAIN", gd);
+    const int dt = sd.find("Text_DESCRIPTION_TITLE", gd);
+    if (tm >= 0) {
+      sc.text(tm, desc_title);
+      sc.at(tm).tint = ui::rgba(255, 255, 255, 255);
+      sc.hide(dt);
+    } else {
+      sc.text(dt, desc_title);
+    }
     const int dn = sd.find("Text_DESCRIPTION", gd);
     sc.text(dn, dn >= 0 ? sc.wrap(dn, desc_body, 290.0f) : desc_body);
   }
@@ -100,34 +108,57 @@ void draw_fh2_auto_upgrade_classes_scene(const Fh2RetailMenuContext& ctx, const 
   bind_527_title_and_desc(sc, sd, "UPGRADES /", "AUTO UPGRADE", kCls[size_t(cur)].title, kCls[size_t(cur)].desc);
 
   const int clist = sc.node("CLASS_LIST");
+  float list_dx = 0.0f;
+  if (clist >= 0) {
+    sc.show(clist, 1.0f);
+    sc.hide(child(sd, clist, "Rectangle"));
+    sc.hide(child(sd, clist, "HUDPanel01"));
+    sc.show(sd.find("Group", clist), 1.0f);
+    if (const int first = sd.find("CLASS_UPGRADE_LIST_ITEM", clist); first >= 0) {
+      const int img0 = sd.find("Upgrade_Image_Cars1", first);
+      const float x0 = (img0 >= 0) ? sd.rect(img0)[0] : sd.at(first)[0];
+      if (x0 < 60.0f) sc.at(clist).dx = (list_dx = 80.0f - x0);
+    }
+  }
+  std::array<int, 5> item_nodes{-1, -1, -1, -1, -1};
   for (int i = 0; i < 14; ++i) {
     const std::string nm = (i == 0) ? "CLASS_UPGRADE_LIST_ITEM" : ("CLASS_UPGRADE_LIST_ITEM" + std::to_string(i + 1));
-    const int item = (clist >= 0) ? child(sd, clist, nm) : sc.node(nm);
+    const int item = (clist >= 0) ? sd.find(nm, clist) : sc.node(nm);
     if (item < 0) continue;
     if (i >= 5) {
       sc.hide(item);
       continue;
     }
+    item_nodes[size_t(i)] = item;
     ui4kit::show_subtree_raised(sc, item, 1.0f);
     const bool sel = (i == cur);
-    if (const int img = sd.find("Upgrade_Image_Cars1", item); img >= 0) sc.at(img).texture = kCls[size_t(i)].tex;
-    if (const int csm = sd.find("CLASS_SM", item); csm >= 0) {
-      sc.text(sd.find("TEXT_PI", csm), std::to_string(kCls[size_t(i)].top_pi));
-      if (const int cln = sd.find("CLASS_A", csm); cln >= 0) sc.at(cln).texture = class_sm_texture(kCls[size_t(i)].cls);
+    if (const int img = sd.find("Upgrade_Image_Cars1", item); img >= 0) {
+      sc.show(img, 1.0f);
+      sc.at(img).texture = kCls[size_t(i)].tex;
+      sc.at(img).tint = ui::rgba(255, 255, 255, 255);
+      sc.at(img).dz = -2.0f;
     }
+    if (const int bg = sd.find("Rectangle", item); bg >= 0) sc.hide(bg);
     if (const int hl = sd.find("HL_Orange", item); hl >= 0) {
       if (sel) {
         sc.show(hl, 1.0f);
         sc.at(hl).tint = ui::rgba(242, 82, 29, 255);
+        sc.at(hl).dz = -4.0f;
       } else {
         sc.hide(hl);
       }
     }
-    if (const int sh = sd.find("Shadow", item); sh >= 0) sc.show(sh, sel ? 0.85f : 0.40f);
+    if (const int sh = sd.find("Shadow", item); sh >= 0) sc.hide(sh);
   }
   bind_anthem_player_bar(sc, sc.node("PlayerBar"), ctx);
   prepare_inline_button_bar(sc, sc.node("ButtonBar"));
   (void)sc.draw(out_ui, f);
+  SceneFrame f_list = f;
+  f_list.ox += list_dx * f.s;
+  for (int i = 0; i < 5; ++i) {
+    if (item_nodes[size_t(i)] >= 0)
+      (void)ui4kit::emit_scene_hit(out_ui, sd, f_list, item_nodes[size_t(i)], ui::kHitRow, i);
+  }
   draw_fh2_help_bar(out_ui, fw, fh, {{"A", "Search"}, {"B", "Back"}});
 }
 

@@ -145,18 +145,31 @@ void draw_hub_landing(ui::List& l, const Fh2RetailMenuContext& ctx, const Fh2Gar
   }
   if (tile_nodes.size() >= 2u) {
     sc.hide(sd.find("White_BG", tile_nodes[1]));
-    if (const int pho = sd.find("Pause_Home_Online", tile_nodes[1]); pho >= 0) sc.at(pho).dz = 20.0f;
-    if (const int bt = sd.find("Button_Text", tile_nodes[1]); bt >= 0) sc.at(bt).dz = -2.0f;
-    if (const int fg = sd.find("FriendsOnline_Group", tile_nodes[1]); fg >= 0) {
-      sc.show(fg, 1.0f), sc.at(fg).dz = -2.0f;
-      if (const int ft = sd.find("FriendsOnline_Text", fg); ft >= 0) sc.show(ft, 1.0f), sc.text(ft, "0 FRIENDS ONLINE");
+    const int pho = sd.find("Pause_Home_Online", tile_nodes[1]);
+    if (pho >= 0) sc.at(pho).dz = 20.0f;
+    if (const int bt = sd.find("Button_Text", tile_nodes[1]); bt >= 0) {
+      sc.at(bt).dz = -2.0f;
+      if (pho >= 0) sc.at(bt).dy = (sd.rect(pho)[1] + 20.0f) - sd.at(bt)[1];
+    }
+    sc.hide(sd.find("FriendsOnline_Group", tile_nodes[1]));
+  }
+  for (size_t i = 0; i < tile_nodes.size(); ++i) {
+    const int hl = sd.find("Orange_HL", tile_nodes[i]);
+    if (hl < 0) continue;
+    sc.at(hl).dz = -24.0f;
+    const int ref = (i == 0u)
+                        ? sd.find("Hub_OnlineRoadtrip_372x183", tile_nodes[i])
+                        : (i == 1u ? sd.find("Pause_Home_Online", tile_nodes[i]) : sd.find("White_BG", tile_nodes[i]));
+    if (ref >= 0) {
+      const auto br = sd.rect(ref), hr = sd.rect(hl);
+      if (br[2] > br[0] + 8.0f && hr[2] > hr[0] + 1.0f) {
+        const float hl_h = std::clamp(hr[3] - hr[1], 4.0f, 10.0f);
+        sc.at(hl).stretch_x = (br[2] - br[0]) / (hr[2] - hr[0]);
+        sc.at(hl).dx = 0.5f * (br[0] + br[2]) - 0.5f * (hr[0] + hr[2]);
+        sc.at(hl).dy = (br[3] - hl_h) - hr[1];
+      }
     }
   }
-  for (size_t i = 0; i < tile_nodes.size(); ++i)
-    if (const int hl = sd.find("Orange_HL", tile_nodes[i]); hl >= 0) {
-      sc.at(hl).dz = -24.0f;
-      if (i == 0u) sc.at(hl).dy = 138.0f;
-    }
   draw_with_player_bar(sc, ctx, l, f);
   ui4kit::emit_grid_menu_hits(l, sd, f, tile_nodes, cfg.tiles);
   draw_fh2_help_bar(l, fw, fh, {{"A", "Select"}, {"B", "Resume"}});

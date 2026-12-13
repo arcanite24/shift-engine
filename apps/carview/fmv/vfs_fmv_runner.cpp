@@ -211,7 +211,7 @@ bool VfsFmvRunner::step_and_render(Renderer* renderer, Ui4GpuBridge& bridge, dou
     out_ui.rect(0.0f, 0.0f, w, h, ui::rgba(0, 0, 0, 255));
     draw_letterboxed_frame(renderer, bridge, uint32_t(std::max(0, wmv_player_.width())),
                            uint32_t(std::max(0, wmv_player_.height())), wmv_player_.current_frame(), w, h, out_ui);
-    if (skippable_ && !loop_ && clock_s_ < 4.5) {
+    if (show_skip_hint_ && skippable_ && !loop_ && clock_s_ < 4.5) {
       ui::TextStyle hint{};
       hint.size = std::max(14.0f, h * 0.022f);
       hint.color = ui::rgba(232, 236, 244, 215);
@@ -249,7 +249,7 @@ bool VfsFmvRunner::step_and_render(Renderer* renderer, Ui4GpuBridge& bridge, dou
 
   out_ui.rect(0.0f, 0.0f, w, h, ui::rgba(0, 0, 0, 255));
   if (has_frame_) draw_letterboxed_frame(renderer, bridge, video_w_, video_h_, frame_rgba_, w, h, out_ui);
-  if (skippable_ && !loop_ && clock_s_ < 4.5) {
+  if (show_skip_hint_ && skippable_ && !loop_ && clock_s_ < 4.5) {
     ui::TextStyle hint{};
     hint.size = std::max(14.0f, h * 0.022f);
     hint.color = ui::rgba(232, 236, 244, 215);

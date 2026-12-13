@@ -509,7 +509,7 @@ void Fh2SessionDirector::populate_mode_freeroam_banner(const GameSession& s, Hud
 
 void Fh2SessionDirector::populate_mode_overlay(const GameSession& s, bool capture_clean_photo,
                                                HudModeOverlay& ov) const {
-  if (capture_clean_photo) return;
+  if (capture_clean_photo || s.sys.replay_dir.is_active()) return;
   populate_mode_toasts(s, ov);
   if (!ov.show_banner) populate_mode_event_banner(s, ov);
   if (!ov.show_banner) populate_mode_freeroam_banner(s, ov);
@@ -638,7 +638,8 @@ void Fh2SessionDirector::render_post_hud_overlays(GameSession& s, double anim_ti
         act_st.speed_camera_name = hs.active_speed_zone_name;
       }
     }
-    if (race_ui_flow_.phase == Fh2RaceFlowPhase::kNone && board_toast_timer_ > 0.0f && !board_toast_title_.empty()) {
+    if (!s.sys.replay_dir.is_active() && race_ui_flow_.phase == Fh2RaceFlowPhase::kNone && board_toast_timer_ > 0.0f &&
+        !board_toast_title_.empty()) {
       act_st.notify_active = true;
       act_st.notify_is_barn = shift::core::icontains_ascii(board_toast_title_, "barn");
       act_st.notify_alpha = std::clamp(std::min(board_toast_timer_ / 0.45f, 1.0f), 0.0f, 1.0f);

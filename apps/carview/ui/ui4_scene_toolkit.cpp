@@ -667,8 +667,10 @@ bool bind_retail_grid_menu(SceneScreen& sc, const GridMenuConfig& cfg, std::vect
     }
     if (const int sh = find_child(sd, btn, "Shadow"); sh >= 0) sc.show(sh, sel ? 0.85f : 0.40f);
     bind_grid_tile_contents(sc, sd, btn, cfg.tiles[tile_idx]);
-    // Keep tall-card titles aligned near the top of the card (e.g. Anth_Garage / Upgrades).
-    if (const int bg = find_child(sd, btn, "White_BG"); bg >= 0) {
+    // Keep tall-card titles aligned near the top of the card (e.g. Anth_Garage / Upgrades),
+    // skipping half-height photo tiles whose hidden White_BG spans a full double-tall slot.
+    if (const int bg = find_child(sd, btn, "White_BG");
+        bg >= 0 && sd.find("Pause_Home_Online", btn) < 0 && sd.find("Hub_OnlineRoadtrip_372x183", btn) < 0) {
       const auto br = sd.rect(bg);
       const int bt = sd.find("Button_Text", btn);
       if (bt >= 0 && (br[3] - br[1]) > 280.0f && sd.at(bt)[1] > br[1] + 90.0f) {
