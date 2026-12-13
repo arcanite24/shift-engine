@@ -287,17 +287,15 @@ void Fh2OpenWorldSession::step(double dt, const drive::Vehicle& vehicle, double 
 void Fh2OpenWorldSession::step(double dt, const Fh2VehicleInput& in, bool skill_song_active,
                                bool freeze_pose_tracking) {
   if (!initialized_ || dt < 0.0) return;
-  const double prev_x = has_last_pos_ ? last_pos_[0] : in.position[0];
-  const double prev_z = has_last_pos_ ? last_pos_[2] : in.position[2];
-  const double dist_delta =
-      has_last_pos_ && !freeze_pose_tracking ? std::hypot(in.position[0] - prev_x, in.position[2] - prev_z) : 0.0;
   session_time_s_ += dt;
   skill_song_active_ = skill_song_active;
-  if (!freeze_pose_tracking) {
-    last_pos_ = in.position;
-    last_heading_ = in.heading_rad;
-    has_last_pos_ = true;
-  }
+  if (freeze_pose_tracking) return;
+  const double prev_x = has_last_pos_ ? last_pos_[0] : in.position[0];
+  const double prev_z = has_last_pos_ ? last_pos_[2] : in.position[2];
+  const double dist_delta = has_last_pos_ ? std::hypot(in.position[0] - prev_x, in.position[2] - prev_z) : 0.0;
+  last_pos_ = in.position;
+  last_heading_ = in.heading_rad;
+  has_last_pos_ = true;
   if (navigation_.ready()) {
     if (external_traffic_host_) {
       if (navigation_.gps_navigator().active()) {

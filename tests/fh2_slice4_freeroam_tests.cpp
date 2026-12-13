@@ -739,6 +739,15 @@ void test_fast_travel_rebases_road_discovery_and_speed_tracker() {
   session.step(1.0 / 60.0, in, false, false);
   CHECK(session.hud_summary().roads_discovered == roads0);
   CHECK(session.hud_summary().speed_traps_completed == traps0);
+  // Stepping inside a 3D workshop bay at {0,0,0} with freeze_pose_tracking must preserve open-world pose & distance.
+  const auto saved_before = session.export_save_state();
+  fh2::Fh2VehicleInput workshop_in{};
+  workshop_in.position = {0.0, 0.0, 0.0};
+  session.step(1.0 / 60.0, workshop_in, false, /*freeze_pose_tracking=*/true);
+  const auto saved_after = session.export_save_state();
+  CHECK(std::fabs(saved_after.position[0] - saved_before.position[0]) < 1e-6);
+  CHECK(std::fabs(saved_after.position[2] - saved_before.position[2]) < 1e-6);
+  CHECK(std::fabs(saved_after.total_distance_m - saved_before.total_distance_m) < 1e-6);
 }
 
 }  // namespace

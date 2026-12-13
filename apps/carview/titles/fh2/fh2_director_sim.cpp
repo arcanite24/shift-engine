@@ -620,7 +620,8 @@ void Fh2SessionDirector::post_step_field(GameSession& s, bool interactive_player
     const bool was_on_road_trip = trip.state().active;
     fh2_session_->step(double(dt_sec), *s.sys.vehicles[0], skill_step.step_skill_delta, skill_step.step_drift_delta,
                        skill_step.step_near_miss_delta, s.player_offroad_intensity > 0.25f, skill_song_active,
-                       boot_flow_.is_blocking_driving(), skill_chain_.chain_score());
+                       boot_flow_.is_blocking_driving() || garage_flow_.is_in_workshop_bay() || s.showroom_mode,
+                       skill_chain_.chain_score());
     if (was_on_road_trip && trip.state().convoy_arrived) {
       s.current_hub_name = trip.active_hub()->key;
       if (fh2_session_->saved_flow_stage() == static_cast<uint8_t>(shift::games::fh2::Fh2FlowStage::kRoadTripConvoy)) {
