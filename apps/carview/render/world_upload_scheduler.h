@@ -53,6 +53,7 @@ namespace world_upload_scheduler {
 struct HostState {
   WorldUploadSlicePlan plan;
   WorldPublicationGenerations gens;
+  bool arena_active = false;
 };
 
 struct Registry {
@@ -82,6 +83,19 @@ inline uint64_t live_upload_budget_bytes() {
 
 inline uint32_t live_upload_max_regions() {
   return 512u;
+}
+
+inline void set_arena_active(const void* key, bool active) {
+  auto& reg = registry();
+  std::lock_guard<std::mutex> lock(reg.mutex);
+  reg.hosts[key].arena_active = active;
+}
+
+inline bool is_arena_active(const void* key) {
+  auto& reg = registry();
+  std::lock_guard<std::mutex> lock(reg.mutex);
+  const auto it = reg.hosts.find(key);
+  return it != reg.hosts.end() && it->second.arena_active;
 }
 
 inline uint64_t next_place_gen(const void* key) {

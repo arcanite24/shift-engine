@@ -17,6 +17,7 @@
 
 namespace world {
 
+struct CachedBatchGroup;
 struct StreamedAnimProp;
 struct StreamedLightGlow;
 struct StreamedCrowdSpot;
@@ -115,6 +116,7 @@ struct OpenWorldStreamSnapshot {
   WorldBounds bounds{};
   std::vector<WorldTriangle> scenery;
   std::vector<WorldVisualBatch> visual_batches;
+  std::vector<std::shared_ptr<const CachedBatchGroup>> cached_batch_groups;
   StreamedPgeoExtras pgeo_extras;
   bool has_pgeo_extras = false;
   bool valid = false;

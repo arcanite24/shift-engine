@@ -1210,11 +1210,10 @@
       "duplicate_helpers": 2
     },
     "libs/world/src/world_backend.cpp": {
-      "max_loc": 3750,
+      "max_loc": 3747,
       "max_func_loc": 708,
       "max_capture_lambda_loc": 98,
-      "max_nesting": 13,
-      "duplicate_helpers": 3
+      "max_nesting": 13
     },
     "tests/achievements_tests.cpp": {
       "max_loc": 962,

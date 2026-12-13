@@ -12,41 +12,20 @@
 
 #include "fh1data/archive.h"
 #include "fh1data/bytes.h"
+#include "shift/core/string_utils.h"
 #include "world/open_world_async_streamer.h"
 #include "world/world.h"
 #include "world/world_anim.h"
+#include "world/world_decoded_batch_cache.h"
 #include "world_backend_lod.h"
 #include "world_collision_filter.h"
 
 namespace world {
 namespace {
 
-std::string lower_ascii(std::string_view s) {
-  std::string out(s);
-  for (char& c : out) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-  return out;
-}
-
-std::string upper_ascii(std::string_view s) {
-  std::string out(s);
-  for (char& c : out) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
-  return out;
-}
-
-std::string strip_xml_comments(std::string_view xml) {
-  std::string clean;
-  clean.reserve(xml.size());
-  for (size_t i = 0; i < xml.size();) {
-    if (i + 3 < xml.size() && xml.compare(i, 4, "<!--") == 0) {
-      const size_t end = xml.find("-->", i + 4);
-      if (end == std::string_view::npos) break;
-      i = end + 3;
-    } else {
-      clean.push_back(xml[i++]);
-    }
-  }
-  return clean;
-}
+using shift::core::lower_ascii;
+using shift::core::strip_xml_comments;
+using shift::core::upper_ascii;
 
 bool parse_finite_float(std::string_view sv, float& out) {
   while (!sv.empty() && std::isspace(static_cast<unsigned char>(sv.front()))) sv.remove_prefix(1);
@@ -2139,7 +2118,9 @@ bool parse_dds_3d_lut_rgba16(std::span<const uint8_t> dds_bytes, std::vector<uin
 // ---- OpenWorldBackend (ARCH-18: FH1 Colorado & FH2 Anthem + Showrooms) ----
 
 OpenWorldBackend::OpenWorldBackend() : stream_cache_(std::make_unique<OpenWorldStreamCache>()) {}
-OpenWorldBackend::~OpenWorldBackend() = default;
+OpenWorldBackend::~OpenWorldBackend() {
+  world_batch_cache::erase(this);
+}
 
 bool OpenWorldBackend::reload_collision_window(double focus_x, double focus_z, double radius_m,
                                                std::vector<fh1::FizTile>& out_tiles) {
@@ -2468,12 +2449,13 @@ bool OpenWorldBackend::open_from_vfs(const shift::vfs::VirtualFileSystem& vfs, c
   return true;
 }
 
-bool OpenWorldBackend::stream_visual_batches_into(double focus_x, double focus_z, double radius_m, double focus_y,
-                                                  int route, const std::vector<WorldTriangle>& scenery_ref,
-                                                  std::vector<WorldVisualBatch>& out_batches, WorldBounds& out_bounds,
-                                                  StreamedPgeoExtras* out_pgeo_extras) const {
+bool OpenWorldBackend::stream_visual_batches_into(
+    double focus_x, double focus_z, double radius_m, double focus_y, int route,
+    const std::vector<WorldTriangle>& scenery_ref, std::vector<WorldVisualBatch>& out_batches, WorldBounds& out_bounds,
+    StreamedPgeoExtras* out_pgeo_extras, std::vector<std::shared_ptr<const CachedBatchGroup>>* out_batch_groups) const {
   if (!bin_zip_ || !bin_zip_->is_open() || !stream_cache_) return false;
   out_batches.clear();
+  if (out_batch_groups) out_batch_groups->clear();
 
   constexpr size_t kMaxWorldChunks = 720;
   constexpr size_t kMaxPlacedProps = 5200;
@@ -2498,12 +2480,10 @@ bool OpenWorldBackend::stream_visual_batches_into(double focus_x, double focus_z
     }
     if (placement && loaded_placed_props >= kMaxPlacedProps) return false;
     auto cached = load_rmb(member_path);
-    if (!cached) return false;
-    if (require_ws && !placement && !manifest_.is_showroom && !cached->is_world_space) return false;
+    if (!cached || (require_ws && !placement && !manifest_.is_showroom && !cached->is_world_space)) return false;
     if (check_radius && !placement && !manifest_.is_showroom &&
-        !rmb_within_radius(cached->model, focus_x, focus_z, chunk_lim)) {
+        !rmb_within_radius(cached->model, focus_x, focus_z, chunk_lim))
       return false;
-    }
     const size_t before = out_batches.size();
     append_rmb_visual_batches(cached->model, cached->raw, member_path, /*negate_z=*/true, manifest_.is_showroom,
                               placement, &pvs_table_, &fallback_pvs_tex_ids_, zip_tex_map_, bin_zip_.get(), out_batches,
@@ -2520,50 +2500,67 @@ bool OpenWorldBackend::stream_visual_batches_into(double focus_x, double focus_z
     HexPvsGatherResult gather;
     stream_cache_->gather_hex_pvs_zones(*bin_zip_, hex_grid_, pvs_table_, pvsz_lookup_, filename_map_, focus_x, focus_y,
                                         focus_z, prop_rad, route, gather);
-
     WorldBackendLodFilter lod_filter;
-    std::vector<const std::string*> ready_primary;
-    ready_primary.reserve(gather.primary_world_ids.size());
+    struct DecodeJob {
+      const std::string* mem = nullptr;
+      std::shared_ptr<const CachedRmbData> cached;
+      const fh1::Placement* placement = nullptr;
+      bool is_secondary = false;
+      uint64_t unit_key = 0;
+    };
+    auto lod_sig = [&](const fh1::RenderModel& rmb, bool is_sec) {
+      return world_batch_cache::compute_lod_suppression_hash(rmb, lod_filter, is_sec, skipped_visual_object,
+                                                             extract_lod_family, compute_rmb_object_bounds);
+    };
+    std::vector<DecodeJob> jobs;
+    std::vector<std::pair<const std::string*, std::shared_ptr<const CachedRmbData>>> prim;
     for (uint32_t mid : gather.primary_world_ids) {
-      if (ready_primary.size() >= kMaxWorldChunks) break;
+      if (prim.size() >= kMaxWorldChunks) break;
       auto it = rmb_by_number_.find(mid);
-      if (it == rmb_by_number_.end()) continue;
+      if (it == rmb_by_number_.end() || !loaded_world_names.insert(it->second).second) continue;
       auto cached = load_rmb(it->second);
-      if (!cached || !cached->is_world_space || !rmb_within_radius(cached->model, focus_x, focus_z, chunk_lim)) {
+      if (!cached || !cached->is_world_space || !rmb_within_radius(cached->model, focus_x, focus_z, chunk_lim))
         continue;
-      }
-      lod_filter.register_model(cached->model, /*is_primary=*/true, manifest_.is_showroom, &skipped_visual_object);
-      ready_primary.push_back(&it->second);
+      lod_filter.register_model(cached->model, true, false, &skipped_visual_object);
+      prim.emplace_back(&it->second, std::move(cached));
     }
-
-    for (const std::string* mem : ready_primary) {
-      if (loaded_world_chunks >= kMaxWorldChunks || total_tris >= kMaxVisualTris) break;
-      (void)emit_rmb(*mem, nullptr, true, false, &lod_filter, false);
+    for (auto& [mem, c] : prim) {
+      const uint64_t k = make_world_chunk_unit_key(*mem, false, lod_sig(c->model, false));
+      jobs.push_back({mem, std::move(c), nullptr, false, k});
     }
     for (uint32_t mid : gather.secondary_world_ids) {
-      if (loaded_world_chunks >= kMaxWorldChunks || total_tris >= kMaxVisualTris) break;
+      if (jobs.size() >= kMaxWorldChunks) break;
       auto it = rmb_by_number_.find(mid);
-      if (it == rmb_by_number_.end()) continue;
+      if (it == rmb_by_number_.end() || !loaded_world_names.insert(it->second).second) continue;
       auto cached = load_rmb(it->second);
-      if (!cached || !cached->is_world_space || !rmb_within_radius(cached->model, focus_x, focus_z, chunk_lim)) {
+      if (!cached || !cached->is_world_space || !rmb_within_radius(cached->model, focus_x, focus_z, chunk_lim) ||
+          lod_filter.is_secondary_chunk_suppressed(cached->model))
         continue;
-      }
-      if (lod_filter.is_secondary_chunk_suppressed(cached->model)) continue;
-      (void)emit_rmb(it->second, nullptr, true, false, &lod_filter, true);
+      const uint64_t k = make_world_chunk_unit_key(it->second, true, lod_sig(cached->model, true));
+      jobs.push_back({&it->second, std::move(cached), nullptr, true, k});
     }
-
     PlacedLodDeduplicator emit_dedup;
-    for (const auto& item : gather.placed_items) {
-      if (loaded_placed_props >= kMaxPlacedProps || total_tris >= kMaxVisualTris) break;
+    for (size_t pj = 0; const auto& item : gather.placed_items) {
+      if (pj >= kMaxPlacedProps) break;
       auto it = rmb_by_number_.find(item.mid);
       if (it == rmb_by_number_.end()) continue;
       auto cached = load_rmb(it->second);
-      if (!cached || !emit_dedup.accept_emitted_rmb(item.qx, item.qz, cached->model, manifest_.is_showroom,
-                                                    &skipped_visual_object)) {
+      if (!cached || !emit_dedup.accept_emitted_rmb(item.qx, item.qz, cached->model, false, &skipped_visual_object))
         continue;
-      }
-      (void)emit_rmb(it->second, &item.placement, false, false);
+      const uint64_t k = make_placed_prop_unit_key(it->second, item.placement);
+      jobs.push_back({&it->second, std::move(cached), &item.placement, false, k});
+      ++pj;
     }
+    world_batch_cache::run_parallel_cached_decode(
+        this, jobs, kMaxVisualTris,
+        [&](const DecodeJob& j, std::vector<WorldVisualBatch>& dst) {
+          WorldBounds lb{};
+          size_t lt = 0;
+          append_rmb_visual_batches(j.cached->model, j.cached->raw, *j.mem, true, false, j.placement, &pvs_table_,
+                                    &fallback_pvs_tex_ids_, zip_tex_map_, bin_zip_.get(), dst, lb, lt, kMaxVisualTris,
+                                    &lighting_, j.placement ? nullptr : &lod_filter, j.is_secondary);
+        },
+        out_batches, out_batch_groups, out_bounds, total_tris);
     for (auto& bb : gather.billboard_batches) out_batches.push_back(std::move(bb));
     if (gather.has_pgeo_extras) {
       if (out_pgeo_extras)
@@ -2667,9 +2664,9 @@ bool OpenWorldBackend::gather_stream_snapshot_async(double focus_x, double focus
     }
   }
   (void)stream_visual_batches_into(focus_x, focus_z, eff_radius, focus_y, route, out.scenery, out.visual_batches,
-                                   out.bounds, &out.pgeo_extras);
+                                   out.bounds, &out.pgeo_extras, &out.cached_batch_groups);
   out.has_pgeo_extras = true;
-  out.valid = (out.ground != nullptr || !out.visual_batches.empty());
+  out.valid = (out.ground != nullptr || !out.visual_batches.empty() || !out.cached_batch_groups.empty());
   return out.valid;
 }
 

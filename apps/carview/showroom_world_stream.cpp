@@ -735,6 +735,7 @@ bool Showroom::stage_world(WorldGeometry geometry, StagedWorld& out, std::string
   if (arena_on() && geometry.textured) {
     // Extract hardware-instanced tree sprite quads before index relocalization.
     for (const auto& d : out.draws) {
+      if (d.key != 0) continue;
       const uint32_t fl = uint32_t(std::lround(d.push.params[1]));
       if ((fl & 32u) == 0u || d.index_count < 6 || (d.index_count % 6) != 0) continue;
       for (uint32_t k = 0; k + 5 < d.index_count; k += 6) {
@@ -760,13 +761,11 @@ bool Showroom::stage_world(WorldGeometry geometry, StagedWorld& out, std::string
         out.trees.push_back(tr);
       }
     }
-    // The resident arenas: each draw's indices made relative to its own vertices, and its content key (positions
-    // made absolute, so a later gather, relative to another origin, finds the same draw).
-    // Parallelize across background workers since each draw owns a disjoint index slice.
+    // The resident arenas: relocalize indices and hash content keys (skipping pre-baked d.key != 0 draws).
     out.arena = true;
     fh1::parallel_for(out.draws.size(), [&](size_t di) {
       auto& d = out.draws[di];
-      if (d.index_count == 0) return;
+      if (d.index_count == 0 || d.key != 0) return;
       uint32_t lo = ~0u, hi = 0;
       for (uint32_t k = 0; k < d.index_count; ++k) {
         const uint32_t v = geometry.indices[size_t(d.first_index) + k];
@@ -1186,6 +1185,7 @@ bool Showroom::submit_pending_world_upload(PendingWorld& p, bool allow_blocking_
   alloc.commandBufferCount = 1;
   VkFenceCreateInfo fence{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
   const bool arena = p.staged.arena && arena_on();
+  world_upload_scheduler::set_arena_active(this, arena_on());
   std::vector<WorldGpu::Copy> arena_vertex_copies, arena_index_copies;
   bool deferred_busy = false;
   if (arena && !place_world_arena(p.staged, arena_vertex_copies, arena_index_copies, error, &deferred_busy,

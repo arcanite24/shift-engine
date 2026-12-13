@@ -374,6 +374,7 @@ set(carview_sources
   minimap_hud.cpp
   render/showroom_camera.cpp
   titles/shared/world_backend_render_source.cpp
+  render/world_chunk_cache.cpp
   render/scene_host_async_world.cpp
   titles/shared/vfs_carbin_bake.cpp
   titles/shared/vfs_carbin_procedural.cpp

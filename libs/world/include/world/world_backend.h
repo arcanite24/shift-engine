@@ -19,6 +19,7 @@
 #include "world/mesh_collision_world.h"
 
 namespace world {
+struct CachedBatchGroup;
 struct OpenWorldStreamCache;
 struct OpenWorldStreamSnapshot;
 struct StreamedPgeoExtras;
@@ -307,10 +308,11 @@ class OpenWorldBackend final : public IWorldBackend {
   bool reload_collision_window(double focus_x, double focus_z, double radius_m,
                                std::vector<ft360::FizTile>& out_tiles);
   bool stream_visual_batches(double focus_x, double focus_z, double radius_m);
-  bool stream_visual_batches_into(double focus_x, double focus_z, double radius_m, double focus_y, int route,
-                                  const std::vector<WorldTriangle>& scenery_ref,
-                                  std::vector<WorldVisualBatch>& out_batches, WorldBounds& out_bounds,
-                                  StreamedPgeoExtras* out_pgeo_extras = nullptr) const;
+  bool stream_visual_batches_into(
+      double focus_x, double focus_z, double radius_m, double focus_y, int route,
+      const std::vector<WorldTriangle>& scenery_ref, std::vector<WorldVisualBatch>& out_batches,
+      WorldBounds& out_bounds, StreamedPgeoExtras* out_pgeo_extras = nullptr,
+      std::vector<std::shared_ptr<const CachedBatchGroup>>* out_batch_groups = nullptr) const;
   WorldManifest manifest_;
   std::unique_ptr<OpenWorldStreamCache> stream_cache_;
   bool loaded_ = false;

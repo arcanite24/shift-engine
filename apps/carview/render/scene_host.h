@@ -64,6 +64,7 @@ class SceneHost {
   bool poll_async_world_stream(const drive::Ground*& out_ground, bool* out_swapped = nullptr);
   // Stamps actual presentation time on any recently swapped async world stream sample.
   void note_frame_presented(uint32_t frame_index);
+  void invalidate_async_world_live_keys();
   bool is_async_world_streaming() const;
   void shutdown_async_world_stream();
   bool load_and_upload_car(const shift::vfs::VirtualFileSystem& vfs, const shift::catalog::IRacingCatalog& catalog,

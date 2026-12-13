@@ -68,6 +68,7 @@ bool SceneHost::upload_world(const world::IWorldBackend& backend, const world::M
     return false;
   }
   world_chunk_count_ = std::max<size_t>(wt.materials.size(), wt.positions.empty() ? 0u : 1u);
+  invalidate_async_world_live_keys();
   if (!primary_->set_world(wt, error)) return false;
   primary_->set_world_glows(collect_world_light_glows(this, world_origin_x_, world_origin_z_));
   world_glows_synced_ = false;

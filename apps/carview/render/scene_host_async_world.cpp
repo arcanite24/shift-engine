@@ -1,7 +1,6 @@
 // Non-blocking background open-world streaming for SceneHost (title-agnostic).
-// Mirrors the proven zero-stutter pipeline: off-thread gather + resident-texture
-// skip + deferred VkImage queue + off-thread build_world/stage_world, and
-// zero-stall main-thread begin_world + poll_world(false).
+// Phase 2: immutable per-chunk/per-cell WorldRenderChunkCache + resident-aware
+// delta staging (skips re-packing and re-staging already-resident GPU draws).
 #include "render/scene_host.h"
 
 #include <algorithm>
@@ -15,6 +14,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "render/world_chunk_cache.h"
 #include "render/world_lights.h"
 #include "render/world_material_residency.h"
 #include "render/world_stream_trace.h"
@@ -30,6 +30,21 @@ namespace {
 constexpr size_t kMaxDeferredTexQueueBeforeSwap = 32u;
 constexpr size_t kMaxRequiredTexWaitFrames = 12u;
 
+std::vector<uint32_t> collect_material_texture_records(const WorldTriangles& wt) {
+  std::unordered_set<uint32_t> unique;
+  unique.reserve(wt.materials.size() * 2u + wt.textures.size());
+  auto add = [&](uint32_t rec) {
+    if (rec != kNoWorldTexture) unique.insert(rec);
+  };
+  for (const auto& m : wt.materials) {
+    add(m.texture), add(m.layer_b), add(m.splat), add(m.light_map);
+    add(m.normal_map), add(m.ao_map), add(m.layer_c), add(m.spec_map);
+  }
+  for (const auto& t : wt.textures)
+    if (t) add(t->record);
+  return std::vector<uint32_t>(unique.begin(), unique.end());
+}
+
 std::vector<uint32_t> collect_required_base_textures(const WorldTriangles& wt) {
   std::unordered_set<uint32_t> unique;
   unique.reserve(wt.materials.size());
@@ -41,28 +56,6 @@ std::vector<uint32_t> collect_required_base_textures(const WorldTriangles& wt) {
   return std::vector<uint32_t>(unique.begin(), unique.end());
 }
 
-std::vector<uint32_t> collect_material_texture_records(const WorldTriangles& wt) {
-  std::unordered_set<uint32_t> unique;
-  unique.reserve(wt.materials.size() * 2u + wt.textures.size());
-  auto add = [&](uint32_t rec) {
-    if (rec != kNoWorldTexture) unique.insert(rec);
-  };
-  for (const auto& m : wt.materials) {
-    add(m.texture);
-    add(m.layer_b);
-    add(m.splat);
-    add(m.light_map);
-    add(m.normal_map);
-    add(m.ao_map);
-    add(m.layer_c);
-    add(m.spec_map);
-  }
-  for (const auto& t : wt.textures) {
-    if (t) add(t->record);
-  }
-  return std::vector<uint32_t>(unique.begin(), unique.end());
-}
-
 struct AsyncStreamResult {
   uint64_t request_gen = 0;
   std::unique_ptr<WorldStreamSample> sample;
@@ -70,6 +63,7 @@ struct AsyncStreamResult {
   world::OpenWorldStreamSnapshot snapshot;
   std::shared_ptr<Showroom::StagedWorld> staged;
   std::vector<uint32_t> required_base_textures;
+  std::vector<uint64_t> staged_draw_keys;
   size_t chunk_count = 0;
   size_t world_tris = 0;
   size_t new_textures = 0;
@@ -77,7 +71,104 @@ struct AsyncStreamResult {
   bool ok = false;
 };
 
+bool build_staged_from_render_cache(WorldRenderChunkCache& render_cache, const world::IWorldBackend& backend,
+                                    const world::MaterialProfile& mat, Showroom* primary,
+                                    const std::atomic<bool>& cancel_flag, shift::vfs::RangeReadAccumulator* io_accum,
+                                    const std::unordered_set<uint64_t>& live_keys, bool arena_active,
+                                    AsyncStreamResult& res, WorldStreamSample* trace) {
+  std::vector<std::shared_ptr<const CachedRenderUnit>> units;
+  if (!world_chunk_cache::build_units_for_snapshot(render_cache, backend, res.snapshot.cached_batch_groups,
+                                                   res.snapshot.visual_batches, mat, primary, &cancel_flag, io_accum,
+                                                   units, res.new_textures, res.error)) {
+    return false;
+  }
+  if (cancel_flag.load(std::memory_order_acquire)) return false;
+  if (trace) trace->meshed = WorldStreamSample::Clock::now();
+
+  WorldGeometry geom{};
+  std::vector<Showroom::StagedWorld::TreeRaw> trees;
+  std::vector<std::pair<uint64_t, std::vector<gpuworld::PropSpan>>> prop_spans;
+  std::vector<uint32_t> pins;
+  size_t chunk_count = 0;
+  world_chunk_cache::assemble_delta_geometry(units, live_keys, arena_active, res.snapshot.origin_x,
+                                             res.snapshot.origin_z, geom, trees, prop_spans, pins,
+                                             res.required_base_textures, chunk_count);
+  res.world_tris = geom.triangles;
+  res.chunk_count = std::max<size_t>(chunk_count, geom.draws.empty() ? 0u : 1u);
+
+  std::shared_ptr<const void> pin_guard;
+  if (!pins.empty()) {
+    primary->pin_prepare_records(pins);
+    pin_guard = std::shared_ptr<const void>(
+        reinterpret_cast<const void*>(1),
+        [primary, pinned = std::move(pins)](const void*) { primary->release_prepare_pins(pinned); });
+  }
+  if (cancel_flag.load(std::memory_order_acquire)) return false;
+  if (trace) trace->built = WorldStreamSample::Clock::now();
+
+  auto staged = std::make_shared<Showroom::StagedWorld>();
+  if (!primary->stage_world(std::move(geom), *staged, res.error, res.snapshot.origin_x, res.snapshot.origin_z)) {
+    return false;
+  }
+  staged->trees = std::move(trees);
+  staged->prop_spans = std::move(prop_spans);
+  staged->origin_x = res.snapshot.origin_x;
+  staged->origin_z = res.snapshot.origin_z;
+  staged->pin_guard = std::move(pin_guard);
+  res.staged_draw_keys.reserve(staged->draws.size());
+  for (const auto& d : staged->draws)
+    if (d.index_count > 0u && d.key != 0u) res.staged_draw_keys.push_back(d.key);
+  res.staged = std::move(staged);
+  return true;
+}
+
+bool build_staged_legacy_full(const world::IWorldBackend& backend, const world::MaterialProfile& mat, Showroom* primary,
+                              const std::atomic<bool>& cancel_flag, AsyncStreamResult& res, WorldStreamSample* trace) {
+  WorldTriangles wt{};
+  if (!build_world_triangles_from_batches(backend, res.snapshot.visual_batches, mat, /*lights_host_key=*/nullptr,
+                                          res.snapshot.origin_x, res.snapshot.origin_z, wt, res.world_tris,
+                                          res.new_textures, res.error, primary)) {
+    return false;
+  }
+  if (cancel_flag.load(std::memory_order_acquire)) return false;
+  if (trace) trace->meshed = WorldStreamSample::Clock::now();
+  res.chunk_count = std::max<size_t>(wt.materials.size(), wt.positions.empty() ? 0u : 1u);
+  std::vector<uint32_t> pins = collect_material_texture_records(wt);
+  res.required_base_textures = collect_required_base_textures(wt);
+  std::shared_ptr<const void> pin_guard;
+  if (!pins.empty()) {
+    primary->pin_prepare_records(pins);
+    pin_guard = std::shared_ptr<const void>(
+        reinterpret_cast<const void*>(1),
+        [primary, pinned = std::move(pins)](const void*) { primary->release_prepare_pins(pinned); });
+  }
+  WorldGeometry geom = primary->build_world(wt);
+  for (auto& tex : geom.textures) {
+    if (tex) {
+      world_material_residency::set_state(primary, tex->record, TextureResidencyState::kDecoded);
+      primary->queue_deferred_world_texture(std::move(tex));
+    }
+  }
+  geom.textures.clear();
+  if (cancel_flag.load(std::memory_order_acquire)) return false;
+  if (trace) trace->built = WorldStreamSample::Clock::now();
+  auto staged = std::make_shared<Showroom::StagedWorld>();
+  if (!primary->stage_world(std::move(geom), *staged, res.error, res.snapshot.origin_x, res.snapshot.origin_z)) {
+    return false;
+  }
+  staged->origin_x = res.snapshot.origin_x;
+  staged->origin_z = res.snapshot.origin_z;
+  staged->pin_guard = std::move(pin_guard);
+  res.staged_draw_keys.reserve(staged->draws.size());
+  for (const auto& d : staged->draws)
+    if (d.index_count > 0u && d.key != 0u) res.staged_draw_keys.push_back(d.key);
+  res.staged = std::move(staged);
+  return true;
+}
+
 AsyncStreamResult run_async_world_gather(uint64_t request_gen, world::IWorldBackend* backend, Showroom* primary,
+                                         std::shared_ptr<WorldRenderChunkCache> render_cache,
+                                         std::unordered_set<uint64_t> live_keys, bool arena_active,
                                          std::shared_ptr<std::atomic<bool>> cancel_flag, double lead_x, double lead_z,
                                          double radius_m, std::unique_ptr<WorldStreamSample> sample) {
   AsyncStreamResult res{};
@@ -101,58 +192,14 @@ AsyncStreamResult run_async_world_gather(uint64_t request_gen, world::IWorldBack
   }
 
   const world::MaterialProfile mat = world::material_profile_for_game(backend->manifest().game_id);
-  WorldTriangles wt{};
-  if (!build_world_triangles_from_batches(*backend, res.snapshot.visual_batches, mat, /*lights_host_key=*/nullptr,
-                                          res.snapshot.origin_x, res.snapshot.origin_z, wt, res.world_tris,
-                                          res.new_textures, res.error, primary)) {
-    if (trace) trace->io = io_accum.snapshot();
-    return res;
-  }
-  if (cancel_flag->load(std::memory_order_acquire)) {
-    if (trace) trace->io = io_accum.snapshot();
-    return res;
-  }
+  const bool ok = (render_cache && !res.snapshot.cached_batch_groups.empty())
+                      ? build_staged_from_render_cache(*render_cache, *backend, mat, primary, *cancel_flag,
+                                                       trace ? &io_accum : nullptr, live_keys, arena_active, res, trace)
+                      : build_staged_legacy_full(*backend, mat, primary, *cancel_flag, res, trace);
+  if (trace) trace->io = io_accum.snapshot();
+  if (!ok) return res;
 
-  if (trace) trace->meshed = WorldStreamSample::Clock::now();
-  res.chunk_count = std::max<size_t>(wt.materials.size(), wt.positions.empty() ? 0u : 1u);
-
-  std::vector<uint32_t> pins = collect_material_texture_records(wt);
-  res.required_base_textures = collect_required_base_textures(wt);
-  std::shared_ptr<const void> pin_guard;
-  if (!pins.empty()) {
-    primary->pin_prepare_records(pins);
-    pin_guard = std::shared_ptr<const void>(
-        reinterpret_cast<const void*>(1),
-        [primary, pinned = std::move(pins)](const void*) { primary->release_prepare_pins(pinned); });
-  }
-
-  WorldGeometry geom = primary->build_world(wt);
-  if (!geom.textures.empty()) {
-    for (auto& tex : geom.textures) {
-      if (tex) {
-        world_material_residency::set_state(primary, tex->record, TextureResidencyState::kDecoded);
-        primary->queue_deferred_world_texture(std::move(tex));
-      }
-    }
-    geom.textures.clear();
-  }
-  if (cancel_flag->load(std::memory_order_acquire)) {
-    if (trace) trace->io = io_accum.snapshot();
-    return res;
-  }
-
-  if (trace) trace->built = WorldStreamSample::Clock::now();
-  auto staged = std::make_shared<Showroom::StagedWorld>();
-  if (!primary->stage_world(std::move(geom), *staged, res.error, res.snapshot.origin_x, res.snapshot.origin_z)) {
-    if (trace) trace->io = io_accum.snapshot();
-    return res;
-  }
-  staged->origin_x = res.snapshot.origin_x;
-  staged->origin_z = res.snapshot.origin_z;
-  staged->pin_guard = std::move(pin_guard);
-  res.staged = std::move(staged);
   if (trace) {
-    trace->io = io_accum.snapshot();
     trace->staged = WorldStreamSample::Clock::now();
     trace->textures = res.new_textures;
     trace->tris = res.world_tris;
@@ -165,6 +212,9 @@ AsyncStreamResult run_async_world_gather(uint64_t request_gen, world::IWorldBack
 
 struct SceneHost::AsyncWorldState {
   WorldStreamTrace trace;
+  std::shared_ptr<WorldRenderChunkCache> render_cache = std::make_shared<WorldRenderChunkCache>();
+  std::unordered_set<uint64_t> live_draw_keys;
+  std::vector<uint64_t> pending_draw_keys;
   uint64_t active_request_gen = 0;
   std::shared_ptr<std::atomic<bool>> cancel_flag = std::make_shared<std::atomic<bool>>(false);
   std::future<AsyncStreamResult> future;
@@ -190,8 +240,7 @@ bool SceneHost::request_async_world_stream(world::IWorldBackend* backend, double
   if (async_world_->in_flight || async_world_->ready.has_value()) return false;
   if (!backend->needs_stream_recenter(focus_x, focus_z)) return false;
 
-  double lead_x = focus_x;
-  double lead_z = focus_z;
+  double lead_x = focus_x, lead_z = focus_z;
   const double speed = std::hypot(vel_x, vel_z);
   if (speed > 5.0 && std::isfinite(speed)) {
     const double lead_m = std::clamp(speed * 1.5, 0.0, 90.0);
@@ -202,10 +251,11 @@ bool SceneHost::request_async_world_stream(world::IWorldBackend* backend, double
   async_world_->cancel_flag->store(false, std::memory_order_release);
   const uint64_t req_gen = ++async_world_->active_request_gen;
   Showroom* primary = primary_.get();
-  auto cancel = async_world_->cancel_flag;
+  const bool arena_active = world_upload_scheduler::is_arena_active(primary);
   auto sample = async_world_->trace.start(focus_x, focus_z, lead_x, lead_z, speed);
   async_world_->future = std::async(std::launch::async, run_async_world_gather, req_gen, backend, primary,
-                                    std::move(cancel), lead_x, lead_z, radius_m, std::move(sample));
+                                    async_world_->render_cache, async_world_->live_draw_keys, arena_active,
+                                    async_world_->cancel_flag, lead_x, lead_z, radius_m, std::move(sample));
   async_world_->in_flight = true;
   return true;
 }
@@ -226,6 +276,10 @@ bool SceneHost::poll_async_world_stream(const drive::Ground*& out_ground, bool* 
         async_world_->trace.pending->gpu = stream_metrics::snapshot(primary_.get());
         async_world_->trace.awaiting_present = std::move(async_world_->trace.pending);
       }
+      async_world_->live_draw_keys.clear();
+      async_world_->live_draw_keys.reserve(async_world_->pending_draw_keys.size() * 2u + 16u);
+      for (uint64_t k : async_world_->pending_draw_keys) async_world_->live_draw_keys.insert(k);
+      async_world_->pending_draw_keys.clear();
     }
     world_origin_x_ = primary_->world_origin_x();
     world_origin_z_ = primary_->world_origin_z();
@@ -244,22 +298,20 @@ bool SceneHost::poll_async_world_stream(const drive::Ground*& out_ground, bool* 
   bool swapped = false;
   (void)primary_->poll_world(false, &swapped);
   handle_swap(swapped);
-
   if (!async_world_) return any_update;
 
-  if (async_world_->in_flight && async_world_->future.valid()) {
-    if (async_world_->future.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
-      AsyncStreamResult res = async_world_->future.get();
-      async_world_->in_flight = false;
-      if (res.ok && res.staged && res.backend) {
-        if (res.sample) {
-          res.sample->ready = WorldStreamSample::Clock::now();
-          res.sample->queue_ready = primary_->deferred_upload_queue_size();
-        }
-        async_world_->ready = std::move(res);
-      } else {
-        async_world_->trace.finish(std::move(res.sample), "worker_failed");
+  if (async_world_->in_flight && async_world_->future.valid() &&
+      async_world_->future.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+    AsyncStreamResult res = async_world_->future.get();
+    async_world_->in_flight = false;
+    if (res.ok && res.staged && res.backend) {
+      if (res.sample) {
+        res.sample->ready = WorldStreamSample::Clock::now();
+        res.sample->queue_ready = primary_->deferred_upload_queue_size();
       }
+      async_world_->ready = std::move(res);
+    } else {
+      async_world_->trace.finish(std::move(res.sample), "worker_failed");
     }
   }
 
@@ -295,9 +347,14 @@ bool SceneHost::poll_async_world_stream(const drive::Ground*& out_ground, bool* 
 
     std::string berr;
     if (primary_->begin_world(std::move(*res.staged), berr)) {
-      extract_world_light_fixtures(this, res.snapshot.visual_batches);
+      if (!res.snapshot.cached_batch_groups.empty()) {
+        extract_world_light_fixtures_from_groups(this, res.snapshot.cached_batch_groups, res.snapshot.visual_batches);
+      } else {
+        extract_world_light_fixtures(this, res.snapshot.visual_batches);
+      }
       async_world_->pending_glows = true;
       async_world_->pending_chunk_count = res.chunk_count;
+      async_world_->pending_draw_keys = std::move(res.staged_draw_keys);
       if (res.backend->commit_stream_snapshot(std::move(res.snapshot))) {
         out_ground = res.backend->collision().ground();
         any_update = true;
@@ -319,6 +376,13 @@ void SceneHost::note_frame_presented(uint32_t frame_index) {
   async_world_->trace.awaiting_present->presented = WorldStreamSample::Clock::now();
   async_world_->trace.awaiting_present->present_frame = frame_index;
   async_world_->trace.finish(std::move(async_world_->trace.awaiting_present), "swapped");
+}
+
+void SceneHost::invalidate_async_world_live_keys() {
+  if (!async_world_) return;
+  ++async_world_->active_request_gen;
+  async_world_->live_draw_keys.clear();
+  async_world_->pending_draw_keys.clear();
 }
 
 bool SceneHost::is_async_world_streaming() const {

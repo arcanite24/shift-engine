@@ -1,5 +1,7 @@
 #include "render/world_lights.h"
 
+#include "world/world_decoded_batch_cache.h"
+
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -322,6 +324,28 @@ void extract_world_light_fixtures(const void* host_key, std::span<const world::W
     out.push_back(fx);
     if (out.size() >= 1024u) break;
   }
+}
+
+void extract_world_light_fixtures_from_groups(const void* host_key,
+                                              std::span<const std::shared_ptr<const world::CachedBatchGroup>> groups,
+                                              std::span<const world::WorldVisualBatch> extra_batches) {
+  auto& out = fixture_store()[host_key].batch_lights;
+  out.clear();
+  std::unordered_set<uint64_t> seen;
+  seen.reserve(512u);
+  auto ingest = [&](const world::WorldVisualBatch& b) {
+    if (out.size() >= 1024u) return;
+    WorldLightFixture fx{};
+    if (!classify_emissive_batch(b, fx)) return;
+    const float cell = fx.emit_halo ? 3.5f : 10.0f;
+    if (!seen.insert(quantize_cell_key(fx.pos[0], fx.pos[1], fx.pos[2], cell)).second) return;
+    out.push_back(fx);
+  };
+  for (const auto& g : groups) {
+    if (!g) continue;
+    for (const auto& b : g->batches) ingest(b);
+  }
+  for (const auto& b : extra_batches) ingest(b);
 }
 
 void ingest_world_coll_obj_lights(const void* host_key, const std::filesystem::path& world_dir) {
