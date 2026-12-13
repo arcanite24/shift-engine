@@ -115,7 +115,8 @@ void read_line_symbolizer(const audio::XmlNode& sym, std::string_view type, cons
 }
 
 void read_activity_icon(const audio::XmlNode& symbol, const audio::XmlNode& atlas, const std::string& key,
-                        MapProfileStyle& style) {
+                        std::unordered_map<std::string, MapActivityIcon>& dst,
+                        std::unordered_map<std::string, float>* offset_z = nullptr) {
   const auto* size = symbol.child("DynamicSize");
   if (!size) size = symbol.child("Size");
   if (!size) return;
@@ -138,7 +139,12 @@ void read_activity_icon(const audio::XmlNode& symbol, const audio::XmlNode& atla
   if (icon.x < 0 || icon.y < 0 || icon.w < 1 || icon.h < 1 || icon.columns < icon.x + icon.w ||
       icon.rows < icon.y + icon.h || !(icon.size > 0.0f) || !std::isfinite(icon.size))
     return;
-  style.activity_icons.try_emplace(key, icon);
+  if (dst.try_emplace(key, icon).second && offset_z) {
+    const auto* off = symbol.child("DynamicFinalOffset");
+    if (!off) off = symbol.child("DynamicOffset");
+    const double z = off ? off->number("z", 0.0) : 0.0;
+    if (std::isfinite(z) && z > 0.0) offset_z->emplace(key, float(z));
+  }
 }
 
 }  // namespace
@@ -202,8 +208,11 @@ bool parse_map_profile(std::string_view xml, MapProfileStyle& out) {
       } else if (atlas && (tag == "activity_type" || tag == "vehicle_type")) {
         style.icon_cells.try_emplace(value, int(atlas->number("x", 0)), int(atlas->number("y", 0)));
         if (type == "icon_up" || type == "icon_up_career" || type == "icon_facing" || type == "icon_facing_career" ||
-            type == "icon_facing_stunt")
-          read_activity_icon(sym, *atlas, value, style);
+            type == "icon_facing_stunt") {
+          read_activity_icon(sym, *atlas, value, style.activity_icons);
+        } else if (type == "icon_up_career_new" || type == "icon_facing_career_new") {
+          read_activity_icon(sym, *atlas, value, style.career_new_icons, &style.career_new_offset_z);
+        }
       }
     }
   }
@@ -215,6 +224,79 @@ bool parse_map_profile(std::string_view xml, MapProfileStyle& out) {
   std::stable_sort(style.route.begin(), style.route.end(), by_sort_order);
   out = std::move(style);
   return true;
+}
+
+bool resolve_map_activity_icon(const MapProfileStyle& profile, const MapActivityIconQuery& query,
+                               ResolvedMapActivityIcon& out) {
+  static constexpr std::array<std::pair<const char*, const char*>, 9> kActivityKeys = {
+      std::pair{"destinationarea", "destinationarea"},
+      {"speed_camera_discovered", "speed_camera_completed"},
+      {"barnfind", "barnfind_collected"},
+      {"flyer_credits_a", "flyer_collected"},
+      {"flyer_fasttravel", "flyer_fast_collected"},
+      {"bucket_list_slot", "bucket_list_slot"},
+      {"destinationarea", "destinationarea"},
+      {"average_speed_camera_discovered", "average_speed_camera_completed"},
+      {"race", "race"},
+  };
+  if (query.kind >= kActivityKeys.size()) return false;
+  const auto& keys = kActivityKeys[query.kind];
+  const std::string key(query.activity_type.empty() ? (query.completed ? keys.second : keys.first)
+                                                    : query.activity_type);
+  const auto found = profile.activity_icons.find(key);
+  if (found == profile.activity_icons.end()) return false;
+  out = {};
+  out.icon = found->second;
+  // Retail career map icons distinguish race style and podium (blue) vs non-podium/unplayed (orange).
+  switch (query.career_style) {
+    case MapCareerEventStyle::kCircuit:
+      out.icon.x = query.completed ? 3 : 2;
+      out.icon.y = 0;
+      break;
+    case MapCareerEventStyle::kSprint:
+      out.icon.x = query.completed ? 0 : 1;
+      out.icon.y = 0;
+      break;
+    case MapCareerEventStyle::kStreet:
+      out.icon.x = query.completed ? 4 : 2;
+      out.icon.y = query.completed ? 0 : 1;
+      break;
+    case MapCareerEventStyle::kFinale:
+      out.icon.x = 0;
+      out.icon.y = 1;
+      break;
+    case MapCareerEventStyle::kShowcase:
+      if (query.completed) out.icon.color.a = 89;
+      break;
+    case MapCareerEventStyle::kNone:
+      break;
+  }
+  if (query.career_style != MapCareerEventStyle::kNone && !query.completed && !query.attempted) {
+    if (const auto nb = profile.career_new_icons.find(key); nb != profile.career_new_icons.end()) {
+      out.show_new_badge = true;
+      out.new_badge = nb->second;
+      if (const auto oz = profile.career_new_offset_z.find(key); oz != profile.career_new_offset_z.end())
+        out.new_badge_offset_z = oz->second;
+    }
+  }
+  return true;
+}
+
+void draw_resolved_map_icon(ui::List& out, float x, float y, float scale, const std::array<float, 4>& sheet_uv,
+                            const ResolvedMapActivityIcon& resolved, bool draw_new_badge) {
+  const auto& icon = resolved.icon;
+  const float r = icon.size * scale * 0.5f;
+  const auto c = icon.color;
+  out.image(x - r * icon.w, y - r * icon.h, x + r * icon.w, y + r * icon.h, icon.atlas_uv(sheet_uv),
+            ui::rgba(c.r, c.g, c.b, c.a));
+  if (draw_new_badge && resolved.show_new_badge) {
+    const auto& nb = resolved.new_badge;
+    const float nr = nb.size * scale * 0.42f;
+    const float ny = y - r - nr * 0.35f;
+    const auto nc = nb.color;
+    out.image(x - nr * nb.w, ny - nr * nb.h, x + nr * nb.w, ny + nr * nb.h, nb.atlas_uv(sheet_uv),
+              ui::rgba(nc.r, nc.g, nc.b, nc.a));
+  }
 }
 
 const MapProfileStyle& default_minimap_profile() {

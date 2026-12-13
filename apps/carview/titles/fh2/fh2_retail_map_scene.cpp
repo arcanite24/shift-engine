@@ -55,23 +55,11 @@ void advance_arrival_reveal(const Fh2RetailMenuContext& ctx, Fh2FreeroamUiFlowSt
   }
 }
 
-const MapActivityIcon* authored_marker(const MapProfileStyle& profile, const Fh2RetailMapPoi& poi) {
-  static constexpr std::array<std::pair<const char*, const char*>, 9> activity_keys = {
-      std::pair{"destinationarea", "destinationarea"},
-      {"speed_camera_discovered", "speed_camera_completed"},
-      {"barnfind", "barnfind_collected"},
-      {"flyer_credits_a", "flyer_collected"},
-      {"flyer_fasttravel", "flyer_fast_collected"},
-      {"bucket_list_slot", "bucket_list_slot"},
-      {"destinationarea", "destinationarea"},
-      {"average_speed_camera_discovered", "average_speed_camera_completed"},
-      {"race", "race"},
-  };
-  if (poi.kind >= activity_keys.size()) return nullptr;
-  const auto& keys = activity_keys[poi.kind];
-  const auto key = poi.activity_type.empty() ? (poi.completed ? keys.second : keys.first) : poi.activity_type;
-  const auto icon = profile.activity_icons.find(std::string(key));
-  return icon != profile.activity_icons.end() ? &icon->second : nullptr;
+bool resolve_poi_icon(const MapProfileStyle& profile, const Fh2RetailMapPoi& poi, ResolvedMapActivityIcon& out) {
+  return resolve_map_activity_icon(
+      profile,
+      {poi.kind, poi.activity_type, static_cast<MapCareerEventStyle>(poi.career_style), poi.completed, poi.attempted},
+      out);
 }
 
 void load_map_controls(const GameSession& s, Fh2FreeroamUiFlowState& flow, Fh2WorldMapState& map) {
@@ -120,17 +108,18 @@ void draw_fh2_map_pois_and_player(ui::List& out_ui, const Fh2RetailMenuContext& 
                                   const Fh2RetailUiBridge* retail_bridge, int filter_mode,
                                   const std::array<float, 4>& viewport, float fw, float fh, float sc_val) {
   const auto bounds = fh2_map_bounds();
-  std::vector<std::pair<const Fh2RetailMapPoi*, const MapActivityIcon*>> ordered;
+  std::vector<std::pair<const Fh2RetailMapPoi*, std::optional<ResolvedMapActivityIcon>>> ordered;
   ordered.reserve(ctx.map_pois.size());
   for (const auto& poi : ctx.map_pois) {
     if (!map_poi_visible(ctx, poi, filter_mode)) continue;
-    const auto* icon = retail_bridge && retail_bridge->has_icon_sheet_large
-                           ? authored_marker(retail_bridge->full_profile, poi)
-                           : nullptr;
-    ordered.emplace_back(&poi, icon);
+    std::optional<ResolvedMapActivityIcon> resolved;
+    ResolvedMapActivityIcon tmp{};
+    if (retail_bridge && retail_bridge->has_icon_sheet_large && resolve_poi_icon(retail_bridge->full_profile, poi, tmp))
+      resolved = tmp;
+    ordered.emplace_back(&poi, resolved);
   }
-  std::ranges::stable_sort(ordered, {}, [](const auto& pin) { return pin.second ? pin.second->sort_order : -1; });
-  for (const auto& [marker, icon] : ordered) {
+  std::ranges::stable_sort(ordered, {}, [](const auto& p) { return p.second ? p.second->icon.sort_order : -1; });
+  for (const auto& [marker, resolved] : ordered) {
     const auto& poi = *marker;
     float u = 0.0f, v = 0.0f;
     if (!world_to_map_uv(bounds, poi.x, poi.z, u, v)) continue;
@@ -140,14 +129,10 @@ void draw_fh2_map_pois_and_player(ui::List& out_ui, const Fh2RetailMenuContext& 
       const float r = 18.0f * sc_val;
       out_ui.add_hit(x - r, y - r, x + r, y + r, kFh2HitMapHub, poi.hub_index);
     }
-    if (icon) {
-      const float r = icon->size * sc_val * 0.5f;
-      const auto c = icon->color;
-      out_ui.image(x - r * icon->w, y - r * icon->h, x + r * icon->w, y + r * icon->h,
-                   icon->atlas_uv(retail_bridge->icon_sheet_large_uv), ui::rgba(c.r, c.g, c.b, c.a));
-    } else {
+    if (resolved)
+      draw_resolved_map_icon(out_ui, x, y, sc_val, retail_bridge->icon_sheet_large_uv, *resolved, true);
+    else
       out_ui.circle(x, y, 5.0f * sc_val, ui::rgba(255, 224, 72, 255));
-    }
   }
   float pu = 0.0f, pv = 0.0f;
   if (!world_to_map_uv(bounds, ctx.map_player_x, ctx.map_player_z, pu, pv)) return;
@@ -350,8 +335,9 @@ void Fh2SessionDirector::update_world_map_cursor(GameSession& s, float dt_sec) {
     if (fh2_map_world_to_uv(pin.x, pin.z, hu, hv)) {
       const auto [x, y] = map_uv_to_screen(vis_uv, hu, hv, fw, fh);
       if (!marker_on_screen(x, y, fw, fh, scale)) continue;
-      const auto* icon = authored_marker(profile, pin);
-      pois.push_back({hu, hv, int(i), false, icon ? icon->snap_size : -1.0f});
+      ResolvedMapActivityIcon resolved{};
+      const bool ok = resolve_poi_icon(profile, pin, resolved);
+      pois.push_back({hu, hv, int(i), false, ok ? resolved.icon.snap_size : -1.0f});
     }
   }
   const auto snap = fu.map_cursor.snap_to_poi(pois, vis_uv, fw, fh, params);

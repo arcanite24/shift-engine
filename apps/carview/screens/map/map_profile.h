@@ -63,6 +63,30 @@ struct MapActivityIcon {
   int sort_order = 0;
 };
 
+enum class MapCareerEventStyle : uint8_t {
+  kNone = 0,
+  kCircuit = 1,
+  kSprint = 2,
+  kStreet = 3,
+  kFinale = 4,
+  kShowcase = 5,
+};
+
+struct MapActivityIconQuery {
+  uint8_t kind = 0;
+  std::string_view activity_type{};
+  MapCareerEventStyle career_style = MapCareerEventStyle::kNone;
+  bool completed = false;
+  bool attempted = false;
+};
+
+struct ResolvedMapActivityIcon {
+  MapActivityIcon icon{};
+  bool show_new_badge = false;
+  MapActivityIcon new_badge{};
+  float new_badge_offset_z = 0.0f;
+};
+
 struct MapRevealCue {
   enum class Action { kReveal, kSetCursor };
   double time = 0.0;
@@ -98,10 +122,16 @@ struct MapProfileStyle {
   std::unordered_map<std::string, std::pair<int, int>> icon_cells;
   std::vector<MapTileLayer> backgrounds;
   std::unordered_map<std::string, MapActivityIcon> activity_icons;
+  std::unordered_map<std::string, MapActivityIcon> career_new_icons;
+  std::unordered_map<std::string, float> career_new_offset_z;
   std::unordered_map<std::string, MapRevealTimeline> reveals;
 };
 
 bool parse_map_profile(std::string_view xml, MapProfileStyle& out);
+bool resolve_map_activity_icon(const MapProfileStyle& profile, const MapActivityIconQuery& query,
+                               ResolvedMapActivityIcon& out);
+void draw_resolved_map_icon(ui::List& out, float x, float y, float scale, const std::array<float, 4>& sheet_uv,
+                            const ResolvedMapActivityIcon& resolved, bool draw_new_badge = true);
 const MapProfileStyle& default_minimap_profile();
 void draw_map_polyline(ui::List& out, std::span<const std::array<double, 2>> points,
                        std::span<const MapLineSymbolizer> symbols, const WorldMapBounds& bounds,

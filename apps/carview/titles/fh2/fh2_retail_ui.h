@@ -74,6 +74,8 @@ struct Fh2RetailMapPoi {
   int reveal_event_id = 0;
   double altitude = 0.0;
   std::string_view activity_type{};
+  uint8_t career_style = 0;
+  bool attempted = false;
 };
 
 struct Fh2RetailHudInput {

@@ -258,16 +258,15 @@ void draw_fh2_retail_minimap(ui::List& l, const Fh2RetailHudInput& in, float fw,
   if (has_icons && in.minimap_pois) {
     for (const auto& poi : *in.minimap_pois) {
       if (poi.activity_type.empty()) continue;
-      const auto found = profile.activity_icons.find(std::string(poi.activity_type));
-      if (found == profile.activity_icons.end()) continue;
+      ResolvedMapActivityIcon resolved{};
+      const MapActivityIconQuery q{poi.kind, poi.activity_type, static_cast<MapCareerEventStyle>(poi.career_style),
+                                   poi.completed, poi.attempted};
+      if (!resolve_map_activity_icon(profile, q, resolved)) continue;
       const auto p = projection.project(poi.x, poi.z);
       if (std::hypot(p.x, p.y) > 0.82f) continue;
       const auto [x, y] = projection.to_radar(p, cx, cy, rad);
-      const auto& icon = found->second;
-      const float r = icon.size * 0.31f * sc_val * std::clamp(p.scale, 0.50f, 1.0f);
-      const auto c = icon.color;
-      l.image(x - r * icon.w, y - r * icon.h, x + r * icon.w, y + r * icon.h,
-              icon.atlas_uv(bridge->icon_sheet_small_uv), ui::rgba(c.r, c.g, c.b, c.a));
+      draw_resolved_map_icon(l, x, y, 0.62f * sc_val * std::clamp(p.scale, 0.50f, 1.0f), bridge->icon_sheet_small_uv,
+                             resolved, false);
     }
   }
   const auto ai = profile.icon_cells.find("ai");

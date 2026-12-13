@@ -605,6 +605,76 @@ void test_fullscreen_map_zoom_and_snap() {
   check(snap.poi_id == 2, "a race acquires the cursor outside an overlapping board's smaller authored radius");
 }
 
+void test_career_map_completion_icons() {
+  carview::MapProfileStyle profile;
+  const auto xml = R"(<MapRenderProfiles><Profile>
+    <Group name='career event'><Filter tag='activity_type' value='race'/>
+      <Symbolizer type='icon_up_career' sort_order='530'><DynamicSize value='45'/><DynamicSnapSize value='35'/>
+        <Atlas x='1' y='0' x_slots='8' y_slots='8'/></Symbolizer>
+      <Symbolizer type='icon_up_career_new' sort_order='545'><DynamicSize value='45'/>
+        <DynamicFinalOffset x='0' y='0' z='37'/><Atlas x='3' y='4' x_slots='8' y_slots='8'/></Symbolizer>
+    </Group>
+    <Group name='street race'><Filter tag='activity_type' value='streetrace'/>
+      <Symbolizer type='icon_up_career' sort_order='520'><DynamicSize value='45'/>
+        <Atlas x='2' y='1' x_slots='8' y_slots='8'/></Symbolizer>
+      <Symbolizer type='icon_up_career_new' sort_order='525'><DynamicSize value='45'/>
+        <DynamicFinalOffset x='0' y='0' z='37'/><Atlas x='3' y='4' x_slots='8' y_slots='8'/></Symbolizer>
+    </Group>
+    <Group name='exhibition_plane'><Filter tag='activity_type' value='exhibition_plane'/>
+      <Symbolizer type='icon_up_career' sort_order='530'><DynamicSize value='45'/>
+        <Atlas x='2' y='2' w='2' h='1' x_slots='8' y_slots='8'/></Symbolizer>
+      <Symbolizer type='icon_up_career_new' sort_order='535'><DynamicSize value='45'/>
+        <Atlas x='3' y='4' x_slots='8' y_slots='8'/></Symbolizer>
+    </Group>
+  </Profile></MapRenderProfiles>)";
+  check(carview::parse_map_profile(xml, profile), "career profile parses base and NEW badge symbolizers");
+
+  carview::ResolvedMapActivityIcon out{};
+  // Unplayed circuit: orange circuit (2, 0) with NEW badge (3, 4).
+  check(carview::resolve_map_activity_icon(profile, {8u, "race", carview::MapCareerEventStyle::kCircuit, false, false},
+                                           out) &&
+            out.icon.x == 2 && out.icon.y == 0 && out.show_new_badge && out.new_badge.x == 3 && out.new_badge.y == 4 &&
+            near_f(out.new_badge_offset_z, 37.0f, 1e-3f),
+        "unplayed circuit uses orange circuit icon and NEW badge");
+  // Finished outside podium (e.g. P8): stays orange circuit (2, 0), clears NEW badge.
+  check(carview::resolve_map_activity_icon(profile, {8u, "race", carview::MapCareerEventStyle::kCircuit, false, true},
+                                           out) &&
+            out.icon.x == 2 && out.icon.y == 0 && !out.show_new_badge,
+        "non-podium finished circuit stays orange without NEW badge");
+  // Podiumed circuit (P1-P3): turns blue circuit (3, 0), clears NEW badge.
+  check(carview::resolve_map_activity_icon(profile, {8u, "race", carview::MapCareerEventStyle::kCircuit, true, true},
+                                           out) &&
+            out.icon.x == 3 && out.icon.y == 0 && !out.show_new_badge,
+        "podiumed circuit turns blue without NEW badge");
+  // Sprint unplayed vs podiumed: (1, 0) orange -> (0, 0) blue.
+  check(carview::resolve_map_activity_icon(profile, {8u, "race", carview::MapCareerEventStyle::kSprint, false, false},
+                                           out) &&
+            out.icon.x == 1 && out.icon.y == 0 && out.show_new_badge,
+        "unplayed sprint uses orange sprint icon");
+  check(carview::resolve_map_activity_icon(profile, {8u, "race", carview::MapCareerEventStyle::kSprint, true, true},
+                                           out) &&
+            out.icon.x == 0 && out.icon.y == 0 && !out.show_new_badge,
+        "podiumed sprint turns blue");
+  // Street race unplayed vs podiumed: (2, 1) orange -> (4, 0) blue.
+  check(carview::resolve_map_activity_icon(
+            profile, {8u, "streetrace", carview::MapCareerEventStyle::kStreet, false, true}, out) &&
+            out.icon.x == 2 && out.icon.y == 1 && !out.show_new_badge,
+        "non-podium street race stays orange without NEW badge");
+  check(carview::resolve_map_activity_icon(
+            profile, {8u, "streetrace", carview::MapCareerEventStyle::kStreet, true, true}, out) &&
+            out.icon.x == 4 && out.icon.y == 0 && !out.show_new_badge,
+        "podiumed street race turns blue");
+  // Finale uses gold Horizon rosette (0, 1); completed showcase ghosts alpha to 89.
+  check(carview::resolve_map_activity_icon(profile, {8u, "race", carview::MapCareerEventStyle::kFinale, false, false},
+                                           out) &&
+            out.icon.x == 0 && out.icon.y == 1,
+        "finale uses Horizon rosette cell");
+  check(carview::resolve_map_activity_icon(
+            profile, {8u, "exhibition_plane", carview::MapCareerEventStyle::kShowcase, true, true}, out) &&
+            out.icon.x == 2 && out.icon.y == 2 && out.icon.w == 2 && out.icon.color.a == 89 && !out.show_new_badge,
+        "completed showcase ghosts icon alpha and clears NEW badge");
+}
+
 }  // namespace
 
 int main() {
@@ -617,6 +687,7 @@ int main() {
   test_driving_map_profile_and_cursor();
   test_fh2_world_map_cursor_travel();
   test_fullscreen_map_zoom_and_snap();
+  test_career_map_completion_icons();
   if (g_failures > 0) {
     std::fprintf(stderr, "ui4_phase3_tests: %d failure(s)\n", g_failures);
     return 1;

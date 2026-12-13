@@ -60,11 +60,17 @@ void append_fh2_map_pois(const GameSession& s, const shift::games::fh2::Fh2OpenW
     if (showcase && mctx.map_reveal) continue;
     const int best = sess.championship().destination_results().best(event.destination_event_set_id, event.event_id);
     const bool done = showcase ? sess.showcase_completed(event.event_id) : best > 0 && best <= 3;
+    const auto style = showcase                                                                         ? 5u
+                       : event.road_trip_event_type == shift::games::fh2::Fh2RoadTripEventType::kFinale ? 4u
+                       : event.map_activity_type == "streetrace"                                        ? 3u
+                       : event.laps > 1                                                                 ? 1u
+                                                                                                        : 2u;
     auto label = s.resolve_localized_text(event.event_name, event.event_name);
     if (best > 0) label += "  P" + std::to_string(best);
     mctx.map_pois.push_back({event.position[0], event.position[2], 8u, done, std::move(label), event.route_id, -1,
                              showcase ? 0 : event.event_id, event.position[1],
-                             showcase ? showcase_map_activity(*showcase) : event.map_activity_type});
+                             showcase ? showcase_map_activity(*showcase) : event.map_activity_type, uint8_t(style),
+                             showcase ? done : best > 0});
   }
   for (const auto& t : cat.speed_activities.traps) {
     mctx.map_pois.push_back({t.gate.center[0], t.gate.center[2], 1u, st != nullptr && st->best_trap_mph(t.id) > 0.0,
