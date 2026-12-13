@@ -50,6 +50,8 @@ garage::Car* find_active_garage_car(shift::games::fh2::Fh2OpenWorldSession& sess
   }
   return nullptr;
 }
+bool apply_db_fitted_physics(const shift::vfs::VirtualFileSystem& vfs, const garage::Car& gcar,
+                             drive::CarParams& out_params);
 }  // namespace
 void Fh2SessionDirector::on_photo_captured(GameSession& s, const std::string&) {
   if (!fh2_session_ || !s.catalog || s.sys.vehicles.empty() || s.showroom_mode) return;
@@ -239,52 +241,14 @@ bool fh2_is_car_owned_in_garage(const shift::games::fh2::Fh2OpenWorldSession* se
   }
   return false;
 }
-bool fh2_extract_saved_upgrades(const garage::Car& gcar, CarFittedUpgrades& out) {
-  out = CarFittedUpgrades{};
-  bool any = false;
-  auto read_slot = [&](const std::string& k, int64_t min_v, auto& dst, bool mark_any) {
-    if (const auto it = gcar.slots.find(k); it != gcar.slots.end() && it->second >= min_v) {
-      dst = static_cast<std::decay_t<decltype(dst)>>(it->second);
-      if (mark_any) any = true;
-    }
-  };
-  for (size_t i = 0; i < out.levels.size(); ++i) {
-    read_slot("ShellUpg_" + std::to_string(i), 1, out.levels[i], true);
-    read_slot("ShellPart_" + std::to_string(i), 1, out.part_ids[i], false);
-  }
-  read_slot("ShellEngSwap", 0, out.fitted_engine_swap_id, true);
-  read_slot("ShellDriveSwap", 0, out.fitted_drivetrain_swap, true);
-  read_slot("ShellAspSwap", 0, out.fitted_aspiration_swap, true);
-  return any;
-}
-void fh2_store_fitted_upgrades(const CarFittedUpgrades& fitted, int active_pi, std::string_view /*game_id*/,
-                               garage::Car& gcar) {
-  auto set_or_erase = [&](const std::string& k, int64_t v, int64_t min_keep) {
-    if (v >= min_keep)
-      gcar.slots[k] = v;
-    else
-      gcar.slots.erase(k);
-  };
-  for (size_t i = 0; i < fitted.levels.size(); ++i) {
-    set_or_erase("ShellUpg_" + std::to_string(i), fitted.levels[i], 1);
-    set_or_erase("ShellPart_" + std::to_string(i), fitted.part_ids[i], 1);
-  }
-  set_or_erase("ShellEngSwap", fitted.fitted_engine_swap_id, 0);
-  set_or_erase("ShellDriveSwap", fitted.fitted_drivetrain_swap, 0);
-  set_or_erase("ShellAspSwap", fitted.fitted_aspiration_swap, 0);
-  if (active_pi >= 100) {
-    const auto& bands = shift::catalog::fh2_default_pi_class_bands();
-    gcar.performance_index = shift::catalog::shown_pi_to_raw_pi(active_pi, bands);
-    gcar.class_id = shift::catalog::class_id_for_shown_pi(active_pi, bands);
-  }
-}
 void sync_fh2_shell_persistence(GameSession& s, shift::games::fh2::Fh2OpenWorldSession& sess,
                                 const ShellStepResult& sres) {
   if ((sres.apply_custom_livery || sres.apply_livery) && !s.sys.car_paints.empty())
     sess.set_active_paint_rgb(s.sys.car_paints[0]);
   if (sres.apply_tuning || sres.dirty_physics_rebuild || sres.save_requested) {
     if (garage::Car* gcar = find_active_garage_car(sess, s.catalog.get(), s.car_stats.media_name)) {
-      fh2_store_fitted_upgrades(s.sys.game_shell.fitted_upgrades(), s.sys.game_shell.active_car_pi(), s.game_id, *gcar);
+      store_garage_shell_upgrades(s.sys.game_shell.fitted_upgrades(), s.sys.game_shell.active_car_pi(), s.game_id,
+                                  *gcar);
       if (sres.apply_tuning) sess.car_tunes()[gcar->id] = s.sys.tuning;
     }
   }
@@ -300,7 +264,7 @@ void apply_fh2_saved_car_upgrades_and_tune(GameSession& s, const shift::games::f
   const garage::Car* gcar = save.garage.find(save.garage.selected);
   if (!gcar || !s.catalog) return;
   CarFittedUpgrades fitted{};
-  const bool has_shell_upg = fh2_extract_saved_upgrades(*gcar, fitted);
+  const bool has_shell_upg = extract_garage_shell_upgrades(*gcar, fitted);
   const auto tune_it = save.car_tunes.find(gcar->id);
   const bool has_tune = (tune_it != save.car_tunes.end());
   if (has_tune) s.sys.tuning = tune_it->second;
@@ -315,7 +279,10 @@ void apply_fh2_saved_car_upgrades_and_tune(GameSession& s, const shift::games::f
     if (!s.sys.car_offroad_front_grip.empty()) s.sys.car_offroad_front_grip[0] = pdet.offroad_front_grip;
     if (!s.sys.car_offroad_rear_grip.empty()) s.sys.car_offroad_rear_grip[0] = pdet.offroad_rear_grip;
     if (!s.sys.car_offroad_power.empty()) s.sys.car_offroad_power[0] = pdet.offroad_power;
-    if (has_shell_upg) return;
+    if (has_shell_upg) {
+      (void)apply_db_fitted_physics(s.vfs, *gcar, s.sys.base_params);
+      return;
+    }
   }
   const auto* stock_cc = s.catalog->find_car(gcar->car_id);
   if (!stock_cc && !s.car_stats.media_name.empty()) stock_cc = s.catalog->find_car_by_media(s.car_stats.media_name);
@@ -347,7 +314,7 @@ void hydrate_fh2_garage_to_shell(GameSession& s, shift::games::fh2::Fh2OpenWorld
     const auto* cc = s.catalog->find_car(gc.car_id);
     if (!cc || cc->media_name.empty()) continue;
     CarFittedUpgrades fitted{};
-    (void)fh2_extract_saved_upgrades(gc, fitted);
+    (void)extract_garage_shell_upgrades(gc, fitted);
     s.sys.game_shell.apply_car_saved_state(cc->media_name, fitted,
                                            shift::catalog::raw_pi_to_shown_pi(gc.performance_index, bands), true);
   }
@@ -402,8 +369,11 @@ void restore_fh2_car_paint_and_selection(GameSession& s, shift::games::fh2::Fh2O
     const std::array<float, 3> rgb{std::clamp(float(it_r->second) * 0.001f, 0.0f, 1.0f),
                                    std::clamp(float(it_g->second) * 0.001f, 0.0f, 1.0f),
                                    std::clamp(float(it_b->second) * 0.001f, 0.0f, 1.0f)};
+    const auto it_f = gcar->slots.find("ShellPaintFinish");
+    const int tab = (it_f != gcar->slots.end()) ? int(it_f->second) : 1;
     if (!s.sys.car_paints.empty()) s.sys.car_paints[0] = rgb;
-    s.livery_base_paint = rgb, s.sys.gpu_host.set_player_body_paint(s.player_asset_idx, rgb);
+    s.livery_base_paint = rgb,
+    s.sys.gpu_host.set_player_body_paint(s.player_asset_idx, rgb, paint_finish_for_slot_tab(tab));
     sess.set_active_paint_rgb(rgb);
   }
   if (const auto tune_it = sess.car_tunes().find(gcar->id); tune_it != sess.car_tunes().end())
@@ -457,6 +427,17 @@ struct Fh2PartsDbContext {
 Fh2PartsDbContext& fh2_parts_db_ctx() {
   static Fh2PartsDbContext ctx;
   return ctx;
+}
+bool apply_db_fitted_physics(const shift::vfs::VirtualFileSystem& vfs, const garage::Car& gcar,
+                             drive::CarParams& out_params) {
+  auto& ctx = fh2_parts_db_ctx();
+  const auto parts = garage::fitted(gcar);
+  if (parts.empty() || !ctx.ensure(vfs) || !ctx.db || !ctx.db->is_open()) return false;
+  cars::CarPhysics upg_phys;
+  if (!ctx.db->physics(gcar.car_id, parts, upg_phys, nullptr)) return false;
+  drive::geometry_from_physics(upg_phys, out_params);
+  drive::apply_physics(upg_phys, ctx.phys, out_params);
+  return true;
 }
 int shell_cat_for_part_enum(int pe) {
   static constexpr int8_t kCat[42] = {
@@ -649,6 +630,7 @@ void Fh2SessionDirector::exit_garage_workshop_bay(GameSession& s) {
     s.sys.vehicles[0]->settle_on_ground(*s.sys.ground);
   }
   finalize_fh2_teleport_camera_and_state(s, fh2_session_.get(), audio_bridge_, {}, false);
+  s.reset_rewind_all();
   repopulate_world_traffic_and_traps(s);
   sync_ocean_and_post_zone(s, false);
   garage_flow_.in_workshop_bay = garage_flow_.entered_workshop_paint = false;
@@ -685,7 +667,7 @@ bool Fh2SessionDirector::apply_auto_upgrade_class(GameSession& s, int target_cla
   }
   s.sys.game_shell.apply_car_saved_state(s.car_stats.media_name, fitted, prev.new_pi, /*owned=*/true);
   if (fh2_session_) {
-    if (gcar) fh2_store_fitted_upgrades(fitted, applied_via_garage ? 0 : prev.new_pi, s.game_id, *gcar);
+    if (gcar) store_garage_shell_upgrades(fitted, applied_via_garage ? 0 : prev.new_pi, s.game_id, *gcar);
     sync_shell_and_map_state(s);
     last_shell_credits_ = s.sys.game_shell.credits();
   }
@@ -693,12 +675,8 @@ bool Fh2SessionDirector::apply_auto_upgrade_class(GameSession& s, int target_cla
   s.sys.base_params =
       build_vehicle_params_from_catalog_detailed(s.catalog.get(), s.vfs, s.car_stats.media_name, &fitted, &s.sys.tuning,
                                                  s.sys.handling_policy.substep_hz, s.badge, &pdet);
-  if (applied_via_garage && gcar && ctx.db && ctx.db->is_open()) {
-    cars::CarPhysics upg_phys;
-    if (ctx.db->physics(gcar->car_id, garage::fitted(*gcar), upg_phys, nullptr)) {
-      drive::geometry_from_physics(upg_phys, s.sys.base_params);
-      drive::apply_physics(upg_phys, ctx.phys, s.sys.base_params);
-    }
+  if (applied_via_garage && gcar) {
+    (void)apply_db_fitted_physics(s.vfs, *gcar, s.sys.base_params);
   } else {
     s.sys.base_params.mass = double(prev.new_weight_kg);
     if (prev.prev_power_kw > 0)
@@ -721,7 +699,8 @@ void Fh2SessionDirector::apply_garage_paint_color(GameSession& s, const std::arr
                                                   bool save) {
   s.sys.gpu_host.clear_car_livery(s.player_asset_idx), s.has_livery_base_paint = false;
   if (!s.sys.car_paints.empty()) s.sys.car_paints[0] = rgb;
-  s.livery_base_paint = rgb, s.sys.gpu_host.set_player_body_paint(s.player_asset_idx, rgb);
+  s.livery_base_paint = rgb,
+  s.sys.gpu_host.set_player_body_paint(s.player_asset_idx, rgb, paint_finish_for_slot_tab(finish_tab));
   if (!save) return;
   if (fh2_session_) {
     fh2_session_->set_active_paint_rgb(rgb);
@@ -735,4 +714,11 @@ void Fh2SessionDirector::apply_garage_paint_color(GameSession& s, const std::arr
   }
   audio_bridge_.trigger_freeroam_stinger(shift::games::fh2::Fh2FreeroamStinger::kPerkUnlock);
 }
+cars::PaintFinish paint_finish_for_tab(int tab) {
+  constexpr std::array finishes{cars::PaintFinish::kNormal, cars::PaintFinish::kMetallic, cars::PaintFinish::kMatte,
+                                cars::PaintFinish::kTwoTone, cars::PaintFinish::kMetallic};
+  return finishes[size_t(std::clamp(tab, 0, 4))];
+}
+bool apply_db_fitted_physics(const shift::vfs::VirtualFileSystem& vfs, const garage::Car& gcar,
+                             drive::CarParams& out_params);
 }  // namespace carview

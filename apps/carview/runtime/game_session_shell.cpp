@@ -6,6 +6,8 @@
 #include <fstream>
 
 #include "cars/livery_compositor.h"
+#include "garage/garage.h"
+#include "shift/catalog/pi_bands.h"
 #include "shift/core/string_utils.h"
 #include "wave_d_physics_bridge.h"
 
@@ -481,6 +483,47 @@ void GameSession::handle_shell_result(const ShellStepResult& sres) {
   const bool mutated_state = sres.save_requested || sres.swap_car || sres.apply_tuning || sres.dirty_physics_rebuild ||
                              sres.apply_custom_livery || sres.apply_livery;
   if (mutated_state) title->on_shell_credits_mutated(*this, sres);
+}
+
+bool extract_garage_shell_upgrades(const garage::Car& gcar, CarFittedUpgrades& out) {
+  out = CarFittedUpgrades{};
+  bool any = false;
+  auto read_slot = [&](const std::string& k, int64_t min_v, auto& dst, bool mark_any) {
+    if (const auto it = gcar.slots.find(k); it != gcar.slots.end() && it->second >= min_v) {
+      dst = static_cast<std::decay_t<decltype(dst)>>(it->second);
+      if (mark_any) any = true;
+    }
+  };
+  for (size_t i = 0; i < out.levels.size(); ++i) {
+    read_slot("ShellUpg_" + std::to_string(i), 1, out.levels[i], true);
+    read_slot("ShellPart_" + std::to_string(i), 1, out.part_ids[i], false);
+  }
+  read_slot("ShellEngSwap", 0, out.fitted_engine_swap_id, true);
+  read_slot("ShellDriveSwap", 0, out.fitted_drivetrain_swap, true);
+  read_slot("ShellAspSwap", 0, out.fitted_aspiration_swap, true);
+  return any;
+}
+
+void store_garage_shell_upgrades(const CarFittedUpgrades& fitted, int active_pi, std::string_view /*game_id*/,
+                                 garage::Car& gcar) {
+  auto set_or_erase = [&](const std::string& k, int64_t v, int64_t min_keep) {
+    if (v >= min_keep)
+      gcar.slots[k] = v;
+    else
+      gcar.slots.erase(k);
+  };
+  for (size_t i = 0; i < fitted.levels.size(); ++i) {
+    set_or_erase("ShellUpg_" + std::to_string(i), fitted.levels[i], 1);
+    set_or_erase("ShellPart_" + std::to_string(i), fitted.part_ids[i], 1);
+  }
+  set_or_erase("ShellEngSwap", fitted.fitted_engine_swap_id, 0);
+  set_or_erase("ShellDriveSwap", fitted.fitted_drivetrain_swap, 0);
+  set_or_erase("ShellAspSwap", fitted.fitted_aspiration_swap, 0);
+  if (active_pi >= 100) {
+    const auto& bands = shift::catalog::fh2_default_pi_class_bands();
+    gcar.performance_index = shift::catalog::shown_pi_to_raw_pi(active_pi, bands);
+    gcar.class_id = shift::catalog::class_id_for_shown_pi(active_pi, bands);
+  }
 }
 
 }  // namespace carview

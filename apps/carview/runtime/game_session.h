@@ -18,7 +18,15 @@
 #include "world/world_anim.h"
 #include "world/world_backend.h"
 
+namespace garage {
+struct Car;
+}  // namespace garage
+
 namespace carview {
+
+bool extract_garage_shell_upgrades(const garage::Car& gcar, CarFittedUpgrades& out);
+void store_garage_shell_upgrades(const CarFittedUpgrades& fitted, int active_pi, std::string_view game_id,
+                                 garage::Car& gcar);
 
 struct DriveApp;
 enum class EnginePauseAction : uint8_t;

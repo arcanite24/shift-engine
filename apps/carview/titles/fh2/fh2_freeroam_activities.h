@@ -46,9 +46,6 @@ void finalize_fh2_teleport_camera_and_state(GameSession& s, shift::games::fh2::F
                                             bool play_audio_cue);
 bool fh2_is_car_owned_in_garage(const shift::games::fh2::Fh2OpenWorldSession* sess,
                                 const shift::catalog::IRacingCatalog* cat, int64_t car_id);
-bool fh2_extract_saved_upgrades(const garage::Car& gcar, CarFittedUpgrades& out);
-void fh2_store_fitted_upgrades(const CarFittedUpgrades& fitted, int active_pi, std::string_view game_id,
-                               garage::Car& gcar);
 void sync_fh2_shell_persistence(GameSession& s, shift::games::fh2::Fh2OpenWorldSession& sess,
                                 const ShellStepResult& sres);
 void sync_fh2_exit_state(const GameSession& s, shift::games::fh2::Fh2OpenWorldSession& sess);

@@ -20,6 +20,7 @@
 #include "titles/fh2/fh2_freeroam_menus.h"
 #include "titles/fh2/fh2_retail_ui_internal.h"
 #include "ui/ui4_scene_toolkit.h"
+#include "wave_d_physics_bridge.h"
 
 namespace carview {
 namespace fh2ui {
@@ -300,11 +301,8 @@ int saved_paint_tab(const shift::games::fh2::Fh2OpenWorldSession* session) {
 }
 
 void show_workshop_paint(GameSession& s, const std::array<float, 3>& rgb, int tab) {
-  using Finish = cars::PaintFinish;
-  constexpr std::array finishes{Finish::kNormal, Finish::kMetallic, Finish::kMatte, Finish::kTwoTone,
-                                Finish::kMetallic};
   if (!s.sys.car_paints.empty()) s.sys.car_paints[0] = rgb;
-  s.sys.gpu_host.set_player_body_paint(s.player_asset_idx, rgb, finishes[size_t(tab)]);
+  s.sys.gpu_host.set_player_body_paint(s.player_asset_idx, rgb, paint_finish_for_slot_tab(tab));
 }
 
 void handle_hub_and_garage_menu_input(Fh2GarageFlowState& gf, GameSession& s, const PadButtons& p) {
@@ -363,7 +361,24 @@ void handle_hub_and_garage_menu_input(Fh2GarageFlowState& gf, GameSession& s, co
   }
 }
 
-void handle_my_cars_input(Fh2GarageFlowState& gf, GameSession& s, const PadButtons& p) {
+bool try_sell_my_cars_selection(Fh2GarageFlowState& gf, const GameSession& s,
+                                shift::games::fh2::Fh2OpenWorldSession* sess, const std::vector<size_t>& owned) {
+  if (!sess || owned.size() <= 1u || gf.my_cars_cursor >= owned.size()) return false;
+  const ShellCarEntry* c = s.sys.game_shell.catalog_car(owned[gf.my_cars_cursor]);
+  if (!c) return false;
+  auto& g = sess->garage();
+  const auto it = std::ranges::find(g.cars, int64_t(c->ordinal), &garage::Car::car_id);
+  if (it == g.cars.end() || it->id == g.selected) return false;
+  int64_t cr = sess->progression().credits();
+  const auto sr = garage::sell_car(g, it->id, int64_t(c->price_cr), cr);
+  if (!sr.ok) return false;
+  if (sr.payout > 0) sess->progression().add_credits(sr.payout, false);
+  if (gf.my_cars_cursor > 0u && gf.my_cars_cursor + 1u >= owned.size()) --gf.my_cars_cursor;
+  return true;
+}
+
+bool handle_my_cars_input(Fh2GarageFlowState& gf, GameSession& s, shift::games::fh2::Fh2OpenWorldSession* sess,
+                          const PadButtons& p) {
   const auto owned = collect_fh2_owned_garage_order(s.sys.game_shell);
   if (gf.my_cars_action_open) {
     if (p.u)
@@ -377,13 +392,14 @@ void handle_my_cars_input(Fh2GarageFlowState& gf, GameSession& s, const PadButto
       gf.my_cars_action_open = false;
       if (act == 0 && gf.my_cars_cursor < owned.size()) {
         if (const ShellCarEntry* c = s.sys.game_shell.catalog_car(owned[gf.my_cars_cursor])) {
-          gf.pending_swap_media = c->media_name;
-          gf.phase = Fh2GaragePhase::kSwapLoading;
+          gf.pending_swap_media = c->media_name, gf.phase = Fh2GaragePhase::kSwapLoading;
           gf.load_tx.begin(kGarageTransitionFloorSec);
         }
+      } else if (act == 2) {
+        return try_sell_my_cars_selection(gf, s, sess, owned);
       }
     }
-    return;
+    return false;
   }
   if (p.l && gf.my_cars_cursor > 0u)
     --gf.my_cars_cursor;
@@ -407,6 +423,7 @@ void handle_my_cars_input(Fh2GarageFlowState& gf, GameSession& s, const PadButto
       gf.phase = gf.opened_from_pause ? Fh2GaragePhase::kNone : Fh2GaragePhase::kGarageMenu;
     }
   }
+  return false;
 }
 
 bool swap_owned_car(GameSession& s, std::string_view media, shift::games::fh2::Fh2OpenWorldSession& session,
@@ -493,7 +510,10 @@ bool Fh2SessionDirector::handle_garage_flow_sdl_event(GameSession& s, const SDL_
       fh2ui::show_workshop_paint(s, gf.saved_paint_rgb, gf.saved_paint_tab);
     }
   } else if (gf.phase == Fh2GaragePhase::kMyCarsBrowser) {
-    fh2ui::handle_my_cars_input(gf, s, p);
+    if (fh2ui::handle_my_cars_input(gf, s, fh2_session_.get(), p)) {
+      sync_garage_ownership_to_shell(s), sync_shell_and_map_state(s);
+      if (!s.cfg->no_save) queue_async_save(s);
+    }
   } else if (gf.phase == Fh2GaragePhase::kUpgradesMenu) {
     if (p.l)
       gf.upgrades_menu_cursor = std::max(0, gf.upgrades_menu_cursor - 1);

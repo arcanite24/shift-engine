@@ -408,6 +408,41 @@ void test_parts_db_open_sqlite_bytes_and_load_class_bands() {
       "INSERT INTO CarClasses VALUES (6, 1.000000, 999);");
 }
 
+void test_sell_car_and_paint_finish_roundtrip() {
+  namespace fh2 = shift::games::fh2;
+  garage::Garage g;
+  int64_t cr = 50000;
+  CHECK(garage::buy_car(g, 461, 20000, 0.65, 2, 0, {}, cr));
+  CHECK(garage::buy_car(g, 1218, 25000, 0.72, 3, 0, {}, cr));
+  CHECK(g.cars.size() == 2u && cr == 5000);
+  const int64_t first_id = g.cars[0].id;
+  const int64_t second_id = g.cars[1].id;
+  g.selected = first_id;
+  g.cars[0].slots["ShellPaintR"] = 120;
+  g.cars[0].slots["ShellPaintG"] = 450;
+  g.cars[0].slots["ShellPaintB"] = 890;
+  g.cars[0].slots["ShellPaintFinish"] = 2;  // Matte
+
+  // Sell non-active second car -> credits refunded and removed from garage.
+  const auto sr = garage::sell_car(g, second_id, 25000, cr);
+  CHECK(sr.ok && sr.payout > 0 && cr == 5000 + sr.payout && g.cars.size() == 1u);
+
+  // Refuses to sell the last remaining car in garage.
+  const auto last_sr = garage::sell_car(g, first_id, 20000, cr);
+  CHECK(!last_sr.ok && g.cars.size() == 1u);
+
+  // Paint RGB + Finish survive FH2 save round-trip.
+  fh2::Fh2SaveState save{};
+  save.active_car_media = "TOY_SupraRZ_98";
+  save.credits = cr;
+  save.garage = g;
+  const std::string text = fh2::serialize_fh2_save(save);
+  fh2::Fh2SaveState loaded{};
+  CHECK(fh2::parse_fh2_save(text, loaded));
+  const garage::Car* rc = loaded.garage.find(first_id);
+  CHECK(rc != nullptr && rc->slots.at("ShellPaintFinish") == 2 && rc->slots.at("ShellPaintR") == 120);
+}
+
 }  // namespace
 
 int main() {
@@ -419,6 +454,7 @@ int main() {
   test_motorsport_tuning_sanitization();
   test_garage_tune_token_validation();
   test_parts_db_open_sqlite_bytes_and_load_class_bands();
+  test_sell_car_and_paint_finish_roundtrip();
   if (g_failures == 0) {
     std::printf("fh2_slice5_garage_tests: ALL PASSED\n");
     return 0;

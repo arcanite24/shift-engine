@@ -12,6 +12,7 @@
 #include <string_view>
 #include <vector>
 
+#include "cars/shader_settings.h"
 #include "drive/from_physics.h"
 #include "drive/surface_types.h"
 #include "runtime/open_world_traffic_host.h"
@@ -103,6 +104,12 @@ struct WaveDRewindSidecarEntry {
     race_s = ui_race_clock_s, lap_s = ui_lap_clock_s, crossed = ui_crossed_start_line;
   }
 };
+
+inline cars::PaintFinish paint_finish_for_slot_tab(int tab) {
+  constexpr std::array finishes{cars::PaintFinish::kNormal, cars::PaintFinish::kMetallic, cars::PaintFinish::kMatte,
+                                cars::PaintFinish::kTwoTone, cars::PaintFinish::kMetallic};
+  return finishes[size_t(std::clamp(tab, 0, 4))];
+}
 
 class WaveDRewindSidecarRing {
  public:

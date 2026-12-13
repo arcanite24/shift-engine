@@ -598,6 +598,7 @@ void Fh2SessionDirector::handle_shell_result(GameSession& s, const ShellStepResu
       board_toast_title_ = "BARN FIND COLLECTED - ADDED TO GARAGE!";
       board_toast_detail_ = bname;
       populate_shell_barn_finds(s);
+      sync_garage_ownership_to_shell(s);
       sync_shell_and_map_state(s);
       if (!s.cfg->no_save) (void)fh2_session_->save(nullptr);
     }
