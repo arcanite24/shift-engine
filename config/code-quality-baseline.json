@@ -316,8 +316,8 @@
       "raw_new_delete": 1
     },
     "apps/carview/renderer_frame.cpp": {
-      "max_loc": 1318,
-      "max_func_loc": 671,
+      "max_loc": 1316,
+      "max_func_loc": 670,
       "max_capture_lambda_loc": 70
     },
     "apps/carview/renderer_modern_record.cpp": {
@@ -1065,8 +1065,8 @@
       "max_func_loc": 169
     },
     "libs/rhi/src/rhi_vk_device.cpp": {
-      "max_loc": 2808,
-      "max_func_loc": 333,
+      "max_loc": 2802,
+      "max_func_loc": 328,
       "max_nesting": 6
     },
     "libs/rhi/src/rhi_vk_internal.h": {

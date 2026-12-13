@@ -522,8 +522,7 @@ StateTransitionInfo translate_resource_state(ResourceState state, bool is_depth,
               VK_PIPELINE_STAGE_2_COPY_BIT | VK_PIPELINE_STAGE_2_BLIT_BIT,
               VK_ACCESS_2_TRANSFER_READ_BIT};
     case ResourceState::CopyDst:
-      return {VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-              VK_PIPELINE_STAGE_2_COPY_BIT | VK_PIPELINE_STAGE_2_BLIT_BIT | VK_PIPELINE_STAGE_2_CLEAR_BIT,
+      return {VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
               VK_ACCESS_2_TRANSFER_WRITE_BIT};
     case ResourceState::AccelStructRead:
       return {VK_IMAGE_LAYOUT_UNDEFINED,
@@ -1118,15 +1117,14 @@ bool VkDeviceImpl::create_logical_device(const DeviceDesc& desc, std::string& er
     f12.descriptorBindingPartiallyBound = VK_TRUE;
     f12.descriptorBindingSampledImageUpdateAfterBind = VK_TRUE;
     f12.descriptorBindingUpdateUnusedWhilePending = VK_TRUE;
-    if (o12.descriptorBindingStorageBufferUpdateAfterBind) {
-      f12.descriptorBindingStorageBufferUpdateAfterBind = VK_TRUE;
-    }
-    if (o12.shaderStorageBufferArrayNonUniformIndexing) {
-      f12.shaderStorageBufferArrayNonUniformIndexing = VK_TRUE;
-    }
+    f12.descriptorBindingStorageBufferUpdateAfterBind = o12.descriptorBindingStorageBufferUpdateAfterBind;
+    f12.descriptorBindingUniformBufferUpdateAfterBind = o12.descriptorBindingUniformBufferUpdateAfterBind;
+    f12.descriptorBindingStorageImageUpdateAfterBind = o12.descriptorBindingStorageImageUpdateAfterBind;
+    f12.shaderStorageBufferArrayNonUniformIndexing = o12.shaderStorageBufferArrayNonUniformIndexing;
     caps_.bindless = true;
     caps_.max_bindless_textures = max_uab_imgs;
   }
+  f2.features.geometryShader = offered2.features.geometryShader;
 
   if (o12.bufferDeviceAddress) {
     f12.bufferDeviceAddress = VK_TRUE;
@@ -1155,10 +1153,6 @@ bool VkDeviceImpl::create_logical_device(const DeviceDesc& desc, std::string& er
 
   std::vector<const char*> extensions;
   if (probe_surface_ && has_dev_ext(VK_KHR_SWAPCHAIN_EXTENSION_NAME)) {
-    extensions.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
-  } else if (has_dev_ext(VK_KHR_SWAPCHAIN_EXTENSION_NAME)) {
-    // Enable swapchain extension proactively when available so create_swapchain()
-    // can be called on an already-created device.
     extensions.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
   }
   if (has_dev_ext("VK_KHR_portability_subset")) {
@@ -1813,7 +1807,7 @@ BindGroupLayoutHandle VkDeviceImpl::create_bind_group_layout(const BindGroupLayo
   vk_bindings.reserve(desc.bindings.size());
   binding_flags.reserve(desc.bindings.size());
 
-  bool any_flags = false;
+  bool any_flags = false, any_uab = false;
   for (const BindGroupLayoutBinding& b : desc.bindings) {
     VkDescriptorSetLayoutBinding vb{};
     vb.binding = b.binding;
@@ -1826,6 +1820,7 @@ BindGroupLayoutHandle VkDeviceImpl::create_bind_group_layout(const BindGroupLayo
     if (b.partially_bound && caps_.bindless) bf |= VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT;
     if (b.update_after_bind && caps_.bindless) {
       bf |= VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT | VK_DESCRIPTOR_BINDING_UPDATE_UNUSED_WHILE_PENDING_BIT;
+      any_uab = true;
     }
     if (bf != 0) any_flags = true;
     binding_flags.push_back(bf);
@@ -1847,15 +1842,14 @@ BindGroupLayoutHandle VkDeviceImpl::create_bind_group_layout(const BindGroupLayo
 
   VkDescriptorSetLayoutCreateInfo lci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
   if (any_flags) lci.pNext = &bfci;
-  if (desc.update_after_bind_pool && caps_.bindless) {
-    lci.flags |= VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT;
-  }
+  const bool uab_pool = (desc.update_after_bind_pool || any_uab) && caps_.bindless;
+  if (uab_pool) lci.flags |= VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT;
   lci.bindingCount = static_cast<uint32_t>(vk_bindings.size());
   lci.pBindings = vk_bindings.data();
 
   BindGroupLayoutEntry entry{};
   entry.pool_sizes = std::move(pool_sizes);
-  entry.update_after_bind = (desc.update_after_bind_pool && caps_.bindless);
+  entry.update_after_bind = uab_pool;
   const VkResult r = vkCreateDescriptorSetLayout(device_, &lci, nullptr, &entry.layout);
   if (r != VK_SUCCESS) {
     error = vk_err("vkCreateDescriptorSetLayout", r);

@@ -287,7 +287,7 @@ void run_backend_suite(shift::rhi::BackendKind backend) {
     CHECK(dev->submit(QueueKind::Transfer, std::span(&l0, 1), {}, std::span(&s1, 1), err));
 
     CommandList* l1 = cl_comp.get();
-    TimelineWait w1{sem, 1, PipelineStage::ComputeShader};
+    TimelineWait w1{sem, 1, PipelineStage::DrawIndirect | PipelineStage::ComputeShader};
     TimelineSignal s2{sem, 2, PipelineStage::ComputeShader};
     CHECK(dev->submit(QueueKind::AsyncCompute, std::span(&l1, 1), std::span(&w1, 1),
                       std::span(&s2, 1), err));
