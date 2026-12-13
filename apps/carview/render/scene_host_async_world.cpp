@@ -68,22 +68,33 @@ AsyncStreamResult run_async_world_gather(world::IWorldBackend* backend, Showroom
   res.sample = std::move(sample);
   auto* trace = res.sample.get();
   if (trace) trace->worker = WorldStreamSample::Clock::now();
-  shift::vfs::RangeReadProbe probe(trace ? &trace->io : nullptr);
+  shift::vfs::RangeReadAccumulator io_accum;
+  shift::vfs::RangeReadProbe probe(trace ? &io_accum : nullptr);
   res.backend = backend;
   if (!backend || !primary || cancel_flag->load(std::memory_order_acquire)) return res;
 
-  if (!backend->gather_stream_snapshot_async(lead_x, lead_z, radius_m, res.snapshot)) return res;
+  if (!backend->gather_stream_snapshot_async(lead_x, lead_z, radius_m, res.snapshot)) {
+    if (trace) trace->io = io_accum.snapshot();
+    return res;
+  }
   if (trace) trace->gathered = WorldStreamSample::Clock::now();
-  if (cancel_flag->load(std::memory_order_acquire)) return res;
+  if (cancel_flag->load(std::memory_order_acquire)) {
+    if (trace) trace->io = io_accum.snapshot();
+    return res;
+  }
 
   const world::MaterialProfile mat = world::material_profile_for_game(backend->manifest().game_id);
   WorldTriangles wt{};
   if (!build_world_triangles_from_batches(*backend, res.snapshot.visual_batches, mat, /*lights_host_key=*/nullptr,
                                           res.snapshot.origin_x, res.snapshot.origin_z, wt, res.world_tris,
                                           res.new_textures, res.error, primary)) {
+    if (trace) trace->io = io_accum.snapshot();
     return res;
   }
-  if (cancel_flag->load(std::memory_order_acquire)) return res;
+  if (cancel_flag->load(std::memory_order_acquire)) {
+    if (trace) trace->io = io_accum.snapshot();
+    return res;
+  }
 
   if (trace) trace->meshed = WorldStreamSample::Clock::now();
   res.chunk_count = std::max<size_t>(wt.materials.size(), wt.positions.empty() ? 0u : 1u);
@@ -104,11 +115,15 @@ AsyncStreamResult run_async_world_gather(world::IWorldBackend* backend, Showroom
     }
     geom.textures.clear();
   }
-  if (cancel_flag->load(std::memory_order_acquire)) return res;
+  if (cancel_flag->load(std::memory_order_acquire)) {
+    if (trace) trace->io = io_accum.snapshot();
+    return res;
+  }
 
   if (trace) trace->built = WorldStreamSample::Clock::now();
   auto staged = std::make_shared<Showroom::StagedWorld>();
   if (!primary->stage_world(std::move(geom), *staged, res.error, res.snapshot.origin_x, res.snapshot.origin_z)) {
+    if (trace) trace->io = io_accum.snapshot();
     return res;
   }
   staged->origin_x = res.snapshot.origin_x;
@@ -116,6 +131,7 @@ AsyncStreamResult run_async_world_gather(world::IWorldBackend* backend, Showroom
   staged->pin_guard = std::move(pin_guard);
   res.staged = std::move(staged);
   if (trace) {
+    trace->io = io_accum.snapshot();
     trace->staged = WorldStreamSample::Clock::now();
     trace->textures = res.new_textures;
     trace->tris = res.world_tris;
@@ -178,7 +194,16 @@ bool SceneHost::poll_async_world_stream(const drive::Ground*& out_ground, bool* 
   bool any_update = false;
   auto handle_swap = [&](bool swapped_now) {
     if (!swapped_now) return;
-    if (async_world_) async_world_->trace.finish(std::move(async_world_->trace.pending), "swapped");
+    if (async_world_) {
+      if (async_world_->trace.awaiting_present) {
+        async_world_->trace.finish(std::move(async_world_->trace.awaiting_present), "swapped");
+      }
+      if (async_world_->trace.pending) {
+        async_world_->trace.pending->swapped = WorldStreamSample::Clock::now();
+        async_world_->trace.pending->gpu = stream_metrics::snapshot(primary_.get());
+        async_world_->trace.awaiting_present = std::move(async_world_->trace.pending);
+      }
+    }
     world_origin_x_ = primary_->world_origin_x();
     world_origin_z_ = primary_->world_origin_z();
     if (async_world_ && async_world_->pending_chunk_count > 0u) {
@@ -255,13 +280,24 @@ bool SceneHost::poll_async_world_stream(const drive::Ground*& out_ground, bool* 
   return any_update;
 }
 
+void SceneHost::note_frame_presented(uint32_t frame_index) {
+  if (!async_world_ || !async_world_->trace.awaiting_present) return;
+  async_world_->trace.awaiting_present->presented = WorldStreamSample::Clock::now();
+  async_world_->trace.awaiting_present->present_frame = frame_index;
+  async_world_->trace.finish(std::move(async_world_->trace.awaiting_present), "swapped");
+}
+
 bool SceneHost::is_async_world_streaming() const {
   if (!async_world_) return false;
   return async_world_->in_flight || async_world_->ready.has_value() || (primary_ && primary_->has_pending_world());
 }
 
 void SceneHost::shutdown_async_world_stream() {
+  if (primary_) stream_metrics::erase(primary_.get());
   if (!async_world_) return;
+  if (async_world_->trace.awaiting_present) {
+    async_world_->trace.finish(std::move(async_world_->trace.awaiting_present), "swapped");
+  }
   async_world_->cancel_flag->store(true, std::memory_order_release);
   if (async_world_->future.valid()) (void)async_world_->future.get();
   async_world_->in_flight = false;

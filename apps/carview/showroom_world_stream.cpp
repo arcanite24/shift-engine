@@ -1,6 +1,7 @@
 #include "showroom_internal.h"
 
 #include "fh1data/worker_pool.h"
+#include "render/world_stream_metrics.h"
 #include "world_gpu_logic.h"
 
 #include <algorithm>
@@ -1230,6 +1231,7 @@ bool Showroom::submit_pending_world_upload(PendingWorld& p, bool allow_blocking_
   }
   const bool fenced = p.staged.vertices && p.staged.indices && p.staged.texels;
   const VkDeviceSize vb = p.staged.vertices->size, ib = p.staged.indices->size;
+  stream_metrics::begin_upload(this, uint64_t(vb), uint64_t(ib), uint32_t(p.staged.draws.size()));
   VkCommandBufferAllocateInfo alloc{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
   alloc.commandPool = r_.pool_;
   alloc.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
@@ -1248,9 +1250,7 @@ bool Showroom::submit_pending_world_upload(PendingWorld& p, bool allow_blocking_
   }
   p.deferred_arena_place = false;
   if (arena) {
-    // build_textured_world() computes d.box_min/max in p.staged's own origin frame
-    // (game_pos - st.origin). place_world_arena() then adds d.shift (rd->origin - st.origin)
-    // to d.box_min/max; undo that extra shift so d.box_min/max stay in p.staged's scenery frame.
+    // Undo extra d.shift added by place_world_arena() so d.box_min/max stay in p.staged's frame.
     for (auto& d : p.staged.draws) {
       if (!d.resident) continue;
       for (int k = 0; k < 3; k += 2) {
@@ -1299,6 +1299,7 @@ bool Showroom::submit_pending_world_upload(PendingWorld& p, bool allow_blocking_
     const VkBufferCopy v{0, 0, vb}, i{0, 0, ib};
     vkCmdCopyBuffer(p.cmd, p.staged.vertices->buffer, p.vertices.buffer, 1, &v);
     vkCmdCopyBuffer(p.cmd, p.staged.indices->buffer, p.indices.buffer, 1, &i);
+    stream_metrics::record_non_arena_copy(this, uint64_t(vb), uint64_t(ib), uint32_t(p.staged.draws.size()));
   }
   if (fenced) {
     const auto& st = p.staged;
@@ -1387,10 +1388,7 @@ bool Showroom::poll_world(bool wait, bool* swapped) {
       if (vkWaitForFences(r_.device_, 1, &p.fence, VK_TRUE, UINT64_MAX) != VK_SUCCESS) return false;
     }
   }
-  // The scenery in use may still be read by the frame in flight: it goes
-  // once that frame is done, off this thread (no device wait here). With a
-  // swap fade it is kept and drawn dithered under the new one first (ours:
-  // a regather's changes cross-fade rather than pop).
+  // Defer old scenery release until in-flight frame finishes; cross-fade if swap_fade_seconds_ > 0.
   drop_fading_world(false);
   if (p.staged.arena && arena_on()) {
     // Resident draws: the new scenery's references were taken in begin_world. What the old scenery drew that the

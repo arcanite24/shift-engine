@@ -254,8 +254,8 @@ void evaluate_interactive_camera(GameSession& s, uint32_t rw, uint32_t rh, float
   }
 }
 
-void pump_interactive_open_world_stream(GameSession& s) {
-  if (s.showroom_mode || !s.backend || s.backend->kind() != world::WorldKind::kOpenWorld) return;
+bool pump_interactive_open_world_stream(GameSession& s) {
+  if (s.showroom_mode || !s.backend || s.backend->kind() != world::WorldKind::kOpenWorld) return false;
   if (!s.sys.vehicles.empty() && !s.title->is_driving_input_blocked(s)) {
     const drive::Vec3 pos = s.sys.vehicles[0]->position();
     const drive::Vec3 vel = s.sys.vehicles[0]->velocity();
@@ -268,23 +268,19 @@ void pump_interactive_open_world_stream(GameSession& s) {
     s.sys.ground = new_ground;
     s.uploaded_world_gen = s.backend->visual_generation();
   }
+  return swapped;
 }
 
 void append_session_perf_overlay(GameSession& s, uint32_t rw, uint32_t rh, float elapsed_sec) {
   if (!s.perf_overlay.open) return;
   PerfOverlayInputs pin{};
-  pin.renderer = &s.sys.renderer;
-  pin.showroom = s.sys.gpu_host.showroom();
+  pin.renderer = &s.sys.renderer, pin.showroom = s.sys.gpu_host.showroom();
   pin.graphics = &s.sys.renderer.graphics_settings();
   pin.vehicle = s.sys.vehicles.empty() ? nullptr : s.sys.vehicles[0].get();
-  pin.viewport_w = rw;
-  pin.viewport_h = rh;
-  pin.scale = 1.0f;
+  pin.viewport_w = rw, pin.viewport_h = rh, pin.scale = 1.0f;
   pin.resident_cells = uint32_t(s.sys.gpu_host.world_chunk_count());
   pin.streaming_active = s.sys.gpu_host.is_async_world_streaming();
-  pin.metric_units = s.live_metric_units;
-  pin.headless = false;
-  pin.now_s = double(elapsed_sec);
+  pin.metric_units = s.live_metric_units, pin.headless = false, pin.now_s = double(elapsed_sec);
   (void)append_shared_perf_overlay(s.perf_overlay, pin, s.ui_list);
 }
 
@@ -569,7 +565,7 @@ int GameSession::run_interactive_loop() {
                                sys.rewind_buf.is_rewinding_or_preview();
     step_gamepad_rumble(dt, rumble_paused, actions.drive_input);
     const auto sim_t1 = std::chrono::steady_clock::now();
-    pump_interactive_open_world_stream(*this);
+    const bool world_swapped = pump_interactive_open_world_stream(*this);
     const auto stream_t1 = std::chrono::steady_clock::now();
     const double sim_ms = std::chrono::duration<double, std::milli>(sim_t1 - sim_t0).count();
     const double stream_ms = std::chrono::duration<double, std::milli>(stream_t1 - sim_t1).count();
@@ -602,6 +598,7 @@ int GameSession::run_interactive_loop() {
 
     double hud_ms = 0.0, draw_ms = 0.0;
     render_interactive_frame(*this, actions, dt, elapsed_sec, sim_paused, photo_seq, running, hud_ms, draw_ms);
+    sys.gpu_host.note_frame_presented(frames);
     const double work_ms =
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - now_clock).count();
     pace_interactive_frame(*this, frame_pacer);
@@ -610,14 +607,15 @@ int GameSession::run_interactive_loop() {
     record_interactive_frame_perf(*this, double(elapsed_sec), sim_ms, stream_ms, hud_ms, work_ms, paced_frame_ms,
                                   draw_ms);
     if (live_tel.is_open()) {
-      live_tel.write_vehicle_sample({.elapsed_s = double(elapsed_sec),
-                                     .frame = frames,
-                                     .screen = multi_game_ui_screen_name(sys.ui4_host.active_screen()),
-                                     .shell_open = sys.game_shell.is_open(),
-                                     .car_media = car_stats.media_name,
-                                     .xma_engine = sys.audio_host.using_real_xma_engine(),
-                                     .radio_label = last_radio_label},
-                                    sys.vehicles.empty() ? nullptr : sys.vehicles.front().get());
+      LiveTelemetrySample tel{};
+      tel.elapsed_s = double(elapsed_sec), tel.frame = frames;
+      tel.screen = multi_game_ui_screen_name(sys.ui4_host.active_screen()), tel.shell_open = sys.game_shell.is_open();
+      tel.car_media = car_stats.media_name, tel.xma_engine = sys.audio_host.using_real_xma_engine();
+      tel.radio_label = last_radio_label, tel.frame_ms = paced_frame_ms, tel.work_ms = work_ms;
+      tel.sim_ms = sim_ms, tel.stream_ms = stream_ms, tel.hud_ms = hud_ms, tel.draw_ms = draw_ms;
+      tel.world_swapped = world_swapped;
+      live_tel.write_interactive_sample(tel, sys.vehicles.empty() ? nullptr : sys.vehicles.front().get(), sys.renderer,
+                                        sys.gpu_host);
     }
     if (++frames >= cfg->window_frames_limit && cfg->window_frames_limit > 0) running = false;
   }

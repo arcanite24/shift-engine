@@ -4,6 +4,8 @@
 #include <cmath>
 
 #include "drive/vehicle.h"
+#include "render/scene_host.h"
+#include "renderer.h"
 #include "shift/core/string_utils.h"
 
 namespace carview {
@@ -35,7 +37,20 @@ void LiveTelemetryWriter::write_sample(const LiveTelemetrySample& s) {
        << ",\"xma_engine\":" << (s.xma_engine ? "true" : "false") << ",\"radio\":\""
        << shift::core::json_escape(s.radio_label) << "\",\"yaw_rad\":" << s.yaw_rad << ",\"gas\":" << s.gas
        << ",\"brake\":" << s.brake << ",\"steer\":" << s.steer << ",\"clutch\":" << s.clutch
-       << ",\"clutch_output_rpm\":" << s.clutch_output_rpm << ",\"engine_torque_nm\":" << s.engine_torque_nm << "}\n";
+       << ",\"clutch_output_rpm\":" << s.clutch_output_rpm << ",\"engine_torque_nm\":" << s.engine_torque_nm;
+  if (s.has_frame_timings) {
+    ofs_ << ",\"frame_ms\":" << s.frame_ms << ",\"work_ms\":" << s.work_ms << ",\"sim_ms\":" << s.sim_ms
+         << ",\"stream_ms\":" << s.stream_ms << ",\"hud_ms\":" << s.hud_ms << ",\"draw_ms\":" << s.draw_ms
+         << ",\"fence_wait_ms\":" << s.fence_wait_ms << ",\"acquire_ms\":" << s.acquire_ms
+         << ",\"draw_record_ms\":" << s.draw_record_ms << ",\"queue_lock_ms\":" << s.queue_lock_ms
+         << ",\"submit_ms\":" << s.submit_ms << ",\"present_ms\":" << s.present_ms
+         << ",\"acquire_timeout\":" << (s.acquire_timeout ? "true" : "false")
+         << ",\"world_swapped\":" << (s.world_swapped ? "true" : "false")
+         << ",\"streaming_active\":" << (s.streaming_active ? "true" : "false")
+         << ",\"deferred_tex_queue\":" << s.deferred_tex_queue << ",\"frames_in_flight\":" << s.frames_in_flight
+         << ",\"vram_alloc_mb\":" << s.vram_alloc_mb;
+  }
+  ofs_ << "}\n";
   ++written_;
   ofs_.flush();
 }
@@ -60,6 +75,24 @@ void LiveTelemetryWriter::write_vehicle_sample(LiveTelemetrySample sample, const
     sample.engine_torque_nm = vehicle->engine_torque(sample.rpm, vehicle->applied_throttle());
   }
   write_sample(sample);
+}
+
+void LiveTelemetryWriter::write_interactive_sample(LiveTelemetrySample sample, const drive::Vehicle* vehicle,
+                                                   const Renderer& renderer, const SceneHost& gpu_host) {
+  const auto ft = renderer.last_frame_timings();
+  sample.has_frame_timings = true;
+  sample.fence_wait_ms = ft.fence_wait_ms;
+  sample.acquire_ms = ft.acquire_ms;
+  sample.draw_record_ms = ft.draw_record_ms;
+  sample.queue_lock_ms = ft.queue_lock_ms;
+  sample.submit_ms = ft.submit_ms;
+  sample.present_ms = ft.present_ms;
+  sample.acquire_timeout = ft.acquire_timed_out;
+  sample.streaming_active = gpu_host.is_async_world_streaming();
+  if (const auto* sr = gpu_host.showroom()) sample.deferred_tex_queue = uint32_t(sr->deferred_upload_queue_size());
+  sample.frames_in_flight = renderer.frames_in_flight();
+  sample.vram_alloc_mb = double(renderer.vram_stats().allocation_bytes) / (1024.0 * 1024.0);
+  write_vehicle_sample(sample, vehicle);
 }
 
 void LiveTelemetryWriter::close() {

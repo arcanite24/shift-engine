@@ -1,4 +1,5 @@
-// Lightweight live interactive session JSONL telemetry recorder for side-by-side parity.
+// Lightweight live interactive session JSONL telemetry recorder for side-by-side parity
+// and Phase 0+ frame-timing / streaming attribution.
 #pragma once
 
 #include <cstdint>
@@ -11,6 +12,8 @@ class Vehicle;
 }
 
 namespace carview {
+class Renderer;
+class SceneHost;
 
 struct LiveTelemetrySample {
   double elapsed_s = 0.0;
@@ -33,6 +36,26 @@ struct LiveTelemetrySample {
   double clutch = 0.0;
   double clutch_output_rpm = 0.0;
   double engine_torque_nm = 0.0;
+  // Frame & streaming attribution (Phase 0):
+  bool has_frame_timings = false;
+  double frame_ms = 0.0;
+  double work_ms = 0.0;
+  double sim_ms = 0.0;
+  double stream_ms = 0.0;
+  double hud_ms = 0.0;
+  double draw_ms = 0.0;
+  double fence_wait_ms = 0.0;
+  double acquire_ms = 0.0;
+  double draw_record_ms = 0.0;
+  double queue_lock_ms = 0.0;
+  double submit_ms = 0.0;
+  double present_ms = 0.0;
+  bool acquire_timeout = false;
+  bool world_swapped = false;
+  bool streaming_active = false;
+  uint32_t deferred_tex_queue = 0;
+  uint32_t frames_in_flight = 0;
+  double vram_alloc_mb = 0.0;
 };
 
 class LiveTelemetryWriter {
@@ -47,6 +70,8 @@ class LiveTelemetryWriter {
   bool is_open() const { return ofs_.is_open(); }
   void write_sample(const LiveTelemetrySample& sample);
   void write_vehicle_sample(LiveTelemetrySample sample, const drive::Vehicle* vehicle);
+  void write_interactive_sample(LiveTelemetrySample sample, const drive::Vehicle* vehicle, const Renderer& renderer,
+                                const SceneHost& gpu_host);
   void close();
 
  private:

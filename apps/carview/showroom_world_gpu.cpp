@@ -1,8 +1,10 @@
 #include "showroom_internal.h"
 
+#include "render/world_stream_metrics.h"
 #include "world_gpu_logic.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -11,13 +13,9 @@
 namespace carview {
 
 namespace {
-
-// Per-prop-instance index spans recorded off-thread in stage_world() from cached RAM.
-// Allows smashing a single fence panel / sign / pole inside a 64m or 256m merged draw
-// without hiding neighboring intact props or failing on wide/sloped cell AABBs.
+// Per-prop-instance index spans recorded off-thread in stage_world() for surgical smash hiding.
 std::mutex g_smash_hide_mutex;
 std::unordered_map<const Showroom*, gpuworld::SmashHideTracker> g_smash_hide;
-
 }  // namespace
 
 bool Showroom::begin_world_texture(const WorldTextureData& t, VkBuffer texels, VkDeviceSize offset, uint32_t levels,
@@ -611,6 +609,7 @@ bool Showroom::place_world_arena(StagedWorld& st, std::vector<WorldGpu::Copy>& v
 
   if (!arena_use_rt_resident_) {
     std::vector<const WorldArenaLru::Entry*> placed(st.draws.size(), nullptr);
+    bool did_reset = false;
     auto attempt_lru = [&]() {
       vertex_copies.clear(), index_copies.clear(), st.uploaded_keys.clear();
       st.uploaded_keys.reserve(st.draws.size() / 4 + 64);
@@ -647,36 +646,25 @@ bool Showroom::place_world_arena(StagedWorld& st, std::vector<WorldGpu::Copy>& v
     };
 
     if (!attempt_lru()) {
-      // If unreferenced draws are only pinned by an in-flight GPU frame (free_tag > frames_done)
-      // and the live + incoming draws fit within arena capacity, defer placement to the next frame
-      // instead of stalling on vkDeviceWaitIdle() and wiping cached world VRAM.
+      // Defer placement if unreferenced draws are only pinned by an in-flight GPU frame and live + incoming fit.
       if (!allow_blocking_reset && deferred_busy && arena_lru_.has_inflight_unreferenced(r_.frames_done())) {
         uint64_t live_v = 0, live_i = 0, need_v = 0, need_i = 0;
-        std::unordered_set<uint64_t> seen_live;
-        seen_live.reserve(world_draws_.size() * 2 + 16);
-        for (const auto& d : world_draws_) {
-          if (!d.resident || !seen_live.insert(d.key).second) continue;
-          if (const auto* e = arena_lru_.find(d.key)) {
-            live_v += e->vertex_count;
-            live_i += e->index_count;
-          }
-        }
-        std::unordered_set<uint64_t> seen_new;
-        seen_new.reserve(st.draws.size() * 2 + 16);
-        for (const auto& d : st.draws) {
-          if (d.vertex_count == 0 || d.index_count == 0) continue;
-          if (seen_live.count(d.key) || !seen_new.insert(d.key).second) continue;
-          need_v += d.vertex_count;
-          need_i += d.index_count;
-        }
+        std::unordered_set<uint64_t> seen_live, seen_new;
+        seen_live.reserve(world_draws_.size() * 2 + 16), seen_new.reserve(st.draws.size() * 2 + 16);
+        for (const auto& d : world_draws_)
+          if (d.resident && seen_live.insert(d.key).second)
+            if (const auto* e = arena_lru_.find(d.key)) live_v += e->vertex_count, live_i += e->index_count;
+        for (const auto& d : st.draws)
+          if (d.vertex_count && d.index_count && !seen_live.count(d.key) && seen_new.insert(d.key).second)
+            need_v += d.vertex_count, need_i += d.index_count;
         if (live_v + need_v <= uint64_t(cap_v) && live_i + need_i <= uint64_t(cap_i)) {
-          st.uploaded_keys.clear();
-          *deferred_busy = true;
+          st.uploaded_keys.clear(), *deferred_busy = true;
+          stream_metrics::record_arena_placement(this, 0, 0, vertex_copies, index_copies, true, false);
           return true;
         }
       }
-
-      // Last-resort fallback only when arena capacity is genuinely smaller than live + incoming draws.
+      // Last-resort fallback only when arena capacity < live + incoming draws.
+      did_reset = true;
       r_.wait_idle();
       drop_fading_world(true);
       for (auto& d : world_draws_) d.resident = false;
@@ -750,20 +738,21 @@ bool Showroom::place_world_arena(StagedWorld& st, std::vector<WorldGpu::Copy>& v
       }
     }
 
+    uint32_t placed_count = 0;
     for (size_t i = 0; i < st.draws.size(); ++i) {
       auto& d = st.draws[i];
       const WorldArenaLru::Entry* rd = placed[i];
       if (!rd) continue;
+      ++placed_count;
       d.first_index = rd->index_base;
       d.vertex_offset = int32_t(rd->vertex_base);
-      d.shift[0] = float(rd->origin_x - st.origin_x);
-      d.shift[1] = float(rd->origin_z - st.origin_z);
-      for (int k = 0; k < 3; k += 2) {
-        d.box_min[k] += d.shift[k / 2];
-        d.box_max[k] += d.shift[k / 2];
-      }
+      d.shift[0] = float(rd->origin_x - st.origin_x), d.shift[1] = float(rd->origin_z - st.origin_z);
+      for (int k = 0; k < 3; k += 2) d.box_min[k] += d.shift[k / 2], d.box_max[k] += d.shift[k / 2];
       d.resident = true;
     }
+    const uint32_t uploaded = uint32_t(st.uploaded_keys.size());
+    const uint32_t hits = placed_count >= uploaded ? placed_count - uploaded : 0u;
+    stream_metrics::record_arena_placement(this, hits, uploaded, vertex_copies, index_copies, false, did_reset);
     return true;
   }
 
@@ -1073,14 +1062,11 @@ size_t Showroom::hide_world_props_near(const std::array<float, 3>& game_pos, flo
   if (arena_on()) {
     std::vector<uint64_t> resident_keys;
     resident_keys.reserve(world_draws_.size() + (fading_on_ ? fading_.draws.size() : 0));
-    for (const auto& d : world_draws_) {
+    for (const auto& d : world_draws_)
       if (d.resident && d.index_count > 0 && d.cull) resident_keys.push_back(d.key);
-    }
-    if (fading_on_) {
-      for (const auto& d : fading_.draws) {
+    if (fading_on_)
+      for (const auto& d : fading_.draws)
         if (d.resident && d.index_count > 0 && d.cull) resident_keys.push_back(d.key);
-      }
-    }
     std::lock_guard<std::mutex> lock(g_smash_hide_mutex);
     auto& state = g_smash_hide[this];
     hidden_spans = state.hide_near(
@@ -1182,14 +1168,11 @@ size_t Showroom::unhide_world_props_near(const std::array<float, 3>& game_pos, f
   if (arena_on()) {
     std::vector<uint64_t> resident_keys;
     resident_keys.reserve(world_draws_.size() + (fading_on_ ? fading_.draws.size() : 0));
-    for (const auto& d : world_draws_) {
+    for (const auto& d : world_draws_)
       if (d.resident && d.index_count > 0 && d.cull) resident_keys.push_back(d.key);
-    }
-    if (fading_on_) {
-      for (const auto& d : fading_.draws) {
+    if (fading_on_)
+      for (const auto& d : fading_.draws)
         if (d.resident && d.index_count > 0 && d.cull) resident_keys.push_back(d.key);
-      }
-    }
     std::lock_guard<std::mutex> lock(g_smash_hide_mutex);
     if (auto sit = g_smash_hide.find(this); sit != g_smash_hide.end()) {
       restored_spans = sit->second.unhide_near(
@@ -1268,15 +1251,12 @@ size_t Showroom::unhide_world_props_near(const std::array<float, 3>& game_pos, f
   };
   restore_draw_list(world_draws_, world_origin_[0], world_origin_[1]);
   if (fading_on_) restore_draw_list(fading_.draws, fading_.origin[0], fading_.origin[1]);
-  if (restored_draws > 0 && arena_on()) {
-    gpu_table_dirty_ = true;
-  }
+  if (restored_draws > 0 && arena_on()) gpu_table_dirty_ = true;
   if (restored_spans > 0 || restored_draws > 0) {
     ++world_smash_patch_gen_;
-    const int32_t cx = int32_t(std::floor(double(game_pos[0]) / 128.0));
-    const int32_t cz = int32_t(std::floor(double(game_pos[2]) / 128.0));
-    const uint64_t cid = (uint64_t(uint32_t(cx)) << 32) | uint64_t(uint32_t(cz));
-    world_smash_cell_epoch_[cid] = world_smash_patch_gen_;
+    const auto cx = uint32_t(int32_t(std::floor(double(game_pos[0]) / 128.0)));
+    const auto cz = uint32_t(int32_t(std::floor(double(game_pos[2]) / 128.0)));
+    world_smash_cell_epoch_[(uint64_t(cx) << 32) | uint64_t(cz)] = world_smash_patch_gen_;
   }
   return restored_spans + restored_draws;
 }
@@ -1292,6 +1272,7 @@ bool Showroom::is_world_glow_hidden(const std::array<float, 3>& scenery_pos) con
 }
 
 bool Showroom::build_gpu_table(std::string& error) {
+  const auto tbl_t0 = std::chrono::steady_clock::now();
   world_cpu_list_valid_ = false;
   for (auto& d : world_draws_) d.gpu = false;
   gpu_table_white_ = 0;
@@ -1490,7 +1471,13 @@ bool Showroom::build_gpu_table(std::string& error) {
       gpu_trees.push_back(gt);
     }
   }
-  return gpu_world_->set_table(rows, error, gpu_trees);
+  const bool ok = gpu_world_->set_table(rows, error, gpu_trees);
+  const double tbl_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tbl_t0).count();
+  const auto vs = r_.vram_stats();
+  stream_metrics::record_table_build(this, tbl_ms, gpu_table_white_, uint32_t(gpu_table_missing_textures_.size()),
+                                     uint32_t(rows.size()), uint32_t(gpu_trees.size()), vs.allocation_bytes,
+                                     vs.device_local_usage);
+  return ok;
 }
 
 // Before the scene: the culling pass over the table, with the view's side planes in the scenery's frame.
@@ -1530,6 +1517,4 @@ void Showroom::record_world_cull(VkCommandBuffer cmd) {
   std::memcpy(prev_vp_, clip, sizeof prev_vp_);
   have_prev_vp_ = true;
 }
-
-
 }  // namespace carview
