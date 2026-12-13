@@ -200,7 +200,8 @@ bool SceneHost::upload_sky_assets(const world::RealTimeSkyAssets* assets, std::s
 
 bool SceneHost::register_car_bakes(cars::bake::Bake car, cars::bake::Bake wheel, cars::bake::Bake tyre,
                                    cars::bake::Bake tyre_textures, cars::bake::Bake shared, LoadedCarStats stats,
-                                   float body_lift_y, size_t& out_asset_index, std::string& error) {
+                                   float body_lift_y, bool is_slod, bool for_player, size_t& out_asset_index,
+                                   std::string& error) {
   if (!primary_) {
     error = "SceneHost not initialized";
     return false;
@@ -213,10 +214,11 @@ bool SceneHost::register_car_bakes(cars::bake::Bake car, cars::bake::Bake wheel,
   slot.shared = std::move(shared);
   slot.stats = std::move(stats);
   slot.body_lift_y = body_lift_y;
+  slot.is_slod = is_slod;
 
   const size_t idx = cars_.size();
   cars_.push_back(std::move(slot));
-  if (primary_asset_idx_ == SIZE_MAX) {
+  if (primary_asset_idx_ == SIZE_MAX || for_player) {
     if (!ensure_primary_car_active(idx)) {
       error = "failed to upload primary car bake";
       return false;
@@ -661,6 +663,10 @@ void SceneHost::set_player_body_paint(size_t asset_index, const std::array<float
 }
 
 void SceneHost::shutdown() {
+  if (stop_car_prefetch_fn_) {
+    stop_car_prefetch_fn_(this);
+    stop_car_prefetch_fn_ = nullptr;
+  }
   set_active_studio_interior_lighting(nullptr);
   clear_world_light_fixtures(this);
   clear_vfs_car_paint(this);

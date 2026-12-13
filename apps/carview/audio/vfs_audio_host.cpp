@@ -6,6 +6,7 @@
 #include <cstring>
 #include <unordered_set>
 
+#include "audio/async_radio_decoder.h"
 #include "radio_stream_decoder.h"
 #include "shift/core/string_utils.h"
 
@@ -139,6 +140,8 @@ void SDLCALL VfsAudioHost::sdl_audio_callback(void* userdata, SDL_AudioStream* s
   }
 }
 
+VfsAudioHost::VfsAudioHost() = default;
+
 bool VfsAudioHost::init(const shift::vfs::VirtualFileSystem& vfs, std::string_view game_id, bool start_muted,
                         bool headless, std::string* error, bool start_radio_off) {
   shutdown();
@@ -160,6 +163,10 @@ bool VfsAudioHost::init(const shift::vfs::VirtualFileSystem& vfs, std::string_vi
   last_vo_cue_id_.clear();
 
   discover_music_tracks(vfs);
+  if (!headless_) {
+    radio_decoder_ = std::make_unique<AsyncRadioDecoder>();
+    radio_decoder_->start(&vfs);
+  }
   set_radio_off(start_radio_off);
 
   (void)load_car_engine_bank("", 7500.0);
@@ -427,6 +434,50 @@ bool VfsAudioHost::publish_radio_pcm(const DiscoveredTrack* track, std::string_v
 void VfsAudioHost::play_station_from(size_t first, bool reverse) {
   if (stations_.empty()) return;
   const auto& station = stations_[current_station_index_];
+  if (!headless_ && radio_decoder_) {
+    async_radio_reverse_ = reverse;
+    size_t picked = tracks_.size();
+    (void)detail::visit_radio_tracks(tracks_.size(), first, reverse, [&](size_t i) {
+      const auto& tr = tracks_[i];
+      if (tr.meta.station != station) return false;
+      if (tr.decode_attempted && !tr.decoded_pcm) return false;
+      picked = i;
+      return true;
+    });
+    if (picked >= tracks_.size()) {
+      radio_decoder_->cancel_pending();
+      publish_radio_pcm(nullptr, station);
+      return;
+    }
+    auto& tr = tracks_[picked];
+    if (tr.decoded_pcm) {
+      radio_decoder_->cancel_pending();
+      activate_track(picked);
+      return;
+    }
+    if (picked != current_track_index_ && current_track_index_ < tracks_.size()) {
+      auto& prev = tracks_[current_track_index_];
+      if (prev.decoded_pcm) {
+        prev.decoded_pcm.reset();
+        prev.decode_attempted = false;
+      }
+    }
+    current_track_index_ = picked;
+    publish_radio_pcm(nullptr, station);
+    RadioDecodeRequest req{};
+    req.track_index = picked;
+    req.meta = tr.meta;
+    req.fsb_subsound_index = tr.fsb_subsound_index;
+    req.default_rate = kSampleRate;
+    if (tr.format == TrackFormat::kFsb4Subsound)
+      req.format = RadioDecodeFormat::kFsb4Subsound;
+    else if (tr.format == TrackFormat::kLooseXma)
+      req.format = RadioDecodeFormat::kLooseXma;
+    else if (tr.format == TrackFormat::kMp3)
+      req.format = RadioDecodeFormat::kMp3;
+    (void)radio_decoder_->request(std::move(req));
+    return;
+  }
   if (!detail::visit_radio_tracks(tracks_.size(), first, reverse, [&](size_t i) {
         auto& track = tracks_[i];
         if (track.meta.station != station) return false;
@@ -439,7 +490,25 @@ void VfsAudioHost::play_station_from(size_t first, bool reverse) {
   }
 }
 
+void VfsAudioHost::drain_async_radio_decode() {
+  if (!radio_decoder_) return;
+  RadioDecodeResult res{};
+  if (!radio_decoder_->take_ready(res)) return;
+  if (radio_off_ || res.track_index >= tracks_.size()) return;
+  auto& tr = tracks_[res.track_index];
+  tr.decode_attempted = true;
+  if (res.pcm && res.pcm->size() >= 4u && res.rate > 0) {
+    tr.decoded_pcm = std::move(res.pcm);
+    tr.decoded_rate = res.rate;
+    activate_track(res.track_index);
+    return;
+  }
+  const size_t next = async_radio_reverse_ ? (res.track_index + tracks_.size() - 1u) : (res.track_index + 1u);
+  play_station_from(next, async_radio_reverse_);
+}
+
 void VfsAudioHost::update(const audio::LiveAudioTelemetry& tel, float dt) {
+  drain_async_radio_decode();
   if (!radio_off_ && radio_track_active_ && radio_clock_.finished()) play_station_from(current_track_index_ + 1u);
   mixer_.set_telemetry(tel);
   if (tel.gear != prev_gear_) {
@@ -466,6 +535,7 @@ void VfsAudioHost::update(const audio::LiveAudioTelemetry& tel, float dt) {
 void VfsAudioHost::set_radio_off(bool off) {
   radio_off_ = off;
   if (radio_off_) {
+    if (radio_decoder_) radio_decoder_->cancel_pending();
     publish_radio_pcm(nullptr, "Radio Off");
   } else {
     play_station_from(current_track_index_);
@@ -556,7 +626,8 @@ size_t VfsAudioHost::discovered_track_count() const {
 
 std::string VfsAudioHost::now_playing_label() const {
   if (radio_off_) return "Radio Off";
-  if (radio_track_active_) {
+  if (current_track_index_ < tracks_.size() &&
+      (radio_track_active_ || (!headless_ && radio_decoder_ && !stations_.empty()))) {
     const auto& tr = tracks_[current_track_index_];
     const std::string& st = tr.meta.station.empty() ? std::string("Radio") : tr.meta.station;
     const std::string track_desc = format_track_display_title(tr.meta);
@@ -593,7 +664,14 @@ bool VfsAudioHost::render_wav_capture(const std::filesystem::path& wav_path,
                                    kSampleRate, out_stats, error);
 }
 
+void clear_vfs_engine_bank_cache(const VfsAudioHost* host);
+
 void VfsAudioHost::shutdown() {
+  clear_vfs_engine_bank_cache(this);
+  if (radio_decoder_) {
+    radio_decoder_->stop();
+    radio_decoder_.reset();
+  }
   if (stream_) {
     SDL_DestroyAudioStream(stream_);
     stream_ = nullptr;

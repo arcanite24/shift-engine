@@ -507,6 +507,10 @@ void eval_headless_parity_camera(GameSession& s, int step, const drive::CameraVi
   out.proj11 = cp.proj11;
 }
 
+double ms_since(std::chrono::steady_clock::time_point t0) {
+  return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+}
+
 }  // namespace
 
 int GameSession::run_interactive_loop() {
@@ -528,21 +532,24 @@ int GameSession::run_interactive_loop() {
   bool running = true;
   uint32_t frames = 0, photo_seq = 0;
   int prev_gear = sys.vehicles.empty() ? 1 : sys.vehicles[0]->gear();
-  auto prev_clock = std::chrono::steady_clock::now();
+  using Clock = std::chrono::steady_clock;
+  auto prev_clock = Clock::now();
   modern::FramePacer frame_pacer;
   double sim_accum = 0.0;
   float elapsed_sec = 0.0f;
   last_radio_label.clear();
 
   while (running) {
-    const auto now_clock = std::chrono::steady_clock::now();
+    const auto now_clock = Clock::now();
     const double dt = std::clamp(std::chrono::duration<double>(now_clock - prev_clock).count(), 0.0, 0.05);
     prev_clock = now_clock;
     elapsed_sec += float(dt);
 
     MultiGameControlActions actions{};
     bool post_race_restart_key = false;
+    const auto input_t0 = Clock::now();
     process_interactive_input(actions, running, float(dt), photo_seq, post_race_restart_key, &oracle_pad);
+    const double input_ms = ms_since(input_t0);
 
     const MultiGameUiScreen scr = sys.ui4_host.active_screen();
     const bool blocking_flow_active = title->is_driving_input_blocked(*this);
@@ -551,16 +558,15 @@ int GameSession::run_interactive_loop() {
                             (scr == MultiGameUiScreen::kMapOrSeason && title->pause_sim_on_map_overlay()) ||
                             sys.photo_mode.active() || sys.game_shell.is_open() ||
                             (pause_menu && pause_menu->is_open()) || (settings_menu && settings_menu->is_open());
-    const auto sim_t0 = std::chrono::steady_clock::now();
+    const auto sim_t0 = Clock::now();
     step_interactive_sim(*this, actions, dt, sim_paused, blocking_flow_active, sim_accum);
     const bool rumble_paused = sim_paused || blocking_flow_active || showroom_mode || sys.replay_dir.is_active() ||
                                sys.rewind_buf.is_rewinding_or_preview();
     step_gamepad_rumble(dt, rumble_paused, actions.drive_input);
-    const auto sim_t1 = std::chrono::steady_clock::now();
+    const double sim_ms = ms_since(sim_t0);
+    const auto stream_t0 = Clock::now();
     const bool world_swapped = pump_interactive_open_world_stream(*this);
-    const auto stream_t1 = std::chrono::steady_clock::now();
-    const double sim_ms = std::chrono::duration<double, std::milli>(sim_t1 - sim_t0).count();
-    const double stream_ms = std::chrono::duration<double, std::milli>(stream_t1 - sim_t1).count();
+    const double stream_ms = ms_since(stream_t0);
 
     if (!sys.vehicles.empty()) {
       const double cur_rpm = sys.vehicles[0]->rpm();
@@ -580,28 +586,25 @@ int GameSession::run_interactive_loop() {
       prev_player_lap_s = rp0->current_lap_s;
     }
 
+    const auto audio_t0 = Clock::now();
     const audio::LiveAudioTelemetry atel = build_live_audio_telemetry(actions.drive_input.handbrake);
-    if (atel.gear != prev_gear) {
-      sys.audio_host.mixer().trigger_gearshift_pop();
-      prev_gear = atel.gear;
-    }
+    if (atel.gear != prev_gear) sys.audio_host.mixer().trigger_gearshift_pop(), prev_gear = atel.gear;
     sys.audio_host.update(atel, float(dt));
     if (!sys.vehicles.empty()) title->push_vehicle_audio(*this, *sys.vehicles[0]);
+    const double audio_ms = ms_since(audio_t0);
 
     double hud_ms = 0.0, draw_ms = 0.0;
     playtest.prepare_and_poll_bug_mark(*this, double(elapsed_sec), sim_paused);
     render_interactive_frame(*this, actions, dt, elapsed_sec, sim_paused, photo_seq, running, hud_ms, draw_ms,
                              &playtest);
     sys.gpu_host.note_frame_presented(frames);
-    const double work_ms =
-        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - now_clock).count();
+    const double work_ms = ms_since(now_clock);
     pace_interactive_frame(*this, frame_pacer);
-    const double paced_frame_ms =
-        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - now_clock).count();
+    const double paced_frame_ms = ms_since(now_clock);
     record_interactive_frame_perf(*this, double(elapsed_sec), sim_ms, stream_ms, hud_ms, work_ms, paced_frame_ms,
                                   draw_ms);
-    playtest.record_frame_and_capture(
-        *this, {double(elapsed_sec), work_ms, paced_frame_ms, sim_ms, stream_ms, hud_ms, sim_paused, world_swapped});
+    playtest.record_frame_and_capture(*this, {double(elapsed_sec), work_ms, paced_frame_ms, input_ms, sim_ms, stream_ms,
+                                              audio_ms, hud_ms, sim_paused, world_swapped});
     if (live_tel.is_open()) {
       LiveTelemetrySample tel{};
       tel.elapsed_s = double(elapsed_sec), tel.frame = frames;

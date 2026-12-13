@@ -68,8 +68,10 @@ struct PlaytestFrameSample {
   std::string screen;          // active screen/mode (e.g. "freeroam", "race", "pause", "title")
   // Per-phase frame timing breakdown (ms) for exact hitch attribution:
   double sdl_ms = 0.0;
+  double input_ms = 0.0;
   double sim_ms = 0.0;
   double world_sync_ms = 0.0;
+  double audio_ms = 0.0;
   double hud_ms = 0.0;
   double draw_record_ms = 0.0;
   double fence_wait_ms = 0.0;
@@ -107,8 +109,10 @@ struct PlaytestHitchEntry {
   bool streaming = false;
   std::string screen;
   double sdl_ms = 0.0;
+  double input_ms = 0.0;
   double sim_ms = 0.0;
   double world_sync_ms = 0.0;
+  double audio_ms = 0.0;
   double hud_ms = 0.0;
   double draw_record_ms = 0.0;
   double fence_wait_ms = 0.0;
@@ -158,8 +162,10 @@ struct PlaytestSummary {
   std::map<std::string, uint64_t> hitches_by_culprit;
   struct PhaseMaxMs {
     double sdl = 0.0;
+    double input = 0.0;
     double sim = 0.0;
     double world_sync = 0.0;
+    double audio = 0.0;
     double hud = 0.0;
     double draw_record = 0.0;
     double fence_wait = 0.0;

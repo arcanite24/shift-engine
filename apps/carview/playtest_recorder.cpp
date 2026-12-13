@@ -53,19 +53,11 @@ bool PlaytestRecorder::is_hitch(double frame_ms) {
 const char* PlaytestRecorder::classify_culprit(const PlaytestFrameSample& s) {
   if (s.acquire_timeout) return "acquire_timeout";
   auto pos = [](double v) { return (std::isfinite(v) && v > 0.0) ? v : 0.0; };
-  const double sdl = pos(s.sdl_ms);
-  const double sim = pos(s.sim_ms);
-  const double wsync = pos(s.world_sync_ms);
-  const double hud = pos(s.hud_ms);
-  const double rec = pos(s.draw_record_ms);
-  const double fence = pos(s.fence_wait_ms);
-  const double acq = pos(s.acquire_ms);
-  const double qlock = pos(s.queue_lock_ms);
-  const double sub = pos(s.submit_ms);
-  const double pres = pos(s.present_ms);
-  const double pacer = pos(s.pacer_ms);
-  const double rcdr = pos(s.recorder_ms);
-  const double measured = sdl + sim + wsync + hud + rec + fence + acq + qlock + sub + pres + pacer + rcdr;
+  const double sdl = pos(s.sdl_ms), inp = pos(s.input_ms), sim = pos(s.sim_ms), wsync = pos(s.world_sync_ms);
+  const double aud = pos(s.audio_ms), hud = pos(s.hud_ms), rec = pos(s.draw_record_ms), fence = pos(s.fence_wait_ms);
+  const double acq = pos(s.acquire_ms), qlock = pos(s.queue_lock_ms), sub = pos(s.submit_ms);
+  const double pres = pos(s.present_ms), pacer = pos(s.pacer_ms), rcdr = pos(s.recorder_ms);
+  const double measured = sdl + inp + sim + wsync + aud + hud + rec + fence + acq + qlock + sub + pres + pacer + rcdr;
   if (measured < 0.05) return "unknown";
 
   struct PhasePair {
@@ -80,6 +72,8 @@ const char* PlaytestRecorder::classify_culprit(const PlaytestFrameSample& s) {
       {"present", pres},
       {"draw_record", rec},
       {s.world_swapped ? "world_swap" : "world_sync", wsync},
+      {"audio", aud},
+      {"input", inp},
       {s.minimap_updated ? "hud_minimap" : "hud", hud},
       {"sim", sim},
       {"sdl", sdl},
@@ -272,24 +266,21 @@ std::string PlaytestRecorder::format_telemetry_line(const PlaytestFrameSample& s
     const int n = std::snprintf(buf + pos, sizeof(buf) - pos, ",\"screen\":\"%s\"", esc_scr.c_str());
     if (n > 0) pos += std::min(size_t(n), sizeof(buf) - pos - 1);
   }
-  const bool has_phases = (s.sdl_ms + s.sim_ms + s.world_sync_ms + s.hud_ms + s.draw_record_ms + s.fence_wait_ms +
-                           s.acquire_ms + s.queue_lock_ms + s.submit_ms + s.present_ms + s.pacer_ms + s.recorder_ms) >
-                              0.0 ||
-                          s.acquire_timeout || s.world_swapped || s.minimap_updated || s.substeps > 0;
+  const bool has_phases =
+      (s.sdl_ms + s.input_ms + s.sim_ms + s.world_sync_ms + s.audio_ms + s.hud_ms + s.draw_record_ms + s.fence_wait_ms +
+       s.acquire_ms + s.queue_lock_ms + s.submit_ms + s.present_ms + s.pacer_ms + s.recorder_ms) > 0.0 ||
+      s.acquire_timeout || s.world_swapped || s.minimap_updated || s.substeps > 0;
   if (has_phases && pos < sizeof(buf)) {
+    auto fn0 = [](double v) { return std::isfinite(v) ? v : 0.0; };
     const int n = std::snprintf(
         buf + pos, sizeof(buf) - pos,
-        ",\"sdl_ms\":%.3f,\"sim_ms\":%.3f,\"world_sync_ms\":%.3f,\"hud_ms\":%.3f,\"draw_record_ms\":%.3f,"
-        "\"fence_wait_ms\":%.3f,\"acquire_ms\":%.3f,\"queue_lock_ms\":%.3f,\"submit_ms\":%.3f,\"present_ms\":%.3f,"
-        "\"pacer_ms\":%.3f,\"recorder_ms\":%.3f,\"substeps\":%u,\"world_swapped\":%s,\"minimap_updated\":%s,"
-        "\"acquire_timeout\":%s,\"culprit\":\"%s\"",
-        std::isfinite(s.sdl_ms) ? s.sdl_ms : 0.0, std::isfinite(s.sim_ms) ? s.sim_ms : 0.0,
-        std::isfinite(s.world_sync_ms) ? s.world_sync_ms : 0.0, std::isfinite(s.hud_ms) ? s.hud_ms : 0.0,
-        std::isfinite(s.draw_record_ms) ? s.draw_record_ms : 0.0,
-        std::isfinite(s.fence_wait_ms) ? s.fence_wait_ms : 0.0, std::isfinite(s.acquire_ms) ? s.acquire_ms : 0.0,
-        std::isfinite(s.queue_lock_ms) ? s.queue_lock_ms : 0.0, std::isfinite(s.submit_ms) ? s.submit_ms : 0.0,
-        std::isfinite(s.present_ms) ? s.present_ms : 0.0, std::isfinite(s.pacer_ms) ? s.pacer_ms : 0.0,
-        std::isfinite(s.recorder_ms) ? s.recorder_ms : 0.0, s.substeps, s.world_swapped ? "true" : "false",
+        ",\"sdl_ms\":%.3f,\"input_ms\":%.3f,\"sim_ms\":%.3f,\"world_sync_ms\":%.3f,\"audio_ms\":%.3f,\"hud_ms\":%.3f,"
+        "\"draw_record_ms\":%.3f,\"fence_wait_ms\":%.3f,\"acquire_ms\":%.3f,\"queue_lock_ms\":%.3f,\"submit_ms\":%.3f,"
+        "\"present_ms\":%.3f,\"pacer_ms\":%.3f,\"recorder_ms\":%.3f,\"substeps\":%u,\"world_swapped\":%s,"
+        "\"minimap_updated\":%s,\"acquire_timeout\":%s,\"culprit\":\"%s\"",
+        fn0(s.sdl_ms), fn0(s.input_ms), fn0(s.sim_ms), fn0(s.world_sync_ms), fn0(s.audio_ms), fn0(s.hud_ms),
+        fn0(s.draw_record_ms), fn0(s.fence_wait_ms), fn0(s.acquire_ms), fn0(s.queue_lock_ms), fn0(s.submit_ms),
+        fn0(s.present_ms), fn0(s.pacer_ms), fn0(s.recorder_ms), s.substeps, s.world_swapped ? "true" : "false",
         s.minimap_updated ? "true" : "false", s.acquire_timeout ? "true" : "false", classify_culprit(s));
     if (n > 0) pos += std::min(size_t(n), sizeof(buf) - pos - 1);
   }
@@ -353,6 +344,61 @@ std::string PlaytestRecorder::format_bug_json(const PlaytestBugEntry& entry, con
   return os.str();
 }
 
+namespace {
+
+void append_kv_num(std::ostringstream& os, const char* k, double v, bool first = false) {
+  os << (first ? "" : ", ") << "\"" << k << "\": ";
+  write_json_num(os, v, 3);
+}
+
+void append_top_hitches_json(std::ostringstream& os, const std::vector<PlaytestHitchEntry>& top_hitches) {
+  os << "  \"top_hitches\": [";
+  if (!top_hitches.empty()) os << "\n";
+  for (size_t i = 0; i < top_hitches.size(); ++i) {
+    const auto& h = top_hitches[i];
+    os << "    {";
+    append_kv_num(os, "t", h.t, true);
+    append_kv_num(os, "frame_ms", h.frame_ms);
+    append_kv_num(os, "cpu_ms", h.cpu_ms);
+    append_kv_num(os, "gpu_ms", h.gpu_ms);
+    os << ", \"culprit\": \"" << PlaytestRecorder::json_escape(h.culprit) << "\"";
+    append_kv_num(os, "sdl_ms", h.sdl_ms);
+    append_kv_num(os, "input_ms", h.input_ms);
+    append_kv_num(os, "sim_ms", h.sim_ms);
+    append_kv_num(os, "world_sync_ms", h.world_sync_ms);
+    append_kv_num(os, "audio_ms", h.audio_ms);
+    append_kv_num(os, "hud_ms", h.hud_ms);
+    append_kv_num(os, "draw_record_ms", h.draw_record_ms);
+    append_kv_num(os, "fence_wait_ms", h.fence_wait_ms);
+    append_kv_num(os, "acquire_ms", h.acquire_ms);
+    append_kv_num(os, "queue_lock_ms", h.queue_lock_ms);
+    append_kv_num(os, "submit_ms", h.submit_ms);
+    append_kv_num(os, "present_ms", h.present_ms);
+    append_kv_num(os, "pacer_ms", h.pacer_ms);
+    append_kv_num(os, "recorder_ms", h.recorder_ms);
+    os << ", \"substeps\": " << h.substeps << ", \"world_swapped\": " << (h.world_swapped ? "true" : "false")
+       << ", \"minimap_updated\": " << (h.minimap_updated ? "true" : "false")
+       << ", \"acquire_timeout\": " << (h.acquire_timeout ? "true" : "false") << ", \"x\": ";
+    write_json_num(os, h.x, 2);
+    os << ", \"y\": ";
+    write_json_num(os, h.y, 2);
+    os << ", \"z\": ";
+    write_json_num(os, h.z, 2);
+    os << ", \"speed_kmh\": ";
+    write_json_num(os, h.speed_kmh, 1);
+    os << ", \"car\": \"" << PlaytestRecorder::json_escape(h.car) << "\", \"chunks_loaded\": " << h.chunks_loaded
+       << ", \"draws\": " << h.draws << ", \"culled\": " << h.culled << ", \"triangles\": " << h.triangles
+       << ", \"shadow_draws\": " << h.shadow_draws << ", \"upload_queue\": " << h.upload_queue
+       << ", \"vram_mb\": " << h.vram_mb << ", \"streaming\": " << (h.streaming ? "true" : "false")
+       << ", \"screen\": \"" << PlaytestRecorder::json_escape(h.screen)
+       << "\", \"paused\": " << (h.paused ? "true" : "false") << ", \"in_race\": " << (h.in_race ? "true" : "false")
+       << "}" << (i + 1 < top_hitches.size() ? ",\n" : "\n");
+  }
+  os << (top_hitches.empty() ? "],\n" : "  ],\n");
+}
+
+}  // namespace
+
 std::string PlaytestRecorder::format_summary_json(const PlaytestSummary& summary, const std::filesystem::path& dir,
                                                   const std::string& started_utc, const std::string& finished_utc) {
   std::ostringstream os;
@@ -395,64 +441,23 @@ std::string PlaytestRecorder::format_summary_json(const PlaytestSummary& summary
     }
   }
   os << "},\n";
-  os << "  \"phase_max_ms\": {"
-     << "\"sdl\": "; write_json_num(os, summary.phase_max_ms.sdl, 3);
-  os << ", \"sim\": "; write_json_num(os, summary.phase_max_ms.sim, 3);
-  os << ", \"world_sync\": "; write_json_num(os, summary.phase_max_ms.world_sync, 3);
-  os << ", \"hud\": "; write_json_num(os, summary.phase_max_ms.hud, 3);
-  os << ", \"draw_record\": "; write_json_num(os, summary.phase_max_ms.draw_record, 3);
-  os << ", \"fence_wait\": "; write_json_num(os, summary.phase_max_ms.fence_wait, 3);
-  os << ", \"acquire\": "; write_json_num(os, summary.phase_max_ms.acquire, 3);
-  os << ", \"queue_lock\": "; write_json_num(os, summary.phase_max_ms.queue_lock, 3);
-  os << ", \"submit\": "; write_json_num(os, summary.phase_max_ms.submit, 3);
-  os << ", \"present\": "; write_json_num(os, summary.phase_max_ms.present, 3);
-  os << ", \"pacer\": "; write_json_num(os, summary.phase_max_ms.pacer, 3);
-  os << ", \"recorder\": "; write_json_num(os, summary.phase_max_ms.recorder, 3);
+  os << "  \"phase_max_ms\": {";
+  append_kv_num(os, "sdl", summary.phase_max_ms.sdl, true);
+  append_kv_num(os, "input", summary.phase_max_ms.input);
+  append_kv_num(os, "sim", summary.phase_max_ms.sim);
+  append_kv_num(os, "world_sync", summary.phase_max_ms.world_sync);
+  append_kv_num(os, "audio", summary.phase_max_ms.audio);
+  append_kv_num(os, "hud", summary.phase_max_ms.hud);
+  append_kv_num(os, "draw_record", summary.phase_max_ms.draw_record);
+  append_kv_num(os, "fence_wait", summary.phase_max_ms.fence_wait);
+  append_kv_num(os, "acquire", summary.phase_max_ms.acquire);
+  append_kv_num(os, "queue_lock", summary.phase_max_ms.queue_lock);
+  append_kv_num(os, "submit", summary.phase_max_ms.submit);
+  append_kv_num(os, "present", summary.phase_max_ms.present);
+  append_kv_num(os, "pacer", summary.phase_max_ms.pacer);
+  append_kv_num(os, "recorder", summary.phase_max_ms.recorder);
   os << "},\n";
-  os << "  \"top_hitches\": [";
-  if (!summary.top_hitches.empty()) os << "\n";
-  for (size_t i = 0; i < summary.top_hitches.size(); ++i) {
-    const auto& h = summary.top_hitches[i];
-    os << "    {\"t\": "; write_json_num(os, h.t, 3);
-    os << ", \"frame_ms\": "; write_json_num(os, h.frame_ms, 3);
-    os << ", \"cpu_ms\": "; write_json_num(os, h.cpu_ms, 3);
-    os << ", \"gpu_ms\": "; write_json_num(os, h.gpu_ms, 3);
-    os << ", \"culprit\": \"" << json_escape(h.culprit) << "\"";
-    os << ", \"sdl_ms\": "; write_json_num(os, h.sdl_ms, 3);
-    os << ", \"sim_ms\": "; write_json_num(os, h.sim_ms, 3);
-    os << ", \"world_sync_ms\": "; write_json_num(os, h.world_sync_ms, 3);
-    os << ", \"hud_ms\": "; write_json_num(os, h.hud_ms, 3);
-    os << ", \"draw_record_ms\": "; write_json_num(os, h.draw_record_ms, 3);
-    os << ", \"fence_wait_ms\": "; write_json_num(os, h.fence_wait_ms, 3);
-    os << ", \"acquire_ms\": "; write_json_num(os, h.acquire_ms, 3);
-    os << ", \"queue_lock_ms\": "; write_json_num(os, h.queue_lock_ms, 3);
-    os << ", \"submit_ms\": "; write_json_num(os, h.submit_ms, 3);
-    os << ", \"present_ms\": "; write_json_num(os, h.present_ms, 3);
-    os << ", \"pacer_ms\": "; write_json_num(os, h.pacer_ms, 3);
-    os << ", \"recorder_ms\": "; write_json_num(os, h.recorder_ms, 3);
-    os << ", \"substeps\": " << h.substeps;
-    os << ", \"world_swapped\": " << (h.world_swapped ? "true" : "false");
-    os << ", \"minimap_updated\": " << (h.minimap_updated ? "true" : "false");
-    os << ", \"acquire_timeout\": " << (h.acquire_timeout ? "true" : "false");
-    os << ", \"x\": "; write_json_num(os, h.x, 2);
-    os << ", \"y\": "; write_json_num(os, h.y, 2);
-    os << ", \"z\": "; write_json_num(os, h.z, 2);
-    os << ", \"speed_kmh\": "; write_json_num(os, h.speed_kmh, 1);
-    os << ", \"car\": \"" << json_escape(h.car) << "\"";
-    os << ", \"chunks_loaded\": " << h.chunks_loaded;
-    os << ", \"draws\": " << h.draws;
-    os << ", \"culled\": " << h.culled;
-    os << ", \"triangles\": " << h.triangles;
-    os << ", \"shadow_draws\": " << h.shadow_draws;
-    os << ", \"upload_queue\": " << h.upload_queue;
-    os << ", \"vram_mb\": " << h.vram_mb;
-    os << ", \"streaming\": " << (h.streaming ? "true" : "false");
-    os << ", \"screen\": \"" << json_escape(h.screen) << "\"";
-    os << ", \"paused\": " << (h.paused ? "true" : "false");
-    os << ", \"in_race\": " << (h.in_race ? "true" : "false");
-    os << "}" << (i + 1 < summary.top_hitches.size() ? ",\n" : "\n");
-  }
-  os << (summary.top_hitches.empty() ? "],\n" : "  ],\n");
+  append_top_hitches_json(os, summary.top_hitches);
   os << "  \"ground_anomaly_count\": " << summary.ground_anomaly_count << ",\n";
   os << "  \"non_finite_count\": " << summary.non_finite_count << ",\n";
   os << "  \"audio_glitch_count\": " << summary.audio_glitch_count << ",\n";
@@ -614,18 +619,11 @@ void PlaytestRecorder::record_hitch(const PlaytestFrameSample& s) {
   e.streaming = s.streaming;
   e.screen = s.screen;
   auto fin0 = [](double v) { return (std::isfinite(v) && v > 0.0) ? v : 0.0; };
-  e.sdl_ms = fin0(s.sdl_ms);
-  e.sim_ms = fin0(s.sim_ms);
-  e.world_sync_ms = fin0(s.world_sync_ms);
-  e.hud_ms = fin0(s.hud_ms);
-  e.draw_record_ms = fin0(s.draw_record_ms);
-  e.fence_wait_ms = fin0(s.fence_wait_ms);
-  e.acquire_ms = fin0(s.acquire_ms);
-  e.queue_lock_ms = fin0(s.queue_lock_ms);
-  e.submit_ms = fin0(s.submit_ms);
-  e.present_ms = fin0(s.present_ms);
-  e.pacer_ms = fin0(s.pacer_ms);
-  e.recorder_ms = fin0(s.recorder_ms);
+  e.sdl_ms = fin0(s.sdl_ms), e.input_ms = fin0(s.input_ms), e.sim_ms = fin0(s.sim_ms);
+  e.world_sync_ms = fin0(s.world_sync_ms), e.audio_ms = fin0(s.audio_ms), e.hud_ms = fin0(s.hud_ms);
+  e.draw_record_ms = fin0(s.draw_record_ms), e.fence_wait_ms = fin0(s.fence_wait_ms), e.acquire_ms = fin0(s.acquire_ms);
+  e.queue_lock_ms = fin0(s.queue_lock_ms), e.submit_ms = fin0(s.submit_ms), e.present_ms = fin0(s.present_ms);
+  e.pacer_ms = fin0(s.pacer_ms), e.recorder_ms = fin0(s.recorder_ms);
   e.substeps = s.substeps;
   e.world_swapped = s.world_swapped;
   e.minimap_updated = s.minimap_updated;
@@ -665,8 +663,10 @@ void PlaytestRecorder::record_frame(const PlaytestFrameSample& sample) {
     if (std::isfinite(v) && v > dst) dst = v;
   };
   bump_max(phase_max_ms_.sdl, sample.sdl_ms);
+  bump_max(phase_max_ms_.input, sample.input_ms);
   bump_max(phase_max_ms_.sim, sample.sim_ms);
   bump_max(phase_max_ms_.world_sync, sample.world_sync_ms);
+  bump_max(phase_max_ms_.audio, sample.audio_ms);
   bump_max(phase_max_ms_.hud, sample.hud_ms);
   bump_max(phase_max_ms_.draw_record, sample.draw_record_ms);
   bump_max(phase_max_ms_.fence_wait, sample.fence_wait_ms);

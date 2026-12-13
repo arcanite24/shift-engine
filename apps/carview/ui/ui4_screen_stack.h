@@ -64,16 +64,19 @@ class Ui4ScreenStack {
 // Lightweight real-work-driven loading transition tracker (minimum display floor + work_ready).
 struct Ui4WorkTransition {
   static constexpr double kDefaultMinDisplaySec = 1.0;
+  static constexpr uint32_t kMinFirstPaintFrames = 2u;
 
   bool active = false;
   bool work_executed = false;
   bool work_ready = false;
+  uint32_t frames_presented = 0u;
   double elapsed_s = 0.0;
   double min_display_s = kDefaultMinDisplaySec;
 
   void begin(double min_floor_s = kDefaultMinDisplaySec);
   void reset();
   void mark_work_done();
+  bool ready_for_work() const { return active && !work_executed && frames_presented >= kMinFirstPaintFrames; }
   bool step(double dt_s);
 };
 

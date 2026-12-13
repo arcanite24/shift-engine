@@ -583,29 +583,49 @@ void test_phase_timings_and_culprit_classification() {
   h2.acquire_timeout = true;
   rec.record_frame(h2);
 
+  auto h3 = make_base_sample(0.06, 28.5);
+  h3.audio_ms = 24.2;
+  rec.record_frame(h3);
+
+  auto h4 = make_base_sample(0.08, 22.0);
+  h4.input_ms = 18.4;
+  rec.record_frame(h4);
+
   CHECK(rec.finish());
   const PlaytestSummary& sum = rec.last_summary();
   CHECK(near(sum.hitch_threshold_ms, 12.5, 1e-3));
-  CHECK(sum.hitch_count == 2);
+  CHECK(sum.hitch_count == 4);
   CHECK(sum.hitches_by_culprit.at("submit") == 1);
   CHECK(sum.hitches_by_culprit.at("acquire_timeout") == 1);
+  CHECK(sum.hitches_by_culprit.at("audio") == 1);
+  CHECK(sum.hitches_by_culprit.at("input") == 1);
   CHECK(near(sum.phase_max_ms.submit, 11.8, 1e-3));
   CHECK(near(sum.phase_max_ms.acquire, 33.1, 1e-3));
-  CHECK(sum.top_hitches.size() == 2);
+  CHECK(near(sum.phase_max_ms.audio, 24.2, 1e-3));
+  CHECK(near(sum.phase_max_ms.input, 18.4, 1e-3));
+  CHECK(sum.top_hitches.size() == 4);
   CHECK(sum.top_hitches[0].culprit == "acquire_timeout");
-  CHECK(sum.top_hitches[1].culprit == "submit");
+  CHECK(sum.top_hitches[1].culprit == "audio");
+  CHECK(sum.top_hitches[2].culprit == "input");
+  CHECK(sum.top_hitches[3].culprit == "submit");
 
   const std::string summary_json = read_all_text(dir / "summary.json");
   CHECK(summary_json.find("\"hitch_threshold_ms\": 12.5") != std::string::npos);
   CHECK(summary_json.find("\"hitches_by_culprit\"") != std::string::npos);
   CHECK(summary_json.find("\"phase_max_ms\"") != std::string::npos);
   CHECK(summary_json.find("\"culprit\": \"submit\"") != std::string::npos);
+  CHECK(summary_json.find("\"culprit\": \"audio\"") != std::string::npos);
+  CHECK(summary_json.find("\"culprit\": \"input\"") != std::string::npos);
 
   const auto lines = read_lines(dir / "telemetry.jsonl");
-  CHECK(lines.size() == 3);
+  CHECK(lines.size() == 5);
   CHECK(lines[1].find("\"submit_ms\":11.800") != std::string::npos);
   CHECK(lines[1].find("\"culprit\":\"submit\"") != std::string::npos);
   CHECK(lines[2].find("\"acquire_timeout\":true") != std::string::npos);
+  CHECK(lines[3].find("\"audio_ms\":24.200") != std::string::npos);
+  CHECK(lines[3].find("\"culprit\":\"audio\"") != std::string::npos);
+  CHECK(lines[4].find("\"input_ms\":18.400") != std::string::npos);
+  CHECK(lines[4].find("\"culprit\":\"input\"") != std::string::npos);
 
   std::error_code ec;
   std::filesystem::remove_all(dir, ec);

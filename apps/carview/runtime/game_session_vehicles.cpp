@@ -429,7 +429,8 @@ bool GameSession::hot_swap_player_car(std::string_view media_name, bool apply_sh
   const bool swapped = caps.uses_third_party_procedural
                            ? sys.gpu_host.upload_procedural_car(target_media, swap_paint, new_stats, new_idx, swap_err)
                            : sys.gpu_host.load_and_upload_car(vfs, *catalog, target_media, default_car, mat_profile,
-                                                              new_stats, new_idx, swap_err);
+                                                              new_stats, new_idx, swap_err, /*prefer_slod=*/false,
+                                                              /*for_player=*/true);
   if (!swapped) return false;
   car_stats = new_stats;
   active_car_label = resolve_car_label(car_stats.media_name);

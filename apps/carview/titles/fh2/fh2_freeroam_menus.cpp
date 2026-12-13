@@ -645,7 +645,7 @@ bool Fh2SessionDirector::step_and_render_freeroam_ui(GameSession& s, float dt_se
     return true;
   }
   if (fu.ft_transition.active) {
-    if (!fu.ft_transition.work_executed) {
+    if (fu.ft_transition.ready_for_work()) {
       if (!fast_travel_to_world_pos(s, fu.ft_confirm_wx, fu.ft_confirm_wz, fu.ft_confirm_label, fu.ft_confirm_is_hub)) {
         fu.ft_transition = {};
         fu.ft_loading_timer_s = 0.0;

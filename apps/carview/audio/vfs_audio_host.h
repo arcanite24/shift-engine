@@ -64,6 +64,8 @@ class RadioPlaybackClock {
 
 // The mixer test target links shift_audio without SDL or the VFS.
 #ifndef SHIFT_VFS_AUDIO_PLAYBACK_ONLY
+class AsyncRadioDecoder;
+
 class VfsAudioHost {
  public:
   static constexpr int kSampleRate = 48000;
@@ -73,7 +75,7 @@ class VfsAudioHost {
   using PcmTapFn = void (*)(void* ctx, const float* stereo, size_t frames);
   using RadioPcmObserverFn = std::function<void(std::shared_ptr<const std::vector<float>>, int)>;
 
-  VfsAudioHost() = default;
+  VfsAudioHost();
   ~VfsAudioHost();
 
   VfsAudioHost(const VfsAudioHost&) = delete;
@@ -156,6 +158,7 @@ class VfsAudioHost {
   void discover_radio_bank_tracks(const shift::vfs::VirtualFileSystem& vfs);
   void activate_track(size_t index);
   void play_station_from(size_t first, bool reverse = false);
+  void drain_async_radio_decode();
   bool publish_radio_pcm(const DiscoveredTrack* track, std::string_view station);
   void ensure_track_decoded(DiscoveredTrack& track);
   bool ensure_radio_fsb_headers_loaded(std::string_view fsb_vpath);
@@ -206,6 +209,8 @@ class VfsAudioHost {
   void* pcm_tap_ctx_ = nullptr;
   RadioPcmObserverFn radio_pcm_observer_;
   std::function<void(uint32_t)> radio_vo_observer_;
+  std::unique_ptr<AsyncRadioDecoder> radio_decoder_;
+  bool async_radio_reverse_ = false;
 };
 #endif
 

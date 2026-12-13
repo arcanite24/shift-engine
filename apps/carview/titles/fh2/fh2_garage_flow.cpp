@@ -626,7 +626,7 @@ bool Fh2SessionDirector::step_and_render_garage_flow(GameSession& s, float dt_se
     (void)fh2ui::draw_fh2_loading_scene(ctx, &s.sys.ui4_host, fw, fh, out_ui);
   };
   if (gf.phase == Fh2GaragePhase::kSwapLoading) {
-    if (!gf.load_tx.work_executed) {
+    if (gf.load_tx.ready_for_work()) {
       if (fh2_session_ && fh2ui::swap_owned_car(s, gf.pending_swap_media, *fh2_session_, retail_mirror_)) {
         sync_shell_and_map_state(s);
         gf.has_swapped_car = true;
@@ -641,7 +641,7 @@ bool Fh2SessionDirector::step_and_render_garage_flow(GameSession& s, float dt_se
     return true;
   }
   if (gf.phase == Fh2GaragePhase::kWorkshopLoading) {
-    if (!gf.load_tx.work_executed) {
+    if (gf.load_tx.ready_for_work()) {
       if (!enter_garage_workshop_bay(s, gf.entered_workshop_paint))
         gf.workshop_target_phase = Fh2GaragePhase::kGarageMenu;
       gf.load_tx.mark_work_done();
@@ -660,7 +660,7 @@ bool Fh2SessionDirector::step_and_render_garage_flow(GameSession& s, float dt_se
     return true;
   }
   if (gf.phase == Fh2GaragePhase::kLeavingLoading) {
-    if (!gf.load_tx.work_executed) {
+    if (gf.load_tx.ready_for_work()) {
       exit_garage_workshop_bay(s);
       if (!gf.in_workshop_bay) queue_async_save(s);
       gf.load_tx.mark_work_done();

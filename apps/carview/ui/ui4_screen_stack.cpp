@@ -101,6 +101,7 @@ void Ui4WorkTransition::begin(double min_floor_s) {
   active = true;
   work_executed = false;
   work_ready = false;
+  frames_presented = 0u;
   elapsed_s = 0.0;
   min_display_s = std::max(0.0, min_floor_s);
 }
@@ -109,6 +110,7 @@ void Ui4WorkTransition::reset() {
   active = false;
   work_executed = false;
   work_ready = false;
+  frames_presented = 0u;
   elapsed_s = 0.0;
 }
 
@@ -119,6 +121,7 @@ void Ui4WorkTransition::mark_work_done() {
 
 bool Ui4WorkTransition::step(double dt_s) {
   if (!active) return false;
+  ++frames_presented;
   elapsed_s += std::max(0.0, dt_s);
   if (work_ready && elapsed_s >= min_display_s) {
     active = false;

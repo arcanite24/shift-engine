@@ -21,8 +21,10 @@ struct PlaytestFrameTimings {
   double elapsed_s = 0.0;
   double work_ms = 0.0;
   double paced_frame_ms = 0.0;
+  double input_ms = 0.0;
   double sim_ms = 0.0;
   double stream_ms = 0.0;
+  double audio_ms = 0.0;
   double hud_ms = 0.0;
   bool sim_paused = false;
   bool world_swapped = false;

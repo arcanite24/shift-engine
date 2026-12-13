@@ -67,10 +67,13 @@ class SceneHost {
   void invalidate_async_world_live_keys();
   bool is_async_world_streaming() const;
   void shutdown_async_world_stream();
+  void prefetch_car_bakes_async(const shift::vfs::VirtualFileSystem& vfs, const shift::catalog::IRacingCatalog& catalog,
+                                std::span<const std::string> media_names, std::string_view default_car);
+  void stop_car_bake_prefetch();
   bool load_and_upload_car(const shift::vfs::VirtualFileSystem& vfs, const shift::catalog::IRacingCatalog& catalog,
                            std::string_view requested_car, std::string_view default_car,
                            const world::MaterialProfile& mat, LoadedCarStats& out_stats, size_t& out_asset_index,
-                           std::string& error, bool prefer_slod = false);
+                           std::string& error, bool prefer_slod = false, bool for_player = false);
   bool upload_procedural_car(std::string_view media_name, const std::array<float, 3>& paint_rgb,
                              LoadedCarStats& out_stats, size_t& out_asset_idx, std::string& error);
 
@@ -162,6 +165,7 @@ class SceneHost {
     cars::bake::Bake shared;
     LoadedCarStats stats{};
     float body_lift_y = 0.0f;
+    bool is_slod = false;
     bool has_custom_livery = false;
     std::vector<uint8_t> custom_livery_rgba;
     uint32_t custom_livery_w = 0;
@@ -173,7 +177,8 @@ class SceneHost {
 
   bool register_car_bakes(cars::bake::Bake car, cars::bake::Bake wheel, cars::bake::Bake tyre,
                           cars::bake::Bake tyre_textures, cars::bake::Bake shared, LoadedCarStats stats,
-                          float body_lift_y, size_t& out_asset_index, std::string& error);
+                          float body_lift_y, bool is_slod, bool for_player, size_t& out_asset_index,
+                          std::string& error);
   bool ensure_primary_car_active(size_t asset_index);
   Showroom* ensure_guest_car(size_t asset_index, size_t clone_index = 0u);
   void update_guest_instances(const double m_inv_d[16], const std::array<float, 3>& eye,
@@ -206,6 +211,7 @@ class SceneHost {
   uint64_t last_streamed_glow_gen_ = 0u;
   struct AsyncWorldState;
   std::shared_ptr<AsyncWorldState> async_world_;
+  void (*stop_car_prefetch_fn_)(SceneHost*) = nullptr;
   bool mirror_enabled_ = false;
 };
 

@@ -417,9 +417,15 @@ void Fh2SessionDirector::apply_boot_flow_actions(GameSession& s, const shift::ga
     if (!s.cfg->no_save) (void)fh2_session_->save(nullptr);
   }
   if (flow_act.stage_changed) flow_stage_driven_m_ = 0.0;
-  if (flow_act.stage_changed && flow_act.new_stage == shift::games::fh2::Fh2FlowStage::kStarterCarPicker) {
-    teleport_to_festival_point(s, shift::games::fh2::Fh2FlowController::kFestivalAutoshowStage, 0.35,
-                               /*is_autoshow_stage=*/true);
+  using Stage = shift::games::fh2::Fh2FlowStage;
+  if (flow_act.stage_changed && s.catalog &&
+      (flow_act.new_stage == Stage::kFestivalArrive || flow_act.new_stage == Stage::kStarterCarPicker)) {
+    std::vector<std::string> starters;
+    for (const auto& o : boot_flow_.controller().starter_options()) starters.push_back(o.media_name);
+    s.sys.gpu_host.prefetch_car_bakes_async(s.vfs, *s.catalog, starters, s.default_car);
+  }
+  if (flow_act.stage_changed && flow_act.new_stage == Stage::kStarterCarPicker) {
+    teleport_to_festival_point(s, shift::games::fh2::Fh2FlowController::kFestivalAutoshowStage, 0.35, true);
     last_starter_preview_paint_idx_ = -1;
   }
   if (flow_act.request_starter_commit) {
@@ -642,7 +648,7 @@ bool Fh2SessionDirector::step_and_render_race_flow(GameSession& s, float dt_sec,
                                                    rf.event_subtitle, rf.division_name, rf.pending_car_label,
                                                    rf.divisions_done, rf.divisions_total, fw, fh, out_ui);
   } else if (rf.phase == Fh2RaceFlowPhase::kSavingLoading) {
-    if (!rf.grid_prepared) {
+    if (!rf.grid_prepared && rf.grid_load_tx.ready_for_work()) {
       if (!apply_event_entry_car(s)) {
         rf.pending_car_id = 0;
         rf.pending_car_label = "Car unavailable";

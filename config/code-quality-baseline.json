@@ -285,7 +285,6 @@
     },
     "apps/carview/playtest_recorder.cpp": {
       "max_loc": 983,
-      "max_func_loc": 132,
       "duplicate_helpers": 1
     },
     "apps/carview/race_screens.cpp": {

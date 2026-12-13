@@ -5,6 +5,8 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <mutex>
+#include <unordered_map>
 #include <unordered_set>
 
 #include "audio/xma_decode.h"
@@ -271,32 +273,70 @@ std::shared_ptr<audio::EngineSampleBank> decode_candidate_bank(const shift::vfs:
   return bank;
 }
 
+std::mutex& engine_bank_cache_mutex() {
+  static std::mutex mu;
+  return mu;
+}
+
+using EngineBankCacheMap = std::unordered_map<std::string, std::shared_ptr<audio::EngineSampleBank>>;
+
+std::unordered_map<const VfsAudioHost*, EngineBankCacheMap>& engine_bank_cache() {
+  static std::unordered_map<const VfsAudioHost*, EngineBankCacheMap> map;
+  return map;
+}
+
 }  // namespace
+
+void clear_vfs_engine_bank_cache(const VfsAudioHost* host) {
+  std::lock_guard<std::mutex> lk(engine_bank_cache_mutex());
+  engine_bank_cache().erase(host);
+}
 
 bool VfsAudioHost::load_car_engine_bank(std::string_view car_media_name, double redline_rpm, int cylinder_count,
                                         char aspiration_code, bool is_rotary) {
   if (!vfs_) return false;
   const double clamped_redline = std::isfinite(redline_rpm) ? std::clamp(redline_rpm, 3000.0, 16000.0) : 7500.0;
+  const int redline_bucket = int(std::lround(clamped_redline / 100.0)) * 100;
   const auto candidates =
       collect_engine_bank_candidates(*vfs_, car_media_name, cylinder_count, aspiration_code, is_rotary);
   const size_t limit = std::min<size_t>(candidates.size(), 24u);
   for (size_t ci = 0; ci < limit; ++ci) {
-    auto bank = decode_candidate_bank(*vfs_, candidates[ci], clamped_redline);
-    if (!bank) continue;
+    const std::string cache_key = lower_ascii(candidates[ci].vfs_path) + "|" + lower_ascii(candidates[ci].zip_member) +
+                                  "@" + std::to_string(redline_bucket);
+    std::shared_ptr<audio::EngineSampleBank> bank;
+    {
+      std::lock_guard<std::mutex> lk(engine_bank_cache_mutex());
+      const auto hit = engine_bank_cache().find(this);
+      if (hit != engine_bank_cache().end()) {
+        const auto bit = hit->second.find(cache_key);
+        if (bit != hit->second.end()) bank = bit->second;
+      }
+    }
+    const bool cache_hit = (bank != nullptr);
+    if (!bank) {
+      bank = decode_candidate_bank(*vfs_, candidates[ci], clamped_redline);
+      if (!bank) continue;
+      std::lock_guard<std::mutex> lk(engine_bank_cache_mutex());
+      auto& host_map = engine_bank_cache()[this];
+      if (host_map.size() >= 12u) host_map.clear();
+      host_map[cache_key] = bank;
+    }
     prev_gear_ = 0;
     prev_collision_ = 0.0;
     loaded_engine_loops_ = bank->on_load_loops.size() + bank->off_load_loops.size();
     engine_bank_ = bank;
     mixer_.set_engine_sample_bank(bank);
-    const std::string sig_tag =
-        format_engine_signature_tag(cylinder_count, aspiration_code, is_rotary, candidates[ci].label);
-    std::fprintf(stderr,
-                 "carview(audio): loaded engine bank '%s' (%s) [sig=%s score=%d] -- %zu XMA2 loops (on=%zu off=%zu, "
-                 "shift=%d turbo=%d tyre=%d)\n",
-                 bank->bank_name.c_str(), candidates[ci].label.c_str(), sig_tag.c_str(), candidates[ci].score,
-                 loaded_engine_loops_, bank->on_load_loops.size(), bank->off_load_loops.size(),
-                 bank->gearshift_pcm.empty() ? 0 : 1, bank->turbo_blowoff_pcm.empty() ? 0 : 1,
-                 bank->tyre_screech_pcm.empty() ? 0 : 1);
+    if (!cache_hit) {
+      const std::string sig_tag =
+          format_engine_signature_tag(cylinder_count, aspiration_code, is_rotary, candidates[ci].label);
+      std::fprintf(stderr,
+                   "carview(audio): loaded engine bank '%s' (%s) [sig=%s score=%d] -- %zu XMA2 loops (on=%zu off=%zu, "
+                   "shift=%d turbo=%d tyre=%d)\n",
+                   bank->bank_name.c_str(), candidates[ci].label.c_str(), sig_tag.c_str(), candidates[ci].score,
+                   loaded_engine_loops_, bank->on_load_loops.size(), bank->off_load_loops.size(),
+                   bank->gearshift_pcm.empty() ? 0 : 1, bank->turbo_blowoff_pcm.empty() ? 0 : 1,
+                   bank->tyre_screech_pcm.empty() ? 0 : 1);
+    }
     return true;
   }
   loaded_engine_loops_ = 0;

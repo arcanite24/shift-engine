@@ -380,6 +380,7 @@ set(carview_sources
   titles/shared/vfs_carbin_procedural.cpp
   titles/shared/vfs_scene_assets.cpp
   audio/vfs_audio_host.cpp
+  audio/async_radio_decoder.cpp
   audio/vfs_engine_bank_loader.cpp
   radio_stream_decoder.cpp
   titles/fh2/fh2_audio_adapter.cpp

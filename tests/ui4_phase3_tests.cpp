@@ -122,9 +122,13 @@ void test_screen_stack_and_work_transition() {
 
   carview::Ui4WorkTransition tx;
   tx.begin(1.0);
+  check(!tx.ready_for_work(), "work transition defers heavy work until first-paint frames present");
   check(!tx.step(0.6), "work transition waits for work_ready and min_display_s");
+  check(!tx.ready_for_work(), "work transition waits for second presented frame before running work");
   check(!tx.step(0.6), "work transition waits when work_ready is still false");
+  check(tx.ready_for_work(), "work transition becomes ready_for_work after kMinFirstPaintFrames");
   tx.mark_work_done();
+  check(!tx.ready_for_work(), "work transition is no longer ready_for_work once work is marked done");
   check(tx.step(0.01), "work transition completes once work_ready && elapsed >= min_display_s");
   check(!tx.active, "work transition deactivates on completion");
 }

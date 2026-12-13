@@ -230,8 +230,10 @@ void PlaytestSessionHost::record_frame_and_capture(GameSession& s, const Playtes
   pending_sample_.frame_ms = t.paced_frame_ms;
   pending_sample_.cpu_ms = std::max(0.0, t.work_ms - std::max(0.0, s.sys.renderer.last_submit_wait_ms()));
   pending_sample_.gpu_ms = s.sys.renderer.gpu_frame_ms();
+  pending_sample_.input_ms = t.input_ms;
   pending_sample_.sim_ms = t.sim_ms;
   pending_sample_.world_sync_ms = t.stream_ms;
+  pending_sample_.audio_ms = t.audio_ms;
   pending_sample_.hud_ms = t.hud_ms;
   pending_sample_.draw_record_ms = rt.draw_record_ms;
   pending_sample_.fence_wait_ms = rt.fence_wait_ms;
