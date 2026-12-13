@@ -1,8 +1,11 @@
 #include "world/collision_residency.h"
 
+#include <string_view>
 #include <unordered_set>
 #include <vector>
 
+#include "fh1data/worker_pool.h"
+#include "shift/vfs/range_read_probe.h"
 #include "world/open_world_async_streamer.h"
 #include "world/streaming_policy.h"
 #include "world/world_backend.h"
@@ -71,6 +74,32 @@ void prefetch_gather_rmbs(const OpenWorldStreamCache& cache, const shift::vfs::S
     add_mid(gather.placed_items[i].mid);
   }
   cache.prefetch_rmbs_parallel(bin_zip, paths, zip_tex_map, fallback_fn);
+}
+
+void OpenWorldStreamCache::prefetch_rmbs_parallel(const shift::vfs::StreamingZipArchive& bin_zip,
+                                                  std::span<const std::string* const> member_paths,
+                                                  const std::unordered_map<uint32_t, std::string>& zip_tex_map,
+                                                  const MaterialFallbackFn& fallback_fn) const {
+  if (member_paths.empty()) return;
+  std::vector<const std::string*> missing;
+  std::vector<std::string_view> names;
+  missing.reserve(member_paths.size());
+  names.reserve(member_paths.size());
+  for (const std::string* p : member_paths) {
+    if (p && !is_rmb_cached(*p)) {
+      missing.push_back(p);
+      names.emplace_back(*p);
+    }
+  }
+  if (missing.empty()) return;
+  std::vector<std::vector<uint8_t>> raw_buffers;
+  std::vector<uint8_t> ok_flags;
+  (void)bin_zip.read_members_batched(names, raw_buffers, ok_flags, /*max_window_bytes=*/2u << 20,
+                                     /*max_read_amplification=*/2.0);
+  fh1::parallel_for(missing.size(), [this, &missing, &raw_buffers, &ok_flags, &zip_tex_map, &fallback_fn](size_t i) {
+    ingest_rmb_bytes(*missing[i], ok_flags[i] ? std::move(raw_buffers[i]) : std::vector<uint8_t>{}, zip_tex_map,
+                     fallback_fn);
+  });
 }
 
 }  // namespace world

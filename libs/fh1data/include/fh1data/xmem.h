@@ -31,7 +31,9 @@ bool xmem_unframe(std::span<const uint8_t> compressed, size_t uncompressed_size,
 bool lzx_decode(std::span<const uint8_t> lzx, std::span<uint8_t> output, int window_bits);
 
 // Unframes and decodes an XMem member. When `expected_crc` is given, a
-// window size is accepted only if the output matches it.
+// window size is accepted only if the output matches it; therefore any
+// non-nullopt return with `expected_crc` set is guaranteed to have passed
+// CRC-32 validation (callers need not compute a redundant outer crc32 pass).
 std::optional<std::vector<uint8_t>> xmem_decompress(std::span<const uint8_t> compressed,
                                                     size_t uncompressed_size,
                                                     std::optional<uint32_t> expected_crc = {},

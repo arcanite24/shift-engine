@@ -173,7 +173,11 @@ struct OpenWorldStreamCache {
                                                        const std::unordered_map<uint32_t, std::string>& zip_tex_map,
                                                        const MaterialFallbackFn& fallback_fn) const;
 
-  // Warms uncached .rmb.bin members in parallel across background workers.
+  // Warms uncached .rmb.bin members via offset-sorted coalesced I/O + parallel parse.
+  bool is_rmb_cached(const std::string& member_path) const;
+  void ingest_rmb_bytes(const std::string& member_path, std::vector<uint8_t> raw,
+                        const std::unordered_map<uint32_t, std::string>& zip_tex_map,
+                        const MaterialFallbackFn& fallback_fn) const;
   void prefetch_rmbs_parallel(const shift::vfs::StreamingZipArchive& bin_zip,
                               std::span<const std::string* const> member_paths,
                               const std::unordered_map<uint32_t, std::string>& zip_tex_map,

@@ -179,10 +179,10 @@ bool Archive::read_range(uint64_t offset, size_t size, std::vector<uint8_t>& out
   }
 #else
   if (win_handle_) {
-    // Lock-free parallel positioned read via FILE_FLAG_OVERLAPPED + thread-local auto-reset event.
+    // Lock-free parallel positioned read via FILE_FLAG_OVERLAPPED + thread-local manual-reset event.
     struct ThreadEvent {
       HANDLE h = nullptr;
-      ThreadEvent() : h(CreateEventW(nullptr, FALSE, FALSE, nullptr)) {}
+      ThreadEvent() : h(CreateEventW(nullptr, TRUE, FALSE, nullptr)) {}
       ~ThreadEvent() {
         if (h) CloseHandle(h);
       }
@@ -192,6 +192,7 @@ bool Archive::read_range(uint64_t offset, size_t size, std::vector<uint8_t>& out
       size_t done = 0;
       HANDLE fh = static_cast<HANDLE>(win_handle_);
       while (done < size) {
+        ResetEvent(tl_ev.h);
         const uint64_t pos = offset + done;
         const DWORD chunk = static_cast<DWORD>(std::min<size_t>(size - done, 0x40000000u));
         OVERLAPPED ov{};

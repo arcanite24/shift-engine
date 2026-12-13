@@ -612,26 +612,25 @@ bool OpenWorldStreamCache::build_collision_tiles(const shift::vfs::StreamingZipA
   return out_ground && out_ground->triangle_count() != 0;
 }
 
-std::shared_ptr<const CachedRmbData> OpenWorldStreamCache::get_or_load_rmb(
-    const shift::vfs::StreamingZipArchive& bin_zip, const std::string& member_path,
-    const std::unordered_map<uint32_t, std::string>& zip_tex_map, const MaterialFallbackFn& fallback_fn) const {
+bool OpenWorldStreamCache::is_rmb_cached(const std::string& member_path) const {
   std::shared_ptr<const CachedRmbData> cached;
-  if (impl_->rmb_cache.try_get(member_path, cached)) {
-    impl_->rmb_hits.fetch_add(1u, std::memory_order_relaxed);
-    return (cached && cached->valid) ? cached : nullptr;
-  }
+  return impl_->rmb_cache.try_get(member_path, cached);
+}
+
+void OpenWorldStreamCache::ingest_rmb_bytes(const std::string& member_path, std::vector<uint8_t> raw,
+                                            const std::unordered_map<uint32_t, std::string>& zip_tex_map,
+                                            const MaterialFallbackFn& fallback_fn) const {
   impl_->rmb_misses.fetch_add(1u, std::memory_order_relaxed);
   auto entry = std::make_shared<CachedRmbData>();
-  if (bin_zip.read_member(member_path, entry->raw, nullptr) &&
-      fh1::parse_render_model(entry->raw, entry->model, nullptr)) {
+  entry->raw = std::move(raw);
+  if (!entry->raw.empty() && fh1::parse_render_model(entry->raw, entry->model, nullptr)) {
     if (entry->model.materials.empty() && entry->model.effects.empty() &&
         entry->model.geometry_end < entry->raw.size()) {
       if (!fh1::parse_render_materials(entry->raw, entry->model, nullptr) && fallback_fn) {
         (void)fallback_fn(entry->raw, entry->model, zip_tex_map);
       }
     }
-    entry->is_world_space = fh1::rmb_is_world_space(entry->model);
-    entry->valid = true;
+    entry->is_world_space = fh1::rmb_is_world_space(entry->model), entry->valid = true;
   } else {
     entry->raw.clear();
   }
@@ -640,21 +639,21 @@ std::shared_ptr<const CachedRmbData> OpenWorldStreamCache::get_or_load_rmb(
     approx_bytes += obj.vertices.capacity() + obj.submeshes.capacity() * sizeof(fh1::RmbSubmesh);
     for (const auto& sm : obj.submeshes) approx_bytes += sm.indices.capacity() * sizeof(uint16_t);
   }
-  impl_->rmb_cache.put(member_path, entry, approx_bytes);
-  return entry->valid ? entry : nullptr;
+  impl_->rmb_cache.put(member_path, std::move(entry), approx_bytes);
 }
 
-void OpenWorldStreamCache::prefetch_rmbs_parallel(const shift::vfs::StreamingZipArchive& bin_zip,
-                                                  std::span<const std::string* const> member_paths,
-                                                  const std::unordered_map<uint32_t, std::string>& zip_tex_map,
-                                                  const MaterialFallbackFn& fallback_fn) const {
-  if (member_paths.empty()) return;
-  auto* io_acc = shift::vfs::RangeReadProbe::current_accumulator();
-  fh1::parallel_for(member_paths.size(), [this, &bin_zip, member_paths, &zip_tex_map, &fallback_fn, io_acc](size_t i) {
-    if (!member_paths[i]) return;
-    shift::vfs::RangeReadProbe probe(io_acc);
-    (void)get_or_load_rmb(bin_zip, *member_paths[i], zip_tex_map, fallback_fn);
-  });
+std::shared_ptr<const CachedRmbData> OpenWorldStreamCache::get_or_load_rmb(
+    const shift::vfs::StreamingZipArchive& bin_zip, const std::string& member_path,
+    const std::unordered_map<uint32_t, std::string>& zip_tex_map, const MaterialFallbackFn& fallback_fn) const {
+  std::shared_ptr<const CachedRmbData> cached;
+  if (impl_->rmb_cache.try_get(member_path, cached)) {
+    impl_->rmb_hits.fetch_add(1u, std::memory_order_relaxed);
+    return (cached && cached->valid) ? cached : nullptr;
+  }
+  std::vector<uint8_t> raw;
+  (void)bin_zip.read_member(member_path, raw, nullptr);
+  ingest_rmb_bytes(member_path, std::move(raw), zip_tex_map, fallback_fn);
+  return impl_->rmb_cache.try_get(member_path, cached) && cached && cached->valid ? cached : nullptr;
 }
 
 void OpenWorldStreamCache::gather_hex_pvs_zones(const shift::vfs::StreamingZipArchive& bin_zip,

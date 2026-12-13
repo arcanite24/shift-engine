@@ -12,6 +12,8 @@
 #include "fh1data/archive.h"
 #include "fh1data/inflate.h"
 #include "fh1data/xmem.h"
+#include "shift/vfs/archive_extent_cache.h"
+#include "shift/vfs/positioned_reader.h"
 #include "shift/vfs/range_read_probe.h"
 
 namespace shift::vfs {
@@ -279,6 +281,7 @@ std::shared_ptr<DirectoryMount> DirectoryMount::open(const fs::path& root, std::
   }
   auto m = std::make_shared<DirectoryMount>();
   m->root_ = root;
+  m->handle_pool_ = std::make_shared<PositionedFilePool>(16u);
   for (auto it = fs::recursive_directory_iterator(root, fs::directory_options::skip_permission_denied, ec);
        !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
     std::error_code fec;
@@ -357,20 +360,14 @@ bool DirectoryMount::read_file_range(std::string_view normalized_rel, uint64_t o
     if (error) *error = "not found in directory mount: " + std::string(normalized_rel);
     return false;
   }
-  std::ifstream f(it->second, std::ios::binary | std::ios::ate);
-  if (!f) {
-    if (error) *error = "cannot open file: " + it->second.string();
-    return false;
-  }
-  const auto sz = static_cast<uint64_t>(f.tellg());
-  if (offset > sz || offset + length > sz) {
+  auto reader = handle_pool_ ? handle_pool_->get_or_open(it->second, error) : nullptr;
+  if (!reader) return false;
+  if (offset > reader->file_size() || length > reader->file_size() - offset) {
     if (error) *error = "range out of bounds";
     return false;
   }
   out.resize(length);
-  if (length == 0) return true;
-  f.seekg(static_cast<std::streamoff>(offset), std::ios::beg);
-  return static_cast<bool>(f.read(reinterpret_cast<char*>(out.data()), static_cast<std::streamsize>(length)));
+  return length == 0u || reader->read_at(offset, out.data(), length);
 }
 
 // ---- ZipArchiveMount ----
@@ -430,20 +427,13 @@ struct XisoMount::Impl {
   };
 
   fs::path iso_path;
-  mutable std::mutex io_mutex;
-  mutable std::ifstream stream;
+  PositionedFileReader reader;
   uint64_t file_size = 0;
   uint64_t partition_offset = 0;
   std::string format_label;
   std::unordered_map<std::string, FileSpan> files;
 
-  bool read_at(uint64_t offset, void* dst, size_t len) const {
-    if (offset > file_size || len > file_size - offset) return false;
-    std::lock_guard<std::mutex> lock(io_mutex);
-    stream.clear();
-    stream.seekg(static_cast<std::streamoff>(offset), std::ios::beg);
-    return bool(stream.read(static_cast<char*>(dst), static_cast<std::streamsize>(len)));
-  }
+  bool read_at(uint64_t offset, void* dst, size_t len) const { return reader.read_at(offset, dst, len); }
 
   void walk_dir(uint32_t sector, uint32_t size, const std::string& prefix, int depth) {
     if (sector == 0 || size == 0 || depth > 32 || size > 64u * 1024u * 1024u) return;
@@ -486,17 +476,12 @@ struct XisoMount::Impl {
 std::shared_ptr<XisoMount> XisoMount::open(const fs::path& iso_path, std::string* error) {
   auto impl = std::make_shared<Impl>();
   impl->iso_path = iso_path;
-  impl->stream.open(iso_path, std::ios::binary | std::ios::ate);
-  if (!impl->stream) {
-    if (error) *error = "cannot open XISO: " + iso_path.string();
-    return nullptr;
-  }
-  const std::streamoff sz = impl->stream.tellg();
-  if (sz <= 0) {
+  if (!impl->reader.open(iso_path, error)) return nullptr;
+  if (impl->reader.file_size() == 0u) {
     if (error) *error = "empty XISO: " + iso_path.string();
     return nullptr;
   }
-  impl->file_size = static_cast<uint64_t>(sz);
+  impl->file_size = impl->reader.file_size();
 
   struct Candidate {
     uint64_t offset;
@@ -771,6 +756,7 @@ bool read_zip_member_from_bytes(std::span<const uint8_t> zip_bytes, std::string_
         return false;
       }
       out = std::move(*dec);
+      return true;
     } else {
       if (error) *error = "unsupported zip compression method " + std::to_string(method);
       return false;
@@ -1202,7 +1188,9 @@ bool StreamingZipArchive::read_member(std::string_view member_name, std::vector<
   }
 
   std::vector<uint8_t> comp;
-  if (!vfs_->read_file_range(archive_vpath_, payload_off, static_cast<size_t>(e.compressed_size), comp, error)) {
+  ForegroundIoGuard fg;
+  if (!(extent_cache_ && extent_cache_->try_read_range(payload_off, static_cast<size_t>(e.compressed_size), comp)) &&
+      !vfs_->read_file_range(archive_vpath_, payload_off, static_cast<size_t>(e.compressed_size), comp, error)) {
     return false;
   }
   if (e.method == 0) {
@@ -1221,6 +1209,7 @@ bool StreamingZipArchive::read_member(std::string_view member_name, std::vector<
       return false;
     }
     out = std::move(*dec);
+    return true;
   } else {
     if (error) *error = "streaming zip unsupported method " + std::to_string(e.method);
     return false;
@@ -1247,8 +1236,7 @@ struct StfsMount::Impl {
 
   // Backing storage (exactly one active):
   fs::path host_path;
-  mutable std::mutex io_mutex;
-  mutable std::ifstream stream;
+  PositionedFileReader reader;
   std::shared_ptr<const std::vector<uint8_t>> buffer;
   std::shared_ptr<const IMountSource> parent;
   std::string parent_rel;
@@ -1284,10 +1272,7 @@ struct StfsMount::Impl {
       std::memcpy(dst, tmp.data(), len);
       return true;
     }
-    std::lock_guard<std::mutex> lock(io_mutex);
-    stream.clear();
-    stream.seekg(static_cast<std::streamoff>(offset), std::ios::beg);
-    if (!stream.read(static_cast<char*>(dst), static_cast<std::streamsize>(len))) {
+    if (!reader.read_at(offset, dst, len)) {
       if (error) *error = "STFS host file read failed: " + host_path.string();
       return false;
     }
@@ -1548,17 +1533,12 @@ std::shared_ptr<StfsMount> StfsMount::open(const fs::path& stfs_path, std::strin
   auto impl = std::make_shared<Impl>();
   impl->host_path = stfs_path;
   impl->label = "stfs:" + stfs_path.string();
-  impl->stream.open(stfs_path, std::ios::binary | std::ios::ate);
-  if (!impl->stream) {
-    if (error) *error = "cannot open STFS package: " + stfs_path.string();
-    return nullptr;
-  }
-  const std::streamoff sz = impl->stream.tellg();
-  if (sz <= 0) {
+  if (!impl->reader.open(stfs_path, error)) return nullptr;
+  if (impl->reader.file_size() == 0u) {
     if (error) *error = "empty STFS package: " + stfs_path.string();
     return nullptr;
   }
-  impl->container_size = static_cast<uint64_t>(sz);
+  impl->container_size = impl->reader.file_size();
   if (!impl->parse_and_index(error)) return nullptr;
 
   auto m = std::make_shared<StfsMount>();
@@ -1856,6 +1836,7 @@ bool NestedZipMount::read_file(std::string_view normalized_rel, std::vector<uint
       return false;
     }
     out = std::move(*dec);
+    return true;
   } else {
     if (error) *error = "nested zip unsupported method " + std::to_string(e.method);
     return false;

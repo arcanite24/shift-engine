@@ -19,6 +19,10 @@
 
 namespace shift::vfs {
 
+class ArchiveExtentCache;
+struct ExtentCacheStats;
+class PositionedFilePool;
+
 enum class MountLayer : uint8_t {
   kBaseDisc = 10,
   kInstallDisc2 = 20,
@@ -98,6 +102,7 @@ class DirectoryMount final : public IMountSource {
   std::filesystem::path root_;
   std::unordered_map<std::string, std::filesystem::path> files_;
   std::vector<std::string> sorted_keys_;
+  std::shared_ptr<PositionedFilePool> handle_pool_;
 };
 
 // Mounts a ForzaTech ZIP/LZX archive (methods 0, 8, 21) via fh1::Archive::open_shared.
@@ -316,6 +321,13 @@ class StreamingZipArchive {
     return it->second;
   }
   bool read_member(std::string_view member_name, std::vector<uint8_t>& out, std::string* error = nullptr) const;
+  size_t read_members_batched(std::span<const std::string_view> member_names,
+                              std::vector<std::vector<uint8_t>>& out_buffers, std::vector<uint8_t>& out_ok,
+                              size_t max_window_bytes = 2u << 20, double max_read_amplification = 2.0) const;
+  std::pair<uint64_t, uint64_t> resolved_selected_span() const;
+  bool start_extent_warming(size_t budget_bytes);
+  void stop_extent_warming();
+  ExtentCacheStats extent_cache_stats() const;
   std::vector<std::string> list_members() const;
   std::vector<std::string> list_members_with_suffix(std::string_view suffix) const;
   bool find_by_basename(std::string_view basename, std::string& out_member) const;
@@ -327,6 +339,7 @@ class StreamingZipArchive {
   std::unordered_map<std::string, Entry> entries_;
   std::vector<std::string> ordered_members_;
   std::unordered_map<std::string, std::string> basename_index_;
+  std::shared_ptr<ArchiveExtentCache> extent_cache_;
 };
 
 // Mounts an Xbox 360 Content Install Disc 2 directory, standalone STFS package, or

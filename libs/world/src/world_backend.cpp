@@ -2121,8 +2121,8 @@ bool parse_dds_3d_lut_rgba16(std::span<const uint8_t> dds_bytes, std::vector<uin
 
 OpenWorldBackend::OpenWorldBackend() : stream_cache_(std::make_unique<OpenWorldStreamCache>()) {}
 OpenWorldBackend::~OpenWorldBackend() {
-  world_batch_cache::erase(this);
-  collision_residency::erase(this);
+  if (bin_zip_) bin_zip_->stop_extent_warming();
+  world_batch_cache::erase(this), collision_residency::erase(this);
 }
 
 bool OpenWorldBackend::reload_collision_window(double focus_x, double focus_z, double radius_m,
@@ -2196,25 +2196,22 @@ bool OpenWorldBackend::open_from_vfs(const shift::vfs::VirtualFileSystem& vfs, c
       index_zip_textures(*szip, zip_tex_map_);
       rmb_members_ = szip->list_members_with_suffix(".rmb.bin");
       rmb_by_number_.reserve(rmb_members_.size());
-      for (const auto& m : rmb_members_) {
-        const uint32_t num = parse_rmb_model_number(m);
-        if (num > 0u) rmb_by_number_.emplace(num, m);
-      }
+      for (const auto& m : rmb_members_)
+        if (const uint32_t num = parse_rmb_model_number(m); num > 0u) rmb_by_number_.emplace(num, m);
+      const auto pol = detect_streaming_policy();
+      if (pol.allow_extent_warming && pol.extent_cache_budget_bytes > 0u && !manifest_.is_showroom)
+        (void)szip->start_extent_warming(pol.extent_cache_budget_bytes);
       bin_zip_ = std::move(szip);
     }
   }
-
-  // 3. Parse HEXY grid, FPVS object/texture table, PVSZLookup, FilenameMap, TrackSettings, and Crowd.
   std::vector<uint8_t> hex_bytes;
-  if (!manifest_.hex_vpath.empty() && vfs.read_file(manifest_.hex_vpath, hex_bytes, nullptr)) {
+  if (!manifest_.hex_vpath.empty() && vfs.read_file(manifest_.hex_vpath, hex_bytes, nullptr))
     (void)fh1data::HexGrid::parse(hex_bytes, hex_grid_, nullptr);
-  }
   std::vector<uint8_t> pvs_bytes;
   if (!manifest_.pvs_vpath.empty() && vfs.read_file(manifest_.pvs_vpath, pvs_bytes, nullptr)) {
     fpvs_version_ = read_fpvs_version(pvs_bytes);
-    if (!fh1::parse_object_table(pvs_bytes, pvs_table_, nullptr)) {
+    if (!fh1::parse_object_table(pvs_bytes, pvs_table_, nullptr))
       fallback_pvs_tex_ids_ = recover_fallback_pvs_textures(pvs_bytes, zip_tex_map_);
-    }
   }
   std::vector<uint8_t> lookup_bytes;
   if (!manifest_.pvsz_lookup_vpath.empty() && vfs.read_file(manifest_.pvsz_lookup_vpath, lookup_bytes, nullptr)) {
