@@ -10,20 +10,19 @@
 #include <unordered_set>
 
 #include "fh1data/bytes.h"
+#include "fh1data/worker_pool.h"
 #include "fh2_pgeo_billboards.h"
 #include "pgeo_anim_bridge.h"
+#include "shift/vfs/range_read_probe.h"
 #include "world/collision_trace.h"
+#include "world/streaming_policy.h"
 #include "world_backend_lod.h"
 #include "world_collision_filter.h"
 
 namespace world {
 namespace {
 
-constexpr size_t kMaxCachedRmbs = 2048u;
-constexpr size_t kMaxRmbCacheBytes = 256ull * 1024ull * 1024ull;
-constexpr size_t kMaxCachedPvsz = 256u;
-constexpr size_t kMaxCachedPgeo = 512u;
-constexpr size_t kMaxCachedFiz = 384u;
+constexpr double kPvsCoverageSafetyMarginM = 120.0;
 
 template <typename Key, typename ValuePtr>
 class BoundedLruCache {
@@ -294,7 +293,7 @@ void process_pvsz_modern_objects(const CachedPvszData& cz, uint8_t ring, bool al
                                    ? route_list_visible(cz.placement_routes_u16[oi], pl_rec.has_extra, active_route)
                                    : route_list_visible(pl_rec.routes, pl_rec.has_extra, active_route);
     if (!visible_route) continue;
-    if (!pvs_placement_visible_main(pvs_table, oid, pl_rec, focus_game, OpenWorldBackend::kStreamRecenterDistanceM)) {
+    if (!pvs_placement_visible_main(pvs_table, oid, pl_rec, focus_game, kPvsCoverageSafetyMarginM)) {
       pvs_work.pvs_rejected.insert(mid);
       continue;
     }
@@ -377,10 +376,12 @@ void collect_pgeo_tile_instances(const fh1::PgeoTile& tile, const ft360::PvsObje
 }  // namespace
 
 struct OpenWorldStreamCache::Impl {
-  BoundedLruCache<std::string, std::shared_ptr<const CachedRmbData>> rmb_cache{kMaxCachedRmbs, kMaxRmbCacheBytes};
-  BoundedLruCache<std::string, std::shared_ptr<const CachedPvszData>> pvsz_cache{kMaxCachedPvsz};
-  BoundedLruCache<std::string, std::shared_ptr<const CachedPgeoData>> pgeo_cache{kMaxCachedPgeo};
-  BoundedLruCache<uint32_t, std::shared_ptr<const ft360::FizTile>> fiz_cache{kMaxCachedFiz};
+  StreamingPolicy policy = detect_streaming_policy();
+  BoundedLruCache<std::string, std::shared_ptr<const CachedRmbData>> rmb_cache{policy.rmb_cache_entries,
+                                                                               policy.rmb_cache_bytes};
+  BoundedLruCache<std::string, std::shared_ptr<const CachedPvszData>> pvsz_cache{policy.pvsz_cache_entries};
+  BoundedLruCache<std::string, std::shared_ptr<const CachedPgeoData>> pgeo_cache{policy.pgeo_cache_entries};
+  BoundedLruCache<uint32_t, std::shared_ptr<const ft360::FizTile>> fiz_cache{policy.fiz_cache_entries};
 
   CollisionSurfaceTable surfaces;
   std::unordered_set<uint32_t> occupied_cells;
@@ -577,16 +578,27 @@ bool OpenWorldStreamCache::build_collision_tiles(const shift::vfs::StreamingZipA
                                                  std::shared_ptr<drive::MeshGround>& out_ground,
                                                  std::vector<WorldTriangle>* scenery, uint64_t trace_id) const {
   std::unordered_set<uint32_t> seen_tiles;
-  std::vector<FilteredFizTile> filtered_inputs;
-  filtered_inputs.reserve(std::min(records.size(), max_tiles));
+  std::vector<ft360::ColRecord> unique_recs;
+  unique_recs.reserve(std::min(records.size(), max_tiles));
   for (const auto& c : records) {
     if (!seen_tiles.insert(c.tile).second) continue;
-    auto ft = impl_->get_or_load_fiz(bin_zip, c.tile);
+    unique_recs.push_back(c);
+    if (unique_recs.size() >= max_tiles) break;
+  }
+  std::vector<std::shared_ptr<const ft360::FizTile>> loaded_fiz(unique_recs.size());
+  auto* io_acc = shift::vfs::RangeReadProbe::current_accumulator();
+  fh1::parallel_for(unique_recs.size(), [this, &bin_zip, &unique_recs, &loaded_fiz, io_acc](size_t i) {
+    shift::vfs::RangeReadProbe probe(io_acc);
+    loaded_fiz[i] = impl_->get_or_load_fiz(bin_zip, unique_recs[i].tile);
+  });
+  std::vector<FilteredFizTile> filtered_inputs;
+  filtered_inputs.reserve(unique_recs.size());
+  for (size_t i = 0; i < unique_recs.size(); ++i) {
+    auto& ft = loaded_fiz[i];
     if (!ft && !scenery) return false;
     if (!ft) continue;
-    filtered_inputs.push_back({ft.get(), c.cell, true, c.tile});
-    out_tiles.push_back({std::move(ft), c.cell});
-    if (out_tiles.size() >= max_tiles) break;
+    filtered_inputs.push_back({ft.get(), unique_recs[i].cell, true, unique_recs[i].tile});
+    out_tiles.push_back({std::move(ft), unique_recs[i].cell});
   }
   if (out_tiles.empty()) return false;
 
@@ -623,9 +635,26 @@ std::shared_ptr<const CachedRmbData> OpenWorldStreamCache::get_or_load_rmb(
   } else {
     entry->raw.clear();
   }
-  const size_t approx_bytes = entry->raw.size() + sizeof(CachedRmbData);
+  size_t approx_bytes = entry->raw.size() + sizeof(CachedRmbData);
+  for (const auto& obj : entry->model.objects) {
+    approx_bytes += obj.vertices.capacity() + obj.submeshes.capacity() * sizeof(fh1::RmbSubmesh);
+    for (const auto& sm : obj.submeshes) approx_bytes += sm.indices.capacity() * sizeof(uint16_t);
+  }
   impl_->rmb_cache.put(member_path, entry, approx_bytes);
   return entry->valid ? entry : nullptr;
+}
+
+void OpenWorldStreamCache::prefetch_rmbs_parallel(const shift::vfs::StreamingZipArchive& bin_zip,
+                                                  std::span<const std::string* const> member_paths,
+                                                  const std::unordered_map<uint32_t, std::string>& zip_tex_map,
+                                                  const MaterialFallbackFn& fallback_fn) const {
+  if (member_paths.empty()) return;
+  auto* io_acc = shift::vfs::RangeReadProbe::current_accumulator();
+  fh1::parallel_for(member_paths.size(), [this, &bin_zip, member_paths, &zip_tex_map, &fallback_fn, io_acc](size_t i) {
+    if (!member_paths[i]) return;
+    shift::vfs::RangeReadProbe probe(io_acc);
+    (void)get_or_load_rmb(bin_zip, *member_paths[i], zip_tex_map, fallback_fn);
+  });
 }
 
 void OpenWorldStreamCache::gather_hex_pvs_zones(const shift::vfs::StreamingZipArchive& bin_zip,

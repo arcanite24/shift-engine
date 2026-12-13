@@ -16,6 +16,7 @@
 #include "fh1data/worker_pool.h"
 #include "forzatech360/placements.h"
 #include "shift/vfs/range_read_probe.h"
+#include "world/streaming_policy.h"
 #include "world/world_backend.h"
 
 namespace world {
@@ -91,12 +92,12 @@ class WorldDecodedBatchCache {
   explicit WorldDecodedBatchCache(size_t max_bytes = default_budget_bytes()) : max_bytes_(max_bytes) {}
 
   static size_t default_budget_bytes() {
-    size_t mb = 512u;
+    size_t bytes = detect_streaming_policy().batch_cache_bytes;
     if (const char* e = std::getenv("SHIFT_WORLD_BATCH_CACHE_MB"); e && *e) {
       const long v = std::atol(e);
-      if (v >= 64) mb = size_t(v);
+      if (v >= 64) bytes = size_t(v) << 20;
     }
-    return mb << 20;
+    return bytes;
   }
 
   std::shared_ptr<const CachedBatchGroup> find(uint64_t key) {

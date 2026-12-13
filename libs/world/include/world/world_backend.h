@@ -20,6 +20,7 @@
 
 namespace world {
 struct CachedBatchGroup;
+struct OpenWorldCollisionSnapshot;
 struct OpenWorldStreamCache;
 struct OpenWorldStreamSnapshot;
 struct StreamedPgeoExtras;
@@ -241,13 +242,15 @@ class IWorldBackend {
   virtual bool update_streaming(double focus_x, double focus_z, double radius_m = 450.0) {
     return update_visual_stream(focus_x, focus_z, radius_m);
   }
-  virtual bool needs_stream_recenter(double /*focus_x*/, double /*focus_z*/) const { return false; }
-  virtual bool gather_stream_snapshot_async(double /*focus_x*/, double /*focus_z*/, double /*radius_m*/,
-                                            OpenWorldStreamSnapshot& /*out*/) const {
+  virtual bool needs_stream_recenter(double /*x*/, double /*z*/) const { return false; }
+  virtual bool needs_collision_recenter(double /*x*/, double /*z*/) const { return false; }
+  virtual bool gather_collision_snapshot_async(double, double, double, OpenWorldCollisionSnapshot&) const {
     return false;
   }
-  virtual bool can_commit_stream_snapshot(const OpenWorldStreamSnapshot& /*snapshot*/) const { return true; }
-  virtual bool commit_stream_snapshot(OpenWorldStreamSnapshot&& /*snapshot*/) { return false; }
+  virtual bool commit_collision_snapshot(OpenWorldCollisionSnapshot&&) { return false; }
+  virtual bool gather_stream_snapshot_async(double, double, double, OpenWorldStreamSnapshot&) const { return false; }
+  virtual bool can_commit_stream_snapshot(const OpenWorldStreamSnapshot&) const { return true; }
+  virtual bool commit_stream_snapshot(OpenWorldStreamSnapshot&&) { return false; }
   virtual void set_active_route(int /*route*/) {}
   virtual bool pin_route_collision(std::span<const drive::Vec3>) { return false; }
   virtual int active_route() const { return 0; }
@@ -281,9 +284,11 @@ class OpenWorldBackend final : public IWorldBackend {
   uint64_t visual_generation() const override { return visual_generation_; }
   bool update_visual_stream(double focus_x, double focus_z, double radius_m) override;
   bool update_streaming(double focus_x, double focus_z, double radius_m = 450.0) override;
-  bool needs_stream_recenter(double focus_x, double focus_z) const override;
-  bool gather_stream_snapshot_async(double focus_x, double focus_z, double radius_m,
-                                    OpenWorldStreamSnapshot& out) const override;
+  bool needs_stream_recenter(double fx, double fz) const override;
+  bool needs_collision_recenter(double fx, double fz) const override;
+  bool gather_collision_snapshot_async(double fx, double fz, double r, OpenWorldCollisionSnapshot& out) const override;
+  bool commit_collision_snapshot(OpenWorldCollisionSnapshot&& snapshot) override;
+  bool gather_stream_snapshot_async(double fx, double fz, double r, OpenWorldStreamSnapshot& out) const override;
   bool can_commit_stream_snapshot(const OpenWorldStreamSnapshot& snapshot) const override;
   bool commit_stream_snapshot(OpenWorldStreamSnapshot&& snapshot) override;
   void set_active_route(int route) override;
@@ -305,14 +310,13 @@ class OpenWorldBackend final : public IWorldBackend {
   double stream_focus_z() const { return stream_focus_z_; }
 
  private:
-  bool reload_collision_window(double focus_x, double focus_z, double radius_m,
-                               std::vector<ft360::FizTile>& out_tiles);
-  bool stream_visual_batches(double focus_x, double focus_z, double radius_m);
-  bool stream_visual_batches_into(
-      double focus_x, double focus_z, double radius_m, double focus_y, int route,
-      const std::vector<WorldTriangle>& scenery_ref, std::vector<WorldVisualBatch>& out_batches,
-      WorldBounds& out_bounds, StreamedPgeoExtras* out_pgeo_extras = nullptr,
-      std::vector<std::shared_ptr<const CachedBatchGroup>>* out_batch_groups = nullptr) const;
+  bool reload_collision_window(double fx, double fz, double r, std::vector<ft360::FizTile>& out_tiles);
+  bool stream_visual_batches(double fx, double fz, double r);
+  bool stream_visual_batches_into(double fx, double fz, double r, double fy, int route,
+                                  const std::vector<WorldTriangle>& scenery_ref,
+                                  std::vector<WorldVisualBatch>& out_batches, WorldBounds& out_bounds,
+                                  StreamedPgeoExtras* out_pgeo_extras = nullptr,
+                                  std::vector<std::shared_ptr<const CachedBatchGroup>>* out_groups = nullptr) const;
   WorldManifest manifest_;
   std::unique_ptr<OpenWorldStreamCache> stream_cache_;
   bool loaded_ = false;

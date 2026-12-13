@@ -18,7 +18,10 @@ add_library(shift_world STATIC
   src/pgeo_anim_bridge.cpp
   src/fh2_pgeo_billboards.cpp
   src/sky_lighting.cpp
-  src/material_profile.cpp)
+  src/material_profile.cpp
+  src/streaming_policy.cpp
+  src/world_demand.cpp
+  src/collision_residency.cpp)
 if(SHIFT_HAVE_X64_ASM)
   target_sources(shift_world PRIVATE src/spectator_skin_avx2.asm)
 elseif(SHIFT_HAVE_ARM64_ASM)

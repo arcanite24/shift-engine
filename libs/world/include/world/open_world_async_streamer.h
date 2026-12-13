@@ -102,6 +102,17 @@ struct HexPvsGatherResult {
   bool has_pgeo_extras = false;
 };
 
+// Independent Priority-0 collision ground snapshot (published at simulation boundary).
+struct OpenWorldCollisionSnapshot {
+  double focus_x = 0.0;
+  double focus_z = 0.0;
+  double radius_m = 420.0;
+  int active_route = 0;
+  size_t loaded_fiz_tiles = 0;
+  std::shared_ptr<drive::MeshGround> ground;
+  bool valid = false;
+};
+
 // Self-contained open-world streaming snapshot assembled off-thread and committed
 // atomically on the main thread (collision BVH8 + filtered scenery + visual batches).
 struct OpenWorldStreamSnapshot {
@@ -162,6 +173,12 @@ struct OpenWorldStreamCache {
                                                        const std::unordered_map<uint32_t, std::string>& zip_tex_map,
                                                        const MaterialFallbackFn& fallback_fn) const;
 
+  // Warms uncached .rmb.bin members in parallel across background workers.
+  void prefetch_rmbs_parallel(const shift::vfs::StreamingZipArchive& bin_zip,
+                              std::span<const std::string* const> member_paths,
+                              const std::unordered_map<uint32_t, std::string>& zip_tex_map,
+                              const MaterialFallbackFn& fallback_fn) const;
+
   // Gathers 4-ring hex-grid PVS zones (.pvsz + .pgeo) through persistent LRU
   // caches using un-truncated 16-bit placement route IDs.
   void gather_hex_pvs_zones(const shift::vfs::StreamingZipArchive& bin_zip, const ft360::HexGrid& hex_grid,
@@ -177,5 +194,14 @@ struct OpenWorldStreamCache {
   struct Impl;
   std::unique_ptr<Impl> impl_;
 };
+
+// Collects unique world + placed-prop RMB member paths from a PVS gather and
+// warms any cache misses in parallel before sequential LOD filtering.
+void prefetch_gather_rmbs(const OpenWorldStreamCache& cache, const shift::vfs::StreamingZipArchive& bin_zip,
+                          const HexPvsGatherResult& gather,
+                          const std::unordered_map<uint32_t, std::string>& rmb_by_number,
+                          const std::unordered_map<uint32_t, std::string>& zip_tex_map,
+                          const OpenWorldStreamCache::MaterialFallbackFn& fallback_fn, size_t max_world_chunks,
+                          size_t max_placed_props);
 
 }  // namespace world

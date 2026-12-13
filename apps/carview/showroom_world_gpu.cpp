@@ -55,7 +55,7 @@ bool Showroom::begin_world_texture(const WorldTextureData& t, VkBuffer texels, V
     if (set) world_sets_[t.record] = set;
     ++world_upload_gen_, world_lru_.insert(t.record, image.bytes, world_frame_);
   }
-  world_material_residency::set_state(this, t.record, TextureResidencyState::kUploadSubmitted);
+  world_material_residency::set_state(this, t.record, TextureResidencyState::kSampleable);
   return true;
 }
 

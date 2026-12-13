@@ -13,7 +13,9 @@
 #include "fh1data/archive.h"
 #include "fh1data/bytes.h"
 #include "shift/core/string_utils.h"
+#include "world/collision_residency.h"
 #include "world/open_world_async_streamer.h"
+#include "world/streaming_policy.h"
 #include "world/world.h"
 #include "world/world_anim.h"
 #include "world/world_decoded_batch_cache.h"
@@ -2120,27 +2122,24 @@ bool parse_dds_3d_lut_rgba16(std::span<const uint8_t> dds_bytes, std::vector<uin
 OpenWorldBackend::OpenWorldBackend() : stream_cache_(std::make_unique<OpenWorldStreamCache>()) {}
 OpenWorldBackend::~OpenWorldBackend() {
   world_batch_cache::erase(this);
+  collision_residency::erase(this);
 }
 
 bool OpenWorldBackend::reload_collision_window(double focus_x, double focus_z, double radius_m,
                                                std::vector<fh1::FizTile>& out_tiles) {
-  out_tiles.clear();
-  scenery_.clear();
-  loaded_tiles_ = 0;
+  out_tiles.clear(), scenery_.clear(), loaded_tiles_ = 0;
   if (!have_col_ || !bin_zip_ || !bin_zip_->is_open() || col_index_.width == 0u || !stream_cache_) return false;
-
   std::vector<LoadedFizTile> loaded;
   std::shared_ptr<drive::MeshGround> ground;
   if (!stream_cache_->gather_collision_window(*bin_zip_, col_index_, focus_x, focus_z, radius_m, active_route_, loaded,
-                                              ground, scenery_)) {
+                                              ground, scenery_))
     return false;
-  }
   loaded_tiles_ = loaded.size();
+  collision_residency::record_committed(this, focus_x, focus_z, radius_m, active_route_, ground);
   collision_.set_ground(std::move(ground));
   out_tiles.reserve(loaded.size());
-  for (const auto& entry : loaded) {
+  for (const auto& entry : loaded)
     if (entry.tile) out_tiles.push_back(*entry.tile);
-  }
   return true;
 }
 
@@ -2500,6 +2499,8 @@ bool OpenWorldBackend::stream_visual_batches_into(
     HexPvsGatherResult gather;
     stream_cache_->gather_hex_pvs_zones(*bin_zip_, hex_grid_, pvs_table_, pvsz_lookup_, filename_map_, focus_x, focus_y,
                                         focus_z, prop_rad, route, gather);
+    prefetch_gather_rmbs(*stream_cache_, *bin_zip_, gather, rmb_by_number_, zip_tex_map_,
+                         parse_fm3_rmb_materials_fallback, kMaxWorldChunks, kMaxPlacedProps);
     WorldBackendLodFilter lod_filter;
     struct DecodeJob {
       const std::string* mem = nullptr;
@@ -2631,37 +2632,31 @@ bool OpenWorldBackend::stream_visual_batches(double focus_x, double focus_z, dou
 bool OpenWorldBackend::needs_stream_recenter(double focus_x, double focus_z) const {
   if (!loaded_ || manifest_.is_showroom) return false;
   if (!has_stream_focus_) return true;
-  return std::hypot(focus_x - stream_focus_x_, focus_z - stream_focus_z_) >= kStreamRecenterDistanceM;
+  return std::hypot(focus_x - stream_focus_x_, focus_z - stream_focus_z_) >=
+         detect_streaming_policy().visual_recenter_m;
 }
 
 bool OpenWorldBackend::gather_stream_snapshot_async(double focus_x, double focus_z, double radius_m,
                                                     OpenWorldStreamSnapshot& out) const {
   out = OpenWorldStreamSnapshot{};
   if (!loaded_ || manifest_.is_showroom || !bin_zip_ || !bin_zip_->is_open() || !stream_cache_) return false;
-
   const double eff_radius = (radius_m > 0.0) ? radius_m : stream_radius_m_;
   const int route = stream_cache_->active_route();
-  out.focus_x = focus_x;
-  out.focus_z = focus_z;
-  out.radius_m = eff_radius;
-  out.origin_x = focus_x;
-  out.origin_z = focus_z;
-  out.active_route = route;
-  out.bounds = bounds_;
+  out.focus_x = focus_x, out.focus_z = focus_z, out.radius_m = eff_radius;
+  out.origin_x = focus_x, out.origin_z = focus_z, out.active_route = route, out.bounds = bounds_;
 
-  if (have_col_) {
+  if (have_col_ && !collision_residency::is_fresh_near(this, focus_x, focus_z, route, 96.0)) {
     std::vector<LoadedFizTile> loaded;
     if (stream_cache_->gather_collision_window(*bin_zip_, col_index_, focus_x, focus_z, eff_radius, route, loaded,
-                                               out.ground, out.scenery)) {
+                                               out.ground, out.scenery))
       out.loaded_fiz_tiles = loaded.size();
-    }
   }
   double focus_y = double(stream_cache_->floor_y());
   if (out.ground) {
     drive::Hit hit{};
-    if (out.ground->raycast({focus_x, 2000.0, focus_z}, {0.0, -1.0, 0.0}, 4000.0, hit)) {
-      focus_y = 2000.0 - hit.distance;
-    }
+    if (out.ground->raycast({focus_x, 2000.0, focus_z}, {0.0, -1.0, 0.0}, 4000.0, hit)) focus_y = 2000.0 - hit.distance;
+  } else {
+    (void)collision_residency::sample_height(this, focus_x, focus_z, focus_y);
   }
   (void)stream_visual_batches_into(focus_x, focus_z, eff_radius, focus_y, route, out.scenery, out.visual_batches,
                                    out.bounds, &out.pgeo_extras, &out.cached_batch_groups);
@@ -2676,8 +2671,13 @@ bool OpenWorldBackend::can_commit_stream_snapshot(const OpenWorldStreamSnapshot&
 
 bool OpenWorldBackend::commit_stream_snapshot(OpenWorldStreamSnapshot&& snapshot) {
   if (!can_commit_stream_snapshot(snapshot)) return false;
-  if (snapshot.ground) collision_.set_ground(std::move(snapshot.ground)), loaded_tiles_ = snapshot.loaded_fiz_tiles;
-  scenery_ = std::move(snapshot.scenery), visual_batches_ = std::move(snapshot.visual_batches);
+  if (snapshot.ground) {
+    collision_residency::record_committed(this, snapshot.focus_x, snapshot.focus_z, snapshot.radius_m,
+                                          snapshot.active_route, snapshot.ground);
+    collision_.set_ground(std::move(snapshot.ground)), loaded_tiles_ = snapshot.loaded_fiz_tiles;
+  }
+  if (!snapshot.scenery.empty()) scenery_ = std::move(snapshot.scenery);
+  visual_batches_ = std::move(snapshot.visual_batches);
   if (snapshot.bounds.valid) bounds_ = snapshot.bounds;
   if (snapshot.has_pgeo_extras) publish_streamed_pgeo_extras(std::move(snapshot.pgeo_extras));
   stream_focus_x_ = snapshot.focus_x, stream_focus_z_ = snapshot.focus_z, stream_radius_m_ = snapshot.radius_m;
@@ -2711,10 +2711,9 @@ void OpenWorldBackend::set_active_route(int route) {
   if (route == active_route_) return;
   collision_.set_route_ground(nullptr);
   active_route_ = route;
+  collision_residency::invalidate_route(this, route);
   if (stream_cache_) stream_cache_->set_active_route(route);
-  if (loaded_ && !manifest_.is_showroom) {
-    has_stream_focus_ = false;
-  }
+  if (loaded_ && !manifest_.is_showroom) has_stream_focus_ = false;
 }
 
 bool OpenWorldBackend::read_world_texture(uint32_t tex_record_id, std::string_view member_hint,

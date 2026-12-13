@@ -22,7 +22,9 @@
 #include "titles/shared/world_backend_render_source.h"
 #include "world/material_profile.h"
 #include "world/open_world_async_streamer.h"
+#include "world/streaming_policy.h"
 #include "world/world_backend.h"
+#include "world/world_demand.h"
 
 namespace carview {
 namespace {
@@ -144,10 +146,7 @@ bool build_staged_legacy_full(const world::IWorldBackend& backend, const world::
   }
   WorldGeometry geom = primary->build_world(wt);
   for (auto& tex : geom.textures) {
-    if (tex) {
-      world_material_residency::set_state(primary, tex->record, TextureResidencyState::kDecoded);
-      primary->queue_deferred_world_texture(std::move(tex));
-    }
+    if (tex) primary->queue_deferred_world_texture(std::move(tex));
   }
   geom.textures.clear();
   if (cancel_flag.load(std::memory_order_acquire)) return false;
@@ -208,10 +207,31 @@ AsyncStreamResult run_async_world_gather(uint64_t request_gen, world::IWorldBack
   return res;
 }
 
+struct AsyncCollisionResult {
+  uint64_t request_gen = 0;
+  world::IWorldBackend* backend = nullptr;
+  world::OpenWorldCollisionSnapshot snapshot;
+  bool ok = false;
+};
+
+AsyncCollisionResult run_async_collision_gather(uint64_t request_gen, world::IWorldBackend* backend,
+                                                std::shared_ptr<std::atomic<bool>> cancel_flag, double focus_x,
+                                                double focus_z, double radius_m) {
+  AsyncCollisionResult res{};
+  res.request_gen = request_gen;
+  res.backend = backend;
+  if (!backend || cancel_flag->load(std::memory_order_acquire)) return res;
+  if (!backend->gather_collision_snapshot_async(focus_x, focus_z, radius_m, res.snapshot)) return res;
+  if (cancel_flag->load(std::memory_order_acquire)) return res;
+  res.ok = res.snapshot.valid;
+  return res;
+}
+
 }  // namespace
 
 struct SceneHost::AsyncWorldState {
   WorldStreamTrace trace;
+  world::WorldDemandPlanner demand_planner;
   std::shared_ptr<WorldRenderChunkCache> render_cache = std::make_shared<WorldRenderChunkCache>();
   std::unordered_set<uint64_t> live_draw_keys;
   std::vector<uint64_t> pending_draw_keys;
@@ -220,14 +240,21 @@ struct SceneHost::AsyncWorldState {
   std::future<AsyncStreamResult> future;
   bool in_flight = false;
   std::optional<AsyncStreamResult> ready;
+  uint64_t active_collision_gen = 0;
+  std::shared_ptr<std::atomic<bool>> collision_cancel = std::make_shared<std::atomic<bool>>(false);
+  std::future<AsyncCollisionResult> collision_future;
+  bool collision_in_flight = false;
   size_t pending_chunk_count = 0;
   bool pending_glows = false;
 
   ~AsyncWorldState() {
     cancel_flag->store(true, std::memory_order_release);
+    collision_cancel->store(true, std::memory_order_release);
     if (future.valid()) (void)future.get();
+    if (collision_future.valid()) (void)collision_future.get();
     ready.reset();
     in_flight = false;
+    collision_in_flight = false;
   }
 };
 
@@ -237,25 +264,51 @@ bool SceneHost::request_async_world_stream(world::IWorldBackend* backend, double
   if (!async_world_) async_world_ = std::make_shared<AsyncWorldState>();
   async_world_->trace.x = focus_x;
   async_world_->trace.z = focus_z;
-  if (async_world_->in_flight || async_world_->ready.has_value()) return false;
-  if (!backend->needs_stream_recenter(focus_x, focus_z)) return false;
 
-  double lead_x = focus_x, lead_z = focus_z;
-  const double speed = std::hypot(vel_x, vel_z);
-  if (speed > 5.0 && std::isfinite(speed)) {
-    const double lead_m = std::clamp(speed * 1.5, 0.0, 90.0);
-    lead_x += (vel_x / speed) * lead_m;
-    lead_z += (vel_z / speed) * lead_m;
+  const world::StreamDemandTarget demand = async_world_->demand_planner.evaluate(focus_x, focus_z, vel_x, vel_z);
+  if (demand.is_teleport) {
+    async_world_->cancel_flag->store(true, std::memory_order_release);
+    async_world_->collision_cancel->store(true, std::memory_order_release);
+    ++async_world_->active_request_gen;
+    ++async_world_->active_collision_gen;
+    if (async_world_->ready.has_value()) {
+      AsyncStreamResult discarded = std::move(*async_world_->ready);
+      async_world_->ready.reset();
+      async_world_->trace.finish(std::move(discarded.sample), "teleport_cancelled");
+    }
   }
+
+  bool launched = false;
+  // Priority-0: independent local collision window (never gated on visuals or textures).
+  if (!async_world_->collision_in_flight && backend->needs_collision_recenter(focus_x, focus_z)) {
+    double col_x = focus_x;
+    double col_z = focus_z;
+    if (demand.speed_mps > 5.0 && std::isfinite(demand.speed_mps)) {
+      const double col_lead = std::clamp(demand.speed_mps * 0.8, 0.0, 56.0);
+      col_x += (vel_x / demand.speed_mps) * col_lead;
+      col_z += (vel_z / demand.speed_mps) * col_lead;
+    }
+    async_world_->collision_cancel->store(false, std::memory_order_release);
+    const uint64_t col_gen = ++async_world_->active_collision_gen;
+    const double col_radius = world::detect_streaming_policy().collision_radius_m;
+    async_world_->collision_future = std::async(std::launch::async, run_async_collision_gather, col_gen, backend,
+                                                async_world_->collision_cancel, col_x, col_z, col_radius);
+    async_world_->collision_in_flight = true;
+    launched = true;
+  }
+
+  if (async_world_->in_flight || async_world_->ready.has_value()) return launched;
+  if (!backend->needs_stream_recenter(focus_x, focus_z)) return launched;
 
   async_world_->cancel_flag->store(false, std::memory_order_release);
   const uint64_t req_gen = ++async_world_->active_request_gen;
   Showroom* primary = primary_.get();
   const bool arena_active = world_upload_scheduler::is_arena_active(primary);
-  auto sample = async_world_->trace.start(focus_x, focus_z, lead_x, lead_z, speed);
-  async_world_->future = std::async(std::launch::async, run_async_world_gather, req_gen, backend, primary,
-                                    async_world_->render_cache, async_world_->live_draw_keys, arena_active,
-                                    async_world_->cancel_flag, lead_x, lead_z, radius_m, std::move(sample));
+  auto sample = async_world_->trace.start(focus_x, focus_z, demand.lead_x, demand.lead_z, demand.speed_mps);
+  async_world_->future =
+      std::async(std::launch::async, run_async_world_gather, req_gen, backend, primary, async_world_->render_cache,
+                 async_world_->live_draw_keys, arena_active, async_world_->cancel_flag, demand.lead_x, demand.lead_z,
+                 radius_m, std::move(sample));
   async_world_->in_flight = true;
   return true;
 }
@@ -300,6 +353,16 @@ bool SceneHost::poll_async_world_stream(const drive::Ground*& out_ground, bool* 
   handle_swap(swapped);
   if (!async_world_) return any_update;
 
+  // Priority-0 collision commit: publishes immediately at simulation boundary.
+  if (async_world_->collision_in_flight && async_world_->collision_future.valid() &&
+      async_world_->collision_future.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+    AsyncCollisionResult cres = async_world_->collision_future.get();
+    async_world_->collision_in_flight = false;
+    if (cres.ok && cres.backend && cres.request_gen == async_world_->active_collision_gen &&
+        cres.backend->commit_collision_snapshot(std::move(cres.snapshot))) {
+      out_ground = cres.backend->collision().ground(), any_update = true;
+    }
+  }
   if (async_world_->in_flight && async_world_->future.valid() &&
       async_world_->future.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
     AsyncStreamResult res = async_world_->future.get();
@@ -314,59 +377,53 @@ bool SceneHost::poll_async_world_stream(const drive::Ground*& out_ground, bool* 
       async_world_->trace.finish(std::move(res.sample), "worker_failed");
     }
   }
+  if (!async_world_->ready.has_value()) return any_update;
 
-  if (async_world_->ready.has_value()) {
-    auto* trace = async_world_->ready->sample.get();
-    const bool stale = async_world_->ready->request_gen != async_world_->active_request_gen ||
-                       !async_world_->ready->backend ||
-                       !async_world_->ready->backend->can_commit_stream_snapshot(async_world_->ready->snapshot);
-    if (stale) {
-      AsyncStreamResult discarded = std::move(*async_world_->ready);
-      async_world_->ready.reset();
-      async_world_->trace.finish(std::move(discarded.sample), "stale_rejected");
-      return any_update;
-    }
-    if (primary_->has_pending_world()) {
-      if (trace) ++trace->gpu_blocked_frames;
-      return any_update;
-    }
-    const size_t queued = primary_->deferred_upload_queue_size();
-    const size_t pending_req =
-        world_material_residency::count_pending_required(primary_.get(), async_world_->ready->required_base_textures);
-    const size_t waited = trace ? trace->texture_blocked_frames : 0u;
-    if (queued > kMaxDeferredTexQueueBeforeSwap || (pending_req > 0u && waited < kMaxRequiredTexWaitFrames)) {
-      if (trace) ++trace->texture_blocked_frames;
-      return any_update;
-    }
-    if (trace) {
-      trace->submit = WorldStreamSample::Clock::now();
-      trace->queue_submit = queued;
-    }
-    AsyncStreamResult res = std::move(*async_world_->ready);
+  auto* trace = async_world_->ready->sample.get();
+  const bool stale = async_world_->ready->request_gen != async_world_->active_request_gen ||
+                     !async_world_->ready->backend ||
+                     !async_world_->ready->backend->can_commit_stream_snapshot(async_world_->ready->snapshot);
+  if (stale) {
+    AsyncStreamResult discarded = std::move(*async_world_->ready);
     async_world_->ready.reset();
+    async_world_->trace.finish(std::move(discarded.sample), "stale_rejected");
+    return any_update;
+  }
+  if (primary_->has_pending_world()) {
+    if (trace) ++trace->gpu_blocked_frames;
+    return any_update;
+  }
+  const size_t queued = primary_->deferred_upload_queue_size();
+  const size_t pending_req =
+      world_material_residency::count_pending_required(primary_.get(), async_world_->ready->required_base_textures);
+  const size_t waited = trace ? trace->texture_blocked_frames : 0u;
+  if (queued > kMaxDeferredTexQueueBeforeSwap || (pending_req > 0u && waited < kMaxRequiredTexWaitFrames)) {
+    if (trace) ++trace->texture_blocked_frames;
+    return any_update;
+  }
+  if (trace) trace->submit = WorldStreamSample::Clock::now(), trace->queue_submit = queued;
+  AsyncStreamResult res = std::move(*async_world_->ready);
+  async_world_->ready.reset();
 
-    std::string berr;
-    if (primary_->begin_world(std::move(*res.staged), berr)) {
-      if (!res.snapshot.cached_batch_groups.empty()) {
-        extract_world_light_fixtures_from_groups(this, res.snapshot.cached_batch_groups, res.snapshot.visual_batches);
-      } else {
-        extract_world_light_fixtures(this, res.snapshot.visual_batches);
-      }
-      async_world_->pending_glows = true;
-      async_world_->pending_chunk_count = res.chunk_count;
-      async_world_->pending_draw_keys = std::move(res.staged_draw_keys);
-      if (res.backend->commit_stream_snapshot(std::move(res.snapshot))) {
-        out_ground = res.backend->collision().ground();
-        any_update = true;
-      }
-      if (trace) trace->committed = WorldStreamSample::Clock::now();
-      async_world_->trace.pending = std::move(res.sample);
-      bool swapped_now = false;
-      (void)primary_->poll_world(false, &swapped_now);
-      handle_swap(swapped_now);
+  std::string berr;
+  if (primary_->begin_world(std::move(*res.staged), berr)) {
+    if (!res.snapshot.cached_batch_groups.empty()) {
+      extract_world_light_fixtures_from_groups(this, res.snapshot.cached_batch_groups, res.snapshot.visual_batches);
     } else {
-      async_world_->trace.finish(std::move(res.sample), "submit_failed");
+      extract_world_light_fixtures(this, res.snapshot.visual_batches);
     }
+    async_world_->pending_glows = true, async_world_->pending_chunk_count = res.chunk_count;
+    async_world_->pending_draw_keys = std::move(res.staged_draw_keys);
+    if (res.backend->commit_stream_snapshot(std::move(res.snapshot))) {
+      out_ground = res.backend->collision().ground(), any_update = true;
+    }
+    if (trace) trace->committed = WorldStreamSample::Clock::now();
+    async_world_->trace.pending = std::move(res.sample);
+    bool swapped_now = false;
+    (void)primary_->poll_world(false, &swapped_now);
+    handle_swap(swapped_now);
+  } else {
+    async_world_->trace.finish(std::move(res.sample), "submit_failed");
   }
   return any_update;
 }
@@ -387,7 +444,8 @@ void SceneHost::invalidate_async_world_live_keys() {
 
 bool SceneHost::is_async_world_streaming() const {
   if (!async_world_) return false;
-  return async_world_->in_flight || async_world_->ready.has_value() || (primary_ && primary_->has_pending_world());
+  return async_world_->in_flight || async_world_->collision_in_flight || async_world_->ready.has_value() ||
+         (primary_ && primary_->has_pending_world());
 }
 
 void SceneHost::shutdown_async_world_stream() {
@@ -398,12 +456,16 @@ void SceneHost::shutdown_async_world_stream() {
   }
   if (!async_world_) return;
   ++async_world_->active_request_gen;
+  ++async_world_->active_collision_gen;
   if (async_world_->trace.awaiting_present) {
     async_world_->trace.finish(std::move(async_world_->trace.awaiting_present), "swapped");
   }
   async_world_->cancel_flag->store(true, std::memory_order_release);
+  async_world_->collision_cancel->store(true, std::memory_order_release);
   if (async_world_->future.valid()) (void)async_world_->future.get();
+  if (async_world_->collision_future.valid()) (void)async_world_->collision_future.get();
   async_world_->in_flight = false;
+  async_world_->collision_in_flight = false;
   async_world_->ready.reset();
   async_world_.reset();
 }

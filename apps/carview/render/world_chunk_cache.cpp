@@ -10,6 +10,7 @@
 #include "shift/vfs/range_read_probe.h"
 #include "titles/shared/world_backend_render_source.h"
 #include "world/material_profile.h"
+#include "world/streaming_policy.h"
 #include "world/world_decoded_batch_cache.h"
 #include "world_gpu_logic.h"
 
@@ -86,10 +87,7 @@ std::shared_ptr<const CachedRenderUnit> build_single_unit(uint64_t unit_key, dou
 
   WorldGeometry geom = primary->build_world(wt);
   for (auto& tex : geom.textures) {
-    if (tex) {
-      world_material_residency::set_state(primary, tex->record, TextureResidencyState::kDecoded);
-      primary->queue_deferred_world_texture(std::move(tex));
-    }
+    if (tex) primary->queue_deferred_world_texture(std::move(tex));
   }
   geom.textures.clear();
 
@@ -167,12 +165,12 @@ int64_t cell_key_2d(double x, double z, double cell_m, int64_t& out_cx, int64_t&
 WorldRenderChunkCache::WorldRenderChunkCache(size_t max_bytes) : max_bytes_(max_bytes) {}
 
 size_t WorldRenderChunkCache::default_budget_bytes() {
-  size_t mb = 512u;
+  size_t bytes = world::detect_streaming_policy().render_cache_bytes;
   if (const char* e = std::getenv("SHIFT_WORLD_RENDER_CACHE_MB"); e && *e) {
     const long v = std::atol(e);
-    if (v >= 64) mb = size_t(v);
+    if (v >= 64) bytes = size_t(v) << 20;
   }
-  return mb << 20;
+  return bytes;
 }
 
 std::shared_ptr<const CachedRenderUnit> WorldRenderChunkCache::find(uint64_t key) {

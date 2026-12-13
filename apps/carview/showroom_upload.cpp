@@ -1239,7 +1239,10 @@ void Showroom::queue_deferred_world_texture(std::shared_ptr<const WorldTextureDa
   const uint32_t rec = tex->record;
   {
     std::lock_guard<std::mutex> lock(world_textures_mutex_);
-    if (world_textures_.count(rec)) return;
+    if (world_textures_.count(rec)) {
+      world_material_residency::set_state(this, rec, TextureResidencyState::kSampleable);
+      return;
+    }
   }
   {
     std::lock_guard<std::mutex> qlock(deferred_uploads_mutex_);
@@ -1253,21 +1256,17 @@ void Showroom::queue_deferred_world_texture(std::shared_ptr<const WorldTextureDa
   }
   VkDeviceSize total = 0;
   entry.levels = texture_chain(entry.data->texture, total);
-  if (!entry.levels) return;
-  const auto cap = texture_cap();
-  entry.skip = modern::texture_levels_to_skip(entry.data->texture.levels[0].width,
-                                              entry.data->texture.levels[0].height, entry.levels, cap);
-  // Pre-create VkImage + VkImageView off the render thread (thread-safe Vulkan/VMA device calls)
-  // so pump_deferred_uploads() does zero MTLTexture/vmaCreateImage work on the 120 Hz render thread.
-  // On Emscripten WebGPU, GPUDevice lives exclusively on the render pthread; pump_deferred_uploads()
-  // creates the image on that thread when entry.precreated.image is null.
+  if (!entry.levels) {
+    world_material_residency::set_state(this, rec, TextureResidencyState::kDecodeError);
+    return;
+  }
+  entry.skip = modern::texture_levels_to_skip(entry.data->texture.levels[0].width, entry.data->texture.levels[0].height,
+                                              entry.levels, texture_cap());
 #ifndef __EMSCRIPTEN__
   if (r_.device_ && r_.allocator_) {
     std::string why;
-    if (!create_texture_image(entry.data->texture, entry.data->srgb, entry.levels, entry.precreated, why,
-                              entry.skip)) {
-      r_.destroy_image(entry.precreated);
-      entry.precreated = {};
+    if (!create_texture_image(entry.data->texture, entry.data->srgb, entry.levels, entry.precreated, why, entry.skip)) {
+      r_.destroy_image(entry.precreated), entry.precreated = {};
     }
   }
 #endif
@@ -1276,6 +1275,7 @@ void Showroom::queue_deferred_world_texture(std::shared_ptr<const WorldTextureDa
     if (entry.precreated.image) r_.destroy_image(entry.precreated);
     return;
   }
+  world_material_residency::set_state(this, rec, TextureResidencyState::kDecoded);
   deferred_world_textures_.push_back(std::move(entry));
 }
 
@@ -1367,6 +1367,7 @@ void Showroom::pump_deferred_uploads(VkCommandBuffer cmd) {
     for (const auto& pc : batch)
       if (pc.record == entry.data->record) already_resident = true;
     if (already_resident) {
+      world_material_residency::set_state(this, entry.data->record, TextureResidencyState::kSampleable);
       if (entry.precreated.image) r_.destroy_image(entry.precreated);
       continue;
     }
@@ -1376,6 +1377,7 @@ void Showroom::pump_deferred_uploads(VkCommandBuffer cmd) {
       levels = texture_chain(entry.data->texture, total);
     }
     if (!levels) {
+      world_material_residency::set_state(this, entry.data->record, TextureResidencyState::kDecodeError);
       if (entry.precreated.image) r_.destroy_image(entry.precreated);
       continue;
     }
@@ -1388,28 +1390,21 @@ void Showroom::pump_deferred_uploads(VkCommandBuffer cmd) {
     for (uint32_t l = skip; l < levels; ++l) kept += entry.data->texture.levels[l].data.size();
     const VkDeviceSize aligned_cursor = (cursor + 15ull) & ~15ull;
     if (cursor > 0 && (aligned_cursor + kept > kMaxFrameBytes || aligned_cursor + kept > ring.capacity)) {
-      // Put back at front for next frame so we never stall or exceed frame/ring budget.
       std::lock_guard<std::mutex> lock(deferred_uploads_mutex_);
-      queued_deferred_records_.insert(entry.data->record);
-      deferred_world_textures_.push_front(std::move(entry));
+      queued_deferred_records_.insert(entry.data->record), deferred_world_textures_.push_front(std::move(entry));
       break;
     }
     if (aligned_cursor + kept > ring.capacity) {
-      // Single texture larger than 4 MiB: grow this slot's ring buffer cleanly (slot fence already signaled).
-      vmaUnmapMemory(r_.allocator_, ring.staging.allocation);
-      ring.mapped = nullptr;
-      r_.destroy_buffer(ring.staging);
-      ring.capacity = 0;
+      vmaUnmapMemory(r_.allocator_, ring.staging.allocation), ring.mapped = nullptr;
+      r_.destroy_buffer(ring.staging), ring.capacity = 0;
       const VkDeviceSize new_cap =
           std::max<VkDeviceSize>(kDefaultRingBytes, VkDeviceSize((uint64_t(kept) + 65535ull) & ~65535ull));
       if (!r_.create_buffer(new_cap, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, ring.staging) ||
           vmaMapMemory(r_.allocator_, ring.staging.allocation, &ring.mapped) != VK_SUCCESS) {
-        ring.mapped = nullptr;
-        r_.destroy_buffer(ring.staging);
+        ring.mapped = nullptr, r_.destroy_buffer(ring.staging);
         std::lock_guard<std::mutex> lock(deferred_uploads_mutex_);
-        queued_deferred_records_.insert(entry.data->record);
-        deferred_world_textures_.push_front(std::move(entry));
+        queued_deferred_records_.insert(entry.data->record), deferred_world_textures_.push_front(std::move(entry));
         break;
       }
       ring.capacity = new_cap;
@@ -1420,8 +1415,8 @@ void Showroom::pump_deferred_uploads(VkCommandBuffer cmd) {
     std::string why;
     if (!image.image) {
       if (!create_texture_image(entry.data->texture, entry.data->srgb, levels, image, why, skip)) {
-        r_.destroy_image(image);
-        add_note("deferred world texture " + entry.data->texture.name + ": " + why);
+        world_material_residency::set_state(this, entry.data->record, TextureResidencyState::kAllocFailed);
+        r_.destroy_image(image), add_note("deferred world texture " + entry.data->texture.name + ": " + why);
         continue;
       }
     }
