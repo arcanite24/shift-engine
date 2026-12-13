@@ -407,3 +407,45 @@ Label simulated storage throttling and memory caps explicitly — simulations ca
 - Non-corpus CTests (`ctest --test-dir build -LE corpus -j 8 --output-on-failure`), explicitly verifying `showroom_vram_tests` does **not** return skip code 77 and Vulkan validation layers are actually loaded (`renderer_device.cpp:473–486`).
 - Archive & streaming suites: `multi_game_arch_tests`, `fh2_gameplay_tests`, `graphics_shared_core_tests`, mounted corpus tests.
 - Python tooling suites (`tools/re`, `tools/parity`, `tools/race`), `tools/check-code-quality.py --self-test --ci --verify-baseline origin/main`, `tools/check-provenance.py`, temporal flicker check (`tools/parity/detect-flicker.py`), and all 7 live parity timelines (`tools/parity/verify-live-runs.py`, private output dir).
+
+---
+
+## 7. Implemented Architecture & Measured Results (Phases 0–5)
+
+### 7.1 Implemented Subsystems by Phase
+
+- **Phase 0 (`d97ae1e7`):** Multi-worker lock-free `RangeReadAccumulator` (`libs/vfs/include/shift/vfs/range_read_probe.h`), per-swap GPU copy/hit/table/VRAM metrics (`apps/carview/render/world_stream_metrics.h`), request-to-first-present trace columns (`apps/carview/render/world_stream_trace.h`), and full `Renderer::FrameTimings` export into `telemetry.jsonl`.
+- **Phase 1 (`aeb66e71`):** Worker-isolated `StreamedPgeoExtras` published only in `commit_stream_snapshot()`, stale-snapshot generation rejection (`can_commit_stream_snapshot`), `WorldUploadSlicePlan` (`apps/carview/render/world_upload_scheduler.h`: 16 MiB / 512 copy-region budget per live submit with split publication generations), 7-state `world_material_residency` tracker (`apps/carview/render/world_material_residency.h`) with `add_texture == kDefaultWhite` overflow handling and preserved `VkResult` allocation errors, removal of mid-drive `vkDeviceWaitIdle()` / destructive arena wipes, and 4 MiB / 12 texture desktop deferred upload cap.
+- **Phase 2 (`29fed2e2`):** `WorldDecodedBatchCache` (`libs/world/include/world/world_decoded_batch_cache.h`) with parallel cached decode via `fh1::parallel_for`, immutable `WorldRenderChunkCache` (`apps/carview/render/world_chunk_cache.{h,cpp}`) keyed per world RMB chunk / 64 m prop cell / 96 m extra cell, resident-aware delta staging skipping already-live GPU draw keys (`d.key != 0` pre-baked bypass), and per-group cached light-fixture extraction.
+- **Phase 3 (`ef18aab9`):** Hardware-RAM-scaled `StreamingPolicy` tiers (`libs/world/include/world/streaming_policy.{h,cpp}`, `SHIFT_STREAMING_TIER=low|standard|high|ultra`), predictive `WorldDemandPlanner` (`libs/world/include/world/world_demand.{h,cpp}`) with velocity lookahead, teleport jump cancellation (`>= 350 m`), deadline scoring, and rewind trajectory retention, independent Priority-0 `collision_residency` (`libs/world/include/world/collision_residency.{h,cpp}`) publishing local `MeshGround` immediately at simulation boundaries without waiting for visual/texture queues, parallel `.fiz`/`.rmb.bin` prefetch, and atomic residency state transitions in `showroom_upload.cpp` / `showroom_world_gpu.cpp`.
+- **Phase 4 (`b228872c`):** Lock-free `PositionedFileReader` (Windows `FILE_FLAG_OVERLAPPED` with manual-reset event + `ResetEvent`, POSIX `pread`) and bounded 16-handle `PositionedFilePool` (`libs/vfs/include/shift/vfs/positioned_reader.{h,cpp}`) wired into `XisoMount`, `StfsMount`, and `DirectoryMount` (eliminating `XisoMount::io_mutex` serialization and fixing manual-reset event semantics in `libs/fh1data/src/archive.cpp`), offset-sorted `StreamingZipArchive::read_members_batched` with `2 MiB` window cap and strict `<= 2.0x` read-amplification cap, optional lowest-priority foreground-yielding `ArchiveExtentCache` (`libs/vfs/include/shift/vfs/archive_extent_cache.{h,cpp}`) warming only deduplicated selected extents (`~804 MiB` on FH2 `anthem/bin.zip` instead of raw `3.18 GiB`), and formal method-21 XMem internal CRC contract removing redundant outer `crc32()` passes.
+- **Phase 5 (Measurement-Gated):** Explicit Vulkan `VK_ACCESS_TRANSFER_WRITE_BIT -> VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_INDEX_READ_BIT` memory barrier in `WorldGpu::record_copies`, optional same-family secondary `transfer_queue_` submission path (`SHIFT_ASYNC_WORLD_TRANSFER=1`, reversible fallback to `queue_`), and measured evaluation confirming compact `table_build_ms` (`0.32 ms` med / `0.51 ms` max, well under the `1.0 ms p99` crossover threshold — keeping compact tables without premature sparse SSBO patching).
+
+### 7.2 Live FH2 D'oro Cliff Race (Route 4251) Measurements
+
+Test host: Windows 11 x64, NVIDIA GeForce RTX 4080 (Vulkan 1.4.357), 32+ GB RAM, mounted FH2 XGD3 ISO + TU2 on local storage (`SHIFT_FRAMES_IN_FLIGHT=2`, 1280x720, 60 Hz pace). All visual checkpoints (`arrival`, `blocked-0`, `prompt`, `driving-4251`, `results-4251`, `award`, `free-roam`) verified clean on P4 (`m1_5-p4-check2`) and P5-Ultra (`m1_5-p5-ultra`).
+
+| Metric | Phase 0 Baseline (`m1_5-p0-fif2`) | Phase 2 (`m1_5-p2-doro`) | Phase 3 (`m1_5-p3-doro`) | Phase 4 High (`m1_5-p4-check2`) | Phase 5 Ultra (`m1_5-p5-ultra`, warm+xfer) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Swaps | 38 | 39 | 62 | 62 | 58 |
+| `total_ms` med / p95 / max | 784.5 / 867.8 / 951.3 | 251.4 / 1051.9 / 1318.1 | 101.3 / 368.2 / 768.4 | **101.3 / 168.6 / 551.4** | 101.3 / 206.7 / 584.9 |
+| `gather_ms` med / p95 / max | 316.6 / 369.8 / 433.1 | 153.7 / 716.5 / 756.0 | 32.6 / 53.8 / 64.9 | **32.0 / 52.4 / 63.2** | 34.3 / 67.7 / 81.7 |
+| `read_ms` med / p95 / max | 1.63 / 7.51 / 10.71 | 7.96 / 53.73 / 56.94 | 0.22 / 9.79 / 16.17 | 0.16 / 2.95 / 4.42 | **0.00 / 0.00 / 0.00** (0 reads) |
+| `mesh_ms` / `build_ms` / `stage_ms` med | 129.2 / 231.5 / 25.1 | 25.5 / 9.2 / 4.7 | 16.5 / 7.1 / 3.1 | **16.5 / 7.1 / 3.2** | 16.3 / 7.4 / 3.0 |
+| `ready_wait_ms` med / max | 0.0 / 0.0 | 0.0 / 200.1 | 0.0 / 200.1 | **0.0 / 0.0** | 0.0 / 16.7 |
+| `commit_ms` med / max | 7.13 / 10.73 | 1.74 / 6.47 | 1.58 / 6.22 | 1.59 / 6.13 | **1.59 / 5.91** |
+| `swap_ms` med | 42.3 | 32.6 | 17.0 | 17.2 | **16.9** |
+| `table_build_ms` med / max | 0.21 / 0.34 | 0.33 / 1.64 | 0.32 / 0.44 | 0.32 / 0.51 | **0.32 / 0.45** |
+| GPU draw arena hit rate | 30.34% | 90.87% | 93.64% | **93.63%** | 93.20% |
+| Copied V+I MB med / total | 145.8 / 5,445 | 17.3 / 984 | 13.7 / 1,189 | **13.7 / 1,192** | 13.8 / 1,160 |
+| Coalesced copy regions med | 2,540 | 140 | 159 | **155** | 170 |
+| `gpu_table_white` / `missing` / `arena_resets` | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | **0 / 0 / 0** | **0 / 0 / 0** |
+| Driving frames `> 25 ms` / max `frame_ms` | 0 / 22.05 ms | 0 / 20.17 ms | 0 / 23.23 ms | **0 / 21.93 ms** | 0 / 24.84 ms |
+| `queue_lock_ms` max / `draw_record_ms` max | 0.015 / 6.36 | 0.030 / 3.76 | 0.012 / 2.23 | 0.014 / 2.25 | **0.007 / 3.64** |
+
+### 7.3 Honest Verification Caveats
+
+- **Vulkan validation layers:** `VK_LAYER_KHRONOS_validation` is not installed on this Windows workstation (`C:\VulkanSDK` absent), so `showroom_vram_tests` executed on real RTX 4080 hardware without validation layers active (`0 failure(s)`). Validation-layer synchronization verification should be run on a host with the Vulkan SDK installed.
+- **Physical storage & hardware matrix:** Measurements above establish desktop Profile E/F behavior on fast local storage (NVMe/OS-cached) and prove `0` physical reads under explicit Ultra extent warming; physical spinning-HDD (Profiles A/C) and UMA/8 GB constrained hardware (Profiles A/B/G) were not physically attached to this workstation and remain labeled as unmeasured on physical hardware.
+- **Strict Q018 parity:** Streaming benchmarks are engineering performance diagnostics and remain strictly separate from Q018 visual/audio parity certification (`parity/fh2/scorecard.json`).
+

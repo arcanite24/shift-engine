@@ -1269,17 +1269,17 @@ bool Showroom::submit_pending_world_upload(PendingWorld& p, bool allow_blocking_
   }
   vkEndCommandBuffer(p.cmd);
   VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
-  submit.commandBufferCount = 1;
-  submit.pCommandBuffers = &p.cmd;
+  submit.commandBufferCount = 1, submit.pCommandBuffers = &p.cmd;
+  const bool use_xfer = world_upload_scheduler::use_async_world_transfer(r_.transfer_queue_);
+  VkQueue dst_q = use_xfer ? r_.transfer_queue_ : r_.queue_;
+  std::mutex& dst_m = use_xfer ? r_.transfer_queue_mutex_ : r_.queue_mutex_;
   VkResult submitted;
   {
-    std::lock_guard<std::mutex> qlock(r_.queue_mutex_);
-    submitted = vkQueueSubmit(r_.queue_, 1, &submit, p.fence);
+    std::lock_guard<std::mutex> qlock(dst_m);
+    submitted = vkQueueSubmit(dst_q, 1, &submit, p.fence);
   }
   if (submitted != VK_SUCCESS) {
-    vkDestroyFence(r_.device_, p.fence, nullptr);
-    p.fence = VK_NULL_HANDLE;
-    error = "world upload submit";
+    vkDestroyFence(r_.device_, p.fence, nullptr), p.fence = VK_NULL_HANDLE, error = "world upload submit";
     return false;
   }
   return true;
@@ -1300,12 +1300,9 @@ bool Showroom::begin_world(StagedWorld staged, std::string& error) {
   auto p = std::make_unique<PendingWorld>();
   p->staged = std::move(staged);
   const bool had_world_before = !world_draws_.empty();
-  if (p->staged.vertices && p->staged.indices) {
-    if (!submit_pending_world_upload(*p, !had_world_before, error)) {
-      pending_world_ = std::move(p);
-      drop_pending_world();
-      return false;
-    }
+  if (p->staged.vertices && p->staged.indices && !submit_pending_world_upload(*p, !had_world_before, error)) {
+    pending_world_ = std::move(p), drop_pending_world();
+    return false;
   }
   const bool need_immediate_swap =
       !p->deferred_arena_place && had_world_before && p->staged.arena && arena_on() && world_draws_.empty() &&
@@ -1324,11 +1321,10 @@ bool Showroom::poll_world(bool wait, bool* swapped) {
   if (p.deferred_arena_place) {
     std::string sub_err;
     if (!submit_pending_world_upload(p, wait, sub_err)) {
-      add_note("world deferred upload: " + sub_err);
-      drop_pending_world();
+      add_note("world deferred upload: " + sub_err), drop_pending_world();
       return false;
     }
-    if (p.deferred_arena_place) return true;  // in-flight frame still pinning old draws: retry next frame
+    if (p.deferred_arena_place) return true;
   }
   if (p.fence) {
     const VkResult status = vkGetFenceStatus(r_.device_, p.fence);
@@ -1338,9 +1334,12 @@ bool Showroom::poll_world(bool wait, bool* swapped) {
     }
     bool submitted_next = false;
     if (p.staged.arena && arena_on()) {
-      if (!world_upload_scheduler::submit_next_slice(this, r_.device_, r_.pool_, r_.queue_, r_.queue_mutex_,
-                                                     *gpu_world_, p.staged.vertices->buffer, p.staged.indices->buffer,
-                                                     wait, p.cmd, p.fence, submitted_next)) {
+      const bool use_xfer = world_upload_scheduler::use_async_world_transfer(r_.transfer_queue_);
+      VkQueue dst_q = use_xfer ? r_.transfer_queue_ : r_.queue_;
+      std::mutex& dst_m = use_xfer ? r_.transfer_queue_mutex_ : r_.queue_mutex_;
+      if (!world_upload_scheduler::submit_next_slice(this, r_.device_, r_.pool_, dst_q, dst_m, *gpu_world_,
+                                                     p.staged.vertices->buffer, p.staged.indices->buffer, wait, p.cmd,
+                                                     p.fence, submitted_next)) {
         drop_pending_world();
         return false;
       }

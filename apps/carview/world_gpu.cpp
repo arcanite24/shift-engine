@@ -795,8 +795,12 @@ void WorldGpu::record_copies(VkCommandBuffer cmd, VkBuffer staged_vertices, cons
     }
     vkCmdCopyBuffer(cmd, src, dst, uint32_t(regions.size()), regions.data());
   };
-  run(staged_vertices, vertices_.buffer, vertex_copies);
-  run(staged_indices, indices_.buffer, index_copies);
+  run(staged_vertices, vertices_.buffer, vertex_copies), run(staged_indices, indices_.buffer, index_copies);
+  if (vertex_copies.empty() && index_copies.empty()) return;
+  VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, VK_ACCESS_TRANSFER_WRITE_BIT,
+                     VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_INDEX_READ_BIT};
+  vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_VERTEX_INPUT_BIT, 0, 1, &mb, 0, nullptr,
+                       0, nullptr);
 }
 
 void WorldGpu::queue_index_zero(uint32_t first_index, uint32_t count) {
@@ -808,8 +812,7 @@ void WorldGpu::queue_index_zero(uint32_t first_index, uint32_t count) {
 void WorldGpu::queue_index_restore(uint32_t first_index, std::vector<uint32_t> indices) {
   if (indices.empty()) return;
   std::lock_guard<std::mutex> lock(mutex_);
-  const uint32_t count = uint32_t(indices.size());
-  pending_index_patches_.push_back({first_index, count, std::move(indices)});
+  pending_index_patches_.push_back({first_index, uint32_t(indices.size()), std::move(indices)});
 }
 
 uint32_t WorldGpu::texture_slot(uint32_t record) const {
@@ -1534,19 +1537,14 @@ void WorldGpu::record_hiz(VkCommandBuffer cmd, VkImageView depth_view, uint32_t 
   struct Push {
     uint32_t src_w, src_h, dst_w, dst_h, rev_z, pass_idx;
   };
-  // Pass 0: full-res depth_resolved_ -> mips 0..4 (512x256 down to 32x16).
   const Push pc0{depth_w, depth_h, kHizWidth, kHizHeight, reverse_z ? 1u : 0u, 0u};
   vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, hiz_pipeline_layout_, 0, 1, &s.hiz_sets[0], 0, nullptr);
   vkCmdPushConstants(cmd, hiz_pipeline_layout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc0, &pc0);
   vkCmdDispatch(cmd, kHizWidth / 16u, kHizHeight / 16u, 1u);
-
-  // Transition mips 0..4 to SHADER_READ_ONLY_OPTIMAL so Pass 1 can sample mip 4 (32x16).
   img_barrier(cmd, hiz_image_.image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
               VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
               VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
               VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, 0u, 5u);
-
-  // Pass 1: mip 4 (32x16) -> mips 5..9 (16x8 down to 1x1) in a single 16x16 workgroup.
   const Push pc1{kHizWidth >> 4u, kHizHeight >> 4u, kHizWidth >> 5u, kHizHeight >> 5u, reverse_z ? 1u : 0u, 1u};
   vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, hiz_pipeline_layout_, 0, 1, &s.hiz_sets[1], 0, nullptr);
   vkCmdPushConstants(cmd, hiz_pipeline_layout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc1, &pc1);
@@ -1556,9 +1554,7 @@ void WorldGpu::record_hiz(VkCommandBuffer cmd, VkImageView depth_view, uint32_t 
               VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
               VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
               VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, 5u, kHizMips - 5u);
-  r_.set_hiz_dimensions(kHizWidth, kHizHeight, kHizMips);
-  hiz_target_gen_ = cur_tgen;
-  hiz_valid_ = true;
+  r_.set_hiz_dimensions(kHizWidth, kHizHeight, kHizMips), hiz_target_gen_ = cur_tgen, hiz_valid_ = true;
 }
 
 }  // namespace carview

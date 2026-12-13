@@ -85,6 +85,16 @@ inline uint32_t live_upload_max_regions() {
   return 512u;
 }
 
+// Phase 5A: optional same-family secondary transfer queue for decoupled world copy submits
+// (reversible via SHIFT_ASYNC_WORLD_TRANSFER=0; requires transfer_queue != VK_NULL_HANDLE).
+inline bool use_async_world_transfer(VkQueue transfer_queue) {
+  if (transfer_queue == VK_NULL_HANDLE) return false;
+  if (const char* e = std::getenv("SHIFT_ASYNC_WORLD_TRANSFER"); e && *e) {
+    return e[0] == '1';
+  }
+  return false;
+}
+
 inline void set_arena_active(const void* key, bool active) {
   auto& reg = registry();
   std::lock_guard<std::mutex> lock(reg.mutex);
