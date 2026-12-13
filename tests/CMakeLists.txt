@@ -953,6 +953,9 @@ if(SHIFT_BUILD_CARVIEW)
     ../apps/carview/runtime/control_mapper.cpp
     ../apps/carview/runtime/oracle_pad_source.cpp
     ../apps/carview/runtime/live_telemetry_writer.cpp
+    ../apps/carview/render/scene_host_async_world.cpp
+    ../apps/carview/render/world_chunk_cache.cpp
+    ../apps/carview/titles/shared/world_backend_render_source.cpp
     ../apps/carview/titles/shared/forzatech_car_filter.cpp
     ../apps/carview/render/render_depth.cpp
     ../apps/carview/radio_stream_decoder.cpp
