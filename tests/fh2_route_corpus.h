@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <cstdio>
 #include <map>
-#include <memory>
 #include <vector>
 
 #include "drive/mesh_ground.h"
@@ -16,6 +15,7 @@
 #include "shift/vfs/vfs.h"
 #include "world/collision.h"
 #include "world/open_world_async_streamer.h"
+#include "world/world_decoded_batch_cache.h"
 
 namespace fh2_test {
 
@@ -28,11 +28,16 @@ inline bool check_streamed_road(const shift::vfs::VirtualFileSystem& vfs) {
   if (!backend.gather_stream_snapshot_async(9134.983, -6933.762, 500, snapshot) || !snapshot.ground) return false;
   const drive::Vec3 above{9264.41, 55.10, -6981.02};
   std::vector<std::array<float, 3>> vertices;
-  for (const auto& b : snapshot.visual_batches) {
+  auto collect_batch = [&](const world::WorldVisualBatch& b) {
     if (above.x < b.aabb_min[0] || above.x > b.aabb_max[0] || above.z < b.aabb_min[2] || above.z > b.aabb_max[2])
-      continue;
+      return;
     for (const auto index : b.indices) vertices.push_back(b.vertices.at(index).pos);
+  };
+  for (const auto& g : snapshot.cached_batch_groups) {
+    if (g)
+      for (const auto& b : g->batches) collect_batch(b);
   }
+  for (const auto& b : snapshot.visual_batches) collect_batch(b);
   if (vertices.empty()) return false;
   drive::MeshGround visual(std::move(vertices));
   drive::Hit drawn{}, physical{};
