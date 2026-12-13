@@ -981,7 +981,7 @@ void main() {
     }
     if ((flags & kFlagEmissiveMap) != 0u) {
       float em_f = clamp((draw.params.z - floor(draw.params.z + 0.01)) / 0.45, 0.0, 1.0);
-      float em_g = max(step(v_emissive_thresh, frame.sky_color.w), em_f);
+      float em_g = max(smoothstep(v_emissive_thresh - 0.04, v_emissive_thresh + 0.04, frame.sky_color.w), em_f);
       if (em_g > 0.002) {
         highp vec2 em_uv = v_uv0 * draw.tint.xy;
         vec3 em = ((flags & kFlagLightMap) != 0u) ? texture(layer_c, em_uv).rgb : texture(light_map, em_uv).rgb;
@@ -1370,11 +1370,26 @@ void main() {
         float edge_mask_b = smoothstep(0.0, 0.12, raw_b) * (1.0 - smoothstep(0.88, 1.0, raw_b));
         layer_b_w = clamp(raw_b + noise_edge * edge_mask_b, 0.0, 1.0);
         t = mix(t, b, layer_b_w);
-        if ((flags & kFlagRoad) != 0u && (flags & kFlagLayerC) != 0u) {
+        if ((flags & kFlagLayerC) != 0u) {
           highp vec2 tc = unpackHalf2x16(floatBitsToUint(draw.params.w));
           if (abs(tc.x) < 1e-4) tc.x = draw.tint.z;
           if (abs(tc.y) < 1e-4) tc.y = draw.tint.w;
-          vec4 c = texture(layer_c, v_uv0 * tc);
+          highp vec2 uv_c = v_uv0 * tc;
+          vec4 c;
+          if (hex_global) {
+            highp vec2 uv_c_dx = uv0_dx_quad * tc;
+            highp vec2 uv_c_dy = uv0_dy_quad * tc;
+            if (use_hex) {
+              SAMPLE_HEX_TILE_GRAD(layer_c, uv_c, uv_c_dx, uv_c_dy, c);
+              if (hex_blend < 0.999) {
+                c = mix(textureGrad(layer_c, uv_c, uv_c_dx, uv_c_dy), c, hex_blend);
+              }
+            } else {
+              c = textureGrad(layer_c, uv_c, uv_c_dx, uv_c_dy);
+            }
+          } else {
+            c = texture(layer_c, uv_c);
+          }
           float raw_c = clamp(v_colour.g, 0.0, 1.0);
           float edge_mask_c = smoothstep(0.0, 0.12, raw_c) * (1.0 - smoothstep(0.88, 1.0, raw_c));
           layer_c_w = clamp(raw_c + noise_edge * edge_mask_c, 0.0, 1.0);
@@ -1578,16 +1593,19 @@ void main() {
   float ndl = max(dot(n, sun), 0.0);
   float raw_shade = 1.0;
   bool is_bb_shadow = (flags & kFlagBillboard) != 0u;
-  bool is_fol_soft = is_bb_shadow || ((flags & (kFlagAnimFlag | kFlagGrass)) == (kFlagAnimFlag | kFlagGrass));
+  bool is_flag_cloth = ((flags & kFlagAnimFlag) != 0u) && ((flags & kFlagGrass) == 0u);
+  bool is_fol_soft = is_bb_shadow || ((flags & kFlagAnimFlag) != 0u);
   if (shadow_scale > 0.001 && (is_bb_shadow || ndl > 0.0) &&
       (!kMobileFast || kThreeCascades || eye_dist < 420.0)) {
-    // Tree billboard cards and alpha-cutout foliage (world_coverage_, kWorldPassMode == 2) use
-    // 1-tap hardware bilinear compare (4x fewer shadow fetches, visually identical on leafy
-    // silhouettes); solid world opaque geometry uses full 4-tap PCF.
-    float s_val = sun_shadow(v_position, is_bb_shadow ? up : n_geom, !is_bb_shadow && blend != kCoverage,
-                             (kWorldPassMode == 2) || (blend == kCoverage) || is_bb_shadow ||
+    // Tree billboard cards, alpha-cutout foliage (world_coverage_, kWorldPassMode == 2), and
+    // wind-animated flags (offset along sun/up so waving cloth never self-shadows its static CSM plane)
+    // use 1-tap hardware bilinear compare; solid world opaque geometry uses full 4-tap PCF.
+    vec3 sh_pos = is_flag_cloth ? (v_position + up * 0.35 + sun * 0.25) : v_position;
+    float s_val = sun_shadow(sh_pos, (is_bb_shadow || is_flag_cloth) ? up : n_geom,
+                             !is_bb_shadow && !is_flag_cloth && blend != kCoverage,
+                             (kWorldPassMode == 2) || (blend == kCoverage) || is_bb_shadow || is_flag_cloth ||
                                  (kMobileFast && eye_dist > 24.0));
-    raw_shade = is_fol_soft ? mix(0.38, 1.0, s_val) : s_val;
+    raw_shade = is_flag_cloth ? mix(0.62, 1.0, s_val) : (is_fol_soft ? mix(0.38, 1.0, s_val) : s_val);
   }
   mediump float shade = mix(1.0, raw_shade, shadow_scale);
   mediump float ibl_amb = frame.sun_color.w >= 0.0 ? max(frame.car_light_top.w, 0.01) : 1.0;
@@ -1837,7 +1855,7 @@ void main() {
   // Staggered dusk/dawn self-emissive EmissiveMapSampler (slot 3; lit windows & neon signs).
   // Dual _EMIS + _LM building props read EmissiveMap from layer_c while Light_Map summed pre-albedo above.
   if (has_em) {
-    float lit_flag = step(v_emissive_thresh, frame.sky_color.w);
+    float lit_flag = smoothstep(v_emissive_thresh - 0.04, v_emissive_thresh + 0.04, frame.sky_color.w);
     float em_gain = max(lit_flag, emissive_force);
     if (em_gain > 0.002) {
       highp vec2 em_uv = v_uv0 * draw.tint.xy;

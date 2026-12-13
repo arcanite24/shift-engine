@@ -123,9 +123,13 @@ struct DrawGpu {  // std430: eight vec4
   float box_min[4];    // xyz in the current scenery frame
   float box_max[4];
   uint32_t draw[4];    // index_count, first_index, vertex_offset (int bits), batch
-  float shift[4];      // xyz: added to the vertices (origin difference), w unused
+  float shift[4];      // xyz: added to the vertices (origin difference), w: stable world-space emissive threshold
 };
 static_assert(sizeof(DrawGpu) == 128);
+
+// Computes an origin-invariant dusk switch-on threshold in [0.06, 0.94] from
+// absolute world-space AABB center so building windows never blink on stream swaps.
+float stable_emissive_thresh(const float box_min[3], const float box_max[3], double origin_x, double origin_z);
 
 struct TreeInstanceGpu {  // std430: four vec4 (64 bytes per tree billboard)
   float base_hw[4];    // xyz base in scenery frame, w half_width

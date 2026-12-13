@@ -6,8 +6,10 @@
 #include <vector>
 
 #include "drive/mesh_ground.h"
+#include "fh1data/rmb.h"
 #include "world/collision_residency.h"
 #include "world/streaming_policy.h"
+#include "world/world.h"
 #include "world/world_decoded_batch_cache.h"
 #include "world/world_demand.h"
 #include "world/world_pvs.h"
@@ -178,6 +180,27 @@ void test_lod_filter_and_hidden_helpers() {
                                   false));
   CHECK(flt.is_object_suppressed("ta_amalfi_rt_wall_stone_b_08_lod**", 1, {4733.0f, 173.0f, -8040.0f},
                                  {4883.0f, 192.0f, -7857.0f}, false));
+
+  // H_VBLND3_222_* routes TEXCOORD1 (offset 20) to uv0 while preserving AO/LM at offset 24.
+  const auto l222 = fh1::rmb_vertex_layout("H_VBLND3_222_NORM1FADE_AO_LM_SUMO", 36);
+  CHECK(l222.known && l222.texcoord[0] == 20 && l222.texcoord[1] == 16 && l222.texcoord[2] == 24);
+  CHECK(l222.tangent == 28 && l222.colour == 32 && l222.last_texcoord() == 2);
+
+  // H_VBLND3_*_SUMO with zero c4.x must NOT set weight_gain = 0 (which collapses red blend to 128).
+  const std::array<uint32_t, 8> slots{10u, 11u, 12u, 13u, 14u, 15u, 16u, 17u};
+  const std::vector<std::array<float, 4>> pc = {
+      {2.0f, 2.0f, 2.0f, 2.0f},  {2.0f, 2.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f, 0.0f},
+      {0.1f, 10.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f, 0.0f}, {1.0f, 1.0f, 1.0f, 0.0f},
+  };
+  const auto r_sumo = world::resolve_effect_material("H_VBLND3_112_MODULATE_AO_LM", slots, slots, pc);
+  CHECK(r_sumo.weight_gain < 0.0f);
+  // Classic 2-layer FH1 H_VBLND with positive c4.x still preserves weight_gain.
+  const std::vector<std::array<float, 4>> pc_fh1 = {
+      {1.0f, 1.0f, 1.0f, 1.0f}, {1.0f, 1.0f, 1.0f, 1.0f}, {0.0f, 0.0f, 0.0f, 0.0f},
+      {0.0f, 0.0f, 0.0f, 0.0f}, {2.5f, 0.0f, 0.0f, 0.0f},
+  };
+  const auto r_fh1 = world::resolve_effect_material("H_VBLND_SPEC_AO", slots, slots, pc_fh1);
+  CHECK(std::fabs(r_fh1.weight_gain - 2.5f) < 1e-4f);
 }
 
 }  // namespace

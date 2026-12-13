@@ -205,6 +205,14 @@ std::string effect_name(const std::string& path) {
   return name;
 }
 
+std::array<float, 4> load_uv_offset_scale(const uint8_t* p) {
+  std::array<float, 4> uv{load_bef32(p), load_bef32(p + 4), load_bef32(p + 8), load_bef32(p + 12)};
+  for (float v : uv) {
+    if (!std::isfinite(v)) return {0.0f, 0.0f, 1.0f, 1.0f};
+  }
+  return uv;
+}
+
 }  // namespace
 
 bool parse_render_materials(std::span<const uint8_t> data, RenderModel& m, std::string* error) {
@@ -275,8 +283,7 @@ bool parse_render_materials(std::span<const uint8_t> data, RenderModel& m, std::
           }
           uint32_t uv_cnt = 0;
           if (ptype == 0u && is_uv_write_at(at, uv_cnt)) {
-            walked.push_back({load_bef32(&data[at + 4]), load_bef32(&data[at + 8]),
-                              load_bef32(&data[at + 12]), load_bef32(&data[at + 16])});
+            walked.push_back(load_uv_offset_scale(&data[at + 4]));
           }
           at += step;
         } else {
@@ -298,8 +305,7 @@ bool parse_render_materials(std::span<const uint8_t> data, RenderModel& m, std::
         bool ones = true;
         for (int k = 0; k < 4; ++k) ones = ones && load_bef32(&data[at + 20 + 4 * size_t(k)]) == 1.0f;
         if (!ones) continue;
-        scanned.push_back({load_bef32(&data[at + 4]), load_bef32(&data[at + 8]),
-                           load_bef32(&data[at + 12]), load_bef32(&data[at + 16])});
+        scanned.push_back(load_uv_offset_scale(&data[at + 4]));
         at += 35;
       }
       if (scanned.size() > m.uv_offset_scale.size()) {
@@ -352,6 +358,16 @@ RmbVertexLayout rmb_vertex_layout(const std::string& e, uint32_t stride) {
               (starts("H_ROAD_") && e.find("_NORM") != std::string::npos) ||
               (starts("H_VBLND_NORM") && e.find("_OVLY") != std::string::npos))) {
     l.normal = 12, l.texcoord = {16, 20, -1}, l.tangent = 24, l.colour = 28;
+  } else if (starts("H_VBLND3_222") && (stride == 32 || stride == 36 || stride == 40)) {
+    // FH2 H_VBLND3_222_* shaders sample all 3 blend layers from TEXCOORD1 (offset 20),
+    // while TEXCOORD0 (offset 16) holds coarse macro tile coords and TEXCOORD2 (offset 24)
+    // holds AO/lightmap UVs. Route offset 20 into texcoord[0] so detail tiling resolves cleanly.
+    l.normal = 12, l.texcoord = {20, 16, 24};
+    if (stride == 32) {
+      l.colour = 28;
+    } else {
+      l.tangent = 28, l.colour = 32;
+    }
   } else if (stride == 40 && (has_norm || has_lm_ao)) {
     l.normal = 12, l.texcoord = {16, 20, 24}, l.tangent = 28, l.colour = 32;
   } else {

@@ -375,9 +375,9 @@ ResolvedMaterialSlots resolve_effect_material(
   const bool has_refl = has_tok("_REFL");
 
   out.vblend_opac = vblend_opac;
-  // Only pre-crush vertex blend weights on simple 2-layer vblend without mask/noise;
-  // _MASK and _NOISE transitions evaluate smoothly per-pixel in world_frag.
-  if (vblend && !has_mask && !has_noise && !vblend_opac) {
+  // Only pre-crush 2-layer FH1 vblend weights; skip H_VBLND3_*_SUMO and zero/missing c4.x.
+  if (vblend && !starts("H_VBLND3") && !has_mask && !has_noise && !vblend_opac && pixel_constants.size() > 4 &&
+      std::isfinite(constant(4)[0]) && constant(4)[0] > 1e-4f) {
     out.weight_gain = constant(4)[0];
   } else if (vblend_opac && !has_mask) {
     out.weight_gain = (pixel_constants.size() > 4 && std::isfinite(constant(4)[0])) ? constant(4)[0] : 1.0f;

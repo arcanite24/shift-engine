@@ -192,6 +192,18 @@ IndirectBatches build_indirect(const std::vector<DrawGpu>& table, const CullView
   return out;
 }
 
+float stable_emissive_thresh(const float box_min[3], const float box_max[3], double origin_x, double origin_z) {
+  const double wx = 0.5 * (double(box_min[0]) + double(box_max[0])) + origin_x;
+  const double wy = 0.5 * (double(box_min[1]) + double(box_max[1]));
+  const double wz = 0.5 * (double(box_min[2]) + double(box_max[2])) + origin_z;
+  const double gx = std::floor(wx * 0.0625 + 0.5);
+  const double gy = std::floor(wy * 0.0625 + 0.5);
+  const double gz = std::floor(wz * 0.0625 + 0.5);
+  const double s = std::sin(gx * 12.9898 + gy * 78.233 + gz * 37.719) * 43758.5453;
+  const double f = s - std::floor(s);
+  return float(0.06 + 0.88 * std::clamp(f, 0.0, 1.0));
+}
+
 HizBox hiz_project_box(const float prev_vp[16], const float box_min[3], const float box_max[3], uint32_t hiz_w,
                        uint32_t hiz_h, bool reverse_z) {
   HizBox out{};

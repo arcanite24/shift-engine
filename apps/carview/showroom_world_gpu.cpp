@@ -1419,8 +1419,8 @@ bool Showroom::build_gpu_table(std::string& error) {
     row.draw[1] = d.first_index;
     std::memcpy(&row.draw[2], &d.vertex_offset, sizeof(int32_t));
     row.draw[3] = batch;
-    row.shift[0] = d.shift[0];
-    row.shift[2] = d.shift[1];
+    row.shift[0] = d.shift[0], row.shift[2] = d.shift[1];
+    row.shift[3] = gpuworld::stable_emissive_thresh(d.box_min, d.box_max, world_origin_[0], world_origin_[1]);
     rows.push_back(row);
     ++per_batch[batch];
     d.gpu = true;

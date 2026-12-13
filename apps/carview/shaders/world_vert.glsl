@@ -186,24 +186,20 @@ void main() {
     v_emissive_thresh = 0.06;
   } else {
   v_fade = vec2(0.0);
-  // Deterministic per-instance/building dusk/dawn switch-on threshold (ModelData.x in [0.06, 0.94])
-  // computed only for emissive-map draws (skips SFU sin() on >98% of world vertices).
+  // Deterministic per-building dusk/dawn switch-on threshold (ModelData.x in [0.06, 0.94])
+  // computed from absolute world coordinates on CPU (shift.w) so windows never blink on stream swaps.
   if ((flags & 8388608u) != 0u) {
-    vec3 prop_id;
-    if (in_centre.x != 0 || in_centre.y != 0 || in_centre.z != 0) {
-      // Placed prop instance: (in_pos + in_centre*0.1) reconstructs the shared instance pivot;
-      // snap to a 2 m grid centered with +0.5 so decimetre quantization never splits one building.
-      prop_id = floor((in_pos + vec3(in_centre.xyz) * 0.1) * 0.5 + vec3(0.5));
-    } else {
 #ifdef GPU_DRIVEN
-      // Non-instanced building draw: hash the draw's bounding-box center so every window on
-      // the same building switches on together instead of splitting across per-vertex cells.
-      prop_id = floor((items[did].box_min.xyz + items[did].box_max.xyz) * 0.0625 + vec3(0.5));
-#else
-      prop_id = vec3(floor(in_pos.x * 0.0625 + 0.5), 0.0, floor(in_pos.z * 0.0625 + 0.5));
-#endif
+    if (items[did].shift.w > 0.0) {
+      v_emissive_thresh = items[did].shift.w;
+    } else {
+      vec3 sz = floor((items[did].box_max.xyz - items[did].box_min.xyz) * 0.5 + vec3(0.5));
+      float wy = floor((items[did].box_min.y + items[did].box_max.y) * 0.25 + 0.5);
+      v_emissive_thresh = 0.06 + 0.88 * fract(sin(dot(vec3(sz.x, wy, sz.z), vec3(12.9898, 78.233, 37.719))) * 43758.5453);
     }
-    v_emissive_thresh = 0.06 + 0.88 * fract(sin(dot(prop_id, vec3(12.9898, 78.233, 37.719))) * 43758.5453);
+#else
+    v_emissive_thresh = 0.25;
+#endif
   } else {
     v_emissive_thresh = 0.06;
   }
@@ -403,7 +399,7 @@ void main() {
     vec3 horiz_n = vec3(v_normal.x, 0.0, v_normal.z);
     vec3 fallback_dir = normalize(frame.env_basis_x.xyz * w_xz.x + frame.env_basis_z.xyz * w_xz.y);
     vec3 wave_dir = length(horiz_n) > 0.15 ? normalize(horiz_n) : fallback_dir;
-    world.xyz += wave_dir * (wave * pin * (0.04 + wamp * 0.12));
+    world.xyz += wave_dir * (wave * pin * (0.025 + wamp * 0.07));
     v_position = world.xyz;
   } else if ((flags & kFlagGrass) != 0u) {
     // Procedural grass quads are static (no wind sway) and collapse to zero-area past draw distance.

@@ -584,6 +584,24 @@ void test_smash_hide_tracker() {
   CHECK(!pruned_trash.empty());
 }
 
+void test_stable_emissive_thresh() {
+  // Dusk window threshold must stay invariant across streaming-origin recenters.
+  const float bmin_a[3] = {120.5f, 18.0f, -340.25f};
+  const float bmax_a[3] = {132.5f, 34.0f, -328.25f};
+  const float t0 = stable_emissive_thresh(bmin_a, bmax_a, 9400.0, -7200.0);
+  CHECK(t0 >= 0.06f && t0 <= 0.94f);
+  // Shift streaming origin by (+150, -240) and shift local box inversely by (-150, +240).
+  const float bmin_b[3] = {bmin_a[0] - 150.0f, bmin_a[1], bmin_a[2] + 240.0f};
+  const float bmax_b[3] = {bmax_a[0] - 150.0f, bmax_a[1], bmax_a[2] + 240.0f};
+  const float t1 = stable_emissive_thresh(bmin_b, bmax_b, 9550.0, -7440.0);
+  CHECK(std::fabs(t0 - t1) < 1e-5f);
+  // Distinct world buildings produce distinct thresholds.
+  const float bmin_c[3] = {410.0f, 18.0f, -50.0f};
+  const float bmax_c[3] = {422.0f, 34.0f, -38.0f};
+  const float t2 = stable_emissive_thresh(bmin_c, bmax_c, 9400.0, -7200.0);
+  CHECK(t2 >= 0.06f && t2 <= 0.94f && std::fabs(t0 - t2) > 1e-3f);
+}
+
 }  // namespace
 
 int main() {
@@ -597,6 +615,7 @@ int main() {
   test_early_z_batch_routing();
   test_flag_encoding_and_visual_invariants();
   test_smash_hide_tracker();
+  test_stable_emissive_thresh();
   if (failures) {
     std::printf("%d failure(s)\n", failures);
     return 1;

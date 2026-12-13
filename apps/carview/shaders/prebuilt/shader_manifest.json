@@ -53,14 +53,14 @@
     {
       "name": "world_frag.glsl",
       "kind": "header",
-      "lines": 1920,
+      "lines": 1938,
       "uses_bda": false,
       "notes": []
     },
     {
       "name": "world_vert.glsl",
       "kind": "header",
-      "lines": 448,
+      "lines": 444,
       "uses_bda": false,
       "notes": []
     }
@@ -73,7 +73,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 17660,
+      "spirv_bytes": 17632,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [],
@@ -128,7 +128,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 4800,
+      "spirv_bytes": 4928,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [],
@@ -175,7 +175,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 2664,
+      "spirv_bytes": 2672,
       "local_size": null,
       "push_constant_bytes": 112,
       "spec_constants": [],
@@ -263,7 +263,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 2996,
+      "spirv_bytes": 2984,
       "local_size": null,
       "push_constant_bytes": 0,
       "spec_constants": [],
@@ -333,7 +333,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 7816,
+      "spirv_bytes": 7672,
       "local_size": null,
       "push_constant_bytes": 16,
       "spec_constants": [],
@@ -372,7 +372,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 7812,
+      "spirv_bytes": 8056,
       "local_size": null,
       "push_constant_bytes": 16,
       "spec_constants": [],
@@ -411,7 +411,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 3852,
+      "spirv_bytes": 3900,
       "local_size": null,
       "push_constant_bytes": 0,
       "spec_constants": [
@@ -433,6 +433,7 @@
       ],
       "vertex_inputs": [],
       "capabilities": [
+        "DemoteToHelperInvocation",
         "Shader"
       ],
       "uses_point_size": false,
@@ -513,7 +514,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 11080,
+      "spirv_bytes": 11064,
       "local_size": null,
       "push_constant_bytes": 64,
       "spec_constants": [],
@@ -552,7 +553,7 @@
       "stage": "compute",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 21256,
+      "spirv_bytes": 21304,
       "local_size": [
         16,
         16,
@@ -640,7 +641,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 3444,
+      "spirv_bytes": 3428,
       "local_size": null,
       "push_constant_bytes": 16,
       "spec_constants": [],
@@ -709,7 +710,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 2996,
+      "spirv_bytes": 3012,
       "local_size": null,
       "push_constant_bytes": 16,
       "spec_constants": [],
@@ -748,7 +749,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 12016,
+      "spirv_bytes": 12120,
       "local_size": null,
       "push_constant_bytes": 80,
       "spec_constants": [],
@@ -764,6 +765,7 @@
       ],
       "vertex_inputs": [],
       "capabilities": [
+        "DemoteToHelperInvocation",
         "Shader"
       ],
       "uses_point_size": false,
@@ -787,7 +789,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 21264,
+      "spirv_bytes": 21324,
       "local_size": null,
       "push_constant_bytes": 48,
       "spec_constants": [
@@ -852,6 +854,7 @@
       ],
       "vertex_inputs": [],
       "capabilities": [
+        "DemoteToHelperInvocation",
         "Shader"
       ],
       "uses_point_size": false,
@@ -875,7 +878,7 @@
       "stage": "vertex",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 6660,
+      "spirv_bytes": 6668,
       "local_size": null,
       "push_constant_bytes": 0,
       "spec_constants": [],
@@ -940,7 +943,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 98076,
+      "spirv_bytes": 99316,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -1127,7 +1130,7 @@
       "stage": "compute",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 13424,
+      "spirv_bytes": 13536,
       "local_size": [
         8,
         8,
@@ -1244,7 +1247,7 @@
       "stage": "compute",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 13872,
+      "spirv_bytes": 13852,
       "local_size": [
         8,
         8,
@@ -1359,7 +1362,7 @@
       "stage": "compute",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 188556,
+      "spirv_bytes": 190544,
       "local_size": [
         8,
         8,
@@ -1562,7 +1565,7 @@
       "stage": "compute",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 80560,
+      "spirv_bytes": 81544,
       "local_size": [
         8,
         8,
@@ -1696,7 +1699,7 @@
       "stage": "compute",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 20840,
+      "spirv_bytes": 21116,
       "local_size": [
         8,
         8,
@@ -1821,7 +1824,7 @@
       "stage": "compute",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 9440,
+      "spirv_bytes": 9412,
       "local_size": [
         8,
         8,
@@ -1918,7 +1921,7 @@
       "stage": "compute",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 11884,
+      "spirv_bytes": 11836,
       "local_size": [
         8,
         8,
@@ -2050,7 +2053,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 1168,
+      "spirv_bytes": 1184,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [],
@@ -2066,6 +2069,7 @@
       ],
       "vertex_inputs": [],
       "capabilities": [
+        "DemoteToHelperInvocation",
         "Shader"
       ],
       "uses_point_size": false,
@@ -2089,7 +2093,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 250824,
+      "spirv_bytes": 252632,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -2274,6 +2278,7 @@
       ],
       "vertex_inputs": [],
       "capabilities": [
+        "DemoteToHelperInvocation",
         "Shader"
       ],
       "uses_point_size": false,
@@ -2297,7 +2302,7 @@
       "stage": "vertex",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 10420,
+      "spirv_bytes": 10476,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -2372,7 +2377,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 220880,
+      "spirv_bytes": 222424,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -2572,7 +2577,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 16116,
+      "spirv_bytes": 16132,
       "local_size": null,
       "push_constant_bytes": 96,
       "spec_constants": [
@@ -2624,6 +2629,7 @@
       ],
       "vertex_inputs": [],
       "capabilities": [
+        "DemoteToHelperInvocation",
         "Shader"
       ],
       "uses_point_size": false,
@@ -2704,7 +2710,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 26768,
+      "spirv_bytes": 26924,
       "local_size": null,
       "push_constant_bytes": 0,
       "spec_constants": [
@@ -2874,7 +2880,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 26936,
+      "spirv_bytes": 26800,
       "local_size": null,
       "push_constant_bytes": 48,
       "spec_constants": [],
@@ -2921,7 +2927,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 6840,
+      "spirv_bytes": 6876,
       "local_size": null,
       "push_constant_bytes": 48,
       "spec_constants": [],
@@ -2960,7 +2966,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 24276,
+      "spirv_bytes": 24516,
       "local_size": null,
       "push_constant_bytes": 96,
       "spec_constants": [],
@@ -3023,7 +3029,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 664,
+      "spirv_bytes": 680,
       "local_size": null,
       "push_constant_bytes": 0,
       "spec_constants": [
@@ -3036,6 +3042,7 @@
       "bindings": [],
       "vertex_inputs": [],
       "capabilities": [
+        "DemoteToHelperInvocation",
         "Shader"
       ],
       "uses_point_size": false,
@@ -3059,7 +3066,7 @@
       "stage": "vertex",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 3784,
+      "spirv_bytes": 3792,
       "local_size": null,
       "push_constant_bytes": 96,
       "spec_constants": [
@@ -3102,7 +3109,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 8764,
+      "spirv_bytes": 8788,
       "local_size": null,
       "push_constant_bytes": 48,
       "spec_constants": [],
@@ -3157,7 +3164,7 @@
       "stage": "compute",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 7016,
+      "spirv_bytes": 7064,
       "local_size": [
         64,
         1,
@@ -3231,7 +3238,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 14928,
+      "spirv_bytes": 14972,
       "local_size": null,
       "push_constant_bytes": 0,
       "spec_constants": [],
@@ -3278,7 +3285,7 @@
       "stage": "vertex",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 3072,
+      "spirv_bytes": 3080,
       "local_size": null,
       "push_constant_bytes": 16,
       "spec_constants": [],
@@ -3374,7 +3381,7 @@
       "stage": "vertex",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 2432,
+      "spirv_bytes": 2440,
       "local_size": null,
       "push_constant_bytes": 16,
       "spec_constants": [],
@@ -3419,7 +3426,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 31872,
+      "spirv_bytes": 34296,
       "local_size": null,
       "push_constant_bytes": 48,
       "spec_constants": [
@@ -3469,7 +3476,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 21952,
+      "spirv_bytes": 22056,
       "local_size": null,
       "push_constant_bytes": 32,
       "spec_constants": [],
@@ -3531,7 +3538,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 224612,
+      "spirv_bytes": 232928,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -3695,6 +3702,7 @@
       ],
       "vertex_inputs": [],
       "capabilities": [
+        "DemoteToHelperInvocation",
         "Shader"
       ],
       "uses_point_size": false,
@@ -3718,7 +3726,7 @@
       "stage": "vertex",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 24984,
+      "spirv_bytes": 23936,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -3798,7 +3806,7 @@
       "stage": "compute",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 9812,
+      "spirv_bytes": 9892,
       "local_size": [
         64,
         1,
@@ -3874,7 +3882,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 231248,
+      "spirv_bytes": 240740,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -4004,6 +4012,7 @@
       ],
       "vertex_inputs": [],
       "capabilities": [
+        "DemoteToHelperInvocation",
         "RuntimeDescriptorArray",
         "Shader",
         "ShaderNonUniform"
@@ -4029,7 +4038,7 @@
       "stage": "vertex",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 26720,
+      "spirv_bytes": 26608,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -4118,7 +4127,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 112464,
+      "spirv_bytes": 122188,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -4273,7 +4282,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 106820,
+      "spirv_bytes": 115484,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -4460,7 +4469,7 @@
       "stage": "vertex",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 10124,
+      "spirv_bytes": 10232,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [],
