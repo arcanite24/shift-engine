@@ -493,6 +493,7 @@ void Fh2SessionDirector::on_overlay_nav(GameSession& s, int screen_id, int nav_i
         !shift::games::fh2::Fh2GpsNavigator::valid_position(fu.map_snapped_wx, fu.map_snapped_wz))
       return;
     fu.ft_confirm_open = true;
+    fu.ft_confirm_is_hub = fu.map_snapped_is_hub;
     fu.ft_confirm_hub_idx = fu.map_snapped_hub_idx;
     fu.ft_confirm_wx = fu.map_snapped_wx;
     fu.ft_confirm_wz = fu.map_snapped_wz;
@@ -645,8 +646,7 @@ bool Fh2SessionDirector::step_and_render_freeroam_ui(GameSession& s, float dt_se
   }
   if (fu.ft_transition.active) {
     if (!fu.ft_transition.work_executed) {
-      if (!fast_travel_to_world_pos(s, fu.ft_confirm_wx, fu.ft_confirm_wz, fu.ft_confirm_label,
-                                    fu.ft_confirm_hub_idx >= 0)) {
+      if (!fast_travel_to_world_pos(s, fu.ft_confirm_wx, fu.ft_confirm_wz, fu.ft_confirm_label, fu.ft_confirm_is_hub)) {
         fu.ft_transition = {};
         fu.ft_loading_timer_s = 0.0;
         s.sys.ui4_host.set_screen(MultiGameUiScreen::kMapOrSeason);

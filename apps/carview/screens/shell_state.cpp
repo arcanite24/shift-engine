@@ -109,6 +109,18 @@ void MultiGameShell::set_title_logo(std::array<float, 4> logo_uv, float aspect_w
   has_title_logo_ = true;
 }
 
+bool MultiGameShell::set_car_owned_by_media(std::string_view media_name, bool owned) {
+  const std::string target = lower_ascii(media_name);
+  if (target.empty()) return false;
+  for (auto& c : cars_) {
+    if (lower_ascii(c.media_name) == target) {
+      c.owned = owned;
+      return true;
+    }
+  }
+  return false;
+}
+
 void MultiGameShell::set_events(std::vector<ShellEventEntry> events) {
   events_ = std::move(events);
   selected_event_idx_ = 0;

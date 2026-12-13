@@ -268,6 +268,7 @@ bool Fh2SessionDirector::reload_world_or_hub(GameSession& s, std::string_view ta
   const double gy = sample_fh2_safe_road_ground_y(s.backend->collision(), double(sp[0]), double(sp[2]), double(sp[1]));
   s.sys.vehicles[0]->reset(drive::Vec3{double(sp[0]), gy + 0.18, double(sp[2])}, double(hhead));
   s.sys.vehicles[0]->settle_on_ground(*s.sys.ground);
+  reset_relocated_activities(fh2_session_.get(), s.sys.vehicles[0]->position());
   finalize_fh2_teleport_camera_and_state(s, fh2_session_.get(), audio_bridge_, target_name, /*play_audio_cue=*/false);
   repopulate_world_traffic_and_traps(s);
   skill_chain_.clear_active_chain();
@@ -383,6 +384,7 @@ bool Fh2SessionDirector::fast_travel_to_world_pos(GameSession& s, double wx, dou
   const double gy = sample_fh2_safe_road_ground_y(s.backend->collision(), tx, tz, ty);
   s.sys.vehicles[0]->reset(drive::Vec3{tx, gy + 0.18, tz}, thead);
   s.sys.vehicles[0]->settle_on_ground(*s.sys.ground);
+  reset_relocated_activities(fh2_session_.get(), s.sys.vehicles[0]->position());
   finalize_fh2_teleport_camera_and_state(s, fh2_session_.get(), audio_bridge_, hub ? hub->key : std::string_view{},
                                          /*play_audio_cue=*/true);
   repopulate_world_traffic_and_traps(s);

@@ -112,6 +112,12 @@ class MultiGameShell {
   uint64_t credits() const { return credits_; }
   uint32_t driver_level() const { return driver_level_; }
   uint64_t driver_xp() const { return driver_xp_; }
+  void sync_progression(uint64_t credits, uint32_t level, uint64_t xp) {
+    credits_ = credits;
+    driver_level_ = std::max<uint32_t>(1u, level);
+    driver_xp_ = xp;
+  }
+  bool set_car_owned_by_media(std::string_view media_name, bool owned);
   const drive::MotorsportTuning& tuning() const { return tuning_; }
   const DrivingAssistsConfig& assists() const { return assists_; }
   int active_car_pi() const;

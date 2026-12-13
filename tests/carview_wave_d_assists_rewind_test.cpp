@@ -107,6 +107,15 @@ void test_assist_settings(carview::MultiGameShell& shell) {
   shell.render(pre1440, 2560, 1440, "CASTELLETTO", "2014 Lamborghini Huracan");
   check(pre720.items().size() >= 30 && pre720.items().size() == pre1440.items().size(),
         "PreRace DIFFICULTY tab renders cleanly with 720p/1440p parity");
+
+  shell.sync_progression(185400, 9, 94200);
+  check(shell.credits() == 185400 && shell.driver_level() == 9 && shell.driver_xp() == 94200,
+        "sync_progression updates shell credits, level, and XP");
+  check(shell.set_car_owned_by_media("LAM_Huracan_14", false) && !shell.catalog_car(0)->owned,
+        "set_car_owned_by_media toggles ownership to false");
+  check(shell.set_car_owned_by_media("LAM_Huracan_14", true) && shell.catalog_car(0)->owned &&
+            shell.fitted_upgrades().fitted_engine_swap_id == 777,
+        "set_car_owned_by_media preserves fitted upgrades when toggling ownership");
 }
 
 }  // namespace

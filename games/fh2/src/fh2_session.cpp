@@ -693,14 +693,12 @@ bool Fh2OpenWorldSession::start_head_to_head(uint32_t car_id) {
 bool Fh2OpenWorldSession::enter_car_meet(std::string_view hub_key) {
   return car_meets_.enter_car_meet(hub_key, vfs_);
 }
-
 void Fh2OpenWorldSession::leave_car_meet() {
   car_meets_.leave_car_meet();
 }
 int64_t Fh2OpenWorldSession::fast_travel_cost_cr() const {
   return collectibles_.fast_travel_cost();
 }
-
 bool Fh2OpenWorldSession::can_fast_travel(bool is_hub) const {
   return is_hub || progression_.perks().fast_travel_anywhere();
 }
@@ -715,16 +713,16 @@ bool Fh2OpenWorldSession::fast_travel_to(const std::array<double, 3>& dest, bool
     if (error) *error = "Insufficient credits for Fast Travel";
     return false;
   }
-  last_pos_ = dest;
-  has_last_pos_ = true;
+  last_pos_ = dest, has_last_pos_ = true;
+  (void)cancel_active_speed_zone();
+  if (auto* speed = collectibles_.speed_tracker()) speed->rebase_after_teleport(dest[0], dest[2]);
+  collectibles_.road_discovery().rebase_after_teleport(dest[0], dest[2]);
   return true;
 }
 bool Fh2OpenWorldSession::cancel_active_speed_zone() {
   const bool was_active = speed_zone_active_;
   if (auto* st = collectibles_.speed_tracker()) st->cancel_active();
-  speed_zone_active_ = false;
-  active_speed_zone_name_.clear();
-  active_speed_zone_avg_kmh_ = 0.0;
+  speed_zone_active_ = false, active_speed_zone_name_.clear(), active_speed_zone_avg_kmh_ = 0.0;
   return was_active;
 }
 }  // namespace shift::games::fh2

@@ -722,6 +722,25 @@ void test_horizon_promo_rewards_each_model_once() {
   CHECK(session.progression().driver_xp() == xp + 1000);
 }
 
+void test_fast_travel_rebases_road_discovery_and_speed_tracker() {
+  namespace fh2 = shift::games::fh2;
+  shift::vfs::VirtualFileSystem vfs;
+  fh2::Fh2OpenWorldSession session;
+  CHECK(session.init(vfs, {}));
+  session.progression().add_credits(25000, false);
+  const int64_t cr0 = session.progression().credits();
+  const int roads0 = session.hud_summary().roads_discovered;
+  const auto traps0 = session.hud_summary().speed_traps_completed;
+  CHECK(session.fast_travel_to({2500.0, 10.0, -1800.0}, /*is_hub=*/true));
+  CHECK(session.progression().credits() == cr0 - session.fast_travel_cost_cr());
+  fh2::Fh2VehicleInput in{};
+  in.position = {2500.0, 10.0, -1800.0};
+  in.speed_mps = 35.0;
+  session.step(1.0 / 60.0, in, false, false);
+  CHECK(session.hud_summary().roads_discovered == roads0);
+  CHECK(session.hud_summary().speed_traps_completed == traps0);
+}
+
 }  // namespace
 
 int main() {
@@ -735,10 +754,11 @@ int main() {
   test_showcase_progress_survives_reload();
   test_freeroam_audio_stingers();
   test_horizon_promo_rewards_each_model_once();
+  test_fast_travel_rebases_road_discovery_and_speed_tracker();
   if (g_fails != 0) {
     std::fprintf(stderr, "fh2_slice4_freeroam_tests: %d failure(s)\n", g_fails);
     return 1;
   }
-  std::printf("fh2_slice4_freeroam_tests: all 10 suites passed\n");
+  std::printf("fh2_slice4_freeroam_tests: all 11 suites passed\n");
   return 0;
 }

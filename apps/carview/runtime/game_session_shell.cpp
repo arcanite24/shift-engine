@@ -480,7 +480,7 @@ void GameSession::handle_shell_result(const ShellStepResult& sres) {
   }
   const bool mutated_state = sres.save_requested || sres.swap_car || sres.apply_tuning || sres.dirty_physics_rebuild ||
                              sres.apply_custom_livery || sres.apply_livery;
-  if (mutated_state && !cfg->no_save) title->on_shell_credits_mutated(*this, sres);
+  if (mutated_state) title->on_shell_credits_mutated(*this, sres);
 }
 
 }  // namespace carview

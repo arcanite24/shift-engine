@@ -49,7 +49,7 @@ struct Fh2FreeroamUiFlowState {
   bool map_first_discovery_open = false;
   bool map_destination_arrival_open = false;
   MapRevealPlayback map_reveal;
-  bool ft_confirm_open = false;
+  bool ft_confirm_open = false, ft_confirm_is_hub = false;
   int ft_confirm_hub_idx = -1;
   double ft_confirm_wx = 0.0;
   double ft_confirm_wz = 0.0;

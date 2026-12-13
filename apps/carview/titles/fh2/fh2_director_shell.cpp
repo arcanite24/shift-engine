@@ -177,7 +177,14 @@ void Fh2SessionDirector::ensure_title_shell_artwork(GameSession& s) {
 
 void Fh2SessionDirector::sync_shell_and_map_state(GameSession& s, std::string_view wheelspin_label_override) {
   if (fh2_session_) {
+    if (s.sys.game_shell.credits() < last_shell_credits_) {
+      (void)fh2_session_->progression().spend_credits(int64_t(last_shell_credits_ - s.sys.game_shell.credits()));
+    }
     const auto hs = fh2_session_->hud_summary();
+    s.sys.game_shell.sync_progression(uint64_t(std::max<int64_t>(0, hs.credits)),
+                                      uint32_t(std::max(1, hs.driver_level)),
+                                      uint64_t(std::max<int64_t>(0, hs.driver_xp)));
+    last_shell_credits_ = s.sys.game_shell.credits();
     const auto& prog = fh2_session_->progression();
     ShellContext ctx = s.sys.game_shell.context();
     std::string raw_wb = !hs.wristband_name.empty() ? hs.wristband_name : prog.wristband_name();
@@ -362,31 +369,12 @@ void Fh2SessionDirector::populate_shell_barn_finds(GameSession& s) {
 void Fh2SessionDirector::sync_garage_ownership_to_shell(GameSession& s) {
   if (!fh2_session_) return;
   const size_t n = s.sys.game_shell.catalog_car_count();
-  if (n == 0u) return;
-  const std::string cur_active_media = s.sys.game_shell.active_car_media();
-  bool any_change = false;
-  std::vector<ShellCarEntry> updated;
-  updated.reserve(n);
   for (size_t i = 0; i < n; ++i) {
-    const ShellCarEntry* c = s.sys.game_shell.catalog_car(i);
-    if (!c) continue;
-    ShellCarEntry copy = *c;
-    if (!copy.owned && is_car_owned_in_garage(int64_t(copy.ordinal))) {
-      copy.owned = true;
-      any_change = true;
-    }
-    updated.push_back(std::move(copy));
-  }
-  if (!any_change) return;
-  if (!cur_active_media.empty()) {
-    for (size_t i = 1; i < updated.size(); ++i) {
-      if (lower_ascii(updated[i].media_name) == lower_ascii(cur_active_media)) {
-        std::swap(updated[0], updated[i]);
-        break;
-      }
+    if (const ShellCarEntry* c = s.sys.game_shell.catalog_car(i)) {
+      const bool owned = is_car_owned_in_garage(int64_t(c->ordinal));
+      if (c->owned != owned) (void)s.sys.game_shell.set_car_owned_by_media(c->media_name, owned);
     }
   }
-  s.sys.game_shell.set_catalog_cars(std::move(updated));
 }
 
 Fh2RetailMenuContext Fh2SessionDirector::build_retail_menu_ctx(const GameSession& s, double anim_time_sec) const {
