@@ -443,9 +443,24 @@ Test host: Windows 11 x64, NVIDIA GeForce RTX 4080 (Vulkan 1.4.357), 32+ GB RAM,
 | Driving frames `> 25 ms` / max `frame_ms` | 0 / 22.05 ms | 0 / 20.17 ms | 0 / 23.23 ms | **0 / 21.93 ms** | 0 / 24.84 ms |
 | `queue_lock_ms` max / `draw_record_ms` max | 0.015 / 6.36 | 0.030 / 3.76 | 0.012 / 2.23 | 0.014 / 2.25 | **0.007 / 3.64** |
 
-### 7.3 Honest Verification Caveats
+### 7.3 Extended Verification (Validation Layers, Tier Scaling, 144 Hz, Flicker & Multi-Title Corpus)
 
-- **Vulkan validation layers:** `VK_LAYER_KHRONOS_validation` is not installed on this Windows workstation (`C:\VulkanSDK` absent), so `showroom_vram_tests` executed on real RTX 4080 hardware without validation layers active (`0 failure(s)`). Validation-layer synchronization verification should be run on a host with the Vulkan SDK installed.
-- **Physical storage & hardware matrix:** Measurements above establish desktop Profile E/F behavior on fast local storage (NVMe/OS-cached) and prove `0` physical reads under explicit Ultra extent warming; physical spinning-HDD (Profiles A/C) and UMA/8 GB constrained hardware (Profiles A/B/G) were not physically attached to this workstation and remain labeled as unmeasured on physical hardware.
-- **Strict Q018 parity:** Streaming benchmarks are engineering performance diagnostics and remain strictly separate from Q018 visual/audio parity certification (`parity/fh2/scorecard.json`).
+- **Vulkan Validation + Synchronization Validation (`VK_LAYER_KHRONOS_validation 1.4.363`, `VK_LAYER_VALIDATE_SYNC=1`):**
+  - Fixed MSAA depth-resolve sync2 barrier stages/accesses (`COLOR_ATTACHMENT_OUTPUT` / `COLOR_ATTACHMENT_WRITE`) in `apps/carview/renderer_frame.cpp`.
+  - `showroom_vram_tests`: **7/7 renderer instances passed** with `0` core validation errors and `0` synchronization hazards.
+  - Live FH2 D'oro drive (`.local/tooling/m1_5-vk-val-doro`, 48 async world swaps, `SHIFT_ASYNC_WORLD_TRANSFER=1`): **`0` streaming, upload, transfer, staging-ring, or world descriptor-table validation errors or sync hazards** (3 pre-existing non-streaming graphics-pass items remain outside M1.5: `VUID-vkCmdDrawIndexed-None-08114` on particle/car `Set 0 Binding 1`, `VUID-vkCmdDrawIndexed-pipelineFragmentShadingRate-09238` after non-VRS pipeline binds, and a cross-frame `hdr_` `UNDEFINED -> COLOR_ATTACHMENT_OPTIMAL` layout-transition `srcStageMask`).
+- **Constrained Tier (`SHIFT_STREAMING_TIER=low`, simulated memory-budget tier on desktop hardware, `.local/tooling/m1_5-p5-low`):**
+  - Full D'oro Cliff Race (53 swaps, 27,342 driving frames): worker `total_ms` `184.7 / 618.9 / 975.8 ms` (med/p95/max), `swap_ms` `0.00 ms` med / `0.01 ms` max, `gpu_upload_ms` `1.66 ms` med / `6.27 ms` max, `table_build_ms` `0.33 ms` med / `1.49 ms` max, `93.1%` chunk reuse (`250,228 / 268,884`), `arena_resets = 0`, `gpu_table_white = 0`, `gpu_table_missing = 0`, `frame_ms` `16.602 / 16.619 / 16.824 ms` (med/p95/p99; single `269.51 ms` finish-line frame with `world_swapped = False`, `stream_ms = 0.03 ms`).
+- **144 Hz High-Refresh (`--vsync off --fps-cap 144`, `SHIFT_ASYNC_WORLD_TRANSFER=1`, `.local/tooling/m1_5-p5-144hz`):**
+  - Live FH2 coastal highway driving (3,459 driving frames up to `169.4 km/h`, 346 swaps): **`145.1 FPS` median**, `frame_ms` **`6.893 / 7.028 / 7.340 ms`** (med/p95/p99), `work_ms` `2.598 / 4.823 / 5.480 ms`, `stream_ms` `0.022 / 1.871 / 2.608 ms`, `queue_lock_ms` `0.000 / 0.000 / 0.001 ms` (max `0.009 ms`), `fence_wait_ms` `0.003 / 0.006 / 0.011 ms`, `gpu_upload_ms` `1.154 ms` med / `5.621 ms` max, `345/346` swaps `<= 0.029 ms` (`e2e_med = 46.58 ms`, single `36.40 ms` spawn transition), `arena_resets = 0`, `gpu_table_white = 0`, `gpu_table_missing = 0`.
+- **60 Hz Stationary Temporal Flicker Burst (`tools/parity/detect-flicker.py`, `.local/tooling/m1_5-vk-val-ftue-m1/burst_m1_arrival`):**
+  - 30 consecutive 60 Hz frames on 3D Huracan + Nice Massena world: `car_roi_flip_rate_pct = 0.0075%` (`<= 0.15%`), `world_roi_flip_rate_pct = 0.0044%` (`<= 0.30%`), `hf_osc_ratio = 0.0983`, `lod_pop_spikes = 0`, **`passed = True`**.
+- **Multi-Title Mounted Corpus Regression:**
+  - `multi_game_arch_corpus`, `fm3_gameplay_corpus`, `fm4_gameplay_corpus`, `multi_game_ui4_corpus`, `multi_game_localization_corpus`: **5/5 passed** (FM3 Laguna Seca 7,199 visual batches / 319,452 tris; FM4 `physicstrack` 1,847/1,847 RMB + `soccer` 383/383 RMB across 29 DLC packages).
+  - FH1 base-disc corpus (`SHIFT_GAME_ROOT`): `world_tests` (**Passed**, 7.67 s, 0.24 s background gather / 4,103 festival props / 0 unresolved), `collision_tests` (**Passed**), `camera_tests` (**Passed**).
+
+### 7.4 Remaining Honest Verification Caveats
+
+- **Physical storage & hardware matrix:** Desktop measurements establish Profile E/F behavior (60 Hz and 144 Hz on RTX 4080 / fast local storage) and simulated Constrained-tier (`SHIFT_STREAMING_TIER=low`) budget behavior; physical spinning-HDD (Profiles A/C) and physical 8 GB / UMA constrained hardware (Profiles A/B/G) were not physically attached to this workstation and remain labeled as unmeasured on physical hardware.
+- **Strict Q018 parity:** Streaming benchmarks are engineering performance diagnostics and remain strictly separate from Q018 visual/audio parity certification (`parity/fh2/scorecard.json`, currently `SMOKE_ONLY (PARITY FAIL — GAPS OPEN)`).
 
