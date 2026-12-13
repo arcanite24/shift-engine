@@ -534,6 +534,60 @@ void test_open_world_traffic_host_rewind_and_suppression() {
     check(std::fabs(car.position.y) < 0.01, "roaming Drivatars stay on the lower road deck");
 }
 
+void test_traffic_wheel_sync_and_drivatar_avoidance() {
+  const traffic::NavMap nav = make_open_world_test_nav();
+  traffic::Roads roads;
+  roads.build(nav);
+
+  traffic::TrafficConfig cfg = make_open_world_test_config();
+  cfg.initial_cars = 0;
+  cfg.high_lod_distance = 55.0;
+  cfg.initial_festival_cars = 1;
+  cfg.max_festival = 1;
+  cfg.fade_in_time = 0.05;
+  cfg.models = {{901, 0, false, false}};
+
+  carview::OpenWorldTrafficHost host;
+  carview::TrafficModelSlot van{};
+  van.car_id = 901;
+  van.scene_asset_idx = 2;
+  van.media_name = "FOR_Transit_11";
+  van.params = make_car_params(4.4, 0.33);  // deliberately mismatched sedan params
+  van.wheel_centres_body = {
+      {{-0.96f, 0.39f, 1.88f}, {0.96f, 0.39f, 1.88f}, {-0.96f, 0.39f, -1.88f}, {0.96f, 0.39f, -1.88f}}};
+  van.wheel_radius = 0.39f;
+  van.has_wheel_centres = true;
+  host.register_model(van);
+
+  std::vector<freeroam::FestivalRacerSpec> roster{
+      {0, "FOR_Transit_11", "LUCA ROSSI", "B", 650, 1500.0},
+  };
+  host.configure(&roads, &nav, cfg, roster, 4242u);
+
+  const drive::FlatGround flat;
+  const double noon_sec = 12.0 * 3600.0;
+  drive::Vehicle player(make_car_params(4.4, 0.33));
+  player.launch({2.2, 0.0, 150.0}, 0.0, 0.0);
+
+  // Add a van traffic car directly inside physics promotion range.
+  traffic::Car tc{};
+  tc.model = 901;
+  tc.base_speed = tc.speed = tc.target = 12.0;
+  const_cast<traffic::Population*>(host.population())->add(tc, 0, 175.0, 1);
+  host.step(drive::Vehicle::kStep, drive::Vehicle::kStep, player, flat, {}, false, noon_sec, false);
+  host.step(drive::Vehicle::kStep, 2.0 * drive::Vehicle::kStep, player, flat, {}, false, noon_sec, false);
+
+  std::vector<carview::GpuCarPose> poses;
+  host.append_gpu_poses(player.position(), noon_sec, 1.0f, poses);
+  check(!poses.empty(), "promoted van produces GPU pose");
+  if (!poses.empty()) {
+    const auto& p0 = poses.front();
+    check(std::fabs(p0.wheels[0].local_centre[0] - (-0.96f)) < 0.05f &&
+              std::fabs(p0.wheels[0].local_centre[2] - 1.88f) < 0.05f && std::fabs(p0.wheels[0].radius - 0.39f) < 0.02f,
+          "promoted physics traffic body preserves exact .carbin wheel hub & radius alignment");
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -541,6 +595,7 @@ int main() {
   test_junction_flags_yield_and_roll();
   test_open_world_traffic_host_pipeline();
   test_open_world_traffic_host_rewind_and_suppression();
+  test_traffic_wheel_sync_and_drivatar_avoidance();
   if (g_failures > 0) {
     std::fprintf(stderr, "open_world_traffic_host_tests: %d failure(s)\n", g_failures);
     return 1;

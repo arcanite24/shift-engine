@@ -125,8 +125,35 @@ void OpenWorldTrafficHost::register_model(const TrafficModelSlot& slot) {
     const double r = normalized.params.tyre_radius[0];
     normalized.wheel_radius = float(std::clamp(r > 0.1 ? r : 0.33, 0.22, 0.75));
     normalized.has_wheel_centres = true;
-  } else if (normalized.wheel_radius <= 0.1f) {
-    normalized.wheel_radius = std::clamp(normalized.wheel_centres_body[0][1], 0.22f, 0.75f);
+  } else {
+    if (normalized.wheel_radius <= 0.1f) {
+      normalized.wheel_radius = std::clamp(normalized.wheel_centres_body[0][1], 0.22f, 0.75f);
+    }
+    // Keep physics wheel hubs & OBB footprint aligned with the rendered .carbin mesh so
+    // kinematic -> physics promotion produces zero wheel jump on vans, trucks, and subcompacts.
+    bool valid_mesh_wheels = true;
+    double max_wx = 0.0, max_wz = 0.0;
+    for (size_t wi = 0; wi < 4; ++wi) {
+      const auto& wc = normalized.wheel_centres_body[wi];
+      if (!std::isfinite(wc[0]) || !std::isfinite(wc[1]) || !std::isfinite(wc[2]) || std::fabs(wc[0]) < 0.40f ||
+          std::fabs(wc[0]) > 1.50f || std::fabs(wc[2]) < 0.65f || std::fabs(wc[2]) > 4.20f || wc[1] < 0.18f ||
+          wc[1] > 0.85f) {
+        valid_mesh_wheels = false;
+        break;
+      }
+      max_wx = std::max(max_wx, double(std::fabs(wc[0])));
+      max_wz = std::max(max_wz, double(std::fabs(wc[2])));
+    }
+    if (valid_mesh_wheels) {
+      const double rad = std::clamp(double(normalized.wheel_radius), 0.22, 0.75);
+      for (size_t wi = 0; wi < 4; ++wi) {
+        const auto& wc = normalized.wheel_centres_body[wi];
+        normalized.params.wheel_centres[wi] = {double(wc[0]), double(wc[1]), double(wc[2])};
+        normalized.params.tyre_radius[wi] = rad;
+      }
+      normalized.params.size.x = std::max(normalized.params.size.x, 2.0 * max_wx + 0.24);
+      normalized.params.size.z = std::max(normalized.params.size.z, 2.0 * max_wz + 0.65);
+    }
   }
 
   size_t idx = models_.size();
@@ -307,8 +334,21 @@ OpenWorldTrafficStepResult OpenWorldTrafficHost::step(double dt, double sim_time
   const traffic::P3 p3{ppos.x, ppos.y, ppos.z};
   const traffic::P3 v3{pvel.x, pvel.y, pvel.z};
   const std::vector<traffic::ExternalVehicle> ext_obs = collect_external_vehicles(race_ai);
+  std::vector<traffic::ExternalVehicle> pop_obs = ext_obs;
+  if (festival_) {
+    pop_obs.reserve(pop_obs.size() + festival_->cars().size());
+    for (const auto& fc : festival_->cars()) {
+      if (is_drivatar_hidden(fc.id)) continue;
+      if (!std::isfinite(fc.position.x) || !std::isfinite(fc.position.y) || !std::isfinite(fc.position.z)) continue;
+      traffic::ExternalVehicle ev{};
+      ev.position = fc.position;
+      ev.velocity = {std::sin(fc.heading) * fc.speed, 0.0, std::cos(fc.heading) * fc.speed};
+      ev.race_ai = false;
+      pop_obs.push_back(ev);
+    }
+  }
 
-  population_->step(dt, p3, v3, phead, ext_obs);
+  population_->step(dt, p3, v3, phead, pop_obs);
 
   if (bodies_) {
     const int substeps = std::clamp(int(std::llround(dt / drive::Vehicle::kStep)), 1, 4);
