@@ -454,6 +454,82 @@ void test_overlay_route_and_grounding() {
   }
 }
 
+void test_high_fps_camera_interpolation() {
+  drive::CameraTuning tuning;
+  std::string error;
+  CHECK(drive::parse_camera_settings(camera_settings(), tuning, &error));
+  CHECK(drive::parse_camera_physics(camera_physics(), tuning, &error));
+  drive::FlatGround ground;
+  for (const auto mode : {carview::DriveCameraMode::kChase, carview::DriveCameraMode::kCockpit}) {
+    drive::Vehicle vehicle(drive::build_car_params_from_rows({}));
+    vehicle.settle_on_ground(ground);
+    carview::DriveCameraController controller;
+    controller.set_tuning(tuning);
+    controller.set_mode(mode);
+    drive::Input in{};
+    in.throttle = 0.85;
+    in.steer = 0.45;
+    // Warm up into a brisk accelerating corner so chase yaw lag and FOV spring are active.
+    for (int i = 0; i < 180; ++i) {
+      vehicle.step(in, ground);
+      controller.step_substep(vehicle, &ground, drive::Vehicle::kStep);
+    }
+    drive::Vehicle::Pose prev_pose = vehicle.pose();
+    const auto end_of_prev = controller.evaluate(vehicle, prev_pose, 1.0);
+    vehicle.step(in, ground);
+    controller.step_substep(vehicle, &ground, drive::Vehicle::kStep);
+    const auto start_of_next = controller.evaluate(vehicle, prev_pose, 0.0);
+    // Exact C0 continuity across a physics step boundary (alpha 1.0 at step N == alpha 0.0 at step N+1).
+    for (size_t k = 0; k < 3; ++k) {
+      CHECK(std::abs(end_of_prev.eye[k] - start_of_next.eye[k]) < 1e-9);
+      CHECK(std::abs(end_of_prev.target[k] - start_of_next.target[k]) < 1e-9);
+    }
+    CHECK(std::abs(end_of_prev.fov_deg - start_of_next.fov_deg) < 1e-9);
+
+    // Simulate 72 frames at 144 Hz (alternating 1-step and 0-step frames against 120 Hz physics).
+    double accum = 0.0;
+    double min_step = 1e9, max_adj_ratio = 1.0, prev_ds = 0.0;
+    std::array<double, 3> prev_eye{};
+    bool have_prev = false;
+    int zero_step_frames = 0;
+    constexpr double kDt144 = 1.0 / 144.0;
+    for (int f = 0; f < 72; ++f) {
+      accum += kDt144;
+      int steps = 0;
+      while (accum >= drive::Vehicle::kStep) {
+        prev_pose = vehicle.pose();
+        vehicle.step(in, ground);
+        controller.step_substep(vehicle, &ground, drive::Vehicle::kStep);
+        accum -= drive::Vehicle::kStep;
+        ++steps;
+      }
+      if (steps == 0) ++zero_step_frames;
+      const double alpha = std::clamp(accum / drive::Vehicle::kStep, 0.0, 1.0);
+      const auto render_pose = drive::Vehicle::blend(prev_pose, vehicle.pose(), alpha);
+      const auto frame = controller.evaluate(vehicle, render_pose, alpha);
+      check_frame(frame);
+      if (have_prev) {
+        const double ds =
+            std::hypot(frame.eye[0] - prev_eye[0], frame.eye[1] - prev_eye[1], frame.eye[2] - prev_eye[2]);
+        min_step = std::min(min_step, ds);
+        if (prev_ds > 1e-6 && ds > 1e-6) max_adj_ratio = std::max(max_adj_ratio, std::max(ds / prev_ds, prev_ds / ds));
+        prev_ds = ds;
+      }
+      prev_eye = frame.eye;
+      have_prev = true;
+    }
+    CHECK(zero_step_frames >= 8);
+    CHECK(min_step > 0.02);
+    CHECK(max_adj_ratio < 1.15);
+
+    // Large teleport must snap cleanly without interpolating from the old location.
+    vehicle.reset({500.0, 0.5, 500.0}, 0.0);
+    controller.step_substep(vehicle, &ground, drive::Vehicle::kStep);
+    const auto snapped = controller.evaluate(vehicle, vehicle.pose(), 0.25);
+    CHECK(std::hypot(snapped.eye[0] - 500.0, snapped.eye[2] - 500.0) < 20.0);
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -468,5 +544,6 @@ int main() {
   test_catalog_collision_coordinates();
   test_initial_radio_and_track_delay();
   test_overlay_route_and_grounding();
+  test_high_fps_camera_interpolation();
   return failures == 0 ? 0 : 1;
 }

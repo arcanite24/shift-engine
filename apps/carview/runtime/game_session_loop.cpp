@@ -28,7 +28,7 @@ void apply_vsync_substep_pll(double dt, bool allow_pll, double& sim_accum) {
   if (allow_pll) {
     const double mult = step_add / drive::Vehicle::kStep;
     const int n_steps = int(std::lround(mult));
-    if (n_steps >= 1 && n_steps <= 4 && std::fabs(mult - double(n_steps)) <= 0.10 * double(n_steps)) {
+    if (n_steps >= 1 && n_steps <= 4 && std::fabs(mult - double(n_steps)) <= 0.03 * double(n_steps)) {
       step_add = double(n_steps) * drive::Vehicle::kStep;
       if (sim_accum > 0.0 && sim_accum < drive::Vehicle::kStep) {
         sim_accum -= std::min(sim_accum, 0.00015);
@@ -44,7 +44,7 @@ void eval_live_drive_camera(GameSession& s, float aspect, float dt_sec, float ou
   const drive::Vehicle::Pose render_pose = s.blended_vehicle_pose(0u);
   CameraFrame cframe{};
   if (s.sys.drive_cam_stepped) {
-    cframe = s.sys.drive_cam.evaluate(*s.sys.vehicles[0], render_pose);
+    cframe = s.sys.drive_cam.evaluate(*s.sys.vehicles[0], render_pose, double(s.render_pose_alpha));
   } else {
     cframe = s.sys.drive_cam.update(*s.sys.vehicles[0], s.sys.ground, double(dt_sec), &render_pose);
     s.sys.drive_cam_stepped = true;
@@ -102,6 +102,7 @@ void step_interactive_sim(GameSession& s, const MultiGameControlActions& actions
         s.sys.has_vehicle_poses_before = false;
         s.render_pose_alpha = 1.0f;
         if (!s.sys.vehicles.empty()) {
+          s.sys.drive_cam.snap_interpolation();
           s.sys.drive_cam.step_substep(*s.sys.vehicles[0], s.sys.ground, drive::Vehicle::kStep);
           s.sys.drive_cam_stepped = true;
         }
@@ -115,6 +116,7 @@ void step_interactive_sim(GameSession& s, const MultiGameControlActions& actions
         s.sys.has_vehicle_poses_before = false;
         s.render_pose_alpha = 1.0f;
         if (!s.sys.vehicles.empty()) {
+          s.sys.drive_cam.snap_interpolation();
           s.sys.drive_cam.step_substep(*s.sys.vehicles[0], s.sys.ground, drive::Vehicle::kStep);
           s.sys.drive_cam_stepped = true;
         }
