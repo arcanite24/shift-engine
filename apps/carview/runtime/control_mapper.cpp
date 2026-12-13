@@ -265,12 +265,17 @@ void MultiGameInputHost::handle_gamepad_button_down(uint8_t button, MultiGameCon
     case SDL_GAMEPAD_BUTTON_START:
       actions.toggle_pause = true;
       break;
-    case SDL_GAMEPAD_BUTTON_BACK:
-      actions.toggle_map_season = true;
+    case SDL_GAMEPAD_BUTTON_BACK: {
+      const auto* pp = primary_pad();
+      if (!pp || !pp->pad || !SDL_GetGamepadButton(pp->pad, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER))
+        actions.toggle_map_season = true;
       break;
-    case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER:
-      actions.cycle_camera = true;
+    }
+    case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER: {
+      const auto* pp = primary_pad();
+      if (!pp || !pp->pad || !SDL_GetGamepadButton(pp->pad, SDL_GAMEPAD_BUTTON_BACK)) actions.cycle_camera = true;
       break;
+    }
     default:
       break;
   }

@@ -14,6 +14,7 @@
 #include "runtime/oracle_pad_source.h"
 #include "runtime/parity_headless.h"
 #include "runtime/perf_overlay_host.h"
+#include "runtime/playtest_session_host.h"
 #include "screens/engine_pause_menu.h"
 #include "screens/engine_settings_menu.h"
 #include "ui4_tree_export.h"
@@ -301,7 +302,7 @@ void pace_interactive_frame(GameSession& s, modern::FramePacer& frame_pacer) {
 
 void render_interactive_frame(GameSession& s, const MultiGameControlActions& actions, double dt, float elapsed_sec,
                               bool sim_paused, uint32_t& photo_seq, bool& running, double& out_hud_ms,
-                              double& out_draw_ms) {
+                              double& out_draw_ms, PlaytestSessionHost* playtest) {
   int ww = int(s.fb_w), wh = int(s.fb_h);
   SDL_GetWindowSizeInPixels(s.win, &ww, &wh);
   const uint32_t rw = uint32_t(std::max(1, ww)), rh = uint32_t(std::max(1, wh));
@@ -356,6 +357,7 @@ void render_interactive_frame(GameSession& s, const MultiGameControlActions& act
   }
 
   append_session_perf_overlay(s, rw, rh, elapsed_sec);
+  if (playtest) playtest->append_hud_badge(s.ui_list, rw, rh, double(elapsed_sec));
   s.last_ui_hits.assign(s.ui_list.hits().begin(), s.ui_list.hits().end());
   s.flush_ui_atlas_patches();
   s.sys.renderer.set_ui(s.ui_list.items());
@@ -509,6 +511,8 @@ int GameSession::run_interactive_loop() {
   (void)oracle_pad.init_from_env();
   LiveTelemetryWriter live_tel;
   if (!cfg->physics_jsonl_path.empty()) (void)live_tel.open(cfg->physics_jsonl_path);
+  PlaytestSessionHost playtest;
+  playtest.start(*this);
   if (sys.input_host.has_gamepad()) {
     std::printf("[%s] input: gamepad connected (%s)\n", badge.c_str(), sys.input_host.gamepad_name().c_str());
   }
@@ -580,7 +584,9 @@ int GameSession::run_interactive_loop() {
     if (!sys.vehicles.empty()) title->push_vehicle_audio(*this, *sys.vehicles[0]);
 
     double hud_ms = 0.0, draw_ms = 0.0;
-    render_interactive_frame(*this, actions, dt, elapsed_sec, sim_paused, photo_seq, running, hud_ms, draw_ms);
+    playtest.prepare_and_poll_bug_mark(*this, double(elapsed_sec), sim_paused);
+    render_interactive_frame(*this, actions, dt, elapsed_sec, sim_paused, photo_seq, running, hud_ms, draw_ms,
+                             &playtest);
     sys.gpu_host.note_frame_presented(frames);
     const double work_ms =
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - now_clock).count();
@@ -589,6 +595,8 @@ int GameSession::run_interactive_loop() {
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - now_clock).count();
     record_interactive_frame_perf(*this, double(elapsed_sec), sim_ms, stream_ms, hud_ms, work_ms, paced_frame_ms,
                                   draw_ms);
+    playtest.record_frame_and_capture(
+        *this, {double(elapsed_sec), work_ms, paced_frame_ms, sim_ms, stream_ms, hud_ms, sim_paused, world_swapped});
     if (live_tel.is_open()) {
       LiveTelemetrySample tel{};
       tel.elapsed_s = double(elapsed_sec), tel.frame = frames;
@@ -603,6 +611,7 @@ int GameSession::run_interactive_loop() {
     if (++frames >= cfg->window_frames_limit && cfg->window_frames_limit > 0) running = false;
   }
 
+  playtest.finish();
   live_tel.close();
   oracle_pad.shutdown();
   title->save_session(*this);

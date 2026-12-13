@@ -429,6 +429,7 @@ set(carview_sources
   screens/engine_settings_menu.cpp
   runtime/oracle_pad_source.cpp
   runtime/live_telemetry_writer.cpp
+  runtime/playtest_session_host.cpp
   titles/shared/title_director_registry.cpp
   titles/fh1/fh1_director.cpp
   titles/demo_arcade/demo_arcade_director.cpp
