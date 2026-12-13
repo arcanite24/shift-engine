@@ -169,7 +169,7 @@ bool FestivalManager::pick_roaming_branch(uint32_t car_id, int cur_road, int cur
       if (d2 > 0 && i2 + 1 >= n2) continue;
       if (d2 < 0 && (i2 == 0 || o.oneway)) continue;
       if (r2 == cur_road && d2 == -cur_dir) continue;
-      if (roads_.branch_is_ai_disabled(r2, i2, d2)) continue;
+      if (roads_.branch_is_ai_disabled(r2, i2, d2) || traffic::road_branch_blocked_by_barrier(o, i2, d2)) continue;
       int nk = std::clamp(i2 + d2, 0, n2 - 1);
       double ox = o.points[size_t(nk)].x - o.points[size_t(i2)].x;
       double oz = o.points[size_t(nk)].z - o.points[size_t(i2)].z;
@@ -390,28 +390,23 @@ void FestivalManager::steer_towards(FestivalAiCar& car, const traffic::P3& aim, 
             car.knockback_vx = (car.knockback_vx - 1.35 * vn * wnx) * 0.65;
             car.knockback_vz = (car.knockback_vz - 1.35 * vn * wnz) * 0.65;
           }
-          if (nfx * wnx + nfz * wnz < -0.2) car.speed *= 0.35;
-          next_x += wnx * 0.05;
-          next_z += wnz * 0.05;
+          if (nfx * wnx + nfz * wnz < -0.2) {
+            car.speed *= 0.35;
+            if (!spinning) car.dir = -car.dir, car.heading = std::atan2(wnx, wnz);
+          }
+          next_x += wnx * 0.05, next_z += wnz * 0.05;
         } else {
-          car.knockback_vx *= -0.3;
-          car.knockback_vz *= -0.3;
-          car.speed *= 0.3;
+          car.knockback_vx *= -0.3, car.knockback_vz *= -0.3, car.speed *= 0.3;
         }
         car.spin_yaw_rate *= 0.5;
       }
     }
-    // Cliff / missing-ground / steep-embankment guard during crash spin or off-road recovery.
     if (ground_ && (spinning || car.off_road_recovery > 0.0 || std::hypot(car.knockback_vx, car.knockback_vz) > 1.0)) {
       double probe_y = car.position.y;
-      const bool has_g = ground_(next_x, next_z, car.position.y, probe_y);
-      if (!has_g || (probe_y - car.position.y) > 0.85 || (car.position.y - probe_y) > 2.2) {
-        next_x = old_x;
-        next_z = old_z;
-        car.knockback_vx *= -0.35;
-        car.knockback_vz *= -0.35;
-        car.speed *= 0.25;
-        car.spin_yaw_rate *= 0.5;
+      if (!ground_(next_x, next_z, car.position.y, probe_y) || (probe_y - car.position.y) > 0.85 ||
+          (car.position.y - probe_y) > 2.2) {
+        next_x = old_x, next_z = old_z;
+        car.knockback_vx *= -0.35, car.knockback_vz *= -0.35, car.speed *= 0.25, car.spin_yaw_rate *= 0.5;
       }
     }
   }

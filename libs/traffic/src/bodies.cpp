@@ -148,7 +148,7 @@ bool Bodies::collide(drive::Vehicle& a, double scale_a, drive::Vehicle& b, doubl
   const double dvx = bv.x - pre_b_vel.x;
   const double dvz = bv.z - pre_b_vel.z;
   const double dvh = std::hypot(dvx, dvz);
-  constexpr double kMaxTrafficDeltaV = 15.0;  // m/s (~54 km/h single-impact impulse cap)
+  constexpr double kMaxTrafficDeltaV = 22.0;  // m/s (~79 km/h single-impact impulse cap)
   if (dvh > kMaxTrafficDeltaV) {
     const double s = kMaxTrafficDeltaV / dvh;
     bv.x = pre_b_vel.x + dvx * s;
@@ -293,12 +293,12 @@ void Bodies::step(const drive::Ground& ground, drive::Vehicle* player) {
     b.v->step(drive_input(c, *b.v, b.prev_steer), ground);
     // Struck off-line traffic cars scrub speed through locked tyres / road drag
     // so they spin/skid to a grounded stop within ~10-25 m instead of sliding forever.
-    if (c.off_line || (!c.recovering && b.since_contact < 1.5)) {
+    if (b.since_contact >= 0.45 && (c.off_line || (!c.recovering && b.since_contact < 1.5))) {
       constexpr double dt = drive::Vehicle::kStep;
       Vec3 v = b.v->velocity();
       Vec3 w = b.v->angular_velocity();
       const double vh = std::hypot(v.x, v.z);
-      const double decel = c.off_line ? 8.5 : 3.5;
+      const double decel = c.off_line ? 3.0 : 1.5;
       if (vh > 0.05) {
         const double nh = std::max(0.0, vh - decel * dt);
         const double sc = nh / vh;
@@ -327,8 +327,8 @@ void Bodies::step(const drive::Ground& ground, drive::Vehicle* player) {
   if (player) {
     for (Body* b : body_list_scratch_) {
       double j = 0, vn = 0;
-      // SPEC-TRAFFIC / PhysicsSettings.ini [Collision]: PlayerTorqueScale = 0.0.
-      if (collide(*player, 0.0, *b->v, o_.torque_scale, &j, &vn)) {
+      // Modest player torque scale gives realistic nose kick/deflection without uncontrollable spinouts.
+      if (collide(*player, o_.player_torque_scale, *b->v, o_.torque_scale, &j, &vn)) {
         ++contacts_, ++player_contacts_;
         step_player_ = std::max(step_player_, j);
         step_player_closing_ = std::max(step_player_closing_, vn);

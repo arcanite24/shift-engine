@@ -468,7 +468,7 @@ bool Population::pick_junction_option(const Car& car, uint32_t node, const std::
       if (d2 > 0 && i2 + 1 >= n2) continue;
       if (d2 < 0 && (i2 == 0 || o.oneway)) continue;
       if (r2 == car.road && d2 == -car.dir && !is_ut) continue;
-      if (roads_.branch_is_ai_disabled(r2, i2, d2)) continue;
+      if (roads_.branch_is_ai_disabled(r2, i2, d2) || road_branch_blocked_by_barrier(o, i2, d2)) continue;
       int nk = std::clamp(i2 + d2, 0, n2 - 1);
       double ox = o.points[size_t(nk)].x - o.points[size_t(i2)].x;
       double oz = o.points[size_t(nk)].z - o.points[size_t(i2)].z;
@@ -976,11 +976,10 @@ void Population::drive(Car& car, double dt, const P3& player, const P3& player_v
           kLaneHalfWidth, true);
   }
   ahead(player, player_velocity.x, player_velocity.z, config_.player_search, kPlayerHalfWidth, false);
-  for (const auto& obs : obstacles) {
+  for (const auto& obs : obstacles)
     ahead(obs.position, obs.velocity.x, obs.velocity.z, config_.player_search, kPlayerHalfWidth, false);
-  }
-
-  // Multi-lane freeway driving & LaneChangeBehavior.
+  apply_traffic_barrier_avoidance(car, r, fx, fz, target, emergency_brake);
+  if (car.road < 0) return;
   car.since_lane_change += dt;
   if (is_multilane(r) && !car.off_line) {
     if (blocked_by_traffic) car.blocked_time += dt;

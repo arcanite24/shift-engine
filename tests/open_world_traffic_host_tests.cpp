@@ -588,6 +588,42 @@ void test_traffic_wheel_sync_and_drivatar_avoidance() {
   }
 }
 
+void test_barrier_avoidance() {
+  class TransverseWallGround final : public drive::Ground {
+   public:
+    bool raycast(const drive::Vec3& o, const drive::Vec3& d, double max_d, drive::Hit& out) const override {
+      if (d.z > 1e-6 && o.z < 12.0) {
+        const double t = (12.0 - o.z) / d.z;
+        if (t >= 0.0 && t <= max_d) {
+          out = {t, {0.0, 0.0, -1.0}, 4};
+          return true;
+        }
+      }
+      return false;
+    }
+  };
+  TransverseWallGround wall;
+  const traffic::ScopedWallGround guard(&wall);
+  double dist = 0.0;
+  check(traffic::lane_blocked_by_barrier({0.0, 0.0, 0.0}, 0.0, 1.0, 20.0, &dist) && std::fabs(dist - 12.0) < 1e-3,
+        "transverse .fiz barrier ahead is detected");
+  check(!traffic::lane_blocked_by_barrier({0.0, 0.0, 0.0}, 1.0, 0.0, 20.0, &dist),
+        "parallel lateral direction is not flagged as a transverse barrier");
+  traffic::Road r{};
+  r.oneway = false;
+  r.points = {{0.0, 0.0, 0.0}, {0.0, 0.0, 25.0}};
+  check(traffic::road_branch_blocked_by_barrier(r, 0, 1, 30.0), "blocked junction branch is detected");
+  traffic::Car c{};
+  c.road = 0;
+  c.dir = 1;
+  c.position = {0.0, 0.0, 5.0};
+  c.speed = 6.0;
+  double tgt = 12.0;
+  bool ebrake = false;
+  traffic::apply_traffic_barrier_avoidance(c, r, 0.0, 1.0, tgt, ebrake);
+  check(c.dir == -1 && ebrake && tgt == 0.0, "traffic car turns around cleanly before ramming closed barrier");
+}
+
 }  // namespace
 
 int main() {
@@ -596,6 +632,7 @@ int main() {
   test_open_world_traffic_host_pipeline();
   test_open_world_traffic_host_rewind_and_suppression();
   test_traffic_wheel_sync_and_drivatar_avoidance();
+  test_barrier_avoidance();
   if (g_failures > 0) {
     std::fprintf(stderr, "open_world_traffic_host_tests: %d failure(s)\n", g_failures);
     return 1;

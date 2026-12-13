@@ -150,10 +150,10 @@ inline bool exact_ray_tri(const Vec3& origin, const Vec3& dir, const std::array<
   const double det = dot(e1, p);
   if (!(std::fabs(det) >= 1e-12)) return false;
   const double id = 1.0 / det;
-  // Watertight barycentric tolerance (1e-7) prevents hairline shared-edge fall-throughs
+  // Watertight barycentric tolerance (5e-5) closes FP32 vertex-quantization cracks (~0.5 mm at 10 km)
   // while matching the BVH8 AVX2/NEON FP64 refinement constants bit-for-bit.
-  constexpr double kNegEdgeEps = -1.0e-7;
-  constexpr double kOnePlusEdgeEps = 1.0000001;
+  constexpr double kNegEdgeEps = -5.0e-5;
+  constexpr double kOnePlusEdgeEps = 1.00005;
   const Vec3 s = origin - pa;
   const double u = dot(s, p) * id;
   if (!(u >= kNegEdgeEps && u <= kOnePlusEdgeEps)) return false;

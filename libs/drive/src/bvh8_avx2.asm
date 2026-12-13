@@ -119,8 +119,8 @@ kEpsDetD        REAL8 1.0e-12
 kBestPadD       REAL8 1.0e-3
 kOneD           REAL8 1.0
 kZeroD          REAL8 0.0
-kNegEdgeEpsD    REAL8 -1.0e-7
-kOnePlusEdgeD   REAL8 1.0000001
+kNegEdgeEpsD    REAL8 -5.0e-5
+kOnePlusEdgeD   REAL8 1.00005
 ALIGN 16
 kAbsMaskD       QWORD 7FFFFFFFFFFFFFFFh, 7FFFFFFFFFFFFFFFh
 _RDATA ENDS

@@ -891,6 +891,6 @@ L_b8_best_pad_f:
 L_b8_eps_d:
     .double 1.0e-12
 L_b8_neg_edge_d:
-    .double -1.0e-7
+    .double -5.0e-5
 L_b8_one_edge_d:
-    .double 1.0000001
+    .double 1.00005

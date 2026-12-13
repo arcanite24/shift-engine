@@ -271,22 +271,38 @@ bool draw_post_race_credits_breakdown(ui::List& out_ui, const PostRaceCreditsSpe
       } else {
         sc.text(find_child(sd, item, "TEXT_BONUS"), row.bonus);
       }
-      sc.text(find_child(sd, item, "TEXT_VALUE"), row.value);
-      if (!row.show_credit_icon) sc.hide(find_child(sd, item, "CreditIcon"));
+      const int tv = find_child(sd, item, "TEXT_VALUE");
+      sc.text(tv, row.value);
+      const int ci = find_child(sd, item, "CreditIcon");
+      if (!row.show_credit_icon) {
+        sc.hide(ci);
+      } else if (ci >= 0 && tv >= 0) {
+        const float want_x = sd.at(tv)[0] + sd.measure(tv, row.value) + 8.0f;
+        if (want_x > sd.rect(ci)[0]) sc.at(ci).dx = want_x - sd.rect(ci)[0];
+      }
     }
   }
   if (const int ta = sc.node("TotalAlign"); ta >= 0) {
     show_subtree_raised(sc, ta, 1.0f);
     if (const int ttl = find_child_path(sd, ta, "Total/Title/TEXT_WINNING"); ttl >= 0) sc.text(ttl, spec.total_label);
-    if (const int val = find_child_path(sd, ta, "Total/Value/Value/TEXT_WINNING"); val >= 0)
-      sc.text(val, spec.total_value);
+    const int val = find_child_path(sd, ta, "Total/Value/Value/TEXT_WINNING");
+    if (val >= 0) sc.text(val, spec.total_value);
     sc.hide(find_child_path(sd, ta, "Total/Value/Value/TEXT_WINNING_ECHO"));
+    if (const int ci = sd.find("CreditIcon", find_child_path(sd, ta, "Total/Value")); ci >= 0 && val >= 0) {
+      const float want_x = sd.at(val)[0] + sd.measure(val, spec.total_value) + 12.0f;
+      if (want_x > sd.rect(ci)[0]) sc.at(ci).dx = want_x - sd.rect(ci)[0];
+    }
     if (const int bal = find_child_path(sd, ta, "Total/Balance"); bal >= 0) {
       if (spec.balance_value.empty()) {
         sc.hide(bal);
       } else {
         sc.text(find_child(sd, bal, "TEXT_BALANCE_TITLE"), spec.balance_label);
-        sc.text(find_child(sd, bal, "TEXT_BALANCE"), spec.balance_value);
+        const int bv = find_child(sd, bal, "TEXT_BALANCE");
+        sc.text(bv, spec.balance_value);
+        if (const int bci = sd.find("CreditIcon", bal); bci >= 0 && bv >= 0) {
+          const float want_x = sd.at(bv)[0] + sd.measure(bv, spec.balance_value) + 6.0f;
+          if (want_x > sd.rect(bci)[0]) sc.at(bci).dx = want_x - sd.rect(bci)[0];
+        }
       }
     }
   }

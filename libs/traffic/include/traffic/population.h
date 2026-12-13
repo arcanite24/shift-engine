@@ -37,6 +37,14 @@ namespace traffic {
 // to clamp/bounce post-impact spin & knockback against .fiz walls/barriers.
 void set_active_wall_ground(const drive::Ground* ground);
 const drive::Ground* active_wall_ground();
+struct Car;
+// Shared forward barrier detection against active_wall_ground() so traffic & Drivatars
+// avoid closed-route concrete barriers instead of piling up against them.
+bool lane_blocked_by_barrier(const P3& origin, double dir_x, double dir_z, double distance_m,
+                             double* out_dist = nullptr);
+bool road_branch_blocked_by_barrier(const Road& road, int start_idx, int dir, double probe_m = 32.0);
+void apply_traffic_barrier_avoidance(Car& car, const Road& road, double fx, double fz, double& target,
+                                     bool& emergency_brake);
 
 // RAII guard binding the active collision ground for kinematic AI wall/barrier clamping.
 class ScopedWallGround {

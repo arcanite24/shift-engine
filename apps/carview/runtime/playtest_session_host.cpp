@@ -152,12 +152,25 @@ PlaytestFrameSample PlaytestSessionHost::build_sample(const GameSession& s, doub
     sample.rpm = veh.rpm();
     if (s.sys.ground && std::isfinite(vp.x) && std::isfinite(vp.y) && std::isfinite(vp.z)) {
       drive::Hit ghit{};
-      if (s.sys.ground->raycast({vp.x, vp.y + 2.2, vp.z}, {0.0, -1.0, 0.0}, 100.0, ghit)) {
-        sample.road_y = (vp.y + 2.2) - ghit.distance;
-        sample.has_road_y = true;
-      } else if (s.sys.ground->raycast({vp.x, vp.y + 80.0, vp.z}, {0.0, -1.0, 0.0}, 160.0, ghit)) {
-        sample.road_y = (vp.y + 80.0) - ghit.distance;
-        sample.has_road_y = true;
+      const auto probe_down = [&](double px, double pz) {
+        if (s.sys.ground->raycast({px, vp.y + 2.2, pz}, {0.0, -1.0, 0.0}, 100.0, ghit)) {
+          sample.road_y = (vp.y + 2.2) - ghit.distance;
+          sample.has_road_y = true;
+          return true;
+        }
+        if (s.sys.ground->raycast({px, vp.y + 80.0, pz}, {0.0, -1.0, 0.0}, 160.0, ghit)) {
+          sample.road_y = (vp.y + 80.0) - ghit.distance;
+          sample.has_road_y = true;
+          return true;
+        }
+        return false;
+      };
+      if (!probe_down(vp.x, vp.z)) {
+        static constexpr std::array<std::array<double, 2>, 4> kFootprint = {
+            {{0.55, 0.55}, {-0.55, 0.55}, {0.55, -0.55}, {-0.55, -0.55}}};
+        for (const auto& off : kFootprint) {
+          if (probe_down(vp.x + off[0], vp.z + off[1])) break;
+        }
       }
     }
   }

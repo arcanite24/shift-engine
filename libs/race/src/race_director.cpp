@@ -872,7 +872,8 @@ void UnifiedSplineAiBrain::rebuild_target_speeds() {
   if (n < 5) return;
 
   const double min_v = profile_.hold_grid_lane ? 0.0 : 11.0 * std::min(1.0, pace_scale);
-  const double brake_decel = std::clamp(vehicle_brake_decel_mps2_ * brake_scale, 4.0, 38.0);
+  const double brake_decel =
+      std::clamp(vehicle_brake_decel_mps2_ * brake_scale * (profile_.hold_grid_lane ? 0.86 : 1.0), 4.0, 38.0);
 
   const auto lane_pose = [this](size_t i) {
     const auto& p = points_[i];
@@ -1086,22 +1087,17 @@ drive::Input UnifiedSplineAiBrain::compute_input(size_t self_index, const drive:
     target_avoid = stalled_pack_avoid_m(self_index, self, field, fwd, right, my_lane);
   }
 
-  const double blend_rate = (blue_flag_yielding || overtaking_slower) ? 5.0 : 4.5;
-  const double blend = std::clamp(dt * blend_rate, 0.0, 1.0);
+  const double blend = std::clamp(dt * ((blue_flag_yielding || overtaking_slower) ? 5.0 : 4.5), 0.0, 1.0);
   avoid_offset_m_ += (std::clamp(target_avoid, -3.5, 3.5) - avoid_offset_m_) * blend;
 
   size_t look_steps = std::clamp<size_t>(size_t(5.0 + spd * 0.35), 5, 32);
-  if (blue_flag_yielding || overtaking_slower) {
-    look_steps = std::min<size_t>(look_steps, 12);
-  }
+  if (blue_flag_yielding || overtaking_slower) look_steps = std::min<size_t>(look_steps, 12);
   size_t aim_idx =
       closed_ ? (last_idx_ + look_steps) % points_.size() : std::min(points_.size() - 1, last_idx_ + look_steps);
   if (profile_.hold_grid_lane) aim_idx = pack_steering_target(points_, last_idx_, closed_, spd);
   const auto& ap = points_[aim_idx];
-
   const AiDifficultyTuning tuning = ai_difficulty_tuning(difficulty_tier_);
-  const double line_acc = difficulty_configured_ ? tuning.line_accuracy : 1.0;
-  const double effective_offset = double(ap.offset) * line_acc;
+  const double effective_offset = double(ap.offset) * (difficulty_configured_ ? tuning.line_accuracy : 1.0);
   const double lane_bias =
       profile_.hold_grid_lane ? ap.offset : std::clamp(effective_offset + profile_.preferred_lane, -0.85, 0.85);
   const double tx = double(ap.x) + double(ap.lx) * lane_bias + right.x * avoid_offset_m_;
@@ -1116,10 +1112,12 @@ drive::Input UnifiedSplineAiBrain::compute_input(size_t self_index, const drive:
                              ? std::clamp(rubberband_multiplier_, kMinRubberbandMultiplier, kMaxRubberbandMultiplier)
                              : 1.0;
   const size_t pace_idx = profile_.hold_grid_lane ? last_idx_ : aim_idx;
-  const double v_target = std::min(target_speeds_[pace_idx] * rb_mult, ahead_speed_cap);
+  const double base_v = target_speeds_[pace_idx];
+  const double eff_rb = (rb_mult > 1.0 && base_v < vehicle_top_speed_mps_ * 0.82) ? 1.0 : rb_mult;
+  const double v_target = std::min(base_v * eff_rb, ahead_speed_cap);
 
   apply_pace(in, spd, v_target, dt, tuning);
-  if (profile_.hold_grid_lane && !runout_rank_) apply_pack_stability(self, dt, v_target, lat_err, in);
+  if (profile_.hold_grid_lane && !runout_rank_) apply_pack_stability(self, dt, base_v, lat_err, in);
   if (blue_flag_yielding && in.throttle > 0.0) in.throttle *= 0.94;
   return runout_rank_ ? finish_controls(in, self) : in;
 }
