@@ -359,7 +359,8 @@ class UnifiedSplineAiBrain final : public IRacingAiBrain {
   friend class RaceDirector;
   drive::Input finish_controls(drive::Input in, const drive::Vehicle& car) const;
   void apply_pace(drive::Input& in, double spd, double target, double dt, const AiDifficultyTuning& tuning);
-  void apply_pack_stability(const drive::Vehicle& car, double dt, drive::Input& in);
+  void apply_pack_stability(const drive::Vehicle& car, double dt, double v_target, double lat_err, drive::Input& in);
+  double corner_curvature_at(size_t i) const;
   double pack_peer_speed_cap(const drive::Vehicle& self, const drive::Vehicle& peer, double lon, double lat,
                              double my_lane) const;
   double stalled_pack_avoid_m(size_t self_index, const drive::Vehicle& self,

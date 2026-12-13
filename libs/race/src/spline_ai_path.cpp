@@ -124,8 +124,51 @@ void UnifiedSplineAiBrain::apply_pace(drive::Input& in, double spd, double v_tar
   }
 }
 
-void UnifiedSplineAiBrain::apply_pack_stability(const drive::Vehicle& car, double dt, drive::Input& in) {
+double UnifiedSplineAiBrain::corner_curvature_at(size_t i) const {
+  const size_t n = points_.size();
+  if (n < 4) return 0.0;
+  const bool wrap = closed_ || !profile_.hold_grid_lane;
+  const auto lane_pose = [&](size_t idx) {
+    const auto& p = points_[idx];
+    const double lane = profile_.hold_grid_lane ? double(p.offset) : 0.0;
+    return drive::Vec3{p.x + lane * p.lx, 0.0, p.z + lane * p.lz};
+  };
+  auto span_kappa = [&](size_t step) {
+    const size_t i0 = wrap ? (i + n - step) % n : (i > step ? i - step : 0);
+    const size_t i2 = wrap ? (i + step) % n : std::min(i + step, n - 1);
+    const auto a = lane_pose(i) - lane_pose(i0);
+    const auto b = lane_pose(i2) - lane_pose(i);
+    const double la = std::max(0.5, std::hypot(a.x, a.z));
+    const double lb = std::max(0.5, std::hypot(b.x, b.z));
+    const double cross = std::fabs(a.x * b.z - a.z * b.x);
+    const double chord = profile_.hold_grid_lane ? std::hypot(a.x + b.x, a.z + b.z) : std::max(2.0, la + lb);
+    return chord > 0.0 ? 2.0 * cross / (la * lb * chord) : 0.0;
+  };
+  double kappa = span_kappa(3);
+  if (profile_.hold_grid_lane && n >= 14) {
+    // Also probe a wider chord so tight hairpins/chicanes with dense OWT spacing brake in time.
+    kappa = std::max(kappa, span_kappa(6));
+  }
+  return kappa;
+}
+
+void UnifiedSplineAiBrain::apply_pack_stability(const drive::Vehicle& car, double dt, double v_target, double lat_err,
+                                                drive::Input& in) {
   if (dt <= 0.0) return;
+  // Wall-stuck 3-point reverse recovery: if pinned below 1.5 m/s for >= 1.5 s while clear ahead,
+  // back away from the barrier while counter-steering back toward the track centerline.
+  if (recovery_timer_s_ >= 1.5 && v_target > 4.0) {
+    const double cyc = std::fmod(recovery_timer_s_ - 1.5, 3.0);
+    if (cyc < 1.5) {
+      in.throttle = 0.0;
+      in.brake = 0.85;
+      in.handbrake = 0.0;
+      in.steer = (lat_err >= 0.0) ? -0.95 : 0.95;
+      return;
+    }
+    in.throttle = std::min(in.throttle, 0.55);
+    in.brake = 0.0;
+  }
   drive::ai_traction(car, traction_cap_, dt, in, /*steer_guard=*/true);
   const double spd = std::fabs(car.speed());
   const double yaw_rate = car.angular_velocity().y;

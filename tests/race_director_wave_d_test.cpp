@@ -644,6 +644,31 @@ void test_multiclass_overtake_backward_compat() {
   CHECK(lmp1.position().z > gt2.position().z + 10.0);
 }
 
+void test_stuck_wall_reverse_recovery() {
+  const auto straight = make_straight_line(150, 2.0);
+  drive::Vehicle car(make_economy_car_params());
+  car.reset({5.0, 0.25, 40.0}, 0.0);
+  race::AiDriverProfile prof{};
+  prof.hold_grid_lane = true;
+  race::UnifiedSplineAiBrain brain(straight, prof);
+  std::array<const drive::Vehicle*, 1> field{&car};
+  bool saw_reverse = false;
+  double rev_steer = 0.0;
+  for (int i = 0; i < 240; ++i) {
+    // Keep vehicle pinned at 0 speed as if wedged against a barrier for > 1.5 s.
+    const auto in = brain.compute_input(0, car, field, nullptr, nullptr, drive::Vehicle::kStep);
+    if (i >= 110 && in.brake >= 0.8 && in.throttle == 0.0) {
+      saw_reverse = true;
+      rev_steer = in.steer;
+      break;
+    }
+  }
+  CHECK(saw_reverse);
+  // Track centerline is to the left (x=0 while car is at x=+5 => lat_err < 0), so backing up steers right (+0.95)
+  // to swing the nose left back toward the road.
+  CHECK(rev_steer > 0.5);
+}
+
 }  // namespace
 
 int main() {
@@ -653,6 +678,7 @@ int main() {
   test_checkpoint_gate_anti_cut_and_missed_detection();
   test_snapshot_capture_and_restore_roundtrip();
   test_multiclass_overtake_backward_compat();
+  test_stuck_wall_reverse_recovery();
 
   if (g_failures != 0) {
     std::printf("race_director_wave_d_test: %d failure(s)\n", g_failures);

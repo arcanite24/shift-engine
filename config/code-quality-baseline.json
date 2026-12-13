@@ -992,7 +992,7 @@
       "max_capture_lambda_loc": 50
     },
     "libs/race/src/race_director.cpp": {
-      "max_loc": 1136,
+      "max_loc": 1127,
       "max_func_loc": 165,
       "max_capture_lambda_loc": 51
     },

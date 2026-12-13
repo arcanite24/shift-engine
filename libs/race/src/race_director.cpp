@@ -880,16 +880,7 @@ void UnifiedSplineAiBrain::rebuild_target_speeds() {
     return drive::Vec3{p.x + lane * p.lx, 0.0, p.z + lane * p.lz};
   };
   for (size_t i = 0; i < n; ++i) {
-    const bool wrap = closed_ || !profile_.hold_grid_lane;
-    const size_t i0 = wrap ? (i + n - 3) % n : (i > 3 ? i - 3 : 0);
-    const size_t i2 = wrap ? (i + 3) % n : std::min(i + 3, n - 1);
-    const auto a = lane_pose(i) - lane_pose(i0);
-    const auto b = lane_pose(i2) - lane_pose(i);
-    const double la = std::max(0.5, std::hypot(a.x, a.z));
-    const double lb = std::max(0.5, std::hypot(b.x, b.z));
-    const double cross = std::fabs(a.x * b.z - a.z * b.x);
-    const double chord = profile_.hold_grid_lane ? std::hypot(a.x + b.x, a.z + b.z) : std::max(2.0, la + lb);
-    const double kappa = chord > 0.0 ? 2.0 * cross / (la * lb * chord) : 0.0;
+    const double kappa = corner_curvature_at(i);
     double v_corner = vehicle_top_speed_mps_;
     if (kappa > 1e-4) {
       v_corner = std::min(vehicle_top_speed_mps_, std::sqrt(vehicle_lat_accel_mps2_ / kappa));
@@ -1128,7 +1119,7 @@ drive::Input UnifiedSplineAiBrain::compute_input(size_t self_index, const drive:
   const double v_target = std::min(target_speeds_[pace_idx] * rb_mult, ahead_speed_cap);
 
   apply_pace(in, spd, v_target, dt, tuning);
-  if (profile_.hold_grid_lane && !runout_rank_) apply_pack_stability(self, dt, in);
+  if (profile_.hold_grid_lane && !runout_rank_) apply_pack_stability(self, dt, v_target, lat_err, in);
   if (blue_flag_yielding && in.throttle > 0.0) in.throttle *= 0.94;
   return runout_rank_ ? finish_controls(in, self) : in;
 }

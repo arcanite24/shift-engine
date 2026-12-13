@@ -128,6 +128,7 @@ void recover_race_field(GameSession& s) {
                                    {pose.x, height + 0.18, pose.z});
   sys.vehicles[0]->reset({pose.x, height + 0.18, pose.z}, pose.heading_rad);
   sys.vehicles[0]->settle_on_ground(*sys.ground);
+  s.skid_sys.break_vehicle(0);
   sys.director.clear_missed_checkpoint(0u);
   sys.drive_cam.reset();
   sys.drive_cam_stepped = false;
