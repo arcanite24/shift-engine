@@ -73,6 +73,40 @@ Frozen integrated build `.local/tooling/m1-final-bin/carview.exe` (SHA-256 `8C9B
 | `slice5_garage_upgrades_swap` | PASS | FAIL | 0.4693 | 15.20 | 0.10 | 0.478 | 7.73 |
 | `slice6_activities_rewind` | FAIL | FAIL | 0.2760 | 22.64 | 7.58 | 0.000 | 29.36 |
 
+### M2 integrated freeze: Vulkan validation, traffic, AI recovery, rewind & streaming soak
+
+Frozen integrated build `.local/tooling/m2-final-bin/carview.exe` (SHA-256 `F1B5C5A8527ACC27C9823909F19437BDB6A38DA84C4D880AD9BAA7E29F9E2C8B`, commit `4e53c73b`; matching `shift-re-tool.exe` SHA-256 `BE668E9114EE681CE3939CDFA47785D7BEE8D1E8101EE2B57944E2CF5C144FDE`) consolidates M1.5 scalable open-world streaming and all M2 fixes:
+
+1. **Zero live FH2 Vulkan validation & sync hazards (`f56e354c`):** Rebound `shadow_sets_*` and `env_frame_sets_` after environment cubemap replacement (`showroom_multi_title_hooks.cpp`), enabled `VK_DYNAMIC_STATE_FRAGMENT_SHADING_RATE_KHR` on `contact_shadow_pipe_`, `dynamic_blend_const`, `skid_pipe_`/`particle_pipe_`, `glow_pipe_`, and `stars_pipe_`, and used `color_write` as `srcAccessMask` on cross-frame `msaa_color_`/`final_image` transitions (`renderer_frame.cpp`). Verified under `VK_LAYER_KHRONOS_validation 1.4.363` + `VK_LAYER_VALIDATE_SYNC=1`:
+   - `123/123` non-corpus CTests passed (including `showroom_vram_tests` 7/7, `rhi_tests`, `rhi_render_graph_tests`).
+   - Live windowed FH2 driving (`m2-vk-val-live`, 179 swaps) and live rewind validation (`m2-rewind-live-v2`, 907 swaps, 9,209 frames): **`0` VUIDs, `0` sync hazards, `0` `[vulkan]` validation errors**.
+2. **Traffic & Drivatar reliability (`a0eb2d21`):** Synced physics-promotion `wheel_centres`, `tyre_radius`, and OBB `size` to validated `.carbin` wheel bounds in `open_world_traffic_host.cpp` (preventing wheel snap on vans, trucks, and subcompacts) and included active non-hidden Drivatars (`festival_->cars()`) in civilian obstacle avoidance (`population_->step`). Covered by `test_traffic_wheel_sync_and_drivatar_avoidance` in `open_world_traffic_host_tests` + `fh2_road_gameplay_test`. Note: pre-existing synthetic `traffic_tests` pileup check (`peak_c = 5.0` vs `6.5 m/s` in untouched `libs/traffic/`) remains unchanged.
+3. **Collisions, recovery & AI pack robustness across all 4 Castelletto events (`ef20cefc`):** Added multi-span curvature probing (`max(span_kappa(3), span_kappa(6))`) for dense OWT v2 curves in `spline_ai_path.cpp`, wired `UnifiedSplineAiBrain::recovery_timer_s_` to a cyclic 3-point wall-stuck reverse recovery maneuver (`test_stuck_wall_reverse_recovery` in `race_director_wave_d_test`), and added `s.skid_sys.break_vehicle(0)` on player recovery resets (`race_field.cpp`). Replayed all 4 Castelletto events from fresh copies of `m1-opening-marked/profile`:
+   - Event `217` (Festival Circuit, 3 laps, `m2-cast-217`): `0` AI recoveries, `7/7` AI finished (`232.81–240.49 s`), `0` collision falls, `0` arena resets, `frame_ms` p99 `16.80 ms` (max `17.76 ms`).
+   - Event `240` (East Park Trail, `m2-cast-240`): `0` AI recoveries, `0` AI hard contacts `≥ 12 m/s`, `7/7` AI finished (`134.07–138.39 s`), `0` falls, `0` arena resets, `frame_ms` p99 `16.86 ms`.
+   - Event `223` (Fattoria Sprint, `m2-cast-223-fix`): `0` AI recoveries (down from `1` wedged at `0.0 m/s` on baseline `m2-cast-223`), `7/7` AI finished (`152.77–171.12 s` vs `184.15 s` baseline), hard contacts `4 → 2`, `0` falls, `0` arena resets.
+   - Event `5` (D’oro Cliff Race, `m2-cast-5`): `0` AI recoveries, `0` AI hard contacts `≥ 12 m/s`, `7/7` AI finished (`154.89–159.22 s`), `0` falls, `0` arena resets, `frame_ms` p99 `16.82 ms`.
+4. **Live Rewind across streaming/residency boundaries (`4e53c73b`):** Added `GameSession::sync_post_rewind_state()` (`game_session_sim.cpp`) to synchronously guarantee Priority-0 local collision residency when rewinding outside the active collision window, break skidmark ribbons (`skid_sys.break_all()`), reset `have_prev_player_rpm`, sync `prev_player_lap`/`sim_elapsed_sec`, and capture/restore FH2 race UI clocks and start-line crossing state (`WaveDRewindSidecarEntry`, `test_rewind_sidecar_race_clocks` in `driving_shared_core_tests`). Live FH2 verification under Vulkan validation (`m2-rewind-live-v2`, 907 swaps):
+   - Free-roam 3-step chained rewind after 6 tile swaps: `225.76 m` backward, resumed cleanly to `83.8 km/h` (`+113.9 m` driven), `0` collision falls; free-roam cancel accuracy `0.08 m`.
+   - Active race (Event 5) 2-step rewind: `137.34 m` backward, HUD clock rolled back `00:21.608 → 00:13.875` (`8% → 6%`), rivals restored cleanly, `0` VUIDs, `0` sync hazards, `0` arena resets.
+5. **Sustained streaming & memory soaks:**
+   - **15-minute 60 Hz open-world tour (`m2-soak-60hz`):** `906.9 s`, `12` legs across Castelletto, Montellino, Nice and coastal highways, `5` live rewinds, `53,645` driving frames, `3,670` async swaps: `frame_ms` p50 `16.60 ms` / p99 `16.75 ms` / max `50.89 ms`; VRAM flat (`1,545.3 → 1,541.6 MB`, peak `1,616.0 MB`); Working Set plateaued cleanly around `5,204–5,241 MB` once Ultra-tier LRU caches filled (`t ≥ 730 s`); `0` arena resets, `0` collision falls; visual screenshots (`soak_early.png`, `soak_mid.png`, `soak_late.png`) confirmed full day/night progression, clean traffic wheel alignment, and intact textures.
+   - **5-minute 144 Hz soak (`m2-soak-144hz`, `--vsync off --fps-cap 144`):** `300.8 s`, `4` legs + chained 2-step rewind (`158.38 m`), `41,454` driving frames, `2,989` async swaps: `frame_ms` p50 `6.89 ms` (145.1 FPS) / p99 `7.24 ms` / max `42.23 ms`; VRAM `1,545.9 → 1,396.7 MB`; `0` arena resets, `0` collision falls.
+6. **Integrated regression gates on `f1b5c5a8527a`:**
+   - `123/123` non-corpus CTests (with `VK_LAYER_VALIDATE_SYNC=1`), `10/10` mounted corpus tests (`world_tests`, `collision_tests`, `camera_tests`, `reset_rules_corpus_tests`, `multi_game_arch_corpus`, `multi_game_ui4_corpus`, `multi_game_localization_corpus`, `fh2_gameplay_corpus`, `fm3_gameplay_corpus`, `fm4_gameplay_corpus`), `72` `tools/re` (13 skipped mounted/MCP) + `48` `tools/parity` (1 skipped) + `24` `tools/race` (1 skipped), `check-code-quality.py --self-test --ci --verify-baseline origin/main`, `check-provenance.py`, and `check-clang-format.py --diff origin/main` all passed.
+   - 60 Hz stationary flicker burst (`m2-flicker-burst`, `fh2_first30_m1.shftue` + `detect-flicker.py` with `SHIFT_VALIDATION=1` + `VK_LAYER_VALIDATE_SYNC=1`): `0` Vulkan errors, `car_roi_flip_rate_pct = 0.0075%`, `world_roi_flip_rate_pct = 0.0044%`, `hf_osc_ratio = 0.0983`, `lod_pop_spikes = 0`, `passed = True`.
+   - Full 7-slice live parity suite `.local/tooling/m2-final-suite` verified via `tools/parity/verify-live-runs.py`: `47/47` checkpoints bracketed, `0` trace errors, `2/7` smoke (`28.57%`), `0/7` strict (`0.0%`) — **SMOKE_ONLY (PARITY FAIL — GAPS OPEN)**:
+
+| Slice | Smoke | Strict | Mean MS-SSIM | Mean ΔE00 | Hard Fails | Strict Gate Fails |
+| --- | :---: | :---: | ---: | ---: | ---: | ---: |
+| `slice0_cold_boot` | FAIL | FAIL | 0.6106 | 15.34 | 0 | 2 |
+| `slice1_huracan_arrival` | FAIL | FAIL | 0.4084 | 15.87 | 0 | 3 |
+| `slice2_festival_hub` | FAIL | FAIL | 0.4816 | 17.51 | 1 | 3 |
+| `slice3_championship_race` | PASS | FAIL | 0.3456 | 21.40 | 0 | 4 |
+| `slice4_freeroam_loop` | FAIL | FAIL | 0.4173 | 17.85 | 0 | 4 |
+| `slice5_garage_upgrades_swap` | PASS | FAIL | 0.4325 | 16.59 | 0 | 4 |
+| `slice6_activities_rewind` | FAIL | FAIL | 0.2773 | 22.17 | 0 | 5 |
+
 ## Opening route direction
 
 Shift `46d95e1e895d`, private `m1-controller/20261212-141638/physics.jsonl`. The Huracán moved west from X 9466.67 to 9362.24 by 38.6 s, turned around and passed X 9470.37 eastbound at 47 s. This records motion only. Lavender `m1-gps-suite/slice1_huracan_arrival/oracle/oracle_trace.jsonl` step 756 faced west at the mounted start. Steps 1320–1680 continued west through X 9194.65.
