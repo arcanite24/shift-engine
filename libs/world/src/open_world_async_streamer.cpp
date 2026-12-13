@@ -708,7 +708,8 @@ void OpenWorldStreamCache::gather_hex_pvs_zones(const shift::vfs::StreamingZipAr
     out.placed_items.push_back({item.mid, item.lod_rank, item.qx, item.qz, item.dist2, item.placement});
   }
   bb_collector.flush_into(out.billboard_batches);
-  publish_streamed_pgeo_extras(std::move(streamed_extras));
+  out.pgeo_extras = std::move(streamed_extras);
+  out.has_pgeo_extras = true;
 }
 
 }  // namespace world

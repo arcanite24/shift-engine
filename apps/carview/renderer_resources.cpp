@@ -9,6 +9,7 @@
 #include "car_frag_spv.h"
 #include "car_model.h"
 #include "car_vert_spv.h"
+#include "render/world_material_residency.h"
 
 namespace carview {
 
@@ -16,8 +17,7 @@ bool Renderer::create_buffer(VkDeviceSize size, VkBufferUsageFlags usage,
                              VkMemoryPropertyFlags flags, Buffer& out) {
   if (!allocator_ || size == 0) return false;
   VkBufferCreateInfo info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-  info.size = size;
-  info.usage = usage;
+  info.size = size, info.usage = usage;
   VmaAllocationCreateInfo alloc{};
   alloc.usage = VMA_MEMORY_USAGE_AUTO;
   if (flags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) {
@@ -27,7 +27,9 @@ bool Renderer::create_buffer(VkDeviceSize size, VkBufferUsageFlags usage,
     if (flags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)
       alloc.requiredFlags = VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
   }
-  if (vmaCreateBuffer(allocator_, &info, &alloc, &out.buffer, &out.allocation, nullptr) != VK_SUCCESS) {
+  const VkResult vr = vmaCreateBuffer(allocator_, &info, &alloc, &out.buffer, &out.allocation, nullptr);
+  world_material_residency::set_last_alloc_vk_result(vr);
+  if (vr != VK_SUCCESS) {
     out = Buffer{};
     return false;
   }
@@ -45,15 +47,9 @@ bool Renderer::create_image(uint32_t width, uint32_t height, uint32_t levels, Vk
                             VkImageAspectFlags aspect, Image& out, bool export_metal) {
   if (!allocator_) return false;
   VkImageCreateInfo info{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
-  info.imageType = VK_IMAGE_TYPE_2D;
-  info.format = format;
-  info.extent = {width, height, 1};
-  info.mipLevels = levels;
-  info.arrayLayers = 1;
-  info.samples = samples;
-  info.tiling = VK_IMAGE_TILING_OPTIMAL;
-  info.usage = usage;
-  info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+  info.imageType = VK_IMAGE_TYPE_2D, info.format = format, info.extent = {width, height, 1};
+  info.mipLevels = levels, info.arrayLayers = 1, info.samples = samples;
+  info.tiling = VK_IMAGE_TILING_OPTIMAL, info.usage = usage, info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
 #ifdef __APPLE__
   VkExportMetalObjectCreateInfoEXT export_tex{VK_STRUCTURE_TYPE_EXPORT_METAL_OBJECT_CREATE_INFO_EXT};
   export_tex.exportObjectType = VK_EXPORT_METAL_OBJECT_TYPE_METAL_TEXTURE_BIT_EXT;
@@ -67,17 +63,19 @@ bool Renderer::create_image(uint32_t width, uint32_t height, uint32_t levels, Vk
     alloc.preferredFlags |= VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT;
   }
   VmaAllocationInfo alloc_info{};
-  if (vmaCreateImage(allocator_, &info, &alloc, &out.image, &out.allocation, &alloc_info) != VK_SUCCESS) {
+  const VkResult img_vr = vmaCreateImage(allocator_, &info, &alloc, &out.image, &out.allocation, &alloc_info);
+  world_material_residency::set_last_alloc_vk_result(img_vr);
+  if (img_vr != VK_SUCCESS) {
     out = Image{};
     return false;
   }
   out.bytes = alloc_info.size;
   VkImageViewCreateInfo view{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
-  view.image = out.image;
-  view.viewType = VK_IMAGE_VIEW_TYPE_2D;
-  view.format = format;
+  view.image = out.image, view.viewType = VK_IMAGE_VIEW_TYPE_2D, view.format = format;
   view.subresourceRange = {aspect, 0, levels, 0, 1};
-  if (vkCreateImageView(device_, &view, nullptr, &out.view) != VK_SUCCESS) {
+  const VkResult view_vr = vkCreateImageView(device_, &view, nullptr, &out.view);
+  world_material_residency::set_last_alloc_vk_result(view_vr);
+  if (view_vr != VK_SUCCESS) {
     destroy_image(out);
     return false;
   }

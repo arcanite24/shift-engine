@@ -1,6 +1,8 @@
 #include "showroom_internal.h"
 
+#include "render/world_material_residency.h"
 #include "render/world_stream_metrics.h"
+#include "render/world_upload_scheduler.h"
 #include "world_gpu_logic.h"
 
 #include <algorithm>
@@ -36,6 +38,12 @@ bool Showroom::begin_world_texture(const WorldTextureData& t, VkBuffer texels, V
       return false;
     }
   }
+  if (gpu_world_ && gpu_world_->add_texture(t.record, image.view) == WorldGpu::kDefaultWhite) {
+    world_material_residency::record_descriptor_exhausted(this, t.record);
+    r_.destroy_image(image);
+    error = "bindless texture slots exhausted";
+    return false;
+  }
   record_texture_copy(cmd, texels, offset, t.texture, levels, image.image, skip);
   if (t.cutout_alpha >= 0) {
     std::lock_guard<std::mutex> clock(cutout_cache_mutex_);
@@ -45,10 +53,9 @@ bool Showroom::begin_world_texture(const WorldTextureData& t, VkBuffer texels, V
     std::lock_guard<std::mutex> lock(world_textures_mutex_);
     world_textures_[t.record] = image;
     if (set) world_sets_[t.record] = set;
-    ++world_upload_gen_;
-    world_lru_.insert(t.record, image.bytes, world_frame_);
-    if (gpu_world_) gpu_world_->add_texture(t.record, image.view);
+    ++world_upload_gen_, world_lru_.insert(t.record, image.bytes, world_frame_);
   }
+  world_material_residency::set_state(this, t.record, TextureResidencyState::kUploadSubmitted);
   return true;
 }
 
@@ -601,7 +608,8 @@ bool Showroom::place_world_arena(StagedWorld& st, std::vector<WorldGpu::Copy>& v
 
   std::vector<uint32_t> staged_first(st.draws.size());
   for (size_t i = 0; i < st.draws.size(); ++i) staged_first[i] = st.draws[i].first_index;
-  const uint64_t generation = ++world_generation_;
+  // Separate placement generation from published world_generation_ (bumped only on swap).
+  const uint64_t generation = world_upload_scheduler::next_place_gen(this);
   size_t fail_idx = 0;
 
   // Release any completed swap-fade draws early so their space is immediately reclaimable by O(1) LRU.
@@ -646,24 +654,19 @@ bool Showroom::place_world_arena(StagedWorld& st, std::vector<WorldGpu::Copy>& v
     };
 
     if (!attempt_lru()) {
-      // Defer placement if unreferenced draws are only pinned by an in-flight GPU frame and live + incoming fit.
-      if (!allow_blocking_reset && deferred_busy && arena_lru_.has_inflight_unreferenced(r_.frames_done())) {
-        uint64_t live_v = 0, live_i = 0, need_v = 0, need_i = 0;
-        std::unordered_set<uint64_t> seen_live, seen_new;
-        seen_live.reserve(world_draws_.size() * 2 + 16), seen_new.reserve(st.draws.size() * 2 + 16);
-        for (const auto& d : world_draws_)
-          if (d.resident && seen_live.insert(d.key).second)
-            if (const auto* e = arena_lru_.find(d.key)) live_v += e->vertex_count, live_i += e->index_count;
-        for (const auto& d : st.draws)
-          if (d.vertex_count && d.index_count && !seen_live.count(d.key) && seen_new.insert(d.key).second)
-            need_v += d.vertex_count, need_i += d.index_count;
-        if (live_v + need_v <= uint64_t(cap_v) && live_i + need_i <= uint64_t(cap_i)) {
+      // Live driving never calls vkDeviceWaitIdle() or wipes the currently rendered world.
+      if (!allow_blocking_reset) {
+        if (deferred_busy && arena_lru_.has_inflight_unreferenced(r_.frames_done())) {
           st.uploaded_keys.clear(), *deferred_busy = true;
           stream_metrics::record_arena_placement(this, 0, 0, vertex_copies, index_copies, true, false);
           return true;
         }
+        st.uploaded_keys.clear();
+        world_material_residency::record_arena_saturated_retained(this);
+        error = "arena capacity saturated; retaining active world";
+        return false;
       }
-      // Last-resort fallback only when arena capacity < live + incoming draws.
+      // Blocking initial/sync reset only when allow_blocking_reset == true.
       did_reset = true;
       r_.wait_idle();
       drop_fading_world(true);
@@ -689,19 +692,14 @@ bool Showroom::place_world_arena(StagedWorld& st, std::vector<WorldGpu::Copy>& v
         // Never abort the game if a dense gather (e.g. Horizon Festival on an unusually small
         // arena override) exceeds capacity: place nearest draws first and skip only overflow tail.
         arena_lru_.reset(cap_v, cap_i);
-        vertex_copies.clear();
-        index_copies.clear();
-        st.uploaded_keys.clear();
+        vertex_copies.clear(), index_copies.clear(), st.uploaded_keys.clear();
         std::fill(placed.begin(), placed.end(), nullptr);
         std::vector<size_t> order(st.draws.size());
         for (size_t i = 0; i < st.draws.size(); ++i) order[i] = i;
         std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) {
-          const auto& da = st.draws[a];
-          const auto& db = st.draws[b];
-          const float ax = 0.5f * (da.box_min[0] + da.box_max[0]);
-          const float az = 0.5f * (da.box_min[2] + da.box_max[2]);
-          const float bx = 0.5f * (db.box_min[0] + db.box_max[0]);
-          const float bz = 0.5f * (db.box_min[2] + db.box_max[2]);
+          const auto &da = st.draws[a], &db = st.draws[b];
+          const float ax = 0.5f * (da.box_min[0] + da.box_max[0]), az = 0.5f * (da.box_min[2] + da.box_max[2]);
+          const float bx = 0.5f * (db.box_min[0] + db.box_max[0]), bz = 0.5f * (db.box_min[2] + db.box_max[2]);
           return (ax * ax + az * az) < (bx * bx + bz * bz);
         });
         size_t skipped = 0;

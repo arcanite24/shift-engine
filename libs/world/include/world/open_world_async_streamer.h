@@ -17,22 +17,9 @@
 
 namespace world {
 
-// Self-contained open-world streaming snapshot assembled off-thread and committed
-// atomically on the main thread (collision BVH8 + filtered scenery + visual batches).
-struct OpenWorldStreamSnapshot {
-  double focus_x = 0.0;
-  double focus_z = 0.0;
-  double radius_m = 450.0;
-  double origin_x = 0.0;
-  double origin_z = 0.0;
-  int active_route = 0;
-  size_t loaded_fiz_tiles = 0;
-  std::shared_ptr<drive::MeshGround> ground;
-  WorldBounds bounds{};
-  std::vector<WorldTriangle> scenery;
-  std::vector<WorldVisualBatch> visual_batches;
-  bool valid = false;
-};
+struct StreamedAnimProp;
+struct StreamedLightGlow;
+struct StreamedCrowdSpot;
 
 struct OpenWorldCacheStats {
   uint64_t rmb_hits = 0;
@@ -110,6 +97,27 @@ struct HexPvsGatherResult {
   std::vector<uint32_t> secondary_world_ids;
   std::vector<StreamedPlacedProp> placed_items;
   std::vector<WorldVisualBatch> billboard_batches;
+  StreamedPgeoExtras pgeo_extras;
+  bool has_pgeo_extras = false;
+};
+
+// Self-contained open-world streaming snapshot assembled off-thread and committed
+// atomically on the main thread (collision BVH8 + filtered scenery + visual batches).
+struct OpenWorldStreamSnapshot {
+  double focus_x = 0.0;
+  double focus_z = 0.0;
+  double radius_m = 450.0;
+  double origin_x = 0.0;
+  double origin_z = 0.0;
+  int active_route = 0;
+  size_t loaded_fiz_tiles = 0;
+  std::shared_ptr<drive::MeshGround> ground;
+  WorldBounds bounds{};
+  std::vector<WorldTriangle> scenery;
+  std::vector<WorldVisualBatch> visual_batches;
+  StreamedPgeoExtras pgeo_extras;
+  bool has_pgeo_extras = false;
+  bool valid = false;
 };
 
 // Thread-safe persistent bounded LRU cache for parsed .rmb.bin, .pvsz, .pgeo,

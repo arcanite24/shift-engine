@@ -21,6 +21,7 @@
 namespace world {
 struct OpenWorldStreamCache;
 struct OpenWorldStreamSnapshot;
+struct StreamedPgeoExtras;
 
 enum class WorldKind : uint8_t {
   kOpenWorld = 0,
@@ -244,6 +245,7 @@ class IWorldBackend {
                                             OpenWorldStreamSnapshot& /*out*/) const {
     return false;
   }
+  virtual bool can_commit_stream_snapshot(const OpenWorldStreamSnapshot& /*snapshot*/) const { return true; }
   virtual bool commit_stream_snapshot(OpenWorldStreamSnapshot&& /*snapshot*/) { return false; }
   virtual void set_active_route(int /*route*/) {}
   virtual bool pin_route_collision(std::span<const drive::Vec3>) { return false; }
@@ -281,6 +283,7 @@ class OpenWorldBackend final : public IWorldBackend {
   bool needs_stream_recenter(double focus_x, double focus_z) const override;
   bool gather_stream_snapshot_async(double focus_x, double focus_z, double radius_m,
                                     OpenWorldStreamSnapshot& out) const override;
+  bool can_commit_stream_snapshot(const OpenWorldStreamSnapshot& snapshot) const override;
   bool commit_stream_snapshot(OpenWorldStreamSnapshot&& snapshot) override;
   void set_active_route(int route) override;
   bool pin_route_collision(std::span<const drive::Vec3> samples) override;
@@ -306,7 +309,8 @@ class OpenWorldBackend final : public IWorldBackend {
   bool stream_visual_batches(double focus_x, double focus_z, double radius_m);
   bool stream_visual_batches_into(double focus_x, double focus_z, double radius_m, double focus_y, int route,
                                   const std::vector<WorldTriangle>& scenery_ref,
-                                  std::vector<WorldVisualBatch>& out_batches, WorldBounds& out_bounds) const;
+                                  std::vector<WorldVisualBatch>& out_batches, WorldBounds& out_bounds,
+                                  StreamedPgeoExtras* out_pgeo_extras = nullptr) const;
   WorldManifest manifest_;
   std::unique_ptr<OpenWorldStreamCache> stream_cache_;
   bool loaded_ = false;

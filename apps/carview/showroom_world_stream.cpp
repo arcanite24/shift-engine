@@ -1,7 +1,9 @@
 #include "showroom_internal.h"
 
 #include "fh1data/worker_pool.h"
+#include "render/world_material_residency.h"
 #include "render/world_stream_metrics.h"
+#include "render/world_upload_scheduler.h"
 #include "world_gpu_logic.h"
 
 #include <algorithm>
@@ -18,64 +20,8 @@ namespace {
 
 int8_t snorm8(float v) { return int8_t(std::lround(std::clamp(v, -1.0f, 1.0f) * 127.0f)); }
 
-// Returns true if the top mip of `tex` contains any transparent texels (alpha < 0.5).
-// Used to reject non-cutout textures (e.g. opaque tree bark / rock textures) that
-// would otherwise render as solid opaque rectangular billboard cards.
 bool texture_has_cutout_alpha(const bake::Texture& tex) {
-  if (tex.levels.empty()) return false;
-  const auto& lvl = tex.levels[0];
-  const uint8_t* p = lvl.data.data();
-  const size_t n = lvl.data.size();
-  switch (tex.format) {
-    case bake::TextureFormat::kRgba8:
-      for (size_t i = 3; i < n; i += 4)
-        if (p[i] < 128u) return true;
-      return false;
-    case bake::TextureFormat::kBc1: {
-      // 8 bytes per 4x4 block: u16 c0, u16 c1, u32 indices.
-      // 1-bit alpha exists iff c0 <= c1 and at least one 2-bit index == 3.
-      for (size_t i = 0; i + 8 <= n; i += 8) {
-        const uint16_t c0 = uint16_t(p[i]) | (uint16_t(p[i + 1]) << 8);
-        const uint16_t c1 = uint16_t(p[i + 2]) | (uint16_t(p[i + 3]) << 8);
-        if (c0 > c1) continue;
-        uint32_t idx = uint32_t(p[i + 4]) | (uint32_t(p[i + 5]) << 8) |
-                       (uint32_t(p[i + 6]) << 16) | (uint32_t(p[i + 7]) << 24);
-        for (int k = 0; k < 16; ++k, idx >>= 2)
-          if ((idx & 3u) == 3u) return true;
-      }
-      return false;
-    }
-    case bake::TextureFormat::kBc2: {
-      // 16 bytes per 4x4 block: first 8 bytes are 16x 4-bit alpha values.
-      for (size_t i = 0; i + 16 <= n; i += 16) {
-        for (size_t b = 0; b < 8; ++b) {
-          if ((p[i + b] & 0x0Fu) < 8u || (p[i + b] >> 4) < 8u) return true;
-        }
-      }
-      return false;
-    }
-    case bake::TextureFormat::kBc3: {
-      // 16 bytes per 4x4 block: first 8 bytes are alpha (a0, a1, 48-bit 3-bit indices).
-      for (size_t i = 0; i + 16 <= n; i += 16) {
-        const uint8_t a0 = p[i];
-        const uint8_t a1 = p[i + 1];
-        if (a0 < 128u || a1 < 128u) return true;
-        if (a0 <= a1) {
-          // 6-interpolated mode: index 6 = 0 (transparent), index 7 = 255.
-          uint64_t bits = 0;
-          for (int b = 0; b < 6; ++b) bits |= uint64_t(p[i + 2 + b]) << (8 * b);
-          for (int k = 0; k < 16; ++k, bits >>= 3)
-            if ((bits & 7u) == 6u) return true;
-        }
-      }
-      return false;
-    }
-    case bake::TextureFormat::kBc4:
-    case bake::TextureFormat::kBc5:
-    case bake::TextureFormat::kR8:
-      return false;
-  }
-  return false;
+  return world_material_residency::texture_has_cutout_alpha(tex);
 }
 
 size_t hash_world_vertex(const WorldVertex& v) {
@@ -1101,7 +1047,9 @@ void Showroom::drop_pending_world() {
     vkDestroyFence(r_.device_, p.fence, nullptr);
     p.fence = VK_NULL_HANDLE;
   }
-  if (had_fence)  // submitted and completed: the copies ran
+  const bool all_done = world_upload_scheduler::all_slices_submitted(this);
+  world_upload_scheduler::clear_plan(this);
+  if (had_fence && all_done)  // only mark draws valid when all copy slices ran
     for (const auto& d : p.staged.draws)
       if (d.resident && arena_on()) arena_mark_draw_valid(d.key);
   world_release_draws(p.staged.draws);
@@ -1292,9 +1240,10 @@ bool Showroom::submit_pending_world_upload(PendingWorld& p, bool allow_blocking_
   begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
   vkBeginCommandBuffer(p.cmd, &begin);
   if (arena) {
-    // Only the draws the arenas do not hold yet.
-    gpu_world_->record_copies(p.cmd, p.staged.vertices->buffer, arena_vertex_copies, p.staged.indices->buffer,
-                              arena_index_copies);
+    std::vector<WorldGpu::Copy> slice_v, slice_i;
+    (void)world_upload_scheduler::begin_plan(this, std::move(arena_vertex_copies), std::move(arena_index_copies),
+                                             allow_blocking_reset, slice_v, slice_i);
+    gpu_world_->record_copies(p.cmd, p.staged.vertices->buffer, slice_v, p.staged.indices->buffer, slice_i);
   } else {
     const VkBufferCopy v{0, 0, vb}, i{0, 0, ib};
     vkCmdCopyBuffer(p.cmd, p.staged.vertices->buffer, p.vertices.buffer, 1, &v);
@@ -1384,8 +1333,21 @@ bool Showroom::poll_world(bool wait, bool* swapped) {
   if (p.fence) {
     const VkResult status = vkGetFenceStatus(r_.device_, p.fence);
     if (status != VK_SUCCESS) {
-      if (!wait) return true;  // non-blocking poll: defer swap to next frame without stalling
+      if (!wait) return true;
       if (vkWaitForFences(r_.device_, 1, &p.fence, VK_TRUE, UINT64_MAX) != VK_SUCCESS) return false;
+    }
+    bool submitted_next = false;
+    if (p.staged.arena && arena_on()) {
+      if (!world_upload_scheduler::submit_next_slice(this, r_.device_, r_.pool_, r_.queue_, r_.queue_mutex_,
+                                                     *gpu_world_, p.staged.vertices->buffer, p.staged.indices->buffer,
+                                                     wait, p.cmd, p.fence, submitted_next)) {
+        drop_pending_world();
+        return false;
+      }
+      if (submitted_next) {
+        if (!wait) return true;
+        if (vkWaitForFences(r_.device_, 1, &p.fence, VK_TRUE, UINT64_MAX) != VK_SUCCESS) return false;
+      }
     }
   }
   // Defer old scenery release until in-flight frame finishes; cross-fade if swap_fade_seconds_ > 0.
@@ -1438,9 +1400,11 @@ bool Showroom::poll_world(bool wait, bool* swapped) {
     world_textured_ = p.staged.textured;
     world_near_prop_reach_ = std::max(kPropReach, p.staged.near_prop_reach);
     const bool origin_changed = (world_origin_[0] != p.staged.origin_x || world_origin_[1] != p.staged.origin_z);
-    world_origin_[0] = p.staged.origin_x;
-    world_origin_[1] = p.staged.origin_z;
+    const bool trees_changed = !world_trees_.empty() || !p.staged.trees.empty();
+    world_origin_[0] = p.staged.origin_x, world_origin_[1] = p.staged.origin_z;
     world_trees_ = std::move(p.staged.trees);
+    ++world_generation_;
+    world_upload_scheduler::note_published(this, true, origin_changed, trees_changed);
     if (origin_changed) {
       gpu_world_->invalidate_hiz();
       have_prev_vp_ = false;

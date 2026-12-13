@@ -1,3 +1,4 @@
+#include "render/world_material_residency.h"
 #include "showroom_internal.h"
 
 #include <algorithm>
@@ -1312,14 +1313,14 @@ void Showroom::pump_deferred_uploads(VkCommandBuffer cmd) {
     ring.capacity = kDefaultRingBytes;
   }
 #ifdef __ANDROID__
-  constexpr VkDeviceSize kMaxFrameBytes = 1ull << 20;  // 1 MiB/frame cap avoids 120 Hz DMA & cmd_record spikes
+  constexpr VkDeviceSize kMaxFrameBytes = 1ull << 20;
   constexpr uint32_t kMaxTexturesPerFrame = 4;
 #elif defined(__APPLE__)
-  constexpr VkDeviceSize kMaxFrameBytes = 2ull << 20;  // 2 MiB/frame cap to prevent MoltenVK streaming spikes
+  constexpr VkDeviceSize kMaxFrameBytes = 2ull << 20;
   constexpr uint32_t kMaxTexturesPerFrame = 6;
 #else
-  constexpr VkDeviceSize kMaxFrameBytes = 16ull << 20;  // 16 MiB/frame on desktop PCIe
-  constexpr uint32_t kMaxTexturesPerFrame = 48;
+  constexpr VkDeviceSize kMaxFrameBytes = 4ull << 20;  // Bounded 4 MiB/12 tex cap prevents draw_record_ms spikes
+  constexpr uint32_t kMaxTexturesPerFrame = 12;
 #endif
   const auto budget_t0 = std::chrono::steady_clock::now();
   VkDeviceSize cursor = 0;
@@ -1363,14 +1364,8 @@ void Showroom::pump_deferred_uploads(VkCommandBuffer cmd) {
       std::lock_guard<std::mutex> lock(world_textures_mutex_);
       already_resident = (world_textures_.count(entry.data->record) != 0);
     }
-    if (!already_resident) {
-      for (const auto& pc : batch) {
-        if (pc.record == entry.data->record) {
-          already_resident = true;
-          break;
-        }
-      }
-    }
+    for (const auto& pc : batch)
+      if (pc.record == entry.data->record) already_resident = true;
     if (already_resident) {
       if (entry.precreated.image) r_.destroy_image(entry.precreated);
       continue;
@@ -1385,10 +1380,9 @@ void Showroom::pump_deferred_uploads(VkCommandBuffer cmd) {
       continue;
     }
     uint32_t skip = entry.skip;
-    if (skip >= levels) {
-      skip = modern::texture_levels_to_skip(entry.data->texture.levels[0].width,
-                                            entry.data->texture.levels[0].height, levels, texture_cap());
-    }
+    if (skip >= levels)
+      skip = modern::texture_levels_to_skip(entry.data->texture.levels[0].width, entry.data->texture.levels[0].height,
+                                            levels, texture_cap());
     if (skip >= levels) skip = levels - 1;
     VkDeviceSize kept = 0;
     for (uint32_t l = skip; l < levels; ++l) kept += entry.data->texture.levels[l].data.size();
@@ -1505,45 +1499,46 @@ void Showroom::pump_deferred_uploads(VkCommandBuffer cmd) {
     vkCmdPipelineBarrier2(cmd, &dep);
 
     VkDeviceSize total_kept = 0;
+    std::vector<GpuTexture> exhausted_images;
     {
       std::lock_guard<std::mutex> lock(world_textures_mutex_);
       for (const auto& pc : batch) {
+        if (gpu_world_ && gpu_world_->add_texture(pc.record, pc.image.view) == WorldGpu::kDefaultWhite) {
+          world_material_residency::record_descriptor_exhausted(this, pc.record);
+          exhausted_images.push_back(pc.image);
+          continue;
+        }
         world_textures_[pc.record] = pc.image;
         if (pc.set) world_sets_[pc.record] = pc.set;
         world_lru_.insert(pc.record, pc.image.bytes, world_frame_);
-        if (gpu_world_) gpu_world_->add_texture(pc.record, pc.image.view);
+        world_material_residency::set_state(this, pc.record, TextureResidencyState::kSampleable);
         total_kept += pc.kept_bytes;
       }
       ++world_upload_gen_;
     }
+    for (auto& img : exhausted_images) retire([this, img]() mutable { r_.destroy_image(img); });
+    if (!exhausted_images.empty()) evict_world_textures();
     world_staging_bytes_.fetch_add(uint64_t(total_kept), std::memory_order_relaxed);
   }
   if (uploaded_count > 0 && arena_on()) {
     bool needs_table_refresh = gpu_table_refresh_pending_ || (gpu_table_white_ > 0 || gpu_table_layer_fallback_ > 0);
-    if (!needs_table_refresh && !gpu_table_missing_textures_.empty()) {
-      for (uint32_t rec : uploaded_records) {
+    if (!needs_table_refresh && !gpu_table_missing_textures_.empty())
+      for (uint32_t rec : uploaded_records)
         if (gpu_table_missing_textures_.count(rec)) {
           needs_table_refresh = true;
           break;
         }
-      }
-    }
     if (needs_table_refresh) {
       bool queue_empty = false;
       {
         std::lock_guard<std::mutex> lock(deferred_uploads_mutex_);
         queue_empty = deferred_world_textures_.empty();
       }
-      if (queue_empty || (world_frame_ & 3ull) == 0ull) {
-        gpu_table_refresh_pending_ = false;
-        gpu_table_dirty_ = true;
-      } else {
-        gpu_table_refresh_pending_ = true;
-      }
+      gpu_table_refresh_pending_ = !(queue_empty || (world_frame_ & 3ull) == 0ull);
+      if (!gpu_table_refresh_pending_) gpu_table_dirty_ = true;
     }
   } else if (gpu_table_refresh_pending_ && arena_on()) {
-    gpu_table_refresh_pending_ = false;
-    gpu_table_dirty_ = true;
+    gpu_table_refresh_pending_ = false, gpu_table_dirty_ = true;
   }
 }
 

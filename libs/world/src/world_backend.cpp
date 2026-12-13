@@ -2470,8 +2470,8 @@ bool OpenWorldBackend::open_from_vfs(const shift::vfs::VirtualFileSystem& vfs, c
 
 bool OpenWorldBackend::stream_visual_batches_into(double focus_x, double focus_z, double radius_m, double focus_y,
                                                   int route, const std::vector<WorldTriangle>& scenery_ref,
-                                                  std::vector<WorldVisualBatch>& out_batches,
-                                                  WorldBounds& out_bounds) const {
+                                                  std::vector<WorldVisualBatch>& out_batches, WorldBounds& out_bounds,
+                                                  StreamedPgeoExtras* out_pgeo_extras) const {
   if (!bin_zip_ || !bin_zip_->is_open() || !stream_cache_) return false;
   out_batches.clear();
 
@@ -2565,6 +2565,12 @@ bool OpenWorldBackend::stream_visual_batches_into(double focus_x, double focus_z
       (void)emit_rmb(it->second, &item.placement, false, false);
     }
     for (auto& bb : gather.billboard_batches) out_batches.push_back(std::move(bb));
+    if (gather.has_pgeo_extras) {
+      if (out_pgeo_extras)
+        *out_pgeo_extras = std::move(gather.pgeo_extras);
+      else
+        publish_streamed_pgeo_extras(std::move(gather.pgeo_extras));
+    }
   }
 
   if (manifest_.is_showroom) {
@@ -2661,59 +2667,46 @@ bool OpenWorldBackend::gather_stream_snapshot_async(double focus_x, double focus
     }
   }
   (void)stream_visual_batches_into(focus_x, focus_z, eff_radius, focus_y, route, out.scenery, out.visual_batches,
-                                   out.bounds);
+                                   out.bounds, &out.pgeo_extras);
+  out.has_pgeo_extras = true;
   out.valid = (out.ground != nullptr || !out.visual_batches.empty());
   return out.valid;
 }
 
+bool OpenWorldBackend::can_commit_stream_snapshot(const OpenWorldStreamSnapshot& snapshot) const {
+  return loaded_ && snapshot.valid && snapshot.active_route == active_route_;
+}
+
 bool OpenWorldBackend::commit_stream_snapshot(OpenWorldStreamSnapshot&& snapshot) {
-  if (!loaded_ || !snapshot.valid || snapshot.active_route != active_route_) return false;
-  if (snapshot.ground) {
-    collision_.set_ground(std::move(snapshot.ground));
-    loaded_tiles_ = snapshot.loaded_fiz_tiles;
-  }
-  scenery_ = std::move(snapshot.scenery);
-  visual_batches_ = std::move(snapshot.visual_batches);
+  if (!can_commit_stream_snapshot(snapshot)) return false;
+  if (snapshot.ground) collision_.set_ground(std::move(snapshot.ground)), loaded_tiles_ = snapshot.loaded_fiz_tiles;
+  scenery_ = std::move(snapshot.scenery), visual_batches_ = std::move(snapshot.visual_batches);
   if (snapshot.bounds.valid) bounds_ = snapshot.bounds;
-  stream_focus_x_ = snapshot.focus_x;
-  stream_focus_z_ = snapshot.focus_z;
-  stream_radius_m_ = snapshot.radius_m;
-  has_stream_focus_ = (snapshot.active_route == active_route_);
-  ++visual_generation_;
+  if (snapshot.has_pgeo_extras) publish_streamed_pgeo_extras(std::move(snapshot.pgeo_extras));
+  stream_focus_x_ = snapshot.focus_x, stream_focus_z_ = snapshot.focus_z, stream_radius_m_ = snapshot.radius_m;
+  has_stream_focus_ = true, ++visual_generation_;
   return true;
 }
 
 bool OpenWorldBackend::update_visual_stream(double focus_x, double focus_z, double radius_m) {
   if (!stream_visual_batches(focus_x, focus_z, radius_m)) return false;
-  stream_focus_x_ = focus_x;
-  stream_focus_z_ = focus_z;
-  stream_radius_m_ = radius_m;
-  has_stream_focus_ = true;
-  ++visual_generation_;
+  stream_focus_x_ = focus_x, stream_focus_z_ = focus_z, stream_radius_m_ = radius_m;
+  has_stream_focus_ = true, ++visual_generation_;
   return true;
 }
 
 bool OpenWorldBackend::update_streaming(double focus_x, double focus_z, double radius_m) {
   if (!loaded_ || manifest_.is_showroom) return false;
-  if (has_stream_focus_) {
-    const double dist = std::hypot(focus_x - stream_focus_x_, focus_z - stream_focus_z_);
-    if (dist < kStreamRecenterDistanceM) return false;
-  }
-
+  if (has_stream_focus_ && std::hypot(focus_x - stream_focus_x_, focus_z - stream_focus_z_) < kStreamRecenterDistanceM)
+    return false;
   const double eff_radius = (radius_m > 0.0) ? radius_m : stream_radius_m_;
   if (have_col_ && bin_zip_ && bin_zip_->is_open()) {
     std::vector<fh1::FizTile> tiles;
     (void)reload_collision_window(focus_x, focus_z, eff_radius, tiles);
   }
-  if (bin_zip_ && bin_zip_->is_open()) {
-    (void)stream_visual_batches(focus_x, focus_z, eff_radius);
-  }
-
-  stream_focus_x_ = focus_x;
-  stream_focus_z_ = focus_z;
-  stream_radius_m_ = eff_radius;
-  has_stream_focus_ = true;
-  ++visual_generation_;
+  if (bin_zip_ && bin_zip_->is_open()) (void)stream_visual_batches(focus_x, focus_z, eff_radius);
+  stream_focus_x_ = focus_x, stream_focus_z_ = focus_z, stream_radius_m_ = eff_radius;
+  has_stream_focus_ = true, ++visual_generation_;
   return true;
 }
 

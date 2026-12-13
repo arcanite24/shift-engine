@@ -9,7 +9,10 @@
 #include <vector>
 
 #include "cars/bake_format.h"
+#include "render/world_material_residency.h"
+#include "render/world_upload_scheduler.h"
 #include "renderer.h"
+#include "shift/vfs/range_read_probe.h"
 #include "showroom.h"
 
 namespace {
@@ -22,6 +25,67 @@ int failures = 0;
       ++failures;                                                          \
     }                                                                      \
   } while (0)
+
+void test_phase1_streaming_invariants() {
+  using namespace carview;
+  int dummy_host = 0;
+  const void* key = &dummy_host;
+  // 1. Multi-slice budgeted upload scheduling + mid-slice cancel + split generations.
+  std::vector<WorldGpu::Copy> vc, ic;
+  for (uint32_t k = 0; k < 20; ++k) {
+    vc.push_back({VkDeviceSize(k) << 20, VkDeviceSize(k) << 20, 2ull << 20});  // 40 MiB total
+    ic.push_back({VkDeviceSize(k) << 18, VkDeviceSize(k) << 18, 256ull << 10});
+  }
+  std::vector<WorldGpu::Copy> sv, si;
+  const bool one_shot = world_upload_scheduler::begin_plan(key, std::move(vc), std::move(ic), false, sv, si);
+  CHECK(!one_shot);
+  CHECK(!sv.empty());
+  CHECK(world_upload_scheduler::has_remaining_slices(key));
+  CHECK(!world_upload_scheduler::all_slices_submitted(key));
+  size_t total_v = sv.size(), total_i = si.size();
+  while (world_upload_scheduler::next_slice(key, false, sv, si)) {
+    total_v += sv.size();
+    total_i += si.size();
+  }
+  CHECK(total_v == 20u && total_i == 20u);
+  CHECK(!world_upload_scheduler::has_remaining_slices(key));
+  CHECK(world_upload_scheduler::all_slices_submitted(key));
+  const uint64_t pg1 = world_upload_scheduler::next_place_gen(key);
+  const uint64_t pg2 = world_upload_scheduler::next_place_gen(key);
+  CHECK(pg2 == pg1 + 1u);
+  world_upload_scheduler::note_published(key, true, false, true);
+  const auto gens = world_upload_scheduler::generations(key);
+  CHECK(gens.content_gen == 1u && gens.origin_gen == 0u && gens.tree_gen == 1u && gens.shadow_gen == 1u);
+  world_upload_scheduler::erase_host(key);
+
+  // 2. Material residency 7-state machine, required-pending count, descriptor overflow & VkResult.
+  world_material_residency::set_state(key, 101u, TextureResidencyState::kDecoded);
+  world_material_residency::set_state(key, 102u, TextureResidencyState::kSampleable);
+  const uint32_t reqs[] = {101u, 102u};
+  CHECK(world_material_residency::count_pending_required(key, reqs) == 1u);
+  world_material_residency::set_state(key, 101u, TextureResidencyState::kSampleable);
+  CHECK(world_material_residency::count_pending_required(key, reqs) == 0u);
+  world_material_residency::record_descriptor_exhausted(key, 103u);
+  world_material_residency::record_alloc_failure(key, VK_ERROR_OUT_OF_DEVICE_MEMORY);
+  world_material_residency::record_arena_saturated_retained(key);
+  const auto mc = world_material_residency::counters(key);
+  CHECK(mc.descriptor_exhausted == 1u && mc.alloc_oom == 1u && mc.arena_saturated_retained == 1u);
+  CHECK(world_material_residency::get_state(key, 103u) == TextureResidencyState::kDescriptorExhausted);
+  world_material_residency::erase_host(key);
+
+  // 3. Multi-threaded lock-free RangeReadAccumulator aggregation.
+  shift::vfs::RangeReadAccumulator acc;
+  std::thread t1([&] {
+    for (int i = 0; i < 100; ++i) acc.record(1024u, 200000ull, true);
+  });
+  std::thread t2([&] {
+    for (int i = 0; i < 100; ++i) acc.record(2048u, 500000ull, true);
+  });
+  t1.join();
+  t2.join();
+  const auto rs = acc.snapshot();
+  CHECK(rs.reads == 200u && rs.bytes == 307200u && rs.longest_ms >= 0.49);
+}
 
 struct TempDir {
   std::filesystem::path path;
@@ -474,7 +538,7 @@ int main() {
       }
     }
   }
-
+  test_phase1_streaming_invariants();
   std::printf("showroom_vram_tests: %d failure(s)\n", failures);
   return failures ? 1 : 0;
 }
