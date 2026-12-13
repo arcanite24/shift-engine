@@ -45,6 +45,34 @@ Version 2 `.owt` records store two lane values at `+32` and `+36` before the rac
   - `m1-doro-ai` (event 5, 180 km/h target): **0 AI recoveries** (down from 8), **0 AI body contacts ≥ 12 m/s** (total body samples 161 → 5), **0 AI pair contacts ≥ 12 m/s** (pair samples 6,846 → 333), all 7 AI cars finished cleanly in 154.17–163.07 s.
   - `m1-east-ai` (event 240, 140 km/h target; baseline `m1-east-line` on `6bc4cb79de67` had 1 stuck recovery at 126.1 s, 4 AI body contacts ≥ 12 m/s and 6 AI-AI pair contacts ≥ 12 m/s): **0 AI recoveries**, **0 AI body contacts ≥ 12 m/s** (body samples 89 → 34), **0 AI-AI pair contacts ≥ 12 m/s** (pair samples 726 → 109), all 7 AI cars finished cleanly in 133.61–138.33 s.
 
+### M1 integrated freeze and player-report fixes
+
+Frozen integrated build `.local/tooling/m1-final-bin/carview.exe` (SHA-256 `8C9BC2AD24FEDEA3608ADF869DD27272AB756FF0131220F10C6A6A232E4A05A8`, commit `91c1a631`) consolidates all player-report 2026-12-12 fixes:
+
+1. **Procedural checkpoint arches (`b01c2832`):** `apps/carview/titles/fh2/fh2_gps_checkpoints.cpp` no longer emits procedural rectangular `CheckpointArchGpuPose` boxes during mounted races/championships (retaining disc-authored Horizon gantries/banners and open-course ground flares). Verified visually in `m1-doro-final/driving-4251.png`; shrank `apps/carview/titles/fh2/` by 19 LOC.
+2. **Traffic wheel stretching (`e6e666ac`):** FH2 traffic `.carbin` wheels ship a 3-vertex stub LOD0 alongside valid `header_bounds[1]/[3]` widths while `header_bounds[0]/[2]` are `±FLT_MAX`. `apps/carview/render/showroom_bake_wheels.cpp` now prefers valid header widths and measures the active `best_lod` vertex pool when falling back. Verified via showroom renders on `FOR_Fiesta_09`, `VW_Fox_11`, `FOR_Transit_11`, `PG_BoxTruck_14`, `PG_Bus_14`, and `FOR_Ka_11`, plus `test_traffic_wheel_bounds_ignore_stub_lod0` in `playability_fixes_tests`.
+3. **Map completion indicators (`48590f16`):** Traced TU2 `CMapRenderProfileLayerCareerIcon` (`82775B60`, `82B35F28`, `82B35990`, `82B35B68`) against `MapProfileFullscreen.xml`, `MapIconSheet.xds`, and `gamedb.slt` (`Tracks.RibbonConfiguration`, `Races.RaceModeId`, `DestinationEvents.RoadTripEventType`). Implemented shared `resolve_map_activity_icon` / `draw_resolved_map_icon` in `apps/carview/screens/map/map_profile.{h,cpp}` (shrinking `apps/carview/titles/fh2/`):
+   - Circuit (`laps > 1`): orange `(2,0)` when unplayed or finished P4–P8, blue `(3,0)` when podiumed (P1–P3).
+   - Sprint (`laps == 1`): orange `(1,0)` vs blue `(0,0)` on podium.
+   - Street race (`RaceModeId == 1`): orange `(2,1)` vs blue `(4,0)` on podium.
+   - Horizon Finale: gold Horizon rosette `(0,1)`; completed Showcases ghost alpha to `89` (`0x59`).
+   - `icon_up_career_new` (`NEW` badge `(3,4)`) draws above unplayed events and clears on any finished attempt (including P4–P8), verified in `ui4_phase3_tests`, `m1-doro-final/event-map.png`, and `m1-final-suite/slice4_freeroam_loop/shift/cp05_world_map_hub_snap.png`.
+4. **High-FPS 144 FPS camera interpolation & D’oro streaming audit (`91c1a631`):** `DriveCameraController` now snapshots `prev_view_` and `prev_sampled_pose_` before each 120 Hz substep and interpolates by `render_pose_alpha` (world-space for chase cameras, car-local for cockpit/hood/bumper), eliminating 24 Hz beat-frequency judder and lever-arm snap-back at 144/165/240 Hz; `apply_vsync_substep_pll` tightened from `±10%` to `±3%` (`test_high_fps_camera_interpolation` in `driving_shared_core_tests`). D’oro `m1-doro-ai/telemetry.jsonl` + `collision.jsonl` showed `p50 = 16.67 ms`, `p99 = 16.88 ms`, zero collision falls (only automated-driver `facing`/`off_route` resets), and 7 async-world-swap frames at 82–103 ms (left for M2 streaming work).
+5. **Integrated live verification on `8c9bc2ad24fe`:**
+   - `m1-doro-final` (fresh copy of `m1-opening-marked/profile`, event 5, free-roam entry, `--check-map`): **0 AI recoveries**, **0 AI body contacts ≥ 12 m/s** (1 total), **0 AI-AI pair contacts ≥ 12 m/s** (99 total), **7/7 AI finished** cleanly in `155.59–162.02 s`; closed save `d25b4fc72594` recorded event 5 P8, 31,479 CR, 5,750 XP.
+   - All `121/121` non-corpus CTests, `2/2` mounted FH2 corpus tests (`fh2_gameplay_corpus`, `graphics_shared_core_tests`), `72` `tools/re` (4 skipped MCP), `48` `tools/parity`, `24` `tools/race`, `check-code-quality.py --ci --verify-baseline origin/main`, `check-provenance.py`, and `check-clang-format.py --diff origin/main` passed.
+   - Full 7-slice live parity suite `.local/tooling/m1-final-suite` verified via `tools/parity/verify-live-runs.py`: `47/47` checkpoints bracketed, `0` trace errors, `4/7` smoke (`57.14%`), `0/7` strict (`0.0%`) — **SMOKE_ONLY (PARITY FAIL — GAPS OPEN)**:
+
+| Slice | Smoke | Strict | Mean MS-SSIM | Mean ΔE00 | Audio LUFS Δ (dB) | Audio Env Corr | Max Octave Δ (dB) |
+| --- | :---: | :---: | ---: | ---: | ---: | ---: | ---: |
+| `slice0_cold_boot` | PASS | FAIL | 0.6408 | 12.68 | 0.28 | 0.932 | 5.02 |
+| `slice1_huracan_arrival` | FAIL | FAIL | 0.4207 | 15.40 | 0.46 | 0.684 | 5.51 |
+| `slice2_festival_hub` | PASS | FAIL | 0.4850 | 17.97 | 2.70 | 0.510 | 7.26 |
+| `slice3_championship_race` | PASS | FAIL | 0.3509 | 21.08 | 0.68 | 0.628 | 8.77 |
+| `slice4_freeroam_loop` | FAIL | FAIL | 0.4171 | 17.81 | 1.05 | 0.142 | 10.17 |
+| `slice5_garage_upgrades_swap` | PASS | FAIL | 0.4693 | 15.20 | 0.10 | 0.478 | 7.73 |
+| `slice6_activities_rewind` | FAIL | FAIL | 0.2760 | 22.64 | 7.58 | 0.000 | 29.36 |
+
 ## Opening route direction
 
 Shift `46d95e1e895d`, private `m1-controller/20261212-141638/physics.jsonl`. The Huracán moved west from X 9466.67 to 9362.24 by 38.6 s, turned around and passed X 9470.37 eastbound at 47 s. This records motion only. Lavender `m1-gps-suite/slice1_huracan_arrival/oracle/oracle_trace.jsonl` step 756 faced west at the mounted start. Steps 1320–1680 continued west through X 9194.65.
