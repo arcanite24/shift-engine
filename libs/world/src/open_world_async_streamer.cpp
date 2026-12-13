@@ -289,6 +289,7 @@ void process_pvsz_modern_objects(const CachedPvszData& cz, uint8_t ring, bool al
       continue;
     }
     const auto& pl_rec = z.placements[oi];
+    if (is_hidden_gameplay_placement(pl_rec)) continue;
     const bool visible_route = (oi < cz.placement_routes_u16.size())
                                    ? route_list_visible(cz.placement_routes_u16[oi], pl_rec.has_extra, active_route)
                                    : route_list_visible(pl_rec.routes, pl_rec.has_extra, active_route);

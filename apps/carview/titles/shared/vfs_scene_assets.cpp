@@ -59,17 +59,25 @@ bool SceneHost::upload_world(const world::IWorldBackend& backend, const world::M
     return false;
   }
   const auto& bnd = backend.bounds();
-  world_origin_x_ = bnd.valid ? 0.5 * (double(bnd.min_pt[0]) + double(bnd.max_pt[0])) : 0.0;
-  world_origin_z_ = bnd.valid ? 0.5 * (double(bnd.min_pt[2]) + double(bnd.max_pt[2])) : 0.0;
+  double origin_x = bnd.valid ? 0.5 * (double(bnd.min_pt[0]) + double(bnd.max_pt[0])) : 0.0;
+  double origin_z = bnd.valid ? 0.5 * (double(bnd.min_pt[2]) + double(bnd.max_pt[2])) : 0.0;
+  if (backend.kind() == world::WorldKind::kOpenWorld) {
+    const auto* ow = static_cast<const world::OpenWorldBackend*>(&backend);
+    origin_x = ow->stream_focus_x();
+    origin_z = ow->stream_focus_z();
+  }
 
   WorldTriangles wt{};
-  if (!build_world_triangles_from_backend(backend, mat, mlp, this, world_origin_x_, world_origin_z_, wt, out_world_tris,
+  if (!build_world_triangles_from_backend(backend, mat, mlp, this, origin_x, origin_z, wt, out_world_tris,
                                           out_xds_textures_used, error)) {
     return false;
   }
-  world_chunk_count_ = std::max<size_t>(wt.materials.size(), wt.positions.empty() ? 0u : 1u);
-  invalidate_async_world_live_keys();
+  const size_t new_chunk_count = std::max<size_t>(wt.materials.size(), wt.positions.empty() ? 0u : 1u);
   if (!primary_->set_world(wt, error)) return false;
+  invalidate_async_world_live_keys();
+  world_origin_x_ = primary_->world_origin_x();
+  world_origin_z_ = primary_->world_origin_z();
+  world_chunk_count_ = new_chunk_count;
   primary_->set_world_glows(collect_world_light_glows(this, world_origin_x_, world_origin_z_));
   world_glows_synced_ = false;
   last_streamed_glow_gen_ = world::streamed_pgeo_extras_generation();

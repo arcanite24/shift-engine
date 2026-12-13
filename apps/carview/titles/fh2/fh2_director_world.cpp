@@ -126,7 +126,7 @@ void Fh2SessionDirector::sync_ocean_and_post_zone(GameSession& s, bool log_start
     }
   }
   const float sea_level_y = std::min(-0.6f, float(min_road_y) - 2.4f);
-  s.sys.gpu_host.set_ocean_plane(player_gy <= 15.0, sea_level_y, {0.04f, 0.24f, 0.42f});
+  s.sys.gpu_host.set_ocean_plane(true, sea_level_y, {0.04f, 0.24f, 0.42f});
 
   if (log_startup) {
     std::printf("[FH2] post-zones: loaded=%zu active=%s\n", s.backend->post_zone_count(),

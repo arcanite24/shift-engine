@@ -645,18 +645,12 @@ bool has_any_substr(std::string_view s, std::initializer_list<const char*> toks)
   return std::any_of(toks.begin(), toks.end(), [s](const char* t) { return s.find(t) != std::string_view::npos; });
 }
 bool skipped_visual_object(std::string_view name, bool is_showroom) {
-  const std::string lo = lower_ascii(name);
-  if (has_any_substr(lo, {"occluder", "shadowproxy", "shadowcaster", "shadow_caster", "shadow_lod", "shdw_", "_cage",
-                          "underground", "terr_cube", "terrcube"}))
-    return true;
-  if (is_showroom) return false;
-  if (lo.find("area_") != std::string::npos && lo.find("_cubemap") != std::string::npos) return true;
-  return has_any_substr(lo, {"shadowmountain", "shadowbox", "shadow_terrain", "terrainshadow", "uberlod", "middist",
-                             "foothills_grass", "collision", "sumo_marker", "marker_states"});
+  return is_skipped_world_visual_object(name, is_showroom);
 }
 bool is_uberlod_terrain_proxy(std::string_view obj_name, std::string_view eff_name) {
   if (eff_name != "H_BLND1_SPEC") return false;
   const std::string o = lower_ascii(obj_name);
+  if (o.find("terr_area") != std::string::npos) return false;
   return o.find("middist") != std::string::npos || !has_any_substr(o, {"cliff", "rock", "canyon", "road", "wall"});
 }
 
@@ -2453,11 +2447,11 @@ bool OpenWorldBackend::stream_visual_batches_into(
   out_batches.clear();
   if (out_batch_groups) out_batch_groups->clear();
 
-  constexpr size_t kMaxWorldChunks = 720;
+  constexpr size_t kMaxWorldChunks = 960;
   constexpr size_t kMaxPlacedProps = 5200;
   constexpr size_t kMaxVisualTris = 4000000;
   const double prop_rad = std::min(std::max(radius_m, 760.0), 920.0);
-  const double chunk_lim = std::max(radius_m, 650.0) * 2.4;
+  const double chunk_lim = std::max(radius_m, 650.0) * 3.8;
   size_t loaded_world_chunks = 0;
   size_t loaded_placed_props = 0;
   size_t total_tris = 0;
@@ -2525,6 +2519,7 @@ bool OpenWorldBackend::stream_visual_batches_into(
     for (auto& [mem, c] : prim) {
       const uint64_t k = make_world_chunk_unit_key(*mem, false, lod_sig(c->model, false));
       jobs.push_back({mem, std::move(c), nullptr, false, k});
+      ++loaded_world_chunks;
     }
     for (uint32_t mid : gather.secondary_world_ids) {
       if (jobs.size() >= kMaxWorldChunks) break;
@@ -2536,6 +2531,7 @@ bool OpenWorldBackend::stream_visual_batches_into(
         continue;
       const uint64_t k = make_world_chunk_unit_key(it->second, true, lod_sig(cached->model, true));
       jobs.push_back({&it->second, std::move(cached), nullptr, true, k});
+      ++loaded_world_chunks;
     }
     PlacedLodDeduplicator emit_dedup;
     for (size_t pj = 0; const auto& item : gather.placed_items) {

@@ -1080,6 +1080,7 @@ if(SHIFT_BUILD_CARVIEW)
   add_test(NAME open_world_traffic_host_tests COMMAND open_world_traffic_host_tests)
 
   add_executable(world_streaming_tests world_streaming_tests.cpp)
+  target_include_directories(world_streaming_tests PRIVATE ${CMAKE_SOURCE_DIR}/libs/world/src)
   target_link_libraries(world_streaming_tests PRIVATE shift_world shift_drive shift_core)
   if(MSVC)
     target_compile_options(world_streaming_tests PRIVATE /W4)

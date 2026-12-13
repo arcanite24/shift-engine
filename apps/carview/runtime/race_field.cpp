@@ -100,7 +100,9 @@ bool prepare_race_field(GameSession& s, int route, const drive::Vec3& start, con
   s.sys.ground = ground;
   size_t tris = 0, textures = 0;
   std::string error;
-  (void)s.sys.gpu_host.upload_world(*s.backend, s.mat_profile, nullptr, s.vfs, tris, textures, error);
+  if (!s.sys.gpu_host.upload_world(*s.backend, s.mat_profile, nullptr, s.vfs, tris, textures, error)) {
+    std::fprintf(stderr, "[Race] upload_world failed for route %d: %s\n", route, error.c_str());
+  }
   s.uploaded_world_gen = s.backend->visual_generation();
   return true;
 }

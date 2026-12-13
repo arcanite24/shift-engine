@@ -30,7 +30,7 @@ namespace carview {
 namespace {
 
 constexpr size_t kMaxDeferredTexQueueBeforeSwap = 32u;
-constexpr size_t kMaxRequiredTexWaitFrames = 12u;
+constexpr size_t kMaxRequiredTexWaitFrames = 24u;
 
 std::vector<uint32_t> collect_material_texture_records(const WorldTriangles& wt) {
   std::unordered_set<uint32_t> unique;

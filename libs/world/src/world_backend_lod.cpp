@@ -41,8 +41,12 @@ bool aabb_substantially_covers(const std::array<float, 3>& coarse_min, const std
   const float oy = std::min(coarse_max[1], fine_max[1]) - std::max(coarse_min[1], fine_min[1]);
   const float oz = std::min(coarse_max[2], fine_max[2]) - std::max(coarse_min[2], fine_min[2]);
   if (ox <= 2.0f || oz <= 2.0f || oy <= -1.5f) return false;
+  const float coarse_area =
+      std::max(coarse_max[0] - coarse_min[0], 0.0f) * std::max(coarse_max[2] - coarse_min[2], 0.0f);
   const float fine_area = std::max(fine_max[0] - fine_min[0], 0.0f) * std::max(fine_max[2] - fine_min[2], 0.0f);
-  return fine_area > 1e-3f && (ox * oz) >= 0.35f * fine_area;
+  const float overlap_area = ox * oz;
+  return coarse_area > 1e-3f && fine_area > 1e-3f && overlap_area >= 0.70f * coarse_area &&
+         overlap_area >= 0.35f * fine_area;
 }
 
 bool placement_matrix_valid(const fh1::Placement& pl) {
@@ -183,6 +187,26 @@ std::unordered_map<std::string, int> compute_rmb_min_lod_by_family(const fh1::Re
 
 bool pvs_object_allows_main_view(const fh1::PvsObject& obj) {
   return PvsEvaluator::view_allows_flags(pvs_object_flags(obj), PvsViewKind::kMain);
+}
+
+bool is_hidden_gameplay_placement(const fh1data::PvszPlacement& pl) {
+  if (!pl.has_extra || pl.gameplay_id.empty()) return false;
+  return shift::core::istarts_with_ascii(pl.gameplay_id, "e3_reset_") ||
+         shift::core::icontains_ascii(pl.gameplay_id, "_resetpos");
+}
+
+bool is_skipped_world_visual_object(std::string_view name, bool is_showroom) {
+  const std::string lo = shift::core::lower_ascii(name);
+  auto has_any = [&lo](std::initializer_list<const char*> toks) {
+    return std::any_of(toks.begin(), toks.end(), [&](const char* t) { return lo.find(t) != std::string::npos; });
+  };
+  if (has_any({"occluder", "shadowproxy", "shadowcaster", "shadow_caster", "shadow_lod", "shdw_", "_cage",
+               "underground", "terr_cube", "terrcube"}))
+    return true;
+  if (is_showroom) return false;
+  if (lo.find("area_") != std::string::npos && lo.find("_cubemap") != std::string::npos) return true;
+  return has_any({"shadowmountain", "shadowbox", "shadow_terrain", "terrainshadow", "uberlod", "middist",
+                  "foothills_grass", "collision", "sumo_marker", "marker_states", "temp_arrow_pointer", "glow_01"});
 }
 
 bool pvs_placement_visible_main(const fh1::PvsObjectTable& pvs_table, uint32_t obj_id, const fh1data::PvszPlacement& pl,
@@ -344,7 +368,7 @@ bool WorldBackendLodFilter::is_object_suppressed(const std::string& family, int 
       }
     }
   }
-  if (lod >= 1 || is_secondary_chunk) {
+  if (is_secondary_chunk) {
     if (overlaps_fine_lod0(box_min, box_max)) return true;
   }
   return false;

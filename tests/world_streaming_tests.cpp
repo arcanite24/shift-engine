@@ -10,6 +10,8 @@
 #include "world/streaming_policy.h"
 #include "world/world_decoded_batch_cache.h"
 #include "world/world_demand.h"
+#include "world/world_pvs.h"
+#include "world_backend_lod.h"
 
 namespace {
 
@@ -137,6 +139,47 @@ void test_decoded_batch_cache_lru() {
   CHECK(k_prim != 0u && k_sec != 0u && k_prim != k_sec);
 }
 
+void test_lod_filter_and_hidden_helpers() {
+  // Hidden retail E3 reset markers and editor helper meshes must be filtered.
+  CHECK(world::is_skipped_world_visual_object("Temp_Arrow_Pointer", false));
+  CHECK(world::is_skipped_world_visual_object("Glow_01", false));
+  CHECK(!world::is_skipped_world_visual_object("TERR_Area_26_11_LOD01", false));
+  CHECK(!world::is_skipped_world_visual_object("NICE_SeaPlane_LOD02", false));
+
+  fh1data::PvszPlacement pl{};
+  pl.has_extra = true;
+  pl.gameplay_id = "e3_reset_08_left";
+  CHECK(world::is_hidden_gameplay_placement(pl));
+  pl.gameplay_id = "e3_reset_20_resetPos";
+  CHECK(world::is_hidden_gameplay_placement(pl));
+  pl.gameplay_id = "festival_arch_01";
+  CHECK(!world::is_hidden_gameplay_placement(pl));
+
+  // A small LOD00 road/wall sitting inside a large LOD01 terrain tile or LOD02 sea plane
+  // must NOT suppress the terrain tile or sea plane; same-family LOD00 must suppress LOD01.
+  fh1::RenderModel small_wall{};
+  small_wall.box_min = {4733.0f, 173.0f, -8040.0f};
+  small_wall.box_max = {4883.0f, 192.0f, -7857.0f};
+  fh1::RmbObject wall_obj{};
+  wall_obj.name = "ta_amalfi_rt_wall_stone_b_08_LOD00";
+  wall_obj.vertex_count = 100;
+  wall_obj.stride = 32;
+  wall_obj.centre = {4808.0f, 182.5f, -7948.5f};
+  wall_obj.half_extent = {75.0f, 9.5f, 91.5f};
+  small_wall.objects.push_back(wall_obj);
+
+  world::WorldBackendLodFilter flt;
+  flt.register_model(small_wall, true, false, &world::is_skipped_world_visual_object);
+  CHECK(!flt.is_object_suppressed("terr_area_26_11_lod**", 1, {4608.0f, 118.0f, -8192.0f}, {5120.0f, 385.0f, -7592.0f},
+                                  false));
+  CHECK(!flt.is_object_suppressed("terr_area_26_11_lod**", 1, {4608.0f, 118.0f, -8192.0f}, {5120.0f, 385.0f, -7592.0f},
+                                  true));
+  CHECK(!flt.is_object_suppressed("nice_seaplane_lod**", 2, {-194571.0f, 0.0f, -289354.0f}, {198656.0f, 0.0f, 5737.0f},
+                                  false));
+  CHECK(flt.is_object_suppressed("ta_amalfi_rt_wall_stone_b_08_lod**", 1, {4733.0f, 173.0f, -8040.0f},
+                                 {4883.0f, 192.0f, -7857.0f}, false));
+}
+
 }  // namespace
 
 int main() {
@@ -144,6 +187,7 @@ int main() {
   test_demand_planner_lead_teleport_and_rewind();
   test_collision_residency_decoupling();
   test_decoded_batch_cache_lru();
+  test_lod_filter_and_hidden_helpers();
   if (failures == 0) std::printf("world_streaming_tests: ok\n");
   return failures == 0 ? 0 : 1;
 }

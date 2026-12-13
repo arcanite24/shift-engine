@@ -47,6 +47,12 @@ std::unordered_map<std::string, int> compute_rmb_min_lod_by_family(const fh1::Re
 // Rejects kShadowOnly (bit 23) and kCubemapOnly (bit 24) PVS objects.
 bool pvs_object_allows_main_view(const fh1::PvsObject& obj);
 
+// Returns true for authoring/reset-marker gameplay placements hidden in retail.
+bool is_hidden_gameplay_placement(const fh1data::PvszPlacement& pl);
+
+// Returns true for authoring/helper RMB object names hidden in retail open worlds.
+bool is_skipped_world_visual_object(std::string_view name, bool is_showroom);
+
 // Evaluates main-view PVS flags and 4-tier OBB/placement LOD distance thresholds.
 bool pvs_placement_visible_main(const fh1::PvsObjectTable& pvs_table, uint32_t obj_id, const fh1data::PvszPlacement& pl,
                                 const std::array<double, 3>& focus_game, double travel_m = 0.0);

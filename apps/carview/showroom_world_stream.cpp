@@ -636,13 +636,13 @@ bool Showroom::set_world(const WorldTriangles& world, std::string& error) {
 
 bool Showroom::set_world(WorldGeometry geometry, std::string& error) {
   const auto [origin_x, origin_z] = std::exchange(g_set_world_origin, {0.0, 0.0});
-  r_.wait_idle();
-  ++world_frame_;
+  r_.wait_idle(), ++world_frame_;
   drop_pending_world();
   drop_fading_world(true);
   if (arena_on() && geometry.textured && !geometry.indices.empty()) {
     StagedWorld st;
     if (!stage_world(std::move(geometry), st, error, origin_x, origin_z)) return false;
+    world_release_draws(world_draws_), world_draws_.clear();
     const bool ok = begin_world(std::move(st), error) && poll_world(true, nullptr);
     drop_fading_world(true);
     return ok;
