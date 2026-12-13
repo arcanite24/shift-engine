@@ -2,6 +2,38 @@
 
 Historical measurements on specific builds. Use the [current handoff](../FH2.md) for decisions about work. Recheck paths, line numbers and behavior against the selected build.
 
+## Player report 2026-12-13 (playtest `20261213-123202`, 35 bookmarks)
+
+Full 21.4-minute manual controller playtest on frozen M3+recorder build `BE3E0AB815C7` (`3e120ba5`, maximized `3840×2071` non-16:9 window, `4× MSAA`, `184,107` frames, `143.44 FPS` avg, `p50 = 6.89 ms`, `p95 = 7.14 ms`, `p99 = 7.75 ms`, `0` non-finite values, `0` validation errors; private archive `.local/tooling/m3-final-controller/20261213-123202/`). Grouped into prioritized workstreams for the next milestone:
+
+### 1. World rendering, missing textures, z-fighting, flags & far horizon
+- **Grid intro 100% world culling (`bug_022–025`):** D’oro Cliff Race grid intro at `(8847.5, 101.5, -6589.8)` logged **`DRAWS 0 / 4472 culled`** across `bug_022–024` (world completely missing behind Supra until race start at `bug_025`, `DRAWS 1205`). Investigate HiZ/frustum cull stale depth or camera sync after teleporting to the starting grid.
+- **Hidden authoring/editor meshes visible (`bug_005`, `bug_012`):** 3D green arrow helper meshes sitting on the road at `(7840.6, 101.6, -8535.4)` and `(4406.7, 150.4, -8242.9)`, plus cyan translucent trigger pillars behind barriers at `(4406.7, 150.4, -8242.9)`. Filter retail-hidden PVS/editor layer flags.
+- **Missing hill/terrain textures & empty far horizon (`bug_008`, `010`, `013`, `019`, `026`, `035`):** Floating far hill and missing sea/horizon below cliff at `(6666.8, 148.3, -8277.2)`, white/untextured terrain hills at `(4429.1, 185.8, -8579.4)`, `(4769.7, 178.7, -7973.9)`, `(7861.1, 139.0, -6460.2)`, `(10575.7, 63.1, -7320.0)`, and `(5213.3, 160.8, -3860.3)`. `stream.csv` logged `11,838` swaps (`0` arena resets, `swap_ms` p50 `39.4 ms` / p99 `65.7 ms`), with `2` swaps showing `white > 0` and `8` swaps showing `miss > 0` (e.g. near `(9094, 9000)`, `(8799, 8646)`, `(4648, 4749)`), indicating missing/unbound far-terrain or splat textures in addition to transient stream misses.
+- **Z-fighting on roads & hills (`bug_002`, `007`):** Road surface z-fighting at `(9190.5, 4.4, -7906.7)` and hill z-fighting at `(7377.7, 130.8, -8256.8)` (overlapping LOD/decal/terrain passes).
+- **Terrain/road/grass texture blending & low-res grass (`bug_009`, `014`, `021`, `027`):** Harsh square transitions on dirt at `(4443.7, 188.7, -8596.5)`, grass splat blending bugs at `(5241.0, 113.9, -5996.6)`, road blend seams at `(9198.0, 59.5, -6962.7)`, and low-res grass at `(10055.9, 18.9, -7560.2)`.
+- **Roadside flags, translucent materials & blinking windows (`bug_003`, `004`, `020`):** Flickering/weird shadows on roadside flags at `(9175.1, 4.4, -7927.4)`, weird translucent surface sorting at `(7911.5, 100.1, -8537.0)`, and blinking emissive house windows at `(9497.8, 38.4, -7275.1)`.
+
+### 2. UI4 screens & non-16:9 aspect-ratio layout
+- **Duplicate `START` skip cinematic prompt (`bug_001`):** At `t = 18.4 s` during intro cinematic.
+- **Starter Car Picker broken (`bug_015`, `016`):** At `(6176.0, 118.0, -6024.0)` — `HORIZON RECO` overlaps `CHOOSE YOUR FIRST CAR`, wrong `HONDA` logo, UK flag, and red `A 687` badge shown on the `1998 Toyota Supra RZ` with missing model text/carousel.
+- **Podium / Post-race screen (`bug_028`):** At `(10098.3, 2.9, -7761.5)` — bare translucent grey box (`D'ORO CLIFF RACE PODIUMS 1/4`) instead of full retail awards/podium UI4 scene.
+- **F7 Replay screen broken (`bug_029`):** At `(10092.1, 3.0, -7773.9)` — TV broadcast camera spawns below/outside terrain into empty sky while bottom replay HUD collides with `GPS ROUTE SET / EAST PARK TRAIL` toast.
+- **Hub Landing & Upgrade screens broken (`bug_030`, `031`, `032`):** Horizon Festival Hub Landing (`(6144.6, 118.2, -5864.6)`) draws `PC SETTINGS` directly over `EVENTS COMPLETE 1 / 4`; Auto-Upgrade (`uipaintshop`/`uiworkshop`) draws `S1 CLASS` overlapping its description with blank class boxes; on non-16:9 (`3840×2071`, `1.854:1`) fullscreen dim/backdrop overlays stop short of viewport edges instead of spanning full `fw × fh`.
+
+### 3. Physics, ground collision, traffic & AI
+- **Car sinking through grass/pavement (`bug_011`, `033`, `034`):** Huracán rear wheels sink into visual grass at `(4380.7, 174.5, -8503.6)`; Supra spawns half-sunk into San Giovanni Hub brick piazza at `(5221.8, 179.7, -3423.0)` right after Fast Travel (`road_y = 179.67`, below visual floor mesh).
+- **32 `ground_anomaly` raycast misses in `telemetry.jsonl`:** Downward ground raycast returned `has_road_y = false` on normal roads at `(7828.1, 102.0, -8536.9)`, `(6666.8, 148.3, -8277.1)`, `(4492.6, 154.8, -8216.2)`, `(7197.6, 115.4, -6242.3)`, `(10085.9, 3.15, -7784.9)`, `(10081.0, 3.46, -7804.2)`, and `(5209.2, 160.9, -3870.4)`.
+- **Huracán vs traffic collision impulse (`xxx`):** Crashing Huracán into traffic feels overly rigid / car barely deflects; audit player-vs-traffic collision mass ratio and impulse response.
+- **Traffic/Drivatars driving into blocked road barriers (`bug_012`):** Multiple Drivatar/traffic cars piled against the concrete Horizon barrier at `(4406.7, 150.4, -8242.9)` attempting to drive through closed opening-route spurs.
+- **2 AI stuck recoveries in `collision.jsonl` (D’oro `route 4251`):** Slots `6` and `7` simultaneously triggered `stuck on the line` / `too slow` at `t = 99.94–100.11 s` near `(10142.8–10146.0, 160.9, -6459.7)`.
+
+### 4. Main-thread hitches & audio/load stalls (`summary.json` / `telemetry.jsonl`)
+- `100` hitches `≥ 12.5 ms` (`20` severe `≥ 50 ms`; culprits: `os_preempt: 57`, `hud: 32`, `fence_wait: 5`, `world_swap: 2`, `world_sync: 2`, `draw_record: 1`, `pacer: 1`):
+  - **Starter car swap hitch (`bug_017`):** `409.8–421.5 ms` (`hud = 352–387 ms`) when cycling starter cars at `(6176, -6024)` (synchronous `.carbin` load on main thread).
+  - **Radio station switch / pause hitches (`bug_018`):** `194.5–766.4 ms` stalls where `sim/ws/hud/rec` are `< 3 ms` (classified `os_preempt` because `input_ms` and `audio_ms` are not yet timed separately in `PlaytestSessionHost`) — synchronous XMA/stream bank open when changing radio station or toggling pause.
+  - **Blocking transition loads (`hud = 800–1,655 ms`):** Fast Travel (`1,655 ms`, `1,618 ms`), workshop exit/entry (`1,436 ms`, `800 ms`), and D’oro race start (`1,024 ms`) stall the main thread synchronously instead of showing animated loading frames while a worker loads.
+
 ## Player report 2026-12-12
 
 The player reported that the career was working well overall. These observations await independent reproduction. The archived controller run used build `46d95e1e895d`.
