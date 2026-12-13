@@ -564,11 +564,11 @@ bool Showroom::create_pipelines(std::string& error) {
   VkPipelineDynamicStateCreateInfo dynamic{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
   dynamic.dynamicStateCount = 2;
   dynamic.pDynamicStates = dynamic_states;
-  const VkDynamicState blend_const_states[3] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR,
-                                                VK_DYNAMIC_STATE_BLEND_CONSTANTS};
-  VkPipelineDynamicStateCreateInfo dynamic_blend_const{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
-  dynamic_blend_const.dynamicStateCount = 3;
-  dynamic_blend_const.pDynamicStates = blend_const_states;
+  const VkDynamicState blend_const_states[4] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR,
+                                                VK_DYNAMIC_STATE_BLEND_CONSTANTS,
+                                                VK_DYNAMIC_STATE_FRAGMENT_SHADING_RATE_KHR};
+  VkPipelineDynamicStateCreateInfo dynamic_blend_const{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO, nullptr, 0,
+                                                       r_.vrs_supported() ? 4u : 3u, blend_const_states};
 
   // Specialization constants for showroom.frag / world.frag / world.vert:
   //   0: kLinearOut      1: kReverseZ         2: kMobileFast
@@ -962,7 +962,7 @@ bool Showroom::create_pipelines(std::string& error) {
         pci.pMultisampleState = &ms;
         pci.pDepthStencilState = &ds;
         pci.pColorBlendState = &bl;
-        pci.pDynamicState = &dynamic_bias;
+        pci.pDynamicState = r_.vrs_supported() ? &dynamic_bias_vrs : &dynamic_bias;
         pci.layout = contact_shadow_pipe_layout_;
         return vkCreateGraphicsPipelines(r_.device_, cache, 1, &pci, nullptr, &contact_shadow_pipe_);
       });

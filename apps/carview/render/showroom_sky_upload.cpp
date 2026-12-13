@@ -206,7 +206,7 @@ VkResult build_sky_pipelines(VkDevice device, VkPipelineCache cache, VkFormat sc
   gp.pStages = star_stages;
   gp.pVertexInputState = &star_vi;
   gp.pInputAssemblyState = &tri_ia;
-  gp.pDynamicState = &dyn;
+  gp.pDynamicState = &dyn_sky;
   gp.layout = stars_layout;
   if (res == VK_SUCCESS) res = vkCreateGraphicsPipelines(device, cache, 1, &gp, nullptr, out.stars);
   return res;

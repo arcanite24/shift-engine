@@ -59,10 +59,30 @@ bool Showroom::upload_environment_faces(uint32_t size, const std::array<std::vec
   const VkImageView mirror_view = (dyn_env_ready_ && mirror_tex_.view)
                                       ? mirror_tex_.view
                                       : (gpu_textures_.size() > 1 ? gpu_textures_[1].view : VK_NULL_HANDLE);
+  const VkImageView black_view = gpu_textures_.size() > 1 ? gpu_textures_[1].view : VK_NULL_HANDLE;
   for (uint32_t s = 0; s < Renderer::kFramesInFlight; ++s) {
     if (frame_sets_dip_[s]) {
       write_frame_set(frame_sets_dip_[s], s, frame_buffer_.buf.buffer, frame_buffer_.offset(s), cube_view, sampler_,
                       headlight_cookie_.view, mirror_view);
+    }
+    if (shadow_sets_[s]) {
+      write_frame_set(shadow_sets_[s], s, shadow_frame_buffer_.buf.buffer, shadow_frame_buffer_.offset(s),
+                      environment_.view, sampler_, headlight_cookie_.view, black_view);
+    }
+    if (shadow_sets_mid_[s]) {
+      write_frame_set(shadow_sets_mid_[s], s, shadow_frame_mid_buffer_.buf.buffer, shadow_frame_mid_buffer_.offset(s),
+                      environment_.view, sampler_, headlight_cookie_.view, black_view);
+    }
+    if (shadow_sets_far_[s]) {
+      write_frame_set(shadow_sets_far_[s], s, shadow_frame_far_buffer_.buf.buffer, shadow_frame_far_buffer_.offset(s),
+                      environment_.view, sampler_, headlight_cookie_.view, black_view);
+    }
+    for (uint32_t v = 0; v < kMaxEnvViews; ++v) {
+      if (env_frame_sets_[s][v]) {
+        const uint32_t ring_idx = s * kMaxEnvViews + v;
+        write_frame_set(env_frame_sets_[s][v], s, env_frame_buffer_.buf.buffer, env_frame_buffer_.offset(ring_idx),
+                        environment_.view, sampler_, headlight_cookie_.view, black_view);
+      }
     }
   }
   sync_fullbeam_frame_sets(cube_view, sampler_);

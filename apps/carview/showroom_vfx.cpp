@@ -709,10 +709,10 @@ bool Showroom::init_vfx(const world::ParticleLibrary* lib, std::string& error) {
   ds.depthTestEnable = VK_TRUE;
   ds.depthWriteEnable = VK_FALSE;
   ds.depthCompareOp = r_.reverse_z() ? VK_COMPARE_OP_GREATER_OR_EQUAL : VK_COMPARE_OP_LESS_OR_EQUAL;
-  const VkDynamicState dyn_states[2] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
-  VkPipelineDynamicStateCreateInfo dyn{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
-  dyn.dynamicStateCount = 2;
-  dyn.pDynamicStates = dyn_states;
+  const VkDynamicState dyn_states[3] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR,
+                                        VK_DYNAMIC_STATE_FRAGMENT_SHADING_RATE_KHR};
+  VkPipelineDynamicStateCreateInfo dyn{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO, nullptr, 0,
+                                       r_.vrs_supported() ? 3u : 2u, dyn_states};
 
   {
     VkShaderModule pv = VK_NULL_HANDLE, pf = VK_NULL_HANDLE;
@@ -883,10 +883,10 @@ bool Showroom::rebuild_vfx_msaa_pipelines(std::string& error) {
   ds.depthTestEnable = VK_TRUE;
   ds.depthWriteEnable = VK_FALSE;
   ds.depthCompareOp = r_.reverse_z() ? VK_COMPARE_OP_GREATER_OR_EQUAL : VK_COMPARE_OP_LESS_OR_EQUAL;
-  const VkDynamicState dyn_states[2] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
-  VkPipelineDynamicStateCreateInfo dyn{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
-  dyn.dynamicStateCount = 2;
-  dyn.pDynamicStates = dyn_states;
+  const VkDynamicState dyn_states[3] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR,
+                                        VK_DYNAMIC_STATE_FRAGMENT_SHADING_RATE_KHR};
+  VkPipelineDynamicStateCreateInfo dyn{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO, nullptr, 0,
+                                       r_.vrs_supported() ? 3u : 2u, dyn_states};
   {
     VkShaderModule pv = VK_NULL_HANDLE, pf = VK_NULL_HANDLE;
     VK_TRY(make_mod(kParticle_vert_spv, sizeof(kParticle_vert_spv), pv), "particle vert");

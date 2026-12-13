@@ -159,13 +159,11 @@ void Renderer::record_scene(VkCommandBuffer cmd, VkImage final_image, VkImageVie
   // swapchain presentation instead of stalling on image_ready before scene draw.
   if (!post) {
     image_barrier(cmd, final_image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
-                  VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, color_stage, VK_ACCESS_2_NONE,
-                  color_stage, color_write);
+                  VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, color_stage, color_write, color_stage, color_write);
   }
   if (msaa) {
     image_barrier(cmd, msaa_color_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
-                  VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, color_stage, VK_ACCESS_2_NONE,
-                  color_stage, color_write);
+                  VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, color_stage, color_write, color_stage, color_write);
   }
   const uint32_t rw = render_width();
   const uint32_t rh = render_height();
@@ -733,8 +731,7 @@ void Renderer::record_scene_pre_metalfx(VkCommandBuffer cmd, const FrameConstant
        (photo_pt_accumulate() && active_rt != rt::RtMode::kOff));
   if (msaa) {
     image_barrier(cmd, msaa_color_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
-                  VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, color_stage, VK_ACCESS_2_NONE,
-                  color_stage, color_write);
+                  VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, color_stage, color_write, color_stage, color_write);
   }
   const uint32_t rw = render_width();
   const uint32_t rh = render_height();
