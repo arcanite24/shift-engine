@@ -120,6 +120,7 @@ struct Fh2HudSummary {
   int championships_completed = 0;
   bool finale_unlocked = false;
   bool finale_won = false;
+  bool post_game_unlocked = false;
 
   bool championship_active = false;
   std::string active_championship_name;
@@ -174,6 +175,7 @@ struct Fh2HudSummary {
 
 class Fh2OpenWorldSession {
  public:
+  static constexpr const char* kPostFinalEventVideoVpath = "Media/ui/Videos/Anthem/PostFinalEvent.wmv";
   bool init(const shift::vfs::VirtualFileSystem& vfs, const std::filesystem::path& state_root,
             std::string* error = nullptr);
 

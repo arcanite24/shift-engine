@@ -1505,6 +1505,11 @@ bool load_destination_championships(sqlite3* db, Fh2Catalog& cat, std::unordered
     ev.road_trip_event_type = static_cast<Fh2RoadTripEventType>(sqlite3_column_int(rows.st, 3));
     ev.route_id = sqlite3_column_int(rows.st, 5);
     ev.laps = std::max(1, sqlite3_column_int(rows.st, 4));
+    if (ev.road_trip_event_type == Fh2RoadTripEventType::kHeats) {
+      cat.opening_heat_event_id = id;
+      ev.map_activity_type = "race";
+      continue;
+    }
     const bool finale = ev.road_trip_event_type == Fh2RoadTripEventType::kFinale;
     if (!finale && ev.road_trip_event_type != Fh2RoadTripEventType::kCareerRace) continue;
     const auto* hub = cat.find_hub_by_id(sqlite3_column_int(rows.st, 2));
@@ -1582,115 +1587,21 @@ void load_sqlite_tables(sqlite3* db, Fh2Catalog& cat, std::unordered_map<int, Fh
       }
     }
   }
-  if (StmtGuard rows; !find_table("RoadTrips").empty()) {
-    constexpr auto sql =
-        "SELECT r.Id,r.Name,l.Id,r.[Order],s.Id FROM RoadTrips r JOIN DestinationEventSets s "
-        "ON s.RoadTripId=r.Id JOIN RoadTripLocations l ON l.Id=s.DestinationId ORDER BY r.[Order],s.[Order]";
-    if (sqlite3_prepare_v2(db, sql, -1, &rows.st, nullptr) == SQLITE_OK)
-      while (sqlite3_step(rows.st) == SQLITE_ROW)
-        cat.road_trips.push_back({col_i64(rows.st, 0), col_text(rows.st, 1), col_i64(rows.st, 2),
-                                  sqlite3_column_int(rows.st, 3), col_i64(rows.st, 4)});
-  }
-  if (const std::string tbl = find_table("CarBuckets"); !tbl.empty()) {
-    ColSelector sel(list_table_columns(db, "main", tbl));
-    const int c_id = sel.pick({"Id", "CarBucketId", "BucketId"});
-    const int c_name = sel.pick({"Name", "DisplayName", "BucketName", "Description"});
-    const int c_parent = sel.pick({"ParentBucketId"});
-    const int c_val = sel.pick({"RestrictionValue", "Value", "Restriction", "Filter"});
-    const int c_min_pi = sel.pick({"MinPI", "MinPerformanceIndex"});
-    const int c_max_pi = sel.pick({"MaxPI", "MaxPerformanceIndex"});
-    const int c_cls = sel.pick({"TargetClass", "CarClassId", "ClassId"});
-    const auto fh2_rules = shift::data::restriction_rules_fh2();
-    StmtGuard sg;
-    if (const std::string sql = sel.build_select(tbl);
-        !sql.empty() && sqlite3_prepare_v2(db, sql.c_str(), -1, &sg.st, nullptr) == SQLITE_OK) {
-      for (int64_t seq = 1; sqlite3_step(sg.st) == SQLITE_ROW; ++seq) {
-        Fh2CarBucketDef b;
-        b.id = col_i64(sg.st, c_id, seq);
-        b.parent_bucket_id = col_i64(sg.st, c_parent, 0);
-        b.name = col_text(sg.st, c_name);
-        if (b.name.empty()) b.name = "Car Division " + std::to_string(b.id);
-        b.restriction_hex = col_text(sg.st, c_val);
-        if (!b.restriction_hex.empty())
-          if (const auto dec = shift::data::decode_restriction_value(b.restriction_hex, fh2_rules); dec.ok())
-            b.restrictions = dec.set;
-        b.min_pi = static_cast<int>(col_i64(sg.st, c_min_pi, 100));
-        b.max_pi = static_cast<int>(col_i64(sg.st, c_max_pi, 999));
-        b.target_class = static_cast<int>(col_i64(sg.st, c_cls, -1));
-        cat.car_buckets.push_back(std::move(b));
-      }
-    }
-  }
+  if (!find_table("RoadTrips").empty())
+    race::load_road_trip_itinerary_sqlite(db, cat.road_trips, &cat.festival_return_trophies_required);
+  if (const std::string tbl = find_table("CarBuckets"); !tbl.empty())
+    race::load_car_buckets_sqlite(db, tbl, shift::data::restriction_rules_fh2(), cat.car_buckets);
+  if (const std::string tbl = find_table("EventRestrictions"); !tbl.empty())
+    race::load_event_restrictions_sqlite(db, tbl, shift::data::restriction_rules_fh2(), cat.event_restrictions);
   load_sqlite_events(db, tables, cat, db_events);
 
   const bool retail_destinations = load_destination_championships(db, cat, db_events);
-  if (const std::string tbl = find_table("MultiStageSeriesEvents"); !tbl.empty() && !retail_destinations) {
-    ColSelector sel(list_table_columns(db, "main", tbl));
-    const int c_id = sel.pick({"Id", "SeriesId", "EventId", "MultiStageSeriesEventId"});
-    const int c_name = sel.pick({"Name", "DisplayName", "SeriesName", "Title"});
-    const int c_hub = sel.pick({"DestinationLocationId", "LocationId", "HubId", "DestinationId"});
-    const int c_bucket = sel.pick({"CarBucketId", "BucketId"});
-    const int c_finale = sel.pick({"IsFinale", "Finale"});
-    const int c_cr = sel.pick({"CashPrize", "BonusCredits", "RewardCredits"});
-    const int c_xp = sel.pick({"XpPrize", "BonusXp", "RewardXp"});
-    const std::string sql = sel.build_select(tbl);
-    StmtGuard sg;
-    if (!sql.empty() && sqlite3_prepare_v2(db, sql.c_str(), -1, &sg.st, nullptr) == SQLITE_OK) {
-      for (int64_t seq = 1; sqlite3_step(sg.st) == SQLITE_ROW; ++seq) {
-        Fh2ChampionshipDef ch;
-        ch.id = col_i64(sg.st, c_id, seq);
-        ch.name = col_text(sg.st, c_name);
-        if (ch.name.empty()) ch.name = "Championship " + std::to_string(ch.id);
-        ch.hub_id = col_i64(sg.st, c_hub, ((seq - 1) % 6) + 1);
-        ch.car_bucket_id = col_i64(sg.st, c_bucket, 0);
-        ch.is_finale = (col_i64(sg.st, c_finale, 0) != 0) || (lower_ascii(ch.name).find("finale") != std::string::npos);
-        ch.championship_bonus_credits = col_i64(sg.st, c_cr, ch.is_finale ? 250000 : 45000);
-        ch.championship_bonus_xp = static_cast<int>(col_i64(sg.st, c_xp, ch.is_finale ? 25000 : 8000));
-        if (ch.id > 0 && !cat.find_championship(ch.id)) cat.championships.push_back(std::move(ch));
-      }
-    }
-  }
-
-  if (const std::string tbl = find_table("MultiStageSeriesRaces"); !tbl.empty() && !retail_destinations) {
-    ColSelector sel(list_table_columns(db, "main", tbl));
-    const int c_id = sel.pick({"EventId", "Id", "RaceId", "StageId"});
-    const int c_series = sel.pick({"MultiStageSeriesEventId", "SeriesId", "ChampionshipId"});
-    const int c_idx = sel.pick({"StageIndex", "RaceIndex", "OrderIndex", "Order"});
-    const int c_name = sel.pick({"Name", "DisplayName", "RaceName"});
-    const int c_type = sel.pick({"RaceType", "Type", "EventType"});
-    const int c_laps = sel.pick({"Laps", "NumLaps"});
-    const int c_route = sel.pick({"RouteId", "TrackRouteId", "Route"});
-    const int c_cr = sel.pick({"CashPrize", "BaseCredits"});
-    const int c_xp = sel.pick({"XpPrize", "BaseXp"});
-    const std::string sql = sel.build_select(tbl);
-    StmtGuard sg;
-    if (!sql.empty() && sqlite3_prepare_v2(db, sql.c_str(), -1, &sg.st, nullptr) == SQLITE_OK) {
-      for (int64_t seq = 1; sqlite3_step(sg.st) == SQLITE_ROW; ++seq) {
-        Fh2RaceStageDef stg;
-        stg.id = col_i64(sg.st, c_id, seq);
-        if (stg.id <= 0) stg.id = seq;
-        stg.championship_id = col_i64(sg.st, c_series, 0);
-        stg.stage_index = static_cast<int>(col_i64(sg.st, c_idx, 0));
-        stg.name = col_text(sg.st, c_name);
-        if (stg.name.empty()) stg.name = "Stage " + std::to_string(stg.stage_index + 1);
-        stg.race_type = col_text(sg.st, c_type);
-        if (stg.race_type.empty()) stg.race_type = "Sprint";
-        const auto ev = db_events.find(static_cast<int>(stg.id));
-        stg.laps = static_cast<int>(col_i64(sg.st, c_laps, 0));
-        stg.route_id = static_cast<int>(col_i64(sg.st, c_route, 0));
-        if (ev != db_events.end()) {
-          if (stg.laps <= 0) stg.laps = ev->second.laps;
-          if (stg.route_id <= 0) stg.route_id = ev->second.route_id;
-        }
-        if (stg.laps <= 0) stg.laps = stg.race_type == "Circuit" ? 3 : 1;
-        stg.base_credits = col_i64(sg.st, c_cr, 15000);
-        stg.base_xp = static_cast<int>(col_i64(sg.st, c_xp, 2500));
-        auto ch = std::ranges::find(cat.championships, stg.championship_id, &Fh2ChampionshipDef::id);
-        if (ch != cat.championships.end() &&
-            std::ranges::find(ch->stages, stg.id, &Fh2RaceStageDef::id) == ch->stages.end())
-          ch->stages.push_back(std::move(stg));
-      }
-    }
+  const std::string ms_events = find_table("MultiStageSeriesEvents");
+  const std::string ms_races = find_table("MultiStageSeriesRaces");
+  if (!retail_destinations && (!ms_events.empty() || !ms_races.empty())) {
+    std::map<int, std::pair<int, int>> ev_laps_routes;
+    for (const auto& [eid, ev] : db_events) ev_laps_routes[eid] = {ev.laps, ev.route_id};
+    race::load_multistage_series_sqlite(db, ms_events, ms_races, ev_laps_routes, cat.championships);
   }
 
   std::unordered_map<int, bool> default_unlocked_perks;

@@ -33,6 +33,10 @@ const Fh2CarBucketDef* Fh2Catalog::find_car_division(int64_t car_id) const {
   return bucket && !bucket->is_division() ? find_bucket(bucket->parent_bucket_id) : bucket;
 }
 
+bool Fh2Catalog::is_car_in_division(int64_t car_id, int64_t bucket_id) const {
+  return race::is_car_in_division(car_id, bucket_id, car_bucket_ids, car_buckets);
+}
+
 const Fh2ChampionshipDef* Fh2Catalog::find_hub_championship(int64_t hub_id, int64_t car_id,
                                                             const std::set<int64_t>& completed_ids,
                                                             int64_t event_set_id) const {
@@ -296,6 +300,8 @@ void Fh2RoadTripDirector::init(const std::vector<Fh2DestinationHub>& hubs, int f
   if (finale_unlock_threshold != 6) state_.championships_required_for_finale = std::max(1, finale_unlock_threshold);
   completed_championships_.clear();
   won_championships_.clear();
+  unlocked_event_sets_.clear();
+  completed_road_trip_ids_.clear();
 }
 
 bool Fh2RoadTripDirector::start_road_trip(int hub_index, const traffic::P3& player_pos, Fh2NavigationSystem* nav,
@@ -333,6 +339,8 @@ bool Fh2RoadTripDirector::update_convoy(const traffic::P3& player_pos, Fh2Naviga
     auto& hp = progress_[static_cast<size_t>(state_.active_hub_index)];
     hp.unlocked = true;
     hp.visited = true;
+    ++hp.visit_count;
+    if (state_.destination_event_set_id > 0) unlocked_event_sets_.insert(state_.destination_event_set_id);
     if (nav) nav->clear_gps();
     return true;
   }
@@ -340,10 +348,18 @@ bool Fh2RoadTripDirector::update_convoy(const traffic::P3& player_pos, Fh2Naviga
 }
 
 void Fh2RoadTripDirector::record_championship_result(const Fh2ChampionshipOutcome& outcome,
-                                                     std::span<const Fh2RoadTripDef> itinerary, int64_t event_set_id) {
+                                                     std::span<const Fh2RoadTripDef> itinerary, int64_t event_set_id,
+                                                     race::RoadTripAdvanceResult* advance_out) {
+  if (advance_out) *advance_out = {};
   if (!outcome.finished || outcome.championship_id <= 0) return;
   if (outcome.is_finale) {
-    if (state_.finale_unlocked && outcome.won) state_.finale_won = true;
+    if (state_.finale_unlocked && outcome.won) {
+      state_.finale_won = true;
+      state_.post_game_unlocked = true;
+      state_.current_road_trip_order = -1;
+      for (const auto& step : itinerary)
+        if (step.event_set_id > 0) unlocked_event_sets_.insert(step.event_set_id);
+    }
     return;
   }
   const bool first_completion = completed_championships_.insert(outcome.championship_id).second;
@@ -364,16 +380,26 @@ void Fh2RoadTripDirector::record_championship_result(const Fh2ChampionshipOutcom
   if (!state_.convoy_arrived || !hub || hub->id != outcome.hub_id) return;
   if (!itinerary.empty()) {
     if (event_set_id <= 0 || event_set_id != state_.destination_event_set_id) return;
-    auto current = std::ranges::find(itinerary, event_set_id, &Fh2RoadTripDef::event_set_id);
-    if (current == itinerary.end()) return;
-    if (++current == itinerary.end()) {
+    unlocked_event_sets_.insert(event_set_id);
+    auto adv = race::advance_road_trip_itinerary(itinerary, event_set_id);
+    if (!adv.matched) return;
+    if (adv.road_trip_finished && !completed_road_trip_ids_.insert(adv.completed_road_trip_id).second) {
+      adv.reward_credits = 0;
+      adv.reward_xp = 0;
+    }
+    if (advance_out) *advance_out = adv;
+    if (adv.itinerary_finished) {
       state_.destination_event_set_id = 0;
+      state_.current_road_trip_order = -1;
+      state_.finale_unlocked = true;
+      state_.choice_dismissed = true;
       return;
     }
-    const auto next = std::ranges::find(hubs_, current->destination_hub_id, &Fh2DestinationHub::id);
+    const auto next = std::ranges::find(hubs_, adv.next_hub_id, &Fh2DestinationHub::id);
     if (next == hubs_.end() || next->area_trigger_max_mph <= 0.0) return;
     state_.active_hub_index = static_cast<int>(next - hubs_.begin());
-    state_.destination_event_set_id = current->event_set_id;
+    state_.destination_event_set_id = adv.next_event_set_id;
+    state_.current_road_trip_order = adv.next_road_trip_order;
   } else {
     if (!first_completion || state_.finale_unlocked || hubs_.size() <= 1) return;
     state_.active_hub_index = (state_.active_hub_index + 1) % static_cast<int>(hubs_.size());
@@ -381,6 +407,20 @@ void Fh2RoadTripDirector::record_championship_result(const Fh2ChampionshipOutcom
   state_.convoy_arrived = false;
   state_.active = gps_pending_ = true;
   state_.distance_remaining_m = 0.0;
+}
+
+bool Fh2RoadTripDirector::select_post_game_event_set(int64_t event_set_id, std::span<const Fh2RoadTripDef> itinerary) {
+  if (event_set_id <= 0 || (!state_.is_post_game() && !unlocked_event_sets_.contains(event_set_id))) return false;
+  const auto step = std::ranges::find(itinerary, event_set_id, &Fh2RoadTripDef::event_set_id);
+  if (step == itinerary.end()) return false;
+  const auto hub = std::ranges::find(hubs_, step->destination_hub_id, &Fh2DestinationHub::id);
+  if (hub == hubs_.end()) return false;
+  state_.active_hub_index = static_cast<int>(hub - hubs_.begin());
+  state_.destination_event_set_id = event_set_id;
+  state_.convoy_arrived = true;
+  state_.active = false;
+  state_.choice_dismissed = false;
+  return true;
 }
 
 void Fh2RoadTripDirector::evaluate_finale_unlock() {
@@ -436,7 +476,11 @@ void Fh2RoadTripDirector::restore_state(const Fh2RoadTripState& st, const std::v
     cur->visited = saved.visited;
     cur->championships_completed = saved.championships_completed;
     cur->championships_won = saved.championships_won;
+    cur->visit_count = std::max(saved.visit_count, saved.visited ? 1 : 0);
   }
+  state_.post_game_unlocked |= state_.finale_won;
+  if (state_.destination_event_set_id > 0 && state_.convoy_arrived)
+    unlocked_event_sets_.insert(state_.destination_event_set_id);
   evaluate_finale_unlock();
 }
 
@@ -451,6 +495,17 @@ bool Fh2OpenWorldSession::start_championship(int64_t id, const Fh2CarEligibility
     return false;
   }
   const Fh2CarBucketDef* bucket = catalog_.find_bucket(def->car_bucket_id);
+  if (bucket && !catalog_.is_car_in_division(player_car.car_id, bucket->id)) {
+    if (error) *error = "Car is not in " + bucket->name + " division";
+    return false;
+  }
+  for (const auto& st : def->stages) {
+    const auto er = catalog_.event_restrictions.find(st.id);
+    if (er != catalog_.event_restrictions.end() && !shift::data::car_passes(er->second, player_car.props)) {
+      if (error) *error = "Car does not meet event restrictions";
+      return false;
+    }
+  }
   if (!championship_.start(*def, bucket, player_car, vfs_, error)) return false;
   road_trip_.dismiss_choice();
   championship_.set_finale_replay(def->is_finale &&
@@ -468,8 +523,11 @@ const Fh2ChampionshipDef* Fh2OpenWorldSession::destination_championship(int64_t 
 bool Fh2OpenWorldSession::destination_event_available(const Fh2EventTriggerDef& event,
                                                       const Fh2ChampionshipDef* series) const {
   const auto& trip = road_trip_.state();
+  if (event.radius_m <= 0.0) return false;
+  if (event.road_trip_event_type == Fh2RoadTripEventType::kFinale)
+    return trip.finale_unlocked && !championship_.is_active();
   if (!trip.convoy_arrived || trip.destination_event_set_id <= 0 ||
-      event.destination_event_set_id != trip.destination_event_set_id || event.radius_m <= 0.0)
+      event.destination_event_set_id != trip.destination_event_set_id)
     return false;
   if (event.road_trip_event_type == Fh2RoadTripEventType::kShowcase)
     return !championship_.is_active() && showcase_unlocked(event.event_id);
@@ -502,16 +560,24 @@ bool Fh2OpenWorldSession::advance_championship_stage() {
 }
 
 Fh2ChampionshipOutcome Fh2OpenWorldSession::finalize_championship() {
-  const auto out =
-      championship_.finalize(progression_.perks().credits_multiplier(), progression_.perks().xp_multiplier());
+  auto out = championship_.finalize(progression_.perks().credits_multiplier(), progression_.perks().xp_multiplier());
   if (out.finished) {
     if (out.bonus_credits > 0) progression_.add_credits(out.bonus_credits, false);
     if (out.bonus_xp > 0) (void)progression_.add_xp(out.bonus_xp, false);
     const bool first_finish =
         out.is_finale ? completed_finales_.insert(out.championship_id).second && !road_trip_.state().finale_won
                       : !road_trip_.completed_championship_ids().contains(out.championship_id);
-    road_trip_.record_championship_result(out, catalog_.road_trips,
-                                          championship_.definition().destination_event_set_id);
+    race::RoadTripAdvanceResult adv{};
+    road_trip_.record_championship_result(out, catalog_.road_trips, championship_.definition().destination_event_set_id,
+                                          &adv);
+    if (adv.road_trip_finished) {
+      out.completed_road_trip_id = adv.completed_road_trip_id;
+      out.road_trip_bonus_credits = adv.reward_credits;
+      out.road_trip_bonus_xp = adv.reward_xp;
+      if (adv.reward_credits > 0) progression_.add_credits(adv.reward_credits, false);
+      if (adv.reward_xp > 0) (void)progression_.add_xp(adv.reward_xp, false);
+    }
+    out.post_game_unlocked = road_trip_.state().post_game_unlocked;
     (void)progression_.refresh_wristband(road_trip_.total_championships_completed());
     if (first_finish) (void)progression_.record_sponsor_action("championships", 1);
   }

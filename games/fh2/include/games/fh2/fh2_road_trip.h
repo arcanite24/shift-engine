@@ -39,6 +39,7 @@ struct Fh2CarEligibilityInput {
   shift::data::CarProperties props{};
   int pi = 500;
   int class_id = 3;
+  int64_t car_id = 0;
 };
 
 // Tests whether a player's car satisfies a CarBuckets division definition.
@@ -68,6 +69,10 @@ struct Fh2ChampionshipOutcome {
   bool trophy_awarded = false;
   int64_t bonus_credits = 0;
   int bonus_xp = 0;
+  int64_t road_trip_bonus_credits = 0;
+  int road_trip_bonus_xp = 0;
+  int64_t completed_road_trip_id = 0;
+  bool post_game_unlocked = false;
   std::vector<Fh2ChampionshipStanding> standings;
 };
 
@@ -133,6 +138,7 @@ struct Fh2HubProgress {
   bool visited = false;
   int championships_completed = 0;
   int championships_won = 0;
+  int visit_count = 0;
 };
 
 struct Fh2RoadTripState {
@@ -146,7 +152,10 @@ struct Fh2RoadTripState {
   int championships_required_for_finale = 15;
   int64_t destination_event_set_id = 0;
   bool choice_dismissed = false;
+  bool post_game_unlocked = false;
+  int current_road_trip_order = 1;
 
+  bool is_post_game() const { return post_game_unlocked || finale_won; }
   bool awaiting_choice() const { return convoy_arrived && destination_event_set_id > 0 && !choice_dismissed; }
 };
 
@@ -161,9 +170,9 @@ class Fh2RoadTripDirector {
   // Updates convoy GPS tracking; returns true on the exact tick the player arrives at the destination hub.
   bool update_convoy(const traffic::P3& player_pos, Fh2NavigationSystem* nav = nullptr, double speed_mph = 0.0);
 
-  // Records a completed Championship (and checks Horizon Finale unlock / victory).
+  // Records a completed Championship (and checks Road Trip rewards / Horizon Finale unlock / victory).
   void record_championship_result(const Fh2ChampionshipOutcome& outcome, std::span<const Fh2RoadTripDef> itinerary = {},
-                                  int64_t event_set_id = 0);
+                                  int64_t event_set_id = 0, race::RoadTripAdvanceResult* advance_out = nullptr);
 
   const std::vector<Fh2DestinationHub>& hubs() const { return hubs_; }
   const std::vector<Fh2HubProgress>& hub_progress() const { return progress_; }
@@ -172,6 +181,14 @@ class Fh2RoadTripDirector {
   const Fh2DestinationHub* active_hub() const;
   const std::set<int64_t>& completed_championship_ids() const { return completed_championships_; }
   const std::set<int64_t>& won_championship_ids() const { return won_championships_; }
+  const std::set<int64_t>& unlocked_event_sets() const { return unlocked_event_sets_; }
+  const std::set<int64_t>& completed_road_trip_ids() const { return completed_road_trip_ids_; }
+  void unlock_event_set(int64_t event_set_id) {
+    if (event_set_id > 0) unlocked_event_sets_.insert(event_set_id);
+  }
+  void set_unlocked_event_sets(std::set<int64_t> ids) { unlocked_event_sets_ = std::move(ids); }
+  void set_completed_road_trip_ids(std::set<int64_t> ids) { completed_road_trip_ids_ = std::move(ids); }
+  bool select_post_game_event_set(int64_t event_set_id, std::span<const Fh2RoadTripDef> itinerary);
 
   int total_championships_completed() const;
   int completed_destination_events(const Fh2DestinationHub& hub) const;
@@ -191,6 +208,8 @@ class Fh2RoadTripDirector {
   bool gps_pending_ = false;
   std::set<int64_t> completed_championships_;
   std::set<int64_t> won_championships_;
+  std::set<int64_t> unlocked_event_sets_;
+  std::set<int64_t> completed_road_trip_ids_;
 };
 
 }  // namespace shift::games::fh2

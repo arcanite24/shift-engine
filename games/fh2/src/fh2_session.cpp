@@ -511,6 +511,7 @@ Fh2HudSummary Fh2OpenWorldSession::hud_summary() const {
   hud.championships_completed = road_trip_.total_championships_completed();
   hud.finale_unlocked = road_trip_.state().finale_unlocked;
   hud.finale_won = road_trip_.state().finale_won;
+  hud.post_game_unlocked = road_trip_.state().is_post_game();
   hud.championship_active = championship_.is_active();
   if (championship_.is_active()) {
     hud.active_championship_name = championship_.definition().name;

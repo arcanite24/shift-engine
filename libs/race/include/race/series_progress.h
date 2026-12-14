@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <iosfwd>
@@ -9,7 +10,97 @@
 #include <string_view>
 #include <vector>
 
+#include "data/event_restrictions.h"
+
+struct sqlite3;
+
 namespace race {
+
+struct RoadTripItineraryStep {
+  int64_t id = 0;
+  std::string name;
+  int64_t destination_hub_id = 0;
+  int order_index = 0;
+  int64_t event_set_id = 0;
+  int set_order = 0;
+  int64_t reward_credits = 0;
+  int reward_xp = 0;
+};
+
+struct RoadTripAdvanceResult {
+  bool matched = false;
+  bool road_trip_finished = false;
+  bool itinerary_finished = false;
+  int64_t completed_road_trip_id = 0;
+  int64_t reward_credits = 0;
+  int reward_xp = 0;
+  int64_t next_hub_id = 0;
+  int64_t next_event_set_id = 0;
+  int next_road_trip_order = -1;
+};
+
+struct CarBucketRecord {
+  int64_t id = 0;
+  std::string name;
+  std::string restriction_hex;
+  shift::data::RestrictionSet restrictions;
+  int min_pi = 100;
+  int max_pi = 999;
+  int target_class = -1;  // <0: any class
+  int64_t parent_bucket_id = 0;
+  bool is_division() const { return parent_bucket_id == 0; }
+};
+
+struct SeriesStageDef {
+  int64_t id = 0;
+  int64_t championship_id = 0;
+  int stage_index = 0;
+  std::string name;
+  std::string race_type = "Sprint";  // Circuit, Sprint, CrossCountry, Street
+  int laps = 3;
+  int route_id = 0;
+  std::string owt_vpath;
+  std::vector<std::array<double, 3>> waypoints;
+  int64_t base_credits = 15000;
+  int base_xp = 2500;
+  std::string ticket_image_key{};
+  bool point_to_point = false;
+  bool distance_award = false;
+};
+
+struct SeriesDef {
+  int64_t id = 0;
+  int64_t hub_id = 0;
+  int64_t car_bucket_id = 0;
+  std::string name;
+  bool is_finale = false;
+  std::vector<SeriesStageDef> stages;
+  int64_t championship_bonus_credits = 45000;
+  int championship_bonus_xp = 8000;
+  int64_t destination_event_set_id = 0;
+  int trophies_required = 0;
+};
+
+void load_multistage_series_sqlite(sqlite3* db, const std::string& events_table, const std::string& races_table,
+                                   const std::map<int, std::pair<int, int>>& event_laps_routes,
+                                   std::vector<SeriesDef>& out);
+
+RoadTripAdvanceResult advance_road_trip_itinerary(std::span<const RoadTripItineraryStep> itinerary,
+                                                  int64_t current_event_set_id);
+
+bool is_car_in_division(int64_t car_id, int64_t target_bucket_id, const std::map<int64_t, int64_t>& car_bucket_ids,
+                        std::span<const CarBucketRecord> buckets);
+
+void load_road_trip_itinerary_sqlite(sqlite3* db, std::vector<RoadTripItineraryStep>& out,
+                                     int* festival_return_trophies_out = nullptr);
+
+void load_car_buckets_sqlite(sqlite3* db, const std::string& table_name,
+                             const shift::data::RestrictionRuleTable& restriction_rules,
+                             std::vector<CarBucketRecord>& out);
+
+void load_event_restrictions_sqlite(sqlite3* db, const std::string& table_name,
+                                    const shift::data::RestrictionRuleTable& restriction_rules,
+                                    std::map<int64_t, shift::data::RestrictionSet>& out);
 
 // Personal bests belong to an event set, independent of the current grid or selected division.
 class SeriesResults {

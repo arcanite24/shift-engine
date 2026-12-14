@@ -16,6 +16,7 @@
 #include "freeroam/club.h"
 #include "freeroam/speed_zones.h"
 #include "race/rewards.h"
+#include "race/series_progress.h"
 #include "shift/vfs/vfs.h"
 
 namespace shift::games::fh2 {
@@ -34,55 +35,10 @@ struct Fh2DestinationHub {
   double area_trigger_max_mph = 0.0;
 };
 
-struct Fh2RoadTripDef {
-  int64_t id = 0;
-  std::string name;
-  int64_t destination_hub_id = 0;
-  int order_index = 0;
-  int64_t event_set_id = 0;
-};
-
-struct Fh2CarBucketDef {
-  int64_t id = 0;
-  std::string name;
-  std::string restriction_hex;
-  shift::data::RestrictionSet restrictions;
-  int min_pi = 100;
-  int max_pi = 999;
-  int target_class = -1;  // <0: any class
-  int64_t parent_bucket_id = 0;
-  bool is_division() const { return parent_bucket_id == 0; }
-};
-
-struct Fh2RaceStageDef {
-  int64_t id = 0;
-  int64_t championship_id = 0;
-  int stage_index = 0;
-  std::string name;
-  std::string race_type = "Sprint";  // Circuit, Sprint, CrossCountry, Street
-  int laps = 3;
-  int route_id = 0;
-  std::string owt_vpath;
-  std::vector<std::array<double, 3>> waypoints;
-  int64_t base_credits = 15000;
-  int base_xp = 2500;
-  std::string ticket_image_key{};
-  bool point_to_point = false;
-  bool distance_award = false;
-};
-
-struct Fh2ChampionshipDef {
-  int64_t id = 0;
-  int64_t hub_id = 0;
-  int64_t car_bucket_id = 0;
-  std::string name;
-  bool is_finale = false;
-  std::vector<Fh2RaceStageDef> stages;
-  int64_t championship_bonus_credits = 45000;
-  int championship_bonus_xp = 8000;
-  int64_t destination_event_set_id = 0;
-  int trophies_required = 0;
-};
+using Fh2RoadTripDef = race::RoadTripItineraryStep;
+using Fh2CarBucketDef = race::CarBucketRecord;
+using Fh2RaceStageDef = race::SeriesStageDef;
+using Fh2ChampionshipDef = race::SeriesDef;
 
 enum class Fh2PerkEffect : uint8_t {
   kNone = 0,
@@ -189,7 +145,15 @@ struct Fh2GameObjPlacement {
   double yaw_rad = 0.0;
 };
 
-enum class Fh2RoadTripEventType { kUnknown = -1, kCareerRace = 0, kShowcase = 2, kFinale = 3 };
+enum class Fh2RoadTripEventType {
+  kUnknown = -1,
+  kCareerRace = 0,
+  kRoadTrip = 1,
+  kShowcase = 2,
+  kFinale = 3,
+  kHeats = 4,
+  kSumoSpecial = 5,
+};
 
 struct Fh2EventTriggerDef {
   int event_id = 0;
@@ -266,6 +230,9 @@ struct Fh2Catalog {
   std::vector<Fh2RoadTripDef> road_trips;
   std::vector<Fh2CarBucketDef> car_buckets;
   std::map<int64_t, int64_t> car_bucket_ids;
+  std::map<int64_t, shift::data::RestrictionSet> event_restrictions;
+  int festival_return_trophies_required = 0;
+  int opening_heat_event_id = 0;
   std::vector<Fh2ChampionshipDef> championships;
   race::ProgressionTables levels;
   race::OfflineEconomy economy;
@@ -301,6 +268,7 @@ struct Fh2Catalog {
   const freeroam::club::Location* find_destination_exit(std::string_view hub_key) const;
   const Fh2CarBucketDef* find_bucket(int64_t id) const;
   const Fh2CarBucketDef* find_car_division(int64_t car_id) const;
+  bool is_car_in_division(int64_t car_id, int64_t bucket_id) const;
   const Fh2ChampionshipDef* find_championship(int64_t id) const;
   const Fh2ChampionshipDef* find_hub_championship(int64_t hub_id, int64_t car_id,
                                                   const std::set<int64_t>& completed_ids,

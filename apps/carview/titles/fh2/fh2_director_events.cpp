@@ -57,11 +57,8 @@ void Fh2SessionDirector::ensure_race_ai_grid(GameSession& s, size_t desired_tota
   std::vector<std::pair<size_t, std::string>> loaded_pool;
   const auto matches_bucket = [&](const shift::catalog::CatalogCar& car) {
     if (!bucket) return true;
-    const auto* division = catalog.find_car_division(car.id);
-    const int64_t selected_division = bucket->is_division() ? bucket->id : bucket->parent_bucket_id;
-    if (division && division->id != selected_division) return false;
-    if (!division && !catalog.car_bucket_ids.empty()) return false;
-    return shift::games::fh2::check_car_bucket_eligibility(*bucket, build_eligibility_for_car(&car));
+    return catalog.is_car_in_division(car.id, bucket->id) &&
+           shift::games::fh2::check_car_bucket_eligibility(*bucket, build_eligibility_for_car(&car));
   };
   auto add_pool_entry = [&](size_t aidx, std::string_view media) {
     if (media.empty()) return;
@@ -127,6 +124,7 @@ shift::games::fh2::Fh2CarEligibilityInput Fh2SessionDirector::build_eligibility_
     const shift::catalog::CatalogCar* cc) const {
   shift::games::fh2::Fh2CarEligibilityInput elig{};
   if (cc) {
+    elig.car_id = cc->id;
     elig.pi = (cc->performance_index > 0) ? cc->performance_index : 750;
     elig.class_id = (cc->class_id > 0) ? cc->class_id : 4;
     elig.props.year = (cc->year > 0) ? uint32_t(cc->year) : 0u;
