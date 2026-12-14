@@ -692,5 +692,25 @@ void emit_grid_menu_hits(ui::List& out_ui, const SceneDraw& sd, const SceneFrame
   }
 }
 
+float animated_node_y(SceneScreen& sc, int node) {
+  const SceneDraw& sd = sc.scene();
+  const fh1::UiScene* raw = sd.scene();
+  if (!raw || node < 0 || size_t(node) >= raw->nodes.size()) return 0.0f;
+  std::vector<int> chain;
+  for (int cur = node; cur >= 0 && size_t(cur) < raw->nodes.size(); cur = raw->nodes[size_t(cur)].parent)
+    chain.push_back(cur);
+  SceneAnimMap m{};
+  for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
+    const auto ait = sc.bindings().anim.find(*it);
+    if (ait == sc.bindings().anim.end()) continue;
+    const NodeAnim& an = ait->second;
+    if (an.dx == 0.0f && an.dy == 0.0f && an.sx == 1.0f && an.sy == 1.0f) continue;
+    const auto c = sd.at(*it), p = m.apply(c[0], c[1]);
+    const float ax = m.ax * an.sx, ay = m.ay * an.sy;
+    m = {ax, ay, p[0] + m.ax * an.dx - ax * c[0], p[1] + m.ay * an.dy - ay * c[1]};
+  }
+  return m.apply(sd.at(node)[0], sd.at(node)[1])[1];
+}
+
 }  // namespace ui4kit
 }  // namespace carview

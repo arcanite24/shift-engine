@@ -21,6 +21,7 @@
 #include "shift/core/string_utils.h"
 #include "titles/fh2/fh2_retail_ui_tiles.h"
 #include "traffic/roads.h"
+#include "ui/ui4_director_host.h"
 #include "ui4_chrome.h"
 
 namespace carview {
@@ -33,7 +34,6 @@ namespace fh2ui {
 constexpr float kFh2DialZero = 2.20f;
 constexpr float kFh2BandInner = 73.6f;
 constexpr float kFh2BandOuter = 86.4f;
-constexpr int kFh2BandSteps = 8;
 constexpr uint32_t kFh2Orange = ui::rgba(255, 138, 0, 255);
 constexpr uint32_t kFh2RedZone = ui::rgba(235, 83, 37, 255);
 constexpr uint32_t kFh2LeadingZero = ui::rgba(215, 215, 220, 82);
@@ -199,27 +199,23 @@ bool draw_fh2_gauge_analog(ui::List& l, const Fh2RetailHudInput& in, const Scene
   }
   if (sc.draw(l, f, gauge) <= 0) return false;
 
-  // Clipped RPM sweep and redline arcs inside MainBackRing's radius [59..84 px].
+  // Layer 3 hardware 8-bit stenciled radial sweep (falls back to clean 2-arc draw in headless unit tests).
   const auto hub = sd.at(rpm_root);
-  const float hx = f.x(hub[0]);
-  const float hy = f.y(hub[1]);
-  const float a_start = -kFh2DialZero;
-  const float a_rpm = -fh2_dial_angle(in.rpm / 1000.0, ds);
-  const float a_red0 = -fh2_dial_angle(in.redline_rpm / 1000.0, ds);
-  const float a_end = kFh2DialZero;
-
+  const float hx = f.x(hub[0]), hy = f.y(hub[1]);
+  const float a_start = -kFh2DialZero, a_rpm = -fh2_dial_angle(in.rpm / 1000.0, ds);
+  const float a_red0 = -fh2_dial_angle(in.redline_rpm / 1000.0, ds), a_end = kFh2DialZero;
   const float fill_end = std::clamp(a_rpm, a_start, a_end);
-  if (fill_end > a_start + 0.02f) {
-    for (int i = 0; i < kFh2BandSteps; ++i) {
-      const float k = float(i) / float(kFh2BandSteps - 1);
-      const float r = kFh2BandInner + (kFh2BandOuter - kFh2BandInner) * (float(i) + 0.5f) / float(kFh2BandSteps);
-      l.arc(hx, hy, r * f.s, ((kFh2BandOuter - kFh2BandInner) / float(kFh2BandSteps)) * f.s + 0.5f, a_start, fill_end,
-            ui::fade(kFh2White, 0.55f + 0.42f * k), true);
+  const RadialTachSweepSpec sweep{
+      hx,     hy,    kFh2BandInner * f.s,         kFh2BandOuter * f.s,       a_start, fill_end,
+      a_red0, a_end, f.ox * 2.0f + 1280.0f * f.s, f.oy * 2.0f + 720.0f * f.s};
+  if (!ui4_director_host().submit_radial_tach_sweep(sweep)) {
+    if (fill_end > a_start + 0.02f) {
+      l.arc(hx, hy, 80.0f * f.s, (kFh2BandOuter - kFh2BandInner) * f.s, a_start, fill_end, ui::fade(kFh2White, 0.86f),
+            true);
     }
-    l.arc(hx, hy, (kFh2BandOuter + 1.25f) * f.s, 2.5f * f.s, a_start, fill_end, ui::fade(kFh2White, 0.96f), true);
-  }
-  if (a_end > a_red0 + 0.02f) {
-    l.arc(hx, hy, 80.0f * f.s, 12.8f * f.s, a_red0, a_end, ui::fade(kFh2RedZone, 0.96f), true);
+    if (a_end > a_red0 + 0.02f) {
+      l.arc(hx, hy, 80.0f * f.s, 12.8f * f.s, a_red0, a_end, ui::fade(kFh2RedZone, 0.96f), true);
+    }
   }
 
   for (int n : over) {

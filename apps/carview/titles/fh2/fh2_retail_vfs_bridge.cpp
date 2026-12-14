@@ -1,4 +1,6 @@
+#include "titles/fh2/fh2_audio_adapter.h"
 #include "titles/fh2/fh2_retail_ui_internal.h"
+#include "ui/ui4_director_host.h"
 
 #include <algorithm>
 #include <array>
@@ -428,6 +430,15 @@ std::shared_ptr<Fh2RetailUiBridge> install_fh2_retail_ui_vfs(const shift::vfs::V
   });
 
   carview::install_scene_help_bar();
+  auto& dir_host = carview::ui4_director_host();
+  dir_host.init_from_vfs(vfs, "fh2");
+  dir_host.set_audio_sink([](const shift::ui::v4::Ui4AudioEvent& ev) {
+    auto* a = active_fh2_audio_adapter();
+    if (!a || !a->fh2_active()) return;
+    static constexpr audio::UiCue kCues[4] = {audio::UiCue::kMove, audio::UiCue::kAccept, audio::UiCue::kCancel,
+                                              audio::UiCue::kMenuOpen};
+    a->trigger_ui(kCues[Ui4DirectorHost::classify_audio_cue_kind(ev.play_name)]);
+  });
   return state;
 }
 
@@ -436,6 +447,10 @@ bool draw_fh2_retail_overlay_screen(MultiGameUiScreen screen, Renderer* renderer
                                     const Fh2RetailMenuContext& ctx, uint32_t fb_w, uint32_t fb_h, ui::List& out_ui) {
   const float fw = float(std::max<uint32_t>(1u, fb_w));
   const float fh = float(std::max<uint32_t>(1u, fb_h));
+  auto& dir_host = ui4_director_host();
+  dir_host.set_active_renderer(renderer);
+  dir_host.clear_pending_gpu_ui4();
+  dir_host.tick(1.0f / 60.0f, fw, fh);
   switch (screen) {
     case MultiGameUiScreen::kTitle:
       return draw_fh2_title_scene(ctx, fw, fh, out_ui);
@@ -461,6 +476,8 @@ bool draw_fh2_retail_shell_screen(const MultiGameShell& shell, const Fh2RetailMe
                                   uint32_t fb_h, ui::List& out_ui) {
   const float fw = float(std::max<uint32_t>(1u, fb_w));
   const float fh = float(std::max<uint32_t>(1u, fb_h));
+  ui4_director_host().clear_pending_gpu_ui4();
+  ui4_director_host().tick(1.0f / 60.0f, fw, fh);
   switch (shell.active_screen()) {
     case ShellScreen::kMainMenu: {
       Fh2RetailMenuContext mctx = ctx;

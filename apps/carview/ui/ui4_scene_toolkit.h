@@ -68,6 +68,7 @@ int find_child(const SceneDraw& sd, int parent, std::string_view name);
 int find_child_ci(const SceneDraw& sd, int parent, std::string_view name);
 int find_child_path(const SceneDraw& sd, int parent, std::string_view path);
 int find_first_text(const SceneDraw& sd, int parent);
+float animated_node_y(SceneScreen& sc, int node);
 
 // Shows a node and lifts zero-opacity descendants to full opacity so hidden
 // BGF-gated subtrees render crisply when explicitly activated.

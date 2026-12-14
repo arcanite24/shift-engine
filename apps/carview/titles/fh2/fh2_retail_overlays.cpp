@@ -18,6 +18,7 @@
 #include "titles/fh2/fh2_ftue_screens.h"
 #include "titles/fh2/fh2_garage_flow.h"
 #include "titles/fh2/fh2_retail_ui_tiles.h"
+#include "ui/ui4_director_host.h"
 #include "ui/ui4_hud_widgets.h"
 #include "ui/ui4_scene_toolkit.h"
 #include "ui4_chrome.h"
@@ -29,30 +30,6 @@ using namespace fh2ui;
 namespace fh2ui {
 // --- Retail FH2 Overlay & Menu Scenes -------------------------------------
 
-namespace {
-
-float animated_node_y(SceneScreen& sc, int node) {
-  const SceneDraw& sd = sc.scene();
-  const fh1::UiScene* raw = sd.scene();
-  if (!raw || node < 0 || size_t(node) >= raw->nodes.size()) return 0.0f;
-  std::vector<int> chain;
-  for (int cur = node; cur >= 0 && size_t(cur) < raw->nodes.size(); cur = raw->nodes[size_t(cur)].parent)
-    chain.push_back(cur);
-  SceneAnimMap m{};
-  for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
-    const auto ait = sc.bindings().anim.find(*it);
-    if (ait == sc.bindings().anim.end()) continue;
-    const NodeAnim& an = ait->second;
-    if (an.dx == 0.0f && an.dy == 0.0f && an.sx == 1.0f && an.sy == 1.0f) continue;
-    const auto c = sd.at(*it), p = m.apply(c[0], c[1]);
-    const float ax = m.ax * an.sx, ay = m.ay * an.sy;
-    m = {ax, ay, p[0] + m.ax * an.dx - ax * c[0], p[1] + m.ay * an.dy - ay * c[1]};
-  }
-  return m.apply(sd.at(node)[0], sd.at(node)[1])[1];
-}
-
-}  // namespace
-
 bool draw_fh2_video_calibration_scene(const Fh2RetailMenuContext& ctx, const TitleMenu& video, float fw, float fh,
                                       ui::List& out_ui) {
   SceneScreen sc("830_GAMMA_ADJUST");
@@ -61,6 +38,8 @@ bool draw_fh2_video_calibration_scene(const Fh2RetailMenuContext& ctx, const Tit
   const SceneFrame f = SceneScreen::frame(fw, fh);
   sc.bindings().fit_text = false;
 
+  Ui4DirectorHost::draw_aspect_backdrop(out_ui, fw, fh, "fh2", shift::ui::BackdropOverlayKind::kOptions,
+                                        float(ctx.anim_time) + 0.25f, true, 0.90f);
   (void)ui4_timeline_cache().drive_slide(sc, "fh2:830_GAMMA_ADJUST", "DEFAULT", 1.0f / 60.0f, 0u, false);
   const int gs = sc.node("GAMMA_SLIDER");
   const int ss = sc.node("SUBTITLE_SPINNER");
@@ -96,9 +75,8 @@ bool draw_fh2_video_calibration_scene(const Fh2RetailMenuContext& ctx, const Tit
     const int gn = sc.node("Group_NINE_GRID_" + std::to_string(i));
     if (gn < 0) continue;
     ui4kit::show_subtree_raised(sc, gn, 1.0f);
-    const uint8_t luma = kTileLuma[i - 1];
-    if (const int bx = child(sd, gn, "box_" + std::to_string(i)); bx >= 0)
-      sc.at(bx).tint = ui::rgba(luma, luma, luma, 255);
+    const uint8_t l = kTileLuma[i - 1];
+    if (const int bx = child(sd, gn, "box_" + std::to_string(i)); bx >= 0) sc.at(bx).tint = ui::rgba(l, l, l, 255);
     if (const int tx = child(sd, gn, "Text_" + std::to_string(i)); tx >= 0)
       sc.text(tx, std::to_string(i)), sc.at(tx).tint = ui::rgba(0, 0, 0, 255);
   }
@@ -181,7 +159,7 @@ bool draw_fh2_title_scene(const Fh2RetailMenuContext& ctx, float fw, float fh, u
   bool drew_scene_logo = false;
   SceneScreen sc("120_P_PRE_SPLASH");
   if (sc.ok()) {
-    (void)ui4_timeline_cache().drive_slide(sc, "fh2:120_P_PRE_SPLASH", "Start", 2.0f, 0u, false);
+    (void)ui4_timeline_cache().drive_slide(sc, "fh2:120_P_PRE_SPLASH", "Start", 1.0f / 60.0f, 0u, false);
     sc.bindings().ignore_zero_alpha = true;
     sc.bindings().fit_text = false;
     for (const char* n : {"Video", "Fader", "Start", "Install", "ButtonBar", "BREADCRUMB", "menu_shadow", "Menu"})
@@ -196,9 +174,6 @@ bool draw_fh2_title_scene(const Fh2RetailMenuContext& ctx, float fw, float fh, u
     }
   }
   if (!drew_scene_logo) {
-    std::array<float, 4> logo_uv{};
-    if (ui4::texture("T:UI4/Common/Forza_Logo5_2", logo_uv) || ui4::texture("OpeningTitles/HorizonLogo", logo_uv))
-      out_ui.image(f.x(928.0f), f.y(414.0f), f.x(1168.0f), f.y(592.0f), logo_uv, ui::rgba(255, 255, 255, 255));
     const ui::TextStyle pts = ui4::style(ui::Font::kB, 21.0f * f.s, ui::rgba(255, 255, 255, 245), ui::Align::kCenter);
     out_ui.text(f.x(1048.0f), f.y(605.0f), loc_upper(ctx.loc, "Main", "IDS_PressStart", "PRESS START"), pts);
   }
@@ -246,6 +221,8 @@ bool draw_fh2_controller_loading_scene(const Fh2RetailMenuContext& ctx, float fw
   for (const char* h :
        {"Group-360_WHEEL", "Group_BRISTOL", "Group_PEDALS", "OptionsBacker", "CONTROL_IMAGE", "Line", "Text_Anim"})
     sc.hide(sc.node(h));
+  Ui4DirectorHost::draw_aspect_backdrop(out_ui, fw, fh, "fh2", shift::ui::BackdropOverlayKind::kPopup, 1.0f, true,
+                                        1.6f);
   sc.show(sc.node("BG"), 1.0f);
   sc.show(sc.node("Dimmer"), 0.56f);
   sc.show(sc.node("Group_CONTROL"), 1.0f);
@@ -328,7 +305,8 @@ bool draw_fh2_loading_scene(const Fh2RetailMenuContext& ctx, const MultiGameUi4H
   const int layout = sc.node("TipLayout");
   if (layout >= 0) {
     const std::string slide_name = "Layout" + std::to_string(layout_idx);
-    (void)ui4_timeline_cache().drive_node_slide(sc, "fh2:2_C_INI_LOADING:TipLayout", layout, slide_name, 2.0f, layout);
+    (void)ui4_timeline_cache().drive_node_slide(sc, "fh2:2_C_INI_LOADING:TipLayout", layout, slide_name, 1.0f / 60.0f,
+                                                layout);
     sc.show(layout, 1.0f);
     float title_y = 540.0f;
     if (const int tt_grp = child(sd, layout, "Title_Text"); tt_grp >= 0) {
@@ -337,7 +315,7 @@ bool draw_fh2_loading_scene(const Fh2RetailMenuContext& ctx, const MultiGameUi4H
         sc.show(tt, 1.0f);
         sc.at(tt).scale = 0.62f;
         sc.text(tt, upper_utf8(title_s));
-        title_y = animated_node_y(sc, tt);
+        title_y = ui4kit::animated_node_y(sc, tt);
       }
     }
     sc.hide(child(sd, layout, "Stat_Text"));
@@ -345,7 +323,7 @@ bool draw_fh2_loading_scene(const Fh2RetailMenuContext& ctx, const MultiGameUi4H
       sc.show(body, 1.0f);
       const int l1_txt = child_path(sd, body, "Line_1/TipText");
       if (l1_txt >= 0) {
-        const float body_y = animated_node_y(sc, l1_txt);
+        const float body_y = ui4kit::animated_node_y(sc, l1_txt);
         if (body_y < title_y + 38.0f) sc.at(body).dy = (title_y + 38.0f) - body_y;
       }
       const std::string wrapped = (l1_txt >= 0) ? sc.wrap(l1_txt, tip_s, 720.0f) : tip_s;
@@ -390,6 +368,8 @@ bool draw_fh2_controls_scene(const Fh2RetailMenuContext& ctx, float fw, float fh
   sc.bindings().fit_text = false;
   for (const char* h : {"Group-360_WHEEL", "Group_BRISTOL", "OptionsBacker", "Info", "CONTROL_IMAGE", "Line"})
     sc.hide(sc.node(h));
+  Ui4DirectorHost::draw_aspect_backdrop(out_ui, fw, fh, "fh2", shift::ui::BackdropOverlayKind::kPopup, 1.0f, true,
+                                        1.6f);
   sc.show(sc.node("BG"), 1.0f);
   sc.show(sc.node("Dimmer"), 0.28f);
   sc.show(sc.node("Group_CONTROL"), 1.0f);
@@ -434,6 +414,7 @@ void handle_fh2_pause_4tab_nav(GameSession& s, int nav_input) {
   if (nav == ShellNavInput::kTabNext || nav == ShellNavInput::kTabPrev) {
     sh.set_fh2_pause_tab(nav == ShellNavInput::kTabNext ? std::min(3, tab + 1) : std::max(0, tab - 1));
     sh.set_main_cursor(0);
+    ui4_director_host().emit_ui_cue("925_PAUSE_MENU", "Tab");
     return;
   }
   if (nav == ShellNavInput::kLeft || nav == ShellNavInput::kRight || nav == ShellNavInput::kUp ||
@@ -447,9 +428,11 @@ void handle_fh2_pause_4tab_nav(GameSession& s, int nav_input) {
     const int next = (tab == 0) ? kHome[std::clamp(cur, 0, 6)][d]
                                 : (tab == 2 ? kCars[std::clamp(cur, 0, 4)][d] : k5Col[std::clamp(cur, 0, 4)][d]);
     sh.set_main_cursor(size_t(next));
+    ui4_director_host().emit_ui_cue("925_PAUSE_MENU", "Focus");
     return;
   }
   if (nav != ShellNavInput::kConfirm) return;
+  ui4_director_host().emit_ui_cue("925_PAUSE_MENU", "Select");
   s.sys.ui4_host.set_screen(MultiGameUiScreen::kHud);
   if ((tab == 0 && cur == 0)) {
     s.sys.ui4_host.set_screen(MultiGameUiScreen::kMapOrSeason);

@@ -162,6 +162,7 @@ add_library(carview_render STATIC
   render/ui4_vk_pipelines.cpp
   render/ui4_vk_renderer.cpp
   ui/ui4_draw_compiler.cpp
+  ui/ui4_director_host.cpp
   ui/ui4_texture_pool.cpp
   render/render_depth.cpp
   render/scene_host.cpp
