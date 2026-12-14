@@ -470,12 +470,100 @@ void test_m43_retail_economy_wristbands_affinity() {
   CHECK(session.fast_travel_cost_cr() == 9800);
 }
 
+void test_m44_retail_perks_and_sponsorships() {
+  TempDir dir("m44");
+  sqlite3* db = nullptr;
+  CHECK(sqlite3_open(":memory:", &db) == SQLITE_OK);
+  std::unique_ptr<sqlite3, decltype(&sqlite3_close)> guard(db, sqlite3_close);
+  const char* sql = R"(
+    CREATE TABLE RoadTripLocations(Id INT, Name TEXT, ImagePath TEXT, LocationType INT);
+    INSERT INTO RoadTripLocations VALUES(6,'Castelletto','Castelletto',1);
+    CREATE TABLE DestinationEventSets(Id INT, Name TEXT, DestinationId INT, RoadTripId INT, [Order] INT, TrophiesRequired INT);
+    INSERT INTO DestinationEventSets VALUES(1,'Castelletto 1',6,1,1,1);
+    CREATE TABLE CarBuckets(Id INT, Name TEXT, ParentBucketId INT);
+    INSERT INTO CarBuckets VALUES(1,'Division 1',0);
+    CREATE TABLE DestinationEvents(Id INT, DestinationEventSetId INT, EventId INT, RoadTripEventType INT, SponsorshipDealID INT, ImagePath TEXT);
+    INSERT INTO DestinationEvents VALUES(1,1,217,0,15,'');
+    CREATE TABLE Races(EventId INT, TrackId INT, NumLaps INT, RaceModeId INT);
+    INSERT INTO Races VALUES(217,100,1,0);
+    CREATE TABLE Tracks(Id INT, RouteId INT, RibbonConfiguration INT, Length INT);
+    INSERT INTO Tracks VALUES(100,4251,2,4000);
+    CREATE TABLE Events(Id INT, Name TEXT, CashPrize INT);
+    INSERT INTO Events VALUES(217,'Doro Cliff',10000);
+    CREATE TABLE SponsorshipDeals(Id INT, BucketId INT, Description TEXT, CreditReward INT, IconPath TEXT, ImagePath TEXT, Value TEXT);
+    INSERT INTO SponsorshipDeals VALUES
+      (15,0,'_&100',5000,'icon','L_MAN_Ford_Logo.tga','08000800040000000E'),
+      (40,0,'_&101',100000,'icon','L_MAN_Pagani_Logo.tga','080008000400000022');
+    CREATE TABLE Perks(Id INT, SlotId INT, PerkType TEXT, Name TEXT, DisplayName TEXT, Cost INT, Modifier REAL, UnitType TEXT, FractionDigits INT, Description TEXT, LargeIcon TEXT);
+    INSERT INTO Perks VALUES
+      (5,0,'BribeRide','Bribe Ride','_&1',10,2,'None',0,'_&2',''),(8,1,'Modifier','Hot Lapper','_&1',5,10,'Percentage',0,'_&2',''),
+      (9,2,'Modifier','Et tu, Brute?','_&1',3,25,'Percentage',0,'_&2',''),(12,3,'Modifier','Discount Parts','_&1',5,10,'Percentage',0,'_&2',''),
+      (1,4,'Modifier','Fast Travel Anywhere','_&1',10,0,'None',0,'_&2',''),(10,5,'Modifier','Clubbed Up','_&1',5,10,'Percentage',0,'_&2',''),
+      (11,6,'Modifier','Profit Share','_&1',3,25,'Percentage',0,'_&2',''),(4,7,'Modifier','Bounty Hunter','_&1',1,0,'None',0,'_&2',''),
+      (14,8,'Modifier','Eagle Eyes','_&1',3,50,'Percentage',0,'_&2',''),(7,9,'Modifier','Bargain Hunter','_&1',5,10,'Percentage',0,'_&2',''),
+      (3,10,'ImmuneSystem','Immune System','_&1',3,15,'Seconds_Time_Long',0,'_&2',''),(2,11,'GhostKing','Ghost King','_&1',1,2,'Seconds_Time_Long',0,'_&2',''),
+      (0,12,'Modifier','Chameleon','_&1',1,25,'Percentage',0,'_&2',''),(13,13,'Modifier','Sell-out','_&1',1,25,'Percentage',0,'_&2',''),
+      (6,14,'Modifier','Hard Core','_&1',3,25,'Percentage',0,'_&2',''),(22,15,'Modifier','Hang On','_&1',5,1,'Seconds_Time_Long',1,'_&2',''),
+      (15,16,'Modifier','Challenger','_&1',3,5,'Percentage',0,'_&2',''),(20,17,'Modifier','Its Not Easy Being Clean','_&1',1,25,'Percentage',0,'_&2',''),
+      (18,18,'Modifier','Drift Star','_&1',3,10,'Percentage',0,'_&2',''),(17,19,'Modifier','Most Wanted','_&1',5,25,'Percentage',0,'_&2',''),
+      (24,20,'Modifier','Skill Legend','_&1',10,6,'None',0,'_&2',''),(23,21,'Modifier','Skill Shortcut','_&1',5,0.2,'None',1,'_&2',''),
+      (21,22,'Modifier','Life in the Fast Lane','_&1',3,10,'Percentage',0,'_&2',''),(19,23,'Modifier','Risk Taker','_&1',5,10,'Percentage',0,'_&2',''),
+      (16,24,'Modifier','Show Off','_&1',10,25,'Percentage',0,'_&2','');
+  )";
+  CHECK(sqlite3_exec(db, sql, nullptr, nullptr, nullptr) == SQLITE_OK);
+  sqlite3_int64 db_size = 0;
+  std::unique_ptr<unsigned char, decltype(&sqlite3_free)> bytes(sqlite3_serialize(db, "main", &db_size, 0),
+                                                                sqlite3_free);
+  auto mem = std::make_shared<shift::vfs::MemoryMount>("m44_mem");
+  mem->add_file("media/db/gamedb.slt", std::vector<uint8_t>(bytes.get(), bytes.get() + db_size));
+  shift::vfs::VirtualFileSystem vfs;
+  vfs.mount(mem, shift::vfs::MountLayer::kBaseDisc);
+
+  fh2::Fh2OpenWorldSession session;
+  CHECK(session.init(vfs, dir.path));
+  const auto& cat = session.catalog();
+
+  // All 25 retail Perks classify cleanly with 0 kNone effects despite _& loc-hash Descriptions.
+  CHECK(cat.perks.size() == 25u);
+  for (const auto& p : cat.perks) CHECK(p.effect != fh2::Fh2PerkEffect::kNone);
+  session.progression().perks().set_unlocked_mask((1u << 25) - 1u);
+  CHECK(session.progression().perks().fast_travel_anywhere());
+  CHECK(session.progression().perks().upgrade_discount_pct() == 10);
+  CHECK(session.progression().perks().autoshow_discount_pct() == 10);
+  CHECK(std::fabs(session.progression().perks().wristband_bonus_multiplier() - 1.25) < 1e-6);
+  CHECK(std::fabs(session.progression().perks().sponsor_bonus_multiplier() - 1.25) < 1e-6);
+  CHECK(session.progression().perks().grid_position_boost() == 2);
+  CHECK(std::fabs(session.progression().perks().skill_chain_grace_sec() - 1.0) < 1e-6);
+  CHECK(std::fabs(session.progression().perks().skill_chain_multiplier_bonus() - 1.0) < 1e-6);
+
+  // SponsorshipDeals decode bit 3 + kMake (Ford=14, Pagani=34) and bind to DestinationEvents.
+  const auto* ford = cat.find_sponsorship_deal(15);
+  const auto* pagani = cat.find_sponsorship_deal(40);
+  CHECK(ford && ford->reward_credits == 5000 && ford->restrictions.make == 14u);
+  CHECK(pagani && pagani->reward_credits == 100000 && pagani->restrictions.make == 34u);
+
+  // Wrong manufacturer does not complete sponsor deal; matching Ford pays 5000 * 1.25 (Sell-out) = 6250 once.
+  shift::data::CarProperties chevy{};
+  chevy.make = 9u;
+  shift::data::CarProperties ford_car{};
+  ford_car.make = 14u;
+  CHECK(session.progression().try_complete_event_sponsor(217, *ford, chevy) == 0);
+  CHECK(!session.progression().is_event_sponsor_complete(217));
+
+  CHECK(session.start_championship(10101));
+  const auto payout = session.complete_championship_stage(1, {}, 0, 0, &ford_car);
+  CHECK(payout.sponsor_credits == 6250);
+  CHECK(session.progression().is_event_sponsor_complete(217));
+  CHECK(session.progression().try_complete_event_sponsor(217, *ford, ford_car) == 0);
+}
+
 }  // namespace
 
 int main() {
   test_m41_road_trips_divisions_heats_finale_postgame();
   test_m42_retail_showcases();
   test_m43_retail_economy_wristbands_affinity();
+  test_m44_retail_perks_and_sponsorships();
   if (g_failed == 0) std::printf("PASS: fh2_m4_career_tests\n");
   return g_failed == 0 ? 0 : 1;
 }

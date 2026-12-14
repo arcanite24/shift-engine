@@ -144,6 +144,8 @@ RestrictionRuleTable restriction_rules_fm3() {
 RestrictionRuleTable restriction_rules_fh2() {
   RestrictionRuleTable t = restriction_rules_fm3();
   t.title_id = "fh2";
+  // SponsorshipDeals.Value sets bit 3 (2-byte field before kMake) alongside bit 19 (kMake) and bit 34.
+  t.widths[3] = 2;
   return t;
 }
 

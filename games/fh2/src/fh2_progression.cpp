@@ -135,6 +135,31 @@ bool Fh2PerksTree::car_meet_perk_active() const {
   return false;
 }
 
+double Fh2PerksTree::wristband_bonus_multiplier() const {
+  return 1.0 + effect_total(Fh2PerkEffect::kWristbandBonus);
+}
+double Fh2PerksTree::sponsor_bonus_multiplier() const {
+  return 1.0 + effect_total(Fh2PerkEffect::kSponsorBonus);
+}
+double Fh2PerksTree::difficulty_bonus_multiplier() const {
+  return 1.0 + effect_total(Fh2PerkEffect::kDifficultyBonus);
+}
+int Fh2PerksTree::grid_position_boost() const {
+  return int(std::llround(effect_total(Fh2PerkEffect::kGridBoost)));
+}
+double Fh2PerksTree::skill_chain_grace_sec() const {
+  return effect_total(Fh2PerkEffect::kSkillChainGrace);
+}
+double Fh2PerksTree::skill_chain_speed_multiplier() const {
+  return 1.0 + effect_total(Fh2PerkEffect::kSkillChainSpeed);
+}
+double Fh2PerksTree::bounty_bonus_multiplier() const {
+  return 1.0 + effect_total(Fh2PerkEffect::kBountyBonus);
+}
+double Fh2PerksTree::challenge_bonus_multiplier() const {
+  return 1.0 + effect_total(Fh2PerkEffect::kChallengeBonus);
+}
+
 void Fh2ProgressionSystem::init(const Fh2Catalog& catalog, uint64_t wheelspin_seed) {
   economy_ = catalog.economy;
   credits_ = economy_.has_initial_credits ? economy_.initial_credits : 25000;
@@ -153,6 +178,7 @@ void Fh2ProgressionSystem::init(const Fh2Catalog& catalog, uint64_t wheelspin_se
   sponsors_ = catalog.sponsorship_deals;
   sponsor_progress_.clear();
   sponsor_claimed_.clear();
+  completed_sponsor_events_.clear();
 }
 
 Fh2SkillBankResult Fh2ProgressionSystem::bank_skill_chain(int64_t base_points, double chain_multiplier,
@@ -263,7 +289,10 @@ bool Fh2ProgressionSystem::refresh_wristband(int championships_completed, int64_
       if (w.tier > wristband_tier_ && w.tier <= best_tier && w.bonus_credits > 0) paid += w.bonus_credits;
     }
     wristband_tier_ = best_tier;
-    if (paid > 0) add_credits(paid, false);
+    if (paid > 0) {
+      paid = std::llround(double(paid) * perks_.wristband_bonus_multiplier());
+      add_credits(paid, false);
+    }
     if (bonus_credits_out) *bonus_credits_out = paid;
     return true;
   }
@@ -297,6 +326,16 @@ std::vector<Fh2SponsorCompletion> Fh2ProgressionSystem::record_sponsor_action(st
     }
   }
   return completions;
+}
+
+int64_t Fh2ProgressionSystem::try_complete_event_sponsor(int64_t event_id, const Fh2SponsorshipDealDef& deal,
+                                                         const shift::data::CarProperties& car_props) {
+  if (event_id <= 0 || deal.reward_credits <= 0 || completed_sponsor_events_.contains(event_id)) return 0;
+  if (deal.restrictions.empty() || !shift::data::car_passes(deal.restrictions, car_props)) return 0;
+  completed_sponsor_events_.insert(event_id);
+  const int64_t paid = std::llround(double(deal.reward_credits) * perks_.sponsor_bonus_multiplier());
+  add_credits(paid, false);
+  return paid;
 }
 
 void Fh2ProgressionSystem::add_credits(int64_t raw_credits, bool apply_perk_mult) {

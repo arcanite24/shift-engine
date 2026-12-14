@@ -1442,11 +1442,14 @@ bool load_destination_championships(sqlite3* db, Fh2Catalog& cat, std::unordered
   ColSelector tracks(list_table_columns(db, "main", "Tracks"));
   const bool ribbon = tracks.pick({"RibbonConfiguration"}) >= 0;
   const bool length = tracks.pick({"Length"}) >= 0;
-  const bool has_dest_car = ColSelector(list_table_columns(db, "main", "DestinationEvents")).pick({"PlayerCarId"}) >= 0;
+  ColSelector dest_cols(list_table_columns(db, "main", "DestinationEvents"));
+  const bool has_dest_car = dest_cols.pick({"PlayerCarId"}) >= 0;
+  const bool has_sponsor = dest_cols.pick({"SponsorshipDealID"}) >= 0;
   const std::string sql =
       "SELECT d.EventId,s.Id,s.DestinationId,d.RoadTripEventType,r.NumLaps,t.RouteId,r.RaceModeId,e.CashPrize," +
       std::string(trophies ? "s.TrophiesRequired," : "0,") + (ribbon ? "t.RibbonConfiguration IN (2,3,4,6,8)," : "0,") +
-      (length ? "t.Length," : "0,") + "r.TrackId," + (has_dest_car ? "d.PlayerCarId " : "0 ") +
+      (length ? "t.Length," : "0,") + "r.TrackId," + (has_dest_car ? "d.PlayerCarId," : "0,") +
+      (has_sponsor ? "d.SponsorshipDealID " : "0 ") +
       "FROM DestinationEvents d LEFT JOIN DestinationEventSets s ON s.Id=d.DestinationEventSetId "
       "JOIN Races r ON r.EventId=d.EventId JOIN Tracks t ON t.Id=r.TrackId JOIN Events e ON e.Id=d.EventId "
       "WHERE d.EventId>0 AND t.RouteId>0 ORDER BY d.Id";
@@ -1460,6 +1463,7 @@ bool load_destination_championships(sqlite3* db, Fh2Catalog& cat, std::unordered
     ev.road_trip_event_type = static_cast<Fh2RoadTripEventType>(sqlite3_column_int(rows.st, 3));
     ev.route_id = sqlite3_column_int(rows.st, 5);
     ev.laps = std::max(1, sqlite3_column_int(rows.st, 4));
+    ev.sponsorship_deal_id = col_i64(rows.st, 13, 0);
     if (ev.road_trip_event_type == Fh2RoadTripEventType::kHeats) {
       cat.opening_heat_event_id = id;
       ev.map_activity_type = "race";
@@ -1504,6 +1508,7 @@ bool load_destination_championships(sqlite3* db, Fh2Catalog& cat, std::unordered
     }
     st.ticket_image_key = ev.ticket_image_key;
     st.point_to_point = sqlite3_column_int(rows.st, 9) != 0;
+    st.sponsorship_deal_id = ev.sponsorship_deal_id;
     ch.stages.push_back(std::move(st));
     if (finale) cat.championships.push_back(ch);
   }
@@ -1632,118 +1637,14 @@ void load_sqlite_tables(sqlite3* db, Fh2Catalog& cat, std::unordered_map<int, Fh
     race::load_multistage_series_sqlite(db, ms_events, ms_races, ev_laps_routes, cat.championships);
   }
 
-  std::unordered_map<int, bool> default_unlocked_perks;
-  if (const std::string tbl = find_table("NewProfile_PerkUnlock"); !tbl.empty()) {
-    ColSelector sel(list_table_columns(db, "main", tbl));
-    const int c_pid = sel.pick({"UnlockId", "PerkId", "Id"});
-    const std::string sql = sel.build_select(tbl);
-    StmtGuard sg;
-    if (!sql.empty() && sqlite3_prepare_v2(db, sql.c_str(), -1, &sg.st, nullptr) == SQLITE_OK) {
-      while (sqlite3_step(sg.st) == SQLITE_ROW) {
-        default_unlocked_perks[static_cast<int>(col_i64(sg.st, c_pid, -1))] = true;
-      }
-    }
-  }
-  if (const std::string tbl = find_table("Perks"); !tbl.empty()) {
-    ColSelector sel(list_table_columns(db, "main", tbl));
-    const int c_id = sel.pick({"Id", "PerkId"}), c_slot = sel.pick({"SlotId", "Slot", "GridSlot"});
-    const int c_row = sel.pick({"Row", "GridRow", "Y"}), c_col = sel.pick({"Col", "Column", "GridCol", "X"});
-    const int c_name = sel.pick({"Name", "DisplayName", "PerkName", "Title"});
-    const int c_desc = sel.pick({"Description", "Desc"}), c_cost = sel.pick({"Cost", "SkillPointCost", "PointsCost"});
-    const int c_display = sel.pick({"DisplayName"}), c_icon = sel.pick({"LargeIcon"});
-    const int c_value = sel.pick({"Modifier"}), c_unit = sel.pick({"UnitType"}),
-              c_digits = sel.pick({"FractionDigits"});
-    const std::string sql = sel.build_select(tbl);
-    StmtGuard sg;
-    if (!sql.empty() && sqlite3_prepare_v2(db, sql.c_str(), -1, &sg.st, nullptr) == SQLITE_OK) {
-      int idx = 0;
-      while (sqlite3_step(sg.st) == SQLITE_ROW && idx < 25) {
-        Fh2PerkDef p;
-        const int db_id = static_cast<int>(col_i64(sg.st, c_id, idx));
-        const int slot = (c_slot >= 0) ? std::clamp(static_cast<int>(col_i64(sg.st, c_slot, idx)), 0, 24) : idx;
-        p.id = slot;
-        p.row = (c_row >= 0) ? std::clamp(static_cast<int>(col_i64(sg.st, c_row, slot / 5)), 0, 4) : (slot / 5);
-        p.col = (c_col >= 0) ? std::clamp(static_cast<int>(col_i64(sg.st, c_col, slot % 5)), 0, 4) : (slot % 5);
-        p.name = col_text(sg.st, c_name);
-        if (p.name.empty()) p.name = "Perk " + std::to_string(slot + 1);
-        p.key = sanitize_key(p.name);
-        p.description = col_text(sg.st, c_desc);
-        p.skill_point_cost = std::max(1, static_cast<int>(col_i64(sg.st, c_cost, 1)));
-        p.unlocked_by_default = default_unlocked_perks.contains(db_id);
-        p.display_name_id = col_text(sg.st, c_display);
-        p.large_icon = col_text(sg.st, c_icon);
-        p.description_modifier = col_f64(sg.st, c_value, 0.0);
-        p.modifier_unit = col_text(sg.st, c_unit);
-        p.modifier_digits = std::clamp(int(col_i64(sg.st, c_digits, 0)), 0, 6);
-        const std::string low = lower_ascii(p.name + " " + p.description);
-        if (low.find("fast travel") != std::string::npos) {
-          p.effect = Fh2PerkEffect::kFastTravelAnywhere, p.effect_value = 1.0;
-        } else if (low.find("upgrade") != std::string::npos || low.find("mechanic") != std::string::npos) {
-          p.effect = Fh2PerkEffect::kUpgradeDiscount, p.effect_value = col_f64(sg.st, c_value, 10.0);
-        } else if (low.find("autoshow") != std::string::npos || low.find("dealer") != std::string::npos) {
-          p.effect = Fh2PerkEffect::kAutoshowDiscount, p.effect_value = col_f64(sg.st, c_value, 10.0);
-        } else if (low.find("car meet") != std::string::npos || low.find("showdown") != std::string::npos) {
-          p.effect = Fh2PerkEffect::kCarMeetBonus, p.effect_value = 1.0;
-        } else if (low.find("multiplier") != std::string::npos || low.find("6x") != std::string::npos) {
-          p.effect = Fh2PerkEffect::kSkillMultiplierCap, p.effect_value = 1.0;
-        } else if (low.find("xp") != std::string::npos) {
-          p.effect = Fh2PerkEffect::kXpBonus, p.effect_value = col_f64(sg.st, c_value, 10.0) / 100.0;
-        } else if (low.find("credit") != std::string::npos || low.find("payout") != std::string::npos) {
-          p.effect = Fh2PerkEffect::kCreditsBonus, p.effect_value = col_f64(sg.st, c_value, 10.0) / 100.0;
-        }
-        cat.perks.push_back(std::move(p));
-        ++idx;
-      }
-      std::sort(cat.perks.begin(), cat.perks.end(),
-                [](const Fh2PerkDef& a, const Fh2PerkDef& b) { return a.id < b.id; });
-    }
-  }
+  const std::string perk_unlock_tbl = find_table("NewProfile_PerkUnlock");
+  if (const std::string tbl = find_table("Perks"); !tbl.empty())
+    race::load_perks_sqlite(db, tbl, perk_unlock_tbl, cat.perks);
+  if (const std::string tbl = find_table("Wristbands"); !tbl.empty())
+    race::load_wristbands_sqlite(db, tbl, cat.wristbands);
 
-  if (const std::string tbl = find_table("Wristbands"); !tbl.empty()) {
-    ColSelector sel(list_table_columns(db, "main", tbl));
-    const int c_id = sel.pick({"Id", "Tier", "WristbandId"}), c_name = sel.pick({"Name", "DisplayName", "Color"});
-    const int c_lvl = sel.pick({"MinLevel", "Level", "RequiredLevel"}), c_xp = sel.pick({"MinXp", "XpRequired"});
-    const int c_ch = sel.pick({"MinChampionships", "RequiredChampionships"}), c_cr = sel.pick({"Credits"});
-    StmtGuard sg;
-    if (const std::string sql = sel.build_select(tbl);
-        !sql.empty() && sqlite3_prepare_v2(db, sql.c_str(), -1, &sg.st, nullptr) == SQLITE_OK) {
-      for (int idx = 0; sqlite3_step(sg.st) == SQLITE_ROW; ++idx) {
-        Fh2WristbandDef w{static_cast<int>(col_i64(sg.st, c_id, idx)),       col_text(sg.st, c_name),
-                          static_cast<int>(col_i64(sg.st, c_lvl, idx * 10)), static_cast<int>(col_i64(sg.st, c_xp, 0)),
-                          static_cast<int>(col_i64(sg.st, c_ch, 0)),         col_i64(sg.st, c_cr, 0)};
-        if (w.name.empty()) w.name = "Wristband Tier " + std::to_string(w.tier);
-        cat.wristbands.push_back(std::move(w));
-      }
-    }
-  }
-
-  if (const std::string tbl = find_table("SponsorshipDeals"); !tbl.empty()) {
-    ColSelector sel(list_table_columns(db, "main", tbl));
-    const int c_id = sel.pick({"Id", "DealId", "SponsorshipDealId"});
-    const int c_name = sel.pick({"Name", "DisplayName", "SponsorName", "Title"});
-    const int c_obj = sel.pick({"ObjectiveType", "Objective", "Type"});
-    const int c_target = sel.pick({"TargetCount", "Target", "Goal"});
-    const int c_cr = sel.pick({"RewardCredits", "CashPrize", "Credits", "Payout"});
-    const int c_xp = sel.pick({"RewardXp", "XpPrize", "Xp"});
-    const std::string sql = sel.build_select(tbl);
-    StmtGuard sg;
-    if (!sql.empty() && sqlite3_prepare_v2(db, sql.c_str(), -1, &sg.st, nullptr) == SQLITE_OK) {
-      int64_t seq = 1;
-      while (sqlite3_step(sg.st) == SQLITE_ROW) {
-        Fh2SponsorshipDealDef s;
-        s.id = col_i64(sg.st, c_id, seq);
-        s.name = col_text(sg.st, c_name);
-        if (s.name.empty()) s.name = "Sponsor Deal " + std::to_string(s.id);
-        s.objective_type = lower_ascii(col_text(sg.st, c_obj));
-        if (s.objective_type.empty()) s.objective_type = "championships";
-        s.target_count = std::max(1, static_cast<int>(col_i64(sg.st, c_target, 3)));
-        s.reward_credits = col_i64(sg.st, c_cr, 25000);
-        s.reward_xp = static_cast<int>(col_i64(sg.st, c_xp, 4000));
-        cat.sponsorship_deals.push_back(std::move(s));
-        ++seq;
-      }
-    }
-  }
+  if (const std::string tbl = find_table("SponsorshipDeals"); !tbl.empty())
+    race::load_sponsorship_deals_sqlite(db, tbl, shift::data::restriction_rules_fh2(), cat.sponsorship_deals);
 
   if (const std::string tbl = find_table("BarnfindCars"); !tbl.empty()) {
     ColSelector sel(list_table_columns(db, "main", tbl));
@@ -1772,16 +1673,6 @@ void load_sqlite_tables(sqlite3* db, Fh2Catalog& cat, std::unordered_map<int, Fh
 
   load_showcase_reward_cars(db, tables, cat);
   (void)find_table("CarChallenges");
-}
-
-void populate_fallback_wristbands(std::vector<Fh2WristbandDef>& wristbands) {
-  if (!wristbands.empty()) return;
-  wristbands = {{0, "Yellow Wristband", 0, 0, 0, 0},        {1, "Green Wristband", 5, 0, 0, 10000},
-                {2, "Blue Wristband", 10, 0, 0, 25000},     {3, "Pink Wristband", 20, 0, 0, 50000},
-                {4, "Orange Wristband", 35, 0, 0, 75000},   {5, "Purple Wristband", 50, 0, 0, 100000},
-                {6, "Red Wristband", 75, 0, 0, 125000},     {7, "Turquoise Wristband", 100, 0, 0, 150000},
-                {8, "Bronze Wristband", 150, 0, 0, 175000}, {9, "Silver Wristband", 250, 0, 0, 200000},
-                {10, "Gold Wristband", 500, 0, 0, 250000}};
 }
 
 }  // namespace
@@ -2096,58 +1987,8 @@ void Fh2Catalog::populate_canonical_fallbacks() {
     }
   }
 
-  if (perks.size() < 25) {
-    using PE = Fh2PerkEffect;
-    struct PerkTpl {
-      const char *key, *name, *desc;
-      int cost;
-      PE effect;
-      double val;
-      bool starter;
-    };
-    static constexpr std::array<PerkTpl, 25> kGrid{{
-        {"road_warrior", "Road Warrior", "10% bonus XP in road trips.", 3, PE::kXpBonus, 0.10, false},
-        {"fast_travel_anywhere", "Fast Travel Anywhere", "Fast travel to any road on the map.", 5,
-         PE::kFastTravelAnywhere, 1.0, false},
-        {"skill_master", "Skill Master", "Increases max skill chain multiplier by +1x.", 5, PE::kSkillMultiplierCap,
-         1.0, false},
-        {"high_roller", "High Roller", "10% bonus credits from races.", 4, PE::kCreditsBonus, 0.10, false},
-        {"dealership_vip", "Dealership VIP", "10% discount on all Autoshow cars.", 4, PE::kAutoshowDiscount, 10.0,
-         false},
-        {"crowd_pleaser", "Crowd Pleaser", "5% bonus XP from events.", 2, PE::kXpBonus, 0.05, false},
-        {"skill_surge", "Skill Surge", "Builds skill chain multiplier faster.", 2, PE::kSkillChainSpeed, 0.25, false},
-        {"car_meet_regular", "Car Meet Regular", "Unlocks Car Meet Showdown bonuses.", 2, PE::kCarMeetBonus, 1.0,
-         false},
-        {"mechanic_friend", "Mechanic's Friend", "10% discount on performance upgrades.", 3, PE::kUpgradeDiscount, 10.0,
-         false},
-        {"podium_bonus", "Podium Bonus", "5% extra event credits.", 3, PE::kCreditsBonus, 0.05, false},
-        {"drift_legend", "Drift Legend", "Boosts drift skill XP.", 2, PE::kXpBonus, 0.05, false},
-        {"chain_starter", "Chain Starter", "Faster chain start.", 1, PE::kSkillChainSpeed, 0.15, false},
-        {"horizon_welcome", "Horizon Welcome", "Festival starter perk at center of grid.", 1, PE::kNone, 0.0, true},
-        {"h2h_hustler", "Head-to-Head Hustler", "5% extra credits from challenges.", 1, PE::kCreditsBonus, 0.05, false},
-        {"bargain_hunter", "Bargain Hunter", "5% additional Autoshow discount.", 3, PE::kAutoshowDiscount, 5.0, false},
-        {"clean_racer", "Clean Racer", "5% extra XP for clean racing.", 2, PE::kXpBonus, 0.05, false},
-        {"wrecking_ball", "Wrecking Ball", "Extra skill chain pace.", 2, PE::kSkillChainSpeed, 0.15, false},
-        {"tuner_discount", "Tuner Discount", "5% additional upgrade discount.", 2, PE::kUpgradeDiscount, 5.0, false},
-        {"showman", "Showman", "Extra XP from stunts.", 2, PE::kXpBonus, 0.05, false},
-        {"sponsor_favorite", "Sponsor Favorite", "5% extra credit payouts.", 3, PE::kCreditsBonus, 0.05, false},
-        {"endurance_driver", "Endurance Driver", "5% bonus XP.", 3, PE::kXpBonus, 0.05, false},
-        {"air_time", "Air Time", "Extra skill pace on jumps.", 3, PE::kSkillChainSpeed, 0.15, false},
-        {"multiplier_pro", "Multiplier Pro", "+1x extra skill multiplier cap.", 5, PE::kSkillMultiplierCap, 1.0, false},
-        {"collector_bonus", "Collector Bonus", "5% extra credits.", 4, PE::kCreditsBonus, 0.05, false},
-        {"festival_icon", "Festival Icon", "10% bonus XP across Horizon Europe.", 5, PE::kXpBonus, 0.10, false},
-    }};
-    for (int i = int(perks.size()); i < 25; ++i) {
-      const auto& t = kGrid[size_t(i)];
-      perks.push_back({i, i / 5, i % 5, t.key, t.name, t.desc, t.cost, t.starter, t.effect, t.val});
-    }
-  }
-  bool any_default = false;
-  for (const auto& p : perks)
-    if (p.unlocked_by_default) any_default = true;
-  if (!any_default && perks.size() > 12) perks[12].unlocked_by_default = true;
-
-  populate_fallback_wristbands(wristbands);
+  race::populate_default_perks_grid(perks);
+  race::populate_default_wristbands(wristbands);
   if (sponsorship_deals.empty()) {
     sponsorship_deals = {{1, "Riviera Touring Co.", "championships", 1, 25000, 4000},
                          {2, "Alpine Skill Syndicate", "skills", 5, 20000, 3500},
@@ -2278,6 +2119,9 @@ const Fh2BarnFindDef* Fh2Catalog::find_barn_find(int id) const {
 }
 const Fh2PerkDef* Fh2Catalog::find_perk(int id) const {
   return find_in(perks, [id](const auto& p) { return p.id == id; });
+}
+const Fh2SponsorshipDealDef* Fh2Catalog::find_sponsorship_deal(int64_t id) const {
+  return find_in(sponsorship_deals, [id](const auto& s) { return s.id == id; });
 }
 const Fh2ShowcaseSpec* Fh2Catalog::find_showcase_by_event_id(int event_id) const {
   return find_in(showcases, [event_id](const auto& s) { return s.event_id == event_id; });

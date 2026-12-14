@@ -229,7 +229,8 @@ class Fh2OpenWorldSession {
   std::pair<int64_t, int> complete_showcase(int event_id, bool won, int64_t reward_cr, int reward_xp);
   bool start_championship(int64_t id, const Fh2CarEligibilityInput& player_car = {}, std::string* error = nullptr);
   Fh2StagePayout complete_championship_stage(int player_place, const std::vector<int>& ai_places = {},
-                                             int difficulty_percent = 0, int64_t race_skill_points = 0);
+                                             int difficulty_percent = 0, int64_t race_skill_points = 0,
+                                             const shift::data::CarProperties* player_car_props = nullptr);
   bool advance_championship_stage();
   Fh2ChampionshipOutcome finalize_championship();
   bool start_head_to_head(uint32_t car_id = 0);

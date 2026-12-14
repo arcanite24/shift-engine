@@ -66,6 +66,7 @@ struct SeriesStageDef {
   std::string ticket_image_key{};
   bool point_to_point = false;
   bool distance_award = false;
+  int64_t sponsorship_deal_id = 0;
 };
 
 struct SeriesDef {
@@ -80,6 +81,82 @@ struct SeriesDef {
   int64_t destination_event_set_id = 0;
   int trophies_required = 0;
 };
+
+struct SponsorshipDealRecord {
+  int64_t id = 0;
+  std::string name;
+  std::string objective_type;  // legacy synthetic fallback objective type
+  int target_count = 1;
+  int64_t reward_credits = 20000;
+  int reward_xp = 3000;
+  int64_t bucket_id = 0;
+  std::string description_id;
+  std::string icon_path;
+  std::string image_path;
+  std::string restriction_hex;
+  shift::data::RestrictionSet restrictions;
+};
+
+enum class PerkEffect : uint8_t {
+  kNone = 0,
+  kFastTravelAnywhere,
+  kUpgradeDiscount,
+  kAutoshowDiscount,
+  kXpBonus,
+  kCreditsBonus,
+  kSkillMultiplierCap,
+  kCarMeetBonus,
+  kSkillChainSpeed,
+  kWristbandBonus,
+  kSponsorBonus,
+  kDifficultyBonus,
+  kGridBoost,
+  kSkillChainGrace,
+  kBountyBonus,
+  kChallengeBonus,
+  kExplorationBonus,
+  kMultiplayerModeBonus,
+};
+
+struct PerkRecord {
+  int id = 0;   // 0..24 (SlotId)
+  int row = 0;  // 0..4
+  int col = 0;  // 0..4
+  std::string key;
+  std::string name;
+  std::string description;
+  int skill_point_cost = 1;
+  bool unlocked_by_default = false;
+  PerkEffect effect = PerkEffect::kNone;
+  double effect_value = 0.0;
+  std::string display_name_id;
+  std::string large_icon;
+  std::string modifier_unit;
+  double description_modifier = 0.0;
+  int modifier_digits = 0;
+  int db_id = -1;
+  std::string perk_type;
+};
+
+struct WristbandRecord {
+  int tier = 0;
+  std::string name;
+  int min_level = 0;
+  int min_xp = 0;
+  int min_championships = 0;
+  int64_t bonus_credits = 0;
+};
+
+void classify_perk_record(PerkRecord& perk);
+void load_perks_sqlite(sqlite3* db, const std::string& perks_table, const std::string& default_unlock_table,
+                       std::vector<PerkRecord>& out);
+void populate_default_perks_grid(std::vector<PerkRecord>& perks);
+void load_wristbands_sqlite(sqlite3* db, const std::string& table_name, std::vector<WristbandRecord>& out);
+void populate_default_wristbands(std::vector<WristbandRecord>& wristbands);
+
+void load_sponsorship_deals_sqlite(sqlite3* db, const std::string& table_name,
+                                   const shift::data::RestrictionRuleTable& restriction_rules,
+                                   std::vector<SponsorshipDealRecord>& out);
 
 void load_multistage_series_sqlite(sqlite3* db, const std::string& events_table, const std::string& races_table,
                                    const std::map<int, std::pair<int, int>>& event_laps_routes,

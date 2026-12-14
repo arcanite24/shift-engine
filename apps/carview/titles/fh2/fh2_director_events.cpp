@@ -326,8 +326,10 @@ void Fh2SessionDirector::settle_championship_stage(GameSession& s) {
   const auto& stage_title = series.current_stage() ? series.current_stage()->name : def.name;
   PostRaceSummary sum{};
   sum.event_title = s.resolve_localized_text(stage_title, stage_title);
-  const auto payout =
-      fh2_session_->complete_championship_stage(place, ai_places, bonus, skill_chain_.race_skills_banked());
+  const auto* active_cc = s.catalog ? s.catalog->find_car_by_media(s.car_stats.media_name) : nullptr;
+  const auto active_elig = build_eligibility_for_car(active_cc);
+  const auto payout = fh2_session_->complete_championship_stage(place, ai_places, bonus,
+                                                                skill_chain_.race_skills_banked(), &active_elig.props);
   champ_stage_awarded_ = true;
   const bool more = fh2_session_->advance_championship_stage();
   champ_next_stage_ready_ = more && !def.trophies_required;

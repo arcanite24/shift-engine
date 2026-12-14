@@ -540,12 +540,21 @@ bool Fh2OpenWorldSession::destination_event_available(const Fh2EventTriggerDef& 
 }
 
 Fh2StagePayout Fh2OpenWorldSession::complete_championship_stage(int player_place, const std::vector<int>& ai_places,
-                                                                int difficulty_percent, int64_t race_skill_points) {
+                                                                int difficulty_percent, int64_t race_skill_points,
+                                                                const shift::data::CarProperties* player_car_props) {
   const auto* stage = championship_.current_stage();
   const bool distance_award = stage && stage->distance_award;
+  const int64_t stage_id = stage ? stage->id : 0;
+  const int64_t sponsor_id = stage ? stage->sponsorship_deal_id : 0;
   auto payout = championship_.complete_current_stage(player_place, ai_places, progression_.perks().credits_multiplier(),
                                                      progression_.perks().xp_multiplier(), vfs_, difficulty_percent);
   if (payout.credits > 0) progression_.add_credits(payout.credits, false);
+  if (sponsor_id > 0 && player_car_props) {
+    if (const auto* deal = catalog_.find_sponsorship_deal(sponsor_id)) {
+      payout.sponsor_credits = progression_.try_complete_event_sponsor(stage_id, *deal, *player_car_props);
+      payout.credits += payout.sponsor_credits;
+    }
+  }
   if (payout.xp > 0) {
     if (distance_award)
       payout.xp += std::min(INT32_MAX - payout.xp, catalog_.economy.event_skill_xp(race_skill_points));

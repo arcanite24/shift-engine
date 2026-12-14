@@ -47,6 +47,14 @@ class Fh2PerksTree {
   double credits_multiplier() const;
   double skill_chain_multiplier_bonus() const;
   bool car_meet_perk_active() const;
+  double wristband_bonus_multiplier() const;
+  double sponsor_bonus_multiplier() const;
+  double difficulty_bonus_multiplier() const;
+  int grid_position_boost() const;
+  double skill_chain_grace_sec() const;
+  double skill_chain_speed_multiplier() const;
+  double bounty_bonus_multiplier() const;
+  double challenge_bonus_multiplier() const;
 
  private:
   double effect_total(Fh2PerkEffect effect) const;
@@ -132,6 +140,13 @@ class Fh2ProgressionSystem {
   // Advances any active Sponsorship Deals matching `objective_type` and pays out newly completed deals.
   std::vector<Fh2SponsorCompletion> record_sponsor_action(std::string_view objective_type, int delta = 1);
 
+  // Retail per-event Sponsorship Deal settlement (DestinationEvents.SponsorshipDealID + SponsorDealComplete).
+  int64_t try_complete_event_sponsor(int64_t event_id, const Fh2SponsorshipDealDef& deal,
+                                     const shift::data::CarProperties& car_props);
+  bool is_event_sponsor_complete(int64_t event_id) const { return completed_sponsor_events_.contains(event_id); }
+  const std::set<int64_t>& completed_sponsor_events() const { return completed_sponsor_events_; }
+  void set_completed_sponsor_events(std::set<int64_t> ids) { completed_sponsor_events_ = std::move(ids); }
+
   void add_credits(int64_t raw_credits, bool apply_perk_mult = false);
   bool spend_credits(int64_t amount);
   bool unlock_perk(int perk_id);
@@ -181,6 +196,7 @@ class Fh2ProgressionSystem {
   std::vector<Fh2SponsorshipDealDef> sponsors_;
   std::map<int64_t, int> sponsor_progress_;
   std::set<int64_t> sponsor_claimed_;
+  std::set<int64_t> completed_sponsor_events_;
 };
 
 }  // namespace shift::games::fh2

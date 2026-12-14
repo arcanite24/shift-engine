@@ -55,6 +55,7 @@ struct Fh2StagePayout {
   int points_awarded = 0;
   int64_t credits = 0;
   int xp = 0;
+  int64_t sponsor_credits = 0;
 };
 
 struct Fh2ChampionshipOutcome {

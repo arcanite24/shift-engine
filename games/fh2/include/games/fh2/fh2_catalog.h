@@ -40,53 +40,10 @@ using Fh2CarBucketDef = race::CarBucketRecord;
 using Fh2RaceStageDef = race::SeriesStageDef;
 using Fh2ChampionshipDef = race::SeriesDef;
 
-enum class Fh2PerkEffect : uint8_t {
-  kNone = 0,
-  kFastTravelAnywhere,
-  kUpgradeDiscount,
-  kAutoshowDiscount,
-  kXpBonus,
-  kCreditsBonus,
-  kSkillMultiplierCap,
-  kCarMeetBonus,
-  kSkillChainSpeed,
-};
-
-struct Fh2PerkDef {
-  int id = 0;   // 0..24
-  int row = 0;  // 0..4
-  int col = 0;  // 0..4
-  std::string key;
-  std::string name;
-  std::string description;
-  int skill_point_cost = 1;
-  bool unlocked_by_default = false;
-  Fh2PerkEffect effect = Fh2PerkEffect::kNone;
-  double effect_value = 0.0;
-  std::string display_name_id;
-  std::string large_icon;
-  std::string modifier_unit;
-  double description_modifier = 0.0;
-  int modifier_digits = 0;
-};
-
-struct Fh2WristbandDef {
-  int tier = 0;  // 0..10 (Yellow..Gold)
-  std::string name;
-  int min_level = 0;
-  int min_xp = 0;
-  int min_championships = 0;
-  int64_t bonus_credits = 0;
-};
-
-struct Fh2SponsorshipDealDef {
-  int64_t id = 0;
-  std::string name;
-  std::string objective_type;  // e.g. "championships", "bucket_lists", "skills", "h2h", "boards"
-  int target_count = 1;
-  int64_t reward_credits = 20000;
-  int reward_xp = 3000;
-};
+using Fh2PerkEffect = race::PerkEffect;
+using Fh2PerkDef = race::PerkRecord;
+using Fh2WristbandDef = race::WristbandRecord;
+using Fh2SponsorshipDealDef = race::SponsorshipDealRecord;
 
 enum class Fh2BucketListObjective : uint8_t {
   kSpeed = 0,
@@ -170,6 +127,7 @@ struct Fh2EventTriggerDef {
   int64_t destination_event_set_id = 0;
   Fh2RoadTripEventType road_trip_event_type = Fh2RoadTripEventType::kUnknown;
   std::string_view map_activity_type{};
+  int64_t sponsorship_deal_id = 0;
 };
 
 struct Fh2ShowcaseTimingCheckpoint {
@@ -290,6 +248,7 @@ struct Fh2Catalog {
   const Fh2BucketListDef* find_bucket_list(int id) const;
   const Fh2BarnFindDef* find_barn_find(int id) const;
   const Fh2PerkDef* find_perk(int id) const;
+  const Fh2SponsorshipDealDef* find_sponsorship_deal(int64_t id) const;
   const Fh2ShowcaseSpec* find_showcase_by_event_id(int event_id) const;
 
   static void set_active_catalog(const Fh2Catalog* cat);
