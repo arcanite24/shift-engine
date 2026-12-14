@@ -1,10 +1,14 @@
 add_library(shift_ui STATIC
+  src/anark_bgf_parser.cpp
+  src/anark_bsg_parser.cpp
+  src/anark_fbf_parser.cpp
   src/anark_runtime.cpp
   src/aspect_layout.cpp
   src/backdrop_calibration.cpp
   src/loading_defs.cpp
   src/overlay_theme.cpp
   src/prompt_glyphs.cpp
+  src/respack_registry.cpp
   src/text_markup.cpp
 )
 add_library(shift_ui_anark ALIAS shift_ui)
