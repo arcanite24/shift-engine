@@ -47,7 +47,6 @@ bool AnarkSceneInstance::init(std::string scene_name, std::shared_ptr<const Anar
       const auto& el = asset_->bgf.elements[i];
       states_[i].active = el.initially_active;
       if (el.native_id != 0u) native_to_elem_[el.native_id] = static_cast<uint32_t>(i);
-      for (const auto& pv : el.properties) apply_property(static_cast<uint32_t>(i), pv);
     }
     for (size_t s = 0; s < asset_->bgf.slides.size(); ++s) {
       const uint32_t owner = asset_->bgf.slides[s].owner_elem_idx;
@@ -58,7 +57,8 @@ bool AnarkSceneInstance::init(std::string scene_name, std::shared_ptr<const Anar
     }
   }
 
-  // Seed rest transforms & text/material defaults from BSG + FBF when not overridden.
+  // Seed rest transforms & text defaults from BSG + FBF FIRST, then apply BGF element
+  // rest properties on top so BGF positions/pivots/scales/camera params override stale BSG data.
   if (asset_->has_bsg) {
     for (size_t i = 0; i < asset_->bsg.nodes.size(); ++i) {
       const auto& bn = asset_->bsg.nodes[i];
@@ -81,6 +81,12 @@ bool AnarkSceneInstance::init(std::string scene_name, std::shared_ptr<const Anar
       }
     }
   }
+
+  if (asset_->has_bgf) {
+    for (size_t i = 0; i < asset_->bgf.elements.size(); ++i) {
+      for (const auto& pv : asset_->bgf.elements[i].properties) apply_property(static_cast<uint32_t>(i), pv);
+    }
+  }
   return true;
 }
 
@@ -100,6 +106,24 @@ void AnarkSceneInstance::apply_property(uint32_t elem_idx, const PropertyValue& 
     case prop_hash::kEyeball:
       st.eyeball = pv.as_bool();
       break;
+    case prop_hash::kOrthographic:
+      st.cam_orthographic = (pv.type == ValueType::kFloat) ? (pv.as_float() != 0.0f) : pv.as_bool();
+      break;
+    case prop_hash::kFov: {
+      const float fv = pv.as_number();
+      if (fv > 1.0f && fv < 179.0f) st.cam_fov_deg = fv;
+      break;
+    }
+    case prop_hash::kClipNear: {
+      const float cn = pv.as_number();
+      if (cn > 0.0f) st.cam_clip_near = cn;
+      break;
+    }
+    case prop_hash::kClipFar: {
+      const float cf = pv.as_number();
+      if (cf > 0.0f) st.cam_clip_far = cf;
+      break;
+    }
     case prop_hash::kTextString:
       st.text_string = pv.str_value;
       break;
@@ -191,6 +215,18 @@ void AnarkSceneInstance::apply_numeric_attr(uint32_t elem_idx, uint32_t attr_has
     case prop_hash::kUvRot:
       st.uv_rot = value;
       break;
+    case prop_hash::kFov:
+      if (value > 1.0f && value < 179.0f) st.cam_fov_deg = value;
+      break;
+    case prop_hash::kClipNear:
+      if (value > 0.0f) st.cam_clip_near = value;
+      break;
+    case prop_hash::kClipFar:
+      if (value > 0.0f) st.cam_clip_far = value;
+      break;
+    case prop_hash::kOrthographic:
+      st.cam_orthographic = (value != 0.0f);
+      break;
     default:
       break;
   }
@@ -228,6 +264,14 @@ float AnarkSceneInstance::read_numeric_attr(uint32_t elem_idx, uint32_t attr_has
       return st.diffuse[2] * 255.0f;
     case prop_hash::kDiffuseA:
       return st.diffuse[3] * 255.0f;
+    case prop_hash::kFov:
+      return st.cam_fov_deg;
+    case prop_hash::kClipNear:
+      return st.cam_clip_near;
+    case prop_hash::kClipFar:
+      return st.cam_clip_far;
+    case prop_hash::kOrthographic:
+      return st.cam_orthographic ? 1.0f : 0.0f;
     default:
       return 0.0f;
   }

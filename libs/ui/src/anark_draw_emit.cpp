@@ -6,6 +6,8 @@
 namespace shift::ui::v4 {
 namespace {
 
+constexpr float kDegToRad = 3.14159265358979323846f / 180.0f;
+
 using Mat4 = std::array<float, 16>;
 
 Mat4 mat4_identity() {
@@ -86,6 +88,23 @@ Mat4 node_local_matrix(const ElementRuntimeState& st) {
   return mat4_mul(t, mat4_mul(tp, mat4_mul(r, mat4_mul(s, tnp))));
 }
 
+std::array<float, 3> world_to_camera_view(const std::array<float, 3>& world_pos, const AnarkCameraState& cam) {
+  const float dx = world_pos[0] - cam.pos[0];
+  const float dy = world_pos[1] - cam.pos[1];
+  const float dz = world_pos[2] - cam.pos[2];
+  if (std::fabs(cam.rot[0]) < 1e-5f && std::fabs(cam.rot[1]) < 1e-5f && std::fabs(cam.rot[2]) < 1e-5f) {
+    return {dx, dy, dz};
+  }
+  const Mat4 inv_rot = mat4_rot_xyz(-cam.rot[0], -cam.rot[1], -cam.rot[2]);
+  const auto v = mat4_mul_vec(inv_rot, dx, dy, dz, 0.0f);
+  return {v[0], v[1], v[2]};
+}
+
+float camera_focal_y(const AnarkCameraState& cam) {
+  const float fov_rad = std::clamp(cam.fov_deg, 10.0f, 160.0f) * kDegToRad;
+  return (0.5f * AspectLayout::kDesignHeight) / std::tan(0.5f * fov_rad);
+}
+
 PromptGlyphFamily to_markup_family_emit(PromptFamily f) {
   switch (f) {
     case PromptFamily::kPlayStation:
@@ -132,14 +151,12 @@ void bind_submesh_material(const AnarkSceneV4& asset, const std::unordered_map<u
 void emit_model_node(const AnarkSceneV4& asset, const std::unordered_map<uint32_t, std::vector<int>>& model_mats,
                      const std::unordered_map<uint32_t, std::vector<int>>& mat_texs, const BsgNode& bn,
                      const FbfObject& obj, const ElementRuntimeState& st, const Mat4& world_mat, float world_alpha,
-                     const AspectLayout& aspect, Ui4DrawList& out) {
+                     const AnarkCameraState& cam, const AspectLayout& aspect, Ui4DrawList& out) {
   if (obj.model.geometry_index >= asset.fbf.geometries.size()) return;
   const auto& geom = asset.fbf.geometries[obj.model.geometry_index];
   const float alpha = world_alpha * obj.model.base_opacity;
   if (alpha <= 1e-4f || geom.vertices.empty()) return;
 
-  const float half_w = 0.5f * std::max(1.0f, aspect.viewport_w);
-  const float half_h = 0.5f * std::max(1.0f, aspect.viewport_h);
   const float sx_abs = std::fabs(world_mat[0]);
   const float sy_abs = std::fabs(world_mat[5]);
   const bool full_bleed = (geom.is_unit_quad && sx_abs >= 1254.0f && sy_abs >= 705.0f &&
@@ -166,10 +183,7 @@ void emit_model_node(const AnarkSceneV4& asset, const std::unordered_map<uint32_
       if (full_bleed) {
         out_v.clip_pos = {(v.pos[0] >= 0.0f ? 1.0f : -1.0f), (v.pos[1] >= 0.0f ? -1.0f : 1.0f), 0.0f, 1.0f};
       } else {
-        const auto sp = aspect.map_scene_point(wp[0], wp[1]);
-        const float persp_w = std::max(0.1f, 1.0f - wp[2] * 0.0008f);
-        out_v.clip_pos = {(sp[0] / half_w) - 1.0f, (sp[1] / half_h) - 1.0f, std::clamp(wp[2] * 0.0001f, 0.0f, 1.0f),
-                          persp_w};
+        out_v.clip_pos = project_point_clip({wp[0], wp[1], wp[2]}, cam, aspect);
       }
       out_v.uv0 = v.uv;
       out_v.uv1 = v.uv;
@@ -191,15 +205,21 @@ void emit_model_node(const AnarkSceneV4& asset, const std::unordered_map<uint32_
 }
 
 void emit_text_node(const BsgNode& bn, const FbfObject& obj, const ElementRuntimeState& st, const Mat4& world_mat,
-                    float world_alpha, const AspectLayout& aspect, const Ui4ViewModel* vm,
+                    float world_alpha, const AnarkCameraState& cam, const AspectLayout& aspect, const Ui4ViewModel* vm,
                     const PromptGlyphMapper* glyphs, Ui4DrawList& out) {
   Ui4DrawCmd cmd{};
   cmd.kind = DrawCmdKind::kText;
   cmd.layer_index = (bn.layer_index < 8u) ? bn.layer_index : 0u;
   cmd.sort_depth = world_mat[11];
-  const auto center = aspect.map_scene_point(world_mat[3], world_mat[7]);
-  const float bw = obj.text.box_width * AspectLayout::kDesignWidth * aspect.uniform_scale;
-  const float bh = obj.text.box_height * AspectLayout::kDesignHeight * aspect.uniform_scale;
+  float persp_scale = 1.0f;
+  const auto center = project_point_px({world_mat[3], world_mat[7], world_mat[11]}, cam, aspect, &persp_scale);
+  const float sx = std::hypot(world_mat[0], world_mat[4]);
+  const float sy = std::hypot(world_mat[1], world_mat[5]);
+  const float node_scale_x = (sx > 1e-4f) ? sx : 1.0f;
+  const float node_scale_y = (sy > 1e-4f) ? sy : 1.0f;
+  const float bw = obj.text.box_width * AspectLayout::kDesignWidth * aspect.uniform_scale * persp_scale * node_scale_x;
+  const float bh =
+      obj.text.box_height * AspectLayout::kDesignHeight * aspect.uniform_scale * persp_scale * node_scale_y;
   cmd.rect_px = {center[0] - 0.5f * bw, center[1] - 0.5f * bh, center[0] + 0.5f * bw, center[1] + 0.5f * bh};
   const std::string raw = !st.text_string.empty() ? st.text_string : obj.text.default_text;
   const PromptFamily pf = vm ? vm->prompt_family() : PromptFamily::kXbox360;
@@ -213,7 +233,8 @@ void emit_text_node(const BsgNode& bn, const FbfObject& obj, const ElementRuntim
   }
   cmd.text = cmd.rich_text.plain_text;
   cmd.font_name = obj.text.font_name;
-  cmd.font_size_px = static_cast<float>(std::max<uint32_t>(8u, obj.text.font_size)) * aspect.uniform_scale;
+  cmd.font_size_px = static_cast<float>(std::max<uint32_t>(8u, obj.text.font_size)) * aspect.uniform_scale *
+                     persp_scale * node_scale_y;
   cmd.horz_align = obj.text.horz_align;
   cmd.vert_align = obj.text.vert_align;
   cmd.word_wrap = obj.text.word_wrap;
@@ -223,9 +244,179 @@ void emit_text_node(const BsgNode& bn, const FbfObject& obj, const ElementRuntim
 
 }  // namespace
 
+std::array<float, 4> project_point_clip(const std::array<float, 3>& world_pos, const AnarkCameraState& cam,
+                                        const AspectLayout& aspect) {
+  const float half_w = 0.5f * std::max(1.0f, aspect.viewport_w);
+  const float half_h = 0.5f * std::max(1.0f, aspect.viewport_h);
+  const auto vp = world_to_camera_view(world_pos, cam);
+  const float depth_span = std::max(1.0f, cam.clip_far - cam.clip_near);
+  if (cam.orthographic) {
+    const auto sp = aspect.map_scene_point(vp[0], vp[1]);
+    const float ndc_z = std::clamp((vp[2] - cam.clip_near) / depth_span, 0.0f, 1.0f);
+    return {(sp[0] / half_w) - 1.0f, (sp[1] / half_h) - 1.0f, ndc_z, 1.0f};
+  }
+  const float focal_y = camera_focal_y(cam);
+  const float depth = std::max(cam.clip_near, vp[2]);
+  const float clip_w = std::max(1e-3f, depth / focal_y);
+  const auto center_px = aspect.map_scene_point(0.0f, 0.0f);
+  const float ndc_cx = (center_px[0] / half_w) - 1.0f;
+  const float ndc_cy = (center_px[1] / half_h) - 1.0f;
+  const float clip_x = (vp[0] * aspect.uniform_scale / half_w) + ndc_cx * clip_w;
+  const float clip_y = (-vp[1] * aspect.uniform_scale / half_h) + ndc_cy * clip_w;
+  const float clip_z = std::clamp((depth - cam.clip_near) / depth_span, 0.0f, 1.0f) * clip_w;
+  return {clip_x, clip_y, clip_z, clip_w};
+}
+
+std::array<float, 2> project_point_px(const std::array<float, 3>& world_pos, const AnarkCameraState& cam,
+                                      const AspectLayout& aspect, float* out_persp_scale) {
+  const auto vp = world_to_camera_view(world_pos, cam);
+  float persp = 1.0f;
+  if (!cam.orthographic) {
+    const float focal_y = camera_focal_y(cam);
+    const float depth = std::max(cam.clip_near, vp[2]);
+    persp = focal_y / depth;
+  }
+  if (out_persp_scale) *out_persp_scale = persp;
+  return aspect.map_scene_point(vp[0] * persp, vp[1] * persp);
+}
+
+AnarkCameraState AnarkSceneInstance::active_camera() const {
+  AnarkCameraState cam{};
+  if (!asset_ || !asset_->has_fbf) return cam;
+
+  if (asset_->has_bsg) {
+    const size_t n_nodes = asset_->bsg.nodes.size();
+    std::vector<Mat4> world_mats(n_nodes, mat4_identity());
+    for (size_t i = 0; i < n_nodes; ++i) {
+      const auto& bn = asset_->bsg.nodes[i];
+      ElementRuntimeState st{};
+      st.pos = bn.pos;
+      st.rot = bn.rot;
+      st.scale = bn.scale;
+      st.pivot = bn.pivot;
+      if (asset_->has_bgf) {
+        if (const auto it = native_to_elem_.find(bn.object_id); it != native_to_elem_.end()) {
+          st = states_[it->second];
+        }
+      }
+      const Mat4 local = node_local_matrix(st);
+      world_mats[i] = (bn.parent_index >= 0 && static_cast<size_t>(bn.parent_index) < i)
+                          ? mat4_mul(world_mats[static_cast<size_t>(bn.parent_index)], local)
+                          : local;
+      const auto oit = fbf_obj_index_.find(bn.object_id);
+      if (oit == fbf_obj_index_.end()) continue;
+      const auto& obj = asset_->fbf.objects[static_cast<size_t>(oit->second)];
+      if (obj.kind != 2u) continue;
+      cam.orthographic = st.cam_orthographic;
+      cam.fov_deg = st.cam_fov_deg;
+      cam.clip_near = st.cam_clip_near;
+      cam.clip_far = st.cam_clip_far;
+      cam.pos = {world_mats[i][3], world_mats[i][7], world_mats[i][11]};
+      if (std::fabs(cam.pos[2]) < 1e-3f && std::fabs(obj.camera_matrix[14]) > 1e-3f) {
+        cam.pos[2] = -std::fabs(obj.camera_matrix[14]);
+      }
+      cam.rot = st.rot;
+      cam.valid = true;
+      return cam;
+    }
+  }
+
+  for (const auto& obj : asset_->fbf.objects) {
+    if (obj.kind != 2u) continue;
+    if (asset_->has_bgf) {
+      if (const auto it = native_to_elem_.find(obj.object_id); it != native_to_elem_.end()) {
+        const auto& st = states_[it->second];
+        cam.orthographic = st.cam_orthographic;
+        cam.fov_deg = st.cam_fov_deg;
+        cam.clip_near = st.cam_clip_near;
+        cam.clip_far = st.cam_clip_far;
+        cam.pos = st.pos;
+        cam.rot = st.rot;
+      }
+    }
+    if (std::fabs(cam.pos[2]) < 1e-3f) {
+      const float cz = std::fabs(obj.camera_matrix[14]) > 1e-3f ? std::fabs(obj.camera_matrix[14]) : 600.0f;
+      cam.pos[2] = -cz;
+    }
+    cam.valid = true;
+    return cam;
+  }
+  return cam;
+}
+
+int AnarkSceneInstance::find_element_by_name(std::string_view name, int parent_elem) const {
+  if (!asset_ || name.empty()) return -1;
+  const uint32_t h31 = hash31(name);
+  for (size_t i = 0; i < states_.size(); ++i) {
+    if (parent_elem >= 0 && asset_->has_bgf) {
+      int32_t p = asset_->bgf.elements[i].parent_index;
+      bool under = false;
+      while (p >= 0 && static_cast<size_t>(p) < states_.size()) {
+        if (p == parent_elem) {
+          under = true;
+          break;
+        }
+        p = asset_->bgf.elements[static_cast<size_t>(p)].parent_index;
+      }
+      if (!under) continue;
+    }
+    if (asset_->has_bgf) {
+      const auto& el = asset_->bgf.elements[i];
+      if (el.name_hash == h31) return static_cast<int>(i);
+      if (el.native_id != 0u) {
+        if (const auto oit = fbf_obj_index_.find(el.native_id); oit != fbf_obj_index_.end()) {
+          if (asset_->fbf.objects[static_cast<size_t>(oit->second)].name == name) return static_cast<int>(i);
+        }
+      }
+    } else if (asset_->has_bsg && i < asset_->bsg.nodes.size()) {
+      const auto oit = fbf_obj_index_.find(asset_->bsg.nodes[i].object_id);
+      if (oit != fbf_obj_index_.end() && asset_->fbf.objects[static_cast<size_t>(oit->second)].name == name) {
+        return static_cast<int>(i);
+      }
+    }
+  }
+  return -1;
+}
+
+std::array<float, 4> AnarkSceneInstance::element_screen_rect(uint32_t elem_idx, const AspectLayout& aspect) const {
+  if (!asset_ || !asset_->has_bsg || elem_idx >= states_.size()) return {0.0f, 0.0f, 0.0f, 0.0f};
+  const AnarkCameraState cam = active_camera();
+  const size_t n_nodes = asset_->bsg.nodes.size();
+  std::vector<Mat4> world_mats(n_nodes, mat4_identity());
+  for (size_t i = 0; i < n_nodes; ++i) {
+    const auto& bn = asset_->bsg.nodes[i];
+    ElementRuntimeState st{};
+    st.pos = bn.pos;
+    st.rot = bn.rot;
+    st.scale = bn.scale;
+    st.pivot = bn.pivot;
+    uint32_t mapped_elem = static_cast<uint32_t>(i);
+    if (asset_->has_bgf) {
+      if (const auto it = native_to_elem_.find(bn.object_id); it != native_to_elem_.end()) {
+        mapped_elem = it->second;
+        st = states_[mapped_elem];
+      } else {
+        mapped_elem = UINT32_MAX;
+      }
+    }
+    const Mat4 local = node_local_matrix(st);
+    world_mats[i] = (bn.parent_index >= 0 && static_cast<size_t>(bn.parent_index) < i)
+                        ? mat4_mul(world_mats[static_cast<size_t>(bn.parent_index)], local)
+                        : local;
+    if (mapped_elem != elem_idx) continue;
+    const auto p0 = mat4_mul_vec(world_mats[i], bn.bbox_min[0], bn.bbox_min[1], bn.bbox_min[2], 1.0f);
+    const auto p1 = mat4_mul_vec(world_mats[i], bn.bbox_max[0], bn.bbox_max[1], bn.bbox_max[2], 1.0f);
+    const auto s0 = project_point_px({p0[0], p0[1], p0[2]}, cam, aspect);
+    const auto s1 = project_point_px({p1[0], p1[1], p1[2]}, cam, aspect);
+    return {std::min(s0[0], s1[0]), std::min(s0[1], s1[1]), std::max(s0[0], s1[0]), std::max(s0[1], s1[1])};
+  }
+  return {0.0f, 0.0f, 0.0f, 0.0f};
+}
+
 void AnarkSceneInstance::emit_draw_list(const AspectLayout& aspect, const Ui4ViewModel* vm,
                                         const PromptGlyphMapper* glyphs, Ui4DrawList& out) const {
   if (!asset_ || !asset_->has_fbf || !asset_->has_bsg) return;
+  const AnarkCameraState cam = active_camera();
   const size_t n_nodes = asset_->bsg.nodes.size();
   std::vector<Mat4> world_mats(n_nodes, mat4_identity());
   std::vector<float> world_alpha(n_nodes, 1.0f);
@@ -262,10 +453,10 @@ void AnarkSceneInstance::emit_draw_list(const AspectLayout& aspect, const Ui4Vie
     if (oit == fbf_obj_index_.end()) continue;
     const auto& obj = asset_->fbf.objects[static_cast<size_t>(oit->second)];
     if (obj.kind == 4u) {
-      emit_model_node(*asset_, model_materials_, material_textures_, bn, obj, st, world_mats[i], world_alpha[i], aspect,
-                      out);
+      emit_model_node(*asset_, model_materials_, material_textures_, bn, obj, st, world_mats[i], world_alpha[i], cam,
+                      aspect, out);
     } else if (obj.kind == 1u) {
-      emit_text_node(bn, obj, st, world_mats[i], world_alpha[i], aspect, vm, glyphs, out);
+      emit_text_node(bn, obj, st, world_mats[i], world_alpha[i], cam, aspect, vm, glyphs, out);
     }
   }
 }

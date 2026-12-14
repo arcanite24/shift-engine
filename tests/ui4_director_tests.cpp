@@ -337,6 +337,141 @@ void test_contract_classifications_and_notifications() {
   CHECK(eng.active_notification()->title == "LEVEL UP");
 }
 
+std::shared_ptr<v4::AnarkSceneV4> build_perspective_test_asset() {
+  auto asset = std::make_shared<v4::AnarkSceneV4>();
+  asset->has_fbf = true;
+  asset->has_bsg = true;
+  asset->has_bgf = true;
+
+  v4::FbfObject cam_obj{};
+  cam_obj.kind = 2u;
+  cam_obj.object_id = 6u;
+  cam_obj.name = "Camera";
+  cam_obj.camera_matrix = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 600.0f, 1};
+  asset->fbf.objects.push_back(cam_obj);
+
+  v4::FbfObject quad_obj{};
+  quad_obj.kind = 4u;
+  quad_obj.object_id = 10u;
+  quad_obj.name = "FocusCard";
+  quad_obj.model.geometry_index = 0u;
+  quad_obj.model.base_opacity = 1.0f;
+  asset->fbf.objects.push_back(quad_obj);
+
+  v4::Geometry geom{};
+  geom.vertex_count = 4u;
+  geom.aabb_min = {-50.0f, -50.0f, 0.0f};
+  geom.aabb_max = {50.0f, 50.0f, 0.0f};
+  geom.vertices = {
+      {{-50.0f, -50.0f, 0.0f}, {0.0f, 0.0f, 1.0f}, {0.0f, 1.0f}},
+      {{50.0f, -50.0f, 0.0f}, {0.0f, 0.0f, 1.0f}, {1.0f, 1.0f}},
+      {{50.0f, 50.0f, 0.0f}, {0.0f, 0.0f, 1.0f}, {1.0f, 0.0f}},
+      {{-50.0f, 50.0f, 0.0f}, {0.0f, 0.0f, 1.0f}, {0.0f, 0.0f}},
+  };
+  geom.submeshes.push_back({6u, 0u, {0, 1, 2, 0, 2, 3}});
+  asset->fbf.geometries.push_back(geom);
+
+  v4::BsgNode cam_node{};
+  cam_node.parent_index = -1;
+  cam_node.object_id = 6u;
+  cam_node.pos = {0.0f, 0.0f, -600.0f};
+  asset->bsg.nodes.push_back(cam_node);
+
+  // Stale BSG position [50, -50, 0] must be overridden by BGF rest position [200, 100, -150].
+  v4::BsgNode card_node{};
+  card_node.parent_index = -1;
+  card_node.object_id = 10u;
+  card_node.pos = {50.0f, -50.0f, 0.0f};
+  card_node.bbox_min = {-50.0f, -50.0f, 0.0f};
+  card_node.bbox_max = {50.0f, 50.0f, 0.0f};
+  card_node.active_drawable = true;
+  asset->bsg.nodes.push_back(card_node);
+
+  auto make_float_prop = [](uint32_t hash, float v) {
+    v4::PropertyValue pv{};
+    pv.attr_hash = hash;
+    pv.type = v4::ValueType::kFloat;
+    std::memcpy(&pv.raw_u32, &v, sizeof(v));
+    return pv;
+  };
+  auto make_bool_prop = [](uint32_t hash, bool b) {
+    v4::PropertyValue pv{};
+    pv.attr_hash = hash;
+    pv.type = v4::ValueType::kBool;
+    pv.raw_u32 = b ? 1u : 0u;
+    return pv;
+  };
+
+  v4::BgfElement cam_el{};
+  cam_el.native_id = 6u;
+  cam_el.kind = 2u;
+  cam_el.initially_active = true;
+  cam_el.properties.push_back(make_bool_prop(v4::prop_hash::kOrthographic, false));
+  cam_el.properties.push_back(make_float_prop(v4::prop_hash::kFov, 62.0f));
+  cam_el.properties.push_back(make_float_prop(v4::prop_hash::kClipNear, 10.0f));
+  cam_el.properties.push_back(make_float_prop(v4::prop_hash::kClipFar, 100000.0f));
+  asset->bgf.elements.push_back(cam_el);
+
+  v4::BgfElement card_el{};
+  card_el.native_id = 10u;
+  card_el.kind = 1u;
+  card_el.initially_active = true;
+  card_el.properties.push_back(make_float_prop(v4::prop_hash::kPosX, 200.0f));
+  card_el.properties.push_back(make_float_prop(v4::prop_hash::kPosY, 100.0f));
+  card_el.properties.push_back(make_float_prop(v4::prop_hash::kPosZ, -150.0f));
+  asset->bgf.elements.push_back(card_el);
+  return asset;
+}
+
+void test_camera_perspective_and_bgf_rest_overrides() {
+  auto asset = build_perspective_test_asset();
+
+  v4::AnarkSceneInstance inst;
+  CHECK(inst.init("PerspTest", asset));
+
+  // Verify BGF rest transform overrides stale BSG transform.
+  const int card_idx = inst.find_element_by_name("FocusCard");
+  CHECK(card_idx == 1);
+  CHECK(std::fabs(inst.element(1u)->pos[0] - 200.0f) < 1e-3f);
+  CHECK(std::fabs(inst.element(1u)->pos[1] - 100.0f) < 1e-3f);
+  CHECK(std::fabs(inst.element(1u)->pos[2] + 150.0f) < 1e-3f);
+
+  const v4::AnarkCameraState cam = inst.active_camera();
+  CHECK(cam.valid && !cam.orthographic);
+  CHECK(std::fabs(cam.fov_deg - 62.0f) < 1e-3f);
+  CHECK(std::fabs(cam.pos[2] + 600.0f) < 1e-3f);
+
+  const shift::ui::AspectLayout aspect_720 = shift::ui::AspectLayout::compute(1280.0f, 720.0f);
+  float persp_z0 = 0.0f;
+  (void)v4::project_point_px({0.0f, 0.0f, 0.0f}, cam, aspect_720, &persp_z0);
+  CHECK(std::fabs(persp_z0 - 1.0f) < 0.01f);
+
+  // At z = -150 (closer to camera at -600 -> depth = 450), perspective scale ~ 599.14 / 450 ~ 1.331x.
+  const auto rect_persp = inst.element_screen_rect(1u, aspect_720);
+  const float persp_w = rect_persp[2] - rect_persp[0];
+  CHECK(persp_w > 130.0f && persp_w < 136.0f);
+
+  // Emit draw list and verify homogeneous clip_w = depth / focal_y produces matching NDC width.
+  v4::Ui4DrawList dl;
+  inst.emit_draw_list(aspect_720, nullptr, nullptr, dl);
+  CHECK(dl.commands.size() == 1u && dl.vertices.size() == 4u);
+  const float ndc_x0 = dl.vertices[0].clip_pos[0] / dl.vertices[0].clip_pos[3];
+  const float ndc_x1 = dl.vertices[1].clip_pos[0] / dl.vertices[1].clip_pos[3];
+  const float px_w = (ndc_x1 - ndc_x0) * 640.0f;
+  CHECK(std::fabs(px_w - persp_w) < 0.5f);
+
+  // Switching camera to orthographic keeps width invariant of z (-150 -> still exactly 100 px).
+  inst.mutable_element(0u)->cam_orthographic = true;
+  const auto rect_ortho = inst.element_screen_rect(1u, aspect_720);
+  CHECK(std::fabs((rect_ortho[2] - rect_ortho[0]) - 100.0f) < 0.5f);
+
+  // Ultrawide 2560x1080 centering: origin maps to viewport center (1280, 540).
+  const shift::ui::AspectLayout aspect_uw = shift::ui::AspectLayout::compute(2560.0f, 1080.0f);
+  const auto c_clip = v4::project_point_clip({0.0f, 0.0f, 0.0f}, cam, aspect_uw);
+  CHECK(std::fabs(c_clip[0] / c_clip[3]) < 1e-4f);
+  CHECK(std::fabs(c_clip[1] / c_clip[3]) < 1e-4f);
+}
+
 }  // namespace
 
 int main() {
@@ -344,6 +479,7 @@ int main() {
   test_child_auto_enter_and_time_windows();
   test_director_stack_contracts_aspect_and_audio();
   test_contract_classifications_and_notifications();
+  test_camera_perspective_and_bgf_rest_overrides();
   if (g_failures != 0) {
     std::fprintf(stderr, "ui4_director_tests: %d failure(s)\n", g_failures);
     return 1;

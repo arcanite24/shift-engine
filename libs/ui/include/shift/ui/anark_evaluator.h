@@ -163,6 +163,28 @@ struct SlideClock {
   bool advance(float dt_ms);
 };
 
+// ---------------- Camera Projection (Anark 4.0.7 kCamera) ----------------
+
+struct AnarkCameraState {
+  bool orthographic = true;
+  float fov_deg = 60.0f;
+  float clip_near = 10.0f;
+  float clip_far = 100000.0f;
+  std::array<float, 3> pos{0.0f, 0.0f, -600.0f};
+  std::array<float, 3> rot{0.0f, 0.0f, 0.0f};
+  bool valid = false;
+};
+
+// Projects a 3D scene-space point through an Anark kCamera + AspectLayout into
+// Vulkan homogeneous clip coordinates (x, y, z, w) preserving perspective-correct UV/color interpolation.
+std::array<float, 4> project_point_clip(const std::array<float, 3>& world_pos, const AnarkCameraState& cam,
+                                        const AspectLayout& aspect);
+
+// Projects a 3D scene-space point into viewport pixels and optionally outputs the
+// local perspective scale factor (`1.0` when orthographic or on the z = 0 plane at fov ~ 62 deg).
+std::array<float, 2> project_point_px(const std::array<float, 3>& world_pos, const AnarkCameraState& cam,
+                                      const AspectLayout& aspect, float* out_persp_scale = nullptr);
+
 // ---------------- Unified Live Scene Instance ----------------
 
 struct ElementRuntimeState {
@@ -177,6 +199,12 @@ struct ElementRuntimeState {
   int32_t start_time_ms = 0;
   int32_t end_time_ms = -1;  // <0 = unbounded
   int32_t time_offset_ms = 0;
+
+  // Camera properties (populated for kCamera elements from BGF/FBF).
+  bool cam_orthographic = true;
+  float cam_fov_deg = 60.0f;
+  float cam_clip_near = 10.0f;
+  float cam_clip_far = 100000.0f;
 
   std::array<float, 4> diffuse{1.0f, 1.0f, 1.0f, 1.0f};
   std::array<float, 4> text_color{1.0f, 1.0f, 1.0f, 1.0f};
@@ -238,10 +266,13 @@ class AnarkSceneInstance {
   // Fires an Anark event (e.g. "onSelect", "onBack", "onSlideEnter") on an element.
   void fire_event(uint32_t owner_elem_idx, uint32_t evt_hash);
 
-  // Queries slide & runtime state.
+  // Queries slide, camera, and element runtime state.
   std::string current_slide_name(uint32_t owner_elem_idx) const;
   bool is_slide_finished(uint32_t owner_elem_idx) const;
   float read_float_attr(std::string_view attr_name, float fallback = 0.0f) const;
+  AnarkCameraState active_camera() const;
+  int find_element_by_name(std::string_view name, int parent_elem = -1) const;
+  std::array<float, 4> element_screen_rect(uint32_t elem_idx, const AspectLayout& aspect) const;
   ElementRuntimeState* mutable_element(uint32_t elem_idx);
   const ElementRuntimeState* element(uint32_t elem_idx) const;
   size_t element_count() const { return states_.size(); }
