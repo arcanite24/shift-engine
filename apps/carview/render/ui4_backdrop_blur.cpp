@@ -357,10 +357,10 @@ bool Ui4BackdropBlur::record(VkCommandBuffer cmd, VkImage final_image, VkImageVi
                  VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1u, &blit, VK_FILTER_LINEAR);
 
   // 2. Three ping-pong Kawase blur passes (1/2 -> 1/4 -> 1/2 -> 1/4) for smooth bokeh glass blur.
-  const float r_scale = std::clamp(req.radius_px / 14.0f, 0.35f, 2.5f);
-  record_blur_step(cmd, half_a_, quarter_, 1.25f * r_scale);
-  record_blur_step(cmd, quarter_, half_b_, 1.85f * r_scale);
-  record_blur_step(cmd, half_b_, quarter_, 1.45f * r_scale);
+  const float r_scale = std::clamp(req.radius_px / 8.0f, 1.0f, 3.5f);
+  record_blur_step(cmd, half_a_, quarter_, 1.50f * r_scale);
+  record_blur_step(cmd, quarter_, half_b_, 2.35f * r_scale);
+  record_blur_step(cmd, half_b_, quarter_, 1.95f * r_scale);
 
   // 3. Final frosted-glass alpha-blended composite back onto final_image.
   image_barrier(cmd, quarter_.image, VK_IMAGE_ASPECT_COLOR_BIT, quarter_.layout,

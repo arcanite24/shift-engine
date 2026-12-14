@@ -63,6 +63,12 @@ void Ui4VkRenderer::clear_pending_backdrop_blur(const Renderer* r) {
   }
 }
 
+bool ui4_pending(const Renderer* r) {
+  std::lock_guard<std::mutex> lk(g_ui4_bridge_mutex);
+  const auto it = g_ui4_bridges.find(r);
+  return it != g_ui4_bridges.end() && (it->second.has_pending || it->second.pending_blur.active);
+}
+
 void ui4_vk_shutdown_for(const Renderer* r, VkDevice dev, VkDescriptorPool pool, VkSampler sampler) {
   {
     std::lock_guard<std::mutex> lk(g_ui4_bridge_mutex);
@@ -537,7 +543,9 @@ void Renderer::record_ui(VkCommandBuffer cmd, VkImage final_image, VkImageView f
       if (!b.vk_ui4) {
         b.vk_ui4 = std::make_unique<Ui4VkRenderer>();
         std::string uerr;
-        b.vk_ui4->init(device_, physical_, allocator_, queue_, queue_family_, target_fmt, uerr);
+        if (!b.vk_ui4->init(device_, physical_, allocator_, queue_, queue_family_, target_fmt, uerr)) {
+          std::fprintf(stderr, "[ui4-vk] init failed: %s\n", uerr.c_str());
+        }
       }
       if (b.vk_ui4 && b.vk_ui4->is_initialized()) {
         ++b.frame_counter;

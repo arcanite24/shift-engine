@@ -336,10 +336,10 @@ void Ui4DirectorHost::prepare_scene_overlay(ui::List& out_ui, float fw, float fh
   if (active_renderer_ && radius_px > 0.25f && fade > 1e-3f) {
     Ui4BackdropBlurRequest req{};
     req.active = true;
-    req.alpha = std::clamp(fade * std::max(0.78f, alpha_scale), 0.0f, 1.0f);
-    req.radius_px = std::max(radius_px * 2.4f, 10.0f);
+    req.alpha = std::clamp(fade, 0.0f, 1.0f);
+    req.radius_px = std::max(radius_px * 3.2f, 18.0f);
     req.desat = prof.desat;
-    req.tint = {0.62f, 0.66f, 0.72f};
+    req.tint = {0.64f, 0.68f, 0.74f};
     Ui4VkRenderer::set_pending_backdrop_blur(active_renderer_, req);
     gpu_blur_submitted = true;
   }

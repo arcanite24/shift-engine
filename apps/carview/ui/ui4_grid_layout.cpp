@@ -218,13 +218,13 @@ void bind_car_select_108_card(SceneScreen& sc, const SceneDraw& sd, const CarSel
       sc.at(dt).dz = -4.0f;
       if (dt_txt >= 0) {
         const auto dtr = sd.rect(dt);
-        const auto tx = sd.at(dt_txt);
+        const auto tr = sd.rect(dt_txt);
         const float dt_cx = 0.5f * (dtr[0] + dtr[2]);
         const float dt_cy = 0.5f * (dtr[1] + dtr[3]);
-        if (std::fabs(dt_cx - tx[0]) > 140.0f || std::fabs(dt_cy - tx[1]) > 120.0f) {
-          sc.at(dt).dx = (tx[0] + 18.0f) - dt_cx;
-          sc.at(dt).dy = (tx[1] + 44.0f) - dt_cy;
-        }
+        const float tx_cx = (tr[2] > tr[0] + 1.0f) ? (0.5f * (tr[0] + tr[2])) : (sd.at(dt_txt)[0] + 20.0f);
+        const float tx_bot = (tr[3] > tr[1] + 1.0f) ? tr[3] : (sd.at(dt_txt)[1] + 18.0f);
+        sc.at(dt).dx = tx_cx - dt_cx;
+        sc.at(dt).dy = (tx_bot + 24.0f) - dt_cy;
       }
     }
     if (const int lg = sd.find("LOGO", info); lg >= 0) {
@@ -307,13 +307,12 @@ float bind_car_select_108_carousel(SceneScreen& sc, const SceneDraw& sd, std::sp
       if (const int bg = sd.find("Rectangle", item); bg >= 0) sc.at(bg).tint = ui::rgba(110, 114, 118, 200);
       continue;
     }
-    const float pop_dy = sl.selected ? (-12.0f * focus_pop_01) : 0.0f;
+    const float pop_dy = sl.selected ? (-4.0f * focus_pop_01) : 0.0f;
     if (sl.selected) {
       sc.at(item).dy = pop_dy;
       sc.at(item).dz = -3.0f;
       if (const int bg = sd.find("Rectangle", item); bg >= 0) {
-        sc.at(bg).stretch_y = 1.0f + 0.14f * focus_pop_01;
-        sc.at(bg).dy = -4.0f * focus_pop_01;
+        sc.at(bg).stretch_y = 1.0f + 0.06f * focus_pop_01;
       }
     }
     if (const int icons = sd.find("Icons", item); icons >= 0) {

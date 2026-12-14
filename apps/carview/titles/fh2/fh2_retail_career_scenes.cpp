@@ -96,14 +96,13 @@ void bind_fh2_skill_tree_panels(SceneScreen& sc, const SceneDraw& sd, const Fh2R
       sc.at(icon).texture = cur_perk.icon_key;
     }
     const int dnode = child(sd, dg, "TEXT_DESCRIPTION");
-    sc.text(dnode, dnode >= 0 ? sc.wrap(dnode, cur_perk.desc, 255.0f) : cur_perk.desc);
+    sc.text(dnode, dnode >= 0 ? sc.wrap(dnode, cur_perk.desc, 235.0f) : cur_perk.desc);
     if (unlocked) {
       const int tp = child(sd, dg, "TEXT_PURCHASED");
       sc.text(tp, loc_upper(ctx.loc, "Perks", "IDS_Unlocked", "UNLOCKED"));
       sc.hide(child(sd, dg, "TEXT_LOCKED"));
       sc.hide(child(sd, dg, "Locked_Icon"));
-      sc.hide(child(sd, dg, "Skill_Point_Icon"));
-      sc.hide(sd.find("SkillPoint_Icon", dg));
+      sc.hide(sd.find("Skill_Icon", dg));
     } else {
       const int tl = child(sd, dg, "TEXT_LOCKED");
       const int cost = std::max(1, cur_perk.cost_sp);

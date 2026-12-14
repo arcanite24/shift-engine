@@ -507,9 +507,9 @@ void Renderer::record_scene(VkCommandBuffer cmd, VkImage final_image, VkImageVie
   };
 
   if (!use_modern_chain) {
-    const bool can_inline_ui =
-        post && !overlay_staged_ && !(capture_dst != VK_NULL_HANDLE && capture_before_ui) &&
-        render_width_ == target_width_ && render_height_ == target_height_;
+    const bool can_inline_ui = post && !overlay_staged_ && !ui4_pending(this) &&
+                               !(capture_dst != VK_NULL_HANDLE && capture_before_ui) &&
+                               render_width_ == target_width_ && render_height_ == target_height_;
     VkPipeline inline_ui_pipe = ui_pipeline_;
     float ui_xform[4] = {};
     const bool draw_inline_ui =
@@ -570,7 +570,7 @@ void Renderer::record_scene(VkCommandBuffer cmd, VkImage final_image, VkImageVie
     if (direct_to_final) {
       const VkPipeline up_pipe =
           (final_format == color_format_ && upscale_pipe_swap_) ? upscale_pipe_swap_ : upscale_pipe_;
-      const bool can_inline_ui = !overlay_staged_ && !(capture_dst != VK_NULL_HANDLE && capture_before_ui);
+      const bool can_inline_ui = !overlay_staged_ && !ui4_pending(this) && !(capture_dst && capture_before_ui);
       VkPipeline inline_ui_pipe = ui_pipeline_;
       float ui_xform[4] = {};
       const bool draw_inline_ui =
@@ -1208,9 +1208,8 @@ void Renderer::record_scene_post_metalfx(VkCommandBuffer cmd, VkImage final_imag
   if (direct_to_final) {
     const VkPipeline up_pipe =
         (final_format == color_format_ && upscale_pipe_swap_) ? upscale_pipe_swap_ : upscale_pipe_;
-    const bool can_inline_ui =
-        !use_fg_interp && !use_upscale_tmp && !overlay_staged_ &&
-        !(capture_dst != VK_NULL_HANDLE && capture_before_ui);
+    const bool can_inline_ui = !use_fg_interp && !use_upscale_tmp && !overlay_staged_ && !ui4_pending(this) &&
+                               !(capture_dst != VK_NULL_HANDLE && capture_before_ui);
     if (can_inline_ui) {
       VkPipeline inline_ui_pipe = ui_pipeline_;
       float ui_xform[4] = {};
