@@ -309,7 +309,7 @@
       "max_includes": 21
     },
     "apps/carview/renderer_device.cpp": {
-      "max_loc": 1398,
+      "max_loc": 1397,
       "max_func_loc": 484,
       "max_nesting": 6,
       "raw_new_delete": 1

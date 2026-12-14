@@ -140,8 +140,7 @@ Renderer::~Renderer() {
     if (ui_pipeline_) vkDestroyPipeline(device_, ui_pipeline_, nullptr);
     if (ui_layout_) vkDestroyPipelineLayout(device_, ui_layout_, nullptr);
     if (ui_set_layout_) vkDestroyDescriptorSetLayout(device_, ui_set_layout_, nullptr);
-    if (ui_pool_) vkDestroyDescriptorPool(device_, ui_pool_, nullptr);
-    if (ui_sampler_) vkDestroySampler(device_, ui_sampler_, nullptr);
+    ui4_vk_shutdown_for(this, device_, ui_pool_, ui_sampler_);
     destroy_image(texture_);
     for (uint32_t i = 0; i < kFramesInFlight; ++i) destroy_image(bench_output_[i]);
     bench_output_w_ = bench_output_h_ = 0;

@@ -2,15 +2,65 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstring>
 #include <cstdio>
+#include <cstring>
+#include <memory>
+#include <mutex>
+#include <unordered_map>
 
+#include "render/ui4_vk_renderer.h"
 #include "ui_fast_frag_spv.h"
 #include "ui_fast_vert_spv.h"
 #include "ui_frag_spv.h"
 #include "ui_vert_spv.h"
 
 namespace carview {
+
+namespace {
+struct RendererUi4Bridge {
+  std::unique_ptr<Ui4VkRenderer> vk_ui4;
+  shift::ui::v4::Ui4DrawList pending_list;
+  bool has_pending = false;
+  uint64_t frame_counter = 0;
+};
+std::mutex g_ui4_bridge_mutex;
+std::unordered_map<const Renderer*, RendererUi4Bridge> g_ui4_bridges;
+}  // namespace
+
+Ui4VkRenderer* Ui4VkRenderer::for_renderer(const Renderer* r) {
+  std::lock_guard<std::mutex> lk(g_ui4_bridge_mutex);
+  const auto it = g_ui4_bridges.find(r);
+  return (it != g_ui4_bridges.end()) ? it->second.vk_ui4.get() : nullptr;
+}
+
+void Ui4VkRenderer::set_pending_draw_list(const Renderer* r, shift::ui::v4::Ui4DrawList draw_list) {
+  std::lock_guard<std::mutex> lk(g_ui4_bridge_mutex);
+  auto& b = g_ui4_bridges[r];
+  b.pending_list = std::move(draw_list);
+  b.has_pending = !b.pending_list.commands.empty();
+}
+
+void Ui4VkRenderer::clear_pending_draw_list(const Renderer* r) {
+  std::lock_guard<std::mutex> lk(g_ui4_bridge_mutex);
+  const auto it = g_ui4_bridges.find(r);
+  if (it != g_ui4_bridges.end()) {
+    it->second.pending_list.clear();
+    it->second.has_pending = false;
+  }
+}
+
+void ui4_vk_shutdown_for(const Renderer* r, VkDevice dev, VkDescriptorPool pool, VkSampler sampler) {
+  {
+    std::lock_guard<std::mutex> lk(g_ui4_bridge_mutex);
+    const auto it = g_ui4_bridges.find(r);
+    if (it != g_ui4_bridges.end()) {
+      if (it->second.vk_ui4) it->second.vk_ui4->shutdown();
+      g_ui4_bridges.erase(it);
+    }
+  }
+  if (dev && pool) vkDestroyDescriptorPool(dev, pool, nullptr);
+  if (dev && sampler) vkDestroySampler(dev, sampler, nullptr);
+}
 
 void Renderer::set_ui(std::span<const ui::Instance> items) { ui_items_.assign(items.begin(), items.end()); }
 
@@ -490,6 +540,26 @@ void Renderer::record_ui(VkCommandBuffer cmd, VkImage final_image, VkImageView f
   draw_ui_in_pass(cmd, pipeline, xform);
   vkCmdEndRendering(cmd);
   mark(cmd, "ui");
+
+  // Layer 3 shared Vulkan UI4 mesh/stencil/blend pass (if a v4 Ui4DrawList was queued this frame).
+  std::lock_guard<std::mutex> lk(g_ui4_bridge_mutex);
+  auto& b = g_ui4_bridges[this];
+  if (b.has_pending && device_ && physical_ && allocator_ && queue_) {
+    if (!b.vk_ui4) {
+      b.vk_ui4 = std::make_unique<Ui4VkRenderer>();
+      std::string uerr;
+      const VkFormat fmt = (pipeline == ui_pipeline_sdr_) ? VK_FORMAT_R8G8B8A8_UNORM : color_format_;
+      b.vk_ui4->init(device_, physical_, allocator_, queue_, queue_family_, fmt, uerr);
+    }
+    if (b.vk_ui4 && b.vk_ui4->is_initialized()) {
+      ++b.frame_counter;
+      b.vk_ui4->begin_frame(b.frame_counter);
+      CompiledUi4Frame compiled;
+      compile_ui4_draw_list(b.pending_list, width, height, &b.vk_ui4->texture_pool(), b.frame_counter, compiled);
+      b.vk_ui4->record_pass(cmd, final_image, final_view, layout, last_stage, last_access, width, height,
+                            b.frame_counter, compiled, false);
+    }
+  }
 }
 
 void Renderer::set_overlay(std::vector<uint8_t> rgba, uint32_t width, uint32_t height, int32_t x, int32_t y,

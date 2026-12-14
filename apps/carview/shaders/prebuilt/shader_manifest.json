@@ -21,8 +21,8 @@
     "point_list_allowed": false
   },
   "summary": {
-    "total_shader_files": 60,
-    "entry_shaders": 56,
+    "total_shader_files": 62,
+    "entry_shaders": 58,
     "shared_headers": 4,
     "wgsl_shaders": 42,
     "max_push_constant_bytes_observed": 128,
@@ -31,9 +31,9 @@
     "bindless_shaders": 6,
     "ray_query_shaders": 7,
     "bda_shaders": 0,
-    "vulkan_1_3_ready": 56,
-    "metal_3_ready": 56,
-    "dx12_sm_6_6_ready": 56
+    "vulkan_1_3_ready": 58,
+    "metal_3_ready": 58,
+    "dx12_sm_6_6_ready": 58
   },
   "headers": [
     {
@@ -3314,6 +3314,111 @@
         {
           "location": 5,
           "name": "in_loc5"
+        }
+      ],
+      "capabilities": [
+        "Shader"
+      ],
+      "uses_point_size": false,
+      "uses_point_coord": false,
+      "uses_instance_index": false,
+      "uses_frag_coord": false,
+      "uses_bda": false,
+      "uses_ray_query": false,
+      "uses_bindless": false,
+      "readiness": {
+        "vulkan_1_3": true,
+        "metal_3_msl_3_1": true,
+        "dx12_hlsl_sm_6_6": true
+      },
+      "notes": [
+        "SPIRV-Cross emits flip_vert_y=true for Metal/DX12 clip-space Y parity"
+      ]
+    },
+    {
+      "name": "ui4_mesh.frag",
+      "source": "apps/carview/shaders/ui4_mesh.frag",
+      "prebuilt_spv": "apps/carview/shaders/prebuilt/ui4_mesh.frag.spv",
+      "stage": "fragment",
+      "entry_point": "main",
+      "spirv_version": "1.6",
+      "spirv_bytes": 4128,
+      "local_size": null,
+      "push_constant_bytes": 64,
+      "spec_constants": [],
+      "bindings": [
+        {
+          "set": 0,
+          "binding": 0,
+          "type": "combined_image_sampler",
+          "count": 1,
+          "name": "set0_b0",
+          "dim": "2D"
+        },
+        {
+          "set": 0,
+          "binding": 1,
+          "type": "combined_image_sampler",
+          "count": 1,
+          "name": "set0_b1",
+          "dim": "2D"
+        },
+        {
+          "set": 0,
+          "binding": 2,
+          "type": "combined_image_sampler",
+          "count": 1,
+          "name": "set0_b2",
+          "dim": "2D"
+        }
+      ],
+      "vertex_inputs": [],
+      "capabilities": [
+        "DemoteToHelperInvocation",
+        "Shader"
+      ],
+      "uses_point_size": false,
+      "uses_point_coord": false,
+      "uses_instance_index": false,
+      "uses_frag_coord": false,
+      "uses_bda": false,
+      "uses_ray_query": false,
+      "uses_bindless": false,
+      "readiness": {
+        "vulkan_1_3": true,
+        "metal_3_msl_3_1": true,
+        "dx12_hlsl_sm_6_6": true
+      },
+      "notes": []
+    },
+    {
+      "name": "ui4_mesh.vert",
+      "source": "apps/carview/shaders/ui4_mesh.vert",
+      "prebuilt_spv": "apps/carview/shaders/prebuilt/ui4_mesh.vert.spv",
+      "stage": "vertex",
+      "entry_point": "main",
+      "spirv_version": "1.6",
+      "spirv_bytes": 1548,
+      "local_size": null,
+      "push_constant_bytes": 64,
+      "spec_constants": [],
+      "bindings": [],
+      "vertex_inputs": [
+        {
+          "location": 0,
+          "name": "in_loc0"
+        },
+        {
+          "location": 1,
+          "name": "in_loc1"
+        },
+        {
+          "location": 2,
+          "name": "in_loc2"
+        },
+        {
+          "location": 3,
+          "name": "in_loc3"
         }
       ],
       "capabilities": [

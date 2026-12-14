@@ -26,6 +26,10 @@
 
 namespace carview {
 
+class Renderer;
+void ui4_vk_shutdown_for(const Renderer* r, VkDevice dev = VK_NULL_HANDLE, VkDescriptorPool pool = VK_NULL_HANDLE,
+                         VkSampler sampler = VK_NULL_HANDLE);
+
 #define VK_TRY(expr, what)                                                       \
   do {                                                                           \
     const VkResult vk_try_result = (expr);                                       \
