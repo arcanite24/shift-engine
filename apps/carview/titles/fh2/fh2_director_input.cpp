@@ -382,6 +382,8 @@ void Fh2SessionDirector::commit_starter_selection(GameSession& s, const shift::g
                                        : (!opts.empty() ? opts[idx].media_name : s.car_stats.media_name);
   if (!commit_media.empty() && !shift::core::iequals_ascii(s.car_stats.media_name, commit_media))
     (void)s.hot_swap_player_car(commit_media, /*apply_shell_upgrades=*/false);
+  else if (!commit_media.empty() && !s.sys.vehicles.empty())
+    (void)s.load_engine_audio_for_car(commit_media, s.sys.vehicles[0]->params().redline_rpm);
   int32_t db_car_id = (!opts.empty()) ? opts[idx].car_id : 0;
   if (s.catalog) {
     if (const auto* cc = s.catalog->find_car_by_media(commit_media); cc && cc->id > 0)
@@ -447,7 +449,8 @@ void Fh2SessionDirector::apply_boot_flow_actions(GameSession& s, const shift::ga
     s.sys.gpu_host.set_player_body_paint(s.player_asset_idx, rgb);
   };
   if (!wanted_car.empty() && !shift::core::iequals_ascii(s.car_stats.media_name, wanted_car)) {
-    if (s.hot_swap_player_car(wanted_car, /*apply_shell_upgrades=*/false) && boot_flow_.is_starter_picker_open()) {
+    if (s.hot_swap_player_car(wanted_car, /*apply_shell_upgrades=*/false, !boot_flow_.is_starter_picker_open()) &&
+        boot_flow_.is_starter_picker_open()) {
       apply_paint(boot_flow_.controller().selected_paint_rgb());
       last_starter_preview_paint_idx_ = boot_flow_.controller().selected_paint_index();
     }

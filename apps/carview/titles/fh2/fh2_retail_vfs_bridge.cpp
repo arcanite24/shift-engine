@@ -436,8 +436,12 @@ std::shared_ptr<Fh2RetailUiBridge> install_fh2_retail_ui_vfs(const shift::vfs::V
   dir_host.set_audio_sink([](const shift::ui::v4::Ui4AudioEvent& ev) {
     auto* a = active_fh2_audio_adapter();
     if (!a || !a->fh2_active()) return;
-    static constexpr audio::UiCue kCues[4] = {audio::UiCue::kMove, audio::UiCue::kAccept, audio::UiCue::kCancel,
-                                              audio::UiCue::kMenuOpen};
+    if (auto* eng = a->engine(); eng && !ev.play_name.empty()) {
+      eng->play_ui_event(ev.play_name, ev.scene_name);
+      return;
+    }
+    constexpr audio::UiCue kCues[4] = {audio::UiCue::kMove, audio::UiCue::kAccept, audio::UiCue::kCancel,
+                                       audio::UiCue::kMenuOpen};
     a->trigger_ui(kCues[Ui4DirectorHost::classify_audio_cue_kind(ev.play_name)]);
   });
   return state;
@@ -446,12 +450,9 @@ std::shared_ptr<Fh2RetailUiBridge> install_fh2_retail_ui_vfs(const shift::vfs::V
 bool draw_fh2_retail_overlay_screen(MultiGameUiScreen screen, Renderer* renderer, Ui4GpuBridge& bridge,
                                     MultiGameUi4Host& ui4_host, const shift::ui::UiViewModel& vm,
                                     const Fh2RetailMenuContext& ctx, uint32_t fb_w, uint32_t fb_h, ui::List& out_ui) {
-  const float fw = float(std::max<uint32_t>(1u, fb_w));
-  const float fh = float(std::max<uint32_t>(1u, fb_h));
+  const float fw = float(std::max<uint32_t>(1u, fb_w)), fh = float(std::max<uint32_t>(1u, fb_h));
   auto& dir_host = ui4_director_host();
-  dir_host.set_active_renderer(renderer);
-  dir_host.clear_pending_gpu_ui4();
-  dir_host.tick(1.0f / 60.0f, fw, fh);
+  dir_host.set_active_renderer(renderer), dir_host.clear_pending_gpu_ui4(), dir_host.tick(1.0f / 60.0f, fw, fh);
   switch (screen) {
     case MultiGameUiScreen::kTitle:
       return draw_fh2_title_scene(ctx, fw, fh, out_ui);
@@ -467,7 +468,6 @@ bool draw_fh2_retail_overlay_screen(MultiGameUiScreen screen, Renderer* renderer
       return draw_fh2_starting_grid_scene(ctx, fw, fh, out_ui);
     case MultiGameUiScreen::kPostRace:
       return draw_fh2_post_race_scene(ctx, fw, fh, out_ui);
-    case MultiGameUiScreen::kHud:
     default:
       return false;
   }

@@ -48,27 +48,10 @@ float ease_out_cubic(float t01) {
   return 1.0f - inv * inv * inv;
 }
 
-float apply_rotation_helper_intro(SceneScreen& sc, std::string_view slot_key, float dt_sec) {
-  if (!sc.ok()) return 1.0f;
-  const int rh = sc.node("RotationHelper");
-  if (rh < 0 || !sc.scene().scene()) return 1.0f;
-  const auto& nodes = sc.scene().scene()->nodes;
-  if (size_t(rh) >= nodes.size()) return 1.0f;
-
-  const float base_sx = std::fabs(nodes[size_t(rh)].sx);
-  if (base_sx <= 0.05f || base_sx >= 0.96f) return 1.0f;
-
+float step_intro_ease(std::string_view slot_key, float dt_sec, float duration_sec) {
   auto& st = intro_states()[std::string(slot_key)];
   st.elapsed_s = std::min(2.0f, st.elapsed_s + std::clamp(dt_sec, 0.0f, 0.1f));
-
-  // Retail 108.bgf RotationHelper INTRO animates scale 0.8 -> 1.0 over 400 ms.
-  constexpr float kIntroDurSec = 0.34f;
-  const float ease = ease_out_cubic(st.elapsed_s / kIntroDurSec);
-  const float target_world_scale = base_sx + (1.0f - base_sx) * ease;
-  const float override_scale = target_world_scale / base_sx;
-  sc.show(rh, std::clamp(0.25f + 0.75f * ease, 0.0f, 1.0f));
-  sc.at(rh).scale = override_scale;
-  return override_scale;
+  return ease_out_cubic(st.elapsed_s / std::max(0.01f, duration_sec));
 }
 
 std::array<float, 4> map_scaled_rect(const std::array<float, 4>& rect, float rh_scale, float dx, float dy) {

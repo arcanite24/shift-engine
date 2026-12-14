@@ -50,12 +50,7 @@ bool draw_fh2_starting_grid_scene(const Fh2RetailMenuContext& ctx, float fw, flo
   const int rh = sc.node("RotationHelper");
   if (rh >= 0) {
     sc.show(rh, 1.0f);
-    if (const int tt = child(sd, rh, "TitleTape"); tt >= 0) {
-      sc.show(tt, 1.0f);
-      const int g = child(sd, tt, "Group");
-      sc.hide(child(sd, g, "TitleTapeText_Previous"));
-      sc.text(child(sd, g, "TitleTapeText"), loc_upper(ctx.loc, "PreRace", "IDS_StartingGrid", "STARTING GRID"));
-    }
+    ui4kit::bind_single_title_tape(sc, sd, loc_upper(ctx.loc, "PreRace", "IDS_StartingGrid", "STARTING GRID"));
     if (const int dl = child(sd, rh, "DRIVER_LIST"); dl >= 0) {
       sc.show(dl, 1.0f);
       sc.hide(child(sd, dl, "PLAYER"));
@@ -263,13 +258,8 @@ bool draw_fh2_post_race_scene(const Fh2RetailMenuContext& ctx, float fw, float f
       sc.hide(child(sd, dl, "NAV_POSITION_INDICATOR"));
       if (const int st = child(sd, dl, "Screen_Titles"); st >= 0) {
         sc.show(st, 1.0f);
-        if (const int tt = child(sd, st, "TitleTape"); tt >= 0) {
-          sc.show(tt, 1.0f);
-          const int g = child(sd, tt, "Group");
-          sc.hide(child(sd, g, "TitleTapeText_Previous"));
-          sc.text(child(sd, g, "TitleTapeText"),
-                  loc_upper(ctx.loc, "ScreenTitles", "IDS_PostRace_RaceResults", "RACE RESULTS"));
-        }
+        ui4kit::bind_single_title_tape(sc, sd,
+                                       loc_upper(ctx.loc, "ScreenTitles", "IDS_PostRace_RaceResults", "RACE RESULTS"));
         if (const int et = child(sd, st, "EventTape"); et >= 0) {
           sc.show(et, 1.0f);
           sc.text(sc.node("Text_Event", et), event_lbl);

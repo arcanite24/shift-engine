@@ -690,8 +690,8 @@ void Fh2SessionDirector::push_vehicle_audio(GameSession& s, const drive::Vehicle
   const auto rph = race_ui_flow_.phase;
   const bool race_menu = rph == Fh2RaceFlowPhase::kEventEntryMenu || rph == Fh2RaceFlowPhase::kPreRaceMenu ||
                          rph == Fh2RaceFlowPhase::kStartingGridView || rph == Fh2RaceFlowPhase::kDifficultyView;
-  const bool loading =
-      garage_flow_.is_loading() || freeroam_ui_.ft_loading_timer_s > 0.0 || rph == Fh2RaceFlowPhase::kSavingLoading;
+  const bool loading = garage_flow_.is_loading() || freeroam_ui_.ft_loading_timer_s > 0.0 ||
+                       freeroam_ui_.shell_launch_tx.active || rph == Fh2RaceFlowPhase::kSavingLoading;
   const bool autoshow = s.sys.game_shell.active_screen() == ShellScreen::kGarage && s.sys.game_shell.garage_buy_mode();
   const auto screen = s.sys.ui4_host.active_screen();
   const bool paused = s.sys.game_shell.is_open() || (s.pause_menu && s.pause_menu->is_open()) ||

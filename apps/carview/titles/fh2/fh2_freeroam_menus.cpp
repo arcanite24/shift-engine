@@ -263,17 +263,13 @@ void draw_fh2_yellow_breadcrumb(ui::List& l, float fw, float fh, float /*x0_c*/,
   if (tt < 0) return;
   const SceneDraw& sd = sc.scene();
   sc.bindings().fit_text = false;
-  ui4kit::show_subtree_raised(sc, tt, 1.0f);
-  const int grp = child(sd, tt, "Group"), prev = child(sd, grp, "TitleTapeText_Previous"),
-            main = child(sd, grp, "TitleTapeText");
-  sc.text(main, bold_title);
   if (dim_prefix.empty()) {
-    sc.hide(prev);
-    if (prev >= 0 && main >= 0) sc.at(main).dx = sd.at(prev)[0] - sd.at(main)[0];
+    ui4kit::bind_single_title_tape(sc, sd, bold_title);
   } else {
-    sc.show(prev, 1.0f);
-    sc.text(prev, dim_prefix);
-    sc.show(main, 1.0f);
+    ui4kit::show_subtree_raised(sc, tt, 1.0f);
+    const int grp = child(sd, tt, "Group"), prev = child(sd, grp, "TitleTapeText_Previous"),
+              main = child(sd, grp, "TitleTapeText");
+    sc.show(prev, 1.0f), sc.text(prev, dim_prefix), sc.show(main, 1.0f), sc.text(main, bold_title);
     if (prev >= 0 && main >= 0)
       sc.at(main).dx = (sd.at(prev)[0] + sd.measure(prev, dim_prefix) + 8.0f) - sd.at(main)[0];
   }
@@ -649,6 +645,20 @@ bool Fh2SessionDirector::step_and_render_freeroam_ui(GameSession& s, float dt_se
       draw_pause_page(fu, *fh2_session_, fw, fh, out_ui);
     else
       draw_pause_dialog(fu.pause_page, build_retail_menu_ctx(s, s.vfx_time), fw, fh, out_ui);
+    return true;
+  }
+  if (fu.shell_launch_tx.active) {
+    if (fu.shell_launch_tx.ready_for_work()) {
+      ShellStepResult deferred{};
+      deferred.launch_fh2_mode = fu.pending_shell_mode, deferred.launch_fh2_id = fu.pending_shell_id;
+      handle_shell_launch_mode(s, deferred);
+      fu.shell_launch_tx.mark_work_done();
+    }
+    out_ui.clear();
+    Fh2RetailMenuContext lctx = build_retail_menu_ctx(s, s.vfx_time);
+    lctx.loading_event = "LOADING EVENT", lctx.loading_group = "freeroam";
+    (void)fh2ui::draw_fh2_loading_scene(lctx, &s.sys.ui4_host, fw, fh, out_ui);
+    (void)fu.shell_launch_tx.step(dt);
     return true;
   }
   if (fu.ft_transition.active) {

@@ -5,6 +5,7 @@
 
 #include "render/ui4_vk_renderer.h"
 #include "shift/core/string_utils.h"
+#include "ui/ui4_bgf_motion.h"
 
 namespace carview {
 namespace {
@@ -309,10 +310,21 @@ void Ui4DirectorHost::prepare_scene_overlay(ui::List& out_ui, float fw, float fh
     active_overlay_slot_ = key;
     st.elapsed_sec = 0.0f;
     st.last_focus = focus_id;
-    if (!scene_name.empty()) (void)emit_ui_cue(scene_name, "INTRO");
+    ui4motion::reset_motion(slot_key);
+    if (!scene_name.empty()) {
+      const std::string_view open_cue = (backdrop_kind == shift::ui::BackdropOverlayKind::kPause)   ? "Pause"
+                                        : (backdrop_kind == shift::ui::BackdropOverlayKind::kPopup) ? "EventPopupOpen"
+                                                                                                    : "MenuOpen";
+      const std::string_view resolved_open =
+          director_.audio_config().resolve(scene_name, open_cue) ? open_cue : std::string_view("INTRO");
+      (void)emit_ui_cue(scene_name, resolved_open);
+    }
   } else if (focus_id >= 0) {
     if (st.last_focus >= 0 && st.last_focus != focus_id && !scene_name.empty()) {
-      (void)emit_ui_cue(scene_name, "NAVIGATION");
+      const std::string_view nav_cue = director_.audio_config().resolve(scene_name, "Hscroll")
+                                           ? std::string_view("Hscroll")
+                                           : std::string_view("NAVIGATION");
+      (void)emit_ui_cue(scene_name, nav_cue);
     }
     st.last_focus = focus_id;
   }
@@ -338,6 +350,7 @@ void Ui4DirectorHost::prepare_scene_overlay(ui::List& out_ui, float fw, float fh
 void Ui4DirectorHost::reset_overlay_slot(std::string_view slot_key) {
   const std::string key(slot_key);
   overlay_states_.erase(key);
+  ui4motion::reset_motion(slot_key);
   if (active_overlay_slot_ == key) active_overlay_slot_.clear();
 }
 
@@ -350,9 +363,15 @@ int Ui4DirectorHost::overlay_focus_for(std::string_view slot_key) const {
 
 int Ui4DirectorHost::classify_audio_cue_kind(std::string_view play_name) {
   const std::string p = shift::core::lower_ascii(play_name);
-  if (p.find("select") != std::string::npos || p.find("confirm") != std::string::npos) return 1;
-  if (p.find("back") != std::string::npos || p.find("cancel") != std::string::npos) return 2;
-  if (p.find("tab") != std::string::npos || p.find("intro") != std::string::npos) return 3;
+  if (p.find("accept") != std::string::npos || p.find("select") != std::string::npos ||
+      p.find("confirm") != std::string::npos)
+    return 1;
+  if (p.find("back") != std::string::npos || p.find("cancel") != std::string::npos ||
+      p.find("close") != std::string::npos)
+    return 2;
+  if (p.find("tab") != std::string::npos || p.find("intro") != std::string::npos ||
+      p.find("menuopen") != std::string::npos || p.find("popupopen") != std::string::npos || p == "pause")
+    return 3;
   return 0;
 }
 

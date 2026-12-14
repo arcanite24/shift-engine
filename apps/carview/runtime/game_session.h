@@ -214,7 +214,7 @@ struct GameSession {
   void init_pillar4_subsystems();
   void rebuild_player_vehicle_preserving_pose();
   void apply_swapped_car_physics(bool apply_shell_upgrades);
-  bool hot_swap_player_car(std::string_view media_name, bool apply_shell_upgrades);
+  bool hot_swap_player_car(std::string_view media_name, bool apply_shell_upgrades, bool reload_engine_audio = true);
   bool load_engine_audio_for_car(std::string_view media_name, double redline_rpm);
   void sync_assists_to_runtime();
   std::vector<drive::Vehicle> snapshot_vehicles_vec() const;

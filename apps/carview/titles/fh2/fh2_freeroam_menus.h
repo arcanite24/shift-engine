@@ -56,7 +56,9 @@ struct Fh2FreeroamUiFlowState {
   std::string ft_confirm_label;
   int64_t ft_confirm_cost_cr = 6600;
   double ft_loading_timer_s = 0.0;
-  Ui4WorkTransition ft_transition{};
+  Ui4WorkTransition ft_transition{}, shell_launch_tx{};
+  std::string pending_shell_mode;
+  int64_t pending_shell_id = 0;
   double ft_rollout_timer_s = 0.0;
   bool map_snapped = false;
   bool map_snapped_is_hub = false;

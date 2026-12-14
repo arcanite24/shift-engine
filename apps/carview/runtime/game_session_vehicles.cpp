@@ -418,7 +418,8 @@ bool GameSession::load_engine_audio_for_car(std::string_view media_name, double 
   return engine_audio_loaded;
 }
 
-bool GameSession::hot_swap_player_car(std::string_view media_name, bool apply_shell_upgrades) {
+bool GameSession::hot_swap_player_car(std::string_view media_name, bool apply_shell_upgrades,
+                                      bool reload_engine_audio) {
   if (media_name.empty()) return false;
   const std::string target_media(media_name);
   const std::array<float, 3> swap_paint =
@@ -448,7 +449,7 @@ bool GameSession::hot_swap_player_car(std::string_view media_name, bool apply_sh
   }
   apply_swapped_car_physics(apply_shell_upgrades);
   title->on_after_car_swap(*this, car_stats.media_name);
-  if (!sys.vehicles.empty())
+  if (reload_engine_audio && !sys.vehicles.empty())
     (void)load_engine_audio_for_car(car_stats.media_name, sys.vehicles[0]->params().redline_rpm);
   return true;
 }

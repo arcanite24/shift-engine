@@ -196,17 +196,7 @@ bool draw_fh2_retail_perks_grid(const MultiGameShell& shell, const Fh2RetailMenu
                                             shift::ui::BackdropOverlayKind::kOptions, int(sel), 0.72f);
   const float focus_pop = ui4motion::step_focus_pop("fh2:Anth_Skill_Tree", int(sel), 1.0f / 60.0f);
   sc.show(sc.node("BG_Fade"), 0.42f);
-  if (const int tt = sc.node("TitleTape"); tt >= 0) {
-    ui4kit::show_subtree_raised(sc, tt, 1.0f);
-    const int grp = child(sd, tt, "Group");
-    const int prev = child(sd, grp, "TitleTapeText_Previous");
-    const int main = child(sd, grp, "TitleTapeText");
-    sc.hide(prev);
-    const std::string title = loc_upper(ctx.loc, "Perks", "IDS_Perks", "PERKS");
-    sc.text(main, title);
-    if (prev >= 0 && main >= 0) sc.at(main).dx = sd.at(prev)[0] - sd.at(main)[0];
-    ui4hud::fit_title_tape(sc, tt, title);
-  }
+  ui4kit::bind_single_title_tape(sc, sd, loc_upper(ctx.loc, "Perks", "IDS_Perks", "PERKS"));
 
   std::array<int, 25> item_nodes{};
   item_nodes.fill(-1);

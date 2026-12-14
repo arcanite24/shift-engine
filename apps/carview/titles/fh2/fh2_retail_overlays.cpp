@@ -59,17 +59,7 @@ bool draw_fh2_video_calibration_scene(const Fh2RetailMenuContext& ctx, const Tit
     sc.at(n).dx = x0 - r[0], sc.at(n).dy = y0 - r[1];
   };
 
-  const std::string video_lbl = loc_upper(ctx.loc, "Options", "IDS_Video", "VIDEO");
-  if (const int tt = sc.node("TitleTape"); tt >= 0) {
-    ui4kit::show_subtree_raised(sc, tt, 1.0f);
-    const int grp = child(sd, tt, "Group"), ttxt = child(sd, grp, "TitleTapeText"),
-              prev = child(sd, grp, "TitleTapeText_Previous");
-    sc.hide(prev);
-    if (ttxt >= 0 && prev >= 0) sc.at(ttxt).dx = sd.at(prev)[0] - sd.at(ttxt)[0];
-    if (ttxt >= 0) sc.at(ttxt).dz = -4.0f;
-    sc.text(ttxt, video_lbl);
-    ui4hud::fit_title_tape(sc, tt, video_lbl);
-  }
+  ui4kit::bind_single_title_tape(sc, sd, loc_upper(ctx.loc, "Options", "IDS_Video", "VIDEO"));
   static constexpr uint8_t kTileLuma[5] = {8, 16, 24, 32, 42};
   for (int i = 1; i <= 5; ++i) {
     const int gn = sc.node("Group_NINE_GRID_" + std::to_string(i));

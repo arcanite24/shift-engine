@@ -557,14 +557,14 @@ void Fh2LiveAudioEngine::trigger_ui(audio::UiCue cue) {
 void Fh2LiveAudioEngine::play_ui_event(std::string_view play_name, std::string_view scene, float gain) {
   if (ui_catalog_) {
     const int idx = ui_catalog_->resolve(play_name, scene);
+    if (idx == audio::UiAudioCatalog::kSilent) return;
     if (idx >= 0 && static_cast<size_t>(idx) < ui_catalog_->events().size()) {
       ui_trigger_count_.fetch_add(1u, std::memory_order_acq_rel);
       engine_.trigger_ui_event(ui_catalog_->events()[static_cast<size_t>(idx)], gain);
       return;
     }
   }
-  audio::UiCue cue = audio::UiCue::kAccept;
-  if (fallback_ui_cue_from_name(play_name, cue)) trigger_ui(cue);
+  if (audio::UiCue cue = audio::UiCue::kAccept; fallback_ui_cue_from_name(play_name, cue)) trigger_ui(cue);
 }
 
 void Fh2LiveAudioEngine::trigger_freeroam_stinger(Fh2FreeroamStinger kind) {

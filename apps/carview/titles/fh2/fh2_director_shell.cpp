@@ -607,7 +607,19 @@ void Fh2SessionDirector::handle_shell_result(GameSession& s, const ShellStepResu
       if (!s.cfg->no_save) (void)fh2_session_->save(nullptr);
     }
   }
-  if (!sres.launch_fh2_mode.empty() && fh2_session_) handle_shell_launch_mode(s, sres);
+  if (!sres.launch_fh2_mode.empty() && fh2_session_) {
+    const std::string lm = lower_ascii(sres.launch_fh2_mode);
+    if (!s.cfg->headless && !freeroam_ui_.shell_launch_tx.active &&
+        (lm == "championship" || lm == "roadtrip" || lm == "bucketlist")) {
+      s.sys.game_shell.close();
+      s.sys.ui4_host.set_screen(MultiGameUiScreen::kHud);
+      freeroam_ui_.pending_shell_mode = lm;
+      freeroam_ui_.pending_shell_id = sres.launch_fh2_id;
+      freeroam_ui_.shell_launch_tx.begin(0.35);
+    } else {
+      handle_shell_launch_mode(s, sres);
+    }
+  }
   if (sres.unlock_fh2_perk_id >= 0 && fh2_session_) {
     if (fh2_session_->progression().unlock_perk(sres.unlock_fh2_perk_id))
       audio_bridge_.trigger_freeroam_stinger(shift::games::fh2::Fh2FreeroamStinger::kPerkUnlock);

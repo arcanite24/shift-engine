@@ -93,7 +93,7 @@ bool draw_starter_car_select_native(Renderer* renderer, Ui4GpuBridge& bridge, co
   const SceneDraw& sd = sc.scene();
   const SceneFrame f = SceneScreen::frame(w, h);
   sc.bindings().fit_text = false;
-  ui4_director_host().prepare_scene_overlay(out_ui, w, h, "fh2:108_C_BUY_CARSELECT", "108_C_BUY_CARSELECT",
+  ui4_director_host().prepare_scene_overlay(out_ui, w, h, "fh2:108_starter", "108_C_BUY_CARSELECT",
                                             shift::ui::BackdropOverlayKind::kOptions, int(sel), 0.65f);
   const float rh_scale = ui4motion::apply_rotation_helper_intro(sc, "fh2:108_starter", 1.0f / 60.0f);
   const float pop = ui4motion::step_focus_pop("fh2:108_starter", int(sel), 1.0f / 60.0f);
@@ -344,15 +344,14 @@ bool Fh2BootFlowHost::handle_boot_pointer(float mx_px, float my_px, bool clicked
   if (!is_starter_picker_open()) return false;
 
   if (hz.group == ui::kHitRow && hz.index >= 0) {
-    if (flow_.starter_picker_step() == 0) {
-      const int prev = flow_.selected_starter_index();
+    if (!clicked) return true;
+    const bool step0 = (flow_.starter_picker_step() == 0);
+    const int prev = step0 ? flow_.selected_starter_index() : flow_.selected_paint_index();
+    if (step0)
       flow_.set_selected_starter_index(hz.index);
-      if (clicked && hz.index == prev) in_out.press_a = true;
-    } else {
-      const int prev = flow_.selected_paint_index();
+    else
       flow_.set_selected_paint_index(hz.index);
-      if (clicked && hz.index == prev) in_out.press_a = true;
-    }
+    if (hz.index == prev) in_out.press_a = true;
     return true;
   }
   if (hz.group == ui::kHitConfirm) {

@@ -1,6 +1,8 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <span>
 #include <string_view>
 #include <vector>
@@ -23,10 +25,26 @@ struct CarouselMotionResult {
 // Evaluates smooth cubic ease-out in [0, 1].
 float ease_out_cubic(float t01);
 
-// Applies Anark BGF RotationHelper INTRO zoom (e.g. 0.8 -> 1.0 over 0.32 s) to `sc`,
+// Advances the ease-out INTRO progress [0..1] for `slot_key`.
+float step_intro_ease(std::string_view slot_key, float dt_sec, float duration_sec = 0.34f);
+
+// Applies Anark BGF RotationHelper INTRO zoom (e.g. 0.8 -> 1.0 over 0.34 s) to `sc`,
 // returning the effective scale multiplier applied around canvas center (640, 360).
 // Returns 1.0f when no sub-unit RotationHelper scale is present.
-float apply_rotation_helper_intro(SceneScreen& sc, std::string_view slot_key, float dt_sec);
+inline float apply_rotation_helper_intro(SceneScreen& sc, std::string_view slot_key, float dt_sec) {
+  if (!sc.ok()) return 1.0f;
+  const int rh = sc.node("RotationHelper");
+  if (rh < 0 || !sc.scene().scene()) return 1.0f;
+  const auto& nodes = sc.scene().scene()->nodes;
+  if (size_t(rh) >= nodes.size()) return 1.0f;
+  const float base_sx = std::fabs(nodes[size_t(rh)].sx);
+  if (base_sx <= 0.05f || base_sx >= 0.96f) return 1.0f;
+  const float ease = step_intro_ease(slot_key, dt_sec, 0.34f);
+  const float override_scale = (base_sx + (1.0f - base_sx) * ease) / base_sx;
+  sc.show(rh, std::clamp(0.25f + 0.75f * ease, 0.0f, 1.0f));
+  sc.at(rh).scale = override_scale;
+  return override_scale;
+}
 
 // Maps a raw BSG canvas-space rectangle through RotationHelper's center (640, 360) scale.
 std::array<float, 4> map_scaled_rect(const std::array<float, 4>& rect, float rh_scale, float dx = 0.0f,
