@@ -1176,4 +1176,16 @@ if(SHIFT_BUILD_CARVIEW)
     target_compile_options(ui4_m55_career_screens_tests PRIVATE -Wall -Wextra)
   endif()
   add_test(NAME ui4_m55_career_screens_tests COMMAND ui4_m55_career_screens_tests)
+
+  add_executable(ui4_m56_multigame_tests ui4_m56_multigame_tests.cpp
+                 ../apps/carview/ui/ui4_atlas.cpp
+                 ../apps/carview/titles/shared/forzatech_ui_codecs.cpp)
+  target_include_directories(ui4_m56_multigame_tests PRIVATE ../apps/carview)
+  target_link_libraries(ui4_m56_multigame_tests PRIVATE carview_render carview_hud shift_ui shift_vfs shift_core)
+  if(MSVC)
+    target_compile_options(ui4_m56_multigame_tests PRIVATE /W4)
+  else()
+    target_compile_options(ui4_m56_multigame_tests PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME ui4_m56_multigame_tests COMMAND ui4_m56_multigame_tests)
 endif()

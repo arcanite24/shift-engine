@@ -130,7 +130,10 @@ Ui4AtlasSlot Ui4GpuBridge::upload_rgba(Renderer* renderer, std::string_view key,
   if (w == 0 || h == 0 || rgba.size() < size_t(w) * size_t(h) * 4u) return {};
   const std::string k = lower_ascii(key);
   auto existing = slots_.find(k);
-  if (existing != slots_.end() && existing->second.valid && !force_update) return existing->second;
+  if (existing != slots_.end() && existing->second.valid && !force_update) {
+    existing->second.last_used_frame = atlas_frame_;
+    return existing->second;
+  }
 
   constexpr uint32_t kMaxPackDim = kRegionSize - 4u;
   const uint32_t limit = (max_dim > 0u) ? std::min(max_dim, kMaxPackDim) : kMaxPackDim;
@@ -147,6 +150,7 @@ Ui4AtlasSlot Ui4GpuBridge::upload_rgba(Renderer* renderer, std::string_view key,
 
   if (existing != slots_.end() && existing->second.valid && existing->second.w == dst_w &&
       existing->second.h == dst_h) {
+    existing->second.last_used_frame = atlas_frame_;
     if (renderer) renderer->ui_atlas_put(existing->second.x, existing->second.y, dst_w, dst_h, upload_pixels);
     return existing->second;
   }
@@ -157,8 +161,21 @@ Ui4AtlasSlot Ui4GpuBridge::upload_rgba(Renderer* renderer, std::string_view key,
     shelf_h_ = 0;
   }
   if (cursor_y_ + dst_h + 2u > kRegionY0 + kRegionSize) {
+    // 4-frame-safe deferred retirement: evict retired slots first before last-resort wrap.
+    size_t evicted = 0;
     for (auto sit = slots_.begin(); sit != slots_.end();) {
-      sit = sit->second.valid ? slots_.erase(sit) : std::next(sit);
+      const bool retired = sit->second.valid && (atlas_frame_ >= sit->second.last_used_frame + kRetireDelayFrames);
+      if (retired) {
+        sit = slots_.erase(sit);
+        ++evicted;
+      } else {
+        ++sit;
+      }
+    }
+    if (evicted == 0u) {
+      for (auto sit = slots_.begin(); sit != slots_.end();) {
+        sit = sit->second.valid ? slots_.erase(sit) : std::next(sit);
+      }
     }
     cursor_x_ = kRegionX0;
     cursor_y_ = kRegionY0;
@@ -174,6 +191,7 @@ Ui4AtlasSlot Ui4GpuBridge::upload_rgba(Renderer* renderer, std::string_view key,
   const float inv = 1.0f / float(Renderer::kUiAtlas);
   slot.uv = {(float(slot.x) + 0.5f) * inv, (float(slot.y) + 0.5f) * inv, (float(slot.x + slot.w) - 0.5f) * inv,
              (float(slot.y + slot.h) - 0.5f) * inv};
+  slot.last_used_frame = atlas_frame_;
   slot.valid = true;
   cursor_x_ += dst_w + 2u;
   shelf_h_ = std::max(shelf_h_, dst_h);

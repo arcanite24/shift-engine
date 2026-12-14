@@ -31,6 +31,7 @@ struct Ui4AtlasSlot {
   uint32_t w = 0;
   uint32_t h = 0;
   std::array<float, 4> uv{0.0f, 0.0f, 0.0f, 0.0f};
+  uint64_t last_used_frame = 0;
   bool valid = false;
 };
 
@@ -59,9 +60,12 @@ class Ui4GpuBridge {
                        std::span<const shift::ui::UiDrawCommand> cmds, float src_w, float src_h, float dst_x,
                        float dst_y, float dst_w, float dst_h, ui::List& out_list);
 
+  void advance_frame() { ++atlas_frame_; }
+  uint64_t atlas_frame() const { return atlas_frame_; }
   size_t cached_texture_count() const { return slots_.size(); }
 
  private:
+  static constexpr uint64_t kRetireDelayFrames = 4u;
   const shift::vfs::StreamingZipArchive* get_cached_archive(const shift::vfs::VirtualFileSystem& vfs,
                                                             std::string_view archive_vpath);
   Ui4AtlasSlot lookup_cached_slot(std::string_view archive_vpath, std::string_view tex_path) const;
@@ -71,6 +75,7 @@ class Ui4GpuBridge {
   uint32_t cursor_x_ = kRegionX0;
   uint32_t cursor_y_ = kRegionY0;
   uint32_t shelf_h_ = 0;
+  uint64_t atlas_frame_ = 0;
   std::unordered_map<std::string, Ui4AtlasSlot> slots_;
   const shift::vfs::VirtualFileSystem* cached_vfs_ = nullptr;
   std::unordered_map<std::string, std::unique_ptr<shift::vfs::StreamingZipArchive>> archive_cache_;
@@ -173,6 +178,8 @@ class DigitalGaugeRttHost {
   const std::string& archive_vpath() const { return archive_vpath_; }
   const std::string& scene_stem() const { return scene_stem_; }
   size_t last_draw_cmd_count() const { return last_cmds_.size(); }
+  std::span<const shift::ui::UiDrawCommand> last_commands() const { return last_cmds_; }
+  static constexpr uint32_t kGaugeRttGroupId = 0xD1617A1u;
 
   Ui4AtlasSlot update_rtt(Renderer* renderer, Ui4GpuBridge& bridge, const shift::ui::DigitalGaugeTelemetry& tel,
                           float dt_seconds);

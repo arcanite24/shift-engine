@@ -1,8 +1,12 @@
 #include "titles/fh1/fh1_director.h"
 
+#include <memory>
+
 #include "drive_app.h"
 #include "drive_world_host.h"
+#include "shift/vfs/vfs.h"
 #include "ui.h"
+#include "ui/ui4_director_host.h"
 
 namespace carview {
 
@@ -25,6 +29,13 @@ bool Fh1SessionDirector::try_run_standalone(DriveApp& app, const shift::IGameMod
   if (!app.init(out_exit_code)) {
     return true;
   }
+  if (!app.game_root_given.empty()) {
+    if (auto dm = shift::vfs::DirectoryMount::open(app.game_root_given)) {
+      shift::vfs::VirtualFileSystem fh1_vfs;
+      fh1_vfs.mount(std::move(dm), shift::vfs::MountLayer::kBaseDisc);
+      ui4_director_host().init_from_vfs(fh1_vfs, "fh1");
+    }
+  }
 
   for (app.again = true; app.again;) {
     app.again = false;
@@ -37,6 +48,7 @@ bool Fh1SessionDirector::try_run_standalone(DriveApp& app, const shift::IGameMod
     if (app.handle_rally_world_switch()) app.again = true;
   }
 
+  ui4_director_host().shutdown();
   app.shutdown();
   out_exit_code = app.status;
   return true;

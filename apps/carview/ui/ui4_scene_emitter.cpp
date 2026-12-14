@@ -338,6 +338,11 @@ Ui4AtlasSlot DigitalGaugeRttHost::update_rtt(Renderer* renderer, Ui4GpuBridge& b
   }
 
   ui::List rtt_list;
+  if (loaded_ && !last_cmds_.empty()) {
+    // Render real mounted DigitalGauges Anark UI4 scene commands into the RTT surface first.
+    bridge.emit_to_ui_list(nullptr, nullptr, archive_vpath_, last_cmds_, float(kRttWidth), float(kRttHeight), 0.0f,
+                           0.0f, float(kRttWidth), float(kRttHeight), rtt_list);
+  }
   rtt_list.frame(2.0f, 2.0f, float(kRttWidth) - 2.0f, float(kRttHeight) - 2.0f, ui::rgba(70, 82, 98, 220), 2.0f, 6.0f);
   rtt_list.rect(8.0f, 8.0f, float(kRttWidth) - 8.0f, 12.0f, ui::rgba(220, 44, 40, 255), 2.0f);
 
@@ -379,17 +384,6 @@ Ui4AtlasSlot DigitalGaugeRttHost::update_rtt(Renderer* renderer, Ui4GpuBridge& b
   bstyle.color = ui::rgba(142, 212, 255, 240);
   rtt_list.text(74.0f, 96.0f, bbuf, bstyle);
 
-  if (loaded_) {
-    ui::TextStyle tag_style{};
-    tag_style.font = ui::Font::kStroke;
-    tag_style.size = 8.5f;
-    tag_style.color = ui::rgba(130, 146, 165, 220);
-    tag_style.align = ui::Align::kRight;
-    char dbuf[48];
-    std::snprintf(dbuf, sizeof(dbuf), "UI4:%zu", last_cmds_.size());
-    rtt_list.text(float(kRttWidth) - 10.0f, 112.0f, dbuf, tag_style);
-  }
-
   ui::rasterize(rtt_list.items(), rtt_rgba_, kRttWidth, kRttHeight);
   rtt_slot_ = bridge.upload_rgba(renderer, "__digital_gauge_rtt__", kRttWidth, kRttHeight, rtt_rgba_, true);
   return rtt_slot_;
@@ -399,6 +393,11 @@ void DigitalGaugeRttHost::append_hud_widget(Renderer* renderer, Ui4GpuBridge& br
                                             const shift::ui::DigitalGaugeTelemetry& tel, float x, float y, float w,
                                             float h, ui::List& ui_list) {
   (void)update_rtt(renderer, bridge, tel, 1.0f / 60.0f);
+  if (loaded_ && rtt_slot_.valid) {
+    ui_list.shadow(x, y, x + w, y + h, ui::rgba(0, 0, 0, 155), 6.0f, 10.0f);
+    ui_list.image(x, y, x + w, y + h, rtt_slot_.uv, ui::rgba(255, 255, 255, 255));
+    return;
+  }
 
   const float sx = w / float(kRttWidth);
   const float sy = h / float(kRttHeight);

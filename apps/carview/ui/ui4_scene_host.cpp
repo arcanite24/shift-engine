@@ -9,6 +9,7 @@
 
 #include "shift/core/string_utils.h"
 #include "titles/shared/forzatech_ui_codecs.h"
+#include "ui/ui4_director_host.h"
 
 namespace carview {
 namespace {
@@ -228,6 +229,7 @@ bool is_fullscreen_overlay_screen(MultiGameUiScreen screen) {
 bool MultiGameUi4Host::init(const shift::vfs::VirtualFileSystem& vfs, std::string_view game_id, std::string* error) {
   vfs_ = &vfs;
   game_id_ = lower_ascii(game_id);
+  ui4_director_host().init_from_vfs(vfs, game_id_);
   last_cmds_.clear();
   last_cmd_count_ = 0;
   loading_defs_.clear();
@@ -369,12 +371,30 @@ bool MultiGameUi4Host::render_active(Renderer* renderer, Ui4GpuBridge& bridge, c
   last_cmds_.clear();
   last_cmd_count_ = 0;
   map_anim_time_ += std::clamp(dt, 0.0f, 0.1f);
+  const float fw = float(std::max<uint32_t>(1u, fb_w));
+  const float fh = float(std::max<uint32_t>(1u, fb_h));
+  const float scale = std::min(fw / 1280.0f, fh / 720.0f);
+  const float dst_w = 1280.0f * scale;
+  const float dst_h = 720.0f * scale;
+  const float dst_x = 0.5f * (fw - dst_w);
+  const float dst_y = 0.5f * (fh - dst_h);
 
+  ui4_director_host().set_active_renderer(renderer);
+  ui4_director_host().tick(dt, fw, fh);
+
+  const size_t idx = size_t(active_screen_);
   if (is_fullscreen_overlay_screen(active_screen_)) {
-    const size_t idx = size_t(active_screen_);
     if (idx < kScreenCount && slots_[idx].loaded && slots_[idx].runtime) {
       step_and_emit_runtime(*slots_[idx].runtime, vm, dt, last_cmds_);
       last_cmd_count_ = last_cmds_.size();
+      if (!last_cmds_.empty()) {
+        const size_t before = out_ui.items().size();
+        Ui4DirectorHost::draw_aspect_backdrop(out_ui, fw, fh, game_id_, shift::ui::BackdropOverlayKind::kOptions,
+                                              map_anim_time_, true, 0.90f);
+        bridge.emit_to_ui_list(renderer, vfs_, slots_[idx].archive_vpath, last_cmds_, 1280.0f, 720.0f, dst_x, dst_y,
+                               dst_w, dst_h, out_ui);
+        if (out_ui.items().size() > before + 1u) return true;
+      }
     }
     if (active_screen_ == MultiGameUiScreen::kTitle) {
       render_title_screen(renderer, bridge, vm, fb_w, fb_h, out_ui);
@@ -387,7 +407,6 @@ bool MultiGameUi4Host::render_active(Renderer* renderer, Ui4GpuBridge& bridge, c
     return !out_ui.empty();
   }
 
-  const size_t idx = size_t(active_screen_);
   if (idx >= kScreenCount || !slots_[idx].loaded || !slots_[idx].runtime) return false;
 
   auto& slot = slots_[idx];
@@ -395,14 +414,13 @@ bool MultiGameUi4Host::render_active(Renderer* renderer, Ui4GpuBridge& bridge, c
   last_cmd_count_ = last_cmds_.size();
   if (last_cmds_.empty()) return false;
 
-  const float fw = float(std::max<uint32_t>(1u, fb_w));
-  const float fh = float(std::max<uint32_t>(1u, fb_h));
-  const float scale = std::min(fw / 1280.0f, fh / 720.0f);
-  const float dst_w = 1280.0f * scale;
-  const float dst_h = 720.0f * scale;
-  const float dst_x = 0.5f * (fw - dst_w);
-  const float dst_y = 0.5f * (fh - dst_h);
-
+  if (active_screen_ != MultiGameUiScreen::kHud) {
+    Ui4DirectorHost::draw_aspect_backdrop(out_ui, fw, fh, game_id_,
+                                          active_screen_ == MultiGameUiScreen::kPause
+                                              ? shift::ui::BackdropOverlayKind::kPause
+                                              : shift::ui::BackdropOverlayKind::kOptions,
+                                          map_anim_time_, true, 0.72f);
+  }
   bridge.emit_to_ui_list(renderer, vfs_, slot.archive_vpath, last_cmds_, 1280.0f, 720.0f, dst_x, dst_y, dst_w, dst_h,
                          out_ui);
   return true;

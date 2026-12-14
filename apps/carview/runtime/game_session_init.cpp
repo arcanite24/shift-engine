@@ -1,4 +1,5 @@
 #include "runtime/game_session.h"
+#include "ui/ui4_director_host.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -239,6 +240,8 @@ bool GameSession::init_gpu_and_ui(int& out_exit_code) {
 
   ui::set_gpu_atlas_mode(true);
   ui::atlas_reset();
+  ui4_director_host().set_active_renderer(&sys.renderer);
+  ui4_director_host().init_from_vfs(vfs, game_id);
   const size_t loaded_vfonts = load_disc_vfonts_from_vfs(vfs, game_id);
   std::fprintf(stderr, "[%s] vfonts: loaded=%zu vector_fonts=%d\n", badge.c_str(), loaded_vfonts,
                ui::vector_fonts_loaded() ? 1 : 0);

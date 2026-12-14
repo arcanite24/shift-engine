@@ -3,17 +3,22 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <span>
 #include <string>
 #include <string_view>
 #include <unordered_map>
 
+#include "shift/ui/anark_runtime.h"
 #include "shift/ui/ui4_director.h"
 #include "shift/vfs/vfs.h"
 #include "ui.h"
 
+struct VkCommandBuffer_T;
+
 namespace carview {
 
 class Renderer;
+struct Ui4RttTarget;
 
 struct RadialTachSweepSpec {
   float center_x_px = 0.0f;
@@ -61,6 +66,16 @@ class Ui4DirectorHost {
 
   // Submits a stenciled radial gauge sweep to Layer 3 Ui4VkRenderer (returns true if queued on GPU).
   bool submit_radial_tach_sweep(const RadialTachSweepSpec& spec) const;
+
+  // Translates evaluated Anark UI4 commands into a Layer 3 GPU Ui4DrawList (quads, polygons, clips, blends).
+  static void build_draw_list_from_commands(std::span<const shift::ui::UiDrawCommand> cmds, uint32_t width,
+                                            uint32_t height, shift::ui::v4::Ui4DrawList& out);
+
+  // Renders evaluated Anark UI4 commands into a pooled offscreen Vulkan 1.3 RTT target (DigitalGauges / group RTT).
+  static Ui4RttTarget* render_commands_to_gpu_rtt(const Renderer* renderer, ::VkCommandBuffer_T* cmd, uint32_t group_id,
+                                                  uint32_t width, uint32_t height, uint64_t frame_index,
+                                                  std::span<const shift::ui::UiDrawCommand> cmds,
+                                                  std::string* error = nullptr);
 
   // Clears any pending Layer 3 UI4 draw list on the active renderer (call at start of UI pass).
   void clear_pending_gpu_ui4() const;

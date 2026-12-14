@@ -212,6 +212,74 @@ bool Ui4DirectorHost::submit_radial_tach_sweep(const RadialTachSweepSpec& spec) 
   return true;
 }
 
+void Ui4DirectorHost::build_draw_list_from_commands(std::span<const shift::ui::UiDrawCommand> cmds, uint32_t width,
+                                                    uint32_t height, shift::ui::v4::Ui4DrawList& out) {
+  out.clear();
+  const float fw = float(std::max<uint32_t>(1u, width));
+  const float fh = float(std::max<uint32_t>(1u, height));
+  out.aspect = shift::ui::AspectLayout::compute(fw, fh);
+  for (const auto& cmd : cmds) {
+    if (cmd.kind == shift::ui::UiDrawKind::kClipPush) {
+      shift::ui::v4::Ui4DrawCmd c{};
+      c.kind = shift::ui::v4::DrawCmdKind::kClipPushRect;
+      c.rect_px = {cmd.bounds[0], cmd.bounds[1], cmd.bounds[2], cmd.bounds[3]};
+      out.commands.push_back(std::move(c));
+      continue;
+    }
+    if (cmd.kind == shift::ui::UiDrawKind::kClipPop) {
+      shift::ui::v4::Ui4DrawCmd c{};
+      c.kind = shift::ui::v4::DrawCmdKind::kClipPopRect;
+      out.commands.push_back(std::move(c));
+      continue;
+    }
+    if (cmd.kind != shift::ui::UiDrawKind::kQuad && cmd.kind != shift::ui::UiDrawKind::kPolygon) continue;
+    if (cmd.color[3] <= 1e-3f) continue;
+    float x0 = cmd.bounds[0], y0 = cmd.bounds[1], x1 = cmd.bounds[2], y1 = cmd.bounds[3];
+    if (x1 < x0) std::swap(x0, x1);
+    if (y1 < y0) std::swap(y0, y1);
+    if (x1 <= x0 + 0.5f || y1 <= y0 + 0.5f) continue;
+
+    shift::ui::v4::Ui4DrawCmd dc{};
+    dc.kind = shift::ui::v4::DrawCmdKind::kMesh;
+    dc.blend_mode = (cmd.blend == shift::ui::UiBlendMode::kAdditive) ? shift::ui::v4::BlendMode::kAdditive
+                                                                     : shift::ui::v4::BlendMode::kAlpha;
+    dc.first_vertex = static_cast<uint32_t>(out.vertices.size());
+    dc.vertex_count = 4u;
+    dc.first_index = static_cast<uint32_t>(out.indices.size());
+    dc.index_count = 6u;
+    dc.textures[0] = cmd.tex0_path;
+    dc.textures[1] = cmd.mask_path;
+
+    const std::array<std::array<float, 2>, 4> corners = {{{x0, y0}, {x1, y0}, {x1, y1}, {x0, y1}}};
+    const std::array<std::array<float, 2>, 4> uvs = {{{0.0f, 0.0f}, {1.0f, 0.0f}, {1.0f, 1.0f}, {0.0f, 1.0f}}};
+    for (size_t i = 0; i < 4u; ++i) {
+      out.vertices.push_back({px_to_clip(corners[i][0], corners[i][1], fw, fh), uvs[i], uvs[i], cmd.color});
+    }
+    out.indices.push_back(0u);
+    out.indices.push_back(1u);
+    out.indices.push_back(2u);
+    out.indices.push_back(0u);
+    out.indices.push_back(2u);
+    out.indices.push_back(3u);
+    out.commands.push_back(std::move(dc));
+  }
+}
+
+Ui4RttTarget* Ui4DirectorHost::render_commands_to_gpu_rtt(const Renderer* renderer, ::VkCommandBuffer_T* cmd,
+                                                          uint32_t group_id, uint32_t width, uint32_t height,
+                                                          uint64_t frame_index,
+                                                          std::span<const shift::ui::UiDrawCommand> cmds,
+                                                          std::string* error) {
+  Ui4VkRenderer* vk_ui4 = Ui4VkRenderer::for_renderer(renderer);
+  if (!vk_ui4 || !vk_ui4->is_initialized() || cmd == VK_NULL_HANDLE) return nullptr;
+  shift::ui::v4::Ui4DrawList dl;
+  build_draw_list_from_commands(cmds, width, height, dl);
+  if (dl.commands.empty()) return nullptr;
+  CompiledUi4Frame compiled;
+  compile_ui4_draw_list(dl, width, height, nullptr, 1u, compiled);
+  return vk_ui4->record_rtt_pass(cmd, group_id, width, height, frame_index, compiled, error);
+}
+
 void Ui4DirectorHost::clear_pending_gpu_ui4() const {
   if (active_renderer_) Ui4VkRenderer::clear_pending_draw_list(active_renderer_);
 }
