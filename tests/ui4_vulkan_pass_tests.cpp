@@ -351,12 +351,115 @@ void test_vulkan_gpu_stencil_scissor_blends_and_rtt() {
   vk.shutdown();
 }
 
+void test_vulkan_gpu_backdrop_blur() {
+  HeadlessVk vk;
+  if (!vk.init()) {
+    vk.shutdown();
+    return;
+  }
+  carview::Ui4VkRenderer ui4;
+  std::string err;
+  CHECK(ui4.init(vk.dev, vk.phys, vk.alloc, vk.queue, vk.qfam, VK_FORMAT_R8G8B8A8_UNORM, err));
+  if (!ui4.is_initialized()) {
+    vk.shutdown();
+    return;
+  }
+
+  VkImage blur_img = VK_NULL_HANDLE;
+  VkImageView blur_view = VK_NULL_HANDLE;
+  VmaAllocation blur_alloc = nullptr;
+  VkImageCreateInfo bici{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+  bici.imageType = VK_IMAGE_TYPE_2D;
+  bici.format = VK_FORMAT_R8G8B8A8_UNORM;
+  bici.extent = {64u, 64u, 1u};
+  bici.mipLevels = 1u;
+  bici.arrayLayers = 1u;
+  bici.samples = VK_SAMPLE_COUNT_1_BIT;
+  bici.tiling = VK_IMAGE_TILING_OPTIMAL;
+  bici.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+  VmaAllocationCreateInfo biaci{};
+  biaci.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+  CHECK(vmaCreateImage(vk.alloc, &bici, &biaci, &blur_img, &blur_alloc, nullptr) == VK_SUCCESS);
+  VkImageViewCreateInfo bvci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+  bvci.image = blur_img;
+  bvci.viewType = VK_IMAGE_VIEW_TYPE_2D;
+  bvci.format = VK_FORMAT_R8G8B8A8_UNORM;
+  bvci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0u, 1u, 0u, 1u};
+  CHECK(vkCreateImageView(vk.dev, &bvci, nullptr, &blur_view) == VK_SUCCESS);
+
+  v4::Ui4DrawList split_dl;
+  add_quad(split_dl, -1.0f, -1.0f, 0.0f, 1.0f, {1.0f, 1.0f, 1.0f, 1.0f}, v4::DrawCmdKind::kMesh, v4::BlendMode::kAlpha);
+  add_quad(split_dl, 0.0f, -1.0f, 1.0f, 1.0f, {0.0f, 0.0f, 0.0f, 1.0f}, v4::DrawCmdKind::kMesh, v4::BlendMode::kAlpha);
+  carview::CompiledUi4Frame split_compiled;
+  carview::compile_ui4_draw_list(split_dl, 64u, 64u, &ui4.texture_pool(), 1u, split_compiled);
+
+  VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+  bci.size = 64u * 64u * 4u;
+  bci.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+  VmaAllocationCreateInfo baci{};
+  baci.usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST;
+  baci.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
+  VkBuffer blur_rb = VK_NULL_HANDLE;
+  VmaAllocation blur_rb_alloc = nullptr;
+  VmaAllocationInfo blur_rb_info{};
+  CHECK(vmaCreateBuffer(vk.alloc, &bci, &baci, &blur_rb, &blur_rb_alloc, &blur_rb_info) == VK_SUCCESS);
+
+  VkCommandBuffer cmd = VK_NULL_HANDLE;
+  VkCommandBufferAllocateInfo cbai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+  cbai.commandPool = vk.pool;
+  cbai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+  cbai.commandBufferCount = 1u;
+  vkAllocateCommandBuffers(vk.dev, &cbai, &cmd);
+  VkCommandBufferBeginInfo cbi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+  cbi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+  vkBeginCommandBuffer(cmd, &cbi);
+
+  VkImageLayout blay = VK_IMAGE_LAYOUT_UNDEFINED;
+  VkPipelineStageFlags2 bstage = VK_PIPELINE_STAGE_2_NONE;
+  VkAccessFlags2 bacc = VK_ACCESS_2_NONE;
+  CHECK(ui4.record_pass(cmd, blur_img, blur_view, blay, bstage, bacc, 64u, 64u, 1u, split_compiled, true));
+  carview::Ui4BackdropBlurRequest breq{true, 1.0f, 14.0f, 0.0f, {1.0f, 1.0f, 1.0f}};
+  CHECK(ui4.record_backdrop_blur(cmd, blur_img, blur_view, VK_FORMAT_R8G8B8A8_UNORM, blay, bstage, bacc, 64u, 64u, 1u,
+                                 breq));
+  carview::image_barrier(cmd, blur_img, VK_IMAGE_ASPECT_COLOR_BIT, blay, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, bstage,
+                         bacc, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+  VkBufferImageCopy reg{};
+  reg.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0u, 0u, 1u};
+  reg.imageExtent = {64u, 64u, 1u};
+  vkCmdCopyImageToBuffer(cmd, blur_img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, blur_rb, 1u, &reg);
+  vkEndCommandBuffer(cmd);
+
+  VkFence fence = VK_NULL_HANDLE;
+  VkFenceCreateInfo fci{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+  vkCreateFence(vk.dev, &fci, nullptr, &fence);
+  VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+  si.commandBufferCount = 1u;
+  si.pCommandBuffers = &cmd;
+  vkQueueSubmit(vk.queue, 1u, &si, fence);
+  vkWaitForFences(vk.dev, 1u, &fence, VK_TRUE, UINT64_MAX);
+  vkDestroyFence(vk.dev, fence, nullptr);
+
+  const auto* bpx = static_cast<const uint8_t*>(blur_rb_info.pMappedData);
+  auto bat = [&](int x, int y) { return bpx[(y * 64 + x) * 4]; };
+  CHECK(bat(4, 32) > 200u);
+  CHECK(bat(60, 32) < 55u);
+  CHECK(bat(32, 32) > 40u && bat(32, 32) < 215u);
+
+  vmaDestroyBuffer(vk.alloc, blur_rb, blur_rb_alloc);
+  vkDestroyImageView(vk.dev, blur_view, nullptr);
+  vmaDestroyImage(vk.alloc, blur_img, blur_alloc);
+  ui4.shutdown();
+  CHECK(vk.val_errors.load() == 0);
+  vk.shutdown();
+}
+
 }  // namespace
 
 int main() {
   test_texture_pool_4frame_retirement();
   test_draw_compiler_scissor_and_stencil();
   test_vulkan_gpu_stencil_scissor_blends_and_rtt();
+  test_vulkan_gpu_backdrop_blur();
   if (g_failures != 0) {
     std::fprintf(stderr, "ui4_vulkan_pass_tests: %d failure(s)\n", g_failures);
     return 1;

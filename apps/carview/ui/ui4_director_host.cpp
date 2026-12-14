@@ -317,7 +317,22 @@ void Ui4DirectorHost::prepare_scene_overlay(ui::List& out_ui, float fw, float fh
     st.last_focus = focus_id;
   }
   st.elapsed_sec += step;
-  draw_aspect_backdrop(out_ui, fw, fh, title_id_, backdrop_kind, st.elapsed_sec, /*entering=*/true, alpha_scale);
+  const auto prof = shift::ui::backdrop_blur_profile(title_id_, backdrop_kind);
+  const float fade = prof.fade_alpha(std::max(0.0f, st.elapsed_sec), /*entering=*/true);
+  const float radius_px = prof.scaled_radius_px(fh);
+  bool gpu_blur_submitted = false;
+  if (active_renderer_ && radius_px > 0.25f && fade > 1e-3f) {
+    Ui4BackdropBlurRequest req{};
+    req.active = true;
+    req.alpha = std::clamp(fade * std::max(0.78f, alpha_scale), 0.0f, 1.0f);
+    req.radius_px = std::max(radius_px * 2.4f, 10.0f);
+    req.desat = prof.desat;
+    req.tint = {0.62f, 0.66f, 0.72f};
+    Ui4VkRenderer::set_pending_backdrop_blur(active_renderer_, req);
+    gpu_blur_submitted = true;
+  }
+  const float scrim_scale = gpu_blur_submitted ? (alpha_scale * 0.35f) : alpha_scale;
+  draw_aspect_backdrop(out_ui, fw, fh, title_id_, backdrop_kind, st.elapsed_sec, /*entering=*/true, scrim_scale);
 }
 
 void Ui4DirectorHost::reset_overlay_slot(std::string_view slot_key) {

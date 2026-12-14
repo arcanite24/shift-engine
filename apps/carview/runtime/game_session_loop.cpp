@@ -332,6 +332,7 @@ void render_interactive_frame(GameSession& s, const MultiGameControlActions& act
   const std::string display_track = s.resolve_track_label(s.track_label, s.track_label);
 
   const auto hud_t0 = std::chrono::steady_clock::now();
+  ui4_director_host().clear_pending_gpu_ui4();
   const float flow_dt = (sim_paused && !s.title->is_driving_input_blocked(s)) ? 0.0f : float(dt);
   if (s.title->step_and_render_blocking_flow(s, flow_dt, rw, rh, s.ui_list)) {
     // Fullscreen blocking flow stage rendered directly.

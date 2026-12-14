@@ -21,6 +21,7 @@ struct RendererUi4Bridge {
   std::unique_ptr<Ui4VkRenderer> vk_ui4;
   shift::ui::v4::Ui4DrawList pending_list;
   bool has_pending = false;
+  Ui4BackdropBlurRequest pending_blur{};
   uint64_t frame_counter = 0;
 };
 std::mutex g_ui4_bridge_mutex;
@@ -46,6 +47,19 @@ void Ui4VkRenderer::clear_pending_draw_list(const Renderer* r) {
   if (it != g_ui4_bridges.end()) {
     it->second.pending_list.clear();
     it->second.has_pending = false;
+    it->second.pending_blur = Ui4BackdropBlurRequest{};
+  }
+}
+
+void Ui4VkRenderer::set_pending_backdrop_blur(const Renderer* r, const Ui4BackdropBlurRequest& req) {
+  std::lock_guard<std::mutex> lk(g_ui4_bridge_mutex);
+  g_ui4_bridges[r].pending_blur = req;
+}
+
+void Ui4VkRenderer::clear_pending_backdrop_blur(const Renderer* r) {
+  std::lock_guard<std::mutex> lk(g_ui4_bridge_mutex);
+  if (const auto it = g_ui4_bridges.find(r); it != g_ui4_bridges.end()) {
+    it->second.pending_blur = Ui4BackdropBlurRequest{};
   }
 }
 
@@ -514,6 +528,25 @@ void Renderer::draw_ui_in_pass(VkCommandBuffer cmd, VkPipeline pipeline, const f
 void Renderer::record_ui(VkCommandBuffer cmd, VkImage final_image, VkImageView final_view, VkImageLayout& layout,
                          VkPipelineStageFlags2& last_stage, VkAccessFlags2& last_access, VkPipeline pipeline,
                          uint32_t width, uint32_t height) {
+  const VkFormat target_fmt = (pipeline == ui_pipeline_sdr_) ? VK_FORMAT_R8G8B8A8_UNORM : color_format_;
+  const bool target_supports_blit_src = (pipeline == ui_pipeline_sdr_) || capture_supported_;
+  {
+    std::lock_guard<std::mutex> lk(g_ui4_bridge_mutex);
+    auto& b = g_ui4_bridges[this];
+    if (b.pending_blur.active && target_supports_blit_src && device_ && physical_ && allocator_ && queue_) {
+      if (!b.vk_ui4) {
+        b.vk_ui4 = std::make_unique<Ui4VkRenderer>();
+        std::string uerr;
+        b.vk_ui4->init(device_, physical_, allocator_, queue_, queue_family_, target_fmt, uerr);
+      }
+      if (b.vk_ui4 && b.vk_ui4->is_initialized()) {
+        ++b.frame_counter;
+        b.vk_ui4->begin_frame(b.frame_counter);
+        b.vk_ui4->record_backdrop_blur(cmd, final_image, final_view, target_fmt, layout, last_stage, last_access, width,
+                                       height, b.frame_counter, b.pending_blur);
+      }
+    }
+  }
   float xform[4] = {};
   if (!prepare_ui_draw(cmd, pipeline, width, height, xform)) return;
   image_barrier(cmd, final_image, VK_IMAGE_ASPECT_COLOR_BIT, layout, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,

@@ -101,6 +101,8 @@ bool Ui4VkRenderer::init(VkDevice device, VkPhysicalDevice phys, VmaAllocator_T*
   for (uint32_t i = 0; i < max_slots; ++i) update_slot_descriptor(i);
 
   rtt_.init(device_, allocator_, stencil_format_);
+  std::string blur_err;
+  (void)backdrop_blur_.init(device_, allocator_, color_format_, blur_err);
   initialized_ = true;
   return true;
 }
@@ -115,6 +117,7 @@ void Ui4VkRenderer::destroy_buffer(GpuBuffer& b) {
 
 void Ui4VkRenderer::shutdown() {
   if (!device_) return;
+  backdrop_blur_.shutdown();
   rtt_.shutdown();
   for (auto& b : vbs_) destroy_buffer(b);
   for (auto& b : ibs_) destroy_buffer(b);
@@ -166,6 +169,7 @@ void Ui4VkRenderer::shutdown() {
 
 void Ui4VkRenderer::begin_frame(uint64_t frame_index) {
   if (!initialized_) return;
+  backdrop_blur_.begin_frame(frame_index);
   std::vector<uint32_t> reclaimed;
   pool_core_.begin_frame(frame_index, &reclaimed);
   for (uint32_t s : reclaimed) {
@@ -505,6 +509,15 @@ Ui4RttTarget* Ui4VkRenderer::record_rtt_pass(VkCommandBuffer cmd, uint32_t group
   record_batches_in_pass(cmd, fslot, width, height, frame);
   rtt_.end_target(cmd, *target);
   return target;
+}
+
+bool Ui4VkRenderer::record_backdrop_blur(VkCommandBuffer cmd, VkImage color_image, VkImageView color_view,
+                                         VkFormat color_format, VkImageLayout& color_layout,
+                                         VkPipelineStageFlags2& last_stage, VkAccessFlags2& last_access, uint32_t width,
+                                         uint32_t height, uint64_t frame_index, const Ui4BackdropBlurRequest& req) {
+  if (!initialized_ || !backdrop_blur_.is_initialized()) return false;
+  return backdrop_blur_.record(cmd, color_image, color_view, color_format, color_layout, last_stage, last_access, width,
+                               height, frame_index, req);
 }
 
 }  // namespace carview

@@ -440,7 +440,7 @@ void test_all_prebuilt_spirv() {
     }
   }
   std::sort(spv_files.begin(), spv_files.end());
-  check_str(spv_files.size() == 58u, "expected 58 prebuilt SPIR-V shaders, found " + std::to_string(spv_files.size()));
+  check_str(spv_files.size() == 59u, "expected 59 prebuilt SPIR-V shaders, found " + std::to_string(spv_files.size()));
 
   uint32_t max_pc = 0;
   uint32_t bindless_count = 0;
@@ -616,14 +616,14 @@ void test_manifest_and_host_source() {
   std::ifstream mf(manifest_path);
   check(mf.good(), "shader_manifest.json exists");
   const std::string text((std::istreambuf_iterator<char>(mf)), std::istreambuf_iterator<char>());
-  check(text.find("\"total_shader_files\": 62") != std::string::npos, "manifest tracks all 62 shader files");
-  check(text.find("\"entry_shaders\": 58") != std::string::npos, "manifest tracks 58 entry shaders");
+  check(text.find("\"total_shader_files\": 63") != std::string::npos, "manifest tracks all 63 shader files");
+  check(text.find("\"entry_shaders\": 59") != std::string::npos, "manifest tracks 59 entry shaders");
   check(text.find("\"shared_headers\": 4") != std::string::npos, "manifest tracks 4 shared headers");
   check(text.find("\"point_size_shaders\": 0") != std::string::npos, "manifest reports 0 PointSize shaders");
   check(text.find("\"point_coord_shaders\": 0") != std::string::npos, "manifest reports 0 PointCoord shaders");
-  check(text.find("\"vulkan_1_3_ready\": 58") != std::string::npos, "manifest reports 58/58 Vulkan 1.3 ready");
-  check(text.find("\"metal_3_ready\": 58") != std::string::npos, "manifest reports 58/58 Metal 3 ready");
-  check(text.find("\"dx12_sm_6_6_ready\": 58") != std::string::npos, "manifest reports 58/58 DirectX 12 SM 6.6 ready");
+  check(text.find("\"vulkan_1_3_ready\": 59") != std::string::npos, "manifest reports 59/59 Vulkan 1.3 ready");
+  check(text.find("\"metal_3_ready\": 59") != std::string::npos, "manifest reports 59/59 Metal 3 ready");
+  check(text.find("\"dx12_sm_6_6_ready\": 59") != std::string::npos, "manifest reports 59/59 DirectX 12 SM 6.6 ready");
   check(text.find("\"bda_shaders\": 0") != std::string::npos, "manifest reports 0 BDA shaders");
   check(text.find("\"name\": \"stars.vert\"") != std::string::npos, "manifest contains stars.vert entry");
   check(text.find("\"name\": \"stars.frag\"") != std::string::npos, "manifest contains stars.frag entry");
@@ -792,7 +792,7 @@ int main() {
   test_flag_bitmask_float32_exact_decode();
   test_shadow_and_smoothstep_invariants();
   if (g_failed == 0) {
-    std::printf("rhi_shader_compat_tests: PASS (62 shaders audited, stars quads + R3-A1 verified)\n");
+    std::printf("rhi_shader_compat_tests: PASS (63 shaders audited, stars quads + R3-A1 verified)\n");
     return 0;
   }
   std::fprintf(stderr, "rhi_shader_compat_tests: %d check(s) failed\n", g_failed);

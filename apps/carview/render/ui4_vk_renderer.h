@@ -10,6 +10,7 @@
 #include <string_view>
 #include <vector>
 
+#include "render/ui4_backdrop_blur.h"
 #include "render/ui4_rtt_pass.h"
 #include "ui/ui4_draw_compiler.h"
 #include "ui/ui4_texture_pool.h"
@@ -60,10 +61,17 @@ class Ui4VkRenderer {
   Ui4RttTarget* record_rtt_pass(VkCommandBuffer cmd, uint32_t group_id, uint32_t width, uint32_t height,
                                 uint64_t frame_index, const CompiledUi4Frame& frame, std::string* error = nullptr);
 
+  // Records the GPU Dual-Kawase backdrop blur pass onto an active color target.
+  bool record_backdrop_blur(VkCommandBuffer cmd, VkImage color_image, VkImageView color_view, VkFormat color_format,
+                            VkImageLayout& color_layout, VkPipelineStageFlags2& last_stage, VkAccessFlags2& last_access,
+                            uint32_t width, uint32_t height, uint64_t frame_index, const Ui4BackdropBlurRequest& req);
+
   // Per-Renderer bridge hooks (zero monolith growth on renderer.h).
   static Ui4VkRenderer* for_renderer(const class Renderer* r);
   static void set_pending_draw_list(const class Renderer* r, shift::ui::v4::Ui4DrawList draw_list);
   static void clear_pending_draw_list(const class Renderer* r);
+  static void set_pending_backdrop_blur(const class Renderer* r, const Ui4BackdropBlurRequest& req);
+  static void clear_pending_backdrop_blur(const class Renderer* r);
 
  private:
   struct GpuBuffer {
@@ -136,6 +144,7 @@ class Ui4VkRenderer {
   Ui4TexturePoolCore pool_core_{Ui4TexturePoolCore::kDefaultCapacity};
   std::vector<GpuTexture> gpu_textures_;
   Ui4RttPass rtt_;
+  Ui4BackdropBlur backdrop_blur_;
 };
 
 }  // namespace carview
