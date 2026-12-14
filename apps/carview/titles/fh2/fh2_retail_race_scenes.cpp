@@ -10,6 +10,7 @@
 #include "scene_screen.h"
 #include "screens/result_table.h"
 #include "titles/fh2/fh2_retail_ui_tiles.h"
+#include "ui/ui4_director_host.h"
 #include "ui/ui4_scene_toolkit.h"
 #include "ui4_chrome.h"
 
@@ -42,6 +43,8 @@ bool draw_fh2_starting_grid_scene(const Fh2RetailMenuContext& ctx, float fw, flo
   const SceneDraw& sd = sc.scene();
   const SceneFrame f = SceneScreen::frame(fw, fh);
   sc.bindings().fit_text = false;
+  ui4_director_host().prepare_scene_overlay(out_ui, fw, fh, "fh2:Anth_STARTING_GRID", "Anth_STARTING_GRID",
+                                            shift::ui::BackdropOverlayKind::kOptions, -1, 0.72f);
   sc.show(sc.node("BG_Fade"), 0.55f);
   sc.hide(sc.node("Timer"));
   const int rh = sc.node("RotationHelper");
@@ -107,14 +110,15 @@ bool draw_fh2_prerace_assists_scene(const MultiGameShell& shell, const Fh2Retail
   if (!sc.ok()) return false;
   const SceneDraw& sd = sc.scene();
   const SceneFrame f = SceneScreen::frame(fw, fh);
-  SceneTimeline timeline;
-  timeline.bind(sd.scene(), false);
-  if (!timeline.go_to(0, "INTRO")) return false;
-  const auto& bgf = sd.scene()->bgf;
-  timeline.set_time(0, float(bgf.slides[size_t(bgf.find_slide(0, "INTRO"))].end_ms));
   auto rows = shell.difficulty_assist_rows();
   if (rows.empty()) return false;
   const size_t cur = std::min(shell.assist_list_cursor(), rows.size() - 1);
+  ui4_director_host().prepare_scene_overlay(out_ui, fw, fh, "fh2:300_C_OPT_ASSISTS_DIFFICULTY",
+                                            "300_C_OPT_ASSISTS_DIFFICULTY", shift::ui::BackdropOverlayKind::kOptions,
+                                            int(cur), 0.72f);
+  SceneTimeline& timeline = ui4_timeline_cache().acquire("fh2:300_C_OPT_ASSISTS_DIFFICULTY", sd.scene(), false);
+  if (timeline.slide(0) != "INTRO" && !timeline.go_to(0, "INTRO")) return false;
+  timeline.advance(1.0f / 60.0f);
   for (auto& row : rows) {
     if (row.key == "abs") row.label = loc_upper(ctx.loc, "InGame", "IDS_ABS", "ABS");
     if (row.key == "tcs") row.label = loc_upper(ctx.loc, "InGame", "IDS_TCS", "TCS");
@@ -143,7 +147,10 @@ bool draw_fh2_prerace_assists_scene(const MultiGameShell& shell, const Fh2Retail
   for (size_t i = 0; i < rows.size(); ++i) {
     const int item = items[i];
     const int component = timeline.item_of_node(item);
-    if (component < 0 || !timeline.go_to(uint32_t(component), i == cur ? "Focused" : "Blurred")) return false;
+    const std::string_view want_slide = (i == cur) ? "Focused" : "Blurred";
+    if (component < 0) return false;
+    if (timeline.slide(uint32_t(component)) != want_slide && !timeline.go_to(uint32_t(component), want_slide))
+      return false;
     sc.text(sd.find("Text_Label", item), rows[i].label);
     sc.text(sd.find("Text_Current", item), rows[i].value_label);
     const int percent = sd.find("Text_Percent", item);
@@ -205,6 +212,8 @@ bool draw_fh2_post_race_scene(const Fh2RetailMenuContext& ctx, float fw, float f
   sc.bindings().fit_text = true;
 
   const PostRaceSummary* pr = ctx.post_race;
+  ui4_director_host().prepare_scene_overlay(out_ui, fw, fh, "fh2:H_POST_RACE_RESULTS", "H_POST_RACE_RESULTS",
+                                            shift::ui::BackdropOverlayKind::kOptions, pr ? int(pr->page) : 0, 0.74f);
   const std::string event_lbl =
       (pr && !pr->event_title.empty()) ? upper_utf8(pr->event_title) : upper_utf8(ctx.hub_name);
   const auto credits = pr ? pr->base_cr + pr->assist_bonus_cr + pr->clean_bonus_cr : 0;
@@ -305,6 +314,8 @@ bool draw_fh2_championship_event_modal(const Fh2RetailMenuContext& ctx, int curs
   if (!sc.ok()) return false;
   const SceneDraw& sd = sc.scene();
   const SceneFrame f = SceneScreen::frame(fw, fh);
+  ui4_director_host().prepare_scene_overlay(out_ui, fw, fh, "fh2:Anth_EventHub_Modal", "Anth_EventHub",
+                                            shift::ui::BackdropOverlayKind::kOptions, std::clamp(cursor, 0, 2), 0.56f);
   ui4kit::GridMenuConfig cfg{};
   cfg.title_main = "CHAMPIONSHIP EVENT";
   cfg.selected_tile = std::clamp(cursor, 0, 2);
@@ -421,6 +432,8 @@ bool draw_fh2_prerace_grid_menu(const Fh2RetailMenuContext& ctx, int cursor, std
   if (!sc.ok()) return false;
   const SceneDraw& sd = sc.scene();
   const SceneFrame f = SceneScreen::frame(fw, fh);
+  ui4_director_host().prepare_scene_overlay(out_ui, fw, fh, "fh2:Anth_RaceMenu", "Anth_RaceMenu",
+                                            shift::ui::BackdropOverlayKind::kOptions, std::clamp(cursor, 0, 4), 0.52f);
   ui4kit::GridMenuConfig cfg{};
   cfg.title_prefix = std::string(hub_title) + " /";
   cfg.title_main = std::string(event_title);

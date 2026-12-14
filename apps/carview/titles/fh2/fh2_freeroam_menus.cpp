@@ -16,6 +16,7 @@
 #include "titles/fh2/fh2_director.h"
 #include "titles/fh2/fh2_garage_flow.h"
 #include "titles/fh2/fh2_retail_ui_internal.h"
+#include "ui/ui4_director_host.h"
 #include "ui/ui4_scene_toolkit.h"
 #include "ui4_chrome.h"
 namespace carview {
@@ -201,9 +202,10 @@ bool draw_fh2_retail_pause_4tab(const Fh2RetailMenuContext& ctx, const MultiGame
   sc.bindings().fit_text = false;
   const int tab = std::clamp(ctx.pause_tab, 0, 3);
   const int sel = std::max(0, ctx.pause_tile);
-  const bool show_notif =
-      (ctx.skill_points_avail > 0 ||
-       (shell && (shell->context().fh2_skill_points > 0 || shell->context().fh2_pending_wheelspins > 0)));
+  ui4_director_host().prepare_scene_overlay(out_ui, fw, fh, "fh2:Anth_925_PAUSE_MENU_FIRSTPASS",
+                                            "Anth_925_PAUSE_MENU_FIRSTPASS", shift::ui::BackdropOverlayKind::kPause,
+                                            tab * 16 + sel, 0.78f);
+  const bool show_notif = (ctx.skill_points_avail > 0 || (shell && shell->context().fh2_skill_points > 0));
   sc.show(sc.node("BG_Fade"), 0.52f);
   for (const char* h : {"Multiplayer_Timer", "PopupTimeGroup", "EndOfRaceCountdown", "ScreenTitle"})
     sc.hide(sc.node(h));
@@ -332,7 +334,7 @@ void draw_pause_page(const Fh2FreeroamUiFlowState& flow, const shift::games::fh2
   const bool stats = flow.pause_page == PausePage::kStats;
   const float left = 0.15f * fw, right = 0.85f * fw;
   out.clear();
-  out.rect(0, 0, fw, fh, ui::rgba(10, 12, 17, 200));
+  Ui4DirectorHost::draw_aspect_backdrop(out, fw, fh, "fh2", shift::ui::BackdropOverlayKind::kPause, 1.0f, true, 0.90f);
   out.rect(left, 0.13f * fh, right, 0.86f * fh, ui::rgba(24, 27, 34, 248));
   out.text(left + 0.025f * fw, 0.17f * fh, stats ? "CAREER STATS" : "RIVALS  /  OFFLINE BRONZE TARGETS",
            {.size = 0.031f * fh, .color = ui::rgba(246, 237, 38)});

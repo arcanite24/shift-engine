@@ -72,6 +72,8 @@ Ui4DirectorHost& ui4_director_host() {
 void Ui4DirectorHost::shutdown() {
   clear_pending_gpu_ui4();
   scene_cache_.clear();
+  overlay_states_.clear();
+  active_overlay_slot_.clear();
   active_renderer_ = nullptr;
   audio_sink_ = nullptr;
   initialized_ = false;
@@ -227,6 +229,40 @@ void Ui4DirectorHost::draw_aspect_backdrop(ui::List& out_ui, float fw, float fh,
   const uint32_t bot = ui::rgba(ch(prof.tint_rgba[0]), ch(prof.tint_rgba[1]), ch(prof.tint_rgba[2]), ch(a));
   // Full-bleed edge-to-edge coverage across any aspect ratio (16:9, 1.854:1, 21:9, 32:9).
   out_ui.fullscreen_band(0.0f, 0.0f, fw, fh, top, bot);
+}
+
+void Ui4DirectorHost::prepare_scene_overlay(ui::List& out_ui, float fw, float fh, std::string_view slot_key,
+                                            std::string_view scene_name, shift::ui::BackdropOverlayKind backdrop_kind,
+                                            int focus_id, float alpha_scale, float dt_sec) {
+  const std::string key(slot_key);
+  auto& st = overlay_states_[key];
+  const float step = std::clamp(dt_sec, 0.0f, 0.1f);
+  if (active_overlay_slot_ != key) {
+    active_overlay_slot_ = key;
+    st.elapsed_sec = 0.0f;
+    st.last_focus = focus_id;
+    if (!scene_name.empty()) (void)emit_ui_cue(scene_name, "INTRO");
+  } else if (focus_id >= 0) {
+    if (st.last_focus >= 0 && st.last_focus != focus_id && !scene_name.empty()) {
+      (void)emit_ui_cue(scene_name, "NAVIGATION");
+    }
+    st.last_focus = focus_id;
+  }
+  st.elapsed_sec += step;
+  draw_aspect_backdrop(out_ui, fw, fh, title_id_, backdrop_kind, st.elapsed_sec, /*entering=*/true, alpha_scale);
+}
+
+void Ui4DirectorHost::reset_overlay_slot(std::string_view slot_key) {
+  const std::string key(slot_key);
+  overlay_states_.erase(key);
+  if (active_overlay_slot_ == key) active_overlay_slot_.clear();
+}
+
+int Ui4DirectorHost::overlay_focus_for(std::string_view slot_key) const {
+  if (const auto it = overlay_states_.find(std::string(slot_key)); it != overlay_states_.end()) {
+    return it->second.last_focus;
+  }
+  return -1;
 }
 
 int Ui4DirectorHost::classify_audio_cue_kind(std::string_view play_name) {

@@ -14,6 +14,7 @@
 #include "shift/catalog/racing_catalog.h"
 #include "shift/core/string_utils.h"
 #include "titles/fh2/fh2_retail_ui.h"
+#include "ui/ui4_director_host.h"
 #include "ui/ui4_hud_widgets.h"
 #include "ui/ui4_scene_toolkit.h"
 
@@ -92,7 +93,8 @@ bool draw_starter_car_select_native(Renderer* renderer, Ui4GpuBridge& bridge, co
   const SceneDraw& sd = sc.scene();
   const SceneFrame f = SceneScreen::frame(w, h);
   sc.bindings().fit_text = false;
-
+  ui4_director_host().prepare_scene_overlay(out_ui, w, h, "fh2:108_C_BUY_CARSELECT", "108_C_BUY_CARSELECT",
+                                            shift::ui::BackdropOverlayKind::kOptions, int(sel), 0.65f);
   sc.show(sc.node("BG_Fade"), 0.42f);
   for (const char* hn : {"Timer", "BlackOut", "OnlineRoadtrip_Background", "PACK_NAME", "PRICE_INFO", "SPINNER",
                          "PlayerBar", "ButtonBar"}) {
@@ -204,7 +206,8 @@ bool draw_starter_paint_select_native(ui::List& out_ui, float w, float h,
   const SceneDraw& sd = sc.scene();
   const SceneFrame f = SceneScreen::frame(w, h);
   sc.bindings().fit_text = false;
-
+  ui4_director_host().prepare_scene_overlay(out_ui, w, h, "fh2:114_C_BUY_BUYCAR_COLOR", "114_C_BUY_BUYCAR_COLOR",
+                                            shift::ui::BackdropOverlayKind::kOptions, sel, 0.55f);
   sc.hide(sc.node("PlayerBar"));
   sc.hide(sc.node("ButtonBar"));
   sc.hide(sc.node("PlayerCredits"));

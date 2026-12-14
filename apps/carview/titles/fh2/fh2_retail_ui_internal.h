@@ -125,8 +125,6 @@ bool draw_fh2_skill_tree_scene(const MultiGameShell& shell, const Fh2RetailMenuC
                                ui::List& out_ui);
 bool draw_fh2_event_hub_scene(const MultiGameShell& shell, const Fh2RetailMenuContext& ctx, float fw, float fh,
                               ui::List& out_ui);
-bool draw_fh2_wheelspin_scene(const MultiGameShell& shell, const Fh2RetailMenuContext& ctx, float fw, float fh,
-                              ui::List& out_ui);
 
 }  // namespace fh2ui
 }  // namespace carview

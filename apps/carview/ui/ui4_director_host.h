@@ -70,6 +70,14 @@ class Ui4DirectorHost {
                                    shift::ui::BackdropOverlayKind kind, float elapsed_sec, bool entering = true,
                                    float alpha_scale = 1.0f);
 
+  // Unified non-16:9 backdrop + overlay slot timing + ui4audio intro/navigation cue dispatcher.
+  void prepare_scene_overlay(ui::List& out_ui, float fw, float fh, std::string_view slot_key,
+                             std::string_view scene_name, shift::ui::BackdropOverlayKind backdrop_kind,
+                             int focus_id = -1, float alpha_scale = 1.0f, float dt_sec = 1.0f / 60.0f);
+  void reset_overlay_slot(std::string_view slot_key);
+  std::string_view active_overlay_slot() const { return active_overlay_slot_; }
+  int overlay_focus_for(std::string_view slot_key) const;
+
   // Maps a ui4audio play event name into a canonical menu SFX category (0=move, 1=select, 2=back, 3=open/tab).
   static int classify_audio_cue_kind(std::string_view play_name);
 
@@ -79,13 +87,19 @@ class Ui4DirectorHost {
   bool initialized() const { return initialized_; }
 
  private:
+  struct OverlaySlotState {
+    float elapsed_sec = 0.0f;
+    int last_focus = -1;
+  };
   bool initialized_ = false;
   std::string title_id_ = "shared";
+  std::string active_overlay_slot_;
   const Renderer* active_renderer_ = nullptr;
   shift::ui::v4::Ui4SceneDirector director_;
   shift::ui::v4::Ui4ViewModel vm_;
   AudioSinkFn audio_sink_;
   std::unordered_map<std::string, std::shared_ptr<const shift::ui::v4::AnarkSceneV4>> scene_cache_;
+  std::unordered_map<std::string, OverlaySlotState> overlay_states_;
 };
 
 Ui4DirectorHost& ui4_director_host();

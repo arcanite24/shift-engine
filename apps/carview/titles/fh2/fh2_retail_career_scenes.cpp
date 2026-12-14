@@ -3,30 +3,19 @@
 #include <algorithm>
 #include <array>
 #include <bit>
-#include <cctype>
-#include <cmath>
-#include <cstdio>
-#include <cstring>
 #include <format>
-#include <functional>
-#include <memory>
 #include <string>
-#include <unordered_map>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
 #include "car_list_screen.h"
-#include "game_hud.h"
-#include "hud_scene.h"
 #include "runtime/game_session.h"
 #include "scene_screen.h"
-#include "scene_timeline.h"
 #include "shift/core/string_utils.h"
 #include "titles/fh2/fh2_director.h"
 #include "titles/fh2/fh2_freeroam_menus.h"
 #include "titles/fh2/fh2_retail_ui_tiles.h"
-#include "traffic/roads.h"
+#include "ui/ui4_director_host.h"
 #include "ui/ui4_scene_toolkit.h"
 #include "ui4_chrome.h"
 
@@ -69,6 +58,8 @@ bool draw_fh2_garage_scene(const MultiGameShell& shell, const Fh2RetailMenuConte
   const auto& opts = shell.fh2_starter_options();
   const size_t total = opts.size();
   const size_t cursor = (total == 0u) ? 0u : std::min(shell.starter_cursor(), total - 1u);
+  ui4_director_host().prepare_scene_overlay(out_ui, fw, fh, "fh2:Anth_Garage", "Anth_Garage",
+                                            shift::ui::BackdropOverlayKind::kOptions, int(cursor), 0.70f);
   ui4kit::GridMenuConfig cfg{};
   cfg.title_main = loc_upper(ctx.loc, "Garage", "IDS_ChooseFirstCar", "CHOOSE YOUR FIRST CAR");
   cfg.selected_tile = int(cursor);
@@ -193,6 +184,8 @@ bool draw_fh2_retail_perks_grid(const MultiGameShell& shell, const Fh2RetailMenu
            (c > 0u && is_un(r * 5u + c - 1u)) || (c + 1u < 5u && is_un(r * 5u + c + 1u));
   };
 
+  ui4_director_host().prepare_scene_overlay(out_ui, fw, fh, "fh2:Anth_Skill_Tree", "Anth_Skill_Tree",
+                                            shift::ui::BackdropOverlayKind::kOptions, int(sel), 0.72f);
   sc.show(sc.node("BG_Fade"), 0.54f);
   if (const int tt = sc.node("TitleTape"); tt >= 0) {
     ui4kit::show_subtree_raised(sc, tt, 1.0f);
@@ -351,6 +344,8 @@ bool draw_fh2_event_hub_scene(const MultiGameShell& shell, const Fh2RetailMenuCo
       scene_name = "Anth_EventHub_Showcase";
     } else if (m == "roadtrip" && carview::ui_scene("Anth_DestinationHub") != nullptr) {
       scene_name = "Anth_DestinationHub";
+    } else if ((m == "final" || m == "finale") && carview::ui_scene("Anth_EventHub_HorizonFinal") != nullptr) {
+      scene_name = "Anth_EventHub_HorizonFinal";
     }
   }
   SceneScreen sc(scene_name);
@@ -361,7 +356,8 @@ bool draw_fh2_event_hub_scene(const MultiGameShell& shell, const Fh2RetailMenuCo
   const SceneDraw& sd = sc.scene();
   const SceneFrame f = SceneScreen::frame(fw, fh);
   sc.bindings().fit_text = false;
-
+  ui4_director_host().prepare_scene_overlay(out_ui, fw, fh, "fh2:" + scene_name, scene_name,
+                                            shift::ui::BackdropOverlayKind::kOptions, int(sel), 0.70f);
   sc.show(sc.node("BG_Fade"), 0.50f);
   sc.hide(sc.node("Multiplayer_Timer"));
   sc.hide(sc.node("PopupTimeGroup"));

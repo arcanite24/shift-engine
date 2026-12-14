@@ -2,15 +2,9 @@
 
 #include <algorithm>
 #include <array>
-#include <cctype>
 #include <cmath>
 #include <cstdio>
-#include <cstring>
-#include <functional>
-#include <memory>
 #include <string>
-#include <unordered_map>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -18,7 +12,6 @@
 #include "hud_scene.h"
 #include "runtime/driving_hud_state.h"
 #include "scene_screen.h"
-#include "scene_timeline.h"
 #include "screens/map/driving_minimap.h"
 #include "shift/core/string_utils.h"
 #include "titles/fh2/fh2_retail_ui_tiles.h"

@@ -10,6 +10,7 @@
 #include "shift/core/string_utils.h"
 #include "titles/fh2/fh2_garage_flow.h"
 #include "titles/fh2/fh2_retail_ui_tiles.h"
+#include "ui/ui4_director_host.h"
 #include "ui/ui4_hud_widgets.h"
 #include "ui/ui4_scene_toolkit.h"
 #include "ui4_chrome.h"
@@ -59,26 +60,6 @@ void bind_527_title_and_desc(SceneScreen& sc, const SceneDraw& sd, const std::st
 
 }  // namespace
 
-bool draw_fh2_wheelspin_scene(const MultiGameShell& shell, const Fh2RetailMenuContext& ctx, float fw, float fh,
-                              ui::List& out_ui) {
-  const int pending = std::max(0, shell.context().fh2_pending_wheelspins);
-  const auto& last_prize = shell.context().fh2_last_wheelspin_label;
-  ui4kit::ModalSpec modal{};
-  modal.title = loc_upper(ctx.loc, "Wheelspin", "IDS_HorizonWheelspin", "HORIZON WHEELSPIN");
-  modal.message =
-      loc_upper(ctx.loc, "Wheelspin", "IDS_PendingWheelspins", "SPINS REMAINING") + " " + std::to_string(pending);
-  if (!last_prize.empty()) modal.message += "\n" + upper_utf8(last_prize);
-  if (!ui4kit::draw_retail_message_modal(out_ui, modal, fw, fh)) return false;
-  if (pending > 0) {
-    draw_fh2_help_bar(out_ui, fw, fh,
-                      {{"A", loc_upper(ctx.loc, "Wheelspin", "IDS_Spin", "SPIN")},
-                       {"B", loc_upper(ctx.loc, "HelpButtons", "IDS_Back", "BACK")}});
-  } else {
-    draw_fh2_help_bar(out_ui, fw, fh, {{"B", loc_upper(ctx.loc, "HelpButtons", "IDS_Back", "BACK")}});
-  }
-  return true;
-}
-
 void draw_fh2_auto_upgrade_classes_scene(const Fh2RetailMenuContext& ctx, const Fh2GarageFlowState& gf, float fw,
                                          float fh, ui::List& out_ui) {
   SceneScreen sc("568_C_UPG_WIZ_SEARCH");
@@ -104,6 +85,8 @@ void draw_fh2_auto_upgrade_classes_scene(const Fh2RetailMenuContext& ctx, const 
        "Supercar class delivering extreme grip, aero downforce, and blistering acceleration.", 900},
   }};
   const int cur = std::clamp(gf.auto_class_cursor, 0, 4);
+  ui4_director_host().prepare_scene_overlay(out_ui, fw, fh, "fh2:568_C_UPG_WIZ_SEARCH", "568_C_UPG_WIZ_SEARCH",
+                                            shift::ui::BackdropOverlayKind::kOptions, cur, 0.72f);
   sc.hide(sc.node("REQUIRED_BY_CODE"));
   bind_527_title_and_desc(sc, sd, "UPGRADES /", "AUTO UPGRADE", kCls[size_t(cur)].title, kCls[size_t(cur)].desc);
 
@@ -216,6 +199,8 @@ void draw_fh2_custom_upgrade_cats_scene(const Fh2RetailMenuContext& ctx, const F
        "Engine swaps, drivetrain conversions, and aspiration transform your build."},
   }};
   const int cur = std::clamp(gf.custom_cat_cursor, 0, 5);
+  ui4_director_host().prepare_scene_overlay(out_ui, fw, fh, "fh2:527_C_UPG_UPGRADES", "527_C_UPG_UPGRADES",
+                                            shift::ui::BackdropOverlayKind::kOptions, cur, 0.72f);
   sc.hide(sc.node("Group_DYNOGRAPH"));
   sc.hide(sc.node("Group_PART"));
   sc.hide(sc.node("Group_STATS"));

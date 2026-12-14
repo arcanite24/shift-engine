@@ -510,7 +510,9 @@ bool draw_car_select_scene_common(const MultiGameShell& shell, const Fh2RetailMe
   const SceneDraw& sd = sc.scene();
   const SceneFrame f = SceneScreen::frame(fw, fh);
   sc.bindings().fit_text = false;
-
+  ui4_director_host().prepare_scene_overlay(out_ui, fw, fh, buy_mode ? "fh2:108_buy" : "fh2:108_garage",
+                                            "108_C_BUY_CARSELECT", shift::ui::BackdropOverlayKind::kOptions,
+                                            int(cursor), 0.72f);
   sc.show(sc.node("BG_Fade"), 0.58f);
   for (const char* h : {"Timer", "BlackOut", "OnlineRoadtrip_Background", "PACK_NAME", "PRICE_INFO", "SPINNER"})
     sc.hide(sc.node(h));

@@ -492,8 +492,6 @@ bool draw_fh2_retail_shell_screen(const MultiGameShell& shell, const Fh2RetailMe
       return draw_fh2_skill_tree_scene(shell, ctx, fw, fh, out_ui);
     case ShellScreen::kEventPicker:
       return draw_fh2_event_hub_scene(shell, ctx, fw, fh, out_ui);
-    case ShellScreen::kWheelspin:
-      return draw_fh2_wheelspin_scene(shell, ctx, fw, fh, out_ui);
     case ShellScreen::kPreRace:
       return draw_fh2_prerace_assists_scene(shell, ctx, fw, fh, out_ui);
     case ShellScreen::kPostRace: {
