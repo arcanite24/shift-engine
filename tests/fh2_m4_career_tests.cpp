@@ -1,12 +1,16 @@
 #include <sqlite3.h>
 
+#include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <memory>
 #include <string>
 #include <vector>
 
 #include "games/fh2/fh2_session.h"
+#include "games/fh2/fh2_showcases.h"
+#include "race/owt.h"
 #include "shift/vfs/vfs.h"
 
 namespace {
@@ -258,10 +262,145 @@ void test_m41_road_trips_divisions_heats_finale_postgame() {
   CHECK(pg_series && pg_series->car_bucket_id == 2 && pg_series->destination_event_set_id == 6);
 }
 
+std::vector<uint8_t> build_straight_owt_v1(uint32_t count) {
+  std::vector<uint8_t> owt;
+  auto push_be32 = [&](uint32_t v) {
+    owt.push_back(uint8_t(v >> 24));
+    owt.push_back(uint8_t(v >> 16));
+    owt.push_back(uint8_t(v >> 8));
+    owt.push_back(uint8_t(v));
+  };
+  auto push_bef = [&](float f) {
+    uint32_t u = 0;
+    std::memcpy(&u, &f, sizeof(u));
+    push_be32(u);
+  };
+  owt.insert(owt.end(), {'O', 'W', 'T', 'M'});
+  push_be32(1u);
+  push_be32(0u);
+  push_be32(0u);
+  push_be32(count);
+  for (int i = 0; i < 3; ++i) push_be32(0u);
+  for (uint32_t i = 0; i < count; ++i) {
+    for (float v : {static_cast<float>(i) * 100.0f, 10.0f, 0.0f, 0.0f, 0.0f, 0.0f, 6.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f})
+      push_bef(v);
+  }
+  owt.insert(owt.end(), {'O', 'W', 'T', 'M'});
+  push_be32(1u);
+  push_be32(0u);
+  push_be32(0u);
+  return owt;
+}
+
+void test_m42_retail_showcases() {
+  TempDir dir("m42");
+  sqlite3* db = nullptr;
+  CHECK(sqlite3_open(":memory:", &db) == SQLITE_OK);
+  std::unique_ptr<sqlite3, decltype(&sqlite3_close)> guard(db, sqlite3_close);
+  const char* sql = R"(
+    CREATE TABLE RoadTripLocations(Id INT, Name TEXT, ImagePath TEXT, LocationType INT);
+    INSERT INTO RoadTripLocations VALUES(5,'Saint-Martin','SaintMartin',1),(6,'Castelletto','Castelletto',1),(8,'San Giovanni','SanGimignano',1);
+    CREATE TABLE RoadTrips(Id INT, Name TEXT, [Order] INT, Credits INT, XP INT);
+    INSERT INTO RoadTrips VALUES(1,'RT1',1,30000,10000),(2,'RT2',2,40000,15000),(3,'RT3',3,50000,20000);
+    CREATE TABLE DestinationEventSets(Id INT, Name TEXT, DestinationId INT, RoadTripId INT, [Order] INT, TrophiesRequired INT);
+    INSERT INTO DestinationEventSets VALUES(1,'Castelletto 1',6,1,1,4),(3,'San Gimignano 1',8,1,2,4),(6,'Saint Martin 1',5,2,1,4),(9,'Castelletto 2',6,3,1,4);
+    CREATE TABLE DestinationEvents(Id INT, DestinationEventSetId INT, EventId INT, RoadTripEventType INT, PlayerCarId INT, ImagePath TEXT);
+    INSERT INTO DestinationEvents VALUES
+      (2,1,561,2,513,''),(19,3,544,2,1494,''),(38,6,92,2,1093,''),(57,9,210,2,1683,'');
+    CREATE TABLE Races(EventId INT, TrackId INT, NumLaps INT, RaceModeId INT);
+    INSERT INTO Races VALUES(561,911,1,0),(544,904,1,0),(92,578,1,0),(210,902,1,0);
+    CREATE TABLE Tracks(Id INT, RouteId INT, RibbonConfiguration INT, Length INT);
+    INSERT INTO Tracks VALUES(911,8005,2,7165),(904,8002,2,8454),(578,8001,2,6155),(902,8003,2,5694);
+    CREATE TABLE Events(Id INT, Name TEXT, CashPrize INT);
+    INSERT INTO Events VALUES(561,'Crop Duster',0),(544,'Attack Helicopter',0),(92,'Horizon Express',0),(210,'Red Arrows',0);
+    CREATE TABLE Rewards_EventCars(Id INT, EventId INT, CarId INT, ColorIndex INT, UpgradesFile TEXT, MinFinishPlace INT);
+    INSERT INTO Rewards_EventCars VALUES(1,92,1093,1,'',1),(2,561,513,1,'',1),(3,544,1494,1,'',1),(4,210,1683,1,'',1);
+    CREATE TABLE Data_Car(Id INT, MediaName TEXT);
+    INSERT INTO Data_Car VALUES(513,'DOD_ChargerRT_69'),(1494,'BOW_NemesisEXR_12'),(1093,'CHE_Corvette_60'),(1683,'AST_Vanquish_13');
+  )";
+  CHECK(sqlite3_exec(db, sql, nullptr, nullptr, nullptr) == SQLITE_OK);
+  sqlite3_int64 db_size = 0;
+  std::unique_ptr<unsigned char, decltype(&sqlite3_free)> bytes(sqlite3_serialize(db, "main", &db_size, 0),
+                                                                sqlite3_free);
+  auto mem = std::make_shared<shift::vfs::MemoryMount>("m42_mem");
+  mem->add_file("media/db/gamedb.slt", std::vector<uint8_t>(bytes.get(), bytes.get() + db_size));
+
+  const char* airborne = R"(<EventIDtoShowcaseMap>
+    <ShowcaseEvent eventid="92" refname="Horizon Express">
+      <Names objectfilename="Anim_WBTrain.pgeo" anim_in_race="Anim_WBTrain"/>
+      <Opponent LocStringDriverName="IDS_Showcase_Pilot1" LocStringVehicleName="IDS_Showcase_Vehicle1"/>
+      <Timing in_race_anim_cross_start_time="2.869" in_race_anim_cross_finish_time="155.775"/>
+      <TimingCheckpoints><CheckPoint Time="0.0" SplineDistToNext="215.228" AdditionalRubberBandOffset="0.0"/><CheckPoint Time="155.775" SplineDistToNext="1027.105" AdditionalRubberBandOffset="0.002"/></TimingCheckpoints>
+    </ShowcaseEvent>
+    <ShowcaseEvent eventid="561" refname="Crop_Duster">
+      <Names objectfilename="ANIM_Crop_Duster_Showcase.pgeo" anim_in_race="ANIM_Crop_Duster_Showcase"/>
+      <Opponent LocStringDriverName="IDS_Showcase_Pilot2" LocStringVehicleName="IDS_Showcase_Vehicle2"/>
+      <Timing in_race_anim_cross_start_time="4.8" in_race_anim_cross_finish_time="180.2"/>
+    </ShowcaseEvent>
+    <ShowcaseEvent eventid="544" refname="Attack_Helicopter">
+      <Names objectfilename="ANIM_Attack_Helicopter_Showcase.pgeo" anim_in_race="ANIM_Attack_Helicopter_Showcase"/>
+      <Timing in_race_anim_cross_start_time="3.0" in_race_anim_cross_finish_time="166.33"/>
+    </ShowcaseEvent>
+    <ShowcaseEvent eventid="210" refname="Red_Arrows">
+      <Names objectfilename="Red_Arrows.pgeo" anim_in_race="Red_Arrows"/>
+      <Timing in_race_anim_cross_start_time="2.9" in_race_anim_cross_finish_time="125.749"/>
+    </ShowcaseEvent>
+    <ShowcaseEvent eventid="560" refname="Cargo_Plane"><Names objectfilename="Anim_Cargo_Plane_Showcase.pgeo"/></ShowcaseEvent>
+    <ShowcaseEvent eventid="562" refname="Balloon"><Names objectfilename="Anim_Balloon_Showcase.pgeo"/></ShowcaseEvent>
+  </EventIDtoShowcaseMap>)";
+  mem->add_text("media/tracks/anthem/airborne_challenges.xml", airborne);
+
+  const auto owt = build_straight_owt_v1(12u);
+  for (int rid : {8005, 8002, 8001, 8003})
+    mem->add_file("media/aiopenworld/anthem/ribbon_00/Route" + std::to_string(rid) + ".owt", owt);
+
+  shift::vfs::VirtualFileSystem vfs;
+  vfs.mount(mem, shift::vfs::MountLayer::kBaseDisc);
+  fh2::Fh2OpenWorldSession session;
+  CHECK(session.init(vfs, dir.path));
+  const auto& cat = session.catalog();
+
+  // Only 4 retail showcases loaded; cut 560/562 filtered out; ShowcaseEvent XML & Rewards_EventCars bound.
+  CHECK(cat.showcases.size() == 4u);
+  CHECK(cat.find_showcase_by_event_id(560) == nullptr && cat.find_showcase_by_event_id(562) == nullptr);
+  const auto* s561 = cat.find_showcase_by_event_id(561);
+  const auto* s544 = cat.find_showcase_by_event_id(544);
+  const auto* s92 = cat.find_showcase_by_event_id(92);
+  const auto* s210 = cat.find_showcase_by_event_id(210);
+  CHECK(s561 && s561->route_id == 8005 && s561->player_car_id == 513 && s561->player_car_media == "DOD_ChargerRT_69" &&
+        s561->reward_car_id == 513 && s561->pgeo_stem == "ANIM_Crop_Duster_Showcase" &&
+        std::fabs(s561->duration_s - 175.4) < 1e-2);
+  CHECK(s544 && s544->route_id == 8002 && s544->player_car_id == 1494 &&
+        s544->player_car_media == "BOW_NemesisEXR_12" && s544->reward_car_id == 1494);
+  CHECK(s92 && s92->route_id == 8001 && s92->player_car_id == 1093 && s92->player_car_media == "CHE_Corvette_60" &&
+        s92->reward_car_id == 1093 && s92->pilot_name_ids == "IDS_Showcase_Pilot1");
+  CHECK(s210 && s210->route_id == 8003 && s210->player_car_id == 1683 && s210->player_car_media == "AST_Vanquish_13" &&
+        s210->reward_car_id == 1683);
+
+  // OWT route binding in Fh2ShowcaseDirector.
+  fh2::Fh2ShowcaseDirector director;
+  CHECK(director.load_from_vfs(vfs, &cat) == 4u);
+  CHECK(director.loaded_airborne_xml());
+  CHECK(director.start_showcase(561));
+  CHECK(director.using_real_recording() && std::fabs(director.duration_sec() - 175.4) < 0.2);
+
+  // Prize cars awarded once on victory for all 4 retail showcases.
+  session.opening().mark_completed();
+  for (const auto [eid, car_id] :
+       std::array<std::pair<int, int64_t>, 4>{{{561, 513}, {544, 1494}, {92, 1093}, {210, 1683}}}) {
+    const auto before = session.garage().cars.size();
+    const auto paid = session.complete_showcase(eid, true, 40000, 3500);
+    CHECK(paid.first > 0 && session.garage().cars.size() == before + 1);
+    CHECK(session.garage().cars.back().car_id == car_id && session.garage().cars.back().is_prize);
+    CHECK(session.complete_showcase(eid, true, 40000, 3500).first == 0);
+  }
+}
+
 }  // namespace
 
 int main() {
   test_m41_road_trips_divisions_heats_finale_postgame();
+  test_m42_retail_showcases();
   if (g_failed == 0) std::printf("PASS: fh2_m4_career_tests\n");
   return g_failed == 0 ? 0 : 1;
 }

@@ -8,6 +8,7 @@
 #include <unordered_map>
 
 #include "fh1data/car_recording.h"
+#include "race/owt.h"
 #include "shift/core/string_utils.h"
 
 namespace shift::games::fh2 {
@@ -239,112 +240,135 @@ std::vector<Fh2ShowcaseWaypoint> anchor_recording_track(const std::vector<Fh2Sho
   return out;
 }
 
+bool load_owt_showcase_track(const shift::vfs::VirtualFileSystem& vfs, int route_id, double duration_s,
+                             std::vector<Fh2ShowcaseWaypoint>& out) {
+  out.clear();
+  race::AiLineFile owt{};
+  if (route_id <= 0 || !race::load_owt_route(vfs, route_id, "anthem", "ribbon_00", {}, owt, nullptr)) return false;
+  const auto pts = race::centre_waypoints(owt);
+  if (pts.size() < 2u) return false;
+  std::vector<double> cum(pts.size(), 0.0);
+  for (size_t i = 1; i < pts.size(); ++i)
+    cum[i] = cum[i - 1] + std::hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1], pts[i][2] - pts[i - 1][2]);
+  if (cum.back() < 1.0) return false;
+  const double dur = std::max(10.0, duration_s);
+  out.reserve(pts.size());
+  for (size_t i = 0; i < pts.size(); ++i) {
+    Fh2ShowcaseWaypoint wp{};
+    wp.time_s = (cum[i] / cum.back()) * dur;
+    wp.pos = {static_cast<float>(pts[i][0]), static_cast<float>(pts[i][1]), static_cast<float>(pts[i][2])};
+    out.push_back(wp);
+  }
+  populate_waypoint_kinematics(out, nullptr);
+  return true;
+}
+
+void merge_showcase_spec(Fh2ShowcaseEventDef& dst, const Fh2ShowcaseSpec& sp) {
+  const bool authored =
+      sp.in_race_anim_cross_finish_time > sp.in_race_anim_cross_start_time || sp.timing_checkpoints.size() >= 2u;
+  dst.has_authored_duration = dst.has_authored_duration || authored;
+  if (sp.event_id > 0) dst.event_id = sp.event_id;
+  if (!sp.pgeo_stem.empty()) dst.pgeo_stem = sp.pgeo_stem;
+  if (sp.duration_s > 1.0) dst.duration_s = sp.duration_s;
+  if (!sp.title.empty()) dst.title = sp.title;
+  if (!sp.rival_vehicle.empty()) dst.rival_vehicle = sp.rival_vehicle;
+  if (!sp.hub.empty()) dst.hub = sp.hub;
+  if (!sp.timing_checkpoints.empty()) dst.timing_checkpoints = sp.timing_checkpoints;
+  if (sp.destination_event_set_id > 0) dst.destination_event_set_id = sp.destination_event_set_id;
+  if (sp.route_id > 0) dst.route_id = sp.route_id;
+  if (sp.player_car_id > 0) dst.player_car_id = sp.player_car_id;
+  if (!sp.player_car_media.empty()) dst.player_car_media = sp.player_car_media;
+  if (sp.reward_car_id > 0) dst.reward_car_id = sp.reward_car_id;
+}
+
 }  // namespace
 
 const std::vector<Fh2ShowcaseEventDef>& canonical_fh2_showcases() {
   static const std::vector<Fh2ShowcaseEventDef> kEvents = {
-      Fh2ShowcaseEventDef{
-          0,
-          92,
-          "train",
-          "Horizon Express Showcase",
-          "Horizon Express",
-          "Castelletto",
-          "Anim_WBTrain",
-          "media/carrecordings/showcase_playercar.fcx",
-          {9544.5f, 3.8f, -7944.3f},
-          0.35f,
-          3.2f,
-          52.0,
-          35000,
-          3200,
-          {},
-      },
-      Fh2ShowcaseEventDef{
-          1,
-          210,
-          "jets",
-          "Red Arrows Showcase",
-          "Red Arrows Jet Team",
-          "Nice",
-          "Red_Arrows",
-          "media/carrecordings/showcase_displayteam_playercar.fcx",
-          {-344.9f, 6.5f, -5813.2f},
-          0.78f,
-          2.6f,
-          46.0,
-          40000,
-          3600,
-          {},
-      },
-      Fh2ShowcaseEventDef{
-          2,
-          544,
-          "helicopter",
-          "Attack Helicopter Showcase",
-          "Attack Helicopter",
-          "Sisteron",
-          "ANIM_Attack_Helicopter_Showcase",
-          "media/carrecordings/roadtrip_destinationsisteron_playercar.fcx",
-          {-4150.0f, 67.8f, -1727.4f},
-          3.14f,
-          3.5f,
-          50.0,
-          42000,
-          3800,
-          {},
-      },
-      Fh2ShowcaseEventDef{
-          3,
-          560,
-          "cargo_plane",
-          "Cargo Plane Showcase",
-          "Cargo Plane",
-          "Montellino",
-          "Anim_Cargo_Plane_Showcase",
-          "media/carrecordings/roadtrip_departure_02_car_01.fcx",
-          {8845.0f, 156.2f, -2810.0f},
-          -0.62f,
-          5.5f,
-          54.0,
-          48000,
-          4200,
-          {},
-      },
-      Fh2ShowcaseEventDef{
-          4,
-          561,
-          "crop_duster",
-          "Crop Duster Showcase",
-          "Crop Duster",
-          "San Giovanni",
-          "ANIM_Crop_Duster_Showcase",
-          "media/carrecordings/jetty_drive_car_01.fcx",
-          {5221.8f, 181.5f, -3423.0f},
-          1.25f,
-          2.8f,
-          48.0,
-          52000,
-          4600,
-          {},
-      },
-      Fh2ShowcaseEventDef{
-          5,
-          562,
-          "balloon",
-          "Hot Air Balloon Showcase",
-          "Hot Air Balloon",
-          "Saint-Martin",
-          "ANIM_Showcase_Event_Balloon_Race",
-          "media/carrecordings/roadtrip_arrival_01_car_01.fcx",
-          {1965.0f, 146.0f, -3075.0f},
-          -0.45f,
-          6.5f,
-          60.0,
-          60000,
-          5000,
-          {},
-      },
+      Fh2ShowcaseEventDef{0,
+                          561,
+                          "crop_duster",
+                          "Crop Duster Showcase",
+                          "Crop Duster",
+                          "Castelletto",
+                          "ANIM_Crop_Duster_Showcase",
+                          "media/carrecordings/jetty_drive_car_01.fcx",
+                          {9544.5f, 3.8f, -7944.3f},
+                          1.25f,
+                          2.8f,
+                          175.4,
+                          52000,
+                          4600,
+                          {},
+                          false,
+                          1,
+                          8005,
+                          513,
+                          "DOD_ChargerRT_69",
+                          513},
+      Fh2ShowcaseEventDef{1,
+                          544,
+                          "helicopter",
+                          "Attack Helicopter Showcase",
+                          "Attack Helicopter",
+                          "San Giovanni",
+                          "ANIM_Attack_Helicopter_Showcase",
+                          "media/carrecordings/roadtrip_destinationsisteron_playercar.fcx",
+                          {5221.8f, 181.5f, -3423.0f},
+                          3.14f,
+                          3.5f,
+                          163.33,
+                          42000,
+                          3800,
+                          {},
+                          false,
+                          3,
+                          8002,
+                          1494,
+                          "BOW_NemesisEXR_12",
+                          1494},
+      Fh2ShowcaseEventDef{2,
+                          92,
+                          "train",
+                          "Horizon Express Showcase",
+                          "Horizon Express",
+                          "Saint-Martin",
+                          "Anim_WBTrain",
+                          "media/carrecordings/showcase_playercar.fcx",
+                          {1965.0f, 146.0f, -3075.0f},
+                          0.35f,
+                          3.2f,
+                          152.906,
+                          35000,
+                          3200,
+                          {},
+                          false,
+                          6,
+                          8001,
+                          1093,
+                          "CHE_Corvette_60",
+                          1093},
+      Fh2ShowcaseEventDef{3,
+                          210,
+                          "jets",
+                          "Red Arrows Showcase",
+                          "Red Arrows Jet Team",
+                          "Castelletto",
+                          "Red_Arrows",
+                          "media/carrecordings/showcase_displayteam_playercar.fcx",
+                          {9544.5f, 3.8f, -7944.3f},
+                          0.78f,
+                          2.6f,
+                          122.849,
+                          40000,
+                          3600,
+                          {},
+                          false,
+                          9,
+                          8003,
+                          1683,
+                          "AST_Vanquish_13",
+                          1683},
   };
   return kEvents;
 }
@@ -422,129 +446,88 @@ const Fh2ShowcaseEventDef* Fh2ShowcaseDirector::active_event() const {
   return &events_[static_cast<size_t>(active_index_)];
 }
 
-size_t Fh2ShowcaseDirector::load_from_vfs(const shift::vfs::VirtualFileSystem& vfs) {
+size_t Fh2ShowcaseDirector::load_from_vfs(const shift::vfs::VirtualFileSystem& vfs, const Fh2Catalog* catalog) {
   reset();
   events_ = canonical_fh2_showcases();
   vfs_tracks_.assign(events_.size(), {});
   discovered_recordings_.clear();
   loaded_airborne_xml_ = false;
 
-  // 1. Populate retail showcase specs from media/tracks/anthem/airborne_challenges.xml when present.
+  if (catalog) {
+    for (const auto& sp : catalog->showcases)
+      for (auto& ev : events_)
+        if (sp.event_id > 0 && ev.event_id == sp.event_id) merge_showcase_spec(ev, sp);
+  }
   for (std::string_view p : {"media/tracks/anthem/airborne_challenges.xml", "tracks/anthem/airborne_challenges.xml"}) {
     std::vector<uint8_t> xml_bytes;
-    if (vfs.read_file(p, xml_bytes) && !xml_bytes.empty()) {
-      std::string xml(xml_bytes.begin(), xml_bytes.end());
-      std::vector<Fh2ShowcaseSpec> specs;
-      if (parse_fh2_airborne_challenges_xml(xml, specs, nullptr) && !specs.empty()) {
-        loaded_airborne_xml_ = true;
-        for (const auto& sp : specs) {
-          Fh2ShowcaseEventDef* target = nullptr;
-          for (auto& ev : events_) {
-            if ((sp.event_id > 0 && ev.event_id == sp.event_id) ||
-                (!sp.slug.empty() && lower_ascii(ev.slug) == lower_ascii(sp.slug)) ||
-                (!sp.pgeo_stem.empty() && lower_ascii(ev.pgeo_stem) == lower_ascii(sp.pgeo_stem))) {
-              target = &ev;
-              break;
-            }
-          }
-          const bool has_authored_duration = sp.in_race_anim_cross_finish_time > sp.in_race_anim_cross_start_time ||
-                                             sp.timing_checkpoints.size() >= 2u;
-          if (target) {
-            target->has_authored_duration = has_authored_duration;
-            if (sp.event_id > 0) target->event_id = sp.event_id;
-            if (!sp.pgeo_stem.empty()) target->pgeo_stem = sp.pgeo_stem;
-            if (sp.duration_s > 1.0) target->duration_s = sp.duration_s;
-            if (!sp.title.empty()) target->title = sp.title;
-            if (!sp.rival_vehicle.empty()) target->rival_vehicle = sp.rival_vehicle;
-            if (!sp.hub.empty()) target->hub = sp.hub;
-            target->timing_checkpoints = sp.timing_checkpoints;
-          } else {
-            Fh2ShowcaseEventDef ev{};
-            ev.id = static_cast<int>(events_.size());
-            ev.event_id = sp.event_id;
-            ev.slug = sp.slug;
-            ev.title = sp.title;
-            ev.rival_vehicle = sp.rival_vehicle;
-            ev.hub = sp.hub;
-            ev.pgeo_stem = sp.pgeo_stem;
-            ev.duration_s = (sp.duration_s > 1.0) ? sp.duration_s : 50.0;
-            ev.start_pos = {-344.9f, 6.5f, -5813.2f};
-            ev.reward_cr = 40000;
-            ev.reward_xp = 3600;
-            ev.timing_checkpoints = sp.timing_checkpoints;
-            ev.has_authored_duration = has_authored_duration;
-            events_.push_back(std::move(ev));
-          }
-        }
-        vfs_tracks_.assign(events_.size(), {});
-      }
-      break;
+    if (!vfs.read_file(p, xml_bytes) || xml_bytes.empty()) continue;
+    std::string xml(xml_bytes.begin(), xml_bytes.end());
+    std::vector<Fh2ShowcaseSpec> specs;
+    if (parse_fh2_airborne_challenges_xml(xml, specs, nullptr) && !specs.empty()) {
+      loaded_airborne_xml_ = true;
+      for (const auto& sp : specs)
+        for (auto& ev : events_)
+          if ((sp.event_id > 0 && ev.event_id == sp.event_id) ||
+              (!sp.slug.empty() && lower_ascii(ev.slug) == lower_ascii(sp.slug)))
+            merge_showcase_spec(ev, sp);
+    }
+    break;
+  }
+
+  size_t paired_count = 0u;
+  for (size_t i = 0; i < events_.size(); ++i) {
+    if (load_owt_showcase_track(vfs, events_[i].route_id, events_[i].duration_s, vfs_tracks_[i])) {
+      events_[i].start_pos = vfs_tracks_[i].front().pos;
+      events_[i].start_heading_rad = vfs_tracks_[i].front().yaw_rad;
+      ++paired_count;
     }
   }
 
-  // 2. Discover all .fcx and .fcr files anywhere in VFS (real disc: media/carrecordings/*.fcx/.fcr).
   std::vector<std::string> candidates;
-  for (const auto& vpath : vfs.list_files("")) {
-    if (iends_with_ascii(vpath, ".fcx") || iends_with_ascii(vpath, ".fcr")) {
-      candidates.push_back(vpath);
-    }
-  }
+  for (const auto& vpath : vfs.list_files(""))
+    if (iends_with_ascii(vpath, ".fcx") || iends_with_ascii(vpath, ".fcr")) candidates.push_back(vpath);
   std::sort(candidates.begin(), candidates.end());
-
   std::unordered_map<std::string, std::vector<Fh2ShowcaseWaypoint>> parsed_cache;
   std::vector<uint8_t> raw;
   for (const auto& vpath : candidates) {
     raw.clear();
-    if (!vfs.read_file(vpath, raw, nullptr)) continue;
     std::vector<Fh2ShowcaseWaypoint> wps;
-    if (parse_showcase_recording(raw, wps, nullptr) && wps.size() >= 2u) {
+    if (vfs.read_file(vpath, raw, nullptr) && parse_showcase_recording(raw, wps, nullptr) && wps.size() >= 2u) {
       discovered_recordings_.push_back(vpath);
       parsed_cache.emplace(vpath, std::move(wps));
     }
   }
+  if (discovered_recordings_.empty()) return paired_count;
 
-  if (discovered_recordings_.empty()) return 0u;
-
-  const auto match_keyword = [&](std::string_view keyword) -> std::string {
-    for (const auto& vpath : discovered_recordings_) {
-      if (vpath.find(keyword) != std::string::npos) return vpath;
-    }
-    return {};
-  };
-
-  const std::array<std::vector<std::string_view>, 6> kKeywordSets = {{
-      {"showcase_playercar.fcx", "showcase_playercar.fcr", "train", "wbtrain", "showcase", "festival_departure"},
+  const std::array<std::vector<std::string_view>, 4> kKeywords = {{
+      {"jetty_drive", "crop_duster", "duster", "biplane"},
+      {"destinationsisteron_playercar", "helicopter", "roadtrip_arrival"},
+      {"showcase_playercar.fcx", "showcase_playercar.fcr", "train", "wbtrain", "showcase"},
       {"showcase_displayteam_playercar.fcx", "showcase_displayteam_playercar.fcr", "displayteam", "red_arrows", "jet"},
-      {"destinationsisteron_playercar", "helicopter", "sisteron", "roadtrip_arrival"},
-      {"roadtrip_departure_02", "cargo", "plane", "destinationamalfi", "montellino"},
-      {"jetty_drive", "crop_duster", "duster", "biplane", "sangimi"},
-      {"balloon", "saint_martin", "roadtrip_arrival_01", "roadtrip_departure_01"},
   }};
-
-  size_t paired_count = 0u;
   for (size_t i = 0; i < events_.size(); ++i) {
+    if (vfs_tracks_[i].size() >= 2u) continue;
     std::string chosen;
     const std::string preferred = lower_ascii(events_[i].recording_vpath);
-    if (!preferred.empty() && parsed_cache.find(preferred) != parsed_cache.end()) {
+    if (!preferred.empty() && parsed_cache.contains(preferred)) {
       chosen = preferred;
-    } else if (i < kKeywordSets.size()) {
-      for (std::string_view kw : kKeywordSets[i]) {
-        chosen = match_keyword(kw);
+    } else if (i < kKeywords.size()) {
+      for (std::string_view kw : kKeywords[i]) {
+        for (const auto& vpath : discovered_recordings_)
+          if (vpath.find(kw) != std::string::npos) {
+            chosen = vpath;
+            break;
+          }
         if (!chosen.empty()) break;
       }
     }
-    if (chosen.empty()) {
-      chosen = discovered_recordings_[i % discovered_recordings_.size()];
-    }
-
-    auto it = parsed_cache.find(chosen);
-    if (it != parsed_cache.end() && it->second.size() >= 2u) {
+    if (chosen.empty()) chosen = discovered_recordings_[i % discovered_recordings_.size()];
+    if (const auto it = parsed_cache.find(chosen); it != parsed_cache.end() && it->second.size() >= 2u) {
       vfs_tracks_[i] = it->second;
       events_[i].recording_vpath = chosen;
       ++paired_count;
     }
   }
-
   return paired_count;
 }
 

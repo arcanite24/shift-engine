@@ -451,7 +451,7 @@ bool parse_airborne_challenges_xml(std::string_view xml, std::vector<ShowcaseSpe
   };
 
   for (const auto& t : tags) {
-    if (t.name == "challengeevent") {
+    if (t.name == "challengeevent" || t.name == "showcaseevent") {
       if (t.closing) {
         flush();
       } else {
@@ -460,7 +460,7 @@ bool parse_airborne_challenges_xml(std::string_view xml, std::vector<ShowcaseSpe
         cur = ShowcaseSpec{};
         cur.event_id = int64_t(std::llround(t.number("eventid", 0.0)));
         cur.horizon_id = horizon_id_for_event(cur.event_id);
-        refname = t.attr("refname");
+        cur.ref_name = refname = t.attr("refname");
         fill_uniform_difficulty(cur, 1.0, 0.75, 1.3);
       }
       continue;
@@ -472,18 +472,17 @@ bool parse_airborne_challenges_xml(std::string_view xml, std::vector<ShowcaseSpe
       if (t.has("anim_in_race")) cur.anim_in_race = t.attr("anim_in_race");
     } else if (t.name == "opponent") {
       if (t.has("locstringpilotname")) cur.pilot_name_ids = t.attr("locstringpilotname");
+      if (t.has("locstringdrivername")) cur.pilot_name_ids = t.attr("locstringdrivername");
       if (t.has("locstringairvehname")) cur.vehicle_name_ids = t.attr("locstringairvehname");
+      if (t.has("locstringvehiclename")) cur.vehicle_name_ids = t.attr("locstringvehiclename");
     } else if (t.name == "animstart") {
       cur.on_countdown = t.boolean("on_countdown", false);
     } else if (t.name == "timing") {
       cur.cross_start_time_s = t.number("in_race_anim_cross_start_time", cur.cross_start_time_s);
       cur.cross_finish_time_s = t.number("in_race_anim_cross_finish_time", cur.cross_finish_time_s);
     } else if (t.name == "checkpoint") {
-      ShowcaseTimingCheckpoint cp;
-      cp.time_s = t.number("time", 0.0);
-      cp.spline_dist_to_next = t.number("splinedisttonext", 0.0);
-      cp.additional_rb_offset = t.number("additionalrubberbandoffset", 0.0);
-      cur.timing_checkpoints.push_back(cp);
+      cur.timing_checkpoints.push_back(
+          {t.number("time", 0.0), t.number("splinedisttonext", 0.0), t.number("additionalrubberbandoffset", 0.0)});
     } else if (t.name == "rubberbanding") {
       cur.rubber_band_spring = t.number("rubber_band_spring", cur.rubber_band_spring);
       cur.rubber_band_accel_rate = t.number("accel_rate", cur.rubber_band_accel_rate);
@@ -507,7 +506,7 @@ bool parse_airborne_challenges_xml(std::string_view xml, std::vector<ShowcaseSpe
   flush();
 
   if (out.empty()) {
-    if (error) *error = "airborne_challenges.xml: no ChallengeEvent entries found";
+    if (error) *error = "airborne_challenges.xml: no ShowcaseEvent/ChallengeEvent entries found";
     return false;
   }
   return true;

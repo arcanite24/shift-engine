@@ -6,18 +6,7 @@ namespace shift::games::fh2 {
 namespace {
 constexpr double kMpsToMph = 2.2369362920544;
 constexpr double kMphToKmh = 1.609344;
-// DestinationEvents, DestinationEventSets and Rewards_EventCars, ordered by tour and destination.
 constexpr int kTrophiesPerDestination = 4;
-struct ShowcaseMilestone {
-  int event_id, destination, prize_car, prize_class;
-  double prize_pi;
-};
-constexpr ShowcaseMilestone kShowcaseMilestones[] = {
-    {561, 1, 513, 0, 0.522825},
-    {544, 2, 1494, 3, 0.710951},
-    {92, 5, 1093, 0, 0.506257},
-    {210, 9, 1683, 4, 0.767595},
-};
 // Indexed by Fh2OpeningStage, in career order.
 constexpr const char* kOpeningStageNames[] = {
     "SplashIntros",     "PressStart",       "ToneVideo", "HuracanArrivalDrive",
@@ -654,14 +643,18 @@ bool Fh2OpenWorldSession::start_bucket_list(int id) {
 bool Fh2OpenWorldSession::showcase_unlocked(int event_id) const {
   if (showcase_completed(event_id)) return true;
   if (!opening_.is_completed()) return false;
-  const auto milestone = std::ranges::find(kShowcaseMilestones, event_id, &ShowcaseMilestone::event_id);
-  if (milestone != std::end(kShowcaseMilestones))
-    return road_trip_.state().road_trips_completed >= milestone->destination ||
-           road_trip_.total_championships_won() >= kTrophiesPerDestination * (milestone->destination - 1);
-  const std::string_view hub = event_id == 560 ? "montellino" : event_id == 562 ? "saint_martin" : "";
-  return !hub.empty() && std::ranges::any_of(road_trip_.hub_progress(), [hub](const Fh2HubProgress& progress) {
-    return progress.visited && progress.key == hub;
-  });
+  const auto* sc = catalog_.find_showcase_by_event_id(event_id);
+  if (!sc) return false;
+  if (sc->destination_event_set_id > 0 &&
+      (road_trip_.unlocked_event_sets().contains(sc->destination_event_set_id) ||
+       (road_trip_.state().convoy_arrived &&
+        road_trip_.state().destination_event_set_id == sc->destination_event_set_id) ||
+       road_trip_.state().is_post_game()))
+    return true;
+  if (sc->itinerary_destination_order > 0)
+    return road_trip_.state().road_trips_completed >= sc->itinerary_destination_order ||
+           road_trip_.total_championships_won() >= kTrophiesPerDestination * (sc->itinerary_destination_order - 1);
+  return false;
 }
 
 std::pair<int64_t, int> Fh2OpenWorldSession::complete_showcase(int event_id, bool won, int64_t reward_cr,
@@ -671,9 +664,8 @@ std::pair<int64_t, int> Fh2OpenWorldSession::complete_showcase(int event_id, boo
   if (!won && !first_finish) return {};
   if (won) {
     won_showcases_.insert(event_id);
-    const auto prize = std::ranges::find(kShowcaseMilestones, event_id, &ShowcaseMilestone::event_id);
-    if (prize != std::end(kShowcaseMilestones))
-      (void)garage::award_prize_car(garage_, prize->prize_car, prize->prize_pi, prize->prize_class, 1, {}, nullptr,
+    if (const auto* sc = catalog_.find_showcase_by_event_id(event_id); sc && sc->reward_car_id > 0)
+      (void)garage::award_prize_car(garage_, sc->reward_car_id, sc->reward_car_pi, sc->reward_car_class, 1, {}, nullptr,
                                     false);
   }
   const int64_t credits = won ? reward_cr - (first_finish ? 0 : reward_cr / 4) : reward_cr / 4;

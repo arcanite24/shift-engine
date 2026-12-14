@@ -341,7 +341,7 @@ void test_showcase_payout_round_trip() {
   CHECK(retry.progression().driver_xp() == starting_xp + event.reward_xp);
   CHECK(retry.garage().cars.size() == starting_cars + 1);
   if (!retry.garage().cars.empty())
-    CHECK(retry.garage().cars.back().car_id == 1093 && retry.garage().cars.back().is_prize);
+    CHECK(retry.garage().cars.back().car_id == event.reward_car_id && retry.garage().cars.back().is_prize);
   CHECK(retry.save(&error));
 
   fh2::Fh2OpenWorldSession replay;

@@ -587,8 +587,8 @@
       "duplicate_helpers": 2
     },
     "games/fh2/src/fh2_catalog.cpp": {
-      "max_loc": 2308,
-      "max_func_loc": 215
+      "max_loc": 2287,
+      "max_func_loc": 206
     },
     "games/fh2/src/fh2_module.cpp": {
       "duplicate_helpers": 2
@@ -597,9 +597,7 @@
       "max_func_loc": 182
     },
     "games/fh2/src/fh2_showcases.cpp": {
-      "max_loc": 793,
-      "max_func_loc": 125,
-      "max_nesting": 6
+      "max_loc": 776
     },
     "games/fm3/include/games/fm3/fm3_calendar.h": {
       "max_loc": 412
@@ -1005,7 +1003,7 @@
       "max_nesting": 7
     },
     "libs/race/src/showcase.cpp": {
-      "max_loc": 1045,
+      "max_loc": 1044,
       "max_func_loc": 249,
       "duplicate_helpers": 2
     },
@@ -1286,7 +1284,7 @@
       "max_func_loc": 288
     },
     "tests/fh2_gameplay_tests.cpp": {
-      "max_loc": 2627,
+      "max_loc": 2622,
       "max_func_loc": 325,
       "relative_includes": 1
     },

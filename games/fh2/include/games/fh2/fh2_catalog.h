@@ -191,6 +191,18 @@ struct Fh2ShowcaseSpec {
   double in_race_anim_cross_finish_time = 0.0;
   double duration_s = 50.0;
   std::vector<Fh2ShowcaseTimingCheckpoint> timing_checkpoints;
+  int64_t destination_event_set_id = 0;
+  int itinerary_destination_order = 0;
+  int track_id = 0;
+  int route_id = 0;
+  int route_length_m = 0;
+  int64_t player_car_id = 0;
+  std::string player_car_media;
+  int64_t reward_car_id = 0;
+  int reward_car_class = 0;
+  double reward_car_pi = 0.52;
+  int reward_color_index = 1;
+  int reward_min_finish_place = 1;
 };
 
 // Parses retail media/tracks/anthem/airborne_challenges.xml into Fh2ShowcaseSpec entries.

@@ -10,6 +10,7 @@
 #include <unordered_map>
 
 #include "audio/xml.h"
+#include "race/showcase.h"
 #include "shift/catalog/sqlite_columns.h"
 #include "shift/core/string_utils.h"
 #include "shift/vfs/archive_text.h"
@@ -23,6 +24,7 @@ using shift::catalog::col_text;
 using shift::catalog::ColSelector;
 using shift::catalog::deserialize_into;
 using shift::catalog::list_table_columns;
+using shift::core::iends_with_ascii;
 using shift::core::lower_ascii;
 
 bool natural_less(std::string_view a, std::string_view b) {
@@ -1238,28 +1240,24 @@ void apply_gameobjs_barn_finds(const std::vector<Fh2GameObjPlacement>& objs, std
 }
 
 void apply_showcase_canonical_metadata(Fh2ShowcaseSpec& spec) {
+  if (iends_with_ascii(spec.pgeo_stem, ".pgeo")) spec.pgeo_stem.resize(spec.pgeo_stem.size() - 5u);
   const std::string lo = lower_ascii(spec.pgeo_stem + " " + spec.ref_name);
   struct Meta {
     int eid;
-    const char* t1;
-    const char* t2;
-    const char* slug;
-    const char* title;
-    const char* rival;
-    const char* hub;
-    const char* pgeo;
+    const char *t1, *t2, *slug, *title, *rival, *hub, *pgeo, *car_media;
+    int64_t set_id, car_id;
+    int dest_order, track_id, route_id, car_class;
+    double car_pi;
   };
-  static constexpr std::array<Meta, 6> kMeta{{
-      {92, "wbtrain", "train", "train", "Horizon Express Showcase", "Horizon Express", "Castelletto", "Anim_WBTrain"},
-      {210, "red_arrows", "jet", "jets", "Red Arrows Showcase", "Red Arrows Jet Team", "Nice", "Red_Arrows"},
-      {544, "helicopter", "chopper", "helicopter", "Attack Helicopter Showcase", "Attack Helicopter", "Sisteron",
-       "ANIM_Attack_Helicopter_Showcase"},
-      {560, "cargo_plane", "cargo", "cargo_plane", "Cargo Plane Showcase", "Cargo Plane", "Montellino",
-       "Anim_Cargo_Plane_Showcase"},
-      {561, "crop_duster", "biplane", "crop_duster", "Crop Duster Showcase", "Crop Duster", "San Giovanni",
-       "ANIM_Crop_Duster_Showcase"},
-      {562, "balloon", "balloon", "balloon", "Hot Air Balloon Showcase", "Hot Air Balloon", "Saint-Martin",
-       "ANIM_Showcase_Event_Balloon_Race"},
+  static constexpr std::array<Meta, 4> kMeta{{
+      {561, "crop_duster", "biplane", "crop_duster", "Crop Duster Showcase", "Crop Duster", "Castelletto",
+       "ANIM_Crop_Duster_Showcase", "DOD_ChargerRT_69", 1, 513, 1, 911, 8005, 0, 0.522825},
+      {544, "helicopter", "chopper", "helicopter", "Attack Helicopter Showcase", "Attack Helicopter", "San Giovanni",
+       "ANIM_Attack_Helicopter_Showcase", "BOW_NemesisEXR_12", 3, 1494, 2, 904, 8002, 3, 0.710951},
+      {92, "wbtrain", "train", "train", "Horizon Express Showcase", "Horizon Express", "Saint-Martin", "Anim_WBTrain",
+       "CHE_Corvette_60", 6, 1093, 5, 578, 8001, 0, 0.506257},
+      {210, "red_arrows", "jet", "jets", "Red Arrows Showcase", "Red Arrows Jet Team", "Castelletto", "Red_Arrows",
+       "AST_Vanquish_13", 9, 1683, 9, 902, 8003, 4, 0.767595},
   }};
   for (const auto& m : kMeta) {
     if (spec.event_id == m.eid || lo.find(m.t1) != std::string::npos || lo.find(m.t2) != std::string::npos) {
@@ -1267,8 +1265,17 @@ void apply_showcase_canonical_metadata(Fh2ShowcaseSpec& spec) {
       spec.slug = m.slug;
       spec.title = m.title;
       spec.rival_vehicle = m.rival;
-      spec.hub = m.hub;
+      if (spec.hub.empty()) spec.hub = m.hub;
       if (spec.pgeo_stem.empty()) spec.pgeo_stem = m.pgeo;
+      if (spec.destination_event_set_id <= 0) spec.destination_event_set_id = m.set_id;
+      if (spec.itinerary_destination_order <= 0) spec.itinerary_destination_order = m.dest_order;
+      if (spec.track_id <= 0) spec.track_id = m.track_id;
+      if (spec.route_id <= 0) spec.route_id = m.route_id;
+      if (spec.player_car_id <= 0) spec.player_car_id = m.car_id;
+      if (spec.player_car_media.empty()) spec.player_car_media = m.car_media;
+      if (spec.reward_car_id <= 0) spec.reward_car_id = m.car_id;
+      spec.reward_car_class = m.car_class;
+      spec.reward_car_pi = m.car_pi;
       return;
     }
   }
@@ -1276,60 +1283,7 @@ void apply_showcase_canonical_metadata(Fh2ShowcaseSpec& spec) {
   if (spec.title.empty())
     spec.title = spec.ref_name.empty() ? ("Showcase #" + std::to_string(spec.event_id)) : spec.ref_name;
   if (spec.rival_vehicle.empty()) spec.rival_vehicle = spec.pgeo_stem.empty() ? spec.title : spec.pgeo_stem;
-  if (spec.hub.empty()) spec.hub = "Nice";
-}
-
-void collect_airborne_events_recursive(const audio::XmlNode& node, std::vector<Fh2ShowcaseSpec>& out) {
-  if (audio::iequals(node.name, "ChallengeEvent")) {
-    Fh2ShowcaseSpec spec{};
-    spec.event_id = static_cast<int>(std::llround(node.number("eventid", 0.0)));
-    spec.ref_name = node.attr("refname");
-
-    if (const auto* names = node.child("Names")) {
-      spec.pgeo_stem = names->attr("objectfilename");
-      spec.anim_in_race = names->attr("anim_in_race");
-    }
-    if (const auto* opp = node.child("Opponent")) {
-      spec.pilot_name_ids = opp->attr("locstringpilotname");
-      spec.vehicle_name_ids = opp->attr("locstringairvehname");
-    }
-    if (const auto* timing = node.child("Timing")) {
-      spec.in_race_anim_cross_start_time = timing->number("in_race_anim_cross_start_time", 0.0);
-      spec.in_race_anim_cross_finish_time = timing->number("in_race_anim_cross_finish_time", 0.0);
-    }
-    auto read_checkpoints = [&](const audio::XmlNode& parent) {
-      for (const auto& ch : parent.children) {
-        if (!audio::iequals(ch.name, "Checkpoint")) continue;
-        Fh2ShowcaseTimingCheckpoint cp{};
-        cp.time_s = ch.number("time", 0.0);
-        cp.spline_dist_to_next = ch.number("splinedisttonext", 0.0);
-        cp.additional_rb_offset = ch.number("additionalrubberbandoffset", 0.0);
-        spec.timing_checkpoints.push_back(cp);
-      }
-    };
-    if (const auto* tcps = node.child("TimingCheckpoints")) {
-      read_checkpoints(*tcps);
-    }
-    read_checkpoints(node);
-
-    if (spec.in_race_anim_cross_finish_time > spec.in_race_anim_cross_start_time) {
-      spec.duration_s = spec.in_race_anim_cross_finish_time - spec.in_race_anim_cross_start_time;
-    } else if (spec.timing_checkpoints.size() >= 2u &&
-               spec.timing_checkpoints.back().time_s > spec.timing_checkpoints.front().time_s) {
-      spec.duration_s = spec.timing_checkpoints.back().time_s - spec.timing_checkpoints.front().time_s;
-    } else {
-      spec.duration_s = 50.0;
-    }
-
-    if (spec.event_id > 0 || !spec.pgeo_stem.empty()) {
-      apply_showcase_canonical_metadata(spec);
-      out.push_back(std::move(spec));
-    }
-    return;
-  }
-  for (const auto& ch : node.children) {
-    collect_airborne_events_recursive(ch, out);
-  }
+  if (spec.hub.empty()) spec.hub = "Castelletto";
 }
 
 void parse_fallback_speed_xml(std::string_view trap_xml, std::string_view zone_xml,
@@ -1488,10 +1442,11 @@ bool load_destination_championships(sqlite3* db, Fh2Catalog& cat, std::unordered
   ColSelector tracks(list_table_columns(db, "main", "Tracks"));
   const bool ribbon = tracks.pick({"RibbonConfiguration"}) >= 0;
   const bool length = tracks.pick({"Length"}) >= 0;
+  const bool has_dest_car = ColSelector(list_table_columns(db, "main", "DestinationEvents")).pick({"PlayerCarId"}) >= 0;
   const std::string sql =
       "SELECT d.EventId,s.Id,s.DestinationId,d.RoadTripEventType,r.NumLaps,t.RouteId,r.RaceModeId,e.CashPrize," +
       std::string(trophies ? "s.TrophiesRequired," : "0,") + (ribbon ? "t.RibbonConfiguration IN (2,3,4,6,8)," : "0,") +
-      (length ? "t.Length " : "0 ") +
+      (length ? "t.Length," : "0,") + "r.TrackId," + (has_dest_car ? "d.PlayerCarId " : "0 ") +
       "FROM DestinationEvents d LEFT JOIN DestinationEventSets s ON s.Id=d.DestinationEventSetId "
       "JOIN Races r ON r.EventId=d.EventId JOIN Tracks t ON t.Id=r.TrackId JOIN Events e ON e.Id=d.EventId "
       "WHERE d.EventId>0 AND t.RouteId>0 ORDER BY d.Id";
@@ -1508,6 +1463,21 @@ bool load_destination_championships(sqlite3* db, Fh2Catalog& cat, std::unordered
     if (ev.road_trip_event_type == Fh2RoadTripEventType::kHeats) {
       cat.opening_heat_event_id = id;
       ev.map_activity_type = "race";
+      continue;
+    }
+    if (ev.road_trip_event_type == Fh2RoadTripEventType::kShowcase) {
+      Fh2ShowcaseSpec sc{};
+      sc.event_id = id;
+      sc.destination_event_set_id = set;
+      sc.track_id = sqlite3_column_int(rows.st, 11);
+      sc.route_id = ev.route_id;
+      sc.route_length_m = sqlite3_column_int(rows.st, 10);
+      sc.player_car_id = col_i64(rows.st, 12, 0);
+      if (const auto* hub = cat.find_hub_by_id(sqlite3_column_int(rows.st, 2))) sc.hub = hub->display_name;
+      for (size_t i = 0; i < cat.road_trips.size(); ++i)
+        if (cat.road_trips[i].event_set_id == set) sc.itinerary_destination_order = static_cast<int>(i + 1u);
+      apply_showcase_canonical_metadata(sc);
+      if (!cat.find_showcase_by_event_id(id)) cat.showcases.push_back(std::move(sc));
       continue;
     }
     const bool finale = ev.road_trip_event_type == Fh2RoadTripEventType::kFinale;
@@ -1550,6 +1520,64 @@ bool load_destination_championships(sqlite3* db, Fh2Catalog& cat, std::unordered
     }
   }
   return std::ranges::any_of(cat.championships, [](const auto& ch) { return !ch.is_finale; });
+}
+
+void load_showcase_reward_cars(sqlite3* db, const std::unordered_map<std::string, std::string>& tables,
+                               Fh2Catalog& cat) {
+  if (const std::string tbl = find_sqlite_table(tables, cat, "Rewards_EventCars"); !tbl.empty()) {
+    ColSelector sel(list_table_columns(db, "main", tbl));
+    const int c_ev = sel.pick({"EventId"}), c_car = sel.pick({"CarId"}), c_col = sel.pick({"ColorIndex"});
+    const int c_place = sel.pick({"MinFinishPlace"});
+    StmtGuard sg;
+    if (const std::string sql = sel.build_select(tbl);
+        !sql.empty() && sqlite3_prepare_v2(db, sql.c_str(), -1, &sg.st, nullptr) == SQLITE_OK) {
+      while (sqlite3_step(sg.st) == SQLITE_ROW) {
+        const int eid = static_cast<int>(col_i64(sg.st, c_ev, 0));
+        const int64_t cid = col_i64(sg.st, c_car, 0);
+        if (eid <= 0 || cid <= 0) continue;
+        for (auto& sc : cat.showcases) {
+          if (sc.event_id != eid) continue;
+          sc.reward_car_id = cid;
+          sc.reward_color_index = static_cast<int>(col_i64(sg.st, c_col, 1));
+          sc.reward_min_finish_place = std::max(1, static_cast<int>(col_i64(sg.st, c_place, 1)));
+        }
+      }
+    }
+  }
+  if (const std::string tbl = find_sqlite_table(tables, cat, "Data_Car"); !tbl.empty() && !cat.showcases.empty()) {
+    StmtGuard sg;
+    if (sqlite3_prepare_v2(db, "SELECT Id,MediaName FROM Data_Car", -1, &sg.st, nullptr) == SQLITE_OK) {
+      while (sqlite3_step(sg.st) == SQLITE_ROW) {
+        const int64_t cid = col_i64(sg.st, 0, 0);
+        const std::string media = col_text(sg.st, 1);
+        for (auto& sc : cat.showcases)
+          if (sc.player_car_id == cid && !media.empty()) sc.player_car_media = media;
+      }
+    }
+  }
+}
+
+void merge_airborne_xml_specs(std::vector<Fh2ShowcaseSpec>& xml_specs, std::vector<Fh2ShowcaseSpec>& showcases) {
+  if (showcases.empty()) {
+    for (auto& sp : xml_specs)
+      if (sp.event_id == 561 || sp.event_id == 544 || sp.event_id == 92 || sp.event_id == 210)
+        showcases.push_back(std::move(sp));
+    return;
+  }
+  for (const auto& sp : xml_specs) {
+    for (auto& dst : showcases) {
+      if (dst.event_id != sp.event_id) continue;
+      dst.ref_name = sp.ref_name;
+      if (!sp.pgeo_stem.empty()) dst.pgeo_stem = sp.pgeo_stem;
+      if (!sp.anim_in_race.empty()) dst.anim_in_race = sp.anim_in_race;
+      if (!sp.pilot_name_ids.empty()) dst.pilot_name_ids = sp.pilot_name_ids;
+      if (!sp.vehicle_name_ids.empty()) dst.vehicle_name_ids = sp.vehicle_name_ids;
+      dst.in_race_anim_cross_start_time = sp.in_race_anim_cross_start_time;
+      dst.in_race_anim_cross_finish_time = sp.in_race_anim_cross_finish_time;
+      if (sp.duration_s > 1.0) dst.duration_s = sp.duration_s;
+      dst.timing_checkpoints = sp.timing_checkpoints;
+    }
+  }
 }
 
 void load_sqlite_tables(sqlite3* db, Fh2Catalog& cat, std::unordered_map<int, Fh2EventTriggerDef>& db_events) {
@@ -1749,6 +1777,7 @@ void load_sqlite_tables(sqlite3* db, Fh2Catalog& cat, std::unordered_map<int, Fh
     }
   }
 
+  load_showcase_reward_cars(db, tables, cat);
   (void)find_table("CarChallenges");
 }
 
@@ -1756,74 +1785,31 @@ void load_sqlite_tables(sqlite3* db, Fh2Catalog& cat, std::unordered_map<int, Fh
 
 bool parse_fh2_airborne_challenges_xml(std::string_view xml, std::vector<Fh2ShowcaseSpec>& out, std::string* error) {
   out.clear();
-  if (xml.empty()) {
-    if (error) *error = "airborne_challenges.xml: empty XML";
-    return false;
+  std::vector<race::ShowcaseSpec> parsed;
+  if (!race::parse_airborne_challenges_xml(xml, parsed, error)) return false;
+  for (const auto& src : parsed) {
+    Fh2ShowcaseSpec sp{};
+    sp.event_id = static_cast<int>(src.event_id);
+    sp.ref_name = src.ref_name;
+    sp.pgeo_stem = src.anim_pgeo;
+    sp.anim_in_race = src.anim_in_race;
+    sp.pilot_name_ids = src.pilot_name_ids;
+    sp.vehicle_name_ids = src.vehicle_name_ids;
+    sp.in_race_anim_cross_start_time = src.cross_start_time_s;
+    sp.in_race_anim_cross_finish_time = src.cross_finish_time_s;
+    for (const auto& cp : src.timing_checkpoints)
+      sp.timing_checkpoints.push_back({cp.time_s, cp.spline_dist_to_next, cp.additional_rb_offset});
+    if (sp.in_race_anim_cross_finish_time > sp.in_race_anim_cross_start_time)
+      sp.duration_s = sp.in_race_anim_cross_finish_time - sp.in_race_anim_cross_start_time;
+    else if (sp.timing_checkpoints.size() >= 2u &&
+             sp.timing_checkpoints.back().time_s > sp.timing_checkpoints.front().time_s)
+      sp.duration_s = sp.timing_checkpoints.back().time_s - sp.timing_checkpoints.front().time_s;
+    else
+      sp.duration_s = 50.0;
+    apply_showcase_canonical_metadata(sp);
+    out.push_back(std::move(sp));
   }
-
-  audio::XmlNode root;
-  if (audio::parse_xml(xml, root, nullptr)) {
-    collect_airborne_events_recursive(root, out);
-  }
-
-  // Fallback tag scan for rootless or partial XML snippets.
-  if (out.empty()) {
-    const auto tags = scan_xml_tags(xml);
-    bool in_ev = false;
-    Fh2ShowcaseSpec cur{};
-    auto flush = [&]() {
-      if (!in_ev) return;
-      if (cur.event_id > 0 || !cur.pgeo_stem.empty()) {
-        if (cur.in_race_anim_cross_finish_time > cur.in_race_anim_cross_start_time) {
-          cur.duration_s = cur.in_race_anim_cross_finish_time - cur.in_race_anim_cross_start_time;
-        } else if (cur.timing_checkpoints.size() >= 2u &&
-                   cur.timing_checkpoints.back().time_s > cur.timing_checkpoints.front().time_s) {
-          cur.duration_s = cur.timing_checkpoints.back().time_s - cur.timing_checkpoints.front().time_s;
-        } else {
-          cur.duration_s = 50.0;
-        }
-        apply_showcase_canonical_metadata(cur);
-        out.push_back(std::move(cur));
-      }
-      in_ev = false;
-      cur = Fh2ShowcaseSpec{};
-    };
-    for (const auto& t : tags) {
-      if (t.name == "challengeevent") {
-        flush();
-        in_ev = true;
-        cur = Fh2ShowcaseSpec{};
-        cur.event_id = static_cast<int>(t.attr_i64({"eventid"}, 0));
-        cur.ref_name = t.attr({"refname"});
-      } else if (!in_ev) {
-        continue;
-      } else if (t.name == "names") {
-        cur.pgeo_stem = t.attr({"objectfilename"}, cur.pgeo_stem);
-        cur.anim_in_race = t.attr({"anim_in_race"}, cur.anim_in_race);
-      } else if (t.name == "opponent") {
-        cur.pilot_name_ids = t.attr({"locstringpilotname"}, cur.pilot_name_ids);
-        cur.vehicle_name_ids = t.attr({"locstringairvehname"}, cur.vehicle_name_ids);
-      } else if (t.name == "timing") {
-        cur.in_race_anim_cross_start_time =
-            t.attr_f64({"in_race_anim_cross_start_time"}, cur.in_race_anim_cross_start_time);
-        cur.in_race_anim_cross_finish_time =
-            t.attr_f64({"in_race_anim_cross_finish_time"}, cur.in_race_anim_cross_finish_time);
-      } else if (t.name == "checkpoint") {
-        Fh2ShowcaseTimingCheckpoint cp{};
-        cp.time_s = t.attr_f64({"time"}, 0.0);
-        cp.spline_dist_to_next = t.attr_f64({"splinedisttonext"}, 0.0);
-        cp.additional_rb_offset = t.attr_f64({"additionalrubberbandoffset"}, 0.0);
-        cur.timing_checkpoints.push_back(cp);
-      }
-    }
-    flush();
-  }
-
-  if (out.empty()) {
-    if (error) *error = "airborne_challenges.xml: no ChallengeEvent entries found";
-    return false;
-  }
-  return true;
+  return !out.empty();
 }
 
 bool Fh2Catalog::load_from_vfs(const shift::vfs::VirtualFileSystem& vfs, std::string* error) {
@@ -1948,15 +1934,17 @@ bool Fh2Catalog::load_from_vfs(const shift::vfs::VirtualFileSystem& vfs, std::st
     parse_fallback_speed_xml(speed_cam_xml, avg_speed_xml, speed_activities);
   }
 
-  // 4. Load retail media/tracks/anthem/airborne_challenges.xml (6 Showcases).
+  // 4. Load retail media/tracks/anthem/airborne_challenges.xml and bind to retail DB showcases.
   for (std::string_view p : {"media/tracks/anthem/airborne_challenges.xml", "tracks/anthem/airborne_challenges.xml"}) {
     std::vector<uint8_t> ac_bytes;
     if (vfs.read_file(p, ac_bytes) && !ac_bytes.empty()) {
       std::string ac_xml(ac_bytes.begin(), ac_bytes.end());
-      if (parse_fh2_airborne_challenges_xml(ac_xml, showcases, nullptr)) {
+      std::vector<Fh2ShowcaseSpec> xml_specs;
+      if (parse_fh2_airborne_challenges_xml(ac_xml, xml_specs, nullptr)) {
         stats.used_airborne_challenges_xml = true;
         ++stats.xml_files_loaded;
         stats.loaded_xmls.emplace_back(p);
+        merge_airborne_xml_specs(xml_specs, showcases);
       }
       break;
     }
@@ -2231,22 +2219,13 @@ void Fh2Catalog::populate_canonical_fallbacks() {
                                         101 + int(i), 30.0, g0, g1, mid, 400.0});
     }
   if (showcases.empty()) {
-    static constexpr std::array<
-        std::tuple<int, const char*, const char*, const char*, const char*, const char*, double>, 6>
-        kSc{{
-            {92, "train", "Horizon Express Showcase", "Horizon Express", "Castelletto", "Anim_WBTrain", 52.0},
-            {210, "jets", "Red Arrows Showcase", "Red Arrows Jet Team", "Nice", "Red_Arrows", 46.0},
-            {544, "helicopter", "Attack Helicopter Showcase", "Attack Helicopter", "Sisteron",
-             "ANIM_Attack_Helicopter_Showcase", 50.0},
-            {560, "cargo_plane", "Cargo Plane Showcase", "Cargo Plane", "Montellino", "Anim_Cargo_Plane_Showcase",
-             54.0},
-            {561, "crop_duster", "Crop Duster Showcase", "Crop Duster", "San Giovanni", "ANIM_Crop_Duster_Showcase",
-             48.0},
-            {562, "balloon", "Hot Air Balloon Showcase", "Hot Air Balloon", "Saint-Martin",
-             "ANIM_Showcase_Event_Balloon_Race", 60.0},
-        }};
-    for (const auto& [eid, sl, ti, rv, hb, pg, du] : kSc)
-      showcases.push_back({eid, sl, ti, rv, hb, {}, pg, {}, {}, {}, 0.0, du, du, {}});
+    for (const int eid : {561, 544, 92, 210}) {
+      Fh2ShowcaseSpec sc{};
+      sc.event_id = eid;
+      sc.duration_s = (eid == 561) ? 175.4 : (eid == 544) ? 163.33 : (eid == 92) ? 152.906 : 122.849;
+      apply_showcase_canonical_metadata(sc);
+      showcases.push_back(std::move(sc));
+    }
   }
 }
 

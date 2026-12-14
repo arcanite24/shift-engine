@@ -614,7 +614,7 @@ void Fh2SessionDirector::on_world_and_grid_ready(GameSession& s) {
     festival_anchor_heading_ = float(std::atan2(f_anch.x, f_anch.z));
     has_festival_anchor_ = true;
 
-    const size_t sc_recs = showcase_dir_.load_from_vfs(s.vfs);
+    const size_t sc_recs = showcase_dir_.load_from_vfs(s.vfs, &fh2_session_->catalog());
     if (s.mode_lo == "showcase" || !s.cfg->showcase_name.empty()) {
       const std::string sc_target = s.cfg->showcase_name.empty() ? "jets" : s.cfg->showcase_name;
       if (!showcase_dir_.start_showcase_by_name(sc_target, &festival_anchor_, festival_anchor_heading_)) {

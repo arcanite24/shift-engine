@@ -1149,21 +1149,18 @@ void test_fh2_14_16_tu2_stfs_and_offroad_surfaces() {
 }
 
 void test_fh2_24_showcases_and_festival_banners() {
-  // 1. All 6 retail FH2 Showcase event definitions.
+  // 1. All 4 retail FH2 Showcase event definitions (in career order).
   const auto& defs = fh2::canonical_fh2_showcases();
-  CHECK(defs.size() == 6u);
-  CHECK(defs[0].event_id == 92 && defs[0].slug == "train" && defs[0].hub == "Castelletto" &&
-        defs[0].pgeo_stem == "Anim_WBTrain");
-  CHECK(defs[1].event_id == 210 && defs[1].slug == "jets" && defs[1].hub == "Nice" &&
-        defs[1].pgeo_stem == "Red_Arrows");
-  CHECK(defs[2].event_id == 544 && defs[2].slug == "helicopter" && defs[2].hub == "Sisteron" &&
-        defs[2].pgeo_stem == "ANIM_Attack_Helicopter_Showcase");
-  CHECK(defs[3].event_id == 560 && defs[3].slug == "cargo_plane" && defs[3].hub == "Montellino" &&
-        defs[3].pgeo_stem == "Anim_Cargo_Plane_Showcase");
-  CHECK(defs[4].event_id == 561 && defs[4].slug == "crop_duster" && defs[4].hub == "San Giovanni" &&
-        defs[4].pgeo_stem == "ANIM_Crop_Duster_Showcase");
-  CHECK(defs[5].event_id == 562 && defs[5].slug == "balloon" && defs[5].hub == "Saint-Martin" &&
-        defs[5].pgeo_stem == "ANIM_Showcase_Event_Balloon_Race");
+  CHECK(defs.size() == 4u);
+  CHECK(defs[0].event_id == 561 && defs[0].slug == "crop_duster" && defs[0].hub == "Castelletto" &&
+        defs[0].pgeo_stem == "ANIM_Crop_Duster_Showcase" && defs[0].route_id == 8005 && defs[0].reward_car_id == 513);
+  CHECK(defs[1].event_id == 544 && defs[1].slug == "helicopter" && defs[1].hub == "San Giovanni" &&
+        defs[1].pgeo_stem == "ANIM_Attack_Helicopter_Showcase" && defs[1].route_id == 8002 &&
+        defs[1].reward_car_id == 1494);
+  CHECK(defs[2].event_id == 92 && defs[2].slug == "train" && defs[2].hub == "Saint-Martin" &&
+        defs[2].pgeo_stem == "Anim_WBTrain" && defs[2].route_id == 8001 && defs[2].reward_car_id == 1093);
+  CHECK(defs[3].event_id == 210 && defs[3].slug == "jets" && defs[3].hub == "Castelletto" &&
+        defs[3].pgeo_stem == "Red_Arrows" && defs[3].route_id == 8003 && defs[3].reward_car_id == 1683);
   for (const auto& ev : defs) {
     CHECK(!ev.title.empty() && !ev.rival_vehicle.empty() && !ev.recording_vpath.empty() && !ev.pgeo_stem.empty());
     CHECK(ev.duration_s > 10.0);
@@ -1196,7 +1193,7 @@ void test_fh2_24_showcases_and_festival_banners() {
   vfs.mount(mem, shift::vfs::MountLayer::kBaseDisc);
 
   fh2::Fh2ShowcaseDirector director;
-  CHECK(director.load_from_vfs(vfs) == 6u);
+  CHECK(director.load_from_vfs(vfs) == 4u);
   CHECK(director.discovered_vfs_recordings() == 2u);
 
   const std::array<float, 3> anchor{10.0f, 0.0f, 20.0f};
@@ -1222,17 +1219,17 @@ void test_fh2_24_showcases_and_festival_banners() {
   CHECK(director.progress_01() == 1.0f);
   CHECK(director.hud_banner().find("VICTORY") != std::string::npos);
   CHECK(director.claim_completion(claim_cr, claim_xp));
-  CHECK(claim_cr == defs[0].reward_cr && claim_xp == defs[0].reward_xp);
+  CHECK(claim_cr == defs[2].reward_cr && claim_xp == defs[2].reward_xp);
   CHECK(!director.claim_completion(claim_cr, claim_xp));  // one-shot guard
   CHECK(claim_cr == 0 && claim_xp == 0);
 
   // 4. Deterministic spline fallback when no VFS recordings exist (rival finishes first -> loss).
   fh2::Fh2ShowcaseDirector fallback_dir;
-  CHECK(fallback_dir.start_showcase_by_name("balloon"));
+  CHECK(fallback_dir.start_showcase_by_name("jets"));
   CHECK(fallback_dir.active() && !fallback_dir.using_real_recording());
   const auto air_start = fallback_dir.rival_pose();
-  CHECK(air_start.pos[1] > 40.0f);  // hot air balloon altitude
-  fallback_dir.step(100.0, {0.0f, 0.0f, 0.0f});
+  CHECK(air_start.pos[1] > 20.0f);  // jets altitude
+  fallback_dir.step(200.0, {0.0f, 0.0f, 0.0f});
   CHECK(fallback_dir.finished() && !fallback_dir.player_won());
 
   // 5. Animated festival banner props generator: count, symmetry, and time-varying wind sway.
@@ -2106,26 +2103,24 @@ void test_wave_c1_retail_xml_placements_and_cover_car() {
   CHECK(bl2 != nullptr && std::fabs(bl2->start_pos[0] - 8860.0) < 1e-3 &&
         std::fabs(bl2->start_yaw_rad - 1.5707963) < 1e-2);
 
-  // airborne_challenges.xml 6 Showcases on catalog + Fh2ShowcaseDirector.
-  CHECK(cat.showcases.size() == 6u);
+  // airborne_challenges.xml 4 retail Showcases on catalog + Fh2ShowcaseDirector (cut 560/562 ignored).
+  CHECK(cat.showcases.size() == 4u);
   const auto* sc92 = cat.find_showcase_by_event_id(92);
   const auto* sc210 = cat.find_showcase_by_event_id(210);
   const auto* sc544 = cat.find_showcase_by_event_id(544);
-  const auto* sc560 = cat.find_showcase_by_event_id(560);
   const auto* sc561 = cat.find_showcase_by_event_id(561);
-  const auto* sc562 = cat.find_showcase_by_event_id(562);
+  CHECK(cat.find_showcase_by_event_id(560) == nullptr);
+  CHECK(cat.find_showcase_by_event_id(562) == nullptr);
   CHECK(sc92 && sc92->pgeo_stem == "Anim_WBTrain" && std::fabs(sc92->duration_s - 54.0) < 1e-3 &&
         sc92->timing_checkpoints.size() == 3u);
   CHECK(sc210 && sc210->pgeo_stem == "Red_Arrows" && std::fabs(sc210->duration_s - 46.0) < 1e-3);
   CHECK(sc544 && sc544->pgeo_stem == "ANIM_Attack_Helicopter_Showcase" && std::fabs(sc544->duration_s - 52.0) < 1e-3);
-  CHECK(sc560 && sc560->pgeo_stem == "Anim_Cargo_Plane_Showcase" && std::fabs(sc560->duration_s - 56.0) < 1e-3);
   CHECK(sc561 && sc561->pgeo_stem == "ANIM_Crop_Duster_Showcase" && std::fabs(sc561->duration_s - 49.0) < 1e-3);
-  CHECK(sc562 && sc562->pgeo_stem == "ANIM_Showcase_Event_Balloon_Race" && std::fabs(sc562->duration_s - 63.0) < 1e-3);
 
   fh2::Fh2ShowcaseDirector dir;
-  (void)dir.load_from_vfs(vfs);
+  (void)dir.load_from_vfs(vfs, &cat);
   CHECK(dir.loaded_airborne_xml());
-  CHECK(dir.events().size() == 6u);
+  CHECK(dir.events().size() == 4u);
   CHECK(dir.start_showcase(544));  // start by retail event_id (Attack Helicopter)
   CHECK(dir.active_event() != nullptr && dir.active_event()->event_id == 544);
   CHECK(std::fabs(dir.duration_sec() - 52.0) < 0.2);

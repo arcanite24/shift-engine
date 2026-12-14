@@ -42,17 +42,20 @@ struct Fh2ShowcaseEventDef {
   int reward_xp = 3200;
   std::vector<Fh2ShowcaseTimingCheckpoint> timing_checkpoints;
   bool has_authored_duration = false;
+  int64_t destination_event_set_id = 0;
+  int route_id = 0;
+  int64_t player_car_id = 0;
+  std::string player_car_media;
+  int64_t reward_car_id = 0;
 };
 
 using Fh2ShowcaseEvent = Fh2ShowcaseEventDef;
 
-// Returns the 6 retail Forza Horizon 2 Showcase Events:
-//   0 (92):  train       - Horizon Express Showcase (Anim_WBTrain, Castelletto)
-//   1 (210): jets        - Red Arrows Showcase (Red_Arrows, Nice)
-//   2 (544): helicopter  - Attack Helicopter Showcase (ANIM_Attack_Helicopter_Showcase, Sisteron)
-//   3 (560): cargo_plane - Cargo Plane Showcase (Anim_Cargo_Plane_Showcase, Montellino)
-//   4 (561): crop_duster - Crop Duster Showcase (ANIM_Crop_Duster_Showcase, San Giovanni)
-//   5 (562): balloon     - Hot Air Balloon Showcase (ANIM_Showcase_Event_Balloon_Race, Saint-Martin)
+// Returns the 4 retail Forza Horizon 2 Showcase Events in career order:
+//   0 (561): crop_duster - Crop Duster Showcase (Castelletto 1, Route 8005, DOD_ChargerRT_69)
+//   1 (544): helicopter  - Attack Helicopter Showcase (San Giovanni 1, Route 8002, BOW_NemesisEXR_12)
+//   2 (92):  train       - Horizon Express Showcase (Saint-Martin 1, Route 8001, CHE_Corvette_60)
+//   3 (210): jets        - Red Arrows Showcase (Castelletto 2, Route 8003, AST_Vanquish_13)
 const std::vector<Fh2ShowcaseEventDef>& canonical_fh2_showcases();
 
 // Parses a real FH2 .fcx or .fcr showcase recording (big-endian v2 telemetry frames)
@@ -70,10 +73,9 @@ class Fh2ShowcaseDirector {
   const std::vector<Fh2ShowcaseEventDef>& events() const { return events_; }
   const Fh2ShowcaseEventDef* active_event() const;
 
-  // Loads airborne_challenges.xml (when present) and discovers real .fcx/.fcr recordings from VFS,
-  // pairing them with all 6 retail showcase events.
-  // Returns the number of showcase events paired with a parsed VFS recording (0..6).
-  size_t load_from_vfs(const shift::vfs::VirtualFileSystem& vfs);
+  // Loads airborne_challenges.xml, retail OWT routes, and .fcx/.fcr recordings from VFS,
+  // pairing them with the 4 retail showcase events (and optional catalog DB metadata).
+  size_t load_from_vfs(const shift::vfs::VirtualFileSystem& vfs, const Fh2Catalog* catalog = nullptr);
 
   // Starts a showcase by 0-based index / id (0..5) or retail event_id (92, 210, 544, 560, 561, 562).
   // If `anchor_pos` is provided, the showcase trajectory is anchored at `*anchor_pos` rotated by `anchor_heading_rad`.

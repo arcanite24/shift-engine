@@ -41,6 +41,7 @@ struct ShowcaseDifficultySpeeds {
 struct ShowcaseSpec {
   int64_t event_id = 0;
   std::string horizon_id;
+  std::string ref_name;
   ShowcaseAircraftKind kind = ShowcaseAircraftKind::kMustangP51;
   // The opponent's name and vehicle, as the title's results show them:
   // airborne_challenges.xml's <Opponent LocStringPilotName> and
