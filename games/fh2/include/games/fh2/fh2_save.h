@@ -46,22 +46,27 @@ struct Fh2SaveState {
   int pending_wheelspins = 0;
   uint64_t wheelspin_rng_state = 0x464832575350494EULL;
   int wheelspins_spun = 0;
+  std::map<int64_t, int> make_affinity_xp;
 
   // Road Trips, Hubs, Championships
   Fh2RoadTripState road_trip{};
   std::vector<Fh2HubProgress> hubs;
+  std::set<int64_t> unlocked_event_sets;
+  std::set<int64_t> completed_road_trip_ids;
   std::set<int64_t> completed_championships;
   std::set<int64_t> won_championships;
   race::SeriesCheckpoint active_series;
   race::SeriesResults destination_results;
   std::set<int> completed_showcases;
   std::set<int> won_showcases;
+  std::set<int64_t> reward_cars_awarded;
 
   // Challenges & Sponsorships
   std::set<int> completed_bucket_lists;
   std::map<int64_t, std::set<uint32_t>> completed_car_challenges;
   std::map<int64_t, int> sponsor_progress;
   std::set<int64_t> sponsor_claimed;
+  std::set<int64_t> completed_sponsor_events;
 
   // Collectibles
   std::vector<uint8_t> bonus_boards_smashed;

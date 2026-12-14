@@ -45,6 +45,114 @@ void read_ids(std::istringstream& ls, Set& ids) {
   while (!ls.eof() && (ls >> std::ws) && !ls.eof() && (ls >> id)) ids.insert(id);
 }
 
+bool parse_m4_save_field(std::istringstream& ls, const std::string& key, Fh2SaveState& out) {
+  if (key == "unlocked_event_sets") {
+    read_ids(ls, out.unlocked_event_sets);
+    return true;
+  }
+  if (key == "completed_road_trip_ids") {
+    read_ids(ls, out.completed_road_trip_ids);
+    return true;
+  }
+  if (key == "sponsor_events") {
+    read_ids(ls, out.completed_sponsor_events);
+    return true;
+  }
+  if (key == "reward_cars_awarded") {
+    read_ids(ls, out.reward_cars_awarded);
+    return true;
+  }
+  if (key == "make_affinity") {
+    int64_t make_id = 0;
+    int xp = 0;
+    if (ls >> make_id >> xp) {
+      if (make_id > 0 && xp > 0) out.make_affinity_xp[make_id] = xp;
+    }
+    return true;
+  }
+  return false;
+}
+
+void import_retail_m4_sqlite_tables(sqlite3* db, const std::unordered_map<std::string, std::string>& tables,
+                                    Fh2SaveState& out) {
+  auto find_tbl = [&](std::initializer_list<std::string_view> names) -> std::string {
+    for (std::string_view n : names) {
+      if (auto it = tables.find(lower_ascii(n)); it != tables.end()) return it->second;
+    }
+    return {};
+  };
+  if (const auto tbl = find_tbl({"PerkUnlock", "NewProfile_PerkUnlock"}); !tbl.empty()) {
+    StmtGuard st;
+    const std::string sql = "SELECT UnlockId FROM \"" + tbl + "\"";
+    if (sqlite3_prepare_v2(db, sql.c_str(), -1, &st.st, nullptr) == SQLITE_OK) {
+      while (sqlite3_step(st.st) == SQLITE_ROW) {
+        const int pid = static_cast<int>(col_i64(st.st, 0, -1));
+        if (pid >= 0 && pid < 25) out.perks_mask |= (1u << static_cast<uint32_t>(pid));
+      }
+    }
+  }
+  if (const auto tbl = find_tbl({"RoadTripDestinationEventSetUnlocks"}); !tbl.empty()) {
+    StmtGuard st;
+    const std::string sql = "SELECT DestinationEventSetId FROM \"" + tbl + "\"";
+    if (sqlite3_prepare_v2(db, sql.c_str(), -1, &st.st, nullptr) == SQLITE_OK) {
+      while (sqlite3_step(st.st) == SQLITE_ROW) {
+        if (const int64_t sid = col_i64(st.st, 0, 0); sid > 0) out.unlocked_event_sets.insert(sid);
+      }
+    }
+  }
+  if (const auto tbl = find_tbl({"RoadTripDestinationVisits"}); !tbl.empty()) {
+    StmtGuard st;
+    const std::string sql = "SELECT RoadTripLocationID, VisitCount FROM \"" + tbl + "\"";
+    if (sqlite3_prepare_v2(db, sql.c_str(), -1, &st.st, nullptr) == SQLITE_OK) {
+      while (sqlite3_step(st.st) == SQLITE_ROW) {
+        const int64_t hid = col_i64(st.st, 0, 0);
+        const int visits = static_cast<int>(col_i64(st.st, 1, 0));
+        if (hid <= 0 || visits <= 0) continue;
+        auto it = std::ranges::find(out.hubs, hid, &Fh2HubProgress::hub_id);
+        if (it != out.hubs.end()) {
+          it->visited = true;
+          it->unlocked = true;
+          it->visit_count = std::max(it->visit_count, visits);
+        } else {
+          out.hubs.push_back(Fh2HubProgress{hid, {}, {}, true, true, 0, 0, visits});
+        }
+      }
+    }
+  }
+  if (const auto tbl = find_tbl({"RoadTripEventProgress"}); !tbl.empty()) {
+    StmtGuard st;
+    const std::string sql = "SELECT EventId, Place, SponsorDealComplete, RewardCarAwarded FROM \"" + tbl + "\"";
+    if (sqlite3_prepare_v2(db, sql.c_str(), -1, &st.st, nullptr) == SQLITE_OK) {
+      while (sqlite3_step(st.st) == SQLITE_ROW) {
+        const int64_t eid = col_i64(st.st, 0, 0);
+        const int64_t place = col_i64(st.st, 1, 0);
+        if (eid <= 0) continue;
+        if (col_i64(st.st, 2, 0) != 0) out.completed_sponsor_events.insert(eid);
+        if (col_i64(st.st, 3, 0) != 0) out.reward_cars_awarded.insert(eid);
+        if (eid == 561 || eid == 544 || eid == 92 || eid == 210) {
+          out.completed_showcases.insert(static_cast<int>(eid));
+          if (place == 1) out.won_showcases.insert(static_cast<int>(eid));
+        } else if (eid == 201 && place == 1) {
+          out.road_trip.finale_unlocked = true;
+          out.road_trip.finale_won = true;
+          out.road_trip.post_game_unlocked = true;
+        }
+      }
+    }
+  }
+  if (const auto tbl = find_tbl({"Career_Affinity"}); !tbl.empty()) {
+    StmtGuard st;
+    const std::string sql = "SELECT GroupId, XP FROM \"" + tbl + "\"";
+    if (sqlite3_prepare_v2(db, sql.c_str(), -1, &st.st, nullptr) == SQLITE_OK) {
+      while (sqlite3_step(st.st) == SQLITE_ROW) {
+        const int64_t gid = col_i64(st.st, 0, 0);
+        const int xp = static_cast<int>(col_i64(st.st, 1, 0));
+        if (gid > 0 && xp > 0) out.make_affinity_xp[gid] = xp;
+      }
+    }
+  }
+}
+
 void parse_save_field(std::istringstream& ls, const std::string& key, Fh2SaveState& out) {
   if (key == "car")
     ls >> out.active_car_media;
@@ -77,6 +185,11 @@ void parse_save_field(std::istringstream& ls, const std::string& key, Fh2SaveSta
     ls >> act >> out.road_trip.active_hub_index >> arr >> out.road_trip.road_trips_completed >> fu >> fw >>
         out.road_trip.championships_required_for_finale;
     if (!ls.fail() && !ls.eof() && (ls >> std::ws) && !ls.eof()) ls >> out.road_trip.destination_event_set_id;
+    if (!ls.fail() && !ls.eof() && (ls >> std::ws) && !ls.eof()) {
+      int pg = 0;
+      if (ls >> pg) out.road_trip.post_game_unlocked = (pg != 0);
+    }
+    if (!ls.fail() && !ls.eof() && (ls >> std::ws) && !ls.eof()) ls >> out.road_trip.current_road_trip_order;
     out.road_trip.active = (act != 0);
     out.road_trip.convoy_arrived = (arr != 0);
     out.road_trip.finale_unlocked = (fu != 0);
@@ -87,6 +200,7 @@ void parse_save_field(std::istringstream& ls, const std::string& key, Fh2SaveSta
     if (ls >> hp.hub_id >> hp.key >> unl >> vis >> hp.championships_completed >> hp.championships_won) {
       hp.unlocked = (unl != 0);
       hp.visited = (vis != 0);
+      if (!ls.eof() && (ls >> std::ws) && !ls.eof()) ls >> hp.visit_count;
       out.hubs.push_back(std::move(hp));
     }
   } else if (key == "active_series") {
@@ -152,7 +266,7 @@ void parse_save_field(std::istringstream& ls, const std::string& key, Fh2SaveSta
       else
         ls.setstate(std::ios::failbit);
     }
-  } else {
+  } else if (!parse_m4_save_field(ls, key, out)) {
     ls.setstate(std::ios::eofbit);
   }
 }
@@ -192,10 +306,11 @@ std::string serialize_fh2_save(const Fh2SaveState& s) {
   os << "road_trip " << (s.road_trip.active ? 1 : 0) << " " << s.road_trip.active_hub_index << " "
      << (s.road_trip.convoy_arrived ? 1 : 0) << " " << s.road_trip.road_trips_completed << " "
      << (s.road_trip.finale_unlocked ? 1 : 0) << " " << (s.road_trip.finale_won ? 1 : 0) << " "
-     << s.road_trip.championships_required_for_finale << ' ' << s.road_trip.destination_event_set_id << '\n';
+     << s.road_trip.championships_required_for_finale << ' ' << s.road_trip.destination_event_set_id << ' '
+     << (s.road_trip.post_game_unlocked ? 1 : 0) << ' ' << s.road_trip.current_road_trip_order << '\n';
   for (const auto& h : s.hubs) {
     os << "hub " << h.hub_id << " " << encode_token(h.key) << " " << (h.unlocked ? 1 : 0) << " " << (h.visited ? 1 : 0)
-       << " " << h.championships_completed << " " << h.championships_won << "\n";
+       << " " << h.championships_completed << " " << h.championships_won << " " << h.visit_count << "\n";
   }
   auto write_ids = [&os](std::string_view key, const auto& ids) {
     if (ids.empty()) return;
@@ -203,6 +318,8 @@ std::string serialize_fh2_save(const Fh2SaveState& s) {
     for (auto id : ids) os << ' ' << id;
     os << '\n';
   };
+  write_ids("unlocked_event_sets", s.unlocked_event_sets);
+  write_ids("completed_road_trip_ids", s.completed_road_trip_ids);
   write_ids("championships_done", s.completed_championships);
   write_ids("championships_won", s.won_championships);
   s.destination_results.write(os);
@@ -213,11 +330,16 @@ std::string serialize_fh2_save(const Fh2SaveState& s) {
   }
   write_ids("showcases_done", s.completed_showcases);
   write_ids("showcases_won", s.won_showcases);
+  write_ids("reward_cars_awarded", s.reward_cars_awarded);
   write_ids("bucket_lists", s.completed_bucket_lists);
   for (const auto& [car_id, hashes] : s.completed_car_challenges)
     write_ids("car_challenges " + std::to_string(car_id), hashes);
   for (const auto& [deal_id, count] : s.sponsor_progress) {
     os << "sponsor " << deal_id << " " << count << " " << (s.sponsor_claimed.count(deal_id) > 0 ? 1 : 0) << "\n";
+  }
+  write_ids("sponsor_events", s.completed_sponsor_events);
+  for (const auto& [make_id, xp] : s.make_affinity_xp) {
+    if (make_id > 0 && xp > 0) os << "make_affinity " << make_id << " " << xp << "\n";
   }
   if (!s.bonus_boards_smashed.empty()) {
     os << "bonus_boards " << s.bonus_boards_smashed.size() << " "
@@ -423,18 +545,14 @@ bool LavenderShiftProfileImporter::import_to_fh2_state(const fs::path& export_di
       } else if (const auto* f2 = profile::find(body.fields, "Main/WristbandLevel")) {
         out.wristband_tier = std::max(0, static_cast<int>(f2->value.as_int()));
       }
-      if (const auto* f = profile::find(body.fields, "Main/SkillPoints")) {
+      if (const auto* f = profile::find(body.fields, "Main/SkillPoints"))
         out.skill_points = std::max(0, static_cast<int>(f->value.as_int()));
-      }
-      if (const auto* f = profile::find(body.fields, "Main/PerksMask")) {
+      if (const auto* f = profile::find(body.fields, "Main/PerksMask"))
         out.perks_mask = static_cast<uint32_t>(f->value.as_int()) & ((1u << 25) - 1u);
-      }
-      if (const auto* f = profile::find(body.fields, "Main/Wheelspins")) {
+      if (const auto* f = profile::find(body.fields, "Main/Wheelspins"))
         out.pending_wheelspins = std::max(0, static_cast<int>(f->value.as_int()));
-      }
-      if (const auto* f = profile::find(body.fields, "Main/TotalDistance")) {
+      if (const auto* f = profile::find(body.fields, "Main/TotalDistance"))
         out.total_distance_m = std::max(0.0, f->value.as_double());
-      }
       if (notes) notes->push_back("Imported ForzaProfile.body fields (read-only)");
     } else if (!berr.empty() && notes) {
       notes->push_back("Skipped ForzaProfile.body: " + berr);
@@ -569,6 +687,7 @@ bool LavenderShiftProfileImporter::import_to_fh2_state(const fs::path& export_di
         }
       }
     }
+    import_retail_m4_sqlite_tables(sg.db, tables, out);
   }
   return true;
 }

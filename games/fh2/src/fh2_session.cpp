@@ -203,6 +203,8 @@ void Fh2OpenWorldSession::apply_save_state(const Fh2SaveState& s) {
   progression_.restore_state(s.credits, s.driver_xp, s.driver_level, s.wristband_tier, s.skill_points,
                              s.skill_point_progress, s.perks_mask, s.pending_wheelspins, s.wheelspin_rng_state,
                              s.wheelspins_spun, s.sponsor_progress, s.sponsor_claimed);
+  progression_.set_make_affinity_xp(s.make_affinity_xp);
+  progression_.set_completed_sponsor_events(s.completed_sponsor_events);
   auto completed = s.completed_championships;
   for (const auto& def : catalog_.championships)
     if (def.is_finale && completed.erase(def.id)) completed_finales_.insert(def.id);
@@ -218,6 +220,8 @@ void Fh2OpenWorldSession::apply_save_state(const Fh2SaveState& s) {
     if (hub != catalog_.hubs.end()) trip.active_hub_index = int(hub - catalog_.hubs.begin());
   }
   trip.destination_event_set_id = restore_destination_event_set(catalog_, trip, championship_, s);
+  road_trip_.set_unlocked_event_sets(s.unlocked_event_sets);
+  road_trip_.set_completed_road_trip_ids(s.completed_road_trip_ids);
   road_trip_.restore_state(trip, s.hubs, completed, s.won_championships);
   championship_.set_finale_replay(championship_.definition().is_finale && road_trip_.state().finale_won);
   if (road_trip_.state().active) (void)start_road_trip(trip.active_hub_index);
@@ -462,8 +466,11 @@ Fh2SaveState Fh2OpenWorldSession::export_save_state() const {
   s.pending_wheelspins = progression_.pending_wheelspins();
   s.wheelspin_rng_state = progression_.wheelspin_rng_state();
   s.wheelspins_spun = progression_.wheelspins_spun();
+  s.make_affinity_xp = progression_.make_affinity_xp();
   s.road_trip = road_trip_.state();
   s.hubs = road_trip_.hub_progress();
+  s.unlocked_event_sets = road_trip_.unlocked_event_sets();
+  s.completed_road_trip_ids = road_trip_.completed_road_trip_ids();
   s.completed_championships = road_trip_.completed_championship_ids();
   s.completed_championships.insert(completed_finales_.begin(), completed_finales_.end());
   s.won_championships = road_trip_.won_championship_ids();
@@ -472,9 +479,11 @@ Fh2SaveState Fh2OpenWorldSession::export_save_state() const {
   s.completed_bucket_lists = bucket_list_.completed_ids();
   s.completed_showcases = completed_showcases_;
   s.won_showcases = won_showcases_;
+  for (int eid : won_showcases_) s.reward_cars_awarded.insert(eid);
   s.completed_car_challenges = car_challenges_.completed_map();
   s.sponsor_progress = progression_.sponsor_progress();
   s.sponsor_claimed = progression_.sponsor_claimed();
+  s.completed_sponsor_events = progression_.completed_sponsor_events();
   s.bonus_boards_smashed = collectibles_.board_smashed_flags();
   s.barns = collectibles_.barn_states();
   if (collectibles_.speed_tracker()) {

@@ -594,7 +594,7 @@
       "duplicate_helpers": 2
     },
     "games/fh2/src/fh2_save.cpp": {
-      "max_func_loc": 182
+      "max_func_loc": 179
     },
     "games/fh2/src/fh2_showcases.cpp": {
       "max_loc": 776
