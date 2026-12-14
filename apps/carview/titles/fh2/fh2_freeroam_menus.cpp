@@ -50,7 +50,8 @@ std::vector<PauseSlotDef> build_pause_slots(int tab, const Fh2RetailMenuContext&
           {loc_upper(loc, "Map", "IDS_BarnFinds", "BARN FINDS FOUND"), nullptr, kYellow, false, 154.0f, 4, 2},
           {loc_upper(loc, "AN_PauseMenu", "IDS_BuyCars", "BUY CARS"), "T:UI4/Anthem/Pause_BuyCars1_372x183", kWhite,
            true, 328.0f, 2, 0},
-          {loc_upper(loc, "AN_PauseMenu", "IDS_PhotoMode", "PHOTO MODE"), nullptr, kCardWhite, false, 154.0f, 5, 0},
+          {loc_upper(loc, "AN_PauseMenu", "IDS_PhotoMode", "PHOTO MODE"),
+           "T:UI4/Anthem/PauseMenu/Backgrounds/Photomode", kWhite, false, 154.0f, 5, 0},
           {loc_upper(loc, "AN_PauseMenu", "IDS_MyProfile", "SETTINGS"), nullptr, kCardWhite, false, 154.0f, 6, 0},
       };
       if (ctx.pause_racing) {
@@ -76,7 +77,7 @@ std::vector<PauseSlotDef> build_pause_slots(int tab, const Fh2RetailMenuContext&
           {"RIVALS", "T:UI4/Anthem/Pause_Social_Rivals", kWhite, true, 328.0f, 1, 0},
           {"MESSAGE CENTER", nullptr, kCardWhite, false, 328.0f, 2, 3},
           {"JOIN A CLUB", nullptr, kCardWhite, false, 154.0f, 3, 0},
-          {"SPEED TRAPS DISCOVERED", nullptr, kYellow, false, 154.0f, 4, 4},
+          {"SPEED TRAPS DISCOVERED", nullptr, kYellow, false, 152.0f, 4, 4},
       };
     case 2:
       return {
@@ -188,7 +189,7 @@ void walk_pause_tile_nodes(SceneScreen& sc, const SceneDraw& sd, int n, const Pa
     sc.at(n).texture = "T:UI4/Anthem/PauseMenu/Backgrounds/Photomode";
     sc.at(n).tint = kWhite;
   } else if (nm == "Button_Text") {
-    ui4kit::bind_fitted_text(sc, n, sp.title, sp.max_title_w, sp.white_title ? kWhite : kInk, 0.55f);
+    ui4kit::bind_fitted_text(sc, n, sp.title, sp.max_title_w, sp.white_title ? kWhite : kInk, 0.46f);
   }
   for (int c : sd.children_of(n)) walk_pause_tile_nodes(sc, sd, c, sp, sel);
 }

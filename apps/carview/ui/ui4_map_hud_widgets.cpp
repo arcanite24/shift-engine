@@ -222,4 +222,11 @@ void draw_skill_tree_panel_backers(ui::List& l, float ox, float oy, float s, con
   l.rect(sx(split_x), sy(ph1 + 12.0f), sx(split_x + 1.0f), sy(gy1 - 12.0f), ui::rgba(255, 255, 255, 28));
 }
 
+std::string_view compact_race_driver_name(std::string_view full_name) {
+  while (!full_name.empty() && full_name.back() == ' ') full_name.remove_suffix(1u);
+  const size_t sp = full_name.rfind(' ');
+  if (sp != std::string_view::npos && sp + 1u < full_name.size()) return full_name.substr(sp + 1u);
+  return full_name;
+}
+
 }  // namespace carview::ui4hud

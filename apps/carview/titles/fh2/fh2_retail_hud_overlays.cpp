@@ -335,7 +335,7 @@ bool draw_fh2_retail_hud(ui::List& out_ui, const Fh2RetailHudInput& in, uint32_t
       carview::NameTagHud nt{};
       nt.screen_x = (ndc_x * 0.5f + 0.5f) * fw;
       nt.screen_y = (ndc_y * 0.5f + 0.5f) * fh;
-      nt.name = tag.name;
+      nt.name = in.in_race ? std::string(ui4hud::compact_race_driver_name(tag.name)) : tag.name;
       nt.distance_m = dist;
       nt.car_class = tag.car_class;
       nt.pi = tag.pi;

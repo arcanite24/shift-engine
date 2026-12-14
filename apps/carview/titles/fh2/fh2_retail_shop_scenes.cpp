@@ -45,6 +45,8 @@ void bind_527_title_and_desc(SceneScreen& sc, const SceneDraw& sd, const std::st
   }
   if (const int gd = sc.node("Group_DESCRIPTION"); gd >= 0) {
     ui4kit::show_subtree_raised(sc, gd, 1.0f);
+    for (const char* h : {"top_pill", "PillClipOn01", "SubTitleBg", "SubTitleBg2", "ScreenTitleBg"})
+      sc.hide(sd.find(h, gd));
     const int tm = sd.find("Text_TITLE_MAIN", gd);
     const int dt = sd.find("Text_DESCRIPTION_TITLE", gd);
     if (tm >= 0) {
@@ -89,7 +91,7 @@ void draw_fh2_auto_upgrade_classes_scene(const Fh2RetailMenuContext& ctx, const 
   ui4_director_host().prepare_scene_overlay(out_ui, fw, fh, "fh2:568_C_UPG_WIZ_SEARCH", "568_C_UPG_WIZ_SEARCH",
                                             shift::ui::BackdropOverlayKind::kOptions, cur, 0.72f);
   const float cls_pop = ui4motion::step_focus_pop("fh2:568_C_UPG_WIZ_SEARCH", cur, 1.0f / 60.0f);
-  sc.hide(sc.node("REQUIRED_BY_CODE"));
+  for (const char* h : {"REQUIRED_BY_CODE", "Group_BG", "HUDPanel01", "PAUSEMENU_WHTBOX"}) sc.hide(sc.node(h));
   bind_527_title_and_desc(sc, sd, "UPGRADES /", "AUTO UPGRADE", kCls[size_t(cur)].title, kCls[size_t(cur)].desc);
 
   const int clist = sc.node("CLASS_LIST");

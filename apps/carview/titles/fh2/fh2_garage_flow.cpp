@@ -19,6 +19,7 @@
 #include "titles/fh2/fh2_freeroam_activities.h"
 #include "titles/fh2/fh2_freeroam_menus.h"
 #include "titles/fh2/fh2_retail_ui_internal.h"
+#include "ui/ui4_director_host.h"
 #include "ui/ui4_scene_toolkit.h"
 #include "wave_d_physics_bridge.h"
 
@@ -101,11 +102,13 @@ void draw_hub_landing(ui::List& l, const Fh2RetailMenuContext& ctx, const Fh2Gar
   ui4kit::GridMenuConfig cfg{};
   cfg.title_main = upper_utf8(gf.hub_name.empty() ? "SISTERON" : gf.hub_name);
   cfg.selected_tile = std::clamp(gf.hub_landing_cursor, 0, 2);
-  cfg.bg_fade_alpha = 0.46f;
+  cfg.bg_fade_alpha = 0.42f;
+  ui4_director_host().prepare_scene_overlay(l, fw, fh, "fh2:Anth_DestinationHub", "Anth_DestinationHub",
+                                            shift::ui::BackdropOverlayKind::kOptions, cfg.selected_tile, 0.72f);
   cfg.tiles = {
       {"PROGRESS", "", "", 0u, kWhite, 0u, 320.0f, true, 0},
       {"PC SETTINGS", "", "", 0u, kInk, 0u, 320.0f, true, 1},
-      {"GARAGE", "", "", 0u, kInk, 0u, 154.0f, true, 2},
+      {"GARAGE", "", "", kWhite, kInk, 0u, 154.0f, true, 2},
   };
   std::vector<int> tile_nodes;
   (void)ui4kit::bind_retail_grid_menu(sc, cfg, &tile_nodes);
@@ -123,25 +126,10 @@ void draw_hub_landing(ui::List& l, const Fh2RetailMenuContext& ctx, const Fh2Gar
       sc.at(ph).texture = std::string("T:UI4/Anthem/DestinationImages/Images_372x183/Dest_") + htok + "_372x183";
       sc.at(ph).tint = kWhite;
     }
-    if (const int st = sd.find("STATS", tile_nodes[0]); st >= 0) {
-      sc.show(st, 1.0f);
-      const int ev_total = (ctx.hub_events_total > 0) ? ctx.hub_events_total : std::max(1, ctx.championships_total);
-      const int ev_done = (ctx.hub_events_total > 0) ? std::clamp(ctx.hub_events_completed, 0, ev_total)
-                                                     : std::max(0, ctx.championships_won);
-      const std::string done_s = std::to_string(ev_done), max_s = std::to_string(ev_total);
-      if (const int tn = sd.find("Stats_Title_Text", st); tn >= 0) {
-        sc.show(tn, 1.0f), sc.text(tn, "EVENTS\nCOMPLETE");
-        const float bw = sd.text_width(tn) > 16.0f ? sd.text_width(tn) : 57.0f;
-        const float mw = std::max(sd.measure(tn, "EVENTS"), sd.measure(tn, "COMPLETE"));
-        if (mw > bw && mw > 1.0f) sc.at(tn).scale = std::clamp(bw / mw, 0.65f, 1.0f);
-      }
-      for (const auto& [nm, val] : std::array<std::pair<const char*, const char*>, 3>{{
-               {"Stats_Completed_Number_Text", done_s.c_str()},
-               {"Stats_Slash_Text", "/"},
-               {"Stats_Max_Number_Text", max_s.c_str()},
-           }})
-        if (const int tn = sd.find(nm, st); tn >= 0) sc.show(tn, 1.0f), sc.text(tn, val);
-    }
+    const int ev_total = (ctx.hub_events_total > 0) ? ctx.hub_events_total : std::max(1, ctx.championships_total);
+    const int ev_done = (ctx.hub_events_total > 0) ? std::clamp(ctx.hub_events_completed, 0, ev_total)
+                                                   : std::max(0, ctx.championships_won);
+    ui4kit::bind_hub_progress_stats(sc, sd, tile_nodes[0], ev_done, ev_total);
   }
   if (tile_nodes.size() >= 2u) {
     sc.hide(sd.find("White_BG", tile_nodes[1]));
@@ -182,17 +170,17 @@ void draw_garage_4tile(ui::List& l, const Fh2RetailMenuContext& ctx, const Fh2Ga
   const SceneDraw& sd = sc.scene();
   const SceneFrame f = SceneScreen::frame(fw, fh);
   ui4kit::GridMenuConfig cfg{};
-  cfg.title_prefix = (gf.has_swapped_car || gf.in_workshop_bay)
-                         ? "SELECT CAR /"
-                         : (upper_utf8(gf.hub_name.empty() ? "SISTERON" : gf.hub_name) + " /");
+  cfg.title_prefix = upper_utf8(gf.hub_name.empty() ? "SISTERON" : gf.hub_name) + " /";
   cfg.title_main = "GARAGE";
   cfg.selected_tile = std::clamp(gf.garage_menu_cursor, 0, 3);
-  cfg.bg_fade_alpha = gf.in_workshop_bay ? 0.28f : 0.48f;
+  cfg.bg_fade_alpha = gf.in_workshop_bay ? 0.28f : 0.44f;
+  ui4_director_host().prepare_scene_overlay(l, fw, fh, "fh2:Anth_Garage", "Anth_Garage",
+                                            shift::ui::BackdropOverlayKind::kOptions, cfg.selected_tile, 0.64f);
   cfg.tiles = {
       {"PAINT SHOP", "", "T:UI4/Anthem/Pause_PaintJobs_372x372", kWhite, kWhite, 0u, 158.0f, true, 0},
-      {"UPGRADES", "", "", 0u, kInk, 0u, 158.0f, true, 1},
-      {"MY CARS", "", "", 0u, kInk, 0u, 158.0f, true, 2},
-      {"BARN FINDS", "", "", 0u, kInk, 0u, 158.0f, true, 3},
+      {"UPGRADES", "", "", kWhite, kInk, 0u, 158.0f, true, 1},
+      {"MY CARS", "", "", kWhite, kInk, 0u, 158.0f, true, 2},
+      {"BARN FINDS", "", "", kWhite, kInk, 0u, 158.0f, true, 3},
   };
   std::vector<int> tile_nodes;
   (void)ui4kit::bind_retail_grid_menu(sc, cfg, &tile_nodes);
@@ -202,10 +190,8 @@ void draw_garage_4tile(ui::List& l, const Fh2RetailMenuContext& ctx, const Fh2Ga
       {"MenuIcon_ChangeCar", "T:UI4/Anthem/MenuIcon_ChangeCar"},
       {"MenuIcon_BarnFinds", "T:UI4/Anthem/MenuIcon_BarnFinds"},
   }};
-  for (size_t i = 0; i < kGarIcons.size() && (i + 1u) < tile_nodes.size(); ++i) {
-    if (const int ic = sd.find(kGarIcons[i].first, tile_nodes[i + 1u]); ic >= 0)
-      sc.show(ic, 1.0f), sc.at(ic).texture = kGarIcons[i].second, sc.at(ic).tint = kWhite;
-  }
+  for (size_t i = 0; i < kGarIcons.size() && (i + 1u) < tile_nodes.size(); ++i)
+    ui4kit::bind_tall_tile_icon(sc, sd, tile_nodes[i + 1u], kGarIcons[i].first, kGarIcons[i].second);
   draw_with_player_bar(sc, ctx, l, f);
   ui4kit::emit_grid_menu_hits(l, sd, f, tile_nodes, cfg.tiles);
   if (draw_footer) draw_fh2_help_bar(l, fw, fh, {{"A", "Select"}, {"B", "Back"}});
@@ -221,20 +207,22 @@ void draw_upgrades_3tile(ui::List& l, const Fh2RetailMenuContext& ctx, const Fh2
   cfg.title_prefix = "GARAGE /";
   cfg.title_main = "UPGRADES";
   cfg.selected_tile = std::clamp(gf.upgrades_menu_cursor, 0, 2);
-  cfg.bg_fade_alpha = gf.in_workshop_bay ? 0.25f : 0.46f;
+  cfg.bg_fade_alpha = gf.in_workshop_bay ? 0.25f : 0.44f;
+  ui4_director_host().prepare_scene_overlay(l, fw, fh, "fh2:Anth_Upgrades", "Anth_Garage",
+                                            shift::ui::BackdropOverlayKind::kOptions, cfg.selected_tile, 0.64f);
   cfg.tiles = {
-      {"AUTO UPGRADE", "", "", 0u, kInk, 0u, 158.0f, true, 0},
-      {"CUSTOM UPGRADE", "", "", 0u, kInk, 0u, 158.0f, true, 1},
-      {"MY UPGRADE SETUPS", "", "T:UI4/Anthem/Upgrade_Image_Cars1", kWhite, kWhite, 0u, 158.0f, true, 2},
+      {"AUTO UPGRADE", "", "", kWhite, kInk, 0u, 158.0f, true, 0},
+      {"CUSTOM UPGRADE", "", "", kWhite, kInk, 0u, 158.0f, true, 1},
+      {"MY UPGRADE SETUPS", "", "T:UI4/Anthem/MenuIcon_UpgradeSetups", kWhite, kWhite, 0u, 158.0f, true, 2},
   };
   std::vector<int> tile_nodes;
   (void)ui4kit::bind_retail_grid_menu(sc, cfg, &tile_nodes);
-  if (!tile_nodes.empty())
-    if (const int ic = sd.find("MenuIcon_Garage", tile_nodes[0]); ic >= 0)
-      sc.show(ic, 1.0f), sc.at(ic).texture = "T:UI4/Anthem/MenuIcon_UpgradeAuto", sc.at(ic).tint = kWhite;
-  if (tile_nodes.size() >= 2u)
-    if (const int ic = sd.find("MenuIcon_Paint", tile_nodes[1]); ic >= 0)
-      sc.show(ic, 1.0f), sc.at(ic).texture = "T:UI4/Anthem/MenuIcon_UpgradeCustom", sc.at(ic).tint = kWhite;
+  static constexpr std::array<std::pair<const char*, const char*>, 2> kUpgIcons = {{
+      {"MenuIcon_Garage", "T:UI4/Anthem/MenuIcon_UpgradeAuto"},
+      {"MenuIcon_Paint", "T:UI4/Anthem/MenuIcon_UpgradeCustom"},
+  }};
+  for (size_t i = 0; i < kUpgIcons.size() && i < tile_nodes.size(); ++i)
+    ui4kit::bind_tall_tile_icon(sc, sd, tile_nodes[i], kUpgIcons[i].first, kUpgIcons[i].second);
   if (tile_nodes.size() >= 3u) sc.hide(sd.find("MenuIcon_ChangeCar", tile_nodes[2]));
   draw_with_player_bar(sc, ctx, l, f);
   ui4kit::emit_grid_menu_hits(l, sd, f, tile_nodes, cfg.tiles);

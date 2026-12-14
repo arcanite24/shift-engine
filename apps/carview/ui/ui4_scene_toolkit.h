@@ -62,6 +62,9 @@ void bind_tab_strip(SceneScreen& sc, const SceneDraw& sd, int tc, std::span<cons
                     bool show_notif, int enabled, std::vector<DeferredHit>& hits);
 int select_grid(SceneScreen& sc, const SceneDraw& sd, int tab, int count);
 void fit_tile_highlight(SceneScreen& sc, const SceneDraw& sd, int btn);
+void bind_tall_tile_icon(SceneScreen& sc, const SceneDraw& sd, int btn, std::string_view icon_node,
+                         std::string_view tex_key);
+void bind_hub_progress_stats(SceneScreen& sc, const SceneDraw& sd, int tile_node, int done, int total);
 void bind_tile_ratio(SceneScreen& sc, const SceneDraw& sd, int parent_set, std::string_view child_name,
                      const std::string& num, const std::string& denom);
 

@@ -214,7 +214,7 @@ void draw_fh2_position_indicators(SceneScreen& sc, const SceneDraw& sd, ui::List
   const int bars = child(sd, pi_root, "LeaderboardBars");
   if (pi_root < 0 || bars < 0) return;
   sc.show(pi_root, 1.0f);
-  sc.at(pi_root).dy = 22.0f;
+  sc.at(pi_root).dy = (in.standings.size() > 1u) ? 0.0f : 22.0f;
   const std::vector<int> slots = sd.children_of(bars);
   std::vector<size_t> pick;
   const size_t n = in.standings.size();
@@ -241,18 +241,18 @@ void draw_fh2_position_indicators(SceneScreen& sc, const SceneDraw& sd, ui::List
     sc.show(bar_grp, 1.0f);
     sc.hide(child(sd, bar_grp, "icon"));
     std::string gname = row.name;
-    if (gname.size() > 16) gname = gname.substr(0, 15) + ".";
+    if (gname.size() > 22) gname = gname.substr(0, 21) + ".";
     sc.text(child(sd, bar_grp, "TEXT_GAMERTAG"), gname);
     sc.text(child(sd, bar_grp, "TEXT_POSITION"), std::to_string(row.place));
     if (const int bg1 = child_path(sd, bar_grp, "Bar/Bar"); bg1 >= 0) {
-      sc.show(bg1, row.player ? 0.90f : 0.62f);
-      sc.at(bg1).tint = row.player ? ui::rgba(244, 132, 16, 255) : ui::rgba(14, 18, 26, 255);
+      sc.show(bg1, row.player ? 0.94f : 0.58f);
+      sc.at(bg1).tint = row.player ? ui::rgba(242, 82, 29, 255) : ui::rgba(196, 202, 210, 255);
       sc.at(bg1).visible_width = 216.0f;
       sc.at(bg1).dx = (1204.0f - 216.0f) - sd.rect(bg1)[0];
     }
     if (const int bg2 = child_path(sd, bar_grp, "Bar/Bar2"); bg2 >= 0) {
-      sc.show(bg2, row.player ? 0.95f : 0.45f);
-      sc.at(bg2).tint = row.player ? ui::rgba(255, 164, 32, 255) : ui::rgba(255, 255, 255, 255);
+      sc.show(bg2, row.player ? 0.96f : 0.55f);
+      sc.at(bg2).tint = row.player ? ui::rgba(255, 118, 54, 255) : ui::rgba(230, 234, 240, 255);
     }
   }
   sc.draw(l, tr, pi_root);
@@ -295,8 +295,8 @@ void draw_fh2_hud_times_block(SceneScreen& sc, const SceneDraw& sd, ui::List& l,
       if (c != val) sc.hide(c);
     }
     if (const int bar = child(sd, line, "Bar"); bar >= 0) {
-      sc.show(bar, 0.55f);
-      sc.at(bar).tint = ui::rgba(14, 18, 26, 255);
+      sc.show(bar, 0.52f);
+      sc.at(bar).tint = ui::rgba(196, 202, 210, 255);
       sc.at(bar).visible_width = 172.0f;
     }
   }
@@ -360,8 +360,8 @@ bool draw_fh2_race_blocks(ui::List& l, const Fh2RetailHudInput& in, float fw, fl
 
   draw_fh2_hud_times_block(sc, sd, l, in, tl);
 
-  // 3. PlaceBlock (top-right)
-  if (const int pb = sc.node("PlaceBlock"); in.total_cars > 1 && pb >= 0) {
+  // 3. PlaceBlock (top-right; omitted when multi-car PositionIndicators leaderboard is shown)
+  if (const int pb = sc.node("PlaceBlock"); in.total_cars > 1 && in.standings.size() <= 1u && pb >= 0) {
     sc.show(pb, 1.0f);
     const int lbl = child(sd, pb, "TEXT_PLACE_LABEL");
     const int pos = child(sd, pb, "TEXT_PLACE");

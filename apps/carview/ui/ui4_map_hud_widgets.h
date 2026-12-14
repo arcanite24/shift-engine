@@ -39,4 +39,7 @@ std::string_view map_poi_card_subtitle(uint8_t kind, uint8_t career_style);
 void draw_skill_tree_panel_backers(ui::List& l, float ox, float oy, float s, const std::array<float, 4>& grid_rect,
                                    float desc_title_cy, float prog_title_cy, float right_x1 = 1126.0f);
 
+// Returns a compact driver surname for overhead race nameplates (e.g. "Paul West" -> "West").
+std::string_view compact_race_driver_name(std::string_view full_name);
+
 }  // namespace carview::ui4hud

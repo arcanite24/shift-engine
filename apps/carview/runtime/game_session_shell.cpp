@@ -183,7 +183,7 @@ void GameSession::populate_shell_catalog_and_events() {
   }
   shell_art_loaded.assign(sys.game_shell.catalog_car_count(), false);
   if (!caps.uses_third_party_procedural) {
-    ui4_side_thumb_cache().init(&vfs, base_state_root / "cache" / "side_thumbs_v2");
+    ui4_side_thumb_cache().init(&vfs, base_state_root / "cache" / "side_thumbs_v3");
     last_shell_atlas_count = sys.ui_bridge.cached_texture_count();
     ensure_shell_visible_artwork();
   }

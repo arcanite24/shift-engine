@@ -177,7 +177,7 @@ bool draw_fh2_retail_perks_grid(const MultiGameShell& shell, const Fh2RetailMenu
   ui4_director_host().prepare_scene_overlay(out_ui, fw, fh, "fh2:Anth_Skill_Tree", "Anth_Skill_Tree",
                                             shift::ui::BackdropOverlayKind::kOptions, int(sel), 0.72f);
   const float focus_pop = ui4motion::step_focus_pop("fh2:Anth_Skill_Tree", int(sel), 1.0f / 60.0f);
-  sc.hide(sc.node("BG_Fade"));
+  sc.hide(sc.node("BG_Fade")), sc.hide(sc.node("LineSeperator"));
   if (const int st = sc.node("SkillTree"); st >= 0) {
     sc.show(st, 1.0f);
     sc.hide(child(sd, st, "DescBacker"));
@@ -275,6 +275,7 @@ void bind_fh2_event_hub_slot(SceneScreen& sc, const SceneDraw& sd, int btn, size
     if (is_sel) {
       sc.show(hl, 1.0f);
       sc.at(hl).tint = ui::rgba(255, 136, 14, 255);
+      ui4kit::fit_tile_highlight(sc, sd, btn);
     } else {
       sc.hide(hl);
     }
@@ -283,10 +284,9 @@ void bind_fh2_event_hub_slot(SceneScreen& sc, const SceneDraw& sd, int btn, size
   const std::string title_s = upper_utf8(row.title);
   const std::string sub_s = upper_utf8(row.subtitle);
   if (const int timg = child(sd, btn, "TicketImage"); timg >= 0) {
-    if (!row.ticket_image_key.empty())
-      sc.at(timg).texture = "T:UI4/Anthem/EventTickets/FestivalRaces/466x236/" + row.ticket_image_key + "_466";
-    else
-      sc.hide(timg);
+    sc.at(timg).texture = row.ticket_image_key.empty()
+                              ? "T:UI4/Anthem/Pause_Progress_ShowcaseEvents"
+                              : ("T:UI4/Anthem/EventTickets/FestivalRaces/466x236/" + row.ticket_image_key + "_466");
   }
   const int bt_node = child(sd, btn, "Button_Text");
   sc.text(bt_node, cat_s);

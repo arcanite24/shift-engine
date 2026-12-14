@@ -91,7 +91,8 @@ int select_grid(SceneScreen& sc, const SceneDraw& sd, int tab, int count) {
 }
 void fit_tile_highlight(SceneScreen& sc, const SceneDraw& sd, int btn) {
   const int hl = sd.find("Orange_HL", btn);
-  const int bg = sd.find("White_BG", btn);
+  int bg = sd.find("White_BG", btn);
+  if (bg < 0) bg = sd.find("TicketImage", btn);
   if (hl >= 0 && bg >= 0) {
     const auto br = sd.rect(bg), hr = sd.rect(hl);
     if (br[2] > br[0] + 8.0f && hr[2] > hr[0] + 1.0f) {
@@ -99,8 +100,44 @@ void fit_tile_highlight(SceneScreen& sc, const SceneDraw& sd, int btn) {
       sc.at(hl).stretch_x = (br[2] - br[0]) / (hr[2] - hr[0]);
       sc.at(hl).dx = 0.5f * (br[0] + br[2]) - 0.5f * (hr[0] + hr[2]);
       sc.at(hl).dy = (br[3] - hl_h) - hr[1];
+      sc.at(hl).dz = -24.0f;
     }
   }
+}
+void bind_tall_tile_icon(SceneScreen& sc, const SceneDraw& sd, int btn, std::string_view icon_node,
+                         std::string_view tex_key) {
+  const int ic = sd.find(icon_node, btn);
+  if (ic < 0) return;
+  sc.show(ic, 1.0f);
+  sc.at(ic).texture = std::string(tex_key);
+  sc.at(ic).tint = ui::rgba(255, 255, 255, 255);
+  if (const int bg = sd.find("White_BG", btn); bg >= 0) {
+    const auto br = sd.rect(bg);
+    const auto ir = sd.rect(ic);
+    if (br[2] > br[0] + 16.0f && ir[2] > ir[0] + 8.0f && br[3] > br[1] + 40.0f && ir[3] > ir[1] + 8.0f) {
+      sc.at(ic).dx = 0.5f * (br[0] + br[2]) - 0.5f * (ir[0] + ir[2]);
+      sc.at(ic).dy = (br[3] - 20.0f) - ir[3];
+    }
+  }
+}
+void bind_hub_progress_stats(SceneScreen& sc, const SceneDraw& sd, int tile_node, int done, int total) {
+  const int st = sd.find("STATS", tile_node);
+  if (st < 0) return;
+  sc.show(st, 1.0f);
+  const std::string done_s = std::to_string(std::max(0, done));
+  const std::string max_s = std::to_string(std::max(1, total));
+  if (const int tn = sd.find("Stats_Title_Text", st); tn >= 0) {
+    sc.show(tn, 1.0f);
+    sc.text(tn, "EVENTS COMPLETE");
+    const float mw = sd.measure(tn, "EVENTS COMPLETE");
+    if (mw > 176.0f && mw > 1.0f) sc.at(tn).scale = std::clamp(176.0f / mw, 0.72f, 1.0f);
+  }
+  const int n_done = sd.find("Stats_Completed_Number_Text", st);
+  const int n_slash = sd.find("Stats_Slash_Text", st);
+  const int n_max = sd.find("Stats_Max_Number_Text", st);
+  if (n_done >= 0) sc.show(n_done, 1.0f), sc.text(n_done, done_s);
+  if (n_slash >= 0) sc.show(n_slash, 1.0f), sc.text(n_slash, "/" + max_s);
+  sc.hide(n_max);
 }
 void bind_tile_ratio(SceneScreen& sc, const SceneDraw& sd, int parent_set, std::string_view child_name,
                      const std::string& num, const std::string& denom) {
@@ -123,6 +160,14 @@ void bind_tile_ratio(SceneScreen& sc, const SceneDraw& sd, int parent_set, std::
       sc.show(t2, 1.0f);
       sc.at(t2).tint = ui::rgba(176, 128, 12, 255);
       sc.text(t2, denom);
+      if (t1 >= 0) {
+        const auto r1 = sd.rect(t1);
+        const auto r2 = sd.rect(t2);
+        const float right1 = (r1[2] > r1[0] + 1.0f && sd.at(t1)[0] > 0.5f * (r1[0] + r1[2]))
+                                 ? sd.at(t1)[0]
+                                 : (sd.at(t1)[0] + sd.measure(t1, num));
+        if (r2[0] > right1 + 12.0f) sc.at(t2).dx = (right1 + 6.0f) - r2[0];
+      }
     }
   }
 }

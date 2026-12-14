@@ -515,6 +515,7 @@ bool draw_retail_message_modal(ui::List& out_ui, const ModalSpec& spec, float fw
   }
 
   sc.hide(sc.node("ButtonBar"));
+  out_ui.fullscreen_backdrop(0.0f, 0.0f, fw, fh, ui::rgba(8, 12, 18, 178));
   const int drawn = sc.draw(out_ui, f);
   for (size_t i = 0; i < opt_nodes.size(); ++i) {
     (void)emit_scene_hit(out_ui, sd, f, opt_nodes[i], ui::kHitRow, int(i));
@@ -565,6 +566,7 @@ bool draw_retail_popup_menu(ui::List& out_ui, const ModalSpec& spec, float fw, f
   }
 
   sc.hide(sc.node("ButtonBar"));
+  out_ui.fullscreen_backdrop(0.0f, 0.0f, fw, fh, ui::rgba(8, 12, 18, 178));
   const int drawn = sc.draw(out_ui, f);
   for (size_t i = 0; i < opt_nodes.size(); ++i) {
     (void)emit_scene_hit(out_ui, sd, f, opt_nodes[i], ui::kHitRow, int(i));

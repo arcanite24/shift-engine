@@ -90,6 +90,9 @@ bool is_hidden_part(std::string_view raw_name, const std::unordered_set<std::str
     const char last = n.back();
     if (last >= 'b' && last <= 'h') {
       const std::string stem = n.substr(0, n.size() - 1u);
+      if (stem == "wing" || stem == "bumperf" || stem == "bumperr" || stem == "hood" || stem == "skirtl" ||
+          stem == "skirtr")
+        return true;
       for (char c = 'a'; c < last; ++c) {
         if (all_parts.count(stem + c) != 0u) return true;
       }

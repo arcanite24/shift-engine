@@ -15,6 +15,7 @@
 #include "titles/fh2/fh2_ftue_screens.h"
 #include "titles/fh2/fh2_retail_ui_internal.h"
 #include "titles/fh2/fh2_world_fx.h"
+#include "ui/ui4_map_hud_widgets.h"
 
 namespace carview {
 namespace {
@@ -70,7 +71,8 @@ void draw_fh2_race_rival_tags(const SessionHudParams& p, ui::List& out_ui) {
     const float alpha = (dist <= 52.0f) ? 1.0f : std::clamp((78.0f - dist) / 26.0f, 0.0f, 1.0f);
     if (alpha <= 0.05f) continue;
     const float rank_w = 18.0f * sc;
-    const float name_w = std::max(34.0f * sc, ui::List::measure(tag.name, name_measure) + 12.0f * sc);
+    const float name_w =
+        std::max(34.0f * sc, ui::List::measure(ui4hud::compact_race_driver_name(tag.name), name_measure) + 12.0f * sc);
     const float pill_w = rank_w + name_w;
     const float pill_h = 19.0f * sc;
     const float x0 = std::clamp(sx - 0.5f * pill_w, 12.0f * sc, fw - pill_w - 12.0f * sc);
@@ -111,7 +113,7 @@ void draw_fh2_race_rival_tags(const SessionHudParams& p, ui::List& out_ui) {
     out_ui.rect(pt.x0, pt.y0, pt.x0 + pt.rank_w, y1, ui::rgba(246, 248, 252, a_hi), 1.5f * sc);
     out_ui.rect(pt.x0 + pt.rank_w, pt.y0, pt.x0 + pt.pill_w, y1, ui::rgba(26, 32, 42, a_bg), 1.5f * sc);
     out_ui.text(pt.x0 + 0.5f * pt.rank_w, pt.y0 + 3.5f * sc, rank_s, rank_st);
-    out_ui.text(pt.x0 + pt.rank_w + 6.0f * sc, pt.y0 + 4.0f * sc, tag.name, name_st);
+    out_ui.text(pt.x0 + pt.rank_w + 6.0f * sc, pt.y0 + 4.0f * sc, ui4hud::compact_race_driver_name(tag.name), name_st);
     out_ui.line(pt.tip_x - 3.5f * sc, y1, pt.tip_x, y1 + 4.5f * sc, 1.5f * sc, ui::rgba(230, 236, 244, a_hi));
     out_ui.line(pt.tip_x + 3.5f * sc, y1, pt.tip_x, y1 + 4.5f * sc, 1.5f * sc, ui::rgba(230, 236, 244, a_hi));
   }
