@@ -1,8 +1,13 @@
 add_library(shift_ui STATIC
+  src/anark_behaviors.cpp
   src/anark_bgf_parser.cpp
   src/anark_bsg_parser.cpp
+  src/anark_contracts.cpp
+  src/anark_draw_emit.cpp
+  src/anark_evaluator.cpp
   src/anark_fbf_parser.cpp
   src/anark_runtime.cpp
+  src/anark_timeline_v4.cpp
   src/aspect_layout.cpp
   src/backdrop_calibration.cpp
   src/loading_defs.cpp
@@ -10,6 +15,7 @@ add_library(shift_ui STATIC
   src/prompt_glyphs.cpp
   src/respack_registry.cpp
   src/text_markup.cpp
+  src/ui4_director.cpp
 )
 add_library(shift_ui_anark ALIAS shift_ui)
 add_library(shift::ui ALIAS shift_ui)
