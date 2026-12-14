@@ -557,6 +557,162 @@ void test_m44_retail_perks_and_sponsorships() {
   CHECK(session.progression().try_complete_event_sponsor(217, *ford, ford_car) == 0);
 }
 
+void test_m45_retail_barn_finds() {
+  TempDir dir("m45_barns");
+  sqlite3* db = nullptr;
+  CHECK(sqlite3_open(":memory:", &db) == SQLITE_OK);
+  std::unique_ptr<sqlite3, decltype(&sqlite3_close)> guard(db, sqlite3_close);
+  const char* sql = R"(
+    CREATE TABLE Data_Car(Id INT, MediaName TEXT);
+    INSERT INTO Data_Car VALUES
+      (358,'FER_GTO_84'),(637,'LAM_MiuraP400_67'),(1485,'JAG_XK120_54'),(1524,'MAS_Tipo61_60'),
+      (1578,'FER_250GTLusso_63'),(2049,'JEE_WillysMB_45'),(2151,'VW_Type2_63'),(2161,'ALF_GiuliaTZ2_65'),
+      (51529,'FOR_Capri_74'),(51536,'REN_AlpineA110_73');
+    CREATE TABLE BarnfindCars(Ordinal INT);
+    INSERT INTO BarnfindCars VALUES(358),(637),(1485),(1524),(1578),(2049),(2151),(2161),(51529),(51536);
+  )";
+  CHECK(sqlite3_exec(db, sql, nullptr, nullptr, nullptr) == SQLITE_OK);
+  sqlite3_int64 db_size = 0;
+  std::unique_ptr<unsigned char, decltype(&sqlite3_free)> bytes(sqlite3_serialize(db, "main", &db_size, 0),
+                                                                sqlite3_free);
+  auto mem = std::make_shared<shift::vfs::MemoryMount>("m45_barns_mem");
+  mem->add_file("media/db/gamedb.slt", std::vector<uint8_t>(bytes.get(), bytes.get() + db_size));
+  mem->add_text("media/gametunablesettings/GlobalRegistry.xml", R"(<Registry>
+    <Value id="Activities/BarnFinds/MinSpeedBeforeSpawn" type="float" value="8.940800"/>
+    <Value id="Activities/BarnFinds/MinDistanceBeforeNextSpawn" type="float" value="48280.32"/>
+  </Registry>)");
+  mem->add_text("media/tracks/anthem/ribbon_00/gameobjs.xml", R"(<GameObjs>
+    <Obj0 GameplayID="BARN_FIND_56_N66_OPEN"><Pos x="5610.0" y="95.0" z="-6620.0"/></Obj0>
+    <Obj1 GameplayID="BARN_FIND_89_N59_OPEN"><Pos x="8910.0" y="110.0" z="-5920.0"/></Obj1>
+  </GameObjs>)");
+  mem->add_text("media/gamemodes/anthem/barnfinds.xml", R"(<ActivityManager>
+    <Activity type="ActivityBarnFind" name="BARN_FIND_01">
+      <StateGroup id="BARN_FIND_01"><State id="Outro"><Behaviour id="CShowMovieScreen" filename="GAME:\Media\UI\Videos\Anthem\Barn_Find_01.wmv"/></State></StateGroup>
+      <HintRegion x_offset="-123" y_offset="89" angle="0" x_radius="445" y_radius="445"/>
+      <DoorInfo open_id="BARN_FIND_56_N66_OPEN" closed_id="BARN_FIND_56_N66_CLOSED"/>
+      <TriggerZone object="BARN_FIND_56_N66_OPEN" radius="10" maxMPH="50"/>
+      <DistanceDriven distanceMin="5" distanceMax="10" threshold="10"/><UnlockCar id="637"/>
+    </Activity>
+    <Activity type="ActivityBarnFind" name="BARN_FIND_02">
+      <HintRegion x_offset="-123" y_offset="89" angle="0" x_radius="445" y_radius="445"/>
+      <DoorInfo open_id="BARN_FIND_89_N59_OPEN" closed_id="BARN_FIND_89_N59_CLOSED"/>
+      <TriggerZone object="BARN_FIND_89_N59_OPEN" radius="10" maxMPH="50"/>
+      <DistanceDriven distanceMin="5" distanceMax="10" threshold="10"/><UnlockCar id="1578"/>
+    </Activity>
+  </ActivityManager>)");
+
+  shift::vfs::VirtualFileSystem vfs;
+  vfs.mount(mem, shift::vfs::MountLayer::kBaseDisc);
+  fh2::Fh2OpenWorldSession session;
+  CHECK(session.init(vfs, dir.path));
+  const auto& cat = session.catalog();
+  CHECK(cat.barn_finds.size() == 10u);
+  CHECK(cat.barn_finds[0].car_id == 637 && cat.barn_finds[0].car_media == "LAM_MiuraP400_67");
+  CHECK(cat.barn_finds[1].car_id == 1578 && cat.barn_finds[1].car_media == "FER_250GTLusso_63");
+  CHECK(std::fabs(cat.barn_finds[0].position[0] - 5610.0) < 1e-3 &&
+        std::fabs(cat.barn_finds[0].rumour_center[0] - 5487.0) < 1e-3);
+  CHECK(std::fabs(cat.barn_finds[0].restore_distance_m - 16093.44) < 1.0);
+  CHECK(cat.barn_finds[0].fmv_vpath == "Media/UI/Videos/Anthem/Barn_Find_01.wmv");
+  for (const auto& b : cat.barn_finds) CHECK(b.car_id != 7001 && b.car_id != 7002);
+
+  auto& col = session.collectibles();
+  CHECK(col.trigger_barn_pending(0));
+  (void)col.step(1.0, 1.0, 0.0, 0.0, {5.0, 0.0, 0.0}, 6.0, 6.0);
+  CHECK(col.barn_state(0) == fh2::Fh2BarnState::kPending);
+  (void)col.step(1.0, 2.0, 5.0, 0.0, {15.0, 0.0, 0.0}, 10.0, 10.0);
+  CHECK(col.barn_state(0) == fh2::Fh2BarnState::kRumour);
+  (void)col.step(1.0, 3.0, 5600.0, -6620.0, {5610.0, 95.0, -6620.0}, 35.0, 10.0);
+  CHECK(col.barn_state(0) == fh2::Fh2BarnState::kRumour);
+  (void)col.step(1.0, 4.0, 5605.0, -6620.0, {5610.0, 95.0, -6620.0}, 12.0, 5.0);
+  CHECK(col.barn_state(0) == fh2::Fh2BarnState::kFound);
+  CHECK(col.advance_barn_restoration(0, 17000.0) && col.collect_barn(0, &session.garage()));
+  CHECK(session.garage().cars.back().car_id == 637);
+}
+
+void test_m45_retail_bucket_list() {
+  TempDir dir("m45_bucket");
+  sqlite3* db = nullptr;
+  CHECK(sqlite3_open(":memory:", &db) == SQLITE_OK);
+  std::unique_ptr<sqlite3, decltype(&sqlite3_close)> guard(db, sqlite3_close);
+  const char* sql = R"(
+    CREATE TABLE Data_Car(Id INT, MediaName TEXT);
+    INSERT INTO Data_Car VALUES
+      (1534,'LAN_DeltaS4_86'),(1108,'FOR_RS200Evolution_87'),(1260,'LEX_LFA_10'),
+      (1433,'RUF_Rt12S_11'),(1032,'ALF_8C_08');
+  )";
+  CHECK(sqlite3_exec(db, sql, nullptr, nullptr, nullptr) == SQLITE_OK);
+  sqlite3_int64 db_size = 0;
+  std::unique_ptr<unsigned char, decltype(&sqlite3_free)> bytes(sqlite3_serialize(db, "main", &db_size, 0),
+                                                                sqlite3_free);
+  auto mem = std::make_shared<shift::vfs::MemoryMount>("m45_bucket_mem");
+  mem->add_file("media/db/gamedb.slt", std::vector<uint8_t>(bytes.get(), bytes.get() + db_size));
+  mem->add_text("media/tracks/anthem/ribbon_00/gameobjs.xml", R"(<GameObjs>
+    <Obj0 GameplayID="SPEEDCAMERA_014_A"><Pos x="2100.0" y="50.0" z="-3100.0"/></Obj0>
+    <Obj1 GameplayID="SPEEDCAMERA_014_B"><Pos x="2120.0" y="50.0" z="-3100.0"/></Obj1>
+    <Obj2 GameplayID="SPEEDCAMERAZONE_005_1"><Pos x="4000.0" y="40.0" z="-4000.0"/></Obj2>
+    <Obj3 GameplayID="SPEEDCAMERAZONE_005_2"><Pos x="4400.0" y="40.0" z="-4000.0"/></Obj3>
+  </GameObjs>)");
+  mem->add_text("media/tracks/anthem/ribbon_00/bucket_challenges_startend_locations.xml",
+                R"(<TrackRoute><NamedTransforms>
+    <NamedTransform name="bucket_list_slot_62_start1"><Transform pos.x="3100.0" pos.y="130.0" pos.z="-6200.0" facing.x="0" facing.z="1"/></NamedTransform>
+    <NamedTransform name="bucket_list_slot_50_start1"><Transform pos.x="1900.0" pos.y="50.0" pos.z="-3000.0" facing.x="1" facing.z="0"/></NamedTransform>
+    <NamedTransform name="bucket_list_slot_45_start1"><Transform pos.x="6200.0" pos.y="107.0" pos.z="-21700.0" facing.x="0" facing.z="1"/></NamedTransform>
+    <NamedTransform name="bucket_list_slot_35_start1"><Transform pos.x="-1700.0" pos.y="5.0" pos.z="-6600.0" facing.x="0" facing.z="1"/></NamedTransform>
+    <NamedTransform name="bucket_list_slot_47_start1"><Transform pos.x="3800.0" pos.y="40.0" pos.z="-4000.0" facing.x="1" facing.z="0"/></NamedTransform>
+  </NamedTransforms></TrackRoute>)");
+  mem->add_text("media/gamemodes/anthem/bucketlist_activations.xml", R"(<ActivityManager>
+    <Activity type="ActivityBucketlistActivation" name="bl62"><TriggerZone object="bl62" radius="15" maxMPH="150"/><BucketList activity="destination10"/><DiscoveryZone radius="50"/></Activity>
+    <Activity type="ActivityBucketlistActivation" name="bl50"><TriggerZone object="bl50" radius="15" maxMPH="150"/><BucketList activity="speedstunt22"/><DiscoveryZone radius="50"/></Activity>
+  </ActivityManager>)");
+  mem->add_text("media/gamemodes/anthem/mission_destinations.xml",
+                R"(<ActivityManager><Activity type="ActivityDestination" name="destination10">
+    <Mission id="10" difficulty="1" description="IDS_BucketlistChallenge_10" slotID="62"><Car carID="1534"/></Mission>
+    <Destination x="3547.57" y="138.82" z="-6637.87"/><TimeLimit value="46"/>
+  </Activity></ActivityManager>)");
+  mem->add_text("media/gamemodes/anthem/mission_speedstunts.xml",
+                R"(<ActivityManager><Activity type="ActivitySpeedStunt" name="speedstunt22">
+    <Mission id="22" difficulty="1" description="IDS_BucketlistChallenge_22" slotID="50"><Car carID="1108"/></Mission>
+    <SpeedTrap name="SPEEDCAMERA_014"/><Speed value="100"/><Time value="180"/>
+  </Activity></ActivityManager>)");
+  mem->add_text("media/gamemodes/anthem/mission_prstunts.xml",
+                R"(<ActivityManager><Activity type="ActivityPRStunt" name="prstunt27">
+    <Mission id="27" difficulty="2" description="IDS_BucketlistChallenge_27" slotID="45"><Car carID="1260"/></Mission>
+    <Destination x="6252.88" y="107.68" z="-21785.11"/><Popularity value="30000"/><TimeLimit value="150"/>
+  </Activity></ActivityManager>)");
+  mem->add_text("media/gamemodes/anthem/mission_skillmastery.xml",
+                R"(<ActivityManager><Activity type="ActivitySkillMastery" name="skillmastery21">
+    <Mission id="21" difficulty="1" description="IDS_BucketlistChallenge_21" slotID="35"><Car carID="1433"/></Mission>
+    <Destination x="-1830.12" y="4.2" z="-6653.86"/><Target amount="6" skill="8" rank="3"/><TimeLimit value="180"/>
+  </Activity></ActivityManager>)");
+  mem->add_text("media/gamemodes/anthem/mission_speedzones.xml",
+                R"(<ActivityManager><Activity type="ActivitySpeedZone" name="speedzone09">
+    <Mission id="9" difficulty="1" description="IDS_BucketlistChallenge_09" slotID="47"><Car carID="1032"/></Mission>
+    <SpeedZone name="SPEEDCAMERAZONE_005"/><Speed value="130"/><Time value="140"/>
+  </Activity></ActivityManager>)");
+
+  shift::vfs::VirtualFileSystem vfs;
+  vfs.mount(mem, shift::vfs::MountLayer::kBaseDisc);
+  fh2::Fh2OpenWorldSession session;
+  CHECK(session.init(vfs, dir.path));
+  const auto& cat = session.catalog();
+  CHECK(cat.bucket_lists.size() == 5u);
+  const auto* bl10 = cat.find_bucket_list(10);
+  const auto* bl22 = cat.find_bucket_list(22);
+  const auto* bl27 = cat.find_bucket_list(27);
+  const auto* bl21 = cat.find_bucket_list(21);
+  const auto* bl9 = cat.find_bucket_list(9);
+  CHECK(bl10 && bl10->slot_id == 62 && bl10->hero_car_id == 1534 && bl10->hero_car_media == "LAN_DeltaS4_86");
+  CHECK(bl10 && std::fabs(bl10->start_pos[0] - 3100.0) < 1e-3 && std::fabs(bl10->end_pos[0] - 3547.57) < 1e-2);
+  CHECK(bl22 && bl22->slot_id == 50 && bl22->hero_car_media == "FOR_RS200Evolution_87" &&
+        std::fabs(bl22->end_pos[0] - 2110.0) < 1e-2 && std::fabs(bl22->target_value - 100.0) < 1e-3);
+  CHECK(bl27 && bl27->slot_id == 45 && bl27->objective == fh2::Fh2BucketListObjective::kSkillScore &&
+        std::fabs(bl27->target_value - 30000.0) < 1e-3);
+  CHECK(bl21 && bl21->slot_id == 35 && bl21->objective == fh2::Fh2BucketListObjective::kNearMiss &&
+        std::fabs(bl21->target_value - 6.0) < 1e-3);
+  CHECK(bl9 && bl9->slot_id == 47 && bl9->objective == fh2::Fh2BucketListObjective::kSpeed &&
+        std::fabs(bl9->end_pos[0] - 4200.0) < 1e-2 && std::fabs(bl9->target_value - 130.0) < 1e-3);
+}
+
 }  // namespace
 
 int main() {
@@ -564,6 +720,8 @@ int main() {
   test_m42_retail_showcases();
   test_m43_retail_economy_wristbands_affinity();
   test_m44_retail_perks_and_sponsorships();
+  test_m45_retail_barn_finds();
+  test_m45_retail_bucket_list();
   if (g_failed == 0) std::printf("PASS: fh2_m4_career_tests\n");
   return g_failed == 0 ? 0 : 1;
 }

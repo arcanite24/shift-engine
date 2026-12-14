@@ -2280,9 +2280,9 @@ int run_corpus() {
   if (!tu_path.empty()) CHECK(fh2_test::check_destination_awards(vfs, TempDir("earnings").path));
   CHECK(cat.hubs.size() == 6u);
   CHECK(cat.perks.size() == 25u);
-  CHECK(cat.bucket_lists.size() >= 30u);
+  CHECK(cat.bucket_lists.size() == 30u && cat.bucket_lists[0].from_retail_mission && cat.bucket_lists[29].hero_car_id);
   CHECK(cat.bonus_boards.size() >= 150u);
-  CHECK(cat.barn_finds.size() >= 10u);
+  CHECK(cat.barn_finds.size() == 10u && cat.barn_finds[0].car_id == 637);
 
   // 2. Validate real Anthem.nav & GPS routing.
   fh2::Fh2NavigationSystem nav;
@@ -2305,9 +2305,9 @@ int run_corpus() {
 
   // 4. Validate real FH2 disc .fcx/.fcr Showcase Event discovery & playback (FH2-24).
   fh2::Fh2ShowcaseDirector showcases;
-  const size_t paired = showcases.load_from_vfs(vfs);
+  const size_t paired = showcases.load_from_vfs(vfs, &cat);
   CHECK(showcases.discovered_vfs_recordings() > 0u);
-  CHECK(paired == 6u);
+  CHECK(paired == 4u);
   CHECK(showcases.start_showcase_by_name("jets"));
   CHECK(showcases.active() && showcases.using_real_recording());
   const auto p0 = showcases.rival_pose();

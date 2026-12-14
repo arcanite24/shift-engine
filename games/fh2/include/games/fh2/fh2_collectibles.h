@@ -115,6 +115,7 @@ class Fh2CollectiblesSystem {
   std::vector<Fh2BarnFindDef> barns_;
   std::vector<Fh2BarnRuntime> barn_runtime_;
   double total_distance_m_ = 0.0;
+  double barn_min_speed_mps_ = 8.9408;
   int64_t fast_travel_base_cost_ = kDefaultFastTravelBaseCost;
   int fast_travel_discount_pct_per_board_ = 0;
 

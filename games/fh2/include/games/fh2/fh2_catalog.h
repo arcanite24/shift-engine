@@ -15,6 +15,7 @@
 #include "data/event_restrictions.h"
 #include "freeroam/club.h"
 #include "freeroam/speed_zones.h"
+#include "race/open_world_activities.h"
 #include "race/rewards.h"
 #include "race/series_progress.h"
 #include "shift/vfs/vfs.h"
@@ -45,28 +46,8 @@ using Fh2PerkDef = race::PerkRecord;
 using Fh2WristbandDef = race::WristbandRecord;
 using Fh2SponsorshipDealDef = race::SponsorshipDealRecord;
 
-enum class Fh2BucketListObjective : uint8_t {
-  kSpeed = 0,
-  kSkillScore,
-  kTimeToDestination,
-  kDrift,
-  kNearMiss,
-};
-
-struct Fh2BucketListDef {
-  int id = 0;  // 1..30
-  std::string name;
-  std::string hero_car_media;
-  std::array<double, 3> start_pos{0.0, 0.0, 0.0};
-  std::array<double, 3> end_pos{0.0, 0.0, 0.0};
-  double start_yaw_rad = 0.0;
-  double trigger_radius_m = 25.0;
-  Fh2BucketListObjective objective = Fh2BucketListObjective::kSpeed;
-  double target_value = 120.0;
-  double time_limit_s = 120.0;
-  int64_t reward_credits = 12000;
-  int reward_xp = 2500;
-};
+using Fh2BucketListObjective = race::BucketListObjective;
+using Fh2BucketListDef = race::BucketListRecord;
 
 enum class Fh2BonusBoardKind : uint8_t {
   kXp = 0,
@@ -83,20 +64,7 @@ struct Fh2BonusBoardDef {
   int credit_value = 0;  // Economy.xml Flyer_Credit_Tiers (1000 / 5000 / 10000)
 };
 
-struct Fh2BarnFindDef {
-  int id = 0;  // 0..9
-  std::string key;
-  int64_t car_id = 0;
-  std::string car_media;
-  std::string car_name;
-  std::array<double, 3> position{0.0, 0.0, 0.0};
-  double yaw_rad = 0.0;
-  std::array<double, 3> rumour_center{0.0, 0.0, 0.0};
-  double rumour_radius_m = 250.0;
-  double trigger_radius_m = 18.0;
-  double restore_distance_m = 8000.0;
-  double unlock_distance_m = 0.0;
-};
+using Fh2BarnFindDef = race::BarnFindRecord;
 
 struct Fh2GameObjPlacement {
   std::string gameplay_id;
@@ -214,6 +182,8 @@ struct Fh2Catalog {
   std::vector<Fh2BucketListDef> bucket_lists;
   std::vector<Fh2BonusBoardDef> bonus_boards;
   std::vector<Fh2BarnFindDef> barn_finds;
+  race::BarnFindTuning barn_find_tuning;
+  std::map<int64_t, std::string> car_media_by_id;
   std::vector<Fh2ShowcaseSpec> showcases;
   std::vector<Fh2CarChallengeEntry> car_challenges;
   std::vector<Fh2EventTriggerDef> event_triggers;

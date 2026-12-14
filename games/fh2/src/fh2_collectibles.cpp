@@ -74,6 +74,9 @@ void Fh2CollectiblesSystem::init(const Fh2Catalog& catalog, const traffic::NavMa
     barn_runtime_.push_back(Fh2BarnRuntime{b.id, Fh2BarnState::kNotSpawned, 0.0, 0.0});
   }
   total_distance_m_ = 0.0;
+  barn_min_speed_mps_ = catalog.barn_find_tuning.min_speed_before_spawn_mps > 0.0
+                            ? catalog.barn_find_tuning.min_speed_before_spawn_mps
+                            : 8.9408;
 
   speed_data_ = catalog.speed_activities;
   speed_tracker_ = std::make_unique<freeroam::SpeedActivityTracker>(speed_data_);
@@ -128,11 +131,13 @@ Fh2CollectiblesStepResult Fh2CollectiblesSystem::step(double dt, double time_s, 
     if (rt.state == Fh2BarnState::kNotSpawned && total_distance_m_ >= def.unlock_distance_m && moved > 0.0) {
       rt.state = Fh2BarnState::kPending;
       res.barns_pending.push_back(def.id);
-    } else if (rt.state == Fh2BarnState::kPending && moved > 0.0 && std::fabs(speed_mps) >= 5.0) {
+    } else if (rt.state == Fh2BarnState::kPending && moved > 0.0 && std::fabs(speed_mps) >= barn_min_speed_mps_) {
       rt.state = Fh2BarnState::kRumour;
       res.barns_rumoured.push_back(def.id);
     } else if (rt.state == Fh2BarnState::kRumour) {
-      if (dist_xz(pos[0], pos[2], def.position[0], def.position[2]) <= def.trigger_radius_m) {
+      const double max_mps = def.trigger_max_mph > 0.0 ? def.trigger_max_mph * 0.44704 : 1e9;
+      if (dist_xz(pos[0], pos[2], def.position[0], def.position[2]) <= def.trigger_radius_m &&
+          std::fabs(speed_mps) <= max_mps) {
         rt.state = Fh2BarnState::kFound;
         rt.found_at_distance_m = total_distance_m_;
         rt.restore_progress_m = 0.0;

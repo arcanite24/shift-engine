@@ -21,6 +21,7 @@ add_library(shift_race STATIC
   src/first_time_career.cpp
   src/festival_arrival.cpp
   src/series_progress.cpp
+  src/open_world_activities.cpp
   src/driving_tutor.cpp
   src/racing_line_provider.cpp
   src/race_director.cpp
