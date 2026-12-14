@@ -205,8 +205,9 @@ bool draw_fh2_retail_pause_4tab(const Fh2RetailMenuContext& ctx, const MultiGame
   ui4_director_host().prepare_scene_overlay(out_ui, fw, fh, "fh2:Anth_925_PAUSE_MENU_FIRSTPASS",
                                             "Anth_925_PAUSE_MENU_FIRSTPASS", shift::ui::BackdropOverlayKind::kPause,
                                             tab * 16 + sel, 0.78f);
+  const float tile_pop = ui4motion::step_focus_pop("fh2:Anth_925_PAUSE_MENU_FIRSTPASS", tab * 16 + sel, 1.0f / 60.0f);
   const bool show_notif = (ctx.skill_points_avail > 0 || (shell && shell->context().fh2_skill_points > 0));
-  sc.show(sc.node("BG_Fade"), 0.52f);
+  sc.show(sc.node("BG_Fade"), 0.38f);
   for (const char* h : {"Multiplayer_Timer", "PopupTimeGroup", "EndOfRaceCountdown", "ScreenTitle"})
     sc.hide(sc.node(h));
   std::vector<ui4kit::DeferredHit> hits;
@@ -223,6 +224,10 @@ bool draw_fh2_retail_pause_4tab(const Fh2RetailMenuContext& ctx, const MultiGame
       }
       sc.show(btn, 1.0f);
       const bool sel_btn = (slots[size_t(i)].nav_cursor == sel);
+      if (sel_btn) {
+        sc.at(btn).scale = 1.0f + 0.03f * tile_pop;
+        sc.at(btn).dz = -4.0f;
+      }
       walk_pause_tile_nodes(sc, sd, btn, slots[size_t(i)], sel_btn);
       if (slots[size_t(i)].info_kind == -1) {
         if (const int bg = sd.find("White_BG", btn); bg >= 0) sc.at(bg).tint = ui::rgba(120, 120, 120, 255);

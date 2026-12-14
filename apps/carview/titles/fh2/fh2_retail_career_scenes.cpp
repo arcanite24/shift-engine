@@ -16,6 +16,7 @@
 #include "titles/fh2/fh2_freeroam_menus.h"
 #include "titles/fh2/fh2_retail_ui_tiles.h"
 #include "ui/ui4_director_host.h"
+#include "ui/ui4_hud_widgets.h"
 #include "ui/ui4_scene_toolkit.h"
 #include "ui4_chrome.h"
 
@@ -99,9 +100,10 @@ void bind_fh2_skill_tree_panels(SceneScreen& sc, const SceneDraw& sd, const Fh2R
     if (unlocked) {
       const int tp = child(sd, dg, "TEXT_PURCHASED");
       sc.text(tp, loc_upper(ctx.loc, "Perks", "IDS_Unlocked", "UNLOCKED"));
-      if (tp >= 0) sc.at(tp).dx = 36.0f;
       sc.hide(child(sd, dg, "TEXT_LOCKED"));
       sc.hide(child(sd, dg, "Locked_Icon"));
+      sc.hide(child(sd, dg, "Skill_Point_Icon"));
+      sc.hide(sd.find("SkillPoint_Icon", dg));
     } else {
       const int tl = child(sd, dg, "TEXT_LOCKED");
       const int cost = std::max(1, cur_perk.cost_sp);
@@ -116,13 +118,11 @@ void bind_fh2_skill_tree_panels(SceneScreen& sc, const SceneDraw& sd, const Fh2R
     }
     if (const int tb = child(sd, dg, "TitleBacker"); tb >= 0) {
       sc.show(tb, 0.94f);
-      sc.at(tb).tint = ui::rgba(246, 134, 18, 255);
-      sc.at(tb).dy = -245.0f;
+      sc.at(tb).tint = ui::rgba(20, 24, 32, 245);
     }
     if (const int db = child(sd, dg, "DescBacker"); db >= 0) {
-      sc.show(db, 0.85f);
-      sc.at(db).tint = ui::rgba(16, 20, 28, 255);
-      sc.at(db).dy = -100.0f;
+      sc.show(db, 0.86f);
+      sc.at(db).tint = ui::rgba(14, 18, 26, 224);
     }
   }
   if (const int prog = sc.node("Progress"); prog >= 0) {
@@ -132,6 +132,14 @@ void bind_fh2_skill_tree_panels(SceneScreen& sc, const SceneDraw& sd, const Fh2R
     sc.show(pg);
     sc.show(points);
     sc.show(perks);
+    if (const int ptb = sd.find("TitleBacker", prog); ptb >= 0) {
+      sc.show(ptb, 0.94f);
+      sc.at(ptb).tint = ui::rgba(20, 24, 32, 245);
+    }
+    if (const int pdb = sd.find("DescBacker", prog); pdb >= 0) {
+      sc.show(pdb, 0.86f);
+      sc.at(pdb).tint = ui::rgba(14, 18, 26, 224);
+    }
     const auto bind = [&](int group, std::string_view name, std::string text) {
       const int node = child(sd, group, name);
       sc.show(node);
@@ -186,12 +194,18 @@ bool draw_fh2_retail_perks_grid(const MultiGameShell& shell, const Fh2RetailMenu
 
   ui4_director_host().prepare_scene_overlay(out_ui, fw, fh, "fh2:Anth_Skill_Tree", "Anth_Skill_Tree",
                                             shift::ui::BackdropOverlayKind::kOptions, int(sel), 0.72f);
-  sc.show(sc.node("BG_Fade"), 0.54f);
+  const float focus_pop = ui4motion::step_focus_pop("fh2:Anth_Skill_Tree", int(sel), 1.0f / 60.0f);
+  sc.show(sc.node("BG_Fade"), 0.42f);
   if (const int tt = sc.node("TitleTape"); tt >= 0) {
     ui4kit::show_subtree_raised(sc, tt, 1.0f);
     const int grp = child(sd, tt, "Group");
-    sc.hide(child(sd, grp, "TitleTapeText_Previous"));
-    sc.text(child(sd, grp, "TitleTapeText"), loc_upper(ctx.loc, "Perks", "IDS_Perks", "PERKS"));
+    const int prev = child(sd, grp, "TitleTapeText_Previous");
+    const int main = child(sd, grp, "TitleTapeText");
+    sc.hide(prev);
+    const std::string title = loc_upper(ctx.loc, "Perks", "IDS_Perks", "PERKS");
+    sc.text(main, title);
+    if (prev >= 0 && main >= 0) sc.at(main).dx = sd.at(prev)[0] - sd.at(main)[0];
+    ui4hud::fit_title_tape(sc, tt, title);
   }
 
   std::array<int, 25> item_nodes{};
@@ -217,6 +231,10 @@ bool draw_fh2_retail_perks_grid(const MultiGameShell& shell, const Fh2RetailMenu
     show_if("Background_Locked", !un && !adj);
     show_if("Outline", focused);
     show_if("Background_Shadow", focused && !un, 0.85f);
+    if (focused) {
+      sc.at(item).scale = 1.0f + 0.06f * focus_pop;
+      sc.at(item).dz = -4.0f;
+    }
     const bool flashing = focused && flow && flow->perk_flash_timer_s > 0.0;
     show_if("Background_Flash", flashing,
             flashing ? float(std::clamp(flow->perk_flash_timer_s / 0.45, 0.0, 1.0)) : 0.0f);

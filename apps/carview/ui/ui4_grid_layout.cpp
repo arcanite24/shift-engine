@@ -1,7 +1,9 @@
 #include <algorithm>
 #include <cstdio>
 
+#include "game_hud.h"
 #include "shift/core/string_utils.h"
+#include "ui/ui4_hud_widgets.h"
 #include "ui/ui4_scene_toolkit.h"
 namespace carview::ui4kit {
 void bind_tab_strip(SceneScreen& sc, const SceneDraw& sd, int tc, std::span<const std::string> labels, int active_tab,
@@ -125,8 +127,55 @@ void bind_tile_ratio(SceneScreen& sc, const SceneDraw& sd, int parent_set, std::
   }
 }
 
+void bind_car_select_108_stats(SceneScreen& sc, const SceneDraw& sd, int cs, const std::array<float, 5>& stats_0_10,
+                               std::vector<ui4motion::StatBarDrawSpec>* out_stat_bars) {
+  static constexpr std::array<const char*, 5> kStatNames = {"SPEED", "HANDLING", "ACCELERATION", "LAUNCH", "BRAKING"};
+  const int st = sd.find("STATS", cs);
+  if (st < 0) return;
+  show_subtree_raised(sc, st, 1.0f);
+  for (int i = 0; i < 5; ++i) {
+    const std::string bname =
+        (i == 0) ? "CAR_STATS_PERFORMANCE_BARS" : ("CAR_STATS_PERFORMANCE_BARS" + std::to_string(i + 1));
+    const int row = sd.find(bname, st);
+    if (row < 0) continue;
+    const float val = std::clamp(stats_0_10[size_t(i)], 0.0f, 10.0f);
+    char vbuf[16];
+    std::snprintf(vbuf, sizeof(vbuf), "%.1f", val);
+    const int tn = sd.find("TEXT_NAME", row);
+    sc.text(tn, kStatNames[size_t(i)]);
+    sc.text(sd.find("TEXT_VALUE", row), vbuf);
+    const int bar = sd.find("Bar", row);
+    if (bar >= 0) show_subtree_raised(sc, bar, 1.0f);
+    sc.hide(sd.find("Rectangle_Back", row));
+    const int emp = sd.find("StatBarEmpty", row);
+    for (int c : sd.children_of(row)) {
+      if (sd.object_name(c) == "StatBarFill") sc.hide(c);
+    }
+    if (const int fill_a = sd.find("C_BUY_PROGRESS_BAR", row); fill_a >= 0) sc.hide(fill_a);
+    if (const int fill_b = sd.find("C_BUY_PROGRESS_BAR_BKG", row); fill_b >= 0) sc.hide(fill_b);
+    float bar_dx = 0.0f;
+    if (bar >= 0 && tn >= 0 && emp >= 0) {
+      const float dx = sd.at(tn)[0] - sd.rect(emp)[0];
+      if (std::abs(dx) > 4.0f) {
+        sc.at(bar).dx = dx;
+        bar_dx = dx;
+      }
+    }
+    if (emp >= 0) {
+      const auto er = sd.rect(emp);
+      sc.show(emp, 0.45f);
+      sc.at(emp).tint = ui::rgba(140, 148, 162, 255);
+      sc.at(emp).visible_width = (er[2] - er[0] > 20.0f) ? (er[2] - er[0]) : 170.0f;
+      if (out_stat_bars && er[2] > er[0] + 4.0f) {
+        out_stat_bars->push_back({{er[0] + bar_dx, er[1], er[2] + bar_dx, er[3]}, val * 0.1f});
+      }
+    }
+  }
+}
+
 void bind_car_select_108_card(SceneScreen& sc, const SceneDraw& sd, const CarSelect108CardSpec& spec,
-                              std::array<float, 4>* out_car_rect) {
+                              std::array<float, 4>* out_car_rect,
+                              std::vector<ui4motion::StatBarDrawSpec>* out_stat_bars) {
   constexpr uint32_t kWhite = ui::rgba(255, 255, 255, 255);
   const int cs = sc.node("CAR_STATS");
   if (cs < 0) return;
@@ -156,18 +205,36 @@ void bind_car_select_108_card(SceneScreen& sc, const SceneDraw& sd, const CarSel
     }
     const bool is_awd = shift::core::iequals_ascii(spec.drivetrain, "AWD");
     const bool is_fwd = shift::core::iequals_ascii(spec.drivetrain, "FWD");
-    sc.text(sd.find("TEXT_DRIVETRAIN", info), is_awd ? "AWD" : (is_fwd ? "FWD" : "RWD"));
+    const int dt_txt = sd.find("TEXT_DRIVETRAIN", info);
+    sc.text(dt_txt, is_awd ? "AWD" : (is_fwd ? "FWD" : "RWD"));
     if (const int dt = sd.find("DRIVETRAIN", info); dt >= 0) {
+      const char* drive = is_awd ? "AWD" : (is_fwd ? "FWD" : "RWD");
+      const char* where =
+          is_fwd ? "Front"
+                 : (spec.engine_placement_id == 2 ? "Mid" : (spec.engine_placement_id == 3 ? "Rear" : "Front"));
       sc.show(dt, 1.0f);
-      sc.at(dt).texture = is_awd ? "T:UI4/Common/Drivetrain_AWD_Front"
-                                 : (is_fwd ? "T:UI4/Common/Drivetrain_FWD_Front" : "T:UI4/Common/Drivetrain_RWD_Front");
+      sc.at(dt).texture = std::string("T:UI4/Common/Drivetrain_") + drive + "_" + where;
       sc.at(dt).tint = kWhite;
+      sc.at(dt).dz = -4.0f;
+      if (dt_txt >= 0) {
+        const auto dtr = sd.rect(dt);
+        const auto tx = sd.at(dt_txt);
+        const float dt_cx = 0.5f * (dtr[0] + dtr[2]);
+        const float dt_cy = 0.5f * (dtr[1] + dtr[3]);
+        if (std::fabs(dt_cx - tx[0]) > 140.0f || std::fabs(dt_cy - tx[1]) > 120.0f) {
+          sc.at(dt).dx = (tx[0] + 18.0f) - dt_cx;
+          sc.at(dt).dy = (tx[1] + 44.0f) - dt_cy;
+        }
+      }
     }
     if (const int lg = sd.find("LOGO", info); lg >= 0) {
       std::string make_tok = spec.make_name;
       std::replace(make_tok.begin(), make_tok.end(), ' ', '_');
       std::replace(make_tok.begin(), make_tok.end(), '-', '_');
-      sc.at(lg).texture = "T:UI4/Logos/Manufacturer_Logos_LG/L_MAN_" + make_tok + "_Logo";
+      const std::string ico_key = "T:UI4/Logos/Manufacturer_Logos_I/L_MAN_" + make_tok + "_Logo";
+      const std::string fallback_key = "T:UI4/Logos/Manufacturer_Logos/L_MAN_" + make_tok + "_Logo";
+      std::array<float, 4> probe_uv{};
+      sc.at(lg).texture = ui_texture(ico_key, probe_uv) ? ico_key : fallback_key;
     }
     if (!spec.bucket_title.empty()) {
       sc.text(sd.find("TEXT_BUCKET_TITLE", info), spec.bucket_title);
@@ -187,48 +254,109 @@ void bind_car_select_108_card(SceneScreen& sc, const SceneDraw& sd, const CarSel
       }
     }
   }
-  static constexpr std::array<const char*, 5> kStatNames = {"SPEED", "HANDLING", "ACCELERATION", "LAUNCH", "BRAKING"};
-  if (const int st = sd.find("STATS", cs); st >= 0) {
-    show_subtree_raised(sc, st, 1.0f);
-    for (int i = 0; i < 5; ++i) {
-      const std::string bname =
-          (i == 0) ? "CAR_STATS_PERFORMANCE_BARS" : ("CAR_STATS_PERFORMANCE_BARS" + std::to_string(i + 1));
-      const int row = sd.find(bname, st);
-      if (row < 0) continue;
-      const float val = std::clamp(spec.stats_0_10[size_t(i)], 0.0f, 10.0f);
-      char vbuf[16];
-      std::snprintf(vbuf, sizeof(vbuf), "%.1f", val);
-      const int tn = sd.find("TEXT_NAME", row);
-      sc.text(tn, kStatNames[size_t(i)]);
-      sc.text(sd.find("TEXT_VALUE", row), vbuf);
-      const int bar = sd.find("Bar", row);
-      if (bar >= 0) show_subtree_raised(sc, bar, 1.0f);
-      sc.hide(sd.find("Rectangle_Back", row));
-      const int emp = sd.find("StatBarEmpty", row);
-      const int fill = sd.find("StatBarFill", row);
-      if (bar >= 0 && tn >= 0 && emp >= 0) {
-        const float dx = sd.at(tn)[0] - sd.rect(emp)[0];
-        if (std::abs(dx) > 4.0f) sc.at(bar).dx = dx;
-      }
-      if (emp >= 0) {
-        const auto er = sd.rect(emp);
-        sc.show(emp, 0.45f);
-        sc.at(emp).tint = ui::rgba(140, 148, 162, 255);
-        sc.at(emp).visible_width = (er[2] - er[0] > 20.0f) ? (er[2] - er[0]) : 170.0f;
-      }
-      if (fill >= 0) {
-        const auto fr = sd.rect(fill);
-        const float full_w = (fr[2] - fr[0] > 20.0f) ? (fr[2] - fr[0]) : 170.0f;
-        sc.show(fill, 1.0f);
-        sc.at(fill).tint = kWhite;
-        sc.at(fill).dz = -1.0f;
-        sc.at(fill).visible_width = std::max(2.0f, full_w * (val * 0.1f));
-      }
-    }
-  }
+  bind_car_select_108_stats(sc, sd, cs, spec.stats_0_10, out_stat_bars);
   if (const int ct = sd.find("Car_Thumb_", cs); ct >= 0) {
     if (out_car_rect) *out_car_rect = sd.rect(ct);
     if (spec.hide_car_thumb) sc.hide(ct);
+  }
+}
+
+void bind_single_title_tape(SceneScreen& sc, const SceneDraw& sd, std::string_view title) {
+  const int tt = sc.node("TitleTape");
+  if (tt < 0) return;
+  show_subtree_raised(sc, tt, 1.0f);
+  const int grp = find_child(sd, tt, "Group");
+  const int prev = find_child(sd, grp, "TitleTapeText_Previous");
+  const int main = find_child(sd, grp, "TitleTapeText");
+  sc.hide(prev);
+  sc.show(main, 1.0f);
+  sc.text(main, std::string(title));
+  if (prev >= 0 && main >= 0) sc.at(main).dx = sd.at(prev)[0] - sd.at(main)[0];
+  ui4hud::fit_title_tape(sc, tt, title);
+}
+
+float bind_car_select_108_carousel(SceneScreen& sc, const SceneDraw& sd, std::span<const CarSelect108SlotInput> slots,
+                                   float target_left_x, float rh_scale, float glide_dx, float focus_pop_01,
+                                   std::vector<CarSelect108SlotDraw>& out_slots) {
+  constexpr uint32_t kOrange = ui::rgba(242, 82, 29, 255);
+  const int clist = sc.node("CAR_LIST");
+  float list_dx = glide_dx;
+  if (clist >= 0) {
+    sc.show(clist, 1.0f);
+    sc.show(sd.find("Group", clist), 1.0f);
+    if (const int s0 = sd.find("CAR_LIST_ITEM_0", clist); s0 >= 0) {
+      const int bg0 = sd.find("Rectangle", s0);
+      const float x0 = (bg0 >= 0) ? sd.rect(bg0)[0] : sd.at(s0)[0];
+      const float want_x0 = 640.0f + (target_left_x - 640.0f) / std::max(0.5f, rh_scale);
+      list_dx += (want_x0 - x0);
+    }
+    sc.at(clist).dx = list_dx;
+  }
+  for (int i = 0; i < 15; ++i) {
+    const int item = (clist >= 0) ? sd.find("CAR_LIST_ITEM_" + std::to_string(i), clist) : -1;
+    if (item < 0) continue;
+    if (size_t(i) >= slots.size()) {
+      sc.hide(item);
+      continue;
+    }
+    const auto& sl = slots[size_t(i)];
+    show_subtree_raised(sc, item, 1.0f);
+    sc.hide(sd.find("CLUB_IMAGE", item));
+    if (sl.empty) {
+      for (const char* h : {"Icons", "HL_Orange", "CAR_IMAGE_NEW"}) sc.hide(sd.find(h, item));
+      if (const int bg = sd.find("Rectangle", item); bg >= 0) sc.at(bg).tint = ui::rgba(110, 114, 118, 200);
+      continue;
+    }
+    const float pop_dy = sl.selected ? (-12.0f * focus_pop_01) : 0.0f;
+    if (sl.selected) {
+      sc.at(item).dy = pop_dy;
+      sc.at(item).dz = -3.0f;
+      if (const int bg = sd.find("Rectangle", item); bg >= 0) {
+        sc.at(bg).stretch_y = 1.0f + 0.14f * focus_pop_01;
+        sc.at(bg).dy = -4.0f * focus_pop_01;
+      }
+    }
+    if (const int icons = sd.find("Icons", item); icons >= 0) {
+      if (const int eq = sl.equipped ? sd.find("Icon_1", icons) : -1; eq >= 0) {
+        sc.show(icons, 1.0f);
+        hide_siblings_except(sc, icons, std::array<int, 1>{eq});
+        sc.show(eq, 1.0f);
+      } else {
+        sc.hide(icons);
+      }
+    }
+    if (const int hl = sd.find("HL_Orange", item); hl >= 0) {
+      if (sl.selected)
+        sc.show(hl, 1.0f), sc.at(hl).tint = kOrange;
+      else
+        sc.hide(hl);
+    }
+    if (const int sh = sd.find("Shadow", item); sh >= 0) sc.show(sh, sl.selected ? 0.90f : 0.35f);
+    const int img = sd.find("CAR_IMAGE_NEW", item);
+    const std::array<float, 4> ir = (img >= 0) ? sd.rect(img) : std::array<float, 4>{};
+    if (img >= 0 && sl.has_thumb) sc.hide(img);
+    out_slots.push_back({sl.hit_index, ir, pop_dy, sl.has_thumb, sl.thumb_uv});
+  }
+  return list_dx;
+}
+
+void draw_car_select_108_overlays(ui::List& out_ui, const SceneFrame& f, float rh_scale, float list_dx,
+                                  std::span<const ui4motion::StatBarDrawSpec> stat_bars,
+                                  const std::array<float, 4>* hero_rect, bool has_hero_thumb,
+                                  const std::array<float, 4>& hero_uv,
+                                  std::span<const CarSelect108SlotDraw> slot_draws) {
+  constexpr uint32_t kWhite = ui::rgba(255, 255, 255, 255);
+  ui4motion::draw_stat_bar_fills(out_ui, f, stat_bars, rh_scale);
+  if (has_hero_thumb && hero_rect && (*hero_rect)[2] > (*hero_rect)[0] && (*hero_rect)[3] > (*hero_rect)[1]) {
+    const auto hr = ui4motion::map_scaled_rect(*hero_rect, rh_scale);
+    out_ui.image(f.x(hr[0]), f.y(hr[1]), f.x(hr[2]), f.y(hr[3]), hero_uv, kWhite);
+  }
+  for (const auto& st : slot_draws) {
+    const auto sr = ui4motion::map_scaled_rect(st.rect, rh_scale, list_dx, st.dy);
+    if (sr[2] > sr[0] && sr[3] > sr[1]) {
+      out_ui.add_hit(f.x(sr[0]), f.y(sr[1]), f.x(sr[2]), f.y(sr[3]), ui::kHitRow, st.hit_index);
+      if (st.has_thumb) out_ui.image(f.x(sr[0]), f.y(sr[1]), f.x(sr[2]), f.y(sr[3]), st.thumb_uv, kWhite);
+    }
   }
 }
 

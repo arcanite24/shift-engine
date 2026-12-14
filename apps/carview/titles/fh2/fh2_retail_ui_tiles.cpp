@@ -95,17 +95,12 @@ std::string fh2_nearest_hub_name(double wx, double wz) {
 }
 
 std::string fh2_wristband_pb_texture(int driver_level) {
-  if (driver_level >= 500) return "T:UI4/Anthem/Wristband_Textures/Gold_PB";
-  if (driver_level >= 250) return "T:UI4/Anthem/Wristband_Textures/Silver_PB";
-  if (driver_level >= 150) return "T:UI4/Anthem/Wristband_Textures/Bronze_PB";
-  if (driver_level >= 100) return "T:UI4/Anthem/Wristband_Textures/Aqua_PB";
-  if (driver_level >= 75) return "T:UI4/Anthem/Wristband_Textures/Red_PB";
-  if (driver_level >= 50) return "T:UI4/Anthem/Wristband_Textures/Purple_PB";
-  if (driver_level >= 35) return "T:UI4/Anthem/Wristband_Textures/Orange_PB";
-  if (driver_level >= 20) return "T:UI4/Anthem/Wristband_Textures/Pink_PB";
-  if (driver_level >= 10) return "T:UI4/Anthem/Wristband_Textures/Blue_PB";
-  if (driver_level >= 5) return "T:UI4/Anthem/Wristband_Textures/Green_PB";
-  return "T:UI4/Anthem/Wristband_Textures/Yellow_PB";
+  static constexpr std::array<int, 10> kThresholds = {5, 10, 20, 35, 50, 75, 100, 150, 250, 500};
+  int tier = 0;
+  for (int t : kThresholds) {
+    if (driver_level >= t) ++tier;
+  }
+  return "T:UI4/Anthem/Wristband_Textures/PlayerBar/Wristband_Text_" + std::to_string(tier);
 }
 
 void apply_fh2_mirror_to_menu_ctx(const shift::games::fh2::Fh2RetailProfileMirror& mirror, bool has_mirror,

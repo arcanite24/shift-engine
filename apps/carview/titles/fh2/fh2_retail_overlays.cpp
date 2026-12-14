@@ -461,7 +461,8 @@ void handle_fh2_pause_4tab_nav(GameSession& s, int nav_input) {
 namespace {
 
 void bind_car_select_showcase(SceneScreen& sc, const SceneDraw& sd, const ShellCarEntry& car,
-                              const Fh2RetailMenuContext& ctx, bool buy_mode, std::array<float, 4>& out_car_rect) {
+                              const Fh2RetailMenuContext& ctx, bool buy_mode, std::array<float, 4>& out_car_rect,
+                              std::vector<ui4motion::StatBarDrawSpec>& out_stat_bars) {
   ui4kit::CarSelect108CardSpec card{};
   card.make_name = car.make_name;
   card.model_name = car.display_name;
@@ -476,14 +477,8 @@ void bind_car_select_showcase(SceneScreen& sc, const SceneDraw& sd, const ShellC
   const std::string cls =
       car.class_letter.empty() ? MultiGameShell::class_letter_for_pi("fh2", car.current_pi) : car.class_letter;
   card.class_badge_tex = class_lg_texture(cls);
-  const std::string disp_lo = shift::core::lower_ascii(car.display_name);
-  const bool is_awd = (disp_lo.find("quattro") != std::string::npos || disp_lo.find("bowler") != std::string::npos ||
-                       disp_lo.find("awd") != std::string::npos || disp_lo.find("r8") != std::string::npos ||
-                       disp_lo.find("huracan") != std::string::npos);
-  const bool is_fwd =
-      !is_awd && (disp_lo.find("civic") != std::string::npos || disp_lo.find("gti") != std::string::npos ||
-                  disp_lo.find("focus") != std::string::npos || disp_lo.find("megane") != std::string::npos);
-  card.drivetrain = is_awd ? "AWD" : (is_fwd ? "FWD" : "RWD");
+  card.drivetrain = (car.drive_type_id == 3) ? "AWD" : ((car.drive_type_id == 1) ? "FWD" : "RWD");
+  card.engine_placement_id = car.engine_placement_id;
   if (const auto* division = shift::games::fh2::Fh2Catalog::active_or_canonical().find_car_division(car.ordinal)) {
     card.bucket_title = "RACE DIVISION";
     card.bucket_value = ctx.loc ? ctx.loc->resolve(division->name).value_or("") : division->name;
@@ -492,7 +487,7 @@ void bind_car_select_showcase(SceneScreen& sc, const SceneDraw& sd, const ShellC
   card.price_text = format_credits(int64_t(car.price_cr));
   card.stats_0_10 = car.stats_0_10;
   card.hide_car_thumb = car.has_thumb;
-  ui4kit::bind_car_select_108_card(sc, sd, card, &out_car_rect);
+  ui4kit::bind_car_select_108_card(sc, sd, card, &out_car_rect, &out_stat_bars);
 }
 
 bool draw_car_select_scene_common(const MultiGameShell& shell, const Fh2RetailMenuContext& ctx,
@@ -500,8 +495,6 @@ bool draw_car_select_scene_common(const MultiGameShell& shell, const Fh2RetailMe
                                   const std::string& title,
                                   const std::vector<std::pair<std::string, std::string>>& prompts, float fw, float fh,
                                   ui::List& out_ui) {
-  constexpr uint32_t kWhite = ui::rgba(255, 255, 255, 255);
-  constexpr uint32_t kOrange = ui::rgba(242, 82, 29, 255);
   if (list.empty()) return false;
   const ShellCarEntry* cur = shell.catalog_car(list[std::min(cursor, list.size() - 1u)]);
   if (!cur) return false;
@@ -510,96 +503,44 @@ bool draw_car_select_scene_common(const MultiGameShell& shell, const Fh2RetailMe
   const SceneDraw& sd = sc.scene();
   const SceneFrame f = SceneScreen::frame(fw, fh);
   sc.bindings().fit_text = false;
-  ui4_director_host().prepare_scene_overlay(out_ui, fw, fh, buy_mode ? "fh2:108_buy" : "fh2:108_garage",
-                                            "108_C_BUY_CARSELECT", shift::ui::BackdropOverlayKind::kOptions,
-                                            int(cursor), 0.72f);
-  sc.show(sc.node("BG_Fade"), 0.58f);
+  const std::string slot_key = buy_mode ? "fh2:108_buy" : "fh2:108_garage";
+  ui4_director_host().prepare_scene_overlay(out_ui, fw, fh, slot_key, "108_C_BUY_CARSELECT",
+                                            shift::ui::BackdropOverlayKind::kOptions, int(cursor), 0.72f);
+  const float rh_scale = ui4motion::apply_rotation_helper_intro(sc, slot_key, 1.0f / 60.0f);
+  const auto motion = ui4motion::step_carousel_motion(slot_key, int(cursor), 198.0f, 1.0f / 60.0f);
+  sc.show(sc.node("BG_Fade"), 0.42f);
   for (const char* h : {"Timer", "BlackOut", "OnlineRoadtrip_Background", "PACK_NAME", "PRICE_INFO", "SPINNER"})
     sc.hide(sc.node(h));
-  if (const int tt = sc.node("TitleTape"); tt >= 0) {
-    sc.show(tt, 1.0f);
-    const int grp = child(sd, tt, "Group"), prev = child(sd, grp, "TitleTapeText_Previous"),
-              main = child(sd, grp, "TitleTapeText");
-    if (grp >= 0) sc.show(grp, 1.0f);
-    sc.hide(prev);
-    sc.show(main, 1.0f);
-    sc.text(main, title);
-    if (prev >= 0 && main >= 0) sc.at(main).dx = sd.at(prev)[0] - sd.at(main)[0];
-    ui4hud::fit_title_tape(sc, tt, title);
-  }
+  ui4kit::bind_single_title_tape(sc, sd, title);
 
   std::array<float, 4> hero_rect{404.0f, 228.0f, 878.0f, 500.0f};
-  bind_car_select_showcase(sc, sd, *cur, ctx, buy_mode, hero_rect);
+  std::vector<ui4motion::StatBarDrawSpec> stat_bars;
+  bind_car_select_showcase(sc, sd, *cur, ctx, buy_mode, hero_rect, stat_bars);
 
-  struct SlotThumb {
-    int node = -1, list_idx = -1;
-    std::array<float, 4> rect{};
-    const ShellCarEntry* car = nullptr;
-  };
-  std::vector<SlotThumb> slot_thumbs;
-  const int clist = sc.node("CAR_LIST");
-  float list_dx = 0.0f;
-  if (clist >= 0) {
-    sc.show(clist, 1.0f);
-    sc.show(sd.find("Group", clist), 1.0f);
-    if (const int s1 = sd.find("CAR_LIST_ITEM_1", clist); s1 >= 0) {
-      const int bg1 = sd.find("Rectangle", s1);
-      const float x1 = (bg1 >= 0) ? sd.rect(bg1)[0] : sd.at(s1)[0];
-      if (x1 < 120.0f) sc.at(clist).dx = (list_dx = 240.0f - x1);
-    }
-  }
+  std::array<ui4kit::CarSelect108SlotInput, 6> inputs{};
   const std::string active_media_lo = lower_ascii(shell.active_car_media());
-  for (int slot = 0; slot < 15; ++slot) {
-    const int item = (clist >= 0) ? sd.find("CAR_LIST_ITEM_" + std::to_string(slot), clist) : -1;
-    if (item < 0) continue;
-    if (slot >= 6) {
-      sc.hide(item);
-      continue;
-    }
+  for (int slot = 0; slot < 6; ++slot) {
     const int list_i = int(cursor) - 1 + slot;
-    ui4kit::show_subtree_raised(sc, item, 1.0f);
-    sc.hide(sd.find("CLUB_IMAGE", item));
+    auto& in = inputs[size_t(slot)];
+    in.hit_index = list_i;
     if (list_i < 0 || size_t(list_i) >= list.size()) {
-      for (const char* h : {"Icons", "HL_Orange", "CAR_IMAGE_NEW"}) sc.hide(sd.find(h, item));
-      if (const int bg = sd.find("Rectangle", item); bg >= 0) sc.at(bg).tint = ui::rgba(110, 114, 118, 200);
+      in.empty = true;
       continue;
     }
-    const bool is_sel = (slot == 1);
     const ShellCarEntry* c = shell.catalog_car(list[size_t(list_i)]);
-    const bool is_eq = (c != nullptr && lower_ascii(c->media_name) == active_media_lo);
-    if (const int icons = sd.find("Icons", item); icons >= 0) {
-      if (const int eq = is_eq ? sd.find("Icon_1", icons) : -1; eq >= 0) {
-        sc.show(icons, 1.0f);
-        ui4kit::hide_siblings_except(sc, icons, std::array<int, 1>{eq});
-        sc.show(eq, 1.0f);
-      } else
-        sc.hide(icons);
-    }
-    if (const int hl = sd.find("HL_Orange", item); hl >= 0) {
-      if (is_sel)
-        sc.show(hl, 1.0f), sc.at(hl).tint = kOrange;
-      else
-        sc.hide(hl);
-    }
-    if (const int sh = sd.find("Shadow", item); sh >= 0) sc.show(sh, is_sel ? 0.85f : 0.40f);
-    const int img = sd.find("CAR_IMAGE_NEW", item);
-    std::array<float, 4> ir = (img >= 0) ? sd.rect(img) : std::array<float, 4>{};
-    if (img >= 0 && c && c->has_thumb) sc.hide(img);
-    slot_thumbs.push_back({item, list_i, ir, c});
+    in.selected = (slot == 1);
+    in.equipped = (c != nullptr && lower_ascii(c->media_name) == active_media_lo);
+    in.has_thumb = (c != nullptr && c->has_thumb);
+    if (in.has_thumb) in.thumb_uv = c->thumb_uv;
   }
-
+  std::vector<ui4kit::CarSelect108SlotDraw> slot_draws;
+  const float list_dx = ui4kit::bind_car_select_108_carousel(sc, sd, inputs, 54.0f, rh_scale, motion.glide_dx,
+                                                             motion.focus_pop_01, slot_draws);
   bind_anthem_player_bar(sc, sc.node("PlayerBar"), ctx);
   prepare_inline_button_bar(sc, sc.node("ButtonBar"));
   const int drawn = sc.draw(out_ui, f);
-  if (cur->has_thumb && hero_rect[2] > hero_rect[0] && hero_rect[3] > hero_rect[1])
-    out_ui.image(f.x(hero_rect[0]), f.y(hero_rect[1]), f.x(hero_rect[2]), f.y(hero_rect[3]), cur->thumb_uv, kWhite);
-  for (const auto& st : slot_thumbs) {
-    (void)ui4kit::emit_scene_hit(out_ui, sd, f, st.node, ui::kHitRow, st.list_idx, list_dx, 0.0f, 1.0f);
-    if (st.car && st.car->has_thumb && st.rect[2] > st.rect[0] && st.rect[3] > st.rect[1]) {
-      out_ui.image(f.x(st.rect[0] + list_dx), f.y(st.rect[1]), f.x(st.rect[2] + list_dx), f.y(st.rect[3]),
-                   st.car->thumb_uv, kWhite);
-    }
-  }
+  ui4kit::draw_car_select_108_overlays(out_ui, f, rh_scale, list_dx, stat_bars, &hero_rect, cur->has_thumb,
+                                       cur->thumb_uv, slot_draws);
   draw_fh2_help_bar(out_ui, fw, fh, prompts);
   return drawn > 0;
 }

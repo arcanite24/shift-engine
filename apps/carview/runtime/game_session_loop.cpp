@@ -17,6 +17,7 @@
 #include "runtime/playtest_session_host.h"
 #include "screens/engine_pause_menu.h"
 #include "screens/engine_settings_menu.h"
+#include "ui/ui4_director_host.h"
 #include "ui4_tree_export.h"
 #include "windows_perf_policy.h"
 

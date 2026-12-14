@@ -86,6 +86,8 @@ struct ShellCarEntry {
   std::string display_name;
   std::string make_name;
   int year = 2008;
+  int drive_type_id = 2;        // 1=FWD, 2=RWD, 3=AWD from Data_Car.DriveTypeID
+  int engine_placement_id = 1;  // 1=Front, 2=Mid, 3=Rear
   int base_pi = 500;
   int current_pi = 500;
   std::string class_letter = "A";

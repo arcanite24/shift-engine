@@ -13,6 +13,7 @@
 
 #include "scene_screen.h"
 #include "scene_timeline.h"
+#include "ui/ui4_bgf_motion.h"
 
 namespace carview {
 
@@ -188,7 +189,8 @@ struct CarSelect108CardSpec {
   int pi = 500;
   std::string class_badge_tex;  // Large class badge texture key (e.g. T:UI4/Icons/Class/Class_B_LG)
   std::string drivetrain = "RWD";
-  std::string bucket_title;  // Empty -> hide BUCKET block
+  int engine_placement_id = 1;  // 1=Front, 2=Mid, 3=Rear
+  std::string bucket_title;     // Empty -> hide BUCKET block
   std::string bucket_value;
   bool show_price = false;
   std::string price_text;
@@ -199,7 +201,41 @@ struct CarSelect108CardSpec {
 // Binds CAR_STATS (TitleBar, INFO, LOGO, CLASS_SM, DRIVETRAIN, BUCKET, PRICE, STATS)
 // on a 108_C_BUY_CARSELECT scene, hiding unused placeholder flags/tokens/badges.
 void bind_car_select_108_card(SceneScreen& sc, const SceneDraw& sd, const CarSelect108CardSpec& spec,
-                              std::array<float, 4>* out_car_rect = nullptr);
+                              std::array<float, 4>* out_car_rect = nullptr,
+                              std::vector<ui4motion::StatBarDrawSpec>* out_stat_bars = nullptr);
+
+struct CarSelect108SlotInput {
+  int hit_index = -1;
+  bool empty = false;
+  bool selected = false;
+  bool equipped = false;
+  bool has_thumb = false;
+  std::array<float, 4> thumb_uv{0.0f, 0.0f, 0.0f, 0.0f};
+};
+
+struct CarSelect108SlotDraw {
+  int hit_index = -1;
+  std::array<float, 4> rect{};
+  float dy = 0.0f;
+  bool has_thumb = false;
+  std::array<float, 4> thumb_uv{0.0f, 0.0f, 0.0f, 0.0f};
+};
+
+// Binds TitleTape with a single active title (hiding TitleTapeText_Previous and fitting the yellow tape).
+void bind_single_title_tape(SceneScreen& sc, const SceneDraw& sd, std::string_view title);
+
+// Binds CAR_LIST carousel slots (CAR_LIST_ITEM_0..14) on 108_C_BUY_CARSELECT with smooth glide
+// and focused-card pop-up elevation; returns effective list_dx and slot draw overlays.
+float bind_car_select_108_carousel(SceneScreen& sc, const SceneDraw& sd, std::span<const CarSelect108SlotInput> slots,
+                                   float target_left_x, float rh_scale, float glide_dx, float focus_pop_01,
+                                   std::vector<CarSelect108SlotDraw>& out_slots);
+
+// Renders scaled 108_C_BUY_CARSELECT stat bar fills, hero thumbnail, and carousel slot thumbnails + HitZones.
+void draw_car_select_108_overlays(ui::List& out_ui, const SceneFrame& f, float rh_scale, float list_dx,
+                                  std::span<const ui4motion::StatBarDrawSpec> stat_bars,
+                                  const std::array<float, 4>* hero_rect, bool has_hero_thumb,
+                                  const std::array<float, 4>& hero_uv,
+                                  std::span<const CarSelect108SlotDraw> slot_draws);
 
 // ---- Shared H_POST_RACE_CREDITS_BREAKDOWN Rewards Screen ----
 

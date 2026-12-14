@@ -41,6 +41,7 @@ void bind_527_title_and_desc(SceneScreen& sc, const SceneDraw& sd, const std::st
       sc.text(m, main_t);
       if (p >= 0 && m >= 0) sc.at(m).dx = (sd.at(p)[0] + sd.measure(p, prev_t) + 8.0f) - sd.at(m)[0];
     }
+    ui4hud::fit_title_tape(sc, tt, main_t);
   }
   if (const int gd = sc.node("Group_DESCRIPTION"); gd >= 0) {
     ui4kit::show_subtree_raised(sc, gd, 1.0f);
@@ -87,6 +88,7 @@ void draw_fh2_auto_upgrade_classes_scene(const Fh2RetailMenuContext& ctx, const 
   const int cur = std::clamp(gf.auto_class_cursor, 0, 4);
   ui4_director_host().prepare_scene_overlay(out_ui, fw, fh, "fh2:568_C_UPG_WIZ_SEARCH", "568_C_UPG_WIZ_SEARCH",
                                             shift::ui::BackdropOverlayKind::kOptions, cur, 0.72f);
+  const float cls_pop = ui4motion::step_focus_pop("fh2:568_C_UPG_WIZ_SEARCH", cur, 1.0f / 60.0f);
   sc.hide(sc.node("REQUIRED_BY_CODE"));
   bind_527_title_and_desc(sc, sd, "UPGRADES /", "AUTO UPGRADE", kCls[size_t(cur)].title, kCls[size_t(cur)].desc);
 
@@ -115,6 +117,10 @@ void draw_fh2_auto_upgrade_classes_scene(const Fh2RetailMenuContext& ctx, const 
     item_nodes[size_t(i)] = item;
     ui4kit::show_subtree_raised(sc, item, 1.0f);
     const bool sel = (i == cur);
+    if (sel) {
+      sc.at(item).dy = -8.0f * cls_pop;
+      sc.at(item).dz = -3.0f;
+    }
     if (const int img = sd.find("Upgrade_Image_Cars1", item); img >= 0) {
       sc.show(img, 1.0f);
       sc.at(img).texture = kCls[size_t(i)].tex;
@@ -199,6 +205,7 @@ void draw_fh2_custom_upgrade_cats_scene(const Fh2RetailMenuContext& ctx, const F
        "Engine swaps, drivetrain conversions, and aspiration transform your build."},
   }};
   const int cur = std::clamp(gf.custom_cat_cursor, 0, 5);
+  const float cat_pop = ui4motion::step_focus_pop("fh2:527_cat", cur, 1.0f / 60.0f);
   ui4_director_host().prepare_scene_overlay(out_ui, fw, fh, "fh2:527_C_UPG_UPGRADES", "527_C_UPG_UPGRADES",
                                             shift::ui::BackdropOverlayKind::kOptions, cur, 0.72f);
   sc.hide(sc.node("Group_DYNOGRAPH"));
@@ -215,6 +222,7 @@ void draw_fh2_custom_upgrade_cats_scene(const Fh2RetailMenuContext& ctx, const F
     }
     ui4kit::show_subtree_raised(sc, n, 1.0f);
     const bool sel = (i == cur);
+    if (sel) sc.at(n).dy = -8.0f * cat_pop, sc.at(n).dz = -3.0f;
     sc.text(sd.find("Text_TITLE_MAIN", n), kCats[size_t(i)].name);
     if (const int img = sd.find("Image", n); img >= 0) sc.at(img).texture = kCats[size_t(i)].tex;
     if (const int hl = sd.find("HL_Orange", n); hl >= 0) {

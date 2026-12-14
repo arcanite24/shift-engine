@@ -107,6 +107,7 @@ void GameSession::populate_shell_catalog_and_events() {
       e.display_name = loc.resolve_car_name(c.display_name, c.media_name, raw_mk);
       e.make_name = resolve_make_label(c.make_id, c.media_name);
       e.year = c.year > 1900 ? c.year : 2008;
+      e.drive_type_id = (c.drive_type_id >= 1 && c.drive_type_id <= 3) ? c.drive_type_id : 2;
       e.base_pi = c.performance_index >= 100
                       ? std::clamp(int(c.performance_index), 100, 999)
                       : (c.performance_index > 50 ? c.performance_index : (is_active ? 685 : 550));
@@ -193,7 +194,7 @@ bool GameSession::ensure_shell_car_artwork(size_t idx) {
   const ShellCarEntry* car = sys.game_shell.catalog_car(idx);
   if (!car) return false;
   const Ui4AtlasSlot thumb =
-      sys.ui_bridge.resolve_car_thumbnail(&sys.renderer, vfs, car->ordinal, car->media_name, 256);
+      sys.ui_bridge.resolve_car_thumbnail(&sys.renderer, vfs, car->ordinal, car->media_name, 512);
   const Ui4AtlasSlot make_logo = sys.ui_bridge.resolve_manufacturer_logo(&sys.renderer, vfs, car->make_name, 128);
   sys.game_shell.set_car_artwork(idx, thumb.uv, thumb.valid, make_logo.uv, make_logo.valid);
   const size_t after_count = sys.ui_bridge.cached_texture_count();

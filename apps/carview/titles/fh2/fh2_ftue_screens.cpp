@@ -95,23 +95,14 @@ bool draw_starter_car_select_native(Renderer* renderer, Ui4GpuBridge& bridge, co
   sc.bindings().fit_text = false;
   ui4_director_host().prepare_scene_overlay(out_ui, w, h, "fh2:108_C_BUY_CARSELECT", "108_C_BUY_CARSELECT",
                                             shift::ui::BackdropOverlayKind::kOptions, int(sel), 0.65f);
-  sc.show(sc.node("BG_Fade"), 0.42f);
+  const float rh_scale = ui4motion::apply_rotation_helper_intro(sc, "fh2:108_starter", 1.0f / 60.0f);
+  const float pop = ui4motion::step_focus_pop("fh2:108_starter", int(sel), 1.0f / 60.0f);
+  sc.show(sc.node("BG_Fade"), 0.32f);
   for (const char* hn : {"Timer", "BlackOut", "OnlineRoadtrip_Background", "PACK_NAME", "PRICE_INFO", "SPINNER",
                          "PlayerBar", "ButtonBar"}) {
     sc.hide(sc.node(hn));
   }
-  if (const int tt = sc.node("TitleTape"); tt >= 0) {
-    ui4kit::show_subtree_raised(sc, tt, 1.0f);
-    const int grp = ui4kit::find_child(sd, tt, "Group");
-    const int prev = ui4kit::find_child(sd, grp, "TitleTapeText_Previous");
-    const int main = ui4kit::find_child(sd, grp, "TitleTapeText");
-    sc.hide(prev);
-    sc.show(main, 1.0f);
-    const std::string title = "CHOOSE YOUR FIRST CAR";
-    sc.text(main, title);
-    if (prev >= 0 && main >= 0) sc.at(main).dx = sd.at(prev)[0] - sd.at(main)[0];
-    ui4hud::fit_title_tape(sc, tt, title);
-  }
+  ui4kit::bind_single_title_tape(sc, sd, "CHOOSE YOUR FIRST CAR");
 
   const shift::catalog::CatalogCar* cc = catalog ? catalog->find_car_by_media(opt.media_name) : nullptr;
   ui4kit::CarSelect108CardSpec card{};
@@ -127,70 +118,24 @@ bool draw_starter_car_select_native(Renderer* renderer, Ui4GpuBridge& bridge, co
   card.pi = (cc && cc->performance_index > 0) ? cc->performance_index : opt.pi;
   const std::string cls = (card.pi <= 500) ? "D" : (card.pi <= 600 ? "C" : (card.pi <= 700 ? "B" : "A"));
   card.class_badge_tex = "PICLASS/CLASS_" + cls;
-  card.drivetrain = "RWD";
+  card.drivetrain = (cc && cc->drive_type_id == 3) ? "AWD" : ((cc && cc->drive_type_id == 1) ? "FWD" : "RWD");
   card.bucket_title = "HORIZON FESTIVAL";
   card.bucket_value = "FESTIVAL GIFT - FREE";
   card.stats_0_10 = (cc && cc->has_ratings) ? cc->ratings_0_10 : std::array<float, 5>{5.6f, 5.4f, 6.2f, 5.8f, 5.5f};
   card.hide_car_thumb = true;
-  ui4kit::bind_car_select_108_card(sc, sd, card);
+  std::vector<ui4motion::StatBarDrawSpec> stat_bars;
+  ui4kit::bind_car_select_108_card(sc, sd, card, nullptr, &stat_bars);
 
-  struct StarterSlot {
-    int node = -1;
-    int idx = 0;
-    std::array<float, 4> rect{};
-    Ui4AtlasSlot thumb{};
-  };
-  std::vector<StarterSlot> slots;
-  const int clist = sc.node("CAR_LIST");
-  float list_dx = 0.0f;
-  if (clist >= 0) {
-    sc.show(clist, 1.0f);
-    sc.show(sd.find("Group", clist), 1.0f);
-    if (const int s0 = sd.find("CAR_LIST_ITEM_0", clist); s0 >= 0) {
-      const int bg0 = sd.find("Rectangle", s0);
-      const float x0 = (bg0 >= 0) ? sd.rect(bg0)[0] : sd.at(s0)[0];
-      if (x0 < 220.0f) sc.at(clist).dx = (list_dx = 260.0f - x0);
-    }
+  std::vector<ui4kit::CarSelect108SlotInput> inputs;
+  inputs.reserve(opts.size());
+  for (size_t i = 0; i < opts.size(); ++i) {
+    const Ui4AtlasSlot thumb = bridge.resolve_car_thumbnail(renderer, vfs, opts[i].car_id, opts[i].media_name, 512u);
+    inputs.push_back({int(i), false, i == sel, false, thumb.valid, thumb.uv});
   }
-  for (int i = 0; i < 15; ++i) {
-    const int item = (clist >= 0) ? sd.find("CAR_LIST_ITEM_" + std::to_string(i), clist) : -1;
-    if (item < 0) continue;
-    if (size_t(i) >= opts.size()) {
-      sc.hide(item);
-      continue;
-    }
-    ui4kit::show_subtree_raised(sc, item, 1.0f);
-    const bool active = (size_t(i) == sel);
-    if (const int hl = sd.find("HL_Orange", item); hl >= 0) {
-      if (active) {
-        sc.show(hl, 1.0f);
-        sc.at(hl).tint = ui::rgba(242, 82, 29, 255);
-      } else {
-        sc.hide(hl);
-      }
-    }
-    if (const int sh = sd.find("Shadow", item); sh >= 0) sc.show(sh, active ? 0.85f : 0.40f);
-    sc.hide(sd.find("Icons", item));
-    sc.hide(sd.find("CLUB_IMAGE", item));
-    const Ui4AtlasSlot thumb =
-        bridge.resolve_car_thumbnail(renderer, vfs, opts[size_t(i)].car_id, opts[size_t(i)].media_name, 256u);
-    const int img = sd.find("CAR_IMAGE_NEW", item);
-    std::array<float, 4> ir{};
-    if (img >= 0) {
-      ir = sd.rect(img);
-      if (thumb.valid) sc.hide(img);
-    }
-    slots.push_back({item, i, ir, thumb});
-  }
-
+  std::vector<ui4kit::CarSelect108SlotDraw> slot_draws;
+  const float list_dx = ui4kit::bind_car_select_108_carousel(sc, sd, inputs, 260.0f, rh_scale, 0.0f, pop, slot_draws);
   const int drawn = sc.draw(out_ui, f);
-  for (const auto& sl : slots) {
-    (void)ui4kit::emit_scene_hit(out_ui, sd, f, sl.node, ui::kHitRow, sl.idx, list_dx, 0.0f, 1.0f);
-    if (sl.thumb.valid && sl.rect[2] > sl.rect[0] && sl.rect[3] > sl.rect[1]) {
-      out_ui.image(f.x(sl.rect[0] + list_dx), f.y(sl.rect[1]), f.x(sl.rect[2] + list_dx), f.y(sl.rect[3]), sl.thumb.uv,
-                   ui::rgba(255, 255, 255, 255));
-    }
-  }
+  ui4kit::draw_car_select_108_overlays(out_ui, f, rh_scale, list_dx, stat_bars, nullptr, false, {}, slot_draws);
   const std::array<ui4kit::ButtonPrompt, 1> bp = {{{"A", "Select Car"}}};
   (void)ui4kit::draw_retail_button_bar_scene(out_ui, w, h, bp, ui::kHitConfirm, true);
   return drawn > 0;
