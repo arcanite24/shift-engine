@@ -39,13 +39,13 @@ class MinimapStrokeMask {
   MinimapStrokeMask(std::vector<float>& mask, uint32_t size, const DrivingMinimapProjection& projection)
       : mask_(mask), size_(size), radius_(0.5f * float(size)), projection_(projection) {}
 
-  void segment(double ax, double az, double bx, double bz, const MapLineSymbolizer& symbol) {
+  void segment(double ax, double az, double bx, double bz, const MapLineSymbolizer& symbol, float boost) {
     const auto pa = projection_.project(ax, az);
     const auto pb = projection_.project(bx, bz);
     const auto a = projection_.to_radar(pa, radius_, radius_, radius_);
     const auto b = projection_.to_radar(pb, radius_, radius_, radius_);
-    const float width = symbol.width * projection_.pixels_per_meter(radius_) * (pa.scale + pb.scale) * 0.5f;
-    raster_map_line_mask(mask_, int(size_), int(size_), a[0], a[1], b[0], b[1], width, symbol.fade ? 4.0 : 1.3);
+    const float width = symbol.width * boost * projection_.pixels_per_meter(radius_) * (pa.scale + pb.scale) * 0.5f;
+    raster_map_line_mask(mask_, int(size_), int(size_), a[0], a[1], b[0], b[1], width, symbol.fade ? 3.2 : 1.2);
   }
 
   void composite(std::vector<uint8_t>& rgba, MapProfileColor color) {
@@ -74,6 +74,25 @@ class MinimapStrokeMask {
   const DrivingMinimapProjection& projection_;
 };
 
+void fill_minimap_backdrop(std::vector<uint8_t>& rgba, uint32_t size) {
+  const float half = 0.5f * float(size);
+  const float outer = half - 2.0f;
+  for (uint32_t y = 0; y < size; ++y) {
+    const float dy = float(y) + 0.5f - half;
+    for (uint32_t x = 0; x < size; ++x) {
+      const float dx = float(x) + 0.5f - half;
+      const float r = std::sqrt(dx * dx + dy * dy) / outer;
+      if (r >= 1.0f) continue;
+      const float a = (r < 0.64f) ? 1.0f : std::clamp((1.0f - r) / 0.36f, 0.0f, 1.0f);
+      uint8_t* p = &rgba[(size_t(y) * size + x) * 4u];
+      p[0] = 10u;
+      p[1] = 14u;
+      p[2] = 20u;
+      p[3] = uint8_t(std::lround(158.0f * a * a));
+    }
+  }
+}
+
 void feather_minimap(std::vector<uint8_t>& rgba, uint32_t size) {
   const float half = 0.5f * float(size);
   const float outer = half - 2.0f;
@@ -97,6 +116,7 @@ void raster_driving_minimap(std::vector<uint8_t>& rgba, uint32_t size, const Dri
                             std::span<const std::array<double, 2>> route, const MapProfileStyle& style) {
   if (size < 5) return;
   rgba.assign(size_t(size) * size * 4, 0);
+  fill_minimap_backdrop(rgba, size);
   static thread_local std::vector<float> mask;
   mask.assign(size_t(size) * size, 0.0f);
   MinimapStrokeMask stroke(mask, size, projection);
@@ -108,19 +128,19 @@ void raster_driving_minimap(std::vector<uint8_t>& rgba, uint32_t size, const Dri
         if (!shift::core::iequals_ascii(road.type, symbol.filter_value)) continue;
         const auto& a = road.points[size_t(si)];
         const auto& b = road.points[size_t(si) + 1];
-        stroke.segment(a.x, a.z, b.x, b.z, symbol);
+        stroke.segment(a.x, a.z, b.x, b.z, symbol, symbol.fade ? 1.95f : 1.65f);
       }
       stroke.composite(rgba, symbol.color);
     }
   }
   for (const auto& symbol : style.track) {
     for (size_t i = 1; i < track.size(); ++i)
-      stroke.segment(track[i - 1].x, track[i - 1].z, track[i].x, track[i].z, symbol);
+      stroke.segment(track[i - 1].x, track[i - 1].z, track[i].x, track[i].z, symbol, symbol.fade ? 1.35f : 1.05f);
     stroke.composite(rgba, symbol.color);
   }
   for (const auto& symbol : style.route) {
     for (size_t i = 1; i < route.size(); ++i)
-      stroke.segment(route[i - 1][0], route[i - 1][1], route[i][0], route[i][1], symbol);
+      stroke.segment(route[i - 1][0], route[i - 1][1], route[i][0], route[i][1], symbol, 0.96f);
     stroke.composite(rgba, symbol.color);
   }
   feather_minimap(rgba, size);

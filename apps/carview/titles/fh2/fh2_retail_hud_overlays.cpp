@@ -17,6 +17,7 @@
 #include "titles/fh2/fh2_retail_ui_tiles.h"
 #include "ui/driving_hud_widgets.h"
 #include "ui/ui4_hud_widgets.h"
+#include "ui/ui4_map_hud_widgets.h"
 #include "ui/ui4_scene_toolkit.h"
 #include "ui4_chrome.h"
 
@@ -250,15 +251,15 @@ void draw_fh2_retail_minimap(ui::List& l, const Fh2RetailHudInput& in, float fw,
   const bool has_icons = bridge && bridge->has_icon_sheet_small;
   if (has_icons && in.minimap_pois) {
     for (const auto& poi : *in.minimap_pois) {
-      if (poi.activity_type.empty()) continue;
+      if ((poi.kind == 3u || poi.kind == 4u) && poi.completed) continue;
       ResolvedMapActivityIcon resolved{};
       const MapActivityIconQuery q{poi.kind, poi.activity_type, static_cast<MapCareerEventStyle>(poi.career_style),
                                    poi.completed, poi.attempted};
       if (!resolve_map_activity_icon(profile, q, resolved)) continue;
       const auto p = projection.project(poi.x, poi.z);
-      if (std::hypot(p.x, p.y) > 0.82f) continue;
+      if (std::hypot(p.x, p.y) > 0.85f) continue;
       const auto [x, y] = projection.to_radar(p, cx, cy, rad);
-      draw_resolved_map_icon(l, x, y, 0.62f * sc_val * std::clamp(p.scale, 0.50f, 1.0f), bridge->icon_sheet_small_uv,
+      draw_resolved_map_icon(l, x, y, 0.58f * sc_val * std::clamp(p.scale, 0.55f, 1.0f), bridge->icon_sheet_small_uv,
                              resolved, false);
     }
   }
@@ -293,6 +294,12 @@ void draw_fh2_retail_minimap(ui::List& l, const Fh2RetailHudInput& in, float fw,
     const auto c = icon.color;
     l.image(x - r, y - r, x + r, y + r, map_icon_cell_uv(bridge->icon_sheet_small_uv, icon.cell_x, icon.cell_y),
             ui::rgba(c.r, c.g, c.b, c.a));
+  }
+  if (in.gps_route.size() >= 2u) {
+    double route_m = 0.0;
+    for (size_t i = 1u; i < in.gps_route.size(); ++i)
+      route_m += std::hypot(in.gps_route[i][0] - in.gps_route[i - 1u][0], in.gps_route[i][1] - in.gps_route[i - 1u][1]);
+    ui4hud::draw_minimap_gps_distance_pin(l, cx, cy, rad, sc_val, route_m, in.metric_units);
   }
   draw_fh2_hud_minimap_overlays(l, in, cx, cy, rad, projection, fw, fh, sc_val);
 }

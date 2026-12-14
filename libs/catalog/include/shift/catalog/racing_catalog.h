@@ -44,6 +44,7 @@ struct CatalogCar {
   int32_t base_cost = 0;
   int32_t performance_index = 0;
   int32_t drive_type_id = 0;
+  int32_t engine_placement_id = 1;  // 1=Front, 2=Mid, 3=Rear (Data_Car.EnginePlacementID)
   int32_t region_id = 0;
   int32_t country_id = 0;
   int64_t stock_wheel_id = 0;
@@ -52,6 +53,7 @@ struct CatalogCar {
   bool selectable = true;
   bool drivable = true;
   bool unicorn = false;
+  bool barn_find = false;
   bool has_livery = false;
   bool race_livery = false;
   std::array<float, 5> ratings_0_10{0.0f, 0.0f, 0.0f, 0.0f, 0.0f};  // Speed, Handling, Accel, Launch, Braking
@@ -379,6 +381,7 @@ class ForzaSqliteCatalog final : public IRacingCatalog {
   sqlite3* visual_database() const override;
 
  private:
+  void enrich_car_metadata();
   struct SqliteState;
   std::unique_ptr<SqliteState> state_;
   std::string profile_hint_;

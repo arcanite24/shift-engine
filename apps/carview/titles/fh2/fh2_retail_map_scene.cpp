@@ -14,6 +14,7 @@
 #include "titles/fh2/fh2_director.h"
 #include "titles/fh2/fh2_freeroam_menus.h"
 #include "titles/fh2/fh2_retail_ui_tiles.h"
+#include "ui/ui4_map_hud_widgets.h"
 #include "ui/ui4_scene_toolkit.h"
 #include "ui4_chrome.h"
 
@@ -78,7 +79,8 @@ void load_map_controls(const GameSession& s, Fh2FreeroamUiFlowState& flow, Fh2Wo
   MapZoomParams zoom;
   zoom.min_scale = get("UI/Map/Cursor_Zoom_Min", zoom.min_scale);
   zoom.max_scale = std::max(zoom.min_scale, get("UI/Map/Cursor_Zoom_Max", zoom.max_scale));
-  zoom.default_scale = get("UI/Map/Zoom_Default", zoom.default_scale);
+  zoom.default_scale = std::min(get("UI/Map/Zoom_Default", zoom.default_scale),
+                                zoom.min_scale + 0.52f * (zoom.max_scale - zoom.min_scale));
   zoom.speed = get("UI/Map/Zoom_Speed", zoom.speed);
   zoom.spring = get("UI/Map/Zoom_Inertia_Spring", zoom.spring);
   zoom.damping = get("UI/Map/Zoom_Inertia_Damping", zoom.damping);
@@ -108,18 +110,23 @@ void draw_fh2_map_pois_and_player(ui::List& out_ui, const Fh2RetailMenuContext& 
                                   const Fh2RetailUiBridge* retail_bridge, int filter_mode,
                                   const std::array<float, 4>& viewport, float fw, float fh, float sc_val) {
   const auto bounds = fh2_map_bounds();
-  std::vector<std::pair<const Fh2RetailMapPoi*, std::optional<ResolvedMapActivityIcon>>> ordered;
+  std::vector<std::tuple<int, const Fh2RetailMapPoi*, std::optional<ResolvedMapActivityIcon>>> ordered;
   ordered.reserve(ctx.map_pois.size());
-  for (const auto& poi : ctx.map_pois) {
+  for (size_t i = 0; i < ctx.map_pois.size(); ++i) {
+    const auto& poi = ctx.map_pois[i];
     if (!map_poi_visible(ctx, poi, filter_mode)) continue;
     std::optional<ResolvedMapActivityIcon> resolved;
     ResolvedMapActivityIcon tmp{};
     if (retail_bridge && retail_bridge->has_icon_sheet_large && resolve_poi_icon(retail_bridge->full_profile, poi, tmp))
       resolved = tmp;
-    ordered.emplace_back(&poi, resolved);
+    ordered.emplace_back(int(i), &poi, resolved);
   }
-  std::ranges::stable_sort(ordered, {}, [](const auto& p) { return p.second ? p.second->icon.sort_order : -1; });
-  for (const auto& [marker, resolved] : ordered) {
+  std::ranges::stable_sort(ordered, {}, [&](const auto& p) {
+    const int idx = std::get<0>(p);
+    const auto& res = std::get<2>(p);
+    return (idx == ctx.map_snapped_poi_idx) ? 10000 : (res ? res->icon.sort_order : -1);
+  });
+  for (const auto& [idx, marker, resolved] : ordered) {
     const auto& poi = *marker;
     float u = 0.0f, v = 0.0f;
     if (!world_to_map_uv(bounds, poi.x, poi.z, u, v)) continue;
@@ -129,10 +136,13 @@ void draw_fh2_map_pois_and_player(ui::List& out_ui, const Fh2RetailMenuContext& 
       const float r = 18.0f * sc_val;
       out_ui.add_hit(x - r, y - r, x + r, y + r, kFh2HitMapHub, poi.hub_index);
     }
-    if (resolved)
-      draw_resolved_map_icon(out_ui, x, y, sc_val, retail_bridge->icon_sheet_large_uv, *resolved, true);
-    else
-      out_ui.circle(x, y, 5.0f * sc_val, ui::rgba(255, 224, 72, 255));
+    const bool is_snapped = (idx == ctx.map_snapped_poi_idx);
+    if (resolved) {
+      draw_resolved_map_icon(out_ui, x, y, (is_snapped ? 1.08f : 0.72f) * sc_val, retail_bridge->icon_sheet_large_uv,
+                             *resolved, false, is_snapped ? 1.0f : 0.56f);
+    } else {
+      out_ui.circle(x, y, 5.0f * sc_val, ui::rgba(255, 224, 72, is_snapped ? 255 : 160));
+    }
   }
   float pu = 0.0f, pv = 0.0f;
   if (!world_to_map_uv(bounds, ctx.map_player_x, ctx.map_player_z, pu, pv)) return;
@@ -244,19 +254,8 @@ void draw_fh2_map_cursor_and_ft_modal(const Fh2RetailMenuContext& ctx, const Fh2
   const float footprint = flow.map_snapped ? 90.0f * 124.0f / 128.0f : 81.0f;
   const float r = 0.5f * f.s * (1000.0f * footprint / flow.map_cursor_anark_size) * flow.map_cursor_m *
                   (0.75f / distance + 0.25f / flow.map_cursor_reference_m);
-  out_ui.frame(sx - r, sy - r, sx + r, sy + r, ui::rgba(12, 16, 22), 4.0f * f.s, 4.0f * f.s);
-  out_ui.frame(sx - r, sy - r, sx + r, sy + r, ui::rgba(255, 255, 255), 2.0f * f.s, 4.0f * f.s);
-  if (flow.map_snapped && !flow.map_snapped_title.empty()) {
-    ui::TextStyle style{.size = 16.0f * f.s, .keep_case = true};
-    const float pad = 8.0f * f.s;
-    const float text_w = ui::List::measure(flow.map_snapped_title, style);
-    if (text_w > fw - 4.0f * pad) style.size *= (fw - 4.0f * pad) / text_w;
-    const float width = ui::List::measure(flow.map_snapped_title, style) + 2.0f * pad;
-    const float top = std::max(48.0f * f.s, sy - r - style.size - 3.0f * pad);
-    const float left = std::clamp(sx - width * 0.5f, pad, fw - pad - width);
-    out_ui.rect(left, top, left + width, top + style.size + 2.0f * pad, ui::rgba(14, 20, 28, 245), 4.0f * f.s);
-    out_ui.text(left + pad, top + pad, flow.map_snapped_title, style);
-  }
+  ui4hud::draw_world_map_cursor_and_card(out_ui, sx, sy, r, fw, fh, f.s, flow.map_snapped, flow.map_snapped_title,
+                                         flow.map_snapped_subtitle, flow.map_snapped_detail);
   if (flow.ft_confirm_open) {
     ui4kit::ModalSpec ms{};
     ms.title = "FAST TRAVEL";
@@ -346,16 +345,22 @@ void Fh2SessionDirector::update_world_map_cursor(GameSession& s, float dt_sec) {
   fu.map_snapped_is_hub = false;
   if (snap.snapped) {
     const auto& pin = map_ctx.map_pois[size_t(snap.poi_id)];
+    fu.map_snapped_poi_idx = snap.poi_id;
     fu.map_snapped_hub_idx = pin.hub_index;
     fu.map_snapped_u = snap.snap_u;
     fu.map_snapped_v = snap.snap_v;
     fu.map_snapped_wx = pin.x;
     fu.map_snapped_wz = pin.z;
     fu.map_snapped_title = pin.label;
+    fu.map_snapped_subtitle = std::string(ui4hud::map_poi_card_subtitle(pin.kind, pin.career_style));
+    fu.map_snapped_detail = pin.detail;
     fu.map_snapped_is_hub = pin.hub_index >= 0 || pin.kind == 6u;
   } else {
+    fu.map_snapped_poi_idx = -1;
     fu.map_snapped_hub_idx = -1;
     fu.map_snapped_title.clear();
+    fu.map_snapped_subtitle.clear();
+    fu.map_snapped_detail.clear();
     fu.map_snapped_u = fu.map_cursor.u();
     fu.map_snapped_v = fu.map_cursor.v();
     if (!fh2_map_uv_to_world(fu.map_snapped_u, fu.map_snapped_v, fu.map_snapped_wx, fu.map_snapped_wz))

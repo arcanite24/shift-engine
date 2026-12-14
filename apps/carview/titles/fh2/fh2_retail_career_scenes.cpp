@@ -17,6 +17,7 @@
 #include "titles/fh2/fh2_retail_ui_tiles.h"
 #include "ui/ui4_director_host.h"
 #include "ui/ui4_hud_widgets.h"
+#include "ui/ui4_map_hud_widgets.h"
 #include "ui/ui4_scene_toolkit.h"
 #include "ui4_chrome.h"
 
@@ -87,7 +88,9 @@ void bind_fh2_skill_tree_panels(SceneScreen& sc, const SceneDraw& sd, const Fh2R
   if (const int desc = sc.node("Description"); desc >= 0) {
     sc.show(desc, 1.0f);
     const int dg = child(sd, desc, "Group");
-    sc.text(child(sd, dg, "TEXT_TITLE"), upper_utf8(cur_perk.title));
+    const int title_n = child(sd, dg, "TEXT_TITLE");
+    sc.text(title_n, upper_utf8(cur_perk.title));
+    sc.hide(child(sd, dg, "TitleBacker")), sc.hide(child(sd, dg, "DescBacker"));
     const int header = child(sd, dg, "TEXT_HEADER_DESCRIPTION");
     sc.show(header);
     sc.text(header, loc_upper(ctx.loc, "Main", "IDS_Description", "DESCRIPTION"));
@@ -100,9 +103,7 @@ void bind_fh2_skill_tree_panels(SceneScreen& sc, const SceneDraw& sd, const Fh2R
     if (unlocked) {
       const int tp = child(sd, dg, "TEXT_PURCHASED");
       sc.text(tp, loc_upper(ctx.loc, "Perks", "IDS_Unlocked", "UNLOCKED"));
-      sc.hide(child(sd, dg, "TEXT_LOCKED"));
-      sc.hide(child(sd, dg, "Locked_Icon"));
-      sc.hide(sd.find("Skill_Icon", dg));
+      sc.hide(child(sd, dg, "TEXT_LOCKED")), sc.hide(child(sd, dg, "Locked_Icon")), sc.hide(sd.find("Skill_Icon", dg));
     } else {
       const int tl = child(sd, dg, "TEXT_LOCKED");
       const int cost = std::max(1, cur_perk.cost_sp);
@@ -112,45 +113,27 @@ void bind_fh2_skill_tree_panels(SceneScreen& sc, const SceneDraw& sd, const Fh2R
                                  (adj ? "" : (" (" + loc_upper(ctx.loc, "Perks", "IDS_Locked", "LOCKED") + ")"));
       sc.text(tl, cost_s);
       if (tl >= 0) sc.at(tl).dx = 36.0f;
-      sc.hide(child(sd, dg, "TEXT_PURCHASED"));
-      sc.hide(child(sd, dg, "Locked_Icon"));
-    }
-    if (const int tb = child(sd, dg, "TitleBacker"); tb >= 0) {
-      sc.show(tb, 0.94f);
-      sc.at(tb).tint = ui::rgba(20, 24, 32, 245);
-    }
-    if (const int db = child(sd, dg, "DescBacker"); db >= 0) {
-      sc.show(db, 0.86f);
-      sc.at(db).tint = ui::rgba(14, 18, 26, 224);
+      sc.hide(child(sd, dg, "TEXT_PURCHASED")), sc.hide(child(sd, dg, "Locked_Icon"));
     }
   }
   if (const int prog = sc.node("Progress"); prog >= 0) {
     sc.show(prog, 1.0f);
     const int pg = child(sd, prog, "Group2");
     const int points = child(sd, pg, "Group"), perks = child(sd, pg, "Group2");
-    sc.show(pg);
-    sc.show(points);
-    sc.show(perks);
-    if (const int ptb = sd.find("TitleBacker", prog); ptb >= 0) {
-      sc.show(ptb, 0.94f);
-      sc.at(ptb).tint = ui::rgba(20, 24, 32, 245);
-    }
-    if (const int pdb = sd.find("DescBacker", prog); pdb >= 0) {
-      sc.show(pdb, 0.86f);
-      sc.at(pdb).tint = ui::rgba(14, 18, 26, 224);
-    }
-    const auto bind = [&](int group, std::string_view name, std::string text) {
+    sc.show(pg), sc.show(points), sc.show(perks);
+    sc.hide(sd.find("TitleBacker", prog)), sc.hide(sd.find("DescBacker", prog));
+    const auto bind = [&](int group, std::string_view name, std::string text, uint32_t tint = 0u) {
       const int node = child(sd, group, name);
-      sc.show(node);
-      sc.text(node, std::move(text));
+      sc.show(node), sc.text(node, std::move(text));
+      if (node >= 0 && tint != 0u) sc.at(node).tint = tint;
     };
     bind(pg, "TEXT_TITLE", loc_upper(ctx.loc, "Main", "IDS_Progress", "PROGRESS"));
     bind(points, "TEXT_HEADER_SKILL_POINTS",
          loc_upper(ctx.loc, "Perks", "IDS_SkillPointsAvailable", "AVAILABLE SKILL POINTS"));
-    bind(points, "TEXT_SKILL_POINTS", std::to_string(sp_avail));
+    bind(points, "TEXT_SKILL_POINTS", std::to_string(sp_avail), ui::rgba(246, 237, 38, 255));
     bind(perks, "TEXT_HEADER_PERKS", loc_upper(ctx.loc, "Perks", "IDS_Perks", "PERKS"));
-    bind(perks, "TEXT_PERKS", std::to_string(perks_unlocked));
-    bind(perks, "TEXT_PERKS_MAX", "/ " + std::to_string(perks_total));
+    bind(perks, "TEXT_PERKS", std::to_string(perks_unlocked), ui::rgba(246, 237, 38, 255));
+    bind(perks, "TEXT_PERKS_MAX", "/ " + std::to_string(perks_total), ui::rgba(148, 152, 160, 255));
   }
 }
 
@@ -194,7 +177,11 @@ bool draw_fh2_retail_perks_grid(const MultiGameShell& shell, const Fh2RetailMenu
   ui4_director_host().prepare_scene_overlay(out_ui, fw, fh, "fh2:Anth_Skill_Tree", "Anth_Skill_Tree",
                                             shift::ui::BackdropOverlayKind::kOptions, int(sel), 0.72f);
   const float focus_pop = ui4motion::step_focus_pop("fh2:Anth_Skill_Tree", int(sel), 1.0f / 60.0f);
-  sc.show(sc.node("BG_Fade"), 0.42f);
+  sc.hide(sc.node("BG_Fade"));
+  if (const int st = sc.node("SkillTree"); st >= 0) {
+    sc.show(st, 1.0f);
+    sc.hide(child(sd, st, "DescBacker"));
+  }
   ui4kit::bind_single_title_tape(sc, sd, loc_upper(ctx.loc, "Perks", "IDS_Perks", "PERKS"));
 
   std::array<int, 25> item_nodes{};
@@ -219,7 +206,7 @@ bool draw_fh2_retail_perks_grid(const MultiGameShell& shell, const Fh2RetailMenu
     show_if("Background_White", !un && adj);
     show_if("Background_Locked", !un && !adj);
     show_if("Outline", focused);
-    show_if("Background_Shadow", focused && !un, 0.85f);
+    sc.hide(sd.find("Background_Shadow", item));
     if (focused) {
       sc.at(item).scale = 1.0f + 0.06f * focus_pop;
       sc.at(item).dz = -4.0f;
@@ -239,6 +226,19 @@ bool draw_fh2_retail_perks_grid(const MultiGameShell& shell, const Fh2RetailMenu
   bind_fh2_skill_tree_panels(sc, sd, ctx, cur, cur_un, cur_adj, sp_avail, std::popcount(mask), perks.size());
   bind_anthem_player_bar(sc, sc.node("PlayerBar"), ctx);
   prepare_inline_button_bar(sc, sc.node("ButtonBar"));
+
+  std::array<float, 4> grid_r{165.0f, 172.0f, 620.0f, 625.0f};
+  if (item_nodes[0] >= 0 && item_nodes[24] >= 0) {
+    const int b0 = sd.find("Background_Locked", item_nodes[0]);
+    const int b24 = sd.find("Background_Locked", item_nodes[24]);
+    const auto r0 = sd.rect(b0 >= 0 ? b0 : item_nodes[0]), r24 = sd.rect(b24 >= 0 ? b24 : item_nodes[24]);
+    if (r24[2] > r0[0] && r24[3] > r0[1]) grid_r = {r0[0], r0[1], r24[2], r24[3]};
+  }
+  const int dt_n = sd.find("TEXT_TITLE", sc.node("Description"));
+  const int pt_n = sd.find("TEXT_TITLE", sc.node("Progress"));
+  const float d_cy = (dt_n >= 0) ? (0.5f * (sd.rect(dt_n)[1] + sd.rect(dt_n)[3])) : 184.0f;
+  const float p_cy = (pt_n >= 0) ? (0.5f * (sd.rect(pt_n)[1] + sd.rect(pt_n)[3])) : 488.0f;
+  ui4hud::draw_skill_tree_panel_backers(out_ui, f.ox, f.oy, f.s, grid_r, d_cy, p_cy);
 
   const int drawn = sc.draw(out_ui, f);
   for (size_t i = 0; i < 25u; ++i) {

@@ -76,6 +76,7 @@ struct Fh2RetailMapPoi {
   std::string_view activity_type{};
   uint8_t career_style = 0;
   bool attempted = false;
+  std::string detail;
 };
 
 struct Fh2RetailHudInput {
@@ -223,6 +224,7 @@ struct Fh2RetailMenuContext {
   const traffic::Roads* nav_roads = nullptr;
   std::vector<std::array<double, 2>> gps_route;
   std::vector<Fh2RetailMapPoi> map_pois;
+  int map_snapped_poi_idx = -1;
   const std::vector<std::array<double, 2>>* map_course_preview = nullptr;
   const MapRevealPlayback* map_reveal = nullptr;
   std::string lang = "EN";

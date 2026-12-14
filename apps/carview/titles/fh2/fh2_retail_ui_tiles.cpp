@@ -14,24 +14,12 @@
 #include "traffic/roads.h"
 #include "ui/map_cursor.h"
 #include "ui/ui4_hud_widgets.h"
+#include "ui/ui4_map_hud_widgets.h"
 #include "ui/ui4_scene_toolkit.h"
 #include "ui4_chrome.h"
 
 namespace carview {
 namespace {
-
-void draw_player_chevron(ui::List& l, float cx, float cy, float r) {
-  const uint32_t dark = ui::rgba(14, 24, 38, 165);
-  const uint32_t white = ui::rgba(255, 255, 255, 255);
-  for (int i = 0; i < 6; ++i) {
-    const float t = float(i) / 5.0f;
-    const float y_tip = cy - r * (0.78f - 0.14f * t);
-    const float y_base = cy + r * (0.56f - 0.18f * t);
-    const float w = r * (1.05f * (1.0f - 0.68f * t));
-    l.line(cx, y_tip, cx - w, y_base, std::max(2.0f, r * 0.22f), (i == 0) ? dark : white);
-    l.line(cx, y_tip, cx + w, y_base, std::max(2.0f, r * 0.22f), (i == 0) ? dark : white);
-  }
-}
 
 std::string class_letter_from_fh2_id(int class_id, int pi) {
   switch (class_id) {
@@ -65,14 +53,6 @@ bool starts_with_year(std::string_view s) {
   return s.size() >= 5 && std::isdigit(static_cast<unsigned char>(s[0])) &&
          std::isdigit(static_cast<unsigned char>(s[1])) && std::isdigit(static_cast<unsigned char>(s[2])) &&
          std::isdigit(static_cast<unsigned char>(s[3])) && s[4] == ' ';
-}
-
-void draw_tex_box(ui::List& l, std::string_view key, float x0, float y0, float x1, float y1,
-                  uint32_t tint = ui::rgba(255, 255, 255, 255)) {
-  std::array<float, 4> uv{};
-  if (carview::ui_texture(std::string(key), uv)) {
-    l.image(x0, y0, x1, y1, uv, tint);
-  }
 }
 
 }  // namespace
@@ -190,47 +170,27 @@ const std::array<uint8_t, 256>& fh2_map_gamma_lut() {
 }
 
 void draw_fh2_hud_minimap_overlays(ui::List& out_ui, const Fh2RetailHudInput& in, float cx, float cy, float rad,
-                                   const DrivingMinimapProjection& projection, float fw, float fh, float sc_val) {
-  if (in.in_race) {
-    draw_player_chevron(out_ui, cx, cy, 17.0f * sc_val);
-    return;
+                                   const DrivingMinimapProjection&, float fw, float fh, float sc_val) {
+  (void)rad;
+  if (!in.in_race && !in.show_mode_banner) {
+    const auto& cat = shift::games::fh2::Fh2Catalog::active_or_canonical();
+    auto check_hub_prompt = [&](const std::vector<shift::games::fh2::Fh2DestinationHub>& hubs) {
+      for (const auto& hub : hubs) {
+        if (std::hypot(in.player_x - hub.position[0], in.player_z - hub.position[2]) >= hub.hub_trigger_radius_m)
+          continue;
+        const auto localized = in.loc ? in.loc->resolve(hub.display_name) : std::nullopt;
+        const ui4hud::HudActivationPromptSpec prompt{.sponsor = localized.value_or(hub.display_name),
+                                                     .event_name = "HUB",
+                                                     .action_text = "Enter Now",
+                                                     .icon_name = "Hub"};
+        (void)ui4hud::render_hud_activation_prompt(out_ui, prompt, fw, fh, sc_val);
+        return true;
+      }
+      return false;
+    };
+    if (!check_hub_prompt(cat.festival_hub_triggers)) check_hub_prompt(cat.hubs);
   }
-  auto world_to_mm = [&](double wx, double wz, float& sx, float& sy) -> bool {
-    const auto p = projection.project(wx, wz);
-    const auto screen = projection.to_radar(p, cx, cy, rad);
-    sx = screen[0];
-    sy = screen[1];
-    return std::hypot(p.x, p.y) <= 1.0f;
-  };
-
-  const auto& cat = shift::games::fh2::Fh2Catalog::active_or_canonical();
-  auto draw_mm_hubs = [&](const std::vector<shift::games::fh2::Fh2DestinationHub>& list) {
-    for (const auto& h : list) {
-      float sx = 0.0f, sy = 0.0f;
-      if (!world_to_mm(h.position[0], h.position[2], sx, sy)) continue;
-      const float pw = 28.0f * sc_val, ph = 33.5f * sc_val;
-      draw_tex_box(out_ui, "T:UI4/Anthem/HudEventIcons/Hub", sx - pw, sy - ph * 1.95f, sx + pw, sy + ph * 0.05f);
-    }
-  };
-  draw_mm_hubs(cat.hubs);
-  draw_mm_hubs(cat.festival_hub_triggers);
-
-  auto check_hub_prompt = [&](const std::vector<shift::games::fh2::Fh2DestinationHub>& hubs) {
-    for (const auto& hub : hubs) {
-      if (std::hypot(in.player_x - hub.position[0], in.player_z - hub.position[2]) >= hub.hub_trigger_radius_m)
-        continue;
-      const auto localized = in.loc ? in.loc->resolve(hub.display_name) : std::nullopt;
-      const ui4hud::HudActivationPromptSpec prompt{.sponsor = localized.value_or(hub.display_name),
-                                                   .event_name = "HUB",
-                                                   .action_text = "Enter Now",
-                                                   .icon_name = "Hub"};
-      (void)ui4hud::render_hud_activation_prompt(out_ui, prompt, fw, fh, sc_val);
-      return true;
-    }
-    return false;
-  };
-  if (!in.show_mode_banner && !check_hub_prompt(cat.festival_hub_triggers)) check_hub_prompt(cat.hubs);
-  draw_player_chevron(out_ui, cx, cy, 17.0f * sc_val);
+  ui4hud::draw_minimap_player_chevron(out_ui, cx, cy, 16.5f * sc_val);
 }
 
 }  // namespace carview

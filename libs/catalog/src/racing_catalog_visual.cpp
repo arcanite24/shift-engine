@@ -142,6 +142,39 @@ bool ForzaSqliteCatalog::query_car_visual_geometry(int64_t car_id, CatalogCarVis
   return true;
 }
 
+void ForzaSqliteCatalog::enrich_car_metadata() {
+  sqlite3* db = visual_database();
+  if (!db || cars_.empty()) return;
+  VisualRow car_meta(db, "Data_Car");
+  if (car_meta.has("EnginePlacementID") && car_meta.has("Id")) {
+    sqlite3_stmt* raw = nullptr;
+    if (sqlite3_prepare_v2(db, "SELECT Id, EnginePlacementID FROM Data_Car WHERE EnginePlacementID IS NOT NULL", -1,
+                           &raw, nullptr) == SQLITE_OK) {
+      Statement st(raw, sqlite3_finalize);
+      while (sqlite3_step(st.get()) == SQLITE_ROW) {
+        const auto it = car_by_id_.find(sqlite3_column_int64(st.get(), 0));
+        if (it != car_by_id_.end()) {
+          const int32_t ep = sqlite3_column_int(st.get(), 1);
+          if (ep >= 1 && ep <= 3) cars_[it->second].engine_placement_id = ep;
+        }
+      }
+    }
+  }
+  VisualRow barn_meta(db, "BarnfindCars");
+  const char* barn_col = barn_meta.has("Ordinal") ? "Ordinal" : (barn_meta.has("CarId") ? "CarId" : nullptr);
+  if (barn_col) {
+    sqlite3_stmt* raw = nullptr;
+    const std::string sql = std::string("SELECT \"") + barn_col + "\" FROM BarnfindCars";
+    if (sqlite3_prepare_v2(db, sql.c_str(), -1, &raw, nullptr) == SQLITE_OK) {
+      Statement st(raw, sqlite3_finalize);
+      while (sqlite3_step(st.get()) == SQLITE_ROW) {
+        const auto it = car_by_id_.find(sqlite3_column_int64(st.get(), 0));
+        if (it != car_by_id_.end()) cars_[it->second].barn_find = true;
+      }
+    }
+  }
+}
+
 std::vector<double> CatalogCarPhysicsRows::forward_gear_ratios() const {
   std::vector<double> out;
   const int count = (num_gears < 1) ? 0 : (num_gears > 8 ? 8 : num_gears);

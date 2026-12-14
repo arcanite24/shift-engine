@@ -131,7 +131,8 @@ bool parse_map_profile(std::string_view xml, MapProfileStyle& out);
 bool resolve_map_activity_icon(const MapProfileStyle& profile, const MapActivityIconQuery& query,
                                ResolvedMapActivityIcon& out);
 void draw_resolved_map_icon(ui::List& out, float x, float y, float scale, const std::array<float, 4>& sheet_uv,
-                            const ResolvedMapActivityIcon& resolved, bool draw_new_badge = true);
+                            const ResolvedMapActivityIcon& resolved, bool draw_new_badge = true,
+                            float icon_alpha = 1.0f);
 const MapProfileStyle& default_minimap_profile();
 void draw_map_polyline(ui::List& out, std::span<const std::array<double, 2>> points,
                        std::span<const MapLineSymbolizer> symbols, const WorldMapBounds& bounds,

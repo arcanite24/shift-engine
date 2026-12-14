@@ -330,15 +330,27 @@ Ui4AtlasSlot Ui4GpuBridge::resolve_car_thumbnail(Renderer* renderer, const shift
     slots_[key] = Ui4AtlasSlot{};
     return {};
   }
-  Ui4AtlasSlot slot = decode_and_upload_xds(renderer, key, raw, max_dim);
-  if (slot.valid && car_ordinal > 0 && slot.h > 0u && float(slot.w) >= float(slot.h) * 1.45f) {
-    const float u0 = slot.uv[0], u1 = slot.uv[2], v0 = slot.uv[1], v1 = slot.uv[3];
-    slot.uv[2] = u0 + (u1 - u0) * 0.77f;
-    slot.uv[1] = v0 + (v1 - v0) * 0.05f;
-    slot.uv[3] = v0 + (v1 - v0) * 0.94f;
-    slots_[key] = slot;
+  if (car_ordinal > 0) {
+    uint32_t w = 0, h = 0;
+    std::vector<uint8_t> rgba;
+    if (!decode_forzatech_xds_base(raw, w, h, rgba)) {
+      slots_[key] = Ui4AtlasSlot{};
+      return {};
+    }
+    // Retail 768x288 hero thumbnails pack the 608x288 3/4 shot on the left with 160px X360 tile padding.
+    // Crop to 608x288 BEFORE uploading so the hero preview stays 1:1 native resolution with zero downscale blur.
+    if (w >= 640u && h > 0u && float(w) >= float(h) * 2.0f) {
+      const uint32_t cw = std::min(w, (w * 608u + 384u) / 768u);
+      std::vector<uint8_t> cropped(size_t(cw) * size_t(h) * 4u);
+      for (uint32_t y = 0; y < h; ++y) {
+        std::copy_n(rgba.data() + size_t(y) * size_t(w) * 4u, size_t(cw) * 4u,
+                    cropped.data() + size_t(y) * size_t(cw) * 4u);
+      }
+      return upload_rgba(renderer, key, cw, h, cropped, false, std::max<uint32_t>(max_dim, 608u));
+    }
+    return upload_rgba(renderer, key, w, h, rgba, false, std::max<uint32_t>(max_dim, 608u));
   }
-  return slot;
+  return decode_and_upload_xds(renderer, key, raw, max_dim);
 }
 
 Ui4AtlasSlot Ui4GpuBridge::resolve_manufacturer_logo(Renderer* renderer, const shift::vfs::VirtualFileSystem& vfs,

@@ -11,6 +11,7 @@
 #include "titles/fh2/fh2_parity_hooks.h"
 #include "titles/fh2/fh2_retail_ui.h"
 #include "titles/fh2/fh2_retail_ui_tiles.h"
+#include "ui/ui4_map_hud_widgets.h"
 
 namespace carview {
 
@@ -41,14 +42,19 @@ void append_fh2_map_pois(const GameSession& s, const shift::games::fh2::Fh2OpenW
                         boards.size() + cat.bucket_lists.size());
   for (size_t hi = 0; hi < cat.hubs.size(); ++hi) {
     const auto& hub = cat.hubs[hi];
-    Fh2RetailMapPoi poi{hub.position[0],
-                        hub.position[2],
-                        uint8_t(hub.is_festival_central ? 6u : 0u),
-                        hi < hub_prog.size() && hub_prog[hi].visited,
-                        s.resolve_localized_text(hub.display_name, hub.display_name),
-                        0,
-                        int(hi)};
-    mctx.map_pois.push_back(std::move(poi));
+    const int tot = int(hub.event_ids.size());
+    std::string det = tot > 0 ? (std::to_string(sess.road_trip().completed_destination_events(hub)) + "/" +
+                                 std::to_string(tot) + " Events")
+                              : "";
+    Fh2RetailMapPoi p{hub.position[0],
+                      hub.position[2],
+                      uint8_t(hub.is_festival_central ? 6u : 0u),
+                      hi < hub_prog.size() && hub_prog[hi].visited,
+                      s.resolve_localized_text(hub.display_name, hub.display_name),
+                      0,
+                      int(hi)};
+    p.detail = std::move(det);
+    mctx.map_pois.push_back(std::move(p));
   }
   for (const auto& hub : cat.festival_hub_triggers)
     mctx.map_pois.push_back({hub.position[0], hub.position[2], 6u, false, hub.display_name});
@@ -65,29 +71,34 @@ void append_fh2_map_pois(const GameSession& s, const shift::games::fh2::Fh2OpenW
                        : event.map_activity_type == "streetrace"                                        ? 3u
                        : event.laps > 1                                                                 ? 1u
                                                                                                         : 2u;
-    auto label = s.resolve_localized_text(event.event_name, event.event_name);
-    if (best > 0) label += "  P" + std::to_string(best);
-    mctx.map_pois.push_back({event.position[0], event.position[2], 8u, done, std::move(label), event.route_id, -1,
-                             showcase ? 0 : event.event_id, event.position[1],
-                             showcase ? showcase_map_activity(*showcase) : event.map_activity_type, uint8_t(style),
-                             showcase ? done : best > 0});
+    Fh2RetailMapPoi p{event.position[0],
+                      event.position[2],
+                      8u,
+                      done,
+                      s.resolve_localized_text(event.event_name, event.event_name),
+                      event.route_id,
+                      -1,
+                      showcase ? 0 : event.event_id,
+                      event.position[1],
+                      showcase ? showcase_map_activity(*showcase) : event.map_activity_type,
+                      uint8_t(style),
+                      showcase ? done : best > 0};
+    p.detail = done ? "Completed" : (best > 0 ? ("Best Finish: P" + std::to_string(best)) : "New Event");
+    mctx.map_pois.push_back(std::move(p));
   }
-  for (const auto& t : cat.speed_activities.traps) {
+  for (const auto& t : cat.speed_activities.traps)
     mctx.map_pois.push_back({t.gate.center[0], t.gate.center[2], 1u, st != nullptr && st->best_trap_mph(t.id) > 0.0,
                              t.display_name.empty() ? "Speed Trap" : t.display_name});
-  }
-  for (const auto& z : cat.speed_activities.zones) {
+  for (const auto& z : cat.speed_activities.zones)
     mctx.map_pois.push_back({z.midpoint[0], z.midpoint[2], 7u, st != nullptr && st->best_zone_mph(z.id) > 0.0,
                              z.display_name.empty() ? "Speed Zone" : z.display_name});
-  }
   for (size_t bi = 0; bi < barn_defs.size(); ++bi) {
     const auto& b = barn_defs[bi];
     const auto bst = (bi < barn_states.size()) ? barn_states[bi].state : shift::games::fh2::Fh2BarnState::kNotSpawned;
     if (bst < shift::games::fh2::Fh2BarnState::kFound) continue;
     std::string lbl = s.resolve_car_label(b.car_media);
-    if (lbl.empty()) lbl = b.car_name;
-    mctx.map_pois.push_back(
-        {b.position[0], b.position[2], 2u, bst == shift::games::fh2::Fh2BarnState::kCollected, std::move(lbl)});
+    mctx.map_pois.push_back({b.position[0], b.position[2], 2u, bst == shift::games::fh2::Fh2BarnState::kCollected,
+                             lbl.empty() ? b.car_name : std::move(lbl)});
   }
   for (size_t bi = 0; bi < boards.size(); ++bi) {
     const auto& bd = boards[bi];
@@ -96,8 +107,14 @@ void append_fh2_map_pois(const GameSession& s, const shift::games::fh2::Fh2OpenW
                              bi < smashed.size() && smashed[bi] != 0, is_ft ? "Fast Travel Board" : "XP Board"});
   }
   for (const auto& bl : cat.bucket_lists) {
-    mctx.map_pois.push_back({bl.start_pos[0], bl.start_pos[2], 5u, sess.bucket_list().is_completed(bl.id),
-                             s.resolve_localized_text(bl.name, bl.name)});
+    const auto* bc =
+        (bl.hero_car_media.empty() && bl.hero_car_id > 0 && s.catalog) ? s.catalog->find_car(bl.hero_car_id) : nullptr;
+    const std::string car_lbl = s.resolve_car_label(bc ? bc->media_name : bl.hero_car_media);
+    const bool done = sess.bucket_list().is_completed(bl.id);
+    Fh2RetailMapPoi p{bl.start_pos[0], bl.start_pos[2], 5u, done,
+                      ui4hud::substitute_activity_car_token(s.resolve_localized_text(bl.name, bl.name), car_lbl)};
+    p.detail = done ? "Completed" : car_lbl;
+    mctx.map_pois.push_back(std::move(p));
   }
 }
 
@@ -430,6 +447,7 @@ Fh2RetailMenuContext Fh2SessionDirector::build_retail_menu_ctx(const GameSession
     if (race_ui_flow_.phase == Fh2RaceFlowPhase::kNone && fh2_session_->navigation().gps_navigator().active())
       fh2_session_->navigation().gps_navigator().remaining_polyline(mctx.gps_route);
     mctx.map_course_preview = &freeroam_ui_.map_course_preview;
+    mctx.map_snapped_poi_idx = freeroam_ui_.map_snapped ? freeroam_ui_.map_snapped_poi_idx : -1;
     if (freeroam_ui_.map_destination_arrival_open) mctx.map_reveal = &freeroam_ui_.map_reveal;
     append_fh2_map_pois(s, *fh2_session_, mctx);
   }

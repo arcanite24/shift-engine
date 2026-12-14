@@ -283,19 +283,21 @@ bool resolve_map_activity_icon(const MapProfileStyle& profile, const MapActivity
 }
 
 void draw_resolved_map_icon(ui::List& out, float x, float y, float scale, const std::array<float, 4>& sheet_uv,
-                            const ResolvedMapActivityIcon& resolved, bool draw_new_badge) {
+                            const ResolvedMapActivityIcon& resolved, bool draw_new_badge, float icon_alpha) {
   const auto& icon = resolved.icon;
   const float r = icon.size * scale * 0.5f;
   const auto c = icon.color;
+  const uint8_t a = uint8_t(std::lround(float(c.a) * std::clamp(icon_alpha, 0.0f, 1.0f)));
   out.image(x - r * icon.w, y - r * icon.h, x + r * icon.w, y + r * icon.h, icon.atlas_uv(sheet_uv),
-            ui::rgba(c.r, c.g, c.b, c.a));
+            ui::rgba(c.r, c.g, c.b, a));
   if (draw_new_badge && resolved.show_new_badge) {
     const auto& nb = resolved.new_badge;
     const float nr = nb.size * scale * 0.42f;
     const float ny = y - r - nr * 0.35f;
     const auto nc = nb.color;
+    const uint8_t na = uint8_t(std::lround(float(nc.a) * std::clamp(icon_alpha, 0.0f, 1.0f)));
     out.image(x - nr * nb.w, ny - nr * nb.h, x + nr * nb.w, ny + nr * nb.h, nb.atlas_uv(sheet_uv),
-              ui::rgba(nc.r, nc.g, nc.b, nc.a));
+              ui::rgba(nc.r, nc.g, nc.b, na));
   }
 }
 

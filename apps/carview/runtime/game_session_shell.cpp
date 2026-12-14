@@ -9,6 +9,7 @@
 #include "garage/garage.h"
 #include "shift/catalog/pi_bands.h"
 #include "shift/core/string_utils.h"
+#include "titles/shared/forzatech_side_thumbs.h"
 #include "wave_d_physics_bridge.h"
 
 namespace carview {
@@ -108,6 +109,8 @@ void GameSession::populate_shell_catalog_and_events() {
       e.make_name = resolve_make_label(c.make_id, c.media_name);
       e.year = c.year > 1900 ? c.year : 2008;
       e.drive_type_id = (c.drive_type_id >= 1 && c.drive_type_id <= 3) ? c.drive_type_id : 2;
+      e.engine_placement_id = (c.engine_placement_id >= 1 && c.engine_placement_id <= 3) ? c.engine_placement_id : 1;
+      e.purchasable = !c.unicorn && !c.barn_find;
       e.base_pi = c.performance_index >= 100
                       ? std::clamp(int(c.performance_index), 100, 999)
                       : (c.performance_index > 50 ? c.performance_index : (is_active ? 685 : 550));
@@ -180,6 +183,7 @@ void GameSession::populate_shell_catalog_and_events() {
   }
   shell_art_loaded.assign(sys.game_shell.catalog_car_count(), false);
   if (!caps.uses_third_party_procedural) {
+    ui4_side_thumb_cache().init(&vfs, base_state_root / "cache" / "side_thumbs_v2");
     last_shell_atlas_count = sys.ui_bridge.cached_texture_count();
     ensure_shell_visible_artwork();
   }
@@ -194,9 +198,31 @@ bool GameSession::ensure_shell_car_artwork(size_t idx) {
   const ShellCarEntry* car = sys.game_shell.catalog_car(idx);
   if (!car) return false;
   const Ui4AtlasSlot thumb =
-      sys.ui_bridge.resolve_car_thumbnail(&sys.renderer, vfs, car->ordinal, car->media_name, 512);
+      sys.ui_bridge.resolve_car_thumbnail(&sys.renderer, vfs, car->ordinal, car->media_name, 608);
   const Ui4AtlasSlot make_logo = sys.ui_bridge.resolve_manufacturer_logo(&sys.renderer, vfs, car->make_name, 128);
   sys.game_shell.set_car_artwork(idx, thumb.uv, thumb.valid, make_logo.uv, make_logo.valid);
+  if (car->ordinal > 0 && !car->media_name.empty()) {
+    std::vector<uint8_t> cached_side;
+    if (ui4_side_thumb_cache().try_load_cached(car->ordinal, cached_side)) {
+      const Ui4AtlasSlot st =
+          sys.ui_bridge.upload_rgba(&sys.renderer, "__side_thumb::" + std::to_string(car->ordinal),
+                                    Ui4SideThumbCache::kWidth, Ui4SideThumbCache::kHeight, cached_side);
+      sys.game_shell.set_car_side_thumb(idx, st.uv, st.valid);
+    } else {
+      SideThumbRequest req{};
+      req.shell_index = idx;
+      req.ordinal = car->ordinal;
+      req.media_name = car->media_name;
+      if (catalog) {
+        if (const auto* cc = catalog->find_car(car->ordinal); cc && cc->has_oem_paint) {
+          req.paint_rgb = cc->oem_paint_rgb;
+          req.metallic = cc->oem_paint_metallic;
+        }
+        req.has_geom = catalog->query_car_visual_geometry(car->ordinal, req.geom);
+      }
+      ui4_side_thumb_cache().request(std::move(req));
+    }
+  }
   const size_t after_count = sys.ui_bridge.cached_texture_count();
   const bool evicted = (after_count < before_count) || (after_count < last_shell_atlas_count);
   last_shell_atlas_count = after_count;
@@ -222,23 +248,14 @@ bool resolve_visible_shell_artwork_pass(GameSession& s) {
   } else if (s.ensure_shell_car_artwork(0)) {
     evicted = true;
   }
+  for (const auto& ready : ui4_side_thumb_cache().take_ready()) {
+    const Ui4AtlasSlot st = s.sys.ui_bridge.upload_rgba(
+        &s.sys.renderer, "__side_thumb::" + std::to_string(ready.ordinal), ready.width, ready.height, ready.rgba);
+    if (st.valid) s.sys.game_shell.set_car_side_thumb(ready.shell_index, st.uv, true);
+  }
   const ShellScreen scr = s.sys.game_shell.active_screen();
   if (scr == ShellScreen::kGarage || scr == ShellScreen::kMainMenu) {
-    const std::string mf = s.sys.game_shell.garage_make_filter();
-    const bool filter_on = (!mf.empty() && mf != "ALL");
-    const bool owned_only = !s.sys.game_shell.garage_buy_mode();
-    std::vector<size_t> vis;
-    for (size_t i = 0; i < total; ++i) {
-      const ShellCarEntry* c = s.sys.game_shell.catalog_car(i);
-      if (!c || (owned_only && !c->owned)) continue;
-      if (!filter_on || norm_shell_make(c->make_name) == mf) vis.push_back(i);
-    }
-    if (vis.empty() && (!owned_only || !filter_on)) {
-      for (size_t i = 0; i < total; ++i) {
-        const ShellCarEntry* c = s.sys.game_shell.catalog_car(i);
-        if (c && (!filter_on || norm_shell_make(c->make_name) == mf)) vis.push_back(i);
-      }
-    }
+    const std::vector<size_t> vis = s.sys.game_shell.visible_garage_indices();
     if (!vis.empty()) {
       const size_t cur = std::min(s.sys.game_shell.garage_cursor(), vis.size() - 1u);
       const size_t lo = (cur > 4u) ? (cur - 4u) : 0u;

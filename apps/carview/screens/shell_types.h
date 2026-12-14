@@ -93,9 +93,12 @@ struct ShellCarEntry {
   std::string class_letter = "A";
   uint64_t price_cr = 45000;
   bool owned = false;
+  bool purchasable = true;
   std::array<float, 5> stats_0_10{6.5f, 6.2f, 6.8f, 6.4f, 6.0f};
   std::array<float, 4> thumb_uv{0.0f, 0.0f, 0.0f, 0.0f};
   bool has_thumb = false;
+  std::array<float, 4> side_thumb_uv{0.0f, 0.0f, 0.0f, 0.0f};
+  bool has_side_thumb = false;
   std::array<float, 4> make_logo_uv{0.0f, 0.0f, 0.0f, 0.0f};
   bool has_make_logo = false;
 };

@@ -356,8 +356,10 @@ set(carview_sources
   ui_widgets.cpp
   display_hdr_win.cpp
   titles/shared/forzatech_ui_codecs.cpp
+  titles/shared/forzatech_side_thumbs.cpp
   ui/car_stat_widgets.cpp
   ui/ui4_atlas.cpp
+  ui/ui4_map_hud_widgets.cpp
   ui/ui4_scene_emitter.cpp
   ui/ui4_scene_host.cpp
   ui/ui4_overlay_screens.cpp

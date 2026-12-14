@@ -520,8 +520,8 @@ bool draw_car_select_scene_common(const MultiGameShell& shell, const Fh2RetailMe
     const ShellCarEntry* c = shell.catalog_car(list[size_t(list_i)]);
     in.selected = (slot == 1);
     in.equipped = (c != nullptr && lower_ascii(c->media_name) == active_media_lo);
-    in.has_thumb = (c != nullptr && c->has_thumb);
-    if (in.has_thumb) in.thumb_uv = c->thumb_uv;
+    in.has_thumb = (c != nullptr && (c->has_side_thumb || c->has_thumb));
+    if (in.has_thumb) in.thumb_uv = c->has_side_thumb ? c->side_thumb_uv : c->thumb_uv;
   }
   std::vector<ui4kit::CarSelect108SlotDraw> slot_draws;
   const float list_dx = ui4kit::bind_car_select_108_carousel(sc, sd, inputs, 54.0f, rh_scale, motion.glide_dx,

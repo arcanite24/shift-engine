@@ -38,6 +38,7 @@ class MultiGameShell {
   void set_catalog_cars(std::vector<ShellCarEntry> cars);
   void set_car_artwork(size_t car_idx, std::array<float, 4> thumb_uv, bool has_thumb, std::array<float, 4> make_logo_uv,
                        bool has_make_logo);
+  void set_car_side_thumb(size_t car_idx, std::array<float, 4> side_uv, bool has_side);
   void set_title_logo(std::array<float, 4> logo_uv, float aspect_w_over_h);
   size_t catalog_car_count() const { return cars_.size(); }
   const ShellCarEntry* catalog_car(size_t idx) const { return idx < cars_.size() ? &cars_[idx] : nullptr; }

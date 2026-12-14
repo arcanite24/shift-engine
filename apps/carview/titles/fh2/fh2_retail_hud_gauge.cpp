@@ -22,6 +22,7 @@
 #include "titles/fh2/fh2_retail_ui_tiles.h"
 #include "traffic/roads.h"
 #include "ui/ui4_director_host.h"
+#include "ui/ui4_map_hud_widgets.h"
 #include "ui4_chrome.h"
 
 namespace carview {
@@ -161,18 +162,9 @@ bool draw_fh2_gauge_analog(ui::List& l, const Fh2RetailHudInput& in, const Scene
     sc.at(txt).extra_angle = -(sd.angle(txt) + turn);
   }
 
-  // Hide unclipped half-ring sprites under _P_Tach_Needle so exact clipped arcs render below.
+  // Retail FH2 tach uses a sweeping outer ring with no floating needle bar over the digits.
   const int needle = child(sd, elements, "_P_Tach_Needle");
-  if (needle >= 0) {
-    sc.hide(child(sd, needle, "rotation"));
-    sc.hide(child(sd, needle, "rotation2"));
-    sc.hide(child(sd, needle, "Redline"));
-    sc.hide(child_path(sd, needle, "Group/Swooshes"));
-    sc.at(needle).turn = (fh2_dial_angle(in.rpm / 1000.0, ds) - 1.82f) - sd.angle(needle);
-    if (const int bar = child_path(sd, needle, "Group/Rectangle"); bar >= 0) {
-      sc.at(bar).dy = -14.0f;
-    }
-  }
+  sc.hide(needle);
 
   // Speed: 3 digits, dimmed leading zeros.
   const double shown = in.metric_units ? std::fabs(in.speed_kmh) : std::fabs(in.speed_kmh) * 0.62137119;
@@ -193,30 +185,17 @@ bool draw_fh2_gauge_analog(ui::List& l, const Fh2RetailHudInput& in, const Scene
   bind_fh2_gauge_assists_and_gear(sc, sd, gauge, in);
 
   const std::vector<int> over = {child(sd, elements, "Large_Hatches"), child(sd, elements, "Mid_Hatches"),
-                                 child(sd, elements, "Small_Hatches"), numbers, needle};
+                                 child(sd, elements, "Small_Hatches"), numbers};
   for (int n : over) {
     if (n >= 0) sc.at(n).visible = false;
   }
-  if (sc.draw(l, f, gauge) <= 0) return false;
-
-  // Layer 3 hardware 8-bit stenciled radial sweep (falls back to clean 2-arc draw in headless unit tests).
   const auto hub = sd.at(rpm_root);
   const float hx = f.x(hub[0]), hy = f.y(hub[1]);
   const float a_start = -kFh2DialZero, a_rpm = -fh2_dial_angle(in.rpm / 1000.0, ds);
   const float a_red0 = -fh2_dial_angle(in.redline_rpm / 1000.0, ds), a_end = kFh2DialZero;
   const float fill_end = std::clamp(a_rpm, a_start, a_end);
-  const RadialTachSweepSpec sweep{
-      hx,     hy,    kFh2BandInner * f.s,         kFh2BandOuter * f.s,       a_start, fill_end,
-      a_red0, a_end, f.ox * 2.0f + 1280.0f * f.s, f.oy * 2.0f + 720.0f * f.s};
-  if (!ui4_director_host().submit_radial_tach_sweep(sweep)) {
-    if (fill_end > a_start + 0.02f) {
-      l.arc(hx, hy, 80.0f * f.s, (kFh2BandOuter - kFh2BandInner) * f.s, a_start, fill_end, ui::fade(kFh2White, 0.86f),
-            true);
-    }
-    if (a_end > a_red0 + 0.02f) {
-      l.arc(hx, hy, 80.0f * f.s, 12.8f * f.s, a_red0, a_end, ui::fade(kFh2RedZone, 0.96f), true);
-    }
-  }
+  ui4hud::draw_radial_tach_dial(l, hx, hy, f.s, a_start, fill_end, a_red0, a_end);
+  if (sc.draw(l, f, gauge) <= 0) return false;
 
   for (int n : over) {
     if (n < 0) continue;

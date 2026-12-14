@@ -97,6 +97,12 @@ void MultiGameShell::set_car_artwork(size_t car_idx, std::array<float, 4> thumb_
   cars_[car_idx].has_make_logo = has_make_logo && uv_rect_valid(make_logo_uv);
 }
 
+void MultiGameShell::set_car_side_thumb(size_t car_idx, std::array<float, 4> side_uv, bool has_side) {
+  if (car_idx >= cars_.size()) return;
+  cars_[car_idx].side_thumb_uv = side_uv;
+  cars_[car_idx].has_side_thumb = has_side && uv_rect_valid(side_uv);
+}
+
 void MultiGameShell::set_title_logo(std::array<float, 4> logo_uv, float aspect_w_over_h) {
   if (!uv_rect_valid(logo_uv)) {
     title_logo_uv_ = {0.0f, 0.0f, 0.0f, 0.0f};

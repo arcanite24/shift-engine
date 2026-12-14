@@ -62,12 +62,12 @@ struct Fh2FreeroamUiFlowState {
   double ft_rollout_timer_s = 0.0;
   bool map_snapped = false;
   bool map_snapped_is_hub = false;
-  int map_snapped_hub_idx = -1;
+  int map_snapped_hub_idx = -1, map_snapped_poi_idx = -1;
   float map_snapped_u = 0.5f;
   float map_snapped_v = 0.5f;
   double map_snapped_wx = 0.0;
   double map_snapped_wz = 0.0;
-  std::string map_snapped_title;
+  std::string map_snapped_title, map_snapped_subtitle, map_snapped_detail;
   int map_preview_route_id = 0;
   std::vector<std::array<double, 2>> map_course_preview;
   bool hub_garage_menu_open = false;

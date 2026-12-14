@@ -221,10 +221,10 @@ void bind_car_select_108_card(SceneScreen& sc, const SceneDraw& sd, const CarSel
         const auto tr = sd.rect(dt_txt);
         const float dt_cx = 0.5f * (dtr[0] + dtr[2]);
         const float dt_cy = 0.5f * (dtr[1] + dtr[3]);
-        const float tx_cx = (tr[2] > tr[0] + 1.0f) ? (0.5f * (tr[0] + tr[2])) : (sd.at(dt_txt)[0] + 20.0f);
+        const float tx_cx = sd.at(dt_txt)[0];
         const float tx_bot = (tr[3] > tr[1] + 1.0f) ? tr[3] : (sd.at(dt_txt)[1] + 18.0f);
         sc.at(dt).dx = tx_cx - dt_cx;
-        sc.at(dt).dy = (tx_bot + 24.0f) - dt_cy;
+        sc.at(dt).dy = (tx_bot + 26.0f) - dt_cy;
       }
     }
     if (const int lg = sd.find("LOGO", info); lg >= 0) {

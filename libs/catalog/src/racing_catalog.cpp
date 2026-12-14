@@ -752,7 +752,7 @@ bool ForzaSqliteCatalog::refresh(std::string* error) {
       }
     }
   }
-
+  enrich_car_metadata();
   return true;
 }
 

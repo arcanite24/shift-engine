@@ -310,6 +310,7 @@ std::vector<size_t> MultiGameShell::visible_garage_indices() const {
     if (!out.empty() || filter_active) return out;
   }
   for (size_t i = 0; i < cars_.size(); ++i) {
+    if (garage_tab_ == 0 && !cars_[i].purchasable) continue;
     if (matches_make(cars_[i])) out.push_back(i);
   }
   if (garage_tab_ == 0 && garage_sort_by_pi_) {

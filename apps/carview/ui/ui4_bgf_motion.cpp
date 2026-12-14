@@ -131,7 +131,8 @@ void draw_stat_bar_fills(ui::List& out_ui, const SceneFrame& f, std::span<const 
     const float ratio = std::clamp(b.fill_ratio_01, 0.0f, 1.0f);
     if (ratio <= 1e-3f) continue;
     const float fw_fill = std::max(2.0f, w * ratio);
-    out_ui.rect(f.x(r[0]), f.y(r[1]), f.x(r[0] + fw_fill), f.y(r[3]), kFillWhite);
+    const float pad_y = std::min(1.5f, h * 0.16f);
+    out_ui.rect(f.x(r[0]), f.y(r[1] + pad_y), f.x(r[0] + fw_fill), f.y(r[3] - pad_y), kFillWhite);
   }
 }
 

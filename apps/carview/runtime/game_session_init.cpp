@@ -1,4 +1,5 @@
 #include "runtime/game_session.h"
+#include "titles/shared/forzatech_side_thumbs.h"
 #include "ui/ui4_director_host.h"
 
 #include <algorithm>
@@ -98,6 +99,7 @@ GameSession::~GameSession() {
 }
 
 void GameSession::shutdown_runtime() {
+  ui4_side_thumb_cache().shutdown();
   if (loc_resolver_installed) {
     carview::ui4::set_make_name_resolver({});
     loc_resolver_installed = false;

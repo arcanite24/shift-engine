@@ -424,7 +424,7 @@ std::shared_ptr<Fh2RetailUiBridge> install_fh2_retail_ui_vfs(const shift::vfs::V
     if (read(".bgf", bgf) && fh1::parse_ui_bgf(bgf, sc->bgf, nullptr)) {
       sc->has_bgf = true;
       fh1::apply_ui_bgf_defaults(*sc);
-      if (key == "108_c_buy_carselect" || key == "anth_skill_tree") fh1::apply_ui_bgf_node_transforms(*sc);
+      if (key == "108_c_buy_carselect") fh1::apply_ui_bgf_node_transforms(*sc);
     }
     slot = std::move(sc);
     return slot.get();
