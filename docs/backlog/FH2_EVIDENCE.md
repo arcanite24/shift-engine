@@ -2,6 +2,31 @@
 
 Historical measurements on specific builds. Use the [current handoff](../FH2.md) for decisions about work. Recheck paths, line numbers and behavior against the selected build.
 
+## M4 integrated freeze (Data + Decomp First: all destinations, divisions, showcases, economy, finale & post-game)
+
+Frozen build: `.local/tooling/m4-final-bin/carview.exe` (SHA-256 `49E394C9623FD8DDFC39847477EEAADC9E1EE1AC5423B45BF01C4B911E7C7784`, short `49e394c9623f`, commit `aff7a70f`) and `shift-re-tool.exe` (`C32EF19057A2AE2CDBE421972A02AD693010557B7CD1A3D68E5380EDB5060551`). Launcher: `.local/tooling/m4-final-play.ps1` (`-Check` verified).
+
+- **Commits landed (`ee2f8d3b`..`aff7a70f`):**
+  1. `ee2f8d3b` (M4.1): 3 Road Trips (`30k/40k/50k CR`, `10k/15k/20k XP`), 12 Destination Event Sets + Set `0` (`Festival Return`, `TrophiesRequired=6`), Opening Heat `208` (`RoadTripEventType=4`), Finale `201` (`RoadTripEventType=3`, 2 laps), `PostFinalEvent.wmv`, all 10 top-level `CarBuckets` divisions & `EventRestrictions`, and post-game free-choice replay (`libs/race/series_progress.{h,cpp}`).
+  2. `1972b3cc` (M4.2): All 4 retail showcases (`561` Crop Duster `Route8005` -> `513 DOD_ChargerRT_69`, `544` Attack Helicopter `Route8002` -> `1494 BOW_NemesisEXR_12`, `92` Horizon Express `Route8001` -> `1093 CHE_Corvette_60`, `210` Red Arrows `Route8003` -> `1683 AST_Vanquish_13`) parsed via shared `libs/race/src/showcase.cpp` + `Rewards_EventCars` + `DestinationEvents`; cut `560`/`562` placeholders removed.
+  3. `08d91a01` (M4.3): Retail `FirstTimeCareerAnthem.xml` (`InitialCredits=0`), `Economy.xml` scalars (`DestinationRewardXPAmount=2000`, `CreditsBonusPerXPLevel=2500`, `Road_Discovery_Credit=250`, `Flyer_Credit_Tiers=1000/5000/10000`, `FlyerFastTravelDiscountPerFlyer=2`, `FastTravelCost=10000`), 11 `Wristbands` tiers (`0..250k CR`), 51 `AffinityLevelDef` rows (`0..100%` upgrade discount + bonus CR), and retirement of the invented Xbox One Wheelspin reel.
+  4. `8e3bb080` (M4.4): All 25 retail `Perks` classified by `Id`/`SlotId`/`PerkType`/`Modifier` (`0 kNone`), bit-3 width decoding added to `restriction_rules_fh2()` so 49/49 `SponsorshipDeals.Value` hex blobs decode cleanly into `RestrictionSet::make`, and per-event `DestinationEvents.SponsorshipDealID` one-shot settlement with `Sell-out`.
+  5. `47178473` (M4.5): Shared `libs/race/open_world_activities.{h,cpp}` joining `BarnfindCars.Ordinal` with `Data_Car` (all 10 real car IDs `637, 1578, 2151, 358, 1485, 2049, 2161, 1524, 51536, 51529`, zero `7001..7010` fallbacks), TU2 `barnfinds.xml` + `GlobalRegistry.xml` `Activities/BarnFinds/*` (`MinSpeedBeforeSpawn=8.9408 m/s`, `TriggerZone maxMPH=50`), and all 30 Bucket List missions (`slotID` `01..62`, removing the `<= 30` drop cap) from `Bucket_Challenges_StartEnd_Locations.xml`, `bucketlist_activations.xml`, and all 5 `mission_*.xml` files.
+  6. `aff7a70f` (M4.6): Backwards-compatible `Fh2SaveState` + `LavenderShiftProfileImporter` round-trip of `SponsorDealComplete`, `RewardCarAwarded`, `RoadTripDestinationEventSetUnlocks`, `completed_road_trip_ids`, `post_game_unlocked`, `current_road_trip_order`, `RoadTripDestinationVisits`, `Career_Affinity`, and `PerkUnlock`; full-career `fh2_m4_soak_tests` across save/reload boundaries; `tools/re/fh2_progress.py` verified against closed `PlayerDatabase.sqlite` (`63262a3753d7`).
+- **Verification suites:**
+  - `ctest --test-dir build -LE corpus -j 8` with `VK_LAYER_VALIDATE_SYNC=1`: **125/125 passed** (100%, incl. `fh2_m4_career_tests` & `fh2_m4_soak_tests`).
+  - Mounted ISO+TU2 corpus `fh2_gameplay_tests --corpus`: **passed** (`tables=19, xmls=150, barns=10/10 car_id=637, bucket_lists=30/30 retail, showcases=4/4, cars=216/216, owt=90/90, fiz=7804`).
+  - Python tooling: `tools/re` 72 OK (4 skipped), `tools/parity` 48 OK, `tools/race` 24 OK.
+  - Code quality / guardrails: `check-code-quality.py --tighten` tightened `games/fh2` from `10865` -> `10744` LOC (`-121 LOC` net); `--self-test --ci --verify-baseline origin/main`, `check-provenance.py`, and `check-clang-format.py --diff origin/main` (`118` files) all passed.
+- **7-slice live regression suite (`.local/tooling/m4-final-suite`, frozen `49e394c9623f` vs oracle `c460b0fe736a`, verified by `verify-live-runs.py`):** `trace_errors=[]`, `47/47` checkpoints bracketed, `0/7` smoke, `0/7` strict (**SMOKE_ONLY (PARITY FAIL — GAPS OPEN)**; tracked `parity/fh2/*` untouched).
+  - `slice0_cold_boot`: `ms_ssim=0.6163`, `de00=15.09`, `hard_fails=0`, `strict_gate_fails=2`
+  - `slice1_huracan_arrival`: `ms_ssim=0.4199`, `de00=15.31`, `hard_fails=0`, `strict_gate_fails=3`
+  - `slice2_festival_hub`: `ms_ssim=0.4301`, `de00=20.45`, `hard_fails=1`, `strict_gate_fails=3`
+  - `slice3_championship_race`: `ms_ssim=0.3310`, `de00=23.62`, `hard_fails=0`, `strict_gate_fails=4`
+  - `slice4_freeroam_loop`: `ms_ssim=0.4168`, `de00=17.82`, `hard_fails=0`, `strict_gate_fails=4`
+  - `slice5_garage_upgrades_swap`: `ms_ssim=0.2896`, `de00=25.82`, `hard_fails=0`, `strict_gate_fails=5`
+  - `slice6_activities_rewind`: `ms_ssim=0.2691`, `de00=23.33`, `hard_fails=0`, `strict_gate_fails=5`
+
 ## Player report 2026-12-13 (playtest `20261213-123202`, 35 bookmarks)
 
 Full 21.4-minute manual controller playtest on frozen M3+recorder build `BE3E0AB815C7` (`3e120ba5`, maximized `3840×2071` non-16:9 window, `4× MSAA`, `184,107` frames, `143.44 FPS` avg, `p50 = 6.89 ms`, `p95 = 7.14 ms`, `p99 = 7.75 ms`, `0` non-finite values, `0` validation errors; private archive `.local/tooling/m3-final-controller/20261213-123202/`). Grouped into prioritized workstreams for the next milestone:
