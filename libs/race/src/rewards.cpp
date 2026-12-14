@@ -51,16 +51,51 @@ std::string resolve_wristband_name(const std::string& raw, const std::string& th
 OfflineEconomy parse_economy(std::string_view xml) {
   audio::XmlNode root;
   if (xml.empty() || !audio::parse_xml(xml, root, nullptr)) return {};
-  const auto read = [&root](std::string_view key) {
+  const auto read = [&root](std::string_view key, std::string_view attr = "Value") {
     const auto* node = root.child(key);
-    const auto value = node ? node->number("Value", -1) : -1;
+    const auto value = node ? node->number(attr, -1) : -1;
     return std::isfinite(value) && value >= 0 ? float(value) : -1.0f;
   };
   OfflineEconomy result{read("CreditsPerKm"), read("OfflineXPPerKm"), read("minFinishLineXP")};
   if (result.credits_per_km < 0 || result.xp_per_km < 0 || result.min_finish_xp < 0) return {};
-  const float level_bonus = read("CreditsBonusPerXPLevel");
-  if (level_bonus > 0 && level_bonus < float(INT32_MAX)) result.credits_per_level = int(level_bonus);
+  auto read_int = [&](std::string_view key, int& dst) {
+    if (const float v = read(key); v >= 0 && v < float(INT32_MAX)) dst = int(v);
+  };
+  read_int("CreditsBonusPerXPLevel", result.credits_per_level);
+  read_int("DestinationRewardXPAmount", result.destination_reward_xp);
+  read_int("Road_Discovery_Credit", result.road_discovery_credit);
+  read_int("FlyerFastTravelDiscountPerFlyer", result.flyer_fast_travel_discount_pct);
+  read_int("FastTravelCost", result.fast_travel_cost);
+  if (const auto* flyers = root.child("Flyer_Credit_Tiers")) {
+    result.flyer_credit_tiers = {std::max(0, int(flyers->number("TierA", 0))),
+                                 std::max(0, int(flyers->number("TierB", 0))),
+                                 std::max(0, int(flyers->number("TierC", 0)))};
+  }
+  if (const float v = read("BucketListCRScalar"); v > 0) result.bucket_list_cr_scalar = v;
+  if (const float v = read("BucketListXPScalar"); v > 0) result.bucket_list_xp_scalar = v;
+  if (const float v = read("CreditsPerKmRaceEncounter"); v > 0) result.race_encounter_credits_per_km = v;
+  if (const float v = read("RaceEncounterXPPerKm"); v > 0) result.race_encounter_xp_per_km = v;
+  if (const auto* cr = root.child("Race_Encounter_Difficulty_Credit_Multiplier")) {
+    result.race_encounter_diff_cr_mult = {float(cr->number("Easy", 0.75)), float(cr->number("Medium", 1.0)),
+                                          float(cr->number("Hard", 1.5))};
+  }
+  if (const auto* xp = root.child("Race_Encounter_Difficulty_XP_Multiplier")) {
+    result.race_encounter_diff_xp_mult = {float(xp->number("Easy", 0.75)), float(xp->number("Medium", 1.0)),
+                                          float(xp->number("Hard", 1.5))};
+  }
   return result;
+}
+
+void parse_initial_credits(std::string_view xml, OfflineEconomy& result) {
+  audio::XmlNode root;
+  if (xml.empty() || !audio::parse_xml(xml, root, nullptr)) return;
+  if (const auto* node = root.child("InitialCredits")) {
+    const double v = node->number("Credits", -1.0);
+    if (std::isfinite(v) && v >= 0.0) {
+      result.has_initial_credits = true;
+      result.initial_credits = static_cast<int64_t>(v);
+    }
+  }
 }
 
 std::vector<OfflineEconomy::SkillThreshold> parse_skill_thresholds(std::string_view xml) {
@@ -94,6 +129,7 @@ OfflineEconomy OfflineEconomy::load(const shift::vfs::VirtualFileSystem& vfs) {
   };
   auto result = parse_economy(read("Economy.xml"));
   result.skill_thresholds = parse_skill_thresholds(read("EventSkillsXPThresholds.xml"));
+  if (const std::string ftc = read("FirstTimeCareerAnthem.xml"); !ftc.empty()) parse_initial_credits(ftc, result);
   return result;
 }
 
@@ -325,6 +361,22 @@ bool ProgressionTables::load_driver_levels(sqlite3* database, int first_level) {
   std::vector<DriverLevelRow> rows;
   if (!read_driver_levels(db, rows, first_level, nullptr) || rows.empty()) return false;
   driver_levels = std::move(rows);
+  return true;
+}
+
+bool ProgressionTables::load_affinity_levels(sqlite3* database) {
+  detail::RaceDb db;
+  db.borrowed = database;
+  std::vector<AffinityLevelRow> rows;
+  const bool ok = db.each(
+      "select Id, XP, coalesce(Discount, 0), coalesce(BonusCredits, 0) from AffinityLevelDef order by Id", {},
+      [&](sqlite3_stmt* s) {
+        rows.push_back({sqlite3_column_int(s, 0), sqlite3_column_int(s, 1), sqlite3_column_double(s, 2),
+                        sqlite3_column_int64(s, 3)});
+      },
+      nullptr);
+  if (!ok || rows.empty()) return false;
+  affinity_levels = std::move(rows);
   return true;
 }
 

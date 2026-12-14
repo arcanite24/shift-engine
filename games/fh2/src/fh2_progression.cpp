@@ -136,7 +136,8 @@ bool Fh2PerksTree::car_meet_perk_active() const {
 }
 
 void Fh2ProgressionSystem::init(const Fh2Catalog& catalog, uint64_t wheelspin_seed) {
-  credits_ = 25000;
+  economy_ = catalog.economy;
+  credits_ = economy_.has_initial_credits ? economy_.initial_credits : 25000;
   driver_xp_ = 0;
   driver_level_ = 1;
   wristband_tier_ = 0;
@@ -147,6 +148,7 @@ void Fh2ProgressionSystem::init(const Fh2Catalog& catalog, uint64_t wheelspin_se
   wheelspins_spun_ = 0;
   perks_.init(catalog.perks);
   levels_ = catalog.levels;
+  make_affinity_xp_.clear();
   wristbands_ = catalog.wristbands;
   sponsors_ = catalog.sponsorship_deals;
   sponsor_progress_.clear();
@@ -201,72 +203,51 @@ Fh2XpAwardResult Fh2ProgressionSystem::add_xp(int raw_xp, bool apply_perk_mult) 
   if (computed_level > prev_level) {
     res.levels_gained = computed_level - prev_level;
     driver_level_ = computed_level;
-    res.wheelspins_earned = std::min(res.levels_gained, kMax - pending_wheelspins_);
-    pending_wheelspins_ += res.wheelspins_earned;
+    if (economy_.credits_per_level > 0) {
+      res.level_up_credits = int64_t(res.levels_gained) * economy_.credits_per_level;
+      add_credits(res.level_up_credits, false);
+    }
   }
   res.new_level = driver_level_;
-  res.wristband_upgraded = refresh_wristband(0);
+  res.wristband_upgraded = refresh_wristband(0, &res.wristband_credits);
   res.new_wristband_tier = wristband_tier_;
   return res;
 }
 
-uint64_t Fh2ProgressionSystem::next_wheelspin_u64() {
-  uint64_t z = (wheelspin_rng_state_ += 0x9E3779B97F4A7C15ULL);
-  z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
-  z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
-  return z ^ (z >> 31);
+bool Fh2ProgressionSystem::spin_wheelspin(Fh2WheelspinPrize&, const shift::catalog::IRacingCatalog*) {
+  return false;
 }
 
-bool Fh2ProgressionSystem::spin_wheelspin(Fh2WheelspinPrize& out_prize, const shift::catalog::IRacingCatalog* cars) {
-  if (pending_wheelspins_ <= 0) return false;
-  struct ReelSlot {
-    Fh2WheelspinPrize::Kind kind;
-    int64_t credits;
-    const char* car_media;
-    const char* label;
-    int rarity;
-  };
-  static constexpr std::array<ReelSlot, 12> kReel{{
-      {Fh2WheelspinPrize::Kind::kCredits, 10000, "", "10,000 CR", 0},
-      {Fh2WheelspinPrize::Kind::kCredits, 15000, "", "15,000 CR", 0},
-      {Fh2WheelspinPrize::Kind::kCredits, 25000, "", "25,000 CR", 0},
-      {Fh2WheelspinPrize::Kind::kCredits, 35000, "", "35,000 CR", 1},
-      {Fh2WheelspinPrize::Kind::kCredits, 50000, "", "50,000 CR", 1},
-      {Fh2WheelspinPrize::Kind::kCredits, 75000, "", "75,000 CR", 1},
-      {Fh2WheelspinPrize::Kind::kCredits, 110000, "", "110,000 CR", 2},
-      {Fh2WheelspinPrize::Kind::kCredits, 250000, "", "250,000 CR", 3},
-      {Fh2WheelspinPrize::Kind::kCar, 0, "LAM_Huracan_15", "2014 Lamborghini Huracan LP 610-4", 2},
-      {Fh2WheelspinPrize::Kind::kCar, 0, "FER_LaFerrari_13", "2013 Ferrari LaFerrari", 3},
-      {Fh2WheelspinPrize::Kind::kCar, 0, "MCL_P1_13", "2013 McLaren P1", 3},
-      {Fh2WheelspinPrize::Kind::kCar, 0, "AUD_R8Plus_13", "2013 Audi R8 Coupe V10 plus", 2},
-  }};
-
-  const uint64_t previous_rng = wheelspin_rng_state_;
-  const size_t idx = static_cast<size_t>(next_wheelspin_u64() % kReel.size());
-  const auto& slot = kReel[idx];
-  const auto* car =
-      cars && slot.kind == Fh2WheelspinPrize::Kind::kCar ? cars->find_car_by_media(slot.car_media) : nullptr;
-  if (cars && slot.kind == Fh2WheelspinPrize::Kind::kCar && (!car || !car->drivable)) {
-    wheelspin_rng_state_ = previous_rng;
-    return false;
+Fh2AffinityAwardResult Fh2ProgressionSystem::add_make_affinity_xp(int64_t make_id, int xp_delta) {
+  Fh2AffinityAwardResult res{};
+  if (make_id <= 0 || xp_delta <= 0) return res;
+  int& cur = make_affinity_xp_[make_id];
+  res.old_level = levels_.affinity_level_for_xp(cur);
+  cur += std::min(xp_delta, std::numeric_limits<int>::max() - cur);
+  res.new_level = levels_.affinity_level_for_xp(cur);
+  res.discount = levels_.affinity_discount_for_xp(cur);
+  for (int lv = res.old_level + 1; lv <= res.new_level; ++lv) {
+    const int64_t bonus = levels_.affinity_bonus_for_level(lv);
+    if (bonus > 0) {
+      res.bonus_credits += bonus;
+      add_credits(bonus, false);
+    }
   }
-  --pending_wheelspins_;
-  if (wheelspins_spun_ < std::numeric_limits<int>::max()) ++wheelspins_spun_;
-
-  out_prize.kind = slot.kind;
-  out_prize.credits = slot.credits;
-  out_prize.car_id = car ? car->id : 0;
-  out_prize.car_media = slot.car_media;
-  out_prize.label = car && !car->display_name.empty() ? car->display_name : slot.label;
-  out_prize.rarity = slot.rarity;
-
-  if (out_prize.kind == Fh2WheelspinPrize::Kind::kCredits) {
-    add_credits(out_prize.credits, false);
-  }
-  return true;
+  return res;
 }
 
-bool Fh2ProgressionSystem::refresh_wristband(int championships_completed) {
+int Fh2ProgressionSystem::make_affinity_level(int64_t make_id) const {
+  const auto it = make_affinity_xp_.find(make_id);
+  return it == make_affinity_xp_.end() ? 0 : levels_.affinity_level_for_xp(it->second);
+}
+
+double Fh2ProgressionSystem::make_affinity_discount(int64_t make_id) const {
+  const auto it = make_affinity_xp_.find(make_id);
+  return it == make_affinity_xp_.end() ? 0.0 : levels_.affinity_discount_for_xp(it->second);
+}
+
+bool Fh2ProgressionSystem::refresh_wristband(int championships_completed, int64_t* bonus_credits_out) {
+  if (bonus_credits_out) *bonus_credits_out = 0;
   int best_tier = wristband_tier_;
   for (const auto& w : wristbands_) {
     const bool meets_level = driver_level_ >= w.min_level;
@@ -277,7 +258,13 @@ bool Fh2ProgressionSystem::refresh_wristband(int championships_completed) {
     }
   }
   if (best_tier > wristband_tier_) {
+    int64_t paid = 0;
+    for (const auto& w : wristbands_) {
+      if (w.tier > wristband_tier_ && w.tier <= best_tier && w.bonus_credits > 0) paid += w.bonus_credits;
+    }
     wristband_tier_ = best_tier;
+    if (paid > 0) add_credits(paid, false);
+    if (bonus_credits_out) *bonus_credits_out = paid;
     return true;
   }
   return false;

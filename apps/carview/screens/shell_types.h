@@ -178,7 +178,7 @@ struct ShellContext {
 
   std::string fh2_wristband_name = "Yellow Wristband";
   int fh2_skill_points = 3;
-  int fh2_pending_wheelspins = 1;
+  int fh2_pending_wheelspins = 0;
   uint32_t fh2_perks_mask = (1u << 12);
   int fh2_bucket_lists_done = 0;
   int fh2_bucket_lists_total = 30;

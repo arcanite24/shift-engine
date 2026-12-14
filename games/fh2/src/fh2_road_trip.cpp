@@ -545,13 +545,13 @@ Fh2StagePayout Fh2OpenWorldSession::complete_championship_stage(int player_place
   const bool distance_award = stage && stage->distance_award;
   auto payout = championship_.complete_current_stage(player_place, ai_places, progression_.perks().credits_multiplier(),
                                                      progression_.perks().xp_multiplier(), vfs_, difficulty_percent);
+  if (payout.credits > 0) progression_.add_credits(payout.credits, false);
   if (payout.xp > 0) {
     if (distance_award)
       payout.xp += std::min(INT32_MAX - payout.xp, catalog_.economy.event_skill_xp(race_skill_points));
     const auto gained = progression_.add_xp(payout.xp, false);
-    if (distance_award) payout.credits += int64_t(gained.levels_gained) * catalog_.economy.credits_per_level;
+    if (distance_award) payout.credits += gained.level_up_credits;
   }
-  if (payout.credits > 0) progression_.add_credits(payout.credits, false);
   return payout;
 }
 

@@ -71,11 +71,12 @@ struct Fh2PerkDef {
 };
 
 struct Fh2WristbandDef {
-  int tier = 0;  // 0..6
+  int tier = 0;  // 0..10 (Yellow..Gold)
   std::string name;
-  int min_level = 1;
+  int min_level = 0;
   int min_xp = 0;
   int min_championships = 0;
+  int64_t bonus_credits = 0;
 };
 
 struct Fh2SponsorshipDealDef {
@@ -122,6 +123,7 @@ struct Fh2BonusBoardDef {
   int xp_value = 5000;  // 0 for Fast Travel boards; 5000 / 10000 / 20000 for XP boards
   std::array<double, 3> position{0.0, 0.0, 0.0};
   double yaw_rad = 0.0;
+  int credit_value = 0;  // Economy.xml Flyer_Credit_Tiers (1000 / 5000 / 10000)
 };
 
 struct Fh2BarnFindDef {

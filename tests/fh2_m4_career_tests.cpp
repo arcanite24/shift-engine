@@ -396,11 +396,86 @@ void test_m42_retail_showcases() {
   }
 }
 
+void test_m43_retail_economy_wristbands_affinity() {
+  TempDir dir("m43");
+  sqlite3* db = nullptr;
+  CHECK(sqlite3_open(":memory:", &db) == SQLITE_OK);
+  std::unique_ptr<sqlite3, decltype(&sqlite3_close)> guard(db, sqlite3_close);
+  const char* sql = R"(
+    CREATE TABLE PlayerLevelDef(Id INT, XP INT, MaxGiftCars INT);
+    INSERT INTO PlayerLevelDef VALUES(1,0,0),(2,10000,0),(3,20000,0),(4,30000,0),(5,40000,0),(10,90000,0);
+    CREATE TABLE Wristbands(Id INT, Level INT, Name TEXT, Credits INT);
+    INSERT INTO Wristbands VALUES
+      (0,0,'Yellow',0),(1,5,'Green',10000),(2,10,'Blue',25000),(3,20,'Pink',50000),(4,35,'Orange',75000),
+      (5,50,'Purple',100000),(6,75,'Red',125000),(7,100,'Turquoise',150000),(8,150,'Bronze',175000),
+      (9,250,'Silver',200000),(10,500,'Gold',250000);
+    CREATE TABLE AffinityLevelDef(Id INT, XP INT, Discount REAL, BonusCredits INT);
+    INSERT INTO AffinityLevelDef VALUES(0,0,0.0,0),(1,2500,0.25,1000),(2,9000,0.5,2000),(3,16000,0.75,4000),(4,24500,1.0,7000);
+  )";
+  CHECK(sqlite3_exec(db, sql, nullptr, nullptr, nullptr) == SQLITE_OK);
+  sqlite3_int64 db_size = 0;
+  std::unique_ptr<unsigned char, decltype(&sqlite3_free)> bytes(sqlite3_serialize(db, "main", &db_size, 0),
+                                                                sqlite3_free);
+  auto mem = std::make_shared<shift::vfs::MemoryMount>("m43_mem");
+  mem->add_file("media/db/gamedb.slt", std::vector<uint8_t>(bytes.get(), bytes.get() + db_size));
+  mem->add_text("media/gametunablesettings/Economy.xml", R"(<Economy>
+    <OfflineXPPerKm Value="900.0"/><minFinishLineXP Value="700.0"/><CreditsPerKm Value="1000.0"/>
+    <CreditsPerKmRaceEncounter Value="900.0"/><RaceEncounterXPPerKm Value="900.0"/>
+    <BucketListCRScalar Value="1.0"/><BucketListXPScalar Value="1.0"/>
+    <Flyer_Credit_Tiers TierA="1000" TierB="5000" TierC="10000"/>
+    <FlyerFastTravelDiscountPerFlyer Value="2"/><Road_Discovery_Credit Value="250"/>
+    <FastTravelCost Value="10000"/><CreditsBonusPerXPLevel Value="2500"/>
+    <DestinationRewardXPAmount Value="2000"/>
+  </Economy>)");
+  mem->add_text("media/gametunablesettings/FirstTimeCareerAnthem.xml",
+                R"(<FirstTimeSettings><InitialCredits Credits="0"/></FirstTimeSettings>)");
+
+  shift::vfs::VirtualFileSystem vfs;
+  vfs.mount(mem, shift::vfs::MountLayer::kBaseDisc);
+  fh2::Fh2OpenWorldSession session;
+  CHECK(session.init(vfs, dir.path));
+  const auto& eco = session.catalog().economy;
+
+  // Verify Economy.xml + FirstTimeCareerAnthem.xml + 11 Wristbands + AffinityLevelDef.
+  CHECK(eco.has_initial_credits && eco.initial_credits == 0);
+  CHECK(session.progression().credits() == 0);
+  CHECK(eco.destination_reward_xp == 2000 && eco.credits_per_level == 2500 && eco.road_discovery_credit == 250);
+  CHECK(eco.fast_travel_cost == 10000 && eco.flyer_fast_travel_discount_pct == 2);
+  CHECK(eco.flyer_credit_tiers == (std::array<int, 3>{1000, 5000, 10000}));
+  CHECK(session.catalog().wristbands.size() == 11u);
+  CHECK(session.catalog().levels.affinity_levels.size() == 5u);
+
+  // Level up from 1 -> 5 (+4 levels = 10,000 CR level-up bonus + Green Wristband 10,000 CR, 0 Wheelspins).
+  const auto xp_res = session.progression().add_xp(40000, false);
+  CHECK(xp_res.levels_gained == 4 && xp_res.new_level == 5);
+  CHECK(xp_res.wheelspins_earned == 0 && session.progression().pending_wheelspins() == 0);
+  CHECK(xp_res.level_up_credits == 10000 && xp_res.wristband_upgraded && xp_res.new_wristband_tier == 1 &&
+        xp_res.wristband_credits == 10000);
+  CHECK(session.progression().credits() == 20000);
+
+  // Manufacturer Affinity: 0 -> level 4 (24,500 XP) pays 1k+2k+4k+7k = 14,000 CR and reaches 100% upgrade discount.
+  const auto aff = session.progression().add_make_affinity_xp(12, 25000);
+  CHECK(aff.old_level == 0 && aff.new_level == 4 && aff.bonus_credits == 14000 && std::fabs(aff.discount - 1.0) < 1e-6);
+  CHECK(session.progression().make_affinity_level(12) == 4 &&
+        std::fabs(session.progression().make_affinity_discount(12) - 1.0) < 1e-6);
+  CHECK(session.progression().credits() == 34000);
+
+  // Flyer Credit Tiers + Fast Travel 2% per board discount.
+  int64_t board_cr = 0;
+  CHECK(session.collectibles().smash_board(0, nullptr, &board_cr) && board_cr == 1000);
+  CHECK(session.collectibles().smash_board(50, nullptr, &board_cr) && board_cr == 5000);
+  CHECK(session.collectibles().smash_board(85, nullptr, &board_cr) && board_cr == 10000);
+  CHECK(session.fast_travel_cost_cr() == 10000);
+  CHECK(session.collectibles().smash_board(100));
+  CHECK(session.fast_travel_cost_cr() == 9800);
+}
+
 }  // namespace
 
 int main() {
   test_m41_road_trips_divisions_heats_finale_postgame();
   test_m42_retail_showcases();
+  test_m43_retail_economy_wristbands_affinity();
   if (g_failed == 0) std::printf("PASS: fh2_m4_career_tests\n");
   return g_failed == 0 ? 0 : 1;
 }

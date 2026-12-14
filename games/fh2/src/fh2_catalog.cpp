@@ -1701,25 +1701,18 @@ void load_sqlite_tables(sqlite3* db, Fh2Catalog& cat, std::unordered_map<int, Fh
 
   if (const std::string tbl = find_table("Wristbands"); !tbl.empty()) {
     ColSelector sel(list_table_columns(db, "main", tbl));
-    const int c_id = sel.pick({"Id", "Tier", "WristbandId"});
-    const int c_name = sel.pick({"Name", "DisplayName", "Color", "WristbandName"});
-    const int c_lvl = sel.pick({"MinLevel", "Level", "RequiredLevel"});
-    const int c_xp = sel.pick({"MinXp", "XpRequired", "RequiredXp"});
-    const int c_ch = sel.pick({"MinChampionships", "RequiredChampionships"});
-    const std::string sql = sel.build_select(tbl);
+    const int c_id = sel.pick({"Id", "Tier", "WristbandId"}), c_name = sel.pick({"Name", "DisplayName", "Color"});
+    const int c_lvl = sel.pick({"MinLevel", "Level", "RequiredLevel"}), c_xp = sel.pick({"MinXp", "XpRequired"});
+    const int c_ch = sel.pick({"MinChampionships", "RequiredChampionships"}), c_cr = sel.pick({"Credits"});
     StmtGuard sg;
-    if (!sql.empty() && sqlite3_prepare_v2(db, sql.c_str(), -1, &sg.st, nullptr) == SQLITE_OK) {
-      int idx = 0;
-      while (sqlite3_step(sg.st) == SQLITE_ROW) {
-        Fh2WristbandDef w;
-        w.tier = static_cast<int>(col_i64(sg.st, c_id, idx));
-        w.name = col_text(sg.st, c_name);
+    if (const std::string sql = sel.build_select(tbl);
+        !sql.empty() && sqlite3_prepare_v2(db, sql.c_str(), -1, &sg.st, nullptr) == SQLITE_OK) {
+      for (int idx = 0; sqlite3_step(sg.st) == SQLITE_ROW; ++idx) {
+        Fh2WristbandDef w{static_cast<int>(col_i64(sg.st, c_id, idx)),       col_text(sg.st, c_name),
+                          static_cast<int>(col_i64(sg.st, c_lvl, idx * 10)), static_cast<int>(col_i64(sg.st, c_xp, 0)),
+                          static_cast<int>(col_i64(sg.st, c_ch, 0)),         col_i64(sg.st, c_cr, 0)};
         if (w.name.empty()) w.name = "Wristband Tier " + std::to_string(w.tier);
-        w.min_level = static_cast<int>(col_i64(sg.st, c_lvl, 1 + idx * 10));
-        w.min_xp = static_cast<int>(col_i64(sg.st, c_xp, idx * 50000));
-        w.min_championships = static_cast<int>(col_i64(sg.st, c_ch, idx));
         cat.wristbands.push_back(std::move(w));
-        ++idx;
       }
     }
   }
@@ -1781,6 +1774,16 @@ void load_sqlite_tables(sqlite3* db, Fh2Catalog& cat, std::unordered_map<int, Fh
   (void)find_table("CarChallenges");
 }
 
+void populate_fallback_wristbands(std::vector<Fh2WristbandDef>& wristbands) {
+  if (!wristbands.empty()) return;
+  wristbands = {{0, "Yellow Wristband", 0, 0, 0, 0},        {1, "Green Wristband", 5, 0, 0, 10000},
+                {2, "Blue Wristband", 10, 0, 0, 25000},     {3, "Pink Wristband", 20, 0, 0, 50000},
+                {4, "Orange Wristband", 35, 0, 0, 75000},   {5, "Purple Wristband", 50, 0, 0, 100000},
+                {6, "Red Wristband", 75, 0, 0, 125000},     {7, "Turquoise Wristband", 100, 0, 0, 150000},
+                {8, "Bronze Wristband", 150, 0, 0, 175000}, {9, "Silver Wristband", 250, 0, 0, 200000},
+                {10, "Gold Wristband", 500, 0, 0, 250000}};
+}
+
 }  // namespace
 
 bool parse_fh2_airborne_challenges_xml(std::string_view xml, std::vector<Fh2ShowcaseSpec>& out, std::string* error) {
@@ -1826,6 +1829,7 @@ bool Fh2Catalog::load_from_vfs(const shift::vfs::VirtualFileSystem& vfs, std::st
           deserialize_into(guard.db, "main", db_bytes, error)) {
         stats.used_db = true;
         levels.load_driver_levels(guard.db, 1);
+        levels.load_affinity_levels(guard.db);
         economy = race::OfflineEconomy::load(vfs);
         load_sqlite_tables(guard.db, *this, db_events);
         StmtGuard buckets;
@@ -2143,12 +2147,7 @@ void Fh2Catalog::populate_canonical_fallbacks() {
     if (p.unlocked_by_default) any_default = true;
   if (!any_default && perks.size() > 12) perks[12].unlocked_by_default = true;
 
-  if (wristbands.empty()) {
-    wristbands = {{0, "Yellow Wristband", 1, 0, 0},       {1, "Green Wristband", 5, 60000, 1},
-                  {2, "Blue Wristband", 12, 165000, 2},   {3, "Pink Wristband", 20, 285000, 3},
-                  {4, "Purple Wristband", 30, 435000, 4}, {5, "Orange Wristband", 45, 660000, 5},
-                  {6, "Gold Wristband", 60, 885000, 6}};
-  }
+  populate_fallback_wristbands(wristbands);
   if (sponsorship_deals.empty()) {
     sponsorship_deals = {{1, "Riviera Touring Co.", "championships", 1, 25000, 4000},
                          {2, "Alpine Skill Syndicate", "skills", 5, 20000, 3500},

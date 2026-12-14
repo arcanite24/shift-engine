@@ -789,27 +789,15 @@ void test_fh2_26_perks_skills_wheelspin_progression() {
   CHECK(song_bank.applied_multiplier == normal_bank.applied_multiplier * 2.0);
   CHECK(song_bank.skill_points_earned >= 4);
 
-  // Driver XP -> Level-up -> Wheelspins -> Deterministic Seeded Reel (credits & cars).
+  // Driver XP -> Level-up -> Wristband tier progression (FH2 Xbox 360 has no Wheelspins).
   const auto xp_res = prog.add_xp(150000, false);
   CHECK(xp_res.levels_gained >= 10);
-  CHECK(prog.pending_wheelspins() >= 10);
-  CHECK(prog.wristband_tier() >= 1);
-
-  fh2::Fh2ProgressionSystem prog_a, prog_b;
-  prog_a.init(cat, 0xCAFEBABE12345678ULL);
-  prog_b.init(cat, 0xCAFEBABE12345678ULL);
-  prog_a.set_pending_wheelspins(20);
-  prog_b.set_pending_wheelspins(20);
-  bool saw_credits = false, saw_car = false;
-  for (int i = 0; i < 20; ++i) {
-    fh2::Fh2WheelspinPrize pa{}, pb{};
-    CHECK(prog_a.spin_wheelspin(pa));
-    CHECK(prog_b.spin_wheelspin(pb));
-    CHECK(pa.kind == pb.kind && pa.credits == pb.credits && pa.car_media == pb.car_media && pa.label == pb.label);
-    if (pa.kind == fh2::Fh2WheelspinPrize::Kind::kCredits) saw_credits = true;
-    if (pa.kind == fh2::Fh2WheelspinPrize::Kind::kCar) saw_car = true;
-  }
-  CHECK(saw_credits && saw_car);
+  CHECK(xp_res.wheelspins_earned == 0);
+  CHECK(prog.pending_wheelspins() == 0);
+  CHECK(prog.wristband_tier() >= 2);
+  CHECK(xp_res.wristband_credits >= 35000);  // Green (10k) + Blue (25k)
+  fh2::Fh2WheelspinPrize unused_prize{};
+  CHECK(!prog.spin_wheelspin(unused_prize));
 
   // Sponsorship Deal completion & payout.
   const int64_t cr_before = prog.credits();
@@ -1625,7 +1613,7 @@ void test_fh2_35_e2e_career_playtest() {
     CHECK(session.progression().skill_points() == bank.skill_points_earned);
     CHECK(session.progression().skill_points() >= 5);
     CHECK(session.progression().driver_level() >= 2);
-    CHECK(session.progression().pending_wheelspins() >= 1);
+    CHECK(session.progression().pending_wheelspins() == 0);
 
     // Unlock adjacent perks (center 12 -> 7 Car Meet -> 8 Upgrade Discount).
     const int sp_before_perk = session.progression().skill_points();
@@ -1636,21 +1624,9 @@ void test_fh2_35_e2e_career_playtest() {
     CHECK(session.progression().perks().unlocked_count() >= 3);
     CHECK(session.progression().skill_points() < sp_before_perk);
 
-    // Claim a Horizon Wheelspin reward.
-    const int ws_before = session.progression().pending_wheelspins();
-    const int64_t cr_before_ws = session.progression().credits();
-    const size_t garage_before_ws = session.garage().cars.size();
+    // FH2 Xbox 360 has no Wheelspin mechanic.
     fh2::Fh2WheelspinPrize ws_prize{};
-    CHECK(session.progression().spin_wheelspin(ws_prize));
-    CHECK(session.progression().pending_wheelspins() == ws_before - 1);
-    CHECK(!ws_prize.label.empty());
-    if (ws_prize.kind == fh2::Fh2WheelspinPrize::Kind::kCredits) {
-      CHECK(ws_prize.credits > 0);
-      CHECK(session.progression().credits() == cr_before_ws + ws_prize.credits);
-    } else {
-      CHECK(!ws_prize.car_media.empty() && ws_prize.car_id == 0);
-      CHECK(session.garage().cars.size() == garage_before_ws);
-    }
+    CHECK(!session.progression().spin_wheelspin(ws_prize));
 
     // 3. Trigger Speed Trap (z=500) & Speed Zone (z=1000..1400) -> verify records saved.
     {

@@ -308,16 +308,19 @@ void Fh2OpenWorldSession::step(double dt, const Fh2VehicleInput& in, bool skill_
       road_trip_.update_convoy({in.position[0], in.position[1], in.position[2]},
                                navigation_.ready() ? &navigation_ : nullptr, in.speed_mps * kMpsToMph)) {
     const auto& hub = *road_trip_.active_hub();
-    if (hub.area_trigger_max_mph <= 0.0) (void)progression_.add_xp(1500, true);
+    const int dest_xp = catalog_.economy.destination_reward_xp > 0 ? catalog_.economy.destination_reward_xp : 1500;
+    if (hub.area_trigger_max_mph <= 0.0 || catalog_.economy.destination_reward_xp > 0)
+      (void)progression_.add_xp(dest_xp, true);
     active_hub_ = hub.key;
   }
   const auto col_res = collectibles_.step(dt, session_time_s_, prev_x, prev_z, in.position, in.speed_mps, dist_delta,
                                           in.off_road, in.heading_rad, /*has_heading=*/true);
   last_speed_events_ = col_res.speed_events;
   last_road_events_ = col_res.road_events;
-  if (col_res.xp_awarded > 0) {
-    (void)progression_.add_xp(col_res.xp_awarded, true);
-  }
+  if (col_res.xp_awarded > 0) (void)progression_.add_xp(col_res.xp_awarded, true);
+  if (col_res.credits_awarded > 0) progression_.add_credits(col_res.credits_awarded, false);
+  if (!col_res.road_events.empty() && catalog_.economy.road_discovery_credit > 0)
+    progression_.add_credits(int64_t(col_res.road_events.size()) * catalog_.economy.road_discovery_credit, false);
   if (!col_res.boards_smashed.empty()) {
     (void)progression_.record_sponsor_action("boards", static_cast<int>(col_res.boards_smashed.size()));
   }
@@ -379,8 +382,11 @@ void Fh2OpenWorldSession::step_challenges(double dt, const Fh2VehicleInput& in) 
     Fh2BucketListOutcome out{};
     const auto status = bucket_list_.step(sample, &out);
     if (status == Fh2BucketListStatus::kPassed) {
-      progression_.add_credits(out.credits_awarded, true);
-      (void)progression_.add_xp(out.xp_awarded, true);
+      const auto scaled_cr =
+          static_cast<int64_t>(std::llround(out.credits_awarded * catalog_.economy.bucket_list_cr_scalar));
+      const int scaled_xp = static_cast<int>(std::llround(out.xp_awarded * catalog_.economy.bucket_list_xp_scalar));
+      progression_.add_credits(scaled_cr, true);
+      (void)progression_.add_xp(scaled_xp, true);
       if (out.newly_completed) {
         (void)progression_.record_sponsor_action("bucket_lists", 1);
       }

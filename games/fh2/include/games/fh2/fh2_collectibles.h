@@ -47,6 +47,7 @@ struct Fh2BarnRuntime {
 struct Fh2CollectiblesStepResult {
   std::vector<int> boards_smashed;
   int xp_awarded = 0;
+  int64_t credits_awarded = 0;
   std::vector<int> barns_pending;
   std::vector<int> barns_rumoured;
   std::vector<int> barns_found;
@@ -69,7 +70,7 @@ class Fh2CollectiblesSystem {
                                  bool off_road = false, double heading_rad = 0.0, bool has_heading = false);
 
   // Bonus Boards API
-  bool smash_board(int board_id, int* xp_out = nullptr);
+  bool smash_board(int board_id, int* xp_out = nullptr, int64_t* credits_out = nullptr);
   bool is_board_smashed(int board_id) const;
   int total_boards() const { return static_cast<int>(boards_.size()); }
   int boards_smashed() const;
@@ -77,8 +78,8 @@ class Fh2CollectiblesSystem {
   int xp_boards_smashed() const;
   int fast_travel_boards_total() const;
   int fast_travel_boards_smashed() const;
-  // Linearly scales fast travel cost from `base_cost` (0% smashed) down to 0 CR at 100% (50/50) smashed.
-  int64_t fast_travel_cost(int64_t base_cost = kDefaultFastTravelBaseCost) const;
+  // Scales fast travel cost from `base_cost` (or Economy.xml FastTravelCost) down to 0 CR as boards are smashed.
+  int64_t fast_travel_cost(int64_t base_cost = -1) const;
   const std::vector<Fh2BonusBoardDef>& boards() const { return boards_; }
   const std::vector<uint8_t>& board_smashed_flags() const { return board_smashed_; }
   void set_board_smashed_flags(const std::vector<uint8_t>& flags);
@@ -114,6 +115,8 @@ class Fh2CollectiblesSystem {
   std::vector<Fh2BarnFindDef> barns_;
   std::vector<Fh2BarnRuntime> barn_runtime_;
   double total_distance_m_ = 0.0;
+  int64_t fast_travel_base_cost_ = kDefaultFastTravelBaseCost;
+  int fast_travel_discount_pct_per_board_ = 0;
 
   freeroam::SpeedActivitiesData speed_data_;
   std::unique_ptr<freeroam::SpeedActivityTracker> speed_tracker_;

@@ -84,6 +84,15 @@ struct Fh2XpAwardResult {
   int wheelspins_earned = 0;
   bool wristband_upgraded = false;
   int new_wristband_tier = 0;
+  int64_t level_up_credits = 0;
+  int64_t wristband_credits = 0;
+};
+
+struct Fh2AffinityAwardResult {
+  int old_level = 0;
+  int new_level = 0;
+  int64_t bonus_credits = 0;
+  double discount = 0.0;
 };
 
 struct Fh2SponsorCompletion {
@@ -104,14 +113,21 @@ class Fh2ProgressionSystem {
   Fh2SkillBankResult bank_skill_chain(int64_t base_points, double chain_multiplier, bool skill_song_active = false,
                                       bool defer_event_xp = false);
 
-  // Awards Driver XP, triggers Level-ups & Horizon Wheelspin grants, and updates Wristband tier.
+  // Awards Driver XP, pays CreditsBonusPerXPLevel on level-up, and updates Wristband tier & bonus credits.
   Fh2XpAwardResult add_xp(int raw_xp, bool apply_perk_mult = true);
 
-  // Deterministic seeded Horizon Wheelspin prize reel (credits or prize car).
+  // Retired: FH2 Xbox 360 has no Wheelspin mechanic; always returns false.
   bool spin_wheelspin(Fh2WheelspinPrize& out_prize, const shift::catalog::IRacingCatalog* cars = nullptr);
 
+  // Manufacturer Affinity (AffinityLevelDef: 51 levels, upgrade discount + level-up bonus credits).
+  Fh2AffinityAwardResult add_make_affinity_xp(int64_t make_id, int xp_delta);
+  int make_affinity_level(int64_t make_id) const;
+  double make_affinity_discount(int64_t make_id) const;
+  const std::map<int64_t, int>& make_affinity_xp() const { return make_affinity_xp_; }
+  void set_make_affinity_xp(std::map<int64_t, int> xp) { make_affinity_xp_ = std::move(xp); }
+
   // Updates Wristband tier from current level / XP / championships completed.
-  bool refresh_wristband(int championships_completed = 0);
+  bool refresh_wristband(int championships_completed = 0, int64_t* bonus_credits_out = nullptr);
 
   // Advances any active Sponsorship Deals matching `objective_type` and pays out newly completed deals.
   std::vector<Fh2SponsorCompletion> record_sponsor_action(std::string_view objective_type, int delta = 1);
@@ -147,8 +163,6 @@ class Fh2ProgressionSystem {
                      const std::map<int64_t, int>& sponsor_progress, const std::set<int64_t>& sponsor_claimed);
 
  private:
-  uint64_t next_wheelspin_u64();
-
   int64_t credits_ = 25000;
   int driver_xp_ = 0;
   int driver_level_ = 1;
@@ -161,6 +175,8 @@ class Fh2ProgressionSystem {
 
   Fh2PerksTree perks_;
   race::ProgressionTables levels_;
+  race::OfflineEconomy economy_;
+  std::map<int64_t, int> make_affinity_xp_;
   std::vector<Fh2WristbandDef> wristbands_;
   std::vector<Fh2SponsorshipDealDef> sponsors_;
   std::map<int64_t, int> sponsor_progress_;

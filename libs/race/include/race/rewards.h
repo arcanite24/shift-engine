@@ -5,6 +5,7 @@
 // game's profile.
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -42,6 +43,19 @@ struct OfflineEconomy {
   float xp_per_km = 0;
   float min_finish_xp = 0;
   int credits_per_level = 0;
+  int destination_reward_xp = 0;
+  int road_discovery_credit = 0;
+  std::array<int, 3> flyer_credit_tiers{0, 0, 0};
+  int flyer_fast_travel_discount_pct = 0;
+  int fast_travel_cost = 0;
+  float bucket_list_cr_scalar = 1.0f;
+  float bucket_list_xp_scalar = 1.0f;
+  float race_encounter_credits_per_km = 0.0f;
+  float race_encounter_xp_per_km = 0.0f;
+  std::array<float, 3> race_encounter_diff_cr_mult{0.75f, 1.0f, 1.5f};
+  std::array<float, 3> race_encounter_diff_xp_mult{0.75f, 1.0f, 1.5f};
+  bool has_initial_credits = false;
+  int64_t initial_credits = 0;
   std::vector<SkillThreshold> skill_thresholds{};
 
   static OfflineEconomy load(const shift::vfs::VirtualFileSystem& vfs);
@@ -97,6 +111,7 @@ struct ProgressionTables {
   // The in-memory table stores zero-based ranks. Some databases already
   // number the first displayed driver level as one.
   bool load_driver_levels(sqlite3* database, int first_level);
+  bool load_affinity_levels(sqlite3* database);
   std::vector<DriverLevelRow> driver_levels;                // ascending by level
   std::map<int, std::vector<int64_t>> driver_level_cars;    // DriverLevel -> RewardCarIds
   std::vector<AffinityLevelRow> affinity_levels;            // ascending by level
