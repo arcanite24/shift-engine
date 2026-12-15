@@ -653,9 +653,9 @@ bool Fh2SessionDirector::step_and_render_race_flow(GameSession& s, float dt_sec,
     const bool saving_active = (async_save_ && async_save_->is_busy());
     (void)ui4retail::draw_saving_loading_screen(mctx, &s.sys.ui4_host, saving_active, rf.phase_elapsed_s, fw, fh,
                                                 out_ui);
-    if (rf.grid_prepared && !s.sys.gpu_host.is_async_world_streaming() && rf.grid_load_tx.step(dt)) {
-      rf.phase = Fh2RaceFlowPhase::kGridIntro;
-      rf.phase_elapsed_s = 0.0;
+    const bool load_done = rf.grid_load_tx.step(dt);
+    if (rf.grid_prepared && !s.sys.gpu_host.is_async_world_streaming() && (load_done || !rf.grid_load_tx.active)) {
+      rf.phase = Fh2RaceFlowPhase::kGridIntro, rf.phase_elapsed_s = 0.0;
     }
   } else if (rf.phase == Fh2RaceFlowPhase::kPreRaceMenu) {
     (void)ui4retail::draw_prerace_grid_menu(mctx, rf.prerace_menu_cursor, rf.hub_title, rf.event_title, fw, fh, out_ui);

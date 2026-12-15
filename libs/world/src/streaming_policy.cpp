@@ -145,6 +145,19 @@ StreamingPolicy detect_streaming_policy() {
       tier = StreamingTier::kUltra;
   }
   StreamingPolicy p = streaming_policy_for_tier(tier, ram_mb);
+#ifdef __ANDROID__
+  // Android's Scudo allocator caps primary size classes (e.g. 64 KiB) at 256 MiB mapped;
+  // keep CPU streaming caches compact (~192 MiB total) so extended open-world drives never hit Scudo OOM.
+  if (tier == StreamingTier::kConstrained) {
+    p.rmb_cache_entries = 768u;
+    p.rmb_cache_bytes = 64ull << 20;
+    p.pvsz_cache_entries = 256u;
+    p.pgeo_cache_entries = 512u;
+    p.fiz_cache_entries = 384u;
+    p.batch_cache_bytes = 64ull << 20;
+    p.render_cache_bytes = 64ull << 20;
+  }
+#endif
   if (const char* e = std::getenv("SHIFT_EXTENT_WARM"); e && *e) {
     p.allow_extent_warming = (e[0] == '1');
   }

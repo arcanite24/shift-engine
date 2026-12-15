@@ -179,7 +179,11 @@ bool SceneHost::init(std::string& error) {
   }
   primary_->set_draw_car(false);
   primary_->set_driver_visible(false);
+#ifdef __ANDROID__
+  primary_->set_world_fade(85.0f, 25.0f, 215.0f, 280.0f);
+#else
   primary_->set_world_fade(150.0f, 35.0f, 360.0f, 440.0f);
+#endif
   primary_->set_extra_scene_hooks([this](VkCommandBuffer cmd) { cockpit_gauge_.record_before(cmd); },
                                   [this](VkCommandBuffer cmd) { cockpit_gauge_.record_draw(cmd); });
   return true;

@@ -73,8 +73,8 @@ ShadowSettings build_shadow_settings(const LiveSettings& ls, const modern::Graph
   if (level == "low") {
 #ifdef __ANDROID__
     sh.size = 1024u;
-    sh.radius = 22.0f * dist_mul;
-    sh.taps = 4u;
+    sh.radius = 28.0f * dist_mul;
+    sh.taps = 1u;
 #else
     sh.size = 1024u;
     sh.radius = 40.0f * dist_mul;
@@ -122,13 +122,24 @@ void apply_showroom_graphics(const modern::GraphicsSettings& prev_g, const moder
 
   t.showroom->set_model_lod_scale(next_g.max_lod ? 1.8f : model_lod_multiplier(next_g.model_lod));
   t.showroom->set_force_max_lod(next_g.max_lod);
+  const float dmul = next_g.max_lod ? 1.35f : draw_distance_multiplier(next_g.draw_distance);
+#ifdef __ANDROID__
+  t.showroom->set_world_fade(85.0f * dmul, 25.0f * dmul, 215.0f * dmul, 280.0f * dmul);
+#else
+  t.showroom->set_world_fade(150.0f * dmul, 35.0f * dmul, 360.0f * dmul, 440.0f * dmul);
+#endif
 }
 
 void apply_graphics_live(const LiveSettings& ls, const SessionSettingsTargets& t) {
   GraphicsPresetSpec pspec{};
-  const bool have_pspec = !ls.preset.empty() && resolve_graphics_preset(ls.preset, pspec);
+#ifdef __ANDROID__
+  const std::string eff_preset = ls.preset.empty() ? std::string("smooth-60") : ls.preset;
+#else
+  const std::string& eff_preset = ls.preset;
+#endif
+  const bool have_pspec = !eff_preset.empty() && resolve_graphics_preset(eff_preset, pspec);
   const bool low_preset =
-      have_pspec ? pspec.low_preset : (ls.preset == "low" || ls.preset == "low-power" || ls.preset == "smooth-60");
+      have_pspec ? pspec.low_preset : (eff_preset == "low" || eff_preset == "low-power" || eff_preset == "smooth-60");
 
   const modern::GraphicsSettings next_g = modern::clamp_graphics(ls.graphics);
   if (t.frame_pacer) {

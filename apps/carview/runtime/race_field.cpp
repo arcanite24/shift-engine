@@ -103,7 +103,8 @@ bool prepare_race_field(GameSession& s, int route, const drive::Vec3& start, con
     if (!ground) return false;
     s.sys.ground = ground;
     s.sys.gpu_host.invalidate_async_world_live_keys();
-    (void)s.sys.gpu_host.request_async_world_stream(s.backend.get(), start.x, start.z, 0.0, 0.0, 500.0);
+    (void)s.sys.gpu_host.request_async_world_stream(s.backend.get(), start.x, start.z, 0.0, 0.0,
+                                                    kDefaultOpenWorldStreamRadiusM);
     return true;
   }
   s.sys.renderer.wait_idle();

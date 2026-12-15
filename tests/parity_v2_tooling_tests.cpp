@@ -17,6 +17,7 @@
 #include "runtime/oracle_pad_source.h"
 #include "runtime/preset_config.h"
 #include "titles/shared/forzatech_car_filter.h"
+#include "ui/ui4_screen_stack.h"
 #include "ui4_tree_export.h"
 
 namespace {
@@ -392,6 +393,27 @@ void test_world_chunk_cache_non_arena_vertex_offsets() {
   EXPECT(delta_geom.draws[2].vertex_offset == int32_t(delta_geom.draws[2].vertex_begin));
 }
 
+void test_work_transition_event_loading_no_deadlock() {
+  carview::Ui4WorkTransition tx{};
+  tx.begin(1.0);
+  bool grid_prepared = false;
+  bool async_streaming = true;
+  bool transitioned = false;
+  for (int frame = 0; frame < 40 && !transitioned; ++frame) {
+    if (!grid_prepared && tx.ready_for_work()) {
+      grid_prepared = true;
+      tx.mark_work_done();
+    }
+    if (frame == 25) async_streaming = false;  // finishes after 1.0s min_display_s
+    const bool done = tx.step(0.05);
+    if (grid_prepared && !async_streaming && (done || !tx.active)) {
+      transitioned = true;
+    }
+  }
+  EXPECT(grid_prepared);
+  EXPECT(transitioned);
+}
+
 }  // namespace
 
 int main() {
@@ -402,6 +424,7 @@ int main() {
   test_wave_c_live_audio_contour_and_full_radio_decode();
   test_oracle_pad_bridge_and_live_telemetry();
   test_world_chunk_cache_non_arena_vertex_offsets();
+  test_work_transition_event_loading_no_deadlock();
   if (g_failures > 0) {
     std::cerr << g_failures << " test assertion(s) failed.\n";
     return 1;

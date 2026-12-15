@@ -827,10 +827,9 @@ bool DriveConfig::parse(int argc, char** argv, int& exit_code) {
   // Apply scalable Phase A + B SOTA defaults per graphics preset unless explicitly overridden via CLI/settings.
   // Both desktop and Android share resolve_graphics_preset() as the single source of truth.
 #ifdef __ANDROID__
-  // Default fresh Android installs (no explicit --preset, --msaa, or --shadows) to smooth-60
-  // (720p CAS, 2x MSAA, VRS, crisp 2-cascade shadows, bloom, high draw distance) rather than
-  // desktop retail (4x MSAA + high shadows).
-  if (!cli_preset_explicit && preset_name.empty() && !cli_msaa_explicit && !cli_shadows_explicit) {
+  // Default fresh Android installs (no explicit --preset, --msaa, or --shadows) to smooth-60.
+  if (!cli_preset_explicit && !cli_msaa_explicit && !cli_shadows_explicit &&
+      (preset_name.empty() || preset_name == "retail")) {
     preset_name = "smooth-60";
   }
 #endif

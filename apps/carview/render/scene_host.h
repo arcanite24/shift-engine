@@ -42,6 +42,12 @@ struct MlpCircuitData;
 
 namespace carview {
 
+#ifdef __ANDROID__
+inline constexpr double kDefaultOpenWorldStreamRadiusM = 350.0;
+#else
+inline constexpr double kDefaultOpenWorldStreamRadiusM = 500.0;
+#endif
+
 class SceneHost {
  public:
   explicit SceneHost(Renderer& renderer);

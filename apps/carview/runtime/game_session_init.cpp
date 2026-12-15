@@ -96,6 +96,39 @@ void init_drive_camera_and_rumble(GameSession& s) {
   }
 }
 
+void apply_initial_shadow_and_graphics(const DriveConfig& cfg, Renderer::Options& ropts) {
+  ropts.graphics = cfg.cli_graphics;
+#ifndef __ANDROID__
+  if (!cfg.cli_scale_explicit && ropts.graphics.render_height == 0u) ropts.graphics.scale = 0;
+  if (!cfg.cli_ssao_explicit && cfg.graphics_preset != "retail_360") ropts.graphics.ssao = modern::SsaoQuality::kHigh;
+  if (!cfg.cli_sscs_explicit && cfg.graphics_preset != "retail_360") {
+    ropts.graphics.contact_shadows = modern::ContactShadows::kHigh;
+  }
+  if (!cfg.cli_aa_explicit) ropts.graphics.aa = modern::AaMode::kFxaaWorld;
+#endif
+  const std::string sh_lo = lower_ascii(cfg.shadows_flag);
+  if (sh_lo == "low") {
+    ropts.shadow.size = 1024;
+    ropts.shadow.cascades = 2;
+    ropts.shadow.taps = 1;
+#ifdef __ANDROID__
+    ropts.shadow.radius = 28.0f;
+#else
+    ropts.shadow.radius = 40.0f;
+#endif
+  } else if (sh_lo == "medium") {
+    ropts.shadow.size = 1536;
+    ropts.shadow.cascades = 2;
+    ropts.shadow.taps = 2;
+    ropts.shadow.radius = 45.0f;
+  } else if (sh_lo != "off") {
+    ropts.shadow.size = 2048;
+    ropts.shadow.cascades = 3;
+    ropts.shadow.taps = 4;
+    ropts.shadow.radius = 40.0f;
+  }
+}
+
 }  // namespace
 
 GameSessionSystems::GameSessionSystems() = default;
@@ -263,19 +296,7 @@ bool GameSession::init_gpu_and_ui(int& out_exit_code) {
   ropts.post.enabled = cfg->post_on;
   ropts.post.bloom = (cfg->bloom_flag != 0);
   ropts.post.exposure = (cfg->exposure_given > 0.0) ? float(cfg->exposure_given) : 0.36f;
-  ropts.graphics = cfg->cli_graphics;
-  if (!cfg->cli_scale_explicit && ropts.graphics.render_height == 0u) ropts.graphics.scale = 0;
-  if (!cfg->cli_ssao_explicit && cfg->graphics_preset != "retail_360") ropts.graphics.ssao = modern::SsaoQuality::kHigh;
-  if (!cfg->cli_sscs_explicit && cfg->graphics_preset != "retail_360") {
-    ropts.graphics.contact_shadows = modern::ContactShadows::kHigh;
-  }
-  if (!cfg->cli_aa_explicit) ropts.graphics.aa = modern::AaMode::kFxaaWorld;
-  if (lower_ascii(cfg->shadows_flag) != "off") {
-    ropts.shadow.size = 2048;
-    ropts.shadow.cascades = 3;
-    ropts.shadow.taps = 4;
-    ropts.shadow.radius = 40.0f;
-  }
+  apply_initial_shadow_and_graphics(*cfg, ropts);
   shift::rhi::BackendKind parsed_backend = shift::rhi::BackendKind::Auto;
   if (shift::rhi::try_parse_backend_kind(cfg->graphics_backend, parsed_backend)) {
     ropts.requested_backend = parsed_backend;
@@ -318,6 +339,10 @@ bool GameSession::init_gpu_and_ui(int& out_exit_code) {
     std::fprintf(stderr, "carview(%s): SceneHost init failed: %s\n", game_id.c_str(), err.c_str());
     out_exit_code = 1;
     return false;
+  }
+  if (auto* sr = sys.gpu_host.showroom()) {
+    sr->set_low_memory_mode(cfg->low_preset);
+    sr->set_texture_cap(cfg->cli_graphics.texture_cap);
   }
   if (!caps.uses_third_party_procedural && sys.gpu_host.showroom()) {
     std::string cl_err;
@@ -445,7 +470,13 @@ bool GameSession::init_all(const DriveConfig& config, const shift::IGameModule& 
       return a == "--units" || a.rfind("--units=", 0) == 0;
     });
     const bool title_metric_units = live_metric_units;
-    hydrate_session_settings(settings_menu->page(), cfg->args, make_settings_targets());
+    std::vector<std::string> hydrate_tokens = cfg->args;
+#ifdef __ANDROID__
+    if (!cfg->cli_preset_explicit && !cfg->preset_name.empty()) {
+      hydrate_tokens.insert(hydrate_tokens.begin(), {"--preset", cfg->preset_name});
+    }
+#endif
+    hydrate_session_settings(settings_menu->page(), hydrate_tokens, make_settings_targets());
     if (!has_explicit_units) {
       live_metric_units = title_metric_units;
     }

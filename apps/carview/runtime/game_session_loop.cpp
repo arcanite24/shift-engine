@@ -250,9 +250,9 @@ void evaluate_interactive_camera(GameSession& s, uint32_t rw, uint32_t rh, float
 bool pump_interactive_open_world_stream(GameSession& s) {
   if (s.showroom_mode || !s.backend || s.backend->kind() != world::WorldKind::kOpenWorld) return false;
   if (!s.sys.vehicles.empty() && !s.title->is_driving_input_blocked(s)) {
-    const drive::Vec3 pos = s.sys.vehicles[0]->position();
-    const drive::Vec3 vel = s.sys.vehicles[0]->velocity();
-    (void)s.sys.gpu_host.request_async_world_stream(s.backend.get(), pos.x, pos.z, vel.x, vel.z, 500.0);
+    const drive::Vec3 pos = s.sys.vehicles[0]->position(), vel = s.sys.vehicles[0]->velocity();
+    (void)s.sys.gpu_host.request_async_world_stream(s.backend.get(), pos.x, pos.z, vel.x, vel.z,
+                                                    kDefaultOpenWorldStreamRadiusM);
   }
   const drive::Ground* new_ground = nullptr;
   bool swapped = false;

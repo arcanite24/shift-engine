@@ -963,6 +963,7 @@ if(SHIFT_BUILD_CARVIEW)
     ../apps/carview/titles/shared/forzatech_car_filter.cpp
     ../apps/carview/render/render_depth.cpp
     ../apps/carview/radio_stream_decoder.cpp
+    ../apps/carview/ui/ui4_screen_stack.cpp
     ../apps/carview/ui4_tree_export.cpp)
   target_include_directories(parity_v2_tooling_tests PRIVATE ../apps/carview)
   target_link_libraries(parity_v2_tooling_tests PRIVATE carview_render carview_hud shift_core shift_ui shift_world shift_catalog shift_game_fh2)
