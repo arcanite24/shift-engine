@@ -117,7 +117,12 @@ class Fh2SessionDirector final : public ITitleSessionDirector {
   void get_extra_contact_rival(drive::Vehicle*& out_veh, std::array<float, 3>& out_extents,
                                void*& out_dmg_mods) override;
   void on_tod_hour_changed(double hour) override;
-  bool apply_parking_brake() const override { return race_ui_flow_.phase == Fh2RaceFlowPhase::kEventEntryMenu; }
+  bool apply_parking_brake() const override {
+    const auto st = boot_flow_.controller().stage();
+    return race_ui_flow_.phase == Fh2RaceFlowPhase::kEventEntryMenu ||
+           st == shift::games::fh2::Fh2FlowStage::kFestivalArrive ||
+           st == shift::games::fh2::Fh2FlowStage::kStarterCarPicker;
+  }
   bool pause_sim_on_map_overlay() const override { return true; }
   bool is_driving_input_blocked(const GameSession& s) const override;
   bool override_player_drive_input(GameSession& s, const drive::Input& raw_in, drive::Input& out_in) override;

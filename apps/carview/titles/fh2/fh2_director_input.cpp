@@ -24,8 +24,8 @@ bool draw_fh2_championship_event_modal(const Fh2RetailMenuContext& ctx, int curs
                                        std::string_view event_title, std::string_view event_subtitle,
                                        std::string_view division_name, std::string_view car_label, int divs_done,
                                        int divs_total, float fw, float fh, ui::List& out_ui);
-bool draw_fh2_saving_loading_screen(const Fh2RetailMenuContext& ctx, const MultiGameUi4Host* ui4_host, double elapsed_s,
-                                    float fw, float fh, ui::List& out_ui);
+bool draw_fh2_saving_loading_screen(const Fh2RetailMenuContext& ctx, const MultiGameUi4Host* ui4_host,
+                                    bool saving_active, double elapsed_s, float fw, float fh, ui::List& out_ui);
 bool draw_fh2_grid_intro_banner(std::string_view hub_title, std::string_view event_title, double elapsed_s, float fw,
                                 float fh, ui::List& out_ui);
 bool draw_fh2_prerace_grid_menu(const Fh2RetailMenuContext& ctx, int cursor, std::string_view hub_title,
@@ -414,21 +414,25 @@ void Fh2SessionDirector::commit_starter_selection(GameSession& s, const shift::g
 }
 
 void Fh2SessionDirector::apply_boot_flow_actions(GameSession& s, const shift::games::fh2::Fh2FlowActions& flow_act) {
+  using Stage = shift::games::fh2::Fh2FlowStage;
   if (flow_act.request_arrived_save && fh2_session_) {
     fh2_session_->mark_arrived_at_festival();
-    if (!s.cfg->no_save) (void)fh2_session_->save(nullptr);
+    if (!s.cfg->no_save) queue_async_save(s);
   }
-  if (flow_act.stage_changed) flow_stage_driven_m_ = 0.0;
-  using Stage = shift::games::fh2::Fh2FlowStage;
-  if (flow_act.stage_changed && s.catalog &&
-      (flow_act.new_stage == Stage::kFestivalArrive || flow_act.new_stage == Stage::kStarterCarPicker)) {
-    std::vector<std::string> starters;
-    for (const auto& o : boot_flow_.controller().starter_options()) starters.push_back(o.media_name);
-    s.sys.gpu_host.prefetch_car_bakes_async(s.vfs, *s.catalog, starters, s.default_car);
-  }
-  if (flow_act.stage_changed && flow_act.new_stage == Stage::kStarterCarPicker) {
-    teleport_to_festival_point(s, shift::games::fh2::Fh2FlowController::kFestivalAutoshowStage, 0.35, true);
-    last_starter_preview_paint_idx_ = -1;
+  if (flow_act.stage_changed) {
+    flow_stage_driven_m_ = 0.0;
+    if (fh2_session_) fh2_session_->set_flow_stage(static_cast<uint8_t>(flow_act.new_stage));
+    if (flow_act.new_stage == Stage::kFestivalArrive && !s.cfg->hour_explicit)
+      apply_tod_hour(s, 29460.0 / 3600.0, /*reset_exposure=*/true);
+    if (s.catalog && (flow_act.new_stage == Stage::kFestivalArrive || flow_act.new_stage == Stage::kStarterCarPicker)) {
+      std::vector<std::string> starters;
+      for (const auto& o : boot_flow_.controller().starter_options()) starters.push_back(o.media_name);
+      s.sys.gpu_host.prefetch_car_bakes_async(s.vfs, *s.catalog, starters, s.default_car);
+    }
+    if (flow_act.new_stage == Stage::kStarterCarPicker) {
+      teleport_to_festival_point(s, shift::games::fh2::Fh2FlowController::kFestivalAutoshowStage, 0.35, true);
+      last_starter_preview_paint_idx_ = -1;
+    }
   }
   if (flow_act.request_starter_commit) {
     commit_starter_selection(s, flow_act);
@@ -476,13 +480,11 @@ void Fh2SessionDirector::apply_boot_flow_actions(GameSession& s, const shift::ga
         const auto& trip = fh2_session_->road_trip().state();
         if (trip.active && trip.road_trips_completed == 0 && !fh2_session_->has_seen_first_map_discovery())
           open_first_destination_map(s);
-        else if (trip.awaiting_choice())
-          populate_shell_career_events(s, /*open_destination_picker=*/true);
       }
     }
     if (flow_act.request_save_profile && !s.cfg->no_save && fh2_session_) {
       fh2_session_->set_flow_stage(static_cast<uint8_t>(flow_act.new_stage));
-      (void)fh2_session_->save(nullptr);
+      queue_async_save(s);
     }
   }
 }
@@ -665,7 +667,9 @@ bool Fh2SessionDirector::step_and_render_race_flow(GameSession& s, float dt_sec,
       }
       rf.grid_load_tx.mark_work_done();
     }
-    (void)fh2ui::draw_fh2_saving_loading_screen(mctx, &s.sys.ui4_host, rf.phase_elapsed_s, fw, fh, out_ui);
+    const bool saving_active = (async_save_ && async_save_->is_busy());
+    (void)fh2ui::draw_fh2_saving_loading_screen(mctx, &s.sys.ui4_host, saving_active, rf.phase_elapsed_s, fw, fh,
+                                                out_ui);
     if (rf.grid_load_tx.step(dt)) {
       rf.phase = Fh2RaceFlowPhase::kGridIntro;
       rf.phase_elapsed_s = 0.0;

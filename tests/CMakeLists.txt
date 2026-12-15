@@ -1179,6 +1179,7 @@ if(SHIFT_BUILD_CARVIEW)
 
   add_executable(ui4_m56_multigame_tests ui4_m56_multigame_tests.cpp
                  ../apps/carview/ui/ui4_atlas.cpp
+                 ../apps/carview/ui/ui4_map_hud_widgets.cpp
                  ../apps/carview/titles/shared/forzatech_ui_codecs.cpp)
   target_include_directories(ui4_m56_multigame_tests PRIVATE ../apps/carview)
   target_link_libraries(ui4_m56_multigame_tests PRIVATE carview_render carview_hud shift_ui shift_vfs shift_core)

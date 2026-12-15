@@ -150,55 +150,21 @@ bool draw_starter_paint_select_native(ui::List& out_ui, float w, float h,
   if (!sc.ok()) return false;
   const SceneDraw& sd = sc.scene();
   const SceneFrame f = SceneScreen::frame(w, h);
-  sc.bindings().fit_text = false;
   ui4_director_host().prepare_scene_overlay(out_ui, w, h, "fh2:114_C_BUY_BUYCAR_COLOR", "114_C_BUY_BUYCAR_COLOR",
                                             shift::ui::BackdropOverlayKind::kOptions, sel, 0.55f);
-  sc.hide(sc.node("PlayerBar"));
-  sc.hide(sc.node("ButtonBar"));
-  sc.hide(sc.node("PlayerCredits"));
-  if (const int bci = sc.node("BUY_CAR_INFO"); bci >= 0) {
-    ui4kit::show_subtree_raised(sc, bci, 1.0f);
-    sc.text(sd.find("TEXT_CAR_PRICE", bci), paints[size_t(sel)].name ? paints[size_t(sel)].name : "FACTORY OEM");
-    sc.hide(sd.find("tokens", bci));
-    sc.hide(sd.find("TEXT_OR", bci));
-  }
-  if (const int tc = sc.node("TAB_CONTROL"); tc >= 0) {
-    sc.show(tc, 1.0f);
-    sc.hide(ui4kit::find_child(sd, tc, "GROUP_LB"));
-    sc.hide(ui4kit::find_child(sd, tc, "GROUP_RB"));
-    const int items = ui4kit::find_child(sd, tc, "GROUP_ITEMS");
-    for (int i = 0; i < 5; ++i) {
-      const int tn = ui4kit::find_child(sd, items, "Tab_" + std::to_string(i + 1));
-      if (tn < 0) continue;
-      if (i == 0) {
-        sc.show(tn, 1.0f);
-        sc.text(ui4kit::find_child(sd, tn, "Text_Tab"), "FACTORY PAINT");
-      } else {
-        sc.hide(tn);
-      }
-    }
-  }
+  ui4kit::PaintColorSceneSpec spec{};
+  const std::string paint_lbl = paints[size_t(sel)].name ? std::string(paints[size_t(sel)].name) : "FACTORY OEM";
+  spec.title = "CHOOSE PAINT - " + shift::core::upper_ascii(paint_lbl);
+  spec.tabs = {"FACTORY PAINT"};
+  spec.active_tab = 0;
+  spec.show_bumpers = false;
+  spec.use_list_strip = true;
+  spec.selected_index = sel;
+  spec.hide_player_bar = true;
+  spec.swatches_rgba.reserve(paints.size());
+  for (const auto& p : paints) spec.swatches_rgba.push_back(rgb01_to_rgba(p.rgb, 255u));
   std::vector<int> chip_nodes;
-  for (int idx = 0; idx < 240; ++idx) {
-    const std::string cn = (idx == 0) ? "C_BUY_CAR_PAINT_CHIP" : ("C_BUY_CAR_PAINT_CHIP" + std::to_string(idx + 1));
-    const int chip = sc.node(cn);
-    if (chip < 0) continue;
-    if (size_t(idx) >= paints.size()) {
-      sc.hide(chip);
-      continue;
-    }
-    sc.show(chip, 1.0f);
-    if (const int pc = ui4kit::find_child(sd, chip, "PRIMARY_COLOR"); pc >= 0) {
-      sc.at(pc).tint = rgb01_to_rgba(paints[size_t(idx)].rgb, 255u);
-    }
-    if (const int fc = ui4kit::find_child(sd, chip, "FOCUS"); fc >= 0) {
-      if (idx == sel)
-        sc.show(fc, 1.0f);
-      else
-        sc.hide(fc);
-    }
-    chip_nodes.push_back(chip);
-  }
+  (void)ui4kit::bind_paint_color_scene(sc, spec, &chip_nodes);
   const int drawn = sc.draw(out_ui, f);
   for (size_t i = 0; i < chip_nodes.size(); ++i) {
     (void)ui4kit::emit_scene_hit(out_ui, sd, f, chip_nodes[i], ui::kHitRow, int(i));

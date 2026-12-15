@@ -443,6 +443,20 @@ void test_sell_car_and_paint_finish_roundtrip() {
   CHECK(rc != nullptr && rc->slots.at("ShellPaintFinish") == 2 && rc->slots.at("ShellPaintR") == 120);
 }
 
+void test_default_pi_class_bands_for_game() {
+  const auto& fh2_bands = shift::catalog::default_pi_class_bands_for_game("fh2");
+  const auto& fm4_bands = shift::catalog::default_pi_class_bands_for_game("fm4");
+  const auto& fm3_bands = shift::catalog::default_pi_class_bands_for_game("fm3");
+  const auto& fh1_bands = shift::catalog::default_pi_class_bands_for_game("fh1");
+  CHECK(fh2_bands.size() == 7u && fm4_bands.size() == 11u && fm3_bands.size() == 11u && fh1_bands.size() == 11u);
+  CHECK(shift::catalog::class_letter_for_shown_pi(650, fh2_bands) == "B");
+  CHECK(shift::catalog::class_letter_for_shown_pi(650, fm4_bands) == "S");
+  CHECK(shift::catalog::class_id_for_shown_pi(650, fh2_bands) == 2);
+  CHECK(shift::catalog::class_id_for_shown_pi(650, fm4_bands) == 6);
+  const double raw_fm4 = shift::catalog::shown_pi_to_raw_pi(650, fm4_bands);
+  CHECK(shift::catalog::raw_pi_to_shown_pi(raw_fm4, fm4_bands) == 650);
+}
+
 }  // namespace
 
 int main() {
@@ -455,6 +469,7 @@ int main() {
   test_garage_tune_token_validation();
   test_parts_db_open_sqlite_bytes_and_load_class_bands();
   test_sell_car_and_paint_finish_roundtrip();
+  test_default_pi_class_bands_for_game();
   if (g_failures == 0) {
     std::printf("fh2_slice5_garage_tests: ALL PASSED\n");
     return 0;

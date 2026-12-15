@@ -1219,20 +1219,11 @@ void test_fh2_24_showcases_and_festival_banners() {
   CHECK(air_start.pos[1] > 20.0f);  // jets altitude
   fallback_dir.step(200.0, {0.0f, 0.0f, 0.0f});
   CHECK(fallback_dir.finished() && !fallback_dir.player_won());
-
-  // 5. Animated festival banner props generator: count, symmetry, and time-varying wind sway.
-  const auto banners_t0 = fh2::build_festival_banners({-344.9f, 6.5f, -5813.2f}, 0.5f, 0.0f, 8u);
-  const auto banners_t1 = fh2::build_festival_banners({-344.9f, 6.5f, -5813.2f}, 0.5f, 0.75f, 8u);
-  CHECK(banners_t0.size() == 8u && banners_t1.size() == 8u);
-  bool sway_changed = false;
-  for (size_t i = 0; i < banners_t0.size(); ++i) {
-    CHECK(banners_t0[i].height_m > 3.5f && banners_t0[i].height_m < 6.0f);
-    CHECK(banners_t0[i].style < 4u);
-    if (std::fabs(banners_t0[i].sway_rad - banners_t1[i].sway_rad) > 0.01f) {
-      sway_changed = true;
-    }
-  }
-  CHECK(sway_changed);
+  fallback_dir.reset();
+  CHECK(fallback_dir.start_showcase_by_name("crop"));
+  CHECK(fallback_dir.active_event() && fallback_dir.active_event()->event_id == 561);
+  fallback_dir.reset();
+  CHECK(!fallback_dir.start_showcase_by_name("balloon"));
 }
 
 void test_fh2_15_post_processing_zones() {

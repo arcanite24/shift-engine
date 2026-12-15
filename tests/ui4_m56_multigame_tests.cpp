@@ -13,6 +13,7 @@
 #include "ui/ui4_director_host.h"
 #include "ui/ui4_draw_compiler.h"
 #include "ui/ui4_gpu_bridge.h"
+#include "ui/ui4_map_hud_widgets.h"
 
 namespace {
 
@@ -141,12 +142,25 @@ void test_frame_safe_atlas_deferred_retirement() {
   }
 }
 
+void test_bucket_list_token_substitution() {
+  const std::string spd_imp = carview::ui4hud::format_bucket_list_target(0u, 140.0, 120.0, false);
+  CHECK(spd_imp == "140 MPH");
+  const std::string spd_met = carview::ui4hud::format_bucket_list_target(0u, 100.0, 120.0, true);
+  CHECK(spd_met == "161 KM/H");
+  const std::string dual =
+      carview::ui4hud::substitute_activity_car_token("GET CAUGHT DOING {0} IN THE {1}", "LOTUS EXIGE S", spd_imp);
+  CHECK(dual == "GET CAUGHT DOING 140 MPH IN THE LOTUS EXIGE S");
+  const std::string single = carview::ui4hud::substitute_activity_car_token("WIN IN THE {0}", "TOYOTA SUPRA RZ");
+  CHECK(single == "WIN IN THE TOYOTA SUPRA RZ");
+}
+
 }  // namespace
 
 int main() {
   test_multigame_director_host_convergence();
   test_digital_gauge_gpu_rtt_draw_list_compilation();
   test_frame_safe_atlas_deferred_retirement();
+  test_bucket_list_token_substitution();
   if (g_failures != 0) {
     std::fprintf(stderr, "ui4_m56_multigame_tests: %d failure(s)\n", g_failures);
     return 1;

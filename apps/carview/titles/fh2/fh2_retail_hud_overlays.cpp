@@ -323,7 +323,8 @@ bool draw_fh2_retail_hud(ui::List& out_ui, const Fh2RetailHudInput& in, uint32_t
       const float wx = tag.position[0], wy = tag.position[1] + 2.15f, wz = tag.position[2];
       const float dist =
           std::sqrt((wx - eye[0]) * (wx - eye[0]) + (wy - eye[1]) * (wy - eye[1]) + (wz - eye[2]) * (wz - eye[2]));
-      if (dist < 10.0f || dist > 140.0f) continue;
+      const float min_d = in.in_race ? 4.0f : 10.0f;
+      if (dist < min_d || dist > 140.0f) continue;
       const float cx = vp[0] * wx + vp[4] * wy + vp[8] * wz + vp[12];
       const float cy = vp[1] * wx + vp[5] * wy + vp[9] * wz + vp[13];
       const float cz = vp[2] * wx + vp[6] * wy + vp[10] * wz + vp[14];
@@ -339,6 +340,7 @@ bool draw_fh2_retail_hud(ui::List& out_ui, const Fh2RetailHudInput& in, uint32_t
       nt.distance_m = dist;
       nt.car_class = tag.car_class;
       nt.pi = tag.pi;
+      nt.race_rank = (in.in_race && tag.car_class == "RACE") ? std::max(1, tag.pi) : 0;
       tags.push_back(std::move(nt));
     }
     if (!tags.empty()) {

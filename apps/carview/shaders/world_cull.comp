@@ -102,7 +102,7 @@ void main() {
       }
     }
   }
-  if (p.hiz_info.x != 0u && (flags & kFlagSky) == 0u && d.params.z < 0.5) {
+  if (p.hiz_info.x != 0u && (flags & kFlagSky) == 0u && d.params.z < 0.5 && (batch & 1u) == 0u) {
     if (hiz_occluded(d.box_min.xyz, d.box_max.xyz)) {
       atomicAdd(counts[12u + batch], 1u);
       return;

@@ -125,18 +125,40 @@ bool read_archive_texture_candidate(const shift::vfs::StreamingZipArchive& arc, 
 
 }  // namespace
 
+bool Ui4GpuBridge::find_cached_slot(Renderer* renderer, const std::string& key, Ui4AtlasSlot& out_slot) {
+  auto it = slots_.find(key);
+  if (it == slots_.end()) return false;
+  if (!it->second.valid) {
+    out_slot = {};
+    return true;  // Preserve cached negative miss without retrying disk I/O.
+  }
+  if (renderer != nullptr) {
+    std::array<float, 4> uv{};
+    if (!ui::atlas_find("ui4bridge::" + key, uv)) {
+      slots_.erase(it);  // Evicted from shared transient LRU band; re-upload on demand.
+      return false;
+    }
+    it->second.uv = uv;
+  }
+  it->second.last_used_frame = atlas_frame_;
+  out_slot = it->second;
+  return true;
+}
+
 Ui4AtlasSlot Ui4GpuBridge::upload_rgba(Renderer* renderer, std::string_view key, uint32_t w, uint32_t h,
                                        std::span<const uint8_t> rgba, bool force_update, uint32_t max_dim) {
   if (w == 0 || h == 0 || rgba.size() < size_t(w) * size_t(h) * 4u) return {};
   const std::string k = lower_ascii(key);
-  auto existing = slots_.find(k);
-  if (existing != slots_.end() && existing->second.valid && !force_update) {
-    existing->second.last_used_frame = atlas_frame_;
-    return existing->second;
+  if (!force_update) {
+    Ui4AtlasSlot cached{};
+    if (find_cached_slot(renderer, k, cached) && cached.valid) return cached;
   }
 
-  constexpr uint32_t kMaxPackDim = kRegionSize - 4u;
-  const uint32_t limit = (max_dim > 0u) ? std::min(max_dim, kMaxPackDim) : kMaxPackDim;
+  const uint32_t atlas_dim =
+      (renderer != nullptr) ? std::max<uint32_t>(512u, ui::atlas_stats().atlas_size) : uint32_t(Renderer::kUiAtlas);
+  const uint32_t max_pack_dim =
+      (renderer != nullptr) ? std::min<uint32_t>(kRegionSize - 4u, atlas_dim / 2u - 4u) : (kRegionSize - 4u);
+  const uint32_t limit = (max_dim > 0u) ? std::min(max_dim, max_pack_dim) : max_pack_dim;
   uint32_t dst_w = w, dst_h = h;
   std::vector<uint8_t> downsampled;
   std::span<const uint8_t> upload_pixels = rgba;
@@ -148,10 +170,34 @@ Ui4AtlasSlot Ui4GpuBridge::upload_rgba(Renderer* renderer, std::string_view key,
     upload_pixels = downsampled;
   }
 
+  // Live GPU path: coordinate every upload through carview::ui's single transient LRU allocator
+  // so thumbnails/sprites never collide with world-map tiles in Renderer::ui_atlas_.
+  if (renderer != nullptr) {
+    const std::string akey = "ui4bridge::" + k;
+    std::array<float, 4> uv{};
+    bool ok = false;
+    if (force_update && ui::atlas_find(akey, uv)) {
+      ok = ui::atlas_update(akey, dst_w, dst_h, upload_pixels, uv);
+    } else {
+      ok = ui::atlas_image(akey, dst_w, dst_h, upload_pixels, uv, /*transient=*/true);
+    }
+    if (!ok) return {};
+    Ui4AtlasSlot slot{};
+    slot.x = uint32_t(std::lround(uv[0] * float(atlas_dim)));
+    slot.y = uint32_t(std::lround(uv[1] * float(atlas_dim)));
+    slot.w = dst_w;
+    slot.h = dst_h;
+    slot.uv = uv;
+    slot.last_used_frame = atlas_frame_;
+    slot.valid = true;
+    slots_[k] = slot;
+    return slot;
+  }
+
+  auto existing = slots_.find(k);
   if (existing != slots_.end() && existing->second.valid && existing->second.w == dst_w &&
       existing->second.h == dst_h) {
     existing->second.last_used_frame = atlas_frame_;
-    if (renderer) renderer->ui_atlas_put(existing->second.x, existing->second.y, dst_w, dst_h, upload_pixels);
     return existing->second;
   }
 
@@ -161,21 +207,9 @@ Ui4AtlasSlot Ui4GpuBridge::upload_rgba(Renderer* renderer, std::string_view key,
     shelf_h_ = 0;
   }
   if (cursor_y_ + dst_h + 2u > kRegionY0 + kRegionSize) {
-    // 4-frame-safe deferred retirement: evict retired slots first before last-resort wrap.
-    size_t evicted = 0;
+    // Wrapping to region origin invalidates all previously packed coordinates in this region.
     for (auto sit = slots_.begin(); sit != slots_.end();) {
-      const bool retired = sit->second.valid && (atlas_frame_ >= sit->second.last_used_frame + kRetireDelayFrames);
-      if (retired) {
-        sit = slots_.erase(sit);
-        ++evicted;
-      } else {
-        ++sit;
-      }
-    }
-    if (evicted == 0u) {
-      for (auto sit = slots_.begin(); sit != slots_.end();) {
-        sit = sit->second.valid ? slots_.erase(sit) : std::next(sit);
-      }
+      sit = sit->second.valid ? slots_.erase(sit) : std::next(sit);
     }
     cursor_x_ = kRegionX0;
     cursor_y_ = kRegionY0;
@@ -195,7 +229,6 @@ Ui4AtlasSlot Ui4GpuBridge::upload_rgba(Renderer* renderer, std::string_view key,
   slot.valid = true;
   cursor_x_ += dst_w + 2u;
   shelf_h_ = std::max(shelf_h_, dst_h);
-  if (renderer) renderer->ui_atlas_put(slot.x, slot.y, dst_w, dst_h, upload_pixels);
   slots_[k] = slot;
   return slot;
 }
@@ -245,8 +278,9 @@ Ui4AtlasSlot Ui4GpuBridge::resolve_texture(Renderer* renderer, const shift::vfs:
                                            uint32_t max_dim) {
   if (tex_path.empty()) return {};
   const std::string key = lower_ascii(archive_vpath) + "::" + lower_ascii(tex_path);
-  if (auto it = slots_.find(key); it != slots_.end()) return it->second;
-  if (auto it = slots_.find(lower_ascii(tex_path)); it != slots_.end() && it->second.valid) return it->second;
+  Ui4AtlasSlot cached{};
+  if (find_cached_slot(renderer, key, cached)) return cached;
+  if (find_cached_slot(renderer, lower_ascii(tex_path), cached) && cached.valid) return cached;
 
   const std::string rel_orig = clean_texture_relpath(tex_path);
   const std::string rel_xds = replace_ext_xds(rel_orig);
@@ -288,7 +322,8 @@ Ui4AtlasSlot Ui4GpuBridge::resolve_texture(Renderer* renderer, const shift::vfs:
 Ui4AtlasSlot Ui4GpuBridge::resolve_car_thumbnail(Renderer* renderer, const shift::vfs::VirtualFileSystem& vfs,
                                                  int32_t car_ordinal, std::string_view media_name, uint32_t max_dim) {
   const std::string key = "__car_thumb::" + std::to_string(car_ordinal) + "::" + lower_ascii(media_name);
-  if (auto it = slots_.find(key); it != slots_.end()) return it->second;
+  Ui4AtlasSlot cached{};
+  if (find_cached_slot(renderer, key, cached)) return cached;
 
   std::vector<std::string> candidates;
   if (car_ordinal > 0) {
@@ -357,7 +392,8 @@ Ui4AtlasSlot Ui4GpuBridge::resolve_manufacturer_logo(Renderer* renderer, const s
                                                      std::string_view make_name, uint32_t max_dim) {
   if (make_name.empty()) return {};
   const std::string key = "__make_logo::" + lower_ascii(make_name);
-  if (auto it = slots_.find(key); it != slots_.end()) return it->second;
+  Ui4AtlasSlot cached{};
+  if (find_cached_slot(renderer, key, cached)) return cached;
 
   const auto variants = build_manufacturer_variants(make_name);
   if (variants.empty()) {
@@ -430,7 +466,8 @@ Ui4AtlasSlot Ui4GpuBridge::resolve_horizon_sprite(Renderer* renderer, const shif
                                                   std::string_view rel_path, uint32_t max_dim) {
   if (rel_path.empty()) return {};
   const std::string key = "__horizon_sprite::" + lower_ascii(rel_path);
-  if (auto it = slots_.find(key); it != slots_.end()) return it->second;
+  Ui4AtlasSlot cached{};
+  if (find_cached_slot(renderer, key, cached)) return cached;
 
   const std::string rel_orig = clean_texture_relpath(rel_path);
   const std::string rel_xds = replace_ext_xds(rel_orig);

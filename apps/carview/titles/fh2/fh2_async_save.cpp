@@ -13,6 +13,7 @@ void Fh2AsyncSaveQueue::enqueue(const std::filesystem::path& state_root, shift::
   {
     std::lock_guard<std::mutex> lock(mu_);
     pending_ = PendingSave{state_root, std::move(state)};
+    in_flight_.store(true, std::memory_order_release);
     if (!worker_.joinable()) {
       stop_ = false;
       worker_ = std::thread(&Fh2AsyncSaveQueue::worker_loop, this);
@@ -27,6 +28,7 @@ void Fh2AsyncSaveQueue::flush_and_stop() {
     std::lock_guard<std::mutex> lock(mu_);
     if (!worker_.joinable()) {
       pending_.reset();
+      in_flight_.store(false, std::memory_order_release);
       return;
     }
     stop_ = true;
@@ -34,6 +36,7 @@ void Fh2AsyncSaveQueue::flush_and_stop() {
   }
   cv_.notify_one();
   if (to_join.joinable()) to_join.join();
+  in_flight_.store(false, std::memory_order_release);
 }
 
 void Fh2AsyncSaveQueue::worker_loop() {
@@ -46,11 +49,14 @@ void Fh2AsyncSaveQueue::worker_loop() {
         job = std::move(pending_);
         pending_.reset();
       } else if (stop_) {
+        in_flight_.store(false, std::memory_order_release);
         break;
       }
     }
     if (job.has_value()) {
       (void)shift::games::fh2::save_fh2_state(job->state_root, job->state, nullptr);
+      std::lock_guard<std::mutex> lock(mu_);
+      if (!pending_.has_value()) in_flight_.store(false, std::memory_order_release);
     }
   }
 }

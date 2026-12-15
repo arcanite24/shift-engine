@@ -29,6 +29,16 @@ FmvPlayer::SubtitleResolver& subtitle_resolver_fn() {
   return fn;
 }
 
+FmvPlayer::MovieSubtitleProvider& movie_subtitle_provider_fn() {
+  static FmvPlayer::MovieSubtitleProvider fn;
+  return fn;
+}
+
+FmvPlayer::BannerSubtitleProvider& banner_subtitle_provider_fn() {
+  static FmvPlayer::BannerSubtitleProvider fn;
+  return fn;
+}
+
 bool parse_ffprobe_output(const std::string& text, FmvProbeInfo& out) {
   std::istringstream ss(text);
   std::string line;
@@ -84,6 +94,26 @@ void set_subtitle_resolver_impl(FmvPlayer::SubtitleResolver fn) {
   subtitle_resolver_fn() = std::move(fn);
 }
 
+FmvPlayer::MovieSubtitleProvider get_movie_subtitle_provider() {
+  std::lock_guard<std::mutex> lk(subtitle_resolver_mutex());
+  return movie_subtitle_provider_fn();
+}
+
+void set_movie_subtitle_provider_impl(FmvPlayer::MovieSubtitleProvider fn) {
+  std::lock_guard<std::mutex> lk(subtitle_resolver_mutex());
+  movie_subtitle_provider_fn() = std::move(fn);
+}
+
+FmvPlayer::BannerSubtitleProvider get_banner_subtitle_provider() {
+  std::lock_guard<std::mutex> lk(subtitle_resolver_mutex());
+  return banner_subtitle_provider_fn();
+}
+
+void set_banner_subtitle_provider_impl(FmvPlayer::BannerSubtitleProvider fn) {
+  std::lock_guard<std::mutex> lk(subtitle_resolver_mutex());
+  banner_subtitle_provider_fn() = std::move(fn);
+}
+
 }  // namespace fmv_detail
 
 FmvPlayer::~FmvPlayer() {
@@ -92,6 +122,14 @@ FmvPlayer::~FmvPlayer() {
 
 void FmvPlayer::set_subtitle_resolver(SubtitleResolver fn) {
   fmv_detail::set_subtitle_resolver_impl(std::move(fn));
+}
+
+void FmvPlayer::set_movie_subtitle_provider(MovieSubtitleProvider fn) {
+  fmv_detail::set_movie_subtitle_provider_impl(std::move(fn));
+}
+
+void FmvPlayer::set_banner_subtitle_provider(BannerSubtitleProvider fn) {
+  fmv_detail::set_banner_subtitle_provider_impl(std::move(fn));
 }
 
 bool FmvPlayer::has_native_wmv_decoder() {
@@ -491,7 +529,8 @@ std::string FmvPlayer::current_subtitle_text() const {
   int idx = current_subtitle_index();
   if (idx < 0 && synthetic_) idx = int(clock_s_ / 3.0);
   if (idx < 0) return {};
-  return fmv_detail::resolve_fh1_subtitle_text(movie_id_, title_, idx);
+  if (const auto fn = fmv_detail::get_movie_subtitle_provider()) return fn(movie_id_, title_, idx);
+  return {};
 }
 
 void FmvPlayer::render_synthetic_frame(double t, std::vector<uint8_t>& rgba) const {
@@ -635,7 +674,9 @@ void FmvPlayer::draw(ui::List& l, float screen_w, float screen_h, std::string_vi
 
   const float s = screen_h / 720.0f;
   if (synthetic_ && !title_.empty()) {
-    ui4::title_banner(l, s, 68.0f * s, 62.0f * s, title_, fmv_detail::resolve_fh1_banner_subtitle(), true, 640.0f);
+    const auto banner_fn = fmv_detail::get_banner_subtitle_provider();
+    const std::string banner_sub = banner_fn ? banner_fn() : std::string("CUTSCENE");
+    ui4::title_banner(l, s, 68.0f * s, 62.0f * s, title_, banner_sub, true, 640.0f);
   }
 
   const std::string resolved_sub = subtitle_text.empty()

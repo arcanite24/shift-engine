@@ -195,7 +195,7 @@ world::ParticleEffectDef make_backfire_def() {
 
 world::ParticleEffectDef make_offroad_dust_def() {
   world::ParticleEffectDef d{};
-  d.name = "fh2_offroad_dust";
+  d.name = "offroad_dust";
   d.budget = 220;
   d.off_axis_var_deg = 26.0f;
   d.off_plane_var_deg = 28.0f;

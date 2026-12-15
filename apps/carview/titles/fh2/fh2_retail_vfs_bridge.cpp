@@ -115,16 +115,6 @@ std::string loc_upper(const shift::catalog::StringTableResolver* loc, std::strin
   return upper_utf8(loc_table(loc, table, id, fallback, max_len));
 }
 
-std::string loc_lang_fallback(std::string_view lang, std::string_view en, std::string_view es, std::string_view fr,
-                              std::string_view de, std::string_view it) {
-  const std::string l = lower_ascii(lang);
-  if (l.rfind("es", 0) == 0 && !es.empty()) return std::string(es);
-  if (l.rfind("fr", 0) == 0 && !fr.empty()) return std::string(fr);
-  if (l.rfind("de", 0) == 0 && !de.empty()) return std::string(de);
-  if (l.rfind("it", 0) == 0 && !it.empty()) return std::string(it);
-  return std::string(en);
-}
-
 // Computes tight canvas-space bounding box of a scene node or its visible model descendants
 // using RE-05 scene_node_cropped_rect().
 bool node_subtree_bounds(const SceneDraw& sd, int node, std::array<float, 4>& out_rect) {

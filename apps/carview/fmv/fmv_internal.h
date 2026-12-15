@@ -15,6 +15,10 @@ namespace carview::fmv_detail {
 
 FmvPlayer::SubtitleResolver get_subtitle_resolver();
 void set_subtitle_resolver_impl(FmvPlayer::SubtitleResolver fn);
+FmvPlayer::MovieSubtitleProvider get_movie_subtitle_provider();
+void set_movie_subtitle_provider_impl(FmvPlayer::MovieSubtitleProvider fn);
+FmvPlayer::BannerSubtitleProvider get_banner_subtitle_provider();
+void set_banner_subtitle_provider_impl(FmvPlayer::BannerSubtitleProvider fn);
 
 bool is_wmv_path(const std::filesystem::path& p);
 bool is_wmv_asf_bytes(std::span<const uint8_t> bytes);
@@ -30,11 +34,6 @@ struct PipeProcess {
 
 PipeProcess open_pipe_read(const std::string& cmd);
 void close_pipe(PipeProcess& p, bool abort_early = false);
-
-// Title-specific catalog & subtitle lookup hooks (implemented in titles/fh1/fh1_fmv_catalog.cpp).
-const char* fh1_movie_label(FmvMovieId id);
-std::string resolve_fh1_subtitle_text(FmvMovieId movie_id, std::string_view title, int idx);
-std::string resolve_fh1_banner_subtitle();
 
 #ifdef _WIN32
 bool mf_probe_wmv(const std::filesystem::path& wmv_path, FmvProbeInfo& out);

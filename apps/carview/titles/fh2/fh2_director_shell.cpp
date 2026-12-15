@@ -111,8 +111,11 @@ void append_fh2_map_pois(const GameSession& s, const shift::games::fh2::Fh2OpenW
         (bl.hero_car_media.empty() && bl.hero_car_id > 0 && s.catalog) ? s.catalog->find_car(bl.hero_car_id) : nullptr;
     const std::string car_lbl = s.resolve_car_label(bc ? bc->media_name : bl.hero_car_media);
     const bool done = sess.bucket_list().is_completed(bl.id);
-    Fh2RetailMapPoi p{bl.start_pos[0], bl.start_pos[2], 5u, done,
-                      ui4hud::substitute_activity_car_token(s.resolve_localized_text(bl.name, bl.name), car_lbl)};
+    const std::string target_lbl = ui4hud::format_bucket_list_target(
+        static_cast<uint8_t>(bl.objective), bl.target_value, bl.time_limit_s, s.live_metric_units);
+    Fh2RetailMapPoi p{
+        bl.start_pos[0], bl.start_pos[2], 5u, done,
+        ui4hud::substitute_activity_car_token(s.resolve_localized_text(bl.name, bl.name), car_lbl, target_lbl)};
     p.detail = done ? "Completed" : car_lbl;
     mctx.map_pois.push_back(std::move(p));
   }
@@ -340,8 +343,8 @@ void Fh2SessionDirector::populate_shell_starter_options(GameSession& s) {
     o.class_letter = src[i].class_letter;
     static constexpr const char* kStarterDesc[3] = {
         "CLASSIC AMERICAN V8 MUSCLE - REAR-WHEEL DRIVE",
-        "TWIN-TURBO GERMAN ROADSTER - BALANCED HANDLING",
         "LEGENDARY JDM GRAND TOURER - HIGH-RPM BOOST",
+        "TWIN-TURBO GERMAN ROADSTER - BALANCED HANDLING",
     };
     o.desc = kStarterDesc[std::min<size_t>(i, 2u)];
     opts.push_back(std::move(o));

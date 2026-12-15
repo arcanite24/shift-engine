@@ -404,6 +404,70 @@ void draw_car_select_108_overlays(ui::List& out_ui, const SceneFrame& f, float r
   }
 }
 
+namespace {
+
+float text_right_edge_x(const SceneDraw& sd, int node, std::string_view text) {
+  const float x = sd.at(node)[0];
+  const float w = sd.measure(node, text);
+  const ui::Align al = sd.style(node, SceneFrame{}, 0u).align;
+  if (al == ui::Align::kRight) return x;
+  if (al == ui::Align::kCenter) return x + 0.5f * w;
+  return x + w;
+}
+
+int find_credit_icon(const SceneDraw& sd, int parent, std::string_view preferred) {
+  if (parent < 0) return -1;
+  if (const int n = sd.find(preferred, parent); n >= 0) return n;
+  return sd.find("CreditIcon", parent);
+}
+
+void bind_post_race_balance(SceneScreen& sc, const SceneDraw& sd, int bal, const PostRaceCreditsSpec& spec) {
+  if (bal < 0) return;
+  if (spec.balance_value.empty()) {
+    sc.hide(bal);
+    return;
+  }
+  const int bt = sd.find("TEXT_BALANCE_TITLE", bal);
+  sc.text(bt, spec.balance_label);
+  const int bv = sd.find("TEXT_BALANCE", bal);
+  sc.text(bv, spec.balance_value);
+  float bv_dx = 0.0f;
+  if (bt >= 0 && bv >= 0) {
+    const float title_end = text_right_edge_x(sd, bt, spec.balance_label) + 10.0f;
+    const ui::Align bv_al = sd.style(bv, SceneFrame{}, 0u).align;
+    const float bv_w = sd.measure(bv, spec.balance_value);
+    const float bv_x0 = (bv_al == ui::Align::kRight)    ? (sd.at(bv)[0] - bv_w)
+                        : (bv_al == ui::Align::kCenter) ? (sd.at(bv)[0] - 0.5f * bv_w)
+                                                        : sd.at(bv)[0];
+    if (title_end > bv_x0) {
+      bv_dx = title_end - bv_x0;
+      sc.at(bv).dx = bv_dx;
+    }
+  }
+  float right_needed = 0.0f;
+  if (const int bci = find_credit_icon(sd, bal, "Credit_Icon_white"); bci >= 0 && bv >= 0) {
+    const float want_x = text_right_edge_x(sd, bv, spec.balance_value) + bv_dx + 8.0f;
+    const auto ir = sd.rect(bci);
+    const float dx = (want_x > ir[0]) ? (want_x - ir[0]) : 0.0f;
+    if (dx > 0.0f) sc.at(bci).dx = dx;
+    right_needed = ir[2] + dx + 14.0f;
+  }
+  if (right_needed <= 0.0f) return;
+  int pill = sd.find("Crisp_Tape", bal);
+  if (pill < 0) pill = sd.find("ValueTape", bal);
+  if (pill < 0) pill = sd.find("Rectangle", bal);
+  if (pill < 0) return;
+  const auto pr = sd.rect(pill);
+  const float cur_w = pr[2] - pr[0];
+  if (cur_w > 20.0f && right_needed > pr[2]) {
+    const float new_w = right_needed - pr[0];
+    sc.at(pill).stretch_x = new_w / cur_w;
+    sc.at(pill).dx = 0.5f * (new_w - cur_w);
+  }
+}
+
+}  // namespace
+
 bool draw_post_race_credits_breakdown(ui::List& out_ui, const PostRaceCreditsSpec& spec, float fw, float fh) {
   SceneScreen sc("H_POST_RACE_CREDITS_BREAKDOWN");
   if (!sc.ok()) return false;
@@ -445,44 +509,137 @@ bool draw_post_race_credits_breakdown(ui::List& out_ui, const PostRaceCreditsSpe
       }
       const int tv = find_child(sd, item, "TEXT_VALUE");
       sc.text(tv, row.value);
-      const int ci = find_child(sd, item, "CreditIcon");
+      const int ci = find_credit_icon(sd, item, "CreditIcon");
       if (!row.show_credit_icon) {
         sc.hide(ci);
       } else if (ci >= 0 && tv >= 0) {
-        const float want_x = sd.at(tv)[0] + sd.measure(tv, row.value) + 8.0f;
-        if (want_x > sd.rect(ci)[0]) sc.at(ci).dx = want_x - sd.rect(ci)[0];
+        const float want_x = text_right_edge_x(sd, tv, row.value) + 10.0f;
+        const float icon_x0 = sd.rect(ci)[0];
+        if (want_x > icon_x0) sc.at(ci).dx = want_x - icon_x0;
       }
     }
   }
   if (const int ta = sc.node("TotalAlign"); ta >= 0) {
     show_subtree_raised(sc, ta, 1.0f);
     if (const int ttl = find_child_path(sd, ta, "Total/Title/TEXT_WINNING"); ttl >= 0) sc.text(ttl, spec.total_label);
+    const int tv_grp = find_child_path(sd, ta, "Total/Value");
     const int val = find_child_path(sd, ta, "Total/Value/Value/TEXT_WINNING");
     if (val >= 0) sc.text(val, spec.total_value);
     sc.hide(find_child_path(sd, ta, "Total/Value/Value/TEXT_WINNING_ECHO"));
-    if (const int ci = sd.find("CreditIcon", find_child_path(sd, ta, "Total/Value")); ci >= 0 && val >= 0) {
-      const float want_x = sd.at(val)[0] + sd.measure(val, spec.total_value) + 12.0f;
-      if (want_x > sd.rect(ci)[0]) sc.at(ci).dx = want_x - sd.rect(ci)[0];
+    if (const int ci = find_credit_icon(sd, tv_grp, "CreditIcon_CreditBreakdown_Lrg"); ci >= 0 && val >= 0) {
+      const float want_x = text_right_edge_x(sd, val, spec.total_value) + 14.0f;
+      const float icon_x0 = sd.rect(ci)[0];
+      if (want_x > icon_x0) sc.at(ci).dx = want_x - icon_x0;
     }
-    if (const int bal = find_child_path(sd, ta, "Total/Balance"); bal >= 0) {
-      if (spec.balance_value.empty()) {
-        sc.hide(bal);
-      } else {
-        sc.text(find_child(sd, bal, "TEXT_BALANCE_TITLE"), spec.balance_label);
-        const int bv = find_child(sd, bal, "TEXT_BALANCE");
-        sc.text(bv, spec.balance_value);
-        if (const int bci = sd.find("CreditIcon", bal); bci >= 0 && bv >= 0) {
-          const float want_x = sd.at(bv)[0] + sd.measure(bv, spec.balance_value) + 6.0f;
-          if (want_x > sd.rect(bci)[0]) sc.at(bci).dx = want_x - sd.rect(bci)[0];
-        }
-      }
-    }
+    bind_post_race_balance(sc, sd, find_child_path(sd, ta, "Total/Balance"), spec);
   }
   const int drawn = sc.draw(out_ui, f);
   if (!spec.prompts.empty()) {
     (void)draw_retail_button_bar_scene(out_ui, fw, fh, spec.prompts, ui4::kHitButton, /*show_grad=*/false);
   }
   return drawn > 0;
+}
+
+bool bind_paint_color_scene(SceneScreen& sc, const PaintColorSceneSpec& spec, std::vector<int>* out_chip_nodes) {
+  if (!sc.ok()) return false;
+  const SceneDraw& sd = sc.scene();
+  sc.bindings().fit_text = false;
+  if (spec.hide_player_bar) sc.hide(sc.node("PlayerBar"));
+  sc.hide(sc.node("ButtonBar"));
+  sc.hide(sc.node("BUY_CAR_INFO"));
+  sc.hide(sc.node("PlayerCredits"));
+  sc.hide(sc.node("COLOR_OPTIONS"));
+  sc.hide(sc.node("NAV_POSITION_INDICATOR"));
+  bind_single_title_tape(sc, sd, spec.title);
+
+  constexpr uint32_t kYellow = ui::rgba(246, 237, 38, 255);
+  constexpr uint32_t kInk = ui::rgba(20, 22, 26, 255);
+  constexpr uint32_t kWhite = ui::rgba(255, 255, 255, 255);
+  if (const int tc = sc.node("TAB_CONTROL"); tc >= 0) {
+    sc.show(tc, 1.0f);
+    if (spec.show_bumpers) {
+      sc.show(find_child(sd, tc, "GROUP_LB"), 1.0f);
+      sc.show(find_child(sd, tc, "GROUP_RB"), 1.0f);
+    } else {
+      sc.hide(find_child(sd, tc, "GROUP_LB"));
+      sc.hide(find_child(sd, tc, "GROUP_RB"));
+    }
+    const int items = find_child(sd, tc, "GROUP_ITEMS");
+    for (int i = 0; i < 5; ++i) {
+      const int tn = find_child(sd, items, "Tab_" + std::to_string(i + 1));
+      if (tn < 0) continue;
+      sc.hide(sd.find("Notification", tn));
+      if (size_t(i) >= spec.tabs.size()) {
+        sc.hide(tn);
+        continue;
+      }
+      sc.show(tn, 1.0f);
+      const bool sel = (i == spec.active_tab);
+      if (const int bg = find_child(sd, tn, "TabBg"); bg >= 0)
+        sc.at(bg).tint = sel ? kYellow : ui::rgba(24, 28, 34, 232);
+      if (const int tx = find_child(sd, tn, "Text_Tab"); tx >= 0) {
+        sc.text(tx, spec.tabs[size_t(i)]);
+        sc.at(tx).tint = sel ? kInk : kWhite;
+      }
+    }
+  }
+
+  if (out_chip_nodes) out_chip_nodes->clear();
+  const int clist = sc.node("COLOR_LIST");
+  const int cgrid = sc.node("COLOR_GRID");
+  if (spec.use_list_strip && clist >= 0) {
+    sc.show(clist, 1.0f);
+    sc.hide(cgrid);
+    for (int i = 0; i < 20; ++i) {
+      const int chip = sd.find("LIV_PAINT_LIST_CHIP" + std::to_string(i + 1), clist);
+      if (chip < 0) continue;
+      if (size_t(i) >= spec.swatches_rgba.size()) {
+        sc.hide(chip);
+        continue;
+      }
+      show_subtree_raised(sc, chip, 1.0f);
+      const uint32_t col = spec.swatches_rgba[size_t(i)];
+      if (const int qp = sd.find("Quad_Primary", chip); qp >= 0) {
+        sc.show(qp, 1.0f);
+        sc.at(qp).tint = col;
+      }
+      sc.hide(sd.find("Quad_Secondary", chip));
+      sc.hide(sd.find("Quad_Stripe", chip));
+      if (const int fc = sd.find("FOCUS", chip); fc >= 0) {
+        if (i == spec.selected_index)
+          sc.show(fc, 1.0f);
+        else
+          sc.hide(fc);
+      }
+      if (out_chip_nodes) out_chip_nodes->push_back(chip);
+    }
+    return true;
+  }
+
+  sc.hide(clist);
+  if (cgrid >= 0) sc.show(cgrid, 1.0f);
+  for (int idx = 0; idx < 240; ++idx) {
+    const std::string cname = (idx == 0) ? "C_BUY_CAR_PAINT_CHIP" : ("C_BUY_CAR_PAINT_CHIP" + std::to_string(idx + 1));
+    const int chip = sc.node(cname);
+    if (chip < 0) continue;
+    if (size_t(idx) >= spec.swatches_rgba.size()) {
+      sc.hide(chip);
+      continue;
+    }
+    sc.show(chip, 1.0f);
+    if (const int pc = sd.find("PRIMARY_COLOR", chip); pc >= 0) {
+      sc.show(pc, 1.0f);
+      sc.at(pc).tint = spec.swatches_rgba[size_t(idx)];
+    }
+    if (const int fc = sd.find("FOCUS", chip); fc >= 0) {
+      if (idx == spec.selected_index)
+        sc.show(fc, 1.0f);
+      else
+        sc.hide(fc);
+    }
+    if (out_chip_nodes) out_chip_nodes->push_back(chip);
+  }
+  return true;
 }
 
 }  // namespace carview::ui4kit

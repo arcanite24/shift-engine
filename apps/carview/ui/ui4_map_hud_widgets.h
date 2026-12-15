@@ -28,8 +28,14 @@ void draw_world_map_cursor_and_card(ui::List& l, float sx, float sy, float r, fl
 // Draws the crisp white player directional chevron with dark casing on the driving minimap.
 void draw_minimap_player_chevron(ui::List& l, float cx, float cy, float r);
 
-// Substitutes retail "{0}" / "{1}" car-name placeholders in localized activity titles.
-std::string substitute_activity_car_token(std::string_view text, std::string_view car_name);
+// Substitutes retail "{0}" (target value or single-token car name) and "{1}" (car name) placeholders
+// in localized activity titles without duplicating car_name into numeric target slots.
+std::string substitute_activity_car_token(std::string_view text, std::string_view car_name,
+                                          std::string_view target_text = {});
+
+// Formats an authored Bucket List objective target for "{0}" substitution (e.g. "140 MPH", "2:00", "15,000").
+std::string format_bucket_list_target(uint8_t objective_kind, double target_value, double time_limit_s,
+                                      bool metric_units);
 
 // Returns the standard retail world-map tooltip subtitle for a POI kind & event style.
 std::string_view map_poi_card_subtitle(uint8_t kind, uint8_t career_style);

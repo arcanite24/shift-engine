@@ -337,7 +337,9 @@ void main() {
   }
   v_position = world.xyz;
   v_normal = dot(in_normal.xyz, in_normal.xyz) > 0.01 ? normal_matrix * in_normal.xyz : vec3(0.0);
-  uint blend_v = uint(draw.params.x + 0.5);
+  uint p0_bits = uint(draw.params.x + 0.5);
+  uint blend_v = p0_bits & 3u;
+  bool is_decal_v = (p0_bits & 4u) != 0u;
   bool is_tree_sway = (flags & (kFlagAnimFlag | kFlagGrass)) == (kFlagAnimFlag | kFlagGrass);
   if (is_tree_sway && (flags & kFlagWater) == 0u) {
     // 4-harmonic Crysis-style 3D tree canopy/trunk sway & leaf-edge flutter on animated TREE_* / DIFF_TREEBEND* props.
@@ -440,5 +442,22 @@ void main() {
     placed.xyz = frame.eye.xyz + ray * scale;
   }
   gl_Position = frame.view_projection * placed;
+  if (is_decal_v && draw.params.z < 0.5) {
+    // Resolution- and distance-independent view-ray depth bias for road/wall decals
+    // (ForzaTech H_VBLND_DECAL road markings sit ~45 mm below the road mesh).
+    // Shifts clip Z strictly along the camera ray so screen-space (x/w, y/w) has zero parallax.
+    vec3 to_eye = frame.eye.xyz - placed.xyz;
+    float dist = length(to_eye);
+    if (dist > 0.35) {
+      vec3 view_dir = to_eye / dist;
+      vec3 wn = length(v_normal) > 0.1 ? normalize(v_normal) : vec3(0.0, 1.0, 0.0);
+      float ndotv = clamp(abs(dot(wn, view_dir)), 0.08, 1.0);
+      float pull = min(0.06 / ndotv, min(0.35 * dist, 1.25));
+      vec4 clip_b = frame.view_projection * vec4(placed.xyz + view_dir * pull, 1.0);
+      if (clip_b.w > 1e-5) {
+        gl_Position.z = (clip_b.z / clip_b.w) * gl_Position.w;
+      }
+    }
+  }
   }
 }

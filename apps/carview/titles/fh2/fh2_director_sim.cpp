@@ -627,13 +627,12 @@ void Fh2SessionDirector::post_step_field(GameSession& s, bool interactive_player
       if (fh2_session_->saved_flow_stage() == static_cast<uint8_t>(shift::games::fh2::Fh2FlowStage::kRoadTripConvoy)) {
         fh2_session_->set_flow_stage(static_cast<uint8_t>(shift::games::fh2::Fh2FlowStage::kFreeroamCareer));
       }
-      if (!s.cfg->headless && trip.state().road_trips_completed == 1) {
+      if (!s.cfg->headless) {
         freeroam_ui_.map_destination_arrival_open = true;
         s.sys.ui4_host.fh2_map_state().filter_mode = 0;
         s.sys.ui4_host.set_screen(MultiGameUiScreen::kMapOrSeason);
         on_toggle_map_opened(s);
-      } else if (!s.cfg->headless)
-        populate_shell_career_events(s, /*open_destination_picker=*/true);
+      }
       queue_async_save(s);
     }
     const drive::Vec3 p_now = s.sys.vehicles[0]->position();

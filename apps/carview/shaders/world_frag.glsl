@@ -788,7 +788,7 @@ void main() {
   // Draws new to this scenery fade in by the swap's progress; the rest are as they were (2: none).
   draw.sun.w = (g_tex1.w & 1u) != 0u ? push.swap_pad.x : 2.0;
 #endif
-  uint blend = uint(draw.params.x + 0.5);
+  uint blend = uint(draw.params.x + 0.5) & 3u;
   // Round-to-nearest without +0.5 so odd flag masks >= 2^23 (kFlagEmissiveMap | kFlagTextured)
   // decode bit-for-bit identically without flipping bit 0 into kFlagSky (bit 1).
   uint flags = uint(round(draw.params.y));

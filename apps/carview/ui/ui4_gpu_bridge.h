@@ -66,6 +66,7 @@ class Ui4GpuBridge {
 
  private:
   static constexpr uint64_t kRetireDelayFrames = 4u;
+  bool find_cached_slot(Renderer* renderer, const std::string& key, Ui4AtlasSlot& out_slot);
   const shift::vfs::StreamingZipArchive* get_cached_archive(const shift::vfs::VirtualFileSystem& vfs,
                                                             std::string_view archive_vpath);
   Ui4AtlasSlot lookup_cached_slot(std::string_view archive_vpath, std::string_view tex_path) const;

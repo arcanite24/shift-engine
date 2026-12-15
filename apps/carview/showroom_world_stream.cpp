@@ -405,7 +405,7 @@ WorldGeometry build_textured_world(const WorldTriangles& world,
     d.decal = mat.decal;
     for (int k = 0; k < 3; ++k) d.push.tint[k] = tint[size_t(k)];
     d.push.tint[3] = 1;
-    d.push.params[0] = float(mat.blend);
+    d.push.params[0] = float(mat.blend | (mat.decal ? 4u : 0u));
     // world.frag's flags: 1 textured, 4 vertex-blended layers, 8 splat
     // layers, 16 decal alpha from the vertex colour's R, 32 tree sprite; a textured draw's
     // tint holds the layers' tilings.

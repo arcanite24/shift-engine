@@ -141,26 +141,121 @@ void draw_world_map_cursor_and_card(ui::List& l, float sx, float sy, float r, fl
   }
 }
 
-void draw_minimap_player_chevron(ui::List& l, float cx, float cy, float r) {
-  const uint32_t dark = ui::rgba(10, 16, 26, 210);
-  const uint32_t white = ui::rgba(255, 255, 255, 255);
-  for (int i = 0; i < 6; ++i) {
-    const float t = float(i) / 5.0f;
-    const float y_tip = cy - r * (0.80f - 0.14f * t);
-    const float y_base = cy + r * (0.56f - 0.18f * t);
-    const float w = r * (1.02f * (1.0f - 0.68f * t));
-    l.line(cx, y_tip, cx - w, y_base, std::max(2.0f, r * (i == 0 ? 0.30f : 0.22f)), (i == 0) ? dark : white);
-    l.line(cx, y_tip, cx + w, y_base, std::max(2.0f, r * (i == 0 ? 0.30f : 0.22f)), (i == 0) ? dark : white);
+namespace {
+
+float sdf_segment(float px, float py, float ax, float ay, float bx, float by) {
+  const float vx = bx - ax, vy = by - ay;
+  const float wx = px - ax, wy = py - ay;
+  const float len2 = vx * vx + vy * vy;
+  const float t = (len2 > 1e-6f) ? std::clamp((wx * vx + wy * vy) / len2, 0.0f, 1.0f) : 0.0f;
+  return std::hypot(px - (ax + t * vx), py - (ay + t * vy));
+}
+
+bool point_in_tri(float px, float py, float ax, float ay, float bx, float by, float cx, float cy) {
+  const float c1 = (bx - ax) * (py - ay) - (by - ay) * (px - ax);
+  const float c2 = (cx - bx) * (py - by) - (cy - by) * (px - bx);
+  const float c3 = (ax - cx) * (py - cy) - (ay - cy) * (px - cx);
+  return (c1 >= 0.0f && c2 >= 0.0f && c3 >= 0.0f) || (c1 <= 0.0f && c2 <= 0.0f && c3 <= 0.0f);
+}
+
+bool get_minimap_chevron_uv(std::array<float, 4>& uv) {
+  if (ui::atlas_find("ui.minimap_player_chevron", uv)) return true;
+  constexpr uint32_t kS = 64u;
+  std::vector<uint8_t> px(size_t(kS) * size_t(kS) * 4u, 0u);
+  // Crisp upward-pointing solid navigation chevron with notched base in normalized [-1, 1] coords.
+  constexpr float tip_x = 0.0f, tip_y = -0.76f;
+  constexpr float left_x = -0.68f, left_y = 0.68f;
+  constexpr float right_x = 0.68f, right_y = 0.68f;
+  constexpr float notch_x = 0.0f, notch_y = 0.28f;
+  constexpr float kOutline = 0.14f;
+  constexpr float kAa = 0.045f;
+  for (uint32_t y = 0; y < kS; ++y) {
+    const float ny = ((float(y) + 0.5f) / float(kS)) * 2.0f - 1.0f;
+    for (uint32_t x = 0; x < kS; ++x) {
+      const float nx = ((float(x) + 0.5f) / float(kS)) * 2.0f - 1.0f;
+      const bool inside = point_in_tri(nx, ny, tip_x, tip_y, left_x, left_y, notch_x, notch_y) ||
+                          point_in_tri(nx, ny, tip_x, tip_y, notch_x, notch_y, right_x, right_y);
+      const float d_edge = std::min({
+          sdf_segment(nx, ny, tip_x, tip_y, left_x, left_y),
+          sdf_segment(nx, ny, left_x, left_y, notch_x, notch_y),
+          sdf_segment(nx, ny, notch_x, notch_y, right_x, right_y),
+          sdf_segment(nx, ny, right_x, right_y, tip_x, tip_y),
+      });
+      const float sd = inside ? -d_edge : d_edge;
+      const float outer_a = std::clamp((kOutline - sd) / kAa + 0.5f, 0.0f, 1.0f);
+      const float fill_t = std::clamp((-sd) / kAa + 0.5f, 0.0f, 1.0f);
+      const uint8_t rgb = uint8_t(std::lround(14.0f + fill_t * 241.0f));
+      const uint8_t a = uint8_t(std::lround(outer_a * (220.0f + fill_t * 35.0f)));
+      const size_t off = (size_t(y) * size_t(kS) + size_t(x)) * 4u;
+      px[off + 0u] = rgb;
+      px[off + 1u] = rgb;
+      px[off + 2u] = rgb;
+      px[off + 3u] = a;
+    }
+  }
+  return ui::atlas_image("ui.minimap_player_chevron", kS, kS, px, uv, /*transient=*/false);
+}
+
+void replace_all_tokens(std::string& s, std::string_view token, std::string_view value) {
+  if (token.empty() || value.empty()) return;
+  for (size_t p = s.find(token); p != std::string::npos; p = s.find(token, p + value.size())) {
+    s.replace(p, token.size(), value);
   }
 }
 
-std::string substitute_activity_car_token(std::string_view text, std::string_view car_name) {
-  std::string out(text);
-  if (car_name.empty()) return out;
-  for (const std::string_view tok : {"{1}", "{0}"}) {
-    for (size_t p = out.find(tok); p != std::string::npos; p = out.find(tok, p + car_name.size())) {
-      out.replace(p, tok.size(), car_name);
+}  // namespace
+
+void draw_minimap_player_chevron(ui::List& l, float cx, float cy, float r) {
+  std::array<float, 4> uv{};
+  if (get_minimap_chevron_uv(uv)) {
+    const float hr = r * 0.92f;
+    l.image(cx - hr, cy - hr, cx + hr, cy + hr, uv, ui::rgba(255, 255, 255, 255));
+    return;
+  }
+  const uint32_t dark = ui::rgba(10, 16, 26, 225);
+  const uint32_t white = ui::rgba(255, 255, 255, 255);
+  l.line(cx, cy - r * 0.72f, cx - r * 0.65f, cy + r * 0.58f, std::max(2.5f, r * 0.26f), dark);
+  l.line(cx, cy - r * 0.72f, cx + r * 0.65f, cy + r * 0.58f, std::max(2.5f, r * 0.26f), dark);
+  l.line(cx, cy - r * 0.72f, cx - r * 0.65f, cy + r * 0.58f, std::max(1.8f, r * 0.18f), white);
+  l.line(cx, cy - r * 0.72f, cx + r * 0.65f, cy + r * 0.58f, std::max(1.8f, r * 0.18f), white);
+}
+
+std::string format_bucket_list_target(uint8_t objective_kind, double target_value, double time_limit_s,
+                                      bool metric_units) {
+  char buf[48]{};
+  switch (objective_kind) {
+    case 0u: {  // kSpeed (target_value in MPH)
+      const double val = metric_units ? (target_value * 1.609344) : target_value;
+      std::snprintf(buf, sizeof(buf), "%.0f %s", std::max(1.0, std::round(val)), metric_units ? "KM/H" : "MPH");
+      return buf;
     }
+    case 2u: {  // kTimeToDestination
+      const int sec = std::max(1, int(std::lround(time_limit_s > 0.0 ? time_limit_s : target_value)));
+      std::snprintf(buf, sizeof(buf), "%d:%02d", sec / 60, sec % 60);
+      return buf;
+    }
+    default: {  // kSkillScore / kDrift / kNearMiss
+      const int64_t n = std::max<int64_t>(1, int64_t(std::llround(target_value)));
+      std::string raw = std::to_string(n);
+      std::string grouped;
+      for (size_t i = 0; i < raw.size(); ++i) {
+        if (i > 0u && ((raw.size() - i) % 3u) == 0u) grouped.push_back(',');
+        grouped.push_back(raw[i]);
+      }
+      return grouped;
+    }
+  }
+}
+
+std::string substitute_activity_car_token(std::string_view text, std::string_view car_name,
+                                          std::string_view target_text) {
+  std::string out(text);
+  const bool has_1 = (out.find("{1}") != std::string::npos);
+  if (has_1) {
+    replace_all_tokens(out, "{1}", car_name);
+    if (!target_text.empty()) replace_all_tokens(out, "{0}", target_text);
+  } else {
+    replace_all_tokens(out, "{0}", car_name);
   }
   return out;
 }

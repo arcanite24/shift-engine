@@ -369,9 +369,9 @@ bool draw_fh2_championship_event_modal(const Fh2RetailMenuContext& ctx, int curs
   return drawn > 0;
 }
 
-bool draw_fh2_saving_loading_screen(const Fh2RetailMenuContext& ctx, const MultiGameUi4Host* ui4_host, double elapsed_s,
-                                    float fw, float fh, ui::List& out_ui) {
-  if (elapsed_s >= 3.2) {
+bool draw_fh2_saving_loading_screen(const Fh2RetailMenuContext& ctx, const MultiGameUi4Host* ui4_host,
+                                    bool saving_active, double elapsed_s, float fw, float fh, ui::List& out_ui) {
+  if (!saving_active) {
     if (draw_fh2_loading_scene(ctx, ui4_host, fw, fh, out_ui)) return true;
   }
   return ui4kit::draw_retail_saving_spinner(out_ui, "Saving content. Please don't turn off your console.", elapsed_s,

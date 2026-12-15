@@ -262,5 +262,23 @@ struct PostRaceCreditsSpec {
 // Draws the retail H_POST_RACE_CREDITS_BREAKDOWN awards scene (replaces bare popups).
 bool draw_post_race_credits_breakdown(ui::List& out_ui, const PostRaceCreditsSpec& spec, float fw, float fh);
 
+// ---- Shared 114_C_BUY_BUYCAR_COLOR / 501_C_LIV_COLOR Paint Picker ----
+
+struct PaintColorSceneSpec {
+  std::string title = "PAINT COLOR";
+  std::vector<std::string> tabs;
+  int active_tab = 0;
+  bool show_bumpers = false;
+  bool use_list_strip = false;  // true -> COLOR_LIST (LIV_PAINT_LIST_CHIP1..20), false -> COLOR_GRID (240 chips)
+  std::vector<uint32_t> swatches_rgba;
+  int selected_index = 0;
+  bool hide_player_bar = true;
+};
+
+// Binds 114_C_BUY_BUYCAR_COLOR (or 501_C_LIV_COLOR fallback) in either horizontal factory-swatch strip mode
+// or 240-chip palette grid mode, returning bound chip node indices for HitZone emission.
+bool bind_paint_color_scene(SceneScreen& sc, const PaintColorSceneSpec& spec,
+                            std::vector<int>* out_chip_nodes = nullptr);
+
 }  // namespace ui4kit
 }  // namespace carview

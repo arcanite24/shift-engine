@@ -58,14 +58,14 @@ OraclePadSource::~OraclePadSource() {
   shutdown();
 }
 
-bool OraclePadSource::init_from_env() {
+bool OraclePadSource::init_from_env(std::string_view default_shm_name) {
   const char* raw = std::getenv("SHIFT_ORACLE_PAD");
   if (!raw || raw[0] == '\0') return false;
   const std::string val(shift::core::trim_ascii(raw));
   const std::string lo = shift::core::lower_ascii(val);
   if (lo == "0" || lo == "false" || lo == "off" || lo == "no") return false;
   if (lo == "1" || lo == "true" || lo == "on" || lo == "yes") {
-    return init("Local\\FH2OraclePad");
+    return init(default_shm_name.empty() ? std::string_view("Local\\ShiftOraclePad") : default_shm_name);
   }
   return init(val);
 }

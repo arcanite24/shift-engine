@@ -23,6 +23,12 @@ bool load_pi_class_bands(sqlite3* db, std::vector<PiClassBand>& out);
 // Returns the retail FH2 7-band CarClasses table (D..X) as a fallback when no SQLite handle is passed.
 const std::vector<PiClassBand>& fh2_default_pi_class_bands();
 
+// Returns the classic 11-band Forza CarClasses table (F..R1/X used by FH1, FM3, and FM4).
+const std::vector<PiClassBand>& forza_default_pi_class_bands();
+
+// Returns the appropriate fallback CarClasses PI bands for a title id ("fh2" -> 7-band, others -> 11-band).
+const std::vector<PiClassBand>& default_pi_class_bands_for_game(std::string_view game_id);
+
 // Maps raw 0..1 ForzaTech PerformanceIndex to displayed integer PI (100..999) using CarClasses bands
 // (matching libs/garage shown_index ceil-interpolation, with d0=100 for 7-band FH2 D..X and d0=0 for FH1 F..X).
 // Falls back to lround(raw * 999.0) when bands is empty or raw > 1.5.

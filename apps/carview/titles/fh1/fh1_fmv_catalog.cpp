@@ -234,6 +234,14 @@ std::string resolve_fh1_banner_subtitle() {
   return loc_str("InGame", "IDS_HorizonFestival", "HORIZON FESTIVAL CUTSCENE");
 }
 
+struct Fh1FmvSubtitleRegistrar {
+  Fh1FmvSubtitleRegistrar() {
+    FmvPlayer::set_movie_subtitle_provider(resolve_fh1_subtitle_text);
+    FmvPlayer::set_banner_subtitle_provider(resolve_fh1_banner_subtitle);
+  }
+};
+const Fh1FmvSubtitleRegistrar g_fh1_fmv_subtitle_registrar{};
+
 }  // namespace fmv_detail
 
 std::vector<FmvCatalogEntry> FmvPlayer::discover_movies(const std::filesystem::path& game_root,

@@ -523,13 +523,11 @@ struct NameTagHud {
   double distance_m = -1.0;  // world distance in meters (<0 if caller did not populate)
   std::string car_class;     // optional class letter ("E".."X")
   int pi = -1;               // optional PI rating (>0)
+  int race_rank = 0;         // optional live race standing (>0 draws leading white rank box)
 };
 
-// The tag's look, measured on 30_skill_toast_orig.png (BISHOP, 720 lines):
-// the name in horizon_b with 18 px capitals, 75 px wide for BISHOP, on a
-// faint grey pill 30 px tall with 10 px before the name and 12 after, and
-// a notch under it pointing at the car. The pill's grey and alpha are read
-// off the night frame (about 16 over a 7 sky).
+// Tag dimensions measured on 30_skill_toast_orig.png (720p): 18 px horizon_b capitals on a
+// 30 px translucent grey pill (10 px left, 12 px right) with a bottom notch pointing at the car.
 inline constexpr float kNameTagSize = 18.0f;
 inline constexpr float kNameTagPillH = 30.0f;
 inline constexpr float kNameTagPadL = 10.0f, kNameTagPadR = 12.0f;
@@ -557,6 +555,7 @@ struct ResolvedNameTag {
   float pi_w = 0.0f;
   bool leader = false;
   bool has_badge = false;
+  int race_rank = 0;
   std::string car_class;
   std::string pi_text;
   std::string driver;

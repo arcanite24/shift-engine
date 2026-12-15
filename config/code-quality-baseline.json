@@ -199,7 +199,7 @@
       "max_func_loc": 205
     },
     "apps/carview/game_hud.h": {
-      "max_loc": 853,
+      "max_loc": 852,
       "max_includes": 17
     },
     "apps/carview/game_hud_core.cpp": {
@@ -207,7 +207,7 @@
       "max_func_loc": 237
     },
     "apps/carview/game_hud_freeroam.cpp": {
-      "max_loc": 1714,
+      "max_loc": 1308,
       "max_func_loc": 232
     },
     "apps/carview/game_hud_menus.cpp": {
@@ -591,13 +591,10 @@
       "max_func_loc": 188
     },
     "games/fh2/src/fh2_module.cpp": {
-      "duplicate_helpers": 2
+      "duplicate_helpers": 1
     },
     "games/fh2/src/fh2_save.cpp": {
       "max_func_loc": 179
-    },
-    "games/fh2/src/fh2_showcases.cpp": {
-      "max_loc": 776
     },
     "games/fm3/include/games/fm3/fm3_calendar.h": {
       "max_loc": 412
@@ -1284,7 +1281,7 @@
       "max_func_loc": 288
     },
     "tests/fh2_gameplay_tests.cpp": {
-      "max_loc": 2598,
+      "max_loc": 2589,
       "max_func_loc": 324,
       "relative_includes": 1
     },

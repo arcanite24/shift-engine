@@ -122,9 +122,8 @@ void emit_vehicle_skids_and_particles(GameSession& s, size_t i) {
       const float spd_scale = std::clamp((veh_speed_mps - 4.0f) / 26.0f, 0.25f, 1.45f);
       const float slip_boost = 1.0f + std::clamp(wv.slip_combined * 0.45f, 0.0f, 0.85f);
       const float roost_int = std::clamp(s.player_offroad_intensity * spd_scale * slip_boost, 0.20f, 1.85f);
-      s.particle_sys.emit_continuous("fh2_offroad_dust", roost_pos, roost_dir, vfx_in.car_vel,
-                                     float(drive::Vehicle::kStep), roost_int, 0x4648324455535400ULL | uint64_t(wi),
-                                     wv.contact_pos[1]);
+      s.particle_sys.emit_continuous("offroad_dust", roost_pos, roost_dir, vfx_in.car_vel, float(drive::Vehicle::kStep),
+                                     roost_int, 0x4F4646524F414400ULL | uint64_t(wi), wv.contact_pos[1]);
     }
   }
   s.particle_sys.update_vehicle(vfx_in, float(drive::Vehicle::kStep));

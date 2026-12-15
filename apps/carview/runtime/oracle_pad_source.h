@@ -1,6 +1,6 @@
-// Shared-memory XInput bridge (`Local\FH2OraclePad`) for live oracle-vs-Shift parity runs.
-// Reads the exact 16-byte PadFileState struct shared with lavender_shift.exe's xinput1_4.dll
-// shim and translates it into genuine SDL3 gamepad events + continuous driving inputs.
+// Shared-memory XInput bridge (`Local\<TITLE>OraclePad`) for live oracle-vs-Shift parity runs.
+// Reads the exact 16-byte PadFileState struct shared with an external XInput shim
+// and translates it into genuine SDL3 gamepad events + continuous driving inputs.
 #pragma once
 
 #include <SDL3/SDL.h>
@@ -14,7 +14,7 @@
 
 namespace carview {
 
-// Exact binary layout matching `.local/truth/fh2/oracle-bin/xinput_shim.cpp` (`<IHBBhhhh`).
+// Exact 16-byte binary layout matching the shared-memory XInput shim (`<IHBBhhhh`).
 struct OraclePadShmState {
   uint32_t seq = 0;
   uint16_t buttons = 0;
@@ -35,9 +35,9 @@ class OraclePadSource {
   OraclePadSource(const OraclePadSource&) = delete;
   OraclePadSource& operator=(const OraclePadSource&) = delete;
 
-  // Enables the shared-memory bridge when SHIFT_ORACLE_PAD is set ("1"/"true" -> "Local\\FH2OraclePad",
+  // Enables the shared-memory bridge when SHIFT_ORACLE_PAD is set ("1"/"true" -> default_shm_name,
   // or a custom mapping name). Returns true if enabled.
-  bool init_from_env();
+  bool init_from_env(std::string_view default_shm_name = "Local\\ShiftOraclePad");
   bool init(std::string_view shm_name);
   void shutdown();
 

@@ -522,7 +522,7 @@ bool extract_garage_shell_upgrades(const garage::Car& gcar, CarFittedUpgrades& o
   return any;
 }
 
-void store_garage_shell_upgrades(const CarFittedUpgrades& fitted, int active_pi, std::string_view /*game_id*/,
+void store_garage_shell_upgrades(const CarFittedUpgrades& fitted, int active_pi, std::string_view game_id,
                                  garage::Car& gcar) {
   auto set_or_erase = [&](const std::string& k, int64_t v, int64_t min_keep) {
     if (v >= min_keep)
@@ -538,7 +538,7 @@ void store_garage_shell_upgrades(const CarFittedUpgrades& fitted, int active_pi,
   set_or_erase("ShellDriveSwap", fitted.fitted_drivetrain_swap, 0);
   set_or_erase("ShellAspSwap", fitted.fitted_aspiration_swap, 0);
   if (active_pi >= 100) {
-    const auto& bands = shift::catalog::fh2_default_pi_class_bands();
+    const auto& bands = shift::catalog::default_pi_class_bands_for_game(game_id);
     gcar.performance_index = shift::catalog::shown_pi_to_raw_pi(active_pi, bands);
     gcar.class_id = shift::catalog::class_id_for_shown_pi(active_pi, bands);
   }

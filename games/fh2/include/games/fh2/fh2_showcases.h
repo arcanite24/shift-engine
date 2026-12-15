@@ -77,13 +77,13 @@ class Fh2ShowcaseDirector {
   // pairing them with the 4 retail showcase events (and optional catalog DB metadata).
   size_t load_from_vfs(const shift::vfs::VirtualFileSystem& vfs, const Fh2Catalog* catalog = nullptr);
 
-  // Starts a showcase by 0-based index / id (0..5) or retail event_id (92, 210, 544, 560, 561, 562).
+  // Starts a showcase by 0-based index / id (0..3) or retail event_id (92, 210, 544, 561).
   // If `anchor_pos` is provided, the showcase trajectory is anchored at `*anchor_pos` rotated by `anchor_heading_rad`.
   bool start_showcase(int index_or_id, const std::array<float, 3>* anchor_pos = nullptr,
                       float anchor_heading_rad = 0.0f);
 
-  // Starts a showcase by slug ("train", "jets", "helicopter", "cargo_plane", "crop_duster", "balloon"),
-  // numeric string ("0".."5" or retail event_id), hub name, pgeo stem, or partial title/rival match.
+  // Starts a showcase by slug ("crop_duster", "helicopter", "train", "jets"),
+  // numeric string ("0".."3" or retail event_id), hub name, pgeo stem, or partial title/rival match.
   bool start_showcase_by_name(std::string_view name, const std::array<float, 3>* anchor_pos = nullptr,
                               float anchor_heading_rad = 0.0f);
 
@@ -131,17 +131,5 @@ class Fh2ShowcaseDirector {
   bool finish_armed_ = false;
   std::vector<Fh2ShowcaseWaypoint> active_track_;
 };
-
-// Animated festival banner / stage prop pose generator for Horizon hubs and showcase arenas.
-struct FestivalBannerPose {
-  std::array<float, 3> position{};
-  float yaw_rad = 0.0f;
-  float sway_rad = 0.0f;
-  float height_m = 4.5f;
-  uint8_t style = 0;
-};
-
-std::vector<FestivalBannerPose> build_festival_banners(const std::array<float, 3>& hub_center, float heading_rad,
-                                                       float time_sec, size_t count = 8);
 
 }  // namespace shift::games::fh2

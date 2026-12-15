@@ -519,7 +519,7 @@ int GameSession::run_interactive_loop() {
   sys.input_host.init();
   sys.input_host.set_steering_mode(int(sys.assists_cfg.steering_mode));
   OraclePadSource oracle_pad;
-  (void)oracle_pad.init_from_env();
+  (void)oracle_pad.init_from_env("Local\\" + badge + "OraclePad");
   LiveTelemetryWriter live_tel;
   if (!cfg->physics_jsonl_path.empty()) (void)live_tel.open(cfg->physics_jsonl_path);
   PlaytestSessionHost playtest;

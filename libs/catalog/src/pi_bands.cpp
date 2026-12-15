@@ -67,6 +67,20 @@ const std::vector<PiClassBand>& fh2_default_pi_class_bands() {
   return kFh2Bands;
 }
 
+const std::vector<PiClassBand>& forza_default_pi_class_bands() {
+  static const std::vector<PiClassBand> kClassicBands = {
+      {0, 0.200, 200, "F"},  {1, 0.275, 275, "E"},  {2, 0.350, 350, "D"},  {3, 0.425, 425, "C"},
+      {4, 0.500, 500, "B"},  {5, 0.600, 600, "A"},  {6, 0.700, 700, "S"},  {7, 0.800, 800, "R3"},
+      {8, 0.875, 875, "R2"}, {9, 0.998, 998, "R1"}, {10, 1.000, 999, "X"},
+  };
+  return kClassicBands;
+}
+
+const std::vector<PiClassBand>& default_pi_class_bands_for_game(std::string_view game_id) {
+  if (game_id == "fh2" || game_id == "FH2") return fh2_default_pi_class_bands();
+  return forza_default_pi_class_bands();
+}
+
 int32_t raw_pi_to_shown_pi(double raw, const std::vector<PiClassBand>& bands) {
   if (!std::isfinite(raw) || raw <= 0.0) return 0;
   if (raw > 1.5) return std::clamp(static_cast<int32_t>(std::lround(raw)), 100, 999);

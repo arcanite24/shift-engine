@@ -590,7 +590,7 @@ bool Fh2ShowcaseDirector::start_showcase_by_name(std::string_view name, const st
   if (name.empty()) return false;
   const std::string lo = lower_ascii(name);
 
-  // Numeric index ("0".."5", 1-based "6", or retail event_id "92"/"210"/"544"/"560"/"561"/"562")
+  // Numeric index ("0".."3", 1-based "4", or retail event_id "92"/"210"/"544"/"561")
   if (lo.find_first_not_of("0123456789") == std::string::npos) {
     int n = 0;
     if (std::from_chars(lo.data(), lo.data() + lo.size(), n).ec != std::errc{}) return false;
@@ -615,31 +615,24 @@ bool Fh2ShowcaseDirector::start_showcase_by_name(std::string_view name, const st
     }
   }
 
-  // Common aliases for the 6 retail FH2 showcases.
+  // Common aliases for the 4 retail FH2 showcases (0=crop_duster, 1=helicopter, 2=train, 3=jets).
   auto match_alias = [](std::string_view token) -> int {
-    if (token.find("train") != std::string_view::npos || token.find("express") != std::string_view::npos ||
-        token.find("wbtrain") != std::string_view::npos) {
+    if (token.find("crop") != std::string_view::npos || token.find("duster") != std::string_view::npos ||
+        token.find("biplane") != std::string_view::npos) {
       return 0;
-    }
-    if (token.find("jet") != std::string_view::npos || token.find("arrows") != std::string_view::npos ||
-        token.find("aerobatic") != std::string_view::npos || token.find("displayteam") != std::string_view::npos) {
-      return 1;
     }
     if (token.find("heli") != std::string_view::npos || token.find("chopper") != std::string_view::npos ||
         token.find("apache") != std::string_view::npos) {
+      return 1;
+    }
+    if (token.find("train") != std::string_view::npos || token.find("express") != std::string_view::npos ||
+        token.find("wbtrain") != std::string_view::npos) {
       return 2;
     }
-    if (token.find("cargo") != std::string_view::npos || token.find("c-130") != std::string_view::npos ||
-        token.find("c130") != std::string_view::npos || token.find("plane") != std::string_view::npos) {
+    if (token.find("jet") != std::string_view::npos || token.find("arrows") != std::string_view::npos ||
+        token.find("aerobatic") != std::string_view::npos || token.find("displayteam") != std::string_view::npos ||
+        token.find("plane") != std::string_view::npos) {
       return 3;
-    }
-    if (token.find("crop") != std::string_view::npos || token.find("duster") != std::string_view::npos ||
-        token.find("biplane") != std::string_view::npos) {
-      return 4;
-    }
-    if (token.find("balloon") != std::string_view::npos || token.find("airship") != std::string_view::npos ||
-        token.find("blimp") != std::string_view::npos) {
-      return 5;
     }
     return -1;
   };
@@ -734,43 +727,6 @@ void Fh2ShowcaseDirector::reset() {
   finish_radius_m_ = 35.0f;
   finish_armed_ = false;
   active_track_.clear();
-}
-
-std::vector<FestivalBannerPose> build_festival_banners(const std::array<float, 3>& hub_center, float heading_rad,
-                                                       float time_sec, size_t count) {
-  std::vector<FestivalBannerPose> out;
-  out.reserve(count);
-  if (count == 0u) return out;
-
-  const float sin_h = std::sin(heading_rad);
-  const float cos_h = std::cos(heading_rad);
-  constexpr float kLateralOffsetM = 9.5f;
-  constexpr float kForwardSpacingM = 14.0f;
-  constexpr float kHeights[4] = {4.2f, 4.8f, 5.2f, 4.5f};
-
-  const size_t pair_count = (count + 1u) / 2u;
-  const float half_span = static_cast<float>(pair_count > 1u ? (pair_count - 1u) : 0u) * 0.5f;
-
-  for (size_t i = 0; i < count; ++i) {
-    const bool right_side = (i & 1u) != 0u;
-    const size_t pair_idx = i / 2u;
-    const float local_z = (static_cast<float>(pair_idx) - half_span) * kForwardSpacingM;
-    const float local_x = right_side ? kLateralOffsetM : -kLateralOffsetM;
-    const uint8_t style = static_cast<uint8_t>(i % 4u);
-    const float phase = static_cast<float>(i) * 0.85f;
-
-    FestivalBannerPose b{};
-    b.position[0] = hub_center[0] + local_x * cos_h + local_z * sin_h;
-    b.position[1] = hub_center[1];
-    b.position[2] = hub_center[2] - local_x * sin_h + local_z * cos_h;
-    b.yaw_rad = wrap_angle(heading_rad + (right_side ? -0.5f * kPi : 0.5f * kPi));
-    b.sway_rad = std::sin(time_sec * (2.1f + 0.17f * static_cast<float>(style)) + phase) * 0.14f +
-                 std::sin(time_sec * 4.7f + phase * 1.7f) * 0.035f;
-    b.height_m = kHeights[style];
-    b.style = style;
-    out.push_back(b);
-  }
-  return out;
 }
 
 }  // namespace shift::games::fh2

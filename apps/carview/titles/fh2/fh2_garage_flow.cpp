@@ -244,45 +244,23 @@ void draw_paint_color_select(ui::List& l, const Fh2RetailMenuContext& ctx, const
   SceneScreen sc("114_C_BUY_BUYCAR_COLOR");
   if (!sc.ok()) sc = SceneScreen("501_C_LIV_COLOR");
   if (!sc.ok()) return;
-  const SceneDraw& sd = sc.scene();
   const SceneFrame f = SceneScreen::frame(fw, fh);
-  sc.bindings().fit_text = false;
-  sc.hide(sc.node("BUY_CAR_INFO"));
-  sc.hide(sc.node("PlayerCredits"));
-  static constexpr std::array<const char*, 5> kTabs = {"NORMAL COLORS", "METALLIC COLORS", "MATTE COLORS",
-                                                       "SPECIAL COLORS", "MANUFACTURER COLORS"};
-  const int cur_tab = std::clamp(gf.paint_tab, 0, 4);
-  if (const int tc = sc.node("TAB_CONTROL"); tc >= 0) {
-    sc.show(tc, 1.0f);
-    sc.show(child(sd, tc, "GROUP_LB"), 1.0f);
-    sc.show(child(sd, tc, "GROUP_RB"), 1.0f);
-    const int items = child(sd, tc, "GROUP_ITEMS");
-    for (int i = 0; i < 5; ++i) {
-      const int tn = child(sd, items, "Tab_" + std::to_string(i + 1));
-      if (tn < 0) continue;
-      sc.show(tn, 1.0f);
-      sc.hide(child(sd, tn, "Notification"));
-      const bool sel = (i == cur_tab);
-      if (const int bg = child(sd, tn, "TabBg"); bg >= 0) sc.at(bg).tint = sel ? kYellow : ui::rgba(24, 28, 34, 232);
-      if (const int tx = child(sd, tn, "Text_Tab"); tx >= 0) {
-        sc.text(tx, kTabs[size_t(i)]);
-        sc.at(tx).tint = sel ? kInk : kWhite;
-      }
-    }
-  }
-  const int focus_idx = std::clamp(gf.paint_row, 0, 9) * 24 + std::clamp(gf.paint_col, 0, 23);
+  ui4kit::PaintColorSceneSpec spec{};
+  spec.title = "PAINT SHOP - COLOR SELECT";
+  spec.tabs = {"NORMAL COLORS", "METALLIC COLORS", "MATTE COLORS", "SPECIAL COLORS", "MANUFACTURER COLORS"};
+  spec.active_tab = std::clamp(gf.paint_tab, 0, 4);
+  spec.show_bumpers = true;
+  spec.use_list_strip = false;
+  spec.selected_index = std::clamp(gf.paint_row, 0, 9) * 24 + std::clamp(gf.paint_col, 0, 23);
+  spec.hide_player_bar = false;
+  spec.swatches_rgba.reserve(240u);
   for (int idx = 0; idx < 240; ++idx) {
-    const std::string cname = (idx == 0) ? "C_BUY_CAR_PAINT_CHIP" : ("C_BUY_CAR_PAINT_CHIP" + std::to_string(idx + 1));
-    const int chip = sc.node(cname);
-    if (chip < 0) continue;
-    sc.show(chip, 1.0f);
-    const auto rgb = swatch_grid_rgb(idx % 24, idx / 24, cur_tab == 4 ? showroom : nullptr);
-    const uint32_t col = ui::rgba(uint8_t(rgb[0] * 255.0f), uint8_t(rgb[1] * 255.0f), uint8_t(rgb[2] * 255.0f), 255);
-    if (const int pc = child(sd, chip, "PRIMARY_COLOR"); pc >= 0) sc.at(pc).tint = col;
-    sc.show(child(sd, chip, "FOCUS"), idx == focus_idx ? 1.0f : 0.0f);
+    const auto rgb = swatch_grid_rgb(idx % 24, idx / 24, spec.active_tab == 4 ? showroom : nullptr);
+    spec.swatches_rgba.push_back(
+        ui::rgba(uint8_t(rgb[0] * 255.0f), uint8_t(rgb[1] * 255.0f), uint8_t(rgb[2] * 255.0f), 255));
   }
+  (void)ui4kit::bind_paint_color_scene(sc, spec);
   draw_with_player_bar(sc, ctx, l, f);
-  draw_fh2_yellow_breadcrumb(l, fw, fh, 52.0f, 76.0f, 412.0f, "PAINT SHOP / ", "COLOR SELECT");
   draw_fh2_help_bar(l, fw, fh, {{"A", "Ok"}, {"B", "Back"}, {"START", "Save"}});
 }
 

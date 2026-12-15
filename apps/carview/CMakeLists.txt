@@ -221,6 +221,7 @@ add_library(carview_hud STATIC
   game_hud_core.cpp
   game_hud_race.cpp
   game_hud_freeroam.cpp
+  ui/world_nameplates.cpp
   game_hud_menus.cpp
   frontend_screens.cpp
   help_bar_screen.cpp

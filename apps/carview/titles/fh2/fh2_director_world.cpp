@@ -286,7 +286,7 @@ bool Fh2SessionDirector::reload_world_or_hub(GameSession& s, std::string_view ta
   s.zone_blender.initialized = false;
   s.have_uploaded_tod_lut = false;
   if (s.win) {
-    const std::string wt = "Shift Engine [" + s.badge + "] â€” " + s.track_label;
+    const std::string wt = "Shift Engine [" + s.badge + "] \xE2\x80\x94 " + s.track_label;
     SDL_SetWindowTitle(s.win, wt.c_str());
   }
   std::printf("[%s] hot-reload hub -> %s (chunks=%zu tris=%zu)\n", s.badge.c_str(), s.track_label.c_str(),

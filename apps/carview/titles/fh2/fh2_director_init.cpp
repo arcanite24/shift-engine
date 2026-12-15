@@ -618,7 +618,7 @@ void Fh2SessionDirector::on_world_and_grid_ready(GameSession& s) {
     if (s.mode_lo == "showcase" || !s.cfg->showcase_name.empty()) {
       const std::string sc_target = s.cfg->showcase_name.empty() ? "jets" : s.cfg->showcase_name;
       if (!showcase_dir_.start_showcase_by_name(sc_target, &festival_anchor_, festival_anchor_heading_)) {
-        (void)showcase_dir_.start_showcase(1, &festival_anchor_, festival_anchor_heading_);
+        (void)showcase_dir_.start_showcase(3, &festival_anchor_, festival_anchor_heading_);
       }
       sync_showcase_pgeo_model(s, sc_target);
       std::printf("[FH2] showcase: started '%s' (vfs_recordings=%zu real_rec=%d pgeo=%d)\n",

@@ -8,32 +8,21 @@
 #include <memory>
 #include <vector>
 
+#include "shift/core/string_utils.h"
+
 namespace shift::games::fh2 {
 namespace fs = std::filesystem;
 
 namespace {
 
 constexpr int32_t kTitleUpdateSubPriority = 30;
-
-std::string lower_ascii(std::string_view s) {
-  std::string out(s);
-  for (char& c : out) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-  return out;
-}
+using shift::core::lower_ascii;
 
 bool eq_ci(std::string_view a, std::string_view b) {
-  if (a.size() != b.size()) return false;
-  for (size_t i = 0; i < a.size(); ++i) {
-    if (std::tolower(static_cast<unsigned char>(a[i])) != std::tolower(static_cast<unsigned char>(b[i]))) {
-      return false;
-    }
-  }
-  return true;
+  return shift::core::iequals_ascii(a, b);
 }
-
 bool ends_with_ci(std::string_view s, std::string_view suffix) {
-  if (s.size() < suffix.size()) return false;
-  return eq_ci(s.substr(s.size() - suffix.size()), suffix);
+  return shift::core::iends_with_ascii(s, suffix);
 }
 
 bool is_stfs_magic_bytes(const uint8_t* p) {

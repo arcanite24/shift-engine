@@ -472,10 +472,7 @@ void Fh2SessionDirector::on_overlay_nav(GameSession& s, int screen_id, int nav_i
         queue_async_save(s);
       }
       fu.map_first_discovery_open = false;
-      if (fu.map_destination_arrival_open) {
-        fu.map_destination_arrival_open = false;
-        populate_shell_career_events(s, /*open_destination_picker=*/true);
-      }
+      fu.map_destination_arrival_open = false;
       return;
     }
     if (nav == ShellNavInput::kConfirm) {

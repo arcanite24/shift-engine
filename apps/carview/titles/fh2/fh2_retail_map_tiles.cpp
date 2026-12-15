@@ -109,7 +109,11 @@ void ensure_map_profiles_loaded(Fh2RetailUiBridge& bridge, const shift::vfs::Vir
 void ensure_map_icon_sheets_loaded(Fh2RetailUiBridge& bridge, const shift::vfs::VirtualFileSystem* vfs,
                                    std::string_view lang) {
   const std::string lcode = lang.empty() ? std::string("EN") : upper_utf8(lang);
-  if (bridge.icon_sheet_lang == lcode && (bridge.has_icon_sheet_large || bridge.has_icon_sheet_small)) {
+  const std::string llo = lower_ascii(lcode);
+  if (bridge.icon_sheet_lang == lcode &&
+      (!bridge.has_icon_sheet_large || ui::atlas_find("fh2.map.icons.large." + llo, bridge.icon_sheet_large_uv)) &&
+      (!bridge.has_icon_sheet_small || ui::atlas_find("fh2.map.icons.small." + llo, bridge.icon_sheet_small_uv)) &&
+      (bridge.has_icon_sheet_large || bridge.has_icon_sheet_small)) {
     return;
   }
   bridge.icon_sheet_lang = lcode;

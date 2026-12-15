@@ -128,6 +128,11 @@ class FmvPlayer {
   // subtitles pull authentic localized strings from `Subtitles.str`.
   using SubtitleResolver = std::function<std::string(const std::string&)>;
   static void set_subtitle_resolver(SubtitleResolver fn);
+  // Title-registered hooks for per-movie subtitle cues and synthetic banner captions.
+  using MovieSubtitleProvider = std::function<std::string(FmvMovieId, std::string_view, int)>;
+  using BannerSubtitleProvider = std::function<std::string()>;
+  static void set_movie_subtitle_provider(MovieSubtitleProvider fn);
+  static void set_banner_subtitle_provider(BannerSubtitleProvider fn);
   // True when an in-process platform WMV decoder (Windows Media Foundation) is available.
   static bool has_native_wmv_decoder();
   // Probes video dimensions, frame rate, and duration (in-process MF on Windows for .wmv, else ffprobe).
