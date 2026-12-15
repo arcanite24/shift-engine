@@ -447,9 +447,10 @@ bool parse_tune_token(const std::string& kv, drive::CarTune& t) {
   if (key.rfind("Tuning_", 0) != 0) return false;
   const char* first = kv.data() + eq + 1;
   const char* last = kv.data() + kv.size();
-  if (first != last && *first == '+') {
+  if (first == last) return false;
+  if (*first == '+') {
     ++first;
-    if (first != last && *first == '-') return false;
+    if (first == last || *first == '-') return false;
   }
   char* end = nullptr;
   const double v = std::strtod(first, &end);
