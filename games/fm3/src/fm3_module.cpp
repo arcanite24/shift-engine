@@ -2,24 +2,24 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
+#include <cstdlib>
 #include <initializer_list>
+#include <map>
 #include <memory>
 #include <set>
+
+#include "shift/core/string_utils.h"
 
 namespace shift::games::fm3 {
 namespace fs = std::filesystem;
 
 namespace {
 
-bool eq_ci(std::string_view a, std::string_view b) {
-  if (a.size() != b.size()) return false;
-  for (size_t i = 0; i < a.size(); ++i) {
-    if (std::tolower(static_cast<unsigned char>(a[i])) != std::tolower(static_cast<unsigned char>(b[i]))) {
-      return false;
-    }
-  }
-  return true;
-}
+using shift::core::iends_with_ascii;
+using shift::core::iequals_ascii;
+using shift::core::istarts_with_ascii;
+using shift::core::lower_ascii;
 
 fs::path resolve_ci(const fs::path& root, std::initializer_list<std::string_view> parts) {
   std::error_code ec;
@@ -33,7 +33,7 @@ fs::path resolve_ci(const fs::path& root, std::initializer_list<std::string_view
     }
     fs::path matched;
     for (const auto& entry : fs::directory_iterator(cur, ec)) {
-      if (eq_ci(entry.path().filename().string(), part)) {
+      if (iequals_ascii(entry.path().filename().string(), part)) {
         matched = entry.path();
         break;
       }
@@ -44,8 +44,28 @@ fs::path resolve_ci(const fs::path& root, std::initializer_list<std::string_view
   return cur;
 }
 
-bool ends_with(std::string_view s, std::string_view suffix) {
-  return s.size() >= suffix.size() && s.compare(s.size() - suffix.size(), suffix.size(), suffix) == 0;
+bool is_showroom_track_stem(std::string_view stem) {
+  return iequals_ascii(stem, "uitrack") || iequals_ascii(stem, "homespace") || iequals_ascii(stem, "uiautoshow") ||
+         iequals_ascii(stem, "uiworkshop") || iequals_ascii(stem, "uipaintshop");
+}
+
+std::string normalize_ribbon_token(std::string_view raw) {
+  const std::string lo = lower_ascii(raw);
+  if (lo.empty()) return {};
+  if (lo.rfind("ribbon_", 0) == 0 && lo.size() > 7u) return lo;
+  bool all_digits = true;
+  for (char c : lo) {
+    if (!std::isdigit(static_cast<unsigned char>(c))) {
+      all_digits = false;
+      break;
+    }
+  }
+  if (all_digits) {
+    char buf[24];
+    std::snprintf(buf, sizeof(buf), "ribbon_%02d", std::atoi(lo.c_str()));
+    return buf;
+  }
+  return lo;
 }
 
 struct DbOverlayCandidate {
@@ -92,7 +112,7 @@ bool Fm3GameModule::matches_directory(const fs::path& game_root) const {
            fs::is_directory(resolve_ci(game_root, {"media", "tracks", "lagunaseca"}), ec) ||
            fs::is_directory(resolve_ci(game_root, {"digitalgauges"}), ec);
   }
-  if (fs::is_regular_file(game_root, ec) && eq_ci(game_root.extension().string(), ".iso")) {
+  if (fs::is_regular_file(game_root, ec) && iequals_ascii(game_root.extension().string(), ".iso")) {
     auto iso = shift::vfs::XisoMount::open(game_root, nullptr);
     return iso && (iso->exists("media/digitalgauges") || iso->exists("media/tracks/lagunaseca/bin.zip"));
   }
@@ -105,7 +125,7 @@ bool Fm3GameModule::mount_content(shift::vfs::VirtualFileSystem& vfs, const fs::
   if (fs::is_directory(disc1_or_iso, ec)) {
     auto m = shift::vfs::DirectoryMount::open(disc1_or_iso, error);
     if (!m) return false;
-    const std::string prefix = eq_ci(disc1_or_iso.filename().string(), "media") ? "media" : "";
+    const std::string prefix = iequals_ascii(disc1_or_iso.filename().string(), "media") ? "media" : "";
     vfs.mount(std::move(m), shift::vfs::MountLayer::kBaseDisc, 0, prefix);
   } else {
     auto m = shift::vfs::XisoMount::open(disc1_or_iso, error);
@@ -129,8 +149,8 @@ bool Fm3GameModule::mount_content(shift::vfs::VirtualFileSystem& vfs, const fs::
 
 bool Fm3GameModule::mount_disc2(shift::vfs::VirtualFileSystem& vfs, const fs::path& disc2_path, size_t* out_packages,
                                 std::string* error) {
-  return shift::vfs::mount_disc2_stfs_directory_or_iso(vfs, disc2_path, shift::vfs::MountPriority::kDisc2,
-                                                       out_packages, error);
+  return shift::vfs::mount_disc2_stfs_directory_or_iso(vfs, disc2_path, shift::vfs::MountPriority::kDisc2, out_packages,
+                                                       error);
 }
 
 std::unique_ptr<shift::catalog::ForzaSqliteCatalog> Fm3GameModule::open_catalog(
@@ -148,8 +168,8 @@ std::unique_ptr<shift::catalog::ForzaSqliteCatalog> Fm3GameModule::open_catalog(
       const size_t slash = vpath.rfind('/');
       const std::string_view base =
           (slash == std::string::npos) ? std::string_view(vpath) : std::string_view(vpath).substr(slash + 1);
-      const bool is_merge = ends_with(base, "_merge.slt") || ends_with(base, "_patch.slt");
-      const bool is_sql = ends_with(base, ".sql");
+      const bool is_merge = iends_with_ascii(base, "_merge.slt") || iends_with_ascii(base, "_patch.slt");
+      const bool is_sql = iends_with_ascii(base, ".sql");
       if (!is_merge && !is_sql) continue;
 
       DbOverlayCandidate c;
@@ -208,6 +228,106 @@ std::unique_ptr<shift::catalog::ForzaSqliteCatalog> Fm3GameModule::open_catalog(
   }
 
   return catalog;
+}
+
+std::pair<std::string, std::string> Fm3GameModule::parse_track_ribbon_spec(std::string_view spec) {
+  std::string_view s = spec;
+  while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front()))) s.remove_prefix(1);
+  while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) s.remove_suffix(1);
+  const size_t sep = s.find_first_of("/:#");
+  if (sep == std::string_view::npos) return {std::string(s), {}};
+  std::string track(s.substr(0, sep));
+  std::string ribbon = normalize_ribbon_token(s.substr(sep + 1));
+  return {std::move(track), std::move(ribbon)};
+}
+
+std::vector<std::string> Fm3GameModule::discover_tracks(const shift::vfs::VirtualFileSystem& vfs,
+                                                        const shift::catalog::IRacingCatalog* catalog) const {
+  constexpr std::string_view kPrefix = "media/tracks/";
+  std::map<std::string, std::string> canonical_by_lo;
+  if (catalog) {
+    for (const auto& t : catalog->tracks()) {
+      if (t.media_name.empty() || t.is_homespace) continue;
+      const std::string lo = lower_ascii(t.media_name);
+      if (canonical_by_lo.find(lo) == canonical_by_lo.end()) {
+        canonical_by_lo.emplace(lo, t.media_name);
+      }
+    }
+  }
+
+  std::map<std::string, std::string> found_racing;
+  std::map<std::string, std::string> found_showroom;
+  for (const auto& vpath : vfs.list_files("media/tracks")) {
+    if (vpath.size() <= kPrefix.size() || !istarts_with_ascii(vpath, kPrefix)) continue;
+    const std::string_view tail = std::string_view(vpath).substr(kPrefix.size());
+    const size_t slash = tail.find('/');
+    if (slash == std::string_view::npos) continue;
+    const std::string_view track = tail.substr(0, slash);
+    const std::string_view rest = tail.substr(slash + 1);
+    if (track.empty()) continue;
+    if (!iequals_ascii(rest, "bin.zip") && !iends_with_ascii(rest, ".col") && !iends_with_ascii(rest, ".pvs")) {
+      continue;
+    }
+    const std::string lo = lower_ascii(track);
+    auto cit = canonical_by_lo.find(lo);
+    const std::string disp = (cit != canonical_by_lo.end()) ? cit->second : std::string(track);
+    if (is_showroom_track_stem(track)) {
+      found_showroom.emplace(lo, disp);
+    } else {
+      found_racing.emplace(lo, disp);
+    }
+  }
+
+  const auto& chosen = !found_racing.empty() ? found_racing : found_showroom;
+  std::vector<std::string> out;
+  out.reserve(chosen.size());
+  for (const auto& [_, name] : chosen) out.push_back(name);
+  return out;
+}
+
+std::vector<std::string> Fm3GameModule::discover_track_ribbons(const shift::vfs::VirtualFileSystem& vfs,
+                                                               std::string_view track_name,
+                                                               const shift::catalog::IRacingCatalog* catalog) const {
+  const std::string tlo = lower_ascii(track_name);
+  if (tlo.empty()) return {"ribbon_00"};
+  std::set<std::string> ribbons;
+
+  const std::string track_prefix = "media/tracks/" + tlo + "/";
+  for (const auto& vpath : vfs.list_files("media/tracks/" + tlo)) {
+    if (!istarts_with_ascii(vpath, track_prefix)) continue;
+    const std::string_view tail = std::string_view(vpath).substr(track_prefix.size());
+    const size_t slash = tail.find('/');
+    if (slash == std::string_view::npos) continue;
+    const std::string_view sub = tail.substr(0, slash);
+    const std::string_view file = tail.substr(slash + 1);
+    if (!istarts_with_ascii(sub, "ribbon_")) continue;
+    if (iends_with_ascii(file, ".col") || iends_with_ascii(file, ".pvs")) {
+      ribbons.insert(lower_ascii(sub));
+    }
+  }
+
+  const std::string geo_prefix = "media/ai/tracks/" + tlo + "_";
+  for (const auto& vpath : vfs.list_files("media/ai/tracks")) {
+    if (!istarts_with_ascii(vpath, geo_prefix) || !iends_with_ascii(vpath, ".geo")) continue;
+    const std::string_view num =
+        std::string_view(vpath).substr(geo_prefix.size(), vpath.size() - geo_prefix.size() - 4u);
+    const std::string norm = normalize_ribbon_token(num);
+    if (!norm.empty()) ribbons.insert(norm);
+  }
+
+  if (catalog && ribbons.empty()) {
+    for (const auto& t : catalog->tracks()) {
+      if (!iequals_ascii(t.media_name, track_name) && !iequals_ascii(t.short_name, track_name)) continue;
+      if (t.ribbon_index >= 0) {
+        char buf[24];
+        std::snprintf(buf, sizeof(buf), "ribbon_%02d", int(t.ribbon_index));
+        ribbons.insert(buf);
+      }
+    }
+  }
+
+  if (ribbons.empty()) ribbons.insert("ribbon_00");
+  return {ribbons.begin(), ribbons.end()};
 }
 
 void register_fm3_module(shift::TitleRegistry& registry) {

@@ -350,8 +350,9 @@ void SceneHost::set_frame_state(const float view_proj[16], const std::array<floa
   last_frame_time_sec_ = real_time_sec;
   has_last_frame_time_ = true;
 
-  const world::TodState eff_tod = showroom_interior_ ? build_studio_interior_tod(studio_lighting_)
-                                                     : (tod_state ? *tod_state : synthesize_tod_from_sky(sky));
+  world::TodState eff_tod = showroom_interior_ ? build_studio_interior_tod(studio_lighting_)
+                                               : (tod_state ? *tod_state : synthesize_tod_from_sky(sky));
+  if (!showroom_interior_) apply_material_lighting_to_tod(eff_tod, tod_state != nullptr);
   grading_.update(r_, dt, sky, showroom_interior_ ? nullptr : tod_state);
 
   double M_d[16]{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
@@ -395,18 +396,12 @@ void SceneHost::set_frame_state(const float view_proj[16], const std::array<floa
   ShowroomFrame frame = primary_->frame();
   std::memcpy(frame.view_projection, vp_model, sizeof(vp_model));
   std::memcpy(frame.transparent_view_projection, vp_model, sizeof(vp_model));
-  frame.eye[0] = eye_model[0];
-  frame.eye[1] = eye_model[1];
-  frame.eye[2] = eye_model[2];
-  frame.eye[3] = 1.0f;
-  frame.key_light[0] = sun_model[0];
-  frame.key_light[1] = sun_model[1];
-  frame.key_light[2] = sun_model[2];
-  frame.key_light[3] = 1.0f;
-  frame.fill_light[0] = -0.60f;
-  frame.fill_light[1] = 0.35f;
-  frame.fill_light[2] = 0.72f;
-  frame.fill_light[3] = 0.35f;
+  const float eye_v[4] = {eye_model[0], eye_model[1], eye_model[2], 1.0f};
+  const float key_v[4] = {sun_model[0], sun_model[1], sun_model[2], 1.0f};
+  const float fill_v[4] = {-0.60f, 0.35f, 0.72f, 0.35f};
+  std::memcpy(frame.eye, eye_v, sizeof(eye_v));
+  std::memcpy(frame.key_light, key_v, sizeof(key_v));
+  std::memcpy(frame.fill_light, fill_v, sizeof(fill_v));
   frame.options[0] = world_gain;
   frame.options[1] = 1.0f;
   frame.options[3] = 1.0f;
@@ -420,6 +415,7 @@ void SceneHost::set_frame_state(const float view_proj[16], const std::array<floa
     const bool live_tod_cube = tod_state && frame.shadow_far_bias[2] > 0.5f;
     compute_night_reflect_tint(eff_tod.switch_on_lights, frame.reflect_tint, live_tod_cube);
   }
+  apply_material_lighting_to_frame(frame, showroom_interior_ || (tod_state != nullptr));
   primary_->set_frame(frame);
 
   if (have_player) {
@@ -692,6 +688,7 @@ void SceneHost::shutdown() {
   last_streamed_glow_gen_ = 0u;
   has_xpr_cubemap_ = false;
   has_last_frame_time_ = false;
+  mat_lighting_.reset();
 }
 
 void build_vulkan_camera_vp_with_up(const std::array<float, 3>& eye, const std::array<float, 3>& target,

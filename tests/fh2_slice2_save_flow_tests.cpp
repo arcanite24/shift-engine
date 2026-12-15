@@ -9,6 +9,7 @@
 #include <string>
 
 #include "fh2_opening_fixture.h"
+#include "fh2_test_fixtures.h"
 #include "games/fh2/fh2_flow_controller.h"
 #include "games/fh2/fh2_save.h"
 #include "games/fh2/fh2_session.h"
@@ -253,7 +254,7 @@ void test_completed_zero_xp_save_preserves_starter_and_pose() {
 
 void test_career_save_round_trip() {
   TempDir directory("career");
-  shift::vfs::VirtualFileSystem vfs;
+  const auto vfs = fh2_test::make_canonical_vfs();
   fh2::Fh2OpenWorldSession session;
   CHECK(session.init(vfs, directory.path));
   CHECK(session.select_starter_car(2, false));
@@ -313,7 +314,7 @@ void test_career_save_round_trip() {
 
 void test_showcase_payout_round_trip() {
   TempDir directory("showcase");
-  shift::vfs::VirtualFileSystem vfs;
+  const auto vfs = fh2_test::make_canonical_vfs();
   fh2::Fh2OpenWorldSession session;
   std::string error;
   CHECK(session.init(vfs, directory.path, &error));
@@ -359,7 +360,7 @@ void test_showcase_payout_round_trip() {
 }
 
 void test_showcase_unlock_progression() {
-  shift::vfs::VirtualFileSystem vfs;
+  const auto vfs = fh2_test::make_canonical_vfs();
   fh2::Fh2OpenWorldSession session;
   CHECK(session.init(vfs, {}));
   CHECK(!session.showcase_unlocked(561));

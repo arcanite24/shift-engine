@@ -91,6 +91,7 @@ void GameSession::sync_frame_tod_and_tunnel(float dt_sec, bool snap_zones) {
     sys.gpu_host.set_wind_direction(wx, wz);
   }
   sys.gpu_host.set_tunnel_blend(last_tunnel_blend);
+  sys.gpu_host.set_material_and_lighting(mat_profile, backend ? &backend->lighting() : nullptr);
 }
 
 std::vector<GpuCarPose> GameSession::build_poses_with_fx(bool is_cockpit, float dt_sec) {

@@ -11,12 +11,22 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <unordered_map>
 #include <vector>
 
+namespace shift::vfs {
+class VirtualFileSystem;
+}
+namespace shift::catalog {
+class IRacingCatalog;
+}
+
 namespace shift::games::fm4 {
+
+struct Fm4CareerDataCatalog;
 
 enum class Fm4EventMedal : uint8_t {
   kNone = 0,
@@ -40,14 +50,14 @@ struct Fm4GarageCar {
 struct Fm4WorldTourEventCard {
   std::string event_id;
   std::string title;
-  std::string category;        // "Manufacturer Cup", "Class Showcase", "Track Championship", "Season Championship"
-  std::string track_media;     // e.g. "BerneseAlps", "Hockenheimring", "PhysicsTrack", "LagunaSeca", "LeMans", "TopGear"
+  std::string category;     // "Manufacturer Cup", "Class Showcase", "Track Championship", "Season Championship"
+  std::string track_media;  // e.g. "BerneseAlps", "Hockenheimring", "PhysicsTrack", "LagunaSeca", "LeMans", "TopGear"
   std::string track_display;
-  int season = 1;              // 1..10
-  int stop_index = 1;          // 1..stops_in_season
+  int season = 1;      // 1..10
+  int stop_index = 1;  // 1..stops_in_season
   bool is_championship_finale = false;
-  int32_t target_class = 0;    // 0=F .. 9=R1
-  std::string required_make;   // non-empty for Manufacturer Cup
+  int32_t target_class = 0;   // 0=F .. 9=R1
+  std::string required_make;  // non-empty for Manufacturer Cup
   uint32_t laps = 3;
   int64_t base_cr_payout = 10000;
   int64_t driver_xp_reward = 1500;
@@ -223,17 +233,23 @@ class Fm4CareerSession {
   static std::string normalize_make_key(std::string_view make);
   static std::string infer_make_from_car_media(std::string_view car_media);
 
-  static int64_t affinity_xp_threshold(int level);       // levels 0..50, monotonically increasing
-  static int compute_affinity_level(int64_t xp);         // 0..50
-  static int64_t affinity_level_credit_bonus(int level); // per-level CR bonus for levels 1..50
-  static int upgrade_discount_for_level(int level);      // 0->0%, 1->25%, 2->50%, 3->75%, 4..50->100%
+  static int64_t affinity_xp_threshold(int level);        // levels 0..50, monotonically increasing
+  static int compute_affinity_level(int64_t xp);          // 0..50
+  static int64_t affinity_level_credit_bonus(int level);  // per-level CR bonus for levels 1..50
+  static int upgrade_discount_for_level(int level);       // 0->0%, 1->25%, 2->50%, 3->75%, 4..50->100%
 
-  static int64_t driver_xp_threshold(int level);         // levels 1..999, monotonically increasing
-  static int compute_driver_level(int64_t xp);           // 1..999
+  static int64_t driver_xp_threshold(int level);  // levels 1..999, monotonically increasing
+  static int compute_driver_level(int64_t xp);    // 1..999
   static DriverLevelRewardOffer build_level_reward_offer(int driver_level);
 
   // Isolated FM4 save path: `<state_root>/games/fm4/saves/career.fm4save`.
   static std::filesystem::path default_save_path(const std::filesystem::path& state_root);
+
+  // Hydrates tracks, prize pools, events, and Rivals ladders from mounted VFS + gamedb.slt.
+  bool load_from_mounted_catalog(const shift::vfs::VirtualFileSystem& vfs,
+                                 const shift::catalog::IRacingCatalog* catalog, std::string* error = nullptr);
+  bool has_mounted_catalog() const;
+  const Fm4CareerDataCatalog* mounted_catalog() const { return mounted_data_.get(); }
 
   // 10-Season Adaptive World Tour (FM4-25).
   std::vector<Fm4WorldTourEventCard> build_adaptive_event_cards(int32_t current_car_class,
@@ -266,6 +282,7 @@ class Fm4CareerSession {
                                     std::string_view car_media, std::string_view car_make = {},
                                     const RivalsGhostRecord* ghost = nullptr);
   const RivalsGhostRecord* best_rivals_ghost(std::string_view event_id) const;
+  void set_rivals_ghost(std::string_view event_id, RivalsGhostRecord ghost);
   std::string rivals_summary_text() const;
 
   // FM3 -> FM4 Profile Loyalty Importer (FM4-26, FM4-29).
@@ -307,7 +324,10 @@ class Fm4CareerSession {
  private:
   void seed_default_rivals();
   void seed_starter_garage();
+  DriverLevelRewardOffer build_session_level_reward_offer(int driver_level) const;
   RivalsEventLadder* find_rivals_event_mut(std::string_view event_id);
+
+  std::shared_ptr<Fm4CareerDataCatalog> mounted_data_;
 
   int64_t credits_ = 25000;
   int64_t total_winnings_ = 0;

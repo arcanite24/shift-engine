@@ -13,100 +13,26 @@
 #include <utility>
 
 #include "drive/save.h"
+#include "games/fm4/fm4_career_data.h"
 #include "profile/profiles.h"
+#include "shift/core/string_utils.h"
 
 namespace shift::games::fm4 {
 namespace fs = std::filesystem;
 
 namespace {
 
+using shift::core::lower_ascii;
+using shift::core::trim_ascii;
+
 constexpr std::array<const char*, 10> kSeasonNames = {
-    "Rookie", "Amateur", "Clubman", "Sportsman", "Semi-Pro",
-    "Expert", "Professional", "Master", "Championship", "World Champion",
+    "Rookie", "Amateur",      "Clubman", "Sportsman",    "Semi-Pro",
+    "Expert", "Professional", "Master",  "Championship", "World Champion",
 };
 
 constexpr std::array<const char*, 10> kClassNames = {
     "F", "E", "D", "C", "B", "A", "S", "R3", "R2", "R1",
 };
-
-struct TrackSpec {
-  const char* media;
-  const char* display;
-  uint32_t base_laps;
-};
-
-constexpr std::array<TrackSpec, 12> kFm4Tracks = {{
-    {"BerneseAlps", "Bernese Alps", 3},
-    {"Hockenheimring", "Hockenheimring", 3},
-    {"PhysicsTrack", "Benchmark High Speed Ring", 4},
-    {"LagunaSeca", "Mazda Raceway Laguna Seca", 3},
-    {"LeMans", "Circuit de la Sarthe (Le Mans)", 2},
-    {"TopGear", "Top Gear Test Track", 4},
-    {"Infineon", "Infineon Raceway", 3},
-    {"Indianapolis", "Indianapolis Motor Speedway", 4},
-    {"Silverstone", "Silverstone Racing Circuit", 3},
-    {"Suzuka", "Suzuka Circuit", 3},
-    {"Mugello", "Mugello Autodromo Internazionale", 3},
-    {"Sebring", "Sebring International Raceway", 3},
-}};
-
-struct PrizeCarTemplate {
-  const char* media;
-  const char* display;
-  const char* make;
-  int year;
-  int32_t car_class;
-  int pi;
-};
-
-// Curated tiered prize cars across F..R1 for multi-choice Driver Level rewards (Levels 2..999).
-constexpr std::array<PrizeCarTemplate, 24> kPrizeCarPool = {{
-    // Tier 0 (F / E)
-    {"FOR_FiestaZetecS_09", "2009 Ford Fiesta Zetec S", "Ford", 2009, 0, 195},
-    {"HON_FitSport_09", "2009 Honda Fit Sport", "Honda", 2009, 0, 185},
-    {"VW_Fox_11", "2011 Volkswagen Fox", "Volkswagen", 2011, 0, 175},
-    {"NIS_VersaSL_09", "2009 Nissan Versa SL", "Nissan", 2009, 0, 188},
-    // Tier 1 (D / C)
-    {"MAZ_MX5Superlight_10", "2010 Mazda MX-5 Superlight", "Mazda", 2010, 2, 340},
-    {"HON_CivicSi_06", "2006 Honda Civic Si Coupe", "Honda", 2006, 2, 332},
-    {"SUB_ImprezaWRXSTI_08", "2008 Subaru Impreza WRX STI", "Subaru", 2008, 3, 412},
-    {"VW_GolfR_10", "2010 Volkswagen Golf R", "Volkswagen", 2010, 3, 418},
-    // Tier 2 (B / A)
-    {"BMW_M3E92_08", "2008 BMW M3", "BMW", 2008, 5, 535},
-    {"POR_997GT3_07", "2007 Porsche 911 GT3", "Porsche", 2007, 5, 585},
-    {"AUD_R8_08", "2008 Audi R8 4.2 FSI", "Audi", 2008, 5, 555},
-    {"CHE_CamaroSS_10", "2010 Chevrolet Camaro SS", "Chevrolet", 2010, 4, 488},
-    // Tier 3 (S)
-    {"FER_458Italia_10", "2010 Ferrari 458 Italia", "Ferrari", 2010, 6, 623},
-    {"VIP_Viper_13", "2013 SRT Viper GTS", "SRT", 2013, 6, 638},
-    {"LAM_GallardoLP570_11", "2011 Lamborghini Gallardo LP570-4", "Lamborghini", 2011, 6, 645},
-    {"MCL_MP412C_11", "2011 McLaren MP4-12C", "McLaren", 2011, 6, 665},
-    // Tier 4 (R3 / R2)
-    {"POR_045_GT3RSR_11", "2011 Porsche #45 Flying Lizard 911 GT3-RSR", "Porsche", 2011, 7, 790},
-    {"FER_458GTE_11", "2011 Ferrari #62 Risi Competizione 458", "Ferrari", 2011, 7, 795},
-    {"BMW_M3GT2_09", "2009 BMW #92 Rahal Letterman M3 GT2", "BMW", 2009, 7, 785},
-    {"AST_DBR9_08", "2008 Aston Martin #009 DBR9", "Aston Martin", 2008, 8, 845},
-    // Tier 5 (R1)
-    {"PEU_908_09", "2009 Peugeot #9 Team Total 908", "Peugeot", 2009, 9, 965},
-    {"AUD_R15Plus_11", "2011 Audi #2 Audi Sport Team Joest R15++", "Audi", 2011, 9, 975},
-    {"AST_LolaB0960_09", "2009 Aston Martin #007 Lola", "Aston Martin", 2009, 9, 960},
-    {"ACU_15_ARX01B_08", "2008 Acura #15 Lowe's Fernandez ARX-01b", "Acura", 2008, 9, 940},
-}};
-
-std::string trim_ascii(std::string_view s) {
-  size_t b = 0;
-  while (b < s.size() && std::isspace(static_cast<unsigned char>(s[b]))) ++b;
-  size_t e = s.size();
-  while (e > b && std::isspace(static_cast<unsigned char>(s[e - 1]))) --e;
-  return std::string(s.substr(b, e - b));
-}
-
-std::string lower_ascii(std::string_view s) {
-  std::string out;
-  out.reserve(s.size());
-  for (unsigned char c : s) out.push_back(static_cast<char>(std::tolower(c)));
-  return out;
-}
 
 std::string encode_token(std::string_view s) {
   if (s.empty()) return "-";
@@ -214,7 +140,7 @@ Fm4GarageCar make_garage_car_from_choice(const GiftCarChoice& c, std::string sou
 }
 
 bool parse_i64_strict(std::string_view sv, int64_t& out) {
-  const std::string s = trim_ascii(sv);
+  const std::string s(trim_ascii(sv));
   if (s.empty()) return false;
   char* endp = nullptr;
   const long long v = std::strtoll(s.c_str(), &endp, 10);
@@ -519,42 +445,56 @@ int Fm4CareerSession::compute_driver_level(int64_t xp) {
 }
 
 DriverLevelRewardOffer Fm4CareerSession::build_level_reward_offer(int driver_level) {
-  const int lv = std::clamp(driver_level, 2, kMaxDriverLevel);
-  DriverLevelRewardOffer offer{};
-  offer.driver_level = lv;
+  return build_fm4_level_reward_offer(driver_level, fm4_default_fallback_prize_cars());
+}
 
-  // Select a tier (0..5) based on driver level; each tier has 4 cars, and we offer 3..4 selectable cars.
-  size_t tier = 0;
-  if (lv <= 5) {
-    tier = 0;
-  } else if (lv <= 15) {
-    tier = 1;
-  } else if (lv <= 30) {
-    tier = 2;
-  } else if (lv <= 45) {
-    tier = 3;
-  } else if (lv <= 60) {
-    tier = 4;
-  } else {
-    tier = 5;
+DriverLevelRewardOffer Fm4CareerSession::build_session_level_reward_offer(int driver_level) const {
+  if (mounted_data_ && !mounted_data_->prize_cars.empty()) {
+    return build_fm4_level_reward_offer(driver_level, mounted_data_->prize_cars);
+  }
+  return build_level_reward_offer(driver_level);
+}
+
+bool Fm4CareerSession::has_mounted_catalog() const {
+  return mounted_data_ && mounted_data_->loaded_from_mounted_data;
+}
+
+bool Fm4CareerSession::load_from_mounted_catalog(const shift::vfs::VirtualFileSystem& vfs,
+                                                 const shift::catalog::IRacingCatalog* catalog, std::string* error) {
+  auto next = std::make_shared<Fm4CareerDataCatalog>();
+  if (!load_fm4_career_data_from_mounted(vfs, catalog, *next, error)) return false;
+
+  // Preserve any existing per-event Rivals progress when switching to mounted ladders.
+  if (!next->rivals_events.empty()) {
+    std::unordered_map<std::string, RivalsEventLadder> prev_by_id;
+    for (const auto& ev : rivals_events_) prev_by_id.emplace(ev.event_id, ev);
+    rivals_events_ = next->rivals_events;
+    for (auto& ev : rivals_events_) {
+      if (auto it = prev_by_id.find(ev.event_id); it != prev_by_id.end()) {
+        ev.active_rival_index = std::min(it->second.active_rival_index, ev.rivals.size());
+        ev.rivals_beaten = it->second.rivals_beaten;
+        ev.has_player_best = it->second.has_player_best;
+        ev.player_best_time_s = it->second.player_best_time_s;
+        ev.player_best_clean = it->second.player_best_clean;
+        ev.player_best_car_media = it->second.player_best_car_media;
+      }
+    }
   }
 
-  const size_t base_idx = tier * 4u;
-  const size_t choice_count = (lv % 2 == 0) ? 3u : 4u;  // 3..4 choices per level-up
-  const size_t rot = static_cast<size_t>(lv) % 4u;
-  offer.choices.reserve(choice_count);
-  for (size_t i = 0; i < choice_count; ++i) {
-    const auto& tpl = kPrizeCarPool[base_idx + ((rot + i) % 4u)];
-    GiftCarChoice ch{};
-    ch.media_name = tpl.media;
-    ch.display_name = tpl.display;
-    ch.make_name = tpl.make;
-    ch.year = tpl.year;
-    ch.car_class = tpl.car_class;
-    ch.pi = tpl.pi;
-    offer.choices.push_back(std::move(ch));
+  // If still on untouched default starter garage, seed starter from mounted prize pool if absent.
+  if (garage_.size() == 1u && garage_[0].source == "starter" && !next->prize_cars.empty()) {
+    const std::string want = lower_ascii(garage_[0].media_name);
+    const bool found = std::any_of(next->prize_cars.begin(), next->prize_cars.end(),
+                                   [&](const Fm4PrizeCarDef& c) { return lower_ascii(c.media_name) == want; });
+    if (!found) {
+      const auto& sc = next->prize_cars.front();
+      garage_[0] = Fm4GarageCar{sc.media_name, sc.display_name, sc.make_name, sc.year, sc.car_class, sc.pi, "starter"};
+      active_car_media_ = sc.media_name;
+    }
   }
-  return offer;
+
+  mounted_data_ = std::move(next);
+  return true;
 }
 
 fs::path Fm4CareerSession::default_save_path(const fs::path& state_root) {
@@ -580,97 +520,7 @@ void Fm4CareerSession::seed_starter_garage() {
 }
 
 void Fm4CareerSession::seed_default_rivals() {
-  rivals_events_.clear();
-  rivals_events_.push_back(RivalsEventLadder{
-      "rivals_alps_a",
-      "Bernese Alps Class A Rivals",
-      "BerneseAlps",
-      5,
-      {
-          {"M. ROSSI", "AUD_R8_08", 118.500, false, 6000, 800},
-          {"A. TAKAHASHI", "BMW_M3E92_08", 114.200, true, 9000, 1100},
-          {"K. WEBER", "POR_997GT3_07", 110.800, true, 14000, 1500},
-          {"L. LAURENT", "FER_458Italia_10", 107.400, true, 22000, 2200},
-      },
-      0,
-      false,
-      0.0,
-      false,
-      {},
-      0,
-  });
-
-  rivals_events_.push_back(RivalsEventLadder{
-      "rivals_hockenheim_s",
-      "Hockenheimring Supercar Rivals",
-      "Hockenheimring",
-      6,
-      {
-          {"S. MORETTI", "FER_458Italia_10", 108.900, true, 10000, 1200},
-          {"D. VANCE", "VIP_Viper_13", 105.400, true, 15000, 1600},
-          {"R. SATO", "MCL_MP412C_11", 102.100, true, 24000, 2400},
-      },
-      0,
-      false,
-      0.0,
-      false,
-      {},
-      0,
-  });
-
-  rivals_events_.push_back(RivalsEventLadder{
-      "rivals_topgear_b",
-      "Top Gear Test Track Power Lap",
-      "TopGear",
-      4,
-      {
-          {"STIG BENCHMARK", "SUB_ImprezaWRXSTI_08", 86.500, true, 7500, 950},
-          {"T. CLARK", "CHE_CamaroSS_10", 83.200, true, 12000, 1300},
-          {"J. HAMMOND", "POR_997GT3_07", 79.800, true, 18000, 1900},
-      },
-      0,
-      false,
-      0.0,
-      false,
-      {},
-      0,
-  });
-
-  rivals_events_.push_back(RivalsEventLadder{
-      "rivals_benchmark_a",
-      "Benchmark High Speed Ring Rivals",
-      "PhysicsTrack",
-      5,
-      {
-          {"TEST DRIVER", "BMW_M3E92_08", 92.400, true, 8000, 1000},
-          {"PRO ENGINEER", "POR_997GT3_07", 88.900, true, 13500, 1450},
-          {"FACTORY ACE", "VIP_Viper_13", 85.100, true, 20000, 2100},
-      },
-      0,
-      false,
-      0.0,
-      false,
-      {},
-      0,
-  });
-
-  rivals_events_.push_back(RivalsEventLadder{
-      "rivals_lemans_r1",
-      "Le Mans Prototype Rivals",
-      "LeMans",
-      9,
-      {
-          {"H. MULLER", "AST_LolaB0960_09", 214.000, true, 18000, 1800},
-          {"T. KRISTEN", "AUD_R15Plus_11", 206.500, true, 28000, 2600},
-          {"S. BOURDAIS", "PEU_908_09", 199.800, true, 42000, 3500},
-      },
-      0,
-      false,
-      0.0,
-      false,
-      {},
-      0,
-  });
+  rivals_events_ = fm4_default_fallback_rivals();
 }
 
 // =============================================================================
@@ -683,18 +533,21 @@ std::vector<Fm4WorldTourEventCard> Fm4CareerSession::build_adaptive_event_cards(
   const int stop = std::clamp(world_tour_stop_, 1, stops_in_season(season));
   const bool is_finale = (stop >= stops_in_season(season));
   const int32_t clamped_cls = std::clamp<int32_t>(current_car_class, 0, 9);
-  const std::string clean_make = trim_ascii(current_car_make);
+  const std::string clean_make(trim_ascii(current_car_make));
   const std::string make_disp = clean_make.empty() ? std::string("Factory") : clean_make;
   const std::string cls_str = class_name(clamped_cls);
   const std::string s_name = season_name(season);
 
-  // Choose 3 distinct real FM4 tracks deterministically rotating by season & stop.
-  const size_t base_track = static_cast<size_t>((season - 1) * 3 + (stop - 1) * 2) % kFm4Tracks.size();
-  const auto& trk0 = kFm4Tracks[base_track % kFm4Tracks.size()];
-  const auto& trk1 = kFm4Tracks[(base_track + 1u) % kFm4Tracks.size()];
-  const auto& trk2 = kFm4Tracks[(base_track + 2u) % kFm4Tracks.size()];
+  // Choose 3 distinct tracks from mounted catalog (or fallback when unmounted).
+  const auto& active_tracks =
+      (mounted_data_ && !mounted_data_->tracks.empty()) ? mounted_data_->tracks : fm4_default_fallback_tracks();
+  const size_t base_track = static_cast<size_t>((season - 1) * 3 + (stop - 1) * 2) % active_tracks.size();
+  const auto& trk0 = active_tracks[base_track % active_tracks.size()];
+  const auto& trk1 = active_tracks[(base_track + 1u) % active_tracks.size()];
+  const auto& trk2 = active_tracks[(base_track + 2u) % active_tracks.size()];
 
-  const int64_t season_cr_base = 8000 + static_cast<int64_t>(season - 1) * 4500 + static_cast<int64_t>(clamped_cls) * 1500;
+  const int64_t season_cr_base =
+      8000 + static_cast<int64_t>(season - 1) * 4500 + static_cast<int64_t>(clamped_cls) * 1500;
   const int64_t season_xp_base = 1200 + static_cast<int64_t>(season - 1) * 450;
   const int64_t season_aff_base = 1100 + static_cast<int64_t>(season - 1) * 350;
 
@@ -816,6 +669,9 @@ std::vector<Fm4WorldTourEventCard> Fm4CareerSession::build_adaptive_event_cards(
     cards.push_back(std::move(f2));
   }
 
+  if (mounted_data_ && !mounted_data_->events.empty()) {
+    enrich_fm4_cards_from_mounted_events(*mounted_data_, season, stop, cards);
+  }
   return cards;
 }
 
@@ -839,7 +695,8 @@ Fm4RaceResultSummary Fm4CareerSession::record_world_tour_race_result(const Fm4Ra
 
   // Payout calculation.
   const double cr_mult = position_cr_multiplier(pos);
-  out.base_cr = std::max<int64_t>(0, static_cast<int64_t>(std::llround(static_cast<double>(input.base_cr_payout) * cr_mult)));
+  out.base_cr =
+      std::max<int64_t>(0, static_cast<int64_t>(std::llround(static_cast<double>(input.base_cr_payout) * cr_mult)));
   const int diff_pct = std::clamp(input.difficulty_bonus_pct, 0, 150);
   out.difficulty_bonus_cr = (out.base_cr * static_cast<int64_t>(diff_pct)) / 100;
   out.clean_bonus_cr = (input.clean_lap && out.base_cr > 0) ? std::max<int64_t>(500, (out.base_cr * 10) / 100) : 0;
@@ -978,7 +835,7 @@ std::vector<DriverLevelRewardOffer> Fm4CareerSession::add_driver_xp(int64_t xp_d
   if (driver_level_ > last_rewarded_level_) {
     created.reserve(static_cast<size_t>(driver_level_ - last_rewarded_level_));
     for (int lv = last_rewarded_level_ + 1; lv <= driver_level_; ++lv) {
-      DriverLevelRewardOffer offer = build_level_reward_offer(lv);
+      DriverLevelRewardOffer offer = build_session_level_reward_offer(lv);
       level_offers_.push_back(offer);
       created.push_back(std::move(offer));
     }
@@ -1066,8 +923,7 @@ RivalsLapResult Fm4CareerSession::submit_rivals_lap(std::string_view event_id, d
   res.accepted = true;
 
   // Update player's personal best (clean always beats dirty).
-  if (!ev->has_player_best ||
-      rivals_lap_beats(lap_time_s, clean_lap, ev->player_best_time_s, ev->player_best_clean)) {
+  if (!ev->has_player_best || rivals_lap_beats(lap_time_s, clean_lap, ev->player_best_time_s, ev->player_best_clean)) {
     ev->has_player_best = true;
     ev->player_best_time_s = lap_time_s;
     ev->player_best_clean = clean_lap;
@@ -1092,8 +948,7 @@ RivalsLapResult Fm4CareerSession::submit_rivals_lap(std::string_view event_id, d
       total_winnings_ += res.bounty_cr_earned;
       (void)add_driver_xp(res.driver_xp_earned);
 
-      const std::string resolved_make =
-          car_make.empty() ? infer_make_from_car_media(car_media) : std::string(car_make);
+      const std::string resolved_make = car_make.empty() ? infer_make_from_car_media(car_media) : std::string(car_make);
       if (!resolved_make.empty() && res.affinity_xp_earned > 0) {
         (void)add_manufacturer_affinity_xp(resolved_make, res.affinity_xp_earned);
       }
@@ -1118,6 +973,11 @@ RivalsLapResult Fm4CareerSession::submit_rivals_lap(std::string_view event_id, d
 const RivalsGhostRecord* Fm4CareerSession::best_rivals_ghost(std::string_view event_id) const {
   auto it = rivals_ghosts_.find(std::string(event_id));
   return (it != rivals_ghosts_.end()) ? &it->second : nullptr;
+}
+
+void Fm4CareerSession::set_rivals_ghost(std::string_view event_id, RivalsGhostRecord ghost) {
+  if (event_id.empty() || !ghost.valid()) return;
+  rivals_ghosts_[std::string(event_id)] = std::move(ghost);
 }
 
 std::string Fm4CareerSession::rivals_summary_text() const {
@@ -1175,7 +1035,7 @@ bool Fm4CareerSession::import_fm3_loyalty(const fs::path& fm3_save_path, Fm4Loya
   bool first_line = true;
   while (std::getline(is, line)) {
     if (!line.empty() && line.back() == '\r') line.pop_back();
-    const std::string trimmed = trim_ascii(line);
+    const std::string trimmed(trim_ascii(line));
     if (trimmed.empty() || trimmed[0] == '#' || trimmed[0] == ';') continue;
 
     if (first_line) {
@@ -1195,7 +1055,7 @@ bool Fm4CareerSession::import_fm3_loyalty(const fs::path& fm3_save_path, Fm4Loya
     const size_t eq = trimmed.find('=');
     if (eq != std::string::npos) {
       const std::string k = lower_ascii(trim_ascii(trimmed.substr(0, eq)));
-      const std::string v = trim_ascii(trimmed.substr(eq + 1));
+      const std::string v(trim_ascii(trimmed.substr(eq + 1)));
       int64_t num = 0;
       if ((k == "driver_level" || k == "level" || k == "driverlevel") && parse_i64_strict(v, num)) {
         fm3_level = static_cast<int>(std::clamp<int64_t>(num, 0, 50));
@@ -1340,8 +1200,8 @@ std::string Fm4CareerSession::serialize_to_text() const {
   for (const auto& [_, st] : affinities_) affs.push_back(st);
   std::sort(affs.begin(), affs.end(), [](const auto& a, const auto& b) { return a.make_key < b.make_key; });
   for (const auto& st : affs) {
-    os << "affinity " << encode_token(st.make_key) << " " << st.level << " " << st.xp << " "
-       << st.total_bonus_cr_earned << " " << encode_token(st.display_name) << "\n";
+    os << "affinity " << encode_token(st.make_key) << " " << st.level << " " << st.xp << " " << st.total_bonus_cr_earned
+       << " " << encode_token(st.display_name) << "\n";
   }
 
   for (const auto& off : level_offers_) {
@@ -1384,6 +1244,10 @@ bool Fm4CareerSession::parse_from_text(std::string_view text, std::string* error
   }
 
   Fm4CareerSession next;
+  next.mounted_data_ = mounted_data_;
+  if (mounted_data_ && !mounted_data_->rivals_events.empty()) {
+    next.rivals_events_ = mounted_data_->rivals_events;
+  }
   next.garage_.clear();
   next.active_car_media_.clear();
   next.event_medals_.clear();
@@ -1452,7 +1316,7 @@ bool Fm4CareerSession::parse_from_text(std::string_view text, std::string* error
       int chosen = -1;
       std::string car_t;
       if (ls >> lv >> claimed_i >> chosen >> car_t) {
-        DriverLevelRewardOffer off = build_level_reward_offer(lv);
+        DriverLevelRewardOffer off = next.build_session_level_reward_offer(lv);
         off.claimed = (claimed_i != 0);
         off.chosen_index = chosen;
         off.claimed_car_media = decode_token(car_t);

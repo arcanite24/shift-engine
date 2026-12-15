@@ -3,14 +3,13 @@
 #include <sqlite3.h>
 
 #include <algorithm>
-#include <cctype>
 #include <charconv>
 #include <cmath>
 #include <cstdlib>
 #include <unordered_map>
 
 #include "audio/xml.h"
-#include "race/showcase.h"
+#include "profile/forza_profile_helpers.h"
 #include "shift/catalog/sqlite_columns.h"
 #include "shift/core/string_utils.h"
 #include "shift/vfs/archive_text.h"
@@ -18,964 +17,15 @@
 namespace shift::games::fh2 {
 namespace {
 
+using SqliteGuard = profile::SqliteDbGuard;
+using StmtGuard = profile::SqliteStmtGuard;
 using shift::catalog::col_f64;
 using shift::catalog::col_i64;
 using shift::catalog::col_text;
 using shift::catalog::ColSelector;
 using shift::catalog::deserialize_into;
 using shift::catalog::list_table_columns;
-using shift::core::iends_with_ascii;
 using shift::core::lower_ascii;
-
-bool natural_less(std::string_view a, std::string_view b) {
-  size_t ia = 0, ib = 0;
-  while (ia < a.size() && ib < b.size()) {
-    const unsigned char ca = static_cast<unsigned char>(a[ia]), cb = static_cast<unsigned char>(b[ib]);
-    if (std::isdigit(ca) && std::isdigit(cb)) {
-      uint64_t na = 0, nb = 0;
-      const size_t sa = ia, sb = ib;
-      while (ia < a.size() && std::isdigit(static_cast<unsigned char>(a[ia])))
-        na = na * 10u + static_cast<uint64_t>(a[ia++] - '0');
-      while (ib < b.size() && std::isdigit(static_cast<unsigned char>(b[ib])))
-        nb = nb * 10u + static_cast<uint64_t>(b[ib++] - '0');
-      if (na != nb) return na < nb;
-      if (ia - sa != ib - sb) return (ia - sa) < (ib - sb);
-    } else {
-      const char la = static_cast<char>(std::tolower(ca)), lb = static_cast<char>(std::tolower(cb));
-      if (la != lb) return la < lb;
-      ++ia, ++ib;
-    }
-  }
-  return ia == a.size() && ib < b.size();
-}
-
-std::string humanize_id(std::string_view id, std::string_view prefix_label) {
-  std::string out;
-  bool cap_next = true;
-  for (char c : id) {
-    if (c == '_' || c == '-') {
-      if (!out.empty() && out.back() != ' ') out.push_back(' ');
-      cap_next = true;
-    } else {
-      out.push_back(cap_next ? static_cast<char>(std::toupper(static_cast<unsigned char>(c)))
-                             : static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
-      cap_next = false;
-    }
-  }
-  if (out.empty()) return std::string(prefix_label);
-  return out;
-}
-
-std::string sanitize_key(std::string_view s) {
-  std::string out;
-  out.reserve(s.size());
-  for (unsigned char c : s) {
-    if (std::isalnum(c)) {
-      out.push_back(static_cast<char>(std::tolower(c)));
-    } else if (c == ' ' || c == '-' || c == '_') {
-      if (!out.empty() && out.back() != '_') out.push_back('_');
-    }
-  }
-  while (!out.empty() && out.back() == '_') out.pop_back();
-  return out;
-}
-
-struct SqliteGuard {
-  sqlite3* db = nullptr;
-  ~SqliteGuard() {
-    if (db) sqlite3_close(db);
-  }
-};
-
-struct StmtGuard {
-  sqlite3_stmt* st = nullptr;
-  ~StmtGuard() {
-    if (st) sqlite3_finalize(st);
-  }
-};
-
-// Lightweight clean-room XML tag & attribute scanner for FH2 gamemodes XML files.
-struct XmlTag {
-  std::string name;                                    // lowercased
-  std::unordered_map<std::string, std::string> attrs;  // lowercased key -> value
-
-  std::string attr(std::initializer_list<std::string_view> names, std::string_view fallback = {}) const {
-    for (std::string_view n : names) {
-      auto it = attrs.find(lower_ascii(n));
-      if (it != attrs.end()) return it->second;
-    }
-    return std::string(fallback);
-  }
-
-  double attr_f64(std::initializer_list<std::string_view> names, double fallback = 0.0) const {
-    const std::string v = attr(names);
-    if (v.empty()) return fallback;
-    char* end = nullptr;
-    const double d = std::strtod(v.c_str(), &end);
-    return (end != v.c_str() && std::isfinite(d)) ? d : fallback;
-  }
-
-  int64_t attr_i64(std::initializer_list<std::string_view> names, int64_t fallback = 0) const {
-    const std::string v = attr(names);
-    if (v.empty()) return fallback;
-    char* end = nullptr;
-    const long long val = std::strtoll(v.c_str(), &end, 10);
-    return (end != v.c_str()) ? static_cast<int64_t>(val) : fallback;
-  }
-};
-
-std::vector<XmlTag> scan_xml_tags(std::string_view xml) {
-  std::vector<XmlTag> tags;
-  size_t i = 0;
-  const size_t n = xml.size();
-  while (i < n) {
-    const size_t lt = xml.find('<', i);
-    if (lt == std::string_view::npos) break;
-    if (lt + 1 >= n) break;
-    if (xml[lt + 1] == '!') {
-      if (lt + 3 < n && xml[lt + 2] == '-' && xml[lt + 3] == '-') {
-        const size_t end_c = xml.find("-->", lt + 4);
-        i = (end_c == std::string_view::npos) ? n : end_c + 3;
-        continue;
-      }
-      const size_t gt = xml.find('>', lt + 2);
-      i = (gt == std::string_view::npos) ? n : gt + 1;
-      continue;
-    }
-    if (xml[lt + 1] == '?' || xml[lt + 1] == '/') {
-      const size_t gt = xml.find('>', lt + 2);
-      i = (gt == std::string_view::npos) ? n : gt + 1;
-      continue;
-    }
-
-    size_t p = lt + 1;
-    while (p < n && std::isspace(static_cast<unsigned char>(xml[p]))) ++p;
-    const size_t name_start = p;
-    while (p < n && !std::isspace(static_cast<unsigned char>(xml[p])) && xml[p] != '>' && xml[p] != '/') ++p;
-    if (p == name_start) {
-      i = p + 1;
-      continue;
-    }
-
-    XmlTag tag;
-    tag.name = lower_ascii(xml.substr(name_start, p - name_start));
-
-    while (p < n) {
-      while (p < n && std::isspace(static_cast<unsigned char>(xml[p]))) ++p;
-      if (p >= n || xml[p] == '>') {
-        if (p < n) ++p;
-        break;
-      }
-      if (xml[p] == '/') {
-        const size_t gt = xml.find('>', p);
-        p = (gt == std::string_view::npos) ? n : gt + 1;
-        break;
-      }
-      const size_t k_start = p;
-      while (p < n && xml[p] != '=' && !std::isspace(static_cast<unsigned char>(xml[p])) && xml[p] != '>' &&
-             xml[p] != '/') {
-        ++p;
-      }
-      const std::string key = lower_ascii(xml.substr(k_start, p - k_start));
-      while (p < n && std::isspace(static_cast<unsigned char>(xml[p]))) ++p;
-      if (p < n && xml[p] == '=') {
-        ++p;
-        while (p < n && std::isspace(static_cast<unsigned char>(xml[p]))) ++p;
-        if (p < n && (xml[p] == '"' || xml[p] == '\'')) {
-          const char q = xml[p++];
-          const size_t v_start = p;
-          while (p < n && xml[p] != q) ++p;
-          tag.attrs[key] = std::string(xml.substr(v_start, p - v_start));
-          if (p < n && xml[p] == q) ++p;
-        } else {
-          const size_t v_start = p;
-          while (p < n && !std::isspace(static_cast<unsigned char>(xml[p])) && xml[p] != '>' && xml[p] != '/') ++p;
-          tag.attrs[key] = std::string(xml.substr(v_start, p - v_start));
-        }
-      }
-    }
-    tags.push_back(std::move(tag));
-    i = p;
-  }
-  return tags;
-}
-
-bool parse_vec3_attr(std::string_view text, std::array<double, 3>& out) {
-  if (text.empty()) return false;
-  std::string norm(text);
-  for (char& c : norm) {
-    if (c == ',' || c == ';' || c == '(' || c == ')') c = ' ';
-  }
-  char* p = norm.data();
-  char* end = nullptr;
-  double v[3] = {0.0, 0.0, 0.0};
-  int count = 0;
-  for (int k = 0; k < 3; ++k) {
-    while (*p && std::isspace(static_cast<unsigned char>(*p))) ++p;
-    if (!*p) break;
-    v[k] = std::strtod(p, &end);
-    if (end == p) break;
-    p = end;
-    ++count;
-  }
-  if (count == 2) {
-    out = {v[0], 0.0, v[1]};
-    return true;
-  }
-  if (count == 3) {
-    out = {v[0], v[1], v[2]};
-    return true;
-  }
-  return false;
-}
-
-Fh2BucketListObjective parse_bucket_objective(std::string_view text, int index_fallback) {
-  const std::string low = lower_ascii(text);
-  if (low.find("speed") != std::string::npos || low.find("trap") != std::string::npos) {
-    return Fh2BucketListObjective::kSpeed;
-  }
-  if (low.find("skill") != std::string::npos || low.find("score") != std::string::npos) {
-    return Fh2BucketListObjective::kSkillScore;
-  }
-  if (low.find("drift") != std::string::npos) {
-    return Fh2BucketListObjective::kDrift;
-  }
-  if (low.find("near") != std::string::npos || low.find("miss") != std::string::npos) {
-    return Fh2BucketListObjective::kNearMiss;
-  }
-  if (low.find("time") != std::string::npos || low.find("dest") != std::string::npos ||
-      low.find("a2b") != std::string::npos) {
-    return Fh2BucketListObjective::kTimeToDestination;
-  }
-  return static_cast<Fh2BucketListObjective>(index_fallback % 5);
-}
-
-std::string normalize_hub_alias(std::string_view raw) {
-  const std::string k = sanitize_key(raw);
-  if (k == "westnice" || k == "nicemassena" || k == "nice_massna" || k == "westnice_destination_hub") return "nice";
-  if (k == "sisteron_destination_hub") return "sisteron";
-  if (k == "montichello" || k == "montichello_destination_hub") return "montellino";
-  if (k == "atrani" || k == "antrani" || k == "amalfi" || k == "antrani_destination_hub") return "castelletto";
-  if (k == "sangiovanni" || k == "sangimignano" || k == "sangimignano_destination_hub") return "san_giovanni";
-  if (k == "saintmartin" || k == "eastnice" || k == "eastnice_destination_hub") return "saint_martin";
-  if (k == "festival_destination_hub" || k == "horizon_festival") return "festival";
-  return k;
-}
-
-void upsert_hub_trigger(std::vector<Fh2DestinationHub>& list, const std::string& key, const std::string& name,
-                        bool has_pos, const std::array<double, 3>& pos, double area_r, double trig_r, double max_mph,
-                        bool is_festival, int64_t& next_id) {
-  for (auto& h : list) {
-    if (h.key == key) {
-      if (has_pos) h.position = pos;
-      if (area_r > 5.0) h.radius_m = area_r;
-      if (trig_r > 1.0) h.hub_trigger_radius_m = trig_r;
-      if (max_mph > 1.0) h.hub_trigger_max_mph = max_mph;
-      return;
-    }
-  }
-  Fh2DestinationHub h{};
-  h.id = next_id++;
-  h.key = key;
-  h.display_name = name;
-  h.position = pos;
-  h.radius_m = area_r > 5.0 ? area_r : 140.0;
-  h.hub_trigger_radius_m = trig_r > 1.0 ? trig_r : 25.0;
-  h.hub_trigger_max_mph = max_mph > 1.0 ? max_mph : 50.0;
-  h.is_festival_central = is_festival || (key == "nice" || key == "festival" || key == "festival_garage");
-  list.push_back(std::move(h));
-}
-
-void parse_destination_xml(std::string_view xml, const std::map<std::string, Fh2GameObjPlacement>& game_objects,
-                           std::vector<Fh2DestinationHub>& hubs, std::vector<Fh2DestinationHub>& festival_triggers) {
-  const auto tags = scan_xml_tags(xml);
-  int64_t next_id = 1;
-  for (const auto& h : hubs) next_id = std::max(next_id, h.id + 1);
-  std::string authored_area_key;
-  double authored_max_mph = 0.0;
-  for (const auto& t : tags) {
-    if (t.name == "activity") authored_area_key.clear();
-    if (t.name == "roadtrip" && !authored_area_key.empty()) {
-      auto& list = authored_area_key == "festival" ? festival_triggers : hubs;
-      const auto id = t.attr_i64({"locationid"}, -1);
-      const auto hub = std::ranges::find(list, authored_area_key, &Fh2DestinationHub::key);
-      if (hub != list.end() && id >= 0 && hub->id == id) hub->area_trigger_max_mph = authored_max_mph;
-      authored_area_key.clear();
-    }
-    const bool is_hub_tz = (t.name == "hubtriggerzone");
-    const bool is_area_tz = (t.name == "areatriggerzone");
-    const bool is_fest_garage = (t.name == "triggerzone" && lower_ascii(t.attr({"object"})) == "festival_garage");
-    if (is_hub_tz || is_area_tz || is_fest_garage) {
-      const std::string obj_lo = lower_ascii(t.attr({"object", "name"}));
-      if (obj_lo.empty()) continue;
-      const std::string key = normalize_hub_alias(obj_lo);
-      const bool is_fest = (key == "festival" || key == "festival_garage");
-      std::array<double, 3> pos{0.0, 0.0, 0.0};
-      bool has_pos = false;
-      if (const auto it = game_objects.find(obj_lo); it != game_objects.end()) {
-        pos = it->second.position;
-        has_pos = true;
-      }
-      const double rad = t.attr_f64({"radius"}, is_area_tz ? 350.0 : 25.0);
-      const double mph = t.attr_f64({"maxmph"}, is_fest_garage ? 60.0 : 50.0);
-      if (is_area_tz && has_pos && t.attr_f64({"radius"}) > 5.0 && t.attr_f64({"maxmph"}) > 0.0 &&
-          lower_ascii(t.attr({"requires_input"})) == "false") {
-        authored_area_key = key;
-        authored_max_mph = mph;
-      }
-      const std::string label = is_fest ? std::string("Horizon Festival") : humanize_id(key, key);
-      int64_t fest_id = 0;
-      upsert_hub_trigger(is_fest ? festival_triggers : hubs, key, label, has_pos, pos, is_area_tz ? rad : 0.0,
-                         is_area_tz ? 0.0 : rad, is_area_tz ? 0.0 : mph, is_fest, is_fest ? fest_id : next_id);
-      continue;
-    }
-    if (t.name != "destination" && t.name != "hub" && t.name != "destinationhub" && t.name != "area" &&
-        t.name != "destinationarea" && t.name != "location") {
-      continue;
-    }
-    const std::string name = t.attr({"name", "displayname", "id", "hubname", "areaname"});
-    const std::string key = normalize_hub_alias(name);
-    if (name.empty() || key.empty()) continue;
-    std::array<double, 3> pos{0.0, 0.0, 0.0};
-    bool has_pos = parse_vec3_attr(t.attr({"pos", "position", "center", "centre", "location"}), pos);
-    if (!has_pos && (t.attrs.count("x") || t.attrs.count("z"))) {
-      pos = {t.attr_f64({"x"}, 0.0), t.attr_f64({"y"}, 0.0), t.attr_f64({"z"}, 0.0)};
-      has_pos = true;
-    }
-    const double radius = t.attr_f64({"radius", "triggerradius"}, 140.0);
-    int64_t id = t.attr_i64({"id", "hubid"}, next_id);
-    upsert_hub_trigger(hubs, key, name, has_pos, pos, std::max(25.0, radius), 0.0, 0.0, false, id);
-    next_id = std::max(next_id, id + 1);
-  }
-}
-
-void collect_gameobjs_recursive(const audio::XmlNode& node, std::vector<Fh2GameObjPlacement>& out) {
-  if (node.has("GameplayID")) {
-    const std::string gid = node.attr("GameplayID");
-    if (!gid.empty()) {
-      Fh2GameObjPlacement p{};
-      p.gameplay_id = gid;
-      if (const auto* pos = node.child("Pos")) {
-        p.position = {pos->number("x", 0.0), pos->number("y", 0.0), pos->number("z", 0.0)};
-      }
-      if (const auto* ori = node.child("Orientation")) {
-        if (const auto* zax = ori->child("ZAxis")) {
-          const double zx = zax->number("x", 0.0);
-          const double zz = zax->number("z", 1.0);
-          if (std::hypot(zx, zz) > 1e-6) {
-            p.yaw_rad = std::atan2(zx, zz);
-          }
-        } else if (const auto* xax = ori->child("XAxis")) {
-          const double xx = xax->number("x", 1.0);
-          const double xz = xax->number("z", 0.0);
-          if (std::hypot(xx, xz) > 1e-6) {
-            p.yaw_rad = std::atan2(-xz, xx);
-          }
-        }
-      }
-      out.push_back(std::move(p));
-    }
-    return;
-  }
-  for (const auto& ch : node.children) {
-    collect_gameobjs_recursive(ch, out);
-  }
-}
-
-bool parse_gameobjs_xml(std::string_view xml, std::vector<Fh2GameObjPlacement>& all_out,
-                        std::map<std::string, Fh2GameObjPlacement>& map_out) {
-  all_out.clear();
-  map_out.clear();
-  if (xml.empty()) return false;
-
-  audio::XmlNode root;
-  if (audio::parse_xml(xml, root, nullptr)) {
-    collect_gameobjs_recursive(root, all_out);
-  }
-
-  // Fallback tag scan for rootless GameObjs snippets.
-  if (all_out.empty()) {
-    const auto tags = scan_xml_tags(xml);
-    bool have_cur = false;
-    Fh2GameObjPlacement cur{};
-    auto flush = [&]() {
-      if (have_cur && !cur.gameplay_id.empty()) {
-        all_out.push_back(std::move(cur));
-      }
-      have_cur = false;
-      cur = Fh2GameObjPlacement{};
-    };
-    for (const auto& t : tags) {
-      const std::string gid = t.attr({"gameplayid"});
-      if (!gid.empty()) {
-        flush();
-        have_cur = true;
-        cur.gameplay_id = gid;
-      } else if (have_cur && t.name == "pos") {
-        cur.position = {t.attr_f64({"x"}, 0.0), t.attr_f64({"y"}, 0.0), t.attr_f64({"z"}, 0.0)};
-      } else if (have_cur && t.name == "zaxis") {
-        const double zx = t.attr_f64({"x"}, 0.0);
-        const double zz = t.attr_f64({"z"}, 1.0);
-        if (std::hypot(zx, zz) > 1e-6) cur.yaw_rad = std::atan2(zx, zz);
-      }
-    }
-    flush();
-  }
-
-  for (const auto& p : all_out) {
-    map_out.emplace(lower_ascii(p.gameplay_id), p);
-  }
-  return !all_out.empty();
-}
-
-void extract_bonus_boards_from_gameobjs(const std::vector<Fh2GameObjPlacement>& objs,
-                                        std::vector<Fh2BonusBoardDef>& out) {
-  struct RawBoard {
-    std::string key;
-    Fh2BonusBoardKind kind = Fh2BonusBoardKind::kXp;
-    int tier_order = 0;  // 0=A (5k), 1=B (10k), 2=C (20k), 3=FastTravel
-    int xp_value = 0;
-    std::array<double, 3> pos{};
-    double yaw_rad = 0.0;
-  };
-  std::vector<RawBoard> raw;
-  std::unordered_map<std::string, bool> seen;
-  for (const auto& obj : objs) {
-    const std::string low = lower_ascii(obj.gameplay_id);
-    if (seen.count(low) > 0) continue;
-
-    RawBoard b{};
-    b.key = low;
-    b.pos = obj.position;
-    b.yaw_rad = obj.yaw_rad;
-
-    if (low.rfind("discount_board_credits_a_", 0) == 0) {
-      b.kind = Fh2BonusBoardKind::kXp;
-      b.tier_order = 0;
-      b.xp_value = 5000;
-    } else if (low.rfind("discount_board_credits_b_", 0) == 0) {
-      b.kind = Fh2BonusBoardKind::kXp;
-      b.tier_order = 1;
-      b.xp_value = 10000;
-    } else if (low.rfind("discount_board_credits_c_", 0) == 0) {
-      b.kind = Fh2BonusBoardKind::kXp;
-      b.tier_order = 2;
-      b.xp_value = 20000;
-    } else if (low.rfind("discount_board_fast_travel_", 0) == 0) {
-      b.kind = Fh2BonusBoardKind::kFastTravel;
-      b.tier_order = 3;
-      b.xp_value = 0;
-    } else {
-      continue;
-    }
-    seen[low] = true;
-    raw.push_back(std::move(b));
-  }
-  if (raw.empty()) return;
-
-  std::sort(raw.begin(), raw.end(), [](const RawBoard& a, const RawBoard& b) {
-    if (a.tier_order != b.tier_order) return a.tier_order < b.tier_order;
-    return natural_less(a.key, b.key);
-  });
-
-  out.clear();
-  out.reserve(raw.size());
-  for (size_t i = 0; i < raw.size(); ++i)
-    out.push_back({int(i), raw[i].key, raw[i].kind, raw[i].xp_value, raw[i].pos, raw[i].yaw_rad});
-}
-
-freeroam::SpeedGate make_gate_from_poles(const std::array<double, 3>& left, const std::array<double, 3>& right) {
-  freeroam::SpeedGate g{};
-  g.left = left;
-  g.right = right;
-  g.center = {0.5 * (left[0] + right[0]), 0.5 * (left[1] + right[1]), 0.5 * (left[2] + right[2])};
-  g.width = std::hypot(right[0] - left[0], right[2] - left[2]);
-  return g;
-}
-
-freeroam::SpeedGate make_gate_from_center_dir(const std::array<double, 3>& center, double fwd_x, double fwd_z,
-                                              double half_width = 9.0) {
-  const double len = std::hypot(fwd_x, fwd_z);
-  const double fx = (len > 1e-6) ? (fwd_x / len) : 0.0;
-  const double fz = (len > 1e-6) ? (fwd_z / len) : 1.0;
-  // Perpendicular right vector in XZ plane: (fz, -fx)
-  const double rx = fz;
-  const double rz = -fx;
-  return make_gate_from_poles({center[0] - rx * half_width, center[1], center[2] - rz * half_width},
-                              {center[0] + rx * half_width, center[1], center[2] + rz * half_width});
-}
-
-std::string normalize_speed_trap_base_id(std::string_view low) {
-  std::string s(low);
-  static constexpr std::array<std::string_view, 14> kSuffixes = {
-      "_pole_a", "_pole_b", "_polea", "_poleb", "_pole_1", "_pole_2", "_pole1",
-      "_pole2",  "_left",   "_right", "_a",     "_b",      "_l",      "_r",
-  };
-  bool changed = true;
-  while (changed) {
-    changed = false;
-    for (std::string_view suf : kSuffixes) {
-      if (s.ends_with(suf) && s.size() > suf.size() + 1u) {
-        s.resize(s.size() - suf.size());
-        changed = true;
-        break;
-      }
-    }
-  }
-  if (s.size() >= 3u) {
-    const char last = s.back();
-    const char prev = s[s.size() - 2u];
-    if ((last == 'a' || last == 'b') && std::isdigit(static_cast<unsigned char>(prev))) {
-      s.pop_back();
-    }
-  }
-  return s;
-}
-
-std::string normalize_speed_zone_base_id(std::string_view low) {
-  std::string s(low);
-  size_t prefix_len = 0;
-  if (s.rfind("speedcamerazone_", 0) == 0) {
-    prefix_len = 16u;
-  } else if (s.rfind("speed_camera_zone_", 0) == 0) {
-    prefix_len = 18u;
-  } else if (s.rfind("average_speed_", 0) == 0) {
-    prefix_len = 14u;
-  } else if (s.rfind("averagespeed_", 0) == 0) {
-    prefix_len = 13u;
-  }
-
-  static constexpr std::array<std::string_view, 34> kSuffixes = {
-      "_pole_a",  "_pole_b",  "_polea", "_poleb",   "_pole_1",  "_pole_2", "_pole1",  "_pole2",   "_start_a",
-      "_start_b", "_end_a",   "_end_b", "_entry_a", "_entry_b", "_exit_a", "_exit_b", "_gate1_a", "_gate1_b",
-      "_gate2_a", "_gate2_b", "_left1", "_right1",  "_left2",   "_right2", "_left",   "_right",   "_start1",
-      "_start2",  "_end1",    "_end2",  "_start",   "_end",     "_entry",  "_exit",
-  };
-  static constexpr std::array<std::string_view, 16> kShortSuffixes = {
-      "_gate_1", "_gate_2", "_gate1", "_gate2", "_a1", "_b1", "_a2", "_b2",
-      "_1a",     "_1b",     "_2a",    "_2b",    "_a",  "_b",  "_l",  "_r",
-  };
-
-  bool changed = true;
-  while (changed) {
-    changed = false;
-    for (std::string_view suf : kSuffixes) {
-      if (s.ends_with(suf) && s.size() > prefix_len + suf.size()) {
-        s.resize(s.size() - suf.size());
-        changed = true;
-        break;
-      }
-    }
-    if (changed) continue;
-    for (std::string_view suf : kShortSuffixes) {
-      if (s.ends_with(suf) && s.size() > prefix_len + suf.size()) {
-        s.resize(s.size() - suf.size());
-        changed = true;
-        break;
-      }
-    }
-    if (changed) continue;
-    // Strip secondary gate index `_1` / `_2` only when another underscore already exists after prefix.
-    if ((s.ends_with("_1") || s.ends_with("_2")) && s.size() > prefix_len + 2u) {
-      const std::string_view tail = std::string_view(s).substr(prefix_len, s.size() - prefix_len - 2u);
-      if (tail.find('_') != std::string_view::npos || !tail.empty()) {
-        // Keep `speedcamerazone_1` intact (tail would be empty); strip `speedcamerazone_01_1` -> `speedcamerazone_01`.
-        s.resize(s.size() - 2u);
-        changed = true;
-      }
-    }
-  }
-  if (s.size() > prefix_len + 1u) {
-    const char last = s.back();
-    const char prev = s[s.size() - 2u];
-    if ((last == 'a' || last == 'b') && std::isdigit(static_cast<unsigned char>(prev))) {
-      s.pop_back();
-    }
-  }
-  return s;
-}
-
-int speed_zone_end_hint(std::string_view low) {
-  if (low.find("_start") != std::string_view::npos || low.find("_entry") != std::string_view::npos ||
-      low.find("_gate1") != std::string_view::npos || low.find("_gate_1") != std::string_view::npos ||
-      low.ends_with("_left1") || low.ends_with("_right1") || low.ends_with("_1") || low.ends_with("_1a") ||
-      low.ends_with("_1b") || low.ends_with("_a1") || low.ends_with("_b1")) {
-    return 1;
-  }
-  if (low.find("_end") != std::string_view::npos || low.find("_exit") != std::string_view::npos ||
-      low.find("_gate2") != std::string_view::npos || low.find("_gate_2") != std::string_view::npos ||
-      low.ends_with("_left2") || low.ends_with("_right2") || low.ends_with("_2") || low.ends_with("_2a") ||
-      low.ends_with("_2b") || low.ends_with("_a2") || low.ends_with("_b2")) {
-    return 2;
-  }
-  return 0;
-}
-
-void extract_speed_activities_from_gameobjs(const std::vector<Fh2GameObjPlacement>& objs,
-                                            freeroam::SpeedActivitiesData& out, size_t& traps_added,
-                                            size_t& zones_added) {
-  traps_added = 0;
-  zones_added = 0;
-  std::map<std::string, std::vector<Fh2GameObjPlacement>> trap_groups;
-  std::map<std::string, std::vector<Fh2GameObjPlacement>> zone_groups;
-
-  for (const auto& obj : objs) {
-    const std::string low = lower_ascii(obj.gameplay_id);
-    if (low.rfind("speedcamerazone_", 0) == 0 || low.rfind("speed_camera_zone_", 0) == 0) {
-      const std::string base = normalize_speed_zone_base_id(low);
-      zone_groups[base].push_back(obj);
-    } else if (low.rfind("speedcamera_", 0) == 0) {
-      const std::string base = normalize_speed_trap_base_id(low);
-      trap_groups[base].push_back(obj);
-    }
-  }
-
-  std::vector<std::string> trap_keys;
-  trap_keys.reserve(trap_groups.size());
-  for (const auto& [k, _] : trap_groups) trap_keys.push_back(k);
-  std::sort(trap_keys.begin(), trap_keys.end(), natural_less);
-
-  int trap_sb = 201;
-  for (const std::string& key : trap_keys) {
-    const auto& poles = trap_groups[key];
-    if (poles.empty()) continue;
-
-    freeroam::SpeedTrapDef trap{};
-    trap.id = key;
-    trap.display_name = humanize_id(key, "Speed Trap");
-    trap.scoreboard_id = trap_sb++;
-    trap.min_speed_mph = 30.0;
-
-    if (poles.size() >= 2u) {
-      size_t best_i = 0, best_j = 1;
-      double best_d = -1.0;
-      for (size_t i = 0; i < poles.size(); ++i) {
-        for (size_t j = i + 1u; j < poles.size(); ++j) {
-          const double d =
-              std::hypot(poles[j].position[0] - poles[i].position[0], poles[j].position[2] - poles[i].position[2]);
-          if (d > best_d) {
-            best_d = d;
-            best_i = i;
-            best_j = j;
-          }
-        }
-      }
-      if (best_d >= 4.0) {
-        trap.gate = make_gate_from_poles(poles[best_i].position, poles[best_j].position);
-      } else {
-        const std::array<double, 3> mid = {
-            0.5 * (poles[best_i].position[0] + poles[best_j].position[0]),
-            0.5 * (poles[best_i].position[1] + poles[best_j].position[1]),
-            0.5 * (poles[best_i].position[2] + poles[best_j].position[2]),
-        };
-        trap.gate =
-            make_gate_from_center_dir(mid, std::sin(poles[best_i].yaw_rad), std::cos(poles[best_i].yaw_rad), 8.0);
-      }
-    } else {
-      trap.gate =
-          make_gate_from_center_dir(poles[0].position, std::sin(poles[0].yaw_rad), std::cos(poles[0].yaw_rad), 8.0);
-    }
-
-    out.traps.push_back(std::move(trap));
-    ++traps_added;
-  }
-
-  std::vector<std::string> zone_keys;
-  zone_keys.reserve(zone_groups.size());
-  for (const auto& [k, _] : zone_groups) zone_keys.push_back(k);
-  std::sort(zone_keys.begin(), zone_keys.end(), natural_less);
-
-  int zone_sb = 101;
-  for (const std::string& key : zone_keys) {
-    const auto& markers = zone_groups[key];
-    if (markers.size() < 2u) continue;
-
-    // Pick the two farthest markers to identify the entry and exit ends of the speed zone.
-    size_t far_a = 0, far_b = 1;
-    double max_d = -1.0;
-    for (size_t i = 0; i < markers.size(); ++i) {
-      for (size_t j = i + 1u; j < markers.size(); ++j) {
-        const double d = std::hypot(markers[j].position[0] - markers[i].position[0],
-                                    markers[j].position[2] - markers[i].position[2]);
-        if (d > max_d) {
-          max_d = d;
-          far_a = i;
-          far_b = j;
-        }
-      }
-    }
-    if (max_d < 5.0) continue;
-
-    const int hint_a = speed_zone_end_hint(lower_ascii(markers[far_a].gameplay_id));
-    const int hint_b = speed_zone_end_hint(lower_ascii(markers[far_b].gameplay_id));
-    if (hint_a == 2 && hint_b == 1) {
-      std::swap(far_a, far_b);
-    } else if (hint_a == 0 && hint_b == 0 &&
-               natural_less(lower_ascii(markers[far_b].gameplay_id), lower_ascii(markers[far_a].gameplay_id))) {
-      std::swap(far_a, far_b);
-    }
-
-    std::vector<Fh2GameObjPlacement> cluster1, cluster2;
-    for (const auto& m : markers) {
-      const double da =
-          std::hypot(m.position[0] - markers[far_a].position[0], m.position[2] - markers[far_a].position[2]);
-      const double db =
-          std::hypot(m.position[0] - markers[far_b].position[0], m.position[2] - markers[far_b].position[2]);
-      if (da <= db) {
-        cluster1.push_back(m);
-      } else {
-        cluster2.push_back(m);
-      }
-    }
-
-    const double corr_dx = markers[far_b].position[0] - markers[far_a].position[0];
-    const double corr_dz = markers[far_b].position[2] - markers[far_a].position[2];
-
-    auto build_end_gate = [&](const std::vector<Fh2GameObjPlacement>& cl, const Fh2GameObjPlacement& anchor) {
-      if (cl.size() >= 2u) {
-        size_t bi = 0, bj = 1;
-        double bd = -1.0;
-        for (size_t i = 0; i < cl.size(); ++i) {
-          for (size_t j = i + 1u; j < cl.size(); ++j) {
-            const double d = std::hypot(cl[j].position[0] - cl[i].position[0], cl[j].position[2] - cl[i].position[2]);
-            if (d > bd) {
-              bd = d;
-              bi = i;
-              bj = j;
-            }
-          }
-        }
-        if (bd >= 3.0) {
-          return make_gate_from_poles(cl[bi].position, cl[bj].position);
-        }
-      }
-      return make_gate_from_center_dir(anchor.position, corr_dx, corr_dz, 9.0);
-    };
-
-    freeroam::SpeedZoneDef zone{};
-    zone.id = key;
-    zone.display_name = humanize_id(key, "Speed Zone");
-    zone.scoreboard_id = zone_sb++;
-    zone.min_speed_mph = 30.0;
-    zone.gate1 = build_end_gate(cluster1, markers[far_a]);
-    zone.gate2 = build_end_gate(cluster2, markers[far_b]);
-    zone.midpoint = {
-        0.5 * (zone.gate1.center[0] + zone.gate2.center[0]),
-        0.5 * (zone.gate1.center[1] + zone.gate2.center[1]),
-        0.5 * (zone.gate1.center[2] + zone.gate2.center[2]),
-    };
-    zone.corridor_distance_m =
-        std::hypot(zone.gate2.center[0] - zone.gate1.center[0], zone.gate2.center[2] - zone.gate1.center[2]);
-    out.zones.push_back(std::move(zone));
-    ++zones_added;
-  }
-}
-
-constexpr std::array<const char*, 6> kFallbackBucketHeroCars = {
-    "LAM_Huracan_15", "FER_LaFerrari_13", "MCL_P1_13", "AUD_R8V10Plus_13", "POR_918Spyder_14", "NIS_GTR_12",
-};
-
-struct CanonicalBarnCar {
-  int64_t car_id;
-  const char* media;
-};
-
-constexpr std::array<CanonicalBarnCar, 10> kFallbackBarnCars{{
-    {637, "LAM_MiuraP400_67"},
-    {1578, "FER_250GTLusso_63"},
-    {2151, "VW_Type2_63"},
-    {358, "FER_GTO_84"},
-    {1485, "JAG_XK120_54"},
-    {2049, "JEE_WillysMB_45"},
-    {2161, "ALF_GiuliaTZ2_65"},
-    {1524, "MAS_Tipo61_60"},
-    {51536, "REN_AlpineA110_73"},
-    {51529, "FOR_Capri_74"},
-}};
-
-Fh2BucketListDef& ensure_bucket_entry(std::vector<Fh2BucketListDef>& out, int id) {
-  for (auto& b : out) {
-    if (b.id == id) return b;
-  }
-  Fh2BucketListDef def{};
-  def.id = id;
-  def.name = "Bucket List #" + std::to_string(id);
-  def.hero_car_media = kFallbackBucketHeroCars[static_cast<size_t>((id - 1) % kFallbackBucketHeroCars.size())];
-  def.trigger_radius_m = 25.0;
-  def.objective = static_cast<Fh2BucketListObjective>((id - 1) % 5);
-  switch (def.objective) {
-    case Fh2BucketListObjective::kSpeed:
-      def.target_value = 140.0 + static_cast<double>((id % 5) * 15);
-      def.time_limit_s = 90.0;
-      break;
-    case Fh2BucketListObjective::kSkillScore:
-      def.target_value = 25000.0 + static_cast<double>((id % 4) * 10000);
-      def.time_limit_s = 120.0;
-      break;
-    case Fh2BucketListObjective::kTimeToDestination:
-      def.target_value = 1.0;
-      def.time_limit_s = 105.0;
-      break;
-    case Fh2BucketListObjective::kDrift:
-      def.target_value = 15000.0 + static_cast<double>((id % 3) * 5000);
-      def.time_limit_s = 110.0;
-      break;
-    case Fh2BucketListObjective::kNearMiss:
-      def.target_value = 5.0 + static_cast<double>(id % 6);
-      def.time_limit_s = 95.0;
-      break;
-  }
-  def.reward_credits = 12000 + static_cast<int64_t>(id * 500);
-  def.reward_xp = 2500 + id * 100;
-  out.push_back(std::move(def));
-  return out.back();
-}
-
-void parse_bucket_xml(std::string_view xml, std::vector<Fh2BucketListDef>& out, size_t& transforms_parsed,
-                      std::unordered_map<int, bool>& has_start_map, std::unordered_map<int, bool>& has_end_map) {
-  const auto tags = scan_xml_tags(xml);
-  int next_id = 1;
-  for (const auto& b : out) next_id = std::max(next_id, b.id + 1);
-
-  std::string current_named_transform;
-  for (const auto& t : tags) {
-    // 1. Retail <NamedTransform name='bucket_list_slot_XX_start1'><Transform pos.x='...' .../></NamedTransform>
-    if (t.name == "namedtransform") {
-      current_named_transform = t.attr({"name"});
-      continue;
-    }
-    if (t.name == "transform" && !current_named_transform.empty()) {
-      const std::string low = lower_ascii(current_named_transform);
-      const int slot = race::parse_bucket_slot_id(low);
-      if (slot > 0) {
-        const std::array<double, 3> pos = {
-            t.attr_f64({"pos.x", "x"}, 0.0),
-            t.attr_f64({"pos.y", "y"}, 0.0),
-            t.attr_f64({"pos.z", "z"}, 0.0),
-        };
-        const double fx = t.attr_f64({"facing.x"}, 0.0);
-        const double fz = t.attr_f64({"facing.z"}, 0.0);
-        const double yaw = (std::hypot(fx, fz) > 1e-6) ? std::atan2(fx, fz) : 0.0;
-        const bool is_end = (low.find("end") != std::string::npos || low.find("dest") != std::string::npos ||
-                             low.find("finish") != std::string::npos);
-        const bool is_primary_start =
-            (!is_end && (low.find("start1") != std::string::npos || low.find("start_1") != std::string::npos ||
-                         low.find("start") != std::string::npos));
-        Fh2BucketListDef& def = ensure_bucket_entry(out, slot);
-        if (is_end) {
-          if (!has_end_map[slot] || low.find("end1") != std::string::npos) {
-            def.end_pos = pos;
-            has_end_map[slot] = true;
-          }
-        } else if (!has_start_map[slot] || (is_primary_start && low.find("start1") != std::string::npos)) {
-          def.start_pos = pos;
-          def.start_yaw_rad = yaw;
-          has_start_map[slot] = true;
-          if (!has_end_map[slot]) {
-            def.end_pos = {pos[0] + std::sin(yaw) * 850.0, pos[1], pos[2] + std::cos(yaw) * 850.0};
-          }
-        }
-        const double rad = t.attr_f64({"radius", "triggerradius"}, 0.0);
-        if (rad > 1.0) def.trigger_radius_m = rad;
-        ++transforms_parsed;
-      }
-      continue;
-    }
-    current_named_transform.clear();
-
-    // 2. Legacy / synthetic flat <Bucket .../> format.
-    if (t.name != "bucket" && t.name != "bucketlist" && t.name != "challenge" && t.name != "activation" &&
-        t.name != "bucketentry" && t.name != "location") {
-      continue;
-    }
-    const int id = static_cast<int>(t.attr_i64({"id", "index", "challengeid", "bucketid"}, next_id));
-    const std::string name = t.attr({"name", "title", "id"}, "Bucket List #" + std::to_string(id));
-    const std::string hero = t.attr({"car", "herocar", "carmedia", "vehicle"}, "");
-    std::array<double, 3> start_pos{0.0, 0.0, 0.0};
-    std::array<double, 3> end_pos{0.0, 0.0, 0.0};
-    bool has_start = parse_vec3_attr(t.attr({"start", "startpos", "pos", "position"}), start_pos);
-    if (!has_start && (t.attrs.count("x") || t.attrs.count("startx"))) {
-      start_pos = {t.attr_f64({"startx", "x"}, 0.0), t.attr_f64({"starty", "y"}, 0.0),
-                   t.attr_f64({"startz", "z"}, 0.0)};
-      has_start = true;
-    }
-    bool has_end = parse_vec3_attr(t.attr({"end", "endpos", "destination", "dest"}), end_pos);
-    if (!has_end && (t.attrs.count("endx") || t.attrs.count("endz"))) {
-      end_pos = {t.attr_f64({"endx"}, start_pos[0] + 500.0), t.attr_f64({"endy"}, start_pos[1]),
-                 t.attr_f64({"endz"}, start_pos[2] + 500.0)};
-      has_end = true;
-    }
-    if (!has_start && hero.empty() && t.attrs.size() < 2) continue;
-
-    Fh2BucketListDef* existing = nullptr;
-    for (auto& b : out) {
-      if (b.id == id) {
-        existing = &b;
-        break;
-      }
-    }
-    if (existing) {
-      if (has_start) {
-        existing->start_pos = start_pos;
-        has_start_map[id] = true;
-      }
-      if (has_end) {
-        existing->end_pos = end_pos;
-        has_end_map[id] = true;
-      }
-      if (!hero.empty()) existing->hero_car_media = hero;
-      const double rad = t.attr_f64({"radius", "triggerradius"}, 0.0);
-      if (rad > 1.0) existing->trigger_radius_m = rad;
-    } else {
-      Fh2BucketListDef def;
-      def.id = id;
-      def.name = name;
-      def.hero_car_media = hero.empty() ? "LAM_Huracan_15" : hero;
-      def.start_pos = start_pos;
-      def.end_pos = has_end ? end_pos : std::array<double, 3>{start_pos[0] + 600.0, start_pos[1], start_pos[2]};
-      def.trigger_radius_m = std::max(10.0, t.attr_f64({"radius", "triggerradius"}, 25.0));
-      def.objective = parse_bucket_objective(t.attr({"objective", "type", "mode"}), id - 1);
-      def.target_value = t.attr_f64({"target", "targetvalue", "goal"}, 120.0);
-      def.time_limit_s = std::max(15.0, t.attr_f64({"timelimit", "time", "duration"}, 120.0));
-      if (has_start) has_start_map[id] = true;
-      if (has_end) has_end_map[id] = true;
-      out.push_back(std::move(def));
-      next_id = std::max(next_id, id + 1);
-    }
-  }
-}
-
-void apply_gameobjs_bucket_markers(const std::vector<Fh2GameObjPlacement>& objs, std::vector<Fh2BucketListDef>& out,
-                                   size_t& transforms_parsed, std::unordered_map<int, bool>& has_start_map,
-                                   std::unordered_map<int, bool>& has_end_map) {
-  for (const auto& obj : objs) {
-    const std::string low = lower_ascii(obj.gameplay_id);
-    const int slot = race::parse_bucket_slot_id(low);
-    if (slot <= 0) continue;
-
-    const bool is_end = (low.find("end") != std::string::npos || low.find("dest") != std::string::npos ||
-                         low.find("finish") != std::string::npos);
-    Fh2BucketListDef& def = ensure_bucket_entry(out, slot);
-    if (is_end) {
-      if (!has_end_map[slot]) {
-        def.end_pos = obj.position;
-        has_end_map[slot] = true;
-        ++transforms_parsed;
-      }
-    } else {
-      if (!has_start_map[slot]) {
-        def.start_pos = obj.position;
-        def.start_yaw_rad = obj.yaw_rad;
-        has_start_map[slot] = true;
-        if (!has_end_map[slot]) {
-          def.end_pos = {obj.position[0] + std::sin(obj.yaw_rad) * 850.0, obj.position[1],
-                         obj.position[2] + std::cos(obj.yaw_rad) * 850.0};
-        }
-        ++transforms_parsed;
-      }
-    }
-  }
-}
 
 std::map<std::string, race::NamedPlacement> build_activity_placements(
     const std::map<std::string, Fh2GameObjPlacement>& game_objects, const freeroam::SpeedActivitiesData& speed_data) {
@@ -984,245 +34,6 @@ std::map<std::string, race::NamedPlacement> build_activity_placements(
   for (const auto& t : speed_data.traps) out[lower_ascii(t.id)] = {t.gate.center, 0.0};
   for (const auto& z : speed_data.zones) out[lower_ascii(z.id)] = {z.midpoint, 0.0};
   return out;
-}
-
-void parse_barnfinds_xml(std::string_view xml, const std::map<std::string, Fh2GameObjPlacement>& game_objects,
-                         const std::map<int64_t, std::string>& car_media_by_id, std::vector<Fh2BarnFindDef>& barns) {
-  const auto placements = build_activity_placements(game_objects, {});
-  if (race::parse_barn_find_activities_xml(xml, placements, car_media_by_id, barns)) return;
-
-  // 2. Legacy flat <BarnFind .../> format for synthetic unit tests.
-  const auto tags = scan_xml_tags(xml);
-  int next_id = static_cast<int>(barns.size());
-  for (const auto& t : tags) {
-    if (t.name != "barnfind" && t.name != "barn" && t.name != "activity") continue;
-    const std::string key = sanitize_key(t.attr({"name", "id", "gameplayid"}, "barnfind_" + std::to_string(next_id)));
-    if (key.empty()) continue;
-    std::array<double, 3> pos{0.0, 0.0, 0.0};
-    bool has_pos = parse_vec3_attr(t.attr({"pos", "position"}), pos);
-    if (!has_pos && (t.attrs.count("x") || t.attrs.count("z"))) {
-      pos = {t.attr_f64({"x"}, 0.0), t.attr_f64({"y"}, 0.0), t.attr_f64({"z"}, 0.0)};
-      has_pos = true;
-    }
-    const int64_t car_id = t.attr_i64({"carid", "unlockcar", "car"}, 0);
-    const std::string car_media = t.attr({"carmedia", "carname", "vehicle"});
-    const double radius = t.attr_f64({"radius", "triggerradius"}, 18.0);
-    const double hint_r = t.attr_f64({"hintradius", "rumourradius", "rx"}, 250.0);
-
-    Fh2BarnFindDef* existing = nullptr;
-    for (auto& b : barns) {
-      if (b.key == key || (car_id > 0 && b.car_id == car_id)) {
-        existing = &b;
-        break;
-      }
-    }
-    if (existing) {
-      if (has_pos) {
-        existing->position = pos;
-        existing->rumour_center = pos;
-      }
-      if (car_id > 0) existing->car_id = car_id;
-      if (!car_media.empty()) existing->car_media = car_media;
-      existing->trigger_radius_m = std::max(8.0, radius);
-      existing->rumour_radius_m = std::max(50.0, hint_r);
-    } else if (has_pos || car_id > 0 || !car_media.empty()) {
-      Fh2BarnFindDef b;
-      b.id = next_id++;
-      b.key = key;
-      b.car_id = car_id > 0 ? car_id : (7000 + b.id);
-      b.car_media = car_media.empty() ? ("FH2_BarnCar_" + std::to_string(b.id + 1)) : car_media;
-      b.car_name = b.car_media;
-      b.position = pos;
-      b.rumour_center = pos;
-      b.trigger_radius_m = std::max(8.0, radius);
-      b.rumour_radius_m = std::max(50.0, hint_r);
-      b.restore_distance_m = std::max(1000.0, t.attr_f64({"restoredistance", "distancemax"}, 8000.0));
-      barns.push_back(std::move(b));
-    }
-  }
-}
-
-void apply_gameobjs_barn_finds(const std::vector<Fh2GameObjPlacement>& objs, std::vector<Fh2BarnFindDef>& barns,
-                               size_t& barns_bound) {
-  barns_bound = 0;
-  std::vector<Fh2GameObjPlacement> closed_candidates;
-  for (const auto& obj : objs) {
-    const std::string low = lower_ascii(obj.gameplay_id);
-    if (low.rfind("barn_find_", 0) == 0 && low.find("closed") != std::string::npos) {
-      closed_candidates.push_back(obj);
-    }
-  }
-  if (closed_candidates.empty()) return;
-
-  // Prefer non-collision BARN_FIND_*_CLOSED entries and sort naturally.
-  std::sort(closed_candidates.begin(), closed_candidates.end(),
-            [](const Fh2GameObjPlacement& a, const Fh2GameObjPlacement& b) {
-              const std::string la = lower_ascii(a.gameplay_id);
-              const std::string lb = lower_ascii(b.gameplay_id);
-              const bool ca = la.find("coll") != std::string::npos;
-              const bool cb = lb.find("coll") != std::string::npos;
-              if (ca != cb) return !ca;
-              return natural_less(la, lb);
-            });
-
-  // Deduplicate co-located closed door / collision placements within 15m.
-  std::vector<Fh2GameObjPlacement> unique_barns;
-  for (const auto& cand : closed_candidates) {
-    bool dup = false;
-    for (const auto& u : unique_barns) {
-      if (std::hypot(cand.position[0] - u.position[0], cand.position[2] - u.position[2]) < 15.0) {
-        dup = true;
-        break;
-      }
-    }
-    if (!dup) unique_barns.push_back(cand);
-  }
-  std::sort(unique_barns.begin(), unique_barns.end(), [](const Fh2GameObjPlacement& a, const Fh2GameObjPlacement& b) {
-    return natural_less(lower_ascii(a.gameplay_id), lower_ascii(b.gameplay_id));
-  });
-
-  for (size_t i = 0; i < unique_barns.size(); ++i) {
-    const auto& pl = unique_barns[i];
-    const std::string low_id = lower_ascii(pl.gameplay_id);
-
-    // Check if an existing barn already bound to this location or GameplayID.
-    Fh2BarnFindDef* target = nullptr;
-    for (auto& b : barns) {
-      if (lower_ascii(b.key) == low_id ||
-          (std::hypot(b.position[0], b.position[2]) > 1.0 &&
-           std::hypot(b.position[0] - pl.position[0], b.position[2] - pl.position[2]) < 15.0)) {
-        target = &b;
-        break;
-      }
-    }
-    if (!target) {
-      // Bind to the first BarnfindCars entry that still has an unplaced (0,0,0) coordinate.
-      for (auto& b : barns) {
-        if (std::hypot(b.position[0], b.position[2]) < 1.0) {
-          target = &b;
-          break;
-        }
-      }
-    }
-    if (!target && i < barns.size()) {
-      target = &barns[i];
-    }
-
-    if (target) {
-      target->key = low_id;
-      target->position = pl.position;
-      target->yaw_rad = pl.yaw_rad;
-      if (std::hypot(target->rumour_center[0], target->rumour_center[2]) < 1.0 ||
-          std::hypot(target->rumour_center[0] - pl.position[0], target->rumour_center[2] - pl.position[2]) > 400.0) {
-        target->rumour_center = pl.position;
-      }
-    } else {
-      Fh2BarnFindDef b{};
-      b.id = static_cast<int>(barns.size());
-      b.key = low_id;
-      const auto& fb = kFallbackBarnCars[i % kFallbackBarnCars.size()];
-      b.car_id = fb.car_id;
-      b.car_media = fb.media;
-      b.car_name = b.car_media;
-      b.position = pl.position;
-      b.yaw_rad = pl.yaw_rad;
-      b.rumour_center = pl.position;
-      b.rumour_radius_m = 250.0;
-      b.trigger_radius_m = 18.0;
-      b.restore_distance_m = 6000.0 + static_cast<double>(b.id) * 500.0;
-      b.unlock_distance_m = static_cast<double>(b.id) * 4000.0;
-      barns.push_back(std::move(b));
-    }
-    ++barns_bound;
-  }
-}
-
-void apply_showcase_canonical_metadata(Fh2ShowcaseSpec& spec) {
-  if (iends_with_ascii(spec.pgeo_stem, ".pgeo")) spec.pgeo_stem.resize(spec.pgeo_stem.size() - 5u);
-  const std::string lo = lower_ascii(spec.pgeo_stem + " " + spec.ref_name);
-  struct Meta {
-    int eid;
-    const char *t1, *t2, *slug, *title, *rival, *hub, *pgeo, *car_media;
-    int64_t set_id, car_id;
-    int dest_order, track_id, route_id, car_class;
-    double car_pi;
-  };
-  static constexpr std::array<Meta, 4> kMeta{{
-      {561, "crop_duster", "biplane", "crop_duster", "Crop Duster Showcase", "Crop Duster", "Castelletto",
-       "ANIM_Crop_Duster_Showcase", "DOD_ChargerRT_69", 1, 513, 1, 911, 8005, 0, 0.522825},
-      {544, "helicopter", "chopper", "helicopter", "Attack Helicopter Showcase", "Attack Helicopter", "San Giovanni",
-       "ANIM_Attack_Helicopter_Showcase", "BOW_NemesisEXR_12", 3, 1494, 2, 904, 8002, 3, 0.710951},
-      {92, "wbtrain", "train", "train", "Horizon Express Showcase", "Horizon Express", "Saint-Martin", "Anim_WBTrain",
-       "CHE_Corvette_60", 6, 1093, 5, 578, 8001, 0, 0.506257},
-      {210, "red_arrows", "jet", "jets", "Red Arrows Showcase", "Red Arrows Jet Team", "Castelletto", "Red_Arrows",
-       "AST_Vanquish_13", 9, 1683, 9, 902, 8003, 4, 0.767595},
-  }};
-  for (const auto& m : kMeta) {
-    if (spec.event_id == m.eid || lo.find(m.t1) != std::string::npos || lo.find(m.t2) != std::string::npos) {
-      if (spec.event_id == 0) spec.event_id = m.eid;
-      spec.slug = m.slug;
-      spec.title = m.title;
-      spec.rival_vehicle = m.rival;
-      if (spec.hub.empty()) spec.hub = m.hub;
-      if (spec.pgeo_stem.empty()) spec.pgeo_stem = m.pgeo;
-      if (spec.destination_event_set_id <= 0) spec.destination_event_set_id = m.set_id;
-      if (spec.itinerary_destination_order <= 0) spec.itinerary_destination_order = m.dest_order;
-      if (spec.track_id <= 0) spec.track_id = m.track_id;
-      if (spec.route_id <= 0) spec.route_id = m.route_id;
-      if (spec.player_car_id <= 0) spec.player_car_id = m.car_id;
-      if (spec.player_car_media.empty()) spec.player_car_media = m.car_media;
-      if (spec.reward_car_id <= 0) spec.reward_car_id = m.car_id;
-      spec.reward_car_class = m.car_class;
-      spec.reward_car_pi = m.car_pi;
-      return;
-    }
-  }
-  if (spec.slug.empty()) spec.slug = "showcase_" + std::to_string(spec.event_id);
-  if (spec.title.empty())
-    spec.title = spec.ref_name.empty() ? ("Showcase #" + std::to_string(spec.event_id)) : spec.ref_name;
-  if (spec.rival_vehicle.empty()) spec.rival_vehicle = spec.pgeo_stem.empty() ? spec.title : spec.pgeo_stem;
-  if (spec.hub.empty()) spec.hub = "Castelletto";
-}
-
-void parse_fallback_speed_xml(std::string_view trap_xml, std::string_view zone_xml,
-                              freeroam::SpeedActivitiesData& out) {
-  if (!trap_xml.empty() && out.traps.empty()) {
-    int sb_id = 201;
-    for (const auto& t : scan_xml_tags(trap_xml)) {
-      if (t.name != "speedcamera" && t.name != "trap" && t.name != "activity" && t.name != "camera") continue;
-      const std::string id = t.attr({"id", "name", "gameplayid"});
-      if (id.empty()) continue;
-      std::array<double, 3> p{0.0, 0.0, 0.0};
-      if (!parse_vec3_attr(t.attr({"pos", "position"}), p))
-        p = {t.attr_f64({"x"}, sb_id * 100.0), t.attr_f64({"y"}, 0.0), t.attr_f64({"z"}, 0.0)};
-      out.traps.push_back({lower_ascii(id),
-                           t.attr({"displayname", "label", "name"}, id),
-                           int(t.attr_i64({"scoreboardid", "leaderboardid"}, sb_id++)),
-                           t.attr_f64({"minspeed", "minspeedmph"}, 30.0),
-                           {{p[0] - 8.0, p[1], p[2]}, {p[0] + 8.0, p[1], p[2]}, p, 16.0}});
-    }
-  }
-  if (!zone_xml.empty() && out.zones.empty()) {
-    int sb_id = 101;
-    for (const auto& t : scan_xml_tags(zone_xml)) {
-      if (t.name != "averagespeed" && t.name != "speedzone" && t.name != "zone" && t.name != "activity") continue;
-      const std::string id = t.attr({"id", "name", "gameplayid"});
-      if (id.empty()) continue;
-      std::array<double, 3> p1{0.0, 0.0, 0.0}, p2{0.0, 0.0, 400.0};
-      if (!parse_vec3_attr(t.attr({"start", "gate1", "pos1"}), p1))
-        p1 = {t.attr_f64({"x1", "x"}, sb_id * 120.0), 0.0, t.attr_f64({"z1", "z"}, 0.0)};
-      if (!parse_vec3_attr(t.attr({"end", "gate2", "pos2"}), p2))
-        p2 = {t.attr_f64({"x2"}, p1[0]), 0.0, t.attr_f64({"z2"}, p1[2] + 400.0)};
-      out.zones.push_back({lower_ascii(id),
-                           t.attr({"displayname", "label", "name"}, id),
-                           int(t.attr_i64({"scoreboardid", "leaderboardid"}, sb_id++)),
-                           t.attr_f64({"minspeed", "minspeedmph"}, 30.0),
-                           {{p1[0] - 8.0, p1[1], p1[2]}, {p1[0] + 8.0, p1[1], p1[2]}, p1, 16.0},
-                           {{p2[0] - 8.0, p2[1], p2[2]}, {p2[0] + 8.0, p2[1], p2[2]}, p2, 16.0},
-                           {(p1[0] + p2[0]) * 0.5, (p1[1] + p2[1]) * 0.5, (p1[2] + p2[2]) * 0.5},
-                           std::hypot(p2[0] - p1[0], p2[2] - p1[2])});
-    }
-  }
 }
 
 void parse_event_activations(std::string_view xml, const std::map<std::string, Fh2GameObjPlacement>& objects,
@@ -1334,25 +145,39 @@ void load_sqlite_events(sqlite3* db, const std::unordered_map<std::string, std::
                           &set_to_dest);
 }
 
+void record_destination_showcase_row(sqlite3_stmt* st, int id, int set, const Fh2EventTriggerDef& ev, Fh2Catalog& cat) {
+  Fh2ShowcaseSpec sc{};
+  sc.event_id = id;
+  sc.destination_event_set_id = set;
+  sc.track_id = sqlite3_column_int(st, 11);
+  sc.route_id = ev.route_id;
+  sc.route_length_m = sqlite3_column_int(st, 10);
+  sc.player_car_id = col_i64(st, 12, 0);
+  if (const auto* hub = cat.find_hub_by_id(sqlite3_column_int(st, 2))) sc.hub = hub->display_name;
+  for (size_t i = 0; i < cat.road_trips.size(); ++i)
+    if (cat.road_trips[i].event_set_id == set) sc.itinerary_destination_order = static_cast<int>(i + 1u);
+  apply_fh2_showcase_metadata(sc);
+  if (!cat.find_showcase_by_event_id(id)) cat.showcases.push_back(std::move(sc));
+}
+
 bool load_destination_championships(sqlite3* db, Fh2Catalog& cat, std::unordered_map<int, Fh2EventTriggerDef>& events) {
-  ColSelector fields(list_table_columns(db, "main", "DestinationEventSets"));
-  const bool trophies = fields.pick({"TrophiesRequired"}) >= 0;
+  const bool trophies =
+      ColSelector(list_table_columns(db, "main", "DestinationEventSets")).pick({"TrophiesRequired"}) >= 0;
   ColSelector tracks(list_table_columns(db, "main", "Tracks"));
-  const bool ribbon = tracks.pick({"RibbonConfiguration"}) >= 0;
-  const bool length = tracks.pick({"Length"}) >= 0;
+  const bool ribbon = tracks.pick({"RibbonConfiguration"}) >= 0, length = tracks.pick({"Length"}) >= 0;
   ColSelector dest_cols(list_table_columns(db, "main", "DestinationEvents"));
-  const bool has_dest_car = dest_cols.pick({"PlayerCarId"}) >= 0;
-  const bool has_sponsor = dest_cols.pick({"SponsorshipDealID"}) >= 0;
+  const bool has_car = dest_cols.pick({"PlayerCarId"}) >= 0, has_sponsor = dest_cols.pick({"SponsorshipDealID"}) >= 0;
   const std::string sql =
       "SELECT d.EventId,s.Id,s.DestinationId,d.RoadTripEventType,r.NumLaps,t.RouteId,r.RaceModeId,e.CashPrize," +
       std::string(trophies ? "s.TrophiesRequired," : "0,") + (ribbon ? "t.RibbonConfiguration IN (2,3,4,6,8)," : "0,") +
-      (length ? "t.Length," : "0,") + "r.TrackId," + (has_dest_car ? "d.PlayerCarId," : "0,") +
+      (length ? "t.Length," : "0,") + "r.TrackId," + (has_car ? "d.PlayerCarId," : "0,") +
       (has_sponsor ? "d.SponsorshipDealID " : "0 ") +
       "FROM DestinationEvents d LEFT JOIN DestinationEventSets s ON s.Id=d.DestinationEventSetId "
       "JOIN Races r ON r.EventId=d.EventId JOIN Tracks t ON t.Id=r.TrackId JOIN Events e ON e.Id=d.EventId "
       "WHERE d.EventId>0 AND t.RouteId>0 ORDER BY d.Id";
   StmtGuard rows;
   if (sqlite3_prepare_v2(db, sql.c_str(), -1, &rows.st, nullptr) != SQLITE_OK) return false;
+
   std::map<int64_t, Fh2ChampionshipDef> sets;
   while (sqlite3_step(rows.st) == SQLITE_ROW) {
     const int id = sqlite3_column_int(rows.st, 0), set = sqlite3_column_int(rows.st, 1);
@@ -1368,18 +193,7 @@ bool load_destination_championships(sqlite3* db, Fh2Catalog& cat, std::unordered
       continue;
     }
     if (ev.road_trip_event_type == Fh2RoadTripEventType::kShowcase) {
-      Fh2ShowcaseSpec sc{};
-      sc.event_id = id;
-      sc.destination_event_set_id = set;
-      sc.track_id = sqlite3_column_int(rows.st, 11);
-      sc.route_id = ev.route_id;
-      sc.route_length_m = sqlite3_column_int(rows.st, 10);
-      sc.player_car_id = col_i64(rows.st, 12, 0);
-      if (const auto* hub = cat.find_hub_by_id(sqlite3_column_int(rows.st, 2))) sc.hub = hub->display_name;
-      for (size_t i = 0; i < cat.road_trips.size(); ++i)
-        if (cat.road_trips[i].event_set_id == set) sc.itinerary_destination_order = static_cast<int>(i + 1u);
-      apply_showcase_canonical_metadata(sc);
-      if (!cat.find_showcase_by_event_id(id)) cat.showcases.push_back(std::move(sc));
+      record_destination_showcase_row(rows.st, id, set, ev, cat);
       continue;
     }
     const bool finale = ev.road_trip_event_type == Fh2RoadTripEventType::kFinale;
@@ -1411,8 +225,8 @@ bool load_destination_championships(sqlite3* db, Fh2Catalog& cat, std::unordered
     if (finale) cat.championships.push_back(ch);
   }
   for (const auto& [set, ch] : sets) {
-    if (ch.is_finale) continue;
-    if (trophies && (ch.trophies_required < 1 || ch.trophies_required > int(ch.stages.size()))) continue;
+    if (ch.is_finale || (trophies && (ch.trophies_required < 1 || ch.trophies_required > int(ch.stages.size()))))
+      continue;
     for (const auto& bucket : cat.car_buckets) {
       if (!bucket.is_division() || bucket.id <= 0 || bucket.id >= 100) continue;
       auto entry = ch;
@@ -1483,41 +297,40 @@ void merge_airborne_xml_specs(std::vector<Fh2ShowcaseSpec>& xml_specs, std::vect
   }
 }
 
-void load_sqlite_tables(sqlite3* db, Fh2Catalog& cat, std::unordered_map<int, Fh2EventTriggerDef>& db_events) {
-  std::unordered_map<std::string, std::string> tables;
-  if (StmtGuard sg;
-      sqlite3_prepare_v2(db, "SELECT name FROM sqlite_master WHERE type='table'", -1, &sg.st, nullptr) == SQLITE_OK) {
-    while (sqlite3_step(sg.st) == SQLITE_ROW)
-      if (const std::string name = col_text(sg.st, 0); !name.empty()) tables[lower_ascii(name)] = name;
+void load_sqlite_hubs(sqlite3* db, const std::string& tbl, Fh2Catalog& cat) {
+  if (tbl.empty()) return;
+  ColSelector sel(list_table_columns(db, "main", tbl));
+  const int c_id = sel.pick({"Id", "LocationId", "RoadTripLocationId"});
+  const int c_name = sel.pick({"DisplayName", "Name", "LocationName", "MediaName", "StringId"});
+  const int c_img = sel.pick({"ImagePath"}), c_lt = sel.pick({"LocationType"});
+  const int c_x = sel.pick({"PosX", "X", "WorldX"}), c_y = sel.pick({"PosY", "Y", "WorldY"});
+  const int c_z = sel.pick({"PosZ", "Z", "WorldZ"}), c_rad = sel.pick({"Radius", "TriggerRadius"});
+  StmtGuard sg;
+  if (const std::string sql = sel.build_select(tbl);
+      sql.empty() || sqlite3_prepare_v2(db, sql.c_str(), -1, &sg.st, nullptr) != SQLITE_OK) {
+    return;
   }
+  for (int64_t seq = 1; sqlite3_step(sg.st) == SQLITE_ROW; ++seq) {
+    Fh2DestinationHub hub;
+    hub.id = col_i64(sg.st, c_id, seq);
+    const std::string img = col_text(sg.st, c_img);
+    hub.display_name = col_text(sg.st, c_name);
+    hub.key = detail::normalize_hub_alias(!img.empty() ? img : hub.display_name);
+    if ((c_lt >= 0 && col_i64(sg.st, c_lt, 1) == 0) || hub.key == "festival") continue;
+    if (hub.display_name.empty() || hub.display_name.rfind("_&", 0) == 0)
+      hub.display_name = hub.key == "nice" ? "Nice Masséna" : detail::humanize_id(hub.key, img);
+    hub.position = {col_f64(sg.st, c_x, 0.0), col_f64(sg.st, c_y, 0.0), col_f64(sg.st, c_z, 0.0)};
+    hub.radius_m = std::max(30.0, col_f64(sg.st, c_rad, 140.0));
+    hub.is_festival_central = (hub.key.find("nice") != std::string::npos || (c_lt < 0 && seq == 1));
+    cat.hubs.push_back(std::move(hub));
+  }
+}
 
+void load_sqlite_tables(sqlite3* db, Fh2Catalog& cat, std::unordered_map<int, Fh2EventTriggerDef>& db_events) {
+  const auto tables = profile::list_sqlite_tables_ci(db);
   const auto find_table = [&](std::string_view name) { return find_sqlite_table(tables, cat, name); };
-  if (const std::string tbl = find_table("RoadTripLocations"); !tbl.empty()) {
-    ColSelector sel(list_table_columns(db, "main", tbl));
-    const int c_id = sel.pick({"Id", "LocationId", "RoadTripLocationId"});
-    const int c_name = sel.pick({"DisplayName", "Name", "LocationName", "MediaName", "StringId"});
-    const int c_img = sel.pick({"ImagePath"}), c_lt = sel.pick({"LocationType"});
-    const int c_x = sel.pick({"PosX", "X", "WorldX"}), c_y = sel.pick({"PosY", "Y", "WorldY"});
-    const int c_z = sel.pick({"PosZ", "Z", "WorldZ"}), c_rad = sel.pick({"Radius", "TriggerRadius"});
-    StmtGuard sg;
-    if (const std::string sql = sel.build_select(tbl);
-        !sql.empty() && sqlite3_prepare_v2(db, sql.c_str(), -1, &sg.st, nullptr) == SQLITE_OK) {
-      for (int64_t seq = 1; sqlite3_step(sg.st) == SQLITE_ROW; ++seq) {
-        Fh2DestinationHub hub;
-        hub.id = col_i64(sg.st, c_id, seq);
-        const std::string img = col_text(sg.st, c_img);
-        hub.display_name = col_text(sg.st, c_name);
-        hub.key = normalize_hub_alias(!img.empty() ? img : hub.display_name);
-        if ((c_lt >= 0 && col_i64(sg.st, c_lt, 1) == 0) || hub.key == "festival") continue;
-        if (hub.display_name.empty() || hub.display_name.rfind("_&", 0) == 0)
-          hub.display_name = hub.key == "nice" ? "Nice Masséna" : humanize_id(hub.key, img);
-        hub.position = {col_f64(sg.st, c_x, 0.0), col_f64(sg.st, c_y, 0.0), col_f64(sg.st, c_z, 0.0)};
-        hub.radius_m = std::max(30.0, col_f64(sg.st, c_rad, 140.0));
-        hub.is_festival_central = (hub.key.find("nice") != std::string::npos || (c_lt < 0 && seq == 1));
-        cat.hubs.push_back(std::move(hub));
-      }
-    }
-  }
+
+  load_sqlite_hubs(db, find_table("RoadTripLocations"), cat);
   if (!find_table("RoadTrips").empty())
     race::load_road_trip_itinerary_sqlite(db, cat.road_trips, &cat.festival_return_trophies_required);
   if (const std::string tbl = find_table("CarBuckets"); !tbl.empty())
@@ -1527,45 +340,41 @@ void load_sqlite_tables(sqlite3* db, Fh2Catalog& cat, std::unordered_map<int, Fh
   load_sqlite_events(db, tables, cat, db_events);
 
   const bool retail_destinations = load_destination_championships(db, cat, db_events);
-  const std::string ms_events = find_table("MultiStageSeriesEvents");
-  const std::string ms_races = find_table("MultiStageSeriesRaces");
+  const std::string ms_events = find_table("MultiStageSeriesEvents"), ms_races = find_table("MultiStageSeriesRaces");
   if (!retail_destinations && (!ms_events.empty() || !ms_races.empty())) {
     std::map<int, std::pair<int, int>> ev_laps_routes;
     for (const auto& [eid, ev] : db_events) ev_laps_routes[eid] = {ev.laps, ev.route_id};
     race::load_multistage_series_sqlite(db, ms_events, ms_races, ev_laps_routes, cat.championships);
   }
-
   const std::string perk_unlock_tbl = find_table("NewProfile_PerkUnlock");
   if (const std::string tbl = find_table("Perks"); !tbl.empty())
     race::load_perks_sqlite(db, tbl, perk_unlock_tbl, cat.perks);
   if (const std::string tbl = find_table("Wristbands"); !tbl.empty())
     race::load_wristbands_sqlite(db, tbl, cat.wristbands);
-
   if (const std::string tbl = find_table("SponsorshipDeals"); !tbl.empty())
     race::load_sponsorship_deals_sqlite(db, tbl, shift::data::restriction_rules_fh2(), cat.sponsorship_deals);
-
   if (const std::string car_tbl = find_table("Data_Car"); !car_tbl.empty())
     race::load_car_media_map_sqlite(db, car_tbl, cat.car_media_by_id);
-
   if (const std::string tbl = find_table("BarnfindCars"); !tbl.empty())
     race::load_barn_find_cars_sqlite(db, tbl, cat.car_media_by_id, cat.barn_finds);
-
   load_showcase_reward_cars(db, tables, cat);
   (void)find_table("CarChallenges");
+}
+
+std::string load_gamemode_xml(const shift::vfs::VirtualFileSystem& vfs, const shift::vfs::StreamingZipArchive* gm_ptr,
+                              std::string_view basename, Fh2Catalog& cat) {
+  std::string matched;
+  std::string text = read_archive_text(vfs, gm_ptr, basename, "media/gamemodes", &matched, "anthem");
+  if (!text.empty()) {
+    ++cat.stats.xml_files_loaded;
+    cat.stats.loaded_xmls.push_back(matched);
+  }
+  return text;
 }
 
 void load_bucket_list_activities(const shift::vfs::VirtualFileSystem& vfs,
                                  const shift::vfs::StreamingZipArchive* gm_ptr,
                                  const std::vector<Fh2GameObjPlacement>& all_game_objs, Fh2Catalog& cat) {
-  auto load_gm = [&](std::string_view basename) -> std::string {
-    std::string matched;
-    std::string text = read_archive_text(vfs, gm_ptr, basename, "media/gamemodes", &matched, "anthem");
-    if (!text.empty()) {
-      ++cat.stats.xml_files_loaded;
-      cat.stats.loaded_xmls.push_back(matched);
-    }
-    return text;
-  };
   std::map<int, race::BucketListSlotTransform> slots;
   std::map<int, race::BucketListActivation> activations;
   std::string start_end_xml;
@@ -1578,16 +387,17 @@ void load_bucket_list_activities(const shift::vfs::VirtualFileSystem& vfs,
       break;
     }
   }
-  if (start_end_xml.empty()) start_end_xml = load_gm("Bucket_Challenges_StartEnd_Locations.xml");
+  if (start_end_xml.empty())
+    start_end_xml = load_gamemode_xml(vfs, gm_ptr, "Bucket_Challenges_StartEnd_Locations.xml", cat);
   const size_t slot_parsed = race::parse_bucket_list_transforms_xml(start_end_xml, slots);
-  const std::string act_xml = load_gm("bucketlist_activations.xml");
-  (void)race::parse_bucket_list_activations_xml(act_xml, activations);
+  (void)race::parse_bucket_list_activations_xml(load_gamemode_xml(vfs, gm_ptr, "bucketlist_activations.xml", cat),
+                                                activations);
 
   const auto targets = build_activity_placements(cat.game_objects, cat.speed_activities);
   std::vector<Fh2BucketListDef> retail_missions;
   for (std::string_view fn : {"mission_destinations.xml", "mission_prstunts.xml", "mission_skillmastery.xml",
                               "mission_speedstunts.xml", "mission_speedzones.xml"}) {
-    if (const std::string xml = load_gm(fn); !xml.empty()) {
+    if (const std::string xml = load_gamemode_xml(vfs, gm_ptr, fn, cat); !xml.empty()) {
       (void)race::parse_bucket_list_mission_xml(xml, cat.car_media_by_id, slots, activations, targets,
                                                 cat.economy.bucket_list_cr_scalar, cat.economy.bucket_list_xp_scalar,
                                                 retail_missions);
@@ -1598,15 +408,8 @@ void load_bucket_list_activities(const shift::vfs::VirtualFileSystem& vfs,
     cat.stats.bucket_transforms_parsed = slot_parsed;
     return;
   }
-
-  std::unordered_map<int, bool> has_start, has_end;
-  if (!start_end_xml.empty())
-    parse_bucket_xml(start_end_xml, cat.bucket_lists, cat.stats.bucket_transforms_parsed, has_start, has_end);
-  if (!act_xml.empty())
-    parse_bucket_xml(act_xml, cat.bucket_lists, cat.stats.bucket_transforms_parsed, has_start, has_end);
-  if (!all_game_objs.empty())
-    apply_gameobjs_bucket_markers(all_game_objs, cat.bucket_lists, cat.stats.bucket_transforms_parsed, has_start,
-                                  has_end);
+  detail::apply_bucket_slot_and_gameobj_markers(slots, all_game_objs, cat.bucket_lists,
+                                                cat.stats.bucket_transforms_parsed);
 }
 
 void load_barn_find_tuning(const shift::vfs::VirtualFileSystem& vfs, Fh2Catalog& cat) {
@@ -1620,393 +423,191 @@ void load_barn_find_tuning(const shift::vfs::VirtualFileSystem& vfs, Fh2Catalog&
   }
 }
 
-}  // namespace
-
-bool parse_fh2_airborne_challenges_xml(std::string_view xml, std::vector<Fh2ShowcaseSpec>& out, std::string* error) {
-  out.clear();
-  std::vector<race::ShowcaseSpec> parsed;
-  if (!race::parse_airborne_challenges_xml(xml, parsed, error)) return false;
-  for (const auto& src : parsed) {
-    Fh2ShowcaseSpec sp{};
-    sp.event_id = static_cast<int>(src.event_id);
-    sp.ref_name = src.ref_name;
-    sp.pgeo_stem = src.anim_pgeo;
-    sp.anim_in_race = src.anim_in_race;
-    sp.pilot_name_ids = src.pilot_name_ids;
-    sp.vehicle_name_ids = src.vehicle_name_ids;
-    sp.in_race_anim_cross_start_time = src.cross_start_time_s;
-    sp.in_race_anim_cross_finish_time = src.cross_finish_time_s;
-    for (const auto& cp : src.timing_checkpoints)
-      sp.timing_checkpoints.push_back({cp.time_s, cp.spline_dist_to_next, cp.additional_rb_offset});
-    if (sp.in_race_anim_cross_finish_time > sp.in_race_anim_cross_start_time)
-      sp.duration_s = sp.in_race_anim_cross_finish_time - sp.in_race_anim_cross_start_time;
-    else if (sp.timing_checkpoints.size() >= 2u &&
-             sp.timing_checkpoints.back().time_s > sp.timing_checkpoints.front().time_s)
-      sp.duration_s = sp.timing_checkpoints.back().time_s - sp.timing_checkpoints.front().time_s;
-    else
-      sp.duration_s = 50.0;
-    apply_showcase_canonical_metadata(sp);
-    out.push_back(std::move(sp));
-  }
-  return !out.empty();
-}
-
-bool Fh2Catalog::load_from_vfs(const shift::vfs::VirtualFileSystem& vfs, std::string* error) {
-  *this = Fh2Catalog{};
-  std::unordered_map<int, Fh2EventTriggerDef> db_events;
-
-  // 1. Load gamedb.slt if available in VFS.
+void load_db_from_vfs(const shift::vfs::VirtualFileSystem& vfs, Fh2Catalog& cat,
+                      std::unordered_map<int, Fh2EventTriggerDef>& db_events, std::string* error) {
   static constexpr std::array<std::string_view, 4> kDbPaths = {"media/db/gamedb.slt", "db/gamedb.slt",
                                                                "media/gamedb.slt", "gamedb.slt"};
   for (std::string_view p : kDbPaths) {
-    if (std::vector<uint8_t> db_bytes; vfs.read_file(p, db_bytes) && !db_bytes.empty()) {
-      SqliteGuard guard;
-      if (sqlite3_open_v2(":memory:", &guard.db, SQLITE_OPEN_READWRITE, nullptr) == SQLITE_OK &&
-          deserialize_into(guard.db, "main", db_bytes, error)) {
-        stats.used_db = true;
-        levels.load_driver_levels(guard.db, 1);
-        levels.load_affinity_levels(guard.db);
-        economy = race::OfflineEconomy::load(vfs);
-        load_sqlite_tables(guard.db, *this, db_events);
-        StmtGuard buckets;
-        if (sqlite3_prepare_v2(guard.db, "SELECT CarId, CarBucket FROM Data_Car_Buckets", -1, &buckets.st, nullptr) ==
-            SQLITE_OK)
-          while (sqlite3_step(buckets.st) == SQLITE_ROW)
-            car_bucket_ids.emplace(col_i64(buckets.st, 0), col_i64(buckets.st, 1));
+    std::vector<uint8_t> db_bytes;
+    if (!vfs.read_file(p, db_bytes) || db_bytes.empty()) continue;
+    SqliteGuard guard;
+    if (sqlite3_open_v2(":memory:", &guard.db, SQLITE_OPEN_READWRITE, nullptr) == SQLITE_OK &&
+        deserialize_into(guard.db, "main", db_bytes, error)) {
+      cat.stats.used_db = true;
+      cat.levels.load_driver_levels(guard.db, 1);
+      cat.levels.load_affinity_levels(guard.db);
+      load_sqlite_tables(guard.db, cat, db_events);
+      StmtGuard buckets;
+      if (sqlite3_prepare_v2(guard.db, "SELECT CarId, CarBucket FROM Data_Car_Buckets", -1, &buckets.st, nullptr) ==
+          SQLITE_OK) {
+        while (sqlite3_step(buckets.st) == SQLITE_ROW)
+          cat.car_bucket_ids.emplace(col_i64(buckets.st, 0), col_i64(buckets.st, 1));
       }
-      break;
     }
+    break;
   }
+}
 
-  std::string gameobjs_xml;
-  std::vector<Fh2GameObjPlacement> all_game_objs;
-  for (std::string_view p : {"media/tracks/anthem/ribbon_00/gameobjs.xml", "tracks/anthem/ribbon_00/gameobjs.xml"}) {
-    std::vector<uint8_t> gameobjs_bytes;
-    if (vfs.read_file(p, gameobjs_bytes) && !gameobjs_bytes.empty()) {
-      gameobjs_xml.assign(gameobjs_bytes.begin(), gameobjs_bytes.end());
-      if (parse_gameobjs_xml(gameobjs_xml, all_game_objs, game_objects)) {
-        stats.used_gameobjs_xml = true;
-        stats.gameobjs_parsed = all_game_objs.size();
-        ++stats.xml_files_loaded;
-        stats.loaded_xmls.emplace_back(p);
-
-        extract_bonus_boards_from_gameobjs(all_game_objs, bonus_boards);
-        stats.boards_from_gameobjs = bonus_boards.size();
-        extract_speed_activities_from_gameobjs(all_game_objs, speed_activities, stats.traps_from_gameobjs,
-                                               stats.zones_from_gameobjs);
-      }
-      break;
-    }
-  }
-
-  // 3. Load retail GlobalRegistry barnfind tuning, Bucket List missions/transforms, and gamemodes.zip XMLs.
-  load_barn_find_tuning(vfs, *this);
-
+void load_gamemodes_from_vfs(const shift::vfs::VirtualFileSystem& vfs, std::string_view gameobjs_xml,
+                             const std::vector<Fh2GameObjPlacement>& all_game_objs,
+                             const std::unordered_map<int, Fh2EventTriggerDef>& db_events, Fh2Catalog& cat) {
   shift::vfs::StreamingZipArchive gm_zip;
   const bool has_gm_zip =
       gm_zip.open(vfs, "media/gamemodes.zip", nullptr) || gm_zip.open(vfs, "gamemodes.zip", nullptr);
-  if (has_gm_zip) stats.used_gamemodes_zip = true;
+  if (has_gm_zip) cat.stats.used_gamemodes_zip = true;
   const shift::vfs::StreamingZipArchive* gm_ptr = has_gm_zip ? &gm_zip : nullptr;
 
-  auto load_gm_xml = [&](std::string_view basename) -> std::string {
-    std::string matched;
-    std::string text = read_archive_text(vfs, gm_ptr, basename, "media/gamemodes", &matched, "anthem");
-    if (!text.empty()) {
-      ++stats.xml_files_loaded;
-      stats.loaded_xmls.push_back(matched);
-    }
-    return text;
-  };
+  if (const std::string xml = load_gamemode_xml(vfs, gm_ptr, "Anthem/Anthem_DestinationAreas.xml", cat); !xml.empty())
+    detail::parse_destination_xml(xml, cat.game_objects, cat.hubs, cat.festival_hub_triggers);
+  if (const std::string xml = load_gamemode_xml(vfs, gm_ptr, "Anthem_DestinationHUB.xml", cat); !xml.empty())
+    detail::parse_destination_xml(xml, cat.game_objects, cat.hubs, cat.festival_hub_triggers);
+  if (const std::string xml = load_gamemode_xml(vfs, gm_ptr, "Anthem/career_event_activations.xml", cat); !xml.empty())
+    parse_event_activations(xml, cat.game_objects, db_events, cat.event_triggers);
 
-  if (const std::string xml = load_gm_xml("Anthem/Anthem_DestinationAreas.xml"); !xml.empty()) {
-    parse_destination_xml(xml, game_objects, hubs, festival_hub_triggers);
-  }
-  if (const std::string xml = load_gm_xml("Anthem_DestinationHUB.xml"); !xml.empty()) {
-    parse_destination_xml(xml, game_objects, hubs, festival_hub_triggers);
-  }
-  if (const std::string xml = load_gm_xml("Anthem/career_event_activations.xml"); !xml.empty()) {
-    parse_event_activations(xml, game_objects, db_events, event_triggers);
-  }
-  load_bucket_list_activities(vfs, gm_ptr, all_game_objs, *this);
+  load_bucket_list_activities(vfs, gm_ptr, all_game_objs, cat);
 
-  if (const std::string xml = load_gm_xml("barnfinds.xml"); !xml.empty()) {
-    parse_barnfinds_xml(xml, game_objects, car_media_by_id, barn_finds);
+  if (const std::string xml = load_gamemode_xml(vfs, gm_ptr, "barnfinds.xml", cat); !xml.empty()) {
+    const auto placements = build_activity_placements(cat.game_objects, {});
+    (void)race::parse_barn_find_activities_xml(xml, placements, cat.car_media_by_id, cat.barn_finds);
   }
-  const bool all_barns_placed = !barn_finds.empty() && std::ranges::all_of(barn_finds, [](const Fh2BarnFindDef& b) {
+  const bool all_barns_placed = !cat.barn_finds.empty() && std::ranges::all_of(cat.barn_finds, [](const auto& b) {
     return std::hypot(b.position[0], b.position[2]) > 1.0;
   });
   if (all_barns_placed) {
-    stats.barns_from_gameobjs = barn_finds.size();
+    cat.stats.barns_from_gameobjs = cat.barn_finds.size();
   } else if (!all_game_objs.empty()) {
-    apply_gameobjs_barn_finds(all_game_objs, barn_finds, stats.barns_from_gameobjs);
+    detail::apply_gameobjs_barn_finds(all_game_objs, cat.barn_finds, cat.stats.barns_from_gameobjs);
   }
-  if (const std::string xml = load_gm_xml("named_transforms.xml"); !xml.empty()) {
-    (void)freeroam::club::parse_named_transforms(xml, named_locations, nullptr);
-  }
+
+  if (const std::string xml = load_gamemode_xml(vfs, gm_ptr, "named_transforms.xml", cat); !xml.empty())
+    (void)freeroam::club::parse_named_transforms(xml, cat.named_locations, nullptr);
   freeroam::club::Locations route_locations;
   if (freeroam::club::parse_named_transforms(
           read_archive_text(vfs, nullptr, "TrackRoute000.xml", "media/tracks/anthem/ribbon_00", nullptr, "anthem"),
-          route_locations, nullptr))
-    named_locations.merge(route_locations);
-
-  const std::string speed_cam_xml = load_gm_xml("speed_camera.xml");
-  const std::string avg_speed_xml = load_gm_xml("average_speed.xml");
-  if (!speed_cam_xml.empty() || !avg_speed_xml.empty()) {
-    if (speed_activities.traps.empty() && speed_activities.zones.empty() && !gameobjs_xml.empty()) {
-      (void)freeroam::parse_speed_activities(speed_cam_xml, avg_speed_xml, gameobjs_xml, speed_activities, nullptr);
-    }
-    parse_fallback_speed_xml(speed_cam_xml, avg_speed_xml, speed_activities);
+          route_locations, nullptr)) {
+    cat.named_locations.merge(route_locations);
   }
 
-  // 4. Load retail media/tracks/anthem/airborne_challenges.xml and bind to retail DB showcases.
-  for (std::string_view p : {"media/tracks/anthem/airborne_challenges.xml", "tracks/anthem/airborne_challenges.xml"}) {
-    std::vector<uint8_t> ac_bytes;
-    if (vfs.read_file(p, ac_bytes) && !ac_bytes.empty()) {
-      std::string ac_xml(ac_bytes.begin(), ac_bytes.end());
-      std::vector<Fh2ShowcaseSpec> xml_specs;
-      if (parse_fh2_airborne_challenges_xml(ac_xml, xml_specs, nullptr)) {
-        stats.used_airborne_challenges_xml = true;
-        ++stats.xml_files_loaded;
-        stats.loaded_xmls.emplace_back(p);
-        merge_airborne_xml_specs(xml_specs, showcases);
+  const std::string speed_cam_xml = load_gamemode_xml(vfs, gm_ptr, "speed_camera.xml", cat);
+  const std::string avg_speed_xml = load_gamemode_xml(vfs, gm_ptr, "average_speed.xml", cat);
+  if ((!speed_cam_xml.empty() || !avg_speed_xml.empty()) && cat.speed_activities.traps.empty() &&
+      cat.speed_activities.zones.empty() && !gameobjs_xml.empty()) {
+    (void)freeroam::parse_speed_activities(speed_cam_xml, avg_speed_xml, gameobjs_xml, cat.speed_activities, nullptr);
+  }
+}
+
+void load_car_challenges_from_vfs(const shift::vfs::VirtualFileSystem& vfs, Fh2Catalog& cat) {
+  int64_t next_car_id = 1;
+  auto push_entry = [&cat, &next_car_id](const std::string& label, const std::vector<uint8_t>& bytes, bool parse_id) {
+    std::vector<freeroam::club::Challenge> parsed;
+    if (bytes.empty() ||
+        !freeroam::club::parse_challenges(std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()),
+                                          parsed, nullptr) ||
+        parsed.empty()) {
+      return;
+    }
+    Fh2CarChallengeEntry entry{next_car_id, label, label, std::move(parsed)};
+    if (parse_id) {
+      std::string stem = label;
+      if (const size_t slash = stem.find_last_of("/\\"); slash != std::string::npos) stem = stem.substr(slash + 1);
+      if (stem.size() > 4) stem.resize(stem.size() - 4);
+      const std::string suffix = (lower_ascii(stem).rfind("carchallenges_", 0) == 0) ? stem.substr(14) : stem;
+      char* end = nullptr;
+      const long long id_val = std::strtoll(suffix.c_str(), &end, 10);
+      if (end != suffix.c_str() && *end == '\0' && id_val > 0) {
+        entry.car_id = static_cast<int64_t>(id_val);
+        entry.car_media = "car_" + suffix;
+      } else {
+        entry.car_id = next_car_id++;
+        entry.car_media = suffix;
       }
-      break;
+    } else {
+      ++next_car_id;
     }
-  }
-
-  // 5. Load media/carchallenges.zip (or loose media/carchallenges/).
+    cat.car_challenges.push_back(std::move(entry));
+    ++cat.stats.xml_files_loaded;
+    cat.stats.loaded_xmls.push_back(label);
+  };
   shift::vfs::StreamingZipArchive cc_zip;
-  const bool has_cc_zip =
-      cc_zip.open(vfs, "media/carchallenges.zip", nullptr) || cc_zip.open(vfs, "carchallenges.zip", nullptr);
-  if (has_cc_zip) {
-    stats.used_carchallenges_zip = true;
-    int64_t next_car_id = 1;
+  if (cc_zip.open(vfs, "media/carchallenges.zip", nullptr) || cc_zip.open(vfs, "carchallenges.zip", nullptr)) {
+    cat.stats.used_carchallenges_zip = true;
     for (const std::string& member : cc_zip.list_members_with_suffix(".xml")) {
       std::vector<uint8_t> bytes;
-      if (!cc_zip.read_member(member, bytes) || bytes.empty()) continue;
-      std::string xml(bytes.begin(), bytes.end());
-      std::vector<freeroam::club::Challenge> parsed;
-      if (freeroam::club::parse_challenges(xml, parsed, nullptr) && !parsed.empty()) {
-        Fh2CarChallengeEntry entry;
-        entry.xml_member = member;
-        // Extract car id or media stem from filename like carchallenges_123.xml or carchallenges_lam_huracan_14.xml
-        std::string stem = member;
-        if (const size_t slash = stem.find_last_of("/\\"); slash != std::string::npos) {
-          stem = stem.substr(slash + 1);
-        }
-        if (stem.size() > 4) stem.resize(stem.size() - 4);
-        const std::string low_stem = lower_ascii(stem);
-        std::string suffix = stem;
-        if (low_stem.rfind("carchallenges_", 0) == 0) {
-          suffix = stem.substr(14);
-        }
-        char* end = nullptr;
-        const long long id_val = std::strtoll(suffix.c_str(), &end, 10);
-        if (end != suffix.c_str() && *end == '\0' && id_val > 0) {
-          entry.car_id = static_cast<int64_t>(id_val);
-          entry.car_media = "car_" + suffix;
-        } else {
-          entry.car_id = next_car_id++;
-          entry.car_media = suffix;
-        }
-        entry.challenges = std::move(parsed);
-        car_challenges.push_back(std::move(entry));
-        ++stats.xml_files_loaded;
-        stats.loaded_xmls.push_back(member);
-      }
+      if (cc_zip.read_member(member, bytes)) push_entry(member, bytes, true);
     }
-  } else {
-    int64_t next_car_id = 1;
-    for (const std::string& vpath : vfs.list_files("media/carchallenges")) {
-      if (vpath.size() < 4 || lower_ascii(vpath.substr(vpath.size() - 4)) != ".xml") continue;
-      std::vector<uint8_t> bytes;
-      if (!vfs.read_file(vpath, bytes) || bytes.empty()) continue;
-      std::string xml(bytes.begin(), bytes.end());
-      std::vector<freeroam::club::Challenge> parsed;
-      if (freeroam::club::parse_challenges(xml, parsed, nullptr) && !parsed.empty()) {
-        Fh2CarChallengeEntry entry;
-        entry.car_id = next_car_id++;
-        entry.car_media = vpath;
-        entry.xml_member = vpath;
-        entry.challenges = std::move(parsed);
-        car_challenges.push_back(std::move(entry));
-        ++stats.xml_files_loaded;
-        stats.loaded_xmls.push_back(vpath);
-      }
-    }
+    return;
   }
-
-  populate_canonical_fallbacks();
-  return true;
-}
-
-Fh2Catalog Fh2Catalog::make_canonical_fallback() {
-  Fh2Catalog cat;
-  cat.populate_canonical_fallbacks();
-  return cat;
-}
-
-void Fh2Catalog::populate_canonical_fallbacks() {
-  struct CanonicalHub {
-    int64_t id;
-    const char* key;
-    const char* name;
-    std::array<double, 3> pos;
-    bool central;
-  };
-  static constexpr std::array<CanonicalHub, 6> kCanonicalHubs{{
-      {1, "nice", "Nice Masséna", {-345.25, 5.11, -5812.53}, true},
-      {2, "sisteron", "Sisteron", {-4254.51, 67.83, -1727.37}, false},
-      {3, "montellino", "Montellino", {8887.91, 156.20, -2859.76}, false},
-      {4, "castelletto", "Castelletto", {9544.5, 3.8, -7944.3}, false},
-      {5, "san_giovanni", "San Giovanni", {5221.8, 181.5, -3423.0}, false},
-      {6, "saint_martin", "Saint-Martin", {1965.0, 146.0, -3075.0}, false},
-  }};
-  if (!stats.used_db || !stats.used_gameobjs_xml || hubs.empty()) {
-    for (const auto& ch : kCanonicalHubs) {
-      const auto existing = std::ranges::find(hubs, ch.key, &Fh2DestinationHub::key);
-      if (existing != hubs.end()) {
-        if (std::hypot(existing->position[0], existing->position[2]) < 1.0) existing->position = ch.pos;
-      } else {
-        hubs.push_back(Fh2DestinationHub{ch.id, ch.key, ch.name, ch.pos, 140.0, 25.0, 50.0, ch.central, ch.id});
-      }
-    }
-  }
-  if (festival_hub_triggers.empty()) {
-    festival_hub_triggers.push_back(
-        Fh2DestinationHub{0, "festival", "Horizon Festival", kFestivalHubAnchor, 350.0, 25.0, 50.0, true, 0});
-  }
-  if (car_buckets.empty()) {
-    auto add_b = [&](int64_t id, const char* name, int lo, int hi, auto setup) {
-      Fh2CarBucketDef b{id, name, {}, {}, lo, hi, -1};
-      setup(b.restrictions);
-      car_buckets.push_back(std::move(b));
-    };
-    add_b(1, "Modern Supercars", 700, 999, [](auto& r) { r.year_min = 2010u; });
-    add_b(2, "Retro Hot Hatch", 300, 700, [](auto& r) { r.year_min = 1980u, r.year_max = 1999u; });
-    add_b(3, "Classic Rally", 500, 800, [](auto& r) { r.drive_type = shift::data::kDriveAwd; });
-    add_b(4, "Hypercars", 850, 999, [](auto& r) { r.value_min = 500000u; });
-    add_b(5, "Anything Goes", 100, 999, [](auto&) {});
-  }
-
-  if (championships.empty())
-    for (const auto& hub : hubs) championships.push_back({hub.id, hub.id, 0, hub.display_name + " Championship"});
-  if (!hubs.empty() && std::ranges::none_of(championships, &Fh2ChampionshipDef::is_finale)) {
-    int64_t finale_id = 999;
-    while (find_championship(finale_id)) ++finale_id;
-    championships.push_back({finale_id, hubs.front().id, 0, "Horizon Finale", true, {}, 250000, 30000});
-  }
-  for (auto& ch : championships) {
-    std::ranges::stable_sort(ch.stages, {}, &Fh2RaceStageDef::stage_index);
-    while (!ch.trophies_required && ch.stages.size() < (ch.is_finale ? 1u : 4u)) {
-      const auto* hub = find_hub_by_id(ch.hub_id);
-      const auto& anchor = hub ? hub->position : kFestivalHubAnchor;
-      const int idx = int(ch.stages.size());
-      ch.stages.push_back({ch.id * 100 + idx + 1,
-                           ch.id,
-                           idx,
-                           ch.name + " Stage " + std::to_string(idx + 1),
-                           idx == 0 && !ch.is_finale ? "Circuit" : "Sprint",
-                           idx == 0 && !ch.is_finale ? 3 : 1,
-                           0,
-                           {},
-                           {anchor, {anchor[0] + 600, anchor[1], anchor[2]}},
-                           15000,
-                           2500});
-    }
-  }
-
-  race::populate_default_perks_grid(perks);
-  race::populate_default_wristbands(wristbands);
-  if (sponsorship_deals.empty()) {
-    sponsorship_deals = {{1, "Riviera Touring Co.", "championships", 1, 25000, 4000},
-                         {2, "Alpine Skill Syndicate", "skills", 5, 20000, 3500},
-                         {3, "Mediterranean Bucket Club", "bucket_lists", 3, 30000, 5000},
-                         {4, "Autostrada Speed Works", "h2h", 2, 22000, 3000},
-                         {5, "Horizon Board Hunters", "boards", 10, 18000, 2500}};
-  }
-  if (!stats.used_gameobjs_xml || bucket_lists.empty()) {
-    for (int id = 1; id <= 30; ++id) {
-      if (find_bucket_list(id)) continue;
-      Fh2BucketListDef& b = ensure_bucket_entry(bucket_lists, id);
-      const auto& hub = hubs[size_t((id - 1) % hubs.size())];
-      b.start_pos = {hub.position[0] + double(id * 45), hub.position[1], hub.position[2] - double(id * 20)};
-      b.end_pos = {b.start_pos[0] + 850.0, b.start_pos[1], b.start_pos[2] + 350.0};
-    }
-  }
-  std::ranges::sort(bucket_lists, {}, &Fh2BucketListDef::id);
-  if (bonus_boards.empty()) {
-    const auto* nice = find_hub_by_key("nice");
-    const auto o = nice ? nice->position : std::array<double, 3>{-345.25, 5.11, -5812.53};
-    for (int id = 0; id < 150; ++id) {
-      const bool ft = id >= 100;
-      const std::string k = ft ? ("discount_board_fast_travel_" + std::to_string(id - 99))
-                               : (id < 50   ? "discount_board_credits_a_" + std::to_string(id + 1)
-                                  : id < 85 ? "discount_board_credits_b_" + std::to_string(id - 49)
-                                            : "discount_board_credits_c_" + std::to_string(id - 84));
-      const double a = double(id) * 0.42, r = 250.0 + double(id) * 18.0;
-      bonus_boards.push_back({id,
-                              k,
-                              ft ? Fh2BonusBoardKind::kFastTravel : Fh2BonusBoardKind::kXp,
-                              ft ? 0 : (id < 50 ? 5000 : (id < 85 ? 10000 : 20000)),
-                              {o[0] + std::cos(a) * r, o[1], o[2] + std::sin(a) * r},
-                              0.0});
-    }
-  }
-  for (int i = int(barn_finds.size()); i < 10; ++i) {
-    const auto& p = hubs[size_t(i % hubs.size())].position;
-    const std::array<double, 3> bp{p[0] - 220.0 - i * 35.0, p[1], p[2] + 180.0 + i * 25.0};
-    const auto& car = kFallbackBarnCars[size_t(i)];
-    barn_finds.push_back({i,
-                          "barnfind_" + std::to_string(i + 1),
-                          car.car_id,
-                          car.media,
-                          car.media,
-                          bp,
-                          0.0,
-                          {bp[0] + 45.0, bp[1], bp[2] - 35.0},
-                          250.0,
-                          18.0,
-                          6000.0 + i * 500.0,
-                          double(i) * 4000.0});
-  }
-  auto mk_gate = [](double x, double y, double z, double dx) {
-    return freeroam::SpeedGate{{x - dx, y, z}, {x + dx, y, z}, {x, y, z}, 20.0};
-  };
-  if (speed_activities.traps.empty())
-    for (size_t i = 0; i < hubs.size(); ++i) {
-      const auto& p = hubs[i].position;
-      speed_activities.traps.push_back({"anthem_trap_" + std::to_string(i + 1), hubs[i].display_name + " Speed Trap",
-                                        201 + int(i), 30.0, mk_gate(p[0] + 100.0, p[1], p[2], 10.0)});
-    }
-  if (speed_activities.zones.empty())
-    for (size_t i = 0; i < 3 && i < hubs.size(); ++i) {
-      const auto& p = hubs[i].position;
-      const auto g0 = mk_gate(p[0], p[1], p[2] + 120.0, 10.0), g1 = mk_gate(p[0], p[1], p[2] + 520.0, 10.0);
-      const std::array<double, 3> mid{p[0], p[1], p[2] + 320.0};
-      speed_activities.zones.push_back({"anthem_zone_" + std::to_string(i + 1), hubs[i].display_name + " Speed Zone",
-                                        101 + int(i), 30.0, g0, g1, mid, 400.0});
-    }
-  if (showcases.empty()) {
-    for (const int eid : {561, 544, 92, 210}) {
-      Fh2ShowcaseSpec sc{};
-      sc.event_id = eid;
-      sc.duration_s = (eid == 561) ? 175.4 : (eid == 544) ? 163.33 : (eid == 92) ? 152.906 : 122.849;
-      apply_showcase_canonical_metadata(sc);
-      showcases.push_back(std::move(sc));
-    }
+  for (const std::string& vpath : vfs.list_files("media/carchallenges")) {
+    std::vector<uint8_t> bytes;
+    if (shift::core::iends_with_ascii(vpath, ".xml") && vfs.read_file(vpath, bytes)) push_entry(vpath, bytes, false);
   }
 }
 
-namespace {
 const Fh2Catalog* g_active_fh2_catalog = nullptr;
+
 template <typename T, typename Pred>
 const T* find_in(const std::vector<T>& v, Pred&& pred) {
   for (const auto& x : v)
     if (pred(x)) return &x;
   return nullptr;
 }
+
 }  // namespace
+
+bool Fh2Catalog::load_from_vfs(const shift::vfs::VirtualFileSystem& vfs, std::string* error) {
+  *this = Fh2Catalog{};
+  std::unordered_map<int, Fh2EventTriggerDef> db_events;
+  economy = race::OfflineEconomy::load(vfs);
+  load_db_from_vfs(vfs, *this, db_events, error);
+
+  std::string gameobjs_xml;
+  std::vector<Fh2GameObjPlacement> all_game_objs;
+  for (std::string_view p : {"media/tracks/anthem/ribbon_00/gameobjs.xml", "tracks/anthem/ribbon_00/gameobjs.xml"}) {
+    std::vector<uint8_t> bytes;
+    if (!vfs.read_file(p, bytes) || bytes.empty()) continue;
+    gameobjs_xml.assign(bytes.begin(), bytes.end());
+    if (detail::parse_gameobjs_xml(gameobjs_xml, all_game_objs, game_objects)) {
+      stats.used_gameobjs_xml = true;
+      stats.gameobjs_parsed = all_game_objs.size();
+      ++stats.xml_files_loaded;
+      stats.loaded_xmls.emplace_back(p);
+      detail::extract_bonus_boards_from_gameobjs(all_game_objs, bonus_boards);
+      stats.boards_from_gameobjs = bonus_boards.size();
+      detail::extract_speed_activities_from_gameobjs(all_game_objs, speed_activities, stats.traps_from_gameobjs,
+                                                     stats.zones_from_gameobjs);
+    }
+    break;
+  }
+
+  load_barn_find_tuning(vfs, *this);
+  load_gamemodes_from_vfs(vfs, gameobjs_xml, all_game_objs, db_events, *this);
+
+  for (std::string_view p : {"media/tracks/anthem/airborne_challenges.xml", "tracks/anthem/airborne_challenges.xml"}) {
+    std::vector<uint8_t> ac_bytes;
+    if (!vfs.read_file(p, ac_bytes) || ac_bytes.empty()) continue;
+    std::vector<Fh2ShowcaseSpec> xml_specs;
+    if (parse_fh2_airborne_challenges_xml(
+            std::string_view(reinterpret_cast<const char*>(ac_bytes.data()), ac_bytes.size()), xml_specs, nullptr)) {
+      stats.used_airborne_challenges_xml = true;
+      ++stats.xml_files_loaded;
+      stats.loaded_xmls.emplace_back(p);
+      merge_airborne_xml_specs(xml_specs, showcases);
+    }
+    break;
+  }
+
+  load_car_challenges_from_vfs(vfs, *this);
+
+  if (festival_hub_triggers.empty()) {
+    festival_hub_triggers.push_back(
+        Fh2DestinationHub{0, "festival", "Horizon Festival", kFestivalHubAnchor, 350.0, 25.0, 50.0, true, 0});
+  }
+  for (auto& ch : championships) std::ranges::stable_sort(ch.stages, {}, &Fh2RaceStageDef::stage_index);
+  std::ranges::sort(bucket_lists, {}, &Fh2BucketListDef::id);
+  race::populate_default_perks_grid(perks);
+  race::populate_default_wristbands(wristbands);
+  return true;
+}
 
 void Fh2Catalog::set_active_catalog(const Fh2Catalog* cat) {
   g_active_fh2_catalog = cat;
@@ -2014,16 +615,23 @@ void Fh2Catalog::set_active_catalog(const Fh2Catalog* cat) {
 const Fh2Catalog* Fh2Catalog::active_catalog() {
   return g_active_fh2_catalog;
 }
+
 const Fh2Catalog& Fh2Catalog::active_or_canonical() {
   if (g_active_fh2_catalog) return *g_active_fh2_catalog;
-  static const Fh2Catalog kCanon = make_canonical_fallback();
-  return kCanon;
+  static const Fh2Catalog kMinimal = [] {
+    Fh2Catalog cat;
+    cat.festival_hub_triggers.push_back(
+        Fh2DestinationHub{0, "festival", "Horizon Festival", kFestivalHubAnchor, 350.0, 25.0, 50.0, true, 0});
+    return cat;
+  }();
+  return kMinimal;
 }
+
 const Fh2DestinationHub* Fh2Catalog::find_hub_by_id(int64_t id) const {
   return find_in(hubs, [id](const auto& h) { return h.id == id; });
 }
 const Fh2DestinationHub* Fh2Catalog::find_hub_by_key(std::string_view key) const {
-  const std::string k = normalize_hub_alias(key);
+  const std::string k = detail::normalize_hub_alias(key);
   return find_in(hubs, [&k](const auto& h) { return h.key == k; });
 }
 const Fh2GameObjPlacement* Fh2Catalog::find_game_obj(std::string_view gameplay_id) const {
@@ -2033,7 +641,7 @@ const Fh2GameObjPlacement* Fh2Catalog::find_game_obj(std::string_view gameplay_i
 const freeroam::club::Location* Fh2Catalog::find_destination_exit(std::string_view hub_key) const {
   constexpr std::string_view prefix = "destination_car_place_exit_locator_";
   for (const auto& [key, location] : named_locations)
-    if (key.starts_with(prefix) && normalize_hub_alias(std::string_view(key).substr(prefix.size())) == hub_key)
+    if (key.starts_with(prefix) && detail::normalize_hub_alias(std::string_view(key).substr(prefix.size())) == hub_key)
       return &location;
   return nullptr;
 }

@@ -367,7 +367,7 @@
       "max_nesting": 7
     },
     "apps/carview/showroom.h": {
-      "max_loc": 1950,
+      "max_loc": 1938,
       "max_func_loc": 178,
       "max_nesting": 7,
       "max_includes": 30
@@ -586,16 +586,6 @@
     "games/fh1/src/fh1_module.cpp": {
       "duplicate_helpers": 2
     },
-    "games/fh2/src/fh2_catalog.cpp": {
-      "max_loc": 2059,
-      "max_func_loc": 188
-    },
-    "games/fh2/src/fh2_module.cpp": {
-      "duplicate_helpers": 1
-    },
-    "games/fh2/src/fh2_save.cpp": {
-      "max_func_loc": 179
-    },
     "games/fm3/include/games/fm3/fm3_calendar.h": {
       "max_loc": 412
     },
@@ -615,9 +605,8 @@
       "max_includes": 17
     },
     "games/fm4/src/fm4_career.cpp": {
-      "max_loc": 1510,
-      "max_func_loc": 150,
-      "duplicate_helpers": 2
+      "max_loc": 1374,
+      "max_func_loc": 150
     },
     "games/fm4/src/fm4_module.cpp": {
       "max_loc": 1716,
@@ -1153,7 +1142,6 @@
       "max_loc": 538
     },
     "libs/world/src/cell_streamer.cpp": {
-      "max_func_loc": 162,
       "max_nesting": 6
     },
     "libs/world/src/collision.cpp": {
@@ -1281,7 +1269,7 @@
       "max_func_loc": 288
     },
     "tests/fh2_gameplay_tests.cpp": {
-      "max_loc": 2589,
+      "max_loc": 2587,
       "max_func_loc": 324,
       "relative_includes": 1
     },
@@ -1289,12 +1277,12 @@
       "max_func_loc": 134
     },
     "tests/fm3_gameplay_tests.cpp": {
-      "max_loc": 1454,
-      "max_func_loc": 242
+      "max_loc": 1340,
+      "max_func_loc": 218
     },
     "tests/fm4_gameplay_tests.cpp": {
-      "max_loc": 1199,
-      "max_func_loc": 286,
+      "max_loc": 1172,
+      "max_func_loc": 254,
       "max_nesting": 7
     },
     "tests/fmv_story_tests.cpp": {

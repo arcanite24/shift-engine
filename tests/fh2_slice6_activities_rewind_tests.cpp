@@ -13,6 +13,7 @@
 
 #include "audio/fmod_session_engine.h"
 #include "drive/vehicle.h"
+#include "fh2_test_fixtures.h"
 #include "freeroam/board_smash.h"
 #include "freeroam/road_discovery.h"
 #include "freeroam/speed_zones.h"
@@ -390,7 +391,7 @@ void test_fh2_rewind_cancel_and_board_save() {
   fs::remove_all(tmp, ec);
   fs::create_directories(tmp, ec);
 
-  shift::vfs::VirtualFileSystem vfs;
+  const auto vfs = fh2_test::make_canonical_vfs();
   shift::games::fh2::Fh2OpenWorldSession sess;
   CHECK(sess.init(vfs, tmp, nullptr));
   CHECK(!sess.cancel_active_speed_zone());

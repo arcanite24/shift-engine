@@ -168,6 +168,7 @@ add_library(carview_render STATIC
   ui/ui4_texture_pool.cpp
   render/render_depth.cpp
   render/scene_host.cpp
+  render/scene_host_visual.cpp
   render/showroom_bake_assembly.cpp
   render/showroom_bake_wheels.cpp
   render/showroom_multi_title_hooks.cpp
@@ -386,7 +387,6 @@ set(carview_sources
   runtime/vfs_workshop_context.cpp
   runtime/vfs_hub_room_host.cpp
   runtime/vfs_livery_assets.cpp
-  render/scene_host_visual.cpp
   wave_d_physics_bridge.cpp
   telemetry_hud.cpp
   minimap_hud.cpp

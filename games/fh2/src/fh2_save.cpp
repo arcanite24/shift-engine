@@ -1,44 +1,41 @@
 #include "games/fh2/fh2_save.h"
+
 #include <sqlite3.h>
+
 #include <algorithm>
 #include <cmath>
-#include <fstream>
 #include <iomanip>
 #include <limits>
 #include <mutex>
 #include <sstream>
 #include <unordered_map>
+
 #include "drive/save.h"
 #include "freeroam/road_discovery.h"
+#include "profile/forza_profile_helpers.h"
 #include "profile/profile.h"
 #include "shift/catalog/sqlite_columns.h"
 #include "shift/core/io_utils.h"
-#include "shift/core/string_utils.h"
+
 namespace shift::games::fh2 {
 namespace fs = std::filesystem;
+
 namespace {
+
+using SqliteGuard = profile::SqliteDbGuard;
+using StmtGuard = profile::SqliteStmtGuard;
 using shift::catalog::col_f64;
 using shift::catalog::col_i64;
 using shift::catalog::ColSelector;
-using shift::core::lower_ascii;
+
 std::string encode_token(std::string_view s) {
   std::string out(s);
-  for (char& c : out)
+  for (char& c : out) {
     if (c == ' ' || c == '\t' || c == '\r' || c == '\n') c = '_';
+  }
   return out.empty() ? "_" : out;
 }
-struct SqliteGuard {
-  sqlite3* db = nullptr;
-  ~SqliteGuard() {
-    if (db) sqlite3_close(db);
-  }
-};
-struct StmtGuard {
-  sqlite3_stmt* st = nullptr;
-  ~StmtGuard() {
-    if (st) sqlite3_finalize(st);
-  }
-};
+
 template <class Set>
 void read_ids(std::istringstream& ls, Set& ids) {
   typename Set::value_type id{};
@@ -65,91 +62,152 @@ bool parse_m4_save_field(std::istringstream& ls, const std::string& key, Fh2Save
   if (key == "make_affinity") {
     int64_t make_id = 0;
     int xp = 0;
-    if (ls >> make_id >> xp) {
-      if (make_id > 0 && xp > 0) out.make_affinity_xp[make_id] = xp;
-    }
+    if ((ls >> make_id >> xp) && make_id > 0 && xp > 0) out.make_affinity_xp[make_id] = xp;
     return true;
   }
   return false;
 }
 
+template <class Fn>
+void for_each_row(sqlite3* db, const std::string& sql, Fn&& fn) {
+  StmtGuard st;
+  if (sql.empty() || sqlite3_prepare_v2(db, sql.c_str(), -1, &st.st, nullptr) != SQLITE_OK) return;
+  while (sqlite3_step(st.st) == SQLITE_ROW) fn(st.st);
+}
+
 void import_retail_m4_sqlite_tables(sqlite3* db, const std::unordered_map<std::string, std::string>& tables,
                                     Fh2SaveState& out) {
-  auto find_tbl = [&](std::initializer_list<std::string_view> names) -> std::string {
-    for (std::string_view n : names) {
-      if (auto it = tables.find(lower_ascii(n)); it != tables.end()) return it->second;
-    }
-    return {};
-  };
-  if (const auto tbl = find_tbl({"PerkUnlock", "NewProfile_PerkUnlock"}); !tbl.empty()) {
-    StmtGuard st;
-    const std::string sql = "SELECT UnlockId FROM \"" + tbl + "\"";
-    if (sqlite3_prepare_v2(db, sql.c_str(), -1, &st.st, nullptr) == SQLITE_OK) {
-      while (sqlite3_step(st.st) == SQLITE_ROW) {
-        const int pid = static_cast<int>(col_i64(st.st, 0, -1));
-        if (pid >= 0 && pid < 25) out.perks_mask |= (1u << static_cast<uint32_t>(pid));
-      }
-    }
+  if (const auto tbl = profile::find_sqlite_table_ci(tables, {"PerkUnlock", "NewProfile_PerkUnlock"}); !tbl.empty()) {
+    for_each_row(db, "SELECT UnlockId FROM \"" + tbl + "\"", [&out](sqlite3_stmt* st) {
+      const int pid = static_cast<int>(col_i64(st, 0, -1));
+      if (pid >= 0 && pid < 25) out.perks_mask |= (1u << static_cast<uint32_t>(pid));
+    });
   }
-  if (const auto tbl = find_tbl({"RoadTripDestinationEventSetUnlocks"}); !tbl.empty()) {
-    StmtGuard st;
-    const std::string sql = "SELECT DestinationEventSetId FROM \"" + tbl + "\"";
-    if (sqlite3_prepare_v2(db, sql.c_str(), -1, &st.st, nullptr) == SQLITE_OK) {
-      while (sqlite3_step(st.st) == SQLITE_ROW) {
-        if (const int64_t sid = col_i64(st.st, 0, 0); sid > 0) out.unlocked_event_sets.insert(sid);
-      }
-    }
+  if (const auto tbl = profile::find_sqlite_table_ci(tables, {"RoadTripDestinationEventSetUnlocks"}); !tbl.empty()) {
+    for_each_row(db, "SELECT DestinationEventSetId FROM \"" + tbl + "\"", [&out](sqlite3_stmt* st) {
+      if (const int64_t sid = col_i64(st, 0, 0); sid > 0) out.unlocked_event_sets.insert(sid);
+    });
   }
-  if (const auto tbl = find_tbl({"RoadTripDestinationVisits"}); !tbl.empty()) {
-    StmtGuard st;
-    const std::string sql = "SELECT RoadTripLocationID, VisitCount FROM \"" + tbl + "\"";
-    if (sqlite3_prepare_v2(db, sql.c_str(), -1, &st.st, nullptr) == SQLITE_OK) {
-      while (sqlite3_step(st.st) == SQLITE_ROW) {
-        const int64_t hid = col_i64(st.st, 0, 0);
-        const int visits = static_cast<int>(col_i64(st.st, 1, 0));
-        if (hid <= 0 || visits <= 0) continue;
-        auto it = std::ranges::find(out.hubs, hid, &Fh2HubProgress::hub_id);
-        if (it != out.hubs.end()) {
-          it->visited = true;
-          it->unlocked = true;
-          it->visit_count = std::max(it->visit_count, visits);
-        } else {
-          out.hubs.push_back(Fh2HubProgress{hid, {}, {}, true, true, 0, 0, visits});
-        }
+  if (const auto tbl = profile::find_sqlite_table_ci(tables, {"RoadTripDestinationVisits"}); !tbl.empty()) {
+    for_each_row(db, "SELECT RoadTripLocationID, VisitCount FROM \"" + tbl + "\"", [&out](sqlite3_stmt* st) {
+      const int64_t hid = col_i64(st, 0, 0);
+      const int visits = static_cast<int>(col_i64(st, 1, 0));
+      if (hid <= 0 || visits <= 0) return;
+      if (auto it = std::ranges::find(out.hubs, hid, &Fh2HubProgress::hub_id); it != out.hubs.end()) {
+        it->visited = it->unlocked = true;
+        it->visit_count = std::max(it->visit_count, visits);
+      } else {
+        out.hubs.push_back(Fh2HubProgress{hid, {}, {}, true, true, 0, 0, visits});
       }
-    }
+    });
   }
-  if (const auto tbl = find_tbl({"RoadTripEventProgress"}); !tbl.empty()) {
-    StmtGuard st;
-    const std::string sql = "SELECT EventId, Place, SponsorDealComplete, RewardCarAwarded FROM \"" + tbl + "\"";
-    if (sqlite3_prepare_v2(db, sql.c_str(), -1, &st.st, nullptr) == SQLITE_OK) {
-      while (sqlite3_step(st.st) == SQLITE_ROW) {
-        const int64_t eid = col_i64(st.st, 0, 0);
-        const int64_t place = col_i64(st.st, 1, 0);
-        if (eid <= 0) continue;
-        if (col_i64(st.st, 2, 0) != 0) out.completed_sponsor_events.insert(eid);
-        if (col_i64(st.st, 3, 0) != 0) out.reward_cars_awarded.insert(eid);
-        if (eid == 561 || eid == 544 || eid == 92 || eid == 210) {
-          out.completed_showcases.insert(static_cast<int>(eid));
-          if (place == 1) out.won_showcases.insert(static_cast<int>(eid));
-        } else if (eid == 201 && place == 1) {
-          out.road_trip.finale_unlocked = true;
-          out.road_trip.finale_won = true;
-          out.road_trip.post_game_unlocked = true;
-        }
-      }
-    }
+  if (const auto tbl = profile::find_sqlite_table_ci(tables, {"RoadTripEventProgress"}); !tbl.empty()) {
+    for_each_row(db, "SELECT EventId, Place, SponsorDealComplete, RewardCarAwarded FROM \"" + tbl + "\"",
+                 [&out](sqlite3_stmt* st) {
+                   const int64_t eid = col_i64(st, 0, 0), place = col_i64(st, 1, 0);
+                   if (eid <= 0) return;
+                   if (col_i64(st, 2, 0) != 0) out.completed_sponsor_events.insert(eid);
+                   if (col_i64(st, 3, 0) != 0) out.reward_cars_awarded.insert(eid);
+                   if (eid == 561 || eid == 544 || eid == 92 || eid == 210) {
+                     out.completed_showcases.insert(static_cast<int>(eid));
+                     if (place == 1) out.won_showcases.insert(static_cast<int>(eid));
+                   } else if (eid == 201 && place == 1) {
+                     out.road_trip.finale_unlocked = out.road_trip.finale_won = out.road_trip.post_game_unlocked = true;
+                   }
+                 });
   }
-  if (const auto tbl = find_tbl({"Career_Affinity"}); !tbl.empty()) {
-    StmtGuard st;
-    const std::string sql = "SELECT GroupId, XP FROM \"" + tbl + "\"";
-    if (sqlite3_prepare_v2(db, sql.c_str(), -1, &st.st, nullptr) == SQLITE_OK) {
-      while (sqlite3_step(st.st) == SQLITE_ROW) {
-        const int64_t gid = col_i64(st.st, 0, 0);
-        const int xp = static_cast<int>(col_i64(st.st, 1, 0));
-        if (gid > 0 && xp > 0) out.make_affinity_xp[gid] = xp;
-      }
-    }
+  if (const auto tbl = profile::find_sqlite_table_ci(tables, {"Career_Affinity"}); !tbl.empty()) {
+    for_each_row(db, "SELECT GroupId, XP FROM \"" + tbl + "\"", [&out](sqlite3_stmt* st) {
+      const int64_t gid = col_i64(st, 0, 0);
+      const int xp = static_cast<int>(col_i64(st, 1, 0));
+      if (gid > 0 && xp > 0) out.make_affinity_xp[gid] = xp;
+    });
+  }
+}
+
+void import_profile_body_to_fh2(const fs::path& body_path, Fh2SaveState& out, std::vector<std::string>* notes) {
+  std::error_code ec;
+  if (!fs::is_regular_file(body_path, ec)) return;
+  profile::Body body;
+  std::string berr;
+  if (!profile::load_body_file(body_path, body, &berr)) {
+    if (!berr.empty() && notes) notes->push_back("Skipped ForzaProfile.body: " + berr);
+    return;
+  }
+  out.credits = profile::body_int_or(body, "Main/Credits", out.credits);
+  out.driver_xp = static_cast<int>(profile::body_int_any(body, {"Main/XP", "Main/DriverXP"}, out.driver_xp));
+  out.driver_level =
+      std::max(1, static_cast<int>(profile::body_int_any(body, {"Main/Level", "Main/DriverLevel"}, out.driver_level)));
+  out.wristband_tier = std::max(
+      0, static_cast<int>(profile::body_int_any(body, {"Main/Wristband", "Main/WristbandLevel"}, out.wristband_tier)));
+  out.skill_points = std::max(0, static_cast<int>(profile::body_int_or(body, "Main/SkillPoints", out.skill_points)));
+  if (const auto* f = profile::find(body.fields, "Main/PerksMask")) {
+    out.perks_mask = static_cast<uint32_t>(f->value.as_int()) & ((1u << 25) - 1u);
+  }
+  out.pending_wheelspins =
+      std::max(0, static_cast<int>(profile::body_int_or(body, "Main/Wheelspins", out.pending_wheelspins)));
+  out.total_distance_m = std::max(0.0, profile::body_double_or(body, "Main/TotalDistance", out.total_distance_m));
+  if (notes) notes->push_back("Imported ForzaProfile.body fields (read-only)");
+}
+
+void import_adaptive_garage_and_collectibles(sqlite3* db, const std::unordered_map<std::string, std::string>& tables,
+                                             Fh2SaveState& out, std::vector<std::string>* notes) {
+  if (const std::string tbl = profile::find_sqlite_table_ci(tables, {"Career_Garage", "Garage", "PlayerCars"});
+      !tbl.empty()) {
+    const size_t n = profile::import_garage_table_adaptive(db, tbl, out.garage);
+    if (n > 0 && notes) notes->push_back("Imported " + std::to_string(out.garage.cars.size()) + " FH2 garage car(s)");
+  }
+  if (const std::string tbl = profile::find_sqlite_table_ci(tables, {"Career_Perks", "Perks", "PlayerPerks"});
+      !tbl.empty()) {
+    ColSelector columns(shift::catalog::list_table_columns(db, "main", tbl));
+    const int c_id = columns.pick({"PerkId", "Id"}), c_unl = columns.pick({"Unlocked", "IsUnlocked", "Owned"});
+    for_each_row(db, columns.build_select(tbl), [&out, c_id, c_unl](sqlite3_stmt* st) {
+      const int pid = static_cast<int>(col_i64(st, c_id, -1));
+      if (((c_unl < 0) || col_i64(st, c_unl, 1) != 0) && pid >= 0 && pid < 25)
+        out.perks_mask |= (1u << static_cast<uint32_t>(pid));
+    });
+  }
+  if (const std::string tbl = profile::find_sqlite_table_ci(tables, {"Career_BonusBoards", "BonusBoards", "Boards"});
+      !tbl.empty()) {
+    ColSelector columns(shift::catalog::list_table_columns(db, "main", tbl));
+    const int c_id = columns.pick({"BoardId", "Id"}), c_sm = columns.pick({"Smashed", "Found", "Collected"});
+    for_each_row(db, columns.build_select(tbl), [&out, c_id, c_sm](sqlite3_stmt* st) {
+      const int bid = static_cast<int>(col_i64(st, c_id, -1));
+      if (((c_sm < 0) || col_i64(st, c_sm, 1) != 0) && bid >= 0 &&
+          static_cast<size_t>(bid) < out.bonus_boards_smashed.size())
+        out.bonus_boards_smashed[static_cast<size_t>(bid)] = 1u;
+    });
+  }
+}
+
+void import_adaptive_barns_and_championships(sqlite3* db, const std::unordered_map<std::string, std::string>& tables,
+                                             Fh2SaveState& out) {
+  if (const std::string tbl = profile::find_sqlite_table_ci(tables, {"Career_BarnFinds", "BarnFinds", "BarnfindState"});
+      !tbl.empty()) {
+    ColSelector columns(shift::catalog::list_table_columns(db, "main", tbl));
+    const int c_id = columns.pick({"BarnId", "Id"}), c_st = columns.pick({"State", "Status"}),
+              c_dist = columns.pick({"FoundAt", "RestoreProgress"});
+    for_each_row(db, columns.build_select(tbl), [&out, c_id, c_st, c_dist](sqlite3_stmt* st) {
+      const int st_val = static_cast<int>(col_i64(st, c_st, 0));
+      out.barns.push_back({static_cast<int>(col_i64(st, c_id, 0)),
+                           static_cast<Fh2BarnState>(std::clamp(st_val, 0, static_cast<int>(Fh2BarnState::kCollected))),
+                           col_f64(st, c_dist, 0.0)});
+    });
+  }
+  if (const auto tbl =
+          profile::find_sqlite_table_ci(tables, {"Career_Championships", "Championships", "SeriesProgress"});
+      !tbl.empty()) {
+    ColSelector columns(shift::catalog::list_table_columns(db, "main", tbl));
+    const int c_id = columns.pick({"ChampionshipId", "SeriesId", "Id"}),
+              c_done = columns.pick({"Completed", "Finished"}), c_won = columns.pick({"Won", "BestPlace", "Place"});
+    for_each_row(db, columns.build_select(tbl), [&out, c_id, c_done, c_won](sqlite3_stmt* st) {
+      const int64_t cid = col_i64(st, c_id, 0);
+      if (cid <= 0) return;
+      const int64_t place = (c_won >= 0) ? col_i64(st, c_won, 0) : 0;
+      if ((c_done >= 0) ? (col_i64(st, c_done, 1) != 0) : (c_won < 0 || place > 0))
+        out.completed_championships.insert(cid);
+      if (place == 1) out.won_championships.insert(cid);
+    });
   }
 }
 
@@ -520,45 +578,9 @@ bool LavenderShiftProfileImporter::import_to_fh2_state(const fs::path& export_di
   }
   out = Fh2SaveState{};
   out.bonus_boards_smashed.assign(150u, 0u);
+  import_profile_body_to_fh2(export_dir / "ForzaProfile.body", out, notes);
+
   std::error_code ec;
-  // 1. Read-only parse of ForzaProfile.body (if present).
-  const fs::path body_path = export_dir / "ForzaProfile.body";
-  if (fs::is_regular_file(body_path, ec)) {
-    std::ifstream bf(body_path, std::ios::binary);
-    std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(bf)), std::istreambuf_iterator<char>());
-    profile::Body body;
-    std::string berr;
-    if (!bytes.empty() && profile::parse_body(bytes, body, &berr)) {
-      if (const auto* f = profile::find(body.fields, "Main/Credits")) out.credits = f->value.as_int();
-      if (const auto* f = profile::find(body.fields, "Main/XP")) {
-        out.driver_xp = static_cast<int>(f->value.as_int());
-      } else if (const auto* f2 = profile::find(body.fields, "Main/DriverXP")) {
-        out.driver_xp = static_cast<int>(f2->value.as_int());
-      }
-      if (const auto* f = profile::find(body.fields, "Main/Level")) {
-        out.driver_level = std::max(1, static_cast<int>(f->value.as_int()));
-      } else if (const auto* f2 = profile::find(body.fields, "Main/DriverLevel")) {
-        out.driver_level = std::max(1, static_cast<int>(f2->value.as_int()));
-      }
-      if (const auto* f = profile::find(body.fields, "Main/Wristband")) {
-        out.wristband_tier = std::max(0, static_cast<int>(f->value.as_int()));
-      } else if (const auto* f2 = profile::find(body.fields, "Main/WristbandLevel")) {
-        out.wristband_tier = std::max(0, static_cast<int>(f2->value.as_int()));
-      }
-      if (const auto* f = profile::find(body.fields, "Main/SkillPoints"))
-        out.skill_points = std::max(0, static_cast<int>(f->value.as_int()));
-      if (const auto* f = profile::find(body.fields, "Main/PerksMask"))
-        out.perks_mask = static_cast<uint32_t>(f->value.as_int()) & ((1u << 25) - 1u);
-      if (const auto* f = profile::find(body.fields, "Main/Wheelspins"))
-        out.pending_wheelspins = std::max(0, static_cast<int>(f->value.as_int()));
-      if (const auto* f = profile::find(body.fields, "Main/TotalDistance"))
-        out.total_distance_m = std::max(0.0, f->value.as_double());
-      if (notes) notes->push_back("Imported ForzaProfile.body fields (read-only)");
-    } else if (!berr.empty() && notes) {
-      notes->push_back("Skipped ForzaProfile.body: " + berr);
-    }
-  }
-  // 2. Read-only schema-adaptive import of PlayerDatabase.sqlite (if present).
   const fs::path db_path = export_dir / "PlayerDatabase.sqlite";
   if (fs::is_regular_file(db_path, ec)) {
     SqliteGuard sg;
@@ -566,127 +588,9 @@ bool LavenderShiftProfileImporter::import_to_fh2_state(const fs::path& export_di
       if (error) *error = "failed to open PlayerDatabase.sqlite read-only";
       return false;
     }
-    std::unordered_map<std::string, std::string> tables;
-    {
-      StmtGuard st;
-      if (sqlite3_prepare_v2(sg.db, "SELECT name FROM sqlite_master WHERE type='table'", -1, &st.st, nullptr) ==
-          SQLITE_OK) {
-        while (sqlite3_step(st.st) == SQLITE_ROW) {
-          const unsigned char* t = sqlite3_column_text(st.st, 0);
-          if (t) {
-            std::string name(reinterpret_cast<const char*>(t));
-            tables[lower_ascii(name)] = name;
-          }
-        }
-      }
-    }
-    auto find_any_table = [&](std::initializer_list<std::string_view> names) -> std::string {
-      for (std::string_view n : names) {
-        auto it = tables.find(lower_ascii(n));
-        if (it != tables.end()) return it->second;
-      }
-      return {};
-    };
-    // Garage cars
-    if (const std::string tbl = find_any_table({"Career_Garage", "Garage", "PlayerCars"}); !tbl.empty()) {
-      ColSelector columns(shift::catalog::list_table_columns(sg.db, "main", tbl));
-      const int c_id = columns.pick({"Id", "GarageId"});
-      const int c_car = columns.pick({"CarId", "Ordinal", "DataCarId"});
-      const int c_pi = columns.pick({"PerformanceIndex", "PI"});
-      const int c_cls = columns.pick({"ClassId", "CarClassId"});
-      const int c_col = columns.pick({"ColorIndex", "ColourIndex", "Color"});
-      const int c_prize = columns.pick({"IsPrize", "PrizeCar", "IsGift"});
-      StmtGuard st;
-      if (const std::string sql = columns.build_select(tbl);
-          !sql.empty() && sqlite3_prepare_v2(sg.db, sql.c_str(), -1, &st.st, nullptr) == SQLITE_OK) {
-        int64_t next_id = 1;
-        while (sqlite3_step(st.st) == SQLITE_ROW) {
-          garage::Car car;
-          car.id = col_i64(st.st, c_id, next_id);
-          car.car_id = col_i64(st.st, c_car, 0);
-          car.performance_index = col_f64(st.st, c_pi, 0.5);
-          car.class_id = static_cast<int>(col_i64(st.st, c_cls, 3));
-          car.colour = static_cast<int>(col_i64(st.st, c_col, 0));
-          car.is_prize = (col_i64(st.st, c_prize, 0) != 0);
-          if (car.car_id > 0) {
-            out.garage.last_id = std::max(out.garage.last_id, car.id);
-            if (out.garage.selected == 0) out.garage.selected = car.id;
-            out.garage.cars.push_back(std::move(car));
-            next_id = std::max(next_id, out.garage.last_id + 1);
-          }
-        }
-        if (notes) notes->push_back("Imported " + std::to_string(out.garage.cars.size()) + " FH2 garage car(s)");
-      }
-    }
-    // Perks
-    if (const std::string tbl = find_any_table({"Career_Perks", "Perks", "PlayerPerks"}); !tbl.empty()) {
-      ColSelector columns(shift::catalog::list_table_columns(sg.db, "main", tbl));
-      const int c_id = columns.pick({"PerkId", "Id"});
-      const int c_unl = columns.pick({"Unlocked", "IsUnlocked", "Owned"});
-      StmtGuard st;
-      if (const std::string sql = columns.build_select(tbl);
-          !sql.empty() && sqlite3_prepare_v2(sg.db, sql.c_str(), -1, &st.st, nullptr) == SQLITE_OK) {
-        while (sqlite3_step(st.st) == SQLITE_ROW) {
-          const int pid = static_cast<int>(col_i64(st.st, c_id, -1));
-          const bool unlocked = (c_unl < 0) || (col_i64(st.st, c_unl, 1) != 0);
-          if (unlocked && pid >= 0 && pid < 25) {
-            out.perks_mask |= (1u << static_cast<uint32_t>(pid));
-          }
-        }
-      }
-    }
-    // Bonus boards
-    if (const std::string tbl = find_any_table({"Career_BonusBoards", "BonusBoards", "Boards"}); !tbl.empty()) {
-      ColSelector columns(shift::catalog::list_table_columns(sg.db, "main", tbl));
-      const int c_id = columns.pick({"BoardId", "Id"});
-      const int c_sm = columns.pick({"Smashed", "Found", "Collected"});
-      StmtGuard st;
-      if (const std::string sql = columns.build_select(tbl);
-          !sql.empty() && sqlite3_prepare_v2(sg.db, sql.c_str(), -1, &st.st, nullptr) == SQLITE_OK) {
-        while (sqlite3_step(st.st) == SQLITE_ROW) {
-          const int bid = static_cast<int>(col_i64(st.st, c_id, -1));
-          const bool smashed = (c_sm < 0) || (col_i64(st.st, c_sm, 1) != 0);
-          if (smashed && bid >= 0 && static_cast<size_t>(bid) < out.bonus_boards_smashed.size()) {
-            out.bonus_boards_smashed[static_cast<size_t>(bid)] = 1u;
-          }
-        }
-      }
-    }
-    // Barn finds
-    if (const std::string tbl = find_any_table({"Career_BarnFinds", "BarnFinds", "BarnfindState"}); !tbl.empty()) {
-      ColSelector columns(shift::catalog::list_table_columns(sg.db, "main", tbl));
-      const int c_id = columns.pick({"BarnId", "Id"}), c_st = columns.pick({"State", "Status"}),
-                c_dist = columns.pick({"FoundAt", "RestoreProgress"});
-      StmtGuard st;
-      if (const std::string sql = columns.build_select(tbl);
-          !sql.empty() && sqlite3_prepare_v2(sg.db, sql.c_str(), -1, &st.st, nullptr) == SQLITE_OK) {
-        while (sqlite3_step(st.st) == SQLITE_ROW) {
-          const int st_val = static_cast<int>(col_i64(st.st, c_st, 0));
-          out.barns.push_back(
-              {static_cast<int>(col_i64(st.st, c_id, 0)),
-               static_cast<Fh2BarnState>(std::clamp(st_val, 0, static_cast<int>(Fh2BarnState::kCollected))),
-               col_f64(st.st, c_dist, 0.0)});
-        }
-      }
-    }
-    // Individual RoadTripEventProgress rows carry no championship completion flag.
-    if (const auto tbl = find_any_table({"Career_Championships", "Championships", "SeriesProgress"}); !tbl.empty()) {
-      ColSelector columns(shift::catalog::list_table_columns(sg.db, "main", tbl));
-      const int c_id = columns.pick({"ChampionshipId", "SeriesId", "Id"}),
-                c_done = columns.pick({"Completed", "Finished"}), c_won = columns.pick({"Won", "BestPlace", "Place"});
-      StmtGuard st;
-      if (const std::string sql = columns.build_select(tbl);
-          !sql.empty() && sqlite3_prepare_v2(sg.db, sql.c_str(), -1, &st.st, nullptr) == SQLITE_OK) {
-        while (sqlite3_step(st.st) == SQLITE_ROW) {
-          const int64_t cid = col_i64(st.st, c_id, 0);
-          if (cid <= 0) continue;
-          const int64_t place = (c_won >= 0) ? col_i64(st.st, c_won, 0) : 0;
-          if ((c_done >= 0) ? (col_i64(st.st, c_done, 1) != 0) : (c_won < 0 || place > 0))
-            out.completed_championships.insert(cid);
-          if (place == 1) out.won_championships.insert(cid);
-        }
-      }
-    }
+    const auto tables = profile::list_sqlite_tables_ci(sg.db);
+    import_adaptive_garage_and_collectibles(sg.db, tables, out, notes);
+    import_adaptive_barns_and_championships(sg.db, tables, out);
     import_retail_m4_sqlite_tables(sg.db, tables, out);
   }
   return true;
@@ -709,9 +613,7 @@ profile::ProfileImportResult LavenderShiftProfileImporter::import_read_only(cons
   res.save.wristband_points = fh2_state.wristband_tier;
   res.save.total_distance = fh2_state.total_distance_m;
   res.save.owned_garage = !fh2_state.garage.cars.empty();
-  for (const auto& c : fh2_state.garage.cars) {
-    res.save.garage.push_back(static_cast<int>(c.car_id));
-  }
+  for (const auto& c : fh2_state.garage.cars) res.save.garage.push_back(static_cast<int>(c.car_id));
   res.garage = std::move(fh2_state.garage);
   return res;
 }

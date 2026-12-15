@@ -17,7 +17,7 @@
     },
     "games/fh2": {
       "max_files": 26,
-      "max_loc": 9821,
+      "max_loc": 8497,
       "forbid_new_files": false
     }
   },

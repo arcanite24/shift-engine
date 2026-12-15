@@ -38,8 +38,20 @@ class Fm3MotorsportSession {
                          std::span<drive::ConsumablesState> consumables = {});
 
   // Finalizes the current race: updates Event List medals, Championship Cup standings,
-  // Driver/Car Level XP, Manufacturer Affinity, credits, and best-lap ghost cache.
-  Fm3RaceAwardResult complete_current_race(int64_t event_id, int64_t car_id, int64_t make_id);
+  // Driver/Car Level XP, Manufacturer Affinity, credits, garage prize cars, and best-lap ghost cache.
+  // Optional overrides (`finish_place_override > 0`, `clean_lap_override >= 0`) allow the unified
+  // GameSession race director to settle races cleanly with its authoritative finish place & clean flag.
+  Fm3RaceAwardResult complete_current_race(int64_t event_id, int64_t car_id, int64_t make_id,
+                                           int finish_place_override = 0, int clean_lap_override = -1);
+
+  // Evaluates FM3 PI, class band, benchmarks, and carperfpred.bin MLP score for `params`.
+  Fm3BenchmarkStats evaluate_vehicle_benchmarks(const drive::CarParams& params,
+                                                const cars::CarPhysics* phys = nullptr) const;
+
+  // Checks and updates FM3 career garage ownership (`career_save_.garage` + awarded prize cars).
+  bool owns_car(int64_t car_id) const;
+  bool ensure_car_owned(int64_t car_id, double raw_pi = 0.5, int class_id = 3, bool is_prize = false,
+                        bool select_it = false);
 
   // Synchronizes live subsystem state into Fm3CareerSave and atomically persists it.
   bool save(std::string* err = nullptr);
@@ -48,7 +60,9 @@ class Fm3MotorsportSession {
   std::string hud_summary() const;
 
   bool initialized() const { return initialized_; }
+  bool has_vfs_perf_model() const { return has_vfs_perf_model_; }
   const std::filesystem::path& state_root() const { return state_root_; }
+  const Fm3RaceStepOutput& last_step() const { return last_step_; }
 
   const Fm3Calendar& calendar() const { return calendar_; }
   const Fm3CareerCatalog& catalog() const { return catalog_; }
@@ -71,6 +85,7 @@ class Fm3MotorsportSession {
 
  private:
   bool initialized_ = false;
+  bool has_vfs_perf_model_ = false;
   std::filesystem::path state_root_;
 
   Fm3Calendar calendar_{};

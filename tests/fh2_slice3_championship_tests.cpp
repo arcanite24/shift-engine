@@ -1,7 +1,6 @@
 // Wave 5 Slice 3: Sisteron Citadel Circuit Championship, TrackRoute411 8-car grid,
 // RaceDirector Lap-1 pre-start monotonicity, 4-stage podium/CR/XP payouts, and save continuity.
 #include <sqlite3.h>
-
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -16,6 +15,7 @@
 #include "drive/from_physics.h"
 #include "drive/vehicle.h"
 #include "fh2_opening_fixture.h"
+#include "fh2_test_fixtures.h"
 #include "games/fh2/fh2_road_trip.h"
 #include "games/fh2/fh2_save.h"
 #include "games/fh2/fh2_session.h"
@@ -392,7 +392,7 @@ int test_race_director_pre_start_grid_ordering_and_3lap_finish() {
 
 void test_road_trip_championship_podium_payout_and_save_continuity(int circuit_finish_place) {
   TempDir dir("champ_save");
-  shift::vfs::VirtualFileSystem vfs;
+  const auto vfs = fh2_test::make_canonical_vfs();
   fh2::Fh2OpenWorldSession session;
   std::string err;
   CHECK(session.init(vfs, dir.path, &err));
@@ -420,7 +420,7 @@ void test_road_trip_championship_podium_payout_and_save_continuity(int circuit_f
   fh2::Fh2CarEligibilityInput elig{};
   elig.pi = 956;
   elig.class_id = 6;
-  CHECK(session.championship().start(def, nullptr, elig, &vfs, &err));
+  CHECK(session.championship().start(def, nullptr, elig, &vfs.get(), &err));
   const int64_t cr_before = session.progression().credits();
   const int xp_before = session.progression().driver_xp();
   CHECK(!session.advance_championship_stage());
@@ -466,7 +466,7 @@ void test_road_trip_championship_podium_payout_and_save_continuity(int circuit_f
   session.road_trip().record_championship_result(outcome);
   CHECK(session.road_trip().total_championships_completed() == road_trip_count);
   CHECK(!session.finalize_championship().finished);
-  CHECK(session.championship().start(def, nullptr, elig, &vfs, &err));
+  CHECK(session.championship().start(def, nullptr, elig, &vfs.get(), &err));
   session.championship().cancel();
   CHECK(!session.championship().current_stage());
   CHECK(session.championship().total_stages() == 0u);

@@ -150,6 +150,13 @@ class CellGridStreamer {
   };
 
   std::shared_ptr<CellPayload> load_cell_impl(CellKey key);
+  void cancel_pending_retire(CellKey key);
+  void activate_loaded_cell(std::shared_ptr<CellPayload> cell, CellStreamFrameDelta& delta);
+  void drain_ready_cells(double x, double z, double focus_x, double focus_z, double unload_r2,
+                         CellStreamFrameDelta& delta);
+  void schedule_entering_cells(double focus_x, double focus_z, CellStreamFrameDelta& delta);
+  void retire_leaving_cells(double x, double z, double focus_x, double focus_z, double unload_r2,
+                            CellStreamFrameDelta& delta);
 
   CellStreamerConfig cfg_;
   CellLoaderFn loader_;

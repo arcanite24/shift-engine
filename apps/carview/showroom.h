@@ -67,22 +67,12 @@ struct ShowroomFrame {
   float reflect_tint[4];  // colour of environment reflections (linear rgb)
   float transparent_view_projection[16];  // glass and lamp covers; usually view_projection
   float stripe[4];  // the factory stripe colour (linear rgb); set by the showroom
-  // The drive's sun shadow (world.frag; set by the showroom each frame):
-  // the frame's space to the map's clip, then on, texel, strength, taps,
-  // and the normal offset in metres.
-  float shadow_matrix[16];
-  float shadow[4];
-  float shadow_bias[4];
-  // The world's distance cross-fade (world.frag; ours): the prop LOD
-  // distance and its band, and where the props fade out at the gather's
-  // edge (start, end), in metres from the eye. Band 0: off.
-  float world_fade[4];
-  // The drive's light (showroom.frag; set by set_world_light's state each
-  // frame): xyz the world's up in the car frame, w 1 to light the car by
-  // the world's sun and sky rather than the studio.
-  float drive[4];
-  // Dynamic 24-hour Time-of-Day lighting and fog (SPEC-SKY-AND-TOD).
-  // sun_color[3] < 0 falls back to legacy fixed midday constants.
+  float shadow_matrix[16];  // frame space to shadow map clip
+  float shadow[4];          // on, texel, strength, taps
+  float shadow_bias[4];     // normal offset (m), cockpit glass flag, hex-tile flag, packed shadow RGB
+  float world_fade[4];      // prop LOD distance, band, edge-fade start/end (m); band 0: off
+  float drive[4];           // xyz world up in car frame, w 1 in drive mode
+  // Dynamic 24-hour Time-of-Day lighting & fog (sun_color[3] < 0 -> legacy midday constants).
   float sun_color[4] = {0.9695f, 0.8358f, 0.5840f, -1.0f};
   float sky_color[4] = {0.1687f, 0.2229f, 0.2746f, 0.0f};
   float ground_color[4] = {0.1788f, 0.1729f, 0.1024f, 0.0f};
@@ -91,49 +81,47 @@ struct ShowroomFrame {
   float fog_params[4] = {0.00045f, 200.0f, 4000.0f, 0.9f};
   float car_light_top[4] = {0.1687f, 0.2229f, 0.2746f, 1.0f};
   float car_light_bot[4] = {0.1788f, 0.1729f, 0.1024f, 150.0f};
-  // Multi-cascade sun shadow far cascade, dynamic cubemap basis, and mirror flags.
-  float shadow_matrix_far[16] = {};
+  float shadow_matrix_far[16] = {};  // far cascade shadow matrix & dynamic cubemap basis
   float shadow_far_bias[4] = {0.0f, 0.0f, 0.0f, 0.0f};
   float env_basis_x[4] = {1.0f, 0.0f, 0.0f, 0.0f};
   float env_basis_y[4] = {0.0f, 1.0f, 0.0f, 0.0f};
   float env_basis_z[4] = {0.0f, 0.0f, 1.0f, 0.0f};
-  // Paint Shop finishes, two-tone pearlescent, window tint, cosmetic damage & dirt.
-  float paint_two_tone[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+  float paint_two_tone[4] = {0.0f, 0.0f, 0.0f, 0.0f};  // paint shop, tint, cosmetic damage & dirt
   float paint_finish[4] = {0.0f, 0.25f, 0.0f, 0.0f};
   float damage_dirt[4] = {0.0f, 0.0f, 0.0f, 0.0f};
   float damage_zones[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-  // Car-specific direct sun color scaled by IBLDirectScaleCar (0.6238 vs env 1.30).
-  float car_sun_color[4] = {0.464f, 0.400f, 0.280f, -1.0f};
-  // Phase B SOTA: 3-cascade stabilized D32 CSM mid cascade, PCSS mode & automotive detail flags.
-  float shadow_matrix_mid[16] = {};
-  float shadow_mid_bias[4] = {0.0f, 0.0f, 0.0f, 2.0f};  // x mid bias, y 3-cascade (>0.5), z pcss (0/1/2), w cascades (2/3)
-  float phase_b_params[4] = {0.0f, 0.0f, 0.0f, 0.0f};   // x car_detail (>0.5), y rotor_glow [0..1], z frame_jitter, w ssr_active
-  // World prop AmbientColour from TimeOfDayA.xml (SKY_AND_TOD §2.4).
+  float car_sun_color[4] = {0.464f, 0.400f, 0.280f, -1.0f};  // car direct sun (IBLDirectScaleCar)
+  float shadow_matrix_mid[16] = {};                          // mid cascade shadow matrix & Phase B detail
+  float shadow_mid_bias[4] = {0.0f, 0.0f, 0.0f, 2.0f};       // mid bias, 3-cascade, pcss, cascades
+  float phase_b_params[4] = {0.0f, 0.0f, 0.0f, 0.0f};        // car_detail, rotor_glow, jitter, ssr
   float ambient_color[4] = {0.1717f, 0.2079f, 0.2229f, 1.0f};
-  // Live cockpit digital MFD telemetry (x=speed_norm, y=tach_norm, z=fuel_norm, w=boost_norm).
-  float cockpit_mfd[4] = {0.0f, 0.14f, 0.85f, 0.0f};
-  // Extended cockpit MFD & gauge lighting: x=gear (-1=R,0=N,1..8), y=speed_display, z=flags, w=headlight_amt.
-  float cockpit_mfd_ext[4] = {0.0f, 0.0f, 1.0f, 0.0f};
-  // 4-corner impact damage for independent FL/FR headlight and RL/RR taillight breakage.
-  float damage_corners[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-  // Full retail ShaderFinishParams (Shared Normal/Metallic/Matte + per-car ColorShaderSettings1..17.xml).
-  float paint_shader_a[4] = {1.55f, 0.90f, 1.0f, 0.0f};   // fresnel_index, fresnel_scalar, spec_cube_scalar, spec_amount
+  float cockpit_mfd[4] = {0.0f, 0.14f, 0.85f, 0.0f};      // speed, tach, fuel, boost
+  float cockpit_mfd_ext[4] = {0.0f, 0.0f, 1.0f, 0.0f};    // gear, speed_display, flags, headlight_amt
+  float damage_corners[4] = {0.0f, 0.0f, 0.0f, 0.0f};     // FL, FR, RL, RR breakage
+  float paint_shader_a[4] = {1.55f, 0.90f, 1.0f, 0.0f};   // fresnel_index, fresnel_scalar, spec_cube, spec_amt
   float paint_shader_b[4] = {3.0f, 12.0f, 2.0f, 4.0f};    // spec_amount2, spec_power2, spec_amount3, spec_power3
   float paint_shader_c[4] = {0.0f, 0.0f, 1.0f, 5.0f};     // metal_color.rgb, metal_power
-  float paint_shader_d[4] = {0.0f, 0.0f, 75.0f, 3.0f};    // metal_bias, metal_scale, spec_power, gauge_emissive_scale
-  // Per-region paint overrides (0=hood, 1=wing, 2=mirrors): secondary color/power and finish/scale/bias/active.
+  float paint_shader_d[4] = {0.0f, 0.0f, 75.0f, 3.0f};    // metal_bias, metal_scale, spec_power, gauge_emissive
   float region_two_tone[3][4] = {{0, 0, 0, 4.0f}, {0, 0, 0, 4.0f}, {0, 0, 0, 4.0f}};
   float region_finish[3][4] = {{0, 0.25f, 0, 0}, {0, 0.25f, 0, 0}, {0, 0.25f, 0, 0}};
-  // Per-car RimShaderSettings.xml + dirt/crush feature flags.
-  float rim_shader[4] = {1.55f, 0.90f, 1.0f, 0.0f};       // fresnel_index, fresnel_scalar, cube_scale, has_override
-  float rim_tint_dirt[4] = {1.0f, 1.0f, 1.0f, 0.0f};      // rim_tint.rgb, bit0=car_dirt_mask bit1=car_crush_weights
-  // R3-REN-10 / R3-REN-19: Dynamic night streetlamp/tunnel/brake/backfire point lights on cars
-  // + split front/rear brake rotor thermal glow channels.
-  float dyn_light_pos[6][4] = {};                          // xyz render-space pos, w radius (m)
-  float dyn_light_col[6][4] = {};                          // rgb linear HDR color * intensity, w spec_scale
-  float dyn_light_meta[4] = {0.0f, 0.0f, 0.0f, 0.0f};      // x active count (0..6), y rotor_front, z rotor_rear, w unused
+  float rim_shader[4] = {1.55f, 0.90f, 1.0f, 0.0f};    // fresnel_index, fresnel_scalar, cube_scale, override
+  float rim_tint_dirt[4] = {1.0f, 1.0f, 1.0f, 0.0f};   // rim_tint.rgb, bit0=dirt_mask bit1=crush_weights
+  float dyn_light_pos[6][4] = {};                      // xyz render-space pos, w radius (m)
+  float dyn_light_col[6][4] = {};                      // rgb linear HDR color * intensity, w spec_scale
+  float dyn_light_meta[4] = {0.0f, 0.0f, 0.0f, 0.0f};  // active count, rotor_front, rotor_rear, unused
+  // MaterialProfile & CircuitTrackLighting UBO parameters (offset 1264..1423, std140).
+  float mat_foliage_water[4] = {1.0f, 1.0f, 1.0f, 1.0f};              // rgb foliage SSS scale, w water foam scale
+  float mat_water_deep[4] = {0.00121f, 0.00121f, 0.00182f, 0.0f};     // rgb deep water, w active (>0.5)
+  float mat_water_shallow[4] = {0.04971f, 0.05448f, 0.06480f, 1.0f};  // rgb shallow water, w night emissive scale
+  float mat_car_scales[4] = {1.0f, 1.0f, 1.0f, 1.0f};                 // clearcoat, flake, glass tint, glass spec
+  float track_road_rotor[4] = {0.60f, 24.0f, 1.0f, 1.0f};             // road spec fb, gloss fb, spec mult, rotor glow
+  float track_shadow_color[4] = {0.35f, 0.35f, 0.35f, 0.0f};          // rgb ShadowColor, w active (>0.5)
+  float track_light_color[4] = {1.0f, 1.0f, 1.0f, 0.0f};              // rgb LightColor, w active (>0.5)
+  float track_dark_color[4] = {0.18f, 0.20f, 0.24f, 0.0f};            // rgb DarkColor, w blend [0..1]
+  float track_crowd_dark[4] = {0.501f, 0.521f, 0.541f, 60.0f};        // rgb Crowds dark tint, w sprite_dist (m)
+  float track_crowd_light[4] = {1.5f, 1.5f, 1.5f, 0.0f};              // rgb Crowds light tint, w active (>0.5)
 };
-static_assert(sizeof(ShowroomFrame) == 1264);
+static_assert(sizeof(ShowroomFrame) == 1424);
 
 // Additional per-draw flags in ShowroomPush::params.y (exact float32 bits 0..23).
 inline constexpr uint32_t kFlagBlurRim = 4u;

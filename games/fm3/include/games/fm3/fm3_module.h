@@ -5,6 +5,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "data/event_restrictions.h"
@@ -51,6 +52,21 @@ class Fm3GameModule final : public shift::IGameModule {
   // *_merge.slt, *_patch.slt, and *.sql overlays under media/db or content.
   std::unique_ptr<shift::catalog::ForzaSqliteCatalog> open_catalog(const shift::vfs::VirtualFileSystem& vfs,
                                                                    std::string* error = nullptr) const;
+
+  // Discovers playable FM3 tracks mounted under `media/tracks/<track>/` (preferring
+  // canonical casing from `catalog` when supplied and excluding showroom rooms when
+  // playable racing circuits exist).
+  std::vector<std::string> discover_tracks(const shift::vfs::VirtualFileSystem& vfs,
+                                           const shift::catalog::IRacingCatalog* catalog = nullptr) const;
+
+  // Discovers available ribbon directories (`ribbon_00`, `ribbon_01`, ...) for `track_name`
+  // from mounted VFS `.col`/`.pvs`/`.geo` assets and `catalog` track entries.
+  std::vector<std::string> discover_track_ribbons(const shift::vfs::VirtualFileSystem& vfs, std::string_view track_name,
+                                                  const shift::catalog::IRacingCatalog* catalog = nullptr) const;
+
+  // Splits `"Track/ribbon_01"`, `"Track:ribbon_01"`, or `"Track#01"` into `{track, ribbon}`.
+  // Returns an empty ribbon when no explicit ribbon suffix was provided.
+  static std::pair<std::string, std::string> parse_track_ribbon_spec(std::string_view spec);
 
  private:
   GameDescriptor desc_;

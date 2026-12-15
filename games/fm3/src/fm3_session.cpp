@@ -33,10 +33,11 @@ bool Fm3MotorsportSession::init(const shift::vfs::VirtualFileSystem& vfs, const 
   }
 
   // 3. Load carperfpred.bin MLP (optional).
+  has_vfs_perf_model_ = false;
   std::vector<uint8_t> mlp_bytes;
   if (vfs.read_file("Media/AI/PerfPrediction/carperfpred.bin", mlp_bytes, nullptr) ||
       vfs.read_file("media/ai/perfprediction/carperfpred.bin", mlp_bytes, nullptr)) {
-    parse_car_perf_pred(mlp_bytes, perf_model_, nullptr);
+    has_vfs_perf_model_ = parse_car_perf_pred(mlp_bytes, perf_model_, nullptr) && perf_model_.valid();
   }
   if (!perf_model_.valid()) {
     perf_model_ = Fm3CarPerfPredModel::make_synthetic();
@@ -94,8 +95,11 @@ Fm3RaceStepOutput Fm3MotorsportSession::step(double dt_seconds, std::span<drive:
   return last_step_;
 }
 
-Fm3RaceAwardResult Fm3MotorsportSession::complete_current_race(int64_t event_id, int64_t car_id, int64_t make_id) {
-  const int finish_place = static_cast<int>(std::max<uint32_t>(1u, last_step_.player_position));
+Fm3RaceAwardResult Fm3MotorsportSession::complete_current_race(int64_t event_id, int64_t car_id, int64_t make_id,
+                                                               int finish_place_override, int clean_lap_override) {
+  const int finish_place = (finish_place_override > 0)
+                               ? finish_place_override
+                               : static_cast<int>(std::max<uint32_t>(1u, last_step_.player_position));
   const Fm3EventDef* ev = catalog_.find_event(event_id);
   const Fm3EventScoring* scoring = ev ? catalog_.find_scoring(ev->scoring_id) : catalog_.find_scoring(0);
 
@@ -111,7 +115,7 @@ Fm3RaceAwardResult Fm3MotorsportSession::complete_current_race(int64_t event_id,
   if (const auto* cp = progression_.car_progress(car_id)) {
     payout_in.car_level = cp->level;
   }
-  payout_in.clean_lap = !last_step_.player_dirty_lap;
+  payout_in.clean_lap = (clean_lap_override >= 0) ? (clean_lap_override != 0) : !last_step_.player_dirty_lap;
   payout_in.finish_place = finish_place;
 
   // Handle active Championship Cup progression and Series Prize.
@@ -119,8 +123,8 @@ Fm3RaceAwardResult Fm3MotorsportSession::complete_current_race(int64_t event_id,
     const auto champ_out = season_.record_championship_race(finish_place);
     if (champ_out.championship_finished) {
       payout_in.championship_series_prize = champ_out.series_prize_awarded;
-      event_list_.record_event_result(event_id, champ_out.overall_standing,
-                                      ev ? ev->number_of_races : 1, ev ? ev->number_of_races : 1);
+      event_list_.record_event_result(event_id, champ_out.overall_standing, ev ? ev->number_of_races : 1,
+                                      ev ? ev->number_of_races : 1);
     }
   } else if (event_id > 0) {
     event_list_.record_event_result(event_id, finish_place, 1, ev ? ev->number_of_races : 1);
@@ -145,7 +149,55 @@ Fm3RaceAwardResult Fm3MotorsportSession::complete_current_race(int64_t event_id,
     if (!replaced) career_save_.ghosts.push_back(race_.best_ghost());
   }
 
-  return progression_.apply_race_completion(payout_in, car_id, make_id, catalog_);
+  Fm3RaceAwardResult award = progression_.apply_race_completion(payout_in, car_id, make_id, catalog_);
+  for (const auto& prize : award.prize_cars) {
+    if (prize.car_id <= 0) continue;
+    const Fm3CarSpec* spec = catalog_.find_car(prize.car_id);
+    const double raw_pi = (spec && spec->raw_pi > 0.0) ? spec->raw_pi : 0.45;
+    const int cls = spec ? spec->class_id : 3;
+    (void)ensure_car_owned(prize.car_id, raw_pi, cls, /*is_prize=*/true, /*select_it=*/false);
+  }
+  return award;
+}
+
+Fm3BenchmarkStats Fm3MotorsportSession::evaluate_vehicle_benchmarks(const drive::CarParams& params,
+                                                                    const cars::CarPhysics* phys) const {
+  const cars::CarPhysics empty_phys{};
+  const auto bands = catalog_.to_garage_class_bands();
+  return compute_fm3_benchmarks(params, phys ? *phys : empty_phys, pi_config_, bands,
+                                perf_model_.valid() ? &perf_model_ : nullptr);
+}
+
+bool Fm3MotorsportSession::owns_car(int64_t car_id) const {
+  if (car_id <= 0) return false;
+  for (const auto& c : career_save_.garage.cars) {
+    if (c.car_id == car_id) return true;
+  }
+  for (int64_t pid : progression_.awarded_prize_cars()) {
+    if (pid == car_id) return true;
+  }
+  return false;
+}
+
+bool Fm3MotorsportSession::ensure_car_owned(int64_t car_id, double raw_pi, int class_id, bool is_prize,
+                                            bool select_it) {
+  if (car_id <= 0) return false;
+  for (const auto& c : career_save_.garage.cars) {
+    if (c.car_id == car_id) {
+      if (select_it) career_save_.garage.selected = c.id;
+      return false;
+    }
+  }
+  int64_t new_id = 0;
+  const std::map<std::string, int64_t> empty_stock;
+  if (!garage::award_prize_car(career_save_.garage, car_id, std::clamp(raw_pi, 0.05, 1.0), std::max(0, class_id), 0,
+                               empty_stock, &new_id, select_it)) {
+    return false;
+  }
+  if (!is_prize) {
+    if (auto* gcar = career_save_.garage.find(new_id)) gcar->is_prize = false;
+  }
+  return true;
 }
 
 bool Fm3MotorsportSession::save(std::string* err) {

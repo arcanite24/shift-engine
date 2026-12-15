@@ -71,6 +71,16 @@ layout(set = 0, binding = 0) uniform Frame {
   highp vec4 dyn_light_pos[6];   // xyz render-space pos, w radius (m)
   vec4 dyn_light_col[6];   // rgb linear color * intensity, w specular_scale
   vec4 dyn_light_meta;     // x active_count [0..6], y rotor_glow_front, z rotor_glow_rear, w unused
+  vec4 mat_foliage_water;  // rgb foliage SSS scale, w water foam scale
+  vec4 mat_water_deep;     // rgb linear deep water, w active (>0.5)
+  vec4 mat_water_shallow;  // rgb linear shallow water, w night emissive scale
+  vec4 mat_car_scales;     // x clearcoat, y flake, z glass tint, w glass spec
+  highp vec4 track_road_rotor;  // x road spec fb, y gloss fb, z spec mult, w rotor glow
+  vec4 track_shadow_color; // rgb TrackSettings ShadowColor, w active (>0.5)
+  vec4 track_light_color;  // rgb TrackSettings LightColor, w active (>0.5)
+  vec4 track_dark_color;   // rgb TrackSettings DarkColor, w blend [0..1]
+  highp vec4 track_crowd_dark;  // rgb Crowds dark tint, w sprite_dist (m)
+  vec4 track_crowd_light;  // rgb Crowds light tint, w active (>0.5)
 } frame;
 layout(set = 0, binding = 1) uniform samplerCube environment;
 layout(set = 0, binding = 2) uniform sampler2DArrayShadow shadow_map;
@@ -456,6 +466,7 @@ float sample_cascade_pcss(highp vec4 s, highp float layer, float pcss_mode, floa
 }
 
 vec3 decode_shadow_color() {
+  if (frame.track_shadow_color.w > 0.5) return clamp(frame.track_shadow_color.rgb, vec3(0.0), vec3(1.0));
   uint bits = floatBitsToUint(frame.shadow_bias.w);
   if ((bits >> 24u) != 0x3Fu) return vec3(1.0);
   return vec3(float(bits & 255u), float((bits >> 8u) & 255u), float((bits >> 16u) & 255u)) * (1.0 / 255.0);
@@ -875,6 +886,10 @@ void main() {
     vec3 bb_sun_col = frame.sun_color.w >= 0.0 ? frame.sun_color.rgb : kSunColour;
     vec3 bb_sky_col = frame.sun_color.w >= 0.0 ? frame.sky_color.rgb : kSkyColour;
     vec3 bb_gnd_col = frame.sun_color.w >= 0.0 ? frame.ground_color.rgb : kGroundColour;
+    if (frame.track_light_color.w > 0.5) bb_sun_col *= frame.track_light_color.rgb;
+    if (frame.track_dark_color.w > 0.001) {
+      bb_gnd_col = mix(bb_gnd_col, frame.track_dark_color.rgb, clamp(frame.track_dark_color.w, 0.0, 1.0));
+    }
     float bb_sh_scale = frame.sun_color.w >= 0.0 ? clamp(frame.sun_color.w, 0.0, 1.0) : clamp(frame.shadow.z, 0.0, 1.0);
     vec3 bb_albedo = early_cutout_t.rgb * (1.85 * pow(max(v_colour.rgb, vec3(0.0)), vec3(1.35)));
     float bb_ndl = max(dot(bb_n, bb_sun), 0.0);
@@ -894,8 +909,8 @@ void main() {
       mediump float bb_bsd = clamp(dot(bb_view, -bb_sun), 0.0, 1.0);
       mediump float bb_bs = pow(bb_bsd, 1.8);
       mediump float bb_rw = clamp(dot(-bb_n, bb_sun) * 0.5 + 0.5, 0.0, 1.0);
-      bb_col += bb_albedo * vec3(1.26, 1.08, 0.74) * bb_sun_col * (bb_bs * 0.62 + bb_rw * 0.38) *
-                mix(0.50, 1.0, bb_shade) * (0.66 * bb_sss_vis) * draw.up.w;
+      bb_col += bb_albedo * (vec3(1.26, 1.08, 0.74) * frame.mat_foliage_water.rgb) * bb_sun_col *
+                (bb_bs * 0.62 + bb_rw * 0.38) * mix(0.50, 1.0, bb_shade) * (0.66 * bb_sss_vis) * draw.up.w;
     }
     bb_col = apply_haze_dir(bb_col, bb_eye_dist, -bb_view, bb_up, bb_sun);
     out_color = vec4(out_rgb(bb_col), early_a2c_alpha);
@@ -922,6 +937,10 @@ void main() {
     vec3 cov_sun_col = frame.sun_color.w >= 0.0 ? frame.sun_color.rgb : kSunColour;
     vec3 cov_sky_col = frame.sun_color.w >= 0.0 ? frame.sky_color.rgb : kSkyColour;
     vec3 cov_gnd_col = frame.sun_color.w >= 0.0 ? frame.ground_color.rgb : kGroundColour;
+    if (frame.track_light_color.w > 0.5) cov_sun_col *= frame.track_light_color.rgb;
+    if (frame.track_dark_color.w > 0.001) {
+      cov_gnd_col = mix(cov_gnd_col, frame.track_dark_color.rgb, clamp(frame.track_dark_color.w, 0.0, 1.0));
+    }
     float cov_sh_scale = frame.sun_color.w >= 0.0 ? clamp(frame.sun_color.w, 0.0, 1.0) : clamp(frame.shadow.z, 0.0, 1.0);
     float cov_ndl = max(dot(cov_n, cov_sun), 0.0);
     float cov_raw_sh = 1.0;
@@ -944,8 +963,8 @@ void main() {
         mediump float cbsd = clamp(dot(cov_view, -cov_sun), 0.0, 1.0);
         mediump float cbs = pow(cbsd, 1.8);
         mediump float crw = clamp(dot(-cov_n, cov_sun) * 0.5 + 0.5, 0.0, 1.0);
-        cov_col += cov_t.rgb * vec3(1.26, 1.08, 0.74) * cov_sun_col * (cbs * 0.62 + crw * 0.38) *
-                   mix(0.50, 1.0, cov_shade) * (0.72 * cov_sss_vis) * cov_ao * draw.up.w;
+        cov_col += cov_t.rgb * (vec3(1.26, 1.08, 0.74) * frame.mat_foliage_water.rgb) * cov_sun_col *
+                   (cbs * 0.62 + crw * 0.38) * mix(0.50, 1.0, cov_shade) * (0.72 * cov_sss_vis) * cov_ao * draw.up.w;
       }
     }
     if (!kEnvProbe && !kWorldDayOnly && cov_eye_dist < 42.0) {
@@ -985,7 +1004,7 @@ void main() {
       if (em_g > 0.002) {
         highp vec2 em_uv = v_uv0 * draw.tint.xy;
         vec3 em = ((flags & kFlagLightMap) != 0u) ? texture(layer_c, em_uv).rgb : texture(light_map, em_uv).rgb;
-        cov_col += em * em_g * 1.6 * draw.up.w;
+        cov_col += em * em_g * (1.6 * frame.mat_water_shallow.w) * draw.up.w;
       }
     }
     cov_col = apply_haze_dir(cov_col, cov_eye_dist, -cov_view, cov_up, cov_sun);
@@ -1158,6 +1177,10 @@ void main() {
   vec3 sun_col = frame.sun_color.w >= 0.0 ? frame.sun_color.rgb : kSunColour;
   vec3 sky_col = frame.sun_color.w >= 0.0 ? frame.sky_color.rgb : kSkyColour;
   vec3 gnd_col = frame.sun_color.w >= 0.0 ? frame.ground_color.rgb : kGroundColour;
+  if (frame.track_light_color.w > 0.5) sun_col *= frame.track_light_color.rgb;
+  if (frame.track_dark_color.w > 0.001) {
+    gnd_col = mix(gnd_col, frame.track_dark_color.rgb, clamp(frame.track_dark_color.w, 0.0, 1.0));
+  }
   float shadow_scale = frame.sun_color.w >= 0.0 ? clamp(frame.sun_color.w, 0.0, 1.0) : clamp(frame.shadow.z, 0.0, 1.0);
 
   // LAKE_ANIM_NORM_OPAC_REFL_3 water shader (kFlagWater):
@@ -1212,7 +1235,9 @@ void main() {
 
     vec3 amb_w = 0.7 * sky_col + 0.3 * gnd_col;
     vec3 e_lit = clamp(amb_w + sun_col, vec3(0.0), vec3(1.0));
-    vec3 c_body = mix(vec3(0.00121, 0.00121, 0.00182), vec3(0.04971, 0.05448, 0.06480), fresnel);
+    vec3 c_deep = frame.mat_water_deep.w > 0.5 ? frame.mat_water_deep.rgb : vec3(0.00121, 0.00121, 0.00182);
+    vec3 c_shallow = frame.mat_water_deep.w > 0.5 ? frame.mat_water_shallow.rgb : vec3(0.04971, 0.05448, 0.06480);
+    vec3 c_body = mix(c_deep, c_shallow, fresnel);
     vec3 c_base = e_lit * (c_body + refl * fresnel * 0.9);
 
     // Crisp Blinn-Phong sun glint (exponent 65 * 20 = 1300 in FP32 to avoid FP16 underflow).
@@ -1437,6 +1462,7 @@ void main() {
       float sun_above_a = smoothstep(-0.04, 0.16, dot(up, sun));
       vec3 foam_lit = sky_col * 0.78 + sun_col * (0.48 * sun_above_a);
       add_col.rgb *= clamp(foam_lit, vec3(0.04), vec3(1.15));
+      add_col.a = clamp(add_col.a * clamp(frame.mat_foliage_water.w, 0.0, 2.5), 0.0, 1.0);
     }
     vec3 add_lin = add_col.rgb * add_col.a * v_colour.a * draw.up.w * haze_transmittance(v_position, up);
     out_color = vec4(out_rgb(add_lin), 0.0);
@@ -1656,8 +1682,8 @@ void main() {
       mediump float back_scatter = pow(bs_d, 1.8);
       mediump float rim_wrap = clamp(dot(-n, sun) * 0.5 + 0.5, 0.0, 1.0);
       mediump float sss_gain = ((flags & kFlagBillboard) != 0u ? 0.92 : 1.02) * sss_vis;
-      mediump vec3 fol_sss = t.rgb * vec3(1.28, 1.10, 0.76) * sun_col * (back_scatter * 0.58 + rim_wrap * 0.42) *
-                             mix(0.60, 1.0, shade) * sss_gain * ao;
+      mediump vec3 fol_sss = t.rgb * (vec3(1.28, 1.10, 0.76) * frame.mat_foliage_water.rgb) * sun_col *
+                             (back_scatter * 0.58 + rim_wrap * 0.42) * mix(0.60, 1.0, shade) * sss_gain * ao;
       colour += fol_sss * draw.up.w;
     }
   }
@@ -1732,8 +1758,8 @@ void main() {
     highp float omv_s = 1.0 - nv_s;
     highp float omv_s2 = omv_s * omv_s;
     if (is_road_pix) {
-      highp float road_spec_scale = 0.60;
-      highp float road_gloss = 24.0;
+      highp float road_spec_scale = frame.track_road_rotor.x > 0.01 ? frame.track_road_rotor.x : 0.60;
+      highp float road_gloss = frame.track_road_rotor.y >= 4.0 ? frame.track_road_rotor.y : 24.0;
       if ((flags & (kFlagLayerC | kFlagVertexFade)) == 0u) {
         vec2 rp = unpackHalf2x16(floatBitsToUint(draw.params.w));
         if (rp.x > 0.01 && rp.x <= 4.0 && rp.y >= 4.0 && rp.y <= 256.0) {
@@ -1741,6 +1767,7 @@ void main() {
           road_gloss = rp.y;
         }
       }
+      road_spec_scale *= clamp(frame.track_road_rotor.z, 0.1, 3.0);
       // Distance specular anti-aliasing + highp Blinn-Phong suppresses 1-pixel asphalt normal-map
       // "starlights" on mobile FP16 GPUs without dulling close-range asphalt sheen.
       highp float aa_gloss_cap = mix(kMobileFast ? 48.0 : 96.0, 18.0, clamp(eye_dist / 90.0, 0.0, 1.0));
@@ -1865,7 +1892,7 @@ void main() {
     if (em_gain > 0.002) {
       highp vec2 em_uv = v_uv0 * draw.tint.xy;
       vec3 em = has_lm ? texture(layer_c, em_uv).rgb : texture(light_map, em_uv).rgb;
-      colour += em * em_gain * 1.6 * draw.up.w;
+      colour += em * em_gain * (1.6 * frame.mat_water_shallow.w) * draw.up.w;
     }
   }
 
@@ -1888,6 +1915,15 @@ void main() {
       colour = t.rgb * ip.x * amb + texture(light_map, v_uv0 * draw.tint.xy).rgb * ip.x;
     }
     colour *= draw.up.w;
+  }
+
+  if (frame.track_crowd_light.w > 0.5 && blend == kOpaque && flags == (kFlagTextured | kFlagLightMap) &&
+      abs(draw.params.w - 1.0) < 0.001) {
+    mediump float crowd_u = clamp(0.5 + 0.5 * dot(n, up), 0.0, 1.0);
+    mediump vec3 c_dark = clamp(frame.track_crowd_dark.rgb, vec3(0.20), vec3(1.5));
+    mediump vec3 c_light = clamp(frame.track_crowd_light.rgb, vec3(0.50), vec3(2.0));
+    mediump vec3 c_def = mix(vec3(0.501, 0.521, 0.541), vec3(1.5, 1.5, 1.5), crowd_u);
+    colour *= clamp(mix(c_dark, c_light, crowd_u) / max(c_def, vec3(0.1)), vec3(0.55), vec3(1.55));
   }
 
   colour = apply_haze_dir(colour, eye_dist, -view, up, sun);

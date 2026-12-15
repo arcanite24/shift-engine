@@ -196,71 +196,53 @@ std::shared_ptr<CellPayload> CellGridStreamer::load_cell_impl(CellKey key) {
   return payload;
 }
 
-CellStreamFrameDelta CellGridStreamer::update(double x, double z, double vx, double vz) {
-  ++frame_index_;
-  CellStreamFrameDelta delta{};
+void CellGridStreamer::cancel_pending_retire(CellKey key) {
+  retiring_.erase(
+      std::remove_if(retiring_.begin(), retiring_.end(), [key](const RetiredCell& rc) { return rc.key == key; }),
+      retiring_.end());
+}
 
-  // Compute velocity-based forward lead target.
-  double lead_x = vx * cfg_.lead_time_s;
-  double lead_z = vz * cfg_.lead_time_s;
-  const double lead_len = std::hypot(lead_x, lead_z);
-  if (lead_len > cfg_.max_lead_m && lead_len > 1e-6) {
-    const double s = cfg_.max_lead_m / lead_len;
-    lead_x *= s;
-    lead_z *= s;
+void CellGridStreamer::activate_loaded_cell(std::shared_ptr<CellPayload> cell, CellStreamFrameDelta& delta) {
+  cancel_pending_retire(cell->key);
+  if (cell->loaded_from_cache) {
+    ++delta.cache_hits;
+    ++total_cache_hits_;
+  } else {
+    ++delta.fresh_builds;
+    ++total_fresh_builds_;
   }
-  const double focus_x = x + lead_x;
-  const double focus_z = z + lead_z;
+  ++total_loaded_;
+  delta.entered.push_back(cell->key);
+  resident_[cell->key] = std::move(cell);
+}
 
-  auto min_dist_sq = [&](CellKey k) -> double {
-    const auto c = cell_center_world(k);
-    const double d_car = (c[0] - x) * (c[0] - x) + (c[1] - z) * (c[1] - z);
-    const double d_foc = (c[0] - focus_x) * (c[0] - focus_x) + (c[1] - focus_z) * (c[1] - focus_z);
-    return std::min(d_car, d_foc);
-  };
-  auto cancel_pending_retire = [&](CellKey k) {
-    retiring_.erase(std::remove_if(retiring_.begin(), retiring_.end(),
-                                   [&](const RetiredCell& rc) { return rc.key == k; }),
-                    retiring_.end());
-  };
-
-  // 1. Drain completed async loads up to max_uploads_per_frame.
+void CellGridStreamer::drain_ready_cells(double x, double z, double focus_x, double focus_z, double unload_r2,
+                                         CellStreamFrameDelta& delta) {
   std::vector<ReadyItem> ready;
   {
     std::lock_guard<std::mutex> lk(ready_mu_);
     const size_t take = std::min<size_t>(ready_queue_.size(),
                                          std::max<uint32_t>(cfg_.max_uploads_per_frame, 1u));
     ready.reserve(take);
-    for (size_t i = 0; i < take; ++i) {
-      ready.push_back(std::move(ready_queue_[i]));
-    }
+    for (size_t i = 0; i < take; ++i) ready.push_back(std::move(ready_queue_[i]));
     ready_queue_.erase(ready_queue_.begin(), ready_queue_.begin() + static_cast<ptrdiff_t>(take));
   }
-
-  const double unload_r2 = cfg_.unload_radius_m * cfg_.unload_radius_m;
   for (auto& item : ready) {
     in_flight_.erase(item.key);
     auto& cell = item.payload;
     if (!cell) continue;
-    if (min_dist_sq(cell->key) > unload_r2) {
-      // Cell fell outside hysteresis radius while loading; retire without activating.
+    const auto c = cell_center_world(cell->key);
+    const double d_car = (c[0] - x) * (c[0] - x) + (c[1] - z) * (c[1] - z);
+    const double d_foc = (c[0] - focus_x) * (c[0] - focus_x) + (c[1] - focus_z) * (c[1] - focus_z);
+    if (std::min(d_car, d_foc) > unload_r2) {
       retiring_.push_back({cell->key, std::move(cell), frame_index_ + cfg_.retire_frame_delay});
       continue;
     }
-    cancel_pending_retire(cell->key);
-    if (cell->loaded_from_cache) {
-      ++delta.cache_hits;
-      ++total_cache_hits_;
-    } else {
-      ++delta.fresh_builds;
-      ++total_fresh_builds_;
-    }
-    ++total_loaded_;
-    delta.entered.push_back(cell->key);
-    resident_[cell->key] = std::move(cell);
+    activate_loaded_cell(std::move(cell), delta);
   }
+}
 
-  // 2. Compute desired 128 m cell ring around (focus_x, focus_z), sorted nearest-first.
+void CellGridStreamer::schedule_entering_cells(double focus_x, double focus_z, CellStreamFrameDelta& delta) {
   const int32_t cell_span = static_cast<int32_t>(std::ceil(cfg_.load_radius_m / kCellSizeMeters)) + 1;
   const CellKey center_key = cell_key_for_world(focus_x, focus_z);
   const double load_r2 = cfg_.load_radius_m * cfg_.load_radius_m;
@@ -274,67 +256,48 @@ CellStreamFrameDelta CellGridStreamer::update(double x, double z, double vx, dou
     for (int32_t dx = -cell_span; dx <= cell_span; ++dx) {
       const CellKey k{center_key.cx + dx, center_key.cz + dz};
       const auto c = cell_center_world(k);
-      const double ddx = c[0] - focus_x;
-      const double ddz = c[1] - focus_z;
-      const double d2 = ddx * ddx + ddz * ddz;
-      if (d2 <= load_r2) {
-        desired.push_back({k, d2});
-      }
+      const double d2 = (c[0] - focus_x) * (c[0] - focus_x) + (c[1] - focus_z) * (c[1] - focus_z);
+      if (d2 <= load_r2) desired.push_back({k, d2});
     }
   }
   std::sort(desired.begin(), desired.end(),
             [](const DesiredCell& a, const DesiredCell& b) { return a.dist2 < b.dist2; });
 
-  // 3. Schedule only entering cells (desired - resident - in_flight).
   for (const DesiredCell& dc : desired) {
-    if (resident_.find(dc.key) != resident_.end() || in_flight_.find(dc.key) != in_flight_.end()) {
+    if (resident_.find(dc.key) != resident_.end() || in_flight_.find(dc.key) != in_flight_.end()) continue;
+    if (!cfg_.async_load) {
+      if (auto cell = load_cell_impl(dc.key)) activate_loaded_cell(std::move(cell), delta);
       continue;
     }
-    if (!cfg_.async_load) {
-      auto cell = load_cell_impl(dc.key);
-      if (cell) {
-        cancel_pending_retire(dc.key);
-        if (cell->loaded_from_cache) {
-          ++delta.cache_hits;
-          ++total_cache_hits_;
-        } else {
-          ++delta.fresh_builds;
-          ++total_fresh_builds_;
-        }
-        ++total_loaded_;
-        delta.entered.push_back(dc.key);
-        resident_[dc.key] = std::move(cell);
-      }
-    } else {
-      in_flight_.insert(dc.key);
-      {
-        std::lock_guard<std::mutex> lk(ready_mu_);
-        active_jobs_.fetch_add(1, std::memory_order_acq_rel);
-      }
-      const CellKey k = dc.key;
-      fh1::submit_job(
-          [this, k]() {
-            std::shared_ptr<CellPayload> payload;
-            try {
-              payload = load_cell_impl(k);
-            } catch (...) {
-              payload.reset();
-            }
-            {
-              std::lock_guard<std::mutex> lk(ready_mu_);
-              ready_queue_.push_back({k, std::move(payload)});
-              if (active_jobs_.fetch_sub(1, std::memory_order_acq_rel) == 1u) {
-                ready_cv_.notify_all();
-              }
-            }
-          },
-          fh1::JobLane::kBackground);
+    in_flight_.insert(dc.key);
+    {
+      std::lock_guard<std::mutex> lk(ready_mu_);
+      active_jobs_.fetch_add(1, std::memory_order_acq_rel);
     }
+    const CellKey k = dc.key;
+    fh1::submit_job(
+        [this, k]() {
+          std::shared_ptr<CellPayload> payload;
+          try {
+            payload = load_cell_impl(k);
+          } catch (...) {
+            payload.reset();
+          }
+          std::lock_guard<std::mutex> lk(ready_mu_);
+          ready_queue_.push_back({k, std::move(payload)});
+          if (active_jobs_.fetch_sub(1, std::memory_order_acq_rel) == 1u) ready_cv_.notify_all();
+        },
+        fh1::JobLane::kBackground);
   }
+}
 
-  // 4. Unload leaving cells beyond hysteresis unload_radius_m of BOTH car and focus.
+void CellGridStreamer::retire_leaving_cells(double x, double z, double focus_x, double focus_z, double unload_r2,
+                                            CellStreamFrameDelta& delta) {
   for (auto it = resident_.begin(); it != resident_.end();) {
-    if (min_dist_sq(it->first) > unload_r2) {
+    const auto c = cell_center_world(it->first);
+    const double d_car = (c[0] - x) * (c[0] - x) + (c[1] - z) * (c[1] - z);
+    const double d_foc = (c[0] - focus_x) * (c[0] - focus_x) + (c[1] - focus_z) * (c[1] - focus_z);
+    if (std::min(d_car, d_foc) > unload_r2) {
       delta.left.push_back(it->first);
       retiring_.push_back({it->first, std::move(it->second), frame_index_ + cfg_.retire_frame_delay});
       it = resident_.erase(it);
@@ -342,10 +305,7 @@ CellStreamFrameDelta CellGridStreamer::update(double x, double z, double vx, dou
       ++it;
     }
   }
-
-  // 5. Retire cells whose GPU frames-in-flight fence delay has elapsed.
-  auto ret_it = retiring_.begin();
-  while (ret_it != retiring_.end()) {
+  for (auto ret_it = retiring_.begin(); ret_it != retiring_.end();) {
     if (ret_it->retire_at_frame <= frame_index_) {
       delta.retired.push_back(ret_it->key);
       ret_it = retiring_.erase(ret_it);
@@ -353,6 +313,27 @@ CellStreamFrameDelta CellGridStreamer::update(double x, double z, double vx, dou
       ++ret_it;
     }
   }
+}
+
+CellStreamFrameDelta CellGridStreamer::update(double x, double z, double vx, double vz) {
+  ++frame_index_;
+  CellStreamFrameDelta delta{};
+
+  double lead_x = vx * cfg_.lead_time_s;
+  double lead_z = vz * cfg_.lead_time_s;
+  const double lead_len = std::hypot(lead_x, lead_z);
+  if (lead_len > cfg_.max_lead_m && lead_len > 1e-6) {
+    const double s = cfg_.max_lead_m / lead_len;
+    lead_x *= s;
+    lead_z *= s;
+  }
+  const double focus_x = x + lead_x;
+  const double focus_z = z + lead_z;
+  const double unload_r2 = cfg_.unload_radius_m * cfg_.unload_radius_m;
+
+  drain_ready_cells(x, z, focus_x, focus_z, unload_r2, delta);
+  schedule_entering_cells(focus_x, focus_z, delta);
+  retire_leaving_cells(x, z, focus_x, focus_z, unload_r2, delta);
 
   delta.in_flight_loads = static_cast<uint32_t>(in_flight_.size());
   delta.resident_cells = static_cast<uint32_t>(resident_.size());

@@ -8,7 +8,7 @@ add_library(shift_game_fh2 STATIC
   src/fh2_collectibles.cpp
   src/fh2_save.cpp
   src/fh2_profile_export.cpp
-  src/fh2_transmission_upgrades.cpp
+  src/fh2_world_objects.cpp
   src/fh2_flow_controller.cpp
   src/fh2_session.cpp
   src/fh2_showcases.cpp

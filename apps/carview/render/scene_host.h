@@ -28,6 +28,7 @@ namespace shift::catalog {
 class IRacingCatalog;
 }
 namespace world {
+struct CircuitTrackLighting;
 class IWorldBackend;
 struct MaterialProfile;
 struct WorldVisualBatch;
@@ -116,6 +117,8 @@ class SceneHost {
   void set_world_fade(float lod0_end, float band, float edge_start, float edge_end);
   void set_wind_direction(float wx, float wz);
   void set_tunnel_blend(float blend);
+  void set_material_and_lighting(const world::MaterialProfile& mat,
+                                 const world::CircuitTrackLighting* lighting = nullptr);
   bool car_wheel_geometry(size_t asset_index, std::array<std::array<float, 3>, 4>& out_centres,
                           float& out_radius) const;
 
@@ -211,6 +214,10 @@ class SceneHost {
   uint64_t last_streamed_glow_gen_ = 0u;
   struct AsyncWorldState;
   std::shared_ptr<AsyncWorldState> async_world_;
+  struct MaterialLightingState;
+  std::shared_ptr<MaterialLightingState> mat_lighting_;
+  void apply_material_lighting_to_tod(world::TodState& tod, bool dynamic_tod_active) const;
+  void apply_material_lighting_to_frame(ShowroomFrame& frame, bool dynamic_tod_active) const;
   void (*stop_car_prefetch_fn_)(SceneHost*) = nullptr;
   bool mirror_enabled_ = false;
 };

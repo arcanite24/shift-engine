@@ -64,6 +64,16 @@ layout(set = 0, binding = 0) uniform Frame {
   highp vec4 dyn_light_pos[6];   // xyz car-frame pos, w radius (m)
   vec4 dyn_light_col[6];   // rgb linear color * intensity, w specular_scale
   vec4 dyn_light_meta;     // x active_count [0..6], y rotor_glow_front, z rotor_glow_rear, w unused
+  vec4 mat_foliage_water;  // rgb foliage SSS scale, w water foam scale
+  vec4 mat_water_deep;     // rgb linear deep water, w active (>0.5)
+  vec4 mat_water_shallow;  // rgb linear shallow water, w night emissive scale
+  vec4 mat_car_scales;     // x clearcoat, y flake, z glass tint, w glass spec
+  highp vec4 track_road_rotor;  // x road spec fb, y gloss fb, z spec mult, w rotor glow
+  vec4 track_shadow_color; // rgb TrackSettings ShadowColor, w active (>0.5)
+  vec4 track_light_color;  // rgb TrackSettings LightColor, w active (>0.5)
+  vec4 track_dark_color;   // rgb TrackSettings DarkColor, w blend [0..1]
+  highp vec4 track_crowd_dark;  // rgb Crowds dark tint, w sprite_dist (m)
+  vec4 track_crowd_light;  // rgb Crowds light tint, w active (>0.5)
 } frame;
 layout(set = 0, binding = 1) uniform samplerCube environment;
 layout(set = 0, binding = 2) uniform sampler2DArrayShadow shadow_map;
@@ -352,6 +362,7 @@ float sample_cascade_car(highp vec4 s, highp float layer, float pcss_mode, float
 }
 
 vec3 decode_shadow_color() {
+  if (frame.track_shadow_color.w > 0.5) return clamp(frame.track_shadow_color.rgb, vec3(0.0), vec3(1.0));
   uint bits = floatBitsToUint(frame.shadow_bias.w);
   if ((bits >> 24u) != 0x3Fu) return vec3(1.0);
   return vec3(float(bits & 255u), float((bits >> 8u) & 255u), float((bits >> 16u) & 255u)) * (1.0 / 255.0);
@@ -1015,6 +1026,9 @@ void main() {
       reflectivity = cockpit_interior_glass ? 0.018 : 0.047;
       gloss = 0.97;
       alpha = is_instrument_glass ? 0.10 : (is_windshield ? mix(0.18, 0.28, raw_wtint) : mix(0.48, 0.90, wtint));
+      if (!is_instrument_glass && !cockpit_interior_glass) {
+        alpha = clamp(alpha * clamp(frame.mat_car_scales.z, 0.5, 1.6), 0.12, 0.92);
+      }
       if (cockpit_interior_glass) {
         alpha *= (is_windshield ? 0.35 : 0.45);
       }
@@ -1522,6 +1536,10 @@ void main() {
                        : (frame.sun_color.w >= 0.0 ? frame.sun_color.rgb * 0.48 : kSunColour * 0.48);
     vec3 sky_col = frame.sun_color.w >= 0.0 ? frame.car_light_top.rgb : kSkyColour;
     vec3 gnd_col = frame.sun_color.w >= 0.0 ? frame.car_light_bot.rgb : kGroundColour;
+    if (frame.track_light_color.w > 0.5) sun_col *= frame.track_light_color.rgb;
+    if (frame.track_dark_color.w > 0.001) {
+      gnd_col = mix(gnd_col, frame.track_dark_color.rgb, clamp(frame.track_dark_color.w, 0.0, 1.0));
+    }
     // Honor retail CarHLColourBottom = (0,0,0) with subtle outdoor ground-bounce illumination
     // derived from world HLBottomColour so vertical shadowed rear panels preserve true paint chroma.
     vec3 world_gnd_bounce = frame.ground_color.w >= -0.5 ? (frame.ground_color.rgb * 0.16) : vec3(0.0);
@@ -1693,7 +1711,9 @@ void main() {
                           ? clamp(0.047 + 0.70 * pow(1.0 - nv, 4.35), 0.047, 0.92)
                           : clamp(0.115 + 0.78 * pow(1.0 - nv, 3.20), 0.115, 0.88);
       // CAR-19: Damp exterior sky reflection & Fresnel glare when viewing through interior cabin glass.
-      float glass_refl_damp = cockpit_interior_glass ? 0.18 : (drive_ext_glass ? 1.05 : 0.82);
+      float glass_spec_s = cockpit_interior_glass ? 1.0 : clamp(frame.mat_car_scales.w, 0.5, 1.6);
+      float glass_refl_damp =
+          (cockpit_interior_glass ? 0.18 : (drive_ext_glass ? 1.05 : 0.82)) * mix(1.0, glass_spec_s, 0.5);
       vec3 raw_glass_env = env(r, 0.0);
       if (drive_ext_glass) {
         raw_glass_env = raw_glass_env / (vec3(1.0) + raw_glass_env * 0.04);
@@ -1701,7 +1721,7 @@ void main() {
       float glass_occ = mix(0.80, 1.0, occlusion) * mix(0.82, 1.0, lit);
       vec3 glass_refl = raw_glass_env * frame.reflect_tint.rgb * glass_occ * (1.0 - glass_crack_vein * 0.55) * glass_refl_damp;
       vec3 sun_glass_spec = direct_col * float(safe_spec_pow(nh, 280.0)) * 0.45 * ndl * lit * (1.0 - glass_crack_vein * 0.60) *
-                            (cockpit_interior_glass ? 0.35 : 1.0);
+                            (cockpit_interior_glass ? 0.35 : glass_spec_s);
       vec3 glass_spec = sun_glass_spec + dyn_spec_coat * (1.0 - glass_crack_vein * 0.50);
       vec3 crack_scatter = vec3(0.48, 0.56, 0.54) * (diffuse_light + direct_col * 0.25) * glass_crack_vein * 0.42;
       float glass_premul = kLinearOut ? alpha : pow(clamp(alpha, 0.0, 1.0), 2.2);
@@ -1760,12 +1780,13 @@ void main() {
     // p_cube scales ONLY the metallic basecoat cube below. Weight upward-facing roofs/hoods
     // toward crisp sky shine while keeping shadowed vertical rear/side panels free of grey wash.
     float up_coat = smoothstep(0.0, 0.60, dot(n_coat, up));
+    float mat_cc_scale = (klass == kPaint && !is_factory_matte) ? clamp(frame.mat_car_scales.x, 0.4, 1.8) : 1.0;
     float coat_env_scale = ((kDriveMode || frame.drive.w > 0.5) ? mix(0.38, 1.32, up_coat) : 0.72) *
-                           (is_factory_matte ? mix(0.18, 0.65, clamp(p_fscl / 0.30, 0.0, 1.0)) : 1.0);
+                           (is_factory_matte ? mix(0.18, 0.65, clamp(p_fscl / 0.30, 0.0, 1.0)) : 1.0) * mat_cc_scale;
     float coat_env_lod = is_factory_matte ? 3.8 : ((klass == kCarbon && submat == 25u) ? 2.2 : 0.20);
     vec3 coat_refl = env(r_coat, coat_env_lod) * frame.reflect_tint.rgb * occ_refl * coat_env_scale;
     float coat_rough = is_factory_matte ? 0.32 : ((klass == kCarbon && submat == 25u) ? 0.16 : 0.065);
-    float coat_spec_scale = clamp(p_fscl, 0.0, 1.0);
+    float coat_spec_scale = clamp(p_fscl * mat_cc_scale, 0.0, 1.5);
     float coat_ggx = float(ggx_d(nh_c, coat_rough)) * 0.022 * coat_spec_scale;
     float xml_spec1 = (!is_inst && klass != kCarbon && frame.paint_shader_a.w > 0.001)
                           ? float(safe_spec_pow(nh_c, clamp(frame.paint_shader_d.z, 8.0, 256.0))) * frame.paint_shader_a.w * 0.35
@@ -1802,7 +1823,8 @@ void main() {
       basecoat += base * direct_col * (lobe_mid + lobe_broad) * ndl * lit * paint_metallic * base_atten_direct;
       if (kEnableCarDetail && !kEnvProbe && !kMobileFast && !is_inst && flake_boost > 0.01) {
         float glint = eval_multiscale_flake(v_local_pos, n, h, T_frame, B_frame, 220.0, frame.phase_b_params.x);
-        basecoat += flake_tint * direct_col * glint * flake_boost * ndl * lit * paint_metallic * base_atten_direct;
+        basecoat += flake_tint * direct_col * glint * (flake_boost * clamp(frame.mat_car_scales.y, 0.0, 2.5)) * ndl *
+                    lit * paint_metallic * base_atten_direct;
       }
     }
     colour = basecoat + F_coat_v * coat_refl + coat_spec + emissive;
@@ -1832,7 +1854,7 @@ void main() {
                            ? frame.dyn_light_meta.z
                            : (frame.phase_b_params.y * 0.4286);
         rotor_heat = is_rear_rotor ? rear_h : front_h;
-        thermal_glow = blackbody_rotor_rgb(rotor_heat) * pad_ring;
+        thermal_glow = blackbody_rotor_rgb(rotor_heat) * pad_ring * clamp(frame.track_road_rotor.w, 0.0, 2.5);
       }
     }
     mediump vec3 reflection = env(r, (1.0 - gloss) * 6.0) * frame.reflect_tint.rgb * occ_refl;

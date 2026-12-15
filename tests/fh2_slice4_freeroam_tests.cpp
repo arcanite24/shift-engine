@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "audio/fmod_session_engine.h"
+#include "fh2_test_fixtures.h"
 #include "freeroam/board_smash.h"
 #include "freeroam/fast_travel.h"
 #include "games/fh2/fh2_collectibles.h"
@@ -249,7 +250,7 @@ void test_retail_destination_event_and_perk_schema() {
     INSERT INTO DestinationEvents VALUES (1, 1, 301, 0), (2, 1, 302, 0), (3, 2, 401, 0),
                                          (4, 3, 402, 0), (5, 3, 403, 0), (6, 3, 404, 2),
                                          (7, 2, 405, 0), (8, 2, 406, 0), (9, 2, 407, 0),
-                                         (10, 3, 408, 0), (11, 3, 409, 0);
+                                         (10, 3, 408, 0), (11, 3, 409, 0), (12, 0, 201, 3);
     CREATE TABLE Events(Id, Name, CashPrize);
     INSERT INTO Events SELECT EventId,'Race '||EventId,20000 FROM DestinationEvents;
     CREATE TABLE Races(EventId, TrackId, NumLaps, RaceModeId);
@@ -396,7 +397,7 @@ void test_shared_board_smash_obb_and_impulse() {
 void test_bonus_board_smash_discount_and_reload_continuity() {
   namespace fh2 = shift::games::fh2;
   const auto state_dir = make_temp_state_dir("boards");
-  shift::vfs::VirtualFileSystem vfs;
+  const auto vfs = fh2_test::make_canonical_vfs();
 
   fh2::Fh2OpenWorldSession sess;
   std::string err;
@@ -466,7 +467,7 @@ void test_bonus_board_smash_discount_and_reload_continuity() {
 void test_speed_trap_pb_rewind_cancel_and_reload() {
   namespace fh2 = shift::games::fh2;
   const auto state_dir = make_temp_state_dir("speed");
-  shift::vfs::VirtualFileSystem vfs;
+  const auto vfs = fh2_test::make_canonical_vfs();
 
   fh2::Fh2OpenWorldSession sess;
   std::string err;
@@ -514,7 +515,7 @@ void test_speed_trap_pb_rewind_cancel_and_reload() {
 void test_fast_travel_cost_deduction_and_hub_spawn_reload() {
   namespace fh2 = shift::games::fh2;
   const auto state_dir = make_temp_state_dir("fast_travel");
-  shift::vfs::VirtualFileSystem vfs;
+  const auto vfs = fh2_test::make_canonical_vfs();
 
   fh2::Fh2OpenWorldSession sess;
   std::string err;
@@ -564,7 +565,7 @@ void test_fast_travel_cost_deduction_and_hub_spawn_reload() {
 void test_perk_unlock_garage_upgrades_paint_tune_reload() {
   namespace fh2 = shift::games::fh2;
   const auto state_dir = make_temp_state_dir("perks_garage");
-  shift::vfs::VirtualFileSystem vfs;
+  const auto vfs = fh2_test::make_canonical_vfs();
 
   fh2::Fh2OpenWorldSession sess;
   std::string err;
@@ -640,7 +641,7 @@ void test_showcase_progress_survives_reload() {
   namespace fh2 = shift::games::fh2;
   constexpr int first_event = 561, later_event = 210;
   const auto state_dir = make_temp_state_dir("showcases");
-  shift::vfs::VirtualFileSystem vfs;
+  const auto vfs = fh2_test::make_canonical_vfs();
   fh2::Fh2OpenWorldSession sess;
   CHECK(sess.init(vfs, state_dir));
   CHECK(!sess.showcase_unlocked(later_event));

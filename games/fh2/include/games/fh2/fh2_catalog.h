@@ -133,6 +133,9 @@ struct Fh2ShowcaseSpec {
   int reward_min_finish_place = 1;
 };
 
+// Applies canonical retail FH2 showcase metadata (slug, title, hub, route, prize car) to `spec`.
+void apply_fh2_showcase_metadata(Fh2ShowcaseSpec& spec);
+
 // Parses retail media/tracks/anthem/airborne_challenges.xml into Fh2ShowcaseSpec entries.
 bool parse_fh2_airborne_challenges_xml(std::string_view xml, std::vector<Fh2ShowcaseSpec>& out,
                                        std::string* error = nullptr);
@@ -192,16 +195,9 @@ struct Fh2Catalog {
   freeroam::club::Locations named_locations;
   Fh2CatalogLoadStats stats;
 
-  // Schema-adaptive load from VFS (gamedb.slt + GameObjs.xml + Bucket_Challenges_StartEnd_Locations.xml
-  // + airborne_challenges.xml + media/gamemodes.zip + media/carchallenges.zip),
-  // automatically filling missing entries with canonical FH2 fallbacks.
+  // Schema-adaptive load from mounted VFS (gamedb.slt + GameObjs.xml + Bucket_Challenges_StartEnd_Locations.xml
+  // + airborne_challenges.xml + media/gamemodes.zip + media/carchallenges.zip).
   bool load_from_vfs(const shift::vfs::VirtualFileSystem& vfs, std::string* error = nullptr);
-
-  // Pure canonical FH2 catalog (6 hubs, 25 perks, 30 bucket lists, 150 bonus boards, 10 barn finds, 6 showcases).
-  static Fh2Catalog make_canonical_fallback();
-
-  // Ensures canonical FH2 counts/structures exist even when partial DB/XML data is mounted.
-  void populate_canonical_fallbacks();
 
   const Fh2DestinationHub* find_hub_by_id(int64_t id) const;
   const Fh2DestinationHub* find_hub_by_key(std::string_view key) const;
@@ -225,5 +221,24 @@ struct Fh2Catalog {
   static const Fh2Catalog* active_catalog();
   static const Fh2Catalog& active_or_canonical();
 };
+
+namespace detail {
+std::string normalize_hub_alias(std::string_view raw);
+std::string humanize_id(std::string_view id, std::string_view prefix_label);
+bool parse_gameobjs_xml(std::string_view xml, std::vector<Fh2GameObjPlacement>& all_out,
+                        std::map<std::string, Fh2GameObjPlacement>& map_out);
+void parse_destination_xml(std::string_view xml, const std::map<std::string, Fh2GameObjPlacement>& game_objects,
+                           std::vector<Fh2DestinationHub>& hubs, std::vector<Fh2DestinationHub>& festival_triggers);
+void extract_bonus_boards_from_gameobjs(const std::vector<Fh2GameObjPlacement>& objs,
+                                        std::vector<Fh2BonusBoardDef>& out);
+void extract_speed_activities_from_gameobjs(const std::vector<Fh2GameObjPlacement>& objs,
+                                            freeroam::SpeedActivitiesData& out, size_t& traps_added,
+                                            size_t& zones_added);
+void apply_gameobjs_barn_finds(const std::vector<Fh2GameObjPlacement>& objs, std::vector<Fh2BarnFindDef>& barns,
+                               size_t& barns_bound);
+void apply_bucket_slot_and_gameobj_markers(const std::map<int, race::BucketListSlotTransform>& slots,
+                                           const std::vector<Fh2GameObjPlacement>& objs,
+                                           std::vector<Fh2BucketListDef>& out, size_t& transforms_parsed);
+}  // namespace detail
 
 }  // namespace shift::games::fh2

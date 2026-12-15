@@ -241,6 +241,7 @@ bool GameSession::upload_initial_world(int& out_exit_code) {
     out_exit_code = 1;
     return false;
   }
+  sys.gpu_host.set_material_and_lighting(mat_profile, backend ? &backend->lighting() : nullptr);
   std::printf("[%s] world-gpu: chunks=%zu tris=%zu textures=%zu crowd=%zu xpr_cube=%d csm=%d\n", badge.c_str(),
               sys.gpu_host.world_chunk_count(), world_tris, world_xds_used, sys.gpu_host.crowd_spectator_count(),
               sys.gpu_host.has_xpr_cubemap() ? 1 : 0, sys.gpu_host.has_csm_shadows() ? 1 : 0);
@@ -278,7 +279,14 @@ void GameSession::init_world_vfx_and_anim() {
   }
   if (!showroom_mode && !media_dir.empty()) {
     std::string anim_err;
-    const world::TrackPostConfig anim_post_cfg = has_tod ? tod_system.post_config : world::TrackPostConfig{};
+    world::TrackPostConfig anim_post_cfg = has_tod ? tod_system.post_config : world::TrackPostConfig{};
+    if (!has_tod && backend && backend->lighting().parsed) {
+      for (int k = 0; k < 3; ++k) {
+        anim_post_cfg.crowd_dark[k] = backend->lighting().crowd_dark_rgb[size_t(k)];
+        anim_post_cfg.crowd_light[k] = backend->lighting().crowd_light_rgb[size_t(k)];
+      }
+      anim_post_cfg.crowd_sprite_distance = backend->lighting().crowd_sprite_dist;
+    }
     if (anim_world.init(media_dir, anim_post_cfg, &anim_err, world_dir)) {
       anim_world_loaded = true;
       if (anim_world.catalog().has_3d_spectators() && !anim_world.catalog().atlas_rgba.empty()) {
@@ -339,6 +347,7 @@ bool GameSession::reload_circuit_track(const world::WorldManifest& manifest, std
   (void)sys.gpu_host.upload_environment_cubemap(vfs, manifest.cubemap_vpath, sky_sample, rerr);
   size_t ntris = 0, ntex = 0;
   (void)sys.gpu_host.upload_world(*backend, mat_profile, sys.has_mlp ? &sys.mlp : nullptr, vfs, ntris, ntex, rerr);
+  sys.gpu_host.set_material_and_lighting(mat_profile, backend ? &backend->lighting() : nullptr);
   if (!has_tod && !caps.uses_third_party_procedural) {
     has_track_lut = try_load_track_lut_from_vfs(vfs, manifest, track_lut);
     if (has_track_lut && sys.renderer.post()) {

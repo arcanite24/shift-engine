@@ -32,6 +32,7 @@
 #include "fh1data/car_recording.h"
 #include "fh1data/carbin.h"
 #include "fh2_route_corpus.h"
+#include "fh2_test_fixtures.h"
 #include "freeroam/skills.h"
 #include "games/fh2/fh2_catalog.h"
 #include "games/fh2/fh2_challenges.h"
@@ -441,6 +442,10 @@ std::shared_ptr<shift::vfs::MemoryMount> make_synthetic_fh2_mount() {
     CREATE TABLE RoadTripLocations(Id INTEGER, DisplayName TEXT, PosX REAL, PosY REAL, PosZ REAL, Radius REAL);
     INSERT INTO RoadTripLocations VALUES (1, 'Nice', 1450.0, 5.0, -900.0, 140.0);
     INSERT INTO RoadTripLocations VALUES (2, 'Sisteron', -1200.0, 12.0, 800.0, 140.0);
+    INSERT INTO RoadTripLocations VALUES (3, 'Montellino', 2100.0, 18.0, 1100.0, 140.0);
+    INSERT INTO RoadTripLocations VALUES (4, 'Castelletto', 9544.5, 3.8, -7944.3, 140.0);
+    INSERT INTO RoadTripLocations VALUES (5, 'San Giovanni', 5221.8, 181.5, -3423.0, 140.0);
+    INSERT INTO RoadTripLocations VALUES (6, 'Saint-Martin', 1965.0, 146.0, -3075.0, 140.0);
     CREATE TABLE RoadTrips(Id INTEGER, Name TEXT, DestinationLocationId INTEGER, OrderIndex INTEGER, EventSetId INTEGER);
     INSERT INTO RoadTrips VALUES (1, 'Riviera Cruise', 1, 0, 1);
     INSERT INTO RoadTrips VALUES (2, 'Sisteron Alpine Run', 2, 1, 2);
@@ -454,11 +459,17 @@ std::shared_ptr<shift::vfs::MemoryMount> make_synthetic_fh2_mount() {
     CREATE TABLE MultiStageSeriesEvents(Id INTEGER, Name TEXT, DestinationLocationId INTEGER, CarBucketId INTEGER, IsFinale INTEGER, CashPrize INTEGER, XpPrize INTEGER);
     INSERT INTO MultiStageSeriesEvents VALUES (1, 'Nice Riviera Series', 1, 1, 0, 50000, 9000);
     INSERT INTO MultiStageSeriesEvents VALUES (2, 'Sisteron Alpine Series', 2, 2, 0, 50000, 9000);
+    INSERT INTO MultiStageSeriesEvents VALUES (999, 'Horizon Finale', 1, 0, 1, 250000, 30000);
     CREATE TABLE MultiStageSeriesRaces(Id INTEGER, MultiStageSeriesEventId INTEGER, StageIndex INTEGER, Name TEXT, RaceType TEXT, Laps INTEGER, RouteId INTEGER, CashPrize INTEGER, XpPrize INTEGER);
     INSERT INTO MultiStageSeriesRaces VALUES (101, 1, 0, 'Nice Harbor Circuit', 'Circuit', 3, 101, 16000, 2600);
     INSERT INTO MultiStageSeriesRaces VALUES (102, 1, 1, 'Corniche Sprint', 'Sprint', 1, 102, 16000, 2600);
     INSERT INTO MultiStageSeriesRaces VALUES (103, 1, 2, 'Vineyard Cross Country', 'CrossCountry', 1, 103, 16000, 2600);
     INSERT INTO MultiStageSeriesRaces VALUES (104, 1, 3, 'Nice Midnight Street', 'Street', 1, 104, 16000, 2600);
+    INSERT INTO MultiStageSeriesRaces VALUES (201, 2, 0, 'Sisteron Circuit', 'Circuit', 3, 101, 16000, 2600);
+    INSERT INTO MultiStageSeriesRaces VALUES (202, 2, 1, 'Sisteron Sprint', 'Sprint', 1, 102, 16000, 2600);
+    INSERT INTO MultiStageSeriesRaces VALUES (203, 2, 2, 'Sisteron Cross Country', 'CrossCountry', 1, 103, 16000, 2600);
+    INSERT INTO MultiStageSeriesRaces VALUES (204, 2, 3, 'Sisteron Street', 'Street', 1, 104, 16000, 2600);
+    INSERT INTO MultiStageSeriesRaces VALUES (9991, 999, 0, 'Horizon Finale', 'Sprint', 1, 101, 50000, 10000);
     CREATE TABLE Perks(Id INTEGER, Row INTEGER, Col INTEGER, Name TEXT, Description TEXT, Cost INTEGER);
     CREATE TABLE NewProfile_PerkUnlock(PerkId INTEGER);
     INSERT INTO NewProfile_PerkUnlock VALUES (12);
@@ -469,43 +480,31 @@ std::shared_ptr<shift::vfs::MemoryMount> make_synthetic_fh2_mount() {
     CREATE TABLE SponsorshipDeals(Id INTEGER, Name TEXT, ObjectiveType TEXT, TargetCount INTEGER, RewardCredits INTEGER, RewardXp INTEGER);
     INSERT INTO SponsorshipDeals VALUES (1, 'Riviera Touring', 'championships', 1, 25000, 4000);
     INSERT INTO SponsorshipDeals VALUES (2, 'Skill Masters', 'skills', 1, 15000, 2000);
+    CREATE TABLE Data_Car(Id INTEGER, MediaName TEXT);
+    INSERT INTO Data_Car VALUES (2001, 'LAM_Huracan_15');
     CREATE TABLE BarnfindCars(Id INTEGER, CarId INTEGER, MediaName TEXT, RestoreDistance REAL);
     INSERT INTO BarnfindCars VALUES (0, 7001, 'FER_250GTO_62', 2000.0);
+    INSERT INTO BarnfindCars VALUES (1, 7002, 'LAM_MiuraP400_67', 2500.0);
+    INSERT INTO BarnfindCars VALUES (2, 7003, 'VW_Type2_63', 3000.0);
+    INSERT INTO BarnfindCars VALUES (3, 7004, 'FER_GTO_84', 3500.0);
+    INSERT INTO BarnfindCars VALUES (4, 7005, 'JAG_XK120_54', 4000.0);
+    INSERT INTO BarnfindCars VALUES (5, 7006, 'JEE_WillysMB_45', 4500.0);
+    INSERT INTO BarnfindCars VALUES (6, 7007, 'ALF_GiuliaTZ2_65', 5000.0);
+    INSERT INTO BarnfindCars VALUES (7, 7008, 'MAS_Tipo61_60', 5500.0);
+    INSERT INTO BarnfindCars VALUES (8, 7009, 'REN_AlpineA110_73', 6000.0);
+    INSERT INTO BarnfindCars VALUES (9, 7010, 'FOR_Capri_74', 6500.0);
     CREATE TABLE CarChallenges(Id INTEGER, CarId INTEGER);
     INSERT INTO CarChallenges VALUES (1, 2001);
   )SQL";
   mem->add_file("media/db/gamedb.slt", build_sqlite_bytes(db_sql));
 
-  const std::string dest_xml =
-      "<Destinations>"
-      "<Destination id=\"3\" name=\"Montellino\" x=\"2100\" y=\"18\" z=\"1100\" radius=\"140\"/>"
-      "</Destinations>";
-  const std::string bucket_xml =
-      "<BucketLists>"
-      "<Bucket id=\"1\" name=\"Huracan Coastal Blast\" car=\"LAM_Huracan_15\" startx=\"100\" starty=\"0\" startz=\"100\" endx=\"900\" endy=\"0\" endz=\"100\" radius=\"30\" objective=\"speed\" target=\"150\" timelimit=\"60\"/>"
-      "</BucketLists>";
-  const std::string barn_xml =
-      "<BarnFinds>"
-      "<BarnFind name=\"barnfind_1\" carid=\"7001\" carmedia=\"FER_250GTO_62\" x=\"500\" y=\"0\" z=\"500\" radius=\"25\" hintradius=\"200\" restoredistance=\"2000\"/>"
-      "</BarnFinds>";
-  const std::string trap_xml =
-      "<SpeedCameras>"
-      "<SpeedCamera id=\"nice_trap_01\" displayname=\"Promenade Trap\" scoreboardid=\"201\" x=\"0\" y=\"0\" z=\"500\" minspeed=\"30\"/>"
-      "</SpeedCameras>";
-  const std::string zone_xml =
-      "<AverageSpeeds>"
-      "<AverageSpeed id=\"nice_zone_01\" displayname=\"Coast Zone\" scoreboardid=\"101\" x1=\"0\" z1=\"1000\" x2=\"0\" z2=\"1400\" minspeed=\"30\"/>"
-      "</AverageSpeeds>";
-  mem->add_file("media/gamemodes.zip",
-                make_stored_zip({
-                    {"Anthem/Anthem_DestinationAreas.xml", str_bytes(dest_xml)},
-                    {"Anthem/Anthem_DestinationHUB.xml", str_bytes(dest_xml)},
-                    {"Anthem/Bucket_Challenges_StartEnd_Locations.xml", str_bytes(bucket_xml)},
-                    {"Anthem/bucketlist_activations.xml", str_bytes(bucket_xml)},
-                    {"Anthem/barnfinds.xml", str_bytes(barn_xml)},
-                    {"Anthem/speed_camera.xml", str_bytes(trap_xml)},
-                    {"Anthem/average_speed.xml", str_bytes(zone_xml)},
-                }));
+  mem->add_text("media/tracks/anthem/ribbon_00/gameobjs.xml", fh2_test::make_synthetic_gameplay_gameobjs_xml());
+
+  std::vector<std::pair<std::string, std::vector<uint8_t>>> gm_entries;
+  for (const auto& [name, xml] : fh2_test::make_synthetic_gameplay_gamemodes_xmls()) {
+    gm_entries.emplace_back(name, str_bytes(xml));
+  }
+  mem->add_file("media/gamemodes.zip", make_stored_zip(gm_entries));
 
   const std::string cc_xml = R"XML(
     <car_challenges>
@@ -750,7 +749,7 @@ void test_fh2_25_bucket_lists_and_car_challenges() {
 }
 
 void test_fh2_26_perks_skills_wheelspin_progression() {
-  const fh2::Fh2Catalog cat = fh2::Fh2Catalog::make_canonical_fallback();
+  const fh2::Fh2Catalog cat = fh2_test::make_canonical_fallback();
   CHECK(cat.perks.size() == 25u);
 
   fh2::Fh2ProgressionSystem prog;
@@ -1635,7 +1634,7 @@ void test_fh2_35_e2e_career_playtest() {
     }
     CHECK(session.collectibles().speed_tracker() != nullptr);
     CHECK(session.collectibles().speed_tracker()->traps_completed() >= 1u);
-    CHECK(session.collectibles().speed_tracker()->best_trap_mph("nice_trap_01") > 30.0);
+    CHECK(session.collectibles().speed_tracker()->best_trap_mph("speedcamera_nice_01") > 30.0);
 
     {
       fh2::Fh2VehicleInput zone_in{};
@@ -1652,7 +1651,7 @@ void test_fh2_35_e2e_career_playtest() {
       }
     }
     CHECK(session.collectibles().speed_tracker()->zones_completed() >= 1u);
-    CHECK(session.collectibles().speed_tracker()->best_zone_mph("nice_zone_01") > 30.0);
+    CHECK(session.collectibles().speed_tracker()->best_zone_mph("speedcamerazone_nice_01") > 30.0);
     CHECK(session.hud_summary().speed_traps_completed >= 1u);
     CHECK(session.hud_summary().speed_zones_completed >= 1u);
 
@@ -1794,8 +1793,8 @@ void test_fh2_35_e2e_career_playtest() {
     expected_barns_collected = session.collectibles().barns_collected_count();
     expected_traps_completed = session.collectibles().speed_tracker()->traps_completed();
     expected_zones_completed = session.collectibles().speed_tracker()->zones_completed();
-    expected_best_trap_mph = session.collectibles().speed_tracker()->best_trap_mph("nice_trap_01");
-    expected_best_zone_mph = session.collectibles().speed_tracker()->best_zone_mph("nice_zone_01");
+    expected_best_trap_mph = session.collectibles().speed_tracker()->best_trap_mph("speedcamera_nice_01");
+    expected_best_zone_mph = session.collectibles().speed_tracker()->best_zone_mph("speedcamerazone_nice_01");
     expected_champs_completed = session.road_trip().total_championships_completed();
     expected_bucket_lists_completed = session.bucket_list().completed_count();
     expected_active_car = session.active_car_media();
@@ -1828,10 +1827,9 @@ void test_fh2_35_e2e_career_playtest() {
     CHECK(reloaded.collectibles().speed_tracker() != nullptr);
     CHECK(reloaded.collectibles().speed_tracker()->traps_completed() == expected_traps_completed);
     CHECK(reloaded.collectibles().speed_tracker()->zones_completed() == expected_zones_completed);
-    CHECK(std::fabs(reloaded.collectibles().speed_tracker()->best_trap_mph("nice_trap_01") - expected_best_trap_mph) <
-          1e-3);
-    CHECK(std::fabs(reloaded.collectibles().speed_tracker()->best_zone_mph("nice_zone_01") - expected_best_zone_mph) <
-          1e-3);
+    const auto* st = reloaded.collectibles().speed_tracker();
+    CHECK(std::fabs(st->best_trap_mph("speedcamera_nice_01") - expected_best_trap_mph) < 1e-3);
+    CHECK(std::fabs(st->best_zone_mph("speedcamerazone_nice_01") - expected_best_zone_mph) < 1e-3);
     CHECK(reloaded.road_trip().total_championships_completed() == expected_champs_completed);
     CHECK(reloaded.bucket_list().completed_count() == expected_bucket_lists_completed);
     CHECK(reloaded.bucket_list().is_completed(1));
@@ -1857,7 +1855,7 @@ void test_wave_c1_retail_xml_placements_and_cover_car() {
   CHECK(def_save.active_car_media == "LAM_Huracan_15");
   CHECK(std::fabs(def_save.position[0] - 6276.0) < 1e-3 && std::fabs(def_save.position[2] - (-5944.0)) < 1e-3);
 
-  const fh2::Fh2Catalog canon = fh2::Fh2Catalog::make_canonical_fallback();
+  const fh2::Fh2Catalog canon = fh2_test::make_canonical_fallback();
   CHECK(canon.hubs.size() == 6u);
   const auto* nice = canon.find_hub_by_key("nice");
   const auto* sisteron = canon.find_hub_by_key("sisteron");
@@ -2042,7 +2040,7 @@ void test_wave_c1_retail_xml_placements_and_cover_car() {
 
   // Barn Finds: BARN_FIND_01_CLOSED deduplicated against BARN_FIND_01_COLL_CLOSED + bound to gamedb BarnfindCars.
   CHECK(cat.stats.barns_from_gameobjs == 2u);
-  CHECK(cat.barn_finds.size() == 10u);
+  CHECK(cat.barn_finds.size() == 2u);
   CHECK(cat.barn_finds[0].car_id == 7001 && cat.barn_finds[0].car_media == "FER_250GTO_62");
   CHECK(std::fabs(cat.barn_finds[0].position[0] - (-4110.0)) < 1e-3 &&
         std::fabs(cat.barn_finds[0].position[2] - (-1700.0)) < 1e-3);
@@ -2161,7 +2159,7 @@ void test_wave_c1_bucket_lists_speed_rerun_championship_fast_travel() {
   session.step(0.5, in, false);
   in.position = {0.0, 0.0, 520.0};
   session.step(0.8, in, false);
-  const double pb1 = session.collectibles().speed_tracker()->best_trap_mph("nice_trap_01");
+  const double pb1 = session.collectibles().speed_tracker()->best_trap_mph("speedcamera_nice_01");
   CHECK(pb1 > 95.0 && pb1 < 106.0);
   CHECK(session.hud_summary().speed_traps_cleared == 1u);
   CHECK(session.hud_summary().last_speed_event_is_pb);
@@ -2172,7 +2170,7 @@ void test_wave_c1_bucket_lists_speed_rerun_championship_fast_travel() {
   session.step(9.0, in, false);
   in.position = {0.0, 0.0, 520.0};
   session.step(0.6, in, false);
-  const double pb2 = session.collectibles().speed_tracker()->best_trap_mph("nice_trap_01");
+  const double pb2 = session.collectibles().speed_tracker()->best_trap_mph("speedcamera_nice_01");
   CHECK(pb2 > pb1 + 35.0);
   CHECK(session.hud_summary().last_speed_event_is_pb);
   CHECK(session.hud_summary().last_speed_event_kmh > 220.0);

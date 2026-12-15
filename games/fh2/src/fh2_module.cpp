@@ -1,14 +1,11 @@
 #include "games/fh2/fh2_module.h"
 
 #include <algorithm>
-#include <cctype>
-#include <cstring>
-#include <fstream>
-#include <initializer_list>
 #include <memory>
 #include <vector>
 
 #include "shift/core/string_utils.h"
+#include "shift/vfs/title_update_mount.h"
 
 namespace shift::games::fh2 {
 namespace fs = std::filesystem;
@@ -16,170 +13,8 @@ namespace fs = std::filesystem;
 namespace {
 
 constexpr int32_t kTitleUpdateSubPriority = 30;
+using shift::core::iequals_ascii;
 using shift::core::lower_ascii;
-
-bool eq_ci(std::string_view a, std::string_view b) {
-  return shift::core::iequals_ascii(a, b);
-}
-bool ends_with_ci(std::string_view s, std::string_view suffix) {
-  return shift::core::iends_with_ascii(s, suffix);
-}
-
-bool is_stfs_magic_bytes(const uint8_t* p) {
-  return (std::memcmp(p, "CON ", 4) == 0) || (std::memcmp(p, "LIVE", 4) == 0) || (std::memcmp(p, "PIRS", 4) == 0);
-}
-
-bool is_zip_magic_bytes(const uint8_t* p) { return p[0] == 0x50u && p[1] == 0x4Bu && p[2] == 0x03u && p[3] == 0x04u; }
-
-bool read_file_magic(const fs::path& p, uint8_t out[4]) {
-  std::ifstream f(p, std::ios::binary);
-  return static_cast<bool>(f && f.read(reinterpret_cast<char*>(out), 4));
-}
-
-bool needs_media_prefix(const shift::vfs::IMountSource& src) {
-  if (!src.list_files("media").empty()) return false;
-  return !src.list_files("db").empty() || !src.list_files("gamemodes").empty() ||
-         !src.list_files("gametunablesettings").empty() || !src.list_files("tracks").empty() ||
-         !src.list_files("stringtables").empty() || !src.list_files("audio").empty() || !src.list_files("ui").empty();
-}
-
-bool looks_like_stfs_candidate_name(std::string_view rel, size_t total_members) {
-  if (total_members <= 16u) return true;
-  const size_t slash = rel.rfind('/');
-  const std::string_view base = (slash == std::string_view::npos) ? rel : rel.substr(slash + 1);
-  if (base.size() >= 2 && std::tolower(static_cast<unsigned char>(base[0])) == 't' &&
-      std::tolower(static_cast<unsigned char>(base[1])) == 'u') {
-    return true;
-  }
-  if (base.find('.') == std::string_view::npos) return true;
-  return ends_with_ci(base, ".stfs") || ends_with_ci(base, ".bin") || ends_with_ci(base, ".pkg");
-}
-
-void mount_stfs_title_update_package(shift::vfs::VirtualFileSystem& vfs, std::shared_ptr<shift::vfs::StfsMount> stfs,
-                                     int32_t sub_priority, Fh2MountStats& stats) {
-  if (!stfs) return;
-  const size_t stfs_files = stfs->file_count();
-  const uint32_t tid = stfs->title_id();
-  const std::string dname = stfs->display_name();
-  const std::string desc = stfs->describe();
-
-  vfs.mount(stfs, shift::vfs::MountLayer::kTitleUpdate, sub_priority);
-  stats.tu_mounted = true;
-  ++stats.tu_packages_mounted;
-  stats.tu_file_count += stfs_files;
-  if (stats.tu_title_id == 0u && tid != 0u) stats.tu_title_id = tid;
-  if (stats.tu_display_name.empty() && !dname.empty()) stats.tu_display_name = dname;
-  if (stats.tu_source_label.empty()) stats.tu_source_label = desc;
-
-  // Xbox 360 FH2 Title Updates (TU1/TU2) bundle patched assets inside root `media.zip`
-  // (e.g. db/gamedb.slt, gamemodes/*, stringtables/*, ui/* compressed with XMem LZX).
-  if (stfs->exists("media.zip")) {
-    if (auto mzip = shift::vfs::NestedZipMount::open(stfs, "media.zip", nullptr)) {
-      const std::string prefix = needs_media_prefix(*mzip) ? "media" : "";
-      const size_t members = mzip->member_count();
-      vfs.mount(std::move(mzip), shift::vfs::MountLayer::kTitleUpdate, sub_priority + 1, prefix);
-      stats.tu_media_zip_members += members;
-      stats.tu_file_count += members;
-    }
-  }
-
-  // Also mount any ForzaTech DLCZips/*.zip overlays if present inside the STFS package.
-  constexpr std::string_view kDlcPrefix = "media/dlczips/";
-  for (const auto& rel : stfs->list_files("media/dlczips")) {
-    if (rel.size() <= kDlcPrefix.size() || rel.compare(0, kDlcPrefix.size(), kDlcPrefix) != 0) continue;
-    const std::string_view tail = std::string_view(rel).substr(kDlcPrefix.size());
-    if (tail.find('/') != std::string_view::npos || !ends_with_ci(tail, ".zip")) continue;
-    if (auto nzip = shift::vfs::NestedZipMount::open(stfs, rel, nullptr)) {
-      const size_t members = nzip->member_count();
-      vfs.mount(std::move(nzip), shift::vfs::MountLayer::kTitleUpdate, sub_priority + 2);
-      stats.tu_file_count += members;
-    }
-  }
-}
-
-bool mount_tu_zip_file(shift::vfs::VirtualFileSystem& vfs, const fs::path& zip_path, int32_t sub_priority,
-                       Fh2MountStats& stats, std::string* error) {
-  auto zip = shift::vfs::ZipArchiveMount::open(zip_path, error);
-  if (!zip) return false;
-
-  const auto members = zip->list_files("");
-  size_t stfs_found = 0;
-  for (const auto& rel : members) {
-    if (!looks_like_stfs_candidate_name(rel, members.size())) continue;
-    std::vector<uint8_t> raw;
-    if (!zip->read_file(rel, raw, nullptr)) continue;
-    if (raw.size() < 0x03B0u || !is_stfs_magic_bytes(raw.data())) continue;
-    auto shared_buf = std::make_shared<std::vector<uint8_t>>(std::move(raw));
-    if (auto stfs = shift::vfs::StfsMount::open_buffer(std::move(shared_buf), rel, nullptr)) {
-      mount_stfs_title_update_package(vfs, std::move(stfs), sub_priority, stats);
-      ++stfs_found;
-    }
-  }
-
-  if (stfs_found > 0) return true;
-
-  // No embedded STFS package found: mount the ZIP archive itself as a loose Title Update overlay.
-  if (zip->member_count() == 0) {
-    if (error) *error = "Title Update ZIP archive is empty: " + zip_path.string();
-    return false;
-  }
-  const std::string prefix = needs_media_prefix(*zip) ? "media" : "";
-  const size_t count = zip->member_count();
-  const std::string desc = zip->describe();
-  vfs.mount(std::move(zip), shift::vfs::MountLayer::kTitleUpdate, sub_priority, prefix);
-  stats.tu_mounted = true;
-  stats.tu_file_count += count;
-  if (stats.tu_source_label.empty()) stats.tu_source_label = desc;
-  return true;
-}
-
-fs::path resolve_ci(const fs::path& root, std::initializer_list<std::string_view> parts) {
-  std::error_code ec;
-  fs::path cur = root;
-  for (std::string_view part : parts) {
-    if (!fs::is_directory(cur, ec)) return {};
-    const fs::path direct = cur / part;
-    if (fs::exists(direct, ec)) {
-      cur = direct;
-      continue;
-    }
-    fs::path matched;
-    for (const auto& entry : fs::directory_iterator(cur, ec)) {
-      if (eq_ci(entry.path().filename().string(), part)) {
-        matched = entry.path();
-        break;
-      }
-    }
-    if (matched.empty()) return {};
-    cur = std::move(matched);
-  }
-  return cur;
-}
-
-uint32_t read_u32_be(const uint8_t* p) {
-  return (static_cast<uint32_t>(p[0]) << 24) | (static_cast<uint32_t>(p[1]) << 16) |
-         (static_cast<uint32_t>(p[2]) << 8) | static_cast<uint32_t>(p[3]);
-}
-
-bool xex2_title_id_from_bytes(const std::vector<uint8_t>& buf, uint32_t& out_title_id) {
-  if (buf.size() < 0x18u || std::memcmp(buf.data(), "XEX2", 4) != 0) return false;
-  const uint32_t header_count = read_u32_be(buf.data() + 0x14u);
-  const uint32_t limit = std::min<uint32_t>(header_count, 64u);
-  for (uint32_t i = 0; i < limit; ++i) {
-    const size_t off = 0x18u + static_cast<size_t>(i) * 8u;
-    if (off + 8u > buf.size()) break;
-    const uint32_t key = read_u32_be(buf.data() + off);
-    const uint32_t val = read_u32_be(buf.data() + off + 4u);
-    if (key == 0x00040006u) {  // XEX2 Execution Info optional header
-      if (static_cast<size_t>(val) + 16u <= buf.size()) {
-        out_title_id = read_u32_be(buf.data() + static_cast<size_t>(val) + 12u);
-        return true;
-      }
-      return false;
-    }
-  }
-  return false;
-}
 
 bool path_has_fnf_marker(std::string_view low_path) {
   if (low_path.find("4d530ab5") != std::string_view::npos) return true;
@@ -194,8 +29,8 @@ bool path_has_fnf_marker(std::string_view low_path) {
     return true;
   }
   static constexpr std::string_view kFnfCarMarkers[] = {
-      "dod_chargerrt_70_fnf", "toy_supra_98_fnf",   "ply_roadrunner_70_fnf",   "nis_gtr_12_fnf",
-      "ply_cuda_70_fnf",      "jee_wrangler_13_fnf", "mas_ghiblis_14_fnf",     "dod_chargerrt_15_fnf",
+      "dod_chargerrt_70_fnf",    "toy_supra_98_fnf",    "ply_roadrunner_70_fnf", "nis_gtr_12_fnf",
+      "ply_cuda_70_fnf",         "jee_wrangler_13_fnf", "mas_ghiblis_14_fnf",    "dod_chargerrt_15_fnf",
       "dod_challengerrt_15_fnf", "bug_veyronss_11_fnf",
   };
   for (std::string_view marker : kFnfCarMarkers) {
@@ -215,35 +50,18 @@ bool is_edition_manifest_candidate(std::string_view low_path) {
 }  // namespace
 
 Fh2EditionKind detect_fh2_edition(const shift::vfs::VirtualFileSystem& vfs) {
-  // 1. Check Xbox 360 XEX2 Execution Info Title ID when default.xex is mounted.
-  if (vfs.exists("default.xex")) {
-    std::vector<uint8_t> hdr;
-    bool ok = vfs.read_file_range("default.xex", 0, 4096, hdr, nullptr);
-    if (!ok) {
-      const auto sz = vfs.file_size("default.xex");
-      if (!sz || *sz <= 65536u) {
-        ok = vfs.read_file("default.xex", hdr, nullptr);
-      }
-    }
-    uint32_t title_id = 0;
-    if (ok && xex2_title_id_from_bytes(hdr, title_id)) {
-      if (title_id == kFh2FastAndFuriousTitleId) return Fh2EditionKind::kFastAndFurious;
-    }
+  uint32_t title_id = 0;
+  if (shift::vfs::read_xex2_title_id(vfs, title_id) && title_id == kFh2FastAndFuriousTitleId) {
+    return Fh2EditionKind::kFastAndFurious;
   }
 
-  // 2. Scan mounted VFS paths for Title ID 4D530AB5, Fast & Furious directories, or _FnF hero cars.
   const auto files = vfs.list_files("");
   std::vector<std::string> manifest_candidates;
   for (const auto& rel : files) {
-    if (path_has_fnf_marker(rel)) {
-      return Fh2EditionKind::kFastAndFurious;
-    }
-    if (is_edition_manifest_candidate(rel)) {
-      manifest_candidates.push_back(rel);
-    }
+    if (path_has_fnf_marker(rel)) return Fh2EditionKind::kFastAndFurious;
+    if (is_edition_manifest_candidate(rel)) manifest_candidates.push_back(rel);
   }
 
-  // 3. Inspect small manifest / title-id / edition files for 4D530AB5 or Fast & Furious markers.
   for (const auto& rel : manifest_candidates) {
     const auto sz = vfs.file_size(rel);
     if (sz && *sz > 65536u) continue;
@@ -256,7 +74,6 @@ Fh2EditionKind detect_fh2_edition(const shift::vfs::VirtualFileSystem& vfs) {
       return Fh2EditionKind::kFastAndFurious;
     }
   }
-
   return Fh2EditionKind::kBase;
 }
 
@@ -308,11 +125,11 @@ world::WorldManifest Fh2GameModule::showroom_manifest(std::string_view room) con
 bool Fh2GameModule::matches_directory(const fs::path& game_root) const {
   std::error_code ec;
   if (fs::is_directory(game_root, ec)) {
-    return fs::is_directory(resolve_ci(game_root, {"media", "tracks", "anthem"}), ec) ||
-           fs::is_regular_file(resolve_ci(game_root, {"media", "carchallenges.zip"}), ec) ||
-           fs::is_directory(resolve_ci(game_root, {"tracks", "anthem"}), ec);
+    return fs::is_directory(shift::vfs::resolve_host_path_ci(game_root, {"media", "tracks", "anthem"}), ec) ||
+           fs::is_regular_file(shift::vfs::resolve_host_path_ci(game_root, {"media", "carchallenges.zip"}), ec) ||
+           fs::is_directory(shift::vfs::resolve_host_path_ci(game_root, {"tracks", "anthem"}), ec);
   }
-  if (fs::is_regular_file(game_root, ec) && eq_ci(game_root.extension().string(), ".iso")) {
+  if (fs::is_regular_file(game_root, ec) && iequals_ascii(game_root.extension().string(), ".iso")) {
     auto iso = shift::vfs::XisoMount::open(game_root, nullptr);
     return iso && (iso->exists("media/tracks/anthem/bin.zip") || iso->exists("media/carchallenges.zip"));
   }
@@ -349,12 +166,8 @@ Fh2OffRoadSurfaceProfile classify_fh2_surface(std::string_view material_or_surfa
   if (has("water") || has("puddle") || has("stream") || has("creek") || has("river")) {
     return fh2_surface_profile(Fh2SurfaceKind::kShallowWater);
   }
-  if (has("mud") || has("mire") || has("bog")) {
-    return fh2_surface_profile(Fh2SurfaceKind::kMud);
-  }
-  if (has("sand") || has("beach") || has("dune")) {
-    return fh2_surface_profile(Fh2SurfaceKind::kSand);
-  }
+  if (has("mud") || has("mire") || has("bog")) return fh2_surface_profile(Fh2SurfaceKind::kMud);
+  if (has("sand") || has("beach") || has("dune")) return fh2_surface_profile(Fh2SurfaceKind::kSand);
   if (has("vineyard") || has("field") || has("crop") || has("lavender") || has("olive") || has("farm") ||
       has("meadow")) {
     return fh2_surface_profile(Fh2SurfaceKind::kVineyardField);
@@ -376,88 +189,20 @@ Fh2OffRoadSurfaceProfile classify_fh2_surface(std::string_view material_or_surfa
 
 bool Fh2GameModule::mount_title_update(shift::vfs::VirtualFileSystem& vfs, const fs::path& tu_path,
                                        Fh2MountStats* out_stats, std::string* error) const {
-  std::error_code ec;
-  if (tu_path.empty() || !fs::exists(tu_path, ec)) {
-    if (error) *error = "Title Update path does not exist: " + tu_path.string();
-    return false;
-  }
-
-  Fh2MountStats stats = last_mount_stats_;
-  const size_t before_pkgs = stats.tu_packages_mounted;
-  const size_t before_files = stats.tu_file_count;
-
-  if (fs::is_regular_file(tu_path, ec)) {
-    uint8_t magic[4]{};
-    if (!read_file_magic(tu_path, magic)) {
-      if (error) *error = "cannot read Title Update file: " + tu_path.string();
-      return false;
-    }
-
-    if (is_stfs_magic_bytes(magic)) {
-      auto stfs = shift::vfs::StfsMount::open(tu_path, error);
-      if (!stfs) return false;
-      mount_stfs_title_update_package(vfs, std::move(stfs), kTitleUpdateSubPriority, stats);
-    } else if (is_zip_magic_bytes(magic) || eq_ci(tu_path.extension().string(), ".zip")) {
-      if (!mount_tu_zip_file(vfs, tu_path, kTitleUpdateSubPriority, stats, error)) return false;
-    } else {
-      if (error) *error = "unsupported Title Update file (expected .zip or STFS container): " + tu_path.string();
-      return false;
-    }
-  } else if (fs::is_directory(tu_path, ec)) {
-    std::vector<fs::path> all_files;
-    for (auto it = fs::recursive_directory_iterator(tu_path, fs::directory_options::skip_permission_denied, ec);
-         !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
-      std::error_code fec;
-      if (!it->is_regular_file(fec)) continue;
-      all_files.push_back(it->path());
-    }
-    std::sort(all_files.begin(), all_files.end(),
-              [](const fs::path& a, const fs::path& b) { return a.generic_string() < b.generic_string(); });
-
-    bool has_loose_files = false;
-    for (const auto& p : all_files) {
-      std::error_code fec;
-      const uint64_t fsz = fs::file_size(p, fec);
-      uint8_t magic[4]{};
-      bool handled = false;
-      if (!fec && fsz >= 0x03B0u && read_file_magic(p, magic) && is_stfs_magic_bytes(magic)) {
-        if (auto stfs = shift::vfs::StfsMount::open(p, nullptr)) {
-          mount_stfs_title_update_package(vfs, std::move(stfs), kTitleUpdateSubPriority, stats);
-          handled = true;
-        }
-      } else if (!fec && fsz >= 22u && eq_ci(p.extension().string(), ".zip") && read_file_magic(p, magic) &&
-                 is_zip_magic_bytes(magic)) {
-        if (mount_tu_zip_file(vfs, p, kTitleUpdateSubPriority, stats, nullptr)) {
-          handled = true;
-        }
-      }
-      if (!handled) has_loose_files = true;
-    }
-
-    if (has_loose_files) {
-      if (auto dir = shift::vfs::DirectoryMount::open(tu_path, nullptr)) {
-        const std::string prefix =
-            (eq_ci(tu_path.filename().string(), "media") || needs_media_prefix(*dir)) ? "media" : "";
-        const size_t cnt = dir->file_count();
-        const std::string desc = dir->describe();
-        vfs.mount(std::move(dir), shift::vfs::MountLayer::kTitleUpdate, kTitleUpdateSubPriority - 1, prefix);
-        stats.tu_mounted = true;
-        stats.tu_file_count += cnt;
-        if (stats.tu_source_label.empty()) stats.tu_source_label = desc;
-      }
-    }
-
-    if (stats.tu_packages_mounted == before_pkgs && stats.tu_file_count == before_files) {
-      if (error) *error = "Title Update directory contains no STFS packages or overlay files: " + tu_path.string();
-      return false;
-    }
-  } else {
-    if (error) *error = "unsupported Title Update path: " + tu_path.string();
-    return false;
-  }
-
-  last_mount_stats_ = stats;
-  if (out_stats) *out_stats = stats;
+  shift::vfs::TitleUpdateMountStats tu{
+      last_mount_stats_.tu_mounted,           last_mount_stats_.tu_packages_mounted, last_mount_stats_.tu_file_count,
+      last_mount_stats_.tu_media_zip_members, last_mount_stats_.tu_title_id,         last_mount_stats_.tu_display_name,
+      last_mount_stats_.tu_source_label,
+  };
+  if (!shift::vfs::mount_title_update_path(vfs, tu_path, tu, kTitleUpdateSubPriority, error)) return false;
+  last_mount_stats_.tu_mounted = tu.mounted;
+  last_mount_stats_.tu_packages_mounted = tu.packages_mounted;
+  last_mount_stats_.tu_file_count = tu.file_count;
+  last_mount_stats_.tu_media_zip_members = tu.media_zip_members;
+  last_mount_stats_.tu_title_id = tu.title_id;
+  last_mount_stats_.tu_display_name = std::move(tu.display_name);
+  last_mount_stats_.tu_source_label = std::move(tu.source_label);
+  if (out_stats) *out_stats = last_mount_stats_;
   return true;
 }
 
@@ -469,7 +214,7 @@ bool Fh2GameModule::mount_content(shift::vfs::VirtualFileSystem& vfs, const fs::
   if (fs::is_directory(base_disc_or_iso, ec)) {
     auto m = shift::vfs::DirectoryMount::open(base_disc_or_iso, error);
     if (!m) return false;
-    const std::string prefix = eq_ci(base_disc_or_iso.filename().string(), "media") ? "media" : "";
+    const std::string prefix = iequals_ascii(base_disc_or_iso.filename().string(), "media") ? "media" : "";
     vfs.mount(std::move(m), shift::vfs::MountLayer::kBaseDisc, 0, prefix);
   } else {
     auto m = shift::vfs::XisoMount::open(base_disc_or_iso, error);
@@ -480,9 +225,7 @@ bool Fh2GameModule::mount_content(shift::vfs::VirtualFileSystem& vfs, const fs::
 
   if (state_root && !state_root->empty() && fs::is_directory(*state_root, ec)) {
     const fs::path tu_dir = *state_root / "title-update";
-    if (fs::is_directory(tu_dir, ec)) {
-      (void)mount_title_update(vfs, tu_dir, nullptr, nullptr);
-    }
+    if (fs::is_directory(tu_dir, ec)) (void)mount_title_update(vfs, tu_dir, nullptr, nullptr);
     const fs::path mods_dir = *state_root / "mods";
     if (fs::is_directory(mods_dir, ec)) {
       if (auto mods = shift::vfs::DirectoryMount::open(mods_dir, nullptr)) {
@@ -491,12 +234,7 @@ bool Fh2GameModule::mount_content(shift::vfs::VirtualFileSystem& vfs, const fs::
     }
   }
 
-  if (tu_path && !tu_path->empty()) {
-    if (!mount_title_update(vfs, *tu_path, nullptr, error)) {
-      return false;
-    }
-  }
-
+  if (tu_path && !tu_path->empty() && !mount_title_update(vfs, *tu_path, nullptr, error)) return false;
   if (out_stats) *out_stats = last_mount_stats_;
   return true;
 }

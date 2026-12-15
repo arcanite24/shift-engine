@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include "fh2_test_fixtures.h"
 #include "games/fh2/fh2_session.h"
 #include "games/fh2/fh2_showcases.h"
 #include "race/owt.h"
@@ -429,6 +430,7 @@ void test_m43_retail_economy_wristbands_affinity() {
   </Economy>)");
   mem->add_text("media/gametunablesettings/FirstTimeCareerAnthem.xml",
                 R"(<FirstTimeSettings><InitialCredits Credits="0"/></FirstTimeSettings>)");
+  mem->add_text("media/tracks/anthem/ribbon_00/gameobjs.xml", fh2_test::make_canonical_gameobjs_xml());
 
   shift::vfs::VirtualFileSystem vfs;
   vfs.mount(mem, shift::vfs::MountLayer::kBaseDisc);
