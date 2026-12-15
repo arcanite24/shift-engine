@@ -451,9 +451,9 @@ bool parse_tune_token(const std::string& kv, drive::CarTune& t) {
     ++first;
     if (first != last && *first == '-') return false;
   }
-  double v = 0.0;
-  const auto result = std::from_chars(first, last, v);
-  if (result.ec != std::errc{} || result.ptr != last || !std::isfinite(v)) return false;
+  char* end = nullptr;
+  const double v = std::strtod(first, &end);
+  if (end != last || !std::isfinite(v)) return false;
   const drive::CarTune stock{};
   const auto bounded = [v](double low, double high, double fallback) {
     if ((fallback == -1.0 && v < 0.0) || (fallback == -100.0 && v <= -90.0)) return fallback;

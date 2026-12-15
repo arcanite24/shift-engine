@@ -452,11 +452,10 @@ bool next_token(std::string_view& line, std::string_view& tok) {
 bool parse_float_tok(std::string_view& line, float& out) {
   std::string_view tok;
   if (!next_token(line, tok)) return false;
-  float val = 0.0f;
-  const auto res = std::from_chars(tok.data(), tok.data() + tok.size(), val);
-  if (res.ec != std::errc{} || res.ptr != tok.data() + tok.size() || !std::isfinite(val)) {
-    return false;
-  }
+  const std::string buf(tok);
+  char* end = nullptr;
+  const float val = std::strtof(buf.c_str(), &end);
+  if (end != buf.c_str() + buf.size() || !std::isfinite(val)) return false;
   out = val;
   return true;
 }

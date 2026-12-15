@@ -9,6 +9,7 @@
 #include <string_view>
 #include <vector>
 
+#include "minimap_hud.h"
 #include "runtime/driving_hud_state.h"
 #include "telemetry_hud.h"
 #include "ui.h"
@@ -30,7 +31,6 @@ struct UiViewModel;
 namespace carview {
 
 class DigitalGaugeRttHost;
-struct MinimapCarMarker;
 class MultiGameUi4Host;
 class Renderer;
 class Ui4GpuBridge;

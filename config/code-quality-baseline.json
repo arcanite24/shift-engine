@@ -568,7 +568,7 @@
       "max_nesting": 8
     },
     "libs/cars/src/livery_compositor.cpp": {
-      "max_loc": 1631,
+      "max_loc": 1630,
       "max_func_loc": 598,
       "max_capture_lambda_loc": 296,
       "max_nesting": 6
