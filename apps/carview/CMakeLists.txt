@@ -396,6 +396,9 @@ set(carview_sources
   radio_stream_decoder.cpp
   audio/fmod_session_adapter.cpp
   runtime/control_mapper.cpp
+  runtime/peripheral_host.cpp
+  runtime/session_damage.cpp
+  runtime/replay_persistence.cpp
   runtime/camera_rig.cpp
   runtime/drive_camera_controller.cpp
   runtime/open_world_traffic_host.cpp

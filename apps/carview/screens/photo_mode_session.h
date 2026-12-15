@@ -28,7 +28,26 @@ struct PhotoCameraSettings {
   float fov_deg = 42.0f;        // [22.0 .. 85.0]
   float roll_deg = 0.0f;        // [-35.0 .. +35.0] Dutch tilt
   float aperture_fstop = 4.0f;  // [1.4 .. 16.0]
+  float focus_distance_m = 5.2f;  // [1.0 .. 120.0] optical DoF focal plane distance
+  float shutter_speed = 20.0f;    // [0.0 .. 100.0] radial/panning shutter motion blur
+  bool tracking_panning = false;  // false = Panning (background blur), true = Tracking
+  bool hide_car = false;          // hide player car for landscape shots
   PhotoFilterPreset preset = PhotoFilterPreset::kNatural;
+};
+
+struct PhotoGpuOpticalPost {
+  bool dof = true;
+  float dof_focal_distance = 5.2f;
+  float dof_focal_range = 16.0f;
+  float dof_max_blur = 0.45f;
+  bool motion_blur = false;
+  float motion_blur_strength = 0.0f;
+  bool motion_blur_directional = false;
+  float exposure_mult = 1.0f;
+  float contrast = 1.0f;
+  float saturation = 1.0f;
+  float sepia = 0.0f;
+  float vignette_amount = 0.20f;
 };
 
 struct PhotoCameraPose {
@@ -68,10 +87,17 @@ class MultiGamePhotoMode {
   void adjust_roll(float delta_deg);
   void adjust_exposure(float delta_ev);
   void adjust_vignette(float delta_v);
+  void adjust_aperture(float delta_fstop);
+  void adjust_shutter(float delta_shutter);
+  void adjust_focus(float delta_m);
+  void autofocus_to_anchor();
+  void toggle_tracking() { settings_.tracking_panning = !settings_.tracking_panning; }
+  void toggle_hide_car() { settings_.hide_car = !settings_.hide_car; }
 
   void set_ground_floor_y(float y);
 
   PhotoCameraPose evaluate_pose() const;
+  PhotoGpuOpticalPost evaluate_gpu_post() const;
 
   const PhotoCameraSettings& settings() const { return settings_; }
   PhotoCameraSettings& settings_mut() { return settings_; }

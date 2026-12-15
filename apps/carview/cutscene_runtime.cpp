@@ -1,4 +1,5 @@
 #include "cutscene_runtime.h"
+#include "cutscene/vfs_cutscene_loader.h"
 
 #include <algorithm>
 #include <cmath>
@@ -21,6 +22,13 @@ bool CutsceneRuntime::ensure_loaded(const std::filesystem::path& game_root) {
   return loaded_;
 }
 
+bool CutsceneRuntime::ensure_loaded_from_vfs(const shift::vfs::VirtualFileSystem& vfs, std::string_view world_key) {
+  if (tried_) return loaded_;
+  tried_ = true;
+  loaded_ = cutscene::load_freeroam_cutscenes_from_vfs(vfs, world_key, lib_, &error_);
+  return loaded_;
+}
+
 bool CutsceneRuntime::load_race(const std::filesystem::path& game_root, const std::string& dev_name) {
   if (tried_ && race_dev_ == dev_name) return loaded_;
   stop();
@@ -34,6 +42,18 @@ bool CutsceneRuntime::load_race(const std::filesystem::path& game_root, const st
   std::string ignored;
   if (loaded_ && !dev_name.empty())
     (void)cutscene::load_gamemodes_cutscenes(game_root, cutscene::track_cutscenes_member(dev_name), lib_, &ignored);
+  return loaded_;
+}
+
+bool CutsceneRuntime::load_race_from_vfs(const shift::vfs::VirtualFileSystem& vfs, std::string_view world_key,
+                                         const std::string& dev_name) {
+  if (tried_ && race_dev_ == dev_name) return loaded_;
+  stop();
+  tried_ = true;
+  race_dev_ = dev_name;
+  lib_ = {};
+  error_.clear();
+  loaded_ = cutscene::load_race_cutscenes_from_vfs(vfs, world_key, dev_name, lib_, &error_);
   return loaded_;
 }
 

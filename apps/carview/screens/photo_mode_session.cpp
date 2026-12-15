@@ -88,6 +88,7 @@ void MultiGamePhotoMode::enter(const std::array<float, 3>& car_pos, float car_ya
 
   yaw_ = wrap_pi(sanitize(car_yaw_rad, 0.0f) + sanitize(start_yaw_offset, 0.55f));
   distance_ = std::clamp(sanitize(start_dist, 5.2f), kMinDistanceM, kMaxDistanceM);
+  settings_.focus_distance_m = distance_;
 
   const float desired_eye_y = anchor_[1] + sanitize(start_height, 1.45f);
   const float target_y = anchor_[1] + focus_offset_[1];
@@ -216,6 +217,51 @@ void MultiGamePhotoMode::adjust_exposure(float delta_ev) {
 void MultiGamePhotoMode::adjust_vignette(float delta_v) {
   if (!std::isfinite(delta_v)) return;
   settings_.vignette = std::clamp(sanitize(settings_.vignette, 0.20f) + delta_v, kMinVignette, kMaxVignette);
+}
+
+void MultiGamePhotoMode::adjust_aperture(float delta_fstop) {
+  if (!std::isfinite(delta_fstop)) return;
+  settings_.aperture_fstop =
+      std::clamp(sanitize(settings_.aperture_fstop, 4.0f) + delta_fstop, kMinApertureFstop, kMaxApertureFstop);
+}
+
+void MultiGamePhotoMode::adjust_shutter(float delta_shutter) {
+  if (!std::isfinite(delta_shutter)) return;
+  settings_.shutter_speed = std::clamp(sanitize(settings_.shutter_speed, 20.0f) + delta_shutter, 0.0f, 100.0f);
+}
+
+void MultiGamePhotoMode::adjust_focus(float delta_m) {
+  if (!std::isfinite(delta_m)) return;
+  settings_.focus_distance_m = std::clamp(sanitize(settings_.focus_distance_m, distance_) + delta_m, 1.0f, 120.0f);
+}
+
+void MultiGamePhotoMode::autofocus_to_anchor() {
+  const auto pose = evaluate_pose();
+  const float dx = anchor_[0] - pose.eye[0];
+  const float dy = (anchor_[1] + kDefaultFocusHeightM) - pose.eye[1];
+  const float dz = anchor_[2] - pose.eye[2];
+  settings_.focus_distance_m = std::clamp(std::sqrt(dx * dx + dy * dy + dz * dz), 1.0f, 120.0f);
+}
+
+PhotoGpuOpticalPost MultiGamePhotoMode::evaluate_gpu_post() const {
+  PhotoGpuOpticalPost out{};
+  const float fstop = std::clamp(sanitize(settings_.aperture_fstop, 4.0f), kMinApertureFstop, kMaxApertureFstop);
+  const float shallow = std::clamp((16.0f - fstop) / (16.0f - 1.4f), 0.0f, 1.0f);
+  out.dof = shallow > 0.05f;
+  out.dof_focal_distance = std::clamp(sanitize(settings_.focus_distance_m, distance_), 1.0f, 120.0f);
+  out.dof_focal_range = std::clamp(3.0f + (1.0f - shallow) * 34.0f, 3.0f, 45.0f);
+  out.dof_max_blur = std::clamp(shallow * 0.72f, 0.0f, 0.85f);
+  const float shut = std::clamp(sanitize(settings_.shutter_speed, 20.0f), 0.0f, 100.0f) / 100.0f;
+  out.motion_blur = shut > 0.05f;
+  out.motion_blur_strength = shut * 0.65f;
+  out.motion_blur_directional = settings_.tracking_panning;
+  const float ev = std::clamp(sanitize(settings_.exposure_ev, 0.0f), kMinExposureEv, kMaxExposureEv);
+  out.exposure_mult = std::pow(2.0f, ev);
+  out.contrast = std::clamp(sanitize(settings_.contrast, 1.0f), kMinContrast, kMaxContrast);
+  out.saturation = std::clamp(sanitize(settings_.saturation, 1.0f), kMinSaturation, kMaxSaturation);
+  out.sepia = std::clamp(sanitize(settings_.sepia, 0.0f), kMinSepia, kMaxSepia);
+  out.vignette_amount = std::clamp(sanitize(settings_.vignette, 0.20f), kMinVignette, kMaxVignette);
+  return out;
 }
 
 void MultiGamePhotoMode::set_ground_floor_y(float y) {

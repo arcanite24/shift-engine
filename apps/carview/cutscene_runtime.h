@@ -21,6 +21,9 @@
 namespace drive {
 class Vehicle;
 }
+namespace shift::vfs {
+class VirtualFileSystem;
+}
 
 namespace carview {
 
@@ -28,12 +31,15 @@ class CutsceneRuntime {
  public:
   // Loads the library from the disc once; later calls return the first result.
   bool ensure_loaded(const std::filesystem::path& game_root);
+  bool ensure_loaded_from_vfs(const shift::vfs::VirtualFileSystem& vfs, std::string_view world_key);
   const std::string& error() const { return error_; }
   const cutscene::Library& library() const { return lib_; }
   // The race cutscenes instead (a race's own runtime): the default set and
   // the track's (Tracks.DevName); reloads when the track changes. Stops
   // what is playing first (the player points into the library).
   bool load_race(const std::filesystem::path& game_root, const std::string& dev_name);
+  bool load_race_from_vfs(const shift::vfs::VirtualFileSystem& vfs, std::string_view world_key,
+                          const std::string& dev_name);
   // Plays a race_specific cutscene: the track's <name>_<DevName>, else the default.
   bool play_race(std::string_view name);
   // Adds a loose cutscene document's cutscenes (the Rally DLC's

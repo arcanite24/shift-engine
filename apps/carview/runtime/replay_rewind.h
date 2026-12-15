@@ -276,6 +276,7 @@ class MultiGameReplayDirector {
                                         bool has_ground);
 
   size_t frame_count() const { return frames_.size(); }
+  const std::deque<ReplayFrame>& frames() const { return frames_; }
   double playback_time_s() const { return playback_time_s_; }
   double start_time_s() const { return frames_.empty() ? 0.0 : frames_.front().time_s; }
   double end_time_s() const { return frames_.empty() ? 0.0 : frames_.back().time_s; }

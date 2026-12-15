@@ -4,9 +4,11 @@
 #include <cmath>
 #include <cstdio>
 
+#include "cutscene_runtime.h"
 #include "minimap_hud.h"
 #include "render/tod_post_sync.h"
 #include "rhi/meshlet.h"
+#include "runtime/peripheral_host.h"
 #include "shift/core/string_utils.h"
 #include "ui.h"
 #include "ui/ui4_rewind_overlay.h"
@@ -131,7 +133,11 @@ std::vector<GpuCarPose> GameSession::build_poses_with_fx(bool is_cockpit, float 
     sys.player_lamps.update(lin);
   }
 
+  const bool hide_player_car =
+      (sys.photo_mode.active() && sys.photo_mode.settings().hide_car) ||
+      (sys.cutscene_rt && sys.cutscene_rt->active() && sys.cutscene_rt->current_cam_hides_car());
   for (size_t i = 0; i < total_cars && i < sys.vehicles.size(); ++i) {
+    if (i == 0 && hide_player_car) continue;
     GpuCarPose p = (i < replay_cars.size())
                        ? make_gpu_car_pose(*sys.vehicles[i], sys.car_paints[i], car_asset_indices[i])
                        : build_blended_gpu_pose(*sys.vehicles[i], blended_vehicle_pose(i), sys.car_paints[i],
@@ -189,7 +195,21 @@ void GameSession::sync_post_and_lut(const float vp[16], const CameraProjParams& 
   PostSettings ps = build_session_post_settings(*cfg, has_tod, tod_system, tod_state, zone_blender, backend->lighting(),
                                                 sky_sample, is_night_preset, showroom_mode, active_lut, is_cockpit, vp,
                                                 cam_proj, dt_sec, sim_time_s, title->post_calibration_fn(*this));
-  if (!showroom_mode && !sys.vehicles.empty() && !cfg->low_preset && !sys.photo_mode.active()) {
+  if (sys.photo_mode.active()) {
+    const PhotoGpuOpticalPost opt = sys.photo_mode.evaluate_gpu_post();
+    ps.dof = opt.dof;
+    ps.dof_focal_distance = opt.dof_focal_distance;
+    ps.dof_focal_range = opt.dof_focal_range;
+    ps.dof_max_blur = opt.dof_max_blur;
+    ps.motion_blur = opt.motion_blur;
+    ps.motion_blur_strength = opt.motion_blur_strength;
+    ps.motion_blur_directional = opt.motion_blur_directional;
+    ps.exposure *= opt.exposure_mult;
+    ps.contrast = opt.contrast;
+    ps.desaturate = std::clamp(ps.desaturate * opt.saturation, 0.0f, 1.8f);
+    ps.sepia = opt.sepia;
+    ps.vignette_amount = opt.vignette_amount;
+  } else if (!showroom_mode && !sys.vehicles.empty() && !cfg->low_preset) {
     const double spd_mps = std::fabs(sys.vehicles[0]->speed());
     float mb = has_tod ? tod_system.post_config.motion_blur_strength(spd_mps) : 0.0f;
     if (mb <= 0.005f && spd_mps > 16.0) {
@@ -341,7 +361,7 @@ HudModeOverlay GameSession::build_mode_overlay(bool capture_clean_photo) const {
   if (sys.photo_mode.active()) {
     ov.show_banner = true;
     ov.banner_title = sys.photo_mode.status_summary();
-    ov.banner_detail = "MOUSE/WASD: ORBIT/DOLLY  -  F: PRESET  -  ENTER: SAVE PNG  -  F6: EXIT";
+    ov.banner_detail = "WASD/MOUSE: ORBIT  Q/E: APERTURE  [/]: FOCUS  L: AF  T: HIDE CAR  F: PRESET  ENTER: SAVE";
     ov.banner_accent = ui::rgba(72, 188, 252, 255);
   } else if (sys.racing_line && sys.director.racer(0) && sys.director.racer(0)->missed_checkpoint &&
              sys.director.player_fade() == 0) {
@@ -498,6 +518,61 @@ void GameSession::build_session_frame_hud(double anim_time_s, float dt_sec, cons
       *out_title_hud_drawn = true;
     }
   }
+  if (sys.cutscene_rt) {
+    const auto ov = sys.cutscene_rt->overlay();
+    if (ov.alpha > 0.001f) {
+      const uint8_t r = static_cast<uint8_t>(std::clamp(ov.rgb[0], 0.0f, 1.0f) * 255.0f);
+      const uint8_t g = static_cast<uint8_t>(std::clamp(ov.rgb[1], 0.0f, 1.0f) * 255.0f);
+      const uint8_t b = static_cast<uint8_t>(std::clamp(ov.rgb[2], 0.0f, 1.0f) * 255.0f);
+      const uint8_t a = static_cast<uint8_t>(std::clamp(ov.alpha, 0.0f, 1.0f) * 255.0f);
+      out_ui.rect(0, 0, float(fb_w), float(fb_h), ui::rgba(r, g, b, a));
+    }
+  }
+}
+
+void GameSession::append_session_overlays(uint32_t rw, uint32_t rh, float elapsed_sec, double cpu_ms) {
+  float right_inset = 0.0f;
+  if (perf_overlay.open) {
+    PerfOverlayInputs pin{};
+    pin.renderer = &sys.renderer;
+    pin.showroom = sys.gpu_host.showroom();
+    pin.graphics = &sys.renderer.graphics_settings();
+    pin.vehicle = sys.vehicles.empty() ? nullptr : sys.vehicles[0].get();
+    pin.viewport_w = rw;
+    pin.viewport_h = rh;
+    pin.scale = 1.0f;
+    pin.resident_cells = uint32_t(sys.gpu_host.world_chunk_count());
+    pin.streaming_active = sys.gpu_host.is_async_world_streaming();
+    pin.metric_units = live_metric_units;
+    pin.headless = false;
+    pin.now_s = double(elapsed_sec);
+    right_inset = append_shared_perf_overlay(perf_overlay, pin, ui_list);
+  }
+  if (sys.peripherals && sys.peripherals->frame_inspector_open()) {
+    const double eff_cpu = (cpu_ms >= 0.0) ? cpu_ms : perf_overlay.last_cpu_ms;
+    sys.peripherals->draw_frame_inspector(ui_list, sys.renderer, sys.gpu_host, rw, rh, eff_cpu, right_inset);
+  }
+}
+
+bool GameSession::eval_cutscene_camera(float aspect, float dt_sec, float out_vp[16], std::array<float, 3>& out_eye,
+                                       CameraProjParams& out_proj, std::string& out_cam_name) {
+  if (!sys.cutscene_rt || !sys.cutscene_rt->active() || sys.vehicles.empty()) return false;
+  (void)sys.cutscene_rt->update(double(dt_sec), false);
+  if (!sys.cutscene_rt->active()) return false;
+  const drive::Vec3 p = sys.vehicles[0]->position();
+  const drive::Vec3 fwd = drive::rotate(sys.vehicles[0]->orientation(), {0.0, 0.0, 1.0});
+  drive::CameraView cv{};
+  if (!sys.cutscene_rt->camera({p.x, p.y, p.z}, std::atan2(fwd.x, fwd.z), cv)) return false;
+  out_eye = {float(cv.eye[0]), float(cv.eye[1]), float(cv.eye[2])};
+  const std::array<float, 3> tgt{float(cv.eye[0] + cv.forward[0] * 10.0), float(cv.eye[1] + cv.forward[1] * 10.0),
+                                 float(cv.eye[2] + cv.forward[2] * 10.0)};
+  const std::array<float, 3> up{float(cv.up[0]), float(cv.up[1]), float(cv.up[2])};
+  const float fov_f = std::clamp(float(cv.fov_degrees), 20.0f, 110.0f);
+  const float near_f = std::max(float(cv.near_clip), 0.05f);
+  build_vulkan_camera_vp_with_up(out_eye, tgt, up, fov_f, aspect, near_f, 4500.0f, out_vp);
+  out_proj = compute_vulkan_proj_params(fov_f, aspect, near_f, 4500.0f);
+  out_cam_name = "CUTSCENE";
+  return true;
 }
 
 }  // namespace carview

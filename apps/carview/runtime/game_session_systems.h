@@ -24,7 +24,10 @@ class GamepadRumble;
 
 namespace carview {
 
+class CutsceneRuntime;
 class FmodSessionAdapter;
+class PeripheralHost;
+class SessionDamageHost;
 
 struct GameSessionSystems {
   GameSessionSystems();
@@ -40,6 +43,9 @@ struct GameSessionSystems {
   VfsAudioHost audio_host;
   std::unique_ptr<FmodSessionAdapter> fmod_audio;
   MultiGameInputHost input_host;
+  std::unique_ptr<PeripheralHost> peripherals;
+  std::unique_ptr<SessionDamageHost> damage_host;
+  std::unique_ptr<CutsceneRuntime> cutscene_rt;
   MultiGameCameraRig cam_rig;
   DriveCameraController drive_cam;
   bool drive_cam_stepped = false;

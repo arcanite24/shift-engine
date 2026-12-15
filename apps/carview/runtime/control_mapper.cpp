@@ -5,6 +5,7 @@
 #include <cmath>
 #include <string_view>
 
+#include "gamepad_db.h"
 #include "shift/core/string_utils.h"
 
 namespace carview {
@@ -82,6 +83,8 @@ MultiGameInputHost::~MultiGameInputHost() {
 
 void MultiGameInputHost::init() {
   shutdown();
+  apply_sdl_gamepad_hints();
+  (void)load_gamepad_mappings();
   if (!SDL_WasInit(SDL_INIT_GAMEPAD) && !SDL_WasInit(SDL_INIT_JOYSTICK)) return;
 
   if (SDL_WasInit(SDL_INIT_GAMEPAD)) {
@@ -189,6 +192,15 @@ std::string MultiGameInputHost::gamepad_name() const {
   if (const auto* pad = primary_pad()) return pad->name;
   if (const auto* wheel = primary_wheel()) return wheel->name;
   return {};
+}
+
+std::vector<SDL_Gamepad*> MultiGameInputHost::active_gamepads() const {
+  std::vector<SDL_Gamepad*> out;
+  out.reserve(pads_.size());
+  for (const auto& entry : pads_) {
+    if (entry.pad) out.push_back(entry.pad);
+  }
+  return out;
 }
 
 void MultiGameInputHost::handle_gamepad_button_down(uint8_t button, MultiGameControlActions& actions,
@@ -391,6 +403,15 @@ void MultiGameInputHost::handle_key_down(const SDL_KeyboardEvent& key, MultiGame
     case SDL_SCANCODE_F3:
       actions.toggle_perf_overlay = true;
       return;
+    case SDL_SCANCODE_F4:
+      actions.save_replay = true;
+      return;
+    case SDL_SCANCODE_F8:
+      if ((key.mod & SDL_KMOD_CTRL) != 0)
+        actions.toggle_frame_inspector = true;
+      else
+        actions.cycle_inspector_view = true;
+      return;
     case SDL_SCANCODE_F1:
       actions.toggle_shell = true;
       return;
@@ -438,6 +459,12 @@ void MultiGameInputHost::handle_key_down(const SDL_KeyboardEvent& key, MultiGame
       }
       actions.shell_nav = 5;
       return;
+    case SDL_SCANCODE_R:
+      if ((key.mod & SDL_KMOD_CTRL) != 0 && !menu_or_overlay_open) {
+        actions.safe_reset = true;
+        return;
+      }
+      break;
     case SDL_SCANCODE_M:
       if ((key.mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_SHIFT)) != 0) {
         actions.toggle_mute = true;

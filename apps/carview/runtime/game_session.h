@@ -252,6 +252,9 @@ struct GameSession {
                                const std::string& cam_name, bool hide_hud, bool is_cockpit, bool want_mirror,
                                const float* vp_opt, const std::array<float, 3>* eye_opt, ui::List& out_ui,
                                bool* out_title_hud_drawn = nullptr);
+  void append_session_overlays(uint32_t rw, uint32_t rh, float elapsed_sec, double cpu_ms = -1.0);
+  bool eval_cutscene_camera(float aspect, float dt_sec, float out_vp[16], std::array<float, 3>& out_eye,
+                            CameraProjParams& out_proj, std::string& out_cam_name);
 
   // Interactive Input & Main Loops (game_session_input.cpp + game_session_loop.cpp)
   void dispatch_overlay_nav(ShellNavInput nav);

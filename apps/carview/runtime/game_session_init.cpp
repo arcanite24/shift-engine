@@ -6,12 +6,15 @@
 #include <algorithm>
 #include <cstdio>
 
+#include "cutscene_runtime.h"
 #include "drive/rumble.h"
 #include "engine_overlay_ui.h"
 #include "render/render_depth.h"
 #include "render/showroom_vfs_assets.h"
 #include "rhi/rhi.h"
 #include "runtime/asset_audit.h"
+#include "runtime/peripheral_host.h"
+#include "runtime/session_damage.h"
 #include "runtime/session_settings_applier.h"
 #include "screens/engine_pause_menu.h"
 #include "screens/engine_settings_menu.h"
@@ -359,6 +362,17 @@ void GameSession::init_shell_and_audio() {
     sys.cam_rig.reset_smoothing(*sys.vehicles[0]);
     sys.drive_cam.reset();
     sys.drive_cam_stepped = false;
+  }
+  sys.damage_host = std::make_unique<SessionDamageHost>();
+  sys.damage_host->resize(sys.vehicles.size(), sys.assists_cfg.damage_mode);
+  sys.peripherals = std::make_unique<PeripheralHost>();
+  if (!cfg->headless) {
+    const bool want_hdr = (sys.renderer.hdr_active() != modern::HdrMode::kOff) || cfg->cli_graphics.hdr;
+    sys.peripherals->init(win, base_state_root, want_hdr);
+  }
+  sys.cutscene_rt = std::make_unique<CutsceneRuntime>();
+  if (!caps.uses_third_party_procedural && !default_world.empty()) {
+    (void)sys.cutscene_rt->ensure_loaded_from_vfs(vfs, default_world);
   }
 }
 

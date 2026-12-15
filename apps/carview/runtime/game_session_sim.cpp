@@ -9,6 +9,7 @@
 #include "race/session.h"
 #include "runtime/race_field.h"
 #include "runtime/race_trace.h"
+#include "runtime/session_damage.h"
 #include "wave_d_physics_bridge.h"
 #include "world/open_world_async_streamer.h"
 #include "world/streaming_policy.h"
@@ -400,6 +401,15 @@ void GameSession::step_field(bool interactive_player, const drive::Input& player
                                  extra_extents, static_cast<drive::Vehicle::DamageMods*>(extra_dmg_ptr),
                                  sim_damage_enabled, particle_sys, car_contacts,
                                  player && player->recovery.non_contact_s > 0);
+  if (sys.damage_host && !sys.vehicles.empty()) {
+    if (sys.damage_host->count() < total_cars) sys.damage_host->resize(total_cars, sys.assists_cfg.damage_mode);
+    sys.damage_host->apply_car_contacts(car_contacts, sys.vehicles, sys.assists_cfg.damage_mode, sim_elapsed_sec,
+                                        sys.car_sim_damage);
+    if (!sys.car_sim_damage.empty()) {
+      sys.damage_host->step_player(drive::Vehicle::kStep, *sys.vehicles[0], player_offroad_intensity > 0.2f,
+                                   sys.assists_cfg.damage_mode, sys.car_sim_damage[0]);
+    }
+  }
   if (sys.racing_line) {
     sys.director.step(const_ptrs, drive::Vehicle::kStep);
     trace_race_step(sys.director, const_ptrs, car_contacts);

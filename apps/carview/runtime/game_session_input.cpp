@@ -1,6 +1,9 @@
 #include "drive/rumble.h"
 #include "runtime/game_session.h"
 #include "runtime/oracle_pad_source.h"
+#include "runtime/peripheral_host.h"
+#include "runtime/replay_persistence.h"
+#include "runtime/session_damage.h"
 #include "runtime/session_settings_applier.h"
 #include "screens/engine_pause_menu.h"
 #include "screens/engine_settings_menu.h"
@@ -36,6 +39,11 @@ void handle_interactive_camera_and_swaps(GameSession& s, const MultiGameControlA
       s.sys.game_shell.is_open() || (s.sys.ui4_host.active_screen() != MultiGameUiScreen::kHud);
   if (s.sys.photo_mode.active()) {
     if (actions.photo_cycle_preset) s.sys.photo_mode.cycle_preset(1);
+    if (actions.drive_input.shift != 0) s.sys.photo_mode.adjust_aperture(actions.drive_input.shift > 0 ? 0.5f : -0.5f);
+    if (actions.hot_swap_car_delta != 0) s.sys.photo_mode.adjust_focus(actions.hot_swap_car_delta > 0 ? 1.5f : -1.5f);
+    if (actions.cycle_braking_line) s.sys.photo_mode.autofocus_to_anchor();
+    if (actions.cycle_camera) s.sys.photo_mode.toggle_tracking();
+    if (actions.cycle_telemetry) s.sys.photo_mode.toggle_hide_car();
     if (std::fabs(actions.orbit_yaw_delta) > 1e-4f || std::fabs(actions.orbit_pitch_delta) > 1e-4f) {
       s.sys.photo_mode.orbit(actions.orbit_yaw_delta, actions.orbit_pitch_delta);
     }
@@ -45,6 +53,7 @@ void handle_interactive_camera_and_swaps(GameSession& s, const MultiGameControlA
       s.sys.photo_mode.pan_local(float(actions.drive_input.steer) * 0.08f,
                                  float(actions.drive_input.throttle - actions.drive_input.brake) * 0.08f, 0.0f);
     }
+    return;
   } else if (!ui_blocking_cam && s.sys.replay_dir.is_active()) {
     if (actions.cycle_camera) s.sys.replay_dir.cycle_camera(1);
     if (std::fabs(actions.orbit_yaw_delta) > 1e-4f || std::fabs(actions.orbit_pitch_delta) > 1e-4f ||
@@ -221,8 +230,9 @@ void GameSession::execute_engine_pause_action(EnginePauseAction act, bool& runni
         const drive::Vec3 p = sys.vehicles[0]->position();
         const drive::Vec3 fwd = drive::rotate(sys.vehicles[0]->orientation(), {0.0, 0.0, 1.0});
         const double hdg = std::atan2(fwd.x, fwd.z);
-        sys.vehicles[0]->reset({p.x, p.y + 0.65, p.z}, hdg);
-        sys.vehicles[0]->settle_on_ground(*sys.ground);
+        (void)place_vehicle_on_safe_road(backend ? &backend->collision() : nullptr, title->active_roads_for_surface(),
+                                         *sys.vehicles[0], {p.x, p.y + 0.65, p.z}, hdg);
+        if (sys.damage_host) sys.damage_host->repair_car(0u);
         sys.cam_rig.reset_smoothing(*sys.vehicles[0]);
         sys.drive_cam.reset();
         sys.drive_cam_stepped = false;
@@ -269,6 +279,7 @@ void dispatch_interactive_sdl_event(GameSession& s, const SDL_Event& ev, MultiGa
                                     bool& running, bool& post_race_restart_key, int cur_px_w, int cur_px_h) {
   if (ev.type == SDL_EVENT_WINDOW_FOCUS_GAINED) s.sys.renderer.set_window_focused(true);
   if (ev.type == SDL_EVENT_WINDOW_FOCUS_LOST) s.sys.renderer.set_window_focused(false);
+  if (s.sys.peripherals) s.sys.peripherals->on_sdl_event(ev, s.sys.input_host.active_gamepads());
   const bool settings_open = s.settings_menu && s.settings_menu->is_open();
   const bool pause_open = s.pause_menu && s.pause_menu->is_open();
   if (settings_open && ev.type == SDL_EVENT_KEY_DOWN && !ev.key.repeat) {
@@ -411,8 +422,35 @@ void GameSession::process_interactive_input(MultiGameControlActions& actions, bo
   if (win) SDL_GetWindowSizeInPixels(win, &cur_px_w, &cur_px_h);
   poll_interactive_sdl_events(*this, actions, running, post_race_restart_key, cur_px_w, cur_px_h, oracle_pad);
   if (actions.toggle_perf_overlay) {
-    perf_overlay.toggle(sys.renderer);
+    perf_overlay.toggle(sys.renderer, sys.peripherals && sys.peripherals->frame_inspector_open());
     if (settings_menu) settings_menu->set_perf_overlay_open(perf_overlay.open);
+  }
+  if (actions.toggle_frame_inspector && sys.peripherals) {
+    sys.peripherals->toggle_frame_inspector();
+    sys.renderer.set_gpu_timing(perf_overlay.open || sys.peripherals->frame_inspector_open());
+  }
+  if (actions.cycle_inspector_view && sys.peripherals && sys.peripherals->frame_inspector_open()) {
+    sys.peripherals->cycle_inspector_view(1);
+  }
+  if (actions.save_replay && sys.replay_dir.frame_count() >= 2u) {
+    std::filesystem::path rep_out;
+    std::string rep_err;
+    if (export_session_replay_auto(sys.replay_dir, base_state_root / "replays", track_label, car_stats.media_name,
+                                   rep_out, &rep_err)) {
+      std::printf("[%s] replay saved -> %s (%zu frames)\n", badge.c_str(), rep_out.string().c_str(),
+                  sys.replay_dir.frame_count());
+    }
+  }
+  if (actions.safe_reset && !showroom_mode && !sys.vehicles.empty() && !title->is_driving_input_blocked(*this)) {
+    const drive::Vec3 p = sys.vehicles[0]->position();
+    const drive::Vec3 fwd = drive::rotate(sys.vehicles[0]->orientation(), {0.0, 0.0, 1.0});
+    (void)place_vehicle_on_safe_road(backend ? &backend->collision() : nullptr, title->active_roads_for_surface(),
+                                     *sys.vehicles[0], {p.x, p.y + 0.65, p.z}, std::atan2(fwd.x, fwd.z));
+    if (sys.damage_host) sys.damage_host->repair_car(0u);
+    sys.cam_rig.reset_smoothing(*sys.vehicles[0]);
+    sys.drive_cam.reset();
+    sys.drive_cam_stepped = false;
+    sys.has_vehicle_poses_before = false;
   }
 
   sys.input_host.set_steering_mode(int(sys.assists_cfg.steering_mode));
@@ -422,7 +460,7 @@ void GameSession::process_interactive_input(MultiGameControlActions& actions, bo
     oracle_pad->apply_continuous(player_speed, int(sys.assists_cfg.steering_mode), actions, sys.input_host.deadzones());
   }
   if (actions.quit) running = false;
-  if (actions.cycle_telemetry) {
+  if (actions.cycle_telemetry && !sys.photo_mode.active()) {
     int next_p = int(tel_page) + 1;
     if (next_p > 4) next_p = -1;
     tel_page = static_cast<TelemetryPage>(next_p);
@@ -442,7 +480,7 @@ void GameSession::process_interactive_input(MultiGameControlActions& actions, bo
                                   !sys.replay_dir.is_active() && !sys.rewind_buf.is_rewinding_or_preview();
   title->update_radio_hud(*this, last_radio_label, radio_hud_eligible, dt_sec);
   if (actions.toggle_mute) sys.audio_host.toggle_mute();
-  if (actions.cycle_braking_line && !showroom_mode) {
+  if (actions.cycle_braking_line && !showroom_mode && !sys.photo_mode.active()) {
     sys.assists_cfg.suggested_line =
         static_cast<SuggestedLineMode>((static_cast<uint8_t>(sys.assists_cfg.suggested_line) + 1u) % 3u);
   }

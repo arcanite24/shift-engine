@@ -46,6 +46,10 @@ struct MultiGameControlActions {
   bool photo_cycle_preset = false;
   bool toggle_shell = false;
   bool toggle_perf_overlay = false;
+  bool toggle_frame_inspector = false;
+  bool cycle_inspector_view = false;
+  bool save_replay = false;
+  bool safe_reset = false;
   bool activate_or_h2h = false;
   uint8_t shell_nav = 0;
   float mouse_x = -1.0f;
@@ -77,6 +81,7 @@ class MultiGameInputHost {
 
   bool has_gamepad() const;
   std::string gamepad_name() const;
+  std::vector<SDL_Gamepad*> active_gamepads() const;
 
  private:
   struct PadEntry {

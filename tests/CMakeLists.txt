@@ -1201,3 +1201,23 @@ endif()
 add_test(NAME vfs_fmod_audio_tests COMMAND vfs_fmod_audio_tests)
 add_test(NAME vfs_fmod_audio_corpus COMMAND vfs_fmod_audio_tests --corpus)
 set_tests_properties(vfs_fmod_audio_corpus PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300 LABELS corpus)
+
+add_executable(m62_shared_subsystems_tests m62_shared_subsystems_tests.cpp
+               ../apps/carview/runtime/session_damage.cpp
+               ../apps/carview/runtime/replay_buffer.cpp
+               ../apps/carview/runtime/replay_director.cpp
+               ../apps/carview/runtime/replay_persistence.cpp
+               ../apps/carview/screens/photo_mode_session.cpp
+               ../apps/carview/frame_inspector.cpp
+               ../apps/carview/perf_overlay.cpp
+               ../apps/carview/engine_overlay_ui.cpp
+               ../apps/carview/ui.cpp
+               ../apps/carview/ui4_chrome.cpp)
+target_include_directories(m62_shared_subsystems_tests PRIVATE ../apps/carview)
+target_link_libraries(m62_shared_subsystems_tests PRIVATE shift_drive shift_race shift_cutscene shift_traffic shift_world shift_vfs shift_ui shift_core fh1data)
+if(MSVC)
+  target_compile_options(m62_shared_subsystems_tests PRIVATE /W4)
+else()
+  target_compile_options(m62_shared_subsystems_tests PRIVATE -Wall -Wextra)
+endif()
+add_test(NAME m62_shared_subsystems_tests COMMAND m62_shared_subsystems_tests)

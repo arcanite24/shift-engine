@@ -14,6 +14,7 @@
 #include "runtime/oracle_pad_source.h"
 #include "runtime/parity_headless.h"
 #include "runtime/perf_overlay_host.h"
+#include "runtime/peripheral_host.h"
 #include "runtime/playtest_session_host.h"
 #include "screens/engine_pause_menu.h"
 #include "screens/engine_settings_menu.h"
@@ -187,6 +188,8 @@ void evaluate_interactive_camera(GameSession& s, uint32_t rw, uint32_t rh, float
     build_vulkan_camera_vp_with_up(ppose.eye, ppose.target, ppose.up, ppose.fovy_deg, aspect, ppose.near_z, ppose.far_z,
                                    out_vp);
     out_proj = compute_vulkan_proj_params(ppose.fovy_deg, aspect, ppose.near_z, ppose.far_z);
+  } else if (s.eval_cutscene_camera(aspect, dt_sec, out_vp, out_eye, out_proj, out_cam_name)) {
+    // Active in-engine VFS cutscene camera.
   } else if (s.title->eval_title_camera(s, rw, rh, out_vp, out_eye, title_near, title_far, out_cam_name)) {
     out_proj = extract_vulkan_proj_params(out_vp, title_near, title_far);
   } else if (s.sys.replay_dir.is_active()) {
@@ -259,19 +262,6 @@ bool pump_interactive_open_world_stream(GameSession& s) {
     s.uploaded_world_gen = s.backend->visual_generation();
   }
   return swapped;
-}
-
-void append_session_perf_overlay(GameSession& s, uint32_t rw, uint32_t rh, float elapsed_sec) {
-  if (!s.perf_overlay.open) return;
-  PerfOverlayInputs pin{};
-  pin.renderer = &s.sys.renderer, pin.showroom = s.sys.gpu_host.showroom();
-  pin.graphics = &s.sys.renderer.graphics_settings();
-  pin.vehicle = s.sys.vehicles.empty() ? nullptr : s.sys.vehicles[0].get();
-  pin.viewport_w = rw, pin.viewport_h = rh, pin.scale = 1.0f;
-  pin.resident_cells = uint32_t(s.sys.gpu_host.world_chunk_count());
-  pin.streaming_active = s.sys.gpu_host.is_async_world_streaming();
-  pin.metric_units = s.live_metric_units, pin.headless = false, pin.now_s = double(elapsed_sec);
-  (void)append_shared_perf_overlay(s.perf_overlay, pin, s.ui_list);
 }
 
 void record_interactive_frame_perf(GameSession& s, double elapsed_sec, double sim_ms, double stream_ms, double hud_ms,
@@ -363,7 +353,7 @@ void render_interactive_frame(GameSession& s, const MultiGameControlActions& act
     }
   }
 
-  append_session_perf_overlay(s, rw, rh, elapsed_sec);
+  s.append_session_overlays(rw, rh, elapsed_sec);
   if (playtest) playtest->append_hud_badge(s.ui_list, rw, rh, double(elapsed_sec));
   s.last_ui_hits.assign(s.ui_list.hits().begin(), s.ui_list.hits().end());
   s.flush_ui_atlas_patches();
@@ -513,6 +503,31 @@ double ms_since(std::chrono::steady_clock::time_point t0) {
   return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 }
 
+void update_interactive_rpm_lap_and_peripherals(GameSession& s, double dt, bool rumble_paused) {
+  if (s.sys.peripherals && !s.sys.vehicles.empty()) {
+    const uint64_t now_ns = SDL_GetTicksNS();
+    s.sys.peripherals->step_post_physics(
+        *s.sys.vehicles[0], s.sys.drive_cam.rig(), s.sys.input_host.active_gamepads(), !rumble_paused, dt, now_ns,
+        uint32_t(now_ns / 1000000ULL), double(s.sys.last_rumble_lo) / 65535.0, double(s.sys.last_rumble_hi) / 65535.0);
+  }
+  if (!s.sys.vehicles.empty()) {
+    const double cur_rpm = s.sys.vehicles[0]->rpm();
+    s.player_rpm_rate =
+        (s.have_prev_player_rpm && dt > 1e-4) ? std::clamp((cur_rpm - s.prev_player_rpm) / dt, -30000.0, 30000.0) : 0.0;
+    s.prev_player_rpm = cur_rpm;
+    s.have_prev_player_rpm = true;
+  }
+  if (const auto* rp0 = s.sys.racing_line ? s.sys.director.racer(0) : nullptr) {
+    if (rp0->lap > s.prev_player_lap) {
+      s.player_last_lap_s = (s.prev_player_lap_s > 0.5)
+                                ? s.prev_player_lap_s
+                                : (rp0->best_lap_s > 0.5 ? rp0->best_lap_s : s.player_last_lap_s);
+      s.prev_player_lap = rp0->lap;
+    }
+    s.prev_player_lap_s = rp0->current_lap_s;
+  }
+}
+
 }  // namespace
 
 int GameSession::run_interactive_loop() {
@@ -569,24 +584,7 @@ int GameSession::run_interactive_loop() {
     const auto stream_t0 = Clock::now();
     const bool world_swapped = pump_interactive_open_world_stream(*this);
     const double stream_ms = ms_since(stream_t0);
-
-    if (!sys.vehicles.empty()) {
-      const double cur_rpm = sys.vehicles[0]->rpm();
-      player_rpm_rate =
-          (have_prev_player_rpm && dt > 1e-4) ? std::clamp((cur_rpm - prev_player_rpm) / dt, -30000.0, 30000.0) : 0.0;
-      prev_player_rpm = cur_rpm;
-      have_prev_player_rpm = true;
-    }
-    if (const auto* rp0 = sys.racing_line ? sys.director.racer(0) : nullptr) {
-      if (rp0->lap > prev_player_lap) {
-        if (prev_player_lap_s > 0.5)
-          player_last_lap_s = prev_player_lap_s;
-        else if (rp0->best_lap_s > 0.5)
-          player_last_lap_s = rp0->best_lap_s;
-        prev_player_lap = rp0->lap;
-      }
-      prev_player_lap_s = rp0->current_lap_s;
-    }
+    update_interactive_rpm_lap_and_peripherals(*this, dt, rumble_paused);
 
     const auto audio_t0 = Clock::now();
     const audio::LiveAudioTelemetry atel = build_live_audio_telemetry(actions.drive_input.handbrake);
@@ -627,6 +625,7 @@ int GameSession::run_interactive_loop() {
   title->save_session(*this);
   title->shutdown_title_audio(*this);
   stop_gamepad_rumble();
+  if (sys.peripherals) sys.peripherals->shutdown(sys.input_host.active_gamepads());
   sys.input_host.shutdown();
   sys.gpu_host.shutdown_async_world_stream();
   sys.renderer.wait_idle();
