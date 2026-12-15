@@ -219,8 +219,8 @@
       "duplicate_helpers": 1
     },
     "apps/carview/settings_page.cpp": {
-      "max_loc": 2885,
-      "max_func_loc": 557,
+      "max_loc": 2873,
+      "max_func_loc": 547,
       "max_nesting": 7
     },
     "apps/carview/showroom.h": {

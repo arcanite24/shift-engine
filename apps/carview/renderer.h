@@ -924,8 +924,8 @@ class Renderer {
   static constexpr uint32_t kInspectorPreviewH = 180;
   const UpscalerRuntimeInfo& upscaler_runtime() const { return upscaler_runtime_; }
   modern::UpscalerChoice active_upscaler() const {
-    return modern::resolve_upscaler(graphics_.upscaler, upscaler_runtime_.support,
-                                    {render_width(), render_height()}, {target_width(), target_height()});
+    return modern::resolve_upscaler(graphics_.upscaler, upscaler_runtime_.support, {render_width(), render_height()},
+                                    {target_width(), target_height()}, graphics_.aa);
   }
   modern::FrameGen active_frame_gen() const {
     const auto fg = modern::resolve_frame_gen(graphics_.frame_gen, upscaler_runtime_.support);

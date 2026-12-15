@@ -180,7 +180,7 @@ std::string setting_description(const SettingsPage::DisplayRow& dr) {
     return "Configures spatial or temporal upscaling and RCAS/CAS sharpening strength.";
   }
   if (id == "msaa" || id == "anti-aliasing") {
-    return "Controls multisample hardware anti-aliasing and post-process FXAA smoothing.";
+    return "Controls hardware MSAA (+ Alpha-to-Coverage) and modern post-process AA (FXAA, SMAA 1x, or native TAA).";
   }
   if (id == "shadows" || id == "shadow pcss" || id == "shadow distance") {
     return "Controls cascaded sun shadow resolution, percentage-closer soft shadows, and draw range.";

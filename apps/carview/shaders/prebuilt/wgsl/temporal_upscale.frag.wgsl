@@ -244,6 +244,11 @@ fn main_1() {
     var base_alpha: f32;
     var keep: f32;
     var alpha: f32;
+    var luma_curr: f32;
+    var luma_hist: f32;
+    var w_curr: f32;
+    var w_hist: f32;
+    var resolved: vec3<f32>;
 
     let _e15 = v_uv_1;
     let _e16 = pc;
@@ -474,10 +479,24 @@ fn main_1() {
     let _e384 = keep;
     alpha = ((_e381 * _e382) * _e384);
     let _e387 = c0_;
-    let _e388 = hist_rgb;
-    let _e389 = alpha;
-    let _e391 = mix(_e387, _e388, vec3(_e389));
-    out_color = vec4<f32>(_e391.x, _e391.y, _e391.z, 0f);
+    luma_curr = dot(_e387, vec3<f32>(0.299f, 0.587f, 0.114f));
+    let _e394 = hist_rgb;
+    luma_hist = dot(_e394, vec3<f32>(0.299f, 0.587f, 0.114f));
+    let _e402 = alpha;
+    let _e405 = luma_curr;
+    w_curr = ((1f - _e402) / (1f + _e405));
+    let _e409 = alpha;
+    let _e411 = luma_hist;
+    w_hist = (_e409 / (1f + _e411));
+    let _e415 = c0_;
+    let _e416 = w_curr;
+    let _e418 = hist_rgb;
+    let _e419 = w_hist;
+    let _e422 = w_curr;
+    let _e423 = w_hist;
+    resolved = (((_e415 * _e416) + (_e418 * _e419)) / vec3(max((_e422 + _e423), 0.00001f)));
+    let _e430 = resolved;
+    out_color = vec4<f32>(_e430.x, _e430.y, _e430.z, 0f);
     return;
 }
 

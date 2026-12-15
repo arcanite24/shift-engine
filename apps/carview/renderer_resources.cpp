@@ -487,7 +487,7 @@ bool Renderer::create_targets(uint32_t width, uint32_t height, std::string& erro
     if (!create_modern_passes(error)) return false;
     pipeline_compile_ms_ += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - post_t0).count();
     const auto up_choice = modern::resolve_upscaler(graphics_.upscaler, upscaler_runtime_.support, {rw, rh},
-                                                    {width, height});
+                                                    {width, height}, graphics_.aa);
     // SDR brightness is folded into upscale.frag / post.frag (no stand_in_ target needed).
     const modern::ModernTargetPlan plan = modern::plan_modern_targets(
         graphics_, {rw, rh}, {width, height}, options_.post.bloom, hdr_mode_, hdr_pattern_, inspector_active_,

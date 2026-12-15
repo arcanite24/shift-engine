@@ -152,5 +152,12 @@ void main() {
   float base_alpha = mix(pc.params.w, 0.35, clamp(motion_px * 0.05, 0.0, 1.0));
   float keep = 1.0 - reject;
   float alpha = base_alpha * keep * keep;
-  out_color = vec4(mix(c0, hist_rgb, alpha), 0.0);
+  // Karis inverse-luma tone weighting suppresses high-contrast specular firefly shimmer
+  // during subpixel Halton jitter in TAA, FSR 2/3 Native AA, and DLAA without dulling midtones.
+  float luma_curr = dot(c0, vec3(0.299, 0.587, 0.114));
+  float luma_hist = dot(hist_rgb, vec3(0.299, 0.587, 0.114));
+  float w_curr = (1.0 - alpha) / (1.0 + luma_curr);
+  float w_hist = alpha / (1.0 + luma_hist);
+  vec3 resolved = (c0 * w_curr + hist_rgb * w_hist) / max(w_curr + w_hist, 1e-5);
+  out_color = vec4(resolved, 0.0);
 }

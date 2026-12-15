@@ -333,6 +333,10 @@ const char* aa_mode_label(modern::AaMode m) {
       return "fxaa-world";
     case modern::AaMode::kFxaaAll:
       return "fxaa-all";
+    case modern::AaMode::kSmaa:
+      return "smaa";
+    case modern::AaMode::kTaa:
+      return "taa";
     default:
       return "off";
   }

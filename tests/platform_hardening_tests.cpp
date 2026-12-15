@@ -352,6 +352,71 @@ void test_android_and_webgpu_surface_msaa_guards() {
         "arm64_asm_macros.inc emits ELF non-executable GNU-stack note");
 }
 
+// 6. Modern anti-aliasing modes (MSAA + SMAA 1x + native TAA + native-res upscaler AA).
+void test_modern_aa_modes_and_targets() {
+  using namespace carview::modern;
+
+  // CLI parsing & serialization round-trip for SMAA and TAA.
+  auto parse_aa = [](const char* val) {
+    GraphicsSettings g;
+    std::vector<std::string> args = {"--aa", val};
+    size_t idx = 0;
+    const bool ok = apply_graphics_option(g, args, idx);
+    check_str(ok && idx == 1u, std::string("apply_graphics_option parses --aa ") + val);
+    return g;
+  };
+  const GraphicsSettings g_smaa = parse_aa("smaa");
+  check(g_smaa.aa == AaMode::kSmaa, "--aa smaa sets AaMode::kSmaa");
+  check(aa_uses_world_post(g_smaa.aa), "SMAA uses world post-AA slot");
+  check(std::string(aa_setting_value(g_smaa.aa)) == "smaa", "aa_setting_value(kSmaa) == smaa");
+  const auto smaa_toks = graphics_tokens(g_smaa);
+  check(smaa_toks.size() == 2u && smaa_toks[0] == "--aa" && smaa_toks[1] == "smaa",
+        "graphics_tokens serializes --aa smaa");
+  const auto smaa_pc = aa_post_push(AaMode::kSmaa, 1920u, 1080u);
+  check(smaa_pc[2] < 0.0f && smaa_pc[3] > 0.0f && smaa_pc[3] < 0.125f,
+        "SMAA push constants select morphological mode (z < 0) with color-edge threshold");
+  const auto fxaa_pc = aa_post_push(AaMode::kFxaaWorld, 1920u, 1080u);
+  check(fxaa_pc[2] > 0.0f, "FXAA push constants select FXAA 3.11 mode (z > 0)");
+
+  const GraphicsSettings g_taa = parse_aa("TAA");
+  check(g_taa.aa == AaMode::kTaa, "--aa TAA (case-insensitive) sets AaMode::kTaa");
+  check(!aa_uses_world_post(g_taa.aa), "TAA does not double-run FXAA/SMAA post pass");
+  check(std::string(aa_setting_value(g_taa.aa)) == "taa", "aa_setting_value(kTaa) == taa");
+  const auto taa_toks = graphics_tokens(g_taa);
+  check(taa_toks.size() == 2u && taa_toks[0] == "--aa" && taa_toks[1] == "taa", "graphics_tokens serializes --aa taa");
+
+  // resolve_upscaler + plan_modern_targets for native TAA, scaled TAA, SMAA, and FSR2/DLAA.
+  UpscalerSupport sup{};
+  sup.temporal = true;
+  sup.rtx = true;
+  sup.dlss_runtime = true;
+  const Extent native{1920u, 1080u};
+  const Extent scaled{1280u, 720u};
+
+  const auto taa_native = resolve_upscaler(Upscaler::kBilinear, sup, native, native, AaMode::kTaa);
+  check(taa_native.temporal && taa_native.native_aa && taa_native.label == "TAA",
+        "resolve_upscaler promotes Bilinear + kTaa at native res to temporal TAA");
+  const auto taa_cas_scaled = resolve_upscaler(Upscaler::kCas, sup, scaled, native, AaMode::kTaa);
+  check(taa_cas_scaled.temporal && !taa_cas_scaled.native_aa && taa_cas_scaled.label == "TAA + CAS",
+        "resolve_upscaler combines scaled CAS + kTaa as TAA + CAS");
+  const auto fsr2_naa = resolve_upscaler(Upscaler::kFsr2, sup, native, native, AaMode::kTaa);
+  check(fsr2_naa.temporal && fsr2_naa.native_aa && fsr2_naa.label == "FSR 2 (NATIVE AA)",
+        "FSR 2 Native AA takes precedence cleanly over kTaa without double-labeling");
+  const auto dlaa = resolve_upscaler(Upscaler::kDlss, sup, native, native, AaMode::kOff);
+  check(dlaa.temporal && dlaa.native_aa && dlaa.label == "DLAA", "DLSS at native resolution resolves to DLAA");
+
+  const auto plan_smaa =
+      plan_modern_targets(g_smaa, native, native, true, HdrMode::kOff, 0u, false, false,
+                          resolve_upscaler(Upscaler::kBilinear, sup, native, native, AaMode::kSmaa), false, false);
+  check(plan_smaa.modern_chain && plan_smaa.fxaa_scene && !plan_smaa.temporal_hist && !plan_smaa.motion_vec,
+        "SMAA allocates only fxaa_scene with zero temporal/motion targets");
+
+  const auto plan_taa =
+      plan_modern_targets(g_taa, native, native, true, HdrMode::kOff, 0u, false, false, taa_native, false, false);
+  check(plan_taa.modern_chain && !plan_taa.fxaa_scene && plan_taa.temporal_hist && plan_taa.motion_vec,
+        "Native TAA allocates temporal_hist and motion_vec without fxaa_scene");
+}
+
 }  // namespace
 
 int main() {
@@ -360,6 +425,7 @@ int main() {
   test_hdr_format_selection_invariants();
   test_display_hdr_win_and_metalfx_bridge();
   test_android_and_webgpu_surface_msaa_guards();
+  test_modern_aa_modes_and_targets();
 
   if (g_failures == 0) {
     std::printf("platform_hardening_tests: PASS (PLT-02/03/04/05/06/10 invariants verified)\n");

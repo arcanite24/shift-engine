@@ -292,6 +292,15 @@ layout(constant_id = 12) const bool kWorldDayOnly = false;
 layout(constant_id = 8) const bool kThreeCascades = true;
 layout(constant_id = 9) const bool kEnableSsr = true;
 
+// Geometric Specular Anti-Aliasing (Kaplanyan/Hill normal-variance roughness clamping):
+// converts Blinn-Phong exponent p to equivalent GGX roughness^2, adds screen-space normal
+// variance, and converts back so curved edges/guardrails/asphalt never sparkle with 1px fireflies.
+highp float spec_aa_power(highp float p, highp float normal_var) {
+  highp float r2 = 2.0 / max(p + 2.0, 2.001);
+  highp float r2_aa = clamp(r2 + normal_var, 1e-4, 0.99);
+  return max(2.0 / r2_aa - 2.0, 2.0);
+}
+
 // Distance haze (WORLD-MATERIALS, Lighting: FogConsts2 (200, 4000, 0.9) is
 // start, end and the most fog; the ramp between and the colour are ours):
 // an exponential rise from the start to most of the maximum at the end, towards the sky's own haze in
@@ -825,6 +834,13 @@ void main() {
   highp vec3 dp2_quad = need_quad_pos_deriv ? dFdy(v_position) : vec3(0.0);
   highp vec2 uv0_dx_quad = need_quad_uv_deriv ? dFdx(v_uv0) : vec2(0.0);
   highp vec2 uv0_dy_quad = need_quad_uv_deriv ? dFdy(v_uv0) : vec2(0.0);
+  // Geometric Specular AA normal variance in uniform control flow BEFORE any discard/branch.
+  bool need_geom_spec_aa = !kEnvProbe && (kWorldPassMode != 2) && (kWorldPassMode != 4) &&
+                           ((flags & (kFlagBillboard | kFlagSky)) == 0u);
+  highp vec3 v_norm_dir = (need_geom_spec_aa && dot(v_normal, v_normal) > 1e-8) ? normalize(v_normal) : vec3(0.0, 1.0, 0.0);
+  highp vec3 dndx_q = need_geom_spec_aa ? dFdx(v_norm_dir) : vec3(0.0);
+  highp vec3 dndy_q = need_geom_spec_aa ? dFdy(v_norm_dir) : vec3(0.0);
+  highp float geom_spec_var = min(0.18, 0.25 * (dot(dndx_q, dndx_q) + dot(dndy_q, dndy_q)));
   // Guard early-exit branches via structured if/else (avoiding OpReturn inside dead
   // specialization-constant branches, which crashes NVIDIA nvgpucomp64.dll 621.x).
 #ifndef OPAQUE_NO_DISCARD
@@ -1749,7 +1765,7 @@ void main() {
     vec3 r_dir = reflect(-view, n);
     float r_up = dot(r_dir, up);
     if (r_up < 0.04) r_dir = normalize(r_dir + up * (0.04 - r_up));
-    float refl_mip = mix(2.5, 1.2, clamp(refl_strength * 0.45, 0.0, 1.0));
+    float refl_mip = clamp(mix(2.5, 1.2, clamp(refl_strength * 0.45, 0.0, 1.0)) + float(geom_spec_var) * 8.0, 0.0, 5.0);
     vec3 env_refl = (frame.shadow_far_bias.z > 0.5 && (!kMobileFast || eye_dist < 120.0))
                         ? sanitize_hdr(textureLod(environment, render_to_game_dir(r_dir), refl_mip).rgb, 32.0)
                         : mix(gnd_col, sky_col, smoothstep(-0.08, 0.35, dot(r_dir, up))) * ibl_amb;
@@ -1781,16 +1797,18 @@ void main() {
         }
       }
       road_spec_scale *= clamp(frame.track_road_rotor.z, 0.1, 3.0);
-      // Distance specular anti-aliasing + highp Blinn-Phong suppresses 1-pixel asphalt normal-map
-      // "starlights" on mobile FP16 GPUs without dulling close-range asphalt sheen.
+      // Distance + Geometric Specular AA + highp Blinn-Phong suppresses 1-pixel asphalt
+      // normal-map and curved-crest "starlights" without dulling close-range asphalt sheen.
       highp float aa_gloss_cap = mix(kMobileFast ? 48.0 : 96.0, 18.0, clamp(eye_dist / 90.0, 0.0, 1.0));
-      highp float eff_gloss = min(max(road_gloss * road_layer_gloss, 6.0), aa_gloss_cap);
+      highp float eff_gloss_raw = min(max(road_gloss * road_layer_gloss, 6.0), aa_gloss_cap);
+      highp float eff_gloss = spec_aa_power(eff_gloss_raw, geom_spec_var);
+      highp float road_aa_e = clamp((eff_gloss + 2.0) / (eff_gloss_raw + 2.0), 0.35, 1.0);
       highp float fres_r = 0.05 + 0.42 * (kMobileFast ? (omv_s2 * omv_s2) : pow(omv_s, 3.5));
       highp float nh_r = clamp(dot(n_hp, h_v), 0.0, 1.0);
       highp float nh_r2 = nh_r * nh_r;
       highp float road_sun_vis = smoothstep(0.0, 0.14, ndl) * mix(0.55, 1.0, ndl);
       highp float broad_spec = kMobileFast ? (nh_r2 * nh_r2) : safe_spec_pow(nh_r, max(eff_gloss * 0.18, 3.5));
-      highp float spec_r = (safe_spec_pow(nh_r, eff_gloss) * 0.68 + broad_spec * 0.26) *
+      highp float spec_r = (safe_spec_pow(nh_r, eff_gloss) * (0.68 * road_aa_e) + broad_spec * 0.26) *
                            (road_spec_scale / 0.72) * road_layer_spec * fres_r * spec_mask * road_spec_mod *
                            road_sun_vis * shade;
       spec_r = min(spec_r, kMobileFast ? 1.15 : 2.2);
@@ -1798,7 +1816,9 @@ void main() {
     } else if ((kWorldPassMode != 2) && refl_strength > 0.01) {
       highp float nh_g = clamp(dot(n_hp, h_v), 0.0, 1.0);
       highp float fres_g = 0.14 + 0.48 * (omv_s2 * omv_s);
-      highp float spec_g = (safe_spec_pow(nh_g, 6.5) * 0.42 + safe_spec_pow(nh_g, 36.0) * 0.48) *
+      highp float p36_aa = spec_aa_power(36.0, geom_spec_var);
+      highp float p36_e = clamp((p36_aa + 2.0) / 38.0, 0.35, 1.0);
+      highp float spec_g = (safe_spec_pow(nh_g, 6.5) * 0.42 + safe_spec_pow(nh_g, p36_aa) * (0.48 * p36_e)) *
                            fres_g * refl_mask * ndl * shade;
       colour += sun_col * float(spec_g) * draw.up.w;
     } else if (has_real_spec) {
@@ -1809,9 +1829,10 @@ void main() {
       float terrain_layer_spec = mix(1.0, 0.50, layer_b_w) * mix(1.0, 0.36, layer_c_w) * matte_soil;
       float terrain_layer_gloss =
           mix(14.0, 8.0, clamp(layer_b_w * 0.72 + layer_c_w * 0.88, 0.0, 1.0)) * mix(1.0, 0.45, ochre_t);
+      highp float terrain_gloss_aa = spec_aa_power(terrain_layer_gloss, geom_spec_var);
       if (kEnableSsr) surf_gloss = clamp((0.05 + 0.08 * spec_mask) * terrain_layer_spec, 0.0, 0.13);
       highp float fres = 0.03 + 0.12 * (omv_s2 * omv_s2);
-      highp float spec = safe_spec_pow(dot(n_hp, h_v), terrain_layer_gloss) * fres * spec_mask * terrain_layer_spec *
+      highp float spec = safe_spec_pow(dot(n_hp, h_v), terrain_gloss_aa) * fres * spec_mask * terrain_layer_spec *
                          ndl * shade * 0.22;
       colour += sun_col * float(spec) * draw.up.w;
     }

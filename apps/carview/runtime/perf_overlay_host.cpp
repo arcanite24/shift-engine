@@ -42,6 +42,10 @@ std::string format_render_features(const Renderer& renderer, const modern::Graph
     append_feature_tag(feat, mb);
   }
   if (gfx.aa == modern::AaMode::kFxaaWorld || gfx.aa == modern::AaMode::kFxaaAll) append_feature_tag(feat, "FXAA");
+  else if (gfx.aa == modern::AaMode::kSmaa)
+    append_feature_tag(feat, "SMAA");
+  else if (gfx.aa == modern::AaMode::kTaa)
+    append_feature_tag(feat, "TAA");
   if (gfx.ssao != modern::SsaoQuality::kOff) append_feature_tag(feat, "GTAO");
   if (gfx.contact_shadows != modern::ContactShadows::kOff) append_feature_tag(feat, "SSCS");
   if (gfx.ssr != modern::SsrQuality::kOff) append_feature_tag(feat, "SSR");

@@ -557,7 +557,7 @@ const char* frame_gen_name(FrameGen f) {
   return "?";
 }
 
-UpscalerChoice resolve_upscaler(Upscaler requested, const UpscalerSupport& s, Extent render, Extent output) {
+UpscalerChoice resolve_upscaler(Upscaler requested, const UpscalerSupport& s, Extent render, Extent output, AaMode aa) {
   UpscalerChoice c;
   c.requested = c.active = requested;
   c.native_aa = render.w == output.w && render.h == output.h;
@@ -605,6 +605,11 @@ UpscalerChoice resolve_upscaler(Upscaler requested, const UpscalerSupport& s, Ex
         mark_unavailable();
       }
       break;
+  }
+  if (aa == AaMode::kTaa && !c.temporal && s.temporal) {
+    c.temporal = true;
+    c.label =
+        (c.native_aa && (c.active == Upscaler::kBilinear || c.active == Upscaler::kCas)) ? "TAA" : ("TAA + " + c.label);
   }
   return c;
 }

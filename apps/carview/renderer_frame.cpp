@@ -466,7 +466,7 @@ void Renderer::record_scene(VkCommandBuffer cmd, VkImage final_image, VkImageVie
 
   const bool need_hdr_stage =
       (hdr_mode_ != modern::HdrMode::kOff) || graphics_.hdr_compare || (hdr_pattern_ != 0);
-  const bool need_fxaa_world = (graphics_.aa == modern::AaMode::kFxaaWorld) && fxaa_pipe_ != VK_NULL_HANDLE;
+  const bool need_fxaa_world = modern::aa_uses_world_post(graphics_.aa) && fxaa_pipe_ != VK_NULL_HANDLE;
   const bool need_fxaa_all = (graphics_.aa == modern::AaMode::kFxaaAll) && fxaa_pipe_ != VK_NULL_HANDLE;
   const bool use_modern_chain = uses_modern_chain();
 
@@ -700,17 +700,17 @@ bool Renderer::uses_modern_chain() const {
 #ifdef __ANDROID__
   // On Android, skip the full-res scene_sdr_ -> CAS roundtrip when rendering 1:1 native
   // (CAS still runs whenever scaling e.g. 720p -> 1080p on Odin 2 Portal, or when DRS dips < 1.0x).
-  const bool need_upscaler = need_scale || drs_active_scale ||
-                             (graphics_.upscaler != modern::Upscaler::kBilinear &&
-                              graphics_.upscaler != modern::Upscaler::kCas) ||
-                             active_frame_gen() == modern::FrameGen::kMetalFx;
+  const bool need_upscaler =
+      need_scale || drs_active_scale ||
+      (graphics_.upscaler != modern::Upscaler::kBilinear && graphics_.upscaler != modern::Upscaler::kCas) ||
+      active_upscaler().temporal || active_frame_gen() == modern::FrameGen::kMetalFx;
 #else
   const bool need_upscaler = need_scale || drs_active_scale || graphics_.upscaler != modern::Upscaler::kBilinear ||
-                             active_frame_gen() == modern::FrameGen::kMetalFx;
+                             active_upscaler().temporal || active_frame_gen() == modern::FrameGen::kMetalFx;
 #endif
   const bool need_hdr_stage =
       (hdr_mode_ != modern::HdrMode::kOff) || graphics_.hdr_compare || (hdr_pattern_ != 0);
-  const bool need_fxaa_world = (graphics_.aa == modern::AaMode::kFxaaWorld) && fxaa_pipe_ != VK_NULL_HANDLE;
+  const bool need_fxaa_world = modern::aa_uses_world_post(graphics_.aa) && fxaa_pipe_ != VK_NULL_HANDLE;
   const bool need_fxaa_all = (graphics_.aa == modern::AaMode::kFxaaAll) && fxaa_pipe_ != VK_NULL_HANDLE;
   if ((need_hdr_stage || need_fxaa_all) && !stand_in_.view) return false;
   return need_upscaler || need_hdr_stage || need_fxaa_world || need_fxaa_all || inspector_active_;
@@ -1000,7 +1000,7 @@ void Renderer::record_scene_pre_metalfx(VkCommandBuffer cmd, const FrameConstant
   out.cur_img = scene_sdr_.image;
   out.cur_up_set = upscale_set_scene_;
   out.cur_is_fxaa = false;
-  const bool need_fxaa_world = (graphics_.aa == modern::AaMode::kFxaaWorld) && fxaa_pipe_ != VK_NULL_HANDLE;
+  const bool need_fxaa_world = modern::aa_uses_world_post(graphics_.aa) && fxaa_pipe_ != VK_NULL_HANDLE;
   if (need_fxaa_world && scene_fxaa_.view != VK_NULL_HANDLE) {
     record_fxaa(cmd, fxaa_set_scene_, scene_fxaa_.image, scene_fxaa_.view, rw, rh);
     out.cur_img = scene_fxaa_.image;

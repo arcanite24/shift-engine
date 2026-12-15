@@ -13,7 +13,11 @@ namespace carview::modern {
 
 namespace {
 const char* aa_name(AaMode m) {
-  return m == AaMode::kFxaaWorld ? "fxaa" : m == AaMode::kFxaaAll ? "fxaa-hud" : "off";
+  return m == AaMode::kFxaaWorld ? "fxaa"
+         : m == AaMode::kFxaaAll ? "fxaa-hud"
+         : m == AaMode::kSmaa    ? "smaa"
+         : m == AaMode::kTaa     ? "taa"
+                                 : "off";
 }
 const char* ssao_name(SsaoQuality q) {
   return q == SsaoQuality::kLow      ? "low"
@@ -51,6 +55,15 @@ std::string num(float v) {
   return b;
 }
 }  // namespace
+
+const char* aa_setting_value(AaMode m) {
+  return m == AaMode::kOff ? "" : aa_name(m);
+}
+
+std::array<float, 4> aa_post_push(AaMode m, uint32_t w, uint32_t h) {
+  const bool smaa = (m == AaMode::kSmaa);
+  return {1.0f / float(w > 0u ? w : 1u), 1.0f / float(h > 0u ? h : 1u), smaa ? -1.0f : 0.75f, smaa ? 0.08f : 0.125f};
+}
 
 const char* lod_quality_name(LodQuality q) {
   switch (q) {
@@ -231,8 +244,12 @@ bool apply_graphics_quality_option(GraphicsSettings& s, const std::vector<std::s
   else if (a == "--retina")
     s.retina_mode = parse_retina_mode(value());
   else if (a == "--aa") {
-    const std::string v = value();
-    s.aa = v == "fxaa" ? AaMode::kFxaaWorld : v == "fxaa-hud" ? AaMode::kFxaaAll : AaMode::kOff;
+    const std::string v = shift::core::lower_ascii(value());
+    s.aa = v == "fxaa"       ? AaMode::kFxaaWorld
+           : v == "fxaa-hud" ? AaMode::kFxaaAll
+           : v == "smaa"     ? AaMode::kSmaa
+           : v == "taa"      ? AaMode::kTaa
+                             : AaMode::kOff;
   } else if (a == "--ssao") {
     const std::string v = value();
     s.ssao = v == "low"      ? SsaoQuality::kLow
@@ -408,9 +425,10 @@ ModernTargetPlan plan_modern_targets(const GraphicsSettings& g, Extent render, E
   p.volumetric = (g.volumetric_fog != VolumetricFog::kOff);
   p.mblur_tiles = post_motion_blur && (g.velocity_blur != VelocityBlur::kOff);
   const bool need_scale = (render.w != output.w || render.h != output.h);
-  const bool need_upscaler = need_scale || g.upscaler != Upscaler::kBilinear || g.dynamic_resolution;
+  const bool need_upscaler =
+      need_scale || g.upscaler != Upscaler::kBilinear || g.dynamic_resolution || up_choice.temporal;
   const bool need_hdr_stage = (hdr_mode != HdrMode::kOff) || g.hdr_compare || (hdr_pattern != 0) || need_brightness;
-  p.fxaa_scene = (g.aa == AaMode::kFxaaWorld);
+  p.fxaa_scene = aa_uses_world_post(g.aa);
   p.fxaa_standin = (g.aa == AaMode::kFxaaAll);
   const bool is_metalfx_up =
       (up_choice.active == Upscaler::kMetalFxSpatial || up_choice.active == Upscaler::kMetalFxTemporal);

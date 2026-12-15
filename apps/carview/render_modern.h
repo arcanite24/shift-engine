@@ -51,7 +51,12 @@ HudLayout hud_layout(float window_w, float window_h, bool lock_16_9, float hud_s
 constexpr float kMinHudScale = 80.0f, kMaxHudScale = 120.0f, kMaxSafeZone = 10.0f;
 
 // ---- Anti-aliasing, AO, contact shadows, tonemapper, velocity blur, textures ----
-enum class AaMode : int { kOff = 0, kFxaaWorld = 1, kFxaaAll = 2 };
+enum class AaMode : int { kOff = 0, kFxaaWorld = 1, kFxaaAll = 2, kSmaa = 3, kTaa = 4 };
+inline bool aa_uses_world_post(AaMode m) {
+  return m == AaMode::kFxaaWorld || m == AaMode::kSmaa;
+}
+const char* aa_setting_value(AaMode m);
+std::array<float, 4> aa_post_push(AaMode m, uint32_t w, uint32_t h);
 enum class SsaoQuality : int { kOff = 0, kLow = 1, kMedium = 2, kHigh = 3, kUltra = 4 };
 // Taps per pixel, XeGTAO slices/steps, resolution tier, and world radius (m).
 int ssao_taps(SsaoQuality q);
@@ -193,7 +198,8 @@ struct UpscalerChoice {
   bool temporal = false;                  // jitter + motion vectors needed
   std::string label;                      // "FSR 1", "DLSS (UNAVAILABLE)", ...
 };
-UpscalerChoice resolve_upscaler(Upscaler requested, const UpscalerSupport& support, Extent render, Extent output);
+UpscalerChoice resolve_upscaler(Upscaler requested, const UpscalerSupport& support, Extent render, Extent output,
+                                AaMode aa = AaMode::kOff);
 FrameGen resolve_frame_gen(FrameGen requested, const UpscalerSupport& support, bool hdr_ok = true);
 const char* upscaler_name(Upscaler u);
 const char* frame_gen_name(FrameGen f);

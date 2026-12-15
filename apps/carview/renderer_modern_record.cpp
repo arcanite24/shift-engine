@@ -267,8 +267,8 @@ void Renderer::record_fxaa(VkCommandBuffer cmd, VkDescriptorSet set, VkImage dst
   vkCmdSetScissor(cmd, 0, 1, &sc);
   vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, fxaa_pipe_);
   vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, fxaa_layout_, 0, 1, &set, 0, nullptr);
-  const float pc[4] = {1.0f / float(std::max(1u, w)), 1.0f / float(std::max(1u, h)), 0.75f, 0.125f};
-  vkCmdPushConstants(cmd, fxaa_layout_, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), pc);
+  const auto pc = modern::aa_post_push(graphics_.aa, w, h);
+  vkCmdPushConstants(cmd, fxaa_layout_, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), pc.data());
   vkCmdDraw(cmd, 3, 1, 0, 0);
   vkCmdEndRendering(cmd);
   image_barrier(cmd, dst_img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
