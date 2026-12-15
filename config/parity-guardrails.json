@@ -12,7 +12,7 @@
   "title_glue_budgets": {
     "apps/carview/titles/fh2": {
       "max_files": 43,
-      "max_loc": 15378,
+      "max_loc": 15376,
       "forbid_new_files": true
     },
     "games/fh2": {

@@ -104,14 +104,12 @@ void Fh2SessionDirector::sync_ocean_and_post_zone(GameSession& s, bool log_start
     return;
   }
   const drive::Vec3 ppos = s.sys.vehicles[0]->position();
-  const world::WorldPostGradingSample pz = s.backend->sample_post_zone(ppos.x, ppos.z);
   RegionalGradingParams rg{};
-  rg.active = pz.matched;
-  rg.tint_rgb = pz.tint_rgb;
-  rg.fog_rgb = pz.fog_rgb;
-  rg.fog_density = pz.fog_density;
-  rg.warmth = pz.warmth;
-  rg.saturation = pz.saturation;
+  world::WorldPostGradingSample pz{};
+  if (!s.has_tod || !s.has_tod_lut) {
+    pz = s.backend->sample_post_zone(ppos.x, ppos.z);
+    rg = {pz.matched, pz.tint_rgb, pz.fog_rgb, pz.fog_density, pz.warmth, pz.saturation};
+  }
   s.sys.gpu_host.set_regional_grading(rg);
 
   double player_gy = ppos.y;

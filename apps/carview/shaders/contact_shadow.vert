@@ -24,13 +24,14 @@ void main() {
                                vec2(1,1), vec2(0,1), vec2(-1,1), vec2(-1,0));
   vec2 c;
   float height = 0.0;
-  if (gl_InstanceIndex == 1) {
-    int corner = gl_VertexIndex % 3;
-    int i = (gl_VertexIndex / 3 + corner + 7) % 8;
+  int vid = int(gl_VertexIndex);
+  if (int(gl_InstanceIndex) == 1) {
+    int corner = vid % 3;
+    int i = (vid / 3 + corner + 7) % 8;
     c = corner == 0 ? vec2(0.0) : ring[i];
     height = corner == 0 ? 0.0 : q.edge_height[i / 4][i % 4];
   } else {
-    c = corners[gl_VertexIndex];
+    c = corners[vid];
   }
   v_uv = c;
   v_params = q.params;

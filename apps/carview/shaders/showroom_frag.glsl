@@ -638,9 +638,11 @@ vec3 apply_car_haze_dir(vec3 colour, highp float d, vec3 view_dir, vec3 up, vec3
     highp float h_span = max(frame.fog_params.z - frame.fog_params.y, 1.0);
     float h_u = float(clamp((world_y - frame.fog_params.y) / h_span, 0.0, 1.0));
     float h_smooth = h_u * h_u * (3.0 - 2.0 * h_u);
-    fog_amt = clamp(fog_dist * (1.0 - h_smooth * frame.fog_params.w), 0.0, 1.0);
+    float day_haze = smoothstep(-0.02, 0.16, dot(up, sun)) * (1.0 - clamp(frame.sky_color.w, 0.0, 1.0));
+    float min_aerial = clamp(fog_dist * 0.30 * day_haze, 0.0, 0.42);
+    fog_amt = clamp(max(fog_dist * (1.0 - h_smooth * frame.fog_params.w), min_aerial), 0.0, 1.0);
     fog_amt = max(fog_amt, smoothstep(6500.0, 11500.0, d));
-    float sc_dist = clamp(d / 6000.0, 0.0, 1.0);
+    float sc_dist = clamp(d / 10000.0, 0.0, 1.0);
     fog_col = frame.fog_color.rgb;
     if (!kMobileFast || (fog_amt > 0.02 && sc_dist > 0.02)) {
       float sc_ang = pow(clamp(dot(view_dir, sun), 0.0, 1.0), max(frame.fog_scatter.w, 1.0));
@@ -1012,7 +1014,7 @@ void main() {
       base = mix(vec3(0.0, 0.01, 0.0072), vec3(0.001, 0.003, 0.0025), wtint);
       reflectivity = cockpit_interior_glass ? 0.018 : 0.047;
       gloss = 0.97;
-      alpha = is_instrument_glass ? 0.10 : (is_windshield ? mix(0.14, 0.22, raw_wtint) : mix(0.40, 0.88, wtint));
+      alpha = is_instrument_glass ? 0.10 : (is_windshield ? mix(0.18, 0.28, raw_wtint) : mix(0.48, 0.90, wtint));
       if (cockpit_interior_glass) {
         alpha *= (is_windshield ? 0.35 : 0.45);
       }
@@ -1097,7 +1099,8 @@ void main() {
       float peak = max(base.r, max(base.g, base.b));
       float lens_detail = mix(0.65, 1.30, smoothstep(0.02, 0.60, peak));
       float ang = 0.65 + 0.35 * pow(nv, 0.85);
-      emissive = draw_tint.rgb * lens_detail * ang * (kLinearOut ? 1.85 : 0.95) * lamp_alive;
+      float lamp_hdr_gain = mix(1.85, 3.15, clamp(frame.sky_color.w, 0.0, 1.0));
+      emissive = draw_tint.rgb * lens_detail * ang * (kLinearOut ? lamp_hdr_gain : 0.95) * lamp_alive;
     }
   } else if (kAllowOpaqueMats && (klass == kInterior || (kAllowFullSpecial && klass == kGauge))) {
 #ifndef SHOWROOM_OPAQUE_NO_DISCARD
@@ -1494,13 +1497,13 @@ void main() {
   float occlusion = mix(0.35, 1.0, v_occlusion);
   bool ext_cabin = (klass == kInterior) && (frame.shadow_bias.y < 0.5);
   if (klass == kInterior || klass == kGauge || (klass == kChrome && submat == 24u)) {
-    occlusion *= ext_cabin ? 0.64 : 0.72;
+    occlusion *= ext_cabin ? 0.44 : 0.72;
   }
   vec3 key = safe_unit(frame.key_light.xyz, vec3(0.0, 1.0, 0.0));
   vec3 h = safe_half_vec(view, key);
   float nh = clamp(dot(n, h), 0.0, 1.0);
   float ndl = clamp(dot(n, key), 0.0, 1.0);
-  if (ext_cabin) ndl *= 0.26;
+  if (ext_cabin) ndl *= 0.16;
 
   vec3 diffuse_light = vec3(0.0);
   vec3 direct_col = vec3(0.0);
@@ -1534,8 +1537,9 @@ void main() {
     sun_hemi = mix(1.0, mix(0.56, 1.0, smoothstep(-0.25, 0.25, dot(n, key))), shadow_scale);
     float sh_t = pow(clamp(0.5 + 0.5 * dot(n, up), 0.0, 1.0), 1.85) * 0.56;
     vec3 sh_amb_tint = shadow_ambient_tint((1.0 - lit * sun_hemi) * shadow_scale);
+    float car_ibl_amb = frame.sun_color.w >= 0.0 ? clamp(frame.car_light_top.w, 0.55, 1.45) : 1.0;
     diffuse_light = sun_col * ndl * lit * mix(0.6, 1.0, occlusion) +
-                    mix(gnd_col, sky_col, sh_t) * occlusion * sh_amb_tint * sun_hemi;
+                    mix(gnd_col, sky_col, sh_t) * occlusion * sh_amb_tint * sun_hemi * car_ibl_amb;
     // Projected headlight beams illuminating other vehicles at night/tunnels (CAR-07: 24 beams).
     bool skip_inst_glass_lights = kMobileFast && kIsGlassBlend && ((flags & kFlagInstanced) != 0u);
     int hl_cap = kMobileFast ? (kIsInstPass ? 2 : 4) : 24;
@@ -1663,7 +1667,8 @@ void main() {
           float peak = max(t1.r, max(t1.g, t1.b));
           float lens_detail = mix(0.65, 1.30, smoothstep(0.02, 0.60, peak));
           float ang = 0.65 + 0.35 * pow(nv, 0.85);
-          cov_emit = draw_tint.rgb * lens_detail * ang * (kLinearOut ? 1.85 : 0.95);
+          float cov_hdr_gain = mix(1.85, 3.15, clamp(frame.sky_color.w, 0.0, 1.0));
+          cov_emit = draw_tint.rgb * lens_detail * ang * (kLinearOut ? cov_hdr_gain : 0.95);
         }
         colour = lens_diff + F_cov * cov_refl + cov_spec + cov_emit;
       } else {
@@ -1688,10 +1693,10 @@ void main() {
                           ? clamp(0.047 + 0.70 * pow(1.0 - nv, 4.35), 0.047, 0.92)
                           : clamp(0.115 + 0.78 * pow(1.0 - nv, 3.20), 0.115, 0.88);
       // CAR-19: Damp exterior sky reflection & Fresnel glare when viewing through interior cabin glass.
-      float glass_refl_damp = cockpit_interior_glass ? 0.18 : (drive_ext_glass ? 0.92 : 0.82);
+      float glass_refl_damp = cockpit_interior_glass ? 0.18 : (drive_ext_glass ? 1.05 : 0.82);
       vec3 raw_glass_env = env(r, 0.0);
       if (drive_ext_glass) {
-        raw_glass_env = raw_glass_env / (vec3(1.0) + raw_glass_env * 0.08);
+        raw_glass_env = raw_glass_env / (vec3(1.0) + raw_glass_env * 0.04);
       }
       float glass_occ = mix(0.80, 1.0, occlusion) * mix(0.82, 1.0, lit);
       vec3 glass_refl = raw_glass_env * frame.reflect_tint.rgb * glass_occ * (1.0 - glass_crack_vein * 0.55) * glass_refl_damp;

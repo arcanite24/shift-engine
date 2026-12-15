@@ -124,9 +124,9 @@ void apply_tod_post_settings(const DriveConfig& cfg, const world::TodSystem& tod
   ps.adapt_alpha = cfg.headless ? 1.0f : pcfg.adaptation_alpha(dt_sec);
 }
 
-void apply_circuit_post_settings(const DriveConfig& cfg, const world::SkyLightingSample& sky_sample,
-                                 bool is_night_preset, bool showroom_mode, const float vp[16],
-                                 const CameraProjParams& cam_proj, PostSettings& ps) {
+void apply_circuit_post_settings(const DriveConfig& cfg, const world::CircuitTrackLighting& track_lighting,
+                                 const world::SkyLightingSample& sky_sample, bool is_night_preset, bool showroom_mode,
+                                 const float vp[16], const CameraProjParams& cam_proj, PostSettings& ps) {
   ps.hable[0] = 0.700001f;
   ps.hable[1] = 0.038f;
   ps.hable[2] = 0.634f;
@@ -137,8 +137,8 @@ void apply_circuit_post_settings(const DriveConfig& cfg, const world::SkyLightin
   ps.auto_exposure = false;
   ps.exposure =
       (cfg.exposure_given > 0.0) ? float(cfg.exposure_given) : (0.42f * std::clamp(sky_sample.exposure, 0.75f, 1.35f));
-  ps.bloom_cutoff = 1.15f;
-  ps.bloom_scale = 0.55f;
+  ps.bloom_cutoff = track_lighting.parsed ? std::clamp(track_lighting.bloom_cutoff, 0.20f, 4.0f) : 1.15f;
+  ps.bloom_scale = track_lighting.parsed ? std::clamp(track_lighting.bloom_scale * 0.55f, 0.0f, 1.5f) : 0.55f;
   ps.bloom_persist = 0.001f;
   ps.bloom_lower_grad = 1.0f;
   ps.bloom_upper_grad = 1.0f;
@@ -420,7 +420,6 @@ PostSettings build_session_post_settings(const DriveConfig& cfg, bool has_tod, c
                                          bool showroom_mode, bool has_lut, bool is_cockpit, const float vp[16],
                                          const CameraProjParams& cam_proj, float dt_sec, float elapsed_sec,
                                          const PostCalibrationFn& tod_calibration) {
-  (void)track_lighting;
   PostSettings ps{};
   ps.enabled = cfg.post_on;
   ps.bloom = (cfg.bloom_flag != 0);
@@ -448,7 +447,7 @@ PostSettings build_session_post_settings(const DriveConfig& cfg, bool has_tod, c
     return ps;
   }
 
-  apply_circuit_post_settings(cfg, sky_sample, is_night_preset, showroom_mode, vp, cam_proj, ps);
+  apply_circuit_post_settings(cfg, track_lighting, sky_sample, is_night_preset, showroom_mode, vp, cam_proj, ps);
   return ps;
 }
 

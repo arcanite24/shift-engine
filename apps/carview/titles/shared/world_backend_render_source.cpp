@@ -217,13 +217,16 @@ WorldTriangles::Material build_batch_material(const world::WorldVisualBatch& b, 
     }
   }
 
-  // Pack decal_noise_c4 for interior (c0.z, c2.x), road specular/glossiness, or lightmap params.
+  // Pack decal_noise_c4 for interior (c0.z, c2.x), road specular/glossiness, reflective props
+  // (negative c4.y sentinel carrying authored refl_strength for H_DIFF_SPEC_REFL_*), or lightmap params.
   if (b.is_interior) {
     m.decal_noise_c4 = {b.lm_scale, b.ao_floor};
   } else if (b.is_decal_noise) {
     m.decal_noise_c4 = {b.decal_noise_c4[0], b.decal_noise_c4[1]};
   } else if (m.is_road != 0u) {
     m.decal_noise_c4 = {b.road_spec_scale, b.road_glossiness};
+  } else if (b.refl_strength > 0.01f && !is_water && !is_billboard) {
+    m.decal_noise_c4 = {b.has_lm_params ? b.lm_scale : 0.0f, -std::clamp(b.refl_strength, 0.01f, 4.5f)};
   } else if (b.has_lm_params) {
     m.decal_noise_c4 = {b.lm_scale, b.ao_floor};
   } else {

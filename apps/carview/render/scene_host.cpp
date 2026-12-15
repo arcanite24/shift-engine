@@ -63,7 +63,8 @@ world::TodState synthesize_tod_from_sky(const world::SkyLightingSample& sky) {
   t.atmo_top = sky.sky_top_rgb;
   t.atmo_bottom = sky.sky_horizon_rgb;
   t.fog_color = sky.fog_rgb;
-  t.fog_density = sky.fog_density;
+  t.fog_start = 150.0f;
+  t.fog_density = sky.fog_density * 100.0f;
   const float top_sum = sky.sky_top_rgb[0] + sky.sky_top_rgb[1] + sky.sky_top_rgb[2];
   t.switch_on_lights = (sky.sun_direction[1] < 0.08f || top_sum < 0.30f) ? 1.0f : 0.0f;
   return t;
@@ -449,7 +450,7 @@ void SceneHost::set_frame_state(const float view_proj[16], const std::array<floa
       world_glows_synced_ = true;
       last_streamed_glow_gen_ = glow_gen;
     }
-    overlay_.set_ocean_night_factor(eff_tod.switch_on_lights);
+    overlay_.set_ocean_night_factor(eff_tod.switch_on_lights, eff_tod.fog_color);
     overlay_.build_overlay(world_origin_x_, world_origin_z_, eye, real_time_sec, !showcase_pgeo_verts_.empty(),
                            overlay_scratch_);
   }

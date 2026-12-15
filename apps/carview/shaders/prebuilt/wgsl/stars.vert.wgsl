@@ -70,53 +70,53 @@ fn main_1() {
     let _e115 = pc;
     t = clamp(((_e106.w - _e108.params.x) / max((_e112.params.y - _e115.params.x), 0.0001f)), 0f, 1f);
     let _e128 = dir;
-    horizon = smoothstep(0f, 0.08f, _e128.y);
+    horizon = smoothstep(0f, 0.12f, _e128.y);
     let _e132 = pc;
     let _e135 = t;
     let _e136 = pc;
-    let _e141 = horizon;
-    v_alpha = ((_e132.params.w * pow(_e135, _e136.params.z)) * _e141);
-    let _e143 = v_alpha;
-    if (_e143 <= 0.0005f) {
+    let _e143 = horizon;
+    v_alpha = (((_e132.params.w * pow(_e135, (_e136.params.z + 2.5f))) * _e143) * 0.42f);
+    let _e147 = v_alpha;
+    if (_e147 <= 0.0005f) {
         {
             gl_Position = vec4<f32>(2f, 2f, 2f, 1f);
             v_alpha = 0f;
             return;
         }
     }
-    let _e152 = pc;
-    let _e154 = dir;
-    clip = (_e152.view_proj_rot * vec4<f32>(_e154.x, _e154.y, _e154.z, 0f));
-    let _e162 = clip;
-    if (_e162.w <= 0.0001f) {
+    let _e156 = pc;
+    let _e158 = dir;
+    clip = (_e156.view_proj_rot * vec4<f32>(_e158.x, _e158.y, _e158.z, 0f));
+    let _e166 = clip;
+    if (_e166.w <= 0.0001f) {
         {
             gl_Position = vec4<f32>(2f, 2f, 2f, 1f);
             v_alpha = 0f;
             return;
         }
     }
-    let _e173 = pc;
-    res_scale = clamp(((1f / max(_e173.viewport_inv.y, 0.00001f)) / 720f), 0.75f, 6f);
-    let _e186 = pc;
-    let _e191 = res_scale;
-    size_px = max(1f, (max(_e186.viewport_inv.w, 1f) * _e191));
-    let _e195 = clip;
-    let _e197 = clip;
-    ndc = (_e195.xy / vec2(_e197.w));
-    let _e202 = corner;
-    let _e203 = size_px;
-    let _e204 = pc;
-    offset_ndc = (_e202 * (_e203 * _e204.viewport_inv.xy));
-    let _e210 = ndc;
-    let _e211 = offset_ndc;
-    let _e212 = (_e210 + _e211);
+    let _e177 = pc;
+    res_scale = clamp(((1f / max(_e177.viewport_inv.y, 0.00001f)) / 720f), 0.75f, 6f);
+    let _e190 = pc;
+    let _e195 = res_scale;
+    size_px = max(1f, (max(_e190.viewport_inv.w, 1f) * _e195));
+    let _e199 = clip;
+    let _e201 = clip;
+    ndc = (_e199.xy / vec2(_e201.w));
+    let _e206 = corner;
+    let _e207 = size_px;
+    let _e208 = pc;
+    offset_ndc = (_e206 * (_e207 * _e208.viewport_inv.xy));
+    let _e214 = ndc;
+    let _e215 = offset_ndc;
+    let _e216 = (_e214 + _e215);
     if kReverseZ {
         local = 0f;
     } else {
         local = 1f;
     }
-    let _e216 = local;
-    gl_Position = vec4<f32>(_e212.x, _e212.y, _e216, 1f);
+    let _e220 = local;
+    gl_Position = vec4<f32>(_e216.x, _e216.y, _e220, 1f);
     return;
 }
 

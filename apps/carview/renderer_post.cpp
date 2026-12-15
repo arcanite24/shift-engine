@@ -722,7 +722,7 @@ void Renderer::record_post(VkCommandBuffer cmd, VkImageView final_view, VkPipeli
   const bool lut_perceptual = !graphics_.lut.empty() || (lut_image_size_ != 16u);
   const uint32_t flags = (s.bloom ? 1u : 0u) | (s.lut_enabled ? 2u : 0u) | (s.auto_exposure ? 4u : 0u) |
                          (lut_perceptual ? 8u : 0u);
-  float eff_desat = std::clamp(finite_or(s.desaturate, 0.0f), 0.0f, 1.0f);
+  float eff_desat = std::clamp(finite_or(s.desaturate, 0.0f), 0.0f, 1.5f);
   float eff_balance[3] = {finite_or(s.balance[0], 1.0f), finite_or(s.balance[1], 1.0f), finite_or(s.balance[2], 1.0f)};
   if (s.backdrop_blur) {
     const float bd_desat = std::clamp(finite_or(s.backdrop_blur_desat, 0.0f), 0.0f, 1.0f);

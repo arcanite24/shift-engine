@@ -16,7 +16,7 @@ namespace carview {
 class WorldPropsOverlay {
  public:
   void set_ocean_plane(bool enabled, float sea_level_y, std::array<float, 3> deep_color);
-  void set_ocean_night_factor(float night_factor);
+  void set_ocean_night_factor(float night_factor, std::array<float, 3> horizon_fog_rgb = {-1.0f, -1.0f, -1.0f});
   void set_checkpoints(std::span<const CheckpointArchGpuPose> checkpoints);
   void set_bonus_boards(std::span<const BonusBoardPose> boards);
   void set_festival_banners(std::span<const FestivalBannerGpuPose> banners);
@@ -37,6 +37,8 @@ class WorldPropsOverlay {
   bool ocean_enabled_ = false;
   float ocean_sea_level_y_ = 0.0f;
   float ocean_night_factor_ = 0.0f;
+  bool ocean_has_horizon_fog_ = false;
+  std::array<float, 3> ocean_horizon_fog_{0.66f, 0.78f, 0.88f};
   std::array<float, 3> ocean_deep_color_{0.03f, 0.24f, 0.40f};
   std::vector<CheckpointArchGpuPose> checkpoints_;
   std::vector<BonusBoardPose> boards_;

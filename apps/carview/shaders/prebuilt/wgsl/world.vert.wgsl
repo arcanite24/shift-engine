@@ -169,7 +169,6 @@ fn main_1() {
     var local_1: bool;
     var local_2: vec4<f32>;
     var local_3: vec2<f32>;
-    var prop_id: vec3<f32>;
     var dir: vec3<f32>;
     var local_4: f32;
     var has_water_attr: bool;
@@ -350,65 +349,48 @@ fn main_1() {
             let _e257 = flags;
             if ((_e257 & 8388608u) != 0u) {
                 {
-                    let _e263 = in_centre_1;
-                    let _e267 = in_centre_1;
-                    let _e272 = in_centre_1;
-                    if (((_e263.x != 0i) || (_e267.y != 0i)) || (_e272.z != 0i)) {
-                        {
-                            let _e277 = in_pos;
-                            let _e278 = in_centre_1;
-                            prop_id = floor((((_e277 + (vec3<f32>(_e278.xyz) * 0.1f)) * 0.5f) + vec3(0.5f)));
-                        }
-                    } else {
-                        {
-                            let _e290 = in_pos;
-                            let _e298 = in_pos;
-                            prop_id = vec3<f32>(floor(((_e290.x * 0.0625f) + 0.5f)), 0f, floor(((_e298.z * 0.0625f) + 0.5f)));
-                        }
-                    }
-                    let _e308 = prop_id;
-                    v_emissive_thresh = (0.06f + (0.88f * fract((sin(dot(_e308, vec3<f32>(12.9898f, 78.233f, 37.719f))) * 43758.547f))));
+                    v_emissive_thresh = 0.25f;
                 }
             } else {
                 {
                     v_emissive_thresh = 0.06f;
                 }
             }
-            let _e321 = flags;
-            if ((_e321 & kFlagSky) != 0u) {
+            let _e264 = flags;
+            if ((_e264 & kFlagSky) != 0u) {
                 {
-                    let _e325 = draw;
-                    let _e336 = in_position_1;
-                    dir = (mat3x3<f32>(_e325.model[0].xyz, _e325.model[1].xyz, _e325.model[2].xyz) * _e336);
-                    let _e339 = dir;
-                    v_position = _e339;
+                    let _e268 = draw;
+                    let _e279 = in_position_1;
+                    dir = (mat3x3<f32>(_e268.model[0].xyz, _e268.model[1].xyz, _e268.model[2].xyz) * _e279);
+                    let _e282 = dir;
+                    v_position = _e282;
                     v_normal = vec3(0f);
                     v_uv0_ = vec2(0f);
                     v_uv1_ = vec2(0f);
                     v_uv2_ = vec2(0f);
                     v_colour = vec4(1f);
-                    let _e350 = frame;
-                    let _e352 = frame;
-                    let _e355 = dir;
-                    let _e356 = (_e352.eye.xyz + _e355);
-                    gl_Position = (_e350.view_projection * vec4<f32>(_e356.x, _e356.y, _e356.z, 1f));
+                    let _e293 = frame;
+                    let _e295 = frame;
+                    let _e298 = dir;
+                    let _e299 = (_e295.eye.xyz + _e298);
+                    gl_Position = (_e293.view_projection * vec4<f32>(_e299.x, _e299.y, _e299.z, 1f));
                     if kReverseZ {
                         local_4 = 0f;
                     } else {
-                        let _e365 = gl_Position;
-                        local_4 = (_e365.w * 0.9999999f);
+                        let _e308 = gl_Position;
+                        local_4 = (_e308.w * 0.9999999f);
                     }
-                    let _e370 = local_4;
-                    gl_Position.z = _e370;
+                    let _e313 = local_4;
+                    gl_Position.z = _e313;
                     return;
                 }
             }
-            let _e371 = flags;
-            let _e375 = draw;
-            let _e381 = in_colour_1;
-            let _e386 = in_colour_1;
-            let _e391 = frame;
-            if ((((((_e371 & kFlagVertexLit) != 0u) && (_e375.params.w > 0.75f)) && (_e381.w > 0.01f)) && (_e386.w < 0.22f)) && (_e391.sky_color.w < 0.08f)) {
+            let _e314 = flags;
+            let _e318 = draw;
+            let _e324 = in_colour_1;
+            let _e329 = in_colour_1;
+            let _e334 = frame;
+            if ((((((_e314 & kFlagVertexLit) != 0u) && (_e318.params.w > 0.75f)) && (_e324.w > 0.01f)) && (_e329.w < 0.22f)) && (_e334.sky_color.w < 0.08f)) {
                 {
                     gl_Position = vec4<f32>(2f, 2f, 2f, 1f);
                     v_position = vec3(0f);
@@ -420,79 +402,79 @@ fn main_1() {
                     return;
                 }
             }
-            let _e414 = flags;
-            if ((_e414 & kFlagWater) != 0u) {
+            let _e357 = flags;
+            if ((_e357 & kFlagWater) != 0u) {
                 {
-                    let _e418 = in_colour_1;
-                    let _e422 = in_colour_1;
-                    let _e427 = in_colour_1;
-                    let _e432 = in_colour_1;
-                    let _e437 = in_uv0_1;
-                    let _e438 = in_uv0_1;
-                    has_water_attr = (((((_e418.x < 0.995f) || (_e422.y < 0.995f)) || (_e427.z < 0.995f)) || (_e432.w < 0.995f)) || (dot(_e437, _e438) > 0.000001f));
-                    let _e444 = has_water_attr;
-                    let _e445 = in_colour_1;
-                    if (_e444 && (_e445.x > 0.001f)) {
+                    let _e361 = in_colour_1;
+                    let _e365 = in_colour_1;
+                    let _e370 = in_colour_1;
+                    let _e375 = in_colour_1;
+                    let _e380 = in_uv0_1;
+                    let _e381 = in_uv0_1;
+                    has_water_attr = (((((_e361.x < 0.995f) || (_e365.y < 0.995f)) || (_e370.z < 0.995f)) || (_e375.w < 0.995f)) || (dot(_e380, _e381) > 0.000001f));
+                    let _e387 = has_water_attr;
+                    let _e388 = in_colour_1;
+                    if (_e387 && (_e388.x > 0.001f)) {
                         {
-                            let _e453 = in_colour_1;
-                            let _e458 = frame;
-                            let _e462 = kPiW;
-                            let _e463 = ((((10f * _e453.w) - 5f) + _e458.env_basis_x.w) + _e462);
-                            let _e465 = kPiW;
-                            let _e466 = (2f * _e465);
-                            let _e471 = kPiW;
-                            phase_2 = ((_e463 - (floor((_e463 / _e466)) * _e466)) - _e471);
-                            let _e475 = in_pos;
-                            let _e478 = in_colour_1;
-                            let _e481 = phase_2;
-                            in_pos.y = (_e475.y + ((0.05f * _e478.x) * sin(_e481)));
+                            let _e396 = in_colour_1;
+                            let _e401 = frame;
+                            let _e405 = kPiW;
+                            let _e406 = ((((10f * _e396.w) - 5f) + _e401.env_basis_x.w) + _e405);
+                            let _e408 = kPiW;
+                            let _e409 = (2f * _e408);
+                            let _e414 = kPiW;
+                            phase_2 = ((_e406 - (floor((_e406 / _e409)) * _e409)) - _e414);
+                            let _e418 = in_pos;
+                            let _e421 = in_colour_1;
+                            let _e424 = phase_2;
+                            in_pos.y = (_e418.y + ((0.05f * _e421.x) * sin(_e424)));
                         }
                     }
                 }
             }
-            let _e485 = draw;
-            let _e487 = in_pos;
-            world = (_e485.model * vec4<f32>(_e487.x, _e487.y, _e487.z, 1f));
-            let _e495 = draw;
-            normal_matrix = mat3x3<f32>(_e495.model[0].xyz, _e495.model[1].xyz, _e495.model[2].xyz);
-            let _e507 = flags;
-            let _e516 = flags;
-            let _e521 = frame;
-            if ((((_e507 & 896u) != 0u) && ((_e516 & kFlagBillboard) == 0u)) && (_e521.world_fade.y > 0f)) {
+            let _e428 = draw;
+            let _e430 = in_pos;
+            world = (_e428.model * vec4<f32>(_e430.x, _e430.y, _e430.z, 1f));
+            let _e438 = draw;
+            normal_matrix = mat3x3<f32>(_e438.model[0].xyz, _e438.model[1].xyz, _e438.model[2].xyz);
+            let _e450 = flags;
+            let _e459 = flags;
+            let _e464 = frame;
+            if ((((_e450 & 896u) != 0u) && ((_e459 & kFlagBillboard) == 0u)) && (_e464.world_fade.y > 0f)) {
                 {
-                    let _e527 = world;
-                    let _e529 = normal_matrix;
-                    let _e530 = in_centre_1;
-                    centre_1 = (_e527.xyz + (_e529 * (vec3<f32>(_e530.xyz) * 0.1f)));
-                    let _e538 = centre_1;
-                    let _e539 = frame;
-                    d_1 = length((_e538 - _e539.eye.xyz));
-                    let _e545 = frame;
-                    let _e548 = frame;
-                    let _e551 = frame;
-                    let _e555 = d_1;
-                    s_2 = smoothstep(_e545.world_fade.x, (_e548.world_fade.x + _e551.world_fade.y), _e555);
-                    let _e558 = frame;
-                    let _e561 = frame;
-                    let _e564 = d_1;
-                    e_1 = smoothstep(_e558.world_fade.z, _e561.world_fade.w, _e564);
-                    let _e567 = s_2;
-                    let _e568 = e_1;
-                    v_fade = vec2<f32>(_e567, _e568);
-                    let _e570 = flags;
-                    if ((_e570 & kFlagLodNear) != 0u) {
-                        let _e574 = s_2;
-                        local_5 = (_e574 >= 1f);
+                    let _e470 = world;
+                    let _e472 = normal_matrix;
+                    let _e473 = in_centre_1;
+                    centre_1 = (_e470.xyz + (_e472 * (vec3<f32>(_e473.xyz) * 0.1f)));
+                    let _e481 = centre_1;
+                    let _e482 = frame;
+                    d_1 = length((_e481 - _e482.eye.xyz));
+                    let _e488 = frame;
+                    let _e491 = frame;
+                    let _e494 = frame;
+                    let _e498 = d_1;
+                    s_2 = smoothstep(_e488.world_fade.x, (_e491.world_fade.x + _e494.world_fade.y), _e498);
+                    let _e501 = frame;
+                    let _e504 = frame;
+                    let _e507 = d_1;
+                    e_1 = smoothstep(_e501.world_fade.z, _e504.world_fade.w, _e507);
+                    let _e510 = s_2;
+                    let _e511 = e_1;
+                    v_fade = vec2<f32>(_e510, _e511);
+                    let _e513 = flags;
+                    if ((_e513 & kFlagLodNear) != 0u) {
+                        let _e517 = s_2;
+                        local_5 = (_e517 >= 1f);
                     } else {
-                        let _e577 = e_1;
-                        let _e580 = flags;
-                        let _e584 = s_2;
-                        local_5 = ((_e577 >= 1f) || (((_e580 & kFlagLodFar) != 0u) && (_e584 <= 0f)));
+                        let _e520 = e_1;
+                        let _e523 = flags;
+                        let _e527 = s_2;
+                        local_5 = ((_e520 >= 1f) || (((_e523 & kFlagLodFar) != 0u) && (_e527 <= 0f)));
                     }
-                    let _e590 = local_5;
-                    hidden = _e590;
-                    let _e592 = hidden;
-                    if _e592 {
+                    let _e533 = local_5;
+                    hidden = _e533;
+                    let _e535 = hidden;
+                    if _e535 {
                         {
                             gl_Position = vec4<f32>(2f, 2f, 2f, 1f);
                             v_position = vec3(0f);
@@ -506,63 +488,63 @@ fn main_1() {
                     }
                 }
             }
-            let _e610 = flags;
-            if ((_e610 & kFlagBillboard) != 0u) {
+            let _e553 = flags;
+            if ((_e553 & kFlagBillboard) != 0u) {
                 {
-                    let _e614 = normal_matrix;
-                    let _e615 = in_normal_1;
-                    u = normalize((_e614 * _e615.xyz));
-                    let _e620 = frame;
-                    let _e623 = world;
-                    to_eye = (_e620.eye.xyz - _e623.xyz);
-                    let _e627 = to_eye;
-                    eye_dist = length(_e627);
+                    let _e557 = normal_matrix;
+                    let _e558 = in_normal_1;
+                    u = normalize((_e557 * _e558.xyz));
+                    let _e563 = frame;
+                    let _e566 = world;
+                    to_eye = (_e563.eye.xyz - _e566.xyz);
+                    let _e570 = to_eye;
+                    eye_dist = length(_e570);
                     v_fade = vec2<f32>(1f, 0f);
-                    let _e633 = frame;
-                    if (_e633.world_fade.y > 0f) {
+                    let _e576 = frame;
+                    if (_e576.world_fade.y > 0f) {
                         {
-                            let _e638 = flags;
-                            is_distant_proxy = ((_e638 & kFlagLodFar) != 0u);
-                            let _e643 = is_distant_proxy;
-                            if _e643 {
-                                let _e644 = frame;
-                                local_6 = _e644.world_fade.z;
+                            let _e581 = flags;
+                            is_distant_proxy = ((_e581 & kFlagLodFar) != 0u);
+                            let _e586 = is_distant_proxy;
+                            if _e586 {
+                                let _e587 = frame;
+                                local_6 = _e587.world_fade.z;
                             } else {
                                 local_6 = 8f;
                             }
-                            let _e649 = local_6;
-                            near_start = _e649;
-                            let _e651 = is_distant_proxy;
-                            if _e651 {
-                                let _e652 = frame;
-                                let _e655 = frame;
-                                local_7 = max(_e652.world_fade.w, (_e655.world_fade.z + 1f));
+                            let _e592 = local_6;
+                            near_start = _e592;
+                            let _e594 = is_distant_proxy;
+                            if _e594 {
+                                let _e595 = frame;
+                                let _e598 = frame;
+                                local_7 = max(_e595.world_fade.w, (_e598.world_fade.z + 1f));
                             } else {
-                                let _e661 = near_start;
-                                let _e662 = frame;
-                                local_7 = (_e661 + min(max(_e662.world_fade.y, 12f), 18f));
+                                let _e604 = near_start;
+                                let _e605 = frame;
+                                local_7 = (_e604 + min(max(_e605.world_fade.y, 12f), 18f));
                             }
-                            let _e671 = local_7;
-                            near_end = _e671;
-                            let _e673 = near_start;
-                            let _e674 = near_end;
-                            let _e675 = eye_dist;
-                            s_3 = smoothstep(_e673, _e674, _e675);
-                            let _e678 = frame;
-                            far_end = clamp((_e678.world_fade.w * 3.1f), 820f, 2400f);
-                            let _e687 = far_end;
-                            let _e688 = frame;
-                            far_start = (_e687 - max((_e688.world_fade.y * 8f), 180f));
-                            let _e697 = far_start;
-                            let _e698 = far_end;
-                            let _e699 = eye_dist;
-                            e_2 = smoothstep(_e697, _e698, _e699);
-                            let _e702 = s_3;
-                            let _e703 = e_2;
-                            v_fade = vec2<f32>(_e702, _e703);
-                            let _e705 = s_3;
-                            let _e708 = e_2;
-                            if ((_e705 <= 0.001f) || (_e708 >= 0.999f)) {
+                            let _e614 = local_7;
+                            near_end = _e614;
+                            let _e616 = near_start;
+                            let _e617 = near_end;
+                            let _e618 = eye_dist;
+                            s_3 = smoothstep(_e616, _e617, _e618);
+                            let _e621 = frame;
+                            far_end = clamp((_e621.world_fade.w * 3.1f), 820f, 2400f);
+                            let _e630 = far_end;
+                            let _e631 = frame;
+                            far_start = (_e630 - max((_e631.world_fade.y * 8f), 180f));
+                            let _e640 = far_start;
+                            let _e641 = far_end;
+                            let _e642 = eye_dist;
+                            e_2 = smoothstep(_e640, _e641, _e642);
+                            let _e645 = s_3;
+                            let _e646 = e_2;
+                            v_fade = vec2<f32>(_e645, _e646);
+                            let _e648 = s_3;
+                            let _e651 = e_2;
+                            if ((_e648 <= 0.001f) || (_e651 >= 0.999f)) {
                                 {
                                     gl_Position = vec4<f32>(2f, 2f, 2f, 1f);
                                     v_position = vec3(0f);
@@ -576,358 +558,358 @@ fn main_1() {
                             }
                         }
                     }
-                    let _e729 = u;
-                    let _e730 = to_eye;
-                    r = cross(_e729, _e730);
-                    let _e733 = r;
-                    len = length(_e733);
-                    let _e736 = len;
-                    if (_e736 > 0.0001f) {
-                        let _e739 = r;
-                        let _e740 = len;
-                        local_8 = (_e739 / vec3(_e740));
+                    let _e672 = u;
+                    let _e673 = to_eye;
+                    r = cross(_e672, _e673);
+                    let _e676 = r;
+                    len = length(_e676);
+                    let _e679 = len;
+                    if (_e679 > 0.0001f) {
+                        let _e682 = r;
+                        let _e683 = len;
+                        local_8 = (_e682 / vec3(_e683));
                     } else {
                         local_8 = vec3<f32>(1f, 0f, 0f);
                     }
-                    let _e748 = local_8;
-                    r = _e748;
-                    let _e752 = frame;
-                    t_bb = _e752.env_basis_x.w;
+                    let _e691 = local_8;
+                    r = _e691;
+                    let _e695 = frame;
+                    t_bb = _e695.env_basis_x.w;
                     resolve_wind_params((&wspd_raw), (&wamp_raw));
-                    let _e762 = wspd_raw;
-                    wspd_bb = max(_e762, 0.4f);
-                    let _e766 = wamp_raw;
-                    wamp_bb = clamp(_e766, 0f, 0.85f);
-                    let _e771 = in_uv1_1;
-                    let _e775 = wamp_bb;
-                    let _e779 = eye_dist;
-                    if (((_e771.y > 0.01f) && (_e775 > 0.001f)) && (_e779 < 260f)) {
+                    let _e705 = wspd_raw;
+                    wspd_bb = max(_e705, 0.4f);
+                    let _e709 = wamp_raw;
+                    wamp_bb = clamp(_e709, 0f, 0.85f);
+                    let _e714 = in_uv1_1;
+                    let _e718 = wamp_bb;
+                    let _e722 = eye_dist;
+                    if (((_e714.y > 0.01f) && (_e718 > 0.001f)) && (_e722 < 260f)) {
                         {
-                            let _e783 = t_bb;
-                            let _e784 = wspd_bb;
-                            let _e785 = dynamic_wind_xz(_e783, _e784);
-                            w_xz = _e785;
-                            let _e787 = frame;
-                            let _e790 = w_xz;
-                            let _e793 = frame;
-                            let _e796 = w_xz;
-                            wind_world = ((_e787.env_basis_x.xyz * _e790.x) + (_e793.env_basis_z.xyz * _e796.y));
-                            let _e801 = wind_world;
-                            let _e802 = u;
-                            let _e803 = wind_world;
-                            let _e804 = u;
-                            wind_world = (_e801 - (_e802 * dot(_e803, _e804)));
-                            let _e808 = wind_world;
-                            wlen = length(_e808);
-                            let _e811 = wlen;
-                            if (_e811 > 0.0001f) {
-                                let _e814 = wind_world;
-                                let _e815 = wlen;
-                                local_9 = (_e814 / vec3(_e815));
+                            let _e726 = t_bb;
+                            let _e727 = wspd_bb;
+                            let _e728 = dynamic_wind_xz(_e726, _e727);
+                            w_xz = _e728;
+                            let _e730 = frame;
+                            let _e733 = w_xz;
+                            let _e736 = frame;
+                            let _e739 = w_xz;
+                            wind_world = ((_e730.env_basis_x.xyz * _e733.x) + (_e736.env_basis_z.xyz * _e739.y));
+                            let _e744 = wind_world;
+                            let _e745 = u;
+                            let _e746 = wind_world;
+                            let _e747 = u;
+                            wind_world = (_e744 - (_e745 * dot(_e746, _e747)));
+                            let _e751 = wind_world;
+                            wlen = length(_e751);
+                            let _e754 = wlen;
+                            if (_e754 > 0.0001f) {
+                                let _e757 = wind_world;
+                                let _e758 = wlen;
+                                local_9 = (_e757 / vec3(_e758));
                             } else {
-                                let _e818 = r;
-                                local_9 = _e818;
+                                let _e761 = r;
+                                local_9 = _e761;
                             }
-                            let _e820 = local_9;
-                            wind_dir = _e820;
-                            let _e822 = u;
-                            let _e823 = wind_dir;
-                            wind_side = cross(_e822, _e823);
-                            let _e826 = in_pos;
-                            let _e828 = w_xz;
-                            let _e832 = t_bb;
-                            let _e833 = wspd_bb;
-                            phase_3 = (dot(_e826.xz, (_e828 * 0.2f)) - ((_e832 * _e833) * 1.15f));
-                            let _e839 = phase_3;
-                            let _e842 = phase_3;
-                            gust = (sin(_e839) + (0.35f * sin(((_e842 * 2.3f) + 1.1f))));
-                            let _e851 = phase_3;
-                            cross_gust = (sin(((_e851 * 1.47f) + 2.4f)) * 0.22f);
-                            let _e860 = wamp_bb;
-                            let _e861 = in_uv1_1;
-                            amp = (_e860 * min((_e861.y * 0.045f), 0.4f));
-                            let _e869 = wind_dir;
-                            let _e870 = gust;
-                            let _e872 = wind_side;
-                            let _e873 = cross_gust;
-                            let _e876 = amp;
-                            bb_sway = (((_e869 * _e870) + (_e872 * _e873)) * _e876);
+                            let _e763 = local_9;
+                            wind_dir = _e763;
+                            let _e765 = u;
+                            let _e766 = wind_dir;
+                            wind_side = cross(_e765, _e766);
+                            let _e769 = in_pos;
+                            let _e771 = w_xz;
+                            let _e775 = t_bb;
+                            let _e776 = wspd_bb;
+                            phase_3 = (dot(_e769.xz, (_e771 * 0.2f)) - ((_e775 * _e776) * 1.15f));
+                            let _e782 = phase_3;
+                            let _e785 = phase_3;
+                            gust = (sin(_e782) + (0.35f * sin(((_e785 * 2.3f) + 1.1f))));
+                            let _e794 = phase_3;
+                            cross_gust = (sin(((_e794 * 1.47f) + 2.4f)) * 0.22f);
+                            let _e803 = wamp_bb;
+                            let _e804 = in_uv1_1;
+                            amp = (_e803 * min((_e804.y * 0.045f), 0.4f));
+                            let _e812 = wind_dir;
+                            let _e813 = gust;
+                            let _e815 = wind_side;
+                            let _e816 = cross_gust;
+                            let _e819 = amp;
+                            bb_sway = (((_e812 * _e813) + (_e815 * _e816)) * _e819);
                         }
                     }
-                    let _e878 = world;
-                    let _e880 = world;
-                    let _e882 = r;
-                    let _e883 = in_uv1_1;
-                    let _e886 = u;
-                    let _e887 = in_uv1_1;
-                    let _e891 = bb_sway;
-                    let _e893 = (_e880.xyz + (((_e882 * _e883.x) + (_e886 * _e887.y)) + _e891));
-                    world.x = _e893.x;
-                    world.y = _e893.y;
-                    world.z = _e893.z;
-                    let _e900 = world;
-                    v_position = _e900.xyz;
-                    let _e902 = u;
-                    let _e905 = to_eye;
-                    v_normal = normalize(((_e902 * 0.65f) + (normalize((_e905 + vec3<f32>(0f, 0.001f, 0f))) * 0.35f)));
-                    let _e916 = in_uv0_1;
-                    v_uv0_ = _e916;
-                    let _e917 = in_uv1_1;
-                    v_uv1_ = _e917;
+                    let _e821 = world;
+                    let _e823 = world;
+                    let _e825 = r;
+                    let _e826 = in_uv1_1;
+                    let _e829 = u;
+                    let _e830 = in_uv1_1;
+                    let _e834 = bb_sway;
+                    let _e836 = (_e823.xyz + (((_e825 * _e826.x) + (_e829 * _e830.y)) + _e834));
+                    world.x = _e836.x;
+                    world.y = _e836.y;
+                    world.z = _e836.z;
+                    let _e843 = world;
+                    v_position = _e843.xyz;
+                    let _e845 = u;
+                    let _e848 = to_eye;
+                    v_normal = normalize(((_e845 * 0.65f) + (normalize((_e848 + vec3<f32>(0f, 0.001f, 0f))) * 0.35f)));
+                    let _e859 = in_uv0_1;
+                    v_uv0_ = _e859;
+                    let _e860 = in_uv1_1;
+                    v_uv1_ = _e860;
                     v_uv2_ = vec2(0f);
-                    let _e920 = in_colour_1;
-                    v_colour = _e920;
-                    let _e921 = frame;
-                    let _e923 = world;
-                    gl_Position = (_e921.view_projection * _e923);
+                    let _e863 = in_colour_1;
+                    v_colour = _e863;
+                    let _e864 = frame;
+                    let _e866 = world;
+                    gl_Position = (_e864.view_projection * _e866);
                     return;
                 }
             }
-            let _e925 = world;
-            v_position = _e925.xyz;
-            let _e927 = in_normal_1;
-            let _e929 = in_normal_1;
-            if (dot(_e927.xyz, _e929.xyz) > 0.01f) {
-                let _e934 = normal_matrix;
-                let _e935 = in_normal_1;
-                local_10 = (_e934 * _e935.xyz);
+            let _e868 = world;
+            v_position = _e868.xyz;
+            let _e870 = in_normal_1;
+            let _e872 = in_normal_1;
+            if (dot(_e870.xyz, _e872.xyz) > 0.01f) {
+                let _e877 = normal_matrix;
+                let _e878 = in_normal_1;
+                local_10 = (_e877 * _e878.xyz);
             } else {
                 local_10 = vec3(0f);
             }
-            let _e941 = local_10;
-            v_normal = _e941;
-            let _e942 = draw;
-            blend_v = u32((_e942.params.x + 0.5f));
-            let _e949 = flags;
-            is_tree_sway = ((_e949 & 393216u) == 393216u);
-            let _e959 = is_tree_sway;
-            let _e960 = flags;
-            if (_e959 && ((_e960 & kFlagWater) == 0u)) {
+            let _e884 = local_10;
+            v_normal = _e884;
+            let _e885 = draw;
+            blend_v = u32((_e885.params.x + 0.5f));
+            let _e892 = flags;
+            is_tree_sway = ((_e892 & 393216u) == 393216u);
+            let _e902 = is_tree_sway;
+            let _e903 = flags;
+            if (_e902 && ((_e903 & kFlagWater) == 0u)) {
                 {
-                    let _e965 = world;
-                    let _e967 = frame;
-                    sway_to_eye = (_e965.xyz - _e967.eye.xyz);
-                    let _e972 = in_centre_1;
-                    rel_y = (-(f32(_e972.y)) * 0.1f);
+                    let _e908 = world;
+                    let _e910 = frame;
+                    sway_to_eye = (_e908.xyz - _e910.eye.xyz);
+                    let _e915 = in_centre_1;
+                    rel_y = (-(f32(_e915.y)) * 0.1f);
                     resolve_wind_params((&wspd_raw_1), (&wamp_raw_1));
-                    let _e985 = wamp_raw_1;
-                    wamp_1 = clamp(_e985, 0f, 0.65f);
-                    let _e990 = sway_to_eye;
-                    let _e991 = sway_to_eye;
-                    let _e997 = rel_y;
-                    let _e1001 = wamp_1;
-                    if (((dot(_e990, _e991) < 9025f) && (_e997 > 1.2f)) && (_e1001 > 0.001f)) {
+                    let _e928 = wamp_raw_1;
+                    wamp_1 = clamp(_e928, 0f, 0.65f);
+                    let _e933 = sway_to_eye;
+                    let _e934 = sway_to_eye;
+                    let _e940 = rel_y;
+                    let _e944 = wamp_1;
+                    if (((dot(_e933, _e934) < 9025f) && (_e940 > 1.2f)) && (_e944 > 0.001f)) {
                         {
-                            let _e1005 = frame;
-                            t_1 = _e1005.env_basis_x.w;
-                            let _e1009 = wspd_raw_1;
-                            wspd_1 = max(_e1009, 0.5f);
-                            let _e1013 = draw;
-                            up_v = normalize(_e1013.up.xyz);
-                            let _e1018 = draw;
-                            let _e1022 = up_v;
-                            let _e1023 = draw;
-                            let _e1027 = up_v;
-                            sun_h = (-(_e1018.sun.xyz) - (_e1022 * dot(-(_e1023.sun.xyz), _e1027)));
-                            let _e1032 = sun_h;
-                            sh_len = length(_e1032);
-                            let _e1035 = t_1;
-                            let _e1036 = wspd_1;
-                            let _e1037 = dynamic_wind_xz(_e1035, _e1036);
-                            w_xz_1 = _e1037;
-                            let _e1039 = sh_len;
-                            if (_e1039 > 0.08f) {
-                                let _e1042 = sun_h;
-                                let _e1043 = sh_len;
-                                local_11 = (_e1042 / vec3(_e1043));
+                            let _e948 = frame;
+                            t_1 = _e948.env_basis_x.w;
+                            let _e952 = wspd_raw_1;
+                            wspd_1 = max(_e952, 0.5f);
+                            let _e956 = draw;
+                            up_v = normalize(_e956.up.xyz);
+                            let _e961 = draw;
+                            let _e965 = up_v;
+                            let _e966 = draw;
+                            let _e970 = up_v;
+                            sun_h = (-(_e961.sun.xyz) - (_e965 * dot(-(_e966.sun.xyz), _e970)));
+                            let _e975 = sun_h;
+                            sh_len = length(_e975);
+                            let _e978 = t_1;
+                            let _e979 = wspd_1;
+                            let _e980 = dynamic_wind_xz(_e978, _e979);
+                            w_xz_1 = _e980;
+                            let _e982 = sh_len;
+                            if (_e982 > 0.08f) {
+                                let _e985 = sun_h;
+                                let _e986 = sh_len;
+                                local_11 = (_e985 / vec3(_e986));
                             } else {
-                                let _e1046 = frame;
-                                let _e1049 = w_xz_1;
-                                let _e1052 = frame;
-                                let _e1055 = w_xz_1;
-                                local_11 = normalize(((_e1046.env_basis_x.xyz * _e1049.x) + (_e1052.env_basis_z.xyz * _e1055.y)));
+                                let _e989 = frame;
+                                let _e992 = w_xz_1;
+                                let _e995 = frame;
+                                let _e998 = w_xz_1;
+                                local_11 = normalize(((_e989.env_basis_x.xyz * _e992.x) + (_e995.env_basis_z.xyz * _e998.y)));
                             }
-                            let _e1061 = local_11;
-                            wind_dir_1 = _e1061;
-                            let _e1063 = in_pos;
-                            let _e1064 = in_centre_1;
-                            prop_base = (_e1063 + (vec3<f32>(_e1064.xyz) * 0.1f));
-                            let _e1071 = prop_base;
-                            let _e1073 = prop_base;
-                            tree_phase = ((_e1071.x + _e1073.z) * 0.12f);
-                            let _e1079 = t_1;
-                            let _e1081 = wspd_1;
-                            let _e1084 = tree_phase;
-                            let _e1085 = crysis_wind_waves((_e1079 * (0.45f * _e1081)), _e1084);
-                            w_trunk = _e1085;
-                            let _e1087 = t_1;
-                            let _e1089 = wspd_1;
-                            let _e1092 = tree_phase;
-                            let _e1093 = in_pos;
-                            let _e1101 = crysis_wind_waves((_e1087 * (0.65f * _e1089)), (_e1092 + dot(_e1093.xyz, vec3<f32>(0.37f, 0.23f, 0.41f))));
-                            w_leaf = _e1101;
-                            let _e1105 = rel_y;
-                            height_w = smoothstep(1.2f, 8.5f, _e1105);
-                            let _e1108 = height_w;
-                            let _e1109 = wamp_1;
-                            w_scale = (_e1108 * min(_e1109, 0.55f));
-                            let _e1114 = w_trunk;
-                            let _e1117 = w_trunk;
-                            bend_sig = ((((_e1114.x + (0.5f * _e1117.y)) / 1.5f) * 2f) - 1f);
-                            let _e1128 = bend_sig;
-                            let _e1129 = rel_y;
-                            let _e1135 = w_scale;
-                            bend_amp = ((_e1128 * min((_e1129 * 0.028f), 0.24f)) * _e1135);
-                            let _e1138 = normal_matrix;
-                            let _e1139 = in_centre_1;
-                            rel_world = -((_e1138 * (vec3<f32>(_e1139.xyz) * 0.1f)));
-                            let _e1147 = rel_world;
-                            orig_len = length(_e1147);
-                            let _e1150 = orig_len;
-                            if (_e1150 > 0.05f) {
+                            let _e1004 = local_11;
+                            wind_dir_1 = _e1004;
+                            let _e1006 = in_pos;
+                            let _e1007 = in_centre_1;
+                            prop_base = (_e1006 + (vec3<f32>(_e1007.xyz) * 0.1f));
+                            let _e1014 = prop_base;
+                            let _e1016 = prop_base;
+                            tree_phase = ((_e1014.x + _e1016.z) * 0.12f);
+                            let _e1022 = t_1;
+                            let _e1024 = wspd_1;
+                            let _e1027 = tree_phase;
+                            let _e1028 = crysis_wind_waves((_e1022 * (0.45f * _e1024)), _e1027);
+                            w_trunk = _e1028;
+                            let _e1030 = t_1;
+                            let _e1032 = wspd_1;
+                            let _e1035 = tree_phase;
+                            let _e1036 = in_pos;
+                            let _e1044 = crysis_wind_waves((_e1030 * (0.65f * _e1032)), (_e1035 + dot(_e1036.xyz, vec3<f32>(0.37f, 0.23f, 0.41f))));
+                            w_leaf = _e1044;
+                            let _e1048 = rel_y;
+                            height_w = smoothstep(1.2f, 8.5f, _e1048);
+                            let _e1051 = height_w;
+                            let _e1052 = wamp_1;
+                            w_scale = (_e1051 * min(_e1052, 0.55f));
+                            let _e1057 = w_trunk;
+                            let _e1060 = w_trunk;
+                            bend_sig = ((((_e1057.x + (0.5f * _e1060.y)) / 1.5f) * 2f) - 1f);
+                            let _e1071 = bend_sig;
+                            let _e1072 = rel_y;
+                            let _e1078 = w_scale;
+                            bend_amp = ((_e1071 * min((_e1072 * 0.028f), 0.24f)) * _e1078);
+                            let _e1081 = normal_matrix;
+                            let _e1082 = in_centre_1;
+                            rel_world = -((_e1081 * (vec3<f32>(_e1082.xyz) * 0.1f)));
+                            let _e1090 = rel_world;
+                            orig_len = length(_e1090);
+                            let _e1093 = orig_len;
+                            if (_e1093 > 0.05f) {
                                 {
-                                    let _e1153 = rel_world;
-                                    let _e1154 = wind_dir_1;
-                                    let _e1155 = bend_amp;
-                                    bent_rel = (_e1153 + (_e1154 * _e1155));
-                                    let _e1159 = world;
-                                    let _e1161 = rel_world;
-                                    pivot_world = (_e1159.xyz - _e1161);
-                                    let _e1164 = world;
-                                    let _e1166 = pivot_world;
-                                    let _e1167 = bent_rel;
-                                    let _e1169 = orig_len;
-                                    let _e1171 = (_e1166 + (normalize(_e1167) * _e1169));
-                                    world.x = _e1171.x;
-                                    world.y = _e1171.y;
-                                    world.z = _e1171.z;
+                                    let _e1096 = rel_world;
+                                    let _e1097 = wind_dir_1;
+                                    let _e1098 = bend_amp;
+                                    bent_rel = (_e1096 + (_e1097 * _e1098));
+                                    let _e1102 = world;
+                                    let _e1104 = rel_world;
+                                    pivot_world = (_e1102.xyz - _e1104);
+                                    let _e1107 = world;
+                                    let _e1109 = pivot_world;
+                                    let _e1110 = bent_rel;
+                                    let _e1112 = orig_len;
+                                    let _e1114 = (_e1109 + (normalize(_e1110) * _e1112));
+                                    world.x = _e1114.x;
+                                    world.y = _e1114.y;
+                                    world.z = _e1114.z;
                                 }
                             } else {
                                 {
-                                    let _e1178 = world;
-                                    let _e1180 = world;
-                                    let _e1182 = wind_dir_1;
-                                    let _e1183 = bend_amp;
-                                    let _e1185 = (_e1180.xyz + (_e1182 * _e1183));
-                                    world.x = _e1185.x;
-                                    world.y = _e1185.y;
-                                    world.z = _e1185.z;
+                                    let _e1121 = world;
+                                    let _e1123 = world;
+                                    let _e1125 = wind_dir_1;
+                                    let _e1126 = bend_amp;
+                                    let _e1128 = (_e1123.xyz + (_e1125 * _e1126));
+                                    world.x = _e1128.x;
+                                    world.y = _e1128.y;
+                                    world.z = _e1128.z;
                                 }
                             }
-                            let _e1192 = in_colour_1;
-                            leaf_w = dot(_e1192.xyz, vec3(0.3333f));
-                            let _e1198 = v_normal;
-                            let _e1199 = v_normal;
-                            if (dot(_e1198, _e1199) > 0.0001f) {
-                                let _e1203 = v_normal;
-                                local_12 = normalize(_e1203);
+                            let _e1135 = in_colour_1;
+                            leaf_w = dot(_e1135.xyz, vec3(0.3333f));
+                            let _e1141 = v_normal;
+                            let _e1142 = v_normal;
+                            if (dot(_e1141, _e1142) > 0.0001f) {
+                                let _e1146 = v_normal;
+                                local_12 = normalize(_e1146);
                             } else {
-                                let _e1205 = wind_dir_1;
-                                local_12 = _e1205;
+                                let _e1148 = wind_dir_1;
+                                local_12 = _e1148;
                             }
-                            let _e1207 = local_12;
-                            n_dir = _e1207;
-                            let _e1209 = w_leaf;
-                            let _e1217 = w_scale;
-                            flutter_n = ((((_e1209.z * 2f) - 1f) * 0.026f) * _e1217);
-                            let _e1220 = w_leaf;
-                            let _e1228 = w_scale;
-                            flutter_y = ((((_e1220.w * 2f) - 1f) * 0.018f) * _e1228);
-                            let _e1231 = world;
-                            let _e1233 = world;
-                            let _e1235 = n_dir;
-                            let _e1236 = flutter_n;
-                            let _e1238 = up_v;
-                            let _e1239 = flutter_y;
-                            let _e1242 = leaf_w;
-                            let _e1244 = (_e1233.xyz + (((_e1235 * _e1236) + (_e1238 * _e1239)) * _e1242));
-                            world.x = _e1244.x;
-                            world.y = _e1244.y;
-                            world.z = _e1244.z;
-                            let _e1251 = world;
-                            v_position = _e1251.xyz;
+                            let _e1150 = local_12;
+                            n_dir = _e1150;
+                            let _e1152 = w_leaf;
+                            let _e1160 = w_scale;
+                            flutter_n = ((((_e1152.z * 2f) - 1f) * 0.026f) * _e1160);
+                            let _e1163 = w_leaf;
+                            let _e1171 = w_scale;
+                            flutter_y = ((((_e1163.w * 2f) - 1f) * 0.018f) * _e1171);
+                            let _e1174 = world;
+                            let _e1176 = world;
+                            let _e1178 = n_dir;
+                            let _e1179 = flutter_n;
+                            let _e1181 = up_v;
+                            let _e1182 = flutter_y;
+                            let _e1185 = leaf_w;
+                            let _e1187 = (_e1176.xyz + (((_e1178 * _e1179) + (_e1181 * _e1182)) * _e1185));
+                            world.x = _e1187.x;
+                            world.y = _e1187.y;
+                            world.z = _e1187.z;
+                            let _e1194 = world;
+                            v_position = _e1194.xyz;
                         }
                     }
                 }
             } else {
-                let _e1253 = flags;
-                if ((_e1253 & kFlagAnimFlag) != 0u) {
+                let _e1196 = flags;
+                if ((_e1196 & kFlagAnimFlag) != 0u) {
                     {
-                        let _e1257 = frame;
-                        t_2 = _e1257.env_basis_x.w;
+                        let _e1200 = frame;
+                        t_2 = _e1200.env_basis_x.w;
                         resolve_wind_params((&wspd_raw_2), (&wamp_raw_2));
-                        let _e1267 = wspd_raw_2;
-                        wspd_2 = clamp(max(_e1267, 0.8f), 0.8f, 2.2f);
-                        let _e1274 = wamp_raw_2;
-                        wamp_2 = clamp(_e1274, 0.05f, 0.45f);
-                        let _e1279 = t_2;
-                        let _e1280 = wspd_2;
-                        let _e1281 = dynamic_wind_xz(_e1279, _e1280);
-                        w_xz_2 = _e1281;
-                        let _e1283 = in_uv0_1;
-                        let _e1290 = in_colour_1;
-                        let _e1292 = in_uv0_1;
-                        pin = (clamp(_e1283.x, 0f, 1f) * smoothstep(0f, 0.25f, max(_e1290.w, _e1292.x)));
-                        let _e1298 = in_pos;
-                        let _e1300 = w_xz_2;
-                        let _e1305 = w_xz_2;
-                        phase_4 = dot(_e1298.xyz, vec3<f32>((_e1300.x * 1.35f), 0.65f, (_e1305.y * 1.35f)));
-                        let _e1312 = t_2;
-                        let _e1314 = wspd_2;
-                        let _e1319 = phase_4;
-                        let _e1323 = t_2;
-                        let _e1326 = phase_4;
-                        wave = (sin(((_e1312 * (2.6f + (_e1314 * 1.4f))) - _e1319)) + (0.25f * sin(((_e1323 * 5.4f) - (_e1326 * 1.6f)))));
-                        let _e1334 = v_normal;
-                        let _e1337 = v_normal;
-                        horiz_n = vec3<f32>(_e1334.x, 0f, _e1337.z);
-                        let _e1341 = frame;
-                        let _e1344 = w_xz_2;
-                        let _e1347 = frame;
-                        let _e1350 = w_xz_2;
-                        fallback_dir = normalize(((_e1341.env_basis_x.xyz * _e1344.x) + (_e1347.env_basis_z.xyz * _e1350.y)));
-                        let _e1356 = horiz_n;
-                        if (length(_e1356) > 0.15f) {
-                            let _e1360 = horiz_n;
-                            local_13 = normalize(_e1360);
+                        let _e1210 = wspd_raw_2;
+                        wspd_2 = clamp(max(_e1210, 0.8f), 0.8f, 2.2f);
+                        let _e1217 = wamp_raw_2;
+                        wamp_2 = clamp(_e1217, 0.05f, 0.45f);
+                        let _e1222 = t_2;
+                        let _e1223 = wspd_2;
+                        let _e1224 = dynamic_wind_xz(_e1222, _e1223);
+                        w_xz_2 = _e1224;
+                        let _e1226 = in_uv0_1;
+                        let _e1233 = in_colour_1;
+                        let _e1235 = in_uv0_1;
+                        pin = (clamp(_e1226.x, 0f, 1f) * smoothstep(0f, 0.25f, max(_e1233.w, _e1235.x)));
+                        let _e1241 = in_pos;
+                        let _e1243 = w_xz_2;
+                        let _e1248 = w_xz_2;
+                        phase_4 = dot(_e1241.xyz, vec3<f32>((_e1243.x * 1.35f), 0.65f, (_e1248.y * 1.35f)));
+                        let _e1255 = t_2;
+                        let _e1257 = wspd_2;
+                        let _e1262 = phase_4;
+                        let _e1266 = t_2;
+                        let _e1269 = phase_4;
+                        wave = (sin(((_e1255 * (2.6f + (_e1257 * 1.4f))) - _e1262)) + (0.25f * sin(((_e1266 * 5.4f) - (_e1269 * 1.6f)))));
+                        let _e1277 = v_normal;
+                        let _e1280 = v_normal;
+                        horiz_n = vec3<f32>(_e1277.x, 0f, _e1280.z);
+                        let _e1284 = frame;
+                        let _e1287 = w_xz_2;
+                        let _e1290 = frame;
+                        let _e1293 = w_xz_2;
+                        fallback_dir = normalize(((_e1284.env_basis_x.xyz * _e1287.x) + (_e1290.env_basis_z.xyz * _e1293.y)));
+                        let _e1299 = horiz_n;
+                        if (length(_e1299) > 0.15f) {
+                            let _e1303 = horiz_n;
+                            local_13 = normalize(_e1303);
                         } else {
-                            let _e1362 = fallback_dir;
-                            local_13 = _e1362;
+                            let _e1305 = fallback_dir;
+                            local_13 = _e1305;
                         }
-                        let _e1364 = local_13;
-                        wave_dir = _e1364;
-                        let _e1366 = world;
-                        let _e1368 = world;
-                        let _e1370 = wave_dir;
-                        let _e1371 = wave;
-                        let _e1372 = pin;
-                        let _e1375 = wamp_2;
-                        let _e1381 = (_e1368.xyz + (_e1370 * ((_e1371 * _e1372) * (0.04f + (_e1375 * 0.12f)))));
-                        world.x = _e1381.x;
-                        world.y = _e1381.y;
-                        world.z = _e1381.z;
-                        let _e1388 = world;
-                        v_position = _e1388.xyz;
+                        let _e1307 = local_13;
+                        wave_dir = _e1307;
+                        let _e1309 = world;
+                        let _e1311 = world;
+                        let _e1313 = wave_dir;
+                        let _e1314 = wave;
+                        let _e1315 = pin;
+                        let _e1318 = wamp_2;
+                        let _e1324 = (_e1311.xyz + (_e1313 * ((_e1314 * _e1315) * (0.025f + (_e1318 * 0.07f)))));
+                        world.x = _e1324.x;
+                        world.y = _e1324.y;
+                        world.z = _e1324.z;
+                        let _e1331 = world;
+                        v_position = _e1331.xyz;
                     }
                 } else {
-                    let _e1390 = flags;
-                    if ((_e1390 & kFlagGrass) != 0u) {
+                    let _e1333 = flags;
+                    if ((_e1333 & kFlagGrass) != 0u) {
                         {
-                            let _e1394 = world;
-                            let _e1396 = frame;
-                            d_grass = length((_e1394.xyz - _e1396.eye.xyz));
-                            let _e1402 = frame;
-                            if (_e1402.world_fade.y > 0f) {
-                                let _e1407 = frame;
-                                local_14 = min(_e1407.world_fade.w, 150f);
+                            let _e1337 = world;
+                            let _e1339 = frame;
+                            d_grass = length((_e1337.xyz - _e1339.eye.xyz));
+                            let _e1345 = frame;
+                            if (_e1345.world_fade.y > 0f) {
+                                let _e1350 = frame;
+                                local_14 = min(_e1350.world_fade.w, 150f);
                             } else {
                                 local_14 = 150f;
                             }
-                            let _e1414 = local_14;
-                            grass_end = _e1414;
-                            let _e1416 = d_grass;
-                            let _e1417 = grass_end;
-                            if (_e1416 >= _e1417) {
+                            let _e1357 = local_14;
+                            grass_end = _e1357;
+                            let _e1359 = d_grass;
+                            let _e1360 = grass_end;
+                            if (_e1359 >= _e1360) {
                                 {
                                     gl_Position = vec4<f32>(2f, 2f, 2f, 1f);
                                     v_position = vec3(0f);
@@ -943,79 +925,79 @@ fn main_1() {
                     }
                 }
             }
-            let _e1436 = in_uv0_1;
-            v_uv0_ = _e1436;
-            let _e1437 = flags;
-            if ((_e1437 & kFlagWater) != 0u) {
+            let _e1379 = in_uv0_1;
+            v_uv0_ = _e1379;
+            let _e1380 = flags;
+            if ((_e1380 & kFlagWater) != 0u) {
                 {
-                    let _e1441 = in_uv1_1;
-                    let _e1442 = in_uv1_1;
-                    if (dot(_e1441, _e1442) > 0.000001f) {
-                        let _e1446 = in_uv1_1;
-                        local_15 = _e1446;
+                    let _e1384 = in_uv1_1;
+                    let _e1385 = in_uv1_1;
+                    if (dot(_e1384, _e1385) > 0.000001f) {
+                        let _e1389 = in_uv1_1;
+                        local_15 = _e1389;
                     } else {
-                        let _e1447 = in_pos;
-                        local_15 = _e1447.xz;
+                        let _e1390 = in_pos;
+                        local_15 = _e1390.xz;
                     }
-                    let _e1450 = local_15;
-                    v_uv1_ = _e1450;
-                    let _e1451 = in_pos;
-                    v_uv2_ = _e1451.xz;
+                    let _e1393 = local_15;
+                    v_uv1_ = _e1393;
+                    let _e1394 = in_pos;
+                    v_uv2_ = _e1394.xz;
                 }
             } else {
                 {
-                    let _e1453 = in_uv1_1;
-                    v_uv1_ = _e1453;
-                    let _e1454 = in_uv2_1;
-                    v_uv2_ = _e1454;
+                    let _e1396 = in_uv1_1;
+                    v_uv1_ = _e1396;
+                    let _e1397 = in_uv2_1;
+                    v_uv2_ = _e1397;
                 }
             }
-            let _e1455 = in_colour_1;
-            v_colour = _e1455;
-            let _e1456 = world;
-            placed = _e1456;
-            let _e1458 = draw;
-            if (_e1458.params.z > 0.5f) {
+            let _e1398 = in_colour_1;
+            v_colour = _e1398;
+            let _e1399 = world;
+            placed = _e1399;
+            let _e1401 = draw;
+            if (_e1401.params.z > 0.5f) {
                 {
-                    let _e1463 = world;
-                    let _e1465 = frame;
-                    ray = (_e1463.xyz - _e1465.eye.xyz);
-                    let _e1470 = ray;
-                    dist = length(_e1470);
-                    let _e1473 = draw;
-                    if (_e1473.params.z > 1.5f) {
+                    let _e1406 = world;
+                    let _e1408 = frame;
+                    ray = (_e1406.xyz - _e1408.eye.xyz);
+                    let _e1413 = ray;
+                    dist = length(_e1413);
+                    let _e1416 = draw;
+                    if (_e1416.params.z > 1.5f) {
                         local_16 = 0.08f;
                     } else {
-                        let _e1483 = dist;
-                        local_16 = mix(0.02f, 0.008f, smoothstep(250f, 500f, _e1483));
+                        let _e1426 = dist;
+                        local_16 = mix(0.02f, 0.008f, smoothstep(250f, 500f, _e1426));
                     }
-                    let _e1487 = local_16;
-                    far_push = _e1487;
-                    let _e1489 = draw;
-                    if (_e1489.params.z > 1.5f) {
+                    let _e1430 = local_16;
+                    far_push = _e1430;
+                    let _e1432 = draw;
+                    if (_e1432.params.z > 1.5f) {
                         local_17 = 500f;
                     } else {
                         local_17 = 0f;
                     }
-                    let _e1497 = local_17;
-                    min_dist = _e1497;
-                    let _e1500 = far_push;
-                    let _e1502 = min_dist;
-                    let _e1503 = dist;
-                    scale = max((1f + _e1500), (_e1502 / max(_e1503, 0.5f)));
-                    let _e1509 = placed;
-                    let _e1511 = frame;
-                    let _e1514 = ray;
-                    let _e1515 = scale;
-                    let _e1517 = (_e1511.eye.xyz + (_e1514 * _e1515));
-                    placed.x = _e1517.x;
-                    placed.y = _e1517.y;
-                    placed.z = _e1517.z;
+                    let _e1440 = local_17;
+                    min_dist = _e1440;
+                    let _e1443 = far_push;
+                    let _e1445 = min_dist;
+                    let _e1446 = dist;
+                    scale = max((1f + _e1443), (_e1445 / max(_e1446, 0.5f)));
+                    let _e1452 = placed;
+                    let _e1454 = frame;
+                    let _e1457 = ray;
+                    let _e1458 = scale;
+                    let _e1460 = (_e1454.eye.xyz + (_e1457 * _e1458));
+                    placed.x = _e1460.x;
+                    placed.y = _e1460.y;
+                    placed.z = _e1460.z;
                 }
             }
-            let _e1524 = frame;
-            let _e1526 = placed;
-            gl_Position = (_e1524.view_projection * _e1526);
+            let _e1467 = frame;
+            let _e1469 = placed;
+            gl_Position = (_e1467.view_projection * _e1469);
             return;
         }
     }

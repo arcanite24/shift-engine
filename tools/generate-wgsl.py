@@ -68,6 +68,9 @@ WEBGPU_SHADERS = [
     "ui.frag",
     "ui_fast.vert",
     "ui_fast.frag",
+    "ui_blur.frag",
+    "ui4_mesh.vert",
+    "ui4_mesh.frag",
 ]
 
 SAMPLER_SPLIT_MAP = {

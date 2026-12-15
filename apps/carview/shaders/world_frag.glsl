@@ -378,8 +378,8 @@ vec3 out_rgb(vec3 c) { return kLinearOut ? sanitize_hdr(c, 64.0) : encode_srgb(s
 // with fast hardware bilinear / 4-tap PCF on retail & mobile presets.
 float sample_cascade_pcf(highp vec4 s, highp float layer, bool is_far) {
   highp vec2 uv = s.xy * 0.5 + 0.5;
-  if (!is_far && frame.shadow.w > 1.5) {
-    highp float pcf_r = kMobileFast ? 0.95 : 1.35;
+  if ((!is_far || !kMobileFast) && frame.shadow.w > 1.5) {
+    highp float pcf_r = kMobileFast ? 0.95 : (is_far ? 1.25 : 1.65);
     highp float t = frame.shadow.y * pcf_r;
     highp vec2 uv0 = clamp(uv + vec2(-t, -0.5 * t), vec2(0.0005), vec2(0.9995));
     highp vec2 uv1 = clamp(uv + vec2(0.5 * t, -t), vec2(0.0005), vec2(0.9995));
@@ -466,7 +466,7 @@ vec3 shadow_ambient_tint(float occluded) {
   vec3 sc = decode_shadow_color();
   float luma = dot(sc, vec3(0.2126, 0.7152, 0.0722));
   vec3 chroma = luma > 0.01 ? clamp(sc / luma, vec3(0.65), vec3(1.35)) : vec3(1.0);
-  float depth = mix(0.76, 1.0, clamp(luma, 0.0, 1.0));
+  float depth = mix(0.88, 1.0, clamp(luma, 0.0, 1.0));
   return mix(vec3(1.0), chroma * depth, clamp(occluded, 0.0, 1.0));
 }
 
@@ -1612,10 +1612,13 @@ void main() {
   // Q110 daylight/night luma parity: pure hemisphere ambient (props use 0.7*sky + 0.3*ground;
   // terrain/roads interpolate ground->sky by normal up-dot) with cast-shadow grounding.
   bool is_prop_pix = (flags & (kFlagLodNear | kFlagLodFar | kFlagLodOne)) != 0u && (flags & kFlagBillboard) == 0u;
+  bool is_veg_pix = (is_fol_soft || ((flags & kFlagGrass) != 0u)) && !is_flag_cloth;
   mediump float day_bounce = (frame.ground_color.w >= -0.5 ? 1.0 : 0.0) * smoothstep(-0.02, 0.18, dot(up, sun)) *
                              (1.0 - clamp(frame.sky_color.w, 0.0, 1.0));
-  mediump vec3 hemi_amb = (is_prop_pix ? (0.7 * sky_col + 0.3 * gnd_col) : mix(gnd_col, sky_col, 0.5 + 0.5 * dot(n, up))) *
-                          mix(1.0, is_prop_pix ? 1.24 : 1.14, day_bounce);
+  mediump float amb_day_gain = is_veg_pix ? 1.38 : (is_prop_pix ? 1.28 : 1.22);
+  mediump vec3 hemi_amb = (is_prop_pix || is_veg_pix ? (0.72 * sky_col + 0.28 * gnd_col)
+                                                     : mix(gnd_col, sky_col, 0.5 + 0.5 * dot(n, up))) *
+                          mix(1.0, amb_day_gain, day_bounce);
   // World night Light_Map (slot 7): sums into diffuse irradiance BEFORE multiplying by albedo.
   // c3.w (emissive_force) encoded in fractional part of draw.params.z enables daytime interior/sign glow.
   float emissive_force = clamp((draw.params.z - floor(draw.params.z + 0.01)) / 0.45, 0.0, 1.0);
@@ -1635,9 +1638,10 @@ void main() {
   float vcol_a_dark = (is_terrain_or_road && v_colour.a < 0.995) ? (v_colour.a * v_colour.a) : 1.0;
   mediump vec3 albedo_shaded = t.rgb * vcol_a_dark;
   mediump vec3 sh_amb_mod = (!is_prop_pix && !is_fol_soft && shadow_scale > 0.001)
-                                ? (shadow_ambient_tint((1.0 - shade) * shadow_scale) * mix(0.86, 1.0, shade))
+                                ? shadow_ambient_tint((1.0 - shade) * shadow_scale)
                                 : vec3(1.0);
-  mediump vec3 light = (sun_col * mix(1.0, 1.36, day_bounce) * ndl * shade + hemi_amb * sh_amb_mod) * ao + lm_irrad;
+  mediump float ndl_eff = is_veg_pix ? mix(ndl, clamp(dot(n, sun) * 0.55 + 0.45, 0.0, 1.0), 0.65) : ndl;
+  mediump vec3 light = (sun_col * mix(1.0, 1.18, day_bounce) * ndl_eff * shade + hemi_amb * sh_amb_mod) * ao + lm_irrad;
   mediump vec3 colour = albedo_shaded * light * draw.up.w;
 
   // Soft view-dependent backlit subsurface translucency on tree billboards, grass, and animated 3D tree foliage.
@@ -1798,16 +1802,17 @@ void main() {
       vec4 ck = texture(headlight_cookie, buv);
       float pattern = max(max(ck.r, ck.g), ck.b) * max(ck.a, 0.25);
       highp float dist = sqrt(d2);
-      float att = pow(clamp(1.0 - dist / range, 0.0, 1.0), 1.65);
-      float edge = smoothstep(0.0, 0.22, buv.x) * (1.0 - smoothstep(0.78, 1.0, buv.x)) *
-                   smoothstep(0.0, 0.16, buv.y) * (1.0 - smoothstep(0.84, 1.0, buv.y));
+      float att = pow(clamp(1.0 - dist / range, 0.0, 1.0), 1.42);
+      float edge = smoothstep(0.0, 0.16, buv.x) * (1.0 - smoothstep(0.84, 1.0, buv.x)) *
+                   smoothstep(0.0, 0.14, buv.y) * (1.0 - smoothstep(0.86, 1.0, buv.y));
       float nl_hl = dot(n, vec3(-to_p / dist));
-      float facing = smoothstep(-0.05, 0.04, nl_hl) * mix(0.28, 1.0, clamp(nl_hl, 0.0, 1.0));
-      hl_sum += headlights.beams[i].color.rgb * vec3(1.0, 0.97, 0.90) * pattern * att * edge * facing *
+      float facing = smoothstep(-0.05, 0.04, nl_hl) * mix(0.32, 1.0, clamp(nl_hl, 0.0, 1.0));
+      hl_sum += headlights.beams[i].color.rgb * vec3(1.0, 0.98, 0.94) * pattern * att * edge * facing *
                 headlights.beams[i].dir_power.w;
     }
-    hl_sum = hl_sum / (vec3(1.0) + hl_sum * 0.22);
-    colour += albedo_shaded * hl_sum * hl_night * draw.up.w;
+    hl_sum = hl_sum / (vec3(1.0) + hl_sum * 0.14);
+    mediump vec3 hl_road_spec = is_road_pix ? (hl_sum * (0.12 * road_layer_spec * road_spec_mod * max(spec_mask, 0.35))) : vec3(0.0);
+    colour += (albedo_shaded * hl_sum + hl_road_spec) * hl_night * draw.up.w;
   }
 
   // Dynamic vehicle point lights (brake, reverse, backfire spill) on nearby roads, walls & tunnels (WLD-07).

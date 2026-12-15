@@ -519,28 +519,33 @@ void main() {
         scene_raw = vec3(acc / max(wsum, 1e-4));
       }
     } else if ((oflags & 64u) != 0u) {
-      // Tier-0 camera motion blur (FEEL-31): six taps of the scene along the
-      // camera's screen motion (mblur.xy, uv per frame), as the original
-      // does; it smears sideways in turns. The player car stays crisp.
+      // Tier-0 driving motion blur: combines camera rotation motion (mblur.xy) with a depth-faded
+      // forward radial speed streak on near road/barriers/roadside props while keeping the player
+      // car (car_mask) and distant sky/mountains (far_fade) razor sharp.
       highp float protect_m = max(opt.mblur.w, 0.0);
-      float car_mask = protect_m > 0.05 ? float(smoothstep(protect_m * 0.75, protect_m * 1.45, pix_dist)) : 1.0;
-      highp vec2 span = opt.mblur.xy * (opt.mblur.z * car_mask);
+      float car_mask = protect_m > 0.05 ? float(smoothstep(protect_m * 0.70, protect_m * 1.10, pix_dist)) : 1.0;
+      float far_fade = 1.0 - smoothstep(140.0, 420.0, float(pix_dist));
+      highp vec2 rad_v = v_uv - vec2(0.5, 0.44);
+      float rad_w = smoothstep(0.05, 0.62, float(length(rad_v))) * far_fade;
+      highp vec2 span = (opt.mblur.xy + rad_v * (0.105 * rad_w)) * (opt.mblur.z * car_mask);
+      highp float span_len = length(span);
+      if (span_len > 0.028) span *= (0.028 / span_len);
       if (dot(span, span) > dot(opt.texel_size.xy, opt.texel_size.xy) * 0.25) {
         if (!kPostEnableSota) {
           highp float j = fract(ign_noise(gl_FragCoord.xy) + opt.texel_size.w * 0.61803399) - 0.5;
           vec3 acc = vec3(0.0);
-          for (int k = 0; k < 4; ++k) {
-            highp float t = (float(k) + 0.5 + j * 0.65) * 0.25 - 0.5;
+          for (int k = 0; k < 8; ++k) {
+            highp float t = (float(k) + 0.5 + j * 0.65) * 0.125 - 0.5;
             acc += raw_scene(clamp(v_uv - span * t, vec2(0.001), vec2(0.999)));
           }
-          scene_raw = acc * 0.25;
+          scene_raw = acc * 0.125;
         } else {
           vec3 acc = vec3(0.0);
-          for (int k = 0; k < 6; ++k) {
-            highp float t = (float(k) + 0.5) / 6.0 - 0.5;
+          for (int k = 0; k < 8; ++k) {
+            highp float t = (float(k) + 0.5) * 0.125 - 0.5;
             acc += raw_scene(clamp(v_uv - span * t, vec2(0.001), vec2(0.999)));
           }
-          scene_raw = acc / 6.0;
+          scene_raw = acc * 0.125;
         }
       }
     } else {

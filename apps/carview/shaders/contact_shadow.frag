@@ -23,15 +23,16 @@ void main() {
   float clearance = clamp(v_params.w, 0.0, 1.0);
 
   // Suspension clearance softens penumbra spread and gently lifts under-chassis core darkness.
-  float spread = mix(0.18, 0.30, clearance);
-  float core_w = mix(0.72, 0.48, clearance);
-  float outer_w = mix(0.66, 0.52, clearance);
+  float spread = mix(0.24, 0.36, clearance);
+  float core_w = mix(0.62, 0.42, clearance);
+  float outer_w = mix(0.56, 0.42, clearance);
 
-  // Soft outer body AO + tight dark core directly under the chassis sill & bumper overhangs.
-  float d_body = rounded_box_sdf(v_uv, vec2(0.80, 0.86), corner_r);
-  float body_edge = 1.0 - smoothstep(-0.08, 0.18, d_body);
-  float sd_core = rounded_box_sdf(v_uv, vec2(0.66, 0.78), corner_r * 0.82);
-  float body_core = 1.0 - smoothstep(-0.16, spread * 0.72, sd_core);
+  // Soft outer body AO + diffused chassis core + tight dark wheel-tire contact patches so
+  // bright daylight roads preserve surface texture inside the car's shadow (matching retail).
+  float d_body = rounded_box_sdf(v_uv, vec2(0.78, 0.84), corner_r);
+  float body_edge = 1.0 - smoothstep(-0.06, 0.22, d_body);
+  float sd_core = rounded_box_sdf(v_uv, vec2(0.62, 0.74), corner_r * 0.82);
+  float body_core = 1.0 - smoothstep(-0.14, spread * 0.85, sd_core);
 
   // Four per-car wheel contact patch darkenings aligned to actual LF/RF & LR/RR track/wheelbase.
   vec2 wf = vec2(abs(v_uv.x) - v_wheels.x, v_uv.y - v_wheels.y);
@@ -41,13 +42,14 @@ void main() {
   float rear_tires = exp(-dot(wr * vec2(tire_sharp, tire_sharp * 0.82), wr * vec2(tire_sharp, tire_sharp * 0.82)));
   float wheel_ao = max(front_tires, rear_tires);
 
-  float ao = clamp(body_edge * outer_w + body_core * core_w + wheel_ao * 0.64, 0.0, 1.0);
   // Smooth fade to zero strictly inside quad bounds so edges never show hard clipping.
-  // CAR-20: Airborne height fades `strength` to 0 on CPU over 0.05..0.85 m, while suspension
-  // clearance softens remaining ground contact AO down to 0.55x.
-  float edge_fade = 1.0 - smoothstep(0.84, 1.0, max(abs(v_uv.x), abs(v_uv.y)));
-  ao *= edge_fade * strength * mix(1.0, 0.55, clearance);
+  float edge_fade = 1.0 - smoothstep(0.80, 1.0, max(abs(v_uv.x), abs(v_uv.y)));
+  float eff_strength = edge_fade * strength * mix(1.0, 0.55, clearance);
+  float body_ao = clamp(body_edge * outer_w + body_core * core_w, 0.0, 1.0) * eff_strength;
+  float tire_ao = clamp(wheel_ao * 0.85, 0.0, 1.0) * eff_strength;
 
-  float mul = mix(1.0, min_dark, ao);
+  float body_floor = max(min_dark, 0.26);
+  float tire_floor = max(min_dark, 0.11);
+  float mul = min(mix(1.0, body_floor, body_ao), mix(1.0, tire_floor, tire_ao));
   out_color = vec4(vec3(mul), 1.0);
 }
