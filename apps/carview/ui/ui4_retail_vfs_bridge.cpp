@@ -398,6 +398,28 @@ void draw_retail_help_bar(ui::List& out_ui, float fw, float fh,
   }
 }
 
+void populate_retail_loading_tip(const MultiGameUi4Host& ui4_host, const shift::catalog::StringTableResolver& loc,
+                                 double anim_time_sec, RetailMenuContext& mctx) {
+  const size_t tip_cnt = ui4_host.loading_tip_count();
+  const size_t interval = size_t(std::max(0.0, anim_time_sec / 8.0));
+  mctx.loading_tip_index = tip_cnt > 0u ? int(interval % tip_cnt) : 0;
+  mctx.loading_bg_index = interval;
+  auto resolve = [&](std::string_view tbl, std::string_view id, std::string_view raw) -> std::string {
+    if (auto r = id.empty() ? std::nullopt : loc.resolve_in_table(tbl, id); r && !r->empty()) return *r;
+    if (auto r = raw.empty() ? std::nullopt : loc.resolve(raw); r && !r->empty()) return *r;
+    return {};
+  };
+  if (const auto* entry = ui4_host.select_loading_tip(mctx.loading_group, anim_time_sec)) {
+    mctx.loading_layout = std::clamp(entry->layout, 1, 3);
+    mctx.loading_title = resolve(entry->title_table, entry->title_id, entry->title_raw);
+    mctx.loading_tip = resolve(entry->message_table, entry->message_id, entry->message_raw);
+  } else if (tip_cnt > 0u) {
+    const auto [tk, bk] = ui4_host.loading_tip_keys(size_t(mctx.loading_tip_index));
+    mctx.loading_title = resolve({}, {}, tk);
+    mctx.loading_tip = resolve({}, {}, bk);
+  }
+}
+
 }  // namespace ui4retail
 
 std::shared_ptr<RetailUiBridge> install_retail_ui_vfs(const shift::vfs::VirtualFileSystem& vfs,

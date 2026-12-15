@@ -109,6 +109,7 @@ struct Fh2WorldMapState {
   float pan_u = 0.0f;
   float pan_v = 0.0f;
   int filter_mode = 0;
+  uint32_t filter_mask = 0x1FDu;
   int64_t fast_travel_cost_cr = 10000;
   bool fast_travel_free = false;
 };

@@ -23,7 +23,8 @@ void draw_minimap_gps_distance_pin(ui::List& l, float cx, float cy, float rad, f
 // Draws either a sleek thin unsnapped map crosshair or a retail 2-band dark tooltip card
 // (header title + subtitle/detail rows) anchored above the enlarged snapped world-map POI.
 void draw_world_map_cursor_and_card(ui::List& l, float sx, float sy, float r, float fw, float fh, float s, bool snapped,
-                                    std::string_view title, std::string_view subtitle, std::string_view detail);
+                                    std::string_view title, std::string_view subtitle, std::string_view detail,
+                                    float card_alpha = 1.0f);
 
 // Draws the crisp white player directional chevron with dark casing on the driving minimap.
 void draw_minimap_player_chevron(ui::List& l, float cx, float cy, float r);

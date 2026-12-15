@@ -13,6 +13,7 @@
 #include "titles/fh2/fh2_parity_hooks.h"
 #include "titles/fh2/fh2_retail_ui_tiles.h"
 #include "ui/ui4_map_hud_widgets.h"
+#include "ui/ui4_retail_internal.h"
 #include "ui/ui4_retail_types.h"
 
 namespace carview {
@@ -427,6 +428,10 @@ RetailMenuContext Fh2SessionDirector::build_retail_menu_ctx(const GameSession& s
   mctx.speed_traps_total = int(speed_traps_.size());
   mctx.map_player_x = float(vp0.x);
   mctx.map_player_z = float(vp0.z);
+  if (!s.sys.vehicles.empty()) {
+    const drive::Vec3 fwd = drive::rotate(s.sys.vehicles[0]->orientation(), {0.0, 0.0, 1.0});
+    mctx.map_player_heading_rad = float(std::atan2(fwd.x, fwd.z));
+  }
   if (fh2_session_) {
     const auto hs = fh2_session_->hud_summary();
     mctx.wristband_tier = std::max(1, fh2_session_->progression().wristband_tier() + 1);
@@ -450,8 +455,14 @@ RetailMenuContext Fh2SessionDirector::build_retail_menu_ctx(const GameSession& s
     mctx.fast_travel_free = mctx.fast_travel_cost_cr == 0;
     if (fh2_session_->navigation().ready() && !fh2_session_->navigation().roads().roads().empty())
       mctx.nav_roads = &fh2_session_->navigation().roads();
-    if (race_ui_flow_.phase == Fh2RaceFlowPhase::kNone && fh2_session_->navigation().gps_navigator().active())
-      fh2_session_->navigation().gps_navigator().remaining_polyline(mctx.gps_route);
+    if (race_ui_flow_.phase == Fh2RaceFlowPhase::kNone && fh2_session_->navigation().gps_navigator().active()) {
+      const auto& gps = fh2_session_->navigation().gps_navigator();
+      gps.remaining_polyline(mctx.gps_route);
+      mctx.map_has_active_route = true;
+      mctx.map_route_dest_x = gps.route().dest_x;
+      mctx.map_route_dest_z = gps.route().dest_z;
+    }
+    mctx.map_route_reveal_01 = freeroam_ui_.route_reveal_progress;
     mctx.map_course_preview = &freeroam_ui_.map_course_preview;
     mctx.map_snapped_poi_idx = freeroam_ui_.map_snapped ? freeroam_ui_.map_snapped_poi_idx : -1;
     if (freeroam_ui_.map_destination_arrival_open) mctx.map_reveal = &freeroam_ui_.map_reveal;
@@ -464,23 +475,7 @@ RetailMenuContext Fh2SessionDirector::build_retail_menu_ctx(const GameSession& s
   mctx.loading_group = garage_flow_.in_workshop_bay
                            ? (garage_flow_.entered_workshop_paint ? "paintshop" : "workshop")
                            : ((race_ui_flow_.phase != Fh2RaceFlowPhase::kNone) ? "festivalevent" : "freeroam");
-  const size_t tip_cnt = s.sys.ui4_host.loading_tip_count(), interval = size_t(std::max(0.0, anim_time_sec / 8.0));
-  mctx.loading_tip_index = tip_cnt > 0u ? int(interval % tip_cnt) : 0;
-  mctx.loading_bg_index = size_t(interval);
-  auto resolve_loading_str = [&](std::string_view tbl, std::string_view id, std::string_view raw) -> std::string {
-    if (auto r = id.empty() ? std::nullopt : s.loc.resolve_in_table(tbl, id); r && !r->empty()) return *r;
-    if (auto r = raw.empty() ? std::nullopt : s.loc.resolve(raw); r && !r->empty()) return *r;
-    return {};
-  };
-  if (const auto* entry = s.sys.ui4_host.select_loading_tip(mctx.loading_group, anim_time_sec)) {
-    mctx.loading_layout = std::clamp(entry->layout, 1, 3);
-    mctx.loading_title = resolve_loading_str(entry->title_table, entry->title_id, entry->title_raw);
-    mctx.loading_tip = resolve_loading_str(entry->message_table, entry->message_id, entry->message_raw);
-  } else if (tip_cnt > 0u) {
-    const auto [tk, bk] = s.sys.ui4_host.loading_tip_keys(size_t(mctx.loading_tip_index));
-    mctx.loading_title = resolve_loading_str({}, {}, tk);
-    mctx.loading_tip = resolve_loading_str({}, {}, bk);
-  }
+  ui4retail::populate_retail_loading_tip(s.sys.ui4_host, s.loc, anim_time_sec, mctx);
   mctx.loading_event = race_ui_flow_.event_title;
   mctx.result_by_completion = race_ui_flow_.point_to_point;
   populate_fh2_grid_rows(s, fh2_session_ ? &fh2_session_->championship() : nullptr, mctx);

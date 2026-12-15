@@ -420,14 +420,17 @@ void Fh2SessionDirector::toggle_map_waypoint_from_selection(GameSession& s, int 
   if (!shift::games::fh2::Fh2GpsNavigator::valid_position(wx, wz)) return;
   auto& nav = fh2_session_->navigation();
   const auto& gps = nav.gps_navigator();
-  if (gps.active() && std::hypot(gps.route().dest_x - wx, gps.route().dest_z - wz) < 1.0) {
+  if (gps.active() && std::hypot(gps.route().dest_x - wx, gps.route().dest_z - wz) < 35.0) {
     nav.clear_gps();
+    audio_bridge_.play_ui_event("Map_RouteRemove", "H_MAP");
     board_toast_title_ = "GPS WAYPOINT CLEARED";
   } else {
     const auto vp = s.sys.vehicles.front()->position();
     const auto kind = is_hub ? traffic::GpsDestKind::kFestival : traffic::GpsDestKind::kGeneric;
     const auto prompt = nav.set_gps_destination(wx, wz, kind, label, vp.x, vp.z);
     audio_bridge_.trigger_gps_prompt(prompt);
+    audio_bridge_.play_ui_event(gps.active() ? "Map_RouteAdd" : "Map_RouteChangeDisallowed", "H_MAP");
+    if (gps.active()) freeroam_ui_.trigger_route_reveal(gps.route().total_length);
     if (const char* vo = route_vo_trigger_for_dest_kind(kind); vo && gps.active()) audio_bridge_.trigger_vo(vo);
     board_toast_title_ = gps.active() ? "GPS ROUTE SET" : "GPS ROUTE UNAVAILABLE";
   }

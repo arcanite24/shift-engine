@@ -153,7 +153,6 @@ RetailUiCallbacks build_fh2_retail_ui_callbacks() {
   cb.draw_event_hub_shell_scene = [](const MultiGameShell& sh, const RetailMenuContext& ctx, float fw, float fh,
                                      ui::List& out) { return fh2ui::draw_fh2_event_hub_scene(sh, ctx, fw, fh, out); };
   cb.resolve_station_logo = [](std::string_view station) { return fh2_station_logo_texture(station); };
-  cb.map_poi_filter = [](int mode, uint8_t kind) { return default_retail_map_icon_visible(mode, kind); };
   cb.get_pause_tab = [](const MultiGameShell& sh) { return sh.fh2_pause_tab(); };
   return cb;
 }
@@ -185,6 +184,7 @@ void init_fh2_retail_menu_ctx(const MultiGameUi4Host& ui4_host, const Fh2BootFlo
   ctx.map_default_center = kFh2MapCenter;
   const auto& ms = ui4_host.fh2_map_state();
   ctx.map_icon_filter = ms.filter_mode;
+  ctx.map_filter_mask = ms.filter_mask;
   ctx.map_frame_uv = ms.frame_uv;
   ctx.map_zoom = ms.zoom;
   ctx.map_pan_u = ms.pan_u;

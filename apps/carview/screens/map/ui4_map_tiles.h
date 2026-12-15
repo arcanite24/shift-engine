@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "screens/map/map_profile.h"
+#include "screens/map/world_map_ux.h"
 #include "screens/world_map_projection.h"
 #include "ui.h"
 #include "ui/map_cursor.h"
@@ -36,18 +37,27 @@ struct WorldMapViewParams {
   float pan_u = 0.0f;
   float pan_v = 0.0f;
   int filter_mode = 0;
+  uint32_t filter_mask = kDefaultWorldMapFilterMask;
 };
 
-// Title-agnostic interactive world-map cursor, zoom, arrival reveal, snap, and FT modal state.
+// Title-agnostic interactive world-map cursor, zoom, filter, arrival reveal, snap, and FT modal state.
 struct RetailWorldMapCursorState {
   SharedMapCursor map_cursor{};
   MapCursorParams map_cursor_params{};
   MapZoom map_zoom;
-  std::array<float, 2> map_zoom_triggers{};
+  WorldMapInputState map_input{};
+  WorldMapFilterSet map_filter{};
   float map_cursor_m = 100.0f;
   float map_cursor_reference_m = 200.0f;
   float map_cursor_anark_size = 256.0f;
   std::array<float, 2> map_camera_distance_m{500.0f, 9000.0f};
+  float detail_popup_delay_s = 0.30f;
+  float detail_fade_delay_s = 0.30f;
+  float snap_dwell_s = 0.0f;
+  float route_reveal_mps = 12500.0f;
+  float route_reveal_min_s = 0.33f;
+  float route_reveal_progress = 1.0f;
+  float route_reveal_duration_s = 0.33f;
   bool map_tuning_loaded = false;
   bool map_cursor_params_loaded = false;
   bool map_first_discovery_open = false;
@@ -59,6 +69,7 @@ struct RetailWorldMapCursorState {
 
   bool map_snapped = false;
   bool map_snapped_is_hub = false;
+  bool snapped_matches_active_route = false;
   int map_snapped_hub_idx = -1;
   int map_snapped_poi_idx = -1;
   float map_snapped_u = 0.5f;
@@ -68,9 +79,16 @@ struct RetailWorldMapCursorState {
   std::string map_snapped_title;
   std::string map_snapped_subtitle;
   std::string map_snapped_detail;
+  std::string_view pending_audio_cue{};
 
   int map_preview_route_id = 0;
   std::vector<std::array<double, 2>> map_course_preview;
+
+  void trigger_route_reveal(double route_length_m) {
+    const float mps = std::max(100.0f, route_reveal_mps);
+    route_reveal_duration_s = std::max(route_reveal_min_s, float(std::max(0.0, route_length_m)) / mps);
+    route_reveal_progress = 0.0f;
+  }
 };
 
 constexpr int next_retail_map_filter(int mode) {
@@ -112,6 +130,7 @@ bool draw_retail_map_background(ui::List& out, RetailUiBridge& bridge, const shi
 
 void load_world_map_controls(const shift::vfs::VirtualFileSystem& vfs, RetailWorldMapCursorState& state,
                              WorldMapViewParams& view);
+void reset_world_map_on_open(RetailWorldMapCursorState& state, float focus_u, float focus_v);
 void update_world_map_course_preview(const shift::vfs::VirtualFileSystem& vfs, RetailWorldMapCursorState& state,
                                      int route_id, std::string_view world_name,
                                      std::string_view ribbon_name = "Ribbon_00");
@@ -124,6 +143,8 @@ void step_world_map_cursor(const shift::vfs::VirtualFileSystem& vfs, const Retai
 void draw_world_map_cursor_and_ft_modal(const RetailMenuContext& ctx, const RetailWorldMapCursorState& state,
                                         const std::array<float, 4>& vis_uv, bool route_active, bool can_travel,
                                         float fw, float fh, ui::List& out_ui);
+void draw_world_map_filter_popup(const RetailMenuContext& ctx, const WorldMapFilterSet& filter, float fw, float fh,
+                                 ui::List& out_ui);
 
 }  // namespace ui4retail
 }  // namespace carview

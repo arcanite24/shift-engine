@@ -86,6 +86,8 @@ void bind_player_bar(SceneScreen& sc, int player_bar, const RetailMenuContext& c
 void prepare_inline_button_bar(SceneScreen& sc, int button_bar);
 void draw_retail_help_bar(ui::List& out_ui, float fw, float fh,
                           const std::vector<std::pair<std::string, std::string>>& prompts);
+void populate_retail_loading_tip(const MultiGameUi4Host& ui4_host, const shift::catalog::StringTableResolver& loc,
+                                 double anim_time_sec, RetailMenuContext& mctx);
 
 // 947_HUD driving widgets
 bool draw_gauge_analog(ui::List& l, const RetailHudInput& in, const SceneFrame& f);

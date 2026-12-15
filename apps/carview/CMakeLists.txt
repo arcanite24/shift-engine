@@ -343,6 +343,7 @@ set(carview_sources
   ui/ui4_shop_scenes.cpp
   screens/map/ui4_map_tiles.cpp
   screens/map/ui4_world_map_scene.cpp
+  screens/map/world_map_ux.cpp
   screens/shared_workshop_host.cpp
   screens/shared_paint_livery_host.cpp
   titles/fh2/fh2_retail_career_scenes.cpp

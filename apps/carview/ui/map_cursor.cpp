@@ -5,6 +5,12 @@
 
 namespace carview {
 
+float shape_map_stick_axis(float value, float dead_zone, float power) {
+  const float dz = std::clamp(dead_zone, 0.0f, 0.99f);
+  const float amount = std::min(std::fabs(value), 1.0f);
+  return amount <= dz ? 0.0f : std::copysign(std::pow(amount, std::max(0.1f, power)), value);
+}
+
 std::array<float, 4> clamp_map_viewport(float center_u, float center_v, float half_u, float half_v,
                                         const std::array<float, 4>& limits) {
   const float u0 = std::clamp(center_u - half_u, limits[0], std::max(limits[0], limits[2] - 2.0f * half_u));
@@ -14,6 +20,10 @@ std::array<float, 4> clamp_map_viewport(float center_u, float center_v, float ha
 
 void MapZoom::reset(const MapZoomParams& params) {
   params_ = params;
+  reset_to_default();
+}
+
+void MapZoom::reset_to_default() {
   target_ = scale_ = std::clamp(params_.default_scale, params_.min_scale, params_.max_scale);
   velocity_ = 0.0f;
 }
@@ -33,25 +43,57 @@ float MapZoom::step(float axis, float dt) {
   return params_.max_scale / scale_;
 }
 
+float MapZoom::step_shaped(float raw_axis, float dead_zone, float linearity, float dt) {
+  return step(shape_map_stick_axis(raw_axis, dead_zone, linearity), dt);
+}
+
 void SharedMapCursor::reset(float u, float v) {
-  cursor_u_ = std::clamp(u, 0.02f, 0.98f);
-  cursor_v_ = std::clamp(v, 0.02f, 0.98f);
+  cursor_u_ = target_u_ = std::clamp(u, 0.02f, 0.98f);
+  cursor_v_ = target_v_ = std::clamp(v, 0.02f, 0.98f);
+  vel_u_ = 0.0f;
+  vel_v_ = 0.0f;
   cam_u_ = cursor_u_;
   cam_v_ = cursor_v_;
   initialized_ = true;
 }
 
 void SharedMapCursor::step(float stick_x, float stick_y, float dt_sec, const MapCursorParams& params) {
+  step_with_zoom(stick_x, stick_y, 0.0f, dt_sec, params);
+}
+
+void SharedMapCursor::step_with_zoom(float stick_x, float stick_y, float zoom_scale, float dt_sec,
+                                     const MapCursorParams& params) {
   if (!initialized_) return;
   const float dt = std::clamp(dt_sec, 0.0f, 0.25f);
   if (dt <= 0.0f) return;
-  const float dead_zone = std::clamp(params.stick_dead_zone, 0.0f, 0.99f);
-  auto shape = [dead_zone, power = params.stick_power](float v) {
-    const float amount = std::min(std::fabs(v), 1.0f);
-    return amount <= dead_zone ? 0.0f : std::copysign(std::pow(amount, power), v);
-  };
-  cursor_u_ = std::clamp(cursor_u_ + shape(stick_x) * params.pan_speed_u_per_s * dt, params.min_u, params.max_u);
-  cursor_v_ = std::clamp(cursor_v_ + shape(stick_y) * params.pan_speed_v_per_s * dt, params.min_v, params.max_v);
+  const float sx = shape_map_stick_axis(stick_x, params.stick_dead_zone, params.stick_power);
+  const float sy = shape_map_stick_axis(stick_y, params.stick_dead_zone, params.stick_power);
+  const float z = std::max(0.0f, zoom_scale);
+  const float speed_u =
+      (params.pan_speed_min_u_per_s > 0.0f && params.pan_speed_max_u_per_s >= params.pan_speed_min_u_per_s)
+          ? (params.pan_speed_min_u_per_s + (params.pan_speed_max_u_per_s - params.pan_speed_min_u_per_s) * z)
+          : params.pan_speed_u_per_s;
+  const float speed_v =
+      (params.pan_speed_min_v_per_s > 0.0f && params.pan_speed_max_v_per_s >= params.pan_speed_min_v_per_s)
+          ? (params.pan_speed_min_v_per_s + (params.pan_speed_max_v_per_s - params.pan_speed_min_v_per_s) * z)
+          : params.pan_speed_v_per_s;
+  target_u_ = std::clamp(target_u_ + sx * speed_u * dt, params.min_u, params.max_u);
+  target_v_ = std::clamp(target_v_ + sy * speed_v * dt, params.min_v, params.max_v);
+  if (params.position_spring > 0.0f && params.position_damping > 0.0f) {
+    const float frame_dt = std::min(dt, 1.0f / 30.0f);
+    const float sub_dt = frame_dt * 0.25f;
+    for (int i = 0; i < 4; ++i) {
+      vel_u_ += ((target_u_ - cursor_u_) * params.position_spring - vel_u_ * params.position_damping) * sub_dt;
+      vel_v_ += ((target_v_ - cursor_v_) * params.position_spring - vel_v_ * params.position_damping) * sub_dt;
+      cursor_u_ = std::clamp(cursor_u_ + vel_u_ * sub_dt, params.min_u, params.max_u);
+      cursor_v_ = std::clamp(cursor_v_ + vel_v_ * sub_dt, params.min_v, params.max_v);
+    }
+  } else {
+    cursor_u_ = target_u_;
+    cursor_v_ = target_v_;
+    vel_u_ = 0.0f;
+    vel_v_ = 0.0f;
+  }
 }
 
 std::array<float, 4> SharedMapCursor::update_viewport(float half_u, float half_v, const MapCursorParams& params,

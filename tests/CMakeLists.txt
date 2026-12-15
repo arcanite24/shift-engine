@@ -808,7 +808,8 @@ if(SHIFT_BUILD_CARVIEW)
   add_executable(ui4_phase3_tests ui4_phase3_tests.cpp
     ../apps/carview/ui/ui4_screen_stack.cpp
     ../apps/carview/ui/ui4_scene_toolkit.cpp
-    ../apps/carview/ui/ui4_hud_widgets.cpp)
+    ../apps/carview/ui/ui4_hud_widgets.cpp
+    ../apps/carview/screens/map/world_map_ux.cpp)
   target_include_directories(ui4_phase3_tests PRIVATE ../apps/carview "${PROJECT_SOURCE_DIR}")
   target_link_libraries(ui4_phase3_tests PRIVATE carview_render carview_hud shift_ui shift_catalog shift_core)
   if(MSVC)

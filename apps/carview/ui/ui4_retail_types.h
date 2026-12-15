@@ -256,11 +256,17 @@ struct RetailMenuContext {
   int64_t fast_travel_cost_cr = 10000;
   float map_player_x = 0.0f;
   float map_player_z = 0.0f;
+  float map_player_heading_rad = 0.0f;
   std::string map_world_name;
   std::string map_ribbon_name = "Ribbon_00";
   std::string map_reveal_name;
   bool map_reveal_all = false;
   int map_icon_filter = 0;
+  uint32_t map_filter_mask = 0x1FDu;
+  float map_route_reveal_01 = 1.0f;
+  bool map_has_active_route = false;
+  double map_route_dest_x = 0.0;
+  double map_route_dest_z = 0.0;
   std::array<float, 4> map_frame_uv{0.0f, 0.0f, 1.0f, 1.0f};
   std::array<float, 2> map_default_center{0.5f, 0.5f};
   float map_zoom = 1.0f;

@@ -12,6 +12,8 @@
 #include "freeroam/tunables.h"
 #include "race/route_grid_builder.h"
 #include "scene_screen.h"
+#include "shift/catalog/string_table_resolver.h"
+#include "shift/core/string_utils.h"
 #include "ui/ui4_map_hud_widgets.h"
 #include "ui/ui4_retail_internal.h"
 #include "ui/ui4_scene_toolkit.h"
@@ -21,14 +23,55 @@ namespace carview {
 namespace ui4retail {
 namespace {
 
-bool map_poi_visible(const RetailMenuContext& ctx, const RetailMapPoi& poi, int filter) {
-  const bool passes_filter = (ctx.callbacks && ctx.callbacks->map_poi_filter)
-                                 ? ctx.callbacks->map_poi_filter(filter, poi.kind)
-                                 : default_retail_map_icon_visible(filter, poi.kind);
+std::string map_help_text(const RetailMenuContext& ctx, std::string_view key, std::string_view fallback) {
+  if (ctx.loc) {
+    if (auto s = ctx.loc->resolve_in_table("HelpButtons", key); s && !s->empty()) return *s;
+    if (auto s = ctx.loc->resolve(key); s && !s->empty()) return *s;
+  }
+  return std::string(fallback);
+}
+
+bool map_poi_visible(const RetailMenuContext& ctx, const RetailMapPoi& poi, int filter, uint32_t filter_mask) {
+  bool passes_filter = true;
+  if (filter_mask != kDefaultWorldMapFilterMask || !ctx.callbacks || !ctx.callbacks->map_poi_filter || filter == 0) {
+    passes_filter = world_map_filter_mask_matches(filter_mask, poi.kind, poi.career_style, poi.completed);
+  } else {
+    passes_filter = ctx.callbacks->map_poi_filter(filter, poi.kind);
+  }
   if (!passes_filter) return false;
   if (ctx.map_reveal_all) return true;
   return !ctx.map_reveal || poi.reveal_event_id == 0 ||
          (ctx.map_reveal->started && !ctx.map_reveal->hides(poi.reveal_event_id));
+}
+
+void draw_revealed_route_polyline(ui::List& out_ui, std::span<const std::array<double, 2>> points, float reveal_01,
+                                  std::span<const MapLineSymbolizer> symbols, const WorldMapBounds& bounds,
+                                  const std::array<float, 4>& viewport, float fw, float fh) {
+  if (points.size() < 2u || reveal_01 <= 0.0f) return;
+  if (reveal_01 >= 0.999f) {
+    draw_map_polyline(out_ui, points, symbols, bounds, viewport, fw, fh);
+    return;
+  }
+  double total_len = 0.0;
+  for (size_t i = 1; i < points.size(); ++i) {
+    total_len += std::hypot(points[i][0] - points[i - 1][0], points[i][1] - points[i - 1][1]);
+  }
+  const double target_len = total_len * double(std::clamp(reveal_01, 0.0f, 1.0f));
+  std::vector<std::array<double, 2>> partial;
+  partial.reserve(points.size());
+  partial.push_back(points.front());
+  double accum = 0.0;
+  for (size_t i = 1; i < points.size(); ++i) {
+    const double seg = std::hypot(points[i][0] - points[i - 1][0], points[i][1] - points[i - 1][1]);
+    if (accum + seg >= target_len && seg > 1e-6) {
+      const double t = std::clamp((target_len - accum) / seg, 0.0, 1.0);
+      partial.push_back({std::lerp(points[i - 1][0], points[i][0], t), std::lerp(points[i - 1][1], points[i][1], t)});
+      break;
+    }
+    accum += seg;
+    partial.push_back(points[i]);
+  }
+  draw_map_polyline(out_ui, partial, symbols, bounds, viewport, fw, fh);
 }
 
 bool marker_on_screen(float x, float y, float width, float height, float scale) {
@@ -43,13 +86,14 @@ bool resolve_poi_icon(const MapProfileStyle& profile, const RetailMapPoi& poi, R
 }
 
 void draw_map_pois_and_player(ui::List& out_ui, const RetailMenuContext& ctx, const RetailUiBridge* retail_bridge,
-                              int filter_mode, const std::array<float, 4>& viewport, float fw, float fh, float sc_val) {
+                              int filter_mode, uint32_t filter_mask, const std::array<float, 4>& viewport, float fw,
+                              float fh, float sc_val) {
   const auto bounds = retail_map_bounds();
   std::vector<std::tuple<int, const RetailMapPoi*, std::optional<ResolvedMapActivityIcon>>> ordered;
   ordered.reserve(ctx.map_pois.size());
   for (size_t i = 0; i < ctx.map_pois.size(); ++i) {
     const auto& poi = ctx.map_pois[i];
-    if (!map_poi_visible(ctx, poi, filter_mode)) continue;
+    if (!map_poi_visible(ctx, poi, filter_mode, filter_mask)) continue;
     std::optional<ResolvedMapActivityIcon> resolved;
     ResolvedMapActivityIcon tmp{};
     if (retail_bridge && retail_bridge->has_icon_sheet_large && resolve_poi_icon(retail_bridge->full_profile, poi, tmp))
@@ -84,11 +128,11 @@ void draw_map_pois_and_player(ui::List& out_ui, const RetailMenuContext& ctx, co
   const auto pp = map_uv_to_screen(viewport, pu, pv, fw, fh);
   if (pp[0] >= 12.0f * sc_val && pp[0] <= fw - 12.0f * sc_val && pp[1] >= 56.0f * sc_val &&
       pp[1] <= fh - 56.0f * sc_val) {
-    out_ui.circle(pp[0], pp[1], 8.5f * sc_val, ui::rgba(255, 206, 48, 245));
-    out_ui.line(pp[0], pp[1] - 6.0f * sc_val, pp[0] - 4.5f * sc_val, pp[1] + 4.0f * sc_val, 2.2f * sc_val,
-                ui::rgba(16, 20, 28, 255));
-    out_ui.line(pp[0], pp[1] - 6.0f * sc_val, pp[0] + 4.5f * sc_val, pp[1] + 4.0f * sc_val, 2.2f * sc_val,
-                ui::rgba(16, 20, 28, 255));
+    out_ui.circle(pp[0], pp[1], 10.5f * sc_val, ui::rgba(14, 18, 26, 175));
+    out_ui.circle(pp[0], pp[1], 8.5f * sc_val, ui::rgba(255, 206, 48, 235));
+    out_ui.turn(pp[0], pp[1], ctx.map_player_heading_rad);
+    ui4hud::draw_minimap_player_chevron(out_ui, pp[0], pp[1], 9.2f * sc_val);
+    out_ui.unturn();
   }
 }
 
@@ -181,8 +225,7 @@ void load_world_map_controls(const shift::vfs::VirtualFileSystem& vfs, RetailWor
   MapZoomParams zoom;
   zoom.min_scale = get("UI/Map/Cursor_Zoom_Min", zoom.min_scale);
   zoom.max_scale = std::max(zoom.min_scale, get("UI/Map/Cursor_Zoom_Max", zoom.max_scale));
-  zoom.default_scale = std::min(get("UI/Map/Zoom_Default", zoom.default_scale),
-                                zoom.min_scale + 0.52f * (zoom.max_scale - zoom.min_scale));
+  zoom.default_scale = std::clamp(get("UI/Map/Zoom_Default", zoom.default_scale), zoom.min_scale, zoom.max_scale);
   zoom.speed = get("UI/Map/Zoom_Speed", zoom.speed);
   zoom.spring = get("UI/Map/Zoom_Inertia_Spring", zoom.spring);
   zoom.damping = get("UI/Map/Zoom_Inertia_Damping", zoom.damping);
@@ -191,8 +234,23 @@ void load_world_map_controls(const shift::vfs::VirtualFileSystem& vfs, RetailWor
   state.map_cursor_reference_m = get("UI/Map/cursorSizeDistance", state.map_cursor_reference_m);
   state.map_cursor_anark_size = get("UI/Map/cursorAnarkSize", state.map_cursor_anark_size);
   state.map_camera_distance_m = {get("UI/Map/Map_Distance_Min", 500.0f), get("UI/Map/Map_Distance_Max", 9000.0f)};
+  const auto bounds = retail_map_bounds();
+  const float speed_min_m = get("UI/Map/Cursor_Speed_Min", 900.0f);
+  const float speed_max_m = std::max(speed_min_m, get("UI/Map/Cursor_Speed_Max", 10000.0f));
+  if (bounds.width_x > 1.0 && bounds.height_z > 1.0) {
+    state.map_cursor_params.pan_speed_min_u_per_s = speed_min_m / float(bounds.width_x);
+    state.map_cursor_params.pan_speed_max_u_per_s = speed_max_m / float(bounds.width_x);
+    state.map_cursor_params.pan_speed_min_v_per_s = speed_min_m / float(bounds.height_z);
+    state.map_cursor_params.pan_speed_max_v_per_s = speed_max_m / float(bounds.height_z);
+  }
+  state.map_cursor_params.position_spring = get("UI/Map/Position_Inertia_Spring", 100.0f);
+  state.map_cursor_params.position_damping = get("UI/Map/Position_Inertia_Damping", 20.0f);
   state.map_cursor_params.stick_power = get("UI/Map/Input_Linearity", state.map_cursor_params.stick_power);
   state.map_cursor_params.snap_radius_px = 1280.0f * get("UI/Map/contextSnapSize", 0.02f);
+  state.detail_popup_delay_s = get("UI/Map/detailPopupDelay", state.detail_popup_delay_s);
+  state.detail_fade_delay_s = get("UI/Map/fadeDelay", state.detail_fade_delay_s);
+  state.route_reveal_mps = get("UI/Map/RouteReveal_MetersPerSecond", state.route_reveal_mps);
+  state.route_reveal_min_s = get("UI/Map/RouteReveal_MinimumSeconds", state.route_reveal_min_s);
   view.frame_uv = retail_map_content_uv();
   auto [left, top, right, bottom] = view.frame_uv;
   const auto edge = [&registry](std::string_view name) {
@@ -206,6 +264,16 @@ void load_world_map_controls(const shift::vfs::VirtualFileSystem& vfs, RetailWor
     if (frame[0] < frame[2] && frame[1] < frame[3]) view.frame_uv = frame;
   }
   state.map_tuning_loaded = true;
+}
+
+void reset_world_map_on_open(RetailWorldMapCursorState& state, float focus_u, float focus_v) {
+  state.map_reveal = {};
+  state.map_cursor.reset(focus_u, focus_v);
+  state.map_input.reset();
+  state.map_filter.open = false;
+  if (state.map_tuning_loaded) state.map_zoom.reset_to_default();
+  state.snap_dwell_s = 1.0f;
+  state.ft_confirm_open = false;
 }
 
 bool draw_world_map_scene(Renderer*, Ui4GpuBridge&, MultiGameUi4Host&, const shift::ui::UiViewModel&,
@@ -223,6 +291,7 @@ bool draw_world_map_scene(Renderer*, Ui4GpuBridge&, MultiGameUi4Host&, const shi
   view.pan_u = ctx.map_pan_u;
   view.pan_v = ctx.map_pan_v;
   view.filter_mode = std::clamp(ctx.map_icon_filter, 0, 2);
+  view.filter_mask = ctx.map_filter_mask;
 
   const auto viewport = retail_map_viewport(view, fw / fh);
   const auto [vis_u0, vis_v0, vis_u1, vis_v1] = viewport;
@@ -242,8 +311,8 @@ bool draw_world_map_scene(Renderer*, Ui4GpuBridge&, MultiGameUi4Host&, const shi
   if (ctx.map_course_preview) {
     draw_map_polyline(out_ui, *ctx.map_course_preview, profile.track, bounds, viewport, fw, fh);
   }
-  draw_map_polyline(out_ui, ctx.gps_route, profile.route, bounds, viewport, fw, fh);
-  if (ctx.gps_route.size() >= 2u && bounds.width_x > 0.0) {
+  draw_revealed_route_polyline(out_ui, ctx.gps_route, ctx.map_route_reveal_01, profile.route, bounds, viewport, fw, fh);
+  if (ctx.gps_route.size() >= 2u && ctx.map_route_reveal_01 >= 0.98f && bounds.width_x > 0.0) {
     const float pixels_per_meter = fw / ((vis_u1 - vis_u0) * float(bounds.width_x));
     const auto& icon = profile.endpoint;
     float u = 0.0f, v = 0.0f;
@@ -260,7 +329,8 @@ bool draw_world_map_scene(Renderer*, Ui4GpuBridge&, MultiGameUi4Host&, const shi
     }
   }
 
-  draw_map_pois_and_player(out_ui, ctx, retail_bridge.get(), view.filter_mode, viewport, fw, fh, sc_val);
+  draw_map_pois_and_player(out_ui, ctx, retail_bridge.get(), view.filter_mode, view.filter_mask, viewport, fw, fh,
+                           sc_val);
   const bool drew_chrome = draw_world_map_scene_chrome(ctx, f, out_ui);
   return drew_bg || drew_chrome;
 }
@@ -268,6 +338,10 @@ bool draw_world_map_scene(Renderer*, Ui4GpuBridge&, MultiGameUi4Host&, const shi
 void draw_world_map_cursor_and_ft_modal(const RetailMenuContext& ctx, const RetailWorldMapCursorState& state,
                                         const std::array<float, 4>& vis_uv, bool route_active, bool can_travel,
                                         float fw, float fh, ui::List& out_ui) {
+  if (state.map_filter.open) {
+    draw_world_map_filter_popup(ctx, state.map_filter, fw, fh, out_ui);
+    return;
+  }
   const SceneFrame f = SceneScreen::frame(fw, fh);
   const float cu = state.map_snapped ? state.map_snapped_u : state.map_cursor.u();
   const float cv = state.map_snapped ? state.map_snapped_v : state.map_cursor.v();
@@ -277,8 +351,12 @@ void draw_world_map_cursor_and_ft_modal(const RetailMenuContext& ctx, const Reta
   const float footprint = state.map_snapped ? 90.0f * 124.0f / 128.0f : 81.0f;
   const float r = 0.5f * f.s * (1000.0f * footprint / state.map_cursor_anark_size) * state.map_cursor_m *
                   (0.75f / distance + 0.25f / state.map_cursor_reference_m);
+  const float fade_start = std::min(0.10f, 0.35f * state.detail_popup_delay_s);
+  const float fade_span = std::max(0.12f, 0.65f * state.detail_fade_delay_s);
+  const float card_alpha =
+      state.map_snapped ? std::clamp((state.snap_dwell_s - fade_start) / fade_span, 0.0f, 1.0f) : 0.0f;
   ui4hud::draw_world_map_cursor_and_card(out_ui, sx, sy, r, fw, fh, f.s, state.map_snapped, state.map_snapped_title,
-                                         state.map_snapped_subtitle, state.map_snapped_detail);
+                                         state.map_snapped_subtitle, state.map_snapped_detail, card_alpha);
   if (state.ft_confirm_open) {
     ui4kit::ModalSpec ms{};
     ms.title = "FAST TRAVEL";
@@ -290,20 +368,25 @@ void draw_world_map_cursor_and_ft_modal(const RetailMenuContext& ctx, const Reta
     return;
   }
 
+  const bool clear_route = route_active && state.snapped_matches_active_route;
   std::vector<std::pair<std::string, std::string>> prompts;
-  prompts.push_back({"A", route_active ? "Clear Route" : "Set Route"});
-  prompts.push_back({"B", "Exit Map"});
+  prompts.push_back({"A", clear_route ? map_help_text(ctx, "IDS_ClearDestination", "Clear Route")
+                                      : map_help_text(ctx, "IDS_SetDestination", "Set Route")});
+  prompts.push_back({"B", map_help_text(ctx, "IDS_ExitMap", "Exit Map")});
   if (can_travel && !state.map_first_discovery_open) {
+    const std::string ft_base = map_help_text(ctx, "IDS_FastTravel", "Fast Travel");
     const std::string ft_lbl = (ctx.fast_travel_cost_cr <= 0)
-                                   ? "Fast Travel (Free)"
-                                   : ("Fast Travel (" + format_credits(ctx.fast_travel_cost_cr) + " Cr)");
+                                   ? (ft_base + " (Free)")
+                                   : (ft_base + " (" + format_credits(ctx.fast_travel_cost_cr) + " Cr)");
     prompts.push_back({"X", ctx.credits >= ctx.fast_travel_cost_cr
                                 ? ft_lbl
                                 : "Need " + format_credits(ctx.fast_travel_cost_cr) + " Cr"});
   }
-  if (!state.map_first_discovery_open && !state.map_destination_arrival_open) prompts.push_back({"LB", "Filter"});
-  prompts.push_back({"LT", "Zoom Out"});
-  prompts.push_back({"RT", "Zoom In"});
+  if (!state.map_first_discovery_open && !state.map_destination_arrival_open) {
+    prompts.push_back({"LB", map_help_text(ctx, "IDS_Filter_Map", "Filter")});
+  }
+  prompts.push_back({"LS", map_help_text(ctx, "IDS_Move", "Move")});
+  prompts.push_back({"RS", map_help_text(ctx, "IDS_Zoom", "Zoom")});
   draw_retail_help_bar(out_ui, fw, fh, prompts);
 }
 
@@ -313,6 +396,7 @@ void step_world_map_cursor(const shift::vfs::VirtualFileSystem& vfs, const Retai
                            std::optional<std::array<double, 2>> player_xz, float stick_x, float stick_y, float dt_sec,
                            uint32_t fb_w, uint32_t fb_h) {
   auto& params = state.map_cursor_params;
+  state.pending_audio_cue = {};
   if (!state.map_tuning_loaded) load_world_map_controls(vfs, state, view);
   if (!state.map_cursor_params_loaded) {
     if (!nav_cursor_area_bounds || (retail_map_world_to_uv((*nav_cursor_area_bounds)[0], (*nav_cursor_area_bounds)[3],
@@ -330,9 +414,16 @@ void step_world_map_cursor(const shift::vfs::VirtualFileSystem& vfs, const Retai
     view.pan_u = 0.0f;
     view.pan_v = 0.0f;
   }
-  if (!state.ft_confirm_open) {
-    state.map_cursor.step(stick_x, stick_y, dt_sec, params);
-    view.zoom = state.map_zoom.step(state.map_zoom_triggers[1] - state.map_zoom_triggers[0], dt_sec);
+  const float pan_x = (state.map_input.combined_pan_x() != 0.0f) ? state.map_input.combined_pan_x() : stick_x;
+  const float pan_y = (state.map_input.combined_pan_y() != 0.0f) ? state.map_input.combined_pan_y() : stick_y;
+  if (!state.ft_confirm_open && !state.map_filter.open) {
+    view.zoom =
+        state.map_zoom.step_shaped(state.map_input.zoom_axis(), params.stick_dead_zone, params.stick_power, dt_sec);
+    state.map_cursor.step_with_zoom(pan_x, pan_y, state.map_zoom.authored_scale(), dt_sec, params);
+  }
+  if (state.route_reveal_progress < 1.0f && dt_sec > 0.0f) {
+    const float dur = std::max(0.05f, state.route_reveal_duration_s);
+    state.route_reveal_progress = std::min(1.0f, state.route_reveal_progress + std::clamp(dt_sec, 0.0f, 0.1f) / dur);
   }
   advance_world_map_reveal(ctx, state, dt_sec);
   const float fw = float(std::max<uint32_t>(1u, fb_w));
@@ -342,6 +433,8 @@ void step_world_map_cursor(const shift::vfs::VirtualFileSystem& vfs, const Retai
   view.pan_u = state.map_cursor.cam_u() - view.default_center[0];
   view.pan_v = state.map_cursor.cam_v() - view.default_center[1];
 
+  const uint32_t filter_mask = state.map_filter.to_bitmask();
+  view.filter_mask = filter_mask;
   std::vector<MapCursorPoi> pois;
   pois.reserve(ctx.map_pois.size());
   const auto bridge = active_bridge();
@@ -349,7 +442,7 @@ void step_world_map_cursor(const shift::vfs::VirtualFileSystem& vfs, const Retai
   const float scale = SceneScreen::frame(fw, fh).s;
   for (size_t i = 0; i < ctx.map_pois.size(); ++i) {
     const auto& pin = ctx.map_pois[i];
-    if (!map_poi_visible(ctx, pin, view.filter_mode)) continue;
+    if (!map_poi_visible(ctx, pin, view.filter_mode, filter_mask)) continue;
     float hu = 0.5f, hv = 0.5f;
     if (retail_map_world_to_uv(pin.x, pin.z, hu, hv)) {
       const auto [x, y] = map_uv_to_screen(vis_uv, hu, hv, fw, fh);
@@ -359,8 +452,19 @@ void step_world_map_cursor(const shift::vfs::VirtualFileSystem& vfs, const Retai
       pois.push_back({hu, hv, int(i), false, ok ? resolved.icon.snap_size : -1.0f});
     }
   }
+  const int prev_poi_idx = state.map_snapped ? state.map_snapped_poi_idx : -1;
   const auto snap = state.map_cursor.snap_to_poi(pois, vis_uv, fw, fh, params);
   state.map_snapped = snap.snapped;
+  if (snap.snapped) {
+    if (snap.poi_id != prev_poi_idx) {
+      state.snap_dwell_s = (dt_sec <= 0.0f) ? 1.0f : 0.0f;
+      if (dt_sec > 0.0f) state.pending_audio_cue = "Map_Snap";
+    } else {
+      state.snap_dwell_s = std::min(5.0f, state.snap_dwell_s + std::max(0.0f, dt_sec));
+    }
+  } else {
+    state.snap_dwell_s = 0.0f;
+  }
   update_world_map_course_preview(vfs, state, snap.snapped ? ctx.map_pois[size_t(snap.poi_id)].route_id : 0,
                                   ctx.map_world_name, ctx.map_ribbon_name);
   state.map_snapped_is_hub = false;
@@ -388,6 +492,112 @@ void step_world_map_cursor(const shift::vfs::VirtualFileSystem& vfs, const Retai
       state.map_snapped_wx = state.map_snapped_wz = std::numeric_limits<double>::quiet_NaN();
     }
   }
+  state.snapped_matches_active_route =
+      ctx.map_has_active_route && std::isfinite(state.map_snapped_wx) && std::isfinite(state.map_snapped_wz) &&
+      std::hypot(ctx.map_route_dest_x - state.map_snapped_wx, ctx.map_route_dest_z - state.map_snapped_wz) < 35.0;
+}
+
+void draw_world_map_filter_popup(const RetailMenuContext& ctx, const WorldMapFilterSet& filter, float fw, float fh,
+                                 ui::List& out_ui) {
+  auto draw_check = [&](float cx, float cy, float s) {
+    const uint32_t w = ui::rgba(255, 255, 255, 255);
+    out_ui.line(cx - 7.0f * s, cy, cx - 2.0f * s, cy + 5.0f * s, 3.0f * s, w);
+    out_ui.line(cx - 2.0f * s, cy + 5.0f * s, cx + 8.0f * s, cy - 6.0f * s, 3.0f * s, w);
+  };
+  const SceneFrame f = SceneScreen::frame(fw, fh);
+  out_ui.fullscreen_backdrop(0.0f, 0.0f, fw, fh, ui::rgba(8, 12, 18, 152));
+  const std::string title_text = shift::core::upper_ascii(
+      ctx.loc ? ctx.loc->resolve_in_table("InGame", "IDS_FilterMap_Title").value_or("FILTER") : "FILTER");
+
+  bool drew_scene = false;
+  SceneScreen sc("H_FIXED_SETTING_LIST");
+  std::array<int, 5> bars{-1, -1, -1, -1, -1};
+  if (sc.ok()) {
+    for (int i = 0; i < 5; ++i)
+      bars[size_t(i)] = sc.node(i == 0 ? "FixedSettingsBar" : "FixedSettingsBar" + std::to_string(i + 1));
+  }
+  if (sc.ok() && bars[0] >= 0) {
+    drew_scene = true;
+    const SceneDraw& sd = sc.scene();
+    sc.bindings().fit_text = false;
+    sc.hide(sc.node("HELP_BUTTON_BAR"));
+    sc.hide(sc.node("ButtonBar"));
+    float pitch = 36.0f;
+    if (bars[1] >= 0) {
+      const float dp = sd.at(bars[1])[1] - sd.at(bars[0])[1];
+      if (dp >= 18.0f && dp <= 44.0f) pitch = dp;
+    }
+    const int title_node = sc.node("TitleTapeText");
+    sc.text(title_node, title_text);
+    if (title_node >= 0) sc.at(title_node).dy = -28.0f;
+    if (const int clip = sc.node("Clipon_2"); clip >= 0) sc.at(clip).dy = -28.0f;
+    sc.hide(sc.node("TitleTape/Group/Clipon"));
+    sc.hide(sc.node("TitleTape/Group/Dirt_Tile"));
+    sc.hide(sc.node("TitleTape/Group/Smudge_Tape"));
+    if (const int tape = sc.node("TitleTape/Group/Crisp_Tape"); tape >= 0) {
+      sc.at(tape).tint = ui::rgba(226, 226, 226, 255);
+      sc.at(tape).dx = 362.0f - sd.rect(tape)[0];
+      sc.at(tape).visible_width = 498.0f;
+      sc.at(tape).dy = 14.0f;
+    }
+    const int bars_group = child(sd, sc.node("SCROLLING_LIST"), "Group");
+    sc.hide(bars_group);
+    sc.hide(sc.node("NAV_POSITION_INDICATOR"));
+    sc.bindings().dy = -30.0f;
+    sc.draw(out_ui, f);
+    sc.at(bars_group) = NodeOverride{};
+    const int first = std::clamp(filter.scroll_first, 0, std::max(0, kWorldMapFilterRowCount - 8));
+    for (int slot = 0; slot < 8 && first + slot < kWorldMapFilterRowCount; ++slot) {
+      const int bar = bars[size_t(slot % 5)];
+      if (bar < 0) continue;
+      const int row = first + slot;
+      const int g = child(sd, bar, "Group");
+      const int pill = child(sd, child(sd, g, "_6pxPill"), "Pill");
+      const int name = child(sd, g, "TEXT_SETTING_NAME");
+      SceneBindings& b = sc.bindings();
+      b.by_node.clear();
+      b.dx = (name >= 0) ? (371.0f + float(slot) * pitch * 0.052f - sd.rect(name)[0]) : 0.0f;
+      b.dy = -30.0f + float(slot / 5) * 5.0f * pitch;
+      sc.text(name, world_map_filter_row_label(ctx.loc, row));
+      sc.hide(child(sd, g, "TEXT_SETTING"));
+      if (pill >= 0) {
+        sc.at(pill).tint = (row == filter.focused_row) ? ui4::kPink : ui::rgba(14, 16, 22, 232);
+        const auto pr = sd.rect(pill);
+        if (const float pw = pr[2] - pr[0]; pw > 494.0f) {
+          sc.at(pill).stretch_x = 494.0f / pw;
+          sc.at(pill).dx = -0.5f * (pw - 494.0f);
+        }
+      }
+      sc.draw(out_ui, f, bar);
+      if (pill >= 0) {
+        const auto pr = sd.rect(pill);
+        out_ui.add_hit(f.x(pr[0] + b.dx), f.y(pr[1] + b.dy), f.x(pr[0] + std::min(pr[2] - pr[0], 494.0f) + b.dx),
+                       f.y(pr[3] + b.dy), ui::kHitRow, row);
+        if (filter.ticked[size_t(row)])
+          draw_check(f.x(pr[2] - 41.0f + b.dx), f.y(0.5f * (pr[1] + pr[3]) + b.dy - 13.0f), f.s);
+      }
+    }
+  }
+  if (!drew_scene) {
+    const float px = 400.0f, py = 148.0f, pw = 480.0f, hh = 46.0f, rh = 38.0f;
+    out_ui.rect(f.x(px), f.y(py), f.x(px + pw), f.y(py + hh), ui::rgba(246, 237, 38, 250));
+    ui::TextStyle tst{.size = 20.0f * f.s, .color = ui::rgba(14, 16, 22, 255), .font = ui::Font::kE, .keep_case = true};
+    out_ui.text(f.x(px + 18.0f), f.y(py + 12.0f), title_text, tst);
+    ui::TextStyle rst{.size = 16.5f * f.s, .font = ui::Font::kB, .keep_case = true};
+    for (int row = 0; row < kWorldMapFilterRowCount; ++row) {
+      const float ry0 = py + hh + 6.0f + float(row) * (rh + 3.0f);
+      const bool focus = (row == filter.focused_row);
+      out_ui.rect(f.x(px), f.y(ry0), f.x(px + pw), f.y(ry0 + rh),
+                  focus ? ui::rgba(235, 36, 114, 245) : ui::rgba(20, 24, 32, 232));
+      out_ui.add_hit(f.x(px), f.y(ry0), f.x(px + pw), f.y(ry0 + rh), ui::kHitRow, row);
+      rst.color = ui::rgba(255, 255, 255, focus ? 255 : 230);
+      out_ui.text(f.x(px + 18.0f), f.y(ry0 + 10.0f), world_map_filter_row_label(ctx.loc, row), rst);
+      if (filter.ticked[size_t(row)]) draw_check(f.x(px + pw - 28.0f), f.y(ry0 + 0.5f * rh), f.s);
+    }
+  }
+  draw_retail_help_bar(
+      out_ui, fw, fh,
+      {{"A", map_help_text(ctx, "IDS_Toggle", "Toggle")}, {"B", map_help_text(ctx, "IDS_Back", "Back")}});
 }
 
 }  // namespace ui4retail

@@ -8,6 +8,7 @@
 #include <string_view>
 #include <vector>
 
+#include <SDL3/SDL.h>
 #include "fh1data/ui_scene.h"
 #include "game_hud.h"
 #include "hud_scene.h"
@@ -18,6 +19,8 @@
 #include "shift/ui/loading_defs.h"
 #include "ui.h"
 #include "ui/driving_hud_widgets.h"
+
+#include "screens/map/world_map_ux.h"
 #include "ui/map_cursor.h"
 #include "ui/ui4_hud_widgets.h"
 #include "ui/ui4_screen_stack.h"
@@ -679,6 +682,80 @@ void test_career_map_completion_icons() {
         "completed showcase ghosts icon alpha and clears NEW badge");
 }
 
+void test_retail_world_map_ux() {
+  // 1. Zoom-scaled pan speed & critically-damped cursor spring inertia.
+  carview::MapCursorParams p{};
+  p.pan_speed_min_u_per_s = 0.05f;
+  p.pan_speed_max_u_per_s = 0.55f;
+  p.pan_speed_min_v_per_s = 0.05f;
+  p.pan_speed_max_v_per_s = 0.55f;
+  p.position_spring = 100.0f;
+  p.position_damping = 20.0f;
+  p.stick_power = 2.0f;
+  carview::SharedMapCursor near_c, far_c;
+  near_c.reset(0.5f, 0.5f);
+  far_c.reset(0.5f, 0.5f);
+  for (int i = 0; i < 30; ++i) {
+    near_c.step_with_zoom(1.0f, 0.0f, 0.10f, 1.0f / 60.0f, p);
+    far_c.step_with_zoom(1.0f, 0.0f, 0.38f, 1.0f / 60.0f, p);
+  }
+  check(far_c.u() - 0.5f > (near_c.u() - 0.5f) * 2.0f, "panning zoomed out moves >2x faster than zoomed in");
+  const float release_u = far_c.u();
+  for (int i = 0; i < 15; ++i) far_c.step_with_zoom(0.0f, 0.0f, 0.38f, 1.0f / 60.0f, p);
+  check(far_c.u() > release_u && far_c.u() <= far_c.target_u() + 1e-4f,
+        "position spring glides smoothly into target after stick release without overshoot");
+
+  // 2. Right Stick Y zooms (up = in, down = out); LT/RT triggers and RB do NOT zoom.
+  carview::WorldMapInputState in{};
+  carview::WorldMapFilterSet filter{};
+  carview::MapZoom zoom;
+  zoom.reset({});
+  SDL_Event ev{};
+  ev.type = SDL_EVENT_GAMEPAD_AXIS_MOTION;
+  ev.gaxis.axis = SDL_GAMEPAD_AXIS_RIGHT_TRIGGER;
+  ev.gaxis.value = 32767;
+  auto r = carview::ui4retail::handle_world_map_sdl_event(ev, in, filter, zoom, true);
+  check(r.consumed && near_f(in.zoom_axis(), 0.0f, 1e-5f), "RT trigger does not drive map zoom");
+  ev.gaxis.axis = SDL_GAMEPAD_AXIS_LEFT_TRIGGER;
+  (void)carview::ui4retail::handle_world_map_sdl_event(ev, in, filter, zoom, true);
+  check(near_f(in.zoom_axis(), 0.0f, 1e-5f), "LT trigger does not drive map zoom");
+  SDL_Event rb{};
+  rb.type = SDL_EVENT_GAMEPAD_BUTTON_DOWN;
+  rb.gbutton.button = SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER;
+  const float before_rb = zoom.target_scale();
+  (void)carview::ui4retail::handle_world_map_sdl_event(rb, in, filter, zoom, true);
+  check(near_f(zoom.target_scale(), before_rb, 1e-5f), "RB does not zoom the map");
+
+  ev.gaxis.axis = SDL_GAMEPAD_AXIS_RIGHTY;
+  ev.gaxis.value = -32767;  // Push Right Stick UP -> zoom IN.
+  r = carview::ui4retail::handle_world_map_sdl_event(ev, in, filter, zoom, true);
+  check(r.consumed && in.zoom_axis() > 0.99f, "Right Stick UP maps to positive zoom-in axis");
+  float rate = 1.0f;
+  for (int i = 0; i < 60; ++i) rate = zoom.step_shaped(in.zoom_axis(), 0.2f, 2.0f, 1.0f / 60.0f);
+  check(rate > 3.7f, "Right Stick UP zooms in to near scale");
+
+  // 3. Retail 9-row Filter popup: LB opens, Down/A/Left/Right toggle, B closes.
+  SDL_Event btn{};
+  btn.type = SDL_EVENT_GAMEPAD_BUTTON_DOWN;
+  btn.gbutton.button = SDL_GAMEPAD_BUTTON_LEFT_SHOULDER;
+  r = carview::ui4retail::handle_world_map_sdl_event(btn, in, filter, zoom, true);
+  check(r.consumed && filter.open && r.action == carview::WorldMapAction::kOpenFilter, "LB opens filter popup");
+  check(filter.to_bitmask() == carview::kDefaultWorldMapFilterMask, "default filter mask has All + 7 categories on");
+  check(filter.matches(8u, 5u, true) && filter.matches(2u, 0u, false), "default filter shows completed & new POIs");
+  btn.gbutton.button = SDL_GAMEPAD_BUTTON_DPAD_DOWN;  // focus row 1 (New)
+  (void)carview::ui4retail::handle_world_map_sdl_event(btn, in, filter, zoom, true);
+  btn.gbutton.button = SDL_GAMEPAD_BUTTON_SOUTH;  // toggle New ON
+  r = carview::ui4retail::handle_world_map_sdl_event(btn, in, filter, zoom, true);
+  check(r.filter_changed && !filter.matches(8u, 5u, true) && filter.matches(8u, 5u, false),
+        "New filter hides completed POIs and keeps uncompleted POIs");
+  btn.gbutton.button = SDL_GAMEPAD_BUTTON_DPAD_LEFT;  // turn New OFF
+  r = carview::ui4retail::handle_world_map_sdl_event(btn, in, filter, zoom, true);
+  check(r.filter_changed && filter.ticked[0] && filter.matches(8u, 5u, true), "Left turns row OFF and restores All");
+  btn.gbutton.button = SDL_GAMEPAD_BUTTON_EAST;  // close filter popup
+  r = carview::ui4retail::handle_world_map_sdl_event(btn, in, filter, zoom, true);
+  check(!filter.open && r.action == carview::WorldMapAction::kCloseFilter, "B closes filter popup");
+}
+
 }  // namespace
 
 int main() {
@@ -692,6 +769,7 @@ int main() {
   test_fh2_world_map_cursor_travel();
   test_fullscreen_map_zoom_and_snap();
   test_career_map_completion_icons();
+  test_retail_world_map_ux();
   if (g_failures > 0) {
     std::fprintf(stderr, "ui4_phase3_tests: %d failure(s)\n", g_failures);
     return 1;

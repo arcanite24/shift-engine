@@ -21,65 +21,6 @@ namespace {
 
 constexpr float kMapZoomStep = 0.04f;
 
-bool handle_fh2_map_sdl_event(GameSession& s, const SDL_Event& ev, float& stick_x, float& stick_y,
-                              Fh2FreeroamUiFlowState& map) {
-  auto& cursor = map.map_cursor;
-  const auto& params = map.map_cursor_params;
-  if (ev.type == SDL_EVENT_GAMEPAD_AXIS_MOTION &&
-      (ev.gaxis.axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER || ev.gaxis.axis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER)) {
-    map.map_zoom_triggers[ev.gaxis.axis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER] =
-        std::clamp(float(ev.gaxis.value) / 32767.0f, 0.0f, 1.0f);
-    return true;
-  }
-  if (ev.type == SDL_EVENT_GAMEPAD_AXIS_MOTION &&
-      (ev.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTX || ev.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTY)) {
-    (ev.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTX ? stick_x : stick_y) =
-        std::clamp(float(ev.gaxis.value) / 32767.0f, -1.0f, 1.0f);
-    return true;
-  }
-  SDL_Keycode key = SDLK_UNKNOWN;
-  bool repeat = false;
-  if (ev.type == SDL_EVENT_KEY_DOWN) {
-    key = ev.key.key;
-    repeat = ev.key.repeat;
-  } else if (ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
-    static constexpr std::pair<SDL_GamepadButton, SDL_Keycode> bindings[] = {
-        {SDL_GAMEPAD_BUTTON_DPAD_LEFT, SDLK_LEFT},
-        {SDL_GAMEPAD_BUTTON_DPAD_RIGHT, SDLK_RIGHT},
-        {SDL_GAMEPAD_BUTTON_DPAD_UP, SDLK_UP},
-        {SDL_GAMEPAD_BUTTON_DPAD_DOWN, SDLK_DOWN},
-        {SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, SDLK_EQUALS},
-        {SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, SDLK_TAB},
-        {SDL_GAMEPAD_BUTTON_SOUTH, SDLK_SPACE},
-        {SDL_GAMEPAD_BUTTON_EAST, SDLK_ESCAPE},
-        {SDL_GAMEPAD_BUTTON_BACK, SDLK_ESCAPE},
-        {SDL_GAMEPAD_BUTTON_START, SDLK_ESCAPE},
-        {SDL_GAMEPAD_BUTTON_WEST, SDLK_RETURN}};
-    for (const auto& [button, mapped_key] : bindings) {
-      if (ev.gbutton.button == button) key = mapped_key;
-    }
-  }
-  if (key == SDLK_LEFT || key == SDLK_A || key == SDLK_RIGHT || key == SDLK_D) {
-    cursor.step((key == SDLK_LEFT || key == SDLK_A) ? -1.0f : 1.0f, 0.0f, 0.14f, params);
-  } else if (key == SDLK_UP || key == SDLK_W || key == SDLK_DOWN || key == SDLK_S) {
-    cursor.step(0.0f, (key == SDLK_UP || key == SDLK_W) ? -1.0f : 1.0f, 0.14f, params);
-  } else if (key == SDLK_EQUALS || key == SDLK_KP_PLUS || key == SDLK_MINUS || key == SDLK_KP_MINUS) {
-    map.map_zoom.adjust((key == SDLK_EQUALS || key == SDLK_KP_PLUS) ? kMapZoomStep : -kMapZoomStep);
-  } else if (!repeat && (key == SDLK_TAB || key == SDLK_F || key == SDLK_Y)) {
-    s.dispatch_overlay_nav(ShellNavInput::kFilter);
-  } else if (!repeat && (key == SDLK_SPACE || key == SDLK_X)) {
-    s.dispatch_overlay_nav(ShellNavInput::kConfirm);
-  } else if (!repeat && (key == SDLK_RETURN || key == SDLK_KP_ENTER)) {
-    s.dispatch_overlay_nav(ShellNavInput::kSecondary);
-  } else if (!repeat && (key == SDLK_ESCAPE || key == SDLK_BACKSPACE || key == SDLK_PAUSE ||
-                         (key == SDLK_M && (ev.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_SHIFT)) == 0))) {
-    s.dispatch_overlay_nav(ShellNavInput::kBack);
-  } else {
-    return false;
-  }
-  return true;
-}
-
 }  // namespace
 
 void Fh2SessionDirector::begin_interactive_frame(GameSession& /*s*/) {
@@ -120,13 +61,27 @@ void Fh2SessionDirector::on_sdl_event(GameSession& s, const SDL_Event& ev, bool 
   }
   const bool map_active =
       !s.sys.game_shell.is_open() && s.sys.ui4_host.active_screen() == MultiGameUiScreen::kMapOrSeason;
-  if (map_active && handle_fh2_map_sdl_event(s, ev, map_stick_x_, map_stick_y_, freeroam_ui_)) {
-    out_consumed = true;
-    return;
+  if (map_active) {
+    const bool allow_filter = !freeroam_ui_.map_first_discovery_open && !freeroam_ui_.map_destination_arrival_open;
+    const auto mres = ui4retail::handle_world_map_sdl_event(ev, freeroam_ui_.map_input, freeroam_ui_.map_filter,
+                                                            freeroam_ui_.map_zoom, allow_filter, kMapZoomStep);
+    if (!mres.audio_cue.empty()) audio_bridge_.play_ui_event(mres.audio_cue, "H_MAP");
+    if (mres.filter_changed) {
+      s.sys.ui4_host.fh2_map_state().filter_mask = freeroam_ui_.map_filter.to_bitmask();
+      update_world_map_cursor(s, 0.0f);
+    }
+    if (mres.action == WorldMapAction::kConfirmRoute) s.dispatch_overlay_nav(ShellNavInput::kConfirm);
+    if (mres.action == WorldMapAction::kExitMap) s.dispatch_overlay_nav(ShellNavInput::kBack);
+    if (mres.action == WorldMapAction::kFastTravel) s.dispatch_overlay_nav(ShellNavInput::kSecondary);
+    if (mres.consumed) {
+      out_consumed = true;
+      return;
+    }
   }
   if (!map_active) {
     map_stick_x_ = map_stick_y_ = 0.0f;
-    freeroam_ui_.map_zoom_triggers = {};
+    freeroam_ui_.map_input.reset();
+    freeroam_ui_.map_filter.open = false;
   }
   if (!s.showroom_mode && !s.sys.game_shell.is_open() && !overlay_open && !s.sys.photo_mode.active() &&
       ev.type == SDL_EVENT_KEY_DOWN && !ev.key.repeat && fh2_session_) {
@@ -295,6 +250,13 @@ void Fh2SessionDirector::handle_title_pointer(GameSession& s, float mx_px, float
     } else if (s.sys.ui4_host.active_screen() == MultiGameUiScreen::kPause) {
       sh.set_main_cursor(ridx);
       if (clicked) s.dispatch_overlay_nav(ShellNavInput::kConfirm);
+    } else if (s.sys.ui4_host.active_screen() == MultiGameUiScreen::kMapOrSeason && freeroam_ui_.map_filter.open) {
+      freeroam_ui_.map_filter.focused_row = std::clamp(int(ridx), 0, kWorldMapFilterRowCount - 1);
+      if (clicked && freeroam_ui_.map_filter.toggle_row(freeroam_ui_.map_filter.focused_row)) {
+        s.sys.ui4_host.fh2_map_state().filter_mask = freeroam_ui_.map_filter.to_bitmask();
+        audio_bridge_.play_ui_event("Menu_Select", "H_MAP");
+        update_world_map_cursor(s, 0.0f);
+      }
     }
   } else if (clicked && (hz.group == ui::kHitConfirm || hz.group == ui::kHitCancel || hz.group == ui::kHitStepLeft ||
                          hz.group == ui::kHitStepRight)) {
@@ -320,9 +282,8 @@ void Fh2SessionDirector::handle_title_pointer(GameSession& s, float mx_px, float
         (sh.active_screen() == ShellScreen::kWheelspin) ? ShellNavInput::kConfirm : ShellNavInput::kFilter;
     s.handle_shell_result(sh.handle_input(nav));
   } else if (hz.group == kRetailHitMapHub && clicked && !sh.is_open() &&
-             s.sys.ui4_host.active_screen() == MultiGameUiScreen::kMapOrSeason) {
-    if (default_retail_map_icon_visible(s.sys.ui4_host.fh2_map_state().filter_mode, 0u))
-      toggle_map_waypoint_from_selection(s, hz.index);
+             s.sys.ui4_host.active_screen() == MultiGameUiScreen::kMapOrSeason && !freeroam_ui_.map_filter.open) {
+    if (freeroam_ui_.map_filter.matches(0u, 0u, false)) toggle_map_waypoint_from_selection(s, hz.index);
   } else if (hz.group == kRetailHitHelpBtn && clicked) {
     const bool spin_unavailable = screen == ShellScreen::kWheelspin && sh.context().fh2_pending_wheelspins <= 0;
     const ShellNavInput nav = (hz.index == 1 || spin_unavailable) ? ShellNavInput::kBack
@@ -331,16 +292,17 @@ void Fh2SessionDirector::handle_title_pointer(GameSession& s, float mx_px, float
                                                                   : ShellNavInput::kFilter;
     if (sh.is_open()) {
       s.handle_shell_result(sh.handle_input(nav));
+    } else if (s.sys.ui4_host.active_screen() == MultiGameUiScreen::kMapOrSeason && freeroam_ui_.map_filter.open) {
+      s.dispatch_overlay_nav(hz.index == 0 ? ShellNavInput::kConfirm : ShellNavInput::kBack);
     } else if (hz.index >= 2 && s.sys.ui4_host.active_screen() == MultiGameUiScreen::kMapOrSeason) {
       auto& map = freeroam_ui_;
       const bool can_travel = !map.map_first_discovery_open && fh2_session_ && !s.sys.vehicles.empty() &&
                               fh2_session_->can_fast_travel(map.map_snapped_is_hub);
       const bool can_filter = !map.map_first_discovery_open && !map.map_destination_arrival_open;
-      const int zoom_out = 2 + int(can_travel) + int(can_filter);
-      if (hz.index >= zoom_out)
-        map.map_zoom.adjust(hz.index == zoom_out ? -kMapZoomStep : kMapZoomStep);
-      else
-        s.dispatch_overlay_nav(hz.index == 2 && can_travel ? ShellNavInput::kSecondary : ShellNavInput::kFilter);
+      if (hz.index == 2 && can_travel)
+        s.dispatch_overlay_nav(ShellNavInput::kSecondary);
+      else if (can_filter && hz.index == 2 + int(can_travel))
+        s.dispatch_overlay_nav(ShellNavInput::kFilter);
     } else {
       s.dispatch_overlay_nav(nav);
     }

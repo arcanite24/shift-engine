@@ -405,10 +405,10 @@ void Fh2SessionDirector::on_toggle_map_opened(GameSession& s) {
     const drive::Vec3 p0 = s.sys.vehicles[0]->position();
     (void)retail_map_world_to_uv(p0.x, p0.z, pu, pv);
   }
-  freeroam_ui_.map_cursor.reset(pu, pv);
-  freeroam_ui_.ft_confirm_open = false;
-  s.sys.ui4_host.fh2_map_state().pan_u = 0.0f;
-  s.sys.ui4_host.fh2_map_state().pan_v = 0.0f;
+  ui4retail::reset_world_map_on_open(freeroam_ui_, pu, pv);
+  auto& ms = s.sys.ui4_host.fh2_map_state();
+  ms.pan_u = ms.pan_v = 0.0f;
+  ms.filter_mask = freeroam_ui_.map_filter.to_bitmask();
   update_world_map_cursor(s, 0.0f);
 }
 void Fh2SessionDirector::open_first_destination_map(GameSession& s) {
@@ -469,6 +469,17 @@ void Fh2SessionDirector::on_overlay_nav(GameSession& s, int screen_id, int nav_i
     out_handled = true;
     auto& fu = flow;
     if (fu.ft_confirm_open) return;
+    auto& ms = s.sys.ui4_host.fh2_map_state();
+    bool filter_changed = false;
+    std::string_view cue;
+    if (ui4retail::handle_world_map_filter_nav(nav_input, fu.map_filter, fu.map_input, filter_changed, cue)) {
+      if (!cue.empty()) audio_bridge_.play_ui_event(cue, "H_MAP");
+      if (filter_changed) {
+        ms.filter_mask = fu.map_filter.to_bitmask();
+        update_world_map_cursor(s, 0.0f);
+      }
+      return;
+    }
     if (nav == ShellNavInput::kBack) {
       s.sys.ui4_host.set_screen(MultiGameUiScreen::kHud);
       if (fu.map_first_discovery_open && fh2_session_) {
@@ -484,11 +495,11 @@ void Fh2SessionDirector::on_overlay_nav(GameSession& s, int screen_id, int nav_i
       return;
     }
     if (fu.map_first_discovery_open) return;
-    auto& ms = s.sys.ui4_host.fh2_map_state();
     if (nav == ShellNavInput::kFilter) {
       if (fu.map_destination_arrival_open) return;
-      ms.filter_mode = next_retail_map_filter(ms.filter_mode);
-      update_world_map_cursor(s, 0.0f);
+      fu.map_filter.open = true;
+      fu.map_input.reset();
+      audio_bridge_.play_ui_event("Menu_Select", "H_MAP");
       return;
     }
     if (nav != ShellNavInput::kSecondary) return;
@@ -697,7 +708,7 @@ bool Fh2SessionDirector::step_and_render_freeroam_ui(GameSession& s, float dt_se
 void Fh2SessionDirector::update_world_map_cursor(GameSession& s, float dt_sec) {
   const RetailMenuContext mctx = build_retail_menu_ctx(s, s.vfx_time);
   auto& ms = s.sys.ui4_host.fh2_map_state();
-  WorldMapViewParams view{ms.frame_uv, kFh2MapCenter, ms.zoom, ms.pan_u, ms.pan_v, ms.filter_mode};
+  WorldMapViewParams view{ms.frame_uv, kFh2MapCenter, ms.zoom, ms.pan_u, ms.pan_v, ms.filter_mode, ms.filter_mask};
   std::optional<std::array<double, 4>> nav_bounds;
   if (fh2_session_ && fh2_session_->navigation().ready()) {
     nav_bounds = fh2_session_->navigation().nav().cursor_area_bounds();
@@ -709,16 +720,22 @@ void Fh2SessionDirector::update_world_map_cursor(GameSession& s, float dt_sec) {
   }
   ui4retail::step_world_map_cursor(s.vfs, mctx, freeroam_ui_, view, nav_bounds, player_xz, map_stick_x_, map_stick_y_,
                                    dt_sec, s.fb_w, s.fb_h);
+  if (!freeroam_ui_.pending_audio_cue.empty()) {
+    audio_bridge_.play_ui_event(freeroam_ui_.pending_audio_cue, "H_MAP");
+    freeroam_ui_.pending_audio_cue = {};
+  }
   ms.frame_uv = view.frame_uv;
   ms.zoom = view.zoom;
   ms.pan_u = view.pan_u;
   ms.pan_v = view.pan_v;
+  ms.filter_mask = view.filter_mask;
 }
 void Fh2SessionDirector::draw_world_map_cursor_and_modals(const GameSession& s, float fw, float fh,
                                                           ui::List& out_ui) const {
   const RetailMenuContext mctx = build_retail_menu_ctx(s, s.vfx_time);
   const auto& ms = s.sys.ui4_host.fh2_map_state();
-  const WorldMapViewParams view{ms.frame_uv, kFh2MapCenter, ms.zoom, ms.pan_u, ms.pan_v, ms.filter_mode};
+  const WorldMapViewParams view{ms.frame_uv, kFh2MapCenter,  ms.zoom,       ms.pan_u,
+                                ms.pan_v,    ms.filter_mode, ms.filter_mask};
   const float aspect = fh > 0.0f ? fw / fh : 16.0f / 9.0f;
   const bool route_active = fh2_session_ && fh2_session_->navigation().gps_navigator().active();
   const bool can_travel = !freeroam_ui_.map_first_discovery_open && fh2_session_ && !s.sys.vehicles.empty() &&

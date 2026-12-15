@@ -70,7 +70,8 @@ void draw_minimap_gps_distance_pin(ui::List& l, float cx, float cy, float rad, f
 }
 
 void draw_world_map_cursor_and_card(ui::List& l, float sx, float sy, float r, float fw, float fh, float s, bool snapped,
-                                    std::string_view title, std::string_view subtitle, std::string_view detail) {
+                                    std::string_view title, std::string_view subtitle, std::string_view detail,
+                                    float card_alpha) {
   if (!snapped) {
     // Sleek minimal crosshair reticle when roaming freely over the map (no chunky square box).
     const float inner = 6.0f * s;
@@ -95,19 +96,20 @@ void draw_world_map_cursor_and_card(ui::List& l, float sx, float sy, float r, fl
   l.circle(sx, sy, ring_r + 2.0f * s, ui::rgba(10, 14, 20, 95));
   l.circle(sx, sy, ring_r, ui::rgba(255, 255, 255, 42));
 
-  if (title.empty()) return;
+  const float a = std::clamp(card_alpha, 0.0f, 1.0f);
+  if (title.empty() || a <= 0.01f) return;
   const std::string header = shift::core::upper_ascii(title);
   ui::TextStyle hst{};
   hst.font = ui::Font::kE;
   hst.size = 15.5f * s;
-  hst.color = ui::rgba(255, 255, 255, 255);
+  hst.color = ui::fade(ui::rgba(255, 255, 255, 255), a);
   hst.keep_case = true;
   ui::TextStyle sst = hst;
   sst.size = 13.5f * s;
-  sst.color = ui::rgba(232, 236, 242, 245);
+  sst.color = ui::fade(ui::rgba(232, 236, 242, 245), a);
   ui::TextStyle dst = hst;
   dst.size = 13.0f * s;
-  dst.color = ui::rgba(198, 206, 218, 240);
+  dst.color = ui::fade(ui::rgba(198, 206, 218, 240), a);
 
   const float pad_x = 12.0f * s;
   const float head_h = 28.0f * s;
@@ -125,11 +127,11 @@ void draw_world_map_cursor_and_card(ui::List& l, float sx, float sy, float r, fl
   if (y0 < 58.0f * s) y0 = std::min(fh - 72.0f * s - total_h, sy + ring_r + 14.0f * s);
 
   // Retail 2-band dark tooltip card: deep charcoal header + translucent slate body.
-  l.rect(x0, y0, x0 + w, y0 + head_h, ui::rgba(16, 20, 26, 236));
+  l.rect(x0, y0, x0 + w, y0 + head_h, ui::fade(ui::rgba(16, 20, 26, 236), a));
   l.text(x0 + pad_x, y0 + 6.0f * s, header, hst);
   if (body_h > 0.0f) {
-    l.rect(x0, y0 + head_h, x0 + w, y0 + total_h, ui::rgba(36, 42, 50, 218));
-    l.rect(x0, y0 + head_h, x0 + w, y0 + head_h + 1.0f * s, ui::rgba(255, 255, 255, 28));
+    l.rect(x0, y0 + head_h, x0 + w, y0 + total_h, ui::fade(ui::rgba(36, 42, 50, 218), a));
+    l.rect(x0, y0 + head_h, x0 + w, y0 + head_h + 1.0f * s, ui::fade(ui::rgba(255, 255, 255, 28), a));
     float ty = y0 + head_h + 6.5f * s;
     if (has_sub) {
       l.text(x0 + pad_x, ty, subtitle, sst);
