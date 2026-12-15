@@ -15,6 +15,7 @@ bool ModernRhiRuntime::init(const ModernRuntimeConfig& cfg, std::string& error) 
 
   shift::rhi::DeviceDesc dd{};
   dd.backend = cfg.backend;
+  dd.preferred_adapter = cfg.preferred_adapter;
   dd.enable_validation = cfg.enable_validation;
   dd.enable_async_compute = true;
   dd.enable_transfer_queue = true;
@@ -23,6 +24,21 @@ bool ModernRhiRuntime::init(const ModernRuntimeConfig& cfg, std::string& error) 
 
   device_ = shift::rhi::create_device(dd, error);
   if (!device_) return false;
+
+  if (cfg.window) {
+    shift::rhi::SwapchainDesc sd{};
+    sd.sdl_window = cfg.window;
+    sd.width = 0;  // read from the window by the backend
+    sd.height = 0;
+    sd.present_mode = cfg.present_mode;
+    sd.want_hdr = false;
+    sd.frames_in_flight = 2;
+    swapchain_ = device_->create_swapchain(sd, error);
+    if (!swapchain_) {
+      shutdown();
+      return false;
+    }
+  }
 
   vis_ = std::make_unique<shift::rhi::VisBufferPipeline>(*device_);
   if (!vis_->init(cfg.max_width, cfg.max_height, error, cfg.max_draws)) {
@@ -80,6 +96,7 @@ void ModernRhiRuntime::shutdown() {
     render_graph_.reset();
   }
   if (device_) device_->wait_idle();
+  swapchain_.reset();
   if (detiler_) { detiler_->shutdown(); detiler_.reset(); }
   if (post_) { post_->shutdown(); post_.reset(); }
   if (vis_) { vis_->shutdown(); vis_.reset(); }
@@ -119,6 +136,8 @@ bool ModernRhiRuntime::render_snapshot_sync(const RenderSnapshot& snap,
   view.sun_intensity = snap.sun_intensity;
   view.width = std::clamp(snap.viewport_width, 1u, cfg_.max_width);
   view.height = std::clamp(snap.viewport_height, 1u, cfg_.max_height);
+  last_frame_width_ = view.width;
+  last_frame_height_ = view.height;
 
   shift::rhi::PostFxConfig pcfg{};
   pcfg.width = view.width;
@@ -142,6 +161,49 @@ bool ModernRhiRuntime::render_snapshot_sync(const RenderSnapshot& snap,
   // Reuse persistent RenderGraph timeline semaphores & command lists instead of
   // stalling the whole device every frame with wait_idle().
   if (!rg.compile(error) || !rg.execute(error, /*wait_for_completion=*/false)) return false;
+  return true;
+}
+
+bool ModernRhiRuntime::present_last_frame(std::string& error) {
+  if (!ready_ || !swapchain_ || !post_ || !post_->is_ready()) {
+    error = "ModernRhiRuntime::present_last_frame: no swapchain (pass a window in ModernRuntimeConfig) or postfx not ready";
+    return false;
+  }
+  shift::rhi::TextureHandle ldr = post_->ldr_texture();
+  if (!ldr) {
+    error = "ModernRhiRuntime::present_last_frame: no LDR output yet (render a frame first)";
+    return false;
+  }
+  shift::rhi::SwapchainFrame frame{};
+  bool out_of_date = false;
+  if (!swapchain_->acquire_next_frame(frame, UINT64_MAX, out_of_date, error)) return false;
+  if (out_of_date) {
+    const uint32_t rw = last_frame_width_ ? last_frame_width_ : swapchain_->width();
+    const uint32_t rh = last_frame_height_ ? last_frame_height_ : swapchain_->height();
+    if (!swapchain_->resize(rw, rh, cfg_.present_mode, false, error)) return false;
+    if (!swapchain_->acquire_next_frame(frame, UINT64_MAX, out_of_date, error) || out_of_date) {
+      if (error.empty())
+        error = "ModernRhiRuntime::present_last_frame: swapchain still out of date after resize";
+      return false;
+    }
+  }
+  const uint32_t bw = std::min(last_frame_width_ ? last_frame_width_ : frame.width, frame.width);
+  const uint32_t bh = std::min(last_frame_height_ ? last_frame_height_ : frame.height, frame.height);
+  shift::rhi::CommandList& cmd = swapchain_->frame_command_list(frame.frame_slot);
+  cmd.begin();
+  shift::rhi::TextureBlitRegion br{};
+  br.src_x0 = 0;
+  br.src_y0 = 0;
+  br.src_x1 = static_cast<int32_t>(bw);
+  br.src_y1 = static_cast<int32_t>(bh);
+  br.dst_x0 = 0;
+  br.dst_y0 = 0;
+  br.dst_x1 = static_cast<int32_t>(bw);
+  br.dst_y1 = static_cast<int32_t>(bh);
+  br.layer_count = 1;
+  cmd.blit(ldr, frame.texture, br, shift::rhi::Filter::Linear);
+  cmd.end();
+  if (!swapchain_->submit_and_present(frame, out_of_date, error)) return false;
   return true;
 }
 

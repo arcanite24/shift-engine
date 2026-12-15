@@ -48,6 +48,7 @@ struct LauncherUiState {
   // Play tab state
   int selected_resolution = 0;  // 0..4 into kResolutionPresets
   int selected_backend = 0;     // 0..N into available_backend_choices()
+  int selected_gpu = 0;         // 0..N into available_gpu_choices()
   int selected_vsync = 0;       // 0..2 into kVsyncChoices
   int selected_fps_cap = 0;     // 0..6 into kFpsCapChoices
   int selected_retina = 0;      // 0 = UI Only (default), 1 = Full (3D + UI) (macOS)

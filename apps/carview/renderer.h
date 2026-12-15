@@ -573,6 +573,11 @@ class Renderer {
     uint32_t ui_atlas_size = kUiAtlas;
     // Requested RHI graphics backend (Auto, Vulkan, Metal, D3D12).
     shift::rhi::BackendKind requested_backend = shift::rhi::BackendKind::Auto;
+    // Preferred GPU, matched as a case-insensitive substring of the Vulkan
+    // device name (e.g. "RX 5700 XT"). Empty = auto (highest-scoring device).
+    // When set and no Vulkan 1.3 device matches, init fails instead of
+    // silently running on a different GPU.
+    std::string requested_adapter;
   };
 
   Renderer() = default;
@@ -1151,6 +1156,7 @@ class Renderer {
 
   Options options_;
   shift::rhi::BackendKind requested_backend_ = shift::rhi::BackendKind::Auto;
+  std::string requested_adapter_;
   shift::rhi::BackendKind probed_rhi_backend_ = shift::rhi::BackendKind::Vulkan;
   std::string active_backend_label_ = "Vulkan 1.3";
   std::string probed_rhi_device_name_;

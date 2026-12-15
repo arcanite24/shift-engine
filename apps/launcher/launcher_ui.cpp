@@ -547,7 +547,8 @@ void draw_play_tab(ui::List& l, const LauncherUiState& st, float x0, float y0, f
 #if defined(__APPLE__)
   const float cfg_h = 172.0f * d;
 #else
-  const float cfg_h = 140.0f * d;
+  // 172 on Windows too: the extra GPU selector row below the Backend row.
+  const float cfg_h = 172.0f * d;
 #endif
   draw_card(l, x0, cfg_y, x1, cfg_y + cfg_h, d);
 
@@ -628,12 +629,44 @@ void draw_play_tab(ui::List& l, const LauncherUiState& st, float x0, float y0, f
   last_row_y = r3_y;
 #endif
 
+  // GPU selector choices (DXGI on Windows, so cards without a Vulkan 1.3
+  // driver such as the GTX 570 appear). Shared by the selector row below
+  // and the hardware summary line.
+  const auto gpu_choices = available_gpu_choices();
+#if defined(_WIN32)
+  // Row 3 (Windows only): GPU selector.
+  const float r3_y = r2_y + row_h + r_gap;
+  draw_text(l, x0 + 20.0f * d, text_y_center(r3_y, r3_y + row_h, 12.0f * d), "GPU", FontFace::kRegular,
+            12.0f * d, kTextSecondary);
+  const char* gpu_labels[4] = {};
+  static constexpr const char* kGpuIds[4] = {"gpu:0", "gpu:1", "gpu:2", "gpu:3"};
+  const int gpu_count = std::min(int(gpu_choices.size()), 4);
+  for (int gi = 0; gi < gpu_count; ++gi) gpu_labels[gi] = gpu_choices[size_t(gi)].label.c_str();
+  draw_segmented(l, hits, st, seg_x0, r3_y, seg_x1, r3_y + row_h, gpu_labels, kGpuIds, gpu_count,
+                 std::clamp(st.selected_gpu, 0, std::max(0, gpu_count - 1)), d);
+  last_row_y = r3_y;
+#endif
+
   // Hardware 1-line summary bar (ASCII-sanitized separators).
   const float hw_y = last_row_y + row_h + 8.0f * d;
   const float hw_h = 28.0f * d;
   draw_inset_box(l, x0 + 20.0f * d, hw_y, x1 - 20.0f * d, hw_y + hw_h, d,
                  st.hw_rec.warning.empty() ? kBorderSubtle : kAmber);
-  const std::string hw_line = sanitize_ascii_sep(describe_hardware(st.hw_info));
+  // When a specific GPU is selected, the summary line shows it instead of
+  // the best Vulkan GPU probed at startup.
+  HardwareInfo hw_info = st.hw_info;
+  {
+    const int sel = std::clamp(st.selected_gpu, 0, int(gpu_choices.size()) - 1);
+    if (sel > 0 && sel < int(gpu_choices.size())) {
+      GpuInfo g;
+      g.name = gpu_choices[size_t(sel)].name;
+      g.vram_bytes = gpu_choices[size_t(sel)].vram_bytes;
+      g.discrete = gpu_choices[size_t(sel)].discrete;
+      g.vendor_id = gpu_choices[size_t(sel)].vendor_id;
+      hw_info.gpu = std::move(g);
+    }
+  }
+  const std::string hw_line = sanitize_ascii_sep(describe_hardware(hw_info));
   const std::string rec_line =
       st.hw_rec.warning.empty() ? "Configure graphics in-game Settings" : "Driver update recommended";
   const float rec_w = measure_text(FontFace::kSemiBold, 11.5f * d, rec_line) + 20.0f * d;

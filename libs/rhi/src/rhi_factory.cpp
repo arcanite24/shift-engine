@@ -22,6 +22,11 @@ std::unique_ptr<Device> create_d3d12_device(const DeviceDesc& desc, std::string&
 void enumerate_d3d12_adapters(std::vector<AdapterInfo>& out);
 #endif
 
+#if defined(_WIN32) && defined(SHIFT_RHI_D3D11)
+std::unique_ptr<Device> create_d3d11_device(const DeviceDesc& desc, std::string& error);
+void enumerate_d3d11_adapters(std::vector<AdapterInfo>& out);
+#endif
+
 // -----------------------------------------------------------------------------
 // Backend kind helpers
 // -----------------------------------------------------------------------------
@@ -31,6 +36,7 @@ const char* backend_kind_name(BackendKind kind) noexcept {
     case BackendKind::Vulkan: return "vulkan";
     case BackendKind::Metal: return "metal";
     case BackendKind::D3D12: return "d3d12";
+    case BackendKind::D3D11: return "d3d11";
   }
   return "auto";
 }
@@ -70,6 +76,10 @@ bool try_parse_backend_kind(std::string_view text, BackendKind& out) noexcept {
     out = BackendKind::D3D12;
     return true;
   }
+  if (lower == "d3d11" || lower == "dx11" || lower == "directx11" || lower == "direct3d11") {
+    out = BackendKind::D3D11;
+    return true;
+  }
   return false;
 }
 
@@ -99,10 +109,17 @@ bool is_backend_compiled(BackendKind kind) noexcept {
 #else
       return false;
 #endif
+    case BackendKind::D3D11:
+#ifdef SHIFT_RHI_D3D11
+      return true;
+#else
+      return false;
+#endif
     case BackendKind::Auto:
       return is_backend_compiled(BackendKind::Vulkan) ||
              is_backend_compiled(BackendKind::Metal) ||
-             is_backend_compiled(BackendKind::D3D12);
+             is_backend_compiled(BackendKind::D3D12) ||
+             is_backend_compiled(BackendKind::D3D11);
   }
   return false;
 }
@@ -130,6 +147,9 @@ std::vector<BackendKind> resolve_backend_order(BackendKind requested) {
 #elif defined(_WIN32)
   push_if_compiled(BackendKind::Vulkan);
   push_if_compiled(BackendKind::D3D12);
+  // D3D11 last: it is the fallback for hardware that cannot run Vulkan 1.3
+  // or D3D12 (Fermi GTX 570). Select it explicitly with SHIFT_BACKEND=d3d11.
+  push_if_compiled(BackendKind::D3D11);
 #else
   push_if_compiled(BackendKind::Vulkan);
 #endif
@@ -292,6 +312,10 @@ std::vector<AdapterInfo> enumerate_adapters(BackendKind filter) {
   const bool want_d3d12 = (filter == BackendKind::Auto || filter == BackendKind::D3D12);
   if (want_d3d12) enumerate_d3d12_adapters(adapters);
 #endif
+#if defined(_WIN32) && defined(SHIFT_RHI_D3D11)
+  const bool want_d3d11 = (filter == BackendKind::Auto || filter == BackendKind::D3D11);
+  if (want_d3d11) enumerate_d3d11_adapters(adapters);
+#endif
   return adapters;
 }
 
@@ -341,6 +365,13 @@ std::unique_ptr<Device> create_device(const DeviceDesc& desc, std::string& error
         dev = create_d3d12_device(desc, attempt_err);
 #else
         attempt_err = "d3d12 backend not compiled";
+#endif
+        break;
+      case BackendKind::D3D11:
+#if defined(_WIN32) && defined(SHIFT_RHI_D3D11)
+        dev = create_d3d11_device(desc, attempt_err);
+#else
+        attempt_err = "d3d11 backend not compiled";
 #endif
         break;
       case BackendKind::Auto:

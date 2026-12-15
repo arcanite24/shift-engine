@@ -102,6 +102,7 @@ struct GameLaunchOptions {
   LaunchMode mode = LaunchMode::kQuickRace;
   std::string preset;                    // optional; empty respects settings.txt
   std::string backend = "auto";
+  std::string gpu = "auto";              // optional GPU id (adapter name); "auto" picks the best
   int width = 0;                         // < 0 -> "native", > 0 -> WxH, 0 -> Auto
   int height = 0;
   bool fullscreen = false;
@@ -288,6 +289,25 @@ std::string load_graphics_backend_setting(const std::filesystem::path& settings_
 bool save_graphics_backend_setting(const std::filesystem::path& settings_file,
                                    std::string_view backend_id,
                                    std::string* error = nullptr);
+
+// One entry in the launcher GPU selector. `id` is the full adapter name
+// (passed to carview as --gpu <id> and stored in settings.txt); `label` is
+// the short name shown in the selector ("RX 5700 XT", "GTX 570").
+struct GpuChoice {
+  std::string id;
+  std::string label;
+  std::string name;
+  uint64_t vram_bytes = 0;
+  uint32_t vendor_id = 0;
+  bool discrete = false;
+};
+// Enumerates installed GPUs (Windows: DXGI, so cards without a Vulkan 1.3
+// driver such as the GTX 570 still appear). Entry 0 is always Auto.
+std::vector<GpuChoice> available_gpu_choices();
+std::string load_graphics_gpu_setting(const std::filesystem::path& settings_file);
+bool save_graphics_gpu_setting(const std::filesystem::path& settings_file,
+                               std::string_view gpu_id,
+                               std::string* error = nullptr);
 
 struct GraphicsPresetChoice {
   const char* id;     // "ultra", "high", "low", "smooth-60", "quality-30", "low-power"

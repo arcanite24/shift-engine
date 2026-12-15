@@ -71,13 +71,16 @@ bool parse_light(const std::string& text, LightSettings& out);
 void lighting(ShowroomFrame& f, bool livery, const LightSettings& light = {});
 
 // Last camera projection parameters captured by look_frame() for Renderer passes
-// (replaces file-scope mutable globals).
+// (replaces file-scope mutable globals). view/proj are the car-space view and
+// projection matrices; the modern RHI path transforms them into scenery space.
 struct CameraProjectionState {
   float near_z = 0.25f;
   float far_z = 16000.0f;
   float proj00 = 1.0f;
   float proj11 = -1.0f;
   float vp_unjittered[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+  float view[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+  float proj[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
 };
 
 // Explicit cache owned by DriveApp / CLI tools for UI4 texture & scene archives

@@ -24,6 +24,14 @@ namespace carview {
 
 struct ModernRuntimeConfig {
   shift::rhi::BackendKind backend = shift::rhi::BackendKind::Auto;
+  // Preferred adapter, matched as a case-insensitive substring of the
+  // adapter name (see DeviceDesc::preferred_adapter). Empty = auto.
+  std::string preferred_adapter;
+  // Optional SDL3 window for presentation. When set, init() creates an RHI
+  // swapchain for it and present_last_frame() blits the postfx LDR output
+  // into the swapchain image. Null = offscreen only (probe / headless).
+  SDL_Window* window = nullptr;
+  shift::rhi::PresentMode present_mode = shift::rhi::PresentMode::Fifo;
   uint32_t max_width = 1920;
   uint32_t max_height = 1080;
   uint32_t max_draws = 65536;
@@ -71,6 +79,13 @@ class ModernRhiRuntime {
   void submit_frame(std::span<const shift::rhi::ClusterLightGpu> lights = {});
   void flush();
 
+  // Presents the last rendered frame: blits the postfx LDR output into the
+  // swapchain image and presents it. Requires a window in the config.
+  // Returns false (with error) when no swapchain exists or present fails.
+  bool present_last_frame(std::string& error);
+  bool has_swapchain() const noexcept { return swapchain_ != nullptr; }
+  shift::rhi::Swapchain* swapchain() const noexcept { return swapchain_.get(); }
+
   // Direct subsystem accessors for live carview integration.
   shift::rhi::Device* device() const noexcept { return device_.get(); }
   shift::rhi::VisBufferPipeline* vis_buffer() const noexcept { return vis_.get(); }
@@ -89,6 +104,9 @@ class ModernRhiRuntime {
   bool ready_ = false;
   ModernRuntimeConfig cfg_{};
   std::unique_ptr<shift::rhi::Device> device_;
+  std::unique_ptr<shift::rhi::Swapchain> swapchain_;
+  uint32_t last_frame_width_ = 0;
+  uint32_t last_frame_height_ = 0;
   std::unique_ptr<shift::rhi::VisBufferPipeline> vis_;
   std::unique_ptr<shift::rhi::ComputePostFxPipeline> post_;
   std::unique_ptr<shift::rhi::XenosDetileGpu> detiler_;

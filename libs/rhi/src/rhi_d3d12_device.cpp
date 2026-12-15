@@ -4,6 +4,7 @@
 #include <dxcapi.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -28,6 +29,15 @@ std::string wide_to_utf8(const wchar_t* wstr) {
   std::string out(static_cast<size_t>(len - 1), '\0');
   WideCharToMultiByte(CP_UTF8, 0, wstr, -1, out.data(), len, nullptr, nullptr);
   return out;
+}
+
+// Case-insensitive substring match for DeviceDesc::preferred_adapter.
+bool name_contains_ci(const std::string& name, const std::string& needle) {
+  if (needle.empty()) return true;
+  std::string hay = name, ndl = needle;
+  for (char& c : hay) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  for (char& c : ndl) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  return hay.find(ndl) != std::string::npos;
 }
 
 void set_d3d12_debug_name(ID3D12Object* obj, const char* name) {
@@ -859,11 +869,16 @@ bool D3D12DeviceImpl::create_factory_and_adapter(const DeviceDesc& desc, std::st
     DXGI_ADAPTER_DESC3 ad{};
     if (FAILED(cand->GetDesc3(&ad))) continue;
     if (ad.Flags & DXGI_ADAPTER_FLAG3_SOFTWARE) continue;
+    // When desc.preferred_adapter is set, only an adapter whose name
+    // contains it (case-insensitive) is accepted.
+    if (!name_contains_ci(wide_to_utf8(ad.Description), desc.preferred_adapter)) continue;
     if (try_adapter(cand.Get())) break;
   }
 
   // Fallback to WARP software adapter if no hardware adapter succeeded.
-  if (!device_) {
+  // Skipped when a preferred adapter was requested: silently running on
+  // software rendering instead of the requested GPU would hide the miss.
+  if (!device_ && desc.preferred_adapter.empty()) {
     ComPtr<IDXGIAdapter4> warp;
     if (SUCCEEDED(factory_->EnumWarpAdapter(IID_PPV_ARGS(&warp)))) {
       try_adapter(warp.Get());
@@ -871,6 +886,11 @@ bool D3D12DeviceImpl::create_factory_and_adapter(const DeviceDesc& desc, std::st
   }
 
   if (!device_) {
+    if (!desc.preferred_adapter.empty()) {
+      error = "no DirectX 12 (Feature Level 12_0+) adapter matching '" + desc.preferred_adapter +
+              "' was found";
+      return false;
+    }
     error = "no DirectX 12 (Feature Level 12_0+) adapter available";
     return false;
   }

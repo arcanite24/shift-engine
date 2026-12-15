@@ -544,6 +544,7 @@ bool DriveWorldHost::open_world_and_car() {
     render_options.frames_in_flight = 2;
 #endif
     render_options.requested_backend = shift::rhi::parse_backend_kind(app.graphics_backend);
+    render_options.requested_adapter = app.graphics_gpu;
     render_options.reverse_z = app.reverse_z;
     render_options.backface_cull = app.backface_cull;
     render_options.z_prepass = app.z_prepass;

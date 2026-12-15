@@ -103,6 +103,46 @@ void perspective(float fovy, float aspect, float near_z, float far_z, float* m) 
   m[14] = near_z * far_z / (near_z - far_z);
 }
 
+// Right-handed, depth 0..1, Y flipped for Vulkan's clip space, reverse-Z
+// (near maps to 1, far maps to 0): the convention the VisBuffer pipeline
+// uses (D32F reverse-Z depth). Mirrors hub_scene.cpp build_perspective.
+void perspective_reverse_z(float fovy, float aspect, float near_z, float far_z, float* m) {
+  const float f = 1.0f / std::tan(fovy / 2);
+  std::memset(m, 0, 16 * sizeof(float));
+  m[0] = f / aspect;
+  m[5] = -f;
+  m[10] = near_z / (far_z - near_z);
+  m[11] = -1;
+  m[14] = far_z * near_z / (far_z - near_z);
+}
+
+// Column-major 4x4 inverse (Gauss-Jordan with partial pivoting).
+bool invert_mat4(const float* a, float* out) {
+  float m[4][8] = {};
+  for (int r = 0; r < 4; ++r) {
+    for (int c = 0; c < 4; ++c) m[r][c] = a[c * 4 + r];
+    m[r][4 + r] = 1.0f;
+  }
+  for (int col = 0; col < 4; ++col) {
+    int piv = col;
+    for (int r = col + 1; r < 4; ++r)
+      if (std::fabs(m[r][col]) > std::fabs(m[piv][col])) piv = r;
+    if (std::fabs(m[piv][col]) < 1e-9f) return false;
+    if (piv != col)
+      for (int c = 0; c < 8; ++c) std::swap(m[col][c], m[piv][c]);
+    const float d = m[col][col];
+    for (int c = 0; c < 8; ++c) m[col][c] /= d;
+    for (int r = 0; r < 4; ++r) {
+      if (r == col) continue;
+      const float f = m[r][col];
+      for (int c = 0; c < 8; ++c) m[r][c] -= f * m[col][c];
+    }
+  }
+  for (int r = 0; r < 4; ++r)
+    for (int c = 0; c < 4; ++c) out[c * 4 + r] = m[r][4 + c];
+  return true;
+}
+
 struct Camera {
   float yaw = 145.0f;   // degrees about +Y; 180 looks at the car's front (-Z)
   float pitch = 14.0f;  // degrees above the horizon
@@ -397,6 +437,239 @@ int ui_scene_png(int argc, char** argv) {
   return stbi_write_png(argv[4], W, H, 3, out.data(), W * 3) ? 0 : 1;
 }
 
+// --modern-rhi-render: renders one real frame through the Modern RHI
+// runtime (VisBuffer + clustered forward + postfx) on a synthetic scene
+// (one ground quad meshlet) and reports telemetry plus LDR pixels. This is
+// the end-to-end proof the RHI frame path works on a backend, without
+// launching the game. Returns 0 when at least one meshlet was visible and
+// no validation messages were raised.
+static int run_modern_rhi_render(shift::rhi::BackendKind bk, const std::string& gpu) {
+  using namespace shift::rhi;
+  carview::ModernRuntimeConfig cfg{};
+  cfg.backend = bk;
+  cfg.preferred_adapter = gpu;
+  cfg.max_width = 256;
+  cfg.max_height = 256;
+  cfg.enable_validation = true;
+  cfg.enable_render_thread = false;  // synchronous: render inline
+  carview::ModernRhiRuntime rt;
+  std::string err;
+  if (!rt.init(cfg, err)) {
+    std::fprintf(stderr, "carview: --modern-rhi-render init failed: %s\n", err.c_str());
+    return 1;
+  }
+
+  // Synthetic scene: one ground quad (both windings so the probe does not
+  // depend on the rasterizer's front-face convention), one red material.
+  std::vector<VisVertexGpu> verts(4);
+  const float qp[4][3] = {{-3, 0, -3}, {3, 0, -3}, {3, 0, 3}, {-3, 0, 3}};
+  for (int i = 0; i < 4; ++i) {
+    verts[size_t(i)].pos[0] = qp[i][0];
+    verts[size_t(i)].pos[1] = qp[i][1];
+    verts[size_t(i)].pos[2] = qp[i][2];
+    verts[size_t(i)].u = (i == 1 || i == 2) ? 1.0f : 0.0f;
+    verts[size_t(i)].normal[0] = 0.0f;
+    verts[size_t(i)].normal[1] = 1.0f;
+    verts[size_t(i)].normal[2] = 0.0f;
+    verts[size_t(i)].v = (i == 2 || i == 3) ? 1.0f : 0.0f;
+    verts[size_t(i)].color[0] = 1.0f;
+    verts[size_t(i)].color[1] = 1.0f;
+    verts[size_t(i)].color[2] = 1.0f;
+    verts[size_t(i)].color[3] = 1.0f;
+  }
+  const std::vector<uint32_t> idx = {0, 1, 2, 0, 2, 3, 0, 2, 1, 0, 3, 2};
+  MeshletBuildOutput built = build_meshlets(verts, idx, 0);
+  MeshletInstanceGpu inst{};
+  inst.first_meshlet = 0;
+  inst.meshlet_count = static_cast<uint32_t>(built.meshlets.size());
+  inst.material_class = 0;
+  inst.material_id = 0;
+  VisMaterialGpu mat{};
+  mat.base_color[0] = 1.0f;
+  mat.base_color[1] = 0.15f;
+  mat.base_color[2] = 0.10f;
+  mat.base_color[3] = 1.0f;
+  mat.roughness = 0.6f;
+  mat.metallic = 0.0f;
+  mat.material_class = 0;
+  mat.albedo_tex_slot = 0xFFFFFFFFu;
+  VisSceneUpload scene{};
+  scene.vertices = verts;
+  scene.indices = built.reordered_indices;
+  scene.meshlets = built.meshlets;
+  scene.instances = std::span<const MeshletInstanceGpu>(&inst, 1);
+  scene.materials = std::span<const VisMaterialGpu>(&mat, 1);
+  if (!rt.upload_scene(scene, err)) {
+    std::fprintf(stderr, "carview: --modern-rhi-render upload failed: %s\n", err.c_str());
+    return 1;
+  }
+
+  // Reverse-Z camera above the quad, looking at the origin.
+  const Vec3 eye{0.0f, 2.5f, 6.0f};
+  float view[16], proj[16], view_proj[16], inv_vp[16];
+  look_at(eye, Vec3{0.0f, 0.0f, 0.0f}, Vec3{0.0f, 1.0f, 0.0f}, view);
+  perspective_reverse_z(60.0f * kPi / 180.0f, 1.0f, 0.1f, 500.0f, proj);
+  multiply(proj, view, view_proj);
+  if (!invert_mat4(view_proj, inv_vp)) {
+    std::fprintf(stderr, "carview: --modern-rhi-render: view-projection is singular\n");
+    return 1;
+  }
+  carview::RenderSnapshot snap{};
+  snap.viewport_width = 256;
+  snap.viewport_height = 256;
+  snap.dt_seconds = 1.0f / 60.0f;
+  std::memcpy(snap.view, view, sizeof(view));
+  std::memcpy(snap.view_proj, view_proj, sizeof(view_proj));
+  std::memcpy(snap.prev_view_proj, view_proj, sizeof(view_proj));
+  std::memcpy(snap.inv_proj, inv_vp, sizeof(inv_vp));
+  snap.camera_pos[0] = eye.x;
+  snap.camera_pos[1] = eye.y;
+  snap.camera_pos[2] = eye.z;
+  if (!rt.render_snapshot_sync(snap, {}, err)) {
+    std::fprintf(stderr, "carview: --modern-rhi-render frame failed: %s\n", err.c_str());
+    return 1;
+  }
+  rt.flush();
+
+  const carview::ModernRuntimeTelemetry tel = rt.telemetry();
+  const char* bname = (tel.active_backend == BackendKind::Vulkan)    ? "vulkan"
+                      : (tel.active_backend == BackendKind::D3D12)   ? "dx12"
+                      : (tel.active_backend == BackendKind::D3D11)   ? "d3d11"
+                      : (tel.active_backend == BackendKind::Metal)   ? "metal"
+                                                                      : "auto";
+  // Read back the LDR output: average luminance + center pixel prove the
+  // frame produced lit pixels, not just that the graph executed.
+  double avg_lum = -1.0;
+  uint32_t center_rgba = 0;
+  {
+    Device* dev = rt.device();
+    ComputePostFxPipeline* post = rt.post_fx();
+    if (dev && post && post->is_ready()) {
+      TextureHandle ldr = post->ldr_texture();
+      BufferDesc bd{};
+      bd.size = 256ull * 256ull * 4ull;
+      bd.usage = BufferUsage::TransferDst;
+      bd.memory = MemoryHint::GpuToCpu;
+      std::string berr;
+      BufferHandle staging = dev->create_buffer(bd, berr);
+      if (staging) {
+        BufferTextureCopy region{};
+        region.width = 256;
+        region.height = 256;
+        region.layer_count = 1;
+        std::string serr;
+        if (dev->submit_once(
+                [&](CommandList& cmd) {
+                  cmd.copy_texture_to_buffer(ldr, staging, std::span<const BufferTextureCopy>(&region, 1));
+                },
+                serr)) {
+          if (void* ptr = dev->map_buffer(staging)) {
+            const uint8_t* px = static_cast<const uint8_t*>(ptr);
+            uint64_t lum_sum = 0;
+            for (uint32_t i = 0; i < 256u * 256u; ++i) {
+              const uint32_t r = px[i * 4 + 0], g = px[i * 4 + 1], b = px[i * 4 + 2];
+              lum_sum += (r * 2126u + g * 7152u + b * 722u) / 10000u;
+            }
+            avg_lum = double(lum_sum) / double(256u * 256u);
+            const uint32_t ci = (128u * 256u + 128u) * 4u;
+            center_rgba = uint32_t(px[ci + 0]) | (uint32_t(px[ci + 1]) << 8) |
+                          (uint32_t(px[ci + 2]) << 16) | (uint32_t(px[ci + 3]) << 24);
+            dev->unmap_buffer(staging);
+          }
+        }
+        dev->destroy_buffer(staging);
+      }
+    }
+  }
+  // Read back the vis buffer (Rg32Uint, meshlet/instance IDs): a non-zero
+  // pixel count proves the raster drew the meshlet into the vis buffer.
+  // If this is 0 while visible=1, the raster draw itself is the fault;
+  // if it is > 0 while tiles=0, the classify is the fault.
+  uint32_t vis_nonzero = 0;
+  {
+    Device* dev = rt.device();
+    VisBufferPipeline* vis = rt.vis_buffer();
+    if (dev && vis && vis->vis_texture()) {
+      TextureHandle vt = vis->vis_texture();
+      BufferDesc bd{};
+      bd.size = 256ull * 256ull * 8ull;  // Rg32Uint: 8 bytes/pixel
+      bd.usage = BufferUsage::TransferDst;
+      bd.memory = MemoryHint::GpuToCpu;
+      std::string berr;
+      BufferHandle staging = dev->create_buffer(bd, berr);
+      if (staging) {
+        BufferTextureCopy region{};
+        region.width = 256;
+        region.height = 256;
+        region.layer_count = 1;
+        std::string serr;
+        if (dev->submit_once(
+                [&](CommandList& cmd) {
+                  cmd.copy_texture_to_buffer(vt, staging, std::span<const BufferTextureCopy>(&region, 1));
+                },
+                serr)) {
+          if (void* ptr = dev->map_buffer(staging)) {
+            const uint64_t* px = static_cast<const uint64_t*>(ptr);
+            for (uint32_t i = 0; i < 256u * 256u; ++i) {
+              if (px[i] != 0) ++vis_nonzero;
+            }
+            dev->unmap_buffer(staging);
+          }
+        }
+        dev->destroy_buffer(staging);
+      }
+    }
+  }
+  // Read back the cull's indirect draw data: the draw args the raster's
+  // indirect draw reads, and the visible draw the vertex shader reads.
+  // Expected for the 1-quad probe: args (6, 1, 0, 0, 0), vis (0, 0, 0, 0).
+  uint32_t draw_args[5] = {0, 0, 0, 0, 0};
+  uint32_t vis_draw[4] = {0, 0, 0, 0};
+  {
+    Device* dev = rt.device();
+    VisBufferPipeline* vis = rt.vis_buffer();
+    if (dev && vis) {
+      auto read_small = [&](BufferHandle src, uint32_t* out, uint64_t bytes) {
+        if (!src) return;
+        BufferDesc bd{};
+        bd.size = bytes;
+        bd.usage = BufferUsage::TransferDst;
+        bd.memory = MemoryHint::GpuToCpu;
+        std::string berr;
+        BufferHandle staging = dev->create_buffer(bd, berr);
+        if (!staging) return;
+        std::string serr;
+        if (dev->submit_once(
+                [&](CommandList& cmd) { cmd.copy_buffer(src, 0, staging, 0, bytes); },
+                serr)) {
+          if (void* ptr = dev->map_buffer(staging)) {
+            std::memcpy(out, ptr, static_cast<size_t>(bytes));
+            dev->unmap_buffer(staging);
+          }
+        }
+        dev->destroy_buffer(staging);
+      };
+      read_small(vis->draw_command_buffer(), draw_args, sizeof(draw_args));
+      read_small(vis->visible_draw_buffer(), vis_draw, sizeof(vis_draw));
+    }
+  }
+  uint32_t tiles_total = 0;
+  for (uint32_t t : tel.vis.active_tiles_per_class) tiles_total += t;
+  std::printf(
+      "carview modern RHI render: backend=%s adapter='%s' tested=%u visible=%u "
+      "frustum=%u cone=%u tiles=%u vis_px=%u "
+      "draw_args=(%u,%u,%u,%u,%u) vis_draw=(%u,%u,%u,%u) "
+      "exposure=%.3f avg_lum=%.1f center_rgba=0x%08x validation_msgs=%llu\n",
+      bname, tel.adapter_name.c_str(), tel.vis.tested_meshlets, tel.vis.visible_meshlets,
+      tel.vis.frustum_culled, tel.vis.cone_culled, tiles_total, vis_nonzero,
+      draw_args[0], draw_args[1], draw_args[2], draw_args[3], draw_args[4],
+      vis_draw[0], vis_draw[1], vis_draw[2], vis_draw[3],
+      tel.exposure.adapted_exposure, avg_lum, center_rgba,
+      static_cast<unsigned long long>(tel.validation_messages));
+  rt.shutdown();
+  return (tel.vis.visible_meshlets > 0 && tel.validation_messages == 0) ? 0 : 1;
+}
+
 static int carview_main(int argc, char** argv) {
 #ifdef __EMSCRIPTEN__
   // Browser standalone shell: mounts OPFS, handles .iso import, and launches run_drive().
@@ -420,15 +693,37 @@ static int carview_main(int argc, char** argv) {
       carview::print_registered_games();
       return 0;
     }
-    if (std::strcmp(argv[i], "--modern-rhi-probe") == 0) {
+    if (std::strcmp(argv[i], "--modern-rhi-render") == 0) {
       shift::rhi::BackendKind bk = shift::rhi::BackendKind::Auto;
+      std::string gpu;
       for (int j = 1; j + 1 < argc; ++j) {
         if (std::strcmp(argv[j], "--backend") == 0) {
           bk = shift::rhi::parse_backend_kind(argv[j + 1]);
+        } else if (std::strcmp(argv[j], "--gpu") == 0 || std::strcmp(argv[j], "--adapter") == 0) {
+          gpu = argv[j + 1];
         }
+      }
+      if (gpu.empty()) {
+        if (const char* env_gpu = std::getenv("SHIFT_GPU"); env_gpu && *env_gpu) gpu = env_gpu;
+      }
+      return run_modern_rhi_render(bk, gpu);
+    }
+    if (std::strcmp(argv[i], "--modern-rhi-probe") == 0) {
+      shift::rhi::BackendKind bk = shift::rhi::BackendKind::Auto;
+      std::string gpu;
+      for (int j = 1; j + 1 < argc; ++j) {
+        if (std::strcmp(argv[j], "--backend") == 0) {
+          bk = shift::rhi::parse_backend_kind(argv[j + 1]);
+        } else if (std::strcmp(argv[j], "--gpu") == 0 || std::strcmp(argv[j], "--adapter") == 0) {
+          gpu = argv[j + 1];
+        }
+      }
+      if (gpu.empty()) {
+        if (const char* env_gpu = std::getenv("SHIFT_GPU"); env_gpu && *env_gpu) gpu = env_gpu;
       }
       carview::ModernRuntimeConfig cfg{};
       cfg.backend = bk;
+      cfg.preferred_adapter = gpu;
       cfg.max_width = 256;
       cfg.max_height = 256;
       cfg.enable_validation = true;
@@ -441,6 +736,7 @@ static int carview_main(int argc, char** argv) {
       const auto tel = rt.telemetry();
       const char* bname = (tel.active_backend == shift::rhi::BackendKind::Vulkan)  ? "vulkan"
                           : (tel.active_backend == shift::rhi::BackendKind::D3D12) ? "dx12"
+                          : (tel.active_backend == shift::rhi::BackendKind::D3D11) ? "d3d11"
                           : (tel.active_backend == shift::rhi::BackendKind::Metal) ? "metal"
                                                                                    : "auto";
       std::printf("carview modern RHI probe: backend=%s adapter='%s' threaded=%d validation_msgs=%llu\n",

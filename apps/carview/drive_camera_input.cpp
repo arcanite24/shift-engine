@@ -48,6 +48,8 @@ ShowroomFrame look_frame(V3 eye, V3 target, V3 up, float aspect, bool livery, bo
     cam_out->proj00 = projection[0];
     cam_out->proj11 = projection[5];
     std::memcpy(cam_out->vp_unjittered, frame.view_projection, sizeof cam_out->vp_unjittered);
+    std::memcpy(cam_out->view, view, sizeof cam_out->view);
+    std::memcpy(cam_out->proj, projection, sizeof cam_out->proj);
   }
   std::memcpy(frame.transparent_view_projection, frame.view_projection, sizeof frame.view_projection);
   frame.eye[0] = eye.x;

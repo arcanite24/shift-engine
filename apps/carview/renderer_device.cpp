@@ -225,6 +225,13 @@ bool Renderer::init(const Options& options, std::string& error) {
       requested_backend_ = shift::rhi::parse_backend_kind(env_be, shift::rhi::BackendKind::Auto);
     }
   }
+  // Resolve preferred GPU (CLI --gpu / settings / SHIFT_GPU env). Empty = auto.
+  requested_adapter_ = options.requested_adapter;
+  if (requested_adapter_.empty()) {
+    if (const char* env_gpu = std::getenv("SHIFT_GPU"); env_gpu && *env_gpu) {
+      requested_adapter_ = env_gpu;
+    }
+  }
   probed_rhi_backend_ = shift::rhi::BackendKind::Vulkan;
   probed_rhi_device_name_.clear();
 #ifdef SHIFT_WEBGPU
@@ -575,6 +582,16 @@ bool Renderer::pick_device(std::string& error) {
     VkPhysicalDeviceProperties props;
     vkGetPhysicalDeviceProperties(candidate, &props);
     if (props.apiVersion < VK_API_VERSION_1_3) continue;
+    // Preferred GPU (CLI --gpu / SHIFT_GPU): only a device whose name
+    // contains it (case-insensitive) is considered. The GTX 570 has no
+    // Vulkan 1.3 driver, so it never matches here; picking it fails loudly
+    // below instead of silently running on the other card.
+    if (!requested_adapter_.empty()) {
+      std::string hay = props.deviceName, ndl = requested_adapter_;
+      for (char& c : hay) c = char(std::tolower(static_cast<unsigned char>(c)));
+      for (char& c : ndl) c = char(std::tolower(static_cast<unsigned char>(c)));
+      if (hay.find(ndl) == std::string::npos) continue;
+    }
     VkPhysicalDeviceVulkan13Features f13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
     VkPhysicalDeviceFeatures2 f2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
     f2.pNext = &f13;
@@ -605,7 +622,12 @@ bool Renderer::pick_device(std::string& error) {
     }
   }
   if (!physical_) {
-    error = "no Vulkan 1.3 device with dynamic rendering and synchronization2";
+    if (!requested_adapter_.empty()) {
+      error = "no Vulkan 1.3 device matching '" + requested_adapter_ +
+              "' with dynamic rendering and synchronization2";
+    } else {
+      error = "no Vulkan 1.3 device with dynamic rendering and synchronization2";
+    }
     return false;
   }
   vkGetPhysicalDeviceMemoryProperties(physical_, &memory_properties_);

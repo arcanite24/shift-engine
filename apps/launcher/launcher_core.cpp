@@ -38,6 +38,7 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include <dxgi.h>
 #include <winhttp.h>
 #else
 #include <fcntl.h>
@@ -705,6 +706,10 @@ std::vector<std::string> build_game_launch_args(const LauncherPaths& paths, cons
   if (!opts.backend.empty() && opts.backend != "auto") {
     args.push_back("--backend");
     args.push_back(opts.backend);
+  }
+  if (!opts.gpu.empty() && opts.gpu != "auto") {
+    args.push_back("--gpu");
+    args.push_back(opts.gpu);
   }
   if (opts.width < 0 || opts.height < 0) {
     args.push_back("--size");
@@ -4140,7 +4145,7 @@ std::vector<BackendChoice> available_backend_choices(const std::string& os_overr
 #endif
   }
   if (os == "windows") {
-    return {{"auto", "Auto"}, {"vulkan", "Vulkan"}, {"dx12", "DirectX 12"}};
+    return {{"auto", "Auto"}, {"vulkan", "Vulkan"}, {"dx12", "DirectX 12"}, {"d3d11", "DirectX 11"}};
   }
   if (os == "macos") {
     return {{"auto", "Auto"}, {"metal", "Metal 3"}, {"vulkan", "Vulkan"}};
@@ -4163,6 +4168,7 @@ std::string load_graphics_backend_setting(const std::filesystem::path& settings_
     const std::string val = lower_ascii(trim(line.substr(sp + 1)));
     if (val == "vulkan" || val == "vk") found = "vulkan";
     else if (val == "dx12" || val == "d3d12" || val == "directx12") found = "dx12";
+    else if (val == "d3d11" || val == "dx11" || val == "directx11" || val == "direct3d11") found = "d3d11";
     else if (val == "metal" || val == "mtl") found = "metal";
     else found = "auto";
   }
@@ -4175,8 +4181,9 @@ bool save_graphics_backend_setting(const std::filesystem::path& settings_file,
   std::string val = lower_ascii(trim(backend_id));
   if (val == "vk") val = "vulkan";
   else if (val == "d3d12" || val == "directx12") val = "dx12";
+  else if (val == "dx11" || val == "directx11" || val == "direct3d11") val = "d3d11";
   else if (val == "mtl") val = "metal";
-  else if (val != "vulkan" && val != "dx12" && val != "metal") val = "auto";
+  else if (val != "vulkan" && val != "dx12" && val != "d3d11" && val != "metal") val = "auto";
 
   std::vector<std::string> lines;
   if (std::ifstream in(settings_file); in) {
@@ -4194,6 +4201,138 @@ bool save_graphics_backend_setting(const std::filesystem::path& settings_file,
   }
   if (val != "auto") {
     lines.push_back("graphics_backend " + val);
+  }
+  std::error_code ec;
+  if (settings_file.has_parent_path()) std::filesystem::create_directories(settings_file.parent_path(), ec);
+  std::ofstream out(settings_file, std::ios::binary | std::ios::trunc);
+  if (!out) {
+    if (error) *error = "Cannot write " + settings_file.string();
+    return false;
+  }
+  if (lines.empty()) {
+    out << "# shift-engine settings\n";
+  } else {
+    for (const auto& l : lines) out << l << "\n";
+  }
+  return bool(out);
+}
+
+// ---- GPU selector (DXGI enumeration) --------------------------------------
+// The Vulkan probe in probe_hardware() only sees Vulkan-capable GPUs, so a
+// card without a Vulkan 1.3 driver (GTX 570) never appears there. The
+// selector enumerates through DXGI directly so every installed GPU shows up.
+
+#ifdef _WIN32
+namespace {
+std::string dxgi_wide_to_utf8(const wchar_t* wstr) {
+  if (!wstr || !*wstr) return {};
+  const int len = WideCharToMultiByte(CP_UTF8, 0, wstr, -1, nullptr, 0, nullptr, nullptr);
+  if (len <= 1) return {};
+  std::string out(static_cast<size_t>(len - 1), '\0');
+  WideCharToMultiByte(CP_UTF8, 0, wstr, -1, out.data(), len, nullptr, nullptr);
+  return out;
+}
+}  // namespace
+#endif
+
+std::string short_gpu_label(const std::string& name) {
+  std::string s = name;
+  for (const char* p : {"AMD ", "NVIDIA ", "Intel ", "Microsoft "}) {
+    if (s.rfind(p, 0) == 0) {
+      s = s.substr(std::strlen(p));
+      break;
+    }
+  }
+  for (const char* p : {"Radeon ", "GeForce ", "Arc "}) {
+    if (s.rfind(p, 0) == 0) {
+      s = s.substr(std::strlen(p));
+      break;
+    }
+  }
+  return s.empty() ? name : s;
+}
+
+std::vector<GpuChoice> available_gpu_choices() {
+  std::vector<GpuChoice> out;
+  out.push_back({"auto", "Auto", "", 0, 0, false});
+#if defined(_WIN32)
+  IDXGIFactory* factory = nullptr;
+  if (SUCCEEDED(CreateDXGIFactory(IID_PPV_ARGS(&factory))) && factory) {
+    for (UINT i = 0;; ++i) {
+      IDXGIAdapter* adapter = nullptr;
+      if (factory->EnumAdapters(i, &adapter) == DXGI_ERROR_NOT_FOUND) break;
+      if (!adapter) continue;
+      DXGI_ADAPTER_DESC desc{};
+      if (SUCCEEDED(adapter->GetDesc(&desc)) && desc.VendorId != 0x1414) {
+        const std::string name = dxgi_wide_to_utf8(desc.Description);
+        if (!name.empty()) {
+          bool duplicate = false;
+          for (const auto& c : out) {
+            if (c.name == name) {
+              duplicate = true;
+              break;
+            }
+          }
+          if (!duplicate) {
+            GpuChoice c;
+            c.id = name;
+            c.label = short_gpu_label(name);
+            c.name = name;
+            c.vram_bytes = static_cast<uint64_t>(desc.DedicatedVideoMemory);
+            c.vendor_id = desc.VendorId;
+            c.discrete = desc.DedicatedVideoMemory >= (256ull << 20);
+            out.push_back(std::move(c));
+          }
+        }
+      }
+      adapter->Release();
+    }
+    factory->Release();
+  }
+#endif
+  return out;
+}
+
+std::string load_graphics_gpu_setting(const std::filesystem::path& settings_file) {
+  std::ifstream in(settings_file);
+  if (!in) return "auto";
+  std::string found = "auto";
+  for (std::string line; std::getline(in, line);) {
+    line = trim(line);
+    if (line.empty() || line[0] == '#') continue;
+    if (line.rfind("--", 0) == 0) line = line.substr(2);
+    const size_t sp = line.find(' ');
+    if (sp == std::string::npos) continue;
+    const std::string key = lower_ascii(line.substr(0, sp));
+    if (key != "graphics_gpu" && key != "gpu") continue;
+    const std::string val = trim(line.substr(sp + 1));
+    if (!val.empty()) found = val;
+  }
+  return found;
+}
+
+bool save_graphics_gpu_setting(const std::filesystem::path& settings_file,
+                               std::string_view gpu_id,
+                               std::string* error) {
+  std::string val = trim(gpu_id);
+  if (val.empty()) val = "auto";
+
+  std::vector<std::string> lines;
+  if (std::ifstream in(settings_file); in) {
+    for (std::string line; std::getline(in, line);) {
+      if (!line.empty() && line.back() == '\r') line.pop_back();
+      std::string t = trim(line);
+      if (!t.empty() && t[0] != '#') {
+        if (t.rfind("--", 0) == 0) t = t.substr(2);
+        const size_t sp = t.find(' ');
+        const std::string key = lower_ascii(sp == std::string::npos ? t : t.substr(0, sp));
+        if (key == "graphics_gpu" || key == "gpu") continue;
+      }
+      lines.push_back(line);
+    }
+  }
+  if (val != "auto") {
+    lines.push_back("graphics_gpu " + val);
   }
   std::error_code ec;
   if (settings_file.has_parent_path()) std::filesystem::create_directories(settings_file.parent_path(), ec);
