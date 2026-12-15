@@ -893,28 +893,31 @@ void apply_vehicle_sim_damage(Vehicle& v, ImpactZone zone, double local_x, doubl
 }  // namespace
 
 size_t resolve_multi_car_contacts(std::span<Vehicle*> vehicles, std::span<const std::array<float, 3>> half_extents,
-                                  bool apply_sim_damage, std::vector<CarContactEvent>* out_events) {
+                                  bool apply_sim_damage, std::vector<CarContactEvent>* out_events,
+                                  const MultiCarContactConfig* contact_cfg) {
   if (out_events) out_events->clear();
   const size_t n = vehicles.size();
   if (n < 2) return 0;
 
-  constexpr double kRestitution = 0.22;
-  constexpr double kFriction = 0.30;
-  constexpr double kAngularScale = 0.65;
+  const MultiCarContactConfig cfg = contact_cfg ? *contact_cfg : MultiCarContactConfig{};
+  const double restitution = std::clamp(cfg.restitution, 0.0, 1.0), friction = std::clamp(cfg.friction, 0.0, 1.0);
+  const double player_ang_scale = std::clamp(cfg.player_angular_scale, 0.0, 1.0);
+  const double ai_ang_scale = std::clamp(cfg.ai_angular_scale, 0.0, 1.0);
 
   size_t resolved_pairs = 0;
   for (size_t i = 0; i < n; ++i) {
     Vehicle* a = vehicles[i];
     if (!a || !is_finite_vec(a->position()) || !is_finite_vec(a->velocity())) continue;
     const std::array<float, 3>* he_a = (i < half_extents.size()) ? &half_extents[i] : nullptr;
+    const double ang_scale_a = (i == 0) ? player_ang_scale : ai_ang_scale;
 
     for (size_t j = i + 1; j < n; ++j) {
       Vehicle* b = vehicles[j];
       if (!b || !is_finite_vec(b->position()) || !is_finite_vec(b->velocity())) continue;
       const std::array<float, 3>* he_b = (j < half_extents.size()) ? &half_extents[j] : nullptr;
+      const double ang_scale_b = (j == 0) ? player_ang_scale : ai_ang_scale;
 
-      const Obb3D obb_a = make_vehicle_obb(*a, he_a);
-      const Obb3D obb_b = make_vehicle_obb(*b, he_b);
+      const Obb3D obb_a = make_vehicle_obb(*a, he_a), obb_b = make_vehicle_obb(*b, he_b);
       Vec3 normal{};
       double pen = 0.0;
       if (!sat_obb_3d(obb_a, obb_b, normal, pen)) continue;
@@ -925,15 +928,10 @@ size_t resolve_multi_car_contacts(std::span<Vehicle*> vehicles, std::span<const 
       const ImpactZone zone_b = classify_impact_zone(obb_b, contact_pt, local_xb);
 
       // Inverse-mass positional separation (never shove a grounded car downward on vertical contacts).
-      const double inv_ma = 1.0 / std::max(300.0, a->params().mass);
-      const double inv_mb = 1.0 / std::max(300.0, b->params().mass);
+      const double inv_ma = 1.0 / std::max(300.0, a->params().mass), inv_mb = 1.0 / std::max(300.0, b->params().mass);
       const double push = std::clamp(pen, 0.0, 2.5);
       if (std::fabs(normal.y) > 0.75) {
-        if (normal.y > 0.0) {
-          b->translate({0.0, push, 0.0});
-        } else {
-          a->translate({0.0, push, 0.0});
-        }
+        (normal.y > 0.0 ? b : a)->translate({0.0, push, 0.0});
       } else {
         a->translate(normal * (-push * inv_ma / (inv_ma + inv_mb)));
         b->translate(normal * (push * inv_mb / (inv_ma + inv_mb)));
@@ -946,13 +944,13 @@ size_t resolve_multi_car_contacts(std::span<Vehicle*> vehicles, std::span<const 
       double closing = 0.0;
       if (std::isfinite(vn) && vn < 0.0) {
         closing = -vn;
-        const double ia = a->inverse_mass_along(contact_pt, normal, kAngularScale);
-        const double ib = b->inverse_mass_along(contact_pt, normal, kAngularScale);
+        const double ia = a->inverse_mass_along(contact_pt, normal, ang_scale_a);
+        const double ib = b->inverse_mass_along(contact_pt, normal, ang_scale_b);
         if (std::isfinite(ia) && std::isfinite(ib) && ia + ib > 1e-12) {
-          j_imp = (1.0 + kRestitution) * closing / (ia + ib);
+          j_imp = (1.0 + restitution) * closing / (ia + ib);
           if (std::isfinite(j_imp) && j_imp > 0.0) {
-            a->apply_impulse(contact_pt, normal * (-j_imp), kAngularScale);
-            b->apply_impulse(contact_pt, normal * j_imp, kAngularScale);
+            a->apply_impulse(contact_pt, normal * (-j_imp), ang_scale_a);
+            b->apply_impulse(contact_pt, normal * j_imp, ang_scale_b);
 
             // Coulomb friction impulse along tangent plane.
             Vec3 tang = rel_v - normal * vn;
@@ -960,13 +958,13 @@ size_t resolve_multi_car_contacts(std::span<Vehicle*> vehicles, std::span<const 
             const double tl = std::sqrt(dot(tang, tang));
             if (tl > 1e-6 && std::isfinite(tl)) {
               tang = tang * (1.0 / tl);
-              const double it = a->inverse_mass_along(contact_pt, tang, kAngularScale) +
-                                b->inverse_mass_along(contact_pt, tang, kAngularScale);
+              const double it = a->inverse_mass_along(contact_pt, tang, ang_scale_a) +
+                                b->inverse_mass_along(contact_pt, tang, ang_scale_b);
               if (std::isfinite(it) && it > 1e-12) {
-                const double jt = std::min(kFriction * j_imp, tl / it);
+                const double jt = std::min(friction * j_imp, tl / it);
                 if (std::isfinite(jt) && jt > 0.0) {
-                  a->apply_impulse(contact_pt, tang * jt, kAngularScale);
-                  b->apply_impulse(contact_pt, tang * (-jt), kAngularScale);
+                  a->apply_impulse(contact_pt, tang * jt, ang_scale_a);
+                  b->apply_impulse(contact_pt, tang * (-jt), ang_scale_b);
                 }
               }
             }

@@ -406,7 +406,7 @@ void GameSession::step_field(bool interactive_player, const drive::Input& player
   resolve_obb_multi_car_contacts(sys.vehicles, total_cars, sys.car_half_extents, sys.car_sim_damage, extra_rival,
                                  extra_extents, static_cast<drive::Vehicle::DamageMods*>(extra_dmg_ptr),
                                  sim_damage_enabled, particle_sys, car_contacts,
-                                 player && player->recovery.non_contact_s > 0);
+                                 player && player->recovery.non_contact_s > 0, &sys.car_contact_cfg);
   if (sys.damage_host && !sys.vehicles.empty()) {
     if (sys.damage_host->count() < total_cars) sys.damage_host->resize(total_cars, sys.assists_cfg.damage_mode);
     sys.damage_host->apply_car_contacts(car_contacts, sys.vehicles, sys.assists_cfg.damage_mode, sim_elapsed_sec,

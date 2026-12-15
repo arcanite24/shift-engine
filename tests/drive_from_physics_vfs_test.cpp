@@ -471,6 +471,29 @@ void test_resolve_multi_car_contacts_obb_and_damage() {
   }
 }
 
+void test_resolve_multi_car_contacts_horizon_config() {
+  const drive::CarParams p_a = drive::build_car_params_from_rows(make_hot_hatch_rows());
+  const drive::CarParams p_b = drive::build_car_params_from_rows(make_muscle_rows());
+  const std::array<std::array<float, 3>, 2> extents{{{0.92f, 0.65f, 2.15f}, {0.96f, 0.68f, 2.35f}}};
+  drive::Vehicle va(p_a), vb(p_b);
+  va.reset({0.0, 0.0, 0.0}, 0.0);
+  vb.reset({1.62, 0.0, -2.0}, 0.0);
+  va.set_velocity({0.0, 0.0, 22.0}, {0.0, 0.0, 0.0});
+  vb.set_velocity({-6.0, 0.0, 22.0}, {0.0, 0.0, 0.0});
+
+  drive::MultiCarContactConfig hz_cfg{};
+  hz_cfg.restitution = 0.0;
+  hz_cfg.friction = 0.05;
+  hz_cfg.player_angular_scale = 0.0;
+  hz_cfg.ai_angular_scale = 0.20;
+  std::array<drive::Vehicle*, 2> cars{&va, &vb};
+  std::vector<drive::CarContactEvent> events;
+  CHECK(drive::resolve_multi_car_contacts(cars, extents, /*apply_sim_damage=*/false, &events, &hz_cfg) == 1u);
+  CHECK(std::fabs(va.angular_velocity().y) < 1e-6);
+  CHECK(std::fabs(vb.angular_velocity().y) > 0.01);
+  CHECK(std::fabs(vb.angular_velocity().y) < 0.8);
+}
+
 }  // namespace
 
 int main() {
@@ -478,6 +501,7 @@ int main() {
   test_parse_maxdata_collision_spheres();
   test_motorsport_tuning_bridge_and_gear_preservation();
   test_resolve_multi_car_contacts_obb_and_damage();
+  test_resolve_multi_car_contacts_horizon_config();
   if (g_failures == 0) {
     std::printf("drive_from_physics_vfs_test: ALL PASSED\n");
     return 0;

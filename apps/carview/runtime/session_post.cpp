@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdio>
 
+#include "cars/physics.h"
 #include "drive/contact.h"
 #include "drive/motorsport_sim.h"
 #include "drive_cli.h"
@@ -500,13 +501,39 @@ void compute_mirror_layout(uint32_t fb_w, uint32_t fb_h, float& out_x0, float& o
   };
 }
 
+drive::MultiCarContactConfig load_multi_car_contact_config(const shift::vfs::VirtualFileSystem& vfs) {
+  drive::MultiCarContactConfig cfg{};
+  cfg.restitution = 0.0;
+  cfg.friction = 0.05;
+  cfg.player_angular_scale = 0.0;
+  cfg.ai_angular_scale = 0.20;
+  std::vector<uint8_t> bytes;
+  if (!vfs.read_file("media/physics/physicssettings.ini", bytes, nullptr)) {
+    (void)vfs.read_nested_member("media/physics.zip", "physicssettings.ini", bytes, nullptr);
+  }
+  if (!bytes.empty()) {
+    cars::PhysicsSettings ps{};
+    if (cars::parse_physics_settings(std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()), ps,
+                                     nullptr)) {
+      const double def_rest = ps.get("Collision\\DefaultRestitution", 0.0);
+      cfg.restitution = std::clamp(ps.get("Collision\\CarCarRestitution", def_rest), 0.0, 1.0);
+      const double obj_yaw = ps.get("CarObjObjCollTorqueScaleYaw", 0.05);
+      cfg.player_angular_scale = std::clamp(ps.get("Collision\\PlayerTorqueScale", obj_yaw), 0.0, 1.0);
+      const double race_scale = ps.get("Collision\\RaceCarTorqueScale", 0.20);
+      cfg.ai_angular_scale = std::clamp(ps.get("Collision\\RaceCarTorqueScaleInRace", race_scale), 0.0, 1.0);
+    }
+  }
+  return cfg;
+}
+
 void resolve_obb_multi_car_contacts(std::vector<std::unique_ptr<drive::Vehicle>>& vehicles, size_t total_cars,
                                     const std::vector<std::array<float, 3>>& car_half_extents,
                                     std::vector<drive::Vehicle::DamageMods>& car_sim_damage,
                                     drive::Vehicle* extra_rival_veh, const std::array<float, 3>& extra_rival_extents,
                                     drive::Vehicle::DamageMods* extra_rival_sim_damage, bool sim_damage_enabled,
                                     world::ParticleSystem& particle_sys,
-                                    std::vector<drive::CarContactEvent>& out_contacts, bool player_ghost) {
+                                    std::vector<drive::CarContactEvent>& out_contacts, bool player_ghost,
+                                    const drive::MultiCarContactConfig* contact_cfg) {
   std::vector<drive::Vehicle*> obb_ptrs;
   std::vector<std::array<float, 3>> obb_extents;
   obb_ptrs.reserve(total_cars + 1u);
@@ -524,7 +551,7 @@ void resolve_obb_multi_car_contacts(std::vector<std::unique_ptr<drive::Vehicle>>
   }
   if (obb_ptrs.size() <= 1u) return;
   const size_t contact_pairs =
-      drive::resolve_multi_car_contacts(obb_ptrs, obb_extents, sim_damage_enabled, &out_contacts);
+      drive::resolve_multi_car_contacts(obb_ptrs, obb_extents, sim_damage_enabled, &out_contacts, contact_cfg);
   if (sim_damage_enabled) {
     for (size_t i = 0; i < total_cars && i < car_sim_damage.size(); ++i) {
       car_sim_damage[i] = vehicles[i]->damage_mods();

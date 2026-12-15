@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <functional>
+#include <map>
 
 #include "race/event.h"
 #include "race/route_grid_builder.h"
@@ -21,28 +23,65 @@ namespace {
 using shift::core::lower_ascii;
 using shift::core::upper_ascii;
 
-static constexpr std::array<std::array<float, 3>, 8> kFh2GridPaints{{
-    {0.80f, 0.10f, 0.12f},
-    {0.10f, 0.36f, 0.86f},
-    {0.94f, 0.72f, 0.08f},
-    {0.92f, 0.92f, 0.94f},
-    {0.14f, 0.64f, 0.28f},
-    {0.95f, 0.42f, 0.08f},
-    {0.22f, 0.24f, 0.28f},
-    {0.58f, 0.14f, 0.76f},
-}};
+std::vector<std::string> build_division_candidates(const GameSession& s, const shift::games::fh2::Fh2Catalog& catalog,
+                                                   const shift::games::fh2::Fh2CarBucketDef* bucket,
+                                                   const shift::catalog::CatalogCar* player_car,
+                                                   const std::function<bool(const shift::catalog::CatalogCar&)>& match,
+                                                   size_t rotation_seed) {
+  if (!s.catalog) return {};
+  const std::string player_lo = lower_ascii(s.car_stats.media_name);
+  const int player_pi = (player_car && player_car->performance_index > 0) ? player_car->performance_index : 650;
+  const int64_t player_sub =
+      (player_car && catalog.car_bucket_ids.contains(player_car->id)) ? catalog.car_bucket_ids.at(player_car->id) : 0;
+  struct Cand {
+    std::string media;
+    int64_t make_id = 0;
+    int tier = 1;
+    int pi_delta = 0;
+  };
+  std::vector<Cand> cands;
+  for (const auto& car : s.catalog->cars()) {
+    if (!car.drivable || car.media_name.empty() || lower_ascii(car.media_name) == player_lo) continue;
+    if (bucket && !match(car)) continue;
+    const auto bit = catalog.car_bucket_ids.find(car.id);
+    const bool same_sub = (player_sub > 0 && bit != catalog.car_bucket_ids.end() && bit->second == player_sub);
+    const int pi = car.performance_index > 0 ? car.performance_index : player_pi;
+    cands.push_back({car.media_name, car.make_id, same_sub ? 0 : 1, std::abs(pi - player_pi)});
+  }
+  std::ranges::sort(cands, [](const Cand& a, const Cand& b) {
+    if (a.tier != b.tier) return a.tier < b.tier;
+    if (a.pi_delta != b.pi_delta) return a.pi_delta < b.pi_delta;
+    return a.media < b.media;
+  });
+  // Interleave by make inside each tier so race grids showcase varied manufacturers.
+  std::vector<std::string> ordered;
+  ordered.reserve(cands.size());
+  for (int tier = 0; tier <= 1; ++tier) {
+    std::vector<Cand> slice;
+    for (const auto& c : cands)
+      if (c.tier == tier) slice.push_back(c);
+    if (slice.empty()) continue;
+    std::map<int64_t, std::vector<std::string>> by_make;
+    for (const auto& c : slice) by_make[c.make_id].push_back(c.media);
+    std::vector<std::vector<std::string>> groups;
+    for (auto& [mk, list] : by_make) groups.push_back(std::move(list));
+    if (groups.size() > 1u) std::rotate(groups.begin(), groups.begin() + (rotation_seed % groups.size()), groups.end());
+    size_t max_len = 0;
+    for (const auto& g : groups) max_len = std::max(max_len, g.size());
+    for (size_t row = 0; row < max_len; ++row) {
+      for (const auto& g : groups) {
+        if (row < g.size()) ordered.push_back(g[row]);
+      }
+    }
+  }
+  return ordered;
+}
 
 }  // namespace
 
 void Fh2SessionDirector::ensure_race_ai_grid(GameSession& s, size_t desired_total_cars) {
-  if (s.showroom_mode || s.sys.vehicles.empty()) return;
+  if (s.showroom_mode || s.sys.vehicles.empty() || !fh2_session_) return;
   const size_t target_cars = std::min<size_t>(desired_total_cars, 8u);
-  if (s.sys.vehicles.size() >= target_cars) {
-    s.total_cars = s.sys.vehicles.size();
-    if (s.sys.field_fx.size() < s.total_cars) s.sys.field_fx.resize(s.total_cars);
-    return;
-  }
-
   const auto& catalog = fh2_session_->catalog();
   const auto* bucket = catalog.find_bucket(fh2_session_->championship().definition().car_bucket_id);
   if (!race_ui_flow_.division_name.empty() && race_ui_flow_.phase == Fh2RaceFlowPhase::kSavingLoading) {
@@ -54,70 +93,27 @@ void Fh2SessionDirector::ensure_race_ai_grid(GameSession& s, size_t desired_tota
       }
     }
   }
-  std::vector<std::pair<size_t, std::string>> loaded_pool;
   const auto matches_bucket = [&](const shift::catalog::CatalogCar& car) {
     if (!bucket) return true;
     return catalog.is_car_in_division(car.id, bucket->id) &&
            shift::games::fh2::check_car_bucket_eligibility(*bucket, build_eligibility_for_car(&car));
   };
-  auto add_pool_entry = [&](size_t aidx, std::string_view media) {
-    if (media.empty()) return;
+  std::vector<std::pair<size_t, std::string>> preloaded;
+  const std::string player_lo = lower_ascii(s.car_stats.media_name);
+  for (size_t di = 0; di < drivatar_asset_indices_.size(); ++di) {
+    const std::string& media = di < drivatar_asset_media_.size() ? drivatar_asset_media_[di] : s.car_stats.media_name;
+    if (media.empty() || lower_ascii(media) == player_lo) continue;
     if (bucket && s.catalog) {
       const auto* car = s.catalog->find_car_by_media(media);
-      if (!car || !matches_bucket(*car)) return;
+      if (!car || !matches_bucket(*car)) continue;
     }
-    if (std::ranges::none_of(loaded_pool, [aidx](const auto& entry) { return entry.first == aidx; }))
-      loaded_pool.emplace_back(aidx, media);
-  };
-  for (size_t di = 0; di < drivatar_asset_indices_.size(); ++di) {
-    add_pool_entry(drivatar_asset_indices_[di],
-                   di < drivatar_asset_media_.size() ? drivatar_asset_media_[di] : s.car_stats.media_name);
+    preloaded.emplace_back(drivatar_asset_indices_[di], media);
   }
-  add_pool_entry(s.player_asset_idx, s.car_stats.media_name);
-  if (loaded_pool.empty() && bucket && s.catalog) {
-    for (const auto& car : s.catalog->cars()) {
-      if (!car.drivable || !matches_bucket(car)) continue;
-      LoadedCarStats stats{};
-      size_t asset_idx = 0;
-      std::string err;
-      if (!s.sys.gpu_host.load_and_upload_car(s.vfs, *s.catalog, car.media_name, s.default_car, s.mat_profile, stats,
-                                              asset_idx, err))
-        continue;
-      add_pool_entry(asset_idx, stats.media_name);
-      if (!loaded_pool.empty()) break;
-    }
-  }
-  if (loaded_pool.empty()) loaded_pool.emplace_back(s.player_asset_idx, s.car_stats.media_name);
-
-  while (s.sys.vehicles.size() < target_cars) {
-    const size_t i = s.sys.vehicles.size();
-    const auto& entry = loaded_pool[(i - 1u) % loaded_pool.size()];
-    s.car_asset_indices.push_back(entry.first);
-    s.car_media_names.push_back(entry.second);
-    s.sys.car_paints.push_back(
-        resolve_oem_paint_for_car(s.catalog.get(), entry.second, kFh2GridPaints[i % kFh2GridPaints.size()]));
-    s.sys.grid_class_tiers.push_back(0);
-
-    WaveDVehicleBuildDetails rdet{};
-    const drive::CarParams rival_params = build_vehicle_params_from_catalog_detailed(
-        s.catalog.get(), s.vfs, entry.second, nullptr, nullptr, s.sys.handling_policy.substep_hz, s.badge, &rdet);
-    s.sys.car_half_extents.push_back(rdet.half_extents);
-    s.sys.car_offroad_front_grip.push_back(rdet.offroad_front_grip);
-    s.sys.car_offroad_rear_grip.push_back(rdet.offroad_rear_grip);
-    s.sys.car_offroad_power.push_back(rdet.offroad_power);
-    s.sys.car_sim_damage.push_back(drive::Vehicle::DamageMods{});
-
-    s.sys.vehicles.push_back(std::make_unique<drive::Vehicle>(rival_params));
-
-    drive::ConsumablesState cs{};
-    s.sys.consumables.push_back(cs);
-    s.sys.pit_ctrls.push_back(drive::PitStopController{});
-    s.sys.field_fx.push_back(VehicleVisualEffectsState{});
-  }
-
-  s.total_cars = s.sys.vehicles.size();
-  std::printf("[FH2] dynamic-ai-grid: spawned championship field -> total_cars=%zu (pool=%zu loaded models)\n",
-              s.total_cars, loaded_pool.size());
+  const auto* player_cc = s.catalog ? s.catalog->find_car_by_media(s.car_stats.media_name) : nullptr;
+  const size_t seed = size_t(std::max<int64_t>(0, fh2_session_->championship().definition().id)) +
+                      fh2_session_->championship().current_stage_index() * 3u;
+  const auto candidates = build_division_candidates(s, catalog, bucket, player_cc, matches_bucket, seed);
+  rebuild_race_ai_roster(s, target_cars, candidates, preloaded, s.caps.max_distinct_rivals);
 }
 
 shift::games::fh2::Fh2CarEligibilityInput Fh2SessionDirector::build_eligibility_for_car(
@@ -393,7 +389,7 @@ bool Fh2SessionDirector::launch_next_championship_stage(GameSession& s) {
   }
   const auto checkpoint = fh2_session_->championship().checkpoint();
   const auto* def = fh2_session_->catalog().find_championship(checkpoint.series_id);
-  ensure_race_ai_grid(s, 8u);
+  if (s.sys.vehicles.size() < 8u) ensure_race_ai_grid(s, 8u);
   if (!setup_championship_route(s)) {
     const bool preserved = def && fh2_session_->championship().restore_checkpoint(*def, checkpoint, &s.vfs);
     board_toast_timer_ = 5.0f;

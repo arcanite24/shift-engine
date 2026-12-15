@@ -238,22 +238,18 @@ void load_world_map_controls(const shift::vfs::VirtualFileSystem& vfs, RetailWor
   const float speed_min_m = get("UI/Map/Cursor_Speed_Min", 900.0f);
   const float speed_max_m = std::max(speed_min_m, get("UI/Map/Cursor_Speed_Max", 10000.0f));
   if (bounds.width_x > 1.0 && bounds.height_z > 1.0) {
-    // Retail Cursor_Speed_Max (10 km/s) assumes 3D map camera projection; scale calmly into UV/sec
-    // so fine POI targeting stays controllable when zoomed in and cross-map panning never slingshots.
-    constexpr float kMapCursorUvScale = 0.34f;
-    state.map_cursor_params.pan_speed_min_u_per_s =
-        std::min((speed_min_m * kMapCursorUvScale) / float(bounds.width_x), 0.045f);
-    state.map_cursor_params.pan_speed_max_u_per_s =
-        std::min((speed_max_m * kMapCursorUvScale) / float(bounds.width_x), 0.26f);
-    state.map_cursor_params.pan_speed_min_v_per_s =
-        std::min((speed_min_m * kMapCursorUvScale) / float(bounds.height_z), 0.045f);
-    state.map_cursor_params.pan_speed_max_v_per_s =
-        std::min((speed_max_m * kMapCursorUvScale) / float(bounds.height_z), 0.26f);
+    // Retail Cursor_Speed_Min/Max are authored in world m/s and interpolated by authored_scale
+    // (0.10..0.38). Keep crisp screen-relative panning (~3.5 s across map zoomed out, calm fine
+    // targeting zoomed in) with critically-damped inertia so release stops cleanly.
+    constexpr float kMapCursorUvScale = 0.88f;
+    state.map_cursor_params.pan_speed_min_u_per_s = (speed_min_m * kMapCursorUvScale) / float(bounds.width_x);
+    state.map_cursor_params.pan_speed_max_u_per_s = (speed_max_m * kMapCursorUvScale) / float(bounds.width_x);
+    state.map_cursor_params.pan_speed_min_v_per_s = (speed_min_m * kMapCursorUvScale) / float(bounds.height_z);
+    state.map_cursor_params.pan_speed_max_v_per_s = (speed_max_m * kMapCursorUvScale) / float(bounds.height_z);
   }
-  state.map_cursor_params.position_spring = std::max(get("UI/Map/Position_Inertia_Spring", 100.0f), 140.0f);
-  state.map_cursor_params.position_damping = std::max(get("UI/Map/Position_Inertia_Damping", 20.0f), 24.0f);
-  state.map_cursor_params.stick_power =
-      std::max(get("UI/Map/Input_Linearity", state.map_cursor_params.stick_power), 2.2f);
+  state.map_cursor_params.position_spring = std::max(get("UI/Map/Position_Inertia_Spring", 100.0f), 160.0f);
+  state.map_cursor_params.position_damping = std::max(get("UI/Map/Position_Inertia_Damping", 20.0f), 26.0f);
+  state.map_cursor_params.stick_power = get("UI/Map/Input_Linearity", state.map_cursor_params.stick_power);
   state.map_cursor_params.snap_radius_px = 1280.0f * get("UI/Map/contextSnapSize", 0.02f);
   state.detail_popup_delay_s = get("UI/Map/detailPopupDelay", state.detail_popup_delay_s);
   state.detail_fade_delay_s = get("UI/Map/fadeDelay", state.detail_fade_delay_s);

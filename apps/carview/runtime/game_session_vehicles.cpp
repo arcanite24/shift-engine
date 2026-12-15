@@ -261,6 +261,10 @@ void build_initial_grid_and_surfaces(GameSession& s, const WaveDVehicleBuildDeta
 }
 
 void GameSession::init_surface_table_and_vehicles() {
+  sys.car_contact_cfg = load_multi_car_contact_config(vfs);
+  std::printf("[%s] car-contact: restitution=%.2f friction=%.2f player_torque=%.2f ai_torque=%.2f\n", badge.c_str(),
+              sys.car_contact_cfg.restitution, sys.car_contact_cfg.friction, sys.car_contact_cfg.player_angular_scale,
+              sys.car_contact_cfg.ai_angular_scale);
   WaveDVehicleBuildDetails pdet{};
   sys.base_params = build_vehicle_params_from_catalog_detailed(catalog.get(), vfs, car_stats.media_name, nullptr,
                                                                nullptr, sys.handling_policy.substep_hz, badge, &pdet);

@@ -83,6 +83,7 @@ struct GameSessionSystems {
   const drive::Ground* ground = &fallback_ground;
   drive::SurfacePhysicsTable surface_table;
   drive::HandlingPolicyConfig handling_policy{};
+  drive::MultiCarContactConfig car_contact_cfg{};
   drive::MotorsportTuning tuning{};
   drive::CarParams base_params{};
   drive::CarParams player_stock_params{};

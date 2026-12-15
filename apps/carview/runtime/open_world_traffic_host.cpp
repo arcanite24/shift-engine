@@ -370,7 +370,7 @@ OpenWorldTrafficStepResult OpenWorldTrafficHost::step(double dt, double sim_time
     if (!reset_ghost_active) {
       const auto fcol = festival_->resolve_player_collision(p3, {pvel.x, pvel.y, pvel.z}, player_veh.params().mass, dt);
       if (fcol.hit && fcol.impulse_magnitude > 1.0 && !is_drivatar_hidden(fcol.car_id)) {
-        constexpr double kFestivalAngularImpulseScale = 0.18;
+        constexpr double kFestivalAngularImpulseScale = 0.02;
         player_veh.apply_impulse({fcol.contact_point[0], fcol.contact_point[1], fcol.contact_point[2]},
                                  {fcol.player_impulse[0], fcol.player_impulse[1], fcol.player_impulse[2]},
                                  kFestivalAngularImpulseScale);

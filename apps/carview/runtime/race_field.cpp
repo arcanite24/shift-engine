@@ -1,11 +1,15 @@
 #include "runtime/race_field.h"
 
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <map>
 #include <vector>
 
 #include "runtime/game_session.h"
+#include "shift/core/string_utils.h"
+#include "wave_d_physics_bridge.h"
 #include "world/collision.h"
 #include "world/collision_trace.h"
 #include "world/open_world_async_streamer.h"
@@ -149,6 +153,101 @@ void recover_race_field(GameSession& s) {
   sys.drive_cam.reset();
   sys.drive_cam_stepped = false;
   sys.has_vehicle_poses_before = false;
+}
+
+namespace {
+
+constexpr std::array<std::array<float, 3>, 8> kRaceGridPaints{{
+    {0.80f, 0.10f, 0.12f},
+    {0.10f, 0.36f, 0.86f},
+    {0.94f, 0.72f, 0.08f},
+    {0.92f, 0.92f, 0.94f},
+    {0.14f, 0.64f, 0.28f},
+    {0.95f, 0.42f, 0.08f},
+    {0.22f, 0.24f, 0.28f},
+    {0.58f, 0.14f, 0.76f},
+}};
+
+std::array<float, 3> pick_rival_oem_paint(const shift::catalog::IRacingCatalog* catalog, std::string_view media,
+                                          size_t slot_index) {
+  if (catalog && !media.empty()) {
+    if (const auto* cc = catalog->find_car_by_media(media)) {
+      const auto swatches = catalog->query_car_oem_paints(cc->id);
+      if (!swatches.empty()) return swatches[(slot_index * 3u) % swatches.size()].rgb;
+    }
+  }
+  return resolve_oem_paint_for_car(catalog, media, kRaceGridPaints[slot_index % kRaceGridPaints.size()]);
+}
+
+}  // namespace
+
+void rebuild_race_ai_roster(GameSession& s, size_t target_cars, const std::vector<std::string>& candidate_media,
+                            const std::vector<std::pair<size_t, std::string>>& preloaded_pool,
+                            size_t max_distinct_models) {
+  if (s.showroom_mode || s.sys.vehicles.empty() || target_cars <= 1u) return;
+  if (s.sys.vehicles.size() > 1u) {
+    s.sys.vehicles.resize(1u);
+    auto trim1 = [](auto&... vs) { ((vs.size() > 1u ? vs.resize(1u) : void()), ...); };
+    trim1(s.car_asset_indices, s.car_media_names, s.sys.car_paints, s.sys.car_half_extents,
+          s.sys.car_offroad_front_grip, s.sys.car_offroad_rear_grip, s.sys.car_offroad_power, s.sys.car_sim_damage,
+          s.sys.consumables, s.sys.pit_ctrls, s.sys.field_fx, s.sys.grid_class_tiers);
+  }
+  const size_t distinct_goal = std::min(target_cars - 1u, std::max<size_t>(1u, max_distinct_models));
+  std::vector<std::pair<size_t, std::string>> pool;
+  pool.reserve(distinct_goal);
+  auto push_unique = [&](size_t aidx, std::string_view media) {
+    if (media.empty() || pool.size() >= distinct_goal) return;
+    const std::string lo = shift::core::lower_ascii(media);
+    if (std::ranges::any_of(
+            pool, [&](const auto& e) { return e.first == aidx || shift::core::lower_ascii(e.second) == lo; })) {
+      return;
+    }
+    pool.emplace_back(aidx, std::string(media));
+  };
+  if (s.catalog) {
+    for (const auto& media : candidate_media) {
+      if (pool.size() >= distinct_goal) break;
+      LoadedCarStats stats{};
+      size_t asset_idx = 0;
+      std::string err;
+      if (s.sys.gpu_host.load_and_upload_car(s.vfs, *s.catalog, media, s.default_car, s.mat_profile, stats, asset_idx,
+                                             err)) {
+        push_unique(asset_idx, stats.media_name.empty() ? std::string_view(media) : std::string_view(stats.media_name));
+      }
+    }
+  }
+  for (const auto& [aidx, media] : preloaded_pool) push_unique(aidx, media);
+  if (pool.empty()) pool.emplace_back(s.player_asset_idx, s.car_stats.media_name);
+
+  while (s.sys.vehicles.size() < target_cars) {
+    const size_t i = s.sys.vehicles.size();
+    const auto& entry = pool[(i - 1u) % pool.size()];
+    s.car_asset_indices.push_back(entry.first);
+    s.car_media_names.push_back(entry.second);
+    s.sys.car_paints.push_back(pick_rival_oem_paint(s.catalog.get(), entry.second, i));
+    s.sys.grid_class_tiers.push_back(0);
+
+    WaveDVehicleBuildDetails rdet{};
+    const drive::CarParams rival_params = build_vehicle_params_from_catalog_detailed(
+        s.catalog.get(), s.vfs, entry.second, nullptr, nullptr, s.sys.handling_policy.substep_hz, s.badge, &rdet);
+    s.sys.car_half_extents.push_back(rdet.half_extents);
+    s.sys.car_offroad_front_grip.push_back(rdet.offroad_front_grip);
+    s.sys.car_offroad_rear_grip.push_back(rdet.offroad_rear_grip);
+    s.sys.car_offroad_power.push_back(rdet.offroad_power);
+    s.sys.car_sim_damage.push_back(drive::Vehicle::DamageMods{});
+    s.sys.vehicles.push_back(std::make_unique<drive::Vehicle>(rival_params));
+    s.sys.consumables.push_back(drive::ConsumablesState{});
+    s.sys.pit_ctrls.push_back(drive::PitStopController{});
+    s.sys.field_fx.push_back(VehicleVisualEffectsState{});
+  }
+  s.total_cars = s.sys.vehicles.size();
+  std::string summary;
+  for (size_t k = 0; k < pool.size(); ++k) {
+    if (k > 0) summary += ", ";
+    summary += pool[k].second;
+  }
+  std::printf("[%s] dynamic-ai-grid: spawned field -> total_cars=%zu distinct=%zu [%s]\n", s.badge.c_str(),
+              s.total_cars, pool.size(), summary.c_str());
 }
 
 }  // namespace carview

@@ -21,6 +21,7 @@
 namespace drive {
 struct CarContactEvent;
 struct MotorsportTuning;
+struct MultiCarContactConfig;
 }  // namespace drive
 namespace shift::catalog {
 class IRacingCatalog;
@@ -94,12 +95,15 @@ SuggestedLineMode parse_braking_line_arg(std::string_view s);
 void compute_mirror_layout(uint32_t fb_w, uint32_t fb_h, float& out_x0, float& out_y0, float& out_x1, float& out_y1,
                            std::array<float, 4>& out_ndc);
 
+drive::MultiCarContactConfig load_multi_car_contact_config(const shift::vfs::VirtualFileSystem& vfs);
+
 void resolve_obb_multi_car_contacts(std::vector<std::unique_ptr<drive::Vehicle>>& vehicles, size_t total_cars,
                                     const std::vector<std::array<float, 3>>& car_half_extents,
                                     std::vector<drive::Vehicle::DamageMods>& car_sim_damage,
                                     drive::Vehicle* extra_rival_veh, const std::array<float, 3>& extra_rival_extents,
                                     drive::Vehicle::DamageMods* extra_rival_sim_damage, bool sim_damage_enabled,
                                     world::ParticleSystem& particle_sys,
-                                    std::vector<drive::CarContactEvent>& out_contacts, bool player_ghost = false);
+                                    std::vector<drive::CarContactEvent>& out_contacts, bool player_ghost = false,
+                                    const drive::MultiCarContactConfig* contact_cfg = nullptr);
 
 }  // namespace carview

@@ -173,11 +173,19 @@ struct MultiCarContactStats {
   double max_closing_speed_ms = 0.0;
 };
 
+struct MultiCarContactConfig {
+  double restitution = 0.22;
+  double friction = 0.30;
+  double player_angular_scale = 0.65;  // PhysicsSettings Collision\PlayerTorqueScale (0.0 in Horizon)
+  double ai_angular_scale = 0.65;      // PhysicsSettings Collision\RaceCarTorqueScaleInRace (0.2 in Horizon)
+};
+
 // 3D OBB multi-car collision resolution with momentum-conserving linear + yaw
 // angular impulse and optional Simulation mechanical damage applied onto
 // Vehicle::damage_mods(). Returns the number of resolved contact pairs.
 size_t resolve_multi_car_contacts(std::span<Vehicle*> vehicles, std::span<const std::array<float, 3>> half_extents,
-                                  bool apply_sim_damage, std::vector<CarContactEvent>* out_events = nullptr);
+                                  bool apply_sim_damage, std::vector<CarContactEvent>* out_events = nullptr,
+                                  const MultiCarContactConfig* contact_cfg = nullptr);
 
 MultiCarContactStats resolve_multi_car_contacts(std::span<Vehicle*> vehicles,
                                                 std::span<ConsumablesState> consumables = {});

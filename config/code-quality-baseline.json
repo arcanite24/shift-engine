@@ -662,7 +662,7 @@
       "raw_new_delete": 1
     },
     "libs/drive/src/motorsport_sim.cpp": {
-      "max_loc": 1123,
+      "max_loc": 1121,
       "max_func_loc": 134,
       "max_nesting": 8,
       "duplicate_helpers": 1
