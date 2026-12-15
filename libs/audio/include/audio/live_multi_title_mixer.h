@@ -314,7 +314,6 @@ class LiveMultiTitleMixer {
 
   double phase_eng_ = 0.0;
   double phase_intake_ = 0.0;
-  double phase_whine_ = 0.0;
   double phase_limiter_ = 0.0;
   double phase_tyre_ = 0.0;
   double phase_curb_ = 0.0;

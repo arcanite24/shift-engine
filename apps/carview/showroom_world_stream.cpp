@@ -827,7 +827,7 @@ bool Showroom::stage_world(WorldGeometry geometry, StagedWorld& out, std::string
     // works identically to WorldGpu with zero duplicate static copies after shattering.
     const auto* idxs = geometry.indices.data();
     for (auto& d : out.draws) {
-      d.key = cpu_draw_key_seq_.fetch_add(1, std::memory_order_relaxed);
+      if (d.key == 0) d.key = cpu_draw_key_seq_.fetch_add(1, std::memory_order_relaxed);
       if (d.prop_spans.empty() || d.index_count < 3) {
         d.prop_spans.clear();
         continue;

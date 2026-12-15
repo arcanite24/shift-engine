@@ -5,10 +5,12 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
 
 #include "audio/vfs_audio_host.h"
 #include "audio_host.h"
 #include "runtime/asset_audit.h"
+#include "settings.h"
 #include "shift/catalog/racing_catalog.h"
 #include "shift/core/string_utils.h"
 
@@ -122,6 +124,38 @@ audio::SessionVehicleFrame build_session_vehicle_frame(const drive::Vehicle& v) 
     wf.load = w.contact ? float(std::clamp(w.load / sload, 0.0, 2.0)) : 0.0f;
   }
   return f;
+}
+
+bool probe_writable_dir(const std::filesystem::path& dir) {
+  if (dir.empty()) return false;
+  std::error_code ec;
+  std::filesystem::create_directories(dir, ec);
+  if (ec || !std::filesystem::is_directory(dir, ec)) return false;
+  const auto probe = dir / ".shift_audio_write_probe";
+  {
+    std::ofstream out(probe, std::ios::binary | std::ios::trunc);
+    if (!out.good()) return false;
+    out.put('1');
+    if (!out.good()) return false;
+  }
+  std::filesystem::remove(probe, ec);
+  return true;
+}
+
+std::filesystem::path resolve_writable_sound_dir(const std::filesystem::path& requested) {
+  if (probe_writable_dir(requested)) return requested;
+  const auto user_dir = default_user_dir();
+  if (!user_dir.empty()) {
+    const auto fallback = user_dir / "sound-cache";
+    if (probe_writable_dir(fallback)) return fallback;
+  }
+  std::error_code ec;
+  const auto tmp = std::filesystem::temp_directory_path(ec);
+  if (!ec && !tmp.empty()) {
+    const auto fallback = tmp / "shift_fmod_audio_cache";
+    if (probe_writable_dir(fallback)) return fallback;
+  }
+  return requested;
 }
 
 }  // namespace
@@ -456,9 +490,10 @@ void configure_session_audio_adapter(FmodSessionAdapter& adapter, VfsAudioHost& 
     const double redline_rpm = player_vehicle ? player_vehicle->params().redline_rpm : 7500.0;
     const drive::Vec3 pos = player_vehicle ? player_vehicle->position() : drive::Vec3{};
     const auto desc = audio::default_audio_title_descriptor(game_id);
+    const auto effective_sound_dir = resolve_writable_sound_dir(sound_dir);
     std::string note;
-    if (adapter.attach(&audio_host, vfs, game_root, sound_dir, desc, car_media, upgrades, idle_rpm, redline_rpm, pos,
-                       /*wait_for_sfx_decode=*/headless, &note)) {
+    if (adapter.attach(&audio_host, vfs, game_root, effective_sound_dir, desc, car_media, upgrades, idle_rpm,
+                       redline_rpm, pos, /*wait_for_sfx_decode=*/headless, &note)) {
       adapter.engine()->set_muted(start_muted);
       std::printf("[%.*s] %s\n", int(badge.size()), badge.data(), note.c_str());
     } else if (!note.empty()) {

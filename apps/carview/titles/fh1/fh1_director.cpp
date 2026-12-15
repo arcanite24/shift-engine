@@ -12,6 +12,7 @@
 #include "runtime/open_world_traffic_host.h"
 #include "screens/engine_pause_menu.h"
 #include "screens/engine_settings_menu.h"
+#include "shift/core/io_utils.h"
 #include "shift/core/string_utils.h"
 #include "ui.h"
 #include "ui/ui4_hud_session_adapter.h"
@@ -92,6 +93,28 @@ TitleSessionCaps Fh1SessionDirector::caps() const {
 }
 
 bool Fh1SessionDirector::mount_and_open_catalog(GameSession& s, int& out_exit_code) {
+  if (s.game_root.empty() && !s.cfg->play_dir.empty()) {
+    std::string play_txt;
+    if (shift::core::read_text_file(s.cfg->play_dir / "play.txt", play_txt)) {
+      size_t pos = 0;
+      while (pos < play_txt.size()) {
+        size_t nl = play_txt.find('\n', pos);
+        if (nl == std::string::npos) nl = play_txt.size();
+        const std::string_view line = shift::core::trim_ascii(std::string_view(play_txt).substr(pos, nl - pos));
+        pos = nl + 1;
+        if (line.size() > 5u && shift::core::istarts_with_ascii(line, "game ")) {
+          const fs::path cand(shift::core::trim_ascii(line.substr(5u)));
+          s.game_root = cand.is_absolute() ? cand : (s.cfg->play_dir / cand);
+          break;
+        }
+      }
+    }
+    if (s.game_root.empty()) {
+      const fs::path fallback_game = s.cfg->play_dir / "game";
+      std::error_code ec;
+      if (fs::exists(fallback_game, ec)) s.game_root = fallback_game;
+    }
+  }
   if (s.game_root.empty()) {
     for (const char* env_name : {"SHIFT_FH1_ISO", "SHIFT_FH1_ROOT", "FH1_ROOT"}) {
       if (const char* v = std::getenv(env_name); v && *v) {

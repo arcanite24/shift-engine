@@ -11,6 +11,7 @@
 #include "radio_stream_decoder.h"
 #include "render/render_depth.h"
 #include "render/texture_swizzle.h"
+#include "render/world_chunk_cache.h"
 #include "runtime/asset_audit.h"
 #include "runtime/live_telemetry_writer.h"
 #include "runtime/oracle_pad_source.h"
@@ -312,6 +313,85 @@ void test_oracle_pad_bridge_and_live_telemetry() {
   std::filesystem::remove(tmp_jsonl, ec);
 }
 
+void test_world_chunk_cache_non_arena_vertex_offsets() {
+  auto make_unit = [](uint64_t unit_key, uint64_t draw_key, double ox, double oz, float y) {
+    auto u = std::make_shared<carview::CachedRenderUnit>();
+    u->unit_key = unit_key;
+    u->origin_x = ox;
+    u->origin_z = oz;
+    u->triangles = 2;
+    u->material_count = 1;
+
+    carview::WorldVertex sky_v{};
+    sky_v.position[1] = 1.0f;
+    u->vertices.push_back(sky_v);
+    u->vertices.push_back(sky_v);
+    u->vertices.push_back(sky_v);
+    u->indices.insert(u->indices.end(), {0u, 1u, 2u});
+    carview::WorldGeometry::Draw sky_d{};
+    sky_d.first_index = 0u;
+    sky_d.index_count = 3u;
+    sky_d.vertex_begin = 0u;
+    sky_d.vertex_count = 3u;
+    sky_d.flags_u32 = 2u;
+    sky_d.cull = false;
+    sky_d.key = 100u + unit_key;
+    u->draws.push_back(sky_d);
+
+    for (int i = 0; i < 3; ++i) {
+      carview::WorldVertex tv{};
+      tv.position[0] = float(i) * 2.0f;
+      tv.position[1] = y;
+      tv.position[2] = float(i) * 3.0f;
+      u->vertices.push_back(tv);
+    }
+    u->indices.insert(u->indices.end(), {0u, 1u, 2u});  // relocalized 0-based indices
+    carview::WorldGeometry::Draw terr_d{};
+    terr_d.first_index = 3u;
+    terr_d.index_count = 3u;
+    terr_d.vertex_begin = 3u;
+    terr_d.vertex_count = 3u;
+    terr_d.flags_u32 = 1u;
+    terr_d.cull = true;
+    terr_d.key = draw_key;
+    u->draws.push_back(terr_d);
+    return u;
+  };
+
+  std::vector<std::shared_ptr<const carview::CachedRenderUnit>> units = {
+      make_unit(1u, 1001u, 100.0, 200.0, 11.0f),
+      make_unit(2u, 1002u, 164.0, 264.0, 22.0f),
+  };
+
+  carview::WorldGeometry geom{};
+  std::vector<carview::Showroom::StagedWorld::TreeRaw> trees;
+  std::vector<std::pair<uint64_t, std::vector<carview::gpuworld::PropSpan>>> spans;
+  std::vector<uint32_t> pins, req;
+  size_t chunks = 0u;
+  std::unordered_set<uint64_t> live;
+  carview::world_chunk_cache::assemble_delta_geometry(units, live, /*omit_live_verts=*/false, 100.0, 200.0, geom, trees,
+                                                      spans, pins, req, chunks);
+  EXPECT(geom.draws.size() == 3u);  // 1 deduplicated sky + 2 terrain draws
+  EXPECT(geom.textured_vertices.size() == 9u);
+  for (const auto& d : geom.draws) {
+    EXPECT(d.vertex_offset == int32_t(d.vertex_begin));
+  }
+  const auto& d2 = geom.draws[2];
+  const uint32_t vi2 = uint32_t(d2.vertex_offset) + geom.indices[d2.first_index + 1u];
+  EXPECT(vi2 == 7u);
+  EXPECT(std::fabs(geom.textured_vertices[vi2].position[0] - 66.0f) < 1e-4f);
+  EXPECT(std::fabs(geom.textured_vertices[vi2].position[1] - 22.0f) < 1e-4f);
+  EXPECT(std::fabs(geom.textured_vertices[vi2].position[2] - 67.0f) < 1e-4f);
+
+  live.insert(1001u);
+  carview::WorldGeometry delta_geom{};
+  carview::world_chunk_cache::assemble_delta_geometry(units, live, /*omit_live_verts=*/true, 100.0, 200.0, delta_geom,
+                                                      trees, spans, pins, req, chunks);
+  EXPECT(delta_geom.draws.size() == 3u);
+  EXPECT(delta_geom.draws[1].vertex_offset == 0);
+  EXPECT(delta_geom.draws[2].vertex_offset == int32_t(delta_geom.draws[2].vertex_begin));
+}
+
 }  // namespace
 
 int main() {
@@ -321,6 +401,7 @@ int main() {
   test_wave_b_car_filter_depth_and_swizzle();
   test_wave_c_live_audio_contour_and_full_radio_decode();
   test_oracle_pad_bridge_and_live_telemetry();
+  test_world_chunk_cache_non_arena_vertex_offsets();
   if (g_failures > 0) {
     std::cerr << g_failures << " test assertion(s) failed.\n";
     return 1;

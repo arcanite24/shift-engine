@@ -100,6 +100,10 @@ public class DriveActivity extends SDLActivity {
             }
             args.add("--play");
             args.add(play.getAbsolutePath());
+            File soundCache = new File(play, "sound-cache");
+            soundCache.mkdirs();
+            args.add("--sound");
+            args.add(soundCache.getAbsolutePath());
             args.add("--mods");
             args.add(mods.getAbsolutePath());
             if (savesRoot != null) {

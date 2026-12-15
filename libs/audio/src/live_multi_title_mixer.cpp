@@ -1126,15 +1126,6 @@ void LiveMultiTitleMixer::render_interleaved_f32(float* out_stereo, size_t frame
       intake = real_eng * 0.25f + proc_intake * 0.15f;
     }
 
-    // Sequential gearbox whine proportional to speed + RPM.
-    const double whine_hz = 290.0 + smooth_speed_ * 25.0 + smooth_rpm_ * 0.055;
-    phase_whine_ += kTwoPi * whine_hz * inv_sr;
-    if (phase_whine_ >= kTwoPi) phase_whine_ -= kTwoPi;
-    const float whine_speed_env = static_cast<float>(std::clamp(smooth_speed_ / 40.0, 0.0, 1.0));
-    const float whine = static_cast<float>(std::sin(phase_whine_)) * rt_profile_.gearbox_whine_gain *
-                        whine_speed_env * (0.55f + 0.45f * static_cast<float>(smooth_throttle_)) * 0.09f *
-                        smooth_engine_on_;
-
     // Gearshift pop / exhaust backfire crackle (real one-shot sample if present, else procedural).
     const float white = next_noise(rng_state_);
     float pop_sig = 0.0f;
@@ -1320,7 +1311,7 @@ void LiveMultiTitleMixer::render_interleaved_f32(float* out_stereo, size_t frame
     }
     const float eng_vol = engine_level * vehicle_pause_.advance(paused, float(inv_sr));
     const float sfx_vol = effects_level * effects_pause_.advance(paused, float(inv_sr));
-    const float eng_c = (exhaust + intake + whine + pop_sig + turbo_sig) * eng_vol;
+    const float eng_c = (exhaust + intake + pop_sig + turbo_sig) * eng_vol;
     const float sfx_c = (tyre_sig + curb_sig + wind_sig + thud_sig) * sfx_vol;
     const float dry_l = eng_c + sfx_c + (intake * 0.14f - exhaust * 0.07f) * eng_vol +
                         (wind_sig * 0.18f + offroad_l + traffic_l) * sfx_vol;

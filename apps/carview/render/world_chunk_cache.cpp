@@ -363,17 +363,22 @@ void assemble_delta_geometry(std::span<const std::shared_ptr<const CachedRenderU
   out_prop_spans.clear();
   std::unordered_set<uint32_t> pin_set, req_set;
   size_t delta_verts = 0, delta_idxs = 0, total_draws = 0, total_trees = 0;
+  bool counted_sky = false;
   for (const auto& u : units) {
     if (!u) continue;
     out_geom.triangles += u->triangles;
     out_geom.near_prop_reach = std::max(out_geom.near_prop_reach, u->near_prop_reach);
     out_chunk_count += u->material_count;
-    total_draws += u->draws.size();
     total_trees += u->trees.size();
     for (uint32_t r : u->all_textures) pin_set.insert(r);
     for (uint32_t r : u->required_base_textures) req_set.insert(r);
     for (const auto& d : u->draws) {
       if (d.index_count == 0u) continue;
+      if (d.flags_u32 == 2u && !d.cull) {
+        if (counted_sky) continue;
+        counted_sky = true;
+      }
+      ++total_draws;
       if (!omit_live_verts || !live_keys.count(d.key)) {
         delta_verts += d.vertex_count;
         delta_idxs += d.index_count;
@@ -387,18 +392,24 @@ void assemble_delta_geometry(std::span<const std::shared_ptr<const CachedRenderU
   out_geom.indices.reserve(std::max<size_t>(delta_idxs, 3u));
   out_trees.reserve(total_trees);
   std::unordered_set<uint64_t> seen_prop_keys;
+  bool emitted_sky = false;
   for (const auto& u : units) {
     if (!u) continue;
     const float dx = float(u->origin_x - target_ox);
     const float dz = float(u->origin_z - target_oz);
     for (const auto& src_d : u->draws) {
       if (src_d.index_count == 0u) continue;
+      if (src_d.flags_u32 == 2u && !src_d.cull) {
+        if (emitted_sky) continue;
+        emitted_sky = true;
+      }
       WorldGeometry::Draw d = src_d;
       d.box_min[0] += dx, d.box_max[0] += dx;
       d.box_min[2] += dz, d.box_max[2] += dz;
       if (omit_live_verts && (live_keys.count(d.key) != 0u)) {
         d.vertex_begin = 0u;
         d.first_index = 0u;
+        d.vertex_offset = 0;
       } else {
         const uint32_t dst_vb = uint32_t(out_geom.textured_vertices.size());
         const uint32_t dst_fi = uint32_t(out_geom.indices.size());
@@ -413,6 +424,10 @@ void assemble_delta_geometry(std::span<const std::shared_ptr<const CachedRenderU
                                 u->indices.data() + size_t(src_d.first_index) + d.index_count);
         d.vertex_begin = dst_vb;
         d.first_index = dst_fi;
+        // CachedRenderUnit indices are relocalized to [0, d.vertex_count); non-arena CPU direct
+        // draws (Android, macOS MoltenVK, WebGPU, SHIFT_GPU_WORLD=0) pass d.vertex_offset directly
+        // to vkCmdDrawIndexed while GPU-arena draws overwrite it in place_world_arena().
+        d.vertex_offset = int32_t(dst_vb);
       }
       out_geom.draws.push_back(std::move(d));
     }
