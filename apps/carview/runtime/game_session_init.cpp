@@ -1,3 +1,4 @@
+#include "audio/fmod_session_adapter.h"
 #include "runtime/game_session.h"
 #include "titles/shared/forzatech_side_thumbs.h"
 #include "ui/ui4_director_host.h"
@@ -93,6 +94,55 @@ void init_drive_camera_and_rumble(GameSession& s) {
 
 GameSessionSystems::GameSessionSystems() = default;
 GameSessionSystems::~GameSessionSystems() = default;
+
+void ITitleSessionDirector::init_title_audio(GameSession& s, bool start_muted) {
+  if (!s.sys.fmod_audio) s.sys.fmod_audio = std::make_unique<FmodSessionAdapter>();
+  const drive::Vehicle* pv0 = s.sys.vehicles.empty() ? nullptr : s.sys.vehicles[0].get();
+  configure_session_audio_adapter(*s.sys.fmod_audio, s.sys.audio_host, &s.vfs, s.cfg->game_root_given, s.cfg->sound_dir,
+                                  s.cfg->audio_tap_path, s.game_id, s.badge, s.car_stats.media_name, {}, pv0,
+                                  s.cfg->headless, start_muted);
+}
+
+bool ITitleSessionDirector::load_engine_audio_for_car(GameSession& s, std::string_view media_name, double redline_rpm,
+                                                      bool& out_handled) {
+  if (!s.sys.fmod_audio || !s.sys.fmod_audio->active()) {
+    out_handled = false;
+    return false;
+  }
+  out_handled = true;
+  const double idle_r = s.sys.vehicles.empty() ? 850.0 : s.sys.vehicles[0]->params().idle_rpm;
+  return load_session_car_engine_audio(*s.sys.fmod_audio, s.sys.audio_host, s.catalog.get(), media_name, idle_r,
+                                       redline_rpm, {});
+}
+
+void ITitleSessionDirector::push_vehicle_audio(GameSession& s, const drive::Vehicle& v) {
+  if (!s.sys.fmod_audio || !s.sys.fmod_audio->active()) return;
+  SessionAudioFrameMixParams p{};
+  const auto screen = s.sys.ui4_host.active_screen();
+  const bool paused = s.sys.game_shell.is_open() || (s.pause_menu && s.pause_menu->is_open()) ||
+                      (s.settings_menu && s.settings_menu->is_open()) || s.sys.photo_mode.active() ||
+                      screen == MultiGameUiScreen::kPause || screen == MultiGameUiScreen::kPostRace;
+  if (paused) {
+    p.snapshot_mode = audio::AudioSnapshotMode::kPaused;
+  } else if (s.sys.rewind_buf.is_rewinding_or_preview()) {
+    p.snapshot_mode = audio::AudioSnapshotMode::kRewind;
+    p.rewind_mode = (s.sys.rewind_buf.rewind_flow_state() == RewindFlowState::kPausedPreview) ? 2 : 1;
+    p.rewind_step_seq = s.sys.rewind_buf.rewind_step_seq();
+  } else if (s.sys.race_flow.state() != RaceFlowState::kIdle) {
+    p.snapshot_mode = audio::AudioSnapshotMode::kRace;
+  }
+  p.time_of_day_hour = s.has_tod ? s.tod_clock.hour() : s.cfg->hour;
+  p.radio_off = s.sys.audio_host.radio_off();
+  p.host_muted = s.sys.audio_host.muted();
+  apply_session_frame_audio_mix(*s.sys.fmod_audio, s.live_audio_cfg, v, p);
+}
+
+void ITitleSessionDirector::shutdown_title_audio(GameSession& s) {
+  if (s.sys.fmod_audio) {
+    shutdown_session_audio_adapter(*s.sys.fmod_audio, s.sys.audio_host, s.badge, s.cfg->audit_out_path);
+    s.sys.fmod_audio.reset();
+  }
+}
 
 GameSession::~GameSession() {
   shutdown_runtime();

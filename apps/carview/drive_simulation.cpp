@@ -1,3 +1,4 @@
+#include "audio/fmod_session_adapter.h"
 #include "drive_session.h"
 
 #include <algorithm>
@@ -339,136 +340,12 @@ audio::EnginePlayer::Update DriveSession::sound_inputs(audio::View audio_view) {
 }
 
 void DriveSession::fire_satnav_event(const traffic::GpsPromptEvent& gev) {
-        using K = traffic::GpsPromptEvent::Kind;
-        using T = traffic::GpsTurnKind;
-        using D = traffic::GpsDestKind;
-        if (gev.kind == K::kNone) return;
-        audio::SatNavCue cue = audio::SatNavCue::kDestGeneric;
-        bool play = true;
-        const bool is_roundabout_exit =
-            (gev.turn == T::kRoundabout && gev.roundabout_exit >= 1 && gev.roundabout_exit <= 4);
-        auto roundabout_cue = [](int exit_num) {
-          switch (exit_num) {
-            case 1: return audio::SatNavCue::kRoundaboutExit1;
-            case 2: return audio::SatNavCue::kRoundaboutExit2;
-            case 3: return audio::SatNavCue::kRoundaboutExit3;
-            default: return audio::SatNavCue::kRoundaboutExit4;
-          }
-        };
-        const T eff_turn = (gev.turn == T::kRoundabout)
-                               ? (gev.exit_turn != T::kNone ? gev.exit_turn : T::kBearRight)
-                               : gev.turn;
-        switch (gev.kind) {
-          case K::kDestinationSet:
-            switch (gev.dest_kind) {
-              case D::kFestival: cue = audio::SatNavCue::kDestFestival; break;
-              case D::kFestivalRace: cue = audio::SatNavCue::kDestFestivalRace; break;
-              case D::kShowcase: cue = audio::SatNavCue::kDestShowcase; break;
-              case D::kOutpost: cue = audio::SatNavCue::kDestOutpost; break;
-              case D::kWorkshop: cue = audio::SatNavCue::kDestWorkshop; break;
-              case D::kAutoshow: cue = audio::SatNavCue::kDestAutoshow; break;
-              case D::kPaintShop: cue = audio::SatNavCue::kDestPaintShop; break;
-              case D::kRaceCentral: cue = audio::SatNavCue::kDestRaceCentral; break;
-              case D::kStreetRace: cue = audio::SatNavCue::kDestStreetRace; break;
-              default: cue = audio::SatNavCue::kDestGeneric; break;
-            }
-            break;
-          case K::kDestinationCannotBeSet: cue = audio::SatNavCue::kDestCannotBeSet; break;
-          case K::kRecalculating: cue = audio::SatNavCue::kRecalculating; break;
-          case K::kUTurn: cue = audio::SatNavCue::kUTurn; break;
-          case K::kArrivedExtended: cue = audio::SatNavCue::kExtendedDestination; break;
-          case K::kArrivedFar: cue = audio::SatNavCue::kFarDestination; break;
-          case K::kArrivedNear: cue = audio::SatNavCue::kNearDestination; break;
-          case K::kArrived:
-            cue = audio::SatNavCue::kArrived;
-            if (!app.race && !app.campaign.ftc_active()) {
-              popup = {"DESTINATION REACHED", "YOU HAVE ARRIVED AT YOUR WAYPOINT", vehicle.time(), -1,
-                       carview::ui::rgba(74, 238, 97)};
-            }
-            break;
-          case K::kTurnNow:
-            if (is_roundabout_exit) {
-              cue = roundabout_cue(gev.roundabout_exit);
-              break;
-            }
-            switch (eff_turn) {
-              case T::kLeft: cue = audio::SatNavCue::kTurnLeft; break;
-              case T::kRight: cue = audio::SatNavCue::kTurnRight; break;
-              case T::kBearLeft: cue = audio::SatNavCue::kBearLeft; break;
-              case T::kBearRight: cue = audio::SatNavCue::kBearRight; break;
-              case T::kSharpLeft: cue = audio::SatNavCue::kSharpLeft; break;
-              case T::kSharpRight: cue = audio::SatNavCue::kSharpRight; break;
-              case T::kUTurn: cue = audio::SatNavCue::kUTurn; break;
-              default: play = false; break;
-            }
-            break;
-          case K::kTurnNextJunction:
-            if (is_roundabout_exit) {
-              cue = roundabout_cue(gev.roundabout_exit);
-              break;
-            }
-            switch (eff_turn) {
-              case T::kLeft: cue = audio::SatNavCue::kNextJuncLeft; break;
-              case T::kRight: cue = audio::SatNavCue::kNextJuncRight; break;
-              case T::kBearLeft: cue = audio::SatNavCue::kNextJuncBearLeft; break;
-              case T::kBearRight: cue = audio::SatNavCue::kNextJuncBearRight; break;
-              case T::kSharpLeft: cue = audio::SatNavCue::kNextJuncSharpLeft; break;
-              case T::kSharpRight: cue = audio::SatNavCue::kNextJuncSharpRight; break;
-              case T::kUTurn: cue = audio::SatNavCue::kUTurn; break;
-              default: play = false; break;
-            }
-            break;
-          case K::kTurnNear:
-            if (is_roundabout_exit) {
-              cue = roundabout_cue(gev.roundabout_exit);
-              break;
-            }
-            switch (eff_turn) {
-              case T::kLeft: cue = audio::SatNavCue::kNearLeft; break;
-              case T::kRight: cue = audio::SatNavCue::kNearRight; break;
-              case T::kBearLeft: cue = audio::SatNavCue::kNearBearLeft; break;
-              case T::kBearRight: cue = audio::SatNavCue::kNearBearRight; break;
-              case T::kSharpLeft: cue = audio::SatNavCue::kNearSharpLeft; break;
-              case T::kSharpRight: cue = audio::SatNavCue::kNearSharpRight; break;
-              case T::kUTurn: cue = audio::SatNavCue::kUTurn; break;
-              default: play = false; break;
-            }
-            break;
-          case K::kTurnFar:
-            if (is_roundabout_exit) {
-              cue = roundabout_cue(gev.roundabout_exit);
-              break;
-            }
-            switch (eff_turn) {
-              case T::kLeft: cue = audio::SatNavCue::kFarLeft; break;
-              case T::kRight: cue = audio::SatNavCue::kFarRight; break;
-              case T::kBearLeft: cue = audio::SatNavCue::kFarBearLeft; break;
-              case T::kBearRight: cue = audio::SatNavCue::kFarBearRight; break;
-              case T::kSharpLeft: cue = audio::SatNavCue::kFarSharpLeft; break;
-              case T::kSharpRight: cue = audio::SatNavCue::kFarSharpRight; break;
-              case T::kUTurn: cue = audio::SatNavCue::kUTurn; break;
-              default: play = false; break;
-            }
-            break;
-          case K::kTurnExtended:
-            if (is_roundabout_exit) {
-              cue = roundabout_cue(gev.roundabout_exit);
-              break;
-            }
-            switch (eff_turn) {
-              case T::kLeft: cue = audio::SatNavCue::kExtendedLeft; break;
-              case T::kRight: cue = audio::SatNavCue::kExtendedRight; break;
-              case T::kBearLeft: cue = audio::SatNavCue::kExtendedBearLeft; break;
-              case T::kBearRight: cue = audio::SatNavCue::kExtendedBearRight; break;
-              case T::kSharpLeft: cue = audio::SatNavCue::kExtendedSharpLeft; break;
-              case T::kSharpRight: cue = audio::SatNavCue::kExtendedSharpRight; break;
-              case T::kUTurn: cue = audio::SatNavCue::kUTurn; break;
-              default: play = false; break;
-            }
-            break;
-          default: play = false; break;
-        }
-        if (play) app.audio_host.trigger_satnav(cue);
+  if (gev.kind == traffic::GpsPromptEvent::Kind::kArrived && !app.race && !app.campaign.ftc_active()) {
+    popup = {"DESTINATION REACHED", "YOU HAVE ARRIVED AT YOUR WAYPOINT", vehicle.time(), -1,
+             carview::ui::rgba(74, 238, 97)};
+  }
+  audio::SatNavCue cue = audio::SatNavCue::kDestGeneric;
+  if (carview::satnav_cue_for_gps_event(gev, cue)) app.audio_host.trigger_satnav(cue);
 }
 
 void DriveSession::start_pr_stunt(const freeroam::PrStunt& st) {

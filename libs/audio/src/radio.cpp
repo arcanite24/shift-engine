@@ -1,4 +1,5 @@
 #include "audio/radio.h"
+#include "audio/vfs_audio_bridge.h"
 
 #include <cctype>
 #include <chrono>
@@ -49,10 +50,7 @@ bool parse_info(std::string_view text, std::map<std::string, RadioClip>& out, st
 }
 
 std::string read_text(const std::filesystem::path& p) {
-  std::ifstream f(p, std::ios::binary);
-  std::ostringstream s;
-  s << f.rdbuf();
-  return s.str();
+  return io_read_text(p);
 }
 
 // MPEG audio frame headers (Layer III; versions 1, 2 and 2.5).
@@ -243,9 +241,8 @@ bool load_radio(const std::filesystem::path& game_root, RadioData& out, std::str
   std::string lang;
   lang.reserve(language.size());
   for (char c : language) lang.push_back(char(std::toupper(static_cast<unsigned char>(c))));
-  std::error_code ec;
-  if (lang.empty() || !std::filesystem::exists(resolve_radio("Radio_VO_" + lang + ".fsb"), ec) ||
-      !std::filesystem::exists(resolve_radio("RadioSoundbankInfo_VO_" + lang + ".xml"), ec))
+  if (lang.empty() || !io_exists(resolve_radio("Radio_VO_" + lang + ".fsb")) ||
+      !io_exists(resolve_radio("RadioSoundbankInfo_VO_" + lang + ".xml")))
     lang = "EN";
   const auto system = resolve_radio("RadioSystem.xml");
   const auto music_info = resolve_radio("RadioSoundbankInfo_Music.xml");
@@ -253,10 +250,10 @@ bool load_radio(const std::filesystem::path& game_root, RadioData& out, std::str
   const auto music_bank = resolve_radio("Radio_Music.fsb");
   const auto vo_bank = resolve_radio("Radio_VO_" + lang + ".fsb");
   for (const auto& p : {system, music_info, vo_info, music_bank, vo_bank})
-    if (!std::filesystem::exists(p, ec)) return fail(error, "no " + p.string());
+    if (!io_exists(p)) return fail(error, "no " + p.string());
   if (!parse_radio(read_text(system), read_text(music_info), read_text(vo_info), out, error)) return false;
   const auto vox_pops = resolve_radio("RadioDJVoxPops.xml");
-  if (std::filesystem::exists(vox_pops, ec)) parse_radio_vox_pops(read_text(vox_pops), out.vox_pops, nullptr);
+  if (io_exists(vox_pops)) parse_radio_vox_pops(read_text(vox_pops), out.vox_pops, nullptr);
   out.music_bank = music_bank;
   out.vo_bank = vo_bank;
   out.language = lang;

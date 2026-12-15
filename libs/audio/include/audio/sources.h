@@ -21,6 +21,10 @@
 namespace fh1 {
 class Archive;
 }
+namespace shift::vfs {
+class VirtualFileSystem;
+class StreamingZipArchive;
+}  // namespace shift::vfs
 
 namespace audio {
 
@@ -31,6 +35,8 @@ class SoundFiles {
   SoundFiles();
   ~SoundFiles();
   bool open(const cars::Install& install, std::string* error);
+  bool open_from_vfs(const shift::vfs::VirtualFileSystem& vfs, const std::filesystem::path& vfs_root,
+                     std::string* error = nullptr);
 
   // A tuning file's text by its file name (e.g. "NIS_..._ET.xml").
   bool read_tuning(TuningKind kind, const std::string& file, std::string& text, std::string* error);
@@ -40,10 +46,12 @@ class SoundFiles {
  private:
   struct Member {
     size_t archive = 0;
+    bool from_vfs_zip = false;
     std::string name;
     std::filesystem::path loose_path;  // set when resolved from an extracted DLC directory
   };
   std::vector<std::unique_ptr<fh1::Archive>> archives_;
+  std::vector<std::unique_ptr<shift::vfs::StreamingZipArchive>> vfs_archives_;
   std::map<std::string, Member> tunings_[3];  // lower-case file name
   std::map<std::string, std::filesystem::path> banks_;
 };

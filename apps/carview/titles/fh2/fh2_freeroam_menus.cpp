@@ -442,6 +442,7 @@ void Fh2SessionDirector::handle_pause_page(GameSession& s, ShellNavInput nav) {
     const auto pos = s.sys.vehicles.front()->position();
     const auto prompt = fh2_session_->navigation().set_gps_destination(
         event.x, event.z, traffic::GpsDestKind::kFestivalRace, event.name, pos.x, pos.z);
+    audio_bridge_.trigger_gps_prompt(prompt);
     flow.pause_page = PausePage::kNone;
     s.sys.ui4_host.set_screen(MultiGameUiScreen::kHud);
     board_toast_title_ = prompt.kind == traffic::GpsPromptEvent::Kind::kDestinationCannotBeSet

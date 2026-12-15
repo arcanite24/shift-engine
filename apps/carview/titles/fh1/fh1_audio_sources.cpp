@@ -4,6 +4,7 @@
 #include <system_error>
 #include <vector>
 
+#include "audio/audio_host_internal.h"
 #include "cars/mods.h"
 #include "cars/sources.h"
 
@@ -46,5 +47,12 @@ std::filesystem::path resolve_fh1_world_acoustics_archive(const std::filesystem:
   const auto bin_upper = cars::mods::resolve(game_root / "media" / "tracks" / "colorado" / "Bin.zip");
   return std::filesystem::exists(bin_lower, ec) ? bin_lower : bin_upper;
 }
+
+namespace {
+const bool kFh1AudioSourcesRegistered = []() {
+  carview::detail::register_title_audio_source_hooks(&open_fh1_sound_files, &resolve_fh1_world_acoustics_archive);
+  return true;
+}();
+}  // namespace
 
 }  // namespace carview::titles::fh1

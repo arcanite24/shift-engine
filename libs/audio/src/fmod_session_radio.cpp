@@ -1,0 +1,230 @@
+#include "audio/fmod_session_engine.h"
+
+#include <algorithm>
+#include <cmath>
+
+#include "audio/satnav_vo.h"
+#include "audio/vo_player.h"
+#include "audio/xma_decode.h"
+#include "shift/core/string_utils.h"
+
+namespace audio {
+namespace fs = std::filesystem;
+
+void FmodSessionEngine::init_native_radio_and_vo(bool wait_for_sfx_decode) {
+  radio_.reset();
+  off_station_idx_ = -1;
+  last_music_station_ = 0;
+  const std::string lang = desc_.language.empty() ? std::string("EN") : desc_.language;
+  if (load_radio(root_, radio_data_, nullptr, lang)) {
+    auto& levels = radio_data_.levels;
+    const RadioLevels defaults;
+    if (!std::isfinite(levels.master)) levels.master = defaults.master;
+    if (!std::isfinite(levels.music)) levels.music = defaults.music;
+    if (!std::isfinite(levels.dialogue)) levels.dialogue = defaults.dialogue;
+    if (!std::isfinite(levels.duck)) levels.duck = defaults.duck;
+    radio_ = std::make_unique<Radio>(radio_data_, 0x52414449u, /*dj=*/true);
+    for (int i = 0; i < int(radio_data_.stations.size()); ++i) {
+      if (radio_data_.stations[size_t(i)].off ||
+          shift::core::iequals_ascii(radio_data_.stations[size_t(i)].name, desc_.off_station_name)) {
+        off_station_idx_ = i;
+      }
+    }
+    for (int idx : radio_data_.cycle) {
+      if (idx >= 0 && size_t(idx) < radio_data_.stations.size() && !radio_data_.stations[size_t(idx)].off) {
+        last_music_station_ = idx;
+        break;
+      }
+    }
+    auto rp = std::make_unique<RadioPlayer>(*radio_, kSampleRate, !wait_for_sfx_decode);
+    rp->volume = double(music_gain() > 1e-4f ? music_gain() : 1.0f);
+    engine_.set_radio_held(false);
+    engine_.set_radio(radio_.get(), std::move(rp));
+  } else {
+    engine_.set_radio_held(true);
+  }
+
+  engine_.set_external_buses(
+      [](void* ctx, Bus bus, float* out, int frames) {
+        auto& self = *static_cast<FmodSessionEngine*>(ctx);
+        if (bus == Bus::kMusic) return self.mix_radio_music(out, size_t(frames));
+        if (bus == Bus::kVo) return self.mix_radio_vo(out, size_t(frames));
+        return self.mix_quad_ambience(out, size_t(frames));
+      },
+      this, &mix_levels_);
+
+  has_vo_ = false;
+  auto vo = std::make_unique<VoPlayer>(kSampleRate, !wait_for_sfx_decode);
+  if (vo->load(root_, lang)) {
+    engine_.set_vo_player(std::move(vo));
+    has_vo_ = true;
+  }
+
+  has_satnav_ = false;
+  auto sn = std::make_unique<SatNavVoPlayer>(kSampleRate);
+  if (sn->load(root_, cache_dir_, lang, desc_.metric_units)) {
+    engine_.set_satnav_vo(std::move(sn));
+    has_satnav_ = true;
+  }
+}
+
+void FmodSessionEngine::radio_press(int dir) {
+  if (!radio_) return;
+  last_radio_off_ = false;
+  engine_.radio_press(dir >= 0 ? 1 : -1);
+}
+
+void FmodSessionEngine::radio_select(int station, bool user_change) {
+  if (!radio_ || station < 0 || size_t(station) >= radio_data_.stations.size()) return;
+  const bool is_off = radio_data_.stations[size_t(station)].off;
+  if (!is_off) last_music_station_ = station;
+  last_radio_off_ = is_off;
+  engine_.radio_select(station, user_change);
+}
+
+void FmodSessionEngine::set_radio_off(bool off) {
+  if (!radio_) {
+    if (off) set_music_gain(0.0f);
+    return;
+  }
+  if (off == last_radio_off_) return;
+  last_radio_off_ = off;
+  const auto tel = engine_.telemetry();
+  if (tel.radio_selected >= 0 && size_t(tel.radio_selected) < radio_data_.stations.size() &&
+      !radio_data_.stations[size_t(tel.radio_selected)].off) {
+    last_music_station_ = tel.radio_selected;
+  }
+  if (off) {
+    if (off_station_idx_ >= 0) {
+      engine_.radio_select(off_station_idx_, false);
+    } else {
+      engine_.set_radio_held(true);
+    }
+  } else {
+    engine_.set_radio_held(snapshot_mode() == AudioSnapshotMode::kVideo);
+    if (last_music_station_ >= 0 && size_t(last_music_station_) < radio_data_.stations.size()) {
+      engine_.radio_select(last_music_station_, false);
+    }
+  }
+}
+
+bool FmodSessionEngine::is_radio_off() const {
+  if (!radio_) return music_gain() <= 1e-4f;
+  const auto tel = engine_.telemetry();
+  if (tel.radio_selected < 0 || size_t(tel.radio_selected) >= radio_data_.stations.size()) return true;
+  return radio_data_.stations[size_t(tel.radio_selected)].off;
+}
+
+void FmodSessionEngine::set_radio_dj_enabled(bool on) {
+  if (!on) stop_radio_vo();
+  if (radio_ && on != last_radio_dj_) {
+    last_radio_dj_ = on;
+    engine_.radio_set_dj(on);
+  }
+}
+
+void FmodSessionEngine::set_radio_time_of_day(double hour) {
+  if (radio_ && std::isfinite(hour)) engine_.radio_set_time_of_day(hour);
+}
+
+void FmodSessionEngine::radio_trigger_immediate(std::string_view gameplay_event) {
+  if (radio_ && !gameplay_event.empty()) engine_.radio_trigger_immediate(gameplay_event);
+}
+
+void FmodSessionEngine::radio_trigger_special(std::string_view gameplay_event) {
+  if (radio_ && !gameplay_event.empty()) engine_.radio_trigger_special(gameplay_event);
+}
+
+void FmodSessionEngine::radio_trigger_festival_update(std::string_view gameplay_event) {
+  if (radio_ && !gameplay_event.empty()) engine_.radio_trigger_festival_update(gameplay_event);
+}
+
+std::string FmodSessionEngine::format_station_display_name(std::string_view raw_name) const {
+  const std::string low = shift::core::lower_ascii(raw_name);
+  if (low == "radio1" || low.find("pulse") != std::string::npos) return "Horizon Pulse";
+  if (low == "radio2" || low.find("bass") != std::string::npos) return "Horizon Bass Arena";
+  if (low == "radio3" || low.find("xs") != std::string::npos || low.find("rocks") != std::string::npos) {
+    return (desc_.game_id == "fh1") ? "Horizon Rocks" : "Horizon XS";
+  }
+  return std::string(raw_name);
+}
+
+std::string FmodSessionEngine::now_playing_label() const {
+  if (!radio_) return {};
+  const auto tel = engine_.telemetry();
+  if (tel.radio_selected < 0 || size_t(tel.radio_selected) >= radio_data_.stations.size()) return "Radio Off";
+  const auto& st = radio_data_.stations[size_t(tel.radio_selected)];
+  if (st.off) return "Radio Off";
+  const std::string st_label = format_station_display_name(st.name);
+  int tr_idx = (tel.radio_popup.station == tel.radio_selected) ? tel.radio_popup.track : -1;
+  if (tr_idx < 0) {
+    std::lock_guard<std::mutex> lock(render_mu_);
+    if (radio_) {
+      if (auto* sched = radio_->schedule(tel.radio_selected)) {
+        if (const RadioEvent* ev = sched->track_at(radio_->clock())) tr_idx = ev->track;
+      }
+    }
+  }
+  if (tr_idx >= 0 && size_t(tr_idx) < st.tracks.size()) {
+    const auto& tr = st.tracks[size_t(tr_idx)];
+    if (!tr.artist.empty() && !tr.title.empty()) return st_label + " | " + tr.artist + " - " + tr.title;
+    if (!tr.title.empty()) return st_label + " | " + tr.title;
+  }
+  return st_label;
+}
+
+void FmodSessionEngine::trigger_vo(std::string_view trigger_id, bool interrupt, int variant) {
+  if (has_vo_ && !trigger_id.empty()) engine_.trigger_vo(trigger_id, interrupt, variant);
+}
+
+void FmodSessionEngine::trigger_satnav(SatNavCue cue) {
+  if (has_satnav_) engine_.trigger_satnav(cue);
+}
+
+void FmodSessionEngine::set_satnav_enabled(bool on) {
+  if (has_satnav_ && on != last_satnav_enabled_) {
+    last_satnav_enabled_ = on;
+    engine_.set_satnav_enabled(on);
+  }
+}
+
+std::string FmodSessionEngine::active_vo_subtitle() const {
+  const auto tel = engine_.telemetry();
+  if (tel.vo_playing && tel.vo_active_trigger[0] != '\0') return std::string(tel.vo_active_trigger.data());
+  return {};
+}
+
+void FmodSessionEngine::set_music_pcm(std::shared_ptr<const std::vector<float>> stereo_pcm, int src_rate) {
+  std::lock_guard<std::mutex> lock(render_mu_);
+  music_ =
+      stereo_pcm && stereo_pcm->size() >= 4u && src_rate > 0 ? RadioPcm{std::move(stereo_pcm), src_rate} : RadioPcm{};
+}
+
+bool FmodSessionEngine::play_radio_vo_subsound(uint32_t subsound_idx, float gain) {
+  std::lock_guard<std::mutex> lk(control_mu_);
+  stop_radio_vo();
+  if (root_.empty()) return false;
+  const std::string lang = desc_.language.empty() ? std::string("EN") : desc_.language;
+  fs::path vo_fsb = root_ / "media" / "audio" / "radio" / ("Radio_VO_" + lang + ".fsb");
+  if (!io_exists(vo_fsb)) vo_fsb = root_ / "media" / "audio" / "Radio" / ("Radio_VO_" + lang + ".fsb");
+  if (!io_exists(vo_fsb)) vo_fsb = root_ / "media" / "audio" / "radio" / "Radio_VO_EN.fsb";
+  if (!io_exists(vo_fsb)) return false;
+  auto pcm = std::make_shared<std::vector<float>>();
+  int rate = 0;
+  if (!decode_fsb_subsound_stereo(vo_fsb, subsound_idx, *pcm, rate, {}, cache_dir_) || pcm->size() < 4u || rate <= 0 ||
+      !pcm_has_audio_peak(*pcm)) {
+    return false;
+  }
+  std::lock_guard<std::mutex> render_lock(render_mu_);
+  radio_vo_ = {std::move(pcm), rate};
+  vo_gain_ = std::isfinite(gain) ? std::clamp(gain, 0.0f, 1.5f) : 0.90f;
+  radio_vo_playing_ = vo_gain_ > 0.0f;
+  return true;
+}
+
+void FmodSessionEngine::stop_radio_vo() {
+  std::lock_guard<std::mutex> lock(render_mu_);
+  radio_vo_playing_ = false;
+}
+
+}  // namespace audio

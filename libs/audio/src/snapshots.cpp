@@ -1,4 +1,5 @@
 #include "audio/snapshots.h"
+#include "audio/vfs_audio_bridge.h"
 
 #include <algorithm>
 #include <cctype>
@@ -30,11 +31,7 @@ constexpr const char* kGroupNames[kSnapshotGroups] = {
 };
 
 std::string read_text_file(const std::filesystem::path& p) {
-  std::ifstream f(p, std::ios::binary);
-  if (!f) return {};
-  std::ostringstream ss;
-  ss << f.rdbuf();
-  return ss.str();
+  return io_read_text(p);
 }
 
 std::string normalize_rel_path(std::string_view s) {

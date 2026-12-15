@@ -394,7 +394,7 @@ set(carview_sources
   audio/async_radio_decoder.cpp
   audio/vfs_engine_bank_loader.cpp
   radio_stream_decoder.cpp
-  titles/fh2/fh2_audio_adapter.cpp
+  audio/fmod_session_adapter.cpp
   runtime/control_mapper.cpp
   runtime/camera_rig.cpp
   runtime/drive_camera_controller.cpp

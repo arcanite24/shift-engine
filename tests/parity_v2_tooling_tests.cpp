@@ -6,8 +6,8 @@
 #include <string>
 #include <vector>
 
+#include "audio/fmod_session_engine.h"
 #include "drive_cli.h"
-#include "games/fh2/fh2_live_audio_engine.h"
 #include "radio_stream_decoder.h"
 #include "render/render_depth.h"
 #include "render/texture_swizzle.h"
@@ -182,15 +182,15 @@ void test_wave_b_car_filter_depth_and_swizzle() {
 }
 
 void test_wave_c_live_audio_contour_and_full_radio_decode() {
-  // 1. Fh2LiveAudioEngine snapshot matrix transitions & clean zero-HF-boost ambience speed fade.
-  shift::games::fh2::Fh2LiveAudioEngine audio_eng;
+  // 1. FmodSessionEngine snapshot matrix transitions & clean zero-HF-boost ambience speed fade.
+  audio::FmodSessionEngine audio_eng;
   EXPECT(audio_eng.music_gain() == 0.0f);
-  audio_eng.set_snapshot_mode(shift::games::fh2::Fh2AudioSnapshotMode::kUiExterior);
-  EXPECT(audio_eng.snapshot_mode() == shift::games::fh2::Fh2AudioSnapshotMode::kUiExterior);
-  audio_eng.set_snapshot_mode(shift::games::fh2::Fh2AudioSnapshotMode::kRewind);
-  EXPECT(audio_eng.snapshot_mode() == shift::games::fh2::Fh2AudioSnapshotMode::kRewind);
-  EXPECT(shift::games::fh2::fh2_quad_ambience_speed_atten(35.0f) == 1.0f);
-  EXPECT(shift::games::fh2::fh2_quad_ambience_speed_atten(40.0f) == 0.0f);
+  audio_eng.set_snapshot_mode(audio::AudioSnapshotMode::kUiExterior);
+  EXPECT(audio_eng.snapshot_mode() == audio::AudioSnapshotMode::kUiExterior);
+  audio_eng.set_snapshot_mode(audio::AudioSnapshotMode::kRewind);
+  EXPECT(audio_eng.snapshot_mode() == audio::AudioSnapshotMode::kRewind);
+  EXPECT(audio::quad_ambience_speed_atten(35.0f) == 1.0f);
+  EXPECT(audio::quad_ambience_speed_atten(40.0f) == 0.0f);
 
   // 2. WAV writer emits valid RIFF/WAVE PCM16 stereo header + payload.
   constexpr size_t kFrames = 4800u;
@@ -201,7 +201,7 @@ void test_wave_c_live_audio_contour_and_full_radio_decode() {
     chunked[i * 2u + 1u] = v * 0.85f;
   }
   const std::filesystem::path wav_p = std::filesystem::temp_directory_path() / "shift_parity_v2_wave_c_test.wav";
-  EXPECT(shift::games::fh2::write_fh2_pcm16_stereo_wav(wav_p, 48000, chunked.data(), kFrames));
+  EXPECT(audio::write_pcm16_stereo_wav(wav_p, 48000, chunked.data(), kFrames));
   EXPECT(std::filesystem::file_size(wav_p) == 44u + kFrames * 4u);
   std::error_code ec;
   std::filesystem::remove(wav_p, ec);

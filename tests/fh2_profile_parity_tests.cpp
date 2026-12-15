@@ -13,9 +13,9 @@
 #include <thread>
 #include <vector>
 
+#include "audio/fmod_session_engine.h"
 #include "audio/sfx_engine.h"
 #include "fh1data/pgeo_header.h"
-#include "games/fh2/fh2_live_audio_engine.h"
 #include "games/fh2/fh2_profile_export.h"
 #include "games/fh2/fh2_transmission_upgrades.h"
 #include "profile/profile.h"
@@ -201,33 +201,34 @@ void write_synthetic_pcm16_fsb4(const fs::path& fsb_path, const std::vector<std:
 }
 
 void test_fh2_audio_snapshots_and_ui_fsb() {
+  using namespace audio;
   // 1. Verify SnapshotMatrix mode names and AudioMixerSnapshots.xml AmbientStatic/GameMusic multipliers.
-  CHECK(std::string(fh2_snapshot_name(Fh2AudioSnapshotMode::kFreeRoam)) == "FreeRoam");
-  CHECK(std::string(fh2_snapshot_name(Fh2AudioSnapshotMode::kRace)) == "Race");
-  CHECK(std::string(fh2_snapshot_name(Fh2AudioSnapshotMode::kUiExterior)) == "UIExterior");
-  CHECK(std::string(fh2_snapshot_name(Fh2AudioSnapshotMode::kUiInterior)) == "UIInterior");
-  CHECK(std::string(fh2_snapshot_name(Fh2AudioSnapshotMode::kLoading)) == "Loading");
-  CHECK(std::string(fh2_snapshot_name(Fh2AudioSnapshotMode::kPaused)) == "Paused");
-  CHECK(std::string(fh2_snapshot_name(Fh2AudioSnapshotMode::kRewind)) == "Rewind");
-  CHECK(std::string(fh2_snapshot_name(Fh2AudioSnapshotMode::kVideo)) == "Video");
-  CHECK(fh2_snapshot_ambient_static_gain(Fh2AudioSnapshotMode::kLoading) == 0.0f);
-  CHECK(fh2_snapshot_ambient_static_gain(Fh2AudioSnapshotMode::kPaused) == 0.0f);
-  CHECK(fh2_snapshot_ambient_static_gain(Fh2AudioSnapshotMode::kRewind) == 0.0f);
-  CHECK(fh2_snapshot_ambient_static_gain(Fh2AudioSnapshotMode::kVideo) == 0.0f);
-  CHECK(std::fabs(fh2_snapshot_ambient_static_gain(Fh2AudioSnapshotMode::kUiExterior) - 1.0f) < 1e-4f);
-  CHECK(std::fabs(fh2_snapshot_ambient_static_gain(Fh2AudioSnapshotMode::kUiInterior) - 1.0f) < 1e-4f);
-  CHECK(fh2_snapshot_game_music_gain(Fh2AudioSnapshotMode::kVideo) == 0.0f);
-  CHECK(std::fabs(fh2_snapshot_game_music_gain(Fh2AudioSnapshotMode::kLoading) - 0.20f) < 1e-4f);
+  CHECK(std::string(audio_snapshot_name(AudioSnapshotMode::kFreeRoam)) == "FreeRoam");
+  CHECK(std::string(audio_snapshot_name(AudioSnapshotMode::kRace)) == "Race");
+  CHECK(std::string(audio_snapshot_name(AudioSnapshotMode::kUiExterior)) == "UIExterior");
+  CHECK(std::string(audio_snapshot_name(AudioSnapshotMode::kUiInterior)) == "UIInterior");
+  CHECK(std::string(audio_snapshot_name(AudioSnapshotMode::kLoading)) == "Loading");
+  CHECK(std::string(audio_snapshot_name(AudioSnapshotMode::kPaused)) == "Paused");
+  CHECK(std::string(audio_snapshot_name(AudioSnapshotMode::kRewind)) == "Rewind");
+  CHECK(std::string(audio_snapshot_name(AudioSnapshotMode::kVideo)) == "Video");
+  CHECK(audio_snapshot_ambient_static_gain(AudioSnapshotMode::kLoading) == 0.0f);
+  CHECK(audio_snapshot_ambient_static_gain(AudioSnapshotMode::kPaused) == 0.0f);
+  CHECK(audio_snapshot_ambient_static_gain(AudioSnapshotMode::kRewind) == 0.0f);
+  CHECK(audio_snapshot_ambient_static_gain(AudioSnapshotMode::kVideo) == 0.0f);
+  CHECK(std::fabs(audio_snapshot_ambient_static_gain(AudioSnapshotMode::kUiExterior) - 1.0f) < 1e-4f);
+  CHECK(std::fabs(audio_snapshot_ambient_static_gain(AudioSnapshotMode::kUiInterior) - 1.0f) < 1e-4f);
+  CHECK(audio_snapshot_game_music_gain(AudioSnapshotMode::kVideo) == 0.0f);
+  CHECK(std::fabs(audio_snapshot_game_music_gain(AudioSnapshotMode::kLoading) - 0.20f) < 1e-4f);
 
-  // 2. Fh2LiveAudioEngine defaults music_gain to 0.0f and keeps quad ambience gain restrained (<= 0.05f).
-  CHECK(Fh2LiveAudioEngine::kQuadAmbienceMixGain > 0.0f && Fh2LiveAudioEngine::kQuadAmbienceMixGain <= 0.08f);
-  Fh2LiveAudioEngine eng;
+  // 2. FmodSessionEngine defaults music_gain to 0.0f and keeps quad ambience gain restrained (<= 0.08f).
+  CHECK(FmodSessionEngine::kQuadAmbienceMixGain > 0.0f && FmodSessionEngine::kQuadAmbienceMixGain <= 0.08f);
+  FmodSessionEngine eng;
   CHECK(eng.music_gain() == 0.0f);
-  CHECK(eng.snapshot_mode() == Fh2AudioSnapshotMode::kFreeRoam);
-  eng.set_snapshot_mode(Fh2AudioSnapshotMode::kUiInterior);
-  CHECK(eng.snapshot_mode() == Fh2AudioSnapshotMode::kUiInterior);
-  eng.set_snapshot_mode(Fh2AudioSnapshotMode::kLoading);
-  CHECK(eng.snapshot_mode() == Fh2AudioSnapshotMode::kLoading);
+  CHECK(eng.snapshot_mode() == AudioSnapshotMode::kFreeRoam);
+  eng.set_snapshot_mode(AudioSnapshotMode::kUiInterior);
+  CHECK(eng.snapshot_mode() == AudioSnapshotMode::kUiInterior);
+  eng.set_snapshot_mode(AudioSnapshotMode::kLoading);
+  CHECK(eng.snapshot_mode() == AudioSnapshotMode::kLoading);
 
   // 3. Shared SfxEngine resolves retail UIInGame.fsb stems into real PCM samples.
   const fs::path tmp = fs::temp_directory_path() / "shift_fh2_ui_fsb_stem_test";

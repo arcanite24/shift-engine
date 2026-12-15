@@ -103,6 +103,11 @@ void VfsAudioHost::set_radio_pcm_observer(RadioPcmObserverFn fn) {
   }
 }
 
+void VfsAudioHost::set_native_radio_hooks(NativeRadioHooks hooks) {
+  native_radio_ = std::move(hooks);
+  if (native_radio_.press_station && radio_decoder_) radio_decoder_->cancel_pending();
+}
+
 void SDLCALL VfsAudioHost::sdl_audio_callback(void* userdata, SDL_AudioStream* stream, int additional_amount,
                                               int /*total_amount*/) {
   if (!userdata || !stream || additional_amount <= 0) return;
@@ -508,8 +513,10 @@ void VfsAudioHost::drain_async_radio_decode() {
 }
 
 void VfsAudioHost::update(const audio::LiveAudioTelemetry& tel, float dt) {
-  drain_async_radio_decode();
-  if (!radio_off_ && radio_track_active_ && radio_clock_.finished()) play_station_from(current_track_index_ + 1u);
+  if (!native_radio_.press_station) {
+    drain_async_radio_decode();
+    if (!radio_off_ && radio_track_active_ && radio_clock_.finished()) play_station_from(current_track_index_ + 1u);
+  }
   mixer_.set_telemetry(tel);
   if (tel.gear != prev_gear_) {
     if (prev_gear_ > 0 && tel.gear > 0 && tel.rpm > tel.redline_rpm * 0.45) mixer_.trigger_gearshift_pop();
@@ -534,6 +541,11 @@ void VfsAudioHost::update(const audio::LiveAudioTelemetry& tel, float dt) {
 
 void VfsAudioHost::set_radio_off(bool off) {
   radio_off_ = off;
+  if (native_radio_.set_off) {
+    if (radio_decoder_) radio_decoder_->cancel_pending();
+    native_radio_.set_off(off);
+    return;
+  }
   if (radio_off_) {
     if (radio_decoder_) radio_decoder_->cancel_pending();
     publish_radio_pcm(nullptr, "Radio Off");
@@ -543,6 +555,11 @@ void VfsAudioHost::set_radio_off(bool off) {
 }
 
 void VfsAudioHost::switch_station_delta(int delta) {
+  if (native_radio_.press_station) {
+    native_radio_.press_station(delta);
+    radio_off_ = native_radio_.is_off ? native_radio_.is_off() : false;
+    return;
+  }
   if (profile_.uses_loose_xma_music || stations_.empty()) {
     if (!tracks_.empty()) delta >= 0 ? next_track() : prev_track();
     return;
@@ -625,6 +642,9 @@ size_t VfsAudioHost::discovered_track_count() const {
 }
 
 std::string VfsAudioHost::now_playing_label() const {
+  if (native_radio_.now_playing) {
+    if (std::string lbl = native_radio_.now_playing(); !lbl.empty()) return lbl;
+  }
   if (radio_off_) return "Radio Off";
   if (current_track_index_ < tracks_.size() &&
       (radio_track_active_ || (!headless_ && radio_decoder_ && !stations_.empty()))) {
@@ -639,6 +659,9 @@ std::string VfsAudioHost::now_playing_label() const {
 }
 
 std::string VfsAudioHost::active_vo_subtitle() const {
+  if (native_radio_.active_vo) {
+    if (std::string sub = native_radio_.active_vo(); !sub.empty()) return sub;
+  }
   std::string sub = mixer_.active_subtitle();
   if (!sub.empty()) return sub;
   if (const auto* active = vo_director_.active_subtitle()) return active->text;
@@ -697,6 +720,7 @@ void VfsAudioHost::shutdown() {
   current_track_index_ = current_station_index_ = 0u;
   radio_off_ = false;
   radio_track_active_ = false;
+  native_radio_ = {};
   last_vo_cue_id_.clear();
 }
 

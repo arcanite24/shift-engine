@@ -165,9 +165,13 @@ void Fh2SessionDirector::pre_step_field(GameSession& s, float /*dt_sec*/) {
   if (g_arrival_vo_dir != this) g_arrival_vo_dir = this, g_arrival_vo_triggered = false;
   if (!in_arrival) {
     g_arrival_vo_triggered = false;
-  } else if (!g_arrival_vo_triggered && audio_bridge_.fh2_active()) {
+  } else if (!g_arrival_vo_triggered && audio_bridge_.active()) {
     g_arrival_vo_triggered = true;
-    if (!audio_bridge_.play_radio_vo_subsound(83u, 0.34f)) (void)audio_bridge_.play_radio_vo_subsound(82u, 0.34f);
+    if (audio_bridge_.engine() && audio_bridge_.engine()->has_native_radio()) {
+      audio_bridge_.radio_trigger_immediate("DJOffTheBoat");
+    } else if (!audio_bridge_.play_radio_vo_subsound(83u, 0.34f)) {
+      (void)audio_bridge_.play_radio_vo_subsound(82u, 0.34f);
+    }
   }
 }
 
@@ -276,6 +280,7 @@ void Fh2SessionDirector::step_speed_and_roads(GameSession& s) {
         speed_trap_banner_is_zone_ = false;
         speed_trap_banner_name_ = localize_fh2_speed_camera_name(s, sev.id, 0, false, sev.label);
         trigger_fh2_speed_activity_audio_and_flash(s, sev, speed_traps_, audio_bridge_);
+        if (sev.is_new_pb) audio_bridge_.radio_trigger_special("RadioSpeedZoneCongrats");
         fh2_session_->progression().add_credits(100, false);
         freeroam_ui_.saving_toast_timer_s = std::max(freeroam_ui_.saving_toast_timer_s, 3.2);
         skill_chain_.award_custom("SpeedTrap", "SPEED TRAP", 1500, 3, s.sim_elapsed_sec);
@@ -283,6 +288,7 @@ void Fh2SessionDirector::step_speed_and_roads(GameSession& s) {
       } else if (sev.kind == freeroam::SpeedActivityEvent::kZoneEntered) {
         speed_trap_flash_timer_ = 0.28f;
         trigger_fh2_speed_activity_audio_and_flash(s, sev, speed_traps_, audio_bridge_);
+        if (sev.is_new_pb) audio_bridge_.radio_trigger_special("RadioSpeedZoneCongrats");
       } else if (sev.kind == freeroam::SpeedActivityEvent::kZoneCompleted) {
         speed_trap_flash_timer_ = 0.45f;
         speed_trap_banner_timer_ = 4.5f;
@@ -292,6 +298,7 @@ void Fh2SessionDirector::step_speed_and_roads(GameSession& s) {
         speed_trap_banner_is_zone_ = true;
         speed_trap_banner_name_ = localize_fh2_speed_camera_name(s, sev.id, 0, true, sev.label);
         trigger_fh2_speed_activity_audio_and_flash(s, sev, speed_traps_, audio_bridge_);
+        if (sev.is_new_pb) audio_bridge_.radio_trigger_special("RadioSpeedZoneCongrats");
         fh2_session_->progression().add_credits(100, false);
         freeroam_ui_.saving_toast_timer_s = std::max(freeroam_ui_.saving_toast_timer_s, 3.2);
         skill_chain_.award_custom("SpeedZone", "SPEED ZONE", 2000, 4, s.sim_elapsed_sec);
@@ -492,7 +499,7 @@ void Fh2SessionDirector::step_side_modes(GameSession& s, const drive::Vec3& p_no
     const int64_t stake = h2h_.stake_cr();
     s.reset_rewind_all();
     if (won) {
-      audio_bridge_.trigger_freeroam_stinger(shift::games::fh2::Fh2FreeroamStinger::kH2hVictory);
+      audio_bridge_.trigger_freeroam_stinger(audio::FreeroamStinger::kH2hVictory);
       fh2_session_->progression().add_credits(stake, true);
       (void)fh2_session_->progression().add_xp(1500, true);
       (void)fh2_session_->progression().record_sponsor_action("h2h", 1);
@@ -502,7 +509,7 @@ void Fh2SessionDirector::step_side_modes(GameSession& s, const drive::Vec3& p_no
       board_toast_title_ = "HEAD-TO-HEAD VICTORY!  +" + format_comma_int(int(stake)) + " CR  //  +1,500 XP";
       board_toast_detail_ = "DEFEATED " + rival_nm + " TO THE FINISH LINE";
     } else {
-      audio_bridge_.trigger_freeroam_stinger(shift::games::fh2::Fh2FreeroamStinger::kH2hDefeat);
+      audio_bridge_.trigger_freeroam_stinger(audio::FreeroamStinger::kH2hDefeat);
       board_toast_timer_ = 4.0f;
       board_toast_title_ = "HEAD-TO-HEAD DEFEAT";
       board_toast_detail_ = rival_nm + " REACHED THE FINISH FIRST";
@@ -622,6 +629,7 @@ void Fh2SessionDirector::post_step_field(GameSession& s, bool interactive_player
                        skill_step.step_near_miss_delta, s.player_offroad_intensity > 0.25f, skill_song_active,
                        boot_flow_.is_blocking_driving() || garage_flow_.is_in_workshop_bay() || s.showroom_mode,
                        skill_chain_.chain_score());
+    audio_bridge_.trigger_gps_prompt(fh2_session_->last_gps_prompt());
     if (was_on_road_trip && trip.state().convoy_arrived) {
       s.current_hub_name = trip.active_hub()->key;
       if (fh2_session_->saved_flow_stage() == static_cast<uint8_t>(shift::games::fh2::Fh2FlowStage::kRoadTripConvoy)) {

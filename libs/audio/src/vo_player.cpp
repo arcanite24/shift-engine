@@ -1,4 +1,5 @@
 #include "audio/vo_player.h"
+#include "audio/vfs_audio_bridge.h"
 
 #include <algorithm>
 #include <cctype>
@@ -42,26 +43,11 @@ std::string upper_str(std::string_view s) {
 }
 
 std::string read_text(const std::filesystem::path& p) {
-  std::ifstream f(p, std::ios::binary);
-  if (!f) return {};
-  std::ostringstream ss;
-  ss << f.rdbuf();
-  return ss.str();
+  return io_read_text(p);
 }
 
 bool read_fsb_headers(const std::filesystem::path& p, std::vector<FsbSample>& out) {
-  std::ifstream f(p, std::ios::binary);
-  if (!f) return false;
-  uint8_t head[48];
-  if (!f.read(reinterpret_cast<char*>(head), 48)) return false;
-  const uint32_t header_bytes = uint32_t(head[8]) | uint32_t(head[9]) << 8 | uint32_t(head[10]) << 16 |
-                                uint32_t(head[11]) << 24;
-  std::vector<uint8_t> bytes(48 + size_t(header_bytes));
-  std::memcpy(bytes.data(), head, 48);
-  if (!f.read(reinterpret_cast<char*>(bytes.data() + 48), header_bytes)) return false;
-  std::error_code ec;
-  const uint64_t size = std::filesystem::file_size(p, ec);
-  return !ec && read_fsb4(bytes, out, nullptr, size);
+  return read_fsb4_file_headers(p, out, nullptr);
 }
 
 // Lightweight PcmSource for XMA2 FSB4 subsounds (used by Rally_VO XMA2 banks
@@ -220,17 +206,16 @@ bool VoPlayer::load(const std::filesystem::path& game_root, std::string_view lan
 
   const auto vo_dir = game_root / "media" / "audio" / "vo";
   std::string lang = upper_str(language.empty() ? "EN" : language);
-  std::error_code ec;
   auto xml_path = cars::mods::resolve(vo_dir / ("DialogueScript_" + lang + ".xml"));
   auto fsb_path = cars::mods::resolve(vo_dir / ("VO_" + lang + "_Stream.fsb"));
-  if (!std::filesystem::exists(fsb_path, ec)) resolve_fh1_vo_wavebank(vo_dir, lang, fsb_path);
-  if (!std::filesystem::exists(xml_path, ec) || !std::filesystem::exists(fsb_path, ec)) {
+  if (!io_exists(fsb_path)) resolve_fh1_vo_wavebank(vo_dir, lang, fsb_path);
+  if (!io_exists(xml_path) || !io_exists(fsb_path)) {
     lang = "EN";
     xml_path = cars::mods::resolve(vo_dir / "DialogueScript_EN.xml");
     fsb_path = cars::mods::resolve(vo_dir / "VO_EN_Stream.fsb");
-    if (!std::filesystem::exists(fsb_path, ec)) resolve_fh1_vo_wavebank(vo_dir, lang, fsb_path);
+    if (!io_exists(fsb_path)) resolve_fh1_vo_wavebank(vo_dir, lang, fsb_path);
   }
-  if (!std::filesystem::exists(xml_path, ec) || !std::filesystem::exists(fsb_path, ec)) {
+  if (!io_exists(xml_path) || !io_exists(fsb_path)) {
     if (note) *note = "vo: DialogueScript_EN.xml or VO_EN_Stream.fsb not found";
     return false;
   }

@@ -564,7 +564,7 @@ bool Fh2SessionDirector::start_h2h_live(GameSession& s, uint8_t h2h_ai_diff) {
     rival_start.y = rgy + 0.18;
   }
   h2h_.start(rival_params, rival_start, rival_heading, fin_pos, route_pts, chosen_name, stake_cr, h2h_ai_diff);
-  audio_bridge_.trigger_freeroam_stinger(shift::games::fh2::Fh2FreeroamStinger::kH2hStart);
+  audio_bridge_.trigger_freeroam_stinger(audio::FreeroamStinger::kH2hStart);
   map_waypoint_active_ = false;
   map_waypoint_hub_idx_ = -1;
   if (fh2_session_->navigation().ready()) {

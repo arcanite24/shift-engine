@@ -6,7 +6,6 @@
 #include <system_error>
 
 #include "shift/core/string_utils.h"
-#include "titles/fh1/fh1_audio_sources.h"
 
 namespace carview {
 
@@ -311,7 +310,7 @@ bool AudioHost::init_acoustics(const std::filesystem::path& game_root, const std
     acoustics_world_key_ = world_key;
     std::error_code ec;
     const std::filesystem::path archive_path =
-        titles::fh1::resolve_fh1_world_acoustics_archive(game_root, world_dir, rally_package, is_rally);
+        detail::resolve_registered_world_acoustics_archive(game_root, world_dir, rally_package, is_rally);
     if (!archive_path.empty() && std::filesystem::exists(archive_path, ec)) {
       if (async_soundscapes) {
         audio::WorldAcousticsData base_copy;

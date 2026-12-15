@@ -11,11 +11,11 @@
 #include <string>
 #include <vector>
 
+#include "audio/fmod_session_engine.h"
 #include "drive/vehicle.h"
 #include "freeroam/board_smash.h"
 #include "freeroam/road_discovery.h"
 #include "freeroam/speed_zones.h"
-#include "games/fh2/fh2_live_audio_engine.h"
 #include "games/fh2/fh2_save.h"
 #include "games/fh2/fh2_session.h"
 #include "runtime/replay_rewind.h"
@@ -272,24 +272,24 @@ void test_rewind_restores_checkpoint_tracking() {
 }
 
 void test_fh2_rewind_and_activity_audio_stingers() {
-  using namespace shift::games::fh2;
-  Fh2LiveAudioEngine eng;
+  using namespace audio;
+  FmodSessionEngine eng;
 
-  // 1. All Slice 6 activity cues route to real SfxEngine UiCues (zero synthetic oscillators).
+  // 1. All activity cues route to real SfxEngine UiCues (zero synthetic oscillators).
   audio::UiCue cue = audio::UiCue::kAccept;
-  CHECK(fh2_stinger_to_ui_cue(Fh2FreeroamStinger::kRewindTapeStart, cue) && cue == audio::UiCue::kRewindTapeStart);
-  CHECK(fh2_stinger_to_ui_cue(Fh2FreeroamStinger::kSpeedZoneEnter, cue) && cue == audio::UiCue::kSpeedCamera);
-  CHECK(fh2_stinger_to_ui_cue(Fh2FreeroamStinger::kH2hStart, cue) && cue == audio::UiCue::kH2hGo);
-  CHECK(fh2_stinger_to_ui_cue(Fh2FreeroamStinger::kH2hVictory, cue) && cue == audio::UiCue::kRaceFinish);
-  CHECK(fh2_stinger_to_ui_cue(Fh2FreeroamStinger::kH2hDefeat, cue) && cue == audio::UiCue::kH2hLoss);
+  CHECK(freeroam_stinger_to_ui_cue(FreeroamStinger::kRewindTapeStart, cue) && cue == audio::UiCue::kRewindTapeStart);
+  CHECK(freeroam_stinger_to_ui_cue(FreeroamStinger::kSpeedZoneEnter, cue) && cue == audio::UiCue::kSpeedCamera);
+  CHECK(freeroam_stinger_to_ui_cue(FreeroamStinger::kH2hStart, cue) && cue == audio::UiCue::kH2hGo);
+  CHECK(freeroam_stinger_to_ui_cue(FreeroamStinger::kH2hVictory, cue) && cue == audio::UiCue::kRaceFinish);
+  CHECK(freeroam_stinger_to_ui_cue(FreeroamStinger::kH2hDefeat, cue) && cue == audio::UiCue::kH2hLoss);
 
   // 2. Real SnapshotMatrix + GlobalDSPConfig Rewind mode transitions cleanly without synthetic hiss.
-  eng.set_snapshot_mode(Fh2AudioSnapshotMode::kRewind);
+  eng.set_snapshot_mode(AudioSnapshotMode::kRewind);
   eng.set_rewinding(true);
-  CHECK(eng.snapshot_mode() == Fh2AudioSnapshotMode::kRewind);
-  CHECK(fh2_snapshot_ambient_static_gain(Fh2AudioSnapshotMode::kRewind) == 0.0f);
-  CHECK(std::fabs(fh2_snapshot_game_music_gain(Fh2AudioSnapshotMode::kRewind) - 0.20f) < 1e-4f);
-  eng.trigger_freeroam_stinger(Fh2FreeroamStinger::kRewindTapeStart);
+  CHECK(eng.snapshot_mode() == AudioSnapshotMode::kRewind);
+  CHECK(audio_snapshot_ambient_static_gain(AudioSnapshotMode::kRewind) == 0.0f);
+  CHECK(std::fabs(audio_snapshot_game_music_gain(AudioSnapshotMode::kRewind) - 0.20f) < 1e-4f);
+  eng.trigger_freeroam_stinger(FreeroamStinger::kRewindTapeStart);
   CHECK(eng.ui_trigger_count() == 1u && eng.last_ui_cue() == audio::UiCue::kRewindTapeStart);
 
   // 3. Inactive engine renders exact silence (zero synthetic noise floor).
@@ -299,10 +299,10 @@ void test_fh2_rewind_and_activity_audio_stingers() {
 
   // 4. Returning to FreeRoam restores ambience & music snapshot multipliers.
   eng.set_rewinding(false);
-  eng.set_snapshot_mode(Fh2AudioSnapshotMode::kFreeRoam);
-  CHECK(eng.snapshot_mode() == Fh2AudioSnapshotMode::kFreeRoam);
-  CHECK(fh2_snapshot_ambient_static_gain(Fh2AudioSnapshotMode::kFreeRoam) == 1.0f);
-  CHECK(fh2_snapshot_game_music_gain(Fh2AudioSnapshotMode::kFreeRoam) == 1.0f);
+  eng.set_snapshot_mode(AudioSnapshotMode::kFreeRoam);
+  CHECK(eng.snapshot_mode() == AudioSnapshotMode::kFreeRoam);
+  CHECK(audio_snapshot_ambient_static_gain(AudioSnapshotMode::kFreeRoam) == 1.0f);
+  CHECK(audio_snapshot_game_music_gain(AudioSnapshotMode::kFreeRoam) == 1.0f);
 }
 
 void test_speed_zone_path_and_average() {

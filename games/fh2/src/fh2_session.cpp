@@ -292,13 +292,16 @@ void Fh2OpenWorldSession::step(double dt, const Fh2VehicleInput& in, bool skill_
   if (navigation_.ready()) {
     if (external_traffic_host_) {
       if (navigation_.gps_navigator().active()) {
-        (void)navigation_.gps_navigator().update(in.position[0], in.position[2], in.heading_rad,
-                                                 std::fabs(in.speed_mps), dt);
+        last_gps_prompt_ = navigation_.gps_navigator().update(in.position[0], in.position[2], in.heading_rad,
+                                                              std::fabs(in.speed_mps), dt);
+      } else {
+        last_gps_prompt_ = {};
       }
     } else {
       const traffic::P3 p{in.position[0], in.position[1], in.position[2]};
       const traffic::P3 v{in.velocity[0], in.velocity[1], in.velocity[2]};
       const auto nav_res = navigation_.step(dt, session_time_s_, p, v, in.heading_rad, in.speed_mps, in.player_pi);
+      last_gps_prompt_ = nav_res.gps_prompt;
       last_traffic_count_ = nav_res.active_traffic_cars;
       last_drivatar_count_ = nav_res.active_drivatars;
       if (nav_res.h2h_finished && nav_res.h2h_result.won) {

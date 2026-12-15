@@ -1,4 +1,5 @@
 #include "audio/event_configs.h"
+#include "audio/vfs_audio_bridge.h"
 
 #include <algorithm>
 #include <cctype>
@@ -54,11 +55,7 @@ inline bool istarts_with_low_key(std::string_view query, std::string_view pre_lo
 }
 
 std::string read_text(const std::filesystem::path& p) {
-  std::ifstream f(p, std::ios::binary);
-  if (!f) return {};
-  std::ostringstream ss;
-  ss << f.rdbuf();
-  return ss.str();
+  return io_read_text(p);
 }
 
 std::string normalize_rel(std::string_view s) {

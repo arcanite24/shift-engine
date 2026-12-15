@@ -6,6 +6,7 @@
 #include <system_error>
 
 #include "audio/fev.h"
+#include "audio/vfs_audio_bridge.h"
 #include "cars/mods.h"
 #include "shift/core/string_utils.h"
 
@@ -38,7 +39,7 @@ bool resolve_first_sounddef_entry(const FevProject& proj, const FevEvent& ev, st
       for (const auto& en : proj.sound_defs[si.sound_def_index].entries) {
         if (en.entry_type != 0 || en.wavebank_name.empty()) continue;
         const auto bank = cars::mods::resolve(proj.dir / (en.wavebank_name + ".fsb"));
-        if (!std::filesystem::exists(bank, ec)) continue;
+        if (!io_exists(bank)) continue;
         bank_out = bank;
         sub_out = en.subsound_index;
         return true;
@@ -68,12 +69,11 @@ int fh1_ambience_fev_priority(std::string_view filename) {
 
 std::filesystem::path resolve_fh1_vo_fev(const std::filesystem::path& vo_dir, std::string_view lang) {
   if (vo_dir.empty()) return {};
-  std::error_code ec;
   const std::string code = shift::core::upper_ascii(lang.empty() ? "EN" : lang);
   auto fev = cars::mods::resolve(vo_dir / ("VO_" + code + ".fev"));
-  if (std::filesystem::exists(fev, ec)) return fev;
+  if (io_exists(fev)) return fev;
   auto fallback = cars::mods::resolve(vo_dir / "VO_EN.fev");
-  if (std::filesystem::exists(fallback, ec)) return fallback;
+  if (io_exists(fallback)) return fallback;
   return {};
 }
 
@@ -87,7 +87,7 @@ bool resolve_fh1_vo_wavebank(const std::filesystem::path& vo_dir, std::string_vi
   for (const auto& wb : proj.wavebanks) {
     if (wb.name.empty()) continue;
     const auto cand = cars::mods::resolve(proj.dir / (wb.name + ".fsb"));
-    if (std::filesystem::exists(cand, ec)) {
+    if (io_exists(cand)) {
       fsb_out = cand;
       return true;
     }

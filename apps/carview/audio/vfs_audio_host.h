@@ -74,6 +74,13 @@ class VfsAudioHost {
   using ExternalRenderFn = bool (*)(void* ctx, float* out_stereo, size_t frames);
   using PcmTapFn = void (*)(void* ctx, const float* stereo, size_t frames);
   using RadioPcmObserverFn = std::function<void(std::shared_ptr<const std::vector<float>>, int)>;
+  struct NativeRadioHooks {
+    std::function<void(int)> press_station;
+    std::function<void(bool)> set_off;
+    std::function<bool()> is_off;
+    std::function<std::string()> now_playing;
+    std::function<std::string()> active_vo;
+  };
 
   VfsAudioHost();
   ~VfsAudioHost();
@@ -97,7 +104,7 @@ class VfsAudioHost {
   void next_station();
   void prev_station();
   void set_radio_off(bool off);
-  bool radio_off() const { return radio_off_; }
+  bool radio_off() const { return native_radio_.is_off ? native_radio_.is_off() : radio_off_; }
   void next_track();
   void prev_track();
   void toggle_mute();
@@ -129,6 +136,7 @@ class VfsAudioHost {
   }
   void set_radio_pcm_observer(RadioPcmObserverFn fn);
   void set_radio_vo_observer(std::function<void(uint32_t)> fn) { radio_vo_observer_.swap(fn); }
+  void set_native_radio_hooks(NativeRadioHooks hooks);
 
   void shutdown();
 
@@ -198,6 +206,7 @@ class VfsAudioHost {
   bool radio_fsb_headers_loaded_ = false;
   std::vector<audio::Fh2RadioLstEntry> radio_vo_cues_;
   size_t radio_vo_rr_cursor_ = 0;
+  NativeRadioHooks native_radio_{};
 
   std::atomic<FmvAudioFn> fmv_audio_fn_{nullptr};
   std::atomic<void*> fmv_audio_ctx_{nullptr};

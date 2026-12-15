@@ -6,6 +6,7 @@
 
 #include "audio/bake.h"
 #include "audio/fsb4.h"
+#include "audio/vfs_audio_bridge.h"
 #include "audio/xma_decode.h"
 #include "cars/mods.h"
 #include "shift/core/string_utils.h"
@@ -249,8 +250,7 @@ void SfxEngine::reload_burble_bank(const std::filesystem::path& game_root, const
 
   const auto bpath =
       cars::mods::resolve(game_root / "media" / "audio" / "cars" / "Engines" / "Soundbanks" / "Burbles" / burble_bank);
-  std::error_code ec;
-  if (!std::filesystem::exists(bpath, ec)) return;
+  if (!io_exists(bpath)) return;
 
   std::vector<DecodeJob> jobs;
   sfx_partition_burble_bank(bpath, burble_count, backfire_count, jobs);

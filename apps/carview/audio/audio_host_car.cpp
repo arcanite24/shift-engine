@@ -1,14 +1,40 @@
-#include "audio_host.h"
+#include "audio/audio_host_internal.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 
 #include "cars/mods.h"
 #include "shift/core/string_utils.h"
-#include "titles/fh1/fh1_audio_sources.h"
 
 namespace carview {
+namespace detail {
+namespace {
+std::atomic<OpenSoundFilesFn> g_open_sf{nullptr};
+std::atomic<ResolveWorldAcousticsArchiveFn> g_resolve_acoustics{nullptr};
+}  // namespace
+
+void register_title_audio_source_hooks(OpenSoundFilesFn open_sf, ResolveWorldAcousticsArchiveFn resolve_acoustics) {
+  if (open_sf) g_open_sf.store(open_sf, std::memory_order_release);
+  if (resolve_acoustics) g_resolve_acoustics.store(resolve_acoustics, std::memory_order_release);
+}
+
+std::unique_ptr<audio::SoundFiles> open_registered_sound_files(const std::filesystem::path& game_root,
+                                                               const std::filesystem::path& state_root) {
+  if (auto fn = g_open_sf.load(std::memory_order_acquire)) return fn(game_root, state_root);
+  return nullptr;
+}
+
+std::filesystem::path resolve_registered_world_acoustics_archive(const std::filesystem::path& game_root,
+                                                                 const std::filesystem::path& world_dir,
+                                                                 const std::filesystem::path& rally_package,
+                                                                 bool is_rally) {
+  if (auto fn = g_resolve_acoustics.load(std::memory_order_acquire))
+    return fn(game_root, world_dir, rally_package, is_rally);
+  return {};
+}
+}  // namespace detail
 
 void AudioHost::start_other_worker() {
   if (other_worker_.joinable()) return;
@@ -16,7 +42,7 @@ void AudioHost::start_other_worker() {
   other_worker_ = std::thread([this, sound_dir, game_root, state_root]() {
     std::unique_ptr<audio::SoundFiles> files;  // the worker's own: archives are not shared across threads
     if (!game_root.empty()) {
-      files = titles::fh1::open_fh1_sound_files(game_root, state_root);
+      files = detail::open_registered_sound_files(game_root, state_root);
     }
     const std::filesystem::path cache =
         !sound_dir.empty() ? sound_dir : (!state_root.empty() ? state_root / "sound-cache" : std::filesystem::path{});
@@ -164,7 +190,7 @@ bool AudioHost::load_car(const std::filesystem::path& sound_dir, const std::file
   if (!ok && !game_root.empty()) {
     if (!sound_files_tried_) {
       sound_files_tried_ = true;
-      sound_files_ = titles::fh1::open_fh1_sound_files(game_root, state_root);
+      sound_files_ = detail::open_registered_sound_files(game_root, state_root);
     }
     if (sound_files_) {
       const std::filesystem::path cache =

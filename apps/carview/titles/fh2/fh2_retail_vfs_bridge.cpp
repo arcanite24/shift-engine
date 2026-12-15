@@ -1,4 +1,4 @@
-#include "titles/fh2/fh2_audio_adapter.h"
+#include "audio/fmod_session_adapter.h"
 #include "titles/fh2/fh2_retail_ui_internal.h"
 #include "ui/ui4_director_host.h"
 
@@ -424,8 +424,8 @@ std::shared_ptr<Fh2RetailUiBridge> install_fh2_retail_ui_vfs(const shift::vfs::V
   auto& dir_host = carview::ui4_director_host();
   dir_host.init_from_vfs(vfs, "fh2");
   dir_host.set_audio_sink([](const shift::ui::v4::Ui4AudioEvent& ev) {
-    auto* a = active_fh2_audio_adapter();
-    if (!a || !a->fh2_active()) return;
+    auto* a = active_fmod_audio_adapter();
+    if (!a || !a->active()) return;
     if (auto* eng = a->engine(); eng && !ev.play_name.empty()) {
       eng->play_ui_event(ev.play_name, ev.scene_name);
       return;

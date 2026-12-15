@@ -7,6 +7,7 @@
 #include <system_error>
 
 #include "audio/fsb4.h"
+#include "audio/vfs_audio_bridge.h"
 #include "cars/mods.h"
 #include "shift/core/string_utils.h"
 
@@ -54,14 +55,11 @@ bool add_first_fev_or_fsb(const std::filesystem::path& audio_dir, const char* fe
       }
     }
   }
-  std::error_code ec;
   const auto dir = fev_path.parent_path();
-  if (std::filesystem::is_directory(dir, ec)) {
-    for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
-      if (entry.is_regular_file(ec) && shift::core::lower_ascii(entry.path().extension().string()) == ".fsb") {
-        jobs.push_back({id, entry.path(), 0});
-        return true;
-      }
+  for (const auto& p : io_list_dir(dir)) {
+    if (shift::core::lower_ascii(p.extension().string()) == ".fsb") {
+      jobs.push_back({id, p, 0});
+      return true;
     }
   }
   return false;
@@ -491,25 +489,19 @@ void SfxEngineOps::load_ev_exh_and_damage(SfxEngine& eng, const std::filesystem:
       for (const auto& en : sd.entries) {
         if (en.entry_type != 0 || en.wavebank_name.empty()) continue;
         const auto bp = cars::mods::resolve(ev_proj.dir / (en.wavebank_name + ".fsb"));
-        std::error_code ec;
-        if (std::filesystem::exists(bp, ec)) push_unique(bp, en.subsound_index);
+        if (io_exists(bp)) push_unique(bp, en.subsound_index);
       }
     }
   }
   if (ev_samples.empty()) {
-    std::error_code ec;
     const auto dir = ev_fev_path.parent_path();
-    if (std::filesystem::is_directory(dir, ec)) {
-      for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
-        if (!entry.is_regular_file(ec) || shift::core::lower_ascii(entry.path().extension().string()) != ".fsb") {
-          continue;
-        }
-        std::vector<FsbSample> fsb_s;
-        const uint32_t n =
-            read_fsb4_file_headers(entry.path(), fsb_s, nullptr) ? std::min<uint32_t>(3u, uint32_t(fsb_s.size())) : 1u;
-        for (uint32_t bi = 0; bi < n; ++bi) push_unique(entry.path(), bi);
-        break;
-      }
+    for (const auto& p : io_list_dir(dir)) {
+      if (shift::core::lower_ascii(p.extension().string()) != ".fsb") continue;
+      std::vector<FsbSample> fsb_s;
+      const uint32_t n =
+          read_fsb4_file_headers(p, fsb_s, nullptr) ? std::min<uint32_t>(3u, uint32_t(fsb_s.size())) : 1u;
+      for (uint32_t bi = 0; bi < n; ++bi) push_unique(p, bi);
+      break;
     }
   }
   for (size_t i = 0; i < ev_samples.size() && i < 3; ++i) {
@@ -520,11 +512,10 @@ void SfxEngineOps::load_ev_exh_and_damage(SfxEngine& eng, const std::filesystem:
     add_first_fev_or_fsb(audio_dir, "cars/ExhaustNoise/ExhNoise.fev", SfxSoundId::kExhNoise, jobs);
   }
 
-  std::error_code dmg_ec;
   auto dmg_fev = cars::mods::resolve(audio_dir / "cars/Engines/Damage/Damage.fev");
-  if (!std::filesystem::exists(dmg_fev, dmg_ec)) {
+  if (!io_exists(dmg_fev)) {
     const auto alt_fev = cars::mods::resolve(audio_dir / "cars/Damage/Damage.fev");
-    if (std::filesystem::exists(alt_fev, dmg_ec)) dmg_fev = alt_fev;
+    if (io_exists(alt_fev)) dmg_fev = alt_fev;
   }
   eng.damage_event_ = FevEvent{};
   eng.damage_event_ok_ = false;

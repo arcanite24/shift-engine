@@ -1,4 +1,5 @@
 #include "audio/xma_decode.h"
+#include "audio/vfs_audio_bridge.h"
 
 #include <algorithm>
 #include <cmath>
@@ -46,10 +47,7 @@ void put32_le(std::vector<uint8_t>& out, uint32_t v) {
 }
 
 bool read_file_all(const std::filesystem::path& p, std::vector<uint8_t>& out) {
-  std::ifstream f(p, std::ios::binary);
-  if (!f) return false;
-  out.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
-  return !out.empty();
+  return io_read_bytes(p, out);
 }
 
 // Persistent per-bank FSB4 header index cache: parses each .fsb header once instead
@@ -61,10 +59,11 @@ struct CachedFsbBank {
 };
 
 bool get_cached_fsb4_sample(const std::filesystem::path& bank_path, uint32_t subsound, FsbSample& out_sample) {
+  uint64_t fsz = 0;
+  if (!io_file_size(bank_path, fsz) || fsz == 0) return false;
   std::error_code ec;
-  const uint64_t fsz = std::filesystem::file_size(bank_path, ec);
-  if (ec || fsz == 0) return false;
-  const auto mt = std::filesystem::last_write_time(bank_path, ec);
+  const auto mt = is_vfs_audio_path(bank_path) ? std::filesystem::file_time_type{}
+                                               : std::filesystem::last_write_time(bank_path, ec);
   const std::string key = bank_path.lexically_normal().string();
 
   static std::mutex s_bank_mu;
@@ -91,13 +90,7 @@ bool get_cached_fsb4_sample(const std::filesystem::path& bank_path, uint32_t sub
 }
 
 bool read_file_range(const std::filesystem::path& p, uint64_t offset, uint32_t bytes, std::vector<uint8_t>& out) {
-  if (bytes == 0) return false;
-  std::ifstream f(p, std::ios::binary);
-  if (!f) return false;
-  f.seekg(std::streamoff(offset), std::ios::beg);
-  if (!f) return false;
-  out.resize(bytes);
-  return bool(f.read(reinterpret_cast<char*>(out.data()), std::streamsize(bytes)));
+  return io_read_range(p, offset, bytes, out);
 }
 
 bool write_file_all(const std::filesystem::path& p, const void* data, size_t n) {

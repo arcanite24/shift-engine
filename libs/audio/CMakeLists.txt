@@ -1,5 +1,9 @@
 add_library(shift_audio STATIC
   src/xml.cpp
+  src/vfs_audio_bridge.cpp
+  src/audio_title_descriptor.cpp
+  src/fmod_session_engine.cpp
+  src/fmod_session_radio.cpp
   src/engine_sound.cpp
   src/fsb4.cpp
   src/sources.cpp
@@ -46,7 +50,7 @@ elseif(SHIFT_HAVE_ARM64_ASM)
   target_sources(shift_audio PRIVATE src/audio_dsp_neon.S)
 endif()
 target_include_directories(shift_audio PUBLIC include PRIVATE src)
-target_link_libraries(shift_audio PUBLIC shift_core shift_cars fh1data PRIVATE shift_dr_libs)
+target_link_libraries(shift_audio PUBLIC shift_core shift_cars shift_vfs fh1data PRIVATE shift_dr_libs)
 if(SHIFT_EMBED_XMA2)
   target_link_libraries(shift_audio PRIVATE shift_ffmpeg_avcodec)
   target_compile_definitions(shift_audio PRIVATE SHIFT_HAVE_INPROCESS_XMA2=1)

@@ -5,8 +5,8 @@
 #include <cstdio>
 #include <vector>
 
+#include "audio/fmod_session_adapter.h"
 #include "games/fh2/fh2_transmission_upgrades.h"
-#include "titles/fh2/fh2_audio_adapter.h"
 
 namespace carview {
 namespace {
@@ -96,21 +96,21 @@ void export_fh2_profile_snapshot(shift::games::fh2::Fh2RetailProfileMirror& mirr
 void attach_fh2_parity_hooks(MultiGameHeadlessParityCallbacks& cb) {
   const size_t frames_per_step = static_cast<size_t>(std::max(1l, std::lround(drive::Vehicle::kStep * 48000.0)));
   cb.begin_live_audio_tap = [](const std::filesystem::path& wav_path, double duration_s, bool include_preroll) -> bool {
-    Fh2LiveAudioAdapter* live = active_fh2_audio_adapter();
-    if (!live || !live->fh2_active()) return false;
+    FmodSessionAdapter* live = active_fmod_audio_adapter();
+    if (!live || !live->active()) return false;
     if (include_preroll) live->set_music_gain(0.0f);
     live->enable_pcm_tap(wav_path, duration_s, include_preroll);
     return true;
   };
   cb.step_live_audio_tap = [frames_per_step](const drive::Vehicle& v) {
-    if (Fh2LiveAudioAdapter* live = active_fh2_audio_adapter(); live && live->fh2_active()) {
-      live->push_vehicle(v, false, false);
+    if (FmodSessionAdapter* live = active_fmod_audio_adapter(); live && live->active()) {
+      live->push_vehicle(v, false);
       live->step_offline_frames(frames_per_step);
     }
   };
   cb.flush_live_audio_tap = [](std::string* out_summary) -> bool {
-    Fh2LiveAudioAdapter* live = active_fh2_audio_adapter();
-    return live && live->fh2_active() && live->flush_pcm_tap(out_summary);
+    FmodSessionAdapter* live = active_fmod_audio_adapter();
+    return live && live->active() && live->flush_pcm_tap(out_summary);
   };
   cb.transform_physics_jsonl = [](const drive::Vehicle& v, std::string& line) {
     const double r_mean = 0.5 * (v.params().tyre_radius[0] + v.params().tyre_radius[2]);

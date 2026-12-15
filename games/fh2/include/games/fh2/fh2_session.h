@@ -241,6 +241,7 @@ class Fh2OpenWorldSession {
   bool fast_travel_to(const std::array<double, 3>& dest, bool is_hub = false, std::string* error = nullptr);
   const std::vector<freeroam::SpeedActivityEvent>& last_speed_events() const { return last_speed_events_; }
   const std::vector<freeroam::RoadDiscoveredEvent>& last_road_events() const { return last_road_events_; }
+  const traffic::GpsPromptEvent& last_gps_prompt() const { return last_gps_prompt_; }
   bool cancel_active_speed_zone();
   // Subsystem accessors
   const Fh2Catalog& catalog() const { return catalog_; }
@@ -324,6 +325,7 @@ class Fh2OpenWorldSession {
   std::string last_road_discovered_name_;
   std::vector<freeroam::SpeedActivityEvent> last_speed_events_;
   std::vector<freeroam::RoadDiscoveredEvent> last_road_events_;
+  traffic::GpsPromptEvent last_gps_prompt_{};
 };
 
 }  // namespace shift::games::fh2

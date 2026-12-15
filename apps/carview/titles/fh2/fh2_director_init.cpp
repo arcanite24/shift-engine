@@ -653,10 +653,12 @@ void Fh2SessionDirector::on_world_and_grid_ready(GameSession& s) {
 void Fh2SessionDirector::init_title_audio(GameSession& s, bool start_muted) {
   if (fh2_session_) hydrate_fh2_garage_to_shell(s, *fh2_session_);
   const drive::Vehicle* pv0 = s.sys.vehicles.empty() ? nullptr : s.sys.vehicles[0].get();
-  configure_vfs_audio_adapter(audio_bridge_, s.sys.audio_host, s.cfg->game_root_given, s.cfg->sound_dir,
-                              s.cfg->audio_tap_path, s.game_id, s.badge, s.car_stats.media_name,
-                              retail_mirror_.active_car_upgrades, pv0, s.cfg->headless, start_muted);
-  if (!audio_bridge_.fh2_active() && !s.sys.vehicles.empty()) {
+  const auto& u = retail_mirror_.active_car_upgrades;
+  const audio::CarAudioUpgrades au{u.intake_level, u.exhaust_level, 0, u.camshaft_level, u.transmission_level};
+  configure_session_audio_adapter(audio_bridge_, s.sys.audio_host, &s.vfs, s.cfg->game_root_given, s.cfg->sound_dir,
+                                  s.cfg->audio_tap_path, s.game_id, s.badge, s.car_stats.media_name, au, pv0,
+                                  s.cfg->headless, start_muted);
+  if (!audio_bridge_.active() && !s.sys.vehicles.empty()) {
     bool handled = false;
     (void)load_engine_audio_for_car(s, s.car_stats.media_name, s.sys.vehicles[0]->params().redline_rpm, handled);
   }
@@ -679,14 +681,16 @@ bool Fh2SessionDirector::load_engine_audio_for_car(GameSession& s, std::string_v
   out_handled = true;
   if (fh2_session_) restore_fh2_car_paint_and_selection(s, *fh2_session_, media_name);
   derive_fh2_audio_upgrades(s, fh2_session_.get(), media_name, retail_mirror_.active_car_upgrades);
+  const auto& u = retail_mirror_.active_car_upgrades;
+  const audio::CarAudioUpgrades au{u.intake_level, u.exhaust_level, 0, u.camshaft_level, u.transmission_level};
   const double idle_r = s.sys.vehicles.empty() ? 850.0 : s.sys.vehicles[0]->params().idle_rpm;
-  return load_vfs_car_engine_audio(audio_bridge_, s.sys.audio_host, s.catalog.get(), media_name, idle_r, redline_rpm,
-                                   retail_mirror_.active_car_upgrades);
+  return load_session_car_engine_audio(audio_bridge_, s.sys.audio_host, s.catalog.get(), media_name, idle_r,
+                                       redline_rpm, au);
 }
 
 void Fh2SessionDirector::push_vehicle_audio(GameSession& s, const drive::Vehicle& v) {
-  using Snap = shift::games::fh2::Fh2AudioSnapshotMode;
-  Fh2AudioFrameMixParams p{};
+  using Snap = audio::AudioSnapshotMode;
+  SessionAudioFrameMixParams p{};
   const auto rph = race_ui_flow_.phase;
   const bool race_menu = rph == Fh2RaceFlowPhase::kEventEntryMenu || rph == Fh2RaceFlowPhase::kPreRaceMenu ||
                          rph == Fh2RaceFlowPhase::kStartingGridView || rph == Fh2RaceFlowPhase::kDifficultyView;
@@ -698,7 +702,7 @@ void Fh2SessionDirector::push_vehicle_audio(GameSession& s, const drive::Vehicle
                       (s.settings_menu && s.settings_menu->is_open()) || s.sys.photo_mode.active() ||
                       screen == MultiGameUiScreen::kMapOrSeason || screen == MultiGameUiScreen::kPostRace ||
                       screen == MultiGameUiScreen::kPause || screen == MultiGameUiScreen::kControls;
-  if (!audio_bridge_.fh2_active()) {
+  if (!audio_bridge_.active()) {
     s.sys.audio_host.mixer().set_gameplay_paused(paused || loading || race_menu ||
                                                  screen == MultiGameUiScreen::kPreRace);
     return;
@@ -727,17 +731,18 @@ void Fh2SessionDirector::push_vehicle_audio(GameSession& s, const drive::Vehicle
     else if (rph == Fh2RaceFlowPhase::kCountdown)
       p.stinger_stage = (race_ui_flow_.phase_elapsed_s >= 2.25) ? 2 : ((race_ui_flow_.phase_elapsed_s >= 0.55) ? 1 : 0);
   }
-  p.biome = resolve_fh2_audio_biome(garage_flow_.is_in_workshop_bay(), p.snapshot_mode, active_hub_name(s));
+  p.biome =
+      resolve_fh2_audio_biome(garage_flow_.is_in_workshop_bay(), p.snapshot_mode, active_hub_name(s), v.position());
+  p.time_of_day_hour = s.has_tod ? s.tod_clock.hour() : s.cfg->hour;
   p.radio_off = s.sys.audio_host.radio_off();
   p.host_muted = s.sys.audio_host.muted();
-  p.vo_ducking = !s.sys.audio_host.active_vo_subtitle().empty();
   const int room = autoshow ? 1 : garage_flow_.entered_workshop_paint ? 2 : 3;
   audio_bridge_.engine()->set_homespace_mode(p.snapshot_mode == Snap::kUiInterior ? room : 0);
-  apply_fh2_frame_audio_mix(audio_bridge_, s.live_audio_cfg, v, p);
+  apply_session_frame_audio_mix(audio_bridge_, s.live_audio_cfg, v, p);
 }
 
 void Fh2SessionDirector::shutdown_title_audio(GameSession& s) {
-  shutdown_vfs_audio_adapter(audio_bridge_, s.sys.audio_host, s.badge, s.cfg->audit_out_path);
+  shutdown_session_audio_adapter(audio_bridge_, s.sys.audio_host, s.badge, s.cfg->audit_out_path);
 }
 
 }  // namespace carview

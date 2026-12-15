@@ -100,14 +100,12 @@ class ITitleSessionDirector {
   virtual void on_ui_init_before_host(GameSession&) {}
   virtual void on_base_vehicle_params_ready(GameSession&) {}
   virtual void on_world_and_grid_ready(GameSession&) {}
-  virtual void init_title_audio(GameSession&, bool) {}
-  virtual bool load_engine_audio_for_car(GameSession&, std::string_view, double, bool& out_handled) {
-    out_handled = false;
-    return false;
-  }
-  virtual void push_vehicle_audio(GameSession&, const drive::Vehicle&) {}
+  virtual void init_title_audio(GameSession& s, bool start_muted);
+  virtual bool load_engine_audio_for_car(GameSession& s, std::string_view media_name, double redline_rpm,
+                                         bool& out_handled);
+  virtual void push_vehicle_audio(GameSession& s, const drive::Vehicle& v);
   virtual void on_audio_settings_changed(GameSession&, const AudioConfig&) {}
-  virtual void shutdown_title_audio(GameSession&) {}
+  virtual void shutdown_title_audio(GameSession& s);
   virtual void get_initial_shell_progression(const GameSession&, uint64_t&, uint32_t&, uint64_t&) const {}
   virtual bool is_car_owned_in_garage(int64_t) const { return false; }
   virtual std::vector<ShellEventEntry> build_initial_shell_events(const GameSession& s) const;

@@ -1757,7 +1757,7 @@ void AudioEngine::render_block(float* out, int frames) {
 
   const bool ui_music_active =
       homespace_radio_active || (want_ui_mode != UiMusicMode::kNone) || (ui_music_cur_ != UiMusicMode::kNone);
-  const bool external_radio = external_bus_fn_ && !homespace_radio_active && !on_title;
+  const bool external_radio = external_bus_fn_ && !radio_player_ && !homespace_radio_active && !on_title;
   const bool have_radio_source = external_radio || user_music_on || runtime_radio_on || radio_player_ != nullptr;
   const bool want_radio_audible = external_radio || (have_radio_source && !homespace_radio_active &&
                                                      want_ui_mode == UiMusicMode::kNone && !on_title && !radio_held);

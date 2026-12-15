@@ -1,4 +1,5 @@
 #include "audio/fev.h"
+#include "audio/vfs_audio_bridge.h"
 
 #include <algorithm>
 #include <cmath>
@@ -573,12 +574,11 @@ bool parse_fev(std::span<const uint8_t> bytes, FevProject& out, std::string* err
 
 bool load_fev(const std::filesystem::path& path, FevProject& out, std::string* error) {
   const auto resolved = cars::mods::resolve(path);
-  std::ifstream f(resolved, std::ios::binary);
-  if (!f) {
+  std::vector<uint8_t> bytes;
+  if (!io_read_bytes(resolved, bytes)) {
     if (error) *error = "cannot open " + resolved.string();
     return false;
   }
-  std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
   if (!parse_fev(bytes, out, error)) return false;
   out.dir = resolved.parent_path();
   return true;

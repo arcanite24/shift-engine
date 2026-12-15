@@ -1,6 +1,7 @@
-#include "cars/mods.h"
 #include "audio/bake.h"
+#include "audio/vfs_audio_bridge.h"
 #include "audio/xma_decode.h"
+#include "cars/mods.h"
 #include "fh1data/fs_walk.h"
 
 #include <algorithm>
@@ -54,10 +55,7 @@ int run_hidden_command(const std::string& command) {
 }
 
 bool read_file(const std::filesystem::path& p, std::vector<uint8_t>& out) {
-  std::ifstream in(p, std::ios::binary);
-  if (!in) return false;
-  out.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
-  return true;
+  return io_read_bytes(p, out);
 }
 
 bool write_file(const std::filesystem::path& p, const void* data, size_t size) {

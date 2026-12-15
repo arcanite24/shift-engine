@@ -1,4 +1,5 @@
 #include "audio/fsb4.h"
+#include "audio/vfs_audio_bridge.h"
 
 #include <algorithm>
 #include <cstring>
@@ -100,22 +101,18 @@ bool read_fsb4_file_headers(const std::filesystem::path& path, std::vector<FsbSa
     return false;
   };
   out.clear();
-  std::error_code ec;
-  const uint64_t file_size = std::filesystem::file_size(path, ec);
-  if (ec || file_size < kBankHeader) return fail("cannot stat FSB4 bank");
-  std::ifstream f(path, std::ios::binary);
-  if (!f) return fail("cannot open FSB4 bank");
-  uint8_t head[kBankHeader];
-  if (!f.read(reinterpret_cast<char*>(head), kBankHeader)) return fail("cannot read FSB4 header");
-  if (std::memcmp(head, "FSB4", 4) != 0) return fail("not an FSB4 bank");
+  uint64_t file_size = 0;
+  if (!io_file_size(path, file_size) || file_size < kBankHeader) return fail("cannot stat FSB4 bank");
+  std::vector<uint8_t> head;
+  if (!io_read_range(path, 0, kBankHeader, head) || head.size() < kBankHeader) return fail("cannot read FSB4 header");
+  if (std::memcmp(head.data(), "FSB4", 4) != 0) return fail("not an FSB4 bank");
   const uint32_t header_bytes = u32(head, 8);
   constexpr uint32_t kMaxHeaderBytes = 16u * 1024u * 1024u;
   if (header_bytes > kMaxHeaderBytes || kBankHeader + uint64_t(header_bytes) > file_size) {
     return fail("sample headers past the end");
   }
-  std::vector<uint8_t> buf(kBankHeader + size_t(header_bytes));
-  std::memcpy(buf.data(), head, kBankHeader);
-  if (header_bytes > 0 && !f.read(reinterpret_cast<char*>(buf.data() + kBankHeader), header_bytes)) {
+  std::vector<uint8_t> buf;
+  if (!io_read_range(path, 0, uint32_t(kBankHeader + header_bytes), buf)) {
     return fail("cannot read FSB4 sample headers");
   }
   return read_fsb4(buf, out, error, file_size);

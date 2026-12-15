@@ -1,4 +1,5 @@
 #include "audio/stream.h"
+#include "audio/vfs_audio_bridge.h"
 
 #include <algorithm>
 #include <cctype>
@@ -122,11 +123,8 @@ class FsbMpegSource final : public PcmSource {
   ~FsbMpegSource() override { close_dec(); }
 
   bool open() override {
-    std::vector<uint8_t> raw(bytes_);
-    std::ifstream f(bank_, std::ios::binary);
-    if (!f) return false;
-    f.seekg(std::streamoff(offset_));
-    if (!f.read(reinterpret_cast<char*>(raw.data()), std::streamsize(raw.size()))) return false;
+    std::vector<uint8_t> raw;
+    if (!io_read_range(bank_, offset_, bytes_, raw)) return false;
     mp3_ = mpeg_frames(raw.data(), raw.size(), &frame_at_, &rate_, &spf_);
     if (frame_at_.empty() || spf_ <= 0 || rate_ <= 0) return false;
     return seek(0);

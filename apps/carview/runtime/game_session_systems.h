@@ -24,6 +24,8 @@ class GamepadRumble;
 
 namespace carview {
 
+class FmodSessionAdapter;
+
 struct GameSessionSystems {
   GameSessionSystems();
   ~GameSessionSystems();
@@ -36,6 +38,7 @@ struct GameSessionSystems {
   MultiGameShell game_shell;
   RaceFlowController race_flow;
   VfsAudioHost audio_host;
+  std::unique_ptr<FmodSessionAdapter> fmod_audio;
   MultiGameInputHost input_host;
   MultiGameCameraRig cam_rig;
   DriveCameraController drive_cam;

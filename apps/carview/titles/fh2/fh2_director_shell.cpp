@@ -643,7 +643,7 @@ void Fh2SessionDirector::handle_shell_result(GameSession& s, const ShellStepResu
   }
   if (sres.unlock_fh2_perk_id >= 0 && fh2_session_) {
     if (fh2_session_->progression().unlock_perk(sres.unlock_fh2_perk_id))
-      audio_bridge_.trigger_freeroam_stinger(shift::games::fh2::Fh2FreeroamStinger::kPerkUnlock);
+      audio_bridge_.trigger_freeroam_stinger(audio::FreeroamStinger::kPerkUnlock);
     sync_shell_and_map_state(s);
   }
   if (sres.spin_fh2_wheelspin && fh2_session_) {

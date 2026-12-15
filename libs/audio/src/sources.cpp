@@ -1,4 +1,5 @@
 #include "audio/sources.h"
+#include "audio/vfs_audio_bridge.h"
 
 #include <algorithm>
 #include <cctype>
@@ -10,6 +11,7 @@
 
 #include "cars/mods.h"
 #include "fh1data/archive.h"
+#include "shift/vfs/vfs.h"
 
 namespace audio {
 
@@ -107,7 +109,7 @@ bool SoundFiles::open(const cars::Install& install, std::string* error) {
     for (const auto& m : a->members()) {
       const std::string name = slashes(m.name);
       if (whole_kind) {
-        tunings_[kind][lower_name(base_name(name))] = {index, m.name};
+        tunings_[kind][lower_name(base_name(name))] = {index, false, m.name, {}};
         continue;
       }
       // Package and v4 members: ".../audio/cars/<folder>/<file>".
@@ -116,7 +118,7 @@ bool SoundFiles::open(const cars::Install& install, std::string* error) {
         const size_t at = name.find(folder);
         if (at != std::string::npos && name.size() > at + folder.size() &&
             name.find('/', at + folder.size()) == std::string::npos)
-          tunings_[k][base_name(name)] = {index, m.name};
+          tunings_[k][base_name(name)] = {index, false, m.name, {}};
       }
     }
     archives_.push_back(std::move(a));
@@ -150,7 +152,7 @@ bool SoundFiles::open(const cars::Install& install, std::string* error) {
       if (dirs[k].empty() || !std::filesystem::is_directory(dirs[k], ec)) continue;
       for (const auto& e : std::filesystem::directory_iterator(dirs[k], ec)) {
         if (!e.is_regular_file(ec)) continue;
-        tunings_[k][lower_name(e.path().filename().string())] = {0, {}, e.path()};
+        tunings_[k][lower_name(e.path().filename().string())] = {0, false, {}, e.path()};
       }
     }
   };
@@ -205,6 +207,40 @@ bool SoundFiles::open(const cars::Install& install, std::string* error) {
   return true;
 }
 
+bool SoundFiles::open_from_vfs(const shift::vfs::VirtualFileSystem& vfs, const std::filesystem::path& vfs_root,
+                               std::string* error) {
+  archives_.clear();
+  vfs_archives_.clear();
+  for (auto& t : tunings_) t.clear();
+  banks_.clear();
+  static constexpr const char* kVfsDiscArchives[3] = {
+      "media/audio/cars/engines/enginetuning.zip",
+      "media/audio/cars/engines/harmonictuning.zip",
+      "media/audio/cars/carmodeltuning.zip",
+  };
+  for (int k = 0; k < 3; ++k) {
+    if (!vfs.exists(kVfsDiscArchives[k])) continue;
+    auto arc = std::make_unique<shift::vfs::StreamingZipArchive>();
+    std::string e;
+    if (!arc->open(vfs, kVfsDiscArchives[k], &e)) {
+      if (error) *error = std::string(kVfsDiscArchives[k]) + ": " + e;
+      continue;
+    }
+    const size_t idx = vfs_archives_.size();
+    for (const auto& m : arc->list_members()) {
+      tunings_[k][lower_name(base_name(m))] = {idx, true, m, {}};
+    }
+    vfs_archives_.push_back(std::move(arc));
+  }
+  for (const auto& vp : vfs.list_files("media/audio/cars/engines/soundbanks")) {
+    const std::string lo = lower_name(vp);
+    if (lo.size() > 4u && lo.compare(lo.size() - 4u, 4u, ".fsb") == 0) {
+      banks_[lower_name(base_name(vp))] = vfs_root / vp;
+    }
+  }
+  return !banks_.empty() || !vfs_archives_.empty();
+}
+
 bool SoundFiles::read_tuning(TuningKind kind, const std::string& file, std::string& text, std::string* error) {
   const auto& map = tunings_[int(kind)];
   const auto it = map.find(lower_name(base_name(file)));
@@ -213,12 +249,22 @@ bool SoundFiles::read_tuning(TuningKind kind, const std::string& file, std::stri
     return false;
   }
   if (!it->second.loose_path.empty()) {
-    std::ifstream in(it->second.loose_path, std::ios::binary);
-    if (!in) {
+    text = io_read_text(it->second.loose_path);
+    if (text.empty()) {
       if (error) *error = it->second.loose_path.string() + ": cannot open";
       return false;
     }
-    text.assign((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    return true;
+  }
+  if (it->second.from_vfs_zip) {
+    std::vector<uint8_t> raw;
+    std::string e;
+    if (it->second.archive >= vfs_archives_.size() ||
+        !vfs_archives_[it->second.archive]->read_member(it->second.name, raw, &e)) {
+      if (error) *error = file + ": " + e;
+      return false;
+    }
+    text.assign(reinterpret_cast<const char*>(raw.data()), raw.size());
     return true;
   }
   auto r = archives_[it->second.archive]->read(it->second.name);
@@ -279,9 +325,7 @@ bool load_engine_sound(SoundFiles& files, const std::string& media, LoadedSound&
     if (!out.banks.count(key)) {
       const auto path = files.bank(g.bank);
       std::vector<FsbSample> samples;
-      std::ifstream in(path, std::ios::binary);
-      std::vector<uint8_t> data((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-      if (path.empty() || data.empty() || !read_fsb4(data, samples, &e)) {
+      if (path.empty() || !read_fsb4_file_headers(path, samples, &e)) {
         out.notes.push_back(g.name + ": bank " + g.bank + (path.empty() ? " not found" : ": " + e));
         continue;
       }

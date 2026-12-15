@@ -20,6 +20,7 @@
 #include "audio/fh1_bank_catalog.h"
 #include "audio/fsb4.h"
 #include "audio/stream.h"
+#include "audio/vfs_audio_bridge.h"
 #include "audio/xma_decode.h"
 #include "audio/xml.h"
 #include "cars/mods.h"
@@ -30,11 +31,7 @@ namespace audio {
 namespace {
 
 std::string read_text(const std::filesystem::path& p) {
-  std::ifstream f(p, std::ios::binary);
-  if (!f) return {};
-  std::ostringstream ss;
-  ss << f.rdbuf();
-  return ss.str();
+  return io_read_text(p);
 }
 
 std::string lower_str(std::string_view s) {
@@ -169,8 +166,9 @@ void parse_track3d_node(const XmlNode& track3d, std::vector<AmbientEmitter3D>& o
 
 // The ambience FEVs load in fh1_ambience_fev_names() priority order.
 constexpr int kEventSampleCap = 512;  // AmbienceBedPlayer::kMaxEventSamples
-std::array<std::filesystem::path, 2> ambience_fev_dirs(const std::filesystem::path& game_root) {
-  return {game_root / "media" / "audio" / "Tracks" / "Colorado", game_root / "media" / "audio" / "ambience"};
+std::array<std::filesystem::path, 3> ambience_fev_dirs(const std::filesystem::path& game_root) {
+  return {game_root / "media" / "audio" / "Tracks" / "Colorado", game_root / "media" / "audio" / "Tracks" / "Anthem",
+          game_root / "media" / "audio" / "ambience"};
 }
 // AMB_Quads' events are the region beds, which play from their own slots,
 // so their sound defs are not decoded again as event loops.
@@ -185,8 +183,7 @@ bool event_sounddef_bank(const FevProject& proj, size_t sd, std::filesystem::pat
   for (const auto& en : proj.sound_defs[sd].entries) {
     if (en.entry_type != 0 || en.wavebank_name.empty()) continue;
     bank = cars::mods::resolve(proj.dir / (en.wavebank_name + ".fsb"));
-    std::error_code ec;
-    if (!std::filesystem::exists(bank, ec)) return false;
+    if (!io_exists(bank)) return false;
     sub = en.subsound_index;
     return true;
   }
@@ -399,15 +396,19 @@ bool WorldAcousticsData::load_configs(const std::filesystem::path& game_root, st
     if (load_rally_configs(game_root, note)) return true;
   }
 
-  const auto rev_path = cars::mods::resolve(game_root / "media" / "tracks" / "colorado" / "colorado_reverb.xml");
-  const auto amb_path = cars::mods::resolve(game_root / "media" / "tracks" / "colorado" / "colorado_ambience.xml");
+  auto rev_path = cars::mods::resolve(game_root / "media" / "tracks" / "colorado" / "colorado_reverb.xml");
+  auto amb_path = cars::mods::resolve(game_root / "media" / "tracks" / "colorado" / "colorado_ambience.xml");
+  if (!io_exists(rev_path))
+    rev_path = cars::mods::resolve(game_root / "media" / "tracks" / "anthem" / "anthem_reverb.xml");
+  if (!io_exists(amb_path))
+    amb_path = cars::mods::resolve(game_root / "media" / "tracks" / "anthem" / "anthem_ambience.xml");
   const auto rib_path =
       cars::mods::resolve(game_root / "media" / "audio" / "tracks" / "colorado" / "Ribbon_00" / "ColoradoRibbon_00.xml");
 
   bool ok = false;
-  if (std::filesystem::exists(rev_path, ec)) ok |= parse_reverb_xml(read_text(rev_path), reverb_templates_);
-  if (std::filesystem::exists(amb_path, ec)) ok |= parse_ambience_xml(read_text(amb_path), ambience_templates_);
-  if (!want_rally && std::filesystem::exists(rib_path, ec)) {
+  if (io_exists(rev_path)) ok |= parse_reverb_xml(read_text(rev_path), reverb_templates_);
+  if (io_exists(amb_path)) ok |= parse_ambience_xml(read_text(amb_path), ambience_templates_);
+  if (!want_rally && io_exists(rib_path)) {
     std::vector<AmbientEmitter3D> rib;
     if (parse_ribbon_audio_xml(read_text(rib_path), rib)) {
       for (auto& em : rib) add_emitter(std::move(em));
@@ -1892,9 +1893,7 @@ int AmbienceBedPlayer::load_from_disc(const std::filesystem::path& game_root, co
   auto table = std::make_unique<EventTable>();
   EventTable::SlotRef cur_ref{};
   auto assign_slot = [&](AmbienceBedSlot slot, const std::filesystem::path& bank, uint32_t sub) {
-    if (assigned[size_t(slot)]) return;
-    std::error_code ec;
-    if (!std::filesystem::exists(bank, ec)) return;
+    if (assigned[size_t(slot)] || !io_exists(bank)) return;
     assigned[size_t(slot)] = true;
     jobs.push_back({slot, bank, sub, -1, false});
     table->slots[size_t(slot)] = cur_ref;
@@ -1980,8 +1979,7 @@ int AmbienceBedPlayer::load_from_disc(const std::filesystem::path& game_root, co
     cur_ref = {};
     // Fallback: if AMB_Quads_Stream.fsb exists directly under amb_dir, queue its subsounds.
     const auto quad_fsb = cars::mods::resolve(amb_dir / "AMB_Quads_Stream.fsb");
-    std::error_code ec;
-    if (std::filesystem::exists(quad_fsb, ec)) {
+    if (io_exists(quad_fsb)) {
       std::vector<FsbSample> fsb_s;
       if (read_fsb4_file_headers(quad_fsb, fsb_s, nullptr)) {
         for (uint32_t i = 0; i < fsb_s.size(); ++i) {

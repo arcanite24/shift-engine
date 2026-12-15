@@ -7,6 +7,7 @@
 
 #include "audio/bake.h"
 #include "audio/fsb4.h"
+#include "audio/vfs_audio_bridge.h"
 #include "audio/xma_decode.h"
 #include "cars/mods.h"
 #include "shift/core/string_utils.h"
@@ -538,17 +539,16 @@ void SfxEngineOps::load_ui_and_hub_banks(SfxEngine& eng, const std::filesystem::
 
 void SfxEngineOps::load_burble_and_opponents(const std::filesystem::path& audio_dir, const std::string& burble_bank,
                                              std::vector<DecodeJob>& jobs) {
-  std::error_code ec;
   const auto burble_dir = audio_dir / "cars" / "Engines" / "Soundbanks" / "Burbles";
   std::filesystem::path bpath;
   if (!burble_bank.empty()) {
     const auto p = cars::mods::resolve(burble_dir / burble_bank);
-    if (std::filesystem::exists(p, ec)) bpath = p;
+    if (io_exists(p)) bpath = p;
   }
-  if (bpath.empty() && std::filesystem::is_directory(burble_dir, ec)) {
-    for (const auto& e : std::filesystem::directory_iterator(burble_dir, ec)) {
-      if (e.is_regular_file(ec) && shift::core::lower_ascii(e.path().extension().string()) == ".fsb") {
-        bpath = e.path();
+  if (bpath.empty()) {
+    for (const auto& p : io_list_dir(burble_dir)) {
+      if (shift::core::lower_ascii(p.extension().string()) == ".fsb") {
+        bpath = p;
         break;
       }
     }
@@ -557,16 +557,12 @@ void SfxEngineOps::load_burble_and_opponents(const std::filesystem::path& audio_
 
   const auto lod1 = audio_dir / "cars" / "Engines" / "Soundbanks" / "LOD1";
   std::vector<std::filesystem::path> all_fsbs;
-  if (std::filesystem::is_directory(lod1, ec)) {
-    for (const auto& e : std::filesystem::directory_iterator(lod1, ec)) {
-      if (e.is_regular_file(ec) && shift::core::lower_ascii(e.path().extension().string()) == ".fsb") {
-        all_fsbs.push_back(e.path());
-      }
-    }
-    std::sort(all_fsbs.begin(), all_fsbs.end(), [](const std::filesystem::path& a, const std::filesystem::path& b) {
-      return shift::core::lower_ascii(a.filename().string()) < shift::core::lower_ascii(b.filename().string());
-    });
+  for (const auto& p : io_list_dir(lod1)) {
+    if (shift::core::lower_ascii(p.extension().string()) == ".fsb") all_fsbs.push_back(p);
   }
+  std::sort(all_fsbs.begin(), all_fsbs.end(), [](const std::filesystem::path& a, const std::filesystem::path& b) {
+    return shift::core::lower_ascii(a.filename().string()) < shift::core::lower_ascii(b.filename().string());
+  });
   std::array<std::filesystem::path, 5> arch{};
   std::vector<std::filesystem::path> fallback_exh;
   std::filesystem::path traffic_bank;
@@ -626,7 +622,11 @@ void SfxEngineOps::load_burble_and_opponents(const std::filesystem::path& audio_
 }
 
 void SfxEngineOps::load_showcase_banks(const std::filesystem::path& audio_dir, std::vector<DecodeJob>& jobs) {
-  const auto trig_dir = audio_dir / "Tracks" / "Colorado";
+  auto trig_dir = audio_dir / "Tracks" / "Colorado";
+  if (!io_exists(cars::mods::resolve(trig_dir / "Triggerable_Events.fev")) &&
+      !io_exists(cars::mods::resolve(trig_dir / "Triggerable_Events.fsb"))) {
+    trig_dir = audio_dir / "Tracks" / "Anthem";
+  }
   bool h_p51 = false, h_bi = false, h_heli = false, h_bal = false, h_jet = false;
   auto match_aircraft = [&](const std::string& s, const std::filesystem::path& bank, uint32_t sub) {
     if (!h_p51 && s.find("p51") != std::string::npos) {
@@ -657,8 +657,7 @@ void SfxEngineOps::load_showcase_banks(const std::filesystem::path& audio_dir, s
     }
   }
   const auto trig_fsb = cars::mods::resolve(trig_dir / "Triggerable_Events.fsb");
-  std::error_code ec;
-  if (std::filesystem::exists(trig_fsb, ec) && (!h_p51 || !h_bi || !h_heli || !h_bal || !h_jet)) {
+  if (io_exists(trig_fsb) && (!h_p51 || !h_bi || !h_heli || !h_bal || !h_jet)) {
     std::vector<FsbSample> fsb_s;
     if (read_fsb4_file_headers(trig_fsb, fsb_s, nullptr)) {
       for (uint32_t i = 0; i < fsb_s.size(); ++i) match_aircraft(shift::core::lower_ascii(fsb_s[i].name), trig_fsb, i);

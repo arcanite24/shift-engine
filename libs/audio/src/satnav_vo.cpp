@@ -1,4 +1,5 @@
 #include "audio/satnav_vo.h"
+#include "audio/vfs_audio_bridge.h"
 
 #include <algorithm>
 #include <cctype>
@@ -28,10 +29,7 @@ std::string lower_str(std::string s) {
 }
 
 bool read_bytes(const std::filesystem::path& p, std::vector<uint8_t>& out) {
-  std::ifstream f(p, std::ios::binary);
-  if (!f) return false;
-  out.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
-  return !out.empty();
+  return io_read_bytes(p, out);
 }
 
 bool write_bytes(const std::filesystem::path& p, const void* data, size_t n) {
@@ -243,12 +241,11 @@ bool SatNavVoPlayer::load(const std::filesystem::path& game_root, const std::fil
   std::string lang(language.empty() ? "EN" : language);
   for (char& c : lang) c = char(std::toupper(static_cast<unsigned char>(c)));
   std::filesystem::path fev_path = cars::mods::resolve(vo_dir / ("SatNav_" + lang + ".fev"));
-  std::error_code ec;
-  if (!std::filesystem::exists(fev_path, ec)) {
+  if (!io_exists(fev_path)) {
     lang = "EN";
     fev_path = cars::mods::resolve(vo_dir / "SatNav_EN.fev");
   }
-  if (!std::filesystem::exists(fev_path, ec)) {
+  if (!io_exists(fev_path)) {
     if (note) *note = "satnav vo: SatNav_EN.fev not found";
     return false;
   }
@@ -362,7 +359,7 @@ bool SatNavVoPlayer::load(const std::filesystem::path& game_root, const std::fil
         default: break;
       }
     }
-    if (ok && std::filesystem::exists(bank, ec)) jobs.push_back({sp.cue, bank, sub});
+    if (ok && io_exists(bank)) jobs.push_back({sp.cue, bank, sub});
   }
 
   if (jobs.empty()) {

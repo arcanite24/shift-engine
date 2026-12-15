@@ -1,4 +1,5 @@
 #include "audio/audio_host_internal.h"
+#include "audio/audio_title_descriptor.h"
 #include "audio/vfs_audio_host.h"
 
 #include <algorithm>
@@ -11,14 +12,15 @@
 namespace carview {
 namespace {
 
-std::string default_dj_speaker(std::string_view station) {
+std::string default_dj_speaker(std::string_view game_id, std::string_view station) {
+  const auto desc = audio::default_audio_title_descriptor(game_id);
   const std::string low = shift::core::lower_ascii(station);
-  if (low.find("pulse") != std::string::npos) return "Amy Simpson";
-  if (low.find("bass") != std::string::npos) return "Scott Tyler";
-  if (low.find("xs") != std::string::npos) return "Rob da Bank";
-  if (low.find("hospital") != std::string::npos) return "Hospital Records";
-  if (low.find("ninja") != std::string::npos) return "Ninja Tune";
-  if (low.find("levante") != std::string::npos) return "Don Thompson";
+  if (low.find("pulse") != std::string::npos && desc.dj_speakers.size() > 0u) return desc.dj_speakers[0];
+  if (low.find("bass") != std::string::npos && desc.dj_speakers.size() > 1u) return desc.dj_speakers[1];
+  if ((low.find("xs") != std::string::npos || low.find("rock") != std::string::npos) && desc.dj_speakers.size() > 2u) {
+    return desc.dj_speakers[2];
+  }
+  if (!station.empty()) return std::string(station);
   return "Festival Radio";
 }
 
@@ -45,7 +47,7 @@ void VfsAudioHost::enqueue_station_switch_vo(std::string_view station) {
 
   audio::VoCueRequest req{};
   req.cue_id = "radio_vo_" + std::to_string(chosen->fsb_subsound_index);
-  req.speaker = !chosen->artist.empty() ? chosen->artist : default_dj_speaker(station);
+  req.speaker = !chosen->artist.empty() ? chosen->artist : default_dj_speaker(profile_.game_id, station);
   req.locale = "en";
   req.subtitle_text = req.speaker + ": You're listening to " + std::string(station);
   req.priority = audio::VoPriority::kNavigation;

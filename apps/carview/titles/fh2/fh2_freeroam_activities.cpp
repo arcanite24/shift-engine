@@ -139,7 +139,7 @@ void hide_fh2_smashed_bonus_boards(GameSession& s, const shift::games::fh2::Fh2O
 }
 bool handle_fh2_bonus_board_smash(GameSession& s, const shift::games::fh2::Fh2OpenWorldSession& sess, size_t board_idx,
                                   std::vector<BoardDebrisParticle>& board_debris, uint64_t& debris_rng_state,
-                                  freeroam::SkillTracker& skill_chain, Fh2LiveAudioAdapter& audio_bridge,
+                                  freeroam::SkillTracker& skill_chain, FmodSessionAdapter& audio_bridge,
                                   float& toast_timer, std::string& toast_title, std::string& toast_detail) {
   const auto& boards = sess.collectibles().boards();
   if (board_idx >= boards.size() || s.sys.vehicles.empty() || !s.backend) return false;
@@ -162,7 +162,7 @@ bool handle_fh2_bonus_board_smash(GameSession& s, const shift::games::fh2::Fh2Op
   spawn_board_splinter_burst(board_debris, debris_rng_state, burst_pos, pvel_f, float(gy));
   s.particle_sys.spawn_burst("sparkscollision", burst_pos, {0.0f, 1.0f, 0.0f}, pvel_f, 18, 1.25f, float(gy));
   s.particle_sys.spawn_burst("dust1", burst_pos, {0.0f, 1.0f, 0.0f}, pvel_f, 14, 1.10f, float(gy));
-  audio_bridge.trigger_freeroam_stinger(shift::games::fh2::Fh2FreeroamStinger::kBoardSmash);
+  audio_bridge.trigger_freeroam_stinger(audio::FreeroamStinger::kBoardSmash);
   toast_timer = 4.0f;
   const int smashed_now = sess.collectibles().boards_smashed(), total_now = sess.collectibles().total_boards();
   char bdet[128];
@@ -180,8 +180,8 @@ bool handle_fh2_bonus_board_smash(GameSession& s, const shift::games::fh2::Fh2Op
 }
 void trigger_fh2_speed_activity_audio_and_flash(GameSession& s, const freeroam::SpeedActivityEvent& sev,
                                                 std::vector<Fh2SpeedTrapInstance>& speed_traps,
-                                                Fh2LiveAudioAdapter& audio_bridge) {
-  using St = shift::games::fh2::Fh2FreeroamStinger;
+                                                FmodSessionAdapter& audio_bridge) {
+  using St = audio::FreeroamStinger;
   if (sev.kind == freeroam::SpeedActivityEvent::kTrapTriggered) {
     const double kmh = sev.speed_mph * 1.609344;
     for (auto& trap : speed_traps) {
@@ -216,7 +216,7 @@ double sample_fh2_safe_road_ground_y(const world::ICollisionWorld& col, double x
   return hit_y;
 }
 void finalize_fh2_teleport_camera_and_state(GameSession& s, shift::games::fh2::Fh2OpenWorldSession* sess,
-                                            Fh2LiveAudioAdapter& audio_bridge, std::string_view hub_name,
+                                            FmodSessionAdapter& audio_bridge, std::string_view hub_name,
                                             bool play_audio_cue) {
   if (!s.sys.vehicles.empty()) s.sys.cam_rig.reset_smoothing(*s.sys.vehicles[0]), s.sys.drive_cam.reset();
   s.sys.has_vehicle_poses_before = false;
@@ -229,7 +229,20 @@ void finalize_fh2_teleport_camera_and_state(GameSession& s, shift::games::fh2::F
     if (s.has_tod) sess->set_tod_hour(float(s.tod_clock.hour()));
     hide_fh2_smashed_bonus_boards(s, *sess);
   }
-  if (play_audio_cue) audio_bridge.trigger_freeroam_stinger(shift::games::fh2::Fh2FreeroamStinger::kFastTravel);
+  if (play_audio_cue) audio_bridge.trigger_freeroam_stinger(audio::FreeroamStinger::kFastTravel);
+}
+audio::AmbienceBiome resolve_fh2_audio_biome(bool in_workshop, audio::AudioSnapshotMode snap, std::string_view hub_name,
+                                             const drive::Vec3& pos) {
+  if (in_workshop) return audio::AmbienceBiome::kWorkshopFestival;
+  const auto& cat = shift::games::fh2::Fh2Catalog::active_or_canonical();
+  for (const auto& h : cat.festival_hub_triggers) {
+    if (std::hypot(pos.x - h.position[0], pos.z - h.position[2]) <= (h.radius_m > 0.0 ? h.radius_m : 350.0))
+      return audio::AmbienceBiome::kFestival;
+  }
+  if (snap == audio::AudioSnapshotMode::kRace || snap == audio::AudioSnapshotMode::kUiExterior)
+    return audio::AmbienceBiome::kFestival;
+  const std::string hl = lower_ascii(hub_name);
+  return (hl == "nice" || hl == "castelletto") ? audio::AmbienceBiome::kSeashore : audio::AmbienceBiome::kTown;
 }
 bool fh2_is_car_owned_in_garage(const shift::games::fh2::Fh2OpenWorldSession* sess,
                                 const shift::catalog::IRacingCatalog* cat, int64_t car_id) {
@@ -688,7 +701,7 @@ bool Fh2SessionDirector::apply_auto_upgrade_class(GameSession& s, int target_cla
   derive_fh2_audio_upgrades(s, fh2_session_.get(), s.car_stats.media_name, retail_mirror_.active_car_upgrades);
   if (!s.sys.vehicles.empty())
     (void)s.load_engine_audio_for_car(s.car_stats.media_name, s.sys.vehicles[0]->params().redline_rpm);
-  audio_bridge_.trigger_freeroam_stinger(shift::games::fh2::Fh2FreeroamStinger::kPerkUnlock);
+  audio_bridge_.trigger_freeroam_stinger(audio::FreeroamStinger::kPerkUnlock);
   if (fh2_session_) {
     sync_fh2_exit_state(s, *fh2_session_);
     if (!s.cfg->no_save) queue_async_save(s);
@@ -712,7 +725,7 @@ void Fh2SessionDirector::apply_garage_paint_color(GameSession& s, const std::arr
     sync_fh2_exit_state(s, *fh2_session_);
     if (!s.cfg->no_save) queue_async_save(s);
   }
-  audio_bridge_.trigger_freeroam_stinger(shift::games::fh2::Fh2FreeroamStinger::kPerkUnlock);
+  audio_bridge_.trigger_freeroam_stinger(audio::FreeroamStinger::kPerkUnlock);
 }
 cars::PaintFinish paint_finish_for_tab(int tab) {
   constexpr std::array finishes{cars::PaintFinish::kNormal, cars::PaintFinish::kMetallic, cars::PaintFinish::kMatte,

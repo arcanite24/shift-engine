@@ -427,7 +427,9 @@ void Fh2SessionDirector::toggle_map_waypoint_from_selection(GameSession& s, int 
   } else {
     const auto vp = s.sys.vehicles.front()->position();
     const auto kind = is_hub ? traffic::GpsDestKind::kFestival : traffic::GpsDestKind::kGeneric;
-    (void)nav.set_gps_destination(wx, wz, kind, label, vp.x, vp.z);
+    const auto prompt = nav.set_gps_destination(wx, wz, kind, label, vp.x, vp.z);
+    audio_bridge_.trigger_gps_prompt(prompt);
+    if (const char* vo = route_vo_trigger_for_dest_kind(kind); vo && gps.active()) audio_bridge_.trigger_vo(vo);
     board_toast_title_ = gps.active() ? "GPS ROUTE SET" : "GPS ROUTE UNAVAILABLE";
   }
   map_waypoint_active_ = gps.active();

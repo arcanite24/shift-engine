@@ -169,7 +169,7 @@
       "max_includes": 68
     },
     "apps/carview/drive_simulation.cpp": {
-      "max_loc": 2799,
+      "max_loc": 2676,
       "max_func_loc": 1509,
       "max_nesting": 7
     },
@@ -676,7 +676,7 @@
       "duplicate_helpers": 1
     },
     "libs/audio/src/radio.cpp": {
-      "max_loc": 1582,
+      "max_loc": 1579,
       "max_func_loc": 241
     },
     "libs/audio/src/runtime_radio.cpp": {
@@ -686,11 +686,11 @@
       "duplicate_helpers": 1
     },
     "libs/audio/src/satnav_vo.cpp": {
-      "max_func_loc": 142,
+      "max_func_loc": 141,
       "raw_new_delete": 5
     },
     "libs/audio/src/snapshots.cpp": {
-      "max_loc": 892,
+      "max_loc": 889,
       "max_nesting": 6
     },
     "libs/audio/src/vo_player.cpp": {
@@ -698,7 +698,7 @@
       "max_nesting": 7
     },
     "libs/audio/src/world_acoustics.cpp": {
-      "max_loc": 2838,
+      "max_loc": 2836,
       "max_func_loc": 241,
       "max_capture_lambda_loc": 53,
       "max_nesting": 6,

@@ -6,13 +6,13 @@
 #include <set>
 #include <string>
 #include <vector>
+#include "audio/fmod_session_adapter.h"
 #include "games/fh2/fh2_module.h"
 #include "games/fh2/fh2_profile_export.h"
 #include "games/fh2/fh2_session.h"
 #include "games/fh2/fh2_showcases.h"
 #include "runtime/game_session_director.h"
 #include "titles/fh2/fh2_async_save.h"
-#include "titles/fh2/fh2_audio_adapter.h"
 #include "titles/fh2/fh2_freeroam_menus.h"
 #include "titles/fh2/fh2_ftue_screens.h"
 #include "titles/fh2/fh2_garage_flow.h"
@@ -265,7 +265,7 @@ class Fh2SessionDirector final : public ITitleSessionDirector {
   bool has_preloaded_save_ = false;
   int last_starter_preview_paint_idx_ = -1;
   std::shared_ptr<Fh2RetailUiBridge> retail_ui_;
-  Fh2LiveAudioAdapter audio_bridge_;
+  FmodSessionAdapter audio_bridge_;
   Fh2BootFlowHost boot_flow_;
   shift::games::fh2::Fh2FlowInput flow_in_{};
   double flow_stage_driven_m_ = 0.0;
