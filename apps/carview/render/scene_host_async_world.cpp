@@ -94,7 +94,8 @@ bool build_staged_from_render_cache(WorldRenderChunkCache& render_cache, const w
   size_t chunk_count = 0;
   world_chunk_cache::assemble_delta_geometry(units, live_keys, arena_active, res.snapshot.origin_x,
                                              res.snapshot.origin_z, geom, trees, prop_spans, pins,
-                                             res.required_base_textures, chunk_count);
+                                             res.required_base_textures, chunk_count,
+                                             /*merge_static_draws=*/!arena_active);
   res.world_tris = geom.triangles;
   res.chunk_count = std::max<size_t>(chunk_count, geom.draws.empty() ? 0u : 1u);
 

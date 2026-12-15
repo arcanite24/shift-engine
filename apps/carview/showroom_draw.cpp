@@ -1688,11 +1688,11 @@ void Showroom::record_world_textured(VkCommandBuffer cmd, const std::vector<Worl
               return;
             }
 #if defined(__ANDROID__) || defined(__APPLE__)
-            // Cull tiny roadside clutter (< 1.0 m beyond 110 m, < 1.5 m beyond 155 m) on mobile/Apple Silicon.
-            if (dmin2 > 110.0f * 110.0f) {
+            // Cull tiny roadside clutter (< 1.1 m beyond 85 m, < 1.8 m beyond 135 m) on mobile/Apple Silicon.
+            if (dmin2 > 85.0f * 85.0f) {
               const float ex = std::max({d.box_max[0] - d.box_min[0], d.box_max[1] - d.box_min[1],
                                          d.box_max[2] - d.box_min[2]});
-              if (ex < 1.0f || (dmin2 > 155.0f * 155.0f && ex < 1.5f)) {
+              if (ex < 1.1f || (dmin2 > 135.0f * 135.0f && ex < 1.8f)) {
                 ++world_stats_.culled;
                 return;
               }
@@ -1957,7 +1957,7 @@ void Showroom::record_world_textured(VkCommandBuffer cmd, const std::vector<Worl
 #ifdef __ANDROID__
         else if (!swap_dither && d.blend == 0 && needs_dither) {
           const float dist2 = aabb_dist2(d);
-          want_vrs = (dist2 > 26.0f * 26.0f) ? 1 : 2;  // dithered opaque LOD props: 2x2 > 26 m, 2x1 closer
+          want_vrs = (dist2 > 24.0f * 24.0f) ? 1 : 2;  // dithered opaque LOD props: 2x2 > 24 m (aligned to band 2)
         } else if (!swap_dither && d.blend == 1) {
           const float dist2 = aabb_dist2(d);
           if ((draw_fl & 32u) != 0u) {

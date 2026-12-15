@@ -91,7 +91,7 @@ void assemble_delta_geometry(std::span<const std::shared_ptr<const CachedRenderU
                              std::vector<Showroom::StagedWorld::TreeRaw>& out_trees,
                              std::vector<std::pair<uint64_t, std::vector<gpuworld::PropSpan>>>& out_prop_spans,
                              std::vector<uint32_t>& out_pins, std::vector<uint32_t>& out_required_base,
-                             size_t& out_chunk_count);
+                             size_t& out_chunk_count, bool merge_static_draws = false);
 
 }  // namespace world_chunk_cache
 }  // namespace carview

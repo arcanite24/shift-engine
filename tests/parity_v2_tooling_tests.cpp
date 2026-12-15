@@ -391,6 +391,27 @@ void test_world_chunk_cache_non_arena_vertex_offsets() {
   EXPECT(delta_geom.draws.size() == 3u);
   EXPECT(delta_geom.draws[1].vertex_offset == 0);
   EXPECT(delta_geom.draws[2].vertex_offset == int32_t(delta_geom.draws[2].vertex_begin));
+
+  // Cross-unit static draw merging (non-arena direct indexed path: Android / MoltenVK / WebGPU):
+  // two neighboring terrain draws with identical material state collapse into one draw while
+  // preserving sky non-merging, AABB union, prop_reach, and exact re-indexed vertex positions.
+  carview::WorldGeometry merged_geom{};
+  std::unordered_set<uint64_t> empty_live;
+  carview::world_chunk_cache::assemble_delta_geometry(units, empty_live, /*omit_live_verts=*/false, 100.0, 200.0,
+                                                      merged_geom, trees, spans, pins, req, chunks,
+                                                      /*merge_static_draws=*/true);
+  EXPECT(merged_geom.draws.size() == 2u);  // 1 deduplicated sky + 1 merged terrain draw
+  const auto& md = merged_geom.draws[1];
+  EXPECT(md.vertex_count == 6u);
+  EXPECT(md.index_count == 6u);
+  EXPECT(md.vertex_offset == int32_t(md.vertex_begin));
+  const uint32_t mvi0 = uint32_t(md.vertex_offset) + merged_geom.indices[md.first_index + 1u];
+  const uint32_t mvi1 = uint32_t(md.vertex_offset) + merged_geom.indices[md.first_index + 4u];
+  EXPECT(std::fabs(merged_geom.textured_vertices[mvi0].position[1] - 11.0f) < 1e-4f);
+  EXPECT(std::fabs(merged_geom.textured_vertices[mvi1].position[0] - 66.0f) < 1e-4f);
+  EXPECT(std::fabs(merged_geom.textured_vertices[mvi1].position[1] - 22.0f) < 1e-4f);
+  EXPECT(std::fabs(merged_geom.textured_vertices[mvi1].position[2] - 67.0f) < 1e-4f);
+  EXPECT(md.box_min[0] <= 0.01f && md.box_max[0] >= 63.99f);
 }
 
 void test_work_transition_event_loading_no_deadlock() {

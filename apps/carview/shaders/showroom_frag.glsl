@@ -656,8 +656,11 @@ vec3 apply_car_haze_dir(vec3 colour, highp float d, vec3 view_dir, vec3 up, vec3
     float sc_dist = clamp(d / 10000.0, 0.0, 1.0);
     fog_col = frame.fog_color.rgb;
     if (!kMobileFast || (fog_amt > 0.02 && sc_dist > 0.02)) {
-      float sc_ang = pow(clamp(dot(view_dir, sun), 0.0, 1.0), max(frame.fog_scatter.w, 1.0));
-      fog_col = mix(fog_col, frame.fog_scatter.rgb, sc_dist * sc_ang);
+      float sun_d = clamp(dot(view_dir, sun), 0.0, 1.0);
+      if (!kMobileFast || sun_d > 0.05) {
+        float sc_ang = pow(sun_d, max(frame.fog_scatter.w, 1.0));
+        fog_col = mix(fog_col, frame.fog_scatter.rgb, sc_dist * sc_ang);
+      }
     }
   } else {
     fog_amt = 0.78 * (1.0 - exp(-max(d - 60.0, 0.0) / 1400.0));
@@ -1553,7 +1556,8 @@ void main() {
     lit = mix(1.0, mix(1.0, raw_lit, term_w), shadow_scale);
     // Self-shadowing hemisphere falloff on vertical panels turned away from the directional sun.
     sun_hemi = mix(1.0, mix(0.56, 1.0, smoothstep(-0.25, 0.25, dot(n, key))), shadow_scale);
-    float sh_t = pow(clamp(0.5 + 0.5 * dot(n, up), 0.0, 1.0), 1.85) * 0.56;
+    float sh_u = clamp(0.5 + 0.5 * dot(n, up), 0.0, 1.0);
+    float sh_t = (kMobileFast ? (sh_u * sh_u) : pow(sh_u, 1.85)) * 0.56;
     vec3 sh_amb_tint = shadow_ambient_tint((1.0 - lit * sun_hemi) * shadow_scale);
     float car_ibl_amb = frame.sun_color.w >= 0.0 ? clamp(frame.car_light_top.w, 0.55, 1.45) : 1.0;
     diffuse_light = sun_col * ndl * lit * mix(0.6, 1.0, occlusion) +
@@ -1707,9 +1711,11 @@ void main() {
       bool drive_ext_glass = !cockpit_interior_glass && (kDriveMode || frame.drive.w > 0.5);
       // Dual-surface automotive safety glass Fresnel (front + internal reflection, F0~0.115) so
       // sloped rear hatches and windshields show crisp sky reflection while preserving cabin visibility.
+      float omv_g = clamp(1.0 - nv, 0.0, 1.0);
+      float omv_g2 = omv_g * omv_g;
       float F_glass = cockpit_interior_glass
-                          ? clamp(0.047 + 0.70 * pow(1.0 - nv, 4.35), 0.047, 0.92)
-                          : clamp(0.115 + 0.78 * pow(1.0 - nv, 3.20), 0.115, 0.88);
+                          ? clamp(0.047 + 0.70 * (kMobileFast ? (omv_g2 * omv_g2) : pow(omv_g, 4.35)), 0.047, 0.92)
+                          : clamp(0.115 + 0.78 * (kMobileFast ? (omv_g2 * omv_g) : pow(omv_g, 3.20)), 0.115, 0.88);
       // CAR-19: Damp exterior sky reflection & Fresnel glare when viewing through interior cabin glass.
       float glass_spec_s = cockpit_interior_glass ? 1.0 : clamp(frame.mat_car_scales.w, 0.5, 1.6);
       float glass_refl_damp =
@@ -1771,7 +1777,7 @@ void main() {
     float omv_c2 = omv_c * omv_c;
     float oml_c = 1.0 - nl_c;
     float oml_c2 = oml_c * oml_c;
-    float coat_fres_v = (!is_factory_matte && (kDriveMode || frame.drive.w > 0.5))
+    float coat_fres_v = (!kMobileFast && !is_factory_matte && (kDriveMode || frame.drive.w > 0.5))
                             ? pow(max(omv_c, 0.0), 4.5)
                             : (omv_c2 * omv_c2 * omv_c);
     float F_coat_v = clamp(F0_coat + (1.0 - F0_coat) * p_fscl * coat_fres_v, F0_coat, 0.90) * coat_mask;
@@ -1784,7 +1790,10 @@ void main() {
     float coat_env_scale = ((kDriveMode || frame.drive.w > 0.5) ? mix(0.38, 1.32, up_coat) : 0.72) *
                            (is_factory_matte ? mix(0.18, 0.65, clamp(p_fscl / 0.30, 0.0, 1.0)) : 1.0) * mat_cc_scale;
     float coat_env_lod = is_factory_matte ? 3.8 : ((klass == kCarbon && submat == 25u) ? 2.2 : 0.20);
-    vec3 coat_refl = env(r_coat, coat_env_lod) * frame.reflect_tint.rgb * occ_refl * coat_env_scale;
+    vec3 coat_refl =
+        (kMobileFast && is_inst && eye_dist > 75.0)
+            ? (mix(frame.ground_color.rgb, frame.sky_color.rgb, 0.35 + 0.65 * up_coat) * occ_refl * coat_env_scale)
+            : (env(r_coat, coat_env_lod) * frame.reflect_tint.rgb * occ_refl * coat_env_scale);
     float coat_rough = is_factory_matte ? 0.32 : ((klass == kCarbon && submat == 25u) ? 0.16 : 0.065);
     float coat_spec_scale = clamp(p_fscl * mat_cc_scale, 0.0, 1.5);
     float coat_ggx = float(ggx_d(nh_c, coat_rough)) * 0.022 * coat_spec_scale;

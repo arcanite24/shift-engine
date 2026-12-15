@@ -160,6 +160,211 @@ int64_t cell_key_2d(double x, double z, double cell_m, int64_t& out_cx, int64_t&
   return ((out_cx + (int64_t(1) << 20)) << 21) | (out_cz + (int64_t(1) << 20));
 }
 
+struct StaticDrawMergeKey {
+  int64_t cell = 0;
+  uint32_t tex[8] = {};
+  uint32_t params[4] = {};
+  uint32_t tint[4] = {};
+  uint32_t flags_u32 = 0;
+  uint8_t blend = 0;
+  uint8_t decal = 0;
+
+  bool operator==(const StaticDrawMergeKey&) const = default;
+};
+
+struct StaticDrawMergeKeyHash {
+  size_t operator()(const StaticDrawMergeKey& k) const noexcept {
+    uint64_t h = 0x517cc1b727220a95ull;
+    h = gpuworld::hash_mix(h, uint64_t(k.cell));
+    for (uint32_t t : k.tex) h = gpuworld::hash_mix(h, t);
+    for (uint32_t p : k.params) h = gpuworld::hash_mix(h, p);
+    for (uint32_t c : k.tint) h = gpuworld::hash_mix(h, c);
+    h = gpuworld::hash_mix(h, uint64_t(k.flags_u32) | (uint64_t(k.blend) << 32) | (uint64_t(k.decal) << 40));
+    return size_t(h ^ (h >> 32));
+  }
+};
+
+double merge_cell_size_m(const WorldGeometry::Draw& d) {
+  const bool is_far = d.push.params[2] > 0.5f;
+  const uint32_t fl = d.flags_u32;
+  const bool is_bb = (fl & 32u) != 0u;
+  const bool is_lod02 = (fl & (128u | 256u)) != 0u;
+  const bool is_lod_one = (fl & 512u) != 0u;
+#if defined(__ANDROID__) || defined(__EMSCRIPTEN__)
+  if (is_far) return 1024.0;
+  if (is_bb) return 192.0;
+  if (is_lod02) return 96.0;
+  if (is_lod_one) return 128.0;
+  if (d.blend == 1u) return 160.0;
+  return 256.0;
+#else
+  if (is_far) return 768.0;
+  if (is_bb) return 128.0;
+  if (is_lod02) return 64.0;
+  if (is_lod_one) return 96.0;
+  if (d.blend == 1u) return 128.0;
+  return 192.0;
+#endif
+}
+
+StaticDrawMergeKey make_static_merge_key(const WorldGeometry::Draw& d, double world_cx, double world_cz) {
+  StaticDrawMergeKey k{};
+  int64_t cx = 0, cz = 0;
+  k.cell = cell_key_2d(world_cx, world_cz, merge_cell_size_m(d), cx, cz);
+  k.tex[0] = d.texture;
+  k.tex[1] = d.texture_b;
+  k.tex[2] = d.splat;
+  k.tex[3] = d.light_map;
+  k.tex[4] = d.normal_map;
+  k.tex[5] = d.ao_map;
+  k.tex[6] = d.layer_c;
+  k.tex[7] = d.spec_map;
+  std::memcpy(k.params, d.push.params, sizeof(k.params));
+  std::memcpy(k.tint, d.push.tint, sizeof(k.tint));
+  k.flags_u32 = d.flags_u32;
+  k.blend = d.blend;
+  k.decal = d.decal;
+  return k;
+}
+
+struct MergeSourceRef {
+  const CachedRenderUnit* unit = nullptr;
+  const WorldGeometry::Draw* draw = nullptr;
+  float dx = 0.0f;
+  float dz = 0.0f;
+};
+
+void emit_merged_static_draws(std::span<const std::shared_ptr<const CachedRenderUnit>> units,
+                              const std::unordered_set<uint64_t>& prop_span_keys, double target_ox, double target_oz,
+                              WorldGeometry& out_geom) {
+  std::vector<std::vector<MergeSourceRef>> groups;
+  std::unordered_map<StaticDrawMergeKey, size_t, StaticDrawMergeKeyHash> group_by_key;
+  groups.reserve(512u);
+  group_by_key.reserve(512u);
+  bool emitted_sky = false;
+
+  for (const auto& u : units) {
+    if (!u) continue;
+    const float dx = float(u->origin_x - target_ox);
+    const float dz = float(u->origin_z - target_oz);
+    for (const auto& src_d : u->draws) {
+      if (src_d.index_count == 0u) continue;
+      if (src_d.flags_u32 == 2u && !src_d.cull) {
+        if (emitted_sky) continue;
+        emitted_sky = true;
+      }
+      const bool can_merge = src_d.cull && (src_d.flags_u32 != 2u) && (prop_span_keys.count(src_d.key) == 0u);
+      if (!can_merge) {
+        groups.push_back({MergeSourceRef{u.get(), &src_d, dx, dz}});
+        continue;
+      }
+      const double wcx = 0.5 * (double(src_d.box_min[0]) + double(src_d.box_max[0])) + u->origin_x;
+      const double wcz = 0.5 * (double(src_d.box_min[2]) + double(src_d.box_max[2])) + u->origin_z;
+      const StaticDrawMergeKey mk = make_static_merge_key(src_d, wcx, wcz);
+      auto [it, inserted] = group_by_key.emplace(mk, groups.size());
+      if (inserted) groups.emplace_back();
+      groups[it->second].push_back(MergeSourceRef{u.get(), &src_d, dx, dz});
+    }
+  }
+
+  out_geom.draws.reserve(groups.size());
+  for (const auto& refs : groups) {
+    WorldGeometry::Draw d = *refs.front().draw;
+    const uint32_t dst_vb = uint32_t(out_geom.textured_vertices.size());
+    const uint32_t dst_fi = uint32_t(out_geom.indices.size());
+    uint32_t local_v = 0u;
+    uint32_t total_idx = 0u;
+    float bmin[3] = {refs.front().draw->box_min[0] + refs.front().dx, refs.front().draw->box_min[1],
+                     refs.front().draw->box_min[2] + refs.front().dz};
+    float bmax[3] = {refs.front().draw->box_max[0] + refs.front().dx, refs.front().draw->box_max[1],
+                     refs.front().draw->box_max[2] + refs.front().dz};
+    float max_reach = refs.front().draw->prop_reach;
+    uint64_t merged_key = refs.size() == 1u ? refs.front().draw->key : 0x9e3779b97f4a7c15ull;
+
+    for (const auto& ref : refs) {
+      const auto& sd = *ref.draw;
+      const size_t base_v = out_geom.textured_vertices.size();
+      out_geom.textured_vertices.resize(base_v + sd.vertex_count);
+      for (uint32_t v = 0; v < sd.vertex_count; ++v) {
+        WorldVertex wv = ref.unit->vertices[size_t(sd.vertex_begin) + v];
+        wv.position[0] += ref.dx;
+        wv.position[2] += ref.dz;
+        out_geom.textured_vertices[base_v + v] = wv;
+      }
+      const uint32_t* src_idx = ref.unit->indices.data() + sd.first_index;
+      const size_t base_i = out_geom.indices.size();
+      out_geom.indices.resize(base_i + sd.index_count);
+      for (uint32_t k = 0; k < sd.index_count; ++k) out_geom.indices[base_i + k] = local_v + src_idx[k];
+      local_v += sd.vertex_count;
+      total_idx += sd.index_count;
+      bmin[0] = std::min(bmin[0], sd.box_min[0] + ref.dx);
+      bmin[1] = std::min(bmin[1], sd.box_min[1]);
+      bmin[2] = std::min(bmin[2], sd.box_min[2] + ref.dz);
+      bmax[0] = std::max(bmax[0], sd.box_max[0] + ref.dx);
+      bmax[1] = std::max(bmax[1], sd.box_max[1]);
+      bmax[2] = std::max(bmax[2], sd.box_max[2] + ref.dz);
+      max_reach = std::max(max_reach, sd.prop_reach);
+      if (refs.size() > 1u) merged_key = gpuworld::hash_mix(merged_key, sd.key);
+    }
+
+    for (int k = 0; k < 3; ++k) d.box_min[k] = bmin[k], d.box_max[k] = bmax[k];
+    d.prop_reach = max_reach;
+    d.vertex_begin = dst_vb;
+    d.vertex_count = local_v;
+    d.first_index = dst_fi;
+    d.index_count = total_idx;
+    d.vertex_offset = int32_t(dst_vb);
+    d.key = (merged_key == 0u) ? 1ull : merged_key;
+    out_geom.draws.push_back(std::move(d));
+  }
+}
+
+void emit_unmerged_draws(std::span<const std::shared_ptr<const CachedRenderUnit>> units,
+                         const std::unordered_set<uint64_t>& live_keys, bool omit_live_verts, double target_ox,
+                         double target_oz, size_t total_draws, WorldGeometry& out_geom) {
+  out_geom.draws.reserve(total_draws);
+  bool emitted_sky = false;
+  for (const auto& u : units) {
+    if (!u) continue;
+    const float dx = float(u->origin_x - target_ox);
+    const float dz = float(u->origin_z - target_oz);
+    for (const auto& src_d : u->draws) {
+      if (src_d.index_count == 0u) continue;
+      if (src_d.flags_u32 == 2u && !src_d.cull) {
+        if (emitted_sky) continue;
+        emitted_sky = true;
+      }
+      WorldGeometry::Draw d = src_d;
+      d.box_min[0] += dx, d.box_max[0] += dx;
+      d.box_min[2] += dz, d.box_max[2] += dz;
+      if (omit_live_verts && (live_keys.count(d.key) != 0u)) {
+        d.vertex_begin = 0u;
+        d.first_index = 0u;
+        d.vertex_offset = 0;
+      } else {
+        const uint32_t dst_vb = uint32_t(out_geom.textured_vertices.size());
+        const uint32_t dst_fi = uint32_t(out_geom.indices.size());
+        out_geom.textured_vertices.resize(size_t(dst_vb) + d.vertex_count);
+        for (uint32_t v = 0; v < d.vertex_count; ++v) {
+          WorldVertex wv = u->vertices[size_t(src_d.vertex_begin) + v];
+          wv.position[0] += dx;
+          wv.position[2] += dz;
+          out_geom.textured_vertices[size_t(dst_vb) + v] = wv;
+        }
+        out_geom.indices.insert(out_geom.indices.end(), u->indices.data() + src_d.first_index,
+                                u->indices.data() + size_t(src_d.first_index) + d.index_count);
+        d.vertex_begin = dst_vb;
+        d.first_index = dst_fi;
+        // CachedRenderUnit indices are relocalized to [0, d.vertex_count); non-arena CPU direct
+        // draws (Android, macOS MoltenVK, WebGPU, SHIFT_GPU_WORLD=0) pass d.vertex_offset directly
+        // to vkCmdDrawIndexed while GPU-arena draws overwrite it in place_world_arena().
+        d.vertex_offset = int32_t(dst_vb);
+      }
+      out_geom.draws.push_back(std::move(d));
+    }
+  }
+}
+
 }  // namespace
 
 WorldRenderChunkCache::WorldRenderChunkCache(size_t max_bytes) : max_bytes_(max_bytes) {}
@@ -356,7 +561,7 @@ void assemble_delta_geometry(std::span<const std::shared_ptr<const CachedRenderU
                              std::vector<Showroom::StagedWorld::TreeRaw>& out_trees,
                              std::vector<std::pair<uint64_t, std::vector<gpuworld::PropSpan>>>& out_prop_spans,
                              std::vector<uint32_t>& out_pins, std::vector<uint32_t>& out_required_base,
-                             size_t& out_chunk_count) {
+                             size_t& out_chunk_count, bool merge_static_draws) {
   out_geom = WorldGeometry{};
   out_geom.textured = true;
   out_trees.clear();
@@ -387,50 +592,14 @@ void assemble_delta_geometry(std::span<const std::shared_ptr<const CachedRenderU
   }
   out_pins.assign(pin_set.begin(), pin_set.end());
   out_required_base.assign(req_set.begin(), req_set.end());
-  out_geom.draws.reserve(total_draws);
   out_geom.textured_vertices.reserve(std::max<size_t>(delta_verts, 1u));
   out_geom.indices.reserve(std::max<size_t>(delta_idxs, 3u));
   out_trees.reserve(total_trees);
   std::unordered_set<uint64_t> seen_prop_keys;
-  bool emitted_sky = false;
   for (const auto& u : units) {
     if (!u) continue;
     const float dx = float(u->origin_x - target_ox);
     const float dz = float(u->origin_z - target_oz);
-    for (const auto& src_d : u->draws) {
-      if (src_d.index_count == 0u) continue;
-      if (src_d.flags_u32 == 2u && !src_d.cull) {
-        if (emitted_sky) continue;
-        emitted_sky = true;
-      }
-      WorldGeometry::Draw d = src_d;
-      d.box_min[0] += dx, d.box_max[0] += dx;
-      d.box_min[2] += dz, d.box_max[2] += dz;
-      if (omit_live_verts && (live_keys.count(d.key) != 0u)) {
-        d.vertex_begin = 0u;
-        d.first_index = 0u;
-        d.vertex_offset = 0;
-      } else {
-        const uint32_t dst_vb = uint32_t(out_geom.textured_vertices.size());
-        const uint32_t dst_fi = uint32_t(out_geom.indices.size());
-        out_geom.textured_vertices.resize(size_t(dst_vb) + d.vertex_count);
-        for (uint32_t v = 0; v < d.vertex_count; ++v) {
-          WorldVertex wv = u->vertices[size_t(src_d.vertex_begin) + v];
-          wv.position[0] += dx;
-          wv.position[2] += dz;
-          out_geom.textured_vertices[size_t(dst_vb) + v] = wv;
-        }
-        out_geom.indices.insert(out_geom.indices.end(), u->indices.data() + src_d.first_index,
-                                u->indices.data() + size_t(src_d.first_index) + d.index_count);
-        d.vertex_begin = dst_vb;
-        d.first_index = dst_fi;
-        // CachedRenderUnit indices are relocalized to [0, d.vertex_count); non-arena CPU direct
-        // draws (Android, macOS MoltenVK, WebGPU, SHIFT_GPU_WORLD=0) pass d.vertex_offset directly
-        // to vkCmdDrawIndexed while GPU-arena draws overwrite it in place_world_arena().
-        d.vertex_offset = int32_t(dst_vb);
-      }
-      out_geom.draws.push_back(std::move(d));
-    }
     for (const auto& t : u->trees) {
       Showroom::StagedWorld::TreeRaw tr = t;
       tr.base[0] += dx;
@@ -440,6 +609,11 @@ void assemble_delta_geometry(std::span<const std::shared_ptr<const CachedRenderU
     for (const auto& ps : u->prop_spans) {
       if (seen_prop_keys.insert(ps.first).second) out_prop_spans.push_back(ps);
     }
+  }
+  if (!omit_live_verts && merge_static_draws) {
+    emit_merged_static_draws(units, seen_prop_keys, target_ox, target_oz, out_geom);
+  } else {
+    emit_unmerged_draws(units, live_keys, omit_live_verts, target_ox, target_oz, total_draws, out_geom);
   }
   if (!out_geom.draws.empty() && out_geom.indices.empty()) {
     out_geom.textured_vertices.push_back(WorldVertex{});

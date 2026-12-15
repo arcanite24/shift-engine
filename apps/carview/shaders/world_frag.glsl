@@ -344,8 +344,11 @@ mediump vec3 apply_haze_dir(mediump vec3 colour, highp float d, mediump vec3 vie
     mediump float sc_dist = clamp(d / 10000.0, 0.0, 1.0);
     mediump vec3 fog_col = frame.fog_color.rgb;
     if (!kMobileFast || (fog_amt > 0.02 && sc_dist > 0.02)) {
-      mediump float sc_ang = pow(clamp(dot(view_dir, sun), 0.0, 1.0), max(frame.fog_scatter.w, 1.0));
-      fog_col = mix(fog_col, frame.fog_scatter.rgb, sc_dist * sc_ang);
+      mediump float sun_d = clamp(dot(view_dir, sun), 0.0, 1.0);
+      if (!kMobileFast || sun_d > 0.05) {
+        mediump float sc_ang = pow(sun_d, max(frame.fog_scatter.w, 1.0));
+        fog_col = mix(fog_col, frame.fog_scatter.rgb, sc_dist * sc_ang);
+      }
     }
     return colour * (1.0 - fog_amt) + fog_amt * fog_col;
   }
@@ -606,7 +609,7 @@ float sun_shadow_fast_1tap(highp vec3 p, mediump vec3 n) {
 }
 
 float sun_shadow(highp vec3 p, vec3 n, bool allow_pcss, bool fast_1tap) {
-  if (kMobileFast && fast_1tap && !kThreeCascades) return sun_shadow_fast_1tap(p, n);
+  if (kMobileFast && !kThreeCascades && (fast_1tap || frame.shadow.w <= 1.5)) return sun_shadow_fast_1tap(p, n);
   highp vec4 sc, sc2;
   highp float layer, layer2;
   float c_scale, fade_out, blend;
@@ -891,10 +894,13 @@ void main() {
       bb_gnd_col = mix(bb_gnd_col, frame.track_dark_color.rgb, clamp(frame.track_dark_color.w, 0.0, 1.0));
     }
     float bb_sh_scale = frame.sun_color.w >= 0.0 ? clamp(frame.sun_color.w, 0.0, 1.0) : clamp(frame.shadow.z, 0.0, 1.0);
-    vec3 bb_albedo = early_cutout_t.rgb * (1.85 * pow(max(v_colour.rgb, vec3(0.0)), vec3(1.35)));
+    vec3 bb_vc = max(v_colour.rgb, vec3(0.0));
+    vec3 bb_tint = kMobileFast ? (bb_vc * mix(vec3(1.0), sqrt(bb_vc), 0.70)) : pow(bb_vc, vec3(1.35));
+    vec3 bb_albedo = early_cutout_t.rgb * (1.85 * bb_tint);
     float bb_ndl = max(dot(bb_n, bb_sun), 0.0);
     float bb_raw_sh = 1.0;
-    if (bb_sh_scale > 0.001 && (!kMobileFast || kThreeCascades || bb_eye_dist < 420.0)) {
+    highp float bb_sh_lim = (kMobileFast && !kThreeCascades && frame.shadow.w <= 1.5) ? 240.0 : 420.0;
+    if (bb_sh_scale > 0.001 && (!kMobileFast || kThreeCascades || bb_eye_dist < bb_sh_lim)) {
       float bb_sv = sun_shadow(v_position, bb_up, false, true);
       bb_raw_sh = mix(0.32, 1.0, bb_sv);
     }
@@ -907,7 +913,7 @@ void main() {
     float bb_sss_vis = smoothstep(0.02, 0.22, clamp(dot(bb_up, bb_sun), 0.0, 1.0));
     if (bb_sss_vis > 0.001) {
       mediump float bb_bsd = clamp(dot(bb_view, -bb_sun), 0.0, 1.0);
-      mediump float bb_bs = pow(bb_bsd, 1.8);
+      mediump float bb_bs = kMobileFast ? (bb_bsd * bb_bsd) : pow(bb_bsd, 1.8);
       mediump float bb_rw = clamp(dot(-bb_n, bb_sun) * 0.5 + 0.5, 0.0, 1.0);
       bb_col += bb_albedo * (vec3(1.26, 1.08, 0.74) * frame.mat_foliage_water.rgb) * bb_sun_col *
                 (bb_bs * 0.62 + bb_rw * 0.38) * mix(0.50, 1.0, bb_shade) * (0.66 * bb_sss_vis) * draw.up.w;
@@ -944,7 +950,8 @@ void main() {
     float cov_sh_scale = frame.sun_color.w >= 0.0 ? clamp(frame.sun_color.w, 0.0, 1.0) : clamp(frame.shadow.z, 0.0, 1.0);
     float cov_ndl = max(dot(cov_n, cov_sun), 0.0);
     float cov_raw_sh = 1.0;
-    if (cov_sh_scale > 0.001 && cov_ndl > 0.0 && (!kMobileFast || kThreeCascades || cov_eye_dist < 420.0)) {
+    highp float cov_sh_lim = (!kThreeCascades && frame.shadow.w <= 1.5) ? 240.0 : 420.0;
+    if (cov_sh_scale > 0.001 && cov_ndl > 0.0 && (kThreeCascades || cov_eye_dist < cov_sh_lim)) {
       cov_raw_sh = sun_shadow(v_position, cov_n, false, true);
     }
     mediump float cov_shade = mix(1.0, cov_raw_sh, cov_sh_scale);
@@ -961,7 +968,7 @@ void main() {
       float cov_sss_vis = smoothstep(0.02, 0.22, clamp(dot(cov_up, cov_sun), 0.0, 1.0));
       if (cov_sss_vis > 0.001) {
         mediump float cbsd = clamp(dot(cov_view, -cov_sun), 0.0, 1.0);
-        mediump float cbs = pow(cbsd, 1.8);
+        mediump float cbs = cbsd * cbsd;
         mediump float crw = clamp(dot(-cov_n, cov_sun) * 0.5 + 0.5, 0.0, 1.0);
         cov_col += cov_t.rgb * (vec3(1.26, 1.08, 0.74) * frame.mat_foliage_water.rgb) * cov_sun_col *
                    (cbs * 0.62 + crw * 0.38) * mix(0.50, 1.0, cov_shade) * (0.72 * cov_sss_vis) * cov_ao * draw.up.w;
@@ -986,7 +993,8 @@ void main() {
           vec4 ck = texture(headlight_cookie, buv);
           float pat = max(max(ck.r, ck.g), ck.b) * max(ck.a, 0.25);
           highp float dist = sqrt(d2);
-          float att = pow(clamp(1.0 - dist / range, 0.0, 1.0), 1.65);
+          float att_u = clamp(float(1.0 - dist / range), 0.0, 1.0);
+          float att = att_u * sqrt(att_u);
           float edge = smoothstep(0.0, 0.22, float(buv.x)) * (1.0 - smoothstep(0.78, 1.0, float(buv.x))) *
                        smoothstep(0.0, 0.16, float(buv.y)) * (1.0 - smoothstep(0.84, 1.0, float(buv.y)));
           float nl_hl = dot(cov_n, vec3(-to_p / dist));
@@ -1480,7 +1488,10 @@ void main() {
     }
   }
   // Tree sprites: soft linearize vertex tint without crushing distant conifers to black silhouettes.
-  if ((flags & kFlagBillboard) != 0u) t.rgb *= 1.85 * pow(max(v_colour.rgb, vec3(0.0)), vec3(1.35));
+  if ((flags & kFlagBillboard) != 0u) {
+    vec3 bvc = max(v_colour.rgb, vec3(0.0));
+    t.rgb *= 1.85 * (kMobileFast ? (bvc * mix(vec3(1.0), sqrt(bvc), 0.70)) : pow(bvc, vec3(1.35)));
+  }
 #endif
 
   vec3 n = n_geom;
@@ -1572,7 +1583,8 @@ void main() {
 
   float spec_mask = 1.0;
   bool has_real_spec = !kEnvProbe && (flags & kFlagSpecMap) != 0u && !spec_slot_is_norm_b && (flags & kFlagBillboard) == 0u &&
-                       !(kMobileFast && (flags & (kFlagVertexBlend | kFlagSplat)) != 0u && (flags & kFlagNormalMap) != 0u);
+                       !(kMobileFast && (flags & (kFlagVertexBlend | kFlagSplat)) != 0u && (flags & kFlagNormalMap) != 0u) &&
+                       (!kMobileFast || ((flags & kFlagRoad) != 0u) || eye_dist < 48.0);
   if (has_real_spec) {
     highp vec2 sp_uv = v_uv0 * draw.tint.xy;
     highp vec2 sp_dx = uv0_dx_quad * draw.tint.xy;
@@ -1621,8 +1633,9 @@ void main() {
   bool is_bb_shadow = (flags & kFlagBillboard) != 0u;
   bool is_flag_cloth = ((flags & kFlagAnimFlag) != 0u) && ((flags & kFlagGrass) == 0u);
   bool is_fol_soft = is_bb_shadow || ((flags & kFlagAnimFlag) != 0u);
+  highp float sh_dist_lim = (kMobileFast && !kThreeCascades && frame.shadow.w <= 1.5) ? 240.0 : 420.0;
   if (shadow_scale > 0.001 && (is_bb_shadow || ndl > 0.0) &&
-      (!kMobileFast || kThreeCascades || eye_dist < 420.0)) {
+      (!kMobileFast || kThreeCascades || eye_dist < sh_dist_lim)) {
     // Tree billboard cards, alpha-cutout foliage (world_coverage_, kWorldPassMode == 2), and
     // wind-animated flags (offset along sun/up so waving cloth never self-shadows its static CSM plane)
     // use 1-tap hardware bilinear compare; solid world opaque geometry uses full 4-tap PCF.
@@ -1679,7 +1692,7 @@ void main() {
     float sss_vis = smoothstep(0.02, 0.22, sun_elev_fol);
     if (sss_vis > 0.001) {
       mediump float bs_d = clamp(dot(view, -sun), 0.0, 1.0);
-      mediump float back_scatter = pow(bs_d, 1.8);
+      mediump float back_scatter = kMobileFast ? (bs_d * bs_d) : pow(bs_d, 1.8);
       mediump float rim_wrap = clamp(dot(-n, sun) * 0.5 + 0.5, 0.0, 1.0);
       mediump float sss_gain = ((flags & kFlagBillboard) != 0u ? 0.92 : 1.02) * sss_vis;
       mediump vec3 fol_sss = t.rgb * (vec3(1.28, 1.10, 0.76) * frame.mat_foliage_water.rgb) * sun_col *
@@ -1737,7 +1750,7 @@ void main() {
     float r_up = dot(r_dir, up);
     if (r_up < 0.04) r_dir = normalize(r_dir + up * (0.04 - r_up));
     float refl_mip = mix(2.5, 1.2, clamp(refl_strength * 0.45, 0.0, 1.0));
-    vec3 env_refl = (frame.shadow_far_bias.z > 0.5)
+    vec3 env_refl = (frame.shadow_far_bias.z > 0.5 && (!kMobileFast || eye_dist < 120.0))
                         ? sanitize_hdr(textureLod(environment, render_to_game_dir(r_dir), refl_mip).rgb, 32.0)
                         : mix(gnd_col, sky_col, smoothstep(-0.08, 0.35, dot(r_dir, up))) * ibl_amb;
     float up_fac = clamp(dot(n, up) * 0.5 + 0.5, 0.0, 1.0);
@@ -1829,7 +1842,8 @@ void main() {
       vec4 ck = texture(headlight_cookie, buv);
       float pattern = max(max(ck.r, ck.g), ck.b) * max(ck.a, 0.25);
       highp float dist = sqrt(d2);
-      float att = pow(clamp(1.0 - dist / range, 0.0, 1.0), 1.42);
+      float att_u = clamp(float(1.0 - dist / range), 0.0, 1.0);
+      float att = kMobileFast ? (att_u * sqrt(att_u)) : pow(att_u, 1.42);
       float edge = smoothstep(0.0, 0.16, buv.x) * (1.0 - smoothstep(0.84, 1.0, buv.x)) *
                    smoothstep(0.0, 0.14, buv.y) * (1.0 - smoothstep(0.86, 1.0, buv.y));
       float nl_hl = dot(n, vec3(-to_p / dist));

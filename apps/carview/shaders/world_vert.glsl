@@ -389,20 +389,23 @@ void main() {
   } else if ((flags & kFlagAnimFlag) != 0u) {
     // Waving flag cloth displacement (ANIM_FLAG*): pin pole side (uv0.x ~ 0 / low vertex-alpha weight),
     // ripple free edge smoothly along a horizontal wind-perpendicular axis so curved feather flags never shred.
-    float t = frame.env_basis_x.w;
-    float wspd_raw, wamp_raw;
-    resolve_wind_params(wspd_raw, wamp_raw);
-    float wspd = clamp(max(wspd_raw, 0.8), 0.8, 2.2);
-    float wamp = clamp(wamp_raw, 0.05, 0.45);
-    vec2 w_xz = dynamic_wind_xz(t, wspd);
-    float pin = clamp(in_uv0.x, 0.0, 1.0) * smoothstep(0.0, 0.25, max(in_colour.a, in_uv0.x));
-    float phase = dot(in_pos.xyz, vec3(w_xz.x * 1.35, 0.65, w_xz.y * 1.35));
-    float wave = sin(t * (2.6 + wspd * 1.4) - phase) + 0.25 * sin(t * 5.4 - phase * 1.6);
-    vec3 horiz_n = vec3(v_normal.x, 0.0, v_normal.z);
-    vec3 fallback_dir = normalize(frame.env_basis_x.xyz * w_xz.x + frame.env_basis_z.xyz * w_xz.y);
-    vec3 wave_dir = length(horiz_n) > 0.15 ? normalize(horiz_n) : fallback_dir;
-    world.xyz += wave_dir * (wave * pin * (0.025 + wamp * 0.07));
-    v_position = world.xyz;
+    vec3 flag_to_eye = world.xyz - frame.eye.xyz;
+    if (dot(flag_to_eye, flag_to_eye) < 110.0 * 110.0) {
+      float t = frame.env_basis_x.w;
+      float wspd_raw, wamp_raw;
+      resolve_wind_params(wspd_raw, wamp_raw);
+      float wspd = clamp(max(wspd_raw, 0.8), 0.8, 2.2);
+      float wamp = clamp(wamp_raw, 0.05, 0.45);
+      vec2 w_xz = dynamic_wind_xz(t, wspd);
+      float pin = clamp(in_uv0.x, 0.0, 1.0) * smoothstep(0.0, 0.25, max(in_colour.a, in_uv0.x));
+      float phase = dot(in_pos.xyz, vec3(w_xz.x * 1.35, 0.65, w_xz.y * 1.35));
+      float wave = sin(t * (2.6 + wspd * 1.4) - phase) + 0.25 * sin(t * 5.4 - phase * 1.6);
+      vec3 horiz_n = vec3(v_normal.x, 0.0, v_normal.z);
+      vec3 fallback_dir = normalize(frame.env_basis_x.xyz * w_xz.x + frame.env_basis_z.xyz * w_xz.y);
+      vec3 wave_dir = length(horiz_n) > 0.15 ? normalize(horiz_n) : fallback_dir;
+      world.xyz += wave_dir * (wave * pin * (0.025 + wamp * 0.07));
+      v_position = world.xyz;
+    }
   } else if ((flags & kFlagGrass) != 0u) {
     // Procedural grass quads are static (no wind sway) and collapse to zero-area past draw distance.
     float d_grass = length(world.xyz - frame.eye.xyz);

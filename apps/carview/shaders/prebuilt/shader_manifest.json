@@ -46,21 +46,21 @@
     {
       "name": "showroom_frag.glsl",
       "kind": "header",
-      "lines": 1947,
+      "lines": 1956,
       "uses_bda": false,
       "notes": []
     },
     {
       "name": "world_frag.glsl",
       "kind": "header",
-      "lines": 1979,
+      "lines": 1993,
       "uses_bda": false,
       "notes": []
     },
     {
       "name": "world_vert.glsl",
       "kind": "header",
-      "lines": 463,
+      "lines": 466,
       "uses_bda": false,
       "notes": []
     }
@@ -2093,7 +2093,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 255268,
+      "spirv_bytes": 256440,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -2377,7 +2377,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 224464,
+      "spirv_bytes": 225312,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -3682,7 +3682,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 246016,
+      "spirv_bytes": 248988,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -3870,7 +3870,7 @@
       "stage": "vertex",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 25280,
+      "spirv_bytes": 25504,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -4026,7 +4026,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 253808,
+      "spirv_bytes": 256780,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -4182,7 +4182,7 @@
       "stage": "vertex",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 27932,
+      "spirv_bytes": 28156,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -4271,7 +4271,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 127088,
+      "spirv_bytes": 128316,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -4426,7 +4426,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 120404,
+      "spirv_bytes": 121632,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
