@@ -29,7 +29,7 @@
 #include "game_hud.h"
 #include "hud.h"
 #include "race/career.h"
-#include "race_view.h"
+#include "race/event.h"
 #include "renderer.h"
 #include "showroom.h"
 #include "world/collision.h"

@@ -187,7 +187,7 @@ bool load_freeroam_cutscenes(const std::filesystem::path& game_root, Library& ou
 // track's own set under Tracks/ (cutscenes_<Tracks.DevName>.xml), whose
 // cutscenes are named <name>_<DevName>.
 inline constexpr const char* kRaceCutscenesMember = "Colorado/Cutscenes/cutscenes_default_race.xml";
-std::string track_cutscenes_member(std::string_view dev_name);
+std::string track_cutscenes_member(std::string_view dev_name, std::string_view world_prefix = "Colorado");
 // Appends the cutscenes of one gamemodes.zip member to `out`.
 bool load_gamemodes_cutscenes(const std::filesystem::path& game_root, std::string_view member, Library& out,
                               std::string* error);

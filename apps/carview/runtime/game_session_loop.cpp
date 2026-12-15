@@ -6,7 +6,7 @@
 #include <cstdio>
 
 #include "audio/multi_title_audio.h"
-#include "drive_app.h"
+#include "drive_helpers_runtime.h"
 #include "fmv/vfs_fmv_runner.h"
 #include "render/render_depth.h"
 #include "runtime/game_session.h"
@@ -719,30 +719,30 @@ int GameSession::run_headless_loop() {
   return rc;
 }
 
-int run_game_session(DriveApp& app, const shift::IGameModule& game_module) {
+int run_game_session(const DriveConfig& cfg, const shift::IGameModule& game_module) {
+  if (!cfg.menu_png.empty()) {
+    UiFontCache font_cache;
+    return run_headless_menu_dumps(cfg, font_cache);
+  }
   const shift::GameDescriptor& desc = game_module.descriptor();
   auto director = create_title_session_director(desc.id, desc.format_family);
   if (!director) {
     std::fprintf(stderr, "carview: unsupported game id '%s'\n", desc.id.c_str());
     return 2;
   }
-  int standalone_rc = 0;
-  if (director->try_run_standalone(app, game_module, standalone_rc)) {
-    return standalone_rc;
-  }
 
   GameSession session;
   session.title = std::move(director);
   int exit_code = 0;
-  if (!session.init_all(app, game_module, exit_code)) {
+  if (!session.init_all(cfg, game_module, exit_code)) {
     return exit_code;
   }
-  if (const int intro_rc = run_vfs_play_intro_cli(app, session.vfs, session.game_id, session.badge); intro_rc >= 0) {
+  if (const int intro_rc = run_vfs_play_intro_cli(cfg, session.vfs, session.game_id, session.badge); intro_rc >= 0) {
     session.title->shutdown_title_audio(session);
     session.sys.gpu_host.shutdown();
     return intro_rc;
   }
-  return app.headless ? session.run_headless_loop() : session.run_interactive_loop();
+  return cfg.headless ? session.run_headless_loop() : session.run_interactive_loop();
 }
 
 }  // namespace carview

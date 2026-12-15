@@ -11,6 +11,7 @@
 #include "audio/xma_decode.h"
 #include "cars/mods.h"
 #include "shift/core/string_utils.h"
+#include "shift/core/xbox_content_paths.h"
 
 namespace audio {
 namespace {
@@ -622,11 +623,15 @@ void SfxEngineOps::load_burble_and_opponents(const std::filesystem::path& audio_
 }
 
 void SfxEngineOps::load_showcase_banks(const std::filesystem::path& audio_dir, std::vector<DecodeJob>& jobs) {
-  auto trig_dir = audio_dir / "Tracks" / "Colorado";
-  if (!io_exists(cars::mods::resolve(trig_dir / "Triggerable_Events.fev")) &&
-      !io_exists(cars::mods::resolve(trig_dir / "Triggerable_Events.fsb"))) {
-    trig_dir = audio_dir / "Tracks" / "Anthem";
+  std::filesystem::path trig_dir;
+  for (const auto& dir : shift::core::find_track_subdirs(audio_dir / "Tracks")) {
+    if (io_exists(cars::mods::resolve(dir / "Triggerable_Events.fev")) ||
+        io_exists(cars::mods::resolve(dir / "Triggerable_Events.fsb"))) {
+      trig_dir = dir;
+      break;
+    }
   }
+  if (trig_dir.empty()) return;
   bool h_p51 = false, h_bi = false, h_heli = false, h_bal = false, h_jet = false;
   auto match_aircraft = [&](const std::string& s, const std::filesystem::path& bank, uint32_t sub) {
     if (!h_p51 && s.find("p51") != std::string::npos) {

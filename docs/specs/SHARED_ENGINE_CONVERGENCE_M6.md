@@ -92,15 +92,15 @@
 
 ---
 
-## 3. Target End-State Metrics
+## 3. Target & Verified End-State Metrics
 
-| Metric | Current (`5c83d2e3`) | M6 Target |
-|---|---:|---:|
-| Active engine runtime loops | **2** (`DriveWorldHost` + `GameSession`) | **1** (`GameSession` for all titles) |
-| `apps/carview/titles/fh2/` | `43` files / `15,376 LOC` | `<= 24` files / `<= 8,500 LOC` |
-| `games/fh2/` | `28` files / `10,744 LOC` | `<= 22` files / `<= 8,500 LOC` |
-| FH2 entries in `code-quality-baseline.json` | `4` | `0` |
-| Flat `apps/carview/*.cpp` legacy monoliths | `152,622 LOC` | `<= 95,000 LOC` (retiring `drive_*.cpp` + extracted hosts) |
-| Shared FMOD audio / peripherals / damage / photo / workshop | FH1-only | **All 4 titles (FH1, FH2, FM3, FM4)** |
-| Procedural sine-wave SFX on retail discs | Active in FM3/FM4 | **0** |
-| Hardcoded Colorado/Anthem paths in `libs/` | ~25+ sites | **0** |
+| Metric | Baseline (`5c83d2e3`) | M6 Target | M6 Verified End-State |
+|---|---:|---:|---:|
+| Active engine runtime loops | **2** (`DriveWorldHost` + `GameSession`) | **1** (`GameSession` for all titles) | **1** (`GameSession` for FH1, FH2, FM3, FM4, Demo Arcade; `DriveWorldHost` deleted) |
+| `apps/carview/titles/fh2/` | `43` files / `15,376 LOC` | `<= 24` files / `<= 8,500 LOC` | `21` files / `9,103 LOC` (`-40.8%`, `22` files retired) |
+| `games/fh2/` | `28` files / `10,744 LOC` | `<= 22` files / `<= 8,500 LOC` | `26` files / `8,497 LOC` (`-2,247 LOC`) |
+| FH2 entries in `code-quality-baseline.json` | `4` | `0` | **`0`** (`324` total baseline entries remaining, `-33` in M6.5) |
+| Flat `apps/carview/*.cpp` legacy monoliths | `152,622 LOC` (`.h+.cpp`) | `<= 95,000 LOC` (`.cpp`) | **`87,823 LOC`** (`.cpp`, `95` files; `51` legacy `drive_*`/`fh1test_*` files retired) |
+| Shared FMOD audio / peripherals / damage / photo / workshop | FH1-only | **All 4 titles (FH1, FH2, FM3, FM4)** | **All 4 titles** on shared `FmodSessionAdapter`, `PeripheralHost`, `SessionDamageHost`, `PhotoModeSession`, `SharedWorkshopHost`, `SharedPaintLiveryHost` |
+| Procedural sine-wave SFX on retail discs | Active in FM3/FM4 | **0** | **`0`** (real XMA2/FSB banks verified live on FH1, FH2, FM3) |
+| Hardcoded Title ID / `1600_pri_65` / `Tracks/{Colorado,Anthem}` in `libs/` audio/cars/world/freeroam | ~25+ sites | Parameterized via `xbox_content_paths.h` & VFS | **Parameterized** (`shift/core/xbox_content_paths.h`; `Q015` expanded to block `titles/*` includes and `is_<title>()` helpers) |

@@ -10,6 +10,7 @@
 #include "audio/xma_decode.h"
 #include "cars/mods.h"
 #include "shift/core/string_utils.h"
+#include "shift/core/xbox_content_paths.h"
 
 namespace audio {
 namespace {
@@ -88,7 +89,6 @@ void collect_rally_audio_roots(const std::filesystem::path& root, std::vector<st
   push_if_dir(root / "audio");
   push_if_dir(root / "Media" / "audio");
   push_if_dir(root / "media" / "audio");
-  push_if_dir(root / "Media" / "DLCZips" / "1600_pri_65" / "Media" / "audio");
   auto scan_dlczips = [&](const std::filesystem::path& dz) {
     if (!std::filesystem::is_directory(dz, ec)) return;
     for (const auto& z : std::filesystem::directory_iterator(dz, ec)) {
@@ -98,8 +98,7 @@ void collect_rally_audio_roots(const std::filesystem::path& root, std::vector<st
     }
   };
   scan_dlczips(root / "Media" / "DLCZips");
-  for (const auto& pr : {root / "user" / "0000000000000000" / "4D5309C9" / "00000002", root / "00000002", root}) {
-    if (!std::filesystem::is_directory(pr, ec)) continue;
+  for (const auto& pr : shift::core::find_xbox_dlc_package_roots(root)) {
     for (const auto& pkg : std::filesystem::directory_iterator(pr, ec)) {
       if (pkg.is_directory(ec)) scan_dlczips(pkg.path() / "Media" / "DLCZips");
     }

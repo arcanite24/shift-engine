@@ -45,7 +45,6 @@ namespace carview {
 
 struct AudioConfig;
 struct CheckpointArchGpuPose;
-struct DriveApp;
 struct GameSession;
 struct GpuCarPose;
 struct MinimapCarMarker;
@@ -79,9 +78,6 @@ class ITitleSessionDirector {
   virtual ~ITitleSessionDirector() = default;
 
   virtual TitleSessionCaps caps() const = 0;
-
-  // Optional standalone runner for titles that still own a legacy DriveApp loop (e.g. FH1).
-  virtual bool try_run_standalone(DriveApp&, const shift::IGameModule&, int&) { return false; }
 
   // Stage 1-2: Mount content, open IRacingCatalog, open IWorldBackend.
   virtual bool mount_and_open_catalog(GameSession& s, int& out_exit_code) = 0;

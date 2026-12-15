@@ -1,7 +1,6 @@
-// Native `.fh1test` (pinyon-shift-fh1-render-test-v1) parser, 60 Hz XInput
-// mapper, `--camera-lock` JSON loader, 60 Hz JSONL physics telemetry formatter,
-// UI4 draw-list semantic dumper (`<name>.ui.json`), and 2D UI alpha mask writer
-// (`<name>.mask.png`) for SPVA lockstep parity runs.
+// Title-agnostic `.fh1test` script parser, 60 Hz XInput mapper, `--camera-lock` JSON loader,
+// 60 Hz physics JSONL formatter, semantic UI tree exporter (`<name>.ui.json`), and GPU/CPU
+// UI alpha mask writer (`<name>.mask.png`) shared across all titles in GameSession.
 #pragma once
 
 #include <array>
@@ -16,11 +15,13 @@
 #include "drive/cameras.h"
 #include "drive/controls.h"
 #include "drive/vehicle.h"
-#include "fh1test_ui_dump.h"
+#include "ui.h"
 
 namespace carview {
 
-// Standard Xbox 360 XInput button bitmasks (matches horizon1-recomp .fh1test).
+class Renderer;
+
+// Standard Xbox 360 XInput button bitmasks.
 inline constexpr uint16_t kXInputDPadUp = 0x0001u;
 inline constexpr uint16_t kXInputDPadDown = 0x0002u;
 inline constexpr uint16_t kXInputDPadLeft = 0x0004u;
@@ -35,6 +36,14 @@ inline constexpr uint16_t kXInputA = 0x1000u;
 inline constexpr uint16_t kXInputB = 0x2000u;
 inline constexpr uint16_t kXInputX = 0x4000u;
 inline constexpr uint16_t kXInputY = 0x8000u;
+
+struct Fh1UiTextNode {
+  std::string path;
+  std::string text;
+  std::array<float, 4> screen_bbox{0.0f, 0.0f, 0.0f, 0.0f};
+  bool visible = true;
+  std::string active_bgf_slide;
+};
 
 struct Fh1TestGamepad {
   uint16_t buttons = 0;
@@ -83,14 +92,12 @@ struct Fh1TestScript {
   uint64_t audio_capture_frame = 0;
   uint64_t stop_frame = 0;
 
-  // Piecewise-constant XInput state active at logical script `frame`.
   Fh1TestGamepad sample_input(uint64_t frame) const;
 };
 
 bool parse_fh1test_script(std::string_view text, Fh1TestScript& out, std::string& error);
 bool load_fh1test_script(const std::filesystem::path& path, Fh1TestScript& out, std::string& error);
 
-// Optional `--camera-lock <pose.json>` override bypassing follow-cam spring drift.
 struct Fh1CameraLock {
   std::array<double, 3> eye{0.0, 0.0, 0.0};
   std::array<double, 3> forward{0.0, 0.0, 1.0};
@@ -107,14 +114,9 @@ struct Fh1CameraLock {
 bool parse_camera_lock_json(std::string_view json, Fh1CameraLock& out, std::string& error);
 bool load_camera_lock_json(const std::filesystem::path& path, Fh1CameraLock& out, std::string& error);
 
-// Maps raw `.fh1test` XInput axes/triggers/buttons through retail FH1 deadzones
-// and layout bindings into `drive::Input` (never autopilot).
 void xinput_to_drive_input(const Fh1TestGamepad& pad, uint16_t prev_buttons, const drive::ControlSettings& controls,
                            drive::Input& out_input, double& out_look_yaw, bool& out_switch_camera_edge);
 
-// Formats one 60 Hz JSONL physics telemetry record matching `oracle-lap.py` /
-// `diff-physics.py` schema (no trailing newline), emitting both unsigned scalar
-// `speed_mps` (`|v|`) and signed `forward_speed_mps` (`dot(v, fwd)`).
 std::string format_physics_jsonl_line(const drive::Vehicle& vehicle, const drive::Input& input, uint64_t frame,
                                       double t_s);
 
@@ -158,18 +160,15 @@ struct Fh1TestResultSummary {
 bool write_fh1test_result_json(const std::filesystem::path& path, const Fh1TestResultSummary& summary,
                                std::string& error);
 
-struct DriveSession;
-struct ShowroomFrame;
+bool write_ui_tree_json(const std::filesystem::path& path, std::string_view capture_name, uint64_t frame,
+                        uint32_t width, uint32_t height, std::span<const ui::Instance> items, std::string& error,
+                        std::span<const Fh1UiTextNode> text_nodes = {});
 
-// Dispatches rising-edge XInput controller buttons (Start/Back/A/B/X/Y/D-pad)
-// and camera look/cycle controls to DriveSession's pause, map, hub, title, and
-// free-roam state machines during lockstep `.fh1test` execution.
-void dispatch_fh1test_ui_input(DriveSession& session, const Fh1TestGamepad& pad, uint16_t prev_buttons,
-                               bool switch_cam_edge, double look_yaw, double logical_dt, double sim_t_s = 0.0);
+bool write_ui_alpha_mask_png(const std::filesystem::path& path, uint32_t width, uint32_t height,
+                             std::span<const ui::Instance> items, std::string& error);
 
-// Returns true when DriveSession has a modal menu or overlay open that freezes
-// vehicle physics (matching retail pause/map behavior).
-bool fh1test_is_sim_paused(const DriveSession& session);
+bool write_ui_alpha_mask_gpu(Renderer& renderer, const std::filesystem::path& path, uint32_t width, uint32_t height,
+                             std::span<const ui::Instance> items, bool map_open, std::string& error);
 
 inline void write_fh1test_profile_json(const std::filesystem::path& out_dir, std::string_view game_id,
                                        std::string_view car, int64_t credits, int num_races, int num_victories,

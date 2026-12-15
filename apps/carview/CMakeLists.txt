@@ -296,50 +296,17 @@ set(carview_sources
   main.cpp
   car_model.cpp
   hud.cpp
-  process_time.cpp
   reference.cpp
   showroom_mode.cpp
   drive_helpers_runtime.cpp
-  drive_camera_input.cpp
   drive_cli.cpp
-  drive_app.cpp
-  drive_world_host.cpp
-  drive_session.cpp
-  drive_car_lists.cpp
-  drive_club.cpp
-  drive_simulation.cpp
-  drive_world_sync.cpp
-  drive_hud_sync.cpp
-  drive_map_radio.cpp
-  minimap_async.cpp
-  drive_map_screen.cpp
-  drive_menus_dispatch.cpp
-  drive_race_screens.cpp
-  drive_rally_post.cpp
-  drive_benchmark_runner.cpp
-  drive_headless_runner.cpp
-  fh1test_profile_export.cpp
-  fh1test_runner.cpp
-  fh1test_ui_dump.cpp
-  focus_audio_state.cpp
-  drive_input_world_screens.cpp
-  drive_input_hub_screens.cpp
-  drive_input_overlay_screens.cpp
-  drive_input_settings_media.cpp
-  drive_input_loop.cpp
-  drive_render_loop.cpp
-  drive_frame_render.cpp
   showroom_main.cpp
-  contact_log.cpp
   safe_reset.cpp
-  traffic_view.cpp
-  race_view.cpp
   world_view.cpp
   map_view.cpp
   upgrade_shop.cpp
   autoshow.cpp
   hub_scene.cpp
-  hub_room.cpp
   livery_editor.cpp
   settings.cpp
   settings_page.cpp
@@ -347,11 +314,8 @@ set(carview_sources
   trainer_overlay.cpp
   photo_mode.cpp
   playtest_recorder.cpp
-  autoplay.cpp
   replay_view.cpp
   achievements.cpp
-  drive_first_time_career.cpp
-  drive_autoplay.cpp
   cutscene_runtime.cpp
   mods_page.cpp
   save_sync_ui.cpp
@@ -432,6 +396,7 @@ set(carview_sources
   runtime/session_hud.cpp
   runtime/open_world_fx.cpp
   runtime/gps_checkpoints.cpp
+  runtime/parity_script_io.cpp
   runtime/parity_headless.cpp
   titles/fh2/fh2_parity_hooks.cpp
   runtime/game_session_init.cpp

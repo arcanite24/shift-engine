@@ -24,7 +24,7 @@ elseif(SHIFT_HAVE_ARM64_ASM)
   target_sources(shift_cars PRIVATE src/livery_neon.S)
 endif()
 target_include_directories(shift_cars PUBLIC include)
-target_link_libraries(shift_cars PUBLIC fh1data PRIVATE shift_sqlite3)
+target_link_libraries(shift_cars PUBLIC shift_core fh1data PRIVATE shift_sqlite3)
 # Replacement textures decode PNG/TGA/JPG with stb_image when it is fetched.
 if(TARGET shift_stb)
   target_link_libraries(shift_cars PRIVATE shift_stb)

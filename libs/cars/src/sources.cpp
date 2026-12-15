@@ -1,4 +1,5 @@
 #include "cars/sources.h"
+#include "shift/core/xbox_content_paths.h"
 
 #include "cars/mod_manager.h"
 #include "cars/mods.h"
@@ -436,7 +437,7 @@ bool discover_install(const fs::path& game_root, const fs::path& state_root, con
       packages.push_back(std::move(p));
     }
   } else if (!state_root.empty()) {
-    const fs::path title = state_root / "user" / "0000000000000000" / "4D5309C9";
+    const fs::path title = shift::core::first_xbox_title_dir(state_root);
     const fs::path market = title / "00000002";
     const fs::path headers_dir = title / "Headers" / "00000002";
     std::set<std::string> headers;
@@ -579,7 +580,7 @@ bool discover_install(const fs::path& game_root, const fs::path& state_root, con
   // The offer number and licence mask of each package (SPEC-V4-CONTENT,
   // Ownership: offers and licence masks).
   if (!state_root.empty()) {
-    const fs::path market = state_root / "user" / "0000000000000000" / "4D5309C9" / "00000002";
+    const fs::path market = shift::core::first_xbox_dlc_dir(state_root);
     for (auto& p : packages) {
       for (const auto& e : fs::directory_iterator(market / p.id / "Media", ec))
         if (e.is_regular_file() && lower(e.path().extension().string()) == ".puboffer") {
@@ -621,7 +622,7 @@ std::vector<PackInfo> list_packs(const fs::path& state_root) {
   std::vector<PackInfo> out;
   if (state_root.empty()) return out;
   std::error_code ec;
-  const fs::path title = state_root / "user" / "0000000000000000" / "4D5309C9";
+  const fs::path title = shift::core::first_xbox_title_dir(state_root);
   std::map<std::string, PackInfo> by_id;
   for (const auto& e : fs::directory_iterator(state_root / "dlc", ec))
     if (e.is_regular_file() && lower(e.path().extension().string()) == ".json") {

@@ -1019,8 +1019,8 @@ bool load_freeroam_cutscenes(const std::filesystem::path& game_root, Library& ou
                          error);
 }
 
-std::string track_cutscenes_member(std::string_view dev_name) {
-  return "Colorado/Cutscenes/Tracks/cutscenes_" + std::string(dev_name) + ".xml";
+std::string track_cutscenes_member(std::string_view dev_name, std::string_view world_prefix) {
+  return std::string(world_prefix) + "/Cutscenes/Tracks/cutscenes_" + std::string(dev_name) + ".xml";
 }
 
 bool load_gamemodes_cutscenes(const std::filesystem::path& game_root, std::string_view member, Library& out,

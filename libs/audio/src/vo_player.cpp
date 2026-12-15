@@ -1,5 +1,7 @@
 #include "audio/vo_player.h"
+
 #include "audio/vfs_audio_bridge.h"
+#include "shift/core/xbox_content_paths.h"
 
 #include <algorithm>
 #include <cctype>
@@ -106,7 +108,6 @@ std::filesystem::path find_rally_vo_dir(const std::filesystem::path& root) {
       root / "audio" / "vo",
       root / "Media" / "audio" / "VO",
       root / "media" / "audio" / "vo",
-      root / "Media" / "DLCZips" / "1600_pri_65" / "Media" / "audio" / "VO",
   };
   for (const auto& d : direct) {
     if (dir_has_rally_vo(d)) return d;
@@ -122,13 +123,7 @@ std::filesystem::path find_rally_vo_dir(const std::filesystem::path& root) {
     return {};
   };
   if (auto hit = scan_dlczips(root / "Media" / "DLCZips"); !hit.empty()) return hit;
-  const std::filesystem::path pkg_roots[] = {
-      root / "user" / "0000000000000000" / "4D5309C9" / "00000002",
-      root / "00000002",
-      root,
-  };
-  for (const auto& pr : pkg_roots) {
-    if (!std::filesystem::is_directory(pr, ec)) continue;
+  for (const auto& pr : shift::core::find_xbox_dlc_package_roots(root)) {
     for (const auto& pkg : std::filesystem::directory_iterator(pr, ec)) {
       if (!pkg.is_directory(ec)) continue;
       if (auto hit = scan_dlczips(pkg.path() / "Media" / "DLCZips"); !hit.empty()) return hit;

@@ -14,9 +14,8 @@
 #include "benchmark.h"
 #include "frame_inspector.h"
 #include "perf_overlay.h"
-#include "race_view.h"
+#include "race/event.h"
 #include "render_modern.h"
-#include "shift/game_module.h"
 #include "shift/title_registry.h"
 #include "touch_controls.h"
 #include "world/world.h"
@@ -92,8 +91,26 @@ struct DriveConfig {
   bool radio_on = true;
   double radio_press_every = 0;
   AudioConfig audio_cfg;
+  struct RubberbandCliTuning {
+    bool enabled = true;
+    float strength = 1.0f;
+    float catchup_scale = 1.0f;
+    float slowdown_scale = 1.0f;
+  };
+  struct RaceCliOptions {
+    race::Difficulty difficulty = race::Difficulty::kMed;
+    race::AiMode ai_mode = race::AiMode::kStock;
+    bool autopilot = false;
+    int autopilot_skill = 0;
+    int opponent_skill = 0;
+    double opponent_hold_s = 0.0;
+    bool rubberband = true;
+    RubberbandCliTuning rubberband_tuning{};
+    uint64_t seed = 1;
+    std::filesystem::path replay;
+  };
   std::string race_event;
-  RaceView::Options race_options;
+  RaceCliOptions race_options;
   int race_auto = -1;
   bool race_auto_menus = false;  // --race-auto-menus: the AI drives, the race screens still show
   std::filesystem::path play_dir;

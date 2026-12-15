@@ -1,4 +1,5 @@
 #include "cars/mod_manager.h"
+#include "shift/core/xbox_content_paths.h"
 
 #include <algorithm>
 #include <atomic>
@@ -594,7 +595,7 @@ UdlcStatus detect_udlc(const fs::path& state_root) {
     return s;
   }
   std::error_code ec;
-  const fs::path title = state_root / "user" / "0000000000000000" / "4D5309C9";
+  const fs::path title = shift::core::first_xbox_title_dir(state_root);
   auto probe = [&](const std::string& id, bool& installed, bool& header, bool& enabled) {
     enabled = fs::is_directory(title / "00000002" / id, ec);
     installed = enabled || fs::is_directory(title / "Disabled" / "00000002" / id, ec);

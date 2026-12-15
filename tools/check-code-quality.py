@@ -124,10 +124,10 @@ PARITY_GATE_HIGHER_IS_STRICTER = ("min_mean_ms_ssim", "min_audio_envelope_corr")
 PARITY_GATE_LOWER_IS_STRICTER = ("max_mean_delta_e00", "max_lufs_delta_db", "max_audio_octave_delta_db")
 
 FORBIDDEN_SHARED_ENGINE_INCLUDE_RE = re.compile(
-    r"^(?:fh1data/|cars/sources\.h$|sqlite3\.h$)", re.IGNORECASE
+    r"^(?:fh1data/|cars/sources\.h$|sqlite3\.h$|titles/(?!shared/))", re.IGNORECASE
 )
 FORBIDDEN_TITLE_BRANCH_RE = re.compile(
-    r'(?:==|!=)\s*"(?:fh1|fh2|fm3|fm4|demo_arcade)"'
+    r'(?:==|!=)\s*"(?:fh1|fh2|fm3|fm4|demo_arcade)"|\bis_(?:fh1|fh2|fm3|fm4|demo_arcade)\s*\('
 )
 
 FORBIDDEN_LIB_PUBLIC_INCLUDE_RE = re.compile(
@@ -2098,15 +2098,21 @@ def cmd_self_test() -> int:
     shared_bad = (
         b'#include "fh1data/archive.h"\n'
         b'#include <sqlite3.h>\n'
+        b'#include "titles/fh1/fh1_audio_sources.h"\n'
         b'std::string to_lower_ascii(std::string_view s) { return std::string(s); }\n'
-        b'bool is_fh2(std::string_view id) { return id == "fh2"; }\n'
+        b'bool check_title(std::string_view id) { return id == "fh2" || is_fm4(); }\n'
     )
     m9 = analyze_source("apps/carview/runtime/bad_shared.cpp", shared_bad, set())
     errs9, _, _ = check_file_metrics(m9, {"ceilings": DEFAULT_CEILINGS, "files": {}})
     joined9 = "\n".join(errs9)
     assert_true("shared.Q013", "Q013" in joined9, joined9)
     assert_true("shared.Q015_inc", "fh1data/archive.h" in joined9 and "sqlite3.h" in joined9, joined9)
+    assert_true("shared.Q015_title_inc", "titles/fh1/fh1_audio_sources.h" in joined9, joined9)
     assert_true("shared.Q015_branch", '== "fh2"' in joined9, joined9)
+    shared_bad_helper = b"bool f() { return is_fm4(); }\n"
+    m9b = analyze_source("apps/carview/screens/bad_helper.cpp", shared_bad_helper, set())
+    errs9b, _, _ = check_file_metrics(m9b, {"ceilings": DEFAULT_CEILINGS, "files": {}})
+    assert_true("shared.Q015_helper", any("is_fm4(" in e for e in errs9b), "\n".join(errs9b))
     q017_errs = check_new_flat_carview_files(["apps/carview/new_monolith.cpp", "apps/carview/runtime/ok.cpp"])
     assert_eq("shared.Q017_count", len(q017_errs), 1)
     assert_true("shared.Q017_code", "Q017" in q017_errs[0], q017_errs[0])

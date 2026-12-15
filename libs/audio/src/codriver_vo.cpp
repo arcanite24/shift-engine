@@ -1,5 +1,7 @@
 #include "audio/codriver_vo.h"
 
+#include "shift/core/xbox_content_paths.h"
+
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -95,7 +97,6 @@ std::filesystem::path find_codriver_vo_dir(const std::filesystem::path& root) {
       root / "audio" / "VO",
       root / "Media" / "audio" / "VO",
       root / "media" / "audio" / "VO",
-      root / "Media" / "DLCZips" / "1600_pri_65" / "Media" / "audio" / "VO",
   };
   for (const auto& d : direct) {
     if (dir_has_codriver_bank(d)) return d;
@@ -110,13 +111,7 @@ std::filesystem::path find_codriver_vo_dir(const std::filesystem::path& root) {
     return {};
   };
   if (auto hit = scan_dlczips(root / "Media" / "DLCZips"); !hit.empty()) return hit;
-  const std::filesystem::path pkg_roots[] = {
-      root / "user" / "0000000000000000" / "4D5309C9" / "00000002",
-      root / "00000002",
-      root,
-  };
-  for (const auto& pr : pkg_roots) {
-    if (!std::filesystem::is_directory(pr, ec)) continue;
+  for (const auto& pr : shift::core::find_xbox_dlc_package_roots(root)) {
     for (const auto& pkg : std::filesystem::directory_iterator(pr, ec)) {
       if (!pkg.is_directory(ec)) continue;
       if (auto hit = scan_dlczips(pkg.path() / "Media" / "DLCZips"); !hit.empty()) return hit;
@@ -223,9 +218,7 @@ bool CoDriverVoPlayer::load(const std::filesystem::path& rally_package_dir, cons
   }
 
   auto vo_dir = find_codriver_vo_dir(rally_package_dir);
-  if (vo_dir.empty()) {
-    vo_dir = rally_package_dir / "Media" / "DLCZips" / "1600_pri_65" / "Media" / "audio" / "VO";
-  }
+  if (vo_dir.empty()) vo_dir = rally_package_dir / "Media" / "audio" / "VO";
   std::string lang = upper_str(language.empty() ? std::string_view("EN") : language);
   std::error_code ec;
   auto fev_path = vo_dir / ("CoDriver_" + lang + ".fev");

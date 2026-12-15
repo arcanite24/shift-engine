@@ -135,10 +135,12 @@ class Fh1GameModule final : public shift::IGameModule {
   void register_vfs_codecs(shift::vfs::ArchiveCodecRegistry& archive_codecs,
                            shift::vfs::TextureCodecRegistry& texture_codecs) const;
 
-  // Mounts FH1 Base Disc (directory or XISO), optional Title Update v4 media.zip,
-  // installed DLC folders, and user mods into `vfs` in priority order.
+  // Mounts FH1 Base Disc (directory or XISO), optional Title Update v4 (explicit path or
+  // state_paths/updates_dir/media.zip), installed DLC folders/STFS packs, and user mods into `vfs`.
   bool mount_content(shift::vfs::VirtualFileSystem& vfs, const std::filesystem::path& game_root,
-                     const shift::GameStatePaths* state_paths = nullptr, std::string* error = nullptr) const;
+                     const shift::GameStatePaths* state_paths = nullptr, std::string* error = nullptr,
+                     const std::filesystem::path* tu_path = nullptr,
+                     const std::filesystem::path* dlc_path = nullptr) const;
 
  private:
   shift::GameDescriptor desc_;

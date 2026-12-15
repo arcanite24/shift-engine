@@ -9,10 +9,9 @@
 
 #include "audio/fmod_session_adapter.h"
 #include "autopilot_pad.h"
-#include "fh1test_runner.h"
-#include "fh1test_ui_dump.h"
 #include "games/fh2/fh2_flow_controller.h"
 #include "runtime/asset_audit.h"
+#include "runtime/parity_script_io.h"
 #include "shift/core/io_utils.h"
 #include "shift/core/string_utils.h"
 #include "stb_image_write.h"

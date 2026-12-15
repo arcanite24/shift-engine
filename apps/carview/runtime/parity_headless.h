@@ -14,7 +14,7 @@
 #include "drive/controls.h"
 #include "drive/vehicle.h"
 #include "drive_cli.h"
-#include "fh1test_ui_dump.h"
+#include "runtime/parity_script_io.h"
 #include "ui.h"
 #include "ui/ui4_gpu_bridge.h"
 

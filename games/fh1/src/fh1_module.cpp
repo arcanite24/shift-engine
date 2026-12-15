@@ -9,7 +9,9 @@
 #include "fh1data/xml_effects.h"
 #include "fh1data/xml_gamemode_flow.h"
 #include "fh1data/xml_surface_physics.h"
+#include "shift/core/string_utils.h"
 #include "shift/vfs/codecs.h"
+#include "shift/vfs/title_update_mount.h"
 #include "world/world.h"
 
 namespace shift::games::fh1 {
@@ -17,26 +19,9 @@ namespace fs = std::filesystem;
 
 namespace {
 
-std::string lower_ascii(std::string_view s) {
-  std::string out(s);
-  for (char& c : out) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-  return out;
-}
-
-bool eq_ci(std::string_view a, std::string_view b) {
-  if (a.size() != b.size()) return false;
-  for (size_t i = 0; i < a.size(); ++i) {
-    if (std::tolower(static_cast<unsigned char>(a[i])) != std::tolower(static_cast<unsigned char>(b[i]))) {
-      return false;
-    }
-  }
-  return true;
-}
-
-bool ends_with_ci(std::string_view s, std::string_view suffix) {
-  if (s.size() < suffix.size()) return false;
-  return eq_ci(s.substr(s.size() - suffix.size()), suffix);
-}
+using shift::core::iends_with_ascii;
+using shift::core::iequals_ascii;
+using shift::core::lower_ascii;
 
 std::string resolve_showroom_track_name(std::string_view room) {
   const std::string rlo = lower_ascii(room);
@@ -52,6 +37,31 @@ bool read_vfs_text(const shift::vfs::VirtualFileSystem& vfs, std::string_view vp
   if (!vfs.read_file(std::string(vpath), bytes, error)) return false;
   out.assign(reinterpret_cast<const char*>(bytes.data()), bytes.size());
   return true;
+}
+
+void mount_fh1_dlc_entry(shift::vfs::VirtualFileSystem& vfs, const fs::path& entry, int32_t& pri) {
+  std::error_code ec;
+  if (fs::is_directory(entry, ec)) {
+    if (auto dm = shift::vfs::DirectoryMount::open(entry, nullptr)) {
+      vfs.mount(std::move(dm), shift::vfs::MountLayer::kDlc, pri++, "");
+    }
+    return;
+  }
+  if (!fs::is_regular_file(entry, ec)) return;
+  if (auto stfs = shift::vfs::StfsMount::open(entry, nullptr)) {
+    vfs.mount(stfs, shift::vfs::MountLayer::kDlc, pri++);
+    for (const auto& rel : stfs->list_files("media/dlczips")) {
+      if (iends_with_ascii(rel, ".zip")) {
+        if (auto nz = shift::vfs::NestedZipMount::open(stfs, rel, nullptr)) {
+          vfs.mount(std::move(nz), shift::vfs::MountLayer::kDlc, pri++);
+        }
+      }
+    }
+  } else if (iends_with_ascii(entry.filename().string(), ".zip")) {
+    if (auto zm = shift::vfs::ZipArchiveMount::open(entry, nullptr)) {
+      vfs.mount(std::move(zm), shift::vfs::MountLayer::kDlc, pri++);
+    }
+  }
 }
 
 }  // namespace
@@ -256,7 +266,8 @@ bool Fh1GameModule::matches_directory(const fs::path& game_root) const {
 }
 
 bool Fh1GameModule::mount_content(shift::vfs::VirtualFileSystem& vfs, const fs::path& game_root,
-                                  const shift::GameStatePaths* state_paths, std::string* error) const {
+                                  const shift::GameStatePaths* state_paths, std::string* error, const fs::path* tu_path,
+                                  const fs::path* dlc_path) const {
   std::error_code ec;
   if (game_root.empty() || !fs::exists(game_root, ec)) {
     if (error) *error = "FH1 game root does not exist: " + game_root.string();
@@ -264,20 +275,39 @@ bool Fh1GameModule::mount_content(shift::vfs::VirtualFileSystem& vfs, const fs::
   }
 
   // Layer 1: Base Disc (ISO or extracted directory).
-  if (fs::is_regular_file(game_root, ec) && ends_with_ci(game_root.filename().string(), ".iso")) {
+  if (fs::is_regular_file(game_root, ec) && iends_with_ascii(game_root.filename().string(), ".iso")) {
     auto iso = shift::vfs::XisoMount::open(game_root, error);
     if (!iso) return false;
     vfs.mount(std::move(iso), shift::vfs::MountLayer::kBaseDisc);
   } else {
     auto dir = shift::vfs::DirectoryMount::open(game_root, error);
     if (!dir) return false;
-    const std::string prefix = eq_ci(game_root.filename().string(), "media") ? "media" : "";
+    const std::string prefix = iequals_ascii(game_root.filename().string(), "media") ? "media" : "";
     vfs.mount(std::move(dir), shift::vfs::MountLayer::kBaseDisc, 0, prefix);
+  }
+
+  // Layer 3: Explicit Title Update v4 (ZIP / STFS / directory) when supplied.
+  if (tu_path && !tu_path->empty() && fs::exists(*tu_path, ec)) {
+    shift::vfs::TitleUpdateMountStats tu_stats{};
+    (void)shift::vfs::mount_title_update_path(vfs, *tu_path, tu_stats, 30, nullptr);
+  }
+
+  // Layer 4: Explicit DLC path (single STFS/ZIP pack or directory of packs).
+  int32_t pri = 1;
+  if (dlc_path && !dlc_path->empty() && fs::exists(*dlc_path, ec)) {
+    if (fs::is_regular_file(*dlc_path, ec)) {
+      mount_fh1_dlc_entry(vfs, *dlc_path, pri);
+    } else if (fs::is_directory(*dlc_path, ec)) {
+      std::vector<fs::path> entries;
+      for (const auto& e : fs::directory_iterator(*dlc_path, ec)) entries.push_back(e.path());
+      std::sort(entries.begin(), entries.end());
+      for (const auto& e : entries) mount_fh1_dlc_entry(vfs, e, pri);
+    }
   }
 
   if (!state_paths) return true;
 
-  // Layer 3: Title Update v4 media.zip (when present).
+  // Layer 3b: State-root Title Update v4 media.zip (when present).
   const fs::path tu_media_zip = state_paths->updates_dir / "media.zip";
   if (fs::is_regular_file(tu_media_zip, ec)) {
     if (auto tu = shift::vfs::ZipArchiveMount::open(tu_media_zip, nullptr)) {
@@ -285,7 +315,7 @@ bool Fh1GameModule::mount_content(shift::vfs::VirtualFileSystem& vfs, const fs::
     }
   }
 
-  // Layer 4: Installed DLC directories (sorted deterministically).
+  // Layer 4b: Installed DLC directories under state_paths (sorted deterministically).
   const fs::path dlc_container = state_paths->using_legacy_fh1_layout
                                      ? (state_paths->dlc_dir / "0000000000000000" / "4D5309C9" / "00000002")
                                      : state_paths->dlc_dir;
@@ -295,12 +325,7 @@ bool Fh1GameModule::mount_content(shift::vfs::VirtualFileSystem& vfs, const fs::
       if (entry.is_directory(ec)) dlc_dirs.push_back(entry.path());
     }
     std::sort(dlc_dirs.begin(), dlc_dirs.end());
-    int32_t pri = 1;
-    for (const auto& d : dlc_dirs) {
-      if (auto dm = shift::vfs::DirectoryMount::open(d, nullptr)) {
-        vfs.mount(std::move(dm), shift::vfs::MountLayer::kDlc, pri++, "");
-      }
-    }
+    for (const auto& d : dlc_dirs) mount_fh1_dlc_entry(vfs, d, pri);
   }
 
   // Layer 5: User Mods directory (highest priority).
@@ -320,14 +345,6 @@ void register_fh1_module(shift::TitleRegistry& registry) {
 void register_all_builtin_games(shift::TitleRegistry& registry) {
   register_fh1_module(registry);
   shift::register_builtin_forza360_descriptors(registry);
-}
-
-bool read_vfs_text(const shift::vfs::VirtualFileSystem& vfs, std::string_view vpath, std::string& out,
-                   std::string* error) {
-  std::vector<uint8_t> bytes;
-  if (!vfs.read_file(std::string(vpath), bytes, error)) return false;
-  out.assign(reinterpret_cast<const char*>(bytes.data()), bytes.size());
-  return true;
 }
 
 }  // namespace shift::games::fh1

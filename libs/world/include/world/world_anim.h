@@ -524,7 +524,6 @@ class AnimatedWorldSystem {
     mutable std::unordered_map<std::string, const SpectatorCrowdClass*> cc_by_low;
   };
 
-  void populate_default_colorado();
   void populate_pgeo_placements();
   void populate_gameobjs_crowds(const std::filesystem::path& media_dir);
   void populate_rally_world(const std::filesystem::path& media_dir, const std::filesystem::path& world_dir);

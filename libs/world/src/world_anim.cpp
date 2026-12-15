@@ -1,5 +1,7 @@
 #include "world/world_anim.h"
 
+#include "shift/core/xbox_content_paths.h"
+
 #include <algorithm>
 #include <atomic>
 #include <cctype>
@@ -1539,9 +1541,7 @@ bool is_obstacle_surface(int surface) {
 
 }  // namespace
 
-AnimatedWorldSystem::AnimatedWorldSystem() : state_(std::make_shared<SharedState>()) {
-  populate_default_colorado();
-}
+AnimatedWorldSystem::AnimatedWorldSystem() : state_(std::make_shared<SharedState>()) {}
 
 AnimatedWorldSystem::~AnimatedWorldSystem() {
   if (g_last_ground_owner.load(std::memory_order_acquire) == this) {
@@ -1670,13 +1670,10 @@ void AnimatedWorldSystem::set_world(const std::filesystem::path& media_dir, cons
   if (state_->rally_world) {
     populate_rally_world(media_dir, world_dir);
   } else {
-    populate_default_colorado();
     populate_pgeo_placements();
     populate_gameobjs_crowds(media_dir);
   }
 }
-
-void AnimatedWorldSystem::populate_default_colorado() {}
 
 void AnimatedWorldSystem::populate_pgeo_placements() {
   state_->pgeo_placements.clear();
@@ -2030,11 +2027,9 @@ void AnimatedWorldSystem::populate_rally_world(const std::filesystem::path& /*me
 
 void AnimatedWorldSystem::populate_gameobjs_crowds(const std::filesystem::path& media_dir) {
   if (state_->rally_world) return;
-  auto objs_path = media_dir / "Tracks" / "Colorado" / "Ribbon_00" / "GameObjs.xml";
-  std::error_code ec;
-  if (!std::filesystem::exists(objs_path, ec))
-    objs_path = media_dir / "Tracks" / "Anthem" / "Ribbon_00" / "GameObjs.xml";
-  if (!std::filesystem::exists(objs_path, ec)) return;
+  const auto objs_path =
+      shift::core::find_track_subpath(media_dir / "Tracks", std::filesystem::path("Ribbon_00") / "GameObjs.xml");
+  if (objs_path.empty()) return;
   std::ifstream f(objs_path, std::ios::binary);
   if (!f) return;
   std::ostringstream ss;

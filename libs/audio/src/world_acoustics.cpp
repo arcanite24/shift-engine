@@ -1,5 +1,7 @@
 #include "audio/world_acoustics.h"
 
+#include "shift/core/xbox_content_paths.h"
+
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -166,9 +168,10 @@ void parse_track3d_node(const XmlNode& track3d, std::vector<AmbientEmitter3D>& o
 
 // The ambience FEVs load in fh1_ambience_fev_names() priority order.
 constexpr int kEventSampleCap = 512;  // AmbienceBedPlayer::kMaxEventSamples
-std::array<std::filesystem::path, 3> ambience_fev_dirs(const std::filesystem::path& game_root) {
-  return {game_root / "media" / "audio" / "Tracks" / "Colorado", game_root / "media" / "audio" / "Tracks" / "Anthem",
-          game_root / "media" / "audio" / "ambience"};
+std::vector<std::filesystem::path> ambience_fev_dirs(const std::filesystem::path& game_root) {
+  auto dirs = shift::core::find_track_subdirs(game_root / "media" / "audio" / "Tracks");
+  dirs.push_back(game_root / "media" / "audio" / "ambience");
+  return dirs;
 }
 // AMB_Quads' events are the region beds, which play from their own slots,
 // so their sound defs are not decoded again as event loops.
@@ -396,14 +399,18 @@ bool WorldAcousticsData::load_configs(const std::filesystem::path& game_root, st
     if (load_rally_configs(game_root, note)) return true;
   }
 
-  auto rev_path = cars::mods::resolve(game_root / "media" / "tracks" / "colorado" / "colorado_reverb.xml");
-  auto amb_path = cars::mods::resolve(game_root / "media" / "tracks" / "colorado" / "colorado_ambience.xml");
-  if (!io_exists(rev_path))
-    rev_path = cars::mods::resolve(game_root / "media" / "tracks" / "anthem" / "anthem_reverb.xml");
-  if (!io_exists(amb_path))
-    amb_path = cars::mods::resolve(game_root / "media" / "tracks" / "anthem" / "anthem_ambience.xml");
-  const auto rib_path =
-      cars::mods::resolve(game_root / "media" / "audio" / "tracks" / "colorado" / "Ribbon_00" / "ColoradoRibbon_00.xml");
+  auto rev_path =
+      cars::mods::resolve(shift::core::find_track_file_by_suffix(game_root / "media" / "tracks", "_reverb.xml"));
+  auto amb_path =
+      cars::mods::resolve(shift::core::find_track_file_by_suffix(game_root / "media" / "tracks", "_ambience.xml"));
+  std::filesystem::path rib_path;
+  for (const auto& tdir : shift::core::find_track_subdirs(game_root / "media" / "audio" / "tracks")) {
+    for (const auto& entry : std::filesystem::directory_iterator(tdir / "Ribbon_00", ec)) {
+      if (entry.is_regular_file(ec) && shift::core::iends_with_ascii(entry.path().filename().string(), "ribbon_00.xml"))
+        rib_path = cars::mods::resolve(entry.path());
+    }
+    if (!rib_path.empty()) break;
+  }
 
   bool ok = false;
   if (io_exists(rev_path)) ok |= parse_reverb_xml(read_text(rev_path), reverb_templates_);
@@ -455,8 +462,7 @@ bool WorldAcousticsData::load_rally_configs(const std::filesystem::path& rally_r
       }
     }
   };
-  push_pkg_tracks(rally_root_or_state_root / "user" / "0000000000000000" / "4D5309C9" / "00000002");
-  push_pkg_tracks(rally_root_or_state_root / "00000002");
+  for (const auto& td : shift::core::find_xbox_dlc_package_roots(rally_root_or_state_root)) push_pkg_tracks(td);
 
   bool ok = false;
   for (const auto& d : track_dirs) {
@@ -1580,7 +1586,6 @@ std::filesystem::path find_colorado_dirt_amb_dir(const std::filesystem::path& ro
       root / "audio" / "Tracks" / "ColoradoDirt",
       root / "Media" / "audio" / "Tracks" / "ColoradoDirt",
       root / "media" / "audio" / "Tracks" / "ColoradoDirt",
-      root / "Media" / "DLCZips" / "1600_pri_65" / "Media" / "audio" / "Tracks" / "ColoradoDirt",
   };
   for (const auto& d : direct) {
     if (dir_has_rally_amb(d)) return d;
@@ -1597,13 +1602,7 @@ std::filesystem::path find_colorado_dirt_amb_dir(const std::filesystem::path& ro
     return {};
   };
   if (auto hit = scan_dlczips(root / "Media" / "DLCZips"); !hit.empty()) return hit;
-  const std::filesystem::path pkg_roots[] = {
-      root / "user" / "0000000000000000" / "4D5309C9" / "00000002",
-      root / "00000002",
-      root,
-  };
-  for (const auto& pr : pkg_roots) {
-    if (!std::filesystem::is_directory(pr, ec)) continue;
+  for (const auto& pr : shift::core::find_xbox_dlc_package_roots(root)) {
     for (const auto& pkg : std::filesystem::directory_iterator(pr, ec)) {
       if (!pkg.is_directory(ec)) continue;
       if (auto hit = scan_dlczips(pkg.path() / "Media" / "DLCZips"); !hit.empty()) return hit;

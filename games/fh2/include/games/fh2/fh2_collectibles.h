@@ -132,7 +132,7 @@ struct Fh2CarMeetEntry {
   int pi = 750;
   std::string tune_label;
   std::string recording_vpath;
-  fh1::CarRecording recording;
+  ::fh1::CarRecording recording;
   bool has_recording = false;
 };
 
@@ -163,7 +163,7 @@ class Fh2CarMeetManager {
 
   // Attaches raw .fcx/.fcr car recording bytes to a showcase car and samples pose via fh1::sample_car_recording.
   bool attach_recording(size_t entry_index, std::span<const uint8_t> fcx_bytes, std::string* error = nullptr);
-  fh1::SampledCarRecordingPose sample_showcase_pose(size_t entry_index, float time_s) const;
+  ::fh1::SampledCarRecordingPose sample_showcase_pose(size_t entry_index, float time_s) const;
 
   // Launches & completes a Showdown / Drag race from the active Car Meet.
   bool start_showdown(size_t opponent_index, double distance_m = 804.67);

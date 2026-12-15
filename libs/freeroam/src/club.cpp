@@ -1,4 +1,5 @@
 #include "freeroam/club.h"
+#include "shift/core/xbox_content_paths.h"
 
 #include <algorithm>
 #include <cctype>
@@ -910,10 +911,9 @@ bool load_club(const std::string& state_root, ClubData& out, std::string* error)
   namespace fs = std::filesystem;
   out = {};
   if (state_root.empty()) return fail(error, "no state root");
-  // user/<xuid>/4D5309C9/00000002/<package>/Media/DLCZips/<offer>/Media/carchallenges
-  const fs::path content = fs::path(state_root) / "user" / "0000000000000000" / "4D5309C9" / "00000002";
   std::error_code ec;
   fs::path dir;
+  const fs::path content = shift::core::first_xbox_dlc_dir(fs::path(state_root));
   for (const auto& pkg : fs::directory_iterator(content, ec)) {
     const fs::path zips = pkg.path() / "Media" / "DLCZips";
     for (const auto& offer : fs::directory_iterator(zips, ec)) {

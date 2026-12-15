@@ -10,7 +10,7 @@
 #include <cstddef>
 #include <vector>
 
-#include "fh1test_runner.h"
+#include "runtime/parity_script_io.h"
 
 namespace carview {
 

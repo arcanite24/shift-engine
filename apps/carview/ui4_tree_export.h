@@ -7,7 +7,7 @@
 #include <string_view>
 #include <vector>
 
-#include "fh1test_ui_dump.h"
+#include "runtime/parity_script_io.h"
 #include "ui.h"
 
 namespace carview {

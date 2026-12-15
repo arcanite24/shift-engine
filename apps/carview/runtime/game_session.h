@@ -28,7 +28,6 @@ bool extract_garage_shell_upgrades(const garage::Car& gcar, CarFittedUpgrades& o
 void store_garage_shell_upgrades(const CarFittedUpgrades& fitted, int active_pi, std::string_view game_id,
                                  garage::Car& gcar);
 
-struct DriveApp;
 enum class EnginePauseAction : uint8_t;
 class EnginePauseMenu;
 class EngineSettingsMenu;
@@ -267,6 +266,6 @@ struct GameSession {
 };
 
 // Unified entry point called from showroom_main.cpp for EVERY title (FH1, FH2, FM3, FM4, Demo Arcade).
-int run_game_session(DriveApp& app, const shift::IGameModule& game_module);
+int run_game_session(const DriveConfig& cfg, const shift::IGameModule& game_module);
 
 }  // namespace carview

@@ -7,10 +7,10 @@
 #include <memory>
 
 #include "audio/fmod_session_adapter.h"
-#include "fh1test_runner.h"
 #include "ftue_script_runner.h"
 #include "renderer.h"
 #include "runtime/asset_audit.h"
+#include "runtime/parity_script_io.h"
 #include "shift/core/string_utils.h"
 #include "stb_image_write.h"
 

@@ -45,56 +45,12 @@
     "apps/carview/car_list_screen.cpp": {
       "max_func_loc": 326
     },
-    "apps/carview/drive_app.cpp": {
-      "max_loc": 1703,
-      "max_func_loc": 960,
-      "max_nesting": 6
-    },
-    "apps/carview/drive_app.h": {
-      "max_includes": 47
-    },
-    "apps/carview/drive_autoplay.cpp": {
-      "max_func_loc": 193
-    },
-    "apps/carview/drive_benchmark_runner.cpp": {
-      "max_loc": 765,
-      "max_func_loc": 575,
-      "empty_catches": 1
-    },
-    "apps/carview/drive_camera_input.cpp": {
-      "max_loc": 771,
-      "max_func_loc": 230,
-      "duplicate_helpers": 1
-    },
     "apps/carview/drive_cli.cpp": {
       "max_loc": 1244,
       "max_func_loc": 886
     },
     "apps/carview/drive_cli.h": {
-      "max_includes": 17
-    },
-    "apps/carview/drive_club.cpp": {
-      "max_loc": 1301,
-      "max_func_loc": 212,
-      "max_capture_lambda_loc": 74,
-      "max_nesting": 6
-    },
-    "apps/carview/drive_first_time_career.cpp": {
-      "max_loc": 904,
-      "max_func_loc": 284,
-      "max_nesting": 6
-    },
-    "apps/carview/drive_frame_render.cpp": {
-      "max_loc": 3051,
-      "max_func_loc": 2617,
-      "max_nesting": 7,
-      "empty_catches": 1
-    },
-    "apps/carview/drive_headless_runner.cpp": {
-      "max_loc": 1118,
-      "max_func_loc": 598,
-      "max_capture_lambda_loc": 39,
-      "max_nesting": 6
+      "max_includes": 16
     },
     "apps/carview/drive_helpers_runtime.cpp": {
       "max_loc": 877,
@@ -104,95 +60,8 @@
     "apps/carview/drive_helpers_runtime.h": {
       "max_includes": 30
     },
-    "apps/carview/drive_hud_sync.cpp": {
-      "max_loc": 2110,
-      "max_func_loc": 1785,
-      "max_capture_lambda_loc": 84,
-      "max_nesting": 9
-    },
-    "apps/carview/drive_input_hub_screens.cpp": {
-      "max_loc": 3377,
-      "max_func_loc": 1832,
-      "max_capture_lambda_loc": 70,
-      "max_nesting": 7
-    },
-    "apps/carview/drive_input_loop.cpp": {
-      "max_loc": 1514,
-      "max_func_loc": 1048,
-      "max_nesting": 9
-    },
-    "apps/carview/drive_input_overlay_screens.cpp": {
-      "max_func_loc": 305,
-      "max_nesting": 7
-    },
-    "apps/carview/drive_input_settings_media.cpp": {
-      "max_loc": 1780,
-      "max_func_loc": 1760,
-      "max_capture_lambda_loc": 385,
-      "max_nesting": 7
-    },
-    "apps/carview/drive_input_world_screens.cpp": {
-      "max_loc": 1392,
-      "max_func_loc": 593,
-      "max_capture_lambda_loc": 135,
-      "max_nesting": 10
-    },
-    "apps/carview/drive_map_radio.cpp": {
-      "max_func_loc": 263,
-      "max_nesting": 6
-    },
-    "apps/carview/drive_map_screen.cpp": {
-      "max_loc": 974,
-      "max_func_loc": 244
-    },
-    "apps/carview/drive_menus_dispatch.cpp": {
-      "max_loc": 1655,
-      "max_func_loc": 146,
-      "max_nesting": 9
-    },
-    "apps/carview/drive_race_screens.cpp": {
-      "max_loc": 794,
-      "max_func_loc": 176
-    },
-    "apps/carview/drive_render_loop.cpp": {
-      "max_loc": 2203,
-      "max_func_loc": 1928,
-      "max_nesting": 7
-    },
-    "apps/carview/drive_session.cpp": {
-      "max_loc": 2080,
-      "max_func_loc": 859,
-      "max_nesting": 7
-    },
-    "apps/carview/drive_session.h": {
-      "max_loc": 1027,
-      "max_includes": 68
-    },
-    "apps/carview/drive_simulation.cpp": {
-      "max_loc": 2676,
-      "max_func_loc": 1509,
-      "max_nesting": 7
-    },
-    "apps/carview/drive_world_host.cpp": {
-      "max_loc": 1735,
-      "max_func_loc": 793,
-      "max_capture_lambda_loc": 46,
-      "max_nesting": 8
-    },
-    "apps/carview/drive_world_host.h": {
-      "max_includes": 26
-    },
-    "apps/carview/drive_world_sync.cpp": {
-      "max_loc": 2247,
-      "max_func_loc": 1290,
-      "max_capture_lambda_loc": 40,
-      "max_nesting": 8
-    },
     "apps/carview/engine_overlay_ui.cpp": {
       "max_func_loc": 194
-    },
-    "apps/carview/focus_audio_state.cpp": {
-      "max_func_loc": 148
     },
     "apps/carview/frontend_screens.cpp": {
       "max_loc": 760,
@@ -216,9 +85,6 @@
     "apps/carview/game_hud_race.cpp": {
       "max_loc": 1399,
       "max_func_loc": 294
-    },
-    "apps/carview/hub_room.cpp": {
-      "max_func_loc": 215
     },
     "apps/carview/hub_scene.cpp": {
       "max_loc": 3445,
@@ -290,15 +156,6 @@
     "apps/carview/race_screens.cpp": {
       "max_loc": 1767,
       "max_func_loc": 269
-    },
-    "apps/carview/race_view.cpp": {
-      "max_loc": 3127,
-      "max_func_loc": 526,
-      "max_capture_lambda_loc": 83
-    },
-    "apps/carview/race_view.h": {
-      "max_loc": 501,
-      "max_includes": 27
     },
     "apps/carview/rally_hub.cpp": {
       "max_loc": 1700,
@@ -449,13 +306,6 @@
     "apps/carview/touch_controls.h": {
       "max_loc": 499
     },
-    "apps/carview/traffic_view.cpp": {
-      "max_loc": 868,
-      "max_func_loc": 343
-    },
-    "apps/carview/traffic_view.h": {
-      "max_includes": 18
-    },
     "apps/carview/ui.cpp": {
       "max_loc": 2254,
       "max_func_loc": 182,
@@ -583,9 +433,6 @@
       "max_func_loc": 190,
       "max_nesting": 6
     },
-    "games/fh1/src/fh1_module.cpp": {
-      "duplicate_helpers": 2
-    },
     "games/fm3/include/games/fm3/fm3_calendar.h": {
       "max_loc": 412
     },
@@ -640,7 +487,6 @@
       "max_capture_lambda_loc": 104
     },
     "libs/audio/src/codriver_vo.cpp": {
-      "max_func_loc": 122,
       "raw_new_delete": 9
     },
     "libs/audio/src/engine_player.cpp": {
@@ -687,7 +533,7 @@
       "max_nesting": 7
     },
     "libs/audio/src/world_acoustics.cpp": {
-      "max_loc": 2836,
+      "max_loc": 2835,
       "max_func_loc": 241,
       "max_capture_lambda_loc": 53,
       "max_nesting": 6,
@@ -1139,7 +985,7 @@
       "max_loc": 460
     },
     "libs/world/include/world/world_anim.h": {
-      "max_loc": 538
+      "max_loc": 537
     },
     "libs/world/src/cell_streamer.cpp": {
       "max_nesting": 6
@@ -1185,7 +1031,7 @@
       "max_nesting": 9
     },
     "libs/world/src/world_anim.cpp": {
-      "max_loc": 4645,
+      "max_loc": 4640,
       "max_func_loc": 906,
       "max_capture_lambda_loc": 62,
       "max_nesting": 11,
