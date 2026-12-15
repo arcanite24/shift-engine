@@ -8,6 +8,7 @@
 #include "runtime/game_session.h"
 #include "world/collision.h"
 #include "world/collision_trace.h"
+#include "world/open_world_async_streamer.h"
 
 namespace carview {
 namespace {
@@ -87,13 +88,25 @@ bool prepare_race_field(GameSession& s, int route, const drive::Vec3& start, con
   for (const auto& p : line.points) samples.push_back({p.x, p.y, p.z});
   for (const auto& p : line.runout) samples.push_back({p.x, p.y, p.z});
   s.sys.gpu_host.shutdown_async_world_stream();
-  s.sys.renderer.wait_idle();
   s.backend->set_active_route(route);
   world::collision_trace::begin_route(route);
   if (!s.backend->pin_route_collision(samples)) {
     std::fprintf(stderr, "[Race] Missing course collision for route %d\n", route);
     return false;
   }
+  if (s.cfg && !s.cfg->headless && s.backend->kind() == world::WorldKind::kOpenWorld) {
+    world::OpenWorldCollisionSnapshot csnap;
+    if (s.backend->gather_collision_snapshot_async(start.x, start.z, 350.0, csnap) && csnap.valid) {
+      (void)s.backend->commit_collision_snapshot(std::move(csnap));
+    }
+    const auto* ground = s.backend->collision().ground();
+    if (!ground) return false;
+    s.sys.ground = ground;
+    s.sys.gpu_host.invalidate_async_world_live_keys();
+    (void)s.sys.gpu_host.request_async_world_stream(s.backend.get(), start.x, start.z, 0.0, 0.0, 500.0);
+    return true;
+  }
+  s.sys.renderer.wait_idle();
   s.backend->update_streaming(start.x, start.z, 500.0);
   const auto* ground = s.backend->collision().ground();
   if (!ground) return false;

@@ -13,9 +13,9 @@
 #include "settings.h"
 #include "shift/catalog/racing_catalog.h"
 #include "shift/core/string_utils.h"
-#include "titles/fh2/fh2_retail_ui.h"
 #include "ui/ui4_director_host.h"
 #include "ui/ui4_hud_widgets.h"
+#include "ui/ui4_retail_types.h"
 #include "ui/ui4_scene_toolkit.h"
 
 namespace carview {
@@ -299,8 +299,8 @@ bool Fh2BootFlowHost::handle_boot_pointer(float mx_px, float my_px, bool clicked
   ui::HitZone hz{};
   if (!ui::hit_test_zones(hits, mx_px, my_px, hz)) return false;
   if (is_video_calibration_active()) {
-    if (clicked && hz.group == kFh2HitHelpBtn && hz.index == 0) in_out.press_a = true;
-    if (clicked && hz.group == kFh2HitHelpBtn && hz.index == 1) video_settings_.reset_video();
+    if (clicked && hz.group == kRetailHitHelpBtn && hz.index == 0) in_out.press_a = true;
+    if (clicked && hz.group == kRetailHitHelpBtn && hz.index == 1) video_settings_.reset_video();
     if (clicked && hz.group == ui::kHitRow && hz.index >= 0 && hz.index < 2) {
       video_settings_.video_row = hz.index;
       video_settings_.adjust(mx_px < (hz.x0 + hz.x1) * 0.5f ? -1 : 1);

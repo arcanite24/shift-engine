@@ -5,8 +5,8 @@
 #include <string>
 #include <vector>
 
-#include "titles/fh2/fh2_retail_ui.h"
 #include "ui.h"
+#include "ui/ui4_retail_types.h"
 #include "ui/ui4_screen_stack.h"
 
 namespace carview {
@@ -31,20 +31,7 @@ enum class Fh2GaragePhase : uint8_t {
   kLeavingLoading,       // Loading back to Sisteron open world -> kHubLanding
 };
 
-struct Fh2AutoUpgradePreview {
-  int prev_pi = 0;
-  int new_pi = 0;
-  std::string prev_class;
-  std::string new_class;
-  int prev_weight_kg = 1400;
-  int new_weight_kg = 1300;
-  int prev_power_kw = 200;
-  int new_power_kw = 250;
-  float prev_lat_g = 0.75f;
-  float new_lat_g = 0.82f;
-  int64_t cost_cr = 0;
-  bool valid = false;
-};
+using Fh2AutoUpgradePreview = RetailAutoUpgradePreview;
 
 struct Fh2GarageFlowState {
   Fh2GaragePhase phase = Fh2GaragePhase::kNone;
@@ -87,15 +74,7 @@ namespace fh2ui {
 void open_fh2_hub_landing_menu(Fh2GarageFlowState& gf, std::string_view hub_name);
 void open_fh2_my_cars_from_pause(Fh2GarageFlowState& gf, GameSession& s);
 std::vector<size_t> collect_fh2_owned_garage_order(const MultiGameShell& shell);
-void draw_fh2_retail_my_cars_scene(const MultiGameShell& shell, const Fh2RetailMenuContext& ctx,
-                                   const Fh2GarageFlowState& gf, float fw, float fh, ui::List& out_ui);
-void draw_fh2_auto_upgrade_classes_scene(const Fh2RetailMenuContext& ctx, const Fh2GarageFlowState& gf, float fw,
-                                         float fh, ui::List& out_ui);
-void draw_fh2_auto_upgrade_buy_modal_scene(const Fh2RetailMenuContext& ctx, const Fh2GarageFlowState& gf, float fw,
-                                           float fh, ui::List& out_ui);
-void draw_fh2_custom_upgrade_cats_scene(const Fh2RetailMenuContext& ctx, const Fh2GarageFlowState& gf, float fw,
-                                        float fh, ui::List& out_ui);
-void draw_fh2_garage_top_bar(const Fh2RetailMenuContext& ctx, float fw, float fh, ui::List& out_ui);
+void draw_fh2_garage_top_bar(const RetailMenuContext& ctx, float fw, float fh, ui::List& out_ui);
 void draw_fh2_yellow_breadcrumb(ui::List& l, float fw, float fh, float x0_c, float y0_c, float min_w_c,
                                 const std::string& dim_prefix, const std::string& bold_title);
 

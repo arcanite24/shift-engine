@@ -11,17 +11,17 @@
 #include "games/fh2/fh2_profile_export.h"
 #include "games/fh2/fh2_session.h"
 #include "games/fh2/fh2_showcases.h"
+#include "runtime/async_task_slot.h"
 #include "runtime/game_session_director.h"
-#include "titles/fh2/fh2_async_save.h"
+#include "runtime/open_world_fx.h"
 #include "titles/fh2/fh2_freeroam_menus.h"
 #include "titles/fh2/fh2_ftue_screens.h"
 #include "titles/fh2/fh2_garage_flow.h"
-#include "titles/fh2/fh2_world_fx.h"
 namespace carview {
 enum class ShellNavInput : uint8_t;
 
-struct Fh2RetailMenuContext;
-struct Fh2RetailUiBridge;
+struct RetailMenuContext;
+struct RetailUiBridge;
 class OpenWorldTrafficHost;
 struct Fh2LiveShowdownState {
   bool active = false;
@@ -240,7 +240,7 @@ class Fh2SessionDirector final : public ITitleSessionDirector {
   void populate_shell_perks(GameSession& s);
   void sync_garage_ownership_to_shell(GameSession& s);
   void handle_shell_launch_mode(GameSession& s, const ShellStepResult& sres);
-  Fh2RetailMenuContext build_retail_menu_ctx(const GameSession& s, double anim_time_sec) const;
+  RetailMenuContext build_retail_menu_ctx(const GameSession& s, double anim_time_sec) const;
   bool is_traffic_suppressed(const GameSession& s) const;
   void queue_async_save(const GameSession& s);
   void step_speed_and_roads(GameSession& s);
@@ -248,7 +248,7 @@ class Fh2SessionDirector final : public ITitleSessionDirector {
   void settle_championship_stage(GameSession& s);
   void step_championship_stage(GameSession& s, const drive::Vec3& p_now);
   void step_side_modes(GameSession& s, const drive::Vec3& p_now);
-  void step_skill_bank_and_timers(GameSession& s, const Fh2SkillStepSummary& skill_step, float step_dt_f);
+  void step_skill_bank_and_timers(GameSession& s, const OpenWorldSkillStepSummary& skill_step, float step_dt_f);
   void populate_mode_toasts(const GameSession& s, HudModeOverlay& ov) const;
   void populate_mode_event_banner(const GameSession& s, HudModeOverlay& ov) const;
   void populate_mode_freeroam_banner(const GameSession& s, HudModeOverlay& ov) const;
@@ -264,7 +264,8 @@ class Fh2SessionDirector final : public ITitleSessionDirector {
   shift::games::fh2::Fh2SaveState preloaded_save_{};
   bool has_preloaded_save_ = false;
   int last_starter_preview_paint_idx_ = -1;
-  std::shared_ptr<Fh2RetailUiBridge> retail_ui_;
+  std::shared_ptr<RetailUiBridge> retail_ui_;
+  RetailUiCallbacks retail_ui_cb_{};
   FmodSessionAdapter audio_bridge_;
   Fh2BootFlowHost boot_flow_;
   shift::games::fh2::Fh2FlowInput flow_in_{};
@@ -282,13 +283,13 @@ class Fh2SessionDirector final : public ITitleSessionDirector {
   float skill_banked_timer_ = 0.0f;
   std::string skill_banked_title_;
   std::string skill_banked_detail_;
-  Fh2HeadToHeadDuel h2h_;
+  OpenWorldHeadToHeadDuel h2h_;
   WaveDRewindSidecarRing rewind_sidecar_;
   std::vector<size_t> traffic_asset_indices_;
   std::vector<size_t> drivatar_asset_indices_;
   std::vector<std::string> traffic_asset_media_;
   std::vector<std::string> drivatar_asset_media_;
-  std::vector<Fh2SpeedTrapInstance> speed_traps_;
+  std::vector<OpenWorldSpeedTrapInstance> speed_traps_;
   std::vector<BoardDebrisParticle> board_debris_;
   uint64_t debris_rng_state_ = 0x534D415348424F44ULL;
   std::vector<uint8_t> prev_board_smashed_;
@@ -356,8 +357,12 @@ class Fh2SessionDirector final : public ITitleSessionDirector {
   DrivingRadioHudState radio_hud_;
   Ui4AtlasSlot logo_slot_{};
   uint64_t last_shell_credits_ = 0;
-  std::unique_ptr<Fh2RetailMenuContext> cached_hud_menu_ctx_;
-  std::unique_ptr<Fh2AsyncSaveQueue> async_save_;
+  std::unique_ptr<RetailMenuContext> cached_hud_menu_ctx_;
+  struct AsyncSavePayload {
+    std::filesystem::path state_root;
+    shift::games::fh2::Fh2SaveState state;
+  };
+  std::unique_ptr<AsyncTaskSlot<AsyncSavePayload>> async_save_;
 };
 
 }  // namespace carview

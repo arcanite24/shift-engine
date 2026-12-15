@@ -9,6 +9,8 @@
 #include "photo_mode.h"
 #include "runtime/game_session.h"
 #include "runtime/open_world_traffic_host.h"
+#include "runtime/vfs_hub_room_host.h"
+#include "runtime/vfs_workshop_context.h"
 #include "shift/catalog/pi_bands.h"
 #include "shift/core/string_utils.h"
 #include "titles/fh2/fh2_director.h"
@@ -179,7 +181,7 @@ bool handle_fh2_bonus_board_smash(GameSession& s, const shift::games::fh2::Fh2Op
   return true;
 }
 void trigger_fh2_speed_activity_audio_and_flash(GameSession& s, const freeroam::SpeedActivityEvent& sev,
-                                                std::vector<Fh2SpeedTrapInstance>& speed_traps,
+                                                std::vector<OpenWorldSpeedTrapInstance>& speed_traps,
                                                 FmodSessionAdapter& audio_bridge) {
   using St = audio::FreeroamStinger;
   if (sev.kind == freeroam::SpeedActivityEvent::kTrapTriggered) {
@@ -393,63 +395,32 @@ void restore_fh2_car_paint_and_selection(GameSession& s, shift::games::fh2::Fh2O
     s.sys.tuning = tune_it->second, s.sys.game_shell.set_tuning(s.sys.tuning);
 }
 namespace {
-struct Fh2PartsDbContext {
-  struct CachedAutoPlan {
-    std::string car_media;
-    int64_t garage_id = 0;
-    int target_class = -1;
-    bool from_db = false;
-    Fh2AutoUpgradePreview prev{};
-    CarFittedUpgrades fitted{};
-    garage::AutoUpgradePlan plan{};
-  };
-  const shift::vfs::VirtualFileSystem* vfs_key = nullptr;
-  size_t mounts = 0;
-  bool tried = false;
-  std::unique_ptr<cars::PartsDb> db;
-  cars::PhysicsSettings phys{};
-  garage::PiConfig pi_cfg = garage::synthetic_pi_config();
-  std::vector<garage::ClassBand> bands;
-  CachedAutoPlan cached{};
-  bool ensure(const shift::vfs::VirtualFileSystem& vfs) {
-    if (tried && vfs_key == &vfs && mounts == vfs.mount_count()) return db && db->is_open();
-    vfs_key = &vfs, mounts = vfs.mount_count(), tried = true, cached.target_class = -1;
-    db.reset(), phys = {}, pi_cfg = garage::synthetic_pi_config(), bands.clear();
-    std::vector<uint8_t> bytes;
-    for (const char* p : {"media/db/gamedb.slt", "db/gamedb.slt", "media/gamedb.slt", "gamedb.slt"}) {
-      if (vfs.read_file(p, bytes) && !bytes.empty()) break;
-      bytes.clear();
-    }
-    auto cand = std::make_unique<cars::PartsDb>();
-    if (bytes.empty() || !cand->open_sqlite_bytes(bytes)) return false;
-    if (vfs.read_nested_member("media/physics.zip", "PhysicsSettings.ini", bytes) ||
-        vfs.read_file("media/physics/PhysicsSettings.ini", bytes))
-      (void)cars::parse_physics_settings({reinterpret_cast<const char*>(bytes.data()), bytes.size()}, phys, nullptr);
-    if ((vfs.read_nested_member("media/physics.zip", "PI.xml", bytes) ||
-         vfs.read_file("media/physics/PI.xml", bytes)) &&
-        !garage::parse_pi_xml({reinterpret_cast<const char*>(bytes.data()), bytes.size()}, pi_cfg, nullptr))
-      pi_cfg = garage::synthetic_pi_config();
-    (void)garage::load_class_bands(*cand, bands, nullptr);
-    if (bands.empty())
-      for (const auto& b : shift::catalog::fh2_default_pi_class_bands())
-        bands.push_back({b.raw_max, double(b.display_max), b.letter});
-    db = std::move(cand);
-    return true;
-  }
+struct CachedAutoPlan {
+  std::string car_media;
+  int64_t garage_id = 0;
+  int target_class = -1;
+  bool from_db = false;
+  Fh2AutoUpgradePreview prev{};
+  CarFittedUpgrades fitted{};
+  garage::AutoUpgradePlan plan{};
 };
-Fh2PartsDbContext& fh2_parts_db_ctx() {
-  static Fh2PartsDbContext ctx;
-  return ctx;
+CachedAutoPlan& fh2_cached_auto_plan() {
+  static CachedAutoPlan cache;
+  return cache;
+}
+VfsWorkshopContext* ensure_shared_workshop(const GameSession& s) {
+  if (!s.sys.workshop_ctx) return nullptr;
+  return s.sys.workshop_ctx->ensure(s.vfs, s.game_id) ? s.sys.workshop_ctx.get() : nullptr;
 }
 bool apply_db_fitted_physics(const shift::vfs::VirtualFileSystem& vfs, const garage::Car& gcar,
                              drive::CarParams& out_params) {
-  auto& ctx = fh2_parts_db_ctx();
+  static VfsWorkshopContext fallback_ctx;
   const auto parts = garage::fitted(gcar);
-  if (parts.empty() || !ctx.ensure(vfs) || !ctx.db || !ctx.db->is_open()) return false;
+  if (parts.empty() || !fallback_ctx.ensure(vfs, "fh2") || !fallback_ctx.ready()) return false;
   cars::CarPhysics upg_phys;
-  if (!ctx.db->physics(gcar.car_id, parts, upg_phys, nullptr)) return false;
+  if (!fallback_ctx.db()->physics(gcar.car_id, parts, upg_phys, nullptr)) return false;
   drive::geometry_from_physics(upg_phys, out_params);
-  drive::apply_physics(upg_phys, ctx.phys, out_params);
+  drive::apply_physics(upg_phys, fallback_ctx.physics_settings(), out_params);
   return true;
 }
 int shell_cat_for_part_enum(int pe) {
@@ -460,7 +431,7 @@ int shell_cat_for_part_enum(int pe) {
   return (pe >= 0 && pe < 42) ? int(kCat[pe]) : -1;
 }
 bool plan_with_parts_db(const GameSession& s, const shift::games::fh2::Fh2OpenWorldSession* sess,
-                        Fh2PartsDbContext& ctx, int target_class_id, Fh2AutoUpgradePreview& out_prev,
+                        const VfsWorkshopContext& ctx, int target_class_id, Fh2AutoUpgradePreview& out_prev,
                         CarFittedUpgrades& out_fitted, garage::AutoUpgradePlan* out_plan) {
   const garage::Car* gcar =
       sess ? find_active_garage_car_const(*sess, s.catalog.get(), s.car_stats.media_name) : nullptr;
@@ -478,15 +449,12 @@ bool plan_with_parts_db(const GameSession& s, const shift::games::fh2::Fh2OpenWo
     gid = 1;
   }
   garage::PiResult before{};
-  if (!gcar || !g_ptr ||
-      !garage::compute_pi_for_car(*ctx.db, gcar->car_id, garage::fitted(*gcar), ctx.phys, ctx.pi_cfg, ctx.bands,
-                                  before))
-    return false;
-  garage::AutoUpgradePlan plan =
-      garage::plan_auto_upgrade(*g_ptr, *ctx.db, gid, target_class_id, 0, ctx.phys, ctx.pi_cfg, ctx.bands);
+  if (!gcar || !g_ptr || !ctx.evaluate_pi_and_stats(*gcar, before)) return false;
+  garage::AutoUpgradePlan plan = ctx.plan_auto_upgrade(*g_ptr, gid, target_class_id, 0);
   if (!plan.ok) return false;
+  const auto& bands = ctx.class_bands();
   auto lbl = [&](int cls) {
-    return (cls >= 0 && size_t(cls) < ctx.bands.size()) ? ctx.bands[size_t(cls)].name : std::string("?");
+    return (cls >= 0 && size_t(cls) < bands.size()) ? bands[size_t(cls)].name : std::string("?");
   };
   out_prev.prev_pi = before.shown_pi, out_prev.new_pi = plan.result.shown_pi;
   out_prev.prev_class = lbl(before.class_id), out_prev.new_class = lbl(plan.result.class_id);
@@ -511,22 +479,23 @@ bool plan_session_auto_upgrade(const GameSession& s, const shift::games::fh2::Fh
                                garage::AutoUpgradePlan* out_plan = nullptr, bool* out_from_db = nullptr) {
   out_prev = {}, out_fitted = {};
   if (out_from_db) *out_from_db = false;
-  auto& ctx = fh2_parts_db_ctx();
+  auto& cached = fh2_cached_auto_plan();
   const std::string key_media = lower_ascii(s.car_stats.media_name);
   const garage::Car* gcar =
       sess ? find_active_garage_car_const(*sess, s.catalog.get(), s.car_stats.media_name) : nullptr;
   const int64_t key_gid = gcar ? gcar->id : 0;
-  if (ctx.cached.target_class == target_class_id && ctx.cached.garage_id == key_gid &&
-      ctx.cached.car_media == key_media && ctx.cached.prev.valid) {
-    out_prev = ctx.cached.prev, out_fitted = ctx.cached.fitted;
-    if (out_plan) *out_plan = ctx.cached.plan;
-    if (out_from_db) *out_from_db = ctx.cached.from_db;
+  if (cached.target_class == target_class_id && cached.garage_id == key_gid && cached.car_media == key_media &&
+      cached.prev.valid) {
+    out_prev = cached.prev, out_fitted = cached.fitted;
+    if (out_plan) *out_plan = cached.plan;
+    if (out_from_db) *out_from_db = cached.from_db;
     return true;
   }
   garage::AutoUpgradePlan plan_tmp{};
   bool from_db = false, ok = false;
-  if (ctx.ensure(s.vfs) && target_class_id >= 0 && size_t(target_class_id) < ctx.bands.size()) {
-    ok = plan_with_parts_db(s, sess, ctx, target_class_id, out_prev, out_fitted, &plan_tmp);
+  if (const auto* wctx = ensure_shared_workshop(s);
+      wctx && target_class_id >= 0 && size_t(target_class_id) < wctx->class_bands().size()) {
+    ok = plan_with_parts_db(s, sess, *wctx, target_class_id, out_prev, out_fitted, &plan_tmp);
     from_db = ok;
   } else {
     const auto& bands = shift::catalog::fh2_default_pi_class_bands();
@@ -547,100 +516,37 @@ bool plan_session_auto_upgrade(const GameSession& s, const shift::games::fh2::Fh
     for (size_t i = 0; i < 8u; ++i) out_fitted.levels[i] = std::clamp(1 + dp / 110, 1, 3);
   }
   if (!ok) return false;
-  ctx.cached = {key_media, key_gid, target_class_id, from_db, out_prev, out_fitted, plan_tmp};
+  cached = {key_media, key_gid, target_class_id, from_db, out_prev, out_fitted, plan_tmp};
   if (out_plan) *out_plan = std::move(plan_tmp);
   if (out_from_db) *out_from_db = from_db;
   return true;
 }
-void swap_workshop_backend(GameSession& s, std::unique_ptr<world::OpenWorldBackend> ow, bool is_interior) {
-  drain_fh2_async_world_for_teleport(s);
-  world::AnimatedWorldSystem::clear_last_ground(nullptr);
-  s.backend = std::move(ow);
-  s.uploaded_world_gen = s.backend->visual_generation();
-  s.sys.ground = s.backend->collision().ground() ? s.backend->collision().ground() : &s.sys.fallback_ground;
-  if (s.smash_world_loaded) s.smash_world.clear_debris();
-  s.skid_sys.clear();
-  s.sys.gpu_host.set_showroom_interior(is_interior);
-}
-void upload_workshop_sky_and_world(GameSession& s, const world::WorldManifest& manifest, float hour,
-                                   std::string& rerr) {
-  s.sky_sample = s.sky_model->evaluate(hour);
-  (void)s.sys.gpu_host.upload_sky_dome(s.sky_sample, rerr);
-  (void)s.sys.gpu_host.upload_environment_cubemap(s.vfs, manifest.cubemap_vpath, s.sky_sample, rerr);
-  size_t ntris = 0, ntex = 0;
-  (void)s.sys.gpu_host.upload_world(*s.backend, s.mat_profile, nullptr, s.vfs, ntris, ntex, rerr);
-}
 }  // namespace
 bool Fh2SessionDirector::enter_garage_workshop_bay(GameSession& s, bool is_paint_shop) {
   if (garage_flow_.is_in_workshop_bay() && garage_flow_.entered_workshop_paint == is_paint_shop) return true;
-  if (!garage_flow_.in_workshop_bay) {
-    if (!s.sys.vehicles.empty()) {
-      const drive::Vec3 p = s.sys.vehicles[0]->position();
-      const drive::Vec3 fwd = drive::rotate(s.sys.vehicles[0]->orientation(), {0.0, 0.0, 1.0});
-      pre_workshop_pos_ = {p.x, p.y, p.z};
-      pre_workshop_heading_ = std::atan2(fwd.x, fwd.z);
-    }
-    pre_workshop_had_tod_ = s.has_tod;
-    pre_workshop_tod_hour_ = s.has_tod ? s.tod_clock.hour() : 12.0;
-  }
-  auto ow = std::make_unique<world::OpenWorldBackend>();
+  if (!s.sys.hub_room_host) return false;
   const world::WorldManifest manifest = fh2_mod_.showroom_manifest(is_paint_shop ? "uipaintshop" : "uiworkshop");
   std::string rerr;
-  if (!ow->open_from_vfs(s.vfs, manifest, 0.0, 0.0, 200.0, &rerr)) {
+  if (!s.sys.hub_room_host->enter_room(s, is_paint_shop ? SharedHubRoom::kPaintShop : SharedHubRoom::kWorkshop,
+                                       manifest, &rerr)) {
     std::fprintf(stderr, "[FH2] workshop bay open failed: %s\n", rerr.c_str());
     return false;
   }
-  swap_workshop_backend(s, std::move(ow), true);
-  s.sys.gpu_host.set_ocean_plane(false, -100.0f);
-  s.sys.gpu_host.set_external_post_lut_active(false);
-  s.has_tod = false;
-  s.sky_model = world::create_sky_lighting_model(manifest, &s.backend->lighting(), world::IblTodPreset::kNoon, nullptr);
-  upload_workshop_sky_and_world(s, manifest, 12.0f, rerr);
-  if (!s.sys.vehicles.empty()) {
-    s.sys.vehicles[0]->reset(drive::Vec3{0.0, double(s.backend->floor_y()) + 0.06, 0.0}, 0.0);
-    s.sys.vehicles[0]->settle_on_ground(*s.sys.ground);
-    s.sys.cam_rig.reset_smoothing(*s.sys.vehicles[0]);
-    s.sys.drive_cam.reset();
-  }
-  s.sys.has_vehicle_poses_before = false;
-  (void)fh2_parts_db_ctx().ensure(s.vfs);
+  (void)ensure_shared_workshop(s);
   garage_flow_.in_workshop_bay = true;
   garage_flow_.entered_workshop_paint = is_paint_shop;
   return true;
 }
 void Fh2SessionDirector::exit_garage_workshop_bay(GameSession& s) {
-  if (!garage_flow_.in_workshop_bay) return;
-  auto ow = std::make_unique<world::OpenWorldBackend>();
-  auto manifest = fh2_mod_.default_world_manifest();
-  manifest.default_spawn = {float(pre_workshop_pos_[0]), float(pre_workshop_pos_[1]), float(pre_workshop_pos_[2])};
-  manifest.default_heading_rad = float(pre_workshop_heading_);
+  if (!garage_flow_.in_workshop_bay || !s.sys.hub_room_host) return;
   std::string rerr;
-  if (!ow->open_from_vfs(s.vfs, manifest, pre_workshop_pos_[0], pre_workshop_pos_[2], 500.0, &rerr)) {
+  if (!s.sys.hub_room_host->exit_room(s, fh2_mod_.default_world_manifest(), &rerr)) {
     std::fprintf(stderr, "[FH2] workshop bay exit reload failed: %s\n", rerr.c_str());
     return;
   }
-  swap_workshop_backend(s, std::move(ow), false);
-  if (s.anim_world_loaded) {
-    s.anim_world.invalidate_spectator_ground_cache();
-    s.anim_world.invalidate_grass_ground_cache();
-  }
-  s.has_tod = pre_workshop_had_tod_;
-  s.tod_clock.set_hour(pre_workshop_tod_hour_);
-  s.sky_model = world::create_sky_lighting_model(manifest, &s.backend->lighting(), s.tod_preset,
-                                                 s.has_tod ? &s.tod_system : nullptr);
   if (s.has_tod) {
     s.tod_state = s.tod_system.evaluate(s.tod_clock);
     calibrate_tod_state(s.tod_state);
-  }
-  if (s.sys.renderer.post() && s.has_tod && s.has_tod_lut) s.sys.gpu_host.set_external_post_lut_active(true);
-  s.zone_blender.initialized = false;
-  s.have_uploaded_tod_lut = false;
-  upload_workshop_sky_and_world(s, manifest, float(pre_workshop_tod_hour_), rerr);
-  if (!s.sys.vehicles.empty()) {
-    const double gy = sample_fh2_safe_road_ground_y(s.backend->collision(), pre_workshop_pos_[0], pre_workshop_pos_[2],
-                                                    pre_workshop_pos_[1]);
-    s.sys.vehicles[0]->reset(drive::Vec3{pre_workshop_pos_[0], gy + 0.18, pre_workshop_pos_[2]}, pre_workshop_heading_);
-    s.sys.vehicles[0]->settle_on_ground(*s.sys.ground);
   }
   finalize_fh2_teleport_camera_and_state(s, fh2_session_.get(), audio_bridge_, {}, false);
   s.reset_rewind_all();
@@ -660,15 +566,14 @@ bool Fh2SessionDirector::apply_auto_upgrade_class(GameSession& s, int target_cla
   bool from_db = false;
   if (!plan_session_auto_upgrade(s, fh2_session_.get(), target_class_id, prev, fitted, &db_plan, &from_db))
     return false;
-  auto& ctx = fh2_parts_db_ctx();
-  ctx.cached.target_class = -1;
+  fh2_cached_auto_plan().target_class = -1;
   garage::Car* gcar =
       fh2_session_ ? find_active_garage_car(*fh2_session_, s.catalog.get(), s.car_stats.media_name) : nullptr;
   bool applied_via_garage = false;
-  if (from_db && fh2_session_ && gcar && ctx.db && ctx.db->is_open()) {
+  if (const auto* wctx = ensure_shared_workshop(s); from_db && fh2_session_ && gcar && wctx && wctx->ready()) {
     int64_t cr = fh2_session_->progression().credits();
-    if (!garage::apply_auto_upgrade(fh2_session_->garage(), *ctx.db, gcar->id, db_plan, 0, cr, ctx.phys, ctx.pi_cfg,
-                                    ctx.bands, nullptr))
+    if (!garage::apply_auto_upgrade(fh2_session_->garage(), *wctx->db(), gcar->id, db_plan, 0, cr,
+                                    wctx->physics_settings(), wctx->pi_config(), wctx->class_bands(), nullptr))
       return false;
     const int64_t spent = fh2_session_->progression().credits() - cr;
     if (spent > 0) (void)fh2_session_->progression().spend_credits(spent);

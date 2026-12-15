@@ -21,6 +21,7 @@ void MultiGameShell::init(std::string game_id, std::string badge, uint64_t start
                           uint64_t start_xp) {
   game_id_ = lower_ascii(game_id.empty() ? std::string_view("fm3") : std::string_view(game_id));
   badge_ = upper_ascii(badge.empty() ? std::string_view(game_id_) : std::string_view(badge));
+  profile_ = shell_titles::resolve_shell_title_profile(game_id_, badge_);
   credits_ = start_credits;
   driver_level_ = std::max<uint32_t>(1u, start_level);
   driver_xp_ = start_xp;
@@ -55,7 +56,7 @@ void MultiGameShell::init(std::string game_id, std::string badge, uint64_t start
   init_default_livery();
 
   if (events_.empty()) {
-    events_ = default_events_for_game(is_fh2(), is_fm4());
+    events_ = shell_titles::default_events_for_profile(profile_);
     selected_event_idx_ = 0;
   }
   for (size_t i = 0; i < cars_.size(); ++i) {
@@ -145,7 +146,7 @@ void MultiGameShell::set_fh2_starter_options(std::vector<Fh2StarterOption> opts)
   for (auto& opt : fh2_starter_options_) {
     opt.pi = std::clamp(opt.pi, 100, 999);
     if (opt.class_letter.empty()) {
-      opt.class_letter = class_letter_for_pi("fh2", opt.pi);
+      opt.class_letter = class_letter_for_pi(game_id_, opt.pi);
     }
   }
   starter_cursor_ = 0;
@@ -397,12 +398,8 @@ std::string MultiGameShell::class_letter_for_pi(std::string_view game_id, int pi
   return "R1";
 }
 
-bool MultiGameShell::is_fh2() const {
-  return shell_titles::resolve_shell_title_profile(game_id_, badge_).is_horizon_festival;
-}
-
 bool MultiGameShell::has_fh2_career_events() const {
-  return is_fh2() && !fh2_career_events_.empty();
+  return profile_.has_festival_career_events && !fh2_career_events_.empty();
 }
 
 const std::vector<Fh2StarterOption>& MultiGameShell::effective_starter_options() const {
@@ -419,27 +416,27 @@ int MultiGameShell::first_claimable_barn_find_slot() const {
 }
 
 bool MultiGameShell::is_fm4() const {
-  return shell_titles::resolve_shell_title_profile(game_id_, badge_).is_motorsport_v4;
+  return profile_.is_motorsport_v4;
 }
 
 uint32_t MultiGameShell::accent_color() const {
-  return shell_titles::resolve_shell_title_profile(game_id_, badge_).accent_color;
+  return profile_.accent_color;
 }
 
 uint32_t MultiGameShell::secondary_color() const {
-  return shell_titles::resolve_shell_title_profile(game_id_, badge_).secondary_color;
+  return profile_.secondary_color;
 }
 
 uint32_t MultiGameShell::card_bg_top() const {
-  return shell_titles::resolve_shell_title_profile(game_id_, badge_).card_bg_top;
+  return profile_.card_bg_top;
 }
 
 uint32_t MultiGameShell::card_bg_bottom() const {
-  return shell_titles::resolve_shell_title_profile(game_id_, badge_).card_bg_bottom;
+  return profile_.card_bg_bottom;
 }
 
 uint32_t MultiGameShell::card_border_color() const {
-  return shell_titles::resolve_shell_title_profile(game_id_, badge_).card_border;
+  return profile_.card_border;
 }
 
 int MultiGameShell::active_car_pi() const {
@@ -609,8 +606,7 @@ int assist_contribution(std::string_view key, race::DifficultyAssists d) {
 }  // namespace
 
 int MultiGameShell::difficulty_credit_bonus_pct() const {
-  if (!shell_titles::resolve_shell_title_profile(game_id_, badge_).is_horizon_festival)
-    return carview::difficulty_credit_bonus_pct(assists_);
+  if (!profile_.uses_festival_difficulty_scale) return carview::difficulty_credit_bonus_pct(assists_);
   return race::total_difficulty_bonus_percent(opponent_choice(assists_.ai_difficulty), race_assists(assists_));
 }
 
@@ -655,7 +651,7 @@ std::vector<AssistSettingRow> MultiGameShell::difficulty_assist_rows() const {
       {"rewind_enabled", "REWIND", assists_.rewind_enabled ? "ON" : "OFF", assists_.rewind_enabled ? 0 : 15});
   rows.push_back(
       {"ai_difficulty", "DRIVATAR DIFFICULTY", ai_difficulty_name(static_cast<uint8_t>(ai_tier)), ai_tier * 5});
-  if (shell_titles::resolve_shell_title_profile(game_id_, badge_).is_horizon_festival) {
+  if (profile_.uses_festival_difficulty_scale) {
     const auto d = race_assists(assists_);
     for (auto& row : rows) {
       if (row.key == "ai_difficulty") {
@@ -713,7 +709,7 @@ bool MultiGameShell::step_assist_setting(std::string_view key, int delta) {
     return true;
   }
   if (key == "ai_difficulty") {
-    if (shell_titles::resolve_shell_title_profile(game_id_, badge_).is_horizon_festival) {
+    if (profile_.uses_festival_difficulty_scale) {
       const int choice = opponent_choice(assists_.ai_difficulty);
       assists_.ai_difficulty = map_difficulty_tier((choice + step + 4) % 4);
       return true;
@@ -726,7 +722,7 @@ bool MultiGameShell::step_assist_setting(std::string_view key, int delta) {
 }
 
 std::string MultiGameShell::active_livery() const {
-  const auto& list = is_fh2() ? fh2_liveries() : fm3_liveries();
+  const auto& list = shell_titles::livery_keys_for_profile(profile_);
   return list[livery_idx_ % list.size()];
 }
 

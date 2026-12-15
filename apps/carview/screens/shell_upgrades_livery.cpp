@@ -51,7 +51,7 @@ uint64_t MultiGameShell::next_upgrade_cost(size_t cat, int current_tier) const {
     const uint64_t mult = static_cast<uint64_t>(current_tier + 1);
     base = upgrade_specs()[cat].base_cost * mult;
   }
-  if (is_fm4() && context_.fm4_affinity_discount_pct > 0) {
+  if (profile_.has_affinity_discount && context_.fm4_affinity_discount_pct > 0) {
     bool make_matches = context_.fm4_affinity_make.empty();
     if (!make_matches) {
       if (const ShellCarEntry* car = active_car()) {
@@ -324,7 +324,7 @@ std::vector<size_t> MultiGameShell::visible_garage_indices() const {
 
 void MultiGameShell::clamp_cursors() {
   fh2_pause_tab_ = std::clamp(fh2_pause_tab_, 0, 5);
-  const size_t menu_count = is_fh2() ? fh2_pause_tab_items(fh2_pause_tab_).second : 8u;
+  const size_t menu_count = shell_titles::main_menu_items(profile_, fh2_pause_tab_).second;
   main_cursor_ = std::min<size_t>(main_cursor_, menu_count - 1u);
   if (has_fh2_career_events()) {
     event_cursor_ = std::min(event_cursor_, fh2_career_events_.size() - 1);
@@ -382,7 +382,7 @@ void MultiGameShell::clamp_cursors() {
 
 void MultiGameShell::init_default_livery() {
   livery_doc_ = cars::livery::LiveryDocument{};
-  livery_doc_.name = is_fh2() ? "Horizon Custom" : (is_fm4() ? "Motorsport 4 Custom" : "Motorsport Custom");
+  livery_doc_.name = profile_.default_livery_name;
   livery_doc_.base_paint_rgb = paint_swatches()[0].rgb;
   livery_doc_.base_finish = paint_finishes()[1].finish;
 

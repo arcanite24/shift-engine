@@ -49,11 +49,7 @@ void draw_card_kv_row(ui::List& out_ui, float cx0, float cw, float y, std::strin
 
 void MultiGameShell::render_main_menu_rail(ui::List& out_ui, float rx0, float ry0, float rw, float ry1) const {
   const uint32_t accent = accent_color();
-  const uint32_t secondary = secondary_color();
-  const auto fh2_items = fh2_pause_tab_items(fh2_pause_tab_);
-  const MenuItemSpec* items_ptr =
-      is_fh2() ? fh2_items.first : (is_fm4() ? fm4_main_menu().data() : fm3_main_menu().data());
-  const size_t items_cnt = is_fh2() ? fh2_items.second : (is_fm4() ? fm4_main_menu().size() : fm3_main_menu().size());
+  const auto [items_ptr, items_cnt] = shell_titles::main_menu_items(profile_, fh2_pause_tab_);
 
   out_ui.shadow(rx0, ry0, rx0 + rw, ry1, ui::rgba(0, 0, 0, 128), 8.0f, 8.0f);
   out_ui.rect(rx0, ry0, rx0 + rw, ry1, card_bg_top(), 8.0f, card_bg_bottom());
@@ -64,22 +60,24 @@ void MultiGameShell::render_main_menu_rail(ui::List& out_ui, float rx0, float ry
   hdr_st.size = 15.0f;
   hdr_st.color = ui::rgba(248, 250, 255, 255);
   hdr_st.font = ui::Font::kE;
-  const char* main_title = is_fh2() ? "FORZA HORIZON 2" : (is_fm4() ? "FORZA MOTORSPORT 4" : "FORZA MOTORSPORT 3");
-  draw_fitted_text(out_ui, rx0 + 18.0f, ry0 + 14.0f, main_title, hdr_st, rw - 32.0f, 10.5f);
+  draw_fitted_text(out_ui, rx0 + 18.0f, ry0 + 14.0f, profile_.main_menu_title, hdr_st, rw - 32.0f, 10.5f);
 
   ui::TextStyle sub_st{};
   sub_st.size = 9.5f;
-  sub_st.color = is_fm4() ? secondary : ui::rgba(164, 184, 206, 235);
+  sub_st.color = profile_.main_menu_subtitle_color;
   sub_st.font = ui::Font::kB;
-  const std::string sub_line =
-      is_fh2()
-          ? (fh2_pause_tab_ == 0 ? std::string("SOUTHERN EUROPE FESTIVAL HUB")
-                                 : std::string("FESTIVAL PAUSE - ") +
-                                       fh2_pause_tab_names()[static_cast<size_t>(std::clamp(fh2_pause_tab_, 0, 5))])
-          : (is_fm4() ? format_fm4_status_line() : std::string("WORLD TOUR CAREER HUB"));
+  std::string sub_line;
+  if (profile_.has_pause_tabs) {
+    sub_line = (fh2_pause_tab_ == 0)
+                   ? std::string(profile_.main_menu_subtitle_default)
+                   : (std::string(profile_.main_menu_subtitle_prefix) + shell_titles::pause_tab_name(fh2_pause_tab_));
+  } else if (profile_.has_rivals_panel) {
+    sub_line = format_fm4_status_line();
+  } else {
+    sub_line = profile_.main_menu_subtitle_default;
+  }
   draw_fitted_text(out_ui, rx0 + 18.0f, ry0 + 35.0f, sub_line, sub_st, rw - 32.0f, 7.5f);
-  out_ui.rect(rx0 + 16.0f, ry0 + 54.0f, rx0 + rw - 16.0f, ry0 + 55.0f,
-              is_fm4() ? ui::fade(secondary, 0.34) : ui::rgba(255, 255, 255, 32));
+  out_ui.rect(rx0 + 16.0f, ry0 + 54.0f, rx0 + rw - 16.0f, ry0 + 55.0f, profile_.main_menu_divider_color);
 
   const float list_y0 = ry0 + 66.0f;
   const float avail_h = (ry1 - 44.0f) - list_y0;
@@ -100,12 +98,13 @@ void MultiGameShell::render_main_menu_rail(ui::List& out_ui, float rx0, float ry
     }
 
     float title_max_w = rw - 52.0f;
-    if (is_fh2() && i == 0u && has_fh2_career_events()) {
+    if (profile_.has_festival_career_events && i == 0u && has_fh2_career_events()) {
       char ebuf[32];
       std::snprintf(ebuf, sizeof(ebuf), "%zu EVENTS", fh2_career_events_.size());
       draw_main_menu_row_chip(out_ui, rx0, rw, y0, ebuf, 78.0f, ui::rgba(246, 152, 24, 215),
                               ui::rgba(246, 152, 24, 215), title_max_w);
-    } else if (is_fh2() && i == 3u && (context_.fh2_skill_points > 0 || context_.fh2_pending_wheelspins > 0)) {
+    } else if (profile_.has_horizon_perks && i == 3u &&
+               (context_.fh2_skill_points > 0 || context_.fh2_pending_wheelspins > 0)) {
       char pchip[40];
       if (context_.fh2_pending_wheelspins > 0) {
         std::snprintf(pchip, sizeof(pchip), "%d SP - %d SPIN", context_.fh2_skill_points,
@@ -135,7 +134,6 @@ void MultiGameShell::render_main_menu_rail(ui::List& out_ui, float rx0, float ry
 void MultiGameShell::render_main_menu_vehicle_card(ui::List& out_ui, float cx0, float cy0, float cw, float ch,
                                                    std::string_view active_car_label) const {
   const uint32_t accent = accent_color();
-  const uint32_t secondary = secondary_color();
   const ShellCarEntry* car = active_car();
   const bool has_thumb = (car != nullptr && car->has_thumb);
   const float thumb_w = std::min(240.0f, cw - 32.0f);
@@ -179,7 +177,7 @@ void MultiGameShell::render_main_menu_vehicle_card(ui::List& out_ui, float cx0, 
 
   ui::TextStyle mk_st{};
   mk_st.size = 9.5f;
-  mk_st.color = is_fm4() ? secondary : ui::rgba(162, 180, 202, 235);
+  mk_st.color = profile_.vehicle_card_subtitle_color;
   mk_st.font = ui::Font::kB;
   draw_fitted_text(out_ui, text_x, cy0 + y_off + 50.0f, mk, mk_st, nm_max_w, 7.5f);
 
@@ -187,7 +185,7 @@ void MultiGameShell::render_main_menu_vehicle_card(ui::List& out_ui, float cx0, 
   draw_class_pi_badge(out_ui, cx0 + 16.0f, cy0 + y_off + 70.0f, 22.0f, class_letter_for_pi(game_id_, pi), pi);
 
   out_ui.rect(cx0 + 16.0f, cy0 + y_off + 104.0f, cx0 + cw - 16.0f, cy0 + y_off + 105.0f,
-              is_fm4() ? ui::fade(secondary, 0.30) : ui::rgba(255, 255, 255, 28));
+              profile_.vehicle_card_divider_color);
   const std::array<float, 5> stats = car ? car->stats_0_10 : std::array<float, 5>{6.5f, 6.2f, 6.8f, 6.4f, 6.0f};
   render_stat_bars(out_ui, cx0 + 16.0f, cy0 + y_off + 118.0f, cw - 34.0f, stats);
 }
@@ -323,7 +321,7 @@ void MultiGameShell::render_main_menu(ui::List& out_ui, float vw, float vh, std:
   render_main_menu_rail(out_ui, rx0, ry0, rw, ry1);
 
   char fbuf[96];
-  if (is_fh2()) {
+  if (profile_.has_barn_finds) {
     const BarnFindCounts bf = compute_barn_find_counts(fh2_barn_finds_);
     size_t done_cnt = 0;
     size_t total_cnt = 0;
@@ -349,7 +347,7 @@ void MultiGameShell::render_main_menu(ui::List& out_ui, float vw, float vh, std:
   }
   ui::TextStyle fst{};
   fst.size = 9.0f;
-  fst.color = is_fh2() ? ui::rgba(246, 212, 118, 245) : ui::rgba(176, 194, 214, 235);
+  fst.color = profile_.main_menu_footer_color;
   fst.font = ui::Font::kB;
   out_ui.rect(rx0 + 14.0f, ry1 - 34.0f, rx0 + rw - 14.0f, ry1 - 10.0f, ui::rgba(24, 32, 46, 220), 4.0f);
   draw_fitted_text(out_ui, rx0 + 24.0f, ry1 - 26.0f, fbuf, fst, rw - 48.0f, 7.5f);
@@ -364,10 +362,10 @@ void MultiGameShell::render_main_menu(ui::List& out_ui, float vw, float vh, std:
   if (cx0 <= rx0 + rw + 120.0f) return;
 
   render_main_menu_vehicle_card(out_ui, cx0, cy0, cw, ch, active_car_label);
-  if (is_fm4()) {
+  if (profile_.has_rivals_panel) {
     render_main_menu_fm4_card(out_ui, cx0, cy0 + ch + 14.0f, cw, vh);
   }
-  if (is_fh2()) {
+  if (profile_.has_wristband_progression) {
     render_main_menu_fh2_card(out_ui, cx0, cy0 + ch + 14.0f, cw, vh);
   }
 }

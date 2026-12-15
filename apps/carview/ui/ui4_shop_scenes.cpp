@@ -1,4 +1,4 @@
-#include "titles/fh2/fh2_retail_ui_internal.h"
+#include "ui/ui4_retail_internal.h"
 
 #include <algorithm>
 #include <array>
@@ -8,20 +8,18 @@
 
 #include "scene_screen.h"
 #include "shift/core/string_utils.h"
-#include "titles/fh2/fh2_garage_flow.h"
-#include "titles/fh2/fh2_retail_ui_tiles.h"
 #include "ui/ui4_director_host.h"
 #include "ui/ui4_hud_widgets.h"
 #include "ui/ui4_scene_toolkit.h"
 #include "ui4_chrome.h"
 
 namespace carview {
-using shift::core::iends_with_ascii;
-using shift::core::lower_ascii;
-using namespace fh2ui;
-namespace fh2ui {
-
+namespace ui4retail {
 namespace {
+
+std::string shop_slot_key(const RetailMenuContext& ctx, std::string_view suffix) {
+  return (ctx.title_id.empty() ? std::string("shared") : ctx.title_id) + ":" + std::string(suffix);
+}
 
 void bind_527_title_and_desc(SceneScreen& sc, const SceneDraw& sd, const std::string& prev_t, const std::string& main_t,
                              const std::string& desc_title, const std::string& desc_body) {
@@ -63,8 +61,8 @@ void bind_527_title_and_desc(SceneScreen& sc, const SceneDraw& sd, const std::st
 
 }  // namespace
 
-void draw_fh2_auto_upgrade_classes_scene(const Fh2RetailMenuContext& ctx, const Fh2GarageFlowState& gf, float fw,
-                                         float fh, ui::List& out_ui) {
+void draw_auto_upgrade_classes_scene(const RetailMenuContext& ctx, int auto_class_cursor, float fw, float fh,
+                                     ui::List& out_ui) {
   SceneScreen sc("568_C_UPG_WIZ_SEARCH");
   if (!sc.ok()) return;
   const SceneDraw& sd = sc.scene();
@@ -87,10 +85,11 @@ void draw_fh2_auto_upgrade_classes_scene(const Fh2RetailMenuContext& ctx, const 
       {"S1", "S1 CLASS", "T:UI4/Anthem/Upgrade_Class_Images/Cars_ClassS1_193x118",
        "Supercar class delivering extreme grip, aero downforce, and blistering acceleration.", 900},
   }};
-  const int cur = std::clamp(gf.auto_class_cursor, 0, 4);
-  ui4_director_host().prepare_scene_overlay(out_ui, fw, fh, "fh2:568_C_UPG_WIZ_SEARCH", "568_C_UPG_WIZ_SEARCH",
+  const int cur = std::clamp(auto_class_cursor, 0, 4);
+  const std::string skey = shop_slot_key(ctx, "568_C_UPG_WIZ_SEARCH");
+  ui4_director_host().prepare_scene_overlay(out_ui, fw, fh, skey, "568_C_UPG_WIZ_SEARCH",
                                             shift::ui::BackdropOverlayKind::kOptions, cur, 0.72f);
-  const float cls_pop = ui4motion::step_focus_pop("fh2:568_C_UPG_WIZ_SEARCH", cur, 1.0f / 60.0f);
+  const float cls_pop = ui4motion::step_focus_pop(skey, cur, 1.0f / 60.0f);
   for (const char* h : {"REQUIRED_BY_CODE", "Group_BG", "HUDPanel01", "PAUSEMENU_WHTBOX"}) sc.hide(sc.node(h));
   bind_527_title_and_desc(sc, sd, "UPGRADES /", "AUTO UPGRADE", kCls[size_t(cur)].title, kCls[size_t(cur)].desc);
 
@@ -141,7 +140,7 @@ void draw_fh2_auto_upgrade_classes_scene(const Fh2RetailMenuContext& ctx, const 
     }
     if (const int sh = sd.find("Shadow", item); sh >= 0) sc.hide(sh);
   }
-  bind_anthem_player_bar(sc, sc.node("PlayerBar"), ctx);
+  bind_player_bar(sc, sc.node("PlayerBar"), ctx);
   prepare_inline_button_bar(sc, sc.node("ButtonBar"));
   (void)sc.draw(out_ui, f);
   SceneFrame f_list = f;
@@ -150,30 +149,31 @@ void draw_fh2_auto_upgrade_classes_scene(const Fh2RetailMenuContext& ctx, const 
     if (item_nodes[size_t(i)] >= 0)
       (void)ui4kit::emit_scene_hit(out_ui, sd, f_list, item_nodes[size_t(i)], ui::kHitRow, i);
   }
-  draw_fh2_help_bar(out_ui, fw, fh, {{"A", "Search"}, {"B", "Back"}});
+  draw_retail_help_bar(out_ui, fw, fh, {{"A", "Search"}, {"B", "Back"}});
 }
 
-void draw_fh2_auto_upgrade_buy_modal_scene(const Fh2RetailMenuContext& ctx, const Fh2GarageFlowState& gf, float fw,
-                                           float fh, ui::List& out_ui) {
-  const auto& p = gf.auto_preview;
-  draw_fh2_garage_top_bar(ctx, fw, fh, out_ui);
+void draw_auto_upgrade_buy_modal_scene(const RetailMenuContext& ctx, const RetailAutoUpgradePreview& preview, float fw,
+                                       float fh, ui::List& out_ui) {
+  if (ctx.callbacks && ctx.callbacks->draw_garage_top_bar) {
+    ctx.callbacks->draw_garage_top_bar(ctx, fw, fh, out_ui);
+  }
   char lg_prev[24], lg_new[24];
-  std::snprintf(lg_prev, sizeof(lg_prev), "%.3f", double(p.prev_lat_g));
-  std::snprintf(lg_new, sizeof(lg_new), "%.3f", double(p.new_lat_g));
+  std::snprintf(lg_prev, sizeof(lg_prev), "%.3f", double(preview.prev_lat_g));
+  std::snprintf(lg_new, sizeof(lg_new), "%.3f", double(preview.new_lat_g));
   ui4hud::InstallUpgradesModalSpec spec{};
   spec.title = "BUY AND INSTALL";
-  spec.price_text = format_credits(p.cost_cr) + " Cr";
+  spec.price_text = format_credits(preview.cost_cr) + " Cr";
   spec.message = "Are you sure you want to buy and install all parts found for " + spec.price_text + "?";
-  spec.prev_weight = format_credits(p.prev_weight_kg) + " kg";
-  spec.new_weight = format_credits(p.new_weight_kg) + " kg";
-  spec.prev_power = std::to_string(p.prev_power_kw) + " KW";
-  spec.new_power = std::to_string(p.new_power_kw) + " KW";
+  spec.prev_weight = format_credits(preview.prev_weight_kg) + " kg";
+  spec.new_weight = format_credits(preview.new_weight_kg) + " kg";
+  spec.prev_power = std::to_string(preview.prev_power_kw) + " KW";
+  spec.new_power = std::to_string(preview.new_power_kw) + " KW";
   spec.prev_lat_g = lg_prev;
   spec.new_lat_g = lg_new;
-  spec.prev_pi = p.prev_pi;
-  spec.new_pi = p.new_pi;
-  spec.prev_class_tex = class_sm_texture(p.prev_class);
-  spec.new_class_tex = class_sm_texture(p.new_class);
+  spec.prev_pi = preview.prev_pi;
+  spec.new_pi = preview.new_pi;
+  spec.prev_class_tex = class_sm_texture(preview.prev_class);
+  spec.new_class_tex = class_sm_texture(preview.new_class);
   spec.credits_text = format_credits(ctx.credits) + " Cr";
   spec.buy_button_text = "BUY  " + spec.price_text;
   spec.prompts = {{"A", "Yes"}, {"B", "No"}};
@@ -181,8 +181,8 @@ void draw_fh2_auto_upgrade_buy_modal_scene(const Fh2RetailMenuContext& ctx, cons
   (void)ui4hud::draw_install_upgrades_modal(out_ui, spec, fw, fh, 1.0f / 60.0f);
 }
 
-void draw_fh2_custom_upgrade_cats_scene(const Fh2RetailMenuContext& ctx, const Fh2GarageFlowState& gf, float fw,
-                                        float fh, ui::List& out_ui) {
+void draw_custom_upgrade_cats_scene(const RetailMenuContext& ctx, int custom_cat_cursor, float fw, float fh,
+                                    ui::List& out_ui) {
   SceneScreen sc("527_C_UPG_UPGRADES");
   if (!sc.ok()) return;
   const SceneDraw& sd = sc.scene();
@@ -206,10 +206,10 @@ void draw_fh2_custom_upgrade_cats_scene(const Fh2RetailMenuContext& ctx, const F
       {"Conversion", "T:UI4/Upgrades/Conversion/conversion_LG_Icon",
        "Engine swaps, drivetrain conversions, and aspiration transform your build."},
   }};
-  const int cur = std::clamp(gf.custom_cat_cursor, 0, 5);
-  const float cat_pop = ui4motion::step_focus_pop("fh2:527_cat", cur, 1.0f / 60.0f);
-  ui4_director_host().prepare_scene_overlay(out_ui, fw, fh, "fh2:527_C_UPG_UPGRADES", "527_C_UPG_UPGRADES",
-                                            shift::ui::BackdropOverlayKind::kOptions, cur, 0.72f);
+  const int cur = std::clamp(custom_cat_cursor, 0, 5);
+  const float cat_pop = ui4motion::step_focus_pop(shop_slot_key(ctx, "527_cat"), cur, 1.0f / 60.0f);
+  ui4_director_host().prepare_scene_overlay(out_ui, fw, fh, shop_slot_key(ctx, "527_C_UPG_UPGRADES"),
+                                            "527_C_UPG_UPGRADES", shift::ui::BackdropOverlayKind::kOptions, cur, 0.72f);
   sc.hide(sc.node("Group_DYNOGRAPH"));
   sc.hide(sc.node("Group_PART"));
   sc.hide(sc.node("Group_STATS"));
@@ -235,11 +235,12 @@ void draw_fh2_custom_upgrade_cats_scene(const Fh2RetailMenuContext& ctx, const F
     }
     for (const char* k : {"LOCK", "INSTALLED", "OWNED"}) sc.hide(sd.find(k, n));
   }
-  bind_anthem_player_bar(sc, sc.node("PlayerBar"), ctx);
+  bind_player_bar(sc, sc.node("PlayerBar"), ctx);
   prepare_inline_button_bar(sc, sc.node("ButtonBar"));
   (void)sc.draw(out_ui, f);
-  draw_fh2_help_bar(out_ui, fw, fh, {{"A", "Select"}, {"B", "Back"}, {"X", "Toggle View"}, {"START", "Setup Manager"}});
+  draw_retail_help_bar(out_ui, fw, fh,
+                       {{"A", "Select"}, {"B", "Back"}, {"X", "Toggle View"}, {"START", "Setup Manager"}});
 }
 
-}  // namespace fh2ui
+}  // namespace ui4retail
 }  // namespace carview

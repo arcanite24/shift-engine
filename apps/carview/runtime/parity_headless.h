@@ -68,6 +68,9 @@ struct MultiGameHeadlessParityCallbacks {
 // Scores a candidate car body .xds atlas member.
 int score_car_body_atlas(std::string_view base_lower, std::string_view media_name, bool loaded_lod0);
 
+// Attaches shared FMOD live PCM tap and y_cg physics JSONL transform hooks.
+void attach_shared_fmod_parity_hooks(MultiGameHeadlessParityCallbacks& cb);
+
 // Executes the shared headless parity loop and returns 0 on success.
 int run_multi_game_headless_parity(const DriveConfig& cfg, Renderer& renderer, const std::string& game_id,
                                    const std::string& badge, uint32_t fb_w, uint32_t fb_h,

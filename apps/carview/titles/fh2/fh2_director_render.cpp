@@ -8,22 +8,17 @@
 #include "audio/multi_title_audio.h"
 #include "minimap_hud.h"
 #include "runtime/game_session.h"
+#include "runtime/gps_checkpoints.h"
 #include "runtime/open_world_traffic_host.h"
 #include "shift/core/string_utils.h"
-#include "titles/fh2/fh2_async_save.h"
-#include "titles/fh2/fh2_gps_checkpoints.h"
-#include "titles/fh2/fh2_hud_overlays.h"
 #include "titles/fh2/fh2_parity_hooks.h"
-#include "titles/fh2/fh2_retail_ui.h"
+#include "titles/fh2/fh2_retail_ui_tiles.h"
 #include "ui.h"
+#include "ui/ui4_hud_session_adapter.h"
 #include "ui/ui4_hud_widgets.h"
+#include "ui/ui4_retail_internal.h"
 
 namespace carview {
-
-namespace fh2ui {
-bool draw_fh2_countdown_words(double elapsed_s, bool is_go, double go_remaining_s, float fw, float fh,
-                              ui::List& out_ui);
-}  // namespace fh2ui
 
 namespace {
 
@@ -260,21 +255,14 @@ void Fh2SessionDirector::push_title_vfx(GameSession& s, const std::array<float, 
       const float t = std::clamp(bp.age / std::max(bp.life, 0.01f), 0.0f, 1.0f);
       const float fade = (t < 0.65f) ? 1.0f : std::clamp((1.0f - t) / 0.35f, 0.0f, 1.0f);
       world::ParticleSprite sp{};
-      sp.pos = bp.pos;
-      sp.vel = bp.vel;
-      sp.size_x = bp.size_x;
-      sp.size_y = bp.size_y;
-      sp.spin_rad = bp.spin;
+      sp.pos = bp.pos, sp.vel = bp.vel, sp.size_x = bp.size_x, sp.size_y = bp.size_y, sp.spin_rad = bp.spin;
       sp.rgba = bp.is_gold ? std::array<float, 4>{1.0f, 0.80f, 0.16f, 0.96f * fade}
                            : std::array<float, 4>{0.76f, 0.54f, 0.28f, 0.94f * fade};
       alpha_sprites.push_back(sp);
       if (bp.is_gold && t < 0.72f) {
-        world::ParticleSprite gl = sp;
-        gl.size_x = bp.size_x * 0.70f;
-        gl.size_y = bp.size_y * 0.85f;
-        gl.rgba = {1.0f, 0.92f, 0.48f, 0.72f * fade};
-        gl.additive = true;
-        add_sprites.push_back(gl);
+        sp.size_x = bp.size_x * 0.70f, sp.size_y = bp.size_y * 0.85f, sp.additive = true;
+        sp.rgba = {1.0f, 0.92f, 0.48f, 0.72f * fade};
+        add_sprites.push_back(sp);
       }
     }
   }
@@ -298,10 +286,19 @@ void Fh2SessionDirector::push_title_vfx(GameSession& s, const std::array<float, 
     h2h_fin_arch.accent_rgb = {0.96f, 0.16f, 0.78f};
     h2h_fin_arch.is_finish = true;
   }
-  build_fh2_checkpoints(*s.sys.vehicles[0], s.backend->collision(), s.sys.racing_line, s.sys.director,
-                        fh2_session_.get(), active_event_mode, s.mode_lo, map_waypoint_active_, map_waypoint_pos_,
-                        float(s.vfx_time), frame_checkpoints, alpha_sprites, add_sprites,
-                        h2h_.active() ? &h2h_fin_arch : nullptr);
+  OpenWorldCheckpointNav cp_nav{};
+  if (fh2_session_) {
+    const auto& nav = fh2_session_->navigation();
+    cp_nav.roads = (nav.ready() && !nav.roads().roads().empty()) ? &nav.roads() : nullptr;
+    cp_nav.gps = &nav.gps_navigator();
+    cp_nav.championship_active = fh2_session_->championship().is_active();
+    if (!nav.ready() && fh2_session_->road_trip().active_hub()) {
+      cp_nav.has_fallback_dest = true, cp_nav.fallback_dest = fh2_session_->road_trip().active_hub()->position;
+    }
+  }
+  build_open_world_checkpoints(*s.sys.vehicles[0], s.backend->collision(), s.sys.racing_line, s.sys.director, cp_nav,
+                               active_event_mode, s.mode_lo, map_waypoint_active_, map_waypoint_pos_, float(s.vfx_time),
+                               frame_checkpoints, alpha_sprites, add_sprites, h2h_.active() ? &h2h_fin_arch : nullptr);
   if (boot_flow_.enabled() && boot_flow_.controller().stage() == shift::games::fh2::Fh2FlowStage::kHuracanArrivalDrive)
     frame_checkpoints.clear();
 }
@@ -562,13 +559,21 @@ void Fh2SessionDirector::augment_mode_overlay_hud(const GameSession& s, const fl
 
 TitleHudHooks Fh2SessionDirector::make_title_hud_hooks(GameSession& s, double anim_time_s) {
   if (fh2_session_) shift::games::fh2::Fh2Catalog::set_active_catalog(&fh2_session_->catalog());
-  cached_hud_menu_ctx_ = std::make_unique<Fh2RetailMenuContext>(build_retail_menu_ctx(s, anim_time_s));
+  const bool in_race = (s.total_cars > 1u);
+  const double px = s.sys.vehicles.empty() ? 0.0 : s.sys.vehicles[0]->position().x;
+  const double pz = s.sys.vehicles.empty() ? 0.0 : s.sys.vehicles[0]->position().z;
+  const auto* loc_ptr = &s.loc;
+  retail_ui_cb_.draw_minimap_proximity_prompt = [in_race, px, pz, loc_ptr](ui::List& out_ui, float, float, float,
+                                                                           float fw, float fh, float sc_val) {
+    if (!in_race) draw_fh2_hub_proximity_prompt(out_ui, px, pz, loc_ptr, fw, fh, sc_val);
+  };
+  cached_hud_menu_ctx_ = std::make_unique<RetailMenuContext>(build_retail_menu_ctx(s, anim_time_s));
   if (fh2_session_ && !cached_hud_menu_ctx_->gps_route.empty()) {
     const auto& gps = fh2_session_->navigation().gps_navigator();
     if (gps.route().total_length - gps.guidance().route_progress_m > 4000.0)
       gps.remaining_polyline(cached_hud_menu_ctx_->gps_route);
   }
-  return make_fh2_hud_hooks(cached_hud_menu_ctx_.get());
+  return make_retail_hud_hooks(cached_hud_menu_ctx_.get());
 }
 
 void Fh2SessionDirector::render_post_hud_overlays(GameSession& s, double anim_time_s, uint32_t fb_w, uint32_t fb_h,
@@ -659,7 +664,7 @@ void Fh2SessionDirector::render_post_hud_overlays(GameSession& s, double anim_ti
   (void)ui4hud::render_hud_activity_widgets(act_st, fb_w, fb_h, out_ui);
 
   if (race_ui_flow_.phase == Fh2RaceFlowPhase::kRacing && race_ui_flow_.go_banner_remaining_s > 0.0) {
-    (void)fh2ui::draw_fh2_countdown_words(0.0, true, race_ui_flow_.go_banner_remaining_s,
+    (void)ui4retail::draw_countdown_words(0.0, true, race_ui_flow_.go_banner_remaining_s,
                                           float(std::max<uint32_t>(1u, fb_w)), float(std::max<uint32_t>(1u, fb_h)),
                                           out_ui);
   }
@@ -714,22 +719,12 @@ bool Fh2SessionDirector::eval_title_camera(const GameSession& s, uint32_t fb_w, 
     const float rt = float(2.4 - freeroam_ui_.ft_rollout_timer_s);
     gc = {hdg + 0.54f - rt * 0.04f, 3.20f, 0.68f, 0.72f, 44.0f, 0.25f, 0.15f};
   } else if (!in_race_cam) {
-    gc = {hdg + 0.62f + float(boot_flow_.controller().snapshot().stage_elapsed_s) * 0.24f,
-          5.1f,
-          1.38f,
-          0.52f,
-          42.0f,
-          0.0f,
-          0.0f};
+    const float st = float(boot_flow_.controller().snapshot().stage_elapsed_s);
+    gc = {hdg + 0.62f + st * 0.24f, 5.1f, 1.38f, 0.52f, 42.0f, 0.0f, 0.0f};
   } else if (ph == Fh2RaceFlowPhase::kGridIntro) {
     const float u = std::clamp((t - 4.2f) / 5.2f, 0.0f, 1.0f);
-    gc = {hdg - 1.48f + t * 0.03f + u * 1.15f,
-          2.35f + u * 2.4f,
-          0.34f + u * 0.85f,
-          0.30f + u * 0.35f,
-          40.0f,
-          1.80f - u * 1.50f,
-          -0.20f};
+    const float ang = hdg - 1.48f + t * 0.03f + u * 1.15f;
+    gc = {ang, 2.35f + u * 2.4f, 0.34f + u * 0.85f, 0.30f + u * 0.35f, 40.0f, 1.80f - u * 1.50f, -0.20f};
   } else if (ph == Fh2RaceFlowPhase::kPreRaceMenu || ph == Fh2RaceFlowPhase::kStartingGridView ||
              ph == Fh2RaceFlowPhase::kDifficultyView) {
     gc = {hdg + 0.52f + std::sin(t * 0.25f) * 0.08f, 5.2f, 1.22f, 0.65f, 44.0f, 0.0f, 0.0f};

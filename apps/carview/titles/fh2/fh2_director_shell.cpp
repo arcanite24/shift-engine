@@ -5,13 +5,15 @@
 #include <cstdio>
 
 #include "runtime/game_session.h"
+#include "runtime/parity_headless.h"
+#include "screens/map/ui4_map_tiles.h"
 #include "shift/catalog/pi_bands.h"
 #include "shift/core/string_utils.h"
 #include "titles/fh2/fh2_freeroam_activities.h"
 #include "titles/fh2/fh2_parity_hooks.h"
-#include "titles/fh2/fh2_retail_ui.h"
 #include "titles/fh2/fh2_retail_ui_tiles.h"
 #include "ui/ui4_map_hud_widgets.h"
+#include "ui/ui4_retail_types.h"
 
 namespace carview {
 
@@ -29,7 +31,7 @@ std::string_view showcase_map_activity(const shift::games::fh2::Fh2ShowcaseSpec&
 }
 
 void append_fh2_map_pois(const GameSession& s, const shift::games::fh2::Fh2OpenWorldSession& sess,
-                         Fh2RetailMenuContext& mctx) {
+                         RetailMenuContext& mctx) {
   const auto& cat = sess.catalog();
   const auto* st = sess.collectibles().speed_tracker();
   const auto& hub_prog = sess.road_trip().hub_progress();
@@ -46,13 +48,13 @@ void append_fh2_map_pois(const GameSession& s, const shift::games::fh2::Fh2OpenW
     std::string det = tot > 0 ? (std::to_string(sess.road_trip().completed_destination_events(hub)) + "/" +
                                  std::to_string(tot) + " Events")
                               : "";
-    Fh2RetailMapPoi p{hub.position[0],
-                      hub.position[2],
-                      uint8_t(hub.is_festival_central ? 6u : 0u),
-                      hi < hub_prog.size() && hub_prog[hi].visited,
-                      s.resolve_localized_text(hub.display_name, hub.display_name),
-                      0,
-                      int(hi)};
+    RetailMapPoi p{hub.position[0],
+                   hub.position[2],
+                   uint8_t(hub.is_festival_central ? 6u : 0u),
+                   hi < hub_prog.size() && hub_prog[hi].visited,
+                   s.resolve_localized_text(hub.display_name, hub.display_name),
+                   0,
+                   int(hi)};
     p.detail = std::move(det);
     mctx.map_pois.push_back(std::move(p));
   }
@@ -71,18 +73,18 @@ void append_fh2_map_pois(const GameSession& s, const shift::games::fh2::Fh2OpenW
                        : event.map_activity_type == "streetrace"                                        ? 3u
                        : event.laps > 1                                                                 ? 1u
                                                                                                         : 2u;
-    Fh2RetailMapPoi p{event.position[0],
-                      event.position[2],
-                      8u,
-                      done,
-                      s.resolve_localized_text(event.event_name, event.event_name),
-                      event.route_id,
-                      -1,
-                      showcase ? 0 : event.event_id,
-                      event.position[1],
-                      showcase ? showcase_map_activity(*showcase) : event.map_activity_type,
-                      uint8_t(style),
-                      showcase ? done : best > 0};
+    RetailMapPoi p{event.position[0],
+                   event.position[2],
+                   8u,
+                   done,
+                   s.resolve_localized_text(event.event_name, event.event_name),
+                   event.route_id,
+                   -1,
+                   showcase ? 0 : event.event_id,
+                   event.position[1],
+                   showcase ? showcase_map_activity(*showcase) : event.map_activity_type,
+                   uint8_t(style),
+                   showcase ? done : best > 0};
     p.detail = done ? "Completed" : (best > 0 ? ("Best Finish: P" + std::to_string(best)) : "New Event");
     mctx.map_pois.push_back(std::move(p));
   }
@@ -113,7 +115,7 @@ void append_fh2_map_pois(const GameSession& s, const shift::games::fh2::Fh2OpenW
     const bool done = sess.bucket_list().is_completed(bl.id);
     const std::string target_lbl = ui4hud::format_bucket_list_target(
         static_cast<uint8_t>(bl.objective), bl.target_value, bl.time_limit_s, s.live_metric_units);
-    Fh2RetailMapPoi p{
+    RetailMapPoi p{
         bl.start_pos[0], bl.start_pos[2], 5u, done,
         ui4hud::substitute_activity_car_token(s.resolve_localized_text(bl.name, bl.name), car_lbl, target_lbl)};
     p.detail = done ? "Completed" : car_lbl;
@@ -122,7 +124,7 @@ void append_fh2_map_pois(const GameSession& s, const shift::games::fh2::Fh2OpenW
 }
 
 void populate_fh2_grid_rows(const GameSession& s, const shift::games::fh2::Fh2ChampionshipSession* championship,
-                            Fh2RetailMenuContext& mctx) {
+                            RetailMenuContext& mctx) {
   const size_t n_grid = std::max<size_t>(1u, s.total_cars);
   mctx.grid_rows.reserve(n_grid);
   const double length = s.sys.racing_line ? s.sys.racing_line->lap_length_m() : 0.0;
@@ -401,8 +403,9 @@ void Fh2SessionDirector::sync_garage_ownership_to_shell(GameSession& s) {
   }
 }
 
-Fh2RetailMenuContext Fh2SessionDirector::build_retail_menu_ctx(const GameSession& s, double anim_time_sec) const {
-  Fh2RetailMenuContext mctx{};
+RetailMenuContext Fh2SessionDirector::build_retail_menu_ctx(const GameSession& s, double anim_time_sec) const {
+  RetailMenuContext mctx{};
+  init_fh2_retail_menu_ctx(s.sys.ui4_host, boot_flow_, retail_ui_cb_, mctx);
   mctx.hub_name = active_hub_name(s);
   mctx.car_name = s.active_car_label;
   mctx.car_pi = s.sys.game_shell.active_car_pi();
@@ -490,11 +493,11 @@ Fh2RetailMenuContext Fh2SessionDirector::build_retail_menu_ctx(const GameSession
 bool Fh2SessionDirector::render_title_shell_screen(GameSession& s, double anim_time_s, uint32_t fb_w, uint32_t fb_h,
                                                    ui::List& out_ui) {
   fh2ui::prefetch_fh2_buy_car_thumbnails(s);
-  const Fh2RetailMenuContext mctx = build_retail_menu_ctx(s, anim_time_s);
+  const RetailMenuContext mctx = build_retail_menu_ctx(s, anim_time_s);
   if (s.sys.game_shell.active_screen() == ShellScreen::kPerks)
     return fh2ui::draw_fh2_retail_perks_grid(s.sys.game_shell, mctx, &freeroam_ui_, float(std::max<uint32_t>(1u, fb_w)),
                                              float(std::max<uint32_t>(1u, fb_h)), out_ui);
-  return draw_fh2_retail_shell_screen(s.sys.game_shell, mctx, fb_w, fb_h, out_ui);
+  return draw_retail_shell_screen(s.sys.game_shell, mctx, fb_w, fb_h, out_ui);
 }
 
 void Fh2SessionDirector::handle_shell_launch_mode(GameSession& s, const ShellStepResult& sres) {
@@ -607,7 +610,7 @@ void Fh2SessionDirector::handle_shell_result(GameSession& s, const ShellStepResu
     if (fh2_session_) {
       populate_shell_career_events(s);
       sync_shell_and_map_state(s);
-      if (!s.cfg->no_save) (void)fh2_session_->save(nullptr);
+      if (!s.cfg->no_save) queue_async_save(s);
     }
     std::printf("[FH2] starter car selected: %s (%s)\n", sres.starter_car_media.c_str(), s.active_car_label.c_str());
   }
@@ -625,7 +628,7 @@ void Fh2SessionDirector::handle_shell_result(GameSession& s, const ShellStepResu
       populate_shell_barn_finds(s);
       sync_garage_ownership_to_shell(s);
       sync_shell_and_map_state(s);
-      if (!s.cfg->no_save) (void)fh2_session_->save(nullptr);
+      if (!s.cfg->no_save) queue_async_save(s);
     }
   }
   if (!sres.launch_fh2_mode.empty() && fh2_session_) {
@@ -654,7 +657,7 @@ void Fh2SessionDirector::handle_shell_result(GameSession& s, const ShellStepResu
         sync_garage_ownership_to_shell(s);
       }
       sync_shell_and_map_state(s, prize.car_id > 0 ? s.resolve_car_label(prize.car_media) : prize.label);
-      if (!s.cfg->no_save) (void)fh2_session_->save(nullptr);
+      if (!s.cfg->no_save) queue_async_save(s);
     } else {
       sync_shell_and_map_state(
           s, fh2_session_->progression().pending_wheelspins() > 0 ? "REWARD UNAVAILABLE" : "NO WHEELSPINS AVAILABLE");
@@ -679,7 +682,7 @@ void Fh2SessionDirector::on_shell_credits_mutated(GameSession& s, const ShellSte
   }
   sync_fh2_shell_persistence(s, *fh2_session_, sres);
   last_shell_credits_ = s.sys.game_shell.credits();
-  if (!s.cfg->no_save) (void)fh2_session_->save(nullptr);
+  if (!s.cfg->no_save) queue_async_save(s);
 }
 
 void Fh2SessionDirector::try_handle_restart_race(GameSession& s, bool& out_handled) {
@@ -713,7 +716,7 @@ void Fh2SessionDirector::export_profile(const GameSession& s, const std::filesys
 }
 
 void Fh2SessionDirector::attach_parity_hooks(GameSession& /*s*/, MultiGameHeadlessParityCallbacks& cb) {
-  attach_fh2_parity_hooks(cb);
+  attach_shared_fmod_parity_hooks(cb);
 }
 
 std::string Fh2SessionDirector::build_career_status(const GameSession& s) const {

@@ -326,10 +326,9 @@ void MultiGameShell::render_header_and_footer(ui::List& out_ui, float vw, float 
   const uint32_t accent = accent_color();
   const float top_h = 54.0f;
 
-  out_ui.rect(0.0f, 0.0f, vw, top_h, is_fm4() ? ui::rgba(13, 18, 26, 240) : ui::rgba(10, 14, 22, 236), 0.0f,
-              is_fm4() ? ui::rgba(18, 24, 35, 242) : ui::rgba(14, 20, 30, 236));
-  if (is_fm4()) {
-    out_ui.rect(0.0f, top_h - 3.0f, vw, top_h - 2.0f, ui::fade(secondary_color(), 0.45));
+  out_ui.rect(0.0f, 0.0f, vw, top_h, profile_.chrome_top_tint_rgba, 0.0f, profile_.chrome_top_bottom_rgba);
+  if (profile_.chrome_subline_rgba != 0u) {
+    out_ui.rect(0.0f, top_h - 3.0f, vw, top_h - 2.0f, profile_.chrome_subline_rgba);
   }
   out_ui.rect(0.0f, top_h - 2.0f, vw, top_h, accent);
 
@@ -387,7 +386,7 @@ void MultiGameShell::render_header_and_footer(ui::List& out_ui, float vw, float 
     left_cluster_x = lv_x;
   }
 
-  if (is_fh2()) {
+  if (profile_.has_wristband_progression) {
     render_header_fh2_chips(out_ui, left_cluster_x, title_x, context_);
   }
 

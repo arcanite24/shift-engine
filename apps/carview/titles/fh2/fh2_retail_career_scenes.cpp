@@ -1,4 +1,4 @@
-#include "titles/fh2/fh2_retail_ui_internal.h"
+#include "ui/ui4_retail_internal.h"
 
 #include <algorithm>
 #include <array>
@@ -24,7 +24,7 @@
 namespace carview {
 using shift::core::iends_with_ascii;
 using shift::core::lower_ascii;
-using namespace fh2ui;
+using namespace ui4retail;
 void Fh2SessionDirector::populate_shell_perks(GameSession& s) {
   if (!fh2_session_) return;
   const auto& src = fh2_session_->progression().perks().perks();
@@ -48,10 +48,10 @@ void Fh2SessionDirector::populate_shell_perks(GameSession& s) {
 }
 
 namespace fh2ui {
-bool draw_fh2_garage_scene(const MultiGameShell& shell, const Fh2RetailMenuContext& ctx, float fw, float fh,
+bool draw_fh2_garage_scene(const MultiGameShell& shell, const RetailMenuContext& ctx, float fw, float fh,
                            ui::List& out_ui) {
   if (shell.active_screen() != ShellScreen::kStarterCar) {
-    if (draw_fh2_retail_buy_car_scene(shell, ctx, fw, fh, out_ui)) return true;
+    if (draw_retail_buy_car_scene(shell, ctx, fw, fh, out_ui)) return true;
   }
   SceneScreen sc("Anth_Garage");
   if (!sc.ok()) return false;
@@ -74,15 +74,15 @@ bool draw_fh2_garage_scene(const MultiGameShell& shell, const Fh2RetailMenuConte
   }
   std::vector<int> tile_nodes;
   if (!ui4kit::bind_retail_grid_menu(sc, cfg, &tile_nodes)) return false;
-  bind_anthem_player_bar(sc, sc.node("PlayerBar"), ctx);
+  bind_player_bar(sc, sc.node("PlayerBar"), ctx);
   prepare_inline_button_bar(sc, sc.node("ButtonBar"));
   const int drawn = sc.draw(out_ui, f);
   ui4kit::emit_grid_menu_hits(out_ui, sd, f, tile_nodes, cfg.tiles);
-  draw_fh2_help_bar(out_ui, fw, fh, {{"A", loc_upper(ctx.loc, "Garage", "IDS_ChooseCar", "CHOOSE CAR")}});
+  draw_retail_help_bar(out_ui, fw, fh, {{"A", loc_upper(ctx.loc, "Garage", "IDS_ChooseCar", "CHOOSE CAR")}});
   return drawn > 0;
 }
 
-void bind_fh2_skill_tree_panels(SceneScreen& sc, const SceneDraw& sd, const Fh2RetailMenuContext& ctx,
+void bind_fh2_skill_tree_panels(SceneScreen& sc, const SceneDraw& sd, const RetailMenuContext& ctx,
                                 const ShellFh2PerkEntry& cur_perk, bool unlocked, bool adj, int sp_avail,
                                 int perks_unlocked, size_t perks_total) {
   if (const int desc = sc.node("Description"); desc >= 0) {
@@ -154,7 +154,7 @@ void draw_perk_unlock_confirm_modal(ui::List& l, const Fh2FreeroamUiFlowState& f
 
 }  // namespace
 
-bool draw_fh2_retail_perks_grid(const MultiGameShell& shell, const Fh2RetailMenuContext& ctx,
+bool draw_fh2_retail_perks_grid(const MultiGameShell& shell, const RetailMenuContext& ctx,
                                 const Fh2FreeroamUiFlowState* flow, float fw, float fh, ui::List& out_ui) {
   SceneScreen sc("Anth_Skill_Tree");
   if (!sc.ok()) return false;
@@ -224,7 +224,7 @@ bool draw_fh2_retail_perks_grid(const MultiGameShell& shell, const Fh2RetailMenu
   const ShellFh2PerkEntry cur = sel < perks.size() ? perks[sel] : ShellFh2PerkEntry{};
   const bool cur_un = is_un(sel), cur_adj = is_adj(sel);
   bind_fh2_skill_tree_panels(sc, sd, ctx, cur, cur_un, cur_adj, sp_avail, std::popcount(mask), perks.size());
-  bind_anthem_player_bar(sc, sc.node("PlayerBar"), ctx);
+  bind_player_bar(sc, sc.node("PlayerBar"), ctx);
   prepare_inline_button_bar(sc, sc.node("ButtonBar"));
 
   std::array<float, 4> grid_r{165.0f, 172.0f, 620.0f, 625.0f};
@@ -251,7 +251,7 @@ bool draw_fh2_retail_perks_grid(const MultiGameShell& shell, const Fh2RetailMenu
     std::vector<std::pair<std::string, std::string>> prompts;
     if (!cur_un && cur_adj && sp_avail >= std::max(1, cur.cost_sp)) prompts.push_back({"A", "Unlock Perk"});
     prompts.push_back({"B", "Back"});
-    draw_fh2_help_bar(out_ui, fw, fh, prompts);
+    draw_retail_help_bar(out_ui, fw, fh, prompts);
   }
   if (flow && flow->saving_toast_timer_s > 0.0) {
     draw_fh2_saving_spinner_toast(ctx.anim_time, float(std::min(1.0, flow->saving_toast_timer_s / 0.35)), fw, fh,
@@ -260,13 +260,13 @@ bool draw_fh2_retail_perks_grid(const MultiGameShell& shell, const Fh2RetailMenu
   return drawn > 0;
 }
 
-bool draw_fh2_skill_tree_scene(const MultiGameShell& shell, const Fh2RetailMenuContext& ctx, float fw, float fh,
+bool draw_fh2_skill_tree_scene(const MultiGameShell& shell, const RetailMenuContext& ctx, float fw, float fh,
                                ui::List& out_ui) {
   return draw_fh2_retail_perks_grid(shell, ctx, nullptr, fw, fh, out_ui);
 }
 
 void bind_fh2_event_hub_slot(SceneScreen& sc, const SceneDraw& sd, int btn, size_t slot, const Fh2CareerEventRow& row,
-                             bool is_sel, const Fh2RetailMenuContext& ctx) {
+                             bool is_sel, const RetailMenuContext& ctx) {
   sc.show(btn, 1.0f);
   sc.hide(child(sd, btn, "Guides"));
   sc.hide(child(sd, btn, "MessageCount"));
@@ -335,7 +335,7 @@ void bind_fh2_event_hub_slot(SceneScreen& sc, const SceneDraw& sd, int btn, size
   }
 }
 
-bool draw_fh2_event_hub_scene(const MultiGameShell& shell, const Fh2RetailMenuContext& ctx, float fw, float fh,
+bool draw_fh2_event_hub_scene(const MultiGameShell& shell, const RetailMenuContext& ctx, float fw, float fh,
                               ui::List& out_ui) {
   const auto& rows = shell.fh2_career_events();
   const size_t n = rows.size();
@@ -404,7 +404,7 @@ bool draw_fh2_event_hub_scene(const MultiGameShell& shell, const Fh2RetailMenuCo
     }
   }
 
-  bind_anthem_player_bar(sc, sc.node("PlayerBar"), ctx);
+  bind_player_bar(sc, sc.node("PlayerBar"), ctx);
   prepare_inline_button_bar(sc, sc.node("ButtonBar"));
   const int drawn = sc.draw(out_ui, f);
 
@@ -414,9 +414,9 @@ bool draw_fh2_event_hub_scene(const MultiGameShell& shell, const Fh2RetailMenuCo
     }
   }
 
-  draw_fh2_help_bar(out_ui, fw, fh,
-                    {{"A", loc_upper(ctx.loc, "Events", "IDS_StartEvent", "START EVENT")},
-                     {"B", loc_upper(ctx.loc, "HelpButtons", "IDS_Back", "BACK")}});
+  draw_retail_help_bar(out_ui, fw, fh,
+                       {{"A", loc_upper(ctx.loc, "Events", "IDS_StartEvent", "START EVENT")},
+                        {"B", loc_upper(ctx.loc, "HelpButtons", "IDS_Back", "BACK")}});
   return drawn > 0;
 }
 

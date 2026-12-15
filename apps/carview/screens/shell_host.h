@@ -13,6 +13,7 @@
 #include "cars/livery_compositor.h"
 #include "drive/motorsport_sim.h"
 #include "screens/shell_types.h"
+#include "titles/shared/shell_title_profiles.h"
 #include "ui.h"
 
 namespace carview {
@@ -69,6 +70,7 @@ class MultiGameShell {
   void set_context(const ShellContext& ctx);
   const ShellContext& context() const { return context_; }
   bool is_fm4() const;
+  const shell_titles::ShellTitleProfile& profile() const { return profile_; }
   uint32_t theme_accent_color() const { return accent_color(); }
   uint32_t theme_secondary_color() const { return secondary_color(); }
   std::string format_fm4_status_line() const;
@@ -188,7 +190,6 @@ class MultiGameShell {
     std::string class_letter = "A";
   };
 
-  bool is_fh2() const;
   bool has_fh2_career_events() const;
   const std::vector<Fh2StarterOption>& effective_starter_options() const;
   int first_claimable_barn_find_slot() const;
@@ -290,6 +291,7 @@ class MultiGameShell {
 
   std::string game_id_ = "fm3";
   std::string badge_ = "FM3";
+  shell_titles::ShellTitleProfile profile_{shell_titles::resolve_shell_title_profile(game_id_, badge_)};
   uint64_t credits_ = 50000;
   uint32_t driver_level_ = 1;
   uint64_t driver_xp_ = 0;

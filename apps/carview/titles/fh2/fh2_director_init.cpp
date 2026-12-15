@@ -11,11 +11,11 @@
 #include "screens/engine_pause_menu.h"
 #include "screens/engine_settings_menu.h"
 #include "shift/core/string_utils.h"
-#include "titles/fh2/fh2_async_save.h"
 #include "titles/fh2/fh2_freeroam_activities.h"
 #include "titles/fh2/fh2_parity_hooks.h"
-#include "titles/fh2/fh2_retail_ui.h"
+#include "titles/fh2/fh2_retail_ui_tiles.h"
 #include "ui.h"
+#include "ui/ui4_retail_types.h"
 #include "wave_d_physics_bridge.h"
 
 namespace carview {
@@ -288,7 +288,8 @@ void Fh2SessionDirector::on_gpu_ready(GameSession& s) {
 }
 
 void Fh2SessionDirector::on_ui_init_before_host(GameSession& s) {
-  retail_ui_ = install_fh2_retail_ui_vfs(s.vfs, s.loc);
+  retail_ui_ = install_retail_ui_vfs(s.vfs, s.loc, RetailUiVfsOptions{.title_id = "fh2"});
+  retail_ui_cb_ = build_fh2_retail_ui_callbacks();
 }
 
 void Fh2SessionDirector::on_base_vehicle_params_ready(GameSession& s) {

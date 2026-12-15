@@ -394,9 +394,9 @@ void draw_car_thumbnail_banner(ui::List& out_ui, float x0, float y0, float w, fl
   }
 }
 
-float garage_detail_card_height(bool has_thumb, bool is_fm4) {
+float garage_detail_card_height(bool has_thumb, float extra_h) {
   if (!has_thumb) return 414.0f;
-  return is_fm4 ? 556.0f : 494.0f;
+  return 494.0f + extra_h;
 }
 
 std::string format_number_commas(uint64_t v) {

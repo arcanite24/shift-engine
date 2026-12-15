@@ -1,4 +1,4 @@
-#include "titles/fh2/fh2_retail_ui_internal.h"
+#include "ui/ui4_retail_internal.h"
 
 #include <algorithm>
 #include <array>
@@ -19,7 +19,6 @@
 #include "scene_screen.h"
 #include "scene_timeline.h"
 #include "shift/core/string_utils.h"
-#include "titles/fh2/fh2_retail_ui_tiles.h"
 #include "traffic/roads.h"
 #include "ui/ui4_director_host.h"
 #include "ui/ui4_map_hud_widgets.h"
@@ -28,21 +27,17 @@
 namespace carview {
 using shift::core::iends_with_ascii;
 using shift::core::lower_ascii;
-using namespace fh2ui;
-namespace fh2ui {
-// --- 947_HUD GAUGE_ANALOG (FH2 Anthem) ------------------------------------
+using namespace ui4retail;
+namespace ui4retail {
 
-constexpr float kFh2DialZero = 2.20f;
-constexpr float kFh2BandInner = 73.6f;
-constexpr float kFh2BandOuter = 86.4f;
-constexpr uint32_t kFh2Orange = ui::rgba(255, 138, 0, 255);
-constexpr uint32_t kFh2RedZone = ui::rgba(235, 83, 37, 255);
-constexpr uint32_t kFh2LeadingZero = ui::rgba(215, 215, 220, 82);
-constexpr uint32_t kFh2White = ui::rgba(255, 255, 255, 255);
+// --- 947_HUD GAUGE_ANALOG -------------------------------------------------
 
-DialScale fh2_dial_scale(double redline_rpm) {
+constexpr float kDialZero = 2.20f;
+constexpr uint32_t kLeadingZeroTint = ui::rgba(215, 215, 220, 82);
+constexpr uint32_t kWhiteTint = ui::rgba(255, 255, 255, 255);
+
+DialScale compute_dial_scale(double redline_rpm) {
   const double clamped = std::clamp(redline_rpm, 1000.0, 20000.0);
-  // Cars with redline up to ~9,250 RPM (e.g. R8 V10 at 8,700-9,000 RPM) use a 0..10 scale.
   const int top = (clamped <= 9250.0) ? std::min(10, int(std::ceil(clamped / 1000.0 - 1e-6)) + 1)
                                       : (int(std::floor(clamped / 1000.0 + 1e-6)) + 2);
   if (top <= 10) return {top, 1, top};
@@ -50,12 +45,12 @@ DialScale fh2_dial_scale(double redline_rpm) {
   return {even, 2, even};
 }
 
-float fh2_dial_angle(double v_krpm, const DialScale& ds) {
+float compute_dial_angle(double v_krpm, const DialScale& ds) {
   const double t = std::clamp(v_krpm / double(ds.top), 0.0, 1.0);
-  return kFh2DialZero - 2.0f * kFh2DialZero * float(t);
+  return kDialZero - 2.0f * kDialZero * float(t);
 }
 
-void fh2_place_slots(SceneScreen& sc, int group, const std::vector<float>& angles) {
+void place_dial_slots(SceneScreen& sc, int group, const std::vector<float>& angles) {
   const SceneDraw& sd = sc.scene();
   const std::vector<int> slots = sd.children_of(group);
   for (size_t i = 0; i < slots.size(); ++i) {
@@ -68,7 +63,7 @@ void fh2_place_slots(SceneScreen& sc, int group, const std::vector<float>& angle
   }
 }
 
-void bind_fh2_gauge_assists_and_gear(SceneScreen& sc, const SceneDraw& sd, int gauge, const Fh2RetailHudInput& in) {
+void bind_gauge_assists_and_gear(SceneScreen& sc, const SceneDraw& sd, int gauge, const RetailHudInput& in) {
   const int gear = child(sd, gauge, "TEXT_GEAR_ANALOG");
   sc.hide(gear);
   const int clamped_gear = std::clamp(in.gear, -1, 8);
@@ -92,7 +87,7 @@ void bind_fh2_gauge_assists_and_gear(SceneScreen& sc, const SceneDraw& sd, int g
   if (!bound_gear_sprite && gear >= 0) {
     sc.show(gear, 1.0f);
     sc.text(gear, gear_str);
-    sc.at(gear).tint = kFh2White;
+    sc.at(gear).tint = kWhiteTint;
   }
 
   const int assists = child(sd, gauge, "ASSIST_ICONS");
@@ -128,7 +123,7 @@ void bind_fh2_gauge_assists_and_gear(SceneScreen& sc, const SceneDraw& sd, int g
   sc.hide(child(sd, gauge, "FUEL_ANALOG"));
 }
 
-bool draw_fh2_gauge_analog(ui::List& l, const Fh2RetailHudInput& in, const SceneFrame& f) {
+bool draw_gauge_analog(ui::List& l, const RetailHudInput& in, const SceneFrame& f) {
   SceneScreen sc(kHudScene);
   if (!sc.ok()) return false;
   const SceneDraw& sd = sc.scene();
@@ -137,13 +132,13 @@ bool draw_fh2_gauge_analog(ui::List& l, const Fh2RetailHudInput& in, const Scene
   const int elements = child(sd, rpm_root, "Elements");
   if (gauge < 0 || elements < 0) return false;
 
-  const DialScale ds = fh2_dial_scale(in.redline_rpm);
+  const DialScale ds = compute_dial_scale(in.redline_rpm);
   const int marks = ds.top / ds.step;
   const int numerals = ds.last / ds.step;
 
   std::vector<float> large;
-  for (int i = 0; i <= marks; ++i) large.push_back(fh2_dial_angle(i * ds.step, ds));
-  fh2_place_slots(sc, child(sd, elements, "Large_Hatches"), large);
+  for (int i = 0; i <= marks; ++i) large.push_back(compute_dial_angle(i * ds.step, ds));
+  place_dial_slots(sc, child(sd, elements, "Large_Hatches"), large);
   sc.hide(child(sd, elements, "Mid_Hatches"));
   sc.hide(child(sd, elements, "Small_Hatches"));
 
@@ -162,7 +157,7 @@ bool draw_fh2_gauge_analog(ui::List& l, const Fh2RetailHudInput& in, const Scene
     sc.at(txt).extra_angle = -(sd.angle(txt) + turn);
   }
 
-  // Retail FH2 tach uses a sweeping outer ring with no floating needle bar over the digits.
+  // Sweeping outer ring tachometer (hide floating needle bar over speed digits).
   const int needle = child(sd, elements, "_P_Tach_Needle");
   sc.hide(needle);
 
@@ -176,13 +171,13 @@ bool draw_fh2_gauge_analog(ui::List& l, const Fh2RetailHudInput& in, const Scene
   for (int i = 0; i < 3; ++i) {
     const int d = child(sd, speedo, "digit" + std::to_string(i));
     sc.text(d, std::string(1, digits[i]));
-    if (d >= 0 && i < lead) sc.at(d).tint = kFh2LeadingZero;
+    if (d >= 0 && i < lead) sc.at(d).tint = kLeadingZeroTint;
   }
   const std::string unit_lbl = in.metric_units ? loc_upper(in.loc, "Activities", "IDS_KmPerHour", "KM/H")
                                                : loc_upper(in.loc, "Activities", "IDS_Mph", "MPH");
   sc.text(child(sd, gauge, "TEXT_SPEED_UNIT_ANALOG"), unit_lbl);
 
-  bind_fh2_gauge_assists_and_gear(sc, sd, gauge, in);
+  bind_gauge_assists_and_gear(sc, sd, gauge, in);
 
   const std::vector<int> over = {child(sd, elements, "Large_Hatches"), child(sd, elements, "Mid_Hatches"),
                                  child(sd, elements, "Small_Hatches"), numbers};
@@ -191,8 +186,8 @@ bool draw_fh2_gauge_analog(ui::List& l, const Fh2RetailHudInput& in, const Scene
   }
   const auto hub = sd.at(rpm_root);
   const float hx = f.x(hub[0]), hy = f.y(hub[1]);
-  const float a_start = -kFh2DialZero, a_rpm = -fh2_dial_angle(in.rpm / 1000.0, ds);
-  const float a_red0 = -fh2_dial_angle(in.redline_rpm / 1000.0, ds), a_end = kFh2DialZero;
+  const float a_start = -kDialZero, a_rpm = -compute_dial_angle(in.rpm / 1000.0, ds);
+  const float a_red0 = -compute_dial_angle(in.redline_rpm / 1000.0, ds), a_end = kDialZero;
   const float fill_end = std::clamp(a_rpm, a_start, a_end);
   ui4hud::draw_radial_tach_dial(l, hx, hy, f.s, a_start, fill_end, a_red0, a_end);
   if (sc.draw(l, f, gauge) <= 0) return false;
@@ -207,8 +202,8 @@ bool draw_fh2_gauge_analog(ui::List& l, const Fh2RetailHudInput& in, const Scene
 
 // --- 947_HUD Race Blocks (EndConditionBlock, PlaceBlock, HUDTimes, PositionIndicators) ---
 
-void draw_fh2_position_indicators(SceneScreen& sc, const SceneDraw& sd, ui::List& l, const Fh2RetailHudInput& in,
-                                  const SceneFrame& tr) {
+void draw_position_indicators(SceneScreen& sc, const SceneDraw& sd, ui::List& l, const RetailHudInput& in,
+                              const SceneFrame& tr) {
   if (in.standings.empty()) return;
   const int pi_root = sc.node("PositionIndicators");
   const int bars = child(sd, pi_root, "LeaderboardBars");
@@ -258,8 +253,8 @@ void draw_fh2_position_indicators(SceneScreen& sc, const SceneDraw& sd, ui::List
   sc.draw(l, tr, pi_root);
 }
 
-void draw_fh2_hud_times_block(SceneScreen& sc, const SceneDraw& sd, ui::List& l, const Fh2RetailHudInput& in,
-                              const SceneFrame& tl) {
+void draw_hud_times_block(SceneScreen& sc, const SceneDraw& sd, ui::List& l, const RetailHudInput& in,
+                          const SceneFrame& tl) {
   const int lines = child_path(sd, sc.node("HUDTimes"), "HUDTimes");
   if (lines < 0) return;
   struct Row {
@@ -303,7 +298,7 @@ void draw_fh2_hud_times_block(SceneScreen& sc, const SceneDraw& sd, ui::List& l,
   sc.draw(l, tl, lines);
 }
 
-bool draw_fh2_race_blocks(ui::List& l, const Fh2RetailHudInput& in, float fw, float fh, float sc_val) {
+bool draw_race_blocks(ui::List& l, const RetailHudInput& in, float fw, float fh, float sc_val) {
   SceneScreen sc(kHudScene);
   if (!sc.ok()) return false;
   const SceneDraw& sd = sc.scene();
@@ -312,7 +307,6 @@ bool draw_fh2_race_blocks(ui::List& l, const Fh2RetailHudInput& in, float fw, fl
   const SceneFrame tl = hud_frame(HudAnchor::kTopLeft, fw, fh, sc_val);
   const SceneFrame tr = hud_frame(HudAnchor::kTopRight, fw, fh, sc_val);
 
-  // 1. EndConditionBlock (top-left)
   if (const int ec = sc.node("EndConditionBlock"); ec >= 0) {
     sc.show(ec, 1.0f);
     const int units = child(sd, ec, "TEXT_ENDCON_UNITS");
@@ -358,9 +352,8 @@ bool draw_fh2_race_blocks(ui::List& l, const Fh2RetailHudInput& in, float fw, fl
     sc.draw(l, tl, ec);
   }
 
-  draw_fh2_hud_times_block(sc, sd, l, in, tl);
+  draw_hud_times_block(sc, sd, l, in, tl);
 
-  // 3. PlaceBlock (top-right; omitted when multi-car PositionIndicators leaderboard is shown)
   if (const int pb = sc.node("PlaceBlock"); in.total_cars > 1 && in.standings.size() <= 1u && pb >= 0) {
     sc.show(pb, 1.0f);
     const int lbl = child(sd, pb, "TEXT_PLACE_LABEL");
@@ -385,13 +378,13 @@ bool draw_fh2_race_blocks(ui::List& l, const Fh2RetailHudInput& in, float fw, fl
     sc.draw(l, tr, pb);
   }
 
-  draw_fh2_position_indicators(sc, sd, l, in, tr);
+  draw_position_indicators(sc, sd, l, in, tr);
   return true;
 }
 
 // --- 947_HUD DrivingSkill (Skill Chain + Timer Bar + 2X Skill Song Gold State) ---
 
-void draw_fh2_skill_chain(ui::List& l, const Fh2RetailHudInput& in, float fw, float fh, float sc_val) {
+void draw_skill_chain(ui::List& l, const RetailHudInput& in, float fw, float fh, float sc_val) {
   if (!in.show_skill_chain || in.skill_points <= 0) return;
   SceneScreen sc(kHudScene);
   if (!sc.ok()) return;
@@ -465,7 +458,6 @@ void draw_fh2_skill_chain(ui::List& l, const Fh2RetailHudInput& in, float fw, fl
   }
   sc.draw(l, top, root);
 
-  // Skill chain bank timer progress bar + optional 2X SKILL SONG gold pill cleanly beneath DrivingSkill.
   const float bar_w = 210.0f * sc_val;
   const float bar_h = 4.5f * sc_val;
   const float bar_x0 = top.x(640.0f) - 0.5f * bar_w;
@@ -496,5 +488,5 @@ void draw_fh2_skill_chain(ui::List& l, const Fh2RetailHudInput& in, float fw, fl
   }
 }
 
-}  // namespace fh2ui
+}  // namespace ui4retail
 }  // namespace carview

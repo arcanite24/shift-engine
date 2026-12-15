@@ -228,7 +228,7 @@ void MultiGameShell::handle_input_main_menu_fm_confirm(ShellStepResult& res) {
   } else if (main_cursor_ == 5)
     open(ShellScreen::kLiveryEditor);
   else if (main_cursor_ == 6) {
-    if (is_fm4()) {
+    if (profile_.has_autovista) {
       res.launch_autovista = true;
       status_banner_ = "LAUNCHING AUTOVISTA SHOWROOM";
       close();
@@ -243,23 +243,23 @@ void MultiGameShell::handle_input_main_menu_fm_confirm(ShellStepResult& res) {
 
 ShellStepResult MultiGameShell::handle_input_main_menu(ShellNavInput nav) {
   ShellStepResult res{};
-  const size_t kMenuCount = is_fh2() ? fh2_pause_tab_items(fh2_pause_tab_).second : 8u;
-  if (is_fh2() && nav == ShellNavInput::kTabNext) {
+  const size_t kMenuCount = shell_titles::main_menu_items(profile_, fh2_pause_tab_).second;
+  if (profile_.has_pause_tabs && nav == ShellNavInput::kTabNext) {
     set_fh2_pause_tab((fh2_pause_tab_ + 1) % 6);
     return res;
   }
-  if (is_fh2() && nav == ShellNavInput::kTabPrev) {
+  if (profile_.has_pause_tabs && nav == ShellNavInput::kTabPrev) {
     set_fh2_pause_tab((fh2_pause_tab_ + 5) % 6);
     return res;
   }
-  if (nav == ShellNavInput::kUp || (is_fh2() && nav == ShellNavInput::kLeft)) {
+  if (nav == ShellNavInput::kUp || (profile_.has_pause_tabs && nav == ShellNavInput::kLeft)) {
     main_cursor_ = (main_cursor_ + kMenuCount - 1) % kMenuCount;
-  } else if (nav == ShellNavInput::kDown || (is_fh2() && nav == ShellNavInput::kRight)) {
+  } else if (nav == ShellNavInput::kDown || (profile_.has_pause_tabs && nav == ShellNavInput::kRight)) {
     main_cursor_ = (main_cursor_ + 1) % kMenuCount;
   } else if (nav == ShellNavInput::kBack) {
     close();
   } else if (nav == ShellNavInput::kConfirm) {
-    if (is_fh2())
+    if (profile_.has_pause_tabs)
       handle_input_main_menu_fh2_confirm(res);
     else
       handle_input_main_menu_fm_confirm(res);
@@ -273,7 +273,7 @@ ShellStepResult MultiGameShell::handle_input_event_picker(ShellNavInput nav) {
     open(ShellScreen::kMainMenu);
     return res;
   }
-  if (is_fh2() && nav == ShellNavInput::kTabNext) {
+  if (profile_.has_barn_finds && nav == ShellNavInput::kTabNext) {
     const int slot = first_claimable_barn_find_slot();
     if (slot >= 0) {
       auto& barn = fh2_barn_finds_[static_cast<size_t>(slot)];
@@ -336,7 +336,7 @@ ShellStepResult MultiGameShell::handle_input_garage(ShellNavInput nav) {
     cycle_garage_make_filter(+1);
     return res;
   }
-  if (is_fh2() && nav == ShellNavInput::kSecondary) {
+  if (profile_.has_garage_showroom_turntable && nav == ShellNavInput::kSecondary) {
     res.open_fh2_showroom = true;
     status_banner_ = "LAUNCHING HORIZON AUTOSHOW TURNTABLE";
     close();

@@ -369,17 +369,24 @@ set(carview_sources
   ui/ui4_screen_stack.cpp
   ui/ui4_hud_widgets.cpp
   ui/ui4_rewind_overlay.cpp
-  titles/fh2/fh2_retail_vfs_bridge.cpp
-  titles/fh2/fh2_retail_map_tiles.cpp
-  titles/fh2/fh2_retail_hud_gauge.cpp
-  titles/fh2/fh2_retail_hud_overlays.cpp
-  titles/fh2/fh2_retail_overlays.cpp
-  titles/fh2/fh2_retail_map_scene.cpp
-  titles/fh2/fh2_retail_race_scenes.cpp
+  ui/ui4_retail_vfs_bridge.cpp
+  ui/ui4_947_hud_gauge.cpp
+  ui/ui4_947_hud_overlays.cpp
+  ui/ui4_hud_session_adapter.cpp
+  ui/ui4_retail_overlays.cpp
+  ui/ui4_race_scenes.cpp
+  ui/ui4_shop_scenes.cpp
+  screens/map/ui4_map_tiles.cpp
+  screens/map/ui4_world_map_scene.cpp
+  screens/shared_workshop_host.cpp
+  screens/shared_paint_livery_host.cpp
   titles/fh2/fh2_retail_career_scenes.cpp
-  titles/fh2/fh2_retail_shop_scenes.cpp
   titles/fh2/fh2_retail_ui_tiles.cpp
-  titles/fh2/fh2_head_to_head.cpp
+  runtime/open_world_h2h.cpp
+  runtime/vfs_workshop_context.cpp
+  runtime/vfs_hub_room_host.cpp
+  runtime/vfs_livery_assets.cpp
+  render/scene_host_visual.cpp
   wave_d_physics_bridge.cpp
   telemetry_hud.cpp
   minimap_hud.cpp
@@ -423,9 +430,8 @@ set(carview_sources
   render/procedural_vfx.cpp
   runtime/session_post.cpp
   runtime/session_hud.cpp
-  titles/fh2/fh2_world_fx.cpp
-  titles/fh2/fh2_gps_checkpoints.cpp
-  titles/fh2/fh2_hud_overlays.cpp
+  runtime/open_world_fx.cpp
+  runtime/gps_checkpoints.cpp
   runtime/parity_headless.cpp
   titles/fh2/fh2_parity_hooks.cpp
   runtime/game_session_init.cpp
@@ -454,7 +460,6 @@ set(carview_sources
   titles/fh2/fh2_director_world.cpp
   titles/fh2/fh2_director_events.cpp
   titles/fh2/fh2_director_shell.cpp
-  titles/fh2/fh2_async_save.cpp
   titles/fh2/fh2_freeroam_activities.cpp
   titles/fh2/fh2_freeroam_menus.cpp
   titles/fh2/fh2_garage_flow.cpp

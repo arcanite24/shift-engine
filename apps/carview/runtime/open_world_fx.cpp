@@ -1,14 +1,12 @@
-#include "titles/fh2/fh2_world_fx.h"
+#include "runtime/open_world_fx.h"
 
 #include <algorithm>
 #include <cmath>
 
 #include "drive/contact.h"
-#include "games/fh2/fh2_session.h"
-#include "games/fh2/fh2_showcases.h"
 #include "render/scene_types.h"
+#include "runtime/open_world_traffic_host.h"
 #include "shift/core/string_utils.h"
-#include "traffic/roads.h"
 #include "ui.h"
 #include "world/smashables.h"
 #include "world/vfx.h"
@@ -16,31 +14,8 @@
 
 namespace carview {
 
-bool fh2_perks_has_extra_life(const shift::games::fh2::Fh2OpenWorldSession* session) {
-  if (!session) return false;
-  const auto& tree = session->progression().perks();
-  const uint32_t mask = tree.unlocked_mask();
-  static thread_local const void* s_last_tree = nullptr;
-  static thread_local uint32_t s_last_mask = 0xFFFFFFFFu;
-  static thread_local bool s_last_result = false;
-  if (s_last_tree == &tree && s_last_mask == mask) return s_last_result;
-  bool found = false;
-  for (const auto& p : tree.perks()) {
-    if (!tree.is_unlocked(p.id)) continue;
-    const std::string k = shift::core::lower_ascii(p.key + " " + p.name + " " + p.description);
-    if (k.find("extra_life") != std::string::npos || k.find("extra life") != std::string::npos ||
-        k.find("second_chance") != std::string::npos || k.find("second chance") != std::string::npos) {
-      found = true;
-      break;
-    }
-  }
-  s_last_tree = &tree;
-  s_last_mask = mask;
-  s_last_result = found;
-  return found;
-}
-
-uint32_t fh2_class_badge_color(std::string_view cls, uint8_t alpha) {
+uint32_t pi_class_badge_color(std::string_view cls, uint8_t alpha) {
+  if (cls == "X") return ui::rgba(52, 198, 120, alpha);
   if (cls == "S2") return ui::rgba(36, 118, 246, alpha);
   if (cls == "S1") return ui::rgba(164, 62, 224, alpha);
   if (cls == "A") return ui::rgba(224, 44, 48, alpha);
@@ -48,6 +23,12 @@ uint32_t fh2_class_badge_color(std::string_view cls, uint8_t alpha) {
   if (cls == "C") return ui::rgba(232, 186, 28, alpha);
   if (cls == "D") return ui::rgba(56, 164, 232, alpha);
   return ui::rgba(48, 206, 112, alpha);
+}
+
+double sample_safe_road_ground_y(const world::ICollisionWorld& col, double x, double z, double fallback_y) {
+  double gy = fallback_y;
+  if (col.sample_height(x, z, gy) && std::isfinite(gy) && std::fabs(gy - fallback_y) <= 18.0) return gy;
+  return fallback_y;
 }
 
 void spawn_board_splinter_burst(std::vector<BoardDebrisParticle>& board_debris, uint64_t& rng_state,
@@ -116,10 +97,11 @@ void advance_board_debris(std::vector<BoardDebrisParticle>& board_debris, float 
   board_debris.resize(write_idx);
 }
 
-RewindAuxSnapshot build_fh2_rewind_aux(const race::IRacingLineProvider* racing_line, const race::RaceDirector& director,
-                                       const freeroam::SkillTracker& skill_chain, double sim_time_s,
-                                       const Fh2HeadToHeadDuel& h2h,
-                                       const shift::games::fh2::Fh2ShowcaseDirector& showcase_dir) {
+RewindAuxSnapshot build_open_world_rewind_aux(const race::IRacingLineProvider* racing_line,
+                                              const race::RaceDirector& director,
+                                              const freeroam::SkillTracker& skill_chain, double sim_time_s,
+                                              const OpenWorldHeadToHeadDuel& h2h, bool showcase_active,
+                                              double showcase_elapsed_s) {
   RewindAuxSnapshot aux{};
   if (const auto* rp0 = racing_line ? director.racer(0) : nullptr) {
     aux.race_timer_s = director.race_clock_s();
@@ -135,15 +117,15 @@ RewindAuxSnapshot build_fh2_rewind_aux(const race::IRacingLineProvider* racing_l
   aux.h2h_active = h2h.active();
   aux.h2h_elapsed_s = h2h.elapsed_s();
   aux.h2h_distance_remaining_m = h2h.player_dist_to_finish_m();
-  aux.showcase_active = showcase_dir.active();
-  aux.showcase_elapsed_s = showcase_dir.elapsed_sec();
+  aux.showcase_active = showcase_active;
+  aux.showcase_elapsed_s = showcase_elapsed_s;
   return aux;
 }
 
-WaveDRewindSidecarEntry capture_fh2_rewind_sidecar(
+WaveDRewindSidecarEntry capture_open_world_rewind_sidecar(
     double sim_time_s, const race::IRacingLineProvider* racing_line, const race::RaceDirector& director,
     const std::vector<std::unique_ptr<race::UnifiedSplineAiBrain>>& brains, const OpenWorldTrafficHost* traffic_host,
-    const Fh2HeadToHeadDuel& h2h, const freeroam::SkillTracker& skill_chain, double showcase_elapsed_s) {
+    const OpenWorldHeadToHeadDuel& h2h, const freeroam::SkillTracker& skill_chain, double showcase_elapsed_s) {
   WaveDRewindSidecarEntry se{};
   se.sim_time_s = sim_time_s;
   if (racing_line) {
@@ -161,11 +143,11 @@ WaveDRewindSidecarEntry capture_fh2_rewind_sidecar(
   return se;
 }
 
-void restore_fh2_rewind_sidecar(const WaveDRewindSidecarEntry* se, const race::IRacingLineProvider* racing_line,
-                                race::RaceDirector& director,
-                                std::vector<std::unique_ptr<race::UnifiedSplineAiBrain>>& brains,
-                                OpenWorldTrafficHost* traffic_host, Fh2HeadToHeadDuel& h2h,
-                                freeroam::SkillTracker& skill_chain) {
+void restore_open_world_rewind_sidecar(const WaveDRewindSidecarEntry* se, const race::IRacingLineProvider* racing_line,
+                                       race::RaceDirector& director,
+                                       std::vector<std::unique_ptr<race::UnifiedSplineAiBrain>>& brains,
+                                       OpenWorldTrafficHost* traffic_host, OpenWorldHeadToHeadDuel& h2h,
+                                       freeroam::SkillTracker& skill_chain) {
   if (!se) return;
   if (se->has_race_snapshot && racing_line) {
     director.restore_snapshot(se->race_snapshot);
@@ -180,12 +162,12 @@ void restore_fh2_rewind_sidecar(const WaveDRewindSidecarEntry* se, const race::I
 
 namespace {
 
-freeroam::SkillInput build_fh2_skill_input(const drive::Vehicle& player,
-                                           const std::vector<OpenWorldNearMissActor>& road_actors,
-                                           const std::vector<const drive::Vehicle*>& opponents, double sim_time,
-                                           double max_car_impact_ms, bool smash_world_loaded,
-                                           const std::vector<world::SmashEvent>& smash_events, bool has_extra_life,
-                                           DrivingSkillSampling& sampling, double near_miss_distance) {
+freeroam::SkillInput build_skill_input(const drive::Vehicle& player,
+                                       const std::vector<OpenWorldNearMissActor>& road_actors,
+                                       const std::vector<const drive::Vehicle*>& opponents, double sim_time,
+                                       double max_car_impact_ms, bool smash_world_loaded,
+                                       const std::vector<world::SmashEvent>& smash_events, bool has_extra_life,
+                                       DrivingSkillSampling& sampling, double near_miss_distance) {
   auto in = sample_driving_skill_motion(player, sampling, sim_time);
   in.has_extra_life = has_extra_life;
   in.car_impact_ms = max_car_impact_ms;
@@ -197,8 +179,7 @@ freeroam::SkillInput build_fh2_skill_input(const drive::Vehicle& player,
   }
   const double traffic_gap =
       sampling.traffic_near_miss_gap(in.nearest_car_dist, near_miss_distance > 0.0 ? near_miss_distance : 4.0);
-  // Race rivals contribute drafting and contact-based trading paint. Near misses use road traffic.
-  constexpr double kTradingPaintImpactMps = 0.4;  // Shared SkillTracker contact threshold.
+  constexpr double kTradingPaintImpactMps = 0.4;
   for (const drive::Vehicle* opp : opponents) {
     if (!opp || opp == &player) continue;
     const drive::Vec3 ofwd = drive::rotate(opp->orientation(), {0.0, 0.0, 1.0});
@@ -228,13 +209,13 @@ freeroam::SkillInput build_fh2_skill_input(const drive::Vehicle& player,
 
 }  // namespace
 
-Fh2SkillStepSummary step_fh2_road_and_skills(
+OpenWorldSkillStepSummary step_open_world_road_and_skills(
     std::vector<std::unique_ptr<drive::Vehicle>>& vehicles, size_t total_cars, OpenWorldTrafficHost* traffic_host,
-    Fh2HeadToHeadDuel& fh2_h2h, freeroam::SkillTracker& fh2_skill_chain, const drive::Ground& ground, double sim_time,
+    OpenWorldHeadToHeadDuel& h2h, freeroam::SkillTracker& skill_chain, const drive::Ground& ground, double sim_time,
     double tod_sec, bool traffic_suppressed, bool reset_ghost_active, bool smash_world_loaded,
     const std::vector<world::SmashEvent>& smash_events, const std::vector<drive::CarContactEvent>& car_contacts,
-    const shift::games::fh2::Fh2OpenWorldSession* fh2_session, bool skill_song_active,
-    world::ParticleSystem& particle_sys, DrivingSkillSampling* sampling, double near_miss_distance) {
+    float perk_multiplier_bonus, bool has_extra_life, bool skill_song_active, world::ParticleSystem& particle_sys,
+    DrivingSkillSampling* sampling, double near_miss_distance) {
   thread_local std::vector<drive::Vehicle*> ai_ptrs;
   thread_local std::vector<const drive::Vehicle*> opp_const_ptrs;
   thread_local std::vector<OpenWorldNearMissActor> road_actors;
@@ -245,9 +226,9 @@ Fh2SkillStepSummary step_fh2_road_and_skills(
     ai_ptrs.push_back(vehicles[i].get());
     opp_const_ptrs.push_back(vehicles[i].get());
   }
-  if (fh2_h2h.active() && fh2_h2h.rival_vehicle()) {
-    ai_ptrs.push_back(fh2_h2h.rival_vehicle());
-    opp_const_ptrs.push_back(fh2_h2h.rival_vehicle());
+  if (h2h.active() && h2h.rival_vehicle()) {
+    ai_ptrs.push_back(h2h.rival_vehicle());
+    opp_const_ptrs.push_back(h2h.rival_vehicle());
   }
 
   double max_car_impact_ms = 0.0;
@@ -284,19 +265,17 @@ Fh2SkillStepSummary step_fh2_road_and_skills(
     if (ce.vehicle_a == 0u || ce.vehicle_b == 0u) max_car_impact_ms = std::max(max_car_impact_ms, ce.relative_speed_ms);
   }
 
-  const float perk_bonus =
-      fh2_session ? float(fh2_session->progression().perks().skill_chain_multiplier_bonus()) : 0.0f;
-  fh2_skill_chain.set_max_multiplier_bonus(perk_bonus);
-  fh2_skill_chain.set_skill_song_active(skill_song_active);
-  const int64_t prev_base_pts = fh2_skill_chain.hud().chain_points;
-  const double prev_base_mult = double(fh2_skill_chain.chain_multiplier());
+  skill_chain.set_max_multiplier_bonus(perk_multiplier_bonus);
+  skill_chain.set_skill_song_active(skill_song_active);
+  const int64_t prev_base_pts = skill_chain.hud().chain_points;
+  const double prev_base_mult = double(skill_chain.chain_multiplier());
 
   const freeroam::SkillInput in =
-      build_fh2_skill_input(*vehicles[0], road_actors, opp_const_ptrs, sim_time, max_car_impact_ms, smash_world_loaded,
-                            smash_events, fh2_perks_has_extra_life(fh2_session), *sampling, near_miss_distance);
-  const auto events = fh2_skill_chain.step(in);
+      build_skill_input(*vehicles[0], road_actors, opp_const_ptrs, sim_time, max_car_impact_ms, smash_world_loaded,
+                        smash_events, has_extra_life, *sampling, near_miss_distance);
+  const auto events = skill_chain.step(in);
 
-  Fh2SkillStepSummary sum{};
+  OpenWorldSkillStepSummary sum{};
   sum.skill_song_active = skill_song_active;
   for (const auto& ev : events) {
     if (ev.kind == freeroam::SkillEvent::kSkillAwarded) {
@@ -317,10 +296,10 @@ Fh2SkillStepSummary step_fh2_road_and_skills(
   return sum;
 }
 
-void append_fh2_checkpoint_smoke_flares(const std::vector<CheckpointArchGpuPose>& checkpoints,
-                                        const world::ICollisionWorld& col, const std::array<float, 3>& player_pos,
-                                        float time_sec, std::vector<world::ParticleSprite>& alpha_sprites,
-                                        std::vector<world::ParticleSprite>& add_sprites) {
+void append_checkpoint_smoke_flares(const std::vector<CheckpointArchGpuPose>& checkpoints,
+                                    const world::ICollisionWorld& col, const std::array<float, 3>& player_pos,
+                                    float time_sec, std::vector<world::ParticleSprite>& alpha_sprites,
+                                    std::vector<world::ParticleSprite>& add_sprites) {
   if (checkpoints.empty()) return;
   constexpr float kMaxFlareRangeM = 420.0f;
   constexpr int kSmokePuffsPerPylon = 10;

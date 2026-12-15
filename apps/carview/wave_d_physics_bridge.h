@@ -15,10 +15,10 @@
 #include "cars/shader_settings.h"
 #include "drive/from_physics.h"
 #include "drive/surface_types.h"
+#include "runtime/open_world_h2h.h"
 #include "runtime/open_world_traffic_host.h"
 #include "screens/shell_host.h"
 #include "shift/catalog/racing_catalog.h"
-#include "titles/fh2/fh2_road_director.h"
 
 namespace carview {
 

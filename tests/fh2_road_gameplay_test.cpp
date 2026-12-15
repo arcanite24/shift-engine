@@ -12,14 +12,16 @@
 
 #include "drive/vehicle.h"
 #include "runtime/driving_skill_input.h"
+#include "runtime/open_world_h2h.h"
 #include "runtime/open_world_traffic_host.h"
-#include "titles/fh2/fh2_road_director.h"
 #include "traffic/config.h"
 #include "traffic/gps.h"
 #include "traffic/nav.h"
 #include "traffic/roads.h"
 
 namespace {
+
+using Fh2HeadToHeadDuel = carview::OpenWorldHeadToHeadDuel;
 
 int g_fail = 0;
 

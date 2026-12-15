@@ -1,4 +1,4 @@
-#include "titles/fh2/fh2_retail_ui_internal.h"
+#include "ui/ui4_retail_internal.h"
 
 #include <algorithm>
 #include <array>
@@ -13,8 +13,8 @@
 #include "runtime/driving_hud_state.h"
 #include "scene_screen.h"
 #include "screens/map/driving_minimap.h"
+#include "screens/map/ui4_map_tiles.h"
 #include "shift/core/string_utils.h"
-#include "titles/fh2/fh2_retail_ui_tiles.h"
 #include "ui/driving_hud_widgets.h"
 #include "ui/ui4_hud_widgets.h"
 #include "ui/ui4_map_hud_widgets.h"
@@ -23,17 +23,29 @@
 
 namespace carview {
 using shift::core::iends_with_ascii;
-using namespace fh2ui;
-namespace fh2ui {
-// --- 947_HUD Notifications (Priority Queue: Speed Trap > Barn/Board > Skill Banked > Fast Travel > Radio) ---
+using namespace ui4retail;
+namespace ui4retail {
+namespace {
 
-std::string_view station_logo(std::string_view station) {
-  if (shift::core::iequals_ascii(station, "Horizon Pulse")) return "Hud/Radio/RS_Pulse";
-  if (shift::core::iequals_ascii(station, "Horizon Bass Arena")) return "Hud/Radio/RS_BassArena";
+std::string_view default_station_logo(std::string_view station) {
+  static constexpr std::array<std::pair<std::string_view, std::string_view>, 2> kDefaults = {{
+      {"Horizon Pulse", "Hud/Radio/RS_Pulse"},
+      {"Horizon Bass Arena", "Hud/Radio/RS_BassArena"},
+  }};
+  for (const auto& [name, tex] : kDefaults) {
+    if (shift::core::iequals_ascii(station, name)) return tex;
+  }
   return {};
 }
 
-bool draw_fh2_speed_camera_native(ui::List& l, const Fh2RetailHudInput& in, float fw, float fh, float sc_val) {
+std::string_view resolve_station_logo_texture(const RetailHudInput& in, std::string_view station) {
+  if (in.resolve_station_logo) {
+    if (const auto custom = in.resolve_station_logo(station); !custom.empty()) return custom;
+  }
+  return default_station_logo(station);
+}
+
+bool draw_speed_camera_native(ui::List& l, const RetailHudInput& in, float fw, float fh, float sc_val) {
   SceneScreen sc(kHudScene);
   if (!sc.ok()) return false;
   const SceneDraw& sd = sc.scene();
@@ -78,8 +90,11 @@ bool draw_fh2_speed_camera_native(ui::List& l, const Fh2RetailHudInput& in, floa
   return sc.draw(l, hud_frame(HudAnchor::kBottom, fw, fh, sc_val), root) > 0;
 }
 
-void draw_fh2_notification(ui::List& l, const Fh2RetailHudInput& in, float fw, float fh, float sc_val) {
-  // Speed trap camera flash border (independent of notification card so it flashes crisply on pass).
+}  // namespace
+
+// --- 947_HUD Notifications (Priority Queue: Speed Trap > Barn/Board > Skill Banked > Fast Travel > Radio) ---
+
+void draw_notification(ui::List& l, const RetailHudInput& in, float fw, float fh, float sc_val) {
   if (in.speed_trap_flash_alpha > 0.01f) {
     const float fa = std::clamp(in.speed_trap_flash_alpha, 0.0f, 1.0f);
     const float edge = 28.0f * sc_val;
@@ -90,14 +105,13 @@ void draw_fh2_notification(ui::List& l, const Fh2RetailHudInput& in, float fw, f
     l.frame(0.0f, 0.0f, fw, fh, ui::rgba(255, 255, 255, uint8_t(235.0f * fa)), 6.0f * sc_val);
   }
 
-  // Priority queue: Speed Trap > Barn/Board > Skill Banked > Fast Travel > Radio Toast.
   std::string title, detail;
   const char* icon_pick = "MiscIcon";
   float card_alpha = 1.0f;
   uint32_t bg_tint = 0u;
 
   if (in.show_speed_trap) {
-    if (draw_fh2_speed_camera_native(l, in, fw, fh, sc_val)) return;
+    if (draw_speed_camera_native(l, in, fw, fh, sc_val)) return;
     char spd[80];
     const double val = in.metric_units ? in.speed_trap_kmh : (in.speed_trap_kmh * 0.62137119);
     const std::string unit_s = in.metric_units ? loc_upper(in.loc, "Activities", "IDS_KmPerHour", "KM/H")
@@ -128,9 +142,8 @@ void draw_fh2_notification(ui::List& l, const Fh2RetailHudInput& in, float fw, f
     const std::string label =
         radio.off ? loc_upper(in.loc, "InGame", "IDS_RadioOff", "RADIO OFF") : upper_utf8(radio.station);
     const std::string_view track = radio.track.empty() ? label : radio.track;
-    if (render_radio_hud(l,
-                         {track, radio.artist, station_logo(radio.station), radio.off, in.radio_toast_alpha,
-                          ui::rgba(246, 134, 18, 248)},
+    const std::string_view logo = resolve_station_logo_texture(in, radio.station);
+    if (render_radio_hud(l, {track, radio.artist, logo, radio.off, in.radio_toast_alpha, ui::rgba(246, 134, 18, 248)},
                          fw, fh))
       return;
     title = label;
@@ -173,9 +186,9 @@ void draw_fh2_notification(ui::List& l, const Fh2RetailHudInput& in, float fw, f
   sc.draw(l, hud_frame(HudAnchor::kBottom, fw, fh, sc_val), root);
 }
 
-// --- 947_HUD Native Overlays: VO Subtitle (HUDInstruction), Mode Banner (Central_Notification), Mirror (I_HUD_Mirror) ---
+// --- 947_HUD Native Overlays: VO Subtitle, Mode Banner, Rearview Mirror Bezel ---
 
-void draw_fh2_vo_subtitle(ui::List& l, const Fh2RetailHudInput& in, float fw, float fh, float sc_val) {
+void draw_vo_subtitle(ui::List& l, const RetailHudInput& in, float fw, float fh, float sc_val) {
   if (in.vo_subtitle.empty()) return;
   ui4hud::HudInstructionSpec spec{};
   spec.text = in.vo_subtitle;
@@ -186,7 +199,7 @@ void draw_fh2_vo_subtitle(ui::List& l, const Fh2RetailHudInput& in, float fw, fl
   (void)ui4hud::render_hud_instruction(l, spec, fw, fh, sc_val);
 }
 
-void draw_fh2_mode_banner(ui::List& l, const Fh2RetailHudInput& in, float fw, float fh, float sc_val) {
+void draw_mode_banner(ui::List& l, const RetailHudInput& in, float fw, float fh, float sc_val) {
   if (!in.show_mode_banner || in.mode_banner_title.empty()) return;
   if (!in.activation_icon.empty()) {
     const ui4hud::HudActivationPromptSpec prompt{
@@ -197,7 +210,6 @@ void draw_fh2_mode_banner(ui::List& l, const Fh2RetailHudInput& in, float fw, fl
   if (!sc.ok()) return;
   const SceneDraw& sd = sc.scene();
   sc.bindings().fit_text = false;
-  // Use compact dark-backed 947_HUD CombinedNotification/State/DoubleTape (not giant Central_Notification).
   const int root = sc.node("CombinedNotification");
   const int dt = child_path(sd, root, "State/DoubleTape");
   if (root < 0 || dt < 0) return;
@@ -211,7 +223,7 @@ void draw_fh2_mode_banner(ui::List& l, const Fh2RetailHudInput& in, float fw, fl
   (void)sc.draw(l, hud_frame(in.mode_banner_top_right ? HudAnchor::kTopRight : HudAnchor::kTop, fw, fh, sc_val), root);
 }
 
-void draw_fh2_mirror_bezel(ui::List& l, const Fh2RetailHudInput& in, float fw, float fh, float sc_val) {
+void draw_mirror_bezel(ui::List& l, const RetailHudInput& in, float fw, float fh, float sc_val) {
   if (!in.show_mirror_bezel) return;
   SceneScreen sc(kHudScene);
   if (!sc.ok()) return;
@@ -219,16 +231,15 @@ void draw_fh2_mirror_bezel(ui::List& l, const Fh2RetailHudInput& in, float fw, f
   if (mir < 0) return;
   sc.bindings().fit_text = false;
   ui4kit::show_subtree_raised(sc, mir, 1.0f);
-  // Hide the opaque interior quad so the live 3D rearview mirror texture shines through the native bezel.
   if (const int inner = sc.scene().find("Mirror", mir); inner >= 0) sc.hide(inner);
   (void)sc.draw(l, hud_frame(HudAnchor::kTop, fw, fh, sc_val), mir);
 }
 
-void draw_fh2_retail_minimap(ui::List& l, const Fh2RetailHudInput& in, float fw, float fh, float sc_val) {
+void draw_retail_minimap(ui::List& l, const RetailHudInput& in, float fw, float fh, float sc_val) {
   const float rad = 104.0f * sc_val;
   const float cx = 179.0f * sc_val;
   const float cy = 537.0f * sc_val;
-  constexpr uint32_t kSize = Fh2RetailUiBridge::kMinimapSize;
+  constexpr uint32_t kSize = RetailUiBridge::kMinimapSize;
   const DrivingMinimapProjection projection(in.player_x, in.player_z, in.player_heading_rad,
                                             in.in_race ? 160.0 : 155.0);
 
@@ -245,7 +256,7 @@ void draw_fh2_retail_minimap(ui::List& l, const Fh2RetailHudInput& in, float fw,
   raster_driving_minimap(buf, kSize, projection, in.nav_roads, track, in.gps_route, profile);
 
   std::array<float, 4> uv{};
-  if (ui::atlas_update("fh2.hud.minimap", kSize, kSize, buf, uv))
+  if (ui::atlas_update("ui4.hud.minimap", kSize, kSize, buf, uv))
     l.image(cx - rad, cy - rad, cx + rad, cy + rad, uv, ui::rgba(255, 255, 255, 255));
 
   const bool has_icons = bridge && bridge->has_icon_sheet_small;
@@ -301,19 +312,21 @@ void draw_fh2_retail_minimap(ui::List& l, const Fh2RetailHudInput& in, float fw,
       route_m += std::hypot(in.gps_route[i][0] - in.gps_route[i - 1u][0], in.gps_route[i][1] - in.gps_route[i - 1u][1]);
     ui4hud::draw_minimap_gps_distance_pin(l, cx, cy, rad, sc_val, route_m, in.metric_units);
   }
-  draw_fh2_hud_minimap_overlays(l, in, cx, cy, rad, projection, fw, fh, sc_val);
+  if (in.draw_minimap_proximity_prompt) {
+    in.draw_minimap_proximity_prompt(l, cx, cy, rad, fw, fh, sc_val);
+  }
+  ui4hud::draw_minimap_player_chevron(l, cx, cy, 16.5f * sc_val);
 }
 
-}  // namespace fh2ui
+}  // namespace ui4retail
 
-bool draw_fh2_retail_hud(ui::List& out_ui, const Fh2RetailHudInput& in, uint32_t fb_w, uint32_t fb_h) {
+bool draw_retail_hud(ui::List& out_ui, const RetailHudInput& in, uint32_t fb_w, uint32_t fb_h) {
   if (carview::ui_scene(std::string(kHudScene)) == nullptr) return false;
   const float fw = float(std::max<uint32_t>(1u, fb_w));
   const float fh = float(std::max<uint32_t>(1u, fb_h));
   const float sc = std::min(fw / 1280.0f, fh / 720.0f);
-  if (!draw_fh2_gauge_analog(out_ui, in, hud_frame(HudAnchor::kBottomRight, fw, fh, sc))) return false;
+  if (!draw_gauge_analog(out_ui, in, hud_frame(HudAnchor::kBottomRight, fw, fh, sc))) return false;
 
-  // 1. Real 3D-to-2D Drivatar overhead nameplates.
   if (in.has_view_proj && !in.drivatars.empty()) {
     std::vector<carview::NameTagHud> tags;
     tags.reserve(in.drivatars.size());
@@ -348,12 +361,10 @@ bool draw_fh2_retail_hud(ui::List& out_ui, const Fh2RetailHudInput& in, uint32_t
     }
   }
 
-  // 3. Real 947_HUD Race Blocks.
   if (in.in_race) {
-    (void)draw_fh2_race_blocks(out_ui, in, fw, fh, sc);
+    (void)draw_race_blocks(out_ui, in, fw, fh, sc);
   }
 
-  // 4. Real 947_HUD Countdown (I_321_Go).
   if (in.in_countdown) {
     carview::RaceHud rh{};
     rh.phase = carview::RaceHud::kCountdown;
@@ -362,20 +373,12 @@ bool draw_fh2_retail_hud(ui::List& out_ui, const Fh2RetailHudInput& in, uint32_t
     (void)carview::draw_hud_countdown(out_ui, rh, fw, fh, sc);
   }
 
-  // 5. Real 947_HUD Skill Chain (DrivingSkill + timer bar + 2X Skill Song gold state).
-  draw_fh2_skill_chain(out_ui, in, fw, fh, sc);
-
-  // 6. Real 947_HUD Priority Notification Queue & Speed Trap Flash.
-  draw_fh2_notification(out_ui, in, fw, fh, sc);
-
-  // 7. Heading-Up Circular Radar Minimap (3x5 tiles + nav_roads + GPS + spline + compass).
-  draw_fh2_retail_minimap(out_ui, in, fw, fh, sc);
-
-  // 8. Extended Anthem Overlays: Mode Banner, Rearview Mirror Bezel, VO Subtitle.
-  draw_fh2_mode_banner(out_ui, in, fw, fh, sc);
-  draw_fh2_mirror_bezel(out_ui, in, fw, fh, sc);
-  draw_fh2_vo_subtitle(out_ui, in, fw, fh, sc);
-
+  draw_skill_chain(out_ui, in, fw, fh, sc);
+  draw_notification(out_ui, in, fw, fh, sc);
+  draw_retail_minimap(out_ui, in, fw, fh, sc);
+  draw_mode_banner(out_ui, in, fw, fh, sc);
+  draw_mirror_bezel(out_ui, in, fw, fh, sc);
+  draw_vo_subtitle(out_ui, in, fw, fh, sc);
   return true;
 }
 

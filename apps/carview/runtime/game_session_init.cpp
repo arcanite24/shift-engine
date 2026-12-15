@@ -16,6 +16,9 @@
 #include "runtime/peripheral_host.h"
 #include "runtime/session_damage.h"
 #include "runtime/session_settings_applier.h"
+#include "runtime/vfs_hub_room_host.h"
+#include "runtime/vfs_livery_assets.h"
+#include "runtime/vfs_workshop_context.h"
 #include "screens/engine_pause_menu.h"
 #include "screens/engine_settings_menu.h"
 #include "shift/core/string_utils.h"
@@ -374,6 +377,9 @@ void GameSession::init_shell_and_audio() {
   if (!caps.uses_third_party_procedural && !default_world.empty()) {
     (void)sys.cutscene_rt->ensure_loaded_from_vfs(vfs, default_world);
   }
+  sys.workshop_ctx = std::make_unique<VfsWorkshopContext>();
+  sys.hub_room_host = std::make_unique<VfsHubRoomHost>();
+  sys.livery_assets = std::make_unique<VfsLiveryAssets>();
 }
 
 bool GameSession::init_all(const DriveConfig& config, const shift::IGameModule& mod, int& out_exit_code) {

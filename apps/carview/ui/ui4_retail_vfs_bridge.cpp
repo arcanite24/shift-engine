@@ -1,6 +1,4 @@
-#include "audio/fmod_session_adapter.h"
-#include "titles/fh2/fh2_retail_ui_internal.h"
-#include "ui/ui4_director_host.h"
+#include "ui/ui4_retail_internal.h"
 
 #include <algorithm>
 #include <array>
@@ -16,29 +14,100 @@
 #include <utility>
 #include <vector>
 
+#include "audio/fmod_session_adapter.h"
 #include "game_hud.h"
 #include "hud_scene.h"
 #include "scene_screen.h"
 #include "scene_timeline.h"
+#include "screens/map/ui4_map_tiles.h"
 #include "shift/core/string_utils.h"
-#include "titles/fh2/fh2_retail_ui_tiles.h"
 #include "traffic/roads.h"
+#include "ui/ui4_director_host.h"
 #include "ui/ui4_scene_toolkit.h"
 #include "ui4_chrome.h"
 
 namespace carview {
 using shift::core::lower_ascii;
-using namespace fh2ui;
+using namespace ui4retail;
 
-namespace fh2ui {
+namespace ui4retail {
 namespace {
-std::weak_ptr<Fh2RetailUiBridge> g_active_bridge;
+
+std::weak_ptr<RetailUiBridge> g_active_bridge;
+
+bool load_bridge_texture_into_atlas(const std::shared_ptr<RetailUiBridge>& state,
+                                    const shift::vfs::VirtualFileSystem& vfs, const std::string& path,
+                                    std::array<float, 4>& uv) {
+  if (carview::ui::atlas_find(path, uv)) return true;
+  if (state->failed_textures.count(path)) return false;
+
+  const bool common = shift::core::istarts_with_ascii(path, "T:");
+  std::string rel = shift::vfs::normalize_vpath(common ? std::string_view(path).substr(2) : path);
+  if (rel.empty()) return false;
+  if (!rel.ends_with(".xds")) rel += ".xds";
+  auto& first = common ? state->tex_zip : state->horizon_zip;
+  auto& second = common ? state->horizon_zip : state->tex_zip;
+  std::vector<uint8_t> raw;
+  const auto read_leaf = [&](const shift::vfs::StreamingZipArchive& archive) {
+    std::string resolved;
+    return archive.find_by_basename(rel, resolved) && archive.read_member(resolved, raw);
+  };
+  const bool got = (!common && vfs.read_file("media/ui/textures/horizon/" + rel, raw)) ||
+                   vfs.read_file("media/ui/textures/" + rel, raw) || vfs.read_file("media/ui/" + rel, raw) ||
+                   first.read_member(rel, raw) || second.read_member(rel, raw) || read_leaf(first) || read_leaf(second);
+  if (!got || raw.empty()) {
+    state->failed_textures.insert(path);
+    return false;
+  }
+
+  uint32_t img_w = 0, img_h = 0;
+  std::vector<uint8_t> img_rgba;
+  if (!decode_xds_to_srgb_rgba(raw, img_w, img_h, img_rgba)) {
+    state->failed_textures.insert(path);
+    return false;
+  }
+
+  const bool is_full_loading = rel.find("loadingimages_1280x720") != std::string::npos;
+  const bool is_bg =
+      is_full_loading || rel.find("bgloading") != std::string::npos || rel.find("openingtitles") != std::string::npos;
+  const uint32_t max_dim = is_full_loading ? 1280u : (is_bg ? 1024u : 512u);
+  downsample_rgba_halving(img_w, img_h, img_rgba, max_dim);
+  return carview::ui::atlas_image(path, img_w, img_h, img_rgba, uv);
+}
+
+const fh1::UiScene* load_bridge_scene_cached(const std::shared_ptr<RetailUiBridge>& state,
+                                             const shift::vfs::VirtualFileSystem& vfs, const std::string& name) {
+  const std::string key = lower_ascii(name);
+  if (auto it = state->scene_cache.find(key); it != state->scene_cache.end()) {
+    return it->second.get();
+  }
+  auto& slot = state->scene_cache[key];
+  const std::string stem = "scenes/ui4/" + key;
+  const auto read = [&](std::string_view extension, std::vector<uint8_t>& bytes) {
+    const std::string member = stem + std::string(extension);
+    return vfs.read_file("media/ui/" + member, bytes) || state->ui_zip.read_member(member, bytes);
+  };
+  std::vector<uint8_t> fbf, bsg, bgf;
+  if (!read(".fbf", fbf) || !read(".bsg", bsg)) return nullptr;
+  auto sc = std::make_unique<fh1::UiScene>();
+  if (!fh1::parse_ui_fbf(fbf, *sc, nullptr) || !fh1::parse_ui_bsg(bsg, *sc, nullptr)) {
+    return nullptr;
+  }
+  if (read(".bgf", bgf) && fh1::parse_ui_bgf(bgf, sc->bgf, nullptr)) {
+    sc->has_bgf = true;
+    fh1::apply_ui_bgf_defaults(*sc);
+    if (key == "108_c_buy_carselect") fh1::apply_ui_bgf_node_transforms(*sc);
+  }
+  slot = std::move(sc);
+  return slot.get();
+}
+
 }  // namespace
 
-std::shared_ptr<Fh2RetailUiBridge> active_bridge() {
+std::shared_ptr<RetailUiBridge> active_bridge() {
   return g_active_bridge.lock();
 }
-void set_active_bridge(const std::shared_ptr<Fh2RetailUiBridge>& bridge) {
+void set_active_bridge(const std::shared_ptr<RetailUiBridge>& bridge) {
   g_active_bridge = bridge;
 }
 std::string upper_utf8(std::string_view s) {
@@ -94,7 +163,7 @@ std::string loc_table_raw(const shift::catalog::StringTableResolver* loc, std::s
   return {};
 }
 
-// Strict table-scoped localization lookup: NEVER falls back to global cross-table
+// Strict table-scoped localization lookup: never falls back to global cross-table
 // loc->resolve(id), preventing 16-bit hash collisions across unrelated .str tables.
 // Also rejects unformatted {0}/{1}/%s templates and runaway multi-sentence strings.
 std::string loc_table(const shift::catalog::StringTableResolver* loc, std::string_view table, std::string_view id,
@@ -115,8 +184,7 @@ std::string loc_upper(const shift::catalog::StringTableResolver* loc, std::strin
   return upper_utf8(loc_table(loc, table, id, fallback, max_len));
 }
 
-// Computes tight canvas-space bounding box of a scene node or its visible model descendants
-// using RE-05 scene_node_cropped_rect().
+// Computes tight canvas-space bounding box of a scene node or its visible model descendants.
 bool node_subtree_bounds(const SceneDraw& sd, int node, std::array<float, 4>& out_rect) {
   if (node < 0) return false;
   std::array<float, 4> direct{};
@@ -134,7 +202,6 @@ bool node_subtree_bounds(const SceneDraw& sd, int node, std::array<float, 4>& ou
     }
     std::array<float, 4> r{};
     if (scene_node_cropped_rect(sd, cur, r) && (r[2] - r[0] > 2.0f) && (r[3] - r[1] > 2.0f)) {
-      // Ignore oversized full-screen backdrops when computing button bounds.
       if ((r[2] - r[0]) < 900.0f || (r[3] - r[1]) < 450.0f) {
         x0 = std::min(x0, r[0]);
         y0 = std::min(y0, r[1]);
@@ -193,7 +260,6 @@ std::string class_lg_texture(std::string_view cls) {
   return "PICLASS/CLASS_A";
 }
 
-// Truncates text cleanly with "..." so its measured width never exceeds `max_w` (canvas px).
 std::string clamp_text_width(const SceneDraw& sd, int node, std::string_view raw, float max_w) {
   if (node < 0 || max_w <= 16.0f || sd.measure(node, raw) <= max_w) return std::string(raw);
   std::string s(raw);
@@ -205,9 +271,18 @@ std::string clamp_text_width(const SceneDraw& sd, int node, std::string_view raw
   return s.empty() ? std::string(raw) : (s + "...");
 }
 
-// Binds FH2's shared Anthem PlayerBar (MiddleRow CarInfo + BottomRow PlayerInfo/CreditInfo,
-// hiding TopRow SP/MP wristband clutter and reflowing PlayerInfo left of CreditInfo with zero overlap).
-void bind_anthem_player_bar(SceneScreen& sc, int player_bar, const Fh2RetailMenuContext& ctx) {
+std::string default_wristband_pb_texture(int driver_level) {
+  static constexpr std::array<int, 10> kThresholds = {5, 10, 20, 35, 50, 75, 100, 150, 250, 500};
+  int tier = 0;
+  for (int t : kThresholds) {
+    if (driver_level >= t) ++tier;
+  }
+  return "T:UI4/Anthem/Wristband_Textures/PlayerBar/Wristband_Text_" + std::to_string(tier);
+}
+
+// Binds the shared UI4 PlayerBar (MiddleRow CarInfo + BottomRow PlayerInfo/CreditInfo,
+// reflowing PlayerInfo left of CreditInfo with zero overlap).
+void bind_player_bar(SceneScreen& sc, int player_bar, const RetailMenuContext& ctx) {
   if (player_bar < 0) return;
   const SceneDraw& sd = sc.scene();
   if (sd.scene()) {
@@ -263,7 +338,9 @@ void bind_anthem_player_bar(SceneScreen& sc, int player_bar, const Fh2RetailMenu
       sc.at(pi).dx = target_p_x - orig_p_x;
       if (const int wb = child(sd, pi, "Wristband"); wb >= 0) {
         sc.show(wb, 1.0f);
-        const std::string wb_tex = fh2_wristband_pb_texture(ctx.driver_level);
+        const std::string wb_tex = (ctx.callbacks && ctx.callbacks->resolve_wristband_texture)
+                                       ? ctx.callbacks->resolve_wristband_texture(ctx.driver_level)
+                                       : default_wristband_pb_texture(ctx.driver_level);
         std::function<void(int)> set_wb = [&](int n) {
           if (sd.object_name(n) != "Text" && !sd.texture_key_of(n).empty()) sc.at(n).texture = wb_tex;
           for (int c : sd.children_of(n)) set_wb(c);
@@ -277,8 +354,6 @@ void bind_anthem_player_bar(SceneScreen& sc, int player_bar, const Fh2RetailMenu
   }
 }
 
-// Hides the inline scene ButtonBar placeholders (which have empty labels) and keeps its
-// bottom ButtonGrad gradient so our FH2 help bar draws cleanly over it.
 void prepare_inline_button_bar(SceneScreen& sc, int button_bar) {
   if (button_bar < 0) return;
   const SceneDraw& sd = sc.scene();
@@ -286,17 +361,15 @@ void prepare_inline_button_bar(SceneScreen& sc, int button_bar) {
   sc.hide(child(sd, button_bar, "Buttons"));
 }
 
-// Draws FH2's retail BUTTON_BAR_SCENE controller prompts along the bottom edge,
-// emitting kFh2HitHelpBtn HitZones on every rendered prompt pill.
-void draw_fh2_help_bar(ui::List& out_ui, float fw, float fh,
-                       const std::vector<std::pair<std::string, std::string>>& prompts) {
+void draw_retail_help_bar(ui::List& out_ui, float fw, float fh,
+                          const std::vector<std::pair<std::string, std::string>>& prompts) {
   std::vector<ui4kit::ButtonPrompt> bp;
   bp.reserve(prompts.size());
   for (const auto& [btn, label] : prompts) {
     if (!label.empty()) bp.push_back({btn, label});
   }
   if (bp.empty()) return;
-  if (ui4kit::draw_retail_button_bar_scene(out_ui, fw, fh, bp, kFh2HitHelpBtn, /*show_grad=*/false)) return;
+  if (ui4kit::draw_retail_button_bar_scene(out_ui, fw, fh, bp, kRetailHitHelpBtn, /*show_grad=*/false)) return;
   if (ui4::suppress_retail_fallback("BUTTON_BAR_SCENE")) return;
   ui4::record_retail_fallback_draw("BUTTON_BAR_SCENE");
 
@@ -317,7 +390,7 @@ void draw_fh2_help_bar(ui::List& out_ui, float fw, float fh,
     const float hw = ui4::button_glyph_half_width(pr.button.c_str(), r);
     const float gcx = x + hw, lbl_x = gcx + hw + 8.0f;
     const float tw_c = ui::List::measure(pr.label, st) / std::max(0.1f, s);
-    out_ui.add_hit(f.x(x - 6.0f), f.y(cy - 14.0f), f.x(lbl_x + tw_c + 12.0f), f.y(cy + 14.0f), kFh2HitHelpBtn,
+    out_ui.add_hit(f.x(x - 6.0f), f.y(cy - 14.0f), f.x(lbl_x + tw_c + 12.0f), f.y(cy + 14.0f), kRetailHitHelpBtn,
                    hit_idx++);
     ui4::button_glyph(out_ui, f.x(gcx), f.y(cy), r * s, pr.button.c_str());
     out_ui.text(f.x(lbl_x), f.y(cy - 7.5f), pr.label, st);
@@ -325,104 +398,45 @@ void draw_fh2_help_bar(ui::List& out_ui, float fw, float fh,
   }
 }
 
-}  // namespace fh2ui
+}  // namespace ui4retail
 
-std::shared_ptr<Fh2RetailUiBridge> install_fh2_retail_ui_vfs(const shift::vfs::VirtualFileSystem& vfs,
-                                                             const shift::catalog::StringTableResolver& loc) {
-  auto state = std::make_shared<Fh2RetailUiBridge>();
+std::shared_ptr<RetailUiBridge> install_retail_ui_vfs(const shift::vfs::VirtualFileSystem& vfs,
+                                                      const shift::catalog::StringTableResolver& loc,
+                                                      const RetailUiVfsOptions& opts) {
+  auto state = std::make_shared<RetailUiBridge>();
   state->vfs = &vfs;
   state->loc = &loc;
-  (void)state->ui_zip.open(vfs, "media/ui.zip", nullptr);
-  (void)state->tex_zip.open(vfs, "media/ui/textures.zip", nullptr);
-  (void)state->horizon_zip.open(vfs, "media/ui/textures/horizon.zip", nullptr);
-  constexpr std::string_view textures_root = "media/ui/textures/";
-  constexpr std::string_view loading_prefix = "ui4/anthem/loadingimages_1280x720/";
+  (void)state->ui_zip.open(vfs, opts.ui_zip_vpath, nullptr);
+  (void)state->tex_zip.open(vfs, opts.tex_zip_vpath, nullptr);
+  (void)state->horizon_zip.open(vfs, opts.horizon_zip_vpath, nullptr);
+  constexpr std::string_view kTexturesRoot = "media/ui/textures/";
+  const std::string& loading_prefix = opts.loading_images_prefix;
   auto& backgrounds = state->loading_backgrounds;
-  for (const auto& member : state->tex_zip.list_members_with_suffix(".xds"))
-    if (member.starts_with(loading_prefix)) backgrounds.push_back("T:" + member);
-  for (const auto& path : vfs.list_files(std::string(textures_root) + std::string(loading_prefix)))
-    if (path.ends_with(".xds")) backgrounds.push_back("T:" + path.substr(textures_root.size()));
-  std::ranges::sort(backgrounds);
-  backgrounds.erase(std::unique(backgrounds.begin(), backgrounds.end()), backgrounds.end());
-  fh2ui::set_active_bridge(state);
+  if (!loading_prefix.empty()) {
+    for (const auto& member : state->tex_zip.list_members_with_suffix(".xds"))
+      if (member.starts_with(loading_prefix)) backgrounds.push_back("T:" + member);
+    for (const auto& path : vfs.list_files(std::string(kTexturesRoot) + loading_prefix))
+      if (path.ends_with(".xds")) backgrounds.push_back("T:" + path.substr(kTexturesRoot.size()));
+    std::ranges::sort(backgrounds);
+    backgrounds.erase(std::unique(backgrounds.begin(), backgrounds.end()), backgrounds.end());
+  }
+  ui4retail::set_active_bridge(state);
 
   carview::set_game_text([state](const std::string& raw) -> std::string {
     if (!state->loc) return raw;
     if (auto resolved = state->loc->resolve(raw)) return *resolved;
     return raw;
   });
-
   carview::set_ui_textures([state, &vfs](const std::string& path, std::array<float, 4>& uv) -> bool {
-    if (carview::ui::atlas_find(path, uv)) return true;
-    if (state->failed_textures.count(path)) return false;
-
-    const bool common = shift::core::istarts_with_ascii(path, "T:");
-    std::string rel = shift::vfs::normalize_vpath(common ? std::string_view(path).substr(2) : path);
-    if (rel.empty()) return false;
-    if (!rel.ends_with(".xds")) rel += ".xds";
-    auto& first = common ? state->tex_zip : state->horizon_zip;
-    auto& second = common ? state->horizon_zip : state->tex_zip;
-    std::vector<uint8_t> raw;
-    const auto read_leaf = [&](const shift::vfs::StreamingZipArchive& archive) {
-      std::string resolved;
-      return archive.find_by_basename(rel, resolved) && archive.read_member(resolved, raw);
-    };
-    const bool got = (!common && vfs.read_file("media/ui/textures/horizon/" + rel, raw)) ||
-                     vfs.read_file("media/ui/textures/" + rel, raw) || vfs.read_file("media/ui/" + rel, raw) ||
-                     first.read_member(rel, raw) || second.read_member(rel, raw) || read_leaf(first) ||
-                     read_leaf(second);
-    if (!got || raw.empty()) {
-      state->failed_textures.insert(path);
-      return false;
-    }
-
-    fh1::XdsResult x = fh1::decode_xds(raw, false);
-    if (x.levels.empty()) {
-      state->failed_textures.insert(path);
-      return false;
-    }
-    if (!x.header.gamma && x.header.format == 6u) {
-      fh1::convert_linear_premul_to_srgb_straight(x.levels[0]);
-    }
-
-    const bool is_anthem_loading = rel.find("loadingimages_1280x720") != std::string::npos;
-    const bool is_bg = is_anthem_loading || rel.find("bgloading") != std::string::npos ||
-                       rel.find("openingtitles") != std::string::npos;
-    const uint32_t max_dim = is_anthem_loading ? 1280u : (is_bg ? 1024u : 512u);
-    fh1::RgbaImage img = std::move(x.levels[0]);
-    downsample_halving_to_limit(img, max_dim);
-    return carview::ui::atlas_image(path, img.width, img.height, img.rgba, uv);
+    return ui4retail::load_bridge_texture_into_atlas(state, vfs, path, uv);
   });
-
   carview::set_ui_scenes([state, &vfs](const std::string& name) -> const fh1::UiScene* {
-    const std::string key = lower_ascii(name);
-    if (auto it = state->scene_cache.find(key); it != state->scene_cache.end()) {
-      return it->second.get();
-    }
-    auto& slot = state->scene_cache[key];
-    const std::string stem = "scenes/ui4/" + key;
-    const auto read = [&](std::string_view extension, std::vector<uint8_t>& bytes) {
-      const std::string member = stem + std::string(extension);
-      return vfs.read_file("media/ui/" + member, bytes) || state->ui_zip.read_member(member, bytes);
-    };
-    std::vector<uint8_t> fbf, bsg, bgf;
-    if (!read(".fbf", fbf) || !read(".bsg", bsg)) return nullptr;
-    auto sc = std::make_unique<fh1::UiScene>();
-    if (!fh1::parse_ui_fbf(fbf, *sc, nullptr) || !fh1::parse_ui_bsg(bsg, *sc, nullptr)) {
-      return nullptr;
-    }
-    if (read(".bgf", bgf) && fh1::parse_ui_bgf(bgf, sc->bgf, nullptr)) {
-      sc->has_bgf = true;
-      fh1::apply_ui_bgf_defaults(*sc);
-      if (key == "108_c_buy_carselect") fh1::apply_ui_bgf_node_transforms(*sc);
-    }
-    slot = std::move(sc);
-    return slot.get();
+    return ui4retail::load_bridge_scene_cached(state, vfs, name);
   });
 
   carview::install_scene_help_bar();
   auto& dir_host = carview::ui4_director_host();
-  dir_host.init_from_vfs(vfs, "fh2");
+  dir_host.init_from_vfs(vfs, opts.title_id);
   dir_host.set_audio_sink([](const shift::ui::v4::Ui4AudioEvent& ev) {
     auto* a = active_fmod_audio_adapter();
     if (!a || !a->active()) return;
@@ -437,58 +451,69 @@ std::shared_ptr<Fh2RetailUiBridge> install_fh2_retail_ui_vfs(const shift::vfs::V
   return state;
 }
 
-bool draw_fh2_retail_overlay_screen(MultiGameUiScreen screen, Renderer* renderer, Ui4GpuBridge& bridge,
-                                    MultiGameUi4Host& ui4_host, const shift::ui::UiViewModel& vm,
-                                    const Fh2RetailMenuContext& ctx, uint32_t fb_w, uint32_t fb_h, ui::List& out_ui) {
-  const float fw = float(std::max<uint32_t>(1u, fb_w)), fh = float(std::max<uint32_t>(1u, fb_h));
+bool draw_retail_overlay_screen(MultiGameUiScreen screen, Renderer* renderer, Ui4GpuBridge& bridge,
+                                MultiGameUi4Host& ui4_host, const shift::ui::UiViewModel& vm,
+                                const RetailMenuContext& ctx, uint32_t fb_w, uint32_t fb_h, ui::List& out_ui) {
+  const float fw = float(std::max<uint32_t>(1u, fb_w));
+  const float fh = float(std::max<uint32_t>(1u, fb_h));
   auto& dir_host = ui4_director_host();
-  dir_host.set_active_renderer(renderer), dir_host.clear_pending_gpu_ui4(), dir_host.tick(1.0f / 60.0f, fw, fh);
+  dir_host.set_active_renderer(renderer);
+  dir_host.clear_pending_gpu_ui4();
+  dir_host.tick(1.0f / 60.0f, fw, fh);
   switch (screen) {
     case MultiGameUiScreen::kTitle:
-      return draw_fh2_title_scene(ctx, fw, fh, out_ui);
+      return ui4retail::draw_title_scene(ctx, fw, fh, out_ui);
     case MultiGameUiScreen::kLoading:
-      return draw_fh2_loading_scene(ctx, &ui4_host, fw, fh, out_ui);
+      return ui4retail::draw_loading_scene(ctx, &ui4_host, fw, fh, out_ui);
     case MultiGameUiScreen::kControls:
-      return draw_fh2_controls_scene(ctx, fw, fh, out_ui);
+      return ui4retail::draw_controls_scene(ctx, fw, fh, out_ui);
     case MultiGameUiScreen::kPause:
-      return draw_fh2_pause_scene(ctx, nullptr, fw, fh, out_ui);
+      return ui4retail::draw_pause_scene(ctx, nullptr, fw, fh, out_ui);
     case MultiGameUiScreen::kMapOrSeason:
-      return draw_fh2_map_scene(renderer, bridge, ui4_host, vm, ctx, fw, fh, out_ui);
+      return ui4retail::draw_world_map_scene(renderer, bridge, ui4_host, vm, ctx, fw, fh, out_ui);
     case MultiGameUiScreen::kPreRace:
-      return draw_fh2_starting_grid_scene(ctx, fw, fh, out_ui);
+      return ui4retail::draw_starting_grid_scene(ctx, fw, fh, out_ui);
     case MultiGameUiScreen::kPostRace:
-      return draw_fh2_post_race_scene(ctx, fw, fh, out_ui);
+      return ui4retail::draw_post_race_scene(ctx, fw, fh, out_ui);
     default:
       return false;
   }
 }
 
-bool draw_fh2_retail_shell_screen(const MultiGameShell& shell, const Fh2RetailMenuContext& ctx, uint32_t fb_w,
-                                  uint32_t fb_h, ui::List& out_ui) {
+bool draw_retail_shell_screen(const MultiGameShell& shell, const RetailMenuContext& ctx, uint32_t fb_w, uint32_t fb_h,
+                              ui::List& out_ui) {
   const float fw = float(std::max<uint32_t>(1u, fb_w));
   const float fh = float(std::max<uint32_t>(1u, fb_h));
   ui4_director_host().clear_pending_gpu_ui4();
   ui4_director_host().tick(1.0f / 60.0f, fw, fh);
   switch (shell.active_screen()) {
     case ShellScreen::kMainMenu: {
-      Fh2RetailMenuContext mctx = ctx;
-      mctx.pause_tab = shell.fh2_pause_tab();
+      RetailMenuContext mctx = ctx;
+      if (ctx.callbacks && ctx.callbacks->get_pause_tab) {
+        mctx.pause_tab = ctx.callbacks->get_pause_tab(shell);
+      }
       mctx.pause_tile = int(shell.main_cursor());
-      return draw_fh2_pause_scene(mctx, &shell, fw, fh, out_ui);
+      return ui4retail::draw_pause_scene(mctx, &shell, fw, fh, out_ui);
     }
     case ShellScreen::kGarage:
     case ShellScreen::kStarterCar:
-      return draw_fh2_garage_scene(shell, ctx, fw, fh, out_ui);
+      if (ctx.callbacks && ctx.callbacks->draw_garage_shell_scene) {
+        return ctx.callbacks->draw_garage_shell_scene(shell, ctx, fw, fh, out_ui);
+      }
+      return (shell.active_screen() != ShellScreen::kStarterCar) &&
+             ui4retail::draw_retail_buy_car_scene(shell, ctx, fw, fh, out_ui);
     case ShellScreen::kPerks:
-      return draw_fh2_skill_tree_scene(shell, ctx, fw, fh, out_ui);
+      return (ctx.callbacks && ctx.callbacks->draw_skill_tree_shell_scene) &&
+             ctx.callbacks->draw_skill_tree_shell_scene(shell, ctx, fw, fh, out_ui);
     case ShellScreen::kEventPicker:
-      return draw_fh2_event_hub_scene(shell, ctx, fw, fh, out_ui);
+      return (ctx.callbacks && ctx.callbacks->draw_event_hub_shell_scene) &&
+             ctx.callbacks->draw_event_hub_shell_scene(shell, ctx, fw, fh, out_ui);
     case ShellScreen::kPreRace:
-      return draw_fh2_prerace_assists_scene(shell, ctx, fw, fh, out_ui);
+      return ui4retail::draw_prerace_assists_scene(shell, ctx, fw, fh, out_ui);
     case ShellScreen::kPostRace: {
-      Fh2RetailMenuContext pctx = ctx;
+      RetailMenuContext pctx = ctx;
       if (!pctx.post_race) pctx.post_race = &shell.post_race();
-      return draw_fh2_post_race_scene(pctx, fw, fh, out_ui);
+      return ui4retail::draw_post_race_scene(pctx, fw, fh, out_ui);
     }
     default:
       return false;

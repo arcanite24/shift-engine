@@ -62,7 +62,7 @@ ShellStepResult MultiGameShell::handle_pointer(float px, float py, uint32_t fb_w
 
 ShellStepResult MultiGameShell::handle_pointer_main_menu(float lx, float ly, float vw, float vh, bool clicked) {
   ShellStepResult res{};
-  const size_t items_cnt = is_fh2() ? fh2_pause_tab_items(fh2_pause_tab_).second : 8u;
+  const size_t items_cnt = shell_titles::main_menu_items(profile_, fh2_pause_tab_).second;
   const float rx0 = 20.0f;
   const float ry0 = 68.0f;
   const float rw = std::min(372.0f, vw * 0.31f);
@@ -120,7 +120,7 @@ ShellStepResult MultiGameShell::handle_pointer_event_picker(float lx, float ly, 
   }
 
   // Optional FH2 Barn Find Claim CTA button beneath Event Detail Card.
-  if (is_fh2() && !fh2_barn_finds_.empty() && cx0 > rx0 + rw + 80.0f) {
+  if (profile_.has_barn_finds && !fh2_barn_finds_.empty() && cx0 > rx0 + rw + 80.0f) {
     const int claim_slot = first_claimable_barn_find_slot();
     if (claim_slot >= 0) {
       const float sy0 = cy0 + ch + 14.0f;
@@ -191,14 +191,14 @@ ShellStepResult MultiGameShell::handle_pointer_garage(float lx, float ly, float 
   const float cx0 = vw - 20.0f - cw;
   const float cy0 = 68.0f;
   const bool sel_has_thumb = !vis.empty() && cars_[vis[garage_cursor_]].has_thumb;
-  const float ch = garage_detail_card_height(sel_has_thumb, is_fm4());
+  const float ch = garage_detail_card_height(sel_has_thumb, profile_.garage_detail_card_extra_h);
   const float by0 = cy0 + ch - 62.0f;
   const float by1 = cy0 + ch - 18.0f;
   if (!vis.empty() && cx0 > rx0 + rw + 100.0f && point_in_rect(lx, ly, cx0 + 18.0f, by0, cx0 + cw - 18.0f, by1)) {
     if (clicked) return handle_input(ShellNavInput::kConfirm);
     return res;
   }
-  if (is_fh2() && !vis.empty() && cx0 > rx0 + rw + 100.0f) {
+  if (profile_.has_garage_showroom_turntable && !vis.empty() && cx0 > rx0 + rw + 100.0f) {
     const float sh_y0 = cy0 + ch + 10.0f;
     const float sh_h = 34.0f;
     if (sh_y0 + sh_h <= vh - 46.0f && point_in_rect(lx, ly, cx0, sh_y0, cx0 + cw, sh_y0 + sh_h)) {

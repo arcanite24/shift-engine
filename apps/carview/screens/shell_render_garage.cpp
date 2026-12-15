@@ -148,7 +148,7 @@ void MultiGameShell::render_garage_detail_card(ui::List& out_ui, size_t car_idx,
                                                float vh) const {
   const uint32_t accent = accent_color();
   const auto& car = cars_[car_idx];
-  const float ch = garage_detail_card_height(car.has_thumb, is_fm4());
+  const float ch = garage_detail_card_height(car.has_thumb, profile_.garage_detail_card_extra_h);
 
   out_ui.shadow(cx0, cy0, cx0 + cw, cy0 + ch, ui::rgba(0, 0, 0, 120), 8.0f, 8.0f);
   out_ui.rect(cx0, cy0, cx0 + cw, cy0 + ch, card_bg_top(), 8.0f, card_bg_bottom());
@@ -204,7 +204,7 @@ void MultiGameShell::render_garage_detail_card(ui::List& out_ui, size_t car_idx,
   mst.font = ui::Font::kB;
   draw_fitted_text(out_ui, cx0 + 18.0f, cy0 + y_off + 252.0f, mline, mst, cw - 36.0f, 7.2f);
 
-  if (is_fm4()) {
+  if (profile_.has_affinity_discount) {
     const uint32_t secondary = secondary_color();
     const float aff_y0 = cy0 + y_off + 276.0f;
     out_ui.rect(cx0 + 18.0f, aff_y0, cx0 + cw - 18.0f, aff_y0 + 54.0f, ui::rgba(22, 29, 42, 228), 5.0f);
@@ -250,7 +250,7 @@ void MultiGameShell::render_garage_detail_card(ui::List& out_ui, size_t car_idx,
   bst.font = ui::Font::kE;
   draw_fitted_text(out_ui, cx0 + 0.5f * cw, by0 + 16.0f, btn_txt, bst, cw - 46.0f, 8.0f);
 
-  if (is_fh2()) {
+  if (profile_.has_garage_showroom_turntable) {
     render_garage_fh2_actions(out_ui, cx0, cy0 + ch + 10.0f, cw, vh);
   }
 }
@@ -280,7 +280,7 @@ void MultiGameShell::render_garage(ui::List& out_ui, float vw, float vh) const {
     tst.color = active ? ui::rgba(255, 255, 255, 255) : ui::rgba(176, 192, 212, 230);
     tst.align = ui::Align::kCenter;
     tst.font = ui::Font::kE;
-    const char* label = (t == 0) ? (is_fh2() ? "AUTOSHOW" : "BUY CARS") : (is_fh2() ? "MY GARAGE" : "MY CARS");
+    const char* label = (t == 0) ? profile_.autoshow_tab_label : profile_.garage_tab_label;
     draw_fitted_text(out_ui, tx0 + 0.5f * tab_w, tab_y0 + 10.0f, label, tst, tab_w - 12.0f, 8.0f);
   }
 

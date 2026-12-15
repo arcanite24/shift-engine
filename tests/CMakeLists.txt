@@ -722,6 +722,7 @@ add_test(NAME multi_game_audio_tests COMMAND multi_game_audio_tests)
 if(SHIFT_BUILD_CARVIEW)
   add_executable(multi_game_camera_controls_tests multi_game_camera_controls_tests.cpp
     ../apps/carview/runtime/control_mapper.cpp
+    ../apps/carview/gamepad_db.cpp
     ../apps/carview/runtime/camera_rig.cpp
     ../apps/carview/runtime/replay_buffer.cpp
     ../apps/carview/runtime/replay_director.cpp
@@ -774,7 +775,8 @@ if(SHIFT_BUILD_CARVIEW)
     ../apps/carview/ui/ui4_scene_emitter.cpp
     ../apps/carview/ui/ui4_scene_host.cpp
     ../apps/carview/ui/ui4_overlay_screens.cpp
-    ../apps/carview/runtime/control_mapper.cpp)
+    ../apps/carview/runtime/control_mapper.cpp
+    ../apps/carview/gamepad_db.cpp)
   target_include_directories(multi_game_ui4_tests PRIVATE ../apps/carview)
   target_link_libraries(multi_game_ui4_tests PRIVATE carview_render shift_ui shift_vfs shift_forzatech360 shift_game_fh2)
   if(MSVC)
@@ -921,6 +923,7 @@ add_test(NAME opponent_recovery_tests COMMAND opponent_recovery_tests)
 if(SHIFT_BUILD_CARVIEW)
   add_executable(carview_wave_d_assists_rewind_test carview_wave_d_assists_rewind_test.cpp
     ../apps/carview/runtime/control_mapper.cpp
+    ../apps/carview/gamepad_db.cpp
     ../apps/carview/runtime/replay_buffer.cpp
     ../apps/carview/runtime/replay_director.cpp
     ../apps/carview/runtime/driving_assists.cpp
@@ -937,7 +940,7 @@ if(SHIFT_BUILD_CARVIEW)
   add_executable(fh2_road_gameplay_test fh2_road_gameplay_test.cpp
     ../apps/carview/runtime/open_world_traffic_host.cpp
     ../apps/carview/runtime/open_world_traffic_poses.cpp
-    ../apps/carview/titles/fh2/fh2_head_to_head.cpp)
+    ../apps/carview/runtime/open_world_h2h.cpp)
   target_include_directories(fh2_road_gameplay_test PRIVATE ../apps/carview)
   target_link_libraries(fh2_road_gameplay_test PRIVATE shift_drive shift_race shift_traffic shift_freeroam shift_world shift_core)
   if(MSVC)
@@ -951,6 +954,7 @@ if(SHIFT_BUILD_CARVIEW)
     ../apps/carview/runtime/preset_config.cpp
     ../apps/carview/runtime/asset_audit.cpp
     ../apps/carview/runtime/control_mapper.cpp
+    ../apps/carview/gamepad_db.cpp
     ../apps/carview/runtime/oracle_pad_source.cpp
     ../apps/carview/runtime/live_telemetry_writer.cpp
     ../apps/carview/render/scene_host_async_world.cpp
@@ -1061,6 +1065,7 @@ if(SHIFT_BUILD_CARVIEW)
     ../apps/carview/runtime/driving_assists.cpp
     ../apps/carview/runtime/oracle_pad_source.cpp
     ../apps/carview/runtime/control_mapper.cpp
+    ../apps/carview/gamepad_db.cpp
     ../apps/carview/wave_d_physics_bridge.cpp
     ../apps/carview/ui.cpp)
   target_include_directories(driving_shared_core_tests PRIVATE ../apps/carview)
@@ -1221,3 +1226,25 @@ else()
   target_compile_options(m62_shared_subsystems_tests PRIVATE -Wall -Wextra)
 endif()
 add_test(NAME m62_shared_subsystems_tests COMMAND m62_shared_subsystems_tests)
+
+if(SHIFT_BUILD_CARVIEW)
+  add_executable(shared_workshop_livery_tests shared_workshop_livery_tests.cpp
+                 ../apps/carview/runtime/vfs_workshop_context.cpp
+                 ../apps/carview/runtime/vfs_livery_assets.cpp
+                 ../apps/carview/runtime/open_world_fx.cpp
+                 ../apps/carview/runtime/open_world_h2h.cpp
+                 ../apps/carview/runtime/open_world_traffic_host.cpp
+                 ../apps/carview/runtime/open_world_traffic_poses.cpp
+                 ../apps/carview/runtime/driving_skill_input.cpp
+                 ../apps/carview/runtime/gps_checkpoints.cpp
+                 ../apps/carview/screens/shared_workshop_host.cpp
+                 ../apps/carview/screens/shared_paint_livery_host.cpp)
+  target_include_directories(shared_workshop_livery_tests PRIVATE ../apps/carview)
+  target_link_libraries(shared_workshop_livery_tests PRIVATE shift_garage shift_cars shift_drive shift_race shift_traffic shift_freeroam shift_world shift_catalog shift_vfs shift_core shift_stb shift_sqlite3 fh1data)
+  if(MSVC)
+    target_compile_options(shared_workshop_livery_tests PRIVATE /W4)
+  else()
+    target_compile_options(shared_workshop_livery_tests PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME shared_workshop_livery_tests COMMAND shared_workshop_livery_tests)
+endif()

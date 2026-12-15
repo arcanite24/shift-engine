@@ -6,11 +6,11 @@
 
 #include "race/route_grid_builder.h"
 #include "runtime/game_session.h"
+#include "runtime/gps_checkpoints.h"
 #include "runtime/open_world_traffic_host.h"
 #include "shift/core/string_utils.h"
-#include "titles/fh2/fh2_async_save.h"
 #include "titles/fh2/fh2_freeroam_activities.h"
-#include "titles/fh2/fh2_gps_checkpoints.h"
+#include "world/open_world_async_streamer.h"
 
 namespace carview {
 
@@ -20,26 +20,27 @@ bool g_arrival_vo_triggered = false;
 }  // namespace
 using shift::core::upper_ascii;
 RewindAuxSnapshot Fh2SessionDirector::build_rewind_aux(const GameSession& s) const {
-  return build_fh2_rewind_aux(s.sys.racing_line, s.sys.director, skill_chain_, s.sim_elapsed_sec, h2h_, showcase_dir_);
+  return build_open_world_rewind_aux(s.sys.racing_line, s.sys.director, skill_chain_, s.sim_elapsed_sec, h2h_,
+                                     showcase_dir_.active(), showcase_dir_.elapsed_sec());
 }
 
 void Fh2SessionDirector::record_rewind_sidecar(GameSession& s, double vfx_time) {
-  auto se = capture_fh2_rewind_sidecar(vfx_time, s.sys.racing_line, s.sys.director, s.sys.brains, traffic_host_.get(),
-                                       h2h_, skill_chain_, showcase_dir_.elapsed_sec());
+  auto se = capture_open_world_rewind_sidecar(vfx_time, s.sys.racing_line, s.sys.director, s.sys.brains,
+                                              traffic_host_.get(), h2h_, skill_chain_, showcase_dir_.elapsed_sec());
   se.capture_race_ui(race_ui_flow_.race_clock_s, race_ui_flow_.lap_clock_s, race_ui_flow_.crossed_start_line);
   rewind_sidecar_.record(vfx_time, std::move(se));
 }
 void Fh2SessionDirector::capture_pre_rewind_sidecar(GameSession& s, double vfx_time) {
   skill_sampling_.reset();
-  auto se = capture_fh2_rewind_sidecar(vfx_time, s.sys.racing_line, s.sys.director, s.sys.brains, traffic_host_.get(),
-                                       h2h_, skill_chain_, showcase_dir_.elapsed_sec());
+  auto se = capture_open_world_rewind_sidecar(vfx_time, s.sys.racing_line, s.sys.director, s.sys.brains,
+                                              traffic_host_.get(), h2h_, skill_chain_, showcase_dir_.elapsed_sec());
   se.capture_race_ui(race_ui_flow_.race_clock_s, race_ui_flow_.lap_clock_s, race_ui_flow_.crossed_start_line);
   rewind_sidecar_.capture_pre_rewind(std::move(se));
 }
 void Fh2SessionDirector::restore_rewind_sidecar_at(GameSession& s, double time_s, bool truncate_after) {
   const auto* se = rewind_sidecar_.find_nearest(time_s);
-  restore_fh2_rewind_sidecar(se, s.sys.racing_line, s.sys.director, s.sys.brains, traffic_host_.get(), h2h_,
-                             skill_chain_);
+  restore_open_world_rewind_sidecar(se, s.sys.racing_line, s.sys.director, s.sys.brains, traffic_host_.get(), h2h_,
+                                    skill_chain_);
   if (se) se->restore_race_ui(race_ui_flow_.race_clock_s, race_ui_flow_.lap_clock_s, race_ui_flow_.crossed_start_line);
   if (cancel_fh2_speed_zone_on_rewind(fh2_session_.get()))
     board_toast_timer_ = 3.0f, board_toast_title_ = "SPEED ZONE CANCELLED",
@@ -48,8 +49,8 @@ void Fh2SessionDirector::restore_rewind_sidecar_at(GameSession& s, double time_s
 }
 void Fh2SessionDirector::restore_pre_rewind_sidecar(GameSession& s) {
   const auto* se = rewind_sidecar_.pre_rewind();
-  restore_fh2_rewind_sidecar(se, s.sys.racing_line, s.sys.director, s.sys.brains, traffic_host_.get(), h2h_,
-                             skill_chain_);
+  restore_open_world_rewind_sidecar(se, s.sys.racing_line, s.sys.director, s.sys.brains, traffic_host_.get(), h2h_,
+                                    skill_chain_);
   if (se) se->restore_race_ui(race_ui_flow_.race_clock_s, race_ui_flow_.lap_clock_s, race_ui_flow_.crossed_start_line);
   (void)cancel_fh2_speed_zone_on_rewind(fh2_session_.get());
 }
@@ -108,21 +109,20 @@ bool Fh2SessionDirector::override_player_drive_input(GameSession& s, const drive
   const traffic::Roads* roads_ptr = active_roads_for_surface();
   if (roads_ptr && !roads_ptr->roads().empty()) {
     const auto& fest = boot_flow_.controller().festival_waypoint();
-    std::vector<Fh2GpsPathSample> path;
+    std::vector<GpsPathSample> path;
     double unused_phase = 0.0;
     bool used_roads = false;
-    sample_fh2_nav_forward_chain(roads_ptr, p, fx, fz, true, fest[0], fest[2], 90.0, 4.0, path, unused_phase,
-                                 used_roads);
-    Fh2GpsPathSample tgt_near{}, tgt_far{};
-    if (used_roads && eval_fh2_path_at_s(path, 12.0, tgt_near)) {
+    sample_nav_forward_chain(roads_ptr, p, fx, fz, true, fest[0], fest[2], 90.0, 4.0, path, unused_phase, used_roads);
+    GpsPathSample tgt_near{}, tgt_far{};
+    if (used_roads && eval_gps_path_at_s(path, 12.0, tgt_near)) {
       const auto rgt = traffic::right_of(fx, fz);
-      auto signed_angle_to = [&](const Fh2GpsPathSample& t) {
+      auto signed_angle_to = [&](const GpsPathSample& t) {
         const double dx = t.x - p.x;
         const double dz = t.z - p.z;
         return std::atan2(dx * rgt[0] + dz * rgt[1], std::max(1.0, dx * fx + dz * fz));
       };
       const double a_near = signed_angle_to(tgt_near);
-      const double a_far = eval_fh2_path_at_s(path, 38.0, tgt_far) ? signed_angle_to(tgt_far) : a_near;
+      const double a_far = eval_gps_path_at_s(path, 38.0, tgt_far) ? signed_angle_to(tgt_far) : a_near;
       steer = std::clamp(a_near * 3.8 + (a_far - a_near) * 1.4, -1.0, 1.0);
       curv = std::max(std::fabs(a_near), std::fabs(a_far));
     }
@@ -223,15 +223,27 @@ void Fh2SessionDirector::abort_race_to_freeroam(GameSession& s) {
   }
   if (s.smash_world_loaded) s.smash_world.set_active_route(0);
   if (s.backend && s.backend->active_route() != 0) {
-    drain_fh2_async_world_for_teleport(s);
+    s.sys.gpu_host.shutdown_async_world_stream();
     s.backend->set_active_route(0);
-    if (s.backend->update_streaming(freeroam_return_pos_[0], freeroam_return_pos_[2], 500.0)) {
-      if (const drive::Ground* cg = s.backend->collision().ground()) s.sys.ground = cg;
+    if (s.cfg && !s.cfg->headless && s.backend->kind() == world::WorldKind::kOpenWorld) {
+      world::OpenWorldCollisionSnapshot csnap;
+      if (s.backend->gather_collision_snapshot_async(freeroam_return_pos_[0], freeroam_return_pos_[2], 350.0, csnap) &&
+          csnap.valid && s.backend->commit_collision_snapshot(std::move(csnap))) {
+        if (const drive::Ground* cg = s.backend->collision().ground()) s.sys.ground = cg;
+      }
+      s.sys.gpu_host.invalidate_async_world_live_keys();
+      (void)s.sys.gpu_host.request_async_world_stream(s.backend.get(), freeroam_return_pos_[0], freeroam_return_pos_[2],
+                                                      0.0, 0.0, 500.0);
+    } else {
+      s.sys.renderer.wait_idle();
+      if (s.backend->update_streaming(freeroam_return_pos_[0], freeroam_return_pos_[2], 500.0)) {
+        if (const drive::Ground* cg = s.backend->collision().ground()) s.sys.ground = cg;
+      }
+      size_t ntris = 0, ntex = 0;
+      std::string werr;
+      (void)s.sys.gpu_host.upload_world(*s.backend, s.mat_profile, nullptr, s.vfs, ntris, ntex, werr);
+      s.uploaded_world_gen = s.backend->visual_generation();
     }
-    size_t ntris = 0, ntex = 0;
-    std::string werr;
-    (void)s.sys.gpu_host.upload_world(*s.backend, s.mat_profile, nullptr, s.vfs, ntris, ntex, werr);
-    s.uploaded_world_gen = s.backend->visual_generation();
   }
   if (has_freeroam_return_) {
     s.tod_clock.paused = return_clock_paused_;
@@ -255,15 +267,19 @@ void Fh2SessionDirector::abort_race_to_freeroam(GameSession& s) {
 
 void Fh2SessionDirector::queue_async_save(const GameSession& s) {
   if (s.cfg->no_save || !fh2_session_ || fh2_session_->state_root().empty()) return;
-  if (!async_save_) async_save_ = std::make_unique<Fh2AsyncSaveQueue>();
+  if (!async_save_) {
+    async_save_ = std::make_unique<AsyncTaskSlot<AsyncSavePayload>>([](AsyncSavePayload&& job) {
+      std::string err;
+      (void)shift::games::fh2::save_fh2_state(job.state_root, job.state, &err);
+    });
+  }
   auto state = fh2_session_->export_save_state();
-  // Resume at the same world pose as leaving the event, even for mid-race autosaves.
   if (has_freeroam_return_) {
     state.position = freeroam_return_pos_;
     state.heading_rad = freeroam_return_heading_;
     state.tod_hour = float(freeroam_return_tod_hour_);
   }
-  async_save_->enqueue(fh2_session_->state_root(), std::move(state));
+  async_save_->enqueue(AsyncSavePayload{fh2_session_->state_root(), std::move(state)});
 }
 
 void Fh2SessionDirector::step_speed_and_roads(GameSession& s) {
@@ -567,7 +583,7 @@ void Fh2SessionDirector::step_side_modes(GameSession& s, const drive::Vec3& p_no
   }
 }
 
-void Fh2SessionDirector::step_skill_bank_and_timers(GameSession& s, const Fh2SkillStepSummary& skill_step,
+void Fh2SessionDirector::step_skill_bank_and_timers(GameSession& s, const OpenWorldSkillStepSummary& skill_step,
                                                     float step_dt_f) {
   if (skill_banked_timer_ > 0.0f) skill_banked_timer_ = std::max(0.0f, skill_banked_timer_ - step_dt_f);
   if (skill_step.banked && skill_step.base_score > 0) {
@@ -615,10 +631,13 @@ void Fh2SessionDirector::post_step_field(GameSession& s, bool interactive_player
       driving_skills_eligible(player_control, true, s.sys.racing_line != nullptr,
                               s.sys.director.phase() == race::RacePhase::kRacing, racer && racer->finished);
   if (!eligible) skill_sampling_.reset();
-  const Fh2SkillStepSummary skill_step = step_fh2_road_and_skills(
+  const float perk_bonus =
+      fh2_session_ ? float(fh2_session_->progression().perks().skill_chain_multiplier_bonus()) : 0.0f;
+  const bool extra_life = fh2_session_ && fh2_session_->progression().perks().skill_chain_grace_sec() > 0.0;
+  const OpenWorldSkillStepSummary skill_step = step_open_world_road_and_skills(
       s.sys.vehicles, s.total_cars, traffic_host_.get(), h2h_, skill_chain_, *s.sys.ground, s.sim_elapsed_sec,
       s.has_tod ? s.tod_clock.tod_sec : s.cfg->hour * 3600.0, is_traffic_suppressed(s), /*reset_ghost_active=*/false,
-      s.smash_world_loaded, s.smash_events, car_contacts, fh2_session_.get(), skill_song_active, s.particle_sys,
+      s.smash_world_loaded, s.smash_events, car_contacts, perk_bonus, extra_life, skill_song_active, s.particle_sys,
       eligible ? &skill_sampling_ : nullptr, skills_data_.near_miss.param_b);
   if (fh2_session_ && traffic_host_)
     fh2_session_->set_external_traffic_counts(traffic_host_->traffic_count(), traffic_host_->drivatar_count());

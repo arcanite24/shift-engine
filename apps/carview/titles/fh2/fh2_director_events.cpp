@@ -7,11 +7,11 @@
 #include "race/event.h"
 #include "race/route_grid_builder.h"
 #include "runtime/game_session.h"
+#include "runtime/gps_checkpoints.h"
 #include "runtime/open_world_traffic_host.h"
 #include "runtime/race_field.h"
 #include "shift/core/string_utils.h"
 #include "titles/fh2/fh2_freeroam_activities.h"
-#include "titles/fh2/fh2_gps_checkpoints.h"
 #include "wave_d_physics_bridge.h"
 #include "world/collision.h"
 namespace carview {
@@ -498,11 +498,11 @@ bool Fh2SessionDirector::start_h2h_live(GameSession& s, uint8_t h2h_ai_diff) {
       (fh2_session_->navigation().ready() && !fh2_session_->navigation().roads().roads().empty())
           ? &fh2_session_->navigation().roads()
           : nullptr;
-  std::vector<Fh2GpsPathSample> h2h_path;
+  std::vector<GpsPathSample> h2h_path;
   double unused_phase = 0.0;
   bool unused_used = false;
-  sample_fh2_nav_forward_chain(roads_ptr, p0, std::sin(h0), std::cos(h0), false, 0.0, 0.0, 650.0, 10.0, h2h_path,
-                               unused_phase, unused_used);
+  sample_nav_forward_chain(roads_ptr, p0, std::sin(h0), std::cos(h0), false, 0.0, 0.0, 650.0, 10.0, h2h_path,
+                           unused_phase, unused_used);
   drive::Vec3 fin_pos{p0.x + std::sin(h0) * 650.0, p0.y, p0.z + std::cos(h0) * 650.0};
   std::vector<std::array<float, 3>> route_pts;
   route_pts.reserve(h2h_path.size());
@@ -651,11 +651,11 @@ bool Fh2SessionDirector::start_car_meet_showdown_live(GameSession& s) {
       (fh2_session_->navigation().ready() && !fh2_session_->navigation().roads().roads().empty())
           ? &fh2_session_->navigation().roads()
           : nullptr;
-  std::vector<Fh2GpsPathSample> sd_path;
+  std::vector<GpsPathSample> sd_path;
   double unused_phase = 0.0;
   bool unused_used = false;
-  sample_fh2_nav_forward_chain(roads_ptr, p0, std::sin(h0), std::cos(h0), false, 0.0, 0.0, 804.67, 10.0, sd_path,
-                               unused_phase, unused_used);
+  sample_nav_forward_chain(roads_ptr, p0, std::sin(h0), std::cos(h0), false, 0.0, 0.0, 804.67, 10.0, sd_path,
+                           unused_phase, unused_used);
   std::array<double, 3> fin_pos{p0.x + std::sin(h0) * 804.67, p0.y, p0.z + std::cos(h0) * 804.67};
   float fin_head = float(h0);
   if (!sd_path.empty()) {

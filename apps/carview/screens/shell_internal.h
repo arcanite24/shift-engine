@@ -21,11 +21,6 @@ struct UpgradeCategorySpec {
   std::array<float, 5> max_stat_bonus;
 };
 
-struct MenuItemSpec {
-  const char* title;
-  const char* desc;
-};
-
 struct Fh2PerkSpec {
   const char* title;
   const char* effect_desc;
@@ -145,13 +140,6 @@ const std::array<const char*, 4>& drivetrain_swap_tier_names();
 const std::array<const char*, 4>& aspiration_swap_tier_names();
 const std::array<const char*, 4>& tier_names();
 const std::array<const char*, 5>& stat_names();
-const std::array<const char*, 4>& fm3_liveries();
-const std::array<const char*, 4>& fh2_liveries();
-const std::array<MenuItemSpec, 8>& fm3_main_menu();
-const std::array<MenuItemSpec, 8>& fm4_main_menu();
-const std::array<MenuItemSpec, 10>& fh2_main_menu();
-const std::array<const char*, 6>& fh2_pause_tab_names();
-std::pair<const MenuItemSpec*, size_t> fh2_pause_tab_items(int tab);
 const std::array<Fh2PerkSpec, MultiGameShell::kFh2PerkCount>& fh2_perk_specs();
 const std::array<PaintFinishSpec, MultiGameShell::kPaintFinishCount>& paint_finishes();
 const std::array<PaintSwatchSpec, MultiGameShell::kPaintSwatchCount>& paint_swatches();
@@ -191,7 +179,7 @@ void draw_make_logo_icon(ui::List& out_ui, float x0, float y0, float w, float h,
                          uint32_t bg = ui::rgba(20, 26, 38, 215));
 void draw_car_thumbnail_banner(ui::List& out_ui, float x0, float y0, float w, float h, std::array<float, 4> thumb_uv,
                                const std::array<float, 4>* make_logo_uv = nullptr);
-float garage_detail_card_height(bool has_thumb, bool is_fm4);
+float garage_detail_card_height(bool has_thumb, float extra_h);
 std::string format_number_commas(uint64_t v);
 std::string format_credits(uint64_t cr);
 std::string format_lap_time(double sec);
@@ -199,7 +187,6 @@ int compute_assists_bonus_pct(const DrivingAssistsConfig& cfg);
 const char* suggested_line_label(SuggestedLineMode m);
 uint32_t class_badge_color(std::string_view cls);
 void draw_class_pi_badge(ui::List& out_ui, float x, float y, float h, std::string_view cls, int pi);
-std::vector<ShellEventEntry> default_events_for_game(bool fh2, bool fm4);
 bool point_in_rect(float x, float y, float x0, float y0, float x1, float y1);
 double quantize_slider(double min_v, double max_v, double step, double t01);
 

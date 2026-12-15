@@ -1,4 +1,4 @@
-#include "titles/fh2/fh2_hud_overlays.h"
+#include "ui/ui4_hud_session_adapter.h"
 
 #include <algorithm>
 #include <cmath>
@@ -11,16 +11,15 @@
 #include "race/race_director.h"
 #include "race/racing_line_provider.h"
 #include "renderer.h"
+#include "runtime/open_world_fx.h"
 #include "runtime/session_post.h"
-#include "titles/fh2/fh2_ftue_screens.h"
-#include "titles/fh2/fh2_retail_ui_internal.h"
-#include "titles/fh2/fh2_world_fx.h"
 #include "ui/ui4_map_hud_widgets.h"
+#include "ui/ui4_retail_internal.h"
 
 namespace carview {
 namespace {
 
-void populate_fh2_hud_toasts(const HudModeOverlay& mo, Fh2RetailHudInput& hin) {
+void populate_retail_hud_toasts(const HudModeOverlay& mo, RetailHudInput& hin) {
   hin.show_skill_chain = mo.show_skill_chain;
   hin.skill_points = int(mo.skill_chain_points);
   hin.skill_mult = mo.skill_chain_mult;
@@ -53,10 +52,9 @@ void populate_fh2_hud_toasts(const HudModeOverlay& mo, Fh2RetailHudInput& hin) {
   hin.radio_toast_alpha = mo.radio_toast_alpha;
 }
 
-bool draw_fh2_native_driving_hud(const SessionHudParams& p, const Fh2RetailMenuContext* fh2_menu_ctx,
-                                 ui::List& out_ui) {
+bool draw_native_driving_hud(const SessionHudParams& p, const RetailMenuContext* menu_ctx, ui::List& out_ui) {
   const HudModeOverlay& mo = *p.mode_overlay;
-  Fh2RetailHudInput hin{};
+  RetailHudInput hin{};
   hin.speed_kmh = std::fabs(p.vehicle->speed()) * 3.6;
   hin.rpm = p.vehicle->rpm();
   hin.redline_rpm = p.vehicle->params().redline_rpm;
@@ -81,17 +79,16 @@ bool draw_fh2_native_driving_hud(const SessionHudParams& p, const Fh2RetailMenuC
                           ? std::clamp(p.player_prog->lap_distance_m / p.minimap_line->lap_length_m(), 0.0, 1.0)
                           : 0.0;
     hin.race_clock_s = std::max(0.0, p.player_prog->total_race_s);
-    hin.current_lap_s = (fh2_menu_ctx && hin.lap == 1) ? fh2_menu_ctx->post_race_time_s : p.player_prog->current_lap_s;
+    hin.current_lap_s = (menu_ctx && hin.lap == 1) ? menu_ctx->post_race_time_s : p.player_prog->current_lap_s;
     hin.last_lap_s = mo.last_lap_s;
     hin.best_lap_s = p.player_prog->best_lap_s;
-    if (fh2_menu_ctx) hin.standings = fh2_menu_ctx->grid_rows;
+    if (menu_ctx) hin.standings = menu_ctx->grid_rows;
   }
   hin.in_countdown = mo.in_countdown;
   hin.countdown_remaining_s = mo.countdown_remaining_s;
   hin.countdown_digit = mo.countdown_digit;
-  populate_fh2_hud_toasts(mo, hin);
-  const auto* boot = active_fh2_boot_flow_host();
-  if (!boot || boot->video_settings().subtitles) hin.vo_subtitle = p.vo_subtitle;
+  populate_retail_hud_toasts(mo, hin);
+  if (!menu_ctx || menu_ctx->subtitles_enabled) hin.vo_subtitle = p.vo_subtitle;
   hin.show_mode_banner = mo.show_banner;
   hin.mode_banner_top_right = mo.banner_top_right;
   hin.mode_banner_title = mo.banner_title;
@@ -103,28 +100,31 @@ bool draw_fh2_native_driving_hud(const SessionHudParams& p, const Fh2RetailMenuC
   hin.camera_eye = mo.camera_eye;
   hin.drivatars.reserve(mo.drivatar_tags.size());
   for (const auto& t : mo.drivatar_tags) {
-    hin.drivatars.push_back(Fh2RetailNameTag{t.position, t.name, t.car_class, t.pi});
+    hin.drivatars.push_back(RetailNameTag{t.position, t.name, t.car_class, t.pi});
   }
   hin.minimap_line = p.minimap_line;
-  if (fh2_menu_ctx) {
-    hin.loc = fh2_menu_ctx->loc;
-    hin.vfs = fh2_menu_ctx->vfs;
-    hin.lang = fh2_menu_ctx->lang;
-    hin.nav_roads = fh2_menu_ctx->nav_roads;
-    hin.gps_route = fh2_menu_ctx->gps_route;
-    if (!hin.in_race) hin.minimap_pois = &fh2_menu_ctx->map_pois;
+  if (menu_ctx) {
+    hin.loc = menu_ctx->loc;
+    hin.vfs = menu_ctx->vfs;
+    hin.lang = menu_ctx->lang;
+    hin.nav_roads = menu_ctx->nav_roads;
+    hin.gps_route = menu_ctx->gps_route;
+    if (!hin.in_race) hin.minimap_pois = &menu_ctx->map_pois;
+    if (menu_ctx->callbacks) {
+      hin.resolve_station_logo = menu_ctx->callbacks->resolve_station_logo;
+      hin.draw_minimap_proximity_prompt = menu_ctx->callbacks->draw_minimap_proximity_prompt;
+    }
   }
   hin.minimap_cars.reserve(p.minimap_cars.size());
   for (const auto& mc : p.minimap_cars) {
-    hin.minimap_cars.push_back(
-        Fh2RetailMinimapCar{mc.world_x, mc.world_z, mc.heading_rad, mc.is_player, mc.color_rgba});
+    hin.minimap_cars.push_back(RetailMinimapCar{mc.world_x, mc.world_z, mc.heading_rad, mc.is_player, mc.color_rgba});
   }
   const drive::Vec3 vp = p.vehicle->position();
   hin.player_x = vp.x;
   hin.player_z = vp.z;
   hin.player_heading_rad = p.minimap_cars.empty() ? 0.0 : p.minimap_cars[0].heading_rad;
 
-  if (!draw_fh2_retail_hud(out_ui, hin, p.fb_w, p.fb_h)) return false;
+  if (!draw_retail_hud(out_ui, hin, p.fb_w, p.fb_h)) return false;
   const float fw = float(std::max<uint32_t>(1u, p.fb_w));
   const float fh = float(std::max<uint32_t>(1u, p.fb_h));
   const float sc = std::min(fw / 1280.0f, fh / 720.0f);
@@ -152,16 +152,16 @@ bool draw_fh2_native_driving_hud(const SessionHudParams& p, const Fh2RetailMenuC
 
 }  // namespace
 
-TitleHudHooks make_fh2_hud_hooks(const Fh2RetailMenuContext* fh2_menu_ctx) {
+TitleHudHooks make_retail_hud_hooks(const RetailMenuContext* menu_ctx) {
   TitleHudHooks hooks{};
-  hooks.try_draw_overlay_screen = [fh2_menu_ctx](MultiGameUiScreen screen, const SessionHudParams& p,
-                                                 ui::List& out_ui) -> bool {
-    if (!fh2_menu_ctx || !p.ui4_host || !p.renderer || !p.ui_bridge || !p.ui_vm) return false;
-    return draw_fh2_retail_overlay_screen(screen, p.renderer, *p.ui_bridge, *p.ui4_host, *p.ui_vm, *fh2_menu_ctx,
-                                          p.fb_w, p.fb_h, out_ui);
+  hooks.try_draw_overlay_screen = [menu_ctx](MultiGameUiScreen screen, const SessionHudParams& p,
+                                             ui::List& out_ui) -> bool {
+    if (!menu_ctx || !p.ui4_host || !p.renderer || !p.ui_bridge || !p.ui_vm) return false;
+    return draw_retail_overlay_screen(screen, p.renderer, *p.ui_bridge, *p.ui4_host, *p.ui_vm, *menu_ctx, p.fb_w,
+                                      p.fb_h, out_ui);
   };
-  hooks.try_draw_native_hud = [fh2_menu_ctx](const SessionHudParams& p, ui::List& out_ui) -> bool {
-    return draw_fh2_native_driving_hud(p, fh2_menu_ctx, out_ui);
+  hooks.try_draw_native_hud = [menu_ctx](const SessionHudParams& p, ui::List& out_ui) -> bool {
+    return draw_native_driving_hud(p, menu_ctx, out_ui);
   };
   return hooks;
 }

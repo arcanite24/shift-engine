@@ -28,6 +28,9 @@ class CutsceneRuntime;
 class FmodSessionAdapter;
 class PeripheralHost;
 class SessionDamageHost;
+class VfsHubRoomHost;
+class VfsLiveryAssets;
+class VfsWorkshopContext;
 
 struct GameSessionSystems {
   GameSessionSystems();
@@ -46,6 +49,9 @@ struct GameSessionSystems {
   std::unique_ptr<PeripheralHost> peripherals;
   std::unique_ptr<SessionDamageHost> damage_host;
   std::unique_ptr<CutsceneRuntime> cutscene_rt;
+  std::unique_ptr<VfsWorkshopContext> workshop_ctx;
+  std::unique_ptr<VfsHubRoomHost> hub_room_host;
+  std::unique_ptr<VfsLiveryAssets> livery_assets;
   MultiGameCameraRig cam_rig;
   DriveCameraController drive_cam;
   bool drive_cam_stepped = false;

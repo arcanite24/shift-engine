@@ -1,4 +1,4 @@
-#include "titles/fh2/fh2_retail_ui_internal.h"
+#include "ui/ui4_retail_internal.h"
 
 #include <algorithm>
 #include <array>
@@ -9,15 +9,20 @@
 #include "hud_scene.h"
 #include "scene_screen.h"
 #include "screens/result_table.h"
-#include "titles/fh2/fh2_retail_ui_tiles.h"
 #include "ui/ui4_director_host.h"
 #include "ui/ui4_scene_toolkit.h"
 #include "ui4_chrome.h"
 
 namespace carview {
-namespace fh2ui {
-static void bind_race_row_car(SceneScreen& sc, const SceneDraw& sd, const Fh2RetailMenuContext& ctx, int pill,
-                              size_t index, float max_width) {
+namespace ui4retail {
+namespace {
+
+std::string slot_key(const RetailMenuContext& ctx, std::string_view suffix) {
+  return (ctx.title_id.empty() ? std::string("shared") : ctx.title_id) + ":" + std::string(suffix);
+}
+
+void bind_race_row_car(SceneScreen& sc, const SceneDraw& sd, const RetailMenuContext& ctx, int pill, size_t index,
+                       float max_width) {
   const int ci = child(sd, pill, "CarInfoGroup");
   const int car_node = child(sd, ci, "TEXT_CAR");
   const auto& car = index < ctx.grid_rows.size() ? ctx.grid_rows[index].car : ctx.car_name;
@@ -37,13 +42,49 @@ static void bind_race_row_car(SceneScreen& sc, const SceneDraw& sd, const Fh2Ret
   }
 }
 
-bool draw_fh2_starting_grid_scene(const Fh2RetailMenuContext& ctx, float fw, float fh, ui::List& out_ui) {
+void bind_post_race_standings_rows(SceneScreen& sc, const SceneDraw& sd, int grp, const RetailMenuContext& ctx,
+                                   const ResultTable& table) {
+  for (size_t i = 0; i < 8u; ++i) {
+    const std::string nm = (i == 0) ? "I_LIST_ITEM" : ("I_LIST_ITEM" + std::to_string(i + 1));
+    const int item = child(sd, grp, nm);
+    if (item < 0) continue;
+    if (i >= table.size()) {
+      sc.hide(item);
+      continue;
+    }
+    sc.show(item, 1.0f);
+    const int pill = child(sd, item, "Pill");
+    const int bar = child(sd, item, "BAR");
+    sc.show(pill, 1.0f);
+    sc.show(bar, 1.0f);
+    sc.hide(child(sd, pill, "TEXT_CLUB"));
+    sc.hide(child(sd, pill, "TeamColor"));
+    sc.hide(child(sd, pill, "Online"));
+    sc.hide(child(sd, pill, "Wristband_LB"));
+    const auto row = table.row(i);
+    sc.text(child(sd, pill, "TEXT_POSITION"), std::to_string(row.place));
+    const int drv_n = child(sd, pill, "TEXT_PLAYER");
+    sc.text(drv_n, clamp_text_width(sd, drv_n, row.driver, 210.0f));
+    bind_race_row_car(sc, sd, ctx, pill, i, 200.0f);
+    sc.text(child(sd, pill, "TEXT_RESULT1"), row.detail);
+    sc.text(child(sd, pill, "TEXT_RESULT2"), row.total);
+    sc.hide(child(sd, pill, "TEXT_RESULT3"));
+    if (const int rect = child(sd, bar, "Rectangle"); rect >= 0) {
+      sc.show(rect, row.player ? 0.92f : 0.74f);
+      sc.at(rect).tint = row.player ? ui::rgba(246, 134, 18, 255) : ui::rgba(18, 22, 30, 255);
+    }
+  }
+}
+
+}  // namespace
+
+bool draw_starting_grid_scene(const RetailMenuContext& ctx, float fw, float fh, ui::List& out_ui) {
   SceneScreen sc("Anth_STARTING_GRID");
   if (!sc.ok()) return false;
   const SceneDraw& sd = sc.scene();
   const SceneFrame f = SceneScreen::frame(fw, fh);
   sc.bindings().fit_text = false;
-  ui4_director_host().prepare_scene_overlay(out_ui, fw, fh, "fh2:Anth_STARTING_GRID", "Anth_STARTING_GRID",
+  ui4_director_host().prepare_scene_overlay(out_ui, fw, fh, slot_key(ctx, "Anth_STARTING_GRID"), "Anth_STARTING_GRID",
                                             shift::ui::BackdropOverlayKind::kOptions, -1, 0.72f);
   sc.show(sc.node("BG_Fade"), 0.55f);
   sc.hide(sc.node("Timer"));
@@ -90,17 +131,17 @@ bool draw_fh2_starting_grid_scene(const Fh2RetailMenuContext& ctx, float fw, flo
       }
     }
   }
-  bind_anthem_player_bar(sc, sc.node("PlayerBar"), ctx);
+  bind_player_bar(sc, sc.node("PlayerBar"), ctx);
   prepare_inline_button_bar(sc, sc.node("ButtonBar"));
   const int drawn = sc.draw(out_ui, f);
-  draw_fh2_help_bar(out_ui, fw, fh,
-                    {{"A", loc_upper(ctx.loc, "HelpButtons", "IDS_StartRace", "START RACE")},
-                     {"B", loc_upper(ctx.loc, "HelpButtons", "IDS_Back", "BACK")}});
+  draw_retail_help_bar(out_ui, fw, fh,
+                       {{"A", loc_upper(ctx.loc, "HelpButtons", "IDS_StartRace", "START RACE")},
+                        {"B", loc_upper(ctx.loc, "HelpButtons", "IDS_Back", "BACK")}});
   return drawn > 0;
 }
 
-bool draw_fh2_prerace_assists_scene(const MultiGameShell& shell, const Fh2RetailMenuContext& ctx, float fw, float fh,
-                                    ui::List& out_ui) {
+bool draw_prerace_assists_scene(const MultiGameShell& shell, const RetailMenuContext& ctx, float fw, float fh,
+                                ui::List& out_ui) {
   SceneScreen sc("300_C_OPT_ASSISTS_DIFFICULTY");
   if (!sc.ok()) return false;
   const SceneDraw& sd = sc.scene();
@@ -108,10 +149,10 @@ bool draw_fh2_prerace_assists_scene(const MultiGameShell& shell, const Fh2Retail
   auto rows = shell.difficulty_assist_rows();
   if (rows.empty()) return false;
   const size_t cur = std::min(shell.assist_list_cursor(), rows.size() - 1);
-  ui4_director_host().prepare_scene_overlay(out_ui, fw, fh, "fh2:300_C_OPT_ASSISTS_DIFFICULTY",
-                                            "300_C_OPT_ASSISTS_DIFFICULTY", shift::ui::BackdropOverlayKind::kOptions,
-                                            int(cur), 0.72f);
-  SceneTimeline& timeline = ui4_timeline_cache().acquire("fh2:300_C_OPT_ASSISTS_DIFFICULTY", sd.scene(), false);
+  const std::string skey = slot_key(ctx, "300_C_OPT_ASSISTS_DIFFICULTY");
+  ui4_director_host().prepare_scene_overlay(out_ui, fw, fh, skey, "300_C_OPT_ASSISTS_DIFFICULTY",
+                                            shift::ui::BackdropOverlayKind::kOptions, int(cur), 0.72f);
+  SceneTimeline& timeline = ui4_timeline_cache().acquire(skey, sd.scene(), false);
   if (timeline.slide(0) != "INTRO" && !timeline.go_to(0, "INTRO")) return false;
   timeline.advance(1.0f / 60.0f);
   for (auto& row : rows) {
@@ -159,47 +200,13 @@ bool draw_fh2_prerace_assists_scene(const MultiGameShell& shell, const Fh2Retail
   const int drawn = sc.draw(out_ui, f);
   for (size_t i = 0; i < rows.size(); ++i)
     ui4kit::emit_scene_hit(out_ui, sd, f, sd.find("MENU_BG_35L", items[i]), ui::kHitRow, int(i), dx);
-  draw_fh2_help_bar(out_ui, fw, fh,
-                    {{"A", loc_upper(ctx.loc, "HelpButtons", "IDS_Accept", "ACCEPT")},
-                     {"B", loc_upper(ctx.loc, "HelpButtons", "IDS_Back", "BACK")}});
+  draw_retail_help_bar(out_ui, fw, fh,
+                       {{"A", loc_upper(ctx.loc, "HelpButtons", "IDS_Accept", "ACCEPT")},
+                        {"B", loc_upper(ctx.loc, "HelpButtons", "IDS_Back", "BACK")}});
   return drawn > 0;
 }
 
-void bind_post_race_standings_rows(SceneScreen& sc, const SceneDraw& sd, int grp, const Fh2RetailMenuContext& ctx,
-                                   const ResultTable& table) {
-  for (size_t i = 0; i < 8u; ++i) {
-    const std::string nm = (i == 0) ? "I_LIST_ITEM" : ("I_LIST_ITEM" + std::to_string(i + 1));
-    const int item = child(sd, grp, nm);
-    if (item < 0) continue;
-    if (i >= table.size()) {
-      sc.hide(item);
-      continue;
-    }
-    sc.show(item, 1.0f);
-    const int pill = child(sd, item, "Pill");
-    const int bar = child(sd, item, "BAR");
-    sc.show(pill, 1.0f);
-    sc.show(bar, 1.0f);
-    sc.hide(child(sd, pill, "TEXT_CLUB"));
-    sc.hide(child(sd, pill, "TeamColor"));
-    sc.hide(child(sd, pill, "Online"));
-    sc.hide(child(sd, pill, "Wristband_LB"));
-    const auto row = table.row(i);
-    sc.text(child(sd, pill, "TEXT_POSITION"), std::to_string(row.place));
-    const int drv_n = child(sd, pill, "TEXT_PLAYER");
-    sc.text(drv_n, clamp_text_width(sd, drv_n, row.driver, 210.0f));
-    bind_race_row_car(sc, sd, ctx, pill, i, 200.0f);
-    sc.text(child(sd, pill, "TEXT_RESULT1"), row.detail);
-    sc.text(child(sd, pill, "TEXT_RESULT2"), row.total);
-    sc.hide(child(sd, pill, "TEXT_RESULT3"));
-    if (const int rect = child(sd, bar, "Rectangle"); rect >= 0) {
-      sc.show(rect, row.player ? 0.92f : 0.74f);
-      sc.at(rect).tint = row.player ? ui::rgba(246, 134, 18, 255) : ui::rgba(18, 22, 30, 255);
-    }
-  }
-}
-
-bool draw_fh2_post_race_scene(const Fh2RetailMenuContext& ctx, float fw, float fh, ui::List& out_ui) {
+bool draw_post_race_scene(const RetailMenuContext& ctx, float fw, float fh, ui::List& out_ui) {
   SceneScreen sc("H_POST_RACE_RESULTS");
   if (!sc.ok()) return false;
   const SceneDraw& sd = sc.scene();
@@ -207,7 +214,7 @@ bool draw_fh2_post_race_scene(const Fh2RetailMenuContext& ctx, float fw, float f
   sc.bindings().fit_text = true;
 
   const PostRaceSummary* pr = ctx.post_race;
-  ui4_director_host().prepare_scene_overlay(out_ui, fw, fh, "fh2:H_POST_RACE_RESULTS", "H_POST_RACE_RESULTS",
+  ui4_director_host().prepare_scene_overlay(out_ui, fw, fh, slot_key(ctx, "H_POST_RACE_RESULTS"), "H_POST_RACE_RESULTS",
                                             shift::ui::BackdropOverlayKind::kOptions, pr ? int(pr->page) : 0, 0.74f);
   const std::string event_lbl =
       (pr && !pr->event_title.empty()) ? upper_utf8(pr->event_title) : upper_utf8(ctx.hub_name);
@@ -292,19 +299,20 @@ bool draw_fh2_post_race_scene(const Fh2RetailMenuContext& ctx, float fw, float f
   }
   prepare_inline_button_bar(sc, sc.node("ButtonBar"));
   const int drawn = sc.draw(out_ui, f);
-  draw_fh2_help_bar(out_ui, fw, fh, {{"A", next}, {"X", loc_upper(ctx.loc, "HelpButtons", "IDS_Restart", "RESTART")}});
+  draw_retail_help_bar(out_ui, fw, fh,
+                       {{"A", next}, {"X", loc_upper(ctx.loc, "HelpButtons", "IDS_Restart", "RESTART")}});
   return drawn > 0;
 }
 
-bool draw_fh2_championship_event_modal(const Fh2RetailMenuContext& ctx, int cursor, std::string_view hub_title,
-                                       std::string_view event_title, std::string_view event_subtitle,
-                                       std::string_view division_name, std::string_view car_label, int divs_done,
-                                       int divs_total, float fw, float fh, ui::List& out_ui) {
+bool draw_championship_event_modal(const RetailMenuContext& ctx, int cursor, std::string_view hub_title,
+                                   std::string_view event_title, std::string_view event_subtitle,
+                                   std::string_view division_name, std::string_view car_label, int divs_done,
+                                   int divs_total, float fw, float fh, ui::List& out_ui) {
   SceneScreen sc("Anth_EventHub");
   if (!sc.ok()) return false;
   const SceneDraw& sd = sc.scene();
   const SceneFrame f = SceneScreen::frame(fw, fh);
-  ui4_director_host().prepare_scene_overlay(out_ui, fw, fh, "fh2:Anth_EventHub_Modal", "Anth_EventHub",
+  ui4_director_host().prepare_scene_overlay(out_ui, fw, fh, slot_key(ctx, "Anth_EventHub_Modal"), "Anth_EventHub",
                                             shift::ui::BackdropOverlayKind::kOptions, std::clamp(cursor, 0, 2), 0.56f);
   ui4kit::GridMenuConfig cfg{};
   cfg.title_main = "CHAMPIONSHIP EVENT";
@@ -361,25 +369,25 @@ bool draw_fh2_championship_event_modal(const Fh2RetailMenuContext& ctx, int curs
       sc.at(cs).texture = "T:UI4/Anthem/CarSponsor_Image_183x183";
     }
   }
-  bind_anthem_player_bar(sc, sc.node("PlayerBar"), ctx);
+  bind_player_bar(sc, sc.node("PlayerBar"), ctx);
   prepare_inline_button_bar(sc, sc.node("ButtonBar"));
   const int drawn = sc.draw(out_ui, f);
   ui4kit::emit_grid_menu_hits(out_ui, sd, f, tile_nodes, cfg.tiles);
-  draw_fh2_help_bar(out_ui, fw, fh, {{"A", "Select"}, {"B", "Back"}, {"X", "Rivals"}});
+  draw_retail_help_bar(out_ui, fw, fh, {{"A", "Select"}, {"B", "Back"}, {"X", "Rivals"}});
   return drawn > 0;
 }
 
-bool draw_fh2_saving_loading_screen(const Fh2RetailMenuContext& ctx, const MultiGameUi4Host* ui4_host,
-                                    bool saving_active, double elapsed_s, float fw, float fh, ui::List& out_ui) {
+bool draw_saving_loading_screen(const RetailMenuContext& ctx, const MultiGameUi4Host* ui4_host, bool saving_active,
+                                double elapsed_s, float fw, float fh, ui::List& out_ui) {
   if (!saving_active) {
-    if (draw_fh2_loading_scene(ctx, ui4_host, fw, fh, out_ui)) return true;
+    if (draw_loading_scene(ctx, ui4_host, fw, fh, out_ui)) return true;
   }
   return ui4kit::draw_retail_saving_spinner(out_ui, "Saving content. Please don't turn off your console.", elapsed_s,
                                             1.0f, fw, fh, /*fullscreen_dark=*/true);
 }
 
-bool draw_fh2_grid_intro_banner(std::string_view hub_title, std::string_view event_title, double elapsed_s, float fw,
-                                float fh, ui::List& out_ui) {
+bool draw_grid_intro_banner(std::string_view hub_title, std::string_view event_title, double elapsed_s, float fw,
+                            float fh, ui::List& out_ui) {
   if (elapsed_s < 0.5 || elapsed_s > 4.2) return true;
   const float fin = std::clamp(float((elapsed_s - 0.5) / 0.35), 0.0f, 1.0f);
   const float fout = std::clamp(float((4.2 - elapsed_s) / 0.45), 0.0f, 1.0f);
@@ -416,13 +424,13 @@ bool draw_fh2_grid_intro_banner(std::string_view hub_title, std::string_view eve
   return drawn > 0;
 }
 
-bool draw_fh2_prerace_grid_menu(const Fh2RetailMenuContext& ctx, int cursor, std::string_view hub_title,
-                                std::string_view event_title, float fw, float fh, ui::List& out_ui) {
+bool draw_prerace_grid_menu(const RetailMenuContext& ctx, int cursor, std::string_view hub_title,
+                            std::string_view event_title, float fw, float fh, ui::List& out_ui) {
   SceneScreen sc("Anth_RaceMenu");
   if (!sc.ok()) return false;
   const SceneDraw& sd = sc.scene();
   const SceneFrame f = SceneScreen::frame(fw, fh);
-  ui4_director_host().prepare_scene_overlay(out_ui, fw, fh, "fh2:Anth_RaceMenu", "Anth_RaceMenu",
+  ui4_director_host().prepare_scene_overlay(out_ui, fw, fh, slot_key(ctx, "Anth_RaceMenu"), "Anth_RaceMenu",
                                             shift::ui::BackdropOverlayKind::kOptions, std::clamp(cursor, 0, 4), 0.52f);
   ui4kit::GridMenuConfig cfg{};
   cfg.title_prefix = std::string(hub_title) + " /";
@@ -460,7 +468,6 @@ bool draw_fh2_prerace_grid_menu(const Fh2RetailMenuContext& ctx, int cursor, std
       sc.at(bt0).dx = want_x - sd.at(bt0)[0];
       sc.at(bt0).dy = (ref_y0 + 24.0f) - sd.at(bt0)[1];
     }
-    // Keep Orange_HL visible right below TicketImage on Button_0 when selected.
     if (cfg.selected_tile == 0) {
       if (const int hl0 = sd.find("Orange_HL", b0); hl0 >= 0) {
         const auto hr = sd.rect(hl0);
@@ -472,7 +479,6 @@ bool draw_fh2_prerace_grid_menu(const Fh2RetailMenuContext& ctx, int cursor, std
         }
       }
     }
-    // Align tall middle columns (STARTING GRID & DIFFICULTY) to Button_0's exact top & bottom edges.
     for (size_t idx : {size_t(1), size_t(2)}) {
       if (idx >= tile_nodes.size()) continue;
       const int btn = tile_nodes[idx];
@@ -494,19 +500,18 @@ bool draw_fh2_prerace_grid_menu(const Fh2RetailMenuContext& ctx, int cursor, std
       }
     }
   }
-  bind_anthem_player_bar(sc, sc.node("PlayerBar"), ctx);
+  bind_player_bar(sc, sc.node("PlayerBar"), ctx);
   prepare_inline_button_bar(sc, sc.node("ButtonBar"));
   const int drawn = sc.draw(out_ui, f);
   for (size_t i = 0; i < std::min(tile_nodes.size(), cfg.tiles.size()); ++i) {
     const int idx = (cfg.tiles[i].hit_index >= 0) ? cfg.tiles[i].hit_index : int(i);
     (void)ui4kit::emit_scene_hit(out_ui, sd, f, tile_nodes[i], ui::kHitRow, idx, grid_dx, 0.0f, 1.0f);
   }
-  draw_fh2_help_bar(out_ui, fw, fh, {{"A", "Select"}});
+  draw_retail_help_bar(out_ui, fw, fh, {{"A", "Select"}});
   return drawn > 0;
 }
 
-bool draw_fh2_countdown_words(double elapsed_s, bool is_go, double go_remaining_s, float fw, float fh,
-                              ui::List& out_ui) {
+bool draw_countdown_words(double elapsed_s, bool is_go, double go_remaining_s, float fw, float fh, ui::List& out_ui) {
   const float sc_val = std::min(fw / 1280.0f, fh / 720.0f);
   if (is_go) {
     if (go_remaining_s <= 0.01) return false;
@@ -530,5 +535,5 @@ bool draw_fh2_countdown_words(double elapsed_s, bool is_go, double go_remaining_
   return sc.draw(out_ui, SceneScreen::frame(fw, fh), cd) > 0;
 }
 
-}  // namespace fh2ui
+}  // namespace ui4retail
 }  // namespace carview

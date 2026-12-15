@@ -36,90 +36,6 @@ constexpr std::array<const char*, 4> kAspirationSwapTierNames = {"STOCK", "SINGL
 
 constexpr std::array<const char*, 4> kTierNames = {"STOCK", "STREET", "SPORT", "RACE"};
 constexpr std::array<const char*, 5> kStatNames = {"SPEED", "HANDLING", "ACCEL", "LAUNCH", "BRAKING"};
-constexpr std::array<const char*, 4> kFm3Liveries = {"motorsport", "horizon", "gulf", "none"};
-constexpr std::array<const char*, 4> kFh2Liveries = {"horizon", "motorsport", "gulf", "none"};
-
-constexpr std::array<MenuItemSpec, 8> kFm3MainMenu = {{
-    {"SEASON PLAY", "ADVANCE THROUGH MOTORSPORT WORLD TOUR"},
-    {"EVENT LIST", "SELECT CIRCUITS, CLASSES & ENDURANCE"},
-    {"BUY CARS", "DEALERSHIP SHOWROOM - BROWSE & PURCHASE"},
-    {"MY CARS", "GARAGE TURNTABLE - EQUIP & INSPECT CARS"},
-    {"UPGRADE & TUNING", "INSTALL RACE PARTS & LIVE TELEMETRY TUNE"},
-    {"PAINT & LIVERY", "CUSTOM PAINT, VINYL SHAPES & LIVERIES"},
-    {"FREE PLAY", "QUICK GRID SETUP & LIVE TRACK SESSIONS"},
-    {"RESUME DRIVE", "RETURN DIRECTLY TO LIVE TRACK VIEW"},
-}};
-
-constexpr std::array<MenuItemSpec, 8> kFm4MainMenu = {{
-    {"WORLD TOUR", "10-SEASON MOTORSPORT CHAMPIONSHIP"},
-    {"EVENT LIST & RIVALS", "CIRCUITS, RIVALS GHOSTS & BOUNTY LADDERS"},
-    {"BUY CARS", "DEALERSHIP SHOWROOM - BROWSE & PURCHASE"},
-    {"MY CARS", "GARAGE TURNTABLE - EQUIP & INSPECT CARS"},
-    {"UPGRADE & TUNING", "AFFINITY PARTS DISCOUNT & LIVE TELEMETRY"},
-    {"PAINT & LIVERY", "CUSTOM PAINT, VINYL SHAPES & LIVERIES"},
-    {"AUTOVISTA", "EXPLORE SHOWROOM DETAIL & WALKAROUND VIEW"},
-    {"RESUME DRIVE", "RETURN DIRECTLY TO LIVE TRACK VIEW"},
-}};
-
-constexpr std::array<MenuItemSpec, 10> kFh2MainMenu = {{
-    {"CAREER EVENTS", "CHAMPIONSHIPS, ROAD TRIPS, SHOWCASES & MEETS"},
-    {"ROAD TRIP", "DRIVE ACROSS 6 SOUTHERN EUROPE HUBS"},
-    {"BUCKET LISTS", "COMPLETE SIGNATURE OPEN-ROAD CHALLENGES"},
-    {"PERKS & WHEELSPINS", "5X5 SKILL PERKS GRID & HORIZON WHEELSPINS"},
-    {"WORLD MAP", "SOUTHERN EUROPE MAP, EVENTS & FAST TRAVEL"},
-    {"AUTOSHOW", "FESTIVAL SHOWROOM - BROWSE & BUY NEW CARS"},
-    {"GARAGE", "YOUR HORIZON COLLECTION - SWAP LIVE CAR"},
-    {"UPGRADE & TUNING", "PERFORMANCE PARTS & LIVE HANDLING SETUP"},
-    {"PAINT & LIVERY", "CUSTOM PAINT, VINYL SHAPES & LIVERIES"},
-    {"RESUME DRIVE", "RETURN TO OPEN-WORLD ROAM & RACING"},
-}};
-
-constexpr std::array<const char*, 6> kFh2PauseTabNames = {
-    "HOME", "MAP", "CARS", "SOCIAL", "PROGRESS", "OPTIONS",
-};
-
-constexpr std::array<MenuItemSpec, 6> kFh2PauseTabMap = {{
-    {"WORLD MAP", "SOUTHERN EUROPE MAP, EVENTS & FAST TRAVEL"},
-    {"ROAD TRIP", "DRIVE ACROSS 6 SOUTHERN EUROPE HUBS"},
-    {"CAREER EVENTS", "CHAMPIONSHIPS, ROAD TRIPS & SHOWCASES"},
-    {"BUCKET LISTS", "COMPLETE SIGNATURE OPEN-ROAD CHALLENGES"},
-    {"SHOWCASES", "SPECIAL HORIZON SHOWCASE RIVAL EVENTS"},
-    {"RESUME DRIVE", "RETURN TO OPEN-WORLD ROAM & RACING"},
-}};
-
-constexpr std::array<MenuItemSpec, 6> kFh2PauseTabCars = {{
-    {"GARAGE", "YOUR HORIZON COLLECTION - SWAP LIVE CAR"},
-    {"AUTOSHOW", "FESTIVAL SHOWROOM - BROWSE & BUY NEW CARS"},
-    {"UPGRADE & TUNING", "PERFORMANCE PARTS & LIVE HANDLING SETUP"},
-    {"PAINT & LIVERY", "CUSTOM PAINT, VINYL SHAPES & LIVERIES"},
-    {"SHOWROOM TURNTABLE", "INSPECT YOUR CAR IN 360-DEGREE SHOWROOM VIEW"},
-    {"RESUME DRIVE", "RETURN TO OPEN-WORLD ROAM & RACING"},
-}};
-
-constexpr std::array<MenuItemSpec, 5> kFh2PauseTabSocial = {{
-    {"CAR MEET", "VISIT ROADSIDE SHOWCASE CAR MEET & SHOWDOWNS"},
-    {"SHOWCASES", "SPECIAL HORIZON SHOWCASE RIVAL EVENTS"},
-    {"PHOTO MODE", "FREE CAMERA & EDITORIAL COLOR GRADING"},
-    {"CAREER EVENTS", "CHAMPIONSHIPS, ROAD TRIPS & SHOWCASES"},
-    {"RESUME DRIVE", "RETURN TO OPEN-WORLD ROAM & RACING"},
-}};
-
-constexpr std::array<MenuItemSpec, 6> kFh2PauseTabProgress = {{
-    {"PERKS", "5X5 SKILL PERKS GRID & FESTIVAL MODIFIERS"},
-    {"HORIZON WHEELSPIN", "SPIN FOR CREDITS JACKPOTS & PRIZE CARS"},
-    {"BUCKET LISTS", "COMPLETE SIGNATURE OPEN-ROAD CHALLENGES"},
-    {"CAREER EVENTS", "CHAMPIONSHIPS, ROAD TRIPS & SHOWCASES"},
-    {"SHOWCASES", "SPECIAL HORIZON SHOWCASE RIVAL EVENTS"},
-    {"RESUME DRIVE", "RETURN TO OPEN-WORLD ROAM & RACING"},
-}};
-
-constexpr std::array<MenuItemSpec, 5> kFh2PauseTabOptions = {{
-    {"CONTROLS", "GAMEPAD, STEERING WHEEL & KEYBOARD LAYOUT"},
-    {"DIFFICULTY & ASSISTS", "CONFIGURE ABS, TCS, STM & BRAKING LINE"},
-    {"PHOTO MODE", "FREE CAMERA & EDITORIAL COLOR GRADING"},
-    {"TUNING SETUP", "FINE-TUNE TYRES, GEARING, AERO & DIFF"},
-    {"RESUME DRIVE", "RETURN TO OPEN-WORLD ROAM & RACING"},
-}};
 
 constexpr std::array<Fh2PerkSpec, MultiGameShell::kFh2PerkCount> kFh2Perks = {{
     // Row 0
@@ -226,24 +142,6 @@ const std::array<const char*, 4>& tier_names() {
 const std::array<const char*, 5>& stat_names() {
   return kStatNames;
 }
-const std::array<const char*, 4>& fm3_liveries() {
-  return kFm3Liveries;
-}
-const std::array<const char*, 4>& fh2_liveries() {
-  return kFh2Liveries;
-}
-const std::array<MenuItemSpec, 8>& fm3_main_menu() {
-  return kFm3MainMenu;
-}
-const std::array<MenuItemSpec, 8>& fm4_main_menu() {
-  return kFm4MainMenu;
-}
-const std::array<MenuItemSpec, 10>& fh2_main_menu() {
-  return kFh2MainMenu;
-}
-const std::array<const char*, 6>& fh2_pause_tab_names() {
-  return kFh2PauseTabNames;
-}
 const std::array<Fh2PerkSpec, MultiGameShell::kFh2PerkCount>& fh2_perk_specs() {
   return kFh2Perks;
 }
@@ -261,66 +159,6 @@ const std::array<VinylShapeSpec, MultiGameShell::kVinylShapeCount>& vinyl_shapes
 }
 const std::array<VinylInkSpec, MultiGameShell::kVinylInkCount>& vinyl_inks() {
   return kVinylInks;
-}
-
-std::pair<const MenuItemSpec*, size_t> fh2_pause_tab_items(int tab) {
-  switch (std::clamp(tab, 0, 5)) {
-    case 1:
-      return {kFh2PauseTabMap.data(), kFh2PauseTabMap.size()};
-    case 2:
-      return {kFh2PauseTabCars.data(), kFh2PauseTabCars.size()};
-    case 3:
-      return {kFh2PauseTabSocial.data(), kFh2PauseTabSocial.size()};
-    case 4:
-      return {kFh2PauseTabProgress.data(), kFh2PauseTabProgress.size()};
-    case 5:
-      return {kFh2PauseTabOptions.data(), kFh2PauseTabOptions.size()};
-    case 0:
-    default:
-      return {kFh2MainMenu.data(), kFh2MainMenu.size()};
-  }
-}
-
-std::vector<ShellEventEntry> default_events_for_game(bool fh2, bool fm4) {
-  if (fh2) {
-    return {
-        {"fh2_castelletto", "CASTELLETTO COASTAL SPRINT", "Castelletto -> Nice - 3 Laps - Class S1", "castelletto", 3,
-         18000, 1400, false},
-        {"fh2_nice", "NICE MASSENA PROMENADE", "Nice Massena - 3 Laps - Class A", "nice", 3, 20000, 1550, false},
-        {"fh2_sisteron", "SISTERON ALPINE ROAD TRIP", "Nice -> Sisteron - 3 Laps - Class S1", "sisteron", 3, 24000,
-         1800, false},
-        {"fh2_saint_martin", "SAINT-MARTIN VINEYARD RUN", "Saint-Martin - 3 Laps - Class B", "saint_martin", 3, 16500,
-         1300, false},
-        {"fh2_san_giovanni", "SAN GIOVANNI CLIFF CIRCUIT", "San Giovanni - 4 Laps - Class S2", "san_giovanni", 4, 28000,
-         2100, false},
-        {"fh2_montellino", "MONTELLINO HORIZON FINALE", "Montellino -> Castelletto - 5 Laps - Class S2", "montellino",
-         5, 45000, 3200, false},
-    };
-  }
-  if (fm4) {
-    return {
-        {"fm4_bernese_alps", "BERNESE ALPS WORLD TOUR", "Bernese Alps - 3 Laps - Class A", "BerneseAlps", 3, 16000,
-         1500, false},
-        {"fm4_hockenheim", "HOCKENHEIMRING GT SHOWCASE", "Hockenheimring - 3 Laps - Class S", "Hockenheimring", 3,
-         22000, 1900, false},
-        {"fm4_topgear", "TOP GEAR POWER LAP RIVALS", "Top Gear Test Track - 4 Laps - Class B", "TopGear", 4, 14500,
-         1350, false},
-        {"fm4_benchmark", "BENCHMARK SPEED RING CUP", "PhysicsTrack - 4 Laps - Class A", "PhysicsTrack", 4, 18000, 1600,
-         false},
-        {"fm4_laguna", "LAGUNA SECA MANUFACTURER CUP", "Laguna Seca - 3 Laps - Class R3", "LagunaSeca", 3, 26000, 2150,
-         false},
-        {"fm4_lemans", "LE MANS WORLD CHAMPIONSHIP", "Le Mans Full - 3 Laps - Class R1", "LeMans", 3, 42000, 3400,
-         false},
-    };
-  }
-  return {
-      {"fm3_laguna", "LAGUNA SECA LMP CUP", "Laguna Seca - 3 Laps - Class R3", "laguna_seca", 3, 18000, 1450, false},
-      {"fm3_sebring", "SEBRING GT CHALLENGE", "Sebring Full - 4 Laps - Class R2", "sebring", 4, 24000, 1850, false},
-      {"fm3_mugello", "MUGELLO CLUB SPRINT", "Mugello Full - 3 Laps - Class A", "mugello", 3, 15000, 1200, false},
-      {"fm3_silverstone", "SILVERSTONE GRAND PRIX", "Silverstone GP - 5 Laps - Class R1", "silverstone", 5, 32000, 2400,
-       false},
-      {"fm3_suzuka", "SUZUKA TOURING MASTERS", "Suzuka Full - 4 Laps - Class S", "suzuka", 4, 21000, 1650, false},
-  };
 }
 
 }  // namespace carview::shell_detail

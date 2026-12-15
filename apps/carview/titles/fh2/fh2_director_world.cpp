@@ -9,11 +9,10 @@
 
 #include "freeroam/fast_travel.h"
 #include "runtime/game_session.h"
+#include "runtime/gps_checkpoints.h"
 #include "runtime/open_world_traffic_host.h"
 #include "shift/core/string_utils.h"
 #include "titles/fh2/fh2_freeroam_activities.h"
-#include "titles/fh2/fh2_gps_checkpoints.h"
-#include "titles/fh2/fh2_retail_ui_tiles.h"
 
 namespace carview {
 
@@ -46,7 +45,7 @@ void Fh2SessionDirector::populate_speed_traps(GameSession& s) {
   const auto* st = fh2_session_->collectibles().speed_tracker();
 
   for (const auto& t : fh2_session_->catalog().speed_activities.traps) {
-    Fh2SpeedTrapInstance inst{};
+    OpenWorldSpeedTrapInstance inst{};
     inst.id = t.id;
     inst.name = localize_fh2_speed_camera_name(s, t.id, t.scoreboard_id, false, t.display_name);
     inst.road_center = t.gate.center;
@@ -203,11 +202,11 @@ void Fh2SessionDirector::setup_fnf_finish_waypoint(GameSession& s) {
       (fh2_session_->navigation().ready() && !fh2_session_->navigation().roads().roads().empty())
           ? &fh2_session_->navigation().roads()
           : nullptr;
-  std::vector<Fh2GpsPathSample> fnf_path;
+  std::vector<GpsPathSample> fnf_path;
   double unused_phase = 0.0;
   bool unused_used = false;
-  sample_fh2_nav_forward_chain(roads_ptr, p0, std::sin(h0), std::cos(h0), false, 0.0, 0.0, 700.0, 10.0, fnf_path,
-                               unused_phase, unused_used);
+  sample_nav_forward_chain(roads_ptr, p0, std::sin(h0), std::cos(h0), false, 0.0, 0.0, 700.0, 10.0, fnf_path,
+                           unused_phase, unused_used);
   fnf_finish_pos_ = {p0.x + std::sin(h0) * 700.0, p0.y, p0.z + std::cos(h0) * 700.0};
   if (!fnf_path.empty()) {
     const auto& last = fnf_path.back();
@@ -402,7 +401,7 @@ bool Fh2SessionDirector::fast_travel_to_world_pos(GameSession& s, double wx, dou
   fast_travel_banner_title_ = "FAST TRAVELED TO " + upper_ascii(label);
   fast_travel_banner_detail_ = cost_cr <= 0 ? "FREE FAST TRAVEL" : ("-" + format_comma_int(int(cost_cr)) + " CR");
   sync_shell_and_map_state(s);
-  if (!s.cfg->no_save) (void)fh2_session_->save(nullptr);
+  if (!s.cfg->no_save) queue_async_save(s);
   std::printf("[FH2] fast-travel-anywhere -> (%.1f, %.1f) '%.*s' (%s)\n", tx, tz, int(label.size()), label.data(),
               fast_travel_banner_detail_.c_str());
   return true;

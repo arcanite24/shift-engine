@@ -6,6 +6,7 @@
 #include <fstream>
 #include <memory>
 
+#include "audio/fmod_session_adapter.h"
 #include "fh1test_runner.h"
 #include "ftue_script_runner.h"
 #include "renderer.h"
@@ -512,6 +513,38 @@ int score_car_body_atlas(std::string_view base, std::string_view /*media_name*/,
     return (is_lod0_tex == loaded_lod0) ? 55 : 40;
   }
   return 0;
+}
+
+void attach_shared_fmod_parity_hooks(MultiGameHeadlessParityCallbacks& cb) {
+  const size_t frames_per_step = static_cast<size_t>(std::max(1l, std::lround(drive::Vehicle::kStep * 48000.0)));
+  cb.begin_live_audio_tap = [](const std::filesystem::path& wav_path, double duration_s, bool include_preroll) -> bool {
+    FmodSessionAdapter* live = active_fmod_audio_adapter();
+    if (!live || !live->active()) return false;
+    if (include_preroll) live->set_music_gain(0.0f);
+    live->enable_pcm_tap(wav_path, duration_s, include_preroll);
+    return true;
+  };
+  cb.step_live_audio_tap = [frames_per_step](const drive::Vehicle& v) {
+    if (FmodSessionAdapter* live = active_fmod_audio_adapter(); live && live->active()) {
+      live->push_vehicle(v, false);
+      live->step_offline_frames(frames_per_step);
+    }
+  };
+  cb.flush_live_audio_tap = [](std::string* out_summary) -> bool {
+    FmodSessionAdapter* live = active_fmod_audio_adapter();
+    return live && live->active() && live->flush_pcm_tap(out_summary);
+  };
+  cb.transform_physics_jsonl = [](const drive::Vehicle& v, std::string& line) {
+    const double r_mean = 0.5 * (v.params().tyre_radius[0] + v.params().tyre_radius[2]);
+    const double y_cg = v.position().y + (r_mean > 0.1 ? r_mean : 0.34);
+    const auto yp = line.find("\"y\":");
+    const auto zp = (yp != std::string::npos) ? line.find(",\"z\":", yp) : std::string::npos;
+    if (yp != std::string::npos && zp != std::string::npos) {
+      char ybuf[40];
+      std::snprintf(ybuf, sizeof(ybuf), "\"y\":%.5f", y_cg);
+      line.replace(yp, zp - yp, ybuf);
+    }
+  };
 }
 
 }  // namespace carview

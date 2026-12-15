@@ -8,17 +8,26 @@
 #include <string_view>
 
 #include "games/fh2/fh2_catalog.h"
-#include "screens/map/driving_minimap.h"
+#include "screens/map/ui4_map_tiles.h"
 #include "shift/core/string_utils.h"
-#include "titles/fh2/fh2_retail_ui_internal.h"
-#include "traffic/roads.h"
-#include "ui/map_cursor.h"
+#include "titles/fh2/fh2_freeroam_menus.h"
+#include "titles/fh2/fh2_ftue_screens.h"
+#include "titles/fh2/fh2_garage_flow.h"
+#include "ui/ui4_gpu_bridge.h"
 #include "ui/ui4_hud_widgets.h"
-#include "ui/ui4_map_hud_widgets.h"
-#include "ui/ui4_scene_toolkit.h"
-#include "ui4_chrome.h"
+#include "ui/ui4_retail_internal.h"
 
 namespace carview {
+
+namespace fh2ui {
+bool draw_fh2_garage_scene(const MultiGameShell& shell, const RetailMenuContext& ctx, float fw, float fh,
+                           ui::List& out_ui);
+bool draw_fh2_skill_tree_scene(const MultiGameShell& shell, const RetailMenuContext& ctx, float fw, float fh,
+                               ui::List& out_ui);
+bool draw_fh2_event_hub_scene(const MultiGameShell& shell, const RetailMenuContext& ctx, float fw, float fh,
+                              ui::List& out_ui);
+}  // namespace fh2ui
+
 namespace {
 
 std::string class_letter_from_fh2_id(int class_id, int pi) {
@@ -71,7 +80,7 @@ std::string fh2_nearest_hub_name(double wx, double wz) {
       }
     }
   }
-  return fh2ui::upper_utf8(best);
+  return ui4retail::upper_utf8(best);
 }
 
 std::string fh2_wristband_pb_texture(int driver_level) {
@@ -83,8 +92,21 @@ std::string fh2_wristband_pb_texture(int driver_level) {
   return "T:UI4/Anthem/Wristband_Textures/PlayerBar/Wristband_Text_" + std::to_string(tier);
 }
 
+std::string_view fh2_station_logo_texture(std::string_view station) {
+  const std::string lo = shift::core::lower_ascii(station);
+  if (lo.find("bass") != std::string::npos) return "T:UI4/Anthem/RadioStation/BassArena";
+  if (lo.find("pulse") != std::string::npos) return "T:UI4/Anthem/RadioStation/Pulse";
+  if (lo.find("xs") != std::string::npos) return "T:UI4/Anthem/RadioStation/XS";
+  if (lo.find("hospital") != std::string::npos) return "T:UI4/Anthem/RadioStation/Hospital";
+  if (lo.find("levante") != std::string::npos || lo.find("classic") != std::string::npos)
+    return "T:UI4/Anthem/RadioStation/Levante";
+  if (lo.find("ninja") != std::string::npos) return "T:UI4/Anthem/RadioStation/NinjaTune";
+  if (lo.find("vagrant") != std::string::npos) return "T:UI4/Anthem/RadioStation/Vagrant";
+  return {};
+}
+
 void apply_fh2_mirror_to_menu_ctx(const shift::games::fh2::Fh2RetailProfileMirror& mirror, bool has_mirror,
-                                  int car_year, double player_x, double player_z, Fh2RetailMenuContext& ctx) {
+                                  int car_year, double player_x, double player_z, RetailMenuContext& ctx) {
   if (car_year >= 1900 && car_year <= 2030 && !ctx.car_name.empty() && !starts_with_year(ctx.car_name)) {
     ctx.car_name = std::to_string(car_year) + " " + ctx.car_name;
   }
@@ -109,88 +131,74 @@ void apply_fh2_mirror_to_menu_ctx(const shift::games::fh2::Fh2RetailProfileMirro
   }
 }
 
-std::array<float, 2> fh2_map_half_size(float zoom, float aspect, const std::array<float, 4>& uv) {
-  const auto bounds = fh2_map_bounds();
-  const float ratio = bounds.height_z > 0.0 ? float(bounds.width_x / bounds.height_z) / aspect : 1.0f;
-  const float half_u = 0.5f * std::min(uv[2] - uv[0], (uv[3] - uv[1]) / ratio) / std::max(1.0f, zoom);
-  return {half_u, half_u * ratio};
-}
-
-std::array<float, 4> fh2_map_viewport(const Fh2WorldMapState& state, float aspect) {
-  const auto [half_u, half_v] = fh2_map_half_size(state.zoom, aspect, state.frame_uv);
-  return clamp_map_viewport(kFh2MapCenter[0] + state.pan_u, kFh2MapCenter[1] + state.pan_v, half_u, half_v,
-                            state.frame_uv);
-}
-
-void draw_fh2_map_roads(ui::List& out_ui, const Fh2RetailMenuContext& ctx, float vis_u0, float vis_v0, float vis_u1,
-                        float vis_v1, float fw, float fh, float sc_val, const MapProfileStyle& profile) {
-  const float du = std::max(1e-4f, vis_u1 - vis_u0);
-  const float dv = std::max(1e-4f, vis_v1 - vis_v0);
-  const auto bounds = fh2_map_bounds();
-  if (!(bounds.width_x > 0.0)) return;
-  auto uv_to_scr = [&](float u, float v) -> std::array<float, 2> {
-    return {((u - vis_u0) / du) * fw, ((v - vis_v0) / dv) * fh};
-  };
-
-  if (ctx.nav_roads && !ctx.nav_roads->roads().empty()) {
-    const float pixels_per_meter = fw / (du * float(bounds.width_x));
-    for (const auto& symbol : profile.roads) {
-      const float w = std::max(0.8f, symbol.width * pixels_per_meter) + (symbol.fade ? 1.6f * sc_val : 0.0f);
-      const auto c = symbol.color;
-      const uint32_t col = ui::rgba(c.r, c.g, c.b, symbol.fade ? std::min<uint8_t>(c.a, 145) : c.a);
-      for (const auto& rd : ctx.nav_roads->roads()) {
-        if (rd.points.size() < 2u || !shift::core::iequals_ascii(rd.type, symbol.filter_value)) continue;
-        const size_t step = (rd.points.size() > 60u) ? 2u : 1u;
-        float pu0 = 0.0f, pv0 = 0.0f;
-        if (!world_to_map_uv(bounds, rd.points[0].x, rd.points[0].z, pu0, pv0)) continue;
-        auto p0 = uv_to_scr(pu0, pv0);
-        for (size_t i = step; i < rd.points.size(); i += step) {
-          float pu1 = 0.0f, pv1 = 0.0f;
-          if (!world_to_map_uv(bounds, rd.points[i].x, rd.points[i].z, pu1, pv1)) continue;
-          const auto p1 = uv_to_scr(pu1, pv1);
-          const bool off = (p0[0] < -20.0f && p1[0] < -20.0f) || (p0[0] > fw + 20.0f && p1[0] > fw + 20.0f) ||
-                           (p0[1] < -20.0f && p1[1] < -20.0f) || (p0[1] > fh + 20.0f && p1[1] > fh + 20.0f);
-          if (!off) out_ui.line(p0[0], p0[1], p1[0], p1[1], w, col);
-          p0 = p1;
-        }
-      }
-    }
-  }
-}
-
-const std::array<uint8_t, 256>& fh2_map_gamma_lut() {
-  static const std::array<uint8_t, 256> kLut = [] {
-    std::array<uint8_t, 256> t{};
-    for (int i = 0; i < 256; ++i) {
-      t[size_t(i)] = uint8_t(std::clamp(int(std::pow(float(i) / 255.0f, 0.89f) * 255.0f + 0.5f), 0, 255));
-    }
-    return t;
-  }();
-  return kLut;
-}
-
-void draw_fh2_hud_minimap_overlays(ui::List& out_ui, const Fh2RetailHudInput& in, float cx, float cy, float rad,
-                                   const DrivingMinimapProjection&, float fw, float fh, float sc_val) {
-  (void)rad;
-  if (!in.in_race && !in.show_mode_banner) {
+RetailUiCallbacks build_fh2_retail_ui_callbacks() {
+  RetailUiCallbacks cb{};
+  cb.resolve_wristband_texture = [](int level) { return fh2_wristband_pb_texture(level); };
+  cb.resolve_car_division_name = [](int32_t ordinal) -> std::string {
     const auto& cat = shift::games::fh2::Fh2Catalog::active_or_canonical();
-    auto check_hub_prompt = [&](const std::vector<shift::games::fh2::Fh2DestinationHub>& hubs) {
-      for (const auto& hub : hubs) {
-        if (std::hypot(in.player_x - hub.position[0], in.player_z - hub.position[2]) >= hub.hub_trigger_radius_m)
-          continue;
-        const auto localized = in.loc ? in.loc->resolve(hub.display_name) : std::nullopt;
-        const ui4hud::HudActivationPromptSpec prompt{.sponsor = localized.value_or(hub.display_name),
-                                                     .event_name = "HUB",
-                                                     .action_text = "Enter Now",
-                                                     .icon_name = "Hub"};
-        (void)ui4hud::render_hud_activation_prompt(out_ui, prompt, fw, fh, sc_val);
-        return true;
-      }
-      return false;
-    };
-    if (!check_hub_prompt(cat.festival_hub_triggers)) check_hub_prompt(cat.hubs);
+    if (const auto* div = cat.find_car_division(ordinal)) return div->name;
+    return {};
+  };
+  cb.collect_owned_garage_order = [](const MultiGameShell& sh) { return fh2ui::collect_fh2_owned_garage_order(sh); };
+  cb.draw_garage_top_bar = [](const RetailMenuContext& ctx, float fw, float fh, ui::List& out) {
+    fh2ui::draw_fh2_garage_top_bar(ctx, fw, fh, out);
+  };
+  cb.draw_pause_scene = [](const RetailMenuContext& ctx, const MultiGameShell* sh, float fw, float fh, ui::List& out) {
+    return fh2ui::draw_fh2_retail_pause_4tab(ctx, sh, fw, fh, out);
+  };
+  cb.draw_garage_shell_scene = [](const MultiGameShell& sh, const RetailMenuContext& ctx, float fw, float fh,
+                                  ui::List& out) { return fh2ui::draw_fh2_garage_scene(sh, ctx, fw, fh, out); };
+  cb.draw_skill_tree_shell_scene = [](const MultiGameShell& sh, const RetailMenuContext& ctx, float fw, float fh,
+                                      ui::List& out) { return fh2ui::draw_fh2_skill_tree_scene(sh, ctx, fw, fh, out); };
+  cb.draw_event_hub_shell_scene = [](const MultiGameShell& sh, const RetailMenuContext& ctx, float fw, float fh,
+                                     ui::List& out) { return fh2ui::draw_fh2_event_hub_scene(sh, ctx, fw, fh, out); };
+  cb.resolve_station_logo = [](std::string_view station) { return fh2_station_logo_texture(station); };
+  cb.map_poi_filter = [](int mode, uint8_t kind) { return default_retail_map_icon_visible(mode, kind); };
+  cb.get_pause_tab = [](const MultiGameShell& sh) { return sh.fh2_pause_tab(); };
+  return cb;
+}
+
+void draw_fh2_hub_proximity_prompt(ui::List& out_ui, double px, double pz,
+                                   const shift::catalog::StringTableResolver* loc, float fw, float fh, float sc_val) {
+  const auto& cat = shift::games::fh2::Fh2Catalog::active_or_canonical();
+  auto check_hubs = [&](const std::vector<shift::games::fh2::Fh2DestinationHub>& hubs) {
+    for (const auto& hub : hubs) {
+      if (std::hypot(px - hub.position[0], pz - hub.position[2]) >= hub.hub_trigger_radius_m) continue;
+      const auto localized = loc ? loc->resolve(hub.display_name) : std::nullopt;
+      const ui4hud::HudActivationPromptSpec prompt{.sponsor = localized.value_or(hub.display_name),
+                                                   .event_name = "HUB",
+                                                   .action_text = "Enter Now",
+                                                   .icon_name = "Hub"};
+      (void)ui4hud::render_hud_activation_prompt(out_ui, prompt, fw, fh, sc_val);
+      return true;
+    }
+    return false;
+  };
+  if (!check_hubs(cat.festival_hub_triggers)) (void)check_hubs(cat.hubs);
+}
+
+void init_fh2_retail_menu_ctx(const MultiGameUi4Host& ui4_host, const Fh2BootFlowHost& boot_flow,
+                              const RetailUiCallbacks& cb, RetailMenuContext& ctx) {
+  ctx.title_id = "fh2";
+  ctx.map_world_name = "Anthem";
+  ctx.map_reveal_name = "discover_atrani_events";
+  ctx.map_default_center = kFh2MapCenter;
+  const auto& ms = ui4_host.fh2_map_state();
+  ctx.map_icon_filter = ms.filter_mode;
+  ctx.map_frame_uv = ms.frame_uv;
+  ctx.map_zoom = ms.zoom;
+  ctx.map_pan_u = ms.pan_u;
+  ctx.map_pan_v = ms.pan_v;
+  ctx.subtitles_enabled = boot_flow.video_settings().subtitles;
+  ctx.video_calibration_active = boot_flow.is_video_calibration_active();
+  ctx.video_settings = &boot_flow.video_settings();
+  ctx.fresh_boot_loading = boot_flow.is_fresh_boot_loading();
+  static const std::string kLoadingWaitPrompt = "LOADING... PLEASE WAIT";
+  if (boot_flow.enabled() && boot_flow.controller().stage() == shift::games::fh2::Fh2FlowStage::kLoading &&
+      boot_flow.is_press_start_backdrop_active()) {
+    ctx.active_title_prompt = &kLoadingWaitPrompt;
   }
-  ui4hud::draw_minimap_player_chevron(out_ui, cx, cy, 16.5f * sc_val);
+  ctx.callbacks = &cb;
 }
 
 }  // namespace carview

@@ -1,9 +1,4 @@
-// FH2 Free-Roam Road Gameplay Systems:
-//  1. Road grounding & nav-graph walking utilities (quat_mul_norm, ground_road_vehicle_4wheels, walk_roads_along).
-//  2. Fh2HeadToHeadDuel    - Physical rival drive::Vehicle steered by race::UnifiedSplineAiBrain
-//                            along a road/destination spline to a 3D finish arch, with Rewind snapshots.
-//  3. Shared freeroam::SkillTracker (in freeroam/skills.h).
-// Open-world traffic & roaming Drivatars are hosted by shared-core OpenWorldTrafficHost.
+// Shared Open-World Road Grounding, Nav-Graph Walking & Head-to-Head Duel Director.
 // Clean-room C++20; zero Vulkan/SDL dependencies; 100% headless-testable.
 #pragma once
 
@@ -24,20 +19,15 @@
 
 namespace carview {
 
-// Quaternion product normalized to unit length.
 drive::Quat quat_mul_norm(const drive::Quat& a, const drive::Quat& b);
 
 // Samples 4 wheel contact heights around (x, z, heading) to compute grounded chassis height + pitch/roll.
 void ground_road_vehicle_4wheels(const world::ICollisionWorld& col, double x, double z, double fallback_y,
                                  double heading, double& out_y, drive::Quat& out_ori);
 
-// Walks forward along an Anthem.nav road through connected junctions; returns false on dead-end.
+// Walks forward along a .nav road network through connected junctions; returns false on dead-end.
 bool walk_roads_along(const traffic::Roads& roads, int& road_idx, double& s, int& dir, double dist_m,
                       uint32_t branch_salt);
-
-// ---------------------------------------------------------------------------
-// Physical Fh2HeadToHeadDuel (Real drive::Vehicle + UnifiedSplineAiBrain)
-// ---------------------------------------------------------------------------
 
 enum class H2hWinner : uint8_t {
   kNone = 0,
@@ -67,7 +57,7 @@ struct H2hSnapshot {
   std::optional<drive::Vehicle> rival_vehicle;
 };
 
-class Fh2HeadToHeadDuel {
+class OpenWorldHeadToHeadDuel {
  public:
   static constexpr double kFinishArchRadiusM = 18.0;
 

@@ -254,7 +254,7 @@ void MultiGameShell::render_pre_race(ui::List& out_ui, float vw, float vh, std::
   out_ui.rect(mx0, my0, mx1, my0 + hdr_h, accent, 8.0f, ui::fade(accent, 0.80));
   out_ui.rect(mx0, my0 + hdr_h - 8.0f, mx1, my0 + hdr_h, ui::fade(accent, 0.85));
 
-  const std::string ev_title = ev ? ev->title : (is_fh2() ? "HORIZON EXHIBITION" : "FREE PLAY RACE");
+  const std::string ev_title = ev ? ev->title : std::string(profile_.default_event_fallback_title);
   const std::string ev_sub =
       ev ? ev->subtitle : (std::string(track_label.empty() ? "CIRCUIT" : track_label) + " - 3 LAPS");
   ui::TextStyle h1{};
@@ -411,27 +411,15 @@ void MultiGameShell::render_post_race_rewards(ui::List& out_ui, float rx0, float
   const float btn_y0 = body_y1 - 64.0f;
   const float af_h = std::max(54.0f, btn_y0 - af_y0 - 14.0f);
   out_ui.rect(rx0, af_y0, rx0 + right_w, af_y0 + af_h, ui::rgba(20, 27, 40, 232), 6.0f);
-  draw_fitted_text(out_ui, rx0 + 14.0f, af_y0 + 12.0f,
-                   is_fh2() ? "HORIZON WRISTBAND" : (is_fm4() ? "MANUFACTURER AFFINITY" : "CAR LEVEL & AFFINITY"),
-                   sec_st, right_w - 28.0f, 8.0f);
-  char af_buf[96];
-  if (is_fh2()) {
-    std::snprintf(af_buf, sizeof(af_buf), "WRISTBAND TIER %u  -  FESTIVAL REPUTATION +%d%%", post_race_.car_level,
-                  std::max(0, post_race_.affinity_discount_pct));
-  } else if (is_fm4() && post_race_.affinity_discount_pct >= 100) {
-    std::snprintf(af_buf, sizeof(af_buf), "AFFINITY LV %u  -  100%% FREE UPGRADE PARTS", post_race_.car_level);
-  } else if (is_fm4()) {
-    std::snprintf(af_buf, sizeof(af_buf), "AFFINITY LV %u  -  UPGRADE DISCOUNT -%d%%", post_race_.car_level,
-                  std::max(0, post_race_.affinity_discount_pct));
-  } else {
-    std::snprintf(af_buf, sizeof(af_buf), "CAR LEVEL %u  -  UPGRADE DISCOUNT -%d%%", post_race_.car_level,
-                  std::max(0, post_race_.affinity_discount_pct));
-  }
+  draw_fitted_text(out_ui, rx0 + 14.0f, af_y0 + 12.0f, profile_.post_race_affinity_header, sec_st, right_w - 28.0f,
+                   8.0f);
+  const std::string af_line =
+      shell_titles::format_post_race_affinity_line(profile_, post_race_.car_level, post_race_.affinity_discount_pct);
   ui::TextStyle af_st{};
   af_st.size = 10.0f;
   af_st.color = ui::rgba(232, 240, 250, 245);
   af_st.font = ui::Font::kB;
-  draw_fitted_text(out_ui, rx0 + 14.0f, af_y0 + 36.0f, af_buf, af_st, right_w - 28.0f, 7.5f);
+  draw_fitted_text(out_ui, rx0 + 14.0f, af_y0 + 36.0f, af_line, af_st, right_w - 28.0f, 7.5f);
 
   out_ui.rect(rx0, btn_y0, rx0 + right_w, body_y1, accent, 6.0f);
   out_ui.frame(rx0, btn_y0, rx0 + right_w, body_y1, ui::rgba(255, 255, 255, 190), 2.0f, 6.0f);

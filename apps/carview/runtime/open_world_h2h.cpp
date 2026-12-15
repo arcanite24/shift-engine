@@ -1,4 +1,4 @@
-#include "titles/fh2/fh2_road_director.h"
+#include "runtime/open_world_h2h.h"
 
 #include <algorithm>
 #include <array>
@@ -156,7 +156,7 @@ bool walk_roads_along(const traffic::Roads& roads, int& road_idx, double& s, int
   return true;
 }
 
-void Fh2HeadToHeadDuel::reset() {
+void OpenWorldHeadToHeadDuel::reset() {
   active_ = false;
   finished_ = false;
   winner_ = H2hWinner::kNone;
@@ -180,11 +180,11 @@ void Fh2HeadToHeadDuel::reset() {
   line_provider_.reset();
 }
 
-void Fh2HeadToHeadDuel::cancel() {
+void OpenWorldHeadToHeadDuel::cancel() {
   reset();
 }
 
-void Fh2HeadToHeadDuel::build_spline_and_brain() {
+void OpenWorldHeadToHeadDuel::build_spline_and_brain() {
   std::vector<drive::Vec3> control;
   if (route_pts_.size() >= 2u) {
     control.reserve(route_pts_.size() + 2u);
@@ -279,9 +279,10 @@ void Fh2HeadToHeadDuel::build_spline_and_brain() {
   ai_brain_ = std::make_unique<race::UnifiedSplineAiBrain>(*line_provider_, prof);
 }
 
-void Fh2HeadToHeadDuel::start(const drive::CarParams& rival_params, const drive::Vec3& start_pos, double start_heading,
-                              const drive::Vec3& finish_pos, const std::vector<std::array<float, 3>>& route_pts,
-                              std::string rival_name, int64_t stake_cr, uint8_t ai_difficulty) {
+void OpenWorldHeadToHeadDuel::start(const drive::CarParams& rival_params, const drive::Vec3& start_pos,
+                                    double start_heading, const drive::Vec3& finish_pos,
+                                    const std::vector<std::array<float, 3>>& route_pts, std::string rival_name,
+                                    int64_t stake_cr, uint8_t ai_difficulty) {
   reset();
   rival_name_ = std::move(rival_name);
   stake_cr_ = stake_cr;
@@ -303,7 +304,7 @@ void Fh2HeadToHeadDuel::start(const drive::CarParams& rival_params, const drive:
   active_ = true;
 }
 
-void Fh2HeadToHeadDuel::update_distances_and_finish(const drive::Vehicle& player) {
+void OpenWorldHeadToHeadDuel::update_distances_and_finish(const drive::Vehicle& player) {
   const double prev_player = player_dist_to_finish_m_;
   const double prev_rival = rival_dist_to_finish_m_;
   const drive::Vec3 pp = player.position();
@@ -325,7 +326,7 @@ void Fh2HeadToHeadDuel::update_distances_and_finish(const drive::Vehicle& player
   active_ = false;
 }
 
-void Fh2HeadToHeadDuel::step(double dt_s, const drive::Ground& ground, const drive::Vehicle& player) {
+void OpenWorldHeadToHeadDuel::step(double dt_s, const drive::Ground& ground, const drive::Vehicle& player) {
   if (!active_ || !rival_vehicle_ || !ai_brain_ || !std::isfinite(dt_s) || dt_s <= 0.0) return;
 
   if (!rival_settled_) {
@@ -348,7 +349,7 @@ void Fh2HeadToHeadDuel::step(double dt_s, const drive::Ground& ground, const dri
   }
 }
 
-H2hSnapshot Fh2HeadToHeadDuel::capture_snapshot() const {
+H2hSnapshot OpenWorldHeadToHeadDuel::capture_snapshot() const {
   H2hSnapshot snap{};
   snap.active = active_;
   snap.finished = finished_;
@@ -368,13 +369,11 @@ H2hSnapshot Fh2HeadToHeadDuel::capture_snapshot() const {
   snap.player_lead_m = player_lead_m_;
   snap.elapsed_s = elapsed_s_;
   snap.step_accum_s = step_accum_s_;
-  if (rival_vehicle_) {
-    snap.rival_vehicle.emplace(*rival_vehicle_);
-  }
+  if (rival_vehicle_) snap.rival_vehicle.emplace(*rival_vehicle_);
   return snap;
 }
 
-void Fh2HeadToHeadDuel::restore_snapshot(const H2hSnapshot& snap) {
+void OpenWorldHeadToHeadDuel::restore_snapshot(const H2hSnapshot& snap) {
   reset();
   active_ = snap.active && snap.rival_vehicle.has_value();
   finished_ = snap.finished;

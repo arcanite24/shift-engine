@@ -271,7 +271,7 @@ void MultiGameShell::render_event_detail_card(ui::List& out_ui, float cx0, float
 }
 
 void MultiGameShell::render_event_secondary_card(ui::List& out_ui, float cx0, float sy0, float cw, float vh) const {
-  if (is_fh2() && !fh2_barn_finds_.empty()) {
+  if (profile_.has_barn_finds && !fh2_barn_finds_.empty()) {
     const float sh = std::min(128.0f, std::max(96.0f, (vh - 48.0f) - sy0));
     if (sy0 + sh > vh - 44.0f) return;
     const BarnFindCounts bf = compute_barn_find_counts(fh2_barn_finds_);
@@ -351,7 +351,7 @@ void MultiGameShell::render_event_secondary_card(ui::List& out_ui, float cx0, fl
     return;
   }
 
-  if (!is_fm4()) return;
+  if (!profile_.has_rivals_panel) return;
   const float sh = std::min(132.0f, std::max(96.0f, (vh - 48.0f) - sy0));
   if (sy0 + sh > vh - 44.0f) return;
 
@@ -400,9 +400,7 @@ void MultiGameShell::render_event_picker(ui::List& out_ui, float vw, float vh) c
   hdr_st.size = 14.0f;
   hdr_st.color = ui::rgba(248, 250, 255, 255);
   hdr_st.font = ui::Font::kE;
-  const char* ep_title =
-      fh2_career ? "HORIZON CAREER EVENTS"
-                 : (is_fh2() ? "HORIZON HUBS & ROAD TRIPS" : (is_fm4() ? "WORLD TOUR & RIVALS" : "CAREER EVENT LIST"));
+  const char* ep_title = fh2_career ? profile_.career_events_header_title : profile_.event_picker_header_title;
   draw_fitted_text(out_ui, rx0 + 18.0f, ry0 + 14.0f, ep_title, hdr_st, rw - 88.0f, 10.0f);
 
   char cbuf[32];

@@ -393,10 +393,14 @@ void GameSession::apply_swapped_car_physics(bool apply_shell_upgrades) {
   populate_shell_upgrades_for_car(catalog.get(), car_stats.media_name, sys.game_shell);
   sync_tuning_defaults_from_car_params(sys.player_stock_params, sys.tuning);
   sys.game_shell.set_tuning(sys.tuning);
-  const CarFittedUpgrades fitted = sys.game_shell.fitted_upgrades();
-  sys.base_params = build_vehicle_params_from_catalog_detailed(
-      catalog.get(), vfs, car_stats.media_name, apply_shell_upgrades ? &fitted : nullptr,
-      caps.supports_tuning ? &sys.tuning : nullptr, sys.handling_policy.substep_hz, badge, &pdet);
+  if (apply_shell_upgrades || caps.supports_tuning) {
+    const CarFittedUpgrades fitted = sys.game_shell.fitted_upgrades();
+    sys.base_params = build_vehicle_params_from_catalog_detailed(
+        catalog.get(), vfs, car_stats.media_name, apply_shell_upgrades ? &fitted : nullptr,
+        caps.supports_tuning ? &sys.tuning : nullptr, sys.handling_policy.substep_hz, badge, &pdet);
+  } else {
+    sys.base_params = sys.player_stock_params;
+  }
   player_offroad_front_grip = pdet.offroad_front_grip;
   player_offroad_rear_grip = pdet.offroad_rear_grip;
   player_offroad_power = pdet.offroad_power;
