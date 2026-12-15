@@ -322,8 +322,10 @@ void build_event_nav_checkpoints(const drive::Vec3& ppos, double pfx, double pfz
     }
   }
 
-  append_checkpoint_smoke_flares(out_checkpoints, col, {float(ppos.x), float(ppos.y), float(ppos.z)}, time_sec,
-                                 alpha_sprites, add_sprites);
+  // Retail FH2/FH1 free-roam GPS does not spawn rising procedural smoke flare columns along roads.
+  (void)time_sec;
+  (void)alpha_sprites;
+  (void)add_sprites;
 }
 
 }  // namespace
@@ -434,22 +436,8 @@ void build_open_world_checkpoints(const drive::Vehicle& player, const world::ICo
                                                            : std::array<float, 3>{1.00f, 0.38f, 0.06f});
 
   if (active_event_mode && nav.championship_active && racing_line) {
-    const auto* racer = director.racer(0);
-    if (!racer || racer->finished || racing_line->is_closed_circuit()) return;
-    std::vector<CheckpointArchGpuPose> flare_gates;
-    const auto& gates = director.checkpoint_gates();
-    for (size_t i = racer->next_checkpoint_index; i < gates.size() && flare_gates.size() < 2; ++i) {
-      const auto& gate = gates[i];
-      if (gate.is_finish) continue;
-      CheckpointArchGpuPose arch{};
-      arch.center = {float(gate.x), sample_ground_y(col, gate.x, gate.z, gate.y), float(gate.z)};
-      arch.heading_rad = float(std::atan2(gate.dir_x, gate.dir_z));
-      arch.width_m = float(2.0 * gate.half_width_m);
-      arch.accent_rgb = event_accent;
-      flare_gates.push_back(arch);
-    }
-    append_checkpoint_smoke_flares(flare_gates, col, {float(ppos.x), float(ppos.y), float(ppos.z)}, time_sec,
-                                   alpha_sprites, add_sprites);
+    // Retail championship road races use physical checkpoint arches/flags without procedural
+    // roadside smoke-flare emitters popping up along the asphalt.
     return;
   }
 

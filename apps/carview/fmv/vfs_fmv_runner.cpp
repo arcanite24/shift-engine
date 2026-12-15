@@ -134,8 +134,14 @@ bool VfsFmvRunner::start(const shift::vfs::VirtualFileSystem& vfs, std::string_v
       }
       if (note) {
         char buf[240];
-        std::snprintf(buf, sizeof(buf), "fmv-start: %s (WMV/MF %ux%u %.1ffps dur=%.1fs audio=%d)", resolved.c_str(),
-                      video_w_, video_h_, video_fps_, wmv_player_.duration(), audio_attached_ ? 1 : 0);
+        std::snprintf(buf, sizeof(buf),
+#ifdef _WIN32
+                      "fmv-start: %s (WMV/MF %ux%u %.1ffps dur=%.1fs audio=%d)",
+#else
+                      "fmv-start: %s (WMV/FFmpeg %ux%u %.1ffps dur=%.1fs audio=%d)",
+#endif
+                      resolved.c_str(), video_w_, video_h_, video_fps_, wmv_player_.duration(),
+                      audio_attached_ ? 1 : 0);
         *note = buf;
       }
       return true;

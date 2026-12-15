@@ -878,7 +878,7 @@
       "stage": "vertex",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 6668,
+      "spirv_bytes": 6652,
       "local_size": null,
       "push_constant_bytes": 0,
       "spec_constants": [],
@@ -4788,8 +4788,8 @@
       "name": "particle.vert.wgsl",
       "source": "apps/carview/shaders/particle.vert",
       "prebuilt_wgsl": "apps/carview/shaders/prebuilt/wgsl/particle.vert.wgsl",
-      "bytes": 8957,
-      "sha256": "d174c2ea0f15a0c8dcf910385f182f76131084f0496f15ff37006d59bf380109"
+      "bytes": 8958,
+      "sha256": "e06b7ba4fbbdc6037ebd101220b1e7385452ca47cc1016ba41c1e5526889d619"
     },
     {
       "name": "post.frag.wgsl",

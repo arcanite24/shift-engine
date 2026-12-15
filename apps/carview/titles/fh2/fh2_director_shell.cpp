@@ -235,7 +235,7 @@ void Fh2SessionDirector::sync_shell_and_map_state(GameSession& s, std::string_vi
     s.sys.game_shell.set_context(ctx);
 
     auto& ms = s.sys.ui4_host.fh2_map_state();
-    ms.fast_travel_cost_cr = fh2_session_->fast_travel_cost_cr();
+    ms.fast_travel_cost_cr = s.fast_travel_anywhere_cheat ? 0 : fh2_session_->fast_travel_cost_cr();
     ms.fast_travel_free = ms.fast_travel_cost_cr == 0;
   } else if (!wheelspin_label_override.empty()) {
     ShellContext ctx = s.sys.game_shell.context();
@@ -451,7 +451,7 @@ RetailMenuContext Fh2SessionDirector::build_retail_menu_ctx(const GameSession& s
       mctx.hub_events_completed = fh2_session_->road_trip().completed_destination_events(*hub);
       mctx.hub_events_total = int(hub->event_ids.size());
     }
-    mctx.fast_travel_cost_cr = fh2_session_->fast_travel_cost_cr();
+    mctx.fast_travel_cost_cr = s.fast_travel_anywhere_cheat ? 0 : fh2_session_->fast_travel_cost_cr();
     mctx.fast_travel_free = mctx.fast_travel_cost_cr == 0;
     if (fh2_session_->navigation().ready() && !fh2_session_->navigation().roads().roads().empty())
       mctx.nav_roads = &fh2_session_->navigation().roads();

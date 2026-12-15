@@ -79,9 +79,9 @@ void main() {
   vec3 view_dir = to_eye / dist;
   uint flags = uint(in_extra.w + 0.5);
   bool vel_aligned = (flags & 1u) != 0u;
-  float max_scr = clamp(float((flags >> 8u) & 0xFFu) * 0.01, 0.22, 0.95);
-  // Cap world quad size so close particles never blow out fill rate while allowing lush smoke/dust plumes.
-  float max_world = max(dist * max_scr * 2.4, 0.25);
+  float max_scr = clamp(float((flags >> 8u) & 0xFFu) * 0.01, 0.08, 0.95);
+  // Honor retail XML max_screen_size (e.g. dust1 = 0.11) so close dust plumes never engulf the camera.
+  float max_world = max(dist * max_scr * 1.35, 0.22);
   float sx = min(max(in_pos_sx.w, 0.01), max_world);
   float sy = min(max(in_vel_sy.w, 0.01), max_world);
 

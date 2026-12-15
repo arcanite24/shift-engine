@@ -712,20 +712,18 @@ bool Fh2OpenWorldSession::can_fast_travel(bool is_hub) const {
   return is_hub || progression_.perks().fast_travel_anywhere();
 }
 
-bool Fh2OpenWorldSession::fast_travel_to(const std::array<double, 3>& dest, bool is_hub, std::string* error) {
-  if (!can_fast_travel(is_hub)) {
-    if (error) *error = "Fast Travel Anywhere perk required for non-hub destinations";
+bool Fh2OpenWorldSession::fast_travel_to(const std::array<double, 3>& d, bool is_hub, std::string* err, bool free) {
+  const bool locked = !free && !can_fast_travel(is_hub);
+  const int64_t cost = (locked || free) ? 0 : fast_travel_cost_cr();
+  if (locked || (cost > 0 && !progression_.spend_credits(cost))) {
+    if (err)
+      *err = locked ? "Fast Travel Anywhere perk required for non-hub destinations"
+                    : "Insufficient credits for Fast Travel";
     return false;
   }
-  const int64_t cost = fast_travel_cost_cr();
-  if (!progression_.spend_credits(cost)) {
-    if (error) *error = "Insufficient credits for Fast Travel";
-    return false;
-  }
-  last_pos_ = dest, has_last_pos_ = true;
-  (void)cancel_active_speed_zone();
-  if (auto* speed = collectibles_.speed_tracker()) speed->rebase_after_teleport(dest[0], dest[2]);
-  collectibles_.road_discovery().rebase_after_teleport(dest[0], dest[2]);
+  last_pos_ = d, has_last_pos_ = true, (void)cancel_active_speed_zone();
+  if (auto* speed = collectibles_.speed_tracker()) speed->rebase_after_teleport(d[0], d[2]);
+  collectibles_.road_discovery().rebase_after_teleport(d[0], d[2]);
   return true;
 }
 bool Fh2OpenWorldSession::cancel_active_speed_zone() {

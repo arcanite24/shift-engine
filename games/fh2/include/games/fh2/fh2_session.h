@@ -238,7 +238,8 @@ class Fh2OpenWorldSession {
   void leave_car_meet();
   int64_t fast_travel_cost_cr() const;
   bool can_fast_travel(bool is_hub = false) const;
-  bool fast_travel_to(const std::array<double, 3>& dest, bool is_hub = false, std::string* error = nullptr);
+  bool fast_travel_to(const std::array<double, 3>& dest, bool is_hub = false, std::string* err = nullptr,
+                      bool free = false);
   const std::vector<freeroam::SpeedActivityEvent>& last_speed_events() const { return last_speed_events_; }
   const std::vector<freeroam::RoadDiscoveredEvent>& last_road_events() const { return last_road_events_; }
   const traffic::GpsPromptEvent& last_gps_prompt() const { return last_gps_prompt_; }

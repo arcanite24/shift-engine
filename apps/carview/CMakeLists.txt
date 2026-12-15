@@ -268,6 +268,9 @@ target_include_directories(carview_fmv PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(carview_fmv PUBLIC carview_render shift_audio shift_core fh1data)
 if(WIN32)
   target_link_libraries(carview_fmv PUBLIC shlwapi)
+elseif(TARGET shift_ffmpeg_avformat)
+  target_link_libraries(carview_fmv PUBLIC shift_ffmpeg_avformat shift_ffmpeg_avcodec shift_ffmpeg_avutil)
+  target_compile_definitions(carview_fmv PUBLIC SHIFT_HAVE_FFMPEG_FMV=1)
 endif()
 
 add_library(carview_shell STATIC

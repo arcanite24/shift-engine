@@ -1,8 +1,13 @@
-# In-process LGPL-2.1 XMA2 / WMA Pro audio decoder built from FFmpeg 4.4
-# (libavutil + minimal libavcodec wmaprodec/xma2 only, zero external CLI tools).
+# In-process LGPL-2.1 XMA2 / WMA Pro audio (+ non-Windows ASF/WMV3/VC-1 FMV) decoder built from FFmpeg 4.4
+# (libavutil + minimal libavcodec [+ minimal libavformat on non-Windows], zero external CLI tools).
 option(SHIFT_EMBED_XMA2 "Build in-process LGPL FFmpeg XMA2 audio decoder" ON)
+option(SHIFT_EMBED_FMV_WMV "Build in-process LGPL FFmpeg ASF + WMV3/VC-1 FMV decoder on non-Windows" ON)
 
 if(SHIFT_EMBED_XMA2)
+  set(_shift_embed_fmv FALSE)
+  if(SHIFT_EMBED_FMV_WMV AND NOT WIN32)
+    set(_shift_embed_fmv TRUE)
+  endif()
   FetchContent_Declare(ffmpeg_xma2
     GIT_REPOSITORY https://github.com/wmarti/FFmpeg.git
     GIT_TAG 0604b464c7
@@ -21,8 +26,29 @@ if(SHIFT_EMBED_XMA2)
       file(WRITE "${_shift_ff_x86_mathops}" "${_shift_ff_mathops_patched}")
     endif()
   endif()
+  # lld ThinLTO rejects R_AARCH64_CONDBR19 branches to global symbols across >1 MiB shared libraries:
+  # branch to a local label inside ff_prefetch_aarch64 instead of the exported symbol.
+  set(_shift_ff_arm64_videodsp "${SHIFT_FFMPEG_DIR}/libavcodec/aarch64/videodsp.S")
+  if(EXISTS "${_shift_ff_arm64_videodsp}")
+    file(READ "${_shift_ff_arm64_videodsp}" _shift_ff_vdsp_src)
+    string(REPLACE "function ff_prefetch_aarch64, export=1\n        subs"
+                   "function ff_prefetch_aarch64, export=1\n1:\n        subs"
+                   _shift_ff_vdsp_patched "${_shift_ff_vdsp_src}")
+    string(REPLACE "function ff_prefetch_aarch64, export=1\r\n        subs"
+                   "function ff_prefetch_aarch64, export=1\r\n1:\r\n        subs"
+                   _shift_ff_vdsp_patched "${_shift_ff_vdsp_patched}")
+    string(REPLACE "b.gt            X(ff_prefetch_aarch64)"
+                   "b.gt            1b"
+                   _shift_ff_vdsp_patched "${_shift_ff_vdsp_patched}")
+    if(NOT _shift_ff_vdsp_patched STREQUAL _shift_ff_vdsp_src)
+      file(WRITE "${_shift_ff_arm64_videodsp}" "${_shift_ff_vdsp_patched}")
+    endif()
+  endif()
   set(SHIFT_FFMPEG_OVERLAY "${CMAKE_BINARY_DIR}/ffmpeg_xma2_overlay")
   file(MAKE_DIRECTORY "${SHIFT_FFMPEG_OVERLAY}/libavcodec")
+  if(_shift_embed_fmv)
+    file(MAKE_DIRECTORY "${SHIFT_FFMPEG_OVERLAY}/libavformat")
+  endif()
 
   function(_shift_write_if_changed _path _content)
     if(EXISTS "${_path}")
@@ -34,7 +60,35 @@ if(SHIFT_EMBED_XMA2)
     file(WRITE "${_path}" "${_content}")
   endfunction()
 
-  _shift_write_if_changed("${SHIFT_FFMPEG_OVERLAY}/libavcodec/codec_list.c"
+  if(_shift_embed_fmv)
+    _shift_write_if_changed("${SHIFT_FFMPEG_OVERLAY}/libavcodec/codec_list.c"
+"static const AVCodec * const codec_list[] = {
+    &ff_xma2_decoder,
+    &ff_wmapro_decoder,
+    &ff_wmav2_decoder,
+    &ff_xmaframes_decoder,
+    &ff_wmv3_decoder,
+    &ff_vc1_decoder,
+    NULL
+};
+")
+    _shift_write_if_changed("${SHIFT_FFMPEG_OVERLAY}/libavformat/demuxer_list.c"
+"static const AVInputFormat * const demuxer_list[] = {
+    &ff_asf_demuxer,
+    NULL
+};
+")
+    _shift_write_if_changed("${SHIFT_FFMPEG_OVERLAY}/libavformat/muxer_list.c"
+"static const AVOutputFormat * const muxer_list[] = { NULL };
+")
+    _shift_write_if_changed("${SHIFT_FFMPEG_OVERLAY}/libavformat/protocol_list.c"
+"static const URLProtocol * const url_protocols[] = {
+    &ff_file_protocol,
+    NULL
+};
+")
+  else()
+    _shift_write_if_changed("${SHIFT_FFMPEG_OVERLAY}/libavcodec/codec_list.c"
 "static const AVCodec * const codec_list[] = {
     &ff_xma2_decoder,
     &ff_wmapro_decoder,
@@ -42,6 +96,7 @@ if(SHIFT_EMBED_XMA2)
     NULL
 };
 ")
+  endif()
   _shift_write_if_changed("${SHIFT_FFMPEG_OVERLAY}/libavcodec/parser_list.c"
 "static const AVCodecParser * const parser_list[] = { NULL };
 ")
@@ -91,9 +146,53 @@ void ff_image_copy_plane_uc_from_sse4(void *a, ptrdiff_t b, const void *c, ptrdi
 #endif
 ")
 
+  set(_shift_ff_fmv_config_defines
+"
+/* Enable in-process ASF + WMV3 / VC-1 + WMAv2/WMAPro FMV decoding. */
+#undef CONFIG_ASF_DEMUXER
+#define CONFIG_ASF_DEMUXER 1
+#undef CONFIG_FILE_PROTOCOL
+#define CONFIG_FILE_PROTOCOL 1
+#undef CONFIG_RIFFDEC
+#define CONFIG_RIFFDEC 1
+#undef CONFIG_WMV3_DECODER
+#define CONFIG_WMV3_DECODER 1
+#undef CONFIG_VC1_DECODER
+#define CONFIG_VC1_DECODER 1
+#undef CONFIG_WMAV2_DECODER
+#define CONFIG_WMAV2_DECODER 1
+#undef CONFIG_WMAPRO_DECODER
+#define CONFIG_WMAPRO_DECODER 1
+#undef CONFIG_VC1DSP
+#define CONFIG_VC1DSP 1
+#undef CONFIG_WMV2DSP
+#define CONFIG_WMV2DSP 1
+#undef CONFIG_INTRAX8
+#define CONFIG_INTRAX8 1
+#undef CONFIG_MPEGVIDEO
+#define CONFIG_MPEGVIDEO 1
+#undef CONFIG_ERROR_RESILIENCE
+#define CONFIG_ERROR_RESILIENCE 1
+#undef CONFIG_BLOCKDSP
+#define CONFIG_BLOCKDSP 1
+#undef CONFIG_HPELDSP
+#define CONFIG_HPELDSP 1
+#undef CONFIG_QPELDSP
+#define CONFIG_QPELDSP 1
+#undef CONFIG_H264CHROMA
+#define CONFIG_H264CHROMA 1
+#undef CONFIG_H264QPEL
+#define CONFIG_H264QPEL 1
+#undef CONFIG_VIDEODSP
+#define CONFIG_VIDEODSP 1
+#undef CONFIG_ME_CMP
+#define CONFIG_ME_CMP 1
+#undef CONFIG_PIXBLOCKDSP
+#define CONFIG_PIXBLOCKDSP 1
+")
   if(EMSCRIPTEN)
-    _shift_write_if_changed("${SHIFT_FFMPEG_OVERLAY}/config.h"
-"/* Emscripten wasm32 pure-C FFmpeg config overlay (XMA2 / WMA Pro only). */
+    set(_shift_ff_em_cfg
+"/* Emscripten wasm32 pure-C FFmpeg config overlay (XMA2 / WMA Pro + WMV3/VC-1). */
 #include \"config_linux_x86_64.h\"
 #undef ARCH_X86
 #define ARCH_X86 0
@@ -206,6 +305,33 @@ void ff_image_copy_plane_uc_from_sse4(void *a, ptrdiff_t b, const void *c, ptrdi
 #undef HAVE_SCHED_GETAFFINITY
 #define HAVE_SCHED_GETAFFINITY 0
 ")
+    if(_shift_embed_fmv)
+      string(APPEND _shift_ff_em_cfg "${_shift_ff_fmv_config_defines}")
+    endif()
+    _shift_write_if_changed("${SHIFT_FFMPEG_OVERLAY}/config.h" "${_shift_ff_em_cfg}")
+  elseif(_shift_embed_fmv)
+    set(_shift_ff_base_cfg
+"/* Non-Windows FFmpeg config overlay enabling ASF + WMV3/VC-1 FMV decoding. */
+#if defined(__APPLE__) && defined(__MACH__)
+#if defined(__aarch64__) || defined(__arm64__)
+#include \"config_macos_aarch64.h\"
+#else
+#include \"config_macos_x86_64.h\"
+#endif
+#elif defined(__ANDROID__)
+#if defined(__aarch64__)
+#include \"config_android_aarch64.h\"
+#else
+#include \"config_android_x86_64.h\"
+#endif
+#elif defined(__aarch64__)
+#include \"config_linux_aarch64.h\"
+#else
+#include \"config_linux_x86_64.h\"
+#endif
+${_shift_ff_fmv_config_defines}
+")
+    _shift_write_if_changed("${SHIFT_FFMPEG_OVERLAY}/config.h" "${_shift_ff_base_cfg}")
   endif()
 
   if(APPLE AND CMAKE_OSX_ARCHITECTURES)
@@ -437,6 +563,106 @@ void ff_image_copy_plane_uc_from_sse4(void *a, ptrdiff_t b, const void *c, ptrdi
   else()
     target_compile_options(shift_ffmpeg_avcodec PRIVATE -w)
   endif()
+  if(_shift_embed_fmv)
+    target_sources(shift_ffmpeg_avcodec PRIVATE
+      "${SHIFT_FFMPEG_DIR}/libavcodec/blockdsp.c"
+      "${SHIFT_FFMPEG_DIR}/libavcodec/error_resilience.c"
+      "${SHIFT_FFMPEG_DIR}/libavcodec/h263.c"
+      "${SHIFT_FFMPEG_DIR}/libavcodec/h263data.c"
+      "${SHIFT_FFMPEG_DIR}/libavcodec/h263dec.c"
+      "${SHIFT_FFMPEG_DIR}/libavcodec/h263dsp.c"
+      "${SHIFT_FFMPEG_DIR}/libavcodec/h264chroma.c"
+      "${SHIFT_FFMPEG_DIR}/libavcodec/h264qpel.c"
+      "${SHIFT_FFMPEG_DIR}/libavcodec/hpeldsp.c"
+      "${SHIFT_FFMPEG_DIR}/libavcodec/intrax8.c"
+      "${SHIFT_FFMPEG_DIR}/libavcodec/intrax8dsp.c"
+      "${SHIFT_FFMPEG_DIR}/libavcodec/ituh263dec.c"
+      "${SHIFT_FFMPEG_DIR}/libavcodec/me_cmp.c"
+      "${SHIFT_FFMPEG_DIR}/libavcodec/mpeg_er.c"
+      "${SHIFT_FFMPEG_DIR}/libavcodec/mpegvideodata.c"
+      "${SHIFT_FFMPEG_DIR}/libavcodec/mpeg4video.c"
+      "${SHIFT_FFMPEG_DIR}/libavcodec/mpeg4videodec.c"
+      "${SHIFT_FFMPEG_DIR}/libavcodec/mpegpicture.c"
+      "${SHIFT_FFMPEG_DIR}/libavcodec/mpegutils.c"
+      "${SHIFT_FFMPEG_DIR}/libavcodec/mpegvideo.c"
+      "${SHIFT_FFMPEG_DIR}/libavcodec/mpegvideo_motion.c"
+      "${SHIFT_FFMPEG_DIR}/libavcodec/mpegvideodsp.c"
+      "${SHIFT_FFMPEG_DIR}/libavcodec/msmpeg4.c"
+      "${SHIFT_FFMPEG_DIR}/libavcodec/msmpeg4data.c"
+      "${SHIFT_FFMPEG_DIR}/libavcodec/msmpeg4dec.c"
+      "${SHIFT_FFMPEG_DIR}/libavcodec/pixblockdsp.c"
+      "${SHIFT_FFMPEG_DIR}/libavcodec/qpeldsp.c"
+      "${SHIFT_FFMPEG_DIR}/libavcodec/rl.c"
+      "${SHIFT_FFMPEG_DIR}/libavcodec/startcode.c"
+      "${SHIFT_FFMPEG_DIR}/libavcodec/vc1.c"
+      "${SHIFT_FFMPEG_DIR}/libavcodec/vc1_block.c"
+      "${SHIFT_FFMPEG_DIR}/libavcodec/vc1_loopfilter.c"
+      "${SHIFT_FFMPEG_DIR}/libavcodec/vc1_mc.c"
+      "${SHIFT_FFMPEG_DIR}/libavcodec/vc1_pred.c"
+      "${SHIFT_FFMPEG_DIR}/libavcodec/vc1data.c"
+      "${SHIFT_FFMPEG_DIR}/libavcodec/vc1dec.c"
+      "${SHIFT_FFMPEG_DIR}/libavcodec/vc1dsp.c"
+      "${SHIFT_FFMPEG_DIR}/libavcodec/videodsp.c"
+      "${SHIFT_FFMPEG_DIR}/libavcodec/wmv2data.c"
+      "${SHIFT_FFMPEG_DIR}/libavcodec/wmv2dsp.c")
+    if(_shift_ff_arm64)
+      target_sources(shift_ffmpeg_avcodec PRIVATE
+        "${SHIFT_FFMPEG_DIR}/libavcodec/aarch64/h264chroma_init_aarch64.c"
+        "${SHIFT_FFMPEG_DIR}/libavcodec/aarch64/h264cmc_neon.S"
+        "${SHIFT_FFMPEG_DIR}/libavcodec/aarch64/h264qpel_init_aarch64.c"
+        "${SHIFT_FFMPEG_DIR}/libavcodec/aarch64/h264qpel_neon.S"
+        "${SHIFT_FFMPEG_DIR}/libavcodec/aarch64/hpeldsp_init_aarch64.c"
+        "${SHIFT_FFMPEG_DIR}/libavcodec/aarch64/hpeldsp_neon.S"
+        "${SHIFT_FFMPEG_DIR}/libavcodec/aarch64/idctdsp_init_aarch64.c"
+        "${SHIFT_FFMPEG_DIR}/libavcodec/aarch64/pixblockdsp_init_aarch64.c"
+        "${SHIFT_FFMPEG_DIR}/libavcodec/aarch64/pixblockdsp_neon.S"
+        "${SHIFT_FFMPEG_DIR}/libavcodec/aarch64/vc1dsp_init_aarch64.c"
+        "${SHIFT_FFMPEG_DIR}/libavcodec/aarch64/videodsp_init.c"
+        "${SHIFT_FFMPEG_DIR}/libavcodec/neon/mpegvideo.c")
+    endif()
+  endif()
+
   target_link_libraries(shift_ffmpeg_avcodec PUBLIC shift_ffmpeg_avutil)
   set_target_properties(shift_ffmpeg_avcodec PROPERTIES POSITION_INDEPENDENT_CODE ON C_VISIBILITY_PRESET hidden)
+
+  if(_shift_embed_fmv)
+    add_library(shift_ffmpeg_avformat STATIC
+      "${SHIFT_FFMPEG_DIR}/libavformat/allformats.c"
+      "${SHIFT_FFMPEG_DIR}/libavformat/asf.c"
+      "${SHIFT_FFMPEG_DIR}/libavformat/asfcrypt.c"
+      "${SHIFT_FFMPEG_DIR}/libavformat/asfdec_f.c"
+      "${SHIFT_FFMPEG_DIR}/libavformat/avio.c"
+      "${SHIFT_FFMPEG_DIR}/libavformat/aviobuf.c"
+      "${SHIFT_FFMPEG_DIR}/libavformat/avlanguage.c"
+      "${SHIFT_FFMPEG_DIR}/libavformat/dump.c"
+      "${SHIFT_FFMPEG_DIR}/libavformat/file.c"
+      "${SHIFT_FFMPEG_DIR}/libavformat/format.c"
+      "${SHIFT_FFMPEG_DIR}/libavformat/id3v1.c"
+      "${SHIFT_FFMPEG_DIR}/libavformat/id3v2.c"
+      "${SHIFT_FFMPEG_DIR}/libavformat/isom.c"
+      "${SHIFT_FFMPEG_DIR}/libavformat/metadata.c"
+      "${SHIFT_FFMPEG_DIR}/libavformat/mux.c"
+      "${SHIFT_FFMPEG_DIR}/libavformat/options.c"
+      "${SHIFT_FFMPEG_DIR}/libavformat/os_support.c"
+      "${SHIFT_FFMPEG_DIR}/libavformat/protocols.c"
+      "${SHIFT_FFMPEG_DIR}/libavformat/qtpalette.c"
+      "${SHIFT_FFMPEG_DIR}/libavformat/replaygain.c"
+      "${SHIFT_FFMPEG_DIR}/libavformat/riff.c"
+      "${SHIFT_FFMPEG_DIR}/libavformat/riffdec.c"
+      "${SHIFT_FFMPEG_DIR}/libavformat/sdp.c"
+      "${SHIFT_FFMPEG_DIR}/libavformat/url.c"
+      "${SHIFT_FFMPEG_DIR}/libavformat/utils.c")
+    target_include_directories(shift_ffmpeg_avformat BEFORE PRIVATE "${SHIFT_FFMPEG_OVERLAY}")
+    target_include_directories(shift_ffmpeg_avformat
+      PUBLIC "${SHIFT_FFMPEG_DIR}"
+      PRIVATE "${_shift_ff_atomics}")
+    target_compile_definitions(shift_ffmpeg_avformat PRIVATE HAVE_AV_CONFIG_H _USE_MATH_DEFINES)
+    if(MSVC)
+      target_compile_options(shift_ffmpeg_avformat PRIVATE /w)
+    else()
+      target_compile_options(shift_ffmpeg_avformat PRIVATE -w)
+    endif()
+    target_link_libraries(shift_ffmpeg_avformat PUBLIC shift_ffmpeg_avcodec shift_ffmpeg_avutil)
+    set_target_properties(shift_ffmpeg_avformat PROPERTIES POSITION_INDEPENDENT_CODE ON C_VISIBILITY_PRESET hidden)
+  endif()
 endif()

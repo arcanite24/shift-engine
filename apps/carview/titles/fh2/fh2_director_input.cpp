@@ -297,7 +297,7 @@ void Fh2SessionDirector::handle_title_pointer(GameSession& s, float mx_px, float
     } else if (hz.index >= 2 && s.sys.ui4_host.active_screen() == MultiGameUiScreen::kMapOrSeason) {
       auto& map = freeroam_ui_;
       const bool can_travel = !map.map_first_discovery_open && fh2_session_ && !s.sys.vehicles.empty() &&
-                              fh2_session_->can_fast_travel(map.map_snapped_is_hub);
+                              (s.fast_travel_anywhere_cheat || fh2_session_->can_fast_travel(map.map_snapped_is_hub));
       const bool can_filter = !map.map_first_discovery_open && !map.map_destination_arrival_open;
       if (hz.index == 2 && can_travel)
         s.dispatch_overlay_nav(ShellNavInput::kSecondary);

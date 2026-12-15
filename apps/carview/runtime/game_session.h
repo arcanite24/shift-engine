@@ -129,6 +129,7 @@ struct GameSession {
   double player_offroad_rear_grip = 1.0;
   float player_offroad_intensity = 0.0f;
   uint8_t player_audio_surface = 0u;
+  bool fast_travel_anywhere_cheat = true;
   uint64_t uploaded_world_gen = 0u;
 
   // VFX & telemetry runtime counters.

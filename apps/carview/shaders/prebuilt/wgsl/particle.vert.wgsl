@@ -136,10 +136,10 @@ fn main_1() {
     let _e168 = flags;
     vel_aligned = ((_e168 & 1u) != 0u);
     let _e174 = flags;
-    max_scr = clamp((f32(((_e174 >> 8u) & 255u)) * 0.01f), 0.22f, 0.95f);
+    max_scr = clamp((f32(((_e174 >> 8u) & 255u)) * 0.01f), 0.08f, 0.95f);
     let _e186 = dist;
     let _e187 = max_scr;
-    max_world = max(((_e186 * _e187) * 2.4f), 0.25f);
+    max_world = max(((_e186 * _e187) * 1.35f), 0.22f);
     let _e194 = in_pos_sx_1;
     let _e198 = max_world;
     sx = min(max(_e194.w, 0.01f), _e198);

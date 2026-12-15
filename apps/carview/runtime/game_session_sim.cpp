@@ -109,23 +109,29 @@ void emit_vehicle_skids_and_particles(GameSession& s, size_t i) {
     wv.surface.skid_min_intensity = 0.30f;
     wv.surface.smoke_weight = (wheel_dust_w > 0.35f) ? 0.0f : wsurf.smoke_weight;
     wv.surface.dust_weight = wheel_dust_w;
+    switch (wsurf.category) {
+      case drive::SurfaceCategory::kDirt:
+      case drive::SurfaceCategory::kVineyard:
+        wv.surface.dirt_weight = 0.85f;
+        break;
+      case drive::SurfaceCategory::kGravelTrap:
+        wv.surface.gravel_weight = 0.85f;
+        break;
+      case drive::SurfaceCategory::kGrass:
+        wv.surface.grass_weight = 0.80f;
+        wv.surface.dust_weight = std::min(wheel_dust_w, 0.35f);
+        break;
+      case drive::SurfaceCategory::kSand:
+        wv.surface.dirt_weight = 0.35f;
+        break;
+      default:
+        if (i == 0 && s.player_offroad_intensity > 0.30f) {
+          wv.surface.dirt_weight = 0.65f * s.player_offroad_intensity;
+        }
+        break;
+    }
     vfx_in.wheels[wi] = wv;
     s.skid_sys.update_vehicle_wheel(i, wi, wv, float(s.vfx_time));
-
-    if (i == 0 && wi >= 2u && w.contact && s.player_offroad_intensity > 0.25f && veh_speed_mps > 4.0f) {
-      const float side_sign = (wi == 2u) ? -1.0f : 1.0f;
-      const std::array<float, 3> roost_pos{wv.contact_pos[0] - float(cfwd.x) * 0.24f, wv.contact_pos[1] + 0.14f,
-                                           wv.contact_pos[2] - float(cfwd.z) * 0.24f};
-      const std::array<float, 3> roost_dir{
-          -float(cfwd.x) * 0.72f + float(cup.x) * 0.65f + float(cright.x) * (0.20f * side_sign),
-          -float(cfwd.y) * 0.72f + float(cup.y) * 0.65f + float(cright.y) * (0.20f * side_sign),
-          -float(cfwd.z) * 0.72f + float(cup.z) * 0.65f + float(cright.z) * (0.20f * side_sign)};
-      const float spd_scale = std::clamp((veh_speed_mps - 4.0f) / 26.0f, 0.25f, 1.45f);
-      const float slip_boost = 1.0f + std::clamp(wv.slip_combined * 0.45f, 0.0f, 0.85f);
-      const float roost_int = std::clamp(s.player_offroad_intensity * spd_scale * slip_boost, 0.20f, 1.85f);
-      s.particle_sys.emit_continuous("offroad_dust", roost_pos, roost_dir, vfx_in.car_vel, float(drive::Vehicle::kStep),
-                                     roost_int, 0x4F4646524F414400ULL | uint64_t(wi), wv.contact_pos[1]);
-    }
   }
   s.particle_sys.update_vehicle(vfx_in, float(drive::Vehicle::kStep));
 }

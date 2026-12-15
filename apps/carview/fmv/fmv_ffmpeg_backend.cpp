@@ -288,25 +288,39 @@ void ff_close_mem_format(AVFormatContext*& fmt, AVIOContext*& avio) {
 void convert_yuv420p_to_rgba_scaled(const AVFrame* frame, uint8_t* dst, int dst_w, int dst_h) {
   const int src_w = frame->width;
   const int src_h = frame->height;
-  if (src_w <= 0 || src_h <= 0) return;
+  if (src_w <= 0 || src_h <= 0 || !frame->data[0] || !frame->data[1] || !frame->data[2]) return;
   const uint8_t* y_plane = frame->data[0];
   const uint8_t* u_plane = frame->data[1];
   const uint8_t* v_plane = frame->data[2];
   const int y_stride = frame->linesize[0];
   const int u_stride = frame->linesize[1];
   const int v_stride = frame->linesize[2];
+  const bool same_size = (src_w == dst_w && src_h == dst_h);
   for (int y = 0; y < dst_h; ++y) {
-    const int sy = (src_h == dst_h) ? y : int((int64_t(y) * src_h) / dst_h);
+    const int sy = same_size ? y : int((int64_t(y) * src_h) / dst_h);
     const uint8_t* y_row = y_plane + int64_t(sy) * y_stride;
-    const uint8_t* u_row = u_plane + int64_t(sy / 2) * u_stride;
-    const uint8_t* v_row = v_plane + int64_t(sy / 2) * v_stride;
+    const uint8_t* u_row = u_plane + int64_t(sy >> 1) * u_stride;
+    const uint8_t* v_row = v_plane + int64_t(sy >> 1) * v_stride;
     uint8_t* out = dst + size_t(y) * size_t(dst_w) * 4;
+    if (same_size) {
+      for (int x = 0; x < dst_w; ++x) {
+        const int Y = int(y_row[x]) - 16;
+        const int U = int(u_row[x >> 1]) - 128;
+        const int V = int(v_row[x >> 1]) - 128;
+        const int c = (Y > 0 ? Y : 0) * 298;
+        out[4 * x + 0] = uint8_t(std::clamp((c + 409 * V + 128) >> 8, 0, 255));
+        out[4 * x + 1] = uint8_t(std::clamp((c - 100 * U - 208 * V + 128) >> 8, 0, 255));
+        out[4 * x + 2] = uint8_t(std::clamp((c + 516 * U + 128) >> 8, 0, 255));
+        out[4 * x + 3] = 255;
+      }
+      continue;
+    }
     for (int x = 0; x < dst_w; ++x) {
-      const int sx = (src_w == dst_w) ? x : int((int64_t(x) * src_w) / dst_w);
+      const int sx = int((int64_t(x) * src_w) / dst_w);
       const int Y = int(y_row[sx]) - 16;
-      const int U = int(u_row[sx / 2]) - 128;
-      const int V = int(v_row[sx / 2]) - 128;
-      const int c = std::max(0, Y) * 298;
+      const int U = int(u_row[sx >> 1]) - 128;
+      const int V = int(v_row[sx >> 1]) - 128;
+      const int c = (Y > 0 ? Y : 0) * 298;
       out[4 * x + 0] = uint8_t(std::clamp((c + 409 * V + 128) >> 8, 0, 255));
       out[4 * x + 1] = uint8_t(std::clamp((c - 100 * U - 208 * V + 128) >> 8, 0, 255));
       out[4 * x + 2] = uint8_t(std::clamp((c + 516 * U + 128) >> 8, 0, 255));
@@ -432,9 +446,15 @@ AVCodecContext* ff_open_stream_decoder(AVFormatContext* fmt, int stream_idx) {
   const AVCodec* dec = avcodec_find_decoder(fmt->streams[stream_idx]->codecpar->codec_id);
   if (!dec) return nullptr;
   AVCodecContext* ctx = avcodec_alloc_context3(dec);
-  if (!ctx || avcodec_parameters_to_context(ctx, fmt->streams[stream_idx]->codecpar) < 0 ||
-      avcodec_open2(ctx, dec, nullptr) < 0) {
+  if (!ctx || avcodec_parameters_to_context(ctx, fmt->streams[stream_idx]->codecpar) < 0) {
     if (ctx) avcodec_free_context(&ctx);
+    return nullptr;
+  }
+  if (fmt->streams[stream_idx]->codecpar->codec_type == AVMEDIA_TYPE_VIDEO) {
+    ctx->thread_count = int(std::clamp<unsigned>(std::thread::hardware_concurrency() / 2u, 2u, 4u));
+  }
+  if (avcodec_open2(ctx, dec, nullptr) < 0) {
+    avcodec_free_context(&ctx);
     return nullptr;
   }
   return ctx;

@@ -503,8 +503,10 @@ void Fh2SessionDirector::on_overlay_nav(GameSession& s, int screen_id, int nav_i
       return;
     }
     if (nav != ShellNavInput::kSecondary) return;
-    if (!fh2_session_ || s.sys.vehicles.empty() || !fh2_session_->can_fast_travel(fu.map_snapped_is_hub)) return;
-    const int64_t cost = fh2_session_->fast_travel_cost_cr();
+    if (!fh2_session_ || s.sys.vehicles.empty() ||
+        (!s.fast_travel_anywhere_cheat && !fh2_session_->can_fast_travel(fu.map_snapped_is_hub)))
+      return;
+    const int64_t cost = s.fast_travel_anywhere_cheat ? 0 : fh2_session_->fast_travel_cost_cr();
     if (cost > fh2_session_->progression().credits() ||
         !shift::games::fh2::Fh2GpsNavigator::valid_position(fu.map_snapped_wx, fu.map_snapped_wz))
       return;
@@ -738,8 +740,9 @@ void Fh2SessionDirector::draw_world_map_cursor_and_modals(const GameSession& s, 
                                 ms.pan_v,    ms.filter_mode, ms.filter_mask};
   const float aspect = fh > 0.0f ? fw / fh : 16.0f / 9.0f;
   const bool route_active = fh2_session_ && fh2_session_->navigation().gps_navigator().active();
-  const bool can_travel = !freeroam_ui_.map_first_discovery_open && fh2_session_ && !s.sys.vehicles.empty() &&
-                          fh2_session_->can_fast_travel(freeroam_ui_.map_snapped_is_hub);
+  const bool can_travel =
+      !freeroam_ui_.map_first_discovery_open && fh2_session_ && !s.sys.vehicles.empty() &&
+      (s.fast_travel_anywhere_cheat || fh2_session_->can_fast_travel(freeroam_ui_.map_snapped_is_hub));
   ui4retail::draw_world_map_cursor_and_ft_modal(mctx, freeroam_ui_, retail_map_viewport(view, aspect), route_active,
                                                 can_travel, fw, fh, out_ui);
 }

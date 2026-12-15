@@ -298,9 +298,9 @@ bool Fh2SessionDirector::fast_travel_to_world_pos(GameSession& s, double wx, dou
                                                   bool is_hub) {
   if (!fh2_session_ || s.sys.vehicles.empty() || !shift::games::fh2::Fh2GpsNavigator::valid_position(wx, wz))
     return false;
-  if (!fh2_session_->can_fast_travel(is_hub)) {
-    fast_travel_banner_timer_ = 3.2f;
-    fast_travel_banner_title_ = "FAST TRAVEL ANYWHERE LOCKED";
+  const bool ft_cheat = s.fast_travel_anywhere_cheat;
+  if (!ft_cheat && !fh2_session_->can_fast_travel(is_hub)) {
+    fast_travel_banner_timer_ = 3.2f, fast_travel_banner_title_ = "FAST TRAVEL ANYWHERE LOCKED";
     fast_travel_banner_detail_ = "UNLOCK THE 'FAST TRAVEL ANYWHERE' PERK TO TRAVEL OFF-HUB";
     return false;
   }
@@ -313,39 +313,35 @@ bool Fh2SessionDirector::fast_travel_to_world_pos(GameSession& s, double wx, dou
         catalog.hubs, [wx, wz](const auto& h) { return h.position[0] == wx && h.position[2] == wz; });
     if (pin != catalog.hubs.end()) hub = &*pin;
   }
+  auto snap_to_road = [&](double max_d) -> bool {
+    if (!nav.ready() || nav.roads().roads().empty()) return false;
+    const auto hit = nav.roads().nearest(wx, wz, /*traffic_only=*/true, max_d);
+    if (hit.road < 0) return false;
+    std::array<double, 2> tan{0.0, 1.0};
+    const traffic::P3 pt = nav.roads().point_at(hit.road, hit.s, nullptr, &tan);
+    tx = pt.x, ty = pt.y, tz = pt.z, thead = std::atan2(tan[0], tan[1]);
+    return true;
+  };
   if (hub) {
     tx = hub->position[0], ty = hub->position[1], tz = hub->position[2];
     std::array<float, 3> hp{};
     float hh = 0.0f;
-    if (world::try_hub_spawn_for_name(hub->key, hp, &hh)) {
-      tx = double(hp[0]), ty = double(hp[1]), tz = double(hp[2]), thead = double(hh);
-    }
+    if (world::try_hub_spawn_for_name(hub->key, hp, &hh)) tx = hp[0], ty = hp[1], tz = hp[2], thead = hh;
     const auto* exit = catalog.find_destination_exit(hub->key);
     if (nav.ready() && exit && !exit->forward.empty() && !exit->points.empty() &&
         std::hypot(exit->points.front()[0] - hub->position[0], exit->points.front()[2] - hub->position[2]) <=
             hub->hub_trigger_radius_m) {
-      if (const auto spawn = freeroam::project_hub_spawn_to_road(nav.roads(), hub->position, hub->hub_trigger_radius_m,
-                                                                 exit->forward.front())) {
-        tx = spawn->position[0], ty = spawn->position[1], tz = spawn->position[2], thead = spawn->yaw_rad;
-      }
+      if (const auto sp = freeroam::project_hub_spawn_to_road(nav.roads(), hub->position, hub->hub_trigger_radius_m,
+                                                              exit->forward.front()))
+        tx = sp->position[0], ty = sp->position[1], tz = sp->position[2], thead = sp->yaw_rad;
     }
-  } else if (nav.ready() && !nav.roads().roads().empty()) {
-    const auto& roads = nav.roads();
-    const auto hit = roads.nearest(wx, wz, /*traffic_only=*/true, /*max_distance=*/2500.0);
-    if (hit.road >= 0) {
-      std::array<double, 2> tan{0.0, 1.0};
-      const traffic::P3 pt = roads.point_at(hit.road, hit.s, nullptr, &tan);
-      tx = pt.x;
-      ty = pt.y;
-      tz = pt.z;
-      thead = std::atan2(tan[0], tan[1]);
-    }
+  } else {
+    (void)snap_to_road(ft_cheat ? 85.0 : 2500.0);
   }
-  const int64_t cost_cr = fh2_session_->fast_travel_cost_cr();
+  const int64_t cost_cr = ft_cheat ? 0 : fh2_session_->fast_travel_cost_cr();
   const int64_t credits = fh2_session_->progression().credits();
   if (cost_cr > credits) {
-    fast_travel_banner_timer_ = 3.0f;
-    fast_travel_banner_title_ = "FAST TRAVEL UNAVAILABLE";
+    fast_travel_banner_timer_ = 3.0f, fast_travel_banner_title_ = "FAST TRAVEL UNAVAILABLE";
     fast_travel_banner_detail_ =
         "NEED " + format_comma_int(int(cost_cr)) + " CR (HAVE " + format_comma_int(int(credits)) + " CR)";
     return false;
@@ -353,14 +349,17 @@ bool Fh2SessionDirector::fast_travel_to_world_pos(GameSession& s, double wx, dou
 
   auto ow = std::make_unique<world::OpenWorldBackend>();
   auto manifest = fh2_mod_.default_world_manifest();
-  manifest.default_spawn = {float(tx), float(ty), float(tz)};
-  manifest.default_heading_rad = float(thead);
+  manifest.default_spawn = {float(tx), float(ty), float(tz)}, manifest.default_heading_rad = float(thead);
   std::string rerr;
-  if (!ow->open_from_vfs(s.vfs, manifest, tx, tz, 500.0, &rerr) || !fh2_session_->fast_travel_to({tx, ty, tz}, is_hub))
-    return false;
-  map_waypoint_active_ = false;
-  map_waypoint_hub_idx_ = -1;
-  fh2_session_->navigation().clear_gps();
+  if (!ow->open_from_vfs(s.vfs, manifest, tx, tz, 500.0, &rerr)) return false;
+  double dry_y = 0.0;
+  if (ft_cheat && !hub && (!ow->collision().sample_height(tx, tz, dry_y) || !std::isfinite(dry_y) || dry_y <= 0.25)) {
+    if (!snap_to_road(3500.0)) return false;
+    manifest.default_spawn = {float(tx), float(ty), float(tz)}, manifest.default_heading_rad = float(thead);
+    if (!ow->open_from_vfs(s.vfs, manifest, tx, tz, 500.0, &rerr)) return false;
+  }
+  if (!fh2_session_->fast_travel_to({tx, ty, tz}, is_hub, nullptr, ft_cheat)) return false;
+  map_waypoint_active_ = false, map_waypoint_hub_idx_ = -1, fh2_session_->navigation().clear_gps();
   drain_fh2_async_world_for_teleport(s);
   world::AnimatedWorldSystem::clear_last_ground(nullptr);
   s.backend = std::move(ow);
@@ -371,10 +370,7 @@ bool Fh2SessionDirector::fast_travel_to_world_pos(GameSession& s, double wx, dou
     s.anim_world.invalidate_grass_ground_cache();
   }
   if (s.smash_world_loaded) s.smash_world.clear_debris();
-  if (showcase_dir_.active()) {
-    showcase_dir_.reset();
-    s.sys.gpu_host.clear_showcase_pgeo_model();
-  }
+  if (showcase_dir_.active()) showcase_dir_.reset(), s.sys.gpu_host.clear_showcase_pgeo_model();
   size_t ntris = 0, ntex = 0;
   (void)s.sys.gpu_host.upload_world(*s.backend, s.mat_profile, nullptr, s.vfs, ntris, ntex, rerr);
 
@@ -385,16 +381,9 @@ bool Fh2SessionDirector::fast_travel_to_world_pos(GameSession& s, double wx, dou
   finalize_fh2_teleport_camera_and_state(s, fh2_session_.get(), audio_bridge_, hub ? hub->key : std::string_view{},
                                          /*play_audio_cue=*/true);
   repopulate_world_traffic_and_traps(s);
-  skill_chain_.clear_active_chain();
-  car_meet_active_ = false;
-  car_meet_cars_.clear();
-  h2h_.cancel();
-  showdown_.active = false;
-  fh2_session_->leave_car_meet();
-  s.skid_sys.clear();
-  s.reset_rewind_all();
-  s.zone_blender.initialized = false;
-  s.have_uploaded_tod_lut = false;
+  skill_chain_.clear_active_chain(), car_meet_active_ = false, car_meet_cars_.clear(), h2h_.cancel();
+  showdown_.active = false, fh2_session_->leave_car_meet(), s.skid_sys.clear(), s.reset_rewind_all();
+  s.zone_blender.initialized = false, s.have_uploaded_tod_lut = false;
 
   s.sys.ui4_host.set_screen(MultiGameUiScreen::kHud);
   fast_travel_banner_timer_ = 3.8f;
