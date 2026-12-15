@@ -21,9 +21,18 @@
 
 ## 2. Ordered M6 Phases & Retirement Targets
 
-### M6.0 — Quick Bugfixes, Dead Code & Shared Boundary Hygiene
-**Goal:** Close concrete bugs and low-risk Q013/Q015/Q020 violations immediately, opening Q019 headroom before larger extractions.
-- **Concrete bugs to fix:**
+### M6.0 — Quick Bugfixes, 2026-12-14 Playtest Regressions & Shared Boundary Hygiene
+**Goal:** Close concrete bugs from our convergence audit AND the 2026-12-14 playtest archive (`.local/tooling/m5-gfx1-controller/20261214-191430/`, `bug_001..bug_005.{png,json}`, `playtest/summary.json`, `progress.log`), plus low-risk Q013/Q015/Q020 cleanups.
+- **2026-12-14 playtest regressions to fix & visually verify:**
+  1. **Starter Paint Picker (`bug_001.png`, `114_C_BUY_BUYCAR_COLOR`, `fh2_ftue_screens.cpp`):** Blank yellow `TitleTape`, stray floating `"Classic White"` text, 18 purple-gradient/cyan placeholder swatches instead of the actual factory paint swatches, and stranded orange dot above `"FACTORY PAINT"`.
+  2. **Post-Race Credits Breakdown (`bug_002.png`, `H_POST_RACE_CREDITS_BREAKDOWN`, `ui4_grid_layout.cpp:401-435`):** `CR` coin icons overlap the trailing digits of `BALANCE 17,38[CR]` and `TOTAL +9,48[CR]` (fix alignment-aware `CreditIcon` placement for right-aligned value text nodes).
+  3. **World Map (`SELECT` Map) Car-Sprite Atlas Corruption & Bucket List `{0}`/`{1}` Token Bug (`bug_003.png`, `bug_005.png`):**
+     - Fix UI4 texture-pool / atlas slot aliasing causing giant car thumbnails (`side_thumbs_v3` / `Thumbnail_*.xds`) to bleed over the World Map and behind the `A Set Route` button bar after visiting Starter Picker / Buy Car.
+     - Fix `ui4hud::substitute_activity_car_token()` replacing BOTH `{0}` (numeric speed/score target) AND `{1}` (car name) with the car name (`"GET CAUGHT DOING LOTUS EXIGE S IN THE LOTUS EXIGE S"` -> substitute `{0}` with the authored target value and `{1}` with the car name).
+  4. **Driving Minimap Chevron Clipping (`bug_004.png`, `driving_minimap.cpp` / `ui4_map_hud_widgets.cpp`):** Fix player directional arrow clipping/colliding with green GPS polyline / nearby POI badge directly under the chevron.
+  5. **Near-Field Road Markings Disappearing (`bug_004.png` at `(9990.55, 7.11, -7919.88)`):** Investigate and fix yellow/white road lane & parking markings (`H_VBLND_DECAL` / `kFlagRoad` / `kFlagVertexFade`) vanishing when the car approaches within ~15 m (audit Reversed-Z decal depth bias, `world_cull.comp` near frustum/AABB culling, and near LOD-fade bands in `world_frag.glsl` / `world_backend_render_source.cpp`).
+  6. **Festival Arrival Flow (`progress.log` `flow_stage 0 -> 9`):** Trace TU2 festival arrival trigger and fix awkward arrival transition that unexpectedly tries to open a championship screen instead of smoothly running festival arrival -> starter car -> road trip progression.
+- **Concrete convergence bugs & hygiene to fix:**
   1. Fix swapped `kStarterDesc[1]` / `[2]` in `apps/carview/titles/fh2/fh2_director_shell.cpp` (`TOY_SupraRZ_98` vs `BMW_Z4_11`).
   2. Fix out-of-range showcase alias indices `4`/`5` and delete dead `build_festival_banners()` in `games/fh2/src/fh2_showcases.cpp`.
   3. Fix mojibake window title `"â€”"` in `apps/carview/titles/fh2/fh2_director_world.cpp`.
@@ -39,7 +48,8 @@
   1. Decouple `apps/carview/audio/audio_host_{core,car,radio,world_sfx}.cpp` from `titles/fh1/fh1_audio_sources.h`, raw `game_root` paths, and hardcoded `"colorado"`/`"Don Thompson"`/`1600_pri_65` strings — accept a title-supplied `AudioTitleDescriptor` + `VirtualFileSystem`.
   2. Move `libs/audio/src/{world_acoustics,sfx_load_banks,codriver_vo,vo_player,fh1_bank_catalog}.cpp` onto VFS-resolved bank/acoustics paths instead of hardcoded Colorado/Rally paths.
   3. Fold FH2's quad-ambience + `AudioMixerSnapshots` + `.lst` radio track loader cleanly into `VfsAudioHost` / unified `AudioHost`, then **delete** `games/fh2/src/fh2_live_audio_engine.{h,cpp}` (`861 LOC`) and `apps/carview/titles/fh2/fh2_audio_adapter.{h,cpp}` (`397 LOC`).
-  4. Wire `SfxEngine`, `OtherCarAudio`, and `WorldAcoustics` into `GameSession` so FH2, FM3, and FM4 play real retail `.fev`/`.fsb` tires, wind, surfaces, impacts, turbo/backfire, UI cues, and AI car engines — retiring procedural sine-wave synthesis in `libs/audio/src/live_multi_title_mixer.cpp`.
+  4. **Fix missing Radio DJ Voice & Game Voice-Over narration (2026-12-14 playtest report):** Wire FH2's real `Radio_VO_EN.fsb` / `VO_EN` banks and `Radio` DJ/ident state machine + `SatNavVo` (ANNA GPS voice) + `VoPlayer` narration inside the unified VFS `AudioHost` so Radio DJs, festival/arrival/road-trip VOs, and GPS callouts play reliably across all mounted stations and events.
+  5. Wire `SfxEngine`, `OtherCarAudio`, and `WorldAcoustics` into `GameSession` so FH2, FM3, and FM4 play real retail `.fev`/`.fsb` tires, wind, surfaces, impacts, turbo/backfire, UI cues, and AI car engines — retiring procedural sine-wave synthesis in `libs/audio/src/live_multi_title_mixer.cpp`.
 - **Target savings:** `-1,100` to `-1,250 LOC` from FH2 title glue (`3–4` files retired); `0` sine-wave SFX fallback in retail mounted sessions.
 
 ### M6.2 — Shared Peripherals, `CarDamageState`, `SafeReset`, `CutsceneRuntime` & Optical `PhotoMode`
@@ -59,7 +69,7 @@
   1. Parameterize `UpgradeShop` (`libs/garage/` `PartsDb`, aftermarket rims, conversions, live PI & 5-stat previews, auto-upgrade planner) and `LiveryEditor` (per-region Body/Hood/Wing/Mirrors/Rims/Tint/Calipers, `List_SpecialColors`, `Livery.zip` vinyl stack) over `IRacingCatalog` + `VirtualFileSystem` + `Localizer`.
   2. Parameterize `HubRoom` showroom track IDs (`uiautoshow`/`uiworkshop`/`uipaintshop` vs FH2 hubs vs FM3 `UITrack` vs FM4 `Homespace`) and workshop camera XMLs.
   3. Promote shared Xbox 360 UI4 scene binders (`108_C_BUY_CARSELECT`, `114_C_BUY_BUYCAR_COLOR`, `120_P_PRE_SPLASH`, `300_I_OPT_ASSISTS_DIFFICULTY`, `527_C_UPG_UPGRADES`, `568_C_UPG_WIZ_SEARCH`, `830_GAMMA_ADJUST`, `H_CONTROLLER_LOADING_SCREEN`, `H_POST_RACE_RESULTS`, `947_HUD`, `PlayerBar`, `ButtonBar`) and world-map/minimap hosts into `apps/carview/ui/` and `apps/carview/screens/map/` — eliminating hardcoded pixel overrides and `is_fh2()`/`is_fm4()` branches in `MultiGameShell`.
-  4. **Retire** duplicated FH2 garage/shop/overlay/HUD/map glue (`fh2_garage_flow.*`, `fh2_retail_shop_scenes.*`, `fh2_parity_hooks.*`, `fh2_retail_vfs_bridge.*`, `fh2_retail_hud_*`, `fh2_retail_map_*`, `fh2_head_to_head.*`, `fh2_gps_checkpoints.*`, `fh2_world_fx.*`), and route all FH2 UI strings through `stringtables/*.str`.
+  4. **Retire** duplicated FH2 garage/shop/overlay/HUD/map glue (`fh2_garage_flow.*`, `fh2_retail_shop_scenes.*`, `fh2_parity_hooks.*`, `fh2_retail_vfs_bridge.*`, `fh2_retail_hud_*`, `fh2_retail_map_*`, `fh2_head_to_head.*`, `fh2_gps_checkpoints.*`, `fh2_world_fx.*`), route all FH2 UI strings through `stringtables/*.str`, and eliminate the remaining `728–1,015 ms` main-thread `hud_ms`/`input_ms` screen-transition hitches logged in `.local/tooling/m5-gfx1-controller/20261214-191430/playtest/summary.json`.
 - **Target savings:** `-4,500` to `-5,800 LOC` from `apps/carview/titles/fh2/` (`14–18` files retired).
 
 ### M6.4 — Data-Driven Catalogs, Shaders (`MaterialProfile` / `CircuitTrackLighting`) & FM3/FM4 Full Wiring
