@@ -3453,14 +3453,14 @@ void AnimatedWorldSystem::build_spectator_mesh(double eye_x, double eye_y, doubl
   const auto& stand_skel = cat.has_stand_skeleton_data ? cat.stand_skeleton : kDefaultStandSkeleton;
   const auto& sit_skel = cat.has_sit_skeleton_data ? cat.sit_skeleton : kDefaultSitSkeleton;
 #ifdef __ANDROID__
-  const float sprite_dist = std::clamp(post_cfg.crowd_sprite_distance, 18.0f, 26.0f);
-  const float max_crowd_dist = 72.0f;
+  const float sprite_dist = std::clamp(post_cfg.crowd_sprite_distance, 38.0f, 56.0f);
+  const float max_crowd_dist = 220.0f;
 #elif defined(__APPLE__)
-  const float sprite_dist = std::clamp(post_cfg.crowd_sprite_distance, 25.0f, 65.0f);
-  const float max_crowd_dist = std::max(120.0f, sprite_dist + 65.0f);
+  const float sprite_dist = std::clamp(post_cfg.crowd_sprite_distance, 35.0f, 75.0f);
+  const float max_crowd_dist = std::max(240.0f, sprite_dist + 150.0f);
 #else
-  const float sprite_dist = std::clamp(post_cfg.crowd_sprite_distance, 25.0f, 115.0f);
-  const float max_crowd_dist = std::max(120.0f, sprite_dist + 65.0f);
+  const float sprite_dist = std::clamp(post_cfg.crowd_sprite_distance, 35.0f, 115.0f);
+  const float max_crowd_dist = std::max(260.0f, sprite_dist + 160.0f);
 #endif
 
   const bool use_frustum = (frustum != nullptr && frustum->active);
@@ -3573,10 +3573,10 @@ void AnimatedWorldSystem::build_spectator_mesh(double eye_x, double eye_y, doubl
   }
   int new_ground_raycasts = 0;
 #ifdef __ANDROID__
-  constexpr int kMaxNewSpectatorRaycastsPerBuild = 8;
-  constexpr int kMaxSkinned3dSpectators = 32;
+  constexpr int kMaxNewSpectatorRaycastsPerBuild = 24;
+  constexpr int kMaxSkinned3dSpectators = 80;
 #else
-  constexpr int kMaxNewSpectatorRaycastsPerBuild = 16;
+  constexpr int kMaxNewSpectatorRaycastsPerBuild = 32;
   constexpr int kMaxSkinned3dSpectators = 256;
 #endif
   int skinned_3d_count = 0;

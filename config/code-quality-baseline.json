@@ -821,7 +821,7 @@
       "max_capture_lambda_loc": 50
     },
     "libs/race/src/race_director.cpp": {
-      "max_loc": 1125,
+      "max_loc": 1120,
       "max_func_loc": 162,
       "max_capture_lambda_loc": 51
     },
@@ -1019,7 +1019,7 @@
       "max_nesting": 6
     },
     "libs/world/src/vfx.cpp": {
-      "max_loc": 2565,
+      "max_loc": 2564,
       "max_func_loc": 190,
       "max_capture_lambda_loc": 86,
       "max_nesting": 6

@@ -36,6 +36,10 @@ std::vector<std::array<double, 2>> load_route_polyline_xz(const shift::vfs::Virt
                                                           std::string_view world, std::string_view ribbon);
 // The ordered waypoint flags include the finish on authored courses.
 std::vector<CheckpointGate> route_checkpoint_gates(const Route& route, double width_scale);
+// Projects checkpoint gates onto the racing-line spline (monotonic, heading-aware) and widens
+// authored gates that are narrower than the local OWT road corridor across bends.
+void fit_checkpoint_gates_to_spline(const std::vector<AiLinePoint>& points, const std::vector<double>& cum_s,
+                                    bool closed, std::vector<CheckpointGate>& gates, std::vector<double>& out_gate_s);
 void align_finish_checkpoint(const Route& route, CheckpointGate& gate);
 
 // Extracts the authored start/finish line position and unit forward direction from `route`

@@ -550,6 +550,79 @@ void completed_lap_standings() {
   CHECK(car.best_lap_s == 565.225);
 }
 
+void closed_loop_unflagged_owt_and_corner_corridor() {
+  // 1. Multi-segment circuit OWT whose header has closed=false yet closes geometrically near start/finish.
+  race::AiLineFile loop{};
+  loop.closed = false;
+  constexpr int kN = 40;
+  constexpr double kR = 120.0;
+  for (int i = 0; i < kN; ++i) {
+    const double a = double(i) * (2.0 * 3.14159265358979323846 / double(kN));
+    const double ca = std::cos(a), sa = std::sin(a);
+    loop.points.push_back({float(ca * kR), 0.0f, float(sa * kR), float(ca * 8.0), 0.0f, float(sa * 8.0), 0.0f});
+  }
+  loop.points.push_back(loop.points.front());
+
+  race::Route route{};
+  route.transforms.push_back({.name = "start_location_00", .x = 120.0, .y = 0.0, .z = -10.0, .fx = 0.0, .fz = 1.0});
+  route.transforms.push_back({.name = "start_location_01", .x = 120.0, .y = 0.0, .z = -20.0, .fx = 0.0, .fz = 1.0});
+  route.transforms.push_back({.name = "route_waypoint_00",
+                              .x = 0.0,
+                              .y = 0.0,
+                              .z = 120.0,
+                              .fx = -1.0,
+                              .fz = 0.0,
+                              .width = 2.0,
+                              .is_checkpoint = true,
+                              .use_road_width = false});
+  route.transforms.push_back({.name = "route_waypoint_01",
+                              .x = -120.0,
+                              .y = 0.0,
+                              .z = 0.0,
+                              .fx = 0.0,
+                              .fz = -1.0,
+                              .width = 2.0,
+                              .is_checkpoint = true,
+                              .use_road_width = false});
+  route.transforms.push_back({.name = "route_waypoint_02",
+                              .x = 120.0,
+                              .y = 0.0,
+                              .z = 0.0,
+                              .fx = 0.0,
+                              .fz = 1.0,
+                              .width = 2.0,
+                              .is_checkpoint = true,
+                              .use_road_width = false});
+  route.transforms.push_back({.name = "finish_line", .x = 120.0, .y = 0.0, .z = 0.0, .fx = 0.0, .fz = 1.0});
+
+  race::align_racing_line_to_route(route, loop);
+  CHECK(loop.closed);
+  CHECK(loop.points.size() >= 40u);
+
+  // 2. Corner checkpoint narrower than the curved OWT road edge widens to cover the road corridor.
+  race::AiLineFile bend{};
+  bend.closed = false;
+  bend.points = {{0, 0, 0, 10, 0, 0, 0},   {0, 0, 15, 10, 0, 0, 0},   {0, 0, 30, 8, 0, 6, 0},
+                 {-12, 0, 42, 6, 0, 8, 0}, {-28, 0, 48, 2, 0, 10, 0}, {-45, 0, 48, 0, 0, 10, 0}};
+  const race::OwtRacingLineProvider provider(bend);
+  race::RaceDirector dir;
+  race::RaceRulesConfig rules{};
+  rules.mode = race::RaceModeKind::kPointToPoint;
+  dir.configure(provider, rules, 1);
+  // Narrow authored gate right at the bend apex (half_width=8m < road outer edge crossing).
+  dir.set_checkpoint_gates({{0, 0.0, 0.0, 30.0, -0.6, 0.8, 8.0, false}, {1, -45.0, 0.0, 48.0, -1.0, 0.0, 10.0, true}});
+  drive::Vehicle car(drive::CarParams{});
+  const drive::Vehicle* const field[] = {&car};
+  for (const auto& p : bend.points) {
+    car.place({double(p.x) + double(p.lx), 0.0, double(p.z) + double(p.lz)}, 0.0);
+    dir.step(field, 0.05);
+    CHECK(!dir.racer(0)->missed_checkpoint);
+  }
+  car.place({-48.0, 0.0, 48.0}, 0.0);
+  dir.step(field, 0.05);
+  CHECK(dir.racer(0)->finished);
+}
+
 }  // namespace
 
 int main() {
@@ -564,6 +637,7 @@ int main() {
   authored_checkpoint_crossings();
   street_chicane_checkpoint_crossings();
   missed_checkpoint_hairpin_and_fade();
+  closed_loop_unflagged_owt_and_corner_corridor();
   career_restriction_engine_placement_and_cylinders();
   if (failures) {
     std::printf("race_flow_tests: %d failure(s)\n", failures);

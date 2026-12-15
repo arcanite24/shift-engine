@@ -132,11 +132,21 @@ void align_racing_line_to_route(const Route& route, AiLineFile& line, const traf
       return std::hypot(point.x - transform.x, point.y - transform.y, point.z - transform.z);
     });
   };
+  const auto slots = route.slots();
+  // Some multi-segment OWTM v2 circuits store closed=0 in the header even though the spline
+  // closes back on itself and finish_line sits at the start grid rather than the far end.
+  if (!line.closed && points.size() >= 16u && !slots.empty()) {
+    const double end_gap = std::hypot(double(points.front().x) - double(points.back().x),
+                                      double(points.front().z) - double(points.back().z));
+    const double grid_to_finish = std::hypot(slots.front()->x - finish->x, slots.front()->z - finish->z);
+    if (end_gap < 25.0 && grid_to_finish < 150.0 && centre_length(line) > 400.0) {
+      line.closed = true;
+    }
+  }
   if (line.closed) {
     std::rotate(points.begin(), nearest(points.begin(), *finish), points.end());
     return;
   }
-  const auto slots = route.slots();
   if (slots.empty()) return;
   const auto first = nearest(points.begin(), *slots.back());
   const auto last = nearest(first, *finish);
@@ -152,6 +162,90 @@ void align_racing_line_to_route(const Route& route, AiLineFile& line, const traf
     points.erase(last + 2, points.end());
   }
   if (first != points.begin()) points.erase(points.begin(), first - 1);
+}
+
+void fit_checkpoint_gates_to_spline(const std::vector<AiLinePoint>& points, const std::vector<double>& cum_s,
+                                    bool closed, std::vector<CheckpointGate>& gates, std::vector<double>& out_gate_s) {
+  out_gate_s.clear();
+  if (points.empty() || cum_s.size() != points.size() || gates.empty()) return;
+  const size_t npts = points.size();
+  out_gate_s.reserve(gates.size());
+
+  auto spline_tangent_xz = [&](size_t idx, double& tx, double& tz) -> bool {
+    const size_t next = (idx + 1u < npts) ? (idx + 1u) : (closed ? 0u : idx);
+    const size_t prev = (idx > 0u) ? (idx - 1u) : (closed ? (npts - 1u) : 0u);
+    tx = double(points[next].x) - double(points[prev].x);
+    tz = double(points[next].z) - double(points[prev].z);
+    const double len = std::hypot(tx, tz);
+    if (len <= 1e-6) return false;
+    tx /= len;
+    tz /= len;
+    return true;
+  };
+
+  size_t prev_idx = 0u;
+  for (size_t gi = 0u; gi < gates.size(); ++gi) {
+    auto& g = gates[gi];
+    size_t best_idx = 0u;
+    double best_score = std::numeric_limits<double>::infinity();
+    for (size_t i = 0u; i < npts; ++i) {
+      const double dist = std::hypot(double(points[i].x) - g.x, double(points[i].z) - g.z);
+      double penalty = 0.0;
+      double tx = 0.0, tz = 0.0;
+      if (spline_tangent_xz(i, tx, tz)) {
+        const double dot = tx * g.dir_x + tz * g.dir_z;
+        if (dot < 0.0) penalty += 60.0;
+      }
+      if (gi > 0u && !g.is_finish && i < prev_idx) penalty += 15.0;
+      const double score = dist + penalty;
+      if (score < best_score) {
+        best_score = score;
+        best_idx = i;
+      }
+    }
+    prev_idx = best_idx;
+    out_gate_s.push_back(cum_s[best_idx]);
+
+    const auto& pb = points[best_idx];
+    const double nearest_dist = std::hypot(double(pb.x) - g.x, double(pb.z) - g.z);
+    const double owt_hw = std::hypot(double(pb.lx), double(pb.lz));
+    if (nearest_dist >= 35.0 || owt_hw <= 1e-3) continue;
+
+    const double fx = g.dir_x, fz = g.dir_z;
+    const double rx = fz, rz = -fx;
+    double req_hw = g.half_width_m;
+    const double center_lat = std::fabs((double(pb.x) - g.x) * rx + (double(pb.z) - g.z) * rz);
+    req_hw = std::max(req_hw, center_lat + owt_hw + 1.5);
+
+    constexpr double kLaneScales[3] = {-1.0, 0.0, 1.0};
+    for (double lane_s : kLaneScales) {
+      for (int off = -8; off < 8; ++off) {
+        int i0 = int(best_idx) + off;
+        int i1 = i0 + 1;
+        if (closed) {
+          i0 = (i0 % int(npts) + int(npts)) % int(npts);
+          i1 = (i1 % int(npts) + int(npts)) % int(npts);
+        } else if (i0 < 0 || i1 >= int(npts)) {
+          continue;
+        }
+        const auto& a = points[size_t(i0)];
+        const auto& b = points[size_t(i1)];
+        const double x0 = double(a.x) + double(a.lx) * lane_s;
+        const double z0 = double(a.z) + double(a.lz) * lane_s;
+        const double x1 = double(b.x) + double(b.lx) * lane_s;
+        const double z1 = double(b.z) + double(b.lz) * lane_s;
+        const double s0 = (x0 - g.x) * fx + (z0 - g.z) * fz;
+        const double s1 = (x1 - g.x) * fx + (z1 - g.z) * fz;
+        if (!(s0 <= 0.0 && s1 >= 0.0 && s1 - s0 > 1e-6)) continue;
+        const double t = -s0 / (s1 - s0);
+        const double cx = x0 + (x1 - x0) * t;
+        const double cz = z0 + (z1 - z0) * t;
+        const double clat = std::fabs((cx - g.x) * rx + (cz - g.z) * rz);
+        if (clat < 45.0) req_hw = std::max(req_hw, clat + 1.5);
+      }
+    }
+    g.half_width_m = req_hw;
+  }
 }
 
 std::vector<CheckpointGate> route_checkpoint_gates(const Route& route, double width_scale) {

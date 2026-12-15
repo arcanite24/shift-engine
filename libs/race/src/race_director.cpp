@@ -5,6 +5,7 @@
 #include <numeric>
 
 #include "drive/ai_pursuit.h"
+#include "race/route_grid_builder.h"
 #include "race/session.h"
 
 namespace race {
@@ -317,14 +318,8 @@ void RaceDirector::set_checkpoint_gates(std::vector<CheckpointGate> gates) {
       g.dir_z = 1.0;
     }
     g.half_width_m = std::max(1.0, g.half_width_m);
-
-    if (!points_.empty()) {
-      // A lookup seeded at the start can stop on a nearby leg of a switchback.
-      const auto nearest = std::ranges::min_element(
-          points_, {}, [&g](const AiLinePoint& p) { return std::hypot(p.x - g.x, p.z - g.z); });
-      checkpoint_gate_s_.push_back(cum_s_[size_t(nearest - points_.begin())]);
-    }
   }
+  fit_checkpoint_gates_to_spline(points_, cum_s_, closed_, checkpoint_gates_, checkpoint_gate_s_);
 
   if (checkpoint_tracking_.size() != racers_.size()) {
     checkpoint_tracking_.assign(racers_.size(), RacerCheckpointTracking{});

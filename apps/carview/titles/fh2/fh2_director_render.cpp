@@ -271,10 +271,10 @@ void Fh2SessionDirector::push_title_vfx(GameSession& s, const std::array<float, 
     const drive::Vec3 vp = s.sys.vehicles[0]->position();
     if (std::hypot(vp.x - map_waypoint_pos_[0], vp.z - map_waypoint_pos_[2]) < 35.0) map_waypoint_active_ = false;
   }
-  const bool active_event_mode =
-      (s.total_cars > 1u) || (s.mode_lo == "race") || (s.mode_lo == "championship") || (s.mode_lo == "showcase") ||
-      (s.mode_lo == "bucketlist") || showcase_dir_.active() || intro_active_ ||
-      (fh2_session_ && (fh2_session_->championship().is_active() || fh2_session_->bucket_list().is_active()));
+  if (boot_flow_.enabled() && boot_flow_.controller().stage() == shift::games::fh2::Fh2FlowStage::kHuracanArrivalDrive)
+    return;
+  const bool active_event_mode = (s.sys.racing_line != nullptr) || showcase_dir_.active() ||
+                                 (fh2_session_ && fh2_session_->bucket_list().is_active());
   CheckpointArchGpuPose h2h_fin_arch{};
   if (h2h_.active()) {
     const drive::Vec3 hfin = h2h_.finish_pos();
@@ -299,8 +299,6 @@ void Fh2SessionDirector::push_title_vfx(GameSession& s, const std::array<float, 
   build_open_world_checkpoints(*s.sys.vehicles[0], s.backend->collision(), s.sys.racing_line, s.sys.director, cp_nav,
                                active_event_mode, s.mode_lo, map_waypoint_active_, map_waypoint_pos_, float(s.vfx_time),
                                frame_checkpoints, alpha_sprites, add_sprites, h2h_.active() ? &h2h_fin_arch : nullptr);
-  if (boot_flow_.enabled() && boot_flow_.controller().stage() == shift::games::fh2::Fh2FlowStage::kHuracanArrivalDrive)
-    frame_checkpoints.clear();
 }
 
 void Fh2SessionDirector::populate_mode_toasts(const GameSession& s, HudModeOverlay& ov) const {

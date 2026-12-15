@@ -303,7 +303,7 @@ void GameSession::push_frame_vfx(const std::array<float, 3>& cam_eye, float sim_
     anim_world.build_pgeo_instances(cam_eye[0], cam_eye[1], cam_eye[2], sim_time_s, sys.ground, pgeo_insts,
                                     anim_debris);
     sys.gpu_host.set_pgeo_instances(pgeo_insts);
-    anim_world.build_mesh(cam_eye[0], cam_eye[1], cam_eye[2], sim_time_s, sys.ground, anim_debris, true, true);
+    anim_world.build_mesh(cam_eye[0], cam_eye[1], cam_eye[2], sim_time_s, sys.ground, anim_debris, false, true);
     if (!anim_debris.empty()) debris_tris.insert(debris_tris.end(), anim_debris.begin(), anim_debris.end());
   }
   sys.gpu_host.set_debris_mesh(debris_tris);

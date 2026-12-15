@@ -800,7 +800,6 @@ void ParticleSystem::rebuild_prepared_emitters() {
         if (const auto tit = triggerable_by_name_.find(to_lower(tname));
             tit != triggerable_by_name_.end() && tit->second < emitters.size()) {
           const auto& linked = emitters[tit->second];
-          if (to_lower(linked.effect) == "amb_camera_flash") continue;
           if (!linked.effect.empty()) target_eff = linked.effect;
           pe.spawn_pos = linked.pos;
           pe.spawn_dir = linked.y_axis;
@@ -810,9 +809,9 @@ void ParticleSystem::rebuild_prepared_emitters() {
           pe.height = linked.height;
           pe.radius = linked.radius;
         }
-
-        const auto expanded = expand_composite_effect(target_eff);
         const std::string target_low = to_lower(target_eff);
+        if (target_low == "amb_camera_flash" || target_low.find("birds_flocking") != std::string::npos) continue;
+        const auto expanded = expand_composite_effect(target_eff);
         pe.is_firework = (target_low.find("firework") != std::string::npos ||
                           to_lower(em.name).find("firework") != std::string::npos);
         pe.effects.reserve(expanded.size());
@@ -1023,8 +1022,8 @@ void ParticleSystem::emit_world_continuous(const ParticleEffectDef& def, const s
                                            const std::array<float, 3>& emit_dir, float dt, float intensity_scale,
                                            uint64_t emitter_key, bool is_point_emitter) {
   if (dt <= 0.0f || intensity_scale <= 0.01f) return;
-  // Cap point/superspray world emitter spawn rates so stacked quads never blow out to solid white piles.
-  const float max_rate = is_point_emitter ? 8.5f : 14.0f;
+  const bool slow_sky = (def.name == "amb_balloon" || def.name == "amb_lantern");
+  const float max_rate = slow_sky ? 0.75f : (is_point_emitter ? 8.5f : 14.0f);
   const float rate = std::min(std::max(0.0f, def.quantity), max_rate) * std::clamp(intensity_scale, 0.0f, 1.25f);
   float& acc = accumulators_[emitter_key];
   acc += rate * dt;
