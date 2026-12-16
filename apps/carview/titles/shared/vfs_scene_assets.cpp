@@ -268,6 +268,19 @@ bool SceneHost::load_and_upload_car(const shift::vfs::VirtualFileSystem& vfs,
                             bundle.body_lift_y, prefer_slod, for_player, out_asset_index, error);
 }
 
+bool SceneHost::upload_prebaked_car(VfsCarBakeBundle&& bundle, bool prefer_slod, bool for_player,
+                                    LoadedCarStats& out_stats, size_t& out_asset_index, std::string& error) {
+  if (!primary_) {
+    error = "SceneHost not initialized";
+    return false;
+  }
+  out_stats = bundle.stats;
+  store_vfs_car_paint(this, cars_.size(), std::move(bundle.paint));
+  return register_car_bakes(std::move(bundle.car), std::move(bundle.wheel), std::move(bundle.tyre),
+                            std::move(bundle.tyre_textures), std::move(bundle.shared), std::move(bundle.stats),
+                            bundle.body_lift_y, prefer_slod, for_player, out_asset_index, error);
+}
+
 bool SceneHost::upload_procedural_car(std::string_view media_name, const std::array<float, 3>& paint_rgb,
                                       LoadedCarStats& out_stats, size_t& out_asset_idx, std::string& error) {
   VfsCarBakeBundle bundle{};

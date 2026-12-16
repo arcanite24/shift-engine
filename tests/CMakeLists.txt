@@ -1250,3 +1250,16 @@ if(SHIFT_BUILD_CARVIEW)
   endif()
   add_test(NAME shared_workshop_livery_tests COMMAND shared_workshop_livery_tests)
 endif()
+
+if(SHIFT_BUILD_FORZATECH_RENDER AND NOT EMSCRIPTEN)
+  add_executable(forzatech_render_borrowed_tests forzatech_render_borrowed_tests.cpp)
+  target_link_libraries(forzatech_render_borrowed_tests PRIVATE shift_forzatech_render shift_volk)
+  if(WIN32)
+    add_custom_command(TARGET forzatech_render_borrowed_tests POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        $<TARGET_FILE:shift_forzatech_render>
+        $<TARGET_FILE_DIR:forzatech_render_borrowed_tests>)
+  endif()
+  add_test(NAME forzatech_render_borrowed_tests COMMAND forzatech_render_borrowed_tests)
+  set_tests_properties(forzatech_render_borrowed_tests PROPERTIES SKIP_RETURN_CODE 77)
+endif()

@@ -574,9 +574,9 @@ class Showroom {
   // Restores factory body paint, finishes, regions, rim & caliper tints.
   void reset_paint_spec();
   bool wheel_is_paintable() const { return options_.visual.wheel_is_paintable; }
-  // Uploads a composited 1024x1024 RGBA8 custom vinyl livery texture onto GPU
-  // and binds it onto all car paint material descriptor sets.
-  bool set_custom_livery(const uint8_t* rgba, uint32_t width, uint32_t height, std::string& error);
+  // Uploads a custom livery (RGBA8/BC1/BC3) onto GPU and binds it to paint material sets.
+  bool set_custom_livery(const uint8_t* data, uint32_t width, uint32_t height, std::string& error,
+                         cars::bake::TextureFormat fmt = cars::bake::TextureFormat::kRgba8, size_t byte_len = 0);
   // Unbinds & destroys any custom vinyl livery, restoring the car's stock binding 2 texture.
   void clear_custom_livery();
   // Applies cosmetic impact deformation, scratches, cracked glass, and body/tyre dirt.

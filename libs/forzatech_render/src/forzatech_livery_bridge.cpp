@@ -1,0 +1,178 @@
+// Native BC1/BC3/RGBA8 livery upload & AVX2/NEON vector livery compositor bridge.
+#include "forzatech_livery_bridge.h"
+
+#include <algorithm>
+#include <span>
+
+#include "forzatech_context_internal.h"
+#include "render/scene_host.h"
+#include "shift/core/string_utils.h"
+
+namespace shift::forzatech_render {
+
+namespace {
+
+bool map_livery_format(uint32_t fmt, cars::bake::TextureFormat& out) {
+  switch (fmt) {
+    case SHIFT_LIVERY_FMT_RGBA8:
+      out = cars::bake::TextureFormat::kRgba8;
+      return true;
+    case SHIFT_LIVERY_FMT_BC1:
+      out = cars::bake::TextureFormat::kBc1;
+      return true;
+    case SHIFT_LIVERY_FMT_BC3:
+      out = cars::bake::TextureFormat::kBc3;
+      return true;
+    default:
+      return false;
+  }
+}
+
+cars::LiveryPlaneKind map_plane_kind(int32_t plane) {
+  if (plane < 0 || plane >= int(cars::LiveryPlaneKind::kCount)) return cars::LiveryPlaneKind::kFullAtlas;
+  return static_cast<cars::LiveryPlaneKind>(plane);
+}
+
+}  // namespace
+
+void ForzaTechLiveryBridge::set_game_root(const std::filesystem::path& game_root) {
+  if (game_root == game_root_) return;
+  game_root_ = game_root;
+  lib_attempted_ = false;
+  masks_cache_.clear();
+}
+
+void ForzaTechLiveryBridge::ensure_library_loaded() {
+  if (lib_attempted_ || game_root_.empty()) return;
+  lib_attempted_ = true;
+  std::error_code ec;
+  const auto p1 = game_root_ / "media" / "Livery.zip";
+  const auto p2 = game_root_ / "Media" / "Livery.zip";
+  std::string err;
+  if (std::filesystem::exists(p1, ec)) {
+    (void)lib_.open(p1, &err);
+  } else if (std::filesystem::exists(p2, ec)) {
+    (void)lib_.open(p2, &err);
+  }
+}
+
+const cars::LiveryMaskSet* ForzaTechLiveryBridge::load_masks_cached(const std::string& car_media) {
+  if (car_media.empty() || game_root_.empty()) return nullptr;
+  const std::string key = shift::core::lower_ascii(car_media);
+  auto it = masks_cache_.find(key);
+  if (it != masks_cache_.end()) return it->second.empty() ? nullptr : &it->second;
+  cars::LiveryMaskSet masks;
+  std::string err;
+  (void)cars::load_livery_masks_for_car(game_root_, car_media, masks, &err);
+  auto [ins, ok] = masks_cache_.emplace(key, std::move(masks));
+  return ins->second.empty() ? nullptr : &ins->second;
+}
+
+bool ForzaTechLiveryBridge::upload_encoded(carview::SceneHost& scene, size_t asset_index, const uint8_t* data,
+                                           size_t data_bytes, uint32_t width, uint32_t height, uint32_t format,
+                                           std::string& error) {
+  cars::bake::TextureFormat bake_fmt = cars::bake::TextureFormat::kRgba8;
+  if (!data || data_bytes == 0u || width == 0u || height == 0u || !map_livery_format(format, bake_fmt)) {
+    error = "invalid encoded livery parameters";
+    return false;
+  }
+  return scene.set_car_livery_encoded(asset_index, std::span<const uint8_t>(data, data_bytes), width, height, bake_fmt,
+                                      error);
+}
+
+bool ForzaTechLiveryBridge::compose_and_upload(carview::SceneHost& scene, size_t asset_index,
+                                               const char* car_media_name, const ShiftVinylLayerDesc* layers,
+                                               uint32_t layer_count, uint32_t size, std::string& error) {
+  if (!layers || layer_count == 0u) {
+    error = "empty vinyl layer stack";
+    return false;
+  }
+  ensure_library_loaded();
+  cars::LiveryDocument doc;
+  doc.layers.reserve(layer_count);
+  for (uint32_t i = 0; i < layer_count; ++i) {
+    const ShiftVinylLayerDesc& src = layers[i];
+    cars::VinylLayer dst{};
+    dst.shape_path = (src.shape_path && src.shape_path[0]) ? src.shape_path : "@rect";
+    dst.plane = map_plane_kind(src.plane);
+    dst.x = src.x;
+    dst.y = src.y;
+    dst.scale_x = src.scale_x;
+    dst.scale_y = src.scale_y;
+    dst.rot_deg = src.rot_deg;
+    dst.skew = src.skew;
+    dst.rgb = src.rgb & 0xFFFFFFu;
+    dst.alpha = std::clamp(src.alpha, 0.0f, 1.0f);
+    dst.flip_x = src.flip_x != 0u;
+    dst.flip_y = src.flip_y != 0u;
+    dst.is_mask = src.is_mask != 0u;
+    dst.visible = true;
+    doc.layers.push_back(std::move(dst));
+  }
+  const uint32_t tex_size = (size >= 256u && size <= 2048u) ? size : 1024u;
+  const cars::LiveryMaskSet* masks =
+      (car_media_name && car_media_name[0]) ? load_masks_cached(car_media_name) : nullptr;
+  const auto* planes = scene.car_livery_planes(asset_index);
+  if (!cars::composite_livery(doc, lib_.is_open() ? &lib_ : nullptr, planes, compose_rgba_, tex_size, masks)) {
+    error = "composite_livery failed";
+    return false;
+  }
+  return scene.set_car_livery_rgba(asset_index, compose_rgba_, tex_size, tex_size, error);
+}
+
+}  // namespace shift::forzatech_render
+
+extern "C" {
+
+SHIFT_RENDER_API int32_t shift_render_set_car_livery_rgba(ShiftRenderContext* ctx, uint64_t stable_id,
+                                                          const uint8_t* rgba, uint32_t width, uint32_t height,
+                                                          char* err_buf, size_t err_cap) {
+  if (!ctx || !ctx->scene || !rgba || width == 0u || height == 0u) return -1;
+  auto it = ctx->car_asset_by_stable_id.find(stable_id);
+  if (it == ctx->car_asset_by_stable_id.end()) return 1;
+  std::string err;
+  const size_t bytes = size_t(width) * size_t(height) * 4u;
+  if (!ctx->scene->set_car_livery_rgba(it->second, std::span<const uint8_t>(rgba, bytes), width, height, err)) {
+    shift::forzatech_render::copy_error_str(err, err_buf, err_cap);
+    return -2;
+  }
+  return 0;
+}
+
+SHIFT_RENDER_API int32_t shift_render_set_car_livery_blocks(ShiftRenderContext* ctx, uint64_t stable_id,
+                                                            const uint8_t* data, size_t data_bytes, uint32_t width,
+                                                            uint32_t height, uint32_t format, char* err_buf,
+                                                            size_t err_cap) {
+  if (!ctx || !ctx->scene || !ctx->livery || !data || data_bytes == 0u || width == 0u || height == 0u) return -1;
+  auto it = ctx->car_asset_by_stable_id.find(stable_id);
+  if (it == ctx->car_asset_by_stable_id.end()) return 1;
+  std::string err;
+  if (!ctx->livery->upload_encoded(*ctx->scene, it->second, data, data_bytes, width, height, format, err)) {
+    shift::forzatech_render::copy_error_str(err, err_buf, err_cap);
+    return -2;
+  }
+  return 0;
+}
+
+SHIFT_RENDER_API int32_t shift_render_compose_car_livery(ShiftRenderContext* ctx, uint64_t stable_id,
+                                                         const char* car_media_name, const ShiftVinylLayerDesc* layers,
+                                                         uint32_t layer_count, uint32_t size, char* err_buf,
+                                                         size_t err_cap) {
+  if (!ctx || !ctx->scene || !ctx->livery || !layers || layer_count == 0u) return -1;
+  auto it = ctx->car_asset_by_stable_id.find(stable_id);
+  if (it == ctx->car_asset_by_stable_id.end()) return 1;
+  std::string err;
+  if (!ctx->livery->compose_and_upload(*ctx->scene, it->second, car_media_name, layers, layer_count, size, err)) {
+    shift::forzatech_render::copy_error_str(err, err_buf, err_cap);
+    return -2;
+  }
+  return 0;
+}
+
+SHIFT_RENDER_API void shift_render_clear_car_livery(ShiftRenderContext* ctx, uint64_t stable_id) {
+  if (!ctx || !ctx->scene) return;
+  auto it = ctx->car_asset_by_stable_id.find(stable_id);
+  if (it != ctx->car_asset_by_stable_id.end()) ctx->scene->clear_car_livery(it->second);
+}
+
+}  // extern "C"

@@ -354,7 +354,7 @@ void collect_pgeo_tile_instances(const fh1::PgeoTile& tile, const ft360::PvsObje
   const double dx = std::max({0.0, min_x - focus_x, focus_x - max_x});
   const double dz = std::max({0.0, min_z - focus_z, focus_z - max_z});
   const double td2 = dx * dx + dz * dz;
-  if (td2 <= 1500.0 * 1500.0) bb.append_tile(tile, pvs_table, focus_x, focus_z, 1500.0);
+  if (td2 <= 2600.0 * 2600.0) bb.append_tile(tile, pvs_table, focus_x, focus_z, 2600.0);
   if (td2 > prop_rad * prop_rad) return;
 
   for (const auto& grp : tile.groups) {

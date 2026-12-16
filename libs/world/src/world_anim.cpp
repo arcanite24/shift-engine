@@ -3112,11 +3112,11 @@ void AnimatedWorldSystem::build_mesh(double eye_x, double eye_y, double eye_z, f
           tf.ox = ox;
           tf.gy = sample.y;
           tf.oz = oz;
-          tf.h_base = 0.24f + 0.22f * posix_lcg_u(seed);
-          const float w = 0.085f + 0.065f * posix_lcg_u(seed);
+          tf.h_base = 0.16f + 0.14f * posix_lcg_u(seed);
+          const float w = 0.055f + 0.040f * posix_lcg_u(seed);
           const float dry = posix_lcg_u(seed);
-          tf.col = {clamp_u8(74.0f + dry * 48.0f), clamp_u8(88.0f + (1.0f - dry) * 28.0f),
-                    clamp_u8(42.0f + dry * 16.0f), 255};
+          tf.col = {clamp_u8(108.0f + dry * 38.0f), clamp_u8(88.0f + (1.0f - dry) * 26.0f),
+                    clamp_u8(48.0f + dry * 16.0f), 255};
           const float ang = posix_lcg_u(seed) * kPi;
           for (int b = 0; b < 3; ++b) {
             const float a = ang + float(b) * (kPi * 0.6667f);

@@ -1,97 +1,5 @@
-# Shaders: compiled from GLSL when a compiler is found, else the committed
-# SPIR-V in shaders/prebuilt (tools/regenerate-shaders.py refreshes it).
-set(SHIFT_GLSL_COMPILER "" CACHE FILEPATH "glslangValidator or glslc (optional)")
-if(NOT SHIFT_GLSL_COMPILER)
-  find_program(SHIFT_GLSL_FOUND NAMES glslc glslangValidator
-    HINTS "$ENV{VULKAN_SDK}/Bin" "$ENV{VULKAN_SDK}/bin")
-  if(SHIFT_GLSL_FOUND)
-    set(SHIFT_GLSL_COMPILER "${SHIFT_GLSL_FOUND}")
-  endif()
-endif()
-find_program(SHIFT_SPIRV_OPT NAMES spirv-opt
-  HINTS "$ENV{VULKAN_SDK}/Bin" "$ENV{VULKAN_SDK}/bin")
-
-set(shader_dir "${CMAKE_CURRENT_SOURCE_DIR}/shaders")
-set(generated "${CMAKE_CURRENT_BINARY_DIR}/generated")
-file(MAKE_DIRECTORY "${generated}")
-set(shader_headers "")
-set(carview_shaders car.vert car.frag showroom.vert showroom.frag showroom_opaque.frag mask.frag world.vert world.frag world_opaque.frag world_gpu.vert world_gpu.frag world_gpu_opaque.frag world_tree_gpu.vert world_cull.comp tree_cull.comp hiz_gen.comp post.vert post.frag bloom_down.frag bloom_up.frag ssao.frag sscs.frag ssr.frag volumetric.frag fxaa.frag upscale.frag motion_vectors.frag mblur_tile.frag temporal_upscale.frag inspector_preview.frag hdr_output.frag shadow.frag ui.vert ui.frag ui_fast.vert ui_fast.frag ui4_mesh.vert ui4_mesh.frag ui_blur.frag sky.vert sky.frag stars.vert stars.frag glow.vert glow.frag particle.vert particle.frag skid.vert skid.frag env_prefilter.frag contact_shadow.vert contact_shadow.frag)
-if(SHIFT_ENABLE_RAY_TRACING)
-  list(APPEND carview_shaders rt_reflections.comp rt_shadows.comp rt_ao.comp rt_pathtrace.comp rt_svgf_temporal.comp rt_svgf_atrous.comp rt_composite.comp)
-endif()
-if(EMSCRIPTEN)
-  if(DEFINED ENV{EMSDK_PYTHON} AND EXISTS "$ENV{EMSDK_PYTHON}")
-    set(SHIFT_WGSL_PYTHON "$ENV{EMSDK_PYTHON}")
-  else()
-    find_package(Python3 REQUIRED COMPONENTS Interpreter)
-    set(SHIFT_WGSL_PYTHON "${Python3_EXECUTABLE}")
-  endif()
-  foreach(shader ${carview_shaders})
-    string(REPLACE "." "_" id "${shader}")
-    string(SUBSTRING "${id}" 0 1 first)
-    string(TOUPPER "${first}" first)
-    string(SUBSTRING "${id}" 1 -1 rest)
-    set(wgsl "${shader_dir}/prebuilt/wgsl/${shader}.wgsl")
-    set(header "${generated}/${id}_spv.h")
-    if(EXISTS "${wgsl}")
-      set(_wgsl_in "${wgsl}")
-      set(_wgsl_dep "${wgsl}")
-    else()
-      set(_wgsl_in "NONE")
-      set(_wgsl_dep "")
-    endif()
-    add_custom_command(OUTPUT "${header}"
-      COMMAND "${SHIFT_WGSL_PYTHON}" "${PROJECT_SOURCE_DIR}/tools/embed-wgsl.py"
-              "${_wgsl_in}" "${header}" "k${first}${rest}_spv"
-      DEPENDS ${_wgsl_dep} "${PROJECT_SOURCE_DIR}/tools/embed-wgsl.py" VERBATIM)
-    list(APPEND shader_headers "${header}")
-  endforeach()
-  message(STATUS "carview shaders: embedding prebuilt WebGPU WGSL shaders")
-else()
-  foreach(shader ${carview_shaders})
-    string(REPLACE "." "_" id "${shader}")
-    string(SUBSTRING "${id}" 0 1 first)
-    string(TOUPPER "${first}" first)
-    string(SUBSTRING "${id}" 1 -1 rest)
-    set(source "${shader_dir}/${shader}")
-    set(header "${generated}/${id}_spv.h")
-    if(SHIFT_GLSL_COMPILER)
-      set(spv "${generated}/${shader}.spv")
-      get_filename_component(compiler_name "${SHIFT_GLSL_COMPILER}" NAME_WE)
-      if(compiler_name STREQUAL "glslc")
-        set(compile_args -O --target-env=vulkan1.3 -o "${spv}" "${source}")
-        add_custom_command(OUTPUT "${spv}"
-          COMMAND "${SHIFT_GLSL_COMPILER}" ${compile_args}
-          DEPENDS "${source}" "${shader_dir}/world_vert.glsl" "${shader_dir}/world_frag.glsl" "${shader_dir}/showroom_frag.glsl" "${shader_dir}/rt_common.glsl" VERBATIM)
-      elseif(SHIFT_SPIRV_OPT)
-        # Run spirv-opt -O after glslangValidator so large uber-shaders stay compact
-        # and avoid Apple M4 AGX MCObjectStreamer codegen faults on MoltenVK/Metal.
-        set(compile_args -V --target-env vulkan1.3 -o "${spv}" "${source}")
-        add_custom_command(OUTPUT "${spv}"
-          COMMAND "${SHIFT_GLSL_COMPILER}" ${compile_args}
-          COMMAND "${SHIFT_SPIRV_OPT}" -O "${spv}" -o "${spv}"
-          DEPENDS "${source}" "${shader_dir}/world_vert.glsl" "${shader_dir}/world_frag.glsl" "${shader_dir}/showroom_frag.glsl" "${shader_dir}/rt_common.glsl" VERBATIM)
-      else()
-        set(compile_args -V --target-env vulkan1.3 -o "${spv}" "${source}")
-        add_custom_command(OUTPUT "${spv}"
-          COMMAND "${SHIFT_GLSL_COMPILER}" ${compile_args}
-          DEPENDS "${source}" "${shader_dir}/world_vert.glsl" "${shader_dir}/world_frag.glsl" "${shader_dir}/showroom_frag.glsl" "${shader_dir}/rt_common.glsl" VERBATIM)
-      endif()
-    else()
-      set(spv "${shader_dir}/prebuilt/${shader}.spv")
-    endif()
-    add_custom_command(OUTPUT "${header}"
-      COMMAND "${CMAKE_COMMAND}" -DINPUT=${spv} -DOUTPUT=${header} -DNAME=k${first}${rest}_spv
-              -P "${PROJECT_SOURCE_DIR}/cmake/EmbedSpirv.cmake"
-      DEPENDS "${spv}" "${PROJECT_SOURCE_DIR}/cmake/EmbedSpirv.cmake" VERBATIM)
-    list(APPEND shader_headers "${header}")
-  endforeach()
-  if(SHIFT_GLSL_COMPILER)
-    message(STATUS "carview shaders: compiled with ${SHIFT_GLSL_COMPILER}")
-  else()
-    message(STATUS "carview shaders: no GLSL compiler found, using shaders/prebuilt")
-  endif()
-endif()
+include(ShiftShaders)
+shift_ensure_carview_shaders(generated shader_headers)
 
 set(SHIFT_GIT_COMMIT "unknown")
 find_package(Git QUIET)
@@ -117,6 +25,7 @@ add_library(carview_render STATIC
   renderer_frame.cpp
   renderer_ui.cpp
   renderer_swapchain.cpp
+  render/borrowed_queue_hooks.cpp
   render/showroom_core.cpp
   titles/fh1/fh1_disc_car_cache.cpp
   titles/fh1/fh1_car_loader.cpp
@@ -179,6 +88,7 @@ add_library(carview_render STATIC
   render/world_lights.cpp
   render/world_props_overlay.cpp
   ${shader_headers})
+add_dependencies(carview_render shift_carview_shaders_gen)
 set_target_properties(carview_render PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(carview_render PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}" "${generated}")
 target_compile_definitions(carview_render PUBLIC

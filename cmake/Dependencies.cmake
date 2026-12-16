@@ -52,7 +52,7 @@ target_include_directories(shift_dr_libs INTERFACE "${dr_libs_SOURCE_DIR}")
 
 include(FFmpegXma2)
 
-if(SHIFT_BUILD_CARVIEW)
+if(SHIFT_BUILD_CARVIEW OR SHIFT_BUILD_FORZATECH_RENDER)
   if(EMSCRIPTEN)
     # Khronos Vulkan-Headers (header-only struct/enum definitions) backing our
     # WebGPU (emdawnwebgpu) shim in apps/carview/webgpu/.
@@ -95,6 +95,7 @@ if(SHIFT_BUILD_CARVIEW)
       SOURCE_SUBDIR _no_cmake_)
     FetchContent_MakeAvailable(vulkan_headers volk)
     add_library(shift_volk STATIC "${volk_SOURCE_DIR}/volk.c")
+    set_target_properties(shift_volk PROPERTIES POSITION_INDEPENDENT_CODE ON)
     target_include_directories(shift_volk PUBLIC
       "${volk_SOURCE_DIR}" "${vulkan_headers_SOURCE_DIR}/include")
     target_compile_definitions(shift_volk PUBLIC VK_NO_PROTOTYPES)
@@ -130,45 +131,49 @@ if(SHIFT_BUILD_CARVIEW)
       VMA_STATIC_VULKAN_FUNCTIONS=0
       VMA_DYNAMIC_VULKAN_FUNCTIONS=1)
 
-    # SDL3, static, without the subsystems carview does not use.
-    set(SDL_SHARED OFF CACHE BOOL "" FORCE)
-    set(SDL_STATIC ON CACHE BOOL "" FORCE)
-    set(SDL_TEST_LIBRARY OFF CACHE BOOL "" FORCE)
-    set(SDL_EXAMPLES OFF CACHE BOOL "" FORCE)
-    set(SDL_AUDIO ON CACHE BOOL "" FORCE)
-    set(SDL_CAMERA OFF CACHE BOOL "" FORCE)
-    set(SDL_RENDER OFF CACHE BOOL "" FORCE)
-    set(SDL_GPU OFF CACHE BOOL "" FORCE)
-    if(NOT ANDROID)
-      set(SDL_DIALOG ON CACHE BOOL "" FORCE)
-      if(WIN32)
+    if(SHIFT_BUILD_CARVIEW)
+      # SDL3, static, without the subsystems carview does not use.
+      set(SDL_SHARED OFF CACHE BOOL "" FORCE)
+      set(SDL_STATIC ON CACHE BOOL "" FORCE)
+      set(SDL_TEST_LIBRARY OFF CACHE BOOL "" FORCE)
+      set(SDL_EXAMPLES OFF CACHE BOOL "" FORCE)
+      set(SDL_AUDIO ON CACHE BOOL "" FORCE)
+      set(SDL_CAMERA OFF CACHE BOOL "" FORCE)
+      set(SDL_RENDER OFF CACHE BOOL "" FORCE)
+      set(SDL_GPU OFF CACHE BOOL "" FORCE)
+      if(NOT ANDROID)
+        set(SDL_DIALOG ON CACHE BOOL "" FORCE)
+        if(WIN32)
+          set(SDL_OPENGL OFF CACHE BOOL "" FORCE)
+          set(SDL_OPENGLES OFF CACHE BOOL "" FORCE)
+          set(SDL_DISKAUDIO OFF CACHE BOOL "" FORCE)
+          set(SDL_DUMMYAUDIO ON CACHE BOOL "" FORCE)
+          set(SDL_DUMMYVIDEO ON CACHE BOOL "" FORCE)
+          set(SDL_OFFSCREEN OFF CACHE BOOL "" FORCE)
+          set(SDL_VIRTUAL_JOYSTICK OFF CACHE BOOL "" FORCE)
+        endif()
+      else()
+        set(SDL_DIALOG OFF CACHE BOOL "" FORCE)
         set(SDL_OPENGL OFF CACHE BOOL "" FORCE)
         set(SDL_OPENGLES OFF CACHE BOOL "" FORCE)
-        set(SDL_DISKAUDIO OFF CACHE BOOL "" FORCE)
-        set(SDL_DUMMYAUDIO ON CACHE BOOL "" FORCE)
-        set(SDL_DUMMYVIDEO ON CACHE BOOL "" FORCE)
-        set(SDL_OFFSCREEN OFF CACHE BOOL "" FORCE)
-        set(SDL_VIRTUAL_JOYSTICK OFF CACHE BOOL "" FORCE)
       endif()
-    else()
-      set(SDL_DIALOG OFF CACHE BOOL "" FORCE)
-      set(SDL_OPENGL OFF CACHE BOOL "" FORCE)
-      set(SDL_OPENGLES OFF CACHE BOOL "" FORCE)
+      set(SDL_INSTALL OFF CACHE BOOL "" FORCE)
+      FetchContent_Declare(SDL3
+        GIT_REPOSITORY https://github.com/libsdl-org/SDL.git
+        GIT_TAG release-3.2.28
+        GIT_SHALLOW TRUE)
+      FetchContent_MakeAvailable(SDL3)
     endif()
-    set(SDL_INSTALL OFF CACHE BOOL "" FORCE)
-    FetchContent_Declare(SDL3
-      GIT_REPOSITORY https://github.com/libsdl-org/SDL.git
-      GIT_TAG release-3.2.28
-      GIT_SHALLOW TRUE)
-    FetchContent_MakeAvailable(SDL3)
   endif()
 
-  # stb_image_write (public domain / MIT), pinned to a commit.
-  FetchContent_Declare(stb
-    GIT_REPOSITORY https://github.com/nothings/stb.git
-    GIT_TAG f58f558c120e9b32c217290b80bad1a0729fbb2c
-    SOURCE_SUBDIR _no_cmake_)
-  FetchContent_MakeAvailable(stb)
-  add_library(shift_stb INTERFACE)
-  target_include_directories(shift_stb INTERFACE "${stb_SOURCE_DIR}")
+  if(SHIFT_BUILD_CARVIEW)
+    # stb_image_write (public domain / MIT), pinned to a commit.
+    FetchContent_Declare(stb
+      GIT_REPOSITORY https://github.com/nothings/stb.git
+      GIT_TAG f58f558c120e9b32c217290b80bad1a0729fbb2c
+      SOURCE_SUBDIR _no_cmake_)
+    FetchContent_MakeAvailable(stb)
+    add_library(shift_stb INTERFACE)
+    target_include_directories(shift_stb INTERFACE "${stb_SOURCE_DIR}")
+  endif()
 endif()

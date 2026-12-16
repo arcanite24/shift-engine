@@ -42,6 +42,8 @@ struct MlpCircuitData;
 
 namespace carview {
 
+struct VfsCarBakeBundle;
+
 #ifdef __ANDROID__
 inline constexpr double kDefaultOpenWorldStreamRadiusM = 350.0;
 #else
@@ -81,6 +83,8 @@ class SceneHost {
                            std::string_view requested_car, std::string_view default_car,
                            const world::MaterialProfile& mat, LoadedCarStats& out_stats, size_t& out_asset_index,
                            std::string& error, bool prefer_slod = false, bool for_player = false);
+  bool upload_prebaked_car(VfsCarBakeBundle&& bundle, bool prefer_slod, bool for_player, LoadedCarStats& out_stats,
+                           size_t& out_asset_index, std::string& error);
   bool upload_procedural_car(std::string_view media_name, const std::array<float, 3>& paint_rgb,
                              LoadedCarStats& out_stats, size_t& out_asset_idx, std::string& error);
 
@@ -97,9 +101,16 @@ class SceneHost {
   bool has_rearview_mirror() const { return primary_ != nullptr; }
   bool rearview_mirror_active() const { return primary_ && mirror_enabled_ && primary_->virtual_mirror_active(); }
 
+  void set_skidmarks(std::span<const world::SkidVertex> asphalt_skids, std::span<const world::SkidVertex> rut_skids);
+  void set_particles(std::span<const world::ParticleSprite> alpha_particles,
+                     std::span<const world::ParticleSprite> add_particles,
+                     std::span<const std::string> used_textures = {});
   void set_vfx(std::span<const world::SkidVertex> asphalt_skids, std::span<const world::SkidVertex> rut_skids,
                std::span<const world::ParticleSprite> alpha_particles,
-               std::span<const world::ParticleSprite> add_particles, std::span<const std::string> used_textures = {});
+               std::span<const world::ParticleSprite> add_particles, std::span<const std::string> used_textures = {}) {
+    set_skidmarks(asphalt_skids, rut_skids);
+    set_particles(alpha_particles, add_particles, used_textures);
+  }
   bool init_particle_atlas(const world::ParticleLibrary* lib, std::string& error);
   void set_racing_line(std::span<const world::SkidVertex> line_tris);
   void set_gps_ribbon(std::span<const world::SkidVertex> gps_tris);
@@ -139,7 +150,12 @@ class SceneHost {
 
   bool set_car_livery_rgba(size_t asset_index, std::span<const uint8_t> rgba, uint32_t width, uint32_t height,
                            std::string& error);
+  bool set_car_livery_encoded(size_t asset_index, std::span<const uint8_t> data, uint32_t width, uint32_t height,
+                              cars::bake::TextureFormat fmt, std::string& error);
   void clear_car_livery(size_t asset_index);
+  const std::vector<cars::bake::LiveryPlane>* car_livery_planes(size_t asset_index) const {
+    return asset_index < cars_.size() ? &cars_[asset_index].car.livery : nullptr;
+  }
   void set_player_body_paint(size_t asset_index, const std::array<float, 3>& rgb,
                              cars::PaintFinish finish = cars::PaintFinish::kMetallic);
   bool has_car_livery(size_t asset_index) const {
@@ -177,6 +193,7 @@ class SceneHost {
     bool is_slod = false;
     bool has_custom_livery = false;
     std::vector<uint8_t> custom_livery_rgba;
+    cars::bake::TextureFormat custom_livery_fmt = cars::bake::TextureFormat::kRgba8;
     uint32_t custom_livery_w = 0;
     uint32_t custom_livery_h = 0;
     bool has_body_paint_override = false;
@@ -202,6 +219,12 @@ class SceneHost {
   WorldPropsOverlay overlay_;
   CockpitGaugeQuad cockpit_gauge_;
   std::vector<WorldVertex> overlay_scratch_;
+  std::vector<world::SkidVertex> skid_asphalt_scratch_;
+  std::vector<world::SkidVertex> skid_rut_scratch_;
+  std::vector<world::ParticleSprite> alpha_part_scratch_;
+  std::vector<world::ParticleSprite> add_part_scratch_;
+  std::vector<std::string> part_tex_scratch_;
+  std::vector<world::DebrisVertex> debris_scratch_;
   std::vector<Showroom::ShowcaseVertex> showcase_pgeo_verts_;
   std::vector<Showroom::ShowcaseVertex> showcase_transformed_;
   world::SkyLightingSample sky_sample_{};

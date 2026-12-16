@@ -11,6 +11,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "renderer_internal.h"
 #include "world_gpu.h"
 
 namespace carview {
@@ -218,7 +219,8 @@ inline bool next_slice(const void* key, bool unbounded, std::vector<WorldGpu::Co
 
 inline bool submit_next_slice(const void* key, VkDevice device, VkCommandPool pool, VkQueue queue,
                               std::mutex& queue_mutex, WorldGpu& gpu_world, VkBuffer staged_v, VkBuffer staged_i,
-                              bool wait, VkCommandBuffer& cmd, VkFence& fence, bool& out_submitted_new) {
+                              bool wait, VkCommandBuffer& cmd, VkFence& fence, bool& out_submitted_new,
+                              const Renderer* renderer_key = nullptr, bool is_transfer = false) {
   out_submitted_new = false;
   std::vector<WorldGpu::Copy> next_v, next_i;
   if (!next_slice(key, wait, next_v, next_i)) return true;
@@ -240,7 +242,7 @@ inline bool submit_next_slice(const void* key, VkDevice device, VkCommandPool po
   si.commandBufferCount = 1, si.pCommandBuffers = &cmd;
   VkResult sr;
   {
-    std::lock_guard<std::mutex> ql(queue_mutex);
+    ScopedQueueLock ql(renderer_key, is_transfer, queue_mutex);
     sr = vkQueueSubmit(queue, 1, &si, fence);
   }
   if (sr != VK_SUCCESS) return false;

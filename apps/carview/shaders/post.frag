@@ -438,15 +438,34 @@ void main() {
                                       : float(clamp((abs(pix_dist - focal_d) - 4.0) / focal_rng, 0.0, 1.0)) * opt.dof.z;
     if (coc > 0.02) {
       if ((oflags & 128u) != 0u) {
-        // Fast UI/pause backdrop blur: 4 diagonal bilinear-averaged taps with zero depth
-        // fetches (4x cheaper than 16-tap full-res bokeh while producing a clean frosted backdrop).
-        highp vec2 rad = opt.texel_size.xy * (coc * 5.0 * res_scale);
-        vec3 acc = scene_raw;
-        acc += raw_scene(clamp(v_uv + vec2(-0.707, -0.707) * rad, vec2(0.001), vec2(0.999)));
-        acc += raw_scene(clamp(v_uv + vec2(0.707, -0.707) * rad, vec2(0.001), vec2(0.999)));
-        acc += raw_scene(clamp(v_uv + vec2(-0.707, 0.707) * rad, vec2(0.001), vec2(0.999)));
-        acc += raw_scene(clamp(v_uv + vec2(0.707, 0.707) * rad, vec2(0.001), vec2(0.999)));
-        scene_raw = mix(scene_raw, acc * 0.2, coc);
+        // Smooth 21-tap 3-ring Gaussian disk backdrop blur for Pause/UI overlays:
+        // eliminates the 4-copy ghosting/double-vision artifacts of sparse diagonal taps.
+        highp vec2 rad = opt.texel_size.xy * (coc * 4.2 * res_scale);
+        vec3 acc = scene_raw * 1.0;
+        float wsum = 1.0;
+        // Inner ring (4 taps at r = 0.34, Gaussian weight ~0.78).
+        const vec2 r1[4] = vec2[4](vec2(0.34, 0.0), vec2(-0.34, 0.0), vec2(0.0, 0.34), vec2(0.0, -0.34));
+        for (int i = 0; i < 4; ++i) {
+          acc += raw_scene(clamp(v_uv + r1[i] * rad, vec2(0.001), vec2(0.999))) * 0.78;
+          wsum += 0.78;
+        }
+        // Middle ring (8 taps at r = 0.66, rotated 22.5 deg, Gaussian weight ~0.46).
+        const vec2 r2[8] = vec2[8](
+            vec2( 0.610,  0.253), vec2( 0.253,  0.610), vec2(-0.253,  0.610), vec2(-0.610,  0.253),
+            vec2(-0.610, -0.253), vec2(-0.253, -0.610), vec2( 0.253, -0.610), vec2( 0.610, -0.253));
+        for (int i = 0; i < 8; ++i) {
+          acc += raw_scene(clamp(v_uv + r2[i] * rad, vec2(0.001), vec2(0.999))) * 0.46;
+          wsum += 0.46;
+        }
+        // Outer ring (8 taps at r = 1.00, Gaussian weight ~0.18).
+        const vec2 r3[8] = vec2[8](
+            vec2( 1.000,  0.000), vec2( 0.707,  0.707), vec2( 0.000,  1.000), vec2(-0.707,  0.707),
+            vec2(-1.000,  0.000), vec2(-0.707, -0.707), vec2( 0.000, -1.000), vec2( 0.707, -0.707));
+        for (int i = 0; i < 8; ++i) {
+          acc += raw_scene(clamp(v_uv + r3[i] * rad, vec2(0.001), vec2(0.999))) * 0.18;
+          wsum += 0.18;
+        }
+        scene_raw = mix(scene_raw, acc / wsum, coc);
       } else {
         const vec2 poisson[8] = vec2[8](
             vec2(-0.707, -0.707), vec2(0.707, -0.707), vec2(-0.707, 0.707), vec2(0.707, 0.707),
@@ -628,18 +647,21 @@ void main() {
   }
 
   // Screen-Space Contact Shadows (SSCS): micro-scale sun contact grounding on tires, curbs & rocks.
-  // 5-tap depth-aware bilateral cross filter removes half-res step/jitter speckle before CAS sharpening.
+  // 9-tap 3x3 depth-aware bilateral filter cleanly averages the 4x4 Bayer ordered dither with zero bands.
   if (kPostEnableSota && opt.sota_p.y > 0.001) {
-    highp vec2 sstep = opt.texel_size.xy * 1.5;
+    highp vec2 sstep = opt.texel_size.xy * 2.0;
     float sscs_c = texture(sscs_tex, clamp(v_uv, vec2(0.001), vec2(0.999))).r;
     float sscs_acc = sscs_c * 2.0;
     float sscs_w = 2.0;
     highp float z_tol_s = max(pix_dist * 0.06, 0.35);
-    const vec2 soffs[4] = vec2[4](vec2(-1.0, 0.0), vec2(1.0, 0.0), vec2(0.0, -1.0), vec2(0.0, 1.0));
-    for (int i = 0; i < 4; ++i) {
+    const vec2 soffs[8] = vec2[8](
+        vec2(-1.0, 0.0), vec2(1.0, 0.0), vec2(0.0, -1.0), vec2(0.0, 1.0),
+        vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(-1.0, 1.0), vec2(1.0, 1.0));
+    const float sws[8] = float[8](1.0, 1.0, 1.0, 1.0, 0.7, 0.7, 0.7, 0.7);
+    for (int i = 0; i < 8; ++i) {
       highp vec2 suv = clamp(v_uv + soffs[i] * sstep, vec2(0.001), vec2(0.999));
       highp float sd = linear_depth_m(suv, rev_z);
-      float w = float(exp(-abs(sd - pix_dist) / z_tol_s));
+      float w = sws[i] * float(exp(-abs(sd - pix_dist) / z_tol_s));
       sscs_acc += texture(sscs_tex, suv).r * w;
       sscs_w += w;
     }

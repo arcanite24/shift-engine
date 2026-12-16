@@ -51,8 +51,10 @@ void PgeoBillboardCollector::append_tile(const fh1::PgeoTile& tile, const fh1::P
         bb.half_width > 80.0f || bb.height > 120.0f) {
       continue;
     }
-    if (!std::isfinite(bb.near) || !std::isfinite(bb.far) || bb.near < 0.0f || bb.far < 0.0f || bb.near > 5000.0f ||
-        bb.far > 10000.0f || (bb.far > 1.0f && bb.near > bb.far * 1.05f)) {
+    // FH1 Colorado uses negative bb.near (e.g. -1000 m) for always-visible forest billboards and
+    // large/infinite bb.far; reject NaN, negative far, or inverted near > far ranges.
+    if (std::isnan(bb.near) || std::isnan(bb.far) || bb.far < 0.0f ||
+        (std::isfinite(bb.far) && bb.far > 1.0f && bb.near > bb.far * 1.05f)) {
       continue;
     }
 
@@ -68,7 +70,7 @@ void PgeoBillboardCollector::append_tile(const fh1::PgeoTile& tile, const fh1::P
     const double d2 = dx * dx + dz * dz;
     if (d2 > max_r2) continue;
     const double d = std::sqrt(d2);
-    if (bb.far > 1.0f && d > double(bb.far) * 1.15) continue;
+    if (std::isfinite(bb.far) && bb.far > 1.0f && d > double(bb.far) * 1.15) continue;
 
     const uint32_t ref_idx = tile.groups[bb.group].key;
     if (ref_idx >= tile.references.size()) continue;

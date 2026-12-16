@@ -158,10 +158,7 @@ bool Renderer::submit_once(const std::function<void(VkCommandBuffer)>& record) {
     VkQueue target_queue = async ? transfer_queue_ : queue_;
     std::mutex& target_mutex = async ? transfer_queue_mutex_ : queue_mutex_;
     {
-      // Dedicated mutex for transfer_queue_ keeps off-thread uploads decoupled from
-      // primary queue_ submits/presents; on single-queue devices, lock strictly around
-      // vkQueueSubmit so command recording and fence waits never hold queue_mutex_.
-      std::lock_guard<std::mutex> lock(target_mutex);
+      ScopedQueueLock lock(this, async, target_mutex);
       ok = vkQueueSubmit(target_queue, 1, &submit, fence) == VK_SUCCESS;
     }
     ok = ok && vkWaitForFences(device_, 1, &fence, VK_TRUE, UINT64_MAX) == VK_SUCCESS;

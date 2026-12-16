@@ -1480,12 +1480,12 @@ class Renderer {
   friend class RtScene;
   friend class RtPipeline;
   friend class CockpitGaugeQuad;
+  friend class BorrowedVulkanBridge;
   friend VKAPI_ATTR VkBool32 VKAPI_CALL debug_callback(VkDebugUtilsMessageSeverityFlagBitsEXT,
                                                        VkDebugUtilsMessageTypeFlagsEXT,
                                                        const VkDebugUtilsMessengerCallbackDataEXT*,
                                                        void*);
 };
-
 }  // namespace carview
 
 #endif  // CARVIEW_MOTION_MATH_ONLY

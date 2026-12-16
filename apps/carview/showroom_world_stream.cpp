@@ -1275,7 +1275,7 @@ bool Showroom::submit_pending_world_upload(PendingWorld& p, bool allow_blocking_
   std::mutex& dst_m = use_xfer ? r_.transfer_queue_mutex_ : r_.queue_mutex_;
   VkResult submitted;
   {
-    std::lock_guard<std::mutex> qlock(dst_m);
+    ScopedQueueLock qlock(&r_, use_xfer, dst_m);
     submitted = vkQueueSubmit(dst_q, 1, &submit, p.fence);
   }
   if (submitted != VK_SUCCESS) {
@@ -1339,7 +1339,7 @@ bool Showroom::poll_world(bool wait, bool* swapped) {
       std::mutex& dst_m = use_xfer ? r_.transfer_queue_mutex_ : r_.queue_mutex_;
       if (!world_upload_scheduler::submit_next_slice(this, r_.device_, r_.pool_, dst_q, dst_m, *gpu_world_,
                                                      p.staged.vertices->buffer, p.staged.indices->buffer, wait, p.cmd,
-                                                     p.fence, submitted_next)) {
+                                                     p.fence, submitted_next, &r_, use_xfer)) {
         drop_pending_world();
         return false;
       }

@@ -159,8 +159,9 @@ WorldTriangles::Material build_batch_material(const world::WorldVisualBatch& b, 
   WorldTriangles::Material m{};
   const bool is_water = (b.material_flags & world::kMatWater) != 0u;
   const bool is_billboard = (b.layers == 4u);
-  const bool is_cutout = (b.blend_mode == 1u) || ((b.material_flags & world::kMatCutout) != 0u);
   const bool is_decal = ((b.material_flags & world::kMatDecal) != 0u) || (b.blend_mode == 2u && !is_water);
+  const bool is_cutout =
+      (b.blend_mode == 1u) || (b.blend_mode == 0u && (b.material_flags & world::kMatCutout) != 0u && !is_decal);
   const std::string eff_up = shift::core::upper_ascii(b.effect_name);
 
   m.texture = tex.resolve(b.tex_record_id, b.tex_member_hint, /*srgb=*/true);
@@ -175,14 +176,18 @@ WorldTriangles::Material build_batch_material(const world::WorldVisualBatch& b, 
   if (is_water) {
     m.blend = 2u;  // kAlpha
     m.is_water = 1u;
+  } else if (b.blend_mode == 3u) {
+    m.blend = 3u;  // kAdditive
+  } else if (b.blend_mode == 2u) {
+    m.blend = 2u;  // kAlpha (H_VBLND_*_OPAC, H_VBLND_DECAL*, H_ROAD_*_BLEND)
   } else if (is_cutout) {
     m.blend = 1u;  // kCoverage
-  } else if (b.blend_mode == 2u || b.blend_mode == 3u || is_decal) {
-    m.blend = (b.blend_mode == 3u) ? 3u : 2u;
+  } else if (is_decal) {
+    m.blend = 2u;
   } else {
     m.blend = 0u;
   }
-  m.decal = is_decal ? 1u : 0u;
+  m.decal = (is_decal && !is_water) ? 1u : 0u;
   m.layers = b.layers;
   m.tiling = {b.tiling[0], b.tiling[1], b.tiling[2], b.tiling[3]};
   m.tiling_c = {b.tiling_c[0], b.tiling_c[1]};
@@ -244,12 +249,15 @@ WorldTriangles::Material build_batch_material(const world::WorldVisualBatch& b, 
     m.anim_flag = world::kAnimFlipbookLed;
   } else if (is_cloth_flag) {
     m.anim_flag = world::kAnimFlagCloth;
-  } else if (!is_billboard && !is_water && !is_noanim && ((b.material_flags & world::kMatFoliage) != 0u)) {
+  } else if (!is_billboard && !is_water && !is_noanim && !b.is_grass &&
+             ((b.material_flags & world::kMatFoliage) != 0u)) {
     m.anim_flag = world::kAnimTreeSway;
   }
   m.is_grass = b.is_grass ? 1u : 0u;
   if (is_billboard && b.lod_tier >= 2u) {
     m.fade = 2u;  // kFlagLodFar proxy billboard cross-fade
+  } else if (!is_billboard && !is_water && (b.material_flags & world::kMatProp) != 0u) {
+    m.fade = 3u;  // kFlagLodOne: placed prop ambient/shadow lighting + far edge fade
   }
 
   // Distant hill depth push (1 = MIDDIST, 2 = UberLOD) to prevent macro terrain Z-fighting.
@@ -269,9 +277,15 @@ void append_batch_triangles(const world::WorldVisualBatch& b, uint32_t mat_idx, 
                             WorldTriangles& out, size_t& out_tris, std::vector<uint32_t>& remap) {
   if (b.vertices.empty() || b.indices.size() < 3u) return;
   const size_t tri_count = b.indices.size() / 3u;
-  const uint8_t grp = ((b.material_flags & world::kMatRoad) != 0u) ? 0u : 1u;
+  const uint8_t grp = ((b.material_flags & world::kMatProp) != 0u)
+                          ? uint8_t(world::Surface::kProp)
+                          : (((b.material_flags & world::kMatRoad) != 0u) ? 0u : 1u);
   const bool is_billboard = (b.layers == 4u);
-  const std::array<float, 3> batch_anchor = compute_batch_anchor(b, origin_x, origin_z);
+  const std::array<float, 3> batch_anchor =
+      b.has_placement_origin
+          ? std::array<float, 3>{float(double(b.placement_origin[0]) - origin_x), b.placement_origin[1],
+                                 float(double(b.placement_origin[2]) - origin_z)}
+          : compute_batch_anchor(b, origin_x, origin_z);
 
   // Preserve sharing across triangles in this batch. Vertex attributes, including tint and
   // UV transforms, depend on the batch, so equal local indices from other batches must stay separate.

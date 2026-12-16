@@ -1584,36 +1584,37 @@ void Showroom::reset_paint_spec() {
   }
 }
 
-bool Showroom::set_custom_livery(const uint8_t* rgba, uint32_t width, uint32_t height, std::string& error) {
-  if (!rgba || width == 0 || height == 0 || !r_.device_) {
+bool Showroom::set_custom_livery(const uint8_t* data, uint32_t width, uint32_t height, std::string& error,
+                                 cars::bake::TextureFormat fmt, size_t byte_len) {
+  if (!data || width == 0 || height == 0 || !r_.device_) {
     error = "invalid custom livery or renderer not initialized";
     return false;
   }
-  r_.wait_idle();
-  r_.destroy_image(custom_livery_img_);
+  if (custom_livery_img_.image != VK_NULL_HANDLE || car_draws_ > 0u) r_.wait_idle();
+  if (custom_livery_img_.image != VK_NULL_HANDLE) r_.destroy_image(custom_livery_img_);
 
+  const size_t blk = size_t((width + 3u) / 4u) * size_t((height + 3u) / 4u);
+  const size_t expected = (fmt == bake::TextureFormat::kBc1)   ? (blk * 8u)
+                          : (fmt == bake::TextureFormat::kBc3) ? (blk * 16u)
+                                                               : (size_t(width) * height * 4u);
+  const size_t nbytes = (byte_len >= expected || byte_len == 0u) ? expected : 0u;
+  if (nbytes == 0u) return (error = "truncated custom livery payload", false);
   bake::Texture tex;
   tex.name = "@custom_livery";
-  tex.format = bake::TextureFormat::kRgba8;
-  tex.levels.push_back({width, height, std::vector<uint8_t>(rgba, rgba + size_t(width) * height * 4u)});
+  tex.format = fmt;
+  tex.levels.push_back({width, height, std::vector<uint8_t>(data, data + nbytes)});
   if (!upload_texture(&tex, true, custom_livery_img_, error)) return false;
 
-  // Bind the custom 1024^2 RGBA8 livery texture into binding 2 of every paint draw's material set.
   std::set<uint32_t> updated_sets;
   for (auto& d : draws_) {
     if (MaterialClass(uint32_t(d.push.params[0] + 0.5f)) != MaterialClass::kPaint) continue;
-    uint32_t flags = uint32_t(std::lround(d.push.params[1]));
-    flags |= kFlagLivery;
-    d.push.params[1] = float(flags);
+    d.push.params[1] = float(uint32_t(std::lround(d.push.params[1])) | kFlagLivery);
     if (d.descriptor < material_sets_.size() && updated_sets.insert(d.descriptor).second) {
       VkDescriptorImageInfo info{sampler_, custom_livery_img_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-      VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-      write.dstSet = material_sets_[d.descriptor];
-      write.dstBinding = 2;
-      write.descriptorCount = 1;
-      write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-      write.pImageInfo = &info;
-      vkUpdateDescriptorSets(r_.device_, 1, &write, 0, nullptr);
+      VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+      w.dstSet = material_sets_[d.descriptor], w.dstBinding = 2, w.descriptorCount = 1;
+      w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, w.pImageInfo = &info;
+      vkUpdateDescriptorSets(r_.device_, 1, &w, 0, nullptr);
     }
   }
   custom_livery_active_ = true;
@@ -1628,19 +1629,14 @@ void Showroom::clear_custom_livery() {
   for (auto& d : draws_) {
     if (MaterialClass(uint32_t(d.push.params[0] + 0.5f)) != MaterialClass::kPaint) continue;
     uint32_t flags = uint32_t(std::lround(d.push.params[1]));
-    if (d.has_stock_livery) flags |= kFlagLivery;
-    else flags &= ~kFlagLivery;
-    d.push.params[1] = float(flags);
+    d.push.params[1] = float(d.has_stock_livery ? (flags | kFlagLivery) : (flags & ~kFlagLivery));
     if (r_.device_ && d.descriptor < material_sets_.size() && updated_sets.insert(d.descriptor).second &&
         d.textures[2] < gpu_textures_.size() && gpu_textures_[d.textures[2]].view != VK_NULL_HANDLE) {
       VkDescriptorImageInfo info{sampler_, gpu_textures_[d.textures[2]].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-      VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-      write.dstSet = material_sets_[d.descriptor];
-      write.dstBinding = 2;
-      write.descriptorCount = 1;
-      write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-      write.pImageInfo = &info;
-      vkUpdateDescriptorSets(r_.device_, 1, &write, 0, nullptr);
+      VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+      w.dstSet = material_sets_[d.descriptor], w.dstBinding = 2, w.descriptorCount = 1;
+      w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, w.pImageInfo = &info;
+      vkUpdateDescriptorSets(r_.device_, 1, &w, 0, nullptr);
     }
   }
   r_.destroy_image(custom_livery_img_);

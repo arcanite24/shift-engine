@@ -810,7 +810,7 @@ void ParticleSystem::rebuild_prepared_emitters() {
           pe.radius = linked.radius;
         }
         const std::string target_low = to_lower(target_eff);
-        if (target_low == "amb_camera_flash" || target_low.find("birds_flocking") != std::string::npos) continue;
+        if (target_low == "amb_camera_flash") continue;
         const auto expanded = expand_composite_effect(target_eff);
         pe.is_firework = (target_low.find("firework") != std::string::npos ||
                           to_lower(em.name).find("firework") != std::string::npos);

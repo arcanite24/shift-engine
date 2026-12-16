@@ -1013,7 +1013,7 @@ void main() {
       if (submat == 7u) {
         if ((flags & kFlagSlot1) != 0u && draw.params.w > 0.01) {
           float opacity = clamp(draw.params.w, 0.0, 1.0);
-          out_color = vec4(clamp(t1.rgb * mix(1.0, 0.16, opacity), vec3(0.02), vec3(1.0)), 1.0);
+          out_color = vec4(clamp(t1.rgb * mix(1.0, 0.52, opacity), vec3(0.04), vec3(1.0)), 1.0);
           return;
         }
         vec3 lens_tex = (flags & kFlagSlot1) != 0u ? mix(vec3(1.0), t1.rgb, 0.25) : vec3(1.0);
@@ -1526,9 +1526,14 @@ void main() {
   }
 
   float occlusion = mix(0.35, 1.0, v_occlusion);
+  bool in_cockpit_interior = (frame.shadow_bias.y > 0.5) && ((flags & kFlagInstanced) == 0u) &&
+                             (klass == kOpaque || klass == kInterior || klass == kGauge || klass == kCarbon ||
+                              (klass == kChrome && submat == 24u));
   bool ext_cabin = (klass == kInterior) && (frame.shadow_bias.y < 0.5);
   if (klass == kInterior || klass == kGauge || (klass == kChrome && submat == 24u)) {
-    occlusion *= ext_cabin ? 0.44 : 0.72;
+    if (!in_cockpit_interior) {
+      occlusion *= ext_cabin ? 0.44 : 0.72;
+    }
   }
   vec3 key = safe_unit(frame.key_light.xyz, vec3(0.0, 1.0, 0.0));
   vec3 h = safe_half_vec(view, key);
@@ -1574,8 +1579,16 @@ void main() {
     float sh_t = (kMobileFast ? (sh_u * sh_u) : pow(sh_u, 1.85)) * 0.56;
     vec3 sh_amb_tint = shadow_ambient_tint((1.0 - lit * sun_hemi) * shadow_scale);
     float car_ibl_amb = frame.sun_color.w >= 0.0 ? clamp(frame.car_light_top.w, 0.55, 1.45) : 1.0;
-    diffuse_light = sun_col * ndl * lit * mix(0.6, 1.0, occlusion) +
-                    mix(gnd_col, sky_col, sh_t) * occlusion * sh_amb_tint * sun_hemi * car_ibl_amb;
+    if (in_cockpit_interior) {
+      // Honor FH1 TrackSettings CockpitDirectionalScalar (2.5) / CockpitHemisphericalScalar (4.0)
+      // so interior dash, wheel, and headliner are lit naturally without self-roof crush.
+      float cp_sh_t = max(sh_t, 0.45);
+      vec3 cp_hemi = mix(gnd_col, sky_col, cp_sh_t) * (3.2 * occlusion * car_ibl_amb);
+      diffuse_light = sun_col * ndl * mix(0.35, 1.0, lit) * (1.20 * occlusion) + cp_hemi;
+    } else {
+      diffuse_light = sun_col * ndl * lit * mix(0.6, 1.0, occlusion) +
+                      mix(gnd_col, sky_col, sh_t) * occlusion * sh_amb_tint * sun_hemi * car_ibl_amb;
+    }
     // Projected headlight beams illuminating other vehicles at night/tunnels (CAR-07: 24 beams).
     bool skip_inst_glass_lights = kMobileFast && kIsGlassBlend && ((flags & kFlagInstanced) != 0u);
     int hl_cap = kMobileFast ? (kIsInstPass ? 2 : 4) : 24;
@@ -1700,7 +1713,7 @@ void main() {
         // Retail lights_gls_* tinted lamp cover: dielectric cover Fresnel, smoked lens diffuse, active emission.
         float F_cov = clamp(0.038 + (1.0 - 0.038) * 0.85 * pow(1.0 - nv, 5.0), 0.038, 0.90);
         float lens_ps = draw_tint.a > 0.01 ? draw_tint.a : 0.70;
-        vec3 lens_diff = t1.rgb * lens_ps * diffuse_light * 0.15;
+        vec3 lens_diff = t1.rgb * lens_ps * diffuse_light * 0.55;
         vec3 cov_emit = vec3(0.0);
         if ((flags & kFlagLampEmissive) != 0u) {
           float peak = max(t1.r, max(t1.g, t1.b));

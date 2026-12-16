@@ -31,6 +31,32 @@ void ui4_vk_shutdown_for(const Renderer* r, VkDevice dev = VK_NULL_HANDLE, VkDes
                          VkSampler sampler = VK_NULL_HANDLE);
 bool ui4_pending(const Renderer* r);
 
+struct BorrowedQueueHooks {
+  void* user = nullptr;
+  void (*lock)(void* user, uint32_t queue_index) = nullptr;
+  void (*unlock)(void* user, uint32_t queue_index) = nullptr;
+};
+void set_borrowed_queue_hooks(const Renderer* r, const BorrowedQueueHooks* hooks);
+BorrowedQueueHooks get_borrowed_queue_hooks(const Renderer* r);
+
+class ScopedQueueLock {
+ public:
+  ScopedQueueLock(const Renderer* r, bool is_transfer, std::mutex& local_mutex)
+      : local_lock_(local_mutex), hooks_(get_borrowed_queue_hooks(r)), queue_index_(is_transfer ? 1u : 0u) {
+    if (hooks_.lock) hooks_.lock(hooks_.user, queue_index_);
+  }
+  ~ScopedQueueLock() {
+    if (hooks_.unlock) hooks_.unlock(hooks_.user, queue_index_);
+  }
+  ScopedQueueLock(const ScopedQueueLock&) = delete;
+  ScopedQueueLock& operator=(const ScopedQueueLock&) = delete;
+
+ private:
+  std::unique_lock<std::mutex> local_lock_;
+  BorrowedQueueHooks hooks_{};
+  uint32_t queue_index_ = 0;
+};
+
 #define VK_TRY(expr, what)                                                       \
   do {                                                                           \
     const VkResult vk_try_result = (expr);                                       \

@@ -190,7 +190,7 @@
       "max_func_loc": 462
     },
     "apps/carview/renderer_resources.cpp": {
-      "max_loc": 1044,
+      "max_loc": 1041,
       "max_func_loc": 352
     },
     "apps/carview/renderer_swapchain.cpp": {
@@ -235,7 +235,7 @@
       "max_capture_lambda_loc": 92
     },
     "apps/carview/showroom_car_state.cpp": {
-      "max_loc": 2006,
+      "max_loc": 2002,
       "max_func_loc": 775,
       "max_capture_lambda_loc": 75,
       "max_nesting": 8
@@ -1038,9 +1038,9 @@
       "duplicate_helpers": 2
     },
     "libs/world/src/world_backend.cpp": {
-      "max_loc": 3739,
+      "max_loc": 3719,
       "max_func_loc": 708,
-      "max_capture_lambda_loc": 98,
+      "max_capture_lambda_loc": 95,
       "max_nesting": 13
     },
     "tests/achievements_tests.cpp": {

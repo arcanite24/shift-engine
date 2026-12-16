@@ -71,6 +71,16 @@ float ign(vec2 px) {
   return fract(52.9829189 * fract(dot(px, vec2(0.06711056, 0.00583715))));
 }
 
+float bayer4x4(ivec2 p) {
+  const float kM[16] = float[16](
+      0.0,  8.0,  2.0, 10.0,
+     12.0,  4.0, 14.0,  6.0,
+      3.0, 11.0,  1.0,  9.0,
+     15.0,  7.0, 13.0,  5.0);
+  ivec2 q = p & 3;
+  return (kM[q.y * 4 + q.x] + 0.5) * (1.0 / 16.0);
+}
+
 // Edge-preserving view-space normal reconstruction (picks closer neighbor in X/Y to avoid silhouette halos).
 vec3 reconstruct_view_normal(vec2 uv, vec3 P, float d_c) {
   vec2 tx = pc.texel_mode.xy;
@@ -98,11 +108,11 @@ vec3 reconstruct_view_normal(vec2 uv, vec3 P, float d_c) {
 void main() {
   int mode = int(pc.texel_mode.z + 0.5);
   if (mode == 1) {
-    // Depth- and gloss-aware 5-tap bilateral resolve to smooth stochastic GGX reflections.
+    // Depth- and gloss-aware 9-tap 3x3 bilateral resolve to smooth stochastic GGX reflections.
     // Test gloss first so matte sky/terrain/foliage pixels early-out before reading ssr_in or depth_tex.
-    // rough_fade in Pass 0 is identically 0 for gloss <= 0.18 (1.0 - smoothstep(0.14, 0.82, 1.0 - gloss)).
+    // rough_fade in Pass 0 is identically 0 for gloss <= 0.24 (1.0 - smoothstep(0.14, 0.74, 1.0 - gloss)).
     float gloss = sample_snapped_gloss(v_uv);
-    if (gloss < 0.18) {
+    if (gloss < 0.24) {
       out_ssr = vec4(0.0);
       return;
     }
@@ -113,18 +123,21 @@ void main() {
     }
     vec4 center = texture(ssr_in, v_uv);
     float rough = clamp(1.0 - gloss, 0.04, 0.85);
-    vec2 step_uv = pc.texel_mode.xy * mix(0.75, 2.25, rough);
-    const vec2 offs[4] = vec2[4](vec2(-1.0, 0.0), vec2(1.0, 0.0), vec2(0.0, -1.0), vec2(0.0, 1.0));
-    mediump vec4 acc = center * 2.0;
-    mediump float wsum = 2.0;
+    vec2 step_uv = pc.texel_mode.xy * mix(0.85, 2.35, rough);
+    const vec2 offs[8] = vec2[8](
+        vec2(-1.0,  0.0), vec2(1.0,  0.0), vec2( 0.0, -1.0), vec2(0.0, 1.0),
+        vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(-1.0,  1.0), vec2(1.0, 1.0));
+    const float kW[8] = float[8](0.65, 0.65, 0.65, 0.65, 0.35, 0.35, 0.35, 0.35);
+    mediump vec4 acc = center * 1.6;
+    mediump float wsum = 1.6;
     float z_tol = max(d_c * 0.045, 0.35);
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < 8; ++i) {
       vec2 suv = clamp(v_uv + offs[i] * step_uv, vec2(0.001), vec2(0.999));
       float sd = sample_linear_depth(suv);
       mediump float sg = sample_snapped_gloss(suv);
       mediump float wz = exp(-abs(sd - d_c) / z_tol);
       mediump float wg = exp(-abs(sg - gloss) * 6.0);
-      mediump float w = wz * wg;
+      mediump float w = wz * wg * kW[i];
       mediump vec4 s_val = texture(ssr_in, suv);
       acc += s_val * w;
       wsum += w;
@@ -135,8 +148,8 @@ void main() {
 
   // Pass 0: Hi-Z accelerated stochastic SSR ray march.
   float gloss = sample_snapped_gloss(v_uv);
-  // Skip dry matte asphalt/terrain (gloss <= 0.18 where rough_fade == 0) while preserving wet roads, water, glass, and clearcoat.
-  if (gloss < 0.18) {
+  // Skip dry matte asphalt/terrain (gloss < 0.24) while preserving wet roads, water, glass, and clearcoat.
+  if (gloss < 0.24) {
     out_ssr = vec4(0.0);
     return;
   }
@@ -178,16 +191,17 @@ void main() {
   float rough = clamp(1.0 - gloss, 0.04, 0.85);
 
   // Stochastic GGX cone perturbation (vanishes on mirror-like lakes & clearcoat, softens wet asphalt).
-  // Bypass static IGN when temporal jitter == 0 (Bilinear/CAS/FSR1) so glossy surfaces stay clean.
+  // Use 4x4 Bayer ordered dither when temporal jitter == 0 (TAA off / Bilinear / CAS) so ray-march
+  // step phases never synchronize into repeating horizontal reflection bands.
   float r1;
   float r2;
   if (pc.ssr_params.w > 0.0001) {
     r1 = fract(ign(gl_FragCoord.xy) + pc.ssr_params.w * 0.61803399);
     r2 = fract(ign(gl_FragCoord.xy + vec2(17.0, 31.0)) + pc.ssr_params.w * 0.38196601);
   } else {
-    ivec2 bp = ivec2(gl_FragCoord.xy) & 1;
-    r1 = (float(bp.x * 2 + bp.y) + 0.5) * 0.25;
-    r2 = (float(((bp.x ^ bp.y) * 2) + bp.x) + 0.5) * 0.25;
+    ivec2 px = ivec2(gl_FragCoord.xy);
+    r1 = bayer4x4(px);
+    r2 = bayer4x4(px + ivec2(5, 11));
   }
   vec3 up_ref = abs(N.y) < 0.95 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
   vec3 T = normalize(cross(up_ref, N));
@@ -221,11 +235,13 @@ void main() {
   float hiz_max_mip = max(pc.hiz_params.z, 0.0);
   float mip = has_hiz ? min(2.0, hiz_max_mip) : 0.0;
 
-  // Bias start along normal + reflection direction to prevent self-intersection.
+  // Bias start along normal + stagger initial march phase across a full first step so
+  // consecutive screen rows never lock into horizontal step-stride bands on bright emissives.
   vec3 ray_orig = P + N * clamp(0.03 + d_c * 0.0025, 0.03, 0.30);
-  float t = clamp(0.10 + d_c * 0.008, 0.10, 1.2) * (0.35 + 0.65 * r1);
-  float prev_t = 0.0;
   float base_step = max_dist / float(max_steps);
+  float step0 = max(base_step * 0.45, clamp(0.10 + d_c * 0.008, 0.10, 1.2));
+  float t = 0.05 + step0 * (0.10 + 0.90 * r1);
+  float prev_t = 0.0;
   bool hit = false;
   vec2 hit_uv = vec2(0.0);
   float hit_dist_frac = 1.0;
@@ -305,7 +321,7 @@ void main() {
   mediump vec2 edge = min(hit_uv, vec2(1.0) - hit_uv);
   mediump float edge_fade = smoothstep(0.0, 0.08, min(edge.x, edge.y));
   mediump float dist_fade = 1.0 - smoothstep(0.70, 1.0, hit_dist_frac);
-  mediump float rough_fade = 1.0 - smoothstep(0.14, 0.82, rough);
+  mediump float rough_fade = 1.0 - smoothstep(0.14, 0.74, rough);
   mediump float omv = 1.0 - nv;
   mediump float omv2 = omv * omv;
   mediump float fresnel = clamp(0.06 + 0.94 * (omv2 * omv2), 0.06, 0.96);

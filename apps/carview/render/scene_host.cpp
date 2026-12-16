@@ -257,7 +257,8 @@ bool SceneHost::ensure_primary_car_active(size_t asset_index) {
   }
   if (slot.has_custom_livery && !slot.custom_livery_rgba.empty()) {
     std::string lerr;
-    (void)primary_->set_custom_livery(slot.custom_livery_rgba.data(), slot.custom_livery_w, slot.custom_livery_h, lerr);
+    (void)primary_->set_custom_livery(slot.custom_livery_rgba.data(), slot.custom_livery_w, slot.custom_livery_h, lerr,
+                                      slot.custom_livery_fmt, slot.custom_livery_rgba.size());
   }
   return true;
 }
@@ -281,7 +282,8 @@ Showroom* SceneHost::ensure_guest_car(size_t asset_index, size_t clone_index) {
     }
     if (slot.has_custom_livery && !slot.custom_livery_rgba.empty()) {
       std::string lerr;
-      (void)gs->set_custom_livery(slot.custom_livery_rgba.data(), slot.custom_livery_w, slot.custom_livery_h, lerr);
+      (void)gs->set_custom_livery(slot.custom_livery_rgba.data(), slot.custom_livery_w, slot.custom_livery_h, lerr,
+                                  slot.custom_livery_fmt, slot.custom_livery_rgba.size());
     }
     slot.guests.push_back(std::move(gs));
   }
@@ -498,18 +500,22 @@ void SceneHost::set_rearview_mirror(bool enabled, const float /*mirror_vp*/[16],
   if (primary_) primary_->set_virtual_mirror_enabled(enabled);
 }
 
-void SceneHost::set_vfx(std::span<const world::SkidVertex> asphalt_skids, std::span<const world::SkidVertex> rut_skids,
-                        std::span<const world::ParticleSprite> alpha_particles,
-                        std::span<const world::ParticleSprite> add_particles,
-                        std::span<const std::string> used_textures) {
+void SceneHost::set_skidmarks(std::span<const world::SkidVertex> asphalt_skids,
+                              std::span<const world::SkidVertex> rut_skids) {
   if (!primary_ || !vfx_initialized_) return;
-  const std::vector<world::SkidVertex> a_skids(asphalt_skids.begin(), asphalt_skids.end());
-  const std::vector<world::SkidVertex> r_skids(rut_skids.begin(), rut_skids.end());
-  primary_->set_skidmarks(a_skids, r_skids);
-  const std::vector<world::ParticleSprite> a_parts(alpha_particles.begin(), alpha_particles.end());
-  const std::vector<world::ParticleSprite> ad_parts(add_particles.begin(), add_particles.end());
-  const std::vector<std::string> texs(used_textures.begin(), used_textures.end());
-  primary_->set_particles(a_parts, ad_parts, texs, 0.25f, false);
+  skid_asphalt_scratch_.assign(asphalt_skids.begin(), asphalt_skids.end());
+  skid_rut_scratch_.assign(rut_skids.begin(), rut_skids.end());
+  primary_->set_skidmarks(skid_asphalt_scratch_, skid_rut_scratch_);
+}
+
+void SceneHost::set_particles(std::span<const world::ParticleSprite> alpha_particles,
+                              std::span<const world::ParticleSprite> add_particles,
+                              std::span<const std::string> used_textures) {
+  if (!primary_ || !vfx_initialized_) return;
+  alpha_part_scratch_.assign(alpha_particles.begin(), alpha_particles.end());
+  add_part_scratch_.assign(add_particles.begin(), add_particles.end());
+  part_tex_scratch_.assign(used_textures.begin(), used_textures.end());
+  primary_->set_particles(alpha_part_scratch_, add_part_scratch_, part_tex_scratch_, 0.25f, false);
 }
 
 bool SceneHost::init_particle_atlas(const world::ParticleLibrary* lib, std::string& error) {
@@ -542,8 +548,8 @@ void SceneHost::set_pgeo_instances(const std::vector<world::AnimatedPgeoInstance
 
 void SceneHost::set_debris_mesh(std::span<const world::DebrisVertex> tris) {
   if (!primary_) return;
-  const std::vector<world::DebrisVertex> copy(tris.begin(), tris.end());
-  primary_->set_debris_mesh(copy);
+  debris_scratch_.assign(tris.begin(), tris.end());
+  primary_->set_debris_mesh(debris_scratch_);
 }
 
 void SceneHost::clear_showcase_pgeo_model() {
@@ -616,41 +622,6 @@ void SceneHost::set_regional_grading(const RegionalGradingParams& grading) {
 }
 void SceneHost::set_disc_color_luts(std::span<const uint8_t> day_lut, std::span<const uint8_t> night_lut) {
   grading_.set_disc_luts(day_lut, night_lut);
-}
-
-bool SceneHost::set_car_livery_rgba(size_t asset_index, std::span<const uint8_t> rgba, uint32_t width, uint32_t height,
-                                    std::string& error) {
-  if (asset_index >= cars_.size() || width == 0 || height == 0 || rgba.size() < size_t(width) * size_t(height) * 4u) {
-    error = "invalid custom livery arguments";
-    return false;
-  }
-  auto& slot = cars_[asset_index];
-  slot.custom_livery_rgba.assign(rgba.begin(), rgba.begin() + ptrdiff_t(size_t(width) * size_t(height) * 4u));
-  slot.custom_livery_w = width;
-  slot.custom_livery_h = height;
-  slot.has_custom_livery = true;
-  if (primary_ && primary_asset_idx_ == asset_index) {
-    if (!primary_->set_custom_livery(slot.custom_livery_rgba.data(), width, height, error)) return false;
-  }
-  for (auto& g : slot.guests) {
-    if (g) (void)g->set_custom_livery(slot.custom_livery_rgba.data(), width, height, error);
-  }
-  return true;
-}
-
-void SceneHost::clear_car_livery(size_t asset_index) {
-  if (asset_index >= cars_.size()) return;
-  auto& slot = cars_[asset_index];
-  slot.has_custom_livery = false;
-  slot.custom_livery_rgba.clear();
-  slot.custom_livery_w = slot.custom_livery_h = 0;
-  if (primary_ && primary_asset_idx_ == asset_index) {
-    primary_->clear_custom_livery();
-    if (slot.has_body_paint_override) apply_vfs_body_paint(*primary_, slot.body_paint_rgb, slot.body_paint_finish);
-  }
-  for (auto& g : slot.guests) {
-    if (g) g->clear_custom_livery();
-  }
 }
 
 void SceneHost::set_player_body_paint(size_t asset_index, const std::array<float, 3>& rgb, cars::PaintFinish finish) {

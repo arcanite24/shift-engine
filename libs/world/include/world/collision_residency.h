@@ -48,6 +48,14 @@ inline void record_committed(const void* key, double focus_x, double focus_z, do
   ++st.generation;
 }
 
+inline std::shared_ptr<const drive::MeshGround> latest_ground(const void* key) {
+  if (!key) return nullptr;
+  auto& reg = registry();
+  std::lock_guard<std::mutex> lock(reg.mutex);
+  const auto it = reg.by_backend.find(key);
+  return (it != reg.by_backend.end()) ? it->second.ground : nullptr;
+}
+
 inline bool sample_height(const void* key, double x, double z, double& out_y) {
   if (!key) return false;
   std::shared_ptr<const drive::MeshGround> ground;

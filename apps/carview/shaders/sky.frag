@@ -125,6 +125,11 @@ void main() {
       vec3 horiz_fog = mix(sky.fog_color.rgb, sky.fog_scatter.rgb, float(sc_h));
       float below_t = 1.0 - smoothstep(-0.08, 0.04, V.y);
       lin_rgb = mix(lin_rgb, horiz_fog, below_t * 0.85);
+      // Below the geometric horizon (V.y < -0.04, looking downward into terrain/roads), fade the
+      // sky fill to dark earth so sub-pixel T-junction cracks along road edges never flash bright sky.
+      float ground_t = smoothstep(-0.04, -0.14, V.y);
+      vec3 ground_fill = min(sky.fog_color.rgb, vec3(0.45)) * vec3(0.16, 0.14, 0.11);
+      lin_rgb = mix(lin_rgb, ground_fill, ground_t);
     }
     // Scale sky gradient dither proportionally to sky luminance so night auto-exposure
     // does not amplify a fixed noise floor into a visible repeating 128x128 grid (WLD-21).
@@ -291,6 +296,8 @@ void main() {
     float f_end = max(sky.fog_sky.x, max(f_start + 0.16, 0.14));
     float ft = clamp((V.y - f_start) / (f_end - f_start), 0.0, 1.0);
     float fog_a = clamp((1.0 - ft * ft * (3.0 - 2.0 * ft)) * clamp(sky.fog_sky.y, 0.0, 1.0), 0.0, 1.0);
+    // Fade the bright horizon fog skirt out below -0.04 so downward-looking road cracks stay dark.
+    fog_a *= 1.0 - smoothstep(-0.04, -0.14, V.y);
     highp float scatter = pow(clamp(dot(V, normalize(sky.sun_dir.xyz)), 0.0, 1.0), max(sky.fog_scatter.w, 1.0));
     vec3 fog_rgb = mix(sky.fog_color.rgb, sky.fog_scatter.rgb, float(scatter));
     if (fog_a > 0.001) {

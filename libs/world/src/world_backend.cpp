@@ -20,6 +20,7 @@
 #include "world/world_anim.h"
 #include "world/world_decoded_batch_cache.h"
 #include "world_backend_lod.h"
+#include "world_bundle_textures.h"
 #include "world_collision_filter.h"
 
 namespace world {
@@ -216,49 +217,8 @@ bool is_placeholder_texture_id(uint32_t id) {
   return id == 0u || id == 0x00002CA5u || id == 0x00002CA6u || id == 0x00002CA7u || id == 0x00002CA9u;
 }
 
-bool parse_hex_texture_basename(std::string_view leaf, uint32_t& out_id, bool& out_is_bix, bool& out_is_base) {
-  out_id = 0;
-  out_is_bix = false;
-  out_is_base = false;
-  if (leaf.size() < 15 || leaf.compare(0, 3, "_0x") != 0) return false;
-  size_t hex_end = 3;
-  while (hex_end < leaf.size() && std::isxdigit(static_cast<unsigned char>(leaf[hex_end]))) ++hex_end;
-  if (hex_end <= 3 || hex_end - 3 > 8) return false;
-  const std::string_view suffix = leaf.substr(hex_end);
-  if (suffix == ".bix") {
-    out_is_bix = true;
-  } else if (suffix == "_b.bix") {
-    out_is_bix = true;
-    out_is_base = true;
-  } else if (suffix == ".bin") {
-    out_is_bix = false;
-  } else {
-    return false;
-  }
-  const std::string hex_str(leaf.substr(3, hex_end - 3));
-  char* endp = nullptr;
-  const unsigned long val = std::strtoul(hex_str.c_str(), &endp, 16);
-  if (endp == hex_str.c_str()) return false;
-  out_id = static_cast<uint32_t>(val);
-  return out_id != 0u;
-}
-
-void index_zip_textures(const shift::vfs::StreamingZipArchive& zip,
-                        std::unordered_map<uint32_t, std::string>& tex_map) {
-  tex_map.clear();
-  for (const auto& m : zip.list_members()) {
-    const size_t slash = m.rfind('/');
-    const std::string_view leaf = (slash == std::string::npos) ? std::string_view(m) : std::string_view(m).substr(slash + 1);
-    uint32_t id = 0;
-    bool is_bix = false;
-    bool is_base = false;
-    if (!parse_hex_texture_basename(leaf, id, is_bix, is_base) || is_base) continue;
-    auto it = tex_map.find(id);
-    if (it == tex_map.end() || is_bix) {
-      tex_map[id] = m;
-    }
-  }
-}
+using world_bundle::index_zip_textures;
+using world_bundle::parse_hex_texture_basename;
 
 void index_vfs_track_files(const std::vector<std::string>& vfs_files,
                            std::unordered_map<uint32_t, std::string>& tex_map,
@@ -603,24 +563,21 @@ uint32_t classify_material_flags(std::string_view effect_name, std::string_view 
 
   if (has_tok("SKY")) flags |= kMatSky;
   if (has_tok("H_ROAD") || has_tok("ROAD") || has_tok("ASPH") || has_tok("TARMAC") || has_tok("COBBLE") ||
-      has_tok("PAVEMENT") || has_tok("TRACK_SURFACE") || has_tok("CURB") || has_tok("KERB") ||
-      has_tok("SIDEWALK") || has_tok("STREET")) {
+      has_tok("PAVEMENT") || has_tok("TRACK_SURFACE") || has_tok("CURB") || has_tok("KERB") || has_tok("SIDEWALK") ||
+      has_tok("STREET"))
     flags |= kMatRoad;
-  }
   const bool is_water_shader =
       has_tok("SEA_ANIM") || has_tok("LAKE_ANIM") || has_tok("H_WATER") || has_tok("WATER_SURF");
   const bool is_explicit_water =
       is_water_shader ||
-      (((flags & kMatRoad) == 0u) && !has_tok("TERR") && !has_tok("WALL") && !has_tok("BRIDGE") && !has_tok("BUILD") &&
+      (effect_name.empty() && ((flags & kMatRoad) == 0u) && !has_tok("TERR") && !has_tok("WALL") &&
+       !has_tok("BRIDGE") && !has_tok("BUILD") &&
        (has_tok("OCEAN") || has_tok("SEAWATER") || has_tok("DEEPSEA") || has_word("LAKE") || has_word("POND") ||
         has_word("RIVER") || has_word("SEA") || (has_word("WATER") && !has_tok("WATERMARK"))));
-  if (is_explicit_water) {
-    flags |= kMatWater;
-  }
+  if (is_explicit_water) flags |= kMatWater;
   if (has_tok("DECAL") || has_tok("_BIAS") || has_tok("SKID") || has_tok("MARKING") || has_tok("STRIPE") ||
-      has_tok("LINE_MARK") || has_tok("CROSSWALK")) {
+      has_tok("LINE_MARK") || has_tok("CROSSWALK"))
     flags |= kMatDecal;
-  }
   const bool is_bark = has_tok("BARK") || has_tok("TRUNK") || has_tok("WOOD") || has_tok("LOG") || has_tok("STUMP");
   const bool is_foliage =
       !is_bark && (has_tok("TREE") || has_tok("LEAF") || has_tok("LEAVES") || has_tok("FOLI") || has_tok("CYPRESS") ||
@@ -628,8 +585,11 @@ uint32_t classify_material_flags(std::string_view effect_name, std::string_view 
                    has_tok("OLIVE") || has_tok("PINE") || has_tok("PALM") || has_tok("CANOPY") || has_tok("IVY") ||
                    (has_tok("GRASS") && !has_tok("TERR")));
   if (is_foliage) flags |= (kMatFoliage | kMatCutout);
-  if (has_tok("_OPAC") || has_tok("ALPHA") || has_tok("CUTOUT") || has_tok("FENCE") || has_tok("CHAINLINK") ||
-      has_tok("GRATE") || has_tok("RAILING") || has_tok("BUNTING") || has_tok("ANIM_FLAG")) {
+  const bool is_alpha_blend_eff =
+      has_tok("ALPHABLEND") || has_tok("H_VBLND") || has_tok("DECAL") || has_tok("ADD_") || is_explicit_water;
+  if (!is_alpha_blend_eff &&
+      (has_tok("_OPAC") || has_tok("ALPHATEST") || has_tok("CUTOUT") || has_tok("FENCE") || has_tok("CHAINLINK") ||
+       has_tok("GRATE") || has_tok("RAILING") || has_tok("BUNTING") || has_tok("ANIM_FLAG"))) {
     flags |= kMatCutout;
   }
   if (has_tok("DAYNIGHTEMISSIVE") || has_tok("TEXEMISSIVE") || has_tok("H_DIFF_EMISSIVE") ||
@@ -646,12 +606,6 @@ bool has_any_substr(std::string_view s, std::initializer_list<const char*> toks)
 }
 bool skipped_visual_object(std::string_view name, bool is_showroom) {
   return is_skipped_world_visual_object(name, is_showroom);
-}
-bool is_uberlod_terrain_proxy(std::string_view obj_name, std::string_view eff_name) {
-  if (eff_name != "H_BLND1_SPEC") return false;
-  const std::string o = lower_ascii(obj_name);
-  if (o.find("terr_area") != std::string::npos) return false;
-  return o.find("middist") != std::string::npos || !has_any_substr(o, {"cliff", "rock", "canyon", "road", "wall"});
 }
 
 bool decode_xds_bytes_to_world_texture(std::span<const uint8_t> xds_bytes, fh1::WorldTexture& out, std::string* error) {
@@ -720,8 +674,9 @@ bool decode_world_texture_from_zip(const shift::vfs::StreamingZipArchive* bin_zi
     return false;
   };
 
-  if (!member_hint.empty() && try_decode_member(member_hint)) {
-    return true;
+  if (!member_hint.empty()) {
+    if (world_bundle::try_decode_bundle_hint(*bin_zip, member_hint, out, error)) return true;
+    if (try_decode_member(member_hint)) return true;
   }
 
   auto try_decode_hex_id = [&](uint32_t hex_id) -> bool {
@@ -969,6 +924,7 @@ void append_rmb_visual_batches(
   }
 
   const auto min_lod_by_family = compute_rmb_min_lod_by_family(rmb, is_sky_model, is_showroom, &skipped_visual_object);
+  const auto uv_draw_index = world_bundle::compute_rmb_uv_draw_index(rmb);
 
   size_t sub_cursor = 0;
   for (const auto& obj : rmb.objects) {
@@ -982,10 +938,13 @@ void append_rmb_visual_batches(
     if (lod_lvl >= 0) {
       if (auto it = min_lod_by_family.find(lod_fam); it != min_lod_by_family.end() && lod_lvl > it->second) continue;
     }
+    std::array<float, 3> ob_min{}, ob_max{};
+    const uint8_t obj_far_tier = (!placement && !is_showroom) ? far_terrain_tier(obj.name) : 0u;
     if (cross_chunk_lod && !placement && !is_showroom) {
-      std::array<float, 3> ob_min{}, ob_max{};
       compute_rmb_object_bounds(obj, rmb, ob_min, ob_max);
-      if (cross_chunk_lod->is_object_suppressed(lod_fam, lod_lvl, ob_min, ob_max, is_secondary_chunk)) continue;
+      if (cross_chunk_lod->is_object_suppressed(lod_fam, lod_lvl, ob_min, ob_max, is_secondary_chunk,
+                                                WorldBackendLodFilter::kDefaultColocateGap, obj_far_tier))
+        continue;
     }
     const uint8_t lod_tier = (lod_lvl >= 0) ? static_cast<uint8_t>(std::clamp(lod_lvl, 0, 255)) : 0u;
 
@@ -993,9 +952,7 @@ void append_rmb_visual_batches(
       if (max_tris > 0 && total_tris >= max_tris) return;
       const auto& sub = obj.submeshes[si];
       const std::string sub_mlo = lower_ascii(sub.material);
-      if (!is_showroom && (sub_mlo == "crowdterr" || sub_mlo == "occluder" || sub_mlo == "underground" ||
-                           sub_mlo.find("uberlod") != std::string::npos))
-        continue;
+      if (!is_showroom && (sub_mlo == "crowdterr" || sub_mlo == "occluder" || sub_mlo == "underground")) continue;
       const auto tris = fh1::rmb_triangle_list(sub);
       if (tris.size() < 3) continue;
 
@@ -1012,7 +969,10 @@ void append_rmb_visual_batches(
           eff_name = clean_effect_name(pvs_table->shaders[eidx]);
         }
       }
-      if (eff_name == "UNDERGROUND" || (!is_showroom && !placement && is_uberlod_terrain_proxy(obj.name, eff_name)))
+      if (eff_name == "UNDERGROUND") continue;
+      if (!is_showroom && !placement && cross_chunk_lod && is_uberlod_terrain_proxy(obj.name, eff_name) &&
+          cross_chunk_lod->is_object_suppressed(lod_fam, lod_lvl, ob_min, ob_max, is_secondary_chunk,
+                                                WorldBackendLodFilter::kDefaultColocateGap, 2u))
         continue;
 
       std::array<uint32_t, 8> slot_tokens{};
@@ -1050,16 +1010,21 @@ void append_rmb_visual_batches(
         const auto& pt = pvs_table->textures[rec];
         const bool rec_file_backed =
             (pt.type != fh1::kPvsTextureNone && pt.type != fh1::kPvsTexturePlaceholder);
+        auto try_bundle = [&](size_t slot, uint32_t bid) {
+          bool real_b = false;
+          if (!bin_zip || !world_bundle::has_bundle_record(*bin_zip, bid, real_b)) return false;
+          assign_slot(slot, 0x80000000u | bid, world_bundle::make_bundle_hint(bid), real_b);
+          return true;
+        };
         if (pt.is_atlas_sub && pt.base_index < pvs_table->textures.size()) {
-          const auto& base_pt = pvs_table->textures[pt.base_index];
-          const bool base_file_backed =
-              (base_pt.type != fh1::kPvsTextureNone && base_pt.type != fh1::kPvsTexturePlaceholder);
-          if (try_bind_slot_id(sl, base_pt.id, base_file_backed)) {
+          const auto& bp = pvs_table->textures[pt.base_index];
+          const bool fb = (bp.type != fh1::kPvsTextureNone && bp.type != fh1::kPvsTexturePlaceholder);
+          if (try_bind_slot_id(sl, bp.id, fb) || try_bundle(sl, pt.base_index)) {
             if (sl == 0u) atlas_uv = pt.uv_rect;
             return true;
           }
         }
-        return try_bind_slot_id(sl, pt.id, rec_file_backed);
+        return try_bind_slot_id(sl, pt.id, rec_file_backed) || try_bundle(sl, rec);
       };
 
       bool is_placeholder_sub = false;
@@ -1073,7 +1038,8 @@ void append_rmb_visual_batches(
             const uint32_t rec = (*model_tex_list)[size_t(sv)];
             if (rec >= pvs_table->textures.size()) continue;
             const uint32_t id = pvs_table->textures[rec].id;
-            if (sl == 0u && !pvs_table->model_lists_zero_based && is_placeholder_texture_id(id) && id != 0u) {
+            if (sl == 0u && !pvs_table->model_lists_zero_based && !is_water_effect(eff_name) &&
+                is_placeholder_texture_id(id) && id != 0u) {
               is_placeholder_sub = true;
               break;
             }
@@ -1235,6 +1201,10 @@ void append_rmb_visual_batches(
           }
         }
       }
+      if (mm.is_emissive_map != kEmissiveNone && mm.emissive_force < 0.01f &&
+          norm_eff.find("EMISSIVE") != std::string::npos && norm_eff.find("DAYNIGHT") == std::string::npos) {
+        mm.emissive_force = 0.85f;
+      }
 
       auto resolve_token = [&](uint32_t tok, uint32_t& out_id, std::string& out_hint) {
         if (tok == kNoTexture) return;
@@ -1265,19 +1235,18 @@ void append_rmb_visual_batches(
           layout.colour = -1;
         }
       }
-      std::array<float, 4> uv_raw{0.0f, 0.0f, 1.0f, 1.0f};  // offset_u, offset_v, scale_u, scale_v
-      const size_t uv_idx = first_sub + si;
-      if (uv_idx < rmb.uv_offset_scale.size()) {
-        uv_raw = rmb.uv_offset_scale[uv_idx];
-      }
+      std::array<float, 4> uv_raw{0.0f, 0.0f, 1.0f, 1.0f};
+      const size_t sub_idx = first_sub + si;
+      const size_t uv_idx = (sub_idx < uv_draw_index.size()) ? uv_draw_index[sub_idx] : sub_idx;
+      if (uv_idx < rmb.uv_offset_scale.size()) uv_raw = rmb.uv_offset_scale[uv_idx];
 
       WorldVisualBatch batch{};
       if (mm.albedo != kNoTexture) {
         resolve_token(mm.albedo, batch.tex_record_id, batch.tex_member_hint);
       } else if (!mm.is_water) {
-        // Legacy fallback for FM3/FM4 models whose diffuse sits in a non-zero slot.
         for (size_t sl = 0; sl < 8u; ++sl) {
-          if (slot_tokens[sl] != kNoTexture) {
+          const uint32_t tk = slot_tokens[sl];
+          if (tk != kNoTexture && tk != mm.normal_map && tk != mm.ao_map && tk != mm.light_map && tk != mm.spec_map) {
             batch.tex_record_id = slot_tex_ids[sl];
             batch.tex_member_hint = slot_tex_hints[sl];
             break;
@@ -1330,11 +1299,17 @@ void append_rmb_visual_batches(
       if (mm.is_water != 0u) batch.material_flags |= kMatWater;
       if (mm.is_road != 0u) batch.material_flags |= kMatRoad;
       if (mm.is_emissive_map != kEmissiveNone) batch.material_flags |= kMatEmissive;
-      // UVs are already transformed into v.uv0 / v.uv1 / v.uv2 below; keep identity here so GPU upload does not double-scale.
+      if (mm.blend == Blend::kAlpha && !mm.is_water) batch.material_flags |= kMatDecal;
+      if (placement) {
+        batch.material_flags |= kMatProp;
+        const auto po = placement->apply({0.0f, 0.0f, 0.0f});
+        batch.placement_origin = {float(po[0]), float(po[1]), float(negate_z ? -po[2] : po[2])};
+        batch.has_placement_origin = true;
+      }
       batch.uv_scale_offset = {1.0f, 1.0f, 0.0f, 0.0f};
-      if (has_primary_tex || mm.is_water != 0u) {
+      if (has_primary_tex || mm.is_water != 0u)
         batch.tint_rgba = {1.0f, 1.0f, 1.0f, 1.0f};
-      } else {
+      else {
         const auto dc = material_debug_color(!sub.material.empty() ? sub.material : eff_name);
         batch.tint_rgba = {dc[0], dc[1], dc[2], 1.0f};
       }
@@ -1438,13 +1413,10 @@ void append_rmb_visual_batches(
           const uint8_t byte = resolved.decal_fade ? c[3] : c[0];
           const double w = std::clamp((byte / 255.0 - 0.5) * double(resolved.weight_gain) + 0.5, 0.0, 1.0);
           c[0] = static_cast<uint8_t>(std::lround(w * 255.0));
+        } else if (resolved.decal_fade && !has_splat_tex) {
+          c[0] = c[3];
         }
-        // On Sumo 3-layer vertex-blended shaders (H_VBLND3_*_SUMO), COLOR0.a is an auxiliary
-        // wetness/modulate weight (typically 0 on dry asphalt), NOT an albedo-darkening factor.
-        // Clamp c[3] to 255 so world_frag.glsl's vcol_a_dark does not crush road albedo to black.
-        if (is_sumo_vblnd3) {
-          c[3] = 255u;
-        }
+        if (is_sumo_vblnd3) c[3] = 255u;
         v.rgba = uint32_t(c[0]) | (uint32_t(c[1]) << 8) | (uint32_t(c[2]) << 16) | (uint32_t(c[3]) << 24);
 
         batch.vertices.push_back(v);
@@ -2115,7 +2087,7 @@ bool parse_dds_3d_lut_rgba16(std::span<const uint8_t> dds_bytes, std::vector<uin
 
 OpenWorldBackend::OpenWorldBackend() : stream_cache_(std::make_unique<OpenWorldStreamCache>()) {}
 OpenWorldBackend::~OpenWorldBackend() {
-  if (bin_zip_) bin_zip_->stop_extent_warming();
+  if (bin_zip_) bin_zip_->stop_extent_warming(), world_bundle::release_bundle_index(bin_zip_.get());
   world_batch_cache::erase(this), collision_residency::erase(this);
 }
 
@@ -2451,7 +2423,7 @@ bool OpenWorldBackend::stream_visual_batches_into(
   constexpr size_t kMaxPlacedProps = 5200;
   constexpr size_t kMaxVisualTris = 4000000;
   const double prop_rad = std::min(std::max(radius_m, 760.0), 920.0);
-  const double chunk_lim = std::max(radius_m, 650.0) * 3.8;
+  const double chunk_lim = std::max(std::max(radius_m, 650.0) * 3.8, 16000.0);
   size_t loaded_world_chunks = 0;
   size_t loaded_placed_props = 0;
   size_t total_tris = 0;
@@ -2618,8 +2590,12 @@ bool OpenWorldBackend::stream_visual_batches_into(
 bool OpenWorldBackend::stream_visual_batches(double focus_x, double focus_z, double radius_m) {
   double focus_y = double(floor_y_);
   (void)collision_.sample_height(focus_x, focus_z, focus_y);
-  return stream_visual_batches_into(focus_x, focus_z, radius_m, focus_y, active_route_, scenery_, visual_batches_,
-                                    bounds_);
+  const bool ok = stream_visual_batches_into(focus_x, focus_z, radius_m, focus_y, active_route_, scenery_,
+                                             visual_batches_, bounds_);
+  if (ok && !manifest_.is_showroom)
+    world_bundle::append_textured_grass_batch(collision_.ground(), focus_x, focus_y, focus_z, zip_tex_map_,
+                                              visual_batches_, bounds_);
+  return ok;
 }
 
 bool OpenWorldBackend::needs_stream_recenter(double focus_x, double focus_z) const {
@@ -2653,6 +2629,10 @@ bool OpenWorldBackend::gather_stream_snapshot_async(double focus_x, double focus
   }
   (void)stream_visual_batches_into(focus_x, focus_z, eff_radius, focus_y, route, out.scenery, out.visual_batches,
                                    out.bounds, &out.pgeo_extras, &out.cached_batch_groups);
+  const auto res_g = out.ground ? std::shared_ptr<const drive::MeshGround>{} : collision_residency::latest_ground(this);
+  const drive::Ground* gg = out.ground ? static_cast<const drive::Ground*>(out.ground.get()) : res_g.get();
+  world_bundle::append_textured_grass_batch(gg, focus_x, focus_y, focus_z, zip_tex_map_, out.visual_batches,
+                                            out.bounds);
   out.has_pgeo_extras = true;
   out.valid = (out.ground != nullptr || !out.visual_batches.empty() || !out.cached_batch_groups.empty());
   return out.valid;

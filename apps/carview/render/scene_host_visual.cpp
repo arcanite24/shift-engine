@@ -5,6 +5,7 @@
 #include "render/material_lighting_ubo.h"
 #include "render/scene_host.h"
 #include "showroom.h"
+#include "titles/shared/vfs_carbin_bake.h"
 
 namespace carview {
 
@@ -41,6 +42,55 @@ void SceneHost::apply_material_lighting_to_frame(ShowroomFrame& frame, bool dyna
   const world::CircuitTrackLighting* lit = mat_lighting_->has_lighting ? &mat_lighting_->lighting : nullptr;
   const MaterialLightingUboParams params = pack_material_lighting_ubo(mat_lighting_->mat, lit, dynamic_tod_active);
   carview::apply_material_lighting_to_frame(frame, params);
+}
+
+bool SceneHost::set_car_livery_encoded(size_t asset_index, std::span<const uint8_t> data, uint32_t width,
+                                       uint32_t height, cars::bake::TextureFormat fmt, std::string& error) {
+  const size_t expected =
+      (fmt == cars::bake::TextureFormat::kBc1)   ? (size_t((width + 3u) / 4u) * size_t((height + 3u) / 4u) * 8u)
+      : (fmt == cars::bake::TextureFormat::kBc3) ? (size_t((width + 3u) / 4u) * size_t((height + 3u) / 4u) * 16u)
+                                                 : (size_t(width) * size_t(height) * 4u);
+  if (asset_index >= cars_.size() || width == 0 || height == 0 || data.size() < expected) {
+    error = "invalid custom livery arguments";
+    return false;
+  }
+  auto& slot = cars_[asset_index];
+  slot.custom_livery_rgba.assign(data.begin(), data.begin() + ptrdiff_t(expected));
+  slot.custom_livery_fmt = fmt;
+  slot.custom_livery_w = width;
+  slot.custom_livery_h = height;
+  slot.has_custom_livery = true;
+  if (primary_ && primary_asset_idx_ == asset_index) {
+    if (!primary_->set_custom_livery(slot.custom_livery_rgba.data(), width, height, error, fmt, expected)) return false;
+  }
+  for (auto& g : slot.guests) {
+    if (g) (void)g->set_custom_livery(slot.custom_livery_rgba.data(), width, height, error, fmt, expected);
+  }
+  return true;
+}
+
+bool SceneHost::set_car_livery_rgba(size_t asset_index, std::span<const uint8_t> rgba, uint32_t width, uint32_t height,
+                                    std::string& error) {
+  return set_car_livery_encoded(asset_index, rgba, width, height, cars::bake::TextureFormat::kRgba8, error);
+}
+
+void SceneHost::clear_car_livery(size_t asset_index) {
+  if (asset_index >= cars_.size()) return;
+  auto& slot = cars_[asset_index];
+  slot.has_custom_livery = false;
+  slot.custom_livery_rgba.clear();
+  slot.custom_livery_fmt = cars::bake::TextureFormat::kRgba8;
+  slot.custom_livery_w = slot.custom_livery_h = 0;
+  if (primary_ && primary_asset_idx_ == asset_index) {
+    primary_->clear_custom_livery();
+    if (slot.has_body_paint_override) apply_vfs_body_paint(*primary_, slot.body_paint_rgb, slot.body_paint_finish);
+  }
+  for (auto& g : slot.guests) {
+    if (g) {
+      g->clear_custom_livery();
+      if (slot.has_body_paint_override) apply_vfs_body_paint(*g, slot.body_paint_rgb, slot.body_paint_finish);
+    }
+  }
 }
 
 bool apply_scene_paint_spec(SceneHost& host, const cars::CarPaintSpec& spec) {

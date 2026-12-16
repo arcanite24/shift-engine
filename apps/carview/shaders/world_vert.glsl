@@ -284,12 +284,12 @@ void main() {
       // [world_fade.z, world_fade.w] where 3D trees fade out — preventing duplicate billboards on
       // top of nearby 3D trees on the CPU direct-indexed path.
       bool is_distant_proxy = (flags & kFlagLodFar) != 0u;
-      float near_start = is_distant_proxy ? frame.world_fade.z : 8.0;
-      float near_end = is_distant_proxy ? max(frame.world_fade.w, frame.world_fade.z + 1.0)
+      float near_start = is_distant_proxy ? min(frame.world_fade.x, frame.world_fade.z) : 8.0;
+      float near_end = is_distant_proxy ? (near_start + max(frame.world_fade.y, 20.0))
                                         : (near_start + min(max(frame.world_fade.y, 12.0), 18.0));
       float s = smoothstep(near_start, near_end, eye_dist);
-      float far_end = clamp(frame.world_fade.w * 3.1, 820.0, 2400.0);
-      float far_start = far_end - max(frame.world_fade.y * 8.0, 180.0);
+      float far_end = clamp(frame.world_fade.w * 5.0, 1400.0, 3200.0);
+      float far_start = far_end - max(frame.world_fade.y * 8.0, 240.0);
       float e = smoothstep(far_start, far_end, eye_dist);
       v_fade = vec2(s, e);
       if (s <= 0.001 || e >= 0.999) {
@@ -407,9 +407,10 @@ void main() {
       v_position = world.xyz;
     }
   } else if ((flags & kFlagGrass) != 0u) {
-    // Procedural grass quads are static (no wind sway) and collapse to zero-area past draw distance.
+    // Procedural grass quads smoothly emerge out of the terrain over [0.58..1.0] * grass_end
+    // and collapse cleanly past grass_end so grass never pops abruptly near the car.
     float d_grass = length(world.xyz - frame.eye.xyz);
-    float grass_end = frame.world_fade.y > 0.0 ? min(frame.world_fade.w, 150.0) : 150.0;
+    float grass_end = frame.world_fade.y > 0.0 ? min(frame.world_fade.w, 120.0) : 120.0;
     if (d_grass >= grass_end) {
       gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
       v_position = vec3(0.0);
@@ -419,6 +420,13 @@ void main() {
       v_uv2 = vec2(0.0);
       v_colour = vec4(0.0);
       return;
+    }
+    float grass_fade_start = grass_end * 0.58;
+    if (d_grass > grass_fade_start) {
+      float t_fade = smoothstep(grass_fade_start, grass_end, d_grass);
+      vec3 up_g = length(v_normal) > 0.1 ? normalize(v_normal) : vec3(0.0, 1.0, 0.0);
+      world.xyz -= up_g * (t_fade * 0.46);
+      v_position = world.xyz;
     }
   }
   v_uv0 = in_uv0;

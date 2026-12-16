@@ -53,6 +53,13 @@ bool is_hidden_gameplay_placement(const fh1data::PvszPlacement& pl);
 // Returns true for authoring/helper RMB object names hidden in retail open worlds.
 bool is_skipped_world_visual_object(std::string_view name, bool is_showroom);
 
+// Returns far-terrain hierarchy tier for an RMB object name:
+// 0 = near world geometry, 1 = MIDDIST hillside, 2 = UberLOD horizon mountain.
+uint8_t far_terrain_tier(std::string_view name);
+
+// Returns true for H_BLND1_SPEC terrain proxy sheets (non-near cliff/road/wall).
+bool is_uberlod_terrain_proxy(std::string_view obj_name, std::string_view eff_name);
+
 // Evaluates main-view PVS flags and 4-tier OBB/placement LOD distance thresholds.
 bool pvs_placement_visible_main(const fh1::PvsObjectTable& pvs_table, uint32_t obj_id, const fh1data::PvszPlacement& pl,
                                 const std::array<double, 3>& focus_game, double travel_m = 0.0);
@@ -98,15 +105,17 @@ class WorldBackendLodFilter {
 
   bool is_object_suppressed(const std::string& family, int lod, const std::array<float, 3>& box_min,
                             const std::array<float, 3>& box_max, bool is_secondary_chunk,
-                            float max_gap = kDefaultColocateGap) const;
+                            float max_gap = kDefaultColocateGap, uint8_t far_tier = 0u) const;
 
   bool is_secondary_chunk_suppressed(const fh1::RenderModel& rmb) const;
 
  private:
   bool overlaps_fine_lod0(const std::array<float, 3>& box_min, const std::array<float, 3>& box_max) const;
+  bool overlaps_middist(const std::array<float, 3>& box_min, const std::array<float, 3>& box_max) const;
 
   std::unordered_map<std::string, std::vector<LodAabb>> by_family_;
   std::vector<LodAabb> lod0_boxes_;
+  std::vector<LodAabb> middist_boxes_;
   std::vector<LodAabb> lod0_chunk_boxes_;
 };
 

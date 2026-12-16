@@ -1,0 +1,51 @@
+// Internal bridge between Renderer and the borrowed-VkDevice C ABI.
+#pragma once
+
+#include <cstdint>
+#include <string>
+
+#include "renderer.h"
+#include "shift/forzatech_render_api.h"
+
+namespace carview {
+
+class BorrowedVulkanBridge {
+ public:
+  struct LumReadbackState {
+    Renderer::Buffer buf[Renderer::kFramesInFlight]{};
+    void* mapped[Renderer::kFramesInFlight]{};
+    uint32_t format_bpp = 4;  // 4 = R16G16_SFLOAT, 8 = R32G32_SFLOAT
+    float last_luminance = 0.5f;
+    bool ready = false;
+  };
+
+  struct FmvBlitState {
+    Renderer::Buffer staging[Renderer::kFramesInFlight]{};
+    void* mapped[Renderer::kFramesInFlight]{};
+    VkImage src_image = VK_NULL_HANDLE;
+    VmaAllocation src_alloc = VK_NULL_HANDLE;
+    uint32_t width = 0;
+    uint32_t height = 0;
+    uint32_t slot = 0;
+    bool src_initialized = false;
+  };
+
+  static bool init_borrowed(Renderer& r, const ShiftBorrowedVulkanDesc& desc, LumReadbackState& lum,
+                            std::string& error);
+  static void shutdown_lum_readback(Renderer& r, LumReadbackState& lum);
+  static bool blit_rgba_to_target(Renderer& r, FmvBlitState& state, const uint8_t* rgba, uint32_t src_w, uint32_t src_h,
+                                  const ShiftRenderTargetDesc& target, std::string& error);
+  static void shutdown_fmv_blit(Renderer& r, FmvBlitState& state);
+  static bool ensure_target_format_and_size(Renderer& r, uint32_t width, uint32_t height, VkFormat format,
+                                            std::string& error);
+  static bool record_borrowed_frame(Renderer& r, LumReadbackState& lum, const ShiftRenderTargetDesc& target,
+                                    const FrameConstants& fc, bool want_motion_vectors, ShiftRenderFrameOutput& out,
+                                    std::string& error);
+  static void apply_quality_preset(modern::GraphicsSettings& g, uint8_t preset, uint8_t rt_mode, uint32_t msaa);
+
+ private:
+  static void init_lum_readback(Renderer& r, LumReadbackState& lum);
+  static bool ensure_fmv_resources(Renderer& r, FmvBlitState& st, uint32_t w, uint32_t h, std::string& error);
+};
+
+}  // namespace carview

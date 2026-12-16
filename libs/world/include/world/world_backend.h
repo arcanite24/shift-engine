@@ -133,6 +133,7 @@ enum WorldMaterialFlags : uint32_t {
   kMatSky = 1u << 5,
   kMatFoliage = 1u << 6,
   kMatEmissive = 1u << 7,
+  kMatProp = 1u << 8,
 };
 
 struct WorldVisualVertex {
@@ -180,18 +181,12 @@ struct WorldVisualBatch {
   float tiling_c[2] = {1.0f, 1.0f};
   float decal_noise_c4[2] = {1.0f, 1.0f};
   float emissive_force = 0.0f;
-  uint8_t is_emissive_map = 0;  // 0=none, 1=emissive_only, 2=dual_lm
-  uint8_t is_road = 0;          // bitmask: 1=surface, 2=noise, 4=modulate
-  bool is_interior = false;
-  bool has_lm_params = false;
-  float lm_scale = 1.0f;
-  float ao_floor = 0.0f;
-  float road_spec_scale = 0.60f;
-  float road_glossiness = 24.0f;
-  float refl_strength = 0.0f;
-  bool has_water_normal_b = false;
-  bool is_decal_noise = false;
-  bool is_grass = false;
+  uint8_t is_emissive_map = 0, is_road = 0;  // emissive: 0/1/2; road: 1=surf, 2=noise, 4=mod
+  bool is_interior = false, has_lm_params = false;
+  float lm_scale = 1.0f, ao_floor = 0.0f;
+  float road_spec_scale = 0.60f, road_glossiness = 24.0f, refl_strength = 0.0f;
+  bool has_water_normal_b = false, is_decal_noise = false, is_grass = false, has_placement_origin = false;
+  std::array<float, 3> placement_origin{};
 };
 
 // Locates `<pgeo_stem>.pgeo` (case-insensitive) inside `media/animatedobjects.zip` (or VFS),

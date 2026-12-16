@@ -21,7 +21,8 @@ add_library(shift_world STATIC
   src/material_profile.cpp
   src/streaming_policy.cpp
   src/world_demand.cpp
-  src/collision_residency.cpp)
+  src/collision_residency.cpp
+  src/world_bundle_textures.cpp)
 if(SHIFT_HAVE_X64_ASM)
   target_sources(shift_world PRIVATE src/spectator_skin_avx2.asm)
 elseif(SHIFT_HAVE_ARM64_ASM)

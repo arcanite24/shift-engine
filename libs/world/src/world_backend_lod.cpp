@@ -205,8 +205,26 @@ bool is_skipped_world_visual_object(std::string_view name, bool is_showroom) {
     return true;
   if (is_showroom) return false;
   if (lo.find("area_") != std::string::npos && lo.find("_cubemap") != std::string::npos) return true;
-  return has_any({"shadowmountain", "shadowbox", "shadow_terrain", "terrainshadow", "uberlod", "middist",
-                  "foothills_grass", "collision", "sumo_marker", "marker_states", "temp_arrow_pointer", "glow_01"});
+  return has_any({"shadowmountain", "shadowbox", "shadow_terrain", "terrainshadow", "foothills_grass", "collision",
+                  "sumo_marker", "marker_states", "temp_arrow_pointer", "glow_01"});
+}
+
+uint8_t far_terrain_tier(std::string_view name) {
+  const std::string lo = shift::core::lower_ascii(name);
+  if (lo.find("uberlod") != std::string::npos) return 2u;
+  if (lo.find("middist") != std::string::npos) return 1u;
+  return 0u;
+}
+
+bool is_uberlod_terrain_proxy(std::string_view obj_name, std::string_view eff_name) {
+  if (eff_name != "H_BLND1_SPEC") return false;
+  const std::string o = shift::core::lower_ascii(obj_name);
+  if (o.find("terr_area") != std::string::npos) return false;
+  if (o.find("middist") != std::string::npos) return true;
+  for (const char* t : {"cliff", "rock", "canyon", "road", "wall"}) {
+    if (o.find(t) != std::string::npos) return false;
+  }
+  return true;
 }
 
 bool pvs_placement_visible_main(const fh1::PvsObjectTable& pvs_table, uint32_t obj_id, const fh1data::PvszPlacement& pl,
@@ -308,6 +326,7 @@ bool PvsMainViewModelMask::is_non_main_only(uint32_t model_id) const {
 void WorldBackendLodFilter::clear() {
   by_family_.clear();
   lod0_boxes_.clear();
+  middist_boxes_.clear();
   lod0_chunk_boxes_.clear();
 }
 
@@ -319,6 +338,7 @@ void WorldBackendLodFilter::register_model(const fh1::RenderModel& rmb, bool is_
   for (const auto& obj : rmb.objects) {
     if (obj.vertex_count == 0u || obj.stride < 12u) continue;
     if (skip_fn && skip_fn(obj.name, is_showroom)) continue;
+    const uint8_t tier = is_showroom ? 0u : far_terrain_tier(obj.name);
     int lod = -1;
     const std::string fam = extract_lod_family(obj.name, lod);
     std::array<float, 3> bmin{}, bmax{};
@@ -326,7 +346,10 @@ void WorldBackendLodFilter::register_model(const fh1::RenderModel& rmb, bool is_
     if (lod >= 0) {
       by_family_[fam].push_back({lod, bmin, bmax});
     }
-    if (is_primary && lod == 0) {
+    if (is_primary && tier == 1u) {
+      middist_boxes_.push_back({std::max(lod, 0), bmin, bmax});
+    }
+    if (is_primary && tier == 0u && lod == 0) {
       lod0_boxes_.push_back({0, bmin, bmax});
       has_lod0_obj = true;
       for (int k = 0; k < 3; ++k) {
@@ -348,10 +371,18 @@ bool WorldBackendLodFilter::overlaps_fine_lod0(const std::array<float, 3>& box_m
   return false;
 }
 
+bool WorldBackendLodFilter::overlaps_middist(const std::array<float, 3>& box_min,
+                                             const std::array<float, 3>& box_max) const {
+  for (const auto& mid : middist_boxes_) {
+    if (aabb_substantially_covers(box_min, box_max, mid.box_min, mid.box_max)) return true;
+  }
+  return false;
+}
+
 bool WorldBackendLodFilter::is_object_suppressed(const std::string& family, int lod,
                                                  const std::array<float, 3>& box_min,
                                                  const std::array<float, 3>& box_max, bool is_secondary_chunk,
-                                                 float max_gap) const {
+                                                 float max_gap, uint8_t far_tier) const {
   if (lod >= 0) {
     const auto it = by_family_.find(family);
     if (it != by_family_.end()) {
@@ -368,6 +399,8 @@ bool WorldBackendLodFilter::is_object_suppressed(const std::string& family, int 
       }
     }
   }
+  if (far_tier >= 1u && overlaps_fine_lod0(box_min, box_max)) return true;
+  if (far_tier >= 2u && overlaps_middist(box_min, box_max)) return true;
   if (is_secondary_chunk) {
     if (overlaps_fine_lod0(box_min, box_max)) return true;
   }

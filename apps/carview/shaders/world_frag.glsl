@@ -347,7 +347,7 @@ mediump vec3 apply_haze_dir(mediump vec3 colour, highp float d, mediump vec3 vie
     mediump float h_u = clamp((world_y - frame.fog_params.y) / h_span, 0.0, 1.0);
     mediump float h_smooth = h_u * h_u * (3.0 - 2.0 * h_u);
     mediump float day_haze = smoothstep(-0.02, 0.16, dot(up, sun)) * (1.0 - clamp(frame.sky_color.w, 0.0, 1.0));
-    mediump float min_aerial = clamp(fog_dist * 0.30 * day_haze, 0.0, 0.42);
+    mediump float min_aerial = clamp(fog_dist * 0.40 * day_haze, 0.0, 0.45);
     mediump float fog_amt = clamp(max(fog_dist * (1.0 - h_smooth * frame.fog_params.w), min_aerial), 0.0, 1.0);
     // Single XML-aligned sun-scatter distance ramp (frame.fog_scatter.rgb carries un-attenuated scatter color).
     mediump float sc_dist = clamp(d / 10000.0, 0.0, 1.0);
@@ -650,8 +650,14 @@ float sun_shadow_pcf(highp vec3 p, vec3 n) {
 // Cotangent-frame tangent-space normal perturbation from DXN/BC5 normal map slope dxy in [-1, 1],
 // using precomputed uniform-quad position and UV derivatives (valid even after alpha/LOD discards).
 vec3 perturb_normal_dxy_dp_duv(vec3 n, highp vec3 dp1, highp vec3 dp2, highp vec2 duv1, highp vec2 duv2, vec2 dxy) {
+  // Reject degenerate/sliver UV frames along road edges or texture seams so cotangent perturbation
+  // never tilts the shading normal into a single-pixel specular firefly.
+  highp float uv_det = abs(duv1.x * duv2.y - duv1.y * duv2.x);
+  if (uv_det < 1e-10) return n;
   highp vec2 dxy_h = vec2(dxy);
-  highp float nz = sqrt(max(1.0 - dot(dxy_h, dxy_h), 0.01));
+  highp float dxy_l2 = dot(dxy_h, dxy_h);
+  if (dxy_l2 > 0.85) dxy_h *= inversesqrt(dxy_l2) * 0.922;
+  highp float nz = sqrt(max(1.0 - dot(dxy_h, dxy_h), 0.15));
   highp vec3 nh = vec3(n);
   highp vec3 dp2perp = cross(dp2, nh);
   highp vec3 dp1perp = cross(nh, dp1);
@@ -1193,9 +1199,10 @@ void main() {
     highp vec3 fn = cross(dp1_quad, dp2_quad);
     n_geom = dot(fn, fn) > 1e-10 ? vec3(normalize(fn)) : up;
   }
-  // Two-sided cloth flags & alpha-cutout props flip their shading normal when viewed from behind.
-  if ((blend == kCoverage || (flags & kFlagAnimFlag) != 0u) && (flags & kFlagBillboard) == 0u &&
-      dot(n_geom, view) < 0.0) {
+  // Two-sided cloth flags, alpha-cutout props, and alpha-blended signs/decals flip their shading
+  // normal when viewed from behind so back-facing sign geometry stays lit instead of black.
+  if ((blend == kCoverage || (blend == kAlpha && (flags & kFlagWater) == 0u) || (flags & kFlagAnimFlag) != 0u) &&
+      (flags & kFlagBillboard) == 0u && dot(n_geom, view) < 0.0) {
     n_geom = -n_geom;
   }
   vec3 sun_col = frame.sun_color.w >= 0.0 ? frame.sun_color.rgb : kSunColour;
@@ -1247,22 +1254,28 @@ void main() {
       nw = normalize(n_geom + (t_hat * grad.x + b_hat * grad.y));
     }
 
-    float fresnel = clamp(0.6 * (1.0 - abs(dot(view, nw))), 0.0, 1.0);
+    float fresnel = clamp(0.14 + 0.44 * pow(1.0 - abs(dot(view, nw)), 1.6), 0.14, 0.58);
     vec3 r_dir = reflect(-view, nw);
     float r_up = dot(r_dir, up);
     if (r_up < 0.02) {
       r_dir = normalize(r_dir + up * (0.02 - r_up));
     }
+    vec3 sky_refl = sanitize_hdr(sky_colour(r_dir, up, sun), 32.0);
     vec3 refl = (frame.shadow_far_bias.z > 0.5)
-                    ? sanitize_hdr(textureLod(environment, render_to_game_dir(r_dir), 0.25).rgb, 32.0)
-                    : sanitize_hdr(sky_colour(r_dir, up, sun), 32.0);
+                    ? max(sanitize_hdr(textureLod(environment, render_to_game_dir(r_dir), 0.25).rgb, 32.0),
+                          sky_refl * 0.28)
+                    : sky_refl;
+    // Soft-compress grazing HDR cubemap reflection on water so ponds/lakes keep realistic
+    // sky/hillside silver-green tones without blowing out to pure white or collapsing to black.
+    refl = refl / (vec3(1.0) + refl * 1.15);
 
     vec3 amb_w = 0.7 * sky_col + 0.3 * gnd_col;
     vec3 e_lit = clamp(amb_w + sun_col, vec3(0.0), vec3(1.0));
-    vec3 c_deep = frame.mat_water_deep.w > 0.5 ? frame.mat_water_deep.rgb : vec3(0.00121, 0.00121, 0.00182);
-    vec3 c_shallow = frame.mat_water_deep.w > 0.5 ? frame.mat_water_shallow.rgb : vec3(0.04971, 0.05448, 0.06480);
+    vec3 c_deep = frame.mat_water_deep.w > 0.5 ? frame.mat_water_deep.rgb : vec3(0.012, 0.028, 0.036);
+    vec3 c_shallow = frame.mat_water_deep.w > 0.5 ? frame.mat_water_shallow.rgb : vec3(0.055, 0.075, 0.078);
+    c_deep = max(c_deep, vec3(0.008, 0.018, 0.024));
     vec3 c_body = mix(c_deep, c_shallow, fresnel);
-    vec3 c_base = e_lit * (c_body + refl * fresnel * 0.9);
+    vec3 c_base = e_lit * (c_body + refl * fresnel * 0.82);
 
     // Crisp Blinn-Phong sun glint (exponent 65 * 20 = 1300 in FP32 to avoid FP16 underflow).
     float sun_above = smoothstep(-0.04, 0.14, dot(up, sun));
@@ -1411,13 +1424,16 @@ void main() {
         }
       } else {
         float noise_edge = 0.0;
+        bool has_road_noise = false;
         if (!kEnvProbe && (!kMobileFast || eye_dist < 50.0) && (flags & kFlagRoad) != 0u && (flags & kFlagRoadNoise) != 0u) {
           road_noise_luma = dot(texture(splat_map, v_uv0 * 0.5).rgb, vec3(0.299, 0.587, 0.114));
-          noise_edge = (road_noise_luma - 0.5) * 0.30;
+          noise_edge = (road_noise_luma - 0.5) * 1.15;
+          has_road_noise = true;
         }
         float raw_b = clamp(v_colour.r, 0.0, 1.0);
-        float edge_mask_b = smoothstep(0.0, 0.12, raw_b) * (1.0 - smoothstep(0.88, 1.0, raw_b));
-        layer_b_w = clamp(raw_b + noise_edge * edge_mask_b, 0.0, 1.0);
+        float edge_mask_b = smoothstep(0.0, 0.08, raw_b) * (1.0 - smoothstep(0.92, 1.0, raw_b));
+        float sharp_b = has_road_noise ? clamp(0.5 + (raw_b - 0.5) * 2.4 + noise_edge, 0.0, 1.0) : raw_b;
+        layer_b_w = mix(raw_b, sharp_b, edge_mask_b);
         t = mix(t, b, layer_b_w);
         if ((flags & kFlagLayerC) != 0u) {
           highp vec2 tc = unpackHalf2x16(floatBitsToUint(draw.params.w));
@@ -1440,8 +1456,9 @@ void main() {
             c = texture(layer_c, uv_c);
           }
           float raw_c = clamp(v_colour.g, 0.0, 1.0);
-          float edge_mask_c = smoothstep(0.0, 0.12, raw_c) * (1.0 - smoothstep(0.88, 1.0, raw_c));
-          layer_c_w = clamp(raw_c + noise_edge * edge_mask_c, 0.0, 1.0);
+          float edge_mask_c = smoothstep(0.0, 0.08, raw_c) * (1.0 - smoothstep(0.92, 1.0, raw_c));
+          float sharp_c = has_road_noise ? clamp(0.5 + (raw_c - 0.5) * 2.4 + noise_edge, 0.0, 1.0) : raw_c;
+          layer_c_w = mix(raw_c, sharp_c, edge_mask_c);
           t = mix(t, c, layer_c_w);
         }
       }
@@ -1455,8 +1472,8 @@ void main() {
       }
       if ((flags & kFlagRoadModulate) != 0u && (!kMobileFast || eye_dist < 85.0)) {
         vec3 r_mod = texture(spec_map, v_uv1).rgb;
-        t.rgb *= clamp(mix(vec3(0.82), vec3(1.16), r_mod), vec3(0.75), vec3(1.22));
-        road_spec_mod *= mix(0.86, 1.14, dot(r_mod, vec3(0.3333)));
+        t.rgb *= clamp(mix(vec3(0.72), vec3(1.24), r_mod), vec3(0.66), vec3(1.28));
+        road_spec_mod *= mix(0.82, 1.18, dot(r_mod, vec3(0.3333)));
       }
     }
     if ((flags & kFlagVertexLit) != 0u) {
@@ -1498,8 +1515,8 @@ void main() {
     if (kWorldPassMode == 2 && have_early_cutout) {
       a2c_alpha = early_a2c_alpha;
     } else {
-      float a_fw = clamp(max(fwidth(t.a), 1e-4), 0.015, 0.16);
-      a2c_alpha = (t.a >= 0.85) ? 1.0 : clamp((t.a - 0.42) / a_fw + 0.5, 0.0, 1.0);
+      float a_fw = clamp(max(fwidth(t.a), 1e-4), 0.055, 0.22);
+      a2c_alpha = (t.a >= 0.88) ? 1.0 : clamp((t.a - 0.42) / a_fw + 0.5, 0.0, 1.0);
       if (((flags & kFlagAlphaTest) != 0u && t.a < 0.42) || a2c_alpha <= 0.004) discard;
     }
   }
@@ -1737,9 +1754,11 @@ void main() {
                        (1.0 - smoothstep(1.75, 2.35, rg_ratio));
     float dirt_road = has_real_spec ? (ochre_mask * 0.78) : ochre_mask;
     float road_asphalt_w = 1.0 - 0.86 * dirt_road;
-    road_layer_spec = mix(1.0, 0.40, layer_b_w) * mix(1.0, 0.26, layer_c_w) * road_asphalt_w;
+    float road_edge_fade = (blend == kAlpha) ? (1.0 - clamp(v_colour.b, 0.0, 1.0)) : 1.0;
+    road_layer_spec = mix(1.0, 0.40, layer_b_w) * mix(1.0, 0.26, layer_c_w) * road_asphalt_w * road_edge_fade;
     road_layer_gloss = mix(1.0, 0.34, layer_b_w) * mix(1.0, 0.22, layer_c_w) * mix(1.0, 0.25, dirt_road);
-    if (kEnableSsr) surf_gloss = clamp((0.18 + 0.24 * spec_mask) * road_spec_mod * road_layer_spec, 0.02, 0.44);
+    // Keep dry Colorado asphalt below the SSR mirror cutoff so distant taillights do not stripe dry roads.
+    if (kEnableSsr) surf_gloss = clamp((0.06 + 0.14 * spec_mask) * road_spec_mod * road_layer_spec, 0.02, 0.22);
     mediump float road_day = smoothstep(-0.04, 0.16, dot(up, sun)) * (1.0 - clamp(frame.sky_color.w, 0.0, 1.0));
     if (road_day > 0.001) {
       mediump float nv_road = clamp(dot(n, view), 0.0, 1.0);
@@ -1797,21 +1816,26 @@ void main() {
         }
       }
       road_spec_scale *= clamp(frame.track_road_rotor.z, 0.1, 3.0);
-      // Distance + Geometric Specular AA + highp Blinn-Phong suppresses 1-pixel asphalt
-      // normal-map and curved-crest "starlights" without dulling close-range asphalt sheen.
-      highp float aa_gloss_cap = mix(kMobileFast ? 48.0 : 96.0, 18.0, clamp(eye_dist / 90.0, 0.0, 1.0));
+      // Distance + Geometric & Normal-Map Specular AA + highp Blinn-Phong suppresses 1-pixel
+      // asphalt normal-map and curved-crest "starlights" without dulling close-range asphalt sheen.
+      highp vec3 dn_dx = dFdx(n_hp);
+      highp vec3 dn_dy = dFdy(n_hp);
+      highp float nm_spec_var = clamp(dot(dn_dx, dn_dx) + dot(dn_dy, dn_dy), 0.0, 1.0);
+      highp float road_spec_var = max(geom_spec_var, nm_spec_var * 0.85);
+      highp float aa_gloss_cap = mix(kMobileFast ? 36.0 : 44.0, 14.0, clamp(eye_dist / 85.0, 0.0, 1.0));
       highp float eff_gloss_raw = min(max(road_gloss * road_layer_gloss, 6.0), aa_gloss_cap);
-      highp float eff_gloss = spec_aa_power(eff_gloss_raw, geom_spec_var);
-      highp float road_aa_e = clamp((eff_gloss + 2.0) / (eff_gloss_raw + 2.0), 0.35, 1.0);
-      highp float fres_r = 0.05 + 0.42 * (kMobileFast ? (omv_s2 * omv_s2) : pow(omv_s, 3.5));
+      highp float eff_gloss = spec_aa_power(eff_gloss_raw, road_spec_var);
+      highp float road_aa_e = clamp((eff_gloss + 2.0) / (eff_gloss_raw + 2.0), 0.30, 1.0);
+      highp float fres_r = 0.05 + 0.38 * (kMobileFast ? (omv_s2 * omv_s2) : pow(omv_s, 3.5));
       highp float nh_r = clamp(dot(n_hp, h_v), 0.0, 1.0);
       highp float nh_r2 = nh_r * nh_r;
       highp float road_sun_vis = smoothstep(0.0, 0.14, ndl) * mix(0.55, 1.0, ndl);
       highp float broad_spec = kMobileFast ? (nh_r2 * nh_r2) : safe_spec_pow(nh_r, max(eff_gloss * 0.18, 3.5));
-      highp float spec_r = (safe_spec_pow(nh_r, eff_gloss) * (0.68 * road_aa_e) + broad_spec * 0.26) *
+      highp float seam_damp = 1.0 - 0.78 * smoothstep(0.06, 0.36, nm_spec_var + geom_spec_var);
+      highp float spec_r = (safe_spec_pow(nh_r, eff_gloss) * (0.62 * road_aa_e * seam_damp) + broad_spec * 0.24) *
                            (road_spec_scale / 0.72) * road_layer_spec * fres_r * spec_mask * road_spec_mod *
                            road_sun_vis * shade;
-      spec_r = min(spec_r, kMobileFast ? 1.15 : 2.2);
+      spec_r = min(spec_r, kMobileFast ? 0.72 : 0.85);
       colour += sun_col * float(spec_r) * draw.up.w;
     } else if ((kWorldPassMode != 2) && refl_strength > 0.01) {
       highp float nh_g = clamp(dot(n_hp, h_v), 0.0, 1.0);
@@ -1923,7 +1947,10 @@ void main() {
   // Dual _EMIS + _LM building props read EmissiveMap from layer_c while Light_Map summed pre-albedo above.
   if (has_em) {
     float lit_flag = smoothstep(v_emissive_thresh - 0.04, v_emissive_thresh + 0.04, frame.sky_color.w);
-    float em_gain = max(lit_flag, emissive_force);
+    // Standalone emissive signs (neon diner lettering, backlit awning trim without a separate _LM)
+    // keep visible daytime painted/backlit color rather than turning black at noon.
+    float day_sign_floor = has_lm ? 0.0 : 0.42;
+    float em_gain = max(max(lit_flag, emissive_force), day_sign_floor);
     if (em_gain > 0.002) {
       highp vec2 em_uv = v_uv0 * draw.tint.xy;
       vec3 em = has_lm ? texture(layer_c, em_uv).rgb : texture(light_map, em_uv).rgb;
