@@ -940,7 +940,7 @@ int main() {
   {
     MultiGameShell fm4;
     fm4.init("fm4", "FM4", /*start_credits=*/180000, /*start_level=*/12, /*start_xp=*/98500);
-    check(fm4.is_fm4(), "FM4 shell identifies is_fm4()");
+    check(fm4.profile().is_motorsport_v4, "FM4 shell identifies motorsport v4 profile");
     check(fm4.theme_accent_color() == ui::rgba(198, 28, 42, 255), "FM4 crimson accent color matches spec");
     check(fm4.theme_secondary_color() == ui::rgba(166, 184, 206, 255), "FM4 steel-silver secondary color matches spec");
 

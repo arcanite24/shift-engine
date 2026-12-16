@@ -415,10 +415,6 @@ int MultiGameShell::first_claimable_barn_find_slot() const {
   return -1;
 }
 
-bool MultiGameShell::is_fm4() const {
-  return profile_.is_motorsport_v4;
-}
-
 uint32_t MultiGameShell::accent_color() const {
   return profile_.accent_color;
 }

@@ -69,7 +69,6 @@ class MultiGameShell {
   const PostRaceSummary& post_race() const { return post_race_; }
   void set_context(const ShellContext& ctx);
   const ShellContext& context() const { return context_; }
-  bool is_fm4() const;
   const shell_titles::ShellTitleProfile& profile() const { return profile_; }
   uint32_t theme_accent_color() const { return accent_color(); }
   uint32_t theme_secondary_color() const { return secondary_color(); }
