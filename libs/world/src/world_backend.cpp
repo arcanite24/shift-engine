@@ -2252,7 +2252,7 @@ bool OpenWorldBackend::open_from_vfs(const shift::vfs::VirtualFileSystem& vfs, c
       }
     };
     pick_focus(eff_fx, eff_fz);
-    (void)reload_collision_window(eff_fx, eff_fz, radius_m, tiles);
+    if (radius_m > 0.0) (void)reload_collision_window(eff_fx, eff_fz, radius_m, tiles);
   }
 
   if (!tiles.empty()) {
@@ -2357,7 +2357,7 @@ bool OpenWorldBackend::open_from_vfs(const shift::vfs::VirtualFileSystem& vfs, c
   }
 
   // 5. Stream textured GPU-ready visual batches around the focus point.
-  if (bin_zip_ && bin_zip_->is_open()) {
+  if (radius_m > 0.0 && bin_zip_ && bin_zip_->is_open()) {
     (void)stream_visual_batches(eff_fx, eff_fz, radius_m);
   }
 
@@ -2419,7 +2419,7 @@ bool OpenWorldBackend::stream_visual_batches_into(
   out_batches.clear();
   if (out_batch_groups) out_batch_groups->clear();
 
-  constexpr size_t kMaxWorldChunks = 960;
+  constexpr size_t kMaxWorldChunks = 1536;
   constexpr size_t kMaxPlacedProps = 5200;
   constexpr size_t kMaxVisualTris = 4000000;
   const double prop_rad = std::min(std::max(radius_m, 760.0), 920.0);
@@ -2479,7 +2479,7 @@ bool OpenWorldBackend::stream_visual_batches_into(
     std::vector<DecodeJob> jobs;
     std::vector<std::pair<const std::string*, std::shared_ptr<const CachedRmbData>>> prim;
     for (uint32_t mid : gather.primary_world_ids) {
-      if (prim.size() >= kMaxWorldChunks) break;
+      if (prim.size() >= kMaxWorldChunks - 256u) break;
       auto it = rmb_by_number_.find(mid);
       if (it == rmb_by_number_.end() || !loaded_world_names.insert(it->second).second) continue;
       auto cached = load_rmb(it->second);

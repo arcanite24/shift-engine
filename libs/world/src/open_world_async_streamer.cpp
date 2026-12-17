@@ -231,7 +231,7 @@ template <typename RouteElem>
 bool route_list_visible(const std::vector<RouteElem>& routes, bool has_routes, int active_route) {
   if (active_route < 0 || !has_routes || routes.empty()) return true;
   for (RouteElem ext_route : routes) {
-    if (int(ext_route) == 0 || int(ext_route) == active_route) return true;
+    if (int(ext_route) == active_route) return true;
   }
   return false;
 }
@@ -268,10 +268,8 @@ void process_pvsz_modern_objects(const CachedPvszData& cz, uint8_t ring, bool al
   for (uint16_t mid : z.primary_model_ids) {
     if (mid > 0u && pvs_work.seen_zone_primary.insert(mid).second) pvs_work.zone_primary_mids.push_back(mid);
   }
-  if (ring >= 3u) {
-    for (uint16_t mid : z.secondary_model_ids) {
-      if (mid > 0u && pvs_work.seen_zone_secondary.insert(mid).second) pvs_work.zone_secondary_mids.push_back(mid);
-    }
+  for (uint16_t mid : z.secondary_model_ids) {
+    if (mid > 0u && pvs_work.seen_zone_secondary.insert(mid).second) pvs_work.zone_secondary_mids.push_back(mid);
   }
   if (pvs_table.objects.empty()) return;
 

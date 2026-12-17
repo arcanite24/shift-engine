@@ -109,8 +109,8 @@ void main() {
       const float near_end = near_start + min(max(frame.world_fade.y, 12.0), 18.0);
       s = smoothstep(near_start, near_end, eye_dist);
     }
-    // Tie tree billboard far-fade to world_fade.w (derived from draw distance) aligned with world_vert.glsl.
-    const float far_end = clamp(frame.world_fade.w * 5.0, 1400.0, 3200.0);
+    // Keep tree billboard far-fade inside the 2600m gather radius so ridge trees fade out smoothly.
+    const float far_end = clamp(frame.world_fade.w * 4.5, 1400.0, 2550.0);
     const float far_start = far_end - max(frame.world_fade.y * 8.0, 240.0);
     const float e = smoothstep(far_start, far_end, eye_dist);
     v_fade = vec2(s, e);

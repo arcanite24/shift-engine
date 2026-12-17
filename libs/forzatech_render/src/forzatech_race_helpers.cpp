@@ -1,0 +1,155 @@
+// Race route switching and 1:1 chevron driving-line ribbon builder for shift_forzatech_render.
+#include "forzatech_race_helpers.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+
+#include "forzatech_context_internal.h"
+#include "shift/catalog/racing_catalog.h"
+#include "world/world_backend.h"
+
+namespace shift::forzatech_render {
+
+void sync_active_route(ShiftRenderContext& ctx, uint32_t track_id, uint32_t game_mode, double focus_x, double focus_z) {
+  if (!ctx.backend || !ctx.scene || ctx.showroom_mode) return;
+  int want_route = 0;
+  if (game_mode != 17u && track_id != 0u && ctx.catalog) {
+    if (const auto* trk = ctx.catalog->find_track(static_cast<int64_t>(track_id))) {
+      want_route = trk->route_id;
+    }
+  }
+  if (want_route == ctx.active_route) return;
+  ctx.active_route = want_route;
+  ctx.scene->cancel_async_world_stream();
+  ctx.backend->set_active_route(want_route);
+  ctx.world_life.set_active_route(want_route);
+  ctx.scene->request_async_world_stream(ctx.backend.get(), focus_x, focus_z, 0.0, 0.0, ctx.stream_radius_m);
+}
+
+namespace {
+
+world::SkidVertex make_ribbon_vert(const std::array<float, 3>& p, const std::array<float, 3>& nrm, float u, float s,
+                                   const float c[4]) {
+  world::SkidVertex sv{};
+  sv.pos = p;
+  sv.normal = nrm;
+  sv.uv = {u, s};
+  sv.rgba = {uint8_t(std::clamp(c[0], 0.0f, 1.0f) * 255.0f), uint8_t(std::clamp(c[1], 0.0f, 1.0f) * 255.0f),
+             uint8_t(std::clamp(c[2], 0.0f, 1.0f) * 255.0f), uint8_t(std::clamp(c[3], 0.0f, 1.0f) * 255.0f)};
+  return sv;
+}
+
+std::array<float, 3> resolve_node_normal(const float raw_n[3]) {
+  std::array<float, 3> nrm{raw_n[0], raw_n[1], raw_n[2]};
+  const float nlen = std::sqrt(nrm[0] * nrm[0] + nrm[1] * nrm[1] + nrm[2] * nrm[2]);
+  if (std::isfinite(nlen) && nlen > 1e-4f) {
+    nrm = {nrm[0] / nlen, nrm[1] / nlen, nrm[2] / nlen};
+    if (nrm[1] < 0.0f) nrm = {-nrm[0], -nrm[1], -nrm[2]};
+    return nrm;
+  }
+  return {0.0f, 1.0f, 0.0f};
+}
+
+}  // namespace
+
+void build_driving_line_ribbon(const ShiftDrivingLineVertex* verts, uint32_t count,
+                               std::vector<world::SkidVertex>& out) {
+  out.clear();
+  if (!verts || count < 2u) return;
+  const uint32_t n = std::min(count, 256u);
+
+  struct EdgePair {
+    std::array<float, 3> l{};
+    std::array<float, 3> r{};
+    std::array<float, 3> norm{0.0f, 1.0f, 0.0f};
+    float s = 0.0f;
+    bool valid = false;
+  };
+  std::vector<EdgePair> edges(n);
+  constexpr float kDefaultHalfW = 0.62f;
+  // Guest SRaceLineNode::position already includes surface hover and WorldPropsOverlay adds 0.045m.
+  constexpr float kLiftM = 0.0f;
+
+  float running_s = 0.0f;
+  for (uint32_t i = 0; i < n; ++i) {
+    const auto& v = verts[i];
+    if (!std::isfinite(v.position[0]) || !std::isfinite(v.position[1]) || !std::isfinite(v.position[2])) continue;
+    if (i > 0u && edges[i - 1u].valid) {
+      const float dx = v.position[0] - verts[i - 1u].position[0];
+      const float dy = v.position[1] - verts[i - 1u].position[1];
+      const float dz = v.position[2] - verts[i - 1u].position[2];
+      const float seg = std::sqrt(dx * dx + dy * dy + dz * dz);
+      if (seg < 25.0f) running_s += seg;
+    }
+    const float s = (std::isfinite(v.arc_length_m) && v.arc_length_m > 0.0f) ? v.arc_length_m : running_s;
+    const auto nrm = resolve_node_normal(v.normal);
+
+    std::array<float, 3> hw{v.half_width[0], v.half_width[1], v.half_width[2]};
+    const float hlen = std::sqrt(hw[0] * hw[0] + hw[1] * hw[1] + hw[2] * hw[2]);
+    if (!std::isfinite(hlen) || hlen < 0.15f || hlen > 4.0f) {
+      const uint32_t j0 = (i > 0u) ? (i - 1u) : i;
+      const uint32_t j1 = (i + 1u < n) ? (i + 1u) : i;
+      const float fx = verts[j1].position[0] - verts[j0].position[0];
+      const float fz = verts[j1].position[2] - verts[j0].position[2];
+      const float flen = std::sqrt(fx * fx + fz * fz);
+      hw = (flen > 1e-4f) ? std::array<float, 3>{(fz / flen) * kDefaultHalfW, 0.0f, (-fx / flen) * kDefaultHalfW}
+                          : std::array<float, 3>{kDefaultHalfW, 0.0f, 0.0f};
+    }
+    if (i > 0u) {
+      const float fx = v.position[0] - verts[i - 1u].position[0];
+      const float fz = v.position[2] - verts[i - 1u].position[2];
+      if (hw[0] * fz + hw[2] * (-fx) < 0.0f) hw = {-hw[0], -hw[1], -hw[2]};
+    }
+
+    edges[i].l = {v.position[0] - hw[0] + nrm[0] * kLiftM, v.position[1] - hw[1] + nrm[1] * kLiftM,
+                  v.position[2] - hw[2] + nrm[2] * kLiftM};
+    edges[i].r = {v.position[0] + hw[0] + nrm[0] * kLiftM, v.position[1] + hw[1] + nrm[1] * kLiftM,
+                  v.position[2] + hw[2] + nrm[2] * kLiftM};
+    edges[i].norm = nrm;
+    edges[i].s = s;
+    edges[i].valid = true;
+
+    if (i > 0u && edges[i - 1u].valid) {
+      const float fx = v.position[0] - verts[i - 1u].position[0];
+      const float fz = v.position[2] - verts[i - 1u].position[2];
+      const float seg2 = fx * fx + fz * fz;
+      if (seg2 > 1e-4f && seg2 < 225.0f) {
+        if ((edges[i].l[0] - edges[i - 1u].l[0]) * fx + (edges[i].l[2] - edges[i - 1u].l[2]) * fz < 0.0f) {
+          edges[i].l = edges[i - 1u].l;
+        }
+        if ((edges[i].r[0] - edges[i - 1u].r[0]) * fx + (edges[i].r[2] - edges[i - 1u].r[2]) * fz < 0.0f) {
+          edges[i].r = edges[i - 1u].r;
+        }
+      }
+    }
+  }
+
+  out.reserve(size_t(n - 1u) * 6u);
+  for (uint32_t i = 0; i + 1u < n; ++i) {
+    if (!edges[i].valid || !edges[i + 1u].valid) continue;
+    const auto& a = verts[i];
+    const auto& b = verts[i + 1u];
+    if (a.color_rgba[3] < 0.01f && b.color_rgba[3] < 0.01f) continue;
+    const float dx = b.position[0] - a.position[0];
+    const float dy = b.position[1] - a.position[1];
+    const float dz = b.position[2] - a.position[2];
+    const float len2 = dx * dx + dy * dy + dz * dz;
+    if (len2 < 0.0025f || len2 > 225.0f) continue;
+
+    // Exact Showroom::set_world_overlay() Path A contract:
+    // v0=al(-1), v1=ar(+1), v2=br(+1), v3=al(-1), v4=br(+1), v5=bl(-1).
+    const auto al = make_ribbon_vert(edges[i].l, edges[i].norm, -1.0f, edges[i].s, a.color_rgba);
+    const auto ar = make_ribbon_vert(edges[i].r, edges[i].norm, 1.0f, edges[i].s, a.color_rgba);
+    const auto bl = make_ribbon_vert(edges[i + 1u].l, edges[i + 1u].norm, -1.0f, edges[i + 1u].s, b.color_rgba);
+    const auto br = make_ribbon_vert(edges[i + 1u].r, edges[i + 1u].norm, 1.0f, edges[i + 1u].s, b.color_rgba);
+    out.push_back(al);
+    out.push_back(ar);
+    out.push_back(br);
+    out.push_back(al);
+    out.push_back(br);
+    out.push_back(bl);
+  }
+}
+
+}  // namespace shift::forzatech_render

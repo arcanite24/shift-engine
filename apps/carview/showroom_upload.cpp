@@ -949,7 +949,7 @@ bool Showroom::upload(std::string& error) {
           const uint32_t td8 = uint32_t(std::clamp(int(std::lround(in.tyre_dirt * 255.0f)), 0, 255));
           ci.pad[3] = float(bd8 | (td8 << 8u));
           const drive::LampShaderVectors& active_lamps = in.has_lamps ? in.lamps : g->lamp_vectors_;
-          for (uint32_t ch = 0; ch < 30; ++ch) {
+          for (uint32_t ch = 0; ch < 40; ++ch) {
             if (ch == 0) {
               if (in.has_paint) {
                 ci.lamp_rgb[0][0] = in.paint_rgb[0];

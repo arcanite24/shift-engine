@@ -38,6 +38,9 @@ class ForzaTechWorldLife {
             const world::TodSystem* tod_system, const world::CircuitTrackLighting* lighting, carview::SceneHost& scene);
 
   void on_world_stream_swapped(carview::SceneHost& scene);
+  void set_active_route(int route);
+  void trigger_collision_vfx(const double pos[3], const float normal[3], const float vel[3], float rel_speed_mps,
+                             bool should_spark, bool glass_shatter);
 
   void update_and_push(const ShiftFrameDesc& frame, float tod_hour, const std::array<float, 3>& wind_dir,
                        const drive::Ground* ground, carview::Renderer& renderer, carview::SceneHost& scene);
@@ -51,10 +54,17 @@ class ForzaTechWorldLife {
   bool smashables_ready() const { return smash_loaded_; }
 
  private:
-  void step_vehicles_vfx(const ShiftFrameDesc& frame, float dt, carview::SceneHost& scene);
+  uint32_t alloc_skid_slot(uint64_t stable_id, uint32_t fallback_ci);
+  world::WheelVfxInput build_wheel_vfx(const ShiftCarState& cs, const drive::Quat& q,
+                                       const std::array<float, 3>& surf_n, const std::array<float, 3>& wcentre,
+                                       float wrad_default, size_t wi, const drive::Ground* ground,
+                                       bool& out_want_skid) const;
+  void step_vehicles_vfx(const ShiftFrameDesc& frame, float dt, const drive::Ground* ground, carview::SceneHost& scene);
   void step_smashables(const ShiftFrameDesc& frame, float dt, const drive::Ground* ground, carview::SceneHost& scene);
   void step_discount_signs(const ShiftCarState& player, const drive::Vehicle::Pose& pose, float dt,
                            carview::SceneHost& scene);
+  void ensure_airwalker_texture(carview::SceneHost& scene);
+  void append_runtime_pgeos(const ShiftFrameDesc& frame, const drive::Ground* ground);
   void push_world_anim(const ShiftFrameDesc& frame, const drive::Ground* ground, carview::Renderer& renderer,
                        carview::SceneHost& scene);
 
@@ -67,10 +77,12 @@ class ForzaTechWorldLife {
   drive::SurfacePhysicsTable surface_table_;
   drive::Vehicle smash_proxy_veh_;
 
+  std::filesystem::path media_dir_;
   bool showroom_mode_ = false;
   bool vfx_atlas_ready_ = false;
   bool anim_loaded_ = false;
   bool spectator_atlas_ready_ = false;
+  bool airwalker_tex_failed_ = false;
   bool smash_loaded_ = false;
   bool collectibles_loaded_ = false;
   double prev_player_x_ = 0.0;
@@ -106,6 +118,9 @@ class ForzaTechWorldLife {
   std::unordered_set<uint32_t> smash_tex_uploaded_;
   std::unordered_set<uint32_t> smash_tex_failed_;
   std::vector<uint8_t> sign_smashed_;
+  std::array<uint64_t, world::SkidMarkSystem::kMaxSkidVehicles> skid_slot_ids_{};
+  std::array<uint32_t, world::SkidMarkSystem::kMaxSkidVehicles> skid_slot_stamp_{};
+  uint32_t skid_frame_stamp_ = 0u;
 };
 
 }  // namespace shift::forzatech_render

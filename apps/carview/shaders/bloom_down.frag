@@ -62,11 +62,11 @@ highp float eval_auto_exposure() {
 
 highp float karis_weight(highp vec3 c) {
   highp float luma = dot(c, vec3(0.2126, 0.7152, 0.0722));
-  return 1.0 / (1.0 + max(luma, 0.0) * 0.45);
+  return 1.0 / (1.0 + max(luma, 0.0) * 0.75);
 }
 
 vec3 soft_threshold(vec3 c, highp float exp_scale) {
-  highp vec3 ch = min(max(c, vec3(0.0)), vec3(64.0)) * exp_scale;
+  highp vec3 ch = min(max(c, vec3(0.0)), vec3(16.0)) * exp_scale;
   highp float lum = dot(ch, vec3(0.2126, 0.7152, 0.0722));
   highp float cutoff = max(p.bloom_p.x, 0.01);
   highp float knee = cutoff * 0.45;

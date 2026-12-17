@@ -32,7 +32,9 @@ add_library(fh1data STATIC
   src/xml_surface_physics.cpp
   src/xml_effects.cpp
   src/xml_gamemode_flow.cpp
-  src/xml_audio_tuning.cpp)
+  src/xml_audio_tuning.cpp
+  src/sh_probes.cpp
+  src/render_scenarios.cpp)
 add_library(shift_forzatech360 ALIAS fh1data)
 add_library(shift::forzatech360 ALIAS fh1data)
 if(SHIFT_HAVE_X64_ASM)

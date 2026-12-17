@@ -292,7 +292,8 @@ void SfxEngineOps::render_wheel_tyres(SfxEngine& eng, const SfxRenderCtx& ctx, i
     in[int(EvParam::kLoad)] = ctx.sim_live ? std::max(0.0f, wh.load) : 0.0f;
     in[int(EvParam::kCombinedSlip)] = ctx.sim_live ? wh.slip_combined : 0.0f;
     in[int(EvParam::kSpeed)] = ctx.sim_live ? std::max(0.0f, st.speed_mph) : 0.0f;
-    in[int(EvParam::kTireTemperature)] = tire_temp;
+    // Retail Tires.fev TireTemperature parameter is in degrees Fahrenheit (150..300 F).
+    in[int(EvParam::kTireTemperature)] = 150.0f + 150.0f * tire_temp;
     for (int g = 0; g < SfxEngine::kTyreGroups; ++g) {
       for (int k = 0; k < 2; ++k) {
         const float offroad_trim = (g == 1 && k == 1) ? kSfxOffRoadSkidScale : 1.0f;

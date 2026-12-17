@@ -7,6 +7,7 @@ add_library(shift_world STATIC
   src/vfx.cpp
   src/smashables.cpp
   src/world_anim.cpp
+  src/airwalker_anim.cpp
   src/world_pvs.cpp
   src/cell_streamer.cpp
   src/world_backend.cpp

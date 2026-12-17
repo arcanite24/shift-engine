@@ -93,14 +93,17 @@ void configure_interior_draw(std::string_view technique, const cars::CarShaderOv
                              ShowroomPush& push) {
   std::string base_name(technique);
   if (starts_with_sv(base_name, "cockpit_")) base_name.erase(0, 8);
+  else if (starts_with_sv(base_name, "engine_"))
+    base_name.erase(0, 7);
   while (!base_name.empty() && std::isdigit(static_cast<unsigned char>(base_name.back()))) base_name.pop_back();
 
-  if (base_name == "metal" || base_name == "smooth_metal" || base_name == "brushed_metal" || technique == "reflector") {
+  if (base_name == "metal" || base_name == "smooth_metal" || base_name == "brushed_metal" ||
+      base_name == "bump_metal" || technique == "reflector") {
     submat_id = 5.0f;
   } else if (base_name == "wood") {
     submat_id = 19.0f;
-  } else if (base_name == "cloth" || base_name == "suede" || base_name == "headliner" || base_name == "solid" ||
-             base_name == "mottled" || base_name == "rubber") {
+  } else if (base_name == "cloth" || base_name == "tiling_cloth" || base_name == "suede" || base_name == "headliner" ||
+             base_name == "solid" || base_name == "mottled" || base_name == "rubber") {
     // Matte cabin fabrics/rubber (retail Normal.xml: zero specular & zero env reflection).
     submat_id = 23.0f;
   }

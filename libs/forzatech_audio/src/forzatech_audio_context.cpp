@@ -54,12 +54,37 @@ bool mount_audio_vfs(shift::vfs::VirtualFileSystem& vfs, const ShiftAudioMountDe
         }
       }
     }
+    // Mount track bin.zip archives under media/audio/ambience (lower priority than loose files)
+    // so AmbienceBedPlayer discovers the 8 bin.zip-only Colorado biome .fev/.fsb banks
+    // (AMB_Festival, AMB_Foothills, AMB_Main_Town, AMB_Mountains, AMB_Plains, AMB_Red_Rock,
+    // AMB_Redstone, AMB_Reservoir) and homespace ambience banks automatically.
+    const char* track_zips[] = {"colorado", "uiautoshow", "uiworkshop", "uipaintshop"};
+    int32_t tpri = -10;
+    for (const char* tdir : track_zips) {
+      const fs::path zp = media_dir / "tracks" / tdir / "bin.zip";
+      if (!fs::exists(zp, ec)) continue;
+      std::string zerr;
+      if (auto zm = shift::vfs::ZipArchiveMount::open(zp, &zerr)) {
+        vfs.mount(zm, shift::vfs::MountLayer::kBaseDisc, tpri, "media/audio/ambience");
+        vfs.mount(std::move(zm), shift::vfs::MountLayer::kBaseDisc, tpri - 1,
+                  std::string("media/audio/tracks/") + tdir);
+        tpri -= 2;
+      }
+    }
   }
   if (desc.tu_path && *desc.tu_path) {
     const fs::path tp(desc.tu_path);
     if (fs::is_directory(tp, ec)) {
       if (auto dm = shift::vfs::DirectoryMount::open(tp)) {
         vfs.mount(std::move(dm), shift::vfs::MountLayer::kTitleUpdate, 0);
+      }
+      for (const fs::path& zcand : {tp / "media.zip", tp / "media" / "media.zip"}) {
+        if (fs::exists(zcand, ec)) {
+          std::string zerr;
+          if (auto zm = shift::vfs::ZipArchiveMount::open(zcand, &zerr)) {
+            vfs.mount(std::move(zm), shift::vfs::MountLayer::kTitleUpdate, 1);
+          }
+        }
       }
     } else if (fs::exists(tp, ec)) {
       std::string zerr;
@@ -75,6 +100,16 @@ bool mount_audio_vfs(shift::vfs::VirtualFileSystem& vfs, const ShiftAudioMountDe
     if (fs::is_directory(dp, ec)) {
       if (auto dm = shift::vfs::DirectoryMount::open(dp)) {
         vfs.mount(std::move(dm), shift::vfs::MountLayer::kDlc, 0);
+      }
+      int32_t pri = 1;
+      for (const auto& entry : fs::recursive_directory_iterator(dp, ec)) {
+        if (!entry.is_regular_file(ec)) continue;
+        const std::string ext = shift::core::lower_ascii(entry.path().extension().string());
+        if (ext != ".zip") continue;
+        std::string zerr;
+        if (auto zm = shift::vfs::ZipArchiveMount::open(entry.path(), &zerr)) {
+          vfs.mount(std::move(zm), shift::vfs::MountLayer::kDlc, pri++);
+        }
       }
     }
   }
@@ -100,6 +135,7 @@ struct ShiftAudioContext {
   std::vector<audio::OtherCarAudio> other_scratch;
   std::string current_car;
   double last_tod_hour = -1.0;
+  std::array<int32_t, 9> last_dyn_snapshots{-1, -1, -1, -1, -1, -1, -1, -1, -1};
 };
 
 extern "C" {
@@ -216,17 +252,34 @@ SHIFT_AUDIO_API void shift_audio_push_vehicle_frame(ShiftAudioContext* ctx, cons
   }
   vf.speed_mps = f->speed_mps;
   vf.gear = f->gear;
-  vf.gear_ratio = (f->gear >= 1 && f->gear <= 8) ? (3.6 / double(f->gear)) : 0.0;
-  vf.clutch = (f->gear == 0 || f->shifting != 0u) ? 0.0 : 1.0;
+  vf.gear_ratio = (f->gear_ratio > 0.05f) ? double(f->gear_ratio)
+                                          : ((f->gear >= 1 && f->gear <= 8) ? (3.6 / double(f->gear)) : 0.0);
+  vf.clutch = (f->clutch_pos >= 0.0f && f->clutch_pos <= 1.0f && (f->clutch_pos > 0.0f || f->gear != 0))
+                  ? double(1.0f - f->clutch_pos)
+                  : ((f->gear == 0 || f->shifting != 0u) ? 0.0 : 1.0);
   vf.shifting = f->shifting != 0u;
   vf.has_turbo = f->has_turbo != 0u;
   vf.has_supercharger = f->has_supercharger != 0u;
+  vf.turbo_psi = std::max(0.0f, f->turbo_psi);
+  vf.turbo_norm_rpm = std::clamp(f->turbo_norm_rpm, 0.0f, 1.3f);
+  vf.bov_open = f->bov_open != 0u;
+  vf.supercharger_norm_rpm = std::clamp(f->supercharger_norm_rpm, 0.0f, 1.3f);
+  vf.sc_is_centrifugal = f->sc_is_centrifugal != 0u;
+  vf.top_speed_mph = (f->top_speed_mph > 40.0f) ? f->top_speed_mph : 215.0f;
+  vf.camera_view = f->camera_view ? f->camera_view : (f->is_cockpit ? 1u : 0u);
+  vf.in_race = f->in_race != 0u;
+  vf.is_electric = f->is_electric != 0u;
+  vf.engine_damage = f->engine_damage;
+  vf.drivetrain_damage = f->drivetrain_damage;
+  vf.active_aero_deploy = f->active_aero_deploy;
   for (size_t i = 0; i < 4; ++i) {
     vf.wheels[i].slip_ratio = f->wheels[i].slip_ratio;
     vf.wheels[i].slip_angle = f->wheels[i].slip_angle;
     vf.wheels[i].slip_combined = std::hypot(f->wheels[i].slip_ratio, f->wheels[i].slip_angle);
     vf.wheels[i].wheel_rpm = f->wheels[i].wheel_rpm;
     vf.wheels[i].load = f->wheels[i].load;
+    vf.wheels[i].bottom_out_force = std::max(0.0f, f->wheels[i].bottom_out_force);
+    vf.wheels[i].susp_vel = f->wheels[i].susp_vel;
     vf.wheels[i].surface_group = f->wheels[i].surface_group;
     vf.wheels[i].surface_index = f->wheels[i].surface_index;
   }
@@ -235,7 +288,6 @@ SHIFT_AUDIO_API void shift_audio_push_vehicle_frame(ShiftAudioContext* ctx, cons
     ctx->session->set_radio_time_of_day(double(f->time_of_day_hours));
     ctx->last_tod_hour = double(f->time_of_day_hours);
   }
-  ctx->session->audio_engine().set_ambience_state(f->in_race ? 1.0f : 0.0f, 0.0f, f->is_cockpit ? 1.0f : 0.0f, 0.25f);
 }
 
 SHIFT_AUDIO_API void shift_audio_push_other_cars(ShiftAudioContext* ctx, const ShiftAudioOtherCar* cars,
@@ -269,14 +321,43 @@ SHIFT_AUDIO_API void shift_audio_set_snapshot_mode(ShiftAudioContext* ctx, uint3
   }
 }
 
+SHIFT_AUDIO_API void shift_audio_set_race_audio_state(ShiftAudioContext* ctx, int32_t race_mode,
+                                                      int32_t countdown_stage, int32_t race_kind, double sequence_s) {
+  if (!ctx || !ctx->ready.load(std::memory_order_acquire) || !ctx->session) return;
+  const auto kind =
+      (race_kind >= 0 && race_kind <= 2) ? static_cast<audio::UiRaceKind>(race_kind) : audio::UiRaceKind::kFestival;
+  ctx->session->set_race_audio_state(race_mode, countdown_stage, kind, sequence_s);
+}
+
 SHIFT_AUDIO_API void shift_audio_set_master_gain(ShiftAudioContext* ctx, float gain) {
   if (!ctx || !ctx->session) return;
   ctx->session->set_master_gain(std::clamp(gain, 0.0f, 2.0f));
 }
 
+SHIFT_AUDIO_API void shift_audio_set_bus_gains(ShiftAudioContext* ctx, float engine, float opponents, float tyres,
+                                               float wind, float ambience, float music) {
+  if (!ctx || !ctx->ready.load(std::memory_order_acquire) || !ctx->session) return;
+  ctx->session->set_engine_gain(std::clamp(engine, 0.0f, 2.0f));
+  ctx->session->set_mix_bus_gain(audio::Bus::kOtherCars, std::clamp(opponents, 0.0f, 2.0f));
+  ctx->session->set_mix_bus_gain(audio::Bus::kTyres, std::clamp(tyres, 0.0f, 2.0f));
+  ctx->session->set_mix_bus_gain(audio::Bus::kWind, std::clamp(wind, 0.0f, 2.0f));
+  ctx->session->set_mix_bus_gain(audio::Bus::kAmbience, std::clamp(ambience, 0.0f, 2.0f));
+  ctx->session->set_music_gain(std::clamp(music, 0.0f, 1.5f));
+}
+
+SHIFT_AUDIO_API void shift_audio_set_full_dynamic_range(ShiftAudioContext* ctx, uint8_t on) {
+  if (!ctx || !ctx->ready.load(std::memory_order_acquire) || !ctx->session) return;
+  ctx->session->set_full_dynamic_range(on != 0u);
+}
+
 SHIFT_AUDIO_API void shift_audio_radio_press(ShiftAudioContext* ctx, int32_t dir) {
   if (!ctx || !ctx->ready.load(std::memory_order_acquire) || !ctx->session) return;
   ctx->session->radio_press(dir);
+}
+
+SHIFT_AUDIO_API void shift_audio_radio_select(ShiftAudioContext* ctx, int32_t station, uint8_t user_change) {
+  if (!ctx || !ctx->ready.load(std::memory_order_acquire) || !ctx->session) return;
+  ctx->session->radio_select(station, user_change != 0u);
 }
 
 SHIFT_AUDIO_API void shift_audio_set_radio_off(ShiftAudioContext* ctx, uint8_t off) {
@@ -287,6 +368,137 @@ SHIFT_AUDIO_API void shift_audio_set_radio_off(ShiftAudioContext* ctx, uint8_t o
 SHIFT_AUDIO_API void shift_audio_trigger_ui(ShiftAudioContext* ctx, uint32_t cue) {
   if (!ctx || !ctx->ready.load(std::memory_order_acquire) || !ctx->session) return;
   ctx->session->trigger_ui(static_cast<audio::UiCue>(cue));
+}
+
+SHIFT_AUDIO_API void shift_audio_play_ui_event(ShiftAudioContext* ctx, const char* play_name, const char* scene,
+                                               float gain) {
+  if (!ctx || !play_name || !*play_name || !ctx->ready.load(std::memory_order_acquire) || !ctx->session) return;
+  ctx->session->play_ui_event(play_name, scene ? std::string_view(scene) : std::string_view{},
+                              std::clamp(gain, 0.0f, 2.0f));
+}
+
+SHIFT_AUDIO_API void shift_audio_trigger_vo(ShiftAudioContext* ctx, const char* trigger_id, uint8_t interrupt,
+                                            int32_t variant) {
+  if (!ctx || !trigger_id || !*trigger_id || !ctx->ready.load(std::memory_order_acquire) || !ctx->session) return;
+  ctx->session->trigger_vo(trigger_id, interrupt != 0u, variant);
+}
+
+SHIFT_AUDIO_API void shift_audio_trigger_satnav(ShiftAudioContext* ctx, uint32_t cue_id) {
+  if (!ctx || !ctx->ready.load(std::memory_order_acquire) || !ctx->session) return;
+  ctx->session->trigger_satnav(static_cast<audio::SatNavCue>(cue_id));
+}
+
+SHIFT_AUDIO_API void shift_audio_trigger_freeroam_stinger(ShiftAudioContext* ctx, uint32_t kind) {
+  if (!ctx || !ctx->ready.load(std::memory_order_acquire) || !ctx->session) return;
+  ctx->session->trigger_freeroam_stinger(static_cast<audio::FreeroamStinger>(kind));
+}
+
+SHIFT_AUDIO_API void shift_audio_set_homespace_mode(ShiftAudioContext* ctx, int32_t mode) {
+  if (!ctx || !ctx->ready.load(std::memory_order_acquire) || !ctx->session) return;
+  ctx->session->set_homespace_mode(std::clamp(mode, 0, 3));
+}
+
+SHIFT_AUDIO_API void shift_audio_set_rewinding(ShiftAudioContext* ctx, uint8_t active) {
+  if (!ctx || !ctx->ready.load(std::memory_order_acquire) || !ctx->session) return;
+  ctx->session->set_rewinding(active != 0u);
+}
+
+SHIFT_AUDIO_API void shift_audio_radio_trigger(ShiftAudioContext* ctx, uint32_t kind, const char* gameplay_event) {
+  if (!ctx || !gameplay_event || !*gameplay_event || !ctx->ready.load(std::memory_order_acquire) || !ctx->session) {
+    return;
+  }
+  if (kind == 0u) {
+    ctx->session->radio_trigger_immediate(gameplay_event);
+  } else if (kind == 1u) {
+    ctx->session->radio_trigger_special(gameplay_event);
+  } else {
+    ctx->session->radio_trigger_festival_update(gameplay_event);
+  }
+}
+
+SHIFT_AUDIO_API void shift_audio_trigger_collision(ShiftAudioContext* ctx, float rel_speed_mps, const float pos[3],
+                                                   uint8_t is_car_on_car, uint8_t is_break, int16_t surface_type_index,
+                                                   const char* prop_stem) {
+  if (!ctx || !ctx->ready.load(std::memory_order_acquire) || !ctx->session) return;
+  audio::CollisionHit hit{};
+  hit.rel_speed_mps = std::max(0.0f, rel_speed_mps);
+  if (pos) hit.pos = {pos[0], pos[1], pos[2]};
+  hit.is_car_on_car = is_car_on_car != 0u;
+  hit.is_break = is_break != 0u;
+  hit.surface_hint = is_car_on_car ? 1u : 0u;
+  hit.surface_type_index = surface_type_index;
+  if (prop_stem && *prop_stem) {
+    const std::string lo = shift::core::lower_ascii(prop_stem);
+    const size_t n = std::min(lo.size(), hit.prop_stem.size() - 1u);
+    std::memcpy(hit.prop_stem.data(), lo.data(), n);
+    hit.prop_stem[n] = '\0';
+  }
+  ctx->session->audio_engine().trigger_collision(hit);
+}
+
+SHIFT_AUDIO_API void shift_audio_trigger_landing(ShiftAudioContext* ctx, float impact_speed_mps, float air_time_s,
+                                                 const float pos[3], uint8_t surface_hint) {
+  if (!ctx || !ctx->ready.load(std::memory_order_acquire) || !ctx->session) return;
+  audio::LandingHit hit{};
+  hit.impact_speed_mps = std::max(0.0f, impact_speed_mps);
+  hit.air_time_s = std::max(0.0f, air_time_s);
+  if (pos) hit.pos = {pos[0], pos[1], pos[2]};
+  hit.surface_hint = surface_hint;
+  ctx->session->audio_engine().trigger_landing(hit);
+}
+
+SHIFT_AUDIO_API void shift_audio_sync_dynamics_snapshots(ShiftAudioContext* ctx, const int32_t group_snapshot_ids[9]) {
+  if (!ctx || !group_snapshot_ids || !ctx->ready.load(std::memory_order_acquire) || !ctx->session) return;
+  auto& ae = ctx->session->audio_engine();
+  if (!ae.has_snapshot_matrix()) return;
+  for (size_t g = 0; g < 9u; ++g) {
+    const int32_t sid = group_snapshot_ids[g];
+    if (sid < 0 || sid >= 64 || sid == ctx->last_dyn_snapshots[g]) continue;
+    const int32_t prev_sid = ctx->last_dyn_snapshots[g];
+    ctx->last_dyn_snapshots[g] = sid;
+    ae.activate_matrix_snapshot_idx(sid);
+    // Group 4 tracks SpeedZone / AverageSpeed transitions (AverageSpeedEnter=23, AverageSpeedExit=24).
+    if (g == 4u && prev_sid >= 0) {
+      if (sid == 23 && prev_sid != 23) {
+        ctx->session->play_ui_event("AverageStart", {}, 0.9f);
+      } else if (sid == 24 && prev_sid == 23) {
+        ctx->session->play_ui_event("AverageEnd", {}, 0.9f);
+      }
+    }
+  }
+}
+
+SHIFT_AUDIO_API void shift_audio_set_dialog_ducking(ShiftAudioContext* ctx, uint8_t active) {
+  if (!ctx || !ctx->ready.load(std::memory_order_acquire) || !ctx->session) return;
+  ctx->session->audio_engine().set_dialog_ducking(active != 0u);
+}
+
+SHIFT_AUDIO_API void shift_audio_set_ambience_state(ShiftAudioContext* ctx, float in_race, float pre_race,
+                                                    float camera_type, float crowd_excitement) {
+  if (!ctx || !ctx->ready.load(std::memory_order_acquire) || !ctx->session) return;
+  ctx->session->audio_engine().set_ambience_state(std::clamp(in_race, 0.0f, 1.0f), std::clamp(pre_race, 0.0f, 1.0f),
+                                                  std::clamp(camera_type, 0.0f, 1.0f),
+                                                  std::clamp(crowd_excitement, 0.0f, 1.0f));
+}
+
+SHIFT_AUDIO_API void shift_audio_push_showcase(ShiftAudioContext* ctx, const ShiftAudioShowcaseState* sc) {
+  if (!ctx || !ctx->ready.load(std::memory_order_acquire) || !ctx->session) return;
+  audio::ShowcaseAudioState st{};
+  if (sc && sc->active) {
+    st.active = true;
+    st.kind = sc->kind;
+    st.pos = {sc->position[0], sc->position[1], sc->position[2]};
+    st.vel = {sc->velocity[0], sc->velocity[1], sc->velocity[2]};
+    st.speed_mps = sc->speed_mps;
+    st.bank = sc->bank_rad;
+    st.pitch = sc->pitch_rad;
+  }
+  ctx->session->push_showcase(st);
+}
+
+SHIFT_AUDIO_API void shift_audio_trigger_firework(ShiftAudioContext* ctx, float dist_m, float pan_lr, float gain) {
+  if (!ctx || !ctx->ready.load(std::memory_order_acquire) || !ctx->session) return;
+  ctx->session->trigger_firework(dist_m, pan_lr, gain);
 }
 
 SHIFT_AUDIO_API int32_t shift_audio_render_stereo(ShiftAudioContext* ctx, float* out_interleaved_lr, int32_t frames) {
@@ -318,6 +530,14 @@ SHIFT_AUDIO_API int32_t shift_audio_get_stats(ShiftAudioContext* ctx, ShiftAudio
   out_stats->avg_block_ms = t.avg_block_ms;
   copy_str(ctx->session->active_car_media(), out_stats->active_car, sizeof(out_stats->active_car));
   copy_str(ctx->session->now_playing_label(), out_stats->now_playing, sizeof(out_stats->now_playing));
+  const auto rh = ctx->session->radio_hud_info();
+  out_stats->radio_popup_alpha = rh.popup_alpha;
+  out_stats->radio_popup_is_press = rh.is_press ? 1u : 0u;
+  if (rh.station_idx >= 0) out_stats->radio_station = rh.station_idx;
+  out_stats->radio_off = rh.off ? 1u : 0u;
+  copy_str(rh.station_name, out_stats->radio_station_name, sizeof(out_stats->radio_station_name));
+  copy_str(rh.track_title, out_stats->radio_track, sizeof(out_stats->radio_track));
+  copy_str(rh.track_artist, out_stats->radio_artist, sizeof(out_stats->radio_artist));
   return 0;
 }
 

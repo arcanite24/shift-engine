@@ -279,6 +279,7 @@ struct CatalogCarUpgrades {
 };
 struct CatalogTrack {
   int64_t id = 0;
+  int32_t route_id = 0;
   std::string display_name;
   std::string short_name;
   std::string media_name;

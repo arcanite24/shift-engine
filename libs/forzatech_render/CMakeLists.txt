@@ -7,12 +7,21 @@ add_library(shift_forzatech_render SHARED
   src/borrowed_renderer.cpp
   src/borrowed_ui_pass.cpp
   src/forzatech_render_context.cpp
+  src/forzatech_preload_and_stats.cpp
   src/forzatech_livery_bridge.cpp
   src/forzatech_fmv_bridge.cpp
   src/forzatech_hud.cpp
+  src/forzatech_hud_retail.cpp
+  src/forzatech_hud_retail_overlays.cpp
+  src/forzatech_race_helpers.cpp
+  src/forzatech_sh_scenarios.cpp
   src/forzatech_world_life.cpp
   "${_cv}/ui.cpp"
   "${_cv}/ui4_chrome.cpp"
+  "${_cv}/hud_scene.cpp"
+  "${_cv}/scene_screen.cpp"
+  "${_cv}/scene_timeline.cpp"
+  "${_cv}/ui/ui4_map_hud_widgets.cpp"
   "${_cv}/screens/map/driving_minimap.cpp"
   "${_cv}/screens/map/map_profile.cpp"
   "${_cv}/fmv/fmv_dsp_and_parsers.cpp"
@@ -102,6 +111,7 @@ target_link_libraries(shift_forzatech_render PRIVATE
   shift_drive
   shift_world
   shift_freeroam
+  shift_garage
   shift_race
   shift_traffic
   shift_audio

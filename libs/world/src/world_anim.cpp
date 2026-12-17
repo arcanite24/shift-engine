@@ -17,6 +17,7 @@
 #include "fh1data/worker_pool.h"
 #include "fh1data/xds.h"
 #include "pgeo_anim_bridge.h"
+#include "world/airwalker_anim.h"
 
 #if defined(SHIFT_HAVE_X64_ASM) || defined(SHIFT_HAVE_ARM64_ASM)
 namespace {
@@ -1330,7 +1331,7 @@ bool SpectatorCatalog::load_from_media(const std::filesystem::path& media_dir, s
       };
       std::vector<PgeoJob> jobs;
       size_t geom_budget = 0;
-      constexpr size_t kMaxDecodedGeomPgeos = 128;
+      constexpr size_t kMaxDecodedGeomPgeos = 256;
       for (const auto& entry : ar->members()) {
         const std::string low = lower_ascii(entry.name);
         if (low.ends_with(".pgeo")) {
@@ -1340,11 +1341,12 @@ bool SpectatorCatalog::load_from_media(const std::filesystem::path& media_dir, s
               (geom_budget < kMaxDecodedGeomPgeos) &&
               (has_k("balloon") || has_k("airwalker") || has_k("windmill") || has_k("windturbine") ||
                has_k("planebanner") || has_k("mainstage_") || has_k("autoshow_lights") || has_k("substage_lights") ||
-               has_k("constantglow") || has_k("lightstrobe") || has_k("smallfloorlightstrobe") || has_k("skymaster") ||
-               has_k("equinox") || has_k("sparkcannon") || has_k("laser") || has_k("firework") || has_k("ferris") ||
-               has_k("blimp") || has_k("traffic") || has_k("flag"));
-          const bool want_meta = want_geom || low.rfind("anim_", 0) == 0;
-          if (want_meta) {
+               has_k("constantglow") || has_k("lightstrobe") || has_k("skymaster") || has_k("equinox") ||
+               has_k("sparkcannon") || has_k("laser") || has_k("firework") || has_k("ferris") || has_k("blimp") ||
+               has_k("traffic") || has_k("flag") || has_k("helicopter") || has_k("biplane") || has_k("p51") ||
+               has_k("mustang") || has_k("deer") || has_k("flare") || has_k("showcase") || has_k("start_gantry") ||
+               has_k("startfinish"));
+          if (want_geom || low.rfind("anim_", 0) == 0) {
             if (want_geom) ++geom_budget;
             jobs.push_back({&entry, want_geom, {}, false});
           }
@@ -2447,7 +2449,6 @@ void AnimatedWorldSystem::build_mesh(double eye_x, double eye_y, double eye_z, f
 
         float cx = pl.base_pos[0], cy = pl.base_pos[1], cz = pl.base_pos[2];
         float yaw = pl.yaw;
-        float lean_x = 0.0f, lean_z = 0.0f;
         float spin_sub_angle = 0.0f;
         if (pl.category == AnimatedPgeoCategory::kBalloon) {
           cy += std::sin(time_sec * 0.42f + pl.phase) * 3.2f;
@@ -2456,9 +2457,6 @@ void AnimatedWorldSystem::build_mesh(double eye_x, double eye_y, double eye_z, f
           yaw += time_sec * 0.11f;
         } else if (pl.category == AnimatedPgeoCategory::kAirwalker) {
           cy = ground_y(cx, cz, cy);
-          const float wave = std::sin(time_sec * (3.6f + wind_spd) + pl.phase) * (0.28f + wind_amp * 0.45f);
-          lean_x = wx * wave;
-          lean_z = wz * wave;
         } else if (pl.category == AnimatedPgeoCategory::kWindmill) {
           cy = ground_y(cx, cz, cy);
           yaw = wind_yaw;
@@ -2509,7 +2507,13 @@ void AnimatedWorldSystem::build_mesh(double eye_x, double eye_y, double eye_z, f
         const float cs = std::cos(yaw), sn = std::sin(yaw);
         const double dist = std::sqrt(dx * dx + dz * dz);
         const float pulse = 0.7f + 0.3f * std::sin(time_sec * 3.1f + pl.phase * 2.0f);
-
+        if (pl.category == AnimatedPgeoCategory::kAirwalker) {
+          const AirwalkerEmitParams ap{
+              cx, cy, cz,       yaw,  pl.scale, pl.phase, time_sec,
+              wx, wz, wind_amp, dist, all_min,  all_max,  kMaxPgeoVertsPerFrame - (out.size() - pgeo_start_v)};
+          emit_airwalker_debris(*obj, ap, out);
+          continue;
+        }
         for (size_t sm_i = 0; sm_i < obj->submeshes.size(); ++sm_i) {
           if ((out.size() - pgeo_start_v) >= kMaxPgeoVertsPerFrame) break;
           const auto& sm = obj->submeshes[sm_i];
@@ -2517,7 +2521,6 @@ void AnimatedWorldSystem::build_mesh(double eye_x, double eye_y, double eye_z, f
           if (tri_count == 0) continue;
           const size_t tri_step = (dist > 600.0 && tri_count > 1200) ? 2u : 1u;
           out.reserve(out.size() + (tri_count / tri_step) * 3u);
-
           const float sm_span = std::max({sm.box_max[0] - sm.box_min[0], sm.box_max[1] - sm.box_min[1],
                                           sm.box_max[2] - sm.box_min[2]});
           const float sm_cy_rel = 0.5f * (sm.box_min[1] + sm.box_max[1]) - b_cy;
@@ -2572,10 +2575,7 @@ void AnimatedWorldSystem::build_mesh(double eye_x, double eye_y, double eye_z, f
               lx *= pl.scale;
               ly *= pl.scale;
               lz *= pl.scale;
-              const float h_frac = std::clamp((v.pos[1] - b_cy) / b_h, 0.0f, 1.0f);
-              const float px = cx + lx * cs + lz * sn + lean_x * h_frac * ly;
-              const float py = cy + ly;
-              const float pz = cz - lx * sn + lz * cs + lean_z * h_frac * ly;
+              const float px = cx + lx * cs + lz * sn, py = cy + ly, pz = cz - lx * sn + lz * cs;
               const std::array<float, 3> wn{v.normal[0] * cs + v.normal[2] * sn, v.normal[1],
                                             -v.normal[0] * sn + v.normal[2] * cs};
               return {{px, py, pz}, wn, rgba};

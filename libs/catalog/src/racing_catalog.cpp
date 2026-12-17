@@ -654,16 +654,11 @@ bool ForzaSqliteCatalog::refresh(std::string* error) {
   // 3. Tracks
   if (auto it = state_->table_exact.find("tracks"); it != state_->table_exact.end()) {
     ColSelector sel(state_->cols_by_table_lower["tracks"]);
-    const int c_id = sel.pick({"id", "Id", "ID"});
-    const int c_disp = sel.pick({"DisplayName"});
-    const int c_short = sel.pick({"ShortDisplayName"});
-    const int c_media = sel.pick({"MediaName"});
-    const int c_rib = sel.pick({"RibbonIndex"});
-    const int c_rev_idx = sel.pick({"ReverseIndex"});
-    const int c_len = sel.pick({"Length"});
-    const int c_act = sel.pick({"Active"});
-    const int c_home = sel.pick({"IsHomespace"});
-    const int c_isrev = sel.pick({"IsReverse"});
+    const int c_id = sel.pick({"id", "Id", "ID"}), c_route = sel.pick({"RouteId"});
+    const int c_disp = sel.pick({"DisplayName"}), c_short = sel.pick({"ShortDisplayName"});
+    const int c_media = sel.pick({"MediaName"}), c_rib = sel.pick({"RibbonIndex"});
+    const int c_rev_idx = sel.pick({"ReverseIndex"}), c_len = sel.pick({"Length"});
+    const int c_act = sel.pick({"Active"}), c_home = sel.pick({"IsHomespace"}), c_isrev = sel.pick({"IsReverse"});
     if (!sel.selected.empty()) {
       const std::string sql = "SELECT " + sel.select_list() + " FROM " + quote_id(it->second);
       sqlite3_stmt* st = nullptr;
@@ -671,6 +666,7 @@ bool ForzaSqliteCatalog::refresh(std::string* error) {
         while (sqlite3_step(st) == SQLITE_ROW) {
           CatalogTrack t;
           t.id = col_i64(st, c_id);
+          t.route_id = static_cast<int32_t>(col_i64(st, c_route, t.id));
           t.display_name = col_text(st, c_disp);
           t.short_name = col_text(st, c_short);
           t.media_name = col_text(st, c_media);

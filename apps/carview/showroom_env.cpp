@@ -713,12 +713,12 @@ bool Showroom::init_dynamic_reflections(std::string& error) {
     return false;
   }
   dyn_env_ready_ = true;
-  if (mirror_enabled_) ensure_mirror_targets();
   return true;
 }
 
 void Showroom::prewarm_offscreen_pipelines() {
   if (guest_ || !r_.device_) return;
+  ensure_mirror_targets();
   // Prewarm offscreen mirror/env extra pipelines and glow pipeline AFTER upload_carlights() and
   // init_vfx() so particle_pipe_layout_ and glow_pipe_layout_ are ready and zero Metal PSO
   // compiles occur lazily on the first dusk/night frame or mirror render.

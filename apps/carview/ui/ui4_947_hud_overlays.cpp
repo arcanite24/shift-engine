@@ -28,9 +28,10 @@ namespace ui4retail {
 namespace {
 
 std::string_view default_station_logo(std::string_view station) {
-  static constexpr std::array<std::pair<std::string_view, std::string_view>, 2> kDefaults = {{
+  static constexpr std::array<std::pair<std::string_view, std::string_view>, 3> kDefaults = {{
       {"Horizon Pulse", "Hud/Radio/RS_Pulse"},
       {"Horizon Bass Arena", "Hud/Radio/RS_BassArena"},
+      {"Horizon Rocks", "Hud/Radio/RS_2Eleven"},
   }};
   for (const auto& [name, tex] : kDefaults) {
     if (shift::core::iequals_ascii(station, name)) return tex;

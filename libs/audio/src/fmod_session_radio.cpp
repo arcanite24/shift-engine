@@ -37,6 +37,9 @@ void FmodSessionEngine::init_native_radio_and_vo(bool wait_for_sfx_decode) {
       }
     }
     auto rp = std::make_unique<RadioPlayer>(*radio_, kSampleRate, !wait_for_sfx_decode);
+    if (desc_.game_id == "fh1") {
+      rp->set_location_emitters(default_colorado_location_emitters(*radio_));
+    }
     rp->volume = double(music_gain() > 1e-4f ? music_gain() : 1.0f);
     engine_.set_radio_held(false);
     engine_.set_radio(radio_.get(), std::move(rp));
@@ -69,12 +72,14 @@ void FmodSessionEngine::init_native_radio_and_vo(bool wait_for_sfx_decode) {
 }
 
 void FmodSessionEngine::radio_press(int dir) {
+  std::lock_guard<std::mutex> lock(render_mu_);
   if (!radio_) return;
   last_radio_off_ = false;
   engine_.radio_press(dir >= 0 ? 1 : -1);
 }
 
 void FmodSessionEngine::radio_select(int station, bool user_change) {
+  std::lock_guard<std::mutex> lock(render_mu_);
   if (!radio_ || station < 0 || size_t(station) >= radio_data_.stations.size()) return;
   const bool is_off = radio_data_.stations[size_t(station)].off;
   if (!is_off) last_music_station_ = station;
@@ -87,6 +92,7 @@ void FmodSessionEngine::set_radio_off(bool off) {
     if (off) set_music_gain(0.0f);
     return;
   }
+  std::lock_guard<std::mutex> lock(render_mu_);
   if (off == last_radio_off_) return;
   last_radio_off_ = off;
   const auto tel = engine_.telemetry();
@@ -124,6 +130,7 @@ void FmodSessionEngine::set_radio_dj_enabled(bool on) {
 }
 
 void FmodSessionEngine::set_radio_time_of_day(double hour) {
+  std::lock_guard<std::mutex> lock(render_mu_);
   if (radio_ && std::isfinite(hour)) engine_.radio_set_time_of_day(hour);
 }
 
@@ -141,10 +148,16 @@ void FmodSessionEngine::radio_trigger_festival_update(std::string_view gameplay_
 
 std::string FmodSessionEngine::format_station_display_name(std::string_view raw_name) const {
   const std::string low = shift::core::lower_ascii(raw_name);
+  if (desc_.game_id == "fh1") {
+    if (low == "radio1" || low.find("bass") != std::string::npos) return "Horizon Bass Arena";
+    if (low == "radio2" || low.find("pulse") != std::string::npos) return "Horizon Pulse";
+    if (low == "radio3" || low.find("rocks") != std::string::npos) return "Horizon Rocks";
+    return std::string(raw_name);
+  }
   if (low == "radio1" || low.find("pulse") != std::string::npos) return "Horizon Pulse";
   if (low == "radio2" || low.find("bass") != std::string::npos) return "Horizon Bass Arena";
   if (low == "radio3" || low.find("xs") != std::string::npos || low.find("rocks") != std::string::npos) {
-    return (desc_.game_id == "fh1") ? "Horizon Rocks" : "Horizon XS";
+    return "Horizon XS";
   }
   return std::string(raw_name);
 }
@@ -171,6 +184,40 @@ std::string FmodSessionEngine::now_playing_label() const {
     if (!tr.title.empty()) return st_label + " | " + tr.title;
   }
   return st_label;
+}
+
+FmodSessionEngine::RadioHudInfo FmodSessionEngine::radio_hud_info() const {
+  RadioHudInfo out{};
+  if (!radio_) return out;
+  const auto tel = engine_.telemetry();
+  out.station_idx = tel.radio_selected;
+  out.popup_alpha = float(std::clamp(tel.radio_popup.alpha, 0.0, 1.0));
+  out.is_press = tel.radio_popup.press;
+  const int st_idx = (tel.radio_popup.station >= 0) ? tel.radio_popup.station : tel.radio_selected;
+  if (st_idx < 0 || size_t(st_idx) >= radio_data_.stations.size()) {
+    out.off = true;
+    out.station_name = "Radio Off";
+    return out;
+  }
+  const auto& st = radio_data_.stations[size_t(st_idx)];
+  out.station_idx = st_idx;
+  out.off = st.off;
+  out.station_name = st.off ? std::string("Radio Off") : format_station_display_name(st.name);
+  if (st.off) return out;
+  int tr_idx = (tel.radio_popup.station == st_idx) ? tel.radio_popup.track : -1;
+  if (tr_idx < 0) {
+    std::lock_guard<std::mutex> lock(render_mu_);
+    if (radio_) {
+      if (auto* sched = radio_->schedule(st_idx)) {
+        if (const RadioEvent* ev = sched->track_at(radio_->clock())) tr_idx = ev->track;
+      }
+    }
+  }
+  if (tr_idx >= 0 && size_t(tr_idx) < st.tracks.size()) {
+    out.track_title = st.tracks[size_t(tr_idx)].title;
+    out.track_artist = st.tracks[size_t(tr_idx)].artist;
+  }
+  return out;
 }
 
 void FmodSessionEngine::trigger_vo(std::string_view trigger_id, bool interrupt, int variant) {

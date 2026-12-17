@@ -1047,134 +1047,108 @@ void main() {
   // pre-tiled). Blend_C is not drawn (its weight is not settled).
   // Unlit premultiplied-alpha vertex colour overlay (e.g. 3D driving/braking line ribbon),
   // OR animated unlit emissive LED gantry countdown / 8x2 flipbook display when kFlagTextured is set.
+  // Animated unlit emissive LED gantry countdown / 8x2 flipbook displays use Blend::kOpaque,
+  // so handle them before OPAQUE_NO_DISCARD strips out alpha-blended overlays.
+  if (kWorldPassMode != 2 && (flags & kFlagUnlitVertexColor) != 0u && (flags & kFlagTextured) != 0u) {
+    vec3 up_led = normalize(draw.up.xyz);
+    vec3 sun_led = normalize(draw.sun.xyz);
+    highp float t_led = max(frame.env_basis_x.w, 0.0);
+    float mask_rep = clamp(draw.tint.z, 4.0, 128.0);
+    highp vec2 anim_uv = v_uv0;
+    float emissive_boost = 1.35;
+    if (draw.tint.w < 1.5) {
+      highp float t_cd = (frame.dyn_light_meta.w >= 0.0) ? frame.dyn_light_meta.w : t_led;
+      // 8-row vertical race start gantry countdown atlas:
+      // rows 0..4 = 0:05..0:01, rows 5..6 = green GO!, row 7 = Horizon Festival TV.
+      int row_idx = 7;
+      float beat = 1.0;
+      if (t_cd < 1.5) {
+        row_idx = 0;
+        beat = 1.0 + 0.30 * exp(-fract(t_cd / 1.5) * 4.0);
+      } else if (t_cd < 3.0) {
+        row_idx = 1;
+        beat = 1.0 + 0.30 * exp(-fract((t_cd - 1.5) / 1.5) * 4.0);
+      } else if (t_cd < 4.0) {
+        row_idx = 2;
+        beat = 1.05 + 0.38 * exp(-fract(t_cd) * 4.5);
+      } else if (t_cd < 5.0) {
+        row_idx = 3;
+        beat = 1.10 + 0.42 * exp(-fract(t_cd) * 4.5);
+      } else if (t_cd < 6.0) {
+        row_idx = 4;
+        beat = 1.15 + 0.48 * exp(-fract(t_cd) * 4.5);
+      } else if (t_cd < 10.5) {
+        row_idx = 5 + int(floor(fract(t_cd * 2.5) * 2.0));
+        beat = 1.25 + 0.30 * sin(t_cd * 15.707963);
+      } else {
+        row_idx = 7;
+        beat = 0.95 + 0.08 * sin(t_led * 2.2);
+      }
+      anim_uv = vec2(v_uv0.x, fract(v_uv0.y + float(row_idx) * 0.125));
+      emissive_boost = 1.55 * beat;
+    } else {
+      int frame_idx = int(mod(floor(t_led * 0.75), 16.0));
+      int col_i = frame_idx % 8;
+      int row_i = frame_idx / 8;
+      anim_uv = vec2(fract(v_uv0.x + float(col_i) * 0.125), fract(v_uv0.y + float(row_i) * 0.5));
+      emissive_boost = 1.30;
+    }
+    vec3 led_rgb = texture(albedo, anim_uv).rgb;
+    if ((flags & kFlagVertexBlend) != 0u) {
+      vec3 mask_rgb = texture(layer_b, v_uv0 * mask_rep).rgb;
+      float mask_luma = clamp(dot(mask_rgb, vec3(0.3333)), 0.0, 1.0);
+      led_rgb *= mix(0.62, 1.18, mask_luma);
+    }
+    vec3 led_col = led_rgb * emissive_boost * draw.up.w;
+    led_col = apply_haze(led_col, v_position, up_led, sun_led);
+    out_color = vec4(out_rgb(led_col), kLinearOut ? 0.0 : 1.0);
+  } else {
 #ifndef OPAQUE_NO_DISCARD
   if (kWorldPassMode != 2 && (flags & kFlagUnlitVertexColor) != 0u) {
-    if ((flags & kFlagTextured) != 0u) {
-      vec3 up_led = normalize(draw.up.xyz);
-      vec3 sun_led = normalize(draw.sun.xyz);
-      highp float t_led = max(frame.env_basis_x.w, 0.0);
-      float mask_rep = clamp(draw.tint.z, 4.0, 128.0);
-      highp vec2 anim_uv = v_uv0;
-      float emissive_boost = 1.35;
-      if (draw.tint.w < 1.5) {
-        // 8-row vertical race start gantry countdown atlas:
-        // rows 0..4 = 0:05..0:01, rows 5..6 = green GO!, row 7 = Horizon Festival TV.
-        // Synced to the 6.0 s race start sequence (vehicle.time() starts at 0.0 on race entry).
-        int row_idx = 7;
-        float beat = 1.0;
-        if (t_led < 1.5) {
-          row_idx = 0;
-          beat = 1.0 + 0.30 * exp(-fract(t_led / 1.5) * 4.0);
-        } else if (t_led < 3.0) {
-          row_idx = 1;
-          beat = 1.0 + 0.30 * exp(-fract((t_led - 1.5) / 1.5) * 4.0);
-        } else if (t_led < 4.0) {
-          row_idx = 2;  // 0:03
-          beat = 1.05 + 0.38 * exp(-fract(t_led) * 4.5);
-        } else if (t_led < 5.0) {
-          row_idx = 3;  // 0:02
-          beat = 1.10 + 0.42 * exp(-fract(t_led) * 4.5);
-        } else if (t_led < 6.0) {
-          row_idx = 4;  // 0:01
-          beat = 1.15 + 0.48 * exp(-fract(t_led) * 4.5);
-        } else if (t_led < 10.5) {
-          // Energetic pulsing green GO banner for 4.5 s after launch.
-          row_idx = 5 + int(floor(fract(t_led * 2.5) * 2.0));
-          beat = 1.25 + 0.30 * sin(t_led * 15.707963);
-        } else {
-          // Live race / free-roam state: show Horizon Festival TV logo banner.
-          row_idx = 7;
-          beat = 0.95 + 0.08 * sin(t_led * 2.2);
-        }
-        anim_uv = vec2(v_uv0.x, fract(v_uv0.y + float(row_idx) * 0.125));
-        emissive_boost = 1.55 * beat;
-      } else {
-        // 8x2 (16-frame) animated festival TV / billboard flipbook display.
-        int frame_idx = int(mod(floor(t_led * 0.75), 16.0));
-        int col_i = frame_idx % 8;
-        int row_i = frame_idx / 8;
-        anim_uv = vec2(fract(v_uv0.x + float(col_i) * 0.125), fract(v_uv0.y + float(row_i) * 0.5));
-        emissive_boost = 1.30;
-      }
-      vec3 led_rgb = texture(albedo, anim_uv).rgb;
-      if ((flags & kFlagVertexBlend) != 0u) {
-        vec3 mask_rgb = texture(layer_b, v_uv0 * mask_rep).rgb;
-        float mask_luma = clamp(dot(mask_rgb, vec3(0.3333)), 0.0, 1.0);
-        led_rgb *= mix(0.62, 1.18, mask_luma);
-      }
-      vec3 led_col = led_rgb * emissive_boost * draw.up.w;
-      led_col = apply_haze(led_col, v_position, up_led, sun_led);
-      out_color = vec4(out_rgb(led_col), kLinearOut ? 0.0 : 1.0);
-    } else if (draw.params.w > 1.5) {
+    if (draw.params.w > 1.5) {
       // 1:1 Forza Horizon 1 3D driving/braking line:
-      // Sleek continuous feathered translucent ribbon with subtle world-locked forward chevrons.
-      // v_uv0.x = lateral coordinate u in [-1, 1], v_uv0.y = world-locked arc length s (meters).
-
-      // Recover a single monotonic, continuous braking-heat scalar u_heat in [0, 1] from
-      // drive::driving_line_color() (Green {44,147,44} -> Yellow {192,164,52} -> Red {192,39,52}),
-      // staying smooth and artifact-free across GPU-interpolated quads.
+      // Discrete forward-pointing arrowheads (no continuous underlay bar) with retail
+      // green -> golden-yellow -> crimson braking-heat ramp.
       float t_lo = clamp((v_colour.r - 0.17255) / (0.75294 - 0.17255), 0.0, 1.0);
       float g_expected = 0.57647 + 0.06667 * t_lo;
       float t_hi = clamp((g_expected - v_colour.g) / (0.64314 - 0.15294), 0.0, 1.0);
       float u_heat = 0.5 * (t_lo + t_hi);
 
-      // Perceptually smooth 4-stop sRGB gradient matching retail FH1:
-      //   0.00 = vivid FH1 cyan-emerald throttle
-      //   0.48 = bright golden yellow coast/lift
-      //   0.74 = rich amber-orange early braking
-      //   1.00 = vivid crimson red full braking
-      vec3 srgb_green  = vec3(0.08, 0.84, 0.56);
-      vec3 srgb_yellow = vec3(0.98, 0.84, 0.16);
-      vec3 srgb_orange = vec3(1.00, 0.44, 0.08);
-      vec3 srgb_red    = vec3(0.96, 0.10, 0.14);
+      vec3 srgb_green  = vec3(0.14, 0.72, 0.20);
+      vec3 srgb_yellow = vec3(0.94, 0.80, 0.14);
+      vec3 srgb_orange = vec3(0.96, 0.40, 0.08);
+      vec3 srgb_red    = vec3(0.92, 0.12, 0.14);
 
       vec3 srgb_col = mix(srgb_green, srgb_yellow, smoothstep(0.00, 0.48, u_heat));
       srgb_col = mix(srgb_col, srgb_orange, smoothstep(0.46, 0.76, u_heat));
       srgb_col = mix(srgb_col, srgb_red,    smoothstep(0.72, 1.00, u_heat));
 
-      const highp float kChevronPitch = 2.6;   // meters between successive chevrons
-      const highp float kChevronSweep = 1.05;  // bold FH1 V-wing sweep matched to 0.56 m half-width
+      const highp float kChevronPitch = 4.2;   // meters between successive retail FH1 arrowheads
+      const highp float kChevronSweep = 1.65;  // forward arrowhead sweep matched to guest half-width
       highp float au = abs(v_uv0.x);
       highp float chev_s = v_uv0.y + au * kChevronSweep;
       highp float cell_u = chev_s / kChevronPitch;
       float phase = float(fract(cell_u));
 
-      highp float aa_s = max(fwidth(cell_u), 0.012);
-      float aa_u = float(max(fwidth(v_uv0.x), 0.014));
+      highp float aa_s = max(fwidth(cell_u), 0.014);
+      float aa_u = float(max(fwidth(v_uv0.x), 0.016));
 
-      // Continuous feathered translucent underlay + subtle dark outer edge framing
-      // for crisp readability against both bright sandstone/dirt and dark asphalt.
-      float lat_ribbon = 1.0 - smoothstep(0.60 - aa_u, 0.96 + aa_u, au);
-      float spine_soft = 1.0 - smoothstep(0.0, 0.72, au);
-      float edge_frame = smoothstep(0.76 - aa_u, 0.88, au) * (1.0 - smoothstep(0.90, 0.98 + aa_u, au));
-
-      // Bold, crisp interlocking forward-pointing directional chevrons.
-      float wing_taper = au * 0.055;
-      float back_edge = smoothstep(0.46 + wing_taper - aa_s * 0.85, 0.51 + wing_taper + aa_s * 0.85, phase);
-      float front_edge = 1.0 - smoothstep(0.84 - aa_s * 0.85, 0.89 + aa_s * 0.85, phase);
+      float lat_ribbon = 1.0 - smoothstep(0.76 - aa_u, 0.96 + aa_u, au);
+      float back_cut = 0.42 + au * 0.22;
+      float back_edge = smoothstep(back_cut - aa_s, back_cut + aa_s, phase);
+      float front_edge = 1.0 - smoothstep(0.86 - aa_s, 0.92 + aa_s, phase);
       float chev_raw = back_edge * front_edge;
-      // Smoothly filter chevrons in the far distance so arrows dissolve cleanly into the ribbon.
-      float far_filter = smoothstep(0.18, 0.48, aa_s);
-      float chev_mask = mix(chev_raw, 0.38, far_filter);
-      float chev_lat = 1.0 - smoothstep(0.74 - aa_u, 0.94 + aa_u, au);
-      float chev = chev_mask * chev_lat;
+      float far_filter = smoothstep(0.22, 0.52, aa_s);
+      float chev_mask = mix(chev_raw, 0.36, far_filter);
+      float chev = chev_mask * lat_ribbon;
 
-      // Crisp leading-edge chevron sheen + subtle dark edge framing.
-      float lead_rim = smoothstep(0.68, 0.85, phase) * front_edge * (1.0 - far_filter) * chev_lat;
-      float highlight = clamp(lead_rim * 0.42 + chev * 0.18 + spine_soft * 0.10, 0.0, 0.55);
-      vec3 srgb_lit = mix(srgb_col, min(srgb_col + vec3(0.18, 0.18, 0.16), vec3(1.0)), highlight);
-      srgb_lit *= (1.0 - 0.35 * edge_frame);
+      vec3 srgb_lit = mix(srgb_col, min(srgb_col + vec3(0.10, 0.10, 0.08), vec3(1.0)), 0.12 * chev);
       vec3 lin_col = pow(max(srgb_lit, vec3(0.0)), vec3(2.2));
-      // Exposure-aware HDR compensation: bright sunlit Colorado roads pull auto-exposure down,
-      // while night/tunnels boost EV — scale emissive inversely with night factor so perceived
-      // readability stays vivid and consistent across noon, dusk, tunnels, and midnight.
       float night_k = clamp(frame.sky_color.w, 0.0, 1.0);
-      float tod_gain = mix(2.15, 0.92, night_k);
+      float tod_gain = mix(1.32, 0.85, night_k);
 
       float brake_presence = mix(1.0, 1.18, smoothstep(0.45, 0.90, u_heat));
-      float ribbon_a = lat_ribbon * (0.34 + 0.12 * spine_soft) + edge_frame * 0.22;
-      float chev_a = chev * 0.56;
-      float shape_a = clamp((ribbon_a + chev_a) * brake_presence, 0.0, 0.90);
+      float shape_a = clamp(chev * 0.64 * brake_presence, 0.0, 0.78);
       float a = shape_a * v_colour.a;
       vec3 encoded = a > 0.004 ? out_rgb(lin_col * draw.up.w * tod_gain) : vec3(0.0);
       out_color = vec4(encoded * a, a);
@@ -1254,7 +1228,7 @@ void main() {
       nw = normalize(n_geom + (t_hat * grad.x + b_hat * grad.y));
     }
 
-    float fresnel = clamp(0.14 + 0.44 * pow(1.0 - abs(dot(view, nw)), 1.6), 0.14, 0.58);
+    float fresnel = clamp(0.08 + 0.52 * (1.0 - abs(dot(view, nw))), 0.08, 0.60);
     vec3 r_dir = reflect(-view, nw);
     float r_up = dot(r_dir, up);
     if (r_up < 0.02) {
@@ -1685,12 +1659,8 @@ void main() {
   // terrain/roads interpolate ground->sky by normal up-dot) with cast-shadow grounding.
   bool is_prop_pix = (flags & (kFlagLodNear | kFlagLodFar | kFlagLodOne)) != 0u && (flags & kFlagBillboard) == 0u;
   bool is_veg_pix = (is_fol_soft || ((flags & kFlagGrass) != 0u)) && !is_flag_cloth;
-  mediump float day_bounce = (frame.ground_color.w >= -0.5 ? 1.0 : 0.0) * smoothstep(-0.02, 0.18, dot(up, sun)) *
-                             (1.0 - clamp(frame.sky_color.w, 0.0, 1.0));
-  mediump float amb_day_gain = is_veg_pix ? 1.38 : (is_prop_pix ? 1.28 : 1.22);
   mediump vec3 hemi_amb = (is_prop_pix || is_veg_pix ? (0.72 * sky_col + 0.28 * gnd_col)
-                                                     : mix(gnd_col, sky_col, 0.5 + 0.5 * dot(n, up))) *
-                          mix(1.0, amb_day_gain, day_bounce);
+                                                     : mix(gnd_col, sky_col, 0.5 + 0.5 * dot(n, up)));
   // World night Light_Map (slot 7): sums into diffuse irradiance BEFORE multiplying by albedo.
   // c3.w (emissive_force) encoded in fractional part of draw.params.z enables daytime interior/sign glow.
   float emissive_force = clamp((draw.params.z - floor(draw.params.z + 0.01)) / 0.45, 0.0, 1.0);
@@ -1709,11 +1679,8 @@ void main() {
                             ((flags & (kFlagVertexFade | kFlagBillboard | kFlagWater | kFlagVertexLit | kFlagAnimFlag)) == 0u);
   float vcol_a_dark = (is_terrain_or_road && v_colour.a < 0.995) ? (v_colour.a * v_colour.a) : 1.0;
   mediump vec3 albedo_shaded = t.rgb * vcol_a_dark;
-  mediump vec3 sh_amb_mod = (!is_prop_pix && !is_fol_soft && shadow_scale > 0.001)
-                                ? shadow_ambient_tint((1.0 - shade) * shadow_scale)
-                                : vec3(1.0);
   mediump float ndl_eff = is_veg_pix ? mix(ndl, clamp(dot(n, sun) * 0.55 + 0.45, 0.0, 1.0), 0.65) : ndl;
-  mediump vec3 light = (sun_col * mix(1.0, 1.18, day_bounce) * ndl_eff * shade + hemi_amb * sh_amb_mod) * ao + lm_irrad;
+  mediump vec3 light = (sun_col * ndl_eff * shade + hemi_amb) * ao + lm_irrad;
   mediump vec3 colour = albedo_shaded * light * draw.up.w;
 
   // Soft view-dependent backlit subsurface translucency on tree billboards, grass, and animated 3D tree foliage.
@@ -1755,8 +1722,8 @@ void main() {
     float dirt_road = has_real_spec ? (ochre_mask * 0.78) : ochre_mask;
     float road_asphalt_w = 1.0 - 0.86 * dirt_road;
     float road_edge_fade = (blend == kAlpha) ? (1.0 - clamp(v_colour.b, 0.0, 1.0)) : 1.0;
-    road_layer_spec = mix(1.0, 0.40, layer_b_w) * mix(1.0, 0.26, layer_c_w) * road_asphalt_w * road_edge_fade;
-    road_layer_gloss = mix(1.0, 0.34, layer_b_w) * mix(1.0, 0.22, layer_c_w) * mix(1.0, 0.25, dirt_road);
+    road_layer_spec = mix(1.0, 0.56, layer_b_w) * mix(1.0, 0.36, layer_c_w) * road_asphalt_w * road_edge_fade;
+    road_layer_gloss = mix(1.0, 0.50, layer_b_w) * mix(1.0, 0.32, layer_c_w) * mix(1.0, 0.28, dirt_road);
     // Keep dry Colorado asphalt below the SSR mirror cutoff so distant taillights do not stripe dry roads.
     if (kEnableSsr) surf_gloss = clamp((0.06 + 0.14 * spec_mask) * road_spec_mod * road_layer_spec, 0.02, 0.22);
     mediump float road_day = smoothstep(-0.04, 0.16, dot(up, sun)) * (1.0 - clamp(frame.sky_color.w, 0.0, 1.0));
@@ -1765,14 +1732,15 @@ void main() {
       mediump vec3 road_refl_dir = reflect(-view, n);
       mediump float rs_dot = max(dot(road_refl_dir, sun), 0.0);
       mediump float rs2 = rs_dot * rs_dot;
-      mediump float road_sun_align = kMobileFast ? (rs2 * rs2) : pow(rs_dot, 4.5);
-      mediump vec3 road_env_col = mix(mix(gnd_col, sky_col, 0.58) * ibl_amb * 1.05 + frame.fog_color.rgb * 0.20,
-                                      max(frame.fog_scatter.rgb * 1.35, sun_col * 0.85),
-                                      road_sun_align);
+      mediump float road_sun_align = kMobileFast ? (rs2 * rs2) : pow(rs_dot, 4.8);
+      vec3 road_sky_env = (frame.shadow_far_bias.z > 0.5 && !kMobileFast)
+                              ? sanitize_hdr(textureLod(environment, render_to_game_dir(road_refl_dir), 3.6).rgb, 8.0)
+                              : (mix(gnd_col, sky_col, 0.62) * ibl_amb * 1.10 + frame.fog_color.rgb * 0.20);
+      mediump vec3 road_env_col = mix(road_sky_env, max(frame.fog_scatter.rgb * 1.55, sun_col * 1.15), road_sun_align);
       mediump float omv_rd = 1.0 - nv_road;
       mediump float omv_rd2 = omv_rd * omv_rd;
-      mediump float road_env_fres = (0.02 + 0.13 * (omv_rd2 * omv_rd2)) * road_layer_spec * road_spec_mod *
-                                    mix(0.20, 1.0, shade) * ao * road_day;
+      mediump float road_env_fres = (0.024 + 0.15 * (omv_rd2 * omv_rd)) * road_layer_spec * road_spec_mod *
+                                    mix(0.22, 1.0, shade) * ao * road_day;
       colour += road_env_col * road_env_fres * draw.up.w;
     }
   }
@@ -1816,26 +1784,29 @@ void main() {
         }
       }
       road_spec_scale *= clamp(frame.track_road_rotor.z, 0.1, 3.0);
-      // Distance + Geometric & Normal-Map Specular AA + highp Blinn-Phong suppresses 1-pixel
-      // asphalt normal-map and curved-crest "starlights" without dulling close-range asphalt sheen.
+      // Geometric crease specular AA suppresses 1-pixel road-edge/crest starlights without
+      // crushing flat sunlit Colorado asphalt golden sheen.
       highp vec3 dn_dx = dFdx(n_hp);
       highp vec3 dn_dy = dFdy(n_hp);
       highp float nm_spec_var = clamp(dot(dn_dx, dn_dx) + dot(dn_dy, dn_dy), 0.0, 1.0);
-      highp float road_spec_var = max(geom_spec_var, nm_spec_var * 0.85);
-      highp float aa_gloss_cap = mix(kMobileFast ? 36.0 : 44.0, 14.0, clamp(eye_dist / 85.0, 0.0, 1.0));
+      highp float road_spec_var = max(geom_spec_var, nm_spec_var * 0.35);
+      highp float aa_gloss_cap = mix(kMobileFast ? 52.0 : 68.0, 18.0, clamp(eye_dist / 100.0, 0.0, 1.0));
       highp float eff_gloss_raw = min(max(road_gloss * road_layer_gloss, 6.0), aa_gloss_cap);
       highp float eff_gloss = spec_aa_power(eff_gloss_raw, road_spec_var);
-      highp float road_aa_e = clamp((eff_gloss + 2.0) / (eff_gloss_raw + 2.0), 0.30, 1.0);
-      highp float fres_r = 0.05 + 0.38 * (kMobileFast ? (omv_s2 * omv_s2) : pow(omv_s, 3.5));
+      highp float road_aa_e = clamp((eff_gloss + 2.0) / (eff_gloss_raw + 2.0), 0.42, 1.0);
+      highp float fres_r = 0.06 + 0.44 * (kMobileFast ? (omv_s2 * omv_s) : pow(omv_s, 3.4));
       highp float nh_r = clamp(dot(n_hp, h_v), 0.0, 1.0);
       highp float nh_r2 = nh_r * nh_r;
-      highp float road_sun_vis = smoothstep(0.0, 0.14, ndl) * mix(0.55, 1.0, ndl);
-      highp float broad_spec = kMobileFast ? (nh_r2 * nh_r2) : safe_spec_pow(nh_r, max(eff_gloss * 0.18, 3.5));
-      highp float seam_damp = 1.0 - 0.78 * smoothstep(0.06, 0.36, nm_spec_var + geom_spec_var);
-      highp float spec_r = (safe_spec_pow(nh_r, eff_gloss) * (0.62 * road_aa_e * seam_damp) + broad_spec * 0.24) *
+      highp float road_sun_vis = smoothstep(0.0, 0.14, ndl) * mix(0.58, 1.0, ndl);
+      highp float broad_spec = kMobileFast ? (nh_r2 * nh_r2) : safe_spec_pow(nh_r, max(eff_gloss * 0.22, 4.2));
+      // Drive seam suppression strictly from geometric curvature (not normal-map grain) so flat
+      // sunlit asphalt retains full golden specular sheen while sharp road edges stay firefly-free.
+      highp float seam_damp = 1.0 - 0.78 * smoothstep(0.05, 0.28, geom_spec_var);
+      highp float spec_r = (safe_spec_pow(nh_r, eff_gloss) * (0.78 * road_aa_e * seam_damp) + broad_spec * 0.18) *
                            (road_spec_scale / 0.72) * road_layer_spec * fres_r * spec_mask * road_spec_mod *
                            road_sun_vis * shade;
-      spec_r = min(spec_r, kMobileFast ? 0.72 : 0.85);
+      highp float spec_cap = kMobileFast ? 1.50 : 2.00;
+      spec_r = spec_r / (1.0 + spec_r / spec_cap);
       colour += sun_col * float(spec_r) * draw.up.w;
     } else if ((kWorldPassMode != 2) && refl_strength > 0.01) {
       highp float nh_g = clamp(dot(n_hp, h_v), 0.0, 1.0);
@@ -2035,6 +2006,9 @@ void main() {
   }  // !kAdditive
   }  // !kFlagWater
   }  // !kFlagUnlitVertexColor
+#endif
+  }  // !kAnimLed
+#ifndef OPAQUE_NO_DISCARD
   }  // kWorldPassMode != 4
   }  // !kFlagSky
 #endif

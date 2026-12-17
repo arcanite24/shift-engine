@@ -547,7 +547,7 @@
       "max_nesting": 7
     },
     "libs/cars/src/bake.cpp": {
-      "max_loc": 1056,
+      "max_loc": 1055,
       "max_func_loc": 127
     },
     "libs/cars/src/bake_format.cpp": {
@@ -606,7 +606,7 @@
       "max_nesting": 7
     },
     "libs/catalog/src/racing_catalog.cpp": {
-      "max_loc": 3941,
+      "max_loc": 3937,
       "max_func_loc": 1540,
       "max_capture_lambda_loc": 163,
       "max_nesting": 7
@@ -1019,7 +1019,7 @@
       "max_nesting": 6
     },
     "libs/world/src/vfx.cpp": {
-      "max_loc": 2564,
+      "max_loc": 2558,
       "max_func_loc": 190,
       "max_capture_lambda_loc": 86,
       "max_nesting": 6
@@ -1032,7 +1032,7 @@
     },
     "libs/world/src/world_anim.cpp": {
       "max_loc": 4640,
-      "max_func_loc": 906,
+      "max_func_loc": 904,
       "max_capture_lambda_loc": 62,
       "max_nesting": 11,
       "duplicate_helpers": 2

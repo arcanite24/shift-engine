@@ -105,7 +105,7 @@ void main() {
   // and curved body panels from self-intersecting into screen-space depth bands.
   vec3 N = reconstruct_view_normal(v_uv, P, center_d);
   float ndotl = dot(N, sun_v);
-  float lit_face = smoothstep(0.06, 0.28, ndotl);
+  float lit_face = smoothstep(0.14, 0.36, ndotl);
   if (lit_face <= 0.005) {
     out_shadow = vec4(1.0);
     return;
@@ -131,12 +131,13 @@ void main() {
                      ? fract(ign(gl_FragCoord.xy) + pc.sscs_params.w * 0.61803399)
                      : bayer4x4(gl_FragCoord.xy);
 
-  // Offset ray start slightly along the reconstructed surface normal to eliminate self-shadow bands
-  // on flat ground/roads and gently curving car panels.
-  float grazing = 1.0 / clamp(ndotl, 0.25, 1.0);
-  vec3 P_start = P + N * clamp(0.014 + center_d * 0.0018, 0.014, 0.14);
-  float bias = clamp((0.055 + center_d * 0.0055) * (0.65 + 0.35 * grazing), 0.055, 0.34);
-  float thickness = clamp(0.14 + center_d * 0.013, 0.14, 0.55);
+  // Offset ray start along the reconstructed surface normal to eliminate self-shadow bands
+  // on flat ground/roads and gently curving car panels viewed at grazing angles.
+  float grazing = 1.0 / clamp(ndotl, 0.28, 1.0);
+  float view_grazing = 1.0 / clamp(abs(dot(N, normalize(-P))), 0.22, 1.0);
+  vec3 P_start = P + N * clamp((0.022 + center_d * 0.0024) * min(view_grazing, 2.2), 0.022, 0.22);
+  float bias = clamp((0.075 + center_d * 0.0070) * (0.65 + 0.35 * grazing), 0.075, 0.42);
+  float thickness = clamp(0.16 + center_d * 0.014, 0.16, 0.60);
 
   float occ = 0.0;
   for (int i = 0; i < steps; ++i) {

@@ -33,8 +33,11 @@ struct SessionWheelFrame {
   float slip_combined = 0.0f;
   float wheel_rpm = 0.0f;
   float load = 0.0f;
+  float bottom_out_force = 0.0f;
+  float susp_vel = 0.0f;
   uint8_t surface_group = 0;
   int16_t surface_index = 0;
+  char surface_name[32] = {};
 };
 
 struct SessionVehicleFrame {
@@ -58,6 +61,18 @@ struct SessionVehicleFrame {
   bool manual_clutch_assist = false;
   bool has_turbo = false;
   bool has_supercharger = false;
+  float turbo_psi = 0.0f;
+  float turbo_norm_rpm = 0.0f;
+  bool bov_open = false;
+  float supercharger_norm_rpm = 0.0f;
+  bool sc_is_centrifugal = false;
+  float top_speed_mph = 215.0f;
+  uint8_t camera_view = 0;  // 0=Follow, 1=Cockpit, 2=Hood, 3=Bumper
+  bool in_race = false;
+  bool is_electric = false;
+  float engine_damage = 0.0f;
+  float drivetrain_damage = 0.0f;
+  float active_aero_deploy = 0.0f;
   std::array<SessionWheelFrame, 4> wheels{};
 };
 
@@ -83,6 +98,8 @@ class FmodSessionEngine {
 
   void push_vehicle_frame(const SessionVehicleFrame& frame);
   void push_other_cars(std::span<const OtherCarAudio> cars);
+  void push_showcase(const ShowcaseAudioState& showcase);
+  void trigger_firework(float dist_m, float pan_lr, float gain = 1.0f);
 
   void set_muted(bool muted) { muted_.store(muted, std::memory_order_release); }
   bool muted() const { return muted_.load(std::memory_order_acquire); }
@@ -103,6 +120,16 @@ class FmodSessionEngine {
   void radio_trigger_special(std::string_view gameplay_event);
   void radio_trigger_festival_update(std::string_view gameplay_event);
   std::string now_playing_label() const;
+  struct RadioHudInfo {
+    int station_idx = -1;
+    bool off = true;
+    bool is_press = false;
+    float popup_alpha = 0.0f;
+    std::string station_name;
+    std::string track_title;
+    std::string track_artist;
+  };
+  RadioHudInfo radio_hud_info() const;
 
   // Game VO (DialogueScript_*.xml + VO_*_Stream.fsb) & SatNav (SatNav_*.fev/.fsb).
   void trigger_vo(std::string_view trigger_id, bool interrupt = false, int variant = -1);
@@ -123,6 +150,7 @@ class FmodSessionEngine {
   void set_music_gain(float gain);
   float music_gain() const { return music_gain_.load(std::memory_order_relaxed); }
   void set_snapshot_mode(AudioSnapshotMode mode);
+  void set_full_dynamic_range(bool on);
   void set_homespace_mode(int mode);
   AudioSnapshotMode snapshot_mode() const {
     return static_cast<AudioSnapshotMode>(snapshot_mode_.load(std::memory_order_acquire));
@@ -174,6 +202,7 @@ class FmodSessionEngine {
   std::string format_station_display_name(std::string_view raw_name) const;
 
   const shift::vfs::VirtualFileSystem* vfs_ = nullptr;
+  ShowcaseAudioState showcase_{};
   std::unique_ptr<ScopedVfsAudioMount> vfs_mount_;
   AudioTitleDescriptor desc_{};
   RadioData radio_data_;

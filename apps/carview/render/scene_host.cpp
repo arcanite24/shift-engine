@@ -189,6 +189,10 @@ bool SceneHost::init(std::string& error) {
   return true;
 }
 
+void SceneHost::set_game_root(const std::filesystem::path& root) {
+  set_world_game_root(this, root);
+}
+
 bool SceneHost::upload_sky_dome(const world::SkyLightingSample& sky, std::string& error) {
   (void)error;
   sky_sample_ = sky;
@@ -431,9 +435,14 @@ void SceneHost::set_frame_state(const float view_proj[16], const std::array<floa
     primary_->set_rotor_heat(p0.brake_glow_front, p0.brake_glow_rear);
     primary_->set_animated_car_parts(p0.active_aero_deploy, p0.headlights_on ? 1.0f : 0.0f, real_time_sec, dt);
     primary_->set_articulated_panels(p0.hood_open, p0.door_left_open, p0.door_right_open, p0.trunk_open);
-    drive::CockpitAnimState canim{};
-    canim.wheel_rad = p0.steer_wheel_rad;
-    primary_->set_cockpit_anim(canim, p0.is_cockpit_view);
+    primary_->set_driver_visible(!showroom_interior_);
+    primary_->set_cockpit_telemetry({.gear = p0.gear,
+                                     .speed_mps = p0.speed_mps,
+                                     .handbrake_active = p0.handbrake_on,
+                                     .shifting = p0.shifting,
+                                     .dt = dt});
+    primary_->set_cockpit_anim({p0.steer_wheel_rad, p0.speed_norm, p0.tach_norm, p0.boost_norm, p0.boost_norm},
+                               p0.is_cockpit_view);
   }
 
   update_guest_instances(M_inv_d, eye, cars);
@@ -581,6 +590,9 @@ void SceneHost::set_wind_direction(float wx, float wz) {
 }
 void SceneHost::set_tunnel_blend(float blend) {
   if (primary_) primary_->set_tunnel_blend(blend);
+}
+void SceneHost::set_countdown_led_sec(float sec) {
+  if (primary_) primary_->set_countdown_led_sec(sec);
 }
 bool SceneHost::car_wheel_geometry(size_t asset_index, std::array<std::array<float, 3>, 4>& out_centres,
                                    float& out_radius) const {

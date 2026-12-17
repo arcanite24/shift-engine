@@ -77,7 +77,7 @@ std::shared_ptr<const CachedRenderUnit> build_single_unit(uint64_t unit_key, dou
   for (const auto& m : wt.materials) {
     add_all(m.texture), add_all(m.layer_b), add_all(m.splat), add_all(m.light_map);
     add_all(m.normal_map), add_all(m.ao_map), add_all(m.layer_c), add_all(m.spec_map);
-    if (m.texture != kNoWorldTexture && (m.is_road != 0u || (m.blend == 0u && m.layers != 4u)))
+    if (m.texture != kNoWorldTexture && (m.is_road != 0u || m.layers == 4u || (m.blend == 0u && m.layers != 4u)))
       req_tex.insert(m.texture);
   }
   for (const auto& t : wt.textures)

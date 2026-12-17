@@ -5,6 +5,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "shift/forzatech_render_hud_types.h"
+#include "shift/forzatech_render_stats.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -23,7 +26,7 @@ extern "C" {
 #define SHIFT_RENDER_API
 #endif
 
-#define SHIFT_FORZATECH_RENDER_ABI_VERSION 2u
+#define SHIFT_FORZATECH_RENDER_ABI_VERSION 5u
 #define SHIFT_RENDER_MAX_EXTRA_ROOTS 16u
 
 // Opaque Vulkan handle equivalents (avoids leaking <vulkan/vulkan.h> into the ABI).
@@ -39,6 +42,7 @@ typedef enum ShiftRenderQualityPreset {
   SHIFT_RENDER_QUALITY_MEDIUM = 1,
   SHIFT_RENDER_QUALITY_HIGH = 2,
   SHIFT_RENDER_QUALITY_ULTRA = 3,
+  SHIFT_RENDER_QUALITY_RETAIL = 4,
 } ShiftRenderQualityPreset;
 
 typedef enum ShiftRenderRtMode {
@@ -130,75 +134,18 @@ typedef struct ShiftCarState {
   uint8_t has_lamp_vectors;
   uint8_t has_wheel_suspension;
   uint8_t has_paint_override;
-  uint8_t reserved;
+  uint8_t backfire_pulse;
+  float rpm_norm;
+  float throttle;
+  float speed_mps;
+  int8_t gear;
+  uint8_t handbrake;
+  uint8_t shifting;
+  uint8_t pad_car;
   ShiftWheelState wheels[4];
 } ShiftCarState;
 
-typedef struct ShiftCheckpointState {
-  float center[3];
-  float heading_rad;
-  float width_m;
-  float accent_rgb[3];
-  uint8_t is_finish;
-  uint8_t reserved[3];
-} ShiftCheckpointState;
-
-typedef struct ShiftDrivingLineVertex {
-  float position[3];
-  float color_rgba[4];
-} ShiftDrivingLineVertex;
-
-typedef struct ShiftMinimapBlip {
-  double world_x;
-  double world_z;
-  float world_y;
-  float heading_rad;
-  uint32_t color_rgba;
-  uint8_t kind;  // 0=traffic/AI, 1=race opponent, 2=race leader, 3=POI
-  uint8_t reserved[3];
-  char label[32];
-} ShiftMinimapBlip;
-
-typedef struct ShiftDrivingHudState {
-  uint8_t enabled;
-  uint8_t metric_units;
-  uint8_t in_race;
-  uint8_t circuit;
-  float speed_mps;
-  float rpm;
-  float redline_rpm;
-  float max_rpm;
-  int8_t gear;  // -1=R, 0=N, 1..8=forward
-  uint8_t abs_enabled;
-  uint8_t abs_active;
-  uint8_t tcs_enabled;
-  uint8_t tcs_active;
-  uint8_t stm_enabled;
-  uint8_t stm_active;
-  uint8_t show_minimap;
-  double player_x;
-  double player_z;
-  float player_heading_rad;
-  int32_t place;
-  int32_t total_cars;
-  int32_t lap;
-  int32_t total_laps;
-  float progress_01;
-  double race_time_s;
-  uint8_t skill_active;
-  uint8_t has_gps_dest;
-  uint8_t reserved[2];
-  int32_t skill_points;
-  float skill_mult;
-  float skill_timer_01;
-  char skill_label[48];
-  double gps_dest_x;
-  double gps_dest_z;
-  uint32_t blip_count;
-  const ShiftMinimapBlip* blips;
-  char prompt_title[64];
-  char prompt_action[32];
-} ShiftDrivingHudState;
+// Checkpoint, driving-line, animated-object, and HUD structs live in forzatech_render_hud_types.h.
 
 typedef struct ShiftFrameDesc {
   uint64_t frame_seq;
@@ -217,6 +164,14 @@ typedef struct ShiftFrameDesc {
   uint8_t is_showroom;
   uint8_t rearview_mirror_enabled;
   uint8_t want_motion_vectors;
+  uint32_t track_id;
+  uint32_t game_mode;
+  uint32_t camera_mode;
+  uint8_t is_rewinding;
+  uint8_t race_started;
+  uint8_t post_fx_flags;       // Bitmask of ShiftPostFxFlags.
+  uint8_t hud_only_diff_mode;  // Nonzero to render HUD onto cleared transmittance target.
+  float race_time_s;
   float mirror_vp[16];
   float mirror_eye[3];
   uint32_t car_count;
@@ -225,6 +180,8 @@ typedef struct ShiftFrameDesc {
   const ShiftCheckpointState* checkpoints;
   uint32_t driving_line_vertex_count;
   const ShiftDrivingLineVertex* driving_line_vertices;
+  uint32_t animated_object_count;
+  const ShiftAnimatedObjectState* animated_objects;
   const ShiftDrivingHudState* hud;
 } ShiftFrameDesc;
 
@@ -253,6 +210,10 @@ typedef struct ShiftRenderFrameOutput {
   uint8_t world_streaming_active;
   uint8_t output_is_pre_gamma_sqrt;
   uint8_t reserved[2];
+  float gpu_frame_ms;
+  uint32_t gpu_pass_count;
+  ShiftGpuPassTiming gpu_passes[SHIFT_RENDER_MAX_GPU_PASSES];
+  ShiftNativeCpuBreakdown cpu_ms;
 } ShiftRenderFrameOutput;
 
 SHIFT_RENDER_API int32_t shift_render_create(const ShiftBorrowedVulkanDesc* vk_desc, ShiftRenderContext** out_ctx,
@@ -265,6 +226,17 @@ SHIFT_RENDER_API int32_t shift_render_set_world(ShiftRenderContext* ctx, const c
                                                 double focus_z, char* err_buf, size_t err_cap);
 SHIFT_RENDER_API int32_t shift_render_prewarm(ShiftRenderContext* ctx, uint32_t width, uint32_t height,
                                               uint32_t color_format, char* err_buf, size_t err_cap);
+SHIFT_RENDER_API int32_t shift_render_prewarm_ex(ShiftRenderContext* ctx, uint32_t width, uint32_t height,
+                                                 uint32_t color_format, uint8_t want_motion_vectors, char* err_buf,
+                                                 size_t err_cap);
+SHIFT_RENDER_API int32_t shift_render_has_car_asset(ShiftRenderContext* ctx, uint64_t stable_id);
+SHIFT_RENDER_API int32_t shift_render_prewarm_car(ShiftRenderContext* ctx, int32_t car_id, const char* media_name,
+                                                  uint64_t stable_id);
+SHIFT_RENDER_API int32_t shift_render_prime_spawn(ShiftRenderContext* ctx, const char* world_name, double focus_x,
+                                                  double focus_z, int32_t player_car_id, const char* player_media_name,
+                                                  uint64_t player_stable_id, uint8_t* out_ready, char* err_buf,
+                                                  size_t err_cap);
+SHIFT_RENDER_API void shift_render_reset_auto_exposure(ShiftRenderContext* ctx);
 
 typedef enum ShiftLiveryFormat {
   SHIFT_LIVERY_FMT_RGBA8 = 0,
@@ -303,49 +275,13 @@ SHIFT_RENDER_API int32_t shift_render_compose_car_livery(ShiftRenderContext* ctx
 SHIFT_RENDER_API void shift_render_clear_car_livery(ShiftRenderContext* ctx, uint64_t stable_id);
 SHIFT_RENDER_API void shift_render_set_car_damage(ShiftRenderContext* ctx, uint64_t stable_id, float body_dirt,
                                                   float tyre_dirt, float overall_damage, uint32_t detached_mask);
+SHIFT_RENDER_API void shift_render_trigger_collision_vfx(ShiftRenderContext* ctx, const double pos[3],
+                                                         const float normal[3], const float vel[3], float rel_speed_mps,
+                                                         uint8_t should_spark, uint8_t glass_shatter);
 
 SHIFT_RENDER_API int32_t shift_render_record_frame(ShiftRenderContext* ctx, const ShiftFrameDesc* frame,
                                                    const ShiftRenderTargetDesc* target,
                                                    ShiftRenderFrameOutput* out_info, char* err_buf, size_t err_cap);
-
-typedef struct ShiftRenderDebugStats {
-  uint32_t render_w;
-  uint32_t render_h;
-  uint32_t output_w;
-  uint32_t output_h;
-  uint32_t msaa;
-  uint32_t resident_draws;
-  uint32_t draws_drawn;
-  uint32_t draws_culled;
-  uint32_t hiz_culled;
-  uint32_t shadow_draws;
-  uint32_t world_triangles;
-  uint32_t world_chunks;
-  uint32_t world_tex_count;
-  uint32_t upload_queue;
-  uint32_t loaded_cars;
-  uint32_t live_particles;
-  uint32_t skid_segments;
-  uint32_t crowd_spectators;
-  uint32_t active_debris;
-  uint32_t broken_props;
-  uint64_t vram_used_bytes;
-  uint64_t vram_budget_bytes;
-  uint64_t world_tex_bytes;
-  float gpu_frame_ms;
-  float tod_hours;
-  float adapted_luminance;
-  float world_pos[3];
-  uint8_t streaming_active;
-  uint8_t has_tod;
-  uint8_t has_lut;
-  uint8_t vfx_ready;
-  uint8_t crowds_ready;
-  uint8_t smashables_ready;
-  uint8_t reserved[2];
-  char device_name[128];
-  char features[96];
-} ShiftRenderDebugStats;
 
 SHIFT_RENDER_API int32_t shift_render_set_quality(ShiftRenderContext* ctx, uint32_t msaa, uint32_t shadow_size,
                                                   uint32_t shadow_cascades, uint8_t rt_mode, uint8_t quality_preset,

@@ -1,13 +1,18 @@
 #define VMA_IMPLEMENTATION
 #include "borrowed_renderer.h"
+
+#include "borrowed_gpu_timing.h"
 #include "renderer_internal.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <thread>
+#include <vector>
 
 namespace carview {
 namespace {
@@ -54,18 +59,26 @@ float read_lum_slot(const BorrowedVulkanBridge::LumReadbackState& lum, uint32_t 
   } else {
     std::memcpy(&val, lum.mapped[slot], sizeof(val));
   }
-  if (!std::isfinite(val) || val <= 1e-5f || val > 1000.0f) return lum.last_luminance;
+  if (!std::isfinite(val) || val < 0.005f || val > 16.0f) return lum.last_luminance;
   return val;
 }
 
 }  // namespace
 
 void BorrowedVulkanBridge::init_lum_readback(Renderer& r, LumReadbackState& lum) {
-  VkFormatProperties fp{};
-  vkGetPhysicalDeviceFormatProperties(r.physical_, VK_FORMAT_R16G16_SFLOAT, &fp);
+  // Mirror Renderer::create_post() candidate order exactly so FP32 R32G32_SFLOAT is
+  // never misread as FP16 R16G16_SFLOAT.
   const VkFormatFeatureFlags need =
       VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
-  lum.format_bpp = ((fp.optimalTilingFeatures & need) == need) ? 4u : 8u;
+  VkFormatProperties fp32{};
+  vkGetPhysicalDeviceFormatProperties(r.physical_, VK_FORMAT_R32G32_SFLOAT, &fp32);
+  if ((fp32.optimalTilingFeatures & need) == need) {
+    lum.format_bpp = 8u;
+  } else {
+    VkFormatProperties fp16{};
+    vkGetPhysicalDeviceFormatProperties(r.physical_, VK_FORMAT_R16G16_SFLOAT, &fp16);
+    lum.format_bpp = ((fp16.optimalTilingFeatures & need) == need) ? 4u : 8u;
+  }
   lum.ready = true;
   for (uint32_t i = 0; i < Renderer::kFramesInFlight; ++i) {
     if (!r.create_buffer(16u, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
@@ -81,6 +94,25 @@ void BorrowedVulkanBridge::init_lum_readback(Renderer& r, LumReadbackState& lum)
   }
 }
 
+static void create_pipeline_cache_from_disk(VkDevice dev, const std::filesystem::path& path, VkPipelineCache& out) {
+  std::vector<uint8_t> cache_bytes;
+  if (!path.empty()) {
+    std::ifstream cf(path, std::ios::binary | std::ios::ate);
+    if (cf) {
+      const auto sz = cf.tellg();
+      if (sz > 0 && sz < 128ll * 1024 * 1024) {
+        cache_bytes.resize(size_t(sz));
+        cf.seekg(0, std::ios::beg);
+        if (!cf.read(reinterpret_cast<char*>(cache_bytes.data()), sz)) cache_bytes.clear();
+      }
+    }
+  }
+  VkPipelineCacheCreateInfo pci{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
+  pci.initialDataSize = cache_bytes.size();
+  pci.pInitialData = cache_bytes.empty() ? nullptr : cache_bytes.data();
+  (void)vkCreatePipelineCache(dev, &pci, nullptr, &out);
+}
+
 void BorrowedVulkanBridge::apply_quality_preset(modern::GraphicsSettings& g, uint8_t preset, uint8_t rt_mode,
                                                 uint32_t /*msaa*/) {
   g = modern::GraphicsSettings{};
@@ -88,13 +120,15 @@ void BorrowedVulkanBridge::apply_quality_preset(modern::GraphicsSettings& g, uin
   g.aa = modern::AaMode::kOff;
   g.frame_gen = modern::FrameGen::kOff;
   g.hdr = false;
-  g.vrs = true;
-  if (preset == SHIFT_RENDER_QUALITY_LOW) {
+  // Keep 2x2 VRS off on desktop borrowed renderer so road markings and speculars stay full-rate.
+  g.vrs = false;
+  if (preset == SHIFT_RENDER_QUALITY_LOW || preset == SHIFT_RENDER_QUALITY_RETAIL) {
     g.ssao = modern::SsaoQuality::kOff;
     g.contact_shadows = modern::ContactShadows::kOff;
     g.ssr = modern::SsrQuality::kOff;
     g.volumetric_fog = modern::VolumetricFog::kOff;
     g.velocity_blur = modern::VelocityBlur::kOff;
+    g.tonemapper = modern::Tonemapper::kHable;
   } else if (preset == SHIFT_RENDER_QUALITY_MEDIUM) {
     g.ssao = modern::SsaoQuality::kLow;
     g.contact_shadows = modern::ContactShadows::kOff;
@@ -184,17 +218,14 @@ bool BorrowedVulkanBridge::init_borrowed(Renderer& r, const ShiftBorrowedVulkanD
   r.anisotropy_ = (feat & SHIFT_VK_FEAT_SAMPLER_ANISOTROPY)
                       ? std::clamp(desc.anisotropy > 0.0f ? desc.anisotropy : 8.0f, 1.0f, r.device_max_anisotropy_)
                       : 1.0f;
-
   r.options_ = Renderer::Options{};
+  r.options_.ui_atlas_size = 4096u;
   r.options_.msaa = modern::clamp_msaa(desc.msaa ? desc.msaa : 4u);
   r.options_.anisotropy = r.anisotropy_;
   r.options_.reverse_z = desc.reverse_z != 0u;
   r.options_.backface_cull = true;
   r.options_.frames_in_flight = Renderer::kFramesInFlight;
-  r.options_.post.enabled = true;
-  r.options_.post.bloom = true;
-  r.options_.post.auto_exposure = true;
-  r.options_.post.lut_enabled = true;
+  r.options_.post.enabled = r.options_.post.bloom = r.options_.post.auto_exposure = r.options_.post.lut_enabled = true;
   r.options_.shadow.size = desc.shadow_size ? desc.shadow_size : 2048u;
   r.options_.shadow.cascades = (desc.shadow_cascades == 3u) ? 3u : 2u;
   r.options_.shadow.taps = 4u;
@@ -213,9 +244,7 @@ bool BorrowedVulkanBridge::init_borrowed(Renderer& r, const ShiftBorrowedVulkanD
     }
   }
   r.color_format_ = VK_FORMAT_A2B10G10R10_UNORM_PACK32;
-
-  VkPipelineCacheCreateInfo pci{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
-  (void)vkCreatePipelineCache(r.device_, &pci, nullptr, &r.pipeline_cache_);
+  create_pipeline_cache_from_disk(r.device_, r.options_.pipeline_cache_path, r.pipeline_cache_);
 
   VmaVulkanFunctions funcs{};
   funcs.vkGetInstanceProcAddr = vkGetInstanceProcAddr;
@@ -238,6 +267,11 @@ bool BorrowedVulkanBridge::init_borrowed(Renderer& r, const ShiftBorrowedVulkanD
   if (!r.create_post(error)) return false;
   if (!r.create_modern_passes(error)) return false;
   if (!r.ensure_shadow_map(error)) return false;
+  VkQueryPool slot_pools[Renderer::kFramesInFlight]{};
+  borrowed_timing::init_query_pools(r.physical_, r.device_, r.queue_family_, props, r.device_info_.has_timestamps,
+                                    r.timestamp_ns_, slot_pools, Renderer::kFramesInFlight, Renderer::kTimestamps);
+  for (uint32_t i = 0u; i < Renderer::kFramesInFlight; ++i) r.slots_[i].timestamps = slot_pools[i];
+  r.gpu_timing_ = r.gpu_frame_timing_ = r.device_info_.has_timestamps;
   init_lum_readback(r, lum);
   return true;
 }
@@ -273,27 +307,97 @@ bool BorrowedVulkanBridge::ensure_target_format_and_size(Renderer& r, uint32_t w
   return true;
 }
 
-bool BorrowedVulkanBridge::record_borrowed_frame(Renderer& r, LumReadbackState& lum,
-                                                 const ShiftRenderTargetDesc& target, const FrameConstants& fc,
-                                                 bool want_motion_vectors, ShiftRenderFrameOutput& out,
-                                                 std::string& error) {
-  const VkFormat fmt = target.color_format ? static_cast<VkFormat>(target.color_format) : r.color_format_;
-  if (want_motion_vectors && r.graphics_.velocity_blur == modern::VelocityBlur::kOff && !r.motion_vec_.view) {
+bool BorrowedVulkanBridge::prewarm_targets_ex(Renderer& r, uint32_t width, uint32_t height, VkFormat format,
+                                              bool want_motion_vectors, std::string& error) {
+  if (want_motion_vectors && r.graphics_.velocity_blur == modern::VelocityBlur::kOff) {
     r.graphics_.velocity_blur = modern::VelocityBlur::kLow;
     r.options_.post.motion_blur = false;
     r.targets_dirty_ = true;
+  }
+  return ensure_target_format_and_size(r, width, height, format, error);
+}
+
+void BorrowedVulkanBridge::reset_auto_exposure(Renderer& r) {
+  r.lum_reset_ = true;
+}
+
+bool BorrowedVulkanBridge::record_borrowed_frame(Renderer& r, LumReadbackState& lum,
+                                                 const ShiftRenderTargetDesc& target, const FrameConstants& fc,
+                                                 bool want_motion_vectors, bool hud_only_diff,
+                                                 ShiftRenderFrameOutput& out, std::string& error) {
+  const VkFormat fmt = target.color_format ? static_cast<VkFormat>(target.color_format) : r.color_format_;
+  const bool need_mv = !hud_only_diff && (want_motion_vectors || r.options_.post.motion_blur);
+  if (need_mv && r.graphics_.velocity_blur == modern::VelocityBlur::kOff) {
+    r.graphics_.velocity_blur = modern::VelocityBlur::kLow;
+    if (want_motion_vectors) r.options_.post.motion_blur = false;
+    if (!r.motion_vec_.view) r.targets_dirty_ = true;
   }
   if (!ensure_target_format_and_size(r, target.width, target.height, fmt, error)) return false;
 
   r.slot_ = static_cast<uint32_t>(r.frames_submitted_ % r.frames_in_flight_);
   const uint32_t cur_slot = r.slot_;
+  auto& fs = r.slots_[cur_slot];
+  const bool slot_ready_for_timing = borrowed_timing::try_collect_slot(
+      r.device_, fs.timestamps, fs.mark_end, fs.labels, r.timestamp_ns_, fs.timed, r.gpu_frame_ms_, r.slot_stages_);
   lum.last_luminance = read_lum_slot(lum, cur_slot);
 
   auto cmd = reinterpret_cast<VkCommandBuffer>(target.cmd);
   auto img = reinterpret_cast<VkImage>(target.color_image);
   auto view = reinterpret_cast<VkImageView>(target.color_view);
   const auto final_layout = static_cast<VkImageLayout>(target.color_final_layout);
+  if (hud_only_diff) {
+    VkPipeline ui_pipe = VK_NULL_HANDLE;
+    float xform[4]{};
+    const bool has_ui = r.prepare_ui_draw(cmd, ui_pipe, target.width, target.height, xform);
+    image_barrier(cmd, img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
+                  VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE,
+                  VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+    VkRenderingAttachmentInfo color{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+    color.imageView = view;
+    color.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    color.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+    color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    color.clearValue.color = {{0.0f, 0.0f, 0.0f, 0.0f}};
+    VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
+    ri.renderArea = {{0, 0}, {target.width, target.height}};
+    ri.layerCount = 1;
+    ri.colorAttachmentCount = 1;
+    ri.pColorAttachments = &color;
+    vkCmdBeginRendering(cmd, &ri);
+    VkViewport vp{0, 0, float(target.width), float(target.height), 0.0f, 1.0f};
+    VkRect2D sc{{0, 0}, {target.width, target.height}};
+    vkCmdSetViewport(cmd, 0, 1, &vp);
+    vkCmdSetScissor(cmd, 0, 1, &sc);
+    if (has_ui) r.draw_ui_in_pass(cmd, ui_pipe, xform);
+    vkCmdEndRendering(cmd);
+    image_barrier(cmd, img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, final_layout,
+                  VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+                  VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                  VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+    ++r.frames_submitted_;
+    r.frames_done_ = (r.frames_submitted_ > r.frames_in_flight_) ? (r.frames_submitted_ - r.frames_in_flight_) : 0u;
+    out.adapted_luminance = lum.last_luminance;
+    out.output_is_pre_gamma_sqrt = 1u;
+    return true;
+  }
+  r.mark_labels_.clear();
+  r.ts_pool_ = (slot_ready_for_timing && fs.timestamps != VK_NULL_HANDLE) ? fs.timestamps : VK_NULL_HANDLE;
+  r.timing_ = r.gpu_timing_ && r.ts_pool_ != VK_NULL_HANDLE;
+  r.frame_timing_ = (r.gpu_timing_ || r.gpu_frame_timing_) && r.ts_pool_ != VK_NULL_HANDLE;
+  if (r.frame_timing_) {
+    vkCmdResetQueryPool(cmd, fs.timestamps, 0u, Renderer::kTimestamps);
+    vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, fs.timestamps, 0u);
+  }
   r.record_scene(cmd, img, view, final_layout, fc, VK_NULL_HANDLE, false, fmt, VK_NULL_HANDLE);
+  if (r.frame_timing_) {
+    fs.labels = r.mark_labels_;
+    fs.mark_end = uint32_t(fs.labels.size()) + 1u;
+    vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, fs.timestamps, fs.mark_end);
+    fs.timed = true;
+    r.timing_ = false;
+    r.frame_timing_ = false;
+    r.ts_pool_ = VK_NULL_HANDLE;
+  }
 
   if (lum.ready && r.lum_adapt_[1].image && lum.buf[cur_slot].buffer) {
     image_barrier(cmd, r.lum_adapt_[1].image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
@@ -324,6 +428,8 @@ bool BorrowedVulkanBridge::record_borrowed_frame(Renderer& r, LumReadbackState& 
   out.motion_height = r.motion_vec_.image ? r.render_height() : 0u;
   out.adapted_luminance = lum.last_luminance;
   out.output_is_pre_gamma_sqrt = 1u;
+  out.gpu_frame_ms = (r.gpu_frame_ms_ >= 0.0) ? static_cast<float>(r.gpu_frame_ms_) : 0.0f;
+  borrowed_timing::copy_passes_to_abi(r.slot_stages_, out.gpu_passes, out.gpu_pass_count);
   return true;
 }
 
@@ -350,6 +456,10 @@ Renderer::~Renderer() {
   kill_pipe(post_final_sdr_fast_drs_);
   kill_pipe(post_final_sdr_fast_);
   for (auto& sl : slots_) {
+    if (sl.timestamps) {
+      vkDestroyQueryPool(device_, sl.timestamps, nullptr);
+      sl.timestamps = VK_NULL_HANDLE;
+    }
     if (sl.ui_instances_mapped && sl.ui_instances.allocation) vmaUnmapMemory(allocator_, sl.ui_instances.allocation);
     if (sl.ui_staging_mapped && sl.ui_staging.allocation) vmaUnmapMemory(allocator_, sl.ui_staging.allocation);
     sl.ui_instances_mapped = sl.ui_staging_mapped = nullptr;
@@ -396,6 +506,7 @@ Renderer::~Renderer() {
   if (set_layout_) vkDestroyDescriptorSetLayout(device_, set_layout_, nullptr);
   if (pool_) vkDestroyCommandPool(device_, pool_, nullptr);
   for (VkCommandPool p : all_pools_) vkDestroyCommandPool(device_, p, nullptr);
+  save_pipeline_cache(false);
   if (pipeline_cache_) vkDestroyPipelineCache(device_, pipeline_cache_, nullptr);
   if (allocator_) {
     vmaDestroyAllocator(allocator_);
@@ -421,15 +532,71 @@ void Renderer::wait_idle() {
   }
   frames_done_ = frames_submitted_;
 }
-void Renderer::save_pipeline_cache(bool) const {}
+void Renderer::save_pipeline_cache(bool) const {
+  if (!device_ || !pipeline_cache_ || options_.pipeline_cache_path.empty()) return;
+  size_t bytes = 0;
+  if (vkGetPipelineCacheData(device_, pipeline_cache_, &bytes, nullptr) != VK_SUCCESS || bytes == 0u) return;
+  std::vector<uint8_t> data(bytes);
+  if (vkGetPipelineCacheData(device_, pipeline_cache_, &bytes, data.data()) != VK_SUCCESS || bytes == 0u) return;
+  std::error_code ec;
+  const std::filesystem::path dst(options_.pipeline_cache_path);
+  if (dst.has_parent_path()) std::filesystem::create_directories(dst.parent_path(), ec);
+  std::filesystem::path tmp = dst;
+  tmp += ".tmp";
+  std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+  if (!out || !out.write(reinterpret_cast<const char*>(data.data()), std::streamsize(bytes))) return;
+  out.close();
+  std::filesystem::rename(tmp, dst, ec);
+}
+
 bool Renderer::compile_pipelines_parallel(const std::vector<std::function<VkResult(VkPipelineCache)>>& tasks,
                                           std::string& error) {
-  for (const auto& fn : tasks) {
-    const VkResult vr = fn(pipeline_cache_);
-    if (vr != VK_SUCCESS) {
-      error = "borrowed pipeline compile failed (VkResult " + std::to_string(int(vr)) + ")";
-      return false;
+  if (tasks.size() <= 1u) {
+    for (const auto& fn : tasks) {
+      const VkResult vr = fn(pipeline_cache_);
+      if (vr != VK_SUCCESS) {
+        error = "borrowed pipeline compile failed (VkResult " + std::to_string(int(vr)) + ")";
+        return false;
+      }
     }
+    return true;
+  }
+  const uint32_t hw = std::max(1u, std::thread::hardware_concurrency());
+  const uint32_t nworkers = std::min<uint32_t>(uint32_t(tasks.size()), std::min(hw, 8u));
+  std::atomic<size_t> next_idx{0};
+  std::atomic<int> first_err{int(VK_SUCCESS)};
+  std::vector<VkPipelineCache> sub_caches(nworkers, VK_NULL_HANDLE);
+  std::vector<std::thread> threads;
+  threads.reserve(nworkers);
+  for (uint32_t w = 0; w < nworkers; ++w) {
+    VkPipelineCacheCreateInfo ci{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
+    (void)vkCreatePipelineCache(device_, &ci, nullptr, &sub_caches[w]);
+    VkPipelineCache cache = sub_caches[w] ? sub_caches[w] : pipeline_cache_;
+    threads.emplace_back([&, cache]() {
+      while (first_err.load(std::memory_order_relaxed) == int(VK_SUCCESS)) {
+        const size_t i = next_idx.fetch_add(1u, std::memory_order_relaxed);
+        if (i >= tasks.size()) break;
+        const VkResult vr = tasks[i](cache);
+        if (vr != VK_SUCCESS) {
+          int expected = int(VK_SUCCESS);
+          first_err.compare_exchange_strong(expected, int(vr), std::memory_order_acq_rel);
+        }
+      }
+    });
+  }
+  for (auto& t : threads) t.join();
+  std::vector<VkPipelineCache> valid_subs;
+  for (VkPipelineCache c : sub_caches) {
+    if (c) valid_subs.push_back(c);
+  }
+  if (pipeline_cache_ && !valid_subs.empty()) {
+    (void)vkMergePipelineCaches(device_, pipeline_cache_, uint32_t(valid_subs.size()), valid_subs.data());
+  }
+  for (VkPipelineCache c : valid_subs) vkDestroyPipelineCache(device_, c, nullptr);
+  const int err_code = first_err.load(std::memory_order_acquire);
+  if (err_code != int(VK_SUCCESS)) {
+    error = "borrowed pipeline compile failed (VkResult " + std::to_string(err_code) + ")";
+    return false;
   }
   return true;
 }
@@ -437,7 +604,13 @@ bool Renderer::prewarm_targets(uint32_t width, uint32_t height, std::string& err
   return BorrowedVulkanBridge::ensure_target_format_and_size(*this, width, height, color_format_, error);
 }
 VkDeviceSize Renderer::device_local_bytes() const {
-  return vram_stats(false).allocation_bytes;
+  VkDeviceSize total = 0;
+  for (uint32_t i = 0; i < memory_properties_.memoryHeapCount; ++i) {
+    if (memory_properties_.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) {
+      total += memory_properties_.memoryHeaps[i].size;
+    }
+  }
+  return total > 0 ? total : vram_stats(false).device_local_budget;
 }
 Renderer::VramStats Renderer::vram_stats(bool) const {
   VramStats s{};
@@ -459,7 +632,12 @@ Renderer::VramStats Renderer::vram_stats(bool) const {
 Renderer::VramStats Renderer::vram_detailed_stats() const {
   return vram_stats(true);
 }
-void Renderer::mark(VkCommandBuffer, const char*) {}
+void Renderer::mark(VkCommandBuffer cmd, const char* label) {
+  if (!timing_ || !ts_pool_ || mark_labels_.size() + 2u >= kTimestamps) return;
+  if (lazy_memory_supported_ && in_render_pass_) return;
+  mark_labels_.push_back(label);
+  vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, ts_pool_, uint32_t(mark_labels_.size()));
+}
 bool Renderer::render_offscreen(const FrameConstants&, uint32_t, uint32_t, std::vector<uint8_t>&, std::string& e,
                                 std::vector<float>*) {
   e = "render_offscreen unused in borrowed mode";
@@ -483,7 +661,10 @@ void Renderer::request_capture(bool) {}
 bool Renderer::take_captured_frame(std::vector<uint8_t>&, uint32_t&, uint32_t&) {
   return false;
 }
-void Renderer::collect_slot_timing(FrameSlot&) {}
+void Renderer::collect_slot_timing(FrameSlot& s) {
+  (void)borrowed_timing::try_collect_slot(device_, s.timestamps, s.mark_end, s.labels, timestamp_ns_, s.timed,
+                                          gpu_frame_ms_, slot_stages_);
+}
 void Renderer::set_overlay(std::vector<uint8_t>, uint32_t, uint32_t, int32_t, int32_t, int) {}
 void Renderer::set_overlay_scaled(std::vector<uint8_t>, uint32_t, uint32_t, int32_t, int32_t, uint32_t, uint32_t, int) {
 }

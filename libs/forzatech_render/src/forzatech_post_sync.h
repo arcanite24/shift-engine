@@ -48,8 +48,9 @@ inline void project_sun_to_post(carview::PostSettings& ps, const std::array<floa
     ps.sun_view_dir[1] = vy / vlen;
     ps.sun_view_dir[2] = vz / vlen;
   }
-  ps.sun_elev_vis = is_moon ? 0.0f : std::clamp((sy - 0.02f) / 0.16f, 0.0f, 1.0f);
-  if (vz < -0.05f && !is_moon && sy > 0.01f) {
+  const float elev = std::clamp((sy - 0.02f) / 0.16f, 0.0f, 1.0f);
+  ps.sun_elev_vis = is_moon ? (elev * 0.50f) : elev;
+  if (vz < -0.05f && sy > 0.01f) {
     const float inv_w = 1.0f / (-vz);
     const float ndc_x = proj00 * vx * inv_w;
     const float ndc_y = proj11 * vy * inv_w;
@@ -63,11 +64,36 @@ inline void project_sun_to_post(carview::PostSettings& ps, const std::array<floa
   }
 }
 
+inline void apply_post_fx_flags_and_motion_blur(const world::TrackPostConfig& pcfg, bool is_cockpit, bool is_paused,
+                                                uint8_t post_fx_flags, float player_speed_mps, float dt_sec,
+                                                carview::PostSettings& ps) {
+  if ((post_fx_flags & 2u) != 0u) {
+    ps.bloom = false;
+    ps.bloom_scale = 0.0f;
+  }
+  const bool mb_blocked = is_paused || ((post_fx_flags & (1u | 8u | 16u)) != 0u);
+  float mb = 0.0f;
+  if (!mb_blocked) {
+    mb = pcfg.motion_blur_strength(double(player_speed_mps));
+    if (mb <= 0.005f && player_speed_mps > 18.0f) {
+      mb = std::clamp((player_speed_mps - 18.0f) / 62.0f, 0.0f, 1.0f) * 0.28f;
+    }
+    const float fps_scale = std::clamp((1.0f / 60.0f) / std::max(dt_sec, 0.002f), 0.5f, 1.5f);
+    mb = std::clamp(mb * fps_scale, 0.0f, 0.65f);
+  }
+  ps.motion_blur = !mb_blocked && (mb > 0.005f);
+  ps.motion_blur_strength = ps.motion_blur ? mb : 0.0f;
+  ps.motion_blur_directional = true;
+  ps.motion_blur_center[0] = 0.5f;
+  ps.motion_blur_center[1] = 0.44f;
+  ps.motion_blur_car_protect = is_cockpit ? 2.2f : 5.8f;
+}
+
 inline void sync_fh1_tod_post_settings(const world::TodSystem& tod_system, const world::TodState& tod_state,
                                        const world::PostZoneBlender& zone_blender, bool has_lut, bool is_cockpit,
-                                       bool is_paused, float player_speed_mps, float dt_sec, float real_time_sec,
-                                       float near_plane, const float vp[16], float proj00, float proj11,
-                                       carview::PostSettings& ps) {
+                                       bool is_paused, uint8_t post_fx_flags, float player_speed_mps, float dt_sec,
+                                       float real_time_sec, float near_plane, const float vp[16], float proj00,
+                                       float proj11, carview::PostSettings& ps) {
   const auto& pcfg = tod_system.post_config;
   const float dn = std::clamp(tod_state.day_night_post, 0.0f, 1.0f);
   ps.enabled = true;
@@ -92,7 +118,7 @@ inline void sync_fh1_tod_post_settings(const world::TodSystem& tod_system, const
 
   const float raw_sat = cs.desat_amount * tod_state.desat_amount_mult;
   const float safe_sat = (!std::isfinite(raw_sat) || raw_sat < 0.25f) ? 1.0f : raw_sat;
-  ps.desaturate = std::clamp(safe_sat, 0.82f, 1.15f);
+  ps.desaturate = std::clamp(safe_sat, 0.50f, 1.40f);
   const float lum_sum = cs.desat_luminosity[0] * tod_state.desat_luminosity_mult[0] +
                         cs.desat_luminosity[1] * tod_state.desat_luminosity_mult[1] +
                         cs.desat_luminosity[2] * tod_state.desat_luminosity_mult[2];
@@ -101,14 +127,14 @@ inline void sync_fh1_tod_post_settings(const world::TodSystem& tod_system, const
     const float lk = cs.desat_luminosity[k] * tod_state.desat_luminosity_mult[k];
     ps.luminance[k] = (std::isfinite(lum_sum) && lum_sum > 0.05f) ? lk : kRec709[k];
     const float bk = cs.desat_post_mod[k] * tod_state.desat_post_mod_mult[k];
-    ps.balance[k] = (std::isfinite(bk) && bk > 0.05f) ? std::clamp(bk, 0.70f, 1.30f) : 1.0f;
+    ps.balance[k] = (std::isfinite(bk) && bk > 0.05f) ? std::clamp(bk, 0.50f, 1.60f) : 1.0f;
   }
   ps.contrast = std::clamp((1.0f + cs.contrast) * tod_state.contrast_mult, 0.5f, 1.8f);
   ps.brightness = std::clamp(cs.brightness, -0.35f, 0.35f);
 
   ps.bloom_cutoff = std::max(0.05f, bt.cutoff * tod_state.bloom_cutoff_mult);
   ps.bloom_scale = std::max(0.0f, bt.scale * tod_state.bloom_scale_mult);
-  ps.bloom_persist = std::clamp(bt.persist * tod_state.bloom_persist_mult, 0.0f, 0.35f);
+  ps.bloom_persist = std::clamp(bt.persist * tod_state.bloom_persist_mult, 0.0f, 0.70f);
   ps.bloom_lower_grad = std::max(0.0f, bt.lower_grad * tod_state.bloom_lower_grad_mult);
   ps.bloom_upper_grad = std::max(0.05f, bt.upper_grad * tod_state.bloom_upper_grad_mult);
   for (int k = 0; k < 5; ++k) ps.bloom_weights[k] = bt.weights[k];
@@ -147,7 +173,10 @@ inline void sync_fh1_tod_post_settings(const world::TodSystem& tod_system, const
   }
   project_sun_to_post(ps, tod_state.sun_dir, vp, proj00, proj11, tod_state.is_moon);
   ps.god_rays = (lr_int > 0.01f);
-  ps.god_ray_strength = 0.48f * lr_int;
+  ps.god_ray_strength = 0.68f * lr_int;
+  // Retail FH1 Colorado has no synthetic screen-space lens flare pass.
+  ps.lens_flare = false;
+  ps.lens_flare_strength = 0.0f;
 
   ps.auto_exposure = true;
   const float* keys = is_cockpit ? pcfg.cockpit_keys : pcfg.exterior_keys;
@@ -161,17 +190,7 @@ inline void sync_fh1_tod_post_settings(const world::TodSystem& tod_system, const
     ps.exp_ev[k] = std::clamp(evs[k] + ps.exposure, ev_min, ev_max) - ps.exposure;
   }
   ps.adapt_alpha = pcfg.adaptation_alpha(dt_sec);
-
-  float mb = pcfg.motion_blur_strength(double(player_speed_mps));
-  if (mb <= 0.005f && player_speed_mps > 13.0f) {
-    mb = std::clamp((player_speed_mps - 13.0f) / 35.0f, 0.0f, 1.0f) * 0.52f;
-  }
-  ps.motion_blur = !is_paused && (mb > 0.005f);
-  ps.motion_blur_strength = ps.motion_blur ? mb : 0.0f;
-  ps.motion_blur_directional = true;
-  ps.motion_blur_center[0] = 0.5f;
-  ps.motion_blur_center[1] = 0.44f;
-  ps.motion_blur_car_protect = is_cockpit ? 2.2f : 5.8f;
+  apply_post_fx_flags_and_motion_blur(pcfg, is_cockpit, is_paused, post_fx_flags, player_speed_mps, dt_sec, ps);
 }
 
 }  // namespace shift::forzatech_render

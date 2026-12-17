@@ -74,25 +74,6 @@ class MinimapStrokeMask {
   const DrivingMinimapProjection& projection_;
 };
 
-void fill_minimap_backdrop(std::vector<uint8_t>& rgba, uint32_t size) {
-  const float half = 0.5f * float(size);
-  const float outer = half - 2.0f;
-  for (uint32_t y = 0; y < size; ++y) {
-    const float dy = float(y) + 0.5f - half;
-    for (uint32_t x = 0; x < size; ++x) {
-      const float dx = float(x) + 0.5f - half;
-      const float r = std::sqrt(dx * dx + dy * dy) / outer;
-      if (r >= 1.0f) continue;
-      const float a = (r < 0.64f) ? 1.0f : std::clamp((1.0f - r) / 0.36f, 0.0f, 1.0f);
-      uint8_t* p = &rgba[(size_t(y) * size + x) * 4u];
-      p[0] = 10u;
-      p[1] = 14u;
-      p[2] = 20u;
-      p[3] = uint8_t(std::lround(158.0f * a * a));
-    }
-  }
-}
-
 void feather_minimap(std::vector<uint8_t>& rgba, uint32_t size) {
   const float half = 0.5f * float(size);
   const float outer = half - 2.0f;
@@ -116,7 +97,8 @@ void raster_driving_minimap(std::vector<uint8_t>& rgba, uint32_t size, const Dri
                             std::span<const std::array<double, 2>> route, const MapProfileStyle& style) {
   if (size < 5) return;
   rgba.assign(size_t(size) * size * 4, 0);
-  fill_minimap_backdrop(rgba, size);
+  // Retail FH1 driving minimap floats transparently over the 3D scene with smooth radial edge fade
+  // (no opaque dark disc behind the roads).
   static thread_local std::vector<float> mask;
   mask.assign(size_t(size) * size, 0.0f);
   MinimapStrokeMask stroke(mask, size, projection);

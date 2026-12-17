@@ -1090,9 +1090,9 @@ void Showroom::set_showcase_mesh(const std::vector<ShowcaseVertex>& tris) {
 }
 
 bool Showroom::load_driver_assets() {
+  if (guest_ || !r_.device_ || options_.game_root.empty()) return false;
   driver_assets_tried_ = true;
   driver_assets_loaded_ = false;
-  if (guest_ || !r_.device_ || options_.game_root.empty()) return false;
 
   std::error_code ec;
   std::filesystem::path zip_path = cars::mods::resolve(options_.game_root / "media" / "cars" / "Driver.zip");

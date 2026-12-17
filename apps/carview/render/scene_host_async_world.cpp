@@ -392,7 +392,10 @@ bool SceneHost::poll_async_world_stream(const drive::Ground*& out_ground, bool* 
   const size_t pending_req =
       world_material_residency::count_pending_required(primary_.get(), async_world_->ready->required_base_textures);
   const size_t waited = trace ? trace->texture_blocked_frames : 0u;
-  if (queued > kMaxDeferredTexQueueBeforeSwap || (pending_req > 0u && waited < kMaxRequiredTexWaitFrames)) {
+  const bool far_jump = std::hypot(async_world_->ready->snapshot.origin_x - world_origin_x_,
+                                   async_world_->ready->snapshot.origin_z - world_origin_z_) > 450.0;
+  const size_t max_wait = far_jump ? 16u : kMaxRequiredTexWaitFrames;
+  if ((queued > kMaxDeferredTexQueueBeforeSwap || pending_req > 0u) && waited < max_wait) {
     if (trace) ++trace->texture_blocked_frames;
     return any_update;
   }
@@ -414,8 +417,10 @@ bool SceneHost::poll_async_world_stream(const drive::Ground*& out_ground, bool* 
     }
     if (trace) trace->committed = WorldStreamSample::Clock::now();
     async_world_->trace.pending = std::move(res.sample);
-    bool swapped_now = false;
-    (void)primary_->poll_world(false, &swapped_now);
+    // begin_world() may already have performed an immediate swap (e.g. far teleport arena reset);
+    // detect that via !has_pending_world() so SceneHost::world_origin_x_/z_ always stay in sync.
+    bool swapped_now = !primary_->has_pending_world();
+    if (!swapped_now) (void)primary_->poll_world(false, &swapped_now);
     handle_swap(swapped_now);
   } else {
     async_world_->trace.finish(std::move(res.sample), "submit_failed");
@@ -441,6 +446,21 @@ bool SceneHost::is_async_world_streaming() const {
   if (!async_world_) return false;
   return async_world_->in_flight || async_world_->collision_in_flight || async_world_->ready.has_value() ||
          (primary_ && primary_->has_pending_world());
+}
+
+void SceneHost::cancel_async_world_stream() {
+  if (!async_world_) return;
+  ++async_world_->active_request_gen;
+  ++async_world_->active_collision_gen;
+  async_world_->cancel_flag->store(true, std::memory_order_release);
+  async_world_->collision_cancel->store(true, std::memory_order_release);
+  if (async_world_->future.valid()) (void)async_world_->future.get();
+  if (async_world_->collision_future.valid()) (void)async_world_->collision_future.get();
+  async_world_->in_flight = false;
+  async_world_->collision_in_flight = false;
+  async_world_->ready.reset();
+  async_world_->live_draw_keys.clear();
+  async_world_->pending_draw_keys.clear();
 }
 
 void SceneHost::shutdown_async_world_stream() {

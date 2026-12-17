@@ -281,6 +281,33 @@ bool SceneHost::upload_prebaked_car(VfsCarBakeBundle&& bundle, bool prefer_slod,
                             bundle.body_lift_y, prefer_slod, for_player, out_asset_index, error);
 }
 
+bool SceneHost::register_uploaded_guest_car(VfsCarBakeBundle&& bundle, std::unique_ptr<Showroom> uploaded_guest,
+                                            bool prefer_slod, LoadedCarStats& out_stats, size_t& out_asset_index,
+                                            std::string& error) {
+  if (!primary_ || !uploaded_guest) {
+    return upload_prebaked_car(std::move(bundle), prefer_slod, false, out_stats, out_asset_index, error);
+  }
+  if (primary_asset_idx_ == SIZE_MAX) {
+    return upload_prebaked_car(std::move(bundle), prefer_slod, true, out_stats, out_asset_index, error);
+  }
+  out_stats = bundle.stats;
+  const size_t idx = cars_.size();
+  store_vfs_car_paint(this, idx, std::move(bundle.paint));
+  CarAssetSlot slot{};
+  slot.car = std::move(bundle.car);
+  slot.wheel = std::move(bundle.wheel);
+  slot.tyre = std::move(bundle.tyre);
+  slot.tyre_textures = std::move(bundle.tyre_textures);
+  slot.shared = std::move(bundle.shared);
+  slot.stats = std::move(bundle.stats);
+  slot.body_lift_y = bundle.body_lift_y;
+  slot.is_slod = prefer_slod;
+  slot.guests.push_back(std::move(uploaded_guest));
+  cars_.push_back(std::move(slot));
+  out_asset_index = idx;
+  return true;
+}
+
 bool SceneHost::upload_procedural_car(std::string_view media_name, const std::array<float, 3>& paint_rgb,
                                       LoadedCarStats& out_stats, size_t& out_asset_idx, std::string& error) {
   VfsCarBakeBundle bundle{};

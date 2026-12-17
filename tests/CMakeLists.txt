@@ -315,6 +315,10 @@ add_executable(lamps_tests lamps_tests.cpp)
 target_link_libraries(lamps_tests PRIVATE shift_drive fh1data)
 add_test(NAME lamps_tests COMMAND lamps_tests)
 
+add_executable(sh_probes_tests sh_probes_tests.cpp)
+target_link_libraries(sh_probes_tests PRIVATE fh1data)
+add_test(NAME sh_probes_tests COMMAND sh_probes_tests)
+
 add_executable(gps_tests gps_tests.cpp ../apps/carview/settings_page.cpp
                ../apps/carview/render/modern_core.cpp ../apps/carview/render/modern_settings.cpp ../apps/carview/rt_logic.cpp)
 target_include_directories(gps_tests PRIVATE ../apps/carview)

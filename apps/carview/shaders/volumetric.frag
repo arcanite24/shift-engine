@@ -95,17 +95,25 @@ float sample_csm_vol(vec3 p) {
 void main() {
   int mode = int(pc.vol_params.z + 0.5);
   if (mode == 1) {
-    // Depth-aware 5-tap bilateral spatial denoise (eliminates ray-march step banding cleanly).
+    // Depth-aware 13-tap 2-ring bilateral spatial denoise covering a full 4x4 Bayer footprint
+    // so quarter-res non-temporal volumetric shafts never leave repeating 16px spatial bands.
     float d_c = linear_depth_m(texture(depth_tex, v_uv).r);
-    vec4 acc = texture(vol_in, v_uv) * 2.0;
-    float wsum = 2.0;
+    vec4 acc = texture(vol_in, v_uv) * 1.6;
+    float wsum = 1.6;
     vec2 step_uv = vec2(pc.vol_params.y, pc.vol_params.w);
-    const vec2 offs[4] = vec2[4](vec2(-1.0, 0.0), vec2(1.0, 0.0), vec2(0.0, -1.0), vec2(0.0, 1.0));
-    float z_tol = max(d_c * 0.08, 2.5);
-    for (int i = 0; i < 4; ++i) {
+    const vec2 offs[12] = vec2[12](
+        vec2(-1.0,  0.0), vec2(1.0,  0.0), vec2( 0.0, -1.0), vec2(0.0, 1.0),
+        vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(-1.0,  1.0), vec2(1.0, 1.0),
+        vec2(-2.0,  0.0), vec2(2.0,  0.0), vec2( 0.0, -2.0), vec2(0.0, 2.0));
+    const float kW[12] = float[12](
+        1.00, 1.00, 1.00, 1.00,
+        0.80, 0.80, 0.80, 0.80,
+        0.55, 0.55, 0.55, 0.55);
+    float z_tol = max(d_c * 0.09, 3.0);
+    for (int i = 0; i < 12; ++i) {
       vec2 suv = clamp(v_uv + offs[i] * step_uv, vec2(0.001), vec2(0.999));
       float sd = linear_depth_m(texture(depth_tex, suv).r);
-      float w = exp(-abs(sd - d_c) / z_tol);
+      float w = kW[i] * exp(-abs(sd - d_c) / z_tol);
       acc += texture(vol_in, suv) * w;
       wsum += w;
     }
@@ -155,6 +163,7 @@ void main() {
   float sun_phase = mix(0.22, hg_phase(cos_sun, 0.72) * 1.35 + hg_phase(cos_sun, 0.25) * 0.45, 0.85);
 
   int steps = clamp(int(pc.vol_params.x + 0.5), 8, 32);
+  if (vol.height_p.w <= 0.0001) steps = max(steps, 24);
   // Use smooth 4x4 Bayer offset when temporal jitter is disabled so quarter-res volumetrics
   // avoid both coarse 2x2 grid noise and static per-pixel IGN dirty grain.
   float jitter;

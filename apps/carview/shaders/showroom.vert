@@ -69,7 +69,7 @@ layout(push_constant) uniform Draw {
 struct CarInstanceGpu {
   mat4 model;
   vec4 stripe;
-  vec4 lamp_rgb[30];
+  vec4 lamp_rgb[40];
   vec4 pad;
 };
 layout(std430, set = 0, binding = 6) readonly buffer CarInstances { CarInstanceGpu car_instances[]; };

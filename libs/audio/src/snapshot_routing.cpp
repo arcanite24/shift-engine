@@ -4,17 +4,15 @@
 #include <cmath>
 
 #include "audio/audio_engine.h"
+#include "audio/vfs_audio_bridge.h"
 #include "audio/xml.h"
-#include "shift/core/io_utils.h"
 
 namespace audio {
 
 void RetailMixLevels::load(const std::filesystem::path& game_root) {
-  std::string xml;
   XmlNode config;
-  if (!shift::core::read_text_file(game_root / "media/audio/AudioEngineConfig.xml", xml) ||
-      !parse_xml(xml, config, nullptr))
-    return;
+  std::string xml = io_read_text(game_root / "media/audio/AudioEngineConfig.xml");
+  if (xml.empty() || !parse_xml(xml, config, nullptr)) return;
   player = float(config.number("gamePlayerEngine", player));
   opponent = float(config.number("gameOpponentEngine", opponent));
   tyre = float(config.number("gameTire", tyre));
@@ -25,9 +23,8 @@ void RetailMixLevels::load(const std::filesystem::path& game_root) {
   speech_engine = float(config.number("engineModifierDuringSpeech", speech_engine));
   speech_fade = float(config.number("speechFadeDuration", speech_fade));
   ambience_dynamic = float(config.number("gameAmbientDynamic", ambience_dynamic));
-  if (!shift::core::read_text_file(game_root / "media/audio/321VolumeConfig.xml", xml) ||
-      !parse_xml(xml, config, nullptr))
-    return;
+  xml = io_read_text(game_root / "media/audio/321VolumeConfig.xml");
+  if (xml.empty() || !parse_xml(xml, config, nullptr)) return;
   if (const auto* shot = config.child("Shot")) {
     constexpr std::pair<Bus, const char*> fields[] = {
         {Bus::kTyres, "tireVolume"},

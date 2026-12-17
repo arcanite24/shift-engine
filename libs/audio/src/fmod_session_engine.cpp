@@ -36,7 +36,7 @@ void balance_single_exhaust_pan(EngineSound& snd) {
   }
 }
 
-void copy_et_cmt_scales(const EngineSound& snd, VehicleAudioState& vst) {
+void copy_et_cmt_scales(const EngineSound& snd, VehicleAudioState& vst, View view = View::kFollow) {
   vst.trans_vol_scale = float(snd.transmission_volume), vst.shift_vol_scale = float(snd.shift_volume);
   vst.turbo_vol_scale = float(snd.turbo_volume), vst.sc_vol_scale = float(snd.supercharger_volume);
   vst.backfire_vol_scale = float(snd.backfire_volume), vst.burble_vol_scale = float(snd.burble_volume);
@@ -47,7 +47,7 @@ void copy_et_cmt_scales(const EngineSound& snd, VehicleAudioState& vst) {
   vst.burble_min_norm_rpm = float(snd.burble.min_rpm), vst.burble_max_norm_rpm = float(snd.burble.max_rpm);
   vst.burble_silence_weight = float(snd.burble.silence_weighting);
   if (snd.has_other_volumes) {
-    const auto& ov = snd.other_volumes[static_cast<size_t>(View::kFollow)];
+    const auto& ov = snd.other_volumes[static_cast<size_t>(view)];
     vst.view_wind_scale = float(ov.wind), vst.view_tyre_scale = float(ov.tires);
     vst.view_trans_scale = float(ov.transmission), vst.view_turbo_scale = float(ov.turbo);
     vst.view_sc_scale = float(ov.supercharger), vst.view_backfire_scale = float(ov.backfire);
@@ -55,6 +55,18 @@ void copy_et_cmt_scales(const EngineSound& snd, VehicleAudioState& vst) {
     vst.view_damage_scale = float(ov.engine_damage), vst.view_exh_noise_scale = float(ov.exhaust_noise);
     vst.view_ev_scale = float(ov.electric_motor), vst.view_lfe_scale = float(ov.engine_lfe);
     vst.view_refl_scale = float(ov.reflections);
+  }
+}
+
+View session_camera_view(uint8_t camera_view) {
+  switch (camera_view) {
+    case 1u:
+      return View::kCockpit;
+    case 2u:
+    case 3u:
+      return View::kFront;
+    default:
+      return View::kFollow;
   }
 }
 
@@ -85,8 +97,26 @@ FmodSessionEngine::~FmodSessionEngine() {
 
 void FmodSessionEngine::load_world_acoustics(const fs::path& root, const fs::path& cache_dir,
                                              const std::array<float, 3>& spawn_pos) {
-  (void)acoustics_.load_configs(root, nullptr);
+  const fs::path ac_root = !root.empty() ? root : disc_root_;
+  const fs::path host_root = !disc_root_.empty() ? disc_root_ : root;
+  if (!acoustics_.load_configs(ac_root, nullptr) && ac_root != host_root) {
+    (void)acoustics_.load_configs(host_root, nullptr);
+  }
+  const bool is_rally = shift::core::iequals_ascii(desc_.world_key, "coloradodirt");
+  acoustics_.set_rally_world(is_rally);
+  engine_.set_rally_world(is_rally);
+  if (is_rally) {
+    (void)acoustics_.load_rally_configs(ac_root, nullptr);
+  }
   if (!desc_.world_key.empty()) {
+    const fs::path bin_zip = ac_root / "media" / "tracks" / desc_.world_key / "bin.zip";
+    const fs::path host_zip = host_root / "media" / "tracks" / desc_.world_key / "bin.zip";
+    std::error_code ec;
+    if (fs::exists(bin_zip, ec)) {
+      (void)acoustics_.load_soundscapes_from_archive(bin_zip);
+    } else if (fs::exists(host_zip, ec)) {
+      (void)acoustics_.load_soundscapes_from_archive(host_zip);
+    }
     const std::string rev_txt =
         io_read_text(root / "media" / "tracks" / desc_.world_key / (desc_.world_key + "_reverb.xml"));
     if (!rev_txt.empty()) {
@@ -100,6 +130,20 @@ void FmodSessionEngine::load_world_acoustics(const fs::path& root, const fs::pat
       if (parse_ambience_xml(amb_txt, ambs, nullptr) && !ambs.empty())
         acoustics_.set_ambience_templates(std::move(ambs));
     }
+  }
+  if (!ac_root.empty() && engine_.load_ambience_beds(ac_root, cache_dir) == 0 && ac_root != host_root &&
+      !host_root.empty()) {
+    (void)engine_.load_ambience_beds(host_root, cache_dir);
+  }
+  if (!acoustics_.emitters().empty()) {
+    std::vector<uint32_t> hashes;
+    hashes.reserve(acoustics_.emitters().size());
+    for (const auto& em : acoustics_.emitters()) {
+      if (em.event_hash != 0u) hashes.push_back(em.event_hash);
+    }
+    std::sort(hashes.begin(), hashes.end());
+    hashes.erase(std::unique(hashes.begin(), hashes.end()), hashes.end());
+    if (!hashes.empty()) (void)engine_.want_ambience_events(hashes);
   }
   for (auto& bed : quad_amb_beds_) bed.clear();
   for (const auto& spec : desc_.quad_biomes) {
@@ -206,12 +250,13 @@ bool FmodSessionEngine::open(const shift::vfs::VirtualFileSystem* vfs, const fs:
   engine_.set_boot_muted(false);
   engine_.set_title_screen(false);
   mix_levels_.load(root_);
-  mix_levels_.driving_bed_gain = 1.4f;
+  mix_levels_.driving_bed_gain = 1.0f;
   for (auto bus : {Bus::kOtherCars, Bus::kTyres, Bus::kWind, Bus::kAmbience}) set_mix_bus_gain(bus, 1.0f);
   set_engine_gain(engine_gain());
 
   // Native retail RadioSystem.xml + Radio_Music.fsb + Radio_VO_EN.fsb, VoPlayer, and SatNavVoPlayer.
   init_native_radio_and_vo(wait_for_sfx_decode);
+  engine_.init_ui_music(root_, cache_dir_);
 
   snapshot_mode_.store(static_cast<uint8_t>(AudioSnapshotMode::kFreeRoam), std::memory_order_release);
   last_snapshot_mode_ = AudioSnapshotMode::kFreeRoam;
@@ -220,9 +265,16 @@ bool FmodSessionEngine::open(const shift::vfs::VirtualFileSystem* vfs, const fs:
 
   auto sfx = std::make_unique<SfxEngine>(kSampleRate);
   sfx->set_engine_lfe_level(0.0f);
-  (void)sfx->load(root_, cache_dir_, baked_->loaded.sound.burble.wavebank);
+  const auto& init_burble = baked_->loaded.sound.burble;
+  (void)sfx->load(root_, cache_dir_, init_burble.wavebank);
+  if (shift::core::iequals_ascii(desc_.world_key, "coloradodirt")) {
+    (void)sfx->load_rally_sfx(root_, cache_dir_);
+  }
   ui_catalog_ = sfx->ui_catalog();
   engine_.set_sfx_engine(std::move(sfx));
+  if (!init_burble.wavebank.empty() && (init_burble.burbles > 0 || init_burble.backfires > 0)) {
+    engine_.reload_sfx_burble(root_, cache_dir_, init_burble.wavebank, init_burble.burbles, init_burble.backfires);
+  }
   if (wait_for_sfx_decode) {
     const auto wait_start = std::chrono::steady_clock::now();
     while (engine_.sfx_decoding() && std::chrono::steady_clock::now() - wait_start <= std::chrono::seconds(45))
@@ -236,7 +288,7 @@ bool FmodSessionEngine::open(const shift::vfs::VirtualFileSystem* vfs, const fs:
   u0.rpm = std::max(500.0, idle_rpm), u0.throttle = 0.16, u0.pos_torque = 0.28, u0.view = View::kFollow;
   VehicleAudioState vst0{};
   vst0.rpm = float(u0.rpm), vst0.idle_rpm = float(idle_rpm), vst0.redline_rpm = float(redline_rpm), vst0.gear = 1;
-  if (baked_) copy_et_cmt_scales(baked_->loaded.sound, vst0);
+  if (baked_) copy_et_cmt_scales(baked_->loaded.sound, vst0, View::kFollow);
   std::vector<float> scratch(2u * 400u, 0.0f);
   for (int i = 0; i < 40; ++i) {
     engine_.set_engine_input(u0);
@@ -286,11 +338,11 @@ EnginePlayer::Update FmodSessionEngine::build_engine_update(const SessionVehicle
   u.neg_torque = (f.engine_torque < 0.0 && f.closed_torque < 0.0) ? (f.engine_torque / f.closed_torque) : 0.0;
   const double idle_blend =
       std::clamp((1.28 * idle - rpm) / (0.32 * idle), 0.0, 1.0) * (1.0 - std::clamp(thr, 0.0, 1.0));
-  u.throttle = std::max(u.throttle, 0.16 * idle_blend);
-  u.pos_torque = std::max(u.pos_torque, 0.28 * idle_blend);
+  u.throttle = std::max(u.throttle, 0.06 * idle_blend);
+  u.pos_torque = std::max(u.pos_torque, 0.10 * idle_blend);
   u.neg_torque *= std::clamp((rpm - 1.15 * idle) / (0.35 * idle), 0.0, 1.0);
   reconcile_shift_fuel_cut(u.throttle, u.pos_torque, u.neg_torque, f.shifting, float(f.throttle));
-  u.view = View::kFollow;
+  u.view = session_camera_view(f.camera_view);
   u.clutch = 1.0 - f.clutch;
   u.gear_ratio = f.gear_ratio;
   return u;
@@ -301,7 +353,7 @@ VehicleAudioState FmodSessionEngine::build_vehicle_state(const SessionVehicleFra
   VehicleAudioState vst{};
   const AudioSnapshotMode snap = snapshot_mode();
   vst.speed_mph = float(std::fabs(f.speed_mps) * 2.2369363);
-  vst.top_speed_mph = 215.0f;
+  vst.top_speed_mph = (f.top_speed_mph > 40.0f) ? f.top_speed_mph : 215.0f;
   vst.rpm = float(f.rpm);
   vst.idle_rpm = float(f.idle_rpm);
   vst.redline_rpm = float(f.redline_rpm);
@@ -312,15 +364,31 @@ VehicleAudioState FmodSessionEngine::build_vehicle_state(const SessionVehicleFra
   vst.shifting = f.shifting;
   vst.clutch_pos = float(1.0 - f.clutch);
   vst.forced_induction = f.has_turbo ? 1 : (f.has_supercharger ? 2 : 0);
+  const int asp_lv = std::clamp(upgrades_.aspiration_level > 0 ? upgrades_.aspiration_level : 1, 1, 3);
+  vst.turbo_level = f.has_turbo ? asp_lv : 0;
+  vst.sc_level = f.has_supercharger ? asp_lv : 0;
+  vst.turbo_psi = std::max(0.0f, f.turbo_psi);
+  vst.turbo_norm_rpm = std::clamp(f.turbo_norm_rpm, 0.0f, 1.3f);
+  vst.bov_open = f.bov_open;
+  vst.supercharger_norm_rpm = std::clamp(f.supercharger_norm_rpm, 0.0f, 1.3f);
+  vst.sc_is_centrifugal = f.sc_is_centrifugal;
   vst.trans_level = std::clamp(upgrades_.transmission_level, 0, 3);
-  vst.backfire_level = std::clamp(upgrades_.exhaust_level, 0, 3);
+  vst.backfire_level = std::clamp(std::max(upgrades_.exhaust_level, upgrades_.cam_level), 0, 3);
+  vst.hub_ambience = static_cast<uint8_t>(std::clamp(homespace_mode_, 0, 3));
+  vst.rally_mode = shift::core::iequals_ascii(desc_.world_key, "coloradodirt");
   vst.in_race = (snap == AudioSnapshotMode::kRace);
   vst.rewinding = (snap == AudioSnapshotMode::kRewind) && rewinding_.load(std::memory_order_relaxed);
   vst.rewind_speed = vst.rewinding ? 1.0f : 0.0f;
   vst.sim_paused =
       (snap == AudioSnapshotMode::kPaused || snap == AudioSnapshotMode::kLoading || snap == AudioSnapshotMode::kVideo);
+  vst.cockpit_view = (f.camera_view == 1u);
+  vst.is_electric = f.is_electric;
+  vst.engine_damage = std::clamp(f.engine_damage, 0.0f, 1.0f);
+  vst.drivetrain_damage = std::clamp(f.drivetrain_damage, 0.0f, 1.0f);
+  vst.active_aero_deploy = std::clamp(f.active_aero_deploy, 0.0f, 1.0f);
+  vst.showcase = showcase_;
   vst.music_active = has_native_radio() ? !is_radio_off() : (music_gain() > 1e-4f && bool(music_.samples));
-  if (baked_) copy_et_cmt_scales(baked_->loaded.sound, vst);
+  if (baked_) copy_et_cmt_scales(baked_->loaded.sound, vst, u.view);
 
   for (size_t wi = 0; wi < 4u; ++wi) {
     auto& wa = vst.wheels[wi];
@@ -330,8 +398,12 @@ VehicleAudioState FmodSessionEngine::build_vehicle_state(const SessionVehicleFra
     wa.slip_combined = w.slip_combined;
     wa.wheel_rpm = w.wheel_rpm;
     wa.load = w.load;
+    wa.bottom_out_force = w.bottom_out_force;
     wa.surface_group = w.surface_group;
     wa.surface_index = w.surface_index;
+    std::memcpy(wa.surface_name, w.surface_name, sizeof(wa.surface_name));
+    wa.surface_name[sizeof(wa.surface_name) - 1u] = '\0';
+    vst.wheel_susp_vel[wi] = w.susp_vel;
   }
   vst.listener_pos = {f.position[0], f.position[1], f.position[2]};
   vst.listener_vel = {f.velocity[0], f.velocity[1], f.velocity[2]};
@@ -352,23 +424,25 @@ void FmodSessionEngine::push_vehicle_frame(const SessionVehicleFrame& f) {
 
   const auto u = build_engine_update(f);
   if (engine_ptr_) {
-    const AudioSnapshotMode snap = snapshot_mode();
-    const bool drive_snap = (snap == AudioSnapshotMode::kFreeRoam || snap == AudioSnapshotMode::kRace);
-    const double idle = std::max(1.0, f.idle_rpm);
-    const double ib =
-        drive_snap && std::isfinite(f.rpm) && std::isfinite(f.throttle)
-            ? (std::clamp((1.28 * idle - f.rpm) / (0.32 * idle), 0.0, 1.0) * (1.0 - std::clamp(f.throttle, 0.0, 1.0)))
-            : 0.0;
-    engine_ptr_->master = kEngineMaster * (1.0 + 0.52 * ib);
+    const double base_master = (desc_.game_id == "fh1") ? 0.96 : kEngineMaster;
+    const double idle = std::max(1.0, std::isfinite(f.idle_rpm) ? f.idle_rpm : 850.0);
+    const double thr = std::clamp(std::isfinite(f.throttle) ? f.throttle : 0.0, 0.0, 1.0);
+    const double idle_blend = std::clamp((1.28 * idle - u.rpm) / (0.32 * idle), 0.0, 1.0) * (1.0 - thr);
+    engine_ptr_->master = base_master * (1.0 + 0.55 * idle_blend);
   }
-  const auto vst = build_vehicle_state(f, u);
+  const float hdg = std::atan2(f.forward[0], f.forward[2]);
+  const auto ac = acoustics_.evaluate(f.position[0], f.position[1], f.position[2], hdg);
+  auto vst = build_vehicle_state(f, u);
+  vst.wall_prox_left = std::clamp(ac.reflection_proximity_l, 0.0f, 1.0f);
+  vst.wall_prox_right = std::clamp(ac.reflection_proximity_r, 0.0f, 1.0f);
+  vst.reflection_proximity = std::max(vst.wall_prox_left, vst.wall_prox_right);
   last_speed_mph_.store(vst.speed_mph, std::memory_order_relaxed);
   engine_.set_engine_input(u);
   engine_.set_vehicle_state(vst);
   engine_.set_dynamics_speed(vst.speed_mph, vst.top_speed_mph);
-  const float hdg = std::atan2(f.forward[0], f.forward[2]);
+  engine_.set_ambience_state(f.in_race ? 1.0f : 0.0f, 0.0f, vst.cockpit_view ? 1.0f : 0.0f, 0.25f);
   engine_.set_listener_pose(f.position, hdg);
-  engine_.set_acoustics_sample(acoustics_.evaluate(f.position[0], f.position[1], f.position[2], hdg));
+  engine_.set_acoustics_sample(ac);
 }
 
 void FmodSessionEngine::push_other_cars(std::span<const OtherCarAudio> cars) {
@@ -378,7 +452,18 @@ void FmodSessionEngine::push_other_cars(std::span<const OtherCarAudio> cars) {
   for (size_t i = 0; i < n; ++i) other_cars_[i] = cars[i];
 }
 
+void FmodSessionEngine::push_showcase(const ShowcaseAudioState& showcase) {
+  std::lock_guard<std::mutex> lock(render_mu_);
+  showcase_ = showcase;
+}
+
+void FmodSessionEngine::trigger_firework(float dist_m, float pan_lr, float gain) {
+  std::lock_guard<std::mutex> lock(render_mu_);
+  engine_.play_firework_burst(dist_m, pan_lr, gain);
+}
+
 void FmodSessionEngine::set_master_gain(float gain) {
+  std::lock_guard<std::mutex> lock(render_mu_);
   const float level = std::isfinite(gain) ? std::clamp(gain, 0.0f, 2.0f) : 1.0f;
   if (master_gain_.exchange(level, std::memory_order_relaxed) != level) engine_.set_master_volume(level);
 }
@@ -390,17 +475,25 @@ void FmodSessionEngine::set_engine_gain(float gain) {
 }
 
 void FmodSessionEngine::set_mix_bus_gain(Bus bus, float gain) {
+  std::lock_guard<std::mutex> lock(render_mu_);
   const float level = std::isfinite(gain) ? std::clamp(gain, 0.0f, 2.0f) : 1.0f;
   if (engine_.bus_level(bus) != level) engine_.set_bus_level(bus, level);
 }
 
 void FmodSessionEngine::set_music_gain(float gain) {
+  std::lock_guard<std::mutex> lock(render_mu_);
   const float g = std::isfinite(gain) ? std::clamp(gain, 0.0f, 1.5f) : 0.0f;
   const float prev = music_gain_.exchange(g, std::memory_order_release);
   if (radio_ && std::fabs(prev - g) > 1e-5f) engine_.radio_set_volume(g);
 }
 
+void FmodSessionEngine::set_full_dynamic_range(bool on) {
+  std::lock_guard<std::mutex> lock(render_mu_);
+  engine_.set_playback_system(on ? PlaybackSystem::kFullDynamicRange : PlaybackSystem::kHomeTheater);
+}
+
 void FmodSessionEngine::set_snapshot_mode(AudioSnapshotMode mode) {
+  std::lock_guard<std::mutex> lock(render_mu_);
   snapshot_mode_.store(static_cast<uint8_t>(mode), std::memory_order_release);
   if (mode == last_snapshot_mode_) return;
   last_snapshot_mode_ = mode;

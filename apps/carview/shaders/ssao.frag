@@ -105,10 +105,16 @@ vec4 compute_xegtao(vec2 uv) {
     noise_slice = fract(ign(px) + pc.texel_step.w * 0.61803399);
     noise_step = fract(ign(px + vec2(37.0, 17.0)) + pc.texel_step.w * 0.38196601);
   } else {
-    // Smooth 2x2 Bayer pattern when temporal jitter is disabled (eliminates static IGN dirty grain).
-    ivec2 bq = ivec2(px) & 1;
-    noise_slice = (float((bq.x ^ bq.y) + bq.y * 2) + 0.5) * 0.25;
-    noise_step = (float(((bq.x + 1) & 1) + bq.y * 2) + 0.5) * 0.25;
+    // Smooth 4x4 Bayer ordered dither when temporal jitter is disabled (eliminates 2x2 banding).
+    const float kB16[16] = float[16](
+        0.03125, 0.53125, 0.15625, 0.65625,
+        0.78125, 0.28125, 0.90625, 0.40625,
+        0.21875, 0.71875, 0.09375, 0.59375,
+        0.96875, 0.46875, 0.84375, 0.34375);
+    ivec2 b0 = ivec2(px) & 3;
+    ivec2 b1 = (ivec2(px) + ivec2(5, 11)) & 3;
+    noise_slice = kB16[b0.y * 4 + b0.x];
+    noise_step = kB16[b1.y * 4 + b1.x];
   }
 
   float inv_radius = 1.0 / radius;
@@ -238,14 +244,14 @@ mediump vec4 bilateral_denoise(vec2 uv, vec2 dir) {
   vec3 center_raw = vec3(center.gba) * 2.0 - 1.0;
   float center_bn_len = length(center_raw);
   mediump vec3 center_bn = center_bn_len > 1e-4 ? (center_raw / center_bn_len) : vec3(0.0, 0.0, 1.0);
-  const mediump float kSpatial[4] = float[](0.280, 0.215, 0.110, 0.035);
-  float depth_inv = 1.0 / max(center_d * 0.065, 0.09);
+  const mediump float kSpatial[5] = float[](0.220, 0.185, 0.125, 0.060, 0.020);
+  float depth_inv = 1.0 / max(center_d * 0.075, 0.10);
 
   mediump vec4 acc = center * kSpatial[0];
   mediump float wsum = kSpatial[0];
 
   for (int side = -1; side <= 1; side += 2) {
-    for (int i = 1; i <= 3; ++i) {
+    for (int i = 1; i <= 4; ++i) {
       vec2 suv = clamp(uv + dir * (float(side * i)), vec2(0.0005), vec2(0.9995));
       float sd = linear_depth(suv);
       mediump vec4 sample_v = texture(src_tex, suv);

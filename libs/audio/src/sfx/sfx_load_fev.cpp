@@ -84,7 +84,7 @@ int8_t find_ev_param(const FevEvent& ev, EvParam p) {
     case EvParam::kTireRpm:
       return find_ev_param_any(ev, {"TireRPM"});
     case EvParam::kLoad:
-      return find_ev_param_any(ev, {"Load", "EngineLoad", "TorqueLoad", "Torque"});
+      return find_ev_param_any(ev, {"Load", "EngineLoad", "TorqueLoad", "TorqueAtClutch", "Torque"});
     case EvParam::kCombinedSlip:
       return find_ev_param_any(ev, {"CombinedSlip"});
     case EvParam::kSpeed:
@@ -100,19 +100,19 @@ int8_t find_ev_param(const FevEvent& ev, EvParam p) {
     case EvParam::kNormRpm:
       return find_ev_param_any(ev, {"NormRPM", "RPMNorm", "NormalizedRPM"});
     case EvParam::kEngineRpm:
-      return find_ev_param_any(ev, {"RPM", "Engine_RPM", "EngineRPM"});
+      return find_ev_param_any(ev, {"RPM", "Engine_RPM", "EngineRPM", "TransmissionRPM", "ElectricRPM"});
     case EvParam::kThrottle:
       return find_ev_param_any(ev, {"Throttle", "Gas"});
     case EvParam::kTurboPsi:
       return find_ev_param_any(ev, {"TurboPSI", "BoostPSI", "PSI", "Boost"});
     case EvParam::kTurboNormRpm:
-      return find_ev_param_any(ev, {"TurboNormRPM", "TurboRPM"});
+      return find_ev_param_any(ev, {"TurboNormRPM", "TurboRPM", "TurboAccel"});
     case EvParam::kScNormRpm:
       return find_ev_param_any(ev, {"SuperChargerNormRPM", "SuperchargerRPM", "SCRPM"});
     case EvParam::kGear:
-      return find_ev_param_any(ev, {"Gear"});
+      return find_ev_param_any(ev, {"Gear", "GearRatio"});
     case EvParam::kClutch:
-      return find_ev_param_any(ev, {"Clutch"});
+      return find_ev_param_any(ev, {"Clutch", "ClutchPos"});
     case EvParam::kScrapeIntensity:
       return find_ev_param_any(ev, {"RelativeVelocity", "ScrapeIntensity", "ScrapeSpeed"});
     case EvParam::kSuspensionForce:

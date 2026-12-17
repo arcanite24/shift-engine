@@ -639,7 +639,7 @@ void Showroom::record_lights_before(VkCommandBuffer cmd) {
   frame_.dyn_light_meta[0] = 0.0f;
   frame_.dyn_light_meta[1] = rotor_glow_front_;
   frame_.dyn_light_meta[2] = rotor_glow_rear_;
-  frame_.dyn_light_meta[3] = 0.0f;
+  frame_.dyn_light_meta[3] = countdown_led_sec_;
   int dyn_light_count = 0;
   auto push_dyn_light = [&](float px, float py, float pz, float radius_m, float r, float g, float b, float spec_scale) {
     if (dyn_light_count >= 6) return;

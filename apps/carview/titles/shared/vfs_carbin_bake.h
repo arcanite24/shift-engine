@@ -41,6 +41,7 @@ void clear_vfs_car_paint(const SceneHost* host);
 class VfsCarPaintScope {
  public:
   VfsCarPaintScope(const ShowroomOptions& options, const SceneHost* host, size_t asset);
+  VfsCarPaintScope(const ShowroomOptions& options, std::shared_ptr<const VfsCarPaint> paint);
   VfsCarPaintScope(const VfsCarPaintScope&) = delete;
   VfsCarPaintScope& operator=(const VfsCarPaintScope&) = delete;
   ~VfsCarPaintScope();

@@ -72,7 +72,8 @@ void main() {
       if (dot(pl.xyz, c) + pl.w < 0.0) return;
     }
   }
-  if (p.hiz_info.x != 0u && hiz_occluded(bmin, bmax)) return;
+  // Frustum cull only: Hi-Z against previous-frame depth causes 1-frame blinking on thin
+  // wind-swaying ridge billboard cards near horizon crests.
   const uint slot = atomicAdd(cmd.instance_count, 1u);
   if (slot < p.info.y) visible_indices[slot] = i;
 }

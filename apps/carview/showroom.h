@@ -541,9 +541,9 @@ class Showroom {
       wind_dir_set_ = true;
     }
   }
-  // Updates smooth tunnel enclosure blend [0..1] for offscreen cubemap/mirror attenuation and
-  // daytime tunnel dipped-headlight road projection (WLD-08, CAR-07).
+  // Tunnel enclosure blend [0..1] (WLD-08, CAR-07) & race START gantry countdown clock.
   void set_tunnel_blend(float blend) { tunnel_blend_ = std::clamp(blend, 0.0f, 1.0f); }
+  void set_countdown_led_sec(float s) { countdown_led_sec_ = s; }
   float tunnel_blend() const { return tunnel_blend_; }
   // Schedules a full 6-face dynamic reflection cubemap and 3-band mirror refresh on the next frame
   // (call on fast travel, hub exit, or discontinuous TOD jump; WLD-08).
@@ -1661,10 +1661,10 @@ class Showroom {
   struct CarInstanceGpu {
     float model[16];
     float stripe[4];
-    float lamp_rgb[30][4];
+    float lamp_rgb[40][4];
     float pad[4];
   };
-  static_assert(sizeof(CarInstanceGpu) == 576);
+  static_assert(sizeof(CarInstanceGpu) == 736);
   DynBuffer car_inst_buf_;
   DynBuffer glow_buf_;
   DynBuffer overlay_buf_;
@@ -1780,7 +1780,7 @@ class Showroom {
   float wind_amplitude_ = 0.15f;
   float wind_dir_[2] = {0.8f, 0.6f};
   bool wind_dir_set_ = false;
-  float tunnel_blend_ = 0.0f;
+  float tunnel_blend_ = 0.0f, countdown_led_sec_ = -1.0f;
   float cockpit_power_smooth_ = 0.0f;
   float cockpit_last_dt_ = 1.0f / 60.0f;
   void update_driver_mesh(float wheel_rad);

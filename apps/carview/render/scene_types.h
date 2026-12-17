@@ -30,6 +30,9 @@ struct GpuCarPose {
   float brake_glow_rear = 0.0f;
   float active_aero_deploy = 0.0f;
   float steer_wheel_rad = 0.0f;
+  float speed_norm = 0.0f;
+  float tach_norm = 0.0f;
+  float boost_norm = 0.0f;
   float hood_open = 0.0f;        // [0..1] articulated hood/bonnet open amount
   float door_left_open = 0.0f;   // [0..1] articulated left door open amount
   float door_right_open = 0.0f;  // [0..1] articulated right door open amount
@@ -43,6 +46,10 @@ struct GpuCarPose {
   bool is_cockpit_view = false;
   bool has_wheel_suspension = false;
   float fade_alpha = 1.0f;
+  int gear = 1;
+  float speed_mps = 0.0f;
+  bool handbrake_on = false;
+  bool shifting = false;
   bool has_lamp_vectors = false;
   drive::LampShaderVectors lamp_vectors{};
 };

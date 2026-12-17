@@ -203,10 +203,9 @@ void assign_slots(bake::Subsection& s, Role role, const std::set<std::string>& o
     default:
       if (t == "numplate") s.slots[1] = own_ref("lights_lod0.xds", "lights.xds");
       if (t == "bumper_frame") s.slots[1] = shared_ref("bumper_frame.xds");
-      // Grilles take their Shared alpha tile in slot 1 (FORMAT-CARS: UV0 tiles
-      // 4-77x, fitting the 64x64 Shared tile rather than the exterior atlas).
-      if (t == "grille1" || t == "grille1_alpha") s.slots[1] = shared_ref("grille1_alpha.xds");
-      if (t == "grille2" || t == "grille2_alpha") s.slots[1] = shared_ref("grille2_alpha.xds");
+      if (t == "grille1" || t == "grille1_alpha" || t == "engine_grille1") s.slots[1] = shared_ref("grille1_alpha.xds");
+      if (t == "grille2" || t == "grille2_alpha" || t == "grille3" || t == "engine_grille2" || t == "engine_grille3")
+        s.slots[1] = shared_ref((t.find("3") != std::string::npos) ? "grille3_alpha.xds" : "grille2_alpha.xds");
       break;
   }
 }
@@ -516,7 +515,7 @@ MaterialClass classify(const std::string& technique, bool transparent, Role role
       t == "wheel_black" || t == "hub" || t == "rotor" || t == "brake" || t == "drum" ||
       starts_with(t, "wheel_emblem") || starts_with(t, "rim_bump_metal"))
     return MaterialClass::kRim;
-  if (t == "tire" || t == "sidewall" || t == "tread") return MaterialClass::kTyre;
+  if (t == "tire" || t == "sidewall" || t == "tread" || t == "exterior_tread") return MaterialClass::kTyre;
   if (t == "body" || t == "body_2" || t == "body_3" || t == "body_simple" || t == "headlight_paint" ||
       t == "cockpit_body" || t == "lights_body" || t == "engine_body" || t == "body_sh" || t == "body_traffic" ||
       t == "sagaris_paint" || t == "bentley_paint" || t == "delorean_paint" || t == "reventon_paint")
@@ -531,11 +530,10 @@ MaterialClass classify(const std::string& technique, bool transparent, Role role
       "brinl",           "brinr",           "brkreverse",      "white_brake",     "fogred",
       "fogwhite",        "numplate",        "lights_red",      "lights_amber",    "textured_reflector",
       "reflector"};
-  // Passive outer glass covers (lights_gls_noemit) must never be classified as emissive kLamp.
-  if (t == "lights_gls_noemit") return MaterialClass::kGlass;
+  // Outer glass lamp covers (lights_gls_*) always render through the dual-pass glass cover path.
+  if (starts_with(t, "lights_gls_")) return MaterialClass::kGlass;
   if (kLampExact.count(t) || starts_with(t, "tail_light") || starts_with(t, "indicator_") ||
-      starts_with(t, "reverse_light") || starts_with(t, "lights_gls_") ||
-      starts_with(t, "drl") || starts_with(t, "slin"))
+      starts_with(t, "reverse_light") || starts_with(t, "drl") || starts_with(t, "slin"))
     return MaterialClass::kLamp;
   // Carbon fiber & chrome techniques checked before kInterior so cockpit_carbon_fiber / cockpit_chrome*
   // never fall into generic kInterior.
@@ -557,9 +555,10 @@ MaterialClass classify(const std::string& technique, bool transparent, Role role
       "cockpit_headliner", "cockpit_stitching",
       "cockpit_bump_leather", "cockpit_bump_plastic", "cockpit_bump_stitching",
       "smooth_metal", "brushed_metal"};
-  std::string base = t;
+  std::string base = starts_with(t, "engine_") ? t.substr(7) : t;
   while (!base.empty() && std::isdigit(static_cast<unsigned char>(base.back()))) base.pop_back();
-  if (kInterior.count(t) || (!base.empty() && kInterior.count(base)) || starts_with(t, "cockpit_bump_"))
+  if (kInterior.count(t) || (!base.empty() && kInterior.count(base)) || starts_with(t, "cockpit_bump_") ||
+      starts_with(t, "engine_") || t == "bump_metal" || t == "smooth_plastic" || t == "tiling_cloth")
     return MaterialClass::kInterior;
   if (t == "gauge_emissive" || t == "z_gauge_emissive_alpha" || t == "gauge_emissive_alpha" ||
       t == "gauge_needle" || t == "cockpit_gauge_needle" || t == "digital_gauge" ||

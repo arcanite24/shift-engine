@@ -1237,9 +1237,9 @@ void Showroom::set_debris_mesh(const std::vector<world::DebrisVertex>& tris) {
       debris_batches_.back().vertex_count += 3u;
     } else {
       const std::array<uint8_t, 3> fb{
-          uint8_t(std::clamp(int(tris[i].rgba[0]) * 7 / 10, 48, 175)),
-          uint8_t(std::clamp(int(tris[i].rgba[1]) * 7 / 10, 48, 170)),
-          uint8_t(std::clamp(int(tris[i].rgba[2]) * 7 / 10, 44, 160)),
+          uint8_t(std::clamp(int(tris[i].rgba[0]) * 4 / 10, 44, 108)),
+          uint8_t(std::clamp(int(tris[i].rgba[1]) * 4 / 10, 44, 104)),
+          uint8_t(std::clamp(int(tris[i].rgba[2]) * 4 / 10, 40, 98)),
       };
       debris_batches_.push_back({first_v, 3u, tex, cut, fad, fb});
     }

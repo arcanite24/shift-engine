@@ -123,15 +123,19 @@ void main() {
     }
     vec4 center = texture(ssr_in, v_uv);
     float rough = clamp(1.0 - gloss, 0.04, 0.85);
-    vec2 step_uv = pc.texel_mode.xy * mix(0.85, 2.35, rough);
-    const vec2 offs[8] = vec2[8](
+    vec2 step_uv = pc.texel_mode.xy * mix(1.0, 1.85, rough);
+    const vec2 offs[12] = vec2[12](
         vec2(-1.0,  0.0), vec2(1.0,  0.0), vec2( 0.0, -1.0), vec2(0.0, 1.0),
-        vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(-1.0,  1.0), vec2(1.0, 1.0));
-    const float kW[8] = float[8](0.65, 0.65, 0.65, 0.65, 0.35, 0.35, 0.35, 0.35);
-    mediump vec4 acc = center * 1.6;
-    mediump float wsum = 1.6;
+        vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(-1.0,  1.0), vec2(1.0, 1.0),
+        vec2(-2.0,  0.0), vec2(2.0,  0.0), vec2( 0.0, -2.0), vec2(0.0, 2.0));
+    const float kW[12] = float[12](
+        0.85, 0.85, 0.85, 0.85,
+        0.62, 0.62, 0.62, 0.62,
+        0.42, 0.42, 0.42, 0.42);
+    mediump vec4 acc = center * 1.4;
+    mediump float wsum = 1.4;
     float z_tol = max(d_c * 0.045, 0.35);
-    for (int i = 0; i < 8; ++i) {
+    for (int i = 0; i < 12; ++i) {
       vec2 suv = clamp(v_uv + offs[i] * step_uv, vec2(0.001), vec2(0.999));
       float sd = sample_linear_depth(suv);
       mediump float sg = sample_snapped_gloss(suv);

@@ -323,6 +323,11 @@ bool convert_carbin_to_model(const std::vector<uint8_t>& bytes, const std::strin
     if ((role == cars::bake::Role::kWheel || role == cars::bake::Role::kTyre) && part.damage.size() == 2u) {
       bp.lod_morphs = decode_wheel_morphs(part, part.damage[0], bp.lod_vertices.size());
       bp.lod0_morphs = decode_wheel_morphs(part, part.damage[1], bp.lod0_vertices.size());
+    } else if (!part.damage.empty()) {
+      bp.lod_damage = cars::decode_carbin_damage(part, part.damage[0], bp.lod_vertices.size());
+      if (part.damage.size() > 1u) {
+        bp.lod0_damage = cars::decode_carbin_damage(part, part.damage[1], bp.lod0_vertices.size());
+      }
     }
 
     const bool has_t = (p < transparent.size());

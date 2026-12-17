@@ -783,7 +783,6 @@ void MasterRmsStage::process(float* io, int frames, int channels, const float* l
     process_block(io + size_t(offset) * size_t(channels), n, channels, lfe_mono ? (lfe_mono + offset) : nullptr);
     offset += n;
   }
-  if (channels == 2 && !full_dynamic_range() && !cfg_.compressor_bypass) stabilize_stereo_downmix(io, frames);
 }
 
 void MasterRmsStage::process_block(float* io, int n, int channels, const float* lfe_mono) {
@@ -832,6 +831,7 @@ void MasterRmsStage::process_block(float* io, int n, int channels, const float* 
   attack = std::max(1e-4f, attack);
   release = std::max(1e-4f, release);
   ratio = std::clamp(ratio, 0.0f, 1.0f);
+  if (channels == 2 && !comp_bypass) stabilize_stereo_downmix(io, n);
 
   double sum_sq = 0.0;
   int count = 0;

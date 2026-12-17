@@ -24,7 +24,7 @@ extern "C" {
 #define SHIFT_AUDIO_API
 #endif
 
-#define SHIFT_FORZATECH_AUDIO_ABI_VERSION 1u
+#define SHIFT_FORZATECH_AUDIO_ABI_VERSION 2u
 #define SHIFT_AUDIO_MAX_EXTRA_ROOTS 8u
 
 typedef struct ShiftAudioContext ShiftAudioContext;
@@ -53,6 +53,8 @@ typedef struct ShiftAudioWheelState {
   int16_t surface_index;
   uint8_t surface_group;
   uint8_t contact;
+  float bottom_out_force;
+  float susp_vel;
 } ShiftAudioWheelState;
 
 typedef struct ShiftAudioVehicleFrame {
@@ -72,10 +74,34 @@ typedef struct ShiftAudioVehicleFrame {
   uint8_t in_race;
   uint8_t is_paused;
   uint8_t is_cockpit;
-  uint8_t reserved[2];
+  uint8_t camera_view;  // 0=Follow, 1=Cockpit, 2=Hood, 3=Bumper
+  uint8_t is_electric;
   float time_of_day_hours;
+  float engine_damage;
+  float drivetrain_damage;
+  float active_aero_deploy;
+  float turbo_psi;
+  float turbo_norm_rpm;
+  float supercharger_norm_rpm;
+  float clutch_pos;
+  float gear_ratio;
+  float top_speed_mph;
+  uint8_t bov_open;
+  uint8_t sc_is_centrifugal;
+  uint8_t reserved_fi[2];
   ShiftAudioWheelState wheels[4];
 } ShiftAudioVehicleFrame;
+
+typedef struct ShiftAudioShowcaseState {
+  uint8_t active;
+  uint8_t kind;  // 0=MustangP51, 1=HotAirBalloon, 2=StuntJet, 3=Biplane, 4=Helicopter
+  uint8_t reserved[2];
+  float position[3];
+  float velocity[3];
+  float speed_mps;
+  float bank_rad;
+  float pitch_rad;
+} ShiftAudioShowcaseState;
 
 typedef struct ShiftAudioOtherCar {
   uint32_t car_id;
@@ -104,6 +130,12 @@ typedef struct ShiftAudioStats {
   double avg_block_ms;
   char active_car[64];
   char now_playing[96];
+  float radio_popup_alpha;
+  uint8_t radio_popup_is_press;
+  uint8_t reserved_radio[3];
+  char radio_station_name[48];
+  char radio_track[96];
+  char radio_artist[96];
 } ShiftAudioStats;
 
 // Snapshot modes matching audio::AudioSnapshotMode.
@@ -131,10 +163,36 @@ SHIFT_AUDIO_API void shift_audio_push_vehicle_frame(ShiftAudioContext* ctx, cons
 SHIFT_AUDIO_API void shift_audio_push_other_cars(ShiftAudioContext* ctx, const ShiftAudioOtherCar* cars,
                                                  uint32_t count);
 SHIFT_AUDIO_API void shift_audio_set_snapshot_mode(ShiftAudioContext* ctx, uint32_t mode);
+SHIFT_AUDIO_API void shift_audio_set_race_audio_state(ShiftAudioContext* ctx, int32_t race_mode,
+                                                      int32_t countdown_stage, int32_t race_kind, double sequence_s);
 SHIFT_AUDIO_API void shift_audio_set_master_gain(ShiftAudioContext* ctx, float gain);
+SHIFT_AUDIO_API void shift_audio_set_bus_gains(ShiftAudioContext* ctx, float engine, float opponents, float tyres,
+                                               float wind, float ambience, float music);
+SHIFT_AUDIO_API void shift_audio_set_full_dynamic_range(ShiftAudioContext* ctx, uint8_t on);
 SHIFT_AUDIO_API void shift_audio_radio_press(ShiftAudioContext* ctx, int32_t dir);
+SHIFT_AUDIO_API void shift_audio_radio_select(ShiftAudioContext* ctx, int32_t station, uint8_t user_change);
 SHIFT_AUDIO_API void shift_audio_set_radio_off(ShiftAudioContext* ctx, uint8_t off);
 SHIFT_AUDIO_API void shift_audio_trigger_ui(ShiftAudioContext* ctx, uint32_t cue);
+SHIFT_AUDIO_API void shift_audio_play_ui_event(ShiftAudioContext* ctx, const char* play_name, const char* scene,
+                                               float gain);
+SHIFT_AUDIO_API void shift_audio_trigger_vo(ShiftAudioContext* ctx, const char* trigger_id, uint8_t interrupt,
+                                            int32_t variant);
+SHIFT_AUDIO_API void shift_audio_trigger_satnav(ShiftAudioContext* ctx, uint32_t cue_id);
+SHIFT_AUDIO_API void shift_audio_trigger_freeroam_stinger(ShiftAudioContext* ctx, uint32_t kind);
+SHIFT_AUDIO_API void shift_audio_set_homespace_mode(ShiftAudioContext* ctx, int32_t mode);
+SHIFT_AUDIO_API void shift_audio_set_rewinding(ShiftAudioContext* ctx, uint8_t active);
+SHIFT_AUDIO_API void shift_audio_radio_trigger(ShiftAudioContext* ctx, uint32_t kind, const char* gameplay_event);
+SHIFT_AUDIO_API void shift_audio_trigger_collision(ShiftAudioContext* ctx, float rel_speed_mps, const float pos[3],
+                                                   uint8_t is_car_on_car, uint8_t is_break, int16_t surface_type_index,
+                                                   const char* prop_stem);
+SHIFT_AUDIO_API void shift_audio_trigger_landing(ShiftAudioContext* ctx, float impact_speed_mps, float air_time_s,
+                                                 const float pos[3], uint8_t surface_hint);
+SHIFT_AUDIO_API void shift_audio_sync_dynamics_snapshots(ShiftAudioContext* ctx, const int32_t group_snapshot_ids[9]);
+SHIFT_AUDIO_API void shift_audio_set_dialog_ducking(ShiftAudioContext* ctx, uint8_t active);
+SHIFT_AUDIO_API void shift_audio_set_ambience_state(ShiftAudioContext* ctx, float in_race, float pre_race,
+                                                    float camera_type, float crowd_excitement);
+SHIFT_AUDIO_API void shift_audio_push_showcase(ShiftAudioContext* ctx, const ShiftAudioShowcaseState* showcase);
+SHIFT_AUDIO_API void shift_audio_trigger_firework(ShiftAudioContext* ctx, float dist_m, float pan_lr, float gain);
 
 // Lock-free synchronous stereo 48 kHz float32 PCM pull (interleaved L, R).
 // Returns number of stereo frames written (0 if engine not yet open/ready).

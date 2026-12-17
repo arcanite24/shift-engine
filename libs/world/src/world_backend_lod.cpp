@@ -41,6 +41,8 @@ bool aabb_substantially_covers(const std::array<float, 3>& coarse_min, const std
   const float oy = std::min(coarse_max[1], fine_max[1]) - std::max(coarse_min[1], fine_min[1]);
   const float oz = std::min(coarse_max[2], fine_max[2]) - std::max(coarse_min[2], fine_min[2]);
   if (ox <= 2.0f || oz <= 2.0f || oy <= -1.5f) return false;
+  const float coarse_h = std::max(coarse_max[1] - coarse_min[1], 0.0f);
+  if (coarse_h > 15.0f && oy < 0.65f * coarse_h) return false;
   const float coarse_area =
       std::max(coarse_max[0] - coarse_min[0], 0.0f) * std::max(coarse_max[2] - coarse_min[2], 0.0f);
   const float fine_area = std::max(fine_max[0] - fine_min[0], 0.0f) * std::max(fine_max[2] - fine_min[2], 0.0f);
@@ -220,7 +222,7 @@ bool is_uberlod_terrain_proxy(std::string_view obj_name, std::string_view eff_na
   if (eff_name != "H_BLND1_SPEC") return false;
   const std::string o = shift::core::lower_ascii(obj_name);
   if (o.find("terr_area") != std::string::npos) return false;
-  if (o.find("middist") != std::string::npos) return true;
+  if (o.find("middist") != std::string::npos) return false;
   for (const char* t : {"cliff", "rock", "canyon", "road", "wall"}) {
     if (o.find(t) != std::string::npos) return false;
   }
@@ -249,10 +251,14 @@ bool pvs_placement_visible_main(const fh1::PvsObjectTable& pvs_table, uint32_t o
     const PvsObb obb = PvsObb::from_model_obb(pvs_table.model_obbs[obb_idx]).transformed_by_placement(pl);
     const double distance_sq = obb.closest_distance_sq_game(focus_game);
     if (PvsEvaluator::evaluate_lod_tiers(flags, distance_sq, d)) return true;
-    // A streamed snapshot outlives its focus point. Keep near world geometry reachable before recentering.
-    if (!pl.is_world_space() || travel_m <= 0.0 || !(flags & pvs_flags::kLod0)) return false;
-    const double nearest = std::max(0.0, std::sqrt(distance_sq) - travel_m);
-    return PvsEvaluator::evaluate_lod_tiers(flags, nearest * nearest, d);
+    // A streamed snapshot outlives its focus point across prefetch lead + recenter travel;
+    // test both nearest and farthest reachable distances for world-space LOD tiers.
+    if (travel_m <= 0.0 || !pl.is_world_space()) return false;
+    const double dist = std::sqrt(distance_sq);
+    const double nearest = std::max(0.0, dist - travel_m);
+    if (PvsEvaluator::evaluate_lod_tiers(flags, nearest * nearest, d)) return true;
+    const double farthest = dist + travel_m;
+    return PvsEvaluator::evaluate_lod_tiers(flags, farthest * farthest, d);
   }
   if (!pl.is_world_space()) {
     const double dx = focus_game[0] - static_cast<double>(pl.position[0]);
@@ -399,8 +405,7 @@ bool WorldBackendLodFilter::is_object_suppressed(const std::string& family, int 
       }
     }
   }
-  if (far_tier >= 1u && overlaps_fine_lod0(box_min, box_max)) return true;
-  if (far_tier >= 2u && overlaps_middist(box_min, box_max)) return true;
+  if (far_tier >= 2u && (overlaps_fine_lod0(box_min, box_max) || overlaps_middist(box_min, box_max))) return true;
   if (is_secondary_chunk) {
     if (overlaps_fine_lod0(box_min, box_max)) return true;
   }

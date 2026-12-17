@@ -847,9 +847,9 @@ void test_r3_multi_vehicle_skids_quad_exhaust_and_glass_shatter() {
 
     std::vector<world::ParticleSprite> alpha, add;
     ps.build_sprites({0, 1.5f, -6.0f}, alpha, add);
-    // 4 tips * 2 backfire particles = 8 additive flames, plus 4 dark exhaust puff alpha particles!
+    // 4 tips * 2 backfire particles = 8 additive flames (no dark smokecollision alpha disc).
     CHECK(add.size() == 8u);
-    CHECK(alpha.size() == 4u);
+    CHECK(alpha.empty());
     bool saw_tip0 = false, saw_tip1 = false, saw_tip2 = false, saw_tip3 = false;
     for (const auto& sp : add) {
       if (std::fabs(sp.pos[0] - (-0.65f)) < 0.02f) saw_tip0 = true;

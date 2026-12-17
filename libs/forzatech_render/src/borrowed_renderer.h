@@ -38,9 +38,12 @@ class BorrowedVulkanBridge {
   static void shutdown_fmv_blit(Renderer& r, FmvBlitState& state);
   static bool ensure_target_format_and_size(Renderer& r, uint32_t width, uint32_t height, VkFormat format,
                                             std::string& error);
+  static bool prewarm_targets_ex(Renderer& r, uint32_t width, uint32_t height, VkFormat format,
+                                 bool want_motion_vectors, std::string& error);
+  static void reset_auto_exposure(Renderer& r);
   static bool record_borrowed_frame(Renderer& r, LumReadbackState& lum, const ShiftRenderTargetDesc& target,
-                                    const FrameConstants& fc, bool want_motion_vectors, ShiftRenderFrameOutput& out,
-                                    std::string& error);
+                                    const FrameConstants& fc, bool want_motion_vectors, bool hud_only_diff,
+                                    ShiftRenderFrameOutput& out, std::string& error);
   static void apply_quality_preset(modern::GraphicsSettings& g, uint8_t preset, uint8_t rt_mode, uint32_t msaa);
 
  private:

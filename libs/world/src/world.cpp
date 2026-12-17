@@ -327,7 +327,7 @@ ResolvedMaterialSlots resolve_effect_material(
     mm.layers = Layers::kVertexBlend;
     mm.layer_b = file_slot_records[1];
   }
-  if ((has_tok("ANIM_FLAG") || has_tok("FLAG")) && !has_tok("FLAGPOLE")) {
+  if ((has_tok("ANIM_FLAG") || has_tok("FLAG") || has_tok("BUNTING")) && !has_tok("FLAGPOLE")) {
     mm.anim_flag = kAnimFlagCloth;
   } else if ((starts("TREE_") || starts("DIFF_TREEBEND")) && !has_tok("NOANIM")) {
     mm.anim_flag = kAnimTreeSway;
@@ -1059,12 +1059,12 @@ bool decal_effect(const std::string& e) {
 
 Blend effect_blend(const std::string& e) {
   auto starts = [&](const char* prefix) { return e.rfind(prefix, 0) == 0; };
-  if (starts("DIFF_GLOW") || starts("ADD_")) return Blend::kAdditive;
+  if (starts("DIFF_GLOW") || starts("ADD_") || starts("LIGHT_POLLUTION")) return Blend::kAdditive;
   if ((starts("H_ROAD") && (e.find("_BLEND") != std::string::npos || e.find("_ALPHA") != std::string::npos)) ||
-      starts("H_VBLND_DECAL") || (starts("H_VBLND") && e.find("_OPAC") != std::string::npos) || is_water_effect(e))
+      starts("H_VBLND_DECAL") || starts("H_DIFF_FADE") || (starts("H_VBLND") && e.find("_OPAC") != std::string::npos) ||
+      is_water_effect(e))
     return Blend::kAlpha;
-  // Props, trees, curved cloth flags (ANIM_FLAG_*, excluding rigid ANIM_FLAGPOLE_*),
-  // bunting banners, and _OPAC cut-outs draw two-sided with alpha to coverage.
+  // Props, trees, curved cloth flags (excluding flagpoles), bunting, and _OPAC cut-outs use alpha-to-coverage.
   if (starts("H_DIFF") || starts("TREE_") || (starts("ANIM_FLAG_") && !starts("ANIM_FLAGPOLE")) ||
       starts("BUNTING_") || e.find("_OPAC") != std::string::npos)
     return Blend::kCoverage;

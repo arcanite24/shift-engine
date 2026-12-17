@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "forzatech_hud_retail.h"
 #include "race/owt.h"
 #include "screens/map/map_profile.h"
 #include "shift/forzatech_render_api.h"
@@ -37,6 +38,7 @@ class ForzaTechHud {
   void draw_world_overlays(const ShiftDrivingHudState& hud, const ShiftFrameDesc& frame, float w, float h, float s);
 
   traffic::Roads roads_;
+  RetailHudAssetHost retail_;
   bool roads_loaded_ = false;
   bool fonts_loaded_ = false;
   carview::MapProfileStyle map_style_{};

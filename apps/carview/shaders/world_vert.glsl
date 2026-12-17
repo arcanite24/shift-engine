@@ -441,17 +441,8 @@ void main() {
   }
   v_colour = in_colour;
   vec4 placed = world;
-  if (draw.params.z > 0.5) {
-    // Push MIDDIST (1) slightly behind near rock cliffs at close/mid range (+2% -> +0.8%)
-    // while keeping distant hills accurate enough to occlude far opponent cars;
-    // push UberLOD (2) +8% (min 500m) so coarse macro horizon mountains never poke through.
-    vec3 ray = world.xyz - frame.eye.xyz;
-    float dist = length(ray);
-    float far_push = draw.params.z > 1.5 ? 0.08 : mix(0.02, 0.008, smoothstep(250.0, 500.0, dist));
-    float min_dist = draw.params.z > 1.5 ? 500.0 : 0.0;
-    float scale = max(1.0 + far_push, min_dist / max(dist, 0.5));
-    placed.xyz = frame.eye.xyz + ray * scale;
-  }
+  // Retail FH1 uses zero artificial ray-push on MIDDIST/UberLOD; keeping true depth
+  // ensures distant ridges accurately depth-occlude back-slope trees and billboards.
   gl_Position = frame.view_projection * placed;
   if (is_decal_v && draw.params.z < 0.5) {
     // Resolution- and distance-independent view-ray depth bias for road/wall decals

@@ -58,6 +58,7 @@ class SceneHost {
   SceneHost& operator=(const SceneHost&) = delete;
 
   bool init(std::string& error);
+  void set_game_root(const std::filesystem::path& root);
   bool upload_sky_dome(const world::SkyLightingSample& sky, std::string& error);
   bool upload_sky_assets(const world::RealTimeSkyAssets* assets, std::string& error);
   bool upload_environment_cubemap(const shift::vfs::VirtualFileSystem& vfs, std::string_view cubemap_vpath,
@@ -75,6 +76,7 @@ class SceneHost {
   void note_frame_presented(uint32_t frame_index);
   void invalidate_async_world_live_keys();
   bool is_async_world_streaming() const;
+  void cancel_async_world_stream();
   void shutdown_async_world_stream();
   void prefetch_car_bakes_async(const shift::vfs::VirtualFileSystem& vfs, const shift::catalog::IRacingCatalog& catalog,
                                 std::span<const std::string> media_names, std::string_view default_car);
@@ -85,6 +87,9 @@ class SceneHost {
                            std::string& error, bool prefer_slod = false, bool for_player = false);
   bool upload_prebaked_car(VfsCarBakeBundle&& bundle, bool prefer_slod, bool for_player, LoadedCarStats& out_stats,
                            size_t& out_asset_index, std::string& error);
+  bool register_uploaded_guest_car(VfsCarBakeBundle&& bundle, std::unique_ptr<Showroom> uploaded_guest,
+                                   bool prefer_slod, LoadedCarStats& out_stats, size_t& out_asset_index,
+                                   std::string& error);
   bool upload_procedural_car(std::string_view media_name, const std::array<float, 3>& paint_rgb,
                              LoadedCarStats& out_stats, size_t& out_asset_idx, std::string& error);
 
@@ -134,6 +139,7 @@ class SceneHost {
   void set_world_fade(float lod0_end, float band, float edge_start, float edge_end);
   void set_wind_direction(float wx, float wz);
   void set_tunnel_blend(float blend);
+  void set_countdown_led_sec(float sec);
   void set_material_and_lighting(const world::MaterialProfile& mat,
                                  const world::CircuitTrackLighting* lighting = nullptr);
   bool car_wheel_geometry(size_t asset_index, std::array<std::array<float, 3>, 4>& out_centres,

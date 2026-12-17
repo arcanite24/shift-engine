@@ -92,7 +92,7 @@ layout(set = 0, binding = 5) uniform sampler2D mirror_map;
 struct CarInstanceGpu {
   highp mat4 model;
   vec4 stripe;
-  vec4 lamp_rgb[30];
+  vec4 lamp_rgb[40];
   vec4 pad;
 };
 layout(std430, set = 0, binding = 6) readonly buffer CarInstances { CarInstanceGpu car_instances[]; };
@@ -714,8 +714,9 @@ void main() {
   uint submat = uint(max(draw.params.z, 0.0) + 0.5);
   if (kIsInstPass || (!kIsPlayerDrive && (flags & kFlagInstanced) != 0u)) {
     stripe_rgb = car_instances[v_instance].stripe.rgb;
-    uint ch = (flags >> 14u) & 31u;
-    if (ch > 0u && ch < 30u) {
+    uint ch = ((flags >> 14u) & 31u) | (((flags & kFlagLampEmissive) != 0u) ? 32u : 0u);
+    flags &= ~kFlagLampEmissive;
+    if (ch > 0u && ch < 40u) {
       vec3 lrgb = car_instances[v_instance].lamp_rgb[ch].rgb;
       if (max(lrgb.r, max(lrgb.g, lrgb.b)) > 1e-4) {
         draw_tint.rgb = lrgb;
@@ -1140,9 +1141,8 @@ void main() {
     base = (flags & kFlagSlot1) != 0u ? t1.rgb : t0.rgb;
     float head_amt = clamp(frame.cockpit_mfd_ext.w, 0.0, 1.0);
     float gauge_scale = clamp(frame.paint_shader_d.w / 3.0, 0.0, 3.0);
-    // CAR-19: Attenuate cockpit gauge/needle/MFD emissive luminance at night so auto-exposure
-    // doesn't bloom instrument dials into blinding white beacons.
-    float gauge_night_atten = mix(1.0, 0.12, clamp(max(frame.sky_color.w, frame.ground_color.w), 0.0, 1.0));
+    // Retail cockpit dials remain clearly legible at night without crushing to 12%.
+    float gauge_night_atten = mix(1.0, 0.55, clamp(max(frame.sky_color.w, frame.ground_color.w), 0.0, 1.0));
     if (kAllowFullSpecial && submat == 15u) {
       base = mix(vec3(0.78, 0.12, 0.025), base, 0.25);
       float needle_emit = (flags & kFlagLampEmissive) != 0u
@@ -1710,14 +1710,17 @@ void main() {
       highp float cov_e = clamp((cov_p + 2.0) / 130.0, 0.30, 1.0);
       vec3 cov_spec = direct_col * float(safe_spec_pow(nh, cov_p) * cov_e) * 1.4 * ndl * lit + dyn_spec_coat * 0.65;
       if ((flags & kFlagSlot1) != 0u && draw.params.w > 0.01) {
-        // Retail lights_gls_* tinted lamp cover: dielectric cover Fresnel, smoked lens diffuse, active emission.
+        // Retail lights_gls_* lamp cover: clear headlight glass uses pure dielectric Fresnel + specular
+        // (zero additive white diffuse wash); only chroma-tinted red/amber tail/turn covers add subtle scatter.
         float F_cov = clamp(0.038 + (1.0 - 0.038) * 0.85 * pow(1.0 - nv, 5.0), 0.038, 0.90);
         float lens_ps = draw_tint.a > 0.01 ? draw_tint.a : 0.70;
-        vec3 lens_diff = t1.rgb * lens_ps * diffuse_light * 0.55;
+        float t1_max = max(t1.r, max(t1.g, t1.b));
+        float t1_min = min(t1.r, min(t1.g, t1.b));
+        float lens_chroma = clamp((t1_max - t1_min) * 2.5, 0.0, 1.0);
+        vec3 lens_diff = t1.rgb * lens_ps * diffuse_light * (0.28 * lens_chroma);
         vec3 cov_emit = vec3(0.0);
         if ((flags & kFlagLampEmissive) != 0u) {
-          float peak = max(t1.r, max(t1.g, t1.b));
-          float lens_detail = mix(0.65, 1.30, smoothstep(0.02, 0.60, peak));
+          float lens_detail = mix(0.65, 1.30, smoothstep(0.02, 0.60, t1_max));
           float ang = 0.65 + 0.35 * pow(nv, 0.85);
           float cov_hdr_gain = mix(1.85, 3.15, clamp(frame.sky_color.w, 0.0, 1.0));
           cov_emit = draw_tint.rgb * lens_detail * ang * (kLinearOut ? cov_hdr_gain : 0.95);
@@ -1842,14 +1845,8 @@ void main() {
 
     float base_atten_direct = (1.0 - F_coat_v) * (1.0 - F_coat_l);
     float base_atten_ibl = 1.0 - F_coat_v;
-    // Calibrate outdoor car-paint basecoat depth & lower-body grounding shadow without
-    // double-crushing self-shadowed vertical rear/side panels on top of sun_hemi.
+    // Retail car paint uses physical basecoat diffuse + IBL without extra 53% lower-panel crush.
     float paint_drive_atten = 1.0;
-    if ((kDriveMode || frame.drive.w > 0.5) && klass == kPaint) {
-      float lower_ao = mix(0.62, 1.0, smoothstep(0.05, 0.78, v_local_pos.y));
-      float sun_face = mix(0.76, 0.96, clamp(ndl * lit, 0.0, 1.0));
-      paint_drive_atten = sun_face * lower_ao;
-    }
     vec3 basecoat = base * paint_scale * paint_drive_atten * diffuse_light * base_atten_ibl;
     if (paint_metallic > 0.01) {
       vec3 met_cube = (kMobileFast && !coat_uses_smooth_normal)
@@ -1891,22 +1888,24 @@ void main() {
     mediump vec3 rotor_f = rotor_f0 + (vec3(1.0) - rotor_f0) * (omv_rot2 * omv_rot2 * omv_rot);
     mediump vec3 aniso_spec = direct_col * rotor_f * (d_aniso * 0.18) * ndl * lit + dyn_spec_std * 0.45;
     mediump vec3 thermal_glow = vec3(0.0);
-    if (!kIsInstPass) {
+    {
+      float disc_r = length(v_local_pos.yz);
+      float rotor_r = (draw.params.w >= 0.08 && draw.params.w <= 0.30) ? draw.params.w : 0.175;
+      mediump float pad_ring =
+          smoothstep(rotor_r * 0.42, rotor_r * 0.64, disc_r) * (1.0 - smoothstep(rotor_r * 0.94, rotor_r * 1.18, disc_r));
+      bool is_rear_rotor = (submat == 13u) || (v_position.z > 0.15);
       float rotor_heat = 0.0;
-      if ((flags & kFlagInstanced) == 0u) {
-        // CAR-25: Scale brake pad friction ring from per-axle BrakeSize outer radius (draw.params.w).
-        float disc_r = length(v_local_pos.yz);
-        float rotor_r = (draw.params.w >= 0.08 && draw.params.w <= 0.30) ? draw.params.w : 0.175;
-        mediump float pad_ring =
-            smoothstep(rotor_r * 0.42, rotor_r * 0.64, disc_r) * (1.0 - smoothstep(rotor_r * 0.94, rotor_r * 1.18, disc_r));
-        bool is_rear_rotor = (submat == 13u) || (v_position.z > 0.15);
+      if (!kIsInstPass && (flags & kFlagInstanced) == 0u) {
         mediump float front_h = max(frame.dyn_light_meta.y, frame.phase_b_params.y);
         mediump float rear_h = (frame.dyn_light_meta.y > 1e-4 || frame.dyn_light_meta.z > 1e-4)
                            ? frame.dyn_light_meta.z
                            : (frame.phase_b_params.y * 0.4286);
         rotor_heat = is_rear_rotor ? rear_h : front_h;
-        thermal_glow = blackbody_rotor_rgb(rotor_heat) * pad_ring * clamp(frame.track_road_rotor.w, 0.0, 2.5);
+      } else {
+        float ai_brk = clamp(car_instances[v_instance].lamp_rgb[1].r * 0.35, 0.0, 0.75);
+        rotor_heat = is_rear_rotor ? (ai_brk * 0.45) : ai_brk;
       }
+      thermal_glow = blackbody_rotor_rgb(rotor_heat) * pad_ring * clamp(frame.track_road_rotor.w, 0.0, 2.5);
     }
     mediump vec3 reflection = env(r, (1.0 - gloss) * 6.0) * frame.reflect_tint.rgb * occ_refl;
     colour = base * (1.0 - metal) * diffuse_light + rotor_f * reflection * 0.85 + aniso_spec + thermal_glow + emissive;

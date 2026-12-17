@@ -191,6 +191,40 @@ void test_lod_filter_and_hidden_helpers() {
   CHECK(flt.is_object_suppressed("ta_amalfi_rt_wall_stone_b_08_lod**", 1, {4733.0f, 173.0f, -8040.0f},
                                  {4883.0f, 192.0f, -7857.0f}, false));
 
+  // FH1 MIDDIST cliff slopes seam onto road-corridor LOD0 patches and must not be suppressed
+  // by overlapping lower-altitude LOD0 road/patch boxes; UberLOD proxies covered in 3D still are.
+  fh1::RenderModel road_patch{};
+  road_patch.box_min = {2930.0f, 125.0f, -700.0f};
+  road_patch.box_max = {3410.0f, 145.0f, -500.0f};
+  fh1::RmbObject patch_obj{};
+  patch_obj.name = "terr_clrd_zone02_area6_patch_07_LOD00";
+  patch_obj.vertex_count = 100;
+  patch_obj.stride = 32;
+  patch_obj.centre = {3170.0f, 135.0f, -600.0f};
+  patch_obj.half_extent = {240.0f, 10.0f, 100.0f};
+  road_patch.objects.push_back(patch_obj);
+  flt.register_model(road_patch, true, false, &world::is_skipped_world_visual_object);
+  CHECK(!flt.is_object_suppressed("terr_clrd_zone02_area6_middist_07_lod**", 0, {2942.0f, 134.0f, -693.0f},
+                                  {3397.0f, 235.0f, -506.0f}, false, world::WorldBackendLodFilter::kDefaultColocateGap,
+                                  1u));
+  CHECK(!world::is_uberlod_terrain_proxy("terr_clrd_zone02_area6_middist_07_LOD00", "H_BLND1_SPEC"));
+  // A tall UberLOD cliff (101m tall) is not covered by a flat 20m road patch, but IS covered by a full-height MIDDIST.
+  CHECK(!flt.is_object_suppressed("uberlod_07_lod**", 0, {2942.0f, 134.0f, -693.0f}, {3397.0f, 235.0f, -506.0f}, false,
+                                  world::WorldBackendLodFilter::kDefaultColocateGap, 2u));
+  fh1::RenderModel middist_cliff{};
+  middist_cliff.box_min = {2942.0f, 134.0f, -693.0f};
+  middist_cliff.box_max = {3397.0f, 235.0f, -506.0f};
+  fh1::RmbObject mid_obj{};
+  mid_obj.name = "terr_clrd_zone02_area6_middist_07_LOD00";
+  mid_obj.vertex_count = 100;
+  mid_obj.stride = 32;
+  mid_obj.centre = {3169.5f, 184.5f, -599.5f};
+  mid_obj.half_extent = {227.5f, 50.5f, 93.5f};
+  middist_cliff.objects.push_back(mid_obj);
+  flt.register_model(middist_cliff, true, false, &world::is_skipped_world_visual_object);
+  CHECK(flt.is_object_suppressed("uberlod_07_lod**", 0, {2942.0f, 134.0f, -693.0f}, {3397.0f, 235.0f, -506.0f}, false,
+                                 world::WorldBackendLodFilter::kDefaultColocateGap, 2u));
+
   // H_VBLND3_222_* routes TEXCOORD1 (offset 20) to uv0 while preserving AO/LM at offset 24.
   const auto l222 = fh1::rmb_vertex_layout("H_VBLND3_222_NORM1FADE_AO_LM_SUMO", 36);
   CHECK(l222.known && l222.texcoord[0] == 20 && l222.texcoord[1] == 16 && l222.texcoord[2] == 24);

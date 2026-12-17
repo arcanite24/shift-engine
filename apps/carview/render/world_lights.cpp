@@ -406,6 +406,12 @@ void ingest_world_coll_obj_lights(const void* host_key, const std::filesystem::p
   ingest_game_obj_hub_lights_and_balloons(world_dir, out, bank.event_balloons, bank.hub_seeds);
 }
 
+void set_world_game_root(const void* host_key, const std::filesystem::path& game_root) {
+  if (game_root.empty()) return;
+  if (host_key != nullptr) fixture_store()[host_key].game_root = game_root;
+  last_game_root_store() = game_root;
+}
+
 std::filesystem::path resolve_world_game_root(const void* host_key) {
   if (host_key != nullptr) {
     if (auto it = fixture_store().find(host_key); it != fixture_store().end() && !it->second.game_root.empty()) {

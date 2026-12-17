@@ -240,7 +240,8 @@ WorldTriangles::Material build_batch_material(const world::WorldVisualBatch& b, 
 
   // Reserve anim_flag=1 strictly for cloth flags/banners; use anim_flag=4 for 3D tree canopies.
   const bool is_cloth_flag =
-      (eff_up.find("ANIM_FLAG") != std::string::npos || eff_up.find("FLAG") != std::string::npos) &&
+      (eff_up.find("ANIM_FLAG") != std::string::npos || eff_up.find("FLAG") != std::string::npos ||
+       eff_up.find("BUNTING") != std::string::npos) &&
       eff_up.find("FLAGPOLE") == std::string::npos;
   const bool is_noanim = eff_up.find("NOANIM") != std::string::npos;
   if (eff_up.find("COUNTDOWN") != std::string::npos) {
@@ -257,7 +258,9 @@ WorldTriangles::Material build_batch_material(const world::WorldVisualBatch& b, 
   if (is_billboard && b.lod_tier >= 2u) {
     m.fade = 2u;  // kFlagLodFar proxy billboard cross-fade
   } else if (!is_billboard && !is_water && (b.material_flags & world::kMatProp) != 0u) {
-    m.fade = 3u;  // kFlagLodOne: placed prop ambient/shadow lighting + far edge fade
+    const float max_ext =
+        std::max({b.aabb_max[0] - b.aabb_min[0], b.aabb_max[1] - b.aabb_min[1], b.aabb_max[2] - b.aabb_min[2]});
+    if (max_ext < 25.0f) m.fade = 3u;
   }
 
   // Distant hill depth push (1 = MIDDIST, 2 = UberLOD) to prevent macro terrain Z-fighting.

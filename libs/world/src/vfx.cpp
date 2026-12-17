@@ -1215,12 +1215,6 @@ void ParticleSystem::update_vehicle(const VehicleVfxInput& in, float dt) {
     const int tip_n = std::min(in.exhaust_tip_count, VehicleVfxInput::kMaxExhaustTips);
     for (int t = 0; t < tip_n; ++t) {
       spawn_burst("backfire", in.exhaust_tips[size_t(t)], exhaust_dir, in.car_vel, 2, 1.4f);
-      // Dark unburnt-fuel exhaust puff alongside each flame pop on up to all 4 tips.
-      if (lib_->find_effect("smokecollision")) {
-        spawn_burst("smokecollision", in.exhaust_tips[size_t(t)], exhaust_dir, in.car_vel, 1, 0.35f);
-      } else if (lib_->find_effect("smoke")) {
-        spawn_burst("smoke", in.exhaust_tips[size_t(t)], exhaust_dir, in.car_vel, 1, 0.30f);
-      }
     }
   }
 }

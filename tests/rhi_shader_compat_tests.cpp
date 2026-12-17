@@ -775,7 +775,7 @@ void test_shadow_and_smoothstep_invariants() {
              sf.find("tyre_dirt_amt = frame.damage_dirt.y;") != std::string::npos),
         "showroom_frag.glsl guards player tyre mud from leaking onto instanced cars");
   check(sf.find("float rotor_heat = 0.0;") != std::string::npos &&
-            sf.find("if ((flags & kFlagInstanced) == 0u)") != std::string::npos,
+            sf.find("if (!kIsInstPass && (flags & kFlagInstanced) == 0u)") != std::string::npos,
         "showroom_frag.glsl guards player brake rotor glow from leaking onto instanced cars");
   const std::string shadows_cpp = read_text_file(root / "apps" / "carview" / "showroom_shadows.cpp");
   check(shadows_cpp.find("d.glass || d.detached || d.is_blur_rim || d.cockpit_role >= 0") != std::string::npos,

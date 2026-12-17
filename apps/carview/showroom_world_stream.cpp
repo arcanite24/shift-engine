@@ -1288,9 +1288,7 @@ bool Showroom::submit_pending_world_upload(PendingWorld& p, bool allow_blocking_
 bool Showroom::begin_world(StagedWorld staged, std::string& error) {
   // One copy in flight at a time: a newer world replaces a pending one.
   drop_pending_world();
-  // Textures staged by the worker are copied in the scenery's fenced
-  // upload below; the rest (and every texture of a world with no buffers)
-  // are uploaded here, one wait each.
+  // Staged worker textures copy in the fenced upload below; any remaining ones upload directly.
   const bool fenced = staged.vertices && staged.indices && staged.texels;
   std::vector<std::shared_ptr<const WorldTextureData>> apart;
   for (size_t i = 0; i < staged.textures.size(); ++i)
@@ -1300,7 +1298,9 @@ bool Showroom::begin_world(StagedWorld staged, std::string& error) {
   auto p = std::make_unique<PendingWorld>();
   p->staged = std::move(staged);
   const bool had_world_before = !world_draws_.empty();
-  if (p->staged.vertices && p->staged.indices && !submit_pending_world_upload(*p, !had_world_before, error)) {
+  const bool allow_reset = !had_world_before || std::hypot(p->staged.origin_x - world_origin_[0],
+                                                           p->staged.origin_z - world_origin_[1]) > 450.0;
+  if (p->staged.vertices && p->staged.indices && !submit_pending_world_upload(*p, allow_reset, error)) {
     pending_world_ = std::move(p), drop_pending_world();
     return false;
   }

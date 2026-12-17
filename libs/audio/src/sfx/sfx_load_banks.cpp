@@ -338,7 +338,11 @@ void SfxEngineOps::build_ui_catalog_jobs(SfxEngine& eng, const std::filesystem::
     }
   }
   for (size_t i = 0; i < evs.size(); ++i) {
-    if (is_cutscene_ui_event(evs[i].path)) fired[i] = 1;
+    if (is_cutscene_ui_event(evs[i].path) || shift::core::icontains_ascii(evs[i].path, "shuttersound") ||
+        shift::core::icontains_ascii(evs[i].path, "averagestart") ||
+        shift::core::icontains_ascii(evs[i].path, "averageend")) {
+      fired[i] = 1;
+    }
   }
   eng.ui_var_groups_.assign(size_t(std::clamp(cat->sample_count(), 0, SfxEngine::kMaxUiSamples)),
                             SfxEngine::UiVarGroup{});

@@ -1342,9 +1342,9 @@ bool Showroom::build_gpu_table(std::string& error) {
     for (int k = 0; k < 4; ++k) row.tint[k] = d.push.tint[k];
 
     // A texture that did not upload: clear only the flags whose textures are missing.
-    // Never draw a billboard without its cutout texture (would render as a solid opaque card).
+    // Never draw a cutout/alpha/billboard without its texture (would render as a solid opaque card).
     if (!has_tex0) {
-      if ((flags & 32u) != 0u) {
+      if (d.blend >= 1 || (flags & 32u) != 0u) {
         d.gpu = true;  // suppress fallback CPU draw as well
         continue;
       }

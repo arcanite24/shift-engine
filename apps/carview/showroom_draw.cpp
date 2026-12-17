@@ -1138,8 +1138,8 @@ void Showroom::record_all_instances(VkCommandBuffer cmd, bool depth_equal, int p
             const bool needs_discard = (pass == 0) && ((base_fl & kFlagCutout) != 0u);
             if (pass == 0 && sub_end == 2 && (needs_discard != (sub == 1))) continue;
             ShowroomPush push = d.push;
-            uint32_t flags = base_fl | kFlagInstanced;
-            flags |= (uint32_t(d.lamp_channel) & 31u) << 14u;
+            uint32_t flags = (base_fl & ~kFlagLampEmissive) | kFlagInstanced | ((int(d.lamp_channel) & 31u) << 14u);
+            if (int(d.lamp_channel) & 32) flags |= kFlagLampEmissive;
             push.params[1] = float(flags);
             if (d.is_blur_rim && pass == 1) {
               // CAR-09: Smooth cross-fade across wheel0..3.xds blur tiers for instanced cars too.
@@ -1191,7 +1191,7 @@ void Showroom::record_all_instances(VkCommandBuffer cmd, bool depth_equal, int p
 #if defined(__ANDROID__) || defined(__APPLE__)
             const bool dual_cover = false;
 #else
-            const bool dual_cover = !lod_mid && (pass == 1 && d.is_cover && glass_mul_ && glass_add_);
+            const bool dual_cover = (pass == 1 && d.is_cover && glass_mul_ && glass_add_);
 #endif
             if (dual_cover) {
               if (bound_p != glass_mul_) vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, bound_p = glass_mul_);

@@ -357,6 +357,11 @@ VfsCarPaintScope::VfsCarPaintScope(const ShowroomOptions& options, const SceneHo
   active_ = this;
 }
 
+VfsCarPaintScope::VfsCarPaintScope(const ShowroomOptions& options, std::shared_ptr<const VfsCarPaint> paint)
+    : previous_(active_), options_(options), paint_(std::move(paint)) {
+  active_ = this;
+}
+
 VfsCarPaintScope::~VfsCarPaintScope() {
   active_ = previous_;
 }

@@ -494,12 +494,11 @@ void main() {
     int mcguire_taps = kPostEnableSota ? int(opt.sota_p.z + 0.5) : 0;
     if (kPostEnableSota && mcguire_taps >= 7) {
       highp vec2 vn = texture(mblur_neighbor_tex, clamp(v_uv, vec2(0.001), vec2(0.999))).rg;
-      // Scale velocity by shutter strength; evaluate McGuire gather in consistent pixel units (RT-04)
-      // so center weight wsum never collapses in UV space and 4K matches 720p/1080p blur weight.
-      highp float shutter = clamp(opt.mblur.z * 0.85 + 0.20, 0.15, 1.15);
+      // Scale velocity by shutter strength (no +0.20 floor so strength==0 produces zero blur).
+      highp float shutter = clamp(opt.mblur.z, 0.0, 1.0);
       vn *= shutter;
       highp vec2 inv_texel = 1.0 / max(opt.texel_size.xy, vec2(1e-6));
-      highp float max_px = 24.0 * res_scale;
+      highp float max_px = 14.0 * res_scale;
       highp float vn_px = length(vn * inv_texel);
       if (vn_px > max_px) {
         vn *= (max_px / vn_px);
@@ -647,18 +646,23 @@ void main() {
   }
 
   // Screen-Space Contact Shadows (SSCS): micro-scale sun contact grounding on tires, curbs & rocks.
-  // 9-tap 3x3 depth-aware bilateral filter cleanly averages the 4x4 Bayer ordered dither with zero bands.
+  // 13-tap 2-ring depth-aware bilateral filter covers the full 4x4 Bayer tile cleanly with zero bands.
   if (kPostEnableSota && opt.sota_p.y > 0.001) {
-    highp vec2 sstep = opt.texel_size.xy * 2.0;
+    ivec2 sscs_sz = max(textureSize(sscs_tex, 0), ivec2(1));
+    highp vec2 sstep = 1.0 / vec2(sscs_sz);
     float sscs_c = texture(sscs_tex, clamp(v_uv, vec2(0.001), vec2(0.999))).r;
-    float sscs_acc = sscs_c * 2.0;
-    float sscs_w = 2.0;
+    float sscs_acc = sscs_c * 1.6;
+    float sscs_w = 1.6;
     highp float z_tol_s = max(pix_dist * 0.06, 0.35);
-    const vec2 soffs[8] = vec2[8](
-        vec2(-1.0, 0.0), vec2(1.0, 0.0), vec2(0.0, -1.0), vec2(0.0, 1.0),
-        vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(-1.0, 1.0), vec2(1.0, 1.0));
-    const float sws[8] = float[8](1.0, 1.0, 1.0, 1.0, 0.7, 0.7, 0.7, 0.7);
-    for (int i = 0; i < 8; ++i) {
+    const vec2 soffs[12] = vec2[12](
+        vec2(-1.0,  0.0), vec2(1.0,  0.0), vec2( 0.0, -1.0), vec2(0.0, 1.0),
+        vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(-1.0,  1.0), vec2(1.0, 1.0),
+        vec2(-2.0,  0.0), vec2(2.0,  0.0), vec2( 0.0, -2.0), vec2(0.0, 2.0));
+    const float sws[12] = float[12](
+        1.00, 1.00, 1.00, 1.00,
+        0.78, 0.78, 0.78, 0.78,
+        0.52, 0.52, 0.52, 0.52);
+    for (int i = 0; i < 12; ++i) {
       highp vec2 suv = clamp(v_uv + soffs[i] * sstep, vec2(0.001), vec2(0.999));
       highp float sd = linear_depth_m(suv, rev_z);
       float w = sws[i] * float(exp(-abs(sd - pix_dist) / z_tol_s));
