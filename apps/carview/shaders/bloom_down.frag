@@ -39,18 +39,19 @@ highp float eval_auto_exposure() {
   if ((flags & 4u) == 0u) return p.def.w;
   highp float raw_l = texture(lum_adapt, vec2(0.5)).r;
   if (isnan(raw_l) || isinf(raw_l)) raw_l = 0.25;
-  highp float L = max(raw_l, 0.0) * 255.75;
+  highp float L = max(raw_l, 0.0);
+  highp vec4 keys = p.exp_keys * (1.0 / 255.0);
   highp float ev_curve = p.exp_ev.x;
-  if (L <= p.exp_keys.x) {
+  if (L <= keys.x) {
     ev_curve = p.exp_ev.x;
-  } else if (L <= p.exp_keys.y) {
-    highp float t = clamp((L - p.exp_keys.x) / max(p.exp_keys.y - p.exp_keys.x, 1e-4), 0.0, 1.0);
+  } else if (L <= keys.y) {
+    highp float t = clamp((L - keys.x) / max(keys.y - keys.x, 1e-6), 0.0, 1.0);
     ev_curve = mix(p.exp_ev.x, p.exp_ev.y, t);
-  } else if (L <= p.exp_keys.z) {
-    highp float t = clamp((L - p.exp_keys.y) / max(p.exp_keys.z - p.exp_keys.y, 1e-4), 0.0, 1.0);
+  } else if (L <= keys.z) {
+    highp float t = clamp((L - keys.y) / max(keys.z - keys.y, 1e-6), 0.0, 1.0);
     ev_curve = mix(p.exp_ev.y, p.exp_ev.z, t);
-  } else if (L <= p.exp_keys.w) {
-    highp float t = clamp((L - p.exp_keys.z) / max(p.exp_keys.w - p.exp_keys.z, 1e-4), 0.0, 1.0);
+  } else if (L <= keys.w) {
+    highp float t = clamp((L - keys.z) / max(keys.w - keys.z, 1e-6), 0.0, 1.0);
     ev_curve = mix(p.exp_ev.z, p.exp_ev.w, t);
   } else {
     ev_curve = p.exp_ev.w;
@@ -60,24 +61,21 @@ highp float eval_auto_exposure() {
   return exp2(ev_total);
 }
 
-highp float karis_weight(highp vec3 c) {
-  highp float luma = dot(c, vec3(0.2126, 0.7152, 0.0722));
-  return 1.0 / (1.0 + max(luma, 0.0) * 0.75);
-}
-
-vec3 soft_threshold(vec3 c, highp float exp_scale) {
-  highp vec3 ch = min(max(c, vec3(0.0)), vec3(16.0)) * exp_scale;
-  highp float lum = dot(ch, vec3(0.2126, 0.7152, 0.0722));
+// Exact retail FH1 2-gradient piecewise-linear bloom threshold (verified live #4009 PS):
+//   ch      = max(c, 0) * exp_scale
+//   lum     = dot(ch, (0.2125, 0.7154, 0.0721))
+//   new_lum = max(lum * hi_g + (lo_g - hi_g) * cutoff, lum * lo_g)
+//   out     = max(ch * (new_lum / lum) - 1/255, 0)
+vec3 retail_bloom_threshold(vec3 c, highp float exp_scale) {
+  highp vec3 ch = max(c, vec3(0.0)) * exp_scale;
+  highp float lum = dot(ch, vec3(0.2125, 0.7154, 0.0721));
+  if (lum <= 1e-6) return vec3(0.0);
   highp float cutoff = max(p.bloom_p.x, 0.01);
-  highp float knee = cutoff * 0.45;
   highp float lo_g = max(p.bloom_p.w, 0.0);
   highp float hi_g = max(p.balance.w, 0.01);
-  // Soft-knee quadratic curve honoring FH1 lower/upper bloom gradient while preventing shimmer.
-  highp float rq = clamp(lum - cutoff + knee, 0.0, 2.0 * knee);
-  rq = (rq * rq) / max(4.0 * knee, 1e-5);
-  highp float excess = max(rq, lum - cutoff);
-  highp float gain = mix(lo_g, hi_g, smoothstep(cutoff - knee, cutoff + knee, lum));
-  return vec3(ch * (max(excess, 0.0) * gain / max(lum, 1e-4)));
+  highp float new_lum = max(lum * hi_g + (lo_g - hi_g) * cutoff, lum * lo_g);
+  return vec3(clamp(max(ch * (new_lum / lum) - vec3(1.0 / 255.0), vec3(0.0)) * max(p.bloom_p.y, 0.0), vec3(0.0),
+                    vec3(16.0)));
 }
 
 vec3 sample_src(highp vec2 uv, highp vec2 uv_lo, highp vec2 uv_hi) {
@@ -120,42 +118,16 @@ void main() {
   vec3 m = sample_src(base_uv + vec2( 2.0 * d.x, -2.0 * d.y), uv_lo, uv_hi);
 
   if (mip == 0) {
-    // Prefilter + Karis average across 5 sub-quads eliminates subpixel specular fireflies.
+    // Retail 13-tap box downsample followed by exact #4009 2-gradient threshold (no Karis suppression).
     highp float exp_scale = eval_auto_exposure();
-    a = soft_threshold(a, exp_scale);
-    b = soft_threshold(b, exp_scale);
-    c = soft_threshold(c, exp_scale);
-    d_t = soft_threshold(d_t, exp_scale);
-    e_t = soft_threshold(e_t, exp_scale);
-    f = soft_threshold(f, exp_scale);
-    g = soft_threshold(g, exp_scale);
-    h = soft_threshold(h, exp_scale);
-    i_t = soft_threshold(i_t, exp_scale);
-    j_t = soft_threshold(j_t, exp_scale);
-    k = soft_threshold(k, exp_scale);
-    l = soft_threshold(l, exp_scale);
-    m = soft_threshold(m, exp_scale);
-
-    highp vec3 g0 = (d_t + e_t + i_t + j_t) * 0.25;
-    highp vec3 g1 = (a + b + f + g) * 0.25;
-    highp vec3 g2 = (b + c + g + h) * 0.25;
-    highp vec3 g3 = (f + g + k + l) * 0.25;
-    highp vec3 g4 = (g + h + l + m) * 0.25;
-
-    highp float w0 = karis_weight(g0) * 0.5;
-    highp float w1 = karis_weight(g1) * 0.125;
-    highp float w2 = karis_weight(g2) * 0.125;
-    highp float w3 = karis_weight(g3) * 0.125;
-    highp float w4 = karis_weight(g4) * 0.125;
-    highp float wsum = max(w0 + w1 + w2 + w3 + w4, 1e-5);
-    vec3 bright = (g0 * w0 + g1 * w1 + g2 * w2 + g3 * w3 + g4 * w4) / wsum;
-    float persist = clamp(p.mode.w, 0.0, 0.35);
+    vec3 avg = g * 0.125 + (a + c + k + m) * 0.03125 + (b + f + h + l) * 0.0625 + (d_t + e_t + i_t + j_t) * 0.125;
+    vec3 bright = retail_bloom_threshold(avg, exp_scale);
+    float persist = clamp(p.mode.w, 0.0, 0.70);
     if (persist > 0.0005) {
       vec3 prev = texture(aux, clamp(v_uv, vec2(0.0005), vec2(0.9995))).rgb;
       prev = mix(prev, vec3(0.0), isnan(prev));
       prev = mix(prev, vec3(0.0), isinf(prev));
-      prev = min(max(prev, vec3(0.0)), vec3(16.0));
-      bright = max(vec3(0.0), mix(bright, prev, persist));
+      bright = max(vec3(0.0), bright + max(prev, vec3(0.0)) * persist);
     }
     out_color = vec4(bright, 1.0);
     return;

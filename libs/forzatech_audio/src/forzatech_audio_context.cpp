@@ -5,12 +5,16 @@
 #include <array>
 #include <atomic>
 #include <cmath>
+#include <condition_variable>
 #include <cstdio>
 #include <cstring>
+#include <deque>
 #include <filesystem>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
+#include <unordered_map>
 #include <vector>
 
 #include "audio/audio_title_descriptor.h"
@@ -35,12 +39,19 @@ bool mount_audio_vfs(shift::vfs::VirtualFileSystem& vfs, const ShiftAudioMountDe
     err = "game_root does not exist: " + root.string();
     return false;
   }
-  auto base_dir = shift::vfs::DirectoryMount::open(root);
-  if (!base_dir) {
-    err = "failed to open game_root directory mount";
-    return false;
+  if (fs::is_regular_file(root, ec) && shift::core::iends_with_ascii(root.filename().string(), ".iso")) {
+    auto iso = shift::vfs::XisoMount::open(root, &err);
+    if (!iso) return false;
+    vfs.mount(std::move(iso), shift::vfs::MountLayer::kBaseDisc, 0);
+  } else {
+    auto base_dir = shift::vfs::DirectoryMount::open(root);
+    if (!base_dir) {
+      err = "failed to open game_root directory mount";
+      return false;
+    }
+    const std::string prefix = shift::core::iequals_ascii(root.filename().string(), "media") ? "media" : "";
+    vfs.mount(std::move(base_dir), shift::vfs::MountLayer::kBaseDisc, 0, prefix);
   }
-  vfs.mount(std::move(base_dir), shift::vfs::MountLayer::kBaseDisc, 0);
 
   // Mount key base media zips (media.zip, etc.) if present under root.
   const fs::path media_dir = root / "media";
@@ -58,10 +69,19 @@ bool mount_audio_vfs(shift::vfs::VirtualFileSystem& vfs, const ShiftAudioMountDe
     // so AmbienceBedPlayer discovers the 8 bin.zip-only Colorado biome .fev/.fsb banks
     // (AMB_Festival, AMB_Foothills, AMB_Main_Town, AMB_Mountains, AMB_Plains, AMB_Red_Rock,
     // AMB_Redstone, AMB_Reservoir) and homespace ambience banks automatically.
-    const char* track_zips[] = {"colorado", "uiautoshow", "uiworkshop", "uipaintshop"};
+    const char* track_zips[] = {"colorado", "anthem", "uiautoshow", "uiworkshop", "uipaintshop"};
     int32_t tpri = -10;
+    const fs::path tracks_dir = media_dir / "tracks";
     for (const char* tdir : track_zips) {
-      const fs::path zp = media_dir / "tracks" / tdir / "bin.zip";
+      fs::path zp = tracks_dir / tdir / "bin.zip";
+      if (!fs::exists(zp, ec) && fs::is_directory(tracks_dir, ec)) {
+        for (const auto& te : fs::directory_iterator(tracks_dir, ec)) {
+          if (te.is_directory(ec) && shift::core::iequals_ascii(te.path().filename().string(), tdir)) {
+            zp = te.path() / "bin.zip";
+            break;
+          }
+        }
+      }
       if (!fs::exists(zp, ec)) continue;
       std::string zerr;
       if (auto zm = shift::vfs::ZipArchiveMount::open(zp, &zerr)) {
@@ -97,7 +117,10 @@ bool mount_audio_vfs(shift::vfs::VirtualFileSystem& vfs, const ShiftAudioMountDe
   }
   if (desc.dlc_dir && *desc.dlc_dir) {
     const fs::path dp(desc.dlc_dir);
-    if (fs::is_directory(dp, ec)) {
+    size_t disc2_pkgs = 0u;
+    (void)shift::vfs::mount_disc2_stfs_directory_or_iso(vfs, dp, shift::vfs::MountPriority::kDisc2, &disc2_pkgs,
+                                                        nullptr);
+    if (disc2_pkgs == 0u && fs::is_directory(dp, ec)) {
       if (auto dm = shift::vfs::DirectoryMount::open(dp)) {
         vfs.mount(std::move(dm), shift::vfs::MountLayer::kDlc, 0);
       }
@@ -126,6 +149,13 @@ bool mount_audio_vfs(shift::vfs::VirtualFileSystem& vfs, const ShiftAudioMountDe
 
 }  // namespace
 
+struct OtherEngineLoadReq {
+  uint32_t car_id = 0;
+  std::string media_name;
+  double idle_rpm = 850.0;
+  double redline_rpm = 7000.0;
+};
+
 struct ShiftAudioContext {
   shift::vfs::VirtualFileSystem vfs;
   std::unique_ptr<audio::FmodSessionEngine> session;
@@ -136,6 +166,12 @@ struct ShiftAudioContext {
   std::string current_car;
   double last_tod_hour = -1.0;
   std::array<int32_t, 9> last_dyn_snapshots{-1, -1, -1, -1, -1, -1, -1, -1, -1};
+  std::unordered_map<uint32_t, std::string> queued_other_cars;
+  std::mutex other_engine_mu;
+  std::condition_variable other_engine_cv;
+  std::deque<OtherEngineLoadReq> other_engine_queue;
+  bool other_engine_stop = false;
+  std::thread other_engine_thread;
 };
 
 extern "C" {
@@ -160,6 +196,13 @@ SHIFT_AUDIO_API void shift_audio_destroy(ShiftAudioContext* ctx) {
   if (!ctx) return;
   std::unique_ptr<ShiftAudioContext> owned(ctx);
   owned->ready.store(false, std::memory_order_release);
+  {
+    std::lock_guard<std::mutex> lk(owned->other_engine_mu);
+    owned->other_engine_stop = true;
+    owned->other_engine_queue.clear();
+  }
+  owned->other_engine_cv.notify_all();
+  if (owned->other_engine_thread.joinable()) owned->other_engine_thread.join();
   if (owned->session) {
     owned->session->shutdown();
     owned->session.reset();
@@ -179,15 +222,28 @@ SHIFT_AUDIO_API int32_t shift_audio_mount_and_open(ShiftAudioContext* ctx, const
     copy_str(err, err_buf, err_cap);
     return -2;
   }
-  audio::AudioTitleDescriptor adesc = audio::default_audio_title_descriptor("fh1");
+  std::string gid = (desc->game_id && *desc->game_id) ? shift::core::lower_ascii(desc->game_id) : std::string();
+  if (gid.empty()) {
+    if ((desc->world_name && shift::core::iequals_ascii(desc->world_name, "anthem")) ||
+        ctx->vfs.exists("media/tracks/anthem/bin.zip")) {
+      gid = "fh2";
+    } else if (ctx->vfs.exists("media/digitalgauges") || ctx->vfs.exists("media/tracks/lagunaseca/bin.zip") ||
+               ctx->vfs.exists("media/tracks/amalfigp/bin.zip")) {
+      gid = "fm3";
+    } else {
+      gid = "fh1";
+    }
+  }
+  audio::AudioTitleDescriptor adesc = audio::default_audio_title_descriptor(gid);
   if (desc->world_name && *desc->world_name) {
     adesc.world_key = shift::core::lower_ascii(desc->world_name);
   }
   const std::filesystem::path disc_root(desc->game_root);
   const std::filesystem::path cache_dir = (desc->cache_dir && *desc->cache_dir) ? std::filesystem::path(desc->cache_dir)
                                                                                 : (disc_root / ".shift_audio_cache");
+  const char* default_car = (gid == "fh2") ? "LAM_Huracan_15" : ((gid == "fm3") ? "AUD_R8_08" : "MAZ_MX5_94");
   const std::string car_media =
-      (desc->initial_car_media && *desc->initial_car_media) ? std::string(desc->initial_car_media) : "MAZ_MX5_94";
+      (desc->initial_car_media && *desc->initial_car_media) ? std::string(desc->initial_car_media) : default_car;
   const double idle = (desc->idle_rpm > 200.0) ? desc->idle_rpm : 850.0;
   const double red = (desc->redline_rpm > 1500.0) ? desc->redline_rpm : 7000.0;
   const std::array<float, 3> spawn{desc->spawn_pos[0], desc->spawn_pos[1], desc->spawn_pos[2]};
@@ -201,6 +257,24 @@ SHIFT_AUDIO_API int32_t shift_audio_mount_and_open(ShiftAudioContext* ctx, const
   ctx->current_car = car_media;
   ctx->session->set_snapshot_mode(audio::AudioSnapshotMode::kFreeRoam);
   ctx->ready.store(true, std::memory_order_release);
+  if (!ctx->other_engine_thread.joinable()) {
+    ctx->other_engine_stop = false;
+    ctx->other_engine_thread = std::thread([ctx]() {
+      for (;;) {
+        OtherEngineLoadReq req{};
+        {
+          std::unique_lock<std::mutex> lk(ctx->other_engine_mu);
+          ctx->other_engine_cv.wait(lk, [&]() { return ctx->other_engine_stop || !ctx->other_engine_queue.empty(); });
+          if (ctx->other_engine_stop) break;
+          req = std::move(ctx->other_engine_queue.front());
+          ctx->other_engine_queue.pop_front();
+        }
+        if (ctx->ready.load(std::memory_order_acquire) && ctx->session) {
+          (void)ctx->session->set_other_car_engine(req.car_id, req.media_name, req.idle_rpm, req.redline_rpm);
+        }
+      }
+    });
+  }
   return 0;
 }
 
@@ -272,6 +346,12 @@ SHIFT_AUDIO_API void shift_audio_push_vehicle_frame(ShiftAudioContext* ctx, cons
   vf.engine_damage = f->engine_damage;
   vf.drivetrain_damage = f->drivetrain_damage;
   vf.active_aero_deploy = f->active_aero_deploy;
+  vf.has_camera_pose = f->has_camera_pose != 0u;
+  if (vf.has_camera_pose) {
+    vf.camera_position = {f->camera_position[0], f->camera_position[1], f->camera_position[2]};
+    vf.camera_right = {f->camera_right[0], f->camera_right[1], f->camera_right[2]};
+    vf.camera_forward = {f->camera_forward[0], f->camera_forward[1], f->camera_forward[2]};
+  }
   for (size_t i = 0; i < 4; ++i) {
     vf.wheels[i].slip_ratio = f->wheels[i].slip_ratio;
     vf.wheels[i].slip_angle = f->wheels[i].slip_angle;
@@ -310,6 +390,23 @@ SHIFT_AUDIO_API void shift_audio_push_other_cars(ShiftAudioContext* ctx, const S
     dst.slip = src.slip;
     dst.archetype = src.archetype;
     dst.surface_group = src.surface_group;
+    if (src.media_name[0] != '\0' && src.car_id != 0u) {
+      std::string_view mv(src.media_name, strnlen(src.media_name, sizeof(src.media_name)));
+      auto it = ctx->queued_other_cars.find(src.car_id);
+      if (it == ctx->queued_other_cars.end() || it->second != mv) {
+        if (ctx->queued_other_cars.size() >= 32u) ctx->queued_other_cars.clear();
+        ctx->queued_other_cars[src.car_id] = std::string(mv);
+        {
+          std::lock_guard<std::mutex> lk(ctx->other_engine_mu);
+          if (ctx->other_engine_queue.size() < 24u) {
+            ctx->other_engine_queue.push_back(
+                OtherEngineLoadReq{src.car_id, std::string(mv), src.idle_rpm > 200.0f ? double(src.idle_rpm) : 850.0,
+                                   src.redline_rpm > 1500.0f ? double(src.redline_rpm) : 7000.0});
+          }
+        }
+        ctx->other_engine_cv.notify_one();
+      }
+    }
   }
   ctx->session->push_other_cars(ctx->other_scratch);
 }
@@ -318,6 +415,7 @@ SHIFT_AUDIO_API void shift_audio_set_snapshot_mode(ShiftAudioContext* ctx, uint3
   if (!ctx || !ctx->ready.load(std::memory_order_acquire) || !ctx->session) return;
   if (mode <= uint32_t(audio::AudioSnapshotMode::kVideo)) {
     ctx->session->set_snapshot_mode(static_cast<audio::AudioSnapshotMode>(mode));
+    ctx->last_dyn_snapshots[2] = -1;
   }
 }
 
@@ -476,9 +574,8 @@ SHIFT_AUDIO_API void shift_audio_set_dialog_ducking(ShiftAudioContext* ctx, uint
 SHIFT_AUDIO_API void shift_audio_set_ambience_state(ShiftAudioContext* ctx, float in_race, float pre_race,
                                                     float camera_type, float crowd_excitement) {
   if (!ctx || !ctx->ready.load(std::memory_order_acquire) || !ctx->session) return;
-  ctx->session->audio_engine().set_ambience_state(std::clamp(in_race, 0.0f, 1.0f), std::clamp(pre_race, 0.0f, 1.0f),
-                                                  std::clamp(camera_type, 0.0f, 1.0f),
-                                                  std::clamp(crowd_excitement, 0.0f, 1.0f));
+  ctx->session->set_ambience_state(std::clamp(in_race, 0.0f, 1.0f), std::clamp(pre_race, 0.0f, 1.0f),
+                                   std::clamp(camera_type, 0.0f, 1.0f), std::clamp(crowd_excitement, 0.0f, 1.0f));
 }
 
 SHIFT_AUDIO_API void shift_audio_push_showcase(ShiftAudioContext* ctx, const ShiftAudioShowcaseState* sc) {

@@ -51,12 +51,13 @@ StreamingPolicy streaming_policy_for_tier(StreamingTier tier, uint64_t host_ram_
   StreamingPolicy p{};
   p.tier = tier;
   p.host_ram_mb = host_ram_mb;
-  p.pvs_coverage_safety_m = 120.0;
+  p.pvs_coverage_safety_m = 180.0;
   p.collision_recenter_m = 48.0;
   p.collision_radius_m = 420.0;
   p.teleport_jump_m = 350.0;
   switch (tier) {
     case StreamingTier::kConstrained:
+      p.pvs_coverage_safety_m = 150.0;
       p.rmb_cache_entries = 2048u;
       p.rmb_cache_bytes = 256ull << 20;
       p.pvsz_cache_entries = 512u;

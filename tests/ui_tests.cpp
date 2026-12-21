@@ -10,19 +10,19 @@
 #include <vector>
 
 #define STB_IMAGE_WRITE_IMPLEMENTATION
-#include "stb_image_write.h"
-#include "events_page.h"
+#include "audio/xml.h"
 #include "fh1data/ui_scene.h"
 #include "fh1data/vfont.h"
 #include "game_hud.h"
-#include "title_menu.h"
+#include "games/fh1/gameplay/events_page.h"
 #include "hud.h"
 #include "hud_scene.h"
 #include "hud_screen.h"
 #include "map_anim.h"
-#include "audio/xml.h"
 #include "pause_screen.h"
 #include "race/driving_tutor.h"
+#include "stb_image_write.h"
+#include "title_menu.h"
 #include "ui.h"
 #include "ui4_chrome.h"
 

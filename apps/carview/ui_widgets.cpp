@@ -10,11 +10,11 @@
 #include <sstream>
 #include <cstring>
 
-#include "events_page.h"
 #include "fh1data/stringtables.h"
 #include "fh1data/ui_overlay.h"
 #include "frontend_screens.h"
 #include "game_hud.h"
+#include "games/fh1/gameplay/events_page.h"
 #include "race/screen_fade.h"
 #include "scene_screen.h"
 #include "settings_page.h"

@@ -253,6 +253,7 @@ bool Renderer::prepare_ui_draw(VkCommandBuffer cmd, VkPipeline& pipeline, uint32
       return false;
     }
     ui_ready_ = true;
+    pipeline = VK_NULL_HANDLE;
   }
   if (!pipeline) pipeline = (ui_format_ == VK_FORMAT_R8G8B8A8_UNORM) ? ui_pipeline_sdr_ : ui_pipeline_;
   if (!ui_puts_.empty()) {

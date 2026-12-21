@@ -1,4 +1,5 @@
 #include "render/scene_host_visual.h"
+#include "render/showroom_damage_deform.h"
 
 #include <memory>
 
@@ -12,6 +13,11 @@ namespace carview {
 struct SceneHost::MaterialLightingState {
   world::MaterialProfile mat{};
   world::CircuitTrackLighting lighting{};
+  std::array<std::array<float, 4>, 3> sh_l1{};
+  float sh_blend = 0.0f;
+  float lm_scale = 1.4f;
+  float lm_bias = 0.0f;
+  float lm_ao_floor = 0.05f;
   bool has_mat = false;
   bool has_lighting = false;
 };
@@ -37,11 +43,33 @@ void SceneHost::apply_material_lighting_to_tod(world::TodState& tod, bool dynami
   }
 }
 
+void SceneHost::set_sh_probe(const std::array<std::array<float, 4>, 3>& rgb, float blend) {
+  if (!mat_lighting_) mat_lighting_ = std::make_shared<MaterialLightingState>();
+  mat_lighting_->sh_l1 = rgb;
+  mat_lighting_->sh_blend = std::clamp(blend, 0.0f, 1.0f);
+}
+
+void SceneHost::set_track_lightmap_params(float scale, float bias, float ao_floor) {
+  if (!mat_lighting_) mat_lighting_ = std::make_shared<MaterialLightingState>();
+  mat_lighting_->lm_scale = std::clamp(scale, 0.0f, 6.0f);
+  mat_lighting_->lm_bias = std::clamp(bias, 0.0f, 0.5f);
+  mat_lighting_->lm_ao_floor = std::clamp(ao_floor, 0.0f, 0.5f);
+}
+
 void SceneHost::apply_material_lighting_to_frame(ShowroomFrame& frame, bool dynamic_tod_active) const {
-  if (!mat_lighting_ || (!mat_lighting_->has_mat && !mat_lighting_->has_lighting)) return;
-  const world::CircuitTrackLighting* lit = mat_lighting_->has_lighting ? &mat_lighting_->lighting : nullptr;
-  const MaterialLightingUboParams params = pack_material_lighting_ubo(mat_lighting_->mat, lit, dynamic_tod_active);
-  carview::apply_material_lighting_to_frame(frame, params);
+  if (!mat_lighting_) return;
+  if (mat_lighting_->has_mat || mat_lighting_->has_lighting) {
+    const world::CircuitTrackLighting* lit = mat_lighting_->has_lighting ? &mat_lighting_->lighting : nullptr;
+    const MaterialLightingUboParams params = pack_material_lighting_ubo(mat_lighting_->mat, lit, dynamic_tod_active);
+    carview::apply_material_lighting_to_frame(frame, params);
+  }
+  std::memcpy(frame.sh_l1_r, mat_lighting_->sh_l1[0].data(), sizeof(frame.sh_l1_r));
+  std::memcpy(frame.sh_l1_g, mat_lighting_->sh_l1[1].data(), sizeof(frame.sh_l1_g));
+  std::memcpy(frame.sh_l1_b, mat_lighting_->sh_l1[2].data(), sizeof(frame.sh_l1_b));
+  frame.track_lightmap_params[0] = mat_lighting_->lm_scale;
+  frame.track_lightmap_params[1] = mat_lighting_->lm_bias;
+  frame.track_lightmap_params[2] = mat_lighting_->lm_ao_floor;
+  frame.track_lightmap_params[3] = mat_lighting_->sh_blend;
 }
 
 bool SceneHost::set_car_livery_encoded(size_t asset_index, std::span<const uint8_t> data, uint32_t width,
@@ -83,14 +111,53 @@ void SceneHost::clear_car_livery(size_t asset_index) {
   slot.custom_livery_w = slot.custom_livery_h = 0;
   if (primary_ && primary_asset_idx_ == asset_index) {
     primary_->clear_custom_livery();
-    if (slot.has_body_paint_override) apply_vfs_body_paint(*primary_, slot.body_paint_rgb, slot.body_paint_finish);
+    if (slot.has_body_paint_override)
+      apply_vfs_body_paint(*primary_, slot.body_paint_rgb, slot.body_paint_finish, slot.body_paint_prefer_stripe);
   }
   for (auto& g : slot.guests) {
     if (g) {
       g->clear_custom_livery();
-      if (slot.has_body_paint_override) apply_vfs_body_paint(*g, slot.body_paint_rgb, slot.body_paint_finish);
+      if (slot.has_body_paint_override)
+        apply_vfs_body_paint(*g, slot.body_paint_rgb, slot.body_paint_finish, slot.body_paint_prefer_stripe);
     }
   }
+}
+
+void SceneHost::set_player_body_paint(size_t asset_index, const std::array<float, 3>& rgb, cars::PaintFinish finish,
+                                      int8_t prefer_stripe) {
+  if (asset_index >= cars_.size()) return;
+  auto& slot = cars_[asset_index];
+  slot.has_body_paint_override = true;
+  slot.body_paint_rgb = rgb;
+  slot.body_paint_finish = finish;
+  slot.body_paint_prefer_stripe = prefer_stripe;
+  if (!primary_ || primary_asset_idx_ != asset_index || slot.has_custom_livery) return;
+  apply_vfs_body_paint(*primary_, rgb, finish, prefer_stripe);
+}
+
+void SceneHost::set_car_voxel_damage(size_t asset_index, const CarVoxelDamagePayload& dmg) {
+  if (asset_index >= cars_.size()) return;
+  auto& slot = cars_[asset_index];
+  slot.has_voxel_damage = true;
+  slot.voxel_damage = std::make_shared<CarVoxelDamagePayload>(dmg);
+  if (primary_ && primary_asset_idx_ == asset_index) {
+    primary_->set_voxel_damage(dmg);
+  }
+  for (auto& g : slot.guests) {
+    if (g) g->set_voxel_damage(dmg);
+  }
+}
+
+std::vector<std::array<float, 3>> SceneHost::car_exhaust_tips_local(size_t asset_index) const {
+  if (primary_ && (asset_index == primary_asset_idx_ || asset_index == 0u)) {
+    return primary_->exhaust_tips_local();
+  }
+  if (asset_index < cars_.size()) {
+    for (const auto& g : cars_[asset_index].guests) {
+      if (g) return g->exhaust_tips_local();
+    }
+  }
+  return {};
 }
 
 bool apply_scene_paint_spec(SceneHost& host, const cars::CarPaintSpec& spec) {

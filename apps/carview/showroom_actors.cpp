@@ -1,8 +1,8 @@
-#include "showroom_internal.h"
-
 #include "cars/mods.h"
 #include "fh1data/archive.h"
 #include "fh1data/xds.h"
+#include "render/showroom_driver_variants.h"
+#include "showroom_internal.h"
 
 #include <algorithm>
 #include <atomic>
@@ -497,7 +497,7 @@ DriverEmitResult emit_driver_geometry(const world::SpectatorMeshLod* body_mesh,
     res.head_above_pivot_y = std::max(0.20f, (src_top_y - src_hand_y) * scale);
     res.back_behind_pivot_z = std::clamp((rc.max_z - src_hand_z) * scale, 0.35f, 0.58f);
     float seat_dy = 0.0f;
-    if (p.clamp_roof) {
+    if (p.clamp_roof && !p.cockpit_only) {
       const float head_top_y = p.pivot[1] + res.head_above_pivot_y;
       const float roof_limit = p.roof_max_y - 0.075f;
       if (head_top_y > roof_limit) {
@@ -1105,61 +1105,55 @@ bool Showroom::load_driver_assets() {
   auto arc = fh1::Archive::open(zip_path, &aerr);
   if (!arc) return false;
 
-  std::string body_mem, hands_mem, band_mem, tex_mem;
+  std::string body_mem, race_body_mem, hands_mem, band_mem, tex_mem, race_tex_mem;
   std::string traffic_body_mem[2], traffic_tex_mem[2];
   for (const auto& m : arc->members()) {
     const std::string ln = lower(m.name);
     const size_t slash = ln.find_last_of("/\\");
     const std::string base = (slash == std::string::npos) ? ln : ln.substr(slash + 1);
     if (ends_with(base, ".skinbin")) {
-      if (base == "driverhands01.skinbin" ||
-          (hands_mem.empty() && base.find("driverhands") != std::string::npos)) {
+      if (base == "driverhands01.skinbin" || (hands_mem.empty() && base.find("driverhands") != std::string::npos))
         hands_mem = m.name;
-      } else if (base == "driverwristband.skinbin" ||
-                 (band_mem.empty() && base.find("wrist") != std::string::npos)) {
+      else if (base == "driverwristband.skinbin" || (band_mem.empty() && base.find("wrist") != std::string::npos))
         band_mem = m.name;
-      } else if (base == "drivertraffic01.skinbin") {
+      else if (base == "drivertraffic01.skinbin")
         traffic_body_mem[0] = m.name;
-      } else if (base == "drivertraffic02.skinbin") {
+      else if (base == "drivertraffic02.skinbin")
         traffic_body_mem[1] = m.name;
-      } else if (base == "driver01.skinbin") {
+      else if (base == "driver01.skinbin")
         body_mem = m.name;
-      } else if (body_mem.empty() && base == "driver02.skinbin") {
+      else if (base == "driver02.skinbin") {
+        race_body_mem = m.name;
+        if (body_mem.empty()) body_mem = m.name;
+      } else if (body_mem.empty() && base.rfind("driver", 0) == 0 && base.find("temp") == std::string::npos &&
+                 base.find("hands") == std::string::npos && base.find("wrist") == std::string::npos &&
+                 base.find("left") == std::string::npos && base.find("traffic") == std::string::npos)
         body_mem = m.name;
-      } else if (body_mem.empty() && base.rfind("driver", 0) == 0 &&
-                 base.find("temp") == std::string::npos && base.find("hands") == std::string::npos &&
-                 base.find("wrist") == std::string::npos && base.find("left") == std::string::npos &&
-                 base.find("traffic") == std::string::npos) {
-        body_mem = m.name;
-      }
     } else if (ends_with(base, ".xds")) {
-      if (base == "driver01_d.xds") {
+      if (base == "driver01_d.xds")
         tex_mem = m.name;
-      } else if (base == "drivertraffic01_d.xds") {
+      else if (base == "driver02_d.xds") {
+        race_tex_mem = m.name;
+        if (tex_mem.empty()) tex_mem = m.name;
+      } else if (base == "drivertraffic01_d.xds")
         traffic_tex_mem[0] = m.name;
-      } else if (base == "drivertraffic02_d.xds") {
+      else if (base == "drivertraffic02_d.xds")
         traffic_tex_mem[1] = m.name;
-      } else if (tex_mem.empty() && base.find("driver") != std::string::npos &&
-                 base.find("traffic") == std::string::npos && base.find("_d.") != std::string::npos) {
+      else if (tex_mem.empty() && base.find("driver") != std::string::npos &&
+               base.find("traffic") == std::string::npos && base.find("_d.") != std::string::npos)
         tex_mem = m.name;
-      }
     }
   }
-
   auto try_skin = [&](const std::string& mem, world::SpectatorMeshLod& dst) {
     if (mem.empty()) return;
     const auto rd = arc->read(mem);
-    if (rd.ok() && !rd.data.empty()) {
-      (void)world::parse_skinbin(rd.data, dst, 0);
-    }
+    if (rd.ok() && !rd.data.empty()) (void)world::parse_skinbin(rd.data, dst, 0);
   };
   try_skin(body_mem, driver_body_mesh_);
   try_skin(hands_mem, driver_hands_mesh_);
   try_skin(band_mem, driver_wristband_mesh_);
   for (int i = 0; i < 2; ++i) try_skin(traffic_body_mem[i], driver_traffic_mesh_[i]);
-
   if (driver_body_mesh_.vertices.empty() || driver_body_mesh_.indices.size() < 3) return false;
-
   auto load_driver_tex = [&](const std::string& mem, GpuTexture& gpu_tex, VkDescriptorSet& tex_set) {
     if (mem.empty() || tex_set != VK_NULL_HANDLE) return;
     const auto rd = arc->read(mem);
@@ -1172,14 +1166,21 @@ bool Showroom::load_driver_assets() {
       tex.format = bake::TextureFormat::kRgba8;
       tex.levels.push_back({xr.levels[0].width, xr.levels[0].height, std::move(xr.levels[0].rgba)});
       std::string uerr;
-      if (upload_texture(&tex, true, gpu_tex, uerr)) {
-        (void)create_world_single_set(gpu_tex.view, tex_set, uerr);
-      }
+      if (upload_texture(&tex, true, gpu_tex, uerr)) (void)create_world_single_set(gpu_tex.view, tex_set, uerr);
     }
   };
   load_driver_tex(tex_mem, driver_tex_, driver_tex_set_);
-  for (int i = 0; i < 2; ++i) {
-    load_driver_tex(traffic_tex_mem[i], driver_traffic_tex_[i], driver_traffic_tex_set_[i]);
+  for (int i = 0; i < 2; ++i) load_driver_tex(traffic_tex_mem[i], driver_traffic_tex_[i], driver_traffic_tex_set_[i]);
+  if (!race_body_mem.empty() || !race_tex_mem.empty()) {
+    auto& rv = driver_race_variant(this);
+    try_skin(race_body_mem, rv.body_mesh);
+    auto rtex = std::make_shared<GpuTexture>();
+    load_driver_tex(race_tex_mem, *rtex, rv.tex_set);
+    if (rtex->view) {
+      rv.tex_view = rtex->view;
+      rv.destroy_tex = [rptr = &r_, rtex]() mutable { rptr->destroy_image(*rtex); };
+    }
+    rv.loaded = !rv.body_mesh.vertices.empty() && rv.tex_set != VK_NULL_HANDLE;
   }
 
   driver_assets_loaded_ = true;
@@ -1193,20 +1194,15 @@ void Showroom::update_driver_mesh(float wheel_rad) {
     driver_pose_cached_ = false;
     return;
   }
-  if (!driver_assets_tried_ && !guest_ && r_.device_ && !options_.game_root.empty()) {
-    (void)load_driver_assets();
-  }
-
-  // Steering wheel centre, axis & grip radius in car model space (+X right, +Y up, -Z forward, +Z rearward),
-  // incorporating CarAttribs.xml / CameraOverrides wheel offsets and DriverHandsOffset / DriverHandsScale.
+  if (!driver_assets_tried_ && !guest_ && r_.device_ && !options_.game_root.empty()) (void)load_driver_assets();
+  // Steering wheel centre, axis & grip radius in car model space (+X right, +Y up, -Z forward, +Z rearward).
   DriverPoseParams params{};
   if (cockpit_rigs_[0].valid) {
     params.pivot = cockpit_rigs_[0].pivot;
     params.axis = cockpit_rigs_[0].axis;
     params.rim_r = cockpit_rigs_[0].radius;
   } else {
-    // CAR-26: When a car lacks a parsed steering-wheel rig, derive seat origin from
-    // Data_Car part_positions[9] (body frame -> model frame via body_to_model_).
+    // CAR-26: Fallback seat origin from Data_Car part_positions[9] via body_to_model_.
     const auto& seat_b = car_.car.part_positions[9];
     const float mag2 = seat_b[0] * seat_b[0] + seat_b[1] * seat_b[1] + seat_b[2] * seat_b[2];
     if (mag2 > 1e-4f) {
@@ -1226,9 +1222,7 @@ void Showroom::update_driver_mesh(float wheel_rad) {
     params.axis[1] = ny;
     params.axis[2] = nz;
   }
-  // Apply only the relative cockpit wheel delta; CarAttribs.xml's DriverHandsOffset
-  // is an absolute car-space driver rig origin (not a steering-wheel delta), so
-  // adding it onto cockpit_rigs_[0].pivot displaced the hands by ~32 cm X / +18 cm Y.
+  // Apply only the relative cockpit wheel delta (DriverHandsOffset is an absolute rig origin).
   params.pivot[0] += cockpit_wheel_pos_offset_[0];
   params.pivot[1] += cockpit_wheel_pos_offset_[1];
   params.pivot[2] -= cockpit_wheel_pos_offset_[2];
@@ -1236,26 +1230,22 @@ void Showroom::update_driver_mesh(float wheel_rad) {
   params.shift_blend = driver_shift_blend_;
   params.handbrake_blend = driver_handbrake_blend_;
   params.hand_scale = std::clamp(driver_hands_scale_, 0.65f, 1.45f);
-  // CAR-26: Disable roof head-clamp on open-top/barchetta/roadster/spyder cars so the
-  // driver's head is never squashed down below the windscreen header/roll-bar height.
+  // CAR-26: Disable roof head-clamp on open-top cars.
   const std::string car_l = lower(car_.car.media_name + " " + car_.car.display_name);
-  const bool open_top_car =
-      car_l.find("spider") != std::string::npos || car_l.find("spyder") != std::string::npos ||
-      car_l.find("roadster") != std::string::npos || car_l.find("cabrio") != std::string::npos ||
-      car_l.find("convertible") != std::string::npos || car_l.find("barchetta") != std::string::npos ||
-      car_l.find("speedster") != std::string::npos || car_l.find("targa") != std::string::npos ||
-      car_l.find("open") != std::string::npos || car_l.find("cobra") != std::string::npos ||
-      car_l.find("ariel") != std::string::npos || car_l.find("radical") != std::string::npos ||
-      car_l.find("caterham") != std::string::npos || car_l.find("x-bow") != std::string::npos ||
-      car_l.find("xbow") != std::string::npos ||
-      (have_bounds_ && (bounds_max_[1] - params.pivot[1]) < 0.34f);
+  static constexpr const char* kOpenTopKeys[] = {"spider",    "spyder",    "roadster", "cabrio", "convertible",
+                                                 "barchetta", "speedster", "targa",    "open",   "cobra",
+                                                 "ariel",     "radical",   "caterham", "x-bow",  "xbow"};
+  const bool open_top_car = std::any_of(std::begin(kOpenTopKeys), std::end(kOpenTopKeys),
+                                        [&](const char* k) { return car_l.find(k) != std::string::npos; });
+  const bool want_race_drv = (current_driver_hands_mode() == 0u);
+  const DriverRaceVariant* race_var = find_driver_race_variant(this);
+  const bool use_race_skin = want_race_drv && race_var && !race_var->body_mesh.vertices.empty();
+  set_driver_open_cockpit(this, open_top_car);
   params.clamp_roof = have_bounds_ && !open_top_car;
   params.roof_max_y = bounds_max_[1];
   params.cockpit_only = cockpit_camera_active_;
   params.wristband_rgba = current_driver_wristband_rgba();
-
-  // Skip full CPU re-skinning when inputs haven't moved meaningfully (especially in
-  // chase/exterior views where tiny steering jitter is invisible through rear glass).
+  params.wristband_rgba[3] = use_race_skin ? 254u : 255u;  // encodes active variant in cache key
   const float wheel_eps = cockpit_camera_active_ ? 0.002f : 0.015f;
   if (driver_pose_cached_ && driver_count_ > 0 && driver_cached_cockpit_ == cockpit_camera_active_ &&
       driver_cached_assets_ == driver_assets_loaded_ && driver_cached_band_ == params.wristband_rgba &&
@@ -1268,24 +1258,15 @@ void Showroom::update_driver_mesh(float wheel_rad) {
       std::fabs(params.pivot[2] - driver_cached_pivot_[2]) < 1e-4f) {
     return;
   }
-
-  driver_count_ = 0;
-  driver_hands_count_ = 0;
-
-  // Layout in `driver_buf_`:
-  //   Cockpit view : [0 .. main_count) = DriverHands01.skinbin (fallback Driver01 arms),
-  //                  [wristband_first .. wristband_first + wristband_count) = tier-tinted DriverWristBand.skinbin
-  //   Exterior view: [0 .. main_count) = Driver01.skinbin (arms + torso/head),
-  //                  [wristband_first .. wristband_first + wristband_count) = tier-tinted DriverWristBand.skinbin
-  const world::SpectatorMeshLod* body_skin = driver_assets_loaded_ ? &driver_body_mesh_ : nullptr;
-  const world::SpectatorMeshLod* hands_skin =
-      (driver_assets_loaded_ && !driver_hands_mesh_.vertices.empty() && driver_hands_mesh_.indices.size() >= 3)
-          ? &driver_hands_mesh_
-          : nullptr;
-  const world::SpectatorMeshLod* band_skin =
-      (driver_assets_loaded_ && !driver_wristband_mesh_.vertices.empty() && driver_wristband_mesh_.indices.size() >= 3)
-          ? &driver_wristband_mesh_
-          : nullptr;
+  params.wristband_rgba[3] = 255u;
+  driver_count_ = driver_hands_count_ = 0;
+  const world::SpectatorMeshLod* body_skin =
+      driver_assets_loaded_ ? (use_race_skin ? &race_var->body_mesh : &driver_body_mesh_) : nullptr;
+  auto valid_skin = [&](const world::SpectatorMeshLod& m) {
+    return (driver_assets_loaded_ && !m.vertices.empty() && m.indices.size() >= 3) ? &m : nullptr;
+  };
+  const world::SpectatorMeshLod* hands_skin = valid_skin(driver_hands_mesh_);
+  const world::SpectatorMeshLod* band_skin = valid_skin(driver_wristband_mesh_);
   const DriverEmitResult res = emit_driver_geometry(
       body_skin, hands_skin, band_skin, params, static_cast<WorldVertex*>(driver_buf_.data()), kMaxDriverVerts);
   driver_hands_count_ = res.hands_count;
@@ -1303,6 +1284,7 @@ void Showroom::update_driver_mesh(float wheel_rad) {
   driver_cached_hand_scale_ = params.hand_scale;
   driver_cached_pivot_ = params.pivot;
   driver_cached_band_ = params.wristband_rgba;
+  driver_cached_band_[3] = use_race_skin ? 254u : 255u;
   if (driver_count_ > 0) ++driver_buf_.ver;
 }
 
@@ -1327,15 +1309,19 @@ void Showroom::record_driver_draw(VkCommandBuffer cmd) {
   const bool has_guests = !instances_.empty();
   if (!draw_player && !has_guests) return;
 
+  const DriverRaceVariant* race_var = find_driver_race_variant(this);
+  const VkDescriptorSet player_tex_set =
+      (current_driver_hands_mode() == 0u && race_var && race_var->tex_set != VK_NULL_HANDLE) ? race_var->tex_set
+                                                                                             : driver_tex_set_;
   const bool use_tex =
-      driver_assets_loaded_ && driver_tex_set_ != VK_NULL_HANDLE && (!have_ranges || ranges.used_skin_mesh);
+      driver_assets_loaded_ && player_tex_set != VK_NULL_HANDLE && (!have_ranges || ranges.used_skin_mesh);
   const bool sc_day_only =
       !(vol_beam_count_ > 0u && vol_night_factor_ > 0.015f) &&
       (frame_.dyn_light_meta[0] < 0.5f) && (frame_.ground_color[3] >= -0.5f);
   vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, (sc_day_only && world_opaque_day_) ? world_opaque_day_ : world_opaque_);
   vkCmdSetDepthBias(cmd, 0.0f, 0.0f, 0.0f);
   r_.apply_vrs(cmd);
-  const VkDescriptorSet sets[2] = {frame_set_, use_tex ? driver_tex_set_ : world_white_set_};
+  const VkDescriptorSet sets[2] = {frame_set_, use_tex ? player_tex_set : world_white_set_};
   vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_pipeline_layout_, 0, 2, sets, 0, nullptr);
 
   ShowroomPush pc{};
@@ -1344,11 +1330,11 @@ void Showroom::record_driver_draw(VkCommandBuffer cmd) {
     pc.uv1[i] = world_up_[i];
   }
   pc.uv0[3] = 2.0f;  // swap = none
-  pc.uv1[3] = world_up_[3] * 0.78f;  // balanced cabin-shaded lighting visible through rear/side glass
+  pc.uv1[3] = world_up_[3];
   pc.tint[0] = pc.tint[1] = pc.tint[2] = pc.tint[3] = 1.0f;
   pc.params[0] = 0.0f;                             // kOpaque
-  pc.params[1] = use_tex ? 1.0f : 65536.0f;        // kFlagTextured when Driver01_D.xds loaded, else kFlagVertexLit
-  pc.params[2] = 0.0f;
+  pc.params[1] = use_tex ? (1.0f + 4194304.0f) : (65536.0f + 4194304.0f);  // kFlagDriver + kFlagTextured/VertexLit
+  pc.params[2] = cockpit_camera_active_ ? 0.0f : (is_driver_open_cockpit(this) ? 2.0f : 1.0f);
   pc.params[3] = 1.0f;
 
   bool bound_white_for_band = false;
@@ -1368,7 +1354,7 @@ void Showroom::record_driver_draw(VkCommandBuffer cmd) {
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_pipeline_layout_, 0, 2, wsets, 0, nullptr);
         bound_white_for_band = true;
       }
-      pc.params[1] = 65536.0f;  // kFlagVertexLit
+      pc.params[1] = 65536.0f + 4194304.0f;  // kFlagDriver | kFlagVertexLit
       vkCmdPushConstants(cmd, world_pipeline_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
                          sizeof pc, &pc);
       vkCmdDraw(cmd, band_verts, 1, band_first, 0);
@@ -1380,7 +1366,7 @@ void Showroom::record_driver_draw(VkCommandBuffer cmd) {
   if (!has_guests) return;
   if (bound_white_for_band && use_tex) {
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_pipeline_layout_, 0, 2, sets, 0, nullptr);
-    pc.params[1] = 1.0f;  // restore kFlagTextured for guest driver body mesh
+    pc.params[1] = 1.0f + 4194304.0f;  // restore kFlagDriver | kFlagTextured for guest driver body mesh
   }
   GuestDriverCache* guest_cache = nullptr;
   {
@@ -1549,7 +1535,8 @@ void Showroom::record_driver_draw(VkCommandBuffer cmd) {
       const bool slot_textured = (tex_set != world_white_set_);
       const VkDescriptorSet vsets[2] = {frame_set_, tex_set};
       vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_pipeline_layout_, 0, 2, vsets, 0, nullptr);
-      pc.params[1] = slot_textured ? 1.0f : 65536.0f;
+      pc.params[1] = (slot_textured ? 1.0f : 65536.0f) + 4194304.0f;
+      pc.params[2] = 1.0f;
       bound_variant = variant;
     }
 

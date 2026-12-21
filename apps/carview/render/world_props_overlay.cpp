@@ -196,16 +196,18 @@ void append_festival_banners(const std::vector<FestivalBannerGpuPose>& banners, 
 
 void append_event_balloons(const std::vector<EventBalloonGpuPose>& balloons, float night_factor, double origin_x,
                            double origin_z, const V3& eye_world, float real_time_sec, std::vector<WorldVertex>& out) {
+  // Render only regional festival hub marker balloons (pink); race/bucket balloons come from streamed .pgeo props.
   const float ex = float(double(eye_world[0]) - origin_x);
   const float ez = float(double(eye_world[2]) - origin_z);
   const float n = std::clamp(night_factor, 0.0f, 1.0f);
-  const float lit = 1.0f - 0.36f * n;
+  const float lit = 1.0f - 0.58f * n;
   constexpr float kMinDist2 = 60.0f * 60.0f;
   constexpr float kMaxDist2 = 760.0f * 760.0f;
   constexpr int kSegs = 10;
   constexpr float kTwoPi = 6.2831853f;
   size_t emitted = 0u;
   for (const auto& b : balloons) {
+    if (!(b.color_rgb[0] > 0.85f && b.color_rgb[2] > 0.40f)) continue;
     const float cx = float(double(b.base_pos[0]) - origin_x);
     const float cz = float(double(b.base_pos[2]) - origin_z);
     const float dx = cx - ex;
@@ -232,14 +234,15 @@ void append_event_balloons(const std::vector<EventBalloonGpuPose>& balloons, flo
     const std::array<uint8_t, 4> tether_col{f_to_u8(0.76f * lit), f_to_u8(0.80f * lit), f_to_u8(0.86f * lit),
                                             f_to_u8(0.45f * fade)};
     push_quad(out, {cx - right_x * tw, base_y, cz - right_z * tw}, {cx + right_x * tw, base_y, cz + right_z * tw},
-              {cx + right_x * tw, top_y - r * 0.85f, cz + right_z * tw},
-              {cx - right_x * tw, top_y - r * 0.85f, cz - right_z * tw}, {fwd_x, 0.0f, fwd_z}, tether_col);
+              {cx + right_x * tw, top_y - r * 1.15f, cz + right_z * tw},
+              {cx - right_x * tw, top_y - r * 1.15f, cz - right_z * tw}, {fwd_x, 0.0f, fwd_z}, tether_col);
 
-    // Tethered circular marker balloon (10-gon disc + bright white inner ring).
-    const std::array<uint8_t, 4> disc_col{f_to_u8(b.color_rgb[0] * lit), f_to_u8(b.color_rgb[1] * lit),
-                                          f_to_u8(b.color_rgb[2] * lit), f_to_u8(0.92f * fade)};
-    const std::array<uint8_t, 4> core_col{f_to_u8(0.92f * lit), f_to_u8(0.95f * lit), f_to_u8(0.98f * lit),
-                                          f_to_u8(0.92f * fade)};
+    // Tethered Horizon teardrop marker pin (circular head + pointed lower tail + bold white 'H').
+    const std::array<uint8_t, 4> pin_col{f_to_u8(0.95f * lit), f_to_u8(0.14f * lit), f_to_u8(0.47f * lit),
+                                         f_to_u8(0.95f * fade)};
+    const std::array<uint8_t, 4> h_col{f_to_u8(0.96f * lit), f_to_u8(0.97f * lit), f_to_u8(0.99f * lit),
+                                       f_to_u8(0.97f * fade)};
+    const float tip_y = top_y - r * 1.68f;
     const V3 ctr{cx, top_y, cz};
     const V3 nrm{fwd_x, 0.0f, fwd_z};
     for (int s = 0; s < kSegs; ++s) {
@@ -247,18 +250,29 @@ void append_event_balloons(const std::vector<EventBalloonGpuPose>& balloons, flo
       const float a1 = kTwoPi * float(s + 1) / float(kSegs);
       const V3 p0{cx + right_x * (std::cos(a0) * r), top_y + std::sin(a0) * r, cz + right_z * (std::cos(a0) * r)};
       const V3 p1{cx + right_x * (std::cos(a1) * r), top_y + std::sin(a1) * r, cz + right_z * (std::cos(a1) * r)};
-      out.push_back(make_wv(ctr, nrm, disc_col, 0.5f, 0.5f));
-      out.push_back(make_wv(p0, nrm, disc_col, 0.75f, 0.5f));
-      out.push_back(make_wv(p1, nrm, disc_col, 0.5f, 0.75f));
-      const float ri = r * 0.34f;
-      const V3 q0{cx + right_x * (std::cos(a0) * ri) + fwd_x * 0.08f, top_y + std::sin(a0) * ri,
-                  cz + right_z * (std::cos(a0) * ri) + fwd_z * 0.08f};
-      const V3 q1{cx + right_x * (std::cos(a1) * ri) + fwd_x * 0.08f, top_y + std::sin(a1) * ri,
-                  cz + right_z * (std::cos(a1) * ri) + fwd_z * 0.08f};
-      out.push_back(make_wv({cx + fwd_x * 0.08f, top_y, cz + fwd_z * 0.08f}, nrm, core_col, 0.5f, 0.5f));
-      out.push_back(make_wv(q0, nrm, core_col, 0.75f, 0.5f));
-      out.push_back(make_wv(q1, nrm, core_col, 0.5f, 0.75f));
+      out.push_back(make_wv(ctr, nrm, pin_col, 0.5f, 0.5f));
+      out.push_back(make_wv(p0, nrm, pin_col, 0.75f, 0.5f));
+      out.push_back(make_wv(p1, nrm, pin_col, 0.5f, 0.75f));
     }
+    const V3 tip{cx, tip_y, cz};
+    const float tail_y = top_y - r * 0.42f;
+    const float tail_rx = r * 0.88f;
+    out.push_back(make_wv({cx - right_x * tail_rx, tail_y, cz - right_z * tail_rx}, nrm, pin_col, 0.25f, 0.25f));
+    out.push_back(make_wv(tip, nrm, pin_col, 0.5f, 0.75f));
+    out.push_back(make_wv({cx + right_x * tail_rx, tail_y, cz + right_z * tail_rx}, nrm, pin_col, 0.75f, 0.25f));
+
+    auto push_h_bar = [&](float u0, float v0, float u1, float v1) {
+      const float off_x = fwd_x * 0.12f;
+      const float off_z = fwd_z * 0.12f;
+      const V3 q0{cx + right_x * u0 + off_x, top_y + v0, cz + right_z * u0 + off_z};
+      const V3 q1{cx + right_x * u1 + off_x, top_y + v0, cz + right_z * u1 + off_z};
+      const V3 q2{cx + right_x * u1 + off_x, top_y + v1, cz + right_z * u1 + off_z};
+      const V3 q3{cx + right_x * u0 + off_x, top_y + v1, cz + right_z * u0 + off_z};
+      push_quad(out, q0, q1, q2, q3, nrm, h_col);
+    };
+    push_h_bar(-r * 0.36f, -r * 0.42f, -r * 0.12f, r * 0.42f);
+    push_h_bar(r * 0.12f, -r * 0.42f, r * 0.36f, r * 0.42f);
+    push_h_bar(-r * 0.14f, -r * 0.11f, r * 0.14f, r * 0.11f);
     if (++emitted >= 8u) break;
   }
 }
@@ -308,8 +322,8 @@ void emit_sweeping_searchlight(const SearchlightAnchor& sl, float night_fade, do
   }};
   const float dist = std::sqrt(sl.dist2);
   const float dist_fade = 1.0f - smoothstep_f(650.0f, 950.0f, dist);
-  const float peak = 0.11f * night_fade * dist_fade;
-  if (peak <= 0.01f) return;
+  const float peak = 0.055f * night_fade * dist_fade;
+  if (peak <= 0.006f) return;
 
   const float az = sl.yaw + std::sin(real_time_sec * 0.72f + sl.phase) * 0.95f;
   const float tilt = 0.24f + 0.22f * std::cos(real_time_sec * 0.95f + sl.phase * 1.4f);
@@ -349,9 +363,10 @@ void append_festival_searchlights(float night_factor, double origin_x, double or
   if (night_fade <= 0.01f) return;
 
   constexpr float kMaxDist2 = 950.0f * 950.0f;
-  std::vector<SearchlightAnchor> anchors;
-  anchors.reserve(32u);
-  std::unordered_set<uint64_t> seen;
+  thread_local std::vector<SearchlightAnchor> anchors;
+  thread_local std::unordered_set<uint64_t> seen;
+  anchors.clear();
+  seen.clear();
 
   auto try_add = [&](const V3& p, float yaw, float phase, float len_m, size_t cidx) {
     const float dx = p[0] - eye_world[0], dz = p[2] - eye_world[2];
@@ -361,18 +376,35 @@ void append_festival_searchlights(float night_factor, double origin_x, double or
     anchors.push_back({p, yaw, phase, len_m, d2, cidx});
   };
 
-  const auto extras = world::latest_streamed_pgeo_extras();
-  for (size_t i = 0; i < extras.anim_props.size(); ++i) {
-    const auto& ap = extras.anim_props[i];
-    const std::string lo = shift::core::lower_ascii(ap.pgeo_name);
-    if (lo.find("lightstrobe") != std::string::npos || lo.find("mainstage_lights") != std::string::npos ||
-        lo.find("substage_lights") != std::string::npos || lo.find("autoshow_lights") != std::string::npos ||
-        lo.find("laser") != std::string::npos) {
-      try_add({ap.pos[0], ap.pos[1] + 2.5f, ap.pos[2]}, ap.yaw, float(i) * 1.15f, 130.0f, i);
+  struct CachedPropAnchor {
+    V3 pos;
+    float yaw;
+    float phase;
+    size_t cidx;
+  };
+  thread_local uint64_t cached_pgeo_gen = UINT64_MAX;
+  thread_local std::vector<CachedPropAnchor> cached_pgeo_anchors;
+  const uint64_t cur_gen = world::streamed_pgeo_extras_generation();
+  if (cur_gen != cached_pgeo_gen) {
+    cached_pgeo_gen = cur_gen;
+    cached_pgeo_anchors.clear();
+    const auto extras = world::latest_streamed_pgeo_extras();
+    for (size_t i = 0; i < extras.anim_props.size(); ++i) {
+      const auto& ap = extras.anim_props[i];
+      if (shift::core::icontains_ascii(ap.pgeo_name, "lightstrobe") ||
+          shift::core::icontains_ascii(ap.pgeo_name, "mainstage_lights") ||
+          shift::core::icontains_ascii(ap.pgeo_name, "substage_lights") ||
+          shift::core::icontains_ascii(ap.pgeo_name, "autoshow_lights") ||
+          shift::core::icontains_ascii(ap.pgeo_name, "laser")) {
+        cached_pgeo_anchors.push_back({{ap.pos[0], ap.pos[1] + 2.5f, ap.pos[2]}, ap.yaw, float(i) * 1.15f, i});
+      }
     }
   }
+  for (const auto& a : cached_pgeo_anchors) {
+    try_add(a.pos, a.yaw, a.phase, 130.0f, a.cidx);
+  }
 
-  const auto hubs = collect_world_hub_searchlight_anchors(nullptr);
+  static const auto hubs = collect_world_hub_searchlight_anchors(nullptr);
   static constexpr std::array<std::array<float, 2>, 4> kHubRing{{
       {-9.0f, -7.0f},
       {9.0f, -7.0f},
@@ -499,16 +531,9 @@ void WorldPropsOverlay::build_overlay(double origin_x, double origin_z, const st
   }
   if (!gps_ribbon_.empty()) append_skid_ribbon(gps_ribbon_, origin_x, origin_z, 0.065f, false, out_verts);
   if (!checkpoints_.empty()) append_checkpoints(checkpoints_, origin_x, origin_z, out_verts);
-  // Real disc .pvsz Bonus Boards and Speed Camera poles stream natively in the world;
-  // omit procedural placeholder boxes/gantries so disc props render unobstructed.
+  // Real disc .pvsz Bonus Boards, Speed Camera poles, Hot-Air Balloons, and Stage Lights stream
+  // natively via .pvsz/.pgeo (CRuntimeAnimatedScene); omit procedural placeholder pins/searchlights.
   if (!banners_.empty()) append_festival_banners(banners_, origin_x, origin_z, real_time_sec, out_verts);
-  if (!event_balloons_.empty()) {
-    append_event_balloons(event_balloons_, ocean_night_factor_, origin_x, origin_z, eye_world, real_time_sec,
-                          out_verts);
-  }
-  if (ocean_night_factor_ > 0.15f) {
-    append_festival_searchlights(ocean_night_factor_, origin_x, origin_z, eye_world, real_time_sec, out_verts);
-  }
   if (showcase_rival_.active && !has_pgeo_showcase) {
     append_fallback_showcase_rival(showcase_rival_, origin_x, origin_z, out_verts);
   }

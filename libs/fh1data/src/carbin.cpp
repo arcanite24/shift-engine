@@ -68,17 +68,14 @@ std::array<int16_t, 4> quat_from_normal_x(float nx, float ny, float nz) {
   return {pack(qx), pack(qy), pack(qz), pack(qw)};
 }
 
-std::array<float, 3> decode_fm3_packed_normal(uint32_t word) {
-  auto s10 = [](uint32_t v) -> float {
-    const int32_t s = (v & 0x200u) ? int32_t(v | ~0x3FFu) : int32_t(v & 0x3FFu);
-    return std::max(-1.0f, float(s) / 511.0f);
+std::array<float, 3> decode_fm3_packed_normal(uint32_t w) {
+  auto sx = [](uint32_t v, uint32_t b) {
+    v &= (1u << b) - 1u;
+    return std::max(-1.0f, float((v & (1u << (b - 1u))) ? int32_t(v | ~((1u << b) - 1u)) : int32_t(v)) /
+                               float((1u << (b - 1u)) - 1u));
   };
-  const float x = s10(word);
-  const float y = s10(word >> 10);
-  const float z = s10(word >> 20);
-  const float len = std::sqrt(x * x + y * y + z * z);
-  if (len > 1e-4f) return {x / len, y / len, z / len};
-  return {0.0f, 1.0f, 0.0f};
+  const float x = sx(w, 11u), y = sx(w >> 11, 11u), z = sx(w >> 22, 10u), l = std::sqrt(x * x + y * y + z * z);
+  return l > 1e-4f ? std::array<float, 3>{x / l, y / l, z / l} : std::array<float, 3>{0.0f, 1.0f, 0.0f};
 }
 
 CarbinPool read_pool_fm3(BeReader& r, std::array<float, 9>& part_bounds) {
@@ -92,7 +89,6 @@ CarbinPool read_pool_fm3(BeReader& r, std::array<float, 9>& part_bounds) {
   pool.raw_bytes = body.size();
   pool.raw.assign(body.begin(), body.end());
   if (count == 0 || pool.stride < 16) return pool;
-
   // Determine bounding half-extent scale; if part_bounds has zero half-extents (e.g. rotors),
   // compute tight half-extents from the decoded FLOAT16_4 vertices so carbin_position() matches.
   float ex = part_bounds[6], ey = part_bounds[7], ez = part_bounds[8];
@@ -123,7 +119,7 @@ CarbinPool read_pool_fm3(BeReader& r, std::array<float, 9>& part_bounds) {
   }
 
   pool.vertices.resize(count);
-  const size_t norm_off = pool.stride >= 32 ? 28u : 12u;
+  const size_t norm_off = (pool.stride == 44u || pool.stride < 20u) ? 12u : 16u;
   for (size_t i = 0; i < count; ++i) {
     const uint8_t* p = body.data() + i * pool.stride;
     CarbinVertex& v = pool.vertices[i];

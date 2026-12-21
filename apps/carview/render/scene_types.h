@@ -45,6 +45,7 @@ struct GpuCarPose {
   bool hazard_on = false;
   bool is_cockpit_view = false;
   bool has_wheel_suspension = false;
+  bool exact_chassis_transform = false;
   float fade_alpha = 1.0f;
   int gear = 1;
   float speed_mps = 0.0f;

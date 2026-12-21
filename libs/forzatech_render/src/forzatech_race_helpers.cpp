@@ -4,15 +4,19 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdio>
 
 #include "forzatech_context_internal.h"
+#include "forzatech_hud.h"
+#include "race/owt.h"
 #include "shift/catalog/racing_catalog.h"
+#include "showroom.h"
 #include "world/world_backend.h"
 
 namespace shift::forzatech_render {
 
 void sync_active_route(ShiftRenderContext& ctx, uint32_t track_id, uint32_t game_mode, double focus_x, double focus_z) {
-  if (!ctx.backend || !ctx.scene || ctx.showroom_mode) return;
+  if (!ctx.backend || !ctx.scene || ctx.showroom_mode || ctx.backend->kind() == world::WorldKind::kCircuit) return;
   int want_route = 0;
   if (game_mode != 17u && track_id != 0u && ctx.catalog) {
     if (const auto* trk = ctx.catalog->find_track(static_cast<int64_t>(track_id))) {
@@ -24,8 +28,73 @@ void sync_active_route(ShiftRenderContext& ctx, uint32_t track_id, uint32_t game
   ctx.scene->cancel_async_world_stream();
   ctx.backend->set_active_route(want_route);
   ctx.world_life.set_active_route(want_route);
+  if (ctx.hud) {
+    std::vector<race::AiLinePoint> race_pts;
+    if (want_route > 0) {
+      race::AiLineFile line{};
+      if (race::load_owt_route(ctx.vfs, want_route, ctx.active_world_name, "Ribbon_00", "", line, nullptr) &&
+          line.points.size() >= 2u) {
+        race_pts = std::move(line.points);
+      }
+    }
+    ctx.hud->set_race_route(std::move(race_pts));
+  }
   ctx.scene->request_async_world_stream(ctx.backend.get(), focus_x, focus_z, 0.0, 0.0, ctx.stream_radius_m);
 }
+
+void apply_prime_route(ShiftRenderContext& ctx, std::string& want_world) {
+  uint32_t track_id = 0u, game_mode = 17u;
+  if (const size_t at = want_world.find('@'); at != std::string::npos) {
+    (void)std::sscanf(want_world.c_str() + at + 1u, "%u:%u", &track_id, &game_mode);
+    want_world.resize(at);
+  }
+  if (!ctx.backend || ctx.showroom_mode || ctx.backend->kind() == world::WorldKind::kCircuit || !ctx.catalog) return;
+  int want_route = 0;
+  if (game_mode != 17u && track_id != 0u) {
+    if (const auto* trk = ctx.catalog->find_track(static_cast<int64_t>(track_id))) want_route = trk->route_id;
+  }
+  if (want_route == ctx.active_route) return;
+  ctx.active_route = want_route;
+  ctx.backend->set_active_route(want_route);
+  ctx.world_life.set_active_route(want_route);
+  ctx.has_sync_stream_focus = false;
+}
+
+}  // namespace shift::forzatech_render
+
+const drive::Ground* ShiftRenderContext::poll_frame_world_stream(const ShiftFrameDesc& frame) {
+  const drive::Ground* active_ground = backend ? backend->collision().ground() : nullptr;
+  if (!backend || showroom_mode || backend->kind() == world::WorldKind::kCircuit) {
+    if (auto* sr = scene->showroom()) sr->set_world_ground(active_ground);
+    return active_ground;
+  }
+  double focus_x = frame.eye_d[0];
+  double focus_z = frame.eye_d[2];
+  double vel_x = 0.0, vel_z = 0.0;
+  if (frame.cars && frame.car_count > 0u) {
+    focus_x = frame.cars[0].position[0];
+    focus_z = frame.cars[0].position[2];
+    vel_x = double(frame.cars[0].velocity[0]);
+    vel_z = double(frame.cars[0].velocity[2]);
+  }
+  shift::forzatech_render::sync_active_route(*this, frame.track_id, frame.game_mode, focus_x, focus_z);
+  scene->request_async_world_stream(backend.get(), focus_x, focus_z, vel_x, vel_z, stream_radius_m);
+  const drive::Ground* stream_ground = nullptr;
+  bool swapped = false;
+  scene->poll_async_world_stream(stream_ground, &swapped);
+  if (stream_ground) active_ground = stream_ground;
+  if (swapped) {
+    world_static_only = false;
+    has_sync_stream_focus = true;
+    last_sync_stream_x = focus_x;
+    last_sync_stream_z = focus_z;
+    world_life.on_world_stream_swapped(*scene);
+  }
+  if (auto* sr = scene->showroom()) sr->set_world_ground(active_ground);
+  return active_ground;
+}
+
+namespace shift::forzatech_render {
 
 namespace {
 

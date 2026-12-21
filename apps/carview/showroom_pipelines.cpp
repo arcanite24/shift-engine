@@ -451,9 +451,8 @@ bool Showroom::create_pipelines(std::string& error) {
   // Set 0: frame UBO, dynamic/active environment cube, sun shadow map (PCF compare), headlight cookie,
   // headlights UBO, mirror map, car instances SSBO (6), static studio cube (7, staticcarcubemap.xpr),
   // shared dirt pattern (8), dirt mask (9), cracked glass (10), and raw D32 shadow depth (11, PCSS blocker search).
-  const VkDescriptorSetLayoutBinding frame_bindings[12] = {
-      {0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
-       nullptr},
+  const VkDescriptorSetLayoutBinding frame_bindings[14] = {
+      {0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
       {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
       {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
       {3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
@@ -464,10 +463,12 @@ bool Showroom::create_pipelines(std::string& error) {
       {8, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
       {9, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
       {10, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
-      {11, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}};
+      {11, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+      {12, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+      {13, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 4, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}};
   VkDescriptorSetLayoutCreateInfo set{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
   if (!frame_layout_) {
-    set.bindingCount = 12;
+    set.bindingCount = 14;
     set.pBindings = frame_bindings;
     VK_TRY(vkCreateDescriptorSetLayout(r_.device_, &set, nullptr, &frame_layout_), "frame set layout");
   }
@@ -503,9 +504,7 @@ bool Showroom::create_pipelines(std::string& error) {
     VK_TRY(vkCreatePipelineLayout(r_.device_, &layout, nullptr, &pipeline_layout_), "pipeline layout");
   }
   if (guest_) {
-    // Guest cars are always rendered via the host Showroom's pipelines (instanced
-    // record_all_instances / record_instance_offscreen); they only need the shared
-    // material descriptor set layout and compatible pipeline layout.
+    // Guest cars use the host Showroom's pipelines; they only need shared layouts.
     return true;
   }
   const VkDescriptorSetLayout world_layouts[2] = {frame_layout_, world_material_layout_};
@@ -898,8 +897,9 @@ bool Showroom::create_pipelines(std::string& error) {
   queue_build(frag, r_.scene_format(), r_.samples_, true, false, 3, glass_add_, VK_NULL_HANDLE, nullptr, false,
               VK_NULL_HANDLE, cull_back, false, true, false, 3, 3);
   if (!guest_)
-    queue_build(frag_opaque, r_.bloom_format(), VK_SAMPLE_COUNT_1_BIT, true, true, 0, env_car_opaque_,
-                VK_NULL_HANDLE, nullptr, false, VK_NULL_HANDLE, VK_CULL_MODE_NONE, false, true, true);
+    queue_build(frag_opaque, low_memory_mode_ ? r_.bloom_format() : VK_FORMAT_R16G16B16A16_SFLOAT,
+                VK_SAMPLE_COUNT_1_BIT, true, true, 0, env_car_opaque_, VK_NULL_HANDLE, nullptr, false, VK_NULL_HANDLE,
+                cull_back, false, true, true);
   queue_build(mask, VK_FORMAT_R8_UNORM, r_.samples_, false, false, 0, mask_);
 
   // Under-car contact / drop shadow pipeline (drive mode multiply-blended quad).
@@ -1014,12 +1014,11 @@ bool Showroom::create_pipelines(std::string& error) {
                 false, world_pipeline_layout_, VK_CULL_MODE_NONE, false, true, false, 8);
     queue_build(world_frag, r_.scene_format(), r_.samples_, true, false, 1, world_alpha_day_, world_vert, &world_input,
                 false, world_pipeline_layout_, VK_CULL_MODE_NONE, false, true, false, 9);
-    // Lake water writes surface depth (while blending over already-rendered lake bed) so
-    // depth_resolved_ / Hi-Z / SSR trace from the water surface instead of the underwater bed.
+    // Lake water writes surface depth with back-face culling ON per WATER_SHADERS.md.
     queue_build(world_frag, r_.scene_format(), r_.samples_, true, true, 4, world_water_, world_vert, &world_input,
-                false, world_pipeline_layout_, VK_CULL_MODE_NONE, false, true, false, 3);
+                false, world_pipeline_layout_, cull_back, false, true, false, 3);
     if (!guest_) {
-      const VkFormat env_fmt = r_.bloom_format();
+      const VkFormat env_fmt = low_memory_mode_ ? r_.bloom_format() : VK_FORMAT_R16G16B16A16_SFLOAT;
       queue_build(world_opaque_frag, env_fmt, VK_SAMPLE_COUNT_1_BIT, true, true, 0,
                   env_world_opaque_, world_vert, &world_input, false, world_pipeline_layout_, cull_back, false, true,
                   true, 0);
@@ -1084,7 +1083,7 @@ bool Showroom::create_pipelines(std::string& error) {
   if (result == VK_SUCCESS) {
     result = make_module(kShadow_frag_spv, sizeof(kShadow_frag_spv), shadow_frag, "shadow.frag");
     if (result == VK_SUCCESS) {
-      queue_shadow(world_vert, VK_NULL_HANDLE, &world_input, world_pipeline_layout_, cull_back, shadow_world_,
+      queue_shadow(world_vert, VK_NULL_HANDLE, &world_input, world_pipeline_layout_, VK_CULL_MODE_NONE, shadow_world_,
                    &world_vert_shadow_op_spec);
       queue_shadow(world_vert, shadow_frag, &world_input, world_pipeline_layout_, VK_CULL_MODE_NONE, shadow_cutout_,
                    &world_vert_shadow_cut_spec);

@@ -1,3 +1,5 @@
+#include "render/particle_gpu_pool.h"
+#include "render/world_draw_grid.h"
 #include "showroom_internal.h"
 
 #include "env_prefilter_frag_spv.h"
@@ -487,7 +489,7 @@ bool Showroom::init_dynamic_reflections(std::string& error) {
   }
 
   // Packed B10G11R11 (or RGBA16F on Turnip) cubemap for live drive reflections (car + LAKE water).
-  const VkFormat hdr_fmt = r_.bloom_format();
+  const VkFormat hdr_fmt = low_memory_mode_ ? r_.bloom_format() : VK_FORMAT_R16G16B16A16_SFLOAT;
   const uint32_t env_sz = dyn_env_size_;
   const uint32_t env_mips = std::min(dyn_env_mips_, kDynEnvMips);
   VkImageCreateInfo ci{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
@@ -728,7 +730,7 @@ void Showroom::prewarm_offscreen_pipelines() {
     if (it == g_mirror_extra_pipes.end()) {
       MirrorExtraPipes extra_pipes = create_mirror_extra_pipes(
           r_.device_, r_.pipeline_cache(), pipeline_layout_, particle_pipe_layout_, world_pipeline_layout_,
-          r_.bloom_format(), r_.depth_format_, r_.reverse_z());
+          low_memory_mode_ ? r_.bloom_format() : VK_FORMAT_R16G16B16A16_SFLOAT, r_.depth_format_, r_.reverse_z());
       g_mirror_extra_pipes.emplace(this, extra_pipes);
     }
   }
@@ -736,7 +738,8 @@ void Showroom::prewarm_offscreen_pipelines() {
     std::lock_guard<std::mutex> lock(g_env_glow_mutex);
     if (g_env_glow_pipes.find(this) == g_env_glow_pipes.end()) {
       VkPipeline glow_p = create_env_glow_pipeline(r_.device_, r_.pipeline_cache(), glow_pipe_layout_,
-                                                   r_.bloom_format(), r_.depth_format_, r_.reverse_z());
+                                                   low_memory_mode_ ? r_.bloom_format() : VK_FORMAT_R16G16B16A16_SFLOAT,
+                                                   r_.depth_format_, r_.reverse_z());
       g_env_glow_pipes.emplace(this, glow_p);
     }
   }
@@ -785,7 +788,7 @@ void Showroom::cleanup_offscreen_extra_pipelines() {
 bool Showroom::ensure_mirror_targets() {
   if (guest_ || !r_.device_) return false;
   if (mirror_tex_.view && mirror_depth_.view) return true;
-  const VkFormat hdr_fmt = r_.bloom_format();
+  const VkFormat hdr_fmt = low_memory_mode_ ? r_.bloom_format() : VK_FORMAT_R16G16B16A16_SFLOAT;
   if (!r_.create_image(kMirrorWidth, kMirrorHeight, 1, hdr_fmt, VK_SAMPLE_COUNT_1_BIT,
                        VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
                            VK_IMAGE_USAGE_TRANSFER_DST_BIT,
@@ -889,15 +892,11 @@ void Showroom::record_offscreen_view(VkCommandBuffer cmd, VkImageView color_view
     if (is_cubemap && tod_active_) {
       // Apply the 6 Cube* TOD curves + TrackSettings cubeSkySaturation to dynamic cubemap sky.
       const auto& t = tod_state_;
-      u.atmo_haze[0] = t.cube_atmo_haze_color[0];
-      u.atmo_haze[1] = t.cube_atmo_haze_color[1];
-      u.atmo_haze[2] = t.cube_atmo_haze_color[2];
+      std::memcpy(u.atmo_haze, t.cube_atmo_haze_color.data(), 3 * sizeof(float));
       u.atmo_haze_p[0] = t.cube_atmo_haze_power;
       u.atmo_haze_p[1] = t.cube_atmo_haze_intensity;
       u.atmo_haze_p[2] = t.cube_atmo_haze_elliptical;
-      u.sun_obj_col[0] = t.cube_sun_object_color[0];
-      u.sun_obj_col[1] = t.cube_sun_object_color[1];
-      u.sun_obj_col[2] = t.cube_sun_object_color[2];
+      std::memcpy(u.sun_obj_col, t.cube_sun_object_color.data(), 3 * sizeof(float));
       u.sun_obj_dir[3] = std::clamp(t.cube_sun_object_size * 0.0032f, 0.025f, 0.14f);
       u.close_back_dense_col[3] = std::clamp(t.cube_sky_saturation, 0.0f, 2.0f);
     }
@@ -946,9 +945,9 @@ void Showroom::record_offscreen_view(VkCommandBuffer cmd, VkImageView color_view
     if (it != g_mirror_extra_pipes.end()) {
       extra_pipes = it->second;
     } else {
-      extra_pipes = create_mirror_extra_pipes(r_.device_, r_.pipeline_cache(), pipeline_layout_,
-                                              particle_pipe_layout_, world_pipeline_layout_, r_.bloom_format(), r_.depth_format_,
-                                              r_.reverse_z());
+      extra_pipes = create_mirror_extra_pipes(
+          r_.device_, r_.pipeline_cache(), pipeline_layout_, particle_pipe_layout_, world_pipeline_layout_,
+          low_memory_mode_ ? r_.bloom_format() : VK_FORMAT_R16G16B16A16_SFLOAT, r_.depth_format_, r_.reverse_z());
       g_mirror_extra_pipes.emplace(this, extra_pipes);
       VkDevice dev = r_.device_;
       const Showroom* key = this;
@@ -1039,14 +1038,13 @@ void Showroom::record_offscreen_view(VkCommandBuffer cmd, VkImageView color_view
       uint8_t bucket;  // 0 = env_world_opaque_, 1 = world_dither (mirrors only), 2 = env_world_coverage_
     };
     thread_local std::vector<EnvWorldItem> env_items;
+    thread_local std::vector<uint32_t> env_cands;
     env_items.clear();
-    for (const auto& d : world_draws_) {
-      if (!d.cull) continue;
+    world_draw_grid::query_env_radius(this, world_generation_, world_draws_, eye_sc, max_dist, env_cands);
+    for (uint32_t di : env_cands) {
+      const auto& d = world_draws_[di];
       const uint32_t fl = d.flags_u32;
-      if ((fl & 2u) != 0u) continue;  // skip legacy sky dome
       const bool is_water = (fl & 32768u) != 0u;
-      // Include opaque (blend 0), alpha-tested props/trees/banners (blend 1), and water planes.
-      if (!is_water && d.blend > 1) continue;
       // Fast squared AABB distance cull before frustum planes (cuts ~3,400 draws down to ~150-250).
       float d2 = 0.0f;
       for (int k = 0; k < 3; ++k) {
@@ -1066,7 +1064,7 @@ void Showroom::record_offscreen_view(VkCommandBuffer cmd, VkImageView color_view
           if (ex < 1.2f) continue;
         }
       }
-      if (outside(d)) continue;
+      if (outside(d) || (d.pvs_lod.valid() && near_lod_beyond(d, eye_sc))) continue;
       if (is_water) {
         water_draws.push_back(&d);
         continue;
@@ -1300,11 +1298,10 @@ void Showroom::record_offscreen_view(VkCommandBuffer cmd, VkImageView color_view
   }
   // 2. Player car's own rear bodywork (cockpit mirror pass only, clipped past mirror plane so side
   //    mirrors show rear fenders/wing) + nearby AI / traffic cars (opaque + glass in mirrors).
-  if (!is_cubemap && include_cars && env_frame_set_ && cockpit_camera_active_ && draw_car_ && env_car_opaque_) {
-    // Side mirrors clip past eye.z + 0.22m (shows rear haunch/fender/wing); center mirror clips past +0.65m
-    // so cabin interior never blocks the rear window view while the rear spoiler/decklid stays visible.
-    const float min_rear_z = view_frame.eye[2] + (std::fabs(view_frame.eye[0]) < 0.25f ? 0.65f : 0.22f);
-    record_player_mirror_rear(cmd, env_car_opaque_, env_frame_set_, min_rear_z);
+  if (!is_cubemap && include_cars && env_frame_set_ && cockpit_camera_active_ && draw_car_ && env_car_opaque_ &&
+      std::fabs(view_frame.eye[0]) >= 0.55f) {
+    // Side mirrors clip past eye.z + 0.48m so inner bodywork never fills the mirror glass.
+    record_player_mirror_rear(cmd, env_car_opaque_, env_frame_set_, view_frame.eye[2] + 0.48f);
   }
   if (env_car_opaque_ && env_frame_set_ && !instances_.empty() && (include_cars || is_cubemap)) {
     if (is_cubemap) {
@@ -1471,8 +1468,9 @@ void Showroom::record_offscreen_view(VkCommandBuffer cmd, VkImageView color_view
       if (it != g_env_glow_pipes.end()) {
         glow_p = it->second;
       } else {
-        glow_p = create_env_glow_pipeline(r_.device_, r_.pipeline_cache(), glow_pipe_layout_, r_.bloom_format(), r_.depth_format_,
-                                          r_.reverse_z());
+        glow_p = create_env_glow_pipeline(r_.device_, r_.pipeline_cache(), glow_pipe_layout_,
+                                          low_memory_mode_ ? r_.bloom_format() : VK_FORMAT_R16G16B16A16_SFLOAT,
+                                          r_.depth_format_, r_.reverse_z());
         g_env_glow_pipes.emplace(this, glow_p);
         if (glow_p) {
           VkDevice dev = r_.device_;
@@ -1502,7 +1500,7 @@ void Showroom::record_offscreen_view(VkCommandBuffer cmd, VkImageView color_view
     }
   }
   // 5. RenderInMirror particles (tyre smoke, dust clouds, backfire flames) in cockpit mirrors (CAR-23).
-  if (!is_cubemap && include_cars && vfx_ready_ && particle_set_ && particle_pipe_layout_ &&
+  if (!is_cubemap && include_cars && vfx_ready_ && particle_gpu_pool_ && particle_pipe_layout_ &&
       (particle_mirror_alpha_count_ > 0 || particle_mirror_add_count_ > 0) && env_frame_set_) {
     struct ParticlePush {
       float viewport_near[4];
@@ -1519,25 +1517,12 @@ void Showroom::record_offscreen_view(VkCommandBuffer cmd, VkImageView color_view
     }
     pc.sun_dir[3] = world_up_[3];
     pc.up_dir[3] = 0.0f;  // no main-pass scene depth sampling inside offscreen mirror pass
-    const VkDescriptorSet psets[2] = {env_frame_set_, particle_set_};
     const VkDeviceSize at =
         dyn_sync(particle_buf_, VkDeviceSize(particle_alpha_count_ + particle_add_count_) * sizeof(ParticleGpu));
-    if (particle_mirror_alpha_count_ > 0 && extra_pipes.particle_alpha) {
-      vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, extra_pipes.particle_alpha);
-      vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, particle_pipe_layout_, 0, 2, psets, 0, nullptr);
-      vkCmdPushConstants(cmd, particle_pipe_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
-                         sizeof pc, &pc);
-      vkCmdBindVertexBuffers(cmd, 0, 1, &particle_buf_.buf.buffer, &at);
-      vkCmdDraw(cmd, 6, particle_mirror_alpha_count_, 0, 0);
-    }
-    if (particle_mirror_add_count_ > 0 && extra_pipes.particle_add) {
-      vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, extra_pipes.particle_add);
-      vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, particle_pipe_layout_, 0, 2, psets, 0, nullptr);
-      vkCmdPushConstants(cmd, particle_pipe_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
-                         sizeof pc, &pc);
-      vkCmdBindVertexBuffers(cmd, 0, 1, &particle_buf_.buf.buffer, &at);
-      vkCmdDraw(cmd, 6, particle_mirror_add_count_, 0, particle_alpha_count_);
-    }
+    particle_gpu_pool_->record_runs(r_.device_, cmd, extra_pipes.particle_alpha, particle_pipe_layout_, env_frame_set_,
+                                    particle_buf_.buf.buffer, at, &pc, sizeof pc, false, true);
+    particle_gpu_pool_->record_runs(r_.device_, cmd, extra_pipes.particle_add, particle_pipe_layout_, env_frame_set_,
+                                    particle_buf_.buf.buffer, at, &pc, sizeof pc, true, true);
   }
   vkCmdEndRendering(cmd);
 }
@@ -1599,9 +1584,9 @@ void Showroom::record_env_and_mirror(VkCommandBuffer cmd) {
   const bool android_phase_split = false;
   const bool mac_phase_split = dyn_env_initialized_ && !scene_frozen_ && eff_refl_rate > 0.0f;
 #else
-  const float eff_refl_rate = reflection_rate_;
+  const float eff_refl_rate = std::min(reflection_rate_, 0.5f);
   const bool android_phase_split = false;
-  const bool mac_phase_split = false;
+  const bool mac_phase_split = dyn_env_initialized_ && !scene_frozen_ && eff_refl_rate > 0.0f;
 #endif
   modern::ReflectionStep rstep{};
   bool do_cubemap_render = false;
@@ -1629,11 +1614,9 @@ void Showroom::record_env_and_mirror(VkCommandBuffer cmd) {
       prefilter_count = 1u;
       dyn_env_pending_prefilter_face_ = -1;
     } else {
-      rstep = modern::schedule_reflections(world_frame_ >> 1, eff_refl_rate, true, mirror_enabled_, mirror_valid_);
-      do_cubemap_render = rstep.render_cubemap;
-      if (do_cubemap_render) {
-        dyn_env_pending_prefilter_face_ = int(rstep.first_face % 6u);
-      }
+      rstep = {true, uint32_t((world_frame_ >> 1) % 6ull), 1u, false};
+      do_cubemap_render = true;
+      dyn_env_pending_prefilter_face_ = int(rstep.first_face);
     }
   } else {
     rstep = (scene_frozen_ && dyn_env_initialized_)
@@ -1690,7 +1673,7 @@ void Showroom::record_env_and_mirror(VkCommandBuffer cmd) {
         vf.options[0] = 1.0f;
         vf.drive[3] = 1.0f;
       }
-      vf.shadow[0] = 0.0f;
+      vf.shadow[0] = frame_.shadow[0];
       vf.shadow_far_bias[1] = vf.shadow_far_bias[2] = vf.shadow_far_bias[3] = 0.0f;
       // Clip player car's own self-glows within 3.2m of roof probe while keeping oncoming car & streetlamp glows.
       vf.shadow_bias[1] = 3.2f;
@@ -2010,21 +1993,17 @@ void Showroom::record_env_and_mirror(VkCommandBuffer cmd) {
       std::array<float, 3> eye, fwd;
       float tx, ty;
     };
-    const float sl = 1.0f / std::sqrt(0.20f * 0.20f + 0.04f * 0.04f + 0.98f * 0.98f);
-    // Per-car mirror camera origins derived from actual mirrorLeft/mirrorMiddle/mirrorRight bounds
-    // (or scaled car bbox fallback when a mirror part is absent). For Bumper/Hood virtual mirror,
-    // lift center probe slightly above roof height so the rear view clears the car cleanly.
-    const std::array<float, 3> center_eye =
-        cockpit_camera_active_
-            ? mirror_origins_[1]
-            : std::array<float, 3>{0.0f, have_bounds_ ? (bounds_max_[1] + 0.12f) : 1.38f,
-                                   have_bounds_ ? (bounds_max_[2] + 0.15f) : 1.85f};
+    const float sl = 1.0f / std::sqrt(0.32f * 0.32f + 0.04f * 0.04f + 0.95f * 0.95f);
+    // Lift center rearview probe clear of rear decklid/cabin so the center mirror shows unobstructed road behind.
+    const std::array<float, 3> center_eye = {
+        0.0f, have_bounds_ ? (bounds_max_[1] + 0.08f) : 1.38f,
+        have_bounds_ ? (cockpit_camera_active_ ? bounds_max_[2] * 0.48f : bounds_max_[2] + 0.15f) : 1.85f};
     const uint32_t bw0 = kMirrorWidth / 3u;
     const uint32_t bw1 = kMirrorWidth - 2u * bw0;
     const MirrorBand bands[3] = {
-        {0u, bw0, mirror_origins_[0], {-0.20f * sl, -0.04f * sl, 0.98f * sl}, 0.50f, 0.28f},
+        {0u, bw0, mirror_origins_[0], {-0.32f * sl, -0.04f * sl, 0.95f * sl}, 0.50f, 0.28f},
         {bw0, bw1, center_eye, {0.0f, -0.02f, 0.9998f}, 0.58f, 0.22f},
-        {bw0 + bw1, bw0, mirror_origins_[2], {0.20f * sl, -0.04f * sl, 0.98f * sl}, 0.50f, 0.28f},
+        {bw0 + bw1, bw0, mirror_origins_[2], {0.32f * sl, -0.04f * sl, 0.95f * sl}, 0.50f, 0.28f},
     };
     for (uint32_t bi = 0; bi < msched.count; ++bi) {
       const auto& mb = bands[msched.bands[bi] % 3u];
@@ -2042,22 +2021,15 @@ void Showroom::record_env_and_mirror(VkCommandBuffer cmd) {
         mf.options[0] = 1.0f;
         mf.drive[3] = 1.0f;
       }
-      mf.shadow[0] = 0.0f;
+      mf.shadow[0] = frame_.shadow[0];
       mf.shadow_far_bias[1] = mf.shadow_far_bias[2] = mf.shadow_far_bias[3] = 0.0f;
-      // WLD-08: Mirror offscreen pass disables shadows, so attenuate direct sun and sky intensity
-      // by (1 - tunnel_blend_) so tunnels aren't blazing daylight in rearview mirrors.
+      // WLD-08: Mirror offscreen pass disables far shadows, so attenuate direct sun only
+      // (ambient/sky/ground already carry tunnel_blend from tod_post_sync).
       if (tunnel_blend_ > 0.001f) {
         const float sun_keep = std::clamp(1.0f - tunnel_blend_, 0.0f, 1.0f);
-        const float sky_keep = std::clamp(1.0f - 0.85f * tunnel_blend_, 0.15f, 1.0f);
-        const float gnd_keep = std::clamp(1.0f - 0.55f * tunnel_blend_, 0.45f, 1.0f);
         for (int c = 0; c < 3; ++c) {
           mf.sun_color[c] *= sun_keep;
           mf.car_sun_color[c] *= sun_keep;
-          mf.sky_color[c] *= sky_keep;
-          mf.car_light_top[c] *= sky_keep;
-          mf.ground_color[c] *= gnd_keep;
-          mf.car_light_bot[c] *= gnd_keep;
-          mf.ambient_color[c] *= gnd_keep;
         }
         mf.key_light[3] *= sun_keep;
       }

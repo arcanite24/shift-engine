@@ -37,14 +37,77 @@ typedef struct ShiftDrivingLineVertex {
   float color_rgba[4];
 } ShiftDrivingLineVertex;
 
+// Bitmask flags for ShiftFrameDesc::frame_flags (ABI v13+).
+enum ShiftFrameFlags {
+  SHIFT_FRAME_FLAG_AUTH_ANIM_PGEO = 1u << 0,
+  SHIFT_FRAME_FLAG_AUTH_CROWDS = 1u << 1,
+  SHIFT_FRAME_FLAG_AUTH_SKIDMARKS = 1u << 2,
+  SHIFT_FRAME_FLAG_AUTH_PARTICLES = 1u << 3,
+};
+
+#define SHIFT_PARTICLE_EMITTER_LOCAL_SPACE (1u << 0)
+
+typedef struct ShiftParticleEmitterState {
+  char effect_name[48];     // Retail effects.zip XML stem (e.g. "Car_Tyre_Smoke")
+  uint32_t first_particle;  // Start index into ShiftFrameDesc::particles
+  uint32_t particle_count;  // Count of live particles owned by this emitter
+  uint32_t flags;           // SHIFT_PARTICLE_EMITTER_* bitmask
+  float world_mat[16];      // Row-major 4x4 emitter world transform (when LOCAL_SPACE set)
+} ShiftParticleEmitterState;
+
+typedef struct ShiftParticleState {
+  float pos[3];        // Position (world space, or emitter-local when LOCAL_SPACE set)
+  float vel[3];        // Velocity (m/s)
+  float size_x;        // Live width (m)
+  float size_y;        // Live height (m)
+  float age_sec;       // Current age (s)
+  float lifetime_sec;  // Total lifetime (s)
+  float rotation_rad;  // Current spin angle (rad)
+  float rand_seed;     // Per-particle random seed [0..255] for flipbook/gradient row
+} ShiftParticleState;
+
+typedef struct ShiftSkidVertexState {
+  float pos[3];
+  float u;
+  float v;
+  uint32_t argb;  // D3DCOLOR (0xAARRGGBB)
+} ShiftSkidVertexState;
+
+typedef struct ShiftSkidQuadState {
+  ShiftSkidVertexState v[4];  // Quad corners [i0, i1, i2, i3]
+} ShiftSkidQuadState;
+
+#define SHIFT_CROWD_FLAG_WALKER (1u << 0)
+#define SHIFT_CROWD_FLAG_EXTRA (1u << 1)
+#define SHIFT_CROWD_FLAG_HAS_SCALE (1u << 2)
+
+typedef struct ShiftCrowdSpectatorState {
+  float pos[3];
+  float yaw_rad;
+  float scale;
+  uint8_t crowd_class;  // 0..27 0-based index into spectators.xml <crowdclass>
+  uint8_t model_seed;   // guest runtime model slot offset (or deterministic seed)
+  uint8_t flags;        // SHIFT_CROWD_FLAG_* bitmask
+  uint8_t pad0;
+  uint8_t lm_rgb[3];  // retail per-spectator night lightmap RGB (0..255)
+  uint8_t pad1;
+} ShiftCrowdSpectatorState;
+
+#define SHIFT_ANIM_OBJ_FLAG_MESH_GROUP (1u << 0)
+#define SHIFT_ANIM_OBJ_FLAG_EXACT_XFORM (1u << 1)
+#define SHIFT_ANIM_OBJ_FLAG_AFFINE_3X4 (1u << 2)
+
 typedef struct ShiftAnimatedObjectState {
   char pgeo_name[64];
   double pos[3];
   float quat[4];  // (x, y, z, w)
   float scale;
   float anim_time_s;
-  uint8_t kind;  // 0=generic, 1=helicopter, 2=biplane, 3=p51, 4=balloon, 5=jet
-  uint8_t reserved[3];
+  uint8_t kind;          // 0=generic, 1=helicopter, 2=biplane, 3=p51, 4=balloon, 5=jet
+  uint8_t flags;         // SHIFT_ANIM_OBJ_FLAG_* bitmask
+  uint16_t mesh_group;   // mesh group index when (flags & SHIFT_ANIM_OBJ_FLAG_MESH_GROUP)
+  float basis_3x3[9];    // Row-vector local X,Y,Z axes in world (when SHIFT_ANIM_OBJ_FLAG_AFFINE_3X4)
+  uint64_t instance_id;  // Stable guest runtime instance identity (rt_obj << 16 | mesh_group)
 } ShiftAnimatedObjectState;
 
 typedef struct ShiftMinimapBlip {
@@ -75,6 +138,13 @@ typedef struct ShiftHudRoutePoint {
   double world_x;
   double world_z;
 } ShiftHudRoutePoint;
+
+typedef struct ShiftMinimapBarnFindZone {
+  double world_x;
+  double world_z;
+  float radius_x_m;
+  float radius_z_m;
+} ShiftMinimapBarnFindZone;
 
 typedef struct ShiftDrivingHudState {
   uint8_t enabled;
@@ -143,7 +213,54 @@ typedef struct ShiftDrivingHudState {
   float prompt_world_pos[3];
   char prompt_title[64];
   char prompt_action[32];
+  uint8_t notify_active;  // 1 when a bottom CombinedNotification toast is active
+  uint8_t notify_kind;    // 0=generic, 1=discount_sign, 2=sponsor, 3=barn_find
+  uint8_t notify_icon;    // 0=MiscIcon, 1=SponsorScaler, 2=MailIcon
+  uint8_t notify_pad0;
+  uint32_t notify_seq;      // Monotonic ID incremented on each new notification
+  int32_t notify_arg0;      // e.g. discount signs found count
+  int32_t notify_arg1;      // e.g. discount signs total count (100)
+  float notify_age_s;       // Seconds elapsed since toast appeared
+  float notify_life_s;      // Total toast duration in seconds (default 4.5f)
+  char notify_title[96];    // Fallback English title (TEXT2, white)
+  char notify_message[96];  // Fallback English detail (TEXT1, yellow)
+  char notify_tag[48];      // Optional tag pill (RankIcon/TEXT3), empty to hide
+  uint32_t barn_find_zone_count;
+  const ShiftMinimapBarnFindZone* barn_find_zones;
+  uint8_t speed_trap_active;
+  uint8_t speed_trap_pb;
+  uint8_t autosave_active;
+  uint8_t instruction_active;
+  uint8_t instruction_bottom;
+  uint8_t popularity_visible;
+  uint8_t hud_pad[2];
+  float speed_trap_kmh;
+  float speed_trap_flash_alpha;
+  char speed_trap_name[64];
+  char instruction_text[128];
 } ShiftDrivingHudState;
+
+typedef struct ShiftSmashableBodyState {
+  uint32_t slot_id;             // 0..383 CWorldCollObjMan slot
+  int32_t global_index;         // PhysicsDefinitions GlobalIndex (-1 if unknown)
+  int32_t child_index;          // -1 = intact parent, >=0 = ChildRenderModelIndices[global][child]
+  int32_t render_model_member;  // coloradoout.NNNNN.rmb.bin (-1 -> resolve via global/child)
+  float pos[3];                 // live Havok world position (game frame)
+  float quat[4];                // live Havok orientation (x, y, z, w)
+  float origin_pos[3];          // intact static placement position (for hiding static scenery)
+  float hide_radius;
+  int16_t surface_type_index;
+  uint8_t newly_broken;   // 1 on first frame slot appears -> hide static prop + BI_* burst
+  uint8_t is_persistent;  // 1 for Discount Sign (Flyer)
+} ShiftSmashableBodyState;
+
+typedef struct ShiftHiddenWorldObject {
+  float pos[3];               // world position in game frame
+  float radius_m;             // match radius around pos
+  int32_t rmb_member_filter;  // -1 = any prop at pos; >= 0 = specific coloradoout.NNNNN.rmb.bin member
+  uint8_t persistent;         // 1 = permanent (smashed discount signs / barn find state)
+  uint8_t reserved[3];
+} ShiftHiddenWorldObject;
 
 #ifdef __cplusplus
 }

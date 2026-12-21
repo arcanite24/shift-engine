@@ -8,6 +8,7 @@
 #include "shift/vfs/range_read_probe.h"
 #include "world/open_world_async_streamer.h"
 #include "world/streaming_policy.h"
+#include "world/world_anim.h"
 #include "world/world_backend.h"
 
 namespace world {
@@ -45,7 +46,9 @@ bool OpenWorldBackend::commit_collision_snapshot(OpenWorldCollisionSnapshot&& sn
   if (!loaded_ || !snapshot.valid || !snapshot.ground || snapshot.active_route != active_route_) return false;
   collision_residency::record_committed(this, snapshot.focus_x, snapshot.focus_z, snapshot.radius_m,
                                         snapshot.active_route, snapshot.ground);
+  const drive::Ground* old_ground = collision_.ground();
   collision_.set_ground(std::move(snapshot.ground));
+  if (old_ground && old_ground != collision_.ground()) AnimatedWorldSystem::clear_last_ground(old_ground);
   loaded_tiles_ = snapshot.loaded_fiz_tiles;
   return true;
 }

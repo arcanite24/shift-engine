@@ -34,6 +34,8 @@ Ui4PushConstants build_mesh_push(const shift::ui::v4::Ui4DrawCmd& cmd, const std
   if (cmd.address_u == 0u) flags |= 16u;
   if (cmd.address_v == 0u) flags |= 32u;
   if (cmd.blend_mode == shift::ui::v4::BlendMode::kPremul) flags |= 64u;
+  if (cmd.address_u == 3u) flags |= 128u;
+  if (cmd.address_v == 3u) flags |= 256u;
   pc.uv_rot_flags = {std::cos(cmd.uv_rotation), std::sin(cmd.uv_rotation), static_cast<float>(cmd.color_op),
                      static_cast<float>(flags)};
   return pc;

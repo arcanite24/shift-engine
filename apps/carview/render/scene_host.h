@@ -42,6 +42,8 @@ struct MlpCircuitData;
 
 namespace carview {
 
+class AsyncGuestCloner;
+struct SharedCarBakes;
 struct VfsCarBakeBundle;
 
 #ifdef __ANDROID__
@@ -97,6 +99,7 @@ class SceneHost {
                        std::span<const GpuCarPose> cars, const world::TodState* tod_state = nullptr,
                        float real_time_sec = 0.0f, const double* view_proj_d = nullptr,
                        const std::array<double, 3>* eye_d = nullptr);
+  const float* model_view_projection() const { return primary_ ? primary_->frame().view_projection : nullptr; }
 
   bool update_cockpit_gauge_3d(const CockpitGaugeQuadPose& quad, std::span<const uint8_t> rgba, uint32_t w, uint32_t h);
   void clear_cockpit_gauge_3d();
@@ -109,7 +112,8 @@ class SceneHost {
   void set_skidmarks(std::span<const world::SkidVertex> asphalt_skids, std::span<const world::SkidVertex> rut_skids);
   void set_particles(std::span<const world::ParticleSprite> alpha_particles,
                      std::span<const world::ParticleSprite> add_particles,
-                     std::span<const std::string> used_textures = {});
+                     std::span<const std::string> used_textures = {}, float near_plane = 0.25f,
+                     bool cockpit_camera = false);
   void set_vfx(std::span<const world::SkidVertex> asphalt_skids, std::span<const world::SkidVertex> rut_skids,
                std::span<const world::ParticleSprite> alpha_particles,
                std::span<const world::ParticleSprite> add_particles, std::span<const std::string> used_textures = {}) {
@@ -142,8 +146,11 @@ class SceneHost {
   void set_countdown_led_sec(float sec);
   void set_material_and_lighting(const world::MaterialProfile& mat,
                                  const world::CircuitTrackLighting* lighting = nullptr);
+  void set_sh_probe(const std::array<std::array<float, 4>, 3>& rgb, float blend);
+  void set_track_lightmap_params(float scale, float bias, float ao_floor);
   bool car_wheel_geometry(size_t asset_index, std::array<std::array<float, 3>, 4>& out_centres,
                           float& out_radius) const;
+  std::vector<std::array<float, 3>> car_exhaust_tips_local(size_t asset_index) const;
 
   void set_checkpoints(std::span<const CheckpointArchGpuPose> checkpoints);
   void set_bonus_boards(std::span<const BonusBoardPose> boards);
@@ -159,11 +166,10 @@ class SceneHost {
   bool set_car_livery_encoded(size_t asset_index, std::span<const uint8_t> data, uint32_t width, uint32_t height,
                               cars::bake::TextureFormat fmt, std::string& error);
   void clear_car_livery(size_t asset_index);
-  const std::vector<cars::bake::LiveryPlane>* car_livery_planes(size_t asset_index) const {
-    return asset_index < cars_.size() ? &cars_[asset_index].car.livery : nullptr;
-  }
+  const std::vector<cars::bake::LiveryPlane>* car_livery_planes(size_t asset_index) const;
   void set_player_body_paint(size_t asset_index, const std::array<float, 3>& rgb,
-                             cars::PaintFinish finish = cars::PaintFinish::kMetallic);
+                             cars::PaintFinish finish = cars::PaintFinish::kMetallic, int8_t prefer_stripe = -1);
+  void set_car_voxel_damage(size_t asset_index, const struct CarVoxelDamagePayload& dmg);
   bool has_car_livery(size_t asset_index) const {
     return asset_index < cars_.size() && cars_[asset_index].has_custom_livery;
   }
@@ -185,15 +191,12 @@ class SceneHost {
   void shutdown();
 
  private:
-  static constexpr size_t kMaxGuestWheelClones = 3u;
+  static constexpr size_t kMaxGuestWheelClones = 8u;
 
   struct CarAssetSlot {
     std::vector<std::unique_ptr<Showroom>> guests;
-    cars::bake::Bake car;
-    cars::bake::Bake wheel;
-    cars::bake::Bake tyre;
-    cars::bake::Bake tyre_textures;
-    cars::bake::Bake shared;
+    size_t pending_guest_clones = 0u;
+    std::shared_ptr<SharedCarBakes> bakes;
     LoadedCarStats stats{};
     float body_lift_y = 0.0f;
     bool is_slod = false;
@@ -205,6 +208,9 @@ class SceneHost {
     bool has_body_paint_override = false;
     std::array<float, 3> body_paint_rgb{0.92f, 0.80f, 0.10f};
     cars::PaintFinish body_paint_finish = cars::PaintFinish::kMetallic;
+    int8_t body_paint_prefer_stripe = -1;
+    bool has_voxel_damage = false;
+    std::shared_ptr<CarVoxelDamagePayload> voxel_damage;
   };
 
   bool register_car_bakes(cars::bake::Bake car, cars::bake::Bake wheel, cars::bake::Bake tyre,
@@ -212,7 +218,8 @@ class SceneHost {
                           float body_lift_y, bool is_slod, bool for_player, size_t& out_asset_index,
                           std::string& error);
   bool ensure_primary_car_active(size_t asset_index);
-  Showroom* ensure_guest_car(size_t asset_index, size_t clone_index = 0u);
+  Showroom* ensure_guest_car(size_t asset_index, size_t clone_index = 0u, bool allow_sync = true);
+  void drain_ready_guest_clones();
   void update_guest_instances(const double m_inv_d[16], const std::array<float, 3>& eye,
                               std::span<const GpuCarPose> cars);
   void update_showcase_mesh();
@@ -253,8 +260,14 @@ class SceneHost {
   std::shared_ptr<MaterialLightingState> mat_lighting_;
   void apply_material_lighting_to_tod(world::TodState& tod, bool dynamic_tod_active) const;
   void apply_material_lighting_to_frame(ShowroomFrame& frame, bool dynamic_tod_active) const;
+  std::unique_ptr<AsyncGuestCloner> guest_cloner_;
   void (*stop_car_prefetch_fn_)(SceneHost*) = nullptr;
   bool mirror_enabled_ = false;
+
+ public:
+  void invalidate_world_hiz() {
+    if (primary_) primary_->invalidate_world_hiz();
+  }
 };
 
 }  // namespace carview

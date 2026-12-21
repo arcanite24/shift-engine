@@ -4,6 +4,10 @@ target_include_directories(fh1data_tests PRIVATE ../apps/carview)
 target_link_libraries(fh1data_tests PRIVATE fh1data shift_cars)
 add_test(NAME fh1data_tests COMMAND fh1data_tests)
 
+add_executable(vegetation_pgeo_tests vegetation_pgeo_tests.cpp)
+target_link_libraries(vegetation_pgeo_tests PRIVATE fh1data)
+add_test(NAME vegetation_pgeo_tests COMMAND vegetation_pgeo_tests)
+
 add_executable(db_parity_tables_tests db_parity_tables_tests.cpp)
 target_link_libraries(db_parity_tables_tests PRIVATE fh1data shift_sqlite3)
 if(MSVC)
@@ -1267,3 +1271,118 @@ if(SHIFT_BUILD_FORZATECH_RENDER AND NOT EMSCRIPTEN)
   add_test(NAME forzatech_render_borrowed_tests COMMAND forzatech_render_borrowed_tests)
   set_tests_properties(forzatech_render_borrowed_tests PROPERTIES SKIP_RETURN_CODE 77)
 endif()
+
+add_executable(crowd_anim_tests crowd_anim_tests.cpp)
+target_include_directories(crowd_anim_tests PRIVATE ../libs/world/src)
+target_link_libraries(crowd_anim_tests PRIVATE shift_world fh1data)
+if(MSVC)
+  target_compile_options(crowd_anim_tests PRIVATE /W4)
+else()
+  target_compile_options(crowd_anim_tests PRIVATE -Wall -Wextra)
+endif()
+add_test(NAME crowd_anim_tests COMMAND crowd_anim_tests)
+
+add_executable(world_material_constants_tests world_material_constants_tests.cpp
+               ../apps/carview/render/world_material_ssbo.cpp)
+target_include_directories(world_material_constants_tests PRIVATE ../apps/carview)
+target_link_libraries(world_material_constants_tests PRIVATE shift_world)
+if(MSVC)
+  target_compile_options(world_material_constants_tests PRIVATE /W4)
+else()
+  target_compile_options(world_material_constants_tests PRIVATE -Wall -Wextra)
+endif()
+add_test(NAME world_material_constants_tests COMMAND world_material_constants_tests)
+
+add_executable(world_pvs_lod_tests world_pvs_lod_tests.cpp)
+target_link_libraries(world_pvs_lod_tests PRIVATE shift_world fh1data)
+if(MSVC)
+  target_compile_options(world_pvs_lod_tests PRIVATE /W4)
+else()
+  target_compile_options(world_pvs_lod_tests PRIVATE -Wall -Wextra)
+endif()
+add_test(NAME world_pvs_lod_tests COMMAND world_pvs_lod_tests)
+
+add_executable(tree_billboard_wind_tests tree_billboard_wind_tests.cpp)
+target_include_directories(tree_billboard_wind_tests PRIVATE ../libs/world/src)
+target_link_libraries(tree_billboard_wind_tests PRIVATE shift_world fh1data)
+if(MSVC)
+  target_compile_options(tree_billboard_wind_tests PRIVATE /W4)
+else()
+  target_compile_options(tree_billboard_wind_tests PRIVATE -Wall -Wextra)
+endif()
+add_test(NAME tree_billboard_wind_tests COMMAND tree_billboard_wind_tests)
+
+add_executable(gr2_curve_eval_tests gr2_curve_eval_tests.cpp)
+target_link_libraries(gr2_curve_eval_tests PRIVATE shift_world)
+if(MSVC)
+  target_compile_options(gr2_curve_eval_tests PRIVATE /W4)
+else()
+  target_compile_options(gr2_curve_eval_tests PRIVATE -Wall -Wextra)
+endif()
+add_test(NAME gr2_curve_eval_tests COMMAND gr2_curve_eval_tests)
+
+add_executable(pgeo_anim_ownership_tests pgeo_anim_ownership_tests.cpp
+               ../libs/forzatech_render/src/forzatech_pgeo_reconcile.cpp)
+target_include_directories(pgeo_anim_ownership_tests PRIVATE
+                           ../libs/forzatech_render/include
+                           ../libs/forzatech_render/src)
+target_link_libraries(pgeo_anim_ownership_tests PRIVATE shift_world shift_drive fh1data shift_core)
+if(MSVC)
+  target_compile_options(pgeo_anim_ownership_tests PRIVATE /W4)
+else()
+  target_compile_options(pgeo_anim_ownership_tests PRIVATE -Wall -Wextra)
+endif()
+add_test(NAME pgeo_anim_ownership_tests COMMAND pgeo_anim_ownership_tests)
+
+add_executable(crowd_ownership_tests crowd_ownership_tests.cpp
+               ../libs/forzatech_render/src/forzatech_crowd_reconcile.cpp
+               ../libs/forzatech_render/src/forzatech_crowd_flashes.cpp)
+target_include_directories(crowd_ownership_tests PRIVATE
+                           ../libs/forzatech_render/include
+                           ../libs/forzatech_render/src
+                           ../libs/world/src)
+target_link_libraries(crowd_ownership_tests PRIVATE shift_world shift_drive fh1data shift_core)
+if(MSVC)
+  target_compile_options(crowd_ownership_tests PRIVATE /W4)
+else()
+  target_compile_options(crowd_ownership_tests PRIVATE -Wall -Wextra)
+endif()
+add_test(NAME crowd_ownership_tests COMMAND crowd_ownership_tests)
+
+add_executable(skidmark_ownership_tests skidmark_ownership_tests.cpp
+               ../libs/forzatech_render/src/forzatech_skid_reconcile.cpp)
+target_include_directories(skidmark_ownership_tests PRIVATE
+                           ../libs/forzatech_render/include
+                           ../libs/forzatech_render/src)
+target_link_libraries(skidmark_ownership_tests PRIVATE shift_world fh1data shift_core)
+if(MSVC)
+  target_compile_options(skidmark_ownership_tests PRIVATE /W4)
+else()
+  target_compile_options(skidmark_ownership_tests PRIVATE -Wall -Wextra)
+endif()
+add_test(NAME skidmark_ownership_tests COMMAND skidmark_ownership_tests)
+
+add_executable(particles_ownership_tests particles_ownership_tests.cpp
+               ../libs/forzatech_render/src/forzatech_particle_reconcile.cpp
+               ../apps/carview/render/particle_native_textures.cpp)
+target_include_directories(particles_ownership_tests PRIVATE
+                           ../libs/forzatech_render/include
+                           ../libs/forzatech_render/src
+                           ../apps/carview)
+target_link_libraries(particles_ownership_tests PRIVATE shift_world fh1data shift_core)
+if(MSVC)
+  target_compile_options(particles_ownership_tests PRIVATE /W4)
+else()
+  target_compile_options(particles_ownership_tests PRIVATE -Wall -Wextra)
+endif()
+add_test(NAME particles_ownership_tests COMMAND particles_ownership_tests)
+
+add_executable(world_visibility_ownership_tests world_visibility_ownership_tests.cpp)
+target_include_directories(world_visibility_ownership_tests PRIVATE ../libs/world/src)
+target_link_libraries(world_visibility_ownership_tests PRIVATE shift_world fh1data shift_core)
+if(MSVC)
+  target_compile_options(world_visibility_ownership_tests PRIVATE /W4)
+else()
+  target_compile_options(world_visibility_ownership_tests PRIVATE -Wall -Wextra)
+endif()
+add_test(NAME world_visibility_ownership_tests COMMAND world_visibility_ownership_tests)

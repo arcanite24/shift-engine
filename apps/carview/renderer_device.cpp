@@ -164,9 +164,9 @@ Renderer::~Renderer() {
     }
     destroy_buffer(post_optical_buf_);
     destroy_image(lut3d_);
+    detail::destroy_post_luminance(this);
     destroy_image(lum_16_);
-    destroy_image(lum_adapt_[0]);
-    destroy_image(lum_adapt_[1]);
+    for (auto& img : lum_adapt_) destroy_image(img);
     for (VkImageView& cv : shadow_cascade_views_) {
       if (cv) {
         vkDestroyImageView(device_, cv, nullptr);

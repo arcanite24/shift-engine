@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <functional>
 #include <mutex>
+#include <unordered_set>
 #include <vector>
 
 #include "fh1data/xds.h"
@@ -77,16 +78,6 @@ namespace shift::forzatech_render {
 
 using namespace hud_retail_detail;
 
-struct RetailHudAssetHost::State {
-  const shift::vfs::VirtualFileSystem* vfs = nullptr;
-  shift::vfs::StreamingZipArchive ui_zip;
-  shift::vfs::StreamingZipArchive tex_zip;
-  shift::vfs::StreamingZipArchive horizon_zip;
-  std::mutex mtx;
-  std::unordered_map<std::string, std::unique_ptr<fh1::UiScene>> scene_cache;
-  std::unordered_set<std::string> failed_textures;
-};
-
 namespace {
 
 constexpr float kDialZero = 2.339f;
@@ -103,6 +94,66 @@ constexpr uint32_t kLeadingZero = carview::ui::rgba(200, 200, 200, 80);
 constexpr uint32_t kActiveDigit = carview::ui::rgba(244, 244, 244);
 constexpr uint32_t kAssistIdle = carview::ui::rgba(33, 33, 33);
 constexpr uint32_t kGearGrey = carview::ui::rgba(0xBA, 0xB9, 0xB8);
+constexpr uint32_t kSplitDialTrack = carview::ui::rgba(255, 255, 255, 22);
+constexpr uint32_t kSplitDialRimWhite = carview::ui::rgba(242, 244, 248, 240);
+constexpr uint32_t kSplitDialRedline = carview::ui::rgba(232, 78, 30, 250);
+
+void apply_split_gear_dial(carview::SceneScreen& sc, const carview::SceneDraw& sd, int gauge, int needle,
+                           const ShiftDrivingHudState& hud) {
+  sc.hide(find_child(sd, gauge, "TEXT_GEAR_ANALOG"));
+  if (const int grp = direct_child(sd, needle, "Group"); grp >= 0) sc.at(grp).turn = -sd.angle(grp);
+  sc.hide(find_child_path(sd, needle, "Group/Swooshes"));
+  sc.hide(find_child(sd, needle, "rotation"));
+  sc.hide(find_child(sd, needle, "rotation2"));
+  sc.hide(find_child(sd, needle, "Redline"));
+  if (const int gear_grp = direct_child(sd, gauge, "GEAR"); gear_grp >= 0) {
+    for (int c : sd.children_of(gear_grp)) sc.hide(c);
+    const int g = std::clamp(int(hud.gear), -1, 8);
+    const std::string want = (g < 0)    ? "HUD_Dial_Digital_Gear_R"
+                             : (g == 0) ? "HUD_Dial_Digital_Gear_N"
+                                        : ("HUD_Dial_Digital_Gear_" + std::to_string(g));
+    sc.show(find_child(sd, gear_grp, want), 1.0f);
+  }
+  if (const int assists = find_child(sd, gauge, "ASSIST_ICONS"); assists >= 0) {
+    auto fix_off = [&](std::string_view slot, std::string_view off_name, bool active) {
+      const int n = find_child(sd, assists, slot);
+      if (n < 0 || active) return;
+      sc.hide(find_child(sd, n, "Rectangle_ON"));
+      sc.hide(find_child(sd, n, "Glow"));
+      sc.show(find_child(sd, n, off_name), 0.95f);
+    };
+    fix_off("HUD_ABS", "ABSOff", hud.abs_active != 0u);
+    fix_off("HUD_TCS", "TCS_OFF", hud.tcs_active != 0u);
+    fix_off("HUD_SHIFT_LIGHT", "Rectangle_OFF", false);
+  }
+  if (const int rpm_mph = find_child_path(sd, gauge, "RPM_ANALOG/Elements/RPM_and_MPH"); rpm_mph >= 0) {
+    sc.hide(find_child(sd, rpm_mph, "MainBackRing"));
+  }
+  if (const int bar = find_child_path(sd, needle, "Group/Rectangle"); bar >= 0) {
+    sc.at(bar).scale = 0.48f;
+    sc.at(bar).dy = 21.0f;
+  }
+  if (const int ut = find_child(sd, gauge, "TEXT_SPEED_UNIT_ANALOG"); ut >= 0) {
+    sc.text(ut, hud.metric_units ? "KM/H" : "MPH");
+  }
+}
+
+void draw_split_gear_rim(carview::ui::List& l, float hx, float hy, float s, float rpm_a, float red_a0, float red_a1) {
+  const float r_rim = (kRedBandRim + 2.2f) * s;
+  const float r_in = (kRedBandInner + 14.0f) * s;
+  const float band_w = (r_rim - r_in);
+  const float r_mid = 0.5f * (r_in + r_rim);
+  const float white_end = std::clamp(std::min(rpm_a, red_a0), -kDialZero, red_a0);
+  if (red_a0 > -kDialZero) l.arc(hx, hy, r_mid, band_w, -kDialZero, red_a0, kSplitDialTrack, true);
+  if (white_end > -kDialZero + 0.01f) {
+    l.arc(hx, hy, r_mid, band_w, -kDialZero, white_end, carview::ui::rgba(244, 246, 250, 215), true);
+    l.arc(hx, hy, r_rim, 3.0f * s, -kDialZero, white_end, kSplitDialRimWhite, true);
+  }
+  if (red_a1 > red_a0) {
+    l.arc(hx, hy, r_mid, band_w, red_a0, red_a1, carview::ui::fade(kSplitDialRedline, 0.72f), true);
+    l.arc(hx, hy, r_rim, 3.4f * s, red_a0, red_a1, kSplitDialRedline, true);
+  }
+}
 
 struct DialScale {
   int top = 8;
@@ -120,19 +171,6 @@ DialScale compute_dial_scale(double redline_rpm) {
 float dial_angle_scene(double v_krpm, const DialScale& ds) {
   const double t = std::clamp(v_krpm / double(ds.top), 0.0, 1.0);
   return kDialZero - 2.0f * kDialZero * float(t);
-}
-
-void place_dial_slots(carview::SceneScreen& sc, int group, const std::vector<float>& angles) {
-  const carview::SceneDraw& sd = sc.scene();
-  const auto slots = sd.children_of(group);
-  for (size_t i = 0; i < slots.size(); ++i) {
-    const int rot = find_child(sd, slots[i], "rotation");
-    if (i >= angles.size() || rot < 0) {
-      sc.hide(slots[i]);
-      continue;
-    }
-    sc.at(rot).turn = angles[i] - sd.angle(rot);
-  }
 }
 
 void downsample_rgba_if_large(uint32_t& w, uint32_t& h, std::vector<uint8_t>& rgba, uint32_t max_dim) {
@@ -220,44 +258,102 @@ const fh1::UiScene* load_retail_scene(const std::shared_ptr<RetailHudAssetHost::
   return slot.get();
 }
 
-void bind_dial_assists_and_gear(carview::SceneScreen& sc, const carview::SceneDraw& sd, int gauge,
-                                const ShiftDrivingHudState& hud, float abs_flash, float tcs_flash, float stm_flash) {
-  const int gear = find_child(sd, gauge, "TEXT_GEAR_ANALOG");
-  const int g = std::clamp(int(hud.gear), -1, 8);
-  const std::string g_str = (g < 0) ? "R" : (g == 0) ? "N" : std::to_string(g);
-  if (gear >= 0) {
-    sc.show(gear, 1.0f);
-    sc.text(gear, g_str);
-    sc.at(gear).tint = kGearGrey;
+void build_gauge_cache(const carview::SceneScreen& sc, GaugeNodeCache& c) {
+  c = {};
+  const carview::SceneDraw& sd = sc.scene();
+  c.gauge = sc.node("GAUGE_ANALOG");
+  if (c.gauge < 0) return;
+  c.rpm_root = find_child(sd, c.gauge, "RPM_ANALOG");
+  c.elements = find_child(sd, c.rpm_root, "Elements");
+  if (c.elements < 0) return;
+  c.split_gear = (direct_child(sd, c.gauge, "GEAR") >= 0);
+  c.lh_group = find_child(sd, c.elements, "Large_Hatches");
+  c.mh_group = find_child(sd, c.elements, "Mid_Hatches");
+  c.sh_group = find_child(sd, c.elements, "Small_Hatches");
+  c.numbers = find_child(sd, c.elements, "Numbers");
+  c.rpm_mph = find_child(sd, c.elements, "RPM_and_MPH");
+  c.red_node = find_child(sd, c.rpm_mph, "Redline");
+  c.needle = find_child(sd, c.elements, "_P_Tach_Needle");
+  c.needle_bar = find_child_path(sd, c.needle, "Group/Rectangle");
+  c.swooshes = find_child_path(sd, c.needle, "Group/Swooshes");
+  c.up_trail = find_child_path(sd, c.swooshes, "Up/Uptrail");
+  c.down_trail = find_child_path(sd, c.swooshes, "Down/DownTrail");
+  const int speedo = find_child_path(sd, find_child(sd, c.gauge, "Speedo"), "Group");
+  for (int i = 0; i < 3; ++i) c.digits[size_t(i)] = find_child(sd, speedo, "digit" + std::to_string(i));
+  c.speed_unit = find_child(sd, c.gauge, "TEXT_SPEED_UNIT_ANALOG");
+  c.gear_text = find_child(sd, c.gauge, "TEXT_GEAR_ANALOG");
+  c.assists = find_child(sd, c.gauge, "ASSIST_ICONS");
+  c.fuel = find_child(sd, c.gauge, "FUEL_ANALOG");
+  static constexpr std::array<std::string_view, 4> kAssistNames = {"HUD_ABS", "HUD_TCS", "HUD_STM", "HUD_SHIFT_LIGHT"};
+  for (size_t i = 0; i < kAssistNames.size(); ++i) {
+    const int root = find_child(sd, c.assists, kAssistNames[i]);
+    c.assist_items[i] = {root, find_child(sd, root, "Rectangle_ON"), find_child(sd, root, "Rectangle_OFF"),
+                         find_child(sd, root, "Glow")};
   }
-  const int assists = find_child(sd, gauge, "ASSIST_ICONS");
-  if (assists >= 0) sc.at(assists).dx += 2.0f;
-  auto bind_one = [&](std::string_view name, bool enabled, bool active, float flash) {
-    const int a = find_child(sd, assists, name);
-    if (a < 0) return;
+  auto collect_slots = [&](int group, std::vector<GaugeNodeCache::SlotRot>& out) {
+    if (group < 0) return;
+    for (int s : sd.children_of(group)) out.push_back({s, find_child(sd, s, "rotation")});
+  };
+  collect_slots(c.lh_group, c.lh_slots);
+  collect_slots(c.mh_group, c.mh_slots);
+  collect_slots(c.sh_group, c.sh_slots);
+  if (c.numbers >= 0) {
+    for (int s : sd.children_of(c.numbers)) {
+      const int r = find_child(sd, s, "rotation");
+      c.num_slots.push_back({s, r, find_child(sd, r, "Text")});
+    }
+  }
+  c.built = true;
+}
+
+void place_cached_slots(carview::SceneScreen& sc, const carview::SceneDraw& sd,
+                        const std::vector<GaugeNodeCache::SlotRot>& slots, const float* angles, size_t angle_count) {
+  for (size_t i = 0; i < slots.size(); ++i) {
+    if (i >= angle_count || slots[i].rot < 0) {
+      sc.hide(slots[i].slot);
+      continue;
+    }
+    sc.at(slots[i].rot).turn = angles[i] - sd.angle(slots[i].rot);
+  }
+}
+
+void bind_dial_assists_and_gear(carview::SceneScreen& sc, const carview::SceneDraw& sd, const GaugeNodeCache& c,
+                                const ShiftDrivingHudState& hud, float abs_flash, float tcs_flash, float stm_flash) {
+  static constexpr const char* kGearLabels[10] = {"R", "N", "1", "2", "3", "4", "5", "6", "7", "8"};
+  const int g = std::clamp(int(hud.gear), -1, 8);
+  if (c.gear_text >= 0) {
+    sc.show(c.gear_text, 1.0f);
+    sc.text(c.gear_text, kGearLabels[g + 1]);
+    sc.at(c.gear_text).tint = kGearGrey;
+  }
+  if (c.assists >= 0) sc.at(c.assists).dx += 2.0f;
+  auto bind_one = [&](const GaugeNodeCache::AssistNodes& a, bool enabled, bool active, float flash) {
+    if (a.root < 0) return;
     if (!enabled) {
-      sc.hide(a);
+      sc.hide(a.root);
       return;
     }
     const bool lit = active || flash > 0.0f;
-    sc.show(a, 1.0f);
-    if (const int on = find_child(sd, a, "Rectangle_ON"); on >= 0) {
-      sc.at(on).alpha = std::max(0.5f, sd.alpha(on));
-      sc.at(on).tint = lit ? kWhite : kAssistIdle;
+    sc.show(a.root, 1.0f);
+    if (a.on >= 0) {
+      sc.at(a.on).alpha = std::max(0.5f, sd.alpha(a.on));
+      sc.at(a.on).tint = lit ? kWhite : kAssistIdle;
     }
-    if (const int off = find_child(sd, a, "Rectangle_OFF"); off >= 0) sc.hide(off);
-    if (const int glow = find_child(sd, a, "Glow"); glow >= 0) {
+    if (a.off >= 0) sc.hide(a.off);
+    if (a.glow >= 0) {
       if (lit)
-        sc.at(glow).alpha = 1.0f;
+        sc.at(a.glow).alpha = 1.0f;
       else
-        sc.hide(glow);
+        sc.hide(a.glow);
     }
   };
-  bind_one("HUD_ABS", hud.abs_enabled != 0u, hud.abs_active != 0u, abs_flash);
-  bind_one("HUD_TCS", hud.tcs_enabled != 0u, hud.tcs_active != 0u, tcs_flash);
-  bind_one("HUD_STM", hud.stm_enabled != 0u, hud.stm_active != 0u, stm_flash);
-  sc.hide(find_child(sd, assists, "HUD_SHIFT_LIGHT"));
-  sc.hide(find_child(sd, gauge, "FUEL_ANALOG"));
+  bind_one(c.assist_items[0], hud.abs_enabled != 0u, hud.abs_active != 0u, abs_flash);
+  bind_one(c.assist_items[1], hud.tcs_enabled != 0u, hud.tcs_active != 0u, tcs_flash);
+  bind_one(c.assist_items[2], hud.stm_enabled != 0u, hud.stm_active != 0u, stm_flash);
+  const float red_thresh = (hud.redline_rpm > 100.0f ? hud.redline_rpm : 7000.0f) * 0.92f;
+  const bool shift_lit = hud.rpm >= red_thresh && hud.gear > 0;
+  bind_one(c.assist_items[3], true, shift_lit, 0.0f);
+  sc.hide(c.fuel);
 }
 
 }  // namespace
@@ -268,84 +364,140 @@ bool RetailHudAssetHost::init(const shift::vfs::VirtualFileSystem& vfs) {
   (void)state_->ui_zip.open(vfs, "media/ui.zip", nullptr);
   (void)state_->tex_zip.open(vfs, "media/ui/textures.zip", nullptr);
   (void)state_->horizon_zip.open(vfs, "media/ui/textures/horizon.zip", nullptr);
+  (void)state_->strings.load_from_vfs(vfs, "EN");
 
   auto st = state_;
+  carview::set_game_text([st](const std::string& value) {
+    if (auto hit = st->strings.resolve(value)) return *hit;
+    return value;
+  });
   carview::set_ui_textures(
       [st](const std::string& path, std::array<float, 4>& uv) { return load_retail_texture(st, path, uv); });
   carview::set_ui_scenes([st](const std::string& name) { return load_retail_scene(st, name); });
   ready_ = (carview::ui_scene(kHudScene) != nullptr);
+  if (ready_) {
+    state_->hud_screen = std::make_unique<carview::SceneScreen>(kHudScene);
+    if (state_->hud_screen && state_->hud_screen->ok()) {
+      build_gauge_cache(*state_->hud_screen, state_->gauge_cache);
+      split_gear_hud_ = state_->gauge_cache.split_gear;
+      // Pre-warm all 947_HUD textures during background init so first gauge/prompt/race
+      // draw never stalls the render thread on ZIP/.xds decompression.
+      const auto& sd = state_->hud_screen->scene();
+      std::array<float, 4> dummy_uv{};
+      std::unordered_set<std::string> seen;
+      if (const auto* scene = sd.scene()) {
+        for (int i = 0; i < int(scene->nodes.size()); ++i) {
+          const std::string tk = sd.texture_key_of(i);
+          if (!tk.empty() && seen.insert(tk).second) (void)carview::ui_texture(tk, dummy_uv);
+        }
+      }
+      (void)carview::ui_texture("CONTROLLER/X_BUTTON", dummy_uv);
+    }
+    // Pre-warm and cache minimap icon sheets during background init so no ZIP/.xds decode or map lookup runs mid-drive.
+    state_->has_minimap_icon_uv =
+        carview::ui_texture("Map/icons/MapIcons/EN/MapIconSheetSmall", state_->minimap_icon_uv) ||
+        carview::ui_texture("T:UI4/Map/MapIconSheetSmall", state_->minimap_icon_uv);
+    state_->has_minimap_large_icon_uv =
+        carview::ui_texture("Map/icons/MapIcons/EN/MapIconSheet", state_->minimap_large_icon_uv) ||
+        carview::ui_texture("T:UI4/Map/MapIconSheet", state_->minimap_large_icon_uv);
+  }
   return ready_;
 }
 
+carview::SceneScreen* RetailHudAssetHost::acquire_hud_screen() const {
+  if (!ready_ || !state_ || !state_->hud_screen || !state_->hud_screen->ok()) return nullptr;
+  auto& b = state_->hud_screen->bindings();
+  b.by_name.clear();
+  b.by_node.clear();
+  b.anim.clear();
+  b.ignore_zero_alpha = false;
+  b.opacity = 1.0f;
+  b.dx = 0.0f;
+  b.dy = 0.0f;
+  b.default_text_color = carview::ui::rgba(255, 255, 255, 255);
+  b.fit_text = true;
+  return state_->hud_screen.get();
+}
+
 bool RetailHudAssetHost::minimap_icon_sheet_uv(std::array<float, 4>& uv_out) const {
-  return ready_ && carview::ui_texture("T:UI4/Map/MapIconSheetSmall", uv_out);
+  if (!ready_ || !state_ || !state_->has_minimap_icon_uv) return false;
+  uv_out = state_->minimap_icon_uv;
+  return true;
+}
+
+bool RetailHudAssetHost::minimap_large_icon_sheet_uv(std::array<float, 4>& uv_out) const {
+  if (!ready_ || !state_ || !state_->has_minimap_large_icon_uv) return false;
+  uv_out = state_->minimap_large_icon_uv;
+  return true;
 }
 
 bool RetailHudAssetHost::draw_gauge_analog(carview::ui::List& l, const ShiftDrivingHudState& hud, float rpm_rate,
                                            float abs_flash, float tcs_flash, float stm_flash, float fw, float fh,
                                            float sc_val) const {
-  if (!ready_) return false;
-  carview::SceneScreen sc(kHudScene);
-  if (!sc.ok()) return false;
+  carview::SceneScreen* scp = acquire_hud_screen();
+  if (!scp || !state_ || !state_->gauge_cache.built) return false;
+  carview::SceneScreen& sc = *scp;
   const carview::SceneDraw& sd = sc.scene();
-  const int gauge = sc.node("GAUGE_ANALOG");
-  const int rpm_root = find_child(sd, gauge, "RPM_ANALOG");
-  const int elements = find_child(sd, rpm_root, "Elements");
-  if (gauge < 0 || elements < 0) return false;
+  const GaugeNodeCache& c = state_->gauge_cache;
 
   const double red_rpm = double(hud.redline_rpm > 100.0f ? hud.redline_rpm : 7000.0f);
   const DialScale ds = compute_dial_scale(red_rpm);
-  const int marks = ds.top / ds.step;
-  const int numerals = ds.last / ds.step;
-  std::vector<float> large, mid, small;
-  for (int i = 0; i <= numerals; ++i) large.push_back(dial_angle_scene(double(i * ds.step), ds));
+  const int marks = std::min(ds.top / ds.step, 24);
+  const int numerals = std::min(ds.last / ds.step, 23);
+  std::array<float, 24> large{};
+  std::array<float, 24> mid{};
+  std::array<float, 48> small{};
+  size_t large_n = 0, mid_n = 0, small_n = 0;
+  for (int i = 0; i <= numerals; ++i) large[large_n++] = dial_angle_scene(double(i * ds.step), ds);
   for (int i = 0; i < marks; ++i) {
-    mid.push_back(dial_angle_scene((double(i) + 0.5) * ds.step, ds));
-    small.push_back(dial_angle_scene((double(i) + 0.25) * ds.step, ds));
-    if (i < numerals) small.push_back(dial_angle_scene((double(i) + 0.75) * ds.step, ds));
+    mid[mid_n++] = dial_angle_scene((double(i) + 0.5) * ds.step, ds);
+    small[small_n++] = dial_angle_scene((double(i) + 0.25) * ds.step, ds);
+    if (i < numerals) small[small_n++] = dial_angle_scene((double(i) + 0.75) * ds.step, ds);
   }
-  const int lh_group = find_child(sd, elements, "Large_Hatches");
-  const int mh_group = find_child(sd, elements, "Mid_Hatches");
-  const int sh_group = find_child(sd, elements, "Small_Hatches");
-  place_dial_slots(sc, lh_group, large);
-  place_dial_slots(sc, mh_group, mid);
-  place_dial_slots(sc, sh_group, small);
+  place_cached_slots(sc, sd, c.lh_slots, large.data(), large_n);
+  place_cached_slots(sc, sd, c.mh_slots, mid.data(), mid_n);
+  place_cached_slots(sc, sd, c.sh_slots, small.data(), small_n);
 
-  const int numbers = find_child(sd, elements, "Numbers");
-  const auto num_slots = sd.children_of(numbers);
-  for (size_t i = 0; i < num_slots.size(); ++i) {
-    const int rot = find_child(sd, num_slots[i], "rotation");
-    const int txt = find_child(sd, rot, "Text");
-    if (int(i) > numerals || rot < 0 || txt < 0) {
-      sc.hide(num_slots[i]);
+  static constexpr const char* kTickNums[25] = {"0",  "1",  "2",  "3",  "4",  "5",  "6",  "7",  "8",
+                                                "9",  "10", "11", "12", "13", "14", "15", "16", "17",
+                                                "18", "19", "20", "21", "22", "23", "24"};
+  for (size_t i = 0; i < c.num_slots.size(); ++i) {
+    const auto& ns = c.num_slots[i];
+    if (int(i) > numerals || ns.rot < 0 || ns.txt < 0) {
+      sc.hide(ns.slot);
       continue;
     }
-    const float turn = large[i] - sd.angle(rot);
-    sc.at(rot).turn = turn;
-    sc.text(txt, std::to_string(int(i) * ds.step));
-    sc.at(txt).extra_angle = -(sd.angle(txt) + turn);
+    const float turn = large[i] - sd.angle(ns.rot);
+    sc.at(ns.rot).turn = turn;
+    const int tick_v = int(i) * ds.step;
+    if (tick_v >= 0 && tick_v <= 24) {
+      sc.text(ns.txt, kTickNums[tick_v]);
+    } else {
+      char nb[12];
+      std::snprintf(nb, sizeof(nb), "%d", tick_v);
+      sc.text(ns.txt, nb);
+    }
+    sc.at(ns.txt).extra_angle = -(sd.angle(ns.txt) + turn);
   }
 
-  const int rpm_mph = find_child(sd, elements, "RPM_and_MPH");
-  const int red_node = find_child(sd, rpm_mph, "Redline");
-  if (red_node >= 0) sc.hide(red_node);
+  if (c.red_node >= 0) sc.hide(c.red_node);
   const float red_a0 = -dial_angle_scene(red_rpm / 1000.0, ds);
   const float red_a1 = kDialZero;
 
-  const int needle = find_child(sd, elements, "_P_Tach_Needle");
-  if (needle >= 0) sc.at(needle).turn = dial_angle_scene(double(hud.rpm) / 1000.0, ds);
-  if (const int bar = find_child_path(sd, needle, "Group/Rectangle"); bar >= 0) sc.at(bar).dy = kNeedleOut;
-  const int swooshes = find_child_path(sd, needle, "Group/Swooshes");
-  const float rate = std::clamp(rpm_rate / 6000.0f, -1.0f, 1.0f);
-  if (const int up = find_child_path(sd, swooshes, "Up/Uptrail"); up >= 0) {
-    sc.at(up).alpha = std::max(0.0f, rate);
-    sc.at(up).dx = kNeedleTrailPivotDx;
-    sc.at(up).dy = kNeedleTrailRadialDy;
+  const float rpm_scene_a = dial_angle_scene(double(hud.rpm) / 1000.0, ds);
+  if (c.needle >= 0) sc.at(c.needle).turn = rpm_scene_a - sd.angle(c.needle);
+  if (c.needle_bar >= 0) sc.at(c.needle_bar).dy = kNeedleOut;
+  const float eff_rate = (std::fabs(rpm_rate) > 3800.0f) ? rpm_rate : 0.0f;
+  const float rate = std::clamp(eff_rate / 14000.0f, -0.45f, 0.45f);
+  if (c.up_trail >= 0) {
+    sc.at(c.up_trail).alpha = std::max(0.0f, rate);
+    sc.at(c.up_trail).dx = kNeedleTrailPivotDx;
+    sc.at(c.up_trail).dy = kNeedleTrailRadialDy;
   }
-  if (const int down = find_child_path(sd, swooshes, "Down/DownTrail"); down >= 0) {
-    sc.at(down).alpha = std::max(0.0f, -rate);
-    sc.at(down).dx = -kNeedleTrailPivotDx;
-    sc.at(down).dy = kNeedleTrailRadialDy;
+  if (c.down_trail >= 0) {
+    sc.at(c.down_trail).alpha = std::max(0.0f, -rate);
+    sc.at(c.down_trail).dx = -kNeedleTrailPivotDx;
+    sc.at(c.down_trail).dy = kNeedleTrailRadialDy;
   }
 
   const float disp_spd = std::fabs(hud.speed_mps) * (hud.metric_units ? 3.6f : 2.2369363f);
@@ -353,29 +505,33 @@ bool RetailHudAssetHost::draw_gauge_analog(carview::ui::List& l, const ShiftDriv
   char digits[8];
   std::snprintf(digits, sizeof(digits), "%03d", spd_i);
   const int lead = (spd_i >= 100) ? 0 : (spd_i >= 10) ? 1 : 2;
-  const int speedo = find_child_path(sd, find_child(sd, gauge, "Speedo"), "Group");
   for (int i = 0; i < 3; ++i) {
-    const int d = find_child(sd, speedo, "digit" + std::to_string(i));
-    sc.text(d, std::string(1, digits[i]));
+    const int d = c.digits[size_t(i)];
+    const char dig[2]{digits[i], '\0'};
+    sc.text(d, dig);
     if (d >= 0 && i >= 1) sc.at(d).dx += 0.8f;
     if (d >= 0) sc.at(d).tint = (i < lead) ? kLeadingZero : kActiveDigit;
   }
-  if (const int ut = find_child(sd, gauge, "TEXT_SPEED_UNIT_ANALOG"); ut >= 0) {
-    sc.text(ut, hud.metric_units ? "km/h" : "mph");
-    sc.at(ut).dx += 2.0f;
+  if (c.speed_unit >= 0) {
+    sc.text(c.speed_unit, hud.metric_units ? "km/h" : "mph");
+    sc.at(c.speed_unit).dx += 2.0f;
   }
-  bind_dial_assists_and_gear(sc, sd, gauge, hud, abs_flash, tcs_flash, stm_flash);
+  bind_dial_assists_and_gear(sc, sd, c, hud, abs_flash, tcs_flash, stm_flash);
+  if (c.split_gear) apply_split_gear_dial(sc, sd, c.gauge, c.needle, hud);
 
-  const carview::SceneFrame f = make_hud_frame(HudAnchor::kBottomRight, fw, fh, sc_val);
-  const std::array<int, 5> over = {lh_group, mh_group, sh_group, numbers, needle};
+  carview::SceneFrame f = make_hud_frame(HudAnchor::kBottomRight, fw, fh, sc_val);
+  if (c.split_gear) f.oy -= 1.0f * f.s;
+  const std::array<int, 5> over = {c.lh_group, c.mh_group, c.sh_group, c.numbers, c.needle};
   for (int n : over) {
     if (n >= 0) sc.at(n).visible = false;
   }
-  if (sc.draw(l, f, gauge) <= 0) return false;
-  const auto hub = sd.at(rpm_root);
+  if (sc.draw(l, f, c.gauge) <= 0) return false;
+  const auto hub = sd.at(c.rpm_root);
   const float hx = f.x(hub[0]);
   const float hy = f.y(hub[1]);
-  if (red_a1 > red_a0) {
+  if (c.split_gear) {
+    draw_split_gear_rim(l, hx, hy, f.s, -rpm_scene_a, red_a0, red_a1);
+  } else if (red_a1 > red_a0) {
     for (int i = 0; i < kRedBandSteps; ++i) {
       const float k = float(i) / float(kRedBandSteps - 1);
       const float r = kRedBandInner + (kRedBandRim - kRedBandInner) * (float(i) + 0.5f) / float(kRedBandSteps);

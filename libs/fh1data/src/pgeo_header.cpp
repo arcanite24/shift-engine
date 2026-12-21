@@ -7,6 +7,7 @@
 
 #include "fh1data/bytes.h"
 #include "fh1data/placements.h"
+#include "fh1data/vegetation_pgeo.h"
 
 namespace fh1 {
 namespace {
@@ -54,8 +55,10 @@ void decode_kind3_crowds(std::span<const uint8_t> d, size_t after, PgeoTile& out
     c.position = {bmin[0] + float(load_be16(p)) * (1.0f / 65535.0f) * sx,
                   bmin[1] + float(load_be16(p + 2u)) * (1.0f / 65535.0f) * sy,
                   bmin[2] + float(load_be16(p + 4u)) * (1.0f / 65535.0f) * sz};
-    c.yaw_rad = float(p[6]) * (kTwoPi / 256.0f);
+    c.yaw_rad = float(p[6]) * (kTwoPi / 255.0f);
     c.flags = p[7];
+    c.extra_flag = p[8];
+    c.lm_rgb = {p[9], p[10], p[11]};
     out.crowd_chars.push_back(c);
   }
 }
@@ -174,23 +177,34 @@ void decode_kind5_anim_scene(std::span<const uint8_t> d, size_t name_end, size_t
   decode_kind5_instances(d, start, (d.size() - start) / 128u, pgeo_ids, out);
 }
 
-void decode_glow_record(const uint8_t* p, size_t radius_off, size_t argb_off, std::vector<PgeoLightGlow>& out) {
+void decode_glow_record(const uint8_t* p, bool is_halo, std::vector<PgeoLightGlow>& out) {
   const std::array<float, 3> pos{load_bef32(p), load_bef32(p + 4u), load_bef32(p + 8u)};
   if (!finite3(pos)) return;
-  const float rad = load_bef32(p + radius_off);
-  const uint32_t argb = load_be32(p + argb_off);
+  const std::array<float, 3> dir{load_bef32(p + 12u), load_bef32(p + 16u), load_bef32(p + 20u)};
+  // Group A (60B bulb core): +24 inner_cone, +28 outer_cone, +40 bulb radius, +56 ARGB.
+  // Group B (52B soft outer halo): +28 glow radius, +32 outer falloff radius, +48 ARGB.
+  const float rad = load_bef32(p + (is_halo ? 28u : 40u));
+  const float outer = is_halo ? load_bef32(p + 32u) : 0.0f;
+  const float inner_cone = is_halo ? 0.0f : load_bef32(p + 24u);
+  const float outer_cone = is_halo ? 0.0f : load_bef32(p + 28u);
+  const uint32_t argb = load_be32(p + (is_halo ? 48u : 56u));
   float r = float((argb >> 16u) & 0xFFu) * (1.0f / 255.0f);
   float g = float((argb >> 8u) & 0xFFu) * (1.0f / 255.0f);
   float b = float(argb & 0xFFu) * (1.0f / 255.0f);
-  if (std::max({r, g, b}) < 0.08f) {
+  if (!is_halo && std::max({r, g, b}) < 0.08f) {
     r = 1.0f;
     g = 0.80f;
     b = 0.45f;
   }
   PgeoLightGlow gl{};
   gl.position = pos;
+  gl.direction = finite3(dir) ? dir : std::array<float, 3>{0.0f, -1.0f, 0.0f};
   gl.color = {r, g, b};
   gl.radius = (std::isfinite(rad) && rad > 0.05f && rad < 20.0f) ? rad : 0.70f;
+  gl.outer_radius = (std::isfinite(outer) && outer > 0.05f && outer < 60.0f) ? outer : 0.0f;
+  gl.is_halo = is_halo;
+  gl.inner_cone_rad = (std::isfinite(inner_cone) && inner_cone > 0.01f && inner_cone < 3.15f) ? inner_cone : 0.0f;
+  gl.outer_cone_rad = (std::isfinite(outer_cone) && outer_cone > 0.01f && outer_cone < 3.15f) ? outer_cone : 0.0f;
   out.push_back(gl);
 }
 
@@ -212,8 +226,8 @@ void decode_kind6_light_glows(std::span<const uint8_t> d, size_t after, PgeoTile
   if (tot_a > 4096u || tot_b > 4096u || rec_start + size_t(tot_a) * 60u + size_t(tot_b) * 52u != d.size()) return;
   out.light_glows.reserve(size_t(tot_a + tot_b));
   size_t off = rec_start;
-  for (uint64_t i = 0; i < tot_a; ++i, off += 60u) decode_glow_record(&d[off], 28u, 56u, out.light_glows);
-  for (uint64_t i = 0; i < tot_b; ++i, off += 52u) decode_glow_record(&d[off], 24u, 48u, out.light_glows);
+  for (uint64_t i = 0; i < tot_a; ++i, off += 60u) decode_glow_record(&d[off], false, out.light_glows);
+  for (uint64_t i = 0; i < tot_b; ++i, off += 52u) decode_glow_record(&d[off], true, out.light_glows);
 }
 
 }  // namespace
@@ -268,12 +282,17 @@ void decode_pgeo_extra_kind(std::span<const uint8_t> d, PgeoTile& out) {
   if (out.header_size + size_t(name_size) > d.size()) return;
   const size_t name_end = out.header_size + size_t(name_size);
   const size_t after = align_up(name_end, 16u);
-  if (out.kind == 3u) {
+  if (out.kind == 2u) {
+    auto veg = std::make_shared<PgeoVegTile>();
+    if (parse_and_scatter_pgeo_vegetation(d, name_end, out, *veg)) out.vegetation = std::move(veg);
+  } else if (out.kind == 3u) {
     decode_kind3_crowds(d, after, out);
   } else if (out.kind == 5u) {
     decode_kind5_anim_scene(d, name_end, after, out);
   } else if (out.kind == 6u) {
     decode_kind6_light_glows(d, after, out);
+  } else if (out.kind == 8u) {
+    decode_kind8_light_maps(d, after, out);
   }
 }
 

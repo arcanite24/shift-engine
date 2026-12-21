@@ -1030,7 +1030,6 @@ void sfx_engine_checks() {
   audio::SfxEngine sfx(48000);
   for (int i = 0; i < int(audio::SfxSoundId::kCount); ++i)
     sfx.set_sample(audio::SfxSoundId(i), make_tone(220.0 + 30.0 * i, 9600));
-
   // Configure deterministic backfire on overrun (silence_weighting = 0, fast timer).
   audio::BackfireConfig bcfg;
   bcfg.levels[3].min_norm_rpm = 0.2;
@@ -1039,7 +1038,6 @@ void sfx_engine_checks() {
   bcfg.levels[3].max_time_ms = 60.0;
   bcfg.levels[3].silence_weighting = 0.0;
   sfx.set_backfire_config(bcfg);
-
   // Synthetic EnginePlayer to verify Backfire -> Expander coupling.
   audio::EngineSound es;
   es.audio_rpm_idle = 800.0;
@@ -1057,7 +1055,6 @@ void sfx_engine_checks() {
   audio::PcmSample eng_tone = make_tone(150.0, 4800);
   audio::EnginePlayer ep(es, {{&eng_tone}}, 48000, 800.0, 7000.0);
   ep.set({4500.0, 0.0, 0.0, 0.0});
-
   constexpr int kFrames = 2400;  // 50 ms
   std::array<std::vector<float>, audio::kBuses> bufs;
   float* ptrs[audio::kBuses] = {};
@@ -1471,7 +1468,10 @@ void sfx_engine_checks() {
       sc_sfx.render(vs, buses, 4800, nullptr);
       CHECK(bus_rms(other) < 1e-6);
     }
-    sc_sfx.populate_procedural_fallbacks();
+    for (auto sid :
+         {audio::SfxSoundId::kShowcaseP51, audio::SfxSoundId::kShowcaseBalloon, audio::SfxSoundId::kShowcaseJet,
+          audio::SfxSoundId::kShowcaseBiplane, audio::SfxSoundId::kShowcaseHeli})
+      sc_sfx.set_sample(sid, make_tone(200.0, 9600));
     for (uint8_t kind = 0; kind <= 4; ++kind) {
       std::fill(other.begin(), other.end(), 0.0f);
       audio::VehicleAudioState vs{};

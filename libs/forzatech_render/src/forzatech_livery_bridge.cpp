@@ -1,11 +1,13 @@
 // Native BC1/BC3/RGBA8 livery upload & AVX2/NEON vector livery compositor bridge.
 #include "forzatech_livery_bridge.h"
+#include "render/showroom_damage_deform.h"
 
 #include <algorithm>
 #include <span>
 
 #include "forzatech_context_internal.h"
 #include "render/scene_host.h"
+#include "render/scene_host_visual.h"
 #include "shift/core/string_utils.h"
 
 namespace shift::forzatech_render {
@@ -173,6 +175,55 @@ SHIFT_RENDER_API void shift_render_clear_car_livery(ShiftRenderContext* ctx, uin
   if (!ctx || !ctx->scene) return;
   auto it = ctx->car_asset_by_stable_id.find(stable_id);
   if (it != ctx->car_asset_by_stable_id.end()) ctx->scene->clear_car_livery(it->second);
+}
+
+SHIFT_RENDER_API void shift_render_set_car_damage(ShiftRenderContext* ctx, uint64_t stable_id, float body_dirt,
+                                                  float tyre_dirt, float overall_damage, uint32_t detached_mask) {
+  if (!ctx || !ctx->scene || stable_id == 0u) return;
+  drive::CarDamageState dmg{};
+  dmg.mode = (overall_damage > 0.001f || detached_mask != 0u) ? drive::DamageMode::kCosmetic : drive::DamageMode::kNone;
+  dmg.body_dirt = std::clamp(body_dirt, 0.0f, 1.0f);
+  dmg.tyre_dirt = std::clamp(tyre_dirt, 0.0f, 1.0f);
+  const float ov = std::clamp(overall_damage, 0.0f, 1.0f);
+  dmg.zone_front = dmg.zone_rear = dmg.zone_left = dmg.zone_right = ov;
+  dmg.zone_roof = ov * 0.5f;
+  dmg.scratch_amount = ov;
+  dmg.glass_crack = ov * 0.6f;
+  dmg.front_bumper_detached = (detached_mask & (1u << 0)) != 0u;
+  dmg.rear_bumper_detached = (detached_mask & (1u << 1)) != 0u;
+  dmg.left_mirror_detached = (detached_mask & (1u << 2)) != 0u;
+  dmg.right_mirror_detached = (detached_mask & (1u << 3)) != 0u;
+  dmg.wing_detached = (detached_mask & (1u << 4)) != 0u;
+  ctx->car_damage_by_stable_id[stable_id] = dmg;
+  if (ctx->player_stable_id == 0u || stable_id == ctx->player_stable_id) {
+    carview::apply_scene_damage_state(*ctx->scene, dmg);
+  }
+}
+
+SHIFT_RENDER_API void shift_render_set_car_damage_ex(ShiftRenderContext* ctx, uint64_t stable_id,
+                                                     const ShiftCarDamageDesc* desc) {
+  if (!ctx || !ctx->scene || stable_id == 0u || !desc) return;
+  carview::CarVoxelDamagePayload p{};
+  p.body_dirt = std::clamp(desc->body_dirt, 0.0f, 1.0f);
+  p.tyre_dirt = std::clamp(desc->tyre_dirt, 0.0f, 1.0f);
+  p.overall_damage = std::clamp(desc->overall_damage, 0.0f, 1.0f);
+  p.detached_mask = desc->detached_mask;
+  p.glass_broken_mask = desc->glass_broken_mask;
+  for (size_t i = 0; i < 5u; ++i) p.glass_damage[i] = std::clamp(desc->glass_damage[i], 0.0f, 1.0f);
+  p.has_voxel_grid = desc->has_voxel_grid != 0u && desc->voxel_grid_8000 != nullptr;
+  if (p.has_voxel_grid) {
+    for (size_t i = 0; i < 3u; ++i) {
+      p.bbox_min[i] = desc->bbox_min[i];
+      p.bbox_max[i] = desc->bbox_max[i];
+    }
+    p.voxel_grid.assign(desc->voxel_grid_8000, desc->voxel_grid_8000 + 8000u);
+    p.voxel_hash = carview::hash_voxel_damage(p.voxel_grid.data(), p.bbox_min, p.bbox_max);
+  }
+  auto stored = std::make_shared<carview::CarVoxelDamagePayload>(std::move(p));
+  ctx->car_voxel_damage_by_stable_id[stable_id] = stored;
+  if (auto ait = ctx->car_asset_by_stable_id.find(stable_id); ait != ctx->car_asset_by_stable_id.end()) {
+    ctx->scene->set_car_voxel_damage(ait->second, *stored);
+  }
 }
 
 }  // extern "C"

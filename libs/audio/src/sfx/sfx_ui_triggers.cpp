@@ -91,6 +91,7 @@ void SfxEngine::trigger_ui_sample(int sample, float gain, float left, float righ
 }
 
 void SfxEngine::play_firework_burst(float dist_m, float pan_lr, float gain) {
+  drain_loaded();
   if (!std::isfinite(dist_m) || !std::isfinite(pan_lr) || !std::isfinite(gain)) return;
   const float d = std::max(0.0f, dist_m);
   const float g_in = std::clamp(gain, 0.0f, 4.0f);
@@ -100,37 +101,11 @@ void SfxEngine::play_firework_burst(float dist_m, float pan_lr, float gain) {
   const float eff_gain = 0.85f * g_in * inv_sq * far_fade;
   if (eff_gain <= 1e-4f) return;
 
-  const float fc = std::clamp(8500.0f * std::exp(-d / 450.0f), 380.0f, 8500.0f);
-  const float lp_alpha = std::clamp(1.0f - std::exp(-2.0f * 3.14159265f * fc / float(rate_)), 0.02f, 0.95f);
   const float angle = (std::clamp(pan_lr, -1.0f, 1.0f) + 1.0f) * 0.25f * 3.14159265f;
-
-  FireworkVoice* slot = nullptr;
-  uint64_t oldest_seq = UINT64_MAX;
-  for (auto& fw : firework_voices_) {
-    if (!fw.active) {
-      slot = &fw;
-      break;
-    }
-    if (fw.seq < oldest_seq) {
-      oldest_seq = fw.seq;
-      slot = &fw;
-    }
-  }
-  if (!slot) return;
-  const float dur_s = 0.65f + 0.35f * float(std::uniform_real_distribution<double>(0.0, 1.0)(rng_));
-  slot->active = true;
-  slot->elapsed = 0;
-  slot->total_frames = std::max(256, int(std::lround(double(dur_s) * double(rate_))));
-  slot->gain = eff_gain;
-  slot->left = std::cos(angle);
-  slot->right = std::sin(angle);
-  slot->lp_alpha = lp_alpha;
-  slot->lp_z = 0.0f;
-  slot->crackle_lp = 0.0f;
-  slot->thump_phase = 0.0f;
-  slot->thump_freq = 72.0f + 36.0f * float(std::uniform_real_distribution<double>(0.0, 1.0)(rng_));
-  slot->seq = ++firework_seq_;
-  slot->rng = 0xF17E0001u ^ uint32_t(slot->seq * 2654435761u);
+  const float pitch = std::clamp(0.92f - d * 0.00025f, 0.65f, 1.05f);
+  const SfxSoundId sid = resolve_fallback(SfxSoundId::kFireworkBurst,
+                                          resolve_fallback(SfxSoundId::kBackfireLfe, SfxSoundId::kBackfirePop));
+  spawn_one_shot(sid, Bus::kAmbience, eff_gain, std::cos(angle), std::sin(angle), pitch);
 }
 
 void SfxEngine::trigger_ui(UiCue cue) {

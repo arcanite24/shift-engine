@@ -80,7 +80,7 @@ bool parse_sh_probe_tile(std::span<const uint8_t> data, ShProbeTile& out, std::s
     return false;
   }
   out.grid_spacing_m = spacing;
-  out.tod_key_count = std::min<uint32_t>(tod_cnt, 6u);
+  out.tod_key_count = std::min<uint32_t>(tod_cnt, kMaxShTodKeys);
   out.grid_nx = grid_nx;
   out.probes.resize(probe_cnt);
   for (uint32_t i = 0; i < probe_cnt; ++i) {
@@ -93,7 +93,7 @@ bool parse_sh_probe_tile(std::span<const uint8_t> data, ShProbeTile& out, std::s
         for (int b = 0; b < 4; ++b) {
           const float v = half_to_float(load_be16(hp));
           hp += 2u;
-          if (tk < 6u) pr.sh[tk][ch][b] = v;
+          if (tk < kMaxShTodKeys) pr.sh[tk][ch][b] = v;
         }
       }
     }
@@ -120,10 +120,35 @@ bool sample_sh_probe_tile(const ShProbeTile& tile, float x, float z, float tod_h
   out = {};
   if (tile.probes.empty() || tile.grid_spacing_m == 0u || tile.tod_key_count == 0u) return false;
   const float wrapped_h = std::fmod(std::fmod(tod_hours, 24.0f) + 24.0f, 24.0f);
-  const float scaled = (wrapped_h / 24.0f) * float(tile.tod_key_count);
-  const int k0 = int(std::floor(scaled)) % int(tile.tod_key_count);
-  const int k1 = (k0 + 1) % int(tile.tod_key_count);
-  const float tf = scaled - std::floor(scaled);
+  int k0 = 0;
+  int k1 = 0;
+  float tf = 0.0f;
+  if (tile.tod_key_count == 6u) {
+    // Retail FH1 6-key SH probe timestamps (hours): 07:30, 09:00, 11:00, 16:00, 18:00, 20:00
+    // with cyclic wrap key[5] (20:00) -> key[0] (07:30 next day, 11.5h span).
+    static constexpr float kShKeyHours[6] = {7.5f, 9.0f, 11.0f, 16.0f, 18.0f, 20.0f};
+    k0 = 5;
+    k1 = 0;
+    for (int i = 0; i < 6; ++i) {
+      if (wrapped_h > kShKeyHours[i]) {
+        k0 = i;
+        k1 = (i + 1) % 6;
+      }
+    }
+    const float t0 = kShKeyHours[k0];
+    float t1 = kShKeyHours[k1];
+    float tm = wrapped_h;
+    if (t1 < t0) {
+      if (tm < t1) tm += 24.0f;
+      t1 += 24.0f;
+    }
+    tf = std::clamp((tm - t0) / std::max(t1 - t0, 1e-4f), 0.0f, 1.0f);
+  } else {
+    const float scaled = (wrapped_h / 24.0f) * float(tile.tod_key_count);
+    k0 = int(std::floor(scaled)) % int(tile.tod_key_count);
+    k1 = (k0 + 1) % int(tile.tod_key_count);
+    tf = scaled - std::floor(scaled);
+  }
 
   if (tile.grid_nx > 0u && !tile.cells.empty()) {
     const float sp = float(tile.grid_spacing_m);
@@ -174,7 +199,7 @@ bool sample_sh_probe_tile(const ShProbeTile& tile, float x, float z, float tod_h
 
 std::array<float, 3> evaluate_sh_irradiance(const ShL1Rgb& sh, const std::array<float, 3>& n) {
   if (!sh.valid) return {0.0f, 0.0f, 0.0f};
-  const float basis[4] = {1.0f, -n[1], n[2], -n[0]};
+  const float basis[4] = {kShBasisL0, -kShBasisL1 * n[1], kShBasisL1 * n[2], -kShBasisL1 * n[0]};
   std::array<float, 3> rgb{};
   for (int ch = 0; ch < 3; ++ch) {
     float v = 0.0f;

@@ -14,8 +14,13 @@ namespace world {
 // ---- MeshCollisionWorld ----
 
 void MeshCollisionWorld::set_ground(std::shared_ptr<drive::MeshGround> mesh) {
+  (void)swap_ground(std::move(mesh));
+}
+
+std::shared_ptr<drive::MeshGround> MeshCollisionWorld::swap_ground(std::shared_ptr<drive::MeshGround> mesh) {
   mesh_.swap(mesh);
   collision_trace::commit(mesh, mesh_, false);
+  return mesh;
 }
 
 void MeshCollisionWorld::set_route_ground(std::shared_ptr<drive::MeshGround> mesh) {

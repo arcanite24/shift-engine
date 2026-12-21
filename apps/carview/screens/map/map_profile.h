@@ -41,6 +41,20 @@ struct MapRouteEndpoint {
   bool valid() const { return cell_x >= 0 && cell_x < 8 && cell_y >= 0 && cell_y < 8 && size > 0.0f; }
 };
 
+struct MapEllipseStyle {
+  MapProfileColor fill{255, 255, 255, 255};
+  MapProfileColor alpha_mask{0, 0, 0, 51};
+  int sort_order = 21;
+  bool valid = false;
+};
+
+struct MapVisibleRange {
+  float min_distance = 0.0f;
+  float min_fade_distance = 0.0f;
+  float max_distance = 2800.0f;
+  float max_fade_distance = 2400.0f;
+};
+
 struct MapTileLayer {
   std::string texture;
   int columns = 0;
@@ -118,10 +132,14 @@ struct MapProfileStyle {
   std::vector<MapLineSymbolizer> roads;
   std::vector<MapLineSymbolizer> track;
   std::vector<MapLineSymbolizer> route;
+  std::vector<MapLineSymbolizer> group_route;
+  std::vector<MapLineSymbolizer> boundary;
+  MapEllipseStyle barn_find_ellipse;
   MapRouteEndpoint endpoint;
   std::unordered_map<std::string, std::pair<int, int>> icon_cells;
   std::vector<MapTileLayer> backgrounds;
   std::unordered_map<std::string, MapActivityIcon> activity_icons;
+  std::unordered_map<std::string, MapVisibleRange> activity_visible_ranges;
   std::unordered_map<std::string, MapActivityIcon> career_new_icons;
   std::unordered_map<std::string, float> career_new_offset_z;
   std::unordered_map<std::string, MapRevealTimeline> reveals;

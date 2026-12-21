@@ -120,10 +120,7 @@ void decode_all_xds_into_bake(const VfsCarSource& src, const shift::vfs::Virtual
     bt.name = base;
     bt.format = cars::bake::TextureFormat(uint32_t(blocks.format));
     bt.swizzle = blocks.swizzle;
-    const bool is_linear_tex = base.find("nrm") != std::string::npos || base.find("normal") != std::string::npos ||
-                               base.find("_norm") != std::string::npos || base.find("mask") != std::string::npos ||
-                               base.find("damage") != std::string::npos;
-    bt.srgb = !is_linear_tex;
+    bt.srgb = blocks.header.gamma;
     bt.levels.reserve(blocks.levels.size());
     for (auto& lvl : blocks.levels) bt.levels.push_back({lvl.width, lvl.height, std::move(lvl.blocks)});
     if (stats && !stats->has_real_xds_texture && base.find("nodamage") != std::string::npos) {
@@ -227,7 +224,7 @@ void assign_subsection_slots(cars::bake::Subsection& s, cars::bake::Role role, c
     // albedo while slot[3] still binds tyre:tread_nrm / tyre:sidewall_nrm for 3D tread relief.
     return;
   }
-  s.slots[0] = "@atlas";
+  if (s.material != cars::bake::MaterialClass::kGauge) s.slots[0] = "@atlas";
   switch (s.material) {
     case cars::bake::MaterialClass::kInterior:
       if (t == "wood" || t == "cockpit_wood") {
@@ -239,7 +236,11 @@ void assign_subsection_slots(cars::bake::Subsection& s, cars::bake::Role role, c
       }
       break;
     case cars::bake::MaterialClass::kGauge:
-      s.slots[1] = own_ref("interior_lod0.xds", "interior.xds");
+      if (t.find("gauge_emissive") != std::string::npos && own.count("interior_emissive_lod0.xds")) {
+        s.slots[1] = "car:interior_emissive_lod0.xds";
+      } else {
+        s.slots[1] = own_ref("interior_lod0.xds", "interior.xds");
+      }
       break;
     case cars::bake::MaterialClass::kLamp:
       s.slots[1] = own_ref("lights_lod0.xds", "lights.xds");
@@ -470,9 +471,9 @@ void populate_car_info_defaults(const VfsCarSource& src, const shift::catalog::I
                       : (own.count("nodamage.xds") ? "nodamage.xds" : col.atlas_lod0);
   const auto swatches = catalog.query_car_oem_paints(info.car_id);
   if (swatches.empty()) {
-    append_vfs_oem_colours(std::span<const shift::catalog::CatalogPaintSwatch>(&fallback, 1), col, info.colours);
+    append_vfs_oem_colours(std::span<const shift::catalog::CatalogPaintSwatch>(&fallback, 1), col, info.colours, &own);
   } else {
-    append_vfs_oem_colours(swatches, col, info.colours);
+    append_vfs_oem_colours(swatches, col, info.colours, &own);
   }
 
   std::array<float, 3> bmin{FLT_MAX, FLT_MAX, FLT_MAX};
@@ -524,6 +525,21 @@ void load_vfs_paint_settings(const VfsCarSource& src, const VfsCarSource& shared
   constexpr std::string_view suffix = ".xml";
   for (const auto& member : src.members) {
     const std::string name = basename_lower(member);
+    if (name == "shadersettings.xml") {
+      (void)cars::parse_car_shader_settings_xml(read_xml(src, member), out.paint.overrides);
+      continue;
+    }
+    if (name == "rimshadersettings.xml") {
+      (void)cars::parse_rim_shader_settings_xml(read_xml(src, member), out.paint.overrides.rim);
+      continue;
+    }
+    if (name == "brakeshadersettings.xml") {
+      if (cars::parse_shader_settings_xml(read_xml(src, member), out.paint.overrides.brake.params)) {
+        out.paint.overrides.brake.has_override = true;
+        out.paint.overrides.loaded_any = true;
+      }
+      continue;
+    }
     if (!name.starts_with(prefix) || !name.ends_with(suffix) || name.size() <= prefix.size() + suffix.size()) continue;
     const char* end = name.data() + name.size() - suffix.size();
     int sequence = 0;

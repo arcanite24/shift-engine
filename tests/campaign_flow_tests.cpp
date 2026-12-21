@@ -6,11 +6,11 @@
 #include <vector>
 #include <cctype>
 
-#include "campaign_director.h"
-#include "first_time_career_ui.h"
-#include "campaign_ui.h"
 #include "drive/save.h"
 #include "fmv_player.h"
+#include "games/fh1/gameplay/campaign_director.h"
+#include "games/fh1/gameplay/campaign_ui.h"
+#include "games/fh1/gameplay/first_time_career_ui.h"
 #include "race/campaign_flow.h"
 #include "race/showcase.h"
 #include "ui.h"

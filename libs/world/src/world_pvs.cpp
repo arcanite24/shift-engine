@@ -184,7 +184,7 @@ PvsFilterResult PvsEvaluator::filter_visible_models(const fh1data::PvszZone& zon
 
     const fh1::PvsObject& obj = object_table.objects[obj_id];
     const uint16_t member = obj.member;
-    if (member == 0) continue;
+    if (member == 0 && !object_table.model_lists_zero_based) continue;
 
     const fh1data::PvszPlacement& placement = zone.placements[i];
     const bool is_ws = placement.is_world_space();
@@ -212,7 +212,8 @@ PvsFilterResult PvsEvaluator::filter_visible_models(const fh1data::PvszZone& zon
     }
 
     double dist_sq = 0.0;
-    const size_t obb_idx = static_cast<size_t>(member - 1u);
+    const size_t obb_idx =
+        object_table.model_lists_zero_based ? static_cast<size_t>(member) : static_cast<size_t>(member - 1u);
     if (obb_idx < object_table.model_obbs.size()) {
       const PvsObb obb = PvsObb::from_model_obb(object_table.model_obbs[obb_idx]).transformed_by_placement(placement);
       dist_sq = obb.closest_distance_sq_game(camera_game);

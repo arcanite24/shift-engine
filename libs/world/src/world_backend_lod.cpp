@@ -1,6 +1,7 @@
 #include "world_backend_lod.h"
 
 #include <algorithm>
+#include <bit>
 #include <cctype>
 #include <cmath>
 #include <functional>
@@ -49,6 +50,44 @@ bool aabb_substantially_covers(const std::array<float, 3>& coarse_min, const std
   const float overlap_area = ox * oz;
   return coarse_area > 1e-3f && fine_area > 1e-3f && overlap_area >= 0.70f * coarse_area &&
          overlap_area >= 0.35f * fine_area;
+}
+
+bool is_non_terrain_lod0_object(std::string_view name) {
+  using shift::core::icontains_ascii;
+  return icontains_ascii(name, "Road") || icontains_ascii(name, "Barrier") || icontains_ascii(name, "Infieldblend") ||
+         icontains_ascii(name, "Fence") || icontains_ascii(name, "Sign") || icontains_ascii(name, "Rail") ||
+         icontains_ascii(name, "Curb");
+}
+
+bool overlaps_box_grid(const std::vector<LodAabb>& boxes, const std::array<float, 3>& box_min,
+                       const std::array<float, 3>& box_max) {
+  const float dx = box_max[0] - box_min[0];
+  const float dz = box_max[2] - box_min[2];
+  const float coarse_h = std::max(box_max[1] - box_min[1], 0.0f);
+  if (dx <= 1e-3f || dz <= 1e-3f || dx * dz <= 1e-3f) return false;
+  const float inv_dx = 8.0f / dx;
+  const float inv_dz = 8.0f / dz;
+  uint64_t occupied = 0ull;
+  for (const auto& fine : boxes) {
+    if (aabb_substantially_covers(box_min, box_max, fine.box_min, fine.box_max)) return true;
+    const float x0 = std::max(box_min[0], fine.box_min[0]);
+    const float x1 = std::min(box_max[0], fine.box_max[0]);
+    const float oy = std::min(box_max[1], fine.box_max[1]) - std::max(box_min[1], fine.box_min[1]);
+    const float z0 = std::max(box_min[2], fine.box_min[2]);
+    const float z1 = std::min(box_max[2], fine.box_max[2]);
+    if (x1 - x0 <= 2.0f || z1 - z0 <= 2.0f || oy <= -1.5f) continue;
+    // Preserve tall canyon cliffs/mountains when only flat road-level LOD0 sits below them.
+    if (coarse_h > 15.0f && oy < 0.65f * coarse_h) continue;
+    const int gx0 = std::clamp(int(std::ceil((x0 - box_min[0]) * inv_dx - 0.5f)), 0, 8);
+    const int gx1 = std::clamp(int(std::floor((x1 - box_min[0]) * inv_dx - 0.5f)), -1, 7);
+    const int gz0 = std::clamp(int(std::ceil((z0 - box_min[2]) * inv_dz - 0.5f)), 0, 8);
+    const int gz1 = std::clamp(int(std::floor((z1 - box_min[2]) * inv_dz - 0.5f)), -1, 7);
+    if (gx0 > gx1 || gz0 > gz1) continue;
+    const uint64_t row_mask = ((1ull << (gx1 - gx0 + 1)) - 1ull) << gx0;
+    for (int gz = gz0; gz <= gz1; ++gz) occupied |= (row_mask << (gz * 8));
+    if (std::popcount(occupied) >= 46) return true;  // >= 46/64 (~72%) unique 2D cell coverage
+  }
+  return false;
 }
 
 bool placement_matrix_valid(const fh1::Placement& pl) {
@@ -208,7 +247,8 @@ bool is_skipped_world_visual_object(std::string_view name, bool is_showroom) {
   if (is_showroom) return false;
   if (lo.find("area_") != std::string::npos && lo.find("_cubemap") != std::string::npos) return true;
   return has_any({"shadowmountain", "shadowbox", "shadow_terrain", "terrainshadow", "foothills_grass", "collision",
-                  "sumo_marker", "marker_states", "temp_arrow_pointer", "glow_01"});
+                  "sumo_marker", "marker_states", "temp_arrow_pointer", "glow_01", "light_pollution",
+                  "lightpollution"});
 }
 
 uint8_t far_terrain_tier(std::string_view name) {
@@ -227,6 +267,18 @@ bool is_uberlod_terrain_proxy(std::string_view obj_name, std::string_view eff_na
     if (o.find(t) != std::string::npos) return false;
   }
   return true;
+}
+
+bool pvs_interval_visible(uint32_t flags, double lo, double hi, const std::array<float, 3>& d) {
+  if ((flags & pvs_flags::kLodMask) == 0u || (flags & pvs_flags::kBypassLod) != 0u) return true;
+  const double d0 = static_cast<double>(d[0]);
+  const double d1 = static_cast<double>(d[1]);
+  const double d2 = static_cast<double>(d[2]);
+  if ((flags & pvs_flags::kLod0) != 0u && lo < d0) return true;
+  if ((flags & pvs_flags::kLod1) != 0u && lo < d1 && hi >= d0) return true;
+  if ((flags & pvs_flags::kLod2) != 0u && lo < d2 && hi >= d1) return true;
+  if ((flags & pvs_flags::kLod2) != 0u && (flags & pvs_flags::kCullPastD2) == 0u && hi >= d2) return true;
+  return false;
 }
 
 bool pvs_placement_visible_main(const fh1::PvsObjectTable& pvs_table, uint32_t obj_id, const fh1data::PvszPlacement& pl,
@@ -252,19 +304,22 @@ bool pvs_placement_visible_main(const fh1::PvsObjectTable& pvs_table, uint32_t o
     const double distance_sq = obb.closest_distance_sq_game(focus_game);
     if (PvsEvaluator::evaluate_lod_tiers(flags, distance_sq, d)) return true;
     // A streamed snapshot outlives its focus point across prefetch lead + recenter travel;
-    // test both nearest and farthest reachable distances for world-space LOD tiers.
-    if (travel_m <= 0.0 || !pl.is_world_space()) return false;
+    // test exact [lo, hi] interval overlap for both world-space chunks and placed buildings.
+    if (travel_m <= 0.0) return false;
     const double dist = std::sqrt(distance_sq);
-    const double nearest = std::max(0.0, dist - travel_m);
-    if (PvsEvaluator::evaluate_lod_tiers(flags, nearest * nearest, d)) return true;
-    const double farthest = dist + travel_m;
-    return PvsEvaluator::evaluate_lod_tiers(flags, farthest * farthest, d);
+    const double hi_m = std::min(travel_m, 120.0);
+    return pvs_interval_visible(flags, std::max(0.0, dist - travel_m), dist + hi_m, d);
   }
   if (!pl.is_world_space()) {
     const double dx = focus_game[0] - static_cast<double>(pl.position[0]);
     const double dy = focus_game[1] - static_cast<double>(pl.position[1]);
     const double dz = focus_game[2] - static_cast<double>(pl.position[2]);
-    return PvsEvaluator::evaluate_lod_tiers(flags, dx * dx + dy * dy + dz * dz, d, PvsViewKind::kMain);
+    const double dist_sq = dx * dx + dy * dy + dz * dz;
+    if (PvsEvaluator::evaluate_lod_tiers(flags, dist_sq, d, PvsViewKind::kMain)) return true;
+    if (travel_m <= 0.0) return false;
+    const double dist = std::sqrt(dist_sq);
+    const double hi_m = std::min(travel_m, 120.0);
+    return pvs_interval_visible(flags, std::max(0.0, dist - travel_m), dist + hi_m, d);
   }
   return true;
 }
@@ -356,7 +411,9 @@ void WorldBackendLodFilter::register_model(const fh1::RenderModel& rmb, bool is_
       middist_boxes_.push_back({std::max(lod, 0), bmin, bmax});
     }
     if (is_primary && tier == 0u && lod == 0) {
-      lod0_boxes_.push_back({0, bmin, bmax});
+      if (!is_non_terrain_lod0_object(obj.name)) {
+        lod0_boxes_.push_back({0, bmin, bmax});
+      }
       has_lod0_obj = true;
       for (int k = 0; k < 3; ++k) {
         chunk_min[size_t(k)] = std::min(chunk_min[size_t(k)], bmin[size_t(k)]);
@@ -371,18 +428,12 @@ void WorldBackendLodFilter::register_model(const fh1::RenderModel& rmb, bool is_
 
 bool WorldBackendLodFilter::overlaps_fine_lod0(const std::array<float, 3>& box_min,
                                                const std::array<float, 3>& box_max) const {
-  for (const auto& fine : lod0_boxes_) {
-    if (aabb_substantially_covers(box_min, box_max, fine.box_min, fine.box_max)) return true;
-  }
-  return false;
+  return overlaps_box_grid(lod0_boxes_, box_min, box_max);
 }
 
 bool WorldBackendLodFilter::overlaps_middist(const std::array<float, 3>& box_min,
                                              const std::array<float, 3>& box_max) const {
-  for (const auto& mid : middist_boxes_) {
-    if (aabb_substantially_covers(box_min, box_max, mid.box_min, mid.box_max)) return true;
-  }
-  return false;
+  return overlaps_box_grid(middist_boxes_, box_min, box_max);
 }
 
 bool WorldBackendLodFilter::is_object_suppressed(const std::string& family, int lod,
@@ -405,29 +456,40 @@ bool WorldBackendLodFilter::is_object_suppressed(const std::string& family, int 
       }
     }
   }
-  if (far_tier >= 2u && (overlaps_fine_lod0(box_min, box_max) || overlaps_middist(box_min, box_max))) return true;
-  if (is_secondary_chunk) {
-    if (overlaps_fine_lod0(box_min, box_max)) return true;
-  }
+  // Suppress coarse secondary non-MIDDIST shells and UberLOD proxies (far_tier >= 2) whenever
+  // fine LOD0 covers their 2D footprint; MIDDIST (far_tier == 1) is complementary valley ground.
+  if (((is_secondary_chunk && far_tier != 1u) || far_tier >= 2u) && overlaps_fine_lod0(box_min, box_max)) return true;
+  if (far_tier >= 2u && overlaps_middist(box_min, box_max)) return true;
   return false;
 }
 
 bool WorldBackendLodFilter::is_secondary_chunk_suppressed(const fh1::RenderModel& rmb) const {
-  if (lod0_chunk_boxes_.empty()) return false;
-  std::array<float, 3> cmin{}, cmax{};
-  for (int i = 0; i < 3; ++i) {
-    cmin[size_t(i)] = std::min(rmb.box_min[size_t(i)], rmb.box_max[size_t(i)]);
-    cmax[size_t(i)] = std::max(rmb.box_min[size_t(i)], rmb.box_max[size_t(i)]);
+  if (lod0_chunk_boxes_.empty() || rmb.objects.empty()) return false;
+  std::array<float, 3> bmin{1e30f, 1e30f, 1e30f};
+  std::array<float, 3> bmax{-1e30f, -1e30f, -1e30f};
+  bool valid = false;
+  for (const auto& obj : rmb.objects) {
+    if (obj.vertex_count == 0u || obj.stride < 12u) continue;
+    std::array<float, 3> obmin{}, obmax{};
+    compute_rmb_object_bounds(obj, rmb, obmin, obmax);
+    if (obmin[0] > obmax[0]) continue;
+    valid = true;
+    for (int k = 0; k < 3; ++k) {
+      bmin[size_t(k)] = std::min(bmin[size_t(k)], obmin[size_t(k)]);
+      bmax[size_t(k)] = std::max(bmax[size_t(k)], obmax[size_t(k)]);
+    }
   }
+  if (!valid) return false;
   for (const auto& fine : lod0_chunk_boxes_) {
-    if (aabb_substantially_covers(cmin, cmax, fine.box_min, fine.box_max)) return true;
+    if (aabb_substantially_covers(bmin, bmax, fine.box_min, fine.box_max)) return true;
   }
   return false;
 }
 
 bool PlacedLodDeduplicator::try_add(const fh1::PvsObjectTable& pvs_table, uint32_t mid, uint32_t oid, double gx,
                                     double gy, double gz, double focus_x, double focus_z, double prop_rad,
-                                    const fh1::Placement& pl, std::vector<PlacedPropWork>& items) {
+                                    const fh1::Placement& pl, std::vector<PlacedPropWork>& items,
+                                    const PvsLodSpec& pvs_lod) {
   if (mid == 0u || !std::isfinite(gx) || !std::isfinite(gy) || !std::isfinite(gz)) return false;
   const double dx = gx - focus_x;
   const double dz = gz - focus_z;
@@ -444,14 +506,16 @@ bool PlacedLodDeduplicator::try_add(const fh1::PvsObjectTable& pvs_table, uint32
   if (oid < pvs_table.objects.size()) {
     const uint32_t flags = pvs_object_flags(pvs_table.objects[oid]);
     rank = pvs_lod_tier_rank(flags);
-    if ((flags & pvs_flags::kLodMask) != 0u) {
+    // When GPU per-placement 4-tier OBB PVS-LOD is active, allow distinct LOD siblings to coexist
+    // so world_cull.comp switches smoothly at exact d0/d1/d2 without CPU popping.
+    if (!pvs_lod.valid() && (flags & pvs_flags::kLodMask) != 0u) {
       const uint32_t root_oid = pvs_lod_chain_root(pvs_table, oid);
       const uint64_t root_key = pack_id_pos3_key(root_oid, qx, qy, qz);
       auto it = lod_root_pos_to_index_.find(root_key);
       if (it != lod_root_pos_to_index_.end()) {
         auto& prev = items[it->second];
         if (rank < prev.lod_rank) {
-          prev = PlacedPropWork{mid, oid, rank, qx, qz, d2, pl};
+          prev = PlacedPropWork{mid, oid, rank, qx, qz, d2, pl, pvs_lod};
           return false;
         }
         // Keep distinct sub-object meshes sharing the same LOD tier & position (e.g. trunk + canopy).
@@ -462,7 +526,7 @@ bool PlacedLodDeduplicator::try_add(const fh1::PvsObjectTable& pvs_table, uint32
     }
   }
 
-  items.push_back(PlacedPropWork{mid, oid, rank, qx, qz, d2, pl});
+  items.push_back(PlacedPropWork{mid, oid, rank, qx, qz, d2, pl, pvs_lod});
   return true;
 }
 
@@ -510,12 +574,50 @@ fh1::Placement pvsz_placement_to_file_placement(const fh1data::PvszPlacement& pl
   return pl;
 }
 
+double effective_pvs_travel_margin(const StreamingPolicy& policy) {
+  return std::max(policy.pvs_coverage_safety_m, policy.prefetch_max_lead_m + policy.visual_recenter_m + 120.0);
+}
+
+uint32_t resolve_world_draw_lod_flags(uint8_t mat_fade, bool has_pvs_lod) {
+  if (has_pvs_lod) return 0u;
+  return (mat_fade >= 1u && mat_fade <= 3u) ? (64u << mat_fade) : 0u;
+}
+
 void PvszStreamWork::init(const fh1::PvsObjectTable& pvs_table) {
   main_mask.build(pvs_table);
 }
 
 void PvszStreamWork::add_primary(uint32_t mid) {
   if (mid > 0u && seen_primary.insert(mid).second) primary_world_ids.push_back(mid);
+}
+
+void PvszStreamWork::record_world_lod_spec(uint32_t mid, const PvsLodSpec& lod_spec, bool from_active_zone) {
+  // Active hex zone (ring 0) is authoritative for world chunk PVS-LOD; never let
+  // neighboring rings (ring > 0) erase or widen an active-zone LOD guard.
+  if (!from_active_zone && active_zone_lod_mids.count(mid) != 0u) return;
+  if (!lod_spec.valid()) {
+    unguarded_world_mids.insert(mid);
+    world_lod_specs.erase(mid);
+    if (from_active_zone) active_zone_lod_mids.insert(mid);
+    return;
+  }
+  if (unguarded_world_mids.count(mid) != 0u) return;
+  if (from_active_zone) active_zone_lod_mids.insert(mid);
+  auto [it, inserted] = world_lod_specs.emplace(mid, lod_spec);
+  if (inserted) return;
+  const float dx = it->second.obb_center_game[0] - lod_spec.obb_center_game[0];
+  const float dy = it->second.obb_center_game[1] - lod_spec.obb_center_game[1];
+  const float dz = it->second.obb_center_game[2] - lod_spec.obb_center_game[2];
+  if (dx * dx + dy * dy + dz * dz > 1.0f) {
+    unguarded_world_mids.insert(mid);
+    world_lod_specs.erase(it);
+    return;
+  }
+  it->second.pvs_flags |= (lod_spec.pvs_flags & 0x3800u);
+  if ((lod_spec.pvs_flags & 0x4000u) == 0u) it->second.pvs_flags &= ~0x4000u;
+  it->second.d0_sq = std::max(it->second.d0_sq, lod_spec.d0_sq);
+  it->second.d1_sq = std::max(it->second.d1_sq, lod_spec.d1_sq);
+  it->second.d2_sq = std::max(it->second.d2_sq, lod_spec.d2_sq);
 }
 
 void PvszStreamWork::finalize_world_lists() {

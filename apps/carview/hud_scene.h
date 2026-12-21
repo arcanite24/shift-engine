@@ -100,9 +100,16 @@ BigPaneQuadCrop compute_bigpane_quad_crop(const std::array<float, 4>& rect, floa
                                           float tex0_v_offset, uint32_t tex0_addr_u, uint32_t tex0_addr_v,
                                           float tex1_u_scale, float tex1_u_offset, float tex1_v_offset);
 
+// Transparent hash for heterogeneous string_view lookups into SceneBindings::by_name.
+struct TransparentStringHash {
+  using is_transparent = void;
+  size_t operator()(std::string_view sv) const noexcept { return std::hash<std::string_view>{}(sv); }
+  size_t operator()(const std::string& s) const noexcept { return std::hash<std::string_view>{}(s); }
+};
+
 // Binding table passed to SceneDraw::draw_subtree().
 struct SceneBindings {
-  std::unordered_map<std::string, NodeOverride> by_name;
+  std::unordered_map<std::string, NodeOverride, TransparentStringHash, std::equal_to<>> by_name;
   std::unordered_map<int, NodeOverride> by_node;
   std::unordered_map<int, NodeAnim> anim;  // by node index (SceneTimeline::apply)
   bool ignore_zero_alpha = false;  // treat BSG opacity==0 as 1.0 unless overridden
@@ -139,7 +146,7 @@ class SceneDraw {
   // Slash-separated path lookup (e.g. "PopularityBar/Text_Rank") under `under`.
   int find_path(std::string_view slash_path, int under = -1) const;
   // Direct child node indices of `parent`.
-  std::vector<int> children_of(int parent) const;
+  const std::vector<int>& children_of(int parent) const;
   // A model node's first texture as a ui_texture key; empty: none.
   std::string texture_key_of(int node) const;
   // Object name for a node index (empty if none).

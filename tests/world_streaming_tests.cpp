@@ -155,6 +155,8 @@ void test_lod_filter_and_hidden_helpers() {
   // Hidden retail E3 reset markers and editor helper meshes must be filtered.
   CHECK(world::is_skipped_world_visual_object("Temp_Arrow_Pointer", false));
   CHECK(world::is_skipped_world_visual_object("Glow_01", false));
+  CHECK(world::is_skipped_world_visual_object("Festival_Light_Pollution_01", false));
+  CHECK(world::is_skipped_world_visual_object("FH1_LightPollution_Plane", false));
   CHECK(!world::is_skipped_world_visual_object("TERR_Area_26_11_LOD01", false));
   CHECK(!world::is_skipped_world_visual_object("NICE_SeaPlane_LOD02", false));
 

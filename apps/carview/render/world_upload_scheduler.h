@@ -7,8 +7,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <memory>
 #include <mutex>
+#include <span>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "renderer_internal.h"
@@ -55,6 +58,11 @@ struct HostState {
   WorldUploadSlicePlan plan;
   WorldPublicationGenerations gens;
   bool arena_active = false;
+  std::shared_ptr<const std::unordered_set<uint64_t>> live_keys;
+  uint64_t live_keys_gen = UINT64_MAX;
+  std::unordered_set<uint32_t> priority_textures;
+  uint64_t priority_gen = 0;
+  uint64_t applied_priority_gen = 0;
 };
 
 struct Registry {
@@ -73,7 +81,7 @@ inline uint64_t live_upload_budget_bytes() {
 #elif defined(__APPLE__)
   uint64_t budget = 8ull << 20;
 #else
-  uint64_t budget = 16ull << 20;  // 16 MiB/submit keeps graphics queue latency < 2 ms
+  uint64_t budget = 6ull << 20;  // 6 MiB/submit keeps 144 Hz graphics queue latency < 0.8 ms
 #endif
   if (const char* e = std::getenv("SHIFT_WORLD_UPLOAD_BUDGET_MB"); e && *e) {
     const long mb = std::atol(e);
@@ -83,16 +91,13 @@ inline uint64_t live_upload_budget_bytes() {
 }
 
 inline uint32_t live_upload_max_regions() {
-  return 512u;
+  return 256u;
 }
 
-// Phase 5A: optional same-family secondary transfer queue for decoupled world copy submits
-// (reversible via SHIFT_ASYNC_WORLD_TRANSFER=0; requires transfer_queue != VK_NULL_HANDLE).
+// Optional same-family secondary transfer queue for decoupled world copy submits.
 inline bool use_async_world_transfer(VkQueue transfer_queue) {
   if (transfer_queue == VK_NULL_HANDLE) return false;
-  if (const char* e = std::getenv("SHIFT_ASYNC_WORLD_TRANSFER"); e && *e) {
-    return e[0] == '1';
-  }
+  if (const char* e = std::getenv("SHIFT_ASYNC_WORLD_TRANSFER"); e && *e) return e[0] == '1';
   return false;
 }
 
@@ -274,6 +279,117 @@ inline void erase_host(const void* key) {
   auto& reg = registry();
   std::lock_guard<std::mutex> lock(reg.mutex);
   reg.hosts.erase(key);
+}
+
+// Pre-copy WAR barrier so recycled arena copies never race against in-flight vertex/index reads.
+inline void arena_war_barrier(VkCommandBuffer cmd, VkBuffer vertices, VkBuffer indices,
+                              const std::vector<WorldGpu::Copy>& v_copies,
+                              const std::vector<WorldGpu::Copy>& i_copies) {
+  VkBufferMemoryBarrier bb[2]{};
+  uint32_t n = 0;
+  constexpr VkAccessFlags kSrc = VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_INDEX_READ_BIT;
+  auto add = [&](VkBuffer buf) {
+    bb[n++] = {VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
+               nullptr,
+               kSrc,
+               VK_ACCESS_TRANSFER_WRITE_BIT,
+               VK_QUEUE_FAMILY_IGNORED,
+               VK_QUEUE_FAMILY_IGNORED,
+               buf,
+               0,
+               VK_WHOLE_SIZE};
+  };
+  if (!v_copies.empty() && vertices) add(vertices);
+  if (!i_copies.empty() && indices) add(indices);
+  if (n > 0)
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_VERTEX_INPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, n, bb,
+                         0, nullptr);
+}
+
+template <typename DrawList, typename ContainsFn>
+inline void sync_live_keys(const void* key, const DrawList& draws, ContainsFn&& contains_fn) {
+  uint64_t cur_gen = 0;
+  {
+    auto& reg = registry();
+    std::lock_guard<std::mutex> lock(reg.mutex);
+    const auto& h = reg.hosts[key];
+    cur_gen = h.gens.content_gen;
+    if (h.live_keys && h.live_keys_gen == cur_gen) return;
+  }
+  auto keys = std::make_shared<std::unordered_set<uint64_t>>();
+  keys->reserve(draws.size() * 2u + 16u);
+  for (const auto& d : draws) {
+    if (d.resident && (d.index_count > 0u || d.hidden_index_count > 0u) && d.key != 0u && contains_fn(d.key))
+      keys->insert(d.key);
+  }
+  std::shared_ptr<const std::unordered_set<uint64_t>> old;
+  {
+    auto& reg = registry();
+    std::lock_guard<std::mutex> lock(reg.mutex);
+    auto& h = reg.hosts[key];
+    old = std::move(h.live_keys);
+    h.live_keys = std::move(keys);
+    h.live_keys_gen = cur_gen;
+  }
+}
+
+inline std::shared_ptr<const std::unordered_set<uint64_t>> live_keys(const void* key) {
+  auto& reg = registry();
+  std::lock_guard<std::mutex> lock(reg.mutex);
+  const auto it = reg.hosts.find(key);
+  return it == reg.hosts.end() ? nullptr : it->second.live_keys;
+}
+
+inline void clear_live_keys(const void* key) {
+  std::shared_ptr<const std::unordered_set<uint64_t>> old;
+  {
+    auto& reg = registry();
+    std::lock_guard<std::mutex> lock(reg.mutex);
+    if (auto it = reg.hosts.find(key); it != reg.hosts.end()) {
+      old = std::move(it->second.live_keys);
+      it->second.live_keys_gen = UINT64_MAX;
+    }
+  }
+}
+
+inline void set_priority_textures(const void* key, std::span<const uint32_t> records) {
+  if (!key || records.empty()) return;
+  auto& reg = registry();
+  std::lock_guard<std::mutex> lock(reg.mutex);
+  auto& h = reg.hosts[key];
+  h.priority_textures.clear();
+  h.priority_textures.reserve(records.size() * 2u + 8u);
+  for (uint32_t r : records) h.priority_textures.insert(r);
+  ++h.priority_gen;
+}
+
+template <typename Deque, typename Entry>
+inline void enqueue_deferred_texture(const void* key, uint32_t rec, Deque& q, Entry&& entry) {
+  bool front = false;
+  {
+    auto& reg = registry();
+    std::lock_guard<std::mutex> lock(reg.mutex);
+    const auto it = reg.hosts.find(key);
+    front = (it != reg.hosts.end() && it->second.priority_textures.count(rec) != 0u);
+  }
+  front ? q.push_front(std::move(entry)) : q.push_back(std::move(entry));
+}
+
+template <typename Deque>
+inline bool prioritize_deferred_queue(const void* key, Deque& q) {
+  if (q.empty()) return false;
+  std::unordered_set<uint32_t> prio;
+  {
+    auto& reg = registry();
+    std::lock_guard<std::mutex> lock(reg.mutex);
+    const auto it = reg.hosts.find(key);
+    if (it == reg.hosts.end() || it->second.priority_gen == it->second.applied_priority_gen) return true;
+    it->second.applied_priority_gen = it->second.priority_gen;
+    if (it->second.priority_textures.empty()) return true;
+    prio = it->second.priority_textures;
+  }
+  std::stable_partition(q.begin(), q.end(), [&](const auto& e) { return e.data && prio.count(e.data->record) != 0u; });
+  return true;
 }
 
 }  // namespace world_upload_scheduler

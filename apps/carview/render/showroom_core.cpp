@@ -1,5 +1,6 @@
 // Title-agnostic Showroom core helpers: part/LOD classification, texture slot resolution,
 // and GPU resource teardown.
+#include "render/particle_gpu_pool.h"
 #include "showroom_internal.h"
 
 #include <algorithm>
@@ -11,6 +12,10 @@
 #include <vector>
 
 #include "cars/bake.h"
+#include "render/showroom_damage_deform.h"
+#include "render/showroom_driver_variants.h"
+#include "render/world_cubemap_upload.h"
+#include "render/world_draw_grid.h"
 #include "shift/core/string_utils.h"
 
 namespace carview {
@@ -176,6 +181,7 @@ void Showroom::destroy_sky_and_vfx_resources(VkDevice d) {
   r_.destroy_image(headlight_cookie_);
   destroy_ubo_ring(headlights_ubo_);
   destroy_dyn_buffer(car_inst_buf_);
+  destroy_world_materials_gpu();
   r_.destroy_buffer(empty_inst_ssbo_);
   destroy_dyn_buffer(particle_buf_);
   destroy_dyn_buffer(skid_asphalt_buf_);
@@ -192,18 +198,22 @@ void Showroom::destroy_sky_and_vfx_resources(VkDevice d) {
   pgeo_active_draws_.clear();
   destroy_dyn_buffer(spectator_buf_);
   r_.destroy_image(spectator_atlas_);
+  r_.destroy_image(spectator_sprites_tex_);
   spectator_set_ = VK_NULL_HANDLE;
+  spectator_sprites_set_ = VK_NULL_HANDLE;
   destroy_dyn_buffer(showcase_buf_);
   destroy_dyn_buffer(driver_buf_);
   r_.destroy_image(showcase_tex_);
-  r_.destroy_image(particle_atlas_);
+  if (particle_gpu_pool_) {
+    particle_gpu_pool_->destroy(d, r_.allocator_);
+    particle_gpu_pool_.reset();
+  }
   r_.destroy_image(skid_asphalt_tex_);
   r_.destroy_image(skid_rut_tex_);
   if (particle_alpha_pipe_) vkDestroyPipeline(d, particle_alpha_pipe_, nullptr);
   if (particle_add_pipe_) vkDestroyPipeline(d, particle_add_pipe_, nullptr);
   if (particle_pipe_layout_) vkDestroyPipelineLayout(d, particle_pipe_layout_, nullptr);
   if (particle_set_layout_) vkDestroyDescriptorSetLayout(d, particle_set_layout_, nullptr);
-  if (particle_pool_) vkDestroyDescriptorPool(d, particle_pool_, nullptr);
   if (particle_sampler_) vkDestroySampler(d, particle_sampler_, nullptr);
   if (particle_depth_sampler_) vkDestroySampler(d, particle_depth_sampler_, nullptr);
   if (skid_pipe_) vkDestroyPipeline(d, skid_pipe_, nullptr);
@@ -213,7 +223,10 @@ void Showroom::destroy_sky_and_vfx_resources(VkDevice d) {
   if (skid_sampler_) vkDestroySampler(d, skid_sampler_, nullptr);
 }
 
+Showroom::Showroom(Renderer& renderer) : r_(renderer) {}
+
 Showroom::~Showroom() {
+  world_draw_grid::erase(this);
   clear_smash_hide_state();
   clear_world_cutout_cache();
   VkDevice d = r_.device_;
@@ -234,6 +247,8 @@ Showroom::~Showroom() {
   r_.destroy_image(car_dirt_mask_);
   r_.destroy_image(shared_glass_crack_);
   r_.destroy_image(driver_tex_);
+  destroy_driver_race_variant(this);
+  clear_showroom_damage_morphs(this);
   for (auto& dt : driver_traffic_tex_) r_.destroy_image(dt);
   r_.destroy_buffer(vertex_buffer_);
   r_.destroy_buffer(index_buffer_);

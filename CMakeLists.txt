@@ -70,12 +70,15 @@ if(MSVC)
     $<$<COMPILE_LANGUAGE:C,CXX>:/MP>
     $<$<COMPILE_LANGUAGE:CXX>:/EHsc>)
   add_compile_options(
+    $<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<CONFIG:Release>>:/O2>
+    $<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<CONFIG:Release>>:/Ob3>
     $<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<CONFIG:Release>>:/Gw>
     $<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<CONFIG:Release>>:/Gy>
     $<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<CONFIG:Release>>:/Oi>
     $<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<CONFIG:Release>>:/Ot>
-    $<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<CONFIG:Release>>:/Zc:inline>
-    $<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<CONFIG:Release>>:/fp:contract>)
+    $<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<CONFIG:Release>>:/Zc:inline>)
+  add_compile_definitions(
+    $<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<CONFIG:Release>>:NDEBUG>)
   if(CMAKE_SIZEOF_VOID_P EQUAL 8 AND SHIFT_WIN_ARCH
      AND NOT CMAKE_VS_PLATFORM_NAME STREQUAL "ARM64"
      AND NOT CMAKE_SYSTEM_PROCESSOR MATCHES "ARM64|aarch64")

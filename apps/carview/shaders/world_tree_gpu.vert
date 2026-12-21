@@ -74,8 +74,30 @@ layout(location = 5) flat out vec2 v_fade;
 layout(location = 6) flat out uint v_draw;
 layout(location = 7) out vec2 v_uv2;
 layout(location = 8) flat out float v_emissive_thresh;
+layout(location = 9) out vec4 v_tangent;
+layout(location = 10) flat out uint v_mat_id;
+
+vec3 unpack_oct_norm_u16(uint p) {
+  int ix = int(p & 0xFFu);
+  int iy = int((p >> 8u) & 0xFFu);
+  if (ix >= 128) ix -= 256;
+  if (iy >= 128) iy -= 256;
+  float ox = float(ix) / 127.0;
+  float oy = float(iy) / 127.0;
+  float oz = 1.0 - abs(ox) - abs(oy);
+  float x = ox, y = oy;
+  if (oz < 0.0) {
+    float t = -oz;
+    x += (x >= 0.0) ? -t : t;
+    y += (y >= 0.0) ? -t : t;
+  }
+  float l = length(vec3(x, y, oz));
+  return l > 1e-5 ? (vec3(x, y, oz) / l) : vec3(0.0, 1.0, 0.0);
+}
 
 void main() {
+  v_tangent = vec4(0.0);
+  v_mat_id = 0u;
   const uint tid = visible_indices[uint(gl_InstanceIndex)];
   const TreeInstanceGpu t = trees[tid];
   const int kQuad[6] = int[6](0, 1, 2, 0, 2, 3);
@@ -91,77 +113,53 @@ void main() {
   const vec3 to_eye = frame.eye.xyz - world.xyz;
   const float eye_dist = length(to_eye);
 
-  // Smooth LOD billboard cross-fade (v_fade.x = fade-in, v_fade.y = far fade-out) using world_fade.
+  // Per-billboard kind-7 .pgeo [near, far] range in col_tex.y (fallback to world_fade when unauthored).
   v_fade = vec2(1.0, 0.0);
-  if (frame.world_fade.y > 0.0) {
-    const uint draw_flags = uint(round(items[t.col_tex.z].params.y));
-    const bool full_uv = (t.uv_rect.x <= 0.001 && t.uv_rect.y <= 0.001 &&
-                          t.uv_rect.z >= 0.999 && t.uv_rect.w >= 0.999);
-    const bool is_distant_proxy = ((draw_flags & kFlagLodFar) != 0u) && full_uv;
-    float s = 1.0;
-    if (is_distant_proxy) {
-      // Complementary cross-fade matching 3D tree props fading out across [world_fade.z, world_fade.w].
-      const float near_end = max(frame.world_fade.w, frame.world_fade.z + 1.0);
-      s = smoothstep(frame.world_fade.z, near_end, eye_dist);
-    } else {
-      // Smooth near-camera fade-in so roadside native tree sprites never pop or clip sharply.
-      const float near_start = 8.0;
-      const float near_end = near_start + min(max(frame.world_fade.y, 12.0), 18.0);
-      s = smoothstep(near_start, near_end, eye_dist);
-    }
-    // Keep tree billboard far-fade inside the 2600m gather radius so ridge trees fade out smoothly.
-    const float far_end = clamp(frame.world_fade.w * 4.5, 1400.0, 2550.0);
-    const float far_start = far_end - max(frame.world_fade.y * 8.0, 240.0);
-    const float e = smoothstep(far_start, far_end, eye_dist);
+  const vec2 nf = unpackHalf2x16(t.col_tex.y);
+  if (nf.y > 1.0) {
+    const float s = (nf.x > 1.0) ? smoothstep(nf.x * 0.88, nf.x + 16.0, eye_dist) : 1.0;
+    const float e = (nf.y < 50000.0) ? smoothstep(max(nf.y - 140.0, nf.x + 20.0), nf.y, eye_dist) : 0.0;
     v_fade = vec2(s, e);
     if (s <= 0.001 || e >= 0.999) {
       gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
-      v_position = vec3(0.0);
-      v_normal = vec3(0.0);
-      v_uv0 = vec2(0.0);
-      v_uv1 = vec2(0.0);
-      v_uv2 = vec2(0.0);
-      v_colour = vec4(0.0);
-      v_draw = t.col_tex.z;
-      v_emissive_thresh = 0.06;
+      v_position = vec3(0.0); v_normal = vec3(0.0); v_uv0 = vec2(0.0); v_uv1 = vec2(0.0);
+      v_uv2 = vec2(0.0); v_colour = vec4(0.0); v_draw = t.col_tex.z; v_emissive_thresh = 0.06;
+      return;
+    }
+  } else if (frame.world_fade.y > 0.0) {
+    const float far_end = clamp(frame.world_fade.w * 4.5, 1400.0, 2550.0);
+    const float far_start = far_end - max(frame.world_fade.y * 8.0, 240.0);
+    const float e = smoothstep(far_start, far_end, eye_dist);
+    v_fade = vec2(1.0, e);
+    if (e >= 0.999) {
+      gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+      v_position = vec3(0.0); v_normal = vec3(0.0); v_uv0 = vec2(0.0); v_uv1 = vec2(0.0);
+      v_uv2 = vec2(0.0); v_colour = vec4(0.0); v_draw = t.col_tex.z; v_emissive_thresh = 0.06;
       return;
     }
   }
 
-  vec3 r_axis = cross(u_axis, to_eye);
+  const uint mode = (t.col_tex.w >> 16u) & 3u;
+  const bool has_bn = ((t.col_tex.w >> 18u) & 1u) != 0u;
+  const vec3 bn_world = has_bn ? normalize(mat3(push.model) * unpack_oct_norm_u16(t.col_tex.w & 0xFFFFu)) : u_axis;
+  vec3 face_dir = to_eye;
+  if (mode == 1u && has_bn) {
+    face_dir = bn_world;
+  } else if (mode == 2u) {
+    // 4SIDED: snap horizontal facing vector to nearest cardinal axis.
+    vec3 fh = face_dir - u_axis * dot(face_dir, u_axis);
+    face_dir = (abs(fh.x) >= abs(fh.z)) ? vec3(sign(fh.x + 1e-5), 0.0, 0.0) : vec3(0.0, 0.0, sign(fh.z + 1e-5));
+  }
+  vec3 r_axis = cross(u_axis, face_dir);
   const float len = length(r_axis);
   r_axis = len > 1e-4 ? (r_axis / len) : vec3(1.0, 0.0, 0.0);
 
-  // World-space horizontal wind sway on tree canopies (aligned with TrackSettings WindDirection).
-  const float t_sec = push.pad.x > 0.0 ? push.pad.x : frame.env_basis_x.w;
-  const float wspd = push.pad.y > 0.0 ? push.pad.y : 1.45;
-  const float wamp = push.pad.z > 0.0 ? push.pad.z : 0.20;
-  vec3 sway_offset = vec3(0.0);
-  if (oy > 0.01 && wamp > 0.001) {
-    // Dynamic multi-axis Colorado wind direction (matches world_vert.glsl grass & 3D canopy sway).
-    const vec2 ubo_wind = vec2(frame.env_basis_y.w, frame.env_basis_z.w);
-    const float base_ang = (dot(ubo_wind, ubo_wind) > 1e-4) ? atan(ubo_wind.y, ubo_wind.x) : 0.6435;
-    const float w_ang = base_ang + 0.14 * sin(t_sec * 0.075 * max(wspd, 0.4)) + 0.06 * cos(t_sec * 0.19);
-    const vec2 w_xz = vec2(cos(w_ang), sin(w_ang));
-    vec3 wind_world = frame.env_basis_x.xyz * w_xz.x + frame.env_basis_z.xyz * w_xz.y;
-    if (dot(wind_world, wind_world) < 1e-4) {
-      wind_world = mat3(push.model) * vec3(w_xz.x, 0.0, w_xz.y);
-    }
-    wind_world -= u_axis * dot(wind_world, u_axis);
-    const float wlen = length(wind_world);
-    const vec3 wind_dir = wlen > 1e-4 ? (wind_world / wlen) : vec3(1.0, 0.0, 0.0);
-    const vec3 wind_side = cross(u_axis, wind_dir);
-    // Traveling multi-axis gust wave aligned with dynamic world-space wind XZ.
-    const float phase = dot(t.base_hw.xz, w_xz * 0.20) - t_sec * max(wspd, 0.4) * 1.15;
-    const float gust = sin(phase) + 0.35 * sin(phase * 2.3 + 1.1);
-    const float cross_gust = sin(phase * 1.47 + 2.4) * 0.22;
-    const float amp = min(wamp, 0.85) * min(oy * 0.045, 0.40);
-    sway_offset = (wind_dir * gust + wind_side * cross_gust) * amp;
-  }
-  world.xyz += r_axis * ox + u_axis * oy + sway_offset;
+  // Retail TREE_BILLBOARD has zero artificial wind sway (eliminates distant ridge shimmer).
+  world.xyz += r_axis * ox + u_axis * oy;
 
   v_position = world.xyz;
-  v_normal = normalize(u_axis * 0.65 + normalize(to_eye + vec3(0.0, 0.001, 0.0)) * 0.35);
+  const vec3 fallback_n = normalize(u_axis * 0.65 + normalize(to_eye + vec3(0.0, 0.001, 0.0)) * 0.35);
+  v_normal = (has_bn && mode == 0u) ? normalize(mix(fallback_n, bn_world, 0.70)) : fallback_n;
   v_uv0 = uv;
   v_uv1 = vec2(ox, oy);
   v_colour = unpackUnorm4x8(t.col_tex.x);

@@ -147,6 +147,18 @@ void read_activity_icon(const audio::XmlNode& symbol, const audio::XmlNode& atla
   }
 }
 
+void read_visible_range(const audio::XmlNode& sym, const std::string& key,
+                        std::unordered_map<std::string, MapVisibleRange>& out) {
+  const auto* vr = sym.child("VisibleRange");
+  if (!vr) return;
+  MapVisibleRange r{};
+  r.min_distance = float(vr->number("min_distance", 0.0));
+  r.min_fade_distance = float(vr->number("min_fade_distance", 0.0));
+  r.max_distance = float(vr->number("max_distance", 2800.0));
+  r.max_fade_distance = float(vr->number("max_fade_distance", 2400.0));
+  out.try_emplace(key, r);
+}
+
 }  // namespace
 
 WorldMapBounds MapTileLayer::bounds() const {
@@ -197,6 +209,19 @@ bool parse_map_profile(std::string_view xml, MapProfileStyle& out) {
         read_line_symbolizer(sym, type, value, style.roads);
       } else if (tag == "type" && value == "track") {
         read_line_symbolizer(sym, type, value, style.track);
+      } else if (tag == "type" && value == "group_route") {
+        read_line_symbolizer(sym, type, value, style.group_route);
+      } else if (tag == "type" && value == "boundary") {
+        read_line_symbolizer(sym, type, value, style.boundary);
+      } else if (tag == "type" && value == "barn_find_region") {
+        if (type == "ellipse") {
+          style.barn_find_ellipse.fill = profile_color(sym.child("ColourPrimary"), {255, 255, 255, 255});
+          style.barn_find_ellipse.sort_order = int(sym.number("sort_order", 21));
+          style.barn_find_ellipse.valid = true;
+        } else if (type == "ellipse_alpha") {
+          style.barn_find_ellipse.alpha_mask = profile_color(sym.child("ColourPrimary"), {0, 0, 0, 51});
+          style.barn_find_ellipse.valid = true;
+        }
       } else if (route) {
         read_line_symbolizer(sym, type, value, style.route);
         if (atlas && type.starts_with("icon_")) {
@@ -207,6 +232,7 @@ bool parse_map_profile(std::string_view xml, MapProfileStyle& out) {
         }
       } else if (atlas && (tag == "activity_type" || tag == "vehicle_type")) {
         style.icon_cells.try_emplace(value, int(atlas->number("x", 0)), int(atlas->number("y", 0)));
+        read_visible_range(sym, value, style.activity_visible_ranges);
         if (type == "icon_up" || type == "icon_up_career" || type == "icon_facing" || type == "icon_facing_career" ||
             type == "icon_facing_stunt") {
           read_activity_icon(sym, *atlas, value, style.activity_icons);
@@ -313,7 +339,7 @@ const MapProfileStyle& default_minimap_profile() {
                 {"freeway", 130, 14.0f, false, {199, 182, 99, 255}}},
       .track = {{"track", 90, 14.0f, true, {0, 0, 0, 128}}, {"track", 155, 14.0f, false, {46, 130, 74, 255}}},
       .route = {{"route", 165, 14.0f, false, {74, 238, 97, 255}}},
-      .endpoint = {3, 5, 75.0f, {74, 238, 97, 255}},
+      .endpoint = {2, 4, 75.0f, {74, 238, 97, 255}},
       .icon_cells = {},
       .backgrounds = {},
       .activity_icons = {},

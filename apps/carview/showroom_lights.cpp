@@ -165,7 +165,7 @@ bool Showroom::upload_carlights(const std::filesystem::path& media_dir, std::str
   const auto carlights = media_dir / "carlights";
   // Replace the 1x1 default headlight cookie with media/carlights/headlight_beam_dip.xds.
   GpuTexture cookie;
-  if (load_xds_rgba(carlights / "headlight_beam_dip.xds", cookie, true)) {
+  if (load_xds_rgba(carlights / "headlight_beam_dip.xds", cookie, false)) {
     r_.wait_idle();
     r_.destroy_image(headlight_cookie_);
     headlight_cookie_ = cookie;
@@ -451,35 +451,26 @@ void Showroom::record_lights_before(VkCommandBuffer cmd) {
     frame_set_ = (player_fullbeam && frame_sets_fullbeam_[slot]) ? frame_sets_fullbeam_[slot] : frame_sets_dip_[slot];
   }
   auto build_beam_at = [&](const float render_from_body[16], const std::array<float, 3>& origin_body,
-                           const std::array<float, 3>& color, float head_amt, bool fullbeam, float yaw_deg,
-                           float power_scale, HeadlightBeamGpu& out) -> bool {
+                           const std::array<float, 3>& color, float head_amt, bool is_player, float power_scale,
+                           HeadlightBeamGpu& out) -> bool {
     if (head_amt <= 0.01f || power_scale <= 0.005f) return false;
-    const auto origin = transform_point(render_from_body, origin_body);
-    const float pitch_rad = (fullbeam ? -1.8f : -3.6f) * (3.14159265f / 180.0f);
-    const float yaw_rad = yaw_deg * (3.14159265f / 180.0f);
-    const float cp = std::cos(pitch_rad), sp = std::sin(pitch_rad);
-    const float cy = std::cos(yaw_rad), sy = std::sin(yaw_rad);
-    const std::array<float, 3> fwd_b = {sy * cp, sp, cy * cp};
-    const std::array<float, 3> right_b = {cy, 0.0f, -sy};
-    const std::array<float, 3> up_b = {-sy * sp, cp, -cy * sp};
-    const auto fwd = transform_dir(render_from_body, fwd_b);
-    const auto up = transform_dir(render_from_body, up_b);
-    const auto right = transform_dir(render_from_body, right_b);
-    // High beam extends reach and widens spread (extra wide/long fallback when headlight_beam_full.xds is absent).
-    const float half_fov_x_deg = fullbeam ? (has_full_cookie ? 40.0f : 46.0f) : 58.0f;
-    const float half_fov_y_deg = fullbeam ? (has_full_cookie ? 19.5f : 21.5f) : 22.0f;
-    const float tan_x = std::tan(half_fov_x_deg * (3.14159265f / 180.0f));
-    const float tan_y = std::tan(half_fov_y_deg * (3.14159265f / 180.0f));
+    // Retail frustum sits ~0.6 m ahead of car center (near_fade=sat(z-1.5) starts at bumper), pitch=0, tan=2.2x0.3.
+    const std::array<float, 3> proj_body{origin_body[0], origin_body[1], std::max(0.0f, origin_body[2] - 1.08f)};
+    const auto origin = transform_point(render_from_body, proj_body);
+    const auto fwd = transform_dir(render_from_body, {0.0f, 0.0f, 1.0f});
+    const auto up = transform_dir(render_from_body, {0.0f, 1.0f, 0.0f});
+    const auto right = transform_dir(render_from_body, {1.0f, 0.0f, 0.0f});
+    constexpr float kTanX = 2.2f;
+    constexpr float kTanY = 0.3f;
     const float dx = -(right[0] * origin[0] + right[1] * origin[1] + right[2] * origin[2]);
     const float dy = -(up[0] * origin[0] + up[1] * origin[1] + up[2] * origin[2]);
     const float dz = -(fwd[0] * origin[0] + fwd[1] * origin[1] + fwd[2] * origin[2]);
     // Column-major projection: c.x = x_cam / tan_x, c.y = -y_cam / tan_y, c.z = z_cam, c.w = z_cam.
     float* p = out.proj;
-    p[0] = right[0] / tan_x;  p[4] = right[1] / tan_x;  p[8] = right[2] / tan_x;   p[12] = dx / tan_x;
-    p[1] = -up[0] / tan_y;    p[5] = -up[1] / tan_y;    p[9] = -up[2] / tan_y;     p[13] = -dy / tan_y;
-    p[2] = fwd[0];            p[6] = fwd[1];            p[10] = fwd[2];            p[14] = dz;
-    p[3] = fwd[0];            p[7] = fwd[1];            p[11] = fwd[2];            p[15] = dz;
-    const float range_m = fullbeam ? (has_full_cookie ? 105.0f : 115.0f) : 72.0f;
+    p[0] = right[0] / kTanX, p[4] = right[1] / kTanX, p[8] = right[2] / kTanX, p[12] = dx / kTanX;
+    p[1] = -up[0] / kTanY, p[5] = -up[1] / kTanY, p[9] = -up[2] / kTanY, p[13] = -dy / kTanY;
+    p[2] = p[3] = fwd[0], p[6] = p[7] = fwd[1], p[10] = p[11] = fwd[2], p[14] = p[15] = dz;
+    const float range_m = is_player ? 60.0f : 25.0f;
     out.origin_range[0] = origin[0];
     out.origin_range[1] = origin[1];
     out.origin_range[2] = origin[2];
@@ -487,7 +478,7 @@ void Showroom::record_lights_before(VkCommandBuffer cmd) {
     out.dir_power[0] = fwd[0];
     out.dir_power[1] = fwd[1];
     out.dir_power[2] = fwd[2];
-    out.dir_power[3] = (fullbeam ? 5.6f : 3.9f) * head_amt * power_scale;
+    out.dir_power[3] = 2.0f * head_amt * power_scale;
     out.color[0] = color[0];
     out.color[1] = color[1];
     out.color[2] = color[2];
@@ -500,7 +491,7 @@ void Showroom::record_lights_before(VkCommandBuffer cmd) {
     if (head_amt <= 0.01f) return false;
     const bool fullbeam = vecs.dynamic_lights_2[1] > 0.5f;
     const auto spec = drive::resolve_headlight_beam(pts, fullbeam);
-    return build_beam_at(render_from_body, spec.origin_body, spec.color, head_amt, fullbeam, 0.0f, 1.0f, out);
+    return build_beam_at(render_from_body, spec.origin_body, spec.color, head_amt, false, 1.0f, out);
   };
 
   // .carbin lamp points live in car model space (same vertical origin as body mesh,
@@ -512,46 +503,27 @@ void Showroom::record_lights_before(VkCommandBuffer cmd) {
   HeadlightUbo hl{};
   const float night_factor = tod_active_ ? std::clamp(tod_state_.switch_on_lights, 0.0f, 1.0f) : 0.0f;
   int beam_count = 0;
-  // R3-REN-10: Player dual Left + Right headlamp projectors gated independently by
-  // damage_corners_[0] (FL) and damage_corners_[1] (FR) so smashing one front corner
-  // kills only that side's beam.
+  // Retail emits a single merged projector per car at 0.5*(mount_L + mount_R),
+  // capped at 8 nearest active beams (player slot 0 = 60 m, AI slots 1..7 = 25 m).
+  constexpr int kRetailMaxBeams = 8;
   if (draw_car_ && world_lit_ && lamp_vectors_.dynamic_lights_2[0] > 0.01f) {
     float ltm[16];
     lamp_to_model(body_to_model_, ltm);
     const float head_amt = lamp_vectors_.dynamic_lights_2[0];
     const auto spec = drive::resolve_headlight_beam(lamp_points_, player_fullbeam);
-    std::vector<float> pts_xyz;
-    std::vector<uint8_t> pts_mask;
-    pts_xyz.reserve(lamp_points_.size() * 3u);
-    pts_mask.reserve(lamp_points_.size());
-    for (const auto& pt : lamp_points_) {
-      pts_xyz.push_back(pt.position[0]);
-      pts_xyz.push_back(pt.position[1]);
-      pts_xyz.push_back(pt.position[2]);
-      pts_mask.push_back(pt.channel_mask);
-    }
-    const auto dual =
-        resolve_dual_headlight_origins(pts_xyz.data(), pts_mask.data(), pts_mask.size(), spec.origin_body);
     const bool has_corner_dmg = (damage_corners_[0] > 0.001f || damage_corners_[1] > 0.001f);
     const float legacy_front_dmg = damage_zones_[0] * damage_dirt_[3];
     const float fl_mult =
         eval_headlight_corner_damage(damage_corners_[0], legacy_front_dmg, has_corner_dmg, tod_real_time_, 0.0f);
     const float fr_mult =
         eval_headlight_corner_damage(damage_corners_[1], legacy_front_dmg, has_corner_dmg, tod_real_time_, 1.73f);
-    // Calibrate dual overlapping beams (~0.68x each) so center road illumination stays natural
-    // while distinct L/R pools separate crisply on close walls and vehicles.
-    if (fl_mult > 0.005f && beam_count < kMaxHeadlightBeams &&
-        build_beam_at(ltm, dual.left, spec.color, head_amt, player_fullbeam, -4.0f, 0.58f * fl_mult,
-                      hl.beams[beam_count])) {
-      ++beam_count;
-    }
-    if (fr_mult > 0.005f && beam_count < kMaxHeadlightBeams &&
-        build_beam_at(ltm, dual.right, spec.color, head_amt, player_fullbeam, +4.0f, 0.58f * fr_mult,
-                      hl.beams[beam_count])) {
+    const float merged_mult = 0.5f * (fl_mult + fr_mult);
+    if (merged_mult > 0.005f && beam_count < kRetailMaxBeams &&
+        build_beam_at(ltm, spec.origin_body, spec.color, head_amt, true, merged_mult, hl.beams[beam_count])) {
       ++beam_count;
     }
   }
-  // Nearest traffic / AI vehicles with headlamps on (up to 24 total beams, CAR-07).
+  // Nearest traffic / AI vehicles with headlamps on (capped at 8 total beams).
   struct Cand {
     float dist2;
     const Instance* inst;
@@ -568,22 +540,22 @@ void Showroom::record_lights_before(VkCommandBuffer cmd) {
   }
   std::sort(cands.begin(), cands.end(), [](const Cand& a, const Cand& b) { return a.dist2 < b.dist2; });
   for (const auto& c : cands) {
-    if (beam_count >= kMaxHeadlightBeams) break;
+    if (beam_count >= kRetailMaxBeams) break;
     float ltm[16], rfb[16];
     lamp_to_model(c.inst->car->body_to_model_, ltm);
     multiply(c.inst->model, ltm, rfb);
     if (build_beam(rfb, c.inst->car->lamp_points_, c.inst->lamps, hl.beams[beam_count])) ++beam_count;
   }
-  // Gate road spotlight projection by dusk/night/tunnel darkness (never in high sun).
+  // Gate road spotlight projection by dusk/night/tunnel darkness (never in high or golden-hour sun).
   const float sun_y = tod_active_ ? tod_state_.sun_dir[1] : 0.5f;
-  const bool high_sun_day = (sun_y > 0.14f) && (night_factor < 0.05f) && (tunnel_blend_ < 0.15f);
-  const float dusk_fade = tod_active_ ? std::clamp((0.20f - sun_y) / 0.14f, 0.0f, 1.0f) : 0.0f;
+  const bool high_sun_day = (sun_y > 0.07f) && (night_factor < 0.05f) && (tunnel_blend_ < 0.15f);
+  const float dusk_fade = tod_active_ ? std::clamp((0.07f - sun_y) / 0.06f, 0.0f, 1.0f) : 0.0f;
   float tod_gate = 0.0f;
   if (!high_sun_day && tod_active_ && drive::CarLampState::tod_requests_headlamps(double(tod_state_.tod_sec))) {
     const float morning_t = (tod_state_.tod_sec >= 28920.0f && tod_state_.tod_sec < 29400.0f)
                                 ? std::clamp((29400.0f - tod_state_.tod_sec) / 480.0f, 0.0f, 1.0f)
                                 : 1.0f;
-    tod_gate = 0.55f * morning_t * std::max(night_factor, dusk_fade);
+    tod_gate = 0.85f * morning_t * std::max(night_factor, dusk_fade);
   }
   const float full_gate = (!high_sun_day && lamp_vectors_.dynamic_lights_2[1] > 0.5f)
                               ? (0.45f * std::max({night_factor, tunnel_blend_, dusk_fade}))
@@ -643,20 +615,16 @@ void Showroom::record_lights_before(VkCommandBuffer cmd) {
   int dyn_light_count = 0;
   auto push_dyn_light = [&](float px, float py, float pz, float radius_m, float r, float g, float b, float spec_scale) {
     if (dyn_light_count >= 6) return;
-    frame_.dyn_light_pos[dyn_light_count][0] = px;
-    frame_.dyn_light_pos[dyn_light_count][1] = py;
-    frame_.dyn_light_pos[dyn_light_count][2] = pz;
-    frame_.dyn_light_pos[dyn_light_count][3] = radius_m;
-    frame_.dyn_light_col[dyn_light_count][0] = r;
-    frame_.dyn_light_col[dyn_light_count][1] = g;
-    frame_.dyn_light_col[dyn_light_count][2] = b;
-    frame_.dyn_light_col[dyn_light_count][3] = spec_scale;
+    float* dp = frame_.dyn_light_pos[dyn_light_count];
+    float* dc = frame_.dyn_light_col[dyn_light_count];
+    dp[0] = px, dp[1] = py, dp[2] = pz, dp[3] = radius_m;
+    dc[0] = r, dc[1] = g, dc[2] = b, dc[3] = spec_scale;
     ++dyn_light_count;
   };
   if (world_lit_) {
     const float rear_z = have_bounds_ ? bounds_max_[2] : 2.15f;
-    // 1) Exhaust backfire flash point light detected from near-car hot additive flame particles.
-    // CAR-18: Thresholds calibrated for CPU-linearized particle RGB values + side-exit exhaust flames.
+    // 1) Exhaust backfire flash point light: restrict strictly to hot rear-exhaust flames
+    // (excludes side guardrail collision sparks that would otherwise flash the road orange).
     if (draw_car_ && particle_add_count_ > 0 && particle_buf_.ready()) {
       const auto* pdata = reinterpret_cast<const ParticleGpu*>(particle_buf_.cpu.data());
       const uint32_t begin_i = std::min(particle_alpha_count_, kMaxParticleGpu);
@@ -667,30 +635,29 @@ void Showroom::record_lights_before(VkCommandBuffer cmd) {
         const auto& sp = pdata[pi];
         const float px = sp.pos_sx[0], py = sp.pos_sx[1], pz = sp.pos_sx[2];
         const float d2 = px * px + py * py + pz * pz;
-        if (d2 > 16.0f || (pz < 0.4f && std::fabs(px) < 0.65f)) continue;
+        if (d2 > 12.0f || pz < rear_z - 0.65f || py < 0.05f || py > 0.58f || std::fabs(px) > 0.95f) continue;
         const float alpha = sp.color[3];
-        if (alpha < 0.025f || sp.color[0] < 0.10f) continue;
-        const float e = std::min(alpha * (sp.color[0] + sp.color[1] * 0.65f), 2.5f);
-        sx += double(px) * e;
-        sy += double(py) * e;
-        sz += double(pz) * e;
-        wsum += double(e);
+        if (alpha < 0.04f || sp.color[0] < 0.20f || sp.color[0] < sp.color[2] * 2.2f) continue;
+        const float e = std::min(alpha * (sp.color[0] + sp.color[1] * 0.5f), 2.0f);
+        sx += double(px) * e, sy += double(py) * e, sz += double(pz) * e, wsum += double(e);
         max_e = std::max(max_e, e);
       }
-      if (wsum > 0.02 && max_e > 0.03f) {
-        const float cx = float(sx / wsum);
-        const float cy = float(sy / wsum);
-        const float cz = float(sz / wsum);
-        const float inten = std::clamp(std::sqrt(max_e) * 1.45f, 0.35f, 2.8f) * (0.65f + 0.55f * night_factor);
-        push_dyn_light(cx, cy + 0.12f, cz + 0.18f, 6.5f, 3.6f * inten, 1.35f * inten, 0.28f * inten, 1.65f);
+      if (wsum > 0.04 && max_e > 0.06f) {
+        const float inten = std::clamp(std::sqrt(max_e), 0.25f, 1.5f) * (0.12f + 0.68f * night_factor);
+        push_dyn_light(float(sx / wsum), float(sy / wsum) + 0.10f, float(sz / wsum) + 0.15f, 2.8f, 2.2f * inten,
+                       0.85f * inten, 0.18f * inten, 1.0f);
       }
     }
-    // 2) Active player brake lamp spill light (rear bumper, spoiler, trunk, close trailing rivals).
-    if (draw_car_ && lamp_vectors_.dynamic_lights_amount[0] > 0.50f &&
-        (damage_corners_[2] < 0.45f || damage_corners_[3] < 0.45f)) {
-      const float brk = std::clamp((lamp_vectors_.dynamic_lights_amount[0] - 0.35f) / 0.65f, 0.0f, 1.0f);
-      const float gain = brk * (0.28f + 0.42f * night_factor);
-      push_dyn_light(0.0f, 0.78f, rear_z + 0.38f, 3.8f, 1.45f * gain, 0.08f * gain, 0.03f * gain, 1.0f);
+    // 2) Active player brake or night running-tail spill light (rear bumper & road behind car).
+    if (draw_car_ && (damage_corners_[2] < 0.45f || damage_corners_[3] < 0.45f) &&
+        (lamp_vectors_.dynamic_lights_amount[0] > 0.50f ||
+         (lamp_vectors_.dynamic_lights_3[2] > 0.50f && night_factor > 0.20f))) {
+      const bool brk_on = lamp_vectors_.dynamic_lights_amount[0] > 0.50f;
+      const float g = brk_on ? (std::clamp((lamp_vectors_.dynamic_lights_amount[0] - 0.35f) / 0.65f, 0.0f, 1.0f) *
+                                (0.28f + 0.42f * night_factor))
+                             : (0.16f * night_factor);
+      push_dyn_light(0.0f, 0.74f, rear_z + (brk_on ? 0.65f : 0.55f), brk_on ? 3.2f : 2.8f, 0.36f * g, 0.02f * g,
+                     0.01f * g, brk_on ? 0.45f : 0.35f);
     }
     // 3) Active player reverse lamp spill light.
     if (draw_car_ && lamp_vectors_.dynamic_lights_amount[1] > 0.05f) {
@@ -807,9 +774,7 @@ void Showroom::record_lights_before(VkCommandBuffer cmd) {
         p = transform_point(render_from_body, pos_body);
         d = transform_dir(render_from_body, pt.direction);
       }
-      const float dx = p[0] - frame_.eye[0];
-      const float dy = p[1] - frame_.eye[1];
-      const float dz = p[2] - frame_.eye[2];
+      const float dx = p[0] - frame_.eye[0], dy = p[1] - frame_.eye[1], dz = p[2] - frame_.eye[2];
       const float dist_to_eye = std::sqrt(dx * dx + dy * dy + dz * dz);
       auto eval = cars::evaluate_car_lamp_glow_sprite(
           pt, g.radius_m, head_amt, brake_amt, rev_amt, ind_l_amt, ind_r_amt, has_dedicated_brake_pts,
@@ -858,13 +823,9 @@ void Showroom::record_lights_before(VkCommandBuffer cmd) {
     push_car_glows(in.car, in.model, rfb, in.car->lamp_points_, in.lamps, 350.0f, false, fa);
   }
 
-  // World streetlamp / outpost / festival / tunnel ceiling glow sprites:
-  // validated once per world swap against actual loaded prop draw AABBs & terrain elevation
-  // so no detached or culled white orbs ever float in the sky. Tunnel ceiling fixtures
-  // (detected via upward roof raycast) are tagged `always_lit` so tunnels remain illuminated
-  // during daytime, while outdoor fixtures stay gated by dusk/night ToD.
-  const bool daytime_sky = tod_active_ && !tod_state_.is_moon && tod_state_.sun_dir[1] > 0.16f;
-  const bool outdoor_lamps_on = !daytime_sky && night_factor > 0.14f;
+  // World streetlamp/outpost/festival/tunnel glow sprites (validated once per world swap against prop AABBs & terrain).
+  // Tunnel ceiling fixtures (overhead roof hit) stay always_lit; outdoor fixtures gate on dusk/night ToD.
+  const bool outdoor_lamps_on = night_factor > 0.14f;
   if (world_textured_ && !world_glows_.empty()) {
     struct ValidatedWorldGlow {
       std::array<float, 3> position{};  // scenery space
@@ -939,6 +900,7 @@ void Showroom::record_lights_before(VkCommandBuffer cmd) {
       const auto& prop_boxes = s_wg_cache.prop_boxes;
       for (size_t gi = s_wg_cache.validated_cursor; gi < end_idx; ++gi) {
         const auto& g = world_glows_[gi];
+        if (g.radius <= 0.01f) continue;  // point-only Festival stage light (no floating orb sprite)
         std::array<float, 3> pos = g.position;
         if (!prop_boxes.empty() && g.radius < 1.4f) {
           bool anchored = false;
@@ -999,13 +961,13 @@ void Showroom::record_lights_before(VkCommandBuffer cmd) {
         vg.always_lit = is_tunnel_ceiling_light;
         if (vg.always_lit) s_wg_cache.has_always_lit = true;
         if (is_floodlight) {
-          // Warm metal-halide festival/outpost fixture tint (never sterile cyan-white UFO orb).
-          vg.color = {1.0f * 0.95f, 0.92f * 0.95f, 0.76f * 0.95f};
-          vg.radius = g.radius >= 1.8f ? std::clamp(g.radius, 1.8f, 6.0f) : std::clamp(g.radius * 0.36f, 0.28f, 0.65f);
+          // Crisp warm-white metal-halide festival/outpost floodlights matching retail Xenos towers.
+          vg.color = {1.0f, 0.97f, 0.92f};
+          vg.radius = g.radius >= 1.8f ? std::clamp(g.radius, 1.8f, 5.5f) : std::clamp(g.radius * 0.45f, 0.30f, 0.75f);
         } else {
-          // Warm sodium-amber streetlamp halo.
-          vg.color = {g.color[0] * 1.15f, g.color[1] * 1.15f, g.color[2] * 1.15f};
-          vg.radius = g.radius >= 1.8f ? std::clamp(g.radius, 1.8f, 6.0f) : std::clamp(g.radius * 0.42f, 0.28f, 0.56f);
+          // Preserve authored streetlamp bulb hue without shifting warm sodium lamps purple/yellow.
+          vg.color = {g.color[0] * 1.25f, g.color[1] * 1.25f, g.color[2] * 1.25f};
+          vg.radius = g.radius >= 1.8f ? std::clamp(g.radius, 1.8f, 5.5f) : std::clamp(g.radius * 0.48f, 0.30f, 0.65f);
         }
         vg.threshold = 0.16f + std::clamp(g.threshold, 0.0f, 1.0f) * 0.69f;
         s_wg_cache.glows.push_back(vg);
@@ -1036,16 +998,14 @@ void Showroom::record_lights_before(VkCommandBuffer cmd) {
     for (size_t i = 0; i < s_wg_cache.glows.size(); ++i) {
       const auto& g = s_wg_cache.glows[i];
       if (!g.always_lit && !outdoor_lamps_on) continue;
-      if (is_world_glow_hidden(g.position)) continue;
       const float tod_fade =
           g.always_lit ? 1.0f : (dusk_env * std::clamp((night_factor - g.threshold) / 0.16f, 0.0f, 1.0f));
       if (tod_fade <= 0.005f) continue;
       const auto p = transform_point(world_transform_, g.position);
-      const float dx = p[0] - frame_.eye[0];
-      const float dy = p[1] - frame_.eye[1];
-      const float dz = p[2] - frame_.eye[2];
+      const float dx = p[0] - frame_.eye[0], dy = p[1] - frame_.eye[1], dz = p[2] - frame_.eye[2];
       const float d2 = dx * dx + dy * dy + dz * dz;
       if (d2 > max_glow_d2) continue;
+      if (is_world_glow_hidden(g.position)) continue;
       const float dist = std::sqrt(d2);
       const float t_edge = std::clamp((dist - fade_start_dist) / std::max(max_glow_dist - fade_start_dist, 1.0f), 0.0f, 1.0f);
       const float dist_fade = 1.0f - (t_edge * t_edge * (3.0f - 2.0f * t_edge));

@@ -309,10 +309,9 @@ class SmashableWorld {
   int spawn_flyer_shatter(const std::array<float, 3>& pos, const std::array<float, 3>& x_axis,
                           const std::array<float, 3>& y_axis, const std::array<float, 3>& z_axis,
                           const std::array<float, 3>& car_vel);
-  // Persists a broken external prop (e.g. smashed discount sign) in broken_hidden_positions().
   void record_hidden_prop(const std::array<float, 3>& pos, float hide_radius);
-  // Removes a persistent hidden prop (e.g. a Discount Sign restored by Rewind) near `pos`.
   bool unhide_persistent_near(const std::array<float, 3>& pos, float max_dist_m = 3.5f);
+  void sync_external_bodies(std::span<const struct ExternalSmashBody> bodies, std::vector<SmashEvent>& events);
 
   // Clears all flying debris and restores non-Discount-Sign broken props (e.g. on event start/restart).
   void clear_debris();

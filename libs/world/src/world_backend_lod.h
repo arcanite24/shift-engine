@@ -16,6 +16,8 @@
 #include "fh1data/placements.h"
 #include "fh1data/rmb.h"
 #include "fh1data/world_texture.h"
+#include "world/hex_pvs_active_zone.h"
+#include "world/streaming_policy.h"
 
 namespace world {
 
@@ -64,6 +66,14 @@ bool is_uberlod_terrain_proxy(std::string_view obj_name, std::string_view eff_na
 bool pvs_placement_visible_main(const fh1::PvsObjectTable& pvs_table, uint32_t obj_id, const fh1data::PvszPlacement& pl,
                                 const std::array<double, 3>& focus_game, double travel_m = 0.0);
 
+// Returns the safe CPU PVS travel margin covering prefetch lead + recenter travel so
+// nearby LOD0 buildings/props behind a prefetched gather center are never dropped.
+double effective_pvs_travel_margin(const StreamingPolicy& policy);
+
+// Resolves heuristic world_fade LOD flags (kFlagLodNear/Far/One) for a draw.
+// Draws governed by retail 4-tier OBB PVS-LOD must not also carry competing heuristic fade flags.
+uint32_t resolve_world_draw_lod_flags(uint8_t mat_fade, bool has_pvs_lod);
+
 // Legacy fh1::PvszRecord overload (resolves negative distance sentinels).
 bool pvs_legacy_record_visible_main(const fh1::PvsObjectTable& pvs_table, uint32_t obj_id, const fh1::PvszRecord& rec,
                                     const std::array<double, 3>& focus_game);
@@ -73,6 +83,11 @@ uint32_t pvs_lod_chain_root(const fh1::PvsObjectTable& pvs_table, uint32_t obj_i
 
 // Maps PVS object flags to an ordering rank: LOD0=0, LOD1=1, LOD2=2, untiered=3.
 uint8_t pvs_lod_tier_rank(uint32_t flags);
+
+inline uint64_t pvs_lod_spec_hash(const PvsLodSpec& pl) {
+  return uint64_t(pl.pvs_flags) ^ (uint64_t(std::lround(pl.d0_sq)) << 21u) ^ (uint64_t(std::lround(pl.d1_sq)) << 35u) ^
+         (uint64_t(std::lround(pl.d2_sq)) << 49u);
+}
 
 // Identifies model IDs whose PVS object entries are exclusively non-main-view
 // (shadow-only or cubemap-only).
@@ -127,6 +142,7 @@ struct PlacedPropWork {
   int64_t qz = 0;
   double dist2 = 0.0;
   fh1::Placement placement{};
+  PvsLodSpec pvs_lod{};
 };
 
 // Deduplicates placed prop instances across adjacent hex zones and prevents
@@ -135,7 +151,7 @@ class PlacedLodDeduplicator {
  public:
   bool try_add(const fh1::PvsObjectTable& pvs_table, uint32_t mid, uint32_t oid, double gx, double gy, double gz,
                double focus_x, double focus_z, double prop_rad, const fh1::Placement& pl,
-               std::vector<PlacedPropWork>& items);
+               std::vector<PlacedPropWork>& items, const PvsLodSpec& pvs_lod = {});
 
   bool accept_emitted_rmb(int64_t qx, int64_t qz, const fh1::RenderModel& rmb, bool is_showroom,
                           bool (*skip_fn)(std::string_view, bool));
@@ -162,11 +178,15 @@ struct PvszStreamWork {
   std::unordered_set<uint32_t> seen_zone_secondary;
   std::unordered_set<uint32_t> pvs_accepted;
   std::unordered_set<uint32_t> pvs_rejected;
+  std::unordered_map<uint32_t, PvsLodSpec> world_lod_specs;
+  std::unordered_set<uint32_t> active_zone_lod_mids;
+  std::unordered_set<uint32_t> unguarded_world_mids;
   std::vector<PlacedPropWork> placed_items;
   PlacedLodDeduplicator placed_dedup;
 
   void init(const fh1::PvsObjectTable& pvs_table);
   void add_primary(uint32_t mid);
+  void record_world_lod_spec(uint32_t mid, const PvsLodSpec& lod_spec, bool from_active_zone = true);
   void finalize_world_lists();
 };
 

@@ -100,14 +100,23 @@ class Ui4VkRenderer {
     uint64_t retire_frame = 0;
   };
 
+  struct ComboDesc {
+    uint32_t slots[3] = {UINT32_MAX, UINT32_MAX, UINT32_MAX};
+    uint64_t last_use = 0;
+    VkDescriptorSet set = VK_NULL_HANDLE;
+  };
+
   bool create_pipelines(VkFormat color_format, std::string& error);
   bool ensure_stencil_attachment(uint32_t width, uint32_t height, uint64_t frame_index);
-  bool ensure_frame_buffers(uint32_t slot, size_t vb_bytes, size_t ib_bytes, uint64_t frame_index);
+  bool append_frame_geometry(uint32_t slot, uint64_t frame_index, const CompiledUi4Frame& frame,
+                             VkDeviceSize& out_vb_off, VkDeviceSize& out_ib_off);
   bool upload_image_immediate(uint32_t width, uint32_t height, std::span<const uint8_t> rgba, VkImage& out_img,
                               VkImageView& out_view, VmaAllocation_T*& out_alloc);
   void update_slot_descriptor(uint32_t slot);
+  VkDescriptorSet resolve_batch_descriptor(const std::array<uint32_t, 3>& slots, uint64_t frame_index);
   void record_batches_in_pass(VkCommandBuffer cmd, uint32_t frame_slot, uint32_t width, uint32_t height,
-                              const CompiledUi4Frame& frame);
+                              uint64_t frame_index, const CompiledUi4Frame& frame, VkDeviceSize vb_off,
+                              VkDeviceSize ib_off, size_t start_batch, size_t end_batch, bool skip_rtt_blocks);
   void destroy_buffer(GpuBuffer& b);
 
   bool initialized_ = false;
@@ -138,11 +147,15 @@ class Ui4VkRenderer {
 
   std::array<GpuBuffer, kFrameSlots> vbs_{};
   std::array<GpuBuffer, kFrameSlots> ibs_{};
+  std::array<size_t, kFrameSlots> vb_used_{};
+  std::array<size_t, kFrameSlots> ib_used_{};
+  std::array<uint64_t, kFrameSlots> slot_frame_idx_{};
   std::deque<RetiredBuffer> retired_bufs_;
   std::deque<RetiredTexture> retired_texs_;
 
   Ui4TexturePoolCore pool_core_{Ui4TexturePoolCore::kDefaultCapacity};
   std::vector<GpuTexture> gpu_textures_;
+  std::vector<ComboDesc> combo_descs_;
   Ui4RttPass rtt_;
   Ui4BackdropBlur backdrop_blur_;
 };

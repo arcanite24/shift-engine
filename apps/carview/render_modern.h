@@ -241,22 +241,27 @@ struct GraphicsSettings {
   ShadowDistance shadow_distance = ShadowDistance::kDefault;
   SsrQuality ssr = SsrQuality::kOff;
   VolumetricFog volumetric_fog = VolumetricFog::kOff;
-  bool car_detail = false;
-  std::string lut;             // file name in the luts folder, empty: none
-  float lut_strength = 100.0f; // percent
-  bool vrs = false;
 #ifdef __ANDROID__
-  bool dynamic_resolution = true;
+  static constexpr bool kDefaultDrs = true, kDefaultCarDetail = false, kDefaultMaxLod = false;
+  static constexpr float kDefaultAniso = 4.0f;
+  static constexpr LodQuality kDefaultLod = LodQuality::kHigh;
 #else
-  bool dynamic_resolution = false;
+  static constexpr bool kDefaultDrs = false, kDefaultCarDetail = true, kDefaultMaxLod = true;
+  static constexpr float kDefaultAniso = 16.0f;
+  static constexpr LodQuality kDefaultLod = LodQuality::kUltra;
 #endif
+  bool car_detail = kDefaultCarDetail;
+  std::string lut;              // file name in the luts folder, empty: none
+  float lut_strength = 100.0f;  // percent
+  bool vrs = false;
+  bool dynamic_resolution = kDefaultDrs;
   uint32_t msaa = 4;             // 1 (Off), 2 (2x), 4 (4x)
   TextureCap texture_cap = TextureCap::kFull;
-  float anisotropy = 4.0f;       // 1, 2, 4 (retail default), 8, 16
+  float anisotropy = kDefaultAniso;  // 1, 2, 4, 8, 16
   float mip_bias = 0.0f;         // +0.5 soft, 0.0 default, -0.5 sharp, -1.0 sharpest
-  LodQuality model_lod = LodQuality::kHigh;
-  LodQuality draw_distance = LodQuality::kHigh;
-  bool max_lod = false;          // force LOD0 models & mip-0 full-res textures always
+  LodQuality model_lod = kDefaultLod;
+  LodQuality draw_distance = kDefaultLod;
+  bool max_lod = kDefaultMaxLod;  // force LOD0 models & full-res textures always
   VSync vsync = VSync::kFifo;
   int fps_cap = 60;            // 0: the display's refresh rate
   Upscaler upscaler = Upscaler::kBilinear;
@@ -314,6 +319,8 @@ struct GraphicsPresetSpec {
   modern::LodQuality draw_distance = modern::LodQuality::kHigh;
   float mip_bias = 0.0f;
   modern::ShadowDistance shadow_distance = modern::ShadowDistance::kDefault;
+  modern::TextureCap texture_cap = modern::TextureCap::kFull;
+  bool max_lod = false;
 };
 
 bool resolve_graphics_preset(std::string_view name, GraphicsPresetSpec& out);

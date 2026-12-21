@@ -1,7 +1,6 @@
 // Unified World & Track Architecture (ARCH-17..ARCH-20).
 #pragma once
 
-#include <array>
 #include <cstdint>
 #include <memory>
 #include <span>
@@ -11,12 +10,13 @@
 #include <vector>
 
 #include "forzatech360/crowd.h"
-#include "forzatech360/hex_pvs.h"
 #include "forzatech360/placements.h"
 #include "forzatech360/rmb.h"
 #include "forzatech360/world_texture.h"
 #include "shift/vfs/vfs.h"
+#include "world/hex_pvs_active_zone.h"
 #include "world/mesh_collision_world.h"
+#include "world/world_material_constants.h"
 
 namespace world {
 struct CachedBatchGroup;
@@ -138,9 +138,8 @@ enum WorldMaterialFlags : uint32_t {
 
 struct WorldVisualVertex {
   std::array<float, 3> pos{};
-  std::array<float, 3> normal{0.0f, 1.0f, 0.0f};
-  std::array<float, 2> uv0{};
-  std::array<float, 2> uv1{};
+  std::array<float, 3> normal{0.0f, 1.0f, 0.0f}, tangent{0.0f, 0.0f, 0.0f};
+  std::array<float, 2> uv0{}, uv1{};
   float uv2[2] = {0.0f, 0.0f};
   uint32_t rgba = 0xFFFFFFFFu;
 };
@@ -171,22 +170,21 @@ struct WorldVisualBatch {
   std::string ao_map_tex_hint;
   uint32_t layer_c_tex_id = 0;
   std::string layer_c_tex_hint;
-  uint32_t spec_map_tex_id = 0;
-  std::string spec_map_tex_hint;
+  uint32_t spec_map_tex_id = 0, cubemap_tex_id = 0;
+  std::string spec_map_tex_hint, cubemap_tex_hint;
+  WorldMaterialConstants mat_consts;
 
-  // Resolved material properties matching world::MeshMaterial (world/world.h).
-  uint8_t layers = 0;           // 0=kOne, 1=kVertexBlend, 2=kSplat, 3=kVertexFade, 4=kBillboard
-  uint8_t blend_mode = 0;       // 0=kOpaque, 1=kCoverage, 2=kAlpha, 3=kAdditive
-  float tiling[4] = {1.0f, 1.0f, 1.0f, 1.0f};
-  float tiling_c[2] = {1.0f, 1.0f};
-  float decal_noise_c4[2] = {1.0f, 1.0f};
+  uint8_t layers = 0, blend_mode = 0;  // layers: 0..4; blend: 0..3
+  float tiling[4] = {1.0f, 1.0f, 1.0f, 1.0f}, tiling_c[2] = {1.0f, 1.0f}, decal_noise_c4[2] = {1.0f, 1.0f};
   float emissive_force = 0.0f;
-  uint8_t is_emissive_map = 0, is_road = 0;  // emissive: 0/1/2; road: 1=surf, 2=noise, 4=mod
+  uint8_t is_emissive_map = 0, is_road = 0, anim_flag = 0;  // emissive: 0/1/2; road: 1=surf, 2=noise, 4=mod
   bool is_interior = false, has_lm_params = false;
   float lm_scale = 1.0f, ao_floor = 0.0f;
   float road_spec_scale = 0.60f, road_glossiness = 24.0f, refl_strength = 0.0f;
   bool has_water_normal_b = false, is_decal_noise = false, is_grass = false, has_placement_origin = false;
+  int32_t rmb_member = -1;
   std::array<float, 3> placement_origin{};
+  PvsLodSpec pvs_lod{};
 };
 
 // Locates `<pgeo_stem>.pgeo` (case-insensitive) inside `media/animatedobjects.zip` (or VFS),

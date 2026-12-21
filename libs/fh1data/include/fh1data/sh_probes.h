@@ -14,10 +14,14 @@
 
 namespace fh1 {
 
+inline constexpr uint32_t kMaxShTodKeys = 12u;
+inline constexpr float kShBasisL0 = 1.1807f;
+inline constexpr float kShBasisL1 = 2.0449f;
+
 struct ShProbeSample {
   std::array<float, 3> world_pos{};
-  // 6 TOD keys (0..24h evenly spaced or 4h intervals) x 3 RGB x 4 L1 SH coefficients.
-  std::array<std::array<std::array<float, 4>, 3>, 6> sh{};
+  // Up to 12 TOD keys (0..24h evenly spaced) x 3 RGB x 4 L1 SH coefficients.
+  std::array<std::array<std::array<float, 4>, 3>, kMaxShTodKeys> sh{};
 };
 
 struct ShProbeTile {

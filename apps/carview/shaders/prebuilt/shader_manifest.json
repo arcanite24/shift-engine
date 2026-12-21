@@ -46,21 +46,21 @@
     {
       "name": "showroom_frag.glsl",
       "kind": "header",
-      "lines": 1987,
+      "lines": 2109,
       "uses_bda": false,
       "notes": []
     },
     {
       "name": "world_frag.glsl",
       "kind": "header",
-      "lines": 2014,
+      "lines": 2065,
       "uses_bda": false,
       "notes": []
     },
     {
       "name": "world_vert.glsl",
       "kind": "header",
-      "lines": 466,
+      "lines": 555,
       "uses_bda": false,
       "notes": []
     }
@@ -73,7 +73,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 17632,
+      "spirv_bytes": 11220,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [],
@@ -749,7 +749,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 12120,
+      "spirv_bytes": 12312,
       "local_size": null,
       "push_constant_bytes": 80,
       "spec_constants": [],
@@ -789,7 +789,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 21324,
+      "spirv_bytes": 19584,
       "local_size": null,
       "push_constant_bytes": 48,
       "spec_constants": [
@@ -878,7 +878,7 @@
       "stage": "vertex",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 6652,
+      "spirv_bytes": 6732,
       "local_size": null,
       "push_constant_bytes": 0,
       "spec_constants": [],
@@ -943,7 +943,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 99824,
+      "spirv_bytes": 100408,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -2093,7 +2093,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 259840,
+      "spirv_bytes": 218620,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -2302,7 +2302,7 @@
       "stage": "vertex",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 10476,
+      "spirv_bytes": 12264,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -2377,7 +2377,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 227348,
+      "spirv_bytes": 184252,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -2710,7 +2710,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 26924,
+      "spirv_bytes": 29036,
       "local_size": null,
       "push_constant_bytes": 0,
       "spec_constants": [
@@ -2880,7 +2880,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 26800,
+      "spirv_bytes": 27340,
       "local_size": null,
       "push_constant_bytes": 48,
       "spec_constants": [],
@@ -2927,7 +2927,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 6876,
+      "spirv_bytes": 12644,
       "local_size": null,
       "push_constant_bytes": 48,
       "spec_constants": [],
@@ -2966,7 +2966,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 24516,
+      "spirv_bytes": 25560,
       "local_size": null,
       "push_constant_bytes": 96,
       "spec_constants": [],
@@ -3164,7 +3164,7 @@
       "stage": "compute",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 7064,
+      "spirv_bytes": 4080,
       "local_size": [
         64,
         1,
@@ -3196,14 +3196,6 @@
           "count": 1,
           "name": "set0_b2",
           "readonly": false
-        },
-        {
-          "set": 0,
-          "binding": 3,
-          "type": "combined_image_sampler",
-          "count": 1,
-          "name": "set0_b3",
-          "dim": "2D"
         },
         {
           "set": 0,
@@ -3342,7 +3334,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 4128,
+      "spirv_bytes": 4980,
       "local_size": null,
       "push_constant_bytes": 64,
       "spec_constants": [],
@@ -3620,7 +3612,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 22056,
+      "spirv_bytes": 22472,
       "local_size": null,
       "push_constant_bytes": 32,
       "spec_constants": [],
@@ -3682,7 +3674,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 250664,
+      "spirv_bytes": 245208,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -3699,11 +3691,6 @@
         {
           "id": 3,
           "name": "kEnablePcss",
-          "default": true
-        },
-        {
-          "id": 4,
-          "name": "kEnableHexTiling",
           "default": true
         },
         {
@@ -3778,6 +3765,22 @@
           "count": 1,
           "name": "set0_b11",
           "dim": "2D"
+        },
+        {
+          "set": 0,
+          "binding": 12,
+          "type": "storage_buffer",
+          "count": 1,
+          "name": "set0_b12",
+          "readonly": true
+        },
+        {
+          "set": 0,
+          "binding": 13,
+          "type": "combined_image_sampler",
+          "count": 4,
+          "name": "set0_b13",
+          "dim": "Cube"
         },
         {
           "set": 1,
@@ -3870,7 +3873,7 @@
       "stage": "vertex",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 25504,
+      "spirv_bytes": 32476,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -3892,6 +3895,14 @@
           "type": "uniform_buffer",
           "count": 1,
           "name": "set0_b0"
+        },
+        {
+          "set": 0,
+          "binding": 12,
+          "type": "storage_buffer",
+          "count": 1,
+          "name": "set0_b12",
+          "readonly": true
         }
       ],
       "vertex_inputs": [
@@ -3950,7 +3961,7 @@
       "stage": "compute",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 10012,
+      "spirv_bytes": 13140,
       "local_size": [
         64,
         1,
@@ -3997,6 +4008,14 @@
           "type": "uniform_buffer",
           "count": 1,
           "name": "set0_b4"
+        },
+        {
+          "set": 0,
+          "binding": 5,
+          "type": "storage_buffer",
+          "count": 1,
+          "name": "set0_b5",
+          "readonly": true
         }
       ],
       "vertex_inputs": [],
@@ -4026,7 +4045,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 258456,
+      "spirv_bytes": 250228,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -4043,11 +4062,6 @@
         {
           "id": 3,
           "name": "kEnablePcss",
-          "default": true
-        },
-        {
-          "id": 4,
-          "name": "kEnableHexTiling",
           "default": true
         },
         {
@@ -4124,6 +4138,22 @@
           "dim": "2D"
         },
         {
+          "set": 0,
+          "binding": 12,
+          "type": "storage_buffer",
+          "count": 1,
+          "name": "set0_b12",
+          "readonly": true
+        },
+        {
+          "set": 0,
+          "binding": 13,
+          "type": "combined_image_sampler",
+          "count": 4,
+          "name": "set0_b13",
+          "dim": "Cube"
+        },
+        {
           "set": 1,
           "binding": 0,
           "type": "sampler",
@@ -4182,7 +4212,7 @@
       "stage": "vertex",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 28156,
+      "spirv_bytes": 34488,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -4204,6 +4234,14 @@
           "type": "uniform_buffer",
           "count": 1,
           "name": "set0_b0"
+        },
+        {
+          "set": 0,
+          "binding": 12,
+          "type": "storage_buffer",
+          "count": 1,
+          "name": "set0_b12",
+          "readonly": true
         },
         {
           "set": 2,
@@ -4271,7 +4309,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 130032,
+      "spirv_bytes": 106704,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -4367,6 +4405,14 @@
           "count": 1,
           "name": "set0_b11",
           "dim": "2D"
+        },
+        {
+          "set": 0,
+          "binding": 12,
+          "type": "storage_buffer",
+          "count": 1,
+          "name": "set0_b12",
+          "readonly": true
         },
         {
           "set": 1,
@@ -4426,7 +4472,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 123348,
+      "spirv_bytes": 102904,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -4522,6 +4568,14 @@
           "count": 1,
           "name": "set0_b11",
           "dim": "2D"
+        },
+        {
+          "set": 0,
+          "binding": 12,
+          "type": "storage_buffer",
+          "count": 1,
+          "name": "set0_b12",
+          "readonly": true
         },
         {
           "set": 1,
@@ -4613,7 +4667,7 @@
       "stage": "vertex",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 10232,
+      "spirv_bytes": 9636,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [],
@@ -4624,14 +4678,6 @@
           "type": "uniform_buffer",
           "count": 1,
           "name": "set0_b0"
-        },
-        {
-          "set": 2,
-          "binding": 0,
-          "type": "storage_buffer",
-          "count": 1,
-          "name": "set2_b0",
-          "readonly": true
         },
         {
           "set": 2,

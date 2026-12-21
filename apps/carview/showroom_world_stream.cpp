@@ -3,6 +3,7 @@
 #include "fh1data/worker_pool.h"
 #include "render/world_material_residency.h"
 #include "render/world_stream_metrics.h"
+#include "render/world_tangent_pack.h"
 #include "render/world_upload_scheduler.h"
 #include "world_gpu_logic.h"
 
@@ -34,9 +35,7 @@ size_t hash_world_vertex(const WorldVertex& v) {
   return size_t(hash ^ (hash >> 32));
 }
 
-// The textured world: one vertex per corner, one draw per material, the
-// the sky dome first, then opaque materials, then the cut-outs, then the
-// blended ones.
+// Textured world: sky dome first, then opaque, cutout, and blended draws.
 WorldGeometry build_textured_world(const WorldTriangles& world,
                                    std::unordered_map<uint32_t, bool>* cutout_cache = nullptr,
                                    std::mutex* cutout_cache_mutex = nullptr) {
@@ -44,9 +43,7 @@ WorldGeometry build_textured_world(const WorldTriangles& world,
   out.textured = true;
   out.textures = world.textures;
   {
-    // The sky (ours): a unit sphere of directions in the game frame, which
-    // world.vert centres on the eye at the far plane and world.frag shades
-    // by height.
+    // Unit sky sphere centered on eye at far plane in world.vert.
     WorldGeometry::Draw d;
     d.first_index = 0;
     constexpr int kRings = 12, kSegments = 24;
@@ -84,12 +81,7 @@ WorldGeometry build_textured_world(const WorldTriangles& world,
                    [&](uint32_t a, uint32_t b) { return world.materials[a].blend < world.materials[b].blend; });
   out.textured_vertices.reserve(n * 3);
   out.indices.reserve(n * 3);
-  // Each material's triangles split by ground cell (by the triangle's
-  // first corner), so a draw has a box the view can cull: near scenery in
-  // near_cell squares, the far ring in far_cell ones (ours, a balance of
-  // draws against culled area: 128 / 768 m cut 4,100 draws but recorded
-  // 1,400, which cost the UHD 620 more than the triangles saved;
-  // SHIFT_WORLD_CELL="near far" overrides).
+  // Split each material by ground cell (near_cell / far_cell; SHIFT_WORLD_CELL overrides).
 #ifdef __ANDROID__
   float near_cell = 384, far_cell = 2048;
 #else
@@ -107,10 +99,7 @@ WorldGeometry build_textured_world(const WorldTriangles& world,
   };
   std::vector<uint32_t> packed_index(indexed && share ? world.positions.size() : 0);
   std::vector<uint32_t> slots;
-  // Cache cutout-alpha status per texture record on the owning Showroom (or per-call
-  // local cache when invoked standalone) so distant-tree billboards whose model_textures[0]
-  // is an opaque bark/rock texture (0% transparent texels) are never emitted as solid cards
-  // and record IDs from different worlds (e.g. Colorado vs ColoradoDirt) never collide.
+  // Per-Showroom cutout-alpha cache (skip solid opaque bark/rock billboard cards).
   std::unordered_map<uint32_t, bool> local_cutout_cache;
   std::unordered_map<uint32_t, bool>& cache_ref = cutout_cache ? *cutout_cache : local_cutout_cache;
   {
@@ -137,11 +126,7 @@ WorldGeometry build_textured_world(const WorldTriangles& world,
     const bool billboard = mat.layers == 4;
     if (billboard && !billboard_has_cutout(mat.texture)) continue;
     const bool fade_class = mat.fade != 0;
-    // A prop's LOD00 copies (fade class 1) in small cells, so the ones past
-    // the LOD band are left out whole on the CPU (near_lod_beyond).
-    // Keep LOD prop cells at 64 m (so non-transition LOD00/LOD02 cells stay on Early-Z
-    // world_opaque_ instead of spilling to Late-Z dither) and tree billboards at 96 m for
-    // tight frustum culling and front-to-back sorting.
+    // Keep LOD prop cells 64 m (Early-Z) and tree billboards 96 m for tight culling.
 #if defined(__ANDROID__) || defined(__EMSCRIPTEN__)
     constexpr float kFadePropCell = 96.0f;
     constexpr float kFadeOneCell = 192.0f;
@@ -172,10 +157,7 @@ WorldGeometry build_textured_world(const WorldTriangles& world,
     cells.clear();
     for (uint32_t t : by_material[m]) {
       const auto& p = world.positions[vertex_at(size_t(t) * 3)];
-      // Bucket in world-absolute coordinates so regathers never shift cell boundaries and
-      // invalidate static mountain/building d.key hashes across 120 m streaming steps.
-      // On Android, coalesce distant (>180 m) tree billboards into 256 m cells (4x fewer
-      // billboard draws while keeping 96 m near cells tightly frustum-culled).
+      // Bucket in world-absolute coords for stable d.key hashes; coalesce far Android billboards.
       float tri_cell = cell;
       int64_t tier_bit = 0;
       if (billboard && kBillboardCellFar > kBillboardCellNear) {
@@ -187,7 +169,9 @@ WorldGeometry build_textured_world(const WorldTriangles& world,
       }
       const int64_t cx = int64_t(std::floor((double(p[0]) + world.origin_x) / double(tri_cell)));
       const int64_t cz = int64_t(std::floor((double(p[2]) + world.origin_z) / double(tri_cell)));
-      cells.emplace_back(tier_bit | ((cx + (int64_t(1) << 20)) << 21) | (cz + (int64_t(1) << 20)), t);
+      const uint32_t lid = (t < world.tri_pvs_lod.size()) ? world.tri_pvs_lod[t] : 0u;
+      const int64_t lod_bits = int64_t(lid & 0xFFFFFu) << 43;
+      cells.emplace_back(lod_bits | tier_bit | ((cx + (int64_t(1) << 20)) << 21) | (cz + (int64_t(1) << 20)), t);
     }
     std::stable_sort(cells.begin(), cells.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
     // The flat colour of an untextured material: its triangles' surface class.
@@ -198,6 +182,10 @@ WorldGeometry build_textured_world(const WorldTriangles& world,
     size_t last = first;
     while (last < cells.size() && cells[last].first == cells[first].first) ++last;
     WorldGeometry::Draw d;
+    if (const uint32_t lid0 =
+            (cells[first].second < world.tri_pvs_lod.size()) ? world.tri_pvs_lod[cells[first].second] : 0u;
+        lid0 > 0u && lid0 < world.pvs_lods.size())
+      d.pvs_lod = world.pvs_lods[lid0];
     d.first_index = uint32_t(out.indices.size());
     d.cull = true;
     for (int i = 0; i < 3; ++i) d.box_min[i] = 1e30f, d.box_max[i] = -1e30f;
@@ -209,12 +197,9 @@ WorldGeometry build_textured_world(const WorldTriangles& world,
       while (cap < (last - first) * 6) cap <<= 1;
       if (slots.size() < cap) slots.resize(cap);
     }
-    // LED displays (anim_flag 2 countdown, 3 flipbook) are unlit and their
-    // normals point into the gantry, so turning their faces toward the normals
-    // (or keeping the file's order) left the FR16 panels back-facing and
-    // culled; with their corners reversed they face the grid and light (Q74).
-    const bool normalize_ccw =
-        (mat.blend == 0 && !mat.is_water && mat.anim_flag == 0 && !mat.is_grass && !billboard);
+    // LED panels (anim_flag 2/3) reverse winding so they face the grid and light (Q74).
+    const bool normalize_ccw = (mat.blend == 0 && !mat.is_water && mat.anim_flag == 0 && !mat.is_grass && !billboard) ||
+                               ((mat.mat_consts.shader_flags & world::kWmfBuntingWave) != 0u);
     const bool led_panel = mat.blend == 0 && (mat.anim_flag == 2 || mat.anim_flag == 3);
     std::vector<gpuworld::PropSpan> raw_prop_spans;
     int64_t cur_prop_qk = 0;
@@ -227,18 +212,19 @@ WorldGeometry build_textured_world(const WorldTriangles& world,
           track_prop_spans && t < world.group.size() && world.group[t] == uint8_t(world::Surface::kProp) &&
           t < world.instance.size();
       if (is_prop_tri) {
-        const float gx = float(double(world.instance[t][0]) + world.origin_x);
-        const float gy = world.instance[t][1];
-        const float gz = float(double(world.instance[t][2]) + world.origin_z);
+        const float gx = float(double(world.instance[t][0]) + world.origin_x), gy = world.instance[t][1],
+                    gz = float(double(world.instance[t][2]) + world.origin_z);
+        const int32_t tri_rmb = (t < world.tri_rmb_member.size()) ? world.tri_rmb_member[t] : -1;
         const int64_t qk = (int64_t(std::llround(double(gx) * 100.0)) * 73856093ll) ^
                            (int64_t(std::llround(double(gy) * 100.0)) * 19349663ll) ^
-                           (int64_t(std::llround(double(gz) * 100.0)) * 83492791ll);
+                           (int64_t(std::llround(double(gz) * 100.0)) * 83492791ll) ^ (int64_t(tri_rmb) * 2654435761ll);
         if (!have_cur_prop || qk != cur_prop_qk ||
             raw_prop_spans.back().rel_index_offset + raw_prop_spans.back().index_count != tri_rel_idx) {
           gpuworld::PropSpan sp{};
           sp.gx = gx;
           sp.gy = gy;
           sp.gz = gz;
+          sp.rmb_member = tri_rmb;
           sp.bmin[0] = sp.bmin[1] = sp.bmin[2] = 1e30f;
           sp.bmax[0] = sp.bmax[1] = sp.bmax[2] = -1e30f;
           sp.rel_index_offset = tri_rel_idx;
@@ -269,9 +255,7 @@ WorldGeometry build_textured_world(const WorldTriangles& world,
         const float nx = world.normals[c0][0] + world.normals[c1][0] + world.normals[c2][0];
         const float ny = world.normals[c0][1] + world.normals[c1][1] + world.normals[c2][1];
         const float nz = world.normals[c0][2] + world.normals[c1][2] + world.normals[c2][2];
-        // Preserve authored winding when vertex normals cancel out across a sharp
-        // overhang, while orienting normal-less terrain/far hill faces upward so
-        // backface culling never punches transparent holes out of hillsides.
+        // Preserve winding when normals cancel; orient normal-less ground upward.
         const bool have_n = (nx * nx + ny * ny + nz * nz) > 1e-4f;
         const bool flip_for_n = have_n && (g_x * nx + g_y * ny + g_z * nz) < 0.0f;
         const bool is_ground_tri = mat.far != 0 || g == uint8_t(world::Surface::kTerrain) ||
@@ -323,6 +307,10 @@ WorldGeometry build_textured_world(const WorldTriangles& world,
         const bool corner_zero_n =
             need_flat_n && (wn_src[0] * wn_src[0] + wn_src[1] * wn_src[1] + wn_src[2] * wn_src[2]) <= 1e-4f;
         for (int i = 0; i < 3; ++i) v.normal[i] = snorm8(corner_zero_n ? flat_n[i] : wn_src[size_t(i)]);
+        if (c < world.tangents.size()) {
+          v.centre[3] = pack_octahedral_tangent_s16(world.tangents[c][0], world.tangents[c][1], world.tangents[c][2]);
+          v.normal[3] = pack_tangent_sign_s8(world.tangents[c]);
+        }
         for (int i = 0; i < 2; ++i) v.uv0[i] = world.uv0[c][size_t(i)], v.uv1[i] = world.uv1[c][size_t(i)];
         if (c < world.uv2.size()) {
           v.uv2[0] = float_to_half(world.uv2[c][0]);
@@ -406,9 +394,7 @@ WorldGeometry build_textured_world(const WorldTriangles& world,
     for (int k = 0; k < 3; ++k) d.push.tint[k] = tint[size_t(k)];
     d.push.tint[3] = 1;
     d.push.params[0] = float(mat.blend | (mat.decal ? 4u : 0u));
-    // world.frag's flags: 1 textured, 4 vertex-blended layers, 8 splat
-    // layers, 16 decal alpha from the vertex colour's R, 32 tree sprite; a textured draw's
-    // tint holds the layers' tilings.
+    // world.frag flags: 1 tex, 4 vblend, 8 splat, 16 decal, 32 billboard.
     uint32_t flags = mat.texture != kNoWorldTexture ? 1 : 0;
     if (flags && mat.layer_b != kNoWorldTexture) {
       if (mat.layers == 1) {
@@ -459,32 +445,25 @@ WorldGeometry build_textured_world(const WorldTriangles& world,
       flags |= 16384u;  // world.frag kFlagLayerC
     }
     if (mat.is_water) {
-      flags |= 32768u;  // world.frag kFlagWater
-      if (mat.layer_b != kNoWorldTexture) {
-        d.texture_b = mat.layer_b;
-        flags |= 4194304u;  // world.frag kFlagWaterNormalB (LAKE_* slot 2 normal/foam map)
-      }
+      flags |= 32768u;  // world.frag kFlagWater (kWmfWaterNormalB carries slot-2 normal presence)
+      if (mat.layer_b != kNoWorldTexture) d.texture_b = mat.layer_b;
     }
     if (mat.anim_flag == 1) {
       flags |= 131072u;  // world.vert kFlagAnimFlag (waving cloth flag)
     } else if ((mat.anim_flag == 2 || mat.anim_flag == 3) && (flags & 1u) != 0u) {
-      // Animated unlit emissive LED display (2 = 8-row race countdown gantry, 3 = 8x2 flipbook).
-      // Combining kFlagTextured (1u) with kFlagUnlitVertexColor (1024u) keeps flags well below 2^23
-      // and works cleanly on both GPU-driven and CPU-driven world draw paths.
-      flags |= 1024u;
+      flags |= 1024u;  // animated unlit emissive LED display (2=countdown, 3=8x2 flipbook)
       if (mat.layer_b != kNoWorldTexture) {
         d.texture_b = mat.layer_b;
-        flags |= 4u;  // carry optional LED dot-matrix mask in layer_b
+        flags |= 4u;  // optional LED dot-matrix mask in layer_b
       }
     } else if (mat.anim_flag == 4) {
-      // Animated 3D tree foliage/trunk wind sway (TREE_* / DIFF_TREEBEND* without NOANIM).
-      // Uses the unique (kFlagAnimFlag | kFlagGrass) combination so rigid H_DIFF*/BUNTING_* props
-      // and double-sided banners never receive tree wind sway or normal-axis leaf flutter.
-      flags |= (131072u | 262144u);
+      flags |= (131072u | 262144u);  // animated 3D tree foliage/trunk wind sway
+    } else if (mat.anim_flag == 5 && (flags & 1u) != 0u) {
+      flags |= 1024u;  // unlit textured circuit skybox (world_frag.glsl draw.tint.w < 0.0)
+    } else if ((mat.anim_flag == 6 || mat.anim_flag == 8) && (flags & 1u) != 0u) {
+      flags |= 65536u;  // painted circuit road stripes (6) or FM3 _NOLM_VCLR vertex-lit buildings (8)
     }
-    if (mat.is_grass && mat.anim_flag == 0) {
-      flags |= 262144u;  // world.vert kFlagGrass
-    }
+    if (mat.is_grass && mat.anim_flag == 0) flags |= 262144u;  // world.vert kFlagGrass
     const bool road_modulate = (mat.is_road & 4u) != 0u;
     if (mat.spec_map != kNoWorldTexture && !road_modulate) {
       d.spec_map = mat.spec_map;
@@ -494,50 +473,38 @@ WorldGeometry build_textured_world(const WorldTriangles& world,
       flags |= 1048576u;  // world.frag kFlagRoad
       if ((mat.is_road & 2u) != 0u && mat.splat != kNoWorldTexture) {
         d.splat = mat.splat;
-        flags |= 2097152u;  // world.frag kFlagRoadNoise (shares bit 21 with kFlagDecalNoise)
+        flags |= 2097152u;  // world.frag kFlagAuxSplat (semantic intent in kWmfRoadNoise)
       }
-      if (road_modulate && mat.spec_map != kNoWorldTexture) {
-        d.spec_map = mat.spec_map;
-        flags |= 4194304u;  // world.frag kFlagRoadModulate (shares bit 22 with kFlagWaterNormalB)
-      }
+      if (road_modulate && mat.spec_map != kNoWorldTexture) d.spec_map = mat.spec_map;
     }
     if (flags & 1u) std::memcpy(d.push.tint, mat.tiling.data(), sizeof d.push.tint);
-    // The distance cross-fade (world.frag): 128 a prop's LOD00, 256 its
-    // LOD02, 512 a prop of one level.
-    if (mat.fade >= 1 && mat.fade <= 3) flags |= 64u << mat.fade;
+    // Distance cross-fade flags: 128 LOD00, 256 LOD02, 512 single-level prop.
+    if (!d.pvs_lod.valid() && mat.fade >= 1 && mat.fade <= 3) flags |= 64u << mat.fade;
     d.push.params[1] = float(flags);
     d.flags_u32 = flags;
-    // Encode integer far-ring level (0, 1, 2) plus c3.w emissive_force in [0, 0.45] so
-    // world_cull.comp (params.z < 0.5) and world_vert.glsl (> 0.5 / > 1.5) stay exact.
+    // Pack far-ring (0..2) + c3.w emissive_force in [0, 0.45] for world_cull/world_vert.
     d.push.params[2] = float(mat.far) + std::clamp(mat.emissive_force, 0.0f, 1.0f) * 0.45f;
-    // params[3] carries packed half2x16: tiling_c for H_BLND3/H_ROAD_DIFF3 (kFlagLayerC),
-    // decal_noise_c4 for H_VBLND_DECAL (kFlagVertexFade | kFlagDecalNoise),
-    // RoadSpecular/RoadGlossiness for H_ROAD (without kFlagLayerC),
-    // or TrackLightMapParams for _LM materials (without kFlagLayerC/kFlagRoad/kFlagVertexFade);
-    // the hub rooms' H_INT_* (c0.z, c2.x) on their _LM and EMISSIVE draws (only
-    // H_INT's: other emissive draws keep 1.0, as params.w > 1.5 is the driving line).
     if (flags & 16384u) {
       d.push.params[3] = pack_half2x16_float(mat.tiling_c[0], mat.tiling_c[1]);
-    } else if (((flags & 16u) && (flags & 2097152u)) || (flags & 1048576u) || (flags & 2048u) ||
-               ((flags & 8388608u) && mat.interior) ||
-               (mat.decal_noise_c4[1] < -0.001f && !mat.is_road && !mat.is_water && mat.layers != 3 && mat.layers != 4)) {
+    } else if ((flags & 16u) || (flags & 1048576u) || (flags & 2048u) || ((flags & 8388608u) && mat.interior) ||
+               (mat.decal_noise_c4[1] < -0.001f && !mat.is_road && !mat.is_water && mat.layers != 3 &&
+                mat.layers != 4)) {
       d.push.params[3] = pack_half2x16_float(mat.decal_noise_c4[0], mat.decal_noise_c4[1]);
     } else {
       d.push.params[3] = 1.0f;
     }
-    // Skip bogus paper-thin giant vertical opaque planes (e.g. FH1's 500m-tall X=0
-    // _0x00002c81 light/horizon wall) that would otherwise slice across the sky.
-    const float box_dx = d.box_max[0] - d.box_min[0];
-    const float box_dy = d.box_max[1] - d.box_min[1];
-    const float box_dz = d.box_max[2] - d.box_min[2];
-    if (mat.blend == 0 && !mat.far && mat.layers == 0 && box_dy >= 200.0f &&
-        (box_dx < 0.5f || box_dz < 0.5f)) {
+    const float bdx = d.box_max[0] - d.box_min[0], bdy = d.box_max[1] - d.box_min[1], bdz = d.box_max[2] - d.box_min[2];
+    if (mat.anim_flag != 5 && mat.blend == 0 && !mat.far && mat.layers == 0 && bdy >= 200.0f &&
+        (bdx < 0.5f || bdz < 0.5f)) {
       out.triangles -= (d.index_count / 3);
       out.indices.resize(d.first_index);
       continue;
     }
+    d.mat_consts = mat.mat_consts;
+    d.cubemap = mat.cubemap;
     d.prop_reach = draw_prop_reach;
-    if (mat.fade == 1 || mat.fade == 2) max_prop_reach = std::max(max_prop_reach, draw_prop_reach);
+    if (!d.pvs_lod.valid() && (mat.fade == 1 || mat.fade == 2))
+      max_prop_reach = std::max(max_prop_reach, draw_prop_reach);
     out.draws.push_back(d);
     }
   }
@@ -724,7 +691,7 @@ bool Showroom::stage_world(WorldGeometry geometry, StagedWorld& out, std::string
       }
       if (!cutout_cache_.empty()) {
         for (auto& d : out.draws) {
-          if ((d.flags_u32 & 32u) == 0u || d.texture == kNoWorldTexture) continue;
+          if ((d.flags_u32 & 32u) == 0u || (d.flags_u32 & 262144u) != 0u || d.texture == kNoWorldTexture) continue;
           const auto it = cutout_cache_.find(d.texture);
           if (it != cutout_cache_.end() && !it->second) d.index_count = 0;
         }
@@ -737,7 +704,7 @@ bool Showroom::stage_world(WorldGeometry geometry, StagedWorld& out, std::string
     for (const auto& d : out.draws) {
       if (d.key != 0) continue;
       const uint32_t fl = uint32_t(std::lround(d.push.params[1]));
-      if ((fl & 32u) == 0u || d.index_count < 6 || (d.index_count % 6) != 0) continue;
+      if ((fl & 32u) == 0u || (fl & 262144u) != 0u || d.index_count < 6 || (d.index_count % 6) != 0) continue;
       for (uint32_t k = 0; k + 5 < d.index_count; k += 6) {
         const WorldVertex& v0 = geometry.textured_vertices[geometry.indices[size_t(d.first_index) + k + 0]];
         const WorldVertex& v1 = geometry.textured_vertices[geometry.indices[size_t(d.first_index) + k + 1]];
@@ -749,15 +716,15 @@ bool Showroom::stage_world(WorldGeometry geometry, StagedWorld& out, std::string
           tr.base[i] = v0.position[i];
           tr.up[i] = float(v0.normal[i]) / 127.0f;
         }
-        tr.half_width = std::max(std::fabs(v0.uv1[0]), std::fabs(v1.uv1[0]));
+        tr.half_width = std::max(std::fabs(v0.uv1[0]), std::fabs(v1.uv1[0])),
         tr.height = std::max(v2.uv1[1], v3.uv1[1]);
-        tr.uv[0] = v0.uv0[0];
-        tr.uv[1] = v2.uv0[1];
-        tr.uv[2] = v2.uv0[0];
-        tr.uv[3] = v0.uv0[1];
+        tr.uv[0] = v0.uv0[0], tr.uv[1] = v2.uv0[1], tr.uv[2] = v2.uv0[0], tr.uv[3] = v0.uv0[1];
         tr.rgba8 = uint32_t(v0.colour[0]) | (uint32_t(v0.colour[1]) << 8) |
                    (uint32_t(v0.colour[2]) << 16) | (uint32_t(v0.colour[3]) << 24);
         tr.texture = d.texture;
+        tr.near_far_f16 = uint32_t(v0.uv2[0]) | (uint32_t(v0.uv2[1]) << 16u);
+        const uint32_t mode_bits = (v1.uv2[0] == 0x3C00u) ? 1u : ((v1.uv2[0] == 0x4000u) ? 2u : 0u);
+        tr.norm_mode = uint32_t(uint16_t(v0.centre[3])) | ((v0.normal[3] != 0 ? 1u : 0u) << 18u) | (mode_bits << 16u);
         out.trees.push_back(tr);
       }
     }
@@ -1299,7 +1266,7 @@ bool Showroom::begin_world(StagedWorld staged, std::string& error) {
   p->staged = std::move(staged);
   const bool had_world_before = !world_draws_.empty();
   const bool allow_reset = !had_world_before || std::hypot(p->staged.origin_x - world_origin_[0],
-                                                           p->staged.origin_z - world_origin_[1]) > 450.0;
+                                                           p->staged.origin_z - world_origin_[1]) > 1800.0;
   if (p->staged.vertices && p->staged.indices && !submit_pending_world_upload(*p, allow_reset, error)) {
     pending_world_ = std::move(p), drop_pending_world();
     return false;
@@ -1352,73 +1319,59 @@ bool Showroom::poll_world(bool wait, bool* swapped) {
   // Defer old scenery release until in-flight frame finishes; cross-fade if swap_fade_seconds_ > 0.
   drop_fading_world(false);
   if (p.staged.arena && arena_on()) {
-    // Resident draws: the new scenery's references were taken in begin_world. What the old scenery drew that the
-    // new one does not is kept, dithered out; the rest of its references go (the arenas keep the content cached).
     const uint64_t tag = r_.frames_submitted();
-    std::vector<uint64_t> new_keys;
-    new_keys.reserve(p.staged.draws.size());
+    thread_local std::vector<uint64_t> new_keys, old_keys;
+    new_keys.clear(), old_keys.clear();
+    if (new_keys.capacity() < p.staged.draws.size()) new_keys.reserve(p.staged.draws.size());
     for (const auto& d : p.staged.draws)
-      if (d.resident) {
-        new_keys.push_back(d.key);
-        arena_mark_draw_valid(d.key);
-      }
+      if (d.resident) new_keys.push_back(d.key), arena_mark_draw_valid(d.key);
     std::sort(new_keys.begin(), new_keys.end());
     install_world_prop_spans(p.staged);
-    std::vector<uint64_t> old_keys;
-    old_keys.reserve(world_draws_.size());
+    if (old_keys.capacity() < world_draws_.size()) old_keys.reserve(world_draws_.size());
     for (const auto& d : world_draws_)
       if (d.resident) old_keys.push_back(d.key);
     std::sort(old_keys.begin(), old_keys.end());
     const bool fade = swap_fade_seconds_ > 0 && world_textured_ && !world_draws_.empty();
-    fading_ = FadingWorld{};
-    fading_.arena = true;
-    fading_.origin[0] = world_origin_[0];
-    fading_.origin[1] = world_origin_[1];
+    fading_ = FadingWorld{}, fading_.arena = true;
+    fading_.origin[0] = world_origin_[0], fading_.origin[1] = world_origin_[1],
     fading_.near_prop_reach = world_near_prop_reach_;
     if (fade) fading_.draws.reserve(world_draws_.size() / 4 + 16);
     for (auto& d : world_draws_) {
       if (!d.resident) continue;
       if (fade && d.cull && !std::binary_search(new_keys.begin(), new_keys.end(), d.key)) {
-        d.fade_in = false;
-        fading_.draws.push_back(d);
-      } else {
+        d.fade_in = false, fading_.draws.push_back(d);
+      } else
         arena_release_draw(d.key, tag);
-      }
     }
+    auto old_draws = std::make_shared<std::vector<WorldGeometry::Draw>>(std::move(world_draws_));
+    auto old_trees = std::make_shared<std::vector<StagedWorld::TreeRaw>>(std::move(world_trees_));
     world_draws_ = std::move(p.staged.draws);
     bool any_fade_in = false;
     for (auto& d : world_draws_) {
       d.fade_in = fade && d.resident && d.cull && !std::binary_search(old_keys.begin(), old_keys.end(), d.key);
       any_fade_in = any_fade_in || d.fade_in;
     }
-    if (!fading_.draws.empty() || any_fade_in) {
-      fading_on_ = true;
-      fade_start_ = std::chrono::steady_clock::now();
-    }
-    world_triangles_ = p.staged.triangles;
-    world_textured_ = p.staged.textured;
+    if (!fading_.draws.empty() || any_fade_in) fading_on_ = true, fade_start_ = std::chrono::steady_clock::now();
+    world_triangles_ = p.staged.triangles, world_textured_ = p.staged.textured,
     world_near_prop_reach_ = std::max(kPropReach, p.staged.near_prop_reach);
     const bool origin_changed = (world_origin_[0] != p.staged.origin_x || world_origin_[1] != p.staged.origin_z);
-    const bool trees_changed = !world_trees_.empty() || !p.staged.trees.empty();
-    world_origin_[0] = p.staged.origin_x, world_origin_[1] = p.staged.origin_z;
+    const bool trees_changed = !old_trees->empty() || !p.staged.trees.empty();
+    world_origin_[0] = p.staged.origin_x, world_origin_[1] = p.staged.origin_z,
     world_trees_ = std::move(p.staged.trees);
-    ++world_generation_;
-    world_upload_scheduler::note_published(this, true, origin_changed, trees_changed);
-    if (origin_changed) {
-      gpu_world_->invalidate_hiz();
-      have_prev_vp_ = false;
-    }
+    reap([old_draws = std::move(old_draws), old_trees = std::move(old_trees)]() mutable {
+      old_draws.reset(), old_trees.reset();
+    });
+    ++world_generation_, world_upload_scheduler::note_published(this, true, origin_changed, trees_changed);
+    if (origin_changed) gpu_world_->invalidate_hiz(), have_prev_vp_ = false;
     gpu_table_dirty_ = false;
     std::string table_error;
     if (!build_gpu_table(table_error)) add_note("world draw table: " + table_error);
     {
-      // Touch each unique active texture record once (instead of 180k per-draw/per-tree LRU touches).
       std::lock_guard<std::mutex> lock(world_textures_mutex_);
       for (uint32_t rec : active_gpu_table_records_) world_lru_.touch(rec, world_frame_);
     }
     drop_pending_world();
-    evict_world_textures();
-    release_retired();
+    evict_world_textures(), release_retired();
     if (swapped) *swapped = true;
     return true;
   }

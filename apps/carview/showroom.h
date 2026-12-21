@@ -120,8 +120,13 @@ struct ShowroomFrame {
   float track_dark_color[4] = {0.18f, 0.20f, 0.24f, 0.0f};            // rgb DarkColor, w blend [0..1]
   float track_crowd_dark[4] = {0.501f, 0.521f, 0.541f, 60.0f};        // rgb Crowds dark tint, w sprite_dist (m)
   float track_crowd_light[4] = {1.5f, 1.5f, 1.5f, 0.0f};              // rgb Crowds light tint, w active (>0.5)
+  // 4-band L1 Spherical Harmonics light probe (.sh) + TrackSettings TrackLightMapParams (offset 1424..1487, std140).
+  float sh_l1_r[4] = {};                                       // [L0, L1y, L1z, L1x] for R
+  float sh_l1_g[4] = {};                                       // [L0, L1y, L1z, L1x] for G
+  float sh_l1_b[4] = {};                                       // [L0, L1y, L1z, L1x] for B
+  float track_lightmap_params[4] = {1.4f, 0.0f, 0.05f, 0.0f};  // x lm_scale, y lm_bias, z ao_floor, w sh_blend
 };
-static_assert(sizeof(ShowroomFrame) == 1424);
+static_assert(sizeof(ShowroomFrame) == 1488);
 
 // Additional per-draw flags in ShowroomPush::params.y (exact float32 bits 0..23).
 inline constexpr uint32_t kFlagBlurRim = 4u;
@@ -141,27 +146,14 @@ struct ShowroomPush {
 };
 static_assert(sizeof(ShowroomPush) == 128);
 
-// A world texture ready for upload: the untiled levels of a texture record
-// (WORLD-MATERIALS), sampled as sRGB when its format word says gamma.
 struct WorldTextureData {
   uint32_t record = 0;
-  bool srgb = false;
-  int8_t cutout_alpha = -1;  // -1 unknown, 0 opaque, 1 cutout (computed off-thread during decode)
+  bool srgb = false, is_cubemap = false;
+  int8_t cutout_alpha = -1;
   cars::bake::Texture texture;
+  std::array<std::vector<cars::bake::TextureLevel>, 6> cube_faces;
 };
 constexpr uint32_t kNoWorldTexture = 0xFFFFFFFFu;
-
-// Scenery drawn around the car (carview --drive): triangles in groups of
-// one flat colour each, with positions relative to an origin the caller
-// folds into set_world_transform (floats stay precise far from zero). With
-// materials (the textured world) the triangles also carry per corner a
-// normal, the surface and lightmap UVs and the vertex colour, and per
-// triangle a material.
-// The decals' depth bias (ours): in float ulps of the primitive's depth and
-// times its depth slope.
-// Reversed-Z D32_SFLOAT depth bias for road center-line and ground decals:
-// 480 ULPs (~1.8 mm at 35 m, ~0.04 mm at 5 m) prevents crowned opaque road meshes
-// from depth-clipping yellow road lines ~30-40 m ahead without bleeding through geometry.
 constexpr float kDecalBiasConstant = 480.0f, kDecalBiasSlope = 2.5f;
 
 struct WorldTriangles {
@@ -174,8 +166,7 @@ struct WorldTriangles {
     uint8_t far = 0;                     // world::MeshMaterial::far: pushed back in depth
     uint8_t decal = 0;                   // world::decal_effect: drawn with a depth bias
     uint8_t layers = 0;                  // world::Layers: one, vertex blend, splat
-    uint32_t layer_b = kNoWorldTexture;  // Blend_B
-    uint32_t splat = kNoWorldTexture;    // Splat
+    uint32_t layer_b = kNoWorldTexture, splat = kNoWorldTexture;  // Blend_B, Splat
     uint32_t light_map = kNoWorldTexture;   // Light_Map (night emissive spill)
     uint32_t normal_map = kNoWorldTexture;  // NormalMap (DXN/BC5)
     uint32_t ao_map = kNoWorldTexture;      // AO / AOMap
@@ -185,26 +176,23 @@ struct WorldTriangles {
     std::array<float, 2> tiling_c{1, 1};      // Blend_C's UV tiling
     std::array<float, 2> decal_noise_c4{3.5f, 8.0f};  // H_VBLND_DECAL pixel constant 4 xy
     float emissive_force = 0.0f;
-    uint8_t is_emissive_map = 0;
-    uint8_t is_water = 0;
-    uint8_t anim_flag = 0;               // world::MeshMaterial::anim_flag (1=flag cloth, 2=countdown LED, 3=flipbook LED)
-    uint8_t is_grass = 0;                // world::MeshMaterial::is_grass (_0x00005007)
-    uint8_t is_road = 0;                 // world::MeshMaterial::is_road (H_ROAD*)
-    uint8_t fade = 0;                    // world::MeshMaterial::fade: the distance cross-fade class
-    uint8_t interior = 0;                // an H_INT_* effect (the hub rooms; params.w packs c0.z, c2.x)
+    uint8_t is_emissive_map = 0, is_water = 0, anim_flag = 0, is_grass = 0;
+    uint8_t is_road = 0, fade = 0, interior = 0;
+    uint32_t cubemap = kNoWorldTexture;
+    world::WorldMaterialConstants mat_consts;
   };
-  std::vector<std::array<float, 3>> normals;
+  std::vector<std::array<float, 3>> normals, tangents;
   std::vector<std::array<float, 2>> uv0, uv1, uv2;
   std::vector<std::array<uint8_t, 4>> vertex_colours;
   std::vector<uint32_t> material;  // per triangle: index into materials
   std::vector<std::array<float, 3>> instance;  // per triangle: its prop's origin (world::Mesh::instance)
   std::vector<Material> materials;
-  // Origin subtracted from positions and instances. Draw cells use absolute coordinates.
-  double origin_x = 0.0;
-  double origin_z = 0.0;
-  // Textures not uploaded before, to upload with this scenery.
+  double origin_x = 0.0, origin_z = 0.0;
   std::vector<std::shared_ptr<const WorldTextureData>> textures;
-  std::vector<uint32_t> corner_indices;  // Textured batches. Empty for legacy three-vertices-per-triangle data.
+  std::vector<uint32_t> corner_indices;
+  std::vector<world::PvsLodSpec> pvs_lods;
+  std::vector<uint32_t> tri_pvs_lod;
+  std::vector<int32_t> tri_rmb_member;
 };
 
 // The textured world's vertex (world.vert).
@@ -235,22 +223,14 @@ struct WorldGeometry {
     uint32_t texture_b = kNoWorldTexture, splat = kNoWorldTexture;  // terrain layers / decal noise
     uint32_t light_map = kNoWorldTexture, normal_map = kNoWorldTexture;
     uint32_t ao_map = kNoWorldTexture, layer_c = kNoWorldTexture;
-    uint32_t spec_map = kNoWorldTexture;
-    uint8_t blend = 0;
-    uint8_t decal = 0;  // drawn with the decal depth bias
-    uint32_t flags_u32 = 0;  // pre-decoded uint32_t(lround(push.params[1])) to avoid per-frame lround()
-    // The draw's box in the scenery's frame (tree sprites padded by their
-    // corners' reach), tested against the view each frame; cull false:
-    // always drawn (the sky, the flat world).
+    uint32_t spec_map = kNoWorldTexture, cubemap = kNoWorldTexture, mat_id = 0;
+    world::WorldMaterialConstants mat_consts;
+    world::PvsLodSpec pvs_lod{};
+    uint8_t blend = 0, decal = 0;
+    uint32_t flags_u32 = 0;
     bool cull = false;
-    float box_min[3] = {0, 0, 0}, box_max[3] = {0, 0, 0};
-    float prop_reach = 0.0f;  // max |instance_pivot - vertex_pos| for conservative LOD fade-band checks
-    // The GPU-driven world (world_gpu.h): a resident draw lives in the
-    // arenas (first_index and vertex_offset then address them, its indices
-    // relative to its own vertices), found again across regathers by `key`.
-    // `shift` (m, x and z) is what its positions need added to be relative
-    // to the scenery being drawn; `fade_in` marks a draw new to the scenery,
-    // dithered in with the swap; `gpu` that the culling pass draws it.
+    float box_min[3] = {0, 0, 0}, box_max[3] = {0, 0, 0}, prop_reach = 0.0f;
+    // GPU-driven resident arena placement (world_gpu.h).
     bool resident = false, fade_in = false, gpu = false;
     int32_t vertex_offset = 0;
     uint64_t key = 0;
@@ -308,7 +288,7 @@ struct ShowroomOptions {
 
 class Showroom {
  public:
-  explicit Showroom(Renderer& renderer) : r_(renderer) {}
+  explicit Showroom(Renderer& renderer);
   Showroom(const Showroom&) = delete;
   Showroom& operator=(const Showroom&) = delete;
   ~Showroom();
@@ -350,7 +330,8 @@ class Showroom {
   void set_articulated_panels(float hood_open, float door_l_open, float door_r_open, float trunk_open);
   void set_extra_scene_hooks(std::function<void(VkCommandBuffer)> before, std::function<void(VkCommandBuffer)> draw);
   bool upload_spectator_atlas(const world::SpectatorCatalog& cat, std::string& error);
-  void set_external_spectator_mesh(std::span<const world::SpectatorVertex> verts);
+  void set_external_spectator_mesh(std::span<const world::SpectatorVertex> verts,
+                                   std::span<const std::array<float, 4>> shadow_discs = {});
   void set_reflection_rate(float rate) { reflection_rate_ = std::clamp(rate, 0.0f, 1.0f); }
   float reflection_rate() const { return reflection_rate_; }
   void set_low_memory_mode(bool on) { low_memory_mode_ = on; }
@@ -437,8 +418,7 @@ class Showroom {
       float up[3];
       float height;
       float uv[4];
-      uint32_t rgba8;
-      uint32_t texture;
+      uint32_t rgba8, texture, near_far_f16 = 0u, norm_mode = 0u;
     };
     std::vector<TreeRaw> trees;
     using PropSpan = gpuworld::PropSpan;
@@ -545,8 +525,8 @@ class Showroom {
   void set_tunnel_blend(float blend) { tunnel_blend_ = std::clamp(blend, 0.0f, 1.0f); }
   void set_countdown_led_sec(float s) { countdown_led_sec_ = s; }
   float tunnel_blend() const { return tunnel_blend_; }
-  // Schedules a full 6-face dynamic reflection cubemap and 3-band mirror refresh on the next frame
-  // (call on fast travel, hub exit, or discontinuous TOD jump; WLD-08).
+  void invalidate_world_hiz();
+  // Schedules a full 6-face dynamic reflection cubemap and 3-band mirror refresh (WLD-08).
   void invalidate_dyn_env() {
     dyn_env_initialized_ = false;
     dyn_env_pending_prefilter_face_ = -1;
@@ -579,8 +559,9 @@ class Showroom {
                          cars::bake::TextureFormat fmt = cars::bake::TextureFormat::kRgba8, size_t byte_len = 0);
   // Unbinds & destroys any custom vinyl livery, restoring the car's stock binding 2 texture.
   void clear_custom_livery();
-  // Applies cosmetic impact deformation, scratches, cracked glass, and body/tyre dirt.
   void set_damage_state(const drive::CarDamageState& dmg);
+  void set_voxel_damage(const struct CarVoxelDamagePayload& dmg);
+  void refresh_shared_damage_textures();
   // Returns the real baked car-model-space centroid and half-extents for a detachable part
   // (0=front bumper, 1=rear bumper, 2=left mirror, 3=right mirror, 4=rear wing).
   bool detached_part_bounds(int part_kind, std::array<float, 3>& out_center,
@@ -838,14 +819,7 @@ class Showroom {
     if (out.size() > 4) out.resize(4);
     return out;
   }
-  std::vector<std::array<float, 3>> exhaust_tips_local() const {
-    if (have_cached_exhaust_tips_) return cached_exhaust_tips_local_;
-    const auto tips = exhaust_tips_with_dir_local();
-    std::vector<std::array<float, 3>> out;
-    out.reserve(tips.size());
-    for (const auto& t : tips) out.push_back(t.pos);
-    return out;
-  }
+  std::vector<std::array<float, 3>> exhaust_tips_local() const;
   bool has_cockpit_mesh() const { return cockpit_rigs_[0].valid; }
   // Batched/instanced soft particle atlas & skidmark pipelines (SPEC-VFX-AND-PARTICLES).
   bool init_vfx(const world::ParticleLibrary* lib, std::string& error);
@@ -878,12 +852,12 @@ class Showroom {
   // `persistent = true` protects permanent hides (e.g. collected discount signs)
   // from `unhide_world_props_near()` and active-sphere cap pruning.
   size_t hide_world_props_near(const std::array<float, 3>& game_pos, float radius_m, bool persistent = false,
-                               bool wide_origin = false);
+                               bool wide_origin = false, int32_t rmb_member_filter = -1);
   // Restores previously hidden static world prop draws overlapping `game_pos`
   // (used when Rewind rolls back a smashed prop; pass `include_persistent = true`
   // when Rewind restores a previously collected Discount Sign).
-  size_t unhide_world_props_near(const std::array<float, 3>& game_pos, float radius_m,
-                                 bool include_persistent = false);
+  size_t unhide_world_props_near(const std::array<float, 3>& game_pos, float radius_m, bool include_persistent = false,
+                                 int32_t rmb_member_filter = -1);
   // True when a night lamp/fixture glow in scenery coordinates sits above a smashed prop.
   bool is_world_glow_hidden(const std::array<float, 3>& scenery_pos) const;
   // True when a world draw's material flags & AABB extents match a smashable
@@ -1296,9 +1270,9 @@ class Showroom {
     ms.world_origin[1] = world_origin_[1];
     ms.has_player_car = draw_car_ && have_bounds_;
     if (ms.has_player_car) {
-      // Pad car OBB tightly around wheels/mirrors while lifting bottom +1.5 cm above asphalt
-      // so the road surface underneath stays outside the player-car OBB and blurs cleanly.
-      const float lift_bot = (bounds_max_[1] - bounds_min_[1] > 0.2f) ? 0.015f : 0.0f;
+      // Pad car OBB tightly around wheels/mirrors while lifting bottom +8.5 cm above asphalt
+      // so the road surface underneath stays outside the player-car OBB even under squat and blurs cleanly.
+      const float lift_bot = (bounds_max_[1] - bounds_min_[1] > 0.2f) ? 0.085f : 0.0f;
       ms.player_bmin[0] = bounds_min_[0] - 0.06f;
       ms.player_bmin[1] = bounds_min_[1] + lift_bot;
       ms.player_bmin[2] = bounds_min_[2] - 0.05f;
@@ -1476,8 +1450,9 @@ class Showroom {
     float fog_color[4];
     float fog_scatter[4];
     float fog_sky[4];
+    float close_back_curves[4], fog_scatter_range[4];
   };
-  static_assert(sizeof(SkyUniforms) == 31 * 16);
+  static_assert(sizeof(SkyUniforms) == 33 * 16);
   MappedRing sky_ubo_;  // kFramesInFlight * 2 slots (mode 0/2, mode 1), dynamic UBO
   Renderer::Buffer star_vertices_;
   uint32_t star_count_ = 0;
@@ -1489,7 +1464,6 @@ class Showroom {
   VkPipelineLayout stars_pipe_layout_ = VK_NULL_HANDLE;
   VkPipeline sky_pipe_base_ = VK_NULL_HANDLE, sky_pipe_layers_ = VK_NULL_HANDLE, stars_pipe_ = VK_NULL_HANDLE;
   VkDescriptorPool sky_pool_ = VK_NULL_HANDLE;
-  // 6 sets (sun + 5 moon phases) with dynamic UBO offset for (frame_slot, mode).
   VkDescriptorSet sky_sets_[6] = {};
   void record_sky_before(VkCommandBuffer cmd);
   void record_sky_draw(VkCommandBuffer cmd);
@@ -1620,11 +1594,8 @@ class Showroom {
   static_assert(sizeof(SkidGpuVertex) == 36);
   static constexpr uint32_t kMaxParticleGpu = 2400;
   static constexpr uint32_t kMaxSkidVerts = 24000;
-  static constexpr uint32_t kParticleAtlasGrid = 8;
-  static constexpr uint32_t kParticleAtlasCell = 256;
-  static constexpr uint32_t kParticleAtlasSize = kParticleAtlasGrid * kParticleAtlasCell;  // 2048
   bool vfx_ready_ = false;
-  GpuTexture particle_atlas_;
+  std::unique_ptr<class ParticleGpuPool> particle_gpu_pool_;
   GpuTexture skid_asphalt_tex_;
   GpuTexture skid_rut_tex_;
   VkSampler particle_sampler_ = VK_NULL_HANDLE;
@@ -1634,13 +1605,8 @@ class Showroom {
   VkPipelineLayout particle_pipe_layout_ = VK_NULL_HANDLE;
   VkPipeline particle_alpha_pipe_ = VK_NULL_HANDLE;
   VkPipeline particle_add_pipe_ = VK_NULL_HANDLE;
-  VkDescriptorPool particle_pool_ = VK_NULL_HANDLE;
-  VkDescriptorSet particle_set_ = VK_NULL_HANDLE;
-  VkImageView particle_bound_depth_ = VK_NULL_HANDLE;
-  uint32_t particle_bound_target_gen_ = 0;
-  // A vertex/instance buffer the CPU rewrites each frame, one region per
-  // frame in flight: the setters write `cpu` (the newest content) and the
-  // draw copies it into its slot's region when that region is out of date.
+  // Per-frame-in-flight dynamic vertex/instance buffer: setters rewrite `cpu`
+  // and `dyn_sync` copies `[slot_bytes .. want)` into this frame's region.
   struct DynBuffer {
     Renderer::Buffer buf;         // kFramesInFlight regions of `cap` bytes
     void* gpu = nullptr;          // its mapping
@@ -1648,6 +1614,7 @@ class Showroom {
     VkDeviceSize cap = 0;
     uint64_t ver = 1;             // bumped when `cpu` changes
     uint64_t slot_ver[Renderer::kFramesInFlight] = {};
+    VkDeviceSize slot_bytes[Renderer::kFramesInFlight] = {};
     bool ready() const { return gpu != nullptr && !cpu.empty(); }
     void* data() { return cpu.data(); }
   };
@@ -1676,7 +1643,6 @@ class Showroom {
   uint32_t particle_mirror_add_count_ = 0;
   float particle_near_plane_ = 0.25f;
   bool particle_cockpit_ = false;
-  std::unordered_map<std::string, uint16_t> atlas_tex_slot_;  // lower-case .xds -> atlas cell [0..63]
   VkDescriptorSetLayout skid_set_layout_ = VK_NULL_HANDLE;
   VkPipelineLayout skid_pipe_layout_ = VK_NULL_HANDLE;
   VkPipeline skid_pipe_ = VK_NULL_HANDLE;
@@ -1718,14 +1684,19 @@ class Showroom {
   std::unordered_map<std::string, GpuTexture> pgeo_textures_;
   std::unordered_map<std::string, VkDescriptorSet> pgeo_tex_sets_;
   std::vector<ActivePgeoDraw> pgeo_active_draws_;
-  static constexpr uint32_t kMaxSpectatorVerts = 131072;  // authentic Spectators.zip 3D festival crowds
+  static constexpr uint32_t kMaxSpectatorVerts = 1048576;  // authentic Spectators.zip 3D festival crowds
   world::AnimatedWorldSystem spectator_anim_;
   const drive::Ground* world_ground_ = nullptr;
   std::vector<world::SpectatorVertex> spectator_cpu_;
-  GpuTexture spectator_atlas_;
-  VkDescriptorSet spectator_set_ = VK_NULL_HANDLE;
+  GpuTexture spectator_atlas_, spectator_sprites_tex_;
+  VkDescriptorSet spectator_set_ = VK_NULL_HANDLE, spectator_sprites_set_ = VK_NULL_HANDLE;
   DynBuffer spectator_buf_;
-  uint32_t spectator_count_ = 0;
+  uint32_t spectator_count_ = 0, spectator_solid_count_ = 0, spectator_shadow_count_ = 0;
+  bool spectator_has_shadow_tex_ = false;
+  void upload_spectator_sprites_tex(const world::SpectatorCatalog& cat);
+  uint32_t pack_spectator_buffer(std::span<const world::SpectatorVertex> verts,
+                                 std::span<const std::array<float, 4>> shadow_discs, float night_f, uint32_t& out_solid,
+                                 uint32_t& out_shadow);
   static constexpr uint32_t kMaxShowcaseVerts = 16384;  // textured 3D showcase aircraft/balloon/chopper
   DynBuffer showcase_buf_;
   uint32_t showcase_count_ = 0;
@@ -1745,13 +1716,9 @@ class Showroom {
     bool used_skin_mesh = false;
   };
   PlayerDriverRangeState player_driver_ranges_{};
-  bool has_player_driver_ranges_ = false;
-  bool driver_pose_cached_ = false;
-  bool driver_cached_cockpit_ = false;
+  bool has_player_driver_ranges_ = false, driver_pose_cached_ = false, driver_cached_cockpit_ = false;
   bool driver_cached_assets_ = false;
-  float driver_cached_wheel_rad_ = 0.0f;
-  float driver_cached_shift_ = 0.0f;
-  float driver_cached_handbrake_ = 0.0f;
+  float driver_cached_wheel_rad_ = 0.0f, driver_cached_shift_ = 0.0f, driver_cached_handbrake_ = 0.0f;
   float driver_cached_hand_scale_ = 1.0f;
   std::array<float, 3> driver_cached_pivot_{};
   std::array<uint8_t, 4> driver_cached_band_{};
@@ -1917,22 +1884,29 @@ class Showroom {
   std::function<void(VkCommandBuffer)> extra_draw_hook_;
   bool external_spectators_active_ = false;
   std::array<float, 4> articulated_panels_{0.0f, 0.0f, 0.0f, 0.0f};
+  DynBuffer world_mat_buf_;
+  std::unique_ptr<class WorldMaterialTable> world_mat_table_;
+  std::unique_ptr<struct WorldCubemapBank> world_cubemaps_;
+  bool init_world_materials_gpu(std::string& error);
+  void destroy_world_materials_gpu();
+  uint32_t intern_world_material(const world::WorldMaterialConstants& mc, uint32_t cubemap_rec, float lm_scale,
+                                 float ao_floor);
+  bool upload_world_cubemap_if_needed(const WorldTextureData& t);
+  void sync_world_materials_ssbo();
+  void write_world_mat_bindings(VkDescriptorSet dst, VkImageView fallback_cube) const;
+  void refresh_world_cubemap_descriptors();
   uint32_t env_override_size_ = 0;
   std::array<std::vector<std::array<float, 3>>, 6> env_override_faces_;
   friend class RtScene;
   friend class RtPipeline;
 };
 
-// Internal virtual rearview mirror hook between Showroom (showroom_env.cpp) and Renderer (renderer_post.cpp).
+// Internal virtual rearview mirror hook between Showroom and Renderer.
 namespace detail {
 void register_virtual_mirror(const Renderer* r, VkImageView view);
 void unregister_virtual_mirror(const Renderer* r);
 void set_virtual_mirror_active(const Renderer* r, bool active);
 }  // namespace detail
-
-// Standalone AOT shader/pipeline pre-compilation entry point (`carview --precompile-shaders`).
 int run_precompile_shaders(int argc, char** argv);
-
 }  // namespace carview
-
 #endif  // CARVIEW_ARENA_LRU_ONLY

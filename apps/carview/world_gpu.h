@@ -16,6 +16,7 @@
 #include <utility>
 #include <vector>
 
+#include "render/world_pvs_gpu.h"
 #include "renderer.h"
 #include "world_gpu_logic.h"
 
@@ -23,8 +24,13 @@ namespace carview {
 
 class WorldGpu {
  public:
+#ifdef __ANDROID__
   static constexpr uint32_t kMaxTextures = 4096;
   static constexpr uint32_t kMaxPerBatch = 8192;  // indirect commands per batch
+#else
+  static constexpr uint32_t kMaxTextures = 8192;
+  static constexpr uint32_t kMaxPerBatch = 32768;  // indirect commands per batch (dense foothills)
+#endif
   static constexpr uint32_t kMaxTreeTemplates = kMaxTextures;  // at most one template row per bindless texture
   static constexpr uint32_t kMaxTableRows =
       gpuworld::kBatchCount * kMaxPerBatch + kMaxTreeTemplates;  // 32768 world draws + tree templates
@@ -84,6 +90,7 @@ class WorldGpu {
   // ---- the table of draws and hardware-instanced tree sprites ----
   bool set_table(const std::vector<gpuworld::DrawGpu>& rows, std::string& error,
                  const std::vector<gpuworld::TreeInstanceGpu>& trees = {});
+  void set_pvs_lods(const std::vector<DrawPvsLodGpu>& lods);
   uint32_t table_rows() const { return active_gen_ >= 0 ? table_gens_[size_t(active_gen_)].rows : 0u; }
   uint32_t tree_count() const { return active_gen_ >= 0 ? table_gens_[size_t(active_gen_)].trees_count : 0u; }
 
@@ -98,6 +105,7 @@ class WorldGpu {
     float bias_sign = 1.0f;
     float decal_bias_constant = 64.0f, decal_bias_slope = 1.0f;
     bool depth_prepass = false;
+    bool day_only = false;
     float time_sec = 0.0f;
     float wind_speed = 1.45f;
     float wind_amplitude = 0.20f;
@@ -161,6 +169,7 @@ class WorldGpu {
     std::array<VkDescriptorSet, 2> hiz_sets{};            // persistent 2-pass LDS SPD Hi-Z descriptor sets (mips 0..4, 5..9)
     VkBuffer bound_table_buf = VK_NULL_HANDLE;
     VkBuffer bound_trees_buf = VK_NULL_HANDLE;
+    VkBuffer bound_pvs_lod_buf = VK_NULL_HANDLE;
     VkImageView bound_hiz_depth = VK_NULL_HANDLE;
     uint32_t bound_hiz_target_gen = 0;
     VkDescriptorSet vis_set = VK_NULL_HANDLE;             // set 3 (tree visible_indices)
@@ -171,6 +180,7 @@ class WorldGpu {
   Setup setup_;
   bool ready_ = false;
   Renderer::Buffer vertices_, indices_, empty_ssbo_;
+  WorldPvsLodGpuBuffer pvs_lod_buf_;
   gpuworld::ResidentSet resident_;
   VkDescriptorSetLayout bindless_layout_ = VK_NULL_HANDLE, table_layout_ = VK_NULL_HANDLE,
                         vis_layout_ = VK_NULL_HANDLE, cull_layout_ = VK_NULL_HANDLE,
@@ -192,7 +202,9 @@ class WorldGpu {
                    hiz_pipeline_layout_ = VK_NULL_HANDLE;
   VkPipeline opaque_ = VK_NULL_HANDLE, opaque_after_z_ = VK_NULL_HANDLE, opaque_dither_ = VK_NULL_HANDLE,
              z_prepass_ = VK_NULL_HANDLE, coverage_ = VK_NULL_HANDLE, tree_coverage_ = VK_NULL_HANDLE,
-             cull_ = VK_NULL_HANDLE, tree_cull_ = VK_NULL_HANDLE, hiz_gen_ = VK_NULL_HANDLE;
+             opaque_day_ = VK_NULL_HANDLE, opaque_after_z_day_ = VK_NULL_HANDLE, opaque_dither_day_ = VK_NULL_HANDLE,
+             coverage_day_ = VK_NULL_HANDLE, tree_coverage_day_ = VK_NULL_HANDLE, cull_ = VK_NULL_HANDLE,
+             tree_cull_ = VK_NULL_HANDLE, hiz_gen_ = VK_NULL_HANDLE;
   Renderer::Image hiz_image_;
   std::array<VkImageView, kHizMips> hiz_mip_views_{};
   VkSampler hiz_sampler_ = VK_NULL_HANDLE;

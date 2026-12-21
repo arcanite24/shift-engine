@@ -1,9 +1,9 @@
-#include "showroom_car_material.h"
-#include "showroom_internal.h"
-
 #include "cars/bake.h"
 #include "cars/texture_mods.h"
 #include "cars/visual_setup.h"
+#include "render/showroom_damage_deform.h"
+#include "showroom_car_material.h"
+#include "showroom_internal.h"
 
 #include <algorithm>
 #include <cmath>
@@ -61,25 +61,24 @@ void Showroom::add_model(const bake::Model& model, const std::vector<std::string
     const bool write_crush_w = (model.role != Role::kWheel && model.role != Role::kTyre);
     const int32_t vertex_offset = int32_t(vertices_.size());
     vertices_.insert(vertices_.end(), pool.begin(), pool.end());
-    // Consume Wave 2 .shiftbake v4 part_vertex_crush_weight() sidecar into GPU in_light.w
-    // (while keeping the decoded bake::Part::lod*_vertices lighting bytes untouched on CPU).
     if (write_crush_w) {
       const bool pool_is_lod0 = (best == 0);
+      record_showroom_part_morphs(this, size_t(vertex_offset), pool, pool_is_lod0 ? part.lod0_damage : part.lod_damage,
+                                  model.role == Role::kCockpit ? 0.03f : 1.0f);
       for (size_t vi = 0; vi < pool.size(); ++vi) {
         const float cw = cars::part_vertex_crush_weight(part, pool_is_lod0, vi, legacy_v3);
         vertices_[size_t(vertex_offset) + vi].lighting[cars::kCrushWeightLightingChannel] =
             uint8_t(std::clamp(std::lround(cw * 255.0f), 0l, 255l));
       }
     }
-    // When near LOD uses lod0_vertices (e.g. wheels/tyres) and far_lod > 0 uses
-    // lod_vertices, upload part.lod_vertices separately so far_draws_ never index
-    // into lod0_vertices with lod_vertices indices.
     int32_t far_vertex_offset = vertex_offset;
     const bool far_separate_pool = (far_lod > 0 && best == 0 && !part.lod_vertices.empty());
     if (far_separate_pool) {
       far_vertex_offset = int32_t(vertices_.size());
       vertices_.insert(vertices_.end(), part.lod_vertices.begin(), part.lod_vertices.end());
       if (write_crush_w) {
+        record_showroom_part_morphs(this, size_t(far_vertex_offset), part.lod_vertices, part.lod_damage,
+                                    model.role == Role::kCockpit ? 0.03f : 1.0f);
         for (size_t vi = 0; vi < part.lod_vertices.size(); ++vi) {
           const float cw = cars::part_vertex_crush_weight(part, false, vi, legacy_v3);
           vertices_[size_t(far_vertex_offset) + vi].lighting[cars::kCrushWeightLightingChannel] =
@@ -297,7 +296,7 @@ void Showroom::add_model(const bake::Model& model, const std::vector<std::string
         const std::string pname_l = lower(part.name);
         if (d.is_blur_rim) {
           slot1 = "wheel:wheel0.xds";
-        } else if (klass == MaterialClass::kGauge && technique == "gauge_emissive") {
+        } else if (klass == MaterialClass::kGauge && technique.find("gauge_emissive") != std::string::npos) {
           slot1 = "car:interior_emissive_lod0.xds";
         } else if (klass == MaterialClass::kInterior || klass == MaterialClass::kGauge || is_cockpit_chrome) {
           slot1 = "car:interior_lod0.xds";
@@ -311,8 +310,8 @@ void Showroom::add_model(const bake::Model& model, const std::vector<std::string
                                                        pname_l.find("underbody") != std::string::npos)) {
           slot1 = "shared:undercarriage.xds";
         }
-      } else if (klass == MaterialClass::kGauge && technique == "gauge_emissive") {
-        // Prefer real backlit dial texture when available on gauge_emissive cluster faces.
+      } else if (klass == MaterialClass::kGauge && technique.find("gauge_emissive") != std::string::npos) {
+        // Prefer real backlit dial texture when available on all gauge_emissive* cluster faces.
         if (texture_index("car:interior_emissive_lod0.xds", pack, true, /*optional=*/true) != UINT32_MAX) {
           slot1 = "car:interior_emissive_lod0.xds";
         }
@@ -348,11 +347,15 @@ void Showroom::add_model(const bake::Model& model, const std::vector<std::string
       // an opaque glass draw (the windscreen's black_glass band) is a flat
       // dark grey; defrost_lines is rendered as thin translucent copper-amber heater lines.
       const bool flat_glass = (klass != MaterialClass::kGlass && s.slots[0] == "@atlas" &&
-                               technique.find("glass") != std::string::npos) ||
+                               (technique.find("glass") != std::string::npos || technique == "window")) ||
                               is_defrost;
-      d.uses_atlas = (!flat_glass && s.slots[0] == "@atlas");
+      d.uses_atlas = (!flat_glass && klass != MaterialClass::kGauge && s.slots[0] == "@atlas");
       d.atlas_lod0 = (s.lod == 0);
-      const uint32_t t0 = flat_glass ? UINT32_MAX : texture_index(s.slots[0], pack, s.lod == 0);
+      const uint32_t t0 = flat_glass
+                              ? UINT32_MAX
+                              : (klass == MaterialClass::kGauge
+                                     ? texture_index("car:interior_lod0.xds", pack, s.lod == 0, /*optional=*/true)
+                                     : texture_index(s.slots[0], pack, s.lod == 0));
       const bool t1_has_fallback = (slot1 == "car:interior_emissive_lod0.xds" || slot1 == "car:lights.xds");
       uint32_t t1 = texture_index(slot1, pack, s.lod == 0, /*optional=*/t1_has_fallback);
       if (t1 == UINT32_MAX && slot1 == "car:interior_emissive_lod0.xds") {
@@ -368,9 +371,10 @@ void Showroom::add_model(const bake::Model& model, const std::vector<std::string
           d.push.tint[1] = srgb_to_linear(float((colour->rgb >> 8) & 0xFF) / 255.0f);
           d.push.tint[2] = srgb_to_linear(float(colour->rgb & 0xFF) / 255.0f);
           if (colour->metallic) flags |= kFlagMetallic;
-          // The stripe constant on the exterior paint techniques of a
-          // striped colour row (FORMAT-CARS, Paint).
-          d.stripe_able = !(stock_ && stock_->race_livery) && (s.technique == "body" || s.technique == "body_2");
+          // Retail exterior paint + stripe_badge techniques on a striped colour row (FORMAT-CARS, PS#434).
+          d.stripe_able = !(stock_ && stock_->race_livery) &&
+                          (s.technique == "body" || s.technique == "body_2" || s.technique == "stripe_badge");
+          if (s.technique == "stripe_badge") flags |= kFlagCutout;
           if (colour->has_stripe && d.stripe_able) {
             flags |= kFlagStripe;
             stripe_[0] = srgb_to_linear(float((colour->stripe_rgb >> 16) & 0xFF) / 255.0f);
@@ -415,8 +419,8 @@ void Showroom::add_model(const bake::Model& model, const std::vector<std::string
         for (uint32_t idx : s.indices) {
           if (idx >= sub_pool.size()) continue;
           const auto p = transform_point(transform, sub_pool[idx].position);
-          const float u = s.uv_transform[0] + sub_pool[idx].uv0[0] * s.uv_transform[1];
-          const float v = s.uv_transform[2] + sub_pool[idx].uv0[1] * s.uv_transform[3];
+          const float u = s.uv_transform[0] + (float(sub_pool[idx].uv0[0]) / 65535.0f) * s.uv_transform[1];
+          const float v = s.uv_transform[2] + (float(sub_pool[idx].uv0[1]) / 65535.0f) * s.uv_transform[3];
           mmin_x = std::min(mmin_x, p[0]);
           mmax_x = std::max(mmax_x, p[0]);
           mmin_y = std::min(mmin_y, p[1]);
@@ -440,8 +444,8 @@ void Showroom::add_model(const bake::Model& model, const std::vector<std::string
           for (uint32_t idx : s.indices) {
             if (idx >= sub_pool.size()) continue;
             const auto p = transform_point(transform, sub_pool[idx].position);
-            const float u = s.uv_transform[0] + sub_pool[idx].uv0[0] * s.uv_transform[1];
-            const float v = s.uv_transform[2] + sub_pool[idx].uv0[1] * s.uv_transform[3];
+            const float u = s.uv_transform[0] + (float(sub_pool[idx].uv0[0]) / 65535.0f) * s.uv_transform[1];
+            const float v = s.uv_transform[2] + (float(sub_pool[idx].uv0[1]) / 65535.0f) * s.uv_transform[3];
             cov_ux += (double(u) - mu) * (double(p[0]) - mx);
             cov_vy += (double(v) - mv) * (double(p[1]) - my);
           }
@@ -497,37 +501,29 @@ void Showroom::add_model(const bake::Model& model, const std::vector<std::string
         t_nrm = try_tex({"shared:carbonfibernormal.xds"}, true);
         const float uv0_scale = std::max(std::fabs(s.uv_transform[1]), std::fabs(s.uv_transform[3]));
         const float uv1_scale = std::max(std::fabs(s.uv_transform[5]), std::fabs(s.uv_transform[7]));
-        // Most retail carbon fiber meshes (Zonda R, Agera, Sesto Elemento) tile UV0 and leave UV1
-        // at (0,0); use UV1 only on rare exceptions (e.g. Veyron SS a_pillar) where UV0 is untiled.
+        // Most retail carbon meshes tile UV0; use UV1 only when UV0 is untiled and UV1 is tiled.
         nrm_uv1 = (uv0_scale <= 2.0f && uv1_scale > 2.0f);
       } else if (klass == MaterialClass::kTyre) {
         if (technique == "sidewall") t_nrm = try_tex({"tyre:sidewall_nrm"});
         else if (technique == "tread") t_nrm = try_tex({"tyre:tread_nrm"});
       } else if (klass == MaterialClass::kInterior) {
-        // Retail Normal.xml binds interior normal maps ONLY on explicit bump_* techniques
-        // with tiled uv1; bare leather/plastic/cloth/headliner/mottled/stitching use a 1x
-        // top-down planar uv1 where binding a tiled normal map creates severe vertical streaks
-        // down seatbacks and headrests.
-        const float max_uv1_scale = std::max(std::fabs(s.uv_transform[5]), std::fabs(s.uv_transform[7]));
-        const bool tiled_uv1 = max_uv1_scale > 2.0f;
-        const std::string itech =
-            (technique.rfind("cockpit_", 0) == 0) ? technique.substr(8) : technique;
+        // Retail shaders_v16 PS #356-359 always bind bump normal maps on explicit bump_* techniques.
+        const std::string itech = (technique.rfind("cockpit_", 0) == 0) ? technique.substr(8) : technique;
         nrm_uv1 = true;
-        if (itech == "bump_leather2" && tiled_uv1) {
+        if (itech == "bump_leather2")
           t_nrm = try_tex({"car:leather2_nrm.xds", "shared:leather2_nrm.xds", "shared:leather_nrm.xds"}, true);
-        } else if (itech == "bump_leather3" && tiled_uv1) {
+        else if (itech == "bump_leather3")
           t_nrm = try_tex({"car:leather3_nrm.xds", "shared:leather3_nrm.xds", "shared:leather_nrm.xds"}, true);
-        } else if (itech == "bump_leather" && tiled_uv1) {
+        else if (itech == "bump_leather")
           t_nrm = try_tex({"car:leather_nrm.xds", "shared:leather_nrm.xds"}, true);
-        } else if (itech == "bump_plastic2" && tiled_uv1) {
+        else if (itech == "bump_plastic2")
           t_nrm = try_tex({"car:plastic2_nrm.xds", "shared:plastic2_nrm.xds", "shared:plastic_nrm.xds"}, true);
-        } else if (itech == "bump_plastic3" && tiled_uv1) {
+        else if (itech == "bump_plastic3")
           t_nrm = try_tex({"car:plastic3_nrm.xds", "shared:plastic3_nrm.xds", "shared:plastic_nrm.xds"}, true);
-        } else if (itech == "bump_plastic" && tiled_uv1) {
+        else if (itech == "bump_plastic4" || itech == "bump_plastic5" || itech == "bump_plastic")
           t_nrm = try_tex({"car:plastic_nrm.xds", "shared:plastic_nrm.xds"}, true);
-        } else if (itech == "bump_stitching") {
-          t_nrm = try_tex({"car:stitches_nrm.xds", "shared:stitches_nrm.xds"}, true);
-        }
+        else if (itech.rfind("bump_stitching", 0) == 0)
+          t_nrm = try_tex({"car:stitches_nrm.xds", "shared:stitches_nrm.xds", "shared:stitcha_nrm_s_lod0.xds"}, true);
       }
       if (t_nrm != UINT32_MAX) {
         flags |= kFlagNormalMap;
@@ -535,9 +531,7 @@ void Showroom::add_model(const bake::Model& model, const std::vector<std::string
       } else if (nrm_uv1 && klass == MaterialClass::kCarbon) {
         flags |= kFlagNormalUv1;
       }
-      // On player kPaint draws, bind Shared/carbonfiber.xds (slot1) + Shared/carbonfibernormal.xds (normal_map)
-      // under kFlagCarbonTex so Paint Shop Carbon Fiber finish samples real retail weave textures
-      // without affecting standard paint shading. Skip on guest/AI cars where Paint Shop is unused.
+      // Bind retail carbon fiber weave on player kPaint draws for Paint Shop Carbon Fiber finish.
       if (!guest_ && klass == MaterialClass::kPaint && t1 == UINT32_MAX && t_nrm == UINT32_MAX) {
         const uint32_t cf_d = texture_index("shared:carbonfiber.xds", pack, s.lod == 0);
         if (cf_d != UINT32_MAX) {
@@ -551,13 +545,16 @@ void Showroom::add_model(const bake::Model& model, const std::vector<std::string
           !flat_glass) {
         t_dmg = (s.lod == 0) ? try_tex({"car:damage_lod0.xds", "car:damage.xds"})
                              : try_tex({"car:damage.xds", "car:damage_lod0.xds"});
-      } else if (klass == MaterialClass::kLamp) {
+      } else if (klass == MaterialClass::kLamp ||
+                 (klass == MaterialClass::kGlass &&
+                  ((flags & kFlagCover) != 0u || technique.rfind("lights_", 0) == 0 ||
+                   part_name_l.find("hl") != std::string::npos || part_name_l.find("tl") != std::string::npos ||
+                   part_name_l.find("light") != std::string::npos))) {
         t_dmg = (s.lod == 0) ? try_tex({"car:damagelights_lod0.xds", "car:damagelights.xds"})
                              : try_tex({"car:damagelights.xds", "car:damagelights_lod0.xds"});
       }
       if (t_dmg != UINT32_MAX) flags |= kFlagDamageMap;
-      // Alpha-tested emissive gauge overlays (z_gauge_emissive_alpha, gauge_emissive_alpha):
-      // discard transparent surround so no solid rectangle blocks the gauge dials.
+      // Alpha-tested emissive gauge overlays: discard transparent surround.
       if (klass == MaterialClass::kGauge &&
           (ends_with(technique, "_alpha") || technique.find("alpha") != std::string::npos)) {
         flags |= kFlagCutout;
@@ -565,27 +562,16 @@ void Showroom::add_model(const bake::Model& model, const std::vector<std::string
       if (!d.is_cover) d.push.tint[3] = 1.0f;
       if (klass == MaterialClass::kPaint) {
         const cars::ShaderFinishParams* sp = nullptr;
-        if (colour) {
-          sp = car_shader_overrides_.find_color_override(int(colour->sequence), int(options_.colour + 1));
-        }
-        if (!sp && shader_settings_.loaded_from_xml) {
+        if (colour) sp = car_shader_overrides_.find_color_override(int(colour->sequence), int(options_.colour + 1));
+        if (!sp && shader_settings_.loaded_from_xml)
           sp = (flags & kFlagMetallic) ? &shader_settings_.metallic : &shader_settings_.normal;
-        }
         if (sp) d.push.tint[3] = std::clamp(sp->paint_scale, 0.15f, 1.85f);
       } else if (klass == MaterialClass::kCaliper && car_shader_overrides_.brake.has_override) {
         d.push.tint[3] = std::clamp(car_shader_overrides_.brake.params.paint_scale, 0.15f, 1.85f);
       }
-      // Sub-material variant ID encoded in params[2] for showroom.frag:
-      // 1=outer_rim (chrome lip), 2=inner_rim/wheel_black (barrel),
-      // 3=front disc rotor, 13=rear disc rotor, 14=drum brake (non-glowing cast iron),
-      // 4=hub, 5=cockpit metal/metal2, 6=defrost_lines, 9=non-window glass (interior/gauge/lamp lenses),
-      // 10=mirrorLeft, 11=mirrorMiddle, 12=mirrorRight, 15=cockpit gauge needle,
-      // 16=cockpit digital MFD gauge, 17=backlit cluster dial, 18=dark underbody/trim,
-      // 20=front windshield (laminated), 21=rear window (tempered),
-      // 22=left side window (tempered), 23=right side window (tempered),
-      // 24=cockpit_chrome (dim interior trim chrome), 25=cockpit/unicolor carbon fiber,
-      // 26=opaque emblem (polished aluminum), 27=opaque misc (dark satin anodized metal),
-      // 28=opaque matte_colors/matte/dullplastic, 29=opaque race_kit_red.
+      // Sub-material ID in params[2] for showroom.frag: 1=outer_rim, 2=inner_rim, 3/13=F/R rotor, 14=drum,
+      // 4=hub, 5=cockpit metal, 6=defrost, 9=non-window glass, 10..12=mirrors, 15..17=gauges, 18=underbody,
+      // 20..23=windshield/R/L/R windows, 24=cockpit_chrome, 25=carbon, 26=emblem, 27=misc, 28=matte, 29=race_red.
       float submat_id = 0.0f;
       if (is_defrost) {
         submat_id = 6.0f;
@@ -961,16 +947,25 @@ void Showroom::apply_damage_part_transforms(float time_sec) {
       have_hood_hinge = true;
     }
   }
+  const uint32_t ex_det = showroom_extra_detached_mask(this), gb_mask = showroom_glass_broken_mask(this);
   for (Draw& d : draws_) {
     if (d.wheel >= 0 || d.cockpit_role >= 0) continue;
-    const bool det = (d.anim_part == 3 && dmg_front_bumper_detached_) ||
+    const int sm = int(d.push.params[2] + 0.5f);
+    const bool glass_shat =
+        d.glass && gb_mask != 0u &&
+        ((sm == 21 && (gb_mask & 2u)) || (sm == 22 && (gb_mask & 4u)) || (sm == 23 && (gb_mask & 8u)) ||
+         (d.part_name.find("glasst") != std::string::npos && (gb_mask & 16u)));
+    const bool ex_off =
+        (ex_det & 0xE0u) != 0u && d.part_name.rfind("exhaust", 0) == 0 &&
+        (((ex_det & 32u) && d.part_name.size() == 7) || ((ex_det & 64u) && d.part_name.rfind("exhaustl", 0) == 0) ||
+         ((ex_det & 128u) && d.part_name.rfind("exhaustr", 0) == 0));
+    const bool det = glass_shat || ex_off || (d.anim_part == 3 && dmg_front_bumper_detached_) ||
                      (d.anim_part == 4 && dmg_rear_bumper_detached_) ||
                      (d.anim_part == 5 && dmg_left_mirror_detached_) ||
                      (d.anim_part == 6 && dmg_right_mirror_detached_) ||
                      ((d.anim_part == 1 || d.anim_part == 8 || d.anim_part == 12) && dmg_wing_detached_);
     const int pk = detached_kind_for_anim_part(d.anim_part);
     if (det && pk >= 0 && detached_part_flying_[pk]) {
-      // Render the car's actual baked 3D part tumbling in world space.
       d.detached = false;
       multiply(detached_part_xform_[pk], d.rest_model, d.push.model);
       continue;
@@ -1894,23 +1889,17 @@ bool Showroom::upload_reloaded_car_gpu(std::string& error) {
   driver_wheel_rad_ = 0.0f;
   cockpit_camera_active_ = false;
   update_driver_mesh(0.0f);
-  // Rebind frame_sets_dip_ binding 9 to the new car's dirt_mask.xds (or Shared fallback) via fresh sets from pool_,
-  // retiring the previous dip/fullbeam sets so pool_ never exhausts across repeated car swaps.
+  refresh_shared_damage_textures();
   if (pool_ && frame_layout_ && sampler_ && shared_dirt_mask_.view) {
     release_retired();
-    VkDescriptorSet old_dip[Renderer::kFramesInFlight] = {};
-    VkDescriptorSet old_full[Renderer::kFramesInFlight] = {};
-    for (uint32_t s = 0; s < Renderer::kFramesInFlight; ++s) {
-      old_dip[s] = frame_sets_dip_[s];
-      old_full[s] = frame_sets_fullbeam_[s];
-    }
+    VkDescriptorSet old_dip[Renderer::kFramesInFlight] = {}, old_full[Renderer::kFramesInFlight] = {};
+    for (uint32_t s = 0; s < Renderer::kFramesInFlight; ++s)
+      old_dip[s] = frame_sets_dip_[s], old_full[s] = frame_sets_fullbeam_[s];
     VkDescriptorSetLayout layouts[Renderer::kFramesInFlight];
     for (uint32_t s = 0; s < Renderer::kFramesInFlight; ++s) layouts[s] = frame_layout_;
     VkDescriptorSet fresh[Renderer::kFramesInFlight] = {};
     VkDescriptorSetAllocateInfo fai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
-    fai.descriptorPool = pool_;
-    fai.descriptorSetCount = Renderer::kFramesInFlight;
-    fai.pSetLayouts = layouts;
+    fai.descriptorPool = pool_, fai.descriptorSetCount = Renderer::kFramesInFlight, fai.pSetLayouts = layouts;
     VkResult alloc_res = vkAllocateDescriptorSets(r_.device_, &fai, fresh);
     if (alloc_res != VK_SUCCESS) {
       // Drain in-flight frames and reclaim retired sets from pool_ before retrying.
@@ -1934,12 +1923,10 @@ bool Showroom::upload_reloaded_car_gpu(std::string& error) {
       frame_set_ = fresh[r_.frame_slot()];
     } else {
       // Pool still full after wait_idle(): safe to overwrite existing sets in-place since GPU is idle.
-      for (uint32_t s = 0; s < Renderer::kFramesInFlight; ++s) {
-        if (frame_sets_dip_[s]) {
-          write_frame_set(frame_sets_dip_[s], s, frame_buffer_.buf.buffer, frame_buffer_.offset(s), cube_view,
-                          sampler_, headlight_cookie_.view, mirror_view);
-        }
-      }
+      for (uint32_t s = 0; s < Renderer::kFramesInFlight; ++s)
+        if (frame_sets_dip_[s])
+          write_frame_set(frame_sets_dip_[s], s, frame_buffer_.buf.buffer, frame_buffer_.offset(s), cube_view, sampler_,
+                          headlight_cookie_.view, mirror_view);
       if (frame_sets_dip_[r_.frame_slot()]) frame_set_ = frame_sets_dip_[r_.frame_slot()];
     }
     sync_fullbeam_frame_sets(cube_view, sampler_);

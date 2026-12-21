@@ -60,22 +60,25 @@ std::array<float, 3> deform_vertex(const AnimatedPgeoSubmesh::Vertex& v, const A
   const float flex_h = std::clamp((h - 0.08f) / 0.92f, 0.0f, 1.0f);
   const float env = flex_h * flex_h;
 
-  // 1. Arm articulation: lift T-pose arms into waving "Y" pose with travelling whip wave.
+  // 1. Arm articulation: smooth shoulder collar blend into waving "Y" pose (zero crease pinch).
   float& lat = r.arm_is_x ? lx : lz;
   float& perp = r.arm_is_x ? lz : lx;
   const float abs_lat = std::fabs(lat);
-  if (h > 0.34f && abs_lat > r.torso_r) {
+  const float collar_h = std::clamp((h - 0.30f) / 0.14f, 0.0f, 1.0f);
+  const float collar_s = collar_h * collar_h * (3.0f - 2.0f * collar_h);
+  const float lat_t = std::clamp((abs_lat - r.torso_r * 0.85f) / std::max(r.torso_r * 0.50f, 0.12f), 0.0f, 1.0f);
+  const float collar_w = collar_s * (lat_t * lat_t * (3.0f - 2.0f * lat_t));
+  if (collar_w > 1e-4f) {
     const float arm_span = std::max(r.arm_half_span - r.torso_r, 0.2f);
-    const float arm_u = std::clamp((abs_lat - r.torso_r) / arm_span, 0.0f, 1.0f);
+    const float arm_u = std::clamp((abs_lat - r.torso_r) / arm_span, 0.0f, 1.0f) * collar_w;
     const float arm_sign = (lat >= 0.0f) ? 1.0f : -1.0f;
     const float wave_a = std::sin(p.time_sec * 5.2f + p.phase + arm_sign * 1.45f - arm_u * 2.9f);
     const float wave_b = std::cos(p.time_sec * 4.4f + p.phase + arm_sign * 0.85f - arm_u * 2.3f);
     const float lift = arm_u * (0.14f + 0.21f * wave_a) * r.b_h;
     ly += lift;
     perp += arm_u * 0.16f * r.b_h * wave_b;
-    // Slightly shorten horizontal reach as the arm arcs upward to preserve fabric length.
     const float shrink = std::clamp(1.0f - 0.18f * arm_u * std::fabs(0.45f + 0.55f * wave_a), 0.72f, 1.0f);
-    lat = arm_sign * (r.torso_r + (abs_lat - r.torso_r) * shrink);
+    lat = arm_sign * (r.torso_r * 0.85f + (abs_lat - r.torso_r * 0.85f) * shrink);
   }
 
   // 2. Subtle air-pressure breathing pulse & travelling torso twist.
@@ -136,34 +139,52 @@ void emit_airwalker_debris(const AnimatedPgeoObject& obj, const AirwalkerEmitPar
   const AirwalkerRig rig = build_rig(params);
   const size_t start_v = out.size();
   constexpr std::array<uint8_t, 4> kWhite{255, 255, 255, 255};
+  thread_local std::vector<std::array<float, 3>> posed_pos;
+  thread_local std::vector<uint32_t> posed_stamp;
+  thread_local uint32_t posed_gen = 1u;
 
   for (const auto& sm : obj.submeshes) {
     if ((out.size() - start_v) >= params.max_verts_budget) break;
     const size_t tri_count = sm.indices.size() / 3u;
-    if (tri_count == 0u) continue;
+    if (tri_count == 0u || sm.vertices.empty()) continue;
     const size_t tri_step = (params.dist_m > 220.0 && tri_count > 1200u) ? 2u : 1u;
     out.reserve(out.size() + (tri_count / tri_step) * 3u);
+    if (posed_pos.size() < sm.vertices.size()) {
+      posed_pos.resize(sm.vertices.size());
+      posed_stamp.resize(sm.vertices.size(), 0u);
+    }
+    if (++posed_gen == 0u) {
+      std::fill(posed_stamp.begin(), posed_stamp.end(), 0u);
+      posed_gen = 1u;
+    }
+    const uint32_t cur_gen = posed_gen;
+    auto get_pos = [&](uint16_t idx) -> const std::array<float, 3>& {
+      if (posed_stamp[idx] != cur_gen) {
+        posed_stamp[idx] = cur_gen;
+        posed_pos[idx] = deform_vertex(sm.vertices[idx], params, rig);
+      }
+      return posed_pos[idx];
+    };
 
     for (size_t t = 0; t < tri_count; t += tri_step) {
       if ((out.size() - start_v) + 3u > params.max_verts_budget) break;
-      const auto& v0 = sm.vertices[sm.indices[t * 3u + 0u]];
-      const auto& v1 = sm.vertices[sm.indices[t * 3u + 1u]];
-      const auto& v2 = sm.vertices[sm.indices[t * 3u + 2u]];
+      const uint16_t i0 = sm.indices[t * 3u + 0u];
+      const uint16_t i1 = sm.indices[t * 3u + 1u];
+      const uint16_t i2 = sm.indices[t * 3u + 2u];
+      const auto& v0 = sm.vertices[i0];
+      const auto& v1 = sm.vertices[i1];
+      const auto& v2 = sm.vertices[i2];
 
-      const auto p0 = deform_vertex(v0, params, rig);
-      const auto p1 = deform_vertex(v1, params, rig);
-      const auto p2 = deform_vertex(v2, params, rig);
+      const auto& p0 = get_pos(i0);
+      const auto& p1 = get_pos(i1);
+      const auto& p2 = get_pos(i2);
+      const std::array<float, 3> ref_n{v0.normal[0] * rig.cos_yaw + v0.normal[2] * rig.sin_yaw, v0.normal[1],
+                                       -v0.normal[0] * rig.sin_yaw + v0.normal[2] * rig.cos_yaw};
+      const auto fn = compute_tri_normal(p0, p1, p2, ref_n);
 
-      auto rot_n = [&](const std::array<float, 3>& n) -> std::array<float, 3> {
-        return {n[0] * rig.cos_yaw + n[2] * rig.sin_yaw, n[1], -n[0] * rig.sin_yaw + n[2] * rig.cos_yaw};
-      };
-      const auto n0 = compute_tri_normal(p0, p1, p2, rot_n(v0.normal));
-      const auto n1 = compute_tri_normal(p0, p1, p2, rot_n(v1.normal));
-      const auto n2 = compute_tri_normal(p0, p1, p2, rot_n(v2.normal));
-
-      out.push_back({p0, n0, kWhite, v0.uv, kAirwalkerTexRecord, 0u});
-      out.push_back({p1, n1, kWhite, v1.uv, kAirwalkerTexRecord, 0u});
-      out.push_back({p2, n2, kWhite, v2.uv, kAirwalkerTexRecord, 0u});
+      out.push_back({p0, fn, kWhite, v0.uv, kAirwalkerTexRecord, 0u});
+      out.push_back({p1, fn, kWhite, v1.uv, kAirwalkerTexRecord, 0u});
+      out.push_back({p2, fn, kWhite, v2.uv, kAirwalkerTexRecord, 0u});
     }
   }
 }

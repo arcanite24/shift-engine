@@ -1,5 +1,6 @@
 // Unified Showroom-backed SceneHost implementation (title-agnostic core).
 #include "render/scene_host.h"
+#include "render/showroom_damage_deform.h"
 
 #include <algorithm>
 #include <array>
@@ -8,7 +9,9 @@
 
 #include "drive/from_bake.h"
 #include "render/render_depth.h"
+#include "render/scene_host_guest_cloner.h"
 #include "render/world_lights.h"
+#include "shift/core/string_utils.h"
 #include "titles/shared/vfs_carbin_bake.h"
 #include "world/open_world_async_streamer.h"
 
@@ -70,42 +73,6 @@ world::TodState synthesize_tod_from_sky(const world::SkyLightingSample& sky) {
   return t;
 }
 
-cars::bake::Bake make_bootstrap_placeholder_car() {
-  cars::bake::Bake b{};
-  b.kind = cars::bake::Kind::kCar;
-  b.car.media_name = "__scene_host_bootstrap__";
-  b.car.display_name = "Bootstrap";
-  cars::bake::Colour col{};
-  col.id = 1;
-  col.sequence = 1;
-  col.rgb = 0x808080u;
-  col.metallic = false;
-  b.car.colours.push_back(std::move(col));
-  cars::bake::Model mdl{};
-  mdl.name = "bootstrap";
-  mdl.role = cars::bake::Role::kExterior;
-  cars::bake::Part part{};
-  part.name = "body";
-  part.bounds = {0.0f, 0.5f, 0.0f, -0.5f, -0.5f, -0.5f, 0.5f, 0.5f, 0.5f};
-  part.lod_vertices.reserve(25);
-  part.lod_vertices.push_back({{0.0f, 0.1f, 0.0f}, {0, 0, 0, 32767}, {32767, 32767}, {0, 0}, {255, 255, 255, 0}});
-  for (int i = 0; i < 24; ++i) {
-    const float a = float(i) * (6.2831853f / 24.0f);
-    part.lod_vertices.push_back(
-        {{std::cos(a) * 0.1f, 0.0f, std::sin(a) * 0.1f}, {0, 0, 0, 32767}, {0, 0}, {0, 0}, {255, 255, 255, 0}});
-  }
-  cars::bake::Subsection sub{};
-  sub.technique = "body";
-  sub.material = cars::bake::MaterialClass::kPaint;
-  sub.lod = 1;
-  sub.uv_transform = {0.0f, 1.0f, 0.0f, 1.0f, 0.0f, 1.0f, 0.0f, 1.0f};
-  sub.indices = {0u, 1u, 2u};
-  part.subsections.push_back(std::move(sub));
-  mdl.parts.push_back(std::move(part));
-  b.models.push_back(std::move(mdl));
-  return b;
-}
-
 void build_showcase_transform(const ShowcaseRivalGpuPose& rv, double origin_x, double origin_z, float out_m[16]) {
   const float cy = std::cos(rv.yaw_rad), sy = std::sin(rv.yaw_rad);
   const float cp = std::cos(rv.pitch_rad), sp = std::sin(rv.pitch_rad);
@@ -142,11 +109,33 @@ void build_showcase_transform(const ShowcaseRivalGpuPose& rv, double origin_x, d
 void apply_car_wheels(Showroom& sr, const GpuCarPose& pose) {
   WheelPose wp[4]{};
   const auto& centres = sr.car().wheel_centres_body;
+  const float cp = std::cos(sr.car().pitch), sp = std::sin(sr.car().pitch);
+  const float lift = sr.car().lift;
   for (int c = 0; c < 4; ++c) {
     const auto& gw = pose.wheels[size_t(c)];
     wp[c].centre[0] = centres[size_t(c)][0];
-    wp[c].centre[1] = pose.has_wheel_suspension ? gw.local_centre[1] : centres[size_t(c)][1];
+    wp[c].centre[1] = centres[size_t(c)][1];
     wp[c].centre[2] = centres[size_t(c)][2];
+    if (pose.has_wheel_suspension) {
+      if (pose.exact_chassis_transform) {
+        // gw.local_centre is chassis-space hub offset from .carbin origin (+Z forward);
+        // map model-space (lx, ly, -lz) through inverse of Showroom::body_to_model_.
+        const float my = gw.local_centre[1];
+        const float mz = -gw.local_centre[2];
+        const float bx = gw.local_centre[0];
+        const float by = cp * my + sp * mz + lift;
+        const float bz = sp * my - cp * mz;
+        if (std::isfinite(bx) && std::isfinite(by) && std::isfinite(bz) &&
+            std::fabs(bx - centres[size_t(c)][0]) < 0.25f && std::fabs(by - centres[size_t(c)][1]) < 0.35f &&
+            std::fabs(bz - centres[size_t(c)][2]) < 0.25f) {
+          wp[c].centre[0] = bx;
+          wp[c].centre[1] = by;
+          wp[c].centre[2] = bz;
+        }
+      } else {
+        wp[c].centre[1] = gw.local_centre[1];
+      }
+    }
     wp[c].steer = gw.steer_rad;
     wp[c].spin = gw.spin_rad;
     wp[c].omega = gw.omega_rad_s;
@@ -216,11 +205,8 @@ bool SceneHost::register_car_bakes(cars::bake::Bake car, cars::bake::Bake wheel,
     return false;
   }
   CarAssetSlot slot{};
-  slot.car = std::move(car);
-  slot.wheel = std::move(wheel);
-  slot.tyre = std::move(tyre);
-  slot.tyre_textures = std::move(tyre_textures);
-  slot.shared = std::move(shared);
+  slot.bakes = std::make_shared<SharedCarBakes>(
+      SharedCarBakes{std::move(car), std::move(wheel), std::move(tyre), std::move(tyre_textures), std::move(shared)});
   slot.stats = std::move(stats);
   slot.body_lift_y = body_lift_y;
   slot.is_slod = is_slod;
@@ -233,7 +219,7 @@ bool SceneHost::register_car_bakes(cars::bake::Bake car, cars::bake::Bake wheel,
       return false;
     }
   } else {
-    if (!ensure_guest_car(idx)) {
+    if (!ensure_guest_car(idx, 0u, /*allow_sync=*/true)) {
       error = "failed to upload guest car bake";
       return false;
     }
@@ -242,53 +228,91 @@ bool SceneHost::register_car_bakes(cars::bake::Bake car, cars::bake::Bake wheel,
   return true;
 }
 
+const std::vector<cars::bake::LiveryPlane>* SceneHost::car_livery_planes(size_t asset_index) const {
+  return (asset_index < cars_.size() && cars_[asset_index].bakes) ? &cars_[asset_index].bakes->car.livery : nullptr;
+}
+
 bool SceneHost::ensure_primary_car_active(size_t asset_index) {
   if (!primary_ || asset_index >= cars_.size()) return false;
   if (primary_asset_idx_ == asset_index) return true;
   auto& slot = cars_[asset_index];
+  if (!slot.bakes) return false;
   ShowroomOptions opt{};
   opt.game_root = resolve_world_game_root(this);
-  const size_t colour = vfs_oem_colour_index(slot.car.car, slot.body_paint_rgb);
+  const size_t colour = vfs_oem_colour_index(slot.bakes->car.car, slot.body_paint_rgb, slot.body_paint_prefer_stripe);
   if (slot.has_body_paint_override && colour != SIZE_MAX) opt.colour = colour;
   const VfsCarPaintScope paint_scope(opt, this, asset_index);
   std::string err;
-  if (!primary_->reload_car_from_bakes(slot.car, slot.wheel, slot.tyre, slot.tyre_textures, slot.shared, opt, err)) {
+  const auto& b = *slot.bakes;
+  if (!primary_->reload_car_from_bakes(b.car, b.wheel, b.tyre, b.tyre_textures, b.shared, opt, err)) {
     return false;
+  }
+  if (!opt.game_root.empty() && !slot.stats.media_name.empty()) {
+    std::string lamp_car = slot.stats.media_name;
+    if (shift::core::iends_with_ascii(lamp_car, "_slod") && lamp_car.size() > 5u) lamp_car.resize(lamp_car.size() - 5u);
+    primary_->load_car_lamps(opt.game_root, lamp_car);
   }
   primary_asset_idx_ = asset_index;
   if (slot.has_body_paint_override && !slot.has_custom_livery) {
-    apply_vfs_body_paint(*primary_, slot.body_paint_rgb, slot.body_paint_finish);
+    apply_vfs_body_paint(*primary_, slot.body_paint_rgb, slot.body_paint_finish, slot.body_paint_prefer_stripe);
   }
   if (slot.has_custom_livery && !slot.custom_livery_rgba.empty()) {
     std::string lerr;
     (void)primary_->set_custom_livery(slot.custom_livery_rgba.data(), slot.custom_livery_w, slot.custom_livery_h, lerr,
                                       slot.custom_livery_fmt, slot.custom_livery_rgba.size());
   }
+  if (slot.has_voxel_damage && slot.voxel_damage) {
+    primary_->set_voxel_damage(*slot.voxel_damage);
+  }
   return true;
 }
 
-Showroom* SceneHost::ensure_guest_car(size_t asset_index, size_t clone_index) {
+void SceneHost::drain_ready_guest_clones() {
+  if (!guest_cloner_) return;
+  ReadyGuestClone ready{};
+  while (guest_cloner_->try_pop_ready(ready)) {
+    if (ready.asset_index >= cars_.size()) {
+      if (ready.guest) ready.guest->skip_wait_idle_on_destroy();
+      continue;
+    }
+    auto& slot = cars_[ready.asset_index];
+    if (slot.pending_guest_clones > 0u) --slot.pending_guest_clones;
+    if (ready.guest && slot.guests.size() < kMaxGuestWheelClones) {
+      slot.guests.push_back(std::move(ready.guest));
+    } else if (ready.guest) {
+      ready.guest->skip_wait_idle_on_destroy();
+    }
+  }
+}
+
+Showroom* SceneHost::ensure_guest_car(size_t asset_index, size_t clone_index, bool allow_sync) {
   if (!primary_ || asset_index >= cars_.size()) return nullptr;
   auto& slot = cars_[asset_index];
   const size_t clamped = std::min(clone_index, kMaxGuestWheelClones - 1u);
   if (clamped < slot.guests.size() && slot.guests[clamped]) return slot.guests[clamped].get();
+  if (!slot.bakes) return slot.guests.empty() ? nullptr : slot.guests.front().get();
+  GuestCloneRequest req{asset_index,
+                        this,
+                        &r_,
+                        slot.bakes,
+                        resolve_world_game_root(this),
+                        slot.stats.media_name,
+                        slot.has_custom_livery,
+                        slot.custom_livery_rgba,
+                        slot.custom_livery_fmt,
+                        slot.custom_livery_w,
+                        slot.custom_livery_h};
+  if (!allow_sync) {
+    if (slot.guests.size() + slot.pending_guest_clones <= clamped) {
+      if (!guest_cloner_) guest_cloner_ = std::make_unique<AsyncGuestCloner>();
+      guest_cloner_->enqueue(std::move(req));
+      ++slot.pending_guest_clones;
+    }
+    return slot.guests.empty() ? nullptr : slot.guests.front().get();
+  }
   while (slot.guests.size() <= clamped) {
-    auto gs = std::make_unique<Showroom>(r_);
-    gs->set_guest();
-    ShowroomOptions opt{};
-    opt.prefer_lod1 = true;
-    opt.game_root = resolve_world_game_root(this);
-    const VfsCarPaintScope paint_scope(opt, this, asset_index);
-    std::string err;
-    if (!gs->load_from_bakes(slot.car, slot.wheel, slot.tyre, slot.tyre_textures, slot.shared, opt, err) ||
-        !gs->upload(err)) {
-      return slot.guests.empty() ? nullptr : slot.guests.front().get();
-    }
-    if (slot.has_custom_livery && !slot.custom_livery_rgba.empty()) {
-      std::string lerr;
-      (void)gs->set_custom_livery(slot.custom_livery_rgba.data(), slot.custom_livery_w, slot.custom_livery_h, lerr,
-                                  slot.custom_livery_fmt, slot.custom_livery_rgba.size());
-    }
+    auto gs = build_guest_car_sync(req);
+    if (!gs) return slot.guests.empty() ? nullptr : slot.guests.front().get();
     slot.guests.push_back(std::move(gs));
   }
   return slot.guests[clamped].get();
@@ -296,12 +320,13 @@ Showroom* SceneHost::ensure_guest_car(size_t asset_index, size_t clone_index) {
 
 void SceneHost::update_guest_instances(const double m_inv_d[16], const std::array<float, 3>& eye,
                                        std::span<const GpuCarPose> cars) {
+  drain_ready_guest_clones();
   struct GuestRef {
     size_t idx = 0;
     float dist2 = 0.0f;
   };
-  std::vector<GuestRef> order;
-  order.reserve(cars.size() > 1u ? cars.size() - 1u : 0u);
+  thread_local std::vector<GuestRef> order;
+  order.clear();
   for (size_t i = 1u; i < cars.size(); ++i) {
     if (cars[i].asset_index >= cars_.size() || cars[i].fade_alpha <= 0.01f) continue;
     const float dx = float(cars[i].position.x) - eye[0];
@@ -311,24 +336,29 @@ void SceneHost::update_guest_instances(const double m_inv_d[16], const std::arra
   }
   std::sort(order.begin(), order.end(), [](const GuestRef& a, const GuestRef& b) { return a.dist2 < b.dist2; });
 
-  std::vector<size_t> clone_used(cars_.size(), 0u);
+  thread_local std::vector<size_t> clone_used;
+  clone_used.assign(cars_.size(), 0u);
   std::vector<Showroom::Instance> insts;
   insts.reserve(order.size());
   for (const auto& ref : order) {
     const auto& ci = cars[ref.idx];
     const size_t clone_idx = clone_used[ci.asset_index];
     const bool unique_clone = (clone_idx < kMaxGuestWheelClones);
-    Showroom* guest = ensure_guest_car(ci.asset_index, unique_clone ? clone_idx : 0u);
+    Showroom* guest = ensure_guest_car(ci.asset_index, unique_clone ? clone_idx : 0u, /*allow_sync=*/false);
     if (!guest) continue;
     const size_t colour = vfs_oem_colour_index(guest->car(), ci.paint);
-    if (unique_clone) {
+    const bool own_clone = unique_clone && clone_idx < cars_[ci.asset_index].guests.size() &&
+                           guest == cars_[ci.asset_index].guests[clone_idx].get();
+    if (own_clone) {
       apply_car_wheels(*guest, ci);
       const size_t stock = colour == SIZE_MAX ? 0u : colour;
       if (stock != guest->colour_index()) guest->preview_colour(stock);
       ++clone_used[ci.asset_index];
     }
     double G_d[16];
-    model_to_world_d(guest->car().pitch, guest->car().lift, ci.orientation, ci.position, G_d);
+    const double g_pitch = ci.exact_chassis_transform ? 0.0 : guest->car().pitch;
+    const double g_lift = ci.exact_chassis_transform ? 0.0 : guest->car().lift;
+    model_to_world_d(g_pitch, g_lift, ci.orientation, ci.position, G_d);
     Showroom::Instance inst{};
     inst.car = guest;
     mat4_mul_d_to_f(m_inv_d, G_d, inst.model);
@@ -359,7 +389,6 @@ void SceneHost::set_frame_state(const float view_proj[16], const std::array<floa
       has_last_frame_time_ ? std::clamp(real_time_sec - last_frame_time_sec_, 0.0f, 0.25f) : (1.0f / 60.0f);
   last_frame_time_sec_ = real_time_sec;
   has_last_frame_time_ = true;
-
   world::TodState eff_tod = showroom_interior_ ? build_studio_interior_tod(studio_lighting_)
                                                : (tod_state ? *tod_state : synthesize_tod_from_sky(sky));
   if (!showroom_interior_) apply_material_lighting_to_tod(eff_tod, tod_state != nullptr);
@@ -373,20 +402,20 @@ void SceneHost::set_frame_state(const float view_proj[16], const std::array<floa
   if (!cars.empty() && cars[0].asset_index < cars_.size()) {
     have_player = ensure_primary_car_active(cars[0].asset_index);
     if (have_player) {
-      model_to_world_d(primary_->car().pitch, primary_->car().lift, cars[0].orientation, cars[0].position, M_d);
+      const bool ex = cars[0].exact_chassis_transform;
+      model_to_world_d(ex ? 0.0 : primary_->car().pitch, ex ? 0.0 : primary_->car().lift, cars[0].orientation,
+                       cars[0].position, M_d);
       mat4_inv_rigid_d(M_d, M_inv_d);
       for (int i = 0; i < 16; ++i) M_inv[i] = float(M_inv_d[i]);
     }
   }
-  primary_->set_draw_car(have_player);
-
+  primary_->set_draw_car(have_player && cars[0].fade_alpha > 0.01f);
   double vp_d[16];
   for (int i = 0; i < 16; ++i) vp_d[i] = view_proj_d ? view_proj_d[i] : double(view_proj[i]);
   float vp_model[16];
   mat4_mul_d_to_f(vp_d, M_d, vp_model);
   const std::array<double, 3> eff_eye_d = eye_d ? *eye_d : std::array<double, 3>{eye[0], eye[1], eye[2]};
   const auto eye_model = transform_pt_4x4_d(M_inv_d, eff_eye_d);
-
   double t_orig_d[16]{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, world_origin_x_, 0.0, world_origin_z_, 1.0};
   float world_xform[16];
   mat4_mul_d_to_f(M_inv_d, t_orig_d, world_xform);
@@ -413,15 +442,13 @@ void SceneHost::set_frame_state(const float view_proj[16], const std::array<floa
   std::memcpy(frame.key_light, key_v, sizeof(key_v));
   std::memcpy(frame.fill_light, fill_v, sizeof(fill_v));
   frame.options[0] = world_gain;
-  frame.options[1] = 1.0f;
-  frame.options[3] = 1.0f;
+  frame.options[1] = frame.options[3] = 1.0f;
   frame.tint[0] = frame.tint[1] = frame.tint[2] = frame.tint[3] = 1.0f;
   if (showroom_interior_) {
     frame.reflect_tint[0] = frame.reflect_tint[1] = frame.reflect_tint[2] = 1.12f;
     frame.reflect_tint[3] = 1.0f;
     frame.ground_color[3] = -1.0f;
   } else {
-    // The draw pass sets this flag once the live cube is bound and initialized.
     const bool live_tod_cube = tod_state && frame.shadow_far_bias[2] > 0.5f;
     compute_night_reflect_tint(eff_tod.switch_on_lights, frame.reflect_tint, live_tod_cube);
   }
@@ -431,7 +458,10 @@ void SceneHost::set_frame_state(const float view_proj[16], const std::array<floa
   if (have_player) {
     const auto& p0 = cars[0];
     apply_car_wheels(*primary_, p0);
-    primary_->set_lamp_state(build_lamp_state(p0));
+    if (p0.has_lamp_vectors)
+      primary_->set_lamp_vectors(p0.lamp_vectors);
+    else
+      primary_->set_lamp_state(build_lamp_state(p0));
     primary_->set_rotor_heat(p0.brake_glow_front, p0.brake_glow_rear);
     primary_->set_animated_car_parts(p0.active_aero_deploy, p0.headlights_on ? 1.0f : 0.0f, real_time_sec, dt);
     primary_->set_articulated_panels(p0.hood_open, p0.door_left_open, p0.door_right_open, p0.trunk_open);
@@ -441,12 +471,11 @@ void SceneHost::set_frame_state(const float view_proj[16], const std::array<floa
                                      .handbrake_active = p0.handbrake_on,
                                      .shifting = p0.shifting,
                                      .dt = dt});
-    primary_->set_cockpit_anim({p0.steer_wheel_rad, p0.speed_norm, p0.tach_norm, p0.boost_norm, p0.boost_norm},
+    primary_->set_cockpit_anim({p0.steer_wheel_rad, p0.speed_norm, p0.tach_norm, p0.boost_norm, 0.85f},
                                p0.is_cockpit_view);
   }
 
   update_guest_instances(M_inv_d, eye, cars);
-
   cockpit_gauge_.set_frame_camera(view_proj, eye);
   if (showroom_interior_) {
     overlay_scratch_.clear();
@@ -519,12 +548,13 @@ void SceneHost::set_skidmarks(std::span<const world::SkidVertex> asphalt_skids,
 
 void SceneHost::set_particles(std::span<const world::ParticleSprite> alpha_particles,
                               std::span<const world::ParticleSprite> add_particles,
-                              std::span<const std::string> used_textures) {
+                              std::span<const std::string> used_textures, float near_plane, bool cockpit_camera) {
   if (!primary_ || !vfx_initialized_) return;
   alpha_part_scratch_.assign(alpha_particles.begin(), alpha_particles.end());
   add_part_scratch_.assign(add_particles.begin(), add_particles.end());
   part_tex_scratch_.assign(used_textures.begin(), used_textures.end());
-  primary_->set_particles(alpha_part_scratch_, add_part_scratch_, part_tex_scratch_, 0.25f, false);
+  primary_->set_particles(alpha_part_scratch_, add_part_scratch_, part_tex_scratch_,
+                          near_plane > 0.01f ? near_plane : 0.25f, cockpit_camera);
 }
 
 bool SceneHost::init_particle_atlas(const world::ParticleLibrary* lib, std::string& error) {
@@ -546,9 +576,9 @@ bool SceneHost::init_spectator_atlas(const world::SpectatorCatalog& cat, std::st
 }
 
 void SceneHost::set_spectator_mesh(std::span<const world::SpectatorVertex> verts,
-                                   std::span<const std::array<float, 4>> /*shadow_discs*/) {
+                                   std::span<const std::array<float, 4>> shadow_discs) {
   crowd_spectators_ = verts.size() / 3u;
-  if (primary_) primary_->set_external_spectator_mesh(verts);
+  if (primary_) primary_->set_external_spectator_mesh(verts, shadow_discs);
 }
 
 void SceneHost::set_pgeo_instances(const std::vector<world::AnimatedPgeoInstance>& instances) {
@@ -636,17 +666,11 @@ void SceneHost::set_disc_color_luts(std::span<const uint8_t> day_lut, std::span<
   grading_.set_disc_luts(day_lut, night_lut);
 }
 
-void SceneHost::set_player_body_paint(size_t asset_index, const std::array<float, 3>& rgb, cars::PaintFinish finish) {
-  if (asset_index >= cars_.size()) return;
-  auto& slot = cars_[asset_index];
-  slot.has_body_paint_override = true;
-  slot.body_paint_rgb = rgb;
-  slot.body_paint_finish = finish;
-  if (!primary_ || primary_asset_idx_ != asset_index || slot.has_custom_livery) return;
-  apply_vfs_body_paint(*primary_, rgb, finish);
-}
-
 void SceneHost::shutdown() {
+  if (guest_cloner_) {
+    guest_cloner_->stop();
+    guest_cloner_.reset();
+  }
   if (stop_car_prefetch_fn_) {
     stop_car_prefetch_fn_(this);
     stop_car_prefetch_fn_ = nullptr;

@@ -70,8 +70,18 @@ SkyLightingSample BakedTrackLightingModel::evaluate(float /*hour_of_day*/) const
   s.skybox_height_offset = settings_.skybox_height_offset;
   if (settings_.parsed) {
     s.ambient_rgb = settings_.ambient_rgb;
-    s.sh_top_rgb = settings_.sh_top_rgb;
-    s.sh_bottom_rgb = settings_.sh_bottom_rgb;
+    s.sh_top_rgb = {
+        0.5f * (settings_.sh_top_rgb[0] + settings_.ambient_rgb[0]),
+        0.5f * (settings_.sh_top_rgb[1] + settings_.ambient_rgb[1]),
+        0.5f * (settings_.sh_top_rgb[2] + settings_.ambient_rgb[2]),
+    };
+    const float bot_sum = settings_.sh_bottom_rgb[0] + settings_.sh_bottom_rgb[1] + settings_.sh_bottom_rgb[2];
+    s.ground_bounce_rgb = {
+        std::clamp(settings_.sh_bottom_rgb[0] + 0.14f, 0.10f, 0.45f),
+        std::clamp(settings_.sh_bottom_rgb[1] + 0.14f, 0.10f, 0.45f),
+        std::clamp(settings_.sh_bottom_rgb[2] + 0.16f, 0.10f, 0.45f),
+    };
+    s.sh_bottom_rgb = (bot_sum > 0.01f) ? settings_.sh_bottom_rgb : s.ground_bounce_rgb;
     s.sun_rgb = settings_.sh_dir_rgb;
     // Derive crisp California/circuit sky tones from SH hemisphere while avoiding washed-out white.
     s.sky_top_rgb = {
@@ -83,11 +93,6 @@ SkyLightingSample BakedTrackLightingModel::evaluate(float /*hour_of_day*/) const
         std::clamp(settings_.sh_dir_rgb[0] * 0.55f + 0.32f, 0.55f, 0.92f),
         std::clamp(settings_.sh_dir_rgb[1] * 0.55f + 0.35f, 0.60f, 0.92f),
         std::clamp(settings_.sh_dir_rgb[2] * 0.50f + 0.42f, 0.68f, 0.95f),
-    };
-    s.ground_bounce_rgb = {
-        std::clamp(settings_.sh_bottom_rgb[0] + 0.14f, 0.10f, 0.45f),
-        std::clamp(settings_.sh_bottom_rgb[1] + 0.14f, 0.10f, 0.45f),
-        std::clamp(settings_.sh_bottom_rgb[2] + 0.12f, 0.08f, 0.42f),
     };
     s.fog_rgb = settings_.fog_enabled ? settings_.fog_color_rgb : s.sky_horizon_rgb;
   } else {

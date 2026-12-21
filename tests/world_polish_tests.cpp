@@ -232,13 +232,11 @@ int main() {
     z1.vignette_bottom = "CanyonBottom";
     z1.triangles = {{{80.0f, 120.0f, 100.0f}, {80.0f, 80.0f, 120.0f}}};
     zs.zones = {z0, z1};
-
     world::BloomTemplate b0;
     b0.scale = 1.0f;
     world::BloomTemplate b1;
     b1.scale = 2.0f;
     zs.bloom_templates = {{"default", b0}, {"warm", b1}};
-
     world::ColorSettingsTemplate c0;
     c0.contrast = 0.0f;
     world::ColorSettingsTemplate c1;
@@ -793,10 +791,12 @@ int main() {
       CHECK(r_road_n2.material.normal_map == 603u);
       CHECK(r_road_n2.material.spec_map == 604u);  // Layer B normal map
       CHECK(r_road_n2.material.ao_map == 605u);
+      const auto r_vblnd_n2 = world::resolve_effect_material("H_VBLND2_NORM2_AO_LM", norm2_slots, norm2_slots, {}, tms);
+      CHECK(r_vblnd_n2.material.normal_map == 603u && r_vblnd_n2.material.spec_map == 604u &&
+            r_vblnd_n2.material.ao_map == 605u);
       const auto r_blnd_n2 = world::resolve_effect_material("H_BLND2_NORM2_AO_LM", norm2_slots, norm2_slots, {}, tms);
-      CHECK(r_blnd_n2.material.normal_map == 603u);
-      CHECK(r_blnd_n2.material.spec_map == 604u);  // Layer B normal map
-      CHECK(r_blnd_n2.material.ao_map == 605u);
+      CHECK(r_blnd_n2.material.normal_map == N && r_blnd_n2.material.spec_map == N &&
+            r_blnd_n2.material.ao_map == 605u);
       // H_ROAD_DIFF3 + MODULATE keeps slot 4 as AO and slot 6 as Modulate (never aliases Layer B normal).
       const auto r_mod_n2 =
           world::resolve_effect_material("H_ROAD_DIFF3_NORM2_MODULATE_AO_LM", norm2_slots, norm2_slots, {}, tms);

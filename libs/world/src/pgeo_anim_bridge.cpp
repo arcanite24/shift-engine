@@ -93,6 +93,11 @@ const AnimatedPgeoObject* match_catalog_pgeo(const SpectatorCatalog& cat, const 
   return nullptr;
 }
 
+bool is_sitting_crowd_flag(uint8_t f) {
+  // Retail spectators.xml assigns Sitting skeleton only to 0=Sit and 4=LoopingSit.
+  return f == 0u || f == 4u;
+}
+
 void collect_kind3_crowds(const fh1::PgeoTile& tile, StreamedPgeoExtras& out) {
   if (tile.crowd_chars.empty()) return;
   const std::string nlo = shift::core::lower_ascii(tile.name);
@@ -106,10 +111,12 @@ void collect_kind3_crowds(const fh1::PgeoTile& tile, StreamedPgeoExtras& out) {
   sp.spacing = 0.0f;
   sp.stage_lit = stage_lit;
   for (const auto& spectator : tile.crowd_chars) {
+    if (spectator.extra_flag != 0u) continue;
     sp.origin = spectator.position;
     sp.face_x = std::sin(spectator.yaw_rad);
     sp.face_z = std::cos(spectator.yaw_rad);
-    sp.sitting = name_sit || spectator.flags == 2u;
+    sp.crowd_flags = spectator.flags;
+    sp.sitting = name_sit || is_sitting_crowd_flag(spectator.flags);
     out.crowd_spots.push_back(sp);
   }
 }
@@ -141,11 +148,15 @@ void collect_kind5_anim(const fh1::PgeoTile& tile, const ResolvePgeoNameFn& reso
       gl.radius = is_floor ? 1.5f : 2.4f;
       out.light_glows.push_back(gl);
     }
-    const float rx = inst.rows[0][0];
-    const float rz = inst.rows[0][2];
-    const float scale = std::clamp(std::hypot(rx, rz), 0.25f, 3.0f);
-    const float yaw = std::atan2(rz, rx);
-    out.anim_props.push_back({target_name, inst.translation, yaw, scale});
+    const float sx = std::sqrt(inst.rows[0][0] * inst.rows[0][0] + inst.rows[0][1] * inst.rows[0][1] +
+                               inst.rows[0][2] * inst.rows[0][2]);
+    const float sy = std::sqrt(inst.rows[1][0] * inst.rows[1][0] + inst.rows[1][1] * inst.rows[1][1] +
+                               inst.rows[1][2] * inst.rows[1][2]);
+    const float sz = std::sqrt(inst.rows[2][0] * inst.rows[2][0] + inst.rows[2][1] * inst.rows[2][1] +
+                               inst.rows[2][2] * inst.rows[2][2]);
+    const float scale = std::clamp(std::cbrt(std::max(sx * sy * sz, 1e-6f)), 0.25f, 4.0f);
+    const float yaw = std::atan2(inst.rows[0][2], inst.rows[0][0]);
+    out.anim_props.push_back({target_name, inst.translation, yaw, scale, inst.rows, true});
   }
 }
 
@@ -190,7 +201,16 @@ void collect_pgeo_extra_tile(const fh1::PgeoTile& tile, double focus_x, double f
     }
   } else if (tile.kind == 6u) {
     for (const auto& g : tile.light_glows) {
-      out_extras.light_glows.push_back({g.position, g.color, StreamedLightGlow{}.radius, g.radius});
+      // Preserve authored sprite halo radius; derive night point-light pool from bulb cores (!is_halo).
+      const float halo_r = std::clamp(g.radius, 0.25f, 4.0f);
+      const float pt_r = g.is_halo ? 0.0f : (g.radius > 4.0f ? g.radius : std::clamp(g.radius * 18.0f, 16.0f, 36.0f));
+      const float pt_i = g.is_halo ? 0.0f : (g.radius > 4.0f ? 1.0f : (g.radius >= 1.4f ? 2.4f : 1.75f));
+      const bool lamp = g.radius < 1.4f;
+      out_extras.light_glows.push_back({g.position, g.color, halo_r, pt_r, pt_i, lamp});
+    }
+  } else if (tile.kind == 8u) {
+    for (const auto& lm : tile.light_maps) {
+      out_extras.light_maps.push_back({lm.tile_origin_xz, float(lm.cell_size_m), lm.tile_ix, lm.tile_iz, lm.tex_ref});
     }
   }
 }
@@ -237,7 +257,8 @@ bool sync_streamed_pgeo_to_anim_state(const void* state_key, const SpectatorCata
     pl.base_pos = ap.pos;
     pl.yaw = ap.yaw;
     pl.scale = ap.scale;
-    pl.phase = float(i) * 0.73f;
+    const uint64_t pos_h = quantize_pos_key(ap.pos[0], ap.pos[1], ap.pos[2], 0.5f);
+    pl.phase = float(pos_h & 0xFFFFu) * (6.2831853f / 65536.0f);
     if (pl.category == AnimatedPgeoCategory::kStageLight) {
       pl.primary_rgb = kStagePal[i % kStagePal.size()];
       pl.secondary_rgb = kStagePal[(i + 1u) % kStagePal.size()];
@@ -259,7 +280,9 @@ bool sync_streamed_pgeo_to_anim_state(const void* state_key, const SpectatorCata
     cl.face_z = cs.face_z;
     cl.count = cs.count;
     cl.spacing = cs.spacing;
-    cl.crowdclass = cs.sitting ? "Sit_Idle" : "GigCheer01";
+    cl.crowdclass = (cs.crowd_flags < cat.crowdclasses.size()) ? cat.crowdclasses[cs.crowd_flags].name
+                                                               : (cs.sitting ? "Sit" : "GigCheer01");
+    cl.require_offroad = false;
     cl.stage_lit = cs.stage_lit;
     crowds.push_back(std::move(cl));
   }

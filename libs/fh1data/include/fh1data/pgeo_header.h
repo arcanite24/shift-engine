@@ -15,8 +15,11 @@ bool parse_pgeo_header_layout(std::span<const uint8_t> d, uint32_t name_size, si
                               bool& out_has_routes, std::vector<uint8_t>& out_routes, bool strict_routes,
                               std::vector<uint16_t>* out_routes_u16 = nullptr);
 
-// Decodes procedural payloads for kind-3 (crowds), kind-5 (animated object placements),
-// and kind-6 (static world light glows) .pgeo tiles into `out`.
+// Decodes procedural payloads for kind-2 (vegetation), kind-3 (crowds), kind-5 (animated
+// placements), kind-6 (static world light glows), and kind-8 (world lightmap grid cells).
 void decode_pgeo_extra_kind(std::span<const uint8_t> d, PgeoTile& out);
+
+// Decodes kind-8 CProceduralLightMaps 56-byte grid cell records into `out.light_maps`.
+void decode_kind8_light_maps(std::span<const uint8_t> d, size_t after, PgeoTile& out);
 
 }  // namespace fh1

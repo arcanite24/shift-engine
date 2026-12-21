@@ -78,12 +78,13 @@ layout(location = 0) out vec3 v_position;
 layout(location = 1) out vec3 v_normal;
 layout(location = 2) out vec2 v_uv0;
 layout(location = 3) out vec2 v_uv1;
-layout(location = 4) out float v_occlusion;
+layout(location = 4) out vec4 v_prt_sh;  // x = L0 AO [0..1], yzw = car-frame PRT bent normal
 layout(location = 5) flat out uint v_instance;
 layout(location = 6) out vec3 v_tangent;
 layout(location = 7) out vec3 v_bitangent;
 layout(location = 8) out vec3 v_local_pos;
 layout(location = 9) out vec3 v_hub_radial;
+layout(location = 10) out float v_tex_damage;
 
 // 0 = full car vertex shader, 1 = depth-only shadow fast path, 2 = lean mobile instanced AI fast path
 layout(constant_id = 10) const int kCarVertMode = 0;
@@ -110,7 +111,8 @@ void main() {
     v_hub_radial = vec3(0.0);
     v_uv0 = vec2(0.0);
     v_uv1 = vec2(0.0);
-    v_occlusion = 1.0;
+    v_prt_sh = vec4(1.0, 0.0, 1.0, 0.0);
+    v_tex_damage = 0.0;
     gl_Position = frame.view_projection * world;
   } else {
   vec4 q = normalize(in_frame);
@@ -141,19 +143,24 @@ void main() {
   uint klass = uint(round(draw.params.x));
   bool crushable_class = (klass == 0u || klass == 1u || klass == 3u || klass == 9u || klass == 10u);
   bool is_inst = (flags & kFlagInstanced) != 0u;
+  uint dmg_flags_u = uint(max(frame.rim_tint_dirt.w, 0.0) + 0.5);
+  bool has_voxel_dmg = !is_inst && ((dmg_flags_u & 4u) != 0u);
+  // Retail VS#0: when live 10x10x10 voxel deformation is active, vertices are already morphed
+  // by exact 3D .carbin crush vectors (normals untouched) and in_light.w carries tex_t.
+  v_tex_damage = has_voxel_dmg ? in_light.w : 0.0;
   vec4 dmg_zones = frame.damage_zones;
   if (is_inst) {
     uint pk = uint(round(max(car_instances[v_instance].pad.y, 0.0)));
     dmg_zones = vec4(float(pk & 63u), float((pk >> 6u) & 63u),
                      float((pk >> 12u) & 63u), float((pk >> 18u) & 63u)) * (1.0 / 63.0);
   }
-  if (crushable_class &&
+  if (!has_voxel_dmg && crushable_class &&
       (dmg_zones.x + dmg_zones.y + dmg_zones.z + dmg_zones.w) > 0.001) {
     float z_front = (1.0 - smoothstep(-1.95, -0.75, p.z)) * dmg_zones.x;
     float z_rear = smoothstep(0.75, 1.95, p.z) * dmg_zones.y;
     float x_left = (1.0 - smoothstep(-0.95, -0.55, p.x)) * dmg_zones.z;
     float x_right = smoothstep(0.55, 0.95, p.x) * dmg_zones.w;
-    bool has_car_crush = !is_inst && ((uint(max(frame.rim_tint_dirt.w, 0.0) + 0.5) & 2u) != 0u);
+    bool has_car_crush = !is_inst && ((dmg_flags_u & 2u) != 0u);
     float crush_w = (in_light.w > 0.003) ? in_light.w : (has_car_crush ? 0.0 : 0.65);
     float dent = clamp(max(max(z_front, z_rear), max(x_left, x_right)), 0.0, 1.0) * crush_w;
     if (dent > 0.005) {
@@ -175,8 +182,25 @@ void main() {
   v_hub_radial = (kCarVertMode == 2) ? vec3(0.0) : (mat3(model_mat) * vec3(0.0, p.y, p.z));
   v_uv0 = vec2(draw.uv0.x + draw.uv0.y * in_uv0.x, draw.uv0.z + draw.uv0.w * in_uv0.y);
   v_uv1 = vec2(draw.uv1.x + draw.uv1.y * in_uv1.x, draw.uv1.z + draw.uv1.w * in_uv1.y);
-  // The first lighting byte behaves as occlusion: about 100 open to the sky.
-  v_occlusion = clamp(in_light.x * 255.0 / 100.0, 0.0, 1.0);
+  // The first lighting byte behaves as L0 occlusion (~100 open to sky); bytes 1..3 store
+  // signed int8 bent-normal (-ny, nz, -nx) at length ~90 (CARS.md). When crush weights
+  // occupy byte 3 on non-instanced bodies, reconstruct nx magnitude from unit-sphere length.
+  float occ = clamp(in_light.x * 255.0 / 100.0, 0.0, 1.0);
+  vec3 raw_b = round(in_light.yzw * 255.0);
+  vec3 s_b = mix(raw_b, raw_b - 256.0, step(vec3(128.0), raw_b)) * (1.0 / 90.0);
+  bool has_car_crush_prt = !is_inst && ((dmg_flags_u & 6u) != 0u);
+  float prt_ny = clamp(-s_b.x, -1.0, 1.0);
+  float prt_nz = clamp(s_b.y, -1.0, 1.0);
+  float prt_nx = has_car_crush_prt
+                     ? (sqrt(max(0.0, 1.0 - prt_ny * prt_ny - prt_nz * prt_nz)) * (n.x >= 0.0 ? 1.0 : -1.0))
+                     : clamp(-s_b.z, -1.0, 1.0);
+  vec3 prt_car = vec3(prt_nx, prt_ny, prt_nz);
+  float prt_len2 = dot(prt_car, prt_car);
+  vec3 prt_wn = wn;
+  if (prt_len2 > 0.08 && dot(prt_car, n) > 0.15) {
+    prt_wn = normalize(normal_matrix * (prt_car * inversesqrt(prt_len2)));
+  }
+  v_prt_sh = vec4(occ, prt_wn);
   // Glass and lamp covers (class 2) are drawn in the game's transparent
   // pass with their own matrix (AUTOSHOW_REFERENCE, up to about 1 px off).
   gl_Position = (klass == 2u ? frame.transparent_view_projection : frame.view_projection) * world;

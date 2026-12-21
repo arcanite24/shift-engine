@@ -27,46 +27,18 @@ void check(bool cond, const char* msg, int line) {
 
 void test_xml_parsers() {
   // 1. Effect XML with Box emitter dual <Size> elements + midnight-wrapping TimeOfDayData.
-  const std::string xml = R"(
-<Effect Version="14" budget="200" lowerbudget="100">
-  <TimeOfDayData startH="20" startM="0" endH="4" endM="0"/>
-  <EmitterProperties type="Box">
-    <Size length="1.0" height="5.0" width="2.0"/>
-    <Quantity value="40.0" var="0.0"/>
-    <Velocity value="3.5" variation="0.2"/>
-    <EmitTime start="0.0" end="0.0" infinite="1"/>
-    <Life value="1.5" variation="0.1"/>
-    <ParticleShaderType Version="3" value="_animated_soft"/>
-    <Animation rate="1.0" numFramesX="4" numFramesY="2"/>
-    <Size valueX="0.20" valueY="0.40" variationX="0.10" variationY="0.15"
-          growforX="0.50" growforY="0.50" shrinkforX="0.25" shrinkforY="0.25"
-          maxValueX="0.80" maxValueY="1.20" endValueX="0.0" endValueY="0.0"/>
-    <SpinTime value="4.0" variation="0.2"/>
-    <SpinPhase value="0.0" variation="1.0"/>
-    <SpinAxis type="Random" alternate="1"/>
-  </EmitterProperties>
-  <Behavior>
-    <MotionInheritance influence="100" multiplier="0.45"/>
-    <Gravity strength="-1.5" decay="0.0"/>
-    <Friction strength="0.65" velocityKept="2.0"/>
-  </Behavior>
-  <Render>
-    <ParticleType value="Quad" dynamic_lighting="1" zsort="1" max_screen_size="0.25">
-      <light_influence v.x="0.2" v.y="1.8" v.z="1.4" v.w="1.0"/>
-      <HeadLightPower value="1.25"/>
-      <Texture value="GR_Backfire_DIFF.xds"/>
-      <Material>
-        <BlendType value="additive"/>
-        <RGBStart r="1.0" g="0.9" b="0.5" a="1.0"/>
-        <RGBMid r="1.0" g="0.6" b="0.2" a="0.8"/>
-        <RGBEnd r="0.3" g="0.1" b="0.0" a="0.0"/>
-        <FadeInTo fadeInTo="0.2"/>
-        <FadeOutFrom fadeOutFrom="0.6"/>
-      </Material>
-    </ParticleType>
-  </Render>
-</Effect>)";
-
+  const std::string xml =
+      R"(<Effect Version="14" budget="200" lowerbudget="100"><TimeOfDayData startH="20" startM="0" endH="4" endM="0"/>)"
+      R"(<EmitterProperties type="Box"><Size length="1.0" height="5.0" width="2.0"/><Quantity value="40.0" var="0.0"/>)"
+      R"(<Velocity value="3.5" variation="0.2"/><EmitTime start="0.0" end="0.0" infinite="1"/><Life value="1.5" variation="0.1"/>)"
+      R"(<ParticleShaderType Version="3" value="_animated_soft"/><Animation rate="1.0" numFramesX="4" numFramesY="2"/>)"
+      R"(<Size valueX="0.20" valueY="0.40" variationX="0.10" variationY="0.15" growforX="0.50" growforY="0.50" shrinkforX="0.25" shrinkforY="0.25" maxValueX="0.80" maxValueY="1.20" endValueX="0.0" endValueY="0.0"/>)"
+      R"(<SpinTime value="4.0" variation="0.2"/><SpinPhase value="0.0" variation="1.0"/><SpinAxis type="Random" alternate="1"/></EmitterProperties>)"
+      R"(<Behavior><MotionInheritance influence="100" multiplier="0.45"/><Gravity strength="-1.5" decay="0.0"/><Friction strength="0.65" velocityKept="2.0"/></Behavior>)"
+      R"(<Render><ParticleType value="Quad" dynamic_lighting="1" zsort="1" max_screen_size="0.25"><light_influence v.x="0.2" v.y="1.8" v.z="1.4" v.w="1.0"/>)"
+      R"(<HeadLightPower value="1.25"/><Texture value="GR_Backfire_DIFF.xds"/><Material><BlendType value="additive"/>)"
+      R"(<RGBStart r="1.0" g="0.9" b="0.5" a="1.0"/><RGBMid r="1.0" g="0.6" b="0.2" a="0.8"/><RGBEnd r="0.3" g="0.1" b="0.0" a="0.0"/>)"
+      R"(<FadeInTo fadeInTo="0.2"/><FadeOutFrom fadeOutFrom="0.6"/></Material></ParticleType></Render></Effect>)";
   world::ParticleEffectDef def;
   CHECK(world::parse_particle_effect_xml(xml, "TestFire", def));
   CHECK(def.name == "testfire");
@@ -82,13 +54,11 @@ void test_xml_parsers() {
   CHECK(def.active_at_hour(22.0f));
   CHECK(def.active_at_hour(2.0f));
   CHECK(!def.active_at_hour(12.0f));
-
   // 2. SmashableEffects.xml
   std::map<std::string, std::string> se;
   CHECK(world::parse_smashable_effects_xml(
       R"(<Track><FileEffectPair smashableName="co_bench_001" system_name="BI_Wood_Picnic"/></Track>)", se));
   CHECK(se["co_bench_001"] == "bi_wood_picnic");
-
   // 3. BackfireTimerConfig.xml
   world::BackfireTimerConfig bf;
   CHECK(world::parse_backfire_timer_config_xml(R"(
@@ -101,7 +71,6 @@ void test_xml_parsers() {
   CHECK(bf.loaded);
   CHECK(std::fabs(bf.tiers[3].min_time_ms - 500.0f) < 1e-3f);
   CHECK(std::fabs(bf.tiers[3].silence_weighting - 80.0f) < 1e-3f);
-
   // 4. ParticleEmitters.xml (verifies file-frame Z negation -> game frame).
   std::vector<world::WorldEmitter> emitters;
   CHECK(world::parse_particle_emitters_xml(R"(
@@ -122,42 +91,13 @@ void test_xml_parsers() {
   CHECK(std::fabs(emitters[0].pos[2] - 956.3f) < 0.05f);
   const auto expanded = world::expand_composite_effect(emitters[0].effect);
   CHECK(expanded.size() >= 3);
-
   // 5. surfaceTypes.xml SkidData / SmokeType / ShouldSpark
-  const std::string surf_xml = R"(
-<Root>
-  <SurfaceTypesList>
-    <SurfaceType value="Asphalt"/>
-    <SurfaceType value="Dirt"/>
-    <SurfaceType value="GuardRail"/>
-  </SurfaceTypesList>
-  <SurfaceTypes>
-    <Asphalt Category="HardWorld">
-      <SkidData>
-        <ColorAlpha value="200"/><ColorRed value="0"/><ColorGreen value="0"/><ColorBlue value="0"/>
-        <TextureIndex value="0"/><MinIntensity value="0.0"/>
-        <SmokeType Smoke="1" Dust="0" Grass="0" Dirt="0"/>
-      </SkidData>
-      <ShouldSpark value="true"/>
-    </Asphalt>
-    <Dirt Category="SoftWorld">
-      <SkidData>
-        <ColorAlpha value="125"/><ColorRed value="255"/><ColorGreen value="255"/><ColorBlue value="255"/>
-        <TextureIndex value="1"/><MinIntensity value="0.4"/>
-        <SmokeType Smoke="0" Dust="0.5" Grass="0" Dirt="1"/>
-      </SkidData>
-      <ShouldSpark value="false"/>
-    </Dirt>
-    <GuardRail Category="GuardRail">
-      <SkidData>
-        <ColorAlpha value="0"/><ColorRed value="0"/><ColorGreen value="0"/><ColorBlue value="0"/>
-        <TextureIndex value="0"/><MinIntensity value="0.0"/>
-        <SmokeType Smoke="0" Dust="0" Grass="0" Dirt="0"/>
-      </SkidData>
-      <ShouldSpark value="true"/>
-    </GuardRail>
-  </SurfaceTypes>
-</Root>)";
+  const std::string surf_xml =
+      R"(<Root><SurfaceTypesList><SurfaceType value="Asphalt"/><SurfaceType value="Dirt"/><SurfaceType value="GuardRail"/></SurfaceTypesList><SurfaceTypes>)"
+      R"(<Asphalt Category="HardWorld"><SkidData><ColorAlpha value="200"/><ColorRed value="0"/><ColorGreen value="0"/><ColorBlue value="0"/><TextureIndex value="0"/><MinIntensity value="0.0"/><SmokeType Smoke="1" Dust="0" Grass="0" Dirt="0"/></SkidData><ShouldSpark value="true"/></Asphalt>)"
+      R"(<Dirt Category="SoftWorld"><SkidData><ColorAlpha value="125"/><ColorRed value="255"/><ColorGreen value="255"/><ColorBlue value="255"/><TextureIndex value="1"/><MinIntensity value="0.4"/><SmokeType Smoke="0" Dust="0.5" Grass="0" Dirt="1"/></SkidData><ShouldSpark value="false"/></Dirt>)"
+      R"(<GuardRail Category="GuardRail"><SkidData><ColorAlpha value="0"/><ColorRed value="0"/><ColorGreen value="0"/><ColorBlue value="0"/><TextureIndex value="0"/><MinIntensity value="0.0"/><SmokeType Smoke="0" Dust="0" Grass="0" Dirt="0"/></SkidData><ShouldSpark value="true"/></GuardRail>)"
+      R"(</SurfaceTypes></Root>)";
   std::vector<fh1::SurfaceType> surfs;
   std::string err;
   CHECK(fh1::parse_surface_types(surf_xml, surfs, &err));
@@ -192,10 +132,8 @@ void test_particle_simulation() {
   lib.add_effect(make_eff("backfire", true, 0.0f, 0.12f));
   lib.add_effect(make_eff("bi_wood", false, 250.0f, 0.8f));
   lib.add_effect(make_eff("bi_dust_small", false, -0.5f, 0.8f));
-
   world::ParticleSystem ps;
   ps.set_library(&lib);
-
   // Trigger drift smoke + backfire pulse.
   world::VehicleVfxInput vin{};
   vin.car_pos = {0, 1, 0};
@@ -220,7 +158,6 @@ void test_particle_simulation() {
   ps.build_sprites({0, 2, -6}, alpha, add);
   CHECK(!alpha.empty());
   CHECK(!add.empty());  // backfire flames spawned!
-
   // Verify back-to-front sorting of alpha sprites.
   for (size_t i = 1; i < alpha.size(); ++i) {
     auto d2 = [](const std::array<float, 3>& p) {
@@ -228,12 +165,10 @@ void test_particle_simulation() {
     };
     CHECK(d2(alpha[i - 1].pos) + 1e-3f >= d2(alpha[i].pos));
   }
-
   // Smashable burst spawns wood + dust.
   const size_t before = ps.live_count();
   ps.spawn_smashable_burst("co_woodenbarrier_001", {5, 1, 5}, {8, 2, 0});
   CHECK(ps.live_count() > before + 10);
-
   // Advance past max lifetime -> all particles expire.
   for (int k = 0; k < 40; ++k) ps.step(0.05f);
   CHECK(ps.live_count() == 0);
@@ -241,21 +176,17 @@ void test_particle_simulation() {
 
 void test_skidmarks() {
   world::SkidMarkSystem skids;
-
   fh1::SurfaceType asphalt{};
   asphalt.skid_a = 200;
   asphalt.skid_texture_index = 0;
   asphalt.skid_min_intensity = 0.0f;
-
   fh1::SurfaceType dirt{};
   dirt.skid_r = dirt.skid_g = dirt.skid_b = 255;
   dirt.skid_a = 125;
   dirt.skid_texture_index = 1;
   dirt.skid_min_intensity = 0.4f;
-
   fh1::SurfaceType guardrail{};
   guardrail.skid_a = 0;
-
   // Rolling straight on asphalt (slip 0.1) leaves ZERO skidmarks.
   world::WheelVfxInput w{};
   w.grounded = true;
@@ -267,7 +198,6 @@ void test_skidmarks() {
     skids.update_wheel(0, w);
   }
   CHECK(skids.segment_count() == 0);
-
   // Sliding on asphalt (slip 1.2) leaves dark rubber marks (TextureIndex 0).
   w.slip_combined = 1.2f;
   for (int i = 0; i < 10; ++i) {
@@ -276,7 +206,6 @@ void test_skidmarks() {
   }
   CHECK(skids.count_by_texture(0) == 9);
   CHECK(skids.count_by_texture(1) == 0);
-
   // Rolling straight on dirt (slip 0.05, MinIntensity 0.4) leaves continuous ruts (TextureIndex 1).
   w.surface = dirt;
   w.slip_combined = 0.05f;
@@ -285,7 +214,6 @@ void test_skidmarks() {
     skids.update_wheel(1, w);
   }
   CHECK(skids.count_by_texture(1) == 7);
-
   // GuardRail (ColorAlpha 0) leaves zero marks.
   const size_t before_gr = skids.segment_count();
   w.surface = guardrail;
@@ -295,12 +223,10 @@ void test_skidmarks() {
     skids.update_wheel(2, w);
   }
   CHECK(skids.segment_count() == before_gr);
-
   std::vector<world::SkidVertex> asph_tris, rut_tris;
   skids.build_geometry(asph_tris, rut_tris);
   CHECK(asph_tris.size() == 9 * 6);
   CHECK(rut_tris.size() == 7 * 6);
-
   // Ring buffer FIFO wrap stays bounded at kMaxSegments and fades oldest tail.
   w.surface = asphalt;
   w.slip_combined = 1.5f;
@@ -312,7 +238,6 @@ void test_skidmarks() {
   skids.build_geometry(asph_tris, rut_tris);
   CHECK(!asph_tris.empty());
   CHECK(asph_tris.front().rgba[3] < asph_tris.back().rgba[3]);
-
   // Verify <ParticleSpawn> child burst fires automatically when parent particle expires.
   {
     world::ParticleLibrary clib;
@@ -336,29 +261,24 @@ void test_skidmarks() {
     for (int k = 0; k < 4; ++k) csys.step(0.08f);
     CHECK(csys.live_count() >= 3);  // rocket expired and spawned child fw_spark burst
   }
-
   skids.clear();
   CHECK(skids.segment_count() == 0);
 }
-
 void write_be16(std::vector<uint8_t>& buf, size_t off, uint16_t v) {
   buf[off + 0] = uint8_t((v >> 8) & 0xFFu);
   buf[off + 1] = uint8_t(v & 0xFFu);
 }
-
 void write_be32(std::vector<uint8_t>& buf, size_t off, uint32_t v) {
   buf[off + 0] = uint8_t((v >> 24) & 0xFFu);
   buf[off + 1] = uint8_t((v >> 16) & 0xFFu);
   buf[off + 2] = uint8_t((v >> 8) & 0xFFu);
   buf[off + 3] = uint8_t(v & 0xFFu);
 }
-
 void write_bef32(std::vector<uint8_t>& buf, size_t off, float f) {
   uint32_t u = 0;
   std::memcpy(&u, &f, 4);
   write_be32(buf, off, u);
 }
-
 uint16_t encode_f16(float f) {
   uint32_t u = 0;
   std::memcpy(&u, &f, 4);
@@ -372,21 +292,14 @@ uint16_t encode_f16(float f) {
 
 void test_pgeo_parsing_and_loading() {
   // Build a synthetic clean-room kind-4 .pgeo container (1 submesh, 3 vertices, 3 indices = 1 triangle).
-  const std::string obj_name = "ANIM_TestBalloon_001";
-  const std::string tex_name = "TEST_Balloon_DIFF";
-  const size_t name_len = obj_name.size() + 1;
-  const size_t hdr_base = (0x60 + name_len + 15u) & ~size_t(15u);
-  const size_t tex_table_off = hdr_base + 0x60;
-  const size_t tex_str_off = tex_table_off + 4u;
-  const size_t sub_off = (tex_str_off + tex_name.size() + 1u + 15u) & ~size_t(15u);
-  const size_t draw_off = sub_off + 0x44;
-  const size_t gr2_off = draw_off + 0x2c;
-  const uint32_t gr2_size = 0x20;
+  const std::string obj_name = "ANIM_TestBalloon_001", tex_name = "TEST_Balloon_DIFF";
+  const size_t name_len = obj_name.size() + 1, hdr_base = (0x60 + name_len + 15u) & ~size_t(15u);
+  const size_t tex_table_off = hdr_base + 0x60, tex_str_off = tex_table_off + 4u;
+  const size_t obj_off = (tex_str_off + tex_name.size() + 1u + 3u) & ~size_t(3u);
+  const size_t sub_off = obj_off + 60u, draw_off = sub_off + 68u, gr2_off = draw_off + 0x2cu;
+  const uint32_t gr2_size = 0x20u, idx_bytes = 3u * 2u, vb_off_rel = 8u, vb_bytes = 3u * 12u;
   const size_t geom_off = gr2_off + gr2_size;
-  const uint32_t idx_bytes = 3u * 2u;     // 3 uint16 indices
-  const uint32_t vb_bytes = 3u * 12u;     // 3 vertices * 12-byte stride
-  const uint32_t geom_size = idx_bytes + vb_bytes;
-  const uint32_t total_size = uint32_t(geom_off + geom_size);
+  const uint32_t geom_size = vb_off_rel + vb_bytes, total_size = uint32_t(geom_off + geom_size);
 
   std::vector<uint8_t> pgeo(total_size, 0);
   std::memcpy(pgeo.data(), "OEGP", 4);
@@ -396,34 +309,33 @@ void test_pgeo_parsing_and_loading() {
   write_bef32(pgeo, 0x20, 8.0f);
   write_bef32(pgeo, 0x24, 24.0f);
   write_bef32(pgeo, 0x28, 8.0f);
-  write_be32(pgeo, 0x30, 4u);  // kind 4 = animated object
+  std::memcpy(pgeo.data() + hdr_base, pgeo.data() + 0x10, 0x20u);
+  write_be32(pgeo, 0x30, 4u);
   write_be32(pgeo, 0x3c, uint32_t(name_len));
   write_be32(pgeo, 0x48, total_size);
   write_be32(pgeo, 0x4c, gr2_size);
   write_be32(pgeo, 0x50, geom_size);
   std::memcpy(pgeo.data() + 0x60, obj_name.c_str(), name_len);
-
-  // Texture count (1) and submesh count (1).
+  write_be32(pgeo, hdr_base + 0x24, gr2_size);
+  write_be32(pgeo, hdr_base + 0x3c, 1u);
   write_be32(pgeo, hdr_base + 0x44, 1u);
   write_be32(pgeo, hdr_base + 0x50, 1u);
   write_be32(pgeo, tex_table_off, uint32_t(tex_name.size() + 1u));
   std::memcpy(pgeo.data() + tex_str_off, tex_name.c_str(), tex_name.size() + 1u);
-
-  // Submesh descriptor: (nv=3, ni=3, flag=1).
+  write_be32(pgeo, obj_off + 20u, 1u);  // bucket 0: 1 mesh
   write_be32(pgeo, sub_off + 4, 3u);
   write_be32(pgeo, sub_off + 8, 3u);
   write_be32(pgeo, sub_off + 12, 1u);
-
-  // Draw descriptor: ntris=1 at +20.
+  write_be32(pgeo, sub_off + 44, 1u);
+  write_be32(pgeo, sub_off + 52, 1u);
+  write_be32(pgeo, sub_off + 64, 5u);
   write_be32(pgeo, draw_off + 20, 1u);
-
-  // Geometry block: 3 indices (0, 1, 2) + 3 half-float vertices.
   write_be16(pgeo, geom_off + 0, 0u);
   write_be16(pgeo, geom_off + 2, 1u);
   write_be16(pgeo, geom_off + 4, 2u);
   const float verts[3][3] = {{-4.0f, 1.0f, 0.0f}, {4.0f, 1.0f, 0.0f}, {0.0f, 18.0f, 2.0f}};
   for (int i = 0; i < 3; ++i) {
-    const size_t vp = geom_off + idx_bytes + size_t(i) * 12u;
+    const size_t vp = geom_off + vb_off_rel + size_t(i) * 12u;
     write_be16(pgeo, vp + 0, encode_f16(verts[i][0]));
     write_be16(pgeo, vp + 2, encode_f16(verts[i][1]));
     write_be16(pgeo, vp + 4, encode_f16(verts[i][2]));
@@ -451,6 +363,103 @@ void test_pgeo_parsing_and_loading() {
   CHECK(bins.size() == 10);
 }
 
+void test_pgeo_multidraw_kind4() {
+  // Synthetic kind-4 .pgeo: 2 mesh groups, interleaved per-mesh (n_op, n_al), packed 12-byte U/V/normals.
+  const std::string obj_name = "ANIM_Timed_Event_Test_Animation";
+  const std::vector<std::string> tex_names = {"P51_Fuselage_DIFF", "P51_Propeller_DIFF", "P51_Canopy_Glass"};
+  const size_t name_len = obj_name.size() + 1u, hdr_base = (0x60u + name_len + 15u) & ~size_t(15u);
+  const size_t tex_table_off = hdr_base + 0x60u;
+  size_t tex_str_end = tex_table_off + tex_names.size() * 4u;
+  for (const auto& t : tex_names) tex_str_end += t.size() + 1u;
+  const size_t obj_off = (tex_str_end + 3u) & ~size_t(3u), sub_off = obj_off + 60u;
+  const size_t draw_off = sub_off + 2u * 68u, gr2_off = draw_off + 3u * 0x2cu;
+  const uint32_t gr2_size = 0x20u, ib0_bytes = 6u * 2u, ib1_off = 12u, vb_off_rel = 20u, vb_bytes = 7u * 12u;
+  const size_t geom_off = gr2_off + gr2_size;
+  const uint32_t geom_size = vb_off_rel + vb_bytes, total_size = uint32_t(geom_off + geom_size);
+
+  std::vector<uint8_t> pgeo(total_size, 0);
+  std::memcpy(pgeo.data(), "OEGP", 4);
+  write_bef32(pgeo, 0x10, -1750.0f);
+  write_bef32(pgeo, 0x20, 1750.0f);
+  write_bef32(pgeo, 0x24, 300.0f);
+  std::memcpy(pgeo.data() + hdr_base, pgeo.data() + 0x10, 0x20u);
+  write_be32(pgeo, 0x30, 4u);
+  write_be32(pgeo, 0x3c, uint32_t(name_len));
+  write_be32(pgeo, 0x48, total_size);
+  write_be32(pgeo, 0x4c, gr2_size);
+  write_be32(pgeo, 0x50, geom_size);
+  std::memcpy(pgeo.data() + 0x60, obj_name.c_str(), name_len);
+  write_be32(pgeo, hdr_base + 0x24, gr2_size);
+  write_be32(pgeo, hdr_base + 0x3c, 1u);
+  write_be32(pgeo, hdr_base + 0x44, uint32_t(tex_names.size()));
+  write_be32(pgeo, hdr_base + 0x50, 2u);
+  write_be32(pgeo, hdr_base + 0x54, 1u);
+  size_t str_pos = tex_table_off + tex_names.size() * 4u;
+  for (size_t ti = 0; ti < tex_names.size(); ++ti) {
+    const uint32_t slen = uint32_t(tex_names[ti].size() + 1u);
+    write_be32(pgeo, tex_table_off + ti * 4u, slen);
+    std::memcpy(pgeo.data() + str_pos, tex_names[ti].c_str(), slen);
+    str_pos += slen;
+  }
+  write_be32(pgeo, obj_off + 20u, 2u);  // bucket 0: 2 meshes
+  // Group 0: nv=4, ni=6, n_op=1, n_al=1, vfmt=5. Group 1: nv=3, ni=3, n_op=1, n_al=0, vfmt=5.
+  write_be32(pgeo, sub_off + 4u, 4u);
+  write_be32(pgeo, sub_off + 8u, 6u);
+  write_be32(pgeo, sub_off + 12u, 1u);
+  write_be32(pgeo, sub_off + 16u, 1u);
+  write_be32(pgeo, sub_off + 44u, 1u);
+  write_be32(pgeo, sub_off + 52u, 1u);
+  write_be32(pgeo, sub_off + 64u, 5u);
+  write_be32(pgeo, sub_off + 68u + 4u, 3u);
+  write_be32(pgeo, sub_off + 68u + 8u, 3u);
+  write_be32(pgeo, sub_off + 68u + 12u, 1u);
+  write_be32(pgeo, sub_off + 68u + 44u, 1u);
+  write_be32(pgeo, sub_off + 68u + 52u, 1u);
+  write_be32(pgeo, sub_off + 68u + 64u, 5u);
+  const uint32_t d_tex[3] = {0u, 2u, 0u}, d_start[3] = {0u, 1u, 0u};
+  for (uint32_t d = 0; d < 3u; ++d) {
+    const size_t dp = draw_off + size_t(d) * 0x2cu;
+    write_be32(pgeo, dp + 0, d_tex[d]);
+    write_be32(pgeo, dp + 16, d_start[d]);
+    write_be32(pgeo, dp + 20, 1u);
+  }
+  const uint16_t idxs0[6] = {0, 1, 2, 0, 2, 3}, idxs1[3] = {0, 1, 2};
+  for (size_t i = 0; i < 6u; ++i) write_be16(pgeo, geom_off + i * 2u, idxs0[i]);
+  for (size_t i = 0; i < 3u; ++i) write_be16(pgeo, geom_off + ib1_off + i * 2u, idxs1[i]);
+  (void)ib0_bytes;
+  const float vpos[7][3] = {{-5.0f, 0.0f, 0.0f}, {5.0f, 0.0f, 0.0f}, {0.0f, 2.0f, 0.0f}, {0.0f, 6.0f, 0.0f},
+                            {-1.0f, 3.0f, 0.0f}, {1.0f, 3.0f, 0.0f}, {0.0f, 5.0f, 0.0f}};
+  const float vu[7] = {0.25f, 0.75f, 0.50f, 1.0f, 0.0f, 1.0f, 0.5f};
+  const int8_t vv[7] = {-127, 0, 127, 64, -127, 0, 127};
+  for (size_t i = 0; i < 7u; ++i) {
+    const size_t vp = geom_off + vb_off_rel + i * 12u;
+    write_be16(pgeo, vp + 0, encode_f16(vpos[i][0]));
+    write_be16(pgeo, vp + 2, encode_f16(vpos[i][1]));
+    write_be16(pgeo, vp + 4, encode_f16(vpos[i][2]));
+    write_be16(pgeo, vp + 6, encode_f16(vu[i]));
+    pgeo[vp + 8] = static_cast<uint8_t>(vv[i]);
+    pgeo[vp + 9] = 0u;
+    pgeo[vp + 10] = static_cast<uint8_t>(i >= 3u ? 127 : 0);
+    pgeo[vp + 11] = static_cast<uint8_t>(i < 3u ? 127 : 0);
+  }
+
+  world::AnimatedPgeoObject parsed;
+  CHECK(world::parse_animated_pgeo(pgeo, parsed, true));
+  CHECK(parsed.category == world::AnimatedPgeoCategory::kAircraft && parsed.submeshes.size() == 3u);
+  if (parsed.submeshes.size() == 3u) {
+    const auto& s0 = parsed.submeshes[0];
+    const auto& s1 = parsed.submeshes[1];
+    const auto& s2 = parsed.submeshes[2];
+    CHECK(s0.mesh_group == 0 && s0.tex_index == 0 && !s0.alpha_blend && s0.has_uvs);
+    CHECK(std::fabs(s0.vertices[0].uv[0] - 0.25f) < 0.01f && std::fabs(s0.vertices[0].uv[1] - 0.0f) < 0.02f);
+    CHECK(std::fabs(s0.vertices[2].uv[0] - 0.50f) < 0.01f && std::fabs(s0.vertices[2].uv[1] - 1.0f) < 0.02f);
+    CHECK(s0.vertices[0].normal[0] > 0.99f && std::fabs(s0.vertices[0].normal[2]) < 0.01f);
+    CHECK(s1.mesh_group == 0 && s1.tex_index == 2 && s1.alpha_blend && s1.has_uvs);
+    CHECK(s2.mesh_group == 1 && s2.tex_index == 0 && !s2.alpha_blend && s2.has_uvs);
+    CHECK(s2.vertices[0].normal[1] > 0.99f && std::fabs(s2.vertices[0].normal[2]) < 0.01f);
+  }
+}
+
 void test_rally_world_separation_and_sharing() {
   // 1. Verify AnimatedWorldSystem ColoradoDirt separation: no Colorado Festival balloons/stage crowds.
   world::AnimatedWorldSystem primary;
@@ -466,7 +475,6 @@ void test_rally_world_separation_and_sharing() {
   for (const auto& cl : primary.crowds()) {
     CHECK(!cl.stage_lit);  // Rally roadside spectators & marshals have no Festival stage floodlights
   }
-
   // 2. Verify shared AnimatedWorldSystem state between DriveApp and Showroom (zero duplicate init,
   //    real TrackPostConfig & live Rally/Colorado world switch preserved).
   world::AnimatedWorldSystem::set_shared(&primary);
@@ -476,7 +484,6 @@ void test_rally_world_separation_and_sharing() {
   CHECK(mirror.is_rally_world());
   CHECK(std::fabs(mirror.post_config().crowd_sprite_distance - 52.0f) < 1e-4f);
   CHECK(mirror.balloons().empty());
-
   // Switch primary back to Colorado -> the shared mirror follows at once.
   // WORLD-14/15: Colorado has no hard-coded balloons, aircraft, flags or
   // crowd clusters; with no media there are no `.pgeo` or GameObjs.xml
@@ -488,7 +495,6 @@ void test_rally_world_separation_and_sharing() {
   CHECK(mirror.flags().empty());
   CHECK(mirror.crowds().empty());
   world::AnimatedWorldSystem::set_shared(nullptr);
-
   // 3. Verify ParticleLibrary records Rally world context cleanly when world_dir is ColoradoDirt.
   world::ParticleLibrary rally_lib;
   rally_lib.load({}, std::filesystem::path("Media/DLCZips/1600_pri_65/Media/Tracks/ColoradoDirt"));
@@ -510,30 +516,13 @@ void test_particle_atlas_capacity_and_gradient() {
   CHECK(ps.resolve_texture_slot("particle_tex_71.xds") == 72u);  // 72nd .xds never truncated at 63!
 
   // 2. Verify <Texture2>, <Gradient numGradientRows>, and .tga -> .xds normalization in particle XMLs.
-  const std::string grad_xml = R"(
-<Effect Version="14" budget="80" lowerbudget="40">
-  <EmitterProperties type="SuperSpray">
-    <Quantity value="20.0" var="0.0"/>
-    <Velocity value="2.0" variation="0.0"/>
-    <Life value="1.5" variation="0.0"/>
-    <ParticleShaderType Version="3" value="_animated_rowonly_gradient"/>
-    <Animation rate="1.0" numFramesX="4" numFramesY="2"/>
-    <Gradient numGradientRows="10"/>
-    <Size valueX="0.2" valueY="0.2" maxValueX="0.4" maxValueY="0.4"/>
-  </EmitterProperties>
-  <Render>
-    <ParticleType value="BillboardedQuad" dynamic_lighting="1">
-      <Texture value="GR_Confetti_DIFF.tga"/>
-      <Texture2 value="GR_Confetti_GRAD.tga"/>
-      <Material>
-        <BlendType value="alpha"/>
-        <RGBStart r="1.0" g="1.0" b="1.0" a="1.0"/>
-        <RGBMid r="1.0" g="1.0" b="1.0" a="1.0"/>
-        <RGBEnd r="1.0" g="1.0" b="1.0" a="0.0"/>
-      </Material>
-    </ParticleType>
-  </Render>
-</Effect>)";
+  const std::string grad_xml =
+      R"(<Effect Version="14" budget="80" lowerbudget="40"><EmitterProperties type="SuperSpray"><Quantity value="20.0" var="0.0"/>)"
+      R"(<Velocity value="2.0" variation="0.0"/><Life value="1.5" variation="0.0"/><ParticleShaderType Version="3" value="_animated_rowonly_gradient"/>)"
+      R"(<Animation rate="1.0" numFramesX="4" numFramesY="2"/><Gradient numGradientRows="10"/><Size valueX="0.2" valueY="0.2" maxValueX="0.4" maxValueY="0.4"/>)"
+      R"(</EmitterProperties><Render><ParticleType value="BillboardedQuad" dynamic_lighting="1"><Texture value="GR_Confetti_DIFF.tga"/>)"
+      R"(<Texture2 value="GR_Confetti_GRAD.tga"/><Material><BlendType value="alpha"/><RGBStart r="1.0" g="1.0" b="1.0" a="1.0"/>)"
+      R"(<RGBMid r="1.0" g="1.0" b="1.0" a="1.0"/><RGBEnd r="1.0" g="1.0" b="1.0" a="0.0"/></Material></ParticleType></Render></Effect>)";
   world::ParticleEffectDef gdef;
   CHECK(world::parse_particle_effect_xml(grad_xml, "ConfettiTest", gdef));
   CHECK(gdef.shader_kind == world::ParticleShaderKind::kAnimatedRowOnlyGradient);
@@ -564,45 +553,24 @@ void test_world_flare_composite_and_bounds() {
   CHECK(f5.size() == 2);
   CHECK(f5[0] == "amb_ground_flare_5");
   CHECK(f5[1] == "amb_handflare_smoke");
-
   const auto fbase = world::expand_composite_effect("_Composite_Flare");
   CHECK(fbase.size() == 2);
   CHECK(fbase[0] == "amb_ground_flare");
   CHECK(fbase[1] == "amb_handflare_smoke");
-
   const auto fgun = world::expand_composite_effect("_Composite_FlareGun");
   CHECK(fgun.size() == 2);
   CHECK(fgun[0] == "amb_flaregun_redtrailsmoke");
-
   // 2. Texture path prefix normalization in particle XMLs.
-  const std::string xml = R"(
-<Effect Version="14" budget="120" lowerbudget="60">
-  <EmitterProperties type="SuperSpray">
-    <Quantity value="60.0" var="0.0"/>
-    <Velocity value="22.0" variation="0.0"/>
-    <Life value="4.0" variation="0.0"/>
-    <ParticleShaderType Version="3" value="_default"/>
-    <Size valueX="6.0" valueY="6.0" maxValueX="14.0" maxValueY="14.0" growforX="0.5" growforY="0.5"/>
-  </EmitterProperties>
-  <Behavior>
-    <Gravity strength="-45.0" decay="0.0"/>
-  </Behavior>
-  <Render>
-    <ParticleType value="BillboardedQuad" dynamic_lighting="1" max_screen_size="0.80">
-      <Texture value="Effects\GR_SmokeFlare_DIFF.tga"/>
-      <Material>
-        <BlendType value="alpha"/>
-        <RGBStart r="1.0" g="1.0" b="1.0" a="0.9"/>
-        <RGBMid r="1.0" g="1.0" b="1.0" a="0.9"/>
-        <RGBEnd r="1.0" g="1.0" b="1.0" a="0.0"/>
-      </Material>
-    </ParticleType>
-  </Render>
-</Effect>)";
+  const std::string xml =
+      R"(<Effect Version="14" budget="120" lowerbudget="60"><EmitterProperties type="SuperSpray"><Quantity value="60.0" var="0.0"/>)"
+      R"(<Velocity value="22.0" variation="0.0"/><Life value="4.0" variation="0.0"/><ParticleShaderType Version="3" value="_default"/>)"
+      R"(<Size valueX="6.0" valueY="6.0" maxValueX="14.0" maxValueY="14.0" growforX="0.5" growforY="0.5"/></EmitterProperties>)"
+      R"(<Behavior><Gravity strength="-45.0" decay="0.0"/></Behavior><Render><ParticleType value="BillboardedQuad" dynamic_lighting="1" max_screen_size="0.80">)"
+      R"(<Texture value="Effects\GR_SmokeFlare_DIFF.tga"/><Material><BlendType value="alpha"/><RGBStart r="1.0" g="1.0" b="1.0" a="0.9"/>)"
+      R"(<RGBMid r="1.0" g="1.0" b="1.0" a="0.9"/><RGBEnd r="1.0" g="1.0" b="1.0" a="0.0"/></Material></ParticleType></Render></Effect>)";
   world::ParticleEffectDef def;
   CHECK(world::parse_particle_effect_xml(xml, "amb_handflare_smoke", def));
   CHECK(def.texture_name == "gr_smokeflare_diff.xds");
-
   // 3. Emit via update_world_emitters: verify bounded size, bounded upward buoyancy, and soft depth fade.
   std::vector<world::WorldEmitter> wems;
   CHECK(world::parse_particle_emitters_xml(R"(
@@ -620,7 +588,6 @@ void test_world_flare_composite_and_bounds() {
   </SimpleEmitter>
 </ParticleEmitters>)", wems));
   CHECK(wems.size() == 1);
-
   world::ParticleLibrary lib;
   lib.add_effect(def);
   world::ParticleSystem ps;
@@ -1029,6 +996,7 @@ int main() {
   test_particle_simulation();
   test_skidmarks();
   test_pgeo_parsing_and_loading();
+  test_pgeo_multidraw_kind4();
   test_rally_world_separation_and_sharing();
   test_particle_atlas_capacity_and_gradient();
   test_world_flare_composite_and_bounds();

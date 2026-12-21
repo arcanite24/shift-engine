@@ -40,6 +40,48 @@ bool is_wing_linkage_part(const std::string& p) {
          istarts_with_ascii(p, "winga_lower") || istarts_with_ascii(p, "winga_suspension");
 }
 
+bake::Model fit_unmorphed_tyre_radial(const bake::Model& tyre, const bake::Model* rim, float target_outer) {
+  bake::Model out = tyre;
+  bool has_morphs = false;
+  float r_in = 1e9f, r_out = 0.0f;
+  for (const auto& p : out.parts) {
+    if (!p.lod0_morphs.empty() || !p.lod_morphs.empty()) has_morphs = true;
+    for (const auto* pool : {&p.lod0_vertices, &p.lod_vertices}) {
+      for (const auto& v : *pool) {
+        const float r = std::hypot(v.position[1], v.position[2]);
+        if (r > 0.05f) {
+          r_in = std::min(r_in, r);
+          r_out = std::max(r_out, r);
+        }
+      }
+    }
+  }
+  if (has_morphs || !(r_out > r_in + 0.01f)) return out;
+  float rim_r = 0.0f;
+  if (rim) {
+    for (const auto& p : rim->parts) {
+      const auto& pool = !p.lod0_vertices.empty() ? p.lod0_vertices : p.lod_vertices;
+      for (const auto& v : pool) rim_r = std::max(rim_r, std::hypot(v.position[1], v.position[2]));
+    }
+  }
+  const float new_in = rim_r > 0.10f ? std::max(r_in, rim_r * 0.96f) : r_in;
+  const float new_out = std::max(target_outer, new_in + 0.055f);
+  const float span = r_out - r_in;
+  for (auto& p : out.parts) {
+    for (auto* pool : {&p.lod0_vertices, &p.lod_vertices}) {
+      for (auto& v : *pool) {
+        const float r = std::hypot(v.position[1], v.position[2]);
+        if (r <= 1e-4f) continue;
+        const float t = std::clamp((r - r_in) / span, 0.0f, 1.0f);
+        const float sc = (new_in + t * (new_out - new_in)) / r;
+        v.position[1] *= sc;
+        v.position[2] *= sc;
+      }
+    }
+  }
+  return out;
+}
+
 bake::Model morph_wheel_model(const bake::Model& model, const std::array<float, 2>& weights) {
   bake::Model out = model;
   for (auto& p : out.parts) {
@@ -320,7 +362,8 @@ void Showroom::assemble_wheel_and_tyre_draws(const std::array<int64_t, 2>& stock
       float m4[16];
       build_wheel_hub_matrix(c, rim_scale * extent, rim_scale * centre, camber_rad_[c],
                              info.wheel_centres_body[size_t(c)], body_to_model_, pending_local_, m4);
-      const bake::Model sized = morph_wheel_model(*tyre, {w_outer, w_rim});
+      const bake::Model fitted = fit_unmorphed_tyre_radial(*tyre, rim, outer);
+      const bake::Model sized = morph_wheel_model(fitted, {w_outer, w_rim});
       std::vector<std::string> parts;
       for (const auto& p : sized.parts) parts.push_back(p.name);
       add_model(sized, parts, m4, tyre_, axle);

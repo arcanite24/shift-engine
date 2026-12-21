@@ -4,6 +4,7 @@
 
 #include "cars/bake.h"
 #include "cars/visual_setup.h"
+#include "render/showroom_damage_deform.h"
 #include "shift/catalog/racing_catalog.h"
 #include "shift/core/string_utils.h"
 #include "titles/shared/vfs_carbin_bake.h"
@@ -371,12 +372,28 @@ const VfsCarPaint* VfsCarPaintScope::get(const ShowroomOptions& options) {
 }
 
 void append_vfs_oem_colours(std::span<const shift::catalog::CatalogPaintSwatch> swatches,
-                            const cars::bake::Colour& atlas, std::vector<cars::bake::Colour>& colours) {
+                            const cars::bake::Colour& atlas, std::vector<cars::bake::Colour>& colours,
+                            const std::set<std::string>* available_textures) {
   for (const auto& swatch : swatches) {
     auto colour = atlas;
     colour.id = colour.sequence = swatch.sequence;
     colour.metallic = swatch.metallic;
     colour.rgb = pack_vfs_paint_rgb(swatch.rgb);
+    colour.has_stripe = swatch.has_stripe;
+    colour.stripe_rgb = swatch.has_stripe ? pack_vfs_paint_rgb(swatch.stripe_rgb) : 0u;
+    if (available_textures && !swatch.base_texture.empty()) {
+      std::string stem = shift::core::lower_ascii(swatch.base_texture);
+      if (const size_t slash = stem.find_last_of("/\\"); slash != std::string::npos) stem = stem.substr(slash + 1);
+      if (const size_t dot = stem.rfind('.'); dot != std::string::npos) stem.resize(dot);
+      if (!stem.empty()) {
+        const std::string l0 = stem + "_lod0.xds", l1 = stem + ".xds";
+        const bool has0 = available_textures->count(l0) != 0, has1 = available_textures->count(l1) != 0;
+        if (has0 || has1) {
+          colour.atlas_lod0 = has0 ? l0 : l1;
+          colour.atlas_lod = has1 ? l1 : l0;
+        }
+      }
+    }
     colours.push_back(std::move(colour));
   }
 }
@@ -385,9 +402,8 @@ void add_vfs_color_override(VfsCarPaint& paint, std::span<const cars::bake::Colo
                             std::string_view xml) {
   auto swatch = std::find_if(colours.begin(), colours.end(),
                              [sequence](const auto& colour) { return colour.sequence == sequence; });
-  if (swatch == colours.end() && sequence > 0 && size_t(sequence) <= colours.size()) {
+  if (swatch == colours.end() && sequence > 0 && size_t(sequence) <= colours.size())
     swatch = colours.begin() + (sequence - 1);
-  }
   auto params = swatch != colours.end() && swatch->metallic ? paint.settings.metallic : paint.settings.normal;
   if (cars::parse_shader_settings_xml(xml, params)) {
     paint.overrides.color_overrides[sequence] = params;
@@ -395,8 +411,15 @@ void add_vfs_color_override(VfsCarPaint& paint, std::span<const cars::bake::Colo
   }
 }
 
-size_t vfs_oem_colour_index(const cars::bake::CarInfo& car, const std::array<float, 3>& rgb) {
+size_t vfs_oem_colour_index(const cars::bake::CarInfo& car, const std::array<float, 3>& rgb, int8_t prefer_stripe) {
   const uint32_t packed = pack_vfs_paint_rgb(rgb);
+  if (prefer_stripe >= 0) {
+    const bool want = prefer_stripe > 0;
+    const auto exact = std::find_if(car.colours.begin(), car.colours.end(), [packed, want](const auto& colour) {
+      return colour.rgb == packed && colour.has_stripe == want;
+    });
+    if (exact != car.colours.end()) return size_t(exact - car.colours.begin());
+  }
   const auto it = std::find_if(car.colours.begin(), car.colours.end(),
                                [packed](const auto& colour) { return colour.rgb == packed; });
   return it != car.colours.end() ? size_t(it - car.colours.begin()) : SIZE_MAX;
@@ -408,8 +431,9 @@ std::array<float, 3> vfs_oem_linear_rgb(const cars::bake::Colour& colour) {
           srgb_to_linear(float(colour.rgb & 0xffu) / 255.0f)};
 }
 
-void apply_vfs_body_paint(Showroom& showroom, const std::array<float, 3>& rgb, cars::PaintFinish finish) {
-  const size_t index = vfs_oem_colour_index(showroom.car(), rgb);
+void apply_vfs_body_paint(Showroom& showroom, const std::array<float, 3>& rgb, cars::PaintFinish finish,
+                          int8_t prefer_stripe) {
+  const size_t index = vfs_oem_colour_index(showroom.car(), rgb, prefer_stripe);
   if (index != SIZE_MAX && (finish == cars::PaintFinish::kMetallic ||
                             (finish == cars::PaintFinish::kNormal && !showroom.colours()[index].metallic))) {
     showroom.preview_colour(index);
@@ -422,7 +446,17 @@ void apply_vfs_body_paint(Showroom& showroom, const std::array<float, 3>& rgb, c
   showroom.set_paint_spec(spec);
 }
 
+std::vector<std::array<float, 3>> Showroom::exhaust_tips_local() const {
+  if (have_cached_exhaust_tips_) return cached_exhaust_tips_local_;
+  const auto tips = exhaust_tips_with_dir_local();
+  std::vector<std::array<float, 3>> out;
+  out.reserve(tips.size());
+  for (const auto& t : tips) out.push_back(t.pos);
+  return out;
+}
+
 void Showroom::reset_car_load_state() {
+  clear_showroom_damage_morphs(this);
   vertices_.clear();
   indices_.clear();
   uploaded_triangle_count_ = 0;

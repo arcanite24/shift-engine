@@ -22,8 +22,6 @@
 namespace world {
 namespace {
 
-constexpr double kPvsCoverageSafetyMarginM = 120.0;
-
 template <typename Key, typename ValuePtr>
 class BoundedLruCache {
  public:
@@ -236,40 +234,20 @@ bool route_list_visible(const std::vector<RouteElem>& routes, bool has_routes, i
   return false;
 }
 
-struct RingZone {
-  int32_t zid = -1;
-  uint8_t ring = 1;
-};
-
-void build_hex_rings(const ft360::HexGrid& hex_grid, double focus_x, double focus_z, std::vector<RingZone>& out) {
-  out.clear();
-  std::unordered_set<int32_t> seen;
-  std::vector<int32_t> r1, r2, r3;
-  auto add = [&](int32_t zid, uint8_t ring, std::vector<int32_t>* bucket) {
-    if (zid >= 0 && seen.insert(zid).second) {
-      out.push_back({zid, ring});
-      if (bucket) bucket->push_back(zid);
-    }
-  };
-  for (int32_t zid : hex_grid.active_zone_ring(focus_x, focus_z)) add(zid, 1u, &r1);
-  for (int32_t zid : r1)
-    for (int32_t nb : hex_grid.zone_neighbors(zid)) add(nb, 2u, &r2);
-  for (int32_t zid : r2)
-    for (int32_t nb : hex_grid.zone_neighbors(zid)) add(nb, 3u, &r3);
-  for (int32_t zid : r3)
-    for (int32_t nb : hex_grid.zone_neighbors(zid)) add(nb, 4u, nullptr);
-}
-
-void process_pvsz_modern_objects(const CachedPvszData& cz, uint8_t ring, bool allow_props,
+void process_pvsz_modern_objects(const CachedPvszData& cz, uint8_t ring, bool allow_world, bool allow_props,
                                  const ft360::PvsObjectTable& pvs_table, const std::array<double, 3>& focus_game,
-                                 double focus_x, double focus_z, double prop_rad, int active_route,
+                                 double focus_x, double focus_z, double prop_rad, int active_route, double pvs_safety_m,
                                  PvszStreamWork& pvs_work) {
   const auto& z = cz.zone;
-  for (uint16_t mid : z.primary_model_ids) {
-    if (mid > 0u && pvs_work.seen_zone_primary.insert(mid).second) pvs_work.zone_primary_mids.push_back(mid);
-  }
-  for (uint16_t mid : z.secondary_model_ids) {
-    if (mid > 0u && pvs_work.seen_zone_secondary.insert(mid).second) pvs_work.zone_secondary_mids.push_back(mid);
+  if (allow_world) {
+    for (uint16_t mid : z.primary_model_ids) {
+      if (mid > 0u && pvs_work.seen_zone_primary.insert(mid).second) pvs_work.zone_primary_mids.push_back(mid);
+    }
+    if (ring == 0u) {
+      for (uint16_t mid : z.secondary_model_ids) {
+        if (mid > 0u && pvs_work.seen_zone_secondary.insert(mid).second) pvs_work.zone_secondary_mids.push_back(mid);
+      }
+    }
   }
   if (pvs_table.objects.empty()) return;
 
@@ -278,9 +256,9 @@ void process_pvsz_modern_objects(const CachedPvszData& cz, uint8_t ring, bool al
     const uint32_t oid = fh1data::PvszZone::object_id(z.raw_object_ids[oi]);
     if (oid >= pvs_table.objects.size()) continue;
     const uint32_t mid = pvs_table.objects[oid].member;
-    if (mid == 0u) continue;
+    if (mid == 0u && !pvs_table.model_lists_zero_based) continue;
     if (!have_pl) {
-      if (pvs_object_allows_main_view(pvs_table.objects[oid])) {
+      if (allow_world && pvs_object_allows_main_view(pvs_table.objects[oid])) {
         pvs_work.pvs_accepted.insert(mid);
         pvs_work.add_primary(mid);
       }
@@ -292,17 +270,20 @@ void process_pvsz_modern_objects(const CachedPvszData& cz, uint8_t ring, bool al
                                    ? route_list_visible(cz.placement_routes_u16[oi], pl_rec.has_extra, active_route)
                                    : route_list_visible(pl_rec.routes, pl_rec.has_extra, active_route);
     if (!visible_route) continue;
-    if (!pvs_placement_visible_main(pvs_table, oid, pl_rec, focus_game, kPvsCoverageSafetyMarginM)) {
-      pvs_work.pvs_rejected.insert(mid);
+    if (!pvs_placement_visible_main(pvs_table, oid, pl_rec, focus_game, pvs_safety_m)) {
+      if (allow_world) pvs_work.pvs_rejected.insert(mid);
       continue;
     }
+    const PvsLodSpec lod_spec = build_pvs_lod_spec(pvs_table, oid, pl_rec);
     if (pl_rec.is_world_space()) {
+      if (!allow_world) continue;
       pvs_work.pvs_accepted.insert(mid);
       pvs_work.add_primary(mid);
+      pvs_work.record_world_lod_spec(mid, lod_spec, ring == 0u);
     } else if (allow_props) {
       pvs_work.placed_dedup.try_add(pvs_table, mid, oid, double(pl_rec.position[0]), double(pl_rec.position[1]),
                                     double(pl_rec.position[2]), focus_x, focus_z, prop_rad,
-                                    pvsz_placement_to_file_placement(pl_rec), pvs_work.placed_items);
+                                    pvsz_placement_to_file_placement(pl_rec), pvs_work.placed_items, lod_spec);
     }
   }
 }
@@ -341,6 +322,10 @@ void collect_pgeo_tile_instances(const fh1::PgeoTile& tile, const ft360::PvsObje
                                  ? route_list_visible(tile.routes_u16, tile.has_routes, active_route)
                                  : route_list_visible(tile.routes, tile.has_routes, active_route);
   if (!visible_route) return;
+  if (tile.kind == 2u) {
+    bb.append_tile(tile, pvs_table, focus_x, focus_z, 900.0);
+    return;
+  }
   if (tile.kind != 7u) {
     collect_pgeo_extra_tile(tile, focus_x, focus_z, prop_rad, resolve_pgeo_name, extras);
     return;
@@ -662,8 +647,8 @@ void OpenWorldStreamCache::gather_hex_pvs_zones(const shift::vfs::StreamingZipAr
                                                 double focus_z, double prop_rad, int active_route,
                                                 HexPvsGatherResult& out) const {
   out = HexPvsGatherResult{};
-  std::vector<RingZone> zones;
-  build_hex_rings(hex_grid, focus_x, focus_z, zones);
+  std::vector<ActiveZoneRing> zones;
+  build_active_pvs_zones(hex_grid, focus_x, focus_z, zones);
   const std::array<double, 3> focus_game{focus_x, focus_y + 1.5, focus_z};
 
   PvszStreamWork pvs_work;
@@ -683,7 +668,7 @@ void OpenWorldStreamCache::gather_hex_pvs_zones(const shift::vfs::StreamingZipAr
 
   auto process_pgeo_refs = [&](const std::vector<fh1data::PvszExternalRef>& refs) {
     for (const auto& ext : refs) {
-      if (ext.type != 2u || !seen_pgeo_files.insert(ext.filename_map_index).second) continue;
+      if ((ext.type != 2u && ext.type != 9u) || !seen_pgeo_files.insert(ext.filename_map_index).second) continue;
       const std::string_view pgeo_name = filename_map.at(ext.filename_map_index);
       std::string pgeo_mem;
       if (pgeo_name.empty() || !bin_zip.find_by_basename(pgeo_name, pgeo_mem)) continue;
@@ -694,9 +679,10 @@ void OpenWorldStreamCache::gather_hex_pvs_zones(const shift::vfs::StreamingZipAr
     }
   };
 
-  for (const RingZone& rz : zones) {
+  for (const ActiveZoneRing& rz : zones) {
+    const bool allow_world = (rz.ring <= 2u);
     const bool allow_props = (rz.ring <= 4u);
-    const bool allow_secondary_pgeo = (rz.ring <= 3u);
+    const bool allow_secondary_pgeo = (rz.ring <= 5u);
     std::string pvsz_name;
     if (!pvsz_lookup.empty() && !filename_map.empty()) {
       pvsz_name = pvsz_lookup.zone_filename(static_cast<uint32_t>(rz.zid), filename_map);
@@ -711,9 +697,10 @@ void OpenWorldStreamCache::gather_hex_pvs_zones(const shift::vfs::StreamingZipAr
     auto cz = impl_->get_or_load_pvsz(bin_zip, resolved);
     if (!cz || !cz->valid) continue;
     if (!cz->is_legacy) {
-      process_pvsz_modern_objects(*cz, rz.ring, allow_props, pvs_table, focus_game, focus_x, focus_z, prop_rad,
-                                  active_route, pvs_work);
-      if (allow_props && !filename_map.empty() && !pvs_table.objects.empty()) {
+      if (rz.ring == 0u && cz->has_placements) out.active_zone_pvs = true;
+      process_pvsz_modern_objects(*cz, rz.ring, allow_world, allow_props, pvs_table, focus_game, focus_x, focus_z,
+                                  prop_rad, active_route, effective_pvs_travel_margin(impl_->policy), pvs_work);
+      if (!filename_map.empty() && !pvs_table.objects.empty()) {
         process_pgeo_refs(cz->zone.primary_external_refs);
         if (allow_secondary_pgeo) process_pgeo_refs(cz->zone.secondary_external_refs);
       }
@@ -730,9 +717,10 @@ void OpenWorldStreamCache::gather_hex_pvs_zones(const shift::vfs::StreamingZipAr
             });
   out.primary_world_ids = std::move(pvs_work.primary_world_ids);
   out.secondary_world_ids = std::move(pvs_work.secondary_world_ids);
+  out.world_lod_specs = std::move(pvs_work.world_lod_specs);
   out.placed_items.reserve(pvs_work.placed_items.size());
   for (const auto& item : pvs_work.placed_items) {
-    out.placed_items.push_back({item.mid, item.lod_rank, item.qx, item.qz, item.dist2, item.placement});
+    out.placed_items.push_back({item.mid, item.lod_rank, item.qx, item.qz, item.dist2, item.placement, item.pvs_lod});
   }
   bb_collector.flush_into(out.billboard_batches);
   out.pgeo_extras = std::move(streamed_extras);

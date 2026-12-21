@@ -38,7 +38,9 @@ void main() {
 
   vec4 c = v_color;
   if ((flags & 1u) != 0u) {
-    vec4 s0 = texture(tex_albedo, apply_address(v_uv0, flags));
+    bool oob = (((flags & 128u) != 0u) && (v_uv0.x < 0.0 || v_uv0.x > 1.0)) ||
+               (((flags & 256u) != 0u) && (v_uv0.y < 0.0 || v_uv0.y > 1.0));
+    vec4 s0 = oob ? vec4(0.0) : texture(tex_albedo, apply_address(v_uv0, flags));
     if (color_op == 5u) {
       c = vec4(clamp(c.rgb * s0.rgb * 2.0, 0.0, 1.0), c.a * s0.a);
     } else if (color_op == 3u) {

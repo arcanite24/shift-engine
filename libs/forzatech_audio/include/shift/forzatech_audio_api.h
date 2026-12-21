@@ -24,7 +24,7 @@ extern "C" {
 #define SHIFT_AUDIO_API
 #endif
 
-#define SHIFT_FORZATECH_AUDIO_ABI_VERSION 2u
+#define SHIFT_FORZATECH_AUDIO_ABI_VERSION 5u
 #define SHIFT_AUDIO_MAX_EXTRA_ROOTS 8u
 
 typedef struct ShiftAudioContext ShiftAudioContext;
@@ -36,7 +36,8 @@ typedef struct ShiftAudioMountDesc {
   const char* tu_path;     // Optional title update directory or zip
   const char* dlc_dir;     // Optional DLC directory
   const char* cache_dir;   // Optional decoded audio cache directory
-  const char* world_name;  // e.g. "colorado" or "coloradodirt"
+  const char* world_name;  // e.g. "colorado", "anthem", or "coloradodirt"
+  const char* game_id;     // Optional: "fh1" (default/auto) or "fh2"
   const char* initial_car_media;
   double idle_rpm;
   double redline_rpm;
@@ -90,6 +91,11 @@ typedef struct ShiftAudioVehicleFrame {
   uint8_t sc_is_centrifugal;
   uint8_t reserved_fi[2];
   ShiftAudioWheelState wheels[4];
+  float camera_position[3];
+  float camera_right[3];
+  float camera_forward[3];
+  uint8_t has_camera_pose;
+  uint8_t reserved_cam[3];
 } ShiftAudioVehicleFrame;
 
 typedef struct ShiftAudioShowcaseState {
@@ -115,6 +121,9 @@ typedef struct ShiftAudioOtherCar {
   uint8_t archetype;
   uint8_t surface_group;
   uint8_t reserved;
+  char media_name[64];
+  float idle_rpm;
+  float redline_rpm;
 } ShiftAudioOtherCar;
 
 typedef struct ShiftAudioStats {

@@ -450,7 +450,7 @@ HeadlightBeamSpec resolve_headlight_beam(std::span<const fh1::CarbinLampPoint> p
     out.valid = true;  // fallback nose origin
   }
   if (best_kind == 2)
-    out.color = {0.92f, 0.96f, 1.15f};
+    out.color = {0.60f, 0.70f, 1.20f};
   else if (best_kind == 1) out.color = {1.00f, 1.00f, 0.80f};
   else if (best_kind == 3) out.color = {1.00f, 0.85f, 0.40f};
   else out.color = {1.00f, 1.00f, 1.00f};

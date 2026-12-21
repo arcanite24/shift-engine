@@ -22,6 +22,7 @@ std::unordered_map<const Showroom*, gpuworld::SmashHideTracker> g_smash_hide;
 
 bool Showroom::begin_world_texture(const WorldTextureData& t, VkBuffer texels, VkDeviceSize offset, uint32_t levels,
                                    uint32_t skip, VkCommandBuffer cmd, Renderer::Image* made, std::string& error) {
+  if (t.is_cubemap) return upload_world_cubemap_if_needed(t);
   GpuTexture image;
   if (made && made->image) {
     image = *made;
@@ -58,7 +59,6 @@ bool Showroom::begin_world_texture(const WorldTextureData& t, VkBuffer texels, V
   world_material_residency::set_state(this, t.record, TextureResidencyState::kSampleable);
   return true;
 }
-
 
 bool Showroom::allocate_world_set(VkDescriptorSet& out, std::string& error) {
   std::lock_guard<std::mutex> plock(world_pool_mutex_);
@@ -138,7 +138,7 @@ bool Showroom::upload_world_textures(const std::vector<std::shared_ptr<const Wor
     if (!create_world_single_set(gpu_textures_[0].view, world_white_set_, error)) return false;
   }
   for (const auto& t : textures) {
-    if (!t) continue;
+    if (!t || upload_world_cubemap_if_needed(*t)) continue;
     {
       std::lock_guard<std::mutex> lock(world_textures_mutex_);
       if (world_textures_.count(t->record)) continue;
@@ -476,7 +476,6 @@ VkDescriptorSet Showroom::world_set(uint32_t record) {
   return set;
 }
 
-
 bool Showroom::arena_on() const { return gpu_world_ && gpu_world_->ready(); }
 
 void Showroom::world_bind_buffers(VkCommandBuffer cmd, bool fading) {
@@ -572,7 +571,7 @@ bool Showroom::place_world_arena(StagedWorld& st, std::vector<WorldGpu::Copy>& v
   const uint32_t cap_v = res.vertex_capacity();
   const uint32_t cap_i = res.index_capacity();
   const bool want_rt = (r_.active_rt_mode() != rt::RtMode::kOff);
-
+  constexpr VkDeviceSize kV = sizeof(WorldVertex), kI = sizeof(uint32_t);
   if (arena_lru_.vertex_capacity() != cap_v || arena_lru_.index_capacity() != cap_i) {
     arena_lru_.reset(cap_v, cap_i);
     arena_use_rt_resident_ = want_rt;
@@ -605,36 +604,45 @@ bool Showroom::place_world_arena(StagedWorld& st, std::vector<WorldGpu::Copy>& v
       arena_use_rt_resident_ = want_rt;
     }
   }
-
   std::vector<uint32_t> staged_first(st.draws.size());
   for (size_t i = 0; i < st.draws.size(); ++i) staged_first[i] = st.draws[i].first_index;
   // Separate placement generation from published world_generation_ (bumped only on swap).
   const uint64_t generation = world_upload_scheduler::next_place_gen(this);
   size_t fail_idx = 0;
-
   // Release any completed swap-fade draws early so their space is immediately reclaimable by O(1) LRU.
   if (fading_on_) drop_fading_world(false);
-
   if (!arena_use_rt_resident_) {
     std::vector<const WorldArenaLru::Entry*> placed(st.draws.size(), nullptr);
     bool did_reset = false;
+    auto can_copy_staged = [&](const WorldGeometry::Draw& d, uint32_t fi) -> bool {
+      if (d.vertex_begin == UINT32_MAX || fi == UINT32_MAX || !st.vertices || !st.indices) return false;
+      const VkDeviceSize v_end = (VkDeviceSize(d.vertex_begin) + d.vertex_count) * sizeof(WorldVertex);
+      const VkDeviceSize i_end = (VkDeviceSize(fi) + d.index_count) * sizeof(uint32_t);
+      return v_end <= st.vertices->size && i_end <= st.indices->size;
+    };
+    bool has_omitted_draws = false;
+    for (size_t i = 0; i < st.draws.size(); ++i)
+      if (st.draws[i].vertex_count > 0 && st.draws[i].index_count > 0 && !can_copy_staged(st.draws[i], staged_first[i]))
+        has_omitted_draws = true;
     auto attempt_lru = [&]() {
       vertex_copies.clear(), index_copies.clear(), st.uploaded_keys.clear();
       st.uploaded_keys.reserve(st.draws.size() / 4 + 64);
-      vertex_copies.reserve(st.draws.size());
-      index_copies.reserve(st.draws.size());
+      vertex_copies.reserve(st.draws.size()), index_copies.reserve(st.draws.size());
       for (size_t i = 0; i < st.draws.size(); ++i) {
         auto& d = st.draws[i];
         placed[i] = nullptr;
         if (d.vertex_count == 0 || d.index_count == 0) continue;
         const WorldArenaLru::Entry* rd = arena_lru_.acquire(d.key, generation);
         const bool known = rd != nullptr;
+        if (!known && !can_copy_staged(d, staged_first[i])) {
+          d.vertex_count = d.index_count = 0, d.resident = false;
+          continue;
+        }
         if (!rd)
           rd = arena_lru_.place(d.key, d.vertex_count, d.index_count, st.origin_x, st.origin_z, generation,
                                 r_.frames_done());
         if (!rd) {
-          fail_idx = i;
-          st.uploaded_keys.clear();
+          fail_idx = i, st.uploaded_keys.clear();
           for (size_t k = 0; k < i; ++k)
             if (placed[k]) arena_lru_.release(st.draws[k].key, 0);
           return false;
@@ -642,55 +650,42 @@ bool Showroom::place_world_arena(StagedWorld& st, std::vector<WorldGpu::Copy>& v
         placed[i] = rd;
         if (!known) {
           st.uploaded_keys.insert(d.key);
-          vertex_copies.push_back({VkDeviceSize(d.vertex_begin) * sizeof(WorldVertex),
-                                   VkDeviceSize(rd->vertex_base) * sizeof(WorldVertex),
-                                   VkDeviceSize(d.vertex_count) * sizeof(WorldVertex)});
-          index_copies.push_back({VkDeviceSize(staged_first[i]) * sizeof(uint32_t),
-                                  VkDeviceSize(rd->index_base) * sizeof(uint32_t),
-                                  VkDeviceSize(d.index_count) * sizeof(uint32_t)});
+          vertex_copies.push_back({d.vertex_begin * kV, rd->vertex_base * kV, d.vertex_count * kV});
+          index_copies.push_back({staged_first[i] * kI, rd->index_base * kI, d.index_count * kI});
         }
       }
       return true;
     };
-
     if (!attempt_lru()) {
-      // Live driving never calls vkDeviceWaitIdle() or wipes the currently rendered world.
-      if (!allow_blocking_reset) {
-        if (deferred_busy && arena_lru_.has_inflight_unreferenced(r_.frames_done())) {
+      if (!allow_blocking_reset || has_omitted_draws) {
+        if (!has_omitted_draws && deferred_busy && arena_lru_.has_inflight_unreferenced(r_.frames_done())) {
           st.uploaded_keys.clear(), *deferred_busy = true;
           stream_metrics::record_arena_placement(this, 0, 0, vertex_copies, index_copies, true, false);
           return true;
         }
         st.uploaded_keys.clear();
         world_material_residency::record_arena_saturated_retained(this);
-        error = "arena capacity saturated; retaining active world";
+        error =
+            has_omitted_draws ? "omitted delta cannot reset arena" : "arena capacity saturated; retaining active world";
         return false;
       }
-      // Blocking initial/sync reset only when allow_blocking_reset == true.
       did_reset = true;
       r_.wait_idle();
       drop_fading_world(true);
       for (auto& d : world_draws_) d.resident = false;
-      world_draws_.clear();
-      world_trees_.clear();
-      active_gpu_table_records_.clear();
-      gpu_table_missing_textures_.clear();
+      world_draws_.clear(), world_trees_.clear(), active_gpu_table_records_.clear(),
+          gpu_table_missing_textures_.clear();
       if (gpu_world_) {
         std::string clear_err;
         (void)gpu_world_->set_table({}, clear_err);
       }
       {
         std::lock_guard<std::mutex> lock(g_smash_hide_mutex);
-        if (auto it = g_smash_hide.find(this); it != g_smash_hide.end()) {
-          it->second.by_draw_key.clear();
-          it->second.draw_bounds.clear();
-        }
+        if (auto it = g_smash_hide.find(this); it != g_smash_hide.end())
+          it->second.by_draw_key.clear(), it->second.draw_bounds.clear();
       }
-      release_retired();
-      arena_lru_.reset(cap_v, cap_i);
+      release_retired(), arena_lru_.reset(cap_v, cap_i);
       if (!attempt_lru()) {
-        // Never abort the game if a dense gather (e.g. Horizon Festival on an unusually small
-        // arena override) exceeds capacity: place nearest draws first and skip only overflow tail.
         arena_lru_.reset(cap_v, cap_i);
         vertex_copies.clear(), index_copies.clear(), st.uploaded_keys.clear();
         std::fill(placed.begin(), placed.end(), nullptr);
@@ -708,34 +703,29 @@ bool Showroom::place_world_arena(StagedWorld& st, std::vector<WorldGpu::Copy>& v
           if (d.vertex_count == 0 || d.index_count == 0) continue;
           const WorldArenaLru::Entry* rd = arena_lru_.acquire(d.key, generation);
           const bool known = rd != nullptr;
+          if (!known && !can_copy_staged(d, staged_first[idx])) {
+            d.vertex_count = 0, d.index_count = 0, d.resident = false, ++skipped;
+            continue;
+          }
           if (!rd)
             rd = arena_lru_.place(d.key, d.vertex_count, d.index_count, st.origin_x, st.origin_z, generation,
                                   r_.frames_done());
           if (!rd) {
-            d.vertex_count = 0;
-            d.index_count = 0;
-            d.resident = false;
-            ++skipped;
+            d.vertex_count = 0, d.index_count = 0, d.resident = false, ++skipped;
             continue;
           }
           placed[idx] = rd;
           if (!known) {
             st.uploaded_keys.insert(d.key);
-            vertex_copies.push_back({VkDeviceSize(d.vertex_begin) * sizeof(WorldVertex),
-                                     VkDeviceSize(rd->vertex_base) * sizeof(WorldVertex),
-                                     VkDeviceSize(d.vertex_count) * sizeof(WorldVertex)});
-            index_copies.push_back({VkDeviceSize(staged_first[idx]) * sizeof(uint32_t),
-                                    VkDeviceSize(rd->index_base) * sizeof(uint32_t),
-                                    VkDeviceSize(d.index_count) * sizeof(uint32_t)});
+            vertex_copies.push_back({d.vertex_begin * kV, rd->vertex_base * kV, d.vertex_count * kV});
+            index_copies.push_back({staged_first[idx] * kI, rd->index_base * kI, d.index_count * kI});
           }
         }
-        if (skipped > 0) {
+        if (skipped > 0)
           std::fprintf(stderr, "carview: note: world arena tight (%llu/%u verts); skipped %zu distant draws\n",
                        (unsigned long long)arena_lru_.vertex_used(), arena_lru_.vertex_capacity(), skipped);
-        }
       }
     }
-
     uint32_t placed_count = 0;
     for (size_t i = 0; i < st.draws.size(); ++i) {
       auto& d = st.draws[i];
@@ -753,7 +743,6 @@ bool Showroom::place_world_arena(StagedWorld& st, std::vector<WorldGpu::Copy>& v
     stream_metrics::record_arena_placement(this, hits, uploaded, vertex_copies, index_copies, false, did_reset);
     return true;
   }
-
   // RT-mode path: keeps WorldGpu::resident() populated for RtScene BLAS lookups without premature thrash wipes.
   std::vector<const gpuworld::ResidentDraw*> placed(st.draws.size(), nullptr);
   auto attempt_rt = [&]() {
@@ -780,12 +769,8 @@ bool Showroom::place_world_arena(StagedWorld& st, std::vector<WorldGpu::Copy>& v
       placed[i] = rd;
       if (!known) {
         st.uploaded_keys.insert(d.key);
-        vertex_copies.push_back({VkDeviceSize(d.vertex_begin) * sizeof(WorldVertex),
-                                 VkDeviceSize(rd->vertex_base) * sizeof(WorldVertex),
-                                 VkDeviceSize(d.vertex_count) * sizeof(WorldVertex)});
-        index_copies.push_back({VkDeviceSize(staged_first[i]) * sizeof(uint32_t),
-                                VkDeviceSize(rd->index_base) * sizeof(uint32_t),
-                                VkDeviceSize(d.index_count) * sizeof(uint32_t)});
+        vertex_copies.push_back({d.vertex_begin * kV, rd->vertex_base * kV, d.vertex_count * kV});
+        index_copies.push_back({staged_first[i] * kI, rd->index_base * kI, d.index_count * kI});
       }
     }
     return true;
@@ -852,12 +837,8 @@ bool Showroom::place_world_arena(StagedWorld& st, std::vector<WorldGpu::Copy>& v
         placed[idx] = rd;
         if (!known) {
           st.uploaded_keys.insert(d.key);
-          vertex_copies.push_back({VkDeviceSize(d.vertex_begin) * sizeof(WorldVertex),
-                                   VkDeviceSize(rd->vertex_base) * sizeof(WorldVertex),
-                                   VkDeviceSize(d.vertex_count) * sizeof(WorldVertex)});
-          index_copies.push_back({VkDeviceSize(staged_first[idx]) * sizeof(uint32_t),
-                                  VkDeviceSize(rd->index_base) * sizeof(uint32_t),
-                                  VkDeviceSize(d.index_count) * sizeof(uint32_t)});
+          vertex_copies.push_back({d.vertex_begin * kV, rd->vertex_base * kV, d.vertex_count * kV});
+          index_copies.push_back({staged_first[idx] * kI, rd->index_base * kI, d.index_count * kI});
         }
       }
       if (skipped > 0) {
@@ -957,7 +938,6 @@ void Showroom::flush_world_index_patches(VkCommandBuffer cmd) {
     patches.swap(pending_cpu_index_patches_);
   }
   if (patches.empty()) return;
-
   auto buffer_size_of = [&](VkBuffer buf) -> VkDeviceSize {
     if (buf == world_indices_.buffer) return world_indices_.size;
     if (fading_on_ && buf == fading_.indices.buffer) return fading_.indices.size;
@@ -976,7 +956,6 @@ void Showroom::flush_world_index_patches(VkCommandBuffer cmd) {
     if (!seen && touched_n < 2) touched[touched_n++] = pt.buffer;
   }
   if (touched_n == 0) return;
-
   VkBufferMemoryBarrier2 pre[2]{};
   for (uint32_t i = 0; i < touched_n; ++i) {
     pre[i] = {VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2};
@@ -992,7 +971,6 @@ void Showroom::flush_world_index_patches(VkCommandBuffer cmd) {
   pre_dep.bufferMemoryBarrierCount = touched_n;
   pre_dep.pBufferMemoryBarriers = pre;
   vkCmdPipelineBarrier2(cmd, &pre_dep);
-
   for (const auto& pt : patches) {
     if (!pt.buffer || pt.count == 0) continue;
     const VkDeviceSize max_bytes = buffer_size_of(pt.buffer);
@@ -1011,7 +989,6 @@ void Showroom::flush_world_index_patches(VkCommandBuffer cmd) {
       }
     }
   }
-
   VkBufferMemoryBarrier2 post[2]{};
   for (uint32_t i = 0; i < touched_n; ++i) {
     post[i] = {VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2};
@@ -1049,29 +1026,36 @@ bool Showroom::is_smashable_prop_draw(uint32_t flags, uint8_t decal, float ex, f
 }
 
 size_t Showroom::hide_world_props_near(const std::array<float, 3>& game_pos, float radius_m, bool persistent,
-                                       bool wide_origin) {
+                                       bool wide_origin, int32_t rmb_member_filter) {
   if (radius_m <= 0.0f) return 0;
   const float r = std::max(0.5f, radius_m);
   size_t hidden_spans = 0;
-
   // 1. Exact per-instance GPU index masking (works identically on BOTH WorldGpu arenas and
   //    CPU direct world_indices_ / fading_.indices on macOS & Android, covering 100% of 64 m
   //    & 256 m merged prop batches, Max LOD, and tall >= 14 m poles).
   if (arena_on()) {
+    const float sx = float(double(game_pos[0]) - world_origin_[0]), sz = float(double(game_pos[2]) - world_origin_[1]);
+    const float pad = std::max(r, 4.0f) + 20.0f;
     std::vector<uint64_t> resident_keys;
-    resident_keys.reserve(world_draws_.size() + (fading_on_ ? fading_.draws.size() : 0));
+    resident_keys.reserve(64);
     for (const auto& d : world_draws_)
-      if (d.resident && d.index_count > 0 && d.cull) resident_keys.push_back(d.key);
-    if (fading_on_)
+      if (d.resident && d.index_count > 0 && d.cull && d.box_max[0] >= sx - pad && d.box_min[0] <= sx + pad &&
+          d.box_max[2] >= sz - pad && d.box_min[2] <= sz + pad)
+        resident_keys.push_back(d.key);
+    if (fading_on_) {
+      const float fsx = float(double(game_pos[0]) - fading_.origin[0]),
+                  fsz = float(double(game_pos[2]) - fading_.origin[1]);
       for (const auto& d : fading_.draws)
-        if (d.resident && d.index_count > 0 && d.cull) resident_keys.push_back(d.key);
+        if (d.resident && d.index_count > 0 && d.cull && d.box_max[0] >= fsx - pad && d.box_min[0] <= fsx + pad &&
+            d.box_max[2] >= fsz - pad && d.box_min[2] <= fsz + pad)
+          resident_keys.push_back(d.key);
+    }
     std::lock_guard<std::mutex> lock(g_smash_hide_mutex);
-    auto& state = g_smash_hide[this];
-    hidden_spans = state.hide_near(
+    hidden_spans = g_smash_hide[this].hide_near(
         game_pos, r, persistent, resident_keys,
         [this](uint64_t key, uint32_t& base) { return arena_lookup_draw(key, base); },
-        [this](uint32_t first, uint32_t count) { gpu_world_->queue_index_zero(first, count); },
-        wide_origin);
+        [this](uint32_t first, uint32_t count) { gpu_world_->queue_index_zero(first, count); }, wide_origin,
+        rmb_member_filter);
   } else {
     std::vector<uint64_t> live_keys;
     std::unordered_map<uint64_t, std::pair<VkBuffer, uint32_t>> live_draws;
@@ -1108,11 +1092,9 @@ size_t Showroom::hide_world_props_near(const std::array<float, 3>& game_pos, flo
           std::lock_guard<std::mutex> plock(cpu_index_patches_mutex_);
           pending_cpu_index_patches_.push_back({active_buf, first, count, {}});
         },
-        wide_origin);
+        wide_origin, rmb_member_filter);
   }
-
-  if (world_draws_.empty()) return hidden_spans;
-
+  if (world_draws_.empty() || rmb_member_filter != -1) return hidden_spans;
   // 2. Fallback draw-level hiding for untracked compact draws (skips every draw tracked in by_draw_key).
   size_t hidden_draws = 0;
   auto hide_draw_list = [&](std::vector<WorldGeometry::Draw>& draws, double ox, double oz) {
@@ -1121,65 +1103,68 @@ size_t Showroom::hide_world_props_near(const std::array<float, 3>& game_pos, flo
     const float sz = float(double(game_pos[2]) - oz);
     for (auto& d : draws) {
       if (d.index_count == 0 || !d.cull) continue;
-      if (d.key != 0) {
-        std::lock_guard<std::mutex> lock(g_smash_hide_mutex);
-        auto it = g_smash_hide.find(this);
-        if (it != g_smash_hide.end() && it->second.by_draw_key.count(d.key)) continue;
-      }
+      const float cx = std::clamp(sx, d.box_min[0], d.box_max[0]);
+      const float cy = std::clamp(sy, d.box_min[1], d.box_max[1]);
+      const float cz = std::clamp(sz, d.box_min[2], d.box_max[2]);
+      const float dx = sx - cx, dy = sy - cy, dz = sz - cz;
+      if (dx * dx + dz * dz > r * r || std::fabs(dy) > r + 1.5f) continue;
       const uint32_t flags = uint32_t(std::lround(d.push.params[1]));
       const float ex = d.box_max[0] - d.box_min[0];
       const float ey = d.box_max[1] - d.box_min[1];
       const float ez = d.box_max[2] - d.box_min[2];
       if (!is_smashable_prop_draw(flags, d.decal, ex, ey, ez)) continue;
-      const float cx = std::clamp(sx, d.box_min[0], d.box_max[0]);
-      const float cy = std::clamp(sy, d.box_min[1], d.box_max[1]);
-      const float cz = std::clamp(sz, d.box_min[2], d.box_max[2]);
-      const float dx = sx - cx, dy = sy - cy, dz = sz - cz;
-      if (dx * dx + dz * dz <= r * r && std::fabs(dy) <= r + 1.5f) {
-        d.hidden_index_count = d.index_count;
-        d.index_count = 0;
-        ++hidden_draws;
+      if (d.key != 0) {
+        std::lock_guard<std::mutex> lock(g_smash_hide_mutex);
+        auto it = g_smash_hide.find(this);
+        if (it != g_smash_hide.end() && it->second.by_draw_key.count(d.key)) continue;
       }
+      d.hidden_index_count = d.index_count;
+      d.index_count = 0;
+      ++hidden_draws;
     }
   };
   hide_draw_list(world_draws_, world_origin_[0], world_origin_[1]);
   if (fading_on_) hide_draw_list(fading_.draws, fading_.origin[0], fading_.origin[1]);
-  if (hidden_draws > 0 && arena_on()) {
-    gpu_table_dirty_ = true;
-  }
+  if (hidden_draws > 0 && arena_on()) gpu_table_dirty_ = true;
   if (hidden_spans > 0 || hidden_draws > 0) {
     ++world_smash_patch_gen_;
-    const int32_t cx = int32_t(std::floor(double(game_pos[0]) / 128.0));
-    const int32_t cz = int32_t(std::floor(double(game_pos[2]) / 128.0));
-    const uint64_t cid = (uint64_t(uint32_t(cx)) << 32) | uint64_t(uint32_t(cz));
-    world_smash_cell_epoch_[cid] = world_smash_patch_gen_;
+    const auto cx = uint32_t(int32_t(std::floor(double(game_pos[0]) / 128.0)));
+    const auto cz = uint32_t(int32_t(std::floor(double(game_pos[2]) / 128.0)));
+    world_smash_cell_epoch_[(uint64_t(cx) << 32) | uint64_t(cz)] = world_smash_patch_gen_;
   }
   return hidden_spans + hidden_draws;
 }
 
-size_t Showroom::unhide_world_props_near(const std::array<float, 3>& game_pos, float radius_m,
-                                         bool include_persistent) {
+size_t Showroom::unhide_world_props_near(const std::array<float, 3>& game_pos, float radius_m, bool include_persistent,
+                                         int32_t rmb_member_filter) {
   if (radius_m <= 0.0f) return 0;
   const float r = std::max(0.5f, radius_m);
   size_t restored_spans = 0;
-
   if (arena_on()) {
+    const float sx = float(double(game_pos[0]) - world_origin_[0]), sz = float(double(game_pos[2]) - world_origin_[1]);
+    const float pad = std::max(r, 4.0f) + 20.0f;
     std::vector<uint64_t> resident_keys;
-    resident_keys.reserve(world_draws_.size() + (fading_on_ ? fading_.draws.size() : 0));
+    resident_keys.reserve(64);
     for (const auto& d : world_draws_)
-      if (d.resident && d.index_count > 0 && d.cull) resident_keys.push_back(d.key);
-    if (fading_on_)
+      if (d.resident && d.index_count > 0 && d.cull && d.box_max[0] >= sx - pad && d.box_min[0] <= sx + pad &&
+          d.box_max[2] >= sz - pad && d.box_min[2] <= sz + pad)
+        resident_keys.push_back(d.key);
+    if (fading_on_) {
+      const float fsx = float(double(game_pos[0]) - fading_.origin[0]),
+                  fsz = float(double(game_pos[2]) - fading_.origin[1]);
       for (const auto& d : fading_.draws)
-        if (d.resident && d.index_count > 0 && d.cull) resident_keys.push_back(d.key);
+        if (d.resident && d.index_count > 0 && d.cull && d.box_max[0] >= fsx - pad && d.box_min[0] <= fsx + pad &&
+            d.box_max[2] >= fsz - pad && d.box_min[2] <= fsz + pad)
+          resident_keys.push_back(d.key);
+    }
     std::lock_guard<std::mutex> lock(g_smash_hide_mutex);
     if (auto sit = g_smash_hide.find(this); sit != g_smash_hide.end()) {
       restored_spans = sit->second.unhide_near(
-          game_pos, r, resident_keys,
-          [this](uint64_t key, uint32_t& base) { return arena_lookup_draw(key, base); },
+          game_pos, r, resident_keys, [this](uint64_t key, uint32_t& base) { return arena_lookup_draw(key, base); },
           [this](uint32_t first, const std::vector<uint32_t>& indices) {
             gpu_world_->queue_index_restore(first, indices);
           },
-          include_persistent);
+          include_persistent, rmb_member_filter);
     }
   } else {
     std::vector<uint64_t> live_keys;
@@ -1217,12 +1202,10 @@ size_t Showroom::unhide_world_props_near(const std::array<float, 3>& game_pos, f
             std::lock_guard<std::mutex> plock(cpu_index_patches_mutex_);
             pending_cpu_index_patches_.push_back({active_buf, first, uint32_t(indices.size()), indices});
           },
-          include_persistent);
+          include_persistent, rmb_member_filter);
     }
   }
-
-  if (world_draws_.empty()) return restored_spans;
-
+  if (world_draws_.empty() || rmb_member_filter != -1) return restored_spans;
   size_t restored_draws = 0;
   auto restore_draw_list = [&](std::vector<WorldGeometry::Draw>& draws, double ox, double oz) {
     const float sx = float(double(game_pos[0]) - ox);
@@ -1271,15 +1254,14 @@ bool Showroom::is_world_glow_hidden(const std::array<float, 3>& scenery_pos) con
 
 bool Showroom::build_gpu_table(std::string& error) {
   const auto tbl_t0 = std::chrono::steady_clock::now();
-  world_cpu_list_valid_ = false;
+  world_cpu_list_valid_ = false, gpu_table_white_ = 0, gpu_table_layer_fallback_ = 0;
   for (auto& d : world_draws_) d.gpu = false;
-  gpu_table_white_ = 0;
-  gpu_table_layer_fallback_ = 0;
-  active_gpu_table_records_.clear();
-  gpu_table_missing_textures_.clear();
+  active_gpu_table_records_.clear(), gpu_table_missing_textures_.clear();
   if (!arena_on()) return true;
-  std::vector<gpuworld::DrawGpu> rows;
-  rows.reserve(world_draws_.size());
+  world_upload_scheduler::sync_live_keys(this, world_draws_, [this](uint64_t k) { return arena_contains_draw(k); });
+  thread_local std::vector<gpuworld::DrawGpu> rows;
+  rows.clear();
+  if (rows.capacity() < world_draws_.size()) rows.reserve(world_draws_.size());
   uint32_t per_batch[gpuworld::kBatchCount] = {};
   const bool single_sample = r_.samples_ == VK_SAMPLE_COUNT_1_BIT;
   const bool instanced_trees = !world_trees_.empty();
@@ -1314,29 +1296,24 @@ bool Showroom::build_gpu_table(std::string& error) {
     gpu_table_missing_textures_.insert(record);
     return WorldGpu::kDefaultWhite;
   };
+  std::vector<DrawPvsLodGpu> pvs_lods(1u);
   for (auto& d : world_draws_) {
     if (!d.resident || !d.cull || d.index_count == 0 || !gpuworld::in_gpu_batches(d.blend)) continue;
     uint32_t flags = d.flags_u32;
-    if ((flags & 2u) != 0) continue;  // the sky dome
-    if (instanced_trees && (flags & 32u) != 0) {
-      d.gpu = true;  // drawn via single hardware-instanced tree pass
+    if ((flags & 2u) != 0) continue;  // sky dome
+    if (instanced_trees && (flags & 32u) != 0 && (flags & 262144u) == 0) {
+      d.gpu = true;
       continue;
     }
-    // Separate solid opaque geometry (kOpaque/kOpaqueDecal: zero discard, Early-Z + Z-prepass)
-    // from LOD-dithered opaque props & unlit LED gantries/TV screens (opaque_dither_).
     const bool opaque_dither = (d.blend == 0) && ((flags & (128u | 256u | 512u | 1024u)) != 0u);
-    const gpuworld::Batch batch = gpuworld::batch_of(d.blend, d.decal != 0, opaque_dither);
+    const gpuworld::Batch batch = gpuworld::batch_of(d.blend, d.decal != 0, opaque_dither, d.push.params[2] >= 0.5f);
     if (per_batch[batch] >= WorldGpu::kMaxPerBatch || rows.size() >= WorldGpu::kMaxTableRows) continue;  // left to the CPU loop
     bool has_tex0 = false, has_texb = false, has_splat = false, has_lmap = false;
     bool has_nmap = false, has_ao = false, has_layc = false, has_spec = false;
-    const uint32_t s_tex0 = resolve_slot(d.texture, has_tex0);
-    const uint32_t s_texb = resolve_slot(d.texture_b, has_texb);
-    const uint32_t s_splat = resolve_slot(d.splat, has_splat);
-    const uint32_t s_lmap = resolve_slot(d.light_map, has_lmap);
-    const uint32_t s_nmap = resolve_slot(d.normal_map, has_nmap);
-    const uint32_t s_ao = resolve_slot(d.ao_map, has_ao);
-    const uint32_t s_layc = resolve_slot(d.layer_c, has_layc);
-    const uint32_t s_spec = resolve_slot(d.spec_map, has_spec);
+    const uint32_t s_tex0 = resolve_slot(d.texture, has_tex0), s_texb = resolve_slot(d.texture_b, has_texb);
+    const uint32_t s_splat = resolve_slot(d.splat, has_splat), s_lmap = resolve_slot(d.light_map, has_lmap);
+    const uint32_t s_nmap = resolve_slot(d.normal_map, has_nmap), s_ao = resolve_slot(d.ao_map, has_ao);
+    const uint32_t s_layc = resolve_slot(d.layer_c, has_layc), s_spec = resolve_slot(d.spec_map, has_spec);
 
     gpuworld::DrawGpu row{};
     for (int k = 0; k < 4; ++k) row.tint[k] = d.push.tint[k];
@@ -1390,8 +1367,6 @@ bool Showroom::build_gpu_table(std::string& error) {
       if (d.normal_map == kNoWorldTexture || !has_nmap) flags &= ~4096u;
       if (d.ao_map == kNoWorldTexture || !has_ao) flags &= ~8192u;
       if ((flags & 2097152u) != 0u && (d.splat == kNoWorldTexture || !has_splat)) flags &= ~2097152u;
-      if ((flags & 32768u) != 0u && (d.texture_b == kNoWorldTexture || !has_texb)) flags &= ~4194304u;
-      if ((flags & 1048576u) != 0u && (d.spec_map == kNoWorldTexture || !has_spec)) flags &= ~4194304u;
       if (d.spec_map == kNoWorldTexture || !has_spec) flags &= ~524288u;
     }
     if (d.blend == 1 && single_sample) flags |= 64u;  // cut-outs without MSAA: world.frag's alpha test
@@ -1400,23 +1375,29 @@ bool Showroom::build_gpu_table(std::string& error) {
     row.params[2] = d.push.params[2];
     row.params[3] = d.push.params[3];
     row.tex0[0] = (d.texture != kNoWorldTexture && has_tex0) ? s_tex0 : WorldGpu::kDefaultWhite;
-    row.tex0[1] = (d.texture_b != kNoWorldTexture && has_texb) ? s_texb : WorldGpu::kDefaultWhite;
+    row.tex0[1] = (d.texture_b != kNoWorldTexture && has_texb)
+                      ? s_texb
+                      : ((flags & 32768u) != 0u ? WorldGpu::kDefaultFlatNormal : WorldGpu::kDefaultWhite);
     row.tex0[2] = (d.splat != kNoWorldTexture && has_splat) ? s_splat : WorldGpu::kDefaultWhite;
-    // If a dual _EMIS+_LM draw lost its Light_Map (2048u cleared) while keeping EmissiveMap (8388608u in layer_c),
-    // route s_layc into tex0[3] so the shader's emissive-only path samples the window mask.
-    const bool dual_em_fallback = (d.light_map == kNoWorldTexture || !has_lmap) &&
-                                  (flags & 8388608u) != 0u && (flags & 2048u) == 0u &&
-                                  d.layer_c != kNoWorldTexture && has_layc;
-    row.tex0[3] = dual_em_fallback ? s_layc
-                                   : ((d.light_map != kNoWorldTexture && has_lmap) ? s_lmap : WorldGpu::kDefaultBlack);
+    const bool dual_em_fb = (d.light_map == kNoWorldTexture || !has_lmap) && (flags & 8388608u) != 0u &&
+                            (flags & 2048u) == 0u && d.layer_c != kNoWorldTexture && has_layc;
+    row.tex0[3] =
+        dual_em_fb ? s_layc : ((d.light_map != kNoWorldTexture && has_lmap) ? s_lmap : WorldGpu::kDefaultBlack);
     row.tex1[0] = (d.normal_map != kNoWorldTexture && has_nmap) ? s_nmap : WorldGpu::kDefaultFlatNormal;
     row.tex1[1] = (d.ao_map != kNoWorldTexture && has_ao) ? s_ao : WorldGpu::kDefaultWhite;
     row.tex1[2] = (d.layer_c != kNoWorldTexture && has_layc) ? s_layc : WorldGpu::kDefaultWhite;
     const uint32_t spec_slot = (d.spec_map != kNoWorldTexture && has_spec) ? s_spec : WorldGpu::kDefaultWhite;
     row.tex1[3] = (spec_slot << 1u) | (d.fade_in ? 1u : 0u);
     for (int k = 0; k < 3; ++k) row.box_min[k] = d.box_min[k], row.box_max[k] = d.box_max[k];
-    row.draw[0] = d.index_count;
-    row.draw[1] = d.first_index;
+    d.mat_id = intern_world_material(d.mat_consts, d.cubemap, 1.40f, 0.05f);
+    std::memcpy(&row.box_min[3], &d.mat_id, sizeof(uint32_t));
+    if (d.pvs_lod.valid()) {
+      const uint32_t lid = uint32_t(pvs_lods.size());
+      pvs_lods.push_back(pack_draw_pvs_lod(d.pvs_lod, world_origin_[0], world_origin_[1]));
+      std::memcpy(&row.box_max[3], &lid, sizeof(uint32_t));
+    }
+    if (flags & 32768u) std::memcpy(&d.push.tint[3], &d.mat_id, sizeof(uint32_t));
+    row.draw[0] = d.index_count, row.draw[1] = d.first_index;
     std::memcpy(&row.draw[2], &d.vertex_offset, sizeof(int32_t));
     row.draw[3] = batch;
     row.shift[0] = d.shift[0], row.shift[2] = d.shift[1];
@@ -1425,7 +1406,9 @@ bool Showroom::build_gpu_table(std::string& error) {
     ++per_batch[batch];
     d.gpu = true;
   }
-  std::vector<gpuworld::TreeInstanceGpu> gpu_trees;
+  gpuworld::sort_draw_table(rows);
+  thread_local std::vector<gpuworld::TreeInstanceGpu> gpu_trees;
+  gpu_trees.clear();
   if (instanced_trees) {
     struct TreeTmpl {
       uint32_t row_idx = 0;
@@ -1433,7 +1416,7 @@ bool Showroom::build_gpu_table(std::string& error) {
       bool valid = false;
     };
     std::unordered_map<uint32_t, TreeTmpl> tmpl_by_tex;
-    gpu_trees.reserve(world_trees_.size());
+    if (gpu_trees.capacity() < world_trees_.size()) gpu_trees.reserve(world_trees_.size());
     uint32_t last_tex = kNoWorldTexture;
     TreeTmpl last_tmpl{};
     for (const auto& t : world_trees_) {
@@ -1465,10 +1448,12 @@ bool Showroom::build_gpu_table(std::string& error) {
       gt.base_hw[0] = t.base[0], gt.base_hw[1] = t.base[1], gt.base_hw[2] = t.base[2], gt.base_hw[3] = t.half_width;
       gt.up_h[0] = t.up[0], gt.up_h[1] = t.up[1], gt.up_h[2] = t.up[2], gt.up_h[3] = t.height;
       for (int k = 0; k < 4; ++k) gt.uv_rect[k] = t.uv[k];
-      gt.col_tex[0] = t.rgba8, gt.col_tex[1] = last_tmpl.tex_slot, gt.col_tex[2] = last_tmpl.row_idx;
+      gt.col_tex[0] = t.rgba8, gt.col_tex[1] = t.near_far_f16, gt.col_tex[2] = last_tmpl.row_idx,
+      gt.col_tex[3] = t.norm_mode;
       gpu_trees.push_back(gt);
     }
   }
+  gpu_world_->set_pvs_lods(pvs_lods);
   const bool ok = gpu_world_->set_table(rows, error, gpu_trees);
   const double tbl_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tbl_t0).count();
   const auto vs = r_.vram_stats();
@@ -1502,11 +1487,8 @@ void Showroom::record_world_cull(VkCommandBuffer cmd) {
   const auto eye = eye_in_scenery(world_transform_);
   for (int k = 0; k < 3; ++k) view.eye[k] = eye[size_t(k)];
   view.lod_reach = world_fade_[1] > 0 ? world_fade_[0] + world_fade_[1] + effective_near_prop_reach() : 0.0f;
-  view.frustum = world_cull_;
-  view.hiz = hiz_enabled_ && have_prev_vp_ && gpu_world_->hiz_valid();
-  view.reverse_z = r_.reverse_z();
-  view.hiz_width = WorldGpu::kHizWidth;
-  view.hiz_height = WorldGpu::kHizHeight;
+  view.frustum = world_cull_, view.hiz = hiz_enabled_ && have_prev_vp_ && gpu_world_->hiz_valid();
+  view.reverse_z = r_.reverse_z(), view.hiz_width = WorldGpu::kHizWidth, view.hiz_height = WorldGpu::kHizHeight;
   std::memcpy(view.prev_vp, prev_vp_, sizeof prev_vp_);
   gpu_world_->set_world_fade(world_fade_[0], world_fade_[1], world_fade_[2], world_fade_[3],
                              effective_near_prop_reach());

@@ -16,6 +16,7 @@
 #include <string_view>
 #include <unordered_map>
 #include <vector>
+#include "world/vfx_xml_ext.h"
 
 #include "fh1data/collision.h"
 #include "fh1data/xds.h"
@@ -104,10 +105,9 @@ struct ParticleEffectDef {
   float fade_in_to = 0.15f;
   float fade_out_from = 0.55f;
   float near_fade = 0.0f;
-  // Additional parsed XML fields (appended for aggregate compatibility).
-  float emit_start = 0.0f;
-  float emit_end = 0.0f;
+  float emit_start = 0.0f, emit_end = 0.0f;
   bool has_friction_vel_kept = false;
+  ParticleXmlExt ext{};
 
   bool active_at_hour(float hour) const;
 };
@@ -217,7 +217,7 @@ struct ParticleSprite {
   int frames_y = 1;
   uint16_t texture_slot = 0;   // primary texture slot assigned by texture mapper
   uint16_t texture2_slot = 0;  // optional secondary / gradient ramp texture slot (0 = none)
-  float gradient_row_v = 0.5f; // normalized V row [0..1] for <Gradient numGradientRows="N">
+  float gradient_row_v = 0.5f, age_u = 0.0f;  // gradient V row & normalized age [0..1] for _gradient lookup
   bool use_gradient = false;   // true for _gradient / _gradient_soft / _animated*_gradient
   bool additive = false;
   bool velocity_aligned = false;
@@ -480,8 +480,8 @@ class SkidMarkSystem {
   void build_geometry(std::vector<SkidVertex>& asphalt_tris, std::vector<SkidVertex>& rut_tris) const;
 
   size_t segment_count() const { return count_; }
+  uint64_t revision() const { return next_seq_; }
   size_t count_by_texture(int texture_index) const;
-
  private:
   struct Segment {
     std::array<SkidVertex, 4> v{};  // 0=prevL, 1=prevR, 2=currR, 3=currL

@@ -27,6 +27,7 @@
 #include "fh1data/members.h"
 #include "fh1data/placements.h"
 #include "fh1data/world_texture.h"
+#include "world/world_material_constants.h"
 
 namespace world {
 
@@ -69,8 +70,7 @@ class WorldLodFilter {
   std::map<std::string, std::vector<WorldLodEntry>> by_family_;
 };
 
-// Local-space building/prop LOD classification helpers shared by World::gather()
-// and unit tests.
+// Local-space building/prop LOD classification helpers shared by World::gather() and unit tests.
 inline constexpr float kLargeBuildingExtent = 14.0f;
 bool prop_lod_degraded(const std::array<float, 3>& near_min, const std::array<float, 3>& near_max,
                        size_t near_objects, const std::array<float, 3>& cand_min,
@@ -239,39 +239,33 @@ struct MeshMaterial {
   std::array<int32_t, 3> slot_values{-2, -2, -2};
   std::array<int32_t, 3> slot_types{-1, -1, -1};
   // Explicit material parameters & flags (appended for aggregate compatibility).
-  uint8_t material_flags = 0;  // bitmask: kMatFlag*
-  float lightmap_scale = 1.40f;
-  float lightmap_ao_floor = 0.05f;
-  float refl_strength = 0.0f;
+  uint8_t material_flags = 0;
+  float lightmap_scale = 1.40f, lightmap_ao_floor = 0.05f, refl_strength = 0.0f;
+  WorldMaterialConstants mat_consts;
   auto key() const {
     const uint8_t decal_flag = uint8_t(decal_effect(effect) ? 1 : 0);
     const uint8_t interior_flag = uint8_t(effect.rfind("H_INT_", 0) == 0 ? 1 : 0);
     return std::make_tuple(blend, layers, decal_flag, interior_flag, albedo, far, layer_b, splat, tiling, fade,
                            light_map, ao_map, normal_map, layer_c, spec_map, tiling_c, emissive_force, is_emissive_map,
                            is_water, anim_flag, is_grass, is_road, decal_noise_c4, material_flags, lightmap_scale,
-                           lightmap_ao_floor, refl_strength);
+                           lightmap_ao_floor, refl_strength, mat_consts.key());
   }
 };
 
-// Pure effect-slot resolver shared by World::gather() and unit tests.
-// `slot_records` holds all 8 resolved texture record indices (kNoTexture when unbound);
-// `file_slot_records` holds only file-backed records (type 4 .bix or type 0 CAFF, kNoTexture for type-1 stubs).
 struct ResolvedMaterialSlots {
   MeshMaterial material;
   int splat_uv = -1;
   std::array<float, 2> splat_tiling{1.0f, 1.0f};
   float weight_gain = -1.0f;
-  bool decal_fade = false;
-  bool vblend_opac = false;
+  bool decal_fade = false, vblend_opac = false;
 };
 
-ResolvedMaterialSlots resolve_effect_material(
-    const std::string& effect,
-    const std::array<uint32_t, 8>& slot_records,
-    const std::array<uint32_t, 8>& file_slot_records,
-    const std::vector<std::array<float, 4>>& pixel_constants,
-    const TrackMaterialSettings& track_settings = {},
-    uint32_t albedo_tex_id = 0);
+ResolvedMaterialSlots resolve_effect_material(const std::string& effect, const std::array<uint32_t, 8>& slot_records,
+                                              const std::array<uint32_t, 8>& file_slot_records,
+                                              const std::vector<std::array<float, 4>>& pixel_constants,
+                                              const TrackMaterialSettings& track_settings = {},
+                                              uint32_t albedo_tex_id = 0,
+                                              std::span<const std::array<float, 4>> vertex_constants = {});
 
 struct WorldGlow {
   std::array<float, 3> position{};  // game frame
@@ -287,7 +281,8 @@ struct WorldGlow {
 };
 
 struct Mesh {
-  std::vector<std::array<float, 3>> positions;  // three per triangle, game frame
+  std::vector<std::array<float, 3>> positions;
+  std::vector<std::array<float, 3>> tangents;
   std::vector<Surface> surface;                 // per triangle
   std::vector<uint32_t> model;                  // per triangle: index into World::models()
   std::vector<uint8_t> ground;                  // per triangle: part of the stand-in ground

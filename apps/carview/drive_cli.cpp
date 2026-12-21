@@ -8,7 +8,6 @@
 #include <string>
 #include <vector>
 
-#include "career_page.h"
 #include "cars/sources.h"
 #include "drive/cameras.h"
 #include "drive_helpers.h"
@@ -16,6 +15,7 @@
 #include "game_hud.h"
 #include "games/demo_arcade/demo_arcade_module.h"
 #include "games/fh1/fh1_module.h"
+#include "games/fh1/gameplay/career_page.h"
 #include "games/fh2/fh2_module.h"
 #include "games/fm3/fm3_module.h"
 #include "games/fm4/fm4_module.h"

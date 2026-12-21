@@ -19,14 +19,16 @@ namespace {
 
 struct SlotKey {
   uint32_t id = 0;
+  std::string world;
   std::string hint;
   bool srgb = true;
-  bool operator==(const SlotKey& o) const { return id == o.id && srgb == o.srgb && hint == o.hint; }
+  bool operator==(const SlotKey& o) const { return id == o.id && srgb == o.srgb && world == o.world && hint == o.hint; }
 };
 
 struct SlotKeyHash {
   size_t operator()(const SlotKey& k) const {
     size_t h = std::hash<uint32_t>{}(k.id);
+    h ^= (std::hash<std::string>{}(k.world) + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2));
     h ^= (std::hash<std::string>{}(k.hint) + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2));
     h ^= k.srgb ? 0x517cc1b7ull : 0u;
     return h;
@@ -77,11 +79,15 @@ class WorldTextureCollector {
  public:
   WorldTextureCollector(const world::IWorldBackend& backend, WorldTriangles& out, size_t& out_used,
                         const Showroom* resident_check)
-      : backend_(backend), out_(out), out_used_(out_used), resident_check_(resident_check) {}
+      : backend_(backend),
+        world_key_(shift::core::lower_ascii(backend.manifest().world_name)),
+        out_(out),
+        out_used_(out_used),
+        resident_check_(resident_check) {}
 
-  uint32_t resolve(uint32_t id, const std::string& hint, bool srgb) {
+  uint32_t resolve(uint32_t id, const std::string& hint, bool srgb, bool use_header_gamma = false) {
     if (id == 0u && hint.empty()) return kNoWorldTexture;
-    const SlotKey key{id, shift::core::lower_ascii(hint), srgb};
+    const SlotKey key{id, world_key_, shift::core::lower_ascii(hint), srgb};
     if (auto it = cache_.find(key); it != cache_.end()) return it->second;
 
     if (resident_check_) {
@@ -92,7 +98,7 @@ class WorldTextureCollector {
       }
     }
 
-    constexpr size_t kMaxCollectorTextures = std::min<size_t>(kMultiGameMaxWorldTextures, 4090u);
+    constexpr size_t kMaxCollectorTextures = kMultiGameMaxWorldTextures;
     if (out_.textures.size() >= kMaxCollectorTextures) {
       ++dropped_by_cap_;
       cache_[key] = kNoWorldTexture;
@@ -108,12 +114,20 @@ class WorldTextureCollector {
     const uint32_t rec = stable_world_texture_record(key);
     auto td = std::make_shared<WorldTextureData>();
     td->record = rec;
-    td->srgb = srgb;
+    td->srgb = use_header_gamma ? (wtex.format.gamma != 0) : srgb;
     // Leave cutout_alpha unknown (-1) so texture_has_cutout_alpha() inspects real alpha channels
     // rather than forcing opaque bark/trunks into black cutout cards.
     td->cutout_alpha = int8_t(-1);
     const std::string tname = !key.hint.empty() ? key.hint : ("wtex_" + std::to_string(id));
     td->texture = convert_world_texture_to_bake(wtex, tname, srgb);
+    if (wtex.is_cubemap) {
+      td->is_cubemap = true;
+      for (size_t f = 0; f < 6u; ++f) {
+        for (const auto& lvl : wtex.faces[f].levels) {
+          td->cube_faces[f].push_back({lvl.width, lvl.height, lvl.blocks});
+        }
+      }
+    }
     out_.textures.push_back(std::move(td));
     ++out_used_;
     ++loaded_;
@@ -126,6 +140,7 @@ class WorldTextureCollector {
 
  private:
   const world::IWorldBackend& backend_;
+  std::string world_key_;
   WorldTriangles& out_;
   size_t& out_used_;
   const Showroom* resident_check_ = nullptr;
@@ -163,7 +178,6 @@ WorldTriangles::Material build_batch_material(const world::WorldVisualBatch& b, 
   const bool is_cutout =
       (b.blend_mode == 1u) || (b.blend_mode == 0u && (b.material_flags & world::kMatCutout) != 0u && !is_decal);
   const std::string eff_up = shift::core::upper_ascii(b.effect_name);
-
   m.texture = tex.resolve(b.tex_record_id, b.tex_member_hint, /*srgb=*/true);
   m.layer_b = tex.resolve(b.layer_b_tex_id, b.layer_b_tex_hint, /*srgb=*/!(is_water || b.has_water_normal_b));
   m.splat = tex.resolve(b.splat_tex_id, b.splat_tex_hint, /*srgb=*/false);
@@ -171,69 +185,54 @@ WorldTriangles::Material build_batch_material(const world::WorldVisualBatch& b, 
   m.normal_map = tex.resolve(b.normal_map_tex_id, b.normal_map_tex_hint, /*srgb=*/false);
   m.ao_map = tex.resolve(b.ao_map_tex_id, b.ao_map_tex_hint, /*srgb=*/false);
   m.layer_c = tex.resolve(b.layer_c_tex_id, b.layer_c_tex_hint, /*srgb=*/true);
-  m.spec_map = tex.resolve(b.spec_map_tex_id, b.spec_map_tex_hint, /*srgb=*/false);
-
-  if (is_water) {
-    m.blend = 2u;  // kAlpha
-    m.is_water = 1u;
-  } else if (b.blend_mode == 3u) {
-    m.blend = 3u;  // kAdditive
-  } else if (b.blend_mode == 2u) {
-    m.blend = 2u;  // kAlpha (H_VBLND_*_OPAC, H_VBLND_DECAL*, H_ROAD_*_BLEND)
-  } else if (is_cutout) {
-    m.blend = 1u;  // kCoverage
-  } else if (is_decal) {
+  m.spec_map = tex.resolve(b.spec_map_tex_id, b.spec_map_tex_hint, /*srgb=*/false, /*use_header_gamma=*/true);
+  m.cubemap = tex.resolve(b.cubemap_tex_id, b.cubemap_tex_hint, /*srgb=*/true);
+  m.mat_consts = b.mat_consts;
+  m.is_water = is_water ? 1u : 0u;
+  if (is_water || b.blend_mode == 2u)
     m.blend = 2u;
-  } else {
-    m.blend = 0u;
-  }
+  else if (b.blend_mode == 3u)
+    m.blend = 3u;
+  else if (is_cutout)
+    m.blend = 1u;
+  else
+    m.blend = is_decal ? 2u : 0u;
   m.decal = (is_decal && !is_water) ? 1u : 0u;
   m.layers = b.layers;
   m.tiling = {b.tiling[0], b.tiling[1], b.tiling[2], b.tiling[3]};
   m.tiling_c = {b.tiling_c[0], b.tiling_c[1]};
   m.emissive_force = b.emissive_force;
   m.interior = b.is_interior ? 1u : 0u;
-
-  // Dual emissive + lightmap buildings vs standalone emissive maps.
+  // Preserve explicit slot-3 emissive; only infer kEmissiveDualLm when EMIS has both light_map and layer_c.
   m.is_emissive_map = b.is_emissive_map;
-  if (!is_water && m.is_emissive_map != world::kEmissiveDualLm && (b.material_flags & world::kMatEmissive) != 0u) {
-    const bool has_lm = (eff_up.find("_LM") != std::string::npos || b.has_lm_params);
-    if (has_lm && m.light_map != kNoWorldTexture && m.layer_c != kNoWorldTexture) {
-      m.is_emissive_map = world::kEmissiveDualLm;
-    } else if (m.is_emissive_map == world::kEmissiveNone) {
-      m.is_emissive_map = world::kEmissiveOnly;
-    }
+  if (m.is_emissive_map == world::kEmissiveNone && (b.material_flags & world::kMatEmissive) != 0u &&
+      m.layer_c != kNoWorldTexture && m.light_map != kNoWorldTexture && eff_up.find("EMIS") != std::string::npos) {
+    m.is_emissive_map = world::kEmissiveDualLm;
   }
 
   // Road surface, noise (bit 1), and modulate (bit 2) flags.
   m.is_road = b.is_road;
-  if (m.is_road == 0u && (b.material_flags & world::kMatRoad) != 0u && !is_decal && !is_water) {
+  if (m.is_road == 0u && (b.material_flags & world::kMatRoad) != 0u && !is_decal && !is_water)
     m.is_road = world::kRoadSurface;
-  }
   if (m.is_road != 0u) {
     if (m.splat != kNoWorldTexture &&
-        (eff_up.find("_NOISE") != std::string::npos || (b.is_road & world::kRoadNoise) != 0u)) {
+        (eff_up.find("_NOISE") != std::string::npos || (b.is_road & world::kRoadNoise) != 0u))
       m.is_road |= world::kRoadNoise;
-    }
     if (m.spec_map != kNoWorldTexture &&
         (eff_up.find("_MODULATE") != std::string::npos || eff_up.find("_MOD_") != std::string::npos ||
-         (b.is_road & world::kRoadModulate) != 0u)) {
+         (b.is_road & world::kRoadModulate) != 0u))
       m.is_road |= world::kRoadModulate;
-    }
   }
 
-  // Pack decal_noise_c4 for interior (c0.z, c2.x), road specular/glossiness, reflective props
-  // (negative c4.y sentinel carrying authored refl_strength for H_DIFF_SPEC_REFL_*), or lightmap params.
-  if (b.is_interior) {
+  // Pack decal_noise_c4 for interior (c0.z, c2.x), road specular/glossiness, reflective props, or lightmap params.
+  const bool keep_decal_c4 = b.is_decal_noise || m.layers == 3;
+  if (b.is_interior || (!keep_decal_c4 && m.is_road == 0u && b.has_lm_params &&
+                        !(b.refl_strength > 0.01f && !is_water && !is_billboard))) {
     m.decal_noise_c4 = {b.lm_scale, b.ao_floor};
-  } else if (b.is_decal_noise) {
-    m.decal_noise_c4 = {b.decal_noise_c4[0], b.decal_noise_c4[1]};
-  } else if (m.is_road != 0u) {
+  } else if (m.is_road != 0u && !keep_decal_c4) {
     m.decal_noise_c4 = {b.road_spec_scale, b.road_glossiness};
-  } else if (b.refl_strength > 0.01f && !is_water && !is_billboard) {
+  } else if (!keep_decal_c4 && b.refl_strength > 0.01f && !is_water && !is_billboard) {
     m.decal_noise_c4 = {b.has_lm_params ? b.lm_scale : 0.0f, -std::clamp(b.refl_strength, 0.01f, 4.5f)};
-  } else if (b.has_lm_params) {
-    m.decal_noise_c4 = {b.lm_scale, b.ao_floor};
   } else {
     m.decal_noise_c4 = {b.decal_noise_c4[0], b.decal_noise_c4[1]};
   }
@@ -246,33 +245,46 @@ WorldTriangles::Material build_batch_material(const world::WorldVisualBatch& b, 
   const bool is_noanim = eff_up.find("NOANIM") != std::string::npos;
   if (eff_up.find("COUNTDOWN") != std::string::npos) {
     m.anim_flag = world::kAnimCountdownLed;
+    m.blend = 0u;
+    m.tiling = {1.0f, 1.0f, (m.tiling[2] > 1.0f ? m.tiling[2] : 24.0f), 1.0f};
   } else if (eff_up.find("FLIPBOOK") != std::string::npos) {
     m.anim_flag = world::kAnimFlipbookLed;
+    m.blend = 0u;
+    m.tiling = {1.0f, 1.0f, (m.tiling[2] > 1.0f ? m.tiling[2] : 20.0f), 2.0f};
   } else if (is_cloth_flag) {
     m.anim_flag = world::kAnimFlagCloth;
   } else if (!is_billboard && !is_water && !is_noanim && !b.is_grass &&
-             ((b.material_flags & world::kMatFoliage) != 0u)) {
+             (((b.material_flags & world::kMatFoliage) != 0u) || eff_up.rfind("DIFF_TREEBEND", 0) == 0)) {
     m.anim_flag = world::kAnimTreeSway;
   }
   m.is_grass = b.is_grass ? 1u : 0u;
-  if (is_billboard && b.lod_tier >= 2u) {
-    m.fade = 2u;  // kFlagLodFar proxy billboard cross-fade
-  } else if (!is_billboard && !is_water && (b.material_flags & world::kMatProp) != 0u) {
-    const float max_ext =
-        std::max({b.aabb_max[0] - b.aabb_min[0], b.aabb_max[1] - b.aabb_min[1], b.aabb_max[2] - b.aabb_min[2]});
-    if (max_ext < 25.0f) m.fade = 3u;
+  if (b.pvs_lod.valid()) {
+    m.fade = 0u;  // Retail 4-tier OBB PVS-LOD in world_cull.comp replaces global world_fade/IGN dither.
+  } else if (is_billboard && b.lod_tier >= 2u) {
+    m.fade = 2u;
+  } else if (!is_billboard && !is_water && (b.material_flags & world::kMatProp) != 0u &&
+             std::max({b.aabb_max[0] - b.aabb_min[0], b.aabb_max[1] - b.aabb_min[1], b.aabb_max[2] - b.aabb_min[2]}) <
+                 25.0f) {
+    m.fade = 3u;
   }
-
-  // Distant hill depth push (1 = MIDDIST, 2 = UberLOD) to prevent macro terrain Z-fighting.
   if (eff_up.find("UBERLOD") != std::string::npos || eff_up == "H_BLND1_SPEC") {
     m.far = 2u;
-  } else if (eff_up.find("MIDDIST") != std::string::npos) {
-    m.far = 1u;
-  } else if (!is_billboard && !is_water && !is_decal && m.is_road == 0u &&
-             (b.material_flags & world::kMatFoliage) == 0u && b.lod_tier >= 2u) {
+  } else if (!b.pvs_lod.valid()) {
     const float span_xz = std::max(b.aabb_max[0] - b.aabb_min[0], b.aabb_max[2] - b.aabb_min[2]);
-    if (span_xz >= 80.0f) m.far = 1u;
+    if (eff_up.find("MIDDIST") != std::string::npos ||
+        (!is_billboard && !is_water && !is_decal && m.is_road == 0u && (b.material_flags & world::kMatFoliage) == 0u &&
+         b.lod_tier >= 2u && span_xz >= 80.0f)) {
+      m.far = 1u;
+    }
   }
+  if (b.anim_flag == 5u) {
+    m.anim_flag = 5u;
+    m.blend = 0u;
+    m.far = 0u;
+    m.fade = 0u;
+    return m;
+  }
+  if (b.anim_flag == 6u) m.anim_flag = 6u;
   return m;
 }
 
@@ -284,14 +296,26 @@ void append_batch_triangles(const world::WorldVisualBatch& b, uint32_t mat_idx, 
                           ? uint8_t(world::Surface::kProp)
                           : (((b.material_flags & world::kMatRoad) != 0u) ? 0u : 1u);
   const bool is_billboard = (b.layers == 4u);
+  const std::string eff_up = shift::core::upper_ascii(b.effect_name);
+  const bool is_led_panel =
+      (eff_up.find("COUNTDOWN") != std::string::npos || eff_up.find("FLIPBOOK") != std::string::npos);
   const std::array<float, 3> batch_anchor =
       b.has_placement_origin
           ? std::array<float, 3>{float(double(b.placement_origin[0]) - origin_x), b.placement_origin[1],
                                  float(double(b.placement_origin[2]) - origin_z)}
           : compute_batch_anchor(b, origin_x, origin_z);
 
-  // Preserve sharing across triangles in this batch. Vertex attributes, including tint and
-  // UV transforms, depend on the batch, so equal local indices from other batches must stay separate.
+  uint32_t pvs_lod_idx = 0u;
+  if (b.pvs_lod.valid()) {
+    if (out.pvs_lods.empty()) out.pvs_lods.push_back(world::PvsLodSpec{});
+    if (out.pvs_lods.back() == b.pvs_lod) {
+      pvs_lod_idx = uint32_t(out.pvs_lods.size() - 1u);
+    } else {
+      pvs_lod_idx = uint32_t(out.pvs_lods.size());
+      out.pvs_lods.push_back(b.pvs_lod);
+    }
+    if (out.tri_pvs_lod.size() < out.material.size()) out.tri_pvs_lod.resize(out.material.size(), 0u);
+  }
   remap.assign(b.vertices.size(), UINT32_MAX);
   for (size_t t = 0; t < tri_count; ++t) {
     const uint32_t i0 = b.indices[t * 3u + 0u];
@@ -299,38 +323,57 @@ void append_batch_triangles(const world::WorldVisualBatch& b, uint32_t mat_idx, 
     const uint32_t i2 = b.indices[t * 3u + 2u];
     if (i0 >= b.vertices.size() || i1 >= b.vertices.size() || i2 >= b.vertices.size()) continue;
     const uint32_t idxs[3] = {i0, i1, i2};
+    uint32_t out_idxs[3] = {0u, 0u, 0u};
     for (int k = 0; k < 3; ++k) {
       auto& index = remap[idxs[k]];
       if (index != UINT32_MAX) {
         out.corner_indices.push_back(index);
+        out_idxs[k] = index;
         continue;
       }
       index = uint32_t(out.positions.size());
       out.corner_indices.push_back(index);
+      out_idxs[k] = index;
       const auto& v = b.vertices[idxs[k]];
       out.positions.push_back({float(double(v.pos[0]) - origin_x), v.pos[1], float(double(v.pos[2]) - origin_z)});
       out.normals.push_back(v.normal);
+      out.tangents.push_back(v.tangent);
       out.uv0.push_back({v.uv0[0] * b.uv_scale_offset[0] + b.uv_scale_offset[2],
                          v.uv0[1] * b.uv_scale_offset[1] + b.uv_scale_offset[3]});
       out.uv1.push_back(v.uv1);
       out.uv2.push_back({v.uv2[0], v.uv2[1]});
-      const float r = float(v.rgba & 0xFFu) * b.tint_rgba[0];
-      const float g = float((v.rgba >> 8u) & 0xFFu) * b.tint_rgba[1];
-      const float bl = float((v.rgba >> 16u) & 0xFFu) * b.tint_rgba[2];
-      const float a = float((v.rgba >> 24u) & 0xFFu) * b.tint_rgba[3];
+      const bool raw_tint = (b.anim_flag == 6u);
+      const float r = (raw_tint ? 255.0f : float(v.rgba & 0xFFu)) * b.tint_rgba[0];
+      const float g = (raw_tint ? 255.0f : float((v.rgba >> 8u) & 0xFFu)) * b.tint_rgba[1];
+      const float bl = (raw_tint ? 255.0f : float((v.rgba >> 16u) & 0xFFu)) * b.tint_rgba[2];
+      const float a = (raw_tint ? 255.0f : float((v.rgba >> 24u) & 0xFFu)) * b.tint_rgba[3];
       out.vertex_colours.push_back(
           {uint8_t(std::clamp(int(std::lround(r)), 0, 255)), uint8_t(std::clamp(int(std::lround(g)), 0, 255)),
            uint8_t(std::clamp(int(std::lround(bl)), 0, 255)), uint8_t(std::clamp(int(std::lround(a)), 0, 255))});
     }
+    const std::array<float, 3> inst_pos =
+        is_billboard ? std::array<float, 3>{float(double(b.vertices[i0].pos[0]) - origin_x), b.vertices[i0].pos[1],
+                                            float(double(b.vertices[i0].pos[2]) - origin_z)}
+                     : batch_anchor;
     out.group.push_back(grp);
     out.material.push_back(mat_idx);
-    if (is_billboard) {
-      const auto& v0 = b.vertices[i0];
-      out.instance.push_back({float(double(v0.pos[0]) - origin_x), v0.pos[1], float(double(v0.pos[2]) - origin_z)});
-    } else {
-      out.instance.push_back(batch_anchor);
-    }
+    out.instance.push_back(inst_pos);
+    out.tri_rmb_member.push_back(b.rmb_member);
+    if (!out.tri_pvs_lod.empty()) out.tri_pvs_lod.push_back(pvs_lod_idx);
     ++out_tris;
+    if (is_led_panel || b.anim_flag == 5u) {
+      // Emit both windings for unlit emissive LED displays (START gantry & Bose mainstage)
+      // so winding flips in the world loader vs GPU builder never backface-cull the screen.
+      out.corner_indices.push_back(out_idxs[0]);
+      out.corner_indices.push_back(out_idxs[2]);
+      out.corner_indices.push_back(out_idxs[1]);
+      out.group.push_back(grp);
+      out.material.push_back(mat_idx);
+      out.instance.push_back(inst_pos);
+      out.tri_rmb_member.push_back(b.rmb_member);
+      if (!out.tri_pvs_lod.empty()) out.tri_pvs_lod.push_back(pvs_lod_idx);
+      ++out_tris;
+    }
   }
 }
 
@@ -395,20 +438,57 @@ uint32_t float_bits(float v) {
 }
 
 struct MaterialKey {
-  std::array<uint32_t, 8> tex{};
+  std::array<uint32_t, 9> tex{};
   std::array<uint8_t, 11> flags{};
-  std::array<uint32_t, 9> fbits{};
+  std::array<uint32_t, 37> fbits{};
   bool operator==(const MaterialKey&) const = default;
 };
 
 MaterialKey make_material_key(const WorldTriangles::Material& m) {
   MaterialKey k{};
-  k.tex = {m.texture, m.layer_b, m.splat, m.light_map, m.normal_map, m.ao_map, m.layer_c, m.spec_map};
+  k.tex = {m.texture, m.layer_b, m.splat, m.light_map, m.normal_map, m.ao_map, m.layer_c, m.spec_map, m.cubemap};
   k.flags = {m.blend,     m.far,      m.decal,   m.layers, m.is_emissive_map, m.is_water,
              m.anim_flag, m.is_grass, m.is_road, m.fade,   m.interior};
-  k.fbits = {float_bits(m.tiling[0]),         float_bits(m.tiling[1]),         float_bits(m.tiling[2]),
-             float_bits(m.tiling[3]),         float_bits(m.tiling_c[0]),       float_bits(m.tiling_c[1]),
-             float_bits(m.decal_noise_c4[0]), float_bits(m.decal_noise_c4[1]), float_bits(m.emissive_force)};
+  const auto& mc = m.mat_consts;
+  k.fbits = {
+      float_bits(m.tiling[0]),
+      float_bits(m.tiling[1]),
+      float_bits(m.tiling[2]),
+      float_bits(m.tiling[3]),
+      float_bits(m.tiling_c[0]),
+      float_bits(m.tiling_c[1]),
+      float_bits(m.decal_noise_c4[0]),
+      float_bits(m.decal_noise_c4[1]),
+      float_bits(m.emissive_force),
+      float_bits(mc.c0[0]),
+      float_bits(mc.c0[1]),
+      float_bits(mc.c0[2]),
+      float_bits(mc.c0[3]),
+      float_bits(mc.c1[0]),
+      float_bits(mc.c1[1]),
+      float_bits(mc.c1[2]),
+      float_bits(mc.c1[3]),
+      float_bits(mc.c2[0]),
+      float_bits(mc.c2[1]),
+      float_bits(mc.c2[2]),
+      float_bits(mc.c2[3]),
+      float_bits(mc.c3[0]),
+      float_bits(mc.c3[1]),
+      float_bits(mc.c3[2]),
+      float_bits(mc.c3[3]),
+      float_bits(mc.c4[0]),
+      float_bits(mc.c4[1]),
+      float_bits(mc.c4[2]),
+      float_bits(mc.c4[3]),
+      float_bits(mc.c5[0]),
+      float_bits(mc.c5[1]),
+      float_bits(mc.c5[2]),
+      float_bits(mc.c5[3]),
+      float_bits(mc.wave_vs[0]),
+      float_bits(mc.wave_vs[1]),
+      mc.shader_flags,
+      mc.cubemap_tex_record,
+  };
   return k;
 }
 
@@ -450,7 +530,8 @@ bool build_world_triangles_from_batches(const world::IWorldBackend& backend,
   order.reserve(batches.size());
   size_t est_tris = 0, est_vertices = 0;
   for (size_t i = 0; i < batches.size(); ++i) {
-    if ((batches[i].material_flags & world::kMatSky) != 0u) continue;
+    if ((batches[i].material_flags & world::kMatSky) != 0u && (batches[i].material_flags & world::kMatTextured) == 0u)
+      continue;
     if (batches[i].vertices.empty() || batches[i].indices.size() < 3u) continue;
     order.push_back(i);
     est_tris += batches[i].indices.size() / 3u;
@@ -462,6 +543,10 @@ bool build_world_triangles_from_batches(const world::IWorldBackend& backend,
   out_triangles.colours = {
       {mat.asphalt_albedo[0], mat.asphalt_albedo[1], mat.asphalt_albedo[2]},
       {mat.grass_albedo[0], mat.grass_albedo[1], mat.grass_albedo[2]},
+      {0.26f, 0.22f, 0.16f},
+      {0.06f, 0.12f, 0.16f},
+      {0.22f, 0.21f, 0.20f},
+      {0.18f, 0.24f, 0.34f},
   };
   out_triangles.positions.reserve(est_vertices);
   out_triangles.normals.reserve(est_vertices);
@@ -473,6 +558,7 @@ bool build_world_triangles_from_batches(const world::IWorldBackend& backend,
   out_triangles.group.reserve(est_tris);
   out_triangles.material.reserve(est_tris);
   out_triangles.instance.reserve(est_tris);
+  out_triangles.tri_rmb_member.reserve(est_tris);
   out_triangles.materials.reserve(std::min<size_t>(order.size(), 2048u));
 
   WorldTextureCollector tex_collector(backend, out_triangles, out_xds_textures_used, resident_check);

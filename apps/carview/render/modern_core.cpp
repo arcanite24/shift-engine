@@ -726,12 +726,14 @@ WorldMemoryBudget choose_world_memory_budget(uint64_t device_local_bytes, bool l
   } else {
     const uint64_t max_vert_bytes = (device_local_bytes >= (12ULL << 30)) ? (768ULL << 20) : (512ULL << 20);
     b.vertex_arena_bytes = std::clamp<uint64_t>(device_local_bytes / 10, 256ULL << 20, max_vert_bytes);
-    const uint64_t max_tex_bytes = (device_local_bytes >= (16ULL << 30))   ? (1536ULL << 20)
+    const uint64_t max_tex_bytes = (device_local_bytes >= (16ULL << 30))   ? (2048ULL << 20)
                                    : (device_local_bytes >= (12ULL << 30)) ? (1024ULL << 20)
                                    : (device_local_bytes >= (8ULL << 30))  ? (512ULL << 20)
                                                                            : (320ULL << 20);
     b.texture_lru_bytes = std::clamp<uint64_t>(device_local_bytes / 6, 192ULL << 20, max_tex_bytes);
-    b.texture_lru_count = 3584;
+    b.texture_lru_count = (device_local_bytes >= (16ULL << 30))  ? 7680u
+                          : (device_local_bytes >= (8ULL << 30)) ? 6144u
+                                                                 : 3584u;
   }
   const bool compact_env = low_preset || reflection_rate <= 0.25f;
   b.dyn_env_size = compact_env ? 128 : 256;

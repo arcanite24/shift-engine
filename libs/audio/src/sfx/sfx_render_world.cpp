@@ -21,152 +21,51 @@ float* resolve_shot_bus(float* const* buses, Bus b) {
   return bus;
 }
 
-void render_showcase_synth_block(uint8_t kind, float target_gain, float target_pitch, float pl, float pr,
-                                 float smooth_coef, int rate, int frames, float* out_bus, double& phase, double& lfo,
-                                 float& lp, uint32_t& rng, float& v_gain, float& v_pitch, float& v_left,
-                                 float& v_right) {
-  constexpr double kTwoPi = 6.283185307179586;
-  const double inv_rate = 1.0 / double(rate);
-  for (int f = 0; f < frames; ++f) {
-    v_gain += (target_gain - v_gain) * smooth_coef;
-    v_pitch += (target_pitch - v_pitch) * smooth_coef;
-    v_left += (pl - v_left) * smooth_coef;
-    v_right += (pr - v_right) * smooth_coef;
-    rng ^= rng << 13;
-    rng ^= rng >> 17;
-    rng ^= rng << 5;
-    const float noise = float(int32_t(rng)) * (1.0f / 2147483648.0f);
-    float sig = 0.0f;
-    if (kind == 4) {
-      lfo += kTwoPi * 14.0 * double(v_pitch) * inv_rate;
-      phase += kTwoPi * 520.0 * double(v_pitch) * inv_rate;
-      const float slap = 0.55f + 0.45f * std::pow(std::max(0.0f, std::sin(float(lfo))), 2.0f);
-      lp += (noise - lp) * 0.09f;
-      sig = (lp * 1.4f * slap + 0.14f * std::sin(float(phase))) * 0.55f;
-    } else if (kind == 2) {
-      phase += kTwoPi * 1180.0 * double(v_pitch) * inv_rate;
-      lp += (noise - lp) * 0.18f;
-      sig = (lp * 1.1f + 0.18f * std::sin(float(phase))) * 0.50f;
-    } else if (kind == 1) {
-      lfo += kTwoPi * 0.35 * inv_rate;
-      const float burst = std::clamp(std::sin(float(lfo)) * 2.5f - 0.8f, 0.0f, 1.0f);
-      lp += (noise - lp) * 0.12f;
-      sig = lp * (0.65f + 1.40f * burst) * 0.60f;
-    } else {
-      phase += kTwoPi * (kind == 3 ? 68.0 : 92.0) * double(v_pitch) * inv_rate;
-      lp += (noise - lp) * 0.08f;
-      sig = (0.42f * std::sin(float(phase)) + 0.28f * std::sin(float(phase * 2.0)) +
-             0.15f * std::sin(float(phase * 3.0)) + 0.25f * lp) *
-            0.45f;
-    }
-    if (phase > 1e6) phase = std::fmod(phase, kTwoPi);
-    if (lfo > 1e6) lfo = std::fmod(lfo, kTwoPi);
-    const float out_s = sig * v_gain;
-    out_bus[2 * f] += out_s * v_left;
-    out_bus[2 * f + 1] += out_s * v_right;
-  }
-  if (v_gain < 1e-6f) v_gain = 0.0f;
-}
-
 }  // namespace
 
 void SfxEngineOps::render_showcase_and_fireworks(SfxEngine& eng, const SfxRenderCtx& ctx) {
   const auto& st = ctx.st;
-  if (float* other_bus = ctx.buses[int(Bus::kOtherCars)]) {
-    if (ctx.sim_live && st.showcase.active) {
-      const Vec3f sc_lp = clamp_audio_position(st.listener_pos);
-      const Vec3f sp = clamp_audio_position(st.showcase.pos);
-      const float dist = std::hypot(sp.x - sc_lp.x, sp.y - sc_lp.y, sp.z - sc_lp.z);
-      const float atten = std::clamp(1.0f / (1.0f + (dist / 42.0f) * (dist / 42.0f)), 0.0f, 1.0f) *
-                          std::clamp(1.0f - (dist - 180.0f) / 140.0f, 0.0f, 1.0f);
-      const float doppler =
-          compute_doppler_pitch(st.listener_pos, st.listener_vel, st.showcase.pos, st.showcase.vel, 1.0f);
-      float pl = 0.707f, pr = 0.707f;
-      compute_stereo_pan(st.listener_pos, st.listener_right, st.showcase.pos, pl, pr);
-      const float man_mod = 1.0f + 0.14f * std::clamp(std::fabs(st.showcase.bank), 0.0f, 1.0f) +
-                            0.12f * std::clamp(st.showcase.pitch, -0.5f, 0.8f);
-      const float spd_mod = 0.85f + 0.30f * std::clamp(st.showcase.speed_mps / 80.0f, 0.0f, 1.2f);
-      const float target_pitch = std::clamp(spd_mod * man_mod * doppler, 0.45f, 2.2f);
-      const float target_gain = 0.72f * atten * ctx.view_other;
-      SfxSoundId sid = SfxSoundId::kShowcaseP51;
-      if (st.showcase.kind == 1)
-        sid = SfxSoundId::kShowcaseBalloon;
-      else if (st.showcase.kind == 2)
-        sid = SfxSoundId::kShowcaseJet;
-      else if (st.showcase.kind == 3)
-        sid = eng.resolve_fallback(SfxSoundId::kShowcaseBiplane, SfxSoundId::kShowcaseP51);
-      else if (st.showcase.kind == 4)
-        sid = eng.resolve_fallback(SfxSoundId::kShowcaseHeli, SfxSoundId::kShowcaseP51);
-      eng.last_showcase_id_ = sid;
-      eng.last_showcase_kind_ = st.showcase.kind;
-      const PcmSample* sc_pcm = eng.samples_[size_t(sid)];
-      if (sc_pcm && !sc_pcm->empty()) {
-        eng.last_showcase_used_synth_ = false;
-        eng.mix_loop(eng.showcase_voice_, sid, target_gain, target_pitch, pl, pr, other_bus, ctx.frames);
-      } else if ((eng.procedural_mode_ || sid == SfxSoundId::kShowcaseJet) &&
-                 (target_gain > 1e-4f || eng.showcase_voice_.gain > 1e-4f)) {
-        eng.last_showcase_used_synth_ = true;
-        render_showcase_synth_block(st.showcase.kind, target_gain, target_pitch, pl, pr, eng.smooth_, eng.rate_,
-                                    ctx.frames, other_bus, eng.showcase_synth_phase_, eng.showcase_synth_lfo_,
-                                    eng.showcase_synth_lp_, eng.showcase_synth_rng_, eng.showcase_voice_.gain,
-                                    eng.showcase_voice_.pitch, eng.showcase_voice_.left, eng.showcase_voice_.right);
-      }
-    } else if (eng.showcase_voice_.gain > 1e-4f) {
-      const float fade_smooth = float(1.0 - std::exp(-1.0 / (0.003 * double(eng.rate_))));
-      if (eng.last_showcase_used_synth_) {
-        render_showcase_synth_block(eng.last_showcase_kind_, 0.0f, eng.showcase_voice_.pitch, eng.showcase_voice_.left,
-                                    eng.showcase_voice_.right, fade_smooth, eng.rate_, ctx.frames, other_bus,
-                                    eng.showcase_synth_phase_, eng.showcase_synth_lfo_, eng.showcase_synth_lp_,
-                                    eng.showcase_synth_rng_, eng.showcase_voice_.gain, eng.showcase_voice_.pitch,
-                                    eng.showcase_voice_.left, eng.showcase_voice_.right);
-      } else {
-        const float saved = eng.smooth_;
-        eng.smooth_ = fade_smooth;
-        eng.mix_loop(eng.showcase_voice_, eng.last_showcase_id_, 0.0f, eng.showcase_voice_.pitch,
-                     eng.showcase_voice_.left, eng.showcase_voice_.right, other_bus, ctx.frames);
-        eng.smooth_ = saved;
-      }
-    } else {
-      eng.showcase_voice_.gain = 0.0f;
+  float* other_bus = ctx.buses[int(Bus::kOtherCars)];
+  if (!other_bus) return;
+  if (ctx.sim_live && st.showcase.active) {
+    const Vec3f sc_lp = clamp_audio_position(st.listener_pos);
+    const Vec3f sp = clamp_audio_position(st.showcase.pos);
+    const float dist = std::hypot(sp.x - sc_lp.x, sp.y - sc_lp.y, sp.z - sc_lp.z);
+    const float atten = std::clamp(1.0f / (1.0f + (dist / 42.0f) * (dist / 42.0f)), 0.0f, 1.0f) *
+                        std::clamp(1.0f - (dist - 180.0f) / 140.0f, 0.0f, 1.0f);
+    const float doppler =
+        compute_doppler_pitch(st.listener_pos, st.listener_vel, st.showcase.pos, st.showcase.vel, 1.0f);
+    float pl = 0.707f, pr = 0.707f;
+    compute_stereo_pan(st.listener_pos, st.listener_right, st.showcase.pos, pl, pr);
+    const float man_mod = 1.0f + 0.14f * std::clamp(std::fabs(st.showcase.bank), 0.0f, 1.0f) +
+                          0.12f * std::clamp(st.showcase.pitch, -0.5f, 0.8f);
+    const float spd_mod = 0.85f + 0.30f * std::clamp(st.showcase.speed_mps / 80.0f, 0.0f, 1.2f);
+    const float target_pitch = std::clamp(spd_mod * man_mod * doppler, 0.45f, 2.2f);
+    const float target_gain = 0.72f * atten * ctx.view_other;
+    SfxSoundId sid = SfxSoundId::kShowcaseP51;
+    if (st.showcase.kind == 1)
+      sid = eng.resolve_fallback(SfxSoundId::kShowcaseBalloon, SfxSoundId::kShowcaseP51);
+    else if (st.showcase.kind == 2)
+      sid = eng.resolve_fallback(SfxSoundId::kShowcaseJet, SfxSoundId::kShowcaseP51);
+    else if (st.showcase.kind == 3)
+      sid = eng.resolve_fallback(SfxSoundId::kShowcaseBiplane, SfxSoundId::kShowcaseP51);
+    else if (st.showcase.kind == 4)
+      sid = eng.resolve_fallback(SfxSoundId::kShowcaseHeli, SfxSoundId::kShowcaseP51);
+    eng.last_showcase_id_ = sid;
+    eng.last_showcase_kind_ = st.showcase.kind;
+    const PcmSample* sc_pcm = eng.samples_[size_t(sid)];
+    if (sc_pcm && !sc_pcm->empty()) {
+      eng.mix_loop(eng.showcase_voice_, sid, target_gain, target_pitch, pl, pr, other_bus, ctx.frames);
     }
-  }
-
-  float* fw_bus = ctx.buses[int(Bus::kAmbience)]
-                      ? ctx.buses[int(Bus::kAmbience)]
-                      : (ctx.buses[int(Bus::kCollision)] ? ctx.buses[int(Bus::kCollision)]
-                                                         : (ctx.buses[int(Bus::kWind)] ? ctx.buses[int(Bus::kWind)]
-                                                                                       : ctx.buses[int(Bus::kEngine)]));
-  if (!fw_bus) return;
-  const float inv_rate_f = 1.0f / float(eng.rate_);
-  const float fw_scale = ctx.sim_live ? ctx.view_amb : 0.0f;
-  for (auto& fw : eng.firework_voices_) {
-    if (!fw.active) continue;
-    for (int f = 0; f < ctx.frames; ++f) {
-      if (fw.elapsed >= fw.total_frames) {
-        fw.active = false;
-        break;
-      }
-      const float t_s = float(fw.elapsed) * inv_rate_f;
-      const float attack = std::min(1.0f, t_s * 240.0f);
-      fw.thump_phase += 6.2831853f * fw.thump_freq * std::exp(-t_s * 4.5f) * inv_rate_f;
-      if (fw.thump_phase > 628.31853f) fw.thump_phase -= 628.31853f;
-      const float thump = std::sin(fw.thump_phase) * std::exp(-t_s * 13.5f) * attack * 0.72f;
-      fw.rng ^= fw.rng << 13;
-      fw.rng ^= fw.rng >> 17;
-      fw.rng ^= fw.rng << 5;
-      const float noise = float(int32_t(fw.rng)) * (1.0f / 2147483648.0f);
-      fw.crackle_lp += (noise - fw.crackle_lp) * 0.28f;
-      const float sparkle =
-          (t_s > 0.065f && (fw.rng & 0x1Fu) == 0u) ? (noise * std::exp(-(t_s - 0.065f) * 3.0f) * 0.90f) : 0.0f;
-      fw.lp_z +=
-          (thump + (noise - fw.crackle_lp) * std::exp(-t_s * 5.2f) * attack * 0.65f + sparkle - fw.lp_z) * fw.lp_alpha;
-      const float out_s = fw.lp_z * fw.gain * fw_scale;
-      if (std::isfinite(out_s)) {
-        fw_bus[2 * f] += out_s * fw.left;
-        fw_bus[2 * f + 1] += out_s * fw.right;
-      }
-      ++fw.elapsed;
-    }
+  } else if (eng.showcase_voice_.gain > 1e-4f) {
+    const float fade_smooth = float(1.0 - std::exp(-1.0 / (0.003 * double(eng.rate_))));
+    const float saved = eng.smooth_;
+    eng.smooth_ = fade_smooth;
+    eng.mix_loop(eng.showcase_voice_, eng.last_showcase_id_, 0.0f, eng.showcase_voice_.pitch, eng.showcase_voice_.left,
+                 eng.showcase_voice_.right, other_bus, ctx.frames);
+    eng.smooth_ = saved;
+  } else {
+    eng.showcase_voice_.gain = 0.0f;
   }
 }
 

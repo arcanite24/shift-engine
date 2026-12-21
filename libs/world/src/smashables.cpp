@@ -109,9 +109,8 @@ bool decode_rmb_to_debris_model(const fh1::RenderModel& model, uint32_t member, 
   out.box_min = {1e30f, 1e30f, 1e30f};
   out.box_max = {-1e30f, -1e30f, -1e30f};
   const std::vector<uint32_t>* texture_list = nullptr;
-  if (member >= 1 && member - 1 < table.model_textures.size()) {
-    texture_list = &table.model_textures[member - 1];
-  }
+  const uint32_t tex_idx = (member >= 1) ? (member - 1u) : 0u;
+  if (tex_idx < table.model_textures.size()) texture_list = &table.model_textures[tex_idx];
 
   std::unordered_map<uint64_t, size_t> submesh_by_key;
   size_t submesh_number = 0;
@@ -200,8 +199,7 @@ bool decode_rmb_to_debris_model(const fh1::RenderModel& model, uint32_t member, 
           const auto t = fh1::rmb_texcoord(vptr + layout.texcoord[0]);
           dv.uv = {uv_scale[0] + uv_scale[2] * t[0], uv_scale[1] + uv_scale[3] * t[1]};
         }
-        dv.rgba = layout.colour >= 0 ? fh1::rmb_colour(vptr + layout.colour)
-                                     : std::array<uint8_t, 4>{255, 255, 255, 255};
+        dv.rgba = std::array<uint8_t, 4>{255, 255, 255, 255};
         return dv;
       };
 
@@ -209,14 +207,18 @@ bool decode_rmb_to_debris_model(const fh1::RenderModel& model, uint32_t member, 
         DebrisModelVertex v0 = fetch(tri[t]);
         DebrisModelVertex v1 = fetch(tri[t + 1]);
         DebrisModelVertex v2 = fetch(tri[t + 2]);
+        const float e1[3] = {v1.pos[0] - v0.pos[0], v1.pos[1] - v0.pos[1], v1.pos[2] - v0.pos[2]};
+        const float e2[3] = {v2.pos[0] - v0.pos[0], v2.pos[1] - v0.pos[1], v2.pos[2] - v0.pos[2]};
+        const float nx = e1[1] * e2[2] - e1[2] * e2[1], ny = e1[2] * e2[0] - e1[0] * e2[2],
+                    nz = e1[0] * e2[1] - e1[1] * e2[0];
         if (layout.normal < 0) {
-          const float e1[3] = {v1.pos[0] - v0.pos[0], v1.pos[1] - v0.pos[1], v1.pos[2] - v0.pos[2]};
-          const float e2[3] = {v2.pos[0] - v0.pos[0], v2.pos[1] - v0.pos[1], v2.pos[2] - v0.pos[2]};
-          const float nx = e1[1] * e2[2] - e1[2] * e2[1];
-          const float ny = e1[2] * e2[0] - e1[0] * e2[2];
-          const float nz = e1[0] * e2[1] - e1[1] * e2[0];
           const float l = std::sqrt(nx * nx + ny * ny + nz * nz);
           if (l > 1e-6f) v0.normal = v1.normal = v2.normal = {nx / l, ny / l, nz / l};
+        } else if (nx * (v0.normal[0] + v1.normal[0] + v2.normal[0]) +
+                       ny * (v0.normal[1] + v1.normal[1] + v2.normal[1]) +
+                       nz * (v0.normal[2] + v1.normal[2] + v2.normal[2]) <
+                   0.0f) {
+          std::swap(v1, v2);
         }
         if (decal != 0) {
           // Offset coplanar DEPTHBIAS/DECAL sign-face meshes slightly outward along their
@@ -240,14 +242,12 @@ bool decode_rmb_to_debris_model(const fh1::RenderModel& model, uint32_t member, 
   }
   return true;
 }
-
 int64_t spatial_key_1m(float x, float y, float z) {
   const int64_t ix = int64_t(std::floor(x));
   const int64_t iy = int64_t(std::floor(y * 0.5f));
   const int64_t iz = int64_t(std::floor(z));
   return (ix * 73856093ll) ^ (iy * 19349663ll) ^ (iz * 83492791ll);
 }
-
 int part_index_of(std::string_view physics_type) {
   const size_t d1 = physics_type.find('.');
   if (d1 == std::string_view::npos) return 0;
@@ -256,13 +256,11 @@ int part_index_of(std::string_view physics_type) {
   if (mid.empty() || !std::isdigit(static_cast<unsigned char>(mid[0]))) return 0;
   return std::atoi(std::string(mid).c_str());
 }
-
 std::string to_lower(std::string_view s) {
   std::string out(s);
   for (char& c : out) c = char(std::tolower(static_cast<unsigned char>(c)));
   return out;
 }
-
 std::string read_text_file(const std::filesystem::path& path) {
   std::ifstream f(path, std::ios::binary);
   if (!f) return {};
@@ -270,7 +268,6 @@ std::string read_text_file(const std::filesystem::path& path) {
   ss << f.rdbuf();
   return ss.str();
 }
-
 bool read_attr(std::string_view tag, std::string_view name, std::string& out) {
   for (size_t p = tag.find(name); p != std::string_view::npos; p = tag.find(name, p + 1)) {
     if (p == 0 || (tag[p - 1] != ' ' && tag[p - 1] != '\t' && tag[p - 1] != '\n' && tag[p - 1] != '\r')) continue;
@@ -287,21 +284,18 @@ bool read_attr(std::string_view tag, std::string_view name, std::string& out) {
   }
   return false;
 }
-
 bool read_attr_f(std::string_view tag, std::string_view name, float& out) {
   std::string v;
   if (!read_attr(tag, name, v)) return false;
   out = float(std::atof(v.c_str()));
   return true;
 }
-
 bool read_attr_i(std::string_view tag, std::string_view name, int& out) {
   std::string v;
   if (!read_attr(tag, name, v)) return false;
   out = std::atoi(v.c_str());
   return true;
 }
-
 size_t find_tag(std::string_view xml, std::string_view name, size_t from, size_t to) {
   const std::string open = "<" + std::string(name);
   for (size_t p = xml.find(open, from); p != std::string_view::npos && p < to; p = xml.find(open, p + 1)) {
@@ -1128,6 +1122,7 @@ const PropPhysicsDef* SmashableWorld::match_definition(const CollObjPlacement& p
   }
   const bool is_binoculars = st.find("binocular") != std::string::npos;
   if (st.find("sign") != std::string::npos || st.find("pole") != std::string::npos ||
+      st.find("streetlight") != std::string::npos || st.find("lamp") != std::string::npos ||
       st.find("arrow") != std::string::npos || (!is_binoculars && st.find("bin") != std::string::npos) ||
       is_binoculars) {
     if (const auto* d = find_by_surface(61)) return d;
@@ -1408,9 +1403,10 @@ bool SmashableWorld::read_texture(uint32_t record, fh1::WorldTexture& out, std::
   auto& src = const_cast<fh1::MemberSource&>(impl_->source);
   if (t.type == fh1::kPvsTextureBix) {
     std::snprintf(name, sizeof name, "_0x%08x.bix", t.id);
-    std::string base = name;
+    std::string base(name);
     base.insert(base.size() - 4, "_b");
-    ok = src.read(name, a, error) && src.read(base, b, error) && fh1::decode_bix(a, b, out, error, &exact);
+    (void)src.read(base, b, nullptr);
+    ok = src.read(name, a, error) && fh1::decode_bix(a, b, out, error, &exact);
   } else if (t.type == fh1::kPvsTextureCaff) {
     std::snprintf(name, sizeof name, "_0x%08x.bin", t.id);
     ok = src.read(name, a, error) && fh1::decode_caff(a, out, error, &exact);
@@ -1428,7 +1424,7 @@ bool SmashableWorld::read_texture(uint32_t record, fh1::WorldTexture& out, std::
     const auto& s = it->second;
     return fh1::decode_bundle_entry({record, s.width, s.height, s.levels, s.format_word, s.payload}, out, error);
   }
-  return ok && exact;
+  return ok && !out.blocks.levels.empty();
 }
 
 bool SmashableWorld::load(const std::filesystem::path& media_dir, const std::filesystem::path& world_dir,

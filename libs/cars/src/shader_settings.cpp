@@ -173,6 +173,11 @@ bool parse_finish_block(std::string_view scope, ShaderFinishParams& out) {
   any |= find_tag_value(scope, scope_low, "MetalBias", out.metal_bias);
   any |= find_tag_value(scope, scope_low, "MetalScale", out.metal_scale);
   any |= find_tag_value(scope, scope_low, "GaugeEmissiveScale", out.gauge_emissive_scale);
+  any |= find_tag_value(scope, scope_low, "MinShadowValue", out.min_shadow_value);
+  any |= find_tag_rgb(scope, scope_low, "TwoToneColor", out.two_tone_color);
+  any |= find_tag_value(scope, scope_low, "TwoTonePower", out.two_tone_power);
+  any |= find_tag_value(scope, scope_low, "TwoToneBias", out.two_tone_bias);
+  any |= find_tag_value(scope, scope_low, "TwoToneScale", out.two_tone_scale);
   return any;
 }
 
@@ -311,10 +316,54 @@ bool parse_car_shader_settings_xml(std::string_view xml, CarShaderOverrides& out
     out.has_cockpit_bump_plastic_scale = true;
     any = true;
   }
+  any |= parse_technique_scalar(xml, xml_low, "cockpit_bump_leather", {"CockpitBumpScale"},
+                                out.cockpit_bump_leather_normal_scale);
+  any |= parse_technique_scalar(xml, xml_low, "cockpit_bump_plastic", {"CockpitBumpScale"},
+                                out.cockpit_bump_plastic_normal_scale);
+  any |= parse_technique_scalar(xml, xml_low, "cockpit_bump_stitching", {"CockpitBumpScale"},
+                                out.cockpit_bump_stitching_normal_scale);
+  any |= parse_technique_scalar(xml, xml_low, "chrome", {"ChromeDiffuseScale"}, out.chrome_diffuse_scale);
+  any |= parse_technique_scalar(xml, xml_low, "chrome", {"CubeScale", "SpecularCubeScalar"}, out.chrome_cube_scale);
+  any |= parse_technique_scalar(xml, xml_low, "carbon_fiber", {"CarbonFiberScale"}, out.carbon_fiber_scale);
+  any |= parse_technique_scalar(xml, xml_low, "caliper", {"PaintScale"}, out.caliper_paint_scale);
+  any |= parse_technique_scalar(xml, xml_low, "frontwindow", {"GlassMaxOpacity"}, out.glass_max_opacity);
+  any |= parse_technique_scalar(xml, xml_low, "window", {"GlassMaxOpacity"}, out.glass_max_opacity);
+  any |= parse_technique_scalar(xml, xml_low, "glass", {"GlassMaxOpacity"}, out.glass_max_opacity);
+  any |= parse_technique_scalar(xml, xml_low, "frontwindow", {"FresnelIndex"}, out.glass_fresnel_index);
+  any |= parse_technique_scalar(xml, xml_low, "glass", {"FresnelIndex"}, out.glass_fresnel_index);
+  any |= parse_technique_scalar(xml, xml_low, "frontwindow", {"WindshieldReflectionScale"},
+                                out.windshield_reflection_scale);
+  any |= parse_technique_scalar(xml, xml_low, "textured_reflector", {"PaintScale", "ReflectionScale"},
+                                out.textured_reflector_scale);
+  if (const std::string_view gblk = find_technique_block(xml, xml_low, "glass"); !gblk.empty()) {
+    const std::string g_low = shift::core::lower_ascii(gblk);
+    std::array<float, 3> rgb{out.glass_color[0], out.glass_color[1], out.glass_color[2]};
+    if (find_tag_rgb(gblk, g_low, "GlassColor", rgb)) {
+      out.glass_color[0] = rgb[0];
+      out.glass_color[1] = rgb[1];
+      out.glass_color[2] = rgb[2];
+      any = true;
+    }
+  }
+  if (const std::string_view lgblk = find_technique_block(xml, xml_low, "lights_glass"); !lgblk.empty()) {
+    const std::string lg_low = shift::core::lower_ascii(lgblk);
+    std::array<float, 3> rgb{out.lights_glass_color[0], out.lights_glass_color[1], out.lights_glass_color[2]};
+    if (find_tag_rgb(lgblk, lg_low, "GlassColor", rgb)) {
+      out.lights_glass_color[0] = rgb[0];
+      out.lights_glass_color[1] = rgb[1];
+      out.lights_glass_color[2] = rgb[2];
+      any = true;
+    }
+  }
+  any |= parse_lamp_glass_block(xml, xml_low, "lights_glass", out.lights_glass);
   any |= parse_lamp_glass_block(xml, xml_low, "lights_gls_noemit", out.lights_gls_noemit);
   any |= parse_lamp_glass_block(xml, xml_low, "lights_gls_taillight2S", out.lights_gls_taillight2s);
   any |= parse_lamp_glass_block(xml, xml_low, "lights_gls_tail_light", out.lights_gls_tail_light);
   any |= parse_lamp_glass_block(xml, xml_low, "lights_gls_reverse_light", out.lights_gls_reverse_light);
+  any |= parse_lamp_glass_block(xml, xml_low, "lights_gls_indicator_left", out.lights_gls_indicator_left);
+  any |= parse_lamp_glass_block(xml, xml_low, "lights_gls_indicator_right", out.lights_gls_indicator_right);
+  any |= parse_lamp_glass_block(xml, xml_low, "lights_gls_oldhead", out.lights_gls_oldhead);
+  any |= parse_lamp_glass_block(xml, xml_low, "lights_gls_taillightst", out.lights_gls_taillightst);
   if (any) out.loaded_any = true;
   return any;
 }

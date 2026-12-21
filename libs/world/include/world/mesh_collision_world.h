@@ -15,6 +15,7 @@ class ICollisionWorld {
  public:
   virtual ~ICollisionWorld() = default;
   virtual const drive::Ground* ground() const = 0;
+  virtual std::shared_ptr<const drive::Ground> ground_shared() const { return {}; }
   virtual size_t triangle_count() const = 0;
   virtual bool sample_height(double x, double z, double& out_y, int* out_surface = nullptr) const = 0;
 };
@@ -25,8 +26,13 @@ class MeshCollisionWorld final : public ICollisionWorld, private drive::Ground {
   void build_from_tiles(const std::vector<ft360::FizTile>& tiles);
   void build_flat_fallback(float half_extent = 500.0f, float y = 0.0f);
   void set_ground(std::shared_ptr<drive::MeshGround> mesh);
+  std::shared_ptr<drive::MeshGround> swap_ground(std::shared_ptr<drive::MeshGround> mesh);
   void set_route_ground(std::shared_ptr<drive::MeshGround> mesh);
   const drive::Ground* ground() const override { return mesh_ || route_ ? this : nullptr; }
+  std::shared_ptr<const drive::Ground> ground_shared() const override {
+    if (mesh_) return std::static_pointer_cast<const drive::Ground>(mesh_);
+    return std::static_pointer_cast<const drive::Ground>(route_);
+  }
   size_t triangle_count() const override {
     return (mesh_ ? mesh_->triangle_count() : 0) + (route_ ? route_->triangle_count() : 0);
   }

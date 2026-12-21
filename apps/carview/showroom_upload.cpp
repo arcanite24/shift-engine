@@ -1,24 +1,22 @@
-#include "render/world_material_residency.h"
-#include "showroom_internal.h"
-
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
-#include <cstring>
-#include <unordered_set>
 #include <cstdlib>
+#include <cstring>
 #include <limits>
-
+#include <unordered_set>
+#include "render/particle_gpu_pool.h"
+#include "render/showroom_driver_variants.h"
+#include "render/world_material_residency.h"
+#include "render/world_upload_scheduler.h"
+#include "showroom_internal.h"
 namespace carview {
 
 bool Showroom::upload(std::string& error) {
   modern::WorldMemoryBudget mem_budget =
       modern::choose_world_memory_budget(r_.device_local_bytes(), low_memory_mode_, reflection_rate_);
 #ifdef __ANDROID__
-  // Android devices share unified RAM across CPU & GPU, so device_local_bytes
-  // reports total RAM rather than dedicated VRAM. Keep generous texture LRU
-  // headroom (Festival/Beaumont draws use 600+ textures) so active world textures
-  // never thrash or evict mid-drive, while keeping total memory well below LMK.
+  // Android shares unified RAM; cap arena/LRU below LMK while preserving 600+ active textures.
   mem_budget.vertex_arena_bytes = std::min<uint64_t>(mem_budget.vertex_arena_bytes, low_memory_mode_ ? (64ULL << 20) : (96ULL << 20));
   mem_budget.texture_lru_bytes = std::min<uint64_t>(mem_budget.texture_lru_bytes, low_memory_mode_ ? (96ULL << 20) : (160ULL << 20));
   mem_budget.texture_lru_count = std::min<uint32_t>(mem_budget.texture_lru_count, low_memory_mode_ ? 1024u : 1536u);
@@ -47,9 +45,7 @@ bool Showroom::upload(std::string& error) {
   const auto pipe_t0 = std::chrono::steady_clock::now();
   if (!r_.ensure_shadow_map(error) || !create_pipelines(error)) return false;
   pipeline_compile_ms_ += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - pipe_t0).count();
-  // Merge rigid bodywork draws (identical material/push state) into contiguous index runs.
-  // Guest cars merge all non-wheel/non-cockpit draws; player car merges non-animated, non-glass
-  // solid bodywork draws (keeping detachable panels & back-to-front sorted glass panes separate).
+  // Merge same-material rigid bodywork draws (keeping animated/glass/detachable panels separate).
   if (!indices_.empty() && (!draws_.empty() || !far_draws_.empty())) {
     std::vector<uint32_t> merged_indices;
     merged_indices.reserve(indices_.size());
@@ -69,11 +65,8 @@ bool Showroom::upload(std::string& error) {
         if (d.cockpit_role >= 0 || d.detached || d.is_blur_rim || d.is_static_spoke) return false;
         if (!guest_) {
           if (d.anim_part != 0 || d.glass) return false;
-          // Preserve distinct part_name/bounds for exhaust tips, mirrors, and non-interior
-          // cockpit subparts used by exhaust_tips(), mirror region painting, and rear-mirror clipping.
-          // kInterior (klass==4) is skipped by record_player_mirror_rear() so same-material rigid
-          // cabin subparts can safely merge, and MergeKey already keys on (wheel, spins, is_rotor)
-          // so identical-material sub-draws on each wheel safely merge too.
+          // Keep exhaust/mirror/non-interior cockpit parts separate; kInterior (klass==4) and
+          // per-wheel same-material sub-draws safely merge.
           const uint32_t d_kl = uint32_t(d.push.params[0] + 0.5f);
           const std::string& pn = d.part_name;
           if (pn.find("exhaust") != std::string::npos || pn.find("mirror") != std::string::npos) {
@@ -152,15 +145,12 @@ bool Showroom::upload(std::string& error) {
           groups.push_back({false, {i}});
           continue;
         }
-        // On guest/AI cars, showroom_frag.glsl ignores region paint submat (1=hood, 2=wing, 3=mirrors)
-        // under kIsInstPass: normalize to 0 so all same-material painted body panels merge into 1 draw.
+        // Guest/AI instanced pass ignores region paint submat (1..3); normalize to 0 for merging.
         if (guest_ && !list[i].glass && uint32_t(list[i].push.params[0] + 0.5f) == 1u) {
           const uint32_t sm = uint32_t(std::max(list[i].push.params[2], 0.0f) + 0.5f);
           if (sm >= 1u && sm <= 3u) list[i].push.params[2] = 0.0f;
         }
-        // Normalize in-range [0,1] UV transforms in the merge key so multi-part car panels
-        // (hood, doors, fenders, bumpers, roof, trunk, glass) sharing a material collapse into
-        // a single draw call (baking per-part UV boxes into UNORM16 vertices only when merged).
+        // Normalize in-range [0,1] UV transforms so shared-material panels merge (baking UVs on merge).
         ShowroomPush key_push = list[i].push;
         const uint32_t fl = uint32_t(std::lround(key_push.params[1]));
         const uint32_t sm = uint32_t(std::max(key_push.params[2], 0.0f) + 0.5f);
@@ -262,9 +252,7 @@ bool Showroom::upload(std::string& error) {
     };
     compact_list(draws_);
     compact_list(far_draws_);
-    // Build a single contiguous rigid opaque body shadow span from far_draws_ (when present,
-    // else draws_) so each car casts its entire rigid body shadow in 1 draw call. Per-wheel /
-    // animated shadow slices are collected after sort_car_draws() so draw indices stay valid.
+    // Build one contiguous rigid body shadow span from far_draws_ (or draws_).
     shadow_body_first_ = 0;
     shadow_body_count_ = 0;
     shadow_wheel_slices_.clear();
@@ -355,7 +343,8 @@ bool Showroom::upload(std::string& error) {
       (!guest_ && !create_ubo_ring(headlights_ubo_, sizeof(HeadlightUbo), Renderer::kFramesInFlight, error)) ||
       (!guest_ && !create_dyn_buffer(overlay_buf_, kMaxOverlayVertices * sizeof(WorldVertex), error)) ||
       (!guest_ && !create_dyn_buffer(car_inst_buf_, kMaxCarInstances * sizeof(CarInstanceGpu), error,
-                                     VK_BUFFER_USAGE_STORAGE_BUFFER_BIT))) {
+                                     VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)) ||
+      !init_world_materials_gpu(error)) {
     error = "showroom buffers";
     return false;
   }
@@ -578,10 +567,10 @@ bool Showroom::upload(std::string& error) {
   VK_TRY(vkCreateDescriptorPool(r_.device_, &mat_pool, nullptr, &material_pool_), "material descriptor pool");
   VkDescriptorSetAllocateInfo alloc{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
   if (!guest_) {
-    // Frame/offscreen pool (per-slot frame/shadow/env sets + spare sets for zero-stall car hot-swaps).
+    // Frame/offscreen pool (per-slot frame/shadow/env sets + world cubemaps & material SSBOs).
     const VkDescriptorPoolSize sizes[3] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 512},
-                                           {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2560},
-                                           {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 256}};
+                                           {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 4096},
+                                           {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 512}};
     VkDescriptorPoolCreateInfo pool{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     pool.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
     pool.maxSets = 256;
@@ -687,7 +676,6 @@ bool Showroom::upload(std::string& error) {
     }
     vkUpdateDescriptorSets(r_.device_, 5, writes, 0, nullptr);
   }
-
   if (!guest_ && r_.gpu_driven_supported() && !std::getenv("SHIFT_NO_ARENA")) {
     // The GPU-driven world: arenas for the resident draws, bindless textures, compute culling.
     WorldGpu::Setup gs;
@@ -718,16 +706,13 @@ bool Showroom::upload(std::string& error) {
   if (guest_) return true;
   upload_ring_.r = &r_;
 #ifdef __APPLE__
-  // Keep MoltenVK 120 Hz frames smooth while draining newly streamed cliff/terrain textures quickly
-  // (images are pre-created off-thread and transitions are batched into 2 barriers).
+  // Keep MoltenVK 120 Hz smooth while draining newly streamed textures.
   upload_budget_ms_ = 0.95;
 #elif defined(__ANDROID__)
-  // Unified LPDDR5X on modern Android SoCs handles batched deferred copies quickly (images are
-  // pre-created off-thread and transitions batch into 2 barriers); 1.1 ms keeps 60/120 Hz smooth
-  // without 13 ms cmd_record spikes while draining newly streamed hill/terrain textures promptly.
+  // Keep Android 60/120 Hz smooth while draining newly streamed textures.
   upload_budget_ms_ = 1.1;
 #else
-  upload_budget_ms_ = 1.8;  // <= 2.0 ms/frame streaming upload budget (override via SHIFT_UPLOAD_BUDGET_MS)
+  upload_budget_ms_ = 1.5;  // <= 1.5 ms/frame streaming upload budget (SHIFT_UPLOAD_BUDGET_MS)
 #endif
   if (const char* ub = std::getenv("SHIFT_UPLOAD_BUDGET_MS"); ub && *ub) {
     const double v = std::atof(ub);
@@ -755,9 +740,7 @@ bool Showroom::upload(std::string& error) {
     release_retired();
     pump_deferred_uploads(cmd);
     if (world_lit_) {
-      // The drive / outdoor hub preview: both the player car and guest instances
-      // (Event Car Select, Garage, Autoshow, AI/traffic) need world sun & up populated
-      // even when draw_car_ is false (otherwise opaque_inst_ normalizes zero drive.xyz -> NaN!).
+      // Populate world sun & up even when draw_car_ is false so instanced cars don't normalize zero.
       for (int k = 0; k < 3; ++k) frame_.key_light[k] = world_sun_[k], frame_.drive[k] = world_up_[k];
       frame_.key_light[3] = 1.0f;
       frame_.fill_light[3] = 0.0f;
@@ -926,19 +909,19 @@ bool Showroom::upload(std::string& error) {
       }
       uint32_t written = 0;
       for (Showroom* g : groups) {
+        bool have_cached_lamps = false;
+        drive::LampShaderVectors cached_lamps{};
+        float cached_rgb[40][3]{};
         auto write_one = [&](const Instance& in) {
           if (written >= kMaxCarInstances) return;
           CarInstanceGpu& ci = dst[written++];
           std::memcpy(ci.model, in.model, sizeof ci.model);
           for (int k = 0; k < 3; ++k) ci.stripe[k] = g->stripe_[k];
-          // CAR-29: Per-instance paint finish override in stripe.w (0 = default, 1..8 = PaintFinish + 1).
           ci.stripe[3] = (in.paint_finish >= 0 && in.paint_finish < int(cars::PaintFinish::kCount))
                              ? float(int(in.paint_finish) + 1)
                              : 0.0f;
           const float fa = std::clamp(in.fade_alpha, 0.0f, 1.0f);
           ci.pad[0] = fa;
-          // Pack per-instance 4 damage zones (6-bit each -> exact 24-bit int in float32),
-          // scratch intensity, and (body_dirt, tyre_dirt) (8-bit each -> exact 16-bit int in float32).
           const uint32_t dz0 = uint32_t(std::clamp(int(std::lround(in.damage_zones[0] * 63.0f)), 0, 63));
           const uint32_t dz1 = uint32_t(std::clamp(int(std::lround(in.damage_zones[1] * 63.0f)), 0, 63));
           const uint32_t dz2 = uint32_t(std::clamp(int(std::lround(in.damage_zones[2] * 63.0f)), 0, 63));
@@ -949,22 +932,24 @@ bool Showroom::upload(std::string& error) {
           const uint32_t td8 = uint32_t(std::clamp(int(std::lround(in.tyre_dirt * 255.0f)), 0, 255));
           ci.pad[3] = float(bd8 | (td8 << 8u));
           const drive::LampShaderVectors& active_lamps = in.has_lamps ? in.lamps : g->lamp_vectors_;
-          for (uint32_t ch = 0; ch < 40; ++ch) {
-            if (ch == 0) {
-              if (in.has_paint) {
-                ci.lamp_rgb[0][0] = in.paint_rgb[0];
-                ci.lamp_rgb[0][1] = in.paint_rgb[1];
-                ci.lamp_rgb[0][2] = in.paint_rgb[2];
-                ci.lamp_rgb[0][3] = 1.0f;
-              } else {
-                ci.lamp_rgb[0][0] = ci.lamp_rgb[0][1] = ci.lamp_rgb[0][2] = ci.lamp_rgb[0][3] = 0.0f;
-              }
-            } else {
-              const auto rgb = drive::evaluate_lamp_emission(static_cast<drive::LampChannel>(ch), active_lamps,
-                                                             g->lamp_colors_);
-              ci.lamp_rgb[ch][0] = rgb[0] * fa, ci.lamp_rgb[ch][1] = rgb[1] * fa, ci.lamp_rgb[ch][2] = rgb[2] * fa,
-              ci.lamp_rgb[ch][3] = 1.0f;
+          if (!have_cached_lamps || std::memcmp(&active_lamps, &cached_lamps, sizeof(cached_lamps)) != 0) {
+            cached_lamps = active_lamps;
+            have_cached_lamps = true;
+            for (uint32_t ch = 1; ch < 40; ++ch) {
+              const auto rgb =
+                  drive::evaluate_lamp_emission(static_cast<drive::LampChannel>(ch), active_lamps, g->lamp_colors_);
+              cached_rgb[ch][0] = rgb[0], cached_rgb[ch][1] = rgb[1], cached_rgb[ch][2] = rgb[2];
             }
+          }
+          if (in.has_paint) {
+            ci.lamp_rgb[0][0] = in.paint_rgb[0], ci.lamp_rgb[0][1] = in.paint_rgb[1],
+            ci.lamp_rgb[0][2] = in.paint_rgb[2], ci.lamp_rgb[0][3] = 1.0f;
+          } else {
+            ci.lamp_rgb[0][0] = ci.lamp_rgb[0][1] = ci.lamp_rgb[0][2] = ci.lamp_rgb[0][3] = 0.0f;
+          }
+          for (uint32_t ch = 1; ch < 40; ++ch) {
+            ci.lamp_rgb[ch][0] = cached_rgb[ch][0] * fa, ci.lamp_rgb[ch][1] = cached_rgb[ch][1] * fa,
+            ci.lamp_rgb[ch][2] = cached_rgb[ch][2] * fa, ci.lamp_rgb[ch][3] = 1.0f;
           }
         };
         // Pack fully opaque instances first (fast batched draw), then fading instances.
@@ -1007,6 +992,7 @@ bool Showroom::upload(std::string& error) {
         }
       }
     }
+    sync_world_materials_ssbo();
     if (shadows) {
       write_frame_ubo(shadow_frame_buffer_, fslot, shadow_frame_);
       if (shadow_frame_mid_buffer_.ready())
@@ -1032,22 +1018,8 @@ bool Showroom::upload(std::string& error) {
         r_.mark(cmd, "rt_bvh");
       }
     }
-    const uint32_t cur_tgen = r_.target_recreate_count();
-    if (vfx_ready_ && particle_set_ && r_.depth_resolved_view() &&
-        (r_.depth_resolved_view() != particle_bound_depth_ || particle_bound_target_gen_ != cur_tgen)) {
-      particle_bound_depth_ = r_.depth_resolved_view();
-      particle_bound_target_gen_ = cur_tgen;
-      // WLD-31: Bind dedicated NEAREST + CLAMP_TO_EDGE depth sampler for D32_SFLOAT scene_depth.
-      VkDescriptorImageInfo depth_info{particle_depth_sampler_ ? particle_depth_sampler_ : particle_sampler_,
-                                       particle_bound_depth_,
-                                       VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
-      VkWriteDescriptorSet wd{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-      wd.dstSet = particle_set_;
-      wd.dstBinding = 1;
-      wd.descriptorCount = 1;
-      wd.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-      wd.pImageInfo = &depth_info;
-      vkUpdateDescriptorSets(r_.device_, 1, &wd, 0, nullptr);
+    if (vfx_ready_ && particle_gpu_pool_ && r_.depth_resolved_view()) {
+      particle_gpu_pool_->sync_depth_view(r_.device_, r_.depth_resolved_view(), r_.target_recreate_count());
     }
     if (extra_before_hook_) extra_before_hook_(cmd);
   };
@@ -1138,7 +1110,6 @@ bool Showroom::upload(std::string& error) {
   return true;
 }
 
-
 bool Showroom::create_dyn_buffer(DynBuffer& d, VkDeviceSize cap, std::string& error, VkBufferUsageFlags usage) {
   const VkMemoryPropertyFlags host_flags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
   d.cap = cap;
@@ -1150,7 +1121,10 @@ bool Showroom::create_dyn_buffer(DynBuffer& d, VkDeviceSize cap, std::string& er
   }
   d.cpu.assign(size_t(cap), 0);
   d.ver = 1;
-  for (auto& v : d.slot_ver) v = 0;
+  for (uint32_t i = 0; i < Renderer::kFramesInFlight; ++i) {
+    d.slot_ver[i] = 0;
+    d.slot_bytes[i] = 0;
+  }
   return true;
 }
 
@@ -1163,11 +1137,12 @@ void Showroom::destroy_dyn_buffer(DynBuffer& d) {
 
 VkDeviceSize Showroom::dyn_sync(DynBuffer& d, VkDeviceSize used_bytes) {
   const uint32_t slot = r_.frame_slot();
-  const VkDeviceSize at = d.cap * slot;
-  if (d.slot_ver[slot] != d.ver && d.gpu) {
-    // This slot's previous frame is done (draw_frame waited its fence).
-    std::memcpy(static_cast<uint8_t*>(d.gpu) + at, d.cpu.data(), size_t(std::min(used_bytes, d.cap)));
+  const VkDeviceSize at = d.cap * slot, want = std::min(used_bytes, d.cap);
+  if (d.gpu && (d.slot_ver[slot] != d.ver || want > d.slot_bytes[slot])) {
+    const VkDeviceSize from = (d.slot_ver[slot] == d.ver) ? d.slot_bytes[slot] : 0u;
+    std::memcpy(static_cast<uint8_t*>(d.gpu) + at + from, d.cpu.data() + from, size_t(want - from));
     d.slot_ver[slot] = d.ver;
+    d.slot_bytes[slot] = want;
   }
   return at;
 }
@@ -1276,7 +1251,7 @@ void Showroom::queue_deferred_world_texture(std::shared_ptr<const WorldTextureDa
     return;
   }
   world_material_residency::set_state(this, rec, TextureResidencyState::kDecoded);
-  deferred_world_textures_.push_back(std::move(entry));
+  world_upload_scheduler::enqueue_deferred_texture(this, rec, deferred_world_textures_, std::move(entry));
 }
 
 size_t Showroom::deferred_upload_queue_size() const {
@@ -1297,9 +1272,9 @@ bool Showroom::has_or_queued_world_texture(uint32_t record) const {
 void Showroom::pump_deferred_uploads(VkCommandBuffer cmd) {
   {
     std::lock_guard<std::mutex> lock(deferred_uploads_mutex_);
-    if (deferred_world_textures_.empty()) return;
+    if (!world_upload_scheduler::prioritize_deferred_queue(this, deferred_world_textures_)) return;
   }
-  constexpr VkDeviceSize kDefaultRingBytes = 4ull << 20;  // 4 MiB per frame-in-flight ring slot
+  constexpr VkDeviceSize kDefaultRingBytes = 8ull << 20;  // 8 MiB per frame-in-flight ring slot
   const uint32_t slot_idx = r_.frame_slot() % Renderer::kFramesInFlight;
   UploadRingSlot& ring = upload_ring_.slots[slot_idx];
   if (!ring.mapped) {
@@ -1319,8 +1294,8 @@ void Showroom::pump_deferred_uploads(VkCommandBuffer cmd) {
   constexpr VkDeviceSize kMaxFrameBytes = 2ull << 20;
   constexpr uint32_t kMaxTexturesPerFrame = 6;
 #else
-  constexpr VkDeviceSize kMaxFrameBytes = 4ull << 20;  // Bounded 4 MiB/12 tex cap prevents draw_record_ms spikes
-  constexpr uint32_t kMaxTexturesPerFrame = 12;
+  constexpr VkDeviceSize kMaxFrameBytes = 6ull << 20;  // 6 MiB / 16 tex per frame drains 900 m streams quickly
+  constexpr uint32_t kMaxTexturesPerFrame = 16;
 #endif
   const auto budget_t0 = std::chrono::steady_clock::now();
   VkDeviceSize cursor = 0;
@@ -1339,7 +1314,6 @@ void Showroom::pump_deferred_uploads(VkCommandBuffer cmd) {
   all_copies.reserve(size_t(kMaxTexturesPerFrame) * 10u);
   std::vector<uint32_t> uploaded_records;
   uploaded_records.reserve(kMaxTexturesPerFrame);
-
   for (;;) {
     if (batch.size() >= kMaxTexturesPerFrame) break;
     if (upload_budget_ms_ > 0.0 && !batch.empty()) {
@@ -1409,7 +1383,6 @@ void Showroom::pump_deferred_uploads(VkCommandBuffer cmd) {
       }
       ring.capacity = new_cap;
     }
-
     GpuTexture image = entry.precreated;
     entry.precreated = {};
     std::string why;
@@ -1429,7 +1402,6 @@ void Showroom::pump_deferred_uploads(VkCommandBuffer cmd) {
         continue;
       }
     }
-
     VkDeviceSize write_at = aligned_cursor;
     auto* dst = static_cast<uint8_t*>(ring.mapped);
     const uint32_t first_copy = uint32_t(all_copies.size());
@@ -1443,19 +1415,11 @@ void Showroom::pump_deferred_uploads(VkCommandBuffer cmd) {
       all_copies.push_back(copy);
       write_at += level.data.size();
     }
-    PendingCopy pc{};
-    pc.record = entry.data->record;
-    pc.image = image;
-    pc.set = set;
-    pc.kept_levels = levels - skip;
-    pc.first_copy = first_copy;
-    pc.copy_count = uint32_t(all_copies.size()) - first_copy;
-    pc.kept_bytes = kept;
-    batch.push_back(pc);
-    uploaded_records.push_back(pc.record);
+    batch.push_back(
+        {entry.data->record, image, set, levels - skip, first_copy, uint32_t(all_copies.size()) - first_copy, kept});
+    uploaded_records.push_back(entry.data->record);
     cursor = write_at;
   }
-
   const uint32_t uploaded_count = uint32_t(batch.size());
   if (uploaded_count > 0) {
     // Batch all pre-copy and post-copy layout transitions into 2 pipeline barriers instead of 2*N.
@@ -1476,12 +1440,10 @@ void Showroom::pump_deferred_uploads(VkCommandBuffer cmd) {
     dep.imageMemoryBarrierCount = uploaded_count;
     dep.pImageMemoryBarriers = barriers.data();
     vkCmdPipelineBarrier2(cmd, &dep);
-
     for (uint32_t i = 0; i < uploaded_count; ++i) {
       vkCmdCopyBufferToImage(cmd, ring.staging.buffer, batch[i].image.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                              batch[i].copy_count, all_copies.data() + batch[i].first_copy);
     }
-
     for (uint32_t i = 0; i < uploaded_count; ++i) {
       VkImageMemoryBarrier2& b = barriers[i];
       b.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
@@ -1492,7 +1454,6 @@ void Showroom::pump_deferred_uploads(VkCommandBuffer cmd) {
       b.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     }
     vkCmdPipelineBarrier2(cmd, &dep);
-
     VkDeviceSize total_kept = 0;
     std::vector<GpuTexture> exhausted_images;
     {
@@ -1524,13 +1485,15 @@ void Showroom::pump_deferred_uploads(VkCommandBuffer cmd) {
           break;
         }
     if (needs_table_refresh) {
-      bool queue_empty = false;
+      bool more_queued = false;
       {
         std::lock_guard<std::mutex> lock(deferred_uploads_mutex_);
-        queue_empty = deferred_world_textures_.empty();
+        more_queued = !deferred_world_textures_.empty();
       }
-      gpu_table_refresh_pending_ = !(queue_empty || (world_frame_ & 3ull) == 0ull);
-      if (!gpu_table_refresh_pending_) gpu_table_dirty_ = true;
+      if (more_queued && (world_frame_ & 3ull) != 0ull)
+        gpu_table_refresh_pending_ = true;
+      else
+        gpu_table_refresh_pending_ = false, gpu_table_dirty_ = true;
     }
   } else if (gpu_table_refresh_pending_ && arena_on()) {
     gpu_table_refresh_pending_ = false, gpu_table_dirty_ = true;
@@ -1566,7 +1529,6 @@ bool Showroom::rebuild_sampler(std::string& error) {
     }
   }
   if (gpu_world_) gpu_world_->set_sampler(sampler_), gpu_world_->rebuild_clamp_sampler();
-
   // Rebind car material descriptor sets (preserving active custom livery on paint binding 2).
   if (!gpu_textures_.empty()) {
     const VkImageView fb = gpu_textures_[0].view;
@@ -1603,7 +1565,6 @@ bool Showroom::rebuild_sampler(std::string& error) {
       vkUpdateDescriptorSets(r_.device_, 5, writes, 0, nullptr);
     }
   }
-
   // Rebind frame sets (env cube, static cube, cookie, mirror, dirt/glass).
   if (gpu_textures_.size() >= 2) {
     const VkImageView main_cube_view =
@@ -1647,7 +1608,6 @@ bool Showroom::rebuild_sampler(std::string& error) {
       }
     }
   }
-
   // Rebind ALL 8 bindings of non-bindless world & actor descriptor sets so no binding keeps old_sampler.
   if (!guest_ && gpu_textures_.size() >= 2) {
     const VkImageView white = gpu_textures_[0].view;
@@ -1708,14 +1668,18 @@ bool Showroom::rebuild_sampler(std::string& error) {
     }
     if (world_white_set_) rebind_world_single(world_white_set_, white, black);
     if (driver_tex_set_ && driver_tex_.view) rebind_world_single(driver_tex_set_, driver_tex_.view, black);
+    if (const auto* rv = find_driver_race_variant(this); rv && rv->tex_set && rv->tex_view)
+      rebind_world_single(rv->tex_set, rv->tex_view, black);
     for (int i = 0; i < 2; ++i) {
       if (driver_traffic_tex_set_[i] && driver_traffic_tex_[i].view) {
         rebind_world_single(driver_traffic_tex_set_[i], driver_traffic_tex_[i].view, black);
       }
     }
-    if (spectator_set_ && spectator_atlas_.view) {
+    if (spectator_set_ && spectator_atlas_.view)
       rebind_world_single(spectator_set_, spectator_atlas_.view, spectator_atlas_.view);
-    }
+    if (spectator_sprites_set_ && spectator_sprites_tex_.view)
+      rebind_world_single(spectator_sprites_set_, spectator_sprites_tex_.view,
+                          spectator_atlas_.view ? spectator_atlas_.view : white);
     if (showcase_tex_set_ && showcase_tex_.view) rebind_world_single(showcase_tex_set_, showcase_tex_.view, black);
     for (const auto& [name, ds] : pgeo_tex_sets_) {
       if (!ds) continue;
@@ -1724,7 +1688,6 @@ bool Showroom::rebuild_sampler(std::string& error) {
       rebind_world_single(ds, v0, black);
     }
   }
-
   // Rebind sky (6 discs), glow, prefilter, and skidmark descriptor sets.
   if (sky_ready_ && sky_sun_.view) {
     for (int disc = 0; disc < 6; ++disc) {

@@ -636,7 +636,7 @@ void SfxEngineOps::load_showcase_banks(const std::filesystem::path& audio_dir, s
     }
   }
   if (trig_dir.empty()) return;
-  bool h_p51 = false, h_bi = false, h_heli = false, h_bal = false, h_jet = false;
+  bool h_p51 = false, h_bi = false, h_heli = false, h_bal = false, h_jet = false, h_fw = false;
   auto match_aircraft = [&](const std::string& s, const std::filesystem::path& bank, uint32_t sub) {
     if (!h_p51 && s.find("p51") != std::string::npos) {
       jobs.push_back({SfxSoundId::kShowcaseP51, bank, sub});
@@ -653,6 +653,10 @@ void SfxEngineOps::load_showcase_banks(const std::filesystem::path& audio_dir, s
     } else if (!h_bal && (s.find("balloon") != std::string::npos || s.find("baloon") != std::string::npos)) {
       jobs.push_back({SfxSoundId::kShowcaseBalloon, bank, sub});
       h_bal = true;
+    } else if (!h_fw && (s.find("firework") != std::string::npos || s.find("pyro") != std::string::npos ||
+                         s.find("explosion") != std::string::npos)) {
+      jobs.push_back({SfxSoundId::kFireworkBurst, bank, sub});
+      h_fw = true;
     }
   };
   FevProject trig_fev;
@@ -666,7 +670,7 @@ void SfxEngineOps::load_showcase_banks(const std::filesystem::path& audio_dir, s
     }
   }
   const auto trig_fsb = cars::mods::resolve(trig_dir / "Triggerable_Events.fsb");
-  if (io_exists(trig_fsb) && (!h_p51 || !h_bi || !h_heli || !h_bal || !h_jet)) {
+  if (io_exists(trig_fsb) && (!h_p51 || !h_bi || !h_heli || !h_bal || !h_jet || !h_fw)) {
     std::vector<FsbSample> fsb_s;
     if (read_fsb4_file_headers(trig_fsb, fsb_s, nullptr)) {
       for (uint32_t i = 0; i < fsb_s.size(); ++i) match_aircraft(shift::core::lower_ascii(fsb_s[i].name), trig_fsb, i);

@@ -12,6 +12,7 @@
 #include "fh1data/render_scenarios.h"
 #include "fh1data/sh_probes.h"
 #include "shift/forzatech_render_api.h"
+#include "shift/vfs/vfs.h"
 
 namespace shift::vfs {
 class VirtualFileSystem;
@@ -41,22 +42,28 @@ class ForzaTechShScenarios {
   bool has_sh_probes() const { return !sh_members_.empty(); }
   size_t matched_sh_probe_count() const { return matched_sh_count_; }
   size_t scenario_count() const { return scenarios_.count(); }
+  const fh1::ShL1Rgb& active_sh() const { return active_sh_; }
 
  private:
   bool load_sh_probe_for(float x, float z, fh1::ShL1Rgb& out, float tod_hours);
 
   fh1::RenderScenarioTable scenarios_;
   std::shared_ptr<fh1::Archive> bin_archive_;
+  std::unique_ptr<shift::vfs::StreamingZipArchive> vfs_bin_zip_;
   struct ShTileEntry {
     float wx = 0.0f;
     float wz = 0.0f;
     const fh1::ArchiveMember* member = nullptr;
+    std::string vfs_member;
   };
   std::vector<ShTileEntry> sh_members_;
   size_t matched_sh_count_ = 0u;
   std::unordered_map<size_t, fh1::ShProbeTile> tile_cache_;
+  std::unordered_map<size_t, uint64_t> tile_use_seq_;
+  uint64_t tile_seq_ = 0u;
   std::unordered_map<uint64_t, std::vector<size_t>> bucket_to_members_;
   std::string active_world_;
+  fh1::ShL1Rgb active_sh_{};
 };
 
 }  // namespace shift::forzatech_render

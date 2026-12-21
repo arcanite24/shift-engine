@@ -60,8 +60,9 @@ layout(set = 0, binding = 4) uniform Headlights {
   HeadlightBeam beams[24];
 } headlights;
 
-layout(set = 1, binding = 0) uniform sampler2D particle_atlas;
+layout(set = 1, binding = 0) uniform sampler2D particle_tex;
 layout(set = 1, binding = 1) uniform sampler2D scene_depth;
+layout(set = 1, binding = 2) uniform sampler2D particle_grad;
 
 layout(push_constant) uniform ParticlePush {
   highp vec4 viewport_near;  // xy = 1/width, 1/height; z = near_plane (m); w = cockpit_clip_dist (m)
@@ -76,6 +77,7 @@ layout(location = 3) in vec4 v_light;
 layout(location = 4) in highp vec4 v_extra;
 layout(location = 5) in vec2 v_local_uv;
 layout(location = 6) in highp vec4 v_shadow_near;
+layout(location = 7) in float v_age_u;
 
 layout(location = 0) out mediump vec4 out_color;
 
@@ -143,57 +145,33 @@ void main() {
     if (cock_fade <= 0.01) discard;
   }
 
-  vec4 tex = texture(particle_atlas, v_uv);
+  vec4 tex = texture(particle_tex, v_uv);
   uint flags = uint(v_extra.z + 0.5);
   bool dynamic_light = (flags & 2u) != 0u;
   bool additive = (flags & 4u) != 0u;
-  uint tex2_slot = (flags >> 3u) & 0x1Fu;
+  bool use_gradient = (flags & 8u) != 0u;
 
-  // Compute local billboard radial falloff & primary mask BEFORE gradient tinting so
-  // gradient ramps or opaque-alpha textures never turn billboards into hard-edged solid squares.
-  vec2 qd = v_local_uv * 2.0 - 1.0;
-  float qr = length(qd);
-  float quad_radial = 1.0 - smoothstep(0.66, 0.98, qr);
-  float quad_border = 1.0 - smoothstep(0.96, 1.0, max(abs(qd.x), abs(qd.y)));
-  float base_luma = dot(tex.rgb, vec3(0.299, 0.587, 0.114));
-  float base_peak = max(tex.r, max(tex.g, tex.b));
+  // Retail particles_*_ps: clip(tex.a - 0.06) (0x3D75C28F), NO synthetic quad_radial or stack_atten crush.
+  if (tex.a < 0.06) discard;
 
-  // Decode packed soft-depth thickness and <Gradient> row index from v_extra.x when <Texture2> is bound.
+  // Decode packed soft-particle <Density> and exact <Gradient> row V from v_extra.x when _gradient is active.
   float raw_soft = v_extra.x;
-  float soft_m = raw_soft;
-  if (tex2_slot > 0u) {
+  float soft_density = raw_soft;
+  if (use_gradient) {
     float grad_q = max(floor(raw_soft * 0.25) - 1.0, 0.0);
-    soft_m = fract(raw_soft * 0.25) * 4.0;
-    float grad_v = clamp((grad_q + 0.5) / 16.0, 0.03, 0.97);
-    // Index along the selected horizontal gradient strip using primary texture luminance.
-    float grad_u = clamp(base_luma, 0.02, 0.98);
-    // 10x10 particle atlas (2560x2560, 100 cells of 256x256).
-    const highp float inv_grid = 1.0 / 10.0;
-    const highp float pad = 1.5 / 2560.0;
-    highp vec2 cell2 = vec2(float(tex2_slot % 10u), float(tex2_slot / 10u));
-    highp vec2 uv2 = cell2 * inv_grid + vec2(pad) + vec2(grad_u, grad_v) * (inv_grid - 2.0 * pad);
-    vec4 tex2 = texture(particle_atlas, uv2);
-    tex.rgb = mix(tex.rgb, tex2.rgb, clamp(tex2.a, 0.65, 1.0));
+    soft_density = fract(raw_soft * 0.25) * 4.0;
+    float grad_v = clamp(grad_q / 255.0, 0.005, 0.995);
+    // Retail particles_*_gradient_ps: index native g_GradientSampler by (age_u, (row + 0.5) / num_rows).
+    float grad_u = clamp(v_age_u, 0.005, 0.995);
+    vec4 tex2 = texture(particle_grad, vec2(grad_u, grad_v));
+    tex *= tex2;
   }
 
-  float alpha = tex.a * v_color.a * quad_border;
-  if (additive) {
-    // Require BOTH primary alpha and non-black primary RGB plus radial edge feathering so
-    // additive flare/smoke/spark quads never reveal sharp 90-degree corners under bloom.
-    float shape_mask = tex.a * smoothstep(0.005, 0.08, max(base_peak, 0.001));
-    alpha = shape_mask * quad_radial * v_color.a;
-  } else if (soft_m > 0.01 || v_color.a < 0.95) {
-    // Soften radial alpha falloff on translucent/soft smoke & dust plumes so stacked billboards
-    // stay wispy with zero square edges while opaque cutout debris (leaves/splinters) stays crisp.
-    float soft_tex_a = pow(clamp(tex.a, 0.0, 1.0), 1.45) * quad_radial;
-    float stack_atten = dynamic_light ? 0.85 : 0.62;
-    alpha = soft_tex_a * v_color.a * stack_atten;
-  }
+  float alpha = tex.a * v_color.a;
   if (alpha <= 0.004) discard;
 
-  // Soft-particle depth fade (_soft / _animated_soft / _gradient_soft).
-  // Use exact mip-0 texelFetch so D32_SFLOAT depth never triggers linear/mip filtering artifacts (WLD-31).
-  if (soft_m > 0.01 && push_c.up_dir.w > 0.5) {
+  // Retail particles_soft_*_ps: alpha *= saturate(Density * (scene_view_z - particle_view_z)).
+  if (soft_density > 0.01 && push_c.up_dir.w > 0.5) {
     highp vec2 suv = clamp(gl_FragCoord.xy * push_c.viewport_near.xy, vec2(0.0), vec2(1.0));
     ivec2 dsz = textureSize(scene_depth, 0);
     ivec2 dpx = clamp(ivec2(suv * vec2(dsz)), ivec2(0), max(dsz - ivec2(1), ivec2(0)));
@@ -203,35 +181,30 @@ void main() {
     highp float z_part = linearize_depth(gl_FragCoord.z, near_p);
     highp float dz = z_scene - z_part;
     if (dz <= 0.0) discard;
-    alpha *= smoothstep(0.0, soft_m, float(dz));
+    alpha *= clamp(soft_density * float(dz), 0.0, 1.0);
   }
   if (push_c.viewport_near.w > 0.05) {
     alpha *= smoothstep(push_c.viewport_near.w * 0.55, push_c.viewport_near.w, eye_dist);
   }
   if (alpha <= 0.003) discard;
 
-  // Vertex shader already linearized non-additive XML sRGB tint into v_color.rgb.
   vec3 col = tex.rgb * v_color.rgb;
   if (!additive) {
-    // All non-additive particles (including FH1 dynamic_lighting=0 dust puffs like BI_Dust_Small)
-    // receive ToD hemisphere + sun illumination, exposure, and atmospheric fog so dusk/night
-    // wreckage puffs never glow pure unlit white.
-    vec3 sun_col = frame.sun_color.w >= 0.0 ? frame.sun_color.rgb : vec3(0.9695, 0.8358, 0.5840);
+    // Retail particle shader lighting:
+    // LightColorAmb = grayscale world ambient luminance; LightColorSun = 50% desaturated sun;
+    // amb = LightColorAmb * light_inf.y + light_inf.x;
+    // sun = dif * light_inf.z * LightColorSun * sh;
+    // lit = mix(vec3(1.0), amb + sun + head, light_inf.w).
+    vec3 sun_raw = frame.sun_color.w >= 0.0 ? frame.sun_color.rgb : vec3(0.9695, 0.8358, 0.5840);
     vec3 sky_col = frame.sun_color.w >= 0.0 ? frame.sky_color.rgb : vec3(0.1687, 0.2229, 0.2746);
     vec3 gnd_col = frame.sun_color.w >= 0.0 ? frame.ground_color.rgb : vec3(0.1788, 0.1729, 0.1024);
     float shadow_scale = frame.sun_color.w >= 0.0 ? clamp(frame.sun_color.w, 0.0, 1.0) : clamp(frame.shadow.z, 0.0, 1.0);
+    float amb_luma = dot(sky_col * 0.62 + gnd_col * 0.38, vec3(0.2125, 0.7154, 0.0721));
+    float sun_luma = dot(sun_raw, vec3(0.2125, 0.7154, 0.0721));
+    vec3 light_sun = mix(sun_raw, vec3(sun_luma), 0.5);
+    float sh = dynamic_light ? mix(1.0, particle_shadow(v_world_pos), shadow_scale) : 1.0;
 
-    float sh = dynamic_light
-                   ? mix(1.0, particle_shadow(v_world_pos), shadow_scale * clamp(v_light.w, 0.0, 1.0))
-                   : 1.0;
-    float amb_w = clamp(v_light.x * 0.25 + 0.12, 0.06, 0.85);
-    float sun_w = clamp(v_light.y * 0.36, 0.12, 1.05);
-    float sky_w = clamp(v_light.z * 0.38, 0.12, 1.10);
-
-    vec3 lit = (sky_col * 0.62 + gnd_col * 0.38) * (sky_w + amb_w) + sun_col * (sun_w * sh);
-
-    // Night headlight beam illumination scaled by HeadLightPower, softly shoulder-compressed
-    // so close impact puffs inside the headlight cones never blow out to solid white.
+    vec3 hl_lit = vec3(0.0);
     int n_beams = int(headlights.count_night.x + 0.5);
     float night_s = headlights.count_night.y;
     float hl_pow = v_extra.y;
@@ -252,8 +225,11 @@ void main() {
         hl_acc += headlights.beams[i].color.rgb * (cookie * att * headlights.beams[i].dir_power.w * 0.45);
       }
       vec3 hl_scaled = hl_acc * (night_s * clamp(hl_pow, 0.0, 1.5));
-      lit += hl_scaled / (vec3(1.0) + hl_scaled * 1.15);
+      hl_lit = hl_scaled / (vec3(1.0) + hl_scaled * 1.15);
     }
+    vec3 amb_term = vec3(amb_luma * max(v_light.y, 0.0) + max(v_light.x, 0.0));
+    vec3 sun_term = light_sun * (0.35 * max(v_light.z, 0.0) * sh);
+    vec3 lit = mix(vec3(1.0), amb_term + sun_term + hl_lit, clamp(v_light.w, 0.0, 1.0));
     col *= lit * push_c.sun_dir.w;
 
     // Distance atmospheric fog blend on alpha-blended plumes.
@@ -264,7 +240,7 @@ void main() {
       col = mix(col, frame.fog_color.rgb, fog_amt);
     }
   } else {
-    col *= push_c.sun_dir.w * 2.2;
+    col *= push_c.sun_dir.w;
   }
 
   vec3 out_c = kLinearOut ? min(max(col, vec3(0.0)), vec3(4.0)) : encode_srgb(col);

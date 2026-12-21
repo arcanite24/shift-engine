@@ -77,16 +77,27 @@ add_library(carview_render STATIC
   ui/ui4_texture_pool.cpp
   render/render_depth.cpp
   render/scene_host.cpp
+  render/scene_host_guest_cloner.cpp
   render/scene_host_visual.cpp
   render/showroom_bake_assembly.cpp
   render/showroom_bake_wheels.cpp
+  render/showroom_damage_deform.cpp
+  render/showroom_driver_variants.cpp
   render/showroom_multi_title_hooks.cpp
+  render/showroom_world_materials.cpp
+  render/world_material_ssbo.cpp
+  render/world_cubemap_upload.cpp
+  render/post_luminance.cpp
+  render/world_pvs_gpu.cpp
   render/showroom_studio_lighting.cpp
   render/showroom_vfs_assets.cpp
   render/texture_swizzle.cpp
   render/tod_post_sync.cpp
+  render/world_draw_grid.cpp
   render/world_lights.cpp
   render/world_props_overlay.cpp
+  render/particle_native_textures.cpp
+  render/particle_gpu_pool.cpp
   ${shader_headers})
 add_dependencies(carview_render shift_carview_shaders_gen)
 set_target_properties(carview_render PROPERTIES POSITION_INDEPENDENT_CODE ON)

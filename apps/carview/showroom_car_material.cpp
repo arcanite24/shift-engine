@@ -21,7 +21,10 @@ bool ends_with_sv(std::string_view s, std::string_view suffix) {
 
 cars::LampGlassParams resolve_lights_gls_params(std::string_view technique, const cars::CarShaderOverrides& overrides) {
   cars::LampGlassParams p{};
-  if (technique == "lights_gls_taillight2s") {
+  if (technique == "lights_glass" || technique == "light_glass") {
+    p.glass_max_opacity = 0.86f;
+    if (overrides.lights_glass.has_override) p = overrides.lights_glass;
+  } else if (technique == "lights_gls_taillight2s") {
     p.glass_max_opacity = 0.90f;
     if (overrides.lights_gls_taillight2s.has_override) p = overrides.lights_gls_taillight2s;
   } else if (technique == "lights_gls_tail_light") {
@@ -30,6 +33,12 @@ cars::LampGlassParams resolve_lights_gls_params(std::string_view technique, cons
   } else if (technique == "lights_gls_reverse_light") {
     p.glass_max_opacity = 0.82f;
     if (overrides.lights_gls_reverse_light.has_override) p = overrides.lights_gls_reverse_light;
+  } else if (technique == "lights_gls_indicator_left") {
+    p.glass_max_opacity = 0.84f;
+    if (overrides.lights_gls_indicator_left.has_override) p = overrides.lights_gls_indicator_left;
+  } else if (technique == "lights_gls_indicator_right") {
+    p.glass_max_opacity = 0.84f;
+    if (overrides.lights_gls_indicator_right.has_override) p = overrides.lights_gls_indicator_right;
   } else {
     p.glass_max_opacity = 0.85f;
     if (overrides.lights_gls_noemit.has_override) p = overrides.lights_gls_noemit;
@@ -56,7 +65,8 @@ void configure_lamp_cover_draw(std::string_view technique, std::string_view part
                                const cars::CarShaderOverrides& overrides, uint32_t& flags, bool& is_cover,
                                ShowroomPush& push) {
   const bool is_detail_glass = starts_with_sv(technique, "detail_glass_");
-  const bool is_lights_gls = starts_with_sv(technique, "lights_gls_");
+  const bool is_lights_gls =
+      starts_with_sv(technique, "lights_gls_") || technique == "lights_glass" || technique == "light_glass";
   const bool is_lamp_glass = is_detail_glass || is_lights_gls || is_lamp_glass_part_name(part_name_l) ||
                              technique == "lights_glass" || technique == "light_glass" || technique == "red_glass";
   if (!is_lamp_glass) return;
@@ -102,12 +112,17 @@ void configure_interior_draw(std::string_view technique, const cars::CarShaderOv
     submat_id = 5.0f;
   } else if (base_name == "wood") {
     submat_id = 19.0f;
+  } else if (base_name == "leather" || base_name == "bump_leather") {
+    submat_id = 21.0f;
+  } else if (base_name == "stitching" || base_name == "bump_stitching") {
+    submat_id = 22.0f;
   } else if (base_name == "cloth" || base_name == "tiling_cloth" || base_name == "suede" || base_name == "headliner" ||
              base_name == "solid" || base_name == "mottled" || base_name == "rubber") {
     // Matte cabin fabrics/rubber (retail Normal.xml: zero specular & zero env reflection).
     submat_id = 23.0f;
   }
 
+  // Retail Shared.zip/ShaderSettings/Normal.xml exact PaintScale / CockpitPaintScale defaults.
   float k = 0.50f;
   bool has_tech_scale = false;
   if (base_name == "bump_leather" && overrides.has_cockpit_bump_leather_scale) {
@@ -127,9 +142,13 @@ void configure_interior_draw(std::string_view technique, const cars::CarShaderOv
   } else if (base_name == "bump_plastic") {
     k = 0.30f;
   } else if (base_name == "wood") {
-    k = 0.62f;
-  } else if (base_name == "metal" || base_name == "smooth_metal" || base_name == "brushed_metal") {
-    k = 0.85f;
+    k = 0.25f;
+  } else if (base_name == "metal") {
+    // Retail Shared.zip/ShaderSettings/Normal.xml <cockpit_metal>: PaintScale = 0.00200
+    // (dark satin brushed metal bezels driven by specular/env rather than white albedo).
+    k = 0.002f;
+  } else if (base_name == "smooth_metal" || base_name == "brushed_metal" || base_name == "anodized_aluminum") {
+    k = 1.00f;
   } else if (technique == "badge" || technique == "reflector") {
     k = 0.72f;
   }
@@ -138,6 +157,16 @@ void configure_interior_draw(std::string_view technique, const cars::CarShaderOv
     k *= std::clamp(overrides.interior_final_scale, 0.12f, 1.35f);
   }
   push.tint[0] = push.tint[1] = push.tint[2] = k;
+  float nm_scale = 0.50f;
+  if (base_name == "bump_leather")
+    nm_scale = overrides.cockpit_bump_leather_normal_scale;
+  else if (base_name == "bump_plastic")
+    nm_scale = overrides.cockpit_bump_plastic_normal_scale;
+  else if (base_name == "bump_stitching" || base_name == "stitching")
+    nm_scale = overrides.cockpit_bump_stitching_normal_scale;
+  else if (base_name == "leather" || base_name == "plastic")
+    nm_scale = 0.50f;
+  push.tint[3] = std::clamp(nm_scale, 0.10f, 4.0f);
 }
 
 void configure_opaque_draw(std::string_view technique, std::string_view part_name_l,
@@ -153,7 +182,7 @@ void configure_opaque_draw(std::string_view technique, std::string_view part_nam
   } else if (technique == "misc" || technique == "misc2" || technique == "misc_no_env") {
     submat_id = 27.0f;
   } else if (technique == "matte_colors" || technique == "matte" || technique == "dullplastic" ||
-             technique == "dull_plastic" || technique == "matte_plastic") {
+             technique == "dull_plastic" || technique == "matte_plastic" || technique == "plastic2") {
     submat_id = 28.0f;
     if (technique == "matte_colors" && overrides.has_matte_paint_scale) {
       const float ms = std::clamp(overrides.matte_paint_scale, 0.02f, 1.50f);

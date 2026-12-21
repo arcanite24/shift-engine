@@ -7,15 +7,26 @@ add_library(shift_forzatech_render SHARED
   src/borrowed_renderer.cpp
   src/borrowed_ui_pass.cpp
   src/forzatech_render_context.cpp
+  src/forzatech_native_graphics.cpp
   src/forzatech_preload_and_stats.cpp
   src/forzatech_livery_bridge.cpp
   src/forzatech_fmv_bridge.cpp
   src/forzatech_hud.cpp
+  src/forzatech_hud_fm3.cpp
   src/forzatech_hud_retail.cpp
+  src/forzatech_hud_retail_notifications.cpp
   src/forzatech_hud_retail_overlays.cpp
   src/forzatech_race_helpers.cpp
   src/forzatech_sh_scenarios.cpp
+  src/forzatech_pgeo_reconcile.cpp
+  src/forzatech_crowd_reconcile.cpp
+  src/forzatech_skid_reconcile.cpp
+  src/forzatech_particle_reconcile.cpp
+  src/forzatech_world_anim_worker.cpp
+  src/forzatech_crowd_flashes.cpp
   src/forzatech_world_life.cpp
+  src/forzatech_vfx_surface.cpp
+  src/forzatech_guest_smashables.cpp
   "${_cv}/ui.cpp"
   "${_cv}/ui4_chrome.cpp"
   "${_cv}/hud_scene.cpp"
@@ -66,18 +77,29 @@ add_library(shift_forzatech_render SHARED
   "${_cv}/render/color_grading.cpp"
   "${_cv}/render/render_depth.cpp"
   "${_cv}/render/scene_host.cpp"
+  "${_cv}/render/scene_host_guest_cloner.cpp"
   "${_cv}/render/scene_host_visual.cpp"
   "${_cv}/render/scene_host_async_world.cpp"
   "${_cv}/render/world_chunk_cache.cpp"
   "${_cv}/render/showroom_bake_assembly.cpp"
   "${_cv}/render/showroom_bake_wheels.cpp"
+  "${_cv}/render/showroom_damage_deform.cpp"
+  "${_cv}/render/showroom_driver_variants.cpp"
   "${_cv}/render/showroom_multi_title_hooks.cpp"
+  "${_cv}/render/showroom_world_materials.cpp"
+  "${_cv}/render/world_material_ssbo.cpp"
+  "${_cv}/render/world_cubemap_upload.cpp"
+  "${_cv}/render/post_luminance.cpp"
+  "${_cv}/render/world_pvs_gpu.cpp"
   "${_cv}/render/showroom_studio_lighting.cpp"
   "${_cv}/render/showroom_vfs_assets.cpp"
   "${_cv}/render/texture_swizzle.cpp"
   "${_cv}/render/tod_post_sync.cpp"
+  "${_cv}/render/world_draw_grid.cpp"
   "${_cv}/render/world_lights.cpp"
   "${_cv}/render/world_props_overlay.cpp"
+  "${_cv}/render/particle_native_textures.cpp"
+  "${_cv}/render/particle_gpu_pool.cpp"
   "${_cv}/titles/shared/world_backend_render_source.cpp"
   "${_cv}/titles/shared/vfs_carbin_bake.cpp"
   "${_cv}/titles/shared/vfs_carbin_procedural.cpp"

@@ -48,8 +48,8 @@ void main() {
   float body_ao = clamp(body_edge * outer_w + body_core * core_w, 0.0, 1.0) * eff_strength;
   float tire_ao = clamp(wheel_ao * 0.85, 0.0, 1.0) * eff_strength;
 
-  float body_floor = max(min_dark, 0.26);
-  float tire_floor = max(min_dark, 0.11);
+  float body_floor = max(min_dark, 0.16);
+  float tire_floor = max(min_dark, 0.08);
   float mul = min(mix(1.0, body_floor, body_ao), mix(1.0, tire_floor, tire_ao));
   out_color = vec4(vec3(mul), 1.0);
 }

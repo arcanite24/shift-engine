@@ -30,7 +30,7 @@ void main() {
     float mask = (halo + core) * radial_fade;
     if (mask <= 0.001) discard;
     col = v_color.rgb * mask;
-    if (kLinearOut) col = min(col, vec3(3.5));
+    if (kLinearOut) col = min(col, vec3(6.5));
   } else {
     vec4 t;
     if (v_tex == 0) t = texture(glow_tex[0], v_uv);

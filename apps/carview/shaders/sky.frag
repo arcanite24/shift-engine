@@ -53,6 +53,8 @@ layout(set = 0, binding = 0) uniform SkyUniforms {
   vec4 fog_color;        // rgb FogColour, w sky_fog_start_norm
   highp vec4 fog_scatter;// rgb FogSunScatterColour, w FogSunScatterPower
   vec4 fog_sky;          // x sky_fog_end_norm, y sky_fog_density, z has_textures, w star_fade
+  vec4 close_back_curves;     // x back_power, y back_intensity, z top_power, w top_intensity
+  highp vec4 fog_scatter_range; // x FogSunScatterStartDistance, y FogSunScatterRampupDistance
 } sky;
 
 layout(set = 0, binding = 1) uniform sampler2D tex_disc;       // Sun.xds or active MoonN.xds
@@ -101,16 +103,15 @@ void main() {
     highp float hi = max(sky.atmo_haze.w, lo + 0.08);
     highp float atmo_pow = max(sky.atmo_top.w, 0.04);
     highp float h_u = clamp((V.y - lo * 0.25) / max(hi - lo * 0.25, 0.08), 0.0, 1.0);
-    highp float knee_eps = 0.035;
-    highp float h_raw = (pow(h_u + knee_eps, atmo_pow) - pow(knee_eps, atmo_pow)) /
-                        max(pow(1.0 + knee_eps, atmo_pow) - pow(knee_eps, atmo_pow), 1e-4);
-    highp float h_t = clamp(h_raw, 0.0, 1.0) * smoothstep(-0.02, max(lo + 0.08, 0.12), V.y);
+    highp float h_raw = pow(max(h_u, 0.0), atmo_pow);
+    highp float h_t = clamp(h_raw, 0.0, 1.0) * smoothstep(-0.015, 0.045, V.y);
     vec3 base_rgb = mix(sky.atmo_bottom.rgb, sky.atmo_top.rgb, float(h_t));
 
+    // Retail #3949 Sky Dome: vertical tangent orthogonal to haze_dir stretches sunset haze along horizon.
     highp vec3 S = normalize(sky.haze_dir.xyz);
-    highp vec3 horiz_s = vec3(S.x, 0.0, S.z);
-    highp float hl = length(horiz_s);
-    highp vec3 T = hl > 1e-4 ? vec3(-horiz_s.z / hl, 0.0, horiz_s.x / hl) : vec3(1.0, 0.0, 0.0);
+    highp vec3 up_t = vec3(0.0, -1.0, 0.0) - dot(vec3(0.0, -1.0, 0.0), S) * S;
+    highp float tl = length(up_t);
+    highp vec3 T = tl > 1e-4 ? (up_t / tl) : vec3(0.0, -1.0, 0.0);
     highp float haze_dot = clamp(dot(V, S), 0.0, 1.0) *
                            clamp(1.0 + (sky.atmo_haze_p.z - 1.0) * abs(dot(V, T)), 0.15, 4.0);
     highp float haze_t = clamp(sky.atmo_haze_p.y * pow(max(haze_dot, 0.0), max(sky.atmo_haze_p.x, 0.5)), 0.0, 1.0) *
@@ -122,7 +123,7 @@ void main() {
     // horizontal shelf or crease at V.y = 0.
     {
       highp float sc_h = pow(clamp(dot(V, normalize(sky.sun_dir.xyz)), 0.0, 1.0), max(sky.fog_scatter.w, 1.0));
-      vec3 horiz_fog = mix(sky.fog_color.rgb, sky.fog_scatter.rgb, float(sc_h));
+      vec3 horiz_fog = mix(sky.fog_color.rgb, sky.fog_scatter.rgb, float(sc_h)) * float(sky.sun_dir.w);
       float below_t = 1.0 - smoothstep(-0.08, 0.04, V.y);
       lin_rgb = mix(lin_rgb, horiz_fog, below_t * 0.85);
       // Strictly below the geometric horizon (V.y <= -0.005, looking down into road/terrain),
@@ -167,11 +168,25 @@ void main() {
       highp vec2 duv = vec2(dot(proj, right_d), -dot(proj, up_d)) / (rad * 2.0) + vec2(0.5);
       if (duv.x >= 0.0 && duv.x <= 1.0 && duv.y >= 0.0 && duv.y <= 1.0) {
         vec4 tex = texture(tex_disc, duv);
-        // Sun/Moon textures are authored in sRGB; decode to linear radiance.
-        vec3 disc_rgb = pow(max(tex.rgb, vec3(0.0)), vec3(2.2)) * sky.sun_obj_col.rgb;
-        float disc_a = clamp(tex.a * sky.sun_obj_col.w * smoothstep(-0.02, 0.04, V.y), 0.0, 1.0);
-        acc_premul = disc_rgb * disc_a + acc_premul * (1.0 - disc_a);
-        acc_a = disc_a + acc_a * (1.0 - disc_a);
+        vec3 tex_lin = pow(max(tex.rgb, vec3(0.0)), vec3(2.2));
+        float vis_h = smoothstep(-0.02, 0.04, V.y);
+        if (sky.haze_dir.w < 0.5) {
+          // Retail #3951 Sun Billboard: additive blend in sqrt space (RS[72]=SRCALPHA, RS[76]=ONE),
+          // c1 = (clamp(SunObjectColour, 0, 1) * SunObjectAlpha, 1.0) so sun disc clears BloomCutoff=1.5.
+          vec3 add_sqrt = tex.a * vis_h * sqrt(max(tex_lin * clamp(sky.sun_obj_col.rgb, 0.0, 1.0) * sky.sun_obj_col.w, vec3(0.0)));
+          if (mode == 2) {
+            vec3 out_sqrt = sqrt(max(base_lin_rgb, vec3(0.0))) + add_sqrt;
+            base_lin_rgb = out_sqrt * out_sqrt;
+          } else {
+            acc_premul += add_sqrt * add_sqrt;
+          }
+        } else {
+          // Retail #3951 Moon Billboard (IsMoon > 0.5): alpha-over in sqrt space.
+          vec3 disc_rgb = tex_lin * clamp(sky.sun_obj_col.rgb, 0.0, 1.0);
+          float disc_a = clamp(tex.a * sky.sun_obj_col.w * vis_h, 0.0, 1.0);
+          acc_premul = disc_rgb * disc_a + acc_premul * (1.0 - disc_a);
+          acc_a = disc_a + acc_a * (1.0 - disc_a);
+        }
       }
     }
 
@@ -192,7 +207,7 @@ void main() {
         float dens_b = clamp((raw_b - (1.0 - sky.far_params.w)) * 1.8, 0.0, 1.0);
         alpha_b = (dens_b > 0.001)
                       ? (pow(dens_b, far_exp) * mix(sky.far_back_thin.w, sky.far_back_dense.w, horizon_t) *
-                         horizon_t * 0.55)
+                         horizon_t * 0.45)
                       : 0.0;
         col_b = mix(sky.far_back_thin.rgb * sky.far_dense.w, sky.far_back_dense.rgb, dens_b);
       }
@@ -208,7 +223,7 @@ void main() {
         float dens_f = clamp((raw_f - (1.0 - sky.far_params.z)) * 1.8, 0.0, 1.0);
         alpha_f = (dens_f > 0.001)
                       ? (pow(dens_f, far_exp) * mix(sky.far_params.y, sky.far_params.x, horizon_t) * horizon_t *
-                         0.65)
+                         0.55)
                       : 0.0;
         col_f = mix(sky.far_thin.rgb * sky.far_dense.w, sky.far_dense.rgb, dens_f);
       }
@@ -273,8 +288,10 @@ void main() {
           vec2 tb_b = textureGrad(tex_close_tb_b, cuv_b, cuv_dx, cuv_dy).rg;
           vec3 base_b = mix(sky.close_back_dense_col.rgb * sky.close_dense_col.w,
                             sky.close_back_thin_col.rgb * sky.close_thin_col.w, am_b);
-          vec3 back_b = sky.close_back_col.rgb * sky.close_intens.x * back_phase * (1.0 - ad_b.g);
-          vec3 top_b = sky.close_top_col.rgb * sky.close_intens.y * top_phase * pow(tb_b.r, top_mask_pow);
+          float back_phase_b = pow(sun_dot, max(sky.close_back_curves.x, 0.5));
+          float top_phase_b = mix(0.42, 1.0, pow(sun_wrap, max(sky.close_back_curves.z * 0.5, 0.5)));
+          vec3 back_b = sky.close_back_col.rgb * sky.close_back_curves.y * back_phase_b * (1.0 - ad_b.g);
+          vec3 top_b = sky.close_top_col.rgb * sky.close_back_curves.w * top_phase_b * pow(tb_b.r, top_mask_pow);
           vec3 bot_b = sky.close_back_bot_col.rgb * sky.close_back_thin_col.w *
                        mix(0.36, 1.0, pow(sun_wrap, max(sky.close_back_bot_col.w * 0.5, 0.5))) *
                        pow(tb_b.g, bot_mask_pow);
@@ -302,8 +319,9 @@ void main() {
     float fog_a = clamp((1.0 - ft * ft * (3.0 - 2.0 * ft)) * clamp(sky.fog_sky.y, 0.0, 1.0), 0.0, 1.0);
     // Fade the bright horizon fog skirt out below -0.04 so downward-looking road cracks stay dark.
     fog_a *= 1.0 - smoothstep(-0.04, -0.14, V.y);
+    // Retail #3954 Sky Horizon Fog Skirt: full angular sun scatter * SkyGain (no distance rampup attenuation).
     highp float scatter = pow(clamp(dot(V, normalize(sky.sun_dir.xyz)), 0.0, 1.0), max(sky.fog_scatter.w, 1.0));
-    vec3 fog_rgb = mix(sky.fog_color.rgb, sky.fog_scatter.rgb, float(scatter));
+    vec3 fog_rgb = mix(sky.fog_color.rgb, sky.fog_scatter.rgb, float(scatter)) * float(sky.sun_dir.w);
     if (fog_a > 0.001) {
       acc_premul = fog_rgb * fog_a + acc_premul * (1.0 - fog_a);
       acc_a = fog_a + acc_a * (1.0 - fog_a);
@@ -312,6 +330,7 @@ void main() {
 
   float sky_sat = clamp(sky.close_back_dense_col.w, 0.0, 2.0);
   if (mode == 2) {
+    // Retail Sky Dome (#3949) outputs linear sky + clouds directly into HDR without Reinhard rolloff.
     vec3 combined = acc_premul + base_lin_rgb * (1.0 - acc_a);
     float c_luma = dot(combined, vec3(0.2126, 0.7152, 0.0722));
     combined = max(mix(vec3(c_luma), combined, sky_sat), vec3(0.0));

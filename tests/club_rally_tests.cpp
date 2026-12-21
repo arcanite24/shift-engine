@@ -8,9 +8,9 @@
 #include <string>
 #include <vector>
 
-#include "club_menu.h"
 #include "drive/save.h"
 #include "freeroam/club.h"
+#include "games/fh1/gameplay/club_menu.h"
 #include "hud.h"
 
 namespace {

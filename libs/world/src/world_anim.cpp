@@ -12,12 +12,14 @@
 #include <fstream>
 #include <sstream>
 
+#include "crowd_anim_decoder.h"
 #include "fh1data/archive.h"
 #include "fh1data/cpu_features.h"
 #include "fh1data/worker_pool.h"
 #include "fh1data/xds.h"
 #include "pgeo_anim_bridge.h"
 #include "world/airwalker_anim.h"
+#include "world_crowd_skinning.h"
 
 #if defined(SHIFT_HAVE_X64_ASM) || defined(SHIFT_HAVE_ARM64_ASM)
 namespace {
@@ -119,12 +121,10 @@ std::string attr_value(const std::string& tag, const char* name) {
   const size_t end = tag.find('"', p);
   return end == std::string::npos ? std::string{} : tag.substr(p, end - p);
 }
-
 std::string lower_ascii(std::string s) {
   for (char& c : s) c = char(std::tolower(static_cast<unsigned char>(c)));
   return s;
 }
-
 uint32_t hash_u32(uint32_t x) {
   x ^= x >> 16;
   x *= 0x7feb352du;
@@ -133,25 +133,20 @@ uint32_t hash_u32(uint32_t x) {
   x ^= x >> 16;
   return x;
 }
-
 float hash_01(int ix, int iz, uint32_t salt) {
   const uint32_t h = hash_u32(uint32_t(ix) * 374761393u ^ uint32_t(iz) * 668265263u ^ salt * 2246822519u);
   return float(h & 0x00FFFFFFu) / float(0x01000000u);
 }
-
 std::array<float, 3> vsub(const std::array<float, 3>& a, const std::array<float, 3>& b) {
   return {a[0] - b[0], a[1] - b[1], a[2] - b[2]};
 }
-
 std::array<float, 3> vcross(const std::array<float, 3>& a, const std::array<float, 3>& b) {
   return {a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]};
 }
-
 std::array<float, 3> vnorm(const std::array<float, 3>& a) {
   const float l = std::sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);
   return l > 1e-6f ? std::array<float, 3>{a[0] / l, a[1] / l, a[2] / l} : std::array<float, 3>{0.0f, 1.0f, 0.0f};
 }
-
 void push_tri(std::vector<DebrisVertex>& out, const std::array<float, 3>& a, const std::array<float, 3>& b,
               const std::array<float, 3>& c, const std::array<uint8_t, 4>& rgba, bool double_sided = false) {
   const auto n = vnorm(vcross(vsub(b, a), vsub(c, a)));
@@ -188,45 +183,17 @@ void push_box(std::vector<DebrisVertex>& out, const std::array<float, 3>& c, con
   push_quad(out, p101, p100, p110, p111, rgba);
   push_quad(out, p000, p001, p011, p010, rgba);
 }
-
 uint8_t clamp_u8(float v) { return uint8_t(std::clamp(int(std::lround(v)), 0, 255)); }
-
 uint16_t read_be16(const uint8_t* p) { return uint16_t((uint16_t(p[0]) << 8) | uint16_t(p[1])); }
-
 uint32_t read_be32(const uint8_t* p) {
   return (uint32_t(p[0]) << 24) | (uint32_t(p[1]) << 16) | (uint32_t(p[2]) << 8) | uint32_t(p[3]);
 }
-
 float read_bef32(const uint8_t* p) {
   const uint32_t bits = read_be32(p);
   float f = 0.0f;
   std::memcpy(&f, &bits, sizeof(f));
   return f;
 }
-
-float half_to_float_be(uint16_t h) {
-  const uint32_t sign = uint32_t(h >> 15) << 31;
-  const uint32_t exp = (h >> 10) & 0x1Fu;
-  const uint32_t mant = h & 0x3FFu;
-  uint32_t bits = 0;
-  if (exp == 0) {
-    if (mant == 0) {
-      bits = sign;
-    } else {
-      const float v = std::ldexp(float(mant), -24);
-      std::memcpy(&bits, &v, 4);
-      bits |= sign;
-    }
-  } else if (exp == 31) {
-    bits = sign | 0x7F800000u | (mant << 13);
-  } else {
-    bits = sign | ((exp + 112u) << 23) | (mant << 13);
-  }
-  float out = 0.0f;
-  std::memcpy(&out, &bits, 4);
-  return out;
-}
-
 bool is_rally_world_path(const std::filesystem::path& world_dir) {
   if (world_dir.empty()) return false;
   const std::string low = lower_ascii(world_dir.string());
@@ -282,28 +249,7 @@ void blit_atlas_cell(const fh1::RgbaImage& src, uint8_t* dst_atlas, uint32_t atl
     }
     return;
   }
-  for (uint32_t y = 0; y < cell_size; ++y) {
-    const float sy = (float(y) + 0.5f) * float(src.height) / float(cell_size) - 0.5f;
-    const uint32_t y0 = uint32_t(std::clamp(int(std::floor(sy)), 0, int(src.height) - 1));
-    const uint32_t y1 = std::min(y0 + 1, src.height - 1);
-    const float fy = std::clamp(sy - float(y0), 0.0f, 1.0f);
-    for (uint32_t x = 0; x < cell_size; ++x) {
-      const float sx = (float(x) + 0.5f) * float(src.width) / float(cell_size) - 0.5f;
-      const uint32_t x0 = uint32_t(std::clamp(int(std::floor(sx)), 0, int(src.width) - 1));
-      const uint32_t x1 = std::min(x0 + 1, src.width - 1);
-      const float fx = std::clamp(sx - float(x0), 0.0f, 1.0f);
-      const uint8_t* p00 = src.rgba.data() + (size_t(y0) * src.width + x0) * 4;
-      const uint8_t* p10 = src.rgba.data() + (size_t(y0) * src.width + x1) * 4;
-      const uint8_t* p01 = src.rgba.data() + (size_t(y1) * src.width + x0) * 4;
-      const uint8_t* p11 = src.rgba.data() + (size_t(y1) * src.width + x1) * 4;
-      uint8_t* o = dst_atlas + (size_t(cell_y * cell_size + y) * atlas_size + (cell_x * cell_size + x)) * 4;
-      for (int c = 0; c < 4; ++c) {
-        const float top = float(p00[c]) * (1.0f - fx) + float(p10[c]) * fx;
-        const float bot = float(p01[c]) * (1.0f - fx) + float(p11[c]) * fx;
-        o[c] = clamp_u8(top * (1.0f - fy) + bot * fy);
-      }
-    }
-  }
+  blit_atlas_subrect(src, 0, 0, src.width, src.height, dst_atlas, atlas_size, cell_x, cell_y, cell_size);
 }
 
 // Fills an irradiance lightmap cell with a smooth top-to-bottom linear RGB gradient (stored as sRGB)
@@ -443,38 +389,6 @@ bool parse_sit_skeleton_from_anim_bin(std::span<const uint8_t> data,
   return true;
 }
 
-AnimatedPgeoCategory classify_pgeo_name(const std::string& low_name) {
-  if (low_name.find("balloon") != std::string::npos) {
-    return AnimatedPgeoCategory::kBalloon;
-  }
-  if (low_name.find("ferris") != std::string::npos || low_name.find("equinox") != std::string::npos ||
-      low_name.find("skymaster") != std::string::npos)
-    return AnimatedPgeoCategory::kFerrisWheel;
-  if (low_name.find("windmill") != std::string::npos || low_name.find("windturbine") != std::string::npos ||
-      low_name.find("turbine") != std::string::npos) {
-    return AnimatedPgeoCategory::kWindmill;
-  }
-  if (low_name.find("planebanner") != std::string::npos || low_name.find("biplane") != std::string::npos ||
-      low_name.find("plane") != std::string::npos || low_name.find("helicopter") != std::string::npos ||
-      low_name.find("mustang") != std::string::npos || low_name.find("blimp") != std::string::npos) {
-    return AnimatedPgeoCategory::kAircraft;
-  }
-  if (low_name.find("traffic") != std::string::npos) {
-    return AnimatedPgeoCategory::kTrafficLight;
-  }
-  if (low_name.find("banner") != std::string::npos || low_name.find("flag") != std::string::npos) {
-    return AnimatedPgeoCategory::kBannerOrFlag;
-  }
-  if (low_name.find("airwalker") != std::string::npos || low_name.find("airdancer") != std::string::npos) {
-    return AnimatedPgeoCategory::kAirwalker;
-  }
-  if (low_name.find("stage") != std::string::npos || low_name.find("light") != std::string::npos ||
-      low_name.find("laser") != std::string::npos || low_name.find("firework") != std::string::npos ||
-      low_name.find("sparkcannon") != std::string::npos || low_name.find("constantglow") != std::string::npos)
-    return AnimatedPgeoCategory::kStageLight;
-  return AnimatedPgeoCategory::kOther;
-}
-
 float smooth01(float x) {
   const float t = std::clamp(x, 0.0f, 1.0f);
   return t * t * (3.0f - 2.0f * t);
@@ -553,220 +467,9 @@ bool parse_spectator_anim_clip(std::span<const uint8_t> data, const std::string&
   const float base_e = out.is_cheer ? 0.85f : 0.42f;
   const float cadence = std::clamp(3.2f / std::max(dur, 1.0f), 0.55f, 1.35f);
   out.energy = std::clamp(base_e * (0.75f + 0.25f * cadence) * std::clamp(fps / 30.0f, 0.7f, 1.3f), 0.20f, 1.0f);
-  return true;
-}
-
-bool parse_animated_pgeo(std::span<const uint8_t> data, AnimatedPgeoObject& out, bool decode_geometry) {
-  out = AnimatedPgeoObject{};
-  if (data.size() < 0x60 || std::memcmp(data.data(), "OEGP", 4) != 0) return false;
-  const uint8_t* p = data.data();
-  out.box_min = {read_bef32(p + 0x10), read_bef32(p + 0x14), read_bef32(p + 0x18)};
-  out.box_max = {read_bef32(p + 0x20), read_bef32(p + 0x24), read_bef32(p + 0x28)};
-  for (int i = 0; i < 3; ++i) {
-    if (!std::isfinite(out.box_min[i]) || !std::isfinite(out.box_max[i])) return false;
-  }
-  out.kind = read_be32(p + 0x30);
-  const uint32_t name_len = read_be32(p + 0x3c);
-  const uint32_t total_size = read_be32(p + 0x48);
-  const uint32_t gr2_size = read_be32(p + 0x4c);
-  const uint32_t geom_size = read_be32(p + 0x50);
-  if (total_size != data.size()) return false;
-  if (name_len == 0 || name_len > 512 || 0x60 + size_t(name_len) > data.size()) return false;
-  if (size_t(gr2_size) + size_t(geom_size) > data.size()) return false;
-
-  std::string name(reinterpret_cast<const char*>(p + 0x60), name_len);
-  while (!name.empty() && name.back() == '\0') name.pop_back();
-  out.name = std::move(name);
-  out.gr2_bytes = gr2_size;
-  out.geom_bytes = geom_size;
-  const std::string low = lower_ascii(out.name);
-  out.category = classify_pgeo_name(low);
-  out.is_world_space = (std::fabs(out.box_min[0]) > 50.0f || std::fabs(out.box_min[2]) > 50.0f ||
-                        std::fabs(out.box_max[0]) > 50.0f || std::fabs(out.box_max[2]) > 50.0f);
-  out.anim_period_sec = (out.category == AnimatedPgeoCategory::kBalloon)     ? 14.0f
-                        : (out.category == AnimatedPgeoCategory::kWindmill)  ? 6.5f
-                        : (out.category == AnimatedPgeoCategory::kAirwalker) ? 3.2f
-                                                                             : 9.0f;
-
-  // Parse texture reference table following the 16-byte-aligned object name.
-  const size_t hdr_base = (0x60 + size_t(name_len) + 15u) & ~size_t(15u);
-  const size_t geom_off = data.size() - size_t(geom_size);
-  const size_t gr2_off = geom_off - size_t(gr2_size);
-  if (hdr_base + 0x64 <= gr2_off) {
-    const uint32_t ntex = read_be32(p + hdr_base + 0x44);
-    if (ntex > 0 && ntex <= 32 && hdr_base + 0x60 + size_t(ntex) * 4 <= gr2_off) {
-      size_t str_pos = hdr_base + 0x60 + size_t(ntex) * 4;
-      for (uint32_t t = 0; t < ntex; ++t) {
-        const uint32_t slen = read_be32(p + hdr_base + 0x60 + size_t(t) * 4);
-        if (slen == 0 || slen > 256 || str_pos + slen > gr2_off) break;
-        std::string tn(reinterpret_cast<const char*>(p + str_pos), slen);
-        while (!tn.empty() && tn.back() == '\0') tn.pop_back();
-        if (!tn.empty()) out.textures.push_back(std::move(tn));
-        str_pos += slen;
-      }
-    }
-  }
-
-  // Decode half-float mesh geometry from kind-4 animated .pgeo when requested.
-  if (decode_geometry && out.kind == 4u && geom_size >= 16u && hdr_base + 0x54 <= gr2_off) {
-    const uint32_t nsub = read_be32(p + hdr_base + 0x50);
-    if (nsub > 0 && nsub <= 64 && gr2_off >= hdr_base + size_t(nsub) * 0x2cu) {
-      const size_t draw_off = gr2_off - size_t(nsub) * 0x2cu;
-      std::vector<uint32_t> ntris(nsub, 0);
-      bool tris_ok = true;
-      for (uint32_t k = 0; k < nsub; ++k) {
-        ntris[k] = read_be32(p + draw_off + size_t(k) * 0x2cu + 20u);
-        if (ntris[k] == 0 || ntris[k] > 100000u) {
-          tris_ok = false;
-          break;
-        }
-      }
-      if (tris_ok) {
-        std::vector<std::pair<uint32_t, uint32_t>> sub_counts;
-        sub_counts.reserve(nsub);
-        size_t scan = hdr_base + 0x60;
-        for (uint32_t k = 0; k < nsub; ++k) {
-          const uint32_t want_ni = ntris[k] * 3u;
-          bool found = false;
-          for (size_t off = scan; off + 8 <= draw_off; off += 4) {
-            if (read_be32(p + off) == want_ni && off >= hdr_base + 4) {
-              const uint32_t nv = read_be32(p + off - 4);
-              const uint32_t flg = read_be32(p + off + 4);
-              if (nv >= 3u && nv <= 65535u && flg <= 2u) {
-                sub_counts.push_back({nv, want_ni});
-                scan = off + 8;
-                found = true;
-                break;
-              }
-            }
-          }
-          if (!found) break;
-        }
-
-        if (sub_counts.size() == nsub) {
-          size_t total_v = 0, total_i = 0;
-          for (const auto& [nv, ni] : sub_counts) {
-            total_v += nv;
-            total_i += ni;
-          }
-          const size_t idx_bytes = total_i * 2u;
-          if (total_v > 0 && idx_bytes < geom_size) {
-            const size_t rem = geom_size - idx_bytes;
-            const size_t stride = rem / total_v;
-            const size_t pad = rem - stride * total_v;
-            if ((stride == 12 || stride == 16 || stride == 20 || stride == 24 || stride == 28 || stride == 32) &&
-                pad <= 8) {
-              const size_t vb_base = geom_off + idx_bytes + (pad <= 4 ? pad : 0);
-              size_t cur_i = 0;
-              size_t cur_v = 0;
-              out.submeshes.reserve(nsub);
-              for (const auto& [nv, ni] : sub_counts) {
-                AnimatedPgeoSubmesh sm;
-                sm.vertices.resize(nv);
-                sm.indices.reserve(ni);
-                sm.box_min = {1e9f, 1e9f, 1e9f};
-                sm.box_max = {-1e9f, -1e9f, -1e9f};
-                bool verts_valid = true;
-                for (uint32_t vi = 0; vi < nv; ++vi) {
-                  const size_t vp = vb_base + (cur_v + vi) * stride;
-                  if (vp + 6 > data.size()) {
-                    verts_valid = false;
-                    break;
-                  }
-                  const float vx = half_to_float_be(read_be16(p + vp + 0));
-                  const float vy = half_to_float_be(read_be16(p + vp + 2));
-                  const float vz = half_to_float_be(read_be16(p + vp + 4));
-                  if (!std::isfinite(vx) || !std::isfinite(vy) || !std::isfinite(vz) ||
-                      std::fabs(vx) > 20000.0f || std::fabs(vy) > 20000.0f || std::fabs(vz) > 20000.0f) {
-                    verts_valid = false;
-                    break;
-                  }
-                  sm.vertices[vi].pos = {vx, vy, vz};
-                  sm.vertices[vi].normal = {0.0f, 0.0f, 0.0f};
-                  sm.box_min[0] = std::min(sm.box_min[0], vx);
-                  sm.box_min[1] = std::min(sm.box_min[1], vy);
-                  sm.box_min[2] = std::min(sm.box_min[2], vz);
-                  sm.box_max[0] = std::max(sm.box_max[0], vx);
-                  sm.box_max[1] = std::max(sm.box_max[1], vy);
-                  sm.box_max[2] = std::max(sm.box_max[2], vz);
-                }
-                // Decode authored FLOAT16_2 UV coordinates when vertex stride includes UVs.
-                if (verts_valid && stride >= 12) {
-                  size_t best_uv_off = 0;
-                  float best_score = -1.0f;
-                  const size_t cands[] = {stride - 4, 8u, 12u, 16u, 20u, 24u};
-                  for (size_t uoff : cands) {
-                    if (uoff < 8u || uoff + 4u > stride) continue;
-                    size_t valid_cnt = 0;
-                    size_t in01_cnt = 0;
-                    float min_u = 1e9f, max_u = -1e9f, min_v = 1e9f, max_v = -1e9f;
-                    const uint32_t sample_n = std::min<uint32_t>(nv, 256u);
-                    for (uint32_t vi = 0; vi < sample_n; ++vi) {
-                      const size_t vp = vb_base + (cur_v + vi) * stride + uoff;
-                      if (vp + 4 > data.size()) break;
-                      const float u = half_to_float_be(read_be16(p + vp + 0));
-                      const float v = half_to_float_be(read_be16(p + vp + 2));
-                      if (!std::isfinite(u) || !std::isfinite(v) || std::fabs(u) > 8.0f || std::fabs(v) > 8.0f) continue;
-                      ++valid_cnt;
-                      if (u >= -0.05f && u <= 1.05f && v >= -0.05f && v <= 1.05f) ++in01_cnt;
-                      min_u = std::min(min_u, u);
-                      max_u = std::max(max_u, u);
-                      min_v = std::min(min_v, v);
-                      max_v = std::max(max_v, v);
-                    }
-                    const float span_u = max_u - min_u;
-                    const float span_v = max_v - min_v;
-                    if (valid_cnt * 10u >= sample_n * 9u && span_u > 0.02f && span_v > 0.02f) {
-                      const float score = float(in01_cnt) / float(std::max<uint32_t>(sample_n, 1u)) +
-                                          (uoff == stride - 4 ? 0.05f : 0.0f);
-                      if (score > best_score) {
-                        best_score = score;
-                        best_uv_off = uoff;
-                      }
-                    }
-                  }
-                  if (best_uv_off >= 8u) {
-                    for (uint32_t vi = 0; vi < nv; ++vi) {
-                      const size_t vp = vb_base + (cur_v + vi) * stride + best_uv_off;
-                      if (vp + 4 <= data.size()) {
-                        const float u = half_to_float_be(read_be16(p + vp + 0));
-                        const float v = half_to_float_be(read_be16(p + vp + 2));
-                        sm.vertices[vi].uv = {std::isfinite(u) ? u : 0.0f, std::isfinite(v) ? v : 0.0f};
-                      }
-                    }
-                    sm.has_uvs = true;
-                  }
-                }
-                if (verts_valid) {
-                  for (uint32_t ii = 0; ii + 2 < ni; ii += 3) {
-                    const size_t ip = geom_off + (cur_i + ii) * 2u;
-                    if (ip + 6 > data.size()) break;
-                    const uint16_t i0 = read_be16(p + ip + 0);
-                    const uint16_t i1 = read_be16(p + ip + 2);
-                    const uint16_t i2 = read_be16(p + ip + 4);
-                    if (i0 >= nv || i1 >= nv || i2 >= nv || i0 == i1 || i1 == i2 || i0 == i2) continue;
-                    sm.indices.push_back(i0);
-                    sm.indices.push_back(i1);
-                    sm.indices.push_back(i2);
-                    const auto fn = vcross(vsub(sm.vertices[i1].pos, sm.vertices[i0].pos),
-                                           vsub(sm.vertices[i2].pos, sm.vertices[i0].pos));
-                    for (uint16_t idx : {i0, i1, i2}) {
-                      sm.vertices[idx].normal[0] += fn[0];
-                      sm.vertices[idx].normal[1] += fn[1];
-                      sm.vertices[idx].normal[2] += fn[2];
-                    }
-                  }
-                  for (auto& v : sm.vertices) v.normal = vnorm(v.normal);
-                  if (!sm.indices.empty()) out.submeshes.push_back(std::move(sm));
-                }
-                cur_i += ni;
-                cur_v += nv;
-              }
-            }
-          }
-        }
-      }
-    }
+  auto tr = std::make_shared<CrowdAnimTrackData>();
+  if (decode_spectator_anim_tracks(data, *tr)) {
+    out.tracks = std::move(tr);
   }
   return true;
 }
@@ -997,12 +700,18 @@ bool SpectatorCatalog::load_spectators_xml(const std::string& raw_xml) {
           if (!spt.empty()) def.sprites_per_tex = std::max(1, std::atoi(spt.c_str()));
           const size_t mclose = xml.find("</model>", mgt);
           if (mclose != std::string::npos && mclose < end) {
-            const size_t tp = xml.find("<texture ", mgt);
-            if (tp != std::string::npos && tp < mclose) {
+            size_t tcur = mgt + 1;
+            while (tcur < mclose) {
+              const size_t tp = xml.find("<texture ", tcur);
+              if (tp == std::string::npos || tp >= mclose) break;
               const size_t tgt = xml.find('>', tp);
-              if (tgt != std::string::npos && tgt < mclose) {
-                def.texture = attr_value(xml.substr(tp, tgt - tp + 1), "name");
+              if (tgt == std::string::npos || tgt >= mclose) break;
+              const std::string tn = attr_value(xml.substr(tp, tgt - tp + 1), "name");
+              if (!tn.empty()) {
+                if (def.texture.empty()) def.texture = tn;
+                def.textures.push_back(tn);
               }
+              tcur = tgt + 1;
             }
             cur = mclose + 8;
           } else {
@@ -1082,6 +791,14 @@ bool SpectatorCatalog::load_spectators_xml(const std::string& raw_xml) {
       cc.name = attr_value(ctag, "name");
       cc.skeleton = attr_value(ctag, "skeleton");
       cc.modelset = attr_value(ctag, "modelset");
+      const std::string rs = lower_ascii(attr_value(ctag, "randomsize"));
+      if (rs == "false" || rs == "0") cc.random_size = false;
+      const std::string bbo = attr_value(ctag, "BBoffsetY"), oxs = attr_value(ctag, "offsetX"),
+                        oys = attr_value(ctag, "offsetY"), ozs = attr_value(ctag, "offsetZ");
+      if (!bbo.empty()) cc.bb_offset_y = std::strtof(bbo.c_str(), nullptr);
+      if (!oxs.empty()) cc.offset_x = std::strtof(oxs.c_str(), nullptr);
+      if (!oys.empty()) cc.offset_y = std::strtof(oys.c_str(), nullptr);
+      if (!ozs.empty()) cc.offset_z = std::strtof(ozs.c_str(), nullptr);
       const bool self_closing = (gt > cp && xml[gt - 1] == '/');
       size_t next_pos = gt + 1;
       if (!self_closing) {
@@ -1121,11 +838,15 @@ bool SpectatorCatalog::load_spectators_xml(const std::string& raw_xml) {
 }
 
 const AnimatedPgeoObject* SpectatorCatalog::find_pgeo(const std::string& name_substr) const {
-  const std::string want = lower_ascii(name_substr);
+  const AnimatedPgeoObject* fallback = nullptr;
   for (const auto& obj : pgeo_objects) {
-    if (lower_ascii(obj.name).find(want) != std::string::npos) return &obj;
+    if (!shift::core::icontains_ascii(obj.name, name_substr) &&
+        (obj.file_stem.empty() || !shift::core::iequals_ascii(obj.file_stem, name_substr)))
+      continue;
+    if (!obj.submeshes.empty()) return &obj;
+    if (!fallback) fallback = &obj;
   }
-  return nullptr;
+  return fallback;
 }
 
 bool SpectatorCatalog::load_from_media(const std::filesystem::path& media_dir, std::string* error) {
@@ -1219,7 +940,8 @@ bool SpectatorCatalog::load_from_media(const std::filesystem::path& media_dir, s
       for (size_t i = 3; i < tmp_atlas.size(); i += 4) tmp_atlas[i] = 255;
       std::unordered_map<std::string, uint32_t> tex_slot_map;
       uint32_t next_slot = 0;
-      for (const auto& cname : candidate_names) {
+      for (size_t mi = 0; mi < candidate_names.size(); ++mi) {
+        const auto& cname = candidate_names[mi];
         if (assets.size() >= kMaxDiffuseSlots) break;
         const std::string low_name = lower_ascii(cname);
         const std::string skin_key = "models/" + low_name + "_stand.skinbin";
@@ -1258,6 +980,7 @@ bool SpectatorCatalog::load_from_media(const std::filesystem::path& media_dir, s
         SpectatorAsset asset;
         asset.name = cname;
         asset.atlas_slot = slot;
+        asset.xml_model_index = uint32_t(mi);
         asset.is_male = (tex_base.rfind("female", 0) != 0);
         asset.is_sitting = false;
         if (!parse_skinbin(srd.data, asset.mesh, 0)) continue;
@@ -1271,6 +994,7 @@ bool SpectatorCatalog::load_from_media(const std::filesystem::path& media_dir, s
             SpectatorAsset sit_asset;
             sit_asset.name = cname;
             sit_asset.atlas_slot = slot;
+            sit_asset.xml_model_index = uint32_t(mi);
             sit_asset.is_male = (tex_base.rfind("female", 0) != 0);
             sit_asset.is_sitting = true;
             if (parse_skinbin(sit_rd.data, sit_asset.mesh, 0)) {
@@ -1280,25 +1004,41 @@ bool SpectatorCatalog::load_from_media(const std::filesystem::path& media_dir, s
         }
       }
 
-      // Decode 10-angle distant crowd impostor sprites (`sprites.xds`) into atlas slots 20..29.
+      // Decode retail 2048x768 (32x6 grid = 20 models x 9 sprites) distant crowd impostor sheet (`sprites.xds`).
       if (const auto sp_it = member_by_low.find("sprites.xds"); sp_it != member_by_low.end()) {
         const auto sp_rd = ar->read(members[sp_it->second]);
         if (sp_rd.ok()) {
           const auto dec = fh1::decode_xds(sp_rd.data, false);
           if (!dec.levels.empty() && dec.levels[0].width >= 64 && dec.levels[0].height >= 32) {
-            const auto& img = dec.levels[0];
-            const uint32_t angles =
-                uint32_t(std::clamp(num_sprite_angles, 1, int(kMaxImpostorSlots)));
-            const uint32_t slice_w = std::max(1u, img.width / angles);
-            for (uint32_t a = 0; a < angles; ++a) {
-              const uint32_t slot = kImpostorBaseSlot + a;
-              const uint32_t sx0 = std::min(a * slice_w, img.width - 1u);
-              const uint32_t sw = std::min(slice_w, img.width - sx0);
-              blit_atlas_subrect(img, sx0, 0u, sw, img.height, tmp_atlas.data(), kAtlasSize, slot % kAtlasGrid,
-                                 slot / kAtlasGrid, kAtlasCell);
-            }
+            sprites_w = dec.levels[0].width;
+            sprites_h = dec.levels[0].height;
+            sprites_rgba = dec.levels[0].rgba;
             has_impostor_sprites = true;
           }
+        }
+      }
+
+      // Decode retail 64x64 DXT5 contact shadow (`shadow.dds`) into atlas cell kShadowSlot (62).
+      if (const auto sh_it = member_by_low.find("shadow.dds"); sh_it != member_by_low.end()) {
+        const auto sh_rd = ar->read(members[sh_it->second]);
+        uint32_t sw = 0, sh = 0;
+        std::vector<uint8_t> sh_rgba;
+        if (sh_rd.ok() && decode_dds_dxt5_rgba(sh_rd.data, sw, sh, sh_rgba)) {
+          const uint32_t cx0 = (kShadowSlot % kAtlasGrid) * kAtlasCell;
+          const uint32_t cy0 = (kShadowSlot / kAtlasGrid) * kAtlasCell;
+          for (uint32_t y = 0; y < kAtlasCell; ++y) {
+            const uint32_t sy = std::min(sh - 1u, (y * sh) / kAtlasCell);
+            for (uint32_t x = 0; x < kAtlasCell; ++x) {
+              const uint32_t sx = std::min(sw - 1u, (x * sw) / kAtlasCell);
+              const uint8_t* sp = sh_rgba.data() + (size_t(sy) * sw + sx) * 4u;
+              uint8_t* dp = tmp_atlas.data() + (size_t(cy0 + y) * kAtlasSize + (cx0 + x)) * 4u;
+              dp[0] = sp[0];
+              dp[1] = sp[1];
+              dp[2] = sp[2];
+              dp[3] = sp[3];
+            }
+          }
+          has_shadow_tex = true;
         }
       }
 
@@ -1331,25 +1071,14 @@ bool SpectatorCatalog::load_from_media(const std::filesystem::path& media_dir, s
       };
       std::vector<PgeoJob> jobs;
       size_t geom_budget = 0;
-      constexpr size_t kMaxDecodedGeomPgeos = 256;
+      constexpr size_t kMaxDecodedGeomPgeos = 512;
       for (const auto& entry : ar->members()) {
         const std::string low = lower_ascii(entry.name);
         if (low.ends_with(".pgeo")) {
           ++animated_pgeos;
-          auto has_k = [&](std::string_view k) { return low.find(k) != std::string::npos; };
-          const bool want_geom =
-              (geom_budget < kMaxDecodedGeomPgeos) &&
-              (has_k("balloon") || has_k("airwalker") || has_k("windmill") || has_k("windturbine") ||
-               has_k("planebanner") || has_k("mainstage_") || has_k("autoshow_lights") || has_k("substage_lights") ||
-               has_k("constantglow") || has_k("lightstrobe") || has_k("skymaster") || has_k("equinox") ||
-               has_k("sparkcannon") || has_k("laser") || has_k("firework") || has_k("ferris") || has_k("blimp") ||
-               has_k("traffic") || has_k("flag") || has_k("helicopter") || has_k("biplane") || has_k("p51") ||
-               has_k("mustang") || has_k("deer") || has_k("flare") || has_k("showcase") || has_k("start_gantry") ||
-               has_k("startfinish"));
-          if (want_geom || low.rfind("anim_", 0) == 0) {
-            if (want_geom) ++geom_budget;
-            jobs.push_back({&entry, want_geom, {}, false});
-          }
+          const bool want_geom = (geom_budget < kMaxDecodedGeomPgeos);
+          if (want_geom) ++geom_budget;
+          jobs.push_back({&entry, want_geom, {}, false});
         } else if (low.ends_with(".xds")) {
           ++animated_xds;
         }
@@ -1427,80 +1156,11 @@ std::string read_rally_gameobjs_xml(const std::filesystem::path& world_dir) {
   return {};
 }
 
-struct Mat3 {
-  float m[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
-};
-
-Mat3 mat3_id() { return Mat3{}; }
-
-Mat3 mat3_mul(const Mat3& a, const Mat3& b) {
-  Mat3 o{};
-  for (int r = 0; r < 3; ++r) {
-    for (int c = 0; c < 3; ++c) {
-      o.m[r][c] = a.m[r][0] * b.m[0][c] + a.m[r][1] * b.m[1][c] + a.m[r][2] * b.m[2][c];
-    }
-  }
-  return o;
-}
-
-std::array<float, 3> mat3_vec(const Mat3& a, const std::array<float, 3>& v) {
-  return {
-      a.m[0][0] * v[0] + a.m[0][1] * v[1] + a.m[0][2] * v[2],
-      a.m[1][0] * v[0] + a.m[1][1] * v[1] + a.m[1][2] * v[2],
-      a.m[2][0] * v[0] + a.m[2][1] * v[1] + a.m[2][2] * v[2],
-  };
-}
-
-Mat3 rot_x(float a) {
-  const float c = std::cos(a), s = std::sin(a);
-  Mat3 o{};
-  o.m[1][1] = c;
-  o.m[1][2] = -s;
-  o.m[2][1] = s;
-  o.m[2][2] = c;
-  return o;
-}
-
-Mat3 rot_y(float a) {
-  const float c = std::cos(a), s = std::sin(a);
-  Mat3 o{};
-  o.m[0][0] = c;
-  o.m[0][2] = s;
-  o.m[2][0] = -s;
-  o.m[2][2] = c;
-  return o;
-}
-
-Mat3 rot_z(float a) {
-  const float c = std::cos(a), s = std::sin(a);
-  Mat3 o{};
-  o.m[0][0] = c;
-  o.m[0][1] = -s;
-  o.m[1][0] = s;
-  o.m[1][1] = c;
-  return o;
-}
-
-// Anatomical upper-arm local rotation in FH1's standing frame (+X left, +Y up, +Z forward):
-//   side = +1.0f for Left arm (+X), -1.0f for Right arm (-X).
-//   forward_up: 0 = hanging at side, +pi/2 = straight forward, +2.6 = raised high overhead.
-//   out_abduct: >0 lifts arm laterally outward away from torso (gimbal-free whether down or overhead).
-//   inward_twist: >0 rotates elbow hinge inward toward chest/head so elbows bend naturally inward.
-Mat3 make_arm_rot(float side, float forward_up, float out_abduct, float inward_twist) {
-  return mat3_mul(rot_x(-forward_up), mat3_mul(rot_z(side * out_abduct), rot_y(-side * inward_twist)));
-}
-
-// 3x3 rigid transform (rotation + translation) for watertight hierarchical skeletal skinning.
-struct BoneXform {
-  Mat3 r{};
-  std::array<float, 3> t{0.0f, 0.0f, 0.0f};
-};
-
-void apply_bone_xform(const BoneXform& x, const std::array<float, 3>& p, const std::array<float, 3>& n,
+void apply_bone_xform(const SpectatorSkinBone& x, const std::array<float, 3>& p, const std::array<float, 3>& n,
                       std::array<float, 3>& out_p, std::array<float, 3>& out_n) {
   for (int i = 0; i < 3; ++i) {
-    out_p[i] = x.r.m[i][0] * p[0] + x.r.m[i][1] * p[1] + x.r.m[i][2] * p[2] + x.t[i];
-    out_n[i] = x.r.m[i][0] * n[0] + x.r.m[i][1] * n[1] + x.r.m[i][2] * n[2];
+    out_p[i] = x.r[i][0] * p[0] + x.r[i][1] * p[1] + x.r[i][2] * p[2] + x.t[i];
+    out_n[i] = x.r[i][0] * n[0] + x.r[i][1] * n[1] + x.r[i][2] * n[2];
   }
 }
 
@@ -1641,6 +1301,7 @@ void AnimatedWorldSystem::clear_last_ground(const drive::Ground* only_if) {
 bool AnimatedWorldSystem::init(const std::filesystem::path& media_dir, const TrackPostConfig& post_cfg,
                                std::string* error, const std::filesystem::path& world_dir) {
   const bool loaded = state_->catalog.load_from_media(media_dir, error);
+  (void)load_world_kind4_pgeos(world_dir, state_->catalog);
   set_world(media_dir, world_dir, post_cfg);
   return loaded;
 }
@@ -1682,117 +1343,9 @@ void AnimatedWorldSystem::populate_pgeo_placements() {
   const auto& cat = state_->catalog;
   if (cat.pgeo_objects.empty()) return;
 
-  static constexpr std::array<std::array<uint8_t, 3>, 6> kPrimaryPal{{
-      {236, 46, 86}, {244, 132, 34}, {58, 126, 224}, {214, 52, 138}, {40, 172, 118}, {162, 56, 204},
-  }};
-  static constexpr std::array<std::array<uint8_t, 3>, 6> kSecondaryPal{{
-      {250, 212, 48}, {245, 245, 240}, {252, 232, 92}, {248, 242, 226}, {246, 222, 68}, {250, 206, 54},
-  }};
-  static constexpr std::array<std::array<uint8_t, 3>, 6> kAccentPal{{
-      {38, 134, 218}, {32, 168, 152}, {228, 66, 62}, {246, 176, 42}, {232, 64, 52}, {244, 242, 238},
-  }};
-
-  // 1. Place parsed `.pgeo` hot-air balloons using actual `.pgeo` world-space bounds & submesh offsets.
-  const AnimatedPgeoObject* balloon_race = cat.find_pgeo("balloon_race");
-  const AnimatedPgeoObject* balloon_intro = cat.find_pgeo("balloon_showcase_intro");
-  const AnimatedPgeoObject* balloon_mesh_src =
-      (balloon_race && !balloon_race->submeshes.empty())
-          ? balloon_race
-          : ((balloon_intro && !balloon_intro->submeshes.empty()) ? balloon_intro : nullptr);
-
-  if (balloon_mesh_src) {
-    size_t idx = 0;
-    // Derive real world balloon cluster from ANIM_Showcase_Event_Balloon_Race.pgeo's bounding volume.
-    if (balloon_race && balloon_race->is_world_space) {
-      const float x0 = balloon_race->box_min[0], x1 = balloon_race->box_max[0];
-      const float y0 = std::max(balloon_race->box_min[1], 120.0f);
-      const float y1 = std::max(balloon_race->box_max[1], y0 + 40.0f);
-      const float z0 = balloon_race->box_min[2], z1 = balloon_race->box_max[2];
-      for (int k = 0; k < 5; ++k) {
-        const float u = (float(k) + 0.5f) / 5.0f;
-        const float v = 0.25f + 0.50f * hash_01(k * 7, 13, 91u);
-        AnimatedWorldPlacement pl;
-        pl.pgeo_name = balloon_mesh_src->name;
-        pl.category = AnimatedPgeoCategory::kBalloon;
-        pl.base_pos = {x0 + (x1 - x0) * u, y0 + (y1 - y0) * (0.45f + 0.35f * v), z0 + (z1 - z0) * v};
-        pl.yaw = u * 6.283185f;
-        pl.scale = 0.46f + 0.08f * hash_01(k, 3, 19u);
-        pl.phase = float(k) * 1.15f;
-        pl.primary_rgb = kPrimaryPal[idx % kPrimaryPal.size()];
-        pl.secondary_rgb = kSecondaryPal[idx % kSecondaryPal.size()];
-        pl.accent_rgb = kAccentPal[idx % kAccentPal.size()];
-        state_->pgeo_placements.push_back(std::move(pl));
-        ++idx;
-      }
-    }
-    // Derive Horizon Festival & valley balloon formations from ANIM_Balloon_Showcase_Intro_001.pgeo
-    // submesh offsets anchored over the Festival Hub & central Colorado vistas.
-    if (balloon_intro && !balloon_intro->submeshes.empty()) {
-      const std::array<std::array<float, 3>, 2> anchors{{
-          {1850.0f, 195.0f, 960.0f},   // North Festival / reservoir vista
-          {-1380.0f, 178.0f, -260.0f}, // Main Horizon Festival Hub
-      }};
-      for (const auto& anc : anchors) {
-        for (size_t s = 0; s < balloon_intro->submeshes.size() && s < 5; ++s) {
-          const auto& sm = balloon_intro->submeshes[s];
-          const float ox = 0.5f * (sm.box_min[0] + sm.box_max[0]);
-          const float oy = 0.5f * (sm.box_min[1] + sm.box_max[1]);
-          const float oz = 0.5f * (sm.box_min[2] + sm.box_max[2]);
-          AnimatedWorldPlacement pl;
-          pl.pgeo_name = balloon_mesh_src->name;
-          pl.category = AnimatedPgeoCategory::kBalloon;
-          pl.base_pos = {anc[0] + std::clamp(ox * 0.45f, -320.0f, 320.0f),
-                         anc[1] + std::clamp(oy * 0.25f, -15.0f, 45.0f),
-                         anc[2] + std::clamp(oz * 1.4f, -260.0f, 260.0f)};
-          pl.yaw = float(idx) * 0.9f;
-          pl.scale = 0.44f + 0.06f * float(s % 3);
-          pl.phase = float(idx) * 1.25f;
-          pl.primary_rgb = kPrimaryPal[idx % kPrimaryPal.size()];
-          pl.secondary_rgb = kSecondaryPal[idx % kSecondaryPal.size()];
-          pl.accent_rgb = kAccentPal[idx % kAccentPal.size()];
-          state_->pgeo_placements.push_back(std::move(pl));
-          ++idx;
-        }
-      }
-    }
-  }
-
-  // 2. Place parsed `.pgeo` festival airwalkers near the Festival Hub if decoded.
-  if (const auto* aw = cat.find_pgeo("airwalker_001"); aw && !aw->submeshes.empty()) {
-    const std::array<std::array<float, 3>, 2> spots{{
-        {-1448.0f, 26.0f, -330.0f},
-        {-1376.0f, 1.0f, -10.0f},
-    }};
-    for (size_t i = 0; i < spots.size(); ++i) {
-      AnimatedWorldPlacement pl;
-      pl.pgeo_name = aw->name;
-      pl.category = AnimatedPgeoCategory::kAirwalker;
-      pl.base_pos = spots[i];
-      pl.yaw = float(i) * 1.4f;
-      pl.scale = 1.0f;
-      pl.phase = float(i) * 2.1f;
-      pl.primary_rgb = (i == 0) ? std::array<uint8_t, 3>{238, 44, 96} : std::array<uint8_t, 3>{44, 168, 232};
-      pl.secondary_rgb = {252, 214, 48};
-      pl.accent_rgb = {246, 246, 244};
-      state_->pgeo_placements.push_back(std::move(pl));
-    }
-  }
-
-  // 3. Place decoded `.pgeo` Horizon Festival landmarks (mainstage lights, circling planebanner/blimp,
-  // Ferris wheel, wind turbine) when their half-float geometry is present in animatedobjects.zip.
-  if (const auto* sl = cat.find_pgeo("mainstage_lights"); sl && !sl->submeshes.empty()) {
-    AnimatedWorldPlacement pl;
-    pl.pgeo_name = sl->name;
-    pl.category = AnimatedPgeoCategory::kStageLight;
-    pl.base_pos = {-1450.0f, 26.0f, -330.0f};
-    pl.yaw = 0.35f;
-    pl.scale = 1.0f;
-    pl.phase = 0.0f;
-    pl.primary_rgb = {242, 44, 156};
-    pl.secondary_rgb = {38, 206, 250};
-    pl.accent_rgb = {254, 196, 42};
-    state_->pgeo_placements.push_back(std::move(pl));
-  }
+  // Streamed .pvsz kind-4/kind-5 placements (sync_streamed_pgeo_to_anim_state) supply the authentic
+  // Colorado Festival Hub landmarks (Ferris wheel, airwalkers, mainstage lights, balloons) at retail
+  // coordinates; avoid duplicating them 3.6 km away or spawning showcase balloon grids in free roam.
   if (const auto* pb = cat.find_pgeo("planebanner"); pb && !pb->submeshes.empty()) {
     AnimatedWorldPlacement pl;
     pl.pgeo_name = pb->name;
@@ -1810,26 +1363,13 @@ void AnimatedWorldSystem::populate_pgeo_placements() {
     AnimatedWorldPlacement pl;
     pl.pgeo_name = bl->name;
     pl.category = AnimatedPgeoCategory::kAircraft;
-    pl.base_pos = {-1380.0f, 236.0f, -260.0f};
+    pl.base_pos = {2020.0f, 245.0f, 960.0f};
     pl.yaw = 0.0f;
     pl.scale = 1.0f;
     pl.phase = 2.0f;
     pl.primary_rgb = {38, 134, 218};
     pl.secondary_rgb = {252, 212, 48};
     pl.accent_rgb = {248, 246, 242};
-    state_->pgeo_placements.push_back(std::move(pl));
-  }
-  if (const auto* fw = cat.find_pgeo("ferris"); fw && !fw->submeshes.empty()) {
-    AnimatedWorldPlacement pl;
-    pl.pgeo_name = fw->name;
-    pl.category = AnimatedPgeoCategory::kFerrisWheel;
-    pl.base_pos = {-1412.0f, 24.0f, -292.0f};
-    pl.yaw = 0.45f;
-    pl.scale = 1.0f;
-    pl.phase = 0.0f;
-    pl.primary_rgb = {236, 46, 92};
-    pl.secondary_rgb = {252, 212, 48};
-    pl.accent_rgb = {38, 158, 224};
     state_->pgeo_placements.push_back(std::move(pl));
   }
   // 4. Wire kWindmill and kTrafficLight .pgeo landmark categories when decoded in animatedobjects.zip.
@@ -2031,7 +1571,7 @@ void AnimatedWorldSystem::populate_gameobjs_crowds(const std::filesystem::path& 
   if (state_->rally_world) return;
   const auto objs_path =
       shift::core::find_track_subpath(media_dir / "Tracks", std::filesystem::path("Ribbon_00") / "GameObjs.xml");
-  if (objs_path.empty()) return;
+  if (objs_path.empty() || shift::core::icontains_ascii(objs_path.string(), "colorado")) return;
   std::ifstream f(objs_path, std::ios::binary);
   if (!f) return;
   std::ostringstream ss;
@@ -2148,7 +1688,7 @@ void AnimatedWorldSystem::populate_gameobjs_crowds(const std::filesystem::path& 
 
     // Offset crowd cluster cleanly off the asphalt shoulder (~9.5 m laterally), facing inward toward the site.
     const float lateral = is_festival ? 10.5f : 9.2f;
-    int count = is_festival || is_race_node ? 10 : (is_outpost ? 9 : 7);  // ~10 at FR06 (first30b)
+    int count = is_festival ? 24 : (is_race_node ? 10 : (is_outpost ? 9 : 7));  // dense Bose Festival barricade line
     float spacing = is_festival ? 1.15f : 1.18f;
     const float half_span = 0.5f * float(count - 1) * spacing;
     float cx = ox + xx * lateral - zx * half_span;
@@ -2235,7 +1775,7 @@ void AnimatedWorldSystem::populate_gameobjs_crowds(const std::filesystem::path& 
 
     // Add a staggered second row behind Festival/Outpost/Exhibition crowds (mixing seated bleachers).
     if ((is_festival || is_outpost || is_exhibition) && added < kMaxAutoClusters) {
-      const int back_count = is_festival ? 7 : 6;
+      const int back_count = is_festival ? 18 : 6;
       const float back_spacing = 1.42f;
       const float back_half = 0.5f * float(back_count - 1) * back_spacing - 0.55f;
       const float back_lat = lateral + 1.12f;
@@ -2277,11 +1817,8 @@ void AnimatedWorldSystem::build_mesh(double eye_x, double eye_y, double eye_z, f
     wz = 0.50f;
   }
   const float wind_yaw = std::atan2(wx, wz);
-
-  // Lock cache once for invalidation check + cached prop & grass ground lookups (eliminates ~800/frame raycasts).
-  // On Colorado 200 m streaming swaps, ground* changes even though terrain elevation & surfaces are identical.
-  // Probe 1 cached cell on ground* change: keep caches warm on same-map swaps (1 ray instead of ~975),
-  // and auto-clear on genuine ground/surface/world switches (FlatGround -> Collision, Colorado <-> Rally, tests).
+  // Lock cache once for invalidation + cached prop/grass ground lookups. On 200 m streaming swaps, probe one
+  // cached cell to keep caches warm on same-map swaps while auto-clearing on genuine world/ground switches.
   auto sync_ground_caches = [&](const drive::Ground* g) {
     if (g == state_->cached_grass_ground_ptr) return;
     if (!g) {
@@ -2388,6 +1925,7 @@ void AnimatedWorldSystem::build_mesh(double eye_x, double eye_y, double eye_z, f
       state_->prop_ground_cache.emplace(pk, y);
       return y;
     }
+    state_->prop_ground_cache.emplace(pk, fallback);
     return fallback;
   };
 
@@ -2395,7 +1933,7 @@ void AnimatedWorldSystem::build_mesh(double eye_x, double eye_y, double eye_z, f
   for (const auto& fl : state_->flags) {
     const double dx = double(fl.base_pos[0]) - eye_x;
     const double dz = double(fl.base_pos[2]) - eye_z;
-    if (dx * dx + dz * dz > 320.0 * 320.0) continue;
+    if (dx * dx + dz * dz > 200.0 * 200.0) continue;
     const float gy = ground_y(fl.base_pos[0], fl.base_pos[2], fl.base_pos[1]);
     // Slender matte metal pole + metallic finial cap.
     push_box(out, {fl.base_pos[0], gy + fl.pole_height * 0.5f, fl.base_pos[2]}, {0.045f, 0, 0},
@@ -2428,15 +1966,10 @@ void AnimatedWorldSystem::build_mesh(double eye_x, double eye_y, double eye_z, f
 
   if (!state_->rally_world) {
     bool rendered_pgeo_balloon = false;
-
-    // 2a. Render ALL submeshes of parsed `.pgeo` animated world objects from animatedobjects.zip
-    // (restores hot-air balloon baskets/ropes/flames alongside envelopes, plus airwalkers, stage lights,
-    // aircraft banners, and Ferris wheels when decoded).
-    // When `skip_rigid_pgeo` is true, rigid .pgeo objects are rendered via static GPU VB/IB
-    // instances from build_pgeo_instances() (saving ~56k CPU verts/frame & 18k atan2()/frame);
-    // only non-rigid wind-bending airwalkers stay on the dynamic CPU path.
+    // 2a. Render parsed `.pgeo` animated objects from animatedobjects.zip; when `skip_rigid_pgeo` is true,
+    // rigid objects use static GPU instances from build_pgeo_instances() and only airwalkers run on CPU.
     if (!state_->pgeo_placements.empty()) {
-      constexpr size_t kMaxPgeoVertsPerFrame = 56000;
+      constexpr size_t kMaxPgeoVertsPerFrame = 24000;
       const size_t pgeo_start_v = out.size();
       for (const auto& pl : state_->pgeo_placements) {
         if (skip_rigid_pgeo && pl.category != AnimatedPgeoCategory::kAirwalker) {
@@ -2444,50 +1977,48 @@ void AnimatedWorldSystem::build_mesh(double eye_x, double eye_y, double eye_z, f
           continue;
         }
         if ((out.size() - pgeo_start_v) >= kMaxPgeoVertsPerFrame) break;
+        const double max_d =
+            (pl.category == AnimatedPgeoCategory::kBalloon || pl.category == AnimatedPgeoCategory::kAircraft) ? 1500.0
+            : (pl.category == AnimatedPgeoCategory::kFerrisWheel || pl.category == AnimatedPgeoCategory::kStageLight ||
+               pl.category == AnimatedPgeoCategory::kWindmill)
+                ? 1400.0
+                : 220.0;
+        const double rough_d = max_d + (pl.category == AnimatedPgeoCategory::kAircraft ? 400.0 : 8.0);
+        const double rdx = double(pl.base_pos[0]) - eye_x, rdz = double(pl.base_pos[2]) - eye_z;
+        if (rdx * rdx + rdz * rdz > rough_d * rough_d) continue;
         const AnimatedPgeoObject* obj = state_->catalog.find_pgeo(pl.pgeo_name);
         if (!obj || obj->submeshes.empty()) continue;
 
-        float cx = pl.base_pos[0], cy = pl.base_pos[1], cz = pl.base_pos[2];
-        float yaw = pl.yaw;
-        float spin_sub_angle = 0.0f;
+        float cx = pl.base_pos[0], cy = pl.base_pos[1], cz = pl.base_pos[2], yaw = pl.yaw, spin_sub_angle = 0.0f;
+        const bool near_col = (rdx * rdx + rdz * rdz <= 360.0 * 360.0);
         if (pl.category == AnimatedPgeoCategory::kBalloon) {
           cy += std::sin(time_sec * 0.42f + pl.phase) * 3.2f;
           cx += std::cos(time_sec * 0.23f + pl.phase) * 2.0f;
           cz += std::sin(time_sec * 0.19f + pl.phase * 1.3f) * 2.0f;
           yaw += time_sec * 0.11f;
         } else if (pl.category == AnimatedPgeoCategory::kAirwalker) {
-          cy = ground_y(cx, cz, cy);
+          if (near_col) cy = ground_y(cx, cz, cy);
         } else if (pl.category == AnimatedPgeoCategory::kWindmill) {
-          cy = ground_y(cx, cz, cy);
+          if (near_col) cy = ground_y(cx, cz, cy);
           yaw = wind_yaw;
           spin_sub_angle = time_sec * (1.1f + wind_spd * 0.85f) + pl.phase;
         } else if (pl.category == AnimatedPgeoCategory::kFerrisWheel) {
-          cy = ground_y(cx, cz, cy);
+          if (near_col) cy = ground_y(cx, cz, cy);
           spin_sub_angle = time_sec * 0.22f + pl.phase;
         } else if (pl.category == AnimatedPgeoCategory::kAircraft) {
           const float orbit_a = time_sec * 0.065f + pl.phase;
-          const float orbit_r = 380.0f;
-          cx = pl.base_pos[0] + std::cos(orbit_a) * orbit_r;
-          cz = pl.base_pos[2] + std::sin(orbit_a) * orbit_r;
+          cx = pl.base_pos[0] + std::cos(orbit_a) * 380.0f;
+          cz = pl.base_pos[2] + std::sin(orbit_a) * 380.0f;
           cy = pl.base_pos[1] + std::sin(orbit_a * 2.0f) * 6.0f;
           yaw = -orbit_a;
         } else if (pl.category == AnimatedPgeoCategory::kStageLight) {
-          cy = ground_y(cx, cz, cy);
+          if (near_col) cy = ground_y(cx, cz, cy);
           yaw = pl.yaw + std::sin(time_sec * 0.75f + pl.phase) * 0.55f;
         } else if (pl.category == AnimatedPgeoCategory::kTrafficLight) {
-          cy = ground_y(cx, cz, cy);
+          if (near_col) cy = ground_y(cx, cz, cy);
         }
-
         const double dx = double(cx) - eye_x;
         const double dz = double(cz) - eye_z;
-        const double max_d =
-            (pl.category == AnimatedPgeoCategory::kBalloon || pl.category == AnimatedPgeoCategory::kAircraft)
-                ? 1500.0
-                : ((pl.category == AnimatedPgeoCategory::kFerrisWheel ||
-                    pl.category == AnimatedPgeoCategory::kStageLight ||
-                    pl.category == AnimatedPgeoCategory::kWindmill)
-                       ? 1400.0
-                       : 450.0);
         if (dx * dx + dz * dz > max_d * max_d) continue;
         if (pl.category == AnimatedPgeoCategory::kBalloon) rendered_pgeo_balloon = true;
 
@@ -2553,13 +2084,15 @@ void AnimatedWorldSystem::build_mesh(double eye_x, double eye_y, double eye_z, f
             } else if (is_balloon_basket) {
               rgba = (mid_h < 0.11f) ? std::array<uint8_t, 4>{154, 108, 62, 255}
                                      : std::array<uint8_t, 4>{76, 70, 64, 255};
-            } else if (pl.category == AnimatedPgeoCategory::kStageLight && sm_i > 0) {
+            } else if (pl.category == AnimatedPgeoCategory::kStageLight && sm.alpha_blend) {
               rgba = {pl.primary_rgb[0], pl.primary_rgb[1], pl.primary_rgb[2], 24};
             } else {
-              const auto& col = (mid_h < 0.14f && pl.category == AnimatedPgeoCategory::kBalloon)
-                                    ? std::array<uint8_t, 3>{152, 108, 64}
-                                    : ((band % 3 == 0) ? pl.primary_rgb
-                                                       : ((band % 3 == 1) ? pl.secondary_rgb : pl.accent_rgb));
+              const auto& col =
+                  (pl.category == AnimatedPgeoCategory::kFerrisWheel)
+                      ? ((sm_i == 0u) ? std::array<uint8_t, 3>{72, 152, 196} : std::array<uint8_t, 3>{214, 222, 228})
+                  : (mid_h < 0.14f && pl.category == AnimatedPgeoCategory::kBalloon)
+                      ? std::array<uint8_t, 3>{152, 108, 64}
+                      : ((band % 3 == 0) ? pl.primary_rgb : ((band % 3 == 1) ? pl.secondary_rgb : pl.accent_rgb));
               rgba = {col[0], col[1], col[2], 255};
             }
             auto xform_v = [&](const AnimatedPgeoSubmesh::Vertex& v) -> DebrisVertex {
@@ -2850,7 +2383,7 @@ void AnimatedWorldSystem::build_mesh(double eye_x, double eye_y, double eye_z, f
                                      base[2] + bdir[2] * sl.beam_length};
       const float r_base = 0.16f;
       const float r_tip = 0.72f;
-      const std::array<uint8_t, 4> beam_rgba{sl.beam_rgb[0], sl.beam_rgb[1], sl.beam_rgb[2], 24};
+      const std::array<uint8_t, 4> beam_rgba{sl.beam_rgb[0], sl.beam_rgb[1], sl.beam_rgb[2], 52};
       for (int card = 0; card < 2; ++card) {
         const auto& sd = (card == 0) ? side1 : side2;
         const std::array<float, 3> b0{base[0] - sd[0] * r_base, base[1] - sd[1] * r_base, base[2] - sd[2] * r_base};
@@ -3167,9 +2700,13 @@ bool AnimatedWorldSystem::build_pgeo_instances(double eye_x, double eye_y, doubl
                                                std::vector<AnimatedPgeoInstance>& out,
                                                std::vector<DebrisVertex>& flame_boxes_out) const {
   if (!state_ || state_->rally_world) return false;
-  if (sync_streamed_pgeo_to_anim_state(state_.get(), state_->catalog, state_->pgeo_placements, state_->crowds)) {
-    invalidate_spectator_ground_cache();
+  bool pgeo_changed = false;
+  {
+    std::lock_guard<std::mutex> sl(state_->cache_mutex);
+    pgeo_changed =
+        sync_streamed_pgeo_to_anim_state(state_.get(), state_->catalog, state_->pgeo_placements, state_->crowds);
   }
+  if (pgeo_changed) invalidate_spectator_ground_cache();
   if (state_->pgeo_placements.empty()) return false;
   const auto& post_cfg = state_->post_cfg;
   const float wind_spd = std::clamp(post_cfg.wind_speed, 0.0f, 3.0f);
@@ -3270,48 +2807,51 @@ bool AnimatedWorldSystem::build_pgeo_instances(double eye_x, double eye_y, doubl
   bool emitted_balloon = false;
   for (const auto& pl : state_->pgeo_placements) {
     if (pl.category == AnimatedPgeoCategory::kAirwalker) continue;
+#ifdef __ANDROID__
+    constexpr double kGenericPgeoMaxDist = 450.0;
+#else
+    constexpr double kGenericPgeoMaxDist = 900.0;
+#endif
+    const double max_d =
+        (pl.category == AnimatedPgeoCategory::kBalloon || pl.category == AnimatedPgeoCategory::kAircraft) ? 1500.0
+        : (pl.category == AnimatedPgeoCategory::kFerrisWheel || pl.category == AnimatedPgeoCategory::kStageLight ||
+           pl.category == AnimatedPgeoCategory::kWindmill)
+            ? 1400.0
+            : kGenericPgeoMaxDist;
+    const double rough_d = max_d + (pl.category == AnimatedPgeoCategory::kAircraft ? 400.0 : 8.0);
+    const double rdx = double(pl.base_pos[0]) - eye_x, rdz = double(pl.base_pos[2]) - eye_z;
+    if (rdx * rdx + rdz * rdz > rough_d * rough_d) continue;
     const AnimatedPgeoObject* obj = state_->catalog.find_pgeo(pl.pgeo_name);
     if (!obj || obj->submeshes.empty()) continue;
 
-    float cx = pl.base_pos[0], cy = pl.base_pos[1], cz = pl.base_pos[2];
-    float yaw = pl.yaw;
-    float spin_sub_angle = 0.0f;
+    float cx = pl.base_pos[0], cy = pl.base_pos[1], cz = pl.base_pos[2], yaw = pl.yaw, spin_sub_angle = 0.0f;
+    const bool near_col = (rdx * rdx + rdz * rdz <= 360.0 * 360.0);
     if (pl.category == AnimatedPgeoCategory::kBalloon) {
       cy += std::sin(time_sec * 0.42f + pl.phase) * 3.2f;
       cx += std::cos(time_sec * 0.23f + pl.phase) * 2.0f;
       cz += std::sin(time_sec * 0.19f + pl.phase * 1.3f) * 2.0f;
       yaw += time_sec * 0.11f;
     } else if (pl.category == AnimatedPgeoCategory::kWindmill) {
-      cy = ground_y(cx, cz, cy);
+      if (near_col) cy = ground_y(cx, cz, cy);
       yaw = wind_yaw;
       spin_sub_angle = time_sec * (1.1f + wind_spd * 0.85f) + pl.phase;
     } else if (pl.category == AnimatedPgeoCategory::kFerrisWheel) {
-      cy = ground_y(cx, cz, cy);
+      if (near_col) cy = ground_y(cx, cz, cy);
       spin_sub_angle = time_sec * 0.22f + pl.phase;
     } else if (pl.category == AnimatedPgeoCategory::kAircraft) {
       const float orbit_a = time_sec * 0.065f + pl.phase;
-      const float orbit_r = 380.0f;
-      cx = pl.base_pos[0] + std::cos(orbit_a) * orbit_r;
-      cz = pl.base_pos[2] + std::sin(orbit_a) * orbit_r;
+      cx = pl.base_pos[0] + std::cos(orbit_a) * 380.0f;
+      cz = pl.base_pos[2] + std::sin(orbit_a) * 380.0f;
       cy = pl.base_pos[1] + std::sin(orbit_a * 2.0f) * 6.0f;
       yaw = -orbit_a;
     } else if (pl.category == AnimatedPgeoCategory::kStageLight) {
-      cy = ground_y(cx, cz, cy);
+      if (near_col) cy = ground_y(cx, cz, cy);
       yaw = pl.yaw + std::sin(time_sec * 0.75f + pl.phase) * 0.55f;
     } else if (pl.category == AnimatedPgeoCategory::kTrafficLight) {
-      cy = ground_y(cx, cz, cy);
+      if (near_col) cy = ground_y(cx, cz, cy);
     }
-
     const double dx = double(cx) - eye_x;
     const double dz = double(cz) - eye_z;
-    const double max_d =
-        (pl.category == AnimatedPgeoCategory::kBalloon || pl.category == AnimatedPgeoCategory::kAircraft)
-            ? 1500.0
-            : ((pl.category == AnimatedPgeoCategory::kFerrisWheel ||
-                pl.category == AnimatedPgeoCategory::kStageLight ||
-                pl.category == AnimatedPgeoCategory::kWindmill)
-                   ? 1400.0
-                   : 450.0);
     if (dx * dx + dz * dz > max_d * max_d) continue;
     if (pl.category == AnimatedPgeoCategory::kBalloon) emitted_balloon = true;
 
@@ -3341,10 +2881,15 @@ bool AnimatedWorldSystem::build_pgeo_instances(double eye_x, double eye_y, doubl
           (pl.category == AnimatedPgeoCategory::kBalloon && sm_i > 0 && sm_span < b_h * 0.16f &&
            sm_cy_rel > b_h * 0.08f && sm_cy_rel < b_h * 0.35f);
       const bool is_balloon_basket = (pl.category == AnimatedPgeoCategory::kBalloon && sm_i > 0 && !is_balloon_flame);
-      const bool is_stage_light_beam = (pl.category == AnimatedPgeoCategory::kStageLight && sm_i > 0);
+      const bool is_stage_light_beam = (pl.category == AnimatedPgeoCategory::kStageLight && sm.alpha_blend);
+      // Spin elevated windmill blades only (never towers!) and upper Ferris wheel rim; skip LOD1 windmill duplicate.
+      if (pl.category == AnimatedPgeoCategory::kWindmill && sm.box_min[1] <= all_min[1] + 0.1f &&
+          sm_i + 1u < obj->submeshes.size())
+        continue;
+      const bool is_ferris_rim = (pl.category == AnimatedPgeoCategory::kFerrisWheel && sm_i > 0 &&
+                                  sm.box_min[1] > obj->box_min[1] + b_h * 0.08f);
       const bool spin_this =
-          (sm_i > 0 && (pl.category == AnimatedPgeoCategory::kWindmill ||
-                        pl.category == AnimatedPgeoCategory::kFerrisWheel));
+          (pl.category == AnimatedPgeoCategory::kWindmill && sm.box_min[1] > all_min[1] + b_h * 0.45f) || is_ferris_rim;
 
       AnimatedPgeoInstance inst{};
       inst.obj = obj;
@@ -3364,8 +2909,8 @@ bool AnimatedWorldSystem::build_pgeo_instances(double eye_x, double eye_y, doubl
       //   local (lx, ly, lz) = (v.pos - b_c) -> optional 2D Z-spin around (s_cx, s_cy) -> scale -> yaw -> translate (cx, cy, cz).
       float r00 = 1.0f, r01 = 0.0f, r10 = 0.0f, r11 = 1.0f, tx = 0.0f, ty = 0.0f;
       if (spin_this) {
-        const float s_cx = 0.5f * (sm.box_min[0] + sm.box_max[0]) - b_cx;
-        const float s_cy = 0.5f * (sm.box_min[1] + sm.box_max[1]) - b_cy;
+        const float s_cx = is_ferris_rim ? 0.0f : (0.5f * (sm.box_min[0] + sm.box_max[0]) - b_cx);
+        const float s_cy = is_ferris_rim ? (b_h * 0.04f) : (0.5f * (sm.box_min[1] + sm.box_max[1]) - b_cy);
         const float r_cs = std::cos(spin_sub_angle), r_sn = std::sin(spin_sub_angle);
         r00 = r_cs;
         r01 = -r_sn;
@@ -3440,18 +2985,19 @@ void AnimatedWorldSystem::build_spectator_mesh(double eye_x, double eye_y, doubl
                                                float* out_nearest_dist) const {
   (void)eye_y;
   if (out_nearest_dist) *out_nearest_dist = 1e6f;
-  if (!state_->rally_world &&
-      sync_streamed_pgeo_to_anim_state(state_.get(), state_->catalog, state_->pgeo_placements, state_->crowds)) {
-    invalidate_spectator_ground_cache();
+  bool crowd_changed = false;
+  if (!state_->rally_world) {
+    std::lock_guard<std::mutex> sl(state_->cache_mutex);
+    crowd_changed =
+        sync_streamed_pgeo_to_anim_state(state_.get(), state_->catalog, state_->pgeo_placements, state_->crowds);
   }
+  if (crowd_changed) invalidate_spectator_ground_cache();
   const auto& cat = state_->catalog;
   const auto& crowds = state_->crowds;
   const auto& post_cfg = state_->post_cfg;
   if (!cat.has_3d_spectators() || crowds.empty()) return;
   const float inv_grid = 1.0f / float(SpectatorCatalog::kAtlasGrid);
   const float uv_pad = 1.0f / float(SpectatorCatalog::kAtlasCell);
-  const auto& stand_skel = cat.has_stand_skeleton_data ? cat.stand_skeleton : kDefaultStandSkeleton;
-  const auto& sit_skel = cat.has_sit_skeleton_data ? cat.sit_skeleton : kDefaultSitSkeleton;
 #ifdef __ANDROID__
   const float sprite_dist = std::clamp(post_cfg.crowd_sprite_distance, 38.0f, 56.0f);
   const float max_crowd_dist = 220.0f;
@@ -3459,8 +3005,8 @@ void AnimatedWorldSystem::build_spectator_mesh(double eye_x, double eye_y, doubl
   const float sprite_dist = std::clamp(post_cfg.crowd_sprite_distance, 35.0f, 75.0f);
   const float max_crowd_dist = std::max(240.0f, sprite_dist + 150.0f);
 #else
-  const float sprite_dist = std::clamp(post_cfg.crowd_sprite_distance, 35.0f, 115.0f);
-  const float max_crowd_dist = std::max(260.0f, sprite_dist + 160.0f);
+  const float sprite_dist = std::clamp(post_cfg.crowd_sprite_distance, 55.0f, 120.0f);
+  const float max_crowd_dist = std::max(360.0f, sprite_dist + 260.0f);
 #endif
 
   const bool use_frustum = (frustum != nullptr && frustum->active);
@@ -3468,18 +3014,21 @@ void AnimatedWorldSystem::build_spectator_mesh(double eye_x, double eye_y, doubl
     if (!use_frustum) return true;
     const float sx = float(gx - frustum->origin_x);
     const float sz = float(gz - frustum->origin_z);
-    for (const auto& pl : frustum->planes) {
-      if (pl[0] * sx + pl[1] * gy + pl[2] * sz + pl[3] < -radius) return false;
+    for (size_t pi = 0; pi < frustum->planes.size(); ++pi) {
+      const auto& pl = frustum->planes[pi];
+#ifdef __ANDROID__
+      const float r = radius;
+#else
+      const float r = (pi < 4u) ? (radius + 6.0f) : radius;
+#endif
+      if (pl[0] * sx + pl[1] * gy + pl[2] * sz + pl[3] < -r) return false;
     }
     return true;
   };
 
-  // Precompute normalized TrackSettings <Crowds> dark/light tint bounds once per call.
-  std::array<float, 3> tint_dark{}, tint_light{};
-  for (int ch = 0; ch < 3; ++ch) {
-    tint_dark[size_t(ch)] = std::clamp(0.72f + 0.28f * post_cfg.crowd_dark[ch], 0.55f, 1.0f) * 255.0f;
-    tint_light[size_t(ch)] = std::clamp(0.84f + 0.16f * std::min(post_cfg.crowd_light[ch], 1.5f), 0.75f, 1.0f) * 255.0f;
-  }
+  // Retail PROC_CHARACTER_SKIN* & PROC_CHARACTER_BILLBOARD* use unmodified albedo * 1.0 (no crowd_dark crush).
+  const std::array<float, 3> tint_dark{255.0f, 255.0f, 255.0f};
+  const std::array<float, 3> tint_light{255.0f, 255.0f, 255.0f};
   auto eval_crowd_tint = [&](float ny) -> std::array<uint8_t, 4> {
     const float up_f = std::clamp(0.5f + 0.5f * ny, 0.0f, 1.0f);
     const float dn_f = 1.0f - up_f;
@@ -3531,27 +3080,36 @@ void AnimatedWorldSystem::build_spectator_mesh(double eye_x, double eye_y, doubl
   // Hold cache lock for fast cache/pool prep and per-spectator cached lookup.
   std::lock_guard<std::mutex> cache_lock(state_->cache_mutex);
 
-  // Lazily build standing/sitting asset pools & crowdclass lookup once per catalog load.
+  // Lazily build standing/sitting asset pools (honoring spectators.xml <modelset>) & crowdclass lookup.
   if (!state_->pools_ready || state_->pools_stand_count != cat.assets.size() ||
       state_->pools_sit_count != cat.sit_assets.size() || state_->pools_cc_count != cat.crowdclasses.size()) {
-    state_->all_stand_pool.clear();
-    state_->male_stand_pool.clear();
-    state_->all_stand_pool.reserve(cat.assets.size());
-    state_->male_stand_pool.reserve(cat.assets.size());
-    for (size_t a = 0; a < cat.assets.size(); ++a) {
-      state_->all_stand_pool.push_back(a);
-      if (cat.assets[a].is_male) state_->male_stand_pool.push_back(a);
-    }
+    auto fill_pool = [&](const std::vector<SpectatorAsset>& src, const char* ms_name, bool fallback_male,
+                         std::vector<size_t>& dst) {
+      dst.clear();
+      dst.reserve(src.size());
+      const auto ms_it = cat.modelsets.find(ms_name);
+      if (ms_it != cat.modelsets.end() && !ms_it->second.empty()) {
+        for (const auto& mname : ms_it->second) {
+          const std::string mlo = lower_ascii(mname);
+          for (size_t a = 0; a < src.size(); ++a) {
+            if (lower_ascii(src[a].name) == mlo) {
+              dst.push_back(a);
+              break;
+            }
+          }
+        }
+      }
+      if (dst.empty()) {
+        for (size_t a = 0; a < src.size(); ++a) {
+          if (!fallback_male || src[a].is_male) dst.push_back(a);
+        }
+      }
+    };
+    fill_pool(cat.assets, "Default", false, state_->all_stand_pool);
+    fill_pool(cat.assets, "MaleOnly", true, state_->male_stand_pool);
     if (state_->male_stand_pool.empty()) state_->male_stand_pool = state_->all_stand_pool;
-
-    state_->all_sit_pool.clear();
-    state_->male_sit_pool.clear();
-    state_->all_sit_pool.reserve(cat.sit_assets.size());
-    state_->male_sit_pool.reserve(cat.sit_assets.size());
-    for (size_t a = 0; a < cat.sit_assets.size(); ++a) {
-      state_->all_sit_pool.push_back(a);
-      if (cat.sit_assets[a].is_male) state_->male_sit_pool.push_back(a);
-    }
+    fill_pool(cat.sit_assets, "Default", false, state_->all_sit_pool);
+    fill_pool(cat.sit_assets, "MaleOnly", true, state_->male_sit_pool);
     if (state_->male_sit_pool.empty()) state_->male_sit_pool = state_->all_sit_pool;
 
     state_->cc_by_low.clear();
@@ -3574,12 +3132,14 @@ void AnimatedWorldSystem::build_spectator_mesh(double eye_x, double eye_y, doubl
   int new_ground_raycasts = 0;
 #ifdef __ANDROID__
   constexpr int kMaxNewSpectatorRaycastsPerBuild = 24;
-  constexpr int kMaxSkinned3dSpectators = 80;
+  constexpr int kMaxSkinned3dSpectators = 36;
+  constexpr int kMaxImpostorSpectators = 512;
 #else
-  constexpr int kMaxNewSpectatorRaycastsPerBuild = 32;
-  constexpr int kMaxSkinned3dSpectators = 256;
+  constexpr int kMaxNewSpectatorRaycastsPerBuild = 128;
+  constexpr int kMaxSkinned3dSpectators = 384;
+  constexpr int kMaxImpostorSpectators = 1536;
 #endif
-  int skinned_3d_count = 0;
+  int skinned_3d_count = 0, impostor_count = 0;
 
   const auto& all_stand_pool = state_->all_stand_pool;
   const auto& male_stand_pool = state_->male_stand_pool;
@@ -3616,26 +3176,54 @@ void AnimatedWorldSystem::build_spectator_mesh(double eye_x, double eye_y, doubl
             float(slot / SpectatorCatalog::kAtlasGrid) * inv_grid};
   };
 
-  // Thread-local scratch buffer for unique-vertex skinning (4-6x faster than per-index skinning).
-  thread_local std::vector<SpectatorVertex> tl_posed;
-  thread_local std::vector<uint32_t> tl_stamp;
-  thread_local uint32_t tl_gen = 1u;
-
   float nearest_dist = 1e6f;
-  std::vector<const SpectatorAnimClip*> class_clips;
-  class_clips.reserve(16);
+  std::vector<const SpectatorAnimClip*> cheer_clips, idle_clips;
+  cheer_clips.reserve(16);
+  idle_clips.reserve(16);
+  std::vector<SkinnedSpectatorTask> skin_tasks;
+  skin_tasks.reserve(kMaxSkinned3dSpectators);
+  size_t planned_3d_verts = out.size();
+  std::vector<SpectatorVertex> impostor_scratch;
+  impostor_scratch.reserve(256);
+  std::string prev_cc;
+  bool is_sit_class = false, is_male_only = false, random_size = true;
+  float bb_off_y = 0.0f, cc_ox = 0.0f, cc_oy = 0.0f, cc_oz = 0.0f;
 
   for (const auto& cref : active_clusters) {
     const size_t ci = cref.idx;
     const auto& cl = crowds[ci];
-    const std::string low_cc = lower_ascii(cl.crowdclass);
-    const bool is_gig = (low_cc.find("gig") != std::string::npos || low_cc.find("cheer") != std::string::npos);
-    const bool is_sit_class =
-        !cat.sit_assets.empty() &&
-        ((low_cc == "sit" || low_cc == "loopingsit") ||
-         (low_cc.find("sit") != std::string::npos && low_cc.find("satshoulders") == std::string::npos));
-    const bool is_male_only = (low_cc.find("sat") != std::string::npos && low_cc.find("02") == std::string::npos &&
-                               low_cc.find("03") == std::string::npos);
+    if (cl.crowdclass != prev_cc || prev_cc.empty()) {
+      prev_cc = cl.crowdclass;
+      const std::string low_cc = lower_ascii(cl.crowdclass);
+      cheer_clips.clear();
+      idle_clips.clear();
+      random_size = true, bb_off_y = 0.0f, cc_ox = 0.0f, cc_oy = 0.0f, cc_oz = 0.0f;
+      if (const auto cc_it = cc_by_low.find(low_cc); cc_it != cc_by_low.end() && cc_it->second) {
+        const auto& cc = *cc_it->second;
+        is_sit_class = !cat.sit_assets.empty() && shift::core::iequals_ascii(cc.skeleton, "Sitting");
+        is_male_only = shift::core::iequals_ascii(cc.modelset, "MaleOnly") ||
+                       shift::core::iequals_ascii(cc.skeleton, "StandingMaleOnly");
+        random_size = cc.random_size, bb_off_y = cc.bb_offset_y, cc_ox = cc.offset_x, cc_oy = cc.offset_y,
+        cc_oz = cc.offset_z;
+        auto add_clips = [&](const std::vector<std::string>& names, std::vector<const SpectatorAnimClip*>& dst) {
+          for (const auto& an : names) {
+            if (const auto clip_it = cat.anim_clips.find(lower_ascii(an)); clip_it != cat.anim_clips.end())
+              dst.push_back(&clip_it->second);
+          }
+        };
+        add_clips(cc.cheer_anims, cheer_clips);
+        add_clips(cc.idle_anims, idle_clips);
+      } else {
+        is_sit_class = !cat.sit_assets.empty() && low_cc == "sit";
+        is_male_only = false;
+      }
+      if (cheer_clips.empty() && idle_clips.empty()) {
+        const char* fb = is_sit_class ? "sit_idle_01" : "stand_idle_01";
+        if (const auto clip_it = cat.anim_clips.find(fb); clip_it != cat.anim_clips.end()) {
+          idle_clips.push_back(&clip_it->second);
+        }
+      }
+    }
     const auto& active_assets = is_sit_class ? cat.sit_assets : cat.assets;
     const auto& pool = is_sit_class ? (is_male_only ? male_sit_pool : all_sit_pool)
                                     : (is_male_only ? male_stand_pool : all_stand_pool);
@@ -3647,23 +3235,9 @@ void AnimatedWorldSystem::build_spectator_mesh(double eye_x, double eye_y, doubl
       cl_ground_cache.assign(size_t(cl.count), CachedSpectatorGround{});
     }
 
-    // Resolve `.anim.bin` clip list for this crowdclass from parsed spectators.xml.
-    class_clips.clear();
-    if (const auto cc_it = cc_by_low.find(low_cc); cc_it != cc_by_low.end() && cc_it->second) {
-      auto add_clips = [&](const std::vector<std::string>& names) {
-        for (const auto& an : names) {
-          if (const auto clip_it = cat.anim_clips.find(lower_ascii(an)); clip_it != cat.anim_clips.end()) {
-            class_clips.push_back(&clip_it->second);
-          }
-        }
-      };
-      add_clips(cc_it->second->cheer_anims);
-      add_clips(cc_it->second->idle_anims);
-    }
-
     // Pick a coprime stride per cluster so adjacent spectators never repeat the same character/outfit.
     size_t stride = 1;
-    if (pool_n > 3) {
+    if (cl.count > 1 && pool_n > 3) {
       static constexpr size_t kPrimes[5] = {3, 7, 11, 13, 17};
       for (size_t p_idx = 0; p_idx < 5; ++p_idx) {
         const size_t cand = kPrimes[(ci + p_idx) % 5] % pool_n;
@@ -3680,43 +3254,38 @@ void AnimatedWorldSystem::build_spectator_mesh(double eye_x, double eye_y, doubl
         }
       }
     }
-    const size_t start_asset = size_t(hash_u32(uint32_t(ci) * 4099u + 97u)) % pool_n;
+    const uint32_t sp_seed = (cl.spacing == 0.0f) ? (uint32_t(std::llround(cl.origin[0] * 10.0f)) * 73856093u ^
+                                                     uint32_t(std::llround(cl.origin[1] * 10.0f)) * 19349663u ^
+                                                     uint32_t(std::llround(cl.origin[2] * 10.0f)) * 83492791u)
+                                                  : uint32_t(ci);
+    const size_t start_asset = size_t(hash_u32(sp_seed * 4099u + 97u)) % pool_n;
 
     const float base_yaw = std::atan2(cl.face_x, cl.face_z);
     float prev_along = -1e9f;
 
     for (int i = 0; i < cl.count; ++i) {
-      const uint32_t h0 = hash_u32(uint32_t(ci) * 1973u + uint32_t(i) * 9277u + 1337u);
+      const uint32_t h0 = hash_u32(sp_seed * 1973u + uint32_t(i) * 9277u + 1337u);
       const uint32_t h1 = hash_u32(h0 ^ 0x517cc1b7u);
       const uint32_t h2 = hash_u32(h1 ^ 0x9e3779b9u);
-      const uint32_t h3 = hash_u32(h2 ^ 0x85ebca6bu);
       const float r0 = float(h0 & 0xFFFFu) / 65535.0f;
       const float r1 = float(h1 & 0xFFFFu) / 65535.0f;
       const float r2 = float(h2 & 0xFFFFu) / 65535.0f;
-      const float r3 = float(h3 & 0xFFFFu) / 65535.0f;
-
-      // Natural pair/small-group clumping along the barrier line (never ruler-straight soldiers),
-      // while enforcing >= 0.62 m shoulder clearance so adjacent spectators never clip.
       const float clump = std::sin(float(i) * 1.85f + float(ci) * 0.73f) * 0.20f * cl.spacing;
       float along = float(i) * cl.spacing + clump + (r0 - 0.5f) * 0.26f * cl.spacing;
-      if (i > 0 && along < prev_along + 0.62f) {
-        along = prev_along + 0.62f;
-      }
+      if (i > 0 && along < prev_along + 0.62f) along = prev_along + 0.62f;
       prev_along = along;
 
       const bool authored = cl.spacing == 0.0f;
       const float perp = authored ? 0.0f : r1 * 0.26f;
-      const float px = cl.origin[0] + cl.dir_x * along - cl.face_x * perp;
-      const float pz = cl.origin[2] + cl.dir_z * along - cl.face_z * perp;
+      const float px = cl.origin[0] + cl.dir_x * along - cl.face_x * perp +
+                       (authored ? (cc_ox * cl.face_z + cc_oz * cl.face_x) : 0.0f);
+      const float pz = cl.origin[2] + cl.dir_z * along - cl.face_z * perp +
+                       (authored ? (-cc_ox * cl.face_x + cc_oz * cl.face_z) : 0.0f);
 
-      // Distance cull BEFORE any ground raycast or skinning.
-      const double dx = double(px) - eye_x;
-      const double dz = double(pz) - eye_z;
-      const double d2 = dx * dx + dz * dz;
+      const double dx = double(px) - eye_x, dz = double(pz) - eye_z, d2 = dx * dx + dz * dz;
       if (d2 > double(max_crowd_dist) * double(max_crowd_dist)) continue;
 
-      // Authored elevations include bleachers, terraces, and other surfaces absent from the ground mesh.
-      float py = cl.origin[1] + cl.dir_y * along;
+      float py = cl.origin[1] + cl.dir_y * along + (authored ? cc_oy : 0.0f);
       auto* gcache = authored ? nullptr : &cl_ground_cache[size_t(i)];
       if (gcache && gcache->valid) {
         if (gcache->culled) continue;
@@ -3727,7 +3296,8 @@ void AnimatedWorldSystem::build_spectator_mesh(double eye_x, double eye_y, doubl
         if (gs.hit) {
           gcache->valid = true;
           gcache->y = gs.y;
-          gcache->culled = (gs.blocked || gs.steep || (cl.require_offroad && gs.on_road));
+          const bool bad_road = cl.require_offroad && gs.on_road;
+          gcache->culled = bad_road || gs.blocked || gs.steep;
           if (gcache->culled) continue;
           py = gs.y;
         }
@@ -3746,525 +3316,108 @@ void AnimatedWorldSystem::build_spectator_mesh(double eye_x, double eye_y, doubl
       const float yaw = authored ? base_yaw : base_yaw + (r2 - 0.5f) * 0.38f;
       const float cyaw = std::cos(yaw);
       const float syaw = std::sin(yaw);
-      // Natural human height variation (~1.68 m to 1.86 m for FH1's ~1.79 m rigs).
-      const float scale = asset.is_male ? (0.96f + 0.08f * r0) : (0.93f + 0.07f * r0);
+      // Natural human height variation (~1.68 m to 1.86 m), disabled when randomsize="false".
+      const float scale = random_size ? (asset.is_male ? (0.96f + 0.08f * r0) : (0.93f + 0.07f * r0)) : 1.0f;
 
-      // Distant 10-angle impostor billboard beyond TrackSettings `crowd_sprite_distance` (when sprites.xds loaded),
-      // or once the closest `kMaxSkinned3dSpectators` foreground spectators are already 3D-skinned this build.
-      if ((dist >= sprite_dist || skinned_3d_count >= kMaxSkinned3dSpectators) && cat.has_impostor_sprites) {
+      // Distant 20x9 sprites.xds impostor beyond crowd_sprite_distance, 3D cap, or VB vertex-budget guard.
+      const bool over_3d = skinned_3d_count >= kMaxSkinned3dSpectators || planned_3d_verts > 880000u;
+      if ((dist >= sprite_dist || over_3d) && cat.has_impostor_sprites) {
+        if (impostor_count >= kMaxImpostorSpectators) continue;
+        ++impostor_count;
         const float to_ex = float(-dx) / std::max(dist, 1e-3f);
         const float to_ez = float(-dz) / std::max(dist, 1e-3f);
         const float fwd_dot = to_ex * syaw + to_ez * cyaw;
         const float left_dot = to_ex * cyaw - to_ez * syaw;
         const float rel_az = std::atan2(left_dot, fwd_dot);
-        const int angle_idx = select_impostor_angle(rel_az, cat.num_sprite_angles, cat.sprites_both_sides);
-        const uint32_t imp_slot = SpectatorCatalog::kImpostorBaseSlot + uint32_t(angle_idx % int(SpectatorCatalog::kMaxImpostorSlots));
-        const auto imp_off = slot_uv_off(imp_slot);
+        const CrowdSpriteUv suv = select_spectator_sprite_uv(asset.xml_model_index, is_sit_class, rel_az);
 
-        // Camera-facing vertical quad (6 vertices instead of 500+ 3D mesh vertices).
         const float right_x = -to_ez;
         const float right_z = to_ex;
-        const float half_w = 0.36f * scale;
-        const float height = (is_sit_class ? 1.38f : 1.78f) * scale;
-        const float bob = std::sin(time_sec * (3.2f + r2 * 1.4f) + r1 * 6.283f) * 0.06f;
-        const float u0 = imp_off[0] + uv_pad * inv_grid;
-        const float u1 = imp_off[0] + (1.0f - uv_pad) * inv_grid;
-        const float v0 = imp_off[1] + uv_pad * inv_grid;
-        const float v1 = imp_off[1] + (1.0f - uv_pad) * inv_grid;
+        const float half_w = 0.44f * scale;
+        const float height = 1.82f * scale;
         const std::array<float, 3> n_face{to_ex, 0.25f, to_ez};
-        const auto tint_top = eval_crowd_tint(0.85f);
-        const auto tint_bot = eval_crowd_tint(-0.35f);
+        auto tint_top = eval_crowd_tint(0.85f);
+        auto tint_bot = eval_crowd_tint(-0.35f);
+        tint_top[3] = 254u;  // sentinel partitioning alpha-tested sprites.xds impostors from 3D meshes
+        tint_bot[3] = 254u;
         const float lm_u = lm_off[0] + 0.5f * inv_grid;
         const float lm_vt = lm_off[1] + 0.12f * inv_grid;
         const float lm_vb = lm_off[1] + 0.90f * inv_grid;
 
-        const SpectatorVertex bl{{px - right_x * half_w, py, pz - right_z * half_w}, n_face, {u0, v1}, tint_bot, {lm_u, lm_vb}};
-        const SpectatorVertex br{{px + right_x * half_w, py, pz + right_z * half_w}, n_face, {u1, v1}, tint_bot, {lm_u, lm_vb}};
-        const SpectatorVertex tr{{px + right_x * half_w, py + height + bob, pz + right_z * half_w}, n_face, {u1, v0}, tint_top, {lm_u, lm_vt}};
-        const SpectatorVertex tl{{px - right_x * half_w, py + height + bob, pz - right_z * half_w}, n_face, {u0, v0}, tint_top, {lm_u, lm_vt}};
-        out.push_back(bl);
-        out.push_back(br);
-        out.push_back(tr);
-        out.push_back(bl);
-        out.push_back(tr);
-        out.push_back(tl);
+        const float ipy = py + bb_off_y;
+        const SpectatorVertex bl{
+            {px - right_x * half_w, ipy, pz - right_z * half_w}, n_face, {suv.u0, suv.v1}, tint_bot, {lm_u, lm_vb}};
+        const SpectatorVertex br{
+            {px + right_x * half_w, ipy, pz + right_z * half_w}, n_face, {suv.u1, suv.v1}, tint_bot, {lm_u, lm_vb}};
+        const SpectatorVertex tr{{px + right_x * half_w, ipy + height, pz + right_z * half_w},
+                                 n_face,
+                                 {suv.u1, suv.v0},
+                                 tint_top,
+                                 {lm_u, lm_vt}};
+        const SpectatorVertex tl{{px - right_x * half_w, ipy + height, pz - right_z * half_w},
+                                 n_face,
+                                 {suv.u0, suv.v0},
+                                 tint_top,
+                                 {lm_u, lm_vt}};
+        impostor_scratch.push_back(bl);
+        impostor_scratch.push_back(br);
+        impostor_scratch.push_back(tr);
+        impostor_scratch.push_back(bl);
+        impostor_scratch.push_back(tr);
+        impostor_scratch.push_back(tl);
+        if (shadow_discs) shadow_discs->push_back({px, py + 0.03f, pz, 0.42f * scale});
         continue;
       }
 
-      // WORLD-14: spectators do not turn their heads toward the car; the
-      // original plays its clips as authored (no gaze).
-      if (skinned_3d_count >= kMaxSkinned3dSpectators) continue;
+      if (over_3d) continue;
       ++skinned_3d_count;
-      const float gaze_yaw = 0.0f;
 
-      // Derive per-spectator tempo, phase, and lively energy envelope from parsed `.anim.bin` clips,
-      // boosted naturally as the player car approaches within 35 m.
-      float clip_dur = is_gig ? 1.85f : 2.65f;
-      float clip_energy = is_gig ? 0.95f : 0.78f;
-      if (!class_clips.empty()) {
-        const auto* clip = class_clips[(h2 >> 8) % class_clips.size()];
-        clip_dur = std::clamp(clip->duration_sec, 0.8f, 10.0f);
-        clip_energy = std::max(clip->energy, 0.55f);
-      }
-      const float phase = r1 * 6.2831853f;
-      const float clip_cycle = (2.0f * kPi) / clip_dur;
-      const float freq = std::clamp(clip_cycle * (is_gig ? 1.65f : 1.45f) + 0.85f * r2, 2.2f, 5.4f);
-      const float prox_excite = 1.0f + 0.35f * std::clamp((35.0f - dist) / 25.0f, 0.0f, 1.0f);
-      const float env =
-          std::clamp(((0.70f + 0.35f * clip_energy) + 0.22f * std::sin(time_sec * (0.55f + 0.30f * r3) + phase * 2.1f)) *
-                         prox_excite,
-                     0.65f, 1.35f);
-      const float beat = std::sin(time_sec * freq + phase);
-      const float beat_off = std::sin(time_sec * freq + phase + 0.75f);
-      const float beat2 = std::sin(time_sec * (freq * 2.0f) + phase * 1.5f);
-      const float sway = std::cos(time_sec * (freq * 0.55f) + phase * 1.3f);
-      const float idle_look = std::sin(time_sec * (0.85f + 0.45f * r3) + phase * 1.7f) * 0.36f;
-      const bool mirror = ((h3 >> 16) & 1u) != 0u;
-
-      // Choose from 8 authentic FH1 festival poses (lively candid mix: cheering, fist-pumping,
-      // clapping, overhead waving, barrier wave-bursts, grooving/bouncing, and filming passing cars).
-      const uint32_t style_roll = (h0 >> 16) % 10u;
-      uint32_t style = 5u;
-      if (is_gig) {
-        static constexpr uint32_t kGigStyles[10] = {0, 1, 2, 3, 6, 1, 2, 6, 0, 3};
-        style = kGigStyles[style_roll];
-      } else {
-        static constexpr uint32_t kBarrierStyles[10] = {1, 2, 4, 5, 6, 7, 0, 3, 4, 2};
-        style = kBarrierStyles[style_roll];
-      }
-
-      // Build exact hierarchical Forward Kinematics transforms (19-bone Standing or 15-bone Sitting rig).
-      std::array<BoneXform, SpectatorMeshLod::kMaxBones> bone_xf{};
-      if (asset.mesh.has_sit_skeleton) {
-        std::array<Mat3, SpectatorCatalog::kSitBoneCount> local_r{};
-        for (auto& m : local_r) m = mat3_id();
-
-        const float spine_pitch = 0.06f + 0.11f * beat * env;
-        const float spine_yaw = 0.16f * sway + gaze_yaw * 0.30f;
-        const float head_yaw = gaze_yaw * 0.80f + idle_look * 0.70f;
-        const float head_pitch = -0.04f + 0.12f * beat * env;
-        float l_up = 0.45f, l_out = 0.16f, l_twist = 0.36f, l_elbow = 1.05f;
-        float r_up = 0.45f, r_out = 0.16f, r_twist = 0.36f, r_elbow = 1.05f;
-        if (style == 0u || style == 3u || style == 6u) {
-          const float pump = 0.54f * beat * env;
-          l_up = 1.75f + pump;
-          l_out = 0.32f + 0.22f * sway * env;
-          l_elbow = 0.95f - 0.45f * beat * env;
-          r_up = 1.72f + 0.48f * beat_off * env;
-          r_out = 0.30f - 0.22f * sway * env;
-          r_elbow = 0.98f - 0.40f * beat_off * env;
-        } else if (style == 2u) {
-          const float clap = 0.5f + 0.5f * beat2;
-          l_up = 0.68f + 0.14f * beat;
-          l_out = 0.04f + 0.32f * clap * env;
-          l_twist = 0.86f - 0.40f * clap * env;
-          l_elbow = 1.58f - 0.24f * clap * env;
-          r_up = l_up;
-          r_out = l_out;
-          r_twist = l_twist;
-          r_elbow = l_elbow;
-        } else if (style == 1u || style == 4u) {
-          l_up = 1.65f + 0.62f * beat * env;
-          l_out = 0.28f + 0.16f * sway;
-          l_elbow = 1.18f - 0.55f * beat * env;
-          r_up = 0.30f + 0.24f * sway;
-          r_out = 0.18f;
-          r_elbow = 0.82f + 0.24f * beat;
-        } else {
-          // Seated groove / cheering sway.
-          l_up = 0.55f + 0.42f * sway * env;
-          l_out = 0.18f + 0.14f * beat;
-          l_elbow = 1.05f - 0.28f * sway;
-          r_up = 0.55f - 0.42f * sway * env;
-          r_out = 0.18f - 0.14f * beat;
-          r_elbow = 1.05f + 0.28f * sway;
-        }
-        if (mirror) {
-          std::swap(l_up, r_up);
-          std::swap(l_out, r_out);
-          std::swap(l_twist, r_twist);
-          std::swap(l_elbow, r_elbow);
-        }
-        local_r[6] = mat3_mul(rot_y(spine_yaw), rot_x(spine_pitch));
-        local_r[7] = rot_y(head_yaw * 0.35f);
-        local_r[14] = mat3_mul(rot_y(head_yaw * 0.65f), rot_x(head_pitch));
-        local_r[9] = make_arm_rot(+1.0f, l_up, l_out, l_twist);
-        local_r[10] = rot_x(-std::clamp(l_elbow, 0.1f, 2.15f));
-        local_r[12] = make_arm_rot(-1.0f, r_up, r_out, r_twist);
-        local_r[13] = rot_x(-std::clamp(r_elbow, 0.1f, 2.15f));
-
-        std::array<std::array<float, 3>, SpectatorCatalog::kSitBoneCount> bind_p{};
-        std::array<BoneXform, SpectatorCatalog::kSitBoneCount> world_xf{};
-        for (size_t b = 0; b < SpectatorCatalog::kSitBoneCount; ++b) {
-          bind_p[b] = {sit_skel[b].bind_world[0], sit_skel[b].bind_world[1] - asset.mesh.min_y, sit_skel[b].bind_world[2]};
-          const int16_t par = sit_skel[b].parent;
-          if (par < 0) {
-            world_xf[b].r = local_r[b];
-            world_xf[b].t = bind_p[b];
-          } else {
-            const auto& pw = world_xf[size_t(par)];
-            const std::array<float, 3> local_off{
-                bind_p[b][0] - bind_p[size_t(par)][0],
-                bind_p[b][1] - bind_p[size_t(par)][1],
-                bind_p[b][2] - bind_p[size_t(par)][2],
-            };
-            const auto rot_off = mat3_vec(pw.r, local_off);
-            world_xf[b].r = mat3_mul(pw.r, local_r[b]);
-            world_xf[b].t = {pw.t[0] + rot_off[0], pw.t[1] + rot_off[1], pw.t[2] + rot_off[2]};
-          }
-          const auto neg_bind = mat3_vec(world_xf[b].r, bind_p[b]);
-          bone_xf[b].r = world_xf[b].r;
-          bone_xf[b].t = {world_xf[b].t[0] - neg_bind[0], world_xf[b].t[1] - neg_bind[1],
-                          world_xf[b].t[2] - neg_bind[2]};
-        }
-      } else if (asset.mesh.has_stand_skeleton) {
-        std::array<Mat3, SpectatorCatalog::kStandBoneCount> local_r{};
-        for (auto& m : local_r) m = mat3_id();
-
-        float hip_x = sway * 0.042f;
-        float hip_z = 0.0f;
-        float hop_y = 0.0f;
-        float knee_bend = 0.06f + 0.14f * (0.5f + 0.5f * beat) * env;
-        float spine_pitch = 0.05f;  // + = lean forward toward road
-        float spine_yaw = 0.14f * sway;
-        float spine_roll = 0.08f * sway;
-        float head_pitch = -0.02f + 0.11f * beat * env;
-        float head_yaw = gaze_yaw + idle_look * (1.0f - std::min(std::fabs(gaze_yaw) * 1.2f, 0.75f));
-
-        // Left & right arm anatomical parameters (lively festival choreography — clearly animated from road).
-        float l_up = 0.24f, l_out = 0.10f, l_twist = 0.22f, l_elbow = 0.52f, l_wrist_z = 0.0f;
-        float r_up = 0.24f, r_out = 0.10f, r_twist = 0.22f, r_elbow = 0.52f, r_wrist_z = 0.0f;
-
-        if (style == 0u) {
-          // 0: Enthusiastic double-arm concert cheer with big vertical arm pumps & rhythmic bounce.
-          l_up = 1.85f + 0.58f * beat * env;
-          l_out = 0.36f + 0.18f * sway * env;
-          l_twist = 0.30f;
-          l_elbow = 0.92f - 0.48f * beat * env;
-          r_up = 1.80f + 0.54f * beat_off * env;
-          r_out = 0.34f - 0.18f * sway * env;
-          r_twist = 0.30f;
-          r_elbow = 0.96f - 0.44f * beat_off * env;
-          spine_pitch = -0.05f + 0.11f * beat * env;
-          spine_roll = 0.11f * sway * env;
-          head_pitch = -0.08f + 0.13f * beat * env;
-          knee_bend = 0.06f + 0.22f * (0.5f + 0.5f * beat) * env;
-          hop_y = std::max(0.0f, -beat) * 0.045f * env;
-        } else if (style == 1u) {
-          // 1: Big one-arm concert fist pump + active off-arm swing & torso twist.
-          l_up = 1.65f + 0.68f * beat * env;
-          l_out = 0.28f + 0.14f * sway * env;
-          l_twist = 0.32f;
-          l_elbow = 1.28f - 0.60f * beat * env;
-          r_up = 0.24f + 0.28f * sway * env;
-          r_out = 0.16f + 0.08f * beat;
-          r_twist = 0.35f;
-          r_elbow = 0.72f + 0.26f * beat;
-          spine_pitch = 0.02f - 0.09f * beat * env;
-          spine_yaw = -0.10f + 0.18f * sway * env;
-          head_pitch = -0.06f + 0.12f * beat * env;
-          knee_bend = 0.06f + 0.18f * (0.5f + 0.5f * beat) * env;
-        } else if (style == 2u) {
-          // 2: Rhythmic chest-height festival clapping (hands visibly open wide and clap together!).
-          const float clap = 0.5f + 0.5f * beat2;  // 0 = hands together, 1 = hands wide apart
-          l_up = 0.64f + 0.16f * beat * env;
-          l_out = 0.04f + 0.34f * clap * env;
-          l_twist = 0.88f - 0.44f * clap * env;
-          l_elbow = 1.62f - 0.28f * clap * env;
-          r_up = 0.64f + 0.16f * beat * env;
-          r_out = l_out;
-          r_twist = l_twist;
-          r_elbow = l_elbow;
-          spine_pitch = 0.08f + 0.08f * beat * env;
-          knee_bend = 0.06f + 0.16f * clap * env;
-        } else if (style == 3u) {
-          // 3: Wide overhead two-hand side-to-side concert wave (sweeping arcs).
-          const float wave = 0.52f * sway * env;
-          l_up = 2.18f + 0.22f * beat * env;
-          l_out = 0.36f + wave;
-          l_twist = 0.22f;
-          l_elbow = 0.72f + 0.26f * std::fabs(sway);
-          l_wrist_z = wave * 0.65f;
-          r_up = 2.18f - 0.22f * beat * env;
-          r_out = 0.36f - wave;
-          r_twist = 0.22f;
-          r_elbow = 0.72f + 0.26f * std::fabs(sway);
-          r_wrist_z = -wave * 0.65f;
-          spine_roll = 0.18f * sway * env;
-          hip_x = 0.058f * sway * env;
-          knee_bend = 0.05f + 0.14f * (0.5f + 0.5f * beat) * env;
-        } else if (style == 4u) {
-          // 4: Barrier lean & enthusiastic waving burst toward passing cars.
-          const float raw_burst = 0.5f + 0.5f * std::sin(time_sec * 1.15f + phase * 1.9f);
-          const float wave_t = raw_burst * raw_burst * (3.0f - 2.0f * raw_burst);
-          spine_pitch = 0.16f - 0.12f * wave_t + 0.06f * beat;
-          spine_yaw = gaze_yaw * 0.35f + 0.14f * sway;
-          hip_z = 0.025f;
-          l_up = 0.38f + 1.85f * wave_t;
-          l_out = 0.14f + 0.34f * wave_t + 0.32f * sway * wave_t;
-          l_twist = 0.40f - 0.14f * wave_t;
-          l_elbow = 1.12f - 0.36f * wave_t + 0.30f * beat * wave_t;
-          l_wrist_z = 0.45f * sway * wave_t;
-          r_up = 0.34f + 0.18f * sway;
-          r_out = 0.14f + 0.06f * beat;
-          r_twist = 0.42f;
-          r_elbow = 1.05f + 0.18f * sway;
-          knee_bend = 0.08f + 0.10f * (0.5f + 0.5f * beat);
-        } else if (style == 5u) {
-          // 5: Festival groove & rhythmic sway with intermittent single-arm cheer.
-          const float cheer_w = std::clamp(std::sin(time_sec * 0.85f + phase * 1.4f) * 1.6f - 0.3f, 0.0f, 1.0f);
-          l_up = 0.28f + 0.32f * sway * env + 1.55f * cheer_w;
-          l_out = 0.12f + 0.22f * cheer_w + 0.14f * sway;
-          l_twist = 0.26f;
-          l_elbow = 0.65f + 0.30f * beat - 0.20f * cheer_w;
-          r_up = 0.28f - 0.32f * sway * env;
-          r_out = 0.12f + 0.08f * beat;
-          r_twist = 0.26f;
-          r_elbow = 0.65f - 0.30f * beat;
-          spine_pitch = 0.05f + 0.07f * beat;
-          spine_yaw = 0.22f * sway * env;
-          spine_roll = 0.12f * sway * env;
-          hip_x = 0.055f * sway * env;
-          knee_bend = 0.06f + 0.18f * (0.5f + 0.5f * beat) * env;
-        } else if (style == 6u) {
-          // 6: Energetic festival jump-bounce / dual shoulder-height fist pump!
-          const float bounce = 0.5f + 0.5f * beat;
-          l_up = 1.38f + 0.64f * beat * env;
-          l_out = 0.30f + 0.14f * sway * env;
-          l_twist = 0.26f;
-          l_elbow = 1.52f - 0.58f * beat * env;
-          r_up = 1.34f + 0.60f * beat_off * env;
-          r_out = 0.30f - 0.14f * sway * env;
-          r_twist = 0.26f;
-          r_elbow = 1.52f - 0.54f * beat_off * env;
-          spine_pitch = 0.04f - 0.12f * beat * env;
-          knee_bend = 0.05f + 0.28f * (1.0f - bounce) * env;
-          hop_y = std::max(0.0f, beat - 0.2f) * 0.06f * env;
-        } else {
-          // 7: Panning phone/camera to track passing cars + lively sway & gesture.
-          const float pan = gaze_yaw * 0.70f + 0.26f * sway;
-          l_up = 1.02f + 0.18f * sway + 0.12f * beat;
-          l_out = 0.10f + 0.08f * sway;
-          l_twist = 0.72f;
-          l_elbow = 1.68f - 0.14f * beat;
-          r_up = 0.98f - 0.16f * sway + 0.12f * beat;
-          r_out = 0.10f - 0.08f * sway;
-          r_twist = 0.72f;
-          r_elbow = 1.66f + 0.14f * beat;
-          spine_yaw = pan;
-          spine_pitch = 0.06f + 0.06f * beat;
-          head_yaw = gaze_yaw * 0.85f + 0.18f * sway;
-          knee_bend = 0.06f + 0.10f * (0.5f + 0.5f * beat);
-        }
-
-        if (mirror) {
-          std::swap(l_up, r_up);
-          std::swap(l_out, r_out);
-          std::swap(l_twist, r_twist);
-          std::swap(l_elbow, r_elbow);
-          std::swap(l_wrist_z, r_wrist_z);
-          spine_yaw = -spine_yaw;
-          spine_roll = -spine_roll;
-          hip_x = -hip_x;
-        }
-
-        // Exact foot-planted knee bounce vertical drop + subtle festival cheer hop.
-        const float thigh_a = knee_bend * 0.55f;
-        const float hip_dy = -0.82f * (1.0f - std::cos(thigh_a)) + hop_y;
-
-        // Legs (bones 2..7): symmetric soft knee flex keeping both feet flat on ground.
-        local_r[2] = rot_x(-thigh_a);        // legL_upper
-        local_r[3] = rot_x(thigh_a * 2.0f);  // legL_lower
-        local_r[4] = rot_x(-thigh_a);        // legL_foot
-        local_r[5] = rot_x(-thigh_a);        // legR_upper
-        local_r[6] = rot_x(thigh_a * 2.0f);  // legR_lower
-        local_r[7] = rot_x(-thigh_a);        // legR_foot
-
-        // Spine (bone 8), Neck (bone 9), Head (bone 18).
-        local_r[8] = mat3_mul(rot_y(spine_yaw), mat3_mul(rot_x(spine_pitch), rot_z(spine_roll)));
-        local_r[9] = rot_y(head_yaw * 0.35f);
-        local_r[18] = mat3_mul(rot_y(head_yaw * 0.65f), rot_x(head_pitch));
-
-        // Clavicles (bones 10 L, 14 R): natural upward shoulder shrug when arms rise overhead.
-        const float l_shrug = std::clamp((l_up - 1.1f) / 1.6f, 0.0f, 1.0f) * 0.24f;
-        const float r_shrug = std::clamp((r_up - 1.1f) / 1.6f, 0.0f, 1.0f) * 0.24f;
-        local_r[10] = rot_z(+l_shrug);
-        local_r[14] = rot_z(-r_shrug);
-
-        // Upper arms (11 L, 15 R), Forearms/elbows (12 L, 16 R), Hands (13 L, 17 R).
-        local_r[11] = make_arm_rot(+1.0f, l_up, l_out, l_twist);
-        local_r[12] = mat3_mul(rot_x(-std::clamp(l_elbow, 0.05f, 2.25f)), rot_z(l_wrist_z * 0.35f));
-        local_r[13] = rot_z(l_wrist_z);
-        local_r[15] = make_arm_rot(-1.0f, r_up, r_out, r_twist);
-        local_r[16] = mat3_mul(rot_x(-std::clamp(r_elbow, 0.05f, 2.25f)), rot_z(r_wrist_z * 0.35f));
-        local_r[17] = rot_z(r_wrist_z);
-
-        // Forward kinematics pass: M_world[b] = M_world[parent] * T(local_off) * R_local[b],
-        // M_skin[b] = M_world[b] * T(-bind_pos[b]).
-        std::array<std::array<float, 3>, SpectatorCatalog::kStandBoneCount> bind_p{};
-        std::array<BoneXform, SpectatorCatalog::kStandBoneCount> world_xf{};
-        for (size_t b = 0; b < SpectatorCatalog::kStandBoneCount; ++b) {
-          bind_p[b] = {stand_skel[b].bind_world[0], stand_skel[b].bind_world[1] - asset.mesh.min_y, stand_skel[b].bind_world[2]};
-          const int16_t par = stand_skel[b].parent;
-          if (par < 0) {
-            world_xf[b].r = local_r[b];
-            world_xf[b].t = {bind_p[b][0] + hip_x, bind_p[b][1] + hip_dy, bind_p[b][2] + hip_z};
-          } else {
-            const auto& pw = world_xf[size_t(par)];
-            const std::array<float, 3> local_off{
-                bind_p[b][0] - bind_p[size_t(par)][0],
-                bind_p[b][1] - bind_p[size_t(par)][1],
-                bind_p[b][2] - bind_p[size_t(par)][2],
-            };
-            const auto rot_off = mat3_vec(pw.r, local_off);
-            world_xf[b].r = mat3_mul(pw.r, local_r[b]);
-            world_xf[b].t = {pw.t[0] + rot_off[0], pw.t[1] + rot_off[1], pw.t[2] + rot_off[2]};
-          }
-          const auto neg_bind = mat3_vec(world_xf[b].r, bind_p[b]);
-          bone_xf[b].r = world_xf[b].r;
-          bone_xf[b].t = {world_xf[b].t[0] - neg_bind[0], world_xf[b].t[1] - neg_bind[1],
-                          world_xf[b].t[2] - neg_bind[2]};
+      const size_t max_rig_bones =
+          asset.mesh.has_sit_skeleton ? SpectatorCatalog::kSitBoneCount : SpectatorCatalog::kStandBoneCount;
+      const bool has_rig = asset.mesh.has_stand_skeleton || asset.mesh.has_sit_skeleton;
+      const auto& active_clips =
+          (dist < 45.0f && !cheer_clips.empty()) ? cheer_clips : (!idle_clips.empty() ? idle_clips : cheer_clips);
+      const CrowdAnimTrackData* track = nullptr;
+      float anim_t = time_sec;
+      if (has_rig && !active_clips.empty()) {
+        const auto* clip = active_clips[(h2 >> 8) % active_clips.size()];
+        if (clip && clip->tracks && clip->tracks->valid() && clip->tracks->num_bones == max_rig_bones) {
+          track = clip->tracks.get();
+          anim_t = time_sec + r1 * std::max(track->duration_sec, 0.1f);
         }
       }
 
-      // Select crisp multi-LOD mesh by distance scaled to TrackSettings crowd_sprite_distance.
-      const float lod0_end = std::min(22.0f, sprite_dist * 0.45f);
-      const float lod1_end = std::min(50.0f, sprite_dist * 0.85f);
-      const float lod2_end = std::max(lod1_end + 15.0f, sprite_dist * 0.94f);
+#ifdef __ANDROID__
+      const float lod0_end = std::min(14.0f, sprite_dist * 0.35f);
+      const float lod1_end = std::min(32.0f, sprite_dist * 0.65f);
+      const float lod2_end = std::max(lod1_end + 12.0f, sprite_dist * 0.85f);
+#else
+      const float lod0_end = std::clamp(sprite_dist * (5.0f / 60.0f), 5.0f, 12.0f);
+      const float lod1_end = std::clamp(sprite_dist * (20.0f / 60.0f), 20.0f, 36.0f);
+      const float lod2_end = std::clamp(sprite_dist * (50.0f / 60.0f), 50.0f, 90.0f);
+#endif
       size_t lod_idx = (dist < lod0_end) ? 0u : ((dist < lod1_end) ? 1u : 2u);
       if (asset.mesh.all_lod_indices.size() >= 4u && dist >= lod2_end) lod_idx = 3u;
-      const auto& verts = asset.mesh.vertices;
       const auto& inds =
           (lod_idx < asset.mesh.all_lod_indices.size() && !asset.mesh.all_lod_indices[lod_idx].empty())
               ? asset.mesh.all_lod_indices[lod_idx]
               : ((lod_idx < asset.mesh.lod_indices.size() && !asset.mesh.lod_indices[lod_idx].empty())
                      ? asset.mesh.lod_indices[lod_idx]
                      : asset.mesh.indices);
+      if (shadow_discs) shadow_discs->push_back({px, py + 0.03f, pz, 0.42f * scale});
+      if (inds.empty()) continue;
 
-      if (shadow_discs) {
-        shadow_discs->push_back({px, py + 0.03f, pz, 0.42f * scale});
-      }
-
-      const size_t max_rig_bones = asset.mesh.has_sit_skeleton ? SpectatorCatalog::kSitBoneCount
-                                                               : SpectatorCatalog::kStandBoneCount;
-      const bool has_rig = asset.mesh.has_stand_skeleton || asset.mesh.has_sit_skeleton;
-      const float lm_u = lm_off[0] + 0.5f * inv_grid;
-
-      // Skin each unique vertex referenced by `inds` ONCE into thread-local scratch, then emit triangles.
-      if (tl_posed.size() < verts.size()) {
-        tl_posed.resize(verts.size());
-        tl_stamp.resize(verts.size(), 0u);
-      }
-      out.reserve(out.size() + inds.size());
-
-#if defined(SHIFT_HAVE_X64_ASM) || defined(SHIFT_HAVE_ARM64_ASM)
-      if (fh1::use_asm_kernels() && has_rig && !asset.mesh.has_4bone_weights && !verts.empty() &&
-          max_rig_bones < 24u) {
-        std::array<SpectatorSkinBone, 24> skin_bones{};
-        for (size_t b = 0; b < max_rig_bones; ++b) {
-          for (int r = 0; r < 3; ++r) {
-            for (int c = 0; c < 3; ++c) skin_bones[b].r[r][c] = bone_xf[b].r.m[r][c];
-            skin_bones[b].t[r] = bone_xf[b].t[size_t(r)];
-          }
-        }
-        skin_spectator_mesh_vertices(asset.mesh, skin_bones.data(), max_rig_bones, px, py, pz, scale, cyaw, syaw,
-                                     diff_off, lm_off, inv_grid, uv_pad, tint_dark, tint_light, tl_posed.data());
-        const size_t base_out = out.size();
-        out.resize(base_out + inds.size());
-        SpectatorVertex* dst_v = out.data() + base_out;
-        const SpectatorVertex* src_v = tl_posed.data();
-        for (size_t ii = 0; ii < inds.size(); ++ii) {
-          dst_v[ii] = src_v[inds[ii]];
-        }
-        continue;
-      }
-#endif
-
-      if (++tl_gen == 0u) {
-        std::fill(tl_stamp.begin(), tl_stamp.end(), 0u);
-        tl_gen = 1u;
-      }
-      const uint32_t cur_gen = tl_gen;
-
-      for (uint16_t idx : inds) {
-        if (tl_stamp[idx] != cur_gen) {
-          tl_stamp[idx] = cur_gen;
-          const auto& v = verts[idx];
-          // Normalize feet strictly to y=0 so every spectator sits/stands flush on the terrain surface.
-          const std::array<float, 3> bp{v.pos[0], v.pos[1] - asset.mesh.min_y, v.pos[2]};
-          std::array<float, 3> posed_p = bp;
-          std::array<float, 3> posed_n = v.normal;
-
-          if (has_rig) {
-            const uint8_t b_idx[4] = {v.bone0, v.bone1, v.bone2, v.bone3};
-            const float b_w[4] = {
-                (v.bone0 < max_rig_bones) ? float(v.weight0) : 0.0f,
-                (v.bone1 < max_rig_bones) ? float(v.weight1) : 0.0f,
-                (v.bone2 < max_rig_bones) ? float(v.weight2) : 0.0f,
-                (v.bone3 < max_rig_bones) ? float(v.weight3) : 0.0f,
-            };
-            const float wsum = b_w[0] + b_w[1] + b_w[2] + b_w[3];
-            if (wsum > 1e-3f) {
-              const float inv_w = 1.0f / wsum;
-              std::array<float, 3> acc_p{0.0f, 0.0f, 0.0f};
-              std::array<float, 3> acc_n{0.0f, 0.0f, 0.0f};
-              float a_sum = 0.0f;
-              int blended = 0;
-              for (int bi = 0; bi < 4; ++bi) {
-                const float a = b_w[bi] * inv_w;
-                if (a <= 0.004f) continue;
-                std::array<float, 3> tp{}, tn{};
-                apply_bone_xform(bone_xf[b_idx[bi]], bp, v.normal, tp, tn);
-                for (int k = 0; k < 3; ++k) {
-                  acc_p[k] += tp[k] * a;
-                  acc_n[k] += tn[k] * a;
-                }
-                a_sum += a;
-                ++blended;
-              }
-              if (blended > 0) {
-                if (a_sum > 1e-4f && a_sum < 0.9999f) {
-                  const float renorm = 1.0f / a_sum;
-                  for (int k = 0; k < 3; ++k) acc_p[k] *= renorm;
-                }
-                posed_p = acc_p;
-                posed_n = (blended > 1 || a_sum < 0.9999f) ? vnorm(acc_n) : acc_n;
-              }
-            }
-          } else {
-            // Fallback upper-body sway for synthetic meshes without a skeletal rig.
-            const float upper = std::clamp((bp[1] - 0.85f) / 0.85f, 0.0f, 1.0f);
-            const float mid = std::clamp((bp[1] - 0.12f) / 0.60f, 0.0f, 1.0f);
-            posed_p[0] += sway * 0.065f * upper;
-            posed_p[1] += (0.5f + 0.5f * beat) * 0.045f * mid;
-            posed_p[2] += beat * 0.050f * upper;
-          }
-
-          const float lx = posed_p[0] * scale;
-          const float ly = posed_p[1] * scale;
-          const float lz = posed_p[2] * scale;
-
-          const float wx = px + lx * cyaw + lz * syaw;
-          const float wy = py + ly;
-          const float wz = pz - lx * syaw + lz * cyaw;
-
-          const float nx = posed_n[0] * cyaw + posed_n[2] * syaw;
-          const float ny = posed_n[1];
-          const float nz = -posed_n[0] * syaw + posed_n[2] * cyaw;
-
-          const float cu = std::clamp(v.uv[0], uv_pad, 1.0f - uv_pad) * inv_grid;
-          const float cv = std::clamp(v.uv[1], uv_pad, 1.0f - uv_pad) * inv_grid;
-          const float u = diff_off[0] + cu;
-          const float tv = diff_off[1] + cv;
-          // Sample overhead vertical irradiance gradient cell by height (0 = head/top, 1 = shoes/bottom)
-          // plus subtle normal upward tilt so faces & shoulders catch stage spotlights cleanly.
-          const float h_norm = std::clamp(1.0f - bp[1] / 1.82f - posed_n[1] * 0.14f, 0.04f, 0.96f);
-          const float lm_v = lm_off[1] + h_norm * inv_grid;
-          tl_posed[idx] = {{wx, wy, wz}, {nx, ny, nz}, {u, tv}, eval_crowd_tint(ny), {lm_u, lm_v}};
-        }
-        out.push_back(tl_posed[idx]);
-      }
+      skin_tasks.push_back({&asset.mesh, &inds, track, lod_idx, max_rig_bones, planned_3d_verts, px, py, pz, scale,
+                            cyaw, syaw, anim_t, diff_off, lm_off, has_rig});
+      planned_3d_verts += inds.size();
     }
+  }
+  if (!skin_tasks.empty()) {
+    out.resize(planned_3d_verts);
+    skin_spectator_batch_parallel(skin_tasks, inv_grid, uv_pad, tint_dark, tint_light, out.data());
+  }
+  if (!impostor_scratch.empty()) {
+    out.insert(out.end(), impostor_scratch.begin(), impostor_scratch.end());
   }
   if (out_nearest_dist) *out_nearest_dist = nearest_dist;
 }

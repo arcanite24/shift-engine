@@ -1,7 +1,7 @@
 #include "render/contact_shadow.h"
+#include "shift/core/string_utils.h"
 #include "showroom_car_material.h"
 #include "showroom_internal.h"
-
 #include "world/world_anim.h"
 
 #include <algorithm>
@@ -393,6 +393,7 @@ void Showroom::write_frame_set(VkDescriptorSet dst, uint32_t slot, VkBuffer ubo_
   writes[10].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, writes[10].pImageInfo = &gcrack;
   writes[11].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, writes[11].pImageInfo = &map_raw;
   vkUpdateDescriptorSets(r_.device_, 12, writes, 0, nullptr);
+  write_world_mat_bindings(dst, cube_view);
 }
 
 void Showroom::refresh_shadow_descriptors() {
@@ -495,7 +496,8 @@ void Showroom::record_draws(VkCommandBuffer cmd, VkPipeline opaque, VkPipeline g
     // full night car shader when another car's beam hits us OR a dynamic point light is active.
     // Separate clean-body specialization strips all 4 damage/dirt samplers even while braking or at night.
     const bool car_day_only = !player_lit_by_headlights_ && frame_.dyn_light_meta[0] < 0.5f;
-    const bool is_clean_body = frame_.damage_dirt[0] <= 0.005f && frame_.damage_dirt[3] <= 0.005f;
+    const bool is_clean_body = frame_.damage_dirt[0] <= 0.005f && frame_.damage_dirt[3] <= 0.005f &&
+                               ((uint32_t(std::max(frame_.rim_tint_dirt[3], 0.0f) + 0.5f) & 4u) == 0u);
     const VkPipeline drive_op_best =
         car_day_only
             ? ((is_clean_body && opaque_drive_clean_)
@@ -1379,12 +1381,12 @@ void Showroom::record_player_mirror_rear(VkCommandBuffer cmd, VkPipeline car_opa
     if ((flags & kFlagMirror) != 0u) continue;
     // Clip to rear bodywork past mirror plane so side mirrors see rear haunch/fender/wing without mirror/cabin blockage.
     if (d.part_max[2] <= min_rear_z + 0.15f || d.centre[2] <= min_rear_z - 0.55f) continue;
-    const std::string pn = lower(d.part_name);
-    if (pn.rfind("mirror", 0) == 0 || pn.rfind("interior", 0) == 0 || pn.rfind("cockpit", 0) == 0 ||
-        pn.rfind("dash", 0) == 0 || pn.rfind("seat", 0) == 0 || pn.rfind("steering", 0) == 0 ||
-        pn.rfind("hood", 0) == 0 || pn.rfind("bumperf", 0) == 0) {
+    using shift::core::istarts_with_ascii;
+    if (istarts_with_ascii(d.part_name, "mirror") || istarts_with_ascii(d.part_name, "interior") ||
+        istarts_with_ascii(d.part_name, "cockpit") || istarts_with_ascii(d.part_name, "dash") ||
+        istarts_with_ascii(d.part_name, "seat") || istarts_with_ascii(d.part_name, "steering") ||
+        istarts_with_ascii(d.part_name, "hood") || istarts_with_ascii(d.part_name, "bumperf"))
       continue;
-    }
     ShowroomPush push = d.push;
     if (d.lamp_channel != drive::LampChannel::kNone) {
       const auto rgb = drive::evaluate_lamp_emission(d.lamp_channel, lamp_vectors_, lamp_colors_);
@@ -1454,9 +1456,9 @@ void Showroom::record_world_opaque(VkCommandBuffer cmd) {
       dp.decal_bias_constant = kDecalBiasConstant;
       dp.decal_bias_slope = kDecalBiasSlope;
       dp.depth_prepass = r_.z_prepass();
-      dp.time_sec = tod_real_time_;
-      dp.wind_speed = wind_speed_;
-      dp.wind_amplitude = wind_amplitude_;
+      dp.day_only = !(vol_beam_count_ > 0u && vol_night_factor_ > 0.015f) && frame_.dyn_light_meta[0] < 0.5f &&
+                    frame_.ground_color[3] >= -0.5f;
+      dp.time_sec = tod_real_time_, dp.wind_speed = wind_speed_, dp.wind_amplitude = wind_amplitude_;
       gpu_world_->record_draw(cmd, dp);
       const size_t tested = gpu_world_->last_tested(), drawn = gpu_world_->last_drawn();
       const size_t trees_drawn = gpu_world_->last_trees_drawn();
@@ -1549,9 +1551,11 @@ std::array<float, 3> Showroom::eye_in_scenery(const float transform[16]) const {
   return out;
 }
 
-// A cell of prop LOD00 copies wholly past the LOD band from the eye: every
-// instance in it would be hidden (world.vert), so it is not drawn at all.
+// Culls a draw by its retail 4-tier OBB PVS-LOD spec or legacy prop LOD00 band.
 bool Showroom::near_lod_beyond(const WorldGeometry::Draw& d, const std::array<float, 3>& eye) const {
+  if (d.pvs_lod.valid())
+    return !world::evaluate_pvs_lod_spec(d.pvs_lod,
+                                         {float(world_origin_[0] + eye[0]), eye[1], float(world_origin_[1] + eye[2])});
   if ((uint32_t(std::lround(d.push.params[1])) & 128u) == 0 || world_fade_[1] <= 0) return false;
   float d2 = 0;
   for (int i = 0; i < 3; ++i) {
@@ -1628,12 +1632,10 @@ void Showroom::record_world_textured(VkCommandBuffer cmd, const std::vector<Worl
       if (!outgoing && d.gpu) return;  // drawn by the culling pass
       if (outgoing && !d.cull) return;  // the sky: the incoming one's is drawn whole
       const uint32_t draw_fl = d.flags_u32;
-      float dmin2 = -1.0f;
-      float dmax2 = -1.0f;
+      float dmin2 = -1.0f, dmax2 = -1.0f;
       auto ensure_dist2 = [&]() {
         if (dmin2 >= 0.0f) return;
-        dmin2 = 0.0f;
-        dmax2 = 0.0f;
+        dmin2 = dmax2 = 0.0f;
         for (int k = 0; k < 3; ++k) {
           const float e_k = eye[size_t(k)];
           const float q_min = std::max({d.box_min[k] - e_k, 0.0f, e_k - d.box_max[k]});
@@ -1647,21 +1649,20 @@ void Showroom::record_world_textured(VkCommandBuffer cmd, const std::vector<Worl
           ++world_stats_.culled;
           return;
         }
-        // CPU-cull procedural static grass (kFlagGrass without kFlagAnimFlag) past world.vert's
-        // 150 m cutoff so distant grass cells never waste vertex shading or TBDR binning.
+        // CPU-cull procedural static grass past world.vert's cutoff.
         if ((draw_fl & 262144u) != 0u && (draw_fl & 131072u) == 0u) {
           ensure_dist2();
-          const float grass_end =
-              (frame_.world_fade[1] > 0.0f && frame_.world_fade[3] > 0.0f)
-                  ? std::min(frame_.world_fade[3], 150.0f)
-                  : 150.0f;
+          const float grass_end = ((draw_fl & 32u) != 0u && d.push.tint[3] > 1.0f)
+                                      ? d.push.tint[3]
+                                      : ((frame_.world_fade[1] > 0.0f && frame_.world_fade[3] > 0.0f)
+                                             ? std::min(frame_.world_fade[3], 120.0f)
+                                             : 120.0f);
           if (dmin2 > grass_end * grass_end) {
             ++world_stats_.culled;
             return;
           }
         }
-        // CPU-cull props wholly outside their fade visibility window (avoids vertex-shading ~62% of
-        // gathered props beyond edge_end and distant proxy billboards inside world_fade[2]).
+        // CPU-cull props wholly outside their fade visibility window.
         if (frame_.world_fade[1] > 0.0f && (draw_fl & (32u | 256u | 512u)) != 0u) {
           ensure_dist2();
           const float margin = d.prop_reach + 1.0f;
@@ -1680,8 +1681,7 @@ void Showroom::record_world_textured(VkCommandBuffer cmd, const std::vector<Worl
               return;
             }
           } else {
-            // 3D LOD02 (256) or LOD-one (512) prop: invisible beyond edge_end (world_fade[3]),
-            // and LOD02 is wholly invisible inside f0 (world_fade[0]).
+            // 3D LOD02 (256) or LOD-one (512) prop: invisible beyond edge_end, LOD02 invisible inside f0.
             const float edge_end = frame_.world_fade[3] + margin;
             if (frame_.world_fade[3] > 0.0f && dmin2 > edge_end * edge_end) {
               ++world_stats_.culled;
@@ -1710,9 +1710,7 @@ void Showroom::record_world_textured(VkCommandBuffer cmd, const std::vector<Worl
       }
       const bool sky = draw_fl == 2;
       if (sky && sky_ready_ && !sky_hidden_) return;
-      // Resolve and cache VkDescriptorSet per draw keyed by world_sets_gen_ (evictions) and,
-      // only when textures were still pending upload, world_upload_gen_. Already-resident draws
-      // do zero std::map lookups and zero mutex locks while new textures stream in.
+      // Cache VkDescriptorSet per draw by world_sets_gen_ (and world_upload_gen_ while incomplete).
       if (d.cached_set_gen != world_sets_gen_ ||
           (d.cached_incomplete && d.cached_upload_gen != world_upload_gen_)) {
         VkDescriptorSet resolved = d.texture != kNoWorldTexture ? world_set(d.texture) : VK_NULL_HANDLE;
@@ -1742,9 +1740,7 @@ void Showroom::record_world_textured(VkCommandBuffer cmd, const std::vector<Worl
         bool lod_fading = false;
         if ((draw_fl & (128u | 256u | 512u)) != 0u && frame_.world_fade[1] > 0.0f) {
           ensure_dist2();
-          const float f0 = frame_.world_fade[0];
-          const float f1 = f0 + frame_.world_fade[1];
-          const float f2 = frame_.world_fade[2];
+          const float f0 = frame_.world_fade[0], f1 = f0 + frame_.world_fade[1], f2 = frame_.world_fade[2];
           // Instance pivots (in_pos + in_centre*0.1) can sit up to d.prop_reach from the vertex AABB.
           const float margin = d.prop_reach + 0.5f;
           if ((draw_fl & 128u) != 0u) {
@@ -1927,7 +1923,7 @@ void Showroom::record_world_textured(VkCommandBuffer cmd, const std::vector<Worl
                 : ((world_day_only && world_opaque_day_) ? world_opaque_day_ : world_opaque_);
         const VkPipeline op_pipe = (needs_dither && op_dither_pipe) ? op_dither_pipe : op_solid_pipe;
         const VkPipeline cov_pipe =
-            ((draw_fl & 32u) != 0u && world_billboard_)
+            ((draw_fl & 32u) != 0u && (draw_fl & 262144u) == 0u && world_billboard_)
                 ? world_billboard_
                 : ((world_day_only && world_coverage_day_) ? world_coverage_day_ : world_coverage_);
         const VkPipeline alpha_pipe =

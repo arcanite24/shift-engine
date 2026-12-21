@@ -370,7 +370,8 @@ void render_interactive_frame(GameSession& s, const MultiGameControlActions& act
                                  has_vp_d ? vp_d : nullptr, has_vp_d ? &eye_d : nullptr);
   s.push_frame_vfx(eye, elapsed_sec);
   s.sys.renderer.set_camera_projection(cam_proj.near_z, cam_proj.far_z, cam_proj.proj00, cam_proj.proj11);
-  s.sys.renderer.set_camera_vp(vp);
+  const float* mv_vp = s.sys.gpu_host.model_view_projection();
+  s.sys.renderer.set_camera_vp(mv_vp ? mv_vp : vp);
   s.sync_post_and_lut(vp, cam_proj, is_cockpit, frame_dt_f, elapsed_sec);
 
   if (s.sys.photo_mode.active() && actions.photo_capture) {

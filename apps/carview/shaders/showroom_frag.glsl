@@ -74,6 +74,10 @@ layout(set = 0, binding = 0) uniform Frame {
   vec4 track_dark_color;   // rgb TrackSettings DarkColor, w blend [0..1]
   highp vec4 track_crowd_dark;  // rgb Crowds dark tint, w sprite_dist (m)
   vec4 track_crowd_light;  // rgb Crowds light tint, w active (>0.5)
+  vec4 sh_l1_r;            // 4-band L1 .sh probe R [L0, L1y, L1z, L1x]
+  vec4 sh_l1_g;            // 4-band L1 .sh probe G [L0, L1y, L1z, L1x]
+  vec4 sh_l1_b;            // 4-band L1 .sh probe B [L0, L1y, L1z, L1x]
+  vec4 track_lightmap_params;  // x lm_scale, y lm_bias, z ao_floor, w sh_blend [0..1]
 } frame;
 layout(set = 0, binding = 1) uniform samplerCube environment;
 layout(set = 0, binding = 2) uniform sampler2DArrayShadow shadow_map;
@@ -120,12 +124,13 @@ layout(location = 0) in highp vec3 v_position;
 layout(location = 1) in vec3 v_normal;
 layout(location = 2) in highp vec2 v_uv0;
 layout(location = 3) in highp vec2 v_uv1;
-layout(location = 4) in float v_occlusion;
+layout(location = 4) in vec4 v_prt_sh;
 layout(location = 5) flat in uint v_instance;
 layout(location = 6) in vec3 v_tangent;
 layout(location = 7) in vec3 v_bitangent;
 layout(location = 8) in highp vec3 v_local_pos;
 layout(location = 9) in highp vec3 v_hub_radial;
+layout(location = 10) in float v_tex_damage;
 
 layout(location = 0) out mediump vec4 out_color;
 
@@ -198,21 +203,21 @@ const vec3 kSkyHorizon = vec3(0.42, 0.56, 0.72);
 const vec3 kSkyZenith = vec3(0.05, 0.16, 0.50);
 const vec3 kDirtReflect = vec3(0.50, 0.29, 0.15);
 
-float hash21(vec2 p) {
-  p = fract(p * vec2(123.34, 456.21));
-  p += dot(p, p + 45.32);
-  return fract(p.x * p.y);
+float hash21(highp vec2 p) {
+  highp vec2 q = fract(p * vec2(123.34, 456.21));
+  q += dot(q, q + 45.32);
+  return float(fract(q.x * q.y));
 }
 
-float vnoise(vec2 p) {
-  vec2 i = floor(p);
-  vec2 f = fract(p);
-  vec2 u = f * f * (3.0 - 2.0 * f);
-  return mix(mix(hash21(i), hash21(i + vec2(1.0, 0.0)), u.x),
-             mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), u.x), u.y);
+float vnoise(highp vec2 p) {
+  highp vec2 i = floor(p);
+  highp vec2 f = fract(p);
+  highp vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hash21(i), hash21(i + vec2(1.0, 0.0)), float(u.x)),
+             mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), float(u.x)), float(u.y));
 }
 
-float fbm(vec2 p) {
+float fbm(highp vec2 p) {
   float v = 0.0, a = 0.5;
   for (int i = 0; i < 4; ++i) {
     v += a * vnoise(p);
@@ -222,10 +227,10 @@ float fbm(vec2 p) {
   return v;
 }
 
-vec2 hash22(vec2 p) {
-  vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
+vec2 hash22(highp vec2 p) {
+  highp vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
   p3 += dot(p3, p3.yzx + 33.33);
-  return fract((p3.xx + p3.yz) * p3.zy);
+  return vec2(fract((p3.xx + p3.yz) * p3.zy));
 }
 
 // Geometric Specular Anti-Aliasing (Kaplanyan/Hill normal-variance roughness clamping):
@@ -367,22 +372,6 @@ float sample_cascade_car(highp vec4 s, highp float layer, float pcss_mode, float
     wsum += w;
   }
   return lit / wsum;
-}
-
-vec3 decode_shadow_color() {
-  if (frame.track_shadow_color.w > 0.5) return clamp(frame.track_shadow_color.rgb, vec3(0.0), vec3(1.0));
-  uint bits = floatBitsToUint(frame.shadow_bias.w);
-  if ((bits >> 24u) != 0x3Fu) return vec3(1.0);
-  return vec3(float(bits & 255u), float((bits >> 8u) & 255u), float((bits >> 16u) & 255u)) * (1.0 / 255.0);
-}
-
-vec3 shadow_ambient_tint(float occluded) {
-  if (occluded <= 0.001) return vec3(1.0);
-  vec3 sc = decode_shadow_color();
-  float luma = dot(sc, vec3(0.2126, 0.7152, 0.0722));
-  vec3 chroma = luma > 0.01 ? clamp(sc / luma, vec3(0.65), vec3(1.35)) : vec3(1.0);
-  float depth = mix(0.76, 1.0, clamp(luma, 0.0, 1.0));
-  return mix(vec3(1.0), chroma * depth, clamp(occluded, 0.0, 1.0));
 }
 
 float sample_cascade_pcf_fast(highp vec4 s, highp float layer) {
@@ -689,10 +678,16 @@ void main() {
   // Structured if/else (no early return after specialization constant) avoids NVIDIA nvgpucomp64
   // CFG crash on unreachable post-return blocks.
   if (kCarPassMode == 2) {
+    bool has_voxel_dmg_mul = (uint(round(max(frame.rim_tint_dirt.w, 0.0))) & 2u) != 0u;
+    float lmask = (has_voxel_dmg_mul && (flags & kFlagDamageMap) != 0u && v_tex_damage > 0.01)
+                      ? texture(damage_map, v_uv0).a
+                      : 1.0;
     if ((flags & kFlagSlot1) != 0u && draw.params.w > 0.01) {
+      // Retail shaders_v16 PS#287 (Pass 1 multiply): LightsSampler + DarkValues floor (0.03310)
+      // masked by DamageLightsSampler.a when voxel damage > 0.
       vec3 tex1 = texture(slot1, v_uv0).rgb;
-      float opacity = clamp(draw.params.w, 0.0, 1.0);
-      out_color = vec4(clamp(tex1 * mix(1.0, 0.28, opacity), vec3(0.02), vec3(1.0)), 1.0);
+      vec3 trans = clamp(tex1 + vec3(0.03310), vec3(0.0), vec3(1.0));
+      out_color = vec4(mix(vec3(0.06), trans, lmask), 1.0);
     } else {
       vec3 lens_tex = (flags & kFlagSlot1) != 0u ? mix(vec3(1.0), texture(slot1, v_uv0).rgb, 0.25) : vec3(1.0);
       bool is_red = draw_tint.r > 0.15 && draw_tint.g < 0.05;
@@ -700,7 +695,7 @@ void main() {
       vec3 trans = is_red ? vec3(0.62, 0.06, 0.04)
                  : is_amber ? vec3(0.76, 0.38, 0.06)
                             : vec3(0.88, 0.90, 0.93);
-      out_color = vec4(clamp(trans * lens_tex, vec3(0.03), vec3(1.0)), 1.0);
+      out_color = vec4(mix(vec3(0.06), clamp(trans * lens_tex, vec3(0.03), vec3(1.0)), lmask), 1.0);
     }
   } else {
   const bool kIsInstPass = (kCarPassMode == 1);
@@ -769,7 +764,7 @@ void main() {
   if (kAllowOpaqueMats && !kEnvProbe && need_tb_nm) {
     highp vec2 nm_uv = (klass == kCarbon) ? cf_uv_tex : ((flags & kFlagNormalUv1) != 0u ? v_uv1 : v_uv0);
     vec2 nm_xy = texture(normal_map, nm_uv).xy * 2.0 - 1.0;
-    float nm_strength = (klass == kInterior) ? 0.50 : (klass == kTyre ? 1.15 : 1.0);
+    float nm_strength = (klass == kInterior) ? clamp(draw_tint.w, 0.35, 4.0) : (klass == kTyre ? 1.15 : 1.0);
     nm_xy *= nm_strength;
     float nz = sqrt(max(1.0 - dot(nm_xy, nm_xy), 0.04));
     n = normalize(T_frame * nm_xy.x + B_frame * nm_xy.y + n * nz);
@@ -794,6 +789,9 @@ void main() {
   float paint_metallic = 0.0;
   float paint_scale = 1.0;
   float glass_crack_vein = 0.0;
+  vec3 glass_crack_rgb = vec3(0.0);
+  bool has_voxel_dmg_frag = ((flags & kFlagInstanced) == 0u) &&
+                            ((uint(max(frame.rim_tint_dirt.w, 0.0) + 0.5) & 4u) != 0u);
 
   if (kAllowOpaqueMats && (flags & kFlagGrille) != 0u) {
 #ifndef SHOWROOM_OPAQUE_NO_DISCARD
@@ -957,7 +955,12 @@ void main() {
       }
     }
 
-    vec3 texel = (flags & kFlagStripe) != 0u ? t0.rgb * stripe_rgb : t0.rgb;
+#ifndef SHOWROOM_OPAQUE_NO_DISCARD
+    if ((flags & kFlagCutout) != 0u && t0.a < 0.063) discard;
+#endif
+    // Retail shaders_v16 PS#434 / PS#258: when HasStripe=1 (StripeColor.w=1), blend PaintColor -> StripeColor
+    // by baseSampler.a; when HasStripe=0, composite baseSampler.rgb over PaintColor by baseSampler.a.
+    vec3 texel = (flags & kFlagStripe) != 0u ? stripe_rgb : t0.rgb;
     base = mix(paint_col, texel, t0.a);
     // Apply runtime Shared/ShaderSettings/{Normal,Metallic,Matte}.xml PaintScale only on standard
     // body finishes (not per-region custom finishes such as a matte carbon hood on a metallic body).
@@ -965,9 +968,15 @@ void main() {
         abs(xml_paint_scale - 1.0) > 0.01) {
       paint_scale = xml_paint_scale;
     }
-    // Non-paint baked atlas details (badges, black trim) are not metallic flake.
+    // Non-paint baked atlas details (badges, stripes, black trim) are not metallic flake.
     paint_metallic *= (1.0 - t0.a);
     paint_scale = mix(paint_scale, 1.0, t0.a);
+    if ((flags & kFlagCutout) != 0u) {
+      // stripe_badge matte decal finish (e.g. FOR_SVTRaptor_12/ShaderSettings.xml: FresnelIndex=1, FresnelScalar=0).
+      paint_metallic = 0.0;
+      coat_mask = 0.0;
+      gloss = 0.20;
+    }
     if ((flags & kFlagRaceLivery) != 0u) {
       base = t0.rgb;
       paint_metallic = 0.0;
@@ -1012,16 +1021,23 @@ void main() {
       bool is_red = draw_tint.r > 0.15 && draw_tint.g < 0.05;
       bool is_amber = draw_tint.r > 0.35 && draw_tint.g > 0.10 && draw_tint.b < 0.05;
       if (submat == 7u) {
+        // Retail PS#287 (Pass 1 multiply): when voxel damage > 0, sample DamageLightsSampler.a
+        // (`damagelights_lod0.xds`) to punch dark/shattered lens holes into the multiply pass.
+        float lmask = (has_voxel_dmg_frag && (flags & kFlagDamageMap) != 0u && v_tex_damage > 0.01)
+                          ? texture(damage_map, v_uv0).a
+                          : 1.0;
         if ((flags & kFlagSlot1) != 0u && draw.params.w > 0.01) {
-          float opacity = clamp(draw.params.w, 0.0, 1.0);
-          out_color = vec4(clamp(t1.rgb * mix(1.0, 0.52, opacity), vec3(0.04), vec3(1.0)), 1.0);
+          // Exact retail Pass 1 multiply transmittance: rgb = clamp(s1.rgb + c157.rgb, 0, 1).
+          vec3 trans = clamp(t1.rgb + vec3(0.03310), vec3(0.0), vec3(1.0));
+          trans = mix(vec3(0.06), trans, lmask);
+          out_color = vec4(trans, 1.0);
           return;
         }
         vec3 lens_tex = (flags & kFlagSlot1) != 0u ? mix(vec3(1.0), t1.rgb, 0.25) : vec3(1.0);
         vec3 trans = is_red ? vec3(0.62, 0.06, 0.04) :
                      is_amber ? vec3(0.76, 0.38, 0.06) :
                                 vec3(0.88, 0.90, 0.93);
-        trans = clamp(trans * lens_tex, vec3(0.03), vec3(1.0));
+        trans = mix(vec3(0.06), clamp(trans * lens_tex, vec3(0.03), vec3(1.0)), lmask);
         out_color = vec4(trans, 1.0);
         return;
       }
@@ -1033,19 +1049,23 @@ void main() {
       bool is_windshield = (submat == 20u);
       bool is_instrument_glass = (submat == 9u);
       bool cockpit_interior_glass = (frame.shadow_bias.y > 0.5) && ((flags & kFlagInstanced) == 0u);
-      float raw_wtint = ((flags & kFlagInstanced) == 0u) ? clamp(frame.paint_finish.w, 0.0, 1.0) : 0.0;
+      float raw_wtint = ((flags & kFlagInstanced) == 0u) ? clamp(frame.paint_finish.w, 0.0, 1.0) : 0.35;
       float wtint = is_instrument_glass ? 0.0 : (is_windshield ? (raw_wtint * 0.15) : raw_wtint);
       // CAR-19: Damp cockpit glass tint when looking outward from the interior camera so
       // dark tinted windows never darken the road ahead or wash out the cabin view.
       if (cockpit_interior_glass) {
         wtint *= 0.25;
       }
-      base = mix(vec3(0.0, 0.01, 0.0072), vec3(0.001, 0.003, 0.0025), wtint);
-      reflectivity = cockpit_interior_glass ? 0.018 : 0.047;
+      // Retail Shared.zip/ShaderSettings/Normal.xml <frontwindow> / <window>:
+      // GlassColor = (0, 0.0072, 0.0072, 0.05) front, (0, 0.0100, 0.0072, 0.29) side/rear.
+      base = is_windshield
+                 ? mix(vec3(0.0, 0.0072, 0.0072), vec3(0.001, 0.003, 0.0025), wtint)
+                 : mix(vec3(0.0, 0.0100, 0.0072), vec3(0.002, 0.005, 0.004), wtint);
+      reflectivity = cockpit_interior_glass ? 0.018 : (is_windshield ? 0.115 : 0.055);
       gloss = 0.97;
-      alpha = is_instrument_glass ? 0.10 : (is_windshield ? mix(0.18, 0.28, raw_wtint) : mix(0.48, 0.90, wtint));
+      alpha = is_instrument_glass ? 0.10 : (is_windshield ? mix(0.05, 0.22, raw_wtint) : mix(0.29, 0.82, wtint));
       if (!is_instrument_glass && !cockpit_interior_glass) {
-        alpha = clamp(alpha * clamp(frame.mat_car_scales.z, 0.5, 1.6), 0.12, 0.92);
+        alpha = clamp(alpha * clamp(frame.mat_car_scales.z, 0.5, 1.6), 0.05, 0.92);
       }
       if (cockpit_interior_glass) {
         alpha *= (is_windshield ? 0.35 : 0.45);
@@ -1055,42 +1075,53 @@ void main() {
       }
       if ((flags & kFlagInstanced) == 0u && submat != 9u) {
         float win_dmg = 0.0;
-        if (submat == 20u) {
-          win_dmg = max(frame.damage_dirt.z, smoothstep(0.25, 0.92, frame.damage_zones.x));
-        } else if (submat == 21u) {
-          win_dmg = smoothstep(0.22, 0.92, frame.damage_zones.y);
-        } else if (submat == 22u) {
-          win_dmg = smoothstep(0.22, 0.92, frame.damage_zones.z);
-        } else if (submat == 23u) {
-          win_dmg = smoothstep(0.22, 0.92, frame.damage_zones.w);
-        } else if (v_uv0.x < 0.5) {
-          win_dmg = max(frame.damage_dirt.z, smoothstep(0.25, 0.92, frame.damage_zones.x));
-        } else if (v_local_pos.z > 0.55 && abs(v_local_pos.x) < 0.65) {
-          win_dmg = smoothstep(0.22, 0.92, frame.damage_zones.y);
-        } else if (v_local_pos.x < -0.40) {
-          win_dmg = smoothstep(0.22, 0.92, frame.damage_zones.z);
-        } else if (v_local_pos.x > 0.40) {
-          win_dmg = smoothstep(0.22, 0.92, frame.damage_zones.w);
-        }
-        if (win_dmg > 0.04) {
-          highp vec2 guv = clamp(v_uv0, vec2(0.002), vec2(0.998));
-          vec4 gt = texture(shared_glass_crack, guv);
-          bool tempered = (submat == 21u || submat == 22u || submat == 23u || guv.x >= 0.5);
-          if (tempered && win_dmg > 0.72 && gt.a < 0.5) {
-            discard;
+        if (has_voxel_dmg_frag) {
+          // Exact TU4 per-pane glassdamageAmount = 1 - exp(-part_dmg) packed in frame.damage_corners (front,rear,left,right).
+          if (submat == 20u) win_dmg = frame.damage_corners.x;
+          else if (submat == 21u) win_dmg = frame.damage_corners.y;
+          else if (submat == 22u) win_dmg = frame.damage_corners.z;
+          else if (submat == 23u) win_dmg = frame.damage_corners.w;
+          else if (v_uv0.x < 0.5) win_dmg = frame.damage_corners.x;
+          else win_dmg = max(frame.damage_corners.y, max(frame.damage_corners.z, frame.damage_corners.w));
+          if (win_dmg > 0.002) {
+            highp vec2 guv = clamp(v_uv0, vec2(0.002), vec2(0.998));
+            vec4 crack = texture(shared_glass_crack, guv);
+            float lum = (crack.r + crack.g + crack.b) * (1.0 / 3.0);
+            glass_crack_rgb = crack.rgb * win_dmg;
+            glass_crack_vein = clamp(win_dmg * lum, 0.0, 1.0);
+            alpha = clamp((alpha + win_dmg * lum) * crack.a, 0.0, 1.0);
           }
-          float crack_rgb = max(gt.r, max(gt.g, gt.b));
-          if (tempered && win_dmg <= 0.72) {
-            highp vec2 spider_uv = vec2(clamp((guv.x - 0.5) * 0.96 + 0.02, 0.004, 0.496), guv.y);
-            vec3 sp = texture(shared_glass_crack, spider_uv).rgb;
-            crack_rgb = max(crack_rgb, max(sp.r, max(sp.g, sp.b)));
+        } else {
+          if (submat == 20u) {
+            win_dmg = max(frame.damage_dirt.z, smoothstep(0.25, 0.92, frame.damage_zones.x));
+          } else if (submat == 21u) {
+            win_dmg = smoothstep(0.22, 0.92, frame.damage_zones.y);
+          } else if (submat == 22u) {
+            win_dmg = smoothstep(0.22, 0.92, frame.damage_zones.z);
+          } else if (submat == 23u) {
+            win_dmg = smoothstep(0.22, 0.92, frame.damage_zones.w);
+          } else if (v_uv0.x < 0.5) {
+            win_dmg = max(frame.damage_dirt.z, smoothstep(0.25, 0.92, frame.damage_zones.x));
+          } else if (v_local_pos.z > 0.55 && abs(v_local_pos.x) < 0.65) {
+            win_dmg = smoothstep(0.22, 0.92, frame.damage_zones.y);
+          } else if (v_local_pos.x < -0.40) {
+            win_dmg = smoothstep(0.22, 0.92, frame.damage_zones.z);
+          } else if (v_local_pos.x > 0.40) {
+            win_dmg = smoothstep(0.22, 0.92, frame.damage_zones.w);
           }
-          float dmg_vis = smoothstep(0.04, 0.85, win_dmg);
-          float vein = smoothstep(mix(0.30, 0.08, dmg_vis), 0.60, crack_rgb) * dmg_vis;
-          glass_crack_vein = vein;
-          base = mix(base, vec3(0.46, 0.54, 0.52), vein * 0.70);
-          alpha = clamp(alpha + vein * 0.36, 0.0, 0.88);
-          gloss = mix(gloss, 0.30, vein);
+          if (win_dmg > 0.04) {
+            highp vec2 guv = clamp(v_uv0, vec2(0.002), vec2(0.998));
+            vec4 gt = texture(shared_glass_crack, guv);
+            bool tempered = (submat == 21u || submat == 22u || submat == 23u || guv.x >= 0.5);
+            if (tempered && win_dmg > 0.72 && gt.a < 0.5) discard;
+            float crack_rgb = max(gt.r, max(gt.g, gt.b));
+            float dmg_vis = smoothstep(0.04, 0.85, win_dmg);
+            float vein = smoothstep(mix(0.30, 0.08, dmg_vis), 0.60, crack_rgb) * dmg_vis;
+            glass_crack_vein = vein;
+            base = mix(base, vec3(0.46, 0.54, 0.52), vein * 0.70);
+            alpha = clamp(alpha + vein * 0.36, 0.0, 0.88);
+            gloss = mix(gloss, 0.30, vein);
+          }
         }
       }
     }
@@ -1102,73 +1133,105 @@ void main() {
     gloss = lamp_emissive ? 0.85 : 0.62;
     metal = lamp_emissive ? 0.50 : 0.35;
     if (!lamp_emissive) {
-      base *= 0.28;
+      base *= 0.78;
     }
     float lamp_alive = 1.0;
     if (!kIsInstPass && (flags & kFlagInstanced) == 0u) {
-      bool is_front = (v_local_pos.z < 0.0);
-      bool is_left = (v_local_pos.x < 0.0);
-      float corner_dmg = is_front
-                             ? (is_left ? frame.damage_corners.x : frame.damage_corners.y)
-                             : (is_left ? frame.damage_corners.z : frame.damage_corners.w);
-      if (corner_dmg <= 0.001 && frame.damage_dirt.w > 0.01) {
-        float lf = smoothstep(0.55, 1.75, -v_local_pos.z) * frame.damage_zones.x;
-        float lr = smoothstep(0.55, 1.75, v_local_pos.z) * frame.damage_zones.y;
-        float ll = smoothstep(0.35, 0.88, -v_local_pos.x) * frame.damage_zones.z;
-        float lri = smoothstep(0.35, 0.88, v_local_pos.x) * frame.damage_zones.w;
-        corner_dmg = clamp(max(lf, lr) * 0.72 + max(ll, lri) * 0.35, 0.0, 1.0) * frame.damage_dirt.w;
-      }
-      if (corner_dmg >= 0.45) {
-        float shatter = smoothstep(0.45, 0.78, corner_dmg);
-        lamp_alive = 0.0;
-        base *= mix(0.55, 0.25, shatter);
-        gloss *= mix(0.45, 0.18, shatter);
-      } else if (corner_dmg > 0.22) {
-        lamp_alive = mix(1.0, 0.65, smoothstep(0.22, 0.45, corner_dmg));
+      if (has_voxel_dmg_frag) {
+        if ((flags & kFlagDamageMap) != 0u && v_tex_damage > 0.01) {
+          float lmask = texture(damage_map, v_uv0).a;
+          lamp_alive *= lmask;
+          base *= mix(0.22, 1.0, lmask);
+          gloss *= mix(0.20, 1.0, lmask);
+        }
+      } else {
+        bool is_front = (v_local_pos.z < 0.0);
+        bool is_left = (v_local_pos.x < 0.0);
+        float corner_dmg = is_front
+                               ? (is_left ? frame.damage_corners.x : frame.damage_corners.y)
+                               : (is_left ? frame.damage_corners.z : frame.damage_corners.w);
+        if (corner_dmg <= 0.001 && frame.damage_dirt.w > 0.01) {
+          float lf = smoothstep(0.55, 1.75, -v_local_pos.z) * frame.damage_zones.x;
+          float lr = smoothstep(0.55, 1.75, v_local_pos.z) * frame.damage_zones.y;
+          float ll = smoothstep(0.35, 0.88, -v_local_pos.x) * frame.damage_zones.z;
+          float lri = smoothstep(0.35, 0.88, v_local_pos.x) * frame.damage_zones.w;
+          corner_dmg = clamp(max(lf, lr) * 0.72 + max(ll, lri) * 0.35, 0.0, 1.0) * frame.damage_dirt.w;
+        }
+        if (corner_dmg >= 0.45) {
+          float shatter = smoothstep(0.45, 0.78, corner_dmg);
+          lamp_alive = 0.0;
+          base *= mix(0.55, 0.25, shatter);
+          gloss *= mix(0.45, 0.18, shatter);
+        } else if (corner_dmg > 0.22) {
+          lamp_alive = mix(1.0, 0.65, smoothstep(0.22, 0.45, corner_dmg));
+        }
       }
     }
     if ((flags & kFlagLampEmissive) != 0u) {
       float peak = max(base.r, max(base.g, base.b));
       float lens_detail = mix(0.65, 1.30, smoothstep(0.02, 0.60, peak));
       float ang = 0.65 + 0.35 * pow(nv, 0.85);
-      float lamp_hdr_gain = mix(1.85, 3.15, clamp(frame.sky_color.w, 0.0, 1.0));
-      emissive = draw_tint.rgb * lens_detail * ang * (kLinearOut ? lamp_hdr_gain : 0.95) * lamp_alive;
+      vec3 lamp_tint = draw_tint.rgb;
+      bool is_red_lamp = (lamp_tint.r > max(lamp_tint.g, lamp_tint.b) * 2.5);
+      float lamp_hdr_gain = is_red_lamp ? mix(1.35, 3.60, clamp(frame.sky_color.w, 0.0, 1.0))
+                                        : mix(1.25, 3.15, clamp(frame.sky_color.w, 0.0, 1.0));
+      if (is_red_lamp) {
+        // Keep red taillights & brake lamps deep ruby-red under filmic tonemapping while crossing night bloom cutoff.
+        lamp_tint.gb *= 0.10;
+      }
+      emissive = lamp_tint * lens_detail * ang * (kLinearOut ? lamp_hdr_gain : 0.95) * lamp_alive;
     }
   } else if (kAllowOpaqueMats && (klass == kInterior || (kAllowFullSpecial && klass == kGauge))) {
 #ifndef SHOWROOM_OPAQUE_NO_DISCARD
-    if ((flags & kFlagCutout) != 0u && (flags & kFlagSlot1) != 0u && t1.a < 0.5) discard;
+    if ((flags & kFlagCutout) != 0u) {
+      // Retail shaders_v16 PS#318 (cockpit_z_gauge_emissive_alpha): cutout tests CockpitInteriorHiSampler
+      // (t0 = interior_lod0.xds DXT5), NOT t1 (interior_emissive_lod0.xds DXT1 which has a == 1.0 everywhere).
+      if (klass == kGauge) {
+        if ((flags & kFlagNoSlot0) == 0u && t0.a < 0.5) discard;
+      } else if ((flags & kFlagSlot1) != 0u && t1.a < 0.5) {
+        discard;
+      }
+    }
 #endif
     base = (flags & kFlagSlot1) != 0u ? t1.rgb : t0.rgb;
     float head_amt = clamp(frame.cockpit_mfd_ext.w, 0.0, 1.0);
     float gauge_scale = clamp(frame.paint_shader_d.w / 3.0, 0.0, 3.0);
-    // Retail cockpit dials remain clearly legible at night without crushing to 12%.
+    // Retail Normal.xml <cockpit_gauge_emissive>: GaugeAmbientAmt = 0.003 (unlit dials stay dark in daylight).
     float gauge_night_atten = mix(1.0, 0.55, clamp(max(frame.sky_color.w, frame.ground_color.w), 0.0, 1.0));
+    float gauge_day_lit = max(head_amt, clamp(frame.sky_color.w, 0.0, 1.0));
+    float gauge_day_gate = mix(0.003, 1.0, gauge_day_lit);
     if (kAllowFullSpecial && submat == 15u) {
-      base = mix(vec3(0.78, 0.12, 0.025), base, 0.25);
+      // Retail shaders_v16 PS #316 (gauge_needle): diffuse from CockpitInteriorHiSampler * CockpitPlasticPaintScale (1.0),
+      // night/headlight emissive from CockpitGaugeEmissiveSampler (slot1).
+      base = (flags & kFlagNoSlot0) == 0u ? t0.rgb : base;
+      vec3 needle_em = (flags & kFlagSlot1) != 0u ? t1.rgb : base;
       float needle_emit = (flags & kFlagLampEmissive) != 0u
-                              ? max(draw_tint.r, max(draw_tint.g, draw_tint.b)) * 0.35
+                              ? max(draw_tint.r, max(draw_tint.g, draw_tint.b)) * gauge_day_gate
                               : (head_amt * gauge_scale);
-      emissive = vec3(0.95, 0.18, 0.04) * needle_emit * (kLinearOut ? 0.85 : 0.65) * gauge_night_atten;
-      gloss = 0.35;
+      emissive = needle_em * needle_emit * gauge_night_atten;
+      gloss = 0.25;
     } else if (kAllowFullSpecial && submat == 16u) {
-      vec2 muv = (draw.uv1.y > 0.01 && draw.uv1.w > 0.01)
-                     ? clamp((v_local_pos.xy - draw.uv1.xz) * draw.uv1.yw, vec2(0.0), vec2(1.0))
-                     : clamp(v_uv0, vec2(0.0), vec2(1.0));
-      vec3 mfd_lit = eval_cockpit_mfd(muv);
-      base = vec3(0.015, 0.022, 0.032) + mfd_lit * 0.15;
-      float mfd_gain = (kLinearOut ? 0.72 : 0.65) * gauge_night_atten;
-      emissive = mfd_lit * mfd_gain;
-      gloss = 0.88;
-      reflectivity = 0.06;
+      // Retail shaders_v16 PS #321 (digital_gauge): sample authored dashboard/interior texture when bound.
+      if ((flags & kFlagSlot1) != 0u) {
+        base = t1.rgb;
+        emissive = t1.rgb * mix(0.25, 0.85, gauge_day_lit) * gauge_night_atten;
+      } else {
+        base = (flags & kFlagNoSlot0) == 0u ? t0.rgb : vec3(0.015, 0.018, 0.022);
+        emissive = base * mix(0.15, 0.55, gauge_day_lit) * gauge_night_atten;
+      }
+      gloss = 0.45;
+      reflectivity = 0.04;
     } else if (kAllowFullSpecial && submat == 17u) {
-      vec3 dial_bg = (flags & kFlagNoSlot0) == 0u ? t0.rgb * 0.35 : vec3(0.015, 0.016, 0.018);
+      // Retail shaders_v16 PS #316/#318 (gauge_emissive): diffuse from CockpitInteriorHiSampler * CockpitPlasticPaintScale (1.0),
+      // night/headlight backlight from CockpitGaugeEmissiveSampler (slot1) * scale * dynamicLights2.x.
+      vec3 dial_bg = (flags & kFlagNoSlot0) == 0u ? t0.rgb : vec3(0.015, 0.016, 0.018);
       vec3 mark = (flags & kFlagSlot1) != 0u ? t1.rgb : vec3(0.0);
-      base = max(dial_bg, mark * 0.58);
+      base = dial_bg;
       float dial_emit = (flags & kFlagLampEmissive) != 0u
-                            ? max(draw_tint.r, max(draw_tint.g, draw_tint.b)) * 0.38
+                            ? max(draw_tint.r, max(draw_tint.g, draw_tint.b)) * gauge_day_gate
                             : (head_amt * gauge_scale);
-      emissive = mark * dial_emit * (kLinearOut ? 1.15 : 0.90) * gauge_night_atten;
-      gloss = 0.32;
+      emissive = mark * dial_emit * gauge_night_atten;
+      gloss = 0.25;
     } else if (!kAllowFullSpecial || klass == kInterior) {
       if ((flags & kFlagSlot1) != 0u) {
         base = t1.rgb * draw_tint.rgb;
@@ -1177,36 +1240,38 @@ void main() {
         base = fallback_col * draw_tint.rgb;
       }
       if (submat == 5u) {
-        metal = 0.35;
-        gloss = 0.40;
-        reflectivity = 0.08;
+        metal = 0.42;
+        gloss = 0.52;
+        reflectivity = 0.10;
       } else if (submat == 19u) {
         gloss = 0.62;
         reflectivity = 0.05;
+      } else if (submat == 21u) {
+        gloss = 0.28;
+        reflectivity = 0.0;
+      } else if (submat == 22u) {
+        gloss = 0.28;
+        reflectivity = 0.0;
       } else if (submat == 23u) {
-        gloss = 0.04;
+        gloss = 0.0;
         reflectivity = 0.0;
       } else {
-        gloss = 0.14;
-        reflectivity = 0.02;
+        gloss = 0.22;
+        reflectivity = 0.0;
       }
     } else {
-      if ((flags & kFlagSlot1) != 0u) {
-        float surround_a = smoothstep(0.15, 0.55, t1.a);
-        float mint_excess = smoothstep(0.04, 0.16, t1.g - t1.r * 1.08) * smoothstep(0.12, 0.26, t1.g) *
-                            smoothstep(0.08, 0.22, t1.b);
-        float keep_dial = surround_a * (1.0 - mint_excess * 0.94);
-        base = mix(vec3(0.010, 0.012, 0.014), base, keep_dial);
-        if ((flags & kFlagLampEmissive) != 0u) {
-          emissive = base * draw_tint.rgb * keep_dial * gauge_night_atten;
-        }
-      } else if ((flags & kFlagLampEmissive) != 0u) {
-        emissive = base * draw_tint.rgb * gauge_night_atten;
+      if ((flags & kFlagLampEmissive) != 0u) {
+        emissive = base * draw_tint.rgb * gauge_night_atten * gauge_day_gate;
       }
-      gloss = 0.28;
+      gloss = 0.25;
     }
   } else if (kAllowOpaqueMats && klass == kTyre) {
-    base = (flags & kFlagSlot1) != 0u ? t1.rgb : vec3(0.035);
+    if (frame.track_shadow_color.w > 0.5) {
+      float t_ao = (flags & kFlagSlot1) != 0u ? clamp(dot(t1.rgb, vec3(0.3333)), 0.0, 1.0) : 0.75;
+      base = vec3(0.036, 0.038, 0.042) * mix(0.65, 1.20, t_ao);
+    } else {
+      base = (flags & kFlagSlot1) != 0u ? t1.rgb : vec3(0.035);
+    }
     float tyre_dirt_amt = 0.0;
     if (!kIsInstPass && (flags & kFlagInstanced) == 0u) {
       tyre_dirt_amt = frame.damage_dirt.y;
@@ -1363,11 +1428,11 @@ void main() {
       }
     }
     if (submat == 24u) {
-      // Retail <cockpit_chrome> (seat frames, cabin trim): dim interior metal tinted
-      // by interior_lod0.xds rather than white exterior paint mask + mirror chrome.
-      base = ((flags & kFlagSlot1) != 0u) ? (t1.rgb * 0.55) : vec3(0.32, 0.33, 0.35);
-      gloss = 0.72;
-      metal = 0.75;
+      // Retail Normal.xml <cockpit_chrome> + shaders_v16 PS#346: ChromeDiffuseScale = 0.0,
+      // ChromeAmbientScale = 0.02, CubeScale = 0.30, MinCockpitShadow = 0.20 (never samples interior_lod0).
+      base = vec3(0.02);
+      gloss = 0.80;
+      metal = 0.96;
       reflectivity = 0.30;
     } else {
       gloss = 0.96;
@@ -1417,9 +1482,10 @@ void main() {
       gloss = 0.50;
       reflectivity = 0.12;
     } else if (submat == 28u) {
-      // Satin-matte dielectric (`matte_colors` / `matte` / `dullplastic`).
+      // Satin-matte dielectric (`matte_colors` / `matte` / `dullplastic` / FM3 `plastic2`).
       if ((flags & kFlagNoSlot0) != 0u) base = vec3(0.045, 0.047, 0.050);
       else base = mix(vec3(0.0), t0.rgb, t0.a) * draw.tint.rgb;
+      if (frame.track_shadow_color.w > 0.5) base *= 0.24;
       gloss = 0.18;
       reflectivity = 0.03;
     } else if (submat == 29u) {
@@ -1473,7 +1539,20 @@ void main() {
     float x_left = smoothstep(0.50, 0.95, -v_local_pos.x) * dmg_zones_v.z;
     float x_right = smoothstep(0.50, 0.95, v_local_pos.x) * dmg_zones_v.w;
     float local_dmg = clamp(max(max(z_front, z_rear), max(x_left, x_right)), 0.0, 1.0);
-    if (local_dmg > 0.02 && dmg_scratch_v > 0.01) {
+    if (has_voxel_dmg_frag && !inst_dd && (flags & kFlagDamageMap) != 0u && v_tex_damage > 0.004) {
+      // Exact retail shaders_v16 PS#258 scrape alpha-wipe & spec/env kill:
+      // DamageAlphaScale=0.6, DamageSpecularKillAmount=0.7, DamageEnvironmentKillAmount=0.2,
+      // DamageAlphaEnvironmentKillAmount=3.0.
+      float tex_t = clamp(v_tex_damage, 0.0, 1.0);
+      vec4 dm = texture(damage_map, v_uv0);
+      float clean_w = clamp(((1.0 - tex_t) - (dm.a - 0.6)) / 0.6, 0.0, 1.0);
+      base = mix(dm.rgb, base, clean_w);
+      float spec_mult = clamp(1.0 - tex_t * 0.7 * dm.a, 0.0, 1.0);
+      float env_mult = clamp(1.0 - tex_t * 0.2, 0.0, 1.0) * clamp(1.0 - tex_t * 3.0 * dm.a, 0.0, 1.0);
+      gloss *= mix(0.18, 1.0, spec_mult);
+      coat_mask *= env_mult;
+      paint_metallic *= clean_w;
+    } else if (local_dmg > 0.02 && dmg_scratch_v > 0.01) {
       float dmg_amt = clamp(local_dmg * dmg_scratch_v, 0.0, 1.0);
       // Directional scrape streaks along car-local panels for subtle scuff breakup on fallback meshes.
       float streak = (kMobileFast || kIsPlayerDrive || inst_dd) ? 0.55 : smoothstep(0.48, 0.84, fbm(vec2(v_local_pos.z * 7.5 + v_local_pos.x * 3.0, v_local_pos.y * 22.0)));
@@ -1525,21 +1604,14 @@ void main() {
     }
   }
 
-  float occlusion = mix(0.35, 1.0, v_occlusion);
+  float occlusion = mix(0.35, 1.0, v_prt_sh.x);
   bool in_cockpit_interior = (frame.shadow_bias.y > 0.5) && ((flags & kFlagInstanced) == 0u) &&
-                             (klass == kOpaque || klass == kInterior || klass == kGauge || klass == kCarbon ||
+                             (klass == kInterior || klass == kGauge || klass == kCarbon ||
                               (klass == kChrome && submat == 24u));
-  bool ext_cabin = (klass == kInterior) && (frame.shadow_bias.y < 0.5);
-  if (klass == kInterior || klass == kGauge || (klass == kChrome && submat == 24u)) {
-    if (!in_cockpit_interior) {
-      occlusion *= ext_cabin ? 0.44 : 0.72;
-    }
-  }
   vec3 key = safe_unit(frame.key_light.xyz, vec3(0.0, 1.0, 0.0));
   vec3 h = safe_half_vec(view, key);
   float nh = clamp(dot(n, h), 0.0, 1.0);
   float ndl = clamp(dot(n, key), 0.0, 1.0);
-  if (ext_cabin) ndl *= 0.16;
 
   vec3 diffuse_light = vec3(0.0);
   vec3 direct_col = vec3(0.0);
@@ -1564,7 +1636,10 @@ void main() {
     }
     // Honor retail CarHLColourBottom = (0,0,0) with subtle outdoor ground-bounce illumination
     // derived from world HLBottomColour so vertical shadowed rear panels preserve true paint chroma.
+    float car_night_w = clamp(frame.sky_color.w, 0.0, 1.0);
+    sun_col *= mix(1.0, 0.22, car_night_w);
     vec3 world_gnd_bounce = frame.ground_color.w >= -0.5 ? (frame.ground_color.rgb * 0.16) : vec3(0.0);
+    world_gnd_bounce *= mix(1.0, 0.18, car_night_w);
     gnd_col = max(gnd_col, max(world_gnd_bounce, min(sky_col * 0.08, vec3(0.018))));
     float shadow_scale = frame.sun_color.w >= 0.0 ? clamp(frame.sun_color.w, 0.0, 1.0) : clamp(frame.shadow.z, 0.0, 1.0);
     bool fast_car_sh = kIsInstPass || (kMobileFast && kIsGlassBlend && (flags & kFlagInstanced) != 0u);
@@ -1573,21 +1648,52 @@ void main() {
     // seams or curved-panel self-shadowing bands on bumpers, fenders, and decklids.
     float term_w = smoothstep(0.01, 0.10, ndl);
     lit = mix(1.0, mix(1.0, raw_lit, term_w), shadow_scale);
-    // Self-shadowing hemisphere falloff on vertical panels turned away from the directional sun.
-    sun_hemi = mix(1.0, mix(0.56, 1.0, smoothstep(-0.25, 0.25, dot(n, key))), shadow_scale);
+    // Shadows attenuate direct sun only (SKY_AND_TOD §8.2); hemisphere & L1 SH ambient stay decoupled.
     float sh_u = clamp(0.5 + 0.5 * dot(n, up), 0.0, 1.0);
     float sh_t = (kMobileFast ? (sh_u * sh_u) : pow(sh_u, 1.85)) * 0.56;
-    vec3 sh_amb_tint = shadow_ambient_tint((1.0 - lit * sun_hemi) * shadow_scale);
-    float car_ibl_amb = frame.sun_color.w >= 0.0 ? clamp(frame.car_light_top.w, 0.55, 1.45) : 1.0;
-    if (in_cockpit_interior) {
-      // Honor FH1 TrackSettings CockpitDirectionalScalar (2.5) / CockpitHemisphericalScalar (4.0)
-      // so interior dash, wheel, and headliner are lit naturally without self-roof crush.
-      float cp_sh_t = max(sh_t, 0.45);
-      vec3 cp_hemi = mix(gnd_col, sky_col, cp_sh_t) * (3.2 * occlusion * car_ibl_amb);
-      diffuse_light = sun_col * ndl * mix(0.35, 1.0, lit) * (1.20 * occlusion) + cp_hemi;
+    float car_ibl_amb = (frame.sun_color.w >= 0.0 ? clamp(frame.car_light_top.w, 0.55, 1.45) : 1.0) *
+                        mix(1.0, in_cockpit_interior ? 0.52 : 0.48, car_night_w);
+    vec3 hemi_col = mix(gnd_col, sky_col, sh_t) * car_ibl_amb;
+    if (frame.track_lightmap_params.w > 0.01) {
+      vec3 prt_n = safe_unit(mix(n, safe_unit(v_prt_sh.yzw, n), 0.65), n);
+      vec3 gn = safe_unit(vec3(dot(prt_n, frame.env_basis_x.xyz),
+                               dot(prt_n, frame.env_basis_y.xyz),
+                               dot(prt_n, frame.env_basis_z.xyz)),
+                          vec3(0.0, 1.0, 0.0));
+      // Retail shaders_v16 VS 0 + Lambertian cosine-convolved PRT SH basis (A0*Y00=1.1807, A1*Y1m=1.3633) * (1/pi).
+      vec4 sh_b = vec4(1.1807, -1.3633 * gn.y, 1.3633 * gn.z, -1.3633 * gn.x) * 0.31830989;
+      vec3 sh_amb = max(vec3(dot(frame.sh_l1_r, sh_b),
+                             dot(frame.sh_l1_g, sh_b),
+                             dot(frame.sh_l1_b, sh_b)), vec3(0.0)) *
+                    mix(1.0, in_cockpit_interior ? 0.65 : 0.56, car_night_w);
+      if (max(sh_amb.r, max(sh_amb.g, sh_amb.b)) > 0.001) {
+        hemi_col = mix(hemi_col, min(sh_amb, vec3(4.0)), frame.track_lightmap_params.w);
+      }
+    }
+    if (in_cockpit_interior || klass == kInterior || klass == kGauge || (klass == kChrome && submat == 24u)) {
+      // Retail shaders_v16 PS #348 / #356-359 / #316 + Colorado TrackSettings.xml:
+      // shLightScalars = (CockpitDirectionalScalar=2.5, CockpitHemisphericalScalar=4.0), Normal.xml PaintScale=0.50,
+      // MinCockpitShadow (0.10, 0.60 smooth_metal, 0.20 chrome), and GaugeAmbientAmt (0.003) / GaugeDirectionalAmt (0.12).
+      bool is_gauge_pix = (klass == kGauge) || (submat == 15u) || (submat == 16u) || (submat == 17u);
+      float min_cp_shadow = (submat == 5u) ? 0.60 : ((klass == kChrome && submat == 24u) ? 0.20 : 0.10);
+      float diff_shadow = max(lit, min_cp_shadow);
+      float ny_up = clamp(dot(n, up), 0.0, 1.0);
+      vec3 cp_lightmap = sky_col * (ny_up * ny_up * 0.18 * car_ibl_amb);
+      if (is_gauge_pix) {
+        // Retail shaders_v16 PS#316/#318: no PRT multiplication; direct = shDirectionalColour * shLightScalars.x (2.5)
+        // * ndl * GaugeDirectionalAmt (0.12) * max(shadow, MinCockpitShadow),
+        // ambient = (pow(saturate(N.y), LightmapPower) * psLightMapColour + GaugeAmbientAmt 0.003) * shLightScalars.y (4.0).
+        diffuse_light = sun_col * (2.5 * 0.12) * ndl * diff_shadow + (cp_lightmap + vec3(0.003)) * 4.0;
+      } else {
+        float cp_dir_k = in_cockpit_interior ? 1.25 : 1.0;
+        float cp_hemi_k = in_cockpit_interior ? 2.5 : 1.0;
+        // Retail cockpit_headliner.fxobj PS#1: half-Lambert wrap (0.5 + 0.5*sat(N.L))^2 keeps roof/visor cloth non-black.
+        float cp_ndl = (submat == 23u) ? pow(0.5 + 0.5 * ndl, 2.0) : ndl;
+        vec3 cp_hemi = in_cockpit_interior ? max(hemi_col, mix(gnd_col, sky_col, max(sh_t, 0.45)) * car_ibl_amb) : hemi_col;
+        diffuse_light = sun_col * cp_ndl * diff_shadow * cp_dir_k * occlusion + (cp_hemi + cp_lightmap) * cp_hemi_k * occlusion;
+      }
     } else {
-      diffuse_light = sun_col * ndl * lit * mix(0.6, 1.0, occlusion) +
-                      mix(gnd_col, sky_col, sh_t) * occlusion * sh_amb_tint * sun_hemi * car_ibl_amb;
+      diffuse_light = sun_col * ndl * lit * mix(0.6, 1.0, occlusion) + hemi_col * occlusion;
     }
     // Projected headlight beams illuminating other vehicles at night/tunnels (CAR-07: 24 beams).
     bool skip_inst_glass_lights = kMobileFast && kIsGlassBlend && ((flags & kFlagInstanced) != 0u);
@@ -1643,11 +1749,12 @@ void main() {
         if (ndl_l <= 0.001) continue;
         mediump float ratio = float(d2 / r2);
         mediump float win = clamp(1.0 - ratio * ratio, 0.0, 1.0);
-        mediump float att = (win * win) / float(1.0 + 0.28 * d2);
+        mediump float att = (win * win) / float(1.0 + 0.045 * d2);
         mediump vec3 raw_lc = frame.dyn_light_col[i].rgb;
         bool is_red_brake = (raw_lc.r > raw_lc.g * 4.5) && (raw_lc.r > raw_lc.b * 6.0);
         mediump float dyn_day_atten = is_red_brake ? mix(1.0, 0.05, day_sun_k) : mix(1.0, 0.65, day_sun_k);
-        mediump vec3 lcol = raw_lc * (att * dyn_day_atten);
+        mediump float dyn_car_atten = (!is_red_brake && (kDriveMode || frame.drive.w > 0.5)) ? 0.85 : 1.0;
+        mediump vec3 lcol = raw_lc * (att * dyn_day_atten * dyn_car_atten);
         mediump float spec_s = max(frame.dyn_light_col[i].w, 0.0);
         dyn_diff += lcol * ndl_l;
         if (!kMobileFast) {
@@ -1696,44 +1803,40 @@ void main() {
         v_loc = clamp(1.0 - (v_position.y - draw.uv1.z) * draw.uv1.w, 0.0, 1.0);
       }
       vec2 muv = vec2(mix(u_lo, u_hi, 1.0 - u_loc), clamp(v_loc, 0.01, 0.99));
-      colour = texture(mirror_map, muv).rgb * 0.92;
+      // Retail shaders_v16 PS #322-325: pure mirror RT output without artificial darkening or env glare.
+      colour = texture(mirror_map, muv).rgb;
     } else {
-      colour = env(r, 0.25) * 0.85;
+      colour = env(r, 0.45) * (0.28 * occlusion);
     }
     alpha = 1.0;
 #ifndef SHOWROOM_OPAQUE_NO_DISCARD
   } else if (kIsGlassAdd || ((kIsGlassBlend || kCarPassMode == 0) && klass == kGlass)) {
     if (kIsGlassAdd || ((flags & kFlagCover) != 0u && submat == 8u)) {
+      // Retail shaders_v16 PS#288 (Pass 2 additive lamp cover): env cubemap dampened by shadow +
+      // DamageLightsSampler.a, no sun specular; F_cov is authored for Xenos sqrt(L) RT -> F_cov * F_cov in linear HDR.
       float cov_occ = occlusion * mix(0.24, 1.0, lit * sun_hemi);
       vec3 cov_refl = env(r, clamp(float(geom_spec_var) * 8.0, 0.0, 3.0)) * frame.reflect_tint.rgb * cov_occ;
-      highp float cov_p = spec_aa_power(128.0, geom_spec_var);
-      highp float cov_e = clamp((cov_p + 2.0) / 130.0, 0.30, 1.0);
-      vec3 cov_spec = direct_col * float(safe_spec_pow(nh, cov_p) * cov_e) * 1.4 * ndl * lit + dyn_spec_coat * 0.65;
+      float lmask_add = (has_voxel_dmg_frag && (flags & kFlagDamageMap) != 0u && v_tex_damage > 0.01)
+                            ? texture(damage_map, v_uv0).a
+                            : 1.0;
+      float F_cov = mix(0.40, 0.10, pow(nv, 5.0));
+      float F_cov_lin = F_cov * F_cov;
       if ((flags & kFlagSlot1) != 0u && draw.params.w > 0.01) {
-        // Retail lights_gls_* lamp cover: clear headlight glass uses pure dielectric Fresnel + specular
-        // (zero additive white diffuse wash); only chroma-tinted red/amber tail/turn covers add subtle scatter.
-        float F_cov = clamp(0.038 + (1.0 - 0.038) * 0.85 * pow(1.0 - nv, 5.0), 0.038, 0.90);
-        float lens_ps = draw_tint.a > 0.01 ? draw_tint.a : 0.70;
-        float t1_max = max(t1.r, max(t1.g, t1.b));
-        float t1_min = min(t1.r, min(t1.g, t1.b));
-        float lens_chroma = clamp((t1_max - t1_min) * 2.5, 0.0, 1.0);
-        vec3 lens_diff = t1.rgb * lens_ps * diffuse_light * (0.28 * lens_chroma);
+        bool cov_lit = (flags & kFlagLampEmissive) != 0u;
         vec3 cov_emit = vec3(0.0);
-        if ((flags & kFlagLampEmissive) != 0u) {
-          float lens_detail = mix(0.65, 1.30, smoothstep(0.02, 0.60, t1_max));
-          float ang = 0.65 + 0.35 * pow(nv, 0.85);
-          float cov_hdr_gain = mix(1.85, 3.15, clamp(frame.sky_color.w, 0.0, 1.0));
-          cov_emit = draw_tint.rgb * lens_detail * ang * (kLinearOut ? cov_hdr_gain : 0.95);
+        if (cov_lit) {
+          float t1_max = max(t1.r, max(t1.g, t1.b));
+          float lens_rib = mix(0.22, 0.92, smoothstep(0.04, 0.65, t1_max));
+          float ang = 0.55 + 0.45 * pow(nv, 1.15);
+          bool red_cov = (draw_tint.r > max(draw_tint.g, draw_tint.b) * 2.0);
+          float cov_hdr_gain = red_cov ? mix(0.55, 2.2, clamp(frame.sky_color.w, 0.0, 1.0))
+                                       : mix(0.42, 0.78, clamp(frame.sky_color.w, 0.0, 1.0));
+          vec3 cov_tint = red_cov ? vec3(draw_tint.r, draw_tint.g * 0.12, draw_tint.b * 0.12) : draw_tint.rgb;
+          cov_emit = cov_tint * mix(vec3(1.0), t1.rgb, 0.35) * lens_rib * ang * (kLinearOut ? cov_hdr_gain : 0.45);
         }
-        colour = lens_diff + F_cov * cov_refl + cov_spec + cov_emit;
+        colour = (F_cov_lin * cov_refl + cov_emit) * lmask_add;
       } else {
-        bool is_red = draw_tint.r > 0.15 && draw_tint.g < 0.05;
-        bool is_amber = draw_tint.r > 0.35 && draw_tint.g > 0.10 && draw_tint.b < 0.05;
-        float F_cov = mix(0.10, 0.40, pow(1.0 - nv, 5.0));
-        vec3 lens_diff = is_red ? (vec3(0.032, 0.001, 0.001) * diffuse_light)
-                       : is_amber ? (vec3(0.095, 0.036, 0.003) * diffuse_light)
-                       : vec3(0.0);
-        colour = lens_diff + F_cov * cov_refl + cov_spec;
+        colour = (F_cov_lin * cov_refl) * lmask_add;
       }
       alpha = 1.0;
     } else if (submat == 6u) {
@@ -1742,50 +1845,42 @@ void main() {
     } else {
       bool cockpit_interior_glass = (frame.shadow_bias.y > 0.5) && ((flags & kFlagInstanced) == 0u);
       bool drive_ext_glass = !cockpit_interior_glass && (kDriveMode || frame.drive.w > 0.5);
-      // Dual-surface automotive safety glass Fresnel (front + internal reflection, F0~0.115) so
-      // sloped rear hatches and windshields show crisp sky reflection while preserving cabin visibility.
+      // Retail shaders_v16 PS #293 (<frontwindow>/<window>): FresnelIndex = 4.35 -> F0 = 0.3921,
+      // FresnelScalar = 0.70, alpha = clamp(GlassColor.a + F_env, 0, GlassMaxOpacity 1.0),
+      // rgb = mix(base * diffuse_light, env_refl, F_env) (premultiplied for Vulkan ONE / ONE_MINUS_SRC_ALPHA).
       float omv_g = clamp(1.0 - nv, 0.0, 1.0);
       float omv_g2 = omv_g * omv_g;
-      float F_glass = cockpit_interior_glass
-                          ? clamp(0.047 + 0.70 * (kMobileFast ? (omv_g2 * omv_g2) : pow(omv_g, 4.35)), 0.047, 0.92)
-                          : clamp(0.115 + 0.78 * (kMobileFast ? (omv_g2 * omv_g) : pow(omv_g, 3.20)), 0.115, 0.88);
-      // CAR-19: Damp exterior sky reflection & Fresnel glare when viewing through interior cabin glass.
+      float omv_g5 = omv_g2 * omv_g2 * omv_g;
+      const float f0_g = 0.39210;  // ((4.35 - 1) / (4.35 + 1))^2
+      float F_env = clamp((f0_g + (1.0 - f0_g) * omv_g5) * 0.70, 0.0, 1.0);
       float glass_spec_s = cockpit_interior_glass ? 1.0 : clamp(frame.mat_car_scales.w, 0.5, 1.6);
-      float glass_refl_damp =
-          (cockpit_interior_glass ? 0.18 : (drive_ext_glass ? 1.05 : 0.82)) * mix(1.0, glass_spec_s, 0.5);
+      float glass_refl_damp = (cockpit_interior_glass ? 0.18 : 1.0) * mix(1.0, glass_spec_s, 0.5);
       vec3 raw_glass_env = env(r, clamp(float(geom_spec_var) * 8.0, 0.0, 3.0));
       if (drive_ext_glass) {
-        raw_glass_env = raw_glass_env / (vec3(1.0) + raw_glass_env * 0.04);
+        raw_glass_env = raw_glass_env / (vec3(1.0) + raw_glass_env * 0.08);
       }
-      float glass_occ = mix(0.80, 1.0, occlusion) * mix(0.82, 1.0, lit);
-      vec3 glass_refl = raw_glass_env * frame.reflect_tint.rgb * glass_occ * (1.0 - glass_crack_vein * 0.55) * glass_refl_damp;
-      highp float glass_p = spec_aa_power(280.0, geom_spec_var);
-      highp float glass_e = clamp((glass_p + 2.0) / 282.0, 0.25, 1.0);
-      vec3 sun_glass_spec = direct_col * float(safe_spec_pow(nh, glass_p) * glass_e) * 0.45 * ndl * lit * (1.0 - glass_crack_vein * 0.60) *
-                            (cockpit_interior_glass ? 0.35 : glass_spec_s);
-      vec3 glass_spec = sun_glass_spec + dyn_spec_coat * (1.0 - glass_crack_vein * 0.50);
-      vec3 crack_scatter = vec3(0.48, 0.56, 0.54) * (diffuse_light + direct_col * 0.25) * glass_crack_vein * 0.42;
-      float glass_premul = kLinearOut ? alpha : pow(clamp(alpha, 0.0, 1.0), 2.2);
-      colour = base * diffuse_light * glass_premul + F_glass * glass_refl + glass_spec + crack_scatter + emissive;
-      alpha = clamp(alpha + F_glass * (cockpit_interior_glass ? 0.18 : 0.16), 0.0, 0.88);
+      float glass_occ = mix(0.72, 1.0, occlusion) * mix(0.78, 1.0, lit);
+      vec3 glass_refl = raw_glass_env * frame.reflect_tint.rgb * glass_occ * glass_refl_damp;
+      vec3 glass_spec = dyn_spec_coat * (1.0 - glass_crack_vein * 0.50);
+      if (cockpit_interior_glass) {
+        float eff_alpha = min(alpha, 0.06);
+        float glass_premul = kLinearOut ? eff_alpha : pow(clamp(eff_alpha, 0.0, 1.0), 2.2);
+        colour = base * diffuse_light * glass_premul + (F_env * 0.16) * glass_refl + glass_spec +
+                 glass_crack_rgb * (diffuse_light + vec3(0.18)) + emissive;
+        alpha = clamp(max(eff_alpha + F_env * 0.08, glass_crack_vein * 0.75), 0.0, 0.85);
+      } else {
+        float out_a = clamp(alpha + F_env, 0.0, 1.0);
+        vec3 glass_rgb = mix(base * diffuse_light, glass_refl, F_env) +
+                         glass_crack_rgb * (diffuse_light + vec3(0.25)) + glass_spec + emissive;
+        float premul_a = kLinearOut ? out_a : pow(out_a, 2.2);
+        colour = glass_rgb * premul_a;
+        alpha = out_a;
+      }
     }
 #endif
   } else if (kAllowOpaqueMats && is_clearcoat) {
-    // CAR-27: Keep clearcoat over carbon fiber on the smooth geometric normal so resin clearcoat
-    // reflects cleanly without inheriting the underlying weave normal-map bump.
+    // Retail shaders_v16 car clearcoat uses clean vertex/smooth normal without procedural orange-peel.
     vec3 n_coat = coat_uses_smooth_normal ? n_smooth : n;
-    if (kEnableCarDetail && !kEnvProbe && !kIsInstPass && !coat_uses_smooth_normal && frame.phase_b_params.x > 0.5 &&
-        eye_dist < 4.0 && coat_mask > 0.05) {
-      float peel_fade = (1.0 - smoothstep(1.8, 4.0, eye_dist)) * coat_mask;
-      vec3 an_p = abs(n);
-      vec2 puv = (an_p.y >= an_p.x && an_p.y >= an_p.z) ? v_local_pos.xz
-               : (an_p.x >= an_p.z)                     ? v_local_pos.zy
-                                                        : v_local_pos.xy;
-      vec2 gp = puv * 115.0;
-      float p0 = vnoise(gp);
-      vec2 g_peel = vec2(vnoise(gp + vec2(0.35, 0.0)) - p0, vnoise(gp + vec2(0.0, 0.35)) - p0);
-      n_coat = normalize(n + (T_frame * g_peel.x + B_frame * g_peel.y) * (0.045 * peel_fade));
-    }
     vec3 r_coat = reflect(-view, n_coat);
     float nv_c = clamp(dot(n_coat, view), 0.0, 1.0);
     float nl_c = clamp(dot(n_coat, key), 0.0, 1.0);
@@ -1796,9 +1891,9 @@ void main() {
     float p_fscl = 0.90;
     float p_cube = 1.00;
     if (klass == kCarbon) {
-      // Carbon fiber owns its own resin clearcoat independent of body paint ShaderSettings XML.
-      p_fidx = 1.95;
-      p_fscl = (submat == 25u) ? 0.25 : 0.85;
+      // Retail Normal.xml <cockpit_carbon_fiber> / <carbon_fiber>: FresnelIndex=2.95, FresnelScalar=0.75.
+      p_fidx = 2.95;
+      p_fscl = (submat == 25u) ? 0.75 : 0.85;
       p_cube = 1.00;
     } else if (!is_inst) {
       p_fidx = clamp(frame.paint_shader_a.x, 1.0, 5.0);
@@ -1822,8 +1917,10 @@ void main() {
     // toward crisp sky shine while keeping shadowed vertical rear/side panels free of grey wash.
     float up_coat = smoothstep(0.0, 0.60, dot(n_coat, up));
     float mat_cc_scale = (klass == kPaint && !is_factory_matte) ? clamp(frame.mat_car_scales.x, 0.4, 1.8) : 1.0;
-    float coat_env_scale = ((kDriveMode || frame.drive.w > 0.5) ? mix(0.38, 1.32, up_coat) : 0.72) *
-                           (is_factory_matte ? mix(0.18, 0.65, clamp(p_fscl / 0.30, 0.0, 1.0)) : 1.0) * mat_cc_scale;
+    float night_refl_damp = 1.0;
+    float coat_env_scale = ((kDriveMode || frame.drive.w > 0.5) ? mix(0.75, 1.15, up_coat) : 0.72) *
+                           (is_factory_matte ? mix(0.18, 0.65, clamp(p_fscl / 0.30, 0.0, 1.0)) : 1.0) * mat_cc_scale *
+                           night_refl_damp;
     float coat_env_lod = clamp((is_factory_matte ? 3.8 : ((klass == kCarbon && submat == 25u) ? 2.2 : 0.20)) +
                                    float(geom_spec_var) * 10.0, 0.0, 5.5);
     vec3 coat_refl =
@@ -1846,7 +1943,7 @@ void main() {
     float base_atten_direct = (1.0 - F_coat_v) * (1.0 - F_coat_l);
     float base_atten_ibl = 1.0 - F_coat_v;
     // Retail car paint uses physical basecoat diffuse + IBL without extra 53% lower-panel crush.
-    float paint_drive_atten = 1.0;
+    float paint_drive_atten = (kDriveMode || frame.drive.w > 0.5) ? mix(0.89, 0.95, clamp(frame.sky_color.w, 0.0, 1.0)) : 1.0;
     vec3 basecoat = base * paint_scale * paint_drive_atten * diffuse_light * base_atten_ibl;
     if (paint_metallic > 0.01) {
       vec3 met_cube = (kMobileFast && !coat_uses_smooth_normal)
@@ -1865,7 +1962,7 @@ void main() {
         lobe_broad = float(ggx_d(nh, s3_alpha_aa)) * 0.24 * s3_gain;
       }
       vec3 flake_tint = mix(base, vec3(0.95), 0.35);
-      basecoat += base * met_cube * (0.36 * paint_drive_atten) * paint_metallic * base_atten_ibl;
+      basecoat += base * met_cube * (0.25 * paint_drive_atten) * paint_metallic * base_atten_ibl;
       basecoat += base * direct_col * (lobe_mid + lobe_broad) * ndl * lit * paint_metallic * base_atten_direct;
       if (kEnableCarDetail && !kEnvProbe && !kMobileFast && !is_inst && flake_boost > 0.01) {
         float glint = eval_multiscale_flake(v_local_pos, n, h, T_frame, B_frame, 220.0, frame.phase_b_params.x);
@@ -1917,8 +2014,10 @@ void main() {
     mediump float fresnel = reflectivity + (max(gloss, reflectivity) - reflectivity) * (omv_std2 * omv_std2 * omv_std);
     mediump vec3 specular_colour = mix(vec3(fresnel), base * mix(0.5, 1.0, fresnel), metal);
     mediump float env_gain = mix(0.12, 1.0, gloss * gloss);
-    if (klass == kInterior) {
-      env_gain = (submat == 23u) ? 0.0 : (submat == 19u ? 0.18 : (submat == 5u ? 0.10 : 0.02));
+    if (klass == kInterior || klass == kGauge) {
+      // Retail shaders_v16 PS #348 / #356-359 / #316: NO env cubemap on gauges or plain/bumped plastic,
+      // leather, stitching, cloth, mottled, or headliner; env cubemap ONLY on cockpit_wood (19) & smooth_metal (5).
+      env_gain = (klass == kInterior && submat == 19u) ? 0.35 : ((klass == kInterior && submat == 5u) ? 0.22 : 0.0);
     } else if (klass == kChrome && submat == 24u) {
       env_gain = 0.30;
     } else if (is_matte_paint && !kIsInstPass && (flags & kFlagInstanced) == 0u) {
@@ -1927,29 +2026,40 @@ void main() {
     mediump float std_env_lod = clamp((1.0 - gloss) * 6.0 + float(geom_spec_var) * 10.0, 0.0, 6.0);
     mediump vec3 reflection =
         (env_gain > 0.01) ? (env(r, std_env_lod) * frame.reflect_tint.rgb * occ_refl * env_gain) : vec3(0.0);
-    mediump float spec_exp = mix(8.0, 400.0, gloss);
-    mediump float spec_gain = gloss;
-    if (klass == kInterior) {
-      if (submat == 23u) {
-        spec_gain = 0.0;
-      } else if (submat == 5u || submat == 19u) {
-        spec_exp = mix(16.0, 120.0, gloss);
-      } else {
-        // Retail <cockpit_leather>/<cockpit_plastic>: soft broad sheen (Power2 ~ 10, Amount2 ~ 0.17).
-        spec_exp = 10.0;
-        spec_gain = 0.16;
+    if (klass == kInterior || klass == kGauge) {
+      // Retail shaders_v16 PS #348/#356-359/#316 dual-lobe R*L Phong specular with Normal.xml powers/amounts.
+      float rdotl_geom = clamp(dot(reflect(-view, n_geom), key), 0.0, 1.0);
+      float rdotl_bump = clamp(dot(r, key), 0.0, 1.0);
+      float spec_shadow = max(klass == kGauge ? (lit * v_prt_sh.x) : lit, (klass == kInterior && submat == 5u) ? 0.60 : 0.10);
+      float sp = 0.0;
+      if (klass == kGauge) {
+        sp = pow(rdotl_bump, 7.0) * 0.05;
+      } else if (submat == 5u) {
+        sp = pow(rdotl_geom, 3.0) * 0.30 + pow(rdotl_bump, 5.0) * 1.00;
+      } else if (submat == 19u) {
+        sp = pow(rdotl_bump, 16.0) * 0.25;
+      } else if (submat == 21u || submat == 22u) {
+        sp = pow(rdotl_bump, 12.0) * 0.17;
+      } else if (submat != 23u) {
+        sp = pow(rdotl_bump, 7.0) * 0.17;
       }
-    } else if (is_matte_paint && !kIsInstPass && (flags & kFlagInstanced) == 0u) {
-      spec_exp = clamp(frame.paint_shader_b.y, 4.0, 64.0);
-      spec_gain = clamp(frame.paint_shader_b.x * 0.14, 0.08, 0.48);
+      vec3 cp_spec = direct_col * sp * spec_shadow + dyn_spec_std * ((klass == kGauge || submat == 23u) ? 0.0 : 0.25);
+      colour = base * (1.0 - metal) * diffuse_scale * diffuse_light + specular_colour * reflection + cp_spec + emissive;
+    } else {
+      mediump float spec_exp = mix(8.0, 400.0, gloss);
+      mediump float spec_gain = gloss;
+      if (is_matte_paint && !kIsInstPass && (flags & kFlagInstanced) == 0u) {
+        spec_exp = clamp(frame.paint_shader_b.y, 4.0, 64.0);
+        spec_gain = clamp(frame.paint_shader_b.x * 0.14, 0.08, 0.48);
+      }
+      highp float spec_exp_aa = spec_aa_power(spec_exp, geom_spec_var);
+      mediump float spec_pow_v = float(safe_spec_pow(nh, spec_exp_aa));
+      mediump vec3 highlight = (kDriveMode || frame.drive.w > 0.5)
+                                   ? (direct_col * spec_pow_v * min(float(spec_exp_aa + 8.0) * 0.04, 12.0) * ndl * lit * spec_gain +
+                                      dyn_spec_std)
+                                   : (spec_pow_v * direct_col * spec_gain * clamp(float((spec_exp_aa + 2.0) / (spec_exp + 2.0)), 0.30, 1.0));
+      colour = base * (1.0 - metal) * diffuse_scale * diffuse_light + specular_colour * (reflection + highlight) + emissive;
     }
-    highp float spec_exp_aa = spec_aa_power(spec_exp, geom_spec_var);
-    mediump float spec_pow_v = float(safe_spec_pow(nh, spec_exp_aa));
-    mediump vec3 highlight = (kDriveMode || frame.drive.w > 0.5)
-                                 ? (direct_col * spec_pow_v * min(float(spec_exp_aa + 8.0) * 0.04, 12.0) * ndl * lit * spec_gain +
-                                    dyn_spec_std * (klass == kInterior ? spec_gain : 1.0))
-                                 : (spec_pow_v * direct_col * spec_gain * clamp(float((spec_exp_aa + 2.0) / (spec_exp + 2.0)), 0.30, 1.0));
-    colour = base * (1.0 - metal) * diffuse_scale * diffuse_light + specular_colour * (reflection + highlight) + emissive;
     if (kAllowOpaqueMats && !(kMobileFast && kIsInstPass) && klass == kTyre) {
       mediump float nh2 = nh * nh;
       mediump float rubber_spec = (nh2 * nh2 * nh) * 0.16 * ndl * lit;

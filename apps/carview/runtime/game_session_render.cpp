@@ -210,12 +210,11 @@ void GameSession::sync_post_and_lut(const float vp[16], const CameraProjParams& 
     ps.desaturate = std::clamp(ps.desaturate * opt.saturation, 0.0f, 1.8f);
     ps.sepia = opt.sepia;
     ps.vignette_amount = opt.vignette_amount;
-  } else if (!showroom_mode && !sys.vehicles.empty() && !cfg->low_preset) {
+  } else if (!showroom_mode && !sys.vehicles.empty() && !cfg->low_preset && dt_sec > 0.0f) {
     const double spd_mps = std::fabs(sys.vehicles[0]->speed());
-    float mb = has_tod ? tod_system.post_config.motion_blur_strength(spd_mps) : 0.0f;
-    if (mb <= 0.005f && spd_mps > 16.0) {
-      mb = std::clamp(float((spd_mps - 16.0) / 48.0), 0.0f, 1.0f) * 0.42f;
-    }
+    const float shutter_scale = std::clamp((1.0f / 30.0f) / std::max(dt_sec, 1.0f / 240.0f), 0.25f, 2.0f);
+    const float mb =
+        has_tod ? std::clamp(tod_system.post_config.motion_blur_strength(spd_mps) * shutter_scale, 0.0f, 1.5f) : 0.0f;
     if (mb > 0.005f) {
       ps.motion_blur = true;
       ps.motion_blur_strength = mb;

@@ -26,11 +26,18 @@ struct WorldGlowSpritePod {
 };
 static_assert(sizeof(WorldGlowSpritePod) == 64);
 
+struct WorldLightFixtureBatch;
+
 void extract_world_light_fixtures(const void* host_key, std::span<const world::WorldVisualBatch> batches);
 void extract_world_light_fixtures_from_groups(const void* host_key,
                                               std::span<const std::shared_ptr<const world::CachedBatchGroup>> groups,
                                               std::span<const world::WorldVisualBatch> extra_batches);
+std::shared_ptr<WorldLightFixtureBatch> build_world_light_fixtures_async(
+    std::span<const std::shared_ptr<const world::CachedBatchGroup>> groups,
+    std::span<const world::WorldVisualBatch> extra_batches);
+void install_world_light_fixtures(const void* host_key, std::shared_ptr<WorldLightFixtureBatch> batch);
 void ingest_world_coll_obj_lights(const void* host_key, const std::filesystem::path& world_dir);
+void ingest_world_coll_obj_lights_text(const void* host_key, std::string_view coll_xml, std::string_view game_objs_xml);
 void set_world_game_root(const void* host_key, const std::filesystem::path& game_root);
 void clear_world_light_fixtures(const void* host_key);
 

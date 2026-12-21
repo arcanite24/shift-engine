@@ -572,33 +572,29 @@ CarLampGlowSpriteParams evaluate_car_lamp_glow_sprite(const fh1::CarbinLampPoint
   if (has_brake_bit) {
     if (brake > 0.01f) {
       out.emit = true;
-      out.intensity = 2.4f * brake;
-      out.radius_m = std::clamp(resolved_radius_m * 0.24f, 0.06f, 0.16f);
+      out.intensity = 2.6f * brake;
+      out.radius_m = std::clamp(resolved_radius_m * 0.36f, 0.08f, 0.24f);
       out.view_bias_m = 0.06f;
     }
     return out;
   }
 
   // 2. Rear running tail glow points (0x02, or rear-facing 0x01 markers):
-  //    On cars omitting 0x04 brake points, emit a tight brake flare while braking.
-  //    While cruising, suppress close-up sprites so the emissive taillight lens mesh renders
-  //    cleanly without flat red discs pasted over the housings; keep a subtle distant night
-  //    pinpoint on far AI/traffic cars (> 42 m) for highway legibility.
+  //    Emit retail-matched night running-tail & brake bloom halos on both player and AI/traffic cars.
   if (has_tail_bit || (has_head_bit && is_rear_facing)) {
     if (!car_has_dedicated_brake_points && brake > 0.01f) {
       out.emit = true;
-      out.intensity = 2.4f * brake;
-      out.radius_m = std::clamp(resolved_radius_m * 0.22f, 0.06f, 0.15f);
+      out.intensity = 2.6f * brake;
+      out.radius_m = std::clamp(resolved_radius_m * 0.34f, 0.08f, 0.22f);
       out.view_bias_m = 0.06f;
       return out;
     }
     const float tail_amt = (pt.side_flags & 0x80u) ? 1.0f : head;
-    if (!is_player_car && dist > 42.0f && night > 0.15f && tail_amt > 0.01f &&
-        (has_tail_bit || !car_has_dedicated_brake_points)) {
-      const float far_ramp = std::clamp((dist - 42.0f) / 60.0f, 0.0f, 1.0f);
+    if (night > 0.15f && tail_amt > 0.01f && (has_tail_bit || !car_has_dedicated_brake_points)) {
+      const float far_ramp = std::clamp((dist - 16.0f) / 60.0f, 0.0f, 1.0f);
       out.emit = true;
-      out.intensity = 0.45f * tail_amt * far_ramp * night;
-      out.radius_m = std::clamp(resolved_radius_m * 0.18f, 0.05f, 0.09f);
+      out.intensity = (is_player_car ? 1.15f : (0.80f + 0.35f * far_ramp)) * tail_amt * night;
+      out.radius_m = std::clamp(resolved_radius_m * (is_player_car ? 0.38f : 0.32f), 0.08f, 0.22f);
       out.view_bias_m = 0.06f;
     }
     return out;
@@ -611,8 +607,8 @@ CarLampGlowSpriteParams evaluate_car_lamp_glow_sprite(const fh1::CarbinLampPoint
     if (amt > 0.01f) {
       const float close_taper = std::clamp(0.55f + 0.45f * (dist / 24.0f), 0.55f, 1.0f);
       out.emit = true;
-      out.intensity = 4.4f * amt * close_taper;
-      out.radius_m = std::clamp(resolved_radius_m * 0.24f, 0.07f, 0.28f);
+      out.intensity = 4.6f * amt * close_taper;
+      out.radius_m = std::clamp(resolved_radius_m * 0.34f, 0.09f, 0.34f);
       out.view_bias_m = 0.09f;
     }
     return out;

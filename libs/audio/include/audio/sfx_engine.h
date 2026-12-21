@@ -304,6 +304,7 @@ enum class SfxSoundId : int {
   kShowcaseHeli,
   kShowcaseBalloon,
   kShowcaseJet,
+  kFireworkBurst,
   kElectricMotor,
   kRoadsideReflection,
   kActiveAero,
@@ -774,21 +775,6 @@ class SfxEngine {
     uint8_t next_priority = 50;
     uint64_t next_spawn_seq = 0;
   };
-  struct FireworkVoice {
-    bool active = false;
-    int elapsed = 0;
-    int total_frames = 0;
-    float gain = 0.0f;
-    float left = 0.707f;
-    float right = 0.707f;
-    float lp_alpha = 0.25f;
-    float lp_z = 0.0f;
-    float crackle_lp = 0.0f;
-    float thump_phase = 0.0f;
-    float thump_freq = 95.0f;
-    uint32_t rng = 1u;
-    uint64_t seq = 0;
-  };
   struct UiVarGroup {
     std::array<int16_t, 8> slots{};
     std::array<float, 8> weights{};
@@ -958,14 +944,6 @@ class SfxEngine {
   LoopVoice showcase_voice_{};
   SfxSoundId last_showcase_id_ = SfxSoundId::kShowcaseP51;
   uint8_t last_showcase_kind_ = 0;
-  bool last_showcase_used_synth_ = false;
-  double showcase_synth_phase_ = 0.0;
-  double showcase_synth_lfo_ = 0.0;
-  float showcase_synth_lp_ = 0.0f;
-  uint32_t showcase_synth_rng_ = 0x5A0C45E1u;
-  double damage_synth_phase_ = 0.0;
-  float damage_synth_lp_ = 0.0f;
-  uint32_t damage_synth_rng_ = 0xD4A6E109u;
 
   // Edge detection & timers (audio thread).
   SfxSoundId resolve_fallback(SfxSoundId preferred, SfxSoundId fallback) const;
@@ -1020,9 +998,6 @@ class SfxEngine {
 
   static constexpr int kMaxOneShots = 24;
   std::vector<OneShot> one_shots_;
-  static constexpr int kMaxFireworkVoices = 8;
-  std::array<FireworkVoice, kMaxFireworkVoices> firework_voices_{};
-  uint64_t firework_seq_ = 0;
   friend struct SfxEngineOps;
 };
 

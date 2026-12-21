@@ -44,6 +44,8 @@ struct ContractInstance {
   std::string binding_key;
   StackerAxis axis = StackerAxis::kVertical;
   float spacing_px = 48.0f;
+  float base_origin[2] = {0.0f, 0.0f};
+  bool has_base_origin = false;
   int visible_slots = 6;
   int focus_index = 0;
   int scroll_offset = 0;

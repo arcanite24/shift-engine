@@ -106,7 +106,9 @@ void FmodSessionEngine::load_world_acoustics(const fs::path& root, const fs::pat
   acoustics_.set_rally_world(is_rally);
   engine_.set_rally_world(is_rally);
   if (is_rally) {
-    (void)acoustics_.load_rally_configs(ac_root, nullptr);
+    if (!acoustics_.load_rally_configs(ac_root, nullptr) && ac_root != host_root) {
+      (void)acoustics_.load_rally_configs(host_root, nullptr);
+    }
   }
   if (!desc_.world_key.empty()) {
     const fs::path bin_zip = ac_root / "media" / "tracks" / desc_.world_key / "bin.zip";
@@ -224,6 +226,35 @@ bool FmodSessionEngine::load_engine_player(const std::string& car_media, const C
   return true;
 }
 
+bool FmodSessionEngine::set_other_car_engine(uint32_t car_id, const std::string& car_media, double idle_rpm,
+                                             double redline_rpm) {
+  if (car_media.empty() || !active_.load(std::memory_order_acquire)) return false;
+  std::string err;
+  auto baked = std::make_shared<BakedSound>();
+  if (!load_baked_sound(cache_dir_, car_media, *baked, nullptr)) {
+    SoundFiles files;
+    bool opened = false;
+    if (vfs_) {
+      opened = files.open_from_vfs(*vfs_, root_, &err);
+    } else if (!disc_root_.empty()) {
+      cars::Install install{};
+      opened = cars::discover_install(disc_root_, {}, {}, install, &err) && files.open(install, &err);
+    }
+    if (!opened || !decode_engine_sound_runtime(files, car_media, cache_dir_, *baked, &err)) return false;
+  }
+  balance_single_exhaust_pan(baked->loaded.sound);
+  const double safe_idle = std::clamp(std::isfinite(idle_rpm) && idle_rpm > 100.0 ? idle_rpm : 850.0, 400.0, 2500.0);
+  const double safe_red = std::clamp(
+      std::isfinite(redline_rpm) && redline_rpm > safe_idle + 1000.0 ? redline_rpm : 7500.0, 3500.0, 14000.0);
+  auto ep = std::make_unique<EnginePlayer>(baked->loaded.sound, baked->table(), kSampleRate, safe_idle, safe_red,
+                                           baked->intake_chuff());
+  ep->master = kEngineMaster;
+  ep->attach_owner(baked);
+  engine_.set_other_car_engine(car_id, std::move(ep));
+  engine_.set_other_car_engines_owned(true);
+  return true;
+}
+
 bool FmodSessionEngine::open(const shift::vfs::VirtualFileSystem* vfs, const fs::path& disc_root,
                              const fs::path& cache_dir, const AudioTitleDescriptor& desc, const std::string& car_media,
                              const CarAudioUpgrades& upgrades, double idle_rpm, double redline_rpm,
@@ -250,7 +281,7 @@ bool FmodSessionEngine::open(const shift::vfs::VirtualFileSystem* vfs, const fs:
   engine_.set_boot_muted(false);
   engine_.set_title_screen(false);
   mix_levels_.load(root_);
-  mix_levels_.driving_bed_gain = 1.0f;
+  mix_levels_.driving_bed_gain = 1.4f;
   for (auto bus : {Bus::kOtherCars, Bus::kTyres, Bus::kWind, Bus::kAmbience}) set_mix_bus_gain(bus, 1.0f);
   set_engine_gain(engine_gain());
 
@@ -264,7 +295,7 @@ bool FmodSessionEngine::open(const shift::vfs::VirtualFileSystem* vfs, const fs:
   engine_.set_car_bus_dsp_mode(CarDspMode::kOff);
 
   auto sfx = std::make_unique<SfxEngine>(kSampleRate);
-  sfx->set_engine_lfe_level(0.0f);
+  sfx->set_engine_lfe_level(0.35f);
   const auto& init_burble = baked_->loaded.sound.burble;
   (void)sfx->load(root_, cache_dir_, init_burble.wavebank);
   if (shift::core::iequals_ascii(desc_.world_key, "coloradodirt")) {
@@ -405,10 +436,12 @@ VehicleAudioState FmodSessionEngine::build_vehicle_state(const SessionVehicleFra
     wa.surface_name[sizeof(wa.surface_name) - 1u] = '\0';
     vst.wheel_susp_vel[wi] = w.susp_vel;
   }
-  vst.listener_pos = {f.position[0], f.position[1], f.position[2]};
+  const auto& lpos = f.has_camera_pose ? f.camera_position : f.position;
+  const auto& lright = f.has_camera_pose ? f.camera_right : f.right;
+  vst.listener_pos = {lpos[0], lpos[1], lpos[2]};
   vst.listener_vel = {f.velocity[0], f.velocity[1], f.velocity[2]};
-  vst.listener_right = {f.right[0], f.right[1], f.right[2]};
-  vst.focus_car_pos = vst.listener_pos;
+  vst.listener_right = {lright[0], lright[1], lright[2]};
+  vst.focus_car_pos = {f.position[0], f.position[1], f.position[2]};
   vst.has_focus_car_pos = true;
   vst.other_cars = other_cars_;
   return vst;
@@ -440,8 +473,11 @@ void FmodSessionEngine::push_vehicle_frame(const SessionVehicleFrame& f) {
   engine_.set_engine_input(u);
   engine_.set_vehicle_state(vst);
   engine_.set_dynamics_speed(vst.speed_mph, vst.top_speed_mph);
-  engine_.set_ambience_state(f.in_race ? 1.0f : 0.0f, 0.0f, vst.cockpit_view ? 1.0f : 0.0f, 0.25f);
-  engine_.set_listener_pose(f.position, hdg);
+  engine_.set_ambience_state(f.in_race ? 1.0f : 0.0f, last_pre_race_ambience_, vst.cockpit_view ? 1.0f : 0.0f,
+                             last_crowd_excitement_);
+  const auto& lpos = f.has_camera_pose ? f.camera_position : f.position;
+  const float lhdg = f.has_camera_pose ? std::atan2(f.camera_forward[0], f.camera_forward[2]) : hdg;
+  engine_.set_listener_pose(lpos, lhdg);
   engine_.set_acoustics_sample(ac);
 }
 

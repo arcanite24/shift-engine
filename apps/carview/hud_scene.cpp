@@ -199,11 +199,11 @@ int SceneDraw::find_path(std::string_view slash_path, int under) const {
   return cur;
 }
 
-std::vector<int> SceneDraw::children_of(int parent) const {
-  if (!sc_) return {};
+const std::vector<int>& SceneDraw::children_of(int parent) const {
+  static const std::vector<int> kEmpty;
+  if (!sc_) return kEmpty;
   const SceneIndex& idx = scene_index_for(sc_);
-  if (parent < -1 || size_t(parent + 1) >= idx.children.size()) return {};
-  return idx.children[size_t(parent + 1)];
+  return (parent < -1 || size_t(parent + 1) >= idx.children.size()) ? kEmpty : idx.children[size_t(parent + 1)];
 }
 
 std::string SceneDraw::texture_key_of(int node) const {
@@ -849,7 +849,7 @@ int SceneDraw::draw_subtree(ui::List& l, const SceneFrame& f, int root_node, con
     if (has_by_name) {
       const std::string_view nm = object_name(nidx);
       if (!nm.empty()) {
-        if (auto it = bindings.by_name.find(std::string(nm)); it != bindings.by_name.end()) return &it->second;
+        if (auto it = bindings.by_name.find(nm); it != bindings.by_name.end()) return &it->second;
       }
     }
     return nullptr;

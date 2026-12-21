@@ -14,15 +14,16 @@
 namespace shift::forzatech_render {
 
 inline void load_disc_color_luts(const shift::vfs::VirtualFileSystem& vfs, const std::string& tod_dir,
-                                 carview::SceneHost& scene, bool& out_has_disc_lut) {
+                                 const std::string& default_world, carview::SceneHost& scene, bool& out_has_disc_lut) {
   out_has_disc_lut = false;
+  const std::string fb_dir = "media/tracks/" + (default_world.empty() ? std::string("colorado") : default_world);
   std::vector<uint8_t> day_dds, night_dds, day_lut, night_lut;
   if (vfs.read_file(tod_dir + "/colorgradinglookup.dds", day_dds, nullptr) ||
-      vfs.read_file("media/tracks/colorado/colorgradinglookup.dds", day_dds, nullptr)) {
+      vfs.read_file(fb_dir + "/colorgradinglookup.dds", day_dds, nullptr)) {
     if (!world::parse_dds_3d_lut_rgba16(day_dds, day_lut)) day_lut.clear();
   }
   if (vfs.read_file(tod_dir + "/colorgradinglookup_night.dds", night_dds, nullptr) ||
-      vfs.read_file("media/tracks/colorado/colorgradinglookup_night.dds", night_dds, nullptr)) {
+      vfs.read_file(fb_dir + "/colorgradinglookup_night.dds", night_dds, nullptr)) {
     if (!world::parse_dds_3d_lut_rgba16(night_dds, night_lut)) night_lut.clear();
   }
   if (!day_lut.empty() || !night_lut.empty()) {
@@ -50,48 +51,67 @@ inline void project_sun_to_post(carview::PostSettings& ps, const std::array<floa
   }
   const float elev = std::clamp((sy - 0.02f) / 0.16f, 0.0f, 1.0f);
   ps.sun_elev_vis = is_moon ? (elev * 0.50f) : elev;
-  if (vz < -0.05f && sy > 0.01f) {
+  // Retail LightRays: purely forward-dot angle weight (NO screen-edge cone cutoff),
+  // allowing off-screen sunset sun discs to still cast crepuscular rays and keeping depth_resolved_ active.
+  if (vz < -0.02f) {
     const float inv_w = 1.0f / (-vz);
     const float ndc_x = proj00 * vx * inv_w;
     const float ndc_y = proj11 * vy * inv_w;
     ps.sun_screen_uv[0] = 0.5f + 0.5f * ndc_x;
     ps.sun_screen_uv[1] = 0.5f + 0.5f * ndc_y;
-    const float edge = std::max(std::fabs(ndc_x), std::fabs(ndc_y));
-    const float cone = std::clamp(1.0f - (edge - 0.85f) / 0.75f, 0.0f, 1.0f);
-    ps.sun_visibility = ps.sun_elev_vis * cone;
+    const float fwd_dot = std::clamp(-vz / std::max(vlen, 1e-4f), 0.0f, 1.0f);
+    ps.sun_visibility = fwd_dot;
   } else {
     ps.sun_visibility = 0.0f;
   }
 }
 
 inline void apply_post_fx_flags_and_motion_blur(const world::TrackPostConfig& pcfg, bool is_cockpit, bool is_paused,
-                                                uint8_t post_fx_flags, float player_speed_mps, float dt_sec,
+                                                bool is_rewinding, bool is_showroom, bool is_photo_mode,
+                                                uint8_t post_fx_flags, float player_speed_mps, float shutter_scale,
                                                 carview::PostSettings& ps) {
   if ((post_fx_flags & 2u) != 0u) {
     ps.bloom = false;
     ps.bloom_scale = 0.0f;
   }
-  const bool mb_blocked = is_paused || ((post_fx_flags & (1u | 8u | 16u)) != 0u);
+  const bool dof_disabled = (post_fx_flags & 4u) != 0u;
+  if (is_paused) {
+    ps.backdrop_blur = true;
+    ps.dof = false;
+    ps.dof_max_blur = 0.65f;
+  } else if (!dof_disabled && pcfg.dof_focal_max_blur > 0.01f && (is_photo_mode || is_showroom)) {
+    ps.backdrop_blur = false;
+    ps.dof = true;
+    ps.dof_focal_distance = std::clamp(pcfg.dof_focal_distance, 1.0f, 120.0f);
+    ps.dof_focal_range = std::clamp(pcfg.dof_focal_length > 0.1f ? pcfg.dof_focal_length * 0.25f : 12.0f, 2.0f, 80.0f);
+    ps.dof_max_blur = std::clamp(pcfg.dof_focal_max_blur * 0.20f, 0.05f, 0.75f);
+  } else {
+    ps.backdrop_blur = false;
+    ps.dof = false;
+    ps.dof_max_blur = 0.0f;
+  }
+  const bool mb_blocked =
+      is_paused || is_rewinding || is_showroom || ((post_fx_flags & (1u | 8u | 16u)) != 0u) || shutter_scale <= 0.0f;
   float mb = 0.0f;
   if (!mb_blocked) {
     mb = pcfg.motion_blur_strength(double(player_speed_mps));
-    if (mb <= 0.005f && player_speed_mps > 18.0f) {
-      mb = std::clamp((player_speed_mps - 18.0f) / 62.0f, 0.0f, 1.0f) * 0.28f;
+    if (mb <= 0.005f && player_speed_mps > 6.0f) {
+      mb = std::clamp((player_speed_mps - 6.0f) / 48.0f, 0.0f, 1.0f) * 0.62f;
     }
-    const float fps_scale = std::clamp((1.0f / 60.0f) / std::max(dt_sec, 0.002f), 0.5f, 1.5f);
-    mb = std::clamp(mb * fps_scale, 0.0f, 0.65f);
+    mb = std::clamp(mb * shutter_scale, 0.0f, 1.15f);
   }
   ps.motion_blur = !mb_blocked && (mb > 0.005f);
   ps.motion_blur_strength = ps.motion_blur ? mb : 0.0f;
-  ps.motion_blur_directional = true;
+  ps.motion_blur_directional = !is_photo_mode;
   ps.motion_blur_center[0] = 0.5f;
   ps.motion_blur_center[1] = 0.44f;
-  ps.motion_blur_car_protect = is_cockpit ? 2.2f : 5.8f;
+  ps.motion_blur_car_protect = is_cockpit ? 2.2f : 8.4f;
 }
 
 inline void sync_fh1_tod_post_settings(const world::TodSystem& tod_system, const world::TodState& tod_state,
                                        const world::PostZoneBlender& zone_blender, bool has_lut, bool is_cockpit,
-                                       bool is_paused, uint8_t post_fx_flags, float player_speed_mps, float dt_sec,
+                                       bool is_paused, bool is_rewinding, bool is_showroom, bool is_photo_mode,
+                                       uint8_t post_fx_flags, float player_speed_mps, float dt_sec, float shutter_scale,
                                        float real_time_sec, float near_plane, const float vp[16], float proj00,
                                        float proj11, carview::PostSettings& ps) {
   const auto& pcfg = tod_system.post_config;
@@ -134,7 +154,8 @@ inline void sync_fh1_tod_post_settings(const world::TodSystem& tod_system, const
 
   ps.bloom_cutoff = std::max(0.05f, bt.cutoff * tod_state.bloom_cutoff_mult);
   ps.bloom_scale = std::max(0.0f, bt.scale * tod_state.bloom_scale_mult);
-  ps.bloom_persist = std::clamp(bt.persist * tod_state.bloom_persist_mult, 0.0f, 0.70f);
+  // Retail post setup multiplies BloomPersist by 59.999996f (~60.0f) before BloomPersistMultiplier.
+  ps.bloom_persist = std::clamp(bt.persist * 60.0f * tod_state.bloom_persist_mult, 0.0f, 0.95f);
   ps.bloom_lower_grad = std::max(0.0f, bt.lower_grad * tod_state.bloom_lower_grad_mult);
   ps.bloom_upper_grad = std::max(0.05f, bt.upper_grad * tod_state.bloom_upper_grad_mult);
   for (int k = 0; k < 5; ++k) ps.bloom_weights[k] = bt.weights[k];
@@ -145,35 +166,32 @@ inline void sync_fh1_tod_post_settings(const world::TodSystem& tod_system, const
   const float vt_fb = std::min(vt.min_intensity, vt.max_intensity) >= 0.95f ? vt.min_intensity : 0.0f;
   const float vb_fb = std::min(vb.min_intensity, vb.max_intensity) >= 0.95f ? vb.min_intensity : 0.0f;
   ps.vig_top_opacity = std::clamp(vt.color[3] > 0.001f ? vt.color[3] : vt_fb, 0.0f, 1.0f);
-  ps.vig_top_center[0] = 0.5f + vt.pos_x * 0.5f;
-  ps.vig_top_center[1] = 0.5f - vt.pos_y * 0.5f;
+  ps.vig_top_center[0] = vt.pos_x;
+  ps.vig_top_center[1] = vt.pos_y;
   ps.vig_top_radius[0] = std::max(vt.scale_x, 0.005f);
   ps.vig_top_radius[1] = std::max(vt.scale_y, 0.005f);
   ps.vig_top_rot = vt.angle_deg * kDegToRad;
   ps.vig_top_feather = std::clamp(vt.power, 0.25f, 8.0f);
   ps.vig_bot_opacity = std::clamp(vb.color[3] > 0.001f ? vb.color[3] : vb_fb, 0.0f, 1.0f);
-  ps.vig_bot_center[0] = 0.5f + vb.pos_x * 0.5f;
-  ps.vig_bot_center[1] = 0.5f - vb.pos_y * 0.5f;
+  ps.vig_bot_center[0] = vb.pos_x;
+  ps.vig_bot_center[1] = vb.pos_y;
   ps.vig_bot_radius[0] = std::max(vb.scale_x, 0.005f);
   ps.vig_bot_radius[1] = std::max(vb.scale_y, 0.005f);
   ps.vig_bot_rot = vb.angle_deg * kDegToRad;
   ps.vig_bot_feather = std::clamp(vb.power, 0.25f, 8.0f);
 
   const float lr_int = std::clamp(tod_state.light_rays_intensity, 0.0f, 1.5f);
-  const float lr_w = std::clamp(lr_int, 0.0f, 1.0f);
-  const float sc_dist = std::clamp(
-      (3500.0f - tod_state.fog_sun_scatter_start) / std::max(tod_state.fog_sun_scatter_rampup, 1.0f), 0.15f, 1.0f);
   for (int k = 0; k < 3; ++k) {
     ps.vig_top_color[k] = vt.color[k];
     ps.vig_bot_color[k] = vb.color[k];
-    const float fog_sc =
-        tod_state.fog_color[k] + (tod_state.fog_sun_scatter_color[k] - tod_state.fog_color[k]) * sc_dist;
-    const float base_sc = fog_sc * 1.45f + tod_state.sun_color[k] * 0.45f;
-    ps.sun_scatter_color[k] = std::clamp(base_sc * (1.0f - lr_w) + tod_state.light_rays_color[k] * lr_w, 0.05f, 2.0f);
+    // Retail #3926 LightRays c32.xyz = pure LightRaysColour (no synthetic fog/sun mix).
+    ps.sun_scatter_color[k] = std::max(tod_state.light_rays_color[k], 0.0f);
   }
-  project_sun_to_post(ps, tod_state.sun_dir, vp, proj00, proj11, tod_state.is_moon);
-  ps.god_rays = (lr_int > 0.01f);
-  ps.god_ray_strength = 0.68f * lr_int;
+  // Project SunObjectPos (16.5 deg at 17:40), not directional SunPos (24.3 deg).
+  project_sun_to_post(ps, tod_state.sun_object_dir, vp, proj00, proj11, tod_state.is_moon);
+  ps.god_rays = (lr_int > 0.005f);
+  // Retail TimeOfDay.xml <lightrays intensity="0.5"/> * LightRaysIntensity.
+  ps.god_ray_strength = 0.50f * lr_int;
   // Retail FH1 Colorado has no synthetic screen-space lens flare pass.
   ps.lens_flare = false;
   ps.lens_flare_strength = 0.0f;
@@ -189,8 +207,53 @@ inline void sync_fh1_tod_post_settings(const world::TodSystem& tod_system, const
     ps.exp_keys[k] = keys[k];
     ps.exp_ev[k] = std::clamp(evs[k] + ps.exposure, ev_min, ev_max) - ps.exposure;
   }
-  ps.adapt_alpha = pcfg.adaptation_alpha(dt_sec);
-  apply_post_fx_flags_and_motion_blur(pcfg, is_cockpit, is_paused, post_fx_flags, player_speed_mps, dt_sec, ps);
+  ps.adapt_alpha = is_paused ? 0.0f : pcfg.adaptation_alpha(dt_sec);
+  apply_post_fx_flags_and_motion_blur(pcfg, is_cockpit, is_paused, is_rewinding, is_showroom, is_photo_mode,
+                                      post_fx_flags, player_speed_mps, shutter_scale, ps);
+}
+
+inline void apply_circuit_filmic_post(const world::CircuitTrackLighting& tl, float sky_exposure,
+                                      carview::PostSettings& ps) {
+  static constexpr std::array<float, 6> kCircuitHable{0.151f, 0.038f, 0.566f, 0.210f, 0.003f, 0.141f};
+  for (size_t k = 0; k < 6u; ++k) ps.hable[k] = kCircuitHable[k];
+  ps.white = 1.50f;
+  ps.auto_exposure = false;
+  ps.exposure = 0.94f * std::clamp(sky_exposure, 0.75f, 1.35f);
+  ps.brightness = 0.0f;
+  ps.bloom_cutoff = tl.parsed ? std::clamp(tl.bloom_cutoff, 0.20f, 4.0f) : 1.15f;
+  ps.bloom_scale = tl.parsed ? std::clamp(tl.bloom_scale * 0.55f, 0.0f, 1.5f) : 0.55f;
+  ps.desaturate = 0.94f;
+  ps.contrast = 1.04f;
+  ps.lut_enabled = false;
+}
+
+inline void sync_tod_zone_lut(const world::TodSystem& tod_system, const world::TodState& tod_state, double eye_x,
+                              double eye_z, float dt_sec, bool zone_teleported, world::ColorLutBlender& lut_blender,
+                              world::ColorLut16& last_lut_target, int& last_lut_zone, float& last_lut_day,
+                              float& last_lut_night, bool& lut_settled, carview::Renderer& renderer) {
+  const int zone = tod_system.zones.find_zone(eye_x, eye_z);
+  if (zone != last_lut_zone || zone_teleported || std::fabs(tod_state.day_color_grade - last_lut_day) > 0.01f ||
+      std::fabs(tod_state.night_color_grade - last_lut_night) > 0.01f) {
+    last_lut_target = world::ColorLut16::blend(tod_system.zones.day_lut_for(zone), tod_system.zones.night_lut_for(zone),
+                                               tod_state.day_color_grade, tod_state.night_color_grade);
+    if (zone_teleported) {
+      lut_blender.snap(last_lut_target);
+      renderer.set_post_lut(lut_blender.current.rgba);
+      lut_settled = true;
+    } else {
+      lut_settled = false;
+    }
+    last_lut_zone = zone;
+    last_lut_day = tod_state.day_color_grade;
+    last_lut_night = tod_state.night_color_grade;
+  }
+  if (!lut_settled) {
+    if (lut_blender.settled(last_lut_target)) {
+      lut_settled = true;
+    } else if (lut_blender.update(last_lut_target, std::clamp(dt_sec, 0.001f, 0.25f))) {
+      renderer.set_post_lut(lut_blender.current.rgba);
+    }
+  }
 }
 
 }  // namespace shift::forzatech_render

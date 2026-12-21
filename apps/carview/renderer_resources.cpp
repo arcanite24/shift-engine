@@ -494,10 +494,8 @@ bool Renderer::create_targets(uint32_t width, uint32_t height, std::string& erro
     if (plan.bloom) {
 #if defined(__ANDROID__)
       const uint32_t bdiv = 4u;
-#elif defined(__APPLE__)
-      const uint32_t bdiv = (rw >= 2048u) ? 4u : 2u;
 #else
-      const uint32_t bdiv = 2u;
+      const uint32_t bdiv = (rw >= 2048u) ? 4u : 2u;
 #endif
       uint32_t bw = std::max(1u, rw / bdiv), bh = std::max(1u, rh / bdiv);
       const VkFormat bfmt = bloom_format();
@@ -926,7 +924,6 @@ bool Renderer::reconfigure_shadows(const ShadowSettings& s, std::string& error) 
 
 bool Renderer::update_compact_hdr_scene() {
   bool next_compact = false;
-#if defined(__ANDROID__) || defined(__APPLE__)
   {
     const char* no_chdr = std::getenv("SHIFT_NO_COMPACT_HDR");
     const bool allow_chdr = !(no_chdr && *no_chdr == '1');
@@ -939,7 +936,6 @@ bool Renderer::update_compact_hdr_scene() {
     next_compact = allow_chdr && b10g11r11_supported_ && !device_info_.is_turnip &&
                    !msaa_needs_alpha && graphics_.ssr == modern::SsrQuality::kOff;
   }
-#endif
   if (next_compact == compact_hdr_scene_) return false;
   compact_hdr_scene_ = next_compact;
   targets_dirty_ = true;

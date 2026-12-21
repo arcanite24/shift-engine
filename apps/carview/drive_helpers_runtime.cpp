@@ -595,11 +595,8 @@ void WorldTextureLoader::load(world::World& colorado, WorldTriangles& w, Showroo
       std::snprintf(name, sizeof name, "colorado:_0x%08x", tex_id);
       char ckey[64];
       std::snprintf(ckey, sizeof ckey, "wtex_%08x_%08x_%u", uint32_t(world_tag ^ (world_tag >> 32)), tex_id, record);
-      const uint64_t fp =
-          world_tag ^ (uint64_t(tex_id) << 32) ^ uint64_t(record) ^ 0x5445583254494552ull;
-
-      // Fast path: SHNC0001 NativeCache 2-tier linear GPU-ready BCn texture + cutout flag
-      // (skips bin.zip decompression, Xbox 360 Xenos 2D untiling, and CPU mip-0 cutout scans).
+      const uint64_t fp = world_tag ^ (uint64_t(tex_id) << 32) ^ uint64_t(record) ^ 0x5445583254494552ull;
+      // Fast path: SHNC0001 NativeCache 2-tier linear GPU-ready BCn texture + cutout flag.
       if (native_cache) {
         std::vector<uint8_t> cached_blob;
         if (native_cache->get(fh1::NativeCacheKind::kTexture2Tier, ckey, fp, cached_blob)) {
@@ -616,15 +613,12 @@ void WorldTextureLoader::load(world::World& colorado, WorldTriangles& w, Showroo
             d->texture.swizzle = {nt.swizzle[0], nt.swizzle[1], nt.swizzle[2], uint8_t(nt.swizzle[3] & 0x7Fu)};
             d->texture.levels.reserve(1u + nt.tail_mips.size());
             d->texture.levels.push_back({nt.base_mip0.width, nt.base_mip0.height, std::move(nt.base_mip0.blocks)});
-            for (auto& tl : nt.tail_mips) {
-              d->texture.levels.push_back({tl.width, tl.height, std::move(tl.blocks)});
-            }
+            for (auto& tl : nt.tail_mips) d->texture.levels.push_back({tl.width, tl.height, std::move(tl.blocks)});
             results[i].data = std::move(d);
             return;
           }
         }
       }
-
       fh1::WorldTexture t;
       std::string e;
       if (!colorado.read_texture(record, t, &e)) {
@@ -641,7 +635,11 @@ void WorldTextureLoader::load(world::World& colorado, WorldTriangles& w, Showroo
       d->texture.format = cars::bake::TextureFormat(uint32_t(t.blocks.format));
       d->texture.swizzle = t.blocks.swizzle;
       for (auto& l : t.blocks.levels) d->texture.levels.push_back({l.width, l.height, std::move(l.blocks)});
-      if (native_cache && !d->texture.levels.empty()) {
+      if (t.is_cubemap) {
+        d->is_cubemap = true;
+        for (size_t f = 0; f < 6u; ++f)
+          for (auto& l : t.faces[f].levels) d->cube_faces[f].push_back({l.width, l.height, std::move(l.blocks)});
+      } else if (native_cache && !d->texture.levels.empty()) {
         results[i].needs_cache_write = true;
         results[i].cache_key = ckey;
         results[i].cache_fp = fp;

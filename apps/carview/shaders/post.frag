@@ -49,6 +49,7 @@ layout(set = 0, binding = 5) uniform Optical {
   vec4 sota_p;        // x tonemapper (0=Hable, 1=AgX, 2=GT, 3=PBRNeutral), y sscs_strength, z mblur_taps (0/9/13), w gtao_bent_strength
   highp vec4 phase_b;       // x ssr_strength, y volumetric_active (>0.5), z vol_inv_w, w vol_inv_h
   vec4 display_p;     // x sdr_brightness_offset, yz tonemapWeightRange (inner, outer), w unused
+  vec4 screen_fade;   // rgb fade overlay color, a fade opacity [0..1]
 } opt;
 
 layout(push_constant) uniform Post {
@@ -232,23 +233,22 @@ highp float cylinder_weight(highp float d, highp float v) {
   return 1.0 - smoothstep(0.95 * v, 1.05 * v, d);
 }
 
-// FH1 rotated elliptical vignette mask (SKY_AND_TOD.md §5.5 step 4):
-//   p = vignetteTransform * (screen_uv - center)
-//   m = clamp(pow(dot(p, p), power), 0, 1)
-// Vignette_Templates.xml ScaleX (0.01..0.6) and ScaleY (1.2..1.887) are multiplicative
-// transform factors (not inverse radii), and VignetteTop / VignetteBottom split across
-// the rotated horizon axis (half_sign = -1 for upper sky, +1 for lower ground).
-// Upper sky templates (e.g. Redstone ScaleY=1.6 Power=4, Reservoir ScaleY=1.5 Power=6.5)
-// require a 1.22x upper-hemisphere UV offset scale so the teal top-edge gradient reaches
-// full strength over y=0..75 px without bleeding into midground trees or darkening ground.
-float eval_rotated_vignette(vec2 uv, vec4 geom, vec4 rot, float half_sign) {
-  vec2 d = (uv - geom.xy) * (half_sign < 0.0 ? 1.22 : 1.0);
-  vec2 r = vec2(rot.x * d.x + rot.y * d.y, -rot.y * d.x + rot.x * d.y);
-  float half_w = smoothstep(-0.04, 0.04, r.y * half_sign);
-  vec2 scale = max(geom.zw, vec2(0.0));
-  vec2 vp = r * scale;
-  float vig_power = max(rot.z, 0.25);
-  return clamp(pow(max(dot(vp, vp), 0.0), vig_power), 0.0, 1.0) * half_w;
+// Exact retail FH1 rotated elliptical vignette (verified against live #4145/#4146 ToneMap PS):
+//   r8 = (uv - 0.5) + vec2(PosX, PosY)
+//   r3 = vec2(ScaleX * (cos(a) * r8.x * aspect + sin(a) * r8.y),
+//             ScaleY * (-sin(a) * r8.x * aspect + cos(a) * r8.y))
+// Exact retail #4145/#4146 rotated elliptical vignette (verified live FH1FRM01 microcode):
+//   r8 = (0.5 - uv) + (PosX, PosY)
+//   r3 = (ScaleX * (cos*r8.x*aspect + sin*r8.y), ScaleY * (-sin*r8.x*aspect + cos*r8.y))
+//   m  = clamp(pow(dot(r3, r3), Power * 0.5), 0, 1)
+// Retail splits the screen strictly at y = 0.5 (top 360px = VignetteTop, bottom 360px = VignetteBottom).
+float eval_rotated_vignette(vec2 uv, vec4 geom, vec4 rot, float aspect) {
+  vec2 d = (vec2(0.5) - uv) + geom.xy;
+  vec2 da = vec2(d.x * aspect, d.y);
+  vec2 r = vec2(rot.x * da.x + rot.y * da.y, -rot.y * da.x + rot.x * da.y);
+  vec2 vp = r * max(geom.zw, vec2(0.0));
+  float vig_half_power = max(rot.z, 0.25) * 0.5;
+  return clamp(pow(max(dot(vp, vp), 0.0), vig_half_power), 0.0, 1.0);
 }
 
 float hash12(vec2 q) {
@@ -272,28 +272,53 @@ float procedural_lens_dirt(vec2 uv) {
 
 void main() {
   int mode = kPostCompositeOnly ? 2 : int(p.mode.x + 0.5);
-  if (!kPostCompositeOnly && mode == 3) {
-    // 16x16 luminance reduction (SPEC-SKY-AND-TOD §8.1):
-    // 1) Clamp linear HDR radiance at 16.0
-    // 2) 4-tap sqrt-space downsample average (DownSampleBiased)
-    // 3) 1D vertical tonemapWeightRange band: (0, 0) uniform exterior, (0.25, 0.40) cockpit windshield.
+  if (!kPostCompositeOnly && mode == 5) {
+    // Retail #4001 (DownSample16XGammaCorrect): 4x4 full-cell linear RGB box average -> sqrt(avg).
     highp float lsc = opt.display_p.w > 0.0 ? opt.display_p.w : 1.0;
     highp vec2 luv = v_uv * lsc;
-    highp vec2 t = p.mode.yz * lsc;
-    vec3 c0 = texture(src, luv + vec2(-t.x, -t.y)).rgb;
-    vec3 c1 = texture(src, luv + vec2( t.x, -t.y)).rgb;
-    vec3 c2 = texture(src, luv + vec2(-t.x,  t.y)).rgb;
-    vec3 c3 = texture(src, luv + vec2( t.x,  t.y)).rgb;
-    c0 = mix(c0, vec3(0.0), bvec3(isnan(c0.r) || isinf(c0.r), isnan(c0.g) || isinf(c0.g), isnan(c0.b) || isinf(c0.b)));
-    c1 = mix(c1, vec3(0.0), bvec3(isnan(c1.r) || isinf(c1.r), isnan(c1.g) || isinf(c1.g), isnan(c1.b) || isinf(c1.b)));
-    c2 = mix(c2, vec3(0.0), bvec3(isnan(c2.r) || isinf(c2.r), isnan(c2.g) || isinf(c2.g), isnan(c2.b) || isinf(c2.b)));
-    c3 = mix(c3, vec3(0.0), bvec3(isnan(c3.r) || isinf(c3.r), isnan(c3.g) || isinf(c3.g), isnan(c3.b) || isinf(c3.b)));
-    highp vec3 s0 = sqrt(min(max(vec3(c0), vec3(0.0)), vec3(16.0)));
-    highp vec3 s1 = sqrt(min(max(vec3(c1), vec3(0.0)), vec3(16.0)));
-    highp vec3 s2 = sqrt(min(max(vec3(c2), vec3(0.0)), vec3(16.0)));
-    highp vec3 s3 = sqrt(min(max(vec3(c3), vec3(0.0)), vec3(16.0)));
-    highp vec3 avg_sqrt = 0.25 * (s0 + s1 + s2 + s3);
-    highp vec3 c = avg_sqrt * avg_sqrt;
+    highp vec2 step_uv = p.mode.yz * lsc;
+    highp vec3 avg_lin = vec3(0.0);
+    for (int gy = 0; gy < 4; ++gy) {
+      for (int gx = 0; gx < 4; ++gx) {
+        highp vec2 off = (vec2(float(gx) - 1.5, float(gy) - 1.5)) * step_uv;
+        vec3 ci = texture(src, clamp(luv + off, vec2(0.0005), vec2(lsc - 0.0005))).rgb;
+        ci = mix(ci, vec3(0.0), bvec3(isnan(ci.r) || isinf(ci.r), isnan(ci.g) || isinf(ci.g), isnan(ci.b) || isinf(ci.b)));
+        avg_lin += min(max(vec3(ci), vec3(0.0)), vec3(16.0));
+      }
+    }
+    out_color = vec4(sqrt(avg_lin * (1.0 / 16.0)), 1.0);
+    return;
+  }
+  if (!kPostCompositeOnly && mode == 6) {
+    // Retail #4003 (DownSample16XGammaCorrect): 4x4 box from stage1 sqrt buffer -> linear avg -> sqrt.
+    highp vec2 step_uv = p.mode.yz;
+    highp vec3 avg_lin = vec3(0.0);
+    for (int gy = 0; gy < 4; ++gy) {
+      for (int gx = 0; gx < 4; ++gx) {
+        highp vec2 off = (vec2(float(gx) - 1.5, float(gy) - 1.5)) * step_uv;
+        highp vec3 cs = max(texture(src, clamp(v_uv + off, vec2(0.0005), vec2(0.9995))).rgb, vec3(0.0));
+        avg_lin += cs * cs;
+      }
+    }
+    out_color = vec4(sqrt(avg_lin * (1.0 / 16.0)), 1.0);
+    return;
+  }
+  if (!kPostCompositeOnly && mode == 3) {
+    // Retail #4005/#4007 (16x16 reduction from 64x32 sqrt buffer):
+    // 4-tap horizontal average in sqrt space -> square to linear -> 2-tap vertical linear average -> Rec.709 lum.
+    highp vec2 step_uv = p.mode.yz;
+    highp vec3 avg_lin = vec3(0.0);
+    for (int gy = 0; gy < 2; ++gy) {
+      highp vec3 row_sqrt = vec3(0.0);
+      highp float oy = (float(gy) - 0.5) * step_uv.y;
+      for (int gx = 0; gx < 4; ++gx) {
+        highp float ox = (float(gx) - 1.5) * step_uv.x;
+        row_sqrt += max(texture(src, clamp(v_uv + vec2(ox, oy), vec2(0.0005), vec2(0.9995))).rgb, vec3(0.0));
+      }
+      row_sqrt *= 0.25;
+      avg_lin += row_sqrt * row_sqrt;
+    }
+    highp vec3 c = avg_lin * 0.5;
     highp float lum = dot(c, vec3(0.2125, 0.7154, 0.0721));
     highp float w_inner = opt.display_p.y;
     highp float w_outer = opt.display_p.z;
@@ -438,32 +463,33 @@ void main() {
                                       : float(clamp((abs(pix_dist - focal_d) - 4.0) / focal_rng, 0.0, 1.0)) * opt.dof.z;
     if (coc > 0.02) {
       if ((oflags & 128u) != 0u) {
-        // Smooth 21-tap 3-ring Gaussian disk backdrop blur for Pause/UI overlays:
-        // eliminates the 4-copy ghosting/double-vision artifacts of sparse diagonal taps.
+        // Fast Pause/UI backdrop blur: use the pre-filtered quarter-res bloom mip when available
+        // (avoids 21 full-4K HDR fetches), falling back to a 9-tap disk when bloom is off.
         highp vec2 rad = opt.texel_size.xy * (coc * 4.2 * res_scale);
         vec3 acc = scene_raw * 1.0;
         float wsum = 1.0;
-        // Inner ring (4 taps at r = 0.34, Gaussian weight ~0.78).
-        const vec2 r1[4] = vec2[4](vec2(0.34, 0.0), vec2(-0.34, 0.0), vec2(0.0, 0.34), vec2(0.0, -0.34));
-        for (int i = 0; i < 4; ++i) {
-          acc += raw_scene(clamp(v_uv + r1[i] * rad, vec2(0.001), vec2(0.999))) * 0.78;
-          wsum += 0.78;
-        }
-        // Middle ring (8 taps at r = 0.66, rotated 22.5 deg, Gaussian weight ~0.46).
-        const vec2 r2[8] = vec2[8](
-            vec2( 0.610,  0.253), vec2( 0.253,  0.610), vec2(-0.253,  0.610), vec2(-0.610,  0.253),
-            vec2(-0.610, -0.253), vec2(-0.253, -0.610), vec2( 0.253, -0.610), vec2( 0.610, -0.253));
-        for (int i = 0; i < 8; ++i) {
-          acc += raw_scene(clamp(v_uv + r2[i] * rad, vec2(0.001), vec2(0.999))) * 0.46;
-          wsum += 0.46;
-        }
-        // Outer ring (8 taps at r = 1.00, Gaussian weight ~0.18).
-        const vec2 r3[8] = vec2[8](
-            vec2( 1.000,  0.000), vec2( 0.707,  0.707), vec2( 0.000,  1.000), vec2(-0.707,  0.707),
-            vec2(-1.000,  0.000), vec2(-0.707, -0.707), vec2( 0.000, -1.000), vec2( 0.707, -0.707));
-        for (int i = 0; i < 8; ++i) {
-          acc += raw_scene(clamp(v_uv + r3[i] * rad, vec2(0.001), vec2(0.999))) * 0.18;
-          wsum += 0.18;
+        if ((flags & 1u) != 0u) {
+          const vec2 r1[4] = vec2[4](vec2(0.55, 0.0), vec2(-0.55, 0.0), vec2(0.0, 0.55), vec2(0.0, -0.55));
+          for (int i = 0; i < 4; ++i) {
+            acc += raw_scene(clamp(v_uv + r1[i] * rad, vec2(0.001), vec2(0.999))) * 0.72;
+            wsum += 0.72;
+          }
+          const vec2 r2[4] = vec2[4](vec2(1.0, 1.0), vec2(-1.0, 1.0), vec2(1.0, -1.0), vec2(-1.0, -1.0));
+          for (int i = 0; i < 4; ++i) {
+            acc += texture(aux, clamp(v_uv + r2[i] * rad * 1.25, vec2(0.001), vec2(0.999))).rgb * 0.65;
+            wsum += 0.65;
+          }
+        } else {
+          const vec2 r1[4] = vec2[4](vec2(0.38, 0.0), vec2(-0.38, 0.0), vec2(0.0, 0.38), vec2(0.0, -0.38));
+          for (int i = 0; i < 4; ++i) {
+            acc += raw_scene(clamp(v_uv + r1[i] * rad, vec2(0.001), vec2(0.999))) * 0.78;
+            wsum += 0.78;
+          }
+          const vec2 r2[4] = vec2[4](vec2(0.707, 0.707), vec2(-0.707, 0.707), vec2(0.707, -0.707), vec2(-0.707, -0.707));
+          for (int i = 0; i < 4; ++i) {
+            acc += raw_scene(clamp(v_uv + r2[i] * rad, vec2(0.001), vec2(0.999))) * 0.46;
+            wsum += 0.46;
+          }
         }
         scene_raw = mix(scene_raw, acc / wsum, coc);
       } else {
@@ -493,19 +519,20 @@ void main() {
   if ((oflags & 1u) != 0u && opt.mblur.z > 0.005) {
     int mcguire_taps = kPostEnableSota ? int(opt.sota_p.z + 0.5) : 0;
     if (kPostEnableSota && mcguire_taps >= 7) {
+      highp float far_fade_mb = 1.0 - smoothstep(180.0, 480.0, float(pix_dist));
       highp vec2 vn = texture(mblur_neighbor_tex, clamp(v_uv, vec2(0.001), vec2(0.999))).rg;
       // Scale velocity by shutter strength (no +0.20 floor so strength==0 produces zero blur).
-      highp float shutter = clamp(opt.mblur.z, 0.0, 1.0);
+      highp float shutter = clamp(opt.mblur.z, 0.0, 2.0);
       vn *= shutter;
       highp vec2 inv_texel = 1.0 / max(opt.texel_size.xy, vec2(1e-6));
-      highp float max_px = 14.0 * res_scale;
+      highp float max_px = 13.0 * res_scale;
       highp float vn_px = length(vn * inv_texel);
       if (vn_px > max_px) {
         vn *= (max_px / vn_px);
         vn_px = max_px;
       }
-      // Only run gather when the tile neighborhood actually has visible motion (> 0.6 px).
-      if (vn_px > 0.6) {
+      // Only run gather on non-sky pixels when the tile neighborhood has visible motion (> 0.6 px).
+      if (pix_dist < 5000.0 && far_fade_mb > 0.01 && vn_px > 0.6) {
         highp vec4 mv_c = texture(motion_tex, v_uv);
         highp vec2 vc = mv_c.rg * shutter;
         highp float vc_px = min(length(vc * inv_texel), max_px);
@@ -520,7 +547,7 @@ void main() {
           highp vec2 suv = clamp(v_uv + vn * t, vec2(0.001), vec2(0.999));
           highp vec4 mv_s = texture(motion_tex, suv);
           highp float ds = mv_s.a;
-          highp vec2 vs = mv_s.rg * shutter;
+          highp vec2 vs = (ds > 5000.0) ? vec2(0.0) : (mv_s.rg * shutter);
           highp float vs_px = min(length(vs * inv_texel), max_px);
           highp float sample_d_px = abs(t) * vn_px;
           // McGuire et al. (2012): f = 1 when sample is in front of center (fast foreground blurs
@@ -534,7 +561,7 @@ void main() {
           acc += s_col * ay;
           wsum += ay;
         }
-        scene_raw = vec3(acc / max(wsum, 1e-4));
+        scene_raw = mix(scene_raw, vec3(acc / max(wsum, 1e-4)), far_fade_mb);
       }
     } else if ((oflags & 64u) != 0u) {
       // Tier-0 driving motion blur: combines camera rotation motion (mblur.xy) with a depth-faded
@@ -544,8 +571,8 @@ void main() {
       float car_mask = protect_m > 0.05 ? float(smoothstep(protect_m * 0.70, protect_m * 1.10, pix_dist)) : 1.0;
       float far_fade = 1.0 - smoothstep(140.0, 420.0, float(pix_dist));
       highp vec2 rad_v = v_uv - vec2(0.5, 0.44);
-      float rad_w = smoothstep(0.05, 0.62, float(length(rad_v))) * far_fade;
-      highp vec2 span = (opt.mblur.xy + rad_v * (0.105 * rad_w)) * (opt.mblur.z * car_mask);
+      float rad_w = smoothstep(0.05, 0.62, float(length(rad_v)));
+      highp vec2 span = (opt.mblur.xy + rad_v * (0.105 * rad_w)) * (opt.mblur.z * car_mask * far_fade);
       highp float span_len = length(span);
       if (span_len > 0.028) span *= (0.028 / span_len);
       if (dot(span, span) > dot(opt.texel_size.xy, opt.texel_size.xy) * 0.25) {
@@ -654,18 +681,11 @@ void main() {
     float sscs_acc = sscs_c * 1.6;
     float sscs_w = 1.6;
     highp float z_tol_s = max(pix_dist * 0.06, 0.35);
-    const vec2 soffs[12] = vec2[12](
-        vec2(-1.0,  0.0), vec2(1.0,  0.0), vec2( 0.0, -1.0), vec2(0.0, 1.0),
-        vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(-1.0,  1.0), vec2(1.0, 1.0),
-        vec2(-2.0,  0.0), vec2(2.0,  0.0), vec2( 0.0, -2.0), vec2(0.0, 2.0));
-    const float sws[12] = float[12](
-        1.00, 1.00, 1.00, 1.00,
-        0.78, 0.78, 0.78, 0.78,
-        0.52, 0.52, 0.52, 0.52);
-    for (int i = 0; i < 12; ++i) {
+    const vec2 soffs[4] = vec2[4](vec2(-1.0, -0.5), vec2(1.0, 0.5), vec2(-0.5, 1.0), vec2(0.5, -1.0));
+    for (int i = 0; i < 4; ++i) {
       highp vec2 suv = clamp(v_uv + soffs[i] * sstep, vec2(0.001), vec2(0.999));
       highp float sd = linear_depth_m(suv, rev_z);
-      float w = sws[i] * float(exp(-abs(sd - pix_dist) / z_tol_s));
+      float w = float(exp(-abs(sd - pix_dist) / z_tol_s));
       sscs_acc += texture(sscs_tex, suv).r * w;
       sscs_w += w;
     }
@@ -703,41 +723,28 @@ void main() {
     }
     vec4 vol_s = w_sum > 1e-4 ? (vol_acc / float(w_sum)) : best_v;
     c_lin = c_lin * clamp(vol_s.a, 0.55, 1.0) + max(vol_s.rgb, vec3(0.0)) * exp_scale;
-  } else if ((oflags & 4u) != 0u && opt.sun.z > 0.01 && opt.sun.w > 0.005) {
-    // Smooth 20-tap IGN-jittered radial sun light rays (SKY_AND_TOD §5.4, WLD-12),
-    // decoupled from Bloom (falls back to direct HDR scene `src` when bloom `aux` is disabled).
+  }
+  float ray_accum = 0.0;
+  if ((oflags & 16u) == 0u && (oflags & 4u) != 0u && opt.sun.z > 0.01 && opt.sun.w > 0.005) {
+    // Retail #3924/#3926 LightRays: 100% radial occlusion march toward SunObjectPos using
+    // depthMultiplier=90.0, unscaled UV lengthScale=0.50 falloff, and #4145 sqrt-bloom coupling.
     highp vec2 sun_uv = opt.sun.xy;
-    float sun_dist = length((v_uv - sun_uv) * vec2(aspect, 1.0));
-    float radial_falloff = exp(-sun_dist * 2.15) * (1.0 - smoothstep(0.65, 1.35, sun_dist));
-    float ray_weight = radial_falloff * opt.sun.z * opt.sun.w * 0.90;
-    if (ray_weight > 0.003) {
-      int ray_taps = (opt.texel_size.y > 0.0012) ? 8 : 20;
-      highp vec2 to_sun = (sun_uv - v_uv) * 0.50;
-      highp float ray_len = length(to_sun);
-      if (ray_len > 0.42) to_sun *= (0.42 / ray_len);
-      highp vec2 delta = to_sun * (1.0 / float(ray_taps));
+    float radial_falloff = clamp(1.0 - length(sun_uv - v_uv) / 0.50, 0.0, 1.0);
+    float ray_scale = radial_falloff * opt.sun.z * opt.sun.w;
+    if (ray_scale > 0.001) {
+      int ray_taps = 16;
+      highp vec2 delta = (sun_uv - v_uv) * (1.0 / float(ray_taps));
       highp float sub = fract(ign_noise(gl_FragCoord.xy) + opt.texel_size.w * 0.61803399);
       highp vec2 sample_uv = v_uv + delta * sub;
-      bool use_bloom_aux = (flags & 1u) != 0u;
-      vec3 illum = vec3(0.0);
-      float decay = 1.0;
-      float w_norm = 0.0;
+      float occ_sum = 0.0;
       for (int i = 0; i < ray_taps; ++i) {
-        if (sample_uv.x < 0.001 || sample_uv.x > 0.999 || sample_uv.y < 0.001 || sample_uv.y > 0.999) break;
-        highp float sz = texture(depth_tex, scene_uv(sample_uv)).r;
-        float sky_w = rev_z ? (1.0 - smoothstep(0.00004, 0.00035, sz))
-                            : smoothstep(0.99965, 0.99996, sz);
-        if (sky_w > 0.005) {
-          vec3 sky_s = use_bloom_aux ? texture(aux, sample_uv).rgb : raw_scene(sample_uv);
-          float s_lum = clamp(dot(sky_s, vec3(0.2125, 0.7154, 0.0721)), 0.0, 2.0);
-          illum += (opt.sun_color.rgb * (0.45 + 0.55 * s_lum)) * (sky_w * decay);
-        }
-        w_norm += decay;
-        decay *= 0.92;
+        highp vec2 suv = clamp(sample_uv, vec2(0.001), vec2(0.999));
+        highp float sz = texture(depth_tex, scene_uv(suv)).r;
+        float occ = rev_z ? clamp(1.0 - sz * 90.0, 0.0, 1.0) : clamp(1.0 - (1.0 - sz) * 90.0, 0.0, 1.0);
+        occ_sum += occ;
         sample_uv += delta;
       }
-      illum /= max(w_norm, 1.0);
-      c_lin += illum * ray_weight;
+      ray_accum = (occ_sum / float(ray_taps)) * ray_scale;
     }
   }
 
@@ -793,13 +800,16 @@ void main() {
     }
   }
 
-  // Physically-based Jimenez / Dual-Kawase bloom composite (energy-conserving blend).
-  if ((flags & 1u) != 0u) {
-    vec3 bloom_rgb = texture(aux, clamp(v_uv, vec2(0.001), vec2(0.999))).rgb;
+  // Exact retail FH1 bloom + LightRays composite (verified live #4009 + #3926 + #4145 PS):
+  // Xenos 7e3 (exp_bias=-2) sqrt buffer supports linear HDR [0, 16.0]; LightRays add in sqrt space
+  // before squaring and scaling by exp_scale: c_lin += (sqrt(bloom) + ray * LightRaysColour)^2 * exp_scale.
+  if ((flags & 1u) != 0u || ray_accum > 0.0005) {
+    vec3 bloom_rgb = ((flags & 1u) != 0u) ? texture(aux, clamp(v_uv, vec2(0.001), vec2(0.999))).rgb : vec3(0.0);
     bloom_rgb = mix(bloom_rgb, vec3(0.0), isnan(bloom_rgb));
     bloom_rgb = mix(bloom_rgb, vec3(0.0), isinf(bloom_rgb));
-    bloom_rgb = clamp(bloom_rgb, vec3(0.0), vec3(8.0));
-    c_lin += bloom_rgb * p.bloom_p.y;
+    vec3 bloom_sqrt = sqrt(clamp(bloom_rgb, vec3(0.0), vec3(16.0)));
+    vec3 combined_sqrt = bloom_sqrt + ray_accum * opt.sun_color.rgb;
+    c_lin += (combined_sqrt * combined_sqrt) * exp_scale;
   }
 
   // Selectable SOTA Filmic Tonemapper (0 = FH1 Hable default, 1 = AgX, 2 = GT Filmic, 3 = Khronos PBR Neutral).
@@ -844,17 +854,20 @@ void main() {
   float vig_scale = clamp(p.mode.w, 0.0, 1.0);
   if ((oflags & 32u) != 0u && vig_scale > 0.001) {
     vec3 s = sqrt(max(t, vec3(0.0)));
-    if (opt.vig_top_col.w > 0.001) {
-      float m_top = eval_rotated_vignette(v_uv, opt.vig_top_geom, opt.vig_top_rot, -1.0);
-      float a_top = clamp(m_top * opt.vig_top_col.w * vig_scale, 0.0, 1.0);
-      vec3 target_top = clamp(s - vec3(1.0) + opt.vig_top_col.rgb, vec3(0.0), vec3(1.0));
-      s = mix(s, target_top, a_top);
-    }
-    if (opt.vig_bot_col.w > 0.001) {
-      float m_bot = eval_rotated_vignette(v_uv, opt.vig_bot_geom, opt.vig_bot_rot, 1.0);
-      float a_bot = clamp(m_bot * opt.vig_bot_col.w * vig_scale, 0.0, 1.0);
-      vec3 target_bot = clamp(s - vec3(1.0) + opt.vig_bot_col.rgb, vec3(0.0), vec3(1.0));
-      s = mix(s, target_bot, a_bot);
+    if (v_uv.y < 0.5) {
+      if (opt.vig_top_col.w > 0.001) {
+        float m_top = eval_rotated_vignette(v_uv, opt.vig_top_geom, opt.vig_top_rot, aspect);
+        float a_top = clamp(m_top * opt.vig_top_col.w * vig_scale, 0.0, 1.0);
+        vec3 target_top = clamp(s - vec3(1.0) + opt.vig_top_col.rgb, vec3(0.0), vec3(1.0));
+        s = mix(s, target_top, a_top);
+      }
+    } else {
+      if (opt.vig_bot_col.w > 0.001) {
+        float m_bot = eval_rotated_vignette(v_uv, opt.vig_bot_geom, opt.vig_bot_rot, aspect);
+        float a_bot = clamp(m_bot * opt.vig_bot_col.w * vig_scale, 0.0, 1.0);
+        vec3 target_bot = clamp(s - vec3(1.0) + opt.vig_bot_col.rgb, vec3(0.0), vec3(1.0));
+        s = mix(s, target_bot, a_bot);
+      }
     }
     t = s * s;
   }
@@ -955,6 +968,10 @@ void main() {
   if (abs(opt.display_p.x) > 1e-5) {
     float g = exp2(-clamp(opt.display_p.x, -0.35, 0.35) * 1.8);
     disp = clamp(pow(disp, vec3(g)), 0.0, 1.0);
+  }
+  float fade_a = clamp(opt.screen_fade.a, 0.0, 1.0);
+  if (fade_a > 0.001) {
+    disp = mix(disp, clamp(opt.screen_fade.rgb, vec3(0.0), vec3(1.0)), fade_a);
   }
   // 1-LSB triangular-PDF IGN display dither (WLD-21): removes 8-bit banding across dark night skies
   // and shadow ramps while preserving exact pure black (zero black-floor lift).

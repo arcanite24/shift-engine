@@ -26,7 +26,7 @@ extern "C" {
 #define SHIFT_RENDER_API
 #endif
 
-#define SHIFT_FORZATECH_RENDER_ABI_VERSION 5u
+#define SHIFT_FORZATECH_RENDER_ABI_VERSION 16u
 #define SHIFT_RENDER_MAX_EXTRA_ROOTS 16u
 
 // Opaque Vulkan handle equivalents (avoids leaking <vulkan/vulkan.h> into the ABI).
@@ -43,6 +43,7 @@ typedef enum ShiftRenderQualityPreset {
   SHIFT_RENDER_QUALITY_HIGH = 2,
   SHIFT_RENDER_QUALITY_ULTRA = 3,
   SHIFT_RENDER_QUALITY_RETAIL = 4,
+  SHIFT_RENDER_QUALITY_CUSTOM = 5,
 } ShiftRenderQualityPreset;
 
 typedef enum ShiftRenderRtMode {
@@ -91,7 +92,8 @@ typedef struct ShiftContentMountDesc {
   const char* dlc_dir;    // Optional DLC directory.
   uint32_t mod_root_count;
   const char* mod_roots[SHIFT_RENDER_MAX_EXTRA_ROOTS];
-  const char* world_name;  // "colorado", "ColoradoDirt", "uiautoshow", "uiworkshop", "uipaintshop".
+  const char* world_name;  // "colorado", "anthem", "ColoradoDirt", "uiautoshow", "uiworkshop", "uipaintshop".
+  const char* game_id;     // Optional: "fh1" (default/auto), "fh2".
   double initial_focus_x;
   double initial_focus_z;
   float stream_radius_m;  // <= 0 uses platform default (500 m desktop, 350 m mobile).
@@ -108,7 +110,9 @@ typedef struct ShiftWheelState {
   uint8_t surface_index;
   uint8_t contact;
   uint8_t right_side;
-  uint8_t reserved;
+  uint8_t has_contact_pos;
+  float contact_pos[3];     // Exact Havok world tire-road contact point (when has_contact_pos != 0)
+  float contact_normal[3];  // Optional world contact normal (zero -> raycast/car-up fallback)
 } ShiftWheelState;
 
 typedef struct ShiftCarState {
@@ -141,7 +145,11 @@ typedef struct ShiftCarState {
   int8_t gear;
   uint8_t handbrake;
   uint8_t shifting;
-  uint8_t pad_car;
+  uint8_t exact_chassis_transform;  // 1 = position is exact .carbin chassis origin (skip static lift/pitch)
+  uint8_t driver_hands_mode;        // 0 = Race (red gloves / Driver02), 1 = Free Roam (bare / Driver01), 2 = Rally
+  uint8_t has_stripe_override;      // 0 = auto, 1 = unstriped, 2 = striped (stripe_rgb valid)
+  uint8_t reserved_v12[2];
+  float stripe_rgb[3];
   ShiftWheelState wheels[4];
 } ShiftCarState;
 
@@ -183,6 +191,27 @@ typedef struct ShiftFrameDesc {
   uint32_t animated_object_count;
   const ShiftAnimatedObjectState* animated_objects;
   const ShiftDrivingHudState* hud;
+  float tunnel_blend;         // [0..1] live guest COpenWorldReverb / CAudioDynamics tunnel blend
+  float screen_fade_rgba[4];  // Live guest screen fade overlay RGBA (render_thread + 5840)
+  uint32_t smashable_body_count;
+  const ShiftSmashableBodyState* smashable_bodies;
+  uint8_t guest_smashables_authoritative;
+  uint8_t wristband_tier;  // 0=default/unset, 1..7 = Yellow/Green/Blue/Pink/Orange/Purple/Gold
+  uint8_t reserved_v9[2];
+  uint32_t hidden_world_object_count;
+  const ShiftHiddenWorldObject* hidden_world_objects;
+  uint32_t frame_flags;  // SHIFT_FRAME_FLAG_* bitmask (ABI v13+)
+  uint32_t crowd_spectator_count;
+  const ShiftCrowdSpectatorState* crowd_spectators;
+  uint64_t crowd_layout_hash;
+  uint32_t skid_quad_count;
+  const ShiftSkidQuadState* skid_quads;
+  uint64_t skid_layout_hash;
+  uint32_t particle_emitter_count;
+  const ShiftParticleEmitterState* particle_emitters;
+  uint32_t particle_count;
+  const ShiftParticleState* particles;
+  uint64_t particle_layout_hash;
 } ShiftFrameDesc;
 
 typedef struct ShiftRenderTargetDesc {
@@ -209,7 +238,8 @@ typedef struct ShiftRenderFrameOutput {
   uint32_t loaded_car_assets;
   uint8_t world_streaming_active;
   uint8_t output_is_pre_gamma_sqrt;
-  uint8_t reserved[2];
+  uint8_t firework_detonations;
+  uint8_t reserved;
   float gpu_frame_ms;
   uint32_t gpu_pass_count;
   ShiftGpuPassTiming gpu_passes[SHIFT_RENDER_MAX_GPU_PASSES];
@@ -273,19 +303,74 @@ SHIFT_RENDER_API int32_t shift_render_compose_car_livery(ShiftRenderContext* ctx
                                                          uint32_t layer_count, uint32_t size, char* err_buf,
                                                          size_t err_cap);
 SHIFT_RENDER_API void shift_render_clear_car_livery(ShiftRenderContext* ctx, uint64_t stable_id);
+typedef struct ShiftCarDamageDesc {
+  float body_dirt;
+  float tyre_dirt;
+  float overall_damage;
+  uint32_t detached_mask;      // bits 0..7: bumperf, bumperr, mirrorl, mirrorr, wing, exhaust, exhaustl, exhaustr
+  uint32_t glass_broken_mask;  // bits 0..4: front, rear, left, right, top
+  float glass_damage[5];       // 1 - exp(-part_dmg) for [0]=front, [1]=rear, [2]=left, [3]=right, [4]=top
+  uint8_t has_voxel_grid;
+  uint8_t reserved[3];
+  float bbox_min[3];
+  float bbox_max[3];
+  const float* voxel_grid_8000;  // Optional float[1000][8] (32,000 B) 10x10x10 car-space damage voxels
+} ShiftCarDamageDesc;
+
 SHIFT_RENDER_API void shift_render_set_car_damage(ShiftRenderContext* ctx, uint64_t stable_id, float body_dirt,
                                                   float tyre_dirt, float overall_damage, uint32_t detached_mask);
+SHIFT_RENDER_API void shift_render_set_car_damage_ex(ShiftRenderContext* ctx, uint64_t stable_id,
+                                                     const ShiftCarDamageDesc* desc);
 SHIFT_RENDER_API void shift_render_trigger_collision_vfx(ShiftRenderContext* ctx, const double pos[3],
                                                          const float normal[3], const float vel[3], float rel_speed_mps,
                                                          uint8_t should_spark, uint8_t glass_shatter);
+SHIFT_RENDER_API void shift_render_trigger_collision_vfx_ex(ShiftRenderContext* ctx, const double pos[3],
+                                                            const float normal[3], const float vel[3],
+                                                            float rel_speed_mps, int32_t surface_index,
+                                                            uint8_t is_scrape, uint8_t glass_shatter);
+SHIFT_RENDER_API void shift_render_trigger_world_vfx(ShiftRenderContext* ctx, uint32_t kind, const double pos[3],
+                                                     const float dir[3], float intensity);
 
 SHIFT_RENDER_API int32_t shift_render_record_frame(ShiftRenderContext* ctx, const ShiftFrameDesc* frame,
                                                    const ShiftRenderTargetDesc* target,
                                                    ShiftRenderFrameOutput* out_info, char* err_buf, size_t err_cap);
 
+typedef struct ShiftNativeGraphicsDesc {
+  uint32_t struct_size;     // Must equal sizeof(ShiftNativeGraphicsDesc).
+  uint8_t quality_preset;   // ShiftRenderQualityPreset (0..4 preset base, 5 = custom).
+  uint8_t apply_overrides;  // 0 = preset defaults only; 1 = apply granular fields below.
+  uint8_t msaa;             // 1, 2, or 4 (0 = keep current).
+  uint8_t shadow_cascades;  // 2 or 3 (0 = keep current).
+  uint32_t shadow_size;     // 0 = keep current, 512..4096.
+  float anisotropy;         // 1.0 .. 16.0 (<= 0 = keep preset).
+  float mip_bias;           // -1.0 .. +0.5.
+  uint8_t texture_cap;      // 0=Full, 1=High(2048), 2=Med(1024), 3=Low(512).
+  uint8_t ssao;             // 0=Off, 1=Low, 2=Med, 3=High.
+  uint8_t contact_shadows;  // 0=Off, 1=On.
+  uint8_t ssr;              // 0=Off, 1=Low, 2=High.
+  uint8_t volumetric_fog;   // 0=Off, 1=Low, 2=High.
+  uint8_t shadow_pcss;      // 0=Off, 1=On.
+  uint8_t shadow_distance;  // 0=Default, 1=Far, 2=Ultra.
+  uint8_t velocity_blur;    // 0=Off, 1=Low, 2=High.
+  uint8_t vrs;              // 0=Off, 1=On.
+  uint8_t tonemapper;       // 0=Hable, 1=ACES, 2=AgX, 3=Reinhard.
+  uint8_t car_detail;       // 0=Default, 1=Ultra.
+  uint8_t hex_tiling;       // 0=Off, 1=On.
+  uint8_t model_lod;        // 0=Low, 1=Med, 2=High, 3=Ultra.
+  uint8_t draw_distance;    // 0=Low, 1=Med, 2=High, 3=Ultra.
+  uint8_t max_lod;          // 0=Off, 1=Force LOD0/Mip0.
+  uint8_t rt_mode;          // ShiftRenderRtMode (0=Off, 1=Hybrid, 2=PathTrace).
+  uint8_t rt_bounces;       // 1..4.
+  uint8_t rt_spp;           // 1..4.
+  uint8_t rt_denoise;       // 0=Off, 1=On.
+  uint8_t reserved;
+} ShiftNativeGraphicsDesc;
+
 SHIFT_RENDER_API int32_t shift_render_set_quality(ShiftRenderContext* ctx, uint32_t msaa, uint32_t shadow_size,
                                                   uint32_t shadow_cascades, uint8_t rt_mode, uint8_t quality_preset,
                                                   char* err_buf, size_t err_cap);
+SHIFT_RENDER_API int32_t shift_render_set_graphics(ShiftRenderContext* ctx, const ShiftNativeGraphicsDesc* desc,
+                                                   char* err_buf, size_t err_cap);
 SHIFT_RENDER_API void shift_render_trim_caches(ShiftRenderContext* ctx);
 SHIFT_RENDER_API int32_t shift_render_get_debug_stats(ShiftRenderContext* ctx, ShiftRenderDebugStats* out_stats);
 

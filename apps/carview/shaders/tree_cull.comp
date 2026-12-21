@@ -72,8 +72,12 @@ void main() {
       if (dot(pl.xyz, c) + pl.w < 0.0) return;
     }
   }
-  // Frustum cull only: Hi-Z against previous-frame depth causes 1-frame blinking on thin
-  // wind-swaying ridge billboard cards near horizon crests.
+  // Per-billboard kind-7 .pgeo [near, far] range packed in col_tex.y (half2x16).
+  const vec2 nf = unpackHalf2x16(t.col_tex.y);
+  if (nf.y > 1.0) {
+    const float ed = length(t.base_hw.xyz - p.eye_reach.xyz);
+    if ((nf.x > 1.0 && ed < nf.x * 0.85) || ed > nf.y * 1.05) return;
+  }
   const uint slot = atomicAdd(cmd.instance_count, 1u);
   if (slot < p.info.y) visible_indices[slot] = i;
 }

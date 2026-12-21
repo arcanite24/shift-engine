@@ -1,0 +1,59 @@
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <span>
+#include <tuple>
+
+namespace world {
+
+// Exact shader feature flags carried in WorldMaterialConstants::shader_flags -> WorldMaterialGpu::meta.x.
+constexpr uint32_t kWmfSpecIsNormB = 1u << 0;  // spec_map holds Layer B normal map (replaces BC5 textureLod sniff)
+constexpr uint32_t kWmfSplatGreen = 1u << 1;   // H_BLND2B: Blend_A/B weight reads Splat.g instead of Splat.r
+constexpr uint32_t kWmfFoliage = 1u << 2;    // TREE_* / DIFF_TREEBEND* / H_FOLIAGE* / GRASS (replaces is_green_cutout)
+constexpr uint32_t kWmfNm1Only = 1u << 3;    // H_BLND2/3_SPEC_NM1_AO: normal mask = c3.z*(1-Splat.r)*(1-Splat.g)
+constexpr uint32_t kWmfWaterCube = 1u << 4;  // LAKE_*: sample bound 6-face CAFF cubemap
+constexpr uint32_t kWmfDecalMask = 1u << 5;  // H_VBLND_DECAL*_MASK*
+constexpr uint32_t kWmfRefl = 1u << 6;       // authored cubemap reflection (_REFL)
+constexpr uint32_t kWmfHasLmParams = 1u << 7;       // TrackLightMapParams authored
+constexpr uint32_t kWmfInterior = 1u << 8;          // H_INT_* hub interior
+constexpr uint32_t kWmfRoadModulate = 1u << 9;      // H_ROAD*_*MODULATE*: uses c2.xy UV1 tiling & COLOR0.b
+constexpr uint32_t kWmfAddScroll = 1u << 10;        // ADD_DIFF_OPAC_RGBA scroll period in c0.xy
+constexpr uint32_t kWmfHasC5Spec = 1u << 11;        // per-layer specular scales authored in c5.xyz
+constexpr uint32_t kWmfHasRoadC4 = 1u << 12;        // exact H_ROAD / H_VBLND contrast/noise weights in c4.xyzw
+constexpr uint32_t kWmfRoadBlend = 1u << 13;        // H_ROAD_*_BLEND_*: alpha = (1-COLOR.b)*(1-smoothstep(100,200,d))
+constexpr uint32_t kWmfVblndOvly = 1u << 14;        // H_VBLND*_OVLY_MASK*: Blend_C weight multiplies Blend_C.a
+constexpr uint32_t kWmfHasWaterConst = 1u << 15;    // LAKE_* c0..c4 & wave_vs authored from .rmb.bin
+constexpr uint32_t kWmfHasNormalStr = 1u << 16;     // c3.z holds authored normal strength
+constexpr uint32_t kWmfTreeTrunkBend = 1u << 17;    // DIFF_TREEBEND*: trunk pivot bend only (no leaf flutter)
+constexpr uint32_t kWmfTreeLeafFlutter = 1u << 18;  // TREE_*: canopy bend + leaf flutter from vc360_7/8
+constexpr uint32_t kWmfVblndOpac =
+    1u << 19;  // H_VBLND_*_OPAC*: 1-sat(0.5+(COLOR.r-0.5)*c4.x+(noise.r-0.5)*c4.y) & COLOR.a^2
+constexpr uint32_t kWmfBuntingWave =
+    1u << 20;  // BUNTING_*: vc360_4/5 local +Y/+Z wave masked by COLOR.gr, backface-culled
+constexpr uint32_t kWmfAnimFlagWave =
+    1u << 21;  // ANIM_FLAG_*: vc360_3..6 wind-aligned cloth wave masked by uv1.x & COLOR.a
+constexpr uint32_t kWmfWaterNormalB =
+    1u << 22;  // LAKE_*: slot 2 secondary normal map bound in layer_b (replaces bit-22 alias)
+constexpr uint32_t kWmfRoadNoise =
+    1u << 23;  // H_ROAD*_*NOISE* / H_VBLND*_OVLY: splat holds road noise (replaces bit-21 alias)
+constexpr uint32_t kWmfDecalNoise = 1u << 24;  // H_VBLND_DECAL* / H_VBLND_*_OPAC*: splat holds decal noise/mask
+constexpr uint32_t kWmfFm3RoadModulate =
+    1u << 25;  // FM3 ROAD_BLND_*/RDEDG: spec_map holds macro road wear (replaces bit-22 alias)
+
+struct WorldMaterialConstants {
+  std::array<float, 4> c0{1.0f, 1.0f, 1.0f, 1.0f};
+  std::array<float, 4> c1{1.0f, 1.0f, 1.0f, 1.0f};
+  std::array<float, 4> c2{1.0f, 1.0f, 0.0f, 0.0f};
+  std::array<float, 4> c3{1.0f, 0.0f, 1.0f, 0.0f};
+  std::array<float, 4> c4{1.0f, 0.0f, 1.0f, 0.0f};
+  std::array<float, 4> c5{1.0f, 1.0f, 1.0f, 0.0f};
+  std::array<float, 2> wave_vs{0.05f, 1.0f};  // LAKE_* vc360_3.xy (waveAmp, waveSpeed)
+  uint32_t shader_flags = 0u;
+  uint32_t cubemap_tex_record = 0xFFFFFFFFu;  // kNoTexture; preserved LAKE_* slot 0 record
+
+  auto key() const { return std::make_tuple(c0, c1, c2, c3, c4, c5, wave_vs, shader_flags, cubemap_tex_record); }
+  bool operator==(const WorldMaterialConstants& o) const { return key() == o.key(); }
+};
+
+}  // namespace world

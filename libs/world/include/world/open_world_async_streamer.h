@@ -52,6 +52,7 @@ struct StreamedPlacedProp {
   int64_t qz = 0;
   double dist2 = 0.0;
   ft360::Placement placement{};
+  PvsLodSpec pvs_lod{};
 };
 
 struct StreamedAnimProp {
@@ -59,6 +60,8 @@ struct StreamedAnimProp {
   std::array<float, 3> pos{};
   float yaw = 0.0f;
   float scale = 1.0f;
+  std::array<std::array<float, 3>, 3> linear{{{1.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}, {0.0f, 0.0f, 1.0f}}};
+  bool has_linear = false;
 };
 
 struct StreamedLightGlow {
@@ -66,6 +69,16 @@ struct StreamedLightGlow {
   std::array<float, 3> color{1.0f, 0.80f, 0.45f};
   float radius = 0.70f;
   float point_radius = 0.0f;
+  float point_intensity = 0.0f;
+  bool is_streetlamp = true;
+};
+
+struct StreamedLightMapTile {
+  std::array<float, 2> origin_xz{};
+  float cell_size_m = 128.0f;
+  uint32_t tile_ix = 0u;
+  uint32_t tile_iz = 0u;
+  uint32_t tex_ref = 0u;
 };
 
 struct StreamedCrowdSpot {
@@ -76,6 +89,7 @@ struct StreamedCrowdSpot {
   float face_z = 1.0f;
   int count = 8;
   float spacing = 1.15f;
+  uint8_t crowd_flags = 1u;  // 0-based PgeoCrowdChar::flags (default 1 = Stand, 0xFF = unknown)
   bool sitting = false;
   bool stage_lit = false;
 };
@@ -84,6 +98,7 @@ struct StreamedPgeoExtras {
   uint64_t generation = 0;
   std::vector<StreamedAnimProp> anim_props;
   std::vector<StreamedLightGlow> light_glows;
+  std::vector<StreamedLightMapTile> light_maps;
   std::vector<StreamedCrowdSpot> crowd_spots;
 };
 
@@ -96,10 +111,12 @@ StreamedPgeoExtras latest_streamed_pgeo_extras();
 struct HexPvsGatherResult {
   std::vector<uint32_t> primary_world_ids;
   std::vector<uint32_t> secondary_world_ids;
+  std::unordered_map<uint32_t, PvsLodSpec> world_lod_specs;
   std::vector<StreamedPlacedProp> placed_items;
   std::vector<WorldVisualBatch> billboard_batches;
   StreamedPgeoExtras pgeo_extras;
   bool has_pgeo_extras = false;
+  bool active_zone_pvs = false;
 };
 
 // Independent Priority-0 collision ground snapshot (published at simulation boundary).

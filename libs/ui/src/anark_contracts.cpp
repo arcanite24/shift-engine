@@ -61,6 +61,14 @@ void AnarkContractEngine::bind_scene(AnarkSceneInstance& scene) {
       }
     }
     inst.item_count = static_cast<int>(inst.child_elems.size());
+    if (!inst.child_elems.empty()) {
+      inst.visible_slots = static_cast<int>(inst.child_elems.size());
+      if (const auto* e0 = scene.element(inst.child_elems[0])) {
+        inst.base_origin[0] = e0->pos[0];
+        inst.base_origin[1] = e0->pos[1];
+        inst.has_base_origin = true;
+      }
+    }
 
     // Infer spacing & axis from first two children if present.
     if (inst.child_elems.size() >= 2u) {
@@ -111,7 +119,10 @@ bool AnarkContractEngine::set_focus(AnarkSceneInstance& scene, uint32_t owner_el
   if (!c || c->item_count <= 0) return false;
   const int clamped = std::clamp(index, 0, c->item_count - 1);
   if (clamped == c->focus_index && !c->child_elems.empty()) {
-    scene.goto_slide_by_name(c->child_elems[static_cast<size_t>(clamped) % c->child_elems.size()], "FOCUS");
+    const int local = clamped - c->scroll_offset;
+    if (local >= 0 && static_cast<size_t>(local) < c->child_elems.size()) {
+      scene.goto_slide_by_name(c->child_elems[static_cast<size_t>(local)], "FOCUS");
+    }
     return true;
   }
   c->focus_index = clamped;
@@ -193,9 +204,15 @@ void AnarkContractEngine::apply_stacker_layout(AnarkSceneInstance& scene, Contra
   if (items) c.item_count = static_cast<int>(items->size());
   if (c.child_elems.empty()) return;
 
-  const auto* first_el = scene.element(c.child_elems[0]);
-  const float origin_x = first_el ? first_el->pos[0] : 0.0f;
-  const float origin_y = first_el ? first_el->pos[1] : 0.0f;
+  if (!c.has_base_origin) {
+    if (const auto* first_el = scene.element(c.child_elems[0])) {
+      c.base_origin[0] = first_el->pos[0];
+      c.base_origin[1] = first_el->pos[1];
+      c.has_base_origin = true;
+    }
+  }
+  const float origin_x = c.base_origin[0];
+  const float origin_y = c.base_origin[1];
 
   for (size_t slot = 0; slot < c.child_elems.size(); ++slot) {
     auto* el = scene.mutable_element(c.child_elems[slot]);
@@ -212,12 +229,20 @@ void AnarkContractEngine::apply_stacker_layout(AnarkSceneInstance& scene, Contra
     }
     if (items) {
       const auto& item = (*items)[static_cast<size_t>(idx)];
-      if (!item.label.empty()) el->text_string = item.label;
-      if (!item.icon_texture.empty()) el->texture_override = item.icon_texture;
+      el->text_string = item.label;
+      el->texture_override = item.icon_texture;
       if (item.locked) {
         scene.goto_slide_by_name(c.child_elems[slot], "LOCKED");
       } else if (!item.enabled) {
         scene.goto_slide_by_name(c.child_elems[slot], "DISABLED");
+      } else if (idx == c.focus_index) {
+        if (!scene.goto_slide_by_name(c.child_elems[slot], "FOCUS")) {
+          scene.goto_slide_by_name(c.child_elems[slot], "HIGHLIGHT");
+        }
+      } else {
+        if (!scene.goto_slide_by_name(c.child_elems[slot], "BLUR")) {
+          scene.goto_slide_by_name(c.child_elems[slot], "UNHIGHLIGHT");
+        }
       }
     }
   }
@@ -237,12 +262,19 @@ void AnarkContractEngine::apply_progress_layout(AnarkSceneInstance& scene, const
 
 void AnarkContractEngine::sync_linkage(AnarkSceneInstance& scene, const ContractInstance& link) {
   const auto* src = find_by_element(link.linked_target_elem);
-  if (!src) return;
+  if (!src || src->item_count <= 1) return;
+  const float norm = static_cast<float>(src->focus_index) / static_cast<float>(src->item_count - 1);
+  // Prefer scrollbar owned by the linkage element itself; otherwise fall back to first scrollbar.
   for (auto& c : contracts_) {
-    if (c.kind == ContractKind::kScrollBar && src->item_count > 1) {
-      c.value_norm = static_cast<float>(src->focus_index) / static_cast<float>(src->item_count - 1);
+    if (c.kind == ContractKind::kScrollBar && c.owner_elem_idx == link.owner_elem_idx) {
+      c.value_norm = norm;
       apply_progress_layout(scene, c);
+      return;
     }
+  }
+  if (auto* sb = find_first(ContractKind::kScrollBar)) {
+    sb->value_norm = norm;
+    apply_progress_layout(scene, *sb);
   }
 }
 

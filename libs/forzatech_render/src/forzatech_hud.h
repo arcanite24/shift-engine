@@ -2,13 +2,17 @@
 #pragma once
 
 #include <array>
-#include <cstdint>
+#include <condition_variable>
 #include <filesystem>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
+#include "forzatech_hud_pois.h"
 #include "forzatech_hud_retail.h"
 #include "race/owt.h"
+#include "screens/map/driving_minimap.h"
 #include "screens/map/map_profile.h"
 #include "shift/forzatech_render_api.h"
 #include "traffic/roads.h"
@@ -26,12 +30,45 @@ namespace shift::forzatech_render {
 
 class ForzaTechHud {
  public:
+  ForzaTechHud() = default;
+  ~ForzaTechHud();
+  ForzaTechHud(const ForzaTechHud&) = delete;
+  ForzaTechHud& operator=(const ForzaTechHud&) = delete;
+
   void init(const shift::vfs::VirtualFileSystem& vfs, const std::filesystem::path& game_root,
-            const std::string& world_name);
+            const std::string& world_name, const std::string& default_world = "colorado",
+            const std::string& mlp_stem = "", const std::string& game_id = "");
+
+  void set_race_route(std::vector<race::AiLinePoint> route_pts);
 
   void build_and_push(const ShiftFrameDesc& frame, uint32_t target_w, uint32_t target_h, carview::Renderer& renderer);
 
  private:
+  struct MinimapJob {
+    double x = 0.0;
+    double z = 0.0;
+    double range_m = 220.0;
+    float heading_rad = 0.0f;
+    float real_time_sec = 0.0f;
+    uint64_t route_sig = 0u;
+    std::vector<race::AiLinePoint> track;
+    std::vector<std::array<double, 2>> route;
+    std::vector<carview::MinimapEllipse> ellipses;
+  };
+  struct MinimapResult {
+    double x = 0.0;
+    double z = 0.0;
+    double range_m = 220.0;
+    float heading_rad = 0.0f;
+    float real_time_sec = 0.0f;
+    uint64_t route_sig = 0u;
+    std::vector<uint8_t> rgba;
+  };
+
+  void start_minimap_worker();
+  void stop_minimap_worker();
+  void minimap_worker_loop();
+  void fill_minimap_route_scratch(const ShiftDrivingHudState& hud, const ShiftFrameDesc& frame);
   void draw_tachometer(const ShiftDrivingHudState& hud, float dt, float real_t, float w, float h, float s);
   void draw_minimap(const ShiftDrivingHudState& hud, const ShiftFrameDesc& frame, float w, float h, float s);
   void draw_race_and_skill(const ShiftDrivingHudState& hud, float w, float h, float s);
@@ -39,23 +76,39 @@ class ForzaTechHud {
 
   traffic::Roads roads_;
   RetailHudAssetHost retail_;
+  std::string game_id_;
+  std::vector<StaticHudPoi> static_pois_;
   bool roads_loaded_ = false;
   bool fonts_loaded_ = false;
   carview::MapProfileStyle map_style_{};
   carview::ui::List list_;
   std::vector<uint8_t> minimap_rgba_;
+  std::vector<race::AiLinePoint> cached_race_route_;
   std::vector<race::AiLinePoint> track_scratch_;
   std::vector<std::array<double, 2>> route_scratch_;
+  std::vector<carview::MinimapEllipse> ellipses_scratch_;
   double last_map_x_ = 1e9;
   double last_map_z_ = 1e9;
+  double last_map_range_ = 220.0;
   float last_map_heading_ = 1e9f;
-  size_t last_track_count_ = SIZE_MAX;
+  float last_map_time_sec_ = -1e9f;
+  uint64_t last_route_sig_ = 0u;
   bool minimap_uploaded_ = false;
   float prev_rpm_ = 0.0f;
   float rpm_rate_ = 0.0f;
   float abs_flash_ = 0.0f;
   float tcs_flash_ = 0.0f;
   float stm_flash_ = 0.0f;
+
+  std::mutex minimap_mtx_;
+  std::condition_variable minimap_cv_;
+  std::thread minimap_thread_;
+  bool minimap_stop_ = false;
+  bool minimap_job_pending_ = false;
+  bool minimap_job_running_ = false;
+  bool minimap_result_ready_ = false;
+  MinimapJob minimap_job_;
+  MinimapResult minimap_result_;
 };
 
 }  // namespace shift::forzatech_render

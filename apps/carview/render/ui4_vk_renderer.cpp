@@ -72,9 +72,10 @@ bool Ui4VkRenderer::init(VkDevice device, VkPhysicalDevice phys, VmaAllocator_T*
   VK_TRY(vkCreatePipelineLayout(device_, &plci, nullptr, &pipe_layout_), "Ui4VkRenderer pipeline layout");
 
   const uint32_t max_slots = pool_core_.capacity();
-  VkDescriptorPoolSize dps{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, max_slots * 3u};
+  constexpr uint32_t kMaxComboDescs = 64u;
+  VkDescriptorPoolSize dps{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, (max_slots + kMaxComboDescs) * 3u};
   VkDescriptorPoolCreateInfo dpci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-  dpci.maxSets = max_slots;
+  dpci.maxSets = max_slots + kMaxComboDescs;
   dpci.poolSizeCount = 1u;
   dpci.pPoolSizes = &dps;
   VK_TRY(vkCreateDescriptorPool(device_, &dpci, nullptr, &desc_pool_), "Ui4VkRenderer desc pool");
@@ -82,14 +83,22 @@ bool Ui4VkRenderer::init(VkDevice device, VkPhysicalDevice phys, VmaAllocator_T*
   if (!create_pipelines(color_format_, error)) return false;
 
   gpu_textures_.resize(max_slots);
-  std::vector<VkDescriptorSetLayout> layouts(max_slots, desc_layout_);
-  std::vector<VkDescriptorSet> sets(max_slots, VK_NULL_HANDLE);
+  std::vector<VkDescriptorSetLayout> layouts(max_slots + kMaxComboDescs, desc_layout_);
+  std::vector<VkDescriptorSet> sets(max_slots + kMaxComboDescs, VK_NULL_HANDLE);
   VkDescriptorSetAllocateInfo dsai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
   dsai.descriptorPool = desc_pool_;
-  dsai.descriptorSetCount = max_slots;
+  dsai.descriptorSetCount = max_slots + kMaxComboDescs;
   dsai.pSetLayouts = layouts.data();
   VK_TRY(vkAllocateDescriptorSets(device_, &dsai, sets.data()), "Ui4VkRenderer desc sets");
   for (uint32_t i = 0; i < max_slots; ++i) gpu_textures_[i].desc_set = sets[i];
+  combo_descs_.resize(kMaxComboDescs);
+  for (uint32_t i = 0; i < kMaxComboDescs; ++i) {
+    combo_descs_[i] = ComboDesc{};
+    combo_descs_[i].set = sets[max_slots + i];
+  }
+  vb_used_.fill(0u);
+  ib_used_.fill(0u);
+  slot_frame_idx_.fill(UINT64_MAX);
 
   // Upload 1x1 opaque white fallback in slot 0 so every unbound texture slot is valid.
   const uint8_t white_px[4] = {255u, 255u, 255u, 255u};
@@ -109,7 +118,8 @@ bool Ui4VkRenderer::init(VkDevice device, VkPhysicalDevice phys, VmaAllocator_T*
 
 void Ui4VkRenderer::destroy_buffer(GpuBuffer& b) {
   if (allocator_ && b.buffer) {
-    if (b.mapped) vmaUnmapMemory(allocator_, b.alloc);
+    // Buffers are persistently mapped via VMA_ALLOCATION_CREATE_MAPPED_BIT;
+    // vmaDestroyBuffer handles unmapping automatically.
     vmaDestroyBuffer(allocator_, b.buffer, b.alloc);
   }
   b = GpuBuffer{};
@@ -133,6 +143,10 @@ void Ui4VkRenderer::shutdown() {
     if (allocator_ && gt.image) vmaDestroyImage(allocator_, gt.image, gt.alloc);
   }
   gpu_textures_.clear();
+  combo_descs_.clear();
+  vb_used_.fill(0u);
+  ib_used_.fill(0u);
+  slot_frame_idx_.fill(UINT64_MAX);
   if (stencil_view_) vkDestroyImageView(device_, stencil_view_, nullptr);
   if (allocator_ && stencil_image_) vmaDestroyImage(allocator_, stencil_image_, stencil_alloc_);
   stencil_view_ = VK_NULL_HANDLE;
@@ -181,6 +195,11 @@ void Ui4VkRenderer::begin_frame(uint64_t frame_index) {
     gt.image = VK_NULL_HANDLE;
     gt.alloc = nullptr;
     update_slot_descriptor(s);
+    for (auto& cd : combo_descs_) {
+      if (cd.slots[0] == s || cd.slots[1] == s || cd.slots[2] == s) {
+        cd.slots[0] = cd.slots[1] = cd.slots[2] = UINT32_MAX;
+      }
+    }
   }
   while (!retired_bufs_.empty() && retired_bufs_.front().retire_frame <= frame_index) {
     destroy_buffer(retired_bufs_.front().buf);
@@ -360,14 +379,28 @@ bool Ui4VkRenderer::ensure_stencil_attachment(uint32_t width, uint32_t height, u
   return true;
 }
 
-bool Ui4VkRenderer::ensure_frame_buffers(uint32_t slot, size_t vb_bytes, size_t ib_bytes, uint64_t frame_index) {
-  auto grow = [&](GpuBuffer& buf, size_t need, VkBufferUsageFlags usage) -> bool {
-    if (need == 0u || buf.capacity >= need) return true;
+bool Ui4VkRenderer::append_frame_geometry(uint32_t slot, uint64_t frame_index, const CompiledUi4Frame& frame,
+                                          VkDeviceSize& out_vb_off, VkDeviceSize& out_ib_off) {
+  if (slot_frame_idx_[slot] != frame_index) {
+    slot_frame_idx_[slot] = frame_index;
+    vb_used_[slot] = 0u;
+    ib_used_[slot] = 0u;
+  }
+  const size_t vb_bytes = frame.vertices.size() * sizeof(shift::ui::v4::Ui4Vertex);
+  const size_t ib_bytes = frame.indices.size() * sizeof(uint16_t);
+  auto alloc_region = [&](GpuBuffer& buf, size_t& used, size_t need, VkBufferUsageFlags usage,
+                          VkDeviceSize& out_off) -> bool {
+    const size_t aligned_used = (used + 15u) & ~size_t(15u);
+    if (buf.buffer && aligned_used + need <= buf.capacity) {
+      out_off = static_cast<VkDeviceSize>(aligned_used);
+      used = aligned_used + need;
+      return true;
+    }
     if (buf.buffer) {
       retired_bufs_.push_back({buf, frame_index + kFrameSlots});
       buf = GpuBuffer{};
     }
-    const size_t alloc_sz = std::max<size_t>(need, std::max<size_t>(buf.capacity * 2u, 65536u));
+    const size_t alloc_sz = std::max<size_t>(need * 2u, std::max<size_t>(buf.capacity * 2u, 131072u));
     VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
     bci.size = alloc_sz;
     bci.usage = usage;
@@ -378,24 +411,80 @@ bool Ui4VkRenderer::ensure_frame_buffers(uint32_t slot, size_t vb_bytes, size_t 
     if (vmaCreateBuffer(allocator_, &bci, &aci, &buf.buffer, &buf.alloc, &info) != VK_SUCCESS) return false;
     buf.mapped = info.pMappedData;
     buf.capacity = alloc_sz;
+    out_off = 0u;
+    used = need;
     return true;
   };
-  return grow(vbs_[slot], vb_bytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT) &&
-         grow(ibs_[slot], ib_bytes, VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
+  if (!alloc_region(vbs_[slot], vb_used_[slot], vb_bytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, out_vb_off)) return false;
+  if (!alloc_region(ibs_[slot], ib_used_[slot], ib_bytes, VK_BUFFER_USAGE_INDEX_BUFFER_BIT, out_ib_off)) return false;
+  std::memcpy(static_cast<uint8_t*>(vbs_[slot].mapped) + out_vb_off, frame.vertices.data(), vb_bytes);
+  std::memcpy(static_cast<uint8_t*>(ibs_[slot].mapped) + out_ib_off, frame.indices.data(), ib_bytes);
+  return true;
+}
+
+VkDescriptorSet Ui4VkRenderer::resolve_batch_descriptor(const std::array<uint32_t, 3>& slots, uint64_t frame_index) {
+  const uint32_t s0 = (slots[0] < gpu_textures_.size()) ? slots[0] : 0u;
+  const uint32_t s1 = (slots[1] < gpu_textures_.size()) ? slots[1] : 0u;
+  const uint32_t s2 = (slots[2] < gpu_textures_.size()) ? slots[2] : 0u;
+  if (s1 == 0u && s2 == 0u) return gpu_textures_[s0].desc_set;
+  ComboDesc* victim = nullptr;
+  for (auto& cd : combo_descs_) {
+    if (cd.slots[0] == s0 && cd.slots[1] == s1 && cd.slots[2] == s2) {
+      cd.last_use = frame_index;
+      return cd.set;
+    }
+    if (!victim || cd.last_use < victim->last_use) victim = &cd;
+  }
+  if (!victim) return gpu_textures_[s0].desc_set;
+  victim->slots[0] = s0;
+  victim->slots[1] = s1;
+  victim->slots[2] = s2;
+  victim->last_use = frame_index;
+  auto view_of = [&](uint32_t s) -> VkImageView {
+    return gpu_textures_[s].view ? gpu_textures_[s].view : gpu_textures_[0].view;
+  };
+  VkDescriptorImageInfo infos[3] = {
+      {sampler_, view_of(s0), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+      {sampler_, view_of(s1), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+      {sampler_, view_of(s2), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+  };
+  VkWriteDescriptorSet writes[3]{};
+  for (uint32_t b = 0; b < 3u; ++b) {
+    writes[b].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[b].dstSet = victim->set;
+    writes[b].dstBinding = b;
+    writes[b].descriptorCount = 1u;
+    writes[b].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    writes[b].pImageInfo = &infos[b];
+  }
+  vkUpdateDescriptorSets(device_, 3u, writes, 0u, nullptr);
+  return victim->set;
 }
 
 void Ui4VkRenderer::record_batches_in_pass(VkCommandBuffer cmd, uint32_t frame_slot, uint32_t width, uint32_t height,
-                                           const CompiledUi4Frame& frame) {
+                                           uint64_t frame_index, const CompiledUi4Frame& frame, VkDeviceSize vb_off,
+                                           VkDeviceSize ib_off, size_t start_batch, size_t end_batch,
+                                           bool skip_rtt_blocks) {
   VkViewport vp{0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height), 0.0f, 1.0f};
   vkCmdSetViewport(cmd, 0u, 1u, &vp);
-  const VkDeviceSize zero_off = 0u;
-  vkCmdBindVertexBuffers(cmd, 0u, 1u, &vbs_[frame_slot].buffer, &zero_off);
-  vkCmdBindIndexBuffer(cmd, ibs_[frame_slot].buffer, 0u, VK_INDEX_TYPE_UINT16);
+  vkCmdBindVertexBuffers(cmd, 0u, 1u, &vbs_[frame_slot].buffer, &vb_off);
+  vkCmdBindIndexBuffer(cmd, ibs_[frame_slot].buffer, ib_off, VK_INDEX_TYPE_UINT16);
 
   VkPipeline bound_pipe = VK_NULL_HANDLE;
-  uint32_t bound_slot = UINT32_MAX;
-  for (const auto& b : frame.batches) {
-    if (b.pass_kind == Ui4BatchPassKind::kRttBegin || b.pass_kind == Ui4BatchPassKind::kRttEnd) continue;
+  VkDescriptorSet bound_ds = VK_NULL_HANDLE;
+  uint32_t rtt_depth = 0u;
+  const size_t limit = std::min(end_batch, frame.batches.size());
+  for (size_t bi = start_batch; bi < limit; ++bi) {
+    const auto& b = frame.batches[bi];
+    if (b.pass_kind == Ui4BatchPassKind::kRttBegin) {
+      ++rtt_depth;
+      continue;
+    }
+    if (b.pass_kind == Ui4BatchPassKind::kRttEnd) {
+      if (rtt_depth > 0u) --rtt_depth;
+      continue;
+    }
+    if (skip_rtt_blocks && rtt_depth > 0u) continue;
     if (b.index_count == 0u || b.scissor.width == 0u || b.scissor.height == 0u) continue;
 
     VkPipeline want = VK_NULL_HANDLE;
@@ -412,11 +501,10 @@ void Ui4VkRenderer::record_batches_in_pass(VkCommandBuffer cmd, uint32_t frame_s
       bound_pipe = want;
     }
 
-    const uint32_t tex_slot = (b.texture_slots[0] < gpu_textures_.size()) ? b.texture_slots[0] : 0u;
-    if (tex_slot != bound_slot) {
-      vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe_layout_, 0u, 1u,
-                              &gpu_textures_[tex_slot].desc_set, 0u, nullptr);
-      bound_slot = tex_slot;
+    const VkDescriptorSet ds = resolve_batch_descriptor(b.texture_slots, frame_index);
+    if (ds != bound_ds) {
+      vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe_layout_, 0u, 1u, &ds, 0u, nullptr);
+      bound_ds = ds;
     }
 
     VkRect2D sc{{b.scissor.x, b.scissor.y}, {b.scissor.width, b.scissor.height}};
@@ -436,11 +524,32 @@ bool Ui4VkRenderer::record_pass(VkCommandBuffer cmd, VkImage color_image, VkImag
   if (!ensure_stencil_attachment(width, height, frame_index)) return false;
 
   const uint32_t fslot = static_cast<uint32_t>(frame_index % kFrameSlots);
-  const size_t vb_bytes = frame.vertices.size() * sizeof(shift::ui::v4::Ui4Vertex);
-  const size_t ib_bytes = frame.indices.size() * sizeof(uint16_t);
-  if (!ensure_frame_buffers(fslot, vb_bytes, ib_bytes, frame_index)) return false;
-  std::memcpy(vbs_[fslot].mapped, frame.vertices.data(), vb_bytes);
-  std::memcpy(ibs_[fslot].mapped, frame.indices.data(), ib_bytes);
+  VkDeviceSize vb_off = 0u, ib_off = 0u;
+  if (!append_frame_geometry(fslot, frame_index, frame, vb_off, ib_off)) return false;
+
+  // Pre-execute any nested kRttBegin..kRttEnd spans into pooled offscreen RTT targets before main dynamic rendering.
+  if (frame.rtt_pass_count > 0u) {
+    for (size_t i = 0; i < frame.batches.size(); ++i) {
+      if (frame.batches[i].pass_kind != Ui4BatchPassKind::kRttBegin) continue;
+      size_t end = i + 1u;
+      uint32_t depth = 1u;
+      while (end < frame.batches.size() && depth > 0u) {
+        if (frame.batches[end].pass_kind == Ui4BatchPassKind::kRttBegin)
+          ++depth;
+        else if (frame.batches[end].pass_kind == Ui4BatchPassKind::kRttEnd)
+          --depth;
+        if (depth > 0u) ++end;
+      }
+      const uint32_t rw = frame.batches[i].scissor.width > 0u ? frame.batches[i].scissor.width : width;
+      const uint32_t rh = frame.batches[i].scissor.height > 0u ? frame.batches[i].scissor.height : height;
+      if (Ui4RttTarget* rtt_t = rtt_.acquire(frame.batches[i].rtt_group_id, rw, rh, nullptr)) {
+        rtt_.begin_target(cmd, *rtt_t, /*clear_color=*/true);
+        record_batches_in_pass(cmd, fslot, rw, rh, frame_index, frame, vb_off, ib_off, i + 1u, end, false);
+        rtt_.end_target(cmd, *rtt_t);
+      }
+      i = end;
+    }
+  }
 
   image_barrier(cmd, color_image, VK_IMAGE_ASPECT_COLOR_BIT, color_layout, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                 last_stage, last_access, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
@@ -484,7 +593,7 @@ bool Ui4VkRenderer::record_pass(VkCommandBuffer cmd, VkImage color_image, VkImag
   if (stencil_view_) ri.pStencilAttachment = &stencil;
 
   vkCmdBeginRendering(cmd, &ri);
-  record_batches_in_pass(cmd, fslot, width, height, frame);
+  record_batches_in_pass(cmd, fslot, width, height, frame_index, frame, vb_off, ib_off, 0u, frame.batches.size(), true);
   vkCmdEndRendering(cmd);
 
   last_stage = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
@@ -499,14 +608,12 @@ Ui4RttTarget* Ui4VkRenderer::record_rtt_pass(VkCommandBuffer cmd, uint32_t group
   if (!target) return nullptr;
 
   const uint32_t fslot = static_cast<uint32_t>(frame_index % kFrameSlots);
-  const size_t vb_bytes = frame.vertices.size() * sizeof(shift::ui::v4::Ui4Vertex);
-  const size_t ib_bytes = frame.indices.size() * sizeof(uint16_t);
-  if (!ensure_frame_buffers(fslot, vb_bytes, ib_bytes, frame_index)) return nullptr;
-  std::memcpy(vbs_[fslot].mapped, frame.vertices.data(), vb_bytes);
-  std::memcpy(ibs_[fslot].mapped, frame.indices.data(), ib_bytes);
+  VkDeviceSize vb_off = 0u, ib_off = 0u;
+  if (!append_frame_geometry(fslot, frame_index, frame, vb_off, ib_off)) return nullptr;
 
   rtt_.begin_target(cmd, *target, /*clear_color=*/true);
-  record_batches_in_pass(cmd, fslot, width, height, frame);
+  record_batches_in_pass(cmd, fslot, width, height, frame_index, frame, vb_off, ib_off, 0u, frame.batches.size(),
+                         false);
   rtt_.end_target(cmd, *target);
   return target;
 }

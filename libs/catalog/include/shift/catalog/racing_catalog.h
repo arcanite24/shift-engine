@@ -69,6 +69,9 @@ struct CatalogPaintSwatch {
   std::array<float, 3> rgb{0.82f, 0.14f, 0.12f};
   bool metallic = true;
   int32_t sequence = 0;
+  std::string base_texture;
+  bool has_stripe = false;
+  std::array<float, 3> stripe_rgb{};
 };
 struct CatalogCarPhysics {
   int64_t car_id = 0;
@@ -113,12 +116,7 @@ enum class UpgradeCategory : int32_t {
   kAspirationSwap,
 };
 const char* upgrade_category_name(UpgradeCategory category) noexcept;
-enum class DrivetrainSwapKind : int32_t {
-  kStock = 0,
-  kFWD = 1,
-  kRWD = 2,
-  kAWD = 3,
-};
+enum class DrivetrainSwapKind : int32_t { kStock = 0, kFWD = 1, kRWD = 2, kAWD = 3 };
 enum class AspirationSwapKind : int32_t {
   kStock = 0,
   kNaturallyAspirated = 1,

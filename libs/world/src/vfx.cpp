@@ -1,4 +1,6 @@
 #include "world/vfx.h"
+#include "vfx_xml_ext.h"
+#include "world/vfx_composites.h"
 
 #include <algorithm>
 #include <cctype>
@@ -186,12 +188,10 @@ bool parse_particle_effect_xml(std::string_view xml, const std::string& name, Pa
     read_attr_i(t, "endH", out.end_h);
     read_attr_i(t, "endM", out.end_m);
   }
-
   auto find_in = [&](std::string_view elem, size_t from, size_t to) {
     const size_t p = find_tag(xml, elem, from, to);
     return p == std::string_view::npos ? std::string_view{} : tag_slice(xml, p);
   };
-
   if (const size_t ep = find_tag(xml, "EmitterProperties", eff, xml.size()); ep != std::string_view::npos) {
     const size_t ep_end = std::min(xml.size(), xml.find("</EmitterProperties>", ep));
     if (auto t = find_in("OffAxis", ep, ep_end); !t.empty()) {
@@ -220,9 +220,7 @@ bool parse_particle_effect_xml(std::string_view xml, const std::string& name, Pa
       read_attr_f(t, "value", out.life);
       read_attr_f(t, "variation", out.life_var);
     }
-    if (auto t = find_in("Density", ep, ep_end); !t.empty()) {
-      read_attr_f(t, "value", out.density);
-    }
+    if (auto t = find_in("Density", ep, ep_end); !t.empty()) read_attr_f(t, "value", out.density);
     if (auto t = find_in("ParticleShaderType", ep, ep_end); !t.empty()) {
       std::string st;
       if (read_attr(t, "value", st)) {
@@ -315,8 +313,9 @@ bool parse_particle_effect_xml(std::string_view xml, const std::string& name, Pa
     const size_t rn_end = std::min(xml.size(), xml.find("</Render>", rn));
     if (auto t = find_in("ParticleType", rn, rn_end); !t.empty()) {
       std::string mode;
+      int fmv = 0, dl = 1, zs = 0;
       if (read_attr(t, "value", mode)) out.velocity_quad = (to_lower(mode) == "quad");
-      int dl = 1, zs = 0;
+      if (read_attr_i(t, "facingMatchesVelocity", fmv) && fmv != 0) out.velocity_quad = true;
       if (read_attr_i(t, "dynamic_lighting", dl)) out.dynamic_lighting = (dl != 0);
       if (read_attr_i(t, "zsort", zs)) out.zsort = (zs != 0);
       read_attr_f(t, "max_screen_size", out.max_screen_size);
@@ -327,9 +326,7 @@ bool parse_particle_effect_xml(std::string_view xml, const std::string& name, Pa
       read_attr_f(t, "v.z", out.light_influence[2]);
       read_attr_f(t, "v.w", out.light_influence[3]);
     }
-    if (auto t = find_in("HeadLightPower", rn, rn_end); !t.empty()) {
-      read_attr_f(t, "value", out.headlight_power);
-    }
+    if (auto t = find_in("HeadLightPower", rn, rn_end); !t.empty()) read_attr_f(t, "value", out.headlight_power);
     if (auto t = find_in("Texture", rn, rn_end); !t.empty()) {
       std::string tex;
       if (read_attr(t, "value", tex)) out.texture_name = normalize_xds_name(tex);
@@ -357,6 +354,7 @@ bool parse_particle_effect_xml(std::string_view xml, const std::string& name, Pa
     if (auto t = find_in("FadeOutFrom", rn, rn_end); !t.empty()) read_attr_f(t, "fadeOutFrom", out.fade_out_from);
     if (auto t = find_in("NearFade", rn, rn_end); !t.empty()) read_attr_f(t, "nearFade", out.near_fade);
   }
+  parse_particle_effect_xml_ext(xml, out);
   return true;
 }
 
@@ -484,50 +482,8 @@ bool parse_particle_emitters_xml(std::string_view xml, std::vector<WorldEmitter>
   return !out.empty();
 }
 
-std::vector<std::string> expand_composite_effect(std::string_view effect_name) {
-  const std::string low = to_lower(effect_name);
-  if (low.rfind("_composite_", 0) != 0) return {low};
-  if (low.find("firework") != std::string::npos) {
-    return {"amb_fireworktrail", "amb_fireworktrail_sparkle", "amb_fireworktrailsmoke",
-            "amb_fireworkspark", "amb_fireworksmoke"};
-  }
-  if (low.find("sparkcannon") != std::string::npos) {
-    return {"amb_sparkcannon_sparks", "amb_sparkcannon_flare", "amb_sparkcannon_smoke"};
-  }
-  if (low.find("confetticannon") != std::string::npos) {
-    return {"amb_confetti_canon", "amb_confetti_canon_burst", "amb_confetti_canon_burst_flare", "amb_confetti_smoke"};
-  }
-  if (low.find("mainstage") != std::string::npos) {
-    return {"amb_confetti_canon", "amb_confetti_smoke", "amb_main_stage_large_ambient_smoke",
-            "amb_sparkcannon_sparks", "amb_sparkcannon_flare", "amb_fireworksmoke"};
-  }
-  if (low.find("substage") != std::string::npos) {
-    return {"amb_confetti_canon", "amb_confetti_smoke", "amb_substage_large_ambient_smoke", "amb_sparkcannon_sparks"};
-  }
-  if (low.find("fountain") != std::string::npos) {
-    return {"amb_fountainwater", "amb_fountainwaterspray", "amb_fountainwatermist"};
-  }
-  if (low.find("flaregun") != std::string::npos) {
-    return {"amb_flaregun_redtrailsmoke", "amb_flaregun_sparks"};
-  }
-  if (low.find("flare") != std::string::npos) {
-    // Ground road flares at event/outpost/showcase activation zones (`_Composite_Flare` / `_Composite_Flare_1..7`).
-    // Map to the matching ground flare glow + handflare smoke (never aerial flare-gun trail smoke).
-    std::string ground_flare = "amb_ground_flare";
-    if (low.size() >= 2 && low[low.size() - 2] == '_' &&
-        low.back() >= '1' && low.back() <= '7') {
-      ground_flare += '_';
-      ground_flare += low.back();
-    }
-    return {ground_flare, "amb_handflare_smoke"};
-  }
-  if (low.find("campfire") != std::string::npos) {
-    return {"amb_fire_flame", "amb_fire_base", "amb_fire_smoke"};
-  }
-  if (low.find("chimney") != std::string::npos) {
-    return {"amb_ind_chimney_smoke_dark", "amb_ind_chimney_smoke_white", "amb_housesmoke"};
-  }
-  return {};
+std::vector<std::string> expand_composite_effect(const void* lib_owner, std::string_view effect_name) {
+  return resolve_composite_effect(lib_owner, effect_name);
 }
 
 namespace {
@@ -613,6 +569,8 @@ bool ParticleLibrary::load(const std::filesystem::path& media_dir, const std::fi
           const std::string_view view(reinterpret_cast<const char*>(res.data.data()), res.data.size());
           if (parse_particle_effect_xml(view, stem, def)) {
             effects_[stem] = std::move(def);
+          } else {
+            (void)register_composite_effect_xml(this, stem, view);
           }
         }
       } else if (base.size() > 4 && base.substr(base.size() - 4) == ".xds") {
@@ -642,6 +600,8 @@ bool ParticleLibrary::load(const std::filesystem::path& media_dir, const std::fi
             const std::string_view view(reinterpret_cast<const char*>(res.data.data()), res.data.size());
             if (parse_particle_effect_xml(view, stem, def)) {
               effects_[stem] = std::move(def);
+            } else {
+              (void)register_composite_effect_xml(this, stem, view);
             }
           }
         } else if (base.size() > 4 && base.substr(base.size() - 4) == ".xds") {
@@ -811,7 +771,7 @@ void ParticleSystem::rebuild_prepared_emitters() {
         }
         const std::string target_low = to_lower(target_eff);
         if (target_low == "amb_camera_flash") continue;
-        const auto expanded = expand_composite_effect(target_eff);
+        const auto expanded = expand_composite_effect(lib_, target_eff);
         pe.is_firework = (target_low.find("firework") != std::string::npos ||
                           to_lower(em.name).find("firework") != std::string::npos);
         pe.effects.reserve(expanded.size());
@@ -843,7 +803,7 @@ void ParticleSystem::rebuild_prepared_emitters() {
     pe.radius = em.radius;
     pe.retrigger_delay = std::max(em.retrigger_delay, 2.0f);
 
-    const auto expanded = expand_composite_effect(em.effect);
+    const auto expanded = expand_composite_effect(lib_, em.effect);
     const std::string eff_low = to_lower(em.effect);
     pe.is_firework = (eff_low.find("firework") != std::string::npos ||
                       to_lower(em.name).find("firework") != std::string::npos);
@@ -970,8 +930,7 @@ void ParticleSystem::spawn_one(const ParticleEffectDef& def, const std::array<fl
                       fwd);
 
   const float raw_spd = std::max(0.0f, def.velocity * (1.0f + rand_sym() * std::clamp(def.velocity_var, 0.0f, 0.8f)));
-  // Keep ambient world smoke/flare plumes drifting gently instead of firing like vertical rockets.
-  const float spd = world_ambient ? std::min(raw_spd, 4.5f) : raw_spd;
+  const float spd = std::min(raw_spd, 120.0f);
   const float inh = std::clamp(def.motion_influence * 0.01f, 0.0f, 1.0f) * def.motion_multiplier;
   p.vel = {
       dir[0] * spd + emitter_vel[0] * inh,
@@ -1023,11 +982,11 @@ void ParticleSystem::emit_world_continuous(const ParticleEffectDef& def, const s
                                            uint64_t emitter_key, bool is_point_emitter) {
   if (dt <= 0.0f || intensity_scale <= 0.01f) return;
   const bool slow_sky = (def.name == "amb_balloon" || def.name == "amb_lantern");
-  const float max_rate = slow_sky ? 0.75f : (is_point_emitter ? 8.5f : 14.0f);
+  const float max_rate = slow_sky ? 0.75f : 60.0f;
   const float rate = std::min(std::max(0.0f, def.quantity), max_rate) * std::clamp(intensity_scale, 0.0f, 1.25f);
   float& acc = accumulators_[emitter_key];
   acc += rate * dt;
-  const int to_spawn = std::min(int(acc), 6);
+  const int to_spawn = std::min(int(acc), 12);
   acc -= float(to_spawn);
   if (acc > 2.0f) acc = 2.0f;
   for (int i = 0; i < to_spawn; ++i) {
@@ -1085,19 +1044,19 @@ void ParticleSystem::update_vehicle(const VehicleVfxInput& in, float dt) {
         wh.contact_pos[2] + wh.surface_normal[2] * 0.14f - wh.wheel_forward[2] * 0.18f,
     };
     const std::array<float, 3> plume_dir = vec_norm({
-        wh.surface_normal[0] * 0.65f - wh.wheel_forward[0] * 0.75f,
-        wh.surface_normal[1] * 0.65f - wh.wheel_forward[1] * 0.75f + 0.25f,
-        wh.surface_normal[2] * 0.65f - wh.wheel_forward[2] * 0.75f,
+        wh.surface_normal[0] * 0.22f - wh.wheel_forward[0] * 0.92f,
+        wh.surface_normal[1] * 0.22f - wh.wheel_forward[1] * 0.92f + 0.05f,
+        wh.surface_normal[2] * 0.22f - wh.wheel_forward[2] * 0.92f,
     });
     const float speed_factor = std::clamp((wh.wheel_speed_mps - 2.0f) / 22.0f, 0.0f, 1.0f);
-    const float slip_factor = std::clamp((wh.slip_combined - 0.50f) / 1.10f, 0.0f, 1.0f);
+    const float slip_factor = std::clamp((wh.slip_combined - 0.85f) / 1.15f, 0.0f, 1.0f);
 
     const float wheel_gy = wh.contact_pos[1];
     // Asphalt tyre smoke: triggered above slip threshold.
     if (wh.surface.smoke_weight > 0.01f && slip_factor > 0.05f) {
       const float inten = slip_factor * wh.surface.smoke_weight;
       emit_continuous("smoke", patch, plume_dir, in.car_vel, dt, inten, key_base | (0x100u + uint64_t(w)), wheel_gy);
-      if (slip_factor > 0.45f) {
+      if (slip_factor > 0.65f) {
         static constexpr const char* kSmokeRims[4] = {"smokerim0", "smokerim1", "smokerim2", "smokerim3"};
         const char* rim_eff = lib_->find_effect(kSmokeRims[size_t(w) & 3u]) ? kSmokeRims[size_t(w) & 3u] : "smokerim0";
         emit_continuous(rim_eff, patch, plume_dir, in.car_vel, dt, inten * 0.6f,
@@ -1106,7 +1065,7 @@ void ParticleSystem::update_vehicle(const VehicleVfxInput& in, float dt) {
     }
 
     // Off-road dust, dirt, gravel, grass, leaves & litter plumes (scale with speed + slip).
-    const float offroad_drive = std::max(slip_factor, speed_factor * std::max(wh.surface.skid_min_intensity, 0.45f));
+    const float offroad_drive = std::max(slip_factor, speed_factor * std::max(wh.surface.skid_min_intensity, 0.25f));
     if (wh.surface.dust_weight > 0.01f && offroad_drive > 0.08f) {
       const char* primary_dust = "dust1";
       if (wh.surface.dust_variant == 3 && lib_->find_effect("dust3")) {
@@ -1229,7 +1188,9 @@ void ParticleSystem::spawn_collision_impact(const std::array<float, 3>& pos, con
     spawn_burst("sparkscollision", pos, dir, vel, int(10.0f * inten), inten, impact_gy);
     spawn_burst("sparks1", pos, dir, vel, int(8.0f * inten), inten, impact_gy);
   }
-  spawn_burst("smokecollision", pos, dir, vel, std::max(3, int(6.0f * inten)), inten * 0.85f, impact_gy);
+  if (rel_speed_mps > 26.0f) {
+    spawn_burst("smokecollision", pos, dir, vel, 2, inten * 0.25f, impact_gy);
+  }
   if (rel_speed_mps > 8.0f) {
     for (const char* deb : {"cardebris", "cardebris1", "cardebris_small", "s2s_impact"}) {
       if (lib_->find_effect(deb)) {
@@ -1238,12 +1199,9 @@ void ParticleSystem::spawn_collision_impact(const std::array<float, 3>& pos, con
       }
     }
   }
-  if (rel_speed_mps > 12.0f) {
+  if (rel_speed_mps > 24.0f) {
     if (lib_->find_effect("smokecollisionlinger")) {
-      spawn_burst("smokecollisionlinger", pos, dir, vel, std::max(3, int(4.0f * inten)), inten * 0.75f, impact_gy);
-    } else {
-      spawn_burst("smokecollision", pos, {0.0f, 1.0f, 0.0f}, vel, std::max(2, int(3.0f * inten)), inten * 0.65f,
-                  impact_gy);
+      spawn_burst("smokecollisionlinger", pos, dir, vel, 2, inten * 0.35f, impact_gy);
     }
   }
 }
@@ -1855,10 +1813,11 @@ void ParticleSystem::update_world_emitters(const std::array<float, 3>& focus_pos
     } else if (pe.volume == WorldEmitterVolume::kPlane) {
       spawn_p[0] += rand_sym() * pe.width * 0.5f;
       spawn_p[2] += rand_sym() * pe.length * 0.5f;
-    } else if (pe.volume == WorldEmitterVolume::kSphere && pe.radius > 0.1f && pe.radius < 25.0f) {
-      spawn_p[0] += rand_sym() * pe.radius * 0.5f;
-      spawn_p[1] += rand_sym() * pe.radius * 0.35f;
-      spawn_p[2] += rand_sym() * pe.radius * 0.5f;
+    } else if (pe.volume == WorldEmitterVolume::kSphere && pe.radius > 0.1f) {
+      const float sr = std::min(pe.radius, 80.0f);
+      spawn_p[0] += rand_sym() * sr * 0.5f;
+      spawn_p[1] += rand_sym() * sr * 0.35f;
+      spawn_p[2] += rand_sym() * sr * 0.5f;
     }
     return spawn_p;
   };
@@ -2086,35 +2045,11 @@ void ParticleSystem::step(float dt, const std::array<float, 3>& wind_dir, float 
       accel_y *= std::exp(-p.def->gravity_decay * p.age);
     }
     p.vel[1] += accel_y * step_dt;
-    if (p.world_ambient && g_xml <= 0.0f && p.vel[1] > 3.2f) {
-      p.vel[1] = 3.2f;
-    }
+    if (g_xml <= 0.0f && p.vel[1] > 40.0f) p.vel[1] = 40.0f;
 
-    // Exponential air friction drag honoring XML velocityKept speed floor when authored.
-    if (p.def->friction_strength > 0.001f) {
-      const float damp = std::exp(-p.def->friction_strength * 1.4f * step_dt);
-      const float spd2 = p.vel[0] * p.vel[0] + p.vel[1] * p.vel[1] + p.vel[2] * p.vel[2];
-      if (p.def->has_friction_vel_kept && p.def->friction_vel_kept > 0.0f && spd2 > 1e-6f) {
-        const float spd = std::sqrt(spd2);
-        const float kept = std::min(spd, p.def->friction_vel_kept);
-        const float new_spd = std::max(spd * damp, kept);
-        const float ratio = new_spd / spd;
-        p.vel[0] *= ratio;
-        p.vel[1] *= ratio;
-        p.vel[2] *= ratio;
-      } else {
-        p.vel[0] *= damp;
-        p.vel[1] *= damp;
-        p.vel[2] *= damp;
-      }
-    }
-
-    // Gentle wind drift & dispersion on lightweight smoke/dust/leaf particles (low positive gravity).
-    if (g_xml <= 80.0f && wind_speed > 0.01f) {
-      const float w_inf = (g_xml <= 0.0f) ? (p.world_ambient ? 0.55f : 0.35f) : 0.20f;
-      p.vel[0] += wind_dir[0] * wind_speed * w_inf * step_dt;
-      p.vel[2] += wind_dir[2] * wind_speed * w_inf * step_dt;
-    }
+    // Retail <Friction startFrom>, <Wind>, and <BubbleMotion> XML forces.
+    apply_particle_xml_ext_forces(*p.def, p.age, p.life, step_dt, p.world_ambient, wind_dir, wind_speed,
+                                  uint32_t(i * 2654435761u), p.vel);
 
     p.pos[0] += p.vel[0] * step_dt;
     p.pos[1] += p.vel[1] * step_dt;
@@ -2225,18 +2160,6 @@ void ParticleSystem::build_sprites(const std::array<float, 3>& eye_game, std::ve
       rgba[3] *= nf;
     }
 
-    // Constrain world-ambient flare & festival emitters to authentic FH1 billboard scales
-    // so ground activation flares and smoke plumes never expand into giant overlapping sheets.
-    if (p.world_ambient) {
-      const bool is_flare = (d.name.find("flare") != std::string::npos);
-      const float max_dim = is_flare ? (d.additive ? 1.55f : 2.10f) : 4.0f;
-      sx = std::min(sx, max_dim);
-      sy = std::min(sy, max_dim);
-      max_scr = std::min(max_scr, is_flare ? 0.28f : 0.40f);
-      if (is_flare) {
-        rgba[3] *= d.additive ? 0.62f : 0.72f;
-      }
-    }
     if (rgba[3] <= 0.004f) continue;
 
     ParticleSprite sp;
@@ -2249,22 +2172,18 @@ void ParticleSystem::build_sprites(const std::array<float, 3>& eye_game, std::ve
     sp.size_x = sx;
     sp.size_y = sy;
     sp.spin_rad = p.spin;
-    const bool is_soft = (d.shader_kind == ParticleShaderKind::kSoft ||
-                          d.shader_kind == ParticleShaderKind::kAnimatedSoft ||
-                          d.shader_kind == ParticleShaderKind::kAnimatedRowOnlySoft ||
-                          d.shader_kind == ParticleShaderKind::kGradientSoft ||
-                          p.world_ambient);
-    sp.soft_depth_m = is_soft ? 0.55f : 0.0f;
-    if (d.additive) {
-      // particle.vert skips pow(rgb, 2.2) when is_add is set; convert sRGB-authored
-      // additive XML / firework tints to linear so minor channels stay saturated
-      // instead of blowing out to white under *2.2 + bloom + filmic tonemapping.
-      for (int c = 0; c < 3; ++c) {
-        const float v_srgb = std::clamp(rgba[c], 0.0f, 1.0f);
-        rgba[c] = (v_srgb <= 0.04045f) ? (v_srgb / 12.92f) : std::pow((v_srgb + 0.055f) / 1.055f, 2.4f);
-      }
+    const bool is_soft =
+        (d.shader_kind == ParticleShaderKind::kSoft || d.shader_kind == ParticleShaderKind::kAnimatedSoft ||
+         d.shader_kind == ParticleShaderKind::kAnimatedRowOnlySoft ||
+         d.shader_kind == ParticleShaderKind::kGradientSoft);
+    sp.soft_depth_m = is_soft ? std::clamp(d.density > 0.01f ? d.density : 1.0f, 0.05f, 3.5f) : 0.0f;
+    // Retail particle setup linearizes XML RGBStart/Mid/End by pow(c, 2.0) uniformly for alpha & additive.
+    for (int c = 0; c < 3; ++c) {
+      const float vc = std::clamp(rgba[c], 0.0f, 1.0f);
+      rgba[c] = vc * vc;
     }
     sp.rgba = rgba;
+    sp.age_u = u;
     sp.light_influence = d.light_influence;
     sp.headlight_power = d.headlight_power;
     sp.max_screen_size = max_scr;

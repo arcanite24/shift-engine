@@ -41,6 +41,11 @@ class BorrowedVulkanBridge {
   static bool prewarm_targets_ex(Renderer& r, uint32_t width, uint32_t height, VkFormat format,
                                  bool want_motion_vectors, std::string& error);
   static void reset_auto_exposure(Renderer& r);
+  static void bind_render_thread(Renderer& r);
+  static void reset_motion_history(Renderer& r);
+  static void sync_stepped_motion_history(Renderer& r, bool stepped, float saved_prev_vp[16],
+                                          Renderer::MotionSceneState& saved_prev_scene, bool& saved_valid,
+                                          float saved_post_prev_vp[16], bool& saved_post_valid);
   static bool record_borrowed_frame(Renderer& r, LumReadbackState& lum, const ShiftRenderTargetDesc& target,
                                     const FrameConstants& fc, bool want_motion_vectors, bool hud_only_diff,
                                     ShiftRenderFrameOutput& out, std::string& error);

@@ -569,7 +569,7 @@ int main() {
       CHECK(dls.shadows == "high");
       CHECK(dls.bloom_mode == 1);
       CHECK(dls.graphics.msaa == 4u);
-      CHECK(std::fabs(dls.graphics.anisotropy - 4.0f) < 0.1f);
+      CHECK(std::fabs(dls.graphics.anisotropy - 16.0f) < 0.1f);
       CHECK(dls.graphics.ssao == carview::modern::SsaoQuality::kOff);
       CHECK(dls.graphics.contact_shadows == carview::modern::ContactShadows::kOff);
       CHECK(!dls.graphics.hex_tiling);
@@ -577,7 +577,7 @@ int main() {
       CHECK(dls.graphics.shadow_pcss == carview::modern::ShadowPcss::kOff);
       CHECK(dls.graphics.ssr == carview::modern::SsrQuality::kOff);
       CHECK(dls.graphics.volumetric_fog == carview::modern::VolumetricFog::kOff);
-      CHECK(!dls.graphics.car_detail);
+      CHECK(dls.graphics.car_detail && dls.graphics.max_lod);
     }
     carview::SettingsPage preset_p;
     preset_p.load({"--preset", "ultra"});

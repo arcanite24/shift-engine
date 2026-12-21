@@ -371,6 +371,15 @@ size_t apply_hide_sphere(HiddenSphereRec& hs, const std::vector<uint64_t>& keys,
   const float pad_xz = std::max(hs.radius, 4.0f) + 1.5f;
   const float pad_y_lo = std::max(hs.radius + 3.0f, 5.0f);
   const float pad_y_hi = std::max(hs.radius + 6.0f, 26.0f);
+  auto member_matches = [](int32_t filter, int32_t member) -> bool {
+    if (filter == -1) return true;
+    if (filter == -2) {
+      // Retail Colorado barn-find derelict car .rmb.bin members (9 cars).
+      return member == 6380 || member == 6381 || member == 6382 || member == 6383 || member == 6384 || member == 6431 ||
+             member == 6473 || member == 6640 || member == 6647;
+    }
+    return member == filter;
+  };
   size_t hidden = 0;
   std::vector<std::array<float, 3>> matched_origins;
   bool origin_hit = false;
@@ -378,6 +387,7 @@ size_t apply_hide_sphere(HiddenSphereRec& hs, const std::vector<uint64_t>& keys,
   visit_overlapping_draws(draw_bounds, by_draw_key, keys, hs.pos, pad_xz, pad_y_lo, pad_y_hi, lookup_index_base,
                           [&](std::vector<PropSpan>& spans, uint32_t idx_base) {
                             for (auto& sp : spans) {
+                              if (!member_matches(hs.rmb_member_filter, sp.rmb_member)) continue;
                               if (!prop_span_matches_origin(sp, hs.pos, hs.radius, hs.wide_origin || hs.persistent))
                                 continue;
                               origin_hit = true;
@@ -397,6 +407,7 @@ size_t apply_hide_sphere(HiddenSphereRec& hs, const std::vector<uint64_t>& keys,
         [&](std::vector<PropSpan>& spans, uint32_t idx_base) {
           for (auto& sp : spans) {
             if (sp.hidden) continue;
+            if (!member_matches(hs.rmb_member_filter, sp.rmb_member)) continue;
             if (!prop_span_matches_colocated_compact(sp, hs.pos) && !span_matches_any_origin(sp, matched_origins))
               continue;
             sp.hidden = true;
@@ -414,6 +425,7 @@ size_t apply_hide_sphere(HiddenSphereRec& hs, const std::vector<uint64_t>& keys,
   visit_overlapping_draws(draw_bounds, by_draw_key, keys, hs.pos, pad_xz, pad_y_lo, pad_y_hi, lookup_index_base,
                           [&](std::vector<PropSpan>& spans, uint32_t idx_base) {
                             for (auto& sp : spans) {
+                              if (!member_matches(hs.rmb_member_filter, sp.rmb_member)) continue;
                               if (sp.hidden || !prop_span_matches_aabb_fallback(sp, hs.pos, 0.85f)) continue;
                               sp.hidden = true;
                               hs.used_aabb_fallback = true;
@@ -428,6 +440,7 @@ size_t apply_hide_sphere(HiddenSphereRec& hs, const std::vector<uint64_t>& keys,
   visit_overlapping_draws(draw_bounds, by_draw_key, keys, hs.pos, prop_pad_xz, pad_y_lo + 10.0f, pad_y_hi,
                           lookup_index_base, [&](std::vector<PropSpan>& spans, uint32_t idx_base) {
                             for (auto& sp : spans) {
+                              if (!member_matches(hs.rmb_member_filter, sp.rmb_member)) continue;
                               if (sp.hidden || !span_matches_any_origin(sp, fb_origins)) continue;
                               sp.hidden = true;
                               queue_zero(idx_base + sp.rel_index_offset, sp.index_count);
@@ -495,12 +508,27 @@ void SmashHideTracker::install_spans(std::vector<std::pair<uint64_t, std::vector
 size_t SmashHideTracker::hide_near(const std::array<float, 3>& game_pos, float radius_m, bool persistent,
                                    const std::vector<uint64_t>& resident_draw_keys,
                                    const std::function<bool(uint64_t, uint32_t&)>& lookup_index_base,
-                                   const std::function<void(uint32_t, uint32_t)>& queue_zero,
-                                   bool wide_origin) {
+                                   const std::function<void(uint32_t, uint32_t)>& queue_zero, bool wide_origin,
+                                   int32_t rmb_member_filter) {
   if (radius_m <= 0.0f) return 0;
   const float r = std::max(0.5f, radius_m);
   const bool eff_wide = wide_origin || persistent;
-  active_spheres.push_back({game_pos, r, persistent, eff_wide, false, false});
+  size_t sphere_idx = active_spheres.size();
+  for (size_t i = 0; i < active_spheres.size(); ++i) {
+    auto& ex = active_spheres[i];
+    if (ex.rmb_member_filter != rmb_member_filter) continue;
+    const float dx = ex.pos[0] - game_pos[0], dy = ex.pos[1] - game_pos[1], dz = ex.pos[2] - game_pos[2];
+    if (dx * dx + dz * dz <= 0.25f * 0.25f && std::fabs(dy) <= 0.5f) {
+      ex.radius = std::max(ex.radius, r);
+      ex.persistent = ex.persistent || persistent;
+      ex.wide_origin = ex.wide_origin || eff_wide;
+      sphere_idx = i;
+      break;
+    }
+  }
+  if (sphere_idx == active_spheres.size()) {
+    active_spheres.push_back({game_pos, r, persistent, eff_wide, false, false, rmb_member_filter});
+  }
   if (active_spheres.size() > 2048) {
     // Only prune oldest non-persistent spheres so broken discount signs are never evicted.
     size_t to_remove = 512;
@@ -512,6 +540,7 @@ size_t SmashHideTracker::hide_near(const std::array<float, 3>& game_pos, float r
                          return true;
                        }),
         active_spheres.end());
+    sphere_idx = active_spheres.size() - 1;
   }
   if (resident_draw_keys.empty()) return 0;
 
@@ -529,15 +558,15 @@ size_t SmashHideTracker::hide_near(const std::array<float, 3>& game_pos, float r
     unique_keys.push_back(key);
   }
   if (unique_keys.empty()) return 0;
-  return apply_hide_sphere(active_spheres.back(), unique_keys, draw_bounds, by_draw_key, lookup_index_base, queue_zero,
-                           false);
+  return apply_hide_sphere(active_spheres[sphere_idx], unique_keys, draw_bounds, by_draw_key, lookup_index_base,
+                           queue_zero, false);
 }
 
 size_t SmashHideTracker::unhide_near(const std::array<float, 3>& game_pos, float radius_m,
                                      const std::vector<uint64_t>& resident_draw_keys,
                                      const std::function<bool(uint64_t, uint32_t&)>& lookup_index_base,
                                      const std::function<void(uint32_t, const std::vector<uint32_t>&)>& queue_restore,
-                                     bool include_persistent) {
+                                     bool include_persistent, int32_t rmb_member_filter) {
   if (radius_m <= 0.0f) return 0;
   const float r = std::max(0.5f, radius_m);
 
@@ -546,6 +575,7 @@ size_t SmashHideTracker::unhide_near(const std::array<float, 3>& game_pos, float
       std::remove_if(active_spheres.begin(), active_spheres.end(),
                      [&](const HiddenSphereRec& hs) {
                        if (hs.persistent && !include_persistent) return false;
+                       if (rmb_member_filter != -1 && hs.rmb_member_filter != rmb_member_filter) return false;
                        const float dx = hs.pos[0] - game_pos[0];
                        const float dy = hs.pos[1] - game_pos[1];
                        const float dz = hs.pos[2] - game_pos[2];
@@ -580,6 +610,12 @@ size_t SmashHideTracker::unhide_near(const std::array<float, 3>& game_pos, float
       // (such as a persistent discount sign or an adjacent still-broken prop's companion).
       bool still_hidden = false;
       for (const auto& hs : active_spheres) {
+        if (hs.rmb_member_filter >= 0 && sp.rmb_member != hs.rmb_member_filter) continue;
+        if (hs.rmb_member_filter == -2 && !(sp.rmb_member == 6380 || sp.rmb_member == 6381 || sp.rmb_member == 6382 ||
+                                            sp.rmb_member == 6383 || sp.rmb_member == 6384 || sp.rmb_member == 6431 ||
+                                            sp.rmb_member == 6473 || sp.rmb_member == 6640 || sp.rmb_member == 6647)) {
+          continue;
+        }
         if (prop_span_matches_origin(sp, hs.pos, hs.radius, hs.wide_origin || hs.persistent) ||
             (hs.origin_matched && prop_span_matches_colocated_compact(sp, hs.pos)) ||
             ((hs.used_aabb_fallback || hs.persistent || hs.wide_origin) &&
@@ -626,6 +662,17 @@ bool SmashHideTracker::point_hidden_xz(float gx, float gy, float gz, float pad_m
     if (dy >= -1.5f && dy <= 26.0f) return true;
   }
   return false;
+}
+
+void sort_draw_table(std::vector<DrawGpu>& rows) {
+  auto tier = [](float far_lvl) -> uint32_t { return (far_lvl < 0.5f) ? 0u : ((far_lvl < 1.5f) ? 1u : 2u); };
+  std::sort(rows.begin(), rows.end(), [&](const DrawGpu& a, const DrawGpu& b) {
+    if (a.draw[3] != b.draw[3]) return a.draw[3] < b.draw[3];
+    const uint32_t ta = tier(a.params[2]), tb = tier(b.params[2]);
+    if (ta != tb) return ta < tb;
+    if (a.params[1] != b.params[1]) return a.params[1] < b.params[1];
+    return a.tex0[0] < b.tex0[0];
+  });
 }
 
 }  // namespace carview::gpuworld

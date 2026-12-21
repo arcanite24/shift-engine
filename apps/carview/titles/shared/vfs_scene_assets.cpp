@@ -1,6 +1,7 @@
 // ForzaTech / VFS asset loaders bridging shift_vfs, IRacingCatalog, and IWorldBackend
 // into the title-agnostic Showroom-backed SceneHost.
 #include "render/scene_host.h"
+#include "render/scene_host_guest_cloner.h"
 
 #include <algorithm>
 #include <array>
@@ -294,11 +295,9 @@ bool SceneHost::register_uploaded_guest_car(VfsCarBakeBundle&& bundle, std::uniq
   const size_t idx = cars_.size();
   store_vfs_car_paint(this, idx, std::move(bundle.paint));
   CarAssetSlot slot{};
-  slot.car = std::move(bundle.car);
-  slot.wheel = std::move(bundle.wheel);
-  slot.tyre = std::move(bundle.tyre);
-  slot.tyre_textures = std::move(bundle.tyre_textures);
-  slot.shared = std::move(bundle.shared);
+  slot.bakes = std::make_shared<SharedCarBakes>(SharedCarBakes{std::move(bundle.car), std::move(bundle.wheel),
+                                                               std::move(bundle.tyre), std::move(bundle.tyre_textures),
+                                                               std::move(bundle.shared)});
   slot.stats = std::move(bundle.stats);
   slot.body_lift_y = bundle.body_lift_y;
   slot.is_slod = prefer_slod;

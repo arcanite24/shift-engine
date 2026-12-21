@@ -3,7 +3,6 @@
 #pragma once
 
 #include <array>
-#include <cstdint>
 #include <filesystem>
 #include <string>
 #include <unordered_set>
@@ -11,11 +10,13 @@
 
 #include "drive/surface_types.h"
 #include "drive/vehicle.h"
+#include "forzatech_crowd_flashes.h"
+#include "forzatech_vfx_surface.h"
+#include "forzatech_world_anim_worker.h"
 #include "freeroam/collectibles.h"
 #include "shift/forzatech_render_api.h"
 #include "world/smashables.h"
 #include "world/tod.h"
-#include "world/vfx.h"
 #include "world/world_anim.h"
 
 namespace carview {
@@ -34,19 +35,25 @@ class ForzaTechWorldLife {
   ForzaTechWorldLife();
   ~ForzaTechWorldLife();
 
-  void init(const std::filesystem::path& game_root, const std::string& world_name, bool showroom_mode,
-            const world::TodSystem* tod_system, const world::CircuitTrackLighting* lighting, carview::SceneHost& scene);
+  void init(const std::filesystem::path& game_root, const std::string& world_name, const std::string& default_world,
+            bool showroom_mode, const world::TodSystem* tod_system, const world::CircuitTrackLighting* lighting,
+            carview::SceneHost& scene, const std::string& game_id = "fh1");
 
   void on_world_stream_swapped(carview::SceneHost& scene);
   void set_active_route(int route);
   void trigger_collision_vfx(const double pos[3], const float normal[3], const float vel[3], float rel_speed_mps,
                              bool should_spark, bool glass_shatter);
+  void trigger_collision_vfx_ex(const double pos[3], const float normal[3], const float vel[3], float rel_speed_mps,
+                                int32_t surface_index, bool is_scrape, bool glass_shatter);
+  void trigger_world_vfx(uint32_t kind, const double pos[3], const float dir[3], float intensity);
 
   void update_and_push(const ShiftFrameDesc& frame, float tod_hour, const std::array<float, 3>& wind_dir,
-                       const drive::Ground* ground, carview::Renderer& renderer, carview::SceneHost& scene);
+                       const drive::Ground* ground, std::shared_ptr<const drive::Ground> ground_shared,
+                       carview::Renderer& renderer, carview::SceneHost& scene);
 
   uint32_t live_particle_count() const { return static_cast<uint32_t>(particle_sys_.live_count()); }
-  uint32_t skid_segment_count() const { return static_cast<uint32_t>(skid_sys_.segment_count()); }
+  uint32_t consume_firework_detonations() { return particle_sys_.consume_firework_detonations(); }
+  uint32_t skid_segment_count() const { return static_cast<uint32_t>(last_skid_count_); }
   uint32_t active_debris_count() const { return static_cast<uint32_t>(smash_world_.active_dynamic_count()); }
   uint32_t broken_prop_count() const { return static_cast<uint32_t>(smash_world_.broken_prop_count()); }
   bool vfx_ready() const { return vfx_atlas_ready_; }
@@ -61,19 +68,25 @@ class ForzaTechWorldLife {
                                        bool& out_want_skid) const;
   void step_vehicles_vfx(const ShiftFrameDesc& frame, float dt, const drive::Ground* ground, carview::SceneHost& scene);
   void step_smashables(const ShiftFrameDesc& frame, float dt, const drive::Ground* ground, carview::SceneHost& scene);
+  void step_guest_smashables(const ShiftFrameDesc& frame, carview::SceneHost& scene);
+  void sync_hidden_world_objects(const ShiftFrameDesc& frame, carview::SceneHost& scene);
   void step_discount_signs(const ShiftCarState& player, const drive::Vehicle::Pose& pose, float dt,
                            carview::SceneHost& scene);
   void ensure_airwalker_texture(carview::SceneHost& scene);
-  void append_runtime_pgeos(const ShiftFrameDesc& frame, const drive::Ground* ground);
-  void push_world_anim(const ShiftFrameDesc& frame, const drive::Ground* ground, carview::Renderer& renderer,
+  void push_debris_mesh(bool mesh_updated, carview::SceneHost& scene);
+  void push_world_anim(const ShiftFrameDesc& frame, const drive::Ground* ground,
+                       const std::shared_ptr<const drive::Ground>& ground_shared, carview::Renderer& renderer,
                        carview::SceneHost& scene);
 
   world::ParticleLibrary vfx_lib_;
   world::ParticleSystem particle_sys_;
   world::SkidMarkSystem skid_sys_;
   world::AnimatedWorldSystem anim_world_;
+  ForzaTechWorldAnimWorker anim_worker_;
+  ForzaTechCrowdFlashes crowd_flashes_;
   world::SmashableWorld smash_world_;
   freeroam::Collectibles collectibles_;
+  ForzaTechSurfaceVfxTable fh1_surfaces_;
   drive::SurfacePhysicsTable surface_table_;
   drive::Vehicle smash_proxy_veh_;
 
@@ -102,7 +115,12 @@ class ForzaTechWorldLife {
   }};
   float player_wrad_ = 0.33f;
   size_t last_skid_count_ = 0;
+  uint64_t last_skid_rev_ = 0u;
+  uint64_t last_skid_hash_ = 0u;
+  uint64_t last_runtime_pgeo_sig_ = 0u;
+  float pgeo_pulse_accum_s_ = 0.0f;
   float anim_accum_s_ = 0.0f;
+  float mesh_accum_s_ = 0.0f;
   std::array<double, 3> last_anim_eye_{0.0, 0.0, 0.0};
 
   std::vector<world::SkidVertex> asphalt_skids_;
@@ -114,10 +132,17 @@ class ForzaTechWorldLife {
   std::vector<world::DebrisVertex> anim_debris_;
   std::vector<world::SpectatorVertex> spec_verts_;
   std::vector<std::array<float, 4>> spec_shadows_;
+  std::vector<world::AnimatedPgeoInstance> base_pgeo_insts_;
   std::vector<world::AnimatedPgeoInstance> pgeo_insts_;
+  bool had_runtime_pgeos_ = false;
+  std::shared_ptr<const std::vector<world::GuestCrowdSpectator>> guest_crowds_;
+  uint64_t last_crowd_hash_ = 0u;
+  bool has_guest_crowds_ = false;
   std::unordered_set<uint32_t> smash_tex_uploaded_;
+  std::unordered_set<uint32_t> smash_tex_requested_;
   std::unordered_set<uint32_t> smash_tex_failed_;
   std::vector<uint8_t> sign_smashed_;
+  std::vector<ShiftHiddenWorldObject> applied_hidden_objs_;
   std::array<uint64_t, world::SkidMarkSystem::kMaxSkidVehicles> skid_slot_ids_{};
   std::array<uint32_t, world::SkidMarkSystem::kMaxSkidVehicles> skid_slot_stamp_{};
   uint32_t skid_frame_stamp_ = 0u;

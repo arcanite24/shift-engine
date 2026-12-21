@@ -55,6 +55,12 @@ layout(set = 0, binding = 0) uniform Frame {
   vec4 phase_b_params;
 } frame;
 
+struct WorldMaterialGpu {
+  vec4 c0, c1, c2, c3, c4, c5, aux;
+  uvec4 meta;
+};
+layout(std430, set = 0, binding = 12) readonly buffer WorldMaterials { WorldMaterialGpu world_materials[]; };
+
 #ifdef GPU_DRIVEN
 // The GPU-driven world (world_gpu.cpp): the draw index is the instance (the
 // indirect command's firstInstance); the per-draw values come from a table.
@@ -142,6 +148,25 @@ layout(location = 4) out vec4 v_colour;
 layout(location = 5) flat out vec2 v_fade;
 layout(location = 7) out vec2 v_uv2;
 layout(location = 8) flat out float v_emissive_thresh;
+layout(location = 9) out vec4 v_tangent;
+layout(location = 10) flat out uint v_mat_id;
+
+vec3 unpack_oct_tangent_s16(int packed) {
+  int u = packed & 0xFFFF;
+  int ix = (u & 0xFF);
+  if (ix >= 128) ix -= 256;
+  int iy = ((u >> 8) & 0xFF);
+  if (iy >= 128) iy -= 256;
+  vec2 o = vec2(float(ix), float(iy)) / 127.0;
+  float oz = 1.0 - abs(o.x) - abs(o.y);
+  vec2 xy = o;
+  if (oz < 0.0) {
+    xy += vec2(xy.x >= 0.0 ? oz : -oz, xy.y >= 0.0 ? oz : -oz);
+  }
+  vec3 v = vec3(xy, oz);
+  float l2 = dot(v, v);
+  return l2 > 1e-8 ? (v * inversesqrt(l2)) : vec3(1.0, 0.0, 0.0);
+}
 
 void main() {
 #ifdef GPU_DRIVEN
@@ -162,6 +187,14 @@ void main() {
   // up to 2^24, whereas adding 0.5 to odd flags >= 2^23 (kFlagEmissiveMap | kFlagTextured)
   // rounds to even, clearing kFlagTextured (bit 0) and spuriously setting kFlagSky (bit 1).
   uint flags = uint(round(draw.params.y));
+#ifdef GPU_DRIVEN
+  uint mat_id = floatBitsToUint(items[did].box_min.w);
+#else
+  uint mat_id = ((flags & kFlagWater) != 0u) ? floatBitsToUint(draw.tint.w) : 0u;
+#endif
+  if (mat_id >= 4096u) mat_id = 0u;
+  v_mat_id = mat_id;
+  v_tangent = vec4(0.0);
   if (kWorldVertMode != 0) {
     // Dedicated shadow vertex fast path (1 = opaque depth-only, 2 = cutout depth+uv0):
     // strips emissive sin() hash, sky, water, billboard, wind sway, normal transforms, and unused varyings.
@@ -175,7 +208,7 @@ void main() {
       float e = smoothstep(frame.world_fade.z, frame.world_fade.w, d);
       sh_hidden = (flags & kFlagLodNear) != 0u ? s >= 1.0 : e >= 1.0 || ((flags & kFlagLodFar) != 0u && s <= 0.0);
     }
-    gl_Position = sh_hidden ? vec4(2.0, 2.0, 2.0, 1.0) : (frame.view_projection * sh_world);
+    gl_Position = sh_hidden ? vec4(uintBitsToFloat(0x7FC00000u)) : (frame.view_projection * sh_world);
     v_uv0 = (kWorldVertMode == 2) ? in_uv0 : vec2(0.0);
     v_position = vec3(0.0);
     v_normal = vec3(0.0);
@@ -226,7 +259,7 @@ void main() {
   // while fading smashable debris (params.w == 0.5) never pops out in daylight.
   if ((flags & kFlagVertexLit) != 0u && draw.params.w > 0.75 && in_colour.a > 0.01 && in_colour.a < 0.22 &&
       frame.sky_color.w < 0.08) {
-    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    gl_Position = vec4(uintBitsToFloat(0x7FC00000u));
     v_position = vec3(0.0);
     v_normal = vec3(0.0);
     v_uv0 = vec2(0.0);
@@ -236,14 +269,17 @@ void main() {
     return;
   }
   if ((flags & kFlagWater) != 0u) {
-    // LAKE_ANIM_NORM_OPAC_REFL_3 vertex wave height displacement driven by real-time seconds,
-    // vertex alpha phase, and vertex red amplitude mask (guarded on UV-less white fallback meshes).
+    // LAKE_ANIM_NORM_OPAC_REFL_3 vertex wave height displacement driven by authored vc360_3.xy
+    // (calm ponds have waveAmp == 0.0; lakes use 0.05 / 1.0).
+    WorldMaterialGpu wmat = world_materials[mat_id];
+    float wave_amp = ((wmat.meta.x & 32768u) != 0u) ? wmat.aux.x : 0.05;
+    float wave_spd = ((wmat.meta.x & 32768u) != 0u) ? wmat.aux.y : 1.0;
     bool has_water_attr = (in_colour.r < 0.995 || in_colour.g < 0.995 || in_colour.b < 0.995 || in_colour.a < 0.995) ||
                           (dot(in_uv0, in_uv0) > 1e-6);
-    if (has_water_attr && in_colour.r > 0.001) {
+    if (has_water_attr && in_colour.r > 0.001 && abs(wave_amp) > 1e-5) {
       const float kPiW = 3.14159265;
-      float phase = mod(10.0 * in_colour.a - 5.0 + frame.env_basis_x.w + kPiW, 2.0 * kPiW) - kPiW;
-      in_pos.y += 0.05 * in_colour.r * sin(phase);
+      float phase = mod(10.0 * in_colour.a - 5.0 + wave_spd * frame.env_basis_x.w + kPiW, 2.0 * kPiW) - kPiW;
+      in_pos.y += wave_amp * in_colour.r * sin(phase);
     }
   }
   vec4 world = draw.model * vec4(in_pos, 1.0);
@@ -260,7 +296,7 @@ void main() {
     v_fade = vec2(s, e);
     bool hidden = (flags & kFlagLodNear) != 0u ? s >= 1.0 : e >= 1.0 || ((flags & kFlagLodFar) != 0u && s <= 0.0);
     if (hidden) {
-      gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+      gl_Position = vec4(uintBitsToFloat(0x7FC00000u));
       v_position = vec3(0.0);
       v_normal = vec3(0.0);
       v_uv0 = vec2(0.0);
@@ -271,6 +307,43 @@ void main() {
     }
   }
   if ((flags & kFlagBillboard) != 0u) {
+    if ((flags & kFlagGrass) != 0u) {
+      // Retail FH1 CProceduralVegetation (kind-2 .pgeo) screen-facing grass/shrub billboard:
+      // exact FadeValues collapse past fade_end, horizontal cross(N, CamLook), vertical world +Y, zero wind sway.
+      vec3 to_eye_v = frame.eye.xyz - world.xyz;
+      float eye_dist_v = length(to_eye_v);
+      float fade_start = draw.tint.z;
+      float fade_end = max(draw.tint.w, fade_start + 0.001);
+      float veg_fade = 1.0 - clamp((eye_dist_v - fade_start) / (fade_end - fade_start), 0.0, 1.0);
+      if (veg_fade <= 0.001) {
+        gl_Position = vec4(uintBitsToFloat(0x7FC00000u));
+        v_position = vec3(0.0);
+        v_normal = vec3(0.0);
+        v_uv0 = vec2(0.0);
+        v_uv1 = vec2(0.0);
+        v_uv2 = vec2(0.0);
+        v_colour = vec4(0.0);
+        v_fade = vec2(0.0);
+        return;
+      }
+      vec3 surf_n = dot(in_normal.xyz, in_normal.xyz) > 1e-4 ? normalize(normal_matrix * in_normal.xyz)
+                                                             : normalize(draw.up.xyz);
+      vec3 cam_look = eye_dist_v > 1e-4 ? (-to_eye_v / eye_dist_v) : vec3(0.0, 0.0, 1.0);
+      vec3 r_v = cross(surf_n, cam_look);
+      float rlen_v = length(r_v);
+      r_v = rlen_v > 1e-4 ? (r_v / rlen_v) : vec3(1.0, 0.0, 0.0);
+      vec3 up_v = normalize(draw.up.xyz);
+      world.xyz += r_v * in_uv1.x + up_v * in_uv1.y;
+      v_position = world.xyz;
+      v_normal = surf_n;
+      v_uv0 = in_uv0;
+      v_uv1 = in_uv1;
+      v_uv2 = vec2(0.0);
+      v_colour = in_colour;
+      v_fade = vec2(veg_fade, 0.0);
+      gl_Position = frame.view_projection * world;
+      return;
+    }
     // A tree sprite (WORLD-MATERIALS, Tree billboards): the base point B,
     // the trunk axis U in the normal, the corner's offset in uv1. Width
     // runs along R, at right angles to U and to the direction to the
@@ -293,7 +366,7 @@ void main() {
       float e = smoothstep(far_start, far_end, eye_dist);
       v_fade = vec2(s, e);
       if (s <= 0.001 || e >= 0.999) {
-        gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+        gl_Position = vec4(uintBitsToFloat(0x7FC00000u));
         v_position = vec3(0.0);
         v_normal = vec3(0.0);
         v_uv0 = vec2(0.0);
@@ -306,26 +379,8 @@ void main() {
     vec3 r = cross(u, to_eye);
     float len = length(r);
     r = len > 1e-4 ? r / len : vec3(1.0, 0.0, 0.0);
-    vec3 bb_sway = vec3(0.0);
-    float t_bb = frame.env_basis_x.w;
-    float wspd_raw, wamp_raw;
-    resolve_wind_params(wspd_raw, wamp_raw);
-    float wspd_bb = max(wspd_raw, 0.4);
-    float wamp_bb = clamp(wamp_raw, 0.0, 0.85);
-    if (in_uv1.y > 0.01 && wamp_bb > 0.001 && eye_dist < 260.0) {
-      vec2 w_xz = dynamic_wind_xz(t_bb, wspd_bb);
-      vec3 wind_world = frame.env_basis_x.xyz * w_xz.x + frame.env_basis_z.xyz * w_xz.y;
-      wind_world -= u * dot(wind_world, u);
-      float wlen = length(wind_world);
-      vec3 wind_dir = wlen > 1e-4 ? (wind_world / wlen) : r;
-      vec3 wind_side = cross(u, wind_dir);
-      float phase = dot(in_pos.xz, w_xz * 0.20) - t_bb * wspd_bb * 1.15;
-      float gust = sin(phase) + 0.35 * sin(phase * 2.3 + 1.1);
-      float cross_gust = sin(phase * 1.47 + 2.4) * 0.22;
-      float amp = wamp_bb * min(in_uv1.y * 0.045, 0.40);
-      bb_sway = (wind_dir * gust + wind_side * cross_gust) * amp;
-    }
-    world.xyz += r * in_uv1.x + u * in_uv1.y + bb_sway;
+    // Retail TREE_BILLBOARD has zero artificial wind sway.
+    world.xyz += r * in_uv1.x + u * in_uv1.y;
     v_position = world.xyz;
     v_normal = normalize(u * 0.65 + normalize(to_eye + vec3(0.0, 0.001, 0.0)) * 0.35);
     v_uv0 = in_uv0;
@@ -378,54 +433,78 @@ void main() {
       } else {
         world.xyz += wind_dir * bend_amp;
       }
-      // High-frequency leaf-edge flutter weighted by vertex colour along vertex normal and +Y.
-      float leaf_w = dot(in_colour.rgb, vec3(0.3333));
-      vec3 n_dir = dot(v_normal, v_normal) > 1e-4 ? normalize(v_normal) : wind_dir;
-      float flutter_n = (w_leaf.z * 2.0 - 1.0) * 0.026 * w_scale;
-      float flutter_y = (w_leaf.w * 2.0 - 1.0) * 0.018 * w_scale;
-      world.xyz += (n_dir * flutter_n + up_v * flutter_y) * leaf_w;
+      // High-frequency leaf-edge flutter on TREE_* canopies only (skipped on DIFF_TREEBEND* trunks).
+      const uint wmf_v = world_materials[v_mat_id].meta.x;
+      if ((wmf_v & (1u << 17)) == 0u) {
+        float leaf_w = dot(in_colour.rgb, vec3(0.3333));
+        vec3 n_dir = dot(v_normal, v_normal) > 1e-4 ? normalize(v_normal) : wind_dir;
+        float flutter_n = (w_leaf.z * 2.0 - 1.0) * 0.026 * w_scale;
+        float flutter_y = (w_leaf.w * 2.0 - 1.0) * 0.018 * w_scale;
+        world.xyz += (n_dir * flutter_n + up_v * flutter_y) * leaf_w;
+      }
       v_position = world.xyz;
     }
   } else if ((flags & kFlagAnimFlag) != 0u) {
-    // Waving flag cloth displacement (ANIM_FLAG*): pin pole side (uv0.x ~ 0 / low vertex-alpha weight),
-    // ripple free edge smoothly along a horizontal wind-perpendicular axis so curved feather flags never shred.
+    // Separate retail BUNTING_* vs ANIM_FLAG_* cloth displacement; never displace along +/-v_normal
+    // (which turns 2-sided overhead banners like OBJ_FEST_BannerSingleLane inside-out).
     vec3 flag_to_eye = world.xyz - frame.eye.xyz;
-    if (dot(flag_to_eye, flag_to_eye) < 110.0 * 110.0) {
+    if (dot(flag_to_eye, flag_to_eye) < 160.0 * 160.0) {
       float t = frame.env_basis_x.w;
-      float wspd_raw, wamp_raw;
-      resolve_wind_params(wspd_raw, wamp_raw);
-      float wspd = clamp(max(wspd_raw, 0.8), 0.8, 2.2);
-      float wamp = clamp(wamp_raw, 0.05, 0.45);
-      vec2 w_xz = dynamic_wind_xz(t, wspd);
-      float pin = clamp(in_uv0.x, 0.0, 1.0) * smoothstep(0.0, 0.25, max(in_colour.a, in_uv0.x));
-      float phase = dot(in_pos.xyz, vec3(w_xz.x * 1.35, 0.65, w_xz.y * 1.35));
-      float wave = sin(t * (2.6 + wspd * 1.4) - phase) + 0.25 * sin(t * 5.4 - phase * 1.6);
-      vec3 horiz_n = vec3(v_normal.x, 0.0, v_normal.z);
-      vec3 fallback_dir = normalize(frame.env_basis_x.xyz * w_xz.x + frame.env_basis_z.xyz * w_xz.y);
-      vec3 wave_dir = length(horiz_n) > 0.15 ? normalize(horiz_n) : fallback_dir;
-      world.xyz += wave_dir * (wave * pin * (0.025 + wamp * 0.07));
+      const uint wmf_c = world_materials[v_mat_id].meta.x;
+      vec3 up_c = normalize(draw.up.xyz);
+      vec3 prop_orig = in_pos + vec3(in_centre.xyz) * 0.1;
+      vec3 local_rel = -(normal_matrix * (vec3(in_centre.xyz) * 0.1));
+      if ((wmf_c & (1u << 20)) != 0u) {
+        // Retail BUNTING_DIFF_FADE_MASK_1.fxobj VS:
+        //   u = (fract(tx + tz) * 100.0 + TimeGain.x) * vc360_5.x + local_x;
+        //   w = sin(u * vc360_4.x) + sin(u * vc360_4.y);
+        //   local.y += abs(0.5 * w) * vc360_4.w * in_colour.g;
+        //   local.z += (0.5 * w) * vc360_4.z * in_colour.r;
+        // Canonicalize horizontal normal sign into a fixed hemisphere so front (+N) and back (-N)
+        // faces of 2-sided banners displace identically in lockstep without crossing in depth.
+        vec3 n_h = v_normal - up_c * dot(v_normal, up_c);
+        vec3 banner_z = dot(n_h, n_h) > 1e-4 ? normalize(n_h) : vec3(0.0, 0.0, 1.0);
+        if (banner_z.z < -1e-4 || (abs(banner_z.z) <= 1e-4 && banner_z.x < 0.0)) banner_z = -banner_z;
+        vec3 banner_x = normalize(cross(up_c, banner_z));
+        vec4 b4 = world_materials[v_mat_id].c4;
+        float b_spd = world_materials[v_mat_id].c5.x;
+        if (abs(b4.x) < 1e-4 && abs(b4.y) < 1e-4) b4 = vec4(0.15, 0.30, 0.20, 0.05);
+        if (abs(b_spd) < 1e-4) b_spd = 12.0;
+        float seed = fract(prop_orig.x + prop_orig.z);
+        float u = (seed * 100.0 + t) * b_spd + dot(local_rel, banner_x);
+        float w = sin(u * b4.x) + sin(u * b4.y);
+        world.xyz += up_c * (abs(0.5 * w) * b4.w * in_colour.g) + banner_z * (0.5 * w * b4.z * in_colour.r);
+      } else {
+        // Retail ANIM_FLAG_* VS: wind-aligned multi-harmonic cloth wave weighted by uv1.x & in_colour.a.
+        float wspd_raw, wamp_raw;
+        resolve_wind_params(wspd_raw, wamp_raw);
+        float wspd = clamp(max(wspd_raw, 0.8), 0.8, 2.2);
+        float wamp = clamp(wamp_raw, 0.05, 0.45);
+        vec2 w_xz = dynamic_wind_xz(t, wspd);
+        vec3 wind_v = normalize(frame.env_basis_x.xyz * w_xz.x + frame.env_basis_z.xyz * w_xz.y);
+        vec3 lat_v = normalize(cross(up_c, wind_v));
+        float pole_u = (dot(in_uv1, in_uv1) > 1e-5) ? clamp(in_uv1.x, 0.0, 1.0) : clamp(in_uv0.x, 0.0, 1.0);
+        float flutter_w = pole_u * smoothstep(0.0, 0.25, max(in_colour.a, pole_u));
+        float freq = (world_materials[v_mat_id].c4.x > 0.05) ? clamp(world_materials[v_mat_id].c4.x, 0.2, 6.0) : 1.35;
+        float amp_z = (world_materials[v_mat_id].c4.z > 0.005) ? clamp(world_materials[v_mat_id].c4.z, 0.01, 0.25)
+                                                               : (0.025 + wamp * 0.07);
+        float phase = dot(in_pos.xyz, vec3(w_xz.x * freq, 0.65, w_xz.y * freq));
+        float wave = sin(t * (2.6 + wspd * 1.4) - phase) + 0.25 * sin(t * 5.4 - phase * 1.6);
+        world.xyz += lat_v * (wave * flutter_w * amp_z);
+      }
       v_position = world.xyz;
     }
   } else if ((flags & kFlagGrass) != 0u) {
     // Procedural grass quads smoothly emerge out of the terrain over [0.58..1.0] * grass_end
-    // and collapse cleanly past grass_end so grass never pops abruptly near the car.
+    // and sink cleanly into the ground past grass_end (never snapping to clip corner, which
+    // explodes triangles straddling the grass_end ring across the screen).
     float d_grass = length(world.xyz - frame.eye.xyz);
     float grass_end = frame.world_fade.y > 0.0 ? min(frame.world_fade.w, 120.0) : 120.0;
-    if (d_grass >= grass_end) {
-      gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
-      v_position = vec3(0.0);
-      v_normal = vec3(0.0);
-      v_uv0 = vec2(0.0);
-      v_uv1 = vec2(0.0);
-      v_uv2 = vec2(0.0);
-      v_colour = vec4(0.0);
-      return;
-    }
     float grass_fade_start = grass_end * 0.58;
     if (d_grass > grass_fade_start) {
       float t_fade = smoothstep(grass_fade_start, grass_end, d_grass);
       vec3 up_g = length(v_normal) > 0.1 ? normalize(v_normal) : vec3(0.0, 1.0, 0.0);
-      world.xyz -= up_g * (t_fade * 0.46);
+      world.xyz -= up_g * (t_fade * 0.52);
       v_position = world.xyz;
     }
   }
@@ -440,9 +519,20 @@ void main() {
     v_uv2 = in_uv2;
   }
   v_colour = in_colour;
+  if (abs(in_normal.w) > 0.5 && (flags & kFlagBillboard) == 0u) {
+    vec3 t_loc = unpack_oct_tangent_s16(in_centre.w);
+    v_tangent = vec4(normalize(normal_matrix * t_loc), in_normal.w >= 0.0 ? 1.0 : -1.0);
+  }
   vec4 placed = world;
-  // Retail FH1 uses zero artificial ray-push on MIDDIST/UberLOD; keeping true depth
-  // ensures distant ridges accurately depth-occlude back-slope trees and billboards.
+  if (draw.params.z >= 0.5) {
+    // Subtle view-ray depth offset on MIDDIST (1) / UberLOD (2) distant mountains prevents
+    // snow-cap and ridge Z-fighting against overlapping fine terrain without losing ridge occlusion.
+    vec3 to_far = placed.xyz - frame.eye.xyz;
+    float fdist = length(to_far);
+    if (fdist > 80.0) {
+      placed.xyz += (to_far / fdist) * (kFarPush * draw.params.z * min(fdist * 0.015, 22.0));
+    }
+  }
   gl_Position = frame.view_projection * placed;
   if (is_decal_v && draw.params.z < 0.5) {
     // Resolution- and distance-independent view-ray depth bias for road/wall decals

@@ -21,13 +21,10 @@ namespace fs = std::filesystem;
 
 namespace {
 using shift::core::lower_ascii;
-
 bool col_has_value(sqlite3_stmt* st, int idx) {
   return idx >= 0 && sqlite3_column_type(st, idx) != SQLITE_NULL;
 }
-
 constexpr double kPi = 3.14159265358979323846;
-
 int32_t db_raw_pi_to_shown(sqlite3* db, double raw) {
   std::vector<PiClassBand> pb;
   (void)load_pi_class_bands(db, pb);
@@ -1063,36 +1060,39 @@ CatalogCarPhysics ForzaSqliteCatalog::query_car_physics(int64_t car_id) const {
 std::vector<CatalogPaintSwatch> ForzaSqliteCatalog::query_car_oem_paints(int64_t car_id) const {
   std::vector<CatalogPaintSwatch> out;
   if (!state_->db || !has_table("Combo_Colors")) return out;
-
   auto table_it = state_->table_exact.find("combo_colors");
   auto cols_it = state_->cols_by_table_lower.find("combo_colors");
-  if (table_it == state_->table_exact.end() || cols_it == state_->cols_by_table_lower.end()) {
-    return out;
-  }
-
+  if (table_it == state_->table_exact.end() || cols_it == state_->cols_by_table_lower.end()) return out;
   ColSelector sel(cols_it->second);
-  const int c_ord = sel.pick({"Ordinal", "CarID", "CarId"});
-  const int c_seq = sel.pick({"Sequence"});
-  const int c_met = sel.pick({"Metallic"});
-  const int c_rgb = sel.pick({"RGB"});
+  const int c_ord = sel.pick({"Ordinal", "CarID", "CarId"}), c_seq = sel.pick({"Sequence"});
+  const int c_met = sel.pick({"Metallic"}), c_rgb = sel.pick({"RGB"}), c_btex = sel.pick({"BaseTexture"});
   if (c_ord < 0 || c_rgb < 0) return out;
-
-  std::string sql = "SELECT " + sel.select_list() + " FROM " + quote_id(table_it->second) + " WHERE " +
-                    quote_id(sel.selected[static_cast<size_t>(c_ord)]) + " = ? AND " +
-                    quote_id(sel.selected[static_cast<size_t>(c_rgb)]) + " IS NOT NULL";
-  if (c_seq >= 0) {
-    sql += " ORDER BY COALESCE(" + quote_id(sel.selected[static_cast<size_t>(c_seq)]) + ", 2147483647) ASC";
-  }
-
+  const bool join_exc = c_seq >= 0 && has_table("Combo_Colors_Exceptions");
+  std::string sel_cols;
+  for (size_t i = 0; i < sel.selected.size(); ++i) sel_cols += (i ? ", c." : "c.") + quote_id(sel.selected[i]);
+  if (join_exc) sel_cols += ", e.\"HasStripe\", e.\"ColorStripe\"";
+  std::string sql = "SELECT " + sel_cols + " FROM " + quote_id(table_it->second) + " c";
+  if (join_exc)
+    sql += " LEFT JOIN \"Combo_Colors_Exceptions\" e ON e.\"Ordinal\" = c." + quote_id(sel.selected[size_t(c_ord)]) +
+           " AND e.\"Sequence\" = c." + quote_id(sel.selected[size_t(c_seq)]);
+  sql += " WHERE c." + quote_id(sel.selected[size_t(c_ord)]) + " = ? AND c." + quote_id(sel.selected[size_t(c_rgb)]) +
+         " IS NOT NULL";
+  if (c_seq >= 0) sql += " ORDER BY COALESCE(c." + quote_id(sel.selected[size_t(c_seq)]) + ", 2147483647) ASC";
   sqlite3_stmt* st = nullptr;
   if (sqlite3_prepare_v2(state_->db, sql.c_str(), -1, &st, nullptr) != SQLITE_OK) return out;
   sqlite3_bind_int64(st, 1, car_id);
+  const int c_hs = int(sel.selected.size()), c_cs = c_hs + 1;
   while (sqlite3_step(st) == SQLITE_ROW) {
     CatalogPaintSwatch swatch;
     if (!decode_packed_rgb(st, c_rgb, swatch.rgb)) continue;
     swatch.metallic = (c_met >= 0) ? (col_has_value(st, c_met) && col_f64(st, c_met, 0.0) != 0.0) : true;
     swatch.sequence = (c_seq >= 0) ? static_cast<int32_t>(col_i64(st, c_seq, 0)) : 0;
-    out.push_back(swatch);
+    if (c_btex >= 0 && col_has_value(st, c_btex)) swatch.base_texture = col_text(st, c_btex);
+    if (join_exc && col_has_value(st, c_hs) && col_i64(st, c_hs, 0) != 0) {
+      swatch.has_stripe = true;
+      (void)decode_packed_rgb(st, c_cs, swatch.stripe_rgb);
+    }
+    out.push_back(std::move(swatch));
   }
   sqlite3_finalize(st);
   return out;

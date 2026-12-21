@@ -321,11 +321,11 @@ std::vector<std::string> explicit_off_tokens_for_row(const char* name) {
   if (n == "msaa") return {"--msaa", "4"};
   if (n == "shadows") return {"--shadows", "high"};
   if (n == "bloom") return {"--bloom"};
-  if (n == "anisotropic filtering") return {"--anisotropy", "4"};
+  if (n == "anisotropic filtering") return {"--anisotropy", "16"};
   if (n == "texture detail (mip)") return {"--mip-bias", "0"};
-  if (n == "model lod") return {"--model-lod", "high"};
-  if (n == "max lod (models & textures)") return {"--no-max-lod"};
-  if (n == "draw distance") return {"--draw-distance", "high"};
+  if (n == "model lod") return {"--model-lod", "ultra"};
+  if (n == "max lod (models & textures)") return {"--max-lod"};
+  if (n == "draw distance") return {"--draw-distance", "ultra"};
   if (n == "ambient occlusion") return {"--ssao", "off"};
   if (n == "contact shadows") return {"--contact-shadows", "off"};
   if (n == "terrain hex-tiling") return {"--no-hex-tiling"};
@@ -333,7 +333,7 @@ std::vector<std::string> explicit_off_tokens_for_row(const char* name) {
   if (n == "shadow softness (pcss)") return {"--shadow-pcss", "off"};
   if (n == "screen-space reflections") return {"--ssr", "off"};
   if (n == "volumetric fog & beams") return {"--volumetric-fog", "off"};
-  if (n == "car clearcoat detail") return {"--no-car-detail"};
+  if (n == "car clearcoat detail") return {"--car-detail"};
   return {};
 }
 
@@ -797,7 +797,7 @@ std::vector<SettingsPage::Row> SettingsPage::build() {
       {"screen-space reflections", {{"off", {}}, {"half-res", {"--ssr", "half"}}, {"full-res", {"--ssr", "full"}}}},
       {"volumetric fog & beams",
        {{"off", {}}, {"quarter-res", {"--volumetric-fog", "quarter"}}, {"half-res", {"--volumetric-fog", "half"}}}},
-      {"car clearcoat detail", {{"off", {}}, {"on", {"--car-detail"}}}},
+      {"car clearcoat detail", {{"on", {}}, {"off", {"--no-car-detail"}}}},
       {"ray tracing",
        {{"off", {}},
         {"hybrid rt", {"--rt", "hybrid"}},
@@ -835,27 +835,27 @@ std::vector<SettingsPage::Row> SettingsPage::build() {
         {"512", {"--texture-cap", "512"}},
         {"256", {"--texture-cap", "256"}}}},
       {"anisotropic filtering",
-       {{"4x (retail)", {}},
+       {{"16x (max)", {}},
         {"1x (off)", {"--anisotropy", "1"}},
         {"2x", {"--anisotropy", "2"}},
-        {"8x", {"--anisotropy", "8"}},
-        {"16x", {"--anisotropy", "16"}}}},
+        {"4x", {"--anisotropy", "4"}},
+        {"8x", {"--anisotropy", "8"}}}},
       {"texture detail (mip)",
        {{"default", {}},
         {"soft (+0.5)", {"--mip-bias", "0.5"}},
         {"sharp (-0.5)", {"--mip-bias", "-0.5"}},
         {"sharpest (-1.0)", {"--mip-bias", "-1.0"}}}},
       {"model lod",
-       {{"high", {}},
+       {{"ultra", {}},
         {"low", {"--model-lod", "low"}},
         {"medium", {"--model-lod", "medium"}},
-        {"ultra", {"--model-lod", "ultra"}}}},
+        {"high", {"--model-lod", "high"}}}},
       {"draw distance",
-       {{"high", {}},
+       {{"ultra", {}},
         {"low", {"--draw-distance", "low"}},
         {"medium", {"--draw-distance", "medium"}},
-        {"ultra", {"--draw-distance", "ultra"}}}},
-      {"max lod (models & textures)", {{"off", {}}, {"on", {"--max-lod"}}}},
+        {"high", {"--draw-distance", "high"}}}},
+      {"max lod (models & textures)", {{"on", {}}, {"off", {"--no-max-lod"}}}},
       {"vsync", {{"fifo", {}}, {"mailbox", {"--vsync", "mailbox"}}, {"immediate", {"--vsync", "immediate"}}}},
       {"frame rate",
        {{"60 fps", {}},
@@ -2286,11 +2286,11 @@ void SettingsPage::sync_from_live(const LiveSettings& live) {
 
   set_by_val("msaa", g.msaa == 4u ? "" : std::to_string(modern::clamp_msaa(g.msaa)));
   set_by_val("anisotropic filtering",
-             std::fabs(g.anisotropy - 4.0f) < 0.1f ? "" : std::to_string(int(modern::clamp_anisotropy(g.anisotropy))));
+             std::fabs(g.anisotropy - 16.0f) < 0.1f ? "" : std::to_string(int(modern::clamp_anisotropy(g.anisotropy))));
   set_by_num("texture detail (mip)", double(g.mip_bias), 0.0);
-  set_by_val("model lod", g.model_lod == modern::LodQuality::kHigh ? "" : modern::lod_quality_name(g.model_lod));
+  set_by_val("model lod", g.model_lod == modern::LodQuality::kUltra ? "" : modern::lod_quality_name(g.model_lod));
   set_by_val("draw distance",
-             g.draw_distance == modern::LodQuality::kHigh ? "" : modern::lod_quality_name(g.draw_distance));
+             g.draw_distance == modern::LodQuality::kUltra ? "" : modern::lod_quality_name(g.draw_distance));
   set_by_label("max lod (models & textures)", g.max_lod ? "on" : "off");
 
   {
@@ -2581,13 +2581,14 @@ void SettingsPage::apply_graphics_preset(std::string_view preset_name) {
   set_row_val("msaa", pspec.msaa == 4u ? "" : std::to_string(modern::clamp_msaa(pspec.msaa)));
   set_row_val("shadows", pspec.shadows == "high" ? "" : pspec.shadows);
   set_row_bool("bloom", pspec.bloom, "on", "off");
-  set_row_val("anisotropic filtering",
-              std::fabs(pspec.anisotropy - 4.0f) < 0.1f ? "" : std::to_string(int(modern::clamp_anisotropy(pspec.anisotropy))));
+  set_row_val("anisotropic filtering", std::fabs(pspec.anisotropy - 16.0f) < 0.1f
+                                           ? ""
+                                           : std::to_string(int(modern::clamp_anisotropy(pspec.anisotropy))));
   set_row_val("texture detail (mip)", std::fabs(pspec.mip_bias) < 1e-3f ? "" : std::to_string(pspec.mip_bias));
-  set_row_val("model lod", pspec.model_lod == modern::LodQuality::kHigh ? "" : modern::lod_quality_name(pspec.model_lod));
+  set_row_val("model lod",
+              pspec.model_lod == modern::LodQuality::kUltra ? "" : modern::lod_quality_name(pspec.model_lod));
   set_row_val("draw distance",
-              pspec.draw_distance == modern::LodQuality::kHigh ? "" : modern::lod_quality_name(pspec.draw_distance));
-
+              pspec.draw_distance == modern::LodQuality::kUltra ? "" : modern::lod_quality_name(pspec.draw_distance));
   const char* ssao_s = pspec.gtao == modern::SsaoQuality::kLow ? "low"
                        : pspec.gtao == modern::SsaoQuality::kMedium ? "medium"
                        : pspec.gtao == modern::SsaoQuality::kHigh ? "high"
@@ -2704,16 +2705,15 @@ void SettingsPage::sync_graphics_preset() {
   const std::string cur_sh = pick_val("shadows").empty() ? "high" : pick_val("shadows");
   const bool cur_bloom = pick_label("bloom") != "off";
   const float cur_aniso = pick_val("anisotropic filtering").empty()
-                              ? 4.0f
+                              ? 16.0f
                               : modern::clamp_anisotropy(float(std::atof(pick_val("anisotropic filtering").c_str())));
   const float cur_mip = pick_val("texture detail (mip)").empty()
                             ? 0.0f
                             : float(std::atof(pick_val("texture detail (mip)").c_str()));
-  const modern::LodQuality cur_lod = pick_val("model lod").empty()
-                                         ? modern::LodQuality::kHigh
-                                         : modern::parse_lod_quality(pick_val("model lod"));
+  const modern::LodQuality cur_lod =
+      pick_val("model lod").empty() ? modern::LodQuality::kUltra : modern::parse_lod_quality(pick_val("model lod"));
   const modern::LodQuality cur_dist = pick_val("draw distance").empty()
-                                          ? modern::LodQuality::kHigh
+                                          ? modern::LodQuality::kUltra
                                           : modern::parse_lod_quality(pick_val("draw distance"));
   const std::string sv = pick_val("ambient occlusion");
   const modern::SsaoQuality cur_gtao = sv == "low" ? modern::SsaoQuality::kLow

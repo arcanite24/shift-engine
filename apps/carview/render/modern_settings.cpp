@@ -30,24 +30,14 @@ const char* vsync_name(VSync v) {
   return v == VSync::kMailbox ? "mailbox" : v == VSync::kImmediate ? "immediate" : "fifo";
 }
 const char* output_name(Upscaler u) {
-  switch (u) {
-    case Upscaler::kCas:
-      return "cas";
-    case Upscaler::kFsr1:
-      return "fsr1";
-    case Upscaler::kFsr2:
-      return "fsr2";
-    case Upscaler::kFsr3:
-      return "fsr3";
-    case Upscaler::kDlss:
-      return "dlss";
-    case Upscaler::kMetalFxSpatial:
-      return "metalfx-spatial";
-    case Upscaler::kMetalFxTemporal:
-      return "metalfx-temporal";
-    default:
-      return "bilinear";
-  }
+  return u == Upscaler::kCas               ? "cas"
+         : u == Upscaler::kFsr1            ? "fsr1"
+         : u == Upscaler::kFsr2            ? "fsr2"
+         : u == Upscaler::kFsr3            ? "fsr3"
+         : u == Upscaler::kDlss            ? "dlss"
+         : u == Upscaler::kMetalFxSpatial  ? "metalfx-spatial"
+         : u == Upscaler::kMetalFxTemporal ? "metalfx-temporal"
+                                           : "bilinear";
 }
 std::string num(float v) {
   char b[32];
@@ -66,17 +56,10 @@ std::array<float, 4> aa_post_push(AaMode m, uint32_t w, uint32_t h) {
 }
 
 const char* lod_quality_name(LodQuality q) {
-  switch (q) {
-    case LodQuality::kLow:
-      return "low";
-    case LodQuality::kMedium:
-      return "medium";
-    case LodQuality::kHigh:
-      return "high";
-    case LodQuality::kUltra:
-      return "ultra";
-  }
-  return "high";
+  return q == LodQuality::kLow      ? "low"
+         : q == LodQuality::kMedium ? "medium"
+         : q == LodQuality::kUltra  ? "ultra"
+                                    : "high";
 }
 
 LodQuality parse_lod_quality(std::string_view name, LodQuality fallback) {
@@ -179,7 +162,7 @@ std::vector<std::string> graphics_tokens(const GraphicsSettings& s) {
   if (s.shadow_distance != d.shadow_distance) add("--shadow-distance", shadow_distance_name(s.shadow_distance));
   if (s.ssr != d.ssr) add("--ssr", ssr_name(s.ssr));
   if (s.volumetric_fog != d.volumetric_fog) add("--volumetric-fog", volumetric_fog_name(s.volumetric_fog));
-  if (s.car_detail) t.push_back("--car-detail");
+  if (s.car_detail != d.car_detail) t.push_back(s.car_detail ? "--car-detail" : "--no-car-detail");
   if (!s.lut.empty()) add("--lut", s.lut);
   if (s.lut_strength != d.lut_strength) add("--lut-strength", num(s.lut_strength));
   if (s.vrs) t.push_back("--vrs");
@@ -190,7 +173,7 @@ std::vector<std::string> graphics_tokens(const GraphicsSettings& s) {
   if (std::fabs(s.mip_bias - d.mip_bias) > 1e-3f) add("--mip-bias", num(s.mip_bias));
   if (s.model_lod != d.model_lod) add("--model-lod", lod_quality_name(s.model_lod));
   if (s.draw_distance != d.draw_distance) add("--draw-distance", lod_quality_name(s.draw_distance));
-  if (s.max_lod) t.push_back("--max-lod");
+  if (s.max_lod != d.max_lod) t.push_back(s.max_lod ? "--max-lod" : "--no-max-lod");
   if (s.vsync != d.vsync) add("--vsync", vsync_name(s.vsync));
   if (s.fps_cap != d.fps_cap) add("--fps-cap", s.fps_cap == 0 ? std::string("display") : std::to_string(s.fps_cap));
   if (s.upscaler != d.upscaler) add("--output", output_name(s.upscaler));
@@ -585,6 +568,8 @@ struct PresetDef {
   bool car_detail;
   modern::LodQuality model_lod;
   modern::LodQuality draw_distance;
+  modern::TextureCap texture_cap;
+  bool max_lod;
 };
 
 using SQ = modern::SsaoQuality;
@@ -594,18 +579,29 @@ using SP = modern::ShadowPcss;
 using SR = modern::SsrQuality;
 using VF = modern::VolumetricFog;
 using LQ = modern::LodQuality;
+using TC = modern::TextureCap;
+#ifdef __ANDROID__
+constexpr float kRetailAniso = 4.0f;
+constexpr bool kRetailCarDetail = false, kRetailMaxLod = false;
+constexpr LQ kRetailLod = LQ::kHigh;
+#else
+constexpr float kRetailAniso = 16.0f;
+constexpr bool kRetailCarDetail = true, kRetailMaxLod = true;
+constexpr LQ kRetailLod = LQ::kUltra;
+#endif
 
 constexpr PresetDef kPresets[] = {
-    {"retail",  {"retail", "original", "default", nullptr},
-     false,     4,
-     false,     "high",
-     true,      4.0f,
-     60,        1.0f,
-     SQ::kOff,  CS::kOff,
-     false,     VB::kOff,
-     SP::kOff,  SR::kOff,
-     VF::kOff,  false,
-     LQ::kHigh, LQ::kHigh},
+    {"retail",   {"retail", "original", "default", nullptr},
+     false,      4,
+     false,      "high",
+     true,       kRetailAniso,
+     60,         1.0f,
+     SQ::kOff,   CS::kOff,
+     false,      VB::kOff,
+     SP::kOff,   SR::kOff,
+     VF::kOff,   kRetailCarDetail,
+     kRetailLod, kRetailLod,
+     TC::kFull,  kRetailMaxLod},
     {"ultra",    {"ultra", "best-graphics", nullptr, nullptr},
      false,      4,
      false,      "high",
@@ -615,7 +611,8 @@ constexpr PresetDef kPresets[] = {
      true,       VB::kHigh,
      SP::kUltra, SR::kFull,
      VF::kHalf,  true,
-     LQ::kUltra, LQ::kUltra},
+     LQ::kUltra, LQ::kUltra,
+     TC::kFull,  true},
     {"high",       {"high", "quality-60", nullptr, nullptr},
      true,         4,
      false,        "high",
@@ -625,7 +622,8 @@ constexpr PresetDef kPresets[] = {
      true,         VB::kLow,
      SP::kHigh,    SR::kHalf,
      VF::kQuarter, true,
-     LQ::kHigh,    LQ::kHigh},
+     LQ::kHigh,    LQ::kHigh,
+     TC::kFull,    false},
     {"medium",    {"medium", nullptr, nullptr, nullptr},
      false,       2,
      false,       "high",
@@ -635,7 +633,8 @@ constexpr PresetDef kPresets[] = {
      false,       VB::kOff,
      SP::kLow,    SR::kOff,
      VF::kOff,    false,
-     LQ::kMedium, LQ::kMedium},
+     LQ::kMedium, LQ::kMedium,
+     TC::kFull,   false},
     {"performance-120",
      {"performance-120", "performance_120", "odin-120", nullptr},
      false,
@@ -655,17 +654,20 @@ constexpr PresetDef kPresets[] = {
      VF::kOff,
      false,
      LQ::kMedium,
-     LQ::kMedium},
-    {"low",    {"low", "low-spec-60", "balanced-40", nullptr},
-     true,     1,
-     true,     "low",
-     false,    2.0f,
-     60,       0.5f,
-     SQ::kLow, CS::kLow,
-     false,    VB::kOff,
-     SP::kLow, SR::kOff,
-     VF::kOff, false,
-     LQ::kLow, LQ::kLow},
+     LQ::kMedium,
+     TC::kFull,
+     false},
+    {"low",     {"low", "low-spec-60", "balanced-40", nullptr},
+     true,      1,
+     true,      "low",
+     false,     2.0f,
+     60,        0.5f,
+     SQ::kLow,  CS::kLow,
+     false,     VB::kOff,
+     SP::kLow,  SR::kOff,
+     VF::kOff,  false,
+     LQ::kLow,  LQ::kLow,
+     TC::kFull, false},
     {"smooth-60", {"smooth-60", "smooth_60", nullptr, nullptr},
      false,       2,
      true,        "low",
@@ -675,7 +677,8 @@ constexpr PresetDef kPresets[] = {
      false,       VB::kOff,
      SP::kOff,    SR::kOff,
      VF::kOff,    false,
-     LQ::kMedium, LQ::kHigh},
+     LQ::kMedium, LQ::kHigh,
+     TC::kFull,   false},
     {"quality-30", {"quality-30", "quality_30", nullptr, nullptr},
      false,        4,
      false,        "low",
@@ -685,7 +688,8 @@ constexpr PresetDef kPresets[] = {
      false,        VB::kLow,
      SP::kLow,     SR::kOff,
      VF::kQuarter, false,
-     LQ::kMedium,  LQ::kMedium},
+     LQ::kMedium,  LQ::kMedium,
+     TC::kFull,    false},
     {"low-power", {"low-power", "low_power", "ultra-low-30", "ultra-low"},
      false,       1,
      true,        "off",
@@ -695,7 +699,8 @@ constexpr PresetDef kPresets[] = {
      false,       VB::kOff,
      SP::kOff,    SR::kOff,
      VF::kOff,    false,
-     LQ::kLow,    LQ::kLow},
+     LQ::kLow,    LQ::kLow,
+     TC::kFull,   false},
 };
 }  // namespace
 
@@ -726,7 +731,10 @@ bool resolve_graphics_preset(std::string_view name, GraphicsPresetSpec& out) {
            def.car_detail,
            def.model_lod,
            def.draw_distance,
-           0.0f};
+           0.0f,
+           modern::ShadowDistance::kDefault,
+           def.texture_cap,
+           def.max_lod};
     return true;
   }
   return false;

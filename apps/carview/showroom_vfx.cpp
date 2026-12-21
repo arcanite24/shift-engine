@@ -2,6 +2,8 @@
 
 #include "particle_frag_spv.h"
 #include "particle_vert_spv.h"
+#include "render/particle_gpu_pool.h"
+#include "render/particle_native_textures.h"
 #include "skid_frag_spv.h"
 #include "skid_vert_spv.h"
 
@@ -21,19 +23,6 @@ namespace carview {
 std::filesystem::path resolve_world_game_root(const void* host_key);
 
 namespace {
-
-// Expanded 10x10 mipmapped particle atlas (2560x2560 = 100 cells of 256x256, 9 mip levels
-// stopping cleanly at 1x1 per cell so all 72 retail effects.zip .xds textures fit with zero
-// truncation and zero cross-cell mip bleed).
-//   slot  0    : procedural soft puff fallback
-//   slots 1..31: <Texture2> / *_grad*.xds secondary & gradient lookup textures (5-bit shader index)
-//   slots 32..99: primary particle diffuse / flipbook textures
-constexpr uint32_t kExpandedAtlasGrid = 10;
-constexpr uint32_t kExpandedAtlasCell = 256;
-constexpr uint32_t kExpandedAtlasSize = kExpandedAtlasGrid * kExpandedAtlasCell;  // 2560
-constexpr uint32_t kExpandedAtlasMips = 9;                                      // 2560 -> 10 (1x1/cell)
-constexpr uint16_t kExpandedAtlasMaxSlots = uint16_t(kExpandedAtlasGrid * kExpandedAtlasGrid);
-constexpr uint16_t kMaxTex2Slot = 31;
 
 bool load_retail_treadmark(const std::filesystem::path& game_root, fh1::RgbaImage& out) {
   if (game_root.empty()) return false;
@@ -101,112 +90,6 @@ uint32_t full_mip_count(uint32_t w, uint32_t h) {
   return m;
 }
 
-void blit_cell_bilinear(const uint8_t* src, uint32_t sw, uint32_t sh, uint8_t* dst, uint32_t atlas_w,
-                        uint32_t cell_x, uint32_t cell_y, uint32_t cell_sz) {
-  if (!src || sw == 0 || sh == 0) return;
-  for (uint32_t y = 0; y < cell_sz; ++y) {
-    const float fy = (float(y) + 0.5f) * float(sh) / float(cell_sz) - 0.5f;
-    const int y0 = std::clamp(int(std::floor(fy)), 0, int(sh) - 1);
-    const int y1 = std::clamp(y0 + 1, 0, int(sh) - 1);
-    const float wy = std::clamp(fy - float(y0), 0.0f, 1.0f);
-    for (uint32_t x = 0; x < cell_sz; ++x) {
-      const float fx = (float(x) + 0.5f) * float(sw) / float(cell_sz) - 0.5f;
-      const int x0 = std::clamp(int(std::floor(fx)), 0, int(sw) - 1);
-      const int x1 = std::clamp(x0 + 1, 0, int(sw) - 1);
-      const float wx = std::clamp(fx - float(x0), 0.0f, 1.0f);
-      const uint8_t* p00 = src + (size_t(y0) * sw + size_t(x0)) * 4;
-      const uint8_t* p10 = src + (size_t(y0) * sw + size_t(x1)) * 4;
-      const uint8_t* p01 = src + (size_t(y1) * sw + size_t(x0)) * 4;
-      const uint8_t* p11 = src + (size_t(y1) * sw + size_t(x1)) * 4;
-      uint8_t* o = dst + (size_t(cell_y * cell_sz + y) * atlas_w + size_t(cell_x * cell_sz + x)) * 4;
-      for (int c = 0; c < 4; ++c) {
-        const float top = float(p00[c]) * (1.0f - wx) + float(p10[c]) * wx;
-        const float bot = float(p01[c]) * (1.0f - wx) + float(p11[c]) * wx;
-        o[c] = uint8_t(std::clamp(top * (1.0f - wy) + bot * wy + 0.5f, 0.0f, 255.0f));
-      }
-    }
-  }
-}
-
-void fill_soft_puff_cell(uint8_t* dst, uint32_t atlas_w, uint32_t cell_sz) {
-  for (uint32_t y = 0; y < cell_sz; ++y) {
-    const float ny = (float(y) + 0.5f) / float(cell_sz) * 2.0f - 1.0f;
-    for (uint32_t x = 0; x < cell_sz; ++x) {
-      const float nx = (float(x) + 0.5f) / float(cell_sz) * 2.0f - 1.0f;
-      const float r = std::sqrt(nx * nx + ny * ny);
-      const float ang = std::atan2(ny, nx);
-      const float billow = 0.88f + 0.12f * std::sin(ang * 5.0f + r * 3.0f) * std::cos(ang * 3.0f - r * 2.0f);
-      const float a = std::clamp(1.0f - r / billow, 0.0f, 1.0f);
-      const float soft = a * a * (3.0f - 2.0f * a);
-      // Fade RGB to zero with alpha so corners are strictly black & transparent even under additive blending.
-      const uint8_t shade = uint8_t(std::clamp(soft * 255.0f, 0.0f, 255.0f));
-      uint8_t* o = dst + (size_t(y) * atlas_w + size_t(x)) * 4;
-      o[0] = shade;
-      o[1] = shade;
-      o[2] = shade;
-      o[3] = uint8_t(std::clamp(soft * 245.0f, 0.0f, 255.0f));
-    }
-  }
-}
-
-// Ensures primary particle diffuse textures (DXT1 / RGB-only / missing alpha masks) always carry
-// a clean soft alpha mask so world smoke/flare emitters never render as hard-edged opaque squares.
-void sanitize_primary_particle_alpha(fh1::RgbaImage& img) {
-  if (img.width == 0 || img.height == 0 || img.rgba.size() < size_t(img.width) * img.height * 4) return;
-  const uint32_t w = img.width;
-  const uint32_t h = img.height;
-  uint8_t min_a = 255;
-  for (size_t i = 3; i < img.rgba.size(); i += 4) {
-    if (img.rgba[i] < min_a) min_a = img.rgba[i];
-  }
-  if (min_a < 245) return;  // Texture already provides an authored alpha channel.
-
-  // Measure average border luminance to distinguish black-background additive/smoke masks from solid fills.
-  double border_sum = 0.0;
-  uint32_t border_cnt = 0;
-  auto add_border = [&](uint32_t x, uint32_t y) {
-    const uint8_t* p = img.rgba.data() + (size_t(y) * w + x) * 4;
-    border_sum += double(std::max({p[0], p[1], p[2]})) / 255.0;
-    ++border_cnt;
-  };
-  for (uint32_t x = 0; x < w; ++x) {
-    add_border(x, 0);
-    if (h > 1) add_border(x, h - 1);
-  }
-  for (uint32_t y = 1; y + 1 < h; ++y) {
-    add_border(0, y);
-    if (w > 1) add_border(w - 1, y);
-  }
-  const float border_luma = (border_cnt > 0) ? float(border_sum / double(border_cnt)) : 0.0f;
-
-  for (uint32_t y = 0; y < h; ++y) {
-    const float ny = (float(y) + 0.5f) / float(h) * 2.0f - 1.0f;
-    for (uint32_t x = 0; x < w; ++x) {
-      const float nx = (float(x) + 0.5f) / float(w) * 2.0f - 1.0f;
-      const float r = std::sqrt(nx * nx + ny * ny);
-      const float edge = std::clamp(1.0f - (r - 0.62f) / 0.36f, 0.0f, 1.0f);
-      const float smooth_edge = edge * edge * (3.0f - 2.0f * edge);
-      uint8_t* p = img.rgba.data() + (size_t(y) * w + x) * 4;
-      if (border_luma < 0.22f) {
-        // Dark-border RGB-only particle texture (e.g. DXT1 glow/smoke): derive alpha from RGB luminance.
-        const float peak = float(std::max({p[0], p[1], p[2]})) / 255.0f;
-        const float norm = std::clamp((peak - border_luma) / std::max(1.0f - border_luma, 0.1f), 0.0f, 1.0f);
-        p[3] = uint8_t(std::clamp(norm * smooth_edge * 255.0f, 0.0f, 255.0f));
-      } else {
-        // Uniformly opaque texture with bright corners: apply billowy radial puff falloff.
-        const float ang = std::atan2(ny, nx);
-        const float billow = 0.88f + 0.12f * std::sin(ang * 5.0f + r * 3.0f) * std::cos(ang * 3.0f - r * 2.0f);
-        const float a = std::clamp(1.0f - r / billow, 0.0f, 1.0f);
-        const float soft = a * a * (3.0f - 2.0f * a);
-        p[0] = uint8_t(float(p[0]) * soft);
-        p[1] = uint8_t(float(p[1]) * soft);
-        p[2] = uint8_t(float(p[2]) * soft);
-        p[3] = uint8_t(std::clamp(soft * 245.0f, 0.0f, 255.0f));
-      }
-    }
-  }
-}
-
 std::vector<uint8_t> make_skid_texture(uint32_t sz, bool is_rut) {
   std::vector<uint8_t> rgba(size_t(sz) * sz * 4, 0);
   auto hash2 = [](int x, int y) {
@@ -251,87 +134,6 @@ std::vector<uint8_t> make_skid_texture(uint32_t sz, bool is_rut) {
 bool Showroom::init_vfx(const world::ParticleLibrary* lib, std::string& error) {
   if (guest_ || !r_.device_) return true;
   if (vfx_ready_) return true;
-
-  // 1. Build RGBA8 mipmapped particle texture atlas (10x10 grid, 100 slots).
-  //    Slot 0 = procedural soft puff; slots 1..31 = <Texture2> / *_grad*.xds ramps; slots 32..99 = primary textures.
-#ifdef __ANDROID__
-  const uint32_t atlas_cell = low_memory_mode_ ? 128u : kExpandedAtlasCell;
-  const uint32_t atlas_mips = low_memory_mode_ ? 8u : kExpandedAtlasMips;
-#else
-  const uint32_t atlas_cell = kExpandedAtlasCell;
-  const uint32_t atlas_mips = kExpandedAtlasMips;
-#endif
-  const uint32_t atlas_size = kExpandedAtlasGrid * atlas_cell;
-  std::vector<uint8_t> atlas_rgba(size_t(atlas_size) * atlas_size * 4, 0);
-  fill_soft_puff_cell(atlas_rgba.data(), atlas_size, atlas_cell);
-  atlas_tex_slot_.clear();
-
-  if (lib) {
-    std::vector<std::string> grad_order;
-    std::vector<std::string> primary_order = {
-        "gr_puffy_smoke_diff.xds",   "gr_backfire_diff.xds",     "vehicle_sparks_diff.xds",
-        "gr_dirt_8x1_diff.xds",      "gr_gravel_8x1_diff.xds",   "gr_woodsplinters_diff.xds",
-        "gr_aspen_leaves_diff.xds",  "gr_grass_8x1_diff.xds",    "gr_glassshards_diff.xds",
-        "gr_glass_diff.xds",
-    };
-    std::unordered_set<std::string> seen_grad;
-    std::unordered_set<std::string> seen_primary(primary_order.begin(), primary_order.end());
-
-    auto push_grad = [&](const std::string& tname) {
-      if (!tname.empty() && seen_grad.insert(tname).second) grad_order.push_back(tname);
-    };
-    auto push_primary = [&](const std::string& tname) {
-      if (!tname.empty() && !seen_grad.count(tname) && seen_primary.insert(tname).second) {
-        primary_order.push_back(tname);
-      }
-    };
-
-    // Collect all <Texture2> and *_grad*.xds textures first so they occupy 5-bit shader slots [1..31].
-    for (const auto& [ename, def] : lib->effects()) {
-      (void)ename;
-      if (!def.texture2_name.empty()) push_grad(def.texture2_name);
-    }
-    for (const auto& xname : lib->xds_names()) {
-      if (xname.find("_grad") != std::string::npos) push_grad(xname);
-    }
-    for (const auto& [ename, def] : lib->effects()) {
-      (void)ename;
-      if (!def.texture_name.empty()) push_primary(def.texture_name);
-    }
-    for (const auto& xname : lib->xds_names()) {
-      push_primary(xname);
-    }
-
-    auto pack_tex = [&](const std::string& tname, uint16_t& slot, uint16_t slot_limit, bool sanitize_alpha) {
-      if (slot >= slot_limit || atlas_tex_slot_.count(tname)) return;
-      fh1::RgbaImage img;
-      if (lib->decode_texture(tname, img)) {
-        if (sanitize_alpha) sanitize_primary_particle_alpha(img);
-        const uint32_t cx = slot % kExpandedAtlasGrid;
-        const uint32_t cy = slot / kExpandedAtlasGrid;
-        blit_cell_bilinear(img.rgba.data(), img.width, img.height, atlas_rgba.data(), atlas_size, cx, cy,
-                           atlas_cell);
-        atlas_tex_slot_[tname] = slot;
-        ++slot;
-      }
-    };
-
-    uint16_t grad_slot = 1;
-    for (const auto& tname : grad_order) {
-      pack_tex(tname, grad_slot, uint16_t(kMaxTex2Slot + 1), false);
-    }
-    // Primary textures start right after the reserved <Texture2> range (slot 32..99),
-    // and overflow any remaining slots cleanly into unused slots < 32 if ever needed.
-    uint16_t prim_slot = uint16_t(kMaxTex2Slot + 1);
-    for (const auto& tname : primary_order) {
-      if (prim_slot < kExpandedAtlasMaxSlots) {
-        pack_tex(tname, prim_slot, kExpandedAtlasMaxSlots, true);
-      } else if (grad_slot <= kMaxTex2Slot) {
-        pack_tex(tname, grad_slot, uint16_t(kMaxTex2Slot + 1), true);
-      }
-    }
-  }
-
   auto upload_rgba_image_mips = [&](const uint8_t* pixels, uint32_t w, uint32_t h, uint32_t mip_levels, bool srgb,
                                     GpuTexture& dst, const char* label) -> bool {
     mip_levels = std::max(1u, mip_levels);
@@ -375,7 +177,6 @@ bool Showroom::init_vfx(const world::ParticleLibrary* lib, std::string& error) {
       mw = nw;
       mh = nh;
     }
-
     VkDeviceSize total_bytes = 0;
     std::vector<VkBufferImageCopy> copies(mip_levels);
     mw = w;
@@ -389,7 +190,6 @@ bool Showroom::init_vfx(const world::ParticleLibrary* lib, std::string& error) {
       mw = std::max(1u, mw / 2u);
       mh = std::max(1u, mh / 2u);
     }
-
     Renderer::Buffer staging;
     if (!r_.create_buffer(total_bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                           VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, staging)) {
@@ -443,25 +243,20 @@ bool Showroom::init_vfx(const world::ParticleLibrary* lib, std::string& error) {
     if (!ok) error = std::string(label) + " upload";
     return ok;
   };
-
-  if (!upload_rgba_image_mips(atlas_rgba.data(), atlas_size, atlas_size, atlas_mips, true,
-                              particle_atlas_, "particle atlas"))
-    return false;
-  std::vector<uint8_t>().swap(atlas_rgba);
-
-  // Load retail media/tracks/treadmark.xds (512x128 two-band strip: left = asphalt rubber, right = dirt/gravel rut),
+  // Load retail media/tracks/treadmark.xds (512x128 4-column strip: col 0 = asphalt rubber, col 1 = dirt/gravel rut),
   // falling back cleanly to procedural skid textures when unavailable.
   fh1::RgbaImage retail_tm;
   bool uploaded_retail_skids = false;
-  if (load_retail_treadmark(options_.game_root, retail_tm)) {
-    if (retail_tm.width >= retail_tm.height * 2u) {
-      const uint32_t half_w = retail_tm.width / 2u;
-      const auto left_band = crop_rgba_band(retail_tm, 0u, half_w);
-      const auto right_band = crop_rgba_band(retail_tm, half_w, half_w);
-      const uint32_t mips = full_mip_count(half_w, retail_tm.height);
-      if (upload_rgba_image_mips(left_band.data(), half_w, retail_tm.height, mips, true, skid_asphalt_tex_,
+  if (load_retail_treadmark(!options_.game_root.empty() ? options_.game_root : resolve_world_game_root(nullptr),
+                            retail_tm)) {
+    if (retail_tm.width >= retail_tm.height * 4u) {
+      const uint32_t col_w = retail_tm.width / 4u;
+      const auto col0_band = crop_rgba_band(retail_tm, 0u, col_w);
+      const auto col1_band = crop_rgba_band(retail_tm, col_w, col_w);
+      const uint32_t mips = full_mip_count(col_w, retail_tm.height);
+      if (upload_rgba_image_mips(col0_band.data(), col_w, retail_tm.height, mips, true, skid_asphalt_tex_,
                                  "skid asphalt") &&
-          upload_rgba_image_mips(right_band.data(), half_w, retail_tm.height, mips, true, skid_rut_tex_, "skid rut")) {
+          upload_rgba_image_mips(col1_band.data(), col_w, retail_tm.height, mips, true, skid_rut_tex_, "skid rut")) {
         uploaded_retail_skids = true;
       }
     } else {
@@ -480,17 +275,15 @@ bool Showroom::init_vfx(const world::ParticleLibrary* lib, std::string& error) {
     if (!upload_rgba_image_mips(skid_asph.data(), 256, 256, 8u, true, skid_asphalt_tex_, "skid asphalt")) return false;
     if (!upload_rgba_image_mips(skid_rut.data(), 256, 256, 8u, true, skid_rut_tex_, "skid rut")) return false;
   }
-
   // 2. Samplers (trilinear mipmapping for particle atlas & skidmarks; dedicated NEAREST
   // clamp sampler for D32_SFLOAT scene_depth soft-particle reads to avoid silhouette halos, WLD-31).
   VkSamplerCreateInfo psamp{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
   psamp.magFilter = psamp.minFilter = VK_FILTER_LINEAR;
   psamp.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
   psamp.minLod = 0.0f;
-  psamp.maxLod = float(atlas_mips - 1u);
+  psamp.maxLod = 12.0f;
   psamp.addressModeU = psamp.addressModeV = psamp.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
   VK_TRY(vkCreateSampler(r_.device_, &psamp, nullptr, &particle_sampler_), "particle sampler");
-
   VkSamplerCreateInfo pdsamp{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
   pdsamp.magFilter = pdsamp.minFilter = VK_FILTER_NEAREST;
   pdsamp.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
@@ -500,7 +293,6 @@ bool Showroom::init_vfx(const world::ParticleLibrary* lib, std::string& error) {
   pdsamp.maxAnisotropy = 1.0f;
   pdsamp.addressModeU = pdsamp.addressModeV = pdsamp.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
   VK_TRY(vkCreateSampler(r_.device_, &pdsamp, nullptr, &particle_depth_sampler_), "particle depth sampler");
-
   VkSamplerCreateInfo ssamp = psamp;
   ssamp.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
   ssamp.addressModeV = VK_SAMPLER_ADDRESS_MODE_REPEAT;
@@ -508,7 +300,6 @@ bool Showroom::init_vfx(const world::ParticleLibrary* lib, std::string& error) {
   ssamp.anisotropyEnable = r_.sampler_anisotropy() > 1.0f ? VK_TRUE : VK_FALSE;
   ssamp.maxAnisotropy = r_.sampler_anisotropy();
   VK_TRY(vkCreateSampler(r_.device_, &ssamp, nullptr, &skid_sampler_), "skid sampler");
-
   // 3. Mapped host-visible dynamic buffers.
   if (!create_dyn_buffer(particle_buf_, VkDeviceSize(kMaxParticleGpu) * sizeof(ParticleGpu), error)) {
     error = "particle instance buffer";
@@ -557,8 +348,7 @@ bool Showroom::init_vfx(const world::ParticleLibrary* lib, std::string& error) {
           const_cast<world::SpectatorCatalog&>(cat).release_atlas_rgba();
         }
 #endif
-        // Bind mipmapped 2048x2048 spectator atlas to both binding 0 (albedo) and binding 3
-        // (light_map) so dusk/night festival & outpost floodlight bounce illuminates crowds cleanly.
+        // Bind spectator atlas to albedo (0) and light_map (3) for night stage light bounce.
         const VkImageView white = gpu_textures_[0].view;
         const VkImageView flat_n = flat_normal_tex_.view ? flat_normal_tex_.view : white;
         const VkImageView views[8] = {spectator_atlas_.view, white, white, spectator_atlas_.view,
@@ -575,22 +365,22 @@ bool Showroom::init_vfx(const world::ParticleLibrary* lib, std::string& error) {
           writes[b].pImageInfo = &imgs[b];
         }
         vkUpdateDescriptorSets(r_.device_, 8, writes, 0, nullptr);
+        upload_spectator_sprites_tex(cat);
       }
     }
   }
   update_driver_mesh(driver_wheel_rad_);
-
-  // 4. Descriptor sets & pipeline layouts.
+  // 4. Descriptor sets & pipeline layouts (native-aspect retail .xds + scene depth + gradient).
   {
-    const VkDescriptorSetLayoutBinding pb[2] = {
+    const VkDescriptorSetLayoutBinding pb[3] = {
         {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
         {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+        {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
     };
     VkDescriptorSetLayoutCreateInfo dli{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    dli.bindingCount = 2;
+    dli.bindingCount = 3;
     dli.pBindings = pb;
     VK_TRY(vkCreateDescriptorSetLayout(r_.device_, &dli, nullptr, &particle_set_layout_), "particle set layout");
-
     const VkDescriptorSetLayout sets[2] = {frame_layout_, particle_set_layout_};
     VkPushConstantRange pr{VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 48};
     VkPipelineLayoutCreateInfo pli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
@@ -599,36 +389,12 @@ bool Showroom::init_vfx(const world::ParticleLibrary* lib, std::string& error) {
     pli.pushConstantRangeCount = 1;
     pli.pPushConstantRanges = &pr;
     VK_TRY(vkCreatePipelineLayout(r_.device_, &pli, nullptr, &particle_pipe_layout_), "particle pipe layout");
-
-    VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2};
-    VkDescriptorPoolCreateInfo dpi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-    dpi.maxSets = 1;
-    dpi.poolSizeCount = 1;
-    dpi.pPoolSizes = &ps;
-    VK_TRY(vkCreateDescriptorPool(r_.device_, &dpi, nullptr, &particle_pool_), "particle pool");
-
-    VkDescriptorSetAllocateInfo dai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
-    dai.descriptorPool = particle_pool_;
-    dai.descriptorSetCount = 1;
-    dai.pSetLayouts = &particle_set_layout_;
-    VK_TRY(vkAllocateDescriptorSets(r_.device_, &dai, &particle_set_), "particle set");
-
-    VkDescriptorImageInfo atlas_info{particle_sampler_, particle_atlas_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-    VkDescriptorImageInfo depth_fallback{particle_depth_sampler_, gpu_textures_[0].view,
-                                         VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-    VkWriteDescriptorSet w[2] = {{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}, {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}};
-    w[0].dstSet = particle_set_;
-    w[0].dstBinding = 0;
-    w[0].descriptorCount = 1;
-    w[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    w[0].pImageInfo = &atlas_info;
-    w[1].dstSet = particle_set_;
-    w[1].dstBinding = 1;
-    w[1].descriptorCount = 1;
-    w[1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    w[1].pImageInfo = &depth_fallback;
-    vkUpdateDescriptorSets(r_.device_, 2, w, 0, nullptr);
-    particle_bound_depth_ = VK_NULL_HANDLE;
+    particle_gpu_pool_ = std::make_unique<ParticleGpuPool>();
+    auto submit_fn = [this](std::function<void(VkCommandBuffer)> fn) { return r_.submit_once(std::move(fn)); };
+    if (!particle_gpu_pool_->init(r_.device_, r_.allocator_, submit_fn, lib, gpu_textures_[0].view, particle_sampler_,
+                                  particle_depth_sampler_, particle_set_layout_, error)) {
+      return false;
+    }
   }
 
   {
@@ -852,7 +618,7 @@ bool Showroom::rebuild_vfx_msaa_pipelines(std::string& error) {
   if (particle_alpha_pipe_) { vkDestroyPipeline(r_.device_, particle_alpha_pipe_, nullptr); particle_alpha_pipe_ = VK_NULL_HANDLE; }
   if (particle_add_pipe_) { vkDestroyPipeline(r_.device_, particle_add_pipe_, nullptr); particle_add_pipe_ = VK_NULL_HANDLE; }
   if (skid_pipe_) { vkDestroyPipeline(r_.device_, skid_pipe_, nullptr); skid_pipe_ = VK_NULL_HANDLE; }
-  particle_bound_depth_ = VK_NULL_HANDLE;
+  if (particle_gpu_pool_) particle_gpu_pool_->invalidate_depth();
 
   auto make_mod = [&](const uint32_t* code, size_t bytes, VkShaderModule& m) {
     VkShaderModuleCreateInfo ci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
@@ -1004,7 +770,8 @@ void Showroom::set_particles(const std::vector<world::ParticleSprite>& alpha,
   particle_mirror_add_count_ = 0;
   particle_near_plane_ = std::max(near_plane, 0.05f);
   particle_cockpit_ = cockpit_camera;
-  if (!vfx_ready_ || !particle_buf_.ready()) return;
+  if (!vfx_ready_ || !particle_buf_.ready() || !particle_gpu_pool_) return;
+  particle_gpu_pool_->clear_runs();
 
   const float* m = world_transform_;
   auto xform_pt = [&](const std::array<float, 3>& g) -> std::array<float, 3> {
@@ -1027,60 +794,38 @@ void Showroom::set_particles(const std::vector<world::ParticleSprite>& alpha,
 
   auto* dst = static_cast<ParticleGpu*>(particle_buf_.data());
   uint32_t out_n = 0;
-  const float cell_uv = 1.0f / float(kExpandedAtlasGrid);
-  const float inset = 1.5f / float(kExpandedAtlasSize);
 
-  auto sprite_in_mirror = [](const auto& sp) -> bool {
-    if constexpr (requires { sp.render_in_mirror; }) {
-      return sp.render_in_mirror;
-    } else {
-      return true;
-    }
-  };
-
-  auto emit_batch = [&](const std::vector<world::ParticleSprite>& list, uint32_t& out_mirror_count) -> uint32_t {
+  thread_local std::vector<uint16_t> resolved_tex_slots;
+  resolved_tex_slots.resize(used_textures.size());
+  for (size_t ti = 0; ti < used_textures.size(); ++ti) {
+    resolved_tex_slots[ti] = particle_gpu_pool_->resolve_slot(used_textures[ti]);
+  }
+  auto emit_batch = [&](const std::vector<world::ParticleSprite>& list, bool is_additive,
+                        uint32_t& out_mirror_count) -> uint32_t {
     uint32_t added = 0;
     out_mirror_count = 0;
-    // Emit RenderInMirror-eligible sprites first so the cockpit mirror pass draws a single contiguous prefix (CAR-23).
     for (int pass = 0; pass < 2; ++pass) {
       const bool want_mirror = (pass == 0);
       for (const auto& sp : list) {
-        if (sprite_in_mirror(sp) != want_mirror) continue;
+        if (sp.render_in_mirror != want_mirror) continue;
         if (out_n >= kMaxParticleGpu) break;
-        uint16_t atlas_slot = 0;
-        if (sp.texture_slot > 0 && size_t(sp.texture_slot - 1) < used_textures.size()) {
-          auto it = atlas_tex_slot_.find(used_textures[size_t(sp.texture_slot - 1)]);
-          if (it != atlas_tex_slot_.end()) atlas_slot = it->second;
-        }
-        uint16_t atlas_slot2 = 0;
-        if (sp.texture2_slot > 0 && size_t(sp.texture2_slot - 1) < used_textures.size()) {
-          auto it2 = atlas_tex_slot_.find(used_textures[size_t(sp.texture2_slot - 1)]);
-          if (it2 != atlas_tex_slot_.end() && it2->second >= 1u && it2->second <= kMaxTex2Slot) {
-            atlas_slot2 = it2->second;
-          }
-        }
-        const uint32_t cx = atlas_slot % kExpandedAtlasGrid;
-        const uint32_t cy = atlas_slot / kExpandedAtlasGrid;
-        const int fx = std::max(1, sp.frames_x);
-        const int fy = std::max(1, sp.frames_y);
-        const int fi = std::max(0, sp.frame_index) % (fx * fy);
-        const int fcol = fi % fx;
-        const int frow = fi / fx;
-        const float sub_u = (cell_uv - 2.0f * inset) / float(fx);
-        const float sub_v = (cell_uv - 2.0f * inset) / float(fy);
-        const float u0 = float(cx) * cell_uv + inset + float(fcol) * sub_u;
-        const float v0 = float(cy) * cell_uv + inset + float(frow) * sub_v;
+        const size_t t1 = size_t(sp.texture_slot - 1), t2 = size_t(sp.texture2_slot - 1);
+        const uint16_t prim_slot =
+            (sp.texture_slot > 0 && t1 < resolved_tex_slots.size()) ? resolved_tex_slots[t1] : 0u;
+        const uint16_t grad_slot =
+            (sp.use_gradient && sp.texture2_slot > 0 && t2 < resolved_tex_slots.size()) ? resolved_tex_slots[t2] : 0u;
+        const auto [tw, th] = particle_gpu_pool_->texture_dims(prim_slot);
+        const auto sub_uv = compute_native_particle_uv(tw, th, sp.frames_x, sp.frames_y, sp.frame_index);
 
         const auto rp = xform_pt(sp.pos);
         const auto rv = xform_dir(sp.vel);
-        uint32_t flags = (sp.velocity_aligned ? 1u : 0u) | (sp.dynamic_lighting ? 2u : 0u) | (sp.additive ? 4u : 0u);
-        // Bind <Texture2> / <Gradient> atlas slot (1..31) in bits 3..7 of flags for particle.frag.
-        const uint32_t tex2_idx = (sp.use_gradient || atlas_slot2 > 0u) ? uint32_t(atlas_slot2 & 0x1Fu) : 0u;
-        flags |= (tex2_idx << 3u);
-        const uint32_t scr_byte = uint32_t(std::clamp(sp.max_screen_size * 100.0f, 8.0f, 95.0f));
-        flags |= (scr_byte << 8u);
+        uint32_t flags = (sp.velocity_aligned ? 1u : 0u) | (sp.dynamic_lighting ? 2u : 0u) | (sp.additive ? 4u : 0u) |
+                         ((sp.use_gradient && grad_slot > 0u) ? 8u : 0u);
+        const uint32_t scr_byte = uint32_t(std::clamp(sp.max_screen_size * 100.0f, 4.0f, 95.0f));
+        flags |= (scr_byte << 8u) | (uint32_t(std::clamp(sp.age_u * 255.0f, 0.0f, 255.0f)) << 16u);
 
-        ParticleGpu& g = dst[out_n++];
+        const uint32_t inst_idx = out_n++;
+        ParticleGpu& g = dst[inst_idx];
         g.pos_sx[0] = rp[0];
         g.pos_sx[1] = rp[1];
         g.pos_sx[2] = rp[2];
@@ -1089,33 +834,31 @@ void Showroom::set_particles(const std::vector<world::ParticleSprite>& alpha,
         g.vel_sy[1] = rv[1];
         g.vel_sy[2] = rv[2];
         g.vel_sy[3] = sp.size_y;
-        g.uv_rect[0] = u0;
-        g.uv_rect[1] = v0;
-        g.uv_rect[2] = sub_u;
-        g.uv_rect[3] = sub_v;
+        g.uv_rect[0] = sub_uv.u0;
+        g.uv_rect[1] = sub_uv.v0;
+        g.uv_rect[2] = sub_uv.su;
+        g.uv_rect[3] = sub_uv.sv;
         for (int c = 0; c < 4; ++c) {
           g.color[c] = sp.rgba[c];
           g.light[c] = sp.light_influence[c];
         }
         g.extra[0] = sp.spin_rad;
-        const float clamped_soft = std::clamp(sp.soft_depth_m, 0.0f, 3.5f);
-        if (tex2_idx > 0u) {
-          const uint32_t grad_q = uint32_t(std::clamp(int(std::lround(sp.gradient_row_v * 16.0f - 0.5f)), 0, 15));
-          g.extra[1] = clamped_soft + float(grad_q + 1u) * 4.0f;
-        } else {
-          g.extra[1] = clamped_soft;
-        }
+        g.extra[1] = pack_particle_soft_and_grad(sp.soft_depth_m, sp.use_gradient && grad_slot > 0u, sp.gradient_row_v);
         g.extra[2] = sp.headlight_power;
         g.extra[3] = float(flags);
+        particle_gpu_pool_->append_run(is_additive, false, inst_idx, 1u, prim_slot, grad_slot);
+        if (want_mirror) {
+          particle_gpu_pool_->append_run(is_additive, true, inst_idx, 1u, prim_slot, grad_slot);
+          ++out_mirror_count;
+        }
         ++added;
-        if (want_mirror) ++out_mirror_count;
       }
     }
     return added;
   };
 
-  particle_alpha_count_ = emit_batch(alpha, particle_mirror_alpha_count_);
-  particle_add_count_ = emit_batch(additive, particle_mirror_add_count_);
+  particle_alpha_count_ = emit_batch(alpha, false, particle_mirror_alpha_count_);
+  particle_add_count_ = emit_batch(additive, true, particle_mirror_add_count_);
   ++particle_buf_.ver;
 }
 
@@ -1257,11 +1000,12 @@ void Showroom::set_pgeo_instances(const std::vector<world::AnimatedPgeoInstance>
   };
   constexpr float kPi = 3.14159265f;
   pgeo_active_draws_.reserve(instances.size());
-
+  int new_pgeo_uploads = 0;
   for (const auto& inst : instances) {
     if (!inst.obj || inst.submesh_index >= inst.obj->submeshes.size()) continue;
     auto it = pgeo_gpu_meshes_.find(inst.variant_key);
     if (it == pgeo_gpu_meshes_.end()) {
+      if (++new_pgeo_uploads > 8) continue;
       const auto& sm = inst.obj->submeshes[inst.submesh_index];
       const size_t tri_count = sm.indices.size() / 3u;
       if (tri_count == 0) continue;
@@ -1269,8 +1013,7 @@ void Showroom::set_pgeo_instances(const std::vector<world::AnimatedPgeoInstance>
       const float b_h = std::max(inst.bounds_height, 1.0f), b_min_y = sm.box_min[1];
       const bool is_beam = inst.is_stage_light_beam || (inst.category == world::AnimatedPgeoCategory::kStageLight &&
                                                         inst.obj->submeshes.size() == 1u);
-      const bool want_tex = (inst.category == world::AnimatedPgeoCategory::kBalloon ||
-                             inst.category == world::AnimatedPgeoCategory::kFerrisWheel);
+      const bool want_tex = true;
       const auto pgeo_root = !options_.game_root.empty() ? options_.game_root : resolve_world_game_root(nullptr);
       VkDescriptorSet pgeo_tex_set = VK_NULL_HANDLE;
       if (sm.has_uvs && !inst.is_balloon_flame && !is_beam && !pgeo_root.empty() && want_tex) {
@@ -1293,8 +1036,9 @@ void Showroom::set_pgeo_instances(const std::vector<world::AnimatedPgeoInstance>
           if (const auto p = stem.find("-anim"); p != std::string::npos) stem.resize(p);
           if (!stem.empty()) tex_cands.push_back(stem + "_diff");
         }
-        const std::string chosen =
-            tex_cands.empty() ? std::string{} : tex_cands[size_t(inst.variant_key % tex_cands.size())];
+        const std::string chosen = (sm.tex_index >= 0 && static_cast<size_t>(sm.tex_index) < inst.obj->textures.size())
+                                       ? inst.obj->textures[static_cast<size_t>(sm.tex_index)]
+                                       : (tex_cands.empty() ? std::string{} : tex_cands.front());
         auto sit = chosen.empty() ? pgeo_tex_sets_.end() : pgeo_tex_sets_.find(chosen);
         if (sit != pgeo_tex_sets_.end()) {
           pgeo_tex_set = sit->second;
@@ -1377,27 +1121,32 @@ void Showroom::set_pgeo_instances(const std::vector<world::AnimatedPgeoInstance>
       }
       if (verts.empty() || idxs.empty()) continue;
       StaticPgeoGpuMesh gpu_mesh{};
-      gpu_mesh.vertex_count = uint32_t(verts.size());
-      gpu_mesh.index_count = uint32_t(idxs.size());
-      gpu_mesh.bounds_radius = std::sqrt(max_r2) + 0.5f;
-      gpu_mesh.alpha_blend = inst.is_balloon_flame || is_beam;
-      gpu_mesh.is_balloon_flame = inst.is_balloon_flame;
-      gpu_mesh.is_stage_light_beam = is_beam;
+      gpu_mesh.vertex_count = uint32_t(verts.size()), gpu_mesh.index_count = uint32_t(idxs.size());
+      gpu_mesh.bounds_radius = std::sqrt(max_r2) + 0.5f,
+      gpu_mesh.alpha_blend = inst.is_balloon_flame || is_beam || sm.alpha_blend;
+      gpu_mesh.is_balloon_flame = inst.is_balloon_flame, gpu_mesh.is_stage_light_beam = is_beam,
       gpu_mesh.tex_set = pgeo_tex_set;
-      if (!r_.upload_buffer(verts.data(), verts.size() * sizeof(WorldVertex), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
-                            gpu_mesh.vb) ||
-          !r_.upload_buffer(idxs.data(), idxs.size() * sizeof(uint16_t), VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
-                            gpu_mesh.ib)) {
-        r_.destroy_buffer(gpu_mesh.vb);
-        r_.destroy_buffer(gpu_mesh.ib);
+      auto upload_pgeo_buf = [&](const void* src, VkDeviceSize bytes, VkBufferUsageFlags usage, auto& dst) -> bool {
+        void* p = nullptr;
+        if (!r_.create_buffer(bytes, usage, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                              dst) ||
+            vmaMapMemory(r_.allocator_, dst.allocation, &p) != VK_SUCCESS)
+          return false;
+        std::memcpy(p, src, size_t(bytes)), vmaUnmapMemory(r_.allocator_, dst.allocation);
+        return true;
+      };
+      if (!upload_pgeo_buf(verts.data(), verts.size() * sizeof(WorldVertex), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
+                           gpu_mesh.vb) ||
+          !upload_pgeo_buf(idxs.data(), idxs.size() * sizeof(uint16_t), VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
+                           gpu_mesh.ib)) {
+        r_.destroy_buffer(gpu_mesh.vb), r_.destroy_buffer(gpu_mesh.ib);
         continue;
       }
       it = pgeo_gpu_meshes_.emplace(inst.variant_key, std::move(gpu_mesh)).first;
     }
     ActivePgeoDraw ad{};
-    ad.mesh = &it->second;
+    ad.mesh = &it->second, ad.pulse = inst.pulse;
     std::memcpy(ad.model, inst.model, sizeof ad.model);
-    ad.pulse = inst.pulse;
     pgeo_active_draws_.push_back(ad);
   }
 }
@@ -1490,59 +1239,10 @@ void Showroom::prepare_spectators() {
   float nearest_dist = 1e6f;
   spectator_anim_.build_spectator_mesh(eye_gx, eye_gy, eye_gz, tod_real_time_, active_ground, spectator_cpu_,
                                        &cache.shadow_discs, &frustum, &nearest_dist);
-  constexpr uint32_t kShadowSegs = 8;
-  const uint32_t max_spec_verts = uint32_t(spectator_buf_.cap / sizeof(WorldVertex));
-  const uint32_t max_shadow_verts = uint32_t(cache.shadow_discs.size()) * kShadowSegs * 3u;
-  const uint32_t spec_cap =
-      (max_spec_verts > max_shadow_verts) ? (max_spec_verts - max_shadow_verts) : max_spec_verts;
-  const uint32_t n = (uint32_t(std::min(spectator_cpu_.size(), size_t(spec_cap))) / 3u) * 3u;
-  uint32_t shadow_verts = 0;
-
-  if (n > 0) {
-    // Stage into cached CPU vector (`spectator_buf_.cpu`), then dyn_sync copies once into GPU memory.
-    auto* dst = static_cast<WorldVertex*>(spectator_buf_.data());
-    const double ox = world_origin_[0];
-    const double oz = world_origin_[1];
-    world::pack_spectator_world_verts(spectator_cpu_.data(), dst, n, ox, oz);
-
-    // Append soft ground contact shadow discs under each spectator's feet so crowds ground cleanly.
-    if (world_alpha_ && world_white_set_ && !cache.shadow_discs.empty()) {
-      const uint8_t center_a = uint8_t(std::lround(112.0f * (1.0f - 0.58f * night_f)));
-      static constexpr std::array<float, kShadowSegs + 1> kCosSeg{{
-          1.0f, 0.70710678f, 0.0f, -0.70710678f, -1.0f, -0.70710678f, 0.0f, 0.70710678f, 1.0f,
-      }};
-      static constexpr std::array<float, kShadowSegs + 1> kSinSeg{{
-          0.0f, 0.70710678f, 1.0f, 0.70710678f, 0.0f, -0.70710678f, -1.0f, -0.70710678f, 0.0f,
-      }};
-      for (const auto& d : cache.shadow_discs) {
-        if (n + shadow_verts + kShadowSegs * 3u > max_spec_verts) break;
-        const float cx = float(double(d[0]) - ox);
-        const float cy = d[1];
-        const float cz = float(double(d[2]) - oz);
-        const float rad = d[3];
-        WorldVertex vc{};
-        vc.position[0] = cx;
-        vc.position[1] = cy;
-        vc.position[2] = cz;
-        vc.normal[1] = 127;
-        vc.colour[3] = center_a;
-        WorldVertex v0 = vc;
-        v0.colour[3] = 0;
-        WorldVertex v1 = v0;
-        for (uint32_t s = 0; s < kShadowSegs; ++s) {
-          v0.position[0] = cx + kCosSeg[s] * rad;
-          v0.position[2] = cz + kSinSeg[s] * rad;
-          v1.position[0] = cx + kCosSeg[s + 1u] * rad;
-          v1.position[2] = cz + kSinSeg[s + 1u] * rad;
-          dst[n + shadow_verts + 0] = vc;
-          dst[n + shadow_verts + 1] = v0;
-          dst[n + shadow_verts + 2] = v1;
-          shadow_verts += 3u;
-        }
-      }
-    }
-    ++spectator_buf_.ver;
-  }
+  uint32_t shadow_verts = 0u;
+  const uint32_t n =
+      pack_spectator_buffer(spectator_cpu_, cache.shadow_discs, night_f, spectator_solid_count_, shadow_verts);
+  spectator_shadow_count_ = shadow_verts;
 
   cache.valid = true;
   cache.world_gen = world_generation_;
@@ -1642,17 +1342,15 @@ void Showroom::record_debris_pass(VkCommandBuffer cmd, bool blended) {
           bind_pipe(use_alpha ? alpha_pipe : op_pipe);
           const VkDescriptorSet sets[2] = {frame_set_, world_white_set_};
           vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_pipeline_layout_, 0, 2, sets, 0, nullptr);
-          // Avoid first-frame bright white flash on textured debris whose deferred texture is still uploading.
-          if (b.texture_record != kNoWorldTexture) {
-            pc.tint[0] = float(b.fallback_rgb[0]) / 255.0f;
-            pc.tint[1] = float(b.fallback_rgb[1]) / 255.0f;
-            pc.tint[2] = float(b.fallback_rgb[2]) / 255.0f;
-            pc.tint[3] = 1.0f;
+          if (b.texture_record != kNoWorldTexture && (b.fallback_rgb[0] | b.fallback_rgb[1] | b.fallback_rgb[2]) != 0) {
+            pc.tint[0] = float(b.fallback_rgb[0]) / 255.0f, pc.tint[1] = float(b.fallback_rgb[1]) / 255.0f;
+            pc.tint[2] = float(b.fallback_rgb[2]) / 255.0f, pc.tint[3] = 1.0f;
           } else {
-            pc.tint[0] = pc.tint[1] = pc.tint[2] = pc.tint[3] = 1.0f;
+            pc.tint[0] = pc.tint[1] = pc.tint[2] = (b.texture_record != kNoWorldTexture) ? 0.62f : 1.0f;
+            pc.tint[3] = 1.0f;
           }
           pc.params[0] = use_alpha ? 2.0f : 0.0f;
-          pc.params[1] = 65536.0f;  // kFlagVertexLit
+          pc.params[1] = (b.texture_record != kNoWorldTexture) ? 0.0f : 65536.0f;  // flat tint if tex pending
           vkCmdPushConstants(cmd, world_pipeline_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
                              sizeof pc, &pc);
           vkCmdDraw(cmd, b.vertex_count, 1, b.first_vertex, 0);
@@ -1715,7 +1413,8 @@ void Showroom::record_debris_pass(VkCommandBuffer cmd, bool blended) {
       const float sx2 = ppc.model[0] * ppc.model[0] + ppc.model[1] * ppc.model[1] + ppc.model[2] * ppc.model[2];
       const float sy2 = ppc.model[4] * ppc.model[4] + ppc.model[5] * ppc.model[5] + ppc.model[6] * ppc.model[6];
       const float sz2 = ppc.model[8] * ppc.model[8] + ppc.model[9] * ppc.model[9] + ppc.model[10] * ppc.model[10];
-      const float rad = ad.mesh->bounds_radius * std::sqrt(std::max({sx2, sy2, sz2, 1.0f}));
+      const float rad = std::max(ad.mesh->bounds_radius * std::sqrt(std::max({sx2, sy2, sz2, 1.0f})),
+                                 ad.mesh->is_stage_light_beam ? 160.0f : 0.0f);
       bool vis = true;
       for (int pi = 0; pi < 5; ++pi) {
         if (p_planes[pi][0] * ppc.model[12] + p_planes[pi][1] * ppc.model[13] + p_planes[pi][2] * ppc.model[14] +
@@ -1732,15 +1431,14 @@ void Showroom::record_debris_pass(VkCommandBuffer cmd, bool blended) {
       bind_pgeo_set(has_tex ? ad.mesh->tex_set : world_white_set_);
       ppc.params[0] = is_beam ? 3.0f : (use_alpha ? 2.0f : 0.0f);  // kAdditive beams, kAlpha flames, kOpaque props
       ppc.params[1] = has_tex ? 1.0f : 65536.0f;
+      ppc.uv0[3] =
+          is_beam ? (pc.uv0[3] * std::clamp((frame_.sky_color[3] - 0.08f) / 0.28f, 0.0f, 1.0f) * ad.pulse) : pc.uv0[3];
       if (ad.mesh->is_balloon_flame) {
-        ppc.tint[0] = ppc.tint[1] = ad.pulse;
-        ppc.tint[2] = ppc.tint[3] = 1.0f;
+        ppc.tint[0] = ppc.tint[1] = ad.pulse, ppc.tint[2] = ppc.tint[3] = 1.0f;
       } else if (is_beam) {
-        const float nf = std::clamp((frame_.sky_color[3] - 0.08f) / 0.28f, 0.0f, 1.0f) * ad.pulse;
-        ppc.tint[0] = ppc.tint[1] = ppc.tint[2] = nf;
-        ppc.tint[3] = 1.0f;
-      } else {
         ppc.tint[0] = ppc.tint[1] = ppc.tint[2] = ppc.tint[3] = 1.0f;
+      } else {
+        ppc.tint[0] = ppc.tint[1] = ppc.tint[2] = has_tex ? 1.0f : 0.32f, ppc.tint[3] = 1.0f;
       }
       const VkDeviceSize vb_off = 0;
       vkCmdBindVertexBuffers(cmd, 0, 1, &ad.mesh->vb.buffer, &vb_off);
@@ -1755,29 +1453,44 @@ void Showroom::record_debris_pass(VkCommandBuffer cmd, bool blended) {
     if (!blended && !external_spectators_active_) prepare_spectators();
     const auto& cache = spectator_anim_.frame_cache();
     const uint32_t n = external_spectators_active_ ? spectator_count_ : cache.spec_verts;
-    const uint32_t shadow_verts = external_spectators_active_ ? 0u : cache.shadow_verts;
+    const uint32_t solid_n = std::min(spectator_solid_count_, n);
+    const uint32_t shadow_verts = external_spectators_active_ ? spectator_shadow_count_ : cache.shadow_verts;
     if (!blended && !external_spectators_active_) spectator_count_ = n;
     if (n > 0) {
       if (!blended) {
         VkDeviceSize at = dyn_sync(spectator_buf_, VkDeviceSize(n + shadow_verts) * sizeof(WorldVertex));
         vkCmdBindVertexBuffers(cmd, 0, 1, &spectator_buf_.buf.buffer, &at);
-        bind_pipe(op_pipe);
-        const VkDescriptorSet sets[2] = {frame_set_, spectator_set_};
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_pipeline_layout_, 0, 2, sets, 0, nullptr);
-        pc.params[0] = 0.0f;               // kOpaque
-        pc.params[1] = float(1u | 2048u);  // kFlagTextured | kFlagLightMap (dusk/night stage light bounce)
-        pc.params[3] = 1.0f;
-        vkCmdPushConstants(cmd, world_pipeline_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
-                           sizeof pc, &pc);
-        vkCmdDraw(cmd, n, 1, 0, 0);
+        if (solid_n > 0) {
+          bind_pipe(op_pipe);
+          const VkDescriptorSet sets[2] = {frame_set_, spectator_set_};
+          vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_pipeline_layout_, 0, 2, sets, 0, nullptr);
+          pc.params[0] = 0.0f;               // kOpaque
+          pc.params[1] = float(1u | 2048u);  // kFlagTextured | kFlagLightMap
+          pc.params[3] = 1.0f;
+          vkCmdPushConstants(cmd, world_pipeline_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+                             sizeof pc, &pc);
+          vkCmdDraw(cmd, solid_n, 1, 0, 0);
+        }
+        if (n > solid_n && spectator_sprites_set_) {
+          bind_pipe(cov_pipe);
+          const VkDescriptorSet isets[2] = {frame_set_, spectator_sprites_set_};
+          vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_pipeline_layout_, 0, 2, isets, 0,
+                                  nullptr);
+          pc.params[0] = 1.0f;                     // kCoverage
+          pc.params[1] = float(1u | 64u | 2048u);  // kFlagTextured | kFlagAlphaTest | kFlagLightMap
+          pc.params[3] = 1.0f;
+          vkCmdPushConstants(cmd, world_pipeline_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+                             sizeof pc, &pc);
+          vkCmdDraw(cmd, n - solid_n, 1, solid_n, 0);
+        }
       } else if (shadow_verts > 0 && alpha_pipe) {
         VkDeviceSize at = dyn_sync(spectator_buf_, VkDeviceSize(n + shadow_verts) * sizeof(WorldVertex));
         vkCmdBindVertexBuffers(cmd, 0, 1, &spectator_buf_.buf.buffer, &at);
         bind_pipe(alpha_pipe);
-        const VkDescriptorSet ssets[2] = {frame_set_, world_white_set_};
+        const VkDescriptorSet ssets[2] = {frame_set_, spectator_has_shadow_tex_ ? spectator_set_ : world_white_set_};
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_pipeline_layout_, 0, 2, ssets, 0, nullptr);
-        pc.params[0] = 2.0f;     // kAlpha
-        pc.params[1] = 1024.0f;  // kFlagUnlitVertexColor
+        pc.params[0] = 2.0f;  // kAlpha
+        pc.params[1] = spectator_has_shadow_tex_ ? float(1u | 1024u) : 1024.0f;
         pc.params[3] = 1.0f;
         vkCmdPushConstants(cmd, world_pipeline_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
                            sizeof pc, &pc);
@@ -1884,7 +1597,7 @@ bool Showroom::compute_particle_render_area(uint32_t rw, uint32_t rh, VkRect2D& 
 }
 
 void Showroom::record_particles_draw(VkCommandBuffer cmd) {
-  if (!vfx_ready_ || (particle_alpha_count_ == 0 && particle_add_count_ == 0)) return;
+  if (!vfx_ready_ || !particle_gpu_pool_ || (particle_alpha_count_ == 0 && particle_add_count_ == 0)) return;
   struct ParticlePush {
     float viewport_near[4];
     float sun_dir[4];
@@ -1901,27 +1614,13 @@ void Showroom::record_particles_draw(VkCommandBuffer cmd) {
     pc.up_dir[i] = world_up_[i];
   }
   pc.sun_dir[3] = world_up_[3];
-  pc.up_dir[3] = (particle_bound_depth_ != VK_NULL_HANDLE) ? 1.0f : 0.0f;
-
-  const VkDescriptorSet sets[2] = {frame_set_, particle_set_};
+  pc.up_dir[3] = particle_gpu_pool_->has_scene_depth() ? 1.0f : 0.0f;
   const VkDeviceSize at =
       dyn_sync(particle_buf_, VkDeviceSize(particle_alpha_count_ + particle_add_count_) * sizeof(ParticleGpu));
-  if (particle_alpha_count_ > 0 && particle_alpha_pipe_) {
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, particle_alpha_pipe_);
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, particle_pipe_layout_, 0, 2, sets, 0, nullptr);
-    vkCmdPushConstants(cmd, particle_pipe_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
-                       sizeof pc, &pc);
-    vkCmdBindVertexBuffers(cmd, 0, 1, &particle_buf_.buf.buffer, &at);
-    vkCmdDraw(cmd, 6, particle_alpha_count_, 0, 0);
-  }
-  if (particle_add_count_ > 0 && particle_add_pipe_) {
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, particle_add_pipe_);
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, particle_pipe_layout_, 0, 2, sets, 0, nullptr);
-    vkCmdPushConstants(cmd, particle_pipe_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
-                       sizeof pc, &pc);
-    vkCmdBindVertexBuffers(cmd, 0, 1, &particle_buf_.buf.buffer, &at);
-    vkCmdDraw(cmd, 6, particle_add_count_, 0, particle_alpha_count_);
-  }
+  particle_gpu_pool_->record_runs(r_.device_, cmd, particle_alpha_pipe_, particle_pipe_layout_, frame_set_,
+                                  particle_buf_.buf.buffer, at, &pc, sizeof pc, false, false);
+  particle_gpu_pool_->record_runs(r_.device_, cmd, particle_add_pipe_, particle_pipe_layout_, frame_set_,
+                                  particle_buf_.buf.buffer, at, &pc, sizeof pc, true, false);
 }
 
 namespace {

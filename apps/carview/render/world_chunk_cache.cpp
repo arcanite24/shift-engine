@@ -77,8 +77,14 @@ std::shared_ptr<const CachedRenderUnit> build_single_unit(uint64_t unit_key, dou
   for (const auto& m : wt.materials) {
     add_all(m.texture), add_all(m.layer_b), add_all(m.splat), add_all(m.light_map);
     add_all(m.normal_map), add_all(m.ao_map), add_all(m.layer_c), add_all(m.spec_map);
-    if (m.texture != kNoWorldTexture && (m.is_road != 0u || m.layers == 4u || (m.blend == 0u && m.layers != 4u)))
+    if (m.texture != kNoWorldTexture && (m.is_road != 0u || m.layers == 4u || m.blend == 0u || m.blend == 1u)) {
       req_tex.insert(m.texture);
+      if (m.layers == 1u || m.layers == 2u) {
+        if (m.layer_b != kNoWorldTexture) req_tex.insert(m.layer_b);
+        if (m.splat != kNoWorldTexture) req_tex.insert(m.splat);
+        if (m.layer_c != kNoWorldTexture) req_tex.insert(m.layer_c);
+      }
+    }
   }
   for (const auto& t : wt.textures)
     if (t) add_all(t->record);
@@ -99,7 +105,7 @@ std::shared_ptr<const CachedRenderUnit> build_single_unit(uint64_t unit_key, dou
 
   for (const auto& d : unit->draws) {
     const uint32_t fl = uint32_t(std::lround(d.push.params[1]));
-    if ((fl & 32u) == 0u || d.index_count < 6u || (d.index_count % 6u) != 0u) continue;
+    if ((fl & 32u) == 0u || (fl & 262144u) != 0u || d.index_count < 6u || (d.index_count % 6u) != 0u) continue;
     for (uint32_t k = 0; k + 5u < d.index_count; k += 6u) {
       const WorldVertex& v0 = unit->vertices[unit->indices[size_t(d.first_index) + k + 0u]];
       const WorldVertex& v1 = unit->vertices[unit->indices[size_t(d.first_index) + k + 1u]];
@@ -113,6 +119,9 @@ std::shared_ptr<const CachedRenderUnit> build_single_unit(uint64_t unit_key, dou
       tr.uv[0] = v0.uv0[0], tr.uv[1] = v2.uv0[1], tr.uv[2] = v2.uv0[0], tr.uv[3] = v0.uv0[1];
       tr.rgba8 = uint32_t(v0.colour[0]) | (uint32_t(v0.colour[1]) << 8) | (uint32_t(v0.colour[2]) << 16) |
                  (uint32_t(v0.colour[3]) << 24);
+      tr.near_far_f16 = uint32_t(v0.uv2[0]) | (uint32_t(v0.uv2[1]) << 16u);
+      const uint32_t mode_bits = (v1.uv2[0] == 0x3C00u) ? 1u : ((v1.uv2[0] == 0x4000u) ? 2u : 0u);
+      tr.norm_mode = uint32_t(uint16_t(v0.centre[3])) | ((v0.normal[3] != 0 ? 1u : 0u) << 18u) | (mode_bits << 16u);
       tr.texture = d.texture;
       unit->trees.push_back(tr);
     }
@@ -338,8 +347,9 @@ void emit_unmerged_draws(std::span<const std::shared_ptr<const CachedRenderUnit>
       d.box_min[0] += dx, d.box_max[0] += dx;
       d.box_min[2] += dz, d.box_max[2] += dz;
       if (omit_live_verts && (live_keys.count(d.key) != 0u)) {
-        d.vertex_begin = 0u;
-        d.first_index = 0u;
+        // Explicit sentinel so place_world_arena() can never mistake an omitted draw for staging offset 0.
+        d.vertex_begin = UINT32_MAX;
+        d.first_index = UINT32_MAX;
         d.vertex_offset = 0;
       } else {
         const uint32_t dst_vb = uint32_t(out_geom.textured_vertices.size());

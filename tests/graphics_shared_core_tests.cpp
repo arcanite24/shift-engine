@@ -127,7 +127,8 @@ void test_pgeo_crowd_preserves_authored_spectators() {
       CHECK(crowds[i + 1u].origin == tile.crowd_chars[i].position);
       CHECK(crowds[i + 1u].count == 1 && crowds[i + 1u].spacing == 0.0f);
     }
-    CHECK(crowds[1].crowdclass == "GigCheer01" && crowds[2].crowdclass == "Sit_Idle");
+    // Retail Spectators.xml crowdclass indices: flags=0 -> Sit, flags=2 -> Barrier (standing -> GigCheer01 fallback).
+    CHECK(crowds[1].crowdclass == "Sit" && crowds[2].crowdclass == "GigCheer01");
     CHECK(std::fabs(crowds[2].face_x - 1.0f) < 1e-5f && std::fabs(crowds[2].face_z) < 1e-5f);
   }
 
@@ -209,7 +210,8 @@ void test_world_lod_coverage_between_recenters() {
   CHECK(!world::pvs_placement_visible_main(table, 0, pl, focus, 30));
   CHECK(world::pvs_placement_visible_main(table, 0, pl, focus, 31));
   pl.position[0] = 1;
-  CHECK(!world::pvs_placement_visible_main(table, 0, pl, focus, 120));
+  CHECK(!world::pvs_placement_visible_main(table, 0, pl, focus, 30));
+  CHECK(world::pvs_placement_visible_main(table, 0, pl, focus, 32));
   pl.position[0] = 0;
   table.objects[0].field_4 = world::pvs_flags::kShadowOnly >> 16;
   CHECK(!world::pvs_placement_visible_main(table, 0, pl, focus, 120));

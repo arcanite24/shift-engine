@@ -32,10 +32,19 @@ class DrivingMinimapProjection {
   float pixels_per_meter(float radius) const;
   double x() const { return x_; }
   double z() const { return z_; }
+  double forward_x() const { return forward_x_; }
+  double forward_z() const { return forward_z_; }
   double range_m() const { return range_m_; }
 
  private:
   double x_, z_, forward_x_, forward_z_, range_m_;
+};
+
+struct MinimapEllipse {
+  double x = 0.0;
+  double z = 0.0;
+  float rx = 0.0f;
+  float rz = 0.0f;
 };
 
 // Max coverage keeps adjoining or overlapping segments from double-blending.
@@ -80,6 +89,7 @@ inline void raster_map_line_mask(std::span<float> mask, int w, int h, double ax,
 
 void raster_driving_minimap(std::vector<uint8_t>& rgba, uint32_t size, const DrivingMinimapProjection& projection,
                             const traffic::Roads* roads, std::span<const race::AiLinePoint> track,
-                            std::span<const std::array<double, 2>> route, const MapProfileStyle& style);
+                            std::span<const std::array<double, 2>> route, const MapProfileStyle& style,
+                            std::span<const MinimapEllipse> ellipses = {});
 
 }  // namespace carview

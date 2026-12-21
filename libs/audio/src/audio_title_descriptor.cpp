@@ -79,6 +79,9 @@ AudioTitleDescriptor default_audio_title_descriptor(std::string_view game_id) {
     d.world_key = "Colorado";
     d.off_station_name = "Radio4_Silent";
     d.dj_speakers = {"Holly Cruz", "Scott Tyler", "Phoenix Fox"};
+  } else if (d.game_id == "fm3") {
+    d.world_key = "LagunaSeca";
+    d.off_station_name = "Off";
   } else {
     d.world_key = d.game_id;
     d.off_station_name = "Off";

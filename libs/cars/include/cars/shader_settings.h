@@ -46,6 +46,11 @@ struct ShaderFinishParams {
   float metal_bias = 0.0f;
   float metal_scale = 0.0f;
   float gauge_emissive_scale = 3.0f;
+  float min_shadow_value = 0.0f;
+  std::array<float, 3> two_tone_color{0.0f, 0.0f, 0.0f};
+  float two_tone_power = 0.0f;
+  float two_tone_bias = 0.0f;
+  float two_tone_scale = 0.0f;
 };
 
 struct ShaderSettingsSet {
@@ -98,10 +103,28 @@ struct CarShaderOverrides {
   float cockpit_bump_leather_scale = 0.50f;
   bool has_cockpit_bump_plastic_scale = false;
   float cockpit_bump_plastic_scale = 0.30f;
+  float cockpit_bump_leather_normal_scale = 1.0f;
+  float cockpit_bump_plastic_normal_scale = 1.0f;
+  float cockpit_bump_stitching_normal_scale = 1.0f;
+  float chrome_diffuse_scale = 1.0f;
+  float chrome_cube_scale = 1.0f;
+  float carbon_fiber_scale = 1.0f;
+  float caliper_paint_scale = 1.0f;
+  float glass_max_opacity = 0.85f;
+  float glass_fresnel_index = 1.50f;
+  std::array<float, 4> glass_color{0.08f, 0.09f, 0.10f, 0.25f};
+  float windshield_reflection_scale = 1.0f;
+  std::array<float, 4> lights_glass_color{1.0f, 1.0f, 1.0f, 0.25f};
+  float textured_reflector_scale = 1.0f;
+  LampGlassParams lights_glass;
   LampGlassParams lights_gls_noemit;
   LampGlassParams lights_gls_taillight2s;
   LampGlassParams lights_gls_tail_light;
   LampGlassParams lights_gls_reverse_light;
+  LampGlassParams lights_gls_indicator_left;
+  LampGlassParams lights_gls_indicator_right;
+  LampGlassParams lights_gls_oldhead;
+  LampGlassParams lights_gls_taillightst;
   bool loaded_any = false;
 
   // Resolves a color override across sparse ColorShaderSettings<N>.xml sequences:

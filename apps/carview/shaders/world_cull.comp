@@ -3,7 +3,7 @@
 // draw of the resident table: frustum four side planes, prop LOD band, and
 // reprojected previous-frame Hi-Z occlusion culling, then a
 // VkDrawIndexedIndirectCommand appended to the draw's batch.
-// counts[0..5] drawn, counts[6..11] tested, counts[12..17] Hi-Z occluded.
+// counts[0..6] drawn, counts[7..13] tested, counts[14..20] Hi-Z occluded.
 layout(local_size_x = 64) in;
 
 struct DrawGpu {
@@ -18,7 +18,7 @@ struct DrawGpu {
 };
 layout(std430, set = 0, binding = 0) readonly buffer Draws { DrawGpu items[]; };
 layout(std430, set = 0, binding = 1) writeonly buffer Commands { uint cmds[]; };
-layout(std430, set = 0, binding = 2) buffer Counts { uint counts[18]; };
+layout(std430, set = 0, binding = 2) buffer Counts { uint counts[21]; };
 layout(set = 0, binding = 3) uniform sampler2D hiz_tex;
 layout(set = 0, binding = 4) uniform CullUniforms {
   vec4 planes[4];   // normal.xyz, d: w+x, w-x, w+y, w-y in the scenery's frame
@@ -29,11 +29,21 @@ layout(set = 0, binding = 4) uniform CullUniforms {
   vec4 lod_bands;   // x kFlagLodFar inner min dist (0: off), y kFlagLodFar/One outer max dist (0: off), zw unused
 } p;
 
+struct DrawPvsLodGpu {
+  vec4 center_d0sq;     // xyz OBB center in scenery frame, w d0^2
+  vec4 axis0_d1sq;      // xyz orthonormal axis 0 in scenery frame, w d1^2
+  vec4 axis1_d2sq;      // xyz orthonormal axis 1 in scenery frame, w d2^2
+  vec4 half_ext_flags;  // xyz half-extents, w uint bits of pvs_flags
+};
+layout(std430, set = 0, binding = 5) readonly buffer PvsLods { DrawPvsLodGpu pvs_lods[]; };
+
 const uint kFlagSky = 2u;
 const uint kFlagBillboard = 32u;
 const uint kFlagLodNear = 128u;
 const uint kFlagLodFar = 256u;
 const uint kFlagLodOne = 512u;
+const uint kFlagAnimFlag = 131072u;
+const uint kFlagGrass = 262144u;
 
 bool hiz_occluded(vec3 bmin, vec3 bmax) {
   vec2 uv_min = vec2(1.0);
@@ -71,14 +81,33 @@ bool hiz_occluded(vec3 bmin, vec3 bmax) {
   return z_near - 1e-4 > hiz_max;
 }
 
+bool pvs_lod_visible(DrawPvsLodGpu spec, vec3 eye_scenery) {
+  const uint pf = floatBitsToUint(spec.half_ext_flags.w);
+  if ((pf & 1u) == 0u || (pf & 0x80000000u) != 0u) return true;
+  if ((pf & 0x3800u) == 0u) return true;
+  const vec3 diff = eye_scenery - spec.center_d0sq.xyz;
+  const vec3 a0 = spec.axis0_d1sq.xyz;
+  const vec3 a1 = spec.axis1_d2sq.xyz;
+  const vec3 a2 = cross(a0, a1);
+  const vec3 he = spec.half_ext_flags.xyz;
+  const float e0 = max(abs(dot(diff, a0)) - he.x, 0.0);
+  const float e1 = max(abs(dot(diff, a1)) - he.y, 0.0);
+  const float e2 = max(abs(dot(diff, a2)) - he.z, 0.0);
+  const float d2 = e0 * e0 + e1 * e1 + e2 * e2;
+  if (d2 < spec.center_d0sq.w) return (pf & 0x0800u) != 0u;
+  if (d2 < spec.axis0_d1sq.w) return (pf & 0x1000u) != 0u;
+  if (d2 < spec.axis1_d2sq.w) return (pf & 0x2000u) != 0u;
+  return (pf & 0x4000u) == 0u && (pf & 0x2000u) != 0u;
+}
+
 void main() {
   const uint i = gl_GlobalInvocationID.x;
   if (i >= p.info.x) return;
   const DrawGpu d = items[i];
   if (d.draw.x == 0u) return;  // template-only row (e.g. hardware-instanced trees)
-  const uint batch = min(d.draw.w, 5u);
+  const uint batch = min(d.draw.w, 6u);
   const uint flags = uint(round(d.params.y));
-  atomicAdd(counts[6u + batch], 1u);
+  atomicAdd(counts[7u + batch], 1u);
   if (p.info.z != 0u) {
     for (int k = 0; k < 4; ++k) {
       const vec4 pl = p.planes[k];
@@ -87,7 +116,14 @@ void main() {
       if (dot(pl.xyz, c) + pl.w < 0.0) return;
     }
   }
-  if (p.eye_reach.w > 0.0 && (flags & kFlagBillboard) == 0u) {
+  if ((flags & (kFlagBillboard | kFlagGrass)) == (kFlagBillboard | kFlagGrass) && d.tint.w > 1.0) {
+    const vec3 qv = max(max(d.box_min.xyz - p.eye_reach.xyz, vec3(0.0)), p.eye_reach.xyz - d.box_max.xyz);
+    if (dot(qv, qv) > d.tint.w * d.tint.w) return;
+  }
+  const uint pvs_lod_idx = floatBitsToUint(d.box_max.w);
+  if (pvs_lod_idx > 0u && pvs_lod_idx < p.info.w) {
+    if (!pvs_lod_visible(pvs_lods[pvs_lod_idx], p.eye_reach.xyz)) return;
+  } else if (p.eye_reach.w > 0.0 && (flags & kFlagBillboard) == 0u) {
     if ((flags & kFlagLodNear) != 0u) {
       const vec3 q = max(max(d.box_min.xyz - p.eye_reach.xyz, vec3(0.0)), p.eye_reach.xyz - d.box_max.xyz);
       if (dot(q, q) > p.eye_reach.w * p.eye_reach.w) return;
@@ -102,9 +138,12 @@ void main() {
       }
     }
   }
-  if (p.hiz_info.x != 0u && (flags & kFlagSky) == 0u && d.params.z < 0.5 && (batch & 1u) == 0u) {
+  // Exempt alpha-cutout trees (batch 2), LOD-dithered foliage/props (batch 4), and wind-swaying
+  // geometry from previous-frame Hi-Z occlusion culling so trees never blink on turns or wind sway.
+  if (p.hiz_info.x != 0u && batch == 0u && (flags & (kFlagSky | kFlagAnimFlag | kFlagGrass)) == 0u &&
+      d.params.z < 0.5) {
     if (hiz_occluded(d.box_min.xyz, d.box_max.xyz)) {
-      atomicAdd(counts[12u + batch], 1u);
+      atomicAdd(counts[14u + batch], 1u);
       return;
     }
   }

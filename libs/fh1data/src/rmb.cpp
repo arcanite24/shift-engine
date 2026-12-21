@@ -332,7 +332,10 @@ bool parse_render_materials(std::span<const uint8_t> data, RenderModel& m, std::
 RmbVertexLayout rmb_vertex_layout(const std::string& e, uint32_t stride) {
   RmbVertexLayout l;
   l.known = true;
-  auto starts = [&](const char* prefix) { return e.rfind(prefix, 0) == 0; };
+  auto starts = [&](std::string_view prefix) {
+    if (e.size() >= prefix.size() && e.compare(0, prefix.size(), prefix) == 0) return true;
+    return e.size() >= prefix.size() + 3 && e.compare(0, 3, "UI_") == 0 && e.compare(3, prefix.size(), prefix) == 0;
+  };
   const bool has_norm = e.find("_NORM") != std::string::npos || e.find("_NM1") != std::string::npos;
   const bool has_lm_ao = e.find("_LM") != std::string::npos || e.find("_AO") != std::string::npos;
   if (stride == 24 && e == "ADD_DIFF_OPAC_RGBA") {
@@ -368,6 +371,25 @@ RmbVertexLayout rmb_vertex_layout(const std::string& e, uint32_t stride) {
     } else {
       l.tangent = 28, l.colour = 32;
     }
+  } else if (stride == 20 && e.find("_NOLM_VCLR") != std::string::npos) {
+    l.normal = -1, l.texcoord = {12, -1, -1}, l.colour = 16;
+  } else if (stride == 24 && e.find("_NOLM_VCLR") != std::string::npos) {
+    l.normal = 12, l.texcoord = {16, -1, -1}, l.colour = 20;
+  } else if (stride == 28 && starts("DIFF_") && e.find("_VERT") != std::string::npos) {
+    l.normal = 12, l.colour = 16, l.texcoord = {20, 24, -1};
+  } else if (stride == 32 && starts("DIFF_") && has_norm) {
+    l.normal = 12, l.texcoord = {16, 20, -1}, l.tangent = 24;
+  } else if (stride == 32 && starts("TERR_") && e.find("_VCLR") != std::string::npos) {
+    l.normal = 12, l.texcoord = {16, 24, 28}, l.colour = 20;
+  } else if ((stride == 32 || stride == 36) &&
+             (starts("ROAD_") || starts("SHLDR_") || starts("RDEDG_") || starts("TERR_")) &&
+             e.find("_VCLR") == std::string::npos && e.find("_VERT") == std::string::npos &&
+             e.find("_NOLM") == std::string::npos) {
+    l.normal = 12, l.texcoord = {16, 20, 24}, l.tangent = 28;
+  } else if (stride == 28 && (starts("TERR_") || starts("SHLDR_") || starts("ROAD_") || starts("RDEDG_")) &&
+             e.find("_VCLR") == std::string::npos && e.find("_VERT") == std::string::npos &&
+             e.find("_NOLM") == std::string::npos) {
+    l.normal = 12, l.texcoord = {16, 20, 24};
   } else if (stride == 40 && (has_norm || has_lm_ao)) {
     l.normal = 12, l.texcoord = {16, 20, 24}, l.tangent = 28, l.colour = 32;
   } else {

@@ -6,6 +6,8 @@
 #include <cstdio>
 
 #include "fh1data/archive.h"
+#include "forzatech_hud_fm3.h"
+#include "race/racing_line_provider.h"
 #include "renderer.h"
 #include "screens/map/driving_minimap.h"
 #include "shift/core/string_utils.h"
@@ -55,8 +57,71 @@ bool project_world_to_screen(const double vp[16], double x, double y, double z, 
 
 }  // namespace
 
+ForzaTechHud::~ForzaTechHud() {
+  stop_minimap_worker();
+}
+
+void ForzaTechHud::start_minimap_worker() {
+  if (minimap_thread_.joinable()) return;
+  minimap_stop_ = false;
+  minimap_job_pending_ = false;
+  minimap_job_running_ = false;
+  minimap_result_ready_ = false;
+  minimap_thread_ = std::thread(&ForzaTechHud::minimap_worker_loop, this);
+}
+
+void ForzaTechHud::stop_minimap_worker() {
+  if (!minimap_thread_.joinable()) return;
+  {
+    std::lock_guard<std::mutex> lock(minimap_mtx_);
+    minimap_stop_ = true;
+    minimap_job_pending_ = false;
+  }
+  minimap_cv_.notify_one();
+  minimap_thread_.join();
+  minimap_result_ready_ = false;
+  minimap_job_running_ = false;
+}
+
+void ForzaTechHud::minimap_worker_loop() {
+  std::vector<uint8_t> scratch_rgba;
+  for (;;) {
+    MinimapJob job;
+    {
+      std::unique_lock<std::mutex> lock(minimap_mtx_);
+      minimap_cv_.wait(lock, [this]() { return minimap_stop_ || minimap_job_pending_; });
+      if (minimap_stop_) return;
+      job = std::move(minimap_job_);
+      minimap_job_pending_ = false;
+      minimap_job_running_ = true;
+    }
+    const carview::DrivingMinimapProjection proj(job.x, job.z, double(job.heading_rad), job.range_m);
+    carview::raster_driving_minimap(scratch_rgba, kMinimapPx, proj, roads_loaded_ ? &roads_ : nullptr, job.track,
+                                    job.route, map_style_, job.ellipses);
+    {
+      std::lock_guard<std::mutex> lock(minimap_mtx_);
+      minimap_job_running_ = false;
+      if (!minimap_stop_) {
+        minimap_result_.x = job.x;
+        minimap_result_.z = job.z;
+        minimap_result_.range_m = job.range_m;
+        minimap_result_.heading_rad = job.heading_rad;
+        minimap_result_.real_time_sec = job.real_time_sec;
+        minimap_result_.route_sig = job.route_sig;
+        minimap_result_.rgba.swap(scratch_rgba);
+        minimap_result_ready_ = true;
+      }
+    }
+  }
+}
+
 void ForzaTechHud::init(const shift::vfs::VirtualFileSystem& vfs, const std::filesystem::path& game_root,
-                        const std::string& world_name) {
+                        const std::string& world_name, const std::string& default_world, const std::string& mlp_stem,
+                        const std::string& game_id) {
+  stop_minimap_worker();
+  game_id_ = shift::core::lower_ascii(game_id);
+  roads_loaded_ = false;
+  cached_race_route_.clear();
   if (!fonts_loaded_) {
     carview::ui::set_gpu_atlas_mode(true);
     carview::ui::atlas_reset();
@@ -76,11 +141,12 @@ void ForzaTechHud::init(const shift::vfs::VirtualFileSystem& vfs, const std::fil
       if (fonts_loaded_) carview::ui::prewarm_common_glyphs();
     }
   }
-  const bool dirt = shift::core::iequals_ascii(world_name, "coloradodirt");
-  const std::string nav_path =
-      dirt ? "media/tracks/coloradodirt/coloradodirt.nav" : "media/tracks/colorado/colorado.nav";
+  const std::string wlo = shift::core::lower_ascii(world_name.empty() ? default_world : world_name);
+  const std::string dlo = shift::core::lower_ascii(default_world.empty() ? std::string("colorado") : default_world);
+  const std::string nav_path = "media/tracks/" + wlo + "/" + wlo + ".nav";
+  const std::string fb_nav = "media/tracks/" + dlo + "/" + dlo + ".nav";
   std::vector<uint8_t> nav_bytes;
-  if (vfs.read_file(nav_path, nav_bytes) || vfs.read_file("media/tracks/colorado/colorado.nav", nav_bytes)) {
+  if (vfs.read_file(nav_path, nav_bytes) || vfs.read_file(fb_nav, nav_bytes)) {
     traffic::NavMap nav;
     std::string err;
     if (traffic::parse_nav(nav_bytes, nav, &err)) {
@@ -93,6 +159,18 @@ void ForzaTechHud::init(const shift::vfs::VirtualFileSystem& vfs, const std::fil
     std::string_view xml(reinterpret_cast<const char*>(xml_bytes.data()), xml_bytes.size());
     (void)carview::parse_map_profile(xml, map_style_);
   }
+  if (!roads_loaded_ && !mlp_stem.empty()) {
+    std::vector<uint8_t> geo_bytes;
+    const std::string mlo = shift::core::lower_ascii(mlp_stem);
+    if (vfs.read_file("media/ai/tracks/" + mlo + ".geo", geo_bytes) ||
+        vfs.read_file("media/ai/tracks/" + mlp_stem + ".geo", geo_bytes)) {
+      race::MlpCircuitData mlp{};
+      if (race::parse_mlp_geo(geo_bytes, mlp) && mlp.line.points.size() >= 2u) {
+        cached_race_route_ = std::move(mlp.line.points);
+      }
+    }
+  }
+  load_static_hud_pois_from_vfs(vfs, wlo, dlo, static_pois_);
   minimap_uploaded_ = false;
   last_map_x_ = last_map_z_ = 1e9;
   (void)retail_.init(vfs);
@@ -198,84 +276,77 @@ void ForzaTechHud::draw_tachometer(const ShiftDrivingHudState& hud, float dt, fl
   list_.text(cx + 22.0f * s, cy + 23.0f * s, "TCS", ats);
 }
 
-void ForzaTechHud::draw_minimap(const ShiftDrivingHudState& hud, const ShiftFrameDesc& frame, float /*w*/, float h,
-                                float s) {
+namespace {
+
+void draw_minimap_markers(carview::ui::List& list, const carview::DrivingMinimapProjection& proj,
+                          const ShiftDrivingHudState& hud, const ShiftFrameDesc& frame,
+                          const RetailHudAssetHost& retail, const std::vector<StaticHudPoi>& static_pois, float cx,
+                          float cy, float rad, float s) {
   using carview::ui::Align;
   using carview::ui::Font;
   using carview::ui::rgba;
-  if (!hud.show_minimap) return;
-  const float rad = 104.0f * s;
-  const float cx = 182.0f * s;
-  const float cy = h - 197.0f * s;
-  const float spd_kmh = std::fabs(hud.speed_mps) * 3.6f;
-  const double range_m = std::clamp(135.0 + double(spd_kmh) * 0.75, 135.0, 260.0);
-  const carview::DrivingMinimapProjection proj(hud.player_x, hud.player_z, double(hud.player_heading_rad), range_m);
-
-  const double dpos = std::hypot(hud.player_x - last_map_x_, hud.player_z - last_map_z_);
-  const float dhdg = std::fabs(hud.player_heading_rad - last_map_heading_);
-  if (!minimap_uploaded_ || dpos > 0.25 || dhdg > 0.008f || frame.driving_line_vertex_count != last_track_count_) {
-    track_scratch_.clear();
-    if (frame.driving_line_vertices && frame.driving_line_vertex_count >= 2u) {
-      track_scratch_.reserve(frame.driving_line_vertex_count);
-      for (uint32_t i = 0; i < frame.driving_line_vertex_count; ++i) {
-        race::AiLinePoint pt{};
-        pt.x = double(frame.driving_line_vertices[i].position[0]);
-        pt.y = double(frame.driving_line_vertices[i].position[1]);
-        pt.z = double(frame.driving_line_vertices[i].position[2]);
-        track_scratch_.push_back(pt);
+  MinimapIconSheets sheets;
+  sheets.split_hud = retail.has_split_gear_hud();
+  sheets.has_sheet = retail.minimap_icon_sheet_uv(sheets.sheet_uv);
+  sheets.du = sheets.has_sheet ? ((sheets.sheet_uv[2] - sheets.sheet_uv[0]) * 0.125f) : 0.0f;
+  sheets.dv = sheets.has_sheet ? ((sheets.sheet_uv[3] - sheets.sheet_uv[1]) * 0.125f) : 0.0f;
+  sheets.has_large = sheets.split_hud && retail.minimap_large_icon_sheet_uv(sheets.large_uv);
+  sheets.ldu = sheets.has_large ? ((sheets.large_uv[2] - sheets.large_uv[0]) * 0.125f) : 0.0f;
+  sheets.ldv = sheets.has_large ? ((sheets.large_uv[3] - sheets.large_uv[1]) * 0.125f) : 0.0f;
+  if (frame.checkpoints && frame.checkpoint_count > 0u) {
+    for (uint32_t ci = 0u; ci < std::min(frame.checkpoint_count, 8u); ++ci) {
+      const auto& cp = frame.checkpoints[ci];
+      if (!cp.is_active) continue;
+      const auto mp = proj.project(cp.center[0], cp.center[2]);
+      if (mp.x * mp.x + mp.y * mp.y > 0.90f * 0.90f) continue;
+      const auto p = proj.to_radar(mp, cx, cy, rad);
+      const float sc = std::clamp(mp.scale, 0.55f, 1.30f);
+      const uint32_t col = cp.is_finish ? rgba(255, 76, 56, 245) : rgba(255, 206, 48, 245);
+      if (sheets.has_sheet) {
+        const float hs = 7.5f * s * sc;
+        list.image(p[0] - hs, p[1] - hs, p[0] + hs, p[1] + hs, sheets.cell(2, 5), col);
+      } else {
+        list.circle(p[0], p[1], 4.5f * s * sc, col);
       }
     }
-    route_scratch_.clear();
-    if (hud.gps_route && hud.gps_route_count >= 2u) {
-      route_scratch_.reserve(hud.gps_route_count);
-      for (uint32_t i = 0; i < hud.gps_route_count; ++i) {
-        route_scratch_.push_back({hud.gps_route[i].world_x, hud.gps_route[i].world_z});
-      }
-    } else if (hud.has_gps_dest) {
-      route_scratch_.push_back({hud.player_x, hud.player_z});
-      route_scratch_.push_back({hud.gps_dest_x, hud.gps_dest_z});
-    }
-    carview::raster_driving_minimap(minimap_rgba_, kMinimapPx, proj, roads_loaded_ ? &roads_ : nullptr, track_scratch_,
-                                    route_scratch_, map_style_);
-    std::array<float, 4> uv{};
-    if (carview::ui::atlas_update("ft.hud.minimap", kMinimapPx, kMinimapPx, minimap_rgba_, uv)) {
-      minimap_uploaded_ = true;
-      last_map_x_ = hud.player_x;
-      last_map_z_ = hud.player_z;
-      last_map_heading_ = hud.player_heading_rad;
-      last_track_count_ = frame.driving_line_vertex_count;
-    }
   }
-  std::array<float, 4> uv{};
-  if (minimap_uploaded_ && carview::ui::atlas_find("ft.hud.minimap", uv)) {
-    list_.image(cx - rad, cy - rad, cx + rad, cy + rad, uv, rgba(255, 255, 255, 238));
-  } else {
-    list_.circle(cx, cy, rad, rgba(16, 20, 26, 170));
-  }
-
+  bool has_poi_blips = false;
   if (hud.blips && hud.blip_count > 0u) {
-    std::array<float, 4> sheet_uv{};
-    const bool has_sheet = retail_.minimap_icon_sheet_uv(sheet_uv);
-    const uint32_t n = std::min(hud.blip_count, 32u);
+    const uint32_t n = std::min(hud.blip_count, 64u);
     for (uint32_t i = 0; i < n; ++i) {
       const auto& b = hud.blips[i];
+      if (b.kind == 3u) has_poi_blips = true;
+      if (b.kind == 3u && b.poi_icon_id == 12u) {
+        const double fdx = b.world_x - hud.player_x;
+        const double fdz = b.world_z - hud.player_z;
+        if (fdx * fdx + fdz * fdz > 115.0 * 115.0) continue;
+      }
       const auto mp = proj.project(b.world_x, b.world_z);
+      if (mp.x * mp.x + mp.y * mp.y > 0.90f * 0.90f) continue;
+      const auto p = proj.to_radar(mp, cx, cy, rad);
+      const float sc = std::clamp(mp.scale, 0.55f, 1.30f);
+      if (sheets.has_sheet && b.kind <= 2u) {
+        const float hs = (b.kind == 0u ? 6.0f : 7.5f) * s * sc;
+        const uint32_t col =
+            b.color_rgba ? b.color_rgba : ((b.kind == 2u) ? rgba(249, 0, 100, 250) : rgba(242, 244, 248, 235));
+        list.image(p[0] - hs, p[1] - hs, p[0] + hs, p[1] + hs, sheets.cell(5, 3), col);
+      } else if (b.kind == 3u) {
+        draw_minimap_poi_icon(list, sheets, p[0], p[1], sc, s, b.poi_icon_id, b.color_rgba, b.is_new != 0u,
+                              b.is_completed != 0u);
+      } else {
+        const float r = 3.2f * s * sc;
+        list.circle(p[0], p[1], r + 1.0f * s, rgba(0, 0, 0, 175));
+        list.circle(p[0], p[1], r, b.color_rgba ? b.color_rgba : rgba(240, 242, 246, 235));
+      }
+    }
+  }
+  if (!has_poi_blips && !static_pois.empty()) {
+    for (const auto& poi : static_pois) {
+      const auto mp = proj.project(poi.x, poi.z);
       if (mp.x * mp.x + mp.y * mp.y > 0.92f * 0.92f) continue;
       const auto p = proj.to_radar(mp, cx, cy, rad);
-      if (has_sheet && b.kind <= 2u) {
-        // Retail MapIconSheetSmall 8x8 atlas: cell (5, 3) is the AI/rival disc marker.
-        const float du = (sheet_uv[2] - sheet_uv[0]) * 0.125f;
-        const float dv = (sheet_uv[3] - sheet_uv[1]) * 0.125f;
-        const std::array<float, 4> ai_uv{sheet_uv[0] + 5.0f * du, sheet_uv[1] + 3.0f * dv, sheet_uv[0] + 6.0f * du,
-                                         sheet_uv[1] + 4.0f * dv};
-        const float hs = 7.0f * s;
-        const uint32_t col = (b.kind == 2u) ? rgba(255, 224, 64, 245) : rgba(242, 244, 248, 235);
-        list_.image(p[0] - hs, p[1] - hs, p[0] + hs, p[1] + hs, ai_uv, col);
-      } else {
-        const float r = (b.kind == 3u ? 4.5f : 3.2f) * s;
-        list_.circle(p[0], p[1], r + 1.0f * s, rgba(0, 0, 0, 175));
-        list_.circle(p[0], p[1], r, b.color_rgba ? b.color_rgba : rgba(240, 242, 246, 235));
-      }
+      const float sc = std::clamp(mp.scale, 0.55f, 1.30f);
+      draw_minimap_poi_icon(list, sheets, p[0], p[1], sc, s, poi.icon_id, rgba(240, 242, 246, 235), false, false);
     }
   }
   if (hud.has_gps_dest) {
@@ -287,8 +358,21 @@ void ForzaTechHud::draw_minimap(const ShiftDrivingHudState& hud, const ShiftFram
       clamped.y *= 0.88f / len;
     }
     const auto p = proj.to_radar(clamped, cx, cy, rad);
-    list_.circle(p[0], p[1], 5.5f * s, rgba(30, 215, 96, 245));
-    const double dist_m = std::hypot(hud.gps_dest_x - hud.player_x, hud.gps_dest_z - hud.player_z);
+    if (sheets.has_sheet) {
+      const float hs = 9.0f * s;
+      list.image(p[0] - hs, p[1] - hs, p[0] + hs, p[1] + hs, sheets.cell(2, 4), rgba(74, 238, 97, 250));
+    } else {
+      list.circle(p[0], p[1], 5.5f * s, rgba(30, 215, 96, 245));
+    }
+    double dist_m = 0.0;
+    if (hud.gps_route && hud.gps_route_count >= 2u) {
+      for (uint32_t i = 1u; i < hud.gps_route_count; ++i) {
+        dist_m += std::hypot(hud.gps_route[i].world_x - hud.gps_route[i - 1u].world_x,
+                             hud.gps_route[i].world_z - hud.gps_route[i - 1u].world_z);
+      }
+    } else {
+      dist_m = std::hypot(hud.gps_dest_x - hud.player_x, hud.gps_dest_z - hud.player_z);
+    }
     char db[24];
     if (hud.metric_units) {
       if (dist_m >= 1000.0)
@@ -302,10 +386,172 @@ void ForzaTechHud::draw_minimap(const ShiftDrivingHudState& hud, const ShiftFram
       else
         std::snprintf(db, sizeof(db), "%.0f yd", dist_m * 1.0936133);
     }
-    list_.text(cx, cy + rad + 6.0f * s, db, make_font(Font::kB, 11.5f * s, rgba(190, 255, 196, 240), Align::kCenter));
+    list.text(cx, cy + rad + 6.0f * s, db, make_font(Font::kB, 11.5f * s, rgba(190, 255, 196, 240), Align::kCenter));
   }
-  const auto pc = proj.to_radar(proj.project(hud.player_x, hud.player_z), cx, cy, rad);
-  carview::ui4hud::draw_minimap_player_chevron(list_, pc[0], pc[1], 16.5f * s);
+}
+
+}  // namespace
+
+void ForzaTechHud::set_race_route(std::vector<race::AiLinePoint> route_pts) {
+  cached_race_route_ = std::move(route_pts);
+  last_route_sig_ = 0u;
+}
+
+void ForzaTechHud::fill_minimap_route_scratch(const ShiftDrivingHudState& hud, const ShiftFrameDesc& frame) {
+  track_scratch_.clear();
+  route_scratch_.clear();
+  ellipses_scratch_.clear();
+  if (!hud.in_race && hud.barn_find_zones && hud.barn_find_zone_count > 0u) {
+    const uint32_t bn = std::min(hud.barn_find_zone_count, 9u);
+    ellipses_scratch_.reserve(bn);
+    for (uint32_t i = 0u; i < bn; ++i) {
+      const auto& z = hud.barn_find_zones[i];
+      ellipses_scratch_.push_back({z.world_x, z.world_z, z.radius_x_m, z.radius_z_m});
+    }
+  }
+  if (hud.in_race) {
+    if (cached_race_route_.size() >= 2u) {
+      track_scratch_ = cached_race_route_;
+      route_scratch_.reserve(cached_race_route_.size());
+      for (const auto& pt : cached_race_route_) route_scratch_.push_back({pt.x, pt.z});
+    } else if (hud.gps_route && hud.gps_route_count >= 2u) {
+      route_scratch_.reserve(hud.gps_route_count);
+      for (uint32_t i = 0; i < hud.gps_route_count; ++i)
+        route_scratch_.push_back({hud.gps_route[i].world_x, hud.gps_route[i].world_z});
+    } else if (frame.driving_line_vertices && frame.driving_line_vertex_count >= 2u) {
+      route_scratch_.reserve(frame.driving_line_vertex_count);
+      for (uint32_t i = 0; i < frame.driving_line_vertex_count; ++i)
+        route_scratch_.push_back(
+            {double(frame.driving_line_vertices[i].position[0]), double(frame.driving_line_vertices[i].position[2])});
+    }
+  } else if (hud.gps_route && hud.gps_route_count >= 2u) {
+    route_scratch_.reserve(hud.gps_route_count);
+    for (uint32_t i = 0; i < hud.gps_route_count; ++i) {
+      route_scratch_.push_back({hud.gps_route[i].world_x, hud.gps_route[i].world_z});
+    }
+  } else if (hud.has_gps_dest) {
+    route_scratch_.push_back({hud.player_x, hud.player_z});
+    route_scratch_.push_back({hud.gps_dest_x, hud.gps_dest_z});
+  }
+}
+
+void ForzaTechHud::draw_minimap(const ShiftDrivingHudState& hud, const ShiftFrameDesc& frame, float /*w*/, float h,
+                                float s) {
+  using carview::ui::rgba;
+  if (!hud.show_minimap) return;
+  const bool split_hud = retail_.has_split_gear_hud();
+  const float rad = (split_hud ? 100.0f : 104.0f) * s;
+  const float cx = (split_hud ? 176.5f : 181.0f) * s;
+  const float cy = h - (split_hud ? 222.0f : 234.0f) * s;
+  // Exact retail minimap zoom curve:
+  // parked half-width = 345.35 / cot(27.5 deg) = 179.778 m, scaling 1.0x -> 1.5x over 10..50 m/s.
+  const double spd_t = std::clamp((double(std::fabs(hud.speed_mps)) - 10.0) / 40.0, 0.0, 1.0);
+  const double range_m = 179.778 * (1.0 + 0.5 * spd_t);
+
+  // Pull any completed async minimap raster off the worker without blocking GPU Submission.
+  bool got_async = false;
+  MinimapResult done_res;
+  {
+    std::lock_guard<std::mutex> lock(minimap_mtx_);
+    if (minimap_result_ready_) {
+      done_res = std::move(minimap_result_);
+      minimap_result_ready_ = false;
+      got_async = true;
+    }
+  }
+  if (got_async && done_res.rgba.size() == size_t(kMinimapPx) * kMinimapPx * 4u) {
+    minimap_rgba_.swap(done_res.rgba);
+    std::array<float, 4> uv{};
+    if (carview::ui::atlas_update("ft.hud.minimap", kMinimapPx, kMinimapPx, minimap_rgba_, uv)) {
+      minimap_uploaded_ = true;
+      last_map_x_ = done_res.x;
+      last_map_z_ = done_res.z;
+      last_map_range_ = done_res.range_m;
+      last_map_heading_ = done_res.heading_rad;
+      last_map_time_sec_ = done_res.real_time_sec;
+      last_route_sig_ = done_res.route_sig;
+    }
+  }
+
+  const uint64_t route_sig = (uint64_t(hud.in_race ? 1u : 0u) << 63) ^ (uint64_t(cached_race_route_.size()) << 32) ^
+                             (uint64_t(hud.gps_route_count) << 16) ^ (uint64_t(hud.barn_find_zone_count) << 8) ^
+                             uint64_t(hud.has_gps_dest) ^
+                             uint64_t(int64_t(std::llround(hud.gps_dest_x)) * 2654435761ull) ^
+                             uint64_t(int64_t(std::llround(hud.gps_dest_z)) * 2246822519ull);
+  const double dpos = std::hypot(hud.player_x - last_map_x_, hud.player_z - last_map_z_);
+  const float dhdg = std::fabs(hud.player_heading_rad - last_map_heading_);
+  const float map_dt = frame.real_time_sec - last_map_time_sec_;
+  const bool map_due = !minimap_uploaded_ || route_sig != last_route_sig_ ||
+                       ((dpos > 0.8 || dhdg > 0.020f) && (map_dt >= (1.0f / 20.0f) || map_dt < 0.0f));
+  if (map_due) {
+    if (!minimap_uploaded_) {
+      fill_minimap_route_scratch(hud, frame);
+      const carview::DrivingMinimapProjection proj(hud.player_x, hud.player_z, double(hud.player_heading_rad), range_m);
+      carview::raster_driving_minimap(minimap_rgba_, kMinimapPx, proj, roads_loaded_ ? &roads_ : nullptr,
+                                      track_scratch_, route_scratch_, map_style_, ellipses_scratch_);
+      std::array<float, 4> uv{};
+      if (carview::ui::atlas_update("ft.hud.minimap", kMinimapPx, kMinimapPx, minimap_rgba_, uv)) {
+        minimap_uploaded_ = true;
+        last_map_x_ = hud.player_x;
+        last_map_z_ = hud.player_z;
+        last_map_range_ = range_m;
+        last_map_heading_ = hud.player_heading_rad;
+        last_map_time_sec_ = frame.real_time_sec;
+        last_route_sig_ = route_sig;
+      }
+    } else {
+      start_minimap_worker();
+      bool can_dispatch = false;
+      {
+        std::lock_guard<std::mutex> lock(minimap_mtx_);
+        can_dispatch = !minimap_job_pending_ && !minimap_job_running_;
+      }
+      if (can_dispatch) {
+        fill_minimap_route_scratch(hud, frame);
+        {
+          std::lock_guard<std::mutex> lock(minimap_mtx_);
+          minimap_job_.x = hud.player_x;
+          minimap_job_.z = hud.player_z;
+          minimap_job_.range_m = range_m;
+          minimap_job_.heading_rad = hud.player_heading_rad;
+          minimap_job_.real_time_sec = frame.real_time_sec;
+          minimap_job_.route_sig = route_sig;
+          minimap_job_.track.swap(track_scratch_);
+          minimap_job_.route.swap(route_scratch_);
+          minimap_job_.ellipses.swap(ellipses_scratch_);
+          minimap_job_pending_ = true;
+        }
+        minimap_cv_.notify_one();
+      }
+    }
+  }
+  const carview::DrivingMinimapProjection active_proj(
+      minimap_uploaded_ ? last_map_x_ : hud.player_x, minimap_uploaded_ ? last_map_z_ : hud.player_z,
+      double(minimap_uploaded_ ? last_map_heading_ : hud.player_heading_rad),
+      minimap_uploaded_ ? last_map_range_ : range_m);
+  std::array<float, 4> uv{};
+  if (minimap_uploaded_ && carview::ui::atlas_find("ft.hud.minimap", uv)) {
+    list_.image(cx - rad, cy - rad, cx + rad, cy + rad, uv, rgba(255, 255, 255, 255));
+  } else {
+    list_.circle(cx, cy, rad, rgba(16, 20, 26, 170));
+  }
+  draw_minimap_markers(list_, active_proj, hud, frame, retail_, static_pois_, cx, cy, rad, s);
+  const auto pc = active_proj.to_radar(active_proj.project(hud.player_x, hud.player_z), cx, cy, rad);
+  std::array<float, 4> sheet_uv{};
+  if (retail_.minimap_icon_sheet_uv(sheet_uv)) {
+    const float du = (sheet_uv[2] - sheet_uv[0]) * 0.125f;
+    const float dv = (sheet_uv[3] - sheet_uv[1]) * 0.125f;
+    const float base_hw = 19.0f * s;
+    const float hw = 19.0f * s;
+    const std::array<float, 4> base_uv{sheet_uv[0] + 2.0f * du, sheet_uv[1] + 3.0f * dv, sheet_uv[0] + 3.0f * du,
+                                       sheet_uv[1] + 4.0f * dv};
+    const std::array<float, 4> top_uv{sheet_uv[0] + 3.0f * du, sheet_uv[1] + 3.0f * dv, sheet_uv[0] + 4.0f * du,
+                                      sheet_uv[1] + 4.0f * dv};
+    list_.image(pc[0] - base_hw, pc[1] - base_hw, pc[0] + base_hw, pc[1] + base_hw, base_uv, rgba(255, 255, 255, 220));
+    list_.image(pc[0] - hw, pc[1] - hw, pc[0] + hw, pc[1] + hw, top_uv, rgba(255, 255, 255, 255));
+  } else {
+    carview::ui4hud::draw_minimap_player_chevron(list_, pc[0], pc[1], 16.5f * s);
+  }
 }
 
 void ForzaTechHud::draw_race_and_skill(const ShiftDrivingHudState& hud, float w, float /*h*/, float s) {
@@ -354,8 +600,8 @@ void ForzaTechHud::draw_world_overlays(const ShiftDrivingHudState& hud, const Sh
   using carview::ui::rgba;
   if (hud.blips && hud.blip_count > 0u) {
     const uint32_t n = std::min(hud.blip_count, 32u);
-    const auto ts_shadow = make_font(Font::kB, 11.5f * s, rgba(0, 0, 0, 195), Align::kCenter);
-    const auto ts = make_font(Font::kB, 11.5f * s, rgba(255, 255, 255, 242), Align::kCenter);
+    const auto ts_shadow = make_font(Font::kB, 14.5f * s, rgba(0, 0, 0, 210), Align::kCenter);
+    const auto ts = make_font(Font::kB, 14.5f * s, rgba(255, 255, 255, 248), Align::kCenter);
     for (uint32_t i = 0; i < n; ++i) {
       const auto& b = hud.blips[i];
       if (!b.label[0]) continue;
@@ -377,7 +623,8 @@ void ForzaTechHud::build_and_push(const ShiftFrameDesc& frame, uint32_t target_w
     return;
   }
   const float dt = std::clamp(frame.dt_sec, 0.001f, 0.05f);
-  rpm_rate_ = (frame.hud->rpm - prev_rpm_) / dt;
+  const float raw_rate = (frame.hud->rpm - prev_rpm_) / dt;
+  rpm_rate_ += (raw_rate - rpm_rate_) * std::clamp(dt * 8.0f, 0.0f, 1.0f);
   prev_rpm_ = frame.hud->rpm;
   abs_flash_ = frame.hud->abs_active ? 0.25f : std::max(0.0f, abs_flash_ - dt);
   tcs_flash_ = frame.hud->tcs_active ? 0.25f : std::max(0.0f, tcs_flash_ - dt);
@@ -387,17 +634,45 @@ void ForzaTechHud::build_and_push(const ShiftFrameDesc& frame, uint32_t target_w
   const float h = float(target_h);
   const float s = std::min(w / 1280.0f, h / 720.0f);
   list_.clear();
+  if (game_id_ == "fm3") {
+    draw_fm3_driving_hud(list_, *frame.hud, cached_race_route_, w, h, s);
+    for (auto& patch : carview::ui::atlas_take_dirty_patches()) {
+      renderer.ui_atlas_put(patch.x, patch.y, patch.w, patch.h, std::move(patch.rgba));
+    }
+    renderer.set_ui(list_.items());
+    return;
+  }
   draw_minimap(*frame.hud, frame, w, h, s);
   if (!retail_.draw_gauge_analog(list_, *frame.hud, rpm_rate_, abs_flash_, tcs_flash_, stm_flash_, w, h, s)) {
     draw_tachometer(*frame.hud, dt, frame.real_time_sec, w, h, s);
   }
   if (!retail_.draw_race_blocks(list_, *frame.hud, w, h, s)) {
-    draw_race_and_skill(*frame.hud, w, h, s);
-  } else {
-    retail_.draw_skill_chain(list_, *frame.hud, w, h, s);
+    if (frame.hud->in_race) draw_race_and_skill(*frame.hud, w, h, s);
   }
+  retail_.draw_skill_chain(list_, *frame.hud, w, h, s);
   retail_.draw_radio_station(list_, *frame.hud, w, h, s);
-  retail_.draw_notifications_and_prompts(list_, *frame.hud, w, h, s);
+  ShiftDrivingHudState eff_hud = *frame.hud;
+  if (!eff_hud.prompt_title[0] && !eff_hud.in_race && eff_hud.show_minimap && std::fabs(eff_hud.speed_mps) < 7.5f &&
+      !static_pois_.empty()) {
+    double best_d2 = 1e18;
+    const StaticHudPoi* best_poi = nullptr;
+    for (const auto& poi : static_pois_) {
+      if (poi.prompt_radius_m <= 0.0f || poi.title.empty()) continue;
+      const double dx = poi.x - eff_hud.player_x;
+      const double dz = poi.z - eff_hud.player_z;
+      const double d2 = dx * dx + dz * dz;
+      const double r2 = double(poi.prompt_radius_m) * double(poi.prompt_radius_m);
+      if (d2 <= r2 && d2 < best_d2) {
+        best_d2 = d2;
+        best_poi = &poi;
+      }
+    }
+    if (best_poi) {
+      std::snprintf(eff_hud.prompt_title, sizeof(eff_hud.prompt_title), "%s", best_poi->title.c_str());
+      std::snprintf(eff_hud.prompt_action, sizeof(eff_hud.prompt_action), "%s", best_poi->action.c_str());
+    }
+  }
+  retail_.draw_notifications_and_prompts(list_, eff_hud, w, h, s);
   draw_world_overlays(*frame.hud, frame, w, h, s);
 
   for (auto& patch : carview::ui::atlas_take_dirty_patches()) {

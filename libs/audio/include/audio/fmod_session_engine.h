@@ -73,6 +73,10 @@ struct SessionVehicleFrame {
   float engine_damage = 0.0f;
   float drivetrain_damage = 0.0f;
   float active_aero_deploy = 0.0f;
+  std::array<float, 3> camera_position{};
+  std::array<float, 3> camera_right{1.0f, 0.0f, 0.0f};
+  std::array<float, 3> camera_forward{0.0f, 0.0f, 1.0f};
+  bool has_camera_pose = false;
   std::array<SessionWheelFrame, 4> wheels{};
 };
 
@@ -95,6 +99,7 @@ class FmodSessionEngine {
 
   bool swap_car(const std::string& car_media, const CarAudioUpgrades& upgrades, double idle_rpm, double redline_rpm,
                 std::string* note = nullptr);
+  bool set_other_car_engine(uint32_t car_id, const std::string& car_media, double idle_rpm, double redline_rpm);
 
   void push_vehicle_frame(const SessionVehicleFrame& frame);
   void push_other_cars(std::span<const OtherCarAudio> cars);
@@ -176,6 +181,11 @@ class FmodSessionEngine {
   void render_stereo_block(float* out_interleaved, size_t frames);
   void shutdown();
 
+  void set_ambience_state(float in_race, float pre_race, float cockpit, float excitement) {
+    last_pre_race_ambience_ = pre_race;
+    last_crowd_excitement_ = excitement;
+    engine_.set_ambience_state(in_race, pre_race, cockpit, excitement);
+  }
   const AudioEngine& audio_engine() const { return engine_; }
   AudioEngine& audio_engine() { return engine_; }
   const AudioTitleDescriptor& descriptor() const { return desc_; }
@@ -225,6 +235,7 @@ class FmodSessionEngine {
   mutable std::mutex control_mu_, render_mu_;
   std::string active_car_media_;
   int prev_gear_ = 1, last_race_mode_ = 0, last_countdown_stage_ = 0, homespace_mode_ = 0;
+  float last_pre_race_ambience_ = 0.0f, last_crowd_excitement_ = 0.25f;
   std::chrono::steady_clock::time_point countdown_started_{};
   std::atomic<bool> active_{false}, muted_{false}, rewinding_{false};
   std::atomic<float> last_speed_mph_{0.0f}, master_gain_{1.0f}, engine_gain_{1.0f}, music_gain_{0.0f};

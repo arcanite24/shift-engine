@@ -17,6 +17,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <span>
 #include <string>
 #include <utility>
@@ -82,6 +83,7 @@ struct PvsObjectTable {
   std::vector<std::vector<uint32_t>> model_effects;  // per-model effect indices
   std::vector<PvsModelObb> model_obbs;               // per-model 15-float OBBs
   std::vector<PvsInstancePlacement> fm3_instances;   // FM3 FPVS 0x18 56-byte instance placements
+  std::vector<uint32_t> sky_textures;                // FM3 FPVS 0x18 skybox texture record indices
   std::string texture_list_error;     // why the lists did not read (they are then empty)
 };
 
@@ -125,6 +127,7 @@ struct PgeoGroup {
   // width and height in metres.
   std::array<float, 4> atlas_rect{};
   std::array<float, 2> sprite_size{};
+  uint32_t mode = 0;  // 0 = FACING, 1 = NONFACING, 2 = 4SIDED
   std::vector<PgeoInstance> instances;
 };
 
@@ -135,6 +138,7 @@ struct PgeoBillboard {
   uint32_t position_word = 0;         // +0 as stored (big-endian)
   std::array<float, 3> base{};        // tile frame: game frame, the tile box's minimum as origin
   std::array<float, 3> axis{};        // trunk axis U, y up (signed 10_11_11, not normalised)
+  std::array<float, 3> axis2{};       // horizontal facing axis for NONFACING/4SIDED (+8 signed 10_11_11)
   std::array<float, 3> normal{};      // lighting normal (2_10_10_10 signed)
   float u0 = 0, v0 = 0, u1 = 0, v1 = 0;  // atlas cell: (u0, v0) top, (u1, v1) bottom
   float half_width = 0, height = 0, near = 0, far = 0;  // metres
@@ -145,7 +149,9 @@ struct PgeoBillboard {
 struct PgeoCrowdChar {
   std::array<float, 3> position{};  // game frame
   float yaw_rad = 0.0f;
-  uint8_t flags = 0;  // 2 = sitting
+  uint8_t flags = 0;  // crowdclass index (0/4 = sitting)
+  uint8_t extra_flag = 0;
+  std::array<uint8_t, 3> lm_rgb{0, 0, 0};
 };
 
 struct PgeoAnimInstance {
@@ -155,10 +161,29 @@ struct PgeoAnimInstance {
   float max_dist = 800.0f;
 };
 
+struct PgeoVegTile;
+
 struct PgeoLightGlow {
   std::array<float, 3> position{};  // game frame
   std::array<float, 3> color{1.0f, 0.80f, 0.45f};
   float radius = 0.70f;
+  std::array<float, 3> direction{0.0f, -1.0f, 0.0f};
+  float outer_radius = 0.0f;
+  bool is_halo = false;         // false = 60B bulb core (group A), true = 52B soft outer halo (group B)
+  float inner_cone_rad = 0.0f;  // Group A +24 inner spotlight cone (rad, e.g. pi/4)
+  float outer_cone_rad = 0.0f;  // Group A +28 outer spotlight cone (rad, e.g. pi/2)
+};
+
+struct PgeoLightMapTile {
+  std::array<float, 2> grid_origin_xz{};
+  uint32_t grid_nx = 0u;
+  uint32_t grid_nz = 0u;
+  uint32_t cell_size_m = 128u;
+  std::array<float, 2> tile_origin_xz{};
+  uint32_t tile_ix = 0u;
+  uint32_t tile_iz = 0u;
+  uint32_t entry_count = 0u;
+  uint32_t tex_ref = 0u;
 };
 
 struct PgeoTile {
@@ -181,6 +206,8 @@ struct PgeoTile {
   std::vector<PgeoCrowdChar> crowd_chars;        // kind-3 CProceduralCharacters
   std::vector<PgeoAnimInstance> anim_instances;  // kind-5 CProceduralAnimatedScene
   std::vector<PgeoLightGlow> light_glows;        // kind-6 CProceduralLightGlows
+  std::vector<PgeoLightMapTile> light_maps;      // kind-8 CProceduralLightMaps
+  std::shared_ptr<PgeoVegTile> vegetation;       // kind-2 CProceduralVegetation
 };
 
 // Decodes one 40-byte billboard record over a tile box of `size`.

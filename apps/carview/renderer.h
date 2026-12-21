@@ -532,7 +532,7 @@ struct PostSettings {
   float vig_bot_radius[2] = {0.8f, 0.5f};
   float vig_bot_rot = 0.0f;
   float vig_bot_feather = 0.4f;
-  float time_sec = 0.0f;
+  float time_sec = 0.0f, screen_fade_rgba[4] = {0.0f, 0.0f, 0.0f, 0.0f};
 };
 
 // The drive's sun shadow (ours): one orthographic cascade around the car,
@@ -788,8 +788,8 @@ class Renderer {
   // Live-reconfigures sun shadow map resolution / cascade count (2 <-> 3) / radius / taps.
   bool reconfigure_shadows(const ShadowSettings& s, std::string& error);
   // The anisotropy, mip LOD bias, and maxLod clamp the scene's samplers use.
-  // When max_lod is ON, force full device anisotropy + maxLod = 0.0f so every surface
-  // (including distant hills and mountains) samples maximum-resolution mip-0 textures.
+  // When max_lod is ON, force full device anisotropy while keeping VK_LOD_CLAMP_NONE
+  // so hardware mipmaps prevent 4K aliasing shimmer and L2 cache thrash.
   float sampler_anisotropy() const {
     return graphics_.max_lod ? std::max(anisotropy_, device_max_anisotropy_) : anisotropy_;
   }
@@ -802,7 +802,7 @@ class Renderer {
     }
     return mip_bias_;
   }
-  float sampler_max_lod() const { return graphics_.max_lod ? 0.0f : VK_LOD_CLAMP_NONE; }
+  float sampler_max_lod() const { return VK_LOD_CLAMP_NONE; }
   // Updates sampler filtering parameters (clamped to device limits); returns true if changed.
   bool set_sampler_filtering(float anisotropy, float mip_bias);
   // Windowed: renders and presents one frame. Returns false on a fatal error.
@@ -1284,7 +1284,7 @@ class Renderer {
   VkDescriptorSet post_sets_[kPostSetCount] = {};
   VkSampler post_sampler_ = VK_NULL_HANDLE;
   VkSampler post_depth_sampler_ = VK_NULL_HANDLE;
-  static constexpr VkDeviceSize kOpticalUboStride = 256;
+  static constexpr VkDeviceSize kOpticalUboStride = 512;
   static constexpr VkDeviceSize kVolUboStride = (sizeof(VolumetricState) + 255u) & ~VkDeviceSize(255u);
   Buffer post_optical_buf_;  // persistently mapped kFramesInFlight ring (zero barriers)
   void* post_optical_mapped_ = nullptr;

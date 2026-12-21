@@ -323,9 +323,10 @@ bool Showroom::upload_sky(const world::RealTimeSkyAssets& assets, std::string& e
   SkyPipelineTargets targets{&sky_pipe_base_, &sky_pipe_layers_, &stars_pipe_,
                              dyn_env_ready_ ? &env_sky_pipe_base_ : nullptr,
                              dyn_env_ready_ ? &env_sky_pipe_layers_ : nullptr};
+  const VkFormat env_fmt = low_memory_mode_ ? r_.bloom_format() : VK_FORMAT_R16G16B16A16_SFLOAT;
   const VkResult res = build_sky_pipelines(r_.device_, r_.pipeline_cache(), r_.scene_format(), r_.depth_format_,
-                                           r_.bloom_format(), r_.samples_, r_.post(), r_.reverse_z(),
-                                           r_.vrs_supported(), sky_pipe_layout_, stars_pipe_layout_, sh, targets);
+                                           env_fmt, r_.samples_, r_.post(), r_.reverse_z(), r_.vrs_supported(),
+                                           sky_pipe_layout_, stars_pipe_layout_, sh, targets);
   destroy_sky_shaders(r_.device_, sh);
   VK_TRY(res, "sky pipelines");
 
@@ -355,9 +356,10 @@ bool Showroom::rebuild_sky_msaa_pipelines(std::string& error) {
   SkyShaderBundle sh;
   if (!create_sky_shaders(r_.device_, sh, error)) return false;
   SkyPipelineTargets targets{&sky_pipe_base_, &sky_pipe_layers_, &stars_pipe_, nullptr, nullptr};
+  const VkFormat env_fmt = low_memory_mode_ ? r_.bloom_format() : VK_FORMAT_R16G16B16A16_SFLOAT;
   const VkResult res = build_sky_pipelines(r_.device_, r_.pipeline_cache(), r_.scene_format(), r_.depth_format_,
-                                           r_.bloom_format(), r_.samples_, r_.post(), r_.reverse_z(),
-                                           r_.vrs_supported(), sky_pipe_layout_, stars_pipe_layout_, sh, targets);
+                                           env_fmt, r_.samples_, r_.post(), r_.reverse_z(), r_.vrs_supported(),
+                                           sky_pipe_layout_, stars_pipe_layout_, sh, targets);
   destroy_sky_shaders(r_.device_, sh);
   VK_TRY(res, "rebuild sky pipelines");
   return true;

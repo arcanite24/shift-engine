@@ -15,15 +15,12 @@
 
 namespace cars {
 namespace {
-
 using bake::MaterialClass;
 using bake::Role;
-
 bool ends_with(const std::string& s, const std::string& t) {
   return s.size() >= t.size() && s.compare(s.size() - t.size(), t.size(), t) == 0;
 }
 bool starts_with(const std::string& s, const std::string& t) { return s.rfind(t, 0) == 0; }
-
 bake::Texture texture_from_blocks(const std::string& name, fh1::XdsBlocks&& blocks) {
   bake::Texture t;
   t.name = name;
@@ -34,7 +31,6 @@ bake::Texture texture_from_blocks(const std::string& name, fh1::XdsBlocks&& bloc
   for (auto& l : blocks.levels) t.levels.push_back({l.width, l.height, std::move(l.blocks)});
   return t;
 }
-
 // Every .xds of a folder (sorted by name), as block textures.
 void bake_textures(Folder& folder, bake::Bake& out, std::vector<std::string>* notes) {
   size_t xds_count = 0;
@@ -55,7 +51,6 @@ void bake_textures(Folder& folder, bake::Bake& out, std::vector<std::string>* no
     out.textures.push_back(texture_from_blocks(name, std::move(blocks)));
   }
 }
-
 bake::Vertex bake_vertex(const fh1::CarbinPart& part, const fh1::CarbinVertex& v) {
   bake::Vertex o;
   o.position = fh1::carbin_position(part, v);
@@ -65,7 +60,6 @@ bake::Vertex bake_vertex(const fh1::CarbinPart& part, const fh1::CarbinVertex& v
   o.lighting = v.lighting;
   return o;
 }
-
 float half_to_float(uint16_t h) {
   const int sign = h >> 15, exponent = (h >> 10) & 0x1F, mantissa = h & 0x3FF;
   float v;
@@ -77,11 +71,9 @@ float half_to_float(uint16_t h) {
     v = std::ldexp(float(mantissa | 0x400), exponent - 25);
   return sign ? -v : v;
 }
-
 uint32_t load_be32(const uint8_t* p) {
   return uint32_t(p[0]) << 24 | uint32_t(p[1]) << 16 | uint32_t(p[2]) << 8 | uint32_t(p[3]);
 }
-
 bool matches_variant_suffix(std::string_view rest) {
   if (rest.empty()) return true;
   if (rest == "race" || (rest.size() > 5 && rest.rfind("race_", 0) == 0)) return true;
@@ -97,7 +89,6 @@ bool matches_variant_suffix(std::string_view rest) {
   }
   return all_digits;
 }
-
 // A wheel or tyre pool's morph targets from its damage-tail block
 // (FORMAT-CARS, Damage tail): after the buffer id, per vertex one or two
 // targets of four half floats (a direction and a length, low half of each
@@ -124,7 +115,6 @@ std::vector<bake::MorphTarget> morph_targets(const fh1::CarbinPart& part, const 
     }
   return out;
 }
-
 Role role_of(const std::string& name, bake::Corner& corner) {
   corner = bake::Corner::kNone;
   for (auto [tag, c] : {std::pair{"lf_", bake::Corner::kLF}, std::pair{"rf_", bake::Corner::kRF},
@@ -139,7 +129,6 @@ Role role_of(const std::string& name, bake::Corner& corner) {
   if (ends_with(name, "_lod0.carbin")) return Role::kLod0;
   return Role::kExterior;
 }
-
 // Texture slots of a sub-section (FORMAT-CARS "Texture slots"); names must
 // exist in their pack or the slot is left empty and noted.
 void assign_slots(bake::Subsection& s, Role role, const std::set<std::string>& own,
@@ -171,22 +160,22 @@ void assign_slots(bake::Subsection& s, Role role, const std::set<std::string>& o
     if (t == "tread") s.slots[1] = "tyre:tread";
     return;
   }
-  s.slots[0] = "@atlas";
+  if (s.material != MaterialClass::kGauge) s.slots[0] = "@atlas";
   switch (s.material) {
     case MaterialClass::kInterior:
       if (t == "wood" || t == "cockpit_wood") {
         s.slots[1] = own.count("wood.xds") ? "car:wood.xds" : own_ref("interior_lod0.xds", "interior_lod0.xds");
       } else if (t == "interior" && role != Role::kCockpit) {
-        // Exterior "interior" technique (LOD0-5 cabin tub and seats) samples the car's
-        // main body/exterior atlas (`nodamage.xds`), never `interior_lod0.xds` which is
-        // authored solely for `_cockpit.carbin`.
+        // Exterior "interior" technique (LOD0-5 cabin tub and seats) samples the main body atlas (`nodamage.xds`).
         s.slots[1] = "@atlas";
       } else {
         s.slots[1] = own_ref("interior_lod0.xds", "interior_lod0.xds");
       }
       break;
     case MaterialClass::kGauge:
-      s.slots[1] = own_ref("interior_lod0.xds", "interior_lod0.xds");
+      s.slots[1] = (t.find("gauge_emissive") != std::string::npos && own.count("interior_emissive_lod0.xds"))
+                       ? "car:interior_emissive_lod0.xds"
+                       : own_ref("interior_lod0.xds", "interior_lod0.xds");
       break;
     case MaterialClass::kLamp:
       s.slots[1] = own_ref("lights_lod0.xds", "lights.xds");
@@ -377,15 +366,12 @@ BlurRimKind classify_blur_rim(std::string_view technique) {
   if (t == "chrome_blur_lip" || t == "chrome_blur_lip_v2") return BlurRimKind::kChromeBlurLip;
   return BlurRimKind::kNone;
 }
-
 bool is_blur_rim_technique(std::string_view technique) {
   return classify_blur_rim(technique) != BlurRimKind::kNone;
 }
-
 float vertex_crush_weight(const bake::Vertex& v) {
   return float(v.lighting[kCrushWeightLightingChannel]) / 255.0f;
 }
-
 float part_vertex_crush_weight(const bake::Part& part, bool lod0, size_t vertex_index, bool legacy_v3) {
   const auto& dmg = lod0 ? part.lod0_damage : part.lod_damage;
   if (!dmg.empty()) {
@@ -506,7 +492,7 @@ MaterialClass classify(const std::string& technique, bool transparent, Role role
   // Rear-window heater lines (69 base cars): translucent glass overlay, never opaque @atlas.
   if (t == "defrost_lines") return MaterialClass::kGlass;
   if (transparent) return MaterialClass::kGlass;
-  if (t == "black_glass_breakable") return MaterialClass::kGlass;
+  if (t == "black_glass_breakable" || t == "window") return MaterialClass::kGlass;
   // Classify wheel/brake techniques regardless of model role so embedded rims/rotors
   // inside _lod0.carbin or kRotor never fall through to kOpaque.
   if (t == "chrome_rim" || t == "chrome_rim_v2") return MaterialClass::kChrome;
@@ -518,7 +504,8 @@ MaterialClass classify(const std::string& technique, bool transparent, Role role
   if (t == "tire" || t == "sidewall" || t == "tread" || t == "exterior_tread") return MaterialClass::kTyre;
   if (t == "body" || t == "body_2" || t == "body_3" || t == "body_simple" || t == "headlight_paint" ||
       t == "cockpit_body" || t == "lights_body" || t == "engine_body" || t == "body_sh" || t == "body_traffic" ||
-      t == "sagaris_paint" || t == "bentley_paint" || t == "delorean_paint" || t == "reventon_paint")
+      t == "stripe_badge" || t == "sagaris_paint" || t == "bentley_paint" || t == "delorean_paint" ||
+      t == "reventon_paint")
     return MaterialClass::kPaint;
   if (t == "caliper") return MaterialClass::kCaliper;
   static const std::set<std::string> kLampExact = {
@@ -541,29 +528,41 @@ MaterialClass classify(const std::string& technique, bool transparent, Role role
   if (starts_with(t, "chrome") || starts_with(t, "cockpit_chrome") ||
       t == "badge_chrome" || t == "lights_chrome" || t == "brake_chrome")
     return MaterialClass::kChrome;
-  // plastic2 is an exterior body-atlas opaque trim technique (front grilles, chin spoilers,
-  // headlight bezels, pillars; 992 exterior subsections across base cars, 0 interior subsections).
-  // Keep bump_plastic2 as kInterior while excluding bare plastic2 from digit-stripped kInterior.
+  if (t == "gauge_emissive" || t == "z_gauge_emissive_alpha" || t == "gauge_emissive_alpha" || t == "gauge_needle" ||
+      t == "cockpit_gauge_needle" || t == "digital_gauge" || t == "cockpit_digital_gauge" ||
+      starts_with(t, "cockpit_gauge_emissive"))
+    return MaterialClass::kGauge;
   if (t == "plastic2") return MaterialClass::kOpaque;
-  static const std::set<std::string> kInterior = {
-      "leather", "cloth", "plastic", "solid", "mottled", "headliner",
-      "bump_leather", "bump_plastic", "bump_stitching",
-      "seatl_lod0", "seatr_lod0",
-      "metal", "rubber", "stitching", "wood", "cockpit_wood", "interior", "suede",
-      "cockpit_leather", "cockpit_plastic", "cockpit_metal", "cockpit_cloth",
-      "cockpit_suede", "cockpit_rubber", "cockpit_solid", "cockpit_mottled",
-      "cockpit_headliner", "cockpit_stitching",
-      "cockpit_bump_leather", "cockpit_bump_plastic", "cockpit_bump_stitching",
-      "smooth_metal", "brushed_metal"};
-  std::string base = starts_with(t, "engine_") ? t.substr(7) : t;
+  static const std::set<std::string> kInterior = {"leather",
+                                                  "cloth",
+                                                  "plastic",
+                                                  "solid",
+                                                  "mottled",
+                                                  "headliner",
+                                                  "suede_headliner",
+                                                  "bump_leather",
+                                                  "bump_plastic",
+                                                  "bump_stitching",
+                                                  "bump_metal",
+                                                  "seatl_lod0",
+                                                  "seatr_lod0",
+                                                  "metal",
+                                                  "rubber",
+                                                  "stitching",
+                                                  "wood",
+                                                  "interior",
+                                                  "suede",
+                                                  "smooth_metal",
+                                                  "smooth_plastic",
+                                                  "brushed_metal",
+                                                  "anodized_aluminum",
+                                                  "grille",
+                                                  "tiling_cloth"};
+  std::string base = starts_with(t, "engine_") ? t.substr(7) : (starts_with(t, "cockpit_") ? t.substr(8) : t);
   while (!base.empty() && std::isdigit(static_cast<unsigned char>(base.back()))) base.pop_back();
   if (kInterior.count(t) || (!base.empty() && kInterior.count(base)) || starts_with(t, "cockpit_bump_") ||
-      starts_with(t, "engine_") || t == "bump_metal" || t == "smooth_plastic" || t == "tiling_cloth")
+      starts_with(t, "cockpit_embossed") || starts_with(t, "cockpit_brushed_") || starts_with(t, "engine_"))
     return MaterialClass::kInterior;
-  if (t == "gauge_emissive" || t == "z_gauge_emissive_alpha" || t == "gauge_emissive_alpha" ||
-      t == "gauge_needle" || t == "cockpit_gauge_needle" || t == "digital_gauge" ||
-      t == "cockpit_digital_gauge" || starts_with(t, "cockpit_gauge_emissive"))
-    return MaterialClass::kGauge;
   return MaterialClass::kOpaque;
 }
 
@@ -832,7 +831,6 @@ bool load_brake_model(const std::filesystem::path& game_root, int size_in, int t
     if (error) *error = "brakes dir not found: " + brakes_dir.string();
     return false;
   }
-
   // Clamp size to available range (7..17) and pistons to {2,4,6,8}.
   const int sz = std::clamp(size_in, 7, 17);
   const bool drum_null = (!is_rotor && type_id == 1);
@@ -868,7 +866,6 @@ bool load_brake_model(const std::filesystem::path& game_root, int size_in, int t
     candidates.push_back(std::to_string(fallback_sz) + "_caliper_4_lod0.rmb.carbin");
     candidates.push_back(std::to_string(fallback_sz) + "_caliper_2.rmb.carbin");
   }
-
   // Case-insensitive lookup in media/brakes/.
   std::map<std::string, fs::path> files;
   for (const auto& entry : fs::directory_iterator(brakes_dir, ec)) {
@@ -887,7 +884,6 @@ bool load_brake_model(const std::filesystem::path& game_root, int size_in, int t
     if (error) *error = "brake model not found for size " + std::to_string(sz);
     return false;
   }
-
   std::ifstream in(chosen, std::ios::binary | std::ios::ate);
   if (!in) {
     if (error) *error = "cannot open " + chosen.string();
@@ -900,7 +896,6 @@ bool load_brake_model(const std::filesystem::path& game_root, int size_in, int t
     if (error) *error = "cannot read " + chosen.string();
     return false;
   }
-
   fh1::Carbin carbin;
   if (!fh1::parse_carbin(data, carbin, error)) return false;
   const auto transparent = fh1::carbin_transparent_flags(carbin);
@@ -956,7 +951,6 @@ BakedMannequinStrip strip_baked_traffic_mannequin(const std::vector<bake::Vertex
     out.kept_indices = indices;
     return out;
   }
-
   std::vector<uint32_t> parent(nv);
   for (uint32_t i = 0; i < uint32_t(nv); ++i) parent[i] = i;
   auto find_root = [&](uint32_t x) -> uint32_t {
@@ -971,7 +965,6 @@ BakedMannequinStrip strip_baked_traffic_mannequin(const std::vector<bake::Vertex
     b = find_root(b);
     if (a != b) parent[b] = a;
   };
-
   std::vector<uint8_t> used(nv, 0u);
   for (size_t t = 0; t < n_tri; ++t) {
     const uint32_t i0 = indices[t * 3u + 0u];
@@ -982,7 +975,6 @@ BakedMannequinStrip strip_baked_traffic_mannequin(const std::vector<bake::Vertex
     unite(i0, i1);
     unite(i1, i2);
   }
-
   const bool use_xform = (std::fabs(uv_transform[1]) > 1e-6f || std::fabs(uv_transform[3]) > 1e-6f);
   struct CompStats {
     uint32_t verts = 0;
@@ -1011,7 +1003,6 @@ BakedMannequinStrip strip_baked_traffic_mannequin(const std::vector<bake::Vertex
       st.pmax[size_t(k)] = std::max(st.pmax[size_t(k)], v.position[size_t(k)]);
     }
   }
-
   std::unordered_set<uint32_t> drop_roots;
   std::array<float, 3> mmin{1e9f, 1e9f, 1e9f};
   std::array<float, 3> mmax{-1e9f, -1e9f, -1e9f};
@@ -1030,12 +1021,10 @@ BakedMannequinStrip strip_baked_traffic_mannequin(const std::vector<bake::Vertex
       }
     }
   }
-
   if (drop_roots.empty()) {
     out.kept_indices = indices;
     return out;
   }
-
   out.stripped = true;
   out.mannequin_min = mmin;
   out.mannequin_max = mmax;

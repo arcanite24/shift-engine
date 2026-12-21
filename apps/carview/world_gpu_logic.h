@@ -105,14 +105,16 @@ enum Batch : uint32_t {
   kCutoutDecal = 3,
   kOpaqueDither = 4,
   kOpaqueDitherDecal = 5,
-  kBatchCount = 6
+  kOpaqueFar = 6,
+  kBatchCount = 7
 };
 // blend: 0 opaque, 1 coverage (cut-out), >= 2 blended (not in the table).
 inline bool in_gpu_batches(uint8_t blend) { return blend <= 1; }
-inline Batch batch_of(uint8_t blend, bool decal, bool dither = false) {
+inline Batch batch_of(uint8_t blend, bool decal, bool dither = false, bool far_opaque = false) {
   if (blend == 1) return decal ? kCutoutDecal : kCutout;
   if (dither) return decal ? kOpaqueDitherDecal : kOpaqueDither;
-  return decal ? kOpaqueDecal : kOpaque;
+  if (decal) return kOpaqueDecal;
+  return far_opaque ? kOpaqueFar : kOpaque;
 }
 
 struct DrawGpu {  // std430: eight vec4
@@ -193,6 +195,7 @@ struct PropSpan {
   float bmax[3] = {0.0f, 0.0f, 0.0f};
   uint32_t rel_index_offset = 0;          // offset within this draw's index range
   uint32_t index_count = 0;
+  int32_t rmb_member = -1;  // optional coloradoout.NNNNN.rmb.bin member (-1 = unknown)
   bool hidden = false;
   std::vector<uint32_t> saved_indices;    // original indices for lossless Rewind restore
 };
@@ -204,6 +207,7 @@ struct HiddenSphereRec {
   bool wide_origin = false;  // true for Discount Signs (trigger origin 1.4-2.5 m from board)
   bool origin_matched = false;
   bool used_aabb_fallback = false;
+  int32_t rmb_member_filter = -1;  // -1 = any prop; >= 0 = exact rmb_member match (e.g. barn door 1144 vs 1145)
 };
 
 bool prop_span_matches_origin(const PropSpan& sp, const std::array<float, 3>& game_pos, float radius_m,
@@ -231,14 +235,14 @@ struct SmashHideTracker {
   size_t hide_near(const std::array<float, 3>& game_pos, float radius_m, bool persistent,
                    const std::vector<uint64_t>& resident_draw_keys,
                    const std::function<bool(uint64_t, uint32_t&)>& lookup_index_base,
-                   const std::function<void(uint32_t, uint32_t)>& queue_zero,
-                   bool wide_origin = false);
+                   const std::function<void(uint32_t, uint32_t)>& queue_zero, bool wide_origin = false,
+                   int32_t rmb_member_filter = -1);
 
   size_t unhide_near(const std::array<float, 3>& game_pos, float radius_m,
                      const std::vector<uint64_t>& resident_draw_keys,
                      const std::function<bool(uint64_t, uint32_t&)>& lookup_index_base,
                      const std::function<void(uint32_t, const std::vector<uint32_t>&)>& queue_restore,
-                     bool include_persistent = false);
+                     bool include_persistent = false, int32_t rmb_member_filter = -1);
 
   bool box_overlaps_persistent_sphere(const float box_min[3], const float box_max[3],
                                       double origin_x, double origin_z) const;
@@ -311,5 +315,9 @@ struct FlatSlotCache {
     }
   }
 };
+
+// Sorts static GPU world draw table rows by (batch, ring tier, shader flags, primary texture)
+// so near opaque occluders emit ahead of MIDDIST/UberLOD and minimize bindless divergence.
+void sort_draw_table(std::vector<DrawGpu>& rows);
 
 }  // namespace carview::gpuworld

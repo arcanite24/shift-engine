@@ -12,8 +12,7 @@
 #include <vector>
 
 #include "renderer.h"
-#include "shift/catalog/racing_catalog.h"
-#include "shift/vfs/vfs.h"
+#include "shift/core/string_utils.h"
 #include "showroom.h"
 #include "titles/shared/vfs_carbin_bake.h"
 
@@ -37,13 +36,16 @@ class AsyncCarStreamer {
   ~AsyncCarStreamer() { stop(); }
 
   void start(const shift::vfs::VirtualFileSystem* vfs, const shift::catalog::IRacingCatalog* catalog,
-             carview::Renderer* renderer = nullptr, std::filesystem::path game_root = {}) {
+             carview::Renderer* renderer = nullptr, std::filesystem::path game_root = {},
+             std::string fallback_media = "cor_corrado_95") {
     stop();
     std::lock_guard<std::mutex> lk(mu_);
     vfs_ = vfs;
     catalog_ = catalog;
     renderer_ = renderer;
+    prefer_lod1_ = compute_prefer_lod1(renderer);
     game_root_ = std::move(game_root);
+    fallback_media_ = fallback_media.empty() ? "cor_corrado_95" : std::move(fallback_media);
     stopping_ = false;
     const size_t hw = std::thread::hardware_concurrency();
     const size_t worker_count = std::clamp<size_t>(hw / 4u, 2u, 4u);
@@ -72,6 +74,11 @@ class AsyncCarStreamer {
     catalog_ = nullptr;
     renderer_ = nullptr;
     game_root_.clear();
+  }
+
+  void set_prefer_lod1(bool prefer_lod1) {
+    std::lock_guard<std::mutex> lk(mu_);
+    prefer_lod1_ = prefer_lod1;
   }
 
   void enqueue(const std::string& key, const std::string& media_name, bool prefer_slod, bool for_player) {
@@ -104,13 +111,21 @@ class AsyncCarStreamer {
     bool for_player = false;
   };
 
+  static bool compute_prefer_lod1(const carview::Renderer* renderer) {
+    if (!renderer) return true;
+    const auto& g = renderer->graphics_settings();
+    return !g.max_lod && g.model_lod < carview::modern::LodQuality::kUltra;
+  }
+
   void worker_loop() {
     while (true) {
       Job job{};
       const shift::vfs::VirtualFileSystem* vfs = nullptr;
       const shift::catalog::IRacingCatalog* catalog = nullptr;
       carview::Renderer* renderer = nullptr;
+      bool prefer_lod1 = true;
       std::filesystem::path game_root;
+      std::string fallback_media;
       {
         std::unique_lock<std::mutex> lk(mu_);
         cv_.wait(lk, [&]() { return stopping_ || !queue_.empty(); });
@@ -120,7 +135,9 @@ class AsyncCarStreamer {
         vfs = vfs_;
         catalog = catalog_;
         renderer = renderer_;
+        prefer_lod1 = prefer_lod1_;
         game_root = game_root_;
+        fallback_media = fallback_media_;
       }
       ReadyCarBake res{};
       res.key = job.key;
@@ -129,14 +146,14 @@ class AsyncCarStreamer {
       res.for_player = job.for_player;
       std::string err;
       if (vfs && catalog) {
-        res.ok = carview::build_car_bake_from_vfs(*vfs, *catalog, job.media_name, "cor_corrado_95", job.prefer_slod,
+        res.ok = carview::build_car_bake_from_vfs(*vfs, *catalog, job.media_name, fallback_media, job.prefer_slod,
                                                   res.bundle, err);
       }
       if (res.ok && !job.for_player && renderer != nullptr) {
         auto gs = std::make_unique<carview::Showroom>(*renderer);
         gs->set_guest();
         carview::ShowroomOptions opt{};
-        opt.prefer_lod1 = true;
+        opt.prefer_lod1 = prefer_lod1;
         opt.game_root = game_root;
         auto paint_ptr = std::make_shared<const carview::VfsCarPaint>(res.bundle.paint);
         const carview::VfsCarPaintScope paint_scope(opt, paint_ptr);
@@ -144,6 +161,13 @@ class AsyncCarStreamer {
         if (gs->load_from_bakes(res.bundle.car, res.bundle.wheel, res.bundle.tyre, res.bundle.tyre_textures,
                                 res.bundle.shared, opt, uerr) &&
             gs->upload(uerr)) {
+          if (!game_root.empty() && !res.bundle.stats.media_name.empty()) {
+            std::string lamp_car = res.bundle.stats.media_name;
+            if (lamp_car.size() > 5u && shift::core::iends_with_ascii(lamp_car, "_slod")) {
+              lamp_car.resize(lamp_car.size() - 5u);
+            }
+            gs->load_car_lamps(game_root, lamp_car);
+          }
           res.uploaded_guest = std::move(gs);
         }
       }
@@ -165,7 +189,9 @@ class AsyncCarStreamer {
   const shift::vfs::VirtualFileSystem* vfs_ = nullptr;
   const shift::catalog::IRacingCatalog* catalog_ = nullptr;
   carview::Renderer* renderer_ = nullptr;
+  bool prefer_lod1_ = true;
   std::filesystem::path game_root_;
+  std::string fallback_media_ = "cor_corrado_95";
   std::deque<Job> queue_;
   std::deque<ReadyCarBake> ready_;
   std::unordered_set<std::string> queued_or_done_;

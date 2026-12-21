@@ -10,6 +10,7 @@
 
 #include "drive/vehicle.h"
 #include "fh1data/worker_pool.h"
+#include "fm3_stx_bundle.h"
 #include "shift/core/string_utils.h"
 #include "shift/vfs/vfs.h"
 #include "world/world_backend.h"
@@ -65,6 +66,22 @@ std::shared_ptr<const BundleMap> get_or_load(const shift::vfs::StreamingZipArchi
         out->emplace(e.record, std::move(st));
       }
     });
+  }
+  const auto stx_names = zip.list_members_with_suffix(".stx.bin");
+  for (const auto& sname : stx_names) {
+    std::vector<uint8_t> bytes;
+    std::vector<StxBundleEntry> stx_entries;
+    if (!zip.read_member(sname, bytes, nullptr) || !parse_fm3_stx_bundle(bytes, stx_entries)) continue;
+    for (auto& e : stx_entries) {
+      if (out->find(e.record_index) != out->end()) continue;
+      StoredBundleTex st{};
+      st.width = e.width;
+      st.height = e.height;
+      st.levels = e.levels;
+      st.format_word = e.format_word;
+      st.payload = std::move(e.payload);
+      out->emplace(e.record_index, std::move(st));
+    }
   }
 
   std::lock_guard<std::mutex> lk(cache().mu);
@@ -204,7 +221,7 @@ std::vector<size_t> compute_rmb_uv_draw_index(const fh1::RenderModel& rmb) {
 namespace {
 
 void emit_grass_tuft(WorldVisualBatch& batch, float ox, float gy, float oz, float hw, float gh,
-                     const std::array<float, 3>& nrm, uint32_t& seed) {
+                     const std::array<float, 3>& nrm, uint32_t& seed, bool dry_verge = false) {
   constexpr float kPi = 3.14159265f;
   const float yaw = posix_lcg_u(seed) * kPi;
   const float dry = posix_lcg_u(seed);
@@ -214,9 +231,9 @@ void emit_grass_tuft(WorldVisualBatch& batch, float ox, float gy, float oz, floa
   const float v_top = (qi & 2u) ? 0.508f : 0.008f;
   const float v_bot = (qi & 2u) ? 0.992f : 0.492f;
 
-  const uint8_t tr = clamp_u8(236.0f + dry * 19.0f);
-  const uint8_t tg = clamp_u8(232.0f + (1.0f - dry) * 20.0f);
-  const uint8_t tb = clamp_u8(196.0f + dry * 28.0f);
+  const uint8_t tr = dry_verge ? clamp_u8(242.0f + dry * 13.0f) : clamp_u8(236.0f + dry * 19.0f);
+  const uint8_t tg = dry_verge ? clamp_u8(204.0f + (1.0f - dry) * 20.0f) : clamp_u8(232.0f + (1.0f - dry) * 20.0f);
+  const uint8_t tb = dry_verge ? clamp_u8(138.0f + dry * 24.0f) : clamp_u8(196.0f + dry * 28.0f);
   const uint32_t rgba_top = uint32_t(tr) | (uint32_t(tg) << 8u) | (uint32_t(tb) << 16u) | 0xFF000000u;
   const uint32_t rgba_bot = uint32_t(clamp_u8(tr * 0.78f)) | (uint32_t(clamp_u8(tg * 0.78f)) << 8u) |
                             (uint32_t(clamp_u8(tb * 0.76f)) << 16u) | 0xFF000000u;
@@ -279,13 +296,16 @@ void scatter_grass_ring(const drive::Ground* ground, double focus_x, double focu
       drive::Hit h{};
       if (!ground->raycast({double(ox), start_y, double(oz)}, {0.0, -1.0, 0.0}, 148.0, h)) continue;
       if (h.normal.y < 0.72) continue;
-      if (h.surface != 2 && h.surface != 13 && h.surface != 25 && h.surface != 68) continue;
+      const bool is_lush = (h.surface == 2 || h.surface == 13 || h.surface == 25 || h.surface == 68);
+      const bool is_dry_verge = (h.surface == 1 || h.surface == 24);
+      if (!is_lush && !is_dry_verge) continue;
+      if (is_dry_verge && posix_lcg_u(seed) > 0.45f) continue;
 
       const float gy = float(start_y - h.distance) - 0.03f;
-      const float hw = (0.24f + 0.18f * posix_lcg_u(seed)) * width_scale;
-      const float gh = 0.24f + 0.20f * posix_lcg_u(seed);
+      const float hw = (0.24f + 0.18f * posix_lcg_u(seed)) * width_scale * (is_dry_verge ? 0.88f : 1.0f);
+      const float gh = (0.24f + 0.20f * posix_lcg_u(seed)) * (is_dry_verge ? 0.85f : 1.0f);
       const std::array<float, 3> nrm{float(h.normal.x), float(h.normal.y), float(h.normal.z)};
-      emit_grass_tuft(batch, ox, gy, oz, hw, gh, nrm, seed);
+      emit_grass_tuft(batch, ox, gy, oz, hw, gh, nrm, seed, is_dry_verge);
       ++tufts;
     }
   }
@@ -296,6 +316,9 @@ void scatter_grass_ring(const drive::Ground* ground, double focus_x, double focu
 void append_textured_grass_batch(const drive::Ground* ground, double focus_x, double focus_y, double focus_z,
                                  const std::unordered_map<uint32_t, std::string>& zip_tex_map,
                                  std::vector<WorldVisualBatch>& out_batches, WorldBounds& out_bounds) {
+  for (const auto& existing : out_batches) {
+    if (existing.is_grass && existing.layers == 4u && !existing.indices.empty()) return;
+  }
   if (!ground) return;
   const auto tex_it = zip_tex_map.find(kGrassTextureId);
   if (tex_it == zip_tex_map.end()) return;

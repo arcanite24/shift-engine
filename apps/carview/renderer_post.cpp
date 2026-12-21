@@ -1,3 +1,4 @@
+#include "render/post_luminance.h"
 #include "renderer_internal.h"
 
 #include <algorithm>
@@ -335,7 +336,7 @@ bool Renderer::create_post(std::string& error) {
   dsampler.addressModeU = dsampler.addressModeV = dsampler.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
   dsampler.maxLod = VK_LOD_CLAMP_NONE;
   VK_TRY(vkCreateSampler(device_, &dsampler, nullptr, &post_depth_sampler_), "post depth sampler");
-  constexpr VkDeviceSize kOpticalUboBytes = 16 * 16;  // 16 vec4s = 256 bytes
+  constexpr VkDeviceSize kOpticalUboBytes = 17 * 16;  // 17 vec4s = 272 bytes
   static_assert(kOpticalUboBytes <= kOpticalUboStride);
   if (!create_buffer(kOpticalUboStride * kFramesInFlight, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
                      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, post_optical_buf_) ||
@@ -510,102 +511,54 @@ void Renderer::record_post(VkCommandBuffer cmd, VkImageView final_view, VkPipeli
   const uint32_t aw = active_render_width();
   const uint32_t ah = active_render_height();
   const float vp_uv_sc = viewport_uv_scale();
-  // Update optical post-FX UBO (binding 5): in the frame's commands, behind
-  // a barrier, so a frame still in flight keeps its own values.
   if (post_optical_buf_.buffer) {
     struct PostOpticalUbo {
-      float flags_near[4];
-      float mblur[4];
-      float dof[4];
-      float sun[4];
-      float sun_color[4];
-      float vig_top_col[4];
-      float vig_top_geom[4];
-      float vig_top_rot[4];
-      float vig_bot_col[4];
-      float vig_bot_geom[4];
-      float vig_bot_rot[4];
-      float texel_size[4];
-      float modern_p[4];
-      float sota_p[4];
-      float phase_b[4];
-      float display_p[4];
+      float flags_near[4], mblur[4], dof[4], sun[4], sun_color[4];
+      float vig_top_col[4], vig_top_geom[4], vig_top_rot[4];
+      float vig_bot_col[4], vig_bot_geom[4], vig_bot_rot[4];
+      float texel_size[4], modern_p[4], sota_p[4], phase_b[4], display_p[4], screen_fade[4];
     };
-    static_assert(sizeof(PostOpticalUbo) == 256);
+    static_assert(sizeof(PostOpticalUbo) == 272);
     const uint32_t oflags = (s.motion_blur ? 1u : 0u) | (s.dof ? 2u : 0u) | (s.god_rays ? 4u : 0u) |
                             (s.lens_flare ? 8u : 0u) | (options_.reverse_z ? 16u : 0u) |
                             (s.paired_vignette ? 32u : 0u) | (s.motion_blur_directional ? 64u : 0u) |
                             (s.backdrop_blur ? (128u | 2u) : 0u);
     PostOpticalUbo u{};
-    u.flags_near[0] = float(oflags);
-    u.flags_near[1] = (cam_vp_set_ && cam_near_ > 0.01f) ? cam_near_ : s.near_plane;
-    u.flags_near[2] = s.contrast;
-    u.flags_near[3] = s.brightness;
-    u.mblur[0] = s.motion_blur_center[0];
-    u.mblur[1] = s.motion_blur_center[1];
+    auto set4 = [](float d[4], float x, float y, float z, float w) { d[0] = x, d[1] = y, d[2] = z, d[3] = w; };
+    set4(u.flags_near, float(oflags), (cam_vp_set_ && cam_near_ > 0.01f) ? cam_near_ : s.near_plane, s.contrast,
+         s.brightness);
+    u.mblur[0] = s.motion_blur_center[0], u.mblur[1] = s.motion_blur_center[1];
     // The camera's rotation against the world, not against the player car.
     float clip_from_world[16];
     motion_math::clip_from_world(cam_vp_, motion_scene_.has_world_transform, motion_scene_.world_transform,
                                  clip_from_world);
     if (s.motion_blur_directional) {
-      // Camera motion blur (FEEL-31): xy carries the camera's screen motion
-      // over the last frame, capped at 4 % of the screen.
+      // Camera motion blur (FEEL-31): xy carries camera screen motion over last frame, capped at 4%.
       float m[2] = {0.0f, 0.0f};
       if (!(cam_vp_set_ && post_prev_vp_valid_ &&
-            motion_math::camera_rotation_uv_motion(post_prev_vp_, clip_from_world, m))) {
+            motion_math::camera_rotation_uv_motion(post_prev_vp_, clip_from_world, m)))
         m[0] = m[1] = 0.0f;
-      }
       const float len = std::sqrt(m[0] * m[0] + m[1] * m[1]);
       if (len > 0.04f) m[0] *= 0.04f / len, m[1] *= 0.04f / len;
-      u.mblur[0] = m[0];
-      u.mblur[1] = m[1];
+      u.mblur[0] = m[0], u.mblur[1] = m[1];
     }
     if (cam_vp_set_) {
       std::memcpy(post_prev_vp_, clip_from_world, sizeof(post_prev_vp_));
       post_prev_vp_valid_ = true;
     }
-    u.mblur[2] = s.motion_blur_strength;
-    u.mblur[3] = s.motion_blur_car_protect;
-    u.dof[0] = s.dof_focal_distance;
-    u.dof[1] = s.dof_focal_range;
+    u.mblur[2] = s.motion_blur_strength, u.mblur[3] = s.motion_blur_car_protect;
     float eff_dof_blur = s.dof_max_blur;
-    if (s.backdrop_blur && s.backdrop_blur_radius > 0.0f) {
-      const float radius_coc = std::clamp(s.backdrop_blur_radius / 6.0f, 0.0f, 1.0f);
-      eff_dof_blur = std::max(eff_dof_blur, radius_coc);
-    }
-    u.dof[2] = eff_dof_blur;
-    u.dof[3] = s.sepia;
-    u.sun[0] = s.sun_screen_uv[0];
-    u.sun[1] = s.sun_screen_uv[1];
-    u.sun[2] = s.sun_visibility;
-    u.sun[3] = s.god_ray_strength;
-    u.sun_color[0] = s.sun_scatter_color[0];
-    u.sun_color[1] = s.sun_scatter_color[1];
-    u.sun_color[2] = s.sun_scatter_color[2];
-    u.sun_color[3] = s.lens_flare_strength;
-    u.vig_top_col[0] = s.vig_top_color[0];
-    u.vig_top_col[1] = s.vig_top_color[1];
-    u.vig_top_col[2] = s.vig_top_color[2];
-    u.vig_top_col[3] = s.vig_top_opacity;
-    u.vig_top_geom[0] = s.vig_top_center[0];
-    u.vig_top_geom[1] = s.vig_top_center[1];
-    u.vig_top_geom[2] = s.vig_top_radius[0];
-    u.vig_top_geom[3] = s.vig_top_radius[1];
-    u.vig_top_rot[0] = std::cos(s.vig_top_rot);
-    u.vig_top_rot[1] = std::sin(s.vig_top_rot);
-    u.vig_top_rot[2] = s.vig_top_feather;
-    u.vig_top_rot[3] = float(lut_tex_extent_);
-    u.vig_bot_col[0] = s.vig_bot_color[0];
-    u.vig_bot_col[1] = s.vig_bot_color[1];
-    u.vig_bot_col[2] = s.vig_bot_color[2];
-    u.vig_bot_col[3] = s.vig_bot_opacity;
-    u.vig_bot_geom[0] = s.vig_bot_center[0];
-    u.vig_bot_geom[1] = s.vig_bot_center[1];
-    u.vig_bot_geom[2] = s.vig_bot_radius[0];
-    u.vig_bot_geom[3] = s.vig_bot_radius[1];
-    u.vig_bot_rot[0] = std::cos(s.vig_bot_rot);
-    u.vig_bot_rot[1] = std::sin(s.vig_bot_rot);
-    u.vig_bot_rot[2] = s.vig_bot_feather;
+    if (s.backdrop_blur && s.backdrop_blur_radius > 0.0f)
+      eff_dof_blur = std::max(eff_dof_blur, std::clamp(s.backdrop_blur_radius / 6.0f, 0.0f, 1.0f));
+    set4(u.dof, s.dof_focal_distance, s.dof_focal_range, eff_dof_blur, s.sepia);
+    set4(u.sun, s.sun_screen_uv[0], s.sun_screen_uv[1], s.sun_visibility, s.god_ray_strength);
+    set4(u.sun_color, s.sun_scatter_color[0], s.sun_scatter_color[1], s.sun_scatter_color[2], s.lens_flare_strength);
+    set4(u.vig_top_col, s.vig_top_color[0], s.vig_top_color[1], s.vig_top_color[2], s.vig_top_opacity);
+    set4(u.vig_top_geom, s.vig_top_center[0], s.vig_top_center[1], s.vig_top_radius[0], s.vig_top_radius[1]);
+    set4(u.vig_top_rot, std::cos(s.vig_top_rot), std::sin(s.vig_top_rot), s.vig_top_feather, float(lut_tex_extent_));
+    set4(u.vig_bot_col, s.vig_bot_color[0], s.vig_bot_color[1], s.vig_bot_color[2], s.vig_bot_opacity);
+    set4(u.vig_bot_geom, s.vig_bot_center[0], s.vig_bot_center[1], s.vig_bot_radius[0], s.vig_bot_radius[1]);
+    set4(u.vig_bot_rot, std::cos(s.vig_bot_rot), std::sin(s.vig_bot_rot), s.vig_bot_feather, 0.0f);
     {
       bool vm_on = false;
       std::lock_guard<std::mutex> lock(g_vmirror_mutex);
@@ -613,10 +566,8 @@ void Renderer::record_post(VkCommandBuffer cmd, VkImageView final_view, VkPipeli
       if (it != g_vmirror_map.end()) vm_on = (it->second.view != VK_NULL_HANDLE && it->second.active);
       u.vig_bot_rot[3] = vm_on ? 1.0f : 0.0f;
     }
-    u.texel_size[0] = aw ? 1.0f / float(aw) : 1.0f / 1280.0f;
-    u.texel_size[1] = ah ? 1.0f / float(ah) : 1.0f / 720.0f;
-    u.texel_size[2] = s.time_sec;
-    u.texel_size[3] = stochastic_jitter();
+    set4(u.texel_size, aw ? 1.0f / float(aw) : 1.0f / 1280.0f, ah ? 1.0f / float(ah) : 1.0f / 720.0f, s.time_sec,
+         stochastic_jitter());
     // Gate raster screen-space passes off when hardware RT is active (matches renderer_frame.cpp,
     // which skips SSAO/SSCS/SSR/Volumetric under rt_active so stale buffers are never composited over RT HDR).
     const bool rt_active = options_.post.enabled && (post_final_ != VK_NULL_HANDLE) &&
@@ -629,10 +580,7 @@ void Renderer::record_post(VkCommandBuffer cmd, VkImageView final_view, VkPipeli
                               : graphics_.ssao == modern::SsaoQuality::kHigh  ? 0.88f
                               : graphics_.ssao == modern::SsaoQuality::kUltra ? 0.96f
                                                                               : 0.0f;
-    u.modern_p[0] = ao_strength;
-    u.modern_p[1] = float(lut_image_size_);
-    u.modern_p[2] = lut_strength_;
-    u.modern_p[3] = out_alpha;
+    set4(u.modern_p, ao_strength, float(lut_image_size_), lut_strength_, out_alpha);
     const bool sscs_on = !rt_active && modern_ready_ && sscs_pipe_ &&
                          (graphics_.contact_shadows != modern::ContactShadows::kOff) && sscs_.view;
     const float sscs_strength = !sscs_on                                                        ? 0.0f
@@ -668,6 +616,7 @@ void Renderer::record_post(VkCommandBuffer cmd, VkImageView final_view, VkPipeli
     u.display_p[1] = cockpit_exposure ? 0.25f : 0.0f;
     u.display_p[2] = cockpit_exposure ? 0.40f : 0.0f;
     u.display_p[3] = (vp_uv_sc < 0.999f) ? vp_uv_sc : 0.0f;
+    for (int k = 0; k < 4; ++k) u.screen_fade[k] = std::clamp(s.screen_fade_rgba[k], 0.0f, 1.0f);
     if (post_optical_mapped_) {
       std::memcpy(static_cast<uint8_t*>(post_optical_mapped_) + size_t(slot_ * kOpticalUboStride), &u, sizeof u);
     }
@@ -804,9 +753,29 @@ void Renderer::record_post(VkCommandBuffer cmd, VkImageView final_view, VkPipeli
   const float eff_adapt_alpha = lum_reset_ ? 1.0f : safe_adapt_alpha;
 #endif
   if (run_lum_update) {
-    to_write(lum_16_);
-    pass(lum_16_.view, 16, 16, post_quarter_, post_sets_[0], 3, 0.25f / 16.0f, 0.25f / 16.0f);
-    to_read(lum_16_);
+    const detail::PostLumParams lp{device_,
+                                   allocator_,
+                                   pipeline_cache_,
+                                   post_set_layout_,
+                                   post_layout_,
+                                   post_quarter_,
+                                   post_sets_[0],
+                                   lum_16_.image,
+                                   lum_16_.view,
+                                   post_sampler_,
+                                   post_depth_sampler_,
+                                   ao_white_.view,
+                                   depth_resolved_view(),
+                                   lut3d_.view,
+                                   lum_adapt_[1].view,
+                                   post_optical_buf_.buffer,
+                                   kOpticalUboStride,
+                                   uint32_t(slot_ * kOpticalUboStride)};
+    if (!detail::record_full_coverage_lum16(this, cmd, lp, push.mode)) {
+      to_write(lum_16_);
+      pass(lum_16_.view, 16, 16, post_quarter_, post_sets_[0], 3, 0.25f / 16.0f, 0.25f / 16.0f);
+      to_read(lum_16_);
+    }
     to_write(lum_adapt_[0]);
     const float alpha = eff_adapt_alpha;
     lum_reset_ = false;
@@ -894,8 +863,7 @@ void Renderer::record_post(VkCommandBuffer cmd, VkImageView final_view, VkPipeli
         (graphics_.ssr == modern::SsrQuality::kOff) &&
         (graphics_.volumetric_fog == modern::VolumetricFog::kOff);
 
-    // Progressive 13-tap downsamples mips 1..5 (skip mip 5 once primed in retail-parity mode where mip_w[5] == 0).
-    const uint32_t down_levels = (retail_bloom_profile && bloom_prev_valid_) ? (kBloomLevels - 1u) : kBloomLevels;
+    const uint32_t down_levels = kBloomLevels;
     for (uint32_t k = 1; k < down_levels; ++k) {
       to_write(bloom_a_[k]);
       pass(bloom_a_[k].view, bloom_w_[k], bloom_h_[k], post_bloom_down_, post_sets_[2 + k], float(k),
@@ -903,18 +871,19 @@ void Renderer::record_post(VkCommandBuffer cmd, VkImageView final_view, VkPipeli
       to_read(bloom_a_[k]);
     }
 
-    // Progressive 3x3 tent-filter upsample mips 5->4->3->2->1->0 into bloom_b_[4..0].
-    // Preserve unnormalized authored zone weight sums (SKY_AND_TOD.md §5.3: Foothills sum 8.7
-    // vs Reservoir sum 2.42 vs Autoshow sum 2.7) using a fixed pyramid energy divisor rather than
-    // dividing by w_sum. In retail-parity mode (WLD-29), map authored 5-level weights directly onto
-    // mips 0..4 with a 1.0x tent radius to match retail 5-level Gaussian halo width without over-widening.
     float mip_w[kBloomLevels];
-    for (uint32_t k = 0; k < 4u; ++k) mip_w[k] = std::max(s.bloom_weights[k], 0.0f);
+    float w_sum = 0.0f;
+    for (uint32_t k = 0; k < 4u; ++k) {
+      mip_w[k] = std::max(s.bloom_weights[k], 0.0f);
+      w_sum += mip_w[k];
+    }
     const float w4 = std::max(s.bloom_weights[4], 0.0f);
-    mip_w[4] = retail_bloom_profile ? w4 : (w4 * 0.60f);
-    mip_w[5] = retail_bloom_profile ? 0.0f : (w4 * 0.40f);
-    const float bloom_pyramid_scale = retail_bloom_profile ? (1.0f / 5.0f) : (1.0f / float(kBloomLevels));
-    const float tent_radius = retail_bloom_profile ? 1.00f : 1.15f;
+    mip_w[4] = w4 * 0.65f;
+    mip_w[5] = w4 * 0.35f;
+    w_sum += w4;
+    const float bloom_pyramid_scale =
+        retail_bloom_profile ? 0.2f : ((w_sum > 1e-4f) ? (1.0f / w_sum) : (1.0f / float(kBloomLevels)));
+    const float tent_radius = retail_bloom_profile ? 1.0f : 1.15f;
     for (int k = int(kBloomLevels) - 2; k >= 0; --k) {
       const uint32_t set_idx = 8u + uint32_t((int(kBloomLevels) - 2) - k);
       const float w_cur = mip_w[k] * bloom_pyramid_scale;

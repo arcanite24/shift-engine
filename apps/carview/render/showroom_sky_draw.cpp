@@ -96,6 +96,14 @@ void fill_sky_cloud_and_fog_uniforms(const world::TodState& t, const CloudScroll
   u.fog_sky[1] = sky_fog_dens;
   u.fog_sky[2] = sky_has_textures ? 1.0f : 0.0f;
   u.fog_sky[3] = t.star_fade;
+  u.close_back_curves[0] = t.close_back_back_power;
+  u.close_back_curves[1] = t.close_back_back_intensity;
+  u.close_back_curves[2] = t.close_back_top_power;
+  u.close_back_curves[3] = t.close_back_top_intensity;
+  u.fog_scatter_range[0] = t.fog_sun_scatter_start;
+  u.fog_scatter_range[1] = std::max(t.fog_sun_scatter_rampup, 1.0f);
+  u.fog_scatter_range[2] = 0.0f;
+  u.fog_scatter_range[3] = 0.0f;
 }
 
 }  // namespace
@@ -198,7 +206,8 @@ void Showroom::fill_sky_uniforms(const ShowroomFrame& view_frame, SkyUniforms& u
   u.cam_up[3] = tod_real_time_;
 
   copy_vec3_w(u.sun_dir, t.sun_dir, t.sky_gain);
-  copy_vec3_w(u.sun_obj_dir, t.sun_object_dir, std::clamp(t.sun_object_size * 0.0032f, 0.025f, 0.11f));
+  // Retail #3951 VS: quad placed at distance c5.x=300.0 with half-extent c5.y=SunObjectSize.
+  copy_vec3_w(u.sun_obj_dir, t.sun_object_dir, std::max(t.sun_object_size / 300.0f, 0.005f));
   copy_vec3_w(u.haze_dir, t.haze_dir, t.is_moon ? 1.0f : 0.0f);
   copy_vec3_w(u.atmo_top, t.atmo_top, t.atmo_color_power);
   copy_vec3_w(u.atmo_bottom, t.atmo_bottom, t.atmo_clamp_lo);

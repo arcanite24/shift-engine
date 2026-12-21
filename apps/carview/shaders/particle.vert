@@ -53,6 +53,7 @@ layout(location = 3) out vec4 v_light;
 layout(location = 4) out vec4 v_extra;  // x soft_depth_m, y headlight_power, z flags, w eye_dist
 layout(location = 5) out vec2 v_local_uv;
 layout(location = 6) out vec4 v_shadow_near;
+layout(location = 7) out float v_age_u;
 
 void main() {
   const vec2 corners[6] = vec2[6](
@@ -73,17 +74,22 @@ void main() {
     v_extra = vec4(0.0);
     v_local_uv = vec2(0.0);
     v_shadow_near = vec4(2.0);
+    v_age_u = 0.0;
     return;
   }
 
   vec3 view_dir = to_eye / dist;
   uint flags = uint(in_extra.w + 0.5);
   bool vel_aligned = (flags & 1u) != 0u;
-  float max_scr = clamp(float((flags >> 8u) & 0xFFu) * 0.01, 0.08, 0.95);
-  // Honor retail XML max_screen_size (e.g. dust1 = 0.11) so close dust plumes never engulf the camera.
-  float max_world = max(dist * max_scr * 1.35, 0.22);
-  float sx = min(max(in_pos_sx.w, 0.01), max_world);
-  float sy = min(max(in_vel_sy.w, 0.01), max_world);
+  float max_scr = clamp(float((flags >> 8u) & 0xFFu) * 0.01, 0.04, 0.95);
+  // Retail particles_common_vs:107-112 max_screen_size scale + smooth fade-out saturate(4*scale - 1.2).
+  // raw_sx/raw_sy are full quad diameters (corners in [-0.5, +0.5]), so compare against 2 * max_scr * dist.
+  float raw_sx = max(in_pos_sx.w, 0.01);
+  float raw_sy = max(in_vel_sy.w, 0.01);
+  float scr_sc = min((max_scr * dist * 2.0) / max(raw_sx, raw_sy), 1.0);
+  float scr_fade = clamp(4.0 * scr_sc - 1.2, 0.0, 1.0);
+  float sx = raw_sx * scr_sc;
+  float sy = raw_sy * scr_sc;
 
   vec3 right, up;
   if (vel_aligned && dot(in_vel_sy.xyz, in_vel_sy.xyz) > 0.04) {
@@ -111,10 +117,11 @@ void main() {
   vec3 world_p = pos + right * (c.x * sx) + up * (c.y * sy);
   v_world_pos = world_p;
   bool is_add = (flags & 4u) != 0u;
-  vec3 tint_lin = is_add ? in_color.rgb : pow(max(in_color.rgb, vec3(0.0)), vec3(2.2));
-  v_color = vec4(tint_lin, in_color.a);
+  // vfx.cpp already linearized RGBStart/Mid/End uniformly via pow(c, 2.0).
+  v_color = vec4(max(in_color.rgb, vec3(0.0)), in_color.a * scr_fade);
   v_light = in_light;
   v_extra = vec4(in_extra.y, in_extra.z, float(flags & 0xFFu), dist);
+  v_age_u = float((flags >> 16u) & 0xFFu) * (1.0 / 255.0);
   v_shadow_near = ((flags & 2u) != 0u && !is_add && frame.shadow.x >= 0.5)
                       ? (frame.shadow_matrix * vec4(world_p, 1.0))
                       : vec4(2.0);

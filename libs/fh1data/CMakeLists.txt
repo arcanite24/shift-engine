@@ -8,6 +8,8 @@ add_library(fh1data STATIC
   src/rmb.cpp
   src/members.cpp
   src/pgeo_header.cpp
+  src/pgeo_lightmaps.cpp
+  src/vegetation_pgeo.cpp
   src/placements.cpp
   src/hex_pvs.cpp
   src/props.cpp

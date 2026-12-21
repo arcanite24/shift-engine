@@ -24,6 +24,8 @@
 
 namespace world {
 
+struct CrowdAnimTrackData;
+
 struct SpectatorVertex {
   std::array<float, 3> pos{};
   std::array<float, 3> normal{};
@@ -109,6 +111,7 @@ struct SpectatorAsset {
   std::string name;
   SpectatorMeshLod mesh;
   uint32_t atlas_slot = 0;  // cell index [0..19] in 8x8 RGBA8 atlas
+  uint32_t xml_model_index = 0;
   bool is_male = true;
   bool is_sitting = false;
 };
@@ -125,7 +128,8 @@ struct SpectatorAnimClip {
   uint16_t frame_count = 90;
   bool is_sitting = false;
   bool is_cheer = false;
-  float energy = 0.5f;  // normalized clip cadence/energy modulation [0..1]
+  float energy = 0.5f;
+  std::shared_ptr<CrowdAnimTrackData> tracks;
 };
 
 struct AnimatedPgeoSubmesh {
@@ -136,9 +140,9 @@ struct AnimatedPgeoSubmesh {
   };
   std::vector<Vertex> vertices;
   std::vector<uint16_t> indices;
-  bool has_uvs = false;
-  std::array<float, 3> box_min{};
-  std::array<float, 3> box_max{};
+  int16_t tex_index = -1, mesh_group = -1;
+  bool has_uvs = false, alpha_blend = false;
+  std::array<float, 3> box_min{}, box_max{};
 };
 
 enum class AnimatedPgeoCategory : uint8_t {
@@ -155,7 +159,7 @@ enum class AnimatedPgeoCategory : uint8_t {
 };
 
 struct AnimatedPgeoObject {
-  std::string name;
+  std::string name, file_stem;
   uint32_t kind = 0;  // kind 4 for animatedobjects.zip animated meshes
   AnimatedPgeoCategory category = AnimatedPgeoCategory::kOther;
   std::array<float, 3> box_min{};
@@ -174,9 +178,9 @@ bool parse_skinbin(std::span<const uint8_t> data, SpectatorMeshLod& out, int pre
 // Parses an FH1 Spectators.zip `.anim.bin` clip header (duration, bone count, frame count).
 bool parse_spectator_anim_clip(std::span<const uint8_t> data, const std::string& name, SpectatorAnimClip& out);
 
-// Parses an FH1 animatedobjects.zip kind-4 `.pgeo` animated object header, bounds,
-// texture references, and (when `decode_geometry` is true) half-float mesh geometry.
+// Parses an FH1 animatedobjects.zip kind-4 `.pgeo` animated object header, bounds, and mesh geometry.
 bool parse_animated_pgeo(std::span<const uint8_t> data, AnimatedPgeoObject& out, bool decode_geometry = true);
+size_t load_world_kind4_pgeos(const std::filesystem::path& world_dir, struct SpectatorCatalog& catalog);
 
 // Quantizes a viewer azimuth angle (radians, 0 = facing viewer) into [0, num_angles).
 int select_impostor_angle(float rel_azimuth_rad, int num_angles, bool both_sides);
@@ -184,6 +188,7 @@ int select_impostor_angle(float rel_azimuth_rad, int num_angles, bool both_sides
 struct SpectatorModelDef {
   std::string name;
   std::string texture;
+  std::vector<std::string> textures;
   int sprites_per_tex = 9;
 };
 
@@ -200,6 +205,8 @@ struct SpectatorCrowdClass {
   std::string modelset;
   std::vector<std::string> idle_anims;
   std::vector<std::string> cheer_anims;
+  bool random_size = true;
+  float bb_offset_y = 0.0f, offset_x = 0.0f, offset_y = 0.0f, offset_z = 0.0f;
 };
 
 struct SpectatorCatalog {
@@ -210,11 +217,10 @@ struct SpectatorCatalog {
   static constexpr uint32_t kMaxDiffuseSlots = 20;                 // all 20 FH1 spectator textures (10M + 10F)
   static constexpr uint32_t kImpostorBaseSlot = 20;                // slots 20..29: 10-angle impostor slices
   static constexpr uint32_t kMaxImpostorSlots = 10;
-  static constexpr uint32_t kNightLitSlot = 60;                    // warm overhead festival/outpost stage irradiance
-  static constexpr uint32_t kNightDimSlot = 61;                    // subtle roadside dusk/moonlight irradiance
-  static constexpr uint32_t kBlackSlot = 63;                       // pure black (unlit)
-  // Alpha sentinel written into synthetic spectator irradiance atlas cells so shaders can distinguish
-  // modulated spectator irradiance (`lm.a < 0.5`) from additive outdoor world `_LM` textures (`lm.a == 1.0`).
+  static constexpr uint32_t kNightLitSlot = 60;
+  static constexpr uint32_t kNightDimSlot = 61;
+  static constexpr uint32_t kShadowSlot = 62;
+  static constexpr uint32_t kBlackSlot = 63;
   static constexpr uint8_t kNightIrradianceModulatedAlpha = 0u;
   static constexpr size_t kStandBoneCount = 19;
   static constexpr size_t kSitBoneCount = 15;
@@ -228,8 +234,9 @@ struct SpectatorCatalog {
   std::vector<SpectatorAsset> assets;
   std::vector<SpectatorAsset> sit_assets;
   std::vector<uint8_t> atlas_rgba;
-  bool atlas_loaded = false;
-  bool has_impostor_sprites = false;
+  std::vector<uint8_t> sprites_rgba;
+  uint32_t sprites_w = 0, sprites_h = 0;
+  bool atlas_loaded = false, has_impostor_sprites = false, has_shadow_tex = false;
   std::array<SpectatorStandBone, kStandBoneCount> stand_skeleton{};
   bool has_stand_skeleton_data = false;
   std::array<SpectatorStandBone, kSitBoneCount> sit_skeleton{};
@@ -247,7 +254,10 @@ struct SpectatorCatalog {
   bool has_3d_spectators() const {
     return !assets.empty() && (atlas_loaded || atlas_rgba.size() == size_t(kAtlasSize) * kAtlasSize * 4);
   }
-  void release_atlas_rgba() { std::vector<uint8_t>().swap(atlas_rgba); }
+  void release_atlas_rgba() {
+    std::vector<uint8_t>().swap(atlas_rgba);
+    std::vector<uint8_t>().swap(sprites_rgba);
+  }
   const AnimatedPgeoObject* find_pgeo(const std::string& name_substr) const;
   bool load_spectators_xml(const std::string& xml);
   bool load_from_media(const std::filesystem::path& media_dir, std::string* error = nullptr);
@@ -401,9 +411,7 @@ class AnimatedWorldSystem {
   const SpectatorCatalog& catalog() const;
   bool is_rally_world() const;
 
-  // Shared primary instance linkage so DriveApp and Showroom share one initialized
-  // AnimatedWorldSystem (catalog, atlas, pgeo objects, crowds, and real TrackPostConfig)
-  // without duplicate archive loading.
+  // Shared primary instance linkage across DriveApp and Showroom.
   static void set_shared(AnimatedWorldSystem* instance);
   static AnimatedWorldSystem* shared();
   void share_from(const AnimatedWorldSystem& other);
@@ -416,14 +424,11 @@ class AnimatedWorldSystem {
   const std::vector<AircraftBannerProp>& aircraft_banners() const;
   const std::vector<TrafficLightProp>& traffic_lights() const;
   const std::vector<CrowdCluster>& crowds() const;
+  std::mutex& crowds_mutex() const { return state_->cache_mutex; }
   const std::vector<AnimatedWorldPlacement>& pgeo_placements() const;
-
-  // Active terrain height sampler observed during build_mesh() so spectator
-  // grounding in Showroom::record_debris_draw() always has real terrain elevation.
+  // Active terrain height sampler observed during build_mesh().
   static const drive::Ground* last_ground();
-  // Clears the cached terrain sampler before a background world regather frees
-  // the previous Streamer ground (prevents dangling pointer dereferences while
-  // the loading screen renders on the main thread).
+  // Clears cached terrain sampler before world swap frees the previous Ground.
   static void clear_last_ground(const drive::Ground* only_if = nullptr);
 
   // Rigid .pgeo instance rendered from static pre-baked GPU VB/IB (avoids rebuilding
@@ -442,23 +447,14 @@ class AnimatedWorldSystem {
     bool is_balloon_flame = false;
     bool is_balloon_basket = false;
     bool is_stage_light_beam = false;
-    uint64_t variant_key = 0;
+    uint64_t variant_key = 0, instance_id = 0;
   };
 
-  // Appends animated world triangles (.pgeo animated props, hot-air balloons,
-  // Rally stage props, and wind-swaying roadside grass quads) in game-frame coordinates.
-  // When `skip_rigid_pgeo` is true, rigid .pgeo objects are omitted (rendered via build_pgeo_instances).
+  // Appends animated world triangles in game-frame coordinates.
   void build_mesh(double eye_x, double eye_y, double eye_z, float time_sec, const drive::Ground* ground,
                   std::vector<DebrisVertex>& out, bool include_grass = true, bool skip_rigid_pgeo = false) const;
-
-  // Emits rigid .pgeo instance transforms for static GPU instanced rendering (and any small
-  // dynamic balloon burner flame boxes into `flame_boxes_out`). Returns true if any pgeo balloon
-  // was emitted (matching build_mesh's fallback suppression).
   bool build_pgeo_instances(double eye_x, double eye_y, double eye_z, float time_sec, const drive::Ground* ground,
                             std::vector<AnimatedPgeoInstance>& out, std::vector<DebrisVertex>& flame_boxes_out) const;
-
-  // Appends authentic 3D textured Spectators.zip crowd triangles (standing, sitting,
-  // .anim.bin clip-modulated, and distant 10-angle impostors) in game-frame coordinates.
   void build_spectator_mesh(double eye_x, double eye_y, double eye_z, float time_sec, const drive::Ground* ground,
                             std::vector<SpectatorVertex>& out) const;
   void build_spectator_mesh(double eye_x, double eye_y, double eye_z, float time_sec, const drive::Ground* ground,

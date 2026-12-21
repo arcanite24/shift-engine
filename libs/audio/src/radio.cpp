@@ -577,6 +577,11 @@ void Radio::select(int station, bool user_change) {
   seen_track_ = ~0ull;
   if (auto* s = schedule(selected()))
     if (const RadioEvent* t = s->track_at(clock_)) seen_track_ = t->id;
+  if (user_change) {
+    popup_station_ = selected();
+    popup_from_ = popup_clock_ + (on() ? kPopupDelay : 0.0);
+    popup_press_ = true;
+  }
 }
 
 int Radio::find_station(std::string_view name) const {
@@ -751,11 +756,7 @@ void Radio::press(int dir) {
   if (viper_intro_locked_ || !switching_enabled_) return;
   const int n = int(data_.cycle.size());
   if (n == 0) return;
-  select(data_.cycle[size_t(((pos_ + dir) % n + n) % n)]);
-  last_change_was_user_ = true;
-  popup_station_ = selected();
-  popup_from_ = popup_clock_ + (on() ? kPopupDelay : 0.0);
-  popup_press_ = true;
+  select(data_.cycle[size_t(((pos_ + dir) % n + n) % n)], true);
 }
 
 void Radio::advance(double dt, bool run) {
@@ -1126,32 +1127,9 @@ void RadioPlayer::render(float* out, int frames) {
     }
     station_gain_[s] = g;
   }
-  // Soft FM tuning click/wisp during the user station-switch gap so switching
-  // feels tactile instead of sterile dead air while preserving station_gain_ timing.
-  if (gap_frames > 0 && sel >= 0 && out) {
-    const float wisp_scale = float(master * vol * 0.035);
-    const double inv_rate = 1.0 / double(rate_);
-    const float lp_a = 1.0f - std::exp(-6.2831853f * 3200.0f / float(rate_));
-    const float bp_a = 1.0f - std::exp(-6.2831853f * 520.0f / float(rate_));
-    constexpr double kPi = 3.14159265358979323846;
-    for (int i = 0; i < gap_frames; ++i) {
-      const double u = std::clamp(tune_elapsed_s_ / kStationSwitchGapS, 0.0, 1.0);
-      // Smooth raised-cosine envelope over the gap + soft 8 ms detent click at onset.
-      const float env = float(std::sin(kPi * u));
-      const float click_env = (tune_elapsed_s_ < 0.008) ? float(std::sin(kPi * tune_elapsed_s_ / 0.008)) * 1.4f : 0.0f;
-      tune_rng_ ^= tune_rng_ << 13;
-      tune_rng_ ^= tune_rng_ >> 17;
-      tune_rng_ ^= tune_rng_ << 5;
-      const float white = float(int32_t(tune_rng_)) * (1.0f / 2147483648.0f);
-      tune_lp_ += (white - tune_lp_) * lp_a;
-      tune_bp_ += (tune_lp_ - tune_bp_) * bp_a;
-      const float band = tune_lp_ - tune_bp_;
-      const float detent = click_env * float(std::sin(2.0 * kPi * 920.0 * tune_elapsed_s_)) * 0.35f;
-      const float s = (band * env + detent) * wisp_scale;
-      out[2 * i] += s;
-      out[2 * i + 1] += s;
-      tune_elapsed_s_ += inv_rate;
-    }
+  // Retail radio transitions dip cleanly to silence during the 0.25s switch gap.
+  if (gap_frames > 0 && sel >= 0) {
+    tune_elapsed_s_ += double(gap_frames) / double(rate_);
   }
   for (auto& v : voices_) {
     if (v.active && !v.location && !v.homespace && !v.used) {

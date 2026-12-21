@@ -118,76 +118,12 @@ vec3 encode_srgb(vec3 c) {
 
 void main() {
   vec4 tex = texture(skid_tex, v_uv);
-  // Feather lateral ribbon edges so retail treadmark.xds strips blend seamlessly into road/gravel.
-  float edge_feather = smoothstep(0.0, 0.08, v_uv.x) * (1.0 - smoothstep(0.92, 1.0, v_uv.x));
-  float alpha = tex.a * v_color.a * edge_feather;
+  // Retail FH1 CSkidMarks pixel shader (verified via XenosRecomp on live FH1FRM01):
+  // linear output = tex_lin.rgb * v_color.rgb (sqrt-encoded by post.frag), alpha = tex.a * v_color.a.
+  float alpha = tex.a * v_color.a;
   if (alpha <= 0.005) discard;
 
-  vec3 n = normalize(v_normal);
-  vec3 sun = normalize(push_c.sun_dir.xyz);
-  vec3 up = normalize(push_c.up_dir.xyz);
-  vec3 sun_col = frame.sun_color.w >= 0.0 ? frame.sun_color.rgb : vec3(0.9695, 0.8358, 0.5840);
-  vec3 sky_col = frame.sun_color.w >= 0.0 ? frame.sky_color.rgb : vec3(0.1687, 0.2229, 0.2746);
-  vec3 gnd_col = frame.sun_color.w >= 0.0 ? frame.ground_color.rgb : vec3(0.1788, 0.1729, 0.1024);
-  float shadow_scale = frame.sun_color.w >= 0.0 ? clamp(frame.sun_color.w, 0.0, 1.0) : clamp(frame.shadow.z, 0.0, 1.0);
-
-  float ndl = max(dot(n, sun), 0.0);
-  float sh = mix(1.0, skid_shadow(v_world_pos, n), shadow_scale);
-  float ibl_amb = frame.sun_color.w >= 0.0 ? max(frame.car_light_top.w, 0.01) : 1.0;
-  vec3 lit = sun_col * (ndl * sh) + mix(gnd_col, sky_col, 0.5 + 0.5 * dot(n, up)) * (1.15 * ibl_amb);
-
-  // Retail treadmark.xds modulation (WLD-32): decode sRGB v_color.rgb to linear and let col_lin
-  // drive off-road rut tint directly so green grass, dark mud, and dusty dirt tracks keep true color.
-  bool is_rut = push_c.up_dir.w > 0.5;
-  vec3 col_lin = pow(max(v_color.rgb, vec3(0.0)), vec3(2.2));
-  float tread_luma = dot(tex.rgb, vec3(0.299, 0.587, 0.114));
-  vec3 asphalt_tint = mix(vec3(0.025, 0.025, 0.028), col_lin, 0.85);
-  vec3 base = is_rut ? (tex.rgb * col_lin)
-                     : (asphalt_tint * mix(vec3(0.45), max(tex.rgb, vec3(tread_luma * 0.55)), 0.85));
-  vec3 col = base * lit * push_c.sun_dir.w;
-
-  // Headlight illumination on skids/ruts at night (CAR-07 24-beam parity + exposure scaling).
-  int n_beams = int(headlights.count_night.x + 0.5);
-  float night_s = headlights.count_night.y;
-  if (n_beams > 0 && night_s > 0.01) {
-    for (int i = 0; i < 24; ++i) {
-      if (i >= n_beams) break;
-      vec3 to_p = v_world_pos - headlights.beams[i].origin_range.xyz;
-      float dist = length(to_p);
-      float range = headlights.beams[i].origin_range.w;
-      if (dist > range || dist < 0.2) continue;
-      vec4 lp = headlights.beams[i].proj * vec4(v_world_pos, 1.0);
-      if (lp.w <= 0.1) continue;
-      vec2 luv = lp.xy / lp.w * 0.5 + 0.5;
-      if (luv.x < 0.0 || luv.x > 1.0 || luv.y < 0.0 || luv.y > 1.0) continue;
-      float cookie = texture(headlight_cookie, luv).r;
-      float att = pow(clamp(1.0 - dist / range, 0.0, 1.0), 1.8);
-      float edge = smoothstep(0.0, 0.08, luv.x) * (1.0 - smoothstep(0.92, 1.0, luv.x)) *
-                   smoothstep(0.0, 0.08, luv.y) * (1.0 - smoothstep(0.92, 1.0, luv.y));
-      col += base * headlights.beams[i].color.rgb *
-             (cookie * att * edge * headlights.beams[i].dir_power.w * night_s * push_c.sun_dir.w);
-    }
-  }
-
-  vec3 to_frag = v_world_pos - frame.eye.xyz;
-  float eye_dist = length(to_frag);
-  if (frame.sun_color.w >= 0.0) {
-    // Height-attenuated + sun-scatter atmospheric fog matching world_frag.glsl (WLD-32).
-    vec3 view_dir = to_frag / max(eye_dist, 1e-3);
-    float fog_dist = 1.0 - exp2(-max(eye_dist - frame.fog_color.w, 0.0) * max(frame.fog_params.x, 0.0));
-    float world_y = eye_dist * dot(view_dir, up) + frame.car_light_bot.w;
-    float h_span = max(frame.fog_params.z - frame.fog_params.y, 1.0);
-    float h_u = clamp((world_y - frame.fog_params.y) / h_span, 0.0, 1.0);
-    float h_smooth = h_u * h_u * (3.0 - 2.0 * h_u);
-    float fog_amt = clamp(fog_dist * (1.0 - h_smooth * frame.fog_params.w), 0.0, 1.0);
-    float sc_dist = clamp(eye_dist / 10000.0, 0.0, 1.0);
-    float sc_ang = pow(clamp(dot(view_dir, sun), 0.0, 1.0), max(frame.fog_scatter.w, 1.0));
-    vec3 fog_col = mix(frame.fog_color.rgb, frame.fog_scatter.rgb, sc_dist * sc_ang);
-    col = col * (1.0 - fog_amt) + fog_amt * fog_col;
-  }
-  // Smooth distance fade past 120 m so tracks dissolve cleanly into road horizon.
-  alpha *= 1.0 - smoothstep(100.0, 160.0, eye_dist);
-
+  vec3 col = tex.rgb * v_color.rgb;
   vec3 out_c = kLinearOut ? min(max(col, vec3(0.0)), vec3(4.0)) : encode_srgb(col);
   out_color = vec4(out_c, clamp(alpha, 0.0, 1.0));
 }

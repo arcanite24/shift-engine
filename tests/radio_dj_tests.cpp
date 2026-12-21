@@ -18,9 +18,9 @@
 #include "audio/radio_dj.h"
 #include "freeroam/collectibles.h"
 #include "freeroam/skills.h"
+#include "games/fh1/gameplay/story_intro.h"
 #include "race/campaign_flow.h"
 #include "race/career.h"
-#include "story_intro.h"
 
 namespace {
 

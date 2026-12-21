@@ -2819,8 +2819,8 @@ void AmbienceBedPlayer::render(const RtAcousticsSample& sample, const AmbiencePa
     bp_l_ += (lp_l_ - bp_l_) * 0.008f;
     bp_r_ += (lp_r_ - bp_r_) * 0.008f;
 
-    phase_ += 2.0 * 3.14159265 * 0.18 / double(rate_);
-    const float swell = 0.85f + 0.15f * std::sin(float(phase_));
+    phase_ = std::fmod(phase_ + 0.18 / double(rate_), 1.0);
+    const float swell = 0.85f + 0.15f * (1.0f - 4.0f * std::fabs(float(phase_) - 0.5f));
     const float nature_gain = have_reg_pcm ? 0.0f : (0.018f * env_speed_ * swell);
     const float crowd_gain = (have_crowd_pcm || tbl) ? 0.0f : (0.045f * env_festival_);
 

@@ -297,339 +297,7 @@ bool TrackMaterialSettings::load_file(const fs::path& path) {
   return load_xml(ss.str());
 }
 
-ResolvedMaterialSlots resolve_effect_material(
-    const std::string& effect,
-    const std::array<uint32_t, 8>& slot_records,
-    const std::array<uint32_t, 8>& file_slot_records,
-    const std::vector<std::array<float, 4>>& pixel_constants,
-    const TrackMaterialSettings& track_settings,
-    uint32_t albedo_tex_id) {
-  ResolvedMaterialSlots out;
-  MeshMaterial& mm = out.material;
-  mm.effect = effect;
-  mm.blend = effect_blend(effect);
-  mm.albedo = slot_records[0];
-
-  auto constant = [&](size_t i) -> std::array<float, 4> {
-    return i < pixel_constants.size() ? pixel_constants[i] : std::array<float, 4>{1.0f, 1.0f, 1.0f, 1.0f};
-  };
-  auto starts = [&](const char* prefix) { return mm.effect.rfind(prefix, 0) == 0; };
-  auto has_tok = [&](const char* tok) { return mm.effect.find(tok) != std::string::npos; };
-
-  if (is_water_effect(mm.effect)) {
-    mm.albedo = kNoTexture;  // slot 0 on LAKE_* is a cube map, not a 2D diffuse
-    mm.is_water = 1;
-    mm.normal_map = file_slot_records[1];  // NormalMap A (only when file-backed)
-    mm.layer_b = file_slot_records[2];     // NormalMap B / foam map (only when file-backed)
-  } else if (starts("ADD_")) {
-    // Waterfall / foam additive ribbons (e.g. ADD_DIFF_OPAC_RGBA): tag kVertexBlend (and bind
-    // optional opacity map from slot 1) to distinguish animated foam from static DIFF_GLOW_* cards.
-    mm.layers = Layers::kVertexBlend;
-    mm.layer_b = file_slot_records[1];
-  }
-  if ((has_tok("ANIM_FLAG") || has_tok("FLAG") || has_tok("BUNTING")) && !has_tok("FLAGPOLE")) {
-    mm.anim_flag = kAnimFlagCloth;
-  } else if ((starts("TREE_") || starts("DIFF_TREEBEND")) && !has_tok("NOANIM")) {
-    mm.anim_flag = kAnimTreeSway;
-  }
-  if (has_tok("COUNTDOWN")) {
-    // Overhead race gantry 8-row LED countdown display (0:05..0:01, GO, Horizon Festival TV).
-    mm.anim_flag = kAnimCountdownLed;
-    mm.blend = Blend::kOpaque;
-    mm.layer_b = file_slot_records[1];
-    const float mask_rep = (pixel_constants.size() > 1 && std::isfinite(pixel_constants[1][0]) &&
-                            pixel_constants[1][0] > 1.0f)
-                               ? std::clamp(pixel_constants[1][0], 4.0f, 128.0f)
-                               : 24.0f;
-    mm.tiling = {1.0f, 1.0f, mask_rep, 1.0f};
-  } else if (has_tok("FLIPBOOK")) {
-    // 8x2 animated LED billboard / festival TV flipbook display.
-    mm.anim_flag = kAnimFlipbookLed;
-    mm.blend = Blend::kOpaque;
-    mm.layer_b = file_slot_records[1];
-    const float mask_rep = (pixel_constants.size() > 1 && std::isfinite(pixel_constants[1][0]) &&
-                            pixel_constants[1][0] > 1.0f)
-                               ? std::clamp(pixel_constants[1][0], 4.0f, 128.0f)
-                               : 20.0f;
-    mm.tiling = {1.0f, 1.0f, mask_rep, 2.0f};
-  }
-  if ((mm.albedo != kNoTexture && albedo_tex_id == kGrassTextureId) || has_tok("GRASS")) {
-    mm.is_grass = 1;
-  }
-
-  const bool vblend = starts("H_VBLND");
-  const bool vblend_opac = vblend && has_tok("_OPAC");
-  const bool decal = starts("H_VBLND_DECAL") || vblend_opac;
-  const bool blnd3 = starts("H_BLND3");
-  const bool splat = starts("H_BLND2") || blnd3;
-  const bool road = starts("H_ROAD");
-  const bool prop_diff = starts("H_DIFF");
-  const bool has_norm = has_tok("_NORM");
-  const bool has_ao = has_tok("_AO");
-  const bool has_lm = mm.effect.ends_with("_LM");
-  const bool has_emis = has_tok("EMIS");
-  const bool has_spec = has_tok("_SPEC");
-  const bool has_noise = has_tok("_NOISE");
-  const bool has_modulate = has_tok("_MODULATE");
-  const bool has_mask = has_tok("_MASK");
-  const bool has_refl = has_tok("_REFL");
-
-  out.vblend_opac = vblend_opac;
-  // Only pre-crush 2-layer FH1 vblend weights; skip H_VBLND3_*_SUMO and zero/missing c4.x.
-  if (vblend && !starts("H_VBLND3") && !has_mask && !has_noise && !vblend_opac && pixel_constants.size() > 4 &&
-      std::isfinite(constant(4)[0]) && constant(4)[0] > 1e-4f) {
-    out.weight_gain = constant(4)[0];
-  } else if (vblend_opac && !has_mask) {
-    out.weight_gain = (pixel_constants.size() > 4 && std::isfinite(constant(4)[0])) ? constant(4)[0] : 1.0f;
-  }
-  if ((vblend && !decal) || splat || starts("H_BLND1")) mm.tiling = constant(0);
-
-  if (road) {
-    mm.is_road = kRoadSurface;
-    if (!pixel_constants.empty()) {
-      auto c0 = constant(0);
-      for (float& v : c0)
-        if (std::fabs(v) < 1e-4f || !std::isfinite(v)) v = 1.0f;
-      mm.tiling = c0;
-    }
-    const bool road_diff3 = has_tok("DIFF3");
-    const bool road_diff2 = has_tok("DIFF2");
-    if (road_diff2 || road_diff3) {
-      const uint32_t lb = file_slot_records[1];
-      if (lb != kNoTexture) {
-        mm.layers = Layers::kVertexBlend;
-        mm.layer_b = lb;
-        if (road_diff3) {
-          const uint32_t lc = file_slot_records[5];
-          if (lc != kNoTexture) {
-            mm.layer_c = lc;
-            const auto c1 = constant(1);
-            const float cx = (std::fabs(c1[0]) > 1e-4f && std::isfinite(c1[0])) ? c1[0] : mm.tiling[2];
-            const float cy = (std::fabs(c1[1]) > 1e-4f && std::isfinite(c1[1])) ? c1[1] : mm.tiling[3];
-            mm.tiling_c = {cx, cy};
-          }
-        }
-      }
-    }
-    // H_ROAD Noise (slot 2) provides organic blend breakup & specular variation (sampled in
-    // world_frag at macro UV0 scale, never scaling Modulate's UV1 channel).
-    if (has_noise) {
-      const uint32_t noise_tex = file_slot_records[2];
-      if (noise_tex != kNoTexture) {
-        mm.splat = noise_tex;
-        mm.is_road |= kRoadNoise;
-      }
-    }
-    // H_ROAD Modulate (slot 6) provides macro wear / lane / shoulder albedo & gloss modulation
-    // on unscaled authored UV1 (never multiplied by Noise c1.zw!).
-    if (has_modulate) {
-      const uint32_t mod_tex = file_slot_records[6];
-      if (mod_tex != kNoTexture) {
-        mm.spec_map = mod_tex;
-        mm.is_road |= kRoadModulate;
-        out.splat_uv = 1;
-        out.splat_tiling = {1.0f, 1.0f};
-      }
-    }
-    // Pass TrackSettings.xml RoadSpecular scale & RoadGlossiness into the road shader.
-    mm.decal_noise_c4 = {track_settings.road_specular_scale, track_settings.road_glossiness};
-  }
-
-  if (decal) {
-    mm.layers = Layers::kVertexFade;
-    out.decal_fade = true;
-    // H_VBLND_DECAL*_NOISE*: Noise_Sampler in slot 2, tiled by c1.zw, modulated by c4.xy.
-    if (has_noise) {
-      mm.splat = file_slot_records[2];
-      const auto c1 = constant(1);
-      const float nx = (std::fabs(c1[2]) > 1e-4f && std::isfinite(c1[2])) ? c1[2] : 1.0f;
-      const float ny = (std::fabs(c1[3]) > 1e-4f && std::isfinite(c1[3])) ? c1[3] : 1.0f;
-      mm.tiling = {1.0f, 1.0f, nx, ny};
-      if (pixel_constants.size() > 4) {
-        const auto c4 = constant(4);
-        mm.decal_noise_c4 = {c4[0], std::max(std::fabs(c4[1]), 0.01f)};
-      }
-    } else if (has_mask) {
-      // H_VBLND_DECAL*_MASK*: decal alpha mask texture (slot 2, fallback slot 1),
-      // signaled to world_frag.glsl via negative decal_noise_c4.y.
-      uint32_t mask_tex = file_slot_records[2];
-      if (mask_tex == kNoTexture) mask_tex = file_slot_records[1];
-      if (mask_tex != kNoTexture) {
-        mm.splat = mask_tex;
-        mm.material_flags |= kMatFlagDecalMask;
-        const auto c0 = constant(0);
-        const auto c1 = constant(1);
-        const float ax = (!pixel_constants.empty() && std::fabs(c0[0]) > 1e-4f && std::isfinite(c0[0])) ? c0[0] : 1.0f;
-        const float ay = (!pixel_constants.empty() && std::fabs(c0[1]) > 1e-4f && std::isfinite(c0[1])) ? c0[1] : 1.0f;
-        const float mx = (pixel_constants.size() > 1 && std::fabs(c1[2]) > 1e-4f && std::isfinite(c1[2])) ? c1[2] : 1.0f;
-        const float my = (pixel_constants.size() > 1 && std::fabs(c1[3]) > 1e-4f && std::isfinite(c1[3])) ? c1[3] : 1.0f;
-        mm.tiling = {ax, ay, mx, my};
-        if (pixel_constants.size() > 4) {
-          const auto c4 = constant(4);
-          if (std::isfinite(c4[0]) && std::isfinite(c4[1]) && std::fabs(c4[1]) > 0.01f) {
-            mm.decal_noise_c4 = {c4[0], std::fabs(c4[1])};
-          } else {
-            mm.decal_noise_c4 = {1.0f, -1.0f};
-          }
-        } else {
-          mm.decal_noise_c4 = {1.0f, -1.0f};
-        }
-      }
-    }
-  }
-
-  if (vblend && !decal && has_tok("_OVLY")) {
-    // H_VBLND_NORM*_OVLY_MASK (Horizon Outpost & mountain apron roads): 3-layer road blend
-    // with Noise (slot 2), Blend_C (slot 5), and UV1 Modulate (slot 6).
-    mm.is_road = kRoadSurface;
-    mm.layers = Layers::kVertexBlend;
-    mm.layer_b = file_slot_records[1] != kNoTexture ? file_slot_records[1] : slot_records[1];
-    if (file_slot_records[5] != kNoTexture) {
-      mm.layer_c = file_slot_records[5];
-      const auto c1 = constant(1);
-      const float cx = (std::fabs(c1[0]) > 1e-4f && std::isfinite(c1[0])) ? c1[0] : mm.tiling[2];
-      const float cy = (std::fabs(c1[1]) > 1e-4f && std::isfinite(c1[1])) ? c1[1] : mm.tiling[3];
-      mm.tiling_c = {cx, cy};
-    }
-    if (file_slot_records[2] != kNoTexture) {
-      mm.splat = file_slot_records[2];
-      mm.is_road |= kRoadNoise;
-    }
-    if (file_slot_records[6] != kNoTexture) {
-      mm.spec_map = file_slot_records[6];
-      mm.is_road |= kRoadModulate;
-      out.splat_uv = 1;
-      out.splat_tiling = {1.0f, 1.0f};
-    }
-    mm.decal_noise_c4 = {track_settings.road_specular_scale, track_settings.road_glossiness};
-  } else if (vblend && !decal) {
-    mm.layers = Layers::kVertexBlend;
-    mm.layer_b = slot_records[1];
-  } else if (splat) {
-    mm.layers = Layers::kSplat;
-    mm.layer_b = slot_records[1];
-    mm.splat = slot_records[2];
-    out.splat_uv = 1;
-    out.splat_tiling = {constant(1)[2], constant(1)[3]};
-    if (blnd3) {
-      mm.layer_c = file_slot_records[5];
-      mm.tiling_c = {constant(1)[0], constant(1)[1]};
-    }
-  }
-
-  if (has_norm && !mm.is_water) {
-    mm.normal_map = (prop_diff || starts("ANIM_FLAG_")) ? file_slot_records[1] : file_slot_records[3];
-  }
-
-  // Restore authored AO on all _AO effects including H_VBLND_*_AO* (file_slot_records already
-  // filters out type-1 all-white MIDDIST stubs so hills remain un-darkened while near terrain &
-  // architecture receive full authored AO).
-  if (has_ao) {
-    if (road && has_tok("DIFF3") && has_modulate) {
-      mm.ao_map = file_slot_records[4];
-    } else if (blnd3 || (road && has_tok("DIFF3"))) {
-      // H_BLND3* and H_ROAD_DIFF3* (without MODULATE) put Blend_C in slot 5 and AO in slot 6.
-      mm.ao_map = file_slot_records[6];
-    } else {
-      mm.ao_map = file_slot_records[5];
-    }
-  }
-
-  if (has_lm) {
-    mm.light_map = file_slot_records[7];
-    if (pixel_constants.size() > 3) mm.emissive_force = std::clamp(pixel_constants[3][3], 0.0f, 1.0f);
-    // Always preserve TrackLightMapParams in dedicated fields so combined _LM + _REFL or
-    // H_ROAD_DIFF3*_LM materials never lose lightmap_scale or ao_floor.
-    mm.lightmap_scale = track_settings.lightmap_scale;
-    mm.lightmap_ao_floor = track_settings.lightmap_ao_floor;
-    mm.material_flags |= kMatFlagHasLmParams;
-    if (!road && !decal && mm.layer_c == kNoTexture) {
-      mm.decal_noise_c4 = {track_settings.lightmap_scale, track_settings.lightmap_ao_floor};
-    }
-  }
-  // Reflective world/prop effects (H_DIFF_SPEC_REFL_*, e.g. Horizon Festival hub arches):
-  // store authored cubemap reflection strength explicitly in refl_strength + kMatFlagRefl
-  // (and keep legacy negative decal_noise_c4[1] for existing shader/test paths).
-  if (has_refl && !mm.is_water && !starts("H_INT_")) {
-    const float raw_refl = (pixel_constants.size() > 2 && std::isfinite(pixel_constants[2][0]) &&
-                            pixel_constants[2][0] > 0.01f)
-                               ? pixel_constants[2][0]
-                               : 1.0f;
-    mm.refl_strength = std::clamp(raw_refl, 0.15f, 4.0f);
-    mm.material_flags |= kMatFlagRefl;
-    if (!road && !decal && mm.layer_c == kNoTexture) {
-      mm.decal_noise_c4 = {track_settings.lightmap_scale, -mm.refl_strength};
-    }
-  }
-  // The hub rooms' interior effects (H_INT_*, uiautoshow / uiworkshop /
-  // uipaintshop; Q222, decoded from their pixel shaders): c0.xy tiles the
-  // diffuse, c0.z scales it and c2.x the cube reflection; NormalMap is
-  // slot 1. H_INT_ROAD_DIFF2 (the paint shop's floor) blends Blend_A and
-  // Blend_B by vertex colour, tiled by c0. world_frag.glsl's interior
-  // branch reads (c0.z, c2.x) from decal_noise_c4.
-  if (starts("H_INT_")) {
-    mm.material_flags |= kMatFlagInterior;
-    const auto c0 = constant(0);
-    auto tile = [](float v) { return (std::isfinite(v) && std::fabs(v) > 1e-4f) ? v : 1.0f; };
-    if (has_tok("_ROAD_")) {
-      mm.tiling = {tile(c0[0]), tile(c0[1]), tile(c0[2]), tile(c0[3])};
-      if (has_tok("DIFF2") && file_slot_records[1] != kNoTexture) {
-        mm.layers = Layers::kVertexBlend;
-        mm.layer_b = file_slot_records[1];
-      }
-      mm.decal_noise_c4 = {1.0f, 0.0f};
-    } else {
-      mm.tiling = {tile(c0[0]), tile(c0[1]), 1.0f, 1.0f};
-      const float diffuse = std::isfinite(c0[2]) ? std::max(c0[2], 0.0f) : 1.0f;
-      const float reflect = std::isfinite(constant(2)[0]) ? std::max(constant(2)[0], 0.0f) : 0.0f;
-      mm.decal_noise_c4 = {diffuse, has_lm ? reflect : 0.0f};
-      if (has_norm) mm.normal_map = file_slot_records[1];
-      // A Light_Map that is a stub record (no file; the paint booth's door
-      // glass, whose c0.z of 0 leaves it black anyway) takes the AO map,
-      // so the draw keeps the interior light (ours).
-      if (has_lm && mm.light_map == kNoTexture && mm.ao_map != kNoTexture) mm.light_map = mm.ao_map;
-    }
-  }
-  if (has_emis) {
-    // Staggered dusk/dawn EmissiveMapSampler (slot 3 on prop emissive shaders, SKY_AND_TOD §6.2).
-    // Preserve BOTH Light_Map (slot 7 -> light_map) and EmissiveMapSampler (slot 3 -> layer_c)
-    // on dual _EMIS + _LM building props so night light spill and staggered lit windows both render.
-    const uint32_t em = file_slot_records[3];
-    if (em != kNoTexture) {
-      if (mm.light_map == kNoTexture) {
-        mm.light_map = em;
-        mm.is_emissive_map = kEmissiveOnly;
-      } else if (mm.layer_c == kNoTexture) {
-        mm.layer_c = em;
-        mm.is_emissive_map = kEmissiveDualLm;
-      }
-      if (pixel_constants.size() > 3) mm.emissive_force = std::clamp(pixel_constants[3][3], 0.0f, 1.0f);
-    }
-  }
-
-  // Bind SpecularMap across both prop (H_DIFF_*_SPEC*) and non-prop world materials
-  // (H_VBLND*_SPEC*, H_BLND*_SPEC*, H_ROAD*_SPEC*), never overwriting H_ROAD Modulate or AO.
-  const bool slot4_is_ao = (road && has_tok("DIFF3") && has_modulate);
-  if (has_spec && mm.spec_map == kNoTexture && !mm.is_water) {
-    uint32_t sp = slot4_is_ao ? kNoTexture : file_slot_records[4];
-    if (sp == kNoTexture && starts("H_BLND1") && !has_norm && !has_tok("_REFL")) {
-      const uint32_t cand = file_slot_records[1];
-      if (cand != kNoTexture && cand != mm.ao_map && cand != mm.normal_map) sp = cand;
-    }
-    mm.spec_map = sp;
-  } else if (has_tok("_NORM2") && !has_spec && !slot4_is_ao && mm.spec_map == kNoTexture && !mm.is_water &&
-             mm.layer_b != kNoTexture) {
-    // Multi-layer _NORM2 road/terrain effects (H_ROAD_DIFF2/3_NORM2*, H_BLND2/3_NORM2*, H_VBLND_NORM2*)
-    // store Layer B's DXN/BC5 normal map in RMB slot 4; carry it in spec_map for Layer B normal blending.
-    const uint32_t nb = file_slot_records[4];
-    if (nb != kNoTexture && nb != mm.ao_map && nb != mm.normal_map) {
-      mm.spec_map = nb;
-      mm.material_flags |= kMatFlagSpecIsNormB;
-    }
-  }
-
-  return out;
-}
+// resolve_effect_material() moved to libs/world/src/world_material_constants.cpp.
 
 const char* surface_name(Surface s) {
   switch (s) {
@@ -946,13 +614,19 @@ struct SpatialGrid2D {
 
 struct World::Impl {
   fh1::MemberSource source;
-  // Shared `.bundle` entries by texture record (WORLD-MATERIALS, Small textures),
-  // loaded once on the first bundle-only record and shared with SmashableWorld.
+  // Shared `.bundle` entries by texture record (loaded lazily and shared with SmashableWorld).
   std::mutex small_mutex;
   std::shared_ptr<const SharedBundleMap> small;
   void read_small() {
-    if (small) return;
-    small = shared_bundle_textures(source);
+    if (!small) small = shared_bundle_textures(source);
+  }
+  bool is_real_bundle(uint32_t rec) {
+    {
+      std::lock_guard<std::mutex> lk(small_mutex);
+      read_small();
+    }
+    const auto it = small ? small->find(rec) : small->end();
+    return small && it != small->end() && (it->second.width > 4u || it->second.height > 4u);
   }
   fh1::PvsObjectTable table;
   fh1::PropWorld props;
@@ -1061,12 +735,10 @@ Blend effect_blend(const std::string& e) {
   auto starts = [&](const char* prefix) { return e.rfind(prefix, 0) == 0; };
   if (starts("DIFF_GLOW") || starts("ADD_") || starts("LIGHT_POLLUTION")) return Blend::kAdditive;
   if ((starts("H_ROAD") && (e.find("_BLEND") != std::string::npos || e.find("_ALPHA") != std::string::npos)) ||
-      starts("H_VBLND_DECAL") || starts("H_DIFF_FADE") || (starts("H_VBLND") && e.find("_OPAC") != std::string::npos) ||
-      is_water_effect(e))
+      starts("H_VBLND_DECAL") || (starts("H_VBLND") && e.find("_OPAC") != std::string::npos) || is_water_effect(e))
     return Blend::kAlpha;
-  // Props, trees, curved cloth flags (excluding flagpoles), bunting, and _OPAC cut-outs use alpha-to-coverage.
-  if (starts("H_DIFF") || starts("TREE_") || (starts("ANIM_FLAG_") && !starts("ANIM_FLAGPOLE")) ||
-      starts("BUNTING_") || e.find("_OPAC") != std::string::npos)
+  // Retail alpha-tested/cutout effects only (_OPAC, _MASK, trees); ANIM_FLAG_* and non-mask BUNTING_* stay kOpaque.
+  if (e.find("_OPAC") != std::string::npos || e.find("_MASK") != std::string::npos || starts("TREE_"))
     return Blend::kCoverage;
   return Blend::kOpaque;
 }
@@ -1386,6 +1058,19 @@ bool World::open(const fs::path& colorado, const fs::path& cache, std::string* e
   return true;
 }
 
+static std::array<float, 3> decode_rmb_dir(const uint8_t* v, int off, const fh1::Placement* placement) {
+  if (off < 0) return {0.0f, 0.0f, 0.0f};
+  const auto f = fh1::rmb_normal(v + off);
+  std::array<double, 3> g{f[0], f[1], f[2]};
+  if (placement) {
+    const auto& l = placement->linear;
+    for (int r = 0; r < 3; ++r) g[size_t(r)] = l[size_t(r)][0] * f[0] + l[size_t(r)][1] * f[1] + l[size_t(r)][2] * f[2];
+  }
+  const double len = std::sqrt(g[0] * g[0] + g[1] * g[1] + g[2] * g[2]);
+  return (len > 0.0) ? std::array<float, 3>{float(g[0] / len), float(g[1] / len), float(-g[2] / len)}
+                     : std::array<float, 3>{0.0f, 0.0f, 0.0f};
+}
+
 bool World::gather(double x, double z, const GatherOptions& options, Mesh& out, GatherStats* stats,
                    std::string* error) {
   GatherStats local;
@@ -1393,14 +1078,9 @@ bool World::gather(double x, double z, const GatherOptions& options, Mesh& out, 
   out = {};
 
   std::map<decltype(MeshMaterial{}.key()), uint32_t> material_index;
-  // The far ring's hole filling (ours): within its inner cut a far triangle
-  // is drawn only over a hole in the near ground (a footprint cell no near
-  // triangle but water covers), by the finest far object there (the least
-  // mean triangle area), so the far terrain still floors what the near
-  // models leave open (the gorge below the Finley Dam road, which only
-  // the UberLOD-effect sheet covers) without lying over the near terrain
-  // it copies. Built before the far pass: cover, and per hole cell its
-  // filler (mean area, object key).
+  // Far-ring hole filling: inside the inner cut, draw a far triangle only over a near-ground hole using
+  // the finest far object there (least mean triangle area), flooring gaps like the Finley Dam gorge
+  // without overlapping near terrain. Built before the far pass: cover and per-cell filler.
   std::unique_ptr<GroundCover> cover;
   struct HoleFillEntry {
     uint8_t valid = 0;
@@ -1483,11 +1163,8 @@ bool World::gather(double x, double z, const GatherOptions& options, Mesh& out, 
       if (options.render_data && model.uv_offset_scale.empty()) st.default_uv_models.insert(name);
     }
     size_t submesh_number = 0;  // in file order, for uvOffsetScale
-    // FH1 RMB command buffers emit uvOffsetScale (c0) draws grouped by render bucket:
-    // opaque/cutout submeshes first, then alpha/additive-blended submeshes second.
-    // On multi-object models whose objects have distinct UV scales (e.g. road tiles
-    // mixing H_ROAD_* opaque and H_ROAD_*_BLEND_* submeshes), file-order indexing
-    // assigns the wrong object's uvOffsetScale and tiles AO/Light_Map across the mesh.
+    // FH1 RMB command buffers emit uvOffsetScale (c0) grouped by render bucket (opaque/cutout first, then
+    // alpha/additive blended), so multi-object tiles with distinct UV scales must index by bucket order.
     std::vector<size_t> uv_draw_index;
     if (options.render_data && !model.uv_offset_scale.empty()) {
       size_t total_subs = 0;
@@ -1594,12 +1271,13 @@ bool World::gather(double x, double z, const GatherOptions& options, Mesh& out, 
               const uint32_t record = (*texture_list)[size_t(v)];
               return record < impl_->table.textures.size() ? record : kNoTexture;
             };
-            // Helper: file-backed texture record only (skips all-black Light_Map / all-white AO type-1 stubs).
             auto file_slot = [&](size_t slot) -> uint32_t {
               const uint32_t rec = slot_record(slot);
               if (rec == kNoTexture) return kNoTexture;
               const uint8_t ty = impl_->table.textures[rec].type;
-              return (ty == fh1::kPvsTextureBix || ty == fh1::kPvsTextureCaff) ? rec : kNoTexture;
+              return (ty == fh1::kPvsTextureBix || ty == fh1::kPvsTextureCaff || impl_->is_real_bundle(rec))
+                         ? rec
+                         : kNoTexture;
             };
             std::array<uint32_t, 8> raw_slots{};
             std::array<uint32_t, 8> file_slots{};
@@ -1614,7 +1292,7 @@ bool World::gather(double x, double z, const GatherOptions& options, Mesh& out, 
               continue;
             const uint32_t albedo_id = raw_slots[0] != kNoTexture ? impl_->table.textures[raw_slots[0]].id : 0u;
             ResolvedMaterialSlots resolved = resolve_effect_material(
-                eff, raw_slots, file_slots, m.pixel_constants, impl_->track_settings, albedo_id);
+                eff, raw_slots, file_slots, m.pixel_constants, impl_->track_settings, albedo_id, m.vertex_constants);
             MeshMaterial& mm = resolved.material;
             mm.far = far;
             mm.fade = fade;
@@ -1688,18 +1366,8 @@ bool World::gather(double x, double z, const GatherOptions& options, Mesh& out, 
           out.positions.push_back(position(i));
           if (!options.render_data) return;
           const uint8_t* v = &o.vertices[size_t(i) * o.stride];
-          std::array<float, 3> n{0, 0, 0};
-          if (layout.normal >= 0) {
-            const auto f = fh1::rmb_normal(v + layout.normal);
-            std::array<double, 3> g{f[0], f[1], f[2]};
-            if (placement) {
-              const auto& l = placement->linear;
-              for (int r = 0; r < 3; ++r) g[size_t(r)] = l[size_t(r)][0] * f[0] + l[size_t(r)][1] * f[1] + l[size_t(r)][2] * f[2];
-            }
-            const double len = std::sqrt(g[0] * g[0] + g[1] * g[1] + g[2] * g[2]);
-            if (len > 0) n = {float(g[0] / len), float(g[1] / len), float(-g[2] / len)};
-          }
-          out.normals.push_back(n);
+          out.normals.push_back(decode_rmb_dir(v, layout.normal, placement));
+          out.tangents.push_back(decode_rmb_dir(v, layout.tangent, placement));
           auto texcoord = [&](int k) {
             if (k < 0 || layout.texcoord[size_t(k)] < 0) return std::array<float, 2>{0, 0};
             const auto t = fh1::rmb_texcoord(v + layout.texcoord[size_t(k)]);
@@ -1725,21 +1393,14 @@ bool World::gather(double x, double z, const GatherOptions& options, Mesh& out, 
           auto c = layout.colour >= 0 ? fh1::rmb_colour(v + layout.colour)
                                       : std::array<uint8_t, 4>{255, 255, 255, 255};
           if (is_vblend_opac) {
-            if (has_splat_tex) {
-              // Masked H_VBLND_*_MASK_OPAC*: retail fades by 1.0 - COLOR.r; route into A for world_frag.
-              c[3] = uint8_t(255u - c[0]);
-            } else {
+            if (!has_splat_tex) {
               const double g = weight_gain >= 0.0f ? double(weight_gain) : 1.0;
               const double w = 1.0 - std::clamp((c[0] / 255.0 - 0.5) * g + 0.5, 0.0, 1.0);
               c[0] = uint8_t(std::lround(w * 255.0));
             }
-          } else if (weight_gain >= 0 && !(decal_fade && has_splat_tex)) {
-            // WORLD-MATERIALS, Colour byte order: the layer weight is
-            // COLOR.x, the second stored byte (rmb_colour's R); the decal
-            // fade is COLOR.w, the first (rmb_colour's A). Skip pre-crush when
-            // H_VBLND_DECAL*_NOISE*/_MASK* evaluates its own mask/noise blend in world_frag.
-            const uint8_t byte = decal_fade ? c[3] : c[0];
-            const double w = std::clamp((byte / 255.0 - 0.5) * weight_gain + 0.5, 0.0, 1.0);
+          } else if (weight_gain >= 0 && !decal_fade) {
+            // WORLD-MATERIALS: H_VBLND_DECAL* evaluates COLOR.w * c4.x per-pixel in world_frag.
+            const double w = std::clamp((c[0] / 255.0 - 0.5) * weight_gain + 0.5, 0.0, 1.0);
             c[0] = uint8_t(std::lround(w * 255));
           }
           out.colours.push_back(c);
@@ -2140,12 +1801,6 @@ bool World::gather(double x, double z, const GatherOptions& options, Mesh& out, 
       }
       impl_->prop_models->preload(preload_members);
     }
-    std::map<uint32_t, uint32_t> distant_tree_mat;
-    std::set<std::tuple<int64_t, long long, long long, long long>> proxy_once;
-    // Start emitting distant proxy tree billboards near the outer edge of prop_radius so they
-    // cross-fade cleanly across [world_fade.z, world_fade.w] without duplicating nearby 3D trees.
-    const double proxy_overlap_r = std::max(0.0, options.prop_radius - 260.0);
-    const double proxy_overlap_r2 = proxy_overlap_r * proxy_overlap_r;
     for (uint32_t pi : cand_placements) {
       const auto& p = impl_->props.placements[pi];
       if (p.has_object && p.object_id < impl_->table.objects.size() &&
@@ -2154,7 +1809,7 @@ bool World::gather(double x, double z, const GatherOptions& options, Mesh& out, 
       }
       const auto& t = p.placement.offset;
       const double dx = t[0] - x, dz = t[2] - z, d2 = dx * dx + dz * dz;
-      const bool distant_tree_band = d2 > prop_r2;
+      if (d2 > prop_r2) continue;
       if (options.route >= 0 && !impl_->props.shown_on_route(p.route_list, options.route)) {
         ++st.props_off_route;
         continue;
@@ -2203,133 +1858,6 @@ bool World::gather(double x, double z, const GatherOptions& options, Mesh& out, 
             continue;
           }
         }
-      }
-      const bool is_tree_prop = prop_family_low.find("tree") != std::string::npos ||
-                                prop_family_low.find("pine") != std::string::npos ||
-                                prop_family_low.find("aspen") != std::string::npos ||
-                                prop_family_low.find("spruce") != std::string::npos ||
-                                prop_family_low.find("birch") != std::string::npos ||
-                                prop_family_low.find("cedar") != std::string::npos ||
-                                prop_family_low.find("fir_") != std::string::npos;
-      auto emit_tree_proxy = [&]() {
-        // Prefer genuine kind-7 .pgeo billboard records whenever one already exists at this tree's
-        // world position (they carry authored atlas UVs, lighting normals, and 2x vertex tint).
-        if (!impl_->props.trees.empty()) {
-          bool has_kind7_billboard = false;
-          impl_->tree_grid.for_each_in_radius(t[0], -t[2], 2.5, [&](uint32_t ti) {
-            if (has_kind7_billboard) return;
-            const auto& ts = impl_->props.trees[ti];
-            const double bdx = double(ts.base[0]) - t[0];
-            const double bdz = double(ts.base[2]) - (-t[2]);
-            if (bdx * bdx + bdz * bdz <= 2.5 * 2.5) has_kind7_billboard = true;
-          });
-          if (has_kind7_billboard) return;
-        }
-        const int64_t far_member = impl_->prop_models->lod_member(m, 2);
-        if (far_member < 0) return;
-        if (!proxy_once
-                 .insert({far_member, std::llround(t[0] * 100), std::llround(t[1] * 100), std::llround(t[2] * 100)})
-                 .second) {
-          return;
-        }
-        const fh1::RenderModel* tm = impl_->prop_models->model(uint32_t(far_member));
-        if (!tm) return;
-        const std::string& mname = impl_->prop_models->name_of(uint32_t(far_member));
-        const size_t dot = mname.find('.');
-        const unsigned long member_id =
-            dot != std::string::npos ? std::strtoul(mname.c_str() + dot + 1, nullptr, 10) : 0;
-        uint32_t tex_rec = kNoTexture;
-        if (member_id >= 1 && member_id - 1 < impl_->table.model_textures.size()) {
-          const auto& tex_list = impl_->table.model_textures[member_id - 1];
-          auto valid_tex_rec = [&](uint32_t rec) -> bool {
-            if (rec >= impl_->table.textures.size()) return false;
-            const auto& tr = impl_->table.textures[rec];
-            return tr.id != kPlaceholderTextureId &&
-                   (tr.type == fh1::kPvsTextureBix || tr.type == fh1::kPvsTextureCaff);
-          };
-          // First pass: prefer slot-0 texture from an alpha-cutout / foliage / billboard material
-          // on the LOD2 model rather than blindly grabbing slot 0 of the model's texture list
-          // (which often picks bark and drops foliage silhouette).
-          for (const auto& mat_entry : tm->materials) {
-            if (mat_entry.slots.empty() || mat_entry.slots[0] < 0) continue;
-            const size_t slot0 = size_t(mat_entry.slots[0]);
-            if (slot0 >= tex_list.size()) continue;
-            const uint32_t rec = tex_list[slot0];
-            if (!valid_tex_rec(rec)) continue;
-            const std::string eff =
-                (mat_entry.effect < tm->effects.size()) ? tm->effects[mat_entry.effect] : std::string{};
-            const bool is_foliage_eff =
-                effect_blend(eff) == Blend::kCoverage || eff.find("TREE") != std::string::npos ||
-                eff.find("LEAF") != std::string::npos || eff.find("FOLIAGE") != std::string::npos ||
-                eff.find("BILLBOARD") != std::string::npos || eff.find("_OPAC") != std::string::npos;
-            if (is_foliage_eff) {
-              tex_rec = rec;
-              break;
-            }
-          }
-          // Fallback: first non-placeholder file-backed texture if no cutout foliage effect was parsed.
-          if (tex_rec == kNoTexture) {
-            for (uint32_t rec : tex_list) {
-              if (valid_tex_rec(rec)) {
-                tex_rec = rec;
-                break;
-              }
-            }
-          }
-        }
-        if (tex_rec == kNoTexture) return;
-        auto mit = distant_tree_mat.find(tex_rec);
-        if (mit == distant_tree_mat.end()) {
-          MeshMaterial mm;
-          mm.effect = "TREE_BILLBOARD";
-          mm.blend = Blend::kCoverage;
-          mm.layers = Layers::kBillboard;
-          mm.fade = 2;  // Tag distant 3D-tree proxy billboards (kFlagBillboard | kFlagLodFar)
-          mm.albedo = tex_rec;
-          auto [it, fresh] = material_index.emplace(mm.key(), uint32_t(out.materials.size()));
-          if (fresh) out.materials.push_back(mm);
-          mit = distant_tree_mat.emplace(tex_rec, it->second).first;
-        }
-        const float half_w = std::clamp(0.5f * std::max(tm->box_max[0] - tm->box_min[0],
-                                                        tm->box_max[2] - tm->box_min[2]),
-                                        1.5f, 12.0f);
-        const float height = std::clamp(tm->box_max[1] - tm->box_min[1], 3.0f, 26.0f);
-        const auto gp = p.placement.apply({0.0f, tm->box_min[1], 0.0f});
-        const std::array<float, 3> base{float(gp[0]), float(gp[1]), float(-gp[2])};
-        // Preserve rotated trunk lighting axis from placement transform (game frame: z negated).
-        const auto& L = p.placement.linear;
-        const double ux = L[0][1], uy = L[1][1], uz = -L[2][1];
-        const double ulen = std::sqrt(ux * ux + uy * uy + uz * uz);
-        const std::array<float, 3> up =
-            ulen > 1e-4 ? std::array<float, 3>{float(ux / ulen), float(uy / ulen), float(uz / ulen)}
-                        : std::array<float, 3>{0.0f, 1.0f, 0.0f};
-        const std::array<std::array<float, 2>, 4> offset{{{-half_w, 0.0f}, {half_w, 0.0f},
-                                                          {half_w, height}, {-half_w, height}}};
-        const std::array<std::array<float, 2>, 4> uv{{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}};
-        const std::array<uint8_t, 4> tint{128, 128, 128, 255};  // 2.0 * v_colour.rgb neutral white
-        for (int c : {0, 1, 2, 0, 2, 3}) {
-          out.positions.push_back(base);
-          out.normals.push_back(up);
-          out.uv0.push_back(uv[size_t(c)]);
-          out.uv1.push_back(offset[size_t(c)]);
-          out.uv2.push_back({0.0f, 0.0f});
-          out.colours.push_back(tint);
-        }
-        for (int k = 0; k < 2; ++k) {
-          out.surface.push_back(Surface::kProp);
-          out.model.push_back(0);
-          out.ground.push_back(0);
-          out.material.push_back(mit->second);
-          out.instance.push_back(base);
-        }
-        ++st.trees;
-      };
-      if (distant_tree_band) {
-        if (is_tree_prop) emit_tree_proxy();
-        continue;
-      }
-      if (options.render_data && options.tree_radius > 0 && is_tree_prop && d2 > proxy_overlap_r2) {
-        emit_tree_proxy();
       }
       const bool fading = options.render_data && options.prop_near_radius > 0;
       const bool resolvable = impl_->prop_models->model(m) != nullptr;

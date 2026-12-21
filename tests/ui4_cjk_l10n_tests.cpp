@@ -13,6 +13,7 @@
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include <stb_image_write.h>
 
+#include "../games/fh1/gameplay/career_page.cpp"
 #include "cars/sources.h"
 #include "cars/strings.h"
 #include "fh1data/archive.h"
@@ -22,14 +23,13 @@
 #include "fh1data/ui_scene.h"
 #include "fh1data/vfont.h"
 #include "fh1data/xds.h"
-#include "career_page.h"
 #include "fmv_player.h"
 #include "game_hud.h"
+#include "games/fh1/gameplay/career_page.h"
+#include "games/fh1/gameplay/story_intro.h"
 #include "hud_scene.h"
-#include "story_intro.h"
 #include "ui.h"
 #include "ui_widgets.h"
-#include "../games/fh1/gameplay/career_page.cpp"
 
 namespace {
 

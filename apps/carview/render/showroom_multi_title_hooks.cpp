@@ -4,9 +4,49 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <vector>
 
 namespace carview {
+namespace {
+
+void append_srgb_rgba_mips(std::vector<bake::TextureLevel>& levels, uint32_t max_levels) {
+  if (levels.empty() || max_levels <= 1u) return;
+  float srgb_lut[256];
+  for (int i = 0; i < 256; ++i) srgb_lut[i] = std::pow(float(i) / 255.0f, 2.2f);
+  auto to_srgb = [](float lin) -> uint8_t {
+    const float s = std::pow(std::clamp(lin, 0.0f, 1.0f), 1.0f / 2.2f);
+    return uint8_t(std::clamp(int(std::lround(s * 255.0f)), 0, 255));
+  };
+  levels.reserve(max_levels);
+  for (uint32_t lvl = 1u; lvl < max_levels; ++lvl) {
+    const auto& prev = levels[lvl - 1u];
+    if (prev.width <= 1u && prev.height <= 1u) break;
+    const uint32_t mw = prev.width, mh = prev.height;
+    const uint32_t nw = std::max(1u, mw / 2u), nh = std::max(1u, mh / 2u);
+    bake::TextureLevel dst{nw, nh, std::vector<uint8_t>(size_t(nw) * nh * 4u)};
+    const uint8_t* src = prev.data.data();
+    uint8_t* out = dst.data.data();
+    for (uint32_t y = 0; y < nh; ++y) {
+      const uint32_t sy0 = std::min(y * 2u, mh - 1u), sy1 = std::min(sy0 + 1u, mh - 1u);
+      for (uint32_t x = 0; x < nw; ++x) {
+        const uint32_t sx0 = std::min(x * 2u, mw - 1u), sx1 = std::min(sx0 + 1u, mw - 1u);
+        const uint8_t* p00 = src + (size_t(sy0) * mw + sx0) * 4u;
+        const uint8_t* p10 = src + (size_t(sy0) * mw + sx1) * 4u;
+        const uint8_t* p01 = src + (size_t(sy1) * mw + sx0) * 4u;
+        const uint8_t* p11 = src + (size_t(sy1) * mw + sx1) * 4u;
+        uint8_t* d = out + (size_t(y) * nw + x) * 4u;
+        for (int c = 0; c < 3; ++c) {
+          d[c] = to_srgb(0.25f * (srgb_lut[p00[c]] + srgb_lut[p10[c]] + srgb_lut[p01[c]] + srgb_lut[p11[c]]));
+        }
+        d[3] = uint8_t((uint32_t(p00[3]) + p10[3] + p01[3] + p11[3] + 2u) / 4u);
+      }
+    }
+    levels.push_back(std::move(dst));
+  }
+}
+
+}  // namespace
 
 bool Showroom::reload_car(const std::filesystem::path& bake_dir, const std::string& car, const ShowroomOptions& options,
                           std::string& error) {
@@ -30,6 +70,10 @@ bool Showroom::reload_car_from_bakes(cars::bake::Bake car, cars::bake::Bake whee
     return false;
   }
   return upload_reloaded_car_gpu(error);
+}
+
+void Showroom::invalidate_world_hiz() {
+  if (gpu_world_) gpu_world_->invalidate_hiz();
 }
 
 bool Showroom::upload_environment_faces(uint32_t size, const std::array<std::vector<std::array<float, 3>>, 6>& faces,
@@ -112,6 +156,7 @@ bool Showroom::upload_spectator_atlas(const world::SpectatorCatalog& cat, std::s
   bt.format = bake::TextureFormat::kRgba8;
   bt.srgb = true;
   bt.levels.push_back({sz, sz, cat.atlas_rgba});
+  append_srgb_rgba_mips(bt.levels, world::SpectatorCatalog::kAtlasMipLevels);
   if (!upload_texture(&bt, true, spectator_atlas_, error)) return false;
 
   if (!spectator_set_ && !allocate_world_set(spectator_set_, error)) return false;
@@ -122,7 +167,9 @@ bool Showroom::upload_spectator_atlas(const world::SpectatorCatalog& cat, std::s
   }
 
   const VkImageView white = gpu_textures_[0].view;
-  const VkImageView views[8] = {spectator_atlas_.view, white, white, spectator_atlas_.view, white, white, white, white};
+  const VkImageView flat_n = flat_normal_tex_.view ? flat_normal_tex_.view : white;
+  const VkImageView views[8] = {
+      spectator_atlas_.view, white, white, spectator_atlas_.view, flat_n, white, white, white};
   VkDescriptorImageInfo imgs[8]{};
   VkWriteDescriptorSet writes[8]{};
   for (uint32_t b = 0; b < 8; ++b) {
@@ -135,21 +182,121 @@ bool Showroom::upload_spectator_atlas(const world::SpectatorCatalog& cat, std::s
     writes[b].pImageInfo = &imgs[b];
   }
   vkUpdateDescriptorSets(r_.device_, 8, writes, 0, nullptr);
+  spectator_has_shadow_tex_ = cat.has_shadow_tex;
+  upload_spectator_sprites_tex(cat);
   external_spectators_active_ = true;
   return true;
 }
 
-void Showroom::set_external_spectator_mesh(std::span<const world::SpectatorVertex> verts) {
-  external_spectators_active_ = true;
-  if (!spectator_buf_.ready() || verts.empty()) {
-    spectator_count_ = 0;
-    return;
+void Showroom::upload_spectator_sprites_tex(const world::SpectatorCatalog& cat) {
+  spectator_has_shadow_tex_ = cat.has_shadow_tex;
+  if (!r_.device_ || !sampler_ || gpu_textures_.size() < 2) return;
+  if (cat.sprites_rgba.empty() || cat.sprites_w == 0u || cat.sprites_h == 0u) return;
+  r_.destroy_image(spectator_sprites_tex_);
+  bake::Texture st{};
+  st.name = "spectator_sprites";
+  st.format = bake::TextureFormat::kRgba8;
+  st.srgb = true;
+  st.levels.push_back({cat.sprites_w, cat.sprites_h, cat.sprites_rgba});
+  append_srgb_rgba_mips(st.levels, 5u);
+  std::string err;
+  if (!upload_texture(&st, true, spectator_sprites_tex_, err)) return;
+  if (!spectator_sprites_set_ && !allocate_world_set(spectator_sprites_set_, err)) return;
+  const VkImageView white = gpu_textures_[0].view;
+  const VkImageView flat_n = flat_normal_tex_.view ? flat_normal_tex_.view : white;
+  const VkImageView lm = spectator_atlas_.view ? spectator_atlas_.view : white;
+  const VkImageView views[8] = {spectator_sprites_tex_.view, white, white, lm, flat_n, white, white, white};
+  VkDescriptorImageInfo imgs[8]{};
+  VkWriteDescriptorSet writes[8]{};
+  for (uint32_t b = 0; b < 8; ++b) {
+    imgs[b] = {sampler_, views[b], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    writes[b].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[b].dstSet = spectator_sprites_set_;
+    writes[b].dstBinding = b;
+    writes[b].descriptorCount = 1;
+    writes[b].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    writes[b].pImageInfo = &imgs[b];
   }
-  const size_t max_v = size_t(spectator_buf_.cap / sizeof(WorldVertex));
-  spectator_count_ = uint32_t(std::min(verts.size(), max_v) / 3u * 3u);
-  world::pack_spectator_world_verts(verts.data(), spectator_buf_.data(), spectator_count_, world_origin_[0],
-                                    world_origin_[1]);
+  vkUpdateDescriptorSets(r_.device_, 8, writes, 0, nullptr);
+}
+
+uint32_t Showroom::pack_spectator_buffer(std::span<const world::SpectatorVertex> verts,
+                                         std::span<const std::array<float, 4>> shadow_discs, float night_f,
+                                         uint32_t& out_solid, uint32_t& out_shadow) {
+  out_solid = 0u;
+  out_shadow = 0u;
+  if (!spectator_buf_.ready() || verts.empty()) return 0u;
+  const uint32_t max_v = uint32_t(spectator_buf_.cap / sizeof(WorldVertex));
+  const uint32_t max_sh = uint32_t(shadow_discs.size()) * 6u;
+  const uint32_t spec_cap = (max_v > max_sh) ? (max_v - max_sh) : max_v;
+  const uint32_t n = (uint32_t(std::min(verts.size(), size_t(spec_cap))) / 3u) * 3u;
+  if (n == 0u) return 0u;
+
+  uint32_t solid_n = n;
+  while (solid_n >= 3u && verts[solid_n - 1u].rgba[3] == 254u) solid_n -= 3u;
+  out_solid = solid_n;
+
+  auto* dst = static_cast<WorldVertex*>(spectator_buf_.data());
+  const double ox = world_origin_[0];
+  const double oz = world_origin_[1];
+  world::pack_spectator_world_verts(verts.data(), dst, n, ox, oz);
+  for (uint32_t i = solid_n; i < n; ++i) dst[i].colour[3] = 255u;
+
+  uint32_t shadow_verts = 0u;
+  if (world_alpha_ && !shadow_discs.empty()) {
+    const uint8_t alpha_scale = uint8_t(
+        std::lround((spectator_has_shadow_tex_ ? 235.0f : 112.0f) * (1.0f - 0.58f * std::clamp(night_f, 0.0f, 1.0f))));
+    constexpr float kInvGrid = 1.0f / float(world::SpectatorCatalog::kAtlasGrid);
+    constexpr float kPad = 2.0f / float(world::SpectatorCatalog::kAtlasSize);
+    const float su0 =
+        float(world::SpectatorCatalog::kShadowSlot % world::SpectatorCatalog::kAtlasGrid) * kInvGrid + kPad;
+    const float sv0 =
+        float(world::SpectatorCatalog::kShadowSlot / world::SpectatorCatalog::kAtlasGrid) * kInvGrid + kPad;
+    const float su1 = su0 + kInvGrid - 2.0f * kPad;
+    const float sv1 = sv0 + kInvGrid - 2.0f * kPad;
+    for (const auto& d : shadow_discs) {
+      if (n + shadow_verts + 6u > max_v) break;
+      const float cx = float(double(d[0]) - ox);
+      const float cy = d[1];
+      const float cz = float(double(d[2]) - oz);
+      const float r = d[3] * 1.15f;
+      WorldVertex q0{}, q1{}, q2{}, q3{};
+      auto init_v = [&](WorldVertex& v, float x, float z, float u, float tv) {
+        v.position[0] = x;
+        v.position[1] = cy;
+        v.position[2] = z;
+        v.normal[1] = 127;
+        v.uv0[0] = u;
+        v.uv0[1] = tv;
+        v.colour[0] = spectator_has_shadow_tex_ ? 255u : 0u;
+        v.colour[1] = spectator_has_shadow_tex_ ? 255u : 0u;
+        v.colour[2] = spectator_has_shadow_tex_ ? 255u : 0u;
+        v.colour[3] = alpha_scale;
+      };
+      init_v(q0, cx - r, cz - r, su0, sv0);
+      init_v(q1, cx + r, cz - r, su1, sv0);
+      init_v(q2, cx + r, cz + r, su1, sv1);
+      init_v(q3, cx - r, cz + r, su0, sv1);
+      dst[n + shadow_verts + 0] = q0;
+      dst[n + shadow_verts + 1] = q1;
+      dst[n + shadow_verts + 2] = q2;
+      dst[n + shadow_verts + 3] = q0;
+      dst[n + shadow_verts + 4] = q2;
+      dst[n + shadow_verts + 5] = q3;
+      shadow_verts += 6u;
+    }
+  }
+  out_shadow = shadow_verts;
   ++spectator_buf_.ver;
+  return n;
+}
+
+void Showroom::set_external_spectator_mesh(std::span<const world::SpectatorVertex> verts,
+                                           std::span<const std::array<float, 4>> shadow_discs) {
+  external_spectators_active_ = true;
+  const float night_f = std::clamp((frame_.sky_color[3] - 0.08f) / 0.28f, 0.0f, 1.0f);
+  spectator_count_ =
+      pack_spectator_buffer(verts, shadow_discs, night_f, spectator_solid_count_, spectator_shadow_count_);
 }
 
 }  // namespace carview

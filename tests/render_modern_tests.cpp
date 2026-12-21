@@ -719,7 +719,7 @@ void test_lazy_targets_and_reflection_schedule() {
   CHECK(mb_8g.vertex_arena_bytes == (512ULL << 20));
   CHECK(mb_8g.texture_lru_bytes == (512ULL << 20));
   CHECK(mb_high.vertex_arena_bytes == (768ULL << 20));
-  CHECK(mb_high.texture_lru_bytes == (1536ULL << 20));
+  CHECK(mb_high.texture_lru_bytes == (2048ULL << 20));
   CHECK(mb_low.dyn_env_size == 128 && mb_low.dyn_env_mips == 8);
   CHECK(mb_high.dyn_env_size == 256 && mb_high.dyn_env_mips == 9);
 }

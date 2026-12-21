@@ -16,11 +16,11 @@
 #include "drive/save.h"
 #include "fh1data/stringtables.h"
 #include "fmv_player.h"
+#include "games/fh1/gameplay/story_intro.h"
 #include "hud.h"
 #include "movie_skip.h"
 #include "settings.h"
 #include "settings_page.h"
-#include "story_intro.h"
 #include "ui.h"
 
 namespace {

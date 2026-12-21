@@ -396,26 +396,6 @@ void SfxEngineOps::render_ev_and_damage(SfxEngine& eng, const SfxRenderCtx& ctx,
     if (dmg_pcm && !dmg_pcm->empty()) {
       eng.mix_loop(eng.damage_voice_, SfxSoundId::kEngineDamageLoop, dmg_g,
                    0.65f + 0.90f * std::clamp(norm_rpm, 0.0f, 1.2f), 0.707f, 0.707f, dmg_bus, ctx.frames);
-    } else if (dmg_on || eng.damage_voice_.gain > 1e-4f) {
-      constexpr double kTwoPi = 6.283185307179586;
-      const double crank_hz = std::clamp(double(st.rpm) / 60.0 * 0.5, 8.0, 140.0);
-      const double inv_rate = 1.0 / double(eng.rate_);
-      for (int f = 0; f < ctx.frames; ++f) {
-        eng.damage_voice_.gain += (dmg_g - eng.damage_voice_.gain) * eng.smooth_;
-        eng.damage_synth_phase_ += kTwoPi * crank_hz * inv_rate;
-        if (eng.damage_synth_phase_ > kTwoPi) eng.damage_synth_phase_ -= kTwoPi;
-        eng.damage_synth_rng_ ^= eng.damage_synth_rng_ << 13;
-        eng.damage_synth_rng_ ^= eng.damage_synth_rng_ >> 17;
-        eng.damage_synth_rng_ ^= eng.damage_synth_rng_ << 5;
-        const float noise = float(int32_t(eng.damage_synth_rng_)) * (1.0f / 2147483648.0f);
-        eng.damage_synth_lp_ += (noise - eng.damage_synth_lp_) * 0.22f;
-        const float knock = std::pow(std::max(0.0f, std::sin(float(eng.damage_synth_phase_))), 6.0f);
-        const float sig = (0.65f * knock * std::sin(float(eng.damage_synth_phase_ * 7.0)) +
-                           0.35f * (noise - eng.damage_synth_lp_) * (0.4f + 0.6f * knock)) *
-                          eng.damage_voice_.gain;
-        dmg_bus[2 * f] += sig * 0.707f;
-        dmg_bus[2 * f + 1] += sig * 0.707f;
-      }
     }
   }
 }

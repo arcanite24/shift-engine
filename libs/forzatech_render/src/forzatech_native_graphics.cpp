@@ -1,0 +1,269 @@
+// Granular Native ForzaTech graphics settings application (ABI v6).
+#include "forzatech_native_graphics.h"
+
+#include <algorithm>
+#include <cstdio>
+#include <string>
+
+#include "borrowed_renderer.h"
+#include "forzatech_context_internal.h"
+#include "render_modern.h"
+
+namespace shift::forzatech_render {
+namespace {
+
+void copy_gfx_error(const std::string& msg, char* buf, size_t cap) {
+  if (!buf || cap == 0u) return;
+  std::snprintf(buf, cap, "%s", msg.c_str());
+}
+
+carview::modern::LodQuality to_lod_quality(uint8_t v) {
+  switch (v) {
+    case 0u:
+      return carview::modern::LodQuality::kLow;
+    case 1u:
+      return carview::modern::LodQuality::kMedium;
+    case 3u:
+      return carview::modern::LodQuality::kUltra;
+    default:
+      return carview::modern::LodQuality::kHigh;
+  }
+}
+
+carview::modern::SsaoQuality to_ssao(uint8_t v) {
+  switch (v) {
+    case 1u:
+      return carview::modern::SsaoQuality::kLow;
+    case 2u:
+      return carview::modern::SsaoQuality::kMedium;
+    case 3u:
+      return carview::modern::SsaoQuality::kHigh;
+    default:
+      return carview::modern::SsaoQuality::kOff;
+  }
+}
+
+carview::modern::SsrQuality to_ssr(uint8_t v) {
+  switch (v) {
+    case 1u:
+      return carview::modern::SsrQuality::kHalf;
+    case 2u:
+      return carview::modern::SsrQuality::kFull;
+    default:
+      return carview::modern::SsrQuality::kOff;
+  }
+}
+
+carview::modern::VolumetricFog to_vol_fog(uint8_t v) {
+  switch (v) {
+    case 1u:
+      return carview::modern::VolumetricFog::kQuarter;
+    case 2u:
+      return carview::modern::VolumetricFog::kHalf;
+    default:
+      return carview::modern::VolumetricFog::kOff;
+  }
+}
+
+carview::modern::VelocityBlur to_vel_blur(uint8_t v) {
+  switch (v) {
+    case 1u:
+      return carview::modern::VelocityBlur::kLow;
+    case 2u:
+      return carview::modern::VelocityBlur::kHigh;
+    default:
+      return carview::modern::VelocityBlur::kOff;
+  }
+}
+
+carview::modern::Tonemapper to_tonemapper(uint8_t v) {
+  switch (v) {
+    case 1u:
+      return carview::modern::Tonemapper::kAgX;
+    case 2u:
+      return carview::modern::Tonemapper::kGtFilmic;
+    case 3u:
+      return carview::modern::Tonemapper::kPbrNeutral;
+    default:
+      return carview::modern::Tonemapper::kHable;
+  }
+}
+
+carview::modern::TextureCap to_tex_cap(uint8_t v) {
+  switch (v) {
+    case 1u:
+      return carview::modern::TextureCap::k1024;
+    case 2u:
+      return carview::modern::TextureCap::k512;
+    case 3u:
+      return carview::modern::TextureCap::k256;
+    default:
+      return carview::modern::TextureCap::kFull;
+  }
+}
+
+carview::modern::ShadowDistance to_shadow_dist(uint8_t v) {
+  switch (v) {
+    case 1u:
+      return carview::modern::ShadowDistance::kFar;
+    case 2u:
+      return carview::modern::ShadowDistance::kUltra;
+    default:
+      return carview::modern::ShadowDistance::kDefault;
+  }
+}
+
+void apply_granular_overrides(carview::modern::GraphicsSettings& g, const ShiftNativeGraphicsDesc& desc) {
+  if (desc.anisotropy > 0.0f) g.anisotropy = std::clamp(desc.anisotropy, 1.0f, 16.0f);
+  g.mip_bias = std::clamp(desc.mip_bias, -1.0f, 0.5f);
+  g.texture_cap = to_tex_cap(desc.texture_cap);
+  g.ssao = to_ssao(desc.ssao);
+  g.contact_shadows =
+      desc.contact_shadows ? carview::modern::ContactShadows::kHigh : carview::modern::ContactShadows::kOff;
+  g.ssr = to_ssr(desc.ssr);
+  g.volumetric_fog = to_vol_fog(desc.volumetric_fog);
+  g.shadow_pcss = desc.shadow_pcss ? carview::modern::ShadowPcss::kHigh : carview::modern::ShadowPcss::kOff;
+  g.shadow_distance = to_shadow_dist(desc.shadow_distance);
+  g.velocity_blur = to_vel_blur(desc.velocity_blur);
+  g.vrs = (desc.vrs != 0u);
+  g.tonemapper = to_tonemapper(desc.tonemapper);
+  g.car_detail = (desc.car_detail != 0u);
+  g.hex_tiling = (desc.hex_tiling != 0u);
+  g.model_lod = to_lod_quality(desc.model_lod);
+  g.draw_distance = to_lod_quality(desc.draw_distance);
+  g.max_lod = (desc.max_lod != 0u);
+  g.rt_bounces = std::clamp(int(desc.rt_bounces ? desc.rt_bounces : 2u), 1, 4);
+  g.rt_spp = std::clamp(int(desc.rt_spp ? desc.rt_spp : 1u), 1, 4);
+  g.rt_denoise = (desc.rt_denoise != 0u);
+}
+
+float model_lod_scale_for(const carview::modern::GraphicsSettings& g) {
+  if (g.max_lod) return 1.8f;
+  switch (g.model_lod) {
+    case carview::modern::LodQuality::kLow:
+      return 0.55f;
+    case carview::modern::LodQuality::kMedium:
+      return 0.80f;
+    case carview::modern::LodQuality::kUltra:
+      return 1.45f;
+    default:
+      return 1.0f;
+  }
+}
+
+}  // namespace
+
+void sync_graphics_lod_state(ShiftRenderContext* ctx, bool update_stream_radius) {
+  if (!ctx) return;
+  const auto& g = ctx->renderer.graphics_settings();
+  const auto eff_cap = g.max_lod ? carview::modern::TextureCap::kFull : g.texture_cap;
+  if (ctx->scene) {
+    if (auto* sr = ctx->scene->showroom()) {
+      sr->set_texture_cap(eff_cap);
+      sr->set_model_lod_scale(model_lod_scale_for(g));
+      sr->set_force_max_lod(g.max_lod);
+    }
+    if (g.max_lod || g.draw_distance == carview::modern::LodQuality::kUltra) {
+      ctx->scene->set_world_fade(420.0f, 80.0f, 1050.0f, 1250.0f);
+      if (update_stream_radius) ctx->stream_radius_m = 900.0;
+    } else if (g.draw_distance == carview::modern::LodQuality::kHigh) {
+      ctx->scene->set_world_fade(240.0f, 50.0f, 760.0f, 880.0f);
+      if (update_stream_radius) ctx->stream_radius_m = 650.0;
+    } else if (g.draw_distance == carview::modern::LodQuality::kMedium) {
+      ctx->scene->set_world_fade(150.0f, 35.0f, 580.0f, 680.0f);
+      if (update_stream_radius) ctx->stream_radius_m = 500.0;
+    } else {
+      ctx->scene->set_world_fade(100.0f, 25.0f, 400.0f, 480.0f);
+      if (update_stream_radius) ctx->stream_radius_m = 380.0;
+    }
+  }
+  ctx->car_streamer.set_prefer_lod1(!g.max_lod && g.model_lod < carview::modern::LodQuality::kUltra);
+}
+
+int32_t apply_native_graphics_desc(ShiftRenderContext* ctx, const ShiftNativeGraphicsDesc& desc, char* err_buf,
+                                   size_t err_cap) {
+  if (!ctx) return -1;
+  std::string err;
+  auto g = ctx->renderer.graphics_settings();
+  const bool prev_max_lod = g.max_lod;
+  auto* sr = ctx->scene ? ctx->scene->showroom() : nullptr;
+  const auto prev_cap = sr ? sr->texture_cap() : carview::modern::TextureCap::kFull;
+  const uint8_t base_preset =
+      (desc.quality_preset == SHIFT_RENDER_QUALITY_CUSTOM) ? SHIFT_RENDER_QUALITY_HIGH : desc.quality_preset;
+  const uint32_t req_msaa = desc.msaa ? uint32_t(desc.msaa) : ctx->renderer.samples();
+  carview::BorrowedVulkanBridge::apply_quality_preset(g, base_preset, desc.rt_mode, req_msaa);
+  if (desc.apply_overrides != 0u || desc.quality_preset == SHIFT_RENDER_QUALITY_CUSTOM) {
+    apply_granular_overrides(g, desc);
+  }
+  if (desc.anisotropy > 0.0f) g.anisotropy = std::clamp(desc.anisotropy, 1.0f, 16.0f);
+  g = carview::modern::clamp_graphics(g);
+  ctx->renderer.set_graphics_settings(g);
+
+  const bool sampler_changed =
+      ctx->renderer.set_sampler_filtering(g.anisotropy, g.mip_bias) || (g.max_lod != prev_max_lod);
+  sync_graphics_lod_state(ctx, /*update_stream_radius=*/true);
+  if (sr) {
+    if (sampler_changed) {
+      ctx->renderer.wait_idle();
+      if (!sr->rebuild_sampler(err)) {
+        copy_gfx_error(err, err_buf, err_cap);
+        return -4;
+      }
+    }
+    const auto eff_cap = g.max_lod ? carview::modern::TextureCap::kFull : g.texture_cap;
+    if (eff_cap != prev_cap) {
+      ctx->renderer.wait_idle();
+      sr->flush_world_textures_for_cap();
+    }
+  }
+
+  if (desc.msaa > 0u && uint32_t(desc.msaa) != ctx->renderer.samples()) {
+    ctx->renderer.wait_idle();
+    if (!ctx->renderer.set_msaa(uint32_t(desc.msaa), err) || (sr && !sr->rebuild_msaa_pipelines(err))) {
+      copy_gfx_error(err, err_buf, err_cap);
+      return -2;
+    }
+  }
+  if (desc.shadow_size > 0u) {
+    carview::ShadowSettings ss{};
+    ss.size = desc.shadow_size;
+    ss.cascades = (desc.shadow_cascades == 3u) ? 3u : 2u;
+    ss.taps = (g.shadow_pcss != carview::modern::ShadowPcss::kOff) ? 8u : 4u;
+    ss.radius = (g.shadow_distance == carview::modern::ShadowDistance::kUltra) ? 100.0f
+                : (g.shadow_distance == carview::modern::ShadowDistance::kFar) ? 80.0f
+                                                                               : 60.0f;
+    if (!ctx->renderer.reconfigure_shadows(ss, err)) {
+      copy_gfx_error(err, err_buf, err_cap);
+      return -3;
+    }
+  }
+  return 0;
+}
+
+}  // namespace shift::forzatech_render
+
+extern "C" {
+
+SHIFT_RENDER_API int32_t shift_render_set_quality(ShiftRenderContext* ctx, uint32_t msaa, uint32_t shadow_size,
+                                                  uint32_t shadow_cascades, uint8_t rt_mode, uint8_t quality_preset,
+                                                  char* err_buf, size_t err_cap) {
+  ShiftNativeGraphicsDesc desc{};
+  desc.struct_size = sizeof(ShiftNativeGraphicsDesc);
+  desc.quality_preset = quality_preset;
+  desc.apply_overrides = 0u;
+  desc.msaa = uint8_t(msaa);
+  desc.shadow_size = shadow_size;
+  desc.shadow_cascades = uint8_t(shadow_cascades);
+  desc.rt_mode = rt_mode;
+  return shift::forzatech_render::apply_native_graphics_desc(ctx, desc, err_buf, err_cap);
+}
+
+SHIFT_RENDER_API int32_t shift_render_set_graphics(ShiftRenderContext* ctx, const ShiftNativeGraphicsDesc* desc,
+                                                   char* err_buf, size_t err_cap) {
+  if (!ctx || !desc || desc->struct_size < sizeof(ShiftNativeGraphicsDesc)) {
+    return -1;
+  }
+  return shift::forzatech_render::apply_native_graphics_desc(ctx, *desc, err_buf, err_cap);
+}
+
+}  // extern "C"
