@@ -181,9 +181,7 @@ class AudioEngine {
   // Plays a 3D aerial firework burst SFX voice on the audio thread (AUD-16).
   void play_firework_burst(float dist_m, float pan_lr, float gain = 1.0f);
 
-  // Loads AudioMixerSnapshots.xml, GlobalDSPConfig.xml, and AudioEngineConfig.xml
-  // from `game_root` (call before start()). When loaded, the 9x22 SnapshotMatrix,
-  // CarBusEq, and MasterRmsStage drive the mix.
+  // Loads AudioMixerSnapshots.xml, GlobalDSPConfig.xml, and AudioEngineConfig.xml.
   bool load_mixer_configs(const std::filesystem::path& game_root, std::string* note = nullptr,
                           const std::filesystem::path& state_root = {});
   bool load_snapshot_matrix_xml(std::string_view xml, std::string* error = nullptr);
@@ -196,6 +194,8 @@ class AudioEngine {
   int find_matrix_snapshot(std::string_view name) const { return matrix_.find(name); }
   void activate_matrix_snapshot(std::string_view name);
   void activate_matrix_snapshot_idx(int idx);
+  void set_auth_category_gains(const float* gains, size_t count);
+  void clear_auth_category_gains();
   void restore_gameplay_snapshot();
   void set_dynamics_speed(float speed_mph, float top_speed_mph = 140.0f);
   void reset_dynamics();

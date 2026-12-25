@@ -1,3 +1,6 @@
+#include "render/shadow_perf_helper.h"
+#include "render/shadow_tree_policy.h"
+#include "render/spectator_gpu_buffer.h"
 #include "render/world_draw_grid.h"
 #include "showroom_internal.h"
 
@@ -29,6 +32,7 @@ struct ShadowTreeCache {
   void* mapped = nullptr;
   std::vector<WorldVertex> cpu;
   std::vector<ShadowTreeBatch> batches;
+  shadow_tree::TreeCutoutGrid cutout_grid;
   uint64_t world_gen = 0;
   float eye_sc[3] = {1e9f, 1e9f, 1e9f};
   float sun_sc[3] = {0.0f, 1.0f, 0.0f};
@@ -255,13 +259,12 @@ void Showroom::place_shadow() {
     shadow_update_far_ = ((world_frame_ & 1ull) == 0ull);
   }
 #else
-  // Refresh Near and Mid every frame on desktop (zero driving shadow lag flicker); refresh Far every 2 frames.
-  if (!shadow_atlas_valid_ || !have_inv_world || (sun_dot < 0.9999f)) {
-    shadow_update_mid_ = true, shadow_update_far_ = true;
-  } else {
-    shadow_update_mid_ = !scene_frozen_;
-    shadow_update_far_ = !scene_frozen_ && ((world_frame_ & 1ull) == 0ull);
-  }
+  // Refresh Near and Mid every frame on desktop; stagger Far by 1 frame across stream swaps.
+  thread_local std::unordered_map<const Showroom*, shadow_perf::FarCascadeState> s_far_states;
+  shadow_update_mid_ = (!shadow_atlas_valid_ || !have_inv_world || (sun_dot < 0.9999f)) || !scene_frozen_;
+  shadow_update_far_ =
+      shadow_perf::should_update_far_for_host(s_far_states[this], shadow_atlas_valid_, have_inv_world,
+                                              sun_dot < 0.9999f, world_generation_, scene_frozen_, world_frame_);
 #endif
   if (three_cascades) {
     if (shadow_update_mid_) {
@@ -334,11 +337,11 @@ void Showroom::place_shadow() {
 }
 
 void Showroom::record_shadow(VkCommandBuffer cmd) {
-  const uint32_t size = r_.shadow_size_;
-  const uint32_t cascades = std::max(1u, r_.shadow_cascades_);
-  const bool force_all = !shadow_atlas_valid_ || (shadow_atlas_world_gen_ != world_generation_);
-  const bool do_mid = (cascades >= 3u && shadow_set_mid_ && r_.shadow_cascade_views_[1] &&
-                       (force_all || shadow_update_mid_));
+  shadow_perf::ShadowPerfTimer sp_timer{};
+  const uint32_t size = r_.shadow_size_, cascades = std::max(1u, r_.shadow_cascades_);
+  const bool force_all = !shadow_atlas_valid_;
+  const bool do_mid =
+      cascades >= 3u && shadow_set_mid_ && r_.shadow_cascade_views_[1] && (force_all || shadow_update_mid_);
   const uint32_t far_layer = (cascades >= 3u) ? 2u : 1u;
   const bool do_far = (cascades >= 2u && shadow_set_far_ && r_.shadow_cascade_views_[far_layer] &&
                        (force_all || shadow_update_far_));
@@ -398,13 +401,9 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
   const bool extended_shadows = dist_scale > 1.01f;
   const float lod_mid = (world_fade_[1] > 0.0f) ? (world_fade_[0] + 0.5f * world_fade_[1]) : 0.0f;
 
-  // Build / refresh sun-facing alpha-tested shadow quads for GPU-instanced trees (`world_trees_`)
-  // within Near/Mid shadow reach so Colorado forests cast dappled tree shadows onto roads & cars.
   ShadowTreeCache* tree_cache = nullptr;
   VkDeviceSize tree_vb_offset = 0;
 #ifdef __ANDROID__
-  // Skip expensive alpha-cutout shadow passes only on Android low preset (low_memory_mode_)
-  // or ultra-low (< 1024) shadow maps; keep crisp foliage/fence cutout shadows on Retail High.
   const bool allow_shadow_cutouts = !low_memory_mode_ && (r_.shadow_size_ >= 1024u);
 #else
   const bool allow_shadow_cutouts = true;
@@ -458,8 +457,6 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
       const float moved2 = (eye[0] - tree_cache->eye_sc[0]) * (eye[0] - tree_cache->eye_sc[0]) +
                            (eye[1] - tree_cache->eye_sc[1]) * (eye[1] - tree_cache->eye_sc[1]) +
                            (eye[2] - tree_cache->eye_sc[2]) * (eye[2] - tree_cache->eye_sc[2]);
-      const float sun_dot = sun_sc[0] * tree_cache->sun_sc[0] + sun_sc[1] * tree_cache->sun_sc[1] +
-                            sun_sc[2] * tree_cache->sun_sc[2];
 #ifdef __ANDROID__
       // On Android default shadow distance, tree shadow cards only cast into the 24 m Near
       // cascade (+10 m ahead bias -> 34 m max reach): bound radius to 36 m and 128 nearest trees.
@@ -467,20 +464,28 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
           extended_shadows ? std::clamp(200.0f * dist_scale, 150.0f, 820.0f)
                            : (low_memory_mode_ ? 34.0f : 36.0f);
 #else
-      const float max_tree_r =
-          low_memory_mode_ ? std::clamp(85.0f * dist_scale, 70.0f, 180.0f)
-                           : std::clamp(200.0f * dist_scale, 150.0f, 820.0f);
+      const float max_tree_r = low_memory_mode_ ? std::clamp(85.0f * dist_scale, 70.0f, 180.0f)
+                                                : std::clamp(320.0f * dist_scale, 220.0f, 820.0f);
 #endif
-      // WLD-23: Lower recenter threshold from 25 m to 10 m, prioritize trees inside the
-      // camera frustum + sun corridor, and smoothly fade tree card extents at the cache rim.
-      if (tree_cache->world_gen != world_generation_ || moved2 > 100.0f || sun_dot < 0.99996f ||
+      if (tree_cache->world_gen != world_generation_ || moved2 > shadow_tree::kShadowTreeRebuildDistSq ||
           std::fabs(tree_cache->max_tree_r - max_tree_r) > 1.0f || tree_cache->ver == 0) {
+        if (tree_cache->world_gen != world_generation_) {
+          std::vector<shadow_tree::TreeCutoutBox> boxes;
+          boxes.reserve(world_draws_.size() / 4u + 16u);
+          for (const auto& wd : world_draws_) {
+            if (!wd.cull || !shadow_tree::is_3d_tree_cutout_caster(wd.blend, wd.flags_u32)) continue;
+            if ((wd.box_max[1] - wd.box_min[1]) < 1.8f ||
+                std::max(wd.box_max[0] - wd.box_min[0], wd.box_max[2] - wd.box_min[2]) < 1.2f)
+              continue;
+            boxes.push_back({wd.box_min[0], wd.box_min[1], wd.box_min[2], wd.box_max[0], wd.box_max[1], wd.box_max[2],
+                             (wd.flags_u32 & 128u) != 0u});
+          }
+          tree_cache->cutout_grid.build(std::move(boxes));
+        }
         tree_cache->world_gen = world_generation_;
         tree_cache->max_tree_r = max_tree_r;
         for (int k = 0; k < 3; ++k) tree_cache->eye_sc[k] = eye[size_t(k)], tree_cache->sun_sc[k] = sun_sc[k];
         const float max_tree_r2 = max_tree_r * max_tree_r;
-        const float rim_start = max_tree_r * 0.78f;
-        const float rim_span = std::max(max_tree_r - rim_start, 1.0f);
 #ifdef __ANDROID__
         const size_t cap_trees = extended_shadows ? 512u : 128u;
 #elif defined(__APPLE__)
@@ -492,84 +497,34 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
 #else
         const size_t cap_trees = low_memory_mode_ ? 256u : kMaxShadowTrees;
 #endif
-        // Transform camera forward & side frustum planes into scenery space to prioritize
-        // road-visible trees and upwind sun-corridor casters over behind-camera trees.
-        float cam_clip[16];
-        for (int c = 0; c < 4; ++c) {
-          for (int r = 0; r < 4; ++r) {
-            float s = 0.0f;
-            for (int k = 0; k < 4; ++k) s += frame_.view_projection[k * 4 + r] * world_transform_[c * 4 + k];
-            cam_clip[c * 4 + r] = s;
-          }
-        }
-        float cam_planes[4][4];
-        float cam_pad[4];
-        for (int c = 0; c < 4; ++c) {
-          const float x = cam_clip[c * 4 + 0], y = cam_clip[c * 4 + 1], wv = cam_clip[c * 4 + 3];
-          cam_planes[0][c] = wv + x;
-          cam_planes[1][c] = wv - x;
-          cam_planes[2][c] = wv + y;
-          cam_planes[3][c] = wv - y;
-        }
-        for (int p = 0; p < 4; ++p) {
-          cam_pad[p] = std::sqrt(cam_planes[p][0] * cam_planes[p][0] + cam_planes[p][1] * cam_planes[p][1] +
-                                 cam_planes[p][2] * cam_planes[p][2]) * 18.0f;
-        }
-        float fwd_sc[3] = {
-            world_transform_[0] * frame_.view_projection[3] + world_transform_[1] * frame_.view_projection[7] +
-                world_transform_[2] * frame_.view_projection[11],
-            world_transform_[4] * frame_.view_projection[3] + world_transform_[5] * frame_.view_projection[7] +
-                world_transform_[6] * frame_.view_projection[11],
-            world_transform_[8] * frame_.view_projection[3] + world_transform_[9] * frame_.view_projection[7] +
-                world_transform_[10] * frame_.view_projection[11],
-        };
-        const float fwd_len = std::sqrt(fwd_sc[0] * fwd_sc[0] + fwd_sc[1] * fwd_sc[1] + fwd_sc[2] * fwd_sc[2]);
-        if (fwd_len > 1e-5f) fwd_sc[0] /= fwd_len, fwd_sc[1] /= fwd_len, fwd_sc[2] /= fwd_len;
-        else fwd_sc[0] = 0.0f, fwd_sc[1] = 0.0f, fwd_sc[2] = 1.0f;
-
-        auto in_cam_frustum = [&](float px, float py, float pz) -> bool {
-          for (int p = 0; p < 4; ++p) {
-            if (cam_planes[p][0] * px + cam_planes[p][1] * py + cam_planes[p][2] * pz + cam_planes[p][3] + cam_pad[p] <
-                0.0f) {
-              return false;
-            }
-          }
-          return true;
-        };
-
         struct Cand {
-          float score;
-          float dist;
+          float score, dist;
           uint32_t tex;
           size_t idx;
         };
-        std::vector<Cand> cands;
-        cands.reserve(512);
-        const float sun_inv_y = 1.0f / std::max(std::fabs(sun_sc[1]), 0.18f);
-        for (size_t i = 0; i < world_trees_.size(); ++i) {
+        thread_local std::vector<Cand> cands;
+        thread_local std::vector<uint32_t> tree_cands;
+        cands.clear();
+        world_draw_grid::query_tree_radius(this, world_generation_, world_trees_, eye, max_tree_r, tree_cands);
+        for (uint32_t i : tree_cands) {
           const auto& t = world_trees_[i];
           if (t.texture == kNoWorldTexture || t.half_width <= 0.01f || t.height <= 0.01f) continue;
-          const float dx = t.base[0] - eye[0];
-          const float dy = t.base[1] - eye[1];
-          const float dz = t.base[2] - eye[2];
+          const float dx = t.base[0] - eye[0], dy = t.base[1] - eye[1], dz = t.base[2] - eye[2];
           const float d2 = dx * dx + dy * dy + dz * dz;
           if (d2 > max_tree_r2) continue;
-          const float dist = std::sqrt(d2);
-          const float crown_y = t.base[1] + t.height * 0.5f;
-          // Project tree canopy shadow landing point along -sun onto ground height to catch
-          // upwind sun-corridor trees just outside the frustum whose shadows cross the road.
-          const float proj_s = std::min(t.height * sun_inv_y, 35.0f);
-          const bool visible_or_corridor =
-              in_cam_frustum(t.base[0], crown_y, t.base[2]) ||
-              in_cam_frustum(t.base[0] - sun_sc[0] * proj_s, t.base[1], t.base[2] - sun_sc[2] * proj_s);
-          const float fwd_dot = dx * fwd_sc[0] + dy * fwd_sc[1] + dz * fwd_sc[2];
-          const float weight = visible_or_corridor ? 0.35f : (fwd_dot > -15.0f ? 0.70f : 1.75f);
-          cands.push_back({d2 * weight, dist, t.texture, i});
+          const float dist_m = std::sqrt(d2);
+          if (tree_cache->cutout_grid.covered(t.base[0], t.base[1], t.base[2], t.half_width, t.height, dist_m, lod_mid))
+            continue;
+          cands.push_back({shadow_tree::shadow_tree_score(d2), dist_m, t.texture, i});
         }
+        float eff_max_r = max_tree_r;
         if (cands.size() > cap_trees) {
           std::nth_element(cands.begin(), cands.begin() + ptrdiff_t(cap_trees), cands.end(),
                            [](const Cand& a, const Cand& b) { return a.score < b.score; });
           cands.resize(cap_trees);
+          float kept_max = 0.0f;
+          for (const auto& c : cands) kept_max = std::max(kept_max, c.dist);
+          eff_max_r = std::min(max_tree_r, kept_max);
         }
         std::sort(cands.begin(), cands.end(), [](const Cand& a, const Cand& b) { return a.tex < b.tex; });
         tree_cache->cpu.clear();
@@ -578,10 +533,7 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
         static constexpr int kQuad[6] = {0, 1, 2, 0, 2, 3};
         for (const auto& c : cands) {
           const auto& t = world_trees_[c.idx];
-          // Smooth rim taper over [0.78 * max_tree_r, max_tree_r] so outer shadows dissolve
-          // cleanly instead of popping in/out in discrete rings.
-          const float rt = std::clamp((max_tree_r - c.dist) / rim_span, 0.0f, 1.0f);
-          const float rim_scale = rt * rt * (3.0f - 2.0f * rt);
+          const float rim_scale = shadow_tree::shadow_tree_rim_scale(c.dist, eff_max_r);
           const float hw = t.half_width * rim_scale;
           const float th = t.height * rim_scale;
           if (hw <= 0.02f || th <= 0.02f) continue;
@@ -589,24 +541,18 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
           const float ul = std::sqrt(u[0] * u[0] + u[1] * u[1] + u[2] * u[2]);
           if (ul > 1e-4f) u[0] /= ul, u[1] /= ul, u[2] /= ul;
           else u[0] = 0.0f, u[1] = 1.0f, u[2] = 0.0f;
-          // Build orthonormal horizontal basis (r, f) perpendicular to trunk axis u for cross-quad (X-card) geometry.
-          float rx = u[1] * sun_sc[2] - u[2] * sun_sc[1];
-          float ry = u[2] * sun_sc[0] - u[0] * sun_sc[2];
-          float rz = u[0] * sun_sc[1] - u[1] * sun_sc[0];
+          // World-locked orthonormal horizontal basis (r, f) perpendicular to trunk axis u so
+          // cross-quad (X-card) tree shadows never rotate or jump when the sun moves across ToD.
+          const float ref_x = std::fabs(u[0]) < 0.9f ? 1.0f : 0.0f;
+          const float ref_z = std::fabs(u[0]) < 0.9f ? 0.0f : 1.0f;
+          float rx = u[1] * ref_z;
+          float ry = u[2] * ref_x - u[0] * ref_z;
+          float rz = -u[1] * ref_x;
           const float rl = std::sqrt(rx * rx + ry * ry + rz * rz);
-          if (rl > 1e-4f) {
+          if (rl > 1e-4f)
             rx /= rl, ry /= rl, rz /= rl;
-          } else {
-            // Near-zenith noon sun: pick stable horizontal reference perpendicular to u.
-            const float ref_x = std::fabs(u[0]) < 0.9f ? 1.0f : 0.0f;
-            const float ref_z = std::fabs(u[0]) < 0.9f ? 0.0f : 1.0f;
-            rx = u[1] * ref_z;
-            ry = u[2] * ref_x - u[0] * ref_z;
-            rz = -u[1] * ref_x;
-            const float fl = std::sqrt(rx * rx + ry * ry + rz * rz);
-            if (fl > 1e-4f) rx /= fl, ry /= fl, rz /= fl;
-            else rx = 1.0f, ry = 0.0f, rz = 0.0f;
-          }
+          else
+            rx = 1.0f, ry = 0.0f, rz = 0.0f;
           float fx = u[1] * rz - u[2] * ry;
           float fy = u[2] * rx - u[0] * rz;
           float fz = u[0] * ry - u[1] * rx;
@@ -667,6 +613,16 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
     }
   }
 
+  sp_timer.tree_ms = shadow_perf::ShadowPerfTimer::ms_since(sp_timer.enter);
+  static thread_local shadow_perf::ShadowTexSetCache<VkDescriptorSet> s_cutout_cache;
+  s_cutout_cache.sync(this, world_sets_gen_, world_upload_gen_);
+  auto resolve_cutout_set = [&](uint32_t rec) -> VkDescriptorSet {
+    if (rec == kNoWorldTexture) return VK_NULL_HANDLE;
+    return s_cutout_cache.resolve(rec, VK_NULL_HANDLE, [this](uint32_t r) { return world_set(r); });
+  };
+  thread_local std::vector<shadow_perf::ShadowCarGroup<Showroom*>> s_car_groups;
+  thread_local std::vector<uint32_t> s_car_members;
+  shadow_perf::build_shadow_car_groups(instances_, kMaxCarInstances, s_car_groups, s_car_members);
   auto draw_cascade = [&](VkDescriptorSet cascade_set, const ShowroomFrame& sf, bool is_far,
                           bool draw_cars, bool allow_middist) {
     const VkViewport viewport{0.0f, 0.0f, float(size), float(size), 0.0f, 1.0f};
@@ -744,18 +700,14 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
       }
       if (d.blend == 1) {
         if (!allow_shadow_cutouts) continue;
-        if (is_far && !ultra_pcss && !extended_shadows) continue;
+        const float h_m = d.box_max[1] - d.box_min[1];
+        const float w_m = std::max(d.box_max[0] - d.box_min[0], d.box_max[2] - d.box_min[2]);
+        if (!shadow_tree::allow_far_cutout_shadow(is_far, ultra_pcss, extended_shadows, h_m, w_m)) continue;
         if (!is_far && !ultra_pcss) {
           if ((fl & 262144u) != 0u && (fl & 131072u) == 0u) continue;
-          const float h_m = d.box_max[1] - d.box_min[1];
-          const float w_m = std::max(d.box_max[0] - d.box_min[0], d.box_max[2] - d.box_min[2]);
           if (h_m < 1.2f && w_m < 1.6f) continue;
         }
-        if (is_far && !ultra_pcss) {
-          const float h_m = d.box_max[1] - d.box_min[1];
-          const float w_m = std::max(d.box_max[0] - d.box_min[0], d.box_max[2] - d.box_min[2]);
-          if (h_m < 1.8f && w_m < 2.2f) continue;
-        }
+        if (is_far && !ultra_pcss && h_m < 1.8f && w_m < 2.2f) continue;
         cutout_indices.push_back(di);
         continue;
       }
@@ -793,19 +745,17 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
                          sizeof(ShowroomPush), &push);
       vkCmdDrawIndexed(cmd, d.index_count, 1, d.first_index, d.vertex_offset, 0);
     }
-    // Pass 2: alpha-tested shadow cutouts (grouped together after opaque to preserve LRZ and minimize binds).
+    // Pass 2: alpha-tested shadow cutouts (grouped by texture to minimize descriptor binds).
     if (!cutout_indices.empty() && shadow_cutout_) {
+      shadow_perf::sort_cutout_draws_by_texture(cutout_indices, world_draws_);
       if (shadow_cutout_ != bound) vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, bound = shadow_cutout_);
       for (uint32_t di : cutout_indices) {
         const auto& d = world_draws_[di];
         ++shadow_drawn_;
         ShowroomPush push = d.push;
-        VkDescriptorSet set = VK_NULL_HANDLE;
-        if (d.cached_set_gen == world_sets_gen_ && d.cached_set != VK_NULL_HANDLE) {
-          set = d.cached_set;
-        } else if (d.texture != kNoWorldTexture) {
-          set = world_set(d.texture);
-        }
+        VkDescriptorSet set = (d.cached_set_gen == world_sets_gen_ && d.cached_set != VK_NULL_HANDLE)
+                                  ? d.cached_set
+                                  : resolve_cutout_set(d.texture);
         if (set) {
           if (touch_lru && d.texture != kNoWorldTexture) touched_textures.push_back(d.texture);
         } else {
@@ -853,13 +803,13 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
         vkCmdBindVertexBuffers(cmd, 0, 1, &tree_cache->vb.buffer, &tree_vb_offset);
         for (const auto& tb : tree_cache->batches) {
           if (tb.vertex_count == 0) continue;
-          VkDescriptorSet tset = world_set(tb.texture);
+          VkDescriptorSet tset = resolve_cutout_set(tb.texture);
           if (!tset) continue;
           if (tset != bound_set)
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_pipeline_layout_, 1, 1,
                                     &(bound_set = tset), 0, nullptr);
           dpc.params[0] = 1.0f;
-          dpc.params[1] = 1.0f;  // kFlagTextured for alpha-test in shadow.frag
+          dpc.params[1] = float(shadow_tree::kShadowTreeCutoutFlags);  // kFlagTextured | kFlagGrass -> 0.75 tree cutout
           vkCmdPushConstants(cmd, world_pipeline_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
                              sizeof dpc, &dpc);
           vkCmdDraw(cmd, tb.vertex_count, 1, tb.first_vertex, 0);
@@ -877,8 +827,7 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
           dpc.params[0] = db.cutout ? 1.0f : 0.0f;
           dpc.params[1] = 0.0f;
           if (db.cutout && shadow_cutout_) {
-            VkDescriptorSet tset =
-                (db.texture_record != kNoWorldTexture) ? world_set(db.texture_record) : VK_NULL_HANDLE;
+            VkDescriptorSet tset = resolve_cutout_set(db.texture_record);
             if (tset) {
               dpc.params[1] = 1.0f;
             } else {
@@ -894,28 +843,26 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
           ++shadow_drawn_;
         }
       }
-      if (vfx_ready_ && !is_far && !allow_middist && allow_shadow_cutouts && spectator_solid_count_ > 0 &&
-          spectator_count_ > 0 && spectator_buf_.ready()) {
+      if (const VkBuffer svb = spectator_gpu_buffer::device_buffer(this);
+          vfx_ready_ && !is_far && !allow_middist && allow_shadow_cutouts && spectator_solid_count_ > 0 &&
+          spectator_count_ > 0 && (svb || spectator_buf_.ready())) {
         if (shadow_world_ != bound) vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, bound = shadow_world_);
         dpc.params[0] = dpc.params[1] = 0.0f;
         vkCmdPushConstants(cmd, world_pipeline_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
                            sizeof dpc, &dpc);
-        const VkDeviceSize at =
-            dyn_sync(spectator_buf_, VkDeviceSize(spectator_count_ + spectator_shadow_count_) * sizeof(WorldVertex));
-        vkCmdBindVertexBuffers(cmd, 0, 1, &spectator_buf_.buf.buffer, &at);
-        vkCmdDraw(cmd, std::min(spectator_solid_count_, spectator_count_), 1, 0, 0);
-        ++shadow_drawn_;
+        const VkDeviceSize off =
+            svb ? 0u : dyn_sync(spectator_buf_, VkDeviceSize(spectator_count_ + spectator_shadow_count_) * 48u);
+        spectator_gpu_buffer::bind_vb(cmd, svb, spectator_buf_.buf.buffer, off);
+        vkCmdDraw(cmd, std::min(spectator_solid_count_, spectator_count_), 1, 0, 0), ++shadow_drawn_;
       }
       if (vfx_ready_ && showcase_count_ > 0 && showcase_buf_.ready()) {
         if (shadow_world_ != bound) vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, bound = shadow_world_);
-        dpc.params[0] = 0.0f;
-        dpc.params[1] = 0.0f;
+        dpc.params[0] = dpc.params[1] = 0.0f;
         vkCmdPushConstants(cmd, world_pipeline_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
                            sizeof dpc, &dpc);
         const VkDeviceSize at = dyn_sync(showcase_buf_, VkDeviceSize(showcase_count_) * sizeof(WorldVertex));
         vkCmdBindVertexBuffers(cmd, 0, 1, &showcase_buf_.buf.buffer, &at);
-        vkCmdDraw(cmd, showcase_count_, 1, 0, 0);
-        ++shadow_drawn_;
+        vkCmdDraw(cmd, showcase_count_, 1, 0, 0), ++shadow_drawn_;
       }
     }
     // Player & traffic cars cast crisp shadows in Near (~34m) and Mid (~90m) cascades;
@@ -949,34 +896,22 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
           }
           return true;
         };
-        thread_local std::vector<Showroom*> groups;
-        groups.clear();
-        for (const auto& in : instances_) {
-          if (in.car && std::find(groups.begin(), groups.end(), in.car) == groups.end()) groups.push_back(in.car);
-        }
         const uint32_t slot_base = r_.frame_slot() * kMaxCarInstances;
-        uint32_t offset = 0;
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, shadow_car_);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_layout_, 0, 1, &cascade_set, 0, nullptr);
-        for (Showroom* g : groups) {
-          uint32_t solid_count = 0, fade_count = 0;
+        for (const auto& cg : s_car_groups) {
+          Showroom* g = cg.car;
+          const uint32_t offset = cg.offset, solid_count = cg.solid_count;
           float min_d2 = 1e18f;
           bool any_in_box = false;
-          for (const auto& in : instances_) {
-            if (in.car != g) continue;
-            if (in_cascade_box(in.model)) {
-              any_in_box = true;
-              const float dx = in.model[12] - frame_.eye[0];
-              const float dy = in.model[13] - frame_.eye[1];
-              const float dz = in.model[14] - frame_.eye[2];
-              const float d2 = dx * dx + dy * dy + dz * dz;
-              if (d2 < min_d2) min_d2 = d2;
-            }
-            if (in.fade_alpha >= 0.99f && offset + solid_count < kMaxCarInstances) ++solid_count;
+          for (uint32_t mi = 0u; mi < cg.member_count; ++mi) {
+            const auto& in = instances_[s_car_members[cg.first_member + mi]];
+            if (!in_cascade_box(in.model)) continue;
+            any_in_box = true;
+            const float dx = in.model[12] - frame_.eye[0], dy = in.model[13] - frame_.eye[1],
+                        dz = in.model[14] - frame_.eye[2];
+            min_d2 = std::min(min_d2, dx * dx + dy * dy + dz * dz);
           }
-          for (const auto& in : instances_)
-            if (in.car == g && in.fade_alpha < 0.99f && offset + solid_count + fade_count < kMaxCarInstances)
-              ++fade_count;
 #ifdef __ANDROID__
           const float near_car_d = (!allow_shadow_cutouts || r_.shadow_size_ <= 1024u) ? 26.0f : (low_memory_mode_ ? 28.0f : 32.0f);
           const float max_shadow_car_d = is_far ? (low_memory_mode_ ? 50.0f : 75.0f) : near_car_d;
@@ -1034,23 +969,23 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
             }
             shadow_cars_ += solid_count;
           }
-          offset += solid_count + fade_count;
         }
       }
     }
   };
 
   if (r_.shadow_cascade_views_[0]) {
-    begin_shadow_layer(0u);
-    draw_cascade(shadow_set_, shadow_frame_, false, true, false);
-    end_shadow_layer(0u);
+    const auto t0 = shadow_perf::ShadowPerfTimer::Clock::now();
+    begin_shadow_layer(0u), draw_cascade(shadow_set_, shadow_frame_, false, true, false), end_shadow_layer(0u);
+    sp_timer.near_ms = shadow_perf::ShadowPerfTimer::ms_since(t0);
   }
   if (do_mid) {
-    begin_shadow_layer(1u);
-    draw_cascade(shadow_set_mid_, shadow_frame_mid_, false, true, true);
-    end_shadow_layer(1u);
+    const auto t0 = shadow_perf::ShadowPerfTimer::Clock::now();
+    begin_shadow_layer(1u), draw_cascade(shadow_set_mid_, shadow_frame_mid_, false, true, true), end_shadow_layer(1u);
+    sp_timer.mid_ms = shadow_perf::ShadowPerfTimer::ms_since(t0);
   }
   if (do_far) {
+    const auto t0 = shadow_perf::ShadowPerfTimer::Clock::now();
     begin_shadow_layer(far_layer);
 #if defined(__ANDROID__) || defined(__APPLE__)
     draw_cascade(shadow_set_far_, shadow_frame_far_, true, false, true);
@@ -1058,9 +993,10 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
     draw_cascade(shadow_set_far_, shadow_frame_far_, true, !low_memory_mode_, true);
 #endif
     end_shadow_layer(far_layer);
+    sp_timer.far_ms = shadow_perf::ShadowPerfTimer::ms_since(t0);
   }
-  shadow_atlas_valid_ = true;
-  shadow_atlas_world_gen_ = world_generation_;
+  sp_timer.maybe_log(shadow_drawn_, shadow_cars_);
+  shadow_atlas_valid_ = true, shadow_atlas_world_gen_ = world_generation_;
 }
 
 void Showroom::record_shadow_car(VkCommandBuffer cmd, const float* m, VkDescriptorSet cascade_set) {
@@ -1071,9 +1007,8 @@ void Showroom::record_shadow_car(VkCommandBuffer cmd, const float* m, VkDescript
   vkCmdBindIndexBuffer(cmd, index_buffer_.buffer, 0, VK_INDEX_TYPE_UINT32);
   vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, shadow_car_);
   vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_layout_, 0, 1, &set, 0, nullptr);
-#ifdef __ANDROID__
   const auto& shadow_src = (!far_draws_.empty() && !hub_room_active_) ? far_draws_ : draws_;
-  if (shadow_body_count_ > 0 && !hub_room_active_) {
+  if (shadow_body_count_ > 0 && !hub_room_active_ && !cockpit_camera_active_) {
     ShowroomPush bpush{};
     if (m) multiply(m, shadow_body_model_, bpush.model);
     else std::memcpy(bpush.model, shadow_body_model_, sizeof(bpush.model));
@@ -1092,10 +1027,8 @@ void Showroom::record_shadow_car(VkCommandBuffer cmd, const float* m, VkDescript
     }
     return;
   }
-#else
-  const auto& shadow_src = draws_;
-#endif
-  for (const auto& d : shadow_src) {
+  const auto& fallback_src = draws_;
+  for (const auto& d : fallback_src) {
     if (d.glass || d.detached || d.is_blur_rim || (!cockpit_camera_active_ && d.cockpit_role >= 0))
       continue;  // skip glass, detached, blur_rim, non-cockpit cabin parts
     if (have_drive_lod1_ && !cockpit_camera_active_ && !hub_room_active_ && (d.lod_group == 1u || d.lod_group == 3u)) continue;   // cast car shadows from compact LOD1 + wheels

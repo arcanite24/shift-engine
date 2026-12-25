@@ -2,6 +2,7 @@
 #include "renderer_internal.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -10,6 +11,7 @@
 
 #include "bloom_down_frag_spv.h"
 #include "bloom_up_frag_spv.h"
+#include "post_composite_vert_spv.h"
 #include "post_frag_spv.h"
 #include "post_vert_spv.h"
 
@@ -23,28 +25,32 @@ struct VirtualMirrorHookState {
 
 std::mutex g_vmirror_mutex;
 std::unordered_map<const Renderer*, VirtualMirrorHookState> g_vmirror_map;
-
+std::atomic<bool> g_vmirror_active_fast{false};
+std::atomic<const Renderer*> g_vmirror_owner_fast{nullptr};
+void refresh_vmirror_fast() {
+  const Renderer* owner = nullptr;
+  for (const auto& [k, v] : g_vmirror_map)
+    if (v.view != VK_NULL_HANDLE && v.active) owner = k;
+  g_vmirror_owner_fast.store(owner, std::memory_order_release);
+  g_vmirror_active_fast.store(owner != nullptr, std::memory_order_release);
+}
 }  // namespace
-
 namespace detail {
-
 void register_virtual_mirror(const Renderer* r, VkImageView view) {
   std::lock_guard<std::mutex> lock(g_vmirror_mutex);
-  auto& st = g_vmirror_map[r];
-  st.view = view;
+  g_vmirror_map[r].view = view;
+  refresh_vmirror_fast();
 }
-
 void unregister_virtual_mirror(const Renderer* r) {
   std::lock_guard<std::mutex> lock(g_vmirror_mutex);
   g_vmirror_map.erase(r);
+  refresh_vmirror_fast();
 }
-
 void set_virtual_mirror_active(const Renderer* r, bool active) {
   std::lock_guard<std::mutex> lock(g_vmirror_mutex);
-  auto it = g_vmirror_map.find(r);
-  if (it != g_vmirror_map.end()) it->second.active = active;
+  if (auto it = g_vmirror_map.find(r); it != g_vmirror_map.end()) it->second.active = active;
+  refresh_vmirror_fast();
 }
-
 }  // namespace detail
 
 void Renderer::set_post_lut(std::span<const uint8_t> rgba, uint32_t size) {
@@ -58,9 +64,6 @@ void Renderer::set_post_lut(std::span<const uint8_t> rgba, uint32_t size) {
 
 bool Renderer::ensure_lut_image(uint32_t size, std::string& error) {
   if (size < 2 || size > 65) return false;
-  // Sub-volume fast path: any LUT <= lut_tex_extent_ (pre-allocated 33^3) uploads directly
-  // into [0..size-1]^3 via per-slot staging in record_post() with ZERO wait_idle() and
-  // ZERO submit_once() stalls.
   if (lut3d_.image && size <= lut_tex_extent_) {
     lut_image_size_ = size;
     return true;
@@ -91,7 +94,6 @@ bool Renderer::ensure_lut_image(uint32_t size, std::string& error) {
   VK_TRY(vkCreateImageView(device_, &view, nullptr, &lut3d_.view), "vkCreateImageView (3D LUT)");
   lut_tex_extent_ = alloc_ext;
   lut_image_size_ = size;
-  // Defer layout transition to the frame's own command buffer in record_post() (no submit_once stall).
   lut_needs_layout_init_ = true;
   if (post_pool_ && post_sampler_) {
     std::vector<VkDescriptorImageInfo> imgs(kPostSetCount);
@@ -127,7 +129,7 @@ bool Renderer::rebuild_post_final_pipeline(std::string& error) {
     return vkCreateShaderModule(device_, &info, nullptr, &module);
   };
   VkShaderModule vert = VK_NULL_HANDLE, frag = VK_NULL_HANDLE;
-  VK_TRY(make_module(kPost_vert_spv, sizeof(kPost_vert_spv), vert), "post vertex shader");
+  VK_TRY(make_module(kPost_composite_vert_spv, sizeof(kPost_composite_vert_spv), vert), "post vertex shader");
   if (make_module(kPost_frag_spv, sizeof(kPost_frag_spv), frag) != VK_SUCCESS) {
     vkDestroyShaderModule(device_, vert, nullptr);
     error = "post fragment shader failed";
@@ -313,7 +315,8 @@ bool Renderer::create_post(std::string& error) {
         vkCmdClearColorImage(cmd, lum_adapt_[i].image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &init_lum, 1, &range);
         image_barrier(cmd, lum_adapt_[i].image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                       VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_CLEAR_BIT,
-                      VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                      VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                      VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
                       VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
       }
     });
@@ -348,9 +351,11 @@ bool Renderer::create_post(std::string& error) {
       {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
       {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
       {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
-      {3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+      {3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+       nullptr},
       {4, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
-      {5, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+      {5, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 1, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+       nullptr},
       {6, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
       {7, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
       {8, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
@@ -362,7 +367,7 @@ bool Renderer::create_post(std::string& error) {
   set.bindingCount = 13;
   set.pBindings = bindings;
   VK_TRY(vkCreateDescriptorSetLayout(device_, &set, nullptr, &post_set_layout_), "post set layout");
-  VkPushConstantRange push{VK_SHADER_STAGE_FRAGMENT_BIT, 0, 128};
+  VkPushConstantRange push{VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 128};
   VkPipelineLayoutCreateInfo layout{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
   layout.setLayoutCount = 1;
   layout.pSetLayouts = &post_set_layout_;
@@ -411,8 +416,10 @@ bool Renderer::create_post(std::string& error) {
     info.pCode = code;
     return vkCreateShaderModule(device_, &info, nullptr, &module);
   };
-  VkShaderModule vert = VK_NULL_HANDLE, frag = VK_NULL_HANDLE, frag_bdown = VK_NULL_HANDLE, frag_bup = VK_NULL_HANDLE;
+  VkShaderModule vert = VK_NULL_HANDLE, vert_comp = VK_NULL_HANDLE, frag = VK_NULL_HANDLE, frag_bdown = VK_NULL_HANDLE,
+                 frag_bup = VK_NULL_HANDLE;
   VK_TRY(make_module(kPost_vert_spv, sizeof(kPost_vert_spv), vert), "post vertex shader");
+  VK_TRY(make_module(kPost_composite_vert_spv, sizeof(kPost_composite_vert_spv), vert_comp), "post composite vertex");
   VK_TRY(make_module(kPost_frag_spv, sizeof(kPost_frag_spv), frag), "post fragment shader");
   VK_TRY(make_module(kBloom_down_frag_spv, sizeof(kBloom_down_frag_spv), frag_bdown), "bloom down shader");
   VK_TRY(make_module(kBloom_up_frag_spv, sizeof(kBloom_up_frag_spv), frag_bup), "bloom up shader");
@@ -459,14 +466,24 @@ bool Renderer::create_post(std::string& error) {
   const VkFormat formats[8] = {lum_fmt, bfmt, bfmt, color_format_, VK_FORMAT_R8G8B8A8_UNORM, color_format_,
                                VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R8G8B8A8_UNORM};
   const VkShaderModule fmods[8] = {frag, frag_bdown, frag_bup, frag, frag, frag, frag, frag};
+#ifdef __ANDROID__
+  const VkSpecializationInfo* fspecs[8] = {&quarter_spec, &fast_spec, &fast_spec, nullptr,
+                                           nullptr,       &fast_spec, &fast_spec, &fast_drs_spec};
+#else
   const VkSpecializationInfo* fspecs[8] = {&quarter_spec, nullptr, nullptr, nullptr, nullptr, &fast_spec, &fast_spec,
                                            &fast_drs_spec};
+#endif
   VkPipelineShaderStageCreateInfo stages[8][2]{};
   VkPipelineRenderingCreateInfo render_infos[8]{};
   VkGraphicsPipelineCreateInfo infos[8]{};
   for (int i = 0; i < 8; ++i) {
-    stages[i][0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vert,
-                    "main", nullptr};
+    stages[i][0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+                    nullptr,
+                    0,
+                    VK_SHADER_STAGE_VERTEX_BIT,
+                    (fmods[i] == frag) ? vert_comp : vert,
+                    "main",
+                    nullptr};
     stages[i][1] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT,
                     fmods[i], "main", fspecs[i]};
     render_infos[i] = {VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
@@ -496,10 +513,7 @@ bool Renderer::create_post(std::string& error) {
   post_final_fast_ = pipes[5];
   post_final_sdr_fast_ = pipes[6];
   post_final_sdr_fast_drs_ = pipes[7];
-  vkDestroyShaderModule(device_, vert, nullptr);
-  vkDestroyShaderModule(device_, frag, nullptr);
-  vkDestroyShaderModule(device_, frag_bdown, nullptr);
-  vkDestroyShaderModule(device_, frag_bup, nullptr);
+  for (VkShaderModule m : {vert, vert_comp, frag, frag_bdown, frag_bup}) vkDestroyShaderModule(device_, m, nullptr);
   VK_TRY(result, "post pipelines");
   return true;
 }
@@ -558,14 +572,9 @@ void Renderer::record_post(VkCommandBuffer cmd, VkImageView final_view, VkPipeli
     set4(u.vig_top_rot, std::cos(s.vig_top_rot), std::sin(s.vig_top_rot), s.vig_top_feather, float(lut_tex_extent_));
     set4(u.vig_bot_col, s.vig_bot_color[0], s.vig_bot_color[1], s.vig_bot_color[2], s.vig_bot_opacity);
     set4(u.vig_bot_geom, s.vig_bot_center[0], s.vig_bot_center[1], s.vig_bot_radius[0], s.vig_bot_radius[1]);
-    set4(u.vig_bot_rot, std::cos(s.vig_bot_rot), std::sin(s.vig_bot_rot), s.vig_bot_feather, 0.0f);
-    {
-      bool vm_on = false;
-      std::lock_guard<std::mutex> lock(g_vmirror_mutex);
-      auto it = g_vmirror_map.find(this);
-      if (it != g_vmirror_map.end()) vm_on = (it->second.view != VK_NULL_HANDLE && it->second.active);
-      u.vig_bot_rot[3] = vm_on ? 1.0f : 0.0f;
-    }
+    const bool vm_on = g_vmirror_active_fast.load(std::memory_order_acquire) &&
+                       g_vmirror_owner_fast.load(std::memory_order_acquire) == this;
+    set4(u.vig_bot_rot, std::cos(s.vig_bot_rot), std::sin(s.vig_bot_rot), s.vig_bot_feather, vm_on ? 1.0f : 0.0f);
     set4(u.texel_size, aw ? 1.0f / float(aw) : 1.0f / 1280.0f, ah ? 1.0f / float(ah) : 1.0f / 720.0f, s.time_sec,
          stochastic_jitter());
     // Gate raster screen-space passes off when hardware RT is active (matches renderer_frame.cpp,
@@ -588,8 +597,8 @@ void Renderer::record_post(VkCommandBuffer cmd, VkImageView final_view, VkPipeli
                                 : graphics_.contact_shadows == modern::ContactShadows::kHigh    ? 0.85f
                                 : graphics_.contact_shadows == modern::ContactShadows::kUltra   ? 0.95f
                                                                                                 : 0.0f;
-    const bool vel_mblur_ready =
-        (graphics_.velocity_blur != modern::VelocityBlur::kOff) && mblur_neighbor_.view && motion_vec_.view;
+    const bool vel_mblur_ready = s.motion_blur && (graphics_.velocity_blur != modern::VelocityBlur::kOff) &&
+                                 mblur_neighbor_.view && motion_vec_.view;
     u.sota_p[0] = float(int(graphics_.tonemapper));
     u.sota_p[1] = sscs_strength;
     u.sota_p[2] = vel_mblur_ready ? float(modern::velocity_blur_taps(graphics_.velocity_blur)) : 0.0f;
@@ -612,9 +621,9 @@ void Renderer::record_post(VkCommandBuffer cmd, VkImageView final_view, VkPipeli
     u.display_p[0] = !need_hdr_stage ? display_brightness_offset_ : 0.0f;
     // tonemapWeightRange 1D vertical auto-exposure band (SPEC-SKY-AND-TOD §8.1):
     // cockpit camera (keys {0, 9, 50, 65}) -> (0.25, 0.40) windshield band; exterior -> (0.0, 0.0) uniform.
-    const bool cockpit_exposure = (s.exp_keys[2] >= 35.0f && s.exp_keys[1] >= 7.0f);
-    u.display_p[1] = cockpit_exposure ? 0.25f : 0.0f;
-    u.display_p[2] = cockpit_exposure ? 0.40f : 0.0f;
+    const float cockpit_w = std::clamp((s.exp_keys[2] - 13.0f) / 37.0f, 0.0f, 1.0f);
+    u.display_p[1] = 0.25f * cockpit_w;
+    u.display_p[2] = 0.40f * cockpit_w;
     u.display_p[3] = (vp_uv_sc < 0.999f) ? vp_uv_sc : 0.0f;
     for (int k = 0; k < 4; ++k) u.screen_fade[k] = std::clamp(s.screen_fade_rgba[k], 0.0f, 1.0f);
     if (post_optical_mapped_) {
@@ -701,7 +710,8 @@ void Renderer::record_post(VkCommandBuffer cmd, VkImageView final_view, VkPipeli
   static_assert(sizeof(push) == 128);
   const auto color_stage = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
   const auto color_write = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
-  const auto read_stage = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+  const auto read_stage = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
+                          VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
   const auto read = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
   auto to_read = [&](const Image& i) {
     image_barrier(cmd, i.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
@@ -732,7 +742,8 @@ void Renderer::record_post(VkCommandBuffer cmd, VkImageView final_view, VkPipeli
     const uint32_t opt_dyn_off = uint32_t(slot_ * kOpticalUboStride);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, post_layout_, 0, 1, &set, 1, &opt_dyn_off);
     push.mode[0] = mode, push.mode[1] = dx, push.mode[2] = dy, push.mode[3] = mw;
-    vkCmdPushConstants(cmd, post_layout_, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof push, &push);
+    vkCmdPushConstants(cmd, post_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof push,
+                       &push);
     vkCmdDraw(cmd, 3, 1, 0, 0);
     if (draw_inline_ui && inline_ui_pipe && inline_ui_xform) {
       draw_ui_in_pass(cmd, inline_ui_pipe, inline_ui_xform);
@@ -743,11 +754,9 @@ void Renderer::record_post(VkCommandBuffer cmd, VkImageView final_view, VkPipeli
   // hdr_ was transitioned to SHADER_READ_ONLY_OPTIMAL in record_scene before SSR/Volumetrics.
 
   // 1. Adaptive auto-exposure: 16x16 centre-weighted reduction -> 1x1 temporal adaptation.
-  // On Android 120 Hz, update eye adaptation every 2nd frame with doubled alpha
-  // to drop 2 tiny TBDR render passes + 6 barriers on odd frames.
 #ifdef __ANDROID__
-  const bool run_lum_update = s.auto_exposure && (lum_reset_ || (frames_submitted_ & 1ull) == 0ull);
-  const float eff_adapt_alpha = lum_reset_ ? 1.0f : std::min(1.0f, safe_adapt_alpha * 2.0f);
+  const bool run_lum_update = s.auto_exposure && (lum_reset_ || (frames_submitted_ & 3ull) == 0ull);
+  const float eff_adapt_alpha = lum_reset_ ? 1.0f : std::min(1.0f, safe_adapt_alpha * 4.0f);
 #else
   const bool run_lum_update = s.auto_exposure;
   const float eff_adapt_alpha = lum_reset_ ? 1.0f : safe_adapt_alpha;
@@ -801,11 +810,7 @@ void Renderer::record_post(VkCommandBuffer cmd, VkImageView final_view, VkPipeli
                   VK_ACCESS_2_TRANSFER_WRITE_BIT, read_stage, read);
   }
 
-  // 2. Physically-Based 6-level Jimenez / Dual-Kawase bloom pyramid:
-  //    Mip 0: 13-tap Karis-averaged anti-firefly prefilter -> Mips 1..5: 13-tap progressive downsample
-  //    Mips 5->0: 9-tap 3x3 tent-filter progressive upsample combine (11 passes vs 19 Gaussian passes).
-  //    Temporal bloom_persist feeds back mip-0 bright-pass stored in the otherwise-unused `bloom_b_[5]`
-  //    slot (upgraded to mip-0 extent on first bloom frame) instead of 6-mip upsampled `bloom_b_[0]`.
+  // 2. Physically-Based Jimenez / Dual-Kawase bloom pyramid.
   if (s.bloom && bloom_a_[0].image && bloom_b_[0].image && post_bloom_down_ && post_bloom_up_) {
     Image& persist_img = bloom_b_[5].image ? bloom_b_[5] : bloom_b_[0];
     // On first bloom frame (or after resize), clear & transition persist target to SHADER_READ_ONLY_OPTIMAL
@@ -822,7 +827,13 @@ void Renderer::record_post(VkCommandBuffer cmd, VkImageView final_view, VkPipeli
                     VK_ACCESS_2_TRANSFER_WRITE_BIT, read_stage, read);
     }
     // Downsample mip 0 (Karis average + soft-knee prefilter + temporal bloom_persist from previous mip-0 bright-pass).
+#ifdef __ANDROID__
+    constexpr uint32_t kActiveBloomLevels = 4u;
+    const float raw_persist = 0.0f;
+#else
+    constexpr uint32_t kActiveBloomLevels = kBloomLevels;
     const float raw_persist = std::clamp(finite_or(s.bloom_persist, 0.0f), 0.0f, 0.35f);
+#endif
     const bool use_persist = raw_persist > 0.005f;
     const float safe_persist = (bloom_prev_valid_ && use_persist) ? raw_persist : 0.0f;
     to_write(bloom_a_[0]);
@@ -831,9 +842,6 @@ void Renderer::record_post(VkCommandBuffer cmd, VkImageView final_view, VkPipeli
     pass(bloom_a_[0].view, bloom_w_[0], bloom_h_[0], post_bloom_down_, post_sets_[2], 0.0f,
          1.0f / float(std::max(1u, render_width_)), 1.0f / float(std::max(1u, render_height_)), safe_persist);
     push.abc[0] = saved_abc0;
-
-    // Save mip-0 bright-pass into bloom_b_[5] for next frame's bloom_persist feedback via
-    // direct vkCmdCopyImage directly from COLOR_ATTACHMENT_OPTIMAL (avoids redundant 3rd barrier).
     if (use_persist && bloom_b_[5].image) {
       image_barrier(cmd, bloom_a_[0].image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                     VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, color_stage, color_write, VK_PIPELINE_STAGE_2_COPY_BIT,
@@ -856,38 +864,25 @@ void Renderer::record_post(VkCommandBuffer cmd, VkImageView final_view, VkPipeli
     } else {
       to_read(bloom_a_[0]);
     }
-
     const bool retail_bloom_profile =
         (graphics_.tonemapper == modern::Tonemapper::kHable) &&
         (graphics_.ssao == modern::SsaoQuality::kOff) &&
         (graphics_.ssr == modern::SsrQuality::kOff) &&
         (graphics_.volumetric_fog == modern::VolumetricFog::kOff);
-
-    const uint32_t down_levels = kBloomLevels;
-    for (uint32_t k = 1; k < down_levels; ++k) {
+    for (uint32_t k = 1; k < kActiveBloomLevels; ++k) {
       to_write(bloom_a_[k]);
       pass(bloom_a_[k].view, bloom_w_[k], bloom_h_[k], post_bloom_down_, post_sets_[2 + k], float(k),
            1.0f / float(std::max(1u, bloom_w_[k - 1])), 1.0f / float(std::max(1u, bloom_h_[k - 1])), 0.0f);
       to_read(bloom_a_[k]);
     }
-
     float mip_w[kBloomLevels];
-    float w_sum = 0.0f;
-    for (uint32_t k = 0; k < 4u; ++k) {
-      mip_w[k] = std::max(s.bloom_weights[k], 0.0f);
-      w_sum += mip_w[k];
-    }
-    const float w4 = std::max(s.bloom_weights[4], 0.0f);
-    mip_w[4] = w4 * 0.65f;
-    mip_w[5] = w4 * 0.35f;
-    w_sum += w4;
-    const float bloom_pyramid_scale =
-        retail_bloom_profile ? 0.2f : ((w_sum > 1e-4f) ? (1.0f / w_sum) : (1.0f / float(kBloomLevels)));
-    const float tent_radius = retail_bloom_profile ? 1.0f : 1.15f;
-    for (int k = int(kBloomLevels) - 2; k >= 0; --k) {
+    float bloom_pyramid_scale = 0.0f, tent_radius = 1.0f;
+    detail::compute_bloom_pyramid_weights(s.bloom_weights, kActiveBloomLevels, retail_bloom_profile, mip_w,
+                                          bloom_pyramid_scale, tent_radius);
+    for (int k = int(kActiveBloomLevels) - 2; k >= 0; --k) {
       const uint32_t set_idx = 8u + uint32_t((int(kBloomLevels) - 2) - k);
       const float w_cur = mip_w[k] * bloom_pyramid_scale;
-      const float w_prev = (k == int(kBloomLevels) - 2) ? (mip_w[k + 1] * bloom_pyramid_scale) : 1.0f;
+      const float w_prev = (k == int(kActiveBloomLevels) - 2) ? (mip_w[k + 1] * bloom_pyramid_scale) : 1.0f;
       to_write(bloom_b_[k]);
       pass(bloom_b_[k].view, bloom_w_[k], bloom_h_[k], post_bloom_up_, post_sets_[set_idx], w_cur,
            tent_radius / float(std::max(1u, bloom_w_[k + 1])), tent_radius / float(std::max(1u, bloom_h_[k + 1])),
@@ -900,8 +895,6 @@ void Renderer::record_post(VkCommandBuffer cmd, VkImageView final_view, VkPipeli
   } else if (bloom_b_[0].image && !bloom_zero_cleared_) {
     bloom_prev_valid_ = false;
     bloom_zero_cleared_ = true;
-    // Clear bloom_b_[0] to black once when bloom is disabled so uninitialized VRAM
-    // can never leak into the composite pass as a white flash.
     const VkClearColorValue zero_col{{0.0f, 0.0f, 0.0f, 0.0f}};
     const VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
     image_barrier(cmd, bloom_b_[0].image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
@@ -916,20 +909,25 @@ void Renderer::record_post(VkCommandBuffer cmd, VkImageView final_view, VkPipeli
   }
 
   // 3. Final composite (scene + McGuire MBlur + XeGTAO + SSCS + bloom -> exposure -> selected tonemapper -> LUT -> display).
-  const bool use_fast_post =
-      (graphics_.ssao == modern::SsaoQuality::kOff) &&
-      (graphics_.contact_shadows == modern::ContactShadows::kOff) &&
-      (graphics_.ssr == modern::SsrQuality::kOff) &&
-      (graphics_.volumetric_fog == modern::VolumetricFog::kOff) &&
-      (graphics_.velocity_blur == modern::VelocityBlur::kOff) &&
-      (graphics_.tonemapper == modern::Tonemapper::kHable);
+  const bool no_opt_fx = (!s.motion_blur || s.motion_blur_strength <= 0.005f) && (!s.dof || s.dof_max_blur <= 0.005f) &&
+                         !s.backdrop_blur &&
+                         (!s.god_rays || s.sun_visibility <= 0.01f || s.god_ray_strength <= 0.005f) &&
+                         (!s.lens_flare || s.lens_flare_strength <= 0.005f || s.sun_visibility <= 0.01f) &&
+                         !(g_vmirror_active_fast.load(std::memory_order_acquire) &&
+                           g_vmirror_owner_fast.load(std::memory_order_acquire) == this);
+  const bool use_fast_post = no_opt_fx && graphics_.ssao == modern::SsaoQuality::kOff &&
+                             graphics_.contact_shadows == modern::ContactShadows::kOff &&
+                             graphics_.ssr == modern::SsrQuality::kOff &&
+                             graphics_.volumetric_fog == modern::VolumetricFog::kOff &&
+                             (!s.motion_blur || graphics_.velocity_blur == modern::VelocityBlur::kOff) &&
+                             graphics_.tonemapper == modern::Tonemapper::kHable;
   VkPipeline comp_pipe = pipe;
   if (use_fast_post) {
     if (pipe == post_final_ && post_final_fast_) comp_pipe = post_final_fast_;
-    else if (pipe == post_final_sdr_) {
-      if (vp_uv_sc < 0.999f && post_final_sdr_fast_drs_) comp_pipe = post_final_sdr_fast_drs_;
-      else if (post_final_sdr_fast_) comp_pipe = post_final_sdr_fast_;
-    }
+    else if (pipe == post_final_sdr_)
+      comp_pipe = (vp_uv_sc < 0.999f && post_final_sdr_fast_drs_)
+                      ? post_final_sdr_fast_drs_
+                      : (post_final_sdr_fast_ ? post_final_sdr_fast_ : pipe);
   }
   pass(final_view, aw, ah, comp_pipe, post_sets_[13], 2, 0, 0, s.vignette_amount,
        inline_ui_pipe != VK_NULL_HANDLE);

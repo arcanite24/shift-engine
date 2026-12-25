@@ -33,6 +33,7 @@ class WorldPvsLodGpuBuffer {
   bool upload(VmaAllocator allocator, const std::vector<DrawPvsLodGpu>& lods, uint64_t frames_submitted = 0u,
               uint64_t frames_completed = 0u);
   VkBuffer buffer() const { return active_ >= 0 ? slots_[size_t(active_)].buffer : VK_NULL_HANDLE; }
+  uint64_t buffer_generation() const { return buffer_gen_; }
   uint32_t count() const { return count_; }
 
  private:
@@ -47,6 +48,7 @@ class WorldPvsLodGpuBuffer {
   std::vector<Slot> slots_;
   int active_ = -1;
   uint32_t count_ = 0;
+  uint64_t buffer_gen_ = 0;
 };
 
 }  // namespace carview

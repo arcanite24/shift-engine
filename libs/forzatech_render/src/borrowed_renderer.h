@@ -49,6 +49,10 @@ class BorrowedVulkanBridge {
   static bool record_borrowed_frame(Renderer& r, LumReadbackState& lum, const ShiftRenderTargetDesc& target,
                                     const FrameConstants& fc, bool want_motion_vectors, bool hud_only_diff,
                                     ShiftRenderFrameOutput& out, std::string& error);
+  static bool record_hud_overlay(Renderer& r, const ShiftRenderTargetDesc& target, std::string& error);
+  static bool readback_resolved_depth(Renderer& r, uint32_t& out_w, uint32_t& out_h, std::vector<float>& out_raw_depth,
+                                      std::string& error);
+  static void get_shadow_config(const Renderer& r, uint32_t& out_size, uint32_t& out_cascades);
   static void apply_quality_preset(modern::GraphicsSettings& g, uint8_t preset, uint8_t rt_mode, uint32_t msaa);
 
  private:

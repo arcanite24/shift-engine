@@ -1,6 +1,7 @@
 // Unified Showroom-backed SceneHost implementation (title-agnostic core).
 #include "render/scene_host.h"
 #include "render/showroom_damage_deform.h"
+#include "render/showroom_mirror_override.h"
 
 #include <algorithm>
 #include <array>
@@ -431,6 +432,8 @@ void SceneHost::set_frame_state(const float view_proj[16], const std::array<floa
   primary_->set_hub_room_active(showroom_interior_);
   primary_->set_tod(eff_tod, moon_phase_, real_time_sec, eye[1]);
   primary_->set_virtual_mirror_enabled(mirror_enabled_);
+  update_showroom_mirror_from_world(primary_.get(), mirror_enabled_, guest_mirror_valid_, guest_mirror_vp_,
+                                    guest_mirror_eye_, M_d, M_inv_d);
 
   ShowroomFrame frame = primary_->frame();
   std::memcpy(frame.view_projection, vp_model, sizeof(vp_model));
@@ -455,6 +458,7 @@ void SceneHost::set_frame_state(const float view_proj[16], const std::array<floa
   apply_material_lighting_to_frame(frame, showroom_interior_ || (tod_state != nullptr));
   primary_->set_frame(frame);
 
+  primary_->set_driver_visible(!showroom_interior_);
   if (have_player) {
     const auto& p0 = cars[0];
     apply_car_wheels(*primary_, p0);
@@ -465,7 +469,6 @@ void SceneHost::set_frame_state(const float view_proj[16], const std::array<floa
     primary_->set_rotor_heat(p0.brake_glow_front, p0.brake_glow_rear);
     primary_->set_animated_car_parts(p0.active_aero_deploy, p0.headlights_on ? 1.0f : 0.0f, real_time_sec, dt);
     primary_->set_articulated_panels(p0.hood_open, p0.door_left_open, p0.door_right_open, p0.trunk_open);
-    primary_->set_driver_visible(!showroom_interior_);
     primary_->set_cockpit_telemetry({.gear = p0.gear,
                                      .speed_mps = p0.speed_mps,
                                      .handbrake_active = p0.handbrake_on,
@@ -531,19 +534,17 @@ void SceneHost::clear_cockpit_gauge_3d() {
   cockpit_gauge_.clear();
 }
 
-void SceneHost::set_rearview_mirror(bool enabled, const float /*mirror_vp*/[16],
-                                    const std::array<float, 3>& /*mirror_eye*/,
+void SceneHost::set_rearview_mirror(bool enabled, const float mirror_vp[16], const std::array<float, 3>& mirror_eye,
                                     const std::array<float, 4>& /*ndc_rect*/) {
   mirror_enabled_ = enabled;
+  store_guest_mirror_vp(enabled, mirror_vp, mirror_eye, guest_mirror_valid_, guest_mirror_vp_, guest_mirror_eye_);
   if (primary_) primary_->set_virtual_mirror_enabled(enabled);
 }
 
 void SceneHost::set_skidmarks(std::span<const world::SkidVertex> asphalt_skids,
                               std::span<const world::SkidVertex> rut_skids) {
   if (!primary_ || !vfx_initialized_) return;
-  skid_asphalt_scratch_.assign(asphalt_skids.begin(), asphalt_skids.end());
-  skid_rut_scratch_.assign(rut_skids.begin(), rut_skids.end());
-  primary_->set_skidmarks(skid_asphalt_scratch_, skid_rut_scratch_);
+  primary_->set_skidmarks(asphalt_skids, rut_skids);
 }
 
 void SceneHost::set_particles(std::span<const world::ParticleSprite> alpha_particles,
@@ -576,8 +577,8 @@ bool SceneHost::init_spectator_atlas(const world::SpectatorCatalog& cat, std::st
 }
 
 void SceneHost::set_spectator_mesh(std::span<const world::SpectatorVertex> verts,
-                                   std::span<const std::array<float, 4>> shadow_discs) {
-  crowd_spectators_ = verts.size() / 3u;
+                                   std::span<const std::array<float, 4>> shadow_discs, uint32_t visible_spectators) {
+  crowd_spectators_ = (visible_spectators != ~uint32_t(0u)) ? visible_spectators : shadow_discs.size();
   if (primary_) primary_->set_external_spectator_mesh(verts, shadow_discs);
 }
 
@@ -678,7 +679,10 @@ void SceneHost::shutdown() {
   set_active_studio_interior_lighting(nullptr);
   clear_world_light_fixtures(this);
   clear_vfs_car_paint(this);
-  if (primary_) primary_->set_instances({});
+  if (primary_) {
+    clear_showroom_mirror_override(primary_.get());
+    primary_->set_instances({});
+  }
   cockpit_gauge_.shutdown();
   for (auto& slot : cars_) {
     for (auto& g : slot.guests) {
@@ -692,14 +696,15 @@ void SceneHost::shutdown() {
   overlay_.clear();
   showcase_pgeo_verts_.clear();
   showcase_transformed_.clear();
-  world_chunk_count_ = 0;
-  crowd_spectators_ = 0;
-  vfx_initialized_ = false;
-  world_glows_synced_ = false;
+  world_chunk_count_ = crowd_spectators_ = 0;
+  vfx_initialized_ = world_glows_synced_ = has_xpr_cubemap_ = has_last_frame_time_ = false;
   last_streamed_glow_gen_ = 0u;
-  has_xpr_cubemap_ = false;
-  has_last_frame_time_ = false;
   mat_lighting_.reset();
+}
+
+void SceneHost::commit_primed_world(double ox, double oz, size_t chunk_count) {
+  world_origin_x_ = ox, world_origin_z_ = oz, world_chunk_count_ = chunk_count;
+  if (primary_) primary_->set_world_glows(collect_world_light_glows(this, ox, oz));
 }
 
 void build_vulkan_camera_vp_with_up(const std::array<float, 3>& eye, const std::array<float, 3>& target,
@@ -727,19 +732,16 @@ void build_rearview_mirror_camera(const drive::Vehicle& car, float aspect, float
   const drive::Quat rot = car.orientation();
   const drive::Vec3 offset = drive::rotate(rot, {0.0, 1.38, -1.65});
   out_eye = {float(pos.x + offset.x), float(pos.y + offset.y), float(pos.z + offset.z)};
-  const drive::Vec3 fwd_d = drive::rotate(rot, {0.0, 0.0, 1.0});
-  const drive::Vec3 up_d = drive::rotate(rot, {0.0, 1.0, 0.0});
-  auto norm3 = [](std::array<float, 3> v) -> std::array<float, 3> {
-    const float l = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
-    return l > 1e-6f ? std::array<float, 3>{v[0] / l, v[1] / l, v[2] / l} : std::array<float, 3>{0.0f, 0.0f, 1.0f};
+  const auto norm3 = [](const drive::Vec3& v) -> std::array<float, 3> {
+    const float l = float(std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z));
+    return l > 1e-6f ? std::array<float, 3>{float(v.x) / l, float(v.y) / l, float(v.z) / l}
+                     : std::array<float, 3>{0, 0, 1};
   };
-  const auto fwd = norm3({float(fwd_d.x), float(fwd_d.y), float(fwd_d.z)});
-  const auto cup = norm3({float(up_d.x), float(up_d.y), float(up_d.z)});
-  const auto rear = norm3({-fwd[0] - cup[0] * 0.045f, -fwd[1] - cup[1] * 0.045f, -fwd[2] - cup[2] * 0.045f});
-  const std::array<float, 3> target{out_eye[0] + rear[0] * 40.0f, out_eye[1] + rear[1] * 40.0f,
-                                    out_eye[2] + rear[2] * 40.0f};
-  const float safe_aspect = (std::isfinite(aspect) && aspect > 0.1f) ? aspect : 4.0f;
-  build_vulkan_camera_vp(out_eye, target, 52.0f, safe_aspect, 0.35f, 900.0f, out_vp);
+  const auto fwd = norm3(drive::rotate(rot, {0.0, 0.0, 1.0})), cup = norm3(drive::rotate(rot, {0.0, 1.0, 0.0}));
+  const auto rear = norm3({-fwd[0] - cup[0] * 0.045, -fwd[1] - cup[1] * 0.045, -fwd[2] - cup[2] * 0.045});
+  build_vulkan_camera_vp(out_eye,
+                         {out_eye[0] + rear[0] * 40.0f, out_eye[1] + rear[1] * 40.0f, out_eye[2] + rear[2] * 40.0f},
+                         52.0f, (std::isfinite(aspect) && aspect > 0.1f) ? aspect : 4.0f, 0.35f, 900.0f, out_vp);
 }
 
 }  // namespace carview

@@ -5,6 +5,7 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <filesystem>
 #include <string>
 #include <string_view>
@@ -141,7 +142,36 @@ class SnapshotMatrix {
     return idx >= 0 && size_t(idx) < defs_.size() ? &defs_[size_t(idx)] : nullptr;
   }
 
+  // Lock-free guest-authoritative 22-category gain override (TU4 CAudioDynamics).
+  void set_auth_category_gains(const float* gains, size_t count);
+  void clear_auth_category_gains();
+  bool auth_mix_active() const { return auth_mix_.active.load(std::memory_order_acquire); }
+  float auth_category_gain(size_t ci) const { return auth_mix_.gains[ci].load(std::memory_order_relaxed); }
+
  private:
+  struct AuthMixMirror {
+    std::atomic<bool> active{false};
+    std::array<std::atomic<float>, kCategories> gains{};
+    AuthMixMirror() {
+      for (auto& g : gains) g.store(1.0f, std::memory_order_relaxed);
+    }
+    AuthMixMirror(const AuthMixMirror& o) {
+      active.store(o.active.load(std::memory_order_relaxed), std::memory_order_relaxed);
+      for (size_t i = 0; i < kCategories; ++i) {
+        gains[i].store(o.gains[i].load(std::memory_order_relaxed), std::memory_order_relaxed);
+      }
+    }
+    AuthMixMirror& operator=(const AuthMixMirror& o) {
+      if (this != &o) {
+        active.store(o.active.load(std::memory_order_relaxed), std::memory_order_relaxed);
+        for (size_t i = 0; i < kCategories; ++i) {
+          gains[i].store(o.gains[i].load(std::memory_order_relaxed), std::memory_order_relaxed);
+        }
+      }
+      return *this;
+    }
+  };
+  AuthMixMirror auth_mix_{};
   enum class Phase : uint8_t { kIdle, kFadeIn, kHold, kReturnFade };
   struct Cell {
     float current = 1.0f;

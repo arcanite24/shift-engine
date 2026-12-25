@@ -17,6 +17,13 @@ class Roads;
 namespace carview {
 struct MapProfileStyle;
 
+// Exact TU4 HUD minimap perspective camera constants (fov_y = 55 deg, pitch = 20 deg down, car NDC y = -0.313045).
+inline constexpr double kMinimapCotHalfFov = 1.92098213;
+inline constexpr double kMinimapCosPitch = 0.93969262;
+inline constexpr double kMinimapCotSinPitch = 0.65701458;
+inline constexpr double kMinimapCarNdcY = 0.313045;
+inline constexpr double kMinimapBaseRangeM = 179.778;
+
 struct MinimapPoint {
   float x;  // Right of the player in units of the radar radius.
   float y;  // Below the player in units of the radar radius.
@@ -28,6 +35,7 @@ class DrivingMinimapProjection {
   DrivingMinimapProjection(double x, double z, double heading_rad, double range_m);
 
   MinimapPoint project(double x, double z) const;
+  bool unproject_radar(float rx, float ry, double& out_x, double& out_z) const;
   std::array<float, 2> to_radar(MinimapPoint point, float cx, float cy, float radius) const;
   float pixels_per_meter(float radius) const;
   double x() const { return x_; }

@@ -1,0 +1,125 @@
+#version 450
+// carview: lean single-channel R32F 2-dispatch LDS SPD Hi-Z depth pyramid generator
+// used when SSR is off (halves Hi-Z storage & texture bandwidth while keeping exact FP32 Reverse-Z).
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform sampler2D src_tex;
+layout(set = 0, binding = 1, r32f) writeonly uniform image2D dst_mip0;
+layout(set = 0, binding = 2, r32f) writeonly uniform image2D dst_mip1;
+layout(set = 0, binding = 3, r32f) writeonly uniform image2D dst_mip2;
+layout(set = 0, binding = 4, r32f) writeonly uniform image2D dst_mip3;
+layout(set = 0, binding = 5, r32f) writeonly uniform image2D dst_mip4;
+
+layout(push_constant) uniform Push {
+  uvec2 src_size;
+  uvec2 dst_size;
+  uint reverse_z;
+  uint pass_idx;
+} p;
+
+shared float s_a[16][16];
+shared float s_b[8][8];
+
+float combine_r(float a, float b, bool rev) { return rev ? min(a, b) : max(a, b); }
+
+void main() {
+  const uvec2 lid = gl_LocalInvocationID.xy;
+  const uvec2 gid = gl_WorkGroupID.xy;
+  const uvec2 dst = gl_GlobalInvocationID.xy;
+  const bool rev = (p.reverse_z != 0u);
+
+  float v = rev ? 1.0 : 0.0;
+  if (p.pass_idx == 0u) {
+    if (dst.x < p.dst_size.x && dst.y < p.dst_size.y) {
+      const uint x0 = (dst.x * p.src_size.x) / p.dst_size.x;
+      const uint y0 = (dst.y * p.src_size.y) / p.dst_size.y;
+      const uint x1 = min(p.src_size.x - 1u, max(x0, ((dst.x + 1u) * p.src_size.x + p.dst_size.x - 1u) / p.dst_size.x - 1u));
+      const uint y1 = min(p.src_size.y - 1u, max(y0, ((dst.y + 1u) * p.src_size.y + p.dst_size.y - 1u) / p.dst_size.y - 1u));
+      if (x1 > x0 && y1 > y0) {
+        const vec2 inv_src = 1.0 / vec2(p.src_size);
+        for (uint y = y0; y <= y1; y += 2u) {
+          const uint gy = (y + 1u <= y1) ? y : (y1 - 1u);
+          for (uint x = x0; x <= x1; x += 2u) {
+            const uint gx = (x + 1u <= x1) ? x : (x1 - 1u);
+            const vec4 g = textureGather(src_tex, vec2(float(gx) + 1.0, float(gy) + 1.0) * inv_src, 0);
+            const float gv = rev ? min(min(g.x, g.y), min(g.z, g.w)) : max(max(g.x, g.y), max(g.z, g.w));
+            v = combine_r(v, gv, rev);
+          }
+        }
+      } else {
+        for (uint y = y0; y <= y1; ++y)
+          for (uint x = x0; x <= x1; ++x)
+            v = combine_r(v, texelFetch(src_tex, ivec2(int(x), int(y)), 0).r, rev);
+      }
+      imageStore(dst_mip0, ivec2(dst), vec4(v, 0.0, 0.0, 0.0));
+    }
+    s_a[lid.y][lid.x] = v;
+    memoryBarrierShared();
+    barrier();
+    if (lid.x < 8u && lid.y < 8u) {
+      float r = combine_r(combine_r(s_a[lid.y * 2u][lid.x * 2u], s_a[lid.y * 2u][lid.x * 2u + 1u], rev),
+                          combine_r(s_a[lid.y * 2u + 1u][lid.x * 2u], s_a[lid.y * 2u + 1u][lid.x * 2u + 1u], rev), rev);
+      imageStore(dst_mip1, ivec2(gid * 8u + lid), vec4(r, 0.0, 0.0, 0.0));
+      s_b[lid.y][lid.x] = r;
+    }
+    memoryBarrierShared();
+    barrier();
+    if (lid.x < 4u && lid.y < 4u) {
+      float r = combine_r(combine_r(s_b[lid.y * 2u][lid.x * 2u], s_b[lid.y * 2u][lid.x * 2u + 1u], rev),
+                          combine_r(s_b[lid.y * 2u + 1u][lid.x * 2u], s_b[lid.y * 2u + 1u][lid.x * 2u + 1u], rev), rev);
+      imageStore(dst_mip2, ivec2(gid * 4u + lid), vec4(r, 0.0, 0.0, 0.0));
+      s_a[lid.y][lid.x] = r;
+    }
+    memoryBarrierShared();
+    barrier();
+    if (lid.x < 2u && lid.y < 2u) {
+      float r = combine_r(combine_r(s_a[lid.y * 2u][lid.x * 2u], s_a[lid.y * 2u][lid.x * 2u + 1u], rev),
+                          combine_r(s_a[lid.y * 2u + 1u][lid.x * 2u], s_a[lid.y * 2u + 1u][lid.x * 2u + 1u], rev), rev);
+      imageStore(dst_mip3, ivec2(gid * 2u + lid), vec4(r, 0.0, 0.0, 0.0));
+      s_b[lid.y][lid.x] = r;
+    }
+    memoryBarrierShared();
+    barrier();
+    if (lid.x == 0u && lid.y == 0u) {
+      float r = combine_r(combine_r(s_b[0][0], s_b[0][1], rev), combine_r(s_b[1][0], s_b[1][1], rev), rev);
+      imageStore(dst_mip4, ivec2(gid), vec4(r, 0.0, 0.0, 0.0));
+    }
+  } else {
+    if (lid.x < 16u && lid.y < 8u) {
+      const ivec2 base = ivec2(lid * 2u);
+      float r = combine_r(combine_r(texelFetch(src_tex, base, 0).r, texelFetch(src_tex, base + ivec2(1, 0), 0).r, rev),
+                          combine_r(texelFetch(src_tex, base + ivec2(0, 1), 0).r, texelFetch(src_tex, base + ivec2(1, 1), 0).r, rev), rev);
+      imageStore(dst_mip0, ivec2(lid), vec4(r, 0.0, 0.0, 0.0));
+      s_a[lid.y][lid.x] = r;
+    }
+    memoryBarrierShared();
+    barrier();
+    if (lid.x < 8u && lid.y < 4u) {
+      float r = combine_r(combine_r(s_a[lid.y * 2u][lid.x * 2u], s_a[lid.y * 2u][lid.x * 2u + 1u], rev),
+                          combine_r(s_a[lid.y * 2u + 1u][lid.x * 2u], s_a[lid.y * 2u + 1u][lid.x * 2u + 1u], rev), rev);
+      imageStore(dst_mip1, ivec2(lid), vec4(r, 0.0, 0.0, 0.0));
+      s_b[lid.y][lid.x] = r;
+    }
+    memoryBarrierShared();
+    barrier();
+    if (lid.x < 4u && lid.y < 2u) {
+      float r = combine_r(combine_r(s_b[lid.y * 2u][lid.x * 2u], s_b[lid.y * 2u][lid.x * 2u + 1u], rev),
+                          combine_r(s_b[lid.y * 2u + 1u][lid.x * 2u], s_b[lid.y * 2u + 1u][lid.x * 2u + 1u], rev), rev);
+      imageStore(dst_mip2, ivec2(lid), vec4(r, 0.0, 0.0, 0.0));
+      s_a[lid.y][lid.x] = r;
+    }
+    memoryBarrierShared();
+    barrier();
+    if (lid.x < 2u && lid.y == 0u) {
+      float r = combine_r(combine_r(s_a[0][lid.x * 2u], s_a[0][lid.x * 2u + 1u], rev),
+                          combine_r(s_a[1][lid.x * 2u], s_a[1][lid.x * 2u + 1u], rev), rev);
+      imageStore(dst_mip3, ivec2(lid.x, 0), vec4(r, 0.0, 0.0, 0.0));
+      s_b[0][lid.x] = r;
+    }
+    memoryBarrierShared();
+    barrier();
+    if (lid.x == 0u && lid.y == 0u) {
+      imageStore(dst_mip4, ivec2(0, 0), vec4(combine_r(s_b[0][0], s_b[0][1], rev), 0.0, 0.0, 0.0));
+    }
+  }
+}

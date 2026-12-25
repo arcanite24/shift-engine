@@ -2,9 +2,14 @@
 // external spectator atlas/mesh binding, and extra scene render hooks.
 #include "showroom_internal.h"
 
+#include "render/car_shadow_spans.h"
+#include "render/spectator_gpu_buffer.h"
+#include "render/spectator_prepack.h"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstring>
 #include <vector>
 
 namespace carview {
@@ -55,6 +60,14 @@ bool Showroom::reload_car(const std::filesystem::path& bake_dir, const std::stri
     return false;
   }
   if (!load(bake_dir, car, options, error)) return false;
+#ifdef __ANDROID__
+  const bool skip_interior_sh = true;
+#else
+  const bool skip_interior_sh = false;
+#endif
+  const auto& ssrc = !far_draws_.empty() ? far_draws_ : draws_;
+  rebuild_car_shadow_spans(ssrc, indices_, guest_, have_drive_lod1_, skip_interior_sh, shadow_body_first_,
+                           shadow_body_count_, shadow_body_model_, shadow_wheel_slices_);
   return upload_reloaded_car_gpu(error);
 }
 
@@ -69,6 +82,14 @@ bool Showroom::reload_car_from_bakes(cars::bake::Bake car, cars::bake::Bake whee
                        options, error)) {
     return false;
   }
+#ifdef __ANDROID__
+  const bool skip_interior_sh = true;
+#else
+  const bool skip_interior_sh = false;
+#endif
+  const auto& ssrc = !far_draws_.empty() ? far_draws_ : draws_;
+  rebuild_car_shadow_spans(ssrc, indices_, guest_, have_drive_lod1_, skip_interior_sh, shadow_body_first_,
+                           shadow_body_count_, shadow_body_model_, shadow_wheel_slices_);
   return upload_reloaded_car_gpu(error);
 }
 
@@ -160,7 +181,9 @@ bool Showroom::upload_spectator_atlas(const world::SpectatorCatalog& cat, std::s
   if (!upload_texture(&bt, true, spectator_atlas_, error)) return false;
 
   if (!spectator_set_ && !allocate_world_set(spectator_set_, error)) return false;
-  if (!spectator_buf_.ready()) {
+  constexpr uint32_t kInitialStagedSpecVerts = 262144u;
+  if (!spectator_gpu_buffer::init(this, r_.allocator_, VkDeviceSize(kInitialStagedSpecVerts) * sizeof(WorldVertex)) &&
+      !spectator_buf_.ready()) {
     if (!create_dyn_buffer(spectator_buf_, VkDeviceSize(kMaxSpectatorVerts) * sizeof(WorldVertex), error)) {
       return false;
     }
@@ -225,22 +248,43 @@ uint32_t Showroom::pack_spectator_buffer(std::span<const world::SpectatorVertex>
                                          uint32_t& out_solid, uint32_t& out_shadow) {
   out_solid = 0u;
   out_shadow = 0u;
-  if (!spectator_buf_.ready() || verts.empty()) return 0u;
-  const uint32_t max_v = uint32_t(spectator_buf_.cap / sizeof(WorldVertex));
+  const bool use_staged = external_spectators_active_ && spectator_gpu_buffer::has_device_buffer(this);
+  if ((!use_staged && !spectator_buf_.ready()) || verts.empty()) return 0u;
   const uint32_t max_sh = uint32_t(shadow_discs.size()) * 6u;
+  uint32_t max_v = use_staged ? kMaxSpectatorVerts : uint32_t(spectator_buf_.cap / sizeof(WorldVertex));
   const uint32_t spec_cap = (max_v > max_sh) ? (max_v - max_sh) : max_v;
   const uint32_t n = (uint32_t(std::min(verts.size(), size_t(spec_cap))) / 3u) * 3u;
   if (n == 0u) return 0u;
 
-  uint32_t solid_n = n;
-  while (solid_n >= 3u && verts[solid_n - 1u].rgba[3] == 254u) solid_n -= 3u;
-  out_solid = solid_n;
-
-  auto* dst = static_cast<WorldVertex*>(spectator_buf_.data());
+  WorldVertex* dst = nullptr;
+  if (use_staged) {
+    const VkDeviceSize want_bytes =
+        VkDeviceSize(std::min<uint32_t>(n + max_sh, kMaxSpectatorVerts)) * sizeof(WorldVertex);
+    VkDeviceSize cap_bytes = 0u;
+    void* ptr = spectator_gpu_buffer::acquire_write_ptr(
+        this, r_.allocator_, want_bytes, [this](std::function<void()> fn) { retire(std::move(fn)); }, cap_bytes);
+    if (!ptr || cap_bytes < VkDeviceSize(n) * sizeof(WorldVertex)) return 0u;
+    dst = static_cast<WorldVertex*>(ptr);
+    max_v = uint32_t(cap_bytes / sizeof(WorldVertex));
+  } else {
+    dst = static_cast<WorldVertex*>(spectator_buf_.data());
+  }
   const double ox = world_origin_[0];
   const double oz = world_origin_[1];
-  world::pack_spectator_world_verts(verts.data(), dst, n, ox, oz);
-  for (uint32_t i = solid_n; i < n; ++i) dst[i].colour[3] = 255u;
+  static_assert(sizeof(WorldVertex) == kPackedSpectatorVertBytes);
+  static_assert(offsetof(WorldVertex, colour) + 3u == kPackedSpectatorAlphaByteOffset);
+  const auto* pre = current_prepacked_spectator();
+  if (pre && pre->world_verts && pre->vert_count == n &&
+      spectator_prepack_origin_matches(pre->origin_x, pre->origin_z, ox, oz)) {
+    out_solid = pre->solid_count;
+    std::memcpy(dst, pre->world_verts, size_t(n) * sizeof(WorldVertex));
+  } else {
+    uint32_t solid_n = n;
+    while (solid_n >= 3u && verts[solid_n - 1u].rgba[3] == 254u) solid_n -= 3u;
+    out_solid = solid_n;
+    world::pack_spectator_world_verts(verts.data(), dst, n, ox, oz);
+    for (uint32_t i = solid_n; i < n; ++i) dst[i].colour[3] = 255u;
+  }
 
   uint32_t shadow_verts = 0u;
   if (world_alpha_ && !shadow_discs.empty()) {
@@ -287,7 +331,11 @@ uint32_t Showroom::pack_spectator_buffer(std::span<const world::SpectatorVertex>
     }
   }
   out_shadow = shadow_verts;
-  ++spectator_buf_.ver;
+  if (use_staged) {
+    spectator_gpu_buffer::commit(this, VkDeviceSize(n + shadow_verts) * sizeof(WorldVertex));
+  } else {
+    ++spectator_buf_.ver;
+  }
   return n;
 }
 

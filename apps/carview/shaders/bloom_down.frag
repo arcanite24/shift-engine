@@ -31,6 +31,7 @@ layout(push_constant) uniform Post {
 
 layout(location = 0) in highp vec2 v_uv;
 layout(location = 0) out vec4 out_color;
+layout(constant_id = 0) const bool kMobileFast = false;
 
 // Must stay bit-identical to eval_auto_exposure() in post.frag so bloom bright-pass
 // and final filmic tonemapping share exact exposure math (including negative EVs).
@@ -92,6 +93,23 @@ void main() {
   highp vec2 base_uv = v_uv * uv_sc;
   highp vec2 uv_lo = max(d * 0.5, vec2(0.0005));
   highp vec2 uv_hi = max(vec2(uv_sc) - uv_lo, uv_lo);
+
+  if (kMobileFast) {
+    // 5-tap bilinear box/diamond downsample (full 4x4 texel coverage, 2.6x fewer fetches on Adreno).
+    vec3 g = sample_src(base_uv, uv_lo, uv_hi);
+    vec3 c0 = sample_src(base_uv + vec2(-d.x,  d.y), uv_lo, uv_hi);
+    vec3 c1 = sample_src(base_uv + vec2( d.x,  d.y), uv_lo, uv_hi);
+    vec3 c2 = sample_src(base_uv + vec2(-d.x, -d.y), uv_lo, uv_hi);
+    vec3 c3 = sample_src(base_uv + vec2( d.x, -d.y), uv_lo, uv_hi);
+    vec3 avg = g * 0.20 + (c0 + c1 + c2 + c3) * 0.20;
+    if (mip == 0) {
+      highp float exp_scale = eval_auto_exposure();
+      out_color = vec4(retail_bloom_threshold(avg, exp_scale), 1.0);
+    } else {
+      out_color = vec4(max(avg, vec3(0.0)), 1.0);
+    }
+    return;
+  }
 
   // Jimenez 13-tap overlapping box/cross filter pattern:
   //   a . b . c

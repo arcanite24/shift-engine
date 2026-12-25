@@ -231,7 +231,10 @@ bool load_retail_texture(const std::shared_ptr<RetailHudAssetHost::State>& st, c
   uint32_t w = decoded.levels[0].width;
   uint32_t h = decoded.levels[0].height;
   auto rgba = std::move(decoded.levels[0].rgba);
-  downsample_rgba_if_large(w, h, rgba, 512u);
+  // Keep thin horizontal HUD pill/tape masks (e.g. 1024x32 HUDPill01..03, 1024x64 CrispTapeSkills/SmudgeTape01)
+  // at native 1:1 resolution so retail alpha speckles and distressed edges remain sharp.
+  const uint32_t max_dim = (std::min(w, h) <= 128u) ? 1024u : 512u;
+  downsample_rgba_if_large(w, h, rgba, max_dim);
   return carview::ui::atlas_image(path, w, h, rgba, uv);
 }
 
@@ -374,8 +377,11 @@ bool RetailHudAssetHost::init(const shift::vfs::VirtualFileSystem& vfs) {
   carview::set_ui_textures(
       [st](const std::string& path, std::array<float, 4>& uv) { return load_retail_texture(st, path, uv); });
   carview::set_ui_scenes([st](const std::string& name) { return load_retail_scene(st, name); });
-  ready_ = (carview::ui_scene(kHudScene) != nullptr);
+  const fh1::UiScene* hud_scene = carview::ui_scene(kHudScene);
+  ready_ = (hud_scene != nullptr);
   if (ready_) {
+    std::unordered_set<std::string> seen_tex;
+    std::array<float, 4> warm_uv{};
     state_->hud_screen = std::make_unique<carview::SceneScreen>(kHudScene);
     if (state_->hud_screen && state_->hud_screen->ok()) {
       build_gauge_cache(*state_->hud_screen, state_->gauge_cache);
@@ -383,15 +389,17 @@ bool RetailHudAssetHost::init(const shift::vfs::VirtualFileSystem& vfs) {
       // Pre-warm all 947_HUD textures during background init so first gauge/prompt/race
       // draw never stalls the render thread on ZIP/.xds decompression.
       const auto& sd = state_->hud_screen->scene();
-      std::array<float, 4> dummy_uv{};
-      std::unordered_set<std::string> seen;
       if (const auto* scene = sd.scene()) {
         for (int i = 0; i < int(scene->nodes.size()); ++i) {
           const std::string tk = sd.texture_key_of(i);
-          if (!tk.empty() && seen.insert(tk).second) (void)carview::ui_texture(tk, dummy_uv);
+          if (!tk.empty() && seen_tex.insert(tk).second) (void)carview::ui_texture(tk, warm_uv);
         }
       }
-      (void)carview::ui_texture("CONTROLLER/X_BUTTON", dummy_uv);
+      if (seen_tex.insert("CONTROLLER/X_BUTTON").second) (void)carview::ui_texture("CONTROLLER/X_BUTTON", warm_uv);
+    }
+    for (const fh1::UiObject& obj : hud_scene->objects) {
+      if (obj.kind != fh1::UiObjectKind::kTexture || obj.path.empty()) continue;
+      if (seen_tex.insert(obj.path).second) (void)carview::ui_texture(obj.path, warm_uv);
     }
     // Pre-warm and cache minimap icon sheets during background init so no ZIP/.xds decode or map lookup runs mid-drive.
     state_->has_minimap_icon_uv =

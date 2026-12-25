@@ -9,6 +9,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "fh1data/worker_pool.h"
 #include "render/texture_swizzle.h"
 #include "render/world_lights.h"
 #include "runtime/asset_audit.h"
@@ -84,6 +85,81 @@ class WorldTextureCollector {
         out_(out),
         out_used_(out_used),
         resident_check_(resident_check) {}
+
+  void prefetch_parallel(std::span<const world::WorldVisualBatch> batches, std::span<const size_t> order) {
+    struct Req {
+      SlotKey key;
+      uint32_t id = 0;
+      std::string hint;
+      bool srgb = true;
+      bool use_header_gamma = false;
+    };
+    std::vector<Req> reqs;
+    std::unordered_map<SlotKey, size_t, SlotKeyHash> seen;
+    auto add = [&](uint32_t id, const std::string& hint, bool srgb, bool use_header_gamma = false) {
+      if (id == 0u && hint.empty()) return;
+      const SlotKey key{id, world_key_, shift::core::lower_ascii(hint), srgb};
+      if (cache_.count(key) || seen.count(key)) return;
+      if (resident_check_) {
+        const uint32_t existing = find_world_texture_record(key);
+        if (existing != kNoWorldTexture && resident_check_->has_or_queued_world_texture(existing)) {
+          cache_[key] = existing;
+          return;
+        }
+      }
+      seen.emplace(key, reqs.size());
+      reqs.push_back({key, id, hint, srgb, use_header_gamma});
+    };
+    for (size_t idx : order) {
+      const auto& b = batches[idx];
+      const bool is_water = (b.material_flags & world::kMatWater) != 0u;
+      add(b.tex_record_id, b.tex_member_hint, true);
+      add(b.layer_b_tex_id, b.layer_b_tex_hint, !(is_water || b.has_water_normal_b));
+      add(b.splat_tex_id, b.splat_tex_hint, false);
+      add(b.light_map_tex_id, b.light_map_tex_hint, true);
+      add(b.normal_map_tex_id, b.normal_map_tex_hint, false);
+      add(b.ao_map_tex_id, b.ao_map_tex_hint, false);
+      add(b.layer_c_tex_id, b.layer_c_tex_hint, true);
+      add(b.spec_map_tex_id, b.spec_map_tex_hint, false, true);
+      add(b.cubemap_tex_id, b.cubemap_tex_hint, true);
+    }
+    if (reqs.size() < 4u) return;
+    std::vector<std::shared_ptr<WorldTextureData>> decoded(reqs.size());
+    fh1::parallel_for(reqs.size(), [&](size_t i) {
+      const auto& rq = reqs[i];
+      ft360::WorldTexture wtex;
+      if (!backend_.read_world_texture(rq.id, rq.hint, wtex, nullptr) || wtex.blocks.levels.empty()) return;
+      auto td = std::make_shared<WorldTextureData>();
+      td->srgb = rq.use_header_gamma ? (wtex.format.gamma != 0) : rq.srgb;
+      td->cutout_alpha = int8_t(-1);
+      const std::string tname = !rq.key.hint.empty() ? rq.key.hint : ("wtex_" + std::to_string(rq.id));
+      td->texture = convert_world_texture_to_bake(wtex, tname, rq.srgb);
+      if (wtex.is_cubemap) {
+        td->is_cubemap = true;
+        for (size_t f = 0; f < 6u; ++f)
+          for (const auto& lvl : wtex.faces[f].levels) td->cube_faces[f].push_back({lvl.width, lvl.height, lvl.blocks});
+      }
+      decoded[i] = std::move(td);
+    });
+    constexpr size_t kMaxCollectorTextures = kMultiGameMaxWorldTextures;
+    for (size_t i = 0; i < reqs.size(); ++i) {
+      if (!decoded[i]) {
+        cache_[reqs[i].key] = kNoWorldTexture;
+        continue;
+      }
+      if (out_.textures.size() >= kMaxCollectorTextures) {
+        ++dropped_by_cap_;
+        cache_[reqs[i].key] = kNoWorldTexture;
+        continue;
+      }
+      const uint32_t rec = stable_world_texture_record(reqs[i].key);
+      decoded[i]->record = rec;
+      out_.textures.push_back(std::move(decoded[i]));
+      ++out_used_;
+      ++loaded_;
+      cache_[reqs[i].key] = rec;
+    }
+  }
 
   uint32_t resolve(uint32_t id, const std::string& hint, bool srgb, bool use_header_gamma = false) {
     if (id == 0u && hint.empty()) return kNoWorldTexture;
@@ -359,6 +435,7 @@ void append_batch_triangles(const world::WorldVisualBatch& b, uint32_t mat_idx, 
     out.material.push_back(mat_idx);
     out.instance.push_back(inst_pos);
     out.tri_rmb_member.push_back(b.rmb_member);
+    out.tri_world_oid.push_back(b.world_oid);
     if (!out.tri_pvs_lod.empty()) out.tri_pvs_lod.push_back(pvs_lod_idx);
     ++out_tris;
     if (is_led_panel || b.anim_flag == 5u) {
@@ -371,6 +448,7 @@ void append_batch_triangles(const world::WorldVisualBatch& b, uint32_t mat_idx, 
       out.material.push_back(mat_idx);
       out.instance.push_back(inst_pos);
       out.tri_rmb_member.push_back(b.rmb_member);
+      out.tri_world_oid.push_back(b.world_oid);
       if (!out.tri_pvs_lod.empty()) out.tri_pvs_lod.push_back(pvs_lod_idx);
       ++out_tris;
     }
@@ -559,9 +637,11 @@ bool build_world_triangles_from_batches(const world::IWorldBackend& backend,
   out_triangles.material.reserve(est_tris);
   out_triangles.instance.reserve(est_tris);
   out_triangles.tri_rmb_member.reserve(est_tris);
+  out_triangles.tri_world_oid.reserve(est_tris);
   out_triangles.materials.reserve(std::min<size_t>(order.size(), 2048u));
 
   WorldTextureCollector tex_collector(backend, out_triangles, out_xds_textures_used, resident_check);
+  if (!resident_check && order.size() >= 8u) tex_collector.prefetch_parallel(batches, order);
   std::unordered_map<MaterialKey, uint32_t, MaterialKeyHash> material_map;
   material_map.reserve(std::min<size_t>(order.size(), 2048u));
   std::vector<uint32_t> remap;

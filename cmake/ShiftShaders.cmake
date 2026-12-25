@@ -26,8 +26,8 @@ function(shift_ensure_carview_shaders out_generated_dir out_headers_var)
   set(carview_shaders
     car.vert car.frag showroom.vert showroom.frag showroom_opaque.frag mask.frag
     world.vert world.frag world_opaque.frag world_gpu.vert world_gpu.frag world_gpu_opaque.frag
-    world_tree_gpu.vert world_cull.comp tree_cull.comp hiz_gen.comp
-    post.vert post.frag bloom_down.frag bloom_up.frag ssao.frag sscs.frag ssr.frag volumetric.frag
+    world_tree_gpu.vert world_cull.comp tree_cull.comp hiz_gen.comp hiz_gen_r32.comp
+    post.vert post_composite.vert post.frag bloom_down.frag bloom_up.frag ssao.frag sscs.frag ssr.frag volumetric.frag
     fxaa.frag upscale.frag motion_vectors.frag mblur_tile.frag temporal_upscale.frag
     inspector_preview.frag hdr_output.frag shadow.frag
     ui.vert ui.frag ui_fast.vert ui_fast.frag ui4_mesh.vert ui4_mesh.frag ui_blur.frag
@@ -39,6 +39,21 @@ function(shift_ensure_carview_shaders out_generated_dir out_headers_var)
       rt_reflections.comp rt_shadows.comp rt_ao.comp rt_pathtrace.comp
       rt_svgf_temporal.comp rt_svgf_atrous.comp rt_composite.comp)
   endif()
+
+  set(shader_includes
+    "${shader_dir}/world_vert.glsl"
+    "${shader_dir}/world_frag.glsl"
+    "${shader_dir}/showroom_frag.glsl"
+    "${shader_dir}/rt_common.glsl"
+    "${shader_dir}/car_families/car_common.glsl"
+    "${shader_dir}/car_families/car_cockpit_family.glsl"
+    "${shader_dir}/car_families/car_paint_family.glsl"
+    "${shader_dir}/car_families/car_glass_lamp_family.glsl"
+    "${shader_dir}/car_families/car_rim_tyre_family.glsl"
+    "${shader_dir}/world_families/world_common.glsl"
+    "${shader_dir}/world_families/world_water_family.glsl"
+    "${shader_dir}/world_families/world_foliage_family.glsl"
+    "${shader_dir}/world_families/world_terrain_road_family.glsl")
 
   if(EMSCRIPTEN)
     if(DEFINED ENV{EMSDK_PYTHON} AND EXISTS "$ENV{EMSDK_PYTHON}")
@@ -83,18 +98,18 @@ function(shift_ensure_carview_shaders out_generated_dir out_headers_var)
           set(compile_args -O --target-env=vulkan1.3 -o "${spv}" "${source}")
           add_custom_command(OUTPUT "${spv}"
             COMMAND "${SHIFT_GLSL_COMPILER}" ${compile_args}
-            DEPENDS "${source}" "${shader_dir}/world_vert.glsl" "${shader_dir}/world_frag.glsl" "${shader_dir}/showroom_frag.glsl" "${shader_dir}/rt_common.glsl" VERBATIM)
+            DEPENDS "${source}" ${shader_includes} VERBATIM)
         elseif(SHIFT_SPIRV_OPT)
           set(compile_args -V --target-env vulkan1.3 -o "${spv}" "${source}")
           add_custom_command(OUTPUT "${spv}"
             COMMAND "${SHIFT_GLSL_COMPILER}" ${compile_args}
             COMMAND "${SHIFT_SPIRV_OPT}" -O "${spv}" -o "${spv}"
-            DEPENDS "${source}" "${shader_dir}/world_vert.glsl" "${shader_dir}/world_frag.glsl" "${shader_dir}/showroom_frag.glsl" "${shader_dir}/rt_common.glsl" VERBATIM)
+            DEPENDS "${source}" ${shader_includes} VERBATIM)
         else()
           set(compile_args -V --target-env vulkan1.3 -o "${spv}" "${source}")
           add_custom_command(OUTPUT "${spv}"
             COMMAND "${SHIFT_GLSL_COMPILER}" ${compile_args}
-            DEPENDS "${source}" "${shader_dir}/world_vert.glsl" "${shader_dir}/world_frag.glsl" "${shader_dir}/showroom_frag.glsl" "${shader_dir}/rt_common.glsl" VERBATIM)
+            DEPENDS "${source}" ${shader_includes} VERBATIM)
         endif()
       else()
         set(spv "${shader_dir}/prebuilt/${shader}.spv")

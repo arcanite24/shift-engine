@@ -75,10 +75,47 @@ struct ForzaTechMotionSync {
       std::memcpy(last_eye_d, frame.eye_d, sizeof(last_eye_d));
       has_last_vp = true;
     }
-    carview::BorrowedVulkanBridge::sync_stepped_motion_history(r, stepped, saved_prev_vp, saved_prev_scene, saved_valid,
-                                                               saved_post_prev_vp, saved_post_valid);
+    // Only replay previous-step VP on repeated frames for pure velocity motion blur.
+    // Temporal upscalers (FSR 2/3, DLSS, TAA) and motion-based Frame Gen require exact
+    // zero velocity on non-stepped frames so history is not warped into empty space.
+    if (frame.want_motion_vectors == 0u) {
+      carview::BorrowedVulkanBridge::sync_stepped_motion_history(r, stepped, saved_prev_vp, saved_prev_scene,
+                                                                 saved_valid, saved_post_prev_vp, saved_post_valid);
+    }
     // Normalize per-step screen velocity (proportional to step_dt_sec) to a retail 30 Hz shutter window.
     return std::clamp((1.0f / 30.0f) / std::max(step_dt_sec, 1.0f / 240.0f), 0.10f, 1.25f);
+  }
+
+  static void apply_clip_jitter(const double src_d[16], float jx_uv, float jy_uv, double dst_d[16], float dst_f[16]) {
+    const double jx2 = 2.0 * double(jx_uv);
+    const double jy2 = 2.0 * double(jy_uv);
+    for (int c = 0; c < 4; ++c) {
+      const double w = src_d[c * 4 + 3];
+      dst_d[c * 4 + 0] = src_d[c * 4 + 0] + jx2 * w;
+      dst_d[c * 4 + 1] = src_d[c * 4 + 1] + jy2 * w;
+      dst_d[c * 4 + 2] = src_d[c * 4 + 2];
+      dst_d[c * 4 + 3] = w;
+    }
+    for (int i = 0; i < 16; ++i) dst_f[i] = float(dst_d[i]);
+  }
+
+  static void remove_clip_jitter(const float src[16], float jx_uv, float jy_uv, float dst[16]) {
+    const float jx2 = 2.0f * jx_uv;
+    const float jy2 = 2.0f * jy_uv;
+    for (int c = 0; c < 4; ++c) {
+      const float w = src[c * 4 + 3];
+      dst[c * 4 + 0] = src[c * 4 + 0] - jx2 * w;
+      dst[c * 4 + 1] = src[c * 4 + 1] - jy2 * w;
+      dst[c * 4 + 2] = src[c * 4 + 2];
+      dst[c * 4 + 3] = w;
+    }
+  }
+
+  bool finalize_jittered_motion(carview::Renderer& r, const ShiftFrameDesc& frame, const float* mv_vp_jit,
+                                const float vp_jit_f[16], bool showroom_mode, bool has_tod) {
+    float mv_vp_unjit[16]{};
+    remove_clip_jitter(mv_vp_jit ? mv_vp_jit : vp_jit_f, frame.jitter_uv_x, frame.jitter_uv_y, mv_vp_unjit);
+    return finalize_frame_motion(r, frame, mv_vp_unjit, showroom_mode, has_tod);
   }
 
   bool finalize_frame_motion(carview::Renderer& r, const ShiftFrameDesc& frame, const float vp_model[16],

@@ -5,6 +5,7 @@
 #include "render/world_stream_metrics.h"
 #include "render/world_tangent_pack.h"
 #include "render/world_upload_scheduler.h"
+#include "render/world_upload_timing.h"
 #include "world_gpu_logic.h"
 
 #include <algorithm>
@@ -33,6 +34,20 @@ size_t hash_world_vertex(const WorldVertex& v) {
   uint64_t hash = 0;
   for (uint64_t word : words) hash = (hash ^ word) * 0x9e3779b97f4a7c15ull;
   return size_t(hash ^ (hash >> 32));
+}
+
+void append_filtered_prop_spans(std::vector<gpuworld::PropSpan>& raw_prop_spans,
+                                std::vector<gpuworld::PropSpan>& out_spans) {
+  constexpr uint32_t kMaxSmashableSpanIndices = 3000u * 3u, kMaxOidSpanIndices = 9000u * 3u;
+  out_spans.reserve(raw_prop_spans.size());
+  for (auto& sp : raw_prop_spans) {
+    const bool has_oid = (sp.world_oid != 0xFFFFFFFFu);
+    const float ex = sp.bmax[0] - sp.bmin[0], ey = sp.bmax[1] - sp.bmin[1], ez = sp.bmax[2] - sp.bmin[2];
+    if (sp.index_count == 0 || sp.index_count > (has_oid ? kMaxOidSpanIndices : kMaxSmashableSpanIndices) ||
+        std::max(ex, ez) > (has_oid ? 24.0f : 14.0f) || ey > (has_oid ? 30.0f : 24.0f))
+      continue;
+    out_spans.push_back(std::move(sp));
+  }
 }
 
 // Textured world: sky dome first, then opaque, cutout, and blended draws.
@@ -215,9 +230,11 @@ WorldGeometry build_textured_world(const WorldTriangles& world,
         const float gx = float(double(world.instance[t][0]) + world.origin_x), gy = world.instance[t][1],
                     gz = float(double(world.instance[t][2]) + world.origin_z);
         const int32_t tri_rmb = (t < world.tri_rmb_member.size()) ? world.tri_rmb_member[t] : -1;
+        const uint32_t tri_oid = (t < world.tri_world_oid.size()) ? world.tri_world_oid[t] : 0xFFFFFFFFu;
         const int64_t qk = (int64_t(std::llround(double(gx) * 100.0)) * 73856093ll) ^
                            (int64_t(std::llround(double(gy) * 100.0)) * 19349663ll) ^
-                           (int64_t(std::llround(double(gz) * 100.0)) * 83492791ll) ^ (int64_t(tri_rmb) * 2654435761ll);
+                           (int64_t(std::llround(double(gz) * 100.0)) * 83492791ll) ^
+                           (int64_t(tri_rmb) * 2654435761ll) ^ (int64_t(tri_oid) * 40503ll);
         if (!have_cur_prop || qk != cur_prop_qk ||
             raw_prop_spans.back().rel_index_offset + raw_prop_spans.back().index_count != tri_rel_idx) {
           gpuworld::PropSpan sp{};
@@ -225,6 +242,7 @@ WorldGeometry build_textured_world(const WorldTriangles& world,
           sp.gy = gy;
           sp.gz = gz;
           sp.rmb_member = tri_rmb;
+          sp.world_oid = tri_oid;
           sp.bmin[0] = sp.bmin[1] = sp.bmin[2] = 1e30f;
           sp.bmax[0] = sp.bmax[1] = sp.bmax[2] = -1e30f;
           sp.rel_index_offset = tri_rel_idx;
@@ -367,24 +385,7 @@ WorldGeometry build_textured_world(const WorldTriangles& world,
       }
       ++out.triangles;
     }
-    if (!raw_prop_spans.empty()) {
-      // Keep smashable-sized prop spans (<= 3000 tris, <= 14 m XZ, <= 24 m tall poles).
-      // Works identically regardless of shader fade flags (Max LOD, tall >=14 m poles, decals).
-      constexpr uint32_t kMaxSmashableSpanIndices = 3000u * 3u;
-      constexpr float kMaxSmashableSpanExtentXZ = 14.0f;
-      constexpr float kMaxSmashableSpanExtentY = 24.0f;
-      d.prop_spans.reserve(raw_prop_spans.size());
-      for (auto& sp : raw_prop_spans) {
-        const float ex = sp.bmax[0] - sp.bmin[0];
-        const float ey = sp.bmax[1] - sp.bmin[1];
-        const float ez = sp.bmax[2] - sp.bmin[2];
-        if (sp.index_count == 0 || sp.index_count > kMaxSmashableSpanIndices ||
-            std::max(ex, ez) > kMaxSmashableSpanExtentXZ || ey > kMaxSmashableSpanExtentY) {
-          continue;
-        }
-        d.prop_spans.push_back(std::move(sp));
-      }
-    }
+    if (!raw_prop_spans.empty()) append_filtered_prop_spans(raw_prop_spans, d.prop_spans);
     for (int i = 0; i < 3; ++i) d.box_min[i] -= reach, d.box_max[i] += reach;
     first = last;
     d.index_count = uint32_t(out.indices.size()) - d.first_index;
@@ -1164,16 +1165,6 @@ bool Showroom::submit_pending_world_upload(PendingWorld& p, bool allow_blocking_
     return true;
   }
   p.deferred_arena_place = false;
-  if (arena) {
-    // Undo extra d.shift added by place_world_arena() so d.box_min/max stay in p.staged's frame.
-    for (auto& d : p.staged.draws) {
-      if (!d.resident) continue;
-      for (int k = 0; k < 3; k += 2) {
-        d.box_min[k] -= d.shift[k / 2];
-        d.box_max[k] -= d.shift[k / 2];
-      }
-    }
-  }
   const VkBufferUsageFlags world_rt_flags =
       r_.rt_supported()
           ? (VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
@@ -1240,15 +1231,14 @@ bool Showroom::submit_pending_world_upload(PendingWorld& p, bool allow_blocking_
   const bool use_xfer = world_upload_scheduler::use_async_world_transfer(r_.transfer_queue_);
   VkQueue dst_q = use_xfer ? r_.transfer_queue_ : r_.queue_;
   std::mutex& dst_m = use_xfer ? r_.transfer_queue_mutex_ : r_.queue_mutex_;
-  VkResult submitted;
-  {
-    ScopedQueueLock qlock(&r_, use_xfer, dst_m);
-    submitted = vkQueueSubmit(dst_q, 1, &submit, p.fence);
-  }
-  if (submitted != VK_SUCCESS) {
-    vkDestroyFence(r_.device_, p.fence, nullptr), p.fence = VK_NULL_HANDLE, error = "world upload submit";
-    return false;
-  }
+  const VkResult submitted = world_upload_timing::submit_pending_cmd_timed(
+      r_, use_xfer, dst_q, dst_m, submit, p.fence,
+      arena ? world_upload_timing::sum_copy_bytes(arena_vertex_copies) : uint64_t(vb),
+      arena ? world_upload_timing::sum_copy_bytes(arena_index_copies) : uint64_t(ib),
+      fenced ? p.staged.textures.size() : 0u, arena ? (arena_vertex_copies.size() + arena_index_copies.size()) : 2u,
+      allow_blocking_reset);
+  if (submitted != VK_SUCCESS)
+    return vkDestroyFence(r_.device_, p.fence, nullptr), p.fence = VK_NULL_HANDLE, error = "world upload submit", false;
   return true;
 }
 
@@ -1259,14 +1249,16 @@ bool Showroom::begin_world(StagedWorld staged, std::string& error) {
   const bool fenced = staged.vertices && staged.indices && staged.texels;
   std::vector<std::shared_ptr<const WorldTextureData>> apart;
   for (size_t i = 0; i < staged.textures.size(); ++i)
-    if (!fenced || i >= staged.texel_ranges.size() || !staged.texel_ranges[i].second)
+    if (fenced && staged.textures[i] && staged.textures[i]->is_cubemap)
+      queue_deferred_world_texture(staged.textures[i]);
+    else if (!fenced || i >= staged.texel_ranges.size() || !staged.texel_ranges[i].second)
       apart.push_back(staged.textures[i]);
   if (!upload_world_textures(apart, error)) return false;
   auto p = std::make_unique<PendingWorld>();
   p->staged = std::move(staged);
   const bool had_world_before = !world_draws_.empty();
   const bool allow_reset = !had_world_before || std::hypot(p->staged.origin_x - world_origin_[0],
-                                                           p->staged.origin_z - world_origin_[1]) > 1800.0;
+                                                           p->staged.origin_z - world_origin_[1]) > 250.0;
   if (p->staged.vertices && p->staged.indices && !submit_pending_world_upload(*p, allow_reset, error)) {
     pending_world_ = std::move(p), drop_pending_world();
     return false;
@@ -1320,108 +1312,91 @@ bool Showroom::poll_world(bool wait, bool* swapped) {
   drop_fading_world(false);
   if (p.staged.arena && arena_on()) {
     const uint64_t tag = r_.frames_submitted();
+    const bool fade = !gpu_world_ && swap_fade_seconds_ > 0 && world_textured_ && !world_draws_.empty();
     thread_local std::vector<uint64_t> new_keys, old_keys;
-    new_keys.clear(), old_keys.clear();
-    if (new_keys.capacity() < p.staged.draws.size()) new_keys.reserve(p.staged.draws.size());
-    for (const auto& d : p.staged.draws)
-      if (d.resident) new_keys.push_back(d.key), arena_mark_draw_valid(d.key);
-    std::sort(new_keys.begin(), new_keys.end());
     install_world_prop_spans(p.staged);
-    if (old_keys.capacity() < world_draws_.size()) old_keys.reserve(world_draws_.size());
-    for (const auto& d : world_draws_)
-      if (d.resident) old_keys.push_back(d.key);
-    std::sort(old_keys.begin(), old_keys.end());
-    const bool fade = swap_fade_seconds_ > 0 && world_textured_ && !world_draws_.empty();
+    if (fade) {
+      new_keys.clear(), old_keys.clear();
+      new_keys.reserve(p.staged.draws.size()), old_keys.reserve(world_draws_.size());
+      for (const auto& d : p.staged.draws)
+        if (d.resident) arena_mark_draw_valid(d.key), new_keys.push_back(d.key);
+      for (const auto& d : world_draws_)
+        if (d.resident) old_keys.push_back(d.key);
+      std::sort(new_keys.begin(), new_keys.end()), std::sort(old_keys.begin(), old_keys.end());
+    } else {
+      for (uint64_t key : p.staged.uploaded_keys) arena_mark_draw_valid(key);
+    }
     fading_ = FadingWorld{}, fading_.arena = true;
     fading_.origin[0] = world_origin_[0], fading_.origin[1] = world_origin_[1],
     fading_.near_prop_reach = world_near_prop_reach_;
     if (fade) fading_.draws.reserve(world_draws_.size() / 4 + 16);
     for (auto& d : world_draws_) {
       if (!d.resident) continue;
-      if (fade && d.cull && !std::binary_search(new_keys.begin(), new_keys.end(), d.key)) {
+      if (fade && d.cull && !std::binary_search(new_keys.begin(), new_keys.end(), d.key))
         d.fade_in = false, fading_.draws.push_back(d);
-      } else
+      else
         arena_release_draw(d.key, tag);
     }
     auto old_draws = std::make_shared<std::vector<WorldGeometry::Draw>>(std::move(world_draws_));
     auto old_trees = std::make_shared<std::vector<StagedWorld::TreeRaw>>(std::move(world_trees_));
     world_draws_ = std::move(p.staged.draws);
     bool any_fade_in = false;
-    for (auto& d : world_draws_) {
-      d.fade_in = fade && d.resident && d.cull && !std::binary_search(old_keys.begin(), old_keys.end(), d.key);
-      any_fade_in = any_fade_in || d.fade_in;
+    if (fade) {
+      for (auto& d : world_draws_) {
+        d.fade_in = d.resident && d.cull && !std::binary_search(old_keys.begin(), old_keys.end(), d.key);
+        any_fade_in |= d.fade_in;
+      }
     }
     if (!fading_.draws.empty() || any_fade_in) fading_on_ = true, fade_start_ = std::chrono::steady_clock::now();
-    world_triangles_ = p.staged.triangles, world_textured_ = p.staged.textured,
+    world_triangles_ = p.staged.triangles, world_textured_ = p.staged.textured;
     world_near_prop_reach_ = std::max(kPropReach, p.staged.near_prop_reach);
     const bool origin_changed = (world_origin_[0] != p.staged.origin_x || world_origin_[1] != p.staged.origin_z);
     const bool trees_changed = !old_trees->empty() || !p.staged.trees.empty();
-    world_origin_[0] = p.staged.origin_x, world_origin_[1] = p.staged.origin_z,
+    world_origin_[0] = p.staged.origin_x, world_origin_[1] = p.staged.origin_z;
     world_trees_ = std::move(p.staged.trees);
-    reap([old_draws = std::move(old_draws), old_trees = std::move(old_trees)]() mutable {
-      old_draws.reset(), old_trees.reset();
-    });
+    reap([od = std::move(old_draws), ot = std::move(old_trees)]() mutable { od.reset(), ot.reset(); });
     ++world_generation_, world_upload_scheduler::note_published(this, true, origin_changed, trees_changed);
     if (origin_changed) gpu_world_->invalidate_hiz(), have_prev_vp_ = false;
     gpu_table_dirty_ = false;
     std::string table_error;
     if (!build_gpu_table(table_error)) add_note("world draw table: " + table_error);
+    bool over_budget = false;
     {
       std::lock_guard<std::mutex> lock(world_textures_mutex_);
       for (uint32_t rec : active_gpu_table_records_) world_lru_.touch(rec, world_frame_);
+      const auto wb = world_lru_.budget();
+      over_budget = (wb.max_bytes && world_lru_.total_bytes() > wb.max_bytes) ||
+                    (wb.max_count && world_lru_.count() > wb.max_count);
     }
     drop_pending_world();
-    evict_world_textures(), release_retired();
+    if (over_budget) evict_world_textures();
     if (swapped) *swapped = true;
     return true;
   }
   if (swap_fade_seconds_ > 0 && world_textured_ && p.staged.textured && world_vertices_.buffer && p.vertices.buffer) {
-    fading_.vertices = world_vertices_;
-    fading_.indices = world_indices_;
-    fading_.draws = std::move(world_draws_);
-    fading_.origin[0] = world_origin_[0];
-    fading_.origin[1] = world_origin_[1];
-    fading_.near_prop_reach = world_near_prop_reach_;
-    fading_on_ = true;
+    fading_.vertices = world_vertices_, fading_.indices = world_indices_, fading_.draws = std::move(world_draws_);
+    fading_.origin[0] = world_origin_[0], fading_.origin[1] = world_origin_[1];
+    fading_.near_prop_reach = world_near_prop_reach_, fading_on_ = true;
     fade_start_ = std::chrono::steady_clock::now();
   } else {
     retire([this, v = world_vertices_, i = world_indices_]() mutable {
-      recycle_world_buffer(v, false);
-      recycle_world_buffer(i, true);
+      recycle_world_buffer(v, false), recycle_world_buffer(i, true);
     });
   }
-  world_vertices_ = p.vertices;
-  world_indices_ = p.indices;
-  p.vertices = {};
-  p.indices = {};
+  world_vertices_ = p.vertices, world_indices_ = p.indices, p.vertices = {}, p.indices = {};
   if (world_vertices_.buffer) {
-    world_draws_ = std::move(p.staged.draws);
-    world_triangles_ = p.staged.triangles;
-    world_textured_ = p.staged.textured;
-    world_near_prop_reach_ = std::max(kPropReach, p.staged.near_prop_reach);
+    world_draws_ = std::move(p.staged.draws), world_triangles_ = p.staged.triangles;
+    world_textured_ = p.staged.textured, world_near_prop_reach_ = std::max(kPropReach, p.staged.near_prop_reach);
     std::lock_guard<std::mutex> lock(world_textures_mutex_);
     for (const auto& d : world_draws_) {
-      if (d.texture != kNoWorldTexture) world_lru_.touch(d.texture, world_frame_);
-      if (d.texture_b != kNoWorldTexture) world_lru_.touch(d.texture_b, world_frame_);
-      if (d.splat != kNoWorldTexture) world_lru_.touch(d.splat, world_frame_);
-      if (d.light_map != kNoWorldTexture) world_lru_.touch(d.light_map, world_frame_);
-      if (d.normal_map != kNoWorldTexture) world_lru_.touch(d.normal_map, world_frame_);
-      if (d.ao_map != kNoWorldTexture) world_lru_.touch(d.ao_map, world_frame_);
-      if (d.layer_c != kNoWorldTexture) world_lru_.touch(d.layer_c, world_frame_);
-      if (d.spec_map != kNoWorldTexture) world_lru_.touch(d.spec_map, world_frame_);
+      for (uint32_t rec : {d.texture, d.texture_b, d.splat, d.light_map, d.normal_map, d.ao_map, d.layer_c, d.spec_map})
+        if (rec != kNoWorldTexture) world_lru_.touch(rec, world_frame_);
     }
   } else {
-    world_draws_.clear();
-    world_triangles_ = 0;
-    world_near_prop_reach_ = kPropReach;
+    world_draws_.clear(), world_triangles_ = 0, world_near_prop_reach_ = kPropReach;
   }
-  world_origin_[0] = p.staged.origin_x;
-  world_origin_[1] = p.staged.origin_z;
-  ++world_generation_;
-  install_world_prop_spans(p.staged);
-  drop_pending_world();
-  evict_world_textures();
-  release_retired();
+  world_origin_[0] = p.staged.origin_x, world_origin_[1] = p.staged.origin_z, ++world_generation_;
+  install_world_prop_spans(p.staged), drop_pending_world(), evict_world_textures(), release_retired();
   if (swapped) *swapped = true;
   return true;
 }
@@ -1442,16 +1417,13 @@ void Showroom::drop_fading_world(bool now) {
   }
   fading_.draws.clear();
   if (now) {
-    r_.destroy_buffer(fading_.vertices);
-    r_.destroy_buffer(fading_.indices);
+    r_.destroy_buffer(fading_.vertices), r_.destroy_buffer(fading_.indices);
   } else {
     retire([this, v = fading_.vertices, i = fading_.indices]() mutable {
-      recycle_world_buffer(v, false);
-      recycle_world_buffer(i, true);
+      recycle_world_buffer(v, false), recycle_world_buffer(i, true);
     });
     evict_world_textures();
   }
-  fading_.vertices = {};
-  fading_.indices = {};
+  fading_.vertices = {}, fading_.indices = {};
 }
 }  // namespace carview

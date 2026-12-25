@@ -47,6 +47,7 @@ struct LoadedFizTile {
 
 struct StreamedPlacedProp {
   uint32_t mid = 0;
+  uint32_t oid = 0xFFFFFFFFu;
   uint8_t lod_rank = 3u;
   int64_t qx = 0;
   int64_t qz = 0;
@@ -168,6 +169,8 @@ struct OpenWorldStreamCache {
   void set_occupied_cells(const ft360::ColIndex& col_index);
   void set_active_route(int route);
   int active_route() const;
+  void set_guest_hidden_oids(std::shared_ptr<const std::vector<uint32_t>> sorted_oids);
+  static bool is_oid_hidden(const std::vector<uint32_t>* sorted_oids, uint32_t oid);
   void set_floor_y(float y);
   float floor_y() const;
   OpenWorldCacheStats stats() const;

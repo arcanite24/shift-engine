@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
 #include <condition_variable>
 #include <deque>
 #include <filesystem>
@@ -158,9 +159,16 @@ class AsyncCarStreamer {
         auto paint_ptr = std::make_shared<const carview::VfsCarPaint>(res.bundle.paint);
         const carview::VfsCarPaintScope paint_scope(opt, paint_ptr);
         std::string uerr;
+        // Keep CPU .carbin baking parallel across workers, but serialize guest
+        // GPU uploads so background car spawns never flood VMA and vkQueueSubmit
+        // with simultaneous multi-thread bursts.
+        bool uploaded = false;
         if (gs->load_from_bakes(res.bundle.car, res.bundle.wheel, res.bundle.tyre, res.bundle.tyre_textures,
-                                res.bundle.shared, opt, uerr) &&
-            gs->upload(uerr)) {
+                                res.bundle.shared, opt, uerr)) {
+          std::lock_guard<std::mutex> ulk(upload_mu_);
+          uploaded = !stopping_ && gs->upload(uerr);
+        }
+        if (uploaded) {
           if (!game_root.empty() && !res.bundle.stats.media_name.empty()) {
             std::string lamp_car = res.bundle.stats.media_name;
             if (lamp_car.size() > 5u && shift::core::iends_with_ascii(lamp_car, "_slod")) {
@@ -183,9 +191,10 @@ class AsyncCarStreamer {
   }
 
   std::mutex mu_;
+  std::mutex upload_mu_;
   std::condition_variable cv_;
   std::vector<std::thread> workers_;
-  bool stopping_ = false;
+  std::atomic<bool> stopping_{false};
   const shift::vfs::VirtualFileSystem* vfs_ = nullptr;
   const shift::catalog::IRacingCatalog* catalog_ = nullptr;
   carview::Renderer* renderer_ = nullptr;

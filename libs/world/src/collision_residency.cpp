@@ -44,11 +44,14 @@ bool OpenWorldBackend::gather_collision_snapshot_async(double focus_x, double fo
 
 bool OpenWorldBackend::commit_collision_snapshot(OpenWorldCollisionSnapshot&& snapshot) {
   if (!loaded_ || !snapshot.valid || !snapshot.ground || snapshot.active_route != active_route_) return false;
-  collision_residency::record_committed(this, snapshot.focus_x, snapshot.focus_z, snapshot.radius_m,
-                                        snapshot.active_route, snapshot.ground);
+  auto prev_reg = collision_residency::record_committed(this, snapshot.focus_x, snapshot.focus_z, snapshot.radius_m,
+                                                        snapshot.active_route, snapshot.ground);
   const drive::Ground* old_ground = collision_.ground();
-  collision_.set_ground(std::move(snapshot.ground));
+  auto old_mesh = collision_.swap_ground(std::move(snapshot.ground));
   if (old_ground && old_ground != collision_.ground()) AnimatedWorldSystem::clear_last_ground(old_ground);
+  // Hand the displaced MeshGround BVH back via snapshot.ground so callers dispose it off the render thread.
+  snapshot.ground = std::move(old_mesh);
+  (void)prev_reg;
   loaded_tiles_ = snapshot.loaded_fiz_tiles;
   return true;
 }

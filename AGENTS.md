@@ -12,11 +12,16 @@ Across **every title** (FH1, FH2, FM3, FM4) and **every subsystem** (shaders, li
   - **FH2 (TU2):** mounted disc + TU2 via `shift-re-tool explain`, TU2 Ghidra (`ghidra-mcp.py --game fh2`), and Lavender oracle observations.
 - If a formula cannot be proved from retail code/shaders/assets, **stop and trace it first** — never ship a heuristic approximation.
 
+## Promoted Primary Product — Full Modification Freedom in `shift-engine`
+
+- **Live `horizon1-recomp` (Pinyon Shift TU4) is the promoted primary product.** The standalone `carview` native port was an earlier experiment; do **not** treat standalone `carview` preservation, legacy `carview` world simulation, or past native-port assumptions as a barrier.
+- **You are explicitly authorized to modify, refactor, simplify, or replace anything in `shift-engine`** (`apps/carview/`, `libs/world/`, `libs/forzatech_render/`, `libs/forzatech_audio/`, `libs/fh1data/`, shaders, pipelines, streaming, etc.) directly to make the promoted `horizon1-recomp` backend 100% guest-authoritative, faithful, and root-cause-clean.
+
 ## FH1 Guest-Authoritative Single-Subsystem Contract (MANDATORY)
 
 When working on `libs/forzatech_render/`, `libs/world/`, `libs/fh1data/`, or `apps/carview/` for live `horizon1-recomp` (TU4):
 
-- **Single Authority Rule:** Keep standalone `carview` world simulation strictly isolated from integrated FH1 gameplay. Under `horizon1-recomp`, the running TU4 PowerPC engine owns **what exists, where it is, how it animates, which LOD/pass/material it uses, and when it is visible**; `shift-engine` owns spec-exact retail decoding, `.fxobj`-family shading, and fast Vulkan execution. Never keep two competing owners active for the same object class (no category-wide `live_cat_mask` wiping, no spatial hide-spheres fighting static batches).
+- **Single Authority Rule:** Under `horizon1-recomp`, the running TU4 PowerPC engine owns **what exists, where it is, how it animates, which LOD/pass/material it uses, and when it is visible**; `shift-engine` owns spec-exact retail decoding, `.fxobj`-family shading, and fast Vulkan execution. Never keep two competing owners active for the same object class (no category-wide `live_cat_mask` wiping, no spatial hide-spheres fighting static batches, no standalone `OpenWorldBackend` simulation fighting the guest). Feel free to reshape or delete standalone `carview` simulation code whenever it conflicts with guest authority.
 - **Zero Silent Fallbacks:** Never silently substitute wrong textures (`material_index % n_mt`), drop `.bundle` (`type 1/3`) slots on non-terrain materials, omit cubemap/material constants from deduplication keys, or fall back to guessed UV offsets / fabricated actors. Unresolved bindings/layouts must surface explicitly as diagnostic counters and fail structural verification.
 - **One Vertical Slice + 4-Level Structural Oracle + Negative Controls:** Do NOT batch 10–15 unrelated visual fixes. Fix **one subsystem at a time** (Scene → Submission → GPU Bindings → Object-Masked Visual/Temporal), verified by a failing-before-fix structural test + negative control + lifecycle checks before retiring the duplicated heuristic code. Never treat full-frame `global_parity_loss` or asset-inventory scripts as proof of object correctness.
 

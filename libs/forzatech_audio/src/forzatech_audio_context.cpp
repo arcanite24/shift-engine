@@ -165,7 +165,8 @@ struct ShiftAudioContext {
   std::vector<audio::OtherCarAudio> other_scratch;
   std::string current_car;
   double last_tod_hour = -1.0;
-  std::array<int32_t, 9> last_dyn_snapshots{-1, -1, -1, -1, -1, -1, -1, -1, -1};
+  std::array<int32_t, 10> last_dyn_snapshots{-1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
+  int32_t last_auth_dsp_mode = -1;
   std::unordered_map<uint32_t, std::string> queued_other_cars;
   std::mutex other_engine_mu;
   std::condition_variable other_engine_cv;
@@ -352,12 +353,18 @@ SHIFT_AUDIO_API void shift_audio_push_vehicle_frame(ShiftAudioContext* ctx, cons
     vf.camera_right = {f->camera_right[0], f->camera_right[1], f->camera_right[2]};
     vf.camera_forward = {f->camera_forward[0], f->camera_forward[1], f->camera_forward[2]};
   }
+  // Guest slip_ratio follows the car's forward axis, so reverse wheelspin is negative;
+  // flip to travel direction so Tires.fev PeelOut (positive SlipRatio) plays when reversing.
+  const float travel_dir = (f->gear < 0) ? -1.0f : 1.0f;
   for (size_t i = 0; i < 4; ++i) {
-    vf.wheels[i].slip_ratio = f->wheels[i].slip_ratio;
-    vf.wheels[i].slip_angle = f->wheels[i].slip_angle;
-    vf.wheels[i].slip_combined = std::hypot(f->wheels[i].slip_ratio, f->wheels[i].slip_angle);
+    const bool contact = f->wheels[i].contact != 0u;
+    const float sr = contact ? (f->wheels[i].slip_ratio * travel_dir) : 0.0f;
+    const float sa = contact ? f->wheels[i].slip_angle : 0.0f;
+    vf.wheels[i].slip_ratio = sr;
+    vf.wheels[i].slip_angle = sa;
+    vf.wheels[i].slip_combined = std::hypot(sr, sa);
     vf.wheels[i].wheel_rpm = f->wheels[i].wheel_rpm;
-    vf.wheels[i].load = f->wheels[i].load;
+    vf.wheels[i].load = contact ? f->wheels[i].load : 0.0f;
     vf.wheels[i].bottom_out_force = std::max(0.0f, f->wheels[i].bottom_out_force);
     vf.wheels[i].susp_vel = f->wheels[i].susp_vel;
     vf.wheels[i].surface_group = f->wheels[i].surface_group;
@@ -556,6 +563,39 @@ SHIFT_AUDIO_API void shift_audio_sync_dynamics_snapshots(ShiftAudioContext* ctx,
     ctx->last_dyn_snapshots[g] = sid;
     ae.activate_matrix_snapshot_idx(sid);
     // Group 4 tracks SpeedZone / AverageSpeed transitions (AverageSpeedEnter=23, AverageSpeedExit=24).
+    if (g == 4u && prev_sid >= 0) {
+      if (sid == 23 && prev_sid != 23) {
+        ctx->session->play_ui_event("AverageStart", {}, 0.9f);
+      } else if (sid == 24 && prev_sid == 23) {
+        ctx->session->play_ui_event("AverageEnd", {}, 0.9f);
+      }
+    }
+  }
+}
+
+SHIFT_AUDIO_API void shift_audio_sync_auth_mix(ShiftAudioContext* ctx, const ShiftAudioAuthMixDesc* mix) {
+  if (!ctx || !ctx->ready.load(std::memory_order_acquire) || !ctx->session) return;
+  auto& ae = ctx->session->audio_engine();
+  if (!mix || !mix->valid) {
+    ae.clear_auth_category_gains();
+    ctx->last_auth_dsp_mode = -1;
+    return;
+  }
+  const size_t n_cats = std::min<size_t>(mix->category_count ? mix->category_count : SHIFT_AUDIO_CATEGORY_COUNT,
+                                         SHIFT_AUDIO_CATEGORY_COUNT);
+  ae.set_auth_category_gains(mix->category_gains, n_cats);
+  const int32_t dsp = (mix->car_dsp_mode <= 3u) ? int32_t(mix->car_dsp_mode) : 0;
+  if (dsp != ctx->last_auth_dsp_mode) {
+    ctx->last_auth_dsp_mode = dsp;
+    ae.set_car_bus_dsp_mode(static_cast<audio::CarDspMode>(dsp));
+  }
+  const size_t n_groups =
+      std::min<size_t>(mix->group_count ? mix->group_count : SHIFT_AUDIO_GROUP_COUNT, SHIFT_AUDIO_GROUP_COUNT);
+  for (size_t g = 0; g < n_groups; ++g) {
+    const int32_t sid = mix->group_snapshot_ids[g];
+    if (sid < 0 || sid >= 64 || sid == ctx->last_dyn_snapshots[g]) continue;
+    const int32_t prev_sid = ctx->last_dyn_snapshots[g];
+    ctx->last_dyn_snapshots[g] = sid;
     if (g == 4u && prev_sid >= 0) {
       if (sid == 23 && prev_sid != 23) {
         ctx->session->play_ui_event("AverageStart", {}, 0.9f);

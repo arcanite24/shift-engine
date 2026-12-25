@@ -9,12 +9,12 @@
 #include <thread>
 #include <vector>
 
+#include "forzatech_hud_cache.h"
 #include "forzatech_hud_pois.h"
 #include "forzatech_hud_retail.h"
 #include "race/owt.h"
 #include "screens/map/driving_minimap.h"
 #include "screens/map/map_profile.h"
-#include "shift/forzatech_render_api.h"
 #include "traffic/roads.h"
 #include "ui.h"
 
@@ -27,6 +27,28 @@ class VirtualFileSystem;
 }  // namespace shift::vfs
 
 namespace shift::forzatech_render {
+
+struct MinimapUpdateState {
+  bool uploaded = false;
+  uint64_t route_sig = 0u;
+  double x = 1e9;
+  double z = 1e9;
+  double range_m = 220.0;
+  float heading_rad = 1e9f;
+};
+
+// Returns true whenever pose, zoom range, or route changed enough to warrant a
+// minimap raster — no fixed Hz cap so updates track the active display/renderer rate.
+inline bool should_dispatch_minimap_update(const MinimapUpdateState& prev, double x, double z, double range_m,
+                                           float heading_rad, uint64_t route_sig, double min_pos_m = 0.15,
+                                           float min_hdg_rad = 0.004f, double min_range_m = 0.25) {
+  if (!prev.uploaded || route_sig != prev.route_sig) return true;
+  const double dpos = std::hypot(x - prev.x, z - prev.z);
+  float dhdg = std::fabs(heading_rad - prev.heading_rad);
+  if (dhdg > 3.14159265f) dhdg = 6.28318531f - dhdg;
+  const double drange = std::fabs(range_m - prev.range_m);
+  return dpos > min_pos_m || dhdg > min_hdg_rad || drange > min_range_m;
+}
 
 class ForzaTechHud {
  public:
@@ -69,6 +91,7 @@ class ForzaTechHud {
   void stop_minimap_worker();
   void minimap_worker_loop();
   void fill_minimap_route_scratch(const ShiftDrivingHudState& hud, const ShiftFrameDesc& frame);
+  bool poll_async_minimap(float real_time_sec);
   void draw_tachometer(const ShiftDrivingHudState& hud, float dt, float real_t, float w, float h, float s);
   void draw_minimap(const ShiftDrivingHudState& hud, const ShiftFrameDesc& frame, float w, float h, float s);
   void draw_race_and_skill(const ShiftDrivingHudState& hud, float w, float h, float s);
@@ -94,6 +117,12 @@ class ForzaTechHud {
   float last_map_time_sec_ = -1e9f;
   uint64_t last_route_sig_ = 0u;
   bool minimap_uploaded_ = false;
+  bool minimap_has_uv_ = false;
+  std::array<float, 4> minimap_uv_{};
+  uint64_t minimap_upload_seq_ = 0u;
+  uint64_t route_gen_ = 0u;
+  HudBuildCacheKey hud_cache_{};
+  bool last_ui_empty_ = false;
   float prev_rpm_ = 0.0f;
   float rpm_rate_ = 0.0f;
   float abs_flash_ = 0.0f;

@@ -6,8 +6,11 @@
 
 // Reversed depth (the drive): the sky sits at 0 rather than 1.
 layout(constant_id = 1) const bool kReverseZ = false;
+layout(constant_id = 2) const bool kMobileFast = false;
 // 0 = main scene/env, 1 = shadow_opaque (depth only), 2 = shadow_cutout (depth + uv0 only)
 layout(constant_id = 7) const int kWorldVertMode = 0;
+layout(constant_id = 10) const bool kVertOpaqueOnly = false;
+layout(constant_id = 11) const bool kVertCutoutOnly = false;
 
 layout(location = 0) in vec3 in_position;
 layout(location = 1) in vec4 in_normal;  // snorm, game frame; zero when the layout has none
@@ -150,6 +153,7 @@ layout(location = 7) out vec2 v_uv2;
 layout(location = 8) flat out float v_emissive_thresh;
 layout(location = 9) out vec4 v_tangent;
 layout(location = 10) flat out uint v_mat_id;
+layout(location = 11) out vec3 v_tree_rel;
 
 vec3 unpack_oct_tangent_s16(int packed) {
   int u = packed & 0xFFFF;
@@ -170,7 +174,10 @@ vec3 unpack_oct_tangent_s16(int packed) {
 
 void main() {
 #ifdef GPU_DRIVEN
-  const uint did = uint(gl_InstanceIndex);
+  const uint packed_inst = uint(gl_InstanceIndex);
+  const uint did = packed_inst & 0xFFFFFu;
+  const uint pvs_fade_mode = (packed_inst >> 28u) & 3u;
+  const uint pvs_fade_q = (packed_inst >> 20u) & 0xFFu;
   draw.model = push.model;
   draw.sun = push.sun;
   draw.up = push.up;
@@ -195,6 +202,7 @@ void main() {
   if (mat_id >= 4096u) mat_id = 0u;
   v_mat_id = mat_id;
   v_tangent = vec4(0.0);
+  v_tree_rel = vec3(0.0);
   if (kWorldVertMode != 0) {
     // Dedicated shadow vertex fast path (1 = opaque depth-only, 2 = cutout depth+uv0):
     // strips emissive sin() hash, sky, water, billboard, wind sway, normal transforms, and unused varyings.
@@ -206,7 +214,8 @@ void main() {
       float d = length(centre - frame.eye.xyz);
       float s = smoothstep(frame.world_fade.x, frame.world_fade.x + frame.world_fade.y, d);
       float e = smoothstep(frame.world_fade.z, frame.world_fade.w, d);
-      sh_hidden = (flags & kFlagLodNear) != 0u ? s >= 1.0 : e >= 1.0 || ((flags & kFlagLodFar) != 0u && s <= 0.0);
+      // Deterministic midpoint LOD handoff in shadow cascades (no moving-texel IGN dither flicker).
+      sh_hidden = (flags & kFlagLodNear) != 0u ? (s >= 0.5) : (e >= 0.5 || ((flags & kFlagLodFar) != 0u && s < 0.5));
     }
     gl_Position = sh_hidden ? vec4(uintBitsToFloat(0x7FC00000u)) : (frame.view_projection * sh_world);
     v_uv0 = (kWorldVertMode == 2) ? in_uv0 : vec2(0.0);
@@ -219,6 +228,11 @@ void main() {
     v_emissive_thresh = 0.06;
   } else {
   v_fade = vec2(0.0);
+#ifdef GPU_DRIVEN
+  if (pvs_fade_mode != 0u) {
+    v_fade = vec2(float(pvs_fade_q) / 255.0, (pvs_fade_mode == 1u) ? -1.0 : -2.0);
+  }
+#endif
   // Deterministic per-building dusk/dawn switch-on threshold (ModelData.x in [0.06, 0.94])
   // computed from absolute world coordinates on CPU (shift.w) so windows never blink on stream swaps.
   if ((flags & 8388608u) != 0u) {
@@ -241,7 +255,7 @@ void main() {
   // levels fade out at the gather's edge. An instance wholly hidden goes
   // off screen (every corner the same point outside the clip volume), so
   // its triangles cost no fragments.
-  if ((flags & kFlagSky) != 0u) {
+  if (!kVertOpaqueOnly && !kVertCutoutOnly && (flags & kFlagSky) != 0u) {
     // The sky dome: a direction, centred on the eye, at the far plane.
     vec3 dir = mat3(draw.model) * in_position;
     v_position = dir;
@@ -257,8 +271,8 @@ void main() {
   // Night-only vertex-lit stage searchlight / laser cones (rgba.a in (0.02, 0.22), params.w > 0.75):
   // collapse off-screen in daylight so festival laser beams only illuminate at dusk/night,
   // while fading smashable debris (params.w == 0.5) never pops out in daylight.
-  if ((flags & kFlagVertexLit) != 0u && draw.params.w > 0.75 && in_colour.a > 0.01 && in_colour.a < 0.22 &&
-      frame.sky_color.w < 0.08) {
+  if (!kVertOpaqueOnly && !kVertCutoutOnly && (flags & kFlagVertexLit) != 0u && draw.params.w > 0.75 && in_colour.a > 0.01 &&
+      in_colour.a < 0.22 && frame.sky_color.w < 0.08) {
     gl_Position = vec4(uintBitsToFloat(0x7FC00000u));
     v_position = vec3(0.0);
     v_normal = vec3(0.0);
@@ -268,7 +282,7 @@ void main() {
     v_colour = vec4(0.0);
     return;
   }
-  if ((flags & kFlagWater) != 0u) {
+  if (!kVertOpaqueOnly && !kVertCutoutOnly && (flags & kFlagWater) != 0u) {
     // LAKE_ANIM_NORM_OPAC_REFL_3 vertex wave height displacement driven by authored vc360_3.xy
     // (calm ponds have waveAmp == 0.0; lakes use 0.05 / 1.0).
     WorldMaterialGpu wmat = world_materials[mat_id];
@@ -306,7 +320,7 @@ void main() {
       return;
     }
   }
-  if ((flags & kFlagBillboard) != 0u) {
+  if (!kVertOpaqueOnly && (flags & kFlagBillboard) != 0u) {
     if ((flags & kFlagGrass) != 0u) {
       // Retail FH1 CProceduralVegetation (kind-2 .pgeo) screen-facing grass/shrub billboard:
       // exact FadeValues collapse past fade_end, horizontal cross(N, CamLook), vertical world +Y, zero wind sway.
@@ -357,8 +371,8 @@ void main() {
       // [world_fade.z, world_fade.w] where 3D trees fade out — preventing duplicate billboards on
       // top of nearby 3D trees on the CPU direct-indexed path.
       bool is_distant_proxy = (flags & kFlagLodFar) != 0u;
-      float near_start = is_distant_proxy ? min(frame.world_fade.x, frame.world_fade.z) : 8.0;
-      float near_end = is_distant_proxy ? (near_start + max(frame.world_fade.y, 20.0))
+      float near_start = is_distant_proxy ? max(frame.world_fade.x, 24.0) : 8.0;
+      float near_end = is_distant_proxy ? (near_start + max(frame.world_fade.y, 24.0))
                                         : (near_start + min(max(frame.world_fade.y, 12.0), 18.0));
       float s = smoothstep(near_start, near_end, eye_dist);
       float far_end = clamp(frame.world_fade.w * 5.0, 1400.0, 3200.0);
@@ -381,8 +395,10 @@ void main() {
     r = len > 1e-4 ? r / len : vec3(1.0, 0.0, 0.0);
     // Retail TREE_BILLBOARD has zero artificial wind sway.
     world.xyz += r * in_uv1.x + u * in_uv1.y;
+    v_tree_rel = r * in_uv1.x + u * in_uv1.y;
     v_position = world.xyz;
-    v_normal = normalize(u * 0.65 + normalize(to_eye + vec3(0.0, 0.001, 0.0)) * 0.35);
+    v_normal = normalize(r * (in_uv1.x >= 0.0 ? 1.0 : -1.0) + u * (in_uv1.y > 0.0 ? 1.0 : 0.0));
+    v_tangent = vec4(u, 1.0);
     v_uv0 = in_uv0;
     v_uv1 = in_uv1;
     v_uv2 = vec2(0.0);
@@ -391,21 +407,23 @@ void main() {
     return;
   }
   v_position = world.xyz;
+  v_tree_rel = -(normal_matrix * (vec3(in_centre.xyz) * 0.1));
   v_normal = dot(in_normal.xyz, in_normal.xyz) > 0.01 ? normal_matrix * in_normal.xyz : vec3(0.0);
   uint p0_bits = uint(draw.params.x + 0.5);
   uint blend_v = p0_bits & 3u;
   bool is_decal_v = (p0_bits & 4u) != 0u;
   bool is_tree_sway = (flags & (kFlagAnimFlag | kFlagGrass)) == (kFlagAnimFlag | kFlagGrass);
-  if (is_tree_sway && (flags & kFlagWater) == 0u) {
+  if (!kVertOpaqueOnly && is_tree_sway && (flags & kFlagWater) == 0u) {
     // 4-harmonic Crysis-style 3D tree canopy/trunk sway & leaf-edge flutter on animated TREE_* / DIFF_TREEBEND* props.
     // in_centre holds (prop_origin - in_pos) in decimetres, so rel_y is exact height above prop base in metres.
-    // Skip tiny leaf flutter beyond 95 m where 2 cm displacement is < 0.1 px.
+    // Skip tiny leaf flutter beyond 95 m (42 m on mobile) where 2 cm displacement is < 0.1 px.
     vec3 sway_to_eye = world.xyz - frame.eye.xyz;
     float rel_y = -float(in_centre.y) * 0.1;
     float wspd_raw, wamp_raw;
     resolve_wind_params(wspd_raw, wamp_raw);
     float wamp = clamp(wamp_raw, 0.0, 0.65);
-    if (dot(sway_to_eye, sway_to_eye) < 95.0 * 95.0 && rel_y > 1.2 && wamp > 0.001) {
+    float sway_lim = kMobileFast ? 42.0 : 95.0;
+    if (dot(sway_to_eye, sway_to_eye) < sway_lim * sway_lim && rel_y > 1.2 && wamp > 0.001) {
       float t = frame.env_basis_x.w;
       float wspd = max(wspd_raw, 0.5);
       vec3 up_v = normalize(draw.up.xyz);
@@ -448,7 +466,8 @@ void main() {
     // Separate retail BUNTING_* vs ANIM_FLAG_* cloth displacement; never displace along +/-v_normal
     // (which turns 2-sided overhead banners like OBJ_FEST_BannerSingleLane inside-out).
     vec3 flag_to_eye = world.xyz - frame.eye.xyz;
-    if (dot(flag_to_eye, flag_to_eye) < 160.0 * 160.0) {
+    float flag_lim = kMobileFast ? 75.0 : 160.0;
+    if (dot(flag_to_eye, flag_to_eye) < flag_lim * flag_lim) {
       float t = frame.env_basis_x.w;
       const uint wmf_c = world_materials[v_mat_id].meta.x;
       vec3 up_c = normalize(draw.up.xyz);
@@ -494,7 +513,7 @@ void main() {
       }
       v_position = world.xyz;
     }
-  } else if ((flags & kFlagGrass) != 0u) {
+  } else if (!kVertOpaqueOnly && (flags & kFlagGrass) != 0u) {
     // Procedural grass quads smoothly emerge out of the terrain over [0.58..1.0] * grass_end
     // and sink cleanly into the ground past grass_end (never snapping to clip corner, which
     // explodes triangles straddling the grass_end ring across the screen).
@@ -511,7 +530,7 @@ void main() {
   v_uv0 = in_uv0;
   // Preserve authored river/lake flow UVs in v_uv0/v_uv1 when non-degenerate; pass stable
   // game-world meter coordinates (in_pos.xz) in v_uv2 for water micro-ripples & foam synthesis.
-  if ((flags & kFlagWater) != 0u) {
+  if (!kVertOpaqueOnly && !kVertCutoutOnly && (flags & kFlagWater) != 0u) {
     v_uv1 = dot(in_uv1, in_uv1) > 1e-6 ? in_uv1 : in_pos.xz;
     v_uv2 = in_pos.xz;
   } else {
@@ -519,12 +538,12 @@ void main() {
     v_uv2 = in_uv2;
   }
   v_colour = in_colour;
-  if (abs(in_normal.w) > 0.5 && (flags & kFlagBillboard) == 0u) {
+  if (!(kMobileFast && kVertCutoutOnly) && abs(in_normal.w) > 0.5 && (flags & kFlagBillboard) == 0u) {
     vec3 t_loc = unpack_oct_tangent_s16(in_centre.w);
     v_tangent = vec4(normalize(normal_matrix * t_loc), in_normal.w >= 0.0 ? 1.0 : -1.0);
   }
   vec4 placed = world;
-  if (draw.params.z >= 0.5) {
+  if (!kVertCutoutOnly && draw.params.z >= 0.5) {
     // Subtle view-ray depth offset on MIDDIST (1) / UberLOD (2) distant mountains prevents
     // snow-cap and ridge Z-fighting against overlapping fine terrain without losing ridge occlusion.
     vec3 to_far = placed.xyz - frame.eye.xyz;
@@ -534,7 +553,7 @@ void main() {
     }
   }
   gl_Position = frame.view_projection * placed;
-  if (is_decal_v && draw.params.z < 0.5) {
+  if (!kVertCutoutOnly && is_decal_v && draw.params.z < 0.5) {
     // Resolution- and distance-independent view-ray depth bias for road/wall decals
     // (ForzaTech H_VBLND_DECAL road markings sit ~45 mm below the road mesh).
     // Shifts clip Z strictly along the camera ray so screen-space (x/w, y/w) has zero parallax.

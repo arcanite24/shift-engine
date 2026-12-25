@@ -13,6 +13,7 @@ precision mediump float;
 
 layout(early_fragment_tests) in;
 layout(constant_id = 0) const bool kLinearOut = false;
+layout(constant_id = 2) const bool kMobileFast = false;
 
 layout(set = 0, binding = 0) uniform SkyUniforms {
   // Camera basis in game frame: V = normalize(cam_fwd + ndc.x * cam_right - ndc.y * cam_up)
@@ -93,6 +94,8 @@ void main() {
   highp vec3 V = normalize(sky.cam_fwd.xyz + v_ndc.x * sky.cam_right.xyz - v_ndc.y * sky.cam_up.xyz);
   int mode = int(sky.cam_fwd.w + 0.5);
 
+  highp vec3 sun_u = sky.sun_dir.xyz;
+  highp float sun_sc_cached = -1.0;
   vec3 base_lin_rgb = vec3(0.0);
   if (mode == 0 || mode == 2) {
     // 1. Atmosphere gradient dome + elliptical sun haze (SKY_AND_TOD.md §3.2):
@@ -108,7 +111,7 @@ void main() {
     vec3 base_rgb = mix(sky.atmo_bottom.rgb, sky.atmo_top.rgb, float(h_t));
 
     // Retail #3949 Sky Dome: vertical tangent orthogonal to haze_dir stretches sunset haze along horizon.
-    highp vec3 S = normalize(sky.haze_dir.xyz);
+    highp vec3 S = sky.haze_dir.xyz;
     highp vec3 up_t = vec3(0.0, -1.0, 0.0) - dot(vec3(0.0, -1.0, 0.0), S) * S;
     highp float tl = length(up_t);
     highp vec3 T = tl > 1e-4 ? (up_t / tl) : vec3(0.0, -1.0, 0.0);
@@ -121,10 +124,10 @@ void main() {
     // Transition smoothly across the geometric horizon into the horizon fog colour over a wide
     // C1-smooth band (-0.08..+0.04) so high-elevation mountain gaps never show a bright-to-dark
     // horizontal shelf or crease at V.y = 0.
-    {
-      highp float sc_h = pow(clamp(dot(V, normalize(sky.sun_dir.xyz)), 0.0, 1.0), max(sky.fog_scatter.w, 1.0));
-      vec3 horiz_fog = mix(sky.fog_color.rgb, sky.fog_scatter.rgb, float(sc_h)) * float(sky.sun_dir.w);
-      float below_t = 1.0 - smoothstep(-0.08, 0.04, V.y);
+    float below_t = 1.0 - smoothstep(-0.08, 0.04, V.y);
+    if (below_t > 0.001) {
+      sun_sc_cached = pow(clamp(dot(V, sun_u), 0.0, 1.0), max(sky.fog_scatter.w, 1.0));
+      vec3 horiz_fog = mix(sky.fog_color.rgb, sky.fog_scatter.rgb, float(sun_sc_cached)) * float(sky.sun_dir.w);
       lin_rgb = mix(lin_rgb, horiz_fog, below_t * 0.85);
       // Strictly below the geometric horizon (V.y <= -0.005, looking down into road/terrain),
       // clamp sky radiance below bloom cutoff and blend into neutral road/terrain fog tone so
@@ -138,9 +141,11 @@ void main() {
     }
     // Scale sky gradient dither proportionally to sky luminance so night auto-exposure
     // does not amplify a fixed noise floor into a visible repeating 128x128 grid (WLD-21).
-    float sky_lum_d = dot(lin_rgb, vec3(0.2126, 0.7152, 0.0722));
-    float dither = (texture(tex_dither, gl_FragCoord.xy / 128.0).r - 0.5) * (0.0015 * sky_lum_d);
-    lin_rgb = max(lin_rgb + vec3(dither), vec3(0.0));
+    if (!kMobileFast) {
+      float sky_lum_d = dot(lin_rgb, vec3(0.2126, 0.7152, 0.0722));
+      float dither = (texture(tex_dither, gl_FragCoord.xy / 128.0).r - 0.5) * (0.0015 * sky_lum_d);
+      lin_rgb = max(lin_rgb + vec3(dither), vec3(0.0));
+    }
     base_lin_rgb = lin_rgb;
     if (mode == 0) {
       float sky_sat = clamp(sky.close_back_dense_col.w, 0.0, 2.0);
@@ -154,10 +159,11 @@ void main() {
   // Mode 1: Sun/Moon disc -> Far clouds -> Close lit clouds -> Sky horizon fog skirt.
   // Accumulated in true premultiplied linear Porter-Duff OVER space (zero dark-halo double-premul).
   vec3 acc_premul = vec3(0.0);
+  vec3 sun_add_lin = vec3(0.0);
   float acc_a = 0.0;
   {
     // 3. Sun / Moon billboard disc (SKY_AND_TOD.md §3.4).
-    highp vec3 D = normalize(sky.sun_obj_dir.xyz);
+    highp vec3 D = sky.sun_obj_dir.xyz;
     highp float rad = max(sky.sun_obj_dir.w, 0.005);
     highp float cos_ang = dot(V, D);
     if (cos_ang > 0.0 && sky.sun_obj_col.w > 0.001) {
@@ -178,7 +184,7 @@ void main() {
             vec3 out_sqrt = sqrt(max(base_lin_rgb, vec3(0.0))) + add_sqrt;
             base_lin_rgb = out_sqrt * out_sqrt;
           } else {
-            acc_premul += add_sqrt * add_sqrt;
+            sun_add_lin += add_sqrt * add_sqrt;
           }
         } else {
           // Retail #3951 Moon Billboard (IsMoon > 0.5): alpha-over in sqrt space.
@@ -196,29 +202,13 @@ void main() {
       float horizon_t = smoothstep(-0.01, 0.24, V.y);
 
       float far_exp = clamp(sky.far_thin.w * 0.03, 0.35, 3.0);
-      // Back far layer: density at uv*5.0 + 0.4*scroll, mask taps averaged 0.5*(m1 + m2) at uv*1.01 and uv*3.20
-      float alpha_b = 0.0;
-      vec3 col_b = vec3(0.0);
-      if (sky.far_params.w > 0.001 && (sky.far_back_dense.w > 0.001 || sky.far_back_thin.w > 0.001)) {
-        highp vec2 uv_b_diff = plane_uv * 5.0 + sky.far_scroll.zw * 0.4;
-        float mb1 = texture(tex_far_mask, plane_uv * 1.01 + sky.far_scroll.zw).r;
-        float mb2 = texture(tex_far_mask, plane_uv * 3.20 + sky.far_scroll.zw).r;
-        float raw_b = texture(tex_far_back, uv_b_diff).r * (0.5 * (mb1 + mb2));
-        float dens_b = clamp((raw_b - (1.0 - sky.far_params.w)) * 1.8, 0.0, 1.0);
-        alpha_b = (dens_b > 0.001)
-                      ? (pow(dens_b, far_exp) * mix(sky.far_back_thin.w, sky.far_back_dense.w, horizon_t) *
-                         horizon_t * 0.45)
-                      : 0.0;
-        col_b = mix(sky.far_back_thin.rgb * sky.far_dense.w, sky.far_back_dense.rgb, dens_b);
-      }
-
-      // Front far layer: density at uv*5.0 + 0.4*scroll, mask taps averaged 0.5*(m1 + m2) at uv*1.01 and uv*3.20
+      // Front far layer first so mobile can skip back far layer when opaque front cloud covers pixel.
       float alpha_f = 0.0;
       vec3 col_f = vec3(0.0);
       if (sky.far_params.z > 0.001 && (sky.far_params.x > 0.001 || sky.far_params.y > 0.001)) {
         highp vec2 uv_f_diff = plane_uv * 5.0 + sky.far_scroll.xy * 0.4;
         float mf1 = texture(tex_far_mask, plane_uv * 1.01 + sky.far_scroll.xy).r;
-        float mf2 = texture(tex_far_mask, plane_uv * 3.20 + sky.far_scroll.xy).r;
+        float mf2 = kMobileFast ? mf1 : texture(tex_far_mask, plane_uv * 3.20 + sky.far_scroll.xy).r;
         float raw_f = texture(tex_far_front, uv_f_diff).r * (0.5 * (mf1 + mf2));
         float dens_f = clamp((raw_f - (1.0 - sky.far_params.z)) * 1.8, 0.0, 1.0);
         alpha_f = (dens_f > 0.001)
@@ -226,6 +216,23 @@ void main() {
                          0.55)
                       : 0.0;
         col_f = mix(sky.far_thin.rgb * sky.far_dense.w, sky.far_dense.rgb, dens_f);
+      }
+
+      // Back far layer: density at uv*5.0 + 0.4*scroll, mask taps averaged 0.5*(m1 + m2) at uv*1.01 and uv*3.20
+      float alpha_b = 0.0;
+      vec3 col_b = vec3(0.0);
+      if (!kMobileFast && sky.far_params.w > 0.001 &&
+          (sky.far_back_dense.w > 0.001 || sky.far_back_thin.w > 0.001)) {
+        highp vec2 uv_b_diff = plane_uv * 5.0 + sky.far_scroll.zw * 0.4;
+        float mb1 = texture(tex_far_mask, plane_uv * 1.01 + sky.far_scroll.zw).r;
+        float mb2 = kMobileFast ? mb1 : texture(tex_far_mask, plane_uv * 3.20 + sky.far_scroll.zw).r;
+        float raw_b = texture(tex_far_back, uv_b_diff).r * (0.5 * (mb1 + mb2));
+        float dens_b = clamp((raw_b - (1.0 - sky.far_params.w)) * 1.8, 0.0, 1.0);
+        alpha_b = (dens_b > 0.001)
+                      ? (pow(dens_b, far_exp) * mix(sky.far_back_thin.w, sky.far_back_dense.w, horizon_t) *
+                         horizon_t * 0.45)
+                      : 0.0;
+        col_b = mix(sky.far_back_thin.rgb * sky.far_dense.w, sky.far_back_dense.rgb, dens_b);
       }
 
       float far_a = clamp(alpha_f + alpha_b * (1.0 - alpha_f), 0.0, 1.0);
@@ -242,14 +249,19 @@ void main() {
       highp float elev_v = clamp(1.0 - (asin(clamp(V.y, 0.0, 1.0)) / (kPi * 0.5)), 0.002, 0.996);
       // Unwrap 1.0 <-> 0.0 azimuth wrap derivatives so 2x2 quads crossing -X (or fract wrap)
       // never spike implicit mip gradients into the coarsest mip (eliminates the 1-px sky seam).
-      highp vec2 cuv_dx = vec2(fract(dFdx(az) + 0.5) - 0.5, dFdx(elev_v));
-      highp vec2 cuv_dy = vec2(fract(dFdy(az) + 0.5) - 0.5, dFdy(elev_v));
+      highp vec2 cuv_dx = kMobileFast ? vec2(0.0) : vec2(fract(dFdx(az) + 0.5) - 0.5, dFdx(elev_v));
+      highp vec2 cuv_dy = kMobileFast ? vec2(0.0) : vec2(fract(dFdy(az) + 0.5) - 0.5, dFdy(elev_v));
       highp vec2 cuv_f = vec2(fract(az + sky.close_layers.z), elev_v);
       highp vec2 cuv_b = vec2(fract(az + sky.close_layers.w), elev_v);
-      vec2 ad_f = sky.close_layers.x > 0.001 ? textureGrad(tex_close_ad_f, cuv_f, cuv_dx, cuv_dy).rg : vec2(0.0);
-      vec2 ad_b = sky.close_layers.y > 0.001 ? textureGrad(tex_close_ad_b, cuv_b, cuv_dx, cuv_dy).rg : vec2(0.0);
+      vec2 ad_f = sky.close_layers.x > 0.001
+                      ? (kMobileFast ? textureLod(tex_close_ad_f, cuv_f, 0.0).rg
+                                     : textureGrad(tex_close_ad_f, cuv_f, cuv_dx, cuv_dy).rg)
+                      : vec2(0.0);
+      vec2 ad_b = (!kMobileFast && sky.close_layers.y > 0.001)
+                      ? textureGrad(tex_close_ad_b, cuv_b, cuv_dx, cuv_dy).rg
+                      : vec2(0.0);
       bool has_f = ad_f.r > 0.03 && sky.close_layers.x > 0.001;
-      bool has_b = ad_b.r > 0.03 && sky.close_layers.y > 0.001;
+      bool has_b = kMobileFast ? (sky.close_layers.y > 0.001) : (ad_b.r > 0.03 && sky.close_layers.y > 0.001);
       if (has_f || has_b) {
         float sun_dot = clamp(dot(V, D), 0.0, 1.0);
         // Gentle half-Lambert wrap keeps clouds away from the sun softly lit at dawn/dusk.
@@ -267,8 +279,10 @@ void main() {
         vec3 lit_f = vec3(0.0);
         float ca_f = 0.0;
         if (has_f) {
-          float am_f = textureGrad(tex_close_am_f, cuv_f, cuv_dx, cuv_dy).r;
-          vec2 tb_f = textureGrad(tex_close_tb_f, cuv_f, cuv_dx, cuv_dy).rg;
+          float am_f = kMobileFast ? textureLod(tex_close_am_f, cuv_f, 0.0).r
+                                   : textureGrad(tex_close_am_f, cuv_f, cuv_dx, cuv_dy).r;
+          vec2 tb_f = kMobileFast ? textureLod(tex_close_tb_f, cuv_f, 0.0).rg
+                                  : textureGrad(tex_close_tb_f, cuv_f, cuv_dx, cuv_dy).rg;
           vec3 base_f = mix(sky.close_dense_col.rgb * sky.close_dense_col.w,
                             sky.close_thin_col.rgb * sky.close_thin_col.w, am_f);
           vec3 back_f = sky.close_back_col.rgb * sky.close_intens.x * back_phase * (1.0 - ad_f.g);
@@ -283,20 +297,27 @@ void main() {
 
         vec3 lit_b = vec3(0.0);
         float ca_b = 0.0;
-        if (has_b && ca_f_h < 0.985) {
-          float am_b = textureGrad(tex_close_am_b, cuv_b, cuv_dx, cuv_dy).r;
-          vec2 tb_b = textureGrad(tex_close_tb_b, cuv_b, cuv_dx, cuv_dy).rg;
+        if (has_b && ca_f_h < (kMobileFast ? 0.45 : 0.985)) {
+          if (kMobileFast) {
+            ad_b = textureLod(tex_close_ad_b, cuv_b, 0.0).rg;
+          }
+          if (!kMobileFast || ad_b.r > 0.08) {
+          float am_b = kMobileFast ? textureLod(tex_close_am_b, cuv_b, 0.0).r
+                                   : textureGrad(tex_close_am_b, cuv_b, cuv_dx, cuv_dy).r;
+          vec2 tb_b = kMobileFast ? textureLod(tex_close_tb_b, cuv_b, 0.0).rg
+                                  : textureGrad(tex_close_tb_b, cuv_b, cuv_dx, cuv_dy).rg;
           vec3 base_b = mix(sky.close_back_dense_col.rgb * sky.close_dense_col.w,
                             sky.close_back_thin_col.rgb * sky.close_thin_col.w, am_b);
-          float back_phase_b = pow(sun_dot, max(sky.close_back_curves.x, 0.5));
-          float top_phase_b = mix(0.42, 1.0, pow(sun_wrap, max(sky.close_back_curves.z * 0.5, 0.5)));
+          float back_phase_b = kMobileFast ? back_phase : pow(sun_dot, max(sky.close_back_curves.x, 0.5));
+          float top_phase_b = kMobileFast ? top_phase : mix(0.42, 1.0, pow(sun_wrap, max(sky.close_back_curves.z * 0.5, 0.5)));
           vec3 back_b = sky.close_back_col.rgb * sky.close_back_curves.y * back_phase_b * (1.0 - ad_b.g);
           vec3 top_b = sky.close_top_col.rgb * sky.close_back_curves.w * top_phase_b * pow(tb_b.r, top_mask_pow);
           vec3 bot_b = sky.close_back_bot_col.rgb * sky.close_back_thin_col.w *
-                       mix(0.36, 1.0, pow(sun_wrap, max(sky.close_back_bot_col.w * 0.5, 0.5))) *
+                       (kMobileFast ? top_phase : mix(0.36, 1.0, pow(sun_wrap, max(sky.close_back_bot_col.w * 0.5, 0.5)))) *
                        pow(tb_b.g, bot_mask_pow);
           lit_b = base_b + back_b + top_b + bot_b;
           ca_b = pow(smoothstep(0.03, 0.96, ad_b.r), alpha_curve) * sky.close_layers.y;
+          }
         }
 
         float ca_b_h = clamp(ca_b * h_fade, 0.0, 1.0);
@@ -319,10 +340,11 @@ void main() {
     float fog_a = clamp((1.0 - ft * ft * (3.0 - 2.0 * ft)) * clamp(sky.fog_sky.y, 0.0, 1.0), 0.0, 1.0);
     // Fade the bright horizon fog skirt out below -0.04 so downward-looking road cracks stay dark.
     fog_a *= 1.0 - smoothstep(-0.04, -0.14, V.y);
-    // Retail #3954 Sky Horizon Fog Skirt: full angular sun scatter * SkyGain (no distance rampup attenuation).
-    highp float scatter = pow(clamp(dot(V, normalize(sky.sun_dir.xyz)), 0.0, 1.0), max(sky.fog_scatter.w, 1.0));
-    vec3 fog_rgb = mix(sky.fog_color.rgb, sky.fog_scatter.rgb, float(scatter)) * float(sky.sun_dir.w);
     if (fog_a > 0.001) {
+      // Retail #3954 Sky Horizon Fog Skirt: full angular sun scatter * SkyGain (reuses cached scatter when computed).
+      highp float scatter = (sun_sc_cached >= 0.0) ? sun_sc_cached
+                                                   : pow(clamp(dot(V, sun_u), 0.0, 1.0), max(sky.fog_scatter.w, 1.0));
+      vec3 fog_rgb = mix(sky.fog_color.rgb, sky.fog_scatter.rgb, float(scatter)) * float(sky.sun_dir.w);
       acc_premul = fog_rgb * fog_a + acc_premul * (1.0 - fog_a);
       acc_a = fog_a + acc_a * (1.0 - fog_a);
     }
@@ -341,5 +363,5 @@ void main() {
   float acc_luma = dot(straight_rgb, vec3(0.2126, 0.7152, 0.0722));
   straight_rgb = max(mix(vec3(acc_luma), straight_rgb, sky_sat), vec3(0.0));
   vec3 enc = out_rgb(straight_rgb);
-  out_color = vec4(enc * acc_a, acc_a);
+  out_color = vec4(enc * acc_a + out_rgb(sun_add_lin * (1.0 - acc_a)), acc_a);
 }

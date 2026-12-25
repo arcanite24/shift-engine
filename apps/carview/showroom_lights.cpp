@@ -963,11 +963,11 @@ void Showroom::record_lights_before(VkCommandBuffer cmd) {
         if (is_floodlight) {
           // Crisp warm-white metal-halide festival/outpost floodlights matching retail Xenos towers.
           vg.color = {1.0f, 0.97f, 0.92f};
-          vg.radius = g.radius >= 1.8f ? std::clamp(g.radius, 1.8f, 5.5f) : std::clamp(g.radius * 0.45f, 0.30f, 0.75f);
+          vg.radius = std::clamp(g.radius * 0.45f, 0.25f, 1.05f);
         } else {
           // Preserve authored streetlamp bulb hue without shifting warm sodium lamps purple/yellow.
           vg.color = {g.color[0] * 1.25f, g.color[1] * 1.25f, g.color[2] * 1.25f};
-          vg.radius = g.radius >= 1.8f ? std::clamp(g.radius, 1.8f, 5.5f) : std::clamp(g.radius * 0.48f, 0.30f, 0.65f);
+          vg.radius = std::clamp(g.radius * 0.48f, 0.25f, 0.85f);
         }
         vg.threshold = 0.16f + std::clamp(g.threshold, 0.0f, 1.0f) * 0.69f;
         s_wg_cache.glows.push_back(vg);
@@ -1014,8 +1014,8 @@ void Showroom::record_lights_before(VkCommandBuffer cmd) {
       wc.push_back({d2, i, fade, p});
     }
     std::sort(wc.begin(), wc.end(), [](const WorldCand& a, const WorldCand& b) { return a.dist2 < b.dist2; });
-    // R3-REN-10: Feed top-N nearest active night streetlamp / festival / tunnel lights to showroom.frag.
-    if (world_lit_ && dyn_light_count < 6) {
+    // Retail H_ROAD_*_AO_LM has ZERO world point lights; only inject synthetic lights when AUTH_LIGHTING is off.
+    if (world_lit_ && dyn_light_count < 6 && frame_.emissive_switch[1] <= 0.5f) {
       const float ref[3] = {draw_car_ ? 0.0f : frame_.eye[0], draw_car_ ? 0.85f : frame_.eye[1],
                             draw_car_ ? 0.0f : frame_.eye[2]};
       fill_showroom_world_point_lights(world_glows_, world_transform_, ref, night_factor, tunnel_blend_,

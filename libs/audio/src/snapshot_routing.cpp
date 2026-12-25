@@ -41,6 +41,26 @@ void RetailMixLevels::load(const std::filesystem::path& game_root) {
   }
 }
 
+void RetailMixLevels::load_for_title(const std::filesystem::path& game_root, std::string_view game_id) {
+  load(game_root);
+  if (game_id == "fh2") {
+    driving_bed_gain = 1.4f;
+  } else if (game_id == "fh1") {
+    // Retail FH1 ignores AudioEngineConfig.xml game* levels in free roam/race;
+    // live mix comes solely from AudioMixerSnapshots.xml / TU4 CAudioDynamics.
+    player = kPlayerReference;
+    opponent = 1.0f;
+    tyre = 1.0f;
+    wind = 1.0f;
+    ambience = 1.0f;
+    ambience_dynamic = 1.0f;
+    music = kMusicReference;
+    driving_bed_gain = 1.0f;
+  } else {
+    driving_bed_gain = 1.0f;
+  }
+}
+
 float RetailMixLevels::scale(Bus bus, std::string_view gameplay) const {
   // EnginePlayer and external radio PCM use their own source levels. Apply only deviations from the retail reference.
   const bool driving = gameplay == "FreeRoam" || gameplay == "Race" || gameplay == "PreEvent" ||
@@ -146,7 +166,7 @@ void AudioEngine::apply_music_highpass(float* stereo, int frames) {
 }
 
 float AudioEngine::external_mix_scale(Bus bus, bool dynamic_ambience) const {
-  if (!external_mix_levels_) return 1.0f;
+  if (!external_mix_levels_ || matrix_.auth_mix_active()) return 1.0f;
   const auto& levels = *external_mix_levels_;
   const auto gameplay = matrix_.active_name(SnapshotGroup::kGameplay);
   float gain = dynamic_ambience ? levels.ambience_dynamic : levels.scale(bus, gameplay);

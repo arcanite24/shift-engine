@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -45,6 +46,11 @@ struct HostLightBank {
   std::vector<HubSearchlightSeed> hub_seeds;
   std::filesystem::path game_root;
 };
+
+std::mutex& fixture_store_mutex() {
+  static std::mutex mtx;
+  return mtx;
+}
 
 std::unordered_map<const void*, HostLightBank>& fixture_store() {
   static std::unordered_map<const void*, HostLightBank> store;
@@ -347,6 +353,7 @@ std::shared_ptr<WorldLightFixtureBatch> build_world_light_fixtures_async(
 }
 
 void install_world_light_fixtures(const void* host_key, std::shared_ptr<WorldLightFixtureBatch> batch) {
+  std::lock_guard<std::mutex> lock(fixture_store_mutex());
   auto& out = fixture_store()[host_key].batch_lights;
   if (batch) {
     out.swap(batch->lights);
@@ -366,6 +373,7 @@ void extract_world_light_fixtures_from_groups(const void* host_key,
 }
 
 void ingest_world_coll_obj_lights_text(const void* host_key, std::string_view sv, std::string_view game_objs_xml) {
+  std::lock_guard<std::mutex> lock(fixture_store_mutex());
   auto& bank = fixture_store()[host_key];
   auto& out = bank.prop_lights;
   out.clear();
@@ -416,10 +424,10 @@ void ingest_world_coll_obj_lights_text(const void* host_key, std::string_view sv
 }
 
 void ingest_world_coll_obj_lights(const void* host_key, const std::filesystem::path& world_dir) {
-  auto& bank = fixture_store()[host_key];
   const auto inferred_root = infer_game_root_from_world_dir(world_dir);
   if (!inferred_root.empty()) {
-    bank.game_root = inferred_root;
+    std::lock_guard<std::mutex> lock(fixture_store_mutex());
+    fixture_store()[host_key].game_root = inferred_root;
     last_game_root_store() = inferred_root;
   }
   std::string coll_text, gobj_text;
@@ -430,11 +438,13 @@ void ingest_world_coll_obj_lights(const void* host_key, const std::filesystem::p
 
 void set_world_game_root(const void* host_key, const std::filesystem::path& game_root) {
   if (game_root.empty()) return;
+  std::lock_guard<std::mutex> lock(fixture_store_mutex());
   if (host_key != nullptr) fixture_store()[host_key].game_root = game_root;
   last_game_root_store() = game_root;
 }
 
 std::filesystem::path resolve_world_game_root(const void* host_key) {
+  std::lock_guard<std::mutex> lock(fixture_store_mutex());
   if (host_key != nullptr) {
     if (auto it = fixture_store().find(host_key); it != fixture_store().end() && !it->second.game_root.empty()) {
       return it->second.game_root;
@@ -450,10 +460,9 @@ std::filesystem::path resolve_world_game_root(const void* host_key) {
 std::vector<std::array<float, 4>> collect_world_hub_searchlight_anchors(const void* host_key) {
   std::vector<std::array<float, 4>> out;
   auto push_bank = [&](const HostLightBank& bank) {
-    for (const auto& h : bank.hub_seeds) {
-      out.push_back({h.pos[0], h.pos[1], h.pos[2], h.is_main ? 1.0f : 0.0f});
-    }
+    for (const auto& h : bank.hub_seeds) out.push_back({h.pos[0], h.pos[1], h.pos[2], h.is_main ? 1.0f : 0.0f});
   };
+  std::lock_guard<std::mutex> lock(fixture_store_mutex());
   if (host_key != nullptr) {
     if (auto it = fixture_store().find(host_key); it != fixture_store().end()) push_bank(it->second);
     return out;
@@ -463,55 +472,79 @@ std::vector<std::array<float, 4>> collect_world_hub_searchlight_anchors(const vo
 }
 
 std::vector<EventBalloonGpuPose> collect_world_event_balloons(const void* host_key) {
+  std::lock_guard<std::mutex> lock(fixture_store_mutex());
   auto it = fixture_store().find(host_key);
   if (it == fixture_store().end()) return {};
   return it->second.event_balloons;
 }
 
 void clear_world_light_fixtures(const void* host_key) {
+  std::lock_guard<std::mutex> lock(fixture_store_mutex());
   fixture_store().erase(host_key);
 }
 
-std::vector<world::WorldGlow> collect_world_light_glows(const void* host_key, double origin_x, double origin_z) {
+namespace {
+std::vector<world::WorldGlow> collect_glows_locked(const std::vector<WorldLightFixture>& prop_lights,
+                                                   const std::vector<WorldLightFixture>& batch_lights, double origin_x,
+                                                   double origin_z) {
   std::vector<world::WorldGlow> glows;
-  std::unordered_set<uint64_t> seen;
+  thread_local std::unordered_set<uint64_t> seen;
+  seen.clear();
   const auto extras = world::latest_streamed_pgeo_extras();
+  glows.reserve(extras.light_glows.size() + prop_lights.size() + batch_lights.size());
+  seen.reserve(extras.light_glows.size() + prop_lights.size() + batch_lights.size() + 16u);
   auto push_streamed = [&](const world::StreamedLightGlow& sg) {
     if (!seen.insert(quantize_cell_key(sg.pos[0], sg.pos[1], sg.pos[2], 1.5f)).second) return;
     world::WorldGlow g{};
     g.position = {float(double(sg.pos[0]) - origin_x), sg.pos[1], float(double(sg.pos[2]) - origin_z)};
-    g.color = sg.color;
-    g.radius = sg.radius;
-    g.threshold = 0.25f;
+    g.color = sg.color, g.radius = sg.radius, g.threshold = 0.25f;
     g.point = {sg.color, sg.point_radius, sg.point_intensity, sg.is_streetlamp};
     glows.push_back(g);
   };
-  for (const auto& sg : extras.light_glows) {
+  for (const auto& sg : extras.light_glows)
     if (sg.point_radius > 0.0f) push_streamed(sg);
+  auto push_list = [&](const std::vector<WorldLightFixture>& list) {
+    for (const auto& fx : list) {
+      const bool fest_point_only = (!fx.emit_halo && !fx.is_streetlamp && fx.point_radius_m >= 24.0f);
+      if (!fx.emit_halo && !fest_point_only) continue;
+      if (!seen.insert(quantize_cell_key(fx.pos[0], fx.pos[1], fx.pos[2], 1.5f)).second) continue;
+      const float gain = fx.is_streetlamp ? 1.05f : 1.25f;
+      world::WorldGlow g{};
+      g.position = {float(double(fx.pos[0]) - origin_x), fx.pos[1], float(double(fx.pos[2]) - origin_z)};
+      g.color = {fx.color[0] * gain, fx.color[1] * gain, fx.color[2] * gain};
+      g.radius = fx.emit_halo ? fx.glow_radius_m : 0.0f, g.threshold = 0.25f;
+      g.point = {{fx.color[0], fx.color[1], fx.color[2]}, fx.point_radius_m, fx.point_intensity, fx.is_streetlamp};
+      glows.push_back(g);
+    }
+  };
+  if (extras.light_glows.empty()) {
+    push_list(prop_lights);
+    push_list(batch_lights);
   }
-  if (auto it = fixture_store().find(host_key); it != fixture_store().end()) {
-    auto push = [&](const std::vector<WorldLightFixture>& list) {
-      for (const auto& fx : list) {
-        const bool fest_point_only = (!fx.emit_halo && !fx.is_streetlamp && fx.point_radius_m >= 24.0f);
-        if (!fx.emit_halo && !fest_point_only) continue;
-        if (!seen.insert(quantize_cell_key(fx.pos[0], fx.pos[1], fx.pos[2], 1.5f)).second) continue;
-        const float gain = fx.is_streetlamp ? 1.05f : 1.25f;
-        world::WorldGlow g{};
-        g.position = {float(double(fx.pos[0]) - origin_x), fx.pos[1], float(double(fx.pos[2]) - origin_z)};
-        g.color = {fx.color[0] * gain, fx.color[1] * gain, fx.color[2] * gain};
-        g.radius = fx.emit_halo ? fx.glow_radius_m : 0.0f;
-        g.threshold = 0.25f;
-        g.point = {{fx.color[0], fx.color[1], fx.color[2]}, fx.point_radius_m, fx.point_intensity, fx.is_streetlamp};
-        glows.push_back(g);
-      }
-    };
-    push(it->second.prop_lights);
-    push(it->second.batch_lights);
-  }
-  for (const auto& sg : extras.light_glows) {
+  for (const auto& sg : extras.light_glows)
     if (!(sg.point_radius > 0.0f)) push_streamed(sg);
-  }
   return glows;
+}
+}  // namespace
+
+std::vector<world::WorldGlow> collect_world_light_glows(const void* host_key, double origin_x, double origin_z) {
+  std::lock_guard<std::mutex> lock(fixture_store_mutex());
+  static const std::vector<WorldLightFixture> kEmpty;
+  auto it = fixture_store().find(host_key);
+  return collect_glows_locked(it != fixture_store().end() ? it->second.prop_lights : kEmpty,
+                              it != fixture_store().end() ? it->second.batch_lights : kEmpty, origin_x, origin_z);
+}
+
+std::vector<world::WorldGlow> build_world_light_glows_async(const void* host_key,
+                                                            const WorldLightFixtureBatch* incoming_batch,
+                                                            double origin_x, double origin_z) {
+  std::vector<WorldLightFixture> prop_copy;
+  {
+    std::lock_guard<std::mutex> lock(fixture_store_mutex());
+    if (auto it = fixture_store().find(host_key); it != fixture_store().end()) prop_copy = it->second.prop_lights;
+  }
+  static const std::vector<WorldLightFixture> kEmpty;
+  return collect_glows_locked(prop_copy, incoming_batch ? incoming_batch->lights : kEmpty, origin_x, origin_z);
 }
 
 void fill_showroom_world_point_lights(std::span<const world::WorldGlow> world_glows, const float world_xform[16],
@@ -529,10 +562,10 @@ void fill_showroom_world_point_lights(std::span<const world::WorldGlow> world_gl
     const world::WorldGlow* g;
     bool festival;
   };
-  std::vector<Cand> fest_cands;
-  std::vector<Cand> lamp_cands;
-  fest_cands.reserve(32u);
-  lamp_cands.reserve(64u);
+  thread_local std::vector<Cand> fest_cands;
+  thread_local std::vector<Cand> lamp_cands;
+  fest_cands.clear();
+  lamp_cands.clear();
   constexpr float kLampMaxDist2 = 64.0f * 64.0f;
   constexpr float kFestMaxDist2 = 185.0f * 185.0f;
   const bool car_space = (std::fabs(eye_render[0]) < 1e-3f && std::fabs(eye_render[2]) < 1e-3f);
@@ -570,8 +603,8 @@ void fill_showroom_world_point_lights(std::span<const world::WorldGlow> world_gl
 
   // Reserve up to 2 slots for distinct nearby festival stage washes ahead of the camera so
   // roadside streetlamps do not crowd out a festival tent ~100 m ahead.
-  std::vector<const Cand*> chosen;
-  chosen.reserve(slots);
+  thread_local std::vector<const Cand*> chosen;
+  chosen.clear();
   constexpr float kMinFestSep2 = 10.0f * 10.0f;
   const size_t fest_cap = lamp_cands.empty() ? slots : std::min(slots, size_t(2u));
   for (const auto& fc : fest_cands) {
@@ -627,6 +660,7 @@ void fill_showroom_world_point_lights(std::span<const world::WorldGlow> world_gl
 void fill_world_dyn_lights(const void* host_key, const float focus_xyz[3], float night_amt, float dyn_pos[6][4],
                            float dyn_col[6][4], int& dyn_count) {
   if (dyn_count >= 6 || night_amt < 0.12f) return;
+  std::lock_guard<std::mutex> lock(fixture_store_mutex());
   auto it = fixture_store().find(host_key);
   if (it == fixture_store().end()) return;
 
@@ -634,8 +668,8 @@ void fill_world_dyn_lights(const void* host_key, const float focus_xyz[3], float
     const WorldLightFixture* fx;
     float d2;
   };
-  std::vector<Cand> cands;
-  cands.reserve(64u);
+  thread_local std::vector<Cand> cands;
+  cands.clear();
   constexpr float kMaxDist2 = 85.0f * 85.0f;
   auto scan = [&](const std::vector<WorldLightFixture>& list) {
     for (const auto& fx : list) {
@@ -675,6 +709,7 @@ void append_world_glow_sprites(const void* host_key, const std::array<float, 3>&
                                float hdr_scale, WorldGlowSpritePod* out_sprites, uint32_t& count,
                                uint32_t max_sprites) {
   if (!out_sprites || count >= max_sprites || night_factor < 0.12f) return;
+  std::lock_guard<std::mutex> lock(fixture_store_mutex());
   auto it = fixture_store().find(host_key);
   if (it == fixture_store().end()) return;
   const float fade = std::clamp((night_factor - 0.10f) / 0.45f, 0.0f, 1.0f);

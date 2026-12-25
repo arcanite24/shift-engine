@@ -84,6 +84,8 @@ class FmodSessionEngine {
  public:
   static constexpr int kSampleRate = 48000;
   static constexpr double kEngineMaster = 0.60;
+  // Matches AudioHost::kEngineMaster calibrated for FH1 BS.1770-4 5.1 loudness parity.
+  static constexpr double kFh1EngineMaster = 1.20;
   static constexpr int kPrerollFrames = 1440;  // ~30.0 ms @ 48 kHz
   static constexpr float kQuadAmbienceMixGain = 0.055f;
 
@@ -205,11 +207,13 @@ class FmodSessionEngine {
                           double redline_rpm, std::string* note);
   EnginePlayer::Update build_engine_update(const SessionVehicleFrame& f) const;
   VehicleAudioState build_vehicle_state(const SessionVehicleFrame& f, const EnginePlayer::Update& u) const;
+  void flush_pending_telemetry_locked();
   bool mix_quad_ambience(float* out_interleaved, size_t frames);
   bool mix_radio_music(float* out_interleaved, size_t frames);
   bool mix_radio_vo(float* out_interleaved, size_t frames);
   void record_tap_frames(const float* stereo, size_t frames);
   std::string format_station_display_name(std::string_view raw_name) const;
+  double engine_base_master() const { return (desc_.game_id == "fh1") ? kFh1EngineMaster : kEngineMaster; }
 
   const shift::vfs::VirtualFileSystem* vfs_ = nullptr;
   ShowcaseAudioState showcase_{};
@@ -232,7 +236,12 @@ class FmodSessionEngine {
   std::shared_ptr<BakedSound> baked_;
   CarAudioUpgrades upgrades_{};
   EnginePlayer* engine_ptr_ = nullptr;
-  mutable std::mutex control_mu_, render_mu_;
+  mutable std::mutex control_mu_, render_mu_, telemetry_mu_;
+  SessionVehicleFrame pending_vehicle_{};
+  AcousticsSample pending_acoustics_{};
+  std::array<OtherCarAudio, VehicleAudioState::kMaxOtherCars> pending_other_cars_{};
+  ShowcaseAudioState pending_showcase_{};
+  std::atomic<bool> pending_vehicle_dirty_{false}, pending_other_cars_dirty_{false}, pending_showcase_dirty_{false};
   std::string active_car_media_;
   int prev_gear_ = 1, last_race_mode_ = 0, last_countdown_stage_ = 0, homespace_mode_ = 0;
   float last_pre_race_ambience_ = 0.0f, last_crowd_excitement_ = 0.25f;

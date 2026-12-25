@@ -13,6 +13,9 @@ namespace {
 struct CloudScrollState {
   bool initialized = false;
   float last_real_time = 0.0f;
+  bool shadow_init = false;
+  float smooth_shadow_w = 0.0f;
+  float last_tod_sec = 0.0f;
   double far_front_u = 0.0;
   double far_front_v = 0.0;
   double far_back_u = 0.0;
@@ -37,6 +40,17 @@ double wrap_mod(double v, double period) {
 
 double wrap_unit(double v) {
   return wrap_mod(v, 1.0);
+}
+
+float compute_target_shadow_w(const world::TodState& t) {
+  if (t.is_moon) return 0.0f;
+  const float elev_u = std::clamp((t.sun_dir[1] - 0.015f) / 0.125f, 0.0f, 1.0f);
+  const float elev_smooth = elev_u * elev_u * (3.0f - 2.0f * elev_u);
+  const float sun_luma = 0.2126f * std::max(t.sun_color[0], 0.0f) + 0.7152f * std::max(t.sun_color[1], 0.0f) +
+                         0.0722f * std::max(t.sun_color[2], 0.0f);
+  const float sun_u = std::clamp((sun_luma - 0.02f) / 0.22f, 0.0f, 1.0f);
+  const float sun_smooth = sun_u * sun_u * (3.0f - 2.0f * sun_u);
+  return std::clamp(t.shadow_intensity, 0.0f, 1.0f) * elev_smooth * sun_smooth;
 }
 
 template <typename Vec3>
@@ -112,7 +126,7 @@ void Showroom::set_tod(const world::TodState& tod, int moon_phase, float real_ti
   tod_active_ = true;
   tod_state_ = tod;
   tod_moon_phase_ = std::clamp(moon_phase, 0, 4);
-  tod_real_time_ = real_time_sec;
+  tod_real_time_ = (tod.auth_lighting_active && tod.time_gain_sec >= 0.0f) ? tod.time_gain_sec : real_time_sec;
   tod_eye_game_y_ = eye_game_y;
 
   std::lock_guard<std::mutex> lock(g_cloud_scroll_mutex);
@@ -126,6 +140,9 @@ void Showroom::set_tod(const world::TodState& tod, int moon_phase, float real_ti
     st.close_back_rev = 0.0;
     st.star_angle_rad = wrap_mod(double(real_time_sec) * kStarRateRadPerSec, kTwoPi);
     st.last_real_time = real_time_sec;
+    st.smooth_shadow_w = compute_target_shadow_w(tod);
+    st.last_tod_sec = tod.tod_sec;
+    st.shadow_init = true;
     st.initialized = true;
   } else {
     const double raw_dt = double(real_time_sec) - double(st.last_real_time);
@@ -139,6 +156,18 @@ void Showroom::set_tod(const world::TodState& tod, int moon_phase, float real_ti
     st.close_back_rev = wrap_unit(st.close_back_rev + double(tod.close_back_revs) * dt_hours);
     st.star_angle_rad = wrap_mod(st.star_angle_rad + sim_dt * kStarRateRadPerSec, kTwoPi);
     st.last_real_time = real_time_sec;
+    const float target_sw = compute_target_shadow_w(tod);
+    const float tod_diff_raw = std::fabs(tod.tod_sec - st.last_tod_sec);
+    const float tod_diff = std::min(tod_diff_raw, 86400.0f - tod_diff_raw);
+    if (!st.shadow_init || tod_diff > 300.0f || sim_dt <= 0.0) {
+      st.smooth_shadow_w = target_sw;
+      st.shadow_init = true;
+    } else {
+      const float a = 1.0f - std::exp(-float(sim_dt) / 2.0f);
+      st.smooth_shadow_w += (target_sw - st.smooth_shadow_w) * a;
+      if (std::fabs(target_sw - st.smooth_shadow_w) < 1e-4f) st.smooth_shadow_w = target_sw;
+    }
+    st.last_tod_sec = tod.tod_sec;
   }
 }
 
@@ -149,9 +178,13 @@ void Showroom::apply_tod_to_frame() {
     return;
   }
   const auto& t = tod_state_;
-  const float elev_u = std::clamp((t.sun_dir[1] - 0.015f) / 0.125f, 0.0f, 1.0f);
-  const float elev_smooth = elev_u * elev_u * (3.0f - 2.0f * elev_u);
-  const float shadow_w = t.is_moon ? 0.0f : (std::clamp(t.shadow_intensity, 0.0f, 1.0f) * elev_smooth);
+  float shadow_w = compute_target_shadow_w(t);
+  {
+    std::lock_guard<std::mutex> lock(g_cloud_scroll_mutex);
+    if (auto it = g_cloud_scroll.find(this); it != g_cloud_scroll.end() && it->second.shadow_init) {
+      shadow_w = it->second.smooth_shadow_w;
+    }
+  }
   copy_vec3_w(frame_.sun_color, t.sun_color, shadow_w);
   copy_vec3_w(frame_.car_sun_color, t.car_sun_color, t.ibl_direct_car);
   copy_vec3_w(frame_.sky_color, t.hl_top, t.switch_on_lights);
@@ -165,6 +198,14 @@ void Showroom::apply_tod_to_frame() {
   copy_vec3_w(frame_.car_light_top, t.car_hl_top, t.ibl_ambient_scale);
   copy_vec3_w(frame_.car_light_bot, t.car_hl_bottom, tod_eye_game_y_);
   copy_vec3_w(frame_.ambient_color, t.ambient_color, t.ibl_ambient_scale);
+  frame_.fog_scatter_range[0] = t.fog_sun_scatter_start;
+  frame_.fog_scatter_range[1] = std::max(t.fog_sun_scatter_rampup, 1.0f);
+  frame_.fog_scatter_range[2] = t.auth_lighting_active ? t.lightmap_gain : t.switch_on_lights;
+  frame_.fog_scatter_range[3] = t.auth_lighting_active ? t.emissive_gain : 1.0f;
+  frame_.emissive_switch[0] = t.auth_lighting_active ? t.emissive_switch_thresh : t.switch_on_lights;
+  frame_.emissive_switch[1] = t.auth_lighting_active ? 1.0f : 0.0f;
+  frame_.emissive_switch[2] = t.auth_lighting_active ? t.road_spec_gain : 8.0f;
+  frame_.emissive_switch[3] = t.auth_lighting_active ? t.road_spec_power : 20.0f;
 }
 
 void Showroom::fill_sky_uniforms(const ShowroomFrame& view_frame, SkyUniforms& u) const {

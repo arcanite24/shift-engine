@@ -772,8 +772,7 @@ class Renderer {
   // (bloom pyramid, luminance adaptation, dynamic env cubemap, mirror) — halves VRAM & bandwidth
   // on desktop GPUs while preserving Turnip UBWC compression on Android Adreno 7xx.
   VkFormat bloom_format() const {
-    return (b10g11r11_supported_ && !device_info_.is_turnip) ? VK_FORMAT_B10G11R11_UFLOAT_PACK32
-                                                             : VK_FORMAT_R16G16B16A16_SFLOAT;
+    return b10g11r11_supported_ ? VK_FORMAT_B10G11R11_UFLOAT_PACK32 : VK_FORMAT_R16G16B16A16_SFLOAT;
   }
   bool post() const { return options_.post.enabled; }
   bool reverse_z() const { return options_.reverse_z; }

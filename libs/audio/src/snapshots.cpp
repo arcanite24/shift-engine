@@ -295,10 +295,10 @@ std::string_view SnapshotMatrix::active_name(SnapshotGroup g) const {
 }
 
 bool SnapshotMatrix::activate(std::string_view name) {
+  if (auth_mix_active()) return false;
   const std::string_view gameplay = active_name(SnapshotGroup::kGameplay);
   const std::string_view vo = active_name(SnapshotGroup::kVO);
   const std::string_view radio = active_name(SnapshotGroup::kRadio);
-
   // Override rule 1: VOPlaying while Gameplay is UIExterior or Paused -> VOPlayingOnUIExterior.
   if (iequals(name, "VOPlaying") && (iequals(gameplay, "UIExterior") || iequals(gameplay, "Paused"))) {
     name = "VOPlayingOnUIExterior";
@@ -433,10 +433,9 @@ void SnapshotMatrix::reset_dynamics() {
 }
 
 void SnapshotMatrix::update_dynamics(double dt, float focus_speed_mph, float car_top_speed_mph) {
+  if (auth_mix_active()) return;
   if (car_top_speed_mph <= 1.0f) car_top_speed_mph = 140.0f;
-  // CrashData trigger & latch evaluated on a 30 Hz (~33.3 ms) window so 10 ms
-  // audio blocks accumulate speed delta over one 30 Hz audio update.
-  // Confirmed SPEC-AUDIO-EVENTS rule:
+  // CrashData trigger & latch evaluated on a 30 Hz (~33.3 ms) window (SPEC-AUDIO-EVENTS):
   // - When prev_mph > threshold (50 mph) and prev_mph - curr_mph > drop (10 mph),
   //   fire Impact/Crash and set crash_latched_ = true (latch is not tested in
   //   the trigger guard, so consecutive > 10 mph drops above 50 mph re-trigger).
@@ -538,19 +537,19 @@ void SnapshotMatrix::advance(double dt) {
 
 float SnapshotMatrix::gain(Category c) const {
   const size_t ci = size_t(std::clamp(int(c), 0, kCategories - 1));
+  if (auth_mix_active()) return auth_category_gain(ci);
   float prod = 1.0f;
   for (size_t g = 0; g < kSnapshotGroups; ++g) prod *= cells_[g][ci].current;
   if (c == Category::kGameMusic) prod *= radio_rally_gain_;
   return std::clamp(prod, 0.0f, 1.0f);
 }
-
 float SnapshotMatrix::gain_excluding_group(Category c, SnapshotGroup skip) const {
   const size_t ci = size_t(std::clamp(int(c), 0, kCategories - 1));
+  if (auth_mix_active()) return auth_category_gain(ci);
   const size_t sg = size_t(skip);
   float prod = 1.0f;
   for (size_t g = 0; g < kSnapshotGroups; ++g) {
-    if (g == sg) continue;
-    prod *= cells_[g][ci].current;
+    if (g != sg) prod *= cells_[g][ci].current;
   }
   if (c == Category::kGameMusic) prod *= radio_rally_gain_;
   return std::clamp(prod, 0.0f, 1.0f);

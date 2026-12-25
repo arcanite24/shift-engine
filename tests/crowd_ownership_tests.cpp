@@ -8,6 +8,8 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -374,12 +376,84 @@ void test_camera_flash_authority_and_frustum() {
   }
 }
 
+struct CrowdTileVisState {
+  uint32_t state = 1u;
+  uint8_t active = 1u;
+  uint32_t ref_count = 1u;
+  uint8_t visible = 1u;
+  uint8_t live = 1u;
+  uint8_t hidden = 0u;
+  uint8_t force_hidden = 0u;
+  uint32_t route_tags_ptr = 0u;
+  uint8_t route_filter_ran = 0u;
+};
+
+bool crowd_tile_visible_tu4(const CrowdTileVisState& s, bool enforce_lazy_filter) {
+  if (s.state != 1u || s.active == 0u) return false;
+  if (s.ref_count == 0u && s.visible == 0u) return false;
+  if (s.live == 0u) return false;
+  if (s.hidden != 0u || s.force_hidden != 0u) return false;
+  if (enforce_lazy_filter && s.route_tags_ptr != 0u && s.route_filter_ran == 0u) return false;
+  return true;
+}
+
+void test_world_life_reload_and_lazy_route_filter_contract() {
+  // 1. Verify ForzaTechWorldLife::init() clears guest crowd cache on world reload.
+  const auto wl_path = std::filesystem::path(__FILE__).parent_path().parent_path() /
+                       "libs/forzatech_render/src/forzatech_world_life.cpp";
+  std::ifstream ifs(wl_path, std::ios::binary);
+  std::ostringstream oss;
+  oss << ifs.rdbuf();
+  const std::string src = oss.str();
+  const size_t init_pos = src.find("void ForzaTechWorldLife::init(");
+  const size_t init_end = src.find("void ForzaTechWorldLife::on_world_stream_swapped(", init_pos);
+  const std::string init_body = (init_pos != std::string::npos && init_end != std::string::npos)
+                                    ? src.substr(init_pos, init_end - init_pos)
+                                    : std::string{};
+  const bool resets_crowd_cache = (init_body.find("crowd_cache_ = {}") != std::string::npos) ||
+                                  (init_body.find("has_guest_crowds_ = false") != std::string::npos &&
+                                   init_body.find("last_crowd_hash_ = 0u") != std::string::npos);
+  if (init_body.find("guest_crowds_.reset()") == std::string::npos || !resets_crowd_cache) {
+    fail_msg("world_life_reload_crowd_reset", "ForzaTechWorldLife::init() must reset guest_crowds_ and crowd_cache_");
+  }
+
+  // 2. Verify TU4 lazy route-tag filter contract on FR17 Zone 631 tiles:
+  //    __R00G00296 (Free Roam [0], filtered) -> visible;
+  //    __R00G01029 (Race Route [110], unfiltered +112==0) -> MUST be rejected;
+  //    __R00G01030 (Race Route [110], filtered & hidden +55==1) -> MUST be rejected.
+  CrowdTileVisState fr17_tile{};
+  fr17_tile.route_tags_ptr = 0x40001000u;
+  fr17_tile.route_filter_ran = 1u;
+  if (!crowd_tile_visible_tu4(fr17_tile, true)) {
+    fail_msg("fr17_tile_visible", "expected filtered Free Roam __R00G00296 tile to be visible");
+  }
+  CrowdTileVisState route110_unfiltered{};
+  route110_unfiltered.route_tags_ptr = 0x40002000u;
+  route110_unfiltered.route_filter_ran = 0u;
+  if (crowd_tile_visible_tu4(route110_unfiltered, true)) {
+    fail_msg("__R00G01029_leaked_route110_crowd", "unfiltered route-tagged crowd tile must not emit");
+  }
+  CrowdTileVisState route110_hidden = route110_unfiltered;
+  route110_hidden.route_filter_ran = 1u;
+  route110_hidden.hidden = 1u;
+  if (crowd_tile_visible_tu4(route110_hidden, true)) {
+    fail_msg("__R00G01030_hidden_route110_crowd", "hidden (+55!=0) crowd tile must not emit");
+  }
+
+  // NEGATIVE CONTROL 4: omitting the lazy route-filter gate leaks __R00G01029.
+  if (!crowd_tile_visible_tu4(route110_unfiltered, false)) {
+    fail_msg("neg_control_lazy_route_filter",
+             "negative control failed: disabling lazy filter gate did not reproduce __R00G01029 leak");
+  }
+}
+
 }  // namespace
 
 int main() {
   test_guest_authority_and_extra_flag();
   test_retail_500_cap_and_temporal_motion();
   test_camera_flash_authority_and_frustum();
+  test_world_life_reload_and_lazy_route_filter_contract();
   if (g_fails > 0) {
     std::fprintf(stderr, "crowd_ownership_tests FAILED (%d failures)\n", g_fails);
     return 1;

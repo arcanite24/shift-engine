@@ -58,6 +58,9 @@ void destroy_driver_race_variant(const Showroom* owner) {
   if (doomed && doomed->destroy_tex) {
     doomed->destroy_tex();
   }
+  if (doomed && doomed->destroy_hands_tex) {
+    doomed->destroy_hands_tex();
+  }
 }
 
 }  // namespace carview

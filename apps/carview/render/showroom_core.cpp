@@ -1,6 +1,8 @@
 // Title-agnostic Showroom core helpers: part/LOD classification, texture slot resolution,
 // and GPU resource teardown.
 #include "render/particle_gpu_pool.h"
+#include "render/showroom_skinned_pgeo.h"
+#include "render/spectator_gpu_buffer.h"
 #include "showroom_internal.h"
 
 #include <algorithm>
@@ -12,6 +14,7 @@
 #include <vector>
 
 #include "cars/bake.h"
+#include "render/pgeo_tex_async.h"
 #include "render/showroom_damage_deform.h"
 #include "render/showroom_driver_variants.h"
 #include "render/world_cubemap_upload.h"
@@ -187,6 +190,7 @@ void Showroom::destroy_sky_and_vfx_resources(VkDevice d) {
   destroy_dyn_buffer(skid_asphalt_buf_);
   destroy_dyn_buffer(skid_rut_buf_);
   destroy_dyn_buffer(debris_buf_);
+  showroom_skinned_pgeo::shutdown(this, r_.allocator_);
   for (auto& [_, pm] : pgeo_gpu_meshes_) {
     r_.destroy_buffer(pm.vb);
     r_.destroy_buffer(pm.ib);
@@ -196,6 +200,7 @@ void Showroom::destroy_sky_and_vfx_resources(VkDevice d) {
   pgeo_textures_.clear();
   pgeo_tex_sets_.clear();
   pgeo_active_draws_.clear();
+  spectator_gpu_buffer::shutdown(this, r_.allocator_);
   destroy_dyn_buffer(spectator_buf_);
   r_.destroy_image(spectator_atlas_);
   r_.destroy_image(spectator_sprites_tex_);
@@ -229,6 +234,7 @@ Showroom::~Showroom() {
   world_draw_grid::erase(this);
   clear_smash_hide_state();
   clear_world_cutout_cache();
+  pgeo_tex_async::clear_owner(this);
   VkDevice d = r_.device_;
   if (!d) return;
   if (!skip_wait_idle_on_destroy_) r_.wait_idle();
@@ -240,13 +246,9 @@ Showroom::~Showroom() {
   gpu_world_.reset();
   if (!guest_) r_.set_scene({});
   for (auto& t : gpu_textures_) r_.destroy_image(t);
-  r_.destroy_image(custom_livery_img_);
-  r_.destroy_image(environment_);
-  r_.destroy_image(shared_dirt_pattern_);
-  r_.destroy_image(shared_dirt_mask_);
-  r_.destroy_image(car_dirt_mask_);
-  r_.destroy_image(shared_glass_crack_);
-  r_.destroy_image(driver_tex_);
+  for (auto* img : {&custom_livery_img_, &environment_, &shared_dirt_pattern_, &shared_dirt_mask_, &car_dirt_mask_,
+                    &shared_glass_crack_, &driver_tex_})
+    r_.destroy_image(*img);
   destroy_driver_race_variant(this);
   clear_showroom_damage_morphs(this);
   for (auto& dt : driver_traffic_tex_) r_.destroy_image(dt);

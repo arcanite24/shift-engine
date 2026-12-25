@@ -25,6 +25,7 @@ layout(push_constant) uniform Post {
 
 layout(location = 0) in highp vec2 v_uv;
 layout(location = 0) out vec4 out_color;
+layout(constant_id = 0) const bool kMobileFast = false;
 
 vec3 sample_aux(highp vec2 uv) {
   vec3 c = texture(aux, clamp(uv, vec2(0.0005), vec2(0.9995))).rgb;
@@ -35,6 +36,16 @@ vec3 sample_aux(highp vec2 uv) {
 
 void main() {
   highp vec2 d = p.mode.yz;
+
+  if (kMobileFast) {
+    // 4-tap bilinear diagonal tent filter (2.25x fewer fetches on Adreno).
+    highp vec2 hd = d * 0.5;
+    vec3 up4 = (sample_aux(v_uv + vec2(-hd.x,  hd.y)) + sample_aux(v_uv + vec2( hd.x,  hd.y)) +
+                sample_aux(v_uv + vec2(-hd.x, -hd.y)) + sample_aux(v_uv + vec2( hd.x, -hd.y))) * 0.25;
+    vec3 cur = clamp(texture(src, clamp(v_uv, vec2(0.0005), vec2(0.9995))).rgb, vec3(0.0), vec3(16.0));
+    out_color = vec4(cur * p.mode.x + up4 * p.mode.w, 1.0);
+    return;
+  }
 
   // 9-tap 3x3 tent filter (1, 2, 1 / 2, 4, 2 / 1, 2, 1) / 16:
   // yields wide, silky, artifact-free HDR halation on headlights, taillights & sun glints.

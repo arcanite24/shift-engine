@@ -126,28 +126,6 @@ void collect_kind5_anim(const fh1::PgeoTile& tile, const ResolvePgeoNameFn& reso
   for (const auto& inst : tile.anim_instances) {
     const std::string target_name = resolve_pgeo_name ? resolve_pgeo_name(inst.pgeo_id) : std::string{};
     if (target_name.empty()) continue;
-    const std::string tlo = shift::core::lower_ascii(target_name);
-    if (tlo.find("constantglow") != std::string::npos) {
-      StreamedLightGlow gl{};
-      gl.pos = {inst.translation[0], inst.translation[1] + 4.5f, inst.translation[2]};
-      gl.color = {1.0f, 0.18f, 0.80f};
-      gl.radius = 4.5f;
-      out.light_glows.push_back(gl);
-      continue;
-    }
-    const bool is_stage_light =
-        (tlo.find("lightstrobe") != std::string::npos || tlo.find("autoshow_lights") != std::string::npos ||
-         tlo.find("substage_lights") != std::string::npos || tlo.find("mainstage_lights") != std::string::npos ||
-         tlo.find("laser") != std::string::npos);
-    if (is_stage_light || tlo.find("sparkcannon") != std::string::npos) {
-      const bool is_spark = (tlo.find("sparkcannon") != std::string::npos);
-      const bool is_floor = (tlo.find("smallfloor") != std::string::npos);
-      StreamedLightGlow gl{};
-      gl.pos = {inst.translation[0], inst.translation[1] + (is_floor ? 1.2f : 3.2f), inst.translation[2]};
-      gl.color = is_spark ? std::array<float, 3>{1.0f, 0.78f, 0.28f} : std::array<float, 3>{0.42f, 0.84f, 1.0f};
-      gl.radius = is_floor ? 1.5f : 2.4f;
-      out.light_glows.push_back(gl);
-    }
     const float sx = std::sqrt(inst.rows[0][0] * inst.rows[0][0] + inst.rows[0][1] * inst.rows[0][1] +
                                inst.rows[0][2] * inst.rows[0][2]);
     const float sy = std::sqrt(inst.rows[1][0] * inst.rows[1][0] + inst.rows[1][1] * inst.rows[1][1] +

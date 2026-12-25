@@ -74,16 +74,36 @@ void resolve_water_and_anim(MeshMaterial& mm, const std::array<uint32_t, 8>& slo
     if (vc.size() > 3) mc.c3 = vc[3];
     if (vc.size() > 4) mc.c4 = vc[4];
     if (vc.size() > 5) mc.c5 = vc[5];
-  } else if ((starts_with(mm.effect, "TREE_") || starts_with(mm.effect, "DIFF_TREEBEND")) &&
-             !has_token(mm.effect, "NOANIM")) {
-    mm.anim_flag = kAnimTreeSway;
+  } else if (starts_with(mm.effect, "TREE_") || starts_with(mm.effect, "DIFF_TREEBEND")) {
+    const bool is_anim = !has_token(mm.effect, "NOANIM");
+    if (is_anim) mm.anim_flag = kAnimTreeSway;
+    // Retail .rmb.bin vertex constants start at c3 (vc[i] == vc360_{i+3}).
     if (starts_with(mm.effect, "DIFF_TREEBEND")) {
-      mc.shader_flags |= kWmfTreeTrunkBend;
-      if (vc.size() > 3) mc.c4 = vc[3];
+      if (is_anim) mc.shader_flags |= kWmfTreeTrunkBend;
+      const auto vc3 = (vc.size() > 0) ? vc[0] : std::array<float, 4>{0.0f, 0.0f, 7.3f, 0.0f};
+      const auto vc4 = (vc.size() > 1) ? vc[1] : std::array<float, 4>{0.0f, 1.0f, 5.0f, 0.0f};
+      const float amb_w = (pc.size() > 1 && std::isfinite(pc[1][0])) ? pc[1][0] : 1.0f;
+      const float sun_w = (pc.size() > 2 && std::isfinite(pc[2][0])) ? pc[2][0] : 1.0f;
+      const float ao_base = finite_or(vc3[3], 0.0f);
+      const float ao_str = std::clamp(finite_or(vc4[0], 0.0f), 0.0f, 1.0f);
+      const float ao_y_scale = std::max(finite_or(vc4[1], 1.0f), 0.1f);
+      const float ao_radius = std::max(finite_or(vc4[2], 5.0f), 0.1f);
+      mc.c1 = {amb_w, sun_w, ao_base, ao_y_scale};
+      mc.c4 = vc3;
+      mc.c5 = {ao_str, ao_y_scale, ao_radius, ao_str};
     } else {
-      mc.shader_flags |= kWmfTreeLeafFlutter;
-      if (vc.size() > 7) mc.c4 = vc[7];
-      if (vc.size() > 8) mc.c5 = vc[8];
+      if (is_anim) mc.shader_flags |= kWmfTreeLeafFlutter;
+      const float amb_w = (vc.size() > 0 && std::isfinite(vc[0][0])) ? vc[0][0] : 1.0f;
+      const float sun_w = (vc.size() > 1 && std::isfinite(vc[1][0])) ? vc[1][0] : 1.0f;
+      const float canopy_center_y = (vc.size() > 2) ? finite_or(vc[2][0], 0.0f) : 0.0f;
+      const auto vc7 = (vc.size() > 4) ? vc[4] : std::array<float, 4>{1.0f, 0.0f, 0.0f, 0.0f};
+      const auto vc8 = (vc.size() > 5) ? vc[5] : std::array<float, 4>{0.0f, 0.0f, 0.0f, 0.0f};
+      const float ao_y_scale = (vc.size() > 6) ? std::max(finite_or(vc[6][0], 1.0f), 0.1f) : 1.0f;
+      const float ao_radius = (vc.size() > 6) ? std::max(finite_or(vc[6][1], 5.0f), 0.1f) : 5.0f;
+      const float ao_str = std::clamp(finite_or(vc8[3], 0.0f), 0.0f, 1.0f);
+      mc.c1 = {amb_w, sun_w, canopy_center_y, ao_y_scale};
+      mc.c4 = vc7;
+      mc.c5 = {vc8[0], vc8[1], ao_radius, ao_str};
     }
   }
   if (starts_with(mm.effect, "TREE_") || starts_with(mm.effect, "DIFF_TREEBEND") || has_token(mm.effect, "FOLIAGE") ||
@@ -189,6 +209,10 @@ void resolve_lm_refl_interior(MeshMaterial& mm, const std::array<uint32_t, 8>& f
     mm.refl_strength = std::clamp(raw_refl, 0.15f, 4.0f);
     mm.material_flags |= kMatFlagRefl;
     mc.shader_flags |= kWmfRefl;
+    // Retail H_DIFF_*_REFL_* .fxobj binds s2 = Cube_MapSampler.
+    if (file_slot_records[2] != kNoTexture) {
+      mc.cubemap_tex_record = file_slot_records[2];
+    }
     if (!road && !decal && mm.layer_c == kNoTexture) {
       mm.decal_noise_c4 = {track_settings.lightmap_scale, -mm.refl_strength};
     }
@@ -237,7 +261,8 @@ void populate_rmb_constants(MeshMaterial& mm, const std::vector<std::array<float
   } else if ((mc.shader_flags & kWmfAddScroll) == 0u) {
     mc.c0 = mm.tiling;
   }
-  if (pc.size() > 1) {
+  const bool is_tree_fx = starts_with(mm.effect, "TREE_") || starts_with(mm.effect, "DIFF_TREEBEND");
+  if (!is_tree_fx && pc.size() > 1) {
     const auto& p1 = pc[1];
     mc.c1 = {finite_nz(p1[0], 1.0f), finite_nz(p1[1], 1.0f), finite_nz(p1[2], 1.0f), finite_nz(p1[3], 1.0f)};
   }
@@ -274,9 +299,10 @@ void populate_rmb_constants(MeshMaterial& mm, const std::vector<std::array<float
 void resolve_normal_ao_spec(MeshMaterial& mm, const std::array<uint32_t, 8>& file_slot_records, bool road, bool splat,
                             bool blnd3, bool vblend, bool decal, bool prop_diff, bool has_norm, bool has_ao,
                             bool has_spec, bool has_modulate, bool has_mask, bool has_refl) {
-  // Retail negative finding: H_BLND*_NORM1/2 without _NM1 or _MASK have stripped normal maps.
-  const bool stripped_blnd_norm = (splat || starts_with(mm.effect, "H_BLND1")) && has_token(mm.effect, "_NORM") &&
-                                  !has_token(mm.effect, "_NM1") && !has_mask;
+  // Retail .fxobj audit: H_BLND*_NORM1/2 without _NM1/_MASK AND H_VBLND_NORM* (FH1) without _MASK have stripped normals.
+  const bool stripped_blnd_norm = ((splat || starts_with(mm.effect, "H_BLND1")) && has_token(mm.effect, "_NORM") &&
+                                   !has_token(mm.effect, "_NM1") && !has_mask) ||
+                                  (starts_with(mm.effect, "H_VBLND_NORM") && !has_mask);
   const bool is_anim_flag_norm = starts_with(mm.effect, "ANIM_FLAG_") && !starts_with(mm.effect, "ANIM_FLAGPOLE");
   if (has_norm && !mm.is_water && !stripped_blnd_norm) {
     mm.normal_map = (prop_diff || is_anim_flag_norm) ? file_slot_records[1] : file_slot_records[3];
@@ -297,7 +323,7 @@ void resolve_normal_ao_spec(MeshMaterial& mm, const std::array<uint32_t, 8>& fil
     }
   }
   const bool slot4_is_ao = (road && has_token(mm.effect, "DIFF3") && has_modulate);
-  if (has_spec && mm.spec_map == kNoTexture && !mm.is_water) {
+  if (has_spec && !is_anim_flag_norm && mm.spec_map == kNoTexture && !mm.is_water) {
     uint32_t sp = slot4_is_ao ? kNoTexture : file_slot_records[4];
     if (sp == kNoTexture && starts_with(mm.effect, "H_BLND1") && !has_norm && !has_refl) {
       const uint32_t cand = file_slot_records[1];
@@ -306,8 +332,8 @@ void resolve_normal_ao_spec(MeshMaterial& mm, const std::array<uint32_t, 8>& fil
     mm.spec_map = sp;
   } else if ((has_token(mm.effect, "_NORM2") || has_token(mm.effect, "_NM2") ||
               (has_norm && (splat || (vblend && !decal)))) &&
-             !has_spec && !slot4_is_ao && mm.spec_map == kNoTexture && !mm.is_water && !stripped_blnd_norm &&
-             mm.layer_b != kNoTexture) {
+             !has_spec && !is_anim_flag_norm && !slot4_is_ao && mm.spec_map == kNoTexture && !mm.is_water &&
+             !stripped_blnd_norm && mm.layer_b != kNoTexture) {
     const uint32_t nb = file_slot_records[4];
     if (nb != kNoTexture && nb != mm.ao_map && nb != mm.normal_map) {
       mm.spec_map = nb;
@@ -392,6 +418,21 @@ ResolvedMaterialSlots resolve_effect_material(const std::string& effect, const s
   } else if (vblend && !decal) {
     mm.layers = Layers::kVertexBlend;
     mm.layer_b = slot_records[1];
+    // Retail .fxobj: H_VBLND_NORM*_MASK_* (non-_OVLY) also bind s2 Noise_Sampler and s6 Modulate_Sampler.
+    if (has_mask) {
+      if (file_slot_records[2] != kNoTexture) {
+        mm.splat = file_slot_records[2];
+        mm.is_road |= kRoadNoise;
+        mm.mat_consts.shader_flags |= kWmfRoadNoise;
+      }
+      if (file_slot_records[6] != kNoTexture && !has_token(mm.effect, "_NORM_MASK")) {
+        mm.spec_map = file_slot_records[6];
+        mm.is_road |= kRoadModulate;
+        out.splat_uv = 1;
+        out.splat_tiling = {1.0f, 1.0f};
+        mm.mat_consts.shader_flags |= kWmfRoadModulate;
+      }
+    }
   } else if (splat) {
     mm.layers = Layers::kSplat;
     mm.layer_b = slot_records[1];

@@ -184,20 +184,48 @@ void reconcile_guest_particles(const world::ParticleLibrary& lib, const ShiftFra
   diag.input_emitter_count = frame.particle_emitter_count;
   diag.input_particle_count = frame.particle_count;
 
-  std::unordered_map<std::string, uint16_t> tex_slots;
-  std::vector<KeyedSprite> alpha_sorted;
+  struct RawSvHash {
+    using is_transparent = void;
+    size_t operator()(std::string_view s) const noexcept { return std::hash<std::string_view>{}(s); }
+    size_t operator()(const std::string& s) const noexcept { return std::hash<std::string_view>{}(s); }
+  };
+  struct RawSvEq {
+    using is_transparent = void;
+    bool operator()(std::string_view a, std::string_view b) const noexcept { return a == b; }
+  };
+  thread_local std::unordered_map<std::string, uint16_t> tex_slots;
+  tex_slots.clear();
+  thread_local const world::ParticleLibrary* cached_lib = nullptr;
+  thread_local std::unordered_map<std::string, const world::ParticleEffectDef*, RawSvHash, RawSvEq> def_cache;
+  if (cached_lib != &lib) {
+    cached_lib = &lib;
+    def_cache.clear();
+  }
+  thread_local std::vector<KeyedSprite> alpha_sorted;
+  alpha_sorted.clear();
   alpha_sorted.reserve(frame.particle_count);
 
   for (uint32_t ei = 0u; ei < frame.particle_emitter_count; ++ei) {
     const auto& em = frame.particle_emitters[ei];
     if (em.particle_count == 0u || em.first_particle >= frame.particle_count) continue;
-    const std::string key = normalize_effect_key(em.effect_name, sizeof(em.effect_name));
-    const world::ParticleEffectDef* def = key.empty() ? nullptr : lib.find_effect(key);
-    if (!def && key.rfind("amb_ground_flare_", 0u) == 0u) {
-      def = lib.find_effect("amb_ground_flare");
+    size_t raw_len = 0u;
+    while (raw_len < sizeof(em.effect_name) && em.effect_name[raw_len] != '\0') ++raw_len;
+    const std::string_view raw_sv(em.effect_name, raw_len);
+    const world::ParticleEffectDef* def = nullptr;
+    if (const auto dit = def_cache.find(raw_sv); dit != def_cache.end()) {
+      def = dit->second;
+    } else {
+      const std::string key = normalize_effect_key(em.effect_name, sizeof(em.effect_name));
+      def = key.empty() ? nullptr : lib.find_effect(key);
+      if (!def && key.rfind("amb_ground_flare_", 0u) == 0u) {
+        def = lib.find_effect("amb_ground_flare");
+      }
+      if (def_cache.size() > 512u) def_cache.clear();
+      def_cache.emplace(std::string(raw_sv), def);
     }
     if (!def) {
       ++diag.unresolved_effect_count;
+      const std::string key = normalize_effect_key(em.effect_name, sizeof(em.effect_name));
       if (!key.empty()) diag.unresolved_effects.push_back(key);
       continue;
     }

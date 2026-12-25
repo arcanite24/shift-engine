@@ -8,6 +8,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -33,20 +34,10 @@ void populate_device_info(Renderer::DeviceInfo& info, const VkPhysicalDeviceProp
   info.is_moltenvk = (props.vendorID == 0x106Bu) || (std::strstr(props.deviceName, "Apple") != nullptr);
   info.is_turnip = std::strstr(props.deviceName, "Turnip") != nullptr;
   info.has_timestamps = props.limits.timestampComputeAndGraphics == VK_TRUE;
-  switch (props.deviceType) {
-    case VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU:
-      info.device_type = "discrete";
-      break;
-    case VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU:
-      info.device_type = "integrated";
-      break;
-    case VK_PHYSICAL_DEVICE_TYPE_CPU:
-      info.device_type = "cpu";
-      break;
-    default:
-      info.device_type = "other";
-      break;
-  }
+  info.device_type = props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU     ? "discrete"
+                     : props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? "integrated"
+                     : props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU            ? "cpu"
+                                                                                  : "other";
 }
 
 float read_lum_slot(const BorrowedVulkanBridge::LumReadbackState& lum, uint32_t slot) {
@@ -94,67 +85,49 @@ void BorrowedVulkanBridge::init_lum_readback(Renderer& r, LumReadbackState& lum)
   }
 }
 
-static void create_pipeline_cache_from_disk(VkDevice dev, const std::filesystem::path& path, VkPipelineCache& out) {
-  std::vector<uint8_t> cache_bytes;
-  if (!path.empty()) {
-    std::ifstream cf(path, std::ios::binary | std::ios::ate);
-    if (cf) {
-      const auto sz = cf.tellg();
-      if (sz > 0 && sz < 128ll * 1024 * 1024) {
-        cache_bytes.resize(size_t(sz));
-        cf.seekg(0, std::ios::beg);
-        if (!cf.read(reinterpret_cast<char*>(cache_bytes.data()), sz)) cache_bytes.clear();
-      }
-    }
-  }
-  VkPipelineCacheCreateInfo pci{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
-  pci.initialDataSize = cache_bytes.size();
-  pci.pInitialData = cache_bytes.empty() ? nullptr : cache_bytes.data();
-  (void)vkCreatePipelineCache(dev, &pci, nullptr, &out);
-}
-
 void BorrowedVulkanBridge::apply_quality_preset(modern::GraphicsSettings& g, uint8_t preset, uint8_t rt_mode,
                                                 uint32_t /*msaa*/) {
   g = modern::GraphicsSettings{};
-  g.scale = 0;
-  g.aa = modern::AaMode::kOff;
-  g.frame_gen = modern::FrameGen::kOff;
-  g.hdr = false;
-  g.texture_cap = modern::TextureCap::kFull;
-  // Keep Retail Pure and Ultra at full native 1x1 shading rate (zero 2x2 VRS blur on roads/hills);
-  // enable 2x2 VRS on Low/Medium/High presets for 4K 144 Hz headroom.
-  g.vrs = (preset != SHIFT_RENDER_QUALITY_RETAIL && preset != SHIFT_RENDER_QUALITY_ULTRA);
-  g.velocity_blur = modern::VelocityBlur::kOff;
+  g.scale = 0, g.aa = modern::AaMode::kOff, g.frame_gen = modern::FrameGen::kOff, g.hdr = false;
+  g.texture_cap = modern::TextureCap::kFull, g.velocity_blur = modern::VelocityBlur::kOff;
+#ifdef __ANDROID__
+  constexpr bool kMobile = true;
+#else
+  constexpr bool kMobile = false;
+#endif
+  g.vrs = kMobile ? (preset != SHIFT_RENDER_QUALITY_ULTRA)
+                  : (preset != SHIFT_RENDER_QUALITY_RETAIL && preset != SHIFT_RENDER_QUALITY_ULTRA);
   if (preset == SHIFT_RENDER_QUALITY_LOW || preset == SHIFT_RENDER_QUALITY_RETAIL) {
-    g.ssao = modern::SsaoQuality::kOff;
-    g.contact_shadows = modern::ContactShadows::kOff;
-    g.ssr = modern::SsrQuality::kOff;
-    g.volumetric_fog = modern::VolumetricFog::kOff;
+    g.ssao = modern::SsaoQuality::kOff, g.contact_shadows = modern::ContactShadows::kOff;
+    g.ssr = modern::SsrQuality::kOff, g.volumetric_fog = modern::VolumetricFog::kOff;
     g.tonemapper = modern::Tonemapper::kHable;
   } else if (preset == SHIFT_RENDER_QUALITY_MEDIUM) {
-    g.ssao = modern::SsaoQuality::kLow;
+    g.ssao = kMobile ? modern::SsaoQuality::kOff : modern::SsaoQuality::kLow;
     g.contact_shadows = modern::ContactShadows::kOff;
+    g.ssr = modern::SsrQuality::kOff, g.volumetric_fog = modern::VolumetricFog::kOff;
+  } else if (kMobile) {
+    // Keep SSR off across mobile presets so B10G11R11_UFLOAT_PACK32 HDR stays active (half GMEM
+    // bandwidth and zero full-scene pipeline recompilations when switching quality presets).
     g.ssr = modern::SsrQuality::kOff;
-    g.volumetric_fog = modern::VolumetricFog::kOff;
+    g.ssao = (preset == SHIFT_RENDER_QUALITY_HIGH) ? modern::SsaoQuality::kLow : modern::SsaoQuality::kHigh;
+    g.contact_shadows =
+        (preset == SHIFT_RENDER_QUALITY_HIGH) ? modern::ContactShadows::kOff : modern::ContactShadows::kLow;
+    g.volumetric_fog =
+        (preset == SHIFT_RENDER_QUALITY_HIGH) ? modern::VolumetricFog::kOff : modern::VolumetricFog::kQuarter;
   } else {
-    g.ssao = modern::SsaoQuality::kHigh;
+    g.ssao = modern::SsaoQuality::kHigh, g.ssr = modern::SsrQuality::kHalf;
     g.contact_shadows =
         (preset == SHIFT_RENDER_QUALITY_HIGH) ? modern::ContactShadows::kLow : modern::ContactShadows::kHigh;
-    g.ssr = modern::SsrQuality::kHalf;
     g.volumetric_fog = modern::VolumetricFog::kQuarter;
   }
-  if (preset == SHIFT_RENDER_QUALITY_RETAIL || preset == SHIFT_RENDER_QUALITY_ULTRA) {
-    g.anisotropy = 16.0f;
-    g.model_lod = g.draw_distance = modern::LodQuality::kUltra;
-    g.car_detail = g.max_lod = true;
+  if (preset == SHIFT_RENDER_QUALITY_ULTRA || (preset == SHIFT_RENDER_QUALITY_RETAIL && !kMobile)) {
+    g.anisotropy = 16.0f, g.model_lod = g.draw_distance = modern::LodQuality::kUltra, g.car_detail = g.max_lod = true;
   } else if (preset == SHIFT_RENDER_QUALITY_HIGH) {
-    g.anisotropy = 16.0f;
-    g.model_lod = g.draw_distance = modern::LodQuality::kHigh;
-    g.car_detail = true;
-    g.max_lod = false;
+    g.anisotropy = kMobile ? 8.0f : 16.0f, g.model_lod = g.draw_distance = modern::LodQuality::kHigh;
+    g.car_detail = !kMobile, g.max_lod = false;
   } else {
-    const bool med = (preset == SHIFT_RENDER_QUALITY_MEDIUM);
-    g.anisotropy = med ? 8.0f : 4.0f;
+    const bool med = (preset == SHIFT_RENDER_QUALITY_MEDIUM || preset == SHIFT_RENDER_QUALITY_RETAIL);
+    g.anisotropy = (med && !kMobile) ? 8.0f : 4.0f;
     g.model_lod = g.draw_distance = med ? modern::LodQuality::kMedium : modern::LodQuality::kLow;
     g.car_detail = g.max_lod = false;
   }
@@ -228,11 +201,18 @@ bool BorrowedVulkanBridge::init_borrowed(Renderer& r, const ShiftBorrowedVulkanD
   r.options_.post.enabled = r.options_.post.bloom = r.options_.post.auto_exposure = r.options_.post.lut_enabled = true;
   r.options_.shadow.size = desc.shadow_size ? desc.shadow_size : 2048u;
   r.options_.shadow.cascades = (desc.shadow_cascades == 3u) ? 3u : 2u;
+#ifdef __ANDROID__
+  r.options_.shadow.taps = 1u;
+#else
   r.options_.shadow.taps = 4u;
+#endif
   r.options_.shadow.radius = 60.0f;
-  if (desc.pipeline_cache_path && *desc.pipeline_cache_path) {
-    r.options_.pipeline_cache_path = desc.pipeline_cache_path;
-  }
+#ifndef __ANDROID__
+  r.options_.z_prepass = true;
+#endif
+  if (const char* zp = std::getenv("SHIFT_4K_Z_PREPASS"); zp && (zp[0] == '0' || zp[0] == '1'))
+    r.options_.z_prepass = (zp[0] == '1');
+  if (desc.pipeline_cache_path && *desc.pipeline_cache_path) r.options_.pipeline_cache_path = desc.pipeline_cache_path;
   apply_quality_preset(r.options_.graphics, desc.quality_preset, desc.rt_mode, r.options_.msaa);
   r.graphics_ = modern::clamp_graphics(r.options_.graphics);
   r.update_compact_hdr_scene();
@@ -245,7 +225,10 @@ bool BorrowedVulkanBridge::init_borrowed(Renderer& r, const ShiftBorrowedVulkanD
     }
   }
   r.color_format_ = VK_FORMAT_A2B10G10R10_UNORM_PACK32;
-  create_pipeline_cache_from_disk(r.device_, r.options_.pipeline_cache_path, r.pipeline_cache_);
+  const size_t loaded_cache_bytes =
+      borrowed_timing::create_pipeline_cache_from_disk(r.device_, r.options_.pipeline_cache_path, r.pipeline_cache_);
+  r.pipeline_cache_loaded_ = loaded_cache_bytes > 0u;
+  r.pipeline_cache_loaded_bytes_ = loaded_cache_bytes;
   VmaVulkanFunctions funcs{};
   funcs.vkGetInstanceProcAddr = vkGetInstanceProcAddr;
   funcs.vkGetDeviceProcAddr = vkGetDeviceProcAddr;
@@ -292,15 +275,17 @@ bool BorrowedVulkanBridge::ensure_target_format_and_size(Renderer& r, uint32_t w
     return false;
   }
   if (format != VK_FORMAT_UNDEFINED && format != r.color_format_) {
-    r.wait_idle();
-    r.color_format_ = format;
-    if (!r.rebuild_post_final_pipeline(error)) return false;
-    if (r.ui_ready_ && !r.create_ui(error)) return false;
+    if (r.ui_ready_) std::fprintf(stderr, "ft: fmt change %d->%d\n", int(r.color_format_), int(format));
+    r.wait_idle(), r.color_format_ = format;
+    if (!r.rebuild_post_final_pipeline(error) || (r.ui_ready_ && !r.create_ui(error))) return false;
   }
   if (r.target_width_ != width || r.target_height_ != height || r.targets_dirty_ || !r.hdr_.view) {
+    const auto t0 = std::chrono::steady_clock::now();
+    if (r.ui_ready_) std::fprintf(stderr, "ft: tgt %ux%u->%ux%u\n", r.target_width_, r.target_height_, width, height);
     r.wait_idle();
     if (!r.create_targets(width, height, error)) return false;
     r.targets_dirty_ = false;
+    borrowed_timing::maybe_log_slow_borrowed_frame(borrowed_timing::elapsed_ms_since(t0), 0.0, width, height, format);
   }
   return true;
 }
@@ -319,7 +304,8 @@ bool BorrowedVulkanBridge::prewarm_targets_ex(Renderer& r, uint32_t width, uint3
   const bool ok = ensure_target_format_and_size(r, width, height, format, error);
   if (ok && !r.ui_ready_) {
     std::string ui_err;
-    if (r.create_ui(ui_err)) r.ui_ready_ = true;
+    r.ui_ready_ = r.create_ui(ui_err);
+    if (!r.ui_ready_) std::fprintf(stderr, "ft: prewarm create_ui failed: %s\n", ui_err.c_str());
   }
   if (!want_motion_vectors) {
     r.graphics_.velocity_blur = saved_vb;
@@ -442,7 +428,9 @@ bool BorrowedVulkanBridge::record_borrowed_frame(Renderer& r, LumReadbackState& 
     vkCmdResetQueryPool(cmd, fs.timestamps, 0u, Renderer::kTimestamps);
     vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, fs.timestamps, 0u);
   }
+  const auto t_rec0 = std::chrono::steady_clock::now();
   r.record_scene(cmd, img, view, final_layout, fc, VK_NULL_HANDLE, false, fmt, VK_NULL_HANDLE);
+  borrowed_timing::log_rec_if_slow(t_rec0, target.width, target.height, fmt);
   if (r.frame_timing_) {
     fs.labels = r.mark_labels_;
     fs.mark_end = uint32_t(fs.labels.size()) + 1u;
@@ -621,13 +609,21 @@ bool Renderer::compile_pipelines_parallel(const std::vector<std::function<VkResu
   const uint32_t nworkers = std::min<uint32_t>(uint32_t(tasks.size()), std::min(hw, 8u));
   std::atomic<size_t> next_idx{0};
   std::atomic<int> first_err{int(VK_SUCCESS)};
-  std::vector<VkPipelineCache> sub_caches(nworkers, VK_NULL_HANDLE);
+  std::atomic<size_t> first_err_idx{tasks.size()};
+  // When pipeline_cache_ is already warm (loaded from disk or populated earlier in the session),
+  // share it directly across workers for instant driver cache hits instead of cold sub-caches.
+  const bool use_private_caches = !pipeline_cache_loaded_ && pipeline_cache_ != VK_NULL_HANDLE;
+  std::vector<VkPipelineCache> sub_caches(use_private_caches ? nworkers : 0u, VK_NULL_HANDLE);
   std::vector<std::thread> threads;
   threads.reserve(nworkers);
   for (uint32_t w = 0; w < nworkers; ++w) {
-    VkPipelineCacheCreateInfo ci{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
-    (void)vkCreatePipelineCache(device_, &ci, nullptr, &sub_caches[w]);
-    VkPipelineCache cache = sub_caches[w] ? sub_caches[w] : pipeline_cache_;
+    VkPipelineCache cache = pipeline_cache_;
+    if (use_private_caches) {
+      VkPipelineCacheCreateInfo ci{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
+      if (vkCreatePipelineCache(device_, &ci, nullptr, &sub_caches[w]) == VK_SUCCESS && sub_caches[w]) {
+        cache = sub_caches[w];
+      }
+    }
     threads.emplace_back([&, cache]() {
       while (first_err.load(std::memory_order_relaxed) == int(VK_SUCCESS)) {
         const size_t i = next_idx.fetch_add(1u, std::memory_order_relaxed);
@@ -635,37 +631,39 @@ bool Renderer::compile_pipelines_parallel(const std::vector<std::function<VkResu
         const VkResult vr = tasks[i](cache);
         if (vr != VK_SUCCESS) {
           int expected = int(VK_SUCCESS);
-          first_err.compare_exchange_strong(expected, int(vr), std::memory_order_acq_rel);
+          if (first_err.compare_exchange_strong(expected, int(vr), std::memory_order_acq_rel)) first_err_idx.store(i);
         }
       }
     });
   }
   for (auto& t : threads) t.join();
-  std::vector<VkPipelineCache> valid_subs;
-  for (VkPipelineCache c : sub_caches) {
-    if (c) valid_subs.push_back(c);
+  if (use_private_caches) {
+    std::vector<VkPipelineCache> valid_subs;
+    for (VkPipelineCache c : sub_caches) {
+      if (c) valid_subs.push_back(c);
+    }
+    if (pipeline_cache_ && !valid_subs.empty()) {
+      (void)vkMergePipelineCaches(device_, pipeline_cache_, uint32_t(valid_subs.size()), valid_subs.data());
+    }
+    for (VkPipelineCache c : valid_subs) vkDestroyPipelineCache(device_, c, nullptr);
   }
-  if (pipeline_cache_ && !valid_subs.empty()) {
-    (void)vkMergePipelineCaches(device_, pipeline_cache_, uint32_t(valid_subs.size()), valid_subs.data());
-  }
-  for (VkPipelineCache c : valid_subs) vkDestroyPipelineCache(device_, c, nullptr);
+  if (pipeline_cache_) pipeline_cache_loaded_ = true;
   const int err_code = first_err.load(std::memory_order_acquire);
   if (err_code != int(VK_SUCCESS)) {
-    error = "borrowed pipeline compile failed (VkResult " + std::to_string(err_code) + ")";
+    error = "borrowed pipeline compile failed at task " + std::to_string(first_err_idx.load()) + "/" +
+            std::to_string(tasks.size()) + " (VkResult " + std::to_string(err_code) + ")";
     return false;
   }
   return true;
 }
 bool Renderer::prewarm_targets(uint32_t width, uint32_t height, std::string& error) {
-  return BorrowedVulkanBridge::ensure_target_format_and_size(*this, width, height, color_format_, error);
+  return BorrowedVulkanBridge::prewarm_targets_ex(*this, width, height, color_format_, true, error);
 }
 VkDeviceSize Renderer::device_local_bytes() const {
   VkDeviceSize total = 0;
-  for (uint32_t i = 0; i < memory_properties_.memoryHeapCount; ++i) {
-    if (memory_properties_.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) {
+  for (uint32_t i = 0; i < memory_properties_.memoryHeapCount; ++i)
+    if (memory_properties_.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)
       total += memory_properties_.memoryHeaps[i].size;
-    }
-  }
   return total > 0 ? total : vram_stats(false).device_local_budget;
 }
 Renderer::VramStats Renderer::vram_stats(bool fresh) const {
@@ -673,9 +671,7 @@ Renderer::VramStats Renderer::vram_stats(bool fresh) const {
   const auto now = std::chrono::steady_clock::now();
   if (!fresh) {
     std::lock_guard<std::mutex> lock(vram_cache_mutex_);
-    if (vram_cache_valid_ && (now - vram_cache_at_) < std::chrono::milliseconds(250)) {
-      return vram_cache_;
-    }
+    if (vram_cache_valid_ && (now - vram_cache_at_) < std::chrono::milliseconds(250)) return vram_cache_;
   }
   VramStats s{};
   VmaBudget budgets[VK_MAX_MEMORY_HEAPS]{};
@@ -686,16 +682,11 @@ Renderer::VramStats Renderer::vram_stats(bool fresh) const {
     s.block_bytes += budgets[i].statistics.blockBytes;
     s.allocation_bytes += budgets[i].statistics.allocationBytes;
     if (memory_properties_.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) {
-      s.device_local_usage += budgets[i].usage;
-      s.device_local_budget += budgets[i].budget;
+      s.device_local_usage += budgets[i].usage, s.device_local_budget += budgets[i].budget;
     }
   }
-  {
-    std::lock_guard<std::mutex> lock(vram_cache_mutex_);
-    vram_cache_ = s;
-    vram_cache_at_ = now;
-    vram_cache_valid_ = true;
-  }
+  std::lock_guard<std::mutex> lock(vram_cache_mutex_);
+  vram_cache_ = s, vram_cache_at_ = now, vram_cache_valid_ = true;
   return s;
 }
 Renderer::VramStats Renderer::vram_detailed_stats() const {
@@ -703,21 +694,23 @@ Renderer::VramStats Renderer::vram_detailed_stats() const {
 }
 void Renderer::mark(VkCommandBuffer cmd, const char* label) {
   if (!timing_ || !ts_pool_ || mark_labels_.size() + 2u >= kTimestamps) return;
-  if (lazy_memory_supported_ && in_render_pass_) return;
+  static const bool force_inner_ts =
+      std::getenv("SHIFT_INNER_TIMESTAMPS") && std::getenv("SHIFT_INNER_TIMESTAMPS")[0] == '1';
+  if (lazy_memory_supported_ && in_render_pass_ && !force_inner_ts) return;
   mark_labels_.push_back(label);
   vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, ts_pool_, uint32_t(mark_labels_.size()));
 }
 bool Renderer::render_offscreen(const FrameConstants&, uint32_t, uint32_t, std::vector<uint8_t>&, std::string& e,
                                 std::vector<float>*) {
-  e = "render_offscreen unused in borrowed mode";
+  e = "unused";
   return false;
 }
 bool Renderer::render_timed(const FrameConstants&, uint32_t, uint32_t, double&, double&, std::string& e) {
-  e = "render_timed unused in borrowed mode";
+  e = "unused";
   return false;
 }
 bool Renderer::draw_frame(const FrameConstants&, std::string& e) {
-  e = "draw_frame unused in borrowed mode";
+  e = "unused";
   return false;
 }
 void Renderer::destroy_swapchain(bool) {}

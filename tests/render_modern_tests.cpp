@@ -13,6 +13,7 @@
 #define CARVIEW_MOTION_MATH_ONLY
 #include "renderer.h"
 #define CARVIEW_ARENA_LRU_ONLY
+#include "native_cpu_hotpath_checks.h"
 #include "showroom.h"
 #include "upscaler.h"
 
@@ -718,8 +719,8 @@ void test_lazy_targets_and_reflection_schedule() {
   CHECK(mb_low.vertex_arena_bytes < mb_high.vertex_arena_bytes);
   CHECK(mb_8g.vertex_arena_bytes == (512ULL << 20));
   CHECK(mb_8g.texture_lru_bytes == (512ULL << 20));
-  CHECK(mb_high.vertex_arena_bytes == (768ULL << 20));
-  CHECK(mb_high.texture_lru_bytes == (2048ULL << 20));
+  CHECK(mb_high.vertex_arena_bytes == (1536ULL << 20));
+  CHECK(mb_high.texture_lru_bytes == (4096ULL << 20));
   CHECK(mb_low.dyn_env_size == 128 && mb_low.dyn_env_mips == 8);
   CHECK(mb_high.dyn_env_size == 256 && mb_high.dyn_env_mips == 9);
 }
@@ -1048,26 +1049,18 @@ void test_shadow_draw_distance() {
   CHECK(near(shadow_distance_scale(ShadowDistance::kFar), 1.6f, 1e-4f));
   CHECK(near(shadow_distance_scale(ShadowDistance::kVeryFar), 2.4f, 1e-4f));
   CHECK(near(shadow_distance_scale(ShadowDistance::kUltra), 3.5f, 1e-4f));
-  for (ShadowDistance sd : {ShadowDistance::kNear, ShadowDistance::kDefault, ShadowDistance::kFar,
-                            ShadowDistance::kVeryFar, ShadowDistance::kUltra}) {
-    CHECK(parse_shadow_distance(shadow_distance_name(sd)) == sd);
-  }
   CHECK(parse_shadow_distance("invalid", ShadowDistance::kFar) == ShadowDistance::kFar);
-
-  // 2. GraphicsSettings CLI token round-trip for shadow_distance.
   GraphicsSettings g{};
   g.shadow_distance = ShadowDistance::kVeryFar;
   const auto toks = graphics_tokens(g);
   GraphicsSettings back{};
   for (size_t i = 0; i < toks.size(); ++i) CHECK(apply_graphics_option(back, toks, i));
   CHECK(back.shadow_distance == ShadowDistance::kVeryFar);
-
-  // 3. Cascade split & orthographic depth span scaling invariants (Showroom::place_shadow contract).
-  const float base_near = 24.0f;
-  const float base_far = 320.0f;
+  const float base_near = 24.0f, base_far = 320.0f;
   float prev_far = 0.0f;
   for (ShadowDistance sd : {ShadowDistance::kNear, ShadowDistance::kDefault, ShadowDistance::kFar,
                             ShadowDistance::kVeryFar, ShadowDistance::kUltra}) {
+    CHECK(parse_shadow_distance(shadow_distance_name(sd)) == sd);
     const float sc = shadow_distance_scale(sd);
     const float near_r = base_near * std::clamp(0.85f + 0.15f * sc, 0.85f, 1.35f);
     const float far_r = std::clamp(base_far * sc, 140.0f, 1150.0f);
@@ -1106,6 +1099,7 @@ int main() {
   test_mirror_schedule_and_post_scaling();
   test_metalfx_and_retina_native();
   test_shadow_draw_distance();
+  failures += carview::test_contracts::run_native_cpu_hotpath_contracts();
   if (failures) {
     std::printf("%d failure(s)\n", failures);
     return 1;

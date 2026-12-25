@@ -31,6 +31,7 @@ namespace shift::forzatech_render {
 class ForzaTechLiveryBridge;
 class ForzaTechFmvBridge;
 class ForzaTechHud;
+struct PrimeSpawnState;
 
 void copy_error_str(const std::string& msg, char* buf, size_t cap);
 void sync_graphics_lod_state(ShiftRenderContext* ctx, bool update_stream_radius);
@@ -68,14 +69,19 @@ struct ShiftRenderContext {
   bool has_tod_lut = false;
   bool has_disc_lut = false;
   bool showroom_mode = false;
+  bool lut_zone_initialized = false;
   int last_lut_zone = -1;
   double last_zone_eye_x = 0.0;
   double last_zone_eye_z = 0.0;
   float last_lut_day = -1.0f;
   float last_lut_night = -1.0f;
   bool lut_settled = false;
+  bool cockpit_exp_initialized = false;
+  float cockpit_exp_blend = 0.0f;
   double stream_radius_m = carview::kDefaultOpenWorldStreamRadiusM;
   int active_route = 0;
+  uint64_t last_hidden_world_oids_hash = 0u;
+  bool has_guest_hidden_oids = false;
   std::string game_id = "fh1";
   std::string default_world_name = "colorado";
   std::string fallback_car_media = "cor_corrado_95";
@@ -87,9 +93,40 @@ struct ShiftRenderContext {
   std::unique_ptr<shift::forzatech_render::ForzaTechLiveryBridge> livery;
   std::unique_ptr<shift::forzatech_render::ForzaTechFmvBridge> fmv;
   std::unique_ptr<shift::forzatech_render::ForzaTechHud> hud;
+  std::unique_ptr<shift::forzatech_render::PrimeSpawnState> prime_state;
   std::array<float, 3> last_world_pos{};
   float last_tod_hours = 12.5f;
   ShiftNativeCpuBreakdown last_cpu_ms{};
+
+  struct ParityFrameMeta {
+    double view_proj_d[16]{};
+    double eye_d[3]{};
+    float near_plane = 0.25f;
+    float far_plane = 20000.0f;
+    float proj00 = 1.0f;
+    float proj11 = 1.0f;
+    uint32_t frame_flags = 0u;
+    uint32_t track_id = 0u;
+    uint32_t game_mode = 0u;
+    uint32_t camera_mode = 0u;
+    uint32_t car_count = 0u;
+    uint32_t anim_object_count = 0u;
+    uint32_t guest_crowd_count = 0u;
+    uint32_t guest_particle_count = 0u;
+    uint32_t guest_particle_emitter_count = 0u;
+    uint32_t hidden_world_oid_count = 0u;
+    uint8_t hud_enabled = 0u;
+    uint8_t wristband_tier = 0u;
+    uint8_t quality_preset = 4u;
+    uint8_t valid = 0u;
+    struct CarSnap {
+      uint64_t stable_id = 0u;
+      int32_t car_id = 0;
+      float pos[3]{};
+      float speed_mps = 0.0f;
+    };
+    std::vector<CarSnap> cars;
+  } last_parity_meta{};
 
   struct StableCarCacheEntry {
     int32_t car_id = 0;
@@ -116,6 +153,8 @@ struct ShiftRenderContext {
   std::vector<world::SkidVertex> line_scratch;
 
   void drain_one_baked_car(std::string& err);
+  void cancel_prime_spawn();
+  bool is_prime_spawn_busy() const;
   const drive::Ground* poll_frame_world_stream(const ShiftFrameDesc& frame);
   void build_car_poses(const ShiftFrameDesc& frame, std::string& err);
   void push_race_overlays(const ShiftFrameDesc& frame);

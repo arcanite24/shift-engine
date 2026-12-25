@@ -183,6 +183,7 @@ struct WorldVisualBatch {
   float road_spec_scale = 0.60f, road_glossiness = 24.0f, refl_strength = 0.0f;
   bool has_water_normal_b = false, is_decal_noise = false, is_grass = false, has_placement_origin = false;
   int32_t rmb_member = -1;
+  uint32_t world_oid = 0xFFFFFFFFu;
   std::array<float, 3> placement_origin{};
   PvsLodSpec pvs_lod{};
 };
@@ -235,7 +236,9 @@ class IWorldBackend {
   virtual bool update_streaming(double focus_x, double focus_z, double radius_m = 450.0) {
     return update_visual_stream(focus_x, focus_z, radius_m);
   }
-  virtual bool needs_stream_recenter(double /*x*/, double /*z*/) const { return false; }
+  virtual bool needs_stream_recenter(double /*x*/, double /*z*/, double /*desired_radius_m*/ = 0.0) const {
+    return false;
+  }
   virtual bool needs_collision_recenter(double /*x*/, double /*z*/) const { return false; }
   virtual bool gather_collision_snapshot_async(double, double, double, OpenWorldCollisionSnapshot&) const {
     return false;
@@ -245,10 +248,12 @@ class IWorldBackend {
   virtual bool can_commit_stream_snapshot(const OpenWorldStreamSnapshot&) const { return true; }
   virtual bool commit_stream_snapshot(OpenWorldStreamSnapshot&&) { return false; }
   virtual void set_active_route(int /*route*/) {}
+  virtual void set_guest_hidden_oids(std::shared_ptr<const std::vector<uint32_t>> /*sorted_oids*/) {}
   virtual bool pin_route_collision(std::span<const drive::Vec3>) { return false; }
   virtual int active_route() const { return 0; }
   virtual WorldPostGradingSample sample_post_zone(double /*x*/, double /*z*/) const { return {}; }
   virtual size_t post_zone_count() const { return 0; }
+  virtual bool start_background_extent_warming() { return false; }
   virtual std::string summary() const = 0;
 };
 
@@ -277,7 +282,7 @@ class OpenWorldBackend final : public IWorldBackend {
   uint64_t visual_generation() const override { return visual_generation_; }
   bool update_visual_stream(double focus_x, double focus_z, double radius_m) override;
   bool update_streaming(double focus_x, double focus_z, double radius_m = 450.0) override;
-  bool needs_stream_recenter(double fx, double fz) const override;
+  bool needs_stream_recenter(double fx, double fz, double desired_radius_m = 0.0) const override;
   bool needs_collision_recenter(double fx, double fz) const override;
   bool gather_collision_snapshot_async(double fx, double fz, double r, OpenWorldCollisionSnapshot& out) const override;
   bool commit_collision_snapshot(OpenWorldCollisionSnapshot&& snapshot) override;
@@ -285,12 +290,14 @@ class OpenWorldBackend final : public IWorldBackend {
   bool can_commit_stream_snapshot(const OpenWorldStreamSnapshot& snapshot) const override;
   bool commit_stream_snapshot(OpenWorldStreamSnapshot&& snapshot) override;
   void set_active_route(int route) override;
+  void set_guest_hidden_oids(std::shared_ptr<const std::vector<uint32_t>> sorted_oids) override;
   bool pin_route_collision(std::span<const drive::Vec3> samples) override;
   int active_route() const override { return active_route_; }
   WorldPostGradingSample sample_post_zone(double x, double z) const override {
     return sample_post_processing_zones(post_zones_, x, z);
   }
   size_t post_zone_count() const override { return post_zones_.size(); }
+  bool start_background_extent_warming() override;
   std::string summary() const override;
 
   const ft360::ColIndex& col_index() const { return col_index_; }

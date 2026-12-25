@@ -14,6 +14,8 @@ param(
     [int]$Jobs = 10
 )
 $ErrorActionPreference = 'Stop'
+# Ensure UTF-8 console codepage so localized MSVC /showIncludes prefixes match rules.ninja.
+try { & cmd.exe /d /c 'chcp 65001 >nul' } catch {}
 $root = Split-Path -Parent $PSScriptRoot
 $build = Join-Path $root $BuildDir
 

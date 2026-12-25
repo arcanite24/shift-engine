@@ -120,13 +120,12 @@ struct ShowroomFrame {
   float track_dark_color[4] = {0.18f, 0.20f, 0.24f, 0.0f};            // rgb DarkColor, w blend [0..1]
   float track_crowd_dark[4] = {0.501f, 0.521f, 0.541f, 60.0f};        // rgb Crowds dark tint, w sprite_dist (m)
   float track_crowd_light[4] = {1.5f, 1.5f, 1.5f, 0.0f};              // rgb Crowds light tint, w active (>0.5)
-  // 4-band L1 Spherical Harmonics light probe (.sh) + TrackSettings TrackLightMapParams (offset 1424..1487, std140).
-  float sh_l1_r[4] = {};                                       // [L0, L1y, L1z, L1x] for R
-  float sh_l1_g[4] = {};                                       // [L0, L1y, L1z, L1x] for G
-  float sh_l1_b[4] = {};                                       // [L0, L1y, L1z, L1x] for B
+  float sh_l1_r[4] = {}, sh_l1_g[4] = {}, sh_l1_b[4] = {};            // 4-band L1 .sh probe [L0, L1y, L1z, L1x]
   float track_lightmap_params[4] = {1.4f, 0.0f, 0.05f, 0.0f};  // x lm_scale, y lm_bias, z ao_floor, w sh_blend
+  float fog_scatter_range[4] = {5000.0f, 40000.0f, 0.0f, 1.0f};  // x sc_start, y sc_rampup, z c213.y lm_gain, w c213.z
+  float emissive_switch[4] = {-1.0f, 0.0f, 0.0f, 0.0f};          // x c213.x thresh, y auth_lighting_active
 };
-static_assert(sizeof(ShowroomFrame) == 1488);
+static_assert(sizeof(ShowroomFrame) == 1520);
 
 // Additional per-draw flags in ShowroomPush::params.y (exact float32 bits 0..23).
 inline constexpr uint32_t kFlagBlurRim = 4u;
@@ -191,7 +190,7 @@ struct WorldTriangles {
   std::vector<std::shared_ptr<const WorldTextureData>> textures;
   std::vector<uint32_t> corner_indices;
   std::vector<world::PvsLodSpec> pvs_lods;
-  std::vector<uint32_t> tri_pvs_lod;
+  std::vector<uint32_t> tri_pvs_lod, tri_world_oid;
   std::vector<int32_t> tri_rmb_member;
 };
 
@@ -432,10 +431,10 @@ class Showroom {
   bool stage_world(WorldGeometry geometry, StagedWorld& out, std::string& error, double origin_x = 0,
                    double origin_z = 0);
   bool begin_world(StagedWorld staged, std::string& error);
-  // Swaps in a begun world once its copy is done (or waits, with `wait`).
-  // `swapped`: whether it did.
+  // Swaps in a begun world once its copy is done (or waits); `swapped` reports whether it did.
   bool poll_world(bool wait, bool* swapped);
   bool has_pending_world() const { return pending_world_ != nullptr; }
+  void cancel_pending_world() { drop_pending_world(); }
   bool set_world(StagedWorld staged, std::string& error);
   // AOT shader/pipeline pre-compilation helpers (zero first-frame lazy compile).
   bool init_minimal_for_precompile();
@@ -826,8 +825,7 @@ class Showroom {
   void set_particles(const std::vector<world::ParticleSprite>& alpha,
                      const std::vector<world::ParticleSprite>& additive,
                      const std::vector<std::string>& used_textures, float near_plane, bool cockpit_camera);
-  void set_skidmarks(const std::vector<world::SkidVertex>& asphalt_tris,
-                     const std::vector<world::SkidVertex>& rut_tris);
+  void set_skidmarks(std::span<const world::SkidVertex> asphalt_tris, std::span<const world::SkidVertex> rut_tris);
   // Dynamic lit 3D smashable debris mesh (game frame, rendered via world_opaque_).
   void set_debris_mesh(const std::vector<world::DebrisVertex>& tris);
   // Rigid animated .pgeo props rendered from static pre-baked GPU VB/IB instances.
@@ -847,17 +845,13 @@ class Showroom {
   bool load_showcase_texture(const std::filesystem::path& game_root, int aircraft_kind, std::string& error);
   void set_showcase_mesh(const std::vector<ShowcaseVertex>& tris);
   bool has_showcase_texture() const { return showcase_tex_set_ != VK_NULL_HANDLE; }
-  // Immediately hides intact static world prop draws overlapping a smashed prop's
-  // sphere (game frame) without waiting for the next world regather.
-  // `persistent = true` protects permanent hides (e.g. collected discount signs)
-  // from `unhide_world_props_near()` and active-sphere cap pruning.
+  // Legacy spatial hide/unhide spheres (standalone carview fallback when AUTH_WORLD_OIDS is off).
   size_t hide_world_props_near(const std::array<float, 3>& game_pos, float radius_m, bool persistent = false,
                                bool wide_origin = false, int32_t rmb_member_filter = -1);
-  // Restores previously hidden static world prop draws overlapping `game_pos`
-  // (used when Rewind rolls back a smashed prop; pass `include_persistent = true`
-  // when Rewind restores a previously collected Discount Sign).
   size_t unhide_world_props_near(const std::array<float, 3>& game_pos, float radius_m, bool include_persistent = false,
                                  int32_t rmb_member_filter = -1);
+  // Instant GPU index-masking / lossless Rewind restore driven strictly by guest-authoritative OIDs.
+  size_t set_guest_hidden_world_oids(const std::vector<uint32_t>& sorted_oids);
   // True when a night lamp/fixture glow in scenery coordinates sits above a smashed prop.
   bool is_world_glow_hidden(const std::array<float, 3>& scenery_pos) const;
   // True when a world draw's material flags & AABB extents match a smashable
@@ -927,6 +921,7 @@ class Showroom {
   WorldTextureStats world_texture_stats() const;
   bool has_world_texture(uint32_t record) const;
   bool ensure_world_texture(const std::shared_ptr<const WorldTextureData>& tex, std::string& error);
+  bool upload_world_textures(const std::vector<std::shared_ptr<const WorldTextureData>>& textures, std::string& error);
   bool reserve_world_texture(uint32_t record);
   void pin_prepare_records(const std::vector<uint32_t>& records);
   // Live texture reload (mods, texture_mods.h): uploads `texture` for a
@@ -1061,9 +1056,6 @@ class Showroom {
   void record_world_textured(VkCommandBuffer cmd, const std::vector<WorldGeometry::Draw>& draws,
                              const float transform[16], float swap, bool outgoing, int pass_mode = 0);
   void drop_fading_world(bool now);
-  // Uploads the textures not in the cache and gives each a material set.
-  bool upload_world_textures(const std::vector<std::shared_ptr<const WorldTextureData>>& textures,
-                             std::string& error);
   VkDescriptorSet world_set(uint32_t record);
   // The set binding eight uploaded world textures (albedo, layer_b, splat,
   // light_map, normal_map, ao_map, layer_c, spec_map; kNoWorldTexture uses fallbacks).
@@ -1665,20 +1657,19 @@ class Showroom {
   uint32_t debris_count_ = 0;
   std::vector<DebrisBatch> debris_batches_;
   struct StaticPgeoGpuMesh {
-    Renderer::Buffer vb;
-    Renderer::Buffer ib;
-    uint32_t vertex_count = 0;
-    uint32_t index_count = 0;
+    Renderer::Buffer vb, ib;
+    uint32_t vertex_count = 0, index_count = 0;
     float bounds_radius = 12.0f;
-    bool alpha_blend = false;
-    bool is_balloon_flame = false;
-    bool is_stage_light_beam = false;
+    bool alpha_blend = false, is_balloon_flame = false, is_stage_light_beam = false;
     VkDescriptorSet tex_set = VK_NULL_HANDLE;
   };
   struct ActivePgeoDraw {
     const StaticPgeoGpuMesh* mesh = nullptr;
     float model[16]{};
     float pulse = 1.0f;
+    VkBuffer skin_vb = VK_NULL_HANDLE;
+    float skin_center[3]{};
+    float skin_radius = 0.0f;
   };
   std::unordered_map<uint64_t, StaticPgeoGpuMesh> pgeo_gpu_meshes_;
   std::unordered_map<std::string, GpuTexture> pgeo_textures_;
@@ -1713,7 +1704,7 @@ class Showroom {
     uint32_t wristband_first = 0;
     uint32_t wristband_count = 0;
     bool built_for_cockpit = false;
-    bool used_skin_mesh = false;
+    bool used_skin_mesh = false, used_hands_skin = false;
   };
   PlayerDriverRangeState player_driver_ranges_{};
   bool has_player_driver_ranges_ = false, driver_pose_cached_ = false, driver_cached_cockpit_ = false;
@@ -1891,9 +1882,9 @@ class Showroom {
   void destroy_world_materials_gpu();
   uint32_t intern_world_material(const world::WorldMaterialConstants& mc, uint32_t cubemap_rec, float lm_scale,
                                  float ao_floor);
-  bool upload_world_cubemap_if_needed(const WorldTextureData& t);
+  bool upload_world_cubemap_if_needed(const WorldTextureData& t, VkCommandBuffer cmd = VK_NULL_HANDLE);
   void sync_world_materials_ssbo();
-  void write_world_mat_bindings(VkDescriptorSet dst, VkImageView fallback_cube) const;
+  void write_world_mat_bindings(VkDescriptorSet dst, VkImageView fallback_cube, uint32_t slot = 0u) const;
   void refresh_world_cubemap_descriptors();
   uint32_t env_override_size_ = 0;
   std::array<std::vector<std::array<float, 3>>, 6> env_override_faces_;

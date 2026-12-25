@@ -1,6 +1,7 @@
 #include "cars/bake.h"
 #include "cars/texture_mods.h"
 #include "cars/visual_setup.h"
+#include "render/car_shadow_spans.h"
 #include "render/showroom_damage_deform.h"
 #include "showroom_car_material.h"
 #include "showroom_internal.h"
@@ -281,8 +282,6 @@ void Showroom::add_model(const bake::Model& model, const std::vector<std::string
           klass == MaterialClass::kChrome && !is_exterior_part &&
           (technique == "cockpit_chrome" || technique == "cockpit_chrome2" ||
            technique.rfind("cockpit_chrome", 0) == 0 || is_cabin_part);
-      // Cabin `badge` and `reflector` subsections inside _cockpit.carbin sample interior_lod0.xds
-      // rather than exterior nodamage / lights atlases.
       const bool is_cockpit_badge_or_refl =
           model.role == Role::kCockpit && is_cabin_part && (technique == "badge" || technique == "reflector");
       if (is_cockpit_badge_or_refl) {
@@ -290,15 +289,18 @@ void Showroom::add_model(const bake::Model& model, const std::vector<std::string
         d.lamp_channel = drive::LampChannel::kNone;
         d.brake_lamp = false;
       }
-      // Resolve slot 1 (with fallback for existing v3 .shiftbake packs whose slots[1] was empty).
-      std::string slot1 = is_cockpit_badge_or_refl ? std::string("car:interior_lod0.xds") : s.slots[1];
+      const bool is_cp_solid =
+          klass == MaterialClass::kInterior && (technique == "cockpit_solid" || technique == "solid");
+      std::string slot1 =
+          is_cp_solid ? std::string() : (is_cockpit_badge_or_refl ? std::string("car:interior_lod0.xds") : s.slots[1]);
       if (slot1.empty()) {
         const std::string pname_l = lower(part.name);
         if (d.is_blur_rim) {
           slot1 = "wheel:wheel0.xds";
         } else if (klass == MaterialClass::kGauge && technique.find("gauge_emissive") != std::string::npos) {
           slot1 = "car:interior_emissive_lod0.xds";
-        } else if (klass == MaterialClass::kInterior || klass == MaterialClass::kGauge || is_cockpit_chrome) {
+        } else if ((klass == MaterialClass::kInterior && !is_cp_solid) || klass == MaterialClass::kGauge ||
+                   is_cockpit_chrome) {
           slot1 = "car:interior_lod0.xds";
         } else if (klass == MaterialClass::kLamp ||
                    (klass == MaterialClass::kGlass && is_lamp_glass_slot1_technique(technique))) {
@@ -311,15 +313,12 @@ void Showroom::add_model(const bake::Model& model, const std::vector<std::string
           slot1 = "shared:undercarriage.xds";
         }
       } else if (klass == MaterialClass::kGauge && technique.find("gauge_emissive") != std::string::npos) {
-        // Prefer real backlit dial texture when available on all gauge_emissive* cluster faces.
         if (texture_index("car:interior_emissive_lod0.xds", pack, true, /*optional=*/true) != UINT32_MAX) {
           slot1 = "car:interior_emissive_lod0.xds";
         }
       } else if (klass == MaterialClass::kOpaque && technique == "plastic2" && slot1 == "car:interior_lod0.xds") {
-        // Clear stale v3 .shiftbake interior_lod0.xds on exterior plastic2 grille/chin spoiler trim.
         slot1.clear();
       }
-      // Override interior_lod0.xds (or empty slot1) on woodgrain dash/steering-wheel rims with car:wood.xds.
       if (klass == MaterialClass::kInterior && (technique == "wood" || technique == "cockpit_wood")) {
         if (texture_index("car:wood.xds", pack, true, /*optional=*/true) != UINT32_MAX) {
           slot1 = "car:wood.xds";
@@ -1697,18 +1696,19 @@ bool Showroom::upload_reloaded_car_gpu(std::string& error) {
              VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)
           : 0u;
   Renderer::Buffer new_vb, new_ib;
-  if (!r_.upload_buffer(vertices_.data(), vertices_.size() * sizeof(bake::Vertex),
-                        VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | rt_geom_flags, new_vb) ||
-      !r_.upload_buffer(indices_.data(), indices_.size() * sizeof(uint32_t),
-                        VK_BUFFER_USAGE_INDEX_BUFFER_BIT | rt_geom_flags, new_ib)) {
-    r_.destroy_buffer(new_vb);
-    r_.destroy_buffer(new_ib);
+  auto mk_buf = [&](VkDeviceSize sz, VkBufferUsageFlags u, VkMemoryPropertyFlags m, Renderer::Buffer& b) {
+    return r_.create_buffer(sz, u, m, b);
+  };
+  if (!upload_car_vb_ib_single_submit(
+          mk_buf, [&](Renderer::Buffer& b) { r_.destroy_buffer(b); },
+          [&](const auto& fn) { return r_.submit_once(fn); }, r_.allocator_, vertices_.data(),
+          vertices_.size() * sizeof(bake::Vertex), indices_.data(), indices_.size() * sizeof(uint32_t), rt_geom_flags,
+          new_vb, new_ib)) {
     error = "reload_car geometry buffers";
     return false;
   }
 
-  // Upload new car textures [2..N] in one single batch; preserve [0] (@white) and [1] (@black)
-  // because WorldGpu bindless slots 0/1 and frame_set_ mirror fallback reference their views.
+  // Upload new car textures [2..N] in one batch, preserving [0] (@white) and [1] (@black).
   std::vector<GpuTexture> new_gpu_textures(textures_.size());
   std::vector<TextureUploadItem> batch;
   if (textures_.size() > 2) batch.reserve(textures_.size() - 2);
@@ -1956,22 +1956,16 @@ bool Showroom::upload_reloaded_car_gpu(std::string& error) {
   sync_paint_shader_uniforms();
   update_mirror_mode();
   // Reset per-frame car-derived uniforms so the new car's stripe/paint finish take effect immediately.
-  for (int i = 0; i < 4; ++i) {
-    frame_.stripe[i] = stripe_[i];
-    frame_.paint_two_tone[i] = paint_two_tone_[i];
-    frame_.paint_finish[i] = paint_finish_[i];
-    frame_.damage_dirt[i] = damage_dirt_[i];
-    frame_.damage_zones[i] = damage_zones_[i];
-    frame_.damage_corners[i] = damage_corners_[i];
-  }
+  std::memcpy(frame_.stripe, stripe_, sizeof(stripe_));
+  std::memcpy(frame_.paint_two_tone, paint_two_tone_, sizeof(paint_two_tone_));
+  std::memcpy(frame_.paint_finish, paint_finish_, sizeof(paint_finish_));
+  std::memcpy(frame_.damage_dirt, damage_dirt_, sizeof(damage_dirt_));
+  std::memcpy(frame_.damage_zones, damage_zones_, sizeof(damage_zones_));
+  std::memcpy(frame_.damage_corners, damage_corners_, sizeof(damage_corners_));
   frame_.dyn_light_meta[1] = rotor_glow_front_;
   frame_.dyn_light_meta[2] = rotor_glow_rear_;
-  for (int r = 0; r < 3; ++r) {
-    for (int i = 0; i < 4; ++i) {
-      frame_.region_two_tone[r][i] = region_two_tone_[r][i];
-      frame_.region_finish[r][i] = region_finish_[r][i];
-    }
-  }
+  std::memcpy(frame_.region_two_tone, region_two_tone_, sizeof(region_two_tone_));
+  std::memcpy(frame_.region_finish, region_finish_, sizeof(region_finish_));
   frame_.options[2] = 0.0f;
 
   retire([this, old_vb, old_ib, old_mat_pool, old_livery, old_car_dirt,

@@ -37,14 +37,32 @@ struct StreamingPolicy {
   double teleport_jump_m = 350.0;
   size_t rewind_history_samples = 16u;
 
+  // Visual streaming working-set limits (bounded for WorldGpu safety).
+  double max_prop_stream_radius_m = 1400.0;
+  double recommended_stream_radius_m = 900.0;
+  size_t max_world_chunks = 3072u;
+  size_t max_placed_props = 10000u;
+  size_t max_visual_tris = 8000000u;
+
   // Storage policy (Phase 4): optional resolved-extent warming (never forced on low RAM).
   bool allow_extent_warming = false;
   size_t extent_cache_budget_bytes = 0u;
 };
 
+struct StreamVisualLimits {
+  size_t max_world_chunks = 3072u;
+  size_t max_placed_props = 10000u;
+  size_t max_visual_tris = 8000000u;
+  double prop_radius_m = 1400.0;
+  double chunk_limit_m = 16000.0;
+};
+
 // Detects host physical RAM (and honors SHIFT_STREAMING_TIER=low|standard|high|ultra).
 StreamingPolicy detect_streaming_policy();
+StreamingTier resolve_streaming_tier(uint64_t host_ram_mb, const char* env_override);
+StreamingPolicy build_streaming_policy(uint64_t host_ram_mb, const char* tier_env, const char* extent_warm_env);
 StreamingPolicy streaming_policy_for_tier(StreamingTier tier, uint64_t host_ram_mb);
+StreamVisualLimits compute_stream_visual_limits(const StreamingPolicy& policy, bool tight_pack, double radius_m);
 const char* streaming_tier_name(StreamingTier tier);
 
 }  // namespace world

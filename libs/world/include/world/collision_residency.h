@@ -7,6 +7,7 @@
 #include <memory>
 #include <mutex>
 #include <unordered_map>
+#include <utility>
 
 #include "drive/mesh_ground.h"
 
@@ -33,19 +34,24 @@ inline Registry& registry() {
   return reg;
 }
 
-inline void record_committed(const void* key, double focus_x, double focus_z, double radius_m, int route,
-                             std::shared_ptr<const drive::MeshGround> ground = nullptr) {
-  if (!key) return;
-  auto& reg = registry();
-  std::lock_guard<std::mutex> lock(reg.mutex);
-  auto& st = reg.by_backend[key];
-  st.has_focus = true;
-  st.focus_x = focus_x;
-  st.focus_z = focus_z;
-  st.radius_m = radius_m;
-  st.route = route;
-  if (ground) st.ground = std::move(ground);
-  ++st.generation;
+inline std::shared_ptr<const drive::MeshGround> record_committed(
+    const void* key, double focus_x, double focus_z, double radius_m, int route,
+    std::shared_ptr<const drive::MeshGround> ground = nullptr) {
+  if (!key) return nullptr;
+  std::shared_ptr<const drive::MeshGround> prev;
+  {
+    auto& reg = registry();
+    std::lock_guard<std::mutex> lock(reg.mutex);
+    auto& st = reg.by_backend[key];
+    st.has_focus = true;
+    st.focus_x = focus_x;
+    st.focus_z = focus_z;
+    st.radius_m = radius_m;
+    st.route = route;
+    if (ground) prev = std::exchange(st.ground, std::move(ground));
+    ++st.generation;
+  }
+  return prev;
 }
 
 inline std::shared_ptr<const drive::MeshGround> latest_ground(const void* key) {

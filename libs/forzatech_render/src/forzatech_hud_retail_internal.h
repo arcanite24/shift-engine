@@ -5,6 +5,7 @@
 #include <string_view>
 #include <vector>
 
+#include "forzatech_hud_popularity.h"
 #include "forzatech_hud_retail.h"
 #include "scene_screen.h"
 #include "scene_timeline.h"
@@ -67,6 +68,7 @@ struct RetailHudAssetHost::State {
   std::unique_ptr<carview::SceneScreen> hud_screen;
   GaugeNodeCache gauge_cache;
   carview::SceneTimeline notify_tl;
+  SkillPopularityRuntimeState skill_pop;
   uint32_t notify_last_seq = 0;
   shift::catalog::StringTableResolver strings;
   bool has_minimap_icon_uv = false;
@@ -146,7 +148,7 @@ inline void show_all(carview::SceneScreen& sc, int n, float alpha = 1.0f) {
 }
 
 bool draw_activation_prompt(const RetailHudAssetHost& retail, carview::SceneScreen& sc, carview::ui::List& l,
-                            const ShiftDrivingHudState& hud, float fw, float fh, float sc_val);
+                            const ShiftDrivingHudState& hud, uint32_t frame_flags, float fw, float fh, float sc_val);
 
 }  // namespace hud_retail_detail
 }  // namespace shift::forzatech_render

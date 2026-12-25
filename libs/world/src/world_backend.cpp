@@ -14,6 +14,7 @@
 #include "fh1data/bytes.h"
 #include "fm3_material_resolve.h"
 #include "shift/core/string_utils.h"
+#include "shift/vfs/archive_extent_cache.h"
 #include "world/collision_residency.h"
 #include "world/open_world_async_streamer.h"
 #include "world/streaming_policy.h"
@@ -942,8 +943,9 @@ void append_rmb_visual_batches(const fh1::RenderModel& rmb, std::span<const uint
         eff_name = rmb.effects[mat->effect];
       } else if (sub.material_index < rmb.effects.size()) {
         eff_name = rmb.effects[sub.material_index];
-      } else if (model_eff_list && !model_eff_list->empty() && pvs_table && !pvs_table->shaders.empty()) {
-        const uint32_t eidx = (*model_eff_list)[sub.material_index % model_eff_list->size()];
+      } else if (model_eff_list && sub.material_index < model_eff_list->size() && pvs_table &&
+                 !pvs_table->shaders.empty()) {
+        const uint32_t eidx = (*model_eff_list)[sub.material_index];
         if (eidx < pvs_table->shaders.size()) {
           eff_name = clean_effect_name(pvs_table->shaders[eidx]);
         }
@@ -1058,14 +1060,7 @@ void append_rmb_visual_batches(const fh1::RenderModel& rmb, std::span<const uint
         }
       }
 
-      // Priority 4b: Only when .rmb material record was absent (mat == nullptr), bind slot 0 from PVS model list.
-      if (!mat && !any_slot_bound && model_tex_list && !model_tex_list->empty() && pvs_table) {
-        const size_t n_mt = model_tex_list->size();
-        const size_t start_i = sub.material_index % n_mt;
-        for (size_t off = 0; off < n_mt; ++off) {
-          if (try_bind_slot_pvs_record(0u, (*model_tex_list)[(start_i + off) % n_mt])) break;
-        }
-      }
+      // Zero silent fallbacks: never modulo-wrap missing material indices into unrelated textures.
 
       // Priority 5: Submesh material name directly matching a .xds/.bix/.bin basename in bin.zip.
       if (!any_slot_bound && bin_zip && !sub.material.empty()) {
@@ -1189,24 +1184,7 @@ void append_rmb_visual_batches(const fh1::RenderModel& rmb, std::span<const uint
         }
       };
 
-      fh1::RmbVertexLayout layout = fh1::rmb_vertex_layout(eff_name, obj.stride);
-      // H_INT_*_NORM* interior shaders (e.g. uiautoshow H_INT_DIFF_SPEC_REFL_NORM_AO_LM) use the
-      // same 24/28-byte tangent-bearing vertex layout as H_DIFF_*_NORM* (normal@12, uv0@16,
-      // tangent@20, uv1_lm_ao@24, no vertex colour). Without this, uv1/uv2 reads the constant
-      // unit tangent vector and samples the black border of the studio lightmap/AO atlas.
-      if (norm_eff.rfind("H_INT_", 0) == 0 && norm_eff.find("_NORM") != std::string::npos) {
-        if (obj.stride == 24u) {
-          layout.normal = 12;
-          layout.texcoord = {16, -1, -1};
-          layout.tangent = 20;
-          layout.colour = -1;
-        } else if (obj.stride == 28u) {
-          layout.normal = 12;
-          layout.texcoord = {16, 24, -1};
-          layout.tangent = 20;
-          layout.colour = -1;
-        }
-      }
+      const fh1::RmbVertexLayout layout = fh1::rmb_vertex_layout(eff_name, obj.stride);
       std::array<float, 4> uv_raw{0.0f, 0.0f, 1.0f, 1.0f};
       const size_t sub_idx = first_sub + si;
       const size_t uv_idx = (sub_idx < uv_draw_index.size()) ? uv_draw_index[sub_idx] : sub_idx;
@@ -2135,9 +2113,6 @@ bool OpenWorldBackend::open_from_vfs(const shift::vfs::VirtualFileSystem& vfs, c
       rmb_by_number_.reserve(rmb_members_.size());
       for (const auto& m : rmb_members_)
         if (const uint32_t num = parse_rmb_model_number(m); num > 0u) rmb_by_number_.emplace(num, m);
-      const auto pol = detect_streaming_policy();
-      if (pol.allow_extent_warming && pol.extent_cache_budget_bytes > 0u && !manifest_.is_showroom)
-        (void)szip->start_extent_warming(pol.extent_cache_budget_bytes);
       bin_zip_ = std::move(szip);
     }
   }
@@ -2389,19 +2364,14 @@ bool OpenWorldBackend::stream_visual_batches_into(
   if (!bin_zip_ || !bin_zip_->is_open() || !stream_cache_) return false;
   out_batches.clear();
   if (out_batch_groups) out_batch_groups->clear();
-#ifdef __ANDROID__
-  constexpr size_t kMaxWorldChunks = 1792, kMaxPlacedProps = 5200, kMaxVisualTris = 4000000;
-  const double prop_rad = std::min(std::max(radius_m, 760.0), 920.0);
-#else
-  constexpr size_t kMaxWorldChunks = 3072, kMaxPlacedProps = 10000, kMaxVisualTris = 8000000;
-  const double prop_rad = std::min(std::max(radius_m, 920.0), 1400.0);
-#endif
-  const double chunk_lim = std::max(std::max(radius_m, 650.0) * 3.8, 16000.0);
+  const auto lim = compute_stream_visual_limits(detect_streaming_policy(), radius_m < 420.0, radius_m);
+  const size_t kMaxWorldChunks = lim.max_world_chunks, kMaxPlacedProps = lim.max_placed_props;
+  const size_t kMaxVisualTris = lim.max_visual_tris;
+  const double prop_rad = lim.prop_radius_m, chunk_lim = lim.chunk_limit_m;
   size_t loaded_world_chunks = 0, loaded_placed_props = 0, total_tris = 0;
   std::unordered_set<std::string> loaded_world_names;
-
-  auto load_rmb = [&](const std::string& member_path) -> std::shared_ptr<const CachedRmbData> {
-    return stream_cache_->get_or_load_rmb(*bin_zip_, member_path, zip_tex_map_, parse_fm3_rmb_materials_fallback);
+  auto load_rmb = [&](const std::string& p) {
+    return stream_cache_->get_or_load_rmb(*bin_zip_, p, zip_tex_map_, parse_fm3_rmb_materials_fallback);
   };
 
   auto emit_rmb = [&](const std::string& member_path, const fh1::Placement* placement, bool require_ws,
@@ -2443,9 +2413,10 @@ bool OpenWorldBackend::stream_visual_batches_into(
       bool is_secondary = false;
       uint64_t unit_key = 0;
       const PvsLodSpec* pvs_lod = nullptr;
+      uint32_t world_oid = 0xFFFFFFFFu;
     };
-    auto lod_sig = [&](const fh1::RenderModel& rmb, bool is_sec, const PvsLodSpec* pl) {
-      if (pl && pl->valid()) return pvs_lod_spec_hash(*pl) ^ 0xA55A0001ull;
+    auto lod_sig = [&](const fh1::RenderModel& rmb, bool is_sec, const PvsLodSpec* pl) -> uint64_t {
+      if (pl && pl->valid()) return static_cast<uint64_t>(pvs_lod_spec_hash(*pl)) ^ uint64_t { 0xA55A0001u };
       return world_batch_cache::compute_lod_suppression_hash(rmb, lod_filter, is_sec, skipped_visual_object,
                                                              extract_lod_family, compute_rmb_object_bounds);
     };
@@ -2494,9 +2465,10 @@ bool OpenWorldBackend::stream_visual_batches_into(
                       !emit_dedup.accept_emitted_rmb(item.qx, item.qz, cached->model, false, &skipped_visual_object)))
         continue;
       const uint64_t k = make_placed_prop_unit_key(it->second, item.placement) ^
-                         (item.pvs_lod.valid() ? pvs_lod_spec_hash(item.pvs_lod) : 0ull);
-      jobs.push_back(
-          {&it->second, std::move(cached), &item.placement, false, k, item.pvs_lod.valid() ? &item.pvs_lod : nullptr});
+                         (item.pvs_lod.valid() ? pvs_lod_spec_hash(item.pvs_lod) : 0ull) ^
+                         (uint64_t(item.oid) * 0x9e3779b97f4a7c15ull);
+      jobs.push_back({&it->second, std::move(cached), &item.placement, false, k,
+                      item.pvs_lod.valid() ? &item.pvs_lod : nullptr, item.oid});
       ++pj;
     }
     world_batch_cache::run_parallel_cached_decode(
@@ -2504,10 +2476,14 @@ bool OpenWorldBackend::stream_visual_batches_into(
         [&](const DecodeJob& j, std::vector<WorldVisualBatch>& dst) {
           WorldBounds lb{};
           size_t lt = 0;
+          const size_t start = dst.size();
           const WorldBackendLodFilter* flt = (j.placement || (j.pvs_lod && j.pvs_lod->valid())) ? nullptr : &lod_filter;
           append_rmb_visual_batches(j.cached->model, j.cached->raw, *j.mem, true, false, j.placement, &pvs_table_,
                                     &fallback_pvs_tex_ids_, zip_tex_map_, bin_zip_.get(), dst, lb, lt, kMaxVisualTris,
                                     &lighting_, flt, j.is_secondary, j.pvs_lod);
+          if (j.world_oid != 0xFFFFFFFFu) {
+            for (size_t bi = start; bi < dst.size(); ++bi) dst[bi].world_oid = j.world_oid;
+          }
         },
         out_batches, out_batch_groups, out_bounds, total_tris);
     for (auto& bb : gather.billboard_batches) out_batches.push_back(std::move(bb));
@@ -2527,7 +2503,7 @@ bool OpenWorldBackend::stream_visual_batches_into(
       }
     }
   } else {
-    if (loaded_world_chunks < 8u && !rmb_members_.empty()) {
+    if (loaded_world_chunks < 8u && hex_grid_.empty() && !rmb_members_.empty()) {
       const size_t total = rmb_members_.size();
       const size_t max_probes = std::min<size_t>(total, 1200u);
       const size_t step = std::max<size_t>(1u, total / max_probes);
@@ -2581,9 +2557,9 @@ bool OpenWorldBackend::stream_visual_batches(double focus_x, double focus_z, dou
   return ok;
 }
 
-bool OpenWorldBackend::needs_stream_recenter(double focus_x, double focus_z) const {
+bool OpenWorldBackend::needs_stream_recenter(double focus_x, double focus_z, double desired_radius_m) const {
   if (!loaded_ || manifest_.is_showroom) return false;
-  if (!has_stream_focus_ || stream_radius_m_ < 420.0) return true;
+  if (!has_stream_focus_ || stream_radius_m_ + 32.0 < (desired_radius_m > 0.0 ? desired_radius_m : 420.0)) return true;
   return std::hypot(focus_x - stream_focus_x_, focus_z - stream_focus_z_) >=
          detect_streaming_policy().visual_recenter_m;
 }
@@ -2650,8 +2626,8 @@ bool OpenWorldBackend::update_visual_stream(double focus_x, double focus_z, doub
 
 bool OpenWorldBackend::update_streaming(double focus_x, double focus_z, double radius_m) {
   if (!loaded_ || manifest_.is_showroom) return false;
-  if (has_stream_focus_ && std::hypot(focus_x - stream_focus_x_, focus_z - stream_focus_z_) < kStreamRecenterDistanceM)
-    return false;
+  const double recenter_m = std::max(kStreamRecenterDistanceM, detect_streaming_policy().visual_recenter_m);
+  if (has_stream_focus_ && std::hypot(focus_x - stream_focus_x_, focus_z - stream_focus_z_) < recenter_m) return false;
   const double eff_radius = (radius_m > 0.0) ? radius_m : stream_radius_m_;
   if (have_col_ && bin_zip_ && bin_zip_->is_open()) {
     std::vector<fh1::FizTile> tiles;
@@ -2670,6 +2646,13 @@ void OpenWorldBackend::set_active_route(int route) {
   collision_residency::invalidate_route(this, route);
   if (stream_cache_) stream_cache_->set_active_route(route);
   if (loaded_ && !manifest_.is_showroom) has_stream_focus_ = false;
+}
+bool OpenWorldBackend::start_background_extent_warming() {
+  if (!loaded_ || manifest_.is_showroom || !bin_zip_) return false;
+  if (const auto st = bin_zip_->extent_cache_stats(); st.active || st.complete) return true;
+  const auto pol = detect_streaming_policy();
+  return pol.allow_extent_warming && pol.extent_cache_budget_bytes > 0u &&
+         bin_zip_->start_extent_warming(pol.extent_cache_budget_bytes);
 }
 
 bool OpenWorldBackend::read_world_texture(uint32_t tex_record_id, std::string_view member_hint,

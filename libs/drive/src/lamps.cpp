@@ -25,9 +25,13 @@ uint32_t next_rng(uint32_t& s) {
   return x;
 }
 
-float clamp01(float x) { return std::clamp(x, 0.0f, 1.0f); }
+float clamp01(float x) {
+  return std::clamp(x, 0.0f, 1.0f);
+}
 
-std::array<float, 3> scale3(std::array<float, 3> c, float k) { return {c[0] * k, c[1] * k, c[2] * k}; }
+std::array<float, 3> scale3(std::array<float, 3> c, float k) {
+  return {c[0] * k, c[1] * k, c[2] * k};
+}
 std::array<float, 3> lerp3(std::array<float, 3> a, std::array<float, 3> b, float t) {
   return {a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1]), a[2] + t * (b[2] - a[2])};
 }
@@ -161,9 +165,9 @@ float CarLampState::point_active(const fh1::CarbinLampPoint& pt) const {
 LampChannel classify_lamp_technique(std::string_view technique) {
   const std::string t = lower_str(technique);
   // Passive covers and reflectors MUST NEVER be made emissive (CAR_LAMPS.md §3.2).
-  if (t == "detail_glass_red" || t == "detail_glass_clear" || t == "detail_glass_amber" ||
-      t == "lights_glass" || t == "light_glass" || t == "lights_gls_noemit" || t == "red_glass" ||
-      t == "head_light" || t == "head_light2" || t == "reflector" || t == "textured_reflector") {
+  if (t == "detail_glass_red" || t == "detail_glass_clear" || t == "detail_glass_amber" || t == "lights_glass" ||
+      t == "light_glass" || t == "lights_gls_noemit" || t == "red_glass" || t == "head_light" || t == "head_light2" ||
+      t == "reflector" || t == "textured_reflector") {
     return LampChannel::kNone;
   }
 
@@ -179,8 +183,7 @@ LampChannel classify_lamp_technique(std::string_view technique) {
   if (t == "taillightst" || t == "lights_gls_taillightst" || t == "lights_red") return LampChannel::kTail;
   if (t == "lights_amber") return LampChannel::kSideLightOrange;
   // Two-stage tail/brake (including rare per-side LOD0 taillight techniques).
-  if (t == "taillight2s" || t == "lights_gls_taillight2s" ||
-      t == "taillightl_lod0" || t == "taillightr_lod0") {
+  if (t == "taillight2s" || t == "lights_gls_taillight2s" || t == "taillightl_lod0" || t == "taillightr_lod0") {
     return LampChannel::kTailBrake2S;
   }
   // Reverse.
@@ -190,17 +193,14 @@ LampChannel classify_lamp_technique(std::string_view technique) {
   // Indicators (amber vs US-spec red signals linred/rinred).
   if (t == "linred") return LampChannel::kIndicatorLeftRed;
   if (t == "rinred") return LampChannel::kIndicatorRightRed;
-  if (t == "indicator_left" || t == "lights_gls_indicator_left")
-    return LampChannel::kIndicatorLeft;
-  if (t == "indicator_right" || t == "lights_gls_indicator_right")
-    return LampChannel::kIndicatorRight;
+  if (t == "indicator_left" || t == "lights_gls_indicator_left") return LampChannel::kIndicatorLeft;
+  if (t == "indicator_right" || t == "lights_gls_indicator_right") return LampChannel::kIndicatorRight;
   if (t == "brinl") return LampChannel::kBrakeIndLeft;
   if (t == "brinr") return LampChannel::kBrakeIndRight;
   if (t == "lindtailside") return LampChannel::kTailBrakeIndLeft;
   if (t == "rindtailside") return LampChannel::kTailBrakeIndRight;
   // Headlamps / high beam / fog (including rare per-side LOD0 headlamp techniques).
-  if (t == "oldhead" || t == "lights_gls_oldhead" ||
-      t == "headlightl_lod0" || t == "headlightr_lod0") {
+  if (t == "oldhead" || t == "lights_gls_oldhead" || t == "headlightl_lod0" || t == "headlightr_lod0") {
     return LampChannel::kHeadOld;
   }
   if (t == "xenonhead" || t == "lights_gls_xenonhead") return LampChannel::kHeadXenon;
@@ -225,8 +225,9 @@ LampChannel classify_lamp_technique(std::string_view technique) {
   if (t == "slinrorange") return LampChannel::kSideIndRight;
   if (t == "numplate") return LampChannel::kNumPlate;
   // Cockpit backlit gauges & digital displays.
-  if (t == "gauge_emissive" || t == "z_gauge_emissive_alpha" || t == "gauge_emissive_alpha" ||
-      t == "gauge_needle" || t == "cockpit_gauge_needle" || t.rfind("cockpit_gauge_emissive", 0) == 0) {
+  if (t == "gauge_emissive" || t == "z_gauge_emissive_alpha" || t == "cockpit_z_gauge_emissive_alpha" ||
+      t == "gauge_emissive_alpha" || t == "gauge_needle" || t == "cockpit_gauge_needle" ||
+      t.rfind("cockpit_gauge_emissive", 0) == 0) {
     return LampChannel::kGaugeBacklight;
   }
   if (t == "digital_gauge" || t == "cockpit_digital_gauge") return LampChannel::kDigitalGauge;
@@ -265,8 +266,7 @@ void LampColorTable::load_normal_xml(std::string_view xml_text) {
   };
   const float base_r = std::max(brake[0], 0.1f);
   float r_hi = 0.0f, r_gls = 0.0f, r_lo = 0.0f;
-  if (read_scoped_r("tail_light_s_lod0", "BrakeColor", r_hi) ||
-      read_scoped_r("tail_light_on", "BrakeColor", r_hi)) {
+  if (read_scoped_r("tail_light_s_lod0", "BrakeColor", r_hi) || read_scoped_r("tail_light_on", "BrakeColor", r_hi)) {
     brake_tier_high = r_hi / base_r;
   }
   if (read_scoped_r("lights_gls_tail_light", "BrakeColor", r_gls)) {
@@ -344,8 +344,7 @@ void LampColorTable::load_shader_settings_xml(std::string_view xml_text) {
   }
 }
 
-std::array<float, 3> evaluate_lamp_emission(LampChannel ch, const LampShaderVectors& v,
-                                            const LampColorTable& c) {
+std::array<float, 3> evaluate_lamp_emission(LampChannel ch, const LampShaderVectors& v, const LampColorTable& c) {
   const float brake = v.dynamic_lights_amount[0];
   const float rev = v.dynamic_lights_amount[1];
   const float ind_l = v.dynamic_lights_amount[2];
@@ -359,18 +358,26 @@ std::array<float, 3> evaluate_lamp_emission(LampChannel ch, const LampShaderVect
   const float side = v.dynamic_lights_3[2];
 
   switch (ch) {
-    case LampChannel::kNone: return {0, 0, 0};
-    case LampChannel::kBrake: return scale3(c.brake, brake);
-    case LampChannel::kTail: return scale3(c.tail, head);
+    case LampChannel::kNone:
+      return {0, 0, 0};
+    case LampChannel::kBrake:
+      return scale3(c.brake, brake);
+    case LampChannel::kTail:
+      return scale3(c.tail, head);
     case LampChannel::kTailBrake2S:
       return scale3(lerp3(c.tail, c.brake, brake), clamp01(head + brake));
-    case LampChannel::kReverse: return scale3(c.reverse, rev);
+    case LampChannel::kReverse:
+      return scale3(c.reverse, rev);
     case LampChannel::kBrakeReverse:
       return scale3(lerp3(c.brake, c.reverse, rev), clamp01(brake + rev));
-    case LampChannel::kIndicatorLeft: return scale3(c.indicator_amber, ind_l);
-    case LampChannel::kIndicatorRight: return scale3(c.indicator_amber, ind_r);
-    case LampChannel::kBrakeIndLeft: return scale3(c.brake, l_act > 0.5f ? ind_l : brake);
-    case LampChannel::kBrakeIndRight: return scale3(c.brake, r_act > 0.5f ? ind_r : brake);
+    case LampChannel::kIndicatorLeft:
+      return scale3(c.indicator_amber, ind_l);
+    case LampChannel::kIndicatorRight:
+      return scale3(c.indicator_amber, ind_r);
+    case LampChannel::kBrakeIndLeft:
+      return scale3(c.brake, l_act > 0.5f ? ind_l : brake);
+    case LampChannel::kBrakeIndRight:
+      return scale3(c.brake, r_act > 0.5f ? ind_r : brake);
     case LampChannel::kTailBrakeIndLeft: {
       const float amt = l_act > 0.5f ? ind_l : clamp01(head + brake);
       const auto col = l_act > 0.5f ? c.indicator_red : lerp3(c.tail, c.brake, brake);
@@ -381,27 +388,48 @@ std::array<float, 3> evaluate_lamp_emission(LampChannel ch, const LampShaderVect
       const auto col = r_act > 0.5f ? c.indicator_red : lerp3(c.tail, c.brake, brake);
       return scale3(col, amt);
     }
-    case LampChannel::kHeadOld: return scale3(c.head_old, head);
-    case LampChannel::kHeadXenon: return scale3(c.head_xenon, head);
-    case LampChannel::kHeadHid: return scale3(c.head_hid, head);
-    case LampChannel::kFullBeam: return scale3(c.fullbeam, full);
-    case LampChannel::kFogWhite: return scale3(c.fog_white, fog);
-    case LampChannel::kFogRed: return scale3(c.fog_red, fog);
-    case LampChannel::kDrlWhite: return scale3(c.drl_white, drl);
-    case LampChannel::kDrlRed: return scale3(c.drl_red, drl);
-    case LampChannel::kDrlOrange: return scale3(c.drl_orange, drl);
-    case LampChannel::kDrlWhiteSwitch: return scale3(c.drl_white, drl * (1.0f - head));
-    case LampChannel::kDrlBrakeRed: return scale3(c.drl_red, std::max(0.35f * drl, brake));
-    case LampChannel::kDrlBrakeOrange: return scale3(c.drl_orange, std::max(0.35f * drl, brake));
-    case LampChannel::kSideLightOrange: return scale3(c.side_orange, side);
-    case LampChannel::kSideIndLeft: return scale3(c.side_orange, std::max(side * 0.5f, ind_l));
-    case LampChannel::kSideIndRight: return scale3(c.side_orange, std::max(side * 0.5f, ind_r));
-    case LampChannel::kNumPlate: return scale3(c.numplate, head);
-    case LampChannel::kGaugeBacklight: return {c.gauge_emissive * head, c.gauge_emissive * head, c.gauge_emissive * head};
-    case LampChannel::kDigitalGauge: return {0.45f, 0.45f, 0.45f};
-    case LampChannel::kWhiteBrake: return brake > 0.0f ? c.white_brake : std::array<float, 3>{0.0f, 0.0f, 0.0f};
-    case LampChannel::kIndicatorLeftRed: return scale3(c.indicator_red, ind_l);
-    case LampChannel::kIndicatorRightRed: return scale3(c.indicator_red, ind_r);
+    case LampChannel::kHeadOld:
+      return scale3(c.head_old, head);
+    case LampChannel::kHeadXenon:
+      return scale3(c.head_xenon, head);
+    case LampChannel::kHeadHid:
+      return scale3(c.head_hid, head);
+    case LampChannel::kFullBeam:
+      return scale3(c.fullbeam, full);
+    case LampChannel::kFogWhite:
+      return scale3(c.fog_white, fog);
+    case LampChannel::kFogRed:
+      return scale3(c.fog_red, fog);
+    case LampChannel::kDrlWhite:
+      return scale3(c.drl_white, drl);
+    case LampChannel::kDrlRed:
+      return scale3(c.drl_red, drl);
+    case LampChannel::kDrlOrange:
+      return scale3(c.drl_orange, drl);
+    case LampChannel::kDrlWhiteSwitch:
+      return scale3(c.drl_white, drl * (1.0f - head));
+    case LampChannel::kDrlBrakeRed:
+      return scale3(c.drl_red, std::max(0.35f * drl, brake));
+    case LampChannel::kDrlBrakeOrange:
+      return scale3(c.drl_orange, std::max(0.35f * drl, brake));
+    case LampChannel::kSideLightOrange:
+      return scale3(c.side_orange, side);
+    case LampChannel::kSideIndLeft:
+      return scale3(c.side_orange, std::max(side * 0.5f, ind_l));
+    case LampChannel::kSideIndRight:
+      return scale3(c.side_orange, std::max(side * 0.5f, ind_r));
+    case LampChannel::kNumPlate:
+      return scale3(c.numplate, head);
+    case LampChannel::kGaugeBacklight:
+      return {c.gauge_emissive * head, c.gauge_emissive * head, c.gauge_emissive * head};
+    case LampChannel::kDigitalGauge:
+      return {0.45f, 0.45f, 0.45f};
+    case LampChannel::kWhiteBrake:
+      return brake > 0.0f ? c.white_brake : std::array<float, 3>{0.0f, 0.0f, 0.0f};
+    case LampChannel::kIndicatorLeftRed:
+      return scale3(c.indicator_red, ind_l);
+    case LampChannel::kIndicatorRightRed:
+      return scale3(c.indicator_red, ind_r);
     case LampChannel::kDrlIndLeftOrange:
       return scale3(c.drl_orange, l_act > 0.5f ? ind_l : 0.35f * drl);
     case LampChannel::kDrlIndRightOrange:
@@ -410,9 +438,12 @@ std::array<float, 3> evaluate_lamp_emission(LampChannel ch, const LampShaderVect
       return l_act > 0.5f ? scale3(c.indicator_amber, ind_l) : scale3(c.drl_white, drl);
     case LampChannel::kDrlIndRightWhite:
       return r_act > 0.5f ? scale3(c.indicator_amber, ind_r) : scale3(c.drl_white, drl);
-    case LampChannel::kBrakeHigh: return scale3(c.brake, brake * c.brake_tier_high);
-    case LampChannel::kBrakeGlass: return scale3(c.brake, brake * c.brake_tier_glass);
-    case LampChannel::kBrakeLow: return scale3(c.brake, brake * c.brake_tier_low);
+    case LampChannel::kBrakeHigh:
+      return scale3(c.brake, brake * c.brake_tier_high);
+    case LampChannel::kBrakeGlass:
+      return scale3(c.brake, brake * c.brake_tier_glass);
+    case LampChannel::kBrakeLow:
+      return scale3(c.brake, brake * c.brake_tier_low);
   }
   return {0, 0, 0};
 }
@@ -451,9 +482,12 @@ HeadlightBeamSpec resolve_headlight_beam(std::span<const fh1::CarbinLampPoint> p
   }
   if (best_kind == 2)
     out.color = {0.60f, 0.70f, 1.20f};
-  else if (best_kind == 1) out.color = {1.00f, 1.00f, 0.80f};
-  else if (best_kind == 3) out.color = {1.00f, 0.85f, 0.40f};
-  else out.color = {1.00f, 1.00f, 1.00f};
+  else if (best_kind == 1)
+    out.color = {1.00f, 1.00f, 0.80f};
+  else if (best_kind == 3)
+    out.color = {1.00f, 0.85f, 0.40f};
+  else
+    out.color = {1.00f, 1.00f, 1.00f};
   return out;
 }
 
@@ -463,8 +497,10 @@ ResolvedLampGlow resolve_lamp_glow(const fh1::CarbinLampPoint& pt) {
   if (has_rgb) {
     out.color = {float(pt.rgb[0]) / 255.0f, float(pt.rgb[1]) / 255.0f, float(pt.rgb[2]) / 255.0f};
   } else if (pt.channel_mask & 0x01u) {
-    if (pt.lamp_kind == 2) out.color = {0.75f, 0.85f, 1.0f};
-    else out.color = {1.0f, 0.98f, 0.92f};
+    if (pt.lamp_kind == 2)
+      out.color = {0.75f, 0.85f, 1.0f};
+    else
+      out.color = {1.0f, 0.98f, 0.92f};
   } else if (pt.channel_mask & (0x02u | 0x04u)) {
     out.color = {1.0f, 0.08f, 0.04f};
   } else if (pt.channel_mask & 0x08u) {
@@ -509,14 +545,14 @@ bool parse_gauge_tick_marks_xml(std::string_view xml, GaugeConfig& out) {
   const std::string open = "<tickmark";
   while ((pos = low.find(open, pos)) != std::string::npos) {
     const size_t after = pos + open.size();
-    if (after < low.size() && (std::isspace(static_cast<unsigned char>(low[after])) || low[after] == '/' ||
-                               low[after] == '>')) {
+    if (after < low.size() &&
+        (std::isspace(static_cast<unsigned char>(low[after])) || low[after] == '/' || low[after] == '>')) {
       const size_t end = low.find('>', after);
       if (end == std::string::npos) break;
       const std::string tag = low.substr(after, end - after);
       float npos = 0.0f, pval = 0.0f;
-      const bool got_pos = read_attr(tag, "pos", npos) || read_attr(tag, "position", npos) ||
-                           read_attr(tag, "norm", npos);
+      const bool got_pos =
+          read_attr(tag, "pos", npos) || read_attr(tag, "position", npos) || read_attr(tag, "norm", npos);
       const bool got_val = read_attr(tag, "val", pval) || read_attr(tag, "value", pval);
       if (got_pos && got_val) {
         pts.emplace_back(std::clamp(npos, -1.0f, 1.0f), pval);
@@ -540,8 +576,8 @@ bool CockpitAnimState::load_global_car_attribs_xml(std::string_view xml_text) {
     size_t pos = 0;
     while ((pos = low.find(needle, pos)) != std::string::npos) {
       const size_t after = pos + needle.size();
-      if (after < low.size() && (std::isspace(static_cast<unsigned char>(low[after])) || low[after] == '/' ||
-                                 low[after] == '>')) {
+      if (after < low.size() &&
+          (std::isspace(static_cast<unsigned char>(low[after])) || low[after] == '/' || low[after] == '>')) {
         const size_t end = low.find('>', after);
         if (end == std::string::npos) return false;
         const std::string tag = low.substr(after, end - after);
@@ -607,9 +643,8 @@ void CockpitAnimState::update_steering(float road_wheel_angle_rad, float speed_m
   const float v_abs = std::fabs(speed_mps);
   const float t = clamp01((v_abs - kSteerSpeedMinMps) / (kSteerSpeedMaxMps - kSteerSpeedMinMps));
   const float mult = steer_mult_low_speed + t * (steer_mult_high_speed - steer_mult_low_speed);
-  const float target =
-      std::clamp(road_wheel_angle_rad * mult * steering_wheel_angle_scale + kick_rad, -kCockpitLockRad,
-                 kCockpitLockRad);
+  const float target = std::clamp(road_wheel_angle_rad * mult * steering_wheel_angle_scale + kick_rad, -kCockpitLockRad,
+                                  kCockpitLockRad);
   const float max_rate = 720.0f * (3.14159265f / 180.0f);  // 720 deg/s slew limit
   const float gain = 16.0f;
   const float step = std::clamp((target - wheel_rad) * gain * safe_dt, -max_rate * safe_dt, max_rate * safe_dt);
@@ -670,9 +705,9 @@ float CockpitAnimState::eval_gauge_norm(float value, float min_val, float max_va
   return std::clamp(p0 + t * (1.0f - p0), -1.0f, 1.0f);
 }
 
-void CockpitAnimState::update_gauges(float speed_mps, float max_speed_mps, float rpm, float max_rpm,
-                                     float boost_psi, float max_boost_psi, float fuel_frac,
-                                     float power_w, float max_power_w, float min_power_w) {
+void CockpitAnimState::update_gauges(float speed_mps, float max_speed_mps, float rpm, float max_rpm, float boost_psi,
+                                     float max_boost_psi, float fuel_frac, float power_w, float max_power_w,
+                                     float min_power_w) {
   if (calibration.has_speed) {
     speed_norm = calibration.speed.evaluate(std::max(speed_mps, 0.0f));
   } else {

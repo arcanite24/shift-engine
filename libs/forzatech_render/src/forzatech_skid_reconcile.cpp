@@ -90,6 +90,7 @@ void reconcile_guest_skidmarks(const ShiftFrameDesc& frame, std::vector<world::S
 
   diag.input_quad_count = frame.skid_quad_count;
   out_asphalt_tris.reserve(static_cast<size_t>(frame.skid_quad_count) * 6u);
+  out_rut_tris.reserve(static_cast<size_t>(frame.skid_quad_count) * 6u);
   for (uint32_t i = 0u; i < frame.skid_quad_count; ++i) {
     const ShiftSkidQuadState& q = frame.skid_quads[i];
     if (!is_finite_quad(q) || !edges_within_limit(q)) {

@@ -179,11 +179,11 @@ struct TodState {
   std::array<float, 3> desat_post_mod_mult{1.0f, 1.0f, 1.0f};
   float contrast_mult = 1.0f;
 
-  // Back-layer close cloud back/top lighting curves (appended for aggregate compatibility).
-  float close_back_back_power = 8.0f;
-  float close_back_back_intensity = 0.125f;
-  float close_back_top_power = 2.0f;
-  float close_back_top_intensity = 0.25f;
+  float close_back_back_power = 8.0f, close_back_back_intensity = 0.125f;
+  float close_back_top_power = 2.0f, close_back_top_intensity = 0.25f;
+  float emissive_switch_thresh = -1.0f, lightmap_gain = 0.0f, emissive_gain = 1.0f;
+  float time_gain_sec = -1.0f, road_spec_gain = 8.0f, road_spec_power = 20.0f;  // Live guest c249.x/w & c251.w.
+  bool auth_lighting_active = false;
 };
 
 // Continuous 24-hour clock with Colorado's non-uniform TimeSpeed schedule
@@ -191,12 +191,12 @@ struct TodState {
 // (SPEC-SKY-AND-TOD §2.1-2.3). Curves are evaluated raw at tod_sec: no
 // temporal smoothing, and the A/B choice switches without a cross-fade.
 struct TodClock {
-  double tod_sec = 43200.0;      // [0, 86400)
-  int day_count = 2;             // starts on Moon2.xds (full/gibbous)
+  double tod_sec = 43200.0;  // [0, 86400)
+  int day_count = 2;         // starts on Moon2.xds (full/gibbous)
   bool paused = false;
-  double speed_scale = 1.0;      // 0 = frozen, 1 = 30.5m day, 2 = 15m, 0.5 = 61m, etc.
+  double speed_scale = 1.0;  // 0 = frozen, 1 = 30.5m day, 2 = 15m, 0.5 = 61m, etc.
   bool use_preset_b = false;
-  bool force_preset = false;     // when true, disables 20:00 random A/B roll
+  bool force_preset = false;  // when true, disables 20:00 random A/B roll
   // A requested transition (the original's time-of-day request): the clock
   // runs at `request_rate` game s / real s instead of the TimeSpeed curve,
   // never below `request_floor` (where it was asked from), until it reaches
@@ -324,8 +324,7 @@ struct ColorLut16 {
   bool load_dds_file(const std::filesystem::path& path, std::string* error = nullptr);
 
   // Blends identity -> day LUT (day_amt) -> night LUT (night_amt) on CPU.
-  static ColorLut16 blend(const ColorLut16& day_lut, const ColorLut16& night_lut,
-                          float day_amt, float night_amt);
+  static ColorLut16 blend(const ColorLut16& day_lut, const ColorLut16& night_lut, float day_amt, float night_amt);
 
   // Trilinear software lookup for unit tests (in/out in [0, 1]).
   std::array<float, 3> sample(float r, float g, float b) const;
@@ -495,8 +494,8 @@ struct RealTimeSkyAssets {
 
   bool loaded() const { return !stars.empty() && sun.width > 0 && close_alpha_front.width > 0; }
   bool load_zip(const std::filesystem::path& zip_path, std::string* error = nullptr);
-  bool load_from_vfs(const shift::vfs::VirtualFileSystem& vfs,
-                     std::string_view zip_vpath = "media/realtimesky.zip", std::string* error = nullptr);
+  bool load_from_vfs(const shift::vfs::VirtualFileSystem& vfs, std::string_view zip_vpath = "media/realtimesky.zip",
+                     std::string* error = nullptr);
 };
 
 // Convenience bundle holding all Colorado TOD + sky + post-zone data.

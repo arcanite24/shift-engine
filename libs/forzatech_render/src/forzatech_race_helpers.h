@@ -14,7 +14,8 @@ namespace shift::forzatech_render {
 
 // Resolves FH1 route ID from guest track_id + game_mode and switches OpenWorldBackend,
 // SmashableWorld, and SceneHost async world streaming whenever the active route changes.
-void sync_active_route(ShiftRenderContext& ctx, uint32_t track_id, uint32_t game_mode, double focus_x, double focus_z);
+void sync_active_route(ShiftRenderContext& ctx, uint32_t track_id, uint32_t game_mode, double focus_x, double focus_z,
+                       bool wait_prerace_route_stream = false);
 
 // Parses optional "@<track_id>:<game_mode>" suffix from a prime_spawn world name and
 // pre-applies the target race route before synchronous spawn streaming.

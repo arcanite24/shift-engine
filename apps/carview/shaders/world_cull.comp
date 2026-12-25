@@ -81,10 +81,7 @@ bool hiz_occluded(vec3 bmin, vec3 bmax) {
   return z_near - 1e-4 > hiz_max;
 }
 
-bool pvs_lod_visible(DrawPvsLodGpu spec, vec3 eye_scenery) {
-  const uint pf = floatBitsToUint(spec.half_ext_flags.w);
-  if ((pf & 1u) == 0u || (pf & 0x80000000u) != 0u) return true;
-  if ((pf & 0x3800u) == 0u) return true;
+float pvs_lod_dist_sq(DrawPvsLodGpu spec, vec3 eye_scenery) {
   const vec3 diff = eye_scenery - spec.center_d0sq.xyz;
   const vec3 a0 = spec.axis0_d1sq.xyz;
   const vec3 a1 = spec.axis1_d2sq.xyz;
@@ -93,11 +90,73 @@ bool pvs_lod_visible(DrawPvsLodGpu spec, vec3 eye_scenery) {
   const float e0 = max(abs(dot(diff, a0)) - he.x, 0.0);
   const float e1 = max(abs(dot(diff, a1)) - he.y, 0.0);
   const float e2 = max(abs(dot(diff, a2)) - he.z, 0.0);
-  const float d2 = e0 * e0 + e1 * e1 + e2 * e2;
+  return e0 * e0 + e1 * e1 + e2 * e2;
+}
+
+bool pvs_lod_visible(DrawPvsLodGpu spec, vec3 eye_scenery) {
+  const uint pf = floatBitsToUint(spec.half_ext_flags.w);
+  if ((pf & 1u) == 0u || (pf & 0x80000000u) != 0u) return true;
+  if ((pf & 0x3800u) == 0u) return true;
+  const float d2 = pvs_lod_dist_sq(spec, eye_scenery) * max(p.lod_bands.z, 1.0);
   if (d2 < spec.center_d0sq.w) return (pf & 0x0800u) != 0u;
   if (d2 < spec.axis0_d1sq.w) return (pf & 0x1000u) != 0u;
   if (d2 < spec.axis1_d2sq.w) return (pf & 0x2000u) != 0u;
   return (pf & 0x4000u) == 0u && (pf & 0x2000u) != 0u;
+}
+
+// Symmetric retail FadeValues-style cross-fade overlap band across d0/d1/d2 for discard-capable batches.
+// Returns false when culled; sets fade_mode (0=solid, 1=fade-out, 2=fade-in) and fade_q in [0..255].
+bool pvs_lod_crossfade(DrawPvsLodGpu spec, vec3 eye_scenery, out uint fade_mode, out uint fade_q) {
+  fade_mode = 0u;
+  fade_q = 0u;
+  const uint pf = floatBitsToUint(spec.half_ext_flags.w);
+  if ((pf & 1u) == 0u || (pf & 0x80000000u) != 0u || (pf & 0x3800u) == 0u) return true;
+  const float d0_sq = spec.center_d0sq.w;
+  const float d1_sq = spec.axis0_d1sq.w;
+  const float d2_sq = spec.axis1_d2sq.w;
+  const float d2_val = pvs_lod_dist_sq(spec, eye_scenery) * max(p.lod_bands.z, 1.0);
+  const float d0 = sqrt(max(d0_sq, 0.0));
+  const float d1 = sqrt(max(d1_sq, 0.0));
+  const float d2 = sqrt(max(d2_sq, 0.0));
+  const float dist = sqrt(max(d2_val, 0.0));
+  const bool v0 = (pf & 0x0800u) != 0u;
+  const bool v1 = (pf & 0x1000u) != 0u;
+  const bool v2 = (pf & 0x2000u) != 0u;
+  const bool v3 = v2 && ((pf & 0x4000u) == 0u);
+  const float raw0 = (d0 > 1.0) ? clamp(d0 * 0.12, 4.0, 28.0) : 0.0;
+  const float raw1 = (d1 > 1.0) ? clamp(d1 * 0.12, 4.0, 28.0) : 0.0;
+  const float raw2 = (d2 > 1.0) ? clamp(d2 * 0.12, 4.0, 28.0) : 0.0;
+  const float hw0 = min(min(raw0, d0 * 0.45), (d1 > d0) ? (d1 - d0) * 0.45 : 0.0);
+  const float hw1 = min(min(raw1, (d1 > d0) ? (d1 - d0) * 0.45 : d1 * 0.45), (d2 > d1) ? (d2 - d1) * 0.45 : 0.0);
+  const float hw2 = min(raw2, (d2 > d1) ? (d2 - d1) * 0.45 : d2 * 0.45);
+  float center = -1.0;
+  float hw = 0.0;
+  bool lo_vis = false;
+  bool hi_vis = false;
+  if (hw0 > 0.01 && dist >= d0 - hw0 && dist < d0 + hw0) {
+    center = d0; hw = hw0; lo_vis = v0; hi_vis = v1;
+  } else if (hw1 > 0.01 && dist >= d1 - hw1 && dist < d1 + hw1) {
+    center = d1; hw = hw1; lo_vis = (d1 > d0) ? v1 : v0; hi_vis = (d2 > d1) ? v2 : v3;
+  } else if (hw2 > 0.01 && dist >= d2 - hw2 && dist < d2 + hw2) {
+    center = d2; hw = hw2; lo_vis = v2; hi_vis = v3;
+  }
+  if (hw > 0.01) {
+    if (lo_vis == hi_vis) return lo_vis;
+    const float t = smoothstep(center - hw, center + hw, dist);
+    const uint q = uint(clamp(round(t * 255.0), 0.0, 255.0));
+    if (lo_vis) {
+      if (q >= 255u) return false;
+      if (q > 0u) { fade_mode = 1u; fade_q = q; }
+      return true;
+    }
+    if (q == 0u) return false;
+    if (q < 255u) { fade_mode = 2u; fade_q = q; }
+    return true;
+  }
+  if (d2_val < d0_sq) return v0;
+  if (d2_val < d1_sq) return v1;
+  if (d2_val < d2_sq) return v2;
+  return v3;
 }
 
 void main() {
@@ -120,9 +179,15 @@ void main() {
     const vec3 qv = max(max(d.box_min.xyz - p.eye_reach.xyz, vec3(0.0)), p.eye_reach.xyz - d.box_max.xyz);
     if (dot(qv, qv) > d.tint.w * d.tint.w) return;
   }
+  uint pvs_fade_mode = 0u;
+  uint pvs_fade_q = 0u;
   const uint pvs_lod_idx = floatBitsToUint(d.box_max.w);
   if (pvs_lod_idx > 0u && pvs_lod_idx < p.info.w) {
-    if (!pvs_lod_visible(pvs_lods[pvs_lod_idx], p.eye_reach.xyz)) return;
+    if (batch >= 2u && batch <= 5u) {
+      if (!pvs_lod_crossfade(pvs_lods[pvs_lod_idx], p.eye_reach.xyz, pvs_fade_mode, pvs_fade_q)) return;
+    } else {
+      if (!pvs_lod_visible(pvs_lods[pvs_lod_idx], p.eye_reach.xyz)) return;
+    }
   } else if (p.eye_reach.w > 0.0 && (flags & kFlagBillboard) == 0u) {
     if ((flags & kFlagLodNear) != 0u) {
       const vec3 q = max(max(d.box_min.xyz - p.eye_reach.xyz, vec3(0.0)), p.eye_reach.xyz - d.box_max.xyz);
@@ -138,11 +203,12 @@ void main() {
       }
     }
   }
-  // Exempt alpha-cutout trees (batch 2), LOD-dithered foliage/props (batch 4), and wind-swaying
-  // geometry from previous-frame Hi-Z occlusion culling so trees never blink on turns or wind sway.
-  if (p.hiz_info.x != 0u && batch == 0u && (flags & (kFlagSky | kFlagAnimFlag | kFlagGrass)) == 0u &&
-      d.params.z < 0.5) {
-    if (hiz_occluded(d.box_min.xyz, d.box_max.xyz)) {
+  // Hi-Z cull solid opaque/dither draws directly, and alpha-cutout trees (batch 2) with a
+  // conservative 1.2 m AABB expansion (exceeds max wind sway) so hidden forests behind hills/buildings cull cleanly.
+  if (p.hiz_info.x != 0u && (batch == 0u || batch == 4u || batch == 2u) &&
+      (flags & (kFlagSky | kFlagGrass)) == 0u && (batch == 2u || (flags & kFlagAnimFlag) == 0u) && d.params.z < 0.5) {
+    const vec3 pad = (batch == 2u) ? vec3(1.2) : vec3(0.0);
+    if (hiz_occluded(d.box_min.xyz - pad, d.box_max.xyz + pad)) {
       atomicAdd(counts[14u + batch], 1u);
       return;
     }
@@ -154,5 +220,5 @@ void main() {
   cmds[base + 1u] = 1u;        // instanceCount
   cmds[base + 2u] = d.draw.y;  // firstIndex
   cmds[base + 3u] = d.draw.z;  // vertexOffset (int bits)
-  cmds[base + 4u] = i;         // firstInstance: the draw's row in the table
+  cmds[base + 4u] = i | (pvs_fade_q << 20u) | (pvs_fade_mode << 28u);  // row index + optional PVS cross-fade
 }

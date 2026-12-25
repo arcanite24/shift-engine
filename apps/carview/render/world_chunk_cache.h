@@ -83,7 +83,8 @@ bool build_units_for_snapshot(WorldRenderChunkCache& cache, const world::IWorldB
                               Showroom* primary, const std::atomic<bool>* cancel_flag,
                               shift::vfs::RangeReadAccumulator* io_accum,
                               std::vector<std::shared_ptr<const CachedRenderUnit>>& out_units, size_t& out_new_textures,
-                              std::string& out_error);
+                              std::string& out_error,
+                              std::vector<std::shared_ptr<const WorldTextureData>>* out_textures = nullptr);
 
 void assemble_delta_geometry(std::span<const std::shared_ptr<const CachedRenderUnit>> units,
                              const std::unordered_set<uint64_t>& live_keys, bool omit_live_verts, double target_ox,

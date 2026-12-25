@@ -21,6 +21,11 @@ void query_shadow_cascade(const void* showroom_key, uint64_t world_generation,
 void query_env_radius(const void* showroom_key, uint64_t world_generation, std::span<const WorldGeometry::Draw> draws,
                       const std::array<float, 3>& eye_sc, float max_dist, std::vector<uint32_t>& out_indices);
 
+// Queries all GPU-instanced tree indices within [eye_xz +/- max_dist].
+void query_tree_radius(const void* showroom_key, uint64_t world_generation,
+                       std::span<const Showroom::StagedWorld::TreeRaw> trees, const std::array<float, 3>& eye_sc,
+                       float max_dist, std::vector<uint32_t>& out_indices);
+
 // Removes cached grid state for a destroyed Showroom instance.
 void erase(const void* showroom_key);
 

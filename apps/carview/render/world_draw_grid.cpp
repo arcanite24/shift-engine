@@ -1,5 +1,6 @@
 // Spatial 2D XZ acceleration grid over Showroom::world_draws_ for shadow cascades & env views.
 #include "render/world_draw_grid.h"
+#include "render/world_tree_grid.h"
 
 #include <algorithm>
 #include <cmath>
@@ -104,23 +105,39 @@ struct FlatGrid2D {
 };
 
 struct HostDrawGrid {
-  uint64_t world_gen = UINT64_MAX;
-  size_t draw_count = 0u;
+  uint64_t shadow_world_gen = UINT64_MAX;
+  size_t shadow_draw_count = 0u;
   FlatGrid2D shadow;
+  uint64_t env_world_gen = UINT64_MAX;
+  size_t env_draw_count = 0u;
   FlatGrid2D env;
   std::vector<uint32_t> seen_gen;
   uint32_t query_stamp = 0u;
+  uint64_t tree_world_gen = UINT64_MAX;
+  size_t tree_count = 0u;
+  world_tree_grid::FlatTreeGrid2D trees;
 };
 
 std::mutex g_grid_mutex;
 std::unordered_map<const void*, HostDrawGrid> g_grids;
 
-HostDrawGrid& ensure_grid(const void* key, uint64_t world_gen, std::span<const WorldGeometry::Draw> draws) {
+HostDrawGrid& ensure_shadow_grid(const void* key, uint64_t world_gen, std::span<const WorldGeometry::Draw> draws) {
   auto& g = g_grids[key];
-  if (g.world_gen != world_gen || g.draw_count != draws.size()) {
-    g.world_gen = world_gen;
-    g.draw_count = draws.size();
+  if (g.shadow_world_gen != world_gen || g.shadow_draw_count != draws.size()) {
+    g.shadow_world_gen = world_gen;
+    g.shadow_draw_count = draws.size();
     g.shadow.build(draws, true);
+    if (g.seen_gen.size() < draws.size()) g.seen_gen.assign(draws.size(), 0u);
+    g.query_stamp = 0u;
+  }
+  return g;
+}
+
+HostDrawGrid& ensure_env_grid(const void* key, uint64_t world_gen, std::span<const WorldGeometry::Draw> draws) {
+  auto& g = g_grids[key];
+  if (g.env_world_gen != world_gen || g.env_draw_count != draws.size()) {
+    g.env_world_gen = world_gen;
+    g.env_draw_count = draws.size();
     g.env.build(draws, false);
     if (g.seen_gen.size() < draws.size()) g.seen_gen.assign(draws.size(), 0u);
     g.query_stamp = 0u;
@@ -203,7 +220,7 @@ void query_shadow_cascade(const void* showroom_key, uint64_t world_generation,
   out_indices.clear();
   if (draws.empty()) return;
   std::lock_guard<std::mutex> lk(g_grid_mutex);
-  HostDrawGrid& g = ensure_grid(showroom_key, world_generation, draws);
+  HostDrawGrid& g = ensure_shadow_grid(showroom_key, world_generation, draws);
   const uint32_t stamp = next_stamp(g, draws.size());
 
   float min_x = -kGridHalfExtent, max_x = kGridHalfExtent;
@@ -232,7 +249,7 @@ void query_env_radius(const void* showroom_key, uint64_t world_generation, std::
   out_indices.clear();
   if (draws.empty()) return;
   std::lock_guard<std::mutex> lk(g_grid_mutex);
-  HostDrawGrid& g = ensure_grid(showroom_key, world_generation, draws);
+  HostDrawGrid& g = ensure_env_grid(showroom_key, world_generation, draws);
   const uint32_t stamp = next_stamp(g, draws.size());
   emit_grid_rect(g.env, eye_sc[0] - max_dist, eye_sc[0] + max_dist, eye_sc[2] - max_dist, eye_sc[2] + max_dist, stamp,
                  g.seen_gen, out_indices);
@@ -242,6 +259,21 @@ void query_env_radius(const void* showroom_key, uint64_t world_generation, std::
       out_indices.push_back(di);
     }
   }
+}
+
+void query_tree_radius(const void* showroom_key, uint64_t world_generation,
+                       std::span<const Showroom::StagedWorld::TreeRaw> trees, const std::array<float, 3>& eye_sc,
+                       float max_dist, std::vector<uint32_t>& out_indices) {
+  out_indices.clear();
+  if (trees.empty()) return;
+  std::lock_guard<std::mutex> lk(g_grid_mutex);
+  auto& g = g_grids[showroom_key];
+  if (g.tree_world_gen != world_generation || g.tree_count != trees.size()) {
+    g.tree_world_gen = world_generation;
+    g.tree_count = trees.size();
+    g.trees.build(trees);
+  }
+  g.trees.query_radius(eye_sc[0], eye_sc[2], max_dist, out_indices);
 }
 
 void erase(const void* showroom_key) {

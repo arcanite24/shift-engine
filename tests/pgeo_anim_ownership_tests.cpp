@@ -5,11 +5,17 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 #include "fh1data/archive.h"
+#include "fh1data/placements.h"
+#include "fh1data/world_texture.h"
 #include "forzatech_pgeo_reconcile.h"
+#include "shift/core/string_utils.h"
+#include "world/pgeo_skinning.h"
 #include "world/world_anim.h"
 
 namespace {
@@ -289,11 +295,369 @@ void test_retail_kind4_pgeo_corpus_contract() {
   }
 }
 
+void test_gap3_stage_searchlight_beam_contract() {
+  const std::filesystem::path vfx_path =
+      std::filesystem::path(__FILE__).parent_path().parent_path() / "apps" / "carview" / "showroom_vfx.cpp";
+  std::ifstream ifs(vfx_path, std::ios::binary);
+  const std::string vfx_src((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+  auto audit = [](std::string_view src) -> std::string {
+    if (src.find("!inst.is_balloon_flame && !is_beam && !pgeo_root.empty()") != std::string_view::npos) {
+      return "stage_beam_skips_retail_texture: showroom_vfx.cpp blocks retail beam .xds texture lookup via !is_beam";
+    }
+    if (src.find("pgeo_tex_set != VK_NULL_HANDLE || expect_tex") == std::string_view::npos) {
+      return "stage_beam_async_alpha_crush: async-textured .pgeo bakes alpha=48 permanently before decode completes";
+    }
+    if (src.find("ppc.uv0[3] =\n          is_beam ?") != std::string_view::npos ||
+        src.find("ppc.uv1[3] =") == std::string_view::npos) {
+      return "stage_beam_wrong_intensity_slot: beam intensity must write ppc.uv1[3] (draw.up.w), not ppc.uv0[3]";
+    }
+    return {};
+  };
+  if (const std::string err = audit(vfx_src); !err.empty()) {
+    fail_msg("gap3_stage_beams", err);
+  }
+  // Negative controls.
+  const std::string nc_a =
+      audit("if (sm.has_uvs && !inst.is_balloon_flame && !is_beam && !pgeo_root.empty()) ppc.uv1[3] = 1;");
+  if (nc_a.find("stage_beam_skips_retail_texture") == std::string::npos) {
+    fail_msg("NC-G3a", "blocking stage beam texture lookup must fail");
+  }
+  const std::string nc_b = audit("if (pgeo_tex_set != VK_NULL_HANDLE) rgba={255}; ppc.uv1[3] = 1;");
+  if (nc_b.find("stage_beam_async_alpha_crush") == std::string::npos) {
+    fail_msg("NC-G3b", "missing expect_tex guard for async .pgeo vertex color must fail");
+  }
+  const std::string nc_c =
+      audit("pgeo_tex_set != VK_NULL_HANDLE || expect_tex; ppc.uv0[3] =\n          is_beam ? 1 : 2;");
+  if (nc_c.find("stage_beam_wrong_intensity_slot") == std::string::npos) {
+    fail_msg("NC-G3c", "writing beam intensity into ppc.uv0[3] must fail");
+  }
+}
+
+void test_gap3_world_kind4_anim_prefix_resolution() {
+  // Synthetic contract + negative control (always runs, even without retail zips).
+  world::SpectatorCatalog syn;
+  syn.pgeo_objects.push_back(make_dummy_pgeo("ANIM_MainStage_Lights", world::AnimatedPgeoCategory::kStageLight, 4));
+  syn.pgeo_objects.push_back(make_dummy_pgeo("ANIM_Airwalker_001", world::AnimatedPgeoCategory::kAirwalker, 1));
+  syn.pgeo_objects.push_back(make_dummy_pgeo("ANIM_WindTurbine_001", world::AnimatedPgeoCategory::kWindmill, 1));
+
+  const std::pair<const char*, const char*> cases[] = {
+      {"Anim_ANIM_MainStage_Lights21", "ANIM_MainStage_Lights"},
+      {"Anim_ANIM_Airwalker_0010", "ANIM_Airwalker_001"},
+      {"Anim_ANIM_WindTurbine_00130", "ANIM_WindTurbine_001"},
+  };
+  for (const auto& [guest_name, expected] : cases) {
+    ShiftAnimatedObjectState ao{};
+    std::snprintf(ao.pgeo_name, sizeof(ao.pgeo_name), "%s", guest_name);
+    const auto* hit = resolve_animated_object_pgeo(syn, ao);
+    if (!hit || hit->name != expected) {
+      fail_msg("world_kind4_anim_resolve",
+               std::string(guest_name) + " -> " + (hit ? hit->name : "nullptr") + " (expected " + expected + ")");
+    }
+  }
+  // NC-G3d: Unknown Anim_* name must NOT fall back to an unrelated asset.
+  ShiftAnimatedObjectState bogus{};
+  std::snprintf(bogus.pgeo_name, sizeof(bogus.pgeo_name), "%s", "Anim_ANIM_NonExistent_99");
+  if (resolve_animated_object_pgeo(syn, bogus) != nullptr) {
+    fail_msg("NC-G3d", "unknown Anim_* name unexpectedly resolved to a non-null asset");
+  }
+
+  // Retail Colorado bin.zip -> animatedobjects.zip contract: all stage-light, wind, farm,
+  // and airwalker world dependencies ("Anim_<name><serial>") must resolve to their textured
+  // animatedobjects.zip counterpart and emit beam instances via reconcile_runtime_pgeos.
+  const std::filesystem::path media_dir = R"(C:\Users\neri\code\horizon1-recomp\.local\game\base\media)";
+  if (!std::filesystem::exists(media_dir / "animatedobjects.zip")) return;
+  world::SpectatorCatalog cat;
+  std::string err;
+  if (!cat.load_from_media(media_dir, &err)) {
+    fail_msg("load_media_for_bin_kind4", err);
+    return;
+  }
+  const std::pair<const char*, bool> required_world_deps[] = {
+      {"Anim_ANIM_MainStage_Lights21", true},    {"Anim_ANIM_SubStage_Lights25", true},
+      {"Anim_ANIM_Autoshow_Lights19", true},     {"Anim_ANIM_MainStage_Lasers23", true},
+      {"Anim_ANIM_Airwalker_0010", false},       {"Anim_ANIM_Airwalker_0021", false},
+      {"Anim_ANIM_FARM_WindmillMetal31", false}, {"Anim_ANIM_FARM_WindmillWood32", false},
+      {"Anim_ANIM_WindTurbine_00130", false},    {"Anim_ANIM_CropDuster_Zone_05_00128", false},
+      {"Anim_ANIM_Tractor_00116", false},        {"Anim_ANIM_CombineHarvester_0019", false},
+  };
+  for (const auto& [guest_name, expect_beam] : required_world_deps) {
+    ShiftAnimatedObjectState ao{};
+    std::snprintf(ao.pgeo_name, sizeof(ao.pgeo_name), "%s", guest_name);
+    ao.scale = 1.0f;
+    ao.quat[3] = 1.0f;
+    const auto* hit = resolve_animated_object_pgeo(cat, ao);
+    if (!hit || hit->submeshes.empty() || hit->textures.empty()) {
+      fail_msg("colorado_bin_kind4_resolve", std::string(guest_name) + " failed to resolve to textured pgeo");
+      continue;
+    }
+    if (expect_beam) {
+      ShiftFrameDesc f{};
+      f.frame_flags = SHIFT_FRAME_FLAG_AUTH_ANIM_PGEO;
+      f.animated_objects = &ao;
+      f.animated_object_count = 1u;
+      std::vector<world::AnimatedPgeoInstance> out;
+      reconcile_runtime_pgeos(cat, f, nullptr, out);
+      const size_t n_beams = static_cast<size_t>(std::count_if(
+          out.begin(), out.end(), [](const world::AnimatedPgeoInstance& i) { return i.is_stage_light_beam; }));
+      if (n_beams == 0u) {
+        fail_msg("colorado_stage_beam_emit", std::string(guest_name) + " emitted 0 stage_light_beam submeshes");
+      }
+    }
+  }
+}
+
+void test_gap3_retail_additive_beam_flag() {
+  const std::filesystem::path media_dir = R"(C:\Users\neri\code\horizon1-recomp\.local\game\base\media)";
+  if (!std::filesystem::exists(media_dir / "animatedobjects.zip")) return;
+  world::SpectatorCatalog cat;
+  std::string err;
+  if (!cat.load_from_media(media_dir, &err)) return;
+  // Retail activation-zone overhead truss (cat=kOther, NOT kStageLight!) MUST emit its 4
+  // OBJ_Light_DIFF additive cones via retail draw-record word +28 (additive_beam=true),
+  // while keeping its 4 opaque metal fixture submeshes non-beam.
+  {
+    ShiftFrameDesc f{};
+    f.frame_flags = SHIFT_FRAME_FLAG_AUTH_ANIM_PGEO;
+    ShiftAnimatedObjectState ao{};
+    ao.flags = SHIFT_ANIM_OBJ_FLAG_EXACT_XFORM;
+    ao.scale = 1.0f;
+    ao.quat[3] = 1.0f;
+    ao.pos[0] = -865.5;
+    ao.pos[1] = -8.3;
+    ao.pos[2] = -142.7;
+    std::snprintf(ao.pgeo_name, sizeof(ao.pgeo_name), "Anim_ANIM_Autoshow_Activation_Zone18");
+    f.animated_objects = &ao;
+    f.animated_object_count = 1u;
+    std::vector<world::AnimatedPgeoInstance> out;
+    reconcile_runtime_pgeos(cat, f, nullptr, out);
+    const size_t n_beams = static_cast<size_t>(std::count_if(
+        out.begin(), out.end(), [](const world::AnimatedPgeoInstance& i) { return i.is_stage_light_beam; }));
+    const size_t n_solid = out.size() - n_beams;
+    if (n_beams != 4u || n_solid != 4u) {
+      fail_msg("gap3_activation_zone_additive_beam", "expected 4 additive cones + 4 opaque housings, got beams=" +
+                                                         std::to_string(n_beams) + " solid=" + std::to_string(n_solid));
+    }
+  }
+  // NC-G3e: alpha-blended character hair (alpha_blend=1, additive_beam=0) MUST NOT be tagged as light beam.
+  {
+    ShiftFrameDesc f{};
+    f.frame_flags = SHIFT_FRAME_FLAG_AUTH_ANIM_PGEO;
+    ShiftAnimatedObjectState ao{};
+    ao.flags = SHIFT_ANIM_OBJ_FLAG_EXACT_XFORM;
+    ao.scale = 1.0f;
+    ao.quat[3] = 1.0f;
+    std::snprintf(ao.pgeo_name, sizeof(ao.pgeo_name), "Street_male_startrace_01A");
+    f.animated_objects = &ao;
+    f.animated_object_count = 1u;
+    std::vector<world::AnimatedPgeoInstance> out;
+    reconcile_runtime_pgeos(cat, f, nullptr, out);
+    const size_t n_beams = static_cast<size_t>(std::count_if(
+        out.begin(), out.end(), [](const world::AnimatedPgeoInstance& i) { return i.is_stage_light_beam; }));
+    if (out.empty() || n_beams != 0u) {
+      fail_msg("nc_g3e_hair_not_beam", "alpha-blended hair misclassified as additive stage light beam");
+    }
+  }
+}
+
+void test_gap4_skinned_pgeo_decoding_and_skinning() {
+  // 1. Verify exact row-vector 4-bone linear-blend skinning math + negative controls.
+  world::AnimatedPgeoSubmesh sm{};
+  sm.is_skinned = true;
+  world::AnimatedPgeoSubmesh::Vertex v0{};
+  v0.pos = {1.0f, 0.0f, 0.0f};
+  v0.normal = {0.0f, 1.0f, 0.0f};
+  v0.uv = {0.25f, 0.75f};
+  v0.bone_weights = {191u, 64u, 0u, 0u};
+  v0.bone_indices = {0u, 1u, 0u, 0u};
+  sm.vertices.push_back(v0);
+
+  auto make_bone = [](float tx, float ty, float tz, const std::array<float, 9>& r) {
+    world::PgeoBone32 b{};
+    b.trans[0] = tx;
+    b.trans[1] = ty;
+    b.trans[2] = tz;
+    for (int k = 0; k < 9; ++k) b.rot_f16[k] = world::pgeo_float_to_half(r[size_t(k)]);
+    return b;
+  };
+  // Bone 0: identity + translate (2, 0, 0).
+  // Bone 1: 90 deg rotation around Z in row-vector convention: x' = -y, y' = x => r0=(0,1,0), r1=(-1,0,0), r2=(0,0,1).
+  const world::PgeoBone32 bones[2] = {
+      make_bone(2.0f, 0.0f, 0.0f, {1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f}),
+      make_bone(0.0f, 1.0f, 0.0f, {0.0f, 1.0f, 0.0f, -1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f}),
+  };
+  std::vector<world::SkinnedPgeoVertex> out;
+  float max_r = 0.0f;
+  if (world::skin_pgeo_submesh(sm, bones, 2u, out, &max_r) != 1u) {
+    fail_msg("gap4_skin_eval", "expected 1 skinned vertex");
+  } else {
+    // Row-vector: b0*(1,0,0) = (3,0,0); b1*(1,0,0) = (0,2,0). Blend 191/255 & 64/255 => (2.247, 0.502, 0).
+    const float exp_x = (191.0f / 255.0f) * 3.0f;
+    const float exp_y = (64.0f / 255.0f) * 2.0f;
+    if (std::fabs(out[0].pos[0] - exp_x) > 0.01f || std::fabs(out[0].pos[1] - exp_y) > 0.01f) {
+      fail_msg("gap4_skin_row_vec", "skinned position mismatch: got (" + std::to_string(out[0].pos[0]) + "," +
+                                        std::to_string(out[0].pos[1]) + ")");
+    }
+  }
+  // NC-G4a: missing/empty bone palette MUST fail loudly (return 0, never emit unskinned bind pose).
+  if (world::skin_pgeo_submesh(sm, nullptr, 0u, out) != 0u) {
+    fail_msg("nc_g4a_empty_palette", "expected 0 vertices when bone palette is null");
+  }
+  // NC-G4b: out-of-range bone index MUST fail loudly (return 0).
+  if (world::skin_pgeo_submesh(sm, bones, 1u, out) != 0u) {
+    fail_msg("nc_g4b_oob_bone", "expected 0 vertices when bone_indices references bone >= bone_count");
+  }
+
+  // 2. Verify retail pre-race grid NPC skinned `.pgeo` files decode bone weights & indices cleanly.
+  const std::filesystem::path media_dir = R"(C:\Users\neri\code\horizon1-recomp\.local\game\base\media)";
+  if (!std::filesystem::exists(media_dir / "animatedobjects.zip")) return;
+  world::SpectatorCatalog cat;
+  std::string err;
+  if (!cat.load_from_media(media_dir, &err)) return;
+  for (const char* npc_name : {"Fest_photographer_03A", "Fest_photographer_06A", "Street_male_startrace_01A"}) {
+    const auto* obj = cat.find_pgeo(npc_name);
+    if (!obj || obj->submeshes.empty()) {
+      fail_msg("gap4_npc_missing", std::string("missing retail NPC pgeo: ") + npc_name);
+      continue;
+    }
+    size_t skinned_sms = 0u, weighted_verts = 0u;
+    for (const auto& s : obj->submeshes) {
+      if (!s.is_skinned) continue;
+      ++skinned_sms;
+      for (const auto& vt : s.vertices) {
+        const uint32_t ws = uint32_t(vt.bone_weights[0]) + vt.bone_weights[1] + vt.bone_weights[2] + vt.bone_weights[3];
+        if (ws >= 250u) ++weighted_verts;
+      }
+    }
+    if (skinned_sms == 0u || weighted_verts == 0u) {
+      fail_msg("gap4_npc_unskinned", std::string(npc_name) + " decoded skinned_sms=" + std::to_string(skinned_sms) +
+                                         " weighted_verts=" + std::to_string(weighted_verts));
+    }
+  }
+}
+
+bool decode_pvs_world_tex(fh1::Archive& bin_ar, const fh1::PvsObjectTable& pvs, uint32_t rec_id,
+                          fh1::WorldTexture& out) {
+  if (rec_id >= pvs.textures.size()) return false;
+  const uint32_t hex_id = pvs.textures[rec_id].id;
+  char name_bix[32], name_base[32], name_bin[32];
+  std::snprintf(name_bix, sizeof(name_bix), "_0x%08x.bix", hex_id);
+  std::snprintf(name_base, sizeof(name_base), "_0x%08x_b.bix", hex_id);
+  std::snprintf(name_bin, sizeof(name_bin), "_0x%08x.bin", hex_id);
+  const auto idx = bin_ar.base_name_index();
+  if (auto it = idx->by_name.find(name_bix); it != idx->by_name.end()) {
+    const auto rd_bix = bin_ar.read(*it->second);
+    if (!rd_bix.ok()) return false;
+    std::vector<uint8_t> base_bytes;
+    if (auto bit = idx->by_name.find(name_base); bit != idx->by_name.end()) {
+      const auto rd_base = bin_ar.read(*bit->second);
+      if (rd_base.ok()) base_bytes = rd_base.data;
+    }
+    return fh1::decode_bix(rd_bix.data, base_bytes, out, nullptr) && out.width > 0u && out.height > 0u &&
+           !out.blocks.levels.empty();
+  }
+  if (auto it = idx->by_name.find(name_bin); it != idx->by_name.end()) {
+    const auto rd_bin = bin_ar.read(*it->second);
+    return rd_bin.ok() && fh1::decode_caff(rd_bin.data, out, nullptr) && out.width > 0u && out.height > 0u &&
+           !out.blocks.levels.empty();
+  }
+  return false;
+}
+
+void test_world_kind4_fairground_textures() {
+  auto check = [](bool ok, const std::string& msg) {
+    if (!ok) fail_msg("fairground_world_tex", msg);
+  };
+  const std::filesystem::path media_dir = R"(C:\Users\neri\code\horizon1-recomp\.local\game\base\media)";
+  const auto bin_zip = media_dir / "tracks" / "colorado" / "bin.zip";
+  const auto pvs_path = media_dir / "tracks" / "colorado" / "Ribbon_00" / "Colorado_00.pvs";
+  if (!std::filesystem::exists(bin_zip) || !std::filesystem::exists(pvs_path)) return;
+
+  std::ifstream pf(pvs_path, std::ios::binary | std::ios::ate);
+  check(pf.is_open(), "Colorado_00.pvs opens");
+  const size_t psz = size_t(pf.tellg());
+  pf.seekg(0);
+  std::vector<uint8_t> pvs_bytes(psz);
+  pf.read(reinterpret_cast<char*>(pvs_bytes.data()), std::streamsize(psz));
+  fh1::PvsObjectTable pvs{};
+  std::string perr;
+  check(fh1::parse_object_table(pvs_bytes, pvs, &perr) && !pvs.textures.empty(),
+        "Colorado_00.pvs texture table parses: " + perr);
+
+  std::string err;
+  auto bin_ar = fh1::Archive::open_shared(bin_zip, &err);
+  check(bin_ar != nullptr, "tracks/colorado/bin.zip opens: " + err);
+  if (!bin_ar) return;
+
+  // All 9 retail fairground attractions in tracks/colorado/bin.zip store PVS texture record
+  // indices in the OEGP +0x40 table (n_tex_refs * 8-byte (u32 rec_id, u32 0) pairs) with
+  // model_hdr +0x44 string count == 0.
+  static constexpr const char* kFairgroundPgeos[] = {
+      "__R00G00014.pgeo", "__R00G00015.pgeo", "__R00G00016.pgeo", "__R00G00017.pgeo", "__R00G00018.pgeo",
+      "__R00G00020.pgeo", "__R00G00021.pgeo", "__R00G00022.pgeo", "__R00G00023.pgeo",
+  };
+  const auto bin_idx = bin_ar->base_name_index();
+  std::unordered_set<uint32_t> decoded_recs;
+  std::vector<uint8_t> ferris_bytes;
+  for (const char* member : kFairgroundPgeos) {
+    const auto it = bin_idx->by_name.find(shift::core::lower_ascii(member));
+    check(it != bin_idx->by_name.end(), std::string("fairground member present: ") + member);
+    if (it == bin_idx->by_name.end()) continue;
+    const auto rd = bin_ar->read(*it->second);
+    check(rd.ok() && rd.data.size() >= 0x60u, std::string("fairground member readable: ") + member);
+    if (!rd.ok() || rd.data.size() < 0x60u) continue;
+    if (std::string_view(member) == "__R00G00014.pgeo") ferris_bytes = rd.data;
+    const uint32_t hdr_refs = (uint32_t(rd.data[0x40]) << 24) | (uint32_t(rd.data[0x41]) << 16) |
+                              (uint32_t(rd.data[0x42]) << 8) | uint32_t(rd.data[0x43]);
+    world::AnimatedPgeoObject obj{};
+    check(world::parse_animated_pgeo(rd.data, obj, true) && !obj.submeshes.empty(),
+          std::string("parse_animated_pgeo succeeds: ") + member);
+    check(hdr_refs > 0u && obj.world_tex_ids.size() == hdr_refs,
+          std::string(member) + " (" + obj.name + ") decodes all OEGP+0x40 world_tex_ids (" +
+              std::to_string(obj.world_tex_ids.size()) + " vs " + std::to_string(hdr_refs) + ")");
+    size_t textured_sm = 0u;
+    for (size_t si = 0u; si < obj.submeshes.size(); ++si) {
+      const auto& sm = obj.submeshes[si];
+      if (sm.tex_index < 0) continue;
+      const bool idx_ok = static_cast<size_t>(sm.tex_index) < obj.world_tex_ids.size();
+      check(idx_ok, std::string(member) + " sm[" + std::to_string(si) +
+                        "] tex_index=" + std::to_string(int(sm.tex_index)) +
+                        " out of range (n=" + std::to_string(obj.world_tex_ids.size()) + ")");
+      if (!idx_ok) continue;
+      ++textured_sm;
+      const uint32_t rec_id = obj.world_tex_ids[static_cast<size_t>(sm.tex_index)];
+      if (decoded_recs.insert(rec_id).second) {
+        fh1::WorldTexture wt{};
+        check(decode_pvs_world_tex(*bin_ar, pvs, rec_id, wt),
+              std::string(member) + " rec_id=" + std::to_string(rec_id) + " decodes from bin.zip via Colorado_00.pvs");
+      }
+    }
+    check(textured_sm > 0u, std::string(member) + " has >= 1 textured submesh");
+  }
+  check(decoded_recs.size() >= 15u, "fairground attractions resolve >= 15 distinct retail BIX textures");
+
+  // Negative control: corrupting OEGP+0x40 to 0 or injecting an invalid PVS record ID must fail loudly.
+  if (!ferris_bytes.empty()) {
+    std::vector<uint8_t> bad = ferris_bytes;
+    bad[0x40] = bad[0x41] = bad[0x42] = bad[0x43] = 0u;
+    world::AnimatedPgeoObject bad_obj{};
+    (void)world::parse_animated_pgeo(bad, bad_obj, true);
+    check(bad_obj.world_tex_ids.empty(), "negative control: zeroed OEGP+0x40 yields empty world_tex_ids");
+    fh1::WorldTexture bad_wt{};
+    check(!decode_pvs_world_tex(*bin_ar, pvs, 0xFFFFFFFEu, bad_wt),
+          "negative control: bogus PVS texture record ID is rejected");
+  }
+}
+
 }  // namespace
 
 int main() {
   test_authoritative_ownership_and_no_fakes();
   test_retail_kind4_pgeo_corpus_contract();
+  test_gap3_stage_searchlight_beam_contract();
+  test_gap3_world_kind4_anim_prefix_resolution();
+  test_gap3_retail_additive_beam_flag();
+  test_gap4_skinned_pgeo_decoding_and_skinning();
+  test_world_kind4_fairground_textures();
   if (g_fails > 0) {
     std::fprintf(stderr, "pgeo_anim_ownership_tests FAILED (%d failures)\n", g_fails);
     return 1;

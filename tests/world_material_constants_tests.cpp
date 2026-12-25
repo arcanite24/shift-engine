@@ -569,12 +569,13 @@ void test_p8_world_frag_zero_overloaded_bitflags() {
 }
 
 void test_p8_car_lamp_cover_ps287_contract() {
-  const std::string sf = read_repo_text("apps/carview/shaders/showroom_frag.glsl");
-  check(!sf.empty(), "showroom_frag.glsl readable for P8b PS#287 contract audit");
+  const std::string sf = read_repo_text("apps/carview/shaders/car_families/car_glass_lamp_family.glsl");
+  const std::string cp = read_repo_text("apps/carview/shaders/car_families/car_cockpit_family.glsl");
+  check(!sf.empty(), "car_glass_lamp_family.glsl readable for P8b PS#287 contract audit");
   if (!sf.empty()) {
-    const size_t p2 = sf.find("if (kCarPassMode == 2)");
-    const size_t p2_end = (p2 != std::string::npos) ? sf.find("} else {", p2) : std::string::npos;
-    check(p2 != std::string::npos && p2_end != std::string::npos, "kCarPassMode == 2 block located");
+    const size_t p2 = sf.find("vec4 eval_car_lamp_multiply_pass(");
+    const size_t p2_end = (p2 != std::string::npos) ? sf.find("bool eval_car_glass_material(", p2) : std::string::npos;
+    check(p2 != std::string::npos && p2_end != std::string::npos, "eval_car_lamp_multiply_pass block located");
     if (p2 != std::string::npos && p2_end != std::string::npos) {
       const std::string blk = sf.substr(p2, p2_end - p2);
       check(blk.find("clear_trans") == std::string::npos,
@@ -605,8 +606,7 @@ void test_p8_car_lamp_cover_ps287_contract() {
   // non-retail sun specular (cov_spec) and must convert sqrt-space Fresnel into linear HDR (F_cov * F_cov).
   if (!sf.empty()) {
     const size_t p_add = sf.find("if (kIsGlassAdd || ((flags & kFlagCover) != 0u && submat == 8u))");
-    const size_t p_add_end =
-        (p_add != std::string::npos) ? sf.find("} else if (submat == 6u)", p_add) : std::string::npos;
+    const size_t p_add_end = (p_add != std::string::npos) ? sf.find("if (submat == 6u)", p_add) : std::string::npos;
     check(p_add != std::string::npos && p_add_end != std::string::npos, "Pass 2 glass_add block located");
     if (p_add != std::string::npos && p_add_end != std::string::npos) {
       const std::string ablk = sf.substr(p_add, p_add_end - p_add);
@@ -616,16 +616,17 @@ void test_p8_car_lamp_cover_ps287_contract() {
             "Pass 2 glass_add (PS#288) must convert sqrt-space Fresnel to linear HDR via F_cov * F_cov");
     }
   }
-  // P8c (retail cockpit_headliner.fxobj + PS#318 gauge self-shadowing):
+  // P8c (retail cockpit_headliner #1187/#1190 + PS#318 gauge self-shadowing):
   const std::string sh_cpp = read_repo_text("apps/carview/showroom_shadows.cpp");
   check(!sh_cpp.empty(), "showroom_shadows.cpp readable for P8c cockpit self-shadow contract");
   if (!sh_cpp.empty()) {
     check(sh_cpp.find("!cockpit_camera_active_ && d.cockpit_role >= 0") != std::string::npos,
           "showroom_shadows.cpp must allow cockpit_role >= 0 cabin/binnacle self-shadowing in cockpit camera");
   }
-  if (!sf.empty()) {
-    check(sf.find("cp_ndl = (submat == 23u)") != std::string::npos,
-          "showroom_frag.glsl must apply retail cockpit_headliner half-Lambert wrap on submat == 23u");
+  if (!cp.empty()) {
+    check(cp.find("submat == 23u") != std::string::npos &&
+              cp.find("cp_hemi_k = in_cockpit_interior ? 4.0") != std::string::npos,
+          "car_cockpit_family.glsl must apply retail #1187/#1190 L0 SH ambient * 4.0 on submat == 23u");
   }
   // Negative control: un-squared F_cov=0.27 on linear sky env=3.0 blasts +0.81 white glare (> 0.25 ceiling).
   auto audit_pass2_glare = [](float f_lin, float sky_env_lin) -> ShaderContractAudit {
@@ -639,6 +640,126 @@ void test_p8_car_lamp_cover_ps287_contract() {
   check(!neg_glare.ok && neg_glare.offending_family == "car_lamp_cover_ps288_linear_glare",
         "negative control: un-squared sqrt-space Fresnel in linear HDR must fail and name "
         "car_lamp_cover_ps288_linear_glare");
+}
+
+void test_slice6a_tree_fxobj_parity() {
+  const std::array<uint32_t, 8> slots = {10u, 11u, 12u, 13u, 14u, 15u, 16u, 17u};
+  const world::TrackMaterialSettings ts{};
+  // Retail TREE_DIFF_OPAC_DIRLIGHT_2_2SD_NOANIM (74/81 Colorado mats): vc[] starts at c3 (vc360_3..9).
+  const std::vector<std::array<float, 4>> tree_pc = {{1.0f, 1.0f, 0.0f, 0.0f}};
+  const std::array<std::array<float, 4>, 7> tree_vc = {{
+      {1.0f, 0.0f, 0.0f, 0.0f},     // vc360_3: amb_w = 1.0
+      {0.5f, 0.0f, 0.0f, 0.0f},     // vc360_4: sun_w = 0.5
+      {6.8f, 50.0f, 500.0f, 1.0f},  // vc360_5: canopy_center_y = 6.8 m
+      {4.0f, 65.0f, 45.0f, 0.0f},   // vc360_6
+      {1.2f, 0.0f, 0.0f, 13.0f},    // vc360_7: branch sway
+      {0.1f, 0.1f, 0.1f, 0.6f},     // vc360_8: ao_strength = 0.6
+      {10.0f, 0.8f, 0.0f, 0.0f},    // vc360_9: ao_y_scale = 10.0, ao_radius = 0.8 m
+  }};
+  const auto tr =
+      world::resolve_effect_material("TREE_DIFF_OPAC_DIRLIGHT_2_2SD_NOANIM", slots, slots, tree_pc, ts, 0u, tree_vc);
+  const auto& mc = tr.material.mat_consts;
+  check((mc.shader_flags & world::kWmfFoliage) != 0u, "TREE_*_NOANIM sets kWmfFoliage");
+  check((mc.shader_flags & world::kWmfTreeLeafFlutter) == 0u, "TREE_*_NOANIM stays static (no flutter flag)");
+  check(std::fabs(mc.c1[0] - 1.0f) < 1e-4f && std::fabs(mc.c1[1] - 0.5f) < 1e-4f,
+        "TREE_* preserves vc360_3.x amb_w & vc360_4.x sun_w");
+  check(std::fabs(mc.c1[2] - 6.8f) < 1e-4f && std::fabs(mc.c1[3] - 10.0f) < 1e-4f,
+        "TREE_* preserves vc360_5.x canopy_center_y & vc360_9.x ao_y_scale");
+  check(std::fabs(mc.c5[2] - 0.8f) < 1e-4f && std::fabs(mc.c5[3] - 0.6f) < 1e-4f,
+        "Slice 4: TREE_* preserves vc360_9.y ao_radius in c5.z & vc360_8.w ao_strength in c5.w");
+
+  // Retail DIFF_TREEBEND_1_NOANIM (52/58 Colorado mats): vc[0]=vc360_3, vc[1]=vc360_4, pc[1..3]=amb/sun/height_pow.
+  const std::vector<std::array<float, 4>> trunk_pc = {
+      {1.0f, 1.0f, 1.0f, 0.0f},
+      {0.9f, 0.0f, 0.0f, 0.0f},
+      {0.8f, 0.0f, 0.0f, 0.0f},
+      {10.0f, 0.8f, 0.0f, 0.0f},
+  };
+  const std::array<std::array<float, 4>, 2> trunk_vc = {{
+      {0.0f, 0.0f, 9.73f, 10.0f},  // vc360_3.z = height_scale, vc360_3.w = ao_center_y
+      {0.5f, 1.0f, 5.0f, 0.0f},    // vc360_4.x = ao_str, vc360_4.y = ao_y_scale, vc360_4.z = ao_radius
+  }};
+  const auto tk = world::resolve_effect_material("DIFF_TREEBEND_1_NOANIM", slots, slots, trunk_pc, ts, 0u, trunk_vc);
+  const auto& tmc = tk.material.mat_consts;
+  check(std::fabs(tmc.c1[0] - 0.9f) < 1e-4f && std::fabs(tmc.c1[1] - 0.8f) < 1e-4f,
+        "DIFF_TREEBEND preserves pc1/pc2 amb_w & sun_w");
+  check(std::fabs(tmc.c1[2] - 10.0f) < 1e-4f && std::fabs(tmc.c1[3] - 1.0f) < 1e-4f &&
+            std::fabs(tmc.c5[2] - 5.0f) < 1e-4f && std::fabs(tmc.c5[3] - 0.5f) < 1e-4f,
+        "DIFF_TREEBEND preserves vc360_3.w ao_center_y, vc360_4.y ao_y_scale, vc360_4.z ao_radius, vc360_4.x ao_str");
+  check(std::fabs(tmc.c4[2] - 9.73f) < 1e-4f && std::fabs(tmc.c3[1] - 0.8f) < 1e-4f,
+        "Slice 4: DIFF_TREEBEND preserves vc360_3.z height_scale and pc3.y height_pow");
+
+  auto audit_tree_shaders = [](const std::string& tr_src, const std::string& fol_src,
+                               const std::string& sh_src) -> ShaderContractAudit {
+    if (sh_src.find("0.75") == std::string::npos || sh_src.find("kFlagGrass") == std::string::npos) {
+      return {false, "tree_shadow_cutoff_too_dense"};
+    }
+    if (tr_src.find("vec3(0.24)") != std::string::npos || tr_src.find("vec3(0.26)") != std::string::npos) {
+      return {false, "tree_kcoverage_washout_floor"};
+    }
+    if (tr_src.find("tree_xz + vec3(up) * dy_c") == std::string::npos) {
+      return {false, "tree_missing_3d_spherical_canopy_normal"};
+    }
+    if (tr_src.find("ao_1 * ao_1") == std::string::npos || tr_src.find("wmat.c5.z") == std::string::npos) {
+      return {false, "tree_missing_3d_ellipsoidal_ao_sq"};
+    }
+    if (tr_src.find("flag_c0x + (1.0 - flag_c0x)") == std::string::npos) {
+      return {false, "anim_flag_missing_retail_backlit_transmittance"};
+    }
+    if (fol_src.find("2.0 * max(v_colour.rgb, vec3(0.0))") == std::string::npos ||
+        fol_src.find("1.85 * bb_tint") != std::string::npos) {
+      return {false, "billboard_tint_divergence"};
+    }
+    // Retail Draw #1411/#1733 (kind-7 CProceduralModels tree billboards) PS has ZERO ShadowMaskSamp (s13)
+    // sampling; calling sun_shadow() inside eval_world_tree_billboard self-shadows against X-card proxies.
+    const size_t bb_pos = fol_src.find("eval_world_tree_billboard(");
+    const size_t bb_end =
+        (bb_pos != std::string::npos) ? fol_src.find("eval_world_proc_vegetation(", bb_pos) : std::string::npos;
+    if (bb_pos != std::string::npos && bb_end != std::string::npos) {
+      const std::string bb_blk = fol_src.substr(bb_pos, bb_end - bb_pos);
+      if (bb_blk.find("sun_shadow(") != std::string::npos) {
+        return {false, "billboard_self_shadow_regression"};
+      }
+      if (bb_blk.find("0.40 + 0.60 * max(dot(bb_n, bb_sun), 0.0)") == std::string::npos ||
+          bb_blk.find("frame.ambient_color.rgb") == std::string::npos) {
+        return {false, "billboard_missing_retail_draw1733_lighting"};
+      }
+    }
+    if (tr_src.find("if (!is_3d_tree && !is_bb_shadow") == std::string::npos) {
+      return {false, "billboard_fallback_path_self_shadow"};
+    }
+    return {true, {}};
+  };
+  const std::string tr_src = read_repo_text("apps/carview/shaders/world_families/world_terrain_road_family.glsl");
+  const std::string fol_src = read_repo_text("apps/carview/shaders/world_families/world_foliage_family.glsl");
+  const std::string sh_src = read_repo_text("apps/carview/shaders/shadow.frag");
+  const auto r = audit_tree_shaders(tr_src, fol_src, sh_src);
+  check(r.ok, r.offending_family.c_str());
+  // Negative controls.
+  const auto nc1 = audit_tree_shaders(tr_src, fol_src, "a < 0.42");
+  check(!nc1.ok && nc1.offending_family == "tree_shadow_cutoff_too_dense",
+        "negative control: 0.42 tree shadow cutoff must fail");
+  const auto nc2 = audit_tree_shaders("vec3(0.24)", fol_src, sh_src);
+  check(!nc2.ok && nc2.offending_family == "tree_kcoverage_washout_floor",
+        "negative control: 0.24 kCoverage floor must fail");
+  const auto nc3 = audit_tree_shaders(tr_src, "1.85 * bb_tint", sh_src);
+  check(!nc3.ok && nc3.offending_family == "billboard_tint_divergence",
+        "negative control: 1.85 * bb_tint divergence must fail");
+  const auto nc4 = audit_tree_shaders("tree_rel_h", fol_src, sh_src);
+  check(!nc4.ok && nc4.offending_family == "tree_missing_3d_spherical_canopy_normal",
+        "negative control: 2D flat canopy normal must fail");
+  const auto nc5 = audit_tree_shaders("tree_xz + vec3(up) * dy_c", fol_src, sh_src);
+  check(!nc5.ok && nc5.offending_family == "tree_missing_3d_ellipsoidal_ao_sq",
+        "negative control: missing 3D ellipsoidal ao^2 must fail");
+  const auto nc6 = audit_tree_shaders("tree_xz + vec3(up) * dy_c; ao_1 * ao_1; wmat.c5.z;", fol_src, sh_src);
+  check(!nc6.ok && nc6.offending_family == "anim_flag_missing_retail_backlit_transmittance",
+        "negative control: missing ANIM_FLAG retail backlit transmittance must fail");
+  const std::string bad_bb =
+      "2.0 * max(v_colour.rgb, vec3(0.0)); eval_world_tree_billboard( sun_shadow(v_position); "
+      "eval_world_proc_vegetation(";
+  const auto nc7 = audit_tree_shaders(tr_src, bad_bb, sh_src);
+  check(!nc7.ok && nc7.offending_family == "billboard_self_shadow_regression",
+        "negative control: injecting sun_shadow into eval_world_tree_billboard must fail");
 }
 
 }  // namespace
@@ -660,6 +781,7 @@ int main(int argc, char** argv) {
   test_gr2_v7_parser();
   test_p8_world_frag_zero_overloaded_bitflags();
   test_p8_car_lamp_cover_ps287_contract();
+  test_slice6a_tree_fxobj_parity();
   if (g_fail != 0) {
     std::fprintf(stderr, "world_material_constants_tests: %d failure(s)\n", g_fail);
     return 1;

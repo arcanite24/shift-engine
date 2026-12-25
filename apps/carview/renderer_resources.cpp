@@ -653,19 +653,8 @@ bool Renderer::create_targets(uint32_t width, uint32_t height, std::string& erro
     fg_reset_ = true;
     metalfx_bridge_.reset_history();
     temporal_idx_ = 0;
-    // Wire the 14 post descriptor sets:
-    //   0: lum16 (hdr, hdr)
-    //   1: lum_adapt (lum_16, lum_adapt[1])
-    //   2: bloom_down[0] (hdr, hdr) -> bloom_a[0] (Karis prefilter)
-    //   3..7: bloom_down[1..5] (bloom_a[k-1], bloom_a[k-1]) -> bloom_a[k]
-    //   8: bloom_up[4] (bloom_a[4], bloom_a[5]) -> bloom_b[4]
-    //   9: bloom_up[3] (bloom_a[3], bloom_b[4]) -> bloom_b[3]
-    //   10: bloom_up[2] (bloom_a[2], bloom_b[3]) -> bloom_b[2]
-    //   11: bloom_up[1] (bloom_a[1], bloom_b[2]) -> bloom_b[1]
-    //   12: bloom_up[0] (bloom_a[0], bloom_b[1]) -> bloom_b[0]
-    //   13: composite (hdr, bloom_b[0])
-    const VkImageView fallback_v = ao_white_.view;
-    const VkImageView vel_fb = vel_zero_.view ? vel_zero_.view : fallback_v;
+    // Wire the 14 post descriptor sets (0..1 lum, 2..7 bloom down, 8..12 bloom up, 13 composite).
+    const VkImageView fallback_v = ao_white_.view, vel_fb = vel_zero_.view ? vel_zero_.view : fallback_v;
     auto bv = [&](const Image& img) { return img.view ? img.view : fallback_v; };
     VkImageView sources[kPostSetCount][2] = {};
     sources[0][0] = hdr_.view; sources[0][1] = hdr_.view;
@@ -673,11 +662,17 @@ bool Renderer::create_targets(uint32_t width, uint32_t height, std::string& erro
     sources[2][0] = hdr_.view; sources[2][1] = bv(bloom_b_[kBloomLevels - 1]);
     bloom_prev_valid_ = false;
     for (uint32_t k = 1; k < kBloomLevels; ++k) {
-      sources[2 + k][0] = bv(bloom_a_[k - 1]); sources[2 + k][1] = bv(bloom_a_[k - 1]);
+      sources[2 + k][0] = bv(bloom_a_[k - 1]);
+      sources[2 + k][1] = bv(bloom_a_[k - 1]);
     }
     sources[8][0] = bv(bloom_a_[4]);  sources[8][1] = bv(bloom_a_[5]);
     sources[9][0] = bv(bloom_a_[3]);  sources[9][1] = bv(bloom_b_[4]);
+#ifdef __ANDROID__
+    sources[10][0] = bv(bloom_a_[2]);
+    sources[10][1] = bv(bloom_a_[3]);
+#else
     sources[10][0] = bv(bloom_a_[2]); sources[10][1] = bv(bloom_b_[3]);
+#endif
     sources[11][0] = bv(bloom_a_[1]); sources[11][1] = bv(bloom_b_[2]);
     sources[12][0] = bv(bloom_a_[0]); sources[12][1] = bv(bloom_b_[1]);
     sources[13][0] = hdr_.view;       sources[13][1] = bv(bloom_b_[0]);
@@ -933,8 +928,7 @@ bool Renderer::update_compact_hdr_scene() {
 #else
         false;
 #endif
-    next_compact = allow_chdr && b10g11r11_supported_ && !device_info_.is_turnip &&
-                   !msaa_needs_alpha && graphics_.ssr == modern::SsrQuality::kOff;
+    next_compact = allow_chdr && b10g11r11_supported_ && !msaa_needs_alpha && graphics_.ssr == modern::SsrQuality::kOff;
   }
   if (next_compact == compact_hdr_scene_) return false;
   compact_hdr_scene_ = next_compact;

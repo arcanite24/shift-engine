@@ -43,6 +43,7 @@ struct MlpCircuitData;
 namespace carview {
 
 class AsyncGuestCloner;
+class WorldRenderChunkCache;
 struct SharedCarBakes;
 struct VfsCarBakeBundle;
 
@@ -77,9 +78,12 @@ class SceneHost {
   // Stamps actual presentation time on any recently swapped async world stream sample.
   void note_frame_presented(uint32_t frame_index);
   void invalidate_async_world_live_keys();
+  void seed_async_world_live_keys(std::vector<uint64_t> keys);
+  void commit_primed_world(double ox, double oz, size_t chunk_count);
   bool is_async_world_streaming() const;
   void cancel_async_world_stream();
   void shutdown_async_world_stream();
+  std::shared_ptr<WorldRenderChunkCache> shared_render_cache();
   void prefetch_car_bakes_async(const shift::vfs::VirtualFileSystem& vfs, const shift::catalog::IRacingCatalog& catalog,
                                 std::span<const std::string> media_names, std::string_view default_car);
   void stop_car_bake_prefetch();
@@ -126,7 +130,8 @@ class SceneHost {
 
   bool init_spectator_atlas(const world::SpectatorCatalog& cat, std::string& error);
   void set_spectator_mesh(std::span<const world::SpectatorVertex> verts,
-                          std::span<const std::array<float, 4>> shadow_discs);
+                          std::span<const std::array<float, 4>> shadow_discs,
+                          uint32_t visible_spectators = ~uint32_t(0u));
   void set_pgeo_instances(const std::vector<world::AnimatedPgeoInstance>& instances);
   void set_debris_mesh(std::span<const world::DebrisVertex> tris);
 
@@ -263,6 +268,9 @@ class SceneHost {
   std::unique_ptr<AsyncGuestCloner> guest_cloner_;
   void (*stop_car_prefetch_fn_)(SceneHost*) = nullptr;
   bool mirror_enabled_ = false;
+  bool guest_mirror_valid_ = false;
+  float guest_mirror_vp_[16]{};
+  std::array<float, 3> guest_mirror_eye_{0.0f, 0.0f, 0.0f};
 
  public:
   void invalidate_world_hiz() {

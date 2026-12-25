@@ -6,10 +6,11 @@ namespace carview {
 namespace {
 
 uint64_t fnv1a_bytes(const void* data, size_t len) {
-  const auto* p = static_cast<const uint8_t*>(data);
+  const auto* w = static_cast<const uint64_t*>(data);
+  const size_t n = len / sizeof(uint64_t);
   uint64_t h = 14695981039346656037ull;
-  for (size_t i = 0; i < len; ++i) {
-    h ^= uint64_t(p[i]);
+  for (size_t i = 0; i < n; ++i) {
+    h ^= w[i];
     h *= 1099511628211ull;
   }
   return h;

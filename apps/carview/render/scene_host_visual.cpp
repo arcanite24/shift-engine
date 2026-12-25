@@ -66,7 +66,7 @@ void SceneHost::apply_material_lighting_to_frame(ShowroomFrame& frame, bool dyna
   std::memcpy(frame.sh_l1_r, mat_lighting_->sh_l1[0].data(), sizeof(frame.sh_l1_r));
   std::memcpy(frame.sh_l1_g, mat_lighting_->sh_l1[1].data(), sizeof(frame.sh_l1_g));
   std::memcpy(frame.sh_l1_b, mat_lighting_->sh_l1[2].data(), sizeof(frame.sh_l1_b));
-  frame.track_lightmap_params[0] = mat_lighting_->lm_scale;
+  frame.track_lightmap_params[0] = (frame.emissive_switch[1] > 0.5f) ? 1.0f : mat_lighting_->lm_scale;
   frame.track_lightmap_params[1] = mat_lighting_->lm_bias;
   frame.track_lightmap_params[2] = mat_lighting_->lm_ao_floor;
   frame.track_lightmap_params[3] = mat_lighting_->sh_blend;

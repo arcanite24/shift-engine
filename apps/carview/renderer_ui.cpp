@@ -543,7 +543,8 @@ void Renderer::record_ui(VkCommandBuffer cmd, VkImage final_image, VkImageView f
       if (!b.vk_ui4) {
         b.vk_ui4 = std::make_unique<Ui4VkRenderer>();
         std::string uerr;
-        if (!b.vk_ui4->init(device_, physical_, allocator_, queue_, queue_family_, target_fmt, uerr)) {
+        if (!b.vk_ui4->init(device_, physical_, allocator_, queue_, queue_family_, target_fmt, uerr, &queue_mutex_,
+                            this)) {
           std::fprintf(stderr, "[ui4-vk] init failed: %s\n", uerr.c_str());
         }
       }
@@ -590,7 +591,7 @@ void Renderer::record_ui(VkCommandBuffer cmd, VkImage final_image, VkImageView f
       b.vk_ui4 = std::make_unique<Ui4VkRenderer>();
       std::string uerr;
       const VkFormat fmt = (pipeline == ui_pipeline_sdr_) ? VK_FORMAT_R8G8B8A8_UNORM : color_format_;
-      b.vk_ui4->init(device_, physical_, allocator_, queue_, queue_family_, fmt, uerr);
+      b.vk_ui4->init(device_, physical_, allocator_, queue_, queue_family_, fmt, uerr, &queue_mutex_, this);
     }
     if (b.vk_ui4 && b.vk_ui4->is_initialized()) {
       ++b.frame_counter;

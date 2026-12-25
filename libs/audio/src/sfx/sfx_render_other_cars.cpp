@@ -252,8 +252,10 @@ void SfxEngineOps::render_other_car_tyres_and_whoosh(SfxEngine& eng, const SfxRe
   const float tire_atten = std::clamp(1.0f - dist / 65.0f, 0.0f, 1.0f) *
                            ((dist <= 50.0f) ? 1.0f : std::clamp((65.0f - dist) / 15.0f, 0.0f, 1.0f));
   const float roll_amt = std::clamp((car.speed_mph - 12.0f) / 90.0f, 0.0f, 1.0f);
-  const float slip_amt = sfx_safe_clamp(car.slip, 0.0f, 1.0f, 0.0f);
-  const bool skidding = slip_amt > 0.35f;
+  // Retail Tires.fev LOD2/*/Skid CombinedSlip spans 0..5 with silence below 1.0 (norm 0.2).
+  const float slip_combined = sfx_safe_clamp(car.slip, 0.0f, 5.0f, 0.0f);
+  const float slip_amt = std::clamp(slip_combined, 0.0f, 1.0f);
+  const bool skidding = slip_combined > 0.35f;
   const SfxSoundId t_sid = skidding ? skid_for_surface(eng, st.rally_mode, car.surface_group)
                                     : roll_for_surface(eng, st.rally_mode, car.surface_group);
   sl.last_tire_id = t_sid;
@@ -264,9 +266,9 @@ void SfxEngineOps::render_other_car_tyres_and_whoosh(SfxEngine& eng, const SfxRe
   if (use_lod2) {
     std::array<float, int(EvParam::kCount)> l2_in{};
     l2_in[int(EvParam::kSpeed)] = ctx.sim_live ? std::max(0.0f, car.speed_mph) : 0.0f;
-    l2_in[int(EvParam::kCombinedSlip)] = ctx.sim_live ? slip_amt : 0.0f;
-    l2_in[int(EvParam::kSlipAngle)] = ctx.sim_live ? slip_amt : 0.0f;
-    l2_in[int(EvParam::kSlipRatio)] = ctx.sim_live ? slip_amt * 0.6f : 0.0f;
+    l2_in[int(EvParam::kCombinedSlip)] = ctx.sim_live ? slip_combined : 0.0f;
+    l2_in[int(EvParam::kSlipAngle)] = ctx.sim_live ? slip_combined : 0.0f;
+    l2_in[int(EvParam::kSlipRatio)] = ctx.sim_live ? slip_combined * 0.6f : 0.0f;
     l2_in[int(EvParam::kTireRpm)] = ctx.sim_live ? (car.speed_mph * 14.0f) : 0.0f;
     l2_in[int(EvParam::kLoad)] = 0.5f;
     l2_in[int(EvParam::kTireTemperature)] = 0.5f;

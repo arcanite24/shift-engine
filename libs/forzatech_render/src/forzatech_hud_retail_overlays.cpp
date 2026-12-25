@@ -7,7 +7,9 @@
 #include <string>
 #include <vector>
 
+#include "forzatech_hud_auth.h"
 #include "forzatech_hud_retail_internal.h"
+#include "scene_timeline.h"
 #include "shift/core/string_utils.h"
 #include "ui4_chrome.h"
 
@@ -16,7 +18,7 @@ namespace {
 
 using namespace hud_retail_detail;
 
-constexpr float kTimerTapeAlpha = 0.45f;
+constexpr float kTimerTapeAlpha = 0.50f;  // Retail 947_HUD HUDTimes/LINE*/Bar opacity.
 constexpr float kEndConLeft = 68.0f;
 constexpr float kEndConGap = 15.0f;
 constexpr float kStandingsRight = 1213.0f;
@@ -26,6 +28,17 @@ constexpr float kStandingsMinLeft = kStandingsRight - 220.0f;
 void format_clock_mmss(double sec, char out[32]) {
   const long long ms = std::llround(std::max(0.0, sec) * 1000.0);
   std::snprintf(out, 32, "%02lld:%02lld.%03lld", ms / 60000, (ms / 1000) % 60, ms % 1000);
+}
+
+std::string clamp_gamertag_width(const carview::SceneDraw& sd, int node, const std::string& raw, float max_w) {
+  if (node < 0 || max_w <= 8.0f || sd.measure(node, raw) <= max_w) return raw;
+  std::string s = raw;
+  while (s.size() > 3u) {
+    s.pop_back();
+    while (!s.empty() && (static_cast<unsigned char>(s.back()) & 0xC0u) == 0x80u) s.pop_back();
+    if (sd.measure(node, s + "...") <= max_w) return s + "...";
+  }
+  return s.empty() ? raw : (s + "...");
 }
 
 void bind_standings_rows(carview::SceneScreen& sc, const carview::SceneDraw& sd, const ShiftDrivingHudState& hud) {
@@ -47,14 +60,25 @@ void bind_standings_rows(carview::SceneScreen& sc, const carview::SceneDraw& sd,
     pick = {0, last - 2, last - 1, last};
     pick_n = 4;
   }
+  std::array<std::string, 4> fitted_names{};
   float left = kStandingsRight;
   for (size_t k = 0; k < pick_n && k < slots.size(); ++k) {
     const int tag = find_child_path(sd, slots[k], "HUDPositionBar/Bar/TEXT_GAMERTAG");
-    if (tag < 0) continue;
-    const std::string_view nm(hud.leaderboard[pick[k]].name);
-    const float mw = std::min(165.0f, sd.measure(tag, nm));
+    const std::string raw(hud.leaderboard[pick[k]].name);
+    if (tag < 0) {
+      fitted_names[k] = raw;
+      continue;
+    }
     const float ax = sd.at(tag)[0];
     const auto align = sd.style(tag, {}, 0).align;
+    float max_w = 165.0f;
+    if (align == carview::ui::Align::kLeft) {
+      max_w = std::min(max_w, std::max(40.0f, kStandingsRight - 36.0f - ax));
+    } else if (align == carview::ui::Align::kCenter) {
+      max_w = std::min(max_w, std::max(40.0f, 2.0f * (kStandingsRight - 36.0f - ax)));
+    }
+    fitted_names[k] = clamp_gamertag_width(sd, tag, raw, max_w);
+    const float mw = sd.measure(tag, fitted_names[k]);
     const float nl = (align == carview::ui::Align::kLeft)     ? ax
                      : (align == carview::ui::Align::kCenter) ? (ax - 0.5f * mw)
                                                               : (ax - mw);
@@ -69,7 +93,7 @@ void bind_standings_rows(carview::SceneScreen& sc, const carview::SceneDraw& sd,
     const auto& row = hud.leaderboard[pick[k]];
     const int bar = find_child_path(sd, slots[k], "HUDPositionBar/Bar");
     sc.show(slots[k], 1.0f);
-    sc.text(find_child(sd, bar, "TEXT_GAMERTAG"), row.name);
+    sc.text(find_child(sd, bar, "TEXT_GAMERTAG"), fitted_names[k]);
     char pbuf[12];
     std::snprintf(pbuf, sizeof(pbuf), "%d", std::max(1, int(row.place)));
     sc.text(find_child(sd, bar, "TEXT_POSITION"), pbuf);
@@ -78,8 +102,12 @@ void bind_standings_rows(carview::SceneScreen& sc, const carview::SceneDraw& sd,
       sc.at(tape).dx = left - sd.rect(tape)[0];
       sc.at(tape).visible_width = kStandingsRight - left;
       if (row.is_player != 0u) {
-        sc.at(tape).tint = kPlayerRow;
-        sc.at(tape).alpha = 1.0f;
+        // Retail 947_HUD.bgf HUDPositionBar 'player' slide: opacity 100%, Material1504 rgb(250,0,100).
+        sc.show(tape, 1.0f);
+        sc.at(tape).tint = carview::ui::rgba(250, 0, 100);
+      } else {
+        // Retail 947_HUD.bgf HUDPositionBar: '1st place' slide opacity 100%, 'default' slide opacity 50%.
+        sc.show(tape, (row.place == 1) ? 1.0f : 0.50f);
       }
     }
     const int time_node = find_child(sd, slots[k], "HUDPositionTime");
@@ -213,7 +241,7 @@ void draw_race_timers(carview::SceneScreen& sc, const carview::SceneDraw& sd, ca
     sc.show(val, 1.0f);
     sc.text(title, rows[i].title);
     sc.text(val, rows[i].val);
-    sc.show(find_child(sd, line, "Bar"), kTimerTapeAlpha);
+    show_all(sc, find_child(sd, line, "Bar"), kTimerTapeAlpha);
     for (int c : sd.children_of(vg)) {
       if (c != val) sc.hide(c);
     }
@@ -245,6 +273,10 @@ bool RetailHudAssetHost::draw_race_blocks(carview::ui::List& l, const ShiftDrivi
       sc.text(cur, std::to_string(std::clamp(int(hud.lap), 1, int(hud.total_laps))));
       sc.text(slash, "/");
       sc.text(fin, std::to_string(int(hud.total_laps)));
+      sc.show(slash, 1.0f);
+      sc.show(fin, 1.0f);
+      if (cur >= 0) sc.at(cur).dx = 0.0f;
+      if (units >= 0) sc.at(units).dx = 0.0f;
     } else {
       const std::string pct = std::to_string(int(std::lround(std::clamp(hud.progress_01, 0.0f, 1.0f) * 100.0f))) + "%";
       const std::string lbl = "PROGRESS";
@@ -296,75 +328,21 @@ bool RetailHudAssetHost::draw_race_blocks(carview::ui::List& l, const ShiftDrivi
   return true;
 }
 
+bool RetailHudAssetHost::tick_skill_chain(const ShiftDrivingHudState& hud, double real_time_s, float dt_sec) const {
+  if (!ready_ || !state_) return false;
+  return tick_skill_popularity_state(state_->skill_pop, hud, real_time_s, dt_sec);
+}
+
 void RetailHudAssetHost::draw_skill_chain(carview::ui::List& l, const ShiftDrivingHudState& hud, float fw, float fh,
                                           float sc_val) const {
-  if (!ready_ || !hud.skill_active || hud.skill_points <= 0) return;
+  if (!ready_ || !state_) return;
+  if (!state_->skill_pop.last_animating && hud.skill_active == 0u && hud.popularity_visible == 0u &&
+      hud.popularity_unlock_active == 0u) {
+    return;
+  }
   carview::SceneScreen* scp = acquire_hud_screen();
   if (!scp) return;
-  carview::SceneScreen& sc = *scp;
-  const carview::SceneDraw& sd = sc.scene();
-  const int root = sc.node("DrivingSkill");
-  if (root < 0) return;
-  sc.bindings().fit_text = false;
-  sc.show(root, 1.0f);
-  const int sg = find_child_path(sd, root, "CompleteComponent/ScoreGroup/anim_helper");
-  if (sg >= 0) {
-    show_all(sc, sg, 1.0f);
-    sc.hide(find_child_path(sd, root, "CompleteComponent/ScoreGroup/Background"));
-    sc.hide(find_child(sd, sg, "Background"));
-    sc.hide(find_child(sd, sg, "Smudge_Tape"));
-    sc.hide(find_child_path(sd, sg, "Total/Flash"));
-    sc.hide(find_child_path(sd, sg, "Total/Background"));
-    sc.hide(find_child_path(sd, sg, "Multiplier/Flash"));
-    sc.hide(find_child_path(sd, sg, "Multiplier/Background"));
-    const int tot = find_child_path(sd, sg, "Total/anim_helper/TEXT_TOTAL");
-    const int mult_h = find_child_path(sd, sg, "Multiplier/anim_helper");
-    const int xn = find_child(sd, mult_h, "TEXT_X");
-    const int mn = find_child_path(sd, mult_h, "anim_helper/TEXT_MULTIPLIER");
-    const std::string pts_s = std::to_string(hud.skill_points);
-    char mb[16];
-    std::snprintf(mb, sizeof(mb), "%.1f", std::max(1.0f, hud.skill_mult));
-    sc.text(tot, pts_s);
-    sc.text(xn, "X");
-    sc.text(mn, mb);
-    const float tot_w = (tot >= 0) ? sd.measure(tot, pts_s) : 0.0f;
-    const float x_w = (xn >= 0) ? sd.measure(xn, "X") : 0.0f;
-    const float m_w = (mn >= 0) ? sd.measure(mn, mb) : 0.0f;
-    constexpr float kScoreGap = 5.0f;
-    const float score_left = 637.5f - 0.5f * (tot_w + kScoreGap + x_w + 1.0f + m_w);
-    if (tot >= 0) {
-      sc.at(tot).tint = kSkillYellow;
-      sc.at(tot).dx = left_at(sd, tot, pts_s, score_left);
-    }
-    if (xn >= 0) sc.at(xn).dx = left_at(sd, xn, "X", score_left + tot_w + kScoreGap);
-    if (mn >= 0) sc.at(mn).dx = left_at(sd, mn, mb, score_left + tot_w + kScoreGap + x_w + 1.0f);
-  }
-  const int sk1 = find_child_path(sd, root, "CompleteComponent/SkillGroup/Skill1/anim_helper/Skill");
-  if (sk1 >= 0 && hud.skill_label[0] != '\0') {
-    show_all(sc, sk1, 1.0f);
-    sc.hide(find_child(sd, sk1, "Background"));
-    sc.hide(find_child(sd, sk1, "Smudge_Tape"));
-    sc.hide(find_child(sd, sk1, "ComboIcon"));
-    const int pop_n = find_child(sd, sk1, "TEXT_POP_SKILLNAME");
-    const int sv = find_child(sd, sk1, "SkillValue");
-    const std::string_view sl1(hud.skill_label);
-    const std::string_view sl2(hud.skill_label_2);
-    sc.text(pop_n, std::string(sl1));
-    sc.text(sv, sl2.empty() ? std::string{} : std::string(sl2));
-    const float w1 = (pop_n >= 0) ? sd.measure(pop_n, sl1) : 0.0f;
-    const float w2 = (sv >= 0 && !sl2.empty()) ? sd.measure(sv, sl2) : 0.0f;
-    const float gap = (w2 > 0.0f) ? 6.0f : 0.0f;
-    const float sleft = 637.5f - 0.5f * (w1 + gap + w2);
-    if (pop_n >= 0) {
-      sc.at(pop_n).tint = carview::ui::rgba(162, 165, 170, 224);
-      sc.at(pop_n).dx = left_at(sd, pop_n, sl1, sleft);
-    }
-    if (sv >= 0) {
-      sc.at(sv).tint = carview::ui::rgba(186, 212, 30, 224);
-      if (!sl2.empty()) sc.at(sv).dx = left_at(sd, sv, sl2, sleft + w1 + gap);
-    }
-  }
-  sc.draw(l, make_hud_frame(HudAnchor::kTop, fw, fh, sc_val), root);
+  draw_popularity_and_skills(*scp, l, hud, state_->skill_pop, fw, fh, sc_val);
 }
 
 void RetailHudAssetHost::draw_radio_station(carview::ui::List& l, const ShiftDrivingHudState& hud, float fw, float fh,
@@ -412,27 +390,9 @@ void RetailHudAssetHost::draw_radio_station(carview::ui::List& l, const ShiftDri
   sc.draw(l, make_hud_frame(HudAnchor::kBottomRight, fw, fh, sc_val), root);
 }
 
-struct PromptIconSpec {
-  int col = 1;
-  int row = 0;
-  bool green_ring = false;
-};
-
-static PromptIconSpec select_prompt_icon(std::string_view ev_name, bool has_subtitle) {
-  if (ev_name.find("GARAGE") != std::string_view::npos || ev_name.find("WORKSHOP") != std::string_view::npos)
-    return {3, 2, false};
-  if (ev_name.find("AUTOSHOW") != std::string_view::npos) return {6, 2, false};
-  if (ev_name.find("PAINTSHOP") != std::string_view::npos) return {2, 2, false};
-  if (ev_name.find("MARKETPLACE") != std::string_view::npos) return {7, 2, false};
-  if (ev_name.find("OUTPOST") != std::string_view::npos) return {1, 2, false};
-  if (ev_name.find("HUB") != std::string_view::npos) return {4, 2, false};
-  if (ev_name.find("FESTIVAL") != std::string_view::npos && !has_subtitle) return {4, 2, false};
-  return {1, 0, has_subtitle};
-}
-
 static void draw_prompt_icon_overlay(carview::ui::List& l, const carview::SceneDraw& sd,
                                      const carview::SceneFrame& frame, int nt, const std::array<float, 4>& sheet_uv,
-                                     const PromptIconSpec& spec, float name_dx, float name_dy) {
+                                     const AuthPromptIconSpec& spec, float name_dx, float name_dy) {
   if (nt < 0) return;
   const auto ntp = sd.at(nt);
   const float icx = frame.x(ntp[0] + name_dx - 24.0f);
@@ -446,8 +406,8 @@ static void draw_prompt_icon_overlay(carview::ui::List& l, const carview::SceneD
   };
   constexpr float kPromptTiltRad = -0.04538f;
   l.image_rotated(icx, icy, hs, hs, kPromptTiltRad, cell(spec.col, spec.row), carview::ui::rgba(255, 255, 255, 255));
-  if (spec.green_ring) {
-    l.image_rotated(icx, icy, hs, hs, kPromptTiltRad, cell(0, 0), carview::ui::rgba(104, 224, 38, 255));
+  if (spec.has_ring && spec.ring_rgba != 0u) {
+    l.image_rotated(icx, icy, hs, hs, kPromptTiltRad, cell(0, 0), spec.ring_rgba);
   }
 }
 
@@ -554,7 +514,7 @@ static void configure_prompt_cta(carview::SceneScreen& sc, const carview::SceneD
 namespace hud_retail_detail {
 
 bool draw_activation_prompt(const RetailHudAssetHost& retail, carview::SceneScreen& sc, carview::ui::List& l,
-                            const ShiftDrivingHudState& hud, float fw, float fh, float sc_val) {
+                            const ShiftDrivingHudState& hud, uint32_t frame_flags, float fw, float fh, float sc_val) {
   const carview::SceneDraw& sd = sc.scene();
   constexpr float kPromptLineScale = 1.00f;
   constexpr float kPromptIconDx = 4.35f, kPromptIconDy = 0.35f, kPromptIconScale = 1.15f;
@@ -614,7 +574,7 @@ bool draw_activation_prompt(const RetailHudAssetHost& retail, carview::SceneScre
   const int ig = direct_child(sd, name_grp, "Icon");
   std::array<float, 4> sheet_uv{};
   const bool replace_icon = retail.minimap_large_icon_sheet_uv(sheet_uv) || retail.minimap_icon_sheet_uv(sheet_uv);
-  const PromptIconSpec icon_spec = select_prompt_icon(ev_name, !top_title.empty());
+  const AuthPromptIconSpec icon_spec = resolve_prompt_icon_spec(frame_flags, hud, ev_name, !top_title.empty());
   if (ig >= 0) {
     if (replace_icon || split_hud) {
       sc.hide(ig);

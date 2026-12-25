@@ -300,10 +300,9 @@ int main() {
     CHECK(st.resident_bytes <= 256 * 1024);
     CHECK(st.descriptor_pools <= 1);
     CHECK(st.retired_pending == 0);
-    CHECK(st.descriptor_sets_free > 0);
-
-    // Prepare-pin protection: reserve_world_texture protects an unreferenced resident
-    // texture from eviction until release_prepare_pins() is called.
+    // Bindless gpu_world_ skips outgoing fading_ sets (only world_white_set_ allocated).
+    CHECK(st.descriptor_sets_allocated <= 1u || st.descriptor_sets_free > 0);
+    // Prepare-pin protection: reserve_world_texture keeps an unreferenced texture resident.
     const bool reserved = showroom.reserve_world_texture(1);
     CHECK(reserved);
     // Stream D (13..16) without A in world_draws_: texture 1 must stay pinned!

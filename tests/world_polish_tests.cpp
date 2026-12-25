@@ -701,7 +701,7 @@ int main() {
       CHECK(r.material.layers == world::Layers::kVertexBlend);
       CHECK(r.material.albedo == 100u);
       CHECK(r.material.layer_b == 101u);
-      CHECK(r.material.normal_map == 103u);
+      CHECK(r.material.normal_map == N);  // Retail H_VBLND_NORM_AO_LM.fxobj strips NormalMapSampler (no _MASK).
       CHECK(r.material.ao_map == 105u);
       CHECK(r.material.light_map == 107u);
       CHECK(std::fabs(r.material.decal_noise_c4[0] - 1.65f) < 1e-4f);

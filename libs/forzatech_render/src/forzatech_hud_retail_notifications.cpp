@@ -7,6 +7,7 @@
 #include <string>
 #include <string_view>
 
+#include "forzatech_hud_auth.h"
 #include "forzatech_hud_retail_internal.h"
 #include "scene_timeline.h"
 
@@ -32,7 +33,9 @@ struct NotifyPayload {
   std::string title;
   std::string detail;
   std::string tag;
+  std::string credits;
   uint8_t icon = 0u;
+  uint8_t raw_type = 0u;
   uint32_t seq = 0u;
   double age = 0.0;
   double life = kDefaultNotifyLife;
@@ -84,7 +87,7 @@ std::string format_notify_args(std::string_view fmt, std::initializer_list<std::
 }
 
 NotifyPayload resolve_notify_payload(const RetailHudAssetHost::State& st, const ShiftDrivingHudState& hud,
-                                     bool has_notify) {
+                                     uint32_t frame_flags, bool has_notify) {
   NotifyPayload out;
   if (!has_notify) {
     out.title = hud.sponsor_name;
@@ -98,6 +101,7 @@ NotifyPayload resolve_notify_payload(const RetailHudAssetHost::State& st, const 
   }
 
   out.icon = hud.notify_icon;
+  out.raw_type = hud.notify_pad0;
   out.tag = hud.notify_tag;
   out.seq = hud.notify_seq;
   out.life = (hud.notify_life_s > 0.0f) ? double(hud.notify_life_s) : kDefaultNotifyLife;
@@ -105,33 +109,34 @@ NotifyPayload resolve_notify_payload(const RetailHudAssetHost::State& st, const 
   out.use_timeline = true;
   out.fallback_alpha = notify_alpha(out.age, out.life);
 
-  if (hud.notify_kind == 1u) {
+  std::string loc_title_str;
+  std::string loc_msg_str;
+  if (hud.notify_kind == 1u && hud.notify_title[0] == '\0') {
     const int found = hud.notify_arg0;
     const int total = (hud.notify_arg1 > 0) ? hud.notify_arg1 : 100;
     const std::string found_s = std::to_string(found);
     const std::string total_s = std::to_string(total);
     const std::string pct_s = found_s + "%";
-
     if (auto loc_title = st.strings.resolve_in_table("Activities", "IDS_FlyerCollected")) {
-      out.title = format_notify_args(strip_non_arg_tags(*loc_title), {found_s, total_s});
-    } else if (hud.notify_title[0] != '\0') {
-      out.title = hud.notify_title;
+      loc_title_str = format_notify_args(strip_non_arg_tags(*loc_title), {found_s, total_s});
     } else {
-      out.title = format_notify_args("{0}/{1} DISCOUNT SIGNS SMASHED", {found_s, total_s});
+      loc_title_str = format_notify_args("{0}/{1} DISCOUNT SIGNS SMASHED", {found_s, total_s});
     }
-
     if (auto loc_msg = st.strings.resolve_in_table("Activities", "IDS_FlyerCollected_Message")) {
-      out.detail = format_notify_args(strip_non_arg_tags(*loc_msg), {pct_s});
-    } else if (hud.notify_message[0] != '\0') {
-      out.detail = hud.notify_message;
+      loc_msg_str = format_notify_args(strip_non_arg_tags(*loc_msg), {pct_s});
     } else {
-      out.detail = format_notify_args("Total upgrades discount: {0}", {pct_s});
+      loc_msg_str = format_notify_args("Total upgrades discount: {0}", {pct_s});
     }
-    return out;
   }
 
-  out.title = hud.notify_title;
-  out.detail = hud.notify_message;
+  const AuthNotifyResolved resolved = resolve_auth_notify_text(frame_flags, hud, loc_title_str, loc_msg_str);
+  out.title = resolved.title;
+  if (const size_t nl = resolved.detail.find('\n'); nl != std::string::npos) {
+    out.detail = resolved.detail.substr(0u, nl);
+    out.credits = resolved.detail.substr(nl + 1u);
+  } else {
+    out.detail = resolved.detail;
+  }
   return out;
 }
 
@@ -222,8 +227,9 @@ void bind_notify_tag(carview::SceneScreen& sc, const carview::SceneDraw& sd, int
 }
 
 void draw_combined_notification(RetailHudAssetHost::State& st, carview::SceneScreen& sc, carview::ui::List& l,
-                                const ShiftDrivingHudState& hud, bool has_notify, float fw, float fh, float sc_val) {
-  const NotifyPayload p = resolve_notify_payload(st, hud, has_notify);
+                                const ShiftDrivingHudState& hud, uint32_t frame_flags, bool has_notify, float fw,
+                                float fh, float sc_val) {
+  const NotifyPayload p = resolve_notify_payload(st, hud, frame_flags, has_notify);
   if (p.title.empty()) return;
   if (p.use_timeline && (p.age < 0.0 || p.age >= p.life)) return;
 
@@ -243,8 +249,41 @@ void draw_combined_notification(RetailHudAssetHost::State& st, carview::SceneScr
 
   const int t1 = direct_child(sd, tape, "TEXT1");
   const int t2 = direct_child(sd, tape, "TEXT2");
-  sc.hide(direct_child(sd, tape, "TEXT3"));
-  sc.hide(direct_child(sd, tape, "Credits"));
+  const int t3 = direct_child(sd, tape, "TEXT3");
+  const int credits_n = direct_child(sd, tape, "Credits");
+  if (!p.tag.empty() && t3 >= 0) {
+    sc.show(t3, 1.0f);
+    sc.text(t3, p.tag);
+  } else {
+    sc.hide(t3);
+  }
+  if (!p.credits.empty() && credits_n >= 0) {
+    show_all(sc, credits_n, 1.0f);
+    sc.text(credits_n, p.credits);
+  } else {
+    sc.hide(credits_n);
+  }
+  if (st.notify_tl.ok() && carview::scene_timelines_enabled()) {
+    const int comp = st.notify_tl.item_of_node(root);
+    if (comp >= 0) {
+      const char* mode_slide = nullptr;
+      if (p.raw_type >= 1u && p.raw_type <= 8u) {
+        static constexpr const char* kSponsorModes[8] = {"SET_MODE_SPONSOR1", "SET_MODE_SPONSOR2", "SET_MODE_SPONSOR3",
+                                                         "SET_MODE_SPONSOR4", "SET_MODE_SPONSOR5", "SET_MODE_SPONSOR6",
+                                                         "SET_MODE_SPONSOR7", "SET_MODE_SPONSOR8"};
+        mode_slide = kSponsorModes[p.raw_type - 1u];
+      } else if (p.icon == 1u) {
+        mode_slide = "SET_MODE_SPONSOR";
+      } else if (p.icon == 2u) {
+        mode_slide = "SET_MODE_MAIL";
+      } else {
+        mode_slide = "SET_MODE_GENERAL";
+      }
+      if (sc.scene().scene()->bgf.find_slide(uint32_t(comp), mode_slide) >= 0) {
+        st.notify_tl.go_to(uint32_t(comp), mode_slide);
+      }
+    }
+  }
 
   const bool one_line = p.detail.empty();
   const float tw = std::max(sd.measure(t2, p.title), one_line ? 0.0f : sd.measure(t1, p.detail));
@@ -311,13 +350,29 @@ void draw_speed_camera_widget(carview::SceneScreen& sc, carview::ui::List& l, co
     sc.text(find_child(sd, speed, "speed"), sbuf);
     sc.text(find_child(sd, speed, "mph"), hud.metric_units ? "KM/H" : "MPH");
   }
-  sc.hide(find_child(sd, group, "SpeedPB"));
+  const int pb_node = find_child(sd, group, "SpeedPB");
+  if (hud.speed_trap_pb && pb_node >= 0) {
+    show_all(sc, pb_node, 1.0f);
+    sc.text(find_child(sd, pb_node, "Text"), sbuf);
+  } else {
+    sc.hide(pb_node);
+  }
   if (const int icon = find_child(sd, group, "PBIcon"); icon >= 0) {
     if (hud.speed_trap_pb) {
       show_all(sc, icon, 1.0f);
       sc.text(find_child(sd, icon, "NEW_PB"), "NEW PB!");
     } else {
       sc.hide(icon);
+    }
+  }
+  thread_local carview::SceneTimeline sc_tl;
+  sc_tl.bind(sd.scene(), /*init_all_components=*/false);
+  if (sc_tl.ok() && carview::scene_timelines_enabled()) {
+    const int comp = sc_tl.item_of_node(root);
+    const char* want = hud.speed_trap_pb ? "SHOW_NEWPB" : "SHOW_OLDPB";
+    if (comp >= 0 && sd.scene()->bgf.find_slide(uint32_t(comp), want) >= 0) {
+      if (sc_tl.slide(uint32_t(comp)) != want) sc_tl.go_to(uint32_t(comp), want);
+      sc_tl.apply_subtree(sc.bindings(), sd, root);
     }
   }
   sc.hide(find_child(sd, root, "CompLines"));
@@ -351,12 +406,12 @@ void draw_instruction_and_autosave(carview::SceneScreen& sc, carview::ui::List& 
 
 }  // namespace
 
-void RetailHudAssetHost::draw_notifications_and_prompts(carview::ui::List& l, const ShiftDrivingHudState& hud, float fw,
-                                                        float fh, float sc_val) const {
+void RetailHudAssetHost::draw_notifications_and_prompts(carview::ui::List& l, const ShiftDrivingHudState& hud,
+                                                        uint32_t frame_flags, float fw, float fh, float sc_val) const {
   if (!ready_ || !state_) return;
   if (hud.prompt_title[0] != '\0') {
     if (carview::SceneScreen* prompt_sc = acquire_hud_screen()) {
-      (void)draw_activation_prompt(*this, *prompt_sc, l, hud, fw, fh, sc_val);
+      (void)draw_activation_prompt(*this, *prompt_sc, l, hud, frame_flags, fw, fh, sc_val);
     }
   }
   if (hud.speed_trap_active || hud.speed_trap_flash_alpha > 0.01f) {
@@ -373,7 +428,7 @@ void RetailHudAssetHost::draw_notifications_and_prompts(carview::ui::List& l, co
   const bool has_legacy_sponsor = !has_notify && (hud.sponsor_active != 0u && hud.sponsor_name[0] != '\0');
   if (!has_notify && !has_legacy_sponsor) return;
   if (carview::SceneScreen* notify_sc = acquire_hud_screen()) {
-    draw_combined_notification(*state_, *notify_sc, l, hud, has_notify, fw, fh, sc_val);
+    draw_combined_notification(*state_, *notify_sc, l, hud, frame_flags, has_notify, fw, fh, sc_val);
   }
 }
 

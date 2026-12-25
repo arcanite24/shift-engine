@@ -6,17 +6,28 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cctype>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <mutex>
 #include <span>
 #include <string>
+#include <thread>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
+
 #include "fh1data/archive.h"
-#include "fh1data/worker_pool.h"
 #include "shift/core/string_utils.h"
 #include "world/gr2_parser.h"
 
@@ -107,6 +118,7 @@ struct PgeoDrawRec {
   uint32_t start_tri = 0u;
   uint32_t num_tris = 0u;
   bool is_alpha = false;
+  bool is_additive_beam = false;
 };
 
 struct PgeoMeshDesc {
@@ -277,7 +289,8 @@ bool parse_kind4_tables(const uint8_t* p, size_t data_size, size_t hdr_base, std
         dr.tex_idx = read_be32(dp + 0u);
         dr.start_tri = read_be32(dp + 16u);
         dr.num_tris = read_be32(dp + 20u);
-        dr.is_alpha = (pass == 1) || (read_be32(dp + 24u) != 0u);
+        dr.is_additive_beam = (read_be32(dp + 28u) != 0u);
+        dr.is_alpha = (pass == 1) || (read_be32(dp + 24u) != 0u) || dr.is_additive_beam;
         md.draws.push_back(dr);
       }
       cur += size_t(cnt) * 44u;
@@ -333,6 +346,13 @@ bool decode_packed_vertices(const uint8_t* p, size_t data_size, const PgeoMeshDe
     vert.pos = {vx, vy, vz};
     vert.normal = vnorm({nx, ny, nz});
     vert.uv = {std::isfinite(u) ? u : 0.0f, v};
+    if (md.vfmt == 0u || md.vfmt == 1u) {
+      vert.bone_weights = {vp[8], vp[9], vp[10], vp[11]};
+      vert.bone_indices = {vp[12], vp[13], vp[14], vp[15]};
+    } else if (md.vfmt == 2u || md.vfmt == 3u) {
+      vert.bone_weights = {255u, 0u, 0u, 0u};
+      vert.bone_indices = {vp[8], 0u, 0u, 0u};
+    }
     out_verts[vi] = vert;
   }
   return true;
@@ -356,6 +376,8 @@ bool build_draw_submesh(const uint8_t* p, size_t data_size, const PgeoMeshDesc& 
     alpha = shift::core::icontains_ascii(tn, "_opac") || shift::core::icontains_ascii(tn, "propeller");
   }
   sm.alpha_blend = alpha;
+  sm.additive_beam = dr.is_additive_beam;
+  sm.is_skinned = (md.vfmt <= 3u);
   sm.box_min = {1e9f, 1e9f, 1e9f};
   sm.box_max = {-1e9f, -1e9f, -1e9f};
   sm.indices.reserve(tri_end - tri_begin);
@@ -423,6 +445,7 @@ bool parse_animated_pgeo(std::span<const uint8_t> data, AnimatedPgeoObject& out,
   }
   out.kind = read_be32(p + 0x30u);
   const uint32_t name_len = read_be32(p + 0x3Cu);
+  const uint32_t n_tex_refs = read_be32(p + 0x40u);
   const uint32_t total_size = read_be32(p + 0x48u);
   const uint32_t gr2_size = read_be32(p + 0x4Cu);
   const uint32_t geom_size = read_be32(p + 0x50u);
@@ -443,9 +466,18 @@ bool parse_animated_pgeo(std::span<const uint8_t> data, AnimatedPgeoObject& out,
                         : (out.category == AnimatedPgeoCategory::kAirwalker) ? 3.2f
                                                                              : 9.0f;
 
-  size_t hdr_base = (0x60u + size_t(name_len) + 15u) & ~size_t(15u);
   const size_t geom_off = data.size() - size_t(geom_size);
   const size_t gr2_off_tail = geom_off - size_t(gr2_size);
+  size_t after_refs = align4(0x60u + size_t(name_len));
+  if (out.kind == 4u && n_tex_refs > 0u && n_tex_refs <= 512u && after_refs + size_t(n_tex_refs) * 8u <= gr2_off_tail) {
+    out.world_tex_ids.reserve(n_tex_refs);
+    for (uint32_t i = 0u; i < n_tex_refs; ++i) {
+      out.world_tex_ids.push_back(read_be32(p + after_refs + size_t(i) * 8u));
+    }
+    after_refs += size_t(n_tex_refs) * 8u;
+  }
+
+  size_t hdr_base = (after_refs + 15u) & ~size_t(15u);
   if (hdr_base + 0x20u <= gr2_off_tail && std::memcmp(p + hdr_base, p + 0x10u, 0x20u) != 0) {
     const size_t scan_end = std::min(gr2_off_tail, hdr_base + 0x400u);
     for (size_t off = hdr_base + 4u; off + 0x58u <= scan_end; off += 4u) {
@@ -477,65 +509,188 @@ bool parse_animated_pgeo(std::span<const uint8_t> data, AnimatedPgeoObject& out,
   return true;
 }
 
-size_t load_world_kind4_pgeos(const std::filesystem::path& world_dir, SpectatorCatalog& catalog) {
-  if (world_dir.empty()) return 0u;
-  const auto bin_zip = world_dir / "bin.zip";
-  if (!std::filesystem::exists(bin_zip)) return 0u;
+namespace {
+
+struct Kind4ScanEntry {
+  std::string stem;
+  std::string key_name;
+  std::string key_norm;
+  AnimatedPgeoObject obj;
+};
+
+struct Kind4AsyncState {
+  std::mutex mtx;
+  std::atomic<bool> allow_start{false};
+  std::atomic<bool> stop{false};
+  std::atomic<bool> done{false};
+  std::atomic<uint64_t> gen{1u};
+  std::string world_key;
+  std::thread worker;
+  std::vector<Kind4ScanEntry> found;
+  bool in_flight = false;
+  bool merged = false;
+};
+
+std::string normalize_kind4_key(std::string_view name) {
+  std::string norm(name);
+  if (norm.size() > 5u && shift::core::iequals_ascii(norm.substr(0, 5), "Anim_")) {
+    norm = norm.substr(5u);
+    while (!norm.empty() && std::isdigit(static_cast<unsigned char>(norm.back()))) norm.pop_back();
+  }
+  return shift::core::lower_ascii(norm);
+}
+
+Kind4AsyncState& kind4_async_state() {
+  static Kind4AsyncState s;
+  return s;
+}
+
+void scan_world_kind4_pgeos_worker(std::filesystem::path bin_zip, Kind4AsyncState* st) {
+#if defined(_WIN32)
+  SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
+#endif
+  std::vector<Kind4ScanEntry> found;
+  std::unordered_set<std::string> seen_names;
   std::string err;
   auto ar = fh1::Archive::open_shared(bin_zip, &err);
-  if (!ar) return 0u;
-
-  struct Job {
-    const fh1::ArchiveMember* entry = nullptr;
-    std::string stem;
-    AnimatedPgeoObject obj;
-    bool ok = false;
-  };
-  std::vector<Job> jobs;
-  for (const auto& entry : ar->members()) {
-    const std::string low = shift::core::lower_ascii(entry.name);
-    if (!low.ends_with(".pgeo")) continue;
-    std::string stem = entry.name;
-    const size_t slash = stem.find_last_of("/\\");
-    if (slash != std::string::npos) stem = stem.substr(slash + 1u);
-    if (stem.size() > 5u) stem.resize(stem.size() - 5u);
-    jobs.push_back({&entry, std::move(stem), {}, false});
+  if (ar && !st->stop.load(std::memory_order_acquire)) {
+    size_t seen = 0u;
+    for (const auto& entry : ar->members()) {
+      if (st->stop.load(std::memory_order_acquire)) break;
+      const std::string low = shift::core::lower_ascii(entry.name);
+      if (!low.ends_with(".pgeo")) continue;
+      if ((++seen & 63u) == 0u) std::this_thread::yield();
+      const auto rd = ar->read(entry);
+      if (!rd.ok() || rd.data.size() < 0x60u || std::memcmp(rd.data.data(), "OEGP", 4) != 0) continue;
+      if (read_be32(rd.data.data() + 0x30u) != 4u) continue;
+      AnimatedPgeoObject obj{};
+      if (!parse_animated_pgeo(rd.data, obj, true) || obj.submeshes.empty()) continue;
+      std::string key_name = shift::core::lower_ascii(obj.name);
+      if (!seen_names.insert(key_name).second) continue;
+      std::string key_norm = normalize_kind4_key(obj.name);
+      std::string stem = entry.name;
+      const size_t slash = stem.find_last_of("/\\");
+      if (slash != std::string::npos) stem = stem.substr(slash + 1u);
+      if (stem.size() > 5u) stem.resize(stem.size() - 5u);
+      obj.file_stem = stem;
+      found.push_back({std::move(stem), std::move(key_name), std::move(key_norm), std::move(obj)});
+    }
   }
-  if (jobs.empty()) return 0u;
+  std::lock_guard<std::mutex> lk(st->mtx);
+  if (!st->stop.load(std::memory_order_acquire)) st->found = std::move(found);
+  st->in_flight = false;
+  st->done.store(true, std::memory_order_release);
+}
 
-  fh1::parallel_for(jobs.size(), [&](size_t i) {
-    const auto rd = ar->read(*jobs[i].entry);
-    if (!rd.ok() || rd.data.size() < 0x60u || std::memcmp(rd.data.data(), "OEGP", 4) != 0) return;
-    if (read_be32(rd.data.data() + 0x30u) != 4u) return;
-    if (parse_animated_pgeo(rd.data, jobs[i].obj, true) && !jobs[i].obj.submeshes.empty()) {
-      jobs[i].obj.file_stem = jobs[i].stem;
-      jobs[i].ok = true;
-    }
-  });
-
+size_t merge_kind4_entries(std::vector<Kind4ScanEntry>& found, SpectatorCatalog& catalog) {
+  std::unordered_map<std::string, size_t> existing_by_name;
+  existing_by_name.reserve(catalog.pgeo_objects.size() + found.size());
+  for (size_t i = 0; i < catalog.pgeo_objects.size(); ++i) {
+    existing_by_name.emplace(shift::core::lower_ascii(catalog.pgeo_objects[i].name), i);
+  }
   size_t added = 0u;
-  for (auto& j : jobs) {
-    if (!j.ok) continue;
-    std::string norm = j.obj.name;
-    if (norm.size() > 5u && shift::core::iequals_ascii(norm.substr(0, 5), "Anim_")) {
-      norm = norm.substr(5u);
-      while (!norm.empty() && std::isdigit(static_cast<unsigned char>(norm.back()))) norm.pop_back();
+  for (auto& j : found) {
+    auto it = existing_by_name.find(j.key_name);
+    if (it == existing_by_name.end() && !j.key_norm.empty()) it = existing_by_name.find(j.key_norm);
+    if (it != existing_by_name.end()) {
+      auto& ex = catalog.pgeo_objects[it->second];
+      if (ex.file_stem.empty()) ex.file_stem = j.stem;
+      continue;
     }
-    bool linked_existing = false;
-    for (auto& ex : catalog.pgeo_objects) {
-      if (shift::core::iequals_ascii(ex.name, j.obj.name) ||
-          (!norm.empty() && shift::core::iequals_ascii(ex.name, norm))) {
-        if (ex.file_stem.empty()) ex.file_stem = j.stem;
-        linked_existing = true;
-        break;
-      }
-    }
-    if (!linked_existing) {
-      catalog.pgeo_objects.push_back(std::move(j.obj));
-      ++added;
-    }
+    const size_t new_idx = catalog.pgeo_objects.size();
+    existing_by_name.emplace(j.key_name, new_idx);
+    catalog.pgeo_objects.push_back(std::move(j.obj));
+    ++added;
   }
   return added;
+}
+
+}  // namespace
+
+void allow_world_kind4_pgeo_scan(bool allow) {
+  kind4_async_state().allow_start.store(allow, std::memory_order_release);
+}
+
+void stop_world_kind4_pgeo_scan() {
+  auto& st = kind4_async_state();
+  std::thread to_join;
+  {
+    std::lock_guard<std::mutex> lk(st.mtx);
+    st.allow_start.store(false, std::memory_order_release);
+    st.stop.store(true, std::memory_order_release);
+    to_join = std::move(st.worker);
+    st.in_flight = false;
+    st.world_key.clear();
+    st.found.clear();
+    st.done.store(false, std::memory_order_release);
+    st.merged = false;
+    st.gen.fetch_add(1u, std::memory_order_release);
+  }
+  if (to_join.joinable()) to_join.join();
+}
+
+size_t load_world_kind4_pgeos(const std::filesystem::path& world_dir, SpectatorCatalog& catalog) {
+  if (world_dir.empty()) return 0u;
+  auto& st = kind4_async_state();
+  if (!st.allow_start.load(std::memory_order_acquire)) return 0u;
+  const uint64_t cur_gen = st.gen.load(std::memory_order_acquire);
+  thread_local uint64_t t_done_gen = 0u;
+  thread_local const SpectatorCatalog* t_done_catalog = nullptr;
+  thread_local std::filesystem::path t_done_world_dir;
+  if (t_done_gen == cur_gen && t_done_catalog == &catalog && t_done_world_dir == world_dir) return 0u;
+  const auto bin_zip = world_dir / "bin.zip";
+  std::error_code ec;
+  if (!std::filesystem::exists(bin_zip, ec)) {
+    t_done_gen = cur_gen;
+    t_done_catalog = &catalog;
+    t_done_world_dir = world_dir;
+    return 0u;
+  }
+  const std::string key = shift::core::lower_ascii(bin_zip.generic_string());
+  std::thread old_worker;
+  std::vector<Kind4ScanEntry> ready;
+  bool mark_done = false;
+  uint64_t active_gen = cur_gen;
+  {
+    std::lock_guard<std::mutex> lk(st.mtx);
+    if (st.world_key != key) {
+      // Launch a single low-priority background thread after gameplay starts so mount_content(),
+      // intro FMVs, and guest threads never experience all-core LZX contention.
+      st.stop.store(true, std::memory_order_release);
+      old_worker = std::move(st.worker);
+      st.world_key = key;
+      st.found.clear();
+      st.merged = false;
+      st.done.store(false, std::memory_order_release);
+      st.in_flight = true;
+      active_gen = st.gen.fetch_add(1u, std::memory_order_release) + 1u;
+    } else if (!st.merged && st.done.load(std::memory_order_acquire)) {
+      old_worker = std::move(st.worker);
+      ready.swap(st.found);
+      st.merged = true;
+      mark_done = true;
+    } else if (st.merged) {
+      t_done_gen = cur_gen;
+      t_done_catalog = &catalog;
+      t_done_world_dir = world_dir;
+      return 0u;
+    } else {
+      return 0u;
+    }
+  }
+  if (old_worker.joinable()) old_worker.join();
+  if (mark_done) {
+    t_done_gen = active_gen;
+    t_done_catalog = &catalog;
+    t_done_world_dir = world_dir;
+    return ready.empty() ? 0u : merge_kind4_entries(ready, catalog);
+  }
+  std::lock_guard<std::mutex> lk(st.mtx);
+  if (st.in_flight && !st.worker.joinable() && st.world_key == key) {
+    st.stop.store(false, std::memory_order_release);
+    st.worker = std::thread(scan_world_kind4_pgeos_worker, bin_zip, &st);
+  }
+  return 0u;
 }
 
 }  // namespace world

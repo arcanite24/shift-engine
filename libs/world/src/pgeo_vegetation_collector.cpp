@@ -44,7 +44,11 @@ void append_pgeo_vegetation_tile(const fh1::PgeoTile& tile, const fh1::PvsObject
   const double dist = std::sqrt(dx * dx + dz * dz);
 
   // Keep a generous recenter margin so moving between streaming snaps never exposes missing tiles.
+#ifdef __ANDROID__
+  constexpr double kRecenterMarginM = 60.0;
+#else
   constexpr double kRecenterMarginM = 120.0;
+#endif
   const float fade_band = (std::isfinite(veg.fade_band) && veg.fade_band > 0.5f) ? veg.fade_band : 20.0f;
 
   for (const auto& vb : veg.batches) {
@@ -57,8 +61,10 @@ void append_pgeo_vegetation_tile(const fh1::PgeoTile& tile, const fh1::PvsObject
     for (size_t lod = 0; lod < 3u; ++lod) {
       const auto& quads = vb.lods[lod].quads;
       if (quads.empty()) continue;
-      const float fade_end =
-          (std::isfinite(veg.lod_dists[lod]) && veg.lod_dists[lod] > 1.0f) ? veg.lod_dists[lod] : 150.0f;
+      float fade_end = (std::isfinite(veg.lod_dists[lod]) && veg.lod_dists[lod] > 1.0f) ? veg.lod_dists[lod] : 150.0f;
+#ifdef __ANDROID__
+      fade_end = std::min(fade_end, 55.0f);
+#endif
       if (dist > double(fade_end) + kRecenterMarginM) continue;
       const float fade_start = std::max(0.0f, fade_end - fade_band);
 

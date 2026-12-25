@@ -76,6 +76,7 @@ layout(location = 7) out vec2 v_uv2;
 layout(location = 8) flat out float v_emissive_thresh;
 layout(location = 9) out vec4 v_tangent;
 layout(location = 10) flat out uint v_mat_id;
+layout(location = 11) out vec3 v_tree_rel;
 
 vec3 unpack_oct_norm_u16(uint p) {
   int ix = int(p & 0xFFu);
@@ -98,6 +99,7 @@ vec3 unpack_oct_norm_u16(uint p) {
 void main() {
   v_tangent = vec4(0.0);
   v_mat_id = 0u;
+  v_tree_rel = vec3(0.0);
   const uint tid = visible_indices[uint(gl_InstanceIndex)];
   const TreeInstanceGpu t = trees[tid];
   const int kQuad[6] = int[6](0, 1, 2, 0, 2, 3);
@@ -117,8 +119,10 @@ void main() {
   v_fade = vec2(1.0, 0.0);
   const vec2 nf = unpackHalf2x16(t.col_tex.y);
   if (nf.y > 1.0) {
-    const float s = (nf.x > 1.0) ? smoothstep(nf.x * 0.88, nf.x + 16.0, eye_dist) : 1.0;
-    const float e = (nf.y < 50000.0) ? smoothstep(max(nf.y - 140.0, nf.x + 20.0), nf.y, eye_dist) : 0.0;
+    const float s_end = min(nf.x + 16.0, nf.y);
+    const float s = (nf.x > 1.0) ? smoothstep(min(nf.x * 0.88, s_end - 1.0), s_end, eye_dist) : 1.0;
+    const float e_start = max(nf.y - 140.0, nf.x + 20.0);
+    const float e = (nf.y < 50000.0) ? smoothstep(min(e_start, nf.y - 1.0), nf.y, eye_dist) : 0.0;
     v_fade = vec2(s, e);
     if (s <= 0.001 || e >= 0.999) {
       gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
@@ -127,11 +131,14 @@ void main() {
       return;
     }
   } else if (frame.world_fade.y > 0.0) {
+    const float near_start = max(frame.world_fade.x * 0.88, 24.0);
+    const float near_end = max(frame.world_fade.x + max(frame.world_fade.y, 16.0), near_start + 16.0);
+    const float s = smoothstep(near_start, near_end, eye_dist);
     const float far_end = clamp(frame.world_fade.w * 4.5, 1400.0, 2550.0);
     const float far_start = far_end - max(frame.world_fade.y * 8.0, 240.0);
     const float e = smoothstep(far_start, far_end, eye_dist);
-    v_fade = vec2(1.0, e);
-    if (e >= 0.999) {
+    v_fade = vec2(s, e);
+    if (s <= 0.001 || e >= 0.999) {
       gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
       v_position = vec3(0.0); v_normal = vec3(0.0); v_uv0 = vec2(0.0); v_uv1 = vec2(0.0);
       v_uv2 = vec2(0.0); v_colour = vec4(0.0); v_draw = t.col_tex.z; v_emissive_thresh = 0.06;
@@ -155,11 +162,16 @@ void main() {
   r_axis = len > 1e-4 ? (r_axis / len) : vec3(1.0, 0.0, 0.0);
 
   // Retail TREE_BILLBOARD has zero artificial wind sway (eliminates distant ridge shimmer).
-  world.xyz += r_axis * ox + u_axis * oy;
+  vec3 bb_off = r_axis * ox + u_axis * oy;
+  world.xyz += bb_off;
+  v_tree_rel = bb_off;
 
   v_position = world.xyz;
-  const vec3 fallback_n = normalize(u_axis * 0.65 + normalize(to_eye + vec3(0.0, 0.001, 0.0)) * 0.35);
-  v_normal = (has_bn && mode == 0u) ? normalize(mix(fallback_n, bn_world, 0.70)) : fallback_n;
+  // Retail Draw #1411/#1733 VS (kind-7 CProceduralModels billboards):
+  //   r6 = normalize(±right + up_top) billboard corner normal;
+  //   r9 = authored terrain surface normal (bn_world for facing billboards).
+  v_normal = normalize(r_axis * (ox >= 0.0 ? 1.0 : -1.0) + u_axis * (oy > 0.0 ? 1.0 : 0.0));
+  v_tangent = vec4(bn_world, (has_bn && mode == 0u) ? 1.0 : 0.0);
   v_uv0 = uv;
   v_uv1 = vec2(ox, oy);
   v_colour = unpackUnorm4x8(t.col_tex.x);

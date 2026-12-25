@@ -3,8 +3,11 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <thread>
 
 #include "forzatech_context_internal.h"
 #include "forzatech_hud.h"
@@ -15,7 +18,8 @@
 
 namespace shift::forzatech_render {
 
-void sync_active_route(ShiftRenderContext& ctx, uint32_t track_id, uint32_t game_mode, double focus_x, double focus_z) {
+void sync_active_route(ShiftRenderContext& ctx, uint32_t track_id, uint32_t game_mode, double focus_x, double focus_z,
+                       bool wait_prerace_route_stream) {
   if (!ctx.backend || !ctx.scene || ctx.showroom_mode || ctx.backend->kind() == world::WorldKind::kCircuit) return;
   int want_route = 0;
   if (game_mode != 17u && track_id != 0u && ctx.catalog) {
@@ -40,6 +44,28 @@ void sync_active_route(ShiftRenderContext& ctx, uint32_t track_id, uint32_t game
     ctx.hud->set_race_route(std::move(race_pts));
   }
   ctx.scene->request_async_world_stream(ctx.backend.get(), focus_x, focus_z, 0.0, 0.0, ctx.stream_radius_m);
+  // Pre-race grid entry (want_route > 0, race_started == 0): wait briefly for the route chunks
+  // (HORIZON teardrop flags, tents, barriers) to swap in so frame 1 of grid flyby matches retail.
+  if (wait_prerace_route_stream && want_route > 0) {
+    const auto t0 = std::chrono::steady_clock::now();
+    const drive::Ground* g = nullptr;
+    bool swapped = false;
+    while (!swapped) {
+      ctx.scene->poll_async_world_stream(g, &swapped);
+      if (swapped) {
+        ctx.world_static_only = false;
+        ctx.has_sync_stream_focus = true;
+        ctx.last_sync_stream_x = focus_x;
+        ctx.last_sync_stream_z = focus_z;
+        ctx.world_life.on_world_stream_swapped(*ctx.scene);
+        break;
+      }
+      if (std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() >= 1500.0) {
+        break;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+  }
 }
 
 void apply_prime_route(ShiftRenderContext& ctx, std::string& want_world) {
@@ -77,7 +103,23 @@ const drive::Ground* ShiftRenderContext::poll_frame_world_stream(const ShiftFram
     vel_x = double(frame.cars[0].velocity[0]);
     vel_z = double(frame.cars[0].velocity[2]);
   }
-  shift::forzatech_render::sync_active_route(*this, frame.track_id, frame.game_mode, focus_x, focus_z);
+  world_life.set_auth_world_oids((frame.frame_flags & SHIFT_FRAME_FLAG_AUTH_WORLD_OIDS) != 0u);
+  if ((frame.frame_flags & SHIFT_FRAME_FLAG_AUTH_WORLD_OIDS) != 0u &&
+      (!has_guest_hidden_oids || frame.hidden_world_oids_hash != last_hidden_world_oids_hash)) {
+    auto hidden = std::make_shared<std::vector<uint32_t>>();
+    if (frame.hidden_world_oids && frame.hidden_world_oid_count > 0u) {
+      hidden->assign(frame.hidden_world_oids, frame.hidden_world_oids + frame.hidden_world_oid_count);
+      std::sort(hidden->begin(), hidden->end());
+      hidden->erase(std::unique(hidden->begin(), hidden->end()), hidden->end());
+    }
+    if (auto* sr = scene->showroom()) sr->set_guest_hidden_world_oids(*hidden);
+    backend->set_guest_hidden_oids(std::move(hidden));
+    has_guest_hidden_oids = true;
+    last_hidden_world_oids_hash = frame.hidden_world_oids_hash;
+  }
+  const bool wait_prerace_route = (frame.game_mode == 3u || frame.game_mode == 18u) && frame.race_started == 0u;
+  shift::forzatech_render::sync_active_route(*this, frame.track_id, frame.game_mode, focus_x, focus_z,
+                                             wait_prerace_route);
   scene->request_async_world_stream(backend.get(), focus_x, focus_z, vel_x, vel_z, stream_radius_m);
   const drive::Ground* stream_ground = nullptr;
   bool swapped = false;

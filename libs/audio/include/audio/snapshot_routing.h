@@ -21,6 +21,7 @@ struct RetailMixLevels {
 
   RetailMixLevels() { countdown.fill(1.0f); }
   void load(const std::filesystem::path& game_root);
+  void load_for_title(const std::filesystem::path& game_root, std::string_view game_id);
   float scale(Bus bus, std::string_view gameplay = {}) const;
 };
 

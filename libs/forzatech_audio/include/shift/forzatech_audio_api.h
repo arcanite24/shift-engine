@@ -24,8 +24,10 @@ extern "C" {
 #define SHIFT_AUDIO_API
 #endif
 
-#define SHIFT_FORZATECH_AUDIO_ABI_VERSION 5u
+#define SHIFT_FORZATECH_AUDIO_ABI_VERSION 6u
 #define SHIFT_AUDIO_MAX_EXTRA_ROOTS 8u
+#define SHIFT_AUDIO_CATEGORY_COUNT 22u
+#define SHIFT_AUDIO_GROUP_COUNT 10u
 
 typedef struct ShiftAudioContext ShiftAudioContext;
 
@@ -196,7 +198,18 @@ SHIFT_AUDIO_API void shift_audio_trigger_collision(ShiftAudioContext* ctx, float
                                                    const char* prop_stem);
 SHIFT_AUDIO_API void shift_audio_trigger_landing(ShiftAudioContext* ctx, float impact_speed_mps, float air_time_s,
                                                  const float pos[3], uint8_t surface_hint);
+// Guest-authoritative live mixer category gains & active snapshot groups (ABI v6).
+typedef struct ShiftAudioAuthMixDesc {
+  uint32_t valid;
+  uint32_t category_count;         // 22 categories on FH1 TU4
+  uint32_t group_count;            // 10 snapshot groups on FH1 TU4
+  uint32_t car_dsp_mode;           // 0=Off, 1=Rewind, 2=Countdown, 3=Cockpit
+  float category_gains[22];        // Live clamped product across all active snapshot groups [0..1]
+  int32_t group_snapshot_ids[10];  // Live active snapshot enum ID per group [0..9]
+} ShiftAudioAuthMixDesc;
+
 SHIFT_AUDIO_API void shift_audio_sync_dynamics_snapshots(ShiftAudioContext* ctx, const int32_t group_snapshot_ids[9]);
+SHIFT_AUDIO_API void shift_audio_sync_auth_mix(ShiftAudioContext* ctx, const ShiftAudioAuthMixDesc* mix);
 SHIFT_AUDIO_API void shift_audio_set_dialog_ducking(ShiftAudioContext* ctx, uint8_t active);
 SHIFT_AUDIO_API void shift_audio_set_ambience_state(ShiftAudioContext* ctx, float in_race, float pre_race,
                                                     float camera_type, float crowd_excitement);

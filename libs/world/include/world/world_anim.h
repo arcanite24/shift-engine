@@ -134,14 +134,14 @@ struct SpectatorAnimClip {
 
 struct AnimatedPgeoSubmesh {
   struct Vertex {
-    std::array<float, 3> pos{};
-    std::array<float, 3> normal{0.0f, 1.0f, 0.0f};
+    std::array<float, 3> pos{}, normal{0.0f, 1.0f, 0.0f};
     std::array<float, 2> uv{0.0f, 0.0f};
+    std::array<uint8_t, 4> bone_weights{}, bone_indices{};
   };
   std::vector<Vertex> vertices;
   std::vector<uint16_t> indices;
   int16_t tex_index = -1, mesh_group = -1;
-  bool has_uvs = false, alpha_blend = false;
+  bool has_uvs = false, alpha_blend = false, additive_beam = false, is_skinned = false;
   std::array<float, 3> box_min{}, box_max{};
 };
 
@@ -165,6 +165,7 @@ struct AnimatedPgeoObject {
   std::array<float, 3> box_min{};
   std::array<float, 3> box_max{};
   std::vector<std::string> textures;
+  std::vector<uint32_t> world_tex_ids;  // OEGP +0x40 PVS texture record indices (world kind-4 .pgeo)
   uint32_t gr2_bytes = 0;
   uint32_t geom_bytes = 0;
   float anim_period_sec = 8.0f;
@@ -437,17 +438,14 @@ class AnimatedWorldSystem {
     const AnimatedPgeoObject* obj = nullptr;
     size_t submesh_index = 0;
     float model[16]{};  // column-major game-space transform for centered submesh vertices
-    std::array<uint8_t, 3> primary_rgb{220, 220, 220};
-    std::array<uint8_t, 3> secondary_rgb{220, 220, 220};
-    std::array<uint8_t, 3> accent_rgb{220, 220, 220};
+    std::array<uint8_t, 3> primary_rgb{220, 220, 220}, secondary_rgb{220, 220, 220}, accent_rgb{220, 220, 220};
     std::array<float, 3> bounds_center{0.0f, 0.0f, 0.0f};
-    float bounds_height = 1.0f;
-    float pulse = 1.0f;
+    float bounds_height = 1.0f, pulse = 1.0f;
     AnimatedPgeoCategory category = AnimatedPgeoCategory::kBalloon;
-    bool is_balloon_flame = false;
-    bool is_balloon_basket = false;
-    bool is_stage_light_beam = false;
+    bool is_balloon_flame = false, is_balloon_basket = false, is_stage_light_beam = false;
     uint64_t variant_key = 0, instance_id = 0;
+    const void* skin_bones = nullptr;  // optional pointer to packed PgeoBone32[skin_bone_count]
+    uint16_t skin_bone_count = 0;
   };
 
   // Appends animated world triangles in game-frame coordinates.

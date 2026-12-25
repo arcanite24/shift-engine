@@ -167,7 +167,8 @@ bool has_bundle_record(const shift::vfs::StreamingZipArchive& zip, uint32_t pvs_
   if (!map) return false;
   const auto it = map->find(pvs_record);
   if (it == map->end()) return false;
-  out_is_real_tex = (it->second.width > 4u || it->second.height > 4u);
+  // Retail type-1/type-3 .bundle entries (including 4x4 DXT1/DXN solid textures) are valid GPU bindings across all 8 slots.
+  out_is_real_tex = (it->second.width > 0u && it->second.height > 0u);
   return true;
 }
 

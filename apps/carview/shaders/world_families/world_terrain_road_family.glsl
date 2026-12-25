@@ -1,0 +1,875 @@
+// Retail FH1 terrain (H_BLND/H_VBLND), road (H_ROAD), building/prop (H_DIFF/H_INT),
+// LED flipbook/countdown, unlit driving line, and additive waterfall family.
+
+vec4 eval_world_anim_led(uint flags) {
+  if (draw.tint.w < 0.0) {
+    return vec4(out_rgb(texture(albedo, v_uv0 * draw.tint.xy).rgb * draw.up.w), kLinearOut ? 0.0 : 1.0);
+  }
+    vec3 up_led = normalize(draw.up.xyz);
+    vec3 sun_led = normalize(draw.sun.xyz);
+    highp float t_led = max(frame.env_basis_x.w, 0.0);
+    float mask_rep = clamp(draw.tint.z, 4.0, 128.0);
+    highp vec2 anim_uv = v_uv0;
+    float emissive_boost = 1.35;
+    if (draw.tint.w < 1.5) {
+      // Exact H_DIFF_COUNTDOWN_NOLIGHT_MASKED_1: c360_3=(8,6,8,0.96 s/row), c360_0.z=1.5.
+      highp float t_cd = (frame.dyn_light_meta.w >= 0.0) ? frame.dyn_light_meta.w : t_led;
+      highp float step_f = max(t_cd, 0.0) / 0.96;
+      float row_f = min(floor(step_f), 7.0);
+      anim_uv = vec2(v_uv0.x, fract(v_uv0.y + row_f * 0.125));
+      emissive_boost = 1.50;
+    } else {
+      // Exact H_DIFF_FLIPBOOK_NOLIGHT_MASKED_1: c360_3=(1.0s, 8 cols, 2 rows, 1.0s end pause), c360_0.z=1.2.
+      highp float t_cyc = mod(t_led, 17.0);
+      float frame_f = min(15.0, floor(t_cyc));
+      float col_f = mod(frame_f, 8.0);
+      float row_f = floor(frame_f * 0.125);
+      anim_uv = vec2(fract(v_uv0.x + col_f * 0.125), fract(v_uv0.y + row_f * 0.5));
+      WorldMaterialGpu wmat = world_materials[v_mat_id];
+      emissive_boost = (wmat.c0.z > 0.01) ? wmat.c0.z : 1.20;
+    }
+    vec3 led_rgb = texture(albedo, anim_uv).rgb;
+    vec3 led_col = led_rgb * emissive_boost * draw.up.w;
+    led_col = apply_haze(led_col, v_position, up_led, sun_led);
+    if ((flags & kFlagVertexBlend) != 0u) {
+      float mask_rows = (draw.tint.w < 1.5) ? 24.0 : 20.0;
+      vec3 mask_rgb = texture(layer_b, v_uv0 * vec2(mask_rep, mask_rows)).rgb;
+      led_col *= mask_rgb;
+    }
+    out_color = vec4(out_rgb(led_col), kLinearOut ? 0.0 : 1.0);
+  return vec4(out_rgb(led_col), kLinearOut ? 0.0 : 1.0);
+}
+
+#ifndef OPAQUE_NO_DISCARD
+vec4 eval_world_unlit_overlay(uint flags) {
+    if (draw.params.w > 1.5) {
+      // 1:1 Forza Horizon 1 3D driving/braking line:
+      // Discrete forward-pointing arrowheads (no continuous underlay bar) with retail
+      // green -> golden-yellow -> crimson braking-heat ramp.
+      float t_lo = clamp((v_colour.r - 0.17255) / (0.75294 - 0.17255), 0.0, 1.0);
+      float g_expected = 0.57647 + 0.06667 * t_lo;
+      float t_hi = clamp((g_expected - v_colour.g) / (0.64314 - 0.15294), 0.0, 1.0);
+      float u_heat = 0.5 * (t_lo + t_hi);
+
+      vec3 srgb_green  = vec3(0.14, 0.72, 0.20);
+      vec3 srgb_yellow = vec3(0.94, 0.80, 0.14);
+      vec3 srgb_orange = vec3(0.96, 0.40, 0.08);
+      vec3 srgb_red    = vec3(0.92, 0.12, 0.14);
+
+      vec3 srgb_col = mix(srgb_green, srgb_yellow, smoothstep(0.00, 0.48, u_heat));
+      srgb_col = mix(srgb_col, srgb_orange, smoothstep(0.46, 0.76, u_heat));
+      srgb_col = mix(srgb_col, srgb_red,    smoothstep(0.72, 1.00, u_heat));
+
+      const highp float kChevronPitch = 4.2;   // meters between successive retail FH1 arrowheads
+      const highp float kChevronSweep = 1.65;  // forward arrowhead sweep matched to guest half-width
+      highp float au = abs(v_uv0.x);
+      highp float chev_s = v_uv0.y + au * kChevronSweep;
+      highp float cell_u = chev_s / kChevronPitch;
+      float phase = float(fract(cell_u));
+
+      highp float aa_s = max(fwidth(cell_u), 0.014);
+      float aa_u = float(max(fwidth(v_uv0.x), 0.016));
+
+      float lat_ribbon = 1.0 - smoothstep(0.76 - aa_u, 0.96 + aa_u, au);
+      float back_cut = 0.42 + au * 0.22;
+      float back_edge = smoothstep(back_cut - aa_s, back_cut + aa_s, phase);
+      float front_edge = 1.0 - smoothstep(0.86 - aa_s, 0.92 + aa_s, phase);
+      float chev_raw = back_edge * front_edge;
+      float far_filter = smoothstep(0.22, 0.52, aa_s);
+      float chev_mask = mix(chev_raw, 0.36, far_filter);
+      float chev = chev_mask * lat_ribbon;
+
+      vec3 srgb_lit = mix(srgb_col, min(srgb_col + vec3(0.10, 0.10, 0.08), vec3(1.0)), 0.12 * chev);
+      vec3 lin_col = pow(max(srgb_lit, vec3(0.0)), vec3(2.2));
+      float night_k = clamp(frame.sky_color.w, 0.0, 1.0);
+      float tod_gain = mix(1.32, 0.85, night_k);
+
+      float brake_presence = mix(1.0, 1.18, smoothstep(0.45, 0.90, u_heat));
+      float shape_a = clamp(chev * 0.64 * brake_presence, 0.0, 0.78);
+      float a = shape_a * v_colour.a;
+      vec3 encoded = a > 0.004 ? out_rgb(lin_col * draw.up.w * tod_gain) : vec3(0.0);
+      return vec4(encoded * a, a);
+    } else {
+      vec4 tex_u = ((flags & kFlagTextured) != 0u) ? texture(albedo, v_uv0) : vec4(1.0);
+      vec3 c = pow(v_colour.rgb, vec3(2.2)) * tex_u.rgb;
+      vec3 encoded = out_rgb(c * draw.up.w);
+      float a = v_colour.a * tex_u.a;
+      return vec4(encoded * a, a);
+    }
+
+}
+#endif
+
+vec4 eval_world_terrain_road_family(uint blend, uint flags, WorldMaterialGpu wmat, uint wmf, vec3 up, vec3 sun,
+                                    vec3 view, vec3 n_geom, highp float eye_dist, vec3 sun_col, vec3 sky_col,
+                                    vec3 gnd_col, float shadow_scale, highp vec3 dp1_quad, highp vec3 dp2_quad,
+                                    highp vec2 uv0_dx_quad, highp vec2 uv0_dy_quad, highp float geom_spec_var,
+                                    bool have_early_cutout, vec4 early_cutout_t, float early_a2c_alpha) {
+  vec4 final_out = vec4(0.0);
+  vec4 t;
+  bool use_hex = false;
+  float hex_blend = 0.0;
+  HexTileSample hex_a;
+  vec3 hex_w_a = vec3(1.0, 0.0, 0.0);
+  HexTileSample hex_b;
+  vec3 hex_w_b = vec3(1.0, 0.0, 0.0);
+  highp vec2 uv_b_saved = v_uv0 * draw.tint.zw;
+  float layer_b_w = 0.0;
+  float layer_c_w = 0.0;
+  float layer_a_luma = 0.0, layer_b_luma = 0.0, layer_c_luma = 0.0;
+  float road_spec_mod = 1.0;
+  float road_noise_luma = -1.0;
+  float a2c_alpha = 1.0;
+  if ((flags & kFlagTextured) != 0u) {
+    // Retail FH1 uses authored .rmb.bin multi-layer tiling (no synthetic hex-tiling).
+    const bool hex_global = false;
+    highp vec2 uv_a = v_uv0 * draw.tint.xy;
+    if (hex_global) {
+      highp vec2 uv_a_dx = uv0_dx_quad * draw.tint.xy;
+      highp vec2 uv_a_dy = uv0_dy_quad * draw.tint.xy;
+      t = textureGrad(albedo, uv_a, uv_a_dx, uv_a_dy);
+    } else {
+#ifndef OPAQUE_NO_DISCARD
+      t = (kWorldPassMode == 2 && have_early_cutout)
+              ? early_cutout_t
+              : (((flags & kFlagBillboard) != 0u) ? sample_albedo_clamp(uv_a) : texture(albedo, uv_a));
+#else
+      t = texture(albedo, uv_a);
+#endif
+    }
+    layer_a_luma = dot(t.rgb, vec3(0.3333));
+    if (kWorldPassMode != 2 && (flags & (kFlagVertexBlend | kFlagSplat)) != 0u) {
+      highp vec2 uv_b = v_uv0 * draw.tint.zw;
+      uv_b_saved = uv_b;
+      vec4 b = texture(layer_b, uv_b);
+      layer_b_luma = dot(b.rgb, vec3(0.3333));
+      if ((flags & kFlagSplat) != 0u) {
+        vec4 sp = texture(splat_map, v_uv1);
+        layer_b_w = clamp(((wmf & kWmfSplatGreen) != 0u) ? sp.g : sp.r, 0.0, 1.0);
+        t = mix(t, b, layer_b_w);
+        if ((flags & kFlagLayerC) != 0u) {
+          highp vec2 tc = unpackHalf2x16(floatBitsToUint(draw.params.w));
+          if (abs(tc.x) < 1e-4) tc.x = draw.tint.z;
+          if (abs(tc.y) < 1e-4) tc.y = draw.tint.w;
+          vec4 c = texture(layer_c, v_uv0 * tc);
+          layer_c_luma = dot(c.rgb, vec3(0.3333));
+          float wc = clamp(sp.g * c.a, 0.0, 1.0);
+          layer_c_w = wc;
+          t = mix(t, c, wc);
+        }
+      } else {
+        vec2 rn_rg = vec2(0.5);
+        bool has_road_noise = false;
+        if (!kEnvProbe && (!kMobileFast || eye_dist < 50.0) && (flags & kFlagRoad) != 0u &&
+            (flags & kFlagAuxSplat) != 0u && (wmf & kWmfRoadNoise) != 0u) {
+          highp vec2 noise_tile = ((wmf & kWmfHasRoadC4) != 0u) ? wmat.c1.zw : vec2(0.5);
+          vec4 rn_s = texture(splat_map, v_uv0 * noise_tile);
+          rn_rg = rn_s.rg;
+          road_noise_luma = dot(rn_s.rgb, vec3(0.299, 0.587, 0.114));
+          has_road_noise = true;
+        }
+        if ((wmf & kWmfHasRoadC4) != 0u) {
+          float n_term_b = has_road_noise ? (wmat.c4.y * (rn_rg.r - 0.5)) : 0.0;
+          layer_b_w = clamp(0.5 + wmat.c4.x * (v_colour.r - 0.5) + n_term_b, 0.0, 1.0);
+        } else {
+          float raw_b = clamp(v_colour.r, 0.0, 1.0);
+          float noise_edge = has_road_noise ? ((road_noise_luma - 0.5) * 1.15) : 0.0;
+          float edge_mask_b = smoothstep(0.0, 0.08, raw_b) * (1.0 - smoothstep(0.92, 1.0, raw_b));
+          float sharp_b = has_road_noise ? clamp(0.5 + (raw_b - 0.5) * 2.4 + noise_edge, 0.0, 1.0) : raw_b;
+          layer_b_w = mix(raw_b, sharp_b, edge_mask_b);
+        }
+        t = mix(t, b, layer_b_w);
+        if ((flags & kFlagLayerC) != 0u) {
+          highp vec2 tc = unpackHalf2x16(floatBitsToUint(draw.params.w));
+          if (abs(tc.x) < 1e-4) tc.x = draw.tint.z;
+          if (abs(tc.y) < 1e-4) tc.y = draw.tint.w;
+          vec4 c = texture(layer_c, v_uv0 * tc);
+          layer_c_luma = dot(c.rgb, vec3(0.3333));
+          if ((wmf & kWmfHasRoadC4) != 0u) {
+            float n_term_c = has_road_noise ? (wmat.c4.w * (rn_rg.g - 0.5)) : 0.0;
+            layer_c_w = clamp(0.5 + wmat.c4.z * (v_colour.g - 0.5) + n_term_c, 0.0, 1.0);
+          } else {
+            float raw_c = clamp(v_colour.g, 0.0, 1.0);
+            float noise_edge = has_road_noise ? ((road_noise_luma - 0.5) * 1.15) : 0.0;
+            float edge_mask_c = smoothstep(0.0, 0.08, raw_c) * (1.0 - smoothstep(0.92, 1.0, raw_c));
+            float sharp_c = has_road_noise ? clamp(0.5 + (raw_c - 0.5) * 2.4 + noise_edge, 0.0, 1.0) : raw_c;
+            layer_c_w = mix(raw_c, sharp_c, edge_mask_c);
+          }
+          if ((wmf & kWmfVblndOvly) != 0u) layer_c_w *= c.a;
+          t = mix(t, c, layer_c_w);
+        }
+      }
+    }
+    if (kWorldPassMode != 2 && !kEnvProbe && (flags & kFlagRoad) != 0u) {
+      if ((flags & kFlagAuxSplat) != 0u && (wmf & kWmfRoadNoise) != 0u && (!kMobileFast || eye_dist < 50.0)) {
+        highp vec2 noise_tile = ((wmf & kWmfHasRoadC4) != 0u) ? wmat.c1.zw : vec2(0.5);
+        float rn_spec = (road_noise_luma >= 0.0)
+                            ? road_noise_luma
+                            : dot(texture(splat_map, v_uv0 * noise_tile).rgb, vec3(0.299, 0.587, 0.114));
+        road_spec_mod *= mix(0.88, 1.12, rn_spec);
+      }
+      if (((wmf & (kWmfRoadModulate | kWmfFm3RoadModulate)) != 0u) && (!kMobileFast || eye_dist < 85.0)) {
+        highp vec2 mod_tile = ((wmf & kWmfRoadModulate) != 0u) ? wmat.c2.xy : vec2(1.0);
+        vec3 r_mod = texture(spec_map, v_uv1 * mod_tile).rgb;
+        if ((wmf & kWmfRoadModulate) != 0u) {
+          float mod_w = clamp(v_colour.b, 0.0, 1.0);
+          t.rgb *= mix(vec3(1.0), r_mod, mod_w);
+          road_spec_mod *= mix(1.0, r_mod.g, mod_w);
+        } else {
+          t.rgb *= clamp(mix(vec3(0.72), vec3(1.24), r_mod), vec3(0.66), vec3(1.28));
+          road_spec_mod *= mix(0.82, 1.18, dot(r_mod, vec3(0.3333)));
+        }
+      }
+    }
+    if ((flags & kFlagVertexLit) != 0u) {
+      if ((flags & kFlagRoad) != 0u) {
+        vec3 paint_lin = max(v_colour.rgb, vec3(0.0));
+        float p_lum = dot(paint_lin, vec3(0.299, 0.587, 0.114));
+        vec3 paint_soft = mix(vec3(p_lum), paint_lin, 0.72);
+        float tex_l = dot(t.rgb, vec3(0.299, 0.587, 0.114));
+        float grain = clamp(tex_l * 2.4 + 0.42, 0.55, 1.38);
+        t.rgb = mix(t.rgb * 1.15, paint_soft * grain * 1.05, 0.82);
+      } else {
+        vec3 vc = max(v_colour.rgb, vec3(0.0));
+        t.rgb *= (blend == kCoverage) ? clamp(pow(vc, vec3(0.95)) * 1.20, vec3(0.0), vec3(1.18))
+                                      : (kMobileFast ? (vc * vc) : pow(vc, vec3(2.2)));
+      }
+    }
+  } else if ((flags & kFlagVertexLit) != 0u) {
+    vec3 vc = max(v_colour.rgb, vec3(0.0));
+    t = vec4((kMobileFast ? (vc * vc) : pow(vc, vec3(2.2))) * draw.tint.rgb, v_colour.a);
+  } else {
+    t = vec4(draw.tint.rgb, 1.0);
+  }
+#ifndef OPAQUE_NO_DISCARD
+  // Additive world effects: ADD_DIFF_OPAC_RGBA waterfalls/foam (tagged kFlagVertexBlend) scroll
+  // vertically and react to TOD sky/sun light, while DIFF_GLOW_* glow cards stay static & unlit.
+  // Additive blending (SRC + DST) attenuates by fog transmittance only—never adds in-scattered fog.
+  if ((kWorldPassMode == 3 || kWorldPassMode == 5) && blend == kAdditive) {
+    vec4 add_col = t;
+    float add_alpha = ((flags & kFlagTextured) != 0u) ? (add_col.a * v_colour.a) : (add_col.a * 1.85);
+    if ((flags & kFlagTextured) != 0u && draw.params.w > 1.5) {
+      // Retail animated .pgeo additive light beam (blend SRC_ALPHA, ONE):
+      // L = ambient(c221) + sat(dot(N, sunDir)) * sun(c251), near fade (2.0..6.0 m).
+      vec3 beam_lit = frame.ambient_color.rgb + max(dot(n_geom, sun), 0.0) * sun_col;
+      add_col.rgb *= beam_lit;
+      add_alpha *= clamp((float(eye_dist) - 2.0) * 0.25, 0.0, 1.0);
+    } else if ((flags & kFlagTextured) != 0u && (flags & kFlagVertexBlend) != 0u && (flags & kFlagBillboard) == 0u) {
+      highp float t_sec = frame.env_basis_x.w;
+      highp vec2 scroll_period = ((wmf & kWmfAddScroll) != 0u) ? wmat.c0.xy : vec2(1.0, -1.28);
+      highp vec2 q_scr = vec2(t_sec) / scroll_period;
+      highp vec2 scr = sign(q_scr) * fract(abs(q_scr));
+      vec4 f1 = texture(albedo, v_uv0 + scr);
+      vec4 op = texture(layer_b, v_uv0);
+      float sun_l = dot(sun_col, vec3(0.2126, 0.7152, 0.0722));
+      float amb_l = dot(0.7 * sky_col + 0.3 * gnd_col, vec3(0.2126, 0.7152, 0.0722));
+      vec3 t_lit = max(clamp(mix(sun_col, vec3(sun_l), 0.5) + vec3(amb_l), vec3(0.0), vec3(1.0)),
+                       vec3(0.55 * clamp(frame.sky_color.w, 0.0, 1.0)));
+      add_col = vec4(f1.rgb * v_colour.rgb * t_lit, clamp(op.a < 0.99 ? op.a : dot(op.rgb, vec3(0.3333)), 0.0, 1.0));
+      add_alpha = add_col.a * v_colour.a;
+    }
+    vec3 add_lin = add_col.rgb * add_alpha * draw.up.w * haze_transmittance(v_position, up);
+    final_out = vec4(out_rgb(add_lin), 0.0);
+  } else {
+  // Execute cutout alpha-test & exact A2C zero-coverage discard BEFORE normal mapping, shadows,
+  // specular, SSS, headlights, and fog (cuts ~30-40% of transparent foliage/tree fringe shading
+  // with bit-identical final coverage). Compute fwidth(t.a) BEFORE discard for valid 2x2 derivatives.
+  if ((kWorldPassMode == 2 || kWorldPassMode == 3) && blend == kCoverage) {
+    if (kWorldPassMode == 2 && have_early_cutout) {
+      a2c_alpha = early_a2c_alpha;
+    } else {
+      float a_fw = clamp(max(fwidth(t.a), 1e-4), 0.055, 0.22);
+      a2c_alpha = (t.a >= 0.88) ? 1.0 : clamp((t.a - 0.42) / a_fw + 0.5, 0.0, 1.0);
+      if (((flags & kFlagAlphaTest) != 0u && t.a < 0.42) || a2c_alpha <= 0.004) discard;
+    }
+  }
+  // Retail TREE_BILLBOARD tint: exact 2.0 * COLOR0.rgb without dark-crushing ridge conifers.
+  if ((flags & kFlagBillboard) != 0u) {
+    t.rgb *= 2.0 * max(v_colour.rgb, vec3(0.0));
+  }
+#endif
+
+  vec3 n = n_geom;
+  bool spec_slot_is_norm_b = (wmf & kWmfSpecIsNormB) != 0u;
+  vec4 nm_sample_cached = vec4(0.5, 0.5, 0.0, 1.0);
+  bool have_nm_sample = false;
+  if (!kEnvProbe && !(kMobileFast && kWorldPassMode == 2) && (flags & kFlagNormalMap) != 0u &&
+      (flags & kFlagBillboard) == 0u && draw.params.z < 0.5) {
+    highp float nm_near = kMobileFast ? ((kWorldPassMode == 2) ? 6.0 : ((flags & kFlagRoad) != 0u ? 18.0 : 16.0))
+                                      : ((flags & kFlagRoad) != 0u ? 95.0 : 75.0);
+    highp float nm_far = kMobileFast ? ((kWorldPassMode == 2) ? 12.0 : ((flags & kFlagRoad) != 0u ? 32.0 : 28.0))
+                                     : ((flags & kFlagRoad) != 0u ? 165.0 : 130.0);
+    float fade_nm = 1.0 - smoothstep(nm_near, nm_far, eye_dist);
+    if (fade_nm > 0.001) {
+      highp vec2 nm_uv = v_uv0 * draw.tint.xy;
+      bool use_vtan = abs(v_tangent.w) > 0.5;
+#ifdef OPAQUE_NO_DISCARD
+      const bool defer_nm_deriv = kMobileFast || !kEnableHexTiling;
+      highp vec3 nm_dp1 = (!use_vtan && defer_nm_deriv) ? dFdx(v_position) : dp1_quad;
+      highp vec3 nm_dp2 = (!use_vtan && defer_nm_deriv) ? dFdy(v_position) : dp2_quad;
+      highp vec2 uv0_dx_nm = (!use_vtan && defer_nm_deriv) ? dFdx(v_uv0) : uv0_dx_quad;
+      highp vec2 uv0_dy_nm = (!use_vtan && defer_nm_deriv) ? dFdy(v_uv0) : uv0_dy_quad;
+#else
+      highp vec3 nm_dp1 = dp1_quad;
+      highp vec3 nm_dp2 = dp2_quad;
+      highp vec2 uv0_dx_nm = uv0_dx_quad;
+      highp vec2 uv0_dy_nm = uv0_dy_quad;
+#endif
+      highp vec2 nm_dx = uv0_dx_nm * draw.tint.xy;
+      highp vec2 nm_dy = uv0_dy_nm * draw.tint.xy;
+      bool is_anim_flag_dual_nm = ((wmf & (1u << 21u)) != 0u) && spec_slot_is_norm_b;
+      vec2 nm_dxy;
+      if (is_anim_flag_dual_nm) {
+        // Retail ANIM_FLAG_DIFF_SPEC_NORM_3_LM (#1961): dual DXN normals (s1 scrolling, s2 rotating) via Overlay blend.
+        float t_flag = frame.env_basis_x.w;
+        vec2 uv_a = v_uv0 * wmat.c1.xy + vec2(0.0, t_flag * wmat.c1.z);
+        float ang_b = fract(t_flag * wmat.c1.w * 0.15915494) * 6.2831853 - 3.14159265;
+        float ca = cos(ang_b), sa = sin(ang_b);
+        vec2 uv_b_base = v_uv0 * wmat.c2.xy;
+        vec2 uv_b = vec2(uv_b_base.x * ca - uv_b_base.y * sa, uv_b_base.x * sa + uv_b_base.y * ca);
+        vec2 na = texture(normal_map, uv_a).xy;
+        vec2 nb = texture(spec_map, uv_b).xy;
+        vec2 ov = mix(2.0 * na * nb, 1.0 - 2.0 * (1.0 - na) * (1.0 - nb), step(0.5, nb));
+        nm_dxy = ov * 2.0 - 1.0;
+      } else {
+        nm_sample_cached = texture(normal_map, nm_uv);
+        have_nm_sample = true;
+        nm_dxy = nm_sample_cached.xy * 2.0 - 1.0;
+      }
+      vec3 np = use_vtan ? perturb_normal_tangent(n_geom, v_tangent, nm_dxy)
+                         : perturb_normal_dxy_dp_duv(n_geom, nm_dp1, nm_dp2, nm_dx, nm_dy, nm_dxy);
+      float nm_strength = is_anim_flag_dual_nm
+                              ? clamp(wmat.c2.z * 0.5, 0.05, 1.0)
+                              : (((wmf & kWmfHasNormalStr) != 0u) ? clamp(wmat.c3.z, 0.05, 2.0) : 0.78);
+      if ((wmf & kWmfNm1Only) != 0u) {
+        nm_strength *= (1.0 - layer_b_w) * (1.0 - layer_c_w);
+      }
+      if (spec_slot_is_norm_b && !is_anim_flag_dual_nm && layer_b_w > 0.01) {
+        vec2 nm_b_dxy = texture(spec_map, uv_b_saved).xy * 2.0 - 1.0;
+        vec3 np_b = use_vtan
+                        ? perturb_normal_tangent(n_geom, v_tangent, nm_b_dxy)
+                        : perturb_normal_dxy_dp_duv(n_geom, nm_dp1, nm_dp2, uv0_dx_nm * draw.tint.zw,
+                                                    uv0_dy_nm * draw.tint.zw, nm_b_dxy);
+        highp vec3 np_m = mix(vec3(np), vec3(np_b), layer_b_w);
+        highp float np_l2 = dot(np_m, np_m);
+        np = np_l2 > 1e-6 ? vec3(np_m * inversesqrt(np_l2)) : n_geom;
+      }
+      if (!spec_slot_is_norm_b && (flags & kFlagRoad) != 0u && (layer_b_w > 0.01 || layer_c_w > 0.01)) {
+        nm_strength *= mix(1.0, 0.58, layer_b_w) * mix(1.0, 0.45, layer_c_w);
+      }
+      highp vec3 n_m = mix(vec3(n_geom), vec3(np), fade_nm * nm_strength);
+      highp float n_l2 = dot(n_m, n_m);
+      n = n_l2 > 1e-6 ? vec3(n_m * inversesqrt(n_l2)) : n_geom;
+    }
+  }
+
+  // TrackSettings.xml TrackLightMapParams (scale, bias & AO floor) default from Frame UBO
+  // so ALL _LM/_AO draws (including H_ROAD*_LM and H_BLND3*_LM) honor TrackSettings.xml.
+  float lm_scale = frame.track_lightmap_params.x > 0.01 ? frame.track_lightmap_params.x : 1.4;
+  float lm_bias = max(frame.track_lightmap_params.y, 0.0);
+  float ao_floor = clamp(frame.track_lightmap_params.z, 0.0, 0.5);
+  float refl_strength = 0.0;
+  if ((flags & (kFlagLayerC | kFlagRoad | kFlagVertexFade | kFlagWater | kFlagBillboard)) == 0u) {
+    vec2 lmp = unpackHalf2x16(floatBitsToUint(draw.params.w));
+    if (lmp.y < -0.01 && lmp.y >= -4.5) {
+      refl_strength = -lmp.y;
+      if ((flags & kFlagLightMap) != 0u && lmp.x > 0.01 && lmp.x <= 6.0) lm_scale = lmp.x;
+    } else if ((flags & kFlagLightMap) != 0u && lmp.x > 0.01 && lmp.x <= 6.0) {
+      lm_scale = lmp.x;
+      if (lmp.y >= 0.0 && lmp.y <= 0.5) ao_floor = lmp.y;
+    }
+  }
+  float ndl = max(dot(n, sun), 0.0);
+  bool is_road_pix = (kWorldPassMode != 2) && (flags & kFlagRoad) != 0u && (flags & kFlagBillboard) == 0u;
+  int dyn_cap = kMobileFast ? 2 : 6;
+  int dyn_count = clamp(int(frame.dyn_light_meta.x + 0.5), 0, dyn_cap);
+  // Skip 4K spec_map fetch on back-facing matte non-road pixels when no dynamic point lights are active.
+  bool need_spec_mask =
+      is_road_pix || refl_strength > 0.01 || ndl > 0.0 || (!kEnvProbe && !kWorldDayOnly && dyn_count > 0);
+
+  float spec_mask = 0.0;
+  bool has_real_spec = !kEnvProbe && !(kMobileFast && kWorldPassMode == 2) && (flags & kFlagSpecMap) != 0u &&
+                       !spec_slot_is_norm_b && (flags & kFlagBillboard) == 0u &&
+                       !(kMobileFast && (flags & (kFlagVertexBlend | kFlagSplat)) != 0u && (flags & kFlagNormalMap) != 0u) &&
+                       (!kMobileFast || ((flags & kFlagRoad) != 0u) || eye_dist < 48.0);
+  if (has_real_spec && need_spec_mask) {
+    highp vec2 sp_uv = v_uv0 * draw.tint.xy;
+    vec4 sp_sample;
+    if (kEnableHexTiling && !kMobileFast && (frame.shadow_bias.z > 0.5) && use_hex) {
+      highp vec2 sp_dx = uv0_dx_quad * draw.tint.xy;
+      highp vec2 sp_dy = uv0_dy_quad * draw.tint.xy;
+      SAMPLE_HEX_TILE_WEIGHTED(spec_map, hex_a, sp_dx, sp_dy, hex_w_a, sp_sample);
+      if (hex_blend < 0.999) {
+        sp_sample = mix(textureGrad(spec_map, sp_uv, sp_dx, sp_dy), sp_sample, hex_blend);
+      }
+    } else {
+      sp_sample = (kMobileFast || !kEnableHexTiling)
+                      ? texture(spec_map, sp_uv)
+                      : textureGrad(spec_map, sp_uv, uv0_dx_quad * draw.tint.xy, uv0_dy_quad * draw.tint.xy);
+    }
+    spec_mask = sp_sample.g;
+  } else if (need_spec_mask && !kEnvProbe && spec_slot_is_norm_b && (flags & kFlagNormalMap) != 0u && (flags & kFlagBillboard) == 0u) {
+    spec_mask = have_nm_sample ? nm_sample_cached.b : texture(normal_map, v_uv0 * draw.tint.xy).b;
+  }
+
+  // FH1 terrain/world AO at TEXCOORD2 (v_uv2, separate from Splat uv1): ao_floor + (1 - ao_floor) * AO.g.
+  float ao = 1.0;
+  if ((flags & kFlagAoMap) != 0u && (flags & kFlagBillboard) == 0u) {
+    ao = ao_floor + (1.0 - ao_floor) * texture(ao_map, v_uv2).g;
+  }
+
+  float raw_shade = 1.0;
+  bool is_bb_shadow = (flags & kFlagBillboard) != 0u;
+  bool is_flag_cloth = (blend != kCoverage) && ((flags & kFlagAnimFlag) != 0u) && ((flags & kFlagGrass) == 0u);
+  bool is_foliage_mat = ((wmf & kWmfFoliage) != 0u) || ((flags & kFlagGrass) != 0u);
+  // Retail TREE_DIFF_OPAC_DIRLIGHT_2_2SD PS [4]/[5] has no shadow-map sampler and VS [0] uses smoothstep half-Lambert.
+  bool is_3d_tree = is_foliage_mat && !is_bb_shadow && !is_flag_cloth && (blend == kCoverage);
+  bool is_fol_soft = is_bb_shadow || ((flags & kFlagAnimFlag) != 0u) || is_foliage_mat;
+  highp float sh_dist_lim = (kMobileFast && !kThreeCascades) ? 140.0 : 420.0;
+  if (!is_3d_tree && !is_bb_shadow && shadow_scale > 0.001 && ndl > 0.0 &&
+      (!kMobileFast || kThreeCascades || eye_dist < sh_dist_lim)) {
+    // Tree billboard cards, alpha-cutout foliage (world_coverage_, kWorldPassMode == 2), and
+    // wind-animated flags (offset along sun/up so waving cloth never self-shadows its static CSM plane)
+    // use 1-tap hardware bilinear compare; solid world opaque geometry uses full 4-tap PCF.
+    // Tree billboard cards sample terrain shadow at ground base (v_position - v_tree_rel) so
+    // neighboring X-card shadow planes never project razor-sharp vertical seams onto flat quads.
+    vec3 sh_pos = is_flag_cloth ? (v_position + up * 0.35 + sun * 0.25)
+                                : (is_bb_shadow ? (v_position - v_tree_rel) : v_position);
+    float s_val = sun_shadow(sh_pos, (is_bb_shadow || is_flag_cloth) ? up : n_geom,
+                             !is_bb_shadow && !is_flag_cloth && blend != kCoverage,
+                             (kWorldPassMode == 2) || (blend == kCoverage) || is_bb_shadow || is_flag_cloth ||
+                                 (kMobileFast && eye_dist > 24.0));
+    raw_shade = is_flag_cloth ? mix(0.62, 1.0, s_val) : s_val;
+  }
+  mediump float shade = mix(1.0, raw_shade, shadow_scale);
+  mediump float ibl_amb = frame.sun_color.w >= 0.0 ? max(frame.car_light_top.w, 0.01) : 1.0;
+  // Q110 daylight/night luma parity: pure hemisphere ambient (props use 0.7*sky + 0.3*ground;
+  // terrain/roads interpolate ground->sky by normal up-dot) with cast-shadow grounding.
+  bool is_prop_pix = (flags & (kFlagLodNear | kFlagLodFar | kFlagLodOne)) != 0u && (flags & kFlagBillboard) == 0u;
+  bool is_tree_trunk = ((wmf & kWmfFoliage) != 0u) && (blend == kOpaque) && !is_bb_shadow && !is_flag_cloth;
+  bool is_veg_pix = (is_fol_soft || is_foliage_mat) && !is_flag_cloth;
+  mediump vec3 prop_amb = frame.emissive_switch.y > 0.5 ? frame.ambient_color.rgb : (0.70 * sky_col + 0.30 * gnd_col);
+  // Retail TREE_DIFF_OPAC_DIRLIGHT_2_2SD & DIFF_TREEBEND_1 use c221 (ambColor) verbatim.
+  mediump vec3 hemi_amb = ((is_3d_tree || is_tree_trunk) && frame.emissive_switch.y > 0.5)
+                              ? frame.ambient_color.rgb
+                              : (is_veg_pix
+                                     ? (0.64 * sky_col + 0.36 * gnd_col)
+                                     : ((is_prop_pix || is_flag_cloth)
+                                            ? prop_amb
+                                            : mix(gnd_col, sky_col, 0.5 + 0.5 * dot(n, up))));
+  mediump float night_amb_w = clamp(frame.fog_scatter_range.z, 0.0, 1.0);
+  // World night Light_Map (slot 7): sums into diffuse irradiance BEFORE multiplying by albedo.
+  // c3.w (emissive_force) encoded in fractional part of draw.params.z enables daytime interior/sign glow.
+  float emissive_force = clamp((draw.params.z - floor(draw.params.z + 0.01)) / 0.45, 0.0, 1.0);
+  bool has_lm = (flags & kFlagLightMap) != 0u;
+  bool has_em = (flags & kFlagEmissiveMap) != 0u;
+  mediump vec3 lm_irrad = vec3(0.0);
+  if (has_lm) {
+    float lm_gain = max(frame.fog_scatter_range.z, emissive_force);
+    if (lm_gain > 0.002) {
+      lm_irrad = max(sample_light_map_clamp(v_uv2).rgb * lm_scale + vec3(lm_bias), vec3(0.0)) * lm_gain;
+    }
+  }
+  // Opaque H_BLND* / H_ROAD* / non-decal H_VBLND* and H_VBLND_*_OPAC* preserve authored COLOR0.a^2 darkening
+  // (verified H_VBLND_NORM_MASK_OPAC_BIAS_LM[#4] r5.w*r5.w and Festival plaza / Dam decks).
+  bool is_terrain_or_road = ((blend == kOpaque) &&
+                             ((flags & (kFlagSplat | kFlagRoad | kFlagVertexBlend)) != 0u) &&
+                             ((flags & (kFlagVertexFade | kFlagBillboard | kFlagWater | kFlagVertexLit | kFlagAnimFlag)) == 0u)) ||
+                            ((wmf & kWmfVblndOpac) != 0u);
+  float vcol_a_dark = (is_terrain_or_road && v_colour.a < 0.995) ? (v_colour.a * v_colour.a) : 1.0;
+  mediump vec3 albedo_shaded = t.rgb * vcol_a_dark;
+  // Retail TREE_DIFF_OPAC_DIRLIGHT_2_2SD VS (Draw #1514/#1525):
+  //   3D spherical radial canopy normal normalize(x, y - vc5.x, z), smoothstep half-Lambert s = h*h*(3-2*h),
+  //   3D ellipsoidal core AO ao_1 = (1 - vc8.w) + vc8.w * sat(sqrt(x^2 + z^2 + ((y - vc5.x)/vc9.x)^2) / vc9.y)^2,
+  //   applied twice (VS oTexCoord1.xyz *= ao_1 AND PS tex.rgb *= oTexCoord1.w -> ao^2).
+  // Retail DIFF_TREEBEND_1 VS+PS (Draw #1515/#1526):
+  //   c221 * c360_1.x ambient, height power pow(sat(y / vc3.z), c360_3.y) * half-Lambert, single-power ellipsoidal AO.
+  bool is_driver_pix = (flags & kFlagDriver) != 0u;
+  mediump float tree_ao = 1.0;
+  mediump float tree_amb_w = 1.0;
+  mediump float tree_sun_w = 1.0;
+  mediump float ndl_eff = ndl;
+  if (is_3d_tree || is_tree_trunk) {
+    highp vec3 tree_rel = v_tree_rel;
+    highp float tree_y = dot(tree_rel, vec3(up));
+    highp vec3 tree_xz = tree_rel - vec3(up) * tree_y;
+    highp float dy_c = tree_y - wmat.c1.z;
+    if (is_3d_tree) {
+      highp vec3 tree_sph = tree_xz + vec3(up) * dy_c;
+      highp float sph_l2 = dot(tree_sph, tree_sph);
+      vec3 tree_n = (sph_l2 > 1e-4) ? vec3(tree_sph * inversesqrt(sph_l2)) : up;
+      mediump float tree_h = clamp(0.5 + 0.5 * dot(tree_n, sun), 0.0, 1.0);
+      ndl_eff = tree_h * tree_h * (3.0 - 2.0 * tree_h);
+    } else {
+      float h_scale = max(wmat.c4.z, 0.5);
+      float h_pow = (wmat.c3.y > 0.01) ? clamp(wmat.c3.y, 0.05, 4.0) : 0.8;
+      float h_fade = (dot(tree_rel, tree_rel) > 0.01) ? pow(clamp(float(tree_y) / h_scale, 0.0, 1.0), h_pow) : 1.0;
+      ndl_eff = clamp(dot(n, sun) * 0.5 + 0.5, 0.0, 1.0) * h_fade;
+    }
+    tree_amb_w = clamp(wmat.c1.x, 0.0, 2.0);
+    tree_sun_w = clamp(wmat.c1.y, 0.0, 2.0);
+    float ao_str = clamp(wmat.c5.w, 0.0, 1.0);
+    if (ao_str > 0.001 && dot(tree_rel, tree_rel) > 0.01) {
+      float dy_s = float(dy_c) / max(wmat.c1.w, 0.1);
+      float ell_d = sqrt(float(dot(tree_xz, tree_xz)) + dy_s * dy_s);
+      float ao_lin = clamp(ell_d / max(wmat.c5.z, 0.1), 0.0, 1.0);
+      float ao_1 = (1.0 - ao_str) + ao_str * (ao_lin * ao_lin);
+      tree_ao = is_3d_tree ? (ao_1 * ao_1) : ao_1;
+    }
+  }
+  mediump vec3 light = (sun_col * (ndl_eff * tree_sun_w) * shade + hemi_amb * tree_amb_w) * (ao * tree_ao) + lm_irrad;
+  if (is_flag_cloth) {
+    // Retail ANIM_FLAG_DIFF_SPEC_NORM_3_LM PS (Draw #2124):
+    //   sunColor * (c360_0.x + (1 - c360_0.x) * sat(N.L) * shadow) + ambColor, scaled by c360_0.y on back face.
+    float flag_c0x = ((wmf & (1u << 21u)) != 0u) ? clamp(wmat.c0.x, 0.05, 1.0) : 0.50;
+    float flag_c0y = ((wmf & (1u << 21u)) != 0u) ? clamp(wmat.c0.y, 0.10, 1.0) : 0.80;
+    float flag_ndl = clamp(dot(n, sun), 0.0, 1.0) * shade;
+    mediump vec3 flag_irrad = sun_col * (flag_c0x + (1.0 - flag_c0x) * flag_ndl) + prop_amb;
+    mediump float flag_side = gl_FrontFacing ? 1.0 : flag_c0y;
+    light = flag_irrad * (flag_side * ao) + lm_irrad;
+  }
+#ifndef GPU_DRIVEN
+  if (is_driver_pix) {
+    // draw.params.z < 0.5: cockpit hands (DriverHands/DiffNormSpec.fxobj).
+    // draw.params.z >= 0.5: exterior seated driver (CCarDriverModel PS#12, Draw #1736:
+    // closed_cab=1 -> DriverAmbient 0.015 + roof_occ 1-saturate(N.y) + dir_scale 0.80;
+    // open_cab=2 -> DriverOpenAmbient 0.035; zero shadow floor min(saturate((sh-0.3)/0.7), sh)).
+    if (draw.params.z >= 0.5) {
+      bool closed_cab = (draw.params.z < 1.5);
+      mediump float drv_amb_c = closed_cab ? 0.015 : 0.035;
+      mediump float roof_occ = closed_cab ? (1.0 - clamp(dot(n, up), 0.0, 1.0)) : 1.0;
+      mediump float dir_scale = closed_cab ? 0.80 : 1.0;
+      mediump float drv_sh = min(clamp((shade - 0.30) / 0.70, 0.0, 1.0), shade);
+      light = (sun_col * ndl * dir_scale * drv_sh + vec3(drv_amb_c * (1.0 - 0.85 * night_amb_w))) * roof_occ;
+    } else {
+      mediump float drv_sh = mix(0.43, 1.0, shade);
+      mediump float drv_wrap = clamp((dot(n, sun) + 0.20) / 1.20, 0.0, 1.0);
+      mediump float drv_sss = smoothstep(0.0, 0.30, drv_wrap) * (1.0 - smoothstep(0.30, 0.85, drv_wrap));
+      mediump vec3 drv_amb = max(hemi_amb, vec3(0.035) * (1.0 - 0.85 * night_amb_w));
+      light = (sun_col * 0.80 * drv_sh) * (vec3(drv_wrap) + drv_sss * vec3(0.15, 0.0, 0.0)) + drv_amb;
+    }
+  }
+#endif
+  mediump vec3 colour = albedo_shaded * light * draw.up.w;
+
+  // Per-material Blinn-Phong sun specular: H_ROAD asphalt glossiness & SpecularMap modulation,
+  // preserving distinct Layer B/C roughness/specular contrast on H_ROAD_DIFF2/3 and H_BLND2/3.
+  // Only evaluate road/refl/terrain specular helpers inside their respective guards (zero wasted
+  // divisions or sqrt on matte rocks, buildings, foliage, and billboards).
+  float surf_gloss = 0.0;
+  float road_layer_spec = 0.0;
+  float road_layer_gloss = 1.0;
+  if (is_road_pix) {
+    float road_edge_fade = (blend == kAlpha) ? (1.0 - clamp(v_colour.b, 0.0, 1.0)) : 1.0;
+    if ((wmf & kWmfHasC5Spec) != 0u) {
+      float s_ab = mix(layer_a_luma * wmat.c5.x, layer_b_luma * wmat.c5.y, layer_b_w);
+      float s_abc = mix(s_ab, layer_c_luma * wmat.c5.z, layer_c_w);
+      road_layer_spec = clamp(s_abc * 0.55, 0.0, 2.0) * road_edge_fade;
+      road_layer_gloss = mix(1.0, 0.60, layer_b_w) * mix(1.0, 0.40, layer_c_w);
+    } else {
+      road_layer_spec = mix(1.0, 0.56, layer_b_w) * mix(1.0, 0.36, layer_c_w) * road_edge_fade;
+      road_layer_gloss = mix(1.0, 0.50, layer_b_w) * mix(1.0, 0.32, layer_c_w);
+    }
+    if (kEnableSsr) surf_gloss = clamp((0.06 + 0.14 * spec_mask) * road_spec_mod * road_layer_spec, 0.02, 0.22);
+  }
+  float refl_mask = 0.0;
+  if ((kWorldPassMode != 2) && refl_strength > 0.01 && (flags & kFlagBillboard) == 0u) {
+    // Retail FH1 H_DIFF_SPEC_REFL_*: SpecularMap.g splits strictly at 0.5 (<=0.5 matte siding/pillars, >0.5 glass windows).
+    refl_mask = clamp((spec_mask - 0.5) * 2.0, 0.0, 1.0);
+    if (refl_mask > 0.005) {
+      if (kEnableSsr && !is_road_pix) surf_gloss = clamp(0.32 + 0.36 * refl_mask, 0.30, 0.68);
+      float nv_r = clamp(dot(n, view), 0.0, 1.0);
+      vec3 r_dir = reflect(-view, n);
+      float r_up = dot(r_dir, up);
+      if (r_up < 0.04) r_dir = normalize(r_dir + up * (0.04 - r_up));
+      float refl_mip = clamp(mix(2.5, 1.2, clamp(refl_strength * 0.45, 0.0, 1.0)) + float(geom_spec_var) * 8.0, 0.0, 5.0);
+      vec3 env_refl = (wmat.meta.y > 0u && (!kMobileFast || eye_dist < 55.0))
+                          ? sanitize_hdr(sample_world_cubemap(wmat.meta.y, render_to_game_dir(r_dir), refl_mip), 32.0)
+                          : ((frame.shadow_far_bias.z > 0.5 && (!kMobileFast || eye_dist < 55.0))
+                                 ? sanitize_hdr(textureLod(environment, render_to_game_dir(r_dir), refl_mip).rgb, 32.0)
+                                 : mix(gnd_col, sky_col, smoothstep(-0.08, 0.35, dot(r_dir, up))) * ibl_amb);
+      float up_fac = clamp(dot(n, up) * 0.5 + 0.5, 0.0, 1.0);
+      vec3 bounce_floor = mix(gnd_col, sky_col, 0.25 + 0.55 * up_fac) * ibl_amb * 0.72;
+      env_refl = max(env_refl, bounce_floor);
+      mediump float omv_r = 1.0 - nv_r;
+      mediump float fres_refl = (0.15 + 0.65 * (omv_r * omv_r * omv_r)) * refl_mask *
+                                clamp(refl_strength * 0.42, 0.12, 0.85);
+      mediump vec3 satin_sheen = hemi_amb * (0.06 + 0.06 * up_fac) * refl_mask;
+      colour += (env_refl * fres_refl + satin_sheen * ao) * draw.up.w;
+    }
+  }
+  if (ndl > 0.0 && (flags & kFlagBillboard) == 0u) {
+    highp vec3 n_hp = n;
+    highp vec3 v_hp = view;
+    highp vec3 s_hp = sun;
+    highp vec3 h_v = safe_half_vec(v_hp, s_hp);
+    highp float nv_s = clamp(dot(n_hp, v_hp), 0.0, 1.0);
+    highp float omv_s = 1.0 - nv_s;
+    highp float omv_s2 = omv_s * omv_s;
+    if (is_road_pix) {
+      if (frame.emissive_switch.y > 0.5) {
+        // Exact retail H_ROAD_* PS#4 (verified verbatim across H_ROAD_DIFF1/2/3 & NORM1 .fxobj):
+        //   spec = sunColor.rgb * pow(sat(dot(N, H)), c251.w) * (0.1 * c249.w) * max(mod_spec * layer_spec, 0) * shadow
+        float road_edge_fade = (blend == kAlpha) ? (1.0 - clamp(v_colour.b, 0.0, 1.0)) : 1.0;
+        float s_a = layer_a_luma * (((wmf & kWmfHasC5Spec) != 0u) ? wmat.c5.x : 1.0);
+        float s_b = layer_b_luma * (((wmf & kWmfHasC5Spec) != 0u) ? wmat.c5.y : 1.0);
+        float s_c = layer_c_luma * (((wmf & kWmfHasC5Spec) != 0u) ? wmat.c5.z : 1.0);
+        float s_retail = max(mix(mix(s_a, s_b, layer_b_w), s_c, layer_c_w), 0.0) * road_edge_fade;
+        highp float nh_r = clamp(dot(n_hp, h_v), 0.0, 1.0);
+        highp float spec_pow = clamp(frame.emissive_switch.w, 2.0, 128.0);
+        highp float spec_gain = clamp(frame.emissive_switch.z, 0.0, 32.0) * 0.1;
+        highp float seam_damp = kMobileFast ? 1.0 : (1.0 - 0.75 * smoothstep(0.08, 0.30, geom_spec_var));
+        highp float spec_r = safe_spec_pow(nh_r, spec_pow) * spec_gain * s_retail * road_spec_mod * seam_damp * shade;
+        colour += sun_col * float(spec_r) * draw.up.w;
+      } else {
+      highp float road_spec_scale = frame.track_road_rotor.x > 0.01 ? frame.track_road_rotor.x : 0.60;
+      highp float road_gloss = frame.track_road_rotor.y >= 4.0 ? frame.track_road_rotor.y : 24.0;
+      if ((flags & (kFlagLayerC | kFlagVertexFade)) == 0u) {
+        vec2 rp = unpackHalf2x16(floatBitsToUint(draw.params.w));
+        if (rp.x > 0.01 && rp.x <= 4.0 && rp.y >= 4.0 && rp.y <= 256.0) {
+          road_spec_scale = rp.x;
+          road_gloss = rp.y;
+        }
+      }
+      road_spec_scale *= clamp(frame.track_road_rotor.z, 0.1, 3.0);
+      // Geometric crease specular AA suppresses 1-pixel road-edge/crest starlights without
+      // crushing flat sunlit Colorado asphalt golden sheen.
+      highp float nm_spec_var = 0.0;
+      if (!kMobileFast) {
+        highp vec3 dn_dx = dFdx(n_hp);
+        highp vec3 dn_dy = dFdy(n_hp);
+        nm_spec_var = clamp(dot(dn_dx, dn_dx) + dot(dn_dy, dn_dy), 0.0, 1.0);
+      }
+      highp float road_spec_var = max(geom_spec_var, nm_spec_var * 0.35);
+      highp float aa_gloss_cap = mix(kMobileFast ? 52.0 : 68.0, 18.0, clamp(eye_dist / 100.0, 0.0, 1.0));
+      highp float eff_gloss_raw = min(max(road_gloss * road_layer_gloss, 6.0), aa_gloss_cap);
+      highp float eff_gloss = kMobileFast ? eff_gloss_raw : spec_aa_power(eff_gloss_raw, road_spec_var);
+      highp float road_aa_e = kMobileFast ? 1.0 : clamp((eff_gloss + 2.0) / (eff_gloss_raw + 2.0), 0.42, 1.0);
+      highp float fres_r = 0.06 + 0.44 * (kMobileFast ? (omv_s2 * omv_s) : pow(omv_s, 3.4));
+      highp float nh_r = clamp(dot(n_hp, h_v), 0.0, 1.0);
+      highp float nh_r2 = nh_r * nh_r;
+      highp float road_sun_vis = smoothstep(0.0, 0.14, ndl) * mix(0.58, 1.0, ndl);
+      highp float broad_spec = kMobileFast ? (nh_r2 * nh_r2) : safe_spec_pow(nh_r, max(eff_gloss * 0.22, 4.2));
+      // Drive seam suppression strictly from geometric curvature (not normal-map grain) so flat
+      // sunlit asphalt retains full golden specular sheen while sharp road edges stay firefly-free.
+      highp float seam_damp = kMobileFast ? 1.0 : (1.0 - 0.78 * smoothstep(0.05, 0.28, geom_spec_var));
+      highp float road_spec_m =
+          has_real_spec ? spec_mask : (((wmf & (kWmfRoadModulate | kWmfFm3RoadModulate)) != 0u) ? 0.65 : 0.45);
+      highp float spec_r = (safe_spec_pow(nh_r, eff_gloss) * (0.78 * road_aa_e * seam_damp) + broad_spec * 0.18) *
+                           (road_spec_scale / 0.72) * road_layer_spec * fres_r * road_spec_m * road_spec_mod *
+                           road_sun_vis * shade;
+      highp float spec_cap = kMobileFast ? 1.50 : 2.00;
+      spec_r = spec_r / (1.0 + spec_r / spec_cap);
+      colour += sun_col * float(spec_r) * draw.up.w;
+      }
+    } else if ((kWorldPassMode != 2) && refl_strength > 0.01) {
+      highp float nh_g = clamp(dot(n_hp, h_v), 0.0, 1.0);
+      highp float fres_g = 0.14 + 0.48 * (omv_s2 * omv_s);
+      highp float p36_aa = kMobileFast ? 36.0 : spec_aa_power(36.0, geom_spec_var);
+      highp float p36_e = kMobileFast ? 1.0 : clamp((p36_aa + 2.0) / 38.0, 0.35, 1.0);
+      highp float spec_g = (safe_spec_pow(nh_g, 6.5) * 0.42 + safe_spec_pow(nh_g, p36_aa) * (0.48 * p36_e)) *
+                           fres_g * refl_mask * ndl * shade;
+      colour += sun_col * float(spec_g) * draw.up.w;
+    } else if (has_real_spec || (wmf & kWmfHasC5Spec) != 0u) {
+      float terrain_spec_m = has_real_spec ? spec_mask : 1.0;
+      float terrain_layer_spec;
+      if ((wmf & kWmfHasC5Spec) != 0u) {
+        float s_ab = mix(layer_a_luma * wmat.c5.x, layer_b_luma * wmat.c5.y, layer_b_w);
+        float s_abc = mix(s_ab, layer_c_luma * wmat.c5.z, layer_c_w);
+        terrain_layer_spec = max(0.0, 0.1 * s_abc);
+      } else {
+        terrain_layer_spec = mix(1.0, 0.50, layer_b_w) * mix(1.0, 0.36, layer_c_w);
+      }
+      float terrain_layer_gloss =
+          ((wmf & kWmfHasC5Spec) != 0u) ? 20.0 : mix(14.0, 8.0, clamp(layer_b_w * 0.72 + layer_c_w * 0.88, 0.0, 1.0));
+      highp float terrain_gloss_aa = kMobileFast ? terrain_layer_gloss : spec_aa_power(terrain_layer_gloss, geom_spec_var);
+      if (kEnableSsr) surf_gloss = clamp((0.05 + 0.08 * terrain_spec_m) * terrain_layer_spec, 0.0, 0.13);
+      highp float fres = 0.03 + 0.12 * (omv_s2 * omv_s2);
+      highp float spec = safe_spec_pow(dot(n_hp, h_v), terrain_gloss_aa) *
+                         (((wmf & kWmfHasC5Spec) != 0u) ? (terrain_layer_spec * 8.0) : (fres * terrain_spec_m * terrain_layer_spec * 0.22)) *
+                         ndl * shade;
+      colour += sun_col * float(spec) * draw.up.w;
+    }
+  }
+
+  // Exact retail TU4 projected vehicle road headlights (verified embedded deferred PS + H_VBLND_DECAL_MASK_BIAS_LM):
+  // up to 8 nearest merged projectors, smoothstep falloff 1-(3t^2-2t^3), near_fade = sat(L.z - 1.5), N dot L facing.
+  int hl_cap = kMobileFast ? ((kWorldPassMode == 2) ? 2 : 4) : 8;
+  int hl_count = min(int(headlights.count_night.x + 0.5), hl_cap);
+  mediump float hl_night = headlights.count_night.y;
+  highp float hl_max_dist = (kWorldPassMode == 2) ? 42.0 : 75.0;
+  if (!kEnvProbe && !kWorldDayOnly && hl_count > 0 && hl_night > (kMobileFast ? 0.02 : 0.004) &&
+      (!kMobileFast || (eye_dist < hl_max_dist && ((flags & kFlagBillboard) == 0u)))) {
+    mediump vec3 hl_sum = vec3(0.0);
+    for (int i = 0; i < hl_count; ++i) {
+      highp vec3 origin = headlights.beams[i].origin_range.xyz;
+      highp float range = headlights.beams[i].origin_range.w;
+      highp vec3 to_p = v_position - origin;
+      highp float d2 = dot(to_p, to_p);
+      if (d2 >= range * range || d2 < 0.04) continue;
+      highp vec3 bdir = headlights.beams[i].dir_power.xyz;
+      highp float fwd_dot = dot(to_p, bdir);
+      float near_fade = clamp(float(fwd_dot - 1.5), 0.0, 1.0);
+      if (near_fade <= 0.001) continue;
+      highp vec4 c = headlights.beams[i].proj * vec4(v_position, 1.0);
+      if (c.w <= 0.05) continue;
+      highp vec2 buv = c.xy / c.w * 0.5 + 0.5;
+      if (buv.x <= 0.0 || buv.x >= 1.0 || buv.y <= 0.0 || buv.y >= 1.0) continue;
+      vec3 ck = texture(headlight_cookie, buv).rgb;
+      highp float dist = sqrt(d2);
+      float t_r = clamp(float(dist / range), 0.0, 1.0);
+      float att = 1.0 - t_r * t_r * (3.0 - 2.0 * t_r);
+      // Retail HeadLightParams1 sits +2.0 m above car origin (~+1.42 m above headlamp lens) for road N.L.
+      highp vec3 to_hl_n = (origin + up * 1.42) - v_position;
+      float facing = clamp(dot(n, vec3(normalize(to_hl_n))), 0.0, 1.0);
+      vec3 beam_l = min(ck * headlights.beams[i].color.rgb * (att * near_fade * headlights.beams[i].dir_power.w), vec3(4.0));
+      hl_sum += beam_l * facing;
+    }
+    colour += albedo_shaded * hl_sum * hl_night * draw.up.w;
+  }
+
+  // Dynamic vehicle point lights (brake, reverse, backfire spill) on nearby roads, walls & tunnels (WLD-07).
+  if (!kEnvProbe && !kWorldDayOnly && dyn_count > 0 && (flags & kFlagBillboard) == 0u) {
+    mediump vec3 dyn_diff = vec3(0.0);
+    mediump vec3 dyn_spec = vec3(0.0);
+    mediump float w_spec_pow = is_road_pix ? 24.0 : 14.0;
+    mediump float w_spec_gain =
+        is_road_pix ? (0.28 * road_layer_spec * road_spec_mod * spec_mask)
+                    : (refl_strength > 0.01 ? (0.35 * refl_mask) : (has_real_spec ? (0.12 * spec_mask) : 0.0));
+    mediump float day_sun_w = (frame.ground_color.w >= -0.5 ? 1.0 : 0.0) *
+                              smoothstep(0.06, 0.30, dot(up, sun)) *
+                              (1.0 - clamp(frame.sky_color.w, 0.0, 1.0));
+    for (int i = 0; i < dyn_count; ++i) {
+      highp vec3 lpos = frame.dyn_light_pos[i].xyz;
+      highp float radius = max(frame.dyn_light_pos[i].w, 0.5);
+      highp vec3 to_l = lpos - v_position;
+      highp float d2 = dot(to_l, to_l);
+      highp float r2 = radius * radius;
+      if (d2 >= r2 || d2 < 1e-4) continue;
+      highp float dist = sqrt(d2);
+      vec3 L = vec3(to_l / dist);
+      mediump float ndl_l = max(dot(n, L), 0.0);
+      if (ndl_l <= 0.001) continue;
+      mediump float ratio = float(d2 / r2);
+      mediump float win = clamp(1.0 - ratio * ratio, 0.0, 1.0);
+      mediump float att = (win * win) / float(1.0 + 0.016 * d2);
+      mediump vec3 raw_lc = frame.dyn_light_col[i].rgb;
+      bool is_red_brake = (raw_lc.r > raw_lc.g * 4.5) && (raw_lc.r > raw_lc.b * 6.0);
+      mediump float dyn_day_atten = is_red_brake ? mix(1.0, 0.05, day_sun_w) : mix(1.0, 0.65, day_sun_w);
+      mediump vec3 lcol = raw_lc * (att * dyn_day_atten);
+      dyn_diff += lcol * ndl_l;
+      if (!kMobileFast && w_spec_gain > 0.005) {
+        vec3 H_l = safe_half_vec(L, view);
+        mediump float nh_l = clamp(dot(n, H_l), 0.0, 1.0);
+        mediump float spec_s = max(frame.dyn_light_col[i].w, 0.0);
+        dyn_spec += lcol * float(safe_spec_pow(nh_l, w_spec_pow)) * (w_spec_gain * ndl_l * spec_s);
+      }
+    }
+    colour += (albedo_shaded * dyn_diff + dyn_spec) * ao * draw.up.w;
+  }
+
+  // Staggered dusk/dawn self-emissive EmissiveMapSampler (slot 3; lit windows & neon signs).
+  // Dual _EMIS + _LM building props read EmissiveMap from layer_c while Light_Map summed pre-albedo above.
+  if (has_em && !(kMobileFast && kWorldPassMode == 2 && kWorldDayOnly)) {
+    float lit_flag = smoothstep(v_emissive_thresh - 0.04, v_emissive_thresh + 0.04, frame.emissive_switch.x);
+    float em_gain = max(lit_flag, emissive_force);
+    if (em_gain > 0.002) {
+      highp vec2 em_uv = v_uv0 * draw.tint.xy;
+      vec3 em = has_lm ? texture(layer_c, em_uv).rgb : texture(light_map, em_uv).rgb;
+      colour += em * em_gain * (4.10 * frame.fog_scatter_range.w * frame.mat_water_shallow.w) * draw.up.w;
+    }
+  } else if (!kWorldDayOnly && refl_mask > 0.01 && frame.emissive_switch.x > 0.12) {
+    // Retail SpecularMap.g dusk/night warm interior window glow on reflective buildings.
+    float win_lit = smoothstep(v_emissive_thresh - 0.05, v_emissive_thresh + 0.05, frame.emissive_switch.x);
+    colour += vec3(0.98, 0.66, 0.36) * (refl_mask * refl_mask * win_lit * 3.10 * frame.fog_scatter_range.w * frame.mat_water_shallow.w) * draw.up.w;
+  }
+
+  // The hub rooms' interiors (day_night_post -1; Q222, decoded H_INT_*
+  // pixel shaders): no sun, the light baked in the Light_Map at TEXCOORD2
+  // over the AO's green channel lifting the room's LightAmbient,
+  // albedo x c0.z x (LM + (AO + 0.05) x ambient); the emissive surfaces add
+  // their EmissiveMap (at the diffuse's UV) x c0.z. params.w holds (c0.z,
+  // c2.x); the cube reflection (c2.x, lit by the absent sun and the
+  // ambient) is left out. H_INT_ROAD (the paint shop's floor) lifts by a
+  // sky / ground hemisphere instead; both take the frame's ambient here.
+  if (!kWorldDayOnly && (kWorldPassMode != 2) && frame.ground_color.w < -0.5 && (has_lm || has_em)) {
+    vec2 ip = unpackHalf2x16(floatBitsToUint(draw.params.w));
+    vec3 amb = frame.ambient_color.rgb;
+    if (has_lm) {
+      float ao_i = (flags & kFlagAoMap) != 0u ? texture(ao_map, v_uv2).g : 1.0;
+      colour = t.rgb * ip.x * (sample_light_map_clamp(v_uv2).rgb + (ao_i + 0.05) * amb);
+      if (has_em) colour += texture(layer_c, v_uv0 * draw.tint.xy).rgb * ip.x;
+    } else {
+      colour = t.rgb * ip.x * amb + texture(light_map, v_uv0 * draw.tint.xy).rgb * ip.x;
+    }
+    colour *= draw.up.w;
+  }
+
+  if (frame.track_crowd_light.w > 0.5 && blend == kOpaque && flags == (kFlagTextured | kFlagLightMap) &&
+      abs(draw.params.w - 1.0) < 0.001) {
+    mediump float crowd_u = clamp(0.5 + 0.5 * dot(n, up), 0.0, 1.0);
+    mediump vec3 c_dark = clamp(frame.track_crowd_dark.rgb, vec3(0.20), vec3(1.5));
+    mediump vec3 c_light = clamp(frame.track_crowd_light.rgb, vec3(0.50), vec3(2.0));
+    mediump vec3 c_def = mix(vec3(0.501, 0.521, 0.541), vec3(1.5, 1.5, 1.5), crowd_u);
+    colour *= clamp(mix(c_dark, c_light, crowd_u) / max(c_def, vec3(0.1)), vec3(0.55), vec3(1.55));
+  }
+
+  colour = apply_haze_dir(colour, eye_dist, -view, up, sun);
+
+  float alpha = 1.0;
+#ifndef OPAQUE_NO_DISCARD
+  if (kWorldPassMode == 2 || (kWorldPassMode == 3 && blend == kCoverage)) {
+    alpha = a2c_alpha;
+  } else if ((kWorldPassMode == 3 || kWorldPassMode == 5) && blend == kAlpha) {
+    // Retail H_VBLND_DECAL* vs H_VBLND_*_OPAC* (verified .fxobj microcode):
+    if ((flags & kFlagVertexFade) != 0u && (flags & kFlagAuxSplat) != 0u && (wmf & kWmfDecalNoise) != 0u) {
+      vec2 c4 = unpackHalf2x16(floatBitsToUint(draw.params.w));
+      vec4 mask_s = texture(splat_map, v_uv0 * draw.tint.zw);
+      if ((wmf & kWmfVblndOpac) != 0u) {
+        // Exact H_VBLND_NORM_MASK_OPAC_BIAS_LM[#4]: 1 - sat(0.5 + (COLOR0.r - 0.5)*c4.x + (Noise.r - 0.5)*c4.y).
+        float fade = (c4.y < 0.0)
+                         ? (1.0 - clamp(v_colour.r, 0.0, 1.0)) * ((mask_s.a < 0.99) ? mask_s.a : mask_s.r)
+                         : (1.0 - clamp(0.5 + (v_colour.r - 0.5) * c4.x + (mask_s.r - 0.5) * c4.y, 0.0, 1.0));
+        alpha = t.a * fade;
+      } else if (c4.y < 0.0) {
+        float mask_val = (mask_s.a < 0.99) ? mask_s.a : mask_s.r;
+        alpha = t.a * mask_val * clamp(v_colour.a, 0.0, 1.0);
+      } else {
+        // Exact H_VBLND_DECAL_MASK_BIAS_LM[#4]: sat(0.5 + (COLOR0.a - 0.5)*c4.x - (Noise.r - 0.5)*c4.y).
+        float fade = clamp(0.5 + (v_colour.a - 0.5) * c4.x - (mask_s.r - 0.5) * c4.y, 0.0, 1.0);
+        alpha = t.a * fade;
+      }
+    } else if ((flags & kFlagVertexFade) != 0u) {
+      vec2 c4 = unpackHalf2x16(floatBitsToUint(draw.params.w));
+      float gain = (abs(c4.x) > 1e-4) ? c4.x : 1.0;
+      float fade = ((wmf & kWmfVblndOpac) != 0u)
+                       ? (1.0 - clamp(0.5 + (v_colour.r - 0.5) * gain, 0.0, 1.0))
+                       : clamp(0.5 + (v_colour.a - 0.5) * gain, 0.0, 1.0);
+      alpha = t.a * fade;
+    } else if ((flags & kFlagRoad) != 0u) {
+      // H_ROAD_*_BLEND_* shoulder skirts fade by (1 - COLOR0.b) * (1 - smoothstep(100, 200, eye_dist)),
+      // with raw uninverted COLOR0.b preserved by world.cpp (B=0 at opaque shoulder seam, B=1 at outer edge).
+      alpha = (1.0 - clamp(v_colour.b, 0.0, 1.0)) * (1.0 - smoothstep(100.0, 200.0, float(eye_dist)));
+    } else if ((flags & kFlagVertexLit) != 0u) {
+      // kFlagVertexLit already stores v_colour.a in t.a; do not square alpha.
+      alpha = clamp(t.a, 0.0, 1.0);
+    } else {
+      alpha = t.a * v_colour.a;
+    }
+  }
+#endif
+  vec3 encoded = out_rgb(colour);
+  // Blended draws are premultiplied (ONE, ONE_MINUS_SRC_ALPHA); opaque HDR encodes surface gloss in .a for Hi-Z SSR.
+  if (blend == kAlpha) {
+    final_out = vec4(encoded * alpha, alpha);
+  } else if (blend == kOpaque && kLinearOut) {
+    final_out = vec4(encoded, surf_gloss);
+  } else {
+    final_out = vec4(encoded, alpha);
+  }
+#ifndef OPAQUE_NO_DISCARD
+  }  // !kAdditive
+#endif
+
+  return final_out;
+}

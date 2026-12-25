@@ -602,6 +602,37 @@ void test_stable_emissive_thresh() {
   CHECK(t2 >= 0.06f && t2 <= 0.94f && std::fabs(t0 - t2) > 1e-3f);
 }
 
+void test_sort_draw_table_equivalence() {
+  std::vector<DrawGpu> rows(200u);
+  for (size_t i = 0u; i < rows.size(); ++i) {
+    auto& r = rows[i];
+    r.draw[0] = uint32_t(i + 1u);
+    r.draw[3] = uint32_t((i * 7u + 3u) % kBatchCount);
+    r.params[1] = float((i * 13u) % 9u);
+    r.params[2] = float((i * 5u) % 3u);
+    r.tex0[0] = uint32_t((i * 29u) % 37u);
+  }
+  auto ref = rows;
+  auto bt_of = [](const auto& r) {
+    const uint32_t t = (r.params[2] < 0.5f) ? 0u : ((r.params[2] < 1.5f) ? 1u : 2u);
+    return (r.draw[3] << 2u) | t;
+  };
+  std::sort(ref.begin(), ref.end(), [&](const auto& a, const auto& b) {
+    const uint32_t bta = bt_of(a), btb = bt_of(b);
+    if (bta != btb) return bta < btb;
+    return (a.params[1] != b.params[1]) ? (a.params[1] < b.params[1]) : (a.tex0[0] < b.tex0[0]);
+  });
+  sort_draw_table(rows);
+  std::vector<uint8_t> seen(rows.size() + 1u, 0u);
+  for (size_t i = 0u; i < rows.size(); ++i) {
+    CHECK(bt_of(rows[i]) == bt_of(ref[i]) && rows[i].params[1] == ref[i].params[1] &&
+          rows[i].tex0[0] == ref[i].tex0[0]);
+    const uint32_t id = rows[i].draw[0];
+    CHECK(id >= 1u && id <= rows.size() && !seen[id]);
+    if (id >= 1u && id <= rows.size()) seen[id] = 1u;
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -616,6 +647,7 @@ int main() {
   test_flag_encoding_and_visual_invariants();
   test_smash_hide_tracker();
   test_stable_emissive_thresh();
+  test_sort_draw_table_equivalence();
   if (failures) {
     std::printf("%d failure(s)\n", failures);
     return 1;

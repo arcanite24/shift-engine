@@ -936,8 +936,8 @@ bool Renderer::create_device(std::string& error) {
 #else
           false;
 #endif
-      compact_hdr_scene_ = allow_chdr && b10g11r11_supported_ && !device_info_.is_turnip &&
-                           !msaa_needs_alpha && options_.graphics.ssr == modern::SsrQuality::kOff;
+      compact_hdr_scene_ =
+          allow_chdr && b10g11r11_supported_ && !msaa_needs_alpha && options_.graphics.ssr == modern::SsrQuality::kOff;
     }
 #endif
     std::fprintf(stderr, "[vulkan] features: bc=%d vrs=%d gpu_world=%d b10g11r11=%d(sup=%d) aniso=%.1f\n",

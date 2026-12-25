@@ -113,10 +113,20 @@ VkResult build_sky_pipelines(VkDevice device, VkPipelineCache cache, VkFormat sc
                              VkFormat hdr_fmt, VkSampleCountFlagBits samples, bool post_linear, bool reverse_z,
                              bool vrs_supported, VkPipelineLayout sky_layout, VkPipelineLayout stars_layout,
                              const SkyShaderBundle& sh, const SkyPipelineTargets& out) {
-  const VkBool32 linear_out = post_linear ? VK_TRUE : VK_FALSE;
+  const VkBool32 frag_spec_data[2] = {
+      post_linear ? VK_TRUE : VK_FALSE,
+#ifdef __ANDROID__
+      VK_TRUE,
+#else
+      VK_FALSE,
+#endif
+  };
   const VkBool32 rev_z = reverse_z ? VK_TRUE : VK_FALSE;
-  const VkSpecializationMapEntry spec_lin{0, 0, sizeof(VkBool32)};
-  const VkSpecializationInfo spec_frag{1, &spec_lin, sizeof(VkBool32), &linear_out};
+  const VkSpecializationMapEntry spec_frag_entries[2] = {
+      {0, 0, sizeof(VkBool32)},
+      {2, sizeof(VkBool32), sizeof(VkBool32)},
+  };
+  const VkSpecializationInfo spec_frag{2, spec_frag_entries, sizeof(frag_spec_data), frag_spec_data};
   const VkSpecializationMapEntry spec_rev{1, 0, sizeof(VkBool32)};
   const VkSpecializationInfo spec_vert{1, &spec_rev, sizeof(VkBool32), &rev_z};
 

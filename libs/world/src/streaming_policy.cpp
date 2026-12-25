@@ -69,6 +69,7 @@ StreamingPolicy streaming_policy_for_tier(StreamingTier tier, uint64_t host_ram_
       p.prefetch_lead_s = 1.5;
       p.prefetch_max_lead_m = 90.0;
       p.rewind_history_samples = 8u;
+      p.recommended_stream_radius_m = 650.0;
       p.allow_extent_warming = false;
       p.extent_cache_budget_bytes = 0u;
       break;
@@ -84,6 +85,7 @@ StreamingPolicy streaming_policy_for_tier(StreamingTier tier, uint64_t host_ram_
       p.prefetch_lead_s = 2.2;
       p.prefetch_max_lead_m = 140.0;
       p.rewind_history_samples = 16u;
+      p.recommended_stream_radius_m = 900.0;
       p.allow_extent_warming = false;
       p.extent_cache_budget_bytes = 256ull << 20;
       break;
@@ -99,6 +101,7 @@ StreamingPolicy streaming_policy_for_tier(StreamingTier tier, uint64_t host_ram_
       p.prefetch_lead_s = 3.0;
       p.prefetch_max_lead_m = 180.0;
       p.rewind_history_samples = 24u;
+      p.recommended_stream_radius_m = 900.0;
       p.allow_extent_warming = false;
       p.extent_cache_budget_bytes = 900ull << 20;
       break;
@@ -110,42 +113,95 @@ StreamingPolicy streaming_policy_for_tier(StreamingTier tier, uint64_t host_ram_
       p.fiz_cache_entries = 10240u;
       p.batch_cache_bytes = 2048ull << 20;
       p.render_cache_bytes = 2048ull << 20;
-      p.visual_recenter_m = 64.0;
+      // Keep active-scene envelope safe so WorldGpu and deferred uploads never overflow;
+      // high-RAM/VRAM preload eliminates disk streaming & eviction via the huge caches below.
+      p.visual_recenter_m = 96.0;
+      p.pvs_coverage_safety_m = 220.0;
       p.prefetch_lead_s = 3.5;
       p.prefetch_max_lead_m = 220.0;
       p.rewind_history_samples = 32u;
+      p.max_prop_stream_radius_m = 1100.0;
+      p.recommended_stream_radius_m = 900.0;
+      p.max_world_chunks = 2560u;
+      p.max_placed_props = 9000u;
+      p.max_visual_tris = 8000000u;
       p.allow_extent_warming = true;
       p.extent_cache_budget_bytes = 1024ull << 20;
+      // Scale async extent cache & RAM caches when host has >= 28 GiB (32 GB+) or >= 48 GiB (64-128 GB+).
+      // Colorado's retail bin.zip is ~2.81 GiB compressed, so >= 3 GiB warms the full archive asynchronously.
+      if (host_ram_mb >= 49152ull) {
+        p.rmb_cache_entries = 32768u;
+        p.rmb_cache_bytes = 4096ull << 20;
+        p.pvsz_cache_entries = 8192u;
+        p.pgeo_cache_entries = 32768u;
+        p.fiz_cache_entries = 24576u;
+        p.batch_cache_bytes = 3072ull << 20;
+        p.render_cache_bytes = 3072ull << 20;
+        p.extent_cache_budget_bytes = 3584ull << 20;
+      } else if (host_ram_mb >= 28672ull) {
+        p.rmb_cache_entries = 24576u;
+        p.pvsz_cache_entries = 8192u;
+        p.pgeo_cache_entries = 24576u;
+        p.fiz_cache_entries = 16384u;
+        p.extent_cache_budget_bytes = 3072ull << 20;
+      }
       break;
   }
   return p;
 }
 
-StreamingPolicy detect_streaming_policy() {
-  const uint64_t ram_mb = query_host_ram_mb();
+StreamVisualLimits compute_stream_visual_limits(const StreamingPolicy& policy, bool tight_pack, double radius_m) {
+  StreamVisualLimits lim{};
+#ifdef __ANDROID__
+  (void)policy;
+  (void)tight_pack;
+  lim.max_world_chunks = 1792u;
+  lim.max_placed_props = 5200u;
+  lim.max_visual_tris = 4000000u;
+  lim.prop_radius_m = std::min(std::max(radius_m, 760.0), 920.0);
+#else
+  lim.max_world_chunks = tight_pack ? 768u : policy.max_world_chunks;
+  lim.max_placed_props = tight_pack ? 2000u : policy.max_placed_props;
+  lim.max_visual_tris = policy.max_visual_tris;
+  lim.prop_radius_m = tight_pack ? radius_m : std::min(std::max(radius_m, 920.0), policy.max_prop_stream_radius_m);
+#endif
+  lim.chunk_limit_m =
+      tight_pack ? std::max(radius_m * 4.0, 1200.0) : std::max(std::max(radius_m, 650.0) * 3.8, 16000.0);
+  return lim;
+}
+
+StreamingTier resolve_streaming_tier(uint64_t host_ram_mb, const char* env_override) {
   StreamingTier tier = StreamingTier::kStandard;
 #if defined(__ANDROID__) || defined(__EMSCRIPTEN__)
+  (void)host_ram_mb;
   tier = StreamingTier::kConstrained;
 #else
-  if (ram_mb <= 10240ull)
+  if (host_ram_mb <= 10240ull) {
     tier = StreamingTier::kConstrained;
-  else if (ram_mb >= 28672ull)
-    tier = StreamingTier::kHigh;
-  else
+  } else if (host_ram_mb >= 28672ull) {
+    tier = StreamingTier::kUltra;
+  } else {
     tier = StreamingTier::kStandard;
-#endif
-  if (const char* env = std::getenv("SHIFT_STREAMING_TIER"); env && *env) {
-    const std::string lo = shift::core::lower_ascii(env);
-    if (lo == "low" || lo == "constrained")
-      tier = StreamingTier::kConstrained;
-    else if (lo == "medium" || lo == "standard")
-      tier = StreamingTier::kStandard;
-    else if (lo == "high")
-      tier = StreamingTier::kHigh;
-    else if (lo == "ultra" || lo == "preload")
-      tier = StreamingTier::kUltra;
   }
-  StreamingPolicy p = streaming_policy_for_tier(tier, ram_mb);
+#endif
+  if (env_override && *env_override) {
+    const std::string lo = shift::core::lower_ascii(env_override);
+    if (lo == "low" || lo == "constrained") {
+      tier = StreamingTier::kConstrained;
+    } else if (lo == "medium" || lo == "standard") {
+      tier = StreamingTier::kStandard;
+    } else if (lo == "high") {
+      tier = StreamingTier::kHigh;
+    } else if (lo == "ultra" || lo == "preload") {
+      tier = StreamingTier::kUltra;
+    }
+  }
+  return tier;
+}
+
+StreamingPolicy build_streaming_policy(uint64_t host_ram_mb, const char* tier_env, const char* extent_warm_env) {
+  const StreamingTier tier = resolve_streaming_tier(host_ram_mb, tier_env);
+  StreamingPolicy p = streaming_policy_for_tier(tier, host_ram_mb);
 #ifdef __ANDROID__
   // Android's Scudo allocator caps primary size classes (e.g. 64 KiB) at 256 MiB mapped;
   // keep CPU streaming caches compact (~192 MiB total) so extended open-world drives never hit Scudo OOM.
@@ -159,10 +215,15 @@ StreamingPolicy detect_streaming_policy() {
     p.render_cache_bytes = 64ull << 20;
   }
 #endif
-  if (const char* e = std::getenv("SHIFT_EXTENT_WARM"); e && *e) {
-    p.allow_extent_warming = (e[0] == '1');
+  if (extent_warm_env && *extent_warm_env) {
+    p.allow_extent_warming = (extent_warm_env[0] == '1');
   }
   return p;
+}
+
+StreamingPolicy detect_streaming_policy() {
+  return build_streaming_policy(query_host_ram_mb(), std::getenv("SHIFT_STREAMING_TIER"),
+                                std::getenv("SHIFT_EXTENT_WARM"));
 }
 
 }  // namespace world

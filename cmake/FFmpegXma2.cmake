@@ -626,7 +626,13 @@ ${_shift_ff_fmv_config_defines}
   set_target_properties(shift_ffmpeg_avcodec PROPERTIES POSITION_INDEPENDENT_CODE ON C_VISIBILITY_PRESET hidden)
 
   if(_shift_embed_fmv)
+    file(WRITE "${SHIFT_FFMPEG_OVERLAY}/ff_network_stubs.c"
+      "int ff_network_init(void) { return 0; }\n"
+      "void ff_network_close(void) {}\n"
+      "void ff_tls_init(void) {}\n"
+      "void ff_tls_deinit(void) {}\n")
     add_library(shift_ffmpeg_avformat STATIC
+      "${SHIFT_FFMPEG_OVERLAY}/ff_network_stubs.c"
       "${SHIFT_FFMPEG_DIR}/libavformat/allformats.c"
       "${SHIFT_FFMPEG_DIR}/libavformat/asf.c"
       "${SHIFT_FFMPEG_DIR}/libavformat/asfcrypt.c"

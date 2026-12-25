@@ -6,6 +6,7 @@
 #include <mutex>
 #include <span>
 #include <unordered_map>
+#include <vector>
 
 #include <volk.h>
 
@@ -123,6 +124,46 @@ inline size_t count_pending_required(const void* key, std::span<const uint32_t> 
     }
   }
   return pending;
+}
+
+inline bool is_terminal_texture_state(TextureResidencyState st) {
+  return st == TextureResidencyState::kSampleable || st == TextureResidencyState::kMissingSource ||
+         st == TextureResidencyState::kDecodeError || st == TextureResidencyState::kAllocFailed ||
+         st == TextureResidencyState::kDescriptorExhausted;
+}
+
+inline bool should_defer_world_swap(size_t queued, size_t max_queued, size_t pending_req, double waited_ms,
+                                    double max_wait_ms) {
+  return (queued > max_queued || pending_req > 0u) && waited_ms < max_wait_ms;
+}
+
+// Counts required textures not yet in a terminal state (missing / kUnrequested entries count as pending).
+inline size_t count_missing_or_pending_required(const void* key, std::span<const uint32_t> required_records) {
+  if (!key || required_records.empty()) return 0u;
+  auto& reg = registry();
+  std::lock_guard<std::mutex> lock(reg.mutex);
+  const auto it = reg.hosts.find(key);
+  if (it == reg.hosts.end()) return required_records.size();
+  size_t pending = 0u;
+  const auto& states = it->second.states;
+  for (uint32_t rec : required_records) {
+    const auto sit = states.find(rec);
+    if (sit == states.end() || !is_terminal_texture_state(sit->second)) ++pending;
+  }
+  return pending;
+}
+
+// Lock-order-safe overload: checks `is_resident(rec)` before taking the residency registry mutex,
+// so textures uploaded synchronously (without updating residency states) are never falsely blocked.
+template <typename IsResidentFn>
+inline size_t count_missing_or_pending_required(const void* key, std::span<const uint32_t> required_records,
+                                                IsResidentFn&& is_resident) {
+  if (!key || required_records.empty()) return 0u;
+  std::vector<uint32_t> not_resident;
+  for (uint32_t rec : required_records) {
+    if (!is_resident(rec)) not_resident.push_back(rec);
+  }
+  return not_resident.empty() ? 0u : count_missing_or_pending_required(key, not_resident);
 }
 
 inline MaterialResidencyCounters counters(const void* key) {

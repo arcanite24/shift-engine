@@ -9,6 +9,8 @@
 #include <vk_mem_alloc.h>
 
 #include "hiz_gen_comp_spv.h"
+#include "hiz_gen_r32_comp_spv.h"
+#include "render/world_gpu_pipe_helper.h"
 #include "render/world_upload_scheduler.h"
 #include "showroom.h"  // WorldVertex
 #include "tree_cull_comp_spv.h"
@@ -108,45 +110,36 @@ WorldGpu::~WorldGpu() {
   std::lock_guard<std::mutex> lock(mutex_);
   for (Generation& g : table_gens_) destroy_generation(g, false);
   table_gens_.clear();
+  for (auto& rb : retired_table_bufs_) {
+    if (rb.staging_mapped) vmaUnmapMemory(r_.allocator_, rb.staging_buf.allocation);
+    r_.destroy_buffer(rb.staging_buf), r_.destroy_buffer(rb.device_buf);
+  }
+  retired_table_bufs_.clear();
   active_gen_ = -1;
   for (SlotBuffers& s : slots_) {
     if (s.stats_mapped) vmaUnmapMemory(r_.allocator_, s.stats.allocation);
     if (s.tree_stats_mapped) vmaUnmapMemory(r_.allocator_, s.tree_stats.allocation);
-    r_.destroy_buffer(s.commands);
-    r_.destroy_buffer(s.counts);
-    r_.destroy_buffer(s.stats);
-    r_.destroy_buffer(s.cull_ubo);
-    r_.destroy_buffer(s.tree_cull_ubo);
-    r_.destroy_buffer(s.tree_vis);
-    r_.destroy_buffer(s.tree_cmd);
-    r_.destroy_buffer(s.tree_stats);
+    for (auto* b :
+         {&s.commands, &s.counts, &s.stats, &s.cull_ubo, &s.tree_cull_ubo, &s.tree_vis, &s.tree_cmd, &s.tree_stats})
+      r_.destroy_buffer(*b);
     if (s.pool) vkDestroyDescriptorPool(d, s.pool, nullptr);
   }
-  for (VkImageView v : hiz_mip_views_) {
+  for (VkImageView v : hiz_mip_views_)
     if (v) vkDestroyImageView(d, v, nullptr);
-  }
-  if (hiz_sampler_) vkDestroySampler(d, hiz_sampler_, nullptr);
-  if (clamp_sampler_) vkDestroySampler(d, clamp_sampler_, nullptr);
+  for (VkSampler s : {hiz_sampler_, clamp_sampler_})
+    if (s) vkDestroySampler(d, s, nullptr);
   r_.destroy_image(hiz_image_);
   for (VkPipeline p :
        {opaque_, opaque_after_z_, opaque_dither_, z_prepass_, coverage_, tree_coverage_, opaque_day_,
-        opaque_after_z_day_, opaque_dither_day_, coverage_day_, tree_coverage_day_, cull_, tree_cull_, hiz_gen_}) {
+        opaque_after_z_day_, opaque_dither_day_, coverage_day_, tree_coverage_day_, cull_, tree_cull_, hiz_gen_})
     if (p) vkDestroyPipeline(d, p, nullptr);
-  }
-  if (layout_) vkDestroyPipelineLayout(d, layout_, nullptr);
-  if (cull_pipeline_layout_) vkDestroyPipelineLayout(d, cull_pipeline_layout_, nullptr);
-  if (hiz_pipeline_layout_) vkDestroyPipelineLayout(d, hiz_pipeline_layout_, nullptr);
-  if (bindless_pool_) vkDestroyDescriptorPool(d, bindless_pool_, nullptr);
-  if (table_pool_) vkDestroyDescriptorPool(d, table_pool_, nullptr);
-  if (vis_pool_) vkDestroyDescriptorPool(d, vis_pool_, nullptr);
-  if (bindless_layout_) vkDestroyDescriptorSetLayout(d, bindless_layout_, nullptr);
-  if (table_layout_) vkDestroyDescriptorSetLayout(d, table_layout_, nullptr);
-  if (vis_layout_) vkDestroyDescriptorSetLayout(d, vis_layout_, nullptr);
-  if (cull_layout_) vkDestroyDescriptorSetLayout(d, cull_layout_, nullptr);
-  if (hiz_set_layout_) vkDestroyDescriptorSetLayout(d, hiz_set_layout_, nullptr);
-  r_.destroy_buffer(vertices_);
-  r_.destroy_buffer(indices_);
-  r_.destroy_buffer(empty_ssbo_);
+  for (VkPipelineLayout pl : {layout_, cull_pipeline_layout_, hiz_pipeline_layout_})
+    if (pl) vkDestroyPipelineLayout(d, pl, nullptr);
+  for (VkDescriptorPool dp : {bindless_pool_, table_pool_, vis_pool_})
+    if (dp) vkDestroyDescriptorPool(d, dp, nullptr);
+  for (VkDescriptorSetLayout dl : {bindless_layout_, table_layout_, vis_layout_, cull_layout_, hiz_set_layout_})
+    if (dl) vkDestroyDescriptorSetLayout(d, dl, nullptr);
+  for (auto* b : {&vertices_, &indices_, &empty_ssbo_}) r_.destroy_buffer(*b);
   pvs_lod_buf_.destroy(r_.allocator_);
 }
 
@@ -382,9 +375,12 @@ bool WorldGpu::init(const Setup& setup, std::string& error) {
 
 bool WorldGpu::create_hiz(std::string& error) {
   VkDevice d = r_.device_;
-  // RG32F stores dual-channel depth bounds: .r = conservative farthest Z (occlusion culling),
-  // .g = conservative nearest Z (Hi-Z SSR acceleration).
-  if (!r_.create_image(kHizWidth, kHizHeight, kHizMips, VK_FORMAT_R32G32_SFLOAT, VK_SAMPLE_COUNT_1_BIT,
+#ifdef __ANDROID__
+  const VkFormat hiz_fmt = VK_FORMAT_R32_SFLOAT;
+#else
+  const VkFormat hiz_fmt = VK_FORMAT_R32G32_SFLOAT;
+#endif
+  if (!r_.create_image(kHizWidth, kHizHeight, kHizMips, hiz_fmt, VK_SAMPLE_COUNT_1_BIT,
                        VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
                        VK_IMAGE_ASPECT_COLOR_BIT, hiz_image_)) {
     error = "hiz image";
@@ -392,9 +388,7 @@ bool WorldGpu::create_hiz(std::string& error) {
   }
   for (uint32_t m = 0; m < kHizMips; ++m) {
     VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
-    vi.image = hiz_image_.image;
-    vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
-    vi.format = VK_FORMAT_R32G32_SFLOAT;
+    vi.image = hiz_image_.image, vi.viewType = VK_IMAGE_VIEW_TYPE_2D, vi.format = hiz_fmt;
     vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, m, 1, 0, 1};
     WG_TRY(vkCreateImageView(d, &vi, nullptr, &hiz_mip_views_[m]), "hiz mip view");
   }
@@ -445,7 +439,11 @@ bool WorldGpu::create_pipelines(std::string& error) {
   WG_TRY(module(kWorld_gpu_opaque_frag_spv, sizeof(kWorld_gpu_opaque_frag_spv), frag_opaque), "world_gpu_opaque.frag");
   WG_TRY(module(kWorld_cull_comp_spv, sizeof(kWorld_cull_comp_spv), cull_comp), "world_cull.comp");
   WG_TRY(module(kTree_cull_comp_spv, sizeof(kTree_cull_comp_spv), tree_comp), "tree_cull.comp");
+#ifdef __ANDROID__
+  WG_TRY(module(kHiz_gen_r32_comp_spv, sizeof(kHiz_gen_r32_comp_spv), hiz_comp), "hiz_gen_r32.comp");
+#else
   WG_TRY(module(kHiz_gen_comp_spv, sizeof(kHiz_gen_comp_spv), hiz_comp), "hiz_gen.comp");
+#endif
 
   std::vector<std::function<VkResult(VkPipelineCache)>> tasks;
   tasks.reserve(9);
@@ -467,9 +465,13 @@ bool WorldGpu::create_pipelines(std::string& error) {
   struct WorldGpuSpec {
     VkBool32 linear_out, reverse_z, mobile_fast, enable_pcss, enable_hex, enable_car_detail, env_probe;
     int32_t world_pass_mode;
-    VkBool32 three_cascades, enable_ssr, day_only;
+    VkBool32 three_cascades, enable_ssr, day_only, vert_opaque_only, vert_cutout_only;
   };
-  const VkSpecializationMapEntry vert_spec_entries[1] = {{1, offsetof(WorldGpuSpec, reverse_z), sizeof(VkBool32)}};
+  const VkSpecializationMapEntry vert_spec_entries[4] = {
+      {1, offsetof(WorldGpuSpec, reverse_z), sizeof(VkBool32)},
+      {2, offsetof(WorldGpuSpec, mobile_fast), sizeof(VkBool32)},
+      {10, offsetof(WorldGpuSpec, vert_opaque_only), sizeof(VkBool32)},
+      {11, offsetof(WorldGpuSpec, vert_cutout_only), sizeof(VkBool32)}};
   const VkSpecializationMapEntry frag_spec_entries[9] = {
       {0, offsetof(WorldGpuSpec, linear_out), sizeof(VkBool32)},
       {2, offsetof(WorldGpuSpec, mobile_fast), sizeof(VkBool32)},
@@ -481,10 +483,15 @@ bool WorldGpu::create_pipelines(std::string& error) {
       {9, offsetof(WorldGpuSpec, enable_ssr), sizeof(VkBool32)},
       {12, offsetof(WorldGpuSpec, day_only), sizeof(VkBool32)},
   };
+#ifdef __ANDROID__
+  const VkBool32 mobile_fast = (gs.shadow_pcss == carview::modern::ShadowPcss::kOff) ? VK_TRUE : VK_FALSE;
+#else
+  const VkBool32 mobile_fast = VK_FALSE;
+#endif
   auto make_spec = [&](int32_t pass_mode, bool day_only) -> WorldGpuSpec {
     return {r_.post() ? VK_TRUE : VK_FALSE,
             r_.reverse_z() ? VK_TRUE : VK_FALSE,
-            VK_FALSE,
+            mobile_fast,
             gs.shadow_pcss != carview::modern::ShadowPcss::kOff ? VK_TRUE : VK_FALSE,
             gs.hex_tiling ? VK_TRUE : VK_FALSE,
             gs.car_detail ? VK_TRUE : VK_FALSE,
@@ -492,18 +499,20 @@ bool WorldGpu::create_pipelines(std::string& error) {
             pass_mode,
             r_.shadow_cascades_ >= 3u ? VK_TRUE : VK_FALSE,
             gs.ssr != carview::modern::SsrQuality::kOff ? VK_TRUE : VK_FALSE,
-            day_only ? VK_TRUE : VK_FALSE};
+            day_only ? VK_TRUE : VK_FALSE,
+            (pass_mode == 0 || pass_mode == 1) ? VK_TRUE : VK_FALSE,
+            (pass_mode == 2) ? VK_TRUE : VK_FALSE};
   };
-  const WorldGpuSpec spec_opaque_data = make_spec(0, false), spec_dither_data = make_spec(1, false),
-                     spec_cov_data = make_spec(2, false), spec_opaque_day_data = make_spec(0, true),
-                     spec_dither_day_data = make_spec(1, true), spec_cov_day_data = make_spec(2, true);
-  const VkSpecializationInfo vert_spec{1, vert_spec_entries, sizeof spec_opaque_data, &spec_opaque_data};
-  const VkSpecializationInfo spec_opaque{9, frag_spec_entries, sizeof spec_opaque_data, &spec_opaque_data};
-  const VkSpecializationInfo spec_dither{9, frag_spec_entries, sizeof spec_dither_data, &spec_dither_data};
-  const VkSpecializationInfo spec_cov{9, frag_spec_entries, sizeof spec_cov_data, &spec_cov_data};
-  const VkSpecializationInfo spec_opaque_day{9, frag_spec_entries, sizeof spec_opaque_day_data, &spec_opaque_day_data};
-  const VkSpecializationInfo spec_dither_day{9, frag_spec_entries, sizeof spec_dither_day_data, &spec_dither_day_data};
-  const VkSpecializationInfo spec_cov_day{9, frag_spec_entries, sizeof spec_cov_day_data, &spec_cov_day_data};
+  const WorldGpuSpec sd[8] = {make_spec(0, false), make_spec(1, false), make_spec(2, false), make_spec(4, false),
+                              make_spec(0, true),  make_spec(1, true),  make_spec(2, true),  make_spec(4, true)};
+  const VkSpecializationInfo vert_spec_op{4, vert_spec_entries, sizeof sd[0], &sd[0]},
+      vert_spec_full{4, vert_spec_entries, sizeof sd[2], &sd[2]},
+      spec_opaque{9, frag_spec_entries, sizeof sd[0], &sd[0]}, spec_dither{9, frag_spec_entries, sizeof sd[1], &sd[1]},
+      spec_cov{9, frag_spec_entries, sizeof sd[2], &sd[2]}, spec_tree{9, frag_spec_entries, sizeof sd[3], &sd[3]},
+      spec_opaque_day{9, frag_spec_entries, sizeof sd[4], &sd[4]},
+      spec_dither_day{9, frag_spec_entries, sizeof sd[5], &sd[5]},
+      spec_cov_day{9, frag_spec_entries, sizeof sd[6], &sd[6]},
+      spec_tree_day{9, frag_spec_entries, sizeof sd[7], &sd[7]};
 
   VkVertexInputBindingDescription binding{0, sizeof(WorldVertex), VK_VERTEX_INPUT_RATE_VERTEX};
   const VkVertexInputAttributeDescription attributes[7] = {
@@ -543,7 +552,9 @@ bool WorldGpu::create_pipelines(std::string& error) {
   blend.attachmentCount = 1;
   blend.pAttachments = &attachment;
 
-  const VkFormat color_format = r_.scene_format();
+  const world_gpu_detail::GfxPipeBase gp_base{
+      d,      layout_,  &assembly,   &viewport, &raster,           &attachment,
+      &blend, &dynamic, r_.samples_, r_.post(), r_.scene_format(), r_.depth_format_};
   auto queue_gfx = [&](VkShaderModule vs, VkShaderModule fs, const VkPipelineVertexInputStateCreateInfo& vi,
                        VkCullModeFlags cull, bool coverage, bool depth_write, VkCompareOp depth_op, bool color_out,
                        const VkSpecializationInfo* spec_ptr, VkPipeline& out) {
@@ -551,47 +562,10 @@ bool WorldGpu::create_pipelines(std::string& error) {
     VkPipeline* dst = &out;
     tasks.emplace_back([&, vs, fs, vi_ptr, cull, coverage, depth_write, depth_op, color_out, spec_ptr,
                         dst](VkPipelineCache cache) -> VkResult {
-      const VkPipelineShaderStageCreateInfo stages[2] = {
-          {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vs, "main",
-           &vert_spec},
-          {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, fs, "main",
-           spec_ptr}};
-      VkPipelineRasterizationStateCreateInfo rstate = raster;
-      rstate.cullMode = cull;
-      VkPipelineMultisampleStateCreateInfo multisample{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
-      multisample.rasterizationSamples = r_.samples_;
-      multisample.alphaToCoverageEnable = (coverage && r_.samples_ != VK_SAMPLE_COUNT_1_BIT) ? VK_TRUE : VK_FALSE;
-      VkPipelineDepthStencilStateCreateInfo depth{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
-      depth.depthTestEnable = VK_TRUE;
-      depth.depthWriteEnable = depth_write ? VK_TRUE : VK_FALSE;
-      depth.depthCompareOp = depth_op;
-      VkPipelineRenderingCreateInfo rendering{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
-      rendering.colorAttachmentCount = color_out ? 1u : 0u;
-      rendering.pColorAttachmentFormats = color_out ? &color_format : nullptr;
-      rendering.depthAttachmentFormat = r_.depth_format_;
-      VkPipelineColorBlendAttachmentState catt = attachment;
-      if (coverage && r_.post()) {
-        // Alpha-to-coverage consumes fragment .a before colorWriteMask; keeping A_BIT off prevents
-        // matte foliage/trees from stamping gloss into hdr_.a for Hi-Z SSR.
-        catt.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT;
-      }
-      VkPipelineColorBlendStateCreateInfo cblend = blend;
-      cblend.attachmentCount = color_out ? 1u : 0u;
-      cblend.pAttachments = color_out ? &catt : nullptr;
-      VkGraphicsPipelineCreateInfo info{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
-      info.pNext = &rendering;
-      info.stageCount = fs ? 2u : 1u;
-      info.pStages = stages;
-      info.pVertexInputState = vi_ptr;
-      info.pInputAssemblyState = &assembly;
-      info.pViewportState = &viewport;
-      info.pRasterizationState = &rstate;
-      info.pMultisampleState = &multisample;
-      info.pDepthStencilState = &depth;
-      info.pColorBlendState = &cblend;
-      info.pDynamicState = &dynamic;
-      info.layout = layout_;
-      return vkCreateGraphicsPipelines(d, cache, 1, &info, nullptr, dst);
+      const auto* vs_sp = (vs == vert && !coverage) ? &vert_spec_op : &vert_spec_full;
+      world_gpu_detail::GfxPipeVariant gv{cache, vs,       fs,          vs_sp,    spec_ptr, vi_ptr,
+                                          cull,  coverage, depth_write, depth_op, color_out};
+      return world_gpu_detail::create_world_gfx_pipeline(gp_base, gv, dst);
     });
   };
 
@@ -602,13 +576,13 @@ bool WorldGpu::create_pipelines(std::string& error) {
   queue_gfx(vert, frag, input, opaque_cull, false, true, less_eq, true, &spec_dither, opaque_dither_);
   queue_gfx(vert, VK_NULL_HANDLE, input, opaque_cull, false, true, less_eq, false, &spec_opaque, z_prepass_);
   queue_gfx(vert, frag, input, VK_CULL_MODE_NONE, true, true, less_eq, true, &spec_cov, coverage_);
-  queue_gfx(tree_vert, frag, empty_input, VK_CULL_MODE_NONE, true, true, less_eq, true, &spec_cov, tree_coverage_);
+  queue_gfx(tree_vert, frag, empty_input, VK_CULL_MODE_NONE, true, true, less_eq, true, &spec_tree, tree_coverage_);
   queue_gfx(vert, frag_opaque, input, opaque_cull, false, true, less_eq, true, &spec_opaque_day, opaque_day_);
   queue_gfx(vert, frag_opaque, input, opaque_cull, false, false, VK_COMPARE_OP_EQUAL, true, &spec_opaque_day,
             opaque_after_z_day_);
   queue_gfx(vert, frag, input, opaque_cull, false, true, less_eq, true, &spec_dither_day, opaque_dither_day_);
   queue_gfx(vert, frag, input, VK_CULL_MODE_NONE, true, true, less_eq, true, &spec_cov_day, coverage_day_);
-  queue_gfx(tree_vert, frag, empty_input, VK_CULL_MODE_NONE, true, true, less_eq, true, &spec_cov_day,
+  queue_gfx(tree_vert, frag, empty_input, VK_CULL_MODE_NONE, true, true, less_eq, true, &spec_tree_day,
             tree_coverage_day_);
 
   const bool pipes_ok = r_.compile_pipelines_parallel(tasks, error);
@@ -749,11 +723,13 @@ void WorldGpu::destroy_generation(Generation& g, bool lock_mutex) {
     vkFreeDescriptorSets(r_.device_, table_pool_, 1, &g.set);
   }
   g.set = VK_NULL_HANDLE;
-  g.bound_table = VK_NULL_HANDLE;
-  g.bound_trees = VK_NULL_HANDLE;
+  g.bound_table = VK_NULL_HANDLE, g.bound_trees = VK_NULL_HANDLE;
+  g.table_buf_gen = g.trees_buf_gen = g.bound_table_gen = g.bound_trees_gen = 0;
   for (auto& sl : slots_) {
-    if (g.table.buffer && sl.bound_table_buf == g.table.buffer) sl.bound_table_buf = VK_NULL_HANDLE;
-    if (g.trees.buffer && sl.bound_trees_buf == g.trees.buffer) sl.bound_trees_buf = VK_NULL_HANDLE;
+    if (g.table.buffer && sl.bound_table_buf == g.table.buffer)
+      sl.bound_table_buf = VK_NULL_HANDLE, sl.bound_table_gen = 0;
+    if (g.trees.buffer && sl.bound_trees_buf == g.trees.buffer)
+      sl.bound_trees_buf = VK_NULL_HANDLE, sl.bound_trees_gen = 0;
   }
   if (g.table_staging_mapped) {
     vmaUnmapMemory(r_.allocator_, g.table_staging.allocation);
@@ -865,12 +841,40 @@ uint32_t WorldGpu::add_texture(uint32_t record, VkImageView view) {
   } else {
     return kDefaultWhite;
   }
-  VkDescriptorImageInfo info{VK_NULL_HANDLE, view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-  VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, bindless_set_, 1,      slot, 1,
-                         VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,       &info,   nullptr,       nullptr};
-  vkUpdateDescriptorSets(r_.device_, 1, &w, 0, nullptr);
+  if (batching_tex_writes_) {
+    pending_tex_writes_.push_back({slot, view});
+  } else {
+    VkDescriptorImageInfo info{VK_NULL_HANDLE, view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, bindless_set_, 1,      slot, 1,
+                           VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,       &info,   nullptr,       nullptr};
+    vkUpdateDescriptorSets(r_.device_, 1, &w, 0, nullptr);
+  }
   texture_slots_[record] = slot;
   return slot;
+}
+
+void WorldGpu::begin_texture_batch() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  batching_tex_writes_ = true;
+}
+
+void WorldGpu::flush_texture_batch() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  batching_tex_writes_ = false;
+  if (pending_tex_writes_.empty() || !bindless_set_ || !r_.device_) {
+    pending_tex_writes_.clear();
+    return;
+  }
+  std::vector<VkDescriptorImageInfo> infos(pending_tex_writes_.size());
+  std::vector<VkWriteDescriptorSet> writes(pending_tex_writes_.size());
+  for (size_t i = 0u; i < pending_tex_writes_.size(); ++i) {
+    infos[i] = {VK_NULL_HANDLE, pending_tex_writes_[i].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    writes[i] = {
+        VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr,   bindless_set_, 1,      pending_tex_writes_[i].slot, 1,
+        VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,       &infos[i], nullptr,       nullptr};
+  }
+  vkUpdateDescriptorSets(r_.device_, uint32_t(writes.size()), writes.data(), 0, nullptr);
+  pending_tex_writes_.clear();
 }
 
 bool WorldGpu::update_texture(uint32_t record, VkImageView view) {
@@ -900,49 +904,41 @@ void WorldGpu::remove_texture(uint32_t record) {
 }
 
 bool WorldGpu::set_table(const std::vector<gpuworld::DrawGpu>& rows, std::string& error,
-                         const std::vector<gpuworld::TreeInstanceGpu>& trees) {
-  // Non-blocking table swap using recycled device-local + mapped staging buffer generations.
+                         const std::vector<gpuworld::TreeInstanceGpu>& trees, uint64_t trees_content_gen) {
+  const uint64_t done_reap = r_.frames_done();
+  for (size_t i = retired_table_bufs_.size(); i > 0u; --i) {
+    auto& rb = retired_table_bufs_[i - 1u];
+    if (rb.retire_after_frame > done_reap) continue;
+    if (rb.staging_mapped) vmaUnmapMemory(r_.allocator_, rb.staging_buf.allocation);
+    r_.destroy_buffer(rb.staging_buf), r_.destroy_buffer(rb.device_buf);
+    retired_table_bufs_.erase(retired_table_bufs_.begin() + ptrdiff_t(i - 1u));
+  }
   auto ensure_pair = [&](const void* data, VkDeviceSize bytes, Renderer::Buffer& device_buf,
-                         Renderer::Buffer& staging_buf, void*& staging_mapped, VkDeviceSize& cap) -> bool {
-    constexpr VkDeviceSize kGranularity = 65536;
-    constexpr VkDeviceSize kShrinkMinCap = 4ull << 20;
-    const bool need_grow = bytes > cap;
-    const bool need_shrink = !need_grow && cap > kShrinkMinCap && cap > std::max(bytes, kGranularity) * 4u;
-    if (need_grow || need_shrink) {
-      const VkDeviceSize target =
-          need_grow ? std::max(bytes, cap ? cap * 2 : kGranularity) : std::max(bytes * 2, kGranularity);
-      const VkDeviceSize new_cap = (target + kGranularity - 1) & ~(kGranularity - 1);
+                         Renderer::Buffer& staging_buf, void*& staging_mapped, VkDeviceSize& cap, uint64_t& buf_gen,
+                         VkBuffer& gen_bound, uint64_t& gen_bound_gen, bool skip_copy) -> bool {
+    constexpr VkDeviceSize kAlignMask = 65535;
+    if (bytes > cap) {
+      const VkDeviceSize new_cap = (std::max(bytes, cap ? cap * 2 : kAlignMask + 1) + kAlignMask) & ~kAlignMask;
       if (device_buf.buffer) {
         for (auto& sl : slots_) {
-          if (sl.bound_table_buf == device_buf.buffer) sl.bound_table_buf = VK_NULL_HANDLE;
-          if (sl.bound_trees_buf == device_buf.buffer) sl.bound_trees_buf = VK_NULL_HANDLE;
+          if (sl.bound_table_buf == device_buf.buffer) sl.bound_table_buf = VK_NULL_HANDLE, sl.bound_table_gen = 0;
+          if (sl.bound_trees_buf == device_buf.buffer) sl.bound_trees_buf = VK_NULL_HANDLE, sl.bound_trees_gen = 0;
         }
+        retired_table_bufs_.push_back({r_.frames_submitted() + 1u, device_buf, staging_buf, staging_mapped});
       }
-      if (staging_mapped) {
-        vmaUnmapMemory(r_.allocator_, staging_buf.allocation);
-        staging_mapped = nullptr;
-      }
-      r_.destroy_buffer(staging_buf);
-      r_.destroy_buffer(device_buf);
+      gen_bound = VK_NULL_HANDLE, gen_bound_gen = 0, staging_mapped = nullptr, device_buf = {}, staging_buf = {},
       cap = 0;
       if (!r_.create_buffer(new_cap, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                            VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, device_buf)) {
+                            VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, device_buf))
         return false;
-      }
       if (!r_.create_buffer(new_cap, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-                            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, staging_buf)) {
-        r_.destroy_buffer(device_buf);
-        return false;
-      }
-      if (vmaMapMemory(r_.allocator_, staging_buf.allocation, &staging_mapped) != VK_SUCCESS) {
-        staging_mapped = nullptr;
-        r_.destroy_buffer(staging_buf);
-        r_.destroy_buffer(device_buf);
-        return false;
-      }
-      cap = new_cap;
+                            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, staging_buf))
+        return r_.destroy_buffer(device_buf), false;
+      if (vmaMapMemory(r_.allocator_, staging_buf.allocation, &staging_mapped) != VK_SUCCESS)
+        return staging_mapped = nullptr, r_.destroy_buffer(staging_buf), r_.destroy_buffer(device_buf), false;
+      cap = new_cap, buf_gen = ++next_buf_gen_, skip_copy = false;
     }
-    std::memcpy(staging_mapped, data, size_t(bytes));
+    if (!skip_copy && bytes > 0u) std::memcpy(staging_mapped, data, size_t(bytes));
     return true;
   };
   const uint32_t n = uint32_t(std::min<size_t>(rows.size(), size_t(kMaxTableRows)));
@@ -950,20 +946,17 @@ bool WorldGpu::set_table(const std::vector<gpuworld::DrawGpu>& rows, std::string
   const gpuworld::TreeInstanceGpu* tree_data = trees.data();
   uint32_t tn = (n > 0) ? uint32_t(std::min<size_t>(trees.size(), size_t(kMaxTrees))) : 0u;
   if (tn > 0) {
+    bool trees_valid = false;
+    if (trees_content_gen != 0u)
+      for (const Generation& g : table_gens_)
+        trees_valid |= (g.trees_content_gen == trees_content_gen && g.trees_count == tn && g.rows <= n);
     bool any_oob = false;
-    for (uint32_t i = 0; i < tn; ++i) {
-      if (trees[i].col_tex[2] >= n) {
-        any_oob = true;
-        break;
-      }
-    }
+    for (uint32_t i = 0; !trees_valid && i < tn && !any_oob; ++i) any_oob = (trees[i].col_tex[2] >= n);
     if (any_oob) {
       valid_trees.reserve(tn);
-      for (uint32_t i = 0; i < tn; ++i) {
+      for (uint32_t i = 0; i < tn; ++i)
         if (trees[i].col_tex[2] < n) valid_trees.push_back(trees[i]);
-      }
-      tree_data = valid_trees.data();
-      tn = uint32_t(valid_trees.size());
+      tree_data = valid_trees.data(), tn = uint32_t(valid_trees.size());
     }
   }
   const uint64_t done = r_.frames_done();
@@ -971,14 +964,11 @@ bool WorldGpu::set_table(const std::vector<gpuworld::DrawGpu>& rows, std::string
   if (n > 0) {
     const VkDeviceSize need_table = VkDeviceSize(n) * sizeof(gpuworld::DrawGpu);
     const VkDeviceSize need_trees = VkDeviceSize(tn) * sizeof(gpuworld::TreeInstanceGpu);
-    // If active_gen_ has not been recorded/submitted yet, overwrite it in-place rather than
-    // allocating a new generation and descriptor set on repeated same-frame table rebuilds.
-    if (active_gen_ >= 0 && table_gens_[size_t(active_gen_)].pending_upload) {
+    if (active_gen_ >= 0 && table_gens_[size_t(active_gen_)].pending_upload)
       chosen = active_gen_;
-    } else {
+    else {
       for (int i = 0; i < int(table_gens_.size()); ++i) {
-        if (i == active_gen_) continue;
-        if (table_gens_[size_t(i)].retired_after_frame > done) continue;
+        if (i == active_gen_ || table_gens_[size_t(i)].retired_after_frame > done) continue;
         if (chosen < 0 ||
             (table_gens_[size_t(i)].table_cap >= need_table && table_gens_[size_t(i)].trees_cap >= need_trees &&
              (table_gens_[size_t(chosen)].table_cap < need_table ||
@@ -987,26 +977,25 @@ bool WorldGpu::set_table(const std::vector<gpuworld::DrawGpu>& rows, std::string
         }
       }
     }
-    if (chosen < 0) {
-      chosen = int(table_gens_.size());
-      table_gens_.emplace_back();
-    }
+    if (chosen < 0) chosen = int(table_gens_.size()), table_gens_.emplace_back();
     Generation& next = table_gens_[size_t(chosen)];
-    if (!ensure_pair(rows.data(), need_table, next.table, next.table_staging, next.table_staging_mapped,
-                     next.table_cap)) {
+    if (!ensure_pair(rows.data(), need_table, next.table, next.table_staging, next.table_staging_mapped, next.table_cap,
+                     next.table_buf_gen, next.bound_table, next.bound_table_gen, false)) {
       error = "world draw table";
       return false;
     }
     next.table_bytes = need_table;
     if (tn > 0) {
-      if (!ensure_pair(tree_data, need_trees, next.trees, next.trees_staging, next.trees_staging_mapped,
-                       next.trees_cap)) {
+      const bool skip_trees = trees_content_gen != 0u && next.trees_content_gen == trees_content_gen &&
+                              next.trees_bytes == need_trees && next.trees.buffer != VK_NULL_HANDLE;
+      if (!ensure_pair(tree_data, need_trees, next.trees, next.trees_staging, next.trees_staging_mapped, next.trees_cap,
+                       next.trees_buf_gen, next.bound_trees, next.bound_trees_gen, skip_trees)) {
         error = "world tree instances";
         return false;
       }
-      next.trees_bytes = need_trees;
+      next.trees_bytes = need_trees, next.trees_content_gen = trees_content_gen;
     } else {
-      next.trees_bytes = 0;
+      next.trees_bytes = 0, next.trees_content_gen = 0u;
     }
     if (!next.set) {
       VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
@@ -1024,32 +1013,23 @@ bool WorldGpu::set_table(const std::vector<gpuworld::DrawGpu>& rows, std::string
       }
     }
     const VkBuffer want_trees = (tn > 0) ? next.trees.buffer : empty_ssbo_.buffer;
-    if (next.bound_table != next.table.buffer || next.bound_trees != want_trees) {
+    const uint64_t want_trees_gen = (tn > 0) ? next.trees_buf_gen : 0u;
+    if (next.bound_table != next.table.buffer || next.bound_table_gen != next.table_buf_gen ||
+        next.bound_trees != want_trees || next.bound_trees_gen != want_trees_gen) {
       const VkDescriptorBufferInfo bis[2] = {
           {next.table.buffer, 0, VK_WHOLE_SIZE},
           {want_trees, 0, VK_WHOLE_SIZE}};
       VkWriteDescriptorSet ws[2]{};
       for (uint32_t k = 0; k < 2; ++k) {
         ws[k] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-        ws[k].dstSet = next.set;
-        ws[k].dstBinding = k;
-        ws[k].descriptorCount = 1;
-        ws[k].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-        ws[k].pBufferInfo = &bis[k];
+        ws[k].dstSet = next.set, ws[k].dstBinding = k, ws[k].descriptorCount = 1;
+        ws[k].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, ws[k].pBufferInfo = &bis[k];
       }
       vkUpdateDescriptorSets(r_.device_, 2, ws, 0, nullptr);
-      next.bound_table = next.table.buffer;
-      next.bound_trees = want_trees;
+      next.bound_table = next.table.buffer, next.bound_table_gen = next.table_buf_gen;
+      next.bound_trees = want_trees, next.bound_trees_gen = want_trees_gen;
     }
-    next.rows = n;
-    next.trees_count = tn;
-    next.batch_rows.fill(0u);
-    for (uint32_t i = 0; i < n; ++i) {
-      if (rows[i].draw[0] == 0u) continue;
-      const uint32_t b = std::min<uint32_t>(rows[i].draw[3], gpuworld::kBatchCount - 1u);
-      ++next.batch_rows[b];
-    }
-    next.pending_upload = true;
+    next.rows = n, next.trees_count = tn, next.batch_rows.fill(0u), next.pending_upload = true;
   }
   std::array<uint64_t, kSlotBitWords> next_active{};
   auto record_slot = [&](uint32_t s) {
@@ -1057,6 +1037,8 @@ bool WorldGpu::set_table(const std::vector<gpuworld::DrawGpu>& rows, std::string
   };
   for (uint32_t i = 0; i < n; ++i) {
     const auto& row = rows[i];
+    if (chosen >= 0 && row.draw[0] != 0u)
+      ++table_gens_[size_t(chosen)].batch_rows[std::min<uint32_t>(row.draw[3], gpuworld::kBatchCount - 1u)];
     for (uint32_t k = 0; k < 4; ++k) record_slot(row.tex0[k]);
     for (uint32_t k = 0; k < 3; ++k) record_slot(row.tex1[k]);
     record_slot(row.tex1[3] >> 1u);
@@ -1100,10 +1082,10 @@ bool WorldGpu::set_table(const std::vector<gpuworld::DrawGpu>& rows, std::string
 }
 
 void WorldGpu::set_pvs_lods(const std::vector<DrawPvsLodGpu>& lods) {
-  const VkBuffer prev = pvs_lod_buf_.buffer();
+  const uint64_t prev_gen = pvs_lod_buf_.buffer_generation();
   if (pvs_lod_buf_.upload(r_.allocator_, lods, r_.frames_submitted(), r_.frames_done()) &&
-      pvs_lod_buf_.buffer() != prev)
-    for (auto& sl : slots_) sl.bound_pvs_lod_buf = VK_NULL_HANDLE;
+      pvs_lod_buf_.buffer_generation() != prev_gen)
+    for (auto& sl : slots_) sl.bound_pvs_lod_buf = VK_NULL_HANDLE, sl.bound_pvs_lod_gen = 0;
 }
 
 void WorldGpu::flush_index_patches(VkCommandBuffer cmd) {
@@ -1191,28 +1173,27 @@ void WorldGpu::record_cull(VkCommandBuffer cmd, const gpuworld::CullView& view) 
   VkDescriptorBufferInfo tbl_bi{}, tree_bi{}, pvs_bi{};
   VkWriteDescriptorSet desc_writes[3]{};
   uint32_t desc_write_count = 0;
-  if (s.bound_table_buf != gen.table.buffer) {
+  if (s.bound_table_buf != gen.table.buffer || s.bound_table_gen != gen.table_buf_gen) {
     tbl_bi = {gen.table.buffer, 0, VK_WHOLE_SIZE};
     desc_writes[desc_write_count++] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, s.cull_draw_set, 0,      0, 1,
                                        VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,      nullptr, &tbl_bi,         nullptr};
-    s.bound_table_buf = gen.table.buffer;
+    s.bound_table_buf = gen.table.buffer, s.bound_table_gen = gen.table_buf_gen;
   }
-  if (have_trees && s.bound_trees_buf != gen.trees.buffer) {
+  if (have_trees && (s.bound_trees_buf != gen.trees.buffer || s.bound_trees_gen != gen.trees_buf_gen)) {
     tree_bi = {gen.trees.buffer, 0, VK_WHOLE_SIZE};
     desc_writes[desc_write_count++] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, s.cull_tree_set, 0,      0, 1,
                                        VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,      nullptr, &tree_bi,        nullptr};
-    s.bound_trees_buf = gen.trees.buffer;
+    s.bound_trees_buf = gen.trees.buffer, s.bound_trees_gen = gen.trees_buf_gen;
   }
   const VkBuffer want_pvs = pvs_lod_buf_.buffer() ? pvs_lod_buf_.buffer() : empty_ssbo_.buffer;
-  if (s.bound_pvs_lod_buf != want_pvs) {
+  const uint64_t want_pvs_gen = pvs_lod_buf_.buffer() ? pvs_lod_buf_.buffer_generation() : 0u;
+  if (s.bound_pvs_lod_buf != want_pvs || s.bound_pvs_lod_gen != want_pvs_gen) {
     pvs_bi = {want_pvs, 0, VK_WHOLE_SIZE};
     desc_writes[desc_write_count++] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, s.cull_draw_set, 5,      0, 1,
                                        VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,      nullptr, &pvs_bi,         nullptr};
-    s.bound_pvs_lod_buf = want_pvs;
+    s.bound_pvs_lod_buf = want_pvs, s.bound_pvs_lod_gen = want_pvs_gen;
   }
   if (desc_write_count > 0) vkUpdateDescriptorSets(r_.device_, desc_write_count, desc_writes, 0, nullptr);
-  // Hoist Hi-Z camera stability check once on CPU (avoiding 64k+ redundant GPU thread checks).
-  // Invalidate previous-frame Hi-Z whenever Renderer recreated render/depth targets.
   const uint32_t cur_tgen = r_.target_recreate_count();
   if (hiz_target_gen_ != cur_tgen) hiz_valid_ = false;
   const bool hiz_on = view.hiz && hiz_valid_ && hiz_camera_stable_cpu(view);
@@ -1226,42 +1207,17 @@ void WorldGpu::record_cull(VkCommandBuffer cmd, const gpuworld::CullView& view) 
   u.hiz_info[1] = view.reverse_z ? 1u : 0u;
   u.hiz_info[2] = kHizWidth;
   u.hiz_info[3] = kHizHeight;
-  if (has_world_fade_) {
-    if (world_fade_[1] > 0.0f) {
-      const float margin = prop_reach_ + 1.0f;
-      u.lod_bands[0] = std::max(0.0f, world_fade_[0] - margin);
-      u.lod_bands[1] = (world_fade_[3] > 0.0f) ? (world_fade_[3] + margin) : 0.0f;
-    }
-  } else if (view.lod_reach > 0.0f) {
-    static const struct EnvWorldFade {
-      bool valid = false;
-      float f[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-      EnvWorldFade() {
-        if (const char* e = std::getenv("SHIFT_WORLD_FADE")) {
-          valid = (std::sscanf(e, "%f %f %f %f", &f[0], &f[1], &f[2], &f[3]) == 4);
-        }
-      }
-    } s_env_fade;
-    constexpr float kConservativeReach = 60.0f;
-    if (s_env_fade.valid) {
-      if (s_env_fade.f[1] > 0.0f) {
-        u.lod_bands[0] = std::max(0.0f, s_env_fade.f[0] - kConservativeReach);
-        u.lod_bands[1] = (s_env_fade.f[3] > 0.0f) ? (s_env_fade.f[3] + kConservativeReach) : 0.0f;
-      }
-    } else {
-      // Conservative inner/outer LOD bands matching CPU draw culling (showroom_draw.cpp):
-      // lod_reach = lod0 + band (~35) + prop_reach (~40..60).
-      u.lod_bands[0] = std::max(0.0f, view.lod_reach - 135.0f);
-      const auto& gs = r_.graphics_settings();
-      const float dist_mul = gs.draw_distance == modern::LodQuality::kLow      ? 0.60f
-                             : gs.draw_distance == modern::LodQuality::kMedium ? 0.80f
-                             : gs.draw_distance == modern::LodQuality::kUltra  ? 1.35f
-                                                                               : 1.0f;
-      const float prop_r = std::clamp(720.0f * dist_mul, 320.0f, 1050.0f);
-      const float edge_end = std::max(view.lod_reach + 20.0f, prop_r - 170.0f);
-      u.lod_bands[1] = edge_end + kConservativeReach;
-    }
-  }
+  const auto& gs = r_.graphics_settings();
+  const float dist_mul = gs.draw_distance == modern::LodQuality::kLow      ? 0.60f
+                         : gs.draw_distance == modern::LodQuality::kMedium ? 0.80f
+                         : gs.draw_distance == modern::LodQuality::kUltra  ? 1.35f
+                                                                           : 1.0f;
+  gpuworld::compute_cull_lod_bands(has_world_fade_, world_fade_, prop_reach_, view.lod_reach, dist_mul, u.lod_bands);
+#ifdef __ANDROID__
+  u.lod_bands[2] = 2.0f;  // Hand distant 3D props/trees smoothly to authored retail LOD1/LOD2/billboards.
+#else
+  u.lod_bands[2] = 1.0f;
+#endif
   vkCmdUpdateBuffer(cmd, s.cull_ubo.buffer, 0, sizeof u, &u);
   vkCmdFillBuffer(cmd, s.counts.buffer, 0, kCountsBytes, 0);
   const bool use_indirect_count = r_.draw_indirect_count_supported();
@@ -1457,6 +1413,13 @@ void WorldGpu::record_draw(VkCommandBuffer cmd, const DrawParams& p) {
       gpuworld::kOpaqueDither, gpuworld::kOpaqueDitherDecal, gpuworld::kCutout,
       gpuworld::kCutoutDecal};
   const bool use_indirect_count = r_.draw_indirect_count_supported();
+#ifdef __ANDROID__
+  constexpr bool kAndroidVrs = true;
+#else
+  constexpr bool kAndroidVrs = false;
+#endif
+  constexpr const char* kBatchLbl[gpuworld::kBatchCount] = {"wg_op",  "wg_dec",  "wg_cut", "wg_cdec",
+                                                            "wg_dit", "wg_ddec", "wg_far"};
   for (uint32_t b : kOrder) {
     const uint32_t batch_cap = std::min(gen.batch_rows[b], kMaxPerBatch);
     if (batch_cap == 0u) continue;
@@ -1465,8 +1428,8 @@ void WorldGpu::record_draw(VkCommandBuffer cmd, const DrawParams& p) {
             ? cov_pipe
             : ((b == gpuworld::kOpaqueDither || b == gpuworld::kOpaqueDitherDecal) ? dither_pipe : solid_pipe);
     if (pipeline != bound) vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, bound = pipeline);
-    // Apply 2x2 VRS only to distant terrain (kOpaqueFar); keep near roads/terrain/decals/cutouts at 1x1.
-    if (b == gpuworld::kOpaqueFar)
+    if (b == gpuworld::kOpaqueFar || (kAndroidVrs && (b == gpuworld::kOpaque || b == gpuworld::kOpaqueDither ||
+                                                      b == gpuworld::kCutout || b == gpuworld::kCutoutDecal)))
       r_.apply_vrs(cmd);
     else
       r_.reset_vrs(cmd);
@@ -1475,19 +1438,21 @@ void WorldGpu::record_draw(VkCommandBuffer cmd, const DrawParams& p) {
     vkCmdSetDepthBias(cmd, decal ? p.bias_sign * p.decal_bias_constant : 0.0f, 0.0f,
                       decal ? p.bias_sign * p.decal_bias_slope : 0.0f);
     const VkDeviceSize cmd_off = VkDeviceSize(b) * kMaxPerBatch * sizeof(gpuworld::IndirectCommand);
-    if (use_indirect_count) {
+    if (use_indirect_count)
       vkCmdDrawIndexedIndirectCount(cmd, s.commands.buffer, cmd_off, s.counts.buffer,
-                                    VkDeviceSize(b) * sizeof(uint32_t), batch_cap,
-                                    sizeof(gpuworld::IndirectCommand));
-    } else {
+                                    VkDeviceSize(b) * sizeof(uint32_t), batch_cap, sizeof(gpuworld::IndirectCommand));
+    else
       vkCmdDrawIndexedIndirect(cmd, s.commands.buffer, cmd_off, batch_cap, sizeof(gpuworld::IndirectCommand));
-    }
+    r_.mark(cmd, kBatchLbl[b]);
   }
   if (gen.trees_count > 0 && tree_pipe) {
-    vkCmdSetDepthBias(cmd, 0.0f, 0.0f, 0.0f);
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, tree_pipe);
-    r_.reset_vrs(cmd);
+    vkCmdSetDepthBias(cmd, 0.0f, 0.0f, 0.0f), vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, tree_pipe);
+    if (kAndroidVrs)
+      r_.apply_vrs(cmd);
+    else
+      r_.reset_vrs(cmd);
     vkCmdDrawIndirect(cmd, s.tree_cmd.buffer, 0, 1, sizeof(VkDrawIndirectCommand));
+    r_.mark(cmd, "wg_tree");
   }
   vkCmdSetDepthBias(cmd, 0.0f, 0.0f, 0.0f);
 }

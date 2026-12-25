@@ -43,7 +43,30 @@ enum ShiftFrameFlags {
   SHIFT_FRAME_FLAG_AUTH_CROWDS = 1u << 1,
   SHIFT_FRAME_FLAG_AUTH_SKIDMARKS = 1u << 2,
   SHIFT_FRAME_FLAG_AUTH_PARTICLES = 1u << 3,
+  SHIFT_FRAME_FLAG_AUTH_WORLD_OIDS = 1u << 4,
+  SHIFT_FRAME_FLAG_AUTH_LIGHTING = 1u << 5,
+  SHIFT_FRAME_FLAG_AUTH_HUD = 1u << 6,
 };
+
+// Live guest world lighting, atmospheric fog, and emissive-threshold constant bank
+// (VS/PS c196, c197, c213, c214, c215, c221, c224, c241, c242, c248, c250, c251).
+typedef struct ShiftAuthLightingState {
+  uint8_t valid;
+  uint8_t reserved[3];
+  float sun_dir[4];            // c250: unit vector toward sun/moon in game frame
+  float sun_color[4];          // c251: linear HDR sun/moon rgb, w = spec scale (20)
+  float amb_color[4];          // c221: prop ambient rgb (0.7*sky + 0.3*ground)
+  float sky_color[4];          // c196: hemisphere sky rgb (HLTopColour)
+  float ground_color[4];       // c197: hemisphere ground rgb (HLBottomColour)
+  float fog_consts[4];         // VS c241: x = FogStartDistance, w = fog_density_scale
+  float fog_color[4];          // VS/PS c242: rgb = FogColour, w = FogSunScatterStartDistance
+  float fog_consts2[4];        // VS c214: x = h_start, y = h_end, z = h_fade_amt, w = scatter_pow
+  float fog_color2[4];         // VS c215: rgb = FogSunScatterColour, w = FogSunScatterRampupDistance
+  float emissive_switch[4];    // VS/PS c213: x = SwitchOnLights [-1..1], y = lightmap_scale, z = emissive_scale
+  float v2_lightmap_col2[4];   // VS/PS c248: V2LightmapColor2
+  float road_spec_params2[4];  // VS/PS c224: RoadSpecularParams2
+  float time_gain[4];          // VS/PS c249: TimeGain (x = live world/flipbook time s, w = 8.0)
+} ShiftAuthLightingState;
 
 #define SHIFT_PARTICLE_EMITTER_LOCAL_SPACE (1u << 0)
 
@@ -96,6 +119,13 @@ typedef struct ShiftCrowdSpectatorState {
 #define SHIFT_ANIM_OBJ_FLAG_MESH_GROUP (1u << 0)
 #define SHIFT_ANIM_OBJ_FLAG_EXACT_XFORM (1u << 1)
 #define SHIFT_ANIM_OBJ_FLAG_AFFINE_3X4 (1u << 2)
+#define SHIFT_ANIM_OBJ_FLAG_SKINNED (1u << 3)
+
+typedef struct ShiftAnimBone32 {
+  float trans[3];
+  uint16_t rot_f16[9];  // IEEE-754 half, row-major 3x3 rotation
+  uint16_t pad;
+} ShiftAnimBone32;
 
 typedef struct ShiftAnimatedObjectState {
   char pgeo_name[64];
@@ -108,6 +138,9 @@ typedef struct ShiftAnimatedObjectState {
   uint16_t mesh_group;   // mesh group index when (flags & SHIFT_ANIM_OBJ_FLAG_MESH_GROUP)
   float basis_3x3[9];    // Row-vector local X,Y,Z axes in world (when SHIFT_ANIM_OBJ_FLAG_AFFINE_3X4)
   uint64_t instance_id;  // Stable guest runtime instance identity (rt_obj << 16 | mesh_group)
+  uint32_t bone_offset;  // First bone in ShiftFrameDesc::anim_bones (when SHIFT_ANIM_OBJ_FLAG_SKINNED)
+  uint16_t bone_count;   // Number of 32-byte bones for this skinned object
+  uint16_t pad_v23;
 } ShiftAnimatedObjectState;
 
 typedef struct ShiftMinimapBlip {
@@ -238,6 +271,31 @@ typedef struct ShiftDrivingHudState {
   float speed_trap_flash_alpha;
   char speed_trap_name[64];
   char instruction_text[128];
+  // ABI v19: Guest-authoritative activation prompt icon & wristband ring metadata.
+  uint8_t prompt_icon_id;  // 0..13 MapIconSheetSmall POI cell index, or 0xFF when unset
+  uint8_t prompt_has_ring;
+  uint8_t prompt_locked;
+  uint8_t hud_pad_v19;
+  uint32_t prompt_ring_rgba;      // Packed ABGR wristband ring tint (0 = default/none)
+  uint32_t prompt_raw_icon_type;  // Live guest prompt icon enum (0..43)
+  // ABI v20: Guest-authoritative PopularityBar & DrivingSkill 5-timeline state (947_HUD).
+  int32_t skill_banked_total;    // Exact banked total (chain_points * mult) from TU4 BankSkillChain
+  uint32_t pop_bank_seq;         // Monotonic ID incremented each time a chain banks
+  uint32_t skill_lost_seq;       // Monotonic ID incremented each time a chain breaks/aborts
+  uint32_t pop_rank_up_seq;      // Monotonic ID incremented when popularity rank improves (e.g. 250 -> 249)
+  int32_t pop_prev_rank;         // Rank prior to the most recent rank-up (e.g. 250 when rank is 249)
+  uint32_t popularity_points;    // Live total popularity points (CFameManager + 0x04)
+  uint32_t popularity_next_pts;  // Threshold for next better rank (rank - 1)
+  int32_t skill_prev_pts;        // Previous skill's points for Skill2 queue
+  char skill_prev_label[48];     // Previous skill's name for Skill2 queue
+  uint8_t skill_is_combo;        // 1 when active skill is a combo/special (tid >= 27)
+  uint8_t skill_has_prev;        // 1 when skill_prev_label/skill_prev_pts is valid
+  uint8_t popularity_unlock_active;
+  uint8_t popularity_unlock_show;  // 1 when ShowMe call-to-action should display
+  char popularity_unlock_title[96];
+  char popularity_unlock_action[48];
+  uint8_t skill_hud_disabled;  // 1 when guest Options/PopularitySkills disables skill/pop HUD
+  uint8_t hud_pad_v20[3];
 } ShiftDrivingHudState;
 
 typedef struct ShiftSmashableBodyState {

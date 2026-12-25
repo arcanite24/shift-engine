@@ -253,7 +253,7 @@ void draw_pass(VkCommandBuffer cmd, const PostLumParams& p, VkImageView target, 
   push32[1] = dx;
   push32[2] = dy;
   push32[3] = 0.0f;
-  vkCmdPushConstants(cmd, p.pipe_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, 128, push32);
+  vkCmdPushConstants(cmd, p.pipe_layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 128, push32);
   vkCmdDraw(cmd, 3, 1, 0, 0);
   vkCmdEndRendering(cmd);
 }
@@ -266,7 +266,7 @@ bool record_full_coverage_lum16(const Renderer* owner, VkCommandBuffer cmd, cons
     return false;
   }
 #ifdef __ANDROID__
-  constexpr uint32_t kW1 = 320u, kH1 = 192u;
+  constexpr uint32_t kW1 = 128u, kH1 = 64u;
 #else
   constexpr uint32_t kW1 = 480u, kH1 = 270u;
 #endif

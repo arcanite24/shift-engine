@@ -1,4 +1,5 @@
 // Borrowed-VkDevice 2D UI rendering pass (inline inside record_post or standalone pass).
+#include "borrowed_renderer.h"
 #include "renderer_internal.h"
 
 #include <algorithm>
@@ -146,57 +147,40 @@ bool Renderer::create_ui(std::string& error) {
     const VkDescriptorSetLayoutBinding bindings[2] = {
         {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
         {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}};
-    VkDescriptorSetLayoutCreateInfo set{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    set.bindingCount = 2;
-    set.pBindings = bindings;
+    VkDescriptorSetLayoutCreateInfo set{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, nullptr, 0, 2, bindings};
     VK_TRY(vkCreateDescriptorSetLayout(device_, &set, nullptr, &ui_set_layout_), "UI set layout");
     VkPushConstantRange push{VK_SHADER_STAGE_VERTEX_BIT, 0, 16};
-    VkPipelineLayoutCreateInfo layout{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-    layout.setLayoutCount = 1;
-    layout.pSetLayouts = &ui_set_layout_;
-    layout.pushConstantRangeCount = 1;
-    layout.pPushConstantRanges = &push;
+    VkPipelineLayoutCreateInfo layout{
+        VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, nullptr, 0, 1, &ui_set_layout_, 1, &push};
     VK_TRY(vkCreatePipelineLayout(device_, &layout, nullptr, &ui_layout_), "UI pipeline layout");
     const VkDescriptorPoolSize sizes[1] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2}};
-    VkDescriptorPoolCreateInfo pool{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-    pool.maxSets = 1;
-    pool.poolSizeCount = 1;
-    pool.pPoolSizes = sizes;
+    VkDescriptorPoolCreateInfo pool{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, nullptr, 0, 1, 1, sizes};
     VK_TRY(vkCreateDescriptorPool(device_, &pool, nullptr, &ui_pool_), "UI descriptor pool");
-    VkDescriptorSetAllocateInfo alloc{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
-    alloc.descriptorPool = ui_pool_;
-    alloc.descriptorSetCount = 1;
-    alloc.pSetLayouts = &ui_set_layout_;
+    VkDescriptorSetAllocateInfo alloc{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, nullptr, ui_pool_, 1,
+                                      &ui_set_layout_};
     VK_TRY(vkAllocateDescriptorSets(device_, &alloc, &ui_set_), "UI descriptor set");
-    VkDescriptorImageInfo sdf_info{ui_sampler_, ui_stroke_sdf_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-    VkDescriptorImageInfo atlas_info{ui_sampler_, ui_atlas_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    const VkImageView ivs[2] = {ui_stroke_sdf_.view, ui_atlas_.view};
+    VkDescriptorImageInfo infos[2] = {{ui_sampler_, ivs[0], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+                                      {ui_sampler_, ivs[1], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}};
     VkWriteDescriptorSet writes[2] = {{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, ui_set_, 0, 0, 1,
-                                       VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &sdf_info, nullptr, nullptr},
+                                       VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &infos[0], nullptr, nullptr},
                                       {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, ui_set_, 1, 0, 1,
-                                       VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &atlas_info, nullptr, nullptr}};
+                                       VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &infos[1], nullptr, nullptr}};
     vkUpdateDescriptorSets(device_, 2, writes, 0, nullptr);
-
     Buffer sdf_stage;
     if (!create_buffer(sdf.pixels.size(), VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-                       VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, sdf_stage)) {
-      error = "UI stroke SDF staging";
-      return false;
-    }
+                       VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, sdf_stage))
+      return error = "UI stroke SDF staging", false;
     void* mapped = nullptr;
-    if (vmaMapMemory(allocator_, sdf_stage.allocation, &mapped) != VK_SUCCESS || !mapped) {
-      destroy_buffer(sdf_stage);
-      error = "UI stroke SDF map";
-      return false;
-    }
-    std::memcpy(mapped, sdf.pixels.data(), sdf.pixels.size());
-    vmaUnmapMemory(allocator_, sdf_stage.allocation);
+    if (vmaMapMemory(allocator_, sdf_stage.allocation, &mapped) != VK_SUCCESS || !mapped)
+      return destroy_buffer(sdf_stage), error = "UI stroke SDF map", false;
+    std::memcpy(mapped, sdf.pixels.data(), sdf.pixels.size()), vmaUnmapMemory(allocator_, sdf_stage.allocation);
     const bool ok = submit_once([&](VkCommandBuffer cmd) {
       image_barrier(cmd, ui_stroke_sdf_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
                     VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE,
                     VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
       VkBufferImageCopy region{};
-      region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-      region.imageExtent = {sdf.width, sdf.height, 1};
+      region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, region.imageExtent = {sdf.width, sdf.height, 1};
       vkCmdCopyBufferToImage(cmd, sdf_stage.buffer, ui_stroke_sdf_.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1,
                              &region);
       image_barrier(cmd, ui_stroke_sdf_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
@@ -215,10 +199,7 @@ bool Renderer::create_ui(std::string& error) {
                     VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
     });
     destroy_buffer(sdf_stage);
-    if (!ok) {
-      error = "UI atlas upload";
-      return false;
-    }
+    if (!ok) return error = "UI atlas upload", false;
   }
   if (ui_fast_pipeline_sdr_ && ui_fast_pipeline_sdr_ != ui_fast_pipeline_)
     vkDestroyPipeline(device_, ui_fast_pipeline_sdr_, nullptr);
@@ -234,12 +215,25 @@ bool Renderer::create_ui(std::string& error) {
   const VkVertexInputAttributeDescription fattrs[3] = {{0, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 0},
                                                        {1, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 32},
                                                        {2, 0, VK_FORMAT_R32G32B32A32_UINT, 80}};
-  return create_ui_pipeline_pair(device_, pipeline_cache_, ui_layout_, ui_format_, kUi_vert_spv, sizeof(kUi_vert_spv),
-                                 kUi_frag_spv, sizeof(kUi_frag_spv), attrs, 6, ui_pipeline_, ui_pipeline_sdr_, error,
-                                 "UI") &&
-         create_ui_pipeline_pair(device_, pipeline_cache_, ui_layout_, ui_format_, kUi_fast_vert_spv,
-                                 sizeof(kUi_fast_vert_spv), kUi_fast_frag_spv, sizeof(kUi_fast_frag_spv), fattrs, 3,
-                                 ui_fast_pipeline_, ui_fast_pipeline_sdr_, error, "UI fast");
+  if (!create_ui_pipeline_pair(device_, pipeline_cache_, ui_layout_, ui_format_, kUi_vert_spv, sizeof(kUi_vert_spv),
+                               kUi_frag_spv, sizeof(kUi_frag_spv), attrs, 6, ui_pipeline_, ui_pipeline_sdr_, error,
+                               "UI") ||
+      !create_ui_pipeline_pair(device_, pipeline_cache_, ui_layout_, ui_format_, kUi_fast_vert_spv,
+                               sizeof(kUi_fast_vert_spv), kUi_fast_frag_spv, sizeof(kUi_fast_frag_spv), fattrs, 3,
+                               ui_fast_pipeline_, ui_fast_pipeline_sdr_, error, "UI fast"))
+    return false;
+  for (uint32_t i = 0u; i < kFramesInFlight; ++i) {
+    auto& us = slots_[i];
+    if (us.ui_instances.size >= 65536u) continue;
+    if (us.ui_instances_mapped)
+      vmaUnmapMemory(allocator_, us.ui_instances.allocation), us.ui_instances_mapped = nullptr;
+    destroy_buffer(us.ui_instances);
+    if (create_buffer(65536u, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
+                      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, us.ui_instances) &&
+        vmaMapMemory(allocator_, us.ui_instances.allocation, &us.ui_instances_mapped) != VK_SUCCESS)
+      us.ui_instances_mapped = nullptr;
+  }
+  return true;
 }
 
 bool Renderer::prepare_ui_draw(VkCommandBuffer cmd, VkPipeline& pipeline, uint32_t width, uint32_t height,
@@ -381,6 +375,47 @@ void Renderer::record_ui(VkCommandBuffer cmd, VkImage final_image, VkImageView f
   vkCmdSetScissor(cmd, 0, 1, &scissor);
   draw_ui_in_pass(cmd, pipeline, xform);
   vkCmdEndRendering(cmd);
+}
+
+bool BorrowedVulkanBridge::record_hud_overlay(Renderer& r, const ShiftRenderTargetDesc& target, std::string& error) {
+  if (!target.cmd || !target.color_image || !target.color_view || target.width == 0u || target.height == 0u) {
+    error = "invalid target for record_hud_overlay";
+    return false;
+  }
+  auto cmd = reinterpret_cast<VkCommandBuffer>(target.cmd);
+  auto img = reinterpret_cast<VkImage>(target.color_image);
+  auto view = reinterpret_cast<VkImageView>(target.color_view);
+  const auto final_layout = static_cast<VkImageLayout>(target.color_final_layout);
+  const VkFormat fmt = target.color_format ? static_cast<VkFormat>(target.color_format) : VK_FORMAT_R8G8B8A8_UNORM;
+  VkPipeline ui_pipe = (fmt == VK_FORMAT_R8G8B8A8_UNORM) ? r.ui_pipeline_sdr_ : r.ui_pipeline_;
+  float xform[4]{};
+  const bool has_ui = r.prepare_ui_draw(cmd, ui_pipe, target.width, target.height, xform);
+  image_barrier(cmd, img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
+                VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE,
+                VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+  VkRenderingAttachmentInfo color{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+  color.imageView = view;
+  color.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+  color.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+  color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+  color.clearValue.color = {{0.0f, 0.0f, 0.0f, 0.0f}};
+  VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
+  ri.renderArea = {{0, 0}, {target.width, target.height}};
+  ri.layerCount = 1;
+  ri.colorAttachmentCount = 1;
+  ri.pColorAttachments = &color;
+  vkCmdBeginRendering(cmd, &ri);
+  VkViewport vp{0, 0, float(target.width), float(target.height), 0.0f, 1.0f};
+  VkRect2D sc{{0, 0}, {target.width, target.height}};
+  vkCmdSetViewport(cmd, 0, 1, &vp);
+  vkCmdSetScissor(cmd, 0, 1, &sc);
+  if (has_ui) r.draw_ui_in_pass(cmd, ui_pipe, xform);
+  vkCmdEndRendering(cmd);
+  image_barrier(cmd, img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, final_layout,
+                VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+                VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+  return true;
 }
 
 }  // namespace carview

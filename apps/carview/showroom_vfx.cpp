@@ -4,8 +4,12 @@
 #include "particle_vert_spv.h"
 #include "render/particle_gpu_pool.h"
 #include "render/particle_native_textures.h"
+#include "render/pgeo_tex_async.h"
+#include "render/showroom_skinned_pgeo.h"
+#include "render/spectator_gpu_buffer.h"
 #include "skid_frag_spv.h"
 #include "skid_vert_spv.h"
+#include "titles/shared/pgeo_tex_resolve.h"
 
 #include <algorithm>
 #include <cmath>
@@ -806,6 +810,14 @@ void Showroom::set_particles(const std::vector<world::ParticleSprite>& alpha,
     out_mirror_count = 0;
     for (int pass = 0; pass < 2; ++pass) {
       const bool want_mirror = (pass == 0);
+      uint32_t run_start = 0u, run_count = 0u;
+      uint16_t run_prim = 0u, run_grad = 0u;
+      auto flush_run = [&]() {
+        if (!run_count) return;
+        particle_gpu_pool_->append_run(is_additive, false, run_start, run_count, run_prim, run_grad);
+        if (want_mirror) particle_gpu_pool_->append_run(is_additive, true, run_start, run_count, run_prim, run_grad);
+        run_count = 0u;
+      };
       for (const auto& sp : list) {
         if (sp.render_in_mirror != want_mirror) continue;
         if (out_n >= kMaxParticleGpu) break;
@@ -816,43 +828,25 @@ void Showroom::set_particles(const std::vector<world::ParticleSprite>& alpha,
             (sp.use_gradient && sp.texture2_slot > 0 && t2 < resolved_tex_slots.size()) ? resolved_tex_slots[t2] : 0u;
         const auto [tw, th] = particle_gpu_pool_->texture_dims(prim_slot);
         const auto sub_uv = compute_native_particle_uv(tw, th, sp.frames_x, sp.frames_y, sp.frame_index);
-
-        const auto rp = xform_pt(sp.pos);
-        const auto rv = xform_dir(sp.vel);
+        const auto rp = xform_pt(sp.pos), rv = xform_dir(sp.vel);
         uint32_t flags = (sp.velocity_aligned ? 1u : 0u) | (sp.dynamic_lighting ? 2u : 0u) | (sp.additive ? 4u : 0u) |
                          ((sp.use_gradient && grad_slot > 0u) ? 8u : 0u);
-        const uint32_t scr_byte = uint32_t(std::clamp(sp.max_screen_size * 100.0f, 4.0f, 95.0f));
-        flags |= (scr_byte << 8u) | (uint32_t(std::clamp(sp.age_u * 255.0f, 0.0f, 255.0f)) << 16u);
-
+        flags |= (uint32_t(std::clamp(sp.max_screen_size * 100.0f, 4.0f, 95.0f)) << 8u) |
+                 (uint32_t(std::clamp(sp.age_u * 255.0f, 0.0f, 255.0f)) << 16u);
         const uint32_t inst_idx = out_n++;
         ParticleGpu& g = dst[inst_idx];
-        g.pos_sx[0] = rp[0];
-        g.pos_sx[1] = rp[1];
-        g.pos_sx[2] = rp[2];
-        g.pos_sx[3] = sp.size_x;
-        g.vel_sy[0] = rv[0];
-        g.vel_sy[1] = rv[1];
-        g.vel_sy[2] = rv[2];
-        g.vel_sy[3] = sp.size_y;
-        g.uv_rect[0] = sub_uv.u0;
-        g.uv_rect[1] = sub_uv.v0;
-        g.uv_rect[2] = sub_uv.su;
-        g.uv_rect[3] = sub_uv.sv;
-        for (int c = 0; c < 4; ++c) {
-          g.color[c] = sp.rgba[c];
-          g.light[c] = sp.light_influence[c];
-        }
-        g.extra[0] = sp.spin_rad;
+        g.pos_sx[0] = rp[0], g.pos_sx[1] = rp[1], g.pos_sx[2] = rp[2], g.pos_sx[3] = sp.size_x;
+        g.vel_sy[0] = rv[0], g.vel_sy[1] = rv[1], g.vel_sy[2] = rv[2], g.vel_sy[3] = sp.size_y;
+        g.uv_rect[0] = sub_uv.u0, g.uv_rect[1] = sub_uv.v0, g.uv_rect[2] = sub_uv.su, g.uv_rect[3] = sub_uv.sv;
+        for (int c = 0; c < 4; ++c) g.color[c] = sp.rgba[c], g.light[c] = sp.light_influence[c];
+        g.extra[0] = sp.spin_rad, g.extra[2] = sp.headlight_power, g.extra[3] = float(flags);
         g.extra[1] = pack_particle_soft_and_grad(sp.soft_depth_m, sp.use_gradient && grad_slot > 0u, sp.gradient_row_v);
-        g.extra[2] = sp.headlight_power;
-        g.extra[3] = float(flags);
-        particle_gpu_pool_->append_run(is_additive, false, inst_idx, 1u, prim_slot, grad_slot);
-        if (want_mirror) {
-          particle_gpu_pool_->append_run(is_additive, true, inst_idx, 1u, prim_slot, grad_slot);
-          ++out_mirror_count;
-        }
-        ++added;
+        if (run_count > 0u && (prim_slot != run_prim || grad_slot != run_grad)) flush_run();
+        if (run_count == 0u) run_start = inst_idx, run_prim = prim_slot, run_grad = grad_slot;
+        ++run_count, ++added;
+        if (want_mirror) ++out_mirror_count;
       }
+      flush_run();
     }
     return added;
   };
@@ -862,13 +856,13 @@ void Showroom::set_particles(const std::vector<world::ParticleSprite>& alpha,
   ++particle_buf_.ver;
 }
 
-void Showroom::set_skidmarks(const std::vector<world::SkidVertex>& asphalt_tris,
-                             const std::vector<world::SkidVertex>& rut_tris) {
+void Showroom::set_skidmarks(std::span<const world::SkidVertex> asphalt_tris,
+                             std::span<const world::SkidVertex> rut_tris) {
   skid_asphalt_count_ = 0;
   skid_rut_count_ = 0;
   if (!vfx_ready_ || !skid_asphalt_buf_.ready() || !skid_rut_buf_.ready()) return;
 
-  auto pack = [&](const std::vector<world::SkidVertex>& src, void* mapped) -> uint32_t {
+  auto pack = [&](std::span<const world::SkidVertex> src, void* mapped) -> uint32_t {
     const uint32_t n = uint32_t(std::min(src.size(), size_t(kMaxSkidVerts)));
     auto* dst = static_cast<SkidGpuVertex*>(mapped);
     for (uint32_t i = 0; i < n; ++i) {
@@ -1000,78 +994,35 @@ void Showroom::set_pgeo_instances(const std::vector<world::AnimatedPgeoInstance>
   };
   constexpr float kPi = 3.14159265f;
   pgeo_active_draws_.reserve(instances.size());
+  const auto pgeo_root = !options_.game_root.empty() ? options_.game_root : resolve_world_game_root(nullptr);
   int new_pgeo_uploads = 0;
   for (const auto& inst : instances) {
     if (!inst.obj || inst.submesh_index >= inst.obj->submeshes.size()) continue;
     auto it = pgeo_gpu_meshes_.find(inst.variant_key);
     if (it == pgeo_gpu_meshes_.end()) {
-      if (++new_pgeo_uploads > 8) continue;
+      if (new_pgeo_uploads >= 1) continue;
+      ++new_pgeo_uploads;
       const auto& sm = inst.obj->submeshes[inst.submesh_index];
+      if (sm.indices.size() < 3u) continue;
       const size_t tri_count = sm.indices.size() / 3u;
-      if (tri_count == 0) continue;
       const float b_cx = inst.bounds_center[0], b_cy = inst.bounds_center[1], b_cz = inst.bounds_center[2];
       const float b_h = std::max(inst.bounds_height, 1.0f), b_min_y = sm.box_min[1];
-      const bool is_beam = inst.is_stage_light_beam || (inst.category == world::AnimatedPgeoCategory::kStageLight &&
-                                                        inst.obj->submeshes.size() == 1u);
-      const bool want_tex = true;
-      const auto pgeo_root = !options_.game_root.empty() ? options_.game_root : resolve_world_game_root(nullptr);
+      const bool is_beam = inst.is_stage_light_beam;
       VkDescriptorSet pgeo_tex_set = VK_NULL_HANDLE;
-      if (sm.has_uvs && !inst.is_balloon_flame && !is_beam && !pgeo_root.empty() && want_tex) {
-        std::vector<std::string> tex_cands;
-        std::string fallback_tex;
-        for (const auto& tn : inst.obj->textures) {
-          const std::string lo = lower(tn);
-          if (lo.find("_diff") != std::string::npos || lo.find("balloon") != std::string::npos) {
-            tex_cands.push_back(tn);
-          } else if (fallback_tex.empty() && lo.find("_norm") == std::string::npos &&
-                     lo.find("_nrm") == std::string::npos && lo.find("_spec") == std::string::npos &&
-                     lo.find("_emis") == std::string::npos) {
-            fallback_tex = tn;
-          }
-        }
-        if (tex_cands.empty() && !fallback_tex.empty()) tex_cands.push_back(fallback_tex);
-        if (tex_cands.empty() && !inst.obj->textures.empty()) tex_cands.push_back(inst.obj->textures.front());
-        if (tex_cands.empty() && inst.category == world::AnimatedPgeoCategory::kFerrisWheel) {
-          std::string stem = lower(inst.obj->name);
-          if (const auto p = stem.find("-anim"); p != std::string::npos) stem.resize(p);
-          if (!stem.empty()) tex_cands.push_back(stem + "_diff");
-        }
-        const std::string chosen = (sm.tex_index >= 0 && static_cast<size_t>(sm.tex_index) < inst.obj->textures.size())
-                                       ? inst.obj->textures[static_cast<size_t>(sm.tex_index)]
-                                       : (tex_cands.empty() ? std::string{} : tex_cands.front());
-        auto sit = chosen.empty() ? pgeo_tex_sets_.end() : pgeo_tex_sets_.find(chosen);
-        if (sit != pgeo_tex_sets_.end()) {
+      bool expect_tex = false;
+      if (sm.has_uvs && !inst.is_balloon_flame && !pgeo_root.empty()) {
+        const std::string chosen = pgeo_tex_resolve::select_texture_key(inst, sm);
+        expect_tex = !chosen.empty();
+        if (auto sit = chosen.empty() ? pgeo_tex_sets_.end() : pgeo_tex_sets_.find(chosen);
+            sit != pgeo_tex_sets_.end()) {
           pgeo_tex_set = sit->second;
+          if (!pgeo_tex_set) pgeo_tex_async::add_waiter(this, chosen, inst.variant_key);
         } else if (!chosen.empty()) {
           pgeo_tex_sets_[chosen] = VK_NULL_HANDLE;
-          const auto zip_path = cars::mods::resolve(pgeo_root / "media" / "animatedobjects.zip");
-          std::error_code ec;
-          std::string aerr;
-          if (auto arc = std::filesystem::exists(zip_path, ec) ? fh1::Archive::open_shared(zip_path, &aerr) : nullptr) {
-            const size_t slash = chosen.find_last_of("/\\");
-            std::string key = lower(slash == std::string::npos ? chosen : chosen.substr(slash + 1u));
-            if (!ends_with(key, ".xds")) key += ".xds";
-            const auto bidx = arc->base_name_index();
-            const auto bit = bidx->by_name.find(key);
-            const auto rd = (bit != bidx->by_name.end()) ? arc->read(*bit->second) : arc->read("Textures/" + key);
-            auto xr = (rd.ok() && !rd.data.empty()) ? fh1::decode_xds(rd.data, false) : fh1::XdsResult{};
-            if (!xr.levels.empty() && xr.levels[0].width > 0 && xr.levels[0].height > 0 &&
-                xr.levels[0].rgba.size() == size_t(xr.levels[0].width) * xr.levels[0].height * 4u) {
-              bake::Texture bt;
-              bt.format = bake::TextureFormat::kRgba8;
-              bt.levels.push_back({xr.levels[0].width, xr.levels[0].height, std::move(xr.levels[0].rgba)});
-              GpuTexture gt{};
-              std::string terr;
-              VkDescriptorSet ds = VK_NULL_HANDLE;
-              if (upload_texture(&bt, true, gt, terr) && create_world_single_set(gt.view, ds, terr)) {
-                pgeo_textures_[chosen] = gt;
-                pgeo_tex_sets_[chosen] = ds;
-                pgeo_tex_set = ds;
-              } else {
-                r_.destroy_image(gt);
-              }
-            }
-          }
+          pgeo_tex_async::request(this, chosen, inst.variant_key,
+                                  [pgeo_root](const std::string& name, bake::Texture& out) {
+                                    return pgeo_tex_resolve::decode_texture(pgeo_root, name, out);
+                                  });
         }
       }
 
@@ -1085,7 +1036,7 @@ void Showroom::set_pgeo_instances(const std::vector<world::AnimatedPgeoInstance>
         const float v_ang = std::atan2(pz, px);
         const int band = int(std::floor((v_ang + kPi) / (2.0f * kPi) * 12.0f)) + int(v_h * 4.0f);
         std::array<uint8_t, 4> rgba{220, 220, 220, 255};
-        if (pgeo_tex_set != VK_NULL_HANDLE) {
+        if (pgeo_tex_set != VK_NULL_HANDLE || expect_tex) {
           rgba = {255, 255, 255, 255};
         } else if (inst.is_balloon_flame) {
           rgba = {255, 180, 52, 170};
@@ -1102,8 +1053,7 @@ void Showroom::set_pgeo_instances(const std::vector<world::AnimatedPgeoInstance>
         }
         WorldVertex& o = verts[vi];
         o.position[0] = px, o.position[1] = py, o.position[2] = pz;
-        o.normal[0] = fast_snorm8(sv.normal[0]);
-        o.normal[1] = fast_snorm8(sv.normal[1]);
+        o.normal[0] = fast_snorm8(sv.normal[0]), o.normal[1] = fast_snorm8(sv.normal[1]),
         o.normal[2] = fast_snorm8(sv.normal[2]);
         o.uv0[0] = sv.uv[0], o.uv0[1] = sv.uv[1];
         o.colour[0] = rgba[0], o.colour[1] = rgba[1], o.colour[2] = rgba[2], o.colour[3] = rgba[3];
@@ -1111,13 +1061,9 @@ void Showroom::set_pgeo_instances(const std::vector<world::AnimatedPgeoInstance>
       std::vector<uint16_t> idxs;
       idxs.reserve(tri_count * 3u);
       for (size_t t = 0; t < tri_count; ++t) {
-        const uint16_t i0 = sm.indices[t * 3u + 0u];
-        const uint16_t i1 = sm.indices[t * 3u + 1u];
-        const uint16_t i2 = sm.indices[t * 3u + 2u];
-        if (i0 >= verts.size() || i1 >= verts.size() || i2 >= verts.size()) continue;
-        idxs.push_back(i0);
-        idxs.push_back(i1);
-        idxs.push_back(i2);
+        const uint16_t i0 = sm.indices[t * 3u], i1 = sm.indices[t * 3u + 1u], i2 = sm.indices[t * 3u + 2u];
+        if (i0 < verts.size() && i1 < verts.size() && i2 < verts.size())
+          idxs.push_back(i0), idxs.push_back(i1), idxs.push_back(i2);
       }
       if (verts.empty() || idxs.empty()) continue;
       StaticPgeoGpuMesh gpu_mesh{};
@@ -1144,10 +1090,13 @@ void Showroom::set_pgeo_instances(const std::vector<world::AnimatedPgeoInstance>
       }
       it = pgeo_gpu_meshes_.emplace(inst.variant_key, std::move(gpu_mesh)).first;
     }
-    ActivePgeoDraw ad{};
-    ad.mesh = &it->second, ad.pulse = inst.pulse;
-    std::memcpy(ad.model, inst.model, sizeof ad.model);
-    pgeo_active_draws_.push_back(ad);
+    ActivePgeoDraw ad{&it->second, {}, inst.pulse};
+    if (inst.skin_bones && inst.skin_bone_count > 0u) {
+      ad.skin_vb = showroom_skinned_pgeo::upload(
+          this, r_.allocator_, &it->second, inst.obj->submeshes[inst.submesh_index], inst.skin_bones,
+          inst.skin_bone_count, r_.frame_slot(), &ad.skin_radius, ad.skin_center);
+    }
+    std::memcpy(ad.model, inst.model, sizeof ad.model), pgeo_active_draws_.push_back(ad);
   }
 }
 
@@ -1271,7 +1220,8 @@ void Showroom::record_debris_pass(VkCommandBuffer cmd, bool blended) {
   if (!vfx_ready_ || !world_opaque_) return;
   const bool draw_debris = debris_count_ > 0 && world_white_set_;
   const bool draw_pgeo = !pgeo_active_draws_.empty() && world_white_set_;
-  const bool draw_spectators = spectator_set_ && spectator_buf_.ready() &&
+  const VkBuffer staged_spec_vb = spectator_gpu_buffer::device_buffer(this);
+  const bool draw_spectators = spectator_set_ && (staged_spec_vb || spectator_buf_.ready()) &&
                                (external_spectators_active_ || spectator_anim_.catalog().has_3d_spectators());
   if (!draw_debris && !draw_pgeo && !draw_spectators) return;
 
@@ -1398,6 +1348,7 @@ void Showroom::record_debris_pass(VkCommandBuffer cmd, bool blended) {
     }
     const bool hide_day_beams = frame_.sky_color[3] < 0.08f;
     ShowroomPush ppc = pc;
+    const StaticPgeoGpuMesh* bound_mesh = nullptr;
     for (const auto& ad : pgeo_active_draws_) {
       if (!ad.mesh || ad.mesh->index_count == 0) continue;
       if (hide_day_beams && ad.mesh->is_stage_light_beam) continue;
@@ -1413,12 +1364,22 @@ void Showroom::record_debris_pass(VkCommandBuffer cmd, bool blended) {
       const float sx2 = ppc.model[0] * ppc.model[0] + ppc.model[1] * ppc.model[1] + ppc.model[2] * ppc.model[2];
       const float sy2 = ppc.model[4] * ppc.model[4] + ppc.model[5] * ppc.model[5] + ppc.model[6] * ppc.model[6];
       const float sz2 = ppc.model[8] * ppc.model[8] + ppc.model[9] * ppc.model[9] + ppc.model[10] * ppc.model[10];
-      const float rad = std::max(ad.mesh->bounds_radius * std::sqrt(std::max({sx2, sy2, sz2, 1.0f})),
-                                 ad.mesh->is_stage_light_beam ? 160.0f : 0.0f);
+      const float base_r = (ad.skin_radius > 0.0f) ? ad.skin_radius : ad.mesh->bounds_radius;
+      const float rad =
+          std::max(base_r * std::sqrt(std::max({sx2, sy2, sz2, 1.0f})), ad.mesh->is_stage_light_beam ? 160.0f : 0.0f);
+      const float cx = (ad.skin_radius > 0.0f) ? (ppc.model[0] * ad.skin_center[0] + ppc.model[4] * ad.skin_center[1] +
+                                                  ppc.model[8] * ad.skin_center[2] + ppc.model[12])
+                                               : ppc.model[12];
+      const float cy = (ad.skin_radius > 0.0f) ? (ppc.model[1] * ad.skin_center[0] + ppc.model[5] * ad.skin_center[1] +
+                                                  ppc.model[9] * ad.skin_center[2] + ppc.model[13])
+                                               : ppc.model[13];
+      const float cz = (ad.skin_radius > 0.0f) ? (ppc.model[2] * ad.skin_center[0] + ppc.model[6] * ad.skin_center[1] +
+                                                  ppc.model[10] * ad.skin_center[2] + ppc.model[14])
+                                               : ppc.model[14];
       bool vis = true;
       for (int pi = 0; pi < 5; ++pi) {
-        if (p_planes[pi][0] * ppc.model[12] + p_planes[pi][1] * ppc.model[13] + p_planes[pi][2] * ppc.model[14] +
-                p_planes[pi][3] + p_plane_len[pi] * rad <
+        if (p_planes[pi][0] * cx + p_planes[pi][1] * cy + p_planes[pi][2] * cz + p_planes[pi][3] +
+                p_plane_len[pi] * rad <
             0.0f) {
           vis = false;
           break;
@@ -1431,18 +1392,21 @@ void Showroom::record_debris_pass(VkCommandBuffer cmd, bool blended) {
       bind_pgeo_set(has_tex ? ad.mesh->tex_set : world_white_set_);
       ppc.params[0] = is_beam ? 3.0f : (use_alpha ? 2.0f : 0.0f);  // kAdditive beams, kAlpha flames, kOpaque props
       ppc.params[1] = has_tex ? 1.0f : 65536.0f;
-      ppc.uv0[3] =
-          is_beam ? (pc.uv0[3] * std::clamp((frame_.sky_color[3] - 0.08f) / 0.28f, 0.0f, 1.0f) * ad.pulse) : pc.uv0[3];
-      if (ad.mesh->is_balloon_flame) {
+      ppc.params[3] = is_beam ? 2.0f : 1.0f;  // 2.0 = retail PS f43ab9ca7d lit volumetric light cone
+      ppc.uv1[3] = is_beam ? (pc.uv1[3] * std::clamp((frame_.sky_color[3] - 0.08f) / 0.28f, 0.0f, 1.0f)) : pc.uv1[3];
+      if (ad.mesh->is_balloon_flame)
         ppc.tint[0] = ppc.tint[1] = ad.pulse, ppc.tint[2] = ppc.tint[3] = 1.0f;
-      } else if (is_beam) {
+      else if (has_tex)
         ppc.tint[0] = ppc.tint[1] = ppc.tint[2] = ppc.tint[3] = 1.0f;
-      } else {
-        ppc.tint[0] = ppc.tint[1] = ppc.tint[2] = has_tex ? 1.0f : 0.32f, ppc.tint[3] = 1.0f;
+      else
+        ppc.tint[0] = ppc.tint[1] = ppc.tint[2] = is_beam ? 0.18f : 0.32f, ppc.tint[3] = 1.0f;
+      if (ad.mesh != bound_mesh) {
+        bound_mesh = ad.mesh;
+        const VkDeviceSize vb_off = 0;
+        const VkBuffer vb_bind = (ad.skin_vb != VK_NULL_HANDLE) ? ad.skin_vb : ad.mesh->vb.buffer;
+        vkCmdBindVertexBuffers(cmd, 0, 1, &vb_bind, &vb_off),
+            vkCmdBindIndexBuffer(cmd, ad.mesh->ib.buffer, 0, VK_INDEX_TYPE_UINT16);
       }
-      const VkDeviceSize vb_off = 0;
-      vkCmdBindVertexBuffers(cmd, 0, 1, &ad.mesh->vb.buffer, &vb_off);
-      vkCmdBindIndexBuffer(cmd, ad.mesh->ib.buffer, 0, VK_INDEX_TYPE_UINT16);
       vkCmdPushConstants(cmd, world_pipeline_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
                          sizeof ppc, &ppc);
       vkCmdDrawIndexed(cmd, ad.mesh->index_count, 1, 0, 0, 0);
@@ -1458,8 +1422,11 @@ void Showroom::record_debris_pass(VkCommandBuffer cmd, bool blended) {
     if (!blended && !external_spectators_active_) spectator_count_ = n;
     if (n > 0) {
       if (!blended) {
-        VkDeviceSize at = dyn_sync(spectator_buf_, VkDeviceSize(n + shadow_verts) * sizeof(WorldVertex));
-        vkCmdBindVertexBuffers(cmd, 0, 1, &spectator_buf_.buf.buffer, &at);
+        const VkDeviceSize at = staged_spec_vb
+                                    ? VkDeviceSize(0)
+                                    : dyn_sync(spectator_buf_, VkDeviceSize(n + shadow_verts) * sizeof(WorldVertex));
+        const VkBuffer vb = staged_spec_vb ? staged_spec_vb : spectator_buf_.buf.buffer;
+        vkCmdBindVertexBuffers(cmd, 0, 1, &vb, &at);
         if (solid_n > 0) {
           bind_pipe(op_pipe);
           const VkDescriptorSet sets[2] = {frame_set_, spectator_set_};
@@ -1484,8 +1451,11 @@ void Showroom::record_debris_pass(VkCommandBuffer cmd, bool blended) {
           vkCmdDraw(cmd, n - solid_n, 1, solid_n, 0);
         }
       } else if (shadow_verts > 0 && alpha_pipe) {
-        VkDeviceSize at = dyn_sync(spectator_buf_, VkDeviceSize(n + shadow_verts) * sizeof(WorldVertex));
-        vkCmdBindVertexBuffers(cmd, 0, 1, &spectator_buf_.buf.buffer, &at);
+        const VkDeviceSize at = staged_spec_vb
+                                    ? VkDeviceSize(0)
+                                    : dyn_sync(spectator_buf_, VkDeviceSize(n + shadow_verts) * sizeof(WorldVertex));
+        const VkBuffer vb = staged_spec_vb ? staged_spec_vb : spectator_buf_.buf.buffer;
+        vkCmdBindVertexBuffers(cmd, 0, 1, &vb, &at);
         bind_pipe(alpha_pipe);
         const VkDescriptorSet ssets[2] = {frame_set_, spectator_has_shadow_tex_ ? spectator_set_ : world_white_set_};
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_pipeline_layout_, 0, 2, ssets, 0, nullptr);
@@ -1811,18 +1781,12 @@ void step_detached_car_parts(const void* owner_key, float dt, const drive::Groun
           };
           const double qn = std::sqrt(nq.x * nq.x + nq.y * nq.y + nq.z * nq.z + nq.w * nq.w);
           if (qn > 1e-8) {
-            nq.x /= qn;
-            nq.y /= qn;
-            nq.z /= qn;
-            nq.w /= qn;
+            nq.x /= qn, nq.y /= qn, nq.z /= qn, nq.w /= qn;
             b.delta_rot = nq;
           }
-
           if (ground) {
             drive::Hit hit{};
-            // Probe from just above the part (0.35 m) and require an upward-facing walkable
-            // surface at or below prev_y + 0.35 m so broken car parts never ratchet upward
-            // onto walls, guardrails, overhangs, or invisible race barriers and float.
+            // Probe 0.35m above and require walkable normal so broken parts do not ratchet onto walls.
             const double probe_y = double(prev_y) + 0.35;
             if (ground->raycast({double(b.pos[0]), probe_y, double(b.pos[2])}, {0.0, -1.0, 0.0}, 10.0, hit) &&
                 hit.normal.y >= 0.55) {

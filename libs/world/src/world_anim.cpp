@@ -1071,7 +1071,7 @@ bool SpectatorCatalog::load_from_media(const std::filesystem::path& media_dir, s
       };
       std::vector<PgeoJob> jobs;
       size_t geom_budget = 0;
-      constexpr size_t kMaxDecodedGeomPgeos = 512;
+      constexpr size_t kMaxDecodedGeomPgeos = 1024;
       for (const auto& entry : ar->members()) {
         const std::string low = lower_ascii(entry.name);
         if (low.ends_with(".pgeo")) {

@@ -19,17 +19,26 @@ MinimapPoint DrivingMinimapProjection::project(double x, double z) const {
   const double forward = dx * forward_x_ + dz * forward_z_;
   const double right = dx * forward_z_ - dz * forward_x_;
   // Exact retail FH1 3D perspective minimap camera (verified live #4081/#3360 ViewProj & TU4 CMapView):
-  // fov_y = 55 deg (cot 27.5 deg = 1.92098213), pitch = 20 deg below horizontal (cos 20 = 0.93969262,
-  // sin 20 = 0.34202014, cot*sin = 0.65701458), car placed at y_ndc = -0.313045 (y_radar = +0.313045).
-  constexpr double kCotHalfFov = 1.92098213;
-  constexpr double kCosPitch = 0.93969262;
-  constexpr double kCotSinPitch = 0.65701458;
-  constexpr double kCarNdcY = 0.313045;
-  const double w0 = std::max(range_m_, 10.0) * kCotHalfFov;
-  const double w_clip = std::max(w0 * 0.25, kCosPitch * forward + w0);
-  const double x_ndc = (kCotHalfFov * right) / w_clip;
-  const double y_ndc = (kCotSinPitch * forward - kCarNdcY * w0) / w_clip;
+  // fov_y = 55 deg, pitch = 20 deg below horizontal, car placed at y_ndc = -0.313045 (y_radar = +0.313045).
+  const double w0 = std::max(range_m_, 10.0) * kMinimapCotHalfFov;
+  const double w_clip = std::max(w0 * 0.25, kMinimapCosPitch * forward + w0);
+  const double x_ndc = (kMinimapCotHalfFov * right) / w_clip;
+  const double y_ndc = (kMinimapCotSinPitch * forward - kMinimapCarNdcY * w0) / w_clip;
   return {float(x_ndc), float(-y_ndc), float(w0 / w_clip)};
+}
+
+bool DrivingMinimapProjection::unproject_radar(float rx, float ry, double& out_x, double& out_z) const {
+  const double py = double(ry);
+  const double denom = kMinimapCotSinPitch + py * kMinimapCosPitch;
+  if (denom <= 0.06) return false;
+  const double w0 = std::max(range_m_, 10.0) * kMinimapCotHalfFov;
+  const double forward = ((kMinimapCarNdcY - py) * w0) / denom;
+  if (forward < -range_m_ * 1.5 || forward > range_m_ * 8.0) return false;
+  const double w_clip = std::max(w0 * 0.25, kMinimapCosPitch * forward + w0);
+  const double right = (double(rx) * w_clip) / kMinimapCotHalfFov;
+  out_x = x_ + forward * forward_x_ + right * forward_z_;
+  out_z = z_ + forward * forward_z_ - right * forward_x_;
+  return true;
 }
 
 std::array<float, 2> DrivingMinimapProjection::to_radar(MinimapPoint point, float cx, float cy, float radius) const {
@@ -37,7 +46,7 @@ std::array<float, 2> DrivingMinimapProjection::to_radar(MinimapPoint point, floa
 }
 
 float DrivingMinimapProjection::pixels_per_meter(float radius) const {
-  return radius * (106.0f / 112.0f) / float(range_m_);
+  return radius / float(std::max(range_m_, 10.0));
 }
 
 namespace {
@@ -73,7 +82,7 @@ class MinimapStrokeMask {
       const auto b = projection_.to_radar(pb, radius_, radius_, radius_);
       const float width =
           symbol.width * 2.0f * boost * projection_.pixels_per_meter(radius_) * (pa.scale + pb.scale) * 0.5f;
-      const double feather = symbol.fade ? 3.2 : 1.2;
+      const double feather = (symbol.fade ? 3.2 : 1.2) * (double(size_) / 256.0);
       const float pad = width * 0.5f + std::max(0.5f, float(feather * 0.5));
       const int sx0 = std::max(0, int(std::floor(std::min(a[0], b[0]) - pad)));
       const int sx1 = std::min(int(size_) - 1, int(std::ceil(std::max(a[0], b[0]) + pad)));
@@ -162,14 +171,25 @@ class MinimapStrokeMask {
 void feather_minimap(std::vector<uint8_t>& rgba, uint32_t size) {
   const float half = 0.5f * float(size);
   const float outer = half - 1.5f;
-  const float fade_width = outer * 0.16f;
+  const float fade_width = outer * 0.22f;
+  const float inner = outer - fade_width;
+  const float inner2 = inner * inner;
+  const float outer2 = outer * outer;
   for (uint32_t y = 0; y < size; ++y) {
     const float dy = float(y) + 0.5f - half;
+    const float dy2 = dy * dy;
+    const size_t row = size_t(y) * size;
     for (uint32_t x = 0; x < size; ++x) {
-      auto& alpha = rgba[(size_t(y) * size + x) * 4 + 3];
+      auto& alpha = rgba[(row + x) * 4u + 3u];
       if (alpha == 0) continue;
       const float dx = float(x) + 0.5f - half;
-      const float fade = std::clamp((outer - std::sqrt(dx * dx + dy * dy)) / fade_width, 0.0f, 1.0f);
+      const float d2 = dx * dx + dy2;
+      if (d2 <= inner2) continue;
+      if (d2 >= outer2) {
+        alpha = 0u;
+        continue;
+      }
+      const float fade = std::clamp((outer - std::sqrt(d2)) / fade_width, 0.0f, 1.0f);
       alpha = uint8_t(std::lround(float(alpha) * fade));
     }
   }
@@ -183,27 +203,26 @@ void raster_barn_find_ellipses(std::vector<uint8_t>& rgba, uint32_t size, const 
   // Retail barn_find_boundary draws white ellipse (255,255,255,255) softened by radial minimap fade (~0.88 peak).
   const float fill_a = std::clamp(float(fill.a) / 255.0f, 0.0f, 1.0f) * 0.90f;
   const float inv_r = 1.0f / (0.5f * float(size));
-  const double range_m = proj.range_m();
-  const double k_unit = (106.0 / 112.0) * 1.48;
-  const double k_fwd = 0.595 * k_unit;
-  const double px0 = proj.x(), pz0 = proj.z();
-  const double fx = proj.forward_x(), fz = proj.forward_z();
+  const double range_m = std::max(proj.range_m(), 10.0);
+  const double w0 = range_m * kMinimapCotHalfFov;
   for (uint32_t y = 0; y < size; ++y) {
-    const double py = (double(y) + 0.5) * double(inv_r) - 1.0;
-    const double u = 0.28 - py;
-    const double denom = k_fwd - 0.80 * u;
-    if (denom <= 0.06) continue;
-    const double forward = (u * range_m * 1.48) / denom;
-    if (forward < -range_m * 1.5 || forward > range_m * 8.0) continue;
-    const double depth = std::max(range_m * 0.42, range_m * 1.48 + forward * 0.80);
-    const double inv_unit = depth / k_unit;
+    const float py = float((double(y) + 0.5) * double(inv_r) - 1.0);
+    // Fade smoothly well before unproject_radar()'s horizon/far cutoffs so large ellipses never clip flat on top.
+    const double denom = kMinimapCotSinPitch + double(py) * kMinimapCosPitch;
+    if (denom <= 0.08) continue;
+    const double forward = ((kMinimapCarNdcY - double(py)) * w0) / denom;
+    if (forward > range_m * 7.5 || forward < -range_m * 1.5) continue;
+    const float t_dist = std::clamp(float((range_m * 7.5 - forward) / (range_m * 5.0)), 0.0f, 1.0f);
+    const float t_denom = std::clamp(float((denom - 0.08) / 0.28), 0.0f, 1.0f);
+    const float hf_raw = t_dist * t_denom;
+    const float horizon_fade = hf_raw * hf_raw * (3.0f - 2.0f * hf_raw);
+    if (horizon_fade <= 0.001f) continue;
     const size_t row = size_t(y) * size;
     for (uint32_t x = 0; x < size; ++x) {
-      const double px = (double(x) + 0.5) * double(inv_r) - 1.0;
-      if (px * px + py * py > 1.02) continue;
-      const double right = px * inv_unit;
-      const double wx = px0 + forward * fx + right * fz;
-      const double wz = pz0 + forward * fz - right * fx;
+      const float px = float((double(x) + 0.5) * double(inv_r) - 1.0);
+      if (px * px + py * py > 1.02f) continue;
+      double wx = 0.0, wz = 0.0;
+      if (!proj.unproject_radar(px, py, wx, wz)) continue;
       float best_cov = 0.0f;
       for (const auto& e : ellipses) {
         if (e.rx <= 1.0f || e.rz <= 1.0f) continue;
@@ -217,7 +236,7 @@ void raster_barn_find_ellipses(std::vector<uint8_t>& rgba, uint32_t size, const 
       }
       if (best_cov <= 0.0f) continue;
       auto* pix = &rgba[(row + x) * 4u];
-      const float sa = best_cov * fill_a;
+      const float sa = best_cov * fill_a * horizon_fade;
       pix[0] = uint8_t(std::lround(float(fill.r)));
       pix[1] = uint8_t(std::lround(float(fill.g)));
       pix[2] = uint8_t(std::lround(float(fill.b)));
@@ -289,12 +308,9 @@ void raster_driving_minimap(std::vector<uint8_t>& rgba, uint32_t size, const Dri
     }
   }
   if (route.size() >= 2u && !style.route.empty()) {
-    // Retail FH1 GPS green line: dark-green outline casing beneath bright green GPS fill.
-    const MapLineSymbolizer& base = style.route.front();
-    stroke.polyline(route, base, 1.50f);
-    stroke.composite(rgba, {14, 72, 24, 210});
+    // Retail MapProfileMinimap.xml draws bright green route (74,238,97) directly over dark green track (no casing).
     for (const auto& symbol : style.route) {
-      stroke.polyline(route, symbol, 1.05f);
+      stroke.polyline(route, symbol, 1.0f);
       stroke.composite(rgba, symbol.color);
     }
   }

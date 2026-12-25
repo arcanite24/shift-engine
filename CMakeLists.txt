@@ -118,7 +118,8 @@ if(ANDROID)
     endif()
     add_compile_options($<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<CONFIG:Release>>:-mtune=cortex-x3>)
   endif()
-  add_link_options($<$<CONFIG:Release>:-flto=thin> $<$<CONFIG:Release>:-Wl,--lto-O3>
+  add_link_options(-Wl,-z,max-page-size=16384
+                   $<$<CONFIG:Release>:-flto=thin> $<$<CONFIG:Release>:-Wl,--lto-O3>
                    $<$<CONFIG:Release>:-Wl,--gc-sections> $<$<CONFIG:Release>:-Wl,--icf=safe>)
 elseif(EMSCRIPTEN)
   # Standalone WebAssembly + WebGPU build: WASM SIMD128 + pthreads + WasmFS OPFS.

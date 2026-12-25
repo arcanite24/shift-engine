@@ -18,6 +18,8 @@ struct DriverRaceVariant {
   VkImageView tex_view = VK_NULL_HANDLE;
   VkDescriptorSet tex_set = VK_NULL_HANDLE;
   std::function<void()> destroy_tex;
+  VkDescriptorSet hands_tex_set = VK_NULL_HANDLE;
+  std::function<void()> destroy_hands_tex;
   bool loaded = false;
   bool open_cockpit = false;
 };

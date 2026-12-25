@@ -1,7 +1,10 @@
 // Guest-authoritative Havok smashable sync, surface-aware collision/scrape VFX, and world VFX triggers.
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
+#include <future>
+#include <mutex>
 #include <vector>
 
 #include "fh1data/archive.h"
@@ -30,27 +33,31 @@ bool hidden_obj_matches(const ShiftHiddenWorldObject& a, const ShiftHiddenWorldO
   const float dx = a.pos[0] - b.pos[0], dy = a.pos[1] - b.pos[1], dz = a.pos[2] - b.pos[2];
   return (dx * dx + dz * dz <= 0.25f * 0.25f) && (std::fabs(dy) <= 0.5f);
 }
-}  // namespace
+struct AirwalkerDecodeState {
+  std::mutex mu;
+  std::future<std::shared_ptr<carview::WorldTextureData>> future;
+  bool in_flight = false;
+  bool done = false;
+  std::filesystem::path last_media_dir;
+};
 
-void ForzaTechWorldLife::ensure_airwalker_texture(carview::SceneHost& scene) {
-  if (airwalker_tex_failed_ || media_dir_.empty()) return;
-  auto* sr = scene.showroom();
-  if (!sr || sr->has_or_queued_world_texture(world::kAirwalkerTexRecord)) return;
-  const auto zip_path = find_ci_media_child(media_dir_, "animatedobjects.zip");
+AirwalkerDecodeState& airwalker_decode_state() {
+  static AirwalkerDecodeState s;
+  return s;
+}
+
+std::shared_ptr<carview::WorldTextureData> decode_airwalker_texture_async(std::filesystem::path media_dir) {
+  const auto zip_path = find_ci_media_child(media_dir, "animatedobjects.zip");
   std::string aerr;
   auto arc = zip_path.empty() ? nullptr : fh1::Archive::open_shared(zip_path, &aerr);
-  if (!arc) {
-    airwalker_tex_failed_ = true;
-    return;
-  }
+  if (!arc) return nullptr;
   const auto bidx = arc->base_name_index();
   const auto bit = bidx->by_name.find("obj_fest_airdancer.xds");
   const auto rd = (bit != bidx->by_name.end()) ? arc->read(*bit->second) : arc->read("Textures/OBJ_FEST_Airdancer.xds");
   auto xr = (rd.ok() && !rd.data.empty()) ? fh1::decode_xds(rd.data, false) : fh1::XdsResult{};
   if (xr.levels.empty() || xr.levels[0].width == 0 || xr.levels[0].height == 0 ||
       xr.levels[0].rgba.size() != size_t(xr.levels[0].width) * xr.levels[0].height * 4u) {
-    airwalker_tex_failed_ = true;
-    return;
+    return nullptr;
   }
   auto d = std::make_shared<carview::WorldTextureData>();
   d->record = world::kAirwalkerTexRecord;
@@ -58,11 +65,46 @@ void ForzaTechWorldLife::ensure_airwalker_texture(carview::SceneHost& scene) {
   d->cutout_alpha = 0;
   d->texture.format = cars::bake::TextureFormat::kRgba8;
   d->texture.levels.push_back({xr.levels[0].width, xr.levels[0].height, std::move(xr.levels[0].rgba)});
-  sr->queue_deferred_world_texture(std::move(d));
+  return d;
+}
+}  // namespace
+
+void ForzaTechWorldLife::ensure_airwalker_texture(carview::SceneHost& scene) {
+  if (airwalker_tex_failed_ || media_dir_.empty()) return;
+  auto* sr = scene.showroom();
+  if (!sr || sr->has_or_queued_world_texture(world::kAirwalkerTexRecord)) return;
+  auto& st = airwalker_decode_state();
+  std::lock_guard<std::mutex> lk(st.mu);
+  if (st.last_media_dir != media_dir_) {
+    st.last_media_dir = media_dir_;
+    st.done = false;
+    if (!st.in_flight) st.future = {};
+  }
+  if (!st.in_flight && !st.done) {
+    st.in_flight = true;
+    st.future = std::async(std::launch::async, decode_airwalker_texture_async, media_dir_);
+    return;
+  }
+  if (!st.in_flight || !st.future.valid()) return;
+  if (st.future.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
+  auto tex = st.future.get();
+  st.in_flight = false;
+  st.done = true;
+  if (!tex) {
+    airwalker_tex_failed_ = true;
+    return;
+  }
+  sr->queue_deferred_world_texture(std::move(tex));
 }
 
 void ForzaTechWorldLife::sync_hidden_world_objects(const ShiftFrameDesc& frame, carview::SceneHost& scene) {
   if (showroom_mode_) return;
+  // Under SHIFT_FRAME_FLAG_AUTH_WORLD_OIDS, TU4 CPVSManager / CTrackScene OIDs govern
+  // barn doors, derelict cars, discount signs, and smashed props directly — retire spatial hide-spheres.
+  if ((frame.frame_flags & SHIFT_FRAME_FLAG_AUTH_WORLD_OIDS) != 0u) {
+    applied_hidden_objs_.clear();
+    return;
+  }
   auto* sr = scene.showroom();
   if (!sr) return;
   const uint32_t n = (frame.hidden_world_objects && frame.hidden_world_object_count > 0u)
@@ -117,10 +159,10 @@ void ForzaTechWorldLife::sync_hidden_world_objects(const ShiftFrameDesc& frame, 
 void ForzaTechWorldLife::step_guest_smashables(const ShiftFrameDesc& frame, carview::SceneHost& scene) {
   if (!smash_loaded_ || showroom_mode_) return;
   smash_events_.clear();
-  std::vector<world::ExternalSmashBody> ext;
+  ext_smash_scratch_.clear();
   if (frame.smashable_bodies && frame.smashable_body_count > 0u) {
     const uint32_t n = std::min<uint32_t>(frame.smashable_body_count, 384u);
-    ext.reserve(n);
+    if (ext_smash_scratch_.capacity() < n) ext_smash_scratch_.reserve(n);
     for (uint32_t i = 0; i < n; ++i) {
       const auto& sb = frame.smashable_bodies[i];
       world::ExternalSmashBody b{};
@@ -135,16 +177,19 @@ void ForzaTechWorldLife::step_guest_smashables(const ShiftFrameDesc& frame, carv
       b.surface_type_index = sb.surface_type_index;
       b.newly_broken = (sb.newly_broken != 0u);
       b.is_persistent = (sb.is_persistent != 0u);
-      ext.push_back(b);
+      ext_smash_scratch_.push_back(b);
     }
   }
-  smash_world_.sync_external_bodies(ext, smash_events_);
+  smash_world_.sync_external_bodies(ext_smash_scratch_, smash_events_);
   if (auto* sr = scene.showroom()) {
+    const bool auth_oids = (frame.frame_flags & SHIFT_FRAME_FLAG_AUTH_WORLD_OIDS) != 0u;
     std::vector<std::array<float, 3>> burst_origins;
     for (const auto& ev : smash_events_) {
-      const float hr = std::clamp(ev.hide_radius, 0.8f, 4.5f);
-      const bool persist = (ev.object_type_index == 1);
-      sr->hide_world_props_near(ev.pos, hr, persist, persist);
+      if (!auth_oids) {
+        const float hr = std::clamp(ev.hide_radius, 0.8f, 4.5f);
+        const bool persist = (ev.object_type_index == 1);
+        sr->hide_world_props_near(ev.pos, hr, persist, persist);
+      }
       bool dup = false;
       for (const auto& bo : burst_origins) {
         const float dx = ev.pos[0] - bo[0], dy = ev.pos[1] - bo[1], dz = ev.pos[2] - bo[2];

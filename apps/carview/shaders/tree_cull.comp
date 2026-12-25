@@ -76,7 +76,7 @@ void main() {
   const vec2 nf = unpackHalf2x16(t.col_tex.y);
   if (nf.y > 1.0) {
     const float ed = length(t.base_hw.xyz - p.eye_reach.xyz);
-    if ((nf.x > 1.0 && ed < nf.x * 0.85) || ed > nf.y * 1.05) return;
+    if ((nf.x > 1.0 && ed < min(nf.x * 0.85, nf.y - 1.0)) || ed > nf.y * 1.05) return;
   }
   const uint slot = atomicAdd(cmd.instance_count, 1u);
   if (slot < p.info.y) visible_indices[slot] = i;

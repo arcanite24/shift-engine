@@ -213,6 +213,54 @@ std::array<float, 4> load_uv_offset_scale(const uint8_t* p) {
   return uv;
 }
 
+bool is_pm4_uv_write_at(std::span<const uint8_t> data, size_t at, uint32_t& out_count) {
+  if (at + 36 > data.size()) return false;
+  const uint32_t header = load_be32(&data[at]);
+  // PM4 Type-0 register write to ALU vertex constant c0 (0x4000), >= 8 dwords.
+  if ((header >> 30) != 0u) return false;
+  if ((header & 0x7FFFu) != 0x4000u) return false;
+  const uint32_t count = ((header >> 16) & 0x3FFFu) + 1u;
+  if (count < 8u || at + 4 + size_t(count) * 4 > data.size()) return false;
+  for (int k = 0; k < 4; ++k) {
+    if (load_bef32(&data[at + 20 + 4 * size_t(k)]) != 1.0f) return false;
+  }
+  out_count = count;
+  return true;
+}
+
+void walk_pm4_uv_range(std::span<const uint8_t> data, size_t pm4_begin, size_t pm4_end, size_t submeshes,
+                       std::vector<std::array<float, 4>>& out_uv) {
+  size_t at = pm4_begin;
+  bool clean_walk = true;
+  std::vector<std::array<float, 4>> walked;
+  while (at + 4 <= pm4_end && walked.size() < submeshes) {
+    const uint32_t pkt = load_be32(&data[at]);
+    const uint32_t ptype = pkt >> 30;
+    if (ptype == 2u) {
+      // PM4 Type-2 filler/NOP (1 dword).
+      at += 4;
+    } else if (ptype == 0u || ptype == 3u) {
+      const uint32_t pkt_count = ((pkt >> 16) & 0x3FFFu) + 1u;
+      const size_t step = 4 + size_t(pkt_count) * 4;
+      if (at + step > pm4_end) {
+        clean_walk = false;
+        break;
+      }
+      uint32_t uv_cnt = 0;
+      if (ptype == 0u && is_pm4_uv_write_at(data, at, uv_cnt)) {
+        walked.push_back(load_uv_offset_scale(&data[at + 4]));
+      }
+      at += step;
+    } else {
+      clean_walk = false;
+      break;
+    }
+  }
+  if (clean_walk && !walked.empty()) {
+    out_uv = std::move(walked);
+  }
+}
+
 }  // namespace
 
 bool parse_render_materials(std::span<const uint8_t> data, RenderModel& m, std::string* error) {
@@ -244,78 +292,31 @@ bool parse_render_materials(std::span<const uint8_t> data, RenderModel& m, std::
     for (const auto& mat : m.materials)
       if (mat.effect >= m.effects.size())
         throw FormatError("effect " + std::to_string(mat.effect) + " of " + std::to_string(m.effects.size()));
-    // The command section: walk PM4 packets to extract uvOffsetScale writes.
+    // The command section: extract uvOffsetScale writes via exact structured PM4 packet walks.
     size_t submeshes = 0;
     for (const auto& o : m.objects) submeshes += o.submeshes.size();
     const size_t start = r.at();
-    auto is_uv_write_at = [&](size_t at, uint32_t& out_count) -> bool {
-      if (at + 36 > data.size()) return false;
-      const uint32_t header = load_be32(&data[at]);
-      // PM4 Type-0 register write to ALU vertex constant c0 (0x4000), >= 8 dwords.
-      if ((header >> 30) != 0u) return false;
-      if ((header & 0x7FFFu) != 0x4000u) return false;
-      const uint32_t count = ((header >> 16) & 0x3FFFu) + 1u;
-      if (count < 8u || at + 4 + size_t(count) * 4 > data.size()) return false;
-      for (int k = 0; k < 4; ++k) {
-        if (load_bef32(&data[at + 20 + 4 * size_t(k)]) != 1.0f) return false;
-      }
-      out_count = count;
-      return true;
-    };
-
-    // Pass 1: structured PM4 packet walk from `start` (4-byte aligned).
-    {
-      size_t at = start;
-      bool clean_walk = true;
-      std::vector<std::array<float, 4>> walked;
-      while (at + 4 <= data.size() && walked.size() < submeshes) {
-        const uint32_t pkt = load_be32(&data[at]);
-        const uint32_t ptype = pkt >> 30;
-        if (ptype == 2u) {
-          // PM4 Type-2 filler/NOP (1 dword).
-          at += 4;
-        } else if (ptype == 0u || ptype == 3u) {
-          const uint32_t pkt_count = ((pkt >> 16) & 0x3FFFu) + 1u;
-          const size_t step = 4 + size_t(pkt_count) * 4;
-          if (at + step > data.size()) {
-            clean_walk = false;
-            break;
-          }
-          uint32_t uv_cnt = 0;
-          if (ptype == 0u && is_uv_write_at(at, uv_cnt)) {
-            walked.push_back(load_uv_offset_scale(&data[at + 4]));
-          }
-          at += step;
-        } else {
-          clean_walk = false;
-          break;
+    // Retail FH1 serialized Xbox 360 D3DCommandBuffer header:
+    //   w0=1, w1=0, w2=1, w3=cpu_hdr_bytes, w4=gpu_pm4_bytes, w5=trailing_fixup_bytes, ...
+    //   Physical PM4 magic (0x11223344, 0x55667789) sits at `data.size() - w5 - w4 - 8`,
+    //   followed immediately by `w4` bytes of aligned Xbox 360 PM4 packets.
+    const size_t tail_len = (start <= data.size()) ? (data.size() - start) : 0u;
+    if (tail_len >= 32u && load_be32(&data[start]) == 1u && load_be32(&data[start + 4]) == 0u &&
+        load_be32(&data[start + 8]) == 1u) {
+      const uint32_t w4_pm4_bytes = load_be32(&data[start + 16]);
+      const uint32_t w5_fixup_bytes = load_be32(&data[start + 20]);
+      const size_t need = size_t(w4_pm4_bytes) + size_t(w5_fixup_bytes) + 8u;
+      if (w4_pm4_bytes > 0u && need <= tail_len) {
+        const size_t pm4_hdr = data.size() - need;
+        if (load_be32(&data[pm4_hdr]) == 0x11223344u && load_be32(&data[pm4_hdr + 4]) == 0x55667789u) {
+          walk_pm4_uv_range(data, pm4_hdr + 8u, pm4_hdr + 8u + size_t(w4_pm4_bytes), submeshes, m.uv_offset_scale);
         }
       }
-      if (clean_walk && !walked.empty()) {
-        m.uv_offset_scale = std::move(walked);
-      }
+    } else if (tail_len >= 4u) {
+      // Raw PM4 stream directly at `start` (synthetic tests or non-wrapped buffers).
+      walk_pm4_uv_range(data, start, data.size(), submeshes, m.uv_offset_scale);
     }
 
-    // Pass 2: fallback scan when a command buffer has non-PM4 framing or decoy prefixes.
-    if (m.uv_offset_scale.size() < submeshes) {
-      std::vector<std::array<float, 4>> scanned;
-      for (size_t at = start; at + 36 <= data.size() && scanned.size() < submeshes; ++at) {
-        const uint32_t header = load_be32(&data[at]);
-        if (header != 0x000F4000u && header != 0x001F4000u) continue;
-        bool ones = true;
-        for (int k = 0; k < 4; ++k) ones = ones && load_bef32(&data[at + 20 + 4 * size_t(k)]) == 1.0f;
-        if (!ones) continue;
-        scanned.push_back(load_uv_offset_scale(&data[at + 4]));
-        at += 35;
-      }
-      if (scanned.size() > m.uv_offset_scale.size()) {
-        m.uv_offset_scale = std::move(scanned);
-      }
-    }
-
-    // Keep all matched per-submesh UV scale/offsets instead of dropping the whole
-    // vector on partial submesh count mismatch; default unmatched submeshes to
-    // identity (offset = 0, 0; scale = 1, 1).
     if (!m.uv_offset_scale.empty() && m.uv_offset_scale.size() < submeshes) {
       m.uv_offset_scale.resize(submeshes, {0.0f, 0.0f, 1.0f, 1.0f});
     }
@@ -352,14 +353,13 @@ RmbVertexLayout rmb_vertex_layout(const std::string& e, uint32_t stride) {
     l.normal = 12, l.texcoord = {24, -1, 16}, l.colour = 20, l.tangent = 28;
   } else if (stride == 28 && e == "DIFF_GLOW_1") {
     l.normal = 12, l.texcoord = {16, -1, 20}, l.colour = 24;
-  } else if (stride == 24 && starts("H_DIFF_") && e.find("_NORM") != std::string::npos) {
+  } else if (stride == 24 && (starts("H_DIFF_") || starts("H_INT_")) && e.find("_NORM") != std::string::npos) {
     l.normal = 12, l.texcoord = {16, -1, -1}, l.tangent = 20;
-  } else if (stride == 28 && starts("H_DIFF_") && e.find("_NORM") != std::string::npos) {
+  } else if (stride == 28 && (starts("H_DIFF_") || starts("H_INT_")) && e.find("_NORM") != std::string::npos) {
     l.normal = 12, l.texcoord = {16, 24, -1}, l.tangent = 20;
-  } else if (stride == 32 &&
-             ((starts("H_BLND") && e.find("_NM1") != std::string::npos) ||
-              (starts("H_ROAD_") && e.find("_NORM") != std::string::npos) ||
-              (starts("H_VBLND_NORM") && e.find("_OVLY") != std::string::npos))) {
+  } else if (stride == 32 && ((starts("H_BLND") && e.find("_NM1") != std::string::npos) ||
+                              (starts("H_ROAD_") && e.find("_NORM") != std::string::npos) ||
+                              (starts("H_VBLND_NORM") && e.find("_OVLY") != std::string::npos))) {
     l.normal = 12, l.texcoord = {16, 20, -1}, l.tangent = 24, l.colour = 28;
   } else if (starts("H_VBLND3_222") && (stride == 32 || stride == 36 || stride == 40)) {
     // FH2 H_VBLND3_222_* shaders sample all 3 blend layers from TEXCOORD1 (offset 20),
@@ -393,14 +393,30 @@ RmbVertexLayout rmb_vertex_layout(const std::string& e, uint32_t stride) {
   } else if (stride == 40 && (has_norm || has_lm_ao)) {
     l.normal = 12, l.texcoord = {16, 20, 24}, l.tangent = 28, l.colour = 32;
   } else {
-    switch (stride) {
-      case 16: l.texcoord = {12, -1, -1}; break;
-      case 20: l.normal = 12, l.texcoord = {16, -1, -1}; break;
-      case 24: l.normal = 12, l.texcoord = {16, 20, -1}; break;
-      case 28: l.normal = 12, l.texcoord = {16, 20, -1}, l.colour = 24; break;
-      case 32: l.normal = 12, l.texcoord = {16, 20, 24}, l.colour = 28; break;
-      case 36: l.normal = 12, l.texcoord = {16, 20, 24}, l.tangent = 28, l.colour = 32; break;
-      default: l.known = false;
+    // Explicit .fxobj-verified effect family layouts (no blind fallback for unknown effects).
+    const bool known_family =
+        starts("H_") || starts("TREE_") || starts("DIFF_") || starts("ANIM_") || starts("BUNTING_") ||
+        starts("LAKE_") || starts("SEA_") || starts("ADD_") || starts("ROAD_") || starts("SHLDR_") ||
+        starts("RDEDG_") || starts("TERR_") || starts("SHADOW") || starts("SKY") || starts("DECAL") ||
+        starts("GLASS") || starts("WATER") || starts("ENV_") || starts("LIGHT") || starts("SOLID") || starts("BASIC") ||
+        starts("COLOR") || starts("VERTEX") || starts("ALPHA") || starts("CROWD") || starts("FOLIAGE") ||
+        starts("GRASS") || starts("RIVER") || starts("TRACK_") || starts("FESTIVAL") || starts("UNDERGROUND");
+    if (!known_family) {
+      l.known = false;
+    } else if (stride == 16) {
+      l.texcoord = {12, -1, -1};
+    } else if (stride == 20) {
+      l.normal = 12, l.texcoord = {16, -1, -1};
+    } else if (stride == 24) {
+      l.normal = 12, l.texcoord = {16, 20, -1};
+    } else if (stride == 28) {
+      l.normal = 12, l.texcoord = {16, 20, -1}, l.colour = 24;
+    } else if (stride == 32) {
+      l.normal = 12, l.texcoord = {16, 20, 24}, l.colour = 28;
+    } else if (stride == 36) {
+      l.normal = 12, l.texcoord = {16, 20, 24}, l.tangent = 28, l.colour = 32;
+    } else {
+      l.known = false;
     }
   }
   return l;

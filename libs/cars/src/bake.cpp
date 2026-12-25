@@ -489,8 +489,11 @@ MaterialClass classify(const std::string& technique, bool transparent, Role role
   if (t == "blur_rim" || t == "blur_rim_v2" || t == "blur_lip" || t == "blur_lip_v2") return MaterialClass::kRim;
   if (t == "chrome_blur_rim" || t == "chrome_blur_rim_v2" || t == "chrome_blur_lip" || t == "chrome_blur_lip_v2")
     return MaterialClass::kChrome;
-  // Rear-window heater lines (69 base cars): translucent glass overlay, never opaque @atlas.
   if (t == "defrost_lines") return MaterialClass::kGlass;
+  if (t == "gauge_emissive" || t == "z_gauge_emissive_alpha" || t == "cockpit_z_gauge_emissive_alpha" ||
+      t == "gauge_emissive_alpha" || t == "gauge_needle" || t == "cockpit_gauge_needle" || t == "digital_gauge" ||
+      t == "cockpit_digital_gauge" || starts_with(t, "cockpit_gauge_emissive"))
+    return MaterialClass::kGauge;
   if (transparent) return MaterialClass::kGlass;
   if (t == "black_glass_breakable" || t == "window") return MaterialClass::kGlass;
   // Classify wheel/brake techniques regardless of model role so embedded rims/rotors
@@ -528,10 +531,6 @@ MaterialClass classify(const std::string& technique, bool transparent, Role role
   if (starts_with(t, "chrome") || starts_with(t, "cockpit_chrome") ||
       t == "badge_chrome" || t == "lights_chrome" || t == "brake_chrome")
     return MaterialClass::kChrome;
-  if (t == "gauge_emissive" || t == "z_gauge_emissive_alpha" || t == "gauge_emissive_alpha" || t == "gauge_needle" ||
-      t == "cockpit_gauge_needle" || t == "digital_gauge" || t == "cockpit_digital_gauge" ||
-      starts_with(t, "cockpit_gauge_emissive"))
-    return MaterialClass::kGauge;
   if (t == "plastic2") return MaterialClass::kOpaque;
   static const std::set<std::string> kInterior = {"leather",
                                                   "cloth",

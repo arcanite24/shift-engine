@@ -393,7 +393,7 @@ void Showroom::write_frame_set(VkDescriptorSet dst, uint32_t slot, VkBuffer ubo_
   writes[10].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, writes[10].pImageInfo = &gcrack;
   writes[11].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, writes[11].pImageInfo = &map_raw;
   vkUpdateDescriptorSets(r_.device_, 12, writes, 0, nullptr);
-  write_world_mat_bindings(dst, cube_view);
+  write_world_mat_bindings(dst, cube_view, slot);
 }
 
 void Showroom::refresh_shadow_descriptors() {
@@ -571,7 +571,7 @@ void Showroom::record_draws(VkCommandBuffer cmd, VkPipeline opaque, VkPipeline g
         const bool matte_cockpit_interior =
             !guest_ && cockpit_camera_active_ && d_kl == 4u && ((d_fl & kFlagMirror) == 0u);
         const bool matte_ext_rubber = !guest_ && !cockpit_camera_active_ && (d_kl == 6u || d_kl == 4u || d_sm == 18u);
-        const bool matte_ext_trim = !guest_ && !cockpit_camera_active_ && (d_kl == 0u);
+        const bool matte_ext_trim = !guest_ && !cockpit_camera_active_ && (d_kl == 0u || d_kl == 1u);
         set_car_vrs((guest_ || matte_cockpit_interior || matte_ext_rubber) ? 1 : (matte_ext_trim ? 2 : 0));
 #else
         set_car_vrs(guest_ ? 1 : 0);
@@ -804,17 +804,19 @@ void Showroom::record_contact_shadows(VkCommandBuffer cmd) {
     } else {
       std::memcpy(push.model, local, sizeof push.model);
     }
-    if (active_ground)
-      fit_contact_shadow(push, *active_ground, world_transform_, world_origin_, car_sr == this, strength, clearance);
+    if (active_ground) {
+      bool do_raycast = (car_sr == this);
+      if (!do_raycast && car_model) {
+        const float dx = car_model[12] - frame_.eye[0], dy = car_model[13] - frame_.eye[1],
+                    dz = car_model[14] - frame_.eye[2];
+        do_raycast = !(car_sr && car_sr->have_wheel_poses_) || (dx * dx + dy * dy + dz * dz < 35.0f * 35.0f);
+      }
+      if (do_raycast)
+        fit_contact_shadow(push, *active_ground, world_transform_, world_origin_, car_sr == this, strength, clearance);
+    }
     if (strength <= 0.005f) return;
-    push.params[0] = strength;
-    push.params[1] = min_dark;
-    push.params[2] = 0.24f;  // rounded body footprint corner radius
-    push.params[3] = clearance;
-    push.wheels_uv[0] = f_u;
-    push.wheels_uv[1] = f_v;
-    push.wheels_uv[2] = r_u;
-    push.wheels_uv[3] = r_v;
+    push.params[0] = strength, push.params[1] = min_dark, push.params[2] = 0.24f, push.params[3] = clearance;
+    push.wheels_uv[0] = f_u, push.wheels_uv[1] = f_v, push.wheels_uv[2] = r_u, push.wheels_uv[3] = r_v;
     vkCmdPushConstants(cmd, contact_shadow_pipe_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
                        sizeof(push), &push);
     vkCmdDraw(cmd, car_sr == this ? 24 : 6, 1, 0, car_sr == this ? 1 : 0);
@@ -823,10 +825,15 @@ void Showroom::record_contact_shadows(VkCommandBuffer cmd) {
   if (draw_car_ && !cockpit_camera_active_ && have_bounds_) {
     draw_one(this, nullptr, bounds_min_, bounds_max_, 0.98f);
   }
+  const float* cs_vp = frame_.view_projection;
+  const float fwd_x = cs_vp[3], fwd_y = cs_vp[7], fwd_z = cs_vp[11], fwd_w = cs_vp[15];
   for (const auto& in : instances_) {
     if (!in.car || !in.car->have_bounds_) continue;
     const float fa = std::clamp(in.fade_alpha, 0.0f, 1.0f);
     if (fa <= 0.01f) continue;
+    const float dx = in.model[12] - frame_.eye[0], dy = in.model[13] - frame_.eye[1], dz = in.model[14] - frame_.eye[2];
+    if (dx * dx + dy * dy + dz * dz > 85.0f * 85.0f) continue;
+    if (fwd_x * in.model[12] + fwd_y * in.model[13] + fwd_z * in.model[14] + fwd_w < -6.0f) continue;
     draw_one(in.car, in.model, in.car->bounds_min_, in.car->bounds_max_, 0.88f * fa);
   }
   vkCmdSetDepthBias(cmd, 0.0f, 0.0f, 0.0f);
@@ -922,118 +929,106 @@ void Showroom::record_all_instances(VkCommandBuffer cmd, bool depth_equal, int p
       if (in.car) in.car->record_instance(cmd, in.model, in.has_lamps ? &in.lamps : nullptr);
     return;
   }
-  thread_local std::vector<Showroom*> groups;
-  groups.clear();
-  for (const auto& in : instances_) {
-    if (in.car && std::find(groups.begin(), groups.end(), in.car) == groups.end()) groups.push_back(in.car);
-  }
-  // Extract 5 camera clip planes (L/R/T/B + near) from view_projection to skip offscreen/behind-camera car groups.
-  float clip_planes[5][4];
-  float clip_plane_len[5];
-  const float* vp = frame_.view_projection;
-  const bool rev_z = r_.reverse_z();
-  for (int c = 0; c < 4; ++c) {
-    const float x = vp[c * 4 + 0];
-    const float y = vp[c * 4 + 1];
-    const float z = vp[c * 4 + 2];
-    const float wv = vp[c * 4 + 3];
-    clip_planes[0][c] = wv + x;
-    clip_planes[1][c] = wv - x;
-    clip_planes[2][c] = wv + y;
-    clip_planes[3][c] = wv - y;
-    clip_planes[4][c] = rev_z ? (wv - z) : z;  // near plane: z <= w (revZ) or z >= 0 (stdZ)
-  }
-  for (int p = 0; p < 5; ++p) {
-    clip_plane_len[p] = std::sqrt(clip_planes[p][0] * clip_planes[p][0] + clip_planes[p][1] * clip_planes[p][1] +
-                                  clip_planes[p][2] * clip_planes[p][2]);
-  }
-  auto sphere_visible = [&](const float m[16], float cx, float cy, float cz, float radius) -> bool {
-    const float px = m[0] * cx + m[4] * cy + m[8] * cz + m[12];
-    const float py = m[1] * cx + m[5] * cy + m[9] * cz + m[13];
-    const float pz = m[2] * cx + m[6] * cy + m[10] * cz + m[14];
-    for (int p = 0; p < 5; ++p) {
-      if (clip_planes[p][0] * px + clip_planes[p][1] * py + clip_planes[p][2] * pz + clip_planes[p][3] +
-              clip_plane_len[p] * radius <
-          0.0f) {
-        return false;
-      }
-    }
-    return true;
-  };
-  // Precompute per-group SSBO slice offsets, visibility, and distance so CAR-19 can sort
-  // transparent car glass groups back-to-front without perturbing SSBO instance offsets.
   struct GroupBatch {
     Showroom* car = nullptr;
-    uint32_t offset = 0;
-    uint32_t solid_count = 0;
-    float min_inst_d2 = 1e18f;
-    float max_inst_d2 = 0.0f;
+    uint32_t offset = 0, solid_count = 0, fade_offset = 0, fade_count = 0;
+    float min_inst_d2 = 1e18f, max_inst_d2 = 0.0f;
     bool any_visible = false;
-    std::vector<float> fade_alphas;
   };
+  thread_local std::vector<Showroom*> groups;
   thread_local std::vector<GroupBatch> batches;
-  batches.clear();
-  batches.reserve(groups.size());
-  uint32_t offset = 0;
-  for (Showroom* g : groups) {
-    // CAR-17: Compute per-group bounding sphere center & radius from the vehicle's actual
-    // AABB so 13 m tour buses, RVs, and heavy trucks never pop off-screen near frustum edges.
-    float gcx = 0.0f, gcy = 0.7f, gcz = 0.0f, g_rad = 3.5f;
-    if (g->have_bounds_) {
-      gcx = 0.5f * (g->bounds_min_[0] + g->bounds_max_[0]);
-      gcy = 0.5f * (g->bounds_min_[1] + g->bounds_max_[1]);
-      gcz = 0.5f * (g->bounds_min_[2] + g->bounds_max_[2]);
-      const float hx = 0.5f * (g->bounds_max_[0] - g->bounds_min_[0]);
-      const float hy = 0.5f * (g->bounds_max_[1] - g->bounds_min_[1]);
-      const float hz = 0.5f * (g->bounds_max_[2] - g->bounds_min_[2]);
-      g_rad = std::max(3.5f, std::sqrt(hx * hx + hy * hy + hz * hz) + 0.35f);
+  thread_local std::vector<float> fade_pool;
+  thread_local const Showroom* cached_owner = nullptr;
+  thread_local uint64_t cached_world_frame = UINT64_MAX;
+  thread_local size_t cached_inst_count = 0;
+  thread_local bool cached_sorted_glass = false;
+  if (cached_owner != this || cached_world_frame != world_frame_ || cached_inst_count != instances_.size()) {
+    cached_owner = this, cached_world_frame = world_frame_, cached_inst_count = instances_.size(),
+    cached_sorted_glass = false;
+    batches.clear(), fade_pool.clear(), groups.clear();
+    thread_local std::vector<std::vector<uint32_t>> group_insts;
+    thread_local std::unordered_map<Showroom*, size_t> group_map;
+    group_map.clear();
+    for (uint32_t ii = 0u; ii < uint32_t(instances_.size()); ++ii) {
+      Showroom* c = instances_[ii].car;
+      if (!c) continue;
+      auto [it, ins] = group_map.emplace(c, groups.size());
+      if (ins) groups.push_back(c), group_insts.resize(std::max(group_insts.size(), groups.size()));
+      if (ins) group_insts[it->second].clear();
+      group_insts[it->second].push_back(ii);
     }
-    GroupBatch gb;
-    gb.car = g;
-    gb.offset = offset;
-    for (const auto& in : instances_) {
-      if (in.car != g) continue;
-      if (sphere_visible(in.model, gcx, gcy, gcz, g_rad)) {
-        gb.any_visible = true;
-        const float px = in.model[0] * gcx + in.model[4] * gcy + in.model[8] * gcz + in.model[12];
-        const float py = in.model[1] * gcx + in.model[5] * gcy + in.model[9] * gcz + in.model[13];
-        const float pz = in.model[2] * gcx + in.model[6] * gcy + in.model[10] * gcz + in.model[14];
-        const float dx = px - frame_.eye[0];
-        const float dy = py - frame_.eye[1];
-        const float dz = pz - frame_.eye[2];
-        const float d2 = dx * dx + dy * dy + dz * dz;
-        if (d2 < gb.min_inst_d2) gb.min_inst_d2 = d2;
-        if (d2 > gb.max_inst_d2) gb.max_inst_d2 = d2;
+    float clip_planes[5][4], clip_plane_len[5];
+    const float* vp = frame_.view_projection;
+    const bool rev_z = r_.reverse_z();
+    for (int c = 0; c < 4; ++c) {
+      const float x = vp[c * 4], y = vp[c * 4 + 1], z = vp[c * 4 + 2], wv = vp[c * 4 + 3];
+      clip_planes[0][c] = wv + x, clip_planes[1][c] = wv - x, clip_planes[2][c] = wv + y, clip_planes[3][c] = wv - y;
+      clip_planes[4][c] = rev_z ? (wv - z) : z;
+    }
+    for (int p = 0; p < 5; ++p)
+      clip_plane_len[p] = std::sqrt(clip_planes[p][0] * clip_planes[p][0] + clip_planes[p][1] * clip_planes[p][1] +
+                                    clip_planes[p][2] * clip_planes[p][2]);
+    auto sphere_visible = [&](const float m[16], float cx, float cy, float cz, float radius) -> bool {
+      const float px = m[0] * cx + m[4] * cy + m[8] * cz + m[12], py = m[1] * cx + m[5] * cy + m[9] * cz + m[13],
+                  pz = m[2] * cx + m[6] * cy + m[10] * cz + m[14];
+      for (int p = 0; p < 5; ++p)
+        if (clip_planes[p][0] * px + clip_planes[p][1] * py + clip_planes[p][2] * pz + clip_planes[p][3] +
+                clip_plane_len[p] * radius <
+            0.0f)
+          return false;
+      return true;
+    };
+    batches.reserve(groups.size());
+    uint32_t offset = 0;
+    for (size_t gi = 0u; gi < groups.size(); ++gi) {
+      Showroom* g = groups[gi];
+      float gcx = 0.0f, gcy = 0.7f, gcz = 0.0f, g_rad = 3.5f;
+      if (g->have_bounds_) {
+        gcx = 0.5f * (g->bounds_min_[0] + g->bounds_max_[0]), gcy = 0.5f * (g->bounds_min_[1] + g->bounds_max_[1]),
+        gcz = 0.5f * (g->bounds_min_[2] + g->bounds_max_[2]);
+        const float hx = 0.5f * (g->bounds_max_[0] - g->bounds_min_[0]),
+                    hy = 0.5f * (g->bounds_max_[1] - g->bounds_min_[1]),
+                    hz = 0.5f * (g->bounds_max_[2] - g->bounds_min_[2]);
+        g_rad = std::max(3.5f, std::sqrt(hx * hx + hy * hy + hz * hz) + 0.35f);
       }
-      if (in.fade_alpha >= 0.99f && offset + gb.solid_count < kMaxCarInstances) ++gb.solid_count;
-    }
-    for (const auto& in : instances_) {
-      if (in.car == g && in.fade_alpha < 0.99f &&
-          offset + gb.solid_count + uint32_t(gb.fade_alphas.size()) < kMaxCarInstances) {
-        gb.fade_alphas.push_back(std::clamp(in.fade_alpha, 0.0f, 1.0f));
+      GroupBatch gb{};
+      gb.car = g, gb.offset = offset, gb.fade_offset = uint32_t(fade_pool.size());
+      for (uint32_t ii : group_insts[gi]) {
+        const auto& in = instances_[ii];
+        if (sphere_visible(in.model, gcx, gcy, gcz, g_rad)) {
+          gb.any_visible = true;
+          const float px = in.model[0] * gcx + in.model[4] * gcy + in.model[8] * gcz + in.model[12],
+                      py = in.model[1] * gcx + in.model[5] * gcy + in.model[9] * gcz + in.model[13],
+                      pz = in.model[2] * gcx + in.model[6] * gcy + in.model[10] * gcz + in.model[14];
+          const float dx = px - frame_.eye[0], dy = py - frame_.eye[1], dz = pz - frame_.eye[2];
+          const float d2 = dx * dx + dy * dy + dz * dz;
+          gb.min_inst_d2 = std::min(gb.min_inst_d2, d2), gb.max_inst_d2 = std::max(gb.max_inst_d2, d2);
+        }
+        if (in.fade_alpha >= 0.99f && offset + gb.solid_count < kMaxCarInstances) ++gb.solid_count;
       }
+      for (uint32_t ii : group_insts[gi])
+        if (instances_[ii].fade_alpha < 0.99f && offset + gb.solid_count + gb.fade_count < kMaxCarInstances)
+          fade_pool.push_back(std::clamp(instances_[ii].fade_alpha, 0.0f, 1.0f)), ++gb.fade_count;
+      const uint32_t total_count = gb.solid_count + gb.fade_count;
+      offset += total_count;
+      if (total_count == 0 || !gb.any_visible || g->draws_.empty() || g->material_sets_.empty()) continue;
+      batches.push_back(gb);
     }
-    const uint32_t total_count = gb.solid_count + uint32_t(gb.fade_alphas.size());
-    offset += total_count;
-    if (total_count == 0 || !gb.any_visible || g->draws_.empty() || g->material_sets_.empty()) continue;
-    batches.push_back(std::move(gb));
   }
   if (batches.empty()) return;
 
-  // CAR-19: In blended glass pass (pass_mode == 2), sort car groups back-to-front by distance
-  // from eye and optionally partition around the player car's distance so overlapping car
-  // windscreens composite in true painter's order.
   float player_d2 = 0.0f;
   if (pass_mode == 2) {
-    const float pcx = have_bounds_ ? 0.5f * (bounds_min_[0] + bounds_max_[0]) : 0.0f;
-    const float pcy = have_bounds_ ? 0.5f * (bounds_min_[1] + bounds_max_[1]) : 0.7f;
-    const float pcz = have_bounds_ ? 0.5f * (bounds_min_[2] + bounds_max_[2]) : 0.0f;
-    const float pdx = pcx - frame_.eye[0];
-    const float pdy = pcy - frame_.eye[1];
-    const float pdz = pcz - frame_.eye[2];
+    const float pcx = have_bounds_ ? 0.5f * (bounds_min_[0] + bounds_max_[0]) : 0.0f,
+                pcy = have_bounds_ ? 0.5f * (bounds_min_[1] + bounds_max_[1]) : 0.7f,
+                pcz = have_bounds_ ? 0.5f * (bounds_min_[2] + bounds_max_[2]) : 0.0f;
+    const float pdx = pcx - frame_.eye[0], pdy = pcy - frame_.eye[1], pdz = pcz - frame_.eye[2];
     player_d2 = pdx * pdx + pdy * pdy + pdz * pdz;
-    std::stable_sort(batches.begin(), batches.end(),
-                     [](const GroupBatch& a, const GroupBatch& b) { return a.min_inst_d2 > b.min_inst_d2; });
+    if (!cached_sorted_glass) {
+      std::stable_sort(batches.begin(), batches.end(),
+                       [](const GroupBatch& a, const GroupBatch& b) { return a.min_inst_d2 > b.min_inst_d2; });
+      cached_sorted_glass = true;
+    }
   }
 
   const uint32_t slot_base = r_.frame_slot() * kMaxCarInstances;
@@ -1061,7 +1056,7 @@ void Showroom::record_all_instances(VkCommandBuffer cmd, bool depth_equal, int p
     const uint32_t solid_count = gb.solid_count;
     const float min_inst_d2 = gb.min_inst_d2;
     const uint32_t grp_offset = gb.offset;
-    const auto& fade_alphas = gb.fade_alphas;
+    const uint32_t fade_off = gb.fade_offset, fade_cnt = gb.fade_count;
     // Distance-based guest LOD thresholds scaled by model_lod_scale_.
 #ifdef __ANDROID__
     const float mid_dist = 10.0f * model_lod_scale_, far_dist = (low_memory_mode_ ? 36.0f : 48.0f) * model_lod_scale_;
@@ -1100,8 +1095,10 @@ void Showroom::record_all_instances(VkCommandBuffer cmd, bool depth_equal, int p
     }
     const bool inst_can_day = (!inst_has_hl || min_inst_d2 > 36.0f * 36.0f) && !hit_by_dyn;
     const VkPipeline op_pipe = inst_can_day ? op_pipe_day : op_pipe_full;
-    const bool skip_guest_interior = !force_max_lod_ && g->guest_ && min_inst_d2 >= (interior_dist * interior_dist);
-    const bool skip_guest_caliper = !force_max_lod_ && g->guest_ && min_inst_d2 > (caliper_dist * caliper_dist);
+    const bool skip_guest_interior =
+        g->guest_ && min_inst_d2 >= (force_max_lod_ ? (65.0f * 65.0f) : (interior_dist * interior_dist));
+    const bool skip_guest_caliper =
+        g->guest_ && min_inst_d2 > (force_max_lod_ ? (45.0f * 45.0f) : (caliper_dist * caliper_dist));
     const auto& inst_draws = use_far_lod ? g->far_draws_ : g->draws_;
     const VkDeviceSize zero = 0;
     vkCmdBindVertexBuffers(cmd, 0, 1, &g->vertex_buffer_.buffer, &zero);
@@ -1227,12 +1224,11 @@ void Showroom::record_all_instances(VkCommandBuffer cmd, bool depth_equal, int p
         }
       }
     }
-    // Smooth alpha fade-in/out for spawning/despawning traffic cars (pass_mode == 2 blended pass).
-    if (!fade_alphas.empty() && pass_mode != 1 && opaque_fade_) {
+    if (fade_cnt > 0 && pass_mode != 1 && opaque_fade_) {
       vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, opaque_fade_);
       uint32_t bound_desc = UINT32_MAX;
-      for (uint32_t fi = 0; fi < uint32_t(fade_alphas.size()); ++fi) {
-        const float a = fade_alphas[fi];
+      for (uint32_t fi = 0; fi < fade_cnt; ++fi) {
+        const float a = fade_pool[fade_off + fi];
         if (a <= 0.005f) continue;
         const float bc[4] = {a, a, a, a};
         vkCmdSetBlendConstants(cmd, bc);
@@ -1625,12 +1621,22 @@ void Showroom::record_world_textured(VkCommandBuffer cmd, const std::vector<Worl
       world_cpu_list_count_ = draws.size();
       world_cpu_list_valid_ = true;
     }
+    if (use_cpu_fast_list && ((pass_mode == 1 && world_cpu_opaque_indices_.empty()) ||
+                              (pass_mode == 2 && world_cpu_blended_indices_.empty())))
+      return;
+    thread_local std::vector<float> s_draw_dmin2;
+    if (s_draw_dmin2.size() < draws.size()) s_draw_dmin2.resize(draws.size(), -1.0f);
+    auto aabb_d2_fast = [&](const WorldGeometry::Draw& d) -> float {
+      const float qx = std::max({d.box_min[0] - eye[0], 0.0f, eye[0] - d.box_max[0]}),
+                  qy = std::max({d.box_min[1] - eye[1], 0.0f, eye[1] - d.box_max[1]}),
+                  qz = std::max({d.box_min[2] - eye[2], 0.0f, eye[2] - d.box_max[2]});
+      return qx * qx + qy * qy + qz * qz;
+    };
     auto process_draw = [&](uint32_t di) {
       const auto& d = draws[di];
       if (pass_mode == 1 && d.blend >= 2) return;
       if (pass_mode == 2 && d.blend < 2) return;
-      if (!outgoing && d.gpu) return;  // drawn by the culling pass
-      if (outgoing && !d.cull) return;  // the sky: the incoming one's is drawn whole
+      if ((!outgoing && d.gpu) || (outgoing && !d.cull)) return;
       const uint32_t draw_fl = d.flags_u32;
       float dmin2 = -1.0f, dmax2 = -1.0f;
       auto ensure_dist2 = [&]() {
@@ -1755,13 +1761,14 @@ void Showroom::record_world_textured(VkCommandBuffer cmd, const std::vector<Worl
             lod_fading = (t2 <= 0.0f) || (dmax2 >= t2 * t2);
           }
         }
-        const bool needs_dither =
-            swap_dither || lod_fading || ((draw_fl & (32u | 1024u | 32768u)) != 0u) || sky;
+        const bool draw_swap_dither = swap_dither && (outgoing || !arena_on() || !d.resident || d.fade_in);
+        const bool needs_dither = draw_swap_dither || lod_fading || ((draw_fl & (32u | 1024u | 32768u)) != 0u) || sky;
         const int b = (d.blend == 1) ? 2 : (needs_dither ? 1 : 0);
         world_buckets_[b].push_back(di);
       } else {
         world_buckets_[0].push_back(di);
       }
+      s_draw_dmin2[di] = (dmin2 >= 0.0f) ? dmin2 : aabb_d2_fast(d);
     };
     if (use_cpu_fast_list && pass_mode == 1) {
       for (uint32_t di : world_cpu_opaque_indices_) process_draw(di);
@@ -1779,9 +1786,13 @@ void Showroom::record_world_textured(VkCommandBuffer cmd, const std::vector<Worl
       }
       return d2;
     };
-    // Sort opaque buckets front-to-back in fast squared-distance bands (zero sqrt) so hardware
-    // LRZ / early-Z rejects occluded hills, buildings, MIDDIST, and UberLOD while preserving
-    // descriptor batching and grouping VRS state in bucket 2 (at most 1 VRS switch per pass).
+    auto cached_dist2 = [&](uint32_t di, const WorldGeometry::Draw& d) -> float {
+      float d2 = s_draw_dmin2[di];
+      if (d2 >= 0.0f) return d2;
+      d2 = aabb_dist2(d);
+      s_draw_dmin2[di] = d2;
+      return d2;
+    };
     if (pass_mode == 1) {
       auto coarse_band_d2 = [](float d2) -> uint32_t {
         if (d2 < 64.0f) return 0u;
@@ -1802,23 +1813,16 @@ void Showroom::record_world_textured(VkCommandBuffer cmd, const std::vector<Worl
           world_bucket_sort_.clear();
           world_bucket_sort_.reserve(bk.size());
           if (bi == 0) {
-            // Solid opaque: keep near terrain/roads (ring 0) ahead of MIDDIST (ring 1) and
-            // UberLOD (ring 2), sorted front-to-back for Adreno LRZ early-Z.
             for (uint32_t di : bk) {
               const auto& d = draws[di];
               const uint32_t ring = uint32_t(std::max(0.0f, d.push.params[2]) + 0.5f);
-              const uint32_t band = coarse_band_d2(aabb_dist2(d));
-              world_bucket_sort_.push_back({(ring << 16) | band, di});
+              world_bucket_sort_.push_back({(ring << 16) | coarse_band_d2(cached_dist2(di, d)), di});
             }
           } else if (bi == 2) {
-            // Group 3D cutouts ahead of tree billboards so world_coverage_ and world_billboard_
-            // switch at most once per pass. On Android, cutouts disable LRZ writes anyway so
-            // group strictly by VRS band (<=52 m, 52..115 m, >115 m; billboards <=220 m, >220 m)
-            // to maximize descriptor-set batching and texture cache locality across ~180 draws.
             for (uint32_t di : bk) {
               const auto& d = draws[di];
               const uint32_t is_bb = ((d.flags_u32 & 32u) != 0u) ? 1u : 0u;
-              const float d2 = aabb_dist2(d);
+              const float d2 = cached_dist2(di, d);
 #if defined(__ANDROID__)
               const uint32_t band = is_bb ? (d2 > 220.0f * 220.0f ? 1u : 0u)
                                           : (d2 > 115.0f * 115.0f ? 2u : (d2 > 52.0f * 52.0f ? 1u : 0u));
@@ -1828,7 +1832,7 @@ void Showroom::record_world_textured(VkCommandBuffer cmd, const std::vector<Worl
               world_bucket_sort_.push_back({(is_bb << 16) | band, di});
             }
           } else {
-            for (uint32_t di : bk) world_bucket_sort_.push_back({coarse_band_d2(aabb_dist2(draws[di])), di});
+            for (uint32_t di : bk) world_bucket_sort_.push_back({coarse_band_d2(cached_dist2(di, draws[di])), di});
           }
           std::sort(world_bucket_sort_.begin(), world_bucket_sort_.end(),
                     [&](const std::pair<uint32_t, uint32_t>& a, const std::pair<uint32_t, uint32_t>& b) {
@@ -1885,22 +1889,17 @@ void Showroom::record_world_textured(VkCommandBuffer cmd, const std::vector<Worl
       for (uint32_t di : world_buckets_[bi]) {
         const auto& d = draws[di];
         const uint32_t draw_fl = d.flags_u32;
-        ++world_stats_.drawn;
-        world_stats_.indices += d.index_count;
+        ++world_stats_.drawn, world_stats_.indices += d.index_count;
         const bool sky = draw_fl == 2;
         if (group < 0 && !sky) {
           if (!sky_ready_) r_.mark(cmd, "sky");
           group = d.blend;
         }
-        if (group >= 0 && group < 99 && d.blend != group) {
-          r_.mark(cmd, kGroup[std::min(group, 2)]);
-          group = d.blend;
-        }
-        // Additive (3) shares the blended pipeline: its fragments carry alpha 0.
-        const bool needs_dither = (pass_mode == 1)
-                                      ? (bi == 1)
-                                      : (swap_dither || ((draw_fl & (128u | 256u | 512u | 32u | 1024u | 32768u)) != 0u) ||
-                                         sky);
+        if (group >= 0 && group < 99 && d.blend != group) r_.mark(cmd, kGroup[std::min(group, 2)]), group = d.blend;
+        const float draw_swap = (!outgoing && arena_on() && d.resident && !d.fade_in) ? 2.0f : swap;
+        const bool draw_swap_dither = (draw_swap < 1.5f || draw_swap > 2.5f);
+        const bool fl_dither = ((draw_fl & (128u | 256u | 512u | 32u | 1024u | 32768u)) != 0u) || sky;
+        const bool needs_dither = (pass_mode == 1) ? (bi == 1) : (draw_swap_dither || fl_dither);
         // Even at dusk/midnight or while braking, draws beyond headlight reach (42 m cutouts /
         // 75 m low-beam / 125 m high-beam opaque) and outside active point-light radii can use
         // the leaner *_day_ pipeline. Keep headlight gating strictly aligned with the GPU UBO
@@ -1908,7 +1907,7 @@ void Showroom::record_world_textured(VkCommandBuffer cmd, const std::vector<Worl
         // hidden headlight beam on and off.
         bool world_day_only = world_frame_day_only;
         if (!world_day_only && !world_in_hub) {
-          const float d2_eye = aabb_dist2(d);
+          const float d2_eye = cached_dist2(di, d);
           const float hl_lim = (d.blend == 1)
                                    ? 42.0f
                                    : ((lamp_vectors_.dynamic_lights_2[1] > 0.5f) ? 125.0f : 75.0f);
@@ -1944,26 +1943,23 @@ void Showroom::record_world_textured(VkCommandBuffer cmd, const std::vector<Worl
         int want_vrs = 0;
         if (d.blend == 0 && !needs_dither) {
           want_vrs = 1;
-        } else if (pipeline == world_water_ && !swap_dither) {
+        } else if (pipeline == world_water_ && !draw_swap_dither) {
           want_vrs = 1;
-        } else if ((pipeline == world_alpha_ || pipeline == world_alpha_day_) && !swap_dither) {
+        } else if ((pipeline == world_alpha_ || pipeline == world_alpha_day_) && !draw_swap_dither) {
           const bool crisp_decal = (d.decal != 0) || ((draw_fl & (16u | 1024u)) != 0u);
+#ifdef __ANDROID__
+          want_vrs = crisp_decal ? 2 : 1;
+#else
           want_vrs = crisp_decal ? 0 : 1;
+#endif
         }
 #ifdef __ANDROID__
-        else if (!swap_dither && d.blend == 0 && needs_dither) {
-          const float dist2 = aabb_dist2(d);
-          want_vrs = (dist2 > 24.0f * 24.0f) ? 1 : 2;  // dithered opaque LOD props: 2x2 > 24 m (aligned to band 2)
-        } else if (!swap_dither && d.blend == 1) {
-          const float dist2 = aabb_dist2(d);
-          if ((draw_fl & 32u) != 0u) {
-            // Distant hillside tree billboards (>220 m): horizontal 2x1 VRS (sub-pixel cards).
-            want_vrs = (dist2 > 220.0f * 220.0f) ? 2 : 0;
-          } else {
-            // Keep close/mid foliage cutouts razor-sharp (1x1 <= 52 m); step distant cutouts
-            // to horizontal 2x1 (> 52 m) and far sub-pixel canopies (> 115 m) to 2x2 VRS.
-            want_vrs = (dist2 > 115.0f * 115.0f) ? 1 : ((dist2 > 52.0f * 52.0f) ? 2 : 0);
-          }
+        else if (!draw_swap_dither && d.blend == 0 && needs_dither) {
+          want_vrs = (cached_dist2(di, d) > 24.0f * 24.0f) ? 1 : 2;
+        } else if (!draw_swap_dither && d.blend == 1) {
+          const float dist2 = cached_dist2(di, d);
+          want_vrs = ((draw_fl & 32u) != 0u) ? ((dist2 > 220.0f * 220.0f) ? 2 : 0)
+                                             : ((dist2 > 115.0f * 115.0f) ? 1 : ((dist2 > 52.0f * 52.0f) ? 2 : 0));
         }
 #endif
         if (want_vrs != vrs_state) {
@@ -1981,64 +1977,43 @@ void Showroom::record_world_textured(VkCommandBuffer cmd, const std::vector<Worl
         }
         VkDescriptorSet set = d.cached_set;
         ShowroomPush push = d.push;
+        uint32_t push_fl = draw_fl;
         if (set) {
           if (touch_lru) {
             if (d.texture != kNoWorldTexture) world_touched_tex_.push_back(d.texture);
             if (!d.cached_layer_fallback) {
-              if (d.texture_b != kNoWorldTexture) world_touched_tex_.push_back(d.texture_b);
-              if (d.splat != kNoWorldTexture) world_touched_tex_.push_back(d.splat);
-              if (d.light_map != kNoWorldTexture) world_touched_tex_.push_back(d.light_map);
-              if (d.normal_map != kNoWorldTexture) world_touched_tex_.push_back(d.normal_map);
-              if (d.ao_map != kNoWorldTexture) world_touched_tex_.push_back(d.ao_map);
-              if (d.layer_c != kNoWorldTexture) world_touched_tex_.push_back(d.layer_c);
-              if (d.spec_map != kNoWorldTexture) world_touched_tex_.push_back(d.spec_map);
+              for (uint32_t extra :
+                   {d.texture_b, d.splat, d.light_map, d.normal_map, d.ao_map, d.layer_c, d.spec_map}) {
+                if (extra != kNoWorldTexture) world_touched_tex_.push_back(extra);
+              }
             }
           }
           if (d.cached_layer_fallback) {
-            // A blend/extra layer did not upload: keep slot 0 and surface flags, drop extra-map flags.
-            constexpr uint32_t kExtraTexMask = 4u | 8u | 16384u | 2048u | 4096u | 8192u | 524288u | 2097152u | 4194304u |
-                                               8388608u;
-            const uint32_t fl = uint32_t(std::lround(push.params[1])) & ~kExtraTexMask;
-            push.params[1] = float(fl);
-            ++world_stats_.layer_fallback;
+            constexpr uint32_t kExtraTexMask = 0x00E8780Cu;
+            push_fl &= ~kExtraTexMask, push.params[1] = float(push_fl), ++world_stats_.layer_fallback;
           }
         }
         if (!set) {
           if (d.texture != kNoWorldTexture) {
             ++world_stats_.white;
-            // Never draw an untextured billboard, foliage cutout, or alpha decal with
-            // world_white_set_ (alpha=1 would render as a solid opaque rectangular card).
             if (d.blend >= 1 || (draw_fl & 32u) != 0u) continue;
           }
           set = world_white_set_;
-          const uint32_t fl = uint32_t(std::lround(push.params[1]));
-          if ((fl & 1u) != 0u) {
-            // Texture missing or evicted: clear textured flags and replace UV tiling in push.tint
-            // with a neutral road/terrain linear albedo instead of pure white (1, 1, 1).
-            constexpr uint32_t kAnyTexMask = 1u | 4u | 8u | 16384u | 2048u | 4096u | 8192u | 524288u | 2097152u |
-                                             4194304u | 8388608u;
-            push.params[1] = float(fl & ~kAnyTexMask);
-            if ((fl & 1048576u) != 0u) {
-              push.tint[0] = 0.055f;
-              push.tint[1] = 0.054f;
-              push.tint[2] = 0.052f;
-            } else {
-              push.tint[0] = 0.13f;
-              push.tint[1] = 0.11f;
-              push.tint[2] = 0.085f;
-            }
-            push.tint[3] = 1.0f;
+          if ((push_fl & 1u) != 0u) {
+            push_fl &= ~0x00E8780Du;
+            push.params[1] = float(push_fl);
+            const bool is_road = (draw_fl & 1048576u) != 0u;
+            push.tint[0] = is_road ? 0.055f : 0.13f, push.tint[1] = is_road ? 0.054f : 0.11f;
+            push.tint[2] = is_road ? 0.052f : 0.085f, push.tint[3] = 1.0f;
           }
         }
         if (set != bound_set)
           vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_pipeline_layout_, 1, 1, &(bound_set = set),
                                   0, nullptr);
-        // Cut-outs without MSAA: world.frag's alpha test (flag 64).
-        if (d.blend == 1 && r_.samples_ == VK_SAMPLE_COUNT_1_BIT)
-          push.params[1] = float(uint32_t(std::lround(push.params[1])) | 64u);
+        if (d.blend == 1 && r_.samples_ == VK_SAMPLE_COUNT_1_BIT) push.params[1] = float(push_fl | 64u);
         world_draw_model(d, transform, push.model);
         std::memcpy(push.uv0, world_sun_, sizeof push.uv0);
-        push.uv0[3] = swap;  // world.frag's swap dither
+        push.uv0[3] = draw_swap;  // world.frag's swap dither
         std::memcpy(push.uv1, world_up_, sizeof push.uv1);
         vkCmdPushConstants(cmd, world_pipeline_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
                            sizeof(ShowroomPush), &push);

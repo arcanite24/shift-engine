@@ -2,8 +2,22 @@
 
 #include <algorithm>
 #include <cstring>
+#include <tuple>
 
 namespace carview {
+namespace {
+void transition_idle_once(VkCommandBuffer cmd, VkImage img, VkImageView view, uint32_t w, uint32_t h, bool is_mv) {
+  if (!img) return;
+  thread_local std::tuple<VkImage, VkImageView, uint64_t> s_idle[2]{};
+  const auto key = std::make_tuple(img, view, (uint64_t(w) << 32) | h);
+  if (s_idle[is_mv ? 1 : 0] == key) return;
+  s_idle[is_mv ? 1 : 0] = key;
+  const auto dst = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | (is_mv ? VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT : 0ull);
+  image_barrier(cmd, img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
+                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE, dst,
+                VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+}
+}  // namespace
 
 void Renderer::record_scene(VkCommandBuffer cmd, VkImage final_image, VkImageView final_view,
                             VkImageLayout final_layout, const FrameConstants& constants,
@@ -430,20 +444,16 @@ void Renderer::record_scene(VkCommandBuffer cmd, VkImage final_image, VkImageVie
     record_ssr(cmd);
     record_volumetric(cmd);
   }
-  const bool need_mblur_tiles =
-      post && options_.post.motion_blur && graphics_.velocity_blur != modern::VelocityBlur::kOff &&
-      mblur_tile_.view != VK_NULL_HANDLE && mblur_neighbor_.view != VK_NULL_HANDLE;
+  const bool vel_on = graphics_.velocity_blur != modern::VelocityBlur::kOff;
+  const bool need_mblur_tiles = post && options_.post.motion_blur && vel_on && mblur_tile_.view != VK_NULL_HANDLE &&
+                                mblur_neighbor_.view != VK_NULL_HANDLE;
   const bool need_motion =
-      post && (active_upscaler().temporal || active_frame_gen() == modern::FrameGen::kMetalFx || need_mblur_tiles ||
-               rt_active || (inspector_active_ && inspector_view_ == InspectorView::kMotion));
-  if (need_motion && motion_vec_.view != VK_NULL_HANDLE) {
+      post && (active_upscaler().temporal || active_frame_gen() == modern::FrameGen::kMetalFx || vel_on || rt_active ||
+               (inspector_active_ && inspector_view_ == InspectorView::kMotion));
+  if (need_motion && motion_vec_.view != VK_NULL_HANDLE)
     record_motion_vectors(cmd);
-  } else if (post && motion_vec_.image) {
-    image_barrier(cmd, motion_vec_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
-                  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE,
-                  VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-                  VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
-  }
+  else if (post)
+    transition_idle_once(cmd, motion_vec_.image, motion_vec_.view, rw, rh, true);
   if (rt_active) {
     image_barrier(cmd, hdr_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                   VK_IMAGE_LAYOUT_GENERAL, color_stage, color_write,
@@ -458,11 +468,8 @@ void Renderer::record_scene(VkCommandBuffer cmd, VkImage final_image, VkImageVie
   }
   if (need_mblur_tiles) {
     record_mblur_tiles(cmd);
-  } else if (post && mblur_neighbor_.image) {
-    image_barrier(cmd, mblur_neighbor_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
-                  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE,
-                  VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
-  }
+  } else if (post)
+    transition_idle_once(cmd, mblur_neighbor_.image, mblur_neighbor_.view, rw, rh, false);
 
   const bool need_hdr_stage =
       (hdr_mode_ != modern::HdrMode::kOff) || graphics_.hdr_compare || (hdr_pattern_ != 0);
@@ -953,20 +960,15 @@ void Renderer::record_scene_pre_metalfx(VkCommandBuffer cmd, const FrameConstant
     record_ssr(cmd);
     record_volumetric(cmd);
   }
-  const bool need_mblur_tiles =
-      options_.post.motion_blur && graphics_.velocity_blur != modern::VelocityBlur::kOff &&
-      mblur_tile_.view != VK_NULL_HANDLE && mblur_neighbor_.view != VK_NULL_HANDLE;
-  const bool need_motion =
-      active_upscaler().temporal || active_frame_gen() == modern::FrameGen::kMetalFx || need_mblur_tiles ||
-      rt_active || (inspector_active_ && inspector_view_ == InspectorView::kMotion);
-  if (need_motion && motion_vec_.view != VK_NULL_HANDLE) {
+  const bool vel_on = graphics_.velocity_blur != modern::VelocityBlur::kOff;
+  const bool need_mblur_tiles = options_.post.motion_blur && vel_on && mblur_tile_.view != VK_NULL_HANDLE &&
+                                mblur_neighbor_.view != VK_NULL_HANDLE;
+  const bool need_motion = active_upscaler().temporal || active_frame_gen() == modern::FrameGen::kMetalFx || vel_on ||
+                           rt_active || (inspector_active_ && inspector_view_ == InspectorView::kMotion);
+  if (need_motion && motion_vec_.view != VK_NULL_HANDLE)
     record_motion_vectors(cmd);
-  } else if (motion_vec_.image) {
-    image_barrier(cmd, motion_vec_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
-                  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE,
-                  VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-                  VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
-  }
+  else
+    transition_idle_once(cmd, motion_vec_.image, motion_vec_.view, rw, rh, true);
   if (rt_active) {
     image_barrier(cmd, hdr_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                   VK_IMAGE_LAYOUT_GENERAL, color_stage, color_write,
@@ -981,11 +983,8 @@ void Renderer::record_scene_pre_metalfx(VkCommandBuffer cmd, const FrameConstant
   }
   if (need_mblur_tiles) {
     record_mblur_tiles(cmd);
-  } else if (mblur_neighbor_.image) {
-    image_barrier(cmd, mblur_neighbor_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
-                  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE,
-                  VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
-  }
+  } else
+    transition_idle_once(cmd, mblur_neighbor_.image, mblur_neighbor_.view, rw, rh, false);
 
   image_barrier(cmd, scene_sdr_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
                 VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,

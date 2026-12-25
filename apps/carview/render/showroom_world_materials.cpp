@@ -32,13 +32,16 @@ uint32_t Showroom::intern_world_material(const world::WorldMaterialConstants& mc
   return world_mat_table_->intern(mc, lm_scale, ao_floor, cube_slot);
 }
 
-bool Showroom::upload_world_cubemap_if_needed(const WorldTextureData& t) {
+bool Showroom::upload_world_cubemap_if_needed(const WorldTextureData& t, VkCommandBuffer cmd) {
   if (!t.is_cubemap) return false;
   if (!world_cubemaps_) world_cubemaps_ = std::make_unique<WorldCubemapBank>();
   std::string why;
-  const uint32_t slot = world_cubemaps_->upload_cubemap(
-      r_.device_, r_.allocator_, [this](const std::function<void(VkCommandBuffer)>& fn) { return r_.submit_once(fn); },
-      t, why);
+  const uint32_t slot =
+      cmd ? world_cubemaps_->record_cubemap_upload(
+                r_.device_, r_.allocator_, cmd, [this](std::function<void()> fn) { retire(std::move(fn)); }, t, why)
+          : world_cubemaps_->upload_cubemap(
+                r_.device_, r_.allocator_,
+                [this](const std::function<void(VkCommandBuffer)>& fn) { return r_.submit_once(fn); }, t, why);
   if (slot > 0u) {
     if (world_mat_table_) {
       for (const auto& d : world_draws_) {
@@ -56,21 +59,26 @@ bool Showroom::upload_world_cubemap_if_needed(const WorldTextureData& t) {
 }
 
 void Showroom::sync_world_materials_ssbo() {
-  if (guest_ || !world_mat_table_ || !world_mat_buf_.ready() || !world_mat_table_->dirty()) return;
+  if (guest_ || !world_mat_table_ || !world_mat_buf_.ready()) return;
   const auto& entries = world_mat_table_->entries();
   if (entries.empty()) return;
   const VkDeviceSize bytes = VkDeviceSize(entries.size()) * sizeof(WorldMaterialGpu);
   if (bytes > world_mat_buf_.cap) return;
-  std::memcpy(world_mat_buf_.data(), entries.data(), size_t(bytes));
-  ++world_mat_buf_.ver;
+  if (world_mat_table_->dirty()) {
+    std::memcpy(world_mat_buf_.data(), entries.data(), size_t(bytes));
+    ++world_mat_buf_.ver;
+    world_mat_table_->clear_dirty();
+  }
   dyn_sync(world_mat_buf_, bytes);
-  world_mat_table_->clear_dirty();
 }
 
-void Showroom::write_world_mat_bindings(VkDescriptorSet dst, VkImageView fallback_cube) const {
+void Showroom::write_world_mat_bindings(VkDescriptorSet dst, VkImageView fallback_cube, uint32_t slot) const {
   if (!dst || !r_.device_) return;
-  const VkBuffer mat_buf = (!guest_ && world_mat_buf_.ready()) ? world_mat_buf_.buf.buffer : empty_inst_ssbo_.buffer;
-  VkDescriptorBufferInfo mat_info{mat_buf, 0, VK_WHOLE_SIZE};
+  const bool has_mat = !guest_ && world_mat_buf_.ready();
+  const VkBuffer mat_buf = has_mat ? world_mat_buf_.buf.buffer : empty_inst_ssbo_.buffer;
+  const VkDeviceSize mat_off = has_mat ? (world_mat_buf_.cap * (slot % Renderer::kFramesInFlight)) : 0u;
+  const VkDeviceSize mat_rng = has_mat ? world_mat_buf_.cap : VK_WHOLE_SIZE;
+  VkDescriptorBufferInfo mat_info{mat_buf, mat_off, mat_rng};
   std::array<VkDescriptorImageInfo, WorldMaterialTable::kMaxWorldCubemaps> cube_infos{};
   const VkImageView fb = fallback_cube ? fallback_cube : environment_.view;
   if (world_cubemaps_) {

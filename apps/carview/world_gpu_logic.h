@@ -6,8 +6,11 @@
 // shader's visibility rule and of the indirect commands it writes.
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <functional>
 #include <map>
 #include <unordered_map>
@@ -196,6 +199,7 @@ struct PropSpan {
   uint32_t rel_index_offset = 0;          // offset within this draw's index range
   uint32_t index_count = 0;
   int32_t rmb_member = -1;  // optional coloradoout.NNNNN.rmb.bin member (-1 = unknown)
+  uint32_t world_oid = 0xFFFFFFFFu;  // exact .pvsz OID (0xFFFFFFFF = untracked)
   bool hidden = false;
   std::vector<uint32_t> saved_indices;    // original indices for lossless Rewind restore
 };
@@ -221,6 +225,13 @@ struct SmashHideTracker {
   // covering all prop spans & origins in by_draw_key[key], for O(1) spatial rejection.
   std::unordered_map<uint64_t, std::array<float, 6>> draw_bounds;
   std::vector<HiddenSphereRec> active_spheres;
+  std::vector<uint32_t> active_hidden_oids;
+  std::vector<std::array<float, 3>> hidden_oid_origins;
+
+  size_t sync_hidden_oids(const std::vector<uint32_t>& sorted_oids, const std::vector<uint64_t>& resident_draw_keys,
+                          const std::function<bool(uint64_t, uint32_t&)>& lookup_index_base,
+                          const std::function<void(uint32_t, uint32_t)>& queue_zero,
+                          const std::function<void(uint32_t, const std::vector<uint32_t>&)>& queue_restore);
 
   void prune_non_resident(const std::function<bool(uint64_t)>& is_resident,
                           std::vector<std::vector<PropSpan>>* pruned_out = nullptr);
@@ -319,5 +330,43 @@ struct FlatSlotCache {
 // Sorts static GPU world draw table rows by (batch, ring tier, shader flags, primary texture)
 // so near opaque occluders emit ahead of MIDDIST/UberLOD and minimize bindless divergence.
 void sort_draw_table(std::vector<DrawGpu>& rows);
+
+inline void compute_cull_lod_bands(bool has_world_fade, const float world_fade[4], float prop_reach, float lod_reach,
+                                   float dist_mul, float out_lod_bands[4]) {
+  if (has_world_fade) {
+    if (world_fade[1] > 0.0f) {
+      const float margin = prop_reach + 1.0f;
+      out_lod_bands[0] = std::max(0.0f, world_fade[0] - margin);
+      out_lod_bands[1] = (world_fade[3] > 0.0f) ? (world_fade[3] + margin) : 0.0f;
+    }
+  } else if (lod_reach > 0.0f) {
+    static const struct EnvWorldFade {
+      bool valid = false;
+      float f[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+      EnvWorldFade() {
+        if (const char* e = std::getenv("SHIFT_WORLD_FADE")) {
+          valid = (std::sscanf(e, "%f %f %f %f", &f[0], &f[1], &f[2], &f[3]) == 4);
+        }
+      }
+    } s_env_fade;
+    constexpr float kConservativeReach = 60.0f;
+    if (s_env_fade.valid) {
+      if (s_env_fade.f[1] > 0.0f) {
+        out_lod_bands[0] = std::max(0.0f, s_env_fade.f[0] - kConservativeReach);
+        out_lod_bands[1] = (s_env_fade.f[3] > 0.0f) ? (s_env_fade.f[3] + kConservativeReach) : 0.0f;
+      }
+    } else {
+      out_lod_bands[0] = std::max(0.0f, lod_reach - 135.0f);
+      const float prop_r = std::clamp(720.0f * dist_mul, 320.0f, 1050.0f);
+      const float edge_end = std::max(lod_reach + 20.0f, prop_r - 170.0f);
+      out_lod_bands[1] = edge_end + kConservativeReach;
+    }
+  }
+#ifdef __ANDROID__
+  out_lod_bands[2] = 1.75f;
+#else
+  out_lod_bands[2] = 1.0f;
+#endif
+}
 
 }  // namespace carview::gpuworld

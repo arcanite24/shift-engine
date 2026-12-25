@@ -14,13 +14,16 @@
 #include <vector>
 
 #include "borrowed_renderer.h"
+#include "forzatech_auth_lighting.h"
 #include "forzatech_car_streamer.h"
 #include "forzatech_content_mount.h"
 #include "forzatech_context_internal.h"
 #include "forzatech_fmv_bridge.h"
 #include "forzatech_hud.h"
 #include "forzatech_livery_bridge.h"
+#include "forzatech_parity_dump.h"
 #include "forzatech_post_sync.h"
+#include "forzatech_prime_async.h"
 #include "forzatech_race_helpers.h"
 #include "forzatech_world_life.h"
 #include "render/scene_host.h"
@@ -51,9 +54,7 @@ void copy_error_str(const std::string& msg, char* buf, size_t cap) {
   buf[n] = '\0';
 }
 }  // namespace shift::forzatech_render
-
 namespace {
-
 void copy_error(const std::string& msg, char* buf, size_t cap) {
   shift::forzatech_render::copy_error_str(msg, buf, cap);
 }
@@ -73,7 +74,15 @@ ShiftRenderContext::ShiftRenderContext()
     : livery(std::make_unique<shift::forzatech_render::ForzaTechLiveryBridge>()),
       fmv(std::make_unique<shift::forzatech_render::ForzaTechFmvBridge>()),
       hud(std::make_unique<shift::forzatech_render::ForzaTechHud>()) {}
-ShiftRenderContext::~ShiftRenderContext() = default;
+ShiftRenderContext::~ShiftRenderContext() {
+  cancel_prime_spawn();
+}
+void ShiftRenderContext::cancel_prime_spawn() {
+  if (prime_state) prime_state->cancel_and_join();
+}
+bool ShiftRenderContext::is_prime_spawn_busy() const {
+  return prime_state && prime_state->is_busy();
+}
 
 void ShiftRenderContext::drain_one_baked_car(std::string& err) {
   shift::forzatech_render::ReadyCarBake ready{};
@@ -99,8 +108,11 @@ void ShiftRenderContext::drain_one_baked_car(std::string& err) {
 }
 
 void ShiftRenderContext::build_car_poses(const ShiftFrameDesc& frame, std::string& err) {
-  // Drain at most 1 baked car per frame during gameplay to keep GPU upload pacing smooth.
-  drain_one_baked_car(err);
+  // Drain ready baked rival cars during pre-race so grid opponents appear on early frames;
+  // pace to 1/frame during active driving to keep GPU upload timing smooth.
+  const bool burst_drain = (frame.game_mode == 3u || frame.game_mode == 18u) && frame.race_started == 0u;
+  const uint32_t max_drain = burst_drain ? std::clamp(frame.car_count, 1u, 16u) : 1u;
+  for (uint32_t d = 0u; d < max_drain; ++d) drain_one_baked_car(err);
   pose_scratch.clear();
   pose_scratch.reserve(frame.car_count);
   for (uint32_t i = 0; i < frame.car_count; ++i) {
@@ -255,26 +267,24 @@ void ShiftRenderContext::update_tod_and_lut(const ShiftFrameDesc& frame, const f
   double hour = std::fmod(double(frame.time_of_day_sec) / 3600.0, 24.0);
   if (hour < 0.0) hour += 24.0;
   tod_clock.set_hour(hour);
-  const bool zone_teleported = (last_lut_zone < 0) || ((eye_x - last_zone_eye_x) * (eye_x - last_zone_eye_x) +
-                                                           (eye_z - last_zone_eye_z) * (eye_z - last_zone_eye_z) >
-                                                       150.0 * 150.0);
-  last_zone_eye_x = eye_x;
-  last_zone_eye_z = eye_z;
+  const bool zone_teleported = shift::forzatech_render::compute_zone_teleported(lut_zone_initialized, eye_x, eye_z,
+                                                                                last_zone_eye_x, last_zone_eye_z);
   if (has_tod) {
     tod_state = tod_system.evaluate(tod_clock);
-    // FH1 Colorado uses live TimeOfDayA SunPos for both lighting and shadows;
-    // TrackSettings.xml OverrideShadowLightDirection is a static-track leftover.
     tod_state.shadow_light_dir = {};
     carview::update_post_zone_blender(zone_blender, tod_system, float(eye_x), float(eye_z), frame.dt_sec,
                                       zone_teleported);
-    carview::apply_zone_fog_to_tod(tod_state, zone_blender);
+    const bool auth_lit = ((frame.frame_flags & SHIFT_FRAME_FLAG_AUTH_LIGHTING) != 0u) && frame.auth_lighting &&
+                          shift::forzatech_render::apply_guest_auth_lighting(*frame.auth_lighting, tod_state);
     const float tunnel = std::clamp(frame.tunnel_blend, 0.0f, 1.0f);
-    carview::apply_tunnel_and_sun_bounds_to_tod(tod_state, tod_system.post_config, tunnel);
+    if (!auth_lit) {
+      carview::apply_zone_fog_to_tod(tod_state, zone_blender);
+      carview::apply_tunnel_and_sun_bounds_to_tod(tod_state, tod_system.post_config, tunnel);
+    }
     scene->set_tunnel_blend(tunnel);
     float wx = 1.0f, wz = 0.0f;
     carview::normalize_wind_direction_xz(tod_system.post_config, wx, wz);
     scene->set_wind_direction(wx, wz);
-    // FH1 Colorado uses single Moon0.xds (NUM_MOON_PHASES = 1).
     scene->set_moon_phase(0);
   }
   sky_sample = sky_model->evaluate(float(hour));
@@ -291,14 +301,15 @@ void ShiftRenderContext::update_tod_and_lut(const ShiftFrameDesc& frame, const f
   }
   auto ps = renderer.post_settings();
   if (has_tod) {
+    const float cb = shift::forzatech_render::advance_cockpit_exposure_blend(
+        cockpit_exp_blend, cockpit_exp_initialized, is_cockpit, frame.dt_sec, zone_teleported || showroom_mode);
     shift::forzatech_render::sync_fh1_tod_post_settings(
-        tod_system, tod_state, zone_blender, has_tod_lut || has_disc_lut, is_cockpit, frame.is_paused != 0u,
+        tod_system, tod_state, zone_blender, has_tod_lut || has_disc_lut, is_cockpit, cb, frame.is_paused != 0u,
         frame.is_rewinding != 0u, showroom_mode || frame.is_showroom != 0u, frame.camera_mode == 6u,
         frame.post_fx_flags, player_speed, frame.dt_sec, 1.0f, frame.real_time_sec,
         frame.near_plane > 0.0f ? frame.near_plane : 0.25f, vp, frame.proj00, frame.proj11, ps);
     sh_scenarios.apply_frame(frame, float(hour), tod_state, ps);
-    const auto& sh = sh_scenarios.active_sh();
-    scene->set_sh_probe(sh.c, sh.valid ? 0.90f : 0.0f);
+    scene->set_sh_probe(sh_scenarios.active_sh().c, sh_scenarios.active_sh_blend());
   } else {
     const auto* st = showroom_mode ? carview::active_studio_interior_lighting() : nullptr;
     if (st) {
@@ -332,11 +343,12 @@ bool ShiftRenderContext::open_world_internal(const std::string& world_name, doub
     error = "content not mounted";
     return false;
   }
+  cancel_prime_spawn();
   scene->shutdown_async_world_stream();
   if (world_loaded) renderer.wait_idle();
   bool is_showroom = false;
   auto manifest = shift::forzatech_render::select_world_manifest(game_id, world_name, is_showroom);
-  const double rad = static_preload_only ? 0.0 : (is_showroom ? 200.0 : std::min(stream_radius_m, 160.0));
+  const double rad = static_preload_only ? 0.0 : (is_showroom ? 200.0 : std::min(stream_radius_m, 180.0));
   const double fx = (focus_x != 0.0 || focus_z != 0.0) ? focus_x : double(manifest.default_spawn[0]);
   const double fz = (focus_x != 0.0 || focus_z != 0.0) ? focus_z : double(manifest.default_spawn[2]);
 
@@ -356,6 +368,7 @@ bool ShiftRenderContext::open_world_internal(const std::string& world_name, doub
   sh_scenarios.init(mounted_game_root, active_world_name, &vfs);
   scene->set_showroom_interior(is_showroom && game_id != "fm3");
   has_tod = has_tod_lut = has_disc_lut = false;
+  lut_zone_initialized = cockpit_exp_initialized = false;
   last_lut_zone = -1;
   if (!is_showroom && !is_circuit) {
     const std::string td = "media/tracks/" + shift::core::lower_ascii(active_world_name);
@@ -415,14 +428,9 @@ extern "C" {
 
 SHIFT_RENDER_API int32_t shift_render_create(const ShiftBorrowedVulkanDesc* vk_desc, ShiftRenderContext** out_ctx,
                                              char* err_buf, size_t err_cap) {
-  if (!vk_desc || !out_ctx) {
-    copy_error("null argument to shift_render_create", err_buf, err_cap);
-    return -1;
-  }
-  if (vk_desc->abi_version != SHIFT_FORZATECH_RENDER_ABI_VERSION) {
-    copy_error("ABI version mismatch in ShiftBorrowedVulkanDesc", err_buf, err_cap);
-    return -2;
-  }
+  if (!vk_desc || !out_ctx) return copy_error("null argument to shift_render_create", err_buf, err_cap), -1;
+  if (vk_desc->abi_version != SHIFT_FORZATECH_RENDER_ABI_VERSION)
+    return copy_error("ABI version mismatch in ShiftBorrowedVulkanDesc", err_buf, err_cap), -2;
   auto ctx = std::make_unique<ShiftRenderContext>();
   std::string err;
   if (!carview::BorrowedVulkanBridge::init_borrowed(ctx->renderer, *vk_desc, ctx->lum, err)) {
@@ -447,6 +455,7 @@ SHIFT_RENDER_API int32_t shift_render_create(const ShiftBorrowedVulkanDesc* vk_d
 SHIFT_RENDER_API void shift_render_destroy(ShiftRenderContext* ctx) {
   if (!ctx) return;
   std::unique_ptr<ShiftRenderContext> owned(ctx);
+  owned->cancel_prime_spawn();
   owned->car_streamer.stop();
   if (owned->scene) {
     owned->scene->shutdown_async_world_stream();
@@ -526,15 +535,10 @@ SHIFT_RENDER_API int32_t shift_render_mount_content(ShiftRenderContext* ctx, con
 
 SHIFT_RENDER_API int32_t shift_render_set_world(ShiftRenderContext* ctx, const char* world_name, double focus_x,
                                                 double focus_z, char* err_buf, size_t err_cap) {
-  if (!ctx || !world_name || !*world_name) {
-    copy_error("invalid world_name", err_buf, err_cap);
-    return -1;
-  }
+  if (!ctx || !world_name || !*world_name) return copy_error("invalid world_name", err_buf, err_cap), -1;
   std::string err;
-  if (!ctx->open_world_internal(world_name, focus_x, focus_z, /*static_preload_only=*/false, err)) {
-    copy_error(err, err_buf, err_cap);
-    return -2;
-  }
+  if (!ctx->open_world_internal(world_name, focus_x, focus_z, /*static_preload_only=*/false, err))
+    return copy_error(err, err_buf, err_cap), -2;
   return 0;
 }
 
@@ -554,6 +558,7 @@ SHIFT_RENDER_API int32_t shift_render_prewarm_ex(ShiftRenderContext* ctx, uint32
     copy_error(err, err_buf, err_cap);
     return -2;
   }
+  if (auto* sr = ctx->scene ? ctx->scene->showroom() : nullptr) sr->prewarm_offscreen_pipelines();
   ctx->renderer.save_pipeline_cache(false);
   return 0;
 }
@@ -584,44 +589,39 @@ SHIFT_RENDER_API int32_t shift_render_prime_spawn(ShiftRenderContext* ctx, const
   bool car_ready = try_ready_car();
   std::string want_world = (world_name && *world_name) ? std::string(world_name) : ctx->default_world_name;
   shift::forzatech_render::apply_prime_route(*ctx, want_world);
+  const auto have_world_chunks = [&]() -> bool {
+    return (ctx->scene->world_chunk_count() > 0u) || (ctx->prime_state && ctx->prime_state->world_ready);
+  };
+  bool world_ready = false;
+  const bool need_prime = ctx->world_static_only || !ctx->has_sync_stream_focus ||
+                          std::hypot(focus_x - ctx->last_sync_stream_x, focus_z - ctx->last_sync_stream_z) > 250.0 ||
+                          ctx->is_prime_spawn_busy();
   if (!ctx->world_loaded || !shift::core::iequals_ascii(ctx->active_world_name, want_world)) {
     if (!ctx->open_world_internal(want_world, focus_x, focus_z, /*static_preload_only=*/false, err)) {
-      copy_error(err, err_buf, err_cap);
-      return -2;
+      return copy_error(err, err_buf, err_cap), -2;
     }
-  } else if (ctx->backend && !ctx->showroom_mode && ctx->backend->kind() != world::WorldKind::kCircuit &&
-             (ctx->world_static_only || !ctx->has_sync_stream_focus ||
-              std::hypot(focus_x - ctx->last_sync_stream_x, focus_z - ctx->last_sync_stream_z) > 250.0)) {
-    // Stream 160 m halo synchronously on spawn for fast Frame-0 entry (async fills to 500 m);
-    // suppress cross-fade dithering during initial/teleport swap so Frame 0 is 100% opaque.
-    const double init_rad = std::min(ctx->stream_radius_m, 160.0);
-    (void)ctx->backend->update_visual_stream(focus_x, focus_z, init_rad);
-    auto* sr = ctx->scene->showroom();
-    if (sr) sr->set_world_swap_fade(0.0);
-    size_t world_tris = 0, world_tex = 0;
-    const bool ok =
-        ctx->scene->upload_world(*ctx->backend, ctx->mat_profile, nullptr, ctx->vfs, world_tris, world_tex, err);
-    if (sr) sr->set_world_swap_fade(0.35);
-    if (!ok) {
-      copy_error(err, err_buf, err_cap);
-      return -2;
+    world_ready = (ctx->scene->world_chunk_count() > 0u);
+  } else if (ctx->backend && !ctx->showroom_mode && ctx->backend->kind() != world::WorldKind::kCircuit && need_prime) {
+    // Stage 180 m halo off-lock on a worker thread so ctx_mutex_ never stalls across VFS/GPU uploads.
+    if (!shift::forzatech_render::step_async_prime_spawn(*ctx, want_world, focus_x, focus_z, world_ready, err)) {
+      return copy_error(err, err_buf, err_cap), -2;
     }
-    ctx->world_static_only = false;
-    ctx->has_sync_stream_focus = true;
-    ctx->last_sync_stream_x = focus_x;
-    ctx->last_sync_stream_z = focus_z;
-    ctx->world_life.on_world_stream_swapped(*ctx->scene);
   } else if (ctx->backend && !ctx->showroom_mode && ctx->backend->kind() != world::WorldKind::kCircuit) {
     ctx->scene->request_async_world_stream(ctx->backend.get(), focus_x, focus_z, 0.0, 0.0, ctx->stream_radius_m);
     const drive::Ground* sg = nullptr;
     bool swapped = false;
     ctx->scene->poll_async_world_stream(sg, &swapped);
     if (swapped) ctx->world_life.on_world_stream_swapped(*ctx->scene);
+    world_ready = have_world_chunks() && !ctx->scene->is_async_world_streaming();
+  } else {
+    world_ready = ctx->world_loaded && have_world_chunks();
   }
   if (!car_ready) car_ready = try_ready_car();
-  const bool world_ready =
-      ctx->world_loaded && (ctx->scene->world_chunk_count() > 0u) && !ctx->scene->is_async_world_streaming();
-  if (out_ready) *out_ready = (world_ready && car_ready) ? 1u : 0u;
+  const bool is_ready = world_ready && car_ready;
+  if (is_ready && ctx->prime_state && ctx->prime_state->last_timing[0]) {
+    copy_error(ctx->prime_state->last_timing, err_buf, err_cap);
+  }
+  if (out_ready) *out_ready = is_ready ? 1u : 0u;
   return 0;
 }
 
@@ -649,6 +649,7 @@ SHIFT_RENDER_API int32_t shift_render_record_frame(ShiftRenderContext* ctx, cons
     return static_cast<float>(std::chrono::duration<double, std::milli>(b - a).count());
   };
   const auto t_start = Clock::now();
+  shift::forzatech_render::capture_parity_frame_meta(*ctx, *frame);
   ShiftNativeCpuBreakdown cpu_ms{};
   std::string err;
   float vp_f[16]{};
@@ -690,11 +691,13 @@ SHIFT_RENDER_API int32_t shift_render_record_frame(ShiftRenderContext* ctx, cons
   else if (frame->hud && frame->hud->in_race != 0u && frame->race_time_s >= 0.0f && frame->race_time_s < 4.5f)
     cd_sec = 6.0f + frame->race_time_s;
   ctx->scene->set_countdown_led_sec(cd_sec);
-  ctx->scene->set_frame_state(vp_f, eye_f, ctx->sky_sample, ctx->pose_scratch, ctx->has_tod ? &ctx->tod_state : nullptr,
-                              frame->real_time_sec, frame->view_proj_d, &eye_d);
-  const float* mv_vp = ctx->scene->model_view_projection();
-  if (ctx->motion_sync.finalize_frame_motion(ctx->renderer, *frame, mv_vp ? mv_vp : vp_f, ctx->showroom_mode,
-                                             ctx->has_tod))
+  double vp_jit_d[16]{};
+  float vp_jit_f[16]{};
+  ctx->motion_sync.apply_clip_jitter(frame->view_proj_d, frame->jitter_uv_x, frame->jitter_uv_y, vp_jit_d, vp_jit_f);
+  ctx->scene->set_frame_state(vp_jit_f, eye_f, ctx->sky_sample, ctx->pose_scratch,
+                              ctx->has_tod ? &ctx->tod_state : nullptr, frame->real_time_sec, vp_jit_d, &eye_d);
+  if (ctx->motion_sync.finalize_jittered_motion(ctx->renderer, *frame, ctx->scene->model_view_projection(), vp_jit_f,
+                                                ctx->showroom_mode, ctx->has_tod))
     ctx->scene->invalidate_world_hiz();
   float wl_wx = 1.0f, wl_wz = 0.0f;
   if (ctx->has_tod) carview::normalize_wind_direction_xz(ctx->tod_system.post_config, wl_wx, wl_wz);
@@ -706,24 +709,22 @@ SHIFT_RENDER_API int32_t shift_render_record_frame(ShiftRenderContext* ctx, cons
   cpu_ms.world_life_ms = elapsed_ms(t_wl0, t_wl1);
 
   carview::FrameConstants fc{};
-  std::memcpy(fc.view_projection, vp_f, sizeof(vp_f));
+  std::memcpy(fc.view_projection, vp_jit_f, sizeof(vp_jit_f));
   const auto& sun_dir = ctx->has_tod ? ctx->tod_state.sun_dir : ctx->sky_sample.sun_direction;
-  fc.light_direction[0] = sun_dir[0];
-  fc.light_direction[1] = sun_dir[1];
-  fc.light_direction[2] = sun_dir[2];
-  fc.eye[0] = eye_f[0];
-  fc.eye[1] = eye_f[1];
-  fc.eye[2] = eye_f[2];
-
+  std::memcpy(fc.light_direction, sun_dir.data(), sizeof(fc.light_direction));
+  std::memcpy(fc.eye, eye_f.data(), sizeof(fc.eye));
   const auto t_hud0 = Clock::now();
-  if (ctx->hud) ctx->hud->build_and_push(*frame, target->width, target->height, ctx->renderer);
+  if (frame->hud_only_diff_mode == 2u) {
+    ctx->renderer.set_ui({});
+  } else if (ctx->hud) {
+    ctx->hud->build_and_push(*frame, target->width, target->height, ctx->renderer);
+  }
   const auto t_hud1 = Clock::now();
   cpu_ms.hud_build_ms = elapsed_ms(t_hud0, t_hud1);
-
   ShiftRenderFrameOutput info{};
   if (!carview::BorrowedVulkanBridge::record_borrowed_frame(ctx->renderer, ctx->lum, *target, fc,
                                                             frame->want_motion_vectors != 0u,
-                                                            frame->hud_only_diff_mode != 0u, info, err)) {
+                                                            frame->hud_only_diff_mode == 1u, info, err)) {
     copy_error(err, err_buf, err_cap);
     return -2;
   }

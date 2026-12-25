@@ -1,4 +1,5 @@
 #include "render/particle_gpu_pool.h"
+#include "render/showroom_mirror_override.h"
 #include "render/world_draw_grid.h"
 #include "showroom_internal.h"
 
@@ -116,11 +117,10 @@ MirrorExtraPipes create_mirror_extra_pipes(VkDevice device, VkPipelineCache cach
     VkShaderModule sv = VK_NULL_HANDLE, sf = VK_NULL_HANDLE;
     if (make_mod(kShowroom_vert_spv, sizeof(kShowroom_vert_spv), sv) == VK_SUCCESS &&
         make_mod(kShowroom_frag_spv, sizeof(kShowroom_frag_spv), sf) == VK_SUCCESS) {
-      const VkPipelineShaderStageCreateInfo st[2] = {
-          {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, sv, "main",
-           nullptr},
-          {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, sf, "main",
-           &spec2}};
+      const VkPipelineShaderStageCreateInfo st[2] = {{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0,
+                                                      VK_SHADER_STAGE_VERTEX_BIT, sv, "main", nullptr},
+                                                     {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0,
+                                                      VK_SHADER_STAGE_FRAGMENT_BIT, sf, "main", &spec2}};
       VkVertexInputBindingDescription vbind{0, sizeof(cars::bake::Vertex), VK_VERTEX_INPUT_RATE_VERTEX};
       const VkVertexInputAttributeDescription vattrs[5] = {
           {0, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(cars::bake::Vertex, position)},
@@ -141,8 +141,8 @@ MirrorExtraPipes create_mirror_extra_pipes(VkDevice device, VkPipelineCache cach
       ba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
       ba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
       ba.alphaBlendOp = VK_BLEND_OP_ADD;
-      ba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT |
-                          VK_COLOR_COMPONENT_A_BIT;
+      ba.colorWriteMask =
+          VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
       VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
       cb.attachmentCount = 1;
       cb.pAttachments = &ba;
@@ -170,11 +170,10 @@ MirrorExtraPipes create_mirror_extra_pipes(VkDevice device, VkPipelineCache cach
     VkShaderModule pv = VK_NULL_HANDLE, pf = VK_NULL_HANDLE;
     if (make_mod(kParticle_vert_spv, sizeof(kParticle_vert_spv), pv) == VK_SUCCESS &&
         make_mod(kParticle_frag_spv, sizeof(kParticle_frag_spv), pf) == VK_SUCCESS) {
-      const VkPipelineShaderStageCreateInfo st[2] = {
-          {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, pv, "main",
-           nullptr},
-          {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, pf, "main",
-           &spec2}};
+      const VkPipelineShaderStageCreateInfo st[2] = {{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0,
+                                                      VK_SHADER_STAGE_VERTEX_BIT, pv, "main", nullptr},
+                                                     {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0,
+                                                      VK_SHADER_STAGE_FRAGMENT_BIT, pf, "main", &spec2}};
       VkVertexInputBindingDescription bind{0, 96, VK_VERTEX_INPUT_RATE_INSTANCE};
       const VkVertexInputAttributeDescription attrs[6] = {
           {0, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 0},  {1, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 16},
@@ -193,8 +192,8 @@ MirrorExtraPipes create_mirror_extra_pipes(VkDevice device, VkPipelineCache cach
       ba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
       ba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
       ba.alphaBlendOp = VK_BLEND_OP_ADD;
-      ba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT |
-                          VK_COLOR_COMPONENT_A_BIT;
+      ba.colorWriteMask =
+          VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
       VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
       cb.attachmentCount = 1;
       cb.pAttachments = &ba;
@@ -225,11 +224,10 @@ MirrorExtraPipes create_mirror_extra_pipes(VkDevice device, VkPipelineCache cach
     VkShaderModule wv = VK_NULL_HANDLE, wf = VK_NULL_HANDLE;
     if (make_mod(kWorld_vert_spv, sizeof(kWorld_vert_spv), wv) == VK_SUCCESS &&
         make_mod(kWorld_frag_spv, sizeof(kWorld_frag_spv), wf) == VK_SUCCESS) {
-      const VkPipelineShaderStageCreateInfo st[2] = {
-          {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, wv, "main",
-           &spec2},
-          {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, wf, "main",
-           &spec2}};
+      const VkPipelineShaderStageCreateInfo st[2] = {{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0,
+                                                      VK_SHADER_STAGE_VERTEX_BIT, wv, "main", &spec2},
+                                                     {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0,
+                                                      VK_SHADER_STAGE_FRAGMENT_BIT, wf, "main", &spec2}};
       VkVertexInputBindingDescription wbind{0, sizeof(WorldVertex), VK_VERTEX_INPUT_RATE_VERTEX};
       const VkVertexInputAttributeDescription wattrs[7] = {
           {0, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(WorldVertex, position)},
@@ -262,8 +260,8 @@ MirrorExtraPipes create_mirror_extra_pipes(VkDevice device, VkPipelineCache cach
       ba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
       ba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
       ba.alphaBlendOp = VK_BLEND_OP_ADD;
-      ba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT |
-                          VK_COLOR_COMPONENT_A_BIT;
+      ba.colorWriteMask =
+          VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
       VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
       cb.attachmentCount = 1;
       cb.pAttachments = &ba;
@@ -288,8 +286,8 @@ MirrorExtraPipes create_mirror_extra_pipes(VkDevice device, VkPipelineCache cach
       drs.cullMode = VK_CULL_MODE_BACK_BIT;
       VkPipelineColorBlendAttachmentState dba{};
       dba.blendEnable = VK_FALSE;
-      dba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT |
-                           VK_COLOR_COMPONENT_A_BIT;
+      dba.colorWriteMask =
+          VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
       VkPipelineColorBlendStateCreateInfo dcb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
       dcb.attachmentCount = 1;
       dcb.pAttachments = &dba;
@@ -303,8 +301,8 @@ MirrorExtraPipes create_mirror_extra_pipes(VkDevice device, VkPipelineCache cach
   return out;
 }
 
-VkPipeline create_env_glow_pipeline(VkDevice device, VkPipelineCache cache, VkPipelineLayout layout,
-                                    VkFormat hdr_fmt, VkFormat depth_format, bool reverse_z) {
+VkPipeline create_env_glow_pipeline(VkDevice device, VkPipelineCache cache, VkPipelineLayout layout, VkFormat hdr_fmt,
+                                    VkFormat depth_format, bool reverse_z) {
   auto make_mod = [&](const uint32_t* code, size_t bytes, VkShaderModule& m) {
     VkShaderModuleCreateInfo ci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
     ci.codeSize = bytes;
@@ -321,18 +319,16 @@ VkPipeline create_env_glow_pipeline(VkDevice device, VkPipelineCache cache, VkPi
   const VkBool32 linear_out = VK_TRUE;
   const VkSpecializationMapEntry spec_lin{0, 0, sizeof(VkBool32)};
   const VkSpecializationInfo spec_frag{1, &spec_lin, sizeof(VkBool32), &linear_out};
-  const VkPipelineShaderStageCreateInfo stages[2] = {
-      {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, gv, "main",
-       nullptr},
-      {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, gf, "main",
-       &spec_frag}};
+  const VkPipelineShaderStageCreateInfo stages[2] = {{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0,
+                                                      VK_SHADER_STAGE_VERTEX_BIT, gv, "main", nullptr},
+                                                     {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0,
+                                                      VK_SHADER_STAGE_FRAGMENT_BIT, gf, "main", &spec_frag}};
 
   VkVertexInputBindingDescription vbind{0, 64, VK_VERTEX_INPUT_RATE_INSTANCE};
-  const VkVertexInputAttributeDescription vattrs[4] = {
-      {0, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 0},
-      {1, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 16},
-      {2, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 32},
-      {3, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 48}};
+  const VkVertexInputAttributeDescription vattrs[4] = {{0, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 0},
+                                                       {1, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 16},
+                                                       {2, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 32},
+                                                       {3, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 48}};
   VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
   vi.vertexBindingDescriptionCount = 1;
   vi.pVertexBindingDescriptions = &vbind;
@@ -416,8 +412,7 @@ void Showroom::bind_dynamic_env(VkImageView cube_view, VkSampler sampler) {
   ai.descriptorSetCount = Renderer::kFramesInFlight;
   ai.pSetLayouts = layouts;
   if (vkAllocateDescriptorSets(r_.device_, &ai, fresh) == VK_SUCCESS) {
-    const VkImageView mirror_view =
-        (dyn_env_ready_ && mirror_tex_.view) ? mirror_tex_.view : gpu_textures_[1].view;
+    const VkImageView mirror_view = (dyn_env_ready_ && mirror_tex_.view) ? mirror_tex_.view : gpu_textures_[1].view;
     for (uint32_t s = 0; s < Renderer::kFramesInFlight; ++s) {
       write_frame_set(fresh[s], s, frame_buffer_.buf.buffer, frame_buffer_.offset(s), cube_view, sampler,
                       headlight_cookie_.view, mirror_view);
@@ -457,17 +452,15 @@ void Showroom::set_virtual_mirror_enabled(bool enabled) {
 void Showroom::update_mirror_mode() {
   if (guest_) return;
   static const bool env_disabled = std::getenv("SHIFT_NO_VIRTUAL_MIRROR") != nullptr;
-  virtual_mirror_active_ =
-      virtual_mirror_enabled_ && !env_disabled &&
-      is_bumper_or_hood_camera(world_lit_, cockpit_camera_active_, draw_car_, have_bounds_, bounds_min_, bounds_max_,
-                               frame_.eye, frame_.view_projection);
+  virtual_mirror_active_ = virtual_mirror_enabled_ && !env_disabled &&
+                           is_bumper_or_hood_camera(world_lit_, cockpit_camera_active_, draw_car_, have_bounds_,
+                                                    bounds_min_, bounds_max_, frame_.eye, frame_.view_projection);
   mirror_enabled_ = cockpit_camera_active_ || virtual_mirror_active_;
   if (mirror_enabled_ && dyn_env_ready_ && !mirror_tex_.view) {
     ensure_mirror_targets();
   }
   detail::set_virtual_mirror_active(&r_, virtual_mirror_active_ && mirror_valid_ && mirror_tex_.view != VK_NULL_HANDLE);
 }
-
 
 bool Showroom::init_dynamic_reflections(std::string& error) {
   if (guest_ || !r_.device_) return true;
@@ -501,8 +494,8 @@ bool Showroom::init_dynamic_reflections(std::string& error) {
   ci.arrayLayers = 6;
   ci.samples = VK_SAMPLE_COUNT_1_BIT;
   ci.tiling = VK_IMAGE_TILING_OPTIMAL;
-  ci.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
-             VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+  ci.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+             VK_IMAGE_USAGE_TRANSFER_DST_BIT;
   VmaAllocationCreateInfo alloc{};
   alloc.usage = VMA_MEMORY_USAGE_AUTO;
   VmaAllocationInfo ainfo{};
@@ -587,11 +580,10 @@ bool Showroom::init_dynamic_reflections(std::string& error) {
       error = "prefilter frag";
       return false;
     }
-    const VkPipelineShaderStageCreateInfo stages[2] = {
-        {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, pv, "main",
-         nullptr},
-        {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, pf, "main",
-         nullptr}};
+    const VkPipelineShaderStageCreateInfo stages[2] = {{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0,
+                                                        VK_SHADER_STAGE_VERTEX_BIT, pv, "main", nullptr},
+                                                       {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0,
+                                                        VK_SHADER_STAGE_FRAGMENT_BIT, pf, "main", nullptr}};
     VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
     VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
     ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
@@ -605,8 +597,8 @@ bool Showroom::init_dynamic_reflections(std::string& error) {
     ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
     VkPipelineDepthStencilStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
     VkPipelineColorBlendAttachmentState att{};
-    att.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
-                         VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+    att.colorWriteMask =
+        VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
     VkPipelineColorBlendStateCreateInfo bl{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
     bl.attachmentCount = 1;
     bl.pAttachments = &att;
@@ -698,8 +690,7 @@ bool Showroom::init_dynamic_reflections(std::string& error) {
     }
     VkImageMemoryBarrier2 db{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
     db.dstStageMask = VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
-    db.dstAccessMask =
-        VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+    db.dstAccessMask = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
     db.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     db.newLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
     db.srcQueueFamilyIndex = db.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
@@ -789,10 +780,10 @@ bool Showroom::ensure_mirror_targets() {
   if (guest_ || !r_.device_) return false;
   if (mirror_tex_.view && mirror_depth_.view) return true;
   const VkFormat hdr_fmt = low_memory_mode_ ? r_.bloom_format() : VK_FORMAT_R16G16B16A16_SFLOAT;
-  if (!r_.create_image(kMirrorWidth, kMirrorHeight, 1, hdr_fmt, VK_SAMPLE_COUNT_1_BIT,
-                       VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
-                           VK_IMAGE_USAGE_TRANSFER_DST_BIT,
-                       VK_IMAGE_ASPECT_COLOR_BIT, mirror_tex_) ||
+  if (!r_.create_image(
+          kMirrorWidth, kMirrorHeight, 1, hdr_fmt, VK_SAMPLE_COUNT_1_BIT,
+          VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+          VK_IMAGE_ASPECT_COLOR_BIT, mirror_tex_) ||
       !r_.create_image(kMirrorWidth, kMirrorHeight, 1, r_.depth_format_, VK_SAMPLE_COUNT_1_BIT,
                        VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT,
                        VK_IMAGE_ASPECT_DEPTH_BIT, mirror_depth_)) {
@@ -824,8 +815,7 @@ bool Showroom::ensure_mirror_targets() {
     vkCmdPipelineBarrier2(cmd, &dep);
     VkImageMemoryBarrier2 db{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
     db.dstStageMask = VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
-    db.dstAccessMask =
-        VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+    db.dstAccessMask = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
     db.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     db.newLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
     db.srcQueueFamilyIndex = db.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
@@ -873,10 +863,9 @@ bool Showroom::ensure_mirror_targets() {
   return true;
 }
 
-void Showroom::record_offscreen_view(VkCommandBuffer cmd, VkImageView color_view, VkImageView depth_view,
-                                     uint32_t w, uint32_t h, const ShowroomFrame& view_frame, bool include_cars,
-                                     uint32_t vx, uint32_t vy, uint32_t vw, uint32_t vh, bool clear_target,
-                                     uint32_t* draw_counter) {
+void Showroom::record_offscreen_view(VkCommandBuffer cmd, VkImageView color_view, VkImageView depth_view, uint32_t w,
+                                     uint32_t h, const ShowroomFrame& view_frame, bool include_cars, uint32_t vx,
+                                     uint32_t vy, uint32_t vw, uint32_t vh, bool clear_target, uint32_t* draw_counter) {
   const bool is_cubemap = (w == h && vw == 0u && vh == 0u);
   if (vw == 0) vw = w;
   if (vh == 0) vh = h;
@@ -1007,20 +996,19 @@ void Showroom::record_offscreen_view(VkCommandBuffer cmd, VkImageView color_view
     }();
     const float cube_far = tod_active_ ? std::clamp(tod_state_.cube_far_distance, 120.0f, 320.0f) : 200.0f;
 #ifdef __ANDROID__
-    const float max_dist = is_cubemap ? std::min(cube_far, 110.0f)
-                                      : (include_cars ? (low_memory_mode_ ? 110.0f : 125.0f) : 115.0f);
+    const float max_dist =
+        is_cubemap ? std::min(cube_far, 110.0f) : (include_cars ? (low_memory_mode_ ? 110.0f : 125.0f) : 115.0f);
     const float max_dist2 = max_dist * max_dist;
     const float cutout_dist2 =
-        is_cubemap ? (30.0f * 30.0f)
-                   : ((!is_cubemap && include_cars) ? (low_memory_mode_ ? 45.0f * 45.0f : 55.0f * 55.0f)
-                                                    : (45.0f * 45.0f));
+        is_cubemap
+            ? (30.0f * 30.0f)
+            : ((!is_cubemap && include_cars) ? (low_memory_mode_ ? 45.0f * 45.0f : 55.0f * 55.0f) : (45.0f * 45.0f));
 #else
     const float max_dist = is_cubemap ? (low_memory_mode_ ? std::min(cube_far, 150.0f) : cube_far)
                                       : (include_cars ? (low_memory_mode_ ? 200.0f : 320.0f) : 160.0f);
     const float max_dist2 = max_dist * max_dist;
-    const float cutout_dist2 =
-        (!is_cubemap && include_cars) ? (low_memory_mode_ ? 110.0f * 110.0f : 165.0f * 165.0f)
-                                      : (low_memory_mode_ ? 85.0f * 85.0f : 120.0f * 120.0f);
+    const float cutout_dist2 = (!is_cubemap && include_cars) ? (low_memory_mode_ ? 110.0f * 110.0f : 165.0f * 165.0f)
+                                                             : (low_memory_mode_ ? 85.0f * 85.0f : 120.0f * 120.0f);
 #endif
     const float layer_dist2 = (!is_cubemap && include_cars) ? 120.0f * 120.0f : 80.0f * 80.0f;
     constexpr uint32_t kExtraTexFlags =
@@ -1059,8 +1047,8 @@ void Showroom::record_offscreen_view(VkCommandBuffer cmd, VkImageView color_view
         if ((fl & 128u) != 0u && d2 > 28.0f * 28.0f) continue;
         if ((fl & 256u) != 0u && d2 < 20.0f * 20.0f) continue;
         if ((fl & (128u | 256u | 512u)) != 0u) {
-          const float ex = std::max({d.box_max[0] - d.box_min[0], d.box_max[1] - d.box_min[1],
-                                     d.box_max[2] - d.box_min[2]});
+          const float ex =
+              std::max({d.box_max[0] - d.box_min[0], d.box_max[1] - d.box_min[1], d.box_max[2] - d.box_min[2]});
           if (ex < 1.2f) continue;
         }
       }
@@ -1070,14 +1058,12 @@ void Showroom::record_offscreen_view(VkCommandBuffer cmd, VkImageView color_view
         continue;
       }
       uint32_t out_fl = fl;
-      const bool has_extra = (d2 <= layer_dist2) &&
-                             (d.texture_b != kNoWorldTexture || d.splat != kNoWorldTexture ||
-                              d.normal_map != kNoWorldTexture || d.ao_map != kNoWorldTexture ||
-                              d.layer_c != kNoWorldTexture || d.light_map != kNoWorldTexture ||
-                              d.spec_map != kNoWorldTexture);
+      const bool has_extra = (d2 <= layer_dist2) && (d.texture_b != kNoWorldTexture || d.splat != kNoWorldTexture ||
+                                                     d.normal_map != kNoWorldTexture || d.ao_map != kNoWorldTexture ||
+                                                     d.layer_c != kNoWorldTexture || d.light_map != kNoWorldTexture ||
+                                                     d.spec_map != kNoWorldTexture);
       VkDescriptorSet set = VK_NULL_HANDLE;
-      if (d.cached_set_gen == world_sets_gen_ &&
-          (!d.cached_incomplete || d.cached_upload_gen == world_upload_gen_) &&
+      if (d.cached_set_gen == world_sets_gen_ && (!d.cached_incomplete || d.cached_upload_gen == world_upload_gen_) &&
           d.cached_set != VK_NULL_HANDLE) {
         // Reuse the cached set directly (binding 0 always holds d.texture) to avoid per-draw mutex locks at 80..200 m.
         set = d.cached_set;
@@ -1116,11 +1102,9 @@ void Showroom::record_offscreen_view(VkCommandBuffer cmd, VkImageView color_view
     VkDescriptorSet bound_set = VK_NULL_HANDLE;
     for (const auto& item : env_items) {
       const auto& d = *item.d;
-      VkPipeline want_pipe = (item.bucket == 2u)
-                                 ? env_world_coverage_
-                                 : ((item.bucket == 1u) ? extra_pipes.world_dither : env_world_opaque_);
-      if (want_pipe != bound_pipe)
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, bound_pipe = want_pipe);
+      VkPipeline want_pipe = (item.bucket == 2u) ? env_world_coverage_
+                                                 : ((item.bucket == 1u) ? extra_pipes.world_dither : env_world_opaque_);
+      if (want_pipe != bound_pipe) vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, bound_pipe = want_pipe);
       if (item.set != bound_set)
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_pipeline_layout_, 1, 1,
                                 &(bound_set = item.set), 0, nullptr);
@@ -1218,8 +1202,10 @@ void Showroom::record_offscreen_view(VkCommandBuffer cmd, VkImageView color_view
               const auto& t = world_trees_[c.idx];
               float ux = t.up[0], uy = t.up[1], uz = t.up[2];
               const float ul = std::sqrt(ux * ux + uy * uy + uz * uz);
-              if (ul > 1e-4f) ux /= ul, uy /= ul, uz /= ul;
-              else ux = 0.0f, uy = 1.0f, uz = 0.0f;
+              if (ul > 1e-4f)
+                ux /= ul, uy /= ul, uz /= ul;
+              else
+                ux = 0.0f, uy = 1.0f, uz = 0.0f;
               const int8_t nx = int8_t(std::clamp(std::lround(ux * 127.0f), -127l, 127l));
               const int8_t ny = int8_t(std::clamp(std::lround(uy * 127.0f), -127l, 127l));
               const int8_t nz = int8_t(std::clamp(std::lround(uz * 127.0f), -127l, 127l));
@@ -1277,8 +1263,8 @@ void Showroom::record_offscreen_view(VkCommandBuffer cmd, VkImageView color_view
         std::memcpy(tpush.uv1, world_up_, sizeof tpush.uv1);
         tpush.uv1[3] = world_up_[3] * ground_refl_scale;
         tpush.tint[0] = tpush.tint[1] = tpush.tint[2] = tpush.tint[3] = 1.0f;
-        tpush.params[0] = 1.0f;                  // kCoverage
-        tpush.params[1] = float(1u | 32u | 64u); // kFlagTextured | kFlagBillboard | kFlagAlphaTest
+        tpush.params[0] = 1.0f;                   // kCoverage
+        tpush.params[1] = float(1u | 32u | 64u);  // kFlagTextured | kFlagBillboard | kFlagAlphaTest
         tpush.params[2] = 0.0f;
         tpush.params[3] = 0.0f;
         for (const auto& tb : tc->batches) {
@@ -1346,7 +1332,7 @@ void Showroom::record_offscreen_view(VkCommandBuffer cmd, VkImageView color_view
 #elif defined(__APPLE__)
           is_cubemap ? 1u : 2u;
 #else
-          low_memory_mode_ ? 2u : 4u;
+          low_memory_mode_ ? 1u : 2u;
 #endif
       for (size_t k = 0; k < nearby.size() && k < max_cars; ++k) {
         const auto& in = instances_[nearby[k].second];
@@ -1437,15 +1423,17 @@ void Showroom::record_offscreen_view(VkCommandBuffer cmd, VkImageView color_view
           (d.normal_map != kNoWorldTexture || d.texture_b != kNoWorldTexture)) {
         VkDescriptorSet layered = world_layer_set(
             {d.texture, d.texture_b, d.splat, d.light_map, d.normal_map, d.ao_map, d.layer_c, d.spec_map});
-        if (layered) set = layered;
-        else out_fl &= ~kWaterExtraMask;
+        if (layered)
+          set = layered;
+        else
+          out_fl &= ~kWaterExtraMask;
       } else {
         out_fl &= ~kWaterExtraMask;
       }
       if (!set) set = world_white_set_;
       if (set != bound_wset)
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_pipeline_layout_, 1, 1,
-                                &(bound_wset = set), 0, nullptr);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_pipeline_layout_, 1, 1, &(bound_wset = set),
+                                0, nullptr);
       ShowroomPush push = d.push;
       push.params[1] = float(out_fl);
       world_draw_model(d, world_transform_, push.model);
@@ -1533,21 +1521,36 @@ void Showroom::record_env_and_mirror(VkCommandBuffer cmd) {
   env_view_cursor_ = 0;
   if (!dyn_env_ready_ || !env_frame_sets_[0][0]) return;
   auto make_view_proj = [&](const std::array<float, 3>& eye, const std::array<float, 3>& right,
-                            const std::array<float, 3>& up, const std::array<float, 3>& fwd,
-                            float tan_x, float tan_y, float out[16], float near_p = 0.5f) {
+                            const std::array<float, 3>& up, const std::array<float, 3>& fwd, float tan_x, float tan_y,
+                            float out[16], float near_p = 0.5f) {
     const float dx = -(right[0] * eye[0] + right[1] * eye[1] + right[2] * eye[2]);
     const float dy = -(up[0] * eye[0] + up[1] * eye[1] + up[2] * eye[2]);
     const float dz = -(fwd[0] * eye[0] + fwd[1] * eye[1] + fwd[2] * eye[2]);
     const float far_p = 8000.0f;
-    out[0] = right[0] / tan_x; out[4] = right[1] / tan_x; out[8]  = right[2] / tan_x; out[12] = dx / tan_x;
-    out[1] = -up[0] / tan_y;   out[5] = -up[1] / tan_y;   out[9]  = -up[2] / tan_y;   out[13] = -dy / tan_y;
+    out[0] = right[0] / tan_x;
+    out[4] = right[1] / tan_x;
+    out[8] = right[2] / tan_x;
+    out[12] = dx / tan_x;
+    out[1] = -up[0] / tan_y;
+    out[5] = -up[1] / tan_y;
+    out[9] = -up[2] / tan_y;
+    out[13] = -dy / tan_y;
     if (r_.reverse_z()) {
-      out[2] = 0.0f; out[6] = 0.0f; out[10] = 0.0f; out[14] = near_p;
+      out[2] = 0.0f;
+      out[6] = 0.0f;
+      out[10] = 0.0f;
+      out[14] = near_p;
     } else {
       const float k = far_p / (far_p - near_p);
-      out[2] = fwd[0] * k; out[6] = fwd[1] * k; out[10] = fwd[2] * k; out[14] = dz * k - near_p * k;
+      out[2] = fwd[0] * k;
+      out[6] = fwd[1] * k;
+      out[10] = fwd[2] * k;
+      out[14] = dz * k - near_p * k;
     }
-    out[3] = fwd[0]; out[7] = fwd[1]; out[11] = fwd[2]; out[15] = dz;
+    out[3] = fwd[0];
+    out[7] = fwd[1];
+    out[11] = fwd[2];
+    out[15] = dz;
   };
   auto game_to_render = [&](const std::array<float, 3>& g) -> std::array<float, 3> {
     return {world_transform_[0] * g[0] + world_transform_[4] * g[1] + world_transform_[8] * g[2],
@@ -1556,12 +1559,10 @@ void Showroom::record_env_and_mirror(VkCommandBuffer cmd) {
   };
 
   // Vulkan cubemap face basis in game space (+X, -X, +Y, -Y, +Z, -Z).
-  static constexpr std::array<float, 3> kFwd[6] = {
-      {1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
-  static constexpr std::array<float, 3> kRight[6] = {
-      {0, 0, -1}, {0, 0, 1}, {1, 0, 0}, {1, 0, 0}, {1, 0, 0}, {-1, 0, 0}};
-  static constexpr std::array<float, 3> kUp[6] = {
-      {0, 1, 0}, {0, 1, 0}, {0, 0, -1}, {0, 0, 1}, {0, 1, 0}, {0, 1, 0}};
+  static constexpr std::array<float, 3> kFwd[6] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
+  static constexpr std::array<float, 3> kRight[6] = {{0, 0, -1}, {0, 0, 1}, {1, 0, 0},
+                                                     {1, 0, 0},  {1, 0, 0}, {-1, 0, 0}};
+  static constexpr std::array<float, 3> kUp[6] = {{0, 1, 0}, {0, 1, 0}, {0, 0, -1}, {0, 0, 1}, {0, 1, 0}, {0, 1, 0}};
 
   // Schedule dynamic cubemap face updates per preset.reflection_rate and stagger 3-band cockpit mirrors.
   // On Android high-refresh (120 Hz), cap to 0.25 (1 face every 4 frames = 5 Hz full dynamic cube
@@ -1579,20 +1580,14 @@ void Showroom::record_env_and_mirror(VkCommandBuffer cmd) {
   const float eff_refl_rate = std::min(reflection_rate_, 0.25f);
   const bool android_phase_split = dyn_env_initialized_ && !scene_frozen_ && eff_refl_rate > 0.0f;
   const bool mac_phase_split = false;
-#elif defined(__APPLE__)
-  const float eff_refl_rate = std::min(reflection_rate_, 0.5f);
-  const bool android_phase_split = false;
-  const bool mac_phase_split = dyn_env_initialized_ && !scene_frozen_ && eff_refl_rate > 0.0f;
 #else
   const float eff_refl_rate = std::min(reflection_rate_, 0.5f);
   const bool android_phase_split = false;
   const bool mac_phase_split = dyn_env_initialized_ && !scene_frozen_ && eff_refl_rate > 0.0f;
 #endif
   modern::ReflectionStep rstep{};
-  bool do_cubemap_render = false;
-  bool do_prefilter = false;
-  uint32_t prefilter_first = 0;
-  uint32_t prefilter_count = 0;
+  bool do_cubemap_render = false, do_prefilter = false;
+  uint32_t prefilter_first = 0, prefilter_count = 0;
   if (android_phase_split) {
     const uint64_t slot8 = world_frame_ & 7ull;
     if (slot8 == 0ull) {
@@ -1608,13 +1603,19 @@ void Showroom::record_env_and_mirror(VkCommandBuffer cmd) {
       dyn_env_pending_prefilter_face_ = -1;
     }
   } else if (mac_phase_split) {
+    static thread_local const Showroom* s_env_owner = nullptr;
+    static thread_local float s_env_last_t = -1e9f;
+    static thread_local uint32_t s_env_face = 0u;
     if (dyn_env_pending_prefilter_face_ >= 0) {
       do_prefilter = true;
       prefilter_first = uint32_t(dyn_env_pending_prefilter_face_ % 6);
       prefilter_count = 1u;
       dyn_env_pending_prefilter_face_ = -1;
-    } else {
-      rstep = {true, uint32_t((world_frame_ >> 1) % 6ull), 1u, false};
+    } else if (s_env_owner != this || tod_real_time_ < s_env_last_t ||
+               (tod_real_time_ - s_env_last_t) >= (1.0f / 60.0f)) {
+      s_env_owner = this;
+      s_env_last_t = tod_real_time_;
+      rstep = {true, s_env_face++ % 6u, 1u, false};
       do_cubemap_render = true;
       dyn_env_pending_prefilter_face_ = int(rstep.first_face);
     }
@@ -1637,8 +1638,8 @@ void Showroom::record_env_and_mirror(VkCommandBuffer cmd) {
     auto it = g_env_raw_cubes.find(this);
     if (it != g_env_raw_cubes.end()) raw_cube = it->second;
   }
-  const bool have_raw_mips = (raw_cube.image != VK_NULL_HANDLE) && (raw_cube.size == env_sz) &&
-                             (raw_cube.mips == env_mips) && (env_mips > 1u);
+  const bool have_raw_mips =
+      (raw_cube.image != VK_NULL_HANDLE) && (raw_cube.size == env_sz) && (raw_cube.mips == env_mips) && (env_mips > 1u);
   // Probe center slightly above car roof in render space.
   const std::array<float, 3> cube_eye = {0.0f, 1.35f, 0.0f};
   // Pass A: Render updated face(s) into mip 0, copy + box-filter mip chain into raw_cube (RT-16),
@@ -1707,12 +1708,12 @@ void Showroom::record_env_and_mirror(VkCommandBuffer cmd) {
       vf.eye[1] = cube_eye[1];
       vf.eye[2] = cube_eye[2];
       vf.eye[3] = 1.0f;
-      make_view_proj(cube_eye, game_to_render(kRight[f]), game_to_render(kUp[f]), game_to_render(kFwd[f]),
-                     1.0f, 1.0f, vf.view_projection);
+      make_view_proj(cube_eye, game_to_render(kRight[f]), game_to_render(kUp[f]), game_to_render(kFwd[f]), 1.0f, 1.0f,
+                     vf.view_projection);
       std::memcpy(vf.transparent_view_projection, vf.view_projection, sizeof vf.view_projection);
 
-      record_offscreen_view(cmd, dyn_env_faces_[f], dyn_env_depth_.view, env_sz, env_sz, vf, true,
-                            0u, 0u, 0u, 0u, true, &env_draws_);
+      record_offscreen_view(cmd, dyn_env_faces_[f], dyn_env_depth_.view, env_sz, env_sz, vf, true, 0u, 0u, 0u, 0u, true,
+                            &env_draws_);
 
       if (have_raw_mips) {
         VkImageMemoryBarrier2 cp_pre[2]{};
@@ -1951,28 +1952,14 @@ void Showroom::record_env_and_mirror(VkCommandBuffer cmd) {
     r_.mark(cmd, "env_prefilter");
   }
 
-  // Dedicated 3-band rearview mirror pass (1024x256):
-  //   Band 0 [0..341): mirrorLeft, Band 1 [341..683): mirrorMiddle, Band 2 [683..1024): mirrorRight.
-  // - Cockpit camera: all 3 bands on initial populate, then center mirror (band 1) EVERY frame
-  //   plus alternating left (0) / right (2) side mirrors on even/odd frames.
-  // - Bumper / Hood camera (virtual_mirror_active_): center mirror (band 1) EVERY frame.
-  MirrorBandSchedule msched =
-      schedule_cockpit_mirror_bands(world_frame_, cockpit_camera_active_, virtual_mirror_active_, mirror_valid_);
+  // Retail single-camera rear-facing mirror pass (live FH1FRM01 #824..#1115, #899 frustum):
+  // renders one full-width rear view (tx=0.592, ty=0.132) sampled across 3 horizontal U bands
+  // by mirrorLeft [0.70..1.00], mirrorMiddle [0.00..1.00], and mirrorRight [0.00..0.30].
+  bool render_mirror = mirror_enabled_ && mirror_tex_.view && mirror_depth_.view;
 #ifdef __ANDROID__
-  // On Android 120 Hz, render 1 cockpit mirror band ONLY on odd frames (never stacking with
-  // env_cubemap on slot4==0 or shadows_far on slot4==2): Center at 30 Hz (frames 1,5),
-  // Left/Right at 15 Hz (frames 3,7) — matches retail FH1 while halving mirror GPU cost.
-  if (cockpit_camera_active_ && mirror_valid_ && msched.count == 2u) {
-    if ((world_frame_ & 1ull) == 0ull) {
-      msched.count = 0u;
-    } else {
-      const uint64_t odd_step = (world_frame_ >> 1) & 3ull;
-      msched.bands[0] = (odd_step == 0ull || odd_step == 2ull) ? 1u : (odd_step == 1ull ? 0u : 2u);
-      msched.count = 1u;
-    }
-  }
+  if (render_mirror && mirror_valid_ && (world_frame_ & 1ull) == 0ull) render_mirror = false;
 #endif
-  if (msched.count > 0 && mirror_tex_.view && mirror_depth_.view) {
+  if (render_mirror) {
     VkImageMemoryBarrier2 b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
     b.srcStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
     b.srcAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
@@ -1988,60 +1975,32 @@ void Showroom::record_env_and_mirror(VkCommandBuffer cmd) {
     dep.pImageMemoryBarriers = &b;
     vkCmdPipelineBarrier2(cmd, &dep);
 
-    struct MirrorBand {
-      uint32_t x, w;
-      std::array<float, 3> eye, fwd;
-      float tx, ty;
-    };
-    const float sl = 1.0f / std::sqrt(0.32f * 0.32f + 0.04f * 0.04f + 0.95f * 0.95f);
-    // Lift center rearview probe clear of rear decklid/cabin so the center mirror shows unobstructed road behind.
-    const std::array<float, 3> center_eye = {
-        0.0f, have_bounds_ ? (bounds_max_[1] + 0.08f) : 1.38f,
-        have_bounds_ ? (cockpit_camera_active_ ? bounds_max_[2] * 0.48f : bounds_max_[2] + 0.15f) : 1.85f};
-    const uint32_t bw0 = kMirrorWidth / 3u;
-    const uint32_t bw1 = kMirrorWidth - 2u * bw0;
-    const MirrorBand bands[3] = {
-        {0u, bw0, mirror_origins_[0], {-0.32f * sl, -0.04f * sl, 0.95f * sl}, 0.50f, 0.28f},
-        {bw0, bw1, center_eye, {0.0f, -0.02f, 0.9998f}, 0.58f, 0.22f},
-        {bw0 + bw1, bw0, mirror_origins_[2], {0.32f * sl, -0.04f * sl, 0.95f * sl}, 0.50f, 0.28f},
-    };
-    for (uint32_t bi = 0; bi < msched.count; ++bi) {
-      const auto& mb = bands[msched.bands[bi] % 3u];
-      // right = cross(fwd, up=(0,1,0)) = (-fwd.z, 0, fwd.x)
-      const std::array<float, 3> mright = {-mb.fwd[2], 0.0f, mb.fwd[0]};
-      ShowroomFrame mf = frame_;
-      if (world_lit_ && mf.drive[3] < 0.5f) {
-        for (int k = 0; k < 3; ++k) {
-          mf.key_light[k] = world_sun_[k];
-          mf.drive[k] = world_up_[k];
-          mf.tint[k] = mf.reflect_tint[k] = 1.0f;
-        }
-        mf.key_light[3] = 1.0f;
-        mf.fill_light[3] = 0.0f;
-        mf.options[0] = 1.0f;
-        mf.drive[3] = 1.0f;
+    ShowroomFrame mf = frame_;
+    if (world_lit_ && mf.drive[3] < 0.5f) {
+      for (int k = 0; k < 3; ++k) {
+        mf.key_light[k] = world_sun_[k];
+        mf.drive[k] = world_up_[k];
+        mf.tint[k] = mf.reflect_tint[k] = 1.0f;
       }
-      mf.shadow[0] = frame_.shadow[0];
-      mf.shadow_far_bias[1] = mf.shadow_far_bias[2] = mf.shadow_far_bias[3] = 0.0f;
-      // WLD-08: Mirror offscreen pass disables far shadows, so attenuate direct sun only
-      // (ambient/sky/ground already carry tunnel_blend from tod_post_sync).
-      if (tunnel_blend_ > 0.001f) {
-        const float sun_keep = std::clamp(1.0f - tunnel_blend_, 0.0f, 1.0f);
-        for (int c = 0; c < 3; ++c) {
-          mf.sun_color[c] *= sun_keep;
-          mf.car_sun_color[c] *= sun_keep;
-        }
-        mf.key_light[3] *= sun_keep;
-      }
-      mf.eye[0] = mb.eye[0];
-      mf.eye[1] = mb.eye[1];
-      mf.eye[2] = mb.eye[2];
-      mf.eye[3] = 1.0f;
-      make_view_proj(mb.eye, mright, {0.0f, 1.0f, 0.0f}, mb.fwd, mb.tx, mb.ty, mf.view_projection, 0.35f);
-      std::memcpy(mf.transparent_view_projection, mf.view_projection, sizeof mf.view_projection);
-      record_offscreen_view(cmd, mirror_tex_.view, mirror_depth_.view, kMirrorWidth, kMirrorHeight, mf, true,
-                            mb.x, 0u, mb.w, kMirrorHeight, true, &mirror_draws_);
+      mf.key_light[3] = 1.0f;
+      mf.fill_light[3] = 0.0f;
+      mf.options[0] = 1.0f;
+      mf.drive[3] = 1.0f;
     }
+    mf.shadow[0] = frame_.shadow[0];
+    mf.shadow_far_bias[1] = mf.shadow_far_bias[2] = mf.shadow_far_bias[3] = 0.0f;
+    if (tunnel_blend_ > 0.001f) {
+      const float sun_keep = std::clamp(1.0f - tunnel_blend_, 0.0f, 1.0f);
+      for (int c = 0; c < 3; ++c) {
+        mf.sun_color[c] *= sun_keep;
+        mf.car_sun_color[c] *= sun_keep;
+      }
+      mf.key_light[3] *= sun_keep;
+    }
+    apply_showroom_mirror_camera(this, have_bounds_, bounds_max_, cockpit_camera_active_, mf.eye, mf.view_projection);
+    std::memcpy(mf.transparent_view_projection, mf.view_projection, sizeof mf.view_projection);
+    record_offscreen_view(cmd, mirror_tex_.view, mirror_depth_.view, kMirrorWidth, kMirrorHeight, mf, true, 0u, 0u,
+                          kMirrorWidth, kMirrorHeight, true, &mirror_draws_);
 
     b.srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
     b.srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;

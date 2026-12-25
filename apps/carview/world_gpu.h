@@ -34,10 +34,10 @@ class WorldGpu {
   static constexpr uint32_t kMaxTreeTemplates = kMaxTextures;  // at most one template row per bindless texture
   static constexpr uint32_t kMaxTableRows =
       gpuworld::kBatchCount * kMaxPerBatch + kMaxTreeTemplates;  // 32768 world draws + tree templates
-  static constexpr uint32_t kMaxTrees = 131072;   // max hardware-instanced tree sprites
+  static constexpr uint32_t kMaxTrees = 131072;                  // max hardware-instanced tree sprites
   static constexpr uint32_t kHizWidth = 512;
   static constexpr uint32_t kHizHeight = 256;
-  static constexpr uint32_t kHizMips = 10;        // 512x256 down to 1x1
+  static constexpr uint32_t kHizMips = 10;  // 512x256 down to 1x1
   static constexpr uint32_t kDefaultWhite = 0, kDefaultBlack = 1, kDefaultFlatNormal = 2;
 
   explicit WorldGpu(Renderer& r) : r_(r) {}
@@ -82,6 +82,8 @@ class WorldGpu {
     out = texture_slots_;
   }
   uint32_t add_texture(uint32_t record, VkImageView view);
+  void begin_texture_batch();
+  void flush_texture_batch();
   bool update_texture(uint32_t record, VkImageView view);
   void remove_texture(uint32_t record);
   void reclaim_retired_slots();
@@ -89,7 +91,7 @@ class WorldGpu {
 
   // ---- the table of draws and hardware-instanced tree sprites ----
   bool set_table(const std::vector<gpuworld::DrawGpu>& rows, std::string& error,
-                 const std::vector<gpuworld::TreeInstanceGpu>& trees = {});
+                 const std::vector<gpuworld::TreeInstanceGpu>& trees = {}, uint64_t trees_content_gen = 0u);
   void set_pvs_lods(const std::vector<DrawPvsLodGpu>& lods);
   uint32_t table_rows() const { return active_gen_ >= 0 ? table_gens_[size_t(active_gen_)].rows : 0u; }
   uint32_t tree_count() const { return active_gen_ >= 0 ? table_gens_[size_t(active_gen_)].trees_count : 0u; }
@@ -100,8 +102,8 @@ class WorldGpu {
     VkDescriptorSet frame_set = VK_NULL_HANDLE;
     float model[16];
     float sun[3];
-    float up[4];       // xyz, w exposure
-    float swap = 2.0f; // the incoming draws' fade progress (2: none)
+    float up[4];        // xyz, w exposure
+    float swap = 2.0f;  // the incoming draws' fade progress (2: none)
     float bias_sign = 1.0f;
     float decal_bias_constant = 64.0f, decal_bias_slope = 1.0f;
     bool depth_prepass = false;
@@ -151,6 +153,9 @@ class WorldGpu {
     VkDescriptorSet set = VK_NULL_HANDLE;
     VkBuffer bound_table = VK_NULL_HANDLE;
     VkBuffer bound_trees = VK_NULL_HANDLE;
+    uint64_t table_buf_gen = 0, trees_buf_gen = 0;
+    uint64_t bound_table_gen = 0, bound_trees_gen = 0;
+    uint64_t trees_content_gen = 0;
     uint32_t rows = 0;
     uint32_t trees_count = 0;
     std::array<uint32_t, gpuworld::kBatchCount> batch_rows{};
@@ -163,16 +168,17 @@ class WorldGpu {
     Renderer::Buffer tree_vis, tree_cmd, tree_stats;
     void* stats_mapped = nullptr;
     void* tree_stats_mapped = nullptr;
-    VkDescriptorPool pool = VK_NULL_HANDLE;               // persistent per-slot sets (zero per-frame reset/alloc)
-    VkDescriptorSet cull_draw_set = VK_NULL_HANDLE;       // world_cull.comp descriptor set
-    VkDescriptorSet cull_tree_set = VK_NULL_HANDLE;       // tree_cull.comp descriptor set
-    std::array<VkDescriptorSet, 2> hiz_sets{};            // persistent 2-pass LDS SPD Hi-Z descriptor sets (mips 0..4, 5..9)
+    VkDescriptorPool pool = VK_NULL_HANDLE;          // persistent per-slot sets (zero per-frame reset/alloc)
+    VkDescriptorSet cull_draw_set = VK_NULL_HANDLE;  // world_cull.comp descriptor set
+    VkDescriptorSet cull_tree_set = VK_NULL_HANDLE;  // tree_cull.comp descriptor set
+    std::array<VkDescriptorSet, 2> hiz_sets{};       // persistent 2-pass LDS SPD Hi-Z descriptor sets (mips 0..4, 5..9)
     VkBuffer bound_table_buf = VK_NULL_HANDLE;
     VkBuffer bound_trees_buf = VK_NULL_HANDLE;
     VkBuffer bound_pvs_lod_buf = VK_NULL_HANDLE;
+    uint64_t bound_table_gen = 0, bound_trees_gen = 0, bound_pvs_lod_gen = 0;
     VkImageView bound_hiz_depth = VK_NULL_HANDLE;
     uint32_t bound_hiz_target_gen = 0;
-    VkDescriptorSet vis_set = VK_NULL_HANDLE;             // set 3 (tree visible_indices)
+    VkDescriptorSet vis_set = VK_NULL_HANDLE;  // set 3 (tree visible_indices)
     bool used = false;
   };
 
@@ -181,10 +187,10 @@ class WorldGpu {
   bool ready_ = false;
   Renderer::Buffer vertices_, indices_, empty_ssbo_;
   WorldPvsLodGpuBuffer pvs_lod_buf_;
+  uint64_t next_buf_gen_ = 1;
   gpuworld::ResidentSet resident_;
-  VkDescriptorSetLayout bindless_layout_ = VK_NULL_HANDLE, table_layout_ = VK_NULL_HANDLE,
-                        vis_layout_ = VK_NULL_HANDLE, cull_layout_ = VK_NULL_HANDLE,
-                        hiz_set_layout_ = VK_NULL_HANDLE;
+  VkDescriptorSetLayout bindless_layout_ = VK_NULL_HANDLE, table_layout_ = VK_NULL_HANDLE, vis_layout_ = VK_NULL_HANDLE,
+                        cull_layout_ = VK_NULL_HANDLE, hiz_set_layout_ = VK_NULL_HANDLE;
   VkDescriptorPool bindless_pool_ = VK_NULL_HANDLE, table_pool_ = VK_NULL_HANDLE, vis_pool_ = VK_NULL_HANDLE;
   VkDescriptorSet bindless_set_ = VK_NULL_HANDLE;
   std::unordered_map<uint32_t, uint32_t> texture_slots_;
@@ -196,6 +202,19 @@ class WorldGpu {
   std::vector<uint32_t> held_evicted_slots_;
   std::vector<std::pair<uint64_t, uint32_t>> retiring_slots_;
   std::vector<uint32_t> free_slots_;
+  struct PendingTexWrite {
+    uint32_t slot = 0u;
+    VkImageView view = VK_NULL_HANDLE;
+  };
+  struct RetiredTableBuf {
+    uint64_t retire_after_frame = 0u;
+    Renderer::Buffer device_buf{};
+    Renderer::Buffer staging_buf{};
+    void* staging_mapped = nullptr;
+  };
+  std::vector<PendingTexWrite> pending_tex_writes_;
+  std::vector<RetiredTableBuf> retired_table_bufs_;
+  bool batching_tex_writes_ = false;
   uint32_t next_slot_ = 3;
   void reclaim_retired_slots_locked();
   VkPipelineLayout layout_ = VK_NULL_HANDLE, cull_pipeline_layout_ = VK_NULL_HANDLE,

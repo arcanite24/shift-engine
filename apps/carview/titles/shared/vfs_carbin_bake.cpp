@@ -227,7 +227,10 @@ void assign_subsection_slots(cars::bake::Subsection& s, cars::bake::Role role, c
   if (s.material != cars::bake::MaterialClass::kGauge) s.slots[0] = "@atlas";
   switch (s.material) {
     case cars::bake::MaterialClass::kInterior:
-      if (t == "wood" || t == "cockpit_wood") {
+      if (t == "cockpit_solid" || t == "solid") {
+        // Retail cockpit_solid (#1064/#1190) uses flat shader albedo c156=0.047, not interior_lod0.xds.
+        s.slots[1].clear();
+      } else if (t == "wood" || t == "cockpit_wood") {
         s.slots[1] = own.count("wood.xds") ? "car:wood.xds" : own_ref("interior_lod0.xds", "interior.xds");
       } else if (t == "interior" && role != cars::bake::Role::kCockpit) {
         s.slots[1] = "@atlas";

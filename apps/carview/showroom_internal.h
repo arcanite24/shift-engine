@@ -256,6 +256,50 @@ int32_t best_lod(const bake::Part& part, int32_t min_lod = 0);
 int32_t far_lod_for(const bake::Part& part, int32_t near_lod);
 bool placeholder(const bake::Part& part);
 
+template <typename CreateBufFn, typename DestroyBufFn, typename SubmitFn>
+inline bool upload_car_vb_ib_single_submit(CreateBufFn&& create_buf, DestroyBufFn&& destroy_buf, SubmitFn&& submit_once,
+                                           VmaAllocator allocator, const void* vb_data, VkDeviceSize vb_bytes,
+                                           const void* ib_data, VkDeviceSize ib_bytes, VkBufferUsageFlags rt_geom_flags,
+                                           Renderer::Buffer& out_vb, Renderer::Buffer& out_ib) {
+  const VkDeviceSize ib_off = (vb_bytes + 15ull) & ~15ull;
+  const VkDeviceSize total_bytes = ib_off + ib_bytes;
+  if (total_bytes == 0u) return false;
+  Renderer::Buffer staging{};
+  if (!create_buf(total_bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                  VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, staging)) {
+    return false;
+  }
+  bool ok = false;
+  void* mapped = nullptr;
+  if (vmaMapMemory(allocator, staging.allocation, &mapped) == VK_SUCCESS && mapped) {
+    auto* dst = static_cast<uint8_t*>(mapped);
+    if (vb_bytes > 0u) std::memcpy(dst, vb_data, size_t(vb_bytes));
+    if (ib_bytes > 0u) std::memcpy(dst + ib_off, ib_data, size_t(ib_bytes));
+    vmaUnmapMemory(allocator, staging.allocation);
+    if (create_buf(vb_bytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | rt_geom_flags,
+                   VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, out_vb) &&
+        create_buf(ib_bytes, VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | rt_geom_flags,
+                   VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, out_ib)) {
+      ok = submit_once([&](VkCommandBuffer cmd) {
+        if (vb_bytes > 0u) {
+          const VkBufferCopy vc{0, 0, vb_bytes};
+          vkCmdCopyBuffer(cmd, staging.buffer, out_vb.buffer, 1, &vc);
+        }
+        if (ib_bytes > 0u) {
+          const VkBufferCopy ic{ib_off, 0, ib_bytes};
+          vkCmdCopyBuffer(cmd, staging.buffer, out_ib.buffer, 1, &ic);
+        }
+      });
+    }
+    if (!ok) {
+      destroy_buf(out_vb);
+      destroy_buf(out_ib);
+    }
+  }
+  destroy_buf(staging);
+  return ok;
+}
+
 // Opens a car's archive/folder from base disc, Title Update v4, or DLC packages.
 bool open_disc_car_folder(const std::filesystem::path& game_root, const std::string& car_name,
                           cars::Folder& out);

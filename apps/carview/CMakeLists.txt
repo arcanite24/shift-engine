@@ -84,6 +84,8 @@ add_library(carview_render STATIC
   render/showroom_damage_deform.cpp
   render/showroom_driver_variants.cpp
   render/showroom_multi_title_hooks.cpp
+  render/showroom_skinned_pgeo.cpp
+  titles/shared/pgeo_tex_resolve.cpp
   render/showroom_world_materials.cpp
   render/world_material_ssbo.cpp
   render/world_cubemap_upload.cpp

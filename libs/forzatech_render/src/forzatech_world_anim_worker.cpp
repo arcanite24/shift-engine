@@ -12,6 +12,7 @@
 
 #include "forzatech_pgeo_reconcile.h"
 #include "render/scene_host.h"
+#include "render/spectator_prepack.h"
 #include "shift/core/string_utils.h"
 #include "showroom.h"
 
@@ -113,6 +114,12 @@ bool ForzaTechWorldAnimWorker::try_take_result(WorldAnimResult& out) {
   if (out.has_specs) {
     out.spec_verts.swap(ready_result_.spec_verts);
     out.spec_shadows.swap(ready_result_.spec_shadows);
+    out.packed_spec_bytes.swap(ready_result_.packed_spec_bytes);
+    out.packed_spec_count = ready_result_.packed_spec_count;
+    out.packed_spec_solid = ready_result_.packed_spec_solid;
+    out.visible_spectators = ready_result_.visible_spectators;
+    out.packed_origin_x = ready_result_.packed_origin_x;
+    out.packed_origin_z = ready_result_.packed_origin_z;
   }
   if (out.has_pgeos) out.pgeo_insts.swap(ready_result_.pgeo_insts);
   if (out.has_mesh) out.anim_debris.swap(ready_result_.anim_debris);
@@ -123,9 +130,55 @@ bool ForzaTechWorldAnimWorker::try_take_result(WorldAnimResult& out) {
   return true;
 }
 
+namespace {
+void prepack_spectator_verts(const std::vector<world::SpectatorVertex>& spec_verts, double origin_x, double origin_z,
+                             std::vector<uint8_t>& out_bytes, uint32_t& out_count, uint32_t& out_solid) {
+  const uint32_t tri_n = (uint32_t(spec_verts.size()) / 3u) * 3u;
+  out_count = tri_n;
+  out_solid = tri_n;
+  if (tri_n == 0u) {
+    out_bytes.clear();
+    return;
+  }
+  while (out_solid >= 3u && spec_verts[out_solid - 1u].rgba[3] == 254u) out_solid -= 3u;
+  out_bytes.resize(size_t(tri_n) * carview::kPackedSpectatorVertBytes);
+  world::pack_spectator_world_verts(spec_verts.data(), out_bytes.data(), tri_n, origin_x, origin_z);
+  for (uint32_t i = out_solid; i < tri_n; ++i) {
+    out_bytes[size_t(i) * carview::kPackedSpectatorVertBytes + carview::kPackedSpectatorAlphaByteOffset] = 255u;
+  }
+}
+void decode_smash_textures(const world::SmashableWorld& smash_world, const std::vector<uint32_t>& smash_reqs,
+                           std::vector<std::shared_ptr<carview::WorldTextureData>>& out_loaded,
+                           std::vector<uint32_t>& out_failed) {
+  constexpr uint32_t kSmashTexBase = 0xC0000000u;
+  for (uint32_t raw_rec : smash_reqs) {
+    fh1::WorldTexture wt;
+    if (smash_world.read_texture(raw_rec, wt, nullptr) && !wt.blocks.levels.empty()) {
+      auto d = std::make_shared<carview::WorldTextureData>();
+      d->record = kSmashTexBase | raw_rec;
+      d->srgb = wt.format.gamma;
+      d->cutout_alpha = fh1::world_texture_has_cutout(wt) ? 1 : 0;
+      d->texture.format = cars::bake::TextureFormat(uint32_t(wt.blocks.format));
+      d->texture.swizzle = wt.blocks.swizzle;
+      d->texture.levels.reserve(wt.blocks.levels.size());
+      for (auto& lvl : wt.blocks.levels) {
+        d->texture.levels.push_back({lvl.width, lvl.height, std::move(lvl.blocks)});
+      }
+      out_loaded.push_back(std::move(d));
+    } else {
+      out_failed.push_back(raw_rec);
+    }
+  }
+}
+}  // namespace
+
 void ForzaTechWorldAnimWorker::worker_loop() {
   std::vector<world::SpectatorVertex> spec_verts;
   std::vector<std::array<float, 4>> spec_shadows;
+  std::vector<uint8_t> packed_spec_bytes;
+  uint32_t packed_spec_count = 0u;
+  uint32_t packed_spec_solid = 0u;
+  uint32_t visible_spectators = 0u;
   std::vector<world::AnimatedPgeoInstance> pgeo_insts;
   std::vector<world::DebrisVertex> anim_debris;
   std::vector<world::DebrisVertex> flame_scratch;
@@ -153,27 +206,9 @@ void ForzaTechWorldAnimWorker::worker_loop() {
     }
 
     if (!smash_reqs.empty() && smash_world_) {
-      constexpr uint32_t kSmashTexBase = 0xC0000000u;
       std::vector<std::shared_ptr<carview::WorldTextureData>> loaded;
       std::vector<uint32_t> failed;
-      for (uint32_t raw_rec : smash_reqs) {
-        fh1::WorldTexture wt;
-        if (smash_world_->read_texture(raw_rec, wt, nullptr) && !wt.blocks.levels.empty()) {
-          auto d = std::make_shared<carview::WorldTextureData>();
-          d->record = kSmashTexBase | raw_rec;
-          d->srgb = wt.format.gamma;
-          d->cutout_alpha = fh1::world_texture_has_cutout(wt) ? 1 : 0;
-          d->texture.format = cars::bake::TextureFormat(uint32_t(wt.blocks.format));
-          d->texture.swizzle = wt.blocks.swizzle;
-          d->texture.levels.reserve(wt.blocks.levels.size());
-          for (auto& lvl : wt.blocks.levels) {
-            d->texture.levels.push_back({lvl.width, lvl.height, std::move(lvl.blocks)});
-          }
-          loaded.push_back(std::move(d));
-        } else {
-          failed.push_back(raw_rec);
-        }
-      }
+      decode_smash_textures(*smash_world_, smash_reqs, loaded, failed);
       std::lock_guard<std::mutex> lock(mtx_);
       if (!stop_) {
         for (auto& d : loaded) ready_smash_tex_.push_back(std::move(d));
@@ -191,17 +226,23 @@ void ForzaTechWorldAnimWorker::worker_loop() {
     if (job.rebuild_specs && anim_world_) {
       spec_verts.clear();
       spec_shadows.clear();
+      visible_spectators = 0u;
       const world::SpectatorFrustum* fptr = job.frustum.active ? &job.frustum : nullptr;
       if (job.auth_crowds) {
         if (job.guest_crowds && !job.guest_crowds->empty()) {
+          world::GuestCrowdBuildStats stats{};
           world::build_guest_crowd_mesh(anim_world_->catalog(), anim_world_->post_config(), *job.guest_crowds,
                                         job.eye_x, job.eye_y, job.eye_z, job.real_time_sec, fptr, spec_verts,
-                                        &spec_shadows, nullptr);
+                                        &spec_shadows, &stats);
+          visible_spectators = stats.skinned_3d_count + stats.impostor_count;
         }
       } else {
         anim_world_->build_spectator_mesh(job.eye_x, job.eye_y, job.eye_z, job.real_time_sec, ground, spec_verts,
                                           &spec_shadows, fptr, nullptr);
+        visible_spectators = static_cast<uint32_t>(spec_shadows.size());
       }
+      prepack_spectator_verts(spec_verts, job.origin_x, job.origin_z, packed_spec_bytes, packed_spec_count,
+                              packed_spec_solid);
     }
     if (job.rebuild_mesh) anim_debris.clear();
     if (job.rebuild_pgeos && anim_world_) {
@@ -224,6 +265,12 @@ void ForzaTechWorldAnimWorker::worker_loop() {
         if (job.rebuild_specs) {
           ready_result_.spec_verts.swap(spec_verts);
           ready_result_.spec_shadows.swap(spec_shadows);
+          ready_result_.packed_spec_bytes.swap(packed_spec_bytes);
+          ready_result_.packed_spec_count = packed_spec_count;
+          ready_result_.packed_spec_solid = packed_spec_solid;
+          ready_result_.visible_spectators = visible_spectators;
+          ready_result_.packed_origin_x = job.origin_x;
+          ready_result_.packed_origin_z = job.origin_z;
           ready_result_.has_specs = true;
         }
         if (job.rebuild_pgeos) {
@@ -271,12 +318,6 @@ void prewarm_pgeo_textures(const world::SpectatorCatalog& cat, carview::SceneHos
   batch.reserve(2u);
   uint64_t vkey = 0xDE000000ull;
   for (const auto& obj : cat.pgeo_objects) {
-    if (obj.category != world::AnimatedPgeoCategory::kBalloon &&
-        obj.category != world::AnimatedPgeoCategory::kFerrisWheel &&
-        obj.category != world::AnimatedPgeoCategory::kAircraft &&
-        obj.category != world::AnimatedPgeoCategory::kStageLight) {
-      continue;
-    }
     if (obj.submeshes.empty()) continue;
     bool warmed_indexed = false;
     std::vector<int16_t> seen_tex;
@@ -304,4 +345,27 @@ void prewarm_pgeo_textures(const world::SpectatorCatalog& cat, carview::SceneHos
   scene.set_pgeo_instances(batch);
 }
 
+void decode_smash_textures(const world::SmashableWorld& smash_world, const std::vector<uint32_t>& smash_reqs,
+                           std::vector<std::shared_ptr<carview::WorldTextureData>>& out_loaded,
+                           std::vector<uint32_t>& out_failed) {
+  constexpr uint32_t kSmashTexBase = 0xC0000000u;
+  for (uint32_t raw_rec : smash_reqs) {
+    fh1::WorldTexture wt;
+    if (smash_world.read_texture(raw_rec, wt, nullptr) && !wt.blocks.levels.empty()) {
+      auto d = std::make_shared<carview::WorldTextureData>();
+      d->record = kSmashTexBase | raw_rec;
+      d->srgb = wt.format.gamma;
+      d->cutout_alpha = fh1::world_texture_has_cutout(wt) ? 1 : 0;
+      d->texture.format = cars::bake::TextureFormat(uint32_t(wt.blocks.format));
+      d->texture.swizzle = wt.blocks.swizzle;
+      d->texture.levels.reserve(wt.blocks.levels.size());
+      for (auto& lvl : wt.blocks.levels) {
+        d->texture.levels.push_back({lvl.width, lvl.height, std::move(lvl.blocks)});
+      }
+      out_loaded.push_back(std::move(d));
+    } else {
+      out_failed.push_back(raw_rec);
+    }
+  }
+}
 }  // namespace shift::forzatech_render

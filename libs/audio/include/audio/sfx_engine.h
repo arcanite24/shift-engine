@@ -48,8 +48,7 @@ struct WheelAudio {
   float load = 1.0f;
   float bottom_out_force = 0.0f;
   int16_t surface_index = -1;  // Tires.xml SurfaceIndex (>= 0 preserves distinct channels; -1 = derive from group)
-  // Normalised slips (1 = the tyre curve's peak), as Tires.fev takes them:
-  // slip_ratio signed (positive spinning, negative locking), slip_angle its magnitude.
+  // Normalised slips (1 = peak grip); ratio signed (+spin/-lock), angle magnitude.
   float slip_ratio = 0.0f;
   float slip_angle = 0.0f;
   // Optional physics surface name for exact 42-surface SurfaceChanges.xml lookup (zero heap alloc).
@@ -162,6 +161,7 @@ struct VehicleAudioState {
   float wheel_susp_vel[4] = {0.0f, 0.0f, 0.0f, 0.0f};
   char collision_surface_name[32] = {};
   float countdown_seq_elapsed_s = 0.0f;
+  float tire_cam_rel_right = 1.0f, tire_cam_rel_fwd = 0.0f;
 };
 
 enum class SmashMaterial : uint8_t {

@@ -8,16 +8,22 @@ add_library(shift_forzatech_render SHARED
   src/borrowed_ui_pass.cpp
   src/forzatech_render_context.cpp
   src/forzatech_native_graphics.cpp
+  src/forzatech_parity_dump.cpp
   src/forzatech_preload_and_stats.cpp
   src/forzatech_livery_bridge.cpp
   src/forzatech_fmv_bridge.cpp
   src/forzatech_hud.cpp
+  src/forzatech_hud_auth.cpp
   src/forzatech_hud_fm3.cpp
   src/forzatech_hud_retail.cpp
+  src/forzatech_hud_nametags.cpp
+  src/forzatech_hud_popularity_math.cpp
+  src/forzatech_hud_popularity.cpp
   src/forzatech_hud_retail_notifications.cpp
   src/forzatech_hud_retail_overlays.cpp
   src/forzatech_race_helpers.cpp
   src/forzatech_sh_scenarios.cpp
+  src/forzatech_auth_lighting.cpp
   src/forzatech_pgeo_reconcile.cpp
   src/forzatech_crowd_reconcile.cpp
   src/forzatech_skid_reconcile.cpp
@@ -86,6 +92,8 @@ add_library(shift_forzatech_render SHARED
   "${_cv}/render/showroom_damage_deform.cpp"
   "${_cv}/render/showroom_driver_variants.cpp"
   "${_cv}/render/showroom_multi_title_hooks.cpp"
+  "${_cv}/render/showroom_skinned_pgeo.cpp"
+  "${_cv}/titles/shared/pgeo_tex_resolve.cpp"
   "${_cv}/render/showroom_world_materials.cpp"
   "${_cv}/render/world_material_ssbo.cpp"
   "${_cv}/render/world_cubemap_upload.cpp"

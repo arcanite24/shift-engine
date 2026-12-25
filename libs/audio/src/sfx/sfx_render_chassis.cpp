@@ -1,6 +1,8 @@
 // Wind, 4-corner tyre roll/skid + SurfaceChanges + suspension, glass, scrape, rewind, aero, and hub ambience.
 #include "sfx/sfx_internal.h"
 
+#include "audio/tire_spatial.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -280,27 +282,29 @@ void SfxEngineOps::render_wheel_tyres(SfxEngine& eng, const SfxRenderCtx& ctx, i
   const auto& st = ctx.st;
   const auto& wh = st.wheels[size_t(w)];
   const int16_t cur_sidx = wh.surface_index;
+  const bool grounded = wh.load > 1e-4f;
   if (tyre_events_loaded && !st.rally_mode) {
     static constexpr int16_t kGroupIndex[SfxEngine::kTyreGroups] = {0, 11, 15, 2, 0};
     const int grp = wh.surface_group < SfxEngine::kTyreGroups ? int(wh.surface_group) : 1;
     std::array<float, int(EvParam::kCount)> in{};
-    in[int(EvParam::kSlipAngle)] = ctx.sim_live ? std::fabs(wh.slip_angle) : 0.0f;
-    in[int(EvParam::kSlipRatio)] = ctx.sim_live ? wh.slip_ratio : 0.0f;
+    in[int(EvParam::kSlipAngle)] = (ctx.sim_live && grounded) ? std::fabs(wh.slip_angle) : 0.0f;
+    in[int(EvParam::kSlipRatio)] = (ctx.sim_live && grounded) ? wh.slip_ratio : 0.0f;
     in[int(EvParam::kSurfaceIndex)] = float(cur_sidx >= 0 ? cur_sidx : kGroupIndex[grp]);
-    const float lock_rpm = (wh.load > 0.05f) ? std::max(0.0f, st.speed_mph) * 14.0f : 0.0f;
+    const float lock_rpm = grounded ? std::max(0.0f, st.speed_mph) * 14.0f : 0.0f;
     in[int(EvParam::kTireRpm)] = ctx.sim_live ? std::max(std::fabs(wh.wheel_rpm), lock_rpm) : 0.0f;
-    in[int(EvParam::kLoad)] = ctx.sim_live ? std::max(0.0f, wh.load) : 0.0f;
-    in[int(EvParam::kCombinedSlip)] = ctx.sim_live ? wh.slip_combined : 0.0f;
+    in[int(EvParam::kLoad)] = (ctx.sim_live && grounded) ? std::max(0.0f, wh.load) : 0.0f;
+    in[int(EvParam::kCombinedSlip)] = (ctx.sim_live && grounded) ? wh.slip_combined : 0.0f;
     in[int(EvParam::kSpeed)] = ctx.sim_live ? std::max(0.0f, st.speed_mph) : 0.0f;
     // Retail Tires.fev TireTemperature parameter is in degrees Fahrenheit (150..300 F).
     in[int(EvParam::kTireTemperature)] = 150.0f + 150.0f * tire_temp;
     for (int g = 0; g < SfxEngine::kTyreGroups; ++g) {
       for (int k = 0; k < 2; ++k) {
         const float offroad_trim = (g == 1 && k == 1) ? kSfxOffRoadSkidScale : 1.0f;
-        eng.mix_event(
-            eng.tyre_events_[size_t(g)][size_t(w)][size_t(k)], in,
-            (ctx.sim_live && g == grp) ? ctx.view_tyre * axle_scale * kSfxTyreEventLevel * offroad_trim : 0.0f, 1.0f,
-            pl, pr, tyre_bus, ctx.frames);
+        eng.mix_event(eng.tyre_events_[size_t(g)][size_t(w)][size_t(k)], in,
+                      (ctx.sim_live && grounded && g == grp)
+                          ? ctx.view_tyre * axle_scale * kSfxTyreEventLevel * offroad_trim
+                          : 0.0f,
+                      1.0f, pl, pr, tyre_bus, ctx.frames);
       }
     }
     return;
@@ -363,8 +367,9 @@ void SfxEngineOps::render_tyres_and_suspension(SfxEngine& eng, const SfxRenderCt
   float max_crest_air = 0.0f;
 
   for (int w = 0; w < 4; ++w) {
-    const float pl = ctx.cam_ac.pan_l[w];
-    const float pr = ctx.cam_ac.pan_r[w];
+    float pl = ctx.cam_ac.pan_l[w];
+    float pr = ctx.cam_ac.pan_r[w];
+    rotate_wheel_stereo_pan(w, pl, pr, st.tire_cam_rel_right, st.tire_cam_rel_fwd, pl, pr);
     const float axle_scale = (w < 2) ? ctx.cam_ac.front_tyre : ctx.cam_ac.rear_tyre;
     render_wheel_surface_change(eng, ctx, w, pl, pr, axle_scale);
     render_wheel_suspension(eng, ctx, w, pl, pr, crest_touchdowns, max_crest_air);

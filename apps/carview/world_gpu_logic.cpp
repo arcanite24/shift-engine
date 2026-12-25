@@ -1,6 +1,7 @@
 #include "world_gpu_logic.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 
@@ -132,8 +133,7 @@ size_t ResidentSet::referenced() const {
 }
 
 void ResidentSet::evict_unreferenced(uint64_t frames_done, std::vector<uint64_t>* evicted) {
-  while (evict_oldest(frames_done, evicted)) {
-  }
+  while (evict_oldest(frames_done, evicted)) {}
 }
 
 uint64_t hash_mix(uint64_t h, uint64_t v) {
@@ -252,66 +252,37 @@ float hiz_reduce(float a, float b, float c, float d, bool reverse_z) {
 
 bool prop_span_matches_origin(const PropSpan& sp, const std::array<float, 3>& game_pos, float radius_m,
                               bool wide_origin) {
-  // .pvsz / CollObjs prop origins match within centimetres, so keep normal prop origin matching
-  // tight (0.48 m) to prevent collateral hiding of intact neighbor fence panels/posts. Discount
-  // signs (both collected and race/FTC visual-only smashes) allow up to 3.5 m because
-  // GameObjs.xml Flyer_* trigger origins can sit 1.4-2.5 m from the visual board.
   const float r = wide_origin ? std::min(radius_m, 3.5f) : std::min(radius_m, 0.48f);
-  const float dx = sp.gx - game_pos[0];
-  const float dy = sp.gy - game_pos[1];
-  const float dz = sp.gz - game_pos[2];
+  const float dx = sp.gx - game_pos[0], dy = sp.gy - game_pos[1], dz = sp.gz - game_pos[2];
   return (dx * dx + dz * dz <= r * r) && (std::fabs(dy) <= (wide_origin ? (r + 1.5f) : 1.25f));
 }
 
 bool prop_span_matches_aabb_fallback(const PropSpan& sp, const std::array<float, 3>& game_pos, float pad_m) {
-  const float ex = sp.bmax[0] - sp.bmin[0];
-  const float ey = sp.bmax[1] - sp.bmin[1];
-  const float ez = sp.bmax[2] - sp.bmin[2];
-  // Never hide giant buildings via fallback AABB overlap; allow tall slender poles (ey <= 24 m).
+  const float ex = sp.bmax[0] - sp.bmin[0], ey = sp.bmax[1] - sp.bmin[1], ez = sp.bmax[2] - sp.bmin[2];
   if (std::max(ex, ez) > 14.0f || ey > 24.0f) return false;
-  const float cx = std::clamp(game_pos[0], sp.bmin[0], sp.bmax[0]);
-  const float cy = std::clamp(game_pos[1], sp.bmin[1], sp.bmax[1]);
-  const float cz = std::clamp(game_pos[2], sp.bmin[2], sp.bmax[2]);
-  const float dx = game_pos[0] - cx;
-  const float dy = game_pos[1] - cy;
-  const float dz = game_pos[2] - cz;
+  const float dx = game_pos[0] - std::clamp(game_pos[0], sp.bmin[0], sp.bmax[0]);
+  const float dy = game_pos[1] - std::clamp(game_pos[1], sp.bmin[1], sp.bmax[1]);
+  const float dz = game_pos[2] - std::clamp(game_pos[2], sp.bmin[2], sp.bmax[2]);
   return (dx * dx + dz * dz <= pad_m * pad_m) && (std::fabs(dy) <= pad_m + 1.5f);
 }
 
 bool prop_span_matches_same_instance(const PropSpan& sp, const std::array<float, 3>& origin) {
-  const float dx = sp.gx - origin[0];
-  const float dy = sp.gy - origin[1];
-  const float dz = sp.gz - origin[2];
+  const float dx = sp.gx - origin[0], dy = sp.gy - origin[1], dz = sp.gz - origin[2];
   return (dx * dx + dz * dz <= 0.35f * 0.35f) && (std::fabs(dy) <= 0.35f);
 }
 
 bool prop_span_matches_colocated_compact(const PropSpan& sp, const std::array<float, 3>& game_pos) {
-  const float ex = sp.bmax[0] - sp.bmin[0];
-  const float ey = sp.bmax[1] - sp.bmin[1];
-  const float ez = sp.bmax[2] - sp.bmin[2];
+  const float ex = sp.bmax[0] - sp.bmin[0], ey = sp.bmax[1] - sp.bmin[1], ez = sp.bmax[2] - sp.bmin[2];
   const float max_h = std::max(ex, ez);
-  // Allow tall slender co-located pole/lamp parts (max_h <= 2.2 m, ey <= 24 m) and compact
-  // elevated sign boards whose base sits up to 5 m above the post's ground origin.
-  const float max_ey = (max_h <= 2.2f) ? 24.0f : 10.0f;
-  if (max_h > 3.5f || ey > max_ey) return false;
-  const float odx = sp.gx - game_pos[0];
-  const float ody = sp.gy - game_pos[1];
-  const float odz = sp.gz - game_pos[2];
+  if (max_h > 3.5f || ey > ((max_h <= 2.2f) ? 24.0f : 10.0f)) return false;
+  const float odx = sp.gx - game_pos[0], ody = sp.gy - game_pos[1], odz = sp.gz - game_pos[2];
   const float od2 = odx * odx + odz * odz;
   if (ody < -1.5f || ody > 5.0f) return false;
-  const float cx = std::clamp(game_pos[0], sp.bmin[0], sp.bmax[0]);
-  const float cz = std::clamp(game_pos[2], sp.bmin[2], sp.bmax[2]);
-  const float ax = game_pos[0] - cx;
-  const float az = game_pos[2] - cz;
-  const bool y_ok = (sp.bmin[1] <= game_pos[1] + 5.0f) && (sp.bmax[1] >= game_pos[1] - 1.5f);
-  if (!y_ok) return false;
-  if (max_h <= 2.2f && od2 <= 0.95f * 0.95f) {
-    return (ax * ax + az * az) <= 0.25f * 0.25f;
-  }
-  if (od2 <= 0.45f * 0.45f) {
-    return (ax * ax + az * az) <= 0.20f * 0.20f;
-  }
-  return false;
+  const float ax = game_pos[0] - std::clamp(game_pos[0], sp.bmin[0], sp.bmax[0]);
+  const float az = game_pos[2] - std::clamp(game_pos[2], sp.bmin[2], sp.bmax[2]);
+  if (sp.bmin[1] > game_pos[1] + 5.0f || sp.bmax[1] < game_pos[1] - 1.5f) return false;
+  if (max_h <= 2.2f && od2 <= 0.95f * 0.95f) return (ax * ax + az * az) <= 0.25f * 0.25f;
+  return (od2 <= 0.45f * 0.45f) && ((ax * ax + az * az) <= 0.20f * 0.20f);
 }
 
 namespace {
@@ -490,19 +461,100 @@ void SmashHideTracker::install_spans(std::vector<std::pair<uint64_t, std::vector
         pruned_out->push_back(std::move(it->second));
       }
       by_draw_key[key] = std::move(spans);
+      if (touched_seen.insert(key).second) touched_keys.push_back(key);
     } else if (pruned_out) {
       // Hand unconsumed duplicate prop spans to the background reaper so saved_indices
       // allocations are never freed synchronously on the render thread.
       pruned_out->push_back(std::move(spans));
     }
-    if (touched_seen.insert(key).second) touched_keys.push_back(key);
   }
   prop_spans.clear();
 
-  if (active_spheres.empty() || touched_keys.empty()) return;
-  for (auto& hs : active_spheres) {
-    apply_hide_sphere(hs, touched_keys, draw_bounds, by_draw_key, lookup_index_base, queue_zero, true);
+  if ((!active_spheres.empty() || !active_hidden_oids.empty()) && !touched_keys.empty()) {
+    struct TouchedDraw {
+      uint64_t key;
+      std::array<float, 6> b;
+      std::vector<PropSpan>* spans;
+      uint32_t idx_base;
+    };
+    std::vector<TouchedDraw> touched;
+    touched.reserve(touched_keys.size());
+    float tmin_x = 1e30f, tmin_y = 1e30f, tmin_z = 1e30f, tmax_x = -1e30f, tmax_y = -1e30f, tmax_z = -1e30f;
+    for (uint64_t key : touched_keys) {
+      auto it = by_draw_key.find(key);
+      uint32_t idx_base = 0;
+      if (it == by_draw_key.end() || !lookup_index_base(key, idx_base)) continue;
+      auto bit = draw_bounds.find(key);
+      const std::array<float, 6> b = (bit != draw_bounds.end()) ? bit->second : compute_spans_bounds(it->second);
+      tmin_x = std::min(tmin_x, b[0]), tmin_y = std::min(tmin_y, b[1]), tmin_z = std::min(tmin_z, b[2]);
+      tmax_x = std::max(tmax_x, b[3]), tmax_y = std::max(tmax_y, b[4]), tmax_z = std::max(tmax_z, b[5]);
+      touched.push_back({key, b, &it->second, idx_base});
+    }
+    std::vector<uint64_t> near_keys;
+    for (auto& hs : active_spheres) {
+      const float pad_xz = std::max(hs.radius, 4.0f) + 18.5f;
+      const float pad_lo = std::max(hs.radius + 3.0f, 5.0f) + 10.0f;
+      const float pad_hi = std::max(hs.radius + 6.0f, 26.0f);
+      if (tmax_x < hs.pos[0] - pad_xz || tmin_x > hs.pos[0] + pad_xz || tmax_z < hs.pos[2] - pad_xz ||
+          tmin_z > hs.pos[2] + pad_xz || tmax_y < hs.pos[1] - pad_lo || tmin_y > hs.pos[1] + pad_hi)
+        continue;
+      near_keys.clear();
+      for (const auto& td : touched) {
+        if (td.b[3] < hs.pos[0] - pad_xz || td.b[0] > hs.pos[0] + pad_xz || td.b[5] < hs.pos[2] - pad_xz ||
+            td.b[2] > hs.pos[2] + pad_xz || td.b[4] < hs.pos[1] - pad_lo || td.b[1] > hs.pos[1] + pad_hi)
+          continue;
+        near_keys.push_back(td.key);
+      }
+      if (!near_keys.empty())
+        apply_hide_sphere(hs, near_keys, draw_bounds, by_draw_key, lookup_index_base, queue_zero, true);
+    }
+    if (!active_hidden_oids.empty()) {
+      for (const auto& td : touched) {
+        for (auto& sp : *td.spans) {
+          if (sp.hidden || sp.world_oid == 0xFFFFFFFFu) continue;
+          if (!std::binary_search(active_hidden_oids.begin(), active_hidden_oids.end(), sp.world_oid)) continue;
+          sp.hidden = true;
+          queue_zero(td.idx_base + sp.rel_index_offset, sp.index_count);
+          hidden_oid_origins.push_back({sp.gx, sp.gy, sp.gz});
+        }
+      }
+    }
   }
+}
+
+size_t SmashHideTracker::sync_hidden_oids(
+    const std::vector<uint32_t>& sorted_oids, const std::vector<uint64_t>& resident_draw_keys,
+    const std::function<bool(uint64_t, uint32_t&)>& lookup_index_base,
+    const std::function<void(uint32_t, uint32_t)>& queue_zero,
+    const std::function<void(uint32_t, const std::vector<uint32_t>&)>& queue_restore) {
+  active_hidden_oids = sorted_oids;
+  hidden_oid_origins.clear();
+  if (resident_draw_keys.empty()) return 0;
+  std::unordered_set<uint64_t> visited;
+  visited.reserve(resident_draw_keys.size() * 2 + 8);
+  size_t changed = 0;
+  for (uint64_t key : resident_draw_keys) {
+    if (!visited.insert(key).second) continue;
+    auto it = by_draw_key.find(key);
+    uint32_t idx_base = 0;
+    if (it == by_draw_key.end() || !lookup_index_base(key, idx_base)) continue;
+    for (auto& sp : it->second) {
+      if (sp.world_oid == 0xFFFFFFFFu) continue;
+      const bool want_hidden = !active_hidden_oids.empty() &&
+                               std::binary_search(active_hidden_oids.begin(), active_hidden_oids.end(), sp.world_oid);
+      if (want_hidden) hidden_oid_origins.push_back({sp.gx, sp.gy, sp.gz});
+      if (want_hidden && !sp.hidden) {
+        sp.hidden = true;
+        queue_zero(idx_base + sp.rel_index_offset, sp.index_count);
+        ++changed;
+      } else if (!want_hidden && sp.hidden) {
+        sp.hidden = false;
+        if (!sp.saved_indices.empty()) queue_restore(idx_base + sp.rel_index_offset, sp.saved_indices);
+        ++changed;
+      }
+    }
+  }
+  return changed;
 }
 
 size_t SmashHideTracker::hide_near(const std::array<float, 3>& game_pos, float radius_m, bool persistent,
@@ -532,14 +584,13 @@ size_t SmashHideTracker::hide_near(const std::array<float, 3>& game_pos, float r
   if (active_spheres.size() > 2048) {
     // Only prune oldest non-persistent spheres so broken discount signs are never evicted.
     size_t to_remove = 512;
-    active_spheres.erase(
-        std::remove_if(active_spheres.begin(), active_spheres.end(),
-                       [&](const HiddenSphereRec& hs) {
-                         if (hs.persistent || to_remove == 0) return false;
-                         --to_remove;
-                         return true;
-                       }),
-        active_spheres.end());
+    active_spheres.erase(std::remove_if(active_spheres.begin(), active_spheres.end(),
+                                        [&](const HiddenSphereRec& hs) {
+                                          if (hs.persistent || to_remove == 0) return false;
+                                          --to_remove;
+                                          return true;
+                                        }),
+                         active_spheres.end());
     sphere_idx = active_spheres.size() - 1;
   }
   if (resident_draw_keys.empty()) return 0;
@@ -571,51 +622,41 @@ size_t SmashHideTracker::unhide_near(const std::array<float, 3>& game_pos, float
   const float r = std::max(0.5f, radius_m);
 
   // Protect persistent spheres (smashed discount signs) unless explicitly requested (e.g. Rewind).
-  active_spheres.erase(
-      std::remove_if(active_spheres.begin(), active_spheres.end(),
-                     [&](const HiddenSphereRec& hs) {
-                       if (hs.persistent && !include_persistent) return false;
-                       if (rmb_member_filter != -1 && hs.rmb_member_filter != rmb_member_filter) return false;
-                       const float dx = hs.pos[0] - game_pos[0];
-                       const float dy = hs.pos[1] - game_pos[1];
-                       const float dz = hs.pos[2] - game_pos[2];
-                       return (dx * dx + dz * dz <= r * r) && (std::fabs(dy) <= r + 1.6f);
-                     }),
-      active_spheres.end());
+  active_spheres.erase(std::remove_if(active_spheres.begin(), active_spheres.end(),
+                                      [&](const HiddenSphereRec& hs) {
+                                        if (hs.persistent && !include_persistent) return false;
+                                        if (rmb_member_filter != -1 && hs.rmb_member_filter != rmb_member_filter)
+                                          return false;
+                                        const float dx = hs.pos[0] - game_pos[0];
+                                        const float dy = hs.pos[1] - game_pos[1];
+                                        const float dz = hs.pos[2] - game_pos[2];
+                                        return (dx * dx + dz * dz <= r * r) && (std::fabs(dy) <= r + 1.6f);
+                                      }),
+                       active_spheres.end());
 
   if (resident_draw_keys.empty()) return 0;
-
-  const float pad_xz = std::max(r, 4.0f) + 1.5f;
-  const float pad_y_lo = std::max(r + 3.0f, 5.0f);
-  const float pad_y_hi = std::max(r + 6.0f, 26.0f);
-
+  const float pad_xz = std::max(r, 4.0f) + 1.5f, pad_y_lo = std::max(r + 3.0f, 5.0f),
+              pad_y_hi = std::max(r + 6.0f, 26.0f);
   std::unordered_set<uint64_t> visited;
   visited.reserve(resident_draw_keys.size() * 2 + 8);
   size_t restored_spans = 0;
-
   for (uint64_t key : resident_draw_keys) {
-    if (!visited.insert(key).second) continue;
-    if (!draw_bounds_overlaps(draw_bounds, key, game_pos, pad_xz, pad_y_lo, pad_y_hi)) continue;
+    if (!visited.insert(key).second || !draw_bounds_overlaps(draw_bounds, key, game_pos, pad_xz, pad_y_lo, pad_y_hi))
+      continue;
     auto it = by_draw_key.find(key);
-    if (it == by_draw_key.end()) continue;
     uint32_t idx_base = 0;
-    if (!lookup_index_base(key, idx_base)) continue;
+    if (it == by_draw_key.end() || !lookup_index_base(key, idx_base)) continue;
     for (auto& sp : it->second) {
-      if (!sp.hidden) continue;
-      if (!prop_span_matches_origin(sp, game_pos, r, include_persistent) &&
-          !prop_span_matches_aabb_fallback(sp, game_pos, r)) {
+      if (!sp.hidden || (!prop_span_matches_origin(sp, game_pos, r, include_persistent) &&
+                         !prop_span_matches_aabb_fallback(sp, game_pos, r)))
         continue;
-      }
-      // Never restore a span that still matches any remaining active sphere
-      // (such as a persistent discount sign or an adjacent still-broken prop's companion).
       bool still_hidden = false;
       for (const auto& hs : active_spheres) {
         if (hs.rmb_member_filter >= 0 && sp.rmb_member != hs.rmb_member_filter) continue;
         if (hs.rmb_member_filter == -2 && !(sp.rmb_member == 6380 || sp.rmb_member == 6381 || sp.rmb_member == 6382 ||
                                             sp.rmb_member == 6383 || sp.rmb_member == 6384 || sp.rmb_member == 6431 ||
-                                            sp.rmb_member == 6473 || sp.rmb_member == 6640 || sp.rmb_member == 6647)) {
+                                            sp.rmb_member == 6473 || sp.rmb_member == 6640 || sp.rmb_member == 6647))
           continue;
-        }
         if (prop_span_matches_origin(sp, hs.pos, hs.radius, hs.wide_origin || hs.persistent) ||
             (hs.origin_matched && prop_span_matches_colocated_compact(sp, hs.pos)) ||
             ((hs.used_aabb_fallback || hs.persistent || hs.wide_origin) &&
@@ -633,8 +674,8 @@ size_t SmashHideTracker::unhide_near(const std::array<float, 3>& game_pos, float
   return restored_spans;
 }
 
-bool SmashHideTracker::box_overlaps_persistent_sphere(const float box_min[3], const float box_max[3],
-                                                      double origin_x, double origin_z) const {
+bool SmashHideTracker::box_overlaps_persistent_sphere(const float box_min[3], const float box_max[3], double origin_x,
+                                                      double origin_z) const {
   for (const auto& hs : active_spheres) {
     if (!hs.persistent) continue;
     const float sx = float(double(hs.pos[0]) - origin_x);
@@ -650,29 +691,51 @@ bool SmashHideTracker::box_overlaps_persistent_sphere(const float box_min[3], co
 }
 
 bool SmashHideTracker::point_hidden_xz(float gx, float gy, float gz, float pad_m) const {
-  if (active_spheres.empty()) return false;
+  if (active_spheres.empty() && hidden_oid_origins.empty()) return false;
   const float r = std::max(0.5f, pad_m);
   const float r2 = r * r;
-  for (const auto& hs : active_spheres) {
-    const float dx = gx - hs.pos[0];
-    const float dz = gz - hs.pos[2];
-    if (dx * dx + dz * dz > r2) continue;
-    // Tall floodlight / lamp heads sit up to ~24 m above the pole base origin.
-    const float dy = gy - hs.pos[1];
-    if (dy >= -1.5f && dy <= 26.0f) return true;
-  }
+  auto hits = [&](const std::array<float, 3>& p) {
+    const float dx = gx - p[0], dy = gy - p[1], dz = gz - p[2];
+    return (dx * dx + dz * dz <= r2) && dy >= -1.5f && dy <= 26.0f;
+  };
+  for (const auto& hs : active_spheres)
+    if (hits(hs.pos)) return true;
+  for (const auto& p : hidden_oid_origins)
+    if (hits(p)) return true;
   return false;
 }
 
 void sort_draw_table(std::vector<DrawGpu>& rows) {
-  auto tier = [](float far_lvl) -> uint32_t { return (far_lvl < 0.5f) ? 0u : ((far_lvl < 1.5f) ? 1u : 2u); };
-  std::sort(rows.begin(), rows.end(), [&](const DrawGpu& a, const DrawGpu& b) {
-    if (a.draw[3] != b.draw[3]) return a.draw[3] < b.draw[3];
-    const uint32_t ta = tier(a.params[2]), tb = tier(b.params[2]);
-    if (ta != tb) return ta < tb;
-    if (a.params[1] != b.params[1]) return a.params[1] < b.params[1];
-    return a.tex0[0] < b.tex0[0];
-  });
+  if (rows.size() <= 1u) return;
+  constexpr uint32_t kBuckets = kBatchCount * 4u;
+  struct RowKey {
+    uint32_t bt, tex, idx;
+    float flags;
+  };
+  thread_local std::vector<RowKey> raw, keys;
+  thread_local std::vector<DrawGpu> tmp;
+  std::array<uint32_t, kBuckets> counts{}, offsets{};
+  raw.resize(rows.size()), keys.resize(rows.size());
+  for (uint32_t i = 0u; i < uint32_t(rows.size()); ++i) {
+    const auto& r = rows[i];
+    const uint32_t t = (r.params[2] < 0.5f) ? 0u : ((r.params[2] < 1.5f) ? 1u : 2u);
+    const uint32_t bt = std::min<uint32_t>((r.draw[3] << 2u) | t, kBuckets - 1u);
+    raw[i] = {bt, r.tex0[0], i, r.params[1]};
+    ++counts[bt];
+  }
+  uint32_t running = 0u;
+  for (uint32_t b = 0u; b < kBuckets; ++b) offsets[b] = running, running += counts[b];
+  auto write_pos = offsets;
+  for (const RowKey& rk : raw) keys[write_pos[rk.bt]++] = rk;
+  auto cmp = [](const RowKey& a, const RowKey& b) {
+    return (a.flags != b.flags) ? (a.flags < b.flags) : (a.tex < b.tex);
+  };
+  for (uint32_t b = 0u; b < kBuckets; ++b) {
+    if (counts[b] > 1u) std::sort(keys.begin() + offsets[b], keys.begin() + offsets[b] + counts[b], cmp);
+  }
+  tmp.resize(rows.size());
+  for (size_t i = 0u; i < keys.size(); ++i) tmp[i] = rows[keys[i].idx];
+  rows.swap(tmp);
 }
 
 }  // namespace carview::gpuworld

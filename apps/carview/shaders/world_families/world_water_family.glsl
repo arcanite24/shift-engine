@@ -1,0 +1,126 @@
+// Retail FH1 LAKE_ANIM_NORM_OPAC_REFL_3 water family.
+#ifndef OPAQUE_NO_DISCARD
+vec4 eval_world_water_family(uint blend, uint flags, WorldMaterialGpu wmat, uint wmf, vec3 up, vec3 sun, vec3 view,
+                             vec3 n_geom, highp float eye_dist, vec3 sun_col, vec3 sky_col, vec3 gnd_col,
+                             float shadow_scale, highp vec2 uv0_dx_quad, highp vec2 uv0_dy_quad) {
+    highp float t_sec = frame.env_basis_x.w;
+    highp vec2 wp = v_uv2;
+    vec3 t_hat;
+    if (abs(v_tangent.w) > 0.5) {
+      vec3 tp = v_tangent.xyz - n_geom * dot(v_tangent.xyz, n_geom);
+      t_hat = dot(tp, tp) > 1e-4 ? normalize(tp) : normalize(frame.env_basis_x.xyz);
+    } else {
+      vec3 t_x = normalize(frame.env_basis_x.xyz);
+      vec3 t_proj = t_x - n_geom * dot(t_x, n_geom);
+      t_hat = dot(t_proj, t_proj) > 1e-4 ? normalize(t_proj) : normalize(frame.env_basis_z.xyz);
+    }
+    vec3 b_hat = normalize(cross(n_geom, t_hat));
+
+    bool has_wc = (wmf & kWmfHasWaterConst) != 0u;
+    vec4 wc0 = has_wc ? vec4(wmat.c0) : vec4(1.0, 1.0, 0.85, 1.0);
+    vec3 wc1 = has_wc ? vec3(wmat.c1.rgb) : (frame.mat_water_deep.w > 0.5 ? frame.mat_water_deep.rgb : vec3(0.002, 0.005, 0.008));
+    vec3 wc2 = has_wc ? vec3(wmat.c2.rgb) : (frame.mat_water_deep.w > 0.5 ? frame.mat_water_shallow.rgb : vec3(0.045, 0.065, 0.070));
+    highp vec4 wc3 = has_wc ? wmat.c3 : vec4(65.0, 0.10, 50.0, 0.010);
+    highp vec4 wc4 = has_wc ? wmat.c4 : vec4(0.10, 30.0, 0.015, 0.10);
+
+    bool has_authored_flow_uv = (length(uv0_dx_quad) + length(uv0_dy_quad)) > 1e-5;
+    vec3 nw = n_geom;
+    if ((flags & kFlagNormalMap) != 0u) {
+      highp vec2 wuv_a = has_authored_flow_uv ? (v_uv0 * wc3.z + t_sec * vec2(wc3.y, wc3.w))
+                                              : (wp * 0.145 + t_sec * vec2(wc3.y, wc3.w));
+      highp vec2 wuv_b = has_authored_flow_uv ? (v_uv0 * wc4.y + t_sec * vec2(wc4.x, wc4.z))
+                                              : (wp * 0.090 + t_sec * vec2(wc4.x, wc4.z));
+      vec2 na = texture(normal_map, wuv_a).xy;
+      vec2 nb = ((wmf & kWmfWaterNormalB) != 0u) ? texture(layer_b, wuv_b).xy : texture(normal_map, wuv_b).xy;
+      vec2 nm = water_overlay(na, nb);
+      vec2 t_xy = 2.0 * nm - 1.0;
+      float t_zn = sqrt(max(1.0 - dot(t_xy, t_xy), 0.0));
+      vec3 n_ts = normalize(-t_hat * t_xy.x + b_hat * t_xy.y + n_geom * t_zn);
+      nw = normalize(mix(n_geom, n_ts, clamp(wc4.w, 0.02, 1.0)));
+    } else {
+      highp float s0 = dot(wp, vec2(0.82, 0.28)) - t_sec * 1.25;
+      highp float s1 = dot(wp, vec2(-0.44, 1.18)) - t_sec * 1.65;
+      vec2 grad = vec2(0.82 * cos(s0) * 0.08 - 0.44 * cos(s1) * 0.06,
+                       0.28 * cos(s0) * 0.08 + 1.18 * cos(s1) * 0.06);
+      nw = normalize(n_geom + (t_hat * grad.x + b_hat * grad.y));
+    }
+
+    float om_w = clamp(1.0 - abs(dot(view, nw)), 0.0, 1.0);
+    float fresnel = clamp(wc0.y * om_w, 0.0, 1.0);
+    vec3 r_dir = reflect(-view, nw);
+    float r_up = dot(r_dir, up);
+    if (r_up < 0.04) r_dir = normalize(r_dir + up * (0.04 - r_up));
+    vec3 sky_refl = sanitize_hdr(sky_colour(r_dir, up, sun), 32.0);
+    vec3 refl;
+    if ((wmf & kWmfWaterCube) != 0u && wmat.meta.y > 0u) {
+      refl = sanitize_hdr(sample_world_cubemap(wmat.meta.y, render_to_game_dir(r_dir), 0.0), 32.0);
+    } else if (frame.shadow_far_bias.z > 0.5) {
+      refl = max(sanitize_hdr(textureLod(environment, render_to_game_dir(r_dir), 0.25).rgb, 32.0), sky_refl * 0.54);
+    } else {
+      refl = sky_refl;
+    }
+
+    vec3 amb_w = 0.7 * sky_col + 0.3 * gnd_col;
+    vec3 e_lit = clamp(amb_w + sun_col, vec3(0.0), vec3(1.0));
+    vec3 c_body = mix(wc1, wc2, fresnel);
+    vec3 c_base = e_lit * (c_body + refl * (fresnel * clamp(wc0.z, 0.05, 4.0)));
+
+    float sun_above = smoothstep(-0.04, 0.14, dot(up, sun));
+    vec3 h_w = safe_half_vec(view, sun);
+    highp float nh = clamp(dot(nw, h_w), 0.0, 1.0);
+    float shade_w = (shadow_scale > 0.001) ? mix(1.0, sun_shadow_pcf(v_position, n_geom), shadow_scale) : 1.0;
+    highp float spec_exp = clamp(wc3.x, 1.0, 128.0) * 20.0;
+    vec3 spec_col = sun_col * float(safe_spec_pow_hp(nh, spec_exp)) * (0.2 * fresnel * max(wc0.w, 0.0) * 8.0) * shade_w * sun_above;
+    vec3 w_col = c_base * clamp(wc0.x, 0.25, 3.0) + spec_col;
+
+    // Night vehicle headlight illumination & wave specular shimmer on water surfaces (WLD-15).
+    int hl_cap_w = kMobileFast ? 4 : 24;
+    int hl_count_w = min(int(headlights.count_night.x + 0.5), hl_cap_w);
+    mediump float hl_night_w = headlights.count_night.y;
+    if (!kEnvProbe && hl_count_w > 0 && hl_night_w > (kMobileFast ? 0.02 : 0.004) &&
+        (!kMobileFast || eye_dist < 110.0)) {
+      mediump vec3 hl_w_sum = vec3(0.0);
+      for (int i = 0; i < hl_count_w; ++i) {
+        highp vec3 origin = headlights.beams[i].origin_range.xyz;
+        highp float range = headlights.beams[i].origin_range.w;
+        highp vec3 to_p = v_position - origin;
+        highp float d2 = dot(to_p, to_p);
+        if (d2 >= range * range || d2 < 0.04) continue;
+        highp vec3 bdir = headlights.beams[i].dir_power.xyz;
+        if (dot(to_p, bdir) <= 0.15) continue;
+        highp vec4 c = headlights.beams[i].proj * vec4(v_position, 1.0);
+        if (c.w <= 0.05) continue;
+        highp vec2 buv = c.xy / c.w * 0.5 + 0.5;
+        if (buv.x <= 0.0 || buv.x >= 1.0 || buv.y <= 0.0 || buv.y >= 1.0) continue;
+        vec4 ck = texture(headlight_cookie, buv);
+        float pattern = max(max(ck.r, ck.g), ck.b) * max(ck.a, 0.25);
+        highp float dist = sqrt(d2);
+        float att = pow(clamp(1.0 - dist / range, 0.0, 1.0), 1.35);
+        float edge = smoothstep(0.0, 0.08, buv.x) * (1.0 - smoothstep(0.92, 1.0, buv.x)) *
+                     smoothstep(0.0, 0.08, buv.y) * (1.0 - smoothstep(0.92, 1.0, buv.y));
+        vec3 l_w = vec3(-to_p / dist);
+        float nl_hl = max(dot(nw, l_w), 0.0);
+        float facing = smoothstep(-0.05, 0.02, dot(n_geom, l_w)) * mix(0.28, 1.0, nl_hl);
+        vec3 h_hl = safe_half_vec(view, l_w);
+        float spec_hl = float(safe_spec_pow(dot(nw, h_hl), 48.0)) * 0.65;
+        vec3 beam_c = headlights.beams[i].color.rgb * (pattern * att * edge * headlights.beams[i].dir_power.w);
+        hl_w_sum += beam_c * (vec3(0.08, 0.14, 0.15) * facing + vec3(spec_hl) * (0.35 + 0.65 * fresnel));
+      }
+      w_col += hl_w_sum * hl_night_w;
+    }
+
+    w_col *= draw.up.w;
+    w_col = apply_haze(w_col, v_position, up, sun);
+    vec3 w_enc = out_rgb(w_col);
+    // Shoreline alpha: mix(COLOR0.g, 1.0, F), guarding UV-less default-white fallback meshes.
+    bool is_fallback_water = !has_authored_flow_uv && v_colour.r > 0.995 && v_colour.g > 0.995 &&
+                             v_colour.b > 0.995 && v_colour.a > 0.995;
+    float base_opac = is_fallback_water ? 0.72 : clamp(v_colour.g, 0.0, 1.0);
+    float wa = clamp(mix(base_opac, 1.0, fresnel), 0.0, 1.0);
+#ifndef OPAQUE_NO_DISCARD
+    if (blend == kAlpha && wa < 0.004) discard;
+#endif
+    out_color = blend == kAlpha ? vec4(w_enc * wa, wa) : vec4(w_enc, 1.0);
+  return blend == kAlpha ? vec4(w_enc * wa, wa) : vec4(w_enc, 1.0);
+}
+#endif

@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <vector>
 
+#include "forzatech_transition_smoothing.h"
 #include "render/scene_host.h"
 #include "renderer.h"
 #include "shift/vfs/vfs.h"
@@ -110,10 +111,10 @@ inline void apply_post_fx_flags_and_motion_blur(const world::TrackPostConfig& pc
 
 inline void sync_fh1_tod_post_settings(const world::TodSystem& tod_system, const world::TodState& tod_state,
                                        const world::PostZoneBlender& zone_blender, bool has_lut, bool is_cockpit,
-                                       bool is_paused, bool is_rewinding, bool is_showroom, bool is_photo_mode,
-                                       uint8_t post_fx_flags, float player_speed_mps, float dt_sec, float shutter_scale,
-                                       float real_time_sec, float near_plane, const float vp[16], float proj00,
-                                       float proj11, carview::PostSettings& ps) {
+                                       float cockpit_exp_blend, bool is_paused, bool is_rewinding, bool is_showroom,
+                                       bool is_photo_mode, uint8_t post_fx_flags, float player_speed_mps, float dt_sec,
+                                       float shutter_scale, float real_time_sec, float near_plane, const float vp[16],
+                                       float proj00, float proj11, carview::PostSettings& ps) {
   const auto& pcfg = tod_system.post_config;
   const float dn = std::clamp(tod_state.day_night_post, 0.0f, 1.0f);
   ps.enabled = true;
@@ -190,22 +191,23 @@ inline void sync_fh1_tod_post_settings(const world::TodSystem& tod_system, const
   // Project SunObjectPos (16.5 deg at 17:40), not directional SunPos (24.3 deg).
   project_sun_to_post(ps, tod_state.sun_object_dir, vp, proj00, proj11, tod_state.is_moon);
   ps.god_rays = (lr_int > 0.005f);
-  // Retail TimeOfDay.xml <lightrays intensity="0.5"/> * LightRaysIntensity.
-  ps.god_ray_strength = 0.50f * lr_int;
+  // Retail R4 #5645 LightRays c33.y = 0.63736 == LightRaysIntensity(0.75) * fwd_dot(0.851) (no extra 0.5x halving).
+  ps.god_ray_strength = lr_int;
   // Retail FH1 Colorado has no synthetic screen-space lens flare pass.
   ps.lens_flare = false;
   ps.lens_flare_strength = 0.0f;
 
   ps.auto_exposure = true;
-  const float* keys = is_cockpit ? pcfg.cockpit_keys : pcfg.exterior_keys;
-  const float* evs = is_cockpit ? pcfg.cockpit_ev : pcfg.exterior_ev;
+  const float cb = std::clamp(cockpit_exp_blend, 0.0f, 1.0f);
   const float ev_min = std::min(pcfg.exposure_min, pcfg.exposure_max);
   const float ev_max = std::max(pcfg.exposure_min, pcfg.exposure_max);
   const float filmic_ev = pcfg.filmic_exposure + dn * (pcfg.filmic_exposure_night - pcfg.filmic_exposure);
   ps.exposure = std::clamp(filmic_ev + cs.exposure_bias, ev_min, ev_max);
   for (int k = 0; k < 4; ++k) {
-    ps.exp_keys[k] = keys[k];
-    ps.exp_ev[k] = std::clamp(evs[k] + ps.exposure, ev_min, ev_max) - ps.exposure;
+    const float key_k = pcfg.exterior_keys[k] + cb * (pcfg.cockpit_keys[k] - pcfg.exterior_keys[k]);
+    const float ev_k = pcfg.exterior_ev[k] + cb * (pcfg.cockpit_ev[k] - pcfg.exterior_ev[k]);
+    ps.exp_keys[k] = key_k;
+    ps.exp_ev[k] = std::clamp(ev_k + ps.exposure, ev_min, ev_max) - ps.exposure;
   }
   ps.adapt_alpha = is_paused ? 0.0f : pcfg.adaptation_alpha(dt_sec);
   apply_post_fx_flags_and_motion_blur(pcfg, is_cockpit, is_paused, is_rewinding, is_showroom, is_photo_mode,
@@ -232,8 +234,8 @@ inline void sync_tod_zone_lut(const world::TodSystem& tod_system, const world::T
                               world::ColorLut16& last_lut_target, int& last_lut_zone, float& last_lut_day,
                               float& last_lut_night, bool& lut_settled, carview::Renderer& renderer) {
   const int zone = tod_system.zones.find_zone(eye_x, eye_z);
-  if (zone != last_lut_zone || zone_teleported || std::fabs(tod_state.day_color_grade - last_lut_day) > 0.01f ||
-      std::fabs(tod_state.night_color_grade - last_lut_night) > 0.01f) {
+  if (zone != last_lut_zone || zone_teleported || std::fabs(tod_state.day_color_grade - last_lut_day) > 0.002f ||
+      std::fabs(tod_state.night_color_grade - last_lut_night) > 0.002f) {
     last_lut_target = world::ColorLut16::blend(tod_system.zones.day_lut_for(zone), tod_system.zones.night_lut_for(zone),
                                                tod_state.day_color_grade, tod_state.night_color_grade);
     if (zone_teleported) {

@@ -42,13 +42,8 @@ struct WorldUploadSlicePlan {
   }
 
   void clear() {
-    vertex_copies.clear();
-    index_copies.clear();
-    vertex_cursor = 0;
-    index_cursor = 0;
-    active = false;
-    all_submitted = true;
-    slices_submitted = 0;
+    vertex_copies.clear(), index_copies.clear(), vertex_cursor = index_cursor = 0;
+    active = false, all_submitted = true, slices_submitted = 0;
   }
 };
 
@@ -81,7 +76,7 @@ inline uint64_t live_upload_budget_bytes() {
 #elif defined(__APPLE__)
   uint64_t budget = 8ull << 20;
 #else
-  uint64_t budget = 6ull << 20;  // 6 MiB/submit keeps 144 Hz graphics queue latency < 0.8 ms
+  uint64_t budget = 2ull << 20;  // 2 MiB/submit keeps 144 Hz graphics queue latency < 0.3 ms
 #endif
   if (const char* e = std::getenv("SHIFT_WORLD_UPLOAD_BUDGET_MB"); e && *e) {
     const long mb = std::atol(e);
@@ -91,14 +86,15 @@ inline uint64_t live_upload_budget_bytes() {
 }
 
 inline uint32_t live_upload_max_regions() {
-  return 256u;
+  return 96u;
 }
 
 // Optional same-family secondary transfer queue for decoupled world copy submits.
+// Defaults ON whenever a real transfer_queue handle is supplied; override with SHIFT_ASYNC_WORLD_TRANSFER=0.
 inline bool use_async_world_transfer(VkQueue transfer_queue) {
   if (transfer_queue == VK_NULL_HANDLE) return false;
-  if (const char* e = std::getenv("SHIFT_ASYNC_WORLD_TRANSFER"); e && *e) return e[0] == '1';
-  return false;
+  if (const char* e = std::getenv("SHIFT_ASYNC_WORLD_TRANSFER"); e && *e) return e[0] != '0';
+  return true;
 }
 
 inline void set_arena_active(const void* key, bool active) {
@@ -166,23 +162,18 @@ inline bool slice_batch(std::vector<WorldGpu::Copy>& src, size_t& cursor, uint64
 // Returns true if everything fit in one slice, false if more slices remain for poll_world().
 inline bool begin_plan(const void* key, std::vector<WorldGpu::Copy>&& all_v, std::vector<WorldGpu::Copy>&& all_i,
                        bool unbounded, std::vector<WorldGpu::Copy>& out_v, std::vector<WorldGpu::Copy>& out_i) {
-  out_v.clear();
-  out_i.clear();
+  out_v.clear(), out_i.clear();
   auto& reg = registry();
   std::lock_guard<std::mutex> lock(reg.mutex);
   auto& p = reg.hosts[key].plan;
   p.clear();
   if (all_v.empty() && all_i.empty()) return true;
   if (unbounded) {
-    out_v = std::move(all_v);
-    out_i = std::move(all_i);
-    p.all_submitted = true;
-    p.slices_submitted = 1u;
+    out_v = std::move(all_v), out_i = std::move(all_i);
+    p.all_submitted = true, p.slices_submitted = 1u;
     return true;
   }
-  p.vertex_copies = std::move(all_v);
-  p.index_copies = std::move(all_i);
-  p.active = true;
+  p.vertex_copies = std::move(all_v), p.index_copies = std::move(all_i), p.active = true;
   uint64_t bytes_left = live_upload_budget_bytes();
   uint32_t regions_left = live_upload_max_regions();
   (void)slice_batch(p.vertex_copies, p.vertex_cursor, bytes_left, regions_left, false, out_v);
@@ -288,7 +279,15 @@ inline void arena_war_barrier(VkCommandBuffer cmd, VkBuffer vertices, VkBuffer i
   VkBufferMemoryBarrier bb[2]{};
   uint32_t n = 0;
   constexpr VkAccessFlags kSrc = VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_INDEX_READ_BIT;
-  auto add = [&](VkBuffer buf) {
+  auto add = [&](VkBuffer buf, const std::vector<WorldGpu::Copy>& copies) {
+    if (copies.empty() || !buf) return;
+    VkDeviceSize lo = copies[0].dst;
+    VkDeviceSize hi = copies[0].dst + copies[0].size;
+    for (size_t i = 1u; i < copies.size(); ++i) {
+      lo = std::min(lo, copies[i].dst);
+      hi = std::max(hi, copies[i].dst + copies[i].size);
+    }
+    if (hi <= lo) return;
     bb[n++] = {VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
                nullptr,
                kSrc,
@@ -296,25 +295,26 @@ inline void arena_war_barrier(VkCommandBuffer cmd, VkBuffer vertices, VkBuffer i
                VK_QUEUE_FAMILY_IGNORED,
                VK_QUEUE_FAMILY_IGNORED,
                buf,
-               0,
-               VK_WHOLE_SIZE};
+               lo,
+               hi - lo};
   };
-  if (!v_copies.empty() && vertices) add(vertices);
-  if (!i_copies.empty() && indices) add(indices);
+  add(vertices, v_copies);
+  add(indices, i_copies);
   if (n > 0)
     vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_VERTEX_INPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, n, bb,
                          0, nullptr);
 }
 
 template <typename DrawList, typename ContainsFn>
-inline void sync_live_keys(const void* key, const DrawList& draws, ContainsFn&& contains_fn) {
+inline std::shared_ptr<const std::unordered_set<uint64_t>> sync_live_keys(const void* key, const DrawList& draws,
+                                                                          ContainsFn&& contains_fn) {
   uint64_t cur_gen = 0;
   {
     auto& reg = registry();
     std::lock_guard<std::mutex> lock(reg.mutex);
     const auto& h = reg.hosts[key];
     cur_gen = h.gens.content_gen;
-    if (h.live_keys && h.live_keys_gen == cur_gen) return;
+    if (h.live_keys && h.live_keys_gen == cur_gen) return {};
   }
   auto keys = std::make_shared<std::unordered_set<uint64_t>>();
   keys->reserve(draws.size() * 2u + 16u);
@@ -331,6 +331,7 @@ inline void sync_live_keys(const void* key, const DrawList& draws, ContainsFn&& 
     h.live_keys = std::move(keys);
     h.live_keys_gen = cur_gen;
   }
+  return old;
 }
 
 inline std::shared_ptr<const std::unordered_set<uint64_t>> live_keys(const void* key) {
@@ -340,7 +341,7 @@ inline std::shared_ptr<const std::unordered_set<uint64_t>> live_keys(const void*
   return it == reg.hosts.end() ? nullptr : it->second.live_keys;
 }
 
-inline void clear_live_keys(const void* key) {
+inline std::shared_ptr<const std::unordered_set<uint64_t>> clear_live_keys(const void* key) {
   std::shared_ptr<const std::unordered_set<uint64_t>> old;
   {
     auto& reg = registry();
@@ -350,6 +351,7 @@ inline void clear_live_keys(const void* key) {
       it->second.live_keys_gen = UINT64_MAX;
     }
   }
+  return old;
 }
 
 inline void set_priority_textures(const void* key, std::span<const uint32_t> records) {

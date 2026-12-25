@@ -5,6 +5,7 @@
 #include <array>
 #include <cstdint>
 #include <deque>
+#include <mutex>
 #include <span>
 #include <string>
 #include <string_view>
@@ -34,7 +35,8 @@ class Ui4VkRenderer {
   Ui4VkRenderer& operator=(const Ui4VkRenderer&) = delete;
 
   bool init(VkDevice device, VkPhysicalDevice phys, VmaAllocator_T* allocator, VkQueue queue, uint32_t queue_family,
-            VkFormat color_format, std::string& error);
+            VkFormat color_format, std::string& error, std::mutex* queue_mutex = nullptr,
+            const class Renderer* renderer_key = nullptr);
   void shutdown();
   bool is_initialized() const { return initialized_; }
 
@@ -125,6 +127,8 @@ class Ui4VkRenderer {
   VmaAllocator_T* allocator_ = nullptr;
   VkQueue queue_ = VK_NULL_HANDLE;
   uint32_t queue_family_ = 0;
+  std::mutex* queue_mutex_ = nullptr;
+  const class Renderer* renderer_key_ = nullptr;
   VkCommandPool upload_pool_ = VK_NULL_HANDLE;
 
   VkFormat color_format_ = VK_FORMAT_R8G8B8A8_UNORM;

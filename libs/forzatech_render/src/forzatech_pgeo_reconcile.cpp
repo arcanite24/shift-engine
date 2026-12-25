@@ -8,6 +8,8 @@
 #include <functional>
 #include <initializer_list>
 #include <string>
+#include <string_view>
+#include <unordered_map>
 #include <unordered_set>
 
 #include "shift/core/string_utils.h"
@@ -16,30 +18,53 @@ namespace shift::forzatech_render {
 
 namespace {
 
-void compute_submesh_union_bounds(const world::AnimatedPgeoObject& obj, std::array<float, 3>& out_min,
-                                  std::array<float, 3>& out_max) {
-  out_min = {1e9f, 1e9f, 1e9f};
-  out_max = {-1e9f, -1e9f, -1e9f};
+struct CachedPgeoMeta {
+  float cx = 0.0f, cy = 0.0f, cz = 0.0f;
+  float c_len = 0.0f;
+  float height = 1.0f;
+  uint64_t name_hash = 0u;
+};
+
+const CachedPgeoMeta& cached_pgeo_meta(const world::AnimatedPgeoObject& obj) {
+  thread_local std::unordered_map<const world::AnimatedPgeoObject*, CachedPgeoMeta> meta_cache;
+  if (const auto it = meta_cache.find(&obj); it != meta_cache.end()) return it->second;
+  std::array<float, 3> vmin{1e9f, 1e9f, 1e9f};
+  std::array<float, 3> vmax{-1e9f, -1e9f, -1e9f};
   bool any = false;
   for (const auto& sm : obj.submeshes) {
     if (sm.vertices.empty()) continue;
     any = true;
     for (int a = 0; a < 3; ++a) {
-      out_min[size_t(a)] = std::min(out_min[size_t(a)], sm.box_min[size_t(a)]);
-      out_max[size_t(a)] = std::max(out_max[size_t(a)], sm.box_max[size_t(a)]);
+      vmin[size_t(a)] = std::min(vmin[size_t(a)], sm.box_min[size_t(a)]);
+      vmax[size_t(a)] = std::max(vmax[size_t(a)], sm.box_max[size_t(a)]);
     }
   }
   if (!any) {
-    out_min = {0.0f, 0.0f, 0.0f};
-    out_max = {0.0f, 1.0f, 0.0f};
+    vmin = {0.0f, 0.0f, 0.0f};
+    vmax = {0.0f, 1.0f, 0.0f};
   }
+  CachedPgeoMeta m{};
+  m.cx = 0.5f * (vmin[0] + vmax[0]);
+  m.cy = 0.5f * (vmin[1] + vmax[1]);
+  m.cz = 0.5f * (vmin[2] + vmax[2]);
+  m.c_len = std::sqrt(m.cx * m.cx + m.cy * m.cy + m.cz * m.cz);
+  m.height = std::max(vmax[1] - vmin[1], 1.0f);
+  uint64_t h = 14695981039346656037ull;
+  for (unsigned char c : obj.name) {
+    h ^= uint64_t(c);
+    h *= 1099511628211ull;
+  }
+  m.name_hash = h;
+  if (meta_cache.size() > 1024u) meta_cache.clear();
+  return meta_cache.emplace(&obj, m).first->second;
 }
 
 void emit_runtime_pgeo_quat(const world::AnimatedPgeoObject* obj, double px, double py, double pz,
                             const float quat_xyzw[4], float scale, const std::array<uint8_t, 3>& rgb, bool is_beam,
                             uint64_t vkey_base, float real_t, std::vector<world::AnimatedPgeoInstance>& out,
                             int32_t filter_mesh_group = -1, bool exact_xform = false,
-                            const float* affine_basis_3x3 = nullptr, uint64_t instance_id = 0u) {
+                            const float* affine_basis_3x3 = nullptr, uint64_t instance_id = 0u,
+                            const void* skin_bones = nullptr, uint16_t skin_bone_count = 0u) {
   if (!obj || obj->submeshes.empty()) return;
   float m00, m10, m20, m01, m11, m21, m02, m12, m22;
   if (affine_basis_3x3) {
@@ -80,13 +105,11 @@ void emit_runtime_pgeo_quat(const world::AnimatedPgeoObject* obj, double px, dou
     m22 = (1.0f - 2.0f * (xx + yy)) * scale;
   }
 
-  std::array<float, 3> vmin{}, vmax{};
-  compute_submesh_union_bounds(*obj, vmin, vmax);
-  const float vtx_cx = 0.5f * (vmin[0] + vmax[0]);
-  const float vtx_cy = 0.5f * (vmin[1] + vmax[1]);
-  const float vtx_cz = 0.5f * (vmin[2] + vmax[2]);
-  const float vtx_c_len = std::sqrt(vtx_cx * vtx_cx + vtx_cy * vtx_cy + vtx_cz * vtx_cz);
-  const float vtx_h = std::max(vmax[1] - vmin[1], 1.0f);
+  const CachedPgeoMeta& meta = cached_pgeo_meta(*obj);
+  const float vtx_cx = meta.cx, vtx_cy = meta.cy, vtx_cz = meta.cz;
+  const float vtx_c_len = meta.c_len;
+  const float vtx_h = meta.height;
+  const float pulse_val = 0.88f + 0.12f * std::sin(real_t * 6.0f);
 
   double tx = px, ty = py, tz = pz;
   if (!is_beam && !exact_xform && vtx_c_len > 10.0f) {
@@ -118,12 +141,15 @@ void emit_runtime_pgeo_quat(const world::AnimatedPgeoObject* obj, double px, dou
     inst.accent_rgb = rgb;
     inst.bounds_center = {0.0f, 0.0f, 0.0f};
     inst.bounds_height = vtx_h;
-    inst.pulse = 0.88f + 0.12f * std::sin(real_t * 6.0f);
+    inst.pulse = pulse_val;
     inst.category = is_beam ? world::AnimatedPgeoCategory::kStageLight : obj->category;
-    inst.is_stage_light_beam =
-        is_beam || (obj->category == world::AnimatedPgeoCategory::kStageLight && obj->submeshes[si].alpha_blend);
+    inst.is_stage_light_beam = is_beam || obj->submeshes[si].additive_beam;
     inst.variant_key = vkey_base ^ uint64_t(si);
     inst.instance_id = instance_id;
+    if (obj->submeshes[si].is_skinned && skin_bones && skin_bone_count > 0u) {
+      inst.skin_bones = skin_bones;
+      inst.skin_bone_count = skin_bone_count;
+    }
     out.push_back(inst);
   }
 }
@@ -136,14 +162,99 @@ const world::AnimatedPgeoObject* find_pgeo_candidates(const world::SpectatorCata
   return nullptr;
 }
 
-uint64_t fnv1a_64(const std::string& s) {
-  uint64_t h = 14695981039346656037ull;
-  for (unsigned char c : s) {
-    h ^= uint64_t(c);
-    h *= 1099511628211ull;
+struct SvHash {
+  using is_transparent = void;
+  size_t operator()(std::string_view s) const noexcept { return std::hash<std::string_view>{}(s); }
+  size_t operator()(const std::string& s) const noexcept { return std::hash<std::string_view>{}(s); }
+};
+struct SvEq {
+  using is_transparent = void;
+  bool operator()(std::string_view a, std::string_view b) const noexcept { return a == b; }
+};
+
+struct PgeoLookupCache {
+  const world::AnimatedPgeoObject* data_ptr = nullptr;
+  size_t count = 0u;
+  std::unordered_map<std::string, const world::AnimatedPgeoObject*, SvHash, SvEq> exact;
+  std::unordered_map<std::string, const world::AnimatedPgeoObject*, SvHash, SvEq> query_memo;
+
+  void sync(const world::SpectatorCatalog& cat) {
+    const auto* ptr = cat.pgeo_objects.data();
+    const size_t n = cat.pgeo_objects.size();
+    if (ptr == data_ptr && n == count) return;
+    data_ptr = ptr;
+    count = n;
+    exact.clear();
+    query_memo.clear();
+    exact.reserve(n * 2u + 8u);
+    auto add_key = [&](const std::string& raw, const world::AnimatedPgeoObject* obj) {
+      if (raw.empty() || obj->submeshes.empty()) return;
+      std::string lo = raw;
+      for (char& c : lo) c = (c >= 'A' && c <= 'Z') ? char(c + ('a' - 'A')) : c;
+      exact.emplace(std::move(lo), obj);
+    };
+    for (const auto& obj : cat.pgeo_objects) {
+      add_key(obj.name, &obj);
+      add_key(obj.file_stem, &obj);
+    }
   }
-  return h;
-}
+
+  const world::AnimatedPgeoObject* resolve(const world::SpectatorCatalog& cat, std::string_view clean) {
+    sync(cat);
+    char stack_buf[128];
+    std::string heap_buf;
+    std::string_view lo;
+    if (clean.size() <= sizeof(stack_buf)) {
+      for (size_t i = 0; i < clean.size(); ++i) {
+        const char c = clean[i];
+        stack_buf[i] = (c >= 'A' && c <= 'Z') ? char(c + ('a' - 'A')) : c;
+      }
+      lo = std::string_view(stack_buf, clean.size());
+    } else {
+      heap_buf.assign(clean);
+      for (char& c : heap_buf) c = (c >= 'A' && c <= 'Z') ? char(c + ('a' - 'A')) : c;
+      lo = heap_buf;
+    }
+    if (const auto it = exact.find(lo); it != exact.end()) return it->second;
+    if (lo.size() > 5u && lo.substr(0u, 5u) == "anim_") {
+      std::string_view stripped = lo.substr(5u);
+      if (const auto it = exact.find(stripped); it != exact.end()) return it->second;
+      while (!stripped.empty() && stripped.back() >= '0' && stripped.back() <= '9') {
+        stripped.remove_suffix(1u);
+        if (const auto it = exact.find(stripped); it != exact.end()) return it->second;
+      }
+    }
+    if (const auto it = query_memo.find(lo); it != query_memo.end()) return it->second;
+    const std::string key(lo);
+    const auto* obj = cat.find_pgeo(key);
+    const auto* valid = (obj && !obj->submeshes.empty()) ? obj : nullptr;
+    query_memo.emplace(key, valid);
+    return valid;
+  }
+};
+
+struct CheckpointHeightCache {
+  const drive::Ground* ground = nullptr;
+  std::unordered_map<uint64_t, double> heights;
+
+  double resolve(const drive::Ground* g, double x, double z) {
+    if (!g) return 0.0;
+    if (g != ground) {
+      ground = g;
+      heights.clear();
+    }
+    const uint64_t kx = static_cast<uint64_t>(static_cast<int64_t>(std::llround(x * 4.0)));
+    const uint64_t kz = static_cast<uint64_t>(static_cast<int64_t>(std::llround(z * 4.0)));
+    const uint64_t key = (kx << 32) ^ (kz & 0xFFFFFFFFull);
+    if (const auto it = heights.find(key); it != heights.end()) return it->second;
+    double py = 0.0;
+    drive::Hit h{};
+    if (g->raycast({x, 2000.0, z}, {0.0, -1.0, 0.0}, 4000.0, h)) py = 2000.0 - h.distance;
+    if (heights.size() > 512u) heights.clear();
+    heights.emplace(key, py);
+    return py;
+  }
+};
 
 }  // namespace
 
@@ -154,11 +265,11 @@ const world::AnimatedPgeoObject* resolve_animated_object_pgeo(const world::Spect
   if (ao.pgeo_name[0] != '\0') {
     const void* nul = std::memchr(ao.pgeo_name, '\0', sizeof(ao.pgeo_name));
     const size_t n = nul ? size_t(static_cast<const char*>(nul) - ao.pgeo_name) : sizeof(ao.pgeo_name);
-    std::string clean(ao.pgeo_name, n);
-    if (shift::core::iends_with_ascii(clean, ".pgeo")) clean.resize(clean.size() - 5u);
+    std::string_view clean(ao.pgeo_name, n);
+    if (shift::core::iends_with_ascii(clean, ".pgeo")) clean.remove_suffix(5u);
     if (clean.empty()) return nullptr;
-    const auto* obj = cat.find_pgeo(clean);
-    return (obj && !obj->submeshes.empty()) ? obj : nullptr;
+    thread_local PgeoLookupCache cache;
+    return cache.resolve(cat, clean);
   }
   switch (ao.kind) {
     case 1u:
@@ -181,8 +292,10 @@ void reconcile_runtime_pgeos(const world::SpectatorCatalog& cat, const ShiftFram
     out.clear();
   }
   if (frame.checkpoints && frame.checkpoint_count > 0u) {
-    const auto* cp_obj = cat.find_pgeo("anim_gply_laser_checkpoint");
-    const auto* fin_obj = cat.find_pgeo("anim_gply_final_laser");
+    thread_local PgeoLookupCache cp_cache;
+    thread_local CheckpointHeightCache cp_heights;
+    const auto* cp_obj = cp_cache.resolve(cat, "anim_gply_laser_checkpoint");
+    const auto* fin_obj = cp_cache.resolve(cat, "anim_gply_final_laser");
     for (uint32_t i = 0; i < frame.checkpoint_count; ++i) {
       const ShiftCheckpointState& cp = frame.checkpoints[i];
       if (!cp.is_active) continue;
@@ -194,11 +307,7 @@ void reconcile_runtime_pgeos(const world::SpectatorCatalog& cat, const ShiftFram
       for (uint32_t b = 0; b < n_ind; ++b) {
         const float* pt = (b == 0u) ? cp.indicator_a : cp.indicator_b;
         double py = double(pt[1]);
-        if (ground && std::fabs(py) < 0.01) {
-          drive::Hit h{};
-          if (ground->raycast({double(pt[0]), 2000.0, double(pt[2])}, {0.0, -1.0, 0.0}, 4000.0, h))
-            py = 2000.0 - h.distance;
-        }
+        if (ground && std::fabs(py) < 0.01) py = cp_heights.resolve(ground, double(pt[0]), double(pt[2]));
         emit_runtime_pgeo_quat(obj, double(pt[0]), py, double(pt[2]), cp_q, 1.0f, rgb, true,
                                0xCA00000000000000ull + (cp.is_finish ? 256ull : 0ull), frame.real_time_sec, out);
       }
@@ -208,7 +317,8 @@ void reconcile_runtime_pgeos(const world::SpectatorCatalog& cat, const ShiftFram
     if (!auth_guest) {
       // Non-authoritative fallback (standalone/unbridged): only replace exact object matches,
       // never wipe entire categories map-wide via `live_cat_mask`.
-      std::unordered_set<const world::AnimatedPgeoObject*> live_objs;
+      thread_local std::unordered_set<const world::AnimatedPgeoObject*> live_objs;
+      live_objs.clear();
       for (uint32_t i = 0; i < frame.animated_object_count; ++i) {
         const auto& ao = frame.animated_objects[i];
         if ((ao.flags & SHIFT_ANIM_OBJ_FLAG_EXACT_XFORM) == 0u) continue;
@@ -230,9 +340,17 @@ void reconcile_runtime_pgeos(const world::SpectatorCatalog& cat, const ShiftFram
       const int32_t filter_mg = (ao.flags & SHIFT_ANIM_OBJ_FLAG_MESH_GROUP) ? int32_t(ao.mesh_group) : -1;
       const bool exact_xf = (ao.flags & SHIFT_ANIM_OBJ_FLAG_EXACT_XFORM) != 0u;
       const float* affine_b = (ao.flags & SHIFT_ANIM_OBJ_FLAG_AFFINE_3X4) ? ao.basis_3x3 : nullptr;
-      const uint64_t vkey_base = 0xCB00000000000000ull ^ ((fnv1a_64(obj->name) & 0xFFFFFFFFull) << 16);
+      const bool is_skinned_ao = (ao.flags & SHIFT_ANIM_OBJ_FLAG_SKINNED) != 0u && frame.anim_bones != nullptr &&
+                                 ao.bone_count > 0u &&
+                                 uint64_t(ao.bone_offset) + uint64_t(ao.bone_count) <= uint64_t(frame.anim_bone_count);
+      const void* skin_bones = is_skinned_ao ? static_cast<const void*>(frame.anim_bones + ao.bone_offset) : nullptr;
+      const uint16_t skin_bc = is_skinned_ao ? ao.bone_count : 0u;
+      const uint64_t vkey_base =
+          is_skinned_ao ? (0xCC00000000000000ull ^ (ao.instance_id << 8))
+                        : (0xCB00000000000000ull ^ ((cached_pgeo_meta(*obj).name_hash & 0xFFFFFFFFull) << 16));
       emit_runtime_pgeo_quat(obj, ao.pos[0], ao.pos[1], ao.pos[2], ao.quat, sc, {235, 235, 235}, false, vkey_base,
-                             frame.real_time_sec, out, filter_mg, exact_xf, affine_b, ao.instance_id);
+                             frame.real_time_sec, out, filter_mg, exact_xf, affine_b, ao.instance_id, skin_bones,
+                             skin_bc);
     }
   }
 }

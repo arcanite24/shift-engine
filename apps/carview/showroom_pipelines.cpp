@@ -22,19 +22,20 @@ namespace carview {
 
 namespace {
 
-// Our studio: a dark floor, a soft grey wall gradient, a large overhead
-// softbox and two side strips. Linear radiance.
+#if defined(__APPLE__)
+// Apple M4 AGX crashes on opaque showroom.frag; static CONSTANT_ALPHA=1.0 writes identical RGB.
+constexpr int kCarCutoutBlendMode = 6;
+constexpr bool kCarCutoutCoverage = false;
+#else
+constexpr int kCarCutoutBlendMode = 0;
+constexpr bool kCarCutoutCoverage = true;
+#endif
+
+// Studio probe: dark floor, soft grey walls, overhead softbox and side strips (linear radiance).
 std::array<float, 3> studio(float x, float y, float z) {
   const float len = std::sqrt(x * x + y * y + z * z);
-  x /= len;
-  y /= len;
-  z /= len;
-  float v;
-  if (y < 0) {
-    v = 0.05f + 0.06f * (1 + y);  // floor, lighter towards the horizon
-  } else {
-    v = 0.12f + 0.35f * y;
-  }
+  x /= len, y /= len, z /= len;
+  float v = (y < 0) ? (0.05f + 0.06f * (1 + y)) : (0.12f + 0.35f * y);
   // Overhead softbox: |x| < 0.45, |z| < 0.7 in the projection on y = 1.
   if (y > 0.5f) {
     const float px = x / y, pz = z / y;
@@ -671,8 +672,8 @@ bool Showroom::create_pipelines(std::string& error) {
       make_spec_data(true, 2, 0, true),
       make_spec_data(true, 3, 0, true),
   };
-  const SpecData car_spec_data_modes[10] = {
-      make_spec_data(false, 3, 0, false, false, false),  // 0: player/full opaque & cutout
+  const SpecData car_spec_data_modes[11] = {
+      make_spec_data(false, 3, 0, false, false, false),  // 0: player/full opaque & fade (incl. glass)
       make_spec_data(false, 3, 1, true, false, false),   // 1: instanced AI/traffic opaque (night/all)
       make_spec_data(false, 3, 2, false, false, false),  // 2: glass_mul (lamp lens transmittance only)
       make_spec_data(false, 3, 3, false, false, false),  // 3: glass_add (lamp cover reflection only)
@@ -682,6 +683,7 @@ bool Showroom::create_pipelines(std::string& error) {
       make_spec_data(false, 3, 5, true, true, false),    // 7: player drive exterior opaque (day-only)
       make_spec_data(false, 3, 5, true, true, true),     // 8: player drive exterior opaque (day-only + clean)
       make_spec_data(false, 3, 5, true, false, true),    // 9: player drive exterior opaque (night/braking + clean)
+      make_spec_data(false, 3, 6, false, false, false),  // 10: opaque cutout (grilles/badges/gauges, no glass)
   };
   const SpecData world_vert_data[3] = {
       make_spec_data(false, 0),  // 0: main world.vert
@@ -705,7 +707,7 @@ bool Showroom::create_pipelines(std::string& error) {
                                                 sizeof(SpecData), &car_vert_data[2]};
   VkSpecializationInfo spec_modes[10];
   VkSpecializationInfo env_world_spec_modes[4];
-  VkSpecializationInfo car_spec_modes[10];
+  VkSpecializationInfo car_spec_modes[11];
   for (int m = 0; m < 10; ++m) {
     spec_modes[m] = {uint32_t(std::size(world_spec_entries)), world_spec_entries, sizeof(SpecData),
                      &spec_data_modes[m]};
@@ -716,12 +718,11 @@ bool Showroom::create_pipelines(std::string& error) {
   }
   const VkSpecializationInfo env_car_spec{uint32_t(std::size(car_spec_entries)), car_spec_entries, sizeof(SpecData),
                                           &env_spec_data_modes[3]};
-  for (int c = 0; c < 10; ++c) {
+  for (int c = 0; c < 11; ++c) {
     car_spec_modes[c] = {uint32_t(std::size(car_spec_entries)), car_spec_entries, sizeof(SpecData),
                          &car_spec_data_modes[c]};
   }
-  // The world's pipelines take a depth bias per draw (decals and road
-  // paint over the surface they lie on; the rest 0).
+  // World pipelines take a per-draw depth bias (decals/road markings > 0, rest 0).
   VkPipelineRasterizationStateCreateInfo raster_bias = raster;
   raster_bias.depthBiasEnable = VK_TRUE;
   const VkDynamicState bias_states[3] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR,
@@ -754,7 +755,7 @@ bool Showroom::create_pipelines(std::string& error) {
                         input, coverage, pipe_layout, cull_mode, depth_equal,
                         color_out, is_env_probe, world_pass_mode, car_pass_mode](VkPipelineCache cache) -> VkResult {
       const int wm = is_env_probe ? std::clamp(world_pass_mode, 0, 3) : std::clamp(world_pass_mode, 0, 9);
-      const int cm = std::clamp(car_pass_mode, 0, 9);
+      const int cm = std::clamp(car_pass_mode, 0, 10);
       const VkSpecializationInfo* frag_spec =
           vertex ? (is_env_probe ? &env_world_spec_modes[wm] : &spec_modes[wm])
                  : (is_env_probe ? &env_car_spec : &car_spec_modes[cm]);
@@ -811,8 +812,7 @@ bool Showroom::create_pipelines(std::string& error) {
         attachment.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
         attachment.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
         attachment.alphaBlendOp = VK_BLEND_OP_ADD;
-      } else if (blend_mode == 5) {
-        // Constant-alpha fade blend (smooth traffic spawn/despawn fade-in/out without shader edits).
+      } else if (blend_mode == 5 || blend_mode == 6) {
         attachment.blendEnable = VK_TRUE;
         attachment.srcColorBlendFactor = VK_BLEND_FACTOR_CONSTANT_ALPHA;
         attachment.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_ALPHA;
@@ -822,6 +822,7 @@ bool Showroom::create_pipelines(std::string& error) {
         attachment.alphaBlendOp = VK_BLEND_OP_ADD;
       }
       VkPipelineColorBlendStateCreateInfo blend{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
+      blend.blendConstants[3] = 1.0f;
       blend.attachmentCount = color_out ? 1u : 0u;
       blend.pAttachments = color_out ? &attachment : nullptr;
       const VkFormat cf = color_format;
@@ -879,12 +880,11 @@ bool Showroom::create_pipelines(std::string& error) {
   if (r_.z_prepass())
     queue_build(frag_opaque, r_.scene_format(), r_.samples_, true, false, 0, opaque_inst_after_z_, VK_NULL_HANDLE,
                 nullptr, false, VK_NULL_HANDLE, cull_back, true, true, false, 3, 1);
-  // CAR-27: Enable MSAA alpha-to-coverage on car cutout badges/grilles for crisp edges.
-  queue_build(frag, r_.scene_format(), r_.samples_, true, true, 0, opaque_cutout_, VK_NULL_HANDLE, nullptr, true,
-              VK_NULL_HANDLE, cull_back, false, true, false, 3, 0);
+  queue_build(frag, r_.scene_format(), r_.samples_, true, true, kCarCutoutBlendMode, opaque_cutout_, VK_NULL_HANDLE,
+              nullptr, kCarCutoutCoverage, VK_NULL_HANDLE, cull_back, false, true, false, 3, 10);
   if (r_.z_prepass())
-    queue_build(frag, r_.scene_format(), r_.samples_, true, false, 0, opaque_cutout_after_z_, VK_NULL_HANDLE, nullptr,
-                true, VK_NULL_HANDLE, cull_back, true, true, false, 3, 0);
+    queue_build(frag, r_.scene_format(), r_.samples_, true, false, kCarCutoutBlendMode, opaque_cutout_after_z_,
+                VK_NULL_HANDLE, nullptr, kCarCutoutCoverage, VK_NULL_HANDLE, cull_back, true, true, false, 3, 10);
   queue_build(frag, r_.scene_format(), r_.samples_, true, false, 5, opaque_fade_, VK_NULL_HANDLE, nullptr, false,
               VK_NULL_HANDLE, cull_back, false, true, false, 3, 0);
   if (r_.z_prepass() || r_.rt_supported())

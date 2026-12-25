@@ -32,6 +32,8 @@ struct WorldAnimJob {
   bool auth_crowds = false;
   bool rebuild_pgeos = false;
   bool rebuild_mesh = false;
+  double origin_x = 0.0;
+  double origin_z = 0.0;
   world::SpectatorFrustum frustum{};
   std::shared_ptr<const drive::Ground> ground;
   std::shared_ptr<const std::vector<world::GuestCrowdSpectator>> guest_crowds;
@@ -43,6 +45,12 @@ struct WorldAnimResult {
   bool has_mesh = false;
   std::vector<world::SpectatorVertex> spec_verts;
   std::vector<std::array<float, 4>> spec_shadows;
+  std::vector<uint8_t> packed_spec_bytes;
+  uint32_t packed_spec_count = 0u;
+  uint32_t packed_spec_solid = 0u;
+  uint32_t visible_spectators = 0u;
+  double packed_origin_x = 0.0;
+  double packed_origin_z = 0.0;
   std::vector<world::AnimatedPgeoInstance> pgeo_insts;
   std::vector<world::DebrisVertex> anim_debris;
 };

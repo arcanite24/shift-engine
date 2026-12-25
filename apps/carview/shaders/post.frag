@@ -64,12 +64,26 @@ layout(push_constant) uniform Post {
 } p;
 
 layout(location = 0) in highp vec2 v_uv;
+layout(location = 1) flat in highp vec4 v_post_const;
+layout(location = 2) flat in mediump vec2 v_post_lut;
 layout(location = 0) out mediump vec4 out_color;
 
 layout(constant_id = 0) const bool kPostCompositeOnly = false;
 layout(constant_id = 1) const bool kPostEnableSota = true;
 layout(constant_id = 2) const bool kPostHableOnly = false;
 layout(constant_id = 3) const bool kPostViewportDrs = false;
+
+mediump vec3 hable_fast(mediump vec3 x) {
+  mediump float A = float(p.abc.x), B = float(p.abc.y), C = float(p.abc.z);
+  mediump float D = float(p.def.x), E = float(p.def.y), F = float(p.def.z);
+  return (x * (A * x + C * B) + D * E) / (x * (A * x + B) + D * F) - E / F;
+}
+
+mediump float hable_scalar_fast(mediump float x) {
+  mediump float A = float(p.abc.x), B = float(p.abc.y), C = float(p.abc.z);
+  mediump float D = float(p.def.x), E = float(p.def.y), F = float(p.def.z);
+  return (x * (A * x + C * B) + D * E) / (x * (A * x + B) + D * F) - E / F;
+}
 
 highp vec3 hable(highp vec3 x) {
   highp float A = p.abc.x, B = p.abc.y, C = p.abc.z, D = p.def.x, E = p.def.y, F = p.def.z;
@@ -356,7 +370,7 @@ void main() {
     return;
   }
   if (!kPostCompositeOnly && mode == 0) {
-    float exp_scale = eval_auto_exposure();
+    float exp_scale = v_post_const.x;
     vec2 t = p.mode.yz;
     vec3 c = 0.25 * (raw_scene(v_uv + vec2(-t.x, -t.y)) + raw_scene(v_uv + vec2(t.x, -t.y)) +
                      raw_scene(v_uv + vec2(-t.x, t.y)) + raw_scene(v_uv + vec2(t.x, t.y))) * exp_scale;
@@ -391,24 +405,24 @@ void main() {
   uint flags = uint(p.bloom_p.z + 0.5);
   uint oflags = uint(opt.flags_near.x + 0.5);
   bool rev_z = (oflags & 16u) != 0u;
-  float exp_scale = eval_auto_exposure();
+  float exp_scale = v_post_const.x;
   vec4 scene_rgba = texture(src, scene_uv(v_uv));
   vec3 scene_raw = min(max(scene_rgba.rgb, vec3(0.0)), vec3(64.0));
   float scene_gloss = clamp(scene_rgba.a, 0.0, 1.0);
 
+  const bool kAllowOptFx = !(kPostHableOnly && !kPostEnableSota);
   bool need_depth_pix =
-      (((oflags & 1u) != 0u && opt.mblur.z > 0.005) ||
-       ((oflags & 2u) != 0u && opt.dof.z > 0.005) ||
-       ((oflags & 8u) != 0u && opt.sun.z > 0.01 && opt.sun_color.w > 0.005) ||
-       (kPostEnableSota &&
-        (opt.phase_b.x > 0.001 || opt.phase_b.y > 0.5 || opt.modern_p.x > 0.001 || opt.sota_p.y > 0.001)));
+      (kAllowOptFx && (((oflags & 1u) != 0u && opt.mblur.z > 0.005) ||
+                       ((oflags & 2u) != 0u && opt.dof.z > 0.005))) ||
+      (kPostEnableSota &&
+       (opt.phase_b.x > 0.001 || opt.phase_b.y > 0.5 || opt.modern_p.x > 0.001 || opt.sota_p.y > 0.001));
   highp float pix_dist = need_depth_pix ? linear_depth_m(v_uv, rev_z) : 100.0;
-  ivec2 depth_sz = kPostEnableSota ? textureSize(depth_tex, 0) : ivec2(1);
 
   // Phase B Hi-Z Stochastic SSR composite with 4-tap depth-aware bilateral upsample when half-res (RT-14):
   // seamlessly blends crisp screen-space reflections over the underlying GGX dynamic cubemap fallback
   // on glossy car clearcoat, wet roads, and lakes with zero 2-px silhouette halos.
   if (kPostEnableSota && opt.phase_b.x > 0.001) {
+    ivec2 depth_sz = textureSize(depth_tex, 0);
     ivec2 ssr_sz = textureSize(ssr_tex, 0);
     vec4 ssr;
     if (ssr_sz.x > 1 && ssr_sz.x < depth_sz.x) {
@@ -452,10 +466,10 @@ void main() {
 
   // Resolution & true aspect-ratio scale (normalized to 720p reference so 4K/ultrawide match 720p/1080p weight).
   highp float res_scale = clamp((1.0 / max(opt.texel_size.y, 1e-5)) / 720.0, 0.5, 6.0);
-  highp float aspect = clamp(opt.texel_size.y / max(opt.texel_size.x, 1e-6), 0.5, 5.0);
+  highp float aspect = v_post_const.z;
 
   // Depth of Field (Poisson bokeh gather driven by TrackSettings focal parameters).
-  if ((oflags & 2u) != 0u && opt.dof.z > 0.005) {
+  if (kAllowOptFx && (oflags & 2u) != 0u && opt.dof.z > 0.005) {
     highp float focal_d = max(opt.dof.x, 2.0);
     highp float focal_rng = max(opt.dof.y, 6.0);
     // 128: a UI popup's backdrop, blurred evenly at any depth.
@@ -516,7 +530,7 @@ void main() {
   // right up to its sharp silhouette while road 1 px outside the bumper blurs cleanly and passing
   // AI/traffic vehicles streak naturally), or on Tier 0 the camera-motion blur (driving) or
   // the radial blur (photo mode).
-  if ((oflags & 1u) != 0u && opt.mblur.z > 0.005) {
+  if (kAllowOptFx && (oflags & 1u) != 0u && opt.mblur.z > 0.005) {
     int mcguire_taps = kPostEnableSota ? int(opt.sota_p.z + 0.5) : 0;
     if (kPostEnableSota && mcguire_taps >= 7) {
       highp float far_fade_mb = 1.0 - smoothstep(180.0, 480.0, float(pix_dist));
@@ -620,6 +634,7 @@ void main() {
   // XeGTAO multi-bounce diffuse occlusion + Bent-Normal directional darkening
   // with 4-tap depth-aware bilateral upsample (RT-14) and direct-sun/specular attenuation (RT-18).
   if (kPostEnableSota && opt.modern_p.x > 0.001) {
+    ivec2 depth_sz = textureSize(depth_tex, 0);
     ivec2 ao_sz = textureSize(ao_tex, 0);
     vec4 gtao;
     if (ao_sz.x > 1 && ao_sz.x < depth_sz.x) {
@@ -725,7 +740,7 @@ void main() {
     c_lin = c_lin * clamp(vol_s.a, 0.55, 1.0) + max(vol_s.rgb, vec3(0.0)) * exp_scale;
   }
   float ray_accum = 0.0;
-  if ((oflags & 16u) == 0u && (oflags & 4u) != 0u && opt.sun.z > 0.01 && opt.sun.w > 0.005) {
+  if (kAllowOptFx && (oflags & 4u) != 0u && opt.sun.z > 0.01 && opt.sun.w > 0.005) {
     // Retail #3924/#3926 LightRays: 100% radial occlusion march toward SunObjectPos using
     // depthMultiplier=90.0, unscaled UV lengthScale=0.50 falloff, and #4145 sqrt-bloom coupling.
     highp vec2 sun_uv = opt.sun.xy;
@@ -750,7 +765,7 @@ void main() {
 
   // Subtle physically positioned solar corona, horizontal anamorphic streak & hollow chromatic
   // iris ghosts — only when the sun disc is visibly unoccluded in the sky (never muddy filled blobs over the car).
-  if ((oflags & 8u) != 0u && opt.sun.z > 0.01 && opt.sun_color.w > 0.005) {
+  if (kAllowOptFx && (oflags & 8u) != 0u && opt.sun.z > 0.01 && opt.sun_color.w > 0.005) {
     vec2 sun_uv = opt.sun.xy;
     if (sun_uv.x > -0.15 && sun_uv.x < 1.15 && sun_uv.y > -0.15 && sun_uv.y < 1.15) {
       vec2 asp = vec2(aspect, 1.0);
@@ -777,7 +792,8 @@ void main() {
           vec3 flare = opt.sun_color.rgb * (halo + streak);
 
           // Delicate hollow chromatic iris rings attenuated over the foreground player car hull.
-          float fg_atten = smoothstep(2.5, 9.5, pix_dist);
+          highp float flare_dist = need_depth_pix ? pix_dist : linear_depth_m(v_uv, rev_z);
+          float fg_atten = smoothstep(2.5, 9.5, flare_dist);
           if (fg_atten > 0.01) {
             const float g_rad[3] = float[](0.032, 0.048, 0.026);
             const float g_d[3] = float[](g_dist0, g_dist1, g_dist2);
@@ -823,25 +839,24 @@ void main() {
     t = tonemap_gt_filmic(c_lin * 2.3);
   } else if (!kPostHableOnly && tm_mode == 3) {
     t = tonemap_pbr_neutral(c_lin * 2.2);
+  } else if (kPostHableOnly) {
+    t = clamp(hable_fast(min(c_lin, vec3(64.0))) * float(v_post_const.y), vec3(0.0), vec3(1.0));
   } else {
-    float inv_denom = 1.0 / max(hable_scalar(max(p.abc.w, 0.05)), 1e-4);
-    t = clamp(vec3(hable(c_lin)) * inv_denom, vec3(0.0), vec3(1.0));
+    t = clamp(vec3(hable(c_lin)) * float(v_post_const.y), vec3(0.0), vec3(1.0));
   }
 
   // N^3 3D colour-grading volume LUT (texel-centre addressing within M^3 backing texture).
   // Retail 16^3 .dds LUTs (SKY_AND_TOD.md §5.5 step 3, WLD-02) operate directly in linear
   // post-tonemap C_tm space; user .cube mod LUTs (flag bit 8) index in perceptual gamma-2.0 sqrt(t) space.
   if ((flags & 2u) != 0u && opt.modern_p.z > 0.001) {
-    float n = max(opt.modern_p.y, 2.0);
-    float m = opt.vig_top_rot.w > 1.5 ? opt.vig_top_rot.w : n;
     vec3 c_clamped = clamp(t, vec3(0.0), vec3(1.0));
     if ((flags & 8u) != 0u) {
       vec3 t_perc = sqrt(c_clamped);
-      vec3 uvw = t_perc * ((n - 1.0) / m) + vec3(0.5 / m);
+      vec3 uvw = t_perc * v_post_lut.x + vec3(v_post_lut.y);
       vec3 lut_perc = clamp(texture(lut3d, uvw).rgb, vec3(0.0), vec3(1.0));
       t = mix(t, lut_perc * lut_perc, clamp(opt.modern_p.z, 0.0, 1.0));
     } else {
-      vec3 uvw = c_clamped * ((n - 1.0) / m) + vec3(0.5 / m);
+      vec3 uvw = c_clamped * v_post_lut.x + vec3(v_post_lut.y);
       vec3 lut_lin = clamp(texture(lut3d, uvw).rgb, vec3(0.0), vec3(1.0));
       t = mix(t, lut_lin, clamp(opt.modern_p.z, 0.0, 1.0));
     }
@@ -888,8 +903,8 @@ void main() {
   t = clamp(t * p.balance.rgb, vec3(0.0), vec3(1.0));
 
   // Virtual rearview mirror strip for Bumper & Hood cameras (center band of live 1024x256 mirror_tex_).
-  float vm_alpha = clamp(opt.vig_bot_rot.w, 0.0, 1.0);
-  if (vm_alpha > 0.01) {
+  float vm_alpha = kAllowOptFx ? clamp(opt.vig_bot_rot.w, 0.0, 1.0) : 0.0;
+  if (kAllowOptFx && vm_alpha > 0.01) {
     float half_h = 0.056;
     float half_w = min(half_h * (3.6 / aspect), 0.24);
     vec2 m_center = vec2(0.5, 0.082);
@@ -912,13 +927,13 @@ void main() {
         float top_sheen = (1.0 - smoothstep(-half_h - bezel_w, half_h + bezel_w, p_m.y)) * 0.025;
         float rim_hi = (1.0 - smoothstep(0.0, 0.0022, abs(sd_in))) * 0.16;
         vec3 bezel_col = vec3(0.026, 0.030, 0.038) + vec3(top_sheen + rim_hi);
-        // Inner live rear reflection sampled from mirror_tex_ center band [0.338..0.662].
+        // Inner live rear reflection sampled from single full-width rear mirror RT [0.004..0.996].
         float glass_cov = 1.0 - smoothstep(-aa, aa, sd_in);
         vec3 mirror_col = bezel_col;
         if (glass_cov > 0.001) {
           float local_u = clamp((v_uv.x - (m_center.x - half_w)) / max(2.0 * half_w, 1e-4), 0.0, 1.0);
           float local_v = clamp((v_uv.y - (m_center.y - half_h)) / max(2.0 * half_h, 1e-4), 0.0, 1.0);
-          vec2 muv = vec2(mix(0.662, 0.338, local_u), mix(0.02, 0.98, local_v));
+          vec2 muv = vec2(mix(0.996, 0.004, local_u), mix(0.02, 0.98, local_v));
           vec3 m_raw = texture(virtual_mirror_tex, muv).rgb;
           m_raw = mix(m_raw, vec3(0.0), isnan(m_raw));
           m_raw = mix(m_raw, vec3(0.0), isinf(m_raw));
@@ -966,18 +981,18 @@ void main() {
   // Apply display brightness as a black-preserving power curve so pure blacks never lift to milky gray.
   vec3 disp = sqrt(max(t, vec3(0.0)));
   if (abs(opt.display_p.x) > 1e-5) {
-    float g = exp2(-clamp(opt.display_p.x, -0.35, 0.35) * 1.8);
-    disp = clamp(pow(disp, vec3(g)), 0.0, 1.0);
+    disp = clamp(pow(disp, vec3(float(v_post_const.w))), 0.0, 1.0);
   }
   float fade_a = clamp(opt.screen_fade.a, 0.0, 1.0);
   if (fade_a > 0.001) {
     disp = mix(disp, clamp(opt.screen_fade.rgb, vec3(0.0), vec3(1.0)), fade_a);
   }
-  // 1-LSB triangular-PDF IGN display dither (WLD-21): removes 8-bit banding across dark night skies
-  // and shadow ramps while preserving exact pure black (zero black-floor lift).
+  // Display dither (WLD-21): 1-tap IGN on mobile fast path, 2-tap TPDF on desktop/SOTA.
   float r0 = float(ign_noise(gl_FragCoord.xy + opt.texel_size.w * 5.588238));
-  float r1 = float(ign_noise(gl_FragCoord.xy + vec2(17.0, 59.4) + opt.texel_size.w * 5.588238));
-  float tpdf = (r0 - r1) * (1.0 / 255.0);
+  float tpdf = (kPostHableOnly && !kPostEnableSota)
+                   ? ((r0 - 0.5) * (1.0 / 255.0))
+                   : ((r0 - float(ign_noise(gl_FragCoord.xy + vec2(17.0, 59.4) + opt.texel_size.w * 5.588238))) *
+                      (1.0 / 255.0));
   disp = clamp(disp + vec3(tpdf) * step(vec3(1e-5), disp), vec3(0.0), vec3(1.0));
   out_color = vec4(disp, opt.modern_p.w);
 }

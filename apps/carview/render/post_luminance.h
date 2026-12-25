@@ -3,6 +3,7 @@
 #include <vk_mem_alloc.h>
 #include <volk.h>
 
+#include <algorithm>
 #include <cstdint>
 
 namespace carview {
@@ -39,6 +40,22 @@ struct PostLumParams {
 bool record_full_coverage_lum16(const Renderer* owner, VkCommandBuffer cmd, const PostLumParams& p, float push32[32]);
 
 void destroy_post_luminance(const Renderer* owner);
+
+inline void compute_bloom_pyramid_weights(const float bloom_weights[5], uint32_t active_levels, bool retail_profile,
+                                          float mip_w[6], float& out_scale, float& out_tent_radius) {
+  float w_sum = 0.0f;
+  for (uint32_t k = 0; k < 4u; ++k) {
+    mip_w[k] = std::max(bloom_weights[k], 0.0f);
+    w_sum += mip_w[k];
+  }
+  const float w4 = std::max(bloom_weights[4], 0.0f);
+  mip_w[4] = w4 * 0.65f;
+  mip_w[5] = w4 * 0.35f;
+  w_sum += w4;
+  out_scale = retail_profile ? (active_levels == 4u ? 0.25f : 0.2f)
+                             : ((w_sum > 1e-4f) ? (1.0f / w_sum) : (1.0f / float(active_levels)));
+  out_tent_radius = retail_profile ? 1.0f : 1.15f;
+}
 
 }  // namespace detail
 }  // namespace carview

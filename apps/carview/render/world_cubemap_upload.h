@@ -30,6 +30,9 @@ struct WorldCubemapBank {
   uint32_t upload_cubemap(VkDevice device, VmaAllocator allocator,
                           const std::function<bool(const std::function<void(VkCommandBuffer)>&)>& submit_once,
                           const WorldTextureData& t, std::string& error);
+  uint32_t record_cubemap_upload(VkDevice device, VmaAllocator allocator, VkCommandBuffer cmd,
+                                 const std::function<void(std::function<void()>)>& retire, const WorldTextureData& t,
+                                 std::string& error);
   void fill_image_infos(VkSampler sampler, VkImageView fallback_cube,
                         std::array<VkDescriptorImageInfo, kMaxSlots>& out) const;
 };

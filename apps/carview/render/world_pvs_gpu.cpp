@@ -33,6 +33,7 @@ void WorldPvsLodGpuBuffer::destroy(VmaAllocator allocator) {
   slots_.clear();
   active_ = -1;
   count_ = 0;
+  ++buffer_gen_;
 }
 
 bool WorldPvsLodGpuBuffer::upload(VmaAllocator allocator, const std::vector<DrawPvsLodGpu>& lods,
@@ -56,6 +57,8 @@ bool WorldPvsLodGpuBuffer::upload(VmaAllocator allocator, const std::vector<Draw
     slots_.push_back(Slot{});
   }
   Slot& dst = slots_[size_t(chosen)];
+  const bool switched = (active_ != chosen);
+  bool reallocated = false;
   if (bytes > dst.capacity || !dst.buffer) {
     if (dst.buffer) {
       vmaDestroyBuffer(allocator, dst.buffer, dst.allocation);
@@ -74,6 +77,7 @@ bool WorldPvsLodGpuBuffer::upload(VmaAllocator allocator, const std::vector<Draw
     }
     dst.mapped = info.pMappedData;
     dst.capacity = alloc_bytes;
+    reallocated = true;
   }
   std::memcpy(dst.mapped, src, size_t(bytes));
   vmaFlushAllocation(allocator, dst.allocation, 0, bytes);
@@ -83,6 +87,7 @@ bool WorldPvsLodGpuBuffer::upload(VmaAllocator allocator, const std::vector<Draw
   }
   active_ = chosen;
   count_ = n;
+  if (switched || reallocated) ++buffer_gen_;
   // Prune excess completed slots beyond the active + 4 retained ring entries.
   constexpr size_t kMaxRetainedSlots = 5u;
   for (size_t i = slots_.size(); i > 0 && slots_.size() > kMaxRetainedSlots; --i) {

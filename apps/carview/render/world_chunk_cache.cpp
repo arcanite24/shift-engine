@@ -46,6 +46,14 @@ uint64_t compute_arena_draw_key(const WorldGeometry::Draw& d, const std::vector<
   return h == 0 ? 1ull : h;
 }
 
+bool all_unit_textures_resident(const CachedRenderUnit& unit, const Showroom* primary) {
+  if (!primary) return true;
+  for (uint32_t rec : unit.all_textures) {
+    if (!primary->has_world_texture(rec)) return false;
+  }
+  return true;
+}
+
 bool all_unit_textures_resident_or_queued(const CachedRenderUnit& unit, const Showroom* primary) {
   if (!primary) return true;
   for (uint32_t rec : unit.all_textures) {
@@ -54,11 +62,11 @@ bool all_unit_textures_resident_or_queued(const CachedRenderUnit& unit, const Sh
   return true;
 }
 
-std::shared_ptr<const CachedRenderUnit> build_single_unit(uint64_t unit_key, double unit_ox, double unit_oz,
-                                                          const world::IWorldBackend& backend,
-                                                          std::span<const world::WorldVisualBatch> batches,
-                                                          const world::MaterialProfile& mat, Showroom* primary,
-                                                          size_t& out_new_textures, std::string& out_error) {
+std::shared_ptr<const CachedRenderUnit> build_single_unit(
+    uint64_t unit_key, double unit_ox, double unit_oz, const world::IWorldBackend& backend,
+    std::span<const world::WorldVisualBatch> batches, const world::MaterialProfile& mat, Showroom* primary,
+    size_t& out_new_textures, std::string& out_error,
+    std::vector<std::shared_ptr<const WorldTextureData>>* out_textures = nullptr) {
   WorldTriangles wt{};
   size_t tris = 0;
   if (!build_world_triangles_from_batches(backend, batches, mat, /*lights_host_key=*/nullptr, unit_ox, unit_oz, wt,
@@ -77,7 +85,8 @@ std::shared_ptr<const CachedRenderUnit> build_single_unit(uint64_t unit_key, dou
   for (const auto& m : wt.materials) {
     add_all(m.texture), add_all(m.layer_b), add_all(m.splat), add_all(m.light_map);
     add_all(m.normal_map), add_all(m.ao_map), add_all(m.layer_c), add_all(m.spec_map);
-    if (m.texture != kNoWorldTexture && (m.is_road != 0u || m.layers == 4u || m.blend == 0u || m.blend == 1u)) {
+    if (m.texture != kNoWorldTexture &&
+        (m.is_road != 0u || m.layers == 4u || m.blend == 0u || m.blend == 1u || m.blend >= 2u)) {
       req_tex.insert(m.texture);
       if (m.layers == 1u || m.layers == 2u) {
         if (m.layer_b != kNoWorldTexture) req_tex.insert(m.layer_b);
@@ -93,7 +102,12 @@ std::shared_ptr<const CachedRenderUnit> build_single_unit(uint64_t unit_key, dou
 
   WorldGeometry geom = primary->build_world(wt);
   for (auto& tex : geom.textures) {
-    if (tex) primary->queue_deferred_world_texture(std::move(tex));
+    if (!tex) continue;
+    if (out_textures) {
+      out_textures->push_back(std::move(tex));
+    } else {
+      primary->queue_deferred_world_texture(std::move(tex));
+    }
   }
   geom.textures.clear();
 
@@ -147,10 +161,15 @@ std::shared_ptr<const CachedRenderUnit> build_single_unit(uint64_t unit_key, dou
     }
     d.prop_spans.clear();
   }
+  size_t prop_span_bytes = 0u;
+  for (const auto& [k, spans] : unit->prop_spans) {
+    prop_span_bytes += spans.capacity() * sizeof(gpuworld::PropSpan);
+    for (const auto& sp : spans) prop_span_bytes += sp.saved_indices.capacity() * sizeof(uint32_t);
+  }
   unit->approx_bytes = sizeof(CachedRenderUnit) + unit->vertices.capacity() * sizeof(WorldVertex) +
                        unit->indices.capacity() * sizeof(uint32_t) +
                        unit->draws.capacity() * sizeof(WorldGeometry::Draw) +
-                       unit->trees.capacity() * sizeof(Showroom::StagedWorld::TreeRaw);
+                       unit->trees.capacity() * sizeof(Showroom::StagedWorld::TreeRaw) + prop_span_bytes;
   return unit;
 }
 
@@ -174,6 +193,9 @@ struct StaticDrawMergeKey {
   uint32_t tex[8] = {};
   uint32_t params[4] = {};
   uint32_t tint[4] = {};
+  uint64_t pvs_lod_hash = 0;
+  uint64_t mat_consts_hash = 0;
+  uint32_t cubemap = 0;
   uint32_t flags_u32 = 0;
   uint8_t blend = 0;
   uint8_t decal = 0;
@@ -188,6 +210,9 @@ struct StaticDrawMergeKeyHash {
     for (uint32_t t : k.tex) h = gpuworld::hash_mix(h, t);
     for (uint32_t p : k.params) h = gpuworld::hash_mix(h, p);
     for (uint32_t c : k.tint) h = gpuworld::hash_mix(h, c);
+    h = gpuworld::hash_mix(h, k.pvs_lod_hash);
+    h = gpuworld::hash_mix(h, k.mat_consts_hash);
+    h = gpuworld::hash_mix(h, k.cubemap);
     h = gpuworld::hash_mix(h, uint64_t(k.flags_u32) | (uint64_t(k.blend) << 32) | (uint64_t(k.decal) << 40));
     return size_t(h ^ (h >> 32));
   }
@@ -230,6 +255,17 @@ StaticDrawMergeKey make_static_merge_key(const WorldGeometry::Draw& d, double wo
   k.tex[7] = d.spec_map;
   std::memcpy(k.params, d.push.params, sizeof(k.params));
   std::memcpy(k.tint, d.push.tint, sizeof(k.tint));
+  if (d.pvs_lod.valid()) {
+    uint64_t ph = gpuworld::hash_mix(0x517cc1b727220a95ull, d.pvs_lod.pvs_flags);
+    ph = gpuworld::hash_bytes(ph, d.pvs_lod.obb_center_game.data(), sizeof(d.pvs_lod.obb_center_game));
+    ph = gpuworld::hash_bytes(ph, d.pvs_lod.obb_axis0_game.data(), sizeof(d.pvs_lod.obb_axis0_game));
+    ph = gpuworld::hash_bytes(ph, d.pvs_lod.obb_axis1_game.data(), sizeof(d.pvs_lod.obb_axis1_game));
+    ph = gpuworld::hash_bytes(ph, d.pvs_lod.obb_half_ext.data(), sizeof(d.pvs_lod.obb_half_ext));
+    const float dists[3] = {d.pvs_lod.d0_sq, d.pvs_lod.d1_sq, d.pvs_lod.d2_sq};
+    k.pvs_lod_hash = gpuworld::hash_bytes(ph, dists, sizeof(dists));
+  }
+  k.mat_consts_hash = gpuworld::hash_bytes(0x9e3779b97f4a7c15ull, &d.mat_consts, sizeof(d.mat_consts));
+  k.cubemap = d.cubemap;
   k.flags_u32 = d.flags_u32;
   k.blend = d.blend;
   k.decal = d.decal;
@@ -375,6 +411,84 @@ void emit_unmerged_draws(std::span<const std::shared_ptr<const CachedRenderUnit>
   }
 }
 
+void append_unique_textures(std::mutex& tex_mutex, std::unordered_set<uint32_t>& seen_tex,
+                            std::unordered_set<uint32_t>& seen_cube,
+                            std::vector<std::shared_ptr<const WorldTextureData>>& local_tex,
+                            std::vector<std::shared_ptr<const WorldTextureData>>* out_textures) {
+  if (!out_textures || local_tex.empty()) return;
+  std::lock_guard<std::mutex> lock(tex_mutex);
+  for (auto& t : local_tex) {
+    if (!t) continue;
+    if (t->is_cubemap) {
+      if (t->record == kNoWorldTexture || seen_cube.insert(t->record).second) out_textures->push_back(std::move(t));
+    } else if (seen_tex.insert(t->record).second) {
+      out_textures->push_back(std::move(t));
+    }
+  }
+}
+
+struct UnitBuildContext {
+  const std::vector<UnitWorkItem>& work;
+  WorldRenderChunkCache& cache;
+  const world::IWorldBackend& backend;
+  const world::MaterialProfile& mat;
+  Showroom* primary = nullptr;
+  const std::atomic<bool>* cancel_flag = nullptr;
+  shift::vfs::RangeReadAccumulator* io_accum = nullptr;
+  std::vector<std::shared_ptr<const CachedRenderUnit>>& out_units;
+  std::vector<std::shared_ptr<const WorldTextureData>>* out_textures = nullptr;
+  std::atomic<size_t> new_tex_total{0};
+  std::atomic<bool> failed{false};
+  std::mutex err_mutex;
+  std::mutex tex_mutex;
+  std::unordered_set<uint32_t> seen_tex;
+  std::unordered_set<uint32_t> seen_cube;
+  std::string& out_error;
+
+  void run(size_t wi) {
+    if (failed.load(std::memory_order_relaxed)) return;
+    if (cancel_flag && cancel_flag->load(std::memory_order_acquire)) return;
+    shift::vfs::RangeReadProbe worker_probe(io_accum);
+    const auto& item = work[wi];
+    // Atomic stages (out_textures != nullptr) must never hit a cached unit whose textures are
+    // merely queued in the slow deferred FIFO; otherwise geometry swaps in before textures upload.
+    if (auto hit = cache.find(item.unit_key);
+        hit && (out_textures ? all_unit_textures_resident(*hit, primary)
+                             : all_unit_textures_resident_or_queued(*hit, primary))) {
+      out_units[wi] = std::move(hit);
+      return;
+    }
+    std::vector<world::WorldVisualBatch> merged;
+    std::span<const world::WorldVisualBatch> span_batches;
+    if (item.single_group) {
+      span_batches = item.single_group->batches;
+    } else {
+      size_t count = item.extra_ptrs.size();
+      for (const auto* g : item.prop_groups) count += g->batches.size();
+      merged.reserve(count);
+      for (const auto* g : item.prop_groups) merged.insert(merged.end(), g->batches.begin(), g->batches.end());
+      for (const auto* b : item.extra_ptrs) merged.push_back(*b);
+      span_batches = merged;
+    }
+    size_t local_tex = 0;
+    std::string local_err;
+    std::vector<std::shared_ptr<const WorldTextureData>> local_decoded;
+    auto* tex_sink = out_textures ? &local_decoded : nullptr;
+    auto built = build_single_unit(item.unit_key, item.ox, item.oz, backend, span_batches, mat, primary, local_tex,
+                                   local_err, tex_sink);
+    if (!built) {
+      failed.store(true, std::memory_order_relaxed);
+      std::lock_guard<std::mutex> lock(err_mutex);
+      if (out_error.empty()) out_error = std::move(local_err);
+      return;
+    }
+    append_unique_textures(tex_mutex, seen_tex, seen_cube, local_decoded, out_textures);
+    new_tex_total.fetch_add(local_tex, std::memory_order_relaxed);
+    cache.insert(built);
+    out_units[wi] = std::move(built);
+  }
+};
+
 }  // namespace
 
 WorldRenderChunkCache::WorldRenderChunkCache(size_t max_bytes) : max_bytes_(max_bytes) {}
@@ -452,9 +566,11 @@ bool build_units_for_snapshot(WorldRenderChunkCache& cache, const world::IWorldB
                               Showroom* primary, const std::atomic<bool>* cancel_flag,
                               shift::vfs::RangeReadAccumulator* io_accum,
                               std::vector<std::shared_ptr<const CachedRenderUnit>>& out_units, size_t& out_new_textures,
-                              std::string& out_error) {
+                              std::string& out_error,
+                              std::vector<std::shared_ptr<const WorldTextureData>>* out_textures) {
   out_units.clear();
   out_new_textures = 0;
+  if (out_textures) out_textures->clear();
   std::vector<UnitWorkItem> work;
   work.reserve(batch_groups.size() / 2u + 64u);
 
@@ -521,48 +637,19 @@ bool build_units_for_snapshot(WorldRenderChunkCache& cache, const world::IWorldB
   }
 
   out_units.resize(work.size());
-  std::atomic<size_t> new_tex_total{0};
-  std::atomic<bool> failed{false};
-  std::mutex err_mutex;
-  world::world_batch_cache::parallel_for_background(work.size(), [&work, &cache, &backend, &mat, primary, cancel_flag,
-                                                                  io_accum, &out_units, &new_tex_total, &failed,
-                                                                  &err_mutex, &out_error](size_t wi) {
-    if (failed.load(std::memory_order_relaxed)) return;
-    if (cancel_flag && cancel_flag->load(std::memory_order_acquire)) return;
-    shift::vfs::RangeReadProbe worker_probe(io_accum);
-    const auto& item = work[wi];
-    if (auto hit = cache.find(item.unit_key); hit && all_unit_textures_resident_or_queued(*hit, primary)) {
-      out_units[wi] = std::move(hit);
-      return;
-    }
-    std::vector<world::WorldVisualBatch> merged;
-    std::span<const world::WorldVisualBatch> span_batches;
-    if (item.single_group) {
-      span_batches = item.single_group->batches;
-    } else {
-      size_t count = item.extra_ptrs.size();
-      for (const auto* g : item.prop_groups) count += g->batches.size();
-      merged.reserve(count);
-      for (const auto* g : item.prop_groups) merged.insert(merged.end(), g->batches.begin(), g->batches.end());
-      for (const auto* b : item.extra_ptrs) merged.push_back(*b);
-      span_batches = merged;
-    }
-    size_t local_tex = 0;
-    std::string local_err;
-    auto built =
-        build_single_unit(item.unit_key, item.ox, item.oz, backend, span_batches, mat, primary, local_tex, local_err);
-    if (!built) {
-      failed.store(true, std::memory_order_relaxed);
-      std::lock_guard<std::mutex> lock(err_mutex);
-      if (out_error.empty()) out_error = std::move(local_err);
-      return;
-    }
-    new_tex_total.fetch_add(local_tex, std::memory_order_relaxed);
-    cache.insert(built);
-    out_units[wi] = std::move(built);
-  });
-  out_new_textures = new_tex_total.load(std::memory_order_relaxed);
-  return !failed.load(std::memory_order_relaxed);
+  UnitBuildContext ctx{.work = work,
+                       .cache = cache,
+                       .backend = backend,
+                       .mat = mat,
+                       .primary = primary,
+                       .cancel_flag = cancel_flag,
+                       .io_accum = io_accum,
+                       .out_units = out_units,
+                       .out_textures = out_textures,
+                       .out_error = out_error};
+  world::world_batch_cache::parallel_for_background(work.size(), [&ctx](size_t wi) { ctx.run(wi); });
+  out_new_textures = ctx.new_tex_total.load(std::memory_order_relaxed);
+  return !ctx.failed.load(std::memory_order_relaxed);
 }
 
 void assemble_delta_geometry(std::span<const std::shared_ptr<const CachedRenderUnit>> units,

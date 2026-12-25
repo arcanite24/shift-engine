@@ -30,13 +30,16 @@ Ui4VkRenderer::~Ui4VkRenderer() {
 }
 
 bool Ui4VkRenderer::init(VkDevice device, VkPhysicalDevice phys, VmaAllocator_T* allocator, VkQueue queue,
-                         uint32_t queue_family, VkFormat color_format, std::string& error) {
+                         uint32_t queue_family, VkFormat color_format, std::string& error, std::mutex* queue_mutex,
+                         const Renderer* renderer_key) {
   shutdown();
   device_ = device;
   phys_ = phys;
   allocator_ = allocator;
   queue_ = queue;
   queue_family_ = queue_family;
+  queue_mutex_ = queue_mutex;
+  renderer_key_ = renderer_key;
   color_format_ = color_format;
   stencil_format_ = choose_stencil_format(phys_);
 
@@ -178,6 +181,8 @@ void Ui4VkRenderer::shutdown() {
   pool_core_.reset();
   device_ = VK_NULL_HANDLE;
   allocator_ = nullptr;
+  queue_mutex_ = nullptr;
+  renderer_key_ = nullptr;
   initialized_ = false;
 }
 
@@ -294,7 +299,11 @@ bool Ui4VkRenderer::upload_image_immediate(uint32_t width, uint32_t height, std:
   VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
   si.commandBufferCount = 1u;
   si.pCommandBuffers = &cmd;
-  vkQueueSubmit(queue_, 1u, &si, fence);
+  {
+    std::mutex fallback_mu;
+    ScopedQueueLock qlock(renderer_key_, /*is_transfer=*/false, queue_mutex_ ? *queue_mutex_ : fallback_mu);
+    vkQueueSubmit(queue_, 1u, &si, fence);
+  }
   vkWaitForFences(device_, 1u, &fence, VK_TRUE, UINT64_MAX);
   vkDestroyFence(device_, fence, nullptr);
   vkFreeCommandBuffers(device_, upload_pool_, 1u, &cmd);

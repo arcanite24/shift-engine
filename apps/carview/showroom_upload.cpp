@@ -6,7 +6,9 @@
 #include <limits>
 #include <unordered_set>
 #include "render/particle_gpu_pool.h"
+#include "render/pgeo_tex_async.h"
 #include "render/showroom_driver_variants.h"
+#include "render/spectator_gpu_buffer.h"
 #include "render/world_material_residency.h"
 #include "render/world_upload_scheduler.h"
 #include "showroom_internal.h"
@@ -83,11 +85,7 @@ bool Showroom::upload(std::string& error) {
       };
       struct MergeKey {
         int wheel;
-        bool spins;
-        bool is_rotor;
-        bool glass;
-        bool is_cover;
-        bool uses_atlas;
+        bool spins, is_rotor, glass, is_cover, uses_atlas;
         uint8_t lod_group;
         decltype(Draw::lamp_channel) lamp_channel;
         decltype(Draw::textures) textures;
@@ -104,10 +102,7 @@ bool Showroom::upload(std::string& error) {
           uint64_t h = 14695981039346656037ull;
           auto mix = [&](const void* p, size_t n) {
             const auto* b = static_cast<const uint8_t*>(p);
-            for (size_t i = 0; i < n; ++i) {
-              h ^= b[i];
-              h *= 1099511628211ull;
-            }
+            for (size_t i = 0; i < n; ++i) h = (h ^ b[i]) * 1099511628211ull;
           };
           mix(&k.wheel, sizeof(k.wheel));
           mix(&k.spins, sizeof(k.spins));
@@ -815,14 +810,14 @@ bool Showroom::upload(std::string& error) {
           r_.options_.post.sun_view_dir[2] = svz / svlen;
         }
         r_.options_.post.sun_elev_vis = elev_fade;
-        if (cw > 1e-4f && elev_fade > 0.001f) {
+        if (frame_.emissive_switch[1] < 0.5f && cw > 1e-4f && elev_fade > 0.001f) {
           const float nx = cx / cw, ny = cy / cw;
           r_.options_.post.sun_screen_uv[0] = nx * 0.5f + 0.5f;
           r_.options_.post.sun_screen_uv[1] = ny * 0.5f + 0.5f;
           const float off = std::max(std::fabs(nx) - 0.85f, std::fabs(ny) - 0.85f);
           const float edge_fade = std::clamp(1.0f - std::max(off, 0.0f) / 0.70f, 0.0f, 1.0f);
           r_.options_.post.sun_visibility = elev_fade * edge_fade;
-        } else {
+        } else if (frame_.emissive_switch[1] < 0.5f) {
           r_.options_.post.sun_visibility = 0.0f;
         }
         // Populate Phase B Volumetric Sun Shafts / Aerial Perspective / Night Headlight Cones state.
@@ -993,6 +988,7 @@ bool Showroom::upload(std::string& error) {
       }
     }
     sync_world_materials_ssbo();
+    spectator_gpu_buffer::flush_copy(this, cmd);
     if (shadows) {
       write_frame_ubo(shadow_frame_buffer_, fslot, shadow_frame_);
       if (shadow_frame_mid_buffer_.ready())
@@ -1121,10 +1117,7 @@ bool Showroom::create_dyn_buffer(DynBuffer& d, VkDeviceSize cap, std::string& er
   }
   d.cpu.assign(size_t(cap), 0);
   d.ver = 1;
-  for (uint32_t i = 0; i < Renderer::kFramesInFlight; ++i) {
-    d.slot_ver[i] = 0;
-    d.slot_bytes[i] = 0;
-  }
+  for (uint32_t i = 0; i < Renderer::kFramesInFlight; ++i) d.slot_ver[i] = 0, d.slot_bytes[i] = 0;
   return true;
 }
 
@@ -1270,63 +1263,77 @@ bool Showroom::has_or_queued_world_texture(uint32_t record) const {
 }
 
 void Showroom::pump_deferred_uploads(VkCommandBuffer cmd) {
+  pgeo_tex_async::flush_in_band(this, 8u, [&](const pgeo_tex_async::ReadyTexture& rt) {
+    VkDeviceSize bytes = 0;
+    const uint32_t lvls = texture_chain(rt.tex, bytes);
+    GpuTexture img;
+    Renderer::Buffer stg;
+    std::string why;
+    if (!lvls || !create_texture_image(rt.tex, true, lvls, img, why) ||
+        !r_.create_buffer(bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                          VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, stg)) {
+      if (img.image) r_.destroy_image(img);
+      return false;
+    }
+    if (!pgeo_tex_async::map_copy_levels(r_.allocator_, stg.allocation, rt.tex, lvls))
+      return r_.destroy_buffer(stg), r_.destroy_image(img), false;
+    record_texture_copy(cmd, stg.buffer, 0, rt.tex, lvls, img.image, 0);
+    retire([this, stg]() mutable { r_.destroy_buffer(stg); });
+    VkDescriptorSet pset = VK_NULL_HANDLE;
+    if (!create_world_single_set(img.view, pset, why, false)) {
+      retire([this, img]() mutable { r_.destroy_image(img); });
+      return false;
+    }
+    pgeo_textures_[rt.name] = img, pgeo_tex_sets_[rt.name] = pset;
+    for (uint64_t wk : rt.waiter_keys)
+      if (auto mit = pgeo_gpu_meshes_.find(wk); mit != pgeo_gpu_meshes_.end()) mit->second.tex_set = pset;
+    return true;
+  });
   {
     std::lock_guard<std::mutex> lock(deferred_uploads_mutex_);
-    if (!world_upload_scheduler::prioritize_deferred_queue(this, deferred_world_textures_)) return;
+    if (!world_upload_scheduler::prioritize_deferred_queue(this, deferred_world_textures_)) {
+      if (gpu_table_refresh_pending_ && arena_on() && (world_frame_ & 3ull) == 0ull)
+        gpu_table_refresh_pending_ = false, gpu_table_dirty_ = true;
+      return;
+    }
   }
-  constexpr VkDeviceSize kDefaultRingBytes = 8ull << 20;  // 8 MiB per frame-in-flight ring slot
-  const uint32_t slot_idx = r_.frame_slot() % Renderer::kFramesInFlight;
-  UploadRingSlot& ring = upload_ring_.slots[slot_idx];
+  constexpr VkDeviceSize kDefaultRingBytes = 8ull << 20;
+  UploadRingSlot& ring = upload_ring_.slots[r_.frame_slot() % Renderer::kFramesInFlight];
   if (!ring.mapped) {
     if (!r_.create_buffer(kDefaultRingBytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                           VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, ring.staging) ||
         vmaMapMemory(r_.allocator_, ring.staging.allocation, &ring.mapped) != VK_SUCCESS) {
-      ring.mapped = nullptr;
-      r_.destroy_buffer(ring.staging);
+      ring.mapped = nullptr, r_.destroy_buffer(ring.staging);
       return;
     }
     ring.capacity = kDefaultRingBytes;
   }
-#ifdef __ANDROID__
-  constexpr VkDeviceSize kMaxFrameBytes = 1ull << 20;
-  constexpr uint32_t kMaxTexturesPerFrame = 4;
-#elif defined(__APPLE__)
-  constexpr VkDeviceSize kMaxFrameBytes = 2ull << 20;
-  constexpr uint32_t kMaxTexturesPerFrame = 6;
-#else
-  constexpr VkDeviceSize kMaxFrameBytes = 6ull << 20;  // 6 MiB / 16 tex per frame drains 900 m streams quickly
-  constexpr uint32_t kMaxTexturesPerFrame = 16;
-#endif
+  const auto limits = pgeo_tex_async::world_upload_limits(world_draws_.empty());
+  const VkDeviceSize kMaxFrameBytes = limits.max_bytes;
   const auto budget_t0 = std::chrono::steady_clock::now();
   VkDeviceSize cursor = 0;
   struct PendingCopy {
     uint32_t record = 0;
     GpuTexture image;
     VkDescriptorSet set = VK_NULL_HANDLE;
-    uint32_t kept_levels = 0;
-    uint32_t first_copy = 0;
-    uint32_t copy_count = 0;
+    uint32_t kept_levels = 0, first_copy = 0, copy_count = 0;
     VkDeviceSize kept_bytes = 0;
   };
   std::vector<PendingCopy> batch;
-  batch.reserve(kMaxTexturesPerFrame);
   std::vector<VkBufferImageCopy> all_copies;
-  all_copies.reserve(size_t(kMaxTexturesPerFrame) * 10u);
   std::vector<uint32_t> uploaded_records;
-  uploaded_records.reserve(kMaxTexturesPerFrame);
-  for (;;) {
-    if (batch.size() >= kMaxTexturesPerFrame) break;
-    if (upload_budget_ms_ > 0.0 && !batch.empty()) {
-      const double elapsed_ms =
-          std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - budget_t0).count();
-      if (elapsed_ms >= upload_budget_ms_) break;
-    }
+  batch.reserve(limits.reserve_count), all_copies.reserve(size_t(limits.reserve_count) * 10u),
+      uploaded_records.reserve(limits.reserve_count);
+  for (; batch.size() < limits.max_textures;) {
+    if (upload_budget_ms_ > 0.0 && !batch.empty() &&
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - budget_t0).count() >=
+            upload_budget_ms_)
+      break;
     DeferredWorldTexture entry;
     {
       std::lock_guard<std::mutex> lock(deferred_uploads_mutex_);
       if (deferred_world_textures_.empty()) break;
-      entry = std::move(deferred_world_textures_.front());
-      deferred_world_textures_.pop_front();
+      entry = std::move(deferred_world_textures_.front()), deferred_world_textures_.pop_front();
       if (entry.data) queued_deferred_records_.erase(entry.data->record);
     }
     if (!entry.data || entry.data->texture.levels.empty()) {
@@ -1370,7 +1377,8 @@ void Showroom::pump_deferred_uploads(VkCommandBuffer cmd) {
     }
     if (aligned_cursor + kept > ring.capacity) {
       vmaUnmapMemory(r_.allocator_, ring.staging.allocation), ring.mapped = nullptr;
-      r_.destroy_buffer(ring.staging), ring.capacity = 0;
+      retire([this, old = ring.staging]() mutable { r_.destroy_buffer(old); });
+      ring.staging = {}, ring.capacity = 0;
       const VkDeviceSize new_cap =
           std::max<VkDeviceSize>(kDefaultRingBytes, VkDeviceSize((uint64_t(kept) + 65535ull) & ~65535ull));
       if (!r_.create_buffer(new_cap, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
@@ -1458,6 +1466,7 @@ void Showroom::pump_deferred_uploads(VkCommandBuffer cmd) {
     std::vector<GpuTexture> exhausted_images;
     {
       std::lock_guard<std::mutex> lock(world_textures_mutex_);
+      if (gpu_world_) gpu_world_->begin_texture_batch();
       for (const auto& pc : batch) {
         if (gpu_world_ && gpu_world_->add_texture(pc.record, pc.image.view) == WorldGpu::kDefaultWhite) {
           world_material_residency::record_descriptor_exhausted(this, pc.record);
@@ -1470,6 +1479,7 @@ void Showroom::pump_deferred_uploads(VkCommandBuffer cmd) {
         world_material_residency::set_state(this, pc.record, TextureResidencyState::kSampleable);
         total_kept += pc.kept_bytes;
       }
+      if (gpu_world_) gpu_world_->flush_texture_batch();
       ++world_upload_gen_;
     }
     for (auto& img : exhausted_images) retire([this, img]() mutable { r_.destroy_image(img); });
@@ -1496,6 +1506,7 @@ void Showroom::pump_deferred_uploads(VkCommandBuffer cmd) {
         gpu_table_refresh_pending_ = false, gpu_table_dirty_ = true;
     }
   } else if (gpu_table_refresh_pending_ && arena_on()) {
+    if (gpu_table_refresh_pending_ && (world_frame_ & 3ull) != 0ull) return;
     gpu_table_refresh_pending_ = false, gpu_table_dirty_ = true;
   }
 }
@@ -1555,12 +1566,16 @@ bool Showroom::rebuild_sampler(std::string& error) {
           view = gpu_textures_[key[b]].view;
         }
         imgs[b] = {sampler_, view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-        writes[b] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-        writes[b].dstSet = material_sets_[idx];
-        writes[b].dstBinding = b;
-        writes[b].descriptorCount = 1;
-        writes[b].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        writes[b].pImageInfo = &imgs[b];
+        writes[b] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                     nullptr,
+                     material_sets_[idx],
+                     b,
+                     0,
+                     1,
+                     VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                     &imgs[b],
+                     nullptr,
+                     nullptr};
       }
       vkUpdateDescriptorSets(r_.device_, 5, writes, 0, nullptr);
     }
@@ -1624,12 +1639,8 @@ bool Showroom::rebuild_sampler(std::string& error) {
       for (uint32_t b = 0; b < 8; ++b) {
         const VkSampler samp = (b == 3 || b == 5) ? clamp_samp : (b == 2 ? macro_samp : sampler_);
         imgs[b] = {samp, views[b], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-        writes[b] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-        writes[b].dstSet = ds;
-        writes[b].dstBinding = b;
-        writes[b].descriptorCount = 1;
-        writes[b].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        writes[b].pImageInfo = &imgs[b];
+        writes[b] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,    nullptr,  ds,      b,      0, 1,
+                     VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &imgs[b], nullptr, nullptr};
       }
       vkUpdateDescriptorSets(r_.device_, 8, writes, 0, nullptr);
     };
@@ -1656,12 +1667,8 @@ bool Showroom::rebuild_sampler(std::string& error) {
           const VkSampler clamp_samp = world_clamp_sampler_ ? world_clamp_sampler_ : macro_samp;
           const VkSampler samp = (b == 3 || b == 5) ? clamp_samp : (b == 2 ? macro_samp : sampler_);
           imgs[b] = {samp, view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-          writes[b] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-          writes[b].dstSet = ds;
-          writes[b].dstBinding = b;
-          writes[b].descriptorCount = 1;
-          writes[b].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-          writes[b].pImageInfo = &imgs[b];
+          writes[b] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,    nullptr,  ds,      b,      0, 1,
+                       VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &imgs[b], nullptr, nullptr};
         }
         vkUpdateDescriptorSets(r_.device_, 8, writes, 0, nullptr);
       }
@@ -1692,19 +1699,17 @@ bool Showroom::rebuild_sampler(std::string& error) {
   if (sky_ready_ && sky_sun_.view) {
     for (int disc = 0; disc < 6; ++disc) {
       const VkImageView disc_view = (disc == 0) ? sky_sun_.view : sky_moons_[disc - 1].view;
-      const VkImageView views[11] = {
-          disc_view ? disc_view : sky_sun_.view,
-          sky_dither_.view,
-          sky_far_f_.view,
-          sky_far_b_.view,
-          sky_far_mask_.view,
-          sky_close_ad_f_.view,
-          sky_close_ad_b_.view,
-          sky_close_am_f_.view,
-          sky_close_am_b_.view,
-          sky_close_tb_f_.view,
-          sky_close_tb_b_.view,
-      };
+      const VkImageView views[11] = {disc_view ? disc_view : sky_sun_.view,
+                                     sky_dither_.view,
+                                     sky_far_f_.view,
+                                     sky_far_b_.view,
+                                     sky_far_mask_.view,
+                                     sky_close_ad_f_.view,
+                                     sky_close_ad_b_.view,
+                                     sky_close_am_f_.view,
+                                     sky_close_am_b_.view,
+                                     sky_close_tb_f_.view,
+                                     sky_close_tb_b_.view};
       const VkSampler sky_samp = r_.sampler_ ? r_.sampler_ : sampler_;
       auto upd_sky = [&](VkDescriptorSet ds) {
         if (!ds) return;
@@ -1712,40 +1717,33 @@ bool Showroom::rebuild_sampler(std::string& error) {
         VkWriteDescriptorSet w[11]{};
         for (uint32_t b = 0; b < 11; ++b) {
           imgs[b] = {sky_samp, views[b], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-          w[b] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-          w[b].dstSet = ds;
-          w[b].dstBinding = b + 1;
-          w[b].descriptorCount = 1;
-          w[b].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-          w[b].pImageInfo = &imgs[b];
+          w[b] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,    nullptr,  ds,      b + 1,  0, 1,
+                  VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &imgs[b], nullptr, nullptr};
         }
         vkUpdateDescriptorSets(r_.device_, 11, w, 0, nullptr);
       };
-      upd_sky(sky_sets_[disc]);
-      upd_sky(env_sky_sets_[disc]);
+      upd_sky(sky_sets_[disc]), upd_sky(env_sky_sets_[disc]);
     }
   }
   if (carlights_ready_ && glow_set_) {
     VkDescriptorImageInfo imgs[7];
-    for (int i = 0; i < 7; ++i) {
-      imgs[i] = {sampler_, glow_tex_[i].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-    }
-    VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-    w.dstSet = glow_set_;
-    w.dstBinding = 0;
-    w.descriptorCount = 7;
-    w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    w.pImageInfo = imgs;
+    for (int i = 0; i < 7; ++i) imgs[i] = {sampler_, glow_tex_[i].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,    nullptr, glow_set_, 0,      0, 7,
+                           VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, imgs,    nullptr,   nullptr};
     vkUpdateDescriptorSets(r_.device_, 1, &w, 0, nullptr);
   }
   if (dyn_env_ready_ && dyn_env_mip0_cube_ && env_prefilter_set_) {
     VkDescriptorImageInfo pinfo{sampler_, dyn_env_mip0_cube_, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-    VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-    w.dstSet = env_prefilter_set_;
-    w.dstBinding = 0;
-    w.descriptorCount = 1;
-    w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    w.pImageInfo = &pinfo;
+    VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                           nullptr,
+                           env_prefilter_set_,
+                           0,
+                           0,
+                           1,
+                           VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                           &pinfo,
+                           nullptr,
+                           nullptr};
     vkUpdateDescriptorSets(r_.device_, 1, &w, 0, nullptr);
   }
   if (vfx_ready_ && skid_sampler_ && skid_sets_[0] && skid_sets_[1] && skid_asphalt_tex_.view && skid_rut_tex_.view) {

@@ -382,7 +382,7 @@ GraphicsSettings clamp_graphics(GraphicsSettings s) {
     s.render_height = std::clamp(s.render_height, 240u, 4320u);
   s.msaa = clamp_msaa(s.msaa);
   s.anisotropy = clamp_anisotropy(s.anisotropy);
-  s.mip_bias = std::clamp(s.mip_bias, -1.5f, 1.5f);
+  s.mip_bias = std::clamp(s.mip_bias, -2.0f, 1.5f);
   s.lut_strength = std::clamp(s.lut_strength, 0.0f, 100.0f);
   s.sharpening = std::clamp(s.sharpening, 0.0f, 100.0f);
   s.paper_white = clamp_paper_white(s.paper_white);

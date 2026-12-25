@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "shift/forzatech_parity_api.h"
 #include "shift/forzatech_render_hud_types.h"
 #include "shift/forzatech_render_stats.h"
 
@@ -26,7 +27,7 @@ extern "C" {
 #define SHIFT_RENDER_API
 #endif
 
-#define SHIFT_FORZATECH_RENDER_ABI_VERSION 16u
+#define SHIFT_FORZATECH_RENDER_ABI_VERSION 23u
 #define SHIFT_RENDER_MAX_EXTRA_ROOTS 16u
 
 // Opaque Vulkan handle equivalents (avoids leaking <vulkan/vulkan.h> into the ABI).
@@ -212,6 +213,12 @@ typedef struct ShiftFrameDesc {
   uint32_t particle_count;
   const ShiftParticleState* particles;
   uint64_t particle_layout_hash;
+  uint32_t hidden_world_oid_count;
+  const uint32_t* hidden_world_oids;
+  uint64_t hidden_world_oids_hash;
+  const ShiftAuthLightingState* auth_lighting;
+  uint32_t anim_bone_count;
+  const ShiftAnimBone32* anim_bones;
 } ShiftFrameDesc;
 
 typedef struct ShiftRenderTargetDesc {
@@ -249,7 +256,6 @@ typedef struct ShiftRenderFrameOutput {
 SHIFT_RENDER_API int32_t shift_render_create(const ShiftBorrowedVulkanDesc* vk_desc, ShiftRenderContext** out_ctx,
                                              char* err_buf, size_t err_cap);
 SHIFT_RENDER_API void shift_render_destroy(ShiftRenderContext* ctx);
-
 SHIFT_RENDER_API int32_t shift_render_mount_content(ShiftRenderContext* ctx, const ShiftContentMountDesc* mount,
                                                     char* err_buf, size_t err_cap);
 SHIFT_RENDER_API int32_t shift_render_set_world(ShiftRenderContext* ctx, const char* world_name, double focus_x,
@@ -330,10 +336,12 @@ SHIFT_RENDER_API void shift_render_trigger_collision_vfx_ex(ShiftRenderContext* 
                                                             uint8_t is_scrape, uint8_t glass_shatter);
 SHIFT_RENDER_API void shift_render_trigger_world_vfx(ShiftRenderContext* ctx, uint32_t kind, const double pos[3],
                                                      const float dir[3], float intensity);
-
 SHIFT_RENDER_API int32_t shift_render_record_frame(ShiftRenderContext* ctx, const ShiftFrameDesc* frame,
                                                    const ShiftRenderTargetDesc* target,
                                                    ShiftRenderFrameOutput* out_info, char* err_buf, size_t err_cap);
+SHIFT_RENDER_API int32_t shift_render_record_hud_overlay(ShiftRenderContext* ctx, const ShiftFrameDesc* frame,
+                                                         const ShiftRenderTargetDesc* target, char* err_buf,
+                                                         size_t err_cap);
 
 typedef struct ShiftNativeGraphicsDesc {
   uint32_t struct_size;     // Must equal sizeof(ShiftNativeGraphicsDesc).

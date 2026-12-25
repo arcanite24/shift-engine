@@ -13,8 +13,8 @@
 #include "forzatech_crowd_flashes.h"
 #include "forzatech_vfx_surface.h"
 #include "forzatech_world_anim_worker.h"
+#include "forzatech_world_life_cache.h"
 #include "freeroam/collectibles.h"
-#include "shift/forzatech_render_api.h"
 #include "world/smashables.h"
 #include "world/tod.h"
 #include "world/world_anim.h"
@@ -40,6 +40,7 @@ class ForzaTechWorldLife {
             carview::SceneHost& scene, const std::string& game_id = "fh1");
 
   void on_world_stream_swapped(carview::SceneHost& scene);
+  void set_auth_world_oids(bool on) { auth_world_oids_ = on; }
   void set_active_route(int route);
   void trigger_collision_vfx(const double pos[3], const float normal[3], const float vel[3], float rel_speed_mps,
                              bool should_spark, bool glass_shatter);
@@ -51,9 +52,15 @@ class ForzaTechWorldLife {
                        const drive::Ground* ground, std::shared_ptr<const drive::Ground> ground_shared,
                        carview::Renderer& renderer, carview::SceneHost& scene);
 
-  uint32_t live_particle_count() const { return static_cast<uint32_t>(particle_sys_.live_count()); }
+  uint32_t live_particle_count() const {
+    return auth_particles_active_ ? static_cast<uint32_t>(alpha_sprites_.size() + add_sprites_.size())
+                                  : static_cast<uint32_t>(particle_sys_.live_count());
+  }
+  uint32_t reconciled_crowd_count() const { return guest_crowds_ ? static_cast<uint32_t>(guest_crowds_->size()) : 0u; }
+  uint32_t particle_unresolved_effects() const { return last_particle_unresolved_effects_; }
+  uint32_t particle_rejected_count() const { return last_particle_rejected_count_; }
   uint32_t consume_firework_detonations() { return particle_sys_.consume_firework_detonations(); }
-  uint32_t skid_segment_count() const { return static_cast<uint32_t>(last_skid_count_); }
+  uint32_t skid_segment_count() const { return skid_cache_.count; }
   uint32_t active_debris_count() const { return static_cast<uint32_t>(smash_world_.active_dynamic_count()); }
   uint32_t broken_prop_count() const { return static_cast<uint32_t>(smash_world_.broken_prop_count()); }
   bool vfx_ready() const { return vfx_atlas_ready_; }
@@ -76,7 +83,7 @@ class ForzaTechWorldLife {
   void push_debris_mesh(bool mesh_updated, carview::SceneHost& scene);
   void push_world_anim(const ShiftFrameDesc& frame, const drive::Ground* ground,
                        const std::shared_ptr<const drive::Ground>& ground_shared, carview::Renderer& renderer,
-                       carview::SceneHost& scene);
+                       carview::SceneHost& scene, WorldLifeTiming* wt = nullptr);
 
   world::ParticleLibrary vfx_lib_;
   world::ParticleSystem particle_sys_;
@@ -91,9 +98,11 @@ class ForzaTechWorldLife {
   drive::Vehicle smash_proxy_veh_;
 
   std::filesystem::path media_dir_;
+  std::filesystem::path world_dir_;
   bool showroom_mode_ = false;
   bool vfx_atlas_ready_ = false;
   bool anim_loaded_ = false;
+  bool kind4_merged_ = false;
   bool spectator_atlas_ready_ = false;
   bool airwalker_tex_failed_ = false;
   bool smash_loaded_ = false;
@@ -102,8 +111,6 @@ class ForzaTechWorldLife {
   double prev_player_z_ = 0.0;
   bool has_prev_player_ = false;
   float vfx_time_s_ = 0.0f;
-  bool skids_dirty_ = true;
-  bool had_particles_ = false;
   bool anim_dirty_ = true;
   bool had_debris_ = false;
   bool player_wheel_geom_cached_ = false;
@@ -114,9 +121,10 @@ class ForzaTechWorldLife {
       {-0.78f, 0.33f, -1.28f},
   }};
   float player_wrad_ = 0.33f;
-  size_t last_skid_count_ = 0;
+  GuestSkidCacheKey skid_cache_;
+  GuestParticleCacheKey particle_cache_;
+  GuestCrowdCacheKey crowd_cache_;
   uint64_t last_skid_rev_ = 0u;
-  uint64_t last_skid_hash_ = 0u;
   uint64_t last_runtime_pgeo_sig_ = 0u;
   float pgeo_pulse_accum_s_ = 0.0f;
   float anim_accum_s_ = 0.0f;
@@ -132,12 +140,19 @@ class ForzaTechWorldLife {
   std::vector<world::DebrisVertex> anim_debris_;
   std::vector<world::SpectatorVertex> spec_verts_;
   std::vector<std::array<float, 4>> spec_shadows_;
+  WorldAnimResult anim_result_scratch_;
   std::vector<world::AnimatedPgeoInstance> base_pgeo_insts_;
   std::vector<world::AnimatedPgeoInstance> pgeo_insts_;
+  std::vector<world::ExternalSmashBody> ext_smash_scratch_;
+  std::vector<std::string> particle_tex_scratch_;
   bool had_runtime_pgeos_ = false;
+  bool had_spectators_ = false;
+  bool auth_particles_active_ = false;
+  uint32_t last_particle_unresolved_effects_ = 0u;
+  uint32_t last_particle_rejected_count_ = 0u;
   std::shared_ptr<const std::vector<world::GuestCrowdSpectator>> guest_crowds_;
-  uint64_t last_crowd_hash_ = 0u;
-  bool has_guest_crowds_ = false;
+  CrowdSnapshotPool<world::GuestCrowdSpectator> crowd_pool_;
+  bool auth_world_oids_ = false;
   std::unordered_set<uint32_t> smash_tex_uploaded_;
   std::unordered_set<uint32_t> smash_tex_requested_;
   std::unordered_set<uint32_t> smash_tex_failed_;

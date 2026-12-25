@@ -90,6 +90,93 @@ bool create_cube_gpu_image(VkDevice device, VmaAllocator allocator, const WorldT
   return true;
 }
 
+void record_cube_copy_cmd(VkCommandBuffer cmd, VkBuffer staging_buf, VkImage image, uint32_t levels,
+                          const std::vector<VkBufferImageCopy>& copies) {
+  VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+  b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+  b.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+  b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+  b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+  b.image = image;
+  b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0u, levels, 0u, 6u};
+  b.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+  vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0,
+                       nullptr, 1, &b);
+  vkCmdCopyBufferToImage(cmd, staging_buf, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, uint32_t(copies.size()),
+                         copies.data());
+  b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+  b.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+  b.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+  b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+  vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0,
+                       nullptr, 1, &b);
+}
+
+struct StagedCubeCopy {
+  VkBuffer staging_buf = VK_NULL_HANDLE;
+  VmaAllocation staging_alloc = nullptr;
+  WorldCubemapBank::CubeSlot slot{};
+  uint32_t levels = 0u;
+  std::vector<VkBufferImageCopy> copies;
+};
+
+bool stage_cube_copy(VkDevice device, VmaAllocator allocator, const WorldTextureData& t, StagedCubeCopy& out,
+                     std::string& error) {
+  uint32_t levels = 64u;
+  for (size_t f = 0; f < 6u; ++f) {
+    if (t.cube_faces[f].empty()) return false;
+    levels = std::min<uint32_t>(levels, uint32_t(t.cube_faces[f].size()));
+  }
+  const uint32_t base_w = t.cube_faces[0][0].width;
+  const uint32_t base_h = t.cube_faces[0][0].height;
+  if (levels == 0u || base_w == 0u || base_h == 0u) return false;
+  VkDeviceSize total_bytes = 0;
+  for (size_t f = 0; f < 6u; ++f) {
+    for (uint32_t m = 0; m < levels; ++m) {
+      total_bytes = (total_bytes + 15u) & ~VkDeviceSize(15u);
+      total_bytes += t.cube_faces[f][m].data.size();
+    }
+  }
+  if (total_bytes == 0u) return false;
+  VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+  bi.size = total_bytes;
+  bi.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+  VmaAllocationCreateInfo ba{};
+  ba.usage = VMA_MEMORY_USAGE_AUTO;
+  ba.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
+  VmaAllocationInfo bai{};
+  if (vmaCreateBuffer(allocator, &bi, &ba, &out.staging_buf, &out.staging_alloc, &bai) != VK_SUCCESS ||
+      !bai.pMappedData) {
+    error = "world cubemap staging buffer";
+    return false;
+  }
+  auto* dst = static_cast<uint8_t*>(bai.pMappedData);
+  out.copies.reserve(size_t(levels) * 6u);
+  VkDeviceSize cursor = 0;
+  for (uint32_t f = 0; f < 6u; ++f) {
+    for (uint32_t m = 0; m < levels; ++m) {
+      cursor = (cursor + 15u) & ~VkDeviceSize(15u);
+      const auto& lvl = t.cube_faces[f][m];
+      std::memcpy(dst + cursor, lvl.data.data(), lvl.data.size());
+      VkBufferImageCopy c{};
+      c.bufferOffset = cursor;
+      c.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, m, f, 1u};
+      c.imageExtent = {std::max(1u, lvl.width), std::max(1u, lvl.height), 1u};
+      out.copies.push_back(c);
+      cursor += lvl.data.size();
+    }
+  }
+  vmaFlushAllocation(allocator, out.staging_alloc, 0, VK_WHOLE_SIZE);
+  if (!create_cube_gpu_image(device, allocator, t, base_w, base_h, levels, out.slot, error)) {
+    vmaDestroyBuffer(allocator, out.staging_buf, out.staging_alloc);
+    out.staging_buf = VK_NULL_HANDLE;
+    out.staging_alloc = nullptr;
+    return false;
+  }
+  out.levels = levels;
+  return true;
+}
+
 }  // namespace
 
 void WorldCubemapBank::destroy(VkDevice device, VmaAllocator allocator) {
@@ -112,91 +199,38 @@ uint32_t WorldCubemapBank::upload_cubemap(
   if (!t.is_cubemap || !device || !allocator) return 0u;
   if (const auto it = record_to_slot.find(t.record); it != record_to_slot.end()) return it->second;
   if (next_slot >= kMaxSlots) return 0u;
-
-  uint32_t levels = 64u;
-  for (size_t f = 0; f < 6u; ++f) {
-    if (t.cube_faces[f].empty()) return 0u;
-    levels = std::min<uint32_t>(levels, uint32_t(t.cube_faces[f].size()));
-  }
-  const uint32_t base_w = t.cube_faces[0][0].width;
-  const uint32_t base_h = t.cube_faces[0][0].height;
-  if (levels == 0u || base_w == 0u || base_h == 0u) return 0u;
-
-  VkDeviceSize total_bytes = 0;
-  for (size_t f = 0; f < 6u; ++f) {
-    for (uint32_t m = 0; m < levels; ++m) {
-      total_bytes = (total_bytes + 15u) & ~VkDeviceSize(15u);
-      total_bytes += t.cube_faces[f][m].data.size();
-    }
-  }
-  if (total_bytes == 0u) return 0u;
-
-  VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-  bi.size = total_bytes;
-  bi.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
-  VmaAllocationCreateInfo ba{};
-  ba.usage = VMA_MEMORY_USAGE_AUTO;
-  ba.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
-  VkBuffer staging_buf = VK_NULL_HANDLE;
-  VmaAllocation staging_alloc = nullptr;
-  VmaAllocationInfo bai{};
-  if (vmaCreateBuffer(allocator, &bi, &ba, &staging_buf, &staging_alloc, &bai) != VK_SUCCESS || !bai.pMappedData) {
-    error = "world cubemap staging buffer";
-    return 0u;
-  }
-  auto* dst = static_cast<uint8_t*>(bai.pMappedData);
-  std::vector<VkBufferImageCopy> copies;
-  copies.reserve(size_t(levels) * 6u);
-  VkDeviceSize cursor = 0;
-  for (uint32_t f = 0; f < 6u; ++f) {
-    for (uint32_t m = 0; m < levels; ++m) {
-      cursor = (cursor + 15u) & ~VkDeviceSize(15u);
-      const auto& lvl = t.cube_faces[f][m];
-      std::memcpy(dst + cursor, lvl.data.data(), lvl.data.size());
-      VkBufferImageCopy c{};
-      c.bufferOffset = cursor;
-      c.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, m, f, 1u};
-      c.imageExtent = {std::max(1u, lvl.width), std::max(1u, lvl.height), 1u};
-      copies.push_back(c);
-      cursor += lvl.data.size();
-    }
-  }
-  vmaFlushAllocation(allocator, staging_alloc, 0, VK_WHOLE_SIZE);
-
-  CubeSlot out{};
-  if (!create_cube_gpu_image(device, allocator, t, base_w, base_h, levels, out, error)) {
-    vmaDestroyBuffer(allocator, staging_buf, staging_alloc);
-    return 0u;
-  }
+  StagedCubeCopy staged{};
+  if (!stage_cube_copy(device, allocator, t, staged, error)) return 0u;
   const bool ok = submit_once([&](VkCommandBuffer cmd) {
-    VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
-    b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    b.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-    b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    b.image = out.image;
-    b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0u, levels, 0u, 6u};
-    b.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0,
-                         nullptr, 1, &b);
-    vkCmdCopyBufferToImage(cmd, staging_buf, out.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, uint32_t(copies.size()),
-                           copies.data());
-    b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-    b.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    b.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-    b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0,
-                         nullptr, 1, &b);
+    record_cube_copy_cmd(cmd, staged.staging_buf, staged.slot.image, staged.levels, staged.copies);
   });
-  vmaDestroyBuffer(allocator, staging_buf, staging_alloc);
+  vmaDestroyBuffer(allocator, staged.staging_buf, staged.staging_alloc);
   if (!ok) {
-    destroy_cube_slot(device, allocator, out);
+    destroy_cube_slot(device, allocator, staged.slot);
     error = "world cubemap upload submit failed";
     return 0u;
   }
-
   const uint32_t slot = next_slot++;
-  textures[slot] = out;
+  textures[slot] = staged.slot;
+  record_to_slot[t.record] = slot;
+  descriptors_dirty = true;
+  return slot;
+}
+
+uint32_t WorldCubemapBank::record_cubemap_upload(VkDevice device, VmaAllocator allocator, VkCommandBuffer cmd,
+                                                 const std::function<void(std::function<void()>)>& retire,
+                                                 const WorldTextureData& t, std::string& error) {
+  if (!t.is_cubemap || !device || !allocator || !cmd || !retire) return 0u;
+  if (const auto it = record_to_slot.find(t.record); it != record_to_slot.end()) return it->second;
+  if (next_slot >= kMaxSlots) return 0u;
+  StagedCubeCopy staged{};
+  if (!stage_cube_copy(device, allocator, t, staged, error)) return 0u;
+  record_cube_copy_cmd(cmd, staged.staging_buf, staged.slot.image, staged.levels, staged.copies);
+  const VkBuffer sb = staged.staging_buf;
+  const VmaAllocation sa = staged.staging_alloc;
+  retire([allocator, sb, sa]() { vmaDestroyBuffer(allocator, sb, sa); });
+  const uint32_t slot = next_slot++;
+  textures[slot] = staged.slot;
   record_to_slot[t.record] = slot;
   descriptors_dirty = true;
   return slot;

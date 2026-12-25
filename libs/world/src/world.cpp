@@ -626,7 +626,7 @@ struct World::Impl {
       read_small();
     }
     const auto it = small ? small->find(rec) : small->end();
-    return small && it != small->end() && (it->second.width > 4u || it->second.height > 4u);
+    return small && it != small->end() && it->second.width > 0u && it->second.height > 0u;
   }
   fh1::PvsObjectTable table;
   fh1::PropWorld props;

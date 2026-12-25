@@ -237,7 +237,7 @@ bool route_list_visible(const std::vector<RouteElem>& routes, bool has_routes, i
 void process_pvsz_modern_objects(const CachedPvszData& cz, uint8_t ring, bool allow_world, bool allow_props,
                                  const ft360::PvsObjectTable& pvs_table, const std::array<double, 3>& focus_game,
                                  double focus_x, double focus_z, double prop_rad, int active_route, double pvs_safety_m,
-                                 PvszStreamWork& pvs_work) {
+                                 const std::vector<uint32_t>* hidden_oids, PvszStreamWork& pvs_work) {
   const auto& z = cz.zone;
   if (allow_world) {
     for (uint16_t mid : z.primary_model_ids) {
@@ -266,6 +266,7 @@ void process_pvsz_modern_objects(const CachedPvszData& cz, uint8_t ring, bool al
     }
     const auto& pl_rec = z.placements[oi];
     if (is_hidden_gameplay_placement(pl_rec)) continue;
+    if (OpenWorldStreamCache::is_oid_hidden(hidden_oids, oid)) continue;
     const bool visible_route = (oi < cz.placement_routes_u16.size())
                                    ? route_list_visible(cz.placement_routes_u16[oi], pl_rec.has_extra, active_route)
                                    : route_list_visible(pl_rec.routes, pl_rec.has_extra, active_route);
@@ -290,12 +291,14 @@ void process_pvsz_modern_objects(const CachedPvszData& cz, uint8_t ring, bool al
 
 void process_pvsz_legacy_objects(const fh1::PvszZone& old_z, bool allow_props, const ft360::PvsObjectTable& pvs_table,
                                  const std::array<double, 3>& focus_game, double focus_x, double focus_z,
-                                 double prop_rad, PvszStreamWork& pvs_work) {
+                                 double prop_rad, const std::vector<uint32_t>* hidden_oids, PvszStreamWork& pvs_work) {
   if (pvs_table.objects.empty()) return;
   const bool have_rec = (old_z.records.size() == old_z.ids.size());
   for (size_t oi = 0; oi < old_z.ids.size(); ++oi) {
     const uint32_t oid = fh1::pvsz_object_id(old_z.ids[oi]);
-    if (oid >= pvs_table.objects.size() || !pvs_object_allows_main_view(pvs_table.objects[oid])) continue;
+    if (oid >= pvs_table.objects.size() || !pvs_object_allows_main_view(pvs_table.objects[oid]) ||
+        OpenWorldStreamCache::is_oid_hidden(hidden_oids, oid))
+      continue;
     const uint32_t mid = pvs_table.objects[oid].member;
     if (mid == 0u) continue;
     if (!have_rec) {
@@ -315,7 +318,8 @@ void process_pvsz_legacy_objects(const fh1::PvszZone& old_z, bool allow_props, c
 }
 
 void collect_pgeo_tile_instances(const fh1::PgeoTile& tile, const ft360::PvsObjectTable& pvs_table, double focus_x,
-                                 double focus_z, double prop_rad, int active_route, PgeoBillboardCollector& bb,
+                                 double focus_z, double prop_rad, int active_route,
+                                 const std::vector<uint32_t>* hidden_oids, PgeoBillboardCollector& bb,
                                  PvszStreamWork& pvs_work, const ResolvePgeoNameFn& resolve_pgeo_name,
                                  StreamedPgeoExtras& extras) {
   const bool visible_route = !tile.routes_u16.empty()
@@ -348,7 +352,9 @@ void collect_pgeo_tile_instances(const fh1::PgeoTile& tile, const ft360::PvsObje
     for (const auto& inst : grp.instances) {
       const fh1::Placement pl = fh1::pgeo_placement(inst);
       for (uint32_t oid : *lod_ids) {
-        if (oid >= pvs_table.objects.size() || !pvs_object_allows_main_view(pvs_table.objects[oid])) continue;
+        if (oid >= pvs_table.objects.size() || !pvs_object_allows_main_view(pvs_table.objects[oid]) ||
+            OpenWorldStreamCache::is_oid_hidden(hidden_oids, oid))
+          continue;
         pvs_work.placed_dedup.try_add(pvs_table, pvs_table.objects[oid].member, oid, double(inst.translation[0]),
                                       double(inst.translation[1]), double(inst.translation[2]), focus_x, focus_z,
                                       prop_rad, pl, pvs_work.placed_items);
@@ -371,6 +377,8 @@ struct OpenWorldStreamCache::Impl {
   std::unordered_set<uint32_t> occupied_cells;
   std::atomic<int> active_route{0};
   std::atomic<float> floor_y{0.0f};
+  mutable std::mutex hidden_oids_mutex;
+  std::shared_ptr<const std::vector<uint32_t>> hidden_oids;
 
   std::atomic<uint64_t> rmb_hits{0};
   std::atomic<uint64_t> rmb_misses{0};
@@ -459,14 +467,14 @@ void OpenWorldStreamCache::clear() {
   impl_->occupied_cells.clear();
   impl_->active_route.store(0, std::memory_order_relaxed);
   impl_->floor_y.store(0.0f, std::memory_order_relaxed);
-  impl_->rmb_hits.store(0, std::memory_order_relaxed);
-  impl_->rmb_misses.store(0, std::memory_order_relaxed);
-  impl_->pvsz_hits.store(0, std::memory_order_relaxed);
-  impl_->pvsz_misses.store(0, std::memory_order_relaxed);
-  impl_->pgeo_hits.store(0, std::memory_order_relaxed);
-  impl_->pgeo_misses.store(0, std::memory_order_relaxed);
-  impl_->fiz_hits.store(0, std::memory_order_relaxed);
-  impl_->fiz_misses.store(0, std::memory_order_relaxed);
+  {
+    std::lock_guard<std::mutex> lock(impl_->hidden_oids_mutex);
+    impl_->hidden_oids.reset();
+  }
+  for (auto* c : {&impl_->rmb_hits, &impl_->rmb_misses, &impl_->pvsz_hits, &impl_->pvsz_misses, &impl_->pgeo_hits,
+                  &impl_->pgeo_misses, &impl_->fiz_hits, &impl_->fiz_misses}) {
+    c->store(0, std::memory_order_relaxed);
+  }
 }
 
 void OpenWorldStreamCache::load_surfaces(const shift::vfs::VirtualFileSystem& vfs) {
@@ -482,15 +490,22 @@ void OpenWorldStreamCache::set_occupied_cells(const ft360::ColIndex& col_index) 
 void OpenWorldStreamCache::set_active_route(int route) {
   impl_->active_route.store(route, std::memory_order_release);
 }
-
 int OpenWorldStreamCache::active_route() const {
   return impl_->active_route.load(std::memory_order_acquire);
 }
-
+void OpenWorldStreamCache::set_guest_hidden_oids(std::shared_ptr<const std::vector<uint32_t>> sorted_oids) {
+  std::lock_guard<std::mutex> lock(impl_->hidden_oids_mutex);
+  impl_->hidden_oids = std::move(sorted_oids);
+}
+bool OpenWorldStreamCache::is_oid_hidden(const std::vector<uint32_t>* sorted_oids, uint32_t oid) {
+  return sorted_oids && !sorted_oids->empty() && std::binary_search(sorted_oids->begin(), sorted_oids->end(), oid);
+}
+void OpenWorldBackend::set_guest_hidden_oids(std::shared_ptr<const std::vector<uint32_t>> sorted_oids) {
+  if (stream_cache_) stream_cache_->set_guest_hidden_oids(std::move(sorted_oids));
+}
 void OpenWorldStreamCache::set_floor_y(float y) {
   impl_->floor_y.store(y, std::memory_order_relaxed);
 }
-
 float OpenWorldStreamCache::floor_y() const {
   return impl_->floor_y.load(std::memory_order_relaxed);
 }
@@ -647,16 +662,20 @@ void OpenWorldStreamCache::gather_hex_pvs_zones(const shift::vfs::StreamingZipAr
                                                 double focus_z, double prop_rad, int active_route,
                                                 HexPvsGatherResult& out) const {
   out = HexPvsGatherResult{};
+  std::shared_ptr<const std::vector<uint32_t>> hidden_oids;
+  {
+    std::lock_guard<std::mutex> lock(impl_->hidden_oids_mutex);
+    hidden_oids = impl_->hidden_oids;
+  }
+  const std::vector<uint32_t>* hidden_ptr = hidden_oids.get();
   std::vector<ActiveZoneRing> zones;
   build_active_pvs_zones(hex_grid, focus_x, focus_z, zones);
   const std::array<double, 3> focus_game{focus_x, focus_y + 1.5, focus_z};
-
   PvszStreamWork pvs_work;
   pvs_work.init(pvs_table);
   std::unordered_set<uint32_t> seen_pgeo_files;
   PgeoBillboardCollector bb_collector;
   StreamedPgeoExtras streamed_extras;
-
   const ResolvePgeoNameFn resolve_pgeo_name = [&](uint32_t pgeo_id) -> std::string {
     char buf[32];
     std::snprintf(buf, sizeof(buf), "__r00g%05u.pgeo", static_cast<unsigned>(pgeo_id));
@@ -665,7 +684,6 @@ void OpenWorldStreamCache::gather_hex_pvs_zones(const shift::vfs::StreamingZipAr
     auto ref_pgeo = impl_->get_or_load_pgeo(bin_zip, mem);
     return (ref_pgeo && ref_pgeo->valid) ? ref_pgeo->tile.name : std::string{};
   };
-
   auto process_pgeo_refs = [&](const std::vector<fh1data::PvszExternalRef>& refs) {
     for (const auto& ext : refs) {
       if ((ext.type != 2u && ext.type != 9u) || !seen_pgeo_files.insert(ext.filename_map_index).second) continue;
@@ -674,11 +692,10 @@ void OpenWorldStreamCache::gather_hex_pvs_zones(const shift::vfs::StreamingZipAr
       if (pgeo_name.empty() || !bin_zip.find_by_basename(pgeo_name, pgeo_mem)) continue;
       auto cached_pgeo = impl_->get_or_load_pgeo(bin_zip, pgeo_mem);
       if (!cached_pgeo || !cached_pgeo->valid) continue;
-      collect_pgeo_tile_instances(cached_pgeo->tile, pvs_table, focus_x, focus_z, prop_rad, active_route, bb_collector,
-                                  pvs_work, resolve_pgeo_name, streamed_extras);
+      collect_pgeo_tile_instances(cached_pgeo->tile, pvs_table, focus_x, focus_z, prop_rad, active_route, hidden_ptr,
+                                  bb_collector, pvs_work, resolve_pgeo_name, streamed_extras);
     }
   };
-
   for (const ActiveZoneRing& rz : zones) {
     const bool allow_world = (rz.ring <= 2u);
     const bool allow_props = (rz.ring <= 4u);
@@ -699,14 +716,15 @@ void OpenWorldStreamCache::gather_hex_pvs_zones(const shift::vfs::StreamingZipAr
     if (!cz->is_legacy) {
       if (rz.ring == 0u && cz->has_placements) out.active_zone_pvs = true;
       process_pvsz_modern_objects(*cz, rz.ring, allow_world, allow_props, pvs_table, focus_game, focus_x, focus_z,
-                                  prop_rad, active_route, effective_pvs_travel_margin(impl_->policy), pvs_work);
+                                  prop_rad, active_route, effective_pvs_travel_margin(impl_->policy), hidden_ptr,
+                                  pvs_work);
       if (!filename_map.empty() && !pvs_table.objects.empty()) {
         process_pgeo_refs(cz->zone.primary_external_refs);
         if (allow_secondary_pgeo) process_pgeo_refs(cz->zone.secondary_external_refs);
       }
     } else {
       process_pvsz_legacy_objects(cz->legacy_zone, allow_props, pvs_table, focus_game, focus_x, focus_z, prop_rad,
-                                  pvs_work);
+                                  hidden_ptr, pvs_work);
     }
   }
 
@@ -720,7 +738,8 @@ void OpenWorldStreamCache::gather_hex_pvs_zones(const shift::vfs::StreamingZipAr
   out.world_lod_specs = std::move(pvs_work.world_lod_specs);
   out.placed_items.reserve(pvs_work.placed_items.size());
   for (const auto& item : pvs_work.placed_items) {
-    out.placed_items.push_back({item.mid, item.lod_rank, item.qx, item.qz, item.dist2, item.placement, item.pvs_lod});
+    out.placed_items.push_back(
+        {item.mid, item.oid, item.lod_rank, item.qx, item.qz, item.dist2, item.placement, item.pvs_lod});
   }
   bb_collector.flush_into(out.billboard_batches);
   out.pgeo_extras = std::move(streamed_extras);

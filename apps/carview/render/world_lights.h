@@ -14,7 +14,7 @@
 namespace world {
 struct CachedBatchGroup;
 struct TodState;
-}
+}  // namespace world
 
 namespace carview {
 
@@ -44,6 +44,10 @@ void clear_world_light_fixtures(const void* host_key);
 // Builds Showroom-compatible world::WorldGlow records (in world-origin-relative scenery space).
 std::vector<world::WorldGlow> collect_world_light_glows(const void* host_key, double origin_x = 0.0,
                                                         double origin_z = 0.0);
+// Thread-safe worker-side builder using an uninstalled fixture batch so swap frames avoid hashing.
+std::vector<world::WorldGlow> build_world_light_glows_async(const void* host_key,
+                                                            const WorldLightFixtureBatch* incoming_batch,
+                                                            double origin_x, double origin_z);
 
 // Returns tethered sky marker balloons extracted from Ribbon_00/GameObjs.xml for nearby events.
 std::vector<EventBalloonGpuPose> collect_world_event_balloons(const void* host_key);

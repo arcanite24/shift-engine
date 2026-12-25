@@ -320,9 +320,9 @@ void test_render_materials() {
   w.u32(2);
   w.name(std::string("shaders\\track\\h_diff_1.fx") + '\0');
   w.name("shaders\\track\\h_road_diff3_norm1_noise_ao_lm.fx");
-  // Command section: filler, a decoy (second constant not all ones), then
-  // one write per submesh, then the run repeated.
-  for (uint32_t v : {0xC0012D00u, 0x12345678u, 0x000F4000u}) w.u32(v);
+  // Command section: valid PM4 Type-3 filler (1 payload dword), a valid 8-dword
+  // Type-0 decoy (second constant not all ones), then one write per submesh, repeated.
+  for (uint32_t v : {0xC0002D00u, 0x12345678u, 0x00074000u}) w.u32(v);
   for (float f : {9.0f, 9.0f, 9.0f, 9.0f, 0.5f, 1.0f, 1.0f, 1.0f}) w.f32(f);
   for (int run = 0; run < 2; ++run)
     for (int s = 0; s < 2; ++s) {
