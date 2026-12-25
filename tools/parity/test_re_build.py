@@ -45,8 +45,11 @@ class ExportTests(unittest.TestCase):
         self.assertEqual(re_build.targets("fh2", {}, "auto"), ("tu2",))
         self.assertEqual(re_build.targets("fh1", {}, "both"), ("base", "tu4"))
         self.assertEqual(re_build.targets("fm3", {}, "auto"), ("base",))
+        self.assertEqual(re_build.targets("fm4", {}, "auto"), ("base",))
+        self.assertEqual(re_build.targets("fm4", {}, "tu4"), ("tu4",))
+        self.assertEqual(re_build.targets("fm4", {}, "both"), ("base", "tu4"))
         for game, target in (("fh2", "base"), ("fh2", "tu4"), ("fh2", "both"),
-                             ("fh1", "tu2"), ("fm4", "tu4")):
+                             ("fh1", "tu2"), ("fm3", "tu4"), ("fm4", "tu2")):
             with self.assertRaises(ValueError):
                 re_build.targets(game, {}, target)
         cfg = dict(ghidra_tu_project_dir="folder", ghidra_tu_project_name="project",
@@ -55,6 +58,37 @@ class ExportTests(unittest.TestCase):
         cfg["ghidra_tu_program"] = "base.bin"
         with self.assertRaisesRegex(ValueError, "TU2"):
             re_build.pe_path(cfg, "tu2")
+
+    def test_fm4_tu4_prefer_update_and_crimson_generated_layout(self):
+        repo = self.code.parent / "crimson-shift"
+        gen_dir = repo / ".local" / "generated" / "default"
+        gen_dir.mkdir(parents=True)
+        init_file = gen_dir / "crimson_shift_init.cpp"
+        init_file.write_text("// crimson init\n", encoding="utf-8")
+        tu4_bin = repo / ".local" / "re" / "patched" / "default_tu4.bin"
+        tu4_bin.parent.mkdir(parents=True)
+        tu4_bin.write_bytes(b"tu4")
+        proj_dir = self.code.parent / "ghidra-fm4"
+        proj_dir.mkdir()
+        cfg = dict(
+            oracle_repo=str(repo),
+            ghidra_project_dir=str(proj_dir),
+            ghidra_project_name="fm4",
+            ghidra_program="default.xex",
+            ghidra_tu_project_dir=str(proj_dir),
+            ghidra_tu_project_name="fm4",
+            ghidra_tu_program="default_tu4.bin",
+            ghidra_tu_binary=str(tu4_bin),
+            zword_tu_binary=str(tu4_bin),
+        )
+        # Before fm4.gpr exists, prefer_update falls back to base.
+        self.assertEqual(re_build.targets("fm4", cfg, "auto", prefer_update=True), ("base",))
+        # Once fm4.gpr exists, prefer_update selects tu4 for fm4 alongside fh1.
+        (proj_dir / "fm4.gpr").touch()
+        self.assertEqual(re_build.targets("fm4", cfg, "auto", prefer_update=True), ("tu4",))
+        self.assertEqual(re_build.pe_path(cfg, "tu4"), tu4_bin)
+        self.assertIn(gen_dir, list(re_build.generated_dirs(cfg, "tu4")))
+        self.assertEqual(re_build.init_cpp(cfg, "tu4"), init_file)
 
     def test_failed_filtered_capped_and_index_exports_do_not_change_active_snapshot(self):
         old = self.publish()

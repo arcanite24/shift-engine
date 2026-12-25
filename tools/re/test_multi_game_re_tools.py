@@ -229,10 +229,17 @@ def _build_synthetic_fh1frame(
 
 
 class MultiGameConfigTests(unittest.TestCase):
-    def test_games_toml_resolution_for_fh1_fh2_fm3(self):
-        for game, expected_title_id in (("fh1", "4D5309C9"), ("fh2", "4D530AA4"), ("fm3", "4D53084D")):
+    def test_games_toml_resolution_for_fh1_fh2_fm3_fm4(self):
+        for game, expected_title_id in (
+            ("fh1", "4D5309C9"),
+            ("fh2", "4D530AA4"),
+            ("fm3", "4D53084D"),
+            ("fm4", "4D530910"),
+        ):
             cfg = fxobj_inspect.get_game_config(game, GAMES_TOML)
             self.assertEqual(cfg["title_id"], expected_title_id)
+            self.assertEqual(cfg["oracle_kind"], "recomp")
+            self.assertTrue(cfg["oracle_repo"], f"Expected oracle_repo for {game}")
             dirs = fxobj_inspect.resolve_shader_search_dirs(game, GAMES_TOML)
             self.assertTrue(dirs, f"Expected shader search dirs for {game}")
             # Paths must be deduplicated case-insensitively
@@ -241,6 +248,23 @@ class MultiGameConfigTests(unittest.TestCase):
 
         with self.assertRaises(KeyError):
             fxobj_inspect.get_game_config("unknown_game_xyz", GAMES_TOML)
+
+    def test_fm4_shader_search_includes_crimson_re_and_media_shaders(self):
+        cfg = fxobj_inspect.get_game_config("fm4", GAMES_TOML)
+        self.assertEqual(cfg["oracle_kind"], "recomp")
+        self.assertIn("crimson-shift", cfg["oracle_repo"].replace("\\", "/").lower())
+        self.assertEqual(cfg["ghidra_tu_program"], "default_tu4.bin")
+        self.assertTrue(cfg["zword_tu_binary"].endswith("default_tu4.bin"))
+        dirs = fxobj_inspect.resolve_shader_search_dirs("fm4", GAMES_TOML)
+        joined = [str(p).replace("\\", "/").lower() for p in dirs]
+        self.assertTrue(
+            any("crimson-shift/.local/re/world/all/shaders" in p for p in joined),
+            f"FM4 shader dirs missing crimson-shift unpacked shaders: {joined}",
+        )
+        self.assertTrue(
+            any("crimson-shift/.local/game/disc/media/shaders" in p for p in joined),
+            f"FM4 shader dirs missing crimson-shift disc media shaders: {joined}",
+        )
 
     def test_fm3_shader_search_includes_cobalt_disc_shaders(self):
         dirs = fxobj_inspect.resolve_shader_search_dirs("fm3", GAMES_TOML)
@@ -300,14 +324,26 @@ class GhidraMcpCliTests(unittest.TestCase):
         self.assertNotIn("--discard", cmd_save)
         self.assertNotIn("--extension-jar", cmd_save)
 
-    def test_print_target_works_for_fh1_fh2_fm3(self):
-        for game, expected_prog in (("fh1", "default."), ("fh2", "default_tu2_ghidra.pe"), ("fm3", "default.xex")):
+    def test_print_target_works_for_fh1_fh2_fm3_fm4(self):
+        for game, expected_prog in (
+            ("fh1", "default."),
+            ("fh2", "default_tu2_ghidra.pe"),
+            ("fm3", "default.xex"),
+            ("fm4", "default"),
+        ):
             buf = io.StringIO()
             with redirect_stdout(buf):
                 ghidra_mcp.main(["--game", game, "--print-target"])
             out = buf.getvalue().strip()
             self.assertIn(f"game={game} ", out)
             self.assertIn(f"program={expected_prog}", out)
+
+        buf_tu4 = io.StringIO()
+        with redirect_stdout(buf_tu4):
+            ghidra_mcp.main(["--game", "fm4", "--program", "tu4", "--print-target"])
+        out_tu4 = buf_tu4.getvalue().strip()
+        self.assertIn("game=fm4 selected=tu4 ", out_tu4)
+        self.assertIn("program=default_tu4.bin", out_tu4)
 
     def test_resolve_binary_prefers_matching_program_name(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -473,13 +509,126 @@ class StructuralDrawAndNegativeControlTests(unittest.TestCase):
             bad_report = json.loads(buf_bad.getvalue())
             self.assertTrue(any("stale slot s1" in e for e in bad_report["errors"]))
 
-    def test_runtime_parity_analyzer_nc1_to_nc6_across_games(self):
-        for game in ("fh1", "fh2", "fm3"):
+    def test_runtime_parity_analyzer_nc1_to_nc7_across_games(self):
+        for game in ("fh1", "fh2", "fm3", "fm4"):
             ok, notes = parity_analyzer.run_negative_controls(game=game)
-            self.assertTrue(ok, f"NC1-NC6 failed for {game}: {notes}")
-            self.assertEqual(len(notes), 6)
+            self.assertTrue(ok, f"NC1-NC7 failed for {game}: {notes}")
+            self.assertEqual(len(notes), 7)
             for i, note in enumerate(notes, 1):
                 self.assertIn(f"NC{i} [PASS]", note)
+
+    def test_runtime_parity_analyzer_recursive_discovery_and_empty_dir_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = Path(tmp)
+            empty_dir = tmp_p / "empty_run"
+            empty_dir.mkdir()
+            # 0-bundle --bundle-dir MUST exit non-zero (no 0-bundle false-PASS!)
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc_empty = parity_analyzer.main([
+                    "--game", "fm4",
+                    "--bundle-dir", str(empty_dir),
+                    "--no-fxobj",
+                ])
+            self.assertNotEqual(rc_empty, 0, "Expected non-zero exit for empty --bundle-dir")
+
+            # Nested <run_dir>/<suite>/<frame>/bundle_meta.json MUST be discovered recursively!
+            run_dir = tmp_p / "nested_run"
+            b1 = run_dir / "suite_01_bernese_race" / "frame_0120"
+            b2 = run_dir / "suite_03_lemans_tu4" / "frame_0240"
+            b1.mkdir(parents=True)
+            b2.mkdir(parents=True)
+            guest, native = parity_analyzer._make_clean_synthetic_pair(game="fm4")
+            for idx, b in enumerate((b1, b2), 1):
+                (b / "bundle_meta.json").write_text(json.dumps({"bundle_label": f"fm4_b{idx}"}), encoding="utf-8")
+                (b / "guest_state.json").write_text(json.dumps(guest), encoding="utf-8")
+                (b / "native_manifest.json").write_text(json.dumps(native), encoding="utf-8")
+
+            discovered = parity_analyzer.discover_bundles(run_dir)
+            self.assertEqual(len(discovered), 2)
+            out_dir = tmp_p / "out_nested"
+            buf_ok = io.StringIO()
+            with redirect_stdout(buf_ok):
+                rc_ok = parity_analyzer.main([
+                    "--game", "fm4",
+                    "--bundle-dir", str(run_dir),
+                    "--out-dir", str(out_dir),
+                    "--no-fxobj",
+                ])
+            self.assertEqual(rc_ok, 0, buf_ok.getvalue())
+            ledger = json.loads((out_dir / "parity_ledger.json").read_text(encoding="utf-8"))
+            self.assertEqual(ledger["game"], "fm4")
+            self.assertEqual(len(ledger["bundles"]), 2)
+            self.assertTrue(ledger["overall_passed"])
+
+    def test_runtime_parity_analyzer_fm4_circuit_lighting_and_unmatched_fxobj_gate(self):
+        vs_code = b"\xAA\xBB\xCC\xDD" * 6
+        ps_code = b"\x55\x66\x77\x88" * 6
+        sh_containers = [
+            _build_shader_container(vs_code, is_vs=True),
+            _build_shader_container(ps_code, is_vs=False, samplers=[(0, "DiffuseSamp")]),
+        ]
+        techniques = [("fm4_track", [("p0", 0, 1)])]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = Path(tmp)
+            fx_dir = tmp_p / "shaders"
+            fx_dir.mkdir()
+            _build_synthetic_multi_tech_fxobj(fx_dir / "fm4_track.fxobj", sh_containers, techniques)
+
+            bundle = tmp_p / "suite_01" / "frame_001"
+            bundle.mkdir(parents=True)
+            guest, native = parity_analyzer._make_clean_synthetic_pair(game="fm4")
+            (bundle / "bundle_meta.json").write_text(json.dumps({"bundle_label": "bernese_01"}), encoding="utf-8")
+            (bundle / "guest_state.json").write_text(json.dumps(guest), encoding="utf-8")
+            (bundle / "native_manifest.json").write_text(json.dumps(native), encoding="utf-8")
+            _build_synthetic_fh1frame(bundle / "xenos.fh1frame", vs_code=vs_code, ps_code=ps_code, bound_tex_slots=[0])
+
+            # Matched .fxobj -> PASS (unmatched_fxobj_draws == 0)
+            out_ok = tmp_p / "out_ok"
+            buf_ok = io.StringIO()
+            with redirect_stdout(buf_ok):
+                rc_ok = parity_analyzer.main([
+                    "--game", "fm4",
+                    "--shader-dir", str(fx_dir),
+                    "--bundle-dir", str(tmp_p / "suite_01"),
+                    "--out-dir", str(out_ok),
+                ])
+            self.assertEqual(rc_ok, 0, buf_ok.getvalue())
+            ledger_ok = json.loads((out_ok / "parity_ledger.json").read_text(encoding="utf-8"))
+            self.assertEqual(ledger_ok["bundles"][0]["layer2"]["xenos_census"]["unmatched_fxobj_draws"], 0)
+            self.assertTrue(ledger_ok["bundles"][0]["layer2"]["unmatched_fxobj_clean"])
+
+            # Unmatched PS microcode -> MUST FAIL Layer 2 loudly!
+            _build_synthetic_fh1frame(
+                bundle / "xenos.fh1frame", vs_code=vs_code, ps_code=b"\x99\x88\x77\x66" * 6, bound_tex_slots=[0]
+            )
+            out_bad = tmp_p / "out_bad"
+            buf_bad = io.StringIO()
+            with redirect_stdout(buf_bad):
+                rc_bad = parity_analyzer.main([
+                    "--game", "fm4",
+                    "--shader-dir", str(fx_dir),
+                    "--bundle-dir", str(tmp_p / "suite_01"),
+                    "--out-dir", str(out_bad),
+                ])
+            self.assertEqual(rc_bad, 1)
+            ledger_bad = json.loads((out_bad / "parity_ledger.json").read_text(encoding="utf-8"))
+            self.assertFalse(ledger_bad["overall_passed"])
+            self.assertEqual(ledger_bad["bundles"][0]["layer2"]["xenos_census"]["unmatched_fxobj_draws"], 1)
+            self.assertTrue(any(d["category"] == "unmatched_fxobj" for d in ledger_bad["defects"]))
+
+            # Perturb FM4 circuit lighting registers (fog_params, sky_scale, sh_l1_g) -> Layer 3 fails!
+            bad_native = json.loads(json.dumps(native))
+            bad_native["lighting_and_post"]["fog_params"] = [250.0, 0.005, 0.2, 0.99]
+            bad_native["lighting_and_post"]["sky_scale"] = [2.5, 0.0, 0.0, 1.0]
+            bad_native["lighting_and_post"]["sh_l1_g"] = [0.99, 0.15, -0.04, 0.06]
+            l3 = parity_analyzer.analyze_layer3_constants(guest, bad_native, game="fm4")
+            self.assertFalse(l3["passed"])
+            msgs = " ".join(i["message"] for i in l3["issues"])
+            self.assertIn("fog_params", msgs)
+            self.assertIn("sky_scale", msgs)
+            self.assertIn("sh_l1_g", msgs)
 
     def test_runtime_parity_analyzer_constant_bank_and_cli_bundle(self):
         with tempfile.TemporaryDirectory() as tmp:

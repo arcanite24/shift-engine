@@ -64,7 +64,7 @@ def resolve_shader_search_dirs(
     games_toml: Path = GAMES_TOML,
     extra_dirs: list[Path] | None = None,
 ) -> list[Path]:
-    """Resolve local shader search directories for --game fh1|fh2|fm3 from parity/games.toml."""
+    """Resolve local shader search directories for --game fh1|fh2|fm3|fm4 from parity/games.toml."""
     cfg = get_game_config(game, games_toml)
     repo_root = games_toml.resolve().parents[1] if games_toml.parent.name == "parity" else REPO
     candidates: list[Path] = []
@@ -76,6 +76,7 @@ def resolve_shader_search_dirs(
         repo = resolve_repo_path(oracle_repo, repo_root)
         candidates.extend([
             repo / ".local" / "re" / "world" / "all" / "shaders" / "track",
+            repo / ".local" / "re" / "world" / "all" / "shaders",
             repo / ".local" / "game" / "base" / "media" / "shaders",
             repo / ".local" / "game" / "disc" / "Media" / "Shaders",
             repo / ".local" / "game" / "disc" / "media" / "shaders",

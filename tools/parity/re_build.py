@@ -13,7 +13,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 PROGRAMS = ("auto", "base", "tu2", "tu4")
-UPDATES = {"fh1": "tu4", "fh2": "tu2"}
+UPDATES = {"fh1": "tu4", "fh2": "tu2", "fm4": "tu4"}
 XENON = "PowerPC:BE:64:Xenon"
 
 
@@ -60,13 +60,13 @@ def project(cfg: dict, program: str) -> tuple[Path, str, str]:
 
 
 def targets(game: str, cfg: dict, requested: str, *, prefer_update=False) -> tuple[str, ...]:
-    """Only FH1 has two independently configured builds. FH2's historical base alias is TU2."""
+    """FH1 and FM4 have independently configured base/TU4 builds. FH2's historical base alias is TU2."""
     expected = UPDATES.get(game)
-    allowed = ("tu2",) if game == "fh2" else ("base", "tu4") if game == "fh1" else ("base",)
+    allowed = ("tu2",) if game == "fh2" else ("base", "tu4") if game in ("fh1", "fm4") else ("base",)
     if requested == "both" and len(allowed) == 2:
         return allowed
     if requested == "auto":
-        if prefer_update and expected and game == "fh1" and cfg.get("ghidra_tu_project_dir"):
+        if prefer_update and expected and game in ("fh1", "fm4") and cfg.get("ghidra_tu_project_dir"):
             folder, name, _ = project(cfg, expected)
             if (folder / f"{name}.gpr").is_file():
                 return (expected,)
@@ -91,15 +91,19 @@ def pe_path(cfg: dict, program: str) -> Path:
 def generated_dirs(cfg: dict, program: str):
     if not cfg.get("oracle_repo"):
         return
-    folders = {"tu4": ("generated-v4", "generated-v4-probe", "generated-tu4"),
+    folders = {"tu4": ("generated-v4", "generated-v4-probe", "generated-tu4", "generated"),
                "tu2": ("generated",), "base": ("generated", "generated-nl")}
     for sub in folders[program]:
         yield path_for(cfg["oracle_repo"]) / ".local" / sub / "default"
 
 
 def init_cpp(cfg: dict, program: str) -> Path | None:
-    name = "lavender_shift_init.cpp" if program == "tu2" else "pinyon_shift_init.cpp"
-    return next((d / name for d in generated_dirs(cfg, program) if (d / name).is_file()), None)
+    names = ("lavender_shift_init.cpp",) if program == "tu2" else ("pinyon_shift_init.cpp", "crimson_shift_init.cpp")
+    for d in generated_dirs(cfg, program):
+        for name in names:
+            if (d / name).is_file():
+                return d / name
+    return None
 
 
 def classes_json(cfg: dict, program: str, override="") -> Path | None:

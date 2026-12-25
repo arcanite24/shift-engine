@@ -74,6 +74,7 @@ def resolve_binary(
             ])
         else:
             candidates.extend([
+                repo / ".local" / "re" / "patched" / prog_name,
                 repo / ".local" / "game" / f"{selected}-inspect" / prog_name,
                 repo / ".local" / "game" / "codegen" / prog_name,
             ])
@@ -158,7 +159,7 @@ def main(argv: list[str] | None = None) -> None:
         "--program",
         choices=re_build.PROGRAMS,
         default="auto",
-        help="Target build: base or configured update (auto selects FH2 TU2 and prefers installed FH1 TU4)",
+        help="Target build: base or configured update (auto selects FH2 TU2 and prefers installed FH1/FM4 TU4)",
     )
     parser.add_argument("--binary", default=None, help="Explicit binary path matching the Ghidra project program")
     parser.add_argument("--extension-jar", default=None, help="Optional explicit GhidraMCP.jar path")

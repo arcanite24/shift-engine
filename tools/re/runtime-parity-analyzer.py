@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Multi-Game Deterministic 5-Layer Runtime Parity Analyzer (FH1/FH2/FM3).
+"""Multi-Game Deterministic 5-Layer Runtime Parity Analyzer (FH1/FH2/FM3/FM4).
 
 Analyzes synchronized Paired Parity Bundles (xenos.fh1frame + guest_state.json +
 native_manifest.json + native_depth.f32 + optional compare PNGs) and Layer 5
@@ -11,7 +11,7 @@ temporal_trace.jsonl logs across 5 deterministic verification layers:
   Layer 4: Reverse-Z Depth Buffer Diff (F32D meters) & Perceptual LDR-FLIP Error Map + Hotspots
   Layer 5: Temporal Lifecycle Leak, Zero-Untextured Residency & ToD/Exposure Cliff Detector
 
-Includes mandatory built-in --negative-control defect injection (NC1-NC6) across all 5 layers.
+Includes mandatory built-in --negative-control defect injection (NC1-NC7) across all 5 layers.
 """
 from __future__ import annotations
 
@@ -22,6 +22,7 @@ import json
 import math
 import struct
 import sys
+import tempfile
 from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
@@ -55,6 +56,20 @@ RETAIL_LIGHTING_REGS: dict[str, int] = {
     "sun_dir": 250,
     "sun_color": 251,
 }
+
+# Verified circuit ForzaTech lighting/fog/lightmap registers (FM3/FM4, ShiftAuthLightingState ABI v25+)
+CIRCUIT_LIGHTING_REGS: dict[str, int] = {
+    **RETAIL_LIGHTING_REGS,
+    "sky_scale": 222,
+    "road_spec_params1": 223,
+    "v2_lightmap_col1": 247,
+    "time_gain": 249,
+}
+
+
+def lighting_regs_for_game(game: str) -> dict[str, int]:
+    """Return the verified Xenos constant register map for the target ForzaTech title."""
+    return CIRCUIT_LIGHTING_REGS if game in ("fm3", "fm4") else RETAIL_LIGHTING_REGS
 
 
 def _load_re_module(name: str, filename: str):
@@ -307,6 +322,8 @@ def analyze_layer2_draws(
     native: dict[str, Any],
     xenos_dump_path: Path | None,
     fx_multi: dict[bytes, list[tuple[Path, dict[str, Any]]]] | None = None,
+    *,
+    game: str = "fh1",
 ) -> tuple[dict[str, Any], dict[str, list[float]]]:
     """Returns (layer2_report, xenos_world_lighting_regs)."""
     issues: list[dict[str, Any]] = []
@@ -367,6 +384,7 @@ def analyze_layer2_draws(
 
         reg_samples: dict[str, list[list[float]]] = defaultdict(list)
 
+        lighting_regs = lighting_regs_for_game(game)
         for d in draws:
             blend = verify_draws.decode_blend_mode(int(d["blend_control"]), int(d["color_control"]))
             blend_counts[blend] += 1
@@ -392,12 +410,23 @@ def analyze_layer2_draws(
                 sdir = [float(ps_c[250 * 4 + k]) for k in range(3)]
                 slen = math.sqrt(sum(v * v for v in sdir))
                 if 0.90 <= slen <= 1.10 and int(d.get("count", 0)) >= 30:
-                    for name, reg_idx in RETAIL_LIGHTING_REGS.items():
+                    for name, reg_idx in lighting_regs.items():
                         src = vs_c if (name in ("fog_params", "fog_consts2") and len(vs_c) >= (reg_idx + 1) * 4) else ps_c
                         if len(src) >= (reg_idx + 1) * 4:
                             val = [float(src[reg_idx * 4 + k]) for k in range(4)]
                             if all(math.isfinite(x) for x in val):
                                 reg_samples[name].append(val)
+
+        if fx_multi is not None and unmatched_draws > 0:
+            issues.append({
+                "layer": 2,
+                "severity": "error",
+                "category": "unmatched_fxobj",
+                "message": (
+                    f"unmatched_fxobj_draws={unmatched_draws}/{len(draws)} (> 0): "
+                    "Xenos pixel shader microcode not matched in indexed retail .fxobj shaders"
+                ),
+            })
 
         for name, samples in reg_samples.items():
             if samples:
@@ -424,11 +453,15 @@ def analyze_layer2_draws(
             "lighting_sample_draws": len(reg_samples.get("sun_dir", [])),
         }
 
+    unmatched_clean = True
+    if xenos_census.get("available") and fx_multi is not None:
+        unmatched_clean = int(xenos_census.get("unmatched_fxobj_draws", 0)) == 0
     passed = not any(i["severity"] == "error" for i in issues)
     return (
         {
             "passed": passed,
             "zero_fallback_clean": (white_draws == 0 and layer_fb == 0),
+            "unmatched_fxobj_clean": unmatched_clean,
             "placeholder_white_draws": white_draws,
             "layer_fallback_draws": layer_fb,
             "upload_queue_pending": upload_pending,
@@ -448,6 +481,8 @@ def analyze_layer3_constants(
     guest: dict[str, Any],
     native: dict[str, Any],
     xenos_regs: dict[str, list[float]] | None = None,
+    *,
+    game: str = "fh1",
 ) -> dict[str, Any]:
     issues: list[dict[str, Any]] = []
     comparisons: dict[str, Any] = {}
@@ -520,6 +555,43 @@ def analyze_layer3_constants(
                     "message": f"emissive_switch.x mismatch: guest={g_em[0]:.4f} vs native={n_emissive[0]:.4f}",
                 })
 
+        # Circuit ForzaTech (FM3/FM4) lighting, lightmap, road specular, and L1 SH probe constants
+        circuit_vec_pairs = [
+            ("fog_params", "fog_consts_c241", "fog_params", 4, 0.08),
+            ("v2_lightmap_col1", "v2_lightmap_col1_c247", "v2_lightmap_col1", 3, 0.08),
+            ("v2_lightmap_col2", "v2_lightmap_col2_c248", "v2_lightmap_col2", 3, 0.08),
+            ("sky_scale", "sky_scale_c222", "sky_scale", 1, 0.08),
+            ("road_spec_params1", "road_spec_params1_c223", "road_spec_params1", 4, 0.12),
+            ("road_spec_params2", "road_spec_params2_c224", "road_spec_params2", 4, 0.12),
+            ("track_lightmap_params", "track_lightmap_params", "track_lightmap_params", 3, 0.08),
+            ("sh_l1_r", "sh_l1_r", "sh_l1_r", 4, 0.08),
+            ("sh_l1_g", "sh_l1_g", "sh_l1_g", 4, 0.08),
+            ("sh_l1_b", "sh_l1_b", "sh_l1_b", 4, 0.08),
+        ]
+        for label, g_key, n_key, n_comp, tol in circuit_vec_pairs:
+            gv = g_auth.get(g_key)
+            nv = n_lp.get(n_key)
+            if isinstance(gv, list) and isinstance(nv, list) and len(gv) >= n_comp and len(nv) >= n_comp:
+                diff = _vec_l2(gv, nv, n_comp)
+                scale = max(1.0, _vec_l2(gv, [0.0] * n_comp, n_comp))
+                rel = diff / scale
+                comparisons[label] = {
+                    "guest": [round(float(x), 4) for x in gv[:n_comp]],
+                    "native": [round(float(x), 4) for x in nv[:n_comp]],
+                    "l2": round(diff, 5),
+                    "rel": round(rel, 5),
+                }
+                if rel > tol and diff > tol:
+                    issues.append({
+                        "layer": 3,
+                        "severity": "error",
+                        "category": "circuit_lighting_constant" if game in ("fm3", "fm4") else "lighting_constant",
+                        "message": (
+                            f"{label} mismatch: L2={diff:.4f} (rel={rel:.3f} > {tol}) "
+                            f"guest={comparisons[label]['guest']} native={comparisons[label]['native']}"
+                        ),
+                    })
+
     # Optional general c0..c255 constant bank diff (for FM3/FH2/FH1 extended shader constant bundles)
     g_bank = guest.get("constant_bank") or {}
     n_bank = native.get("constant_bank") or {}
@@ -542,7 +614,10 @@ def analyze_layer3_constants(
     # 3-way triangulation against live Xenos GPU registers from xenos.fh1frame
     xenos_triangulation: dict[str, Any] = {}
     if xenos_regs:
-        for reg_name in ("sun_dir", "sun_color", "amb_color", "sky_color", "ground_color", "fog_color"):
+        tri_regs = ("sun_dir", "sun_color", "amb_color", "sky_color", "ground_color", "fog_color")
+        if game in ("fm3", "fm4"):
+            tri_regs = tri_regs + ("v2_lightmap_col1", "v2_lightmap_col2", "sky_scale")
+        for reg_name in tri_regs:
             xv = xenos_regs.get(reg_name)
             nv = n_lp.get(reg_name)
             if xv and nv:
@@ -557,7 +632,8 @@ def analyze_layer3_constants(
                             "message": f"Xenos GPU c250 sun_dir vs native differs by {ang:.2f} deg",
                         })
                 else:
-                    diff = _vec_l2(xv, nv, 3)
+                    n_comp = 1 if reg_name == "sky_scale" else 3
+                    diff = _vec_l2(xv, nv, n_comp)
                     xenos_triangulation[f"{reg_name}_xenos_vs_native_l2"] = round(diff, 5)
 
     passed = not any(i["severity"] == "error" for i in issues)
@@ -1087,7 +1163,7 @@ def render_markdown_ledger(ledger: dict[str, Any]) -> str:
         lines.extend(["", "## Ranked Deterministic Defects", "", "None — all active deterministic gates passed."])
 
     if ledger.get("negative_controls"):
-        lines.extend(["", "## Mandatory Negative Control Suite (NC1-NC6)", ""])
+        lines.extend(["", "## Mandatory Negative Control Suite (NC1-NC7)", ""])
         for note in ledger["negative_controls"]["notes"]:
             lines.append(f"- {note}")
 
@@ -1095,10 +1171,12 @@ def render_markdown_ledger(ledger: dict[str, Any]) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Mandatory Built-In Negative Control Suite (All 5 Layers: NC1-NC6)
+# Mandatory Built-In Negative Control Suite (All 5 Layers: NC1-NC7)
 # ---------------------------------------------------------------------------
 def _make_clean_synthetic_pair(game: str = "fh1") -> tuple[dict[str, Any], dict[str, Any]]:
-    guest = {
+    car_a = "FER_458Italia_10" if game == "fm4" else "for_mustang_13"
+    car_b = "POR_911GT2RS_12" if game == "fm4" else "nis_gtr_12"
+    guest: dict[str, Any] = {
         "schema_version": 1,
         "game": game,
         "frame_seq": 500,
@@ -1126,12 +1204,12 @@ def _make_clean_synthetic_pair(game: str = "fh1") -> tuple[dict[str, Any], dict[
             "hidden_world_oid_count": 5,
             "hidden_world_oids_hash": 998877,
             "cars": [
-                {"stable_id": 1001, "car_id": 238, "media_name": "for_mustang_13", "pos": [100.0, 18.0, -45.0]},
-                {"stable_id": 1002, "car_id": 412, "media_name": "nis_gtr_12", "pos": [108.0, 18.0, -30.0]},
+                {"stable_id": 1001, "car_id": 238, "media_name": car_a, "pos": [100.0, 18.0, -45.0]},
+                {"stable_id": 1002, "car_id": 412, "media_name": car_b, "pos": [108.0, 18.0, -30.0]},
             ],
         },
     }
-    native = {
+    native: dict[str, Any] = {
         "schema_version": 1,
         "game": game,
         "strict_retail": {"clean": True, "violations": []},
@@ -1165,7 +1243,66 @@ def _make_clean_synthetic_pair(game: str = "fh1") -> tuple[dict[str, Any], dict[
             ],
         },
     }
+    if game in ("fm3", "fm4"):
+        guest["auth_lighting"].update({
+            "fog_consts_c241": [120.0, 0.0012, 0.0, 0.85],
+            "v2_lightmap_col1_c247": [0.22, 0.24, 0.28, 1.0],
+            "v2_lightmap_col2_c248": [0.92, 0.90, 0.86, 1.0],
+            "sky_scale_c222": [1.15, 0.0, 0.0, 1.0],
+            "road_spec_params1_c223": [0.85, 0.45, 0.20, 0.10],
+            "road_spec_params2_c224": [24.0, 12.0, 0.15, 0.90],
+            "track_lightmap_params": [1.0, 0.0, 0.25, 1.0],
+            "has_sh_l1": True,
+            "sh_l1_r": [0.42, 0.12, -0.05, 0.08],
+            "sh_l1_g": [0.45, 0.15, -0.04, 0.06],
+            "sh_l1_b": [0.52, 0.22, -0.02, 0.04],
+        })
+        native["lighting_and_post"].update({
+            "fog_params": [120.0, 0.0012, 0.0, 0.85],
+            "v2_lightmap_col1": [0.22, 0.24, 0.28, 1.0],
+            "v2_lightmap_col2": [0.92, 0.90, 0.86, 1.0],
+            "sky_scale": [1.15, 0.0, 0.0, 1.0],
+            "road_spec_params1": [0.85, 0.45, 0.20, 0.10],
+            "road_spec_params2": [24.0, 12.0, 0.15, 0.90],
+            "track_lightmap_params": [1.0, 0.0, 0.25, 1.0],
+            "sh_l1_r": [0.42, 0.12, -0.05, 0.08],
+            "sh_l1_g": [0.45, 0.15, -0.04, 0.06],
+            "sh_l1_b": [0.52, 0.22, -0.02, 0.04],
+        })
     return guest, native
+
+
+def _write_minimal_fh1frame(path: Path, vs_code: bytes, ps_code: bytes) -> None:
+    """Write a minimal single-draw FH1FRM01 dump for Layer 2 .fxobj matching negative controls."""
+    pixel_inspect = _load_re_module("inspect_fh1_pixel", "inspect-fh1-pixel.py")
+    regs = [0] * 0x5000
+    vp_words = struct.unpack("<4I", struct.pack("<4f", 640.0, 640.0, -360.0, 360.0))
+    for k, w in enumerate(vp_words):
+        regs[pixel_inspect.REG_PA_CL_VPORT_XSCALE + k] = w
+    regs[pixel_inspect.REG_RB_BLENDCONTROL0] = 0x00000001
+    regs[pixel_inspect.REG_RB_COLORCONTROL] = 0x00000000
+    regs[pixel_inspect.REG_PA_SU_SC_MODE_CNTL] = 0x00000002
+
+    vs_words = struct.unpack(f">{len(vs_code) // 4}I", vs_code)
+    ps_words = struct.unpack(f">{len(ps_code) // 4}I", ps_code)
+    pkt_hdr = (3 << 30) | (0 << 16) | (0x36 << 8)
+    draw_init = 4 | (2 << 6) | (30 << 16)
+    packets = (pkt_hdr, draw_init)
+
+    out = bytearray()
+    out.extend(b"FH1FRM01")
+    out.extend(struct.pack("<Q", 1))
+    out.extend(struct.pack("<I", len(regs)))
+    out.extend(struct.pack(f"<{len(regs)}I", *regs))
+    out.extend(struct.pack("<I", 2))
+    out.extend(struct.pack("<II", 0, len(vs_words)))
+    out.extend(struct.pack(f"<{len(vs_words)}I", *vs_words))
+    out.extend(struct.pack("<II", 1, len(ps_words)))
+    out.extend(struct.pack(f"<{len(ps_words)}I", *ps_words))
+    out.extend(struct.pack("<I", len(packets)))
+    out.extend(struct.pack(f">{len(packets)}I", *packets))
+    out.extend(struct.pack("<I", 0))
+    path.write_bytes(bytes(out))
 
 
 def run_negative_controls(game: str = "fh1") -> tuple[bool, list[str]]:
@@ -1174,8 +1311,8 @@ def run_negative_controls(game: str = "fh1") -> tuple[bool, list[str]]:
     base_g, base_n = _make_clean_synthetic_pair(game=game)
 
     assert analyze_layer1_scene(base_g, base_n)["passed"]
-    assert analyze_layer2_draws(base_n, None)[0]["passed"]
-    assert analyze_layer3_constants(base_g, base_n)["passed"]
+    assert analyze_layer2_draws(base_n, None, game=game)[0]["passed"]
+    assert analyze_layer3_constants(base_g, base_n, game=game)["passed"]
 
     # NC1 (Layer 1): Drop car stable_id=1002
     n1 = copy.deepcopy(base_n)
@@ -1190,7 +1327,7 @@ def run_negative_controls(game: str = "fh1") -> tuple[bool, list[str]]:
     # NC2 (Layer 2): Inject placeholder_white_draws=3
     n2 = copy.deepcopy(base_n)
     n2["draws_summary"]["placeholder_white_draws"] = 3
-    r2, _ = analyze_layer2_draws(n2, None)
+    r2, _ = analyze_layer2_draws(n2, None, game=game)
     if (not r2["passed"]) and any("placeholder_white_draws" in i["message"] for i in r2["issues"]):
         notes.append("NC2 [PASS] Layer 2: placeholder_white_draws=3 caught by zero-fallback gate")
     else:
@@ -1207,15 +1344,28 @@ def run_negative_controls(game: str = "fh1") -> tuple[bool, list[str]]:
         all_ok = False
         notes.append(f"NC3 [FAIL] Layer 1: vrs_active violation not caught ({r3})")
 
-    # NC4 (Layer 3): Perturb amb_color by +0.35
+    # NC4 (Layer 3): Perturb amb_color (+ circuit SH/lightmap drift on FM3/FM4)
     n4 = copy.deepcopy(base_n)
     n4["lighting_and_post"]["amb_color"] = [0.65, 0.70, 0.77, 1.0]
-    r4 = analyze_layer3_constants(base_g, n4)
-    if (not r4["passed"]) and any("amb_color" in i["message"] for i in r4["issues"]):
-        notes.append("NC4 [PASS] Layer 3: ambient lighting constant drift caught and named")
+    if game in ("fm3", "fm4"):
+        n4["lighting_and_post"]["sh_l1_r"] = [0.95, 0.12, -0.05, 0.08]
+        n4["lighting_and_post"]["v2_lightmap_col1"] = [0.75, 0.24, 0.28, 1.0]
+    r4 = analyze_layer3_constants(base_g, n4, game=game)
+    amb_hit = any("amb_color" in i["message"] for i in r4["issues"])
+    circuit_hit = (
+        True
+        if game not in ("fm3", "fm4")
+        else (
+            any("sh_l1_r" in i["message"] for i in r4["issues"])
+            and any("v2_lightmap_col1" in i["message"] for i in r4["issues"])
+        )
+    )
+    if (not r4["passed"]) and amb_hit and circuit_hit:
+        suffix = " + circuit sh_l1_r/v2_lightmap_col1" if game in ("fm3", "fm4") else ""
+        notes.append(f"NC4 [PASS] Layer 3: ambient lighting constant drift{suffix} caught and named")
     else:
         all_ok = False
-        notes.append(f"NC4 [FAIL] Layer 3: ambient drift not caught ({r4})")
+        notes.append(f"NC4 [FAIL] Layer 3: lighting drift not caught ({r4})")
 
     # NC5 (Layer 4): Inject high-contrast visual patch into synthetic pair -> LDR-FLIP must spike
     ref = np.full((64, 64, 3), 80, dtype=np.uint8)
@@ -1251,6 +1401,30 @@ def run_negative_controls(game: str = "fh1") -> tuple[bool, list[str]]:
         all_ok = False
         notes.append(f"NC6 [FAIL] Layer 5: expected lifecycle_leak + ambient_cliff, got {cats}")
 
+    # NC7 (Layer 2 real FH1FRM01 .fxobj census): matched PS passes, unmatched PS fails loudly
+    with tempfile.TemporaryDirectory(prefix="parity_nc7_") as tmp:
+        dump_p = Path(tmp) / "nc7.fh1frame"
+        vs_code = b"\xAA\xBB\xCC\xDD" * 6
+        ps_code = b"\x55\x66\x77\x88" * 6
+        _write_minimal_fh1frame(dump_p, vs_code=vs_code, ps_code=ps_code)
+        fx_stem = "fm4_track_circuit.fxobj" if game == "fm4" else f"{game}_world.fxobj"
+        fx_matched = {
+            ps_code: [(Path(fx_stem), {"techniques": ["Main/p0"], "ctab": {"s": [(0, 1, "DiffuseSamp")]}})]
+        }
+        r7_ok, _ = analyze_layer2_draws(base_n, dump_p, fx_multi=fx_matched, game=game)
+        r7_bad, _ = analyze_layer2_draws(base_n, dump_p, fx_multi={}, game=game)
+        if (
+            r7_ok["passed"]
+            and r7_ok["xenos_census"]["unmatched_fxobj_draws"] == 0
+            and (not r7_bad["passed"])
+            and r7_bad["xenos_census"]["unmatched_fxobj_draws"] == 1
+            and any(i["category"] == "unmatched_fxobj" for i in r7_bad["issues"])
+        ):
+            notes.append(f"NC7 [PASS] Layer 2 ({game}): matched .fxobj passes and unmatched_fxobj_draws=1 fails loudly")
+        else:
+            all_ok = False
+            notes.append(f"NC7 [FAIL] Layer 2 ({game}): expected matched pass + unmatched fail (ok={r7_ok}, bad={r7_bad})")
+
     return all_ok, notes
 
 
@@ -1258,14 +1432,24 @@ def run_negative_controls(game: str = "fh1") -> tuple[bool, list[str]]:
 # Bundle Discovery & CLI
 # ---------------------------------------------------------------------------
 def discover_bundles(root: Path) -> list[Path]:
-    if (root / "native_manifest.json").exists() or (root / "guest_state.json").exists():
+    if not root.exists():
+        return []
+    if (
+        (root / "bundle_meta.json").is_file()
+        or (root / "native_manifest.json").is_file()
+        or (root / "guest_state.json").is_file()
+    ):
         return [root]
-    out = []
-    if root.is_dir():
-        for child in sorted(root.iterdir()):
-            if child.is_dir() and ((child / "native_manifest.json").exists() or (child / "guest_state.json").exists()):
-                out.append(child)
-    return out
+    if not root.is_dir():
+        return []
+    found: dict[str, Path] = {}
+    for marker in ("bundle_meta.json", "native_manifest.json", "guest_state.json"):
+        for candidate in root.rglob(marker):
+            parent = candidate.parent
+            key = str(parent.resolve()).casefold()
+            if key not in found:
+                found[key] = parent
+    return sorted(found.values(), key=lambda p: str(p).casefold())
 
 
 def analyze_bundle_dir(
@@ -1274,6 +1458,8 @@ def analyze_bundle_dir(
     out_dir: Path | None,
     fx_multi: dict[bytes, list[tuple[Path, dict[str, Any]]]] | None,
     enforce_strict_retail: bool,
+    *,
+    game: str = "fh1",
 ) -> dict[str, Any]:
     meta_path = bundle_dir / "bundle_meta.json"
     guest_path = bundle_dir / "guest_state.json"
@@ -1296,8 +1482,10 @@ def analyze_bundle_dir(
     heatmap_out = (out_dir / f"{label}_flip_heatmap.png") if out_dir else None
 
     l1 = analyze_layer1_scene(guest, native, enforce_strict_retail=enforce_strict_retail)
-    l2, xenos_regs = analyze_layer2_draws(native, xenos_path if xenos_path.exists() else None, fx_multi=fx_multi)
-    l3 = analyze_layer3_constants(guest, native, xenos_regs=xenos_regs)
+    l2, xenos_regs = analyze_layer2_draws(
+        native, xenos_path if xenos_path.exists() else None, fx_multi=fx_multi, game=game
+    )
+    l3 = analyze_layer3_constants(guest, native, xenos_regs=xenos_regs, game=game)
     l4 = analyze_layer4_depth_and_visual(bundle_dir, compare_png=cmp_png, heatmap_out=heatmap_out)
 
     return {
@@ -1321,7 +1509,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--compare-dir", type=Path, default=None, help="Optional dir with 2xW compare=3 PNGs (<label>.png)")
     ap.add_argument("--trace", type=Path, default=None, help="Optional Layer 5 temporal_trace.jsonl")
     ap.add_argument("--out-dir", type=Path, default=None, help="Output directory for parity_ledger.json & .md")
-    ap.add_argument("--negative-control", action="store_true", help="Run mandatory 5-layer negative control suite (NC1-NC6)")
+    ap.add_argument("--negative-control", action="store_true", help="Run mandatory 5-layer negative control suite (NC1-NC7)")
     ap.add_argument("--allow-non-strict", action="store_true", help="Do not fail Layer 1 on non-strict-retail flags")
     ap.add_argument("--no-fxobj", action="store_true", help="Skip indexing retail .fxobj directory")
     args = ap.parse_args(argv)
@@ -1340,6 +1528,14 @@ def main(argv: list[str] | None = None) -> int:
             return 2
 
     bundle_dirs = discover_bundles(args.bundle_dir) if args.bundle_dir else []
+    if args.bundle_dir is not None and len(bundle_dirs) == 0:
+        print(
+            f"ERROR: --bundle-dir '{args.bundle_dir}' matched 0 parity bundles "
+            "(no bundle_meta.json / native_manifest.json / guest_state.json found).",
+            file=sys.stderr,
+        )
+        return 1
+
     fx_multi = None
     if bundle_dirs and not args.no_fxobj:
         if any((b / "xenos.fh1frame").exists() for b in bundle_dirs):
@@ -1355,6 +1551,7 @@ def main(argv: list[str] | None = None) -> int:
             out_dir=args.out_dir,
             fx_multi=fx_multi,
             enforce_strict_retail=not args.allow_non_strict,
+            game=args.game,
         )
         for b in bundle_dirs
     ]
