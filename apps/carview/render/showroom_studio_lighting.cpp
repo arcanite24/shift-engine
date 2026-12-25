@@ -50,14 +50,23 @@ void recompute_ibl_ambient(StudioInteriorLighting& out) {
 void parse_studio_bloom(const std::string& xml_lo, StudioInteriorLighting& out) {
   const size_t b0 = xml_lo.find("<bloom>");
   const size_t b1 = (b0 != std::string::npos) ? xml_lo.find("</bloom>", b0) : std::string::npos;
-  if (b0 == std::string::npos || b1 == std::string::npos) return;
-  const std::string sub = xml_lo.substr(b0, b1 - b0);
-  out.bloom_cutoff = std::max(0.20f, parse_xml_tag_attr(sub, "cutoff", "value", out.bloom_cutoff));
-  out.bloom_scale = std::clamp(parse_xml_tag_attr(sub, "scale", "value", out.bloom_scale), 0.0f, 1.5f);
-  static constexpr const char* kLayers[5] = {"layer0", "layer1", "layer2", "layer3", "layer4"};
-  for (int i = 0; i < 5; ++i) {
-    out.bloom_weights[size_t(i)] =
-        std::clamp(parse_xml_tag_attr(sub, "weights", kLayers[i], out.bloom_weights[size_t(i)]), 0.0f, 3.0f);
+  if (b0 != std::string::npos && b1 != std::string::npos) {
+    const std::string sub = xml_lo.substr(b0, b1 - b0);
+    out.bloom_cutoff = std::max(0.20f, parse_xml_tag_attr(sub, "cutoff", "value", out.bloom_cutoff));
+    out.bloom_scale = std::clamp(parse_xml_tag_attr(sub, "scale", "value", out.bloom_scale), 0.0f, 1.5f);
+    static constexpr const char* kLayers[5] = {"layer0", "layer1", "layer2", "layer3", "layer4"};
+    for (int i = 0; i < 5; ++i) {
+      out.bloom_weights[size_t(i)] =
+          std::clamp(parse_xml_tag_attr(sub, "weights", kLayers[i], out.bloom_weights[size_t(i)]), 0.0f, 3.0f);
+    }
+    return;
+  }
+  // FM3 TrackSettings.xml stores standalone <bloomCutoff value="..."/> and <bloomScale value="..."/>.
+  if (xml_lo.find("<bloomcutoff ") != std::string::npos) {
+    out.bloom_cutoff = std::max(0.20f, parse_xml_tag_attr(xml_lo, "bloomcutoff", "value", out.bloom_cutoff));
+  }
+  if (xml_lo.find("<bloomscale ") != std::string::npos) {
+    out.bloom_scale = std::clamp(parse_xml_tag_attr(xml_lo, "bloomscale", "value", out.bloom_scale), 0.0f, 2.5f);
   }
 }
 
@@ -84,6 +93,18 @@ bool parse_studio_track_settings_from_vfs(const shift::vfs::VirtualFileSystem& v
   out.hemi_bottom[1] = parse_xml_tag_attr(xml_lo, "lighthemibottom", "g", out.hemi_bottom[1]);
   out.hemi_bottom[2] = parse_xml_tag_attr(xml_lo, "lighthemibottom", "b", out.hemi_bottom[2]);
 
+  // FM3 UITrack/TrackSettings.xml uses <SHLighting SHTopRed/Green/Blue, SHBottom*, SHDir*>
+  // instead of FH1's <LightHemiTop>/<LightHemiBottom>/<ImageBasedLighting>.
+  const bool has_fm3_sh = (xml_lo.find("<shlighting ") != std::string::npos);
+  if (has_fm3_sh && xml_lo.find("<lighthemitop ") == std::string::npos) {
+    out.hemi_top = {parse_xml_tag_attr(xml_lo, "shlighting", "shtopred", out.hemi_top[0]),
+                    parse_xml_tag_attr(xml_lo, "shlighting", "shtopgreen", out.hemi_top[1]),
+                    parse_xml_tag_attr(xml_lo, "shlighting", "shtopblue", out.hemi_top[2])};
+    out.hemi_bottom = {parse_xml_tag_attr(xml_lo, "shlighting", "shbottomred", out.hemi_bottom[0]),
+                       parse_xml_tag_attr(xml_lo, "shlighting", "shbottomgreen", out.hemi_bottom[1]),
+                       parse_xml_tag_attr(xml_lo, "shlighting", "shbottomblue", out.hemi_bottom[2])};
+  }
+
   if (parse_xml_tag_attr(xml_lo, "overrideshadowlightdirection", "value", 0.0f) > 0.5f) {
     out.light_travel = {
         parse_xml_tag_attr(xml_lo, "shadowlightdirection", "x", 0.0f),
@@ -91,17 +112,24 @@ bool parse_studio_track_settings_from_vfs(const shift::vfs::VirtualFileSystem& v
         parse_xml_tag_attr(xml_lo, "shadowlightdirection", "z", 0.0f),
     };
   }
-  const float ibl_dir = parse_xml_tag_attr(xml_lo, "imagebasedlighting", "ibldirectscale", 1.0f) *
-                        parse_xml_tag_attr(xml_lo, "imagebasedlighting", "ibldirectscalecar", 0.63f);
-  out.car_key = {
-      parse_xml_tag_attr(xml_lo, "imagebasedlighting", "iblsuncolorr", 1.0f) * ibl_dir,
-      parse_xml_tag_attr(xml_lo, "imagebasedlighting", "iblsuncolorg", 1.0f) * ibl_dir,
-      parse_xml_tag_attr(xml_lo, "imagebasedlighting", "iblsuncolorb", 1.0f) * ibl_dir,
-  };
-  out.ibl_ambient_scale = std::clamp(
-      parse_xml_tag_attr(xml_lo, "imagebasedlighting", "iblambientscale", out.ibl_ambient_scale), 0.2f, 8.0f);
-  out.ibl_ambient_saturation = std::clamp(
-      parse_xml_tag_attr(xml_lo, "imagebasedlighting", "iblambientsaturation", out.ibl_ambient_saturation), 0.0f, 1.5f);
+  if (xml_lo.find("<imagebasedlighting ") != std::string::npos) {
+    const float ibl_dir = parse_xml_tag_attr(xml_lo, "imagebasedlighting", "ibldirectscale", 1.0f) *
+                          parse_xml_tag_attr(xml_lo, "imagebasedlighting", "ibldirectscalecar", 0.63f);
+    out.car_key = {
+        parse_xml_tag_attr(xml_lo, "imagebasedlighting", "iblsuncolorr", 1.0f) * ibl_dir,
+        parse_xml_tag_attr(xml_lo, "imagebasedlighting", "iblsuncolorg", 1.0f) * ibl_dir,
+        parse_xml_tag_attr(xml_lo, "imagebasedlighting", "iblsuncolorb", 1.0f) * ibl_dir,
+    };
+    out.ibl_ambient_scale = std::clamp(
+        parse_xml_tag_attr(xml_lo, "imagebasedlighting", "iblambientscale", out.ibl_ambient_scale), 0.2f, 8.0f);
+    out.ibl_ambient_saturation =
+        std::clamp(parse_xml_tag_attr(xml_lo, "imagebasedlighting", "iblambientsaturation", out.ibl_ambient_saturation),
+                   0.0f, 1.5f);
+  } else if (has_fm3_sh) {
+    out.car_key = {parse_xml_tag_attr(xml_lo, "shlighting", "shdirred", out.car_key[0]),
+                   parse_xml_tag_attr(xml_lo, "shlighting", "shdirgreen", out.car_key[1]),
+                   parse_xml_tag_attr(xml_lo, "shlighting", "shdirblue", out.car_key[2])};
+  }
 
   if (xml_lo.find("<filmictone ") != std::string::npos) {
     out.has_filmic_tone = true;
@@ -116,6 +144,15 @@ bool parse_studio_track_settings_from_vfs(const shift::vfs::VirtualFileSystem& v
     const float raw_exp = parse_xml_tag_attr(xml_lo, "filmictone", "exposure", out.exposure_ev);
     const float base_ev = (ver >= 2) ? std::log2(std::max(0.05f, raw_exp)) : raw_exp;
     out.exposure_ev = base_ev + parse_xml_tag_attr(xml_lo, "exposurebias", "value", 0.0f);
+  } else if (xml_lo.find("<tonemappinglevels ") != std::string::npos) {
+    // FM3 TrackSettings.xml <ToneMappingLevels LightCurveWhitePoint="275" DarkCurveWhitePoint="165" .../>:
+    // normalize white point (255 = 1.0) and derive studio exposure without clipping white studio sweep.
+    const float light_wp = parse_xml_tag_attr(xml_lo, "tonemappinglevels", "lightcurvewhitepoint", 255.0f);
+    const float dark_wp = parse_xml_tag_attr(xml_lo, "tonemappinglevels", "darkcurvewhitepoint", light_wp);
+    const float avg_wp = std::clamp(0.5f * (light_wp + dark_wp) / 255.0f, 0.25f, 4.0f);
+    out.white = std::clamp(avg_wp * 1.50f, 0.75f, 4.0f);
+    out.exposure_ev =
+        std::clamp(std::log2(1.0f / avg_wp), -1.0f, 1.0f) + parse_xml_tag_attr(xml_lo, "exposurebias", "value", 0.0f);
   }
   out.desaturate = std::clamp(parse_xml_tag_attr(xml_lo, "desaturateamount", "value", out.desaturate), 0.75f, 1.15f);
   out.luminance[0] = parse_xml_tag_attr(xml_lo, "desatluminosity", "r", out.luminance[0]);

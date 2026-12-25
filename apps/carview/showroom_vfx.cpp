@@ -6,6 +6,7 @@
 #include "render/particle_native_textures.h"
 #include "render/pgeo_tex_async.h"
 #include "render/showroom_skinned_pgeo.h"
+#include "render/showroom_vfs_assets.h"
 #include "render/spectator_gpu_buffer.h"
 #include "skid_frag_spv.h"
 #include "skid_vert_spv.h"
@@ -247,11 +248,10 @@ bool Showroom::init_vfx(const world::ParticleLibrary* lib, std::string& error) {
     if (!ok) error = std::string(label) + " upload";
     return ok;
   };
-  // Load retail media/tracks/treadmark.xds (512x128 4-column strip: col 0 = asphalt rubber, col 1 = dirt/gravel rut),
-  // falling back cleanly to procedural skid textures when unavailable.
   fh1::RgbaImage retail_tm;
   bool uploaded_retail_skids = false;
-  if (load_retail_treadmark(!options_.game_root.empty() ? options_.game_root : resolve_world_game_root(nullptr),
+  if (load_active_vfs_treadmark(retail_tm) ||
+      load_retail_treadmark(!options_.game_root.empty() ? options_.game_root : resolve_world_game_root(nullptr),
                             retail_tm)) {
     if (retail_tm.width >= retail_tm.height * 4u) {
       const uint32_t col_w = retail_tm.width / 4u;
@@ -495,27 +495,26 @@ bool Showroom::init_vfx(const world::ParticleLibrary* lib, std::string& error) {
          &spec},
     };
     const VkVertexInputBindingDescription bind{0, sizeof(ParticleGpu), VK_VERTEX_INPUT_RATE_INSTANCE};
-    const VkVertexInputAttributeDescription attrs[6] = {
+    const VkVertexInputAttributeDescription attrs[8] = {
         {0, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 0},  {1, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 16},
         {2, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 32}, {3, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 48},
         {4, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 64}, {5, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 80},
+        {6, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 96}, {7, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 112},
     };
     VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
     vi.vertexBindingDescriptionCount = 1;
     vi.pVertexBindingDescriptions = &bind;
-    vi.vertexAttributeDescriptionCount = 6;
+    vi.vertexAttributeDescriptionCount = 8;
     vi.pVertexAttributeDescriptions = attrs;
 
     VkPipelineColorBlendAttachmentState ba{};
     ba.blendEnable = VK_TRUE;
-    ba.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+    ba.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
     ba.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
     ba.colorBlendOp = VK_BLEND_OP_ADD;
     ba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
     ba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
     ba.alphaBlendOp = VK_BLEND_OP_ADD;
-    // Preserve hdr_.a (SSR surface gloss mask): smoke/dust/flames/skids must never
-    // stamp their opacity into the SSR reflection gloss channel.
     ba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT;
     VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
     cb.attachmentCount = 1;
@@ -587,8 +586,6 @@ bool Showroom::init_vfx(const world::ParticleLibrary* lib, std::string& error) {
     ba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
     ba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
     ba.alphaBlendOp = VK_BLEND_OP_ADD;
-    // Preserve hdr_.a (SSR surface gloss mask): smoke/dust/flames/skids must never
-    // stamp their opacity into the SSR reflection gloss channel.
     ba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT;
     VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
     cb.attachmentCount = 1;
@@ -665,18 +662,19 @@ bool Showroom::rebuild_vfx_msaa_pipelines(std::string& error) {
         {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, pv, "main", nullptr},
         {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, pf, "main", &spec}};
     const VkVertexInputBindingDescription bind{0, sizeof(ParticleGpu), VK_VERTEX_INPUT_RATE_INSTANCE};
-    const VkVertexInputAttributeDescription attrs[6] = {
+    const VkVertexInputAttributeDescription attrs[8] = {
         {0, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 0},  {1, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 16},
         {2, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 32}, {3, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 48},
-        {4, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 64}, {5, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 80}};
+        {4, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 64}, {5, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 80},
+        {6, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 96}, {7, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 112}};
     VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
     vi.vertexBindingDescriptionCount = 1;
     vi.pVertexBindingDescriptions = &bind;
-    vi.vertexAttributeDescriptionCount = 6;
+    vi.vertexAttributeDescriptionCount = 8;
     vi.pVertexAttributeDescriptions = attrs;
     VkPipelineColorBlendAttachmentState ba{};
     ba.blendEnable = VK_TRUE;
-    ba.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+    ba.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
     ba.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
     ba.colorBlendOp = VK_BLEND_OP_ADD;
     ba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
@@ -827,17 +825,19 @@ void Showroom::set_particles(const std::vector<world::ParticleSprite>& alpha,
         const uint16_t grad_slot =
             (sp.use_gradient && sp.texture2_slot > 0 && t2 < resolved_tex_slots.size()) ? resolved_tex_slots[t2] : 0u;
         const auto [tw, th] = particle_gpu_pool_->texture_dims(prim_slot);
-        const auto sub_uv = compute_native_particle_uv(tw, th, sp.frames_x, sp.frames_y, sp.frame_index);
         const auto rp = xform_pt(sp.pos), rv = xform_dir(sp.vel);
-        uint32_t flags = (sp.velocity_aligned ? 1u : 0u) | (sp.dynamic_lighting ? 2u : 0u) | (sp.additive ? 4u : 0u) |
-                         ((sp.use_gradient && grad_slot > 0u) ? 8u : 0u);
-        flags |= (uint32_t(std::clamp(sp.max_screen_size * 100.0f, 4.0f, 95.0f)) << 8u) |
-                 (uint32_t(std::clamp(sp.age_u * 255.0f, 0.0f, 255.0f)) << 16u);
+        const uint32_t flags = pack_particle_gpu_flags(sp.velocity_aligned, sp.dynamic_lighting, sp.additive,
+                                                       sp.use_gradient && grad_slot > 0u, sp.ext.force_edge_on_fade_off,
+                                                       sp.ext.facing_matches_velocity, sp.ext.untextured,
+                                                       sp.ext.apply_fog, sp.ext.frame_blend, sp.age_u);
         const uint32_t inst_idx = out_n++;
         ParticleGpu& g = dst[inst_idx];
         g.pos_sx[0] = rp[0], g.pos_sx[1] = rp[1], g.pos_sx[2] = rp[2], g.pos_sx[3] = sp.size_x;
         g.vel_sy[0] = rv[0], g.vel_sy[1] = rv[1], g.vel_sy[2] = rv[2], g.vel_sy[3] = sp.size_y;
-        g.uv_rect[0] = sub_uv.u0, g.uv_rect[1] = sub_uv.v0, g.uv_rect[2] = sub_uv.su, g.uv_rect[3] = sub_uv.sv;
+        compute_particle_dual_uvs(tw, th, sp.frames_x, sp.frames_y, sp.frame_index, sp.ext.frame_index_next,
+                                  sp.ext.has_custom_uv_rect, sp.ext.custom_uv_rect, g.uv_rect, g.uv_next);
+        g.spec_params[0] = sp.ext.spec_scale, g.spec_params[1] = sp.ext.spec_power,
+        g.spec_params[2] = sp.ext.min_diffuse, g.spec_params[3] = std::max(sp.max_screen_size, 0.01f);
         for (int c = 0; c < 4; ++c) g.color[c] = sp.rgba[c], g.light[c] = sp.light_influence[c];
         g.extra[0] = sp.spin_rad, g.extra[2] = sp.headlight_power, g.extra[3] = float(flags);
         g.extra[1] = pack_particle_soft_and_grad(sp.soft_depth_m, sp.use_gradient && grad_slot > 0u, sp.gradient_row_v);
@@ -1010,7 +1010,7 @@ void Showroom::set_pgeo_instances(const std::vector<world::AnimatedPgeoInstance>
       const bool is_beam = inst.is_stage_light_beam;
       VkDescriptorSet pgeo_tex_set = VK_NULL_HANDLE;
       bool expect_tex = false;
-      if (sm.has_uvs && !inst.is_balloon_flame && !pgeo_root.empty()) {
+      if (sm.has_uvs && !inst.is_balloon_flame && (!pgeo_root.empty() || pgeo_tex_resolve::has_vfs())) {
         const std::string chosen = pgeo_tex_resolve::select_texture_key(inst, sm);
         expect_tex = !chosen.empty();
         if (auto sit = chosen.empty() ? pgeo_tex_sets_.end() : pgeo_tex_sets_.find(chosen);
@@ -1526,8 +1526,7 @@ bool Showroom::compute_particle_render_area(uint32_t rw, uint32_t rh, VkRect2D& 
     const float dz = frame_.eye[2] - pz;
     const float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
     if (dist < 0.08f) continue;
-    const uint32_t fl = uint32_t(g.extra[3] + 0.5f);
-    const float max_scr = std::clamp(float((fl >> 8u) & 0xFFu) * 0.01f, 0.22f, 0.95f);
+    const float max_scr = std::max(g.spec_params[3], 0.22f);
     const float max_world = std::max(dist * max_scr * 2.4f, 0.25f);
     const float sx = std::min(std::max(g.pos_sx[3], 0.01f), max_world);
     const float sy = std::min(std::max(g.vel_sy[3], 0.01f), max_world);

@@ -584,21 +584,28 @@ void SfxEngineOps::load_all_event_loops(SfxEngine& eng, const std::filesystem::p
   FevProject tires;
   if (load_fev(cars::mods::resolve(audio_dir / "cars/Tires/Tires.fev"), tires, nullptr)) {
     static constexpr const char* kGroups[SfxEngine::kTyreGroups] = {"OnRoad", "OffRoad", "Grass", "Brick", "Trackway"};
+    static constexpr const char* kFm3Groups[SfxEngine::kTyreGroups] = {"Asphalt", "Gravel", "Grass", "Brick",
+                                                                       "RumbleStrip"};
     static constexpr const char* kWheels[4] = {"LF", "RF", "LR", "RR"};
     static constexpr const char* kKinds[2] = {"Roll", "Skid"};
     for (int g = 0; g < SfxEngine::kTyreGroups; ++g) {
       const bool allow_spawns = (g == 1 || g == 2);
       for (int w = 0; w < 4; ++w) {
+        const FevEvent* fm3_ev = tires.find_event(std::string("Tires/Tires/LOD1/") + kFm3Groups[g] + "/" + kWheels[w]);
         for (int k = 0; k < 2; ++k) {
           const std::string path = std::string("Tires/Tires/LOD1/") + kGroups[g] + "/" + kKinds[k] + "_" + kWheels[w];
-          bind_event_loop(eng.tyre_events_[size_t(g)][size_t(w)][size_t(k)], tires, tires.find_event(path),
-                          allow_spawns, alloc, eng.next_flange_slot_, SfxEngine::kMaxFlangeStates);
+          const FevEvent* ev = tires.find_event(path);
+          if (!ev) ev = fm3_ev;
+          bind_event_loop(eng.tyre_events_[size_t(g)][size_t(w)][size_t(k)], tires, ev, allow_spawns, alloc,
+                          eng.next_flange_slot_, SfxEngine::kMaxFlangeStates);
         }
       }
+      const FevEvent* fm3_l2 =
+          tires.find_event((g == 1 || g == 2) ? "Tires/Tires/LOD2/SoftSurface" : "Tires/Tires/LOD2/HardSurface");
       for (int k = 0; k < 2; ++k) {
-        if (const FevEvent* l2ev = find_lod2_tyre_event(tires, kGroups[g], kKinds[k])) {
-          bind_tyre_lod2(eng.tyre_lod2_defs_[size_t(g)][size_t(k)], tires, l2ev, alloc);
-        }
+        const FevEvent* l2ev = find_lod2_tyre_event(tires, kGroups[g], kKinds[k]);
+        if (!l2ev) l2ev = fm3_l2;
+        if (l2ev) bind_tyre_lod2(eng.tyre_lod2_defs_[size_t(g)][size_t(k)], tires, l2ev, alloc);
       }
     }
   }

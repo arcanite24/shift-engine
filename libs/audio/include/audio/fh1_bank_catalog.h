@@ -7,8 +7,11 @@
 
 namespace audio {
 
-// Canonical priority-ordered FH1 Colorado & ColoradoDirt regional ambience .fev banks.
+// Canonical priority-ordered FH1 Colorado & ColoradoDirt regional ambience .fev banks (13 banks).
 std::span<const char* const> fh1_ambience_fev_names();
+
+// Priority-ordered multi-title (FH1 + FH2 homespace + FM3 track) ambience .fev banks.
+std::span<const char* const> multititle_ambience_fev_names();
 
 // Deterministic load priority index for an AMB_*.fev filename (lower = higher priority).
 int fh1_ambience_fev_priority(std::string_view filename);

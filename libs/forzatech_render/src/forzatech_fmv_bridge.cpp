@@ -2,12 +2,16 @@
 #include "forzatech_fmv_bridge.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
+#include <vector>
 
 #include <vk_mem_alloc.h>
 
 #include "forzatech_context_internal.h"
+#include "shift/vfs/vfs.h"
 
 namespace carview {
 
@@ -163,10 +167,18 @@ void BorrowedVulkanBridge::shutdown_fmv_blit(Renderer& r, FmvBlitState& st) {
 
 namespace shift::forzatech_render {
 
+void ForzaTechFmvBridge::cleanup_temp_file_locked() {
+  if (temp_vfs_file_.empty()) return;
+  std::error_code ec;
+  std::filesystem::remove(temp_vfs_file_, ec);
+  temp_vfs_file_.clear();
+}
+
 bool ForzaTechFmvBridge::open_file(const char* path_utf8, const char* language, uint32_t target_w, uint32_t target_h,
                                    bool loop, std::string& error) {
   std::lock_guard<std::mutex> lock(mu_);
   player_.close();
+  cleanup_temp_file_locked();
   open_ = false;
   if (!path_utf8 || !path_utf8[0]) {
     error = "empty FMV path";
@@ -181,9 +193,55 @@ bool ForzaTechFmvBridge::open_file(const char* path_utf8, const char* language, 
   return true;
 }
 
+bool ForzaTechFmvBridge::open_vfs(const shift::vfs::VirtualFileSystem& vfs, const char* vpath_utf8,
+                                  const char* language, uint32_t target_w, uint32_t target_h, bool loop,
+                                  std::string& error) {
+  std::lock_guard<std::mutex> lock(mu_);
+  player_.close();
+  cleanup_temp_file_locked();
+  open_ = false;
+  if (!vpath_utf8 || !vpath_utf8[0]) {
+    error = "empty VFS FMV path";
+    return false;
+  }
+  const std::string lang = (language && language[0]) ? std::string(language) : std::string("EN");
+  const int w = (target_w >= 64u && target_w <= 3840u) ? int(target_w) : 1280;
+  const int h = (target_h >= 64u && target_h <= 2160u) ? int(target_h) : 720;
+  if (auto host_p = vfs.resolve_host_path(vpath_utf8)) {
+    if (!player_.open(*host_p, lang, w, h, &error, loop)) return false;
+    open_ = true;
+    return true;
+  }
+  std::vector<uint8_t> bytes;
+  if (!vfs.read_file(vpath_utf8, bytes, &error) || bytes.empty()) {
+    if (error.empty()) error = std::string("VFS FMV not found: ") + vpath_utf8;
+    return false;
+  }
+  static std::atomic<uint64_t> g_seq{0u};
+  std::error_code ec;
+  const auto ext = std::filesystem::path(vpath_utf8).extension();
+  const auto tmp = std::filesystem::temp_directory_path(ec) /
+                   ("shift_fmv_" + std::to_string(++g_seq) + (ext.empty() ? ".wmv" : ext.string()));
+  {
+    std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+    if (!out || !out.write(reinterpret_cast<const char*>(bytes.data()), std::streamsize(bytes.size()))) {
+      error = "failed to stage VFS FMV payload";
+      return false;
+    }
+  }
+  temp_vfs_file_ = tmp;
+  if (!player_.open(tmp, lang, w, h, &error, loop)) {
+    cleanup_temp_file_locked();
+    return false;
+  }
+  open_ = true;
+  return true;
+}
+
 void ForzaTechFmvBridge::close() {
   std::lock_guard<std::mutex> lock(mu_);
   player_.close();
+  cleanup_temp_file_locked();
   open_ = false;
 }
 
@@ -217,6 +275,7 @@ bool ForzaTechFmvBridge::record_frame(carview::Renderer& r, const ShiftRenderTar
 void ForzaTechFmvBridge::shutdown_gpu(carview::Renderer& r) {
   std::lock_guard<std::mutex> lock(mu_);
   player_.close();
+  cleanup_temp_file_locked();
   open_ = false;
   carview::BorrowedVulkanBridge::shutdown_fmv_blit(r, blit_);
 }
@@ -231,6 +290,18 @@ SHIFT_RENDER_API int32_t shift_fmv_open_file(ShiftRenderContext* ctx, const char
   if (!ctx || !ctx->fmv || !path_utf8 || !path_utf8[0]) return -1;
   std::string err;
   if (!ctx->fmv->open_file(path_utf8, language, target_w, target_h, loop != 0u, err)) {
+    shift::forzatech_render::copy_error_str(err, err_buf, err_cap);
+    return -2;
+  }
+  return 0;
+}
+
+SHIFT_RENDER_API int32_t shift_fmv_open_vfs(ShiftRenderContext* ctx, const char* vpath_utf8, const char* language,
+                                            uint32_t target_w, uint32_t target_h, uint8_t loop, char* err_buf,
+                                            size_t err_cap) {
+  if (!ctx || !ctx->fmv || !vpath_utf8 || !vpath_utf8[0]) return -1;
+  std::string err;
+  if (!ctx->fmv->open_vfs(ctx->vfs, vpath_utf8, language, target_w, target_h, loop != 0u, err)) {
     shift::forzatech_render::copy_error_str(err, err_buf, err_cap);
     return -2;
   }

@@ -51,6 +51,10 @@ bool apply_guest_auth_lighting(const ShiftAuthLightingState& src, world::TodStat
                        std::max(src.amb_color[2], 0.0f)};
 
   // VS c241: x = FogStartDistance, w = FogDensity * zone_density * 0.01 (round-trips via * 0.01 in GPU UBO).
+  tod.fog_linear_mode = false;
+  tod.fog_linear_slope = 0.0f;
+  tod.fog_linear_min = 0.0f;
+  tod.fog_linear_max = 0.0f;
   tod.fog_start = src.fog_consts[0];
   tod.fog_density = std::max(src.fog_consts[3], 0.0f) * 100.0f;
   // VS/PS c242: rgb = FogColour, w = FogSunScatterStartDistance.
@@ -76,15 +80,115 @@ bool apply_guest_auth_lighting(const ShiftAuthLightingState& src, world::TodStat
   tod.emissive_gain = std::max(src.emissive_switch[2], 0.0f);
   tod.switch_on_lights = std::clamp(src.emissive_switch[0], 0.0f, 1.0f);
   tod.time_gain_sec = (std::isfinite(src.time_gain[0]) && src.time_gain[0] >= 0.0f) ? src.time_gain[0] : -1.0f;
+  tod.time_gain_y = (std::isfinite(src.time_gain[1]) && src.time_gain[1] >= 0.0f) ? src.time_gain[1] : 0.0f;
   tod.road_spec_gain = (std::isfinite(src.time_gain[3]) && src.time_gain[3] >= 0.0f) ? src.time_gain[3] : 8.0f;
   tod.road_spec_power = (std::isfinite(src.sun_color[3]) && src.sun_color[3] >= 1.0f) ? src.sun_color[3] : 20.0f;
   tod.auth_lighting_active = true;
   return true;
 }
 
+bool apply_circuit_guest_auth_lighting(const ShiftAuthLightingState& src, const world::SkyLightingSample& sky,
+                                       const world::CircuitTrackLighting* track_lighting, world::TodState& tod) {
+  tod = world::TodState{};
+  tod.sun_dir = sky.sun_direction;
+  tod.sun_object_dir = sky.sun_direction;
+  tod.haze_dir = sky.sun_direction;
+  tod.sun_color = sky.sun_rgb;
+  tod.car_sun_color = sky.sun_rgb;
+  tod.ambient_color = sky.ambient_rgb;
+  tod.hl_top = sky.sh_top_rgb;
+  tod.hl_bottom = sky.sh_bottom_rgb;
+  tod.car_hl_top = sky.sh_top_rgb;
+  tod.car_hl_bottom = sky.sh_bottom_rgb;
+  tod.atmo_top = sky.sky_top_rgb;
+  tod.atmo_bottom = sky.sky_horizon_rgb;
+  tod.fog_color = sky.fog_rgb;
+  tod.fog_start = 150.0f;
+  tod.fog_density = sky.fog_density * 100.0f;
+  tod.ibl_direct_car = 1.0f;
+  if (track_lighting && track_lighting->parsed) {
+    for (int k = 0; k < 3; ++k) {
+      const float sc = track_lighting->shadow_color_rgb[size_t(k)];
+      tod.shadow_color[size_t(k)] = std::isfinite(sc) ? std::clamp(sc, 0.0f, 1.0f) : 0.35f;
+    }
+  }
+  if (!std::isfinite(src.fog_consts[0]) || !std::isfinite(src.fog_consts[1]) || !std::isfinite(src.fog_consts[2]) ||
+      !std::isfinite(src.fog_consts[3]) || src.fog_consts[1] < 0.0f || src.fog_consts[2] < 0.0f ||
+      src.fog_consts[3] < 0.0f || src.fog_consts[3] > 1.0f) {
+    tod.auth_lighting_active = false;
+    return false;
+  }
+  ShiftAuthLightingState patched = src;
+  if (patched.fog_consts2[1] <= patched.fog_consts2[0]) {
+    patched.fog_consts2[0] = 0.0f;
+    patched.fog_consts2[1] = 1.0f;
+    patched.fog_consts2[2] = 0.0f;
+    patched.fog_consts2[3] = 1.0f;
+  }
+  if (patched.fog_color2[3] < 1.0f) {
+    patched.fog_color2[0] = 0.0f;
+    patched.fog_color2[1] = 0.0f;
+    patched.fog_color2[2] = 0.0f;
+    patched.fog_color2[3] = 1.0f;
+  }
+  if (!apply_guest_auth_lighting(patched, tod)) return false;
+  // Retail FM3 linear-clamped fog (verified live CrownJewel Draw #618 VS+PS):
+  //   fog = clamp(max((dist - vc241.x) * vc241.y + vc241.z, 0.0), 0.0, vc241.w);
+  //   oC0.xyz = lerp(shadedColor, c242.xyz, fog).
+  tod.fog_linear_mode = true;
+  tod.fog_start = src.fog_consts[0];
+  tod.fog_linear_slope = std::max(src.fog_consts[1], 0.0f);
+  tod.fog_linear_min = std::clamp(src.fog_consts[2], 0.0f, 1.0f);
+  tod.fog_linear_max = std::clamp(src.fog_consts[3], 0.0f, 1.0f);
+  tod.fog_density = 0.0f;
+  tod.sun_object_dir = tod.sun_dir;
+  tod.haze_dir = tod.sun_dir;
+  if (finite3(src.v2_lightmap_col1) && rgb_in_range(src.v2_lightmap_col1) &&
+      (src.v2_lightmap_col1[0] > 1e-4f || src.v2_lightmap_col1[1] > 1e-4f || src.v2_lightmap_col1[2] > 1e-4f ||
+       src.v2_lightmap_col1[3] > 0.5f)) {
+    tod.v2_lightmap_col1 = {std::max(src.v2_lightmap_col1[0], 0.0f), std::max(src.v2_lightmap_col1[1], 0.0f),
+                            std::max(src.v2_lightmap_col1[2], 0.0f), 1.0f};
+  }
+  if (finite3(src.v2_lightmap_col2) && rgb_in_range(src.v2_lightmap_col2) &&
+      (src.v2_lightmap_col2[0] > 1e-4f || src.v2_lightmap_col2[1] > 1e-4f || src.v2_lightmap_col2[2] > 1e-4f)) {
+    tod.v2_lightmap_col2 = {std::max(src.v2_lightmap_col2[0], 0.0f), std::max(src.v2_lightmap_col2[1], 0.0f),
+                            std::max(src.v2_lightmap_col2[2], 0.0f), 1.0f};
+  }
+  if (finite4(src.road_spec_params1) &&
+      (std::fabs(src.road_spec_params1[0]) > 1e-4f || std::fabs(src.road_spec_params1[1]) > 1e-4f ||
+       std::fabs(src.road_spec_params1[2]) > 1e-4f || std::fabs(src.road_spec_params1[3]) > 1e-4f)) {
+    tod.fm3_road_spec1 = {src.road_spec_params1[0], src.road_spec_params1[1], src.road_spec_params1[2],
+                          src.road_spec_params1[3]};
+  }
+  if (finite4(src.road_spec_params2) && (src.road_spec_params2[0] > 0.5f || src.road_spec_params2[1] > 0.5f)) {
+    tod.fm3_road_spec2 = {src.road_spec_params2[0], src.road_spec_params2[1], src.road_spec_params2[2],
+                          src.road_spec_params2[3]};
+  }
+  if (finite4(src.sky_scale) && (src.sky_scale[0] > 1e-4f || src.sky_scale[3] > 0.5f)) {
+    tod.fm3_sky_scale = {std::max(src.sky_scale[0], 0.0f), tod.time_gain_y, tod.road_spec_gain, 1.0f};
+  }
+  if (src.has_sh_l1 != 0u && finite4(src.sh_l1_r) && finite4(src.sh_l1_g) && finite4(src.sh_l1_b)) {
+    for (int k = 0; k < 4; ++k) {
+      tod.auth_sh_l1[0][size_t(k)] = src.sh_l1_r[k];
+      tod.auth_sh_l1[1][size_t(k)] = src.sh_l1_g[k];
+      tod.auth_sh_l1[2][size_t(k)] = src.sh_l1_b[k];
+    }
+    tod.has_auth_sh_l1 = true;
+  }
+  return true;
+}
+
 RetailWorldFogResult eval_retail_world_fog(const world::TodState& tod, float dist_m, float world_y_m,
                                            float view_dot_sun) {
   RetailWorldFogResult out{};
+  if (tod.fog_linear_mode) {
+    const float raw = (dist_m - tod.fog_start) * tod.fog_linear_slope + tod.fog_linear_min;
+    const float fog_amt = std::clamp(std::max(raw, 0.0f), 0.0f, tod.fog_linear_max);
+    out.transmittance = 1.0f - fog_amt;
+    out.scatter_dist_factor = 0.0f;
+    for (int i = 0; i < 3; ++i) out.fog_rgb[i] = tod.fog_color[i];
+    return out;
+  }
   const float fog_dens = std::max(tod.fog_density, 0.0f) * 0.01f;
   const float t_dist = std::exp2(-std::max(dist_m - tod.fog_start, 0.0f) * fog_dens);
   const float fog_dist = 1.0f - t_dist;

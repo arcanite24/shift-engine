@@ -1,4 +1,5 @@
 #include "world/tod.h"
+#include "world/tod_posteffects.h"
 
 #include <algorithm>
 #include <cctype>
@@ -1883,13 +1884,12 @@ bool TodSystem::load_from_vfs(const shift::vfs::VirtualFileSystem& vfs, std::str
   loaded_tod = loaded_sky = false;
   post_config.shadow_light_dir = {};
 
-  std::string ts_xml;
-  if (read_vfs_text(vfs, join_vpath(world_prefix, "tracksettings.xml"), ts_xml)) {
-    post_config.load_xml(ts_xml);
-  }
-
-  std::string xml_a;
-  std::string err_a;
+  std::string ts_xml, pe_xml;
+  if (read_vfs_text(vfs, join_vpath(world_prefix, "tracksettings.xml"), ts_xml)) post_config.load_xml(ts_xml);
+  if (read_vfs_text(vfs, join_vpath(world_prefix, "ribbon_00/timeofday.xml"), pe_xml) ||
+      read_vfs_text(vfs, join_vpath(world_prefix, "timeofday.xml"), pe_xml))
+    apply_tod_posteffects_xml(pe_xml, post_config, ts_xml);
+  std::string xml_a, err_a;
   const bool have_a =
       read_vfs_text(vfs, join_vpath(world_prefix, "ribbon_00/timeofdaya.xml"), xml_a) ||
       read_vfs_text(vfs, join_vpath(world_prefix, "timeofdaya.xml"), xml_a);

@@ -13,7 +13,6 @@
 #include <unordered_set>
 #include <vector>
 
-#include "fh1data/archive.h"
 #include "fh1data/render_scenarios.h"
 #include "fh1data/sh_probes.h"
 #include "shift/forzatech_render_api.h"
@@ -46,8 +45,7 @@ class ForzaTechShScenarios {
   ForzaTechShScenarios(const ForzaTechShScenarios&) = delete;
   ForzaTechShScenarios& operator=(const ForzaTechShScenarios&) = delete;
 
-  void init(const std::filesystem::path& game_root, const std::string& world_name,
-            const shift::vfs::VirtualFileSystem* vfs = nullptr);
+  void init(const shift::vfs::VirtualFileSystem& vfs, const std::string& world_name);
   void prefetch_sync(float x, float z);
   void apply_frame(const ShiftFrameDesc& frame, float tod_hours, world::TodState& tod, carview::PostSettings& post);
   bool has_sh_probes() const { return !sh_members_.empty(); }
@@ -73,12 +71,10 @@ class ForzaTechShScenarios {
   bool load_sh_probe_for(float x, float z, fh1::ShL1Rgb& out, float tod_hours);
 
   fh1::RenderScenarioTable scenarios_;
-  std::shared_ptr<fh1::Archive> bin_archive_;
   std::unique_ptr<shift::vfs::StreamingZipArchive> vfs_bin_zip_;
   struct ShTileEntry {
     float wx = 0.0f;
     float wz = 0.0f;
-    const fh1::ArchiveMember* member = nullptr;
     std::string vfs_member;
   };
   struct ReadyShTile {
@@ -94,12 +90,10 @@ class ForzaTechShScenarios {
   uint64_t tile_seq_ = 0u;
   std::unordered_map<uint64_t, std::vector<size_t>> bucket_to_members_;
   std::string active_world_;
-  std::filesystem::path pending_game_root_;
   const shift::vfs::VirtualFileSystem* pending_vfs_ = nullptr;
   bool bin_index_loaded_ = false;
   bool bin_index_started_ = false;
   struct PendingShIndex {
-    std::shared_ptr<fh1::Archive> bin_archive;
     std::unique_ptr<shift::vfs::StreamingZipArchive> vfs_bin_zip;
     std::vector<ShTileEntry> sh_members;
     std::unordered_map<uint64_t, std::vector<size_t>> bucket_to_members;

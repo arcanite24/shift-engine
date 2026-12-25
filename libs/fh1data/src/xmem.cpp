@@ -163,6 +163,30 @@ bool lzx_decode(std::span<const uint8_t> lzx, std::span<uint8_t> output, int win
   return result == MSPACK_ERR_OK && sink.at == output.size();
 }
 
+namespace {
+
+bool try_patch_xmem_odd_uncompressed(std::span<const uint8_t> lzx, std::vector<uint8_t>& patched) {
+  // Xbox 360 XMemCompress omits the 1-byte alignment pad that CAB LZX (libmspack lzxd.c)
+  // unconditionally skips after an odd-length LZX_BLOCKTYPE_UNCOMPRESSED block.
+  if (lzx.size() < 20u) return false;
+  const uint16_t w0 = uint16_t(lzx[0]) | (uint16_t(lzx[1]) << 8);
+  const uint16_t w1 = uint16_t(lzx[2]) | (uint16_t(lzx[3]) << 8);
+  if ((w0 & 0x8000u) != 0u) return false;       // E8 translation bit
+  if (((w0 >> 12) & 0x7u) != 3u) return false;  // LZX_BLOCKTYPE_UNCOMPRESSED
+  const size_t block_len = (size_t(w0 & 0x0FFFu) << 12) | size_t((w1 >> 4) & 0x0FFFu);
+  if ((block_len & 1u) == 0u) return false;
+  const size_t split = 16u + block_len;
+  if (split >= lzx.size()) return false;
+  patched.clear();
+  patched.reserve(lzx.size() + 1u);
+  patched.insert(patched.end(), lzx.begin(), lzx.begin() + ptrdiff_t(split));
+  patched.push_back(0u);
+  patched.insert(patched.end(), lzx.begin() + ptrdiff_t(split), lzx.end());
+  return true;
+}
+
+}  // namespace
+
 std::optional<std::vector<uint8_t>> xmem_decompress(std::span<const uint8_t> compressed,
                                                     size_t uncompressed_size,
                                                     std::optional<uint32_t> expected_crc,
@@ -176,12 +200,18 @@ std::optional<std::vector<uint8_t>> xmem_decompress(std::span<const uint8_t> com
   std::vector<uint8_t> lzx;
   if (!xmem_unframe(compressed, uncompressed_size, lzx)) return std::nullopt;
   std::vector<uint8_t> output(uncompressed_size);
-  for (int window_bits : {17, 16, 15}) {
-    if (!lzx_decode(lzx, output, window_bits)) continue;
-    if (expected_crc && crc32(output) != *expected_crc) continue;
-    if (window_bits_used) *window_bits_used = window_bits;
-    return output;
-  }
+  auto try_stream = [&](std::span<const uint8_t> stream) -> bool {
+    for (int window_bits : {17, 16, 15}) {
+      if (!lzx_decode(stream, output, window_bits)) continue;
+      if (expected_crc && crc32(output) != *expected_crc) continue;
+      if (window_bits_used) *window_bits_used = window_bits;
+      return true;
+    }
+    return false;
+  };
+  if (try_stream(lzx)) return output;
+  std::vector<uint8_t> patched;
+  if (try_patch_xmem_odd_uncompressed(lzx, patched) && try_stream(patched)) return output;
   return std::nullopt;
 }
 

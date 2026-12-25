@@ -87,6 +87,9 @@ layout(set = 0, binding = 0) uniform Frame {
   vec4 track_lightmap_params;  // x lm_scale, y lm_bias, z ao_floor, w sh_blend [0..1]
   highp vec4 fog_scatter_range;  // x FogSunScatterStartDistance, y RampupDistance, z c213.y lm_gain, w c213.z em_gain
   vec4 emissive_switch;          // x c213.x SwitchOnLights threshold [-1..1], y auth_lighting_active
+  vec4 fm3_road_spec1;           // PS c223: RoadSpec, RoadSpec2, RoadSkid, RoadSkid2
+  vec4 fm3_road_spec2;           // PS c224: RoadGloss, RoadGloss2, DarkPoint, LightPoint
+  vec4 fm3_sky_params;           // x c222.x SkyScale, y c249.y TimeGain.y, z c249.w TimeGain.w, w active (>0.5)
 } frame;
 layout(set = 0, binding = 1) uniform samplerCube environment;
 layout(set = 0, binding = 2) uniform sampler2DArrayShadow shadow_map;
@@ -104,7 +107,9 @@ const uint kWmfSpecIsNormB = 1u << 0u, kWmfSplatGreen = 1u << 1u, kWmfFoliage = 
            kWmfAddScroll = 1u << 10u, kWmfHasC5Spec = 1u << 11u, kWmfHasRoadC4 = 1u << 12u,
            kWmfRoadBlend = 1u << 13u, kWmfVblndOvly = 1u << 14u, kWmfHasWaterConst = 1u << 15u,
            kWmfHasNormalStr = 1u << 16u, kWmfVblndOpac = 1u << 19u, kWmfWaterNormalB = 1u << 22u,
-           kWmfRoadNoise = 1u << 23u, kWmfDecalNoise = 1u << 24u, kWmfFm3RoadModulate = 1u << 25u;
+           kWmfRoadNoise = 1u << 23u, kWmfDecalNoise = 1u << 24u, kWmfFm3RoadModulate = 1u << 25u,
+           kWmfFm3RoadDiffSpec3 = 1u << 26u, kWmfFm3TerrBlend = 1u << 27u, kWmfFm3TerrVclr = 1u << 28u,
+           kWmfFm3Shldr4ClrMask = 1u << 29u, kWmfFm3BarrOvrly = 1u << 30u, kWmfTreeNoAnimShadow = 1u << 31u;
 
 vec3 sample_world_cubemap(uint slot, vec3 dir, float lod) {
   if (slot == 1u) return textureLod(world_cubemaps[1], dir, lod).rgb;
@@ -355,6 +360,12 @@ mediump float haze_transmittance(highp vec3 position, mediump vec3 up) {
   highp vec3 to = position - frame.eye.xyz;
   highp float d = length(to);
   if (frame.sun_color.w >= 0.0) {
+    if (frame.fog_params.w < -0.5) {
+      // Retail FM3 linear-clamped c241 fog: clamp(max((d - c241.x) * c241.y + c241.z, 0), 0, c241.w).
+      highp float raw = (d - frame.fog_color.w) * frame.fog_params.x + frame.fog_params.y;
+      mediump float fog_amt = clamp(max(raw, 0.0), 0.0, frame.fog_params.z);
+      return 1.0 - fog_amt;
+    }
     highp float fog_start = frame.fog_color.w;
     highp float fog_dens = max(frame.fog_params.x, 0.0);
     mediump float t_dist = exp2(-max(d - fog_start, 0.0) * fog_dens);
@@ -371,6 +382,12 @@ mediump float haze_transmittance(highp vec3 position, mediump vec3 up) {
 }
 mediump vec3 apply_haze_dir(mediump vec3 colour, highp float d, mediump vec3 view_dir, mediump vec3 up, mediump vec3 sun) {
   if (frame.sun_color.w >= 0.0) {
+    if (frame.fog_params.w < -0.5) {
+      // Retail FM3 linear-clamped c241 fog (verified live CrownJewel Draw #618 VS+PS).
+      highp float raw = (d - frame.fog_color.w) * frame.fog_params.x + frame.fog_params.y;
+      mediump float fog_amt = clamp(max(raw, 0.0), 0.0, frame.fog_params.z);
+      return mix(colour, frame.fog_color.rgb, fog_amt);
+    }
     highp float fog_start = frame.fog_color.w;
     highp float fog_dens = max(frame.fog_params.x, 0.0);
     mediump float t_dist = exp2(-max(d - fog_start, 0.0) * fog_dens);

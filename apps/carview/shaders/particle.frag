@@ -2,9 +2,9 @@
 precision highp int;
 precision mediump float;
 // carview batched/instanced soft particle fragment shader (SPEC-VFX-AND-PARTICLES).
-// Supports linear-depth soft fading (_soft), 2-cascade sun shadow receiving,
-// dynamic ToD hemisphere/sun lighting, night headlight beam illumination, and
-// cockpit near-clip protection.
+// Matches retail Playground particles_* microcode (dual-frame flipbook crossfade,
+// clip(tex.a - 0.06), two-sided NdotL + SpecLightInfluences on alpha & additive,
+// premultiplied alpha output) and FM3 Line/classic particles.
 
 layout(constant_id = 0) const bool kLinearOut = false;
 layout(constant_id = 1) const bool kReverseZ = false;
@@ -20,9 +20,9 @@ layout(set = 0, binding = 0) uniform Frame {
   highp mat4 transparent_view_projection;
   vec4 stripe;
   highp mat4 shadow_matrix;
-  highp vec4 shadow;
-  highp vec4 shadow_bias;
-  highp vec4 world_fade;
+  vec4 shadow;
+  vec4 shadow_bias;
+  vec4 world_fade;
   vec4 drive;
   vec4 sun_color;
   vec4 sky_color;
@@ -31,10 +31,10 @@ layout(set = 0, binding = 0) uniform Frame {
   vec4 fog_scatter;
   highp vec4 fog_params;
   vec4 car_light_top;
-  highp vec4 car_light_bot;
+  vec4 car_light_bot;
   highp mat4 shadow_matrix_far;
-  highp vec4 shadow_far_bias;
-  highp vec4 env_basis_x;
+  vec4 shadow_far_bias;
+  vec4 env_basis_x;
   vec4 env_basis_y;
   vec4 env_basis_z;
   vec4 paint_two_tone;
@@ -43,8 +43,8 @@ layout(set = 0, binding = 0) uniform Frame {
   vec4 damage_zones;
   vec4 car_sun_color;
   highp mat4 shadow_matrix_mid;
-  highp vec4 shadow_mid_bias;
-  highp vec4 phase_b_params;
+  vec4 shadow_mid_bias;
+  vec4 phase_b_params;
 } frame;
 layout(set = 0, binding = 2) uniform sampler2DArrayShadow shadow_map;
 layout(set = 0, binding = 3) uniform sampler2D headlight_cookie;
@@ -71,13 +71,14 @@ layout(push_constant) uniform ParticlePush {
 } push_c;
 
 layout(location = 0) in highp vec3 v_world_pos;
-layout(location = 1) in highp vec2 v_uv;
+layout(location = 1) in highp vec4 v_uv;
 layout(location = 2) in vec4 v_color;
 layout(location = 3) in vec4 v_light;
 layout(location = 4) in highp vec4 v_extra;
-layout(location = 5) in vec2 v_local_uv;
+layout(location = 5) in vec3 v_quad_normal;
 layout(location = 6) in highp vec4 v_shadow_near;
-layout(location = 7) in float v_age_u;
+layout(location = 7) in vec2 v_age_blend;
+layout(location = 8) in vec3 v_spec_params;
 
 layout(location = 0) out mediump vec4 out_color;
 
@@ -145,14 +146,22 @@ void main() {
     if (cock_fade <= 0.01) discard;
   }
 
-  vec4 tex = texture(particle_tex, v_uv);
   uint flags = uint(v_extra.z + 0.5);
   bool dynamic_light = (flags & 2u) != 0u;
-  bool additive = (flags & 4u) != 0u;
   bool use_gradient = (flags & 8u) != 0u;
+  bool untextured = (flags & 64u) != 0u;
+  bool apply_fog = (flags & 128u) != 0u;
 
-  // Retail particles_*_ps: clip(tex.a - 0.06) (0x3D75C28F), NO synthetic quad_radial or stack_atten crush.
-  if (tex.a < 0.06) discard;
+  vec4 tex = vec4(1.0);
+  if (!untextured) {
+    tex = texture(particle_tex, v_uv.xy);
+    // Retail particles_animated*_ps: blend primary (N) and next (N+1) frames BEFORE clip(tex.a - 0.06).
+    if (v_age_blend.y > 0.002) {
+      vec4 tex_next = texture(particle_tex, v_uv.zw);
+      tex = mix(tex, tex_next, v_age_blend.y);
+    }
+    if (!apply_fog && tex.a < 0.06) discard;
+  }
 
   // Decode packed soft-particle <Density> and exact <Gradient> row V from v_extra.x when _gradient is active.
   float raw_soft = v_extra.x;
@@ -161,8 +170,7 @@ void main() {
     float grad_q = max(floor(raw_soft * 0.25) - 1.0, 0.0);
     soft_density = fract(raw_soft * 0.25) * 4.0;
     float grad_v = clamp(grad_q / 255.0, 0.005, 0.995);
-    // Retail particles_*_gradient_ps: index native g_GradientSampler by (age_u, (row + 0.5) / num_rows).
-    float grad_u = clamp(v_age_u, 0.005, 0.995);
+    float grad_u = clamp(v_age_blend.x, 0.005, 0.995);
     vec4 tex2 = texture(particle_grad, vec2(grad_u, grad_v));
     tex *= tex2;
   }
@@ -189,12 +197,10 @@ void main() {
   if (alpha <= 0.003) discard;
 
   vec3 col = tex.rgb * v_color.rgb;
-  if (!additive) {
-    // Retail particle shader lighting:
-    // LightColorAmb = grayscale world ambient luminance; LightColorSun = 50% desaturated sun;
-    // amb = LightColorAmb * light_inf.y + light_inf.x;
-    // sun = dif * light_inf.z * LightColorSun * sh;
-    // lit = mix(vec3(1.0), amb + sun + head, light_inf.w).
+  // Retail particles_common_vs:325-468 lighting applies to BOTH alpha AND additive particles
+  // (preserves self-emissive LightInfluences.x = 2.5 on Backfire and 3.0 on Sparks1).
+  float light_w = clamp(v_light.w, 0.0, 1.0);
+  if (light_w > 0.001) {
     vec3 sun_raw = frame.sun_color.w >= 0.0 ? frame.sun_color.rgb : vec3(0.9695, 0.8358, 0.5840);
     vec3 sky_col = frame.sun_color.w >= 0.0 ? frame.sky_color.rgb : vec3(0.1687, 0.2229, 0.2746);
     vec3 gnd_col = frame.sun_color.w >= 0.0 ? frame.ground_color.rgb : vec3(0.1788, 0.1729, 0.1024);
@@ -203,6 +209,19 @@ void main() {
     float sun_luma = dot(sun_raw, vec3(0.2125, 0.7154, 0.0721));
     vec3 light_sun = mix(sun_raw, vec3(sun_luma), 0.5);
     float sh = dynamic_light ? mix(1.0, particle_shadow(v_world_pos), shadow_scale) : 1.0;
+
+    // Two-sided quad normal facing camera: dif = max(saturate(dot(N, L)), SpecLightInfluences.z).
+    vec3 view_dir = normalize(frame.eye.xyz - v_world_pos);
+    vec3 n_quad = normalize(v_quad_normal);
+    if (dot(view_dir, n_quad) < 0.0) n_quad = -n_quad;
+    vec3 sun_dir = normalize(push_c.sun_dir.xyz);
+    float ndotl = clamp(dot(n_quad, sun_dir), 0.0, 1.0);
+    float dif = max(ndotl, max(v_spec_params.z, 0.0));
+    float spc = 0.0;
+    if (v_spec_params.x > 0.001 && v_spec_params.y > 0.001) {
+      vec3 h_vec = normalize(view_dir + sun_dir);
+      spc = v_spec_params.x * pow(clamp(dot(n_quad, h_vec), 0.0, 1.0), v_spec_params.y);
+    }
 
     vec3 hl_lit = vec3(0.0);
     int n_beams = int(headlights.count_night.x + 0.5);
@@ -228,21 +247,22 @@ void main() {
       hl_lit = hl_scaled / (vec3(1.0) + hl_scaled * 1.15);
     }
     vec3 amb_term = vec3(amb_luma * max(v_light.y, 0.0) + max(v_light.x, 0.0));
-    vec3 sun_term = light_sun * (0.35 * max(v_light.z, 0.0) * sh);
-    vec3 lit = mix(vec3(1.0), amb_term + sun_term + hl_lit, clamp(v_light.w, 0.0, 1.0));
-    col *= lit * push_c.sun_dir.w;
+    vec3 sun_term = light_sun * ((dif * max(v_light.z, 0.0) + spc) * sh);
+    vec3 lit = mix(vec3(1.0), amb_term + sun_term + hl_lit, light_w);
+    col *= lit;
+  }
+  col *= push_c.sun_dir.w;
 
-    // Distance atmospheric fog blend on alpha-blended plumes.
-    if (frame.sun_color.w >= 0.0) {
-      highp float fog_start = frame.fog_color.w;
-      highp float fog_dens = max(frame.fog_params.x, 0.0);
-      float fog_amt = float(clamp(1.0 - exp2(-max(eye_dist - fog_start, 0.0) * fog_dens), 0.0, 0.85));
-      col = mix(col, frame.fog_color.rgb, fog_amt);
-    }
-  } else {
-    col *= push_c.sun_dir.w;
+  // Distance fog applies ONLY to FM3 classic particle_{smoke,sparks,glass}.fxobj (never Playground particles_*).
+  if (apply_fog && frame.sun_color.w >= 0.0) {
+    highp float fog_start = frame.fog_color.w;
+    highp float fog_dens = max(frame.fog_params.x, 0.0);
+    float fog_amt = float(clamp(1.0 - exp2(-max(eye_dist - fog_start, 0.0) * fog_dens), 0.0, 0.85));
+    col = mix(col, frame.fog_color.rgb, fog_amt);
   }
 
-  vec3 out_c = kLinearOut ? min(max(col, vec3(0.0)), vec3(4.0)) : encode_srgb(col);
-  out_color = vec4(out_c, clamp(alpha, 0.0, 1.0));
+  // Retail 7e3 HDR ceiling (16.0 linear) + premultiplied output matching ONE/INVSRCALPHA & ONE/ONE.
+  float a = clamp(alpha, 0.0, 1.0);
+  vec3 out_c = kLinearOut ? min(max(col, vec3(0.0)), vec3(16.0)) : encode_srgb(col);
+  out_color = vec4(out_c * a, a);
 }

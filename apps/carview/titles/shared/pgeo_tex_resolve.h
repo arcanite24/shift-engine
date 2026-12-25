@@ -5,11 +5,21 @@
 
 #include <filesystem>
 #include <string>
+#include <string_view>
 
 #include "cars/bake.h"
 #include "world/world_anim.h"
 
+namespace shift::vfs {
+class VirtualFileSystem;
+}
+
 namespace carview::pgeo_tex_resolve {
+
+// Registers the active VFS and world name for zero-host-FS `.pgeo` texture decoding
+// (`media/animatedobjects.zip` `.xds` and `media/tracks/<world>/bin.zip` `.bix`/`.bin`).
+void set_vfs(const shift::vfs::VirtualFileSystem* vfs, std::string_view world_name);
+bool has_vfs();
 
 // Returns the deterministic cache/decode key for `sm`, or empty when the submesh
 // carries no retail texture reference. Never invents heuristic filenames.

@@ -81,7 +81,9 @@ std::array<float, 2> slot_uv_off(uint32_t slot, float inv_grid) {
 
 uint32_t night_lm_slot_from_rgb(const std::array<uint8_t, 3>& rgb) {
   const uint8_t peak = std::max({rgb[0], rgb[1], rgb[2]});
-  return (peak >= 64u) ? SpectatorCatalog::kNightLitSlot : SpectatorCatalog::kNightDimSlot;
+  if (peak >= 160u) return SpectatorCatalog::kNightLitSlot;
+  if (peak >= 24u) return SpectatorCatalog::kNightDimSlot;
+  return SpectatorCatalog::kBlackSlot;
 }
 
 struct ResolvedCrowdClass {

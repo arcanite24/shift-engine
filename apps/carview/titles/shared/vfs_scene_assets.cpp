@@ -270,7 +270,8 @@ bool SceneHost::load_and_upload_car(const shift::vfs::VirtualFileSystem& vfs,
 }
 
 bool SceneHost::upload_prebaked_car(VfsCarBakeBundle&& bundle, bool prefer_slod, bool for_player,
-                                    LoadedCarStats& out_stats, size_t& out_asset_index, std::string& error) {
+                                    LoadedCarStats& out_stats, size_t& out_asset_index, std::string& error,
+                                    uint8_t upgrade_flags) {
   if (!primary_) {
     error = "SceneHost not initialized";
     return false;
@@ -279,17 +280,17 @@ bool SceneHost::upload_prebaked_car(VfsCarBakeBundle&& bundle, bool prefer_slod,
   store_vfs_car_paint(this, cars_.size(), std::move(bundle.paint));
   return register_car_bakes(std::move(bundle.car), std::move(bundle.wheel), std::move(bundle.tyre),
                             std::move(bundle.tyre_textures), std::move(bundle.shared), std::move(bundle.stats),
-                            bundle.body_lift_y, prefer_slod, for_player, out_asset_index, error);
+                            bundle.body_lift_y, prefer_slod, for_player, out_asset_index, error, upgrade_flags);
 }
 
 bool SceneHost::register_uploaded_guest_car(VfsCarBakeBundle&& bundle, std::unique_ptr<Showroom> uploaded_guest,
                                             bool prefer_slod, LoadedCarStats& out_stats, size_t& out_asset_index,
-                                            std::string& error) {
+                                            std::string& error, uint8_t upgrade_flags) {
   if (!primary_ || !uploaded_guest) {
-    return upload_prebaked_car(std::move(bundle), prefer_slod, false, out_stats, out_asset_index, error);
+    return upload_prebaked_car(std::move(bundle), prefer_slod, false, out_stats, out_asset_index, error, upgrade_flags);
   }
   if (primary_asset_idx_ == SIZE_MAX) {
-    return upload_prebaked_car(std::move(bundle), prefer_slod, true, out_stats, out_asset_index, error);
+    return upload_prebaked_car(std::move(bundle), prefer_slod, true, out_stats, out_asset_index, error, upgrade_flags);
   }
   out_stats = bundle.stats;
   const size_t idx = cars_.size();
@@ -301,6 +302,7 @@ bool SceneHost::register_uploaded_guest_car(VfsCarBakeBundle&& bundle, std::uniq
   slot.stats = std::move(bundle.stats);
   slot.body_lift_y = bundle.body_lift_y;
   slot.is_slod = prefer_slod;
+  slot.upgrade_flags = upgrade_flags;
   slot.guests.push_back(std::move(uploaded_guest));
   cars_.push_back(std::move(slot));
   out_asset_index = idx;

@@ -63,6 +63,7 @@ struct BrakeVisualSpec {
 // tyres (incl. TOY_FJCruiser_12) render accurately on the 3D car.
 struct VisualSetup {
   bool active = false;
+  bool show_roll_cage = false;  // Guest-authoritative roll-cage override (shows cagerace/rollcagerace in stock mode).
   // Lower-case List_PartsStrings tokens shown/removed by the fitted upgrades.
   std::vector<std::string> shown_parts;
   std::vector<std::string> removed_parts;

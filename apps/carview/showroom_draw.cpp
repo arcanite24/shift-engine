@@ -543,19 +543,19 @@ void Showroom::record_draws(VkCommandBuffer cmd, VkPipeline opaque, VkPipeline g
     for (const auto& d : draws_) {
       if (d.detached || skip_lod(d)) continue;
       if (d.is_blur_rim) continue;
-      // CAR-09: Cross-fade spinning static spokes smoothly in Pass 2 (glass_) over wblur (0.35..0.85]
-      // instead of IGN stipple dithering in Pass 1.
+      // CAR-09: Cross-fade spinning static spokes smoothly in Pass 2 (glass_) over wblur (0.35..0.85].
       if (opaque != glass && d.is_static_spoke && d.push.params[3] > 0.35f) continue;
       if (cull_external_cockpit) {
-        if (d.cockpit_role >= 1) continue;
-        if (uint32_t(d.push.params[0] + 0.5f) == 5u) continue;  // kGauge
+        if (d.cockpit_role >= 1 || uint32_t(d.push.params[0] + 0.5f) == 5u) continue;
       }
       if (!d.glass || opaque == glass) {
         if (draw_needs_discard(d)) {
           any_cutout = true;
           continue;
         }
-        const VkPipeline want_op = needs_full_opaque(d) ? opaque : drive_pipe;
+        const bool two_sided_cp = opaque != glass && cockpit_camera_active_ &&
+                                  (uint32_t(d.push.params[0] + 0.5f) == 4u || uint32_t(d.push.params[2] + 0.5f) == 30u);
+        const VkPipeline want_op = two_sided_cp ? opaque_ : (needs_full_opaque(d) ? opaque : drive_pipe);
         if (want_op != bound_op) {
           vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, bound_op = want_op);
           car_vrs = -1;
@@ -857,6 +857,7 @@ void Showroom::record_z_prepass(VkCommandBuffer cmd) {
       world_bind_buffers(cmd, false);
       vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_pipeline_layout_, 0, 1, &frame_set_, 0, nullptr);
       vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_z_prepass_);
+      vkCmdSetDepthBias(cmd, 0.0f, 0.0f, 0.0f);
       float clip[16];
       for (int c = 0; c < 4; ++c)
         for (int r = 0; r < 4; ++r) {
@@ -880,13 +881,12 @@ void Showroom::record_z_prepass(VkCommandBuffer cmd) {
       };
       const auto eye = eye_in_scenery(world_transform_);
       for (const auto& d : world_draws_) {
-        if (!d.cull || d.blend != 0 || d.decal != 0) continue;
-        // Skip LOD-dithered (128=LodNear, 256=LodFar, 512=LodOne) and water (32768) draws.
-        if ((d.flags_u32 & (128u | 256u | 512u | 32768u)) != 0u) continue;
-        if (fading_on_ && d.fade_in) continue;
+        if (!d.cull || d.blend != 0 || d.decal != 0 || d.flags_u32 == 2u) continue;
+        if ((d.flags_u32 & (128u | 256u | 512u | 32u | 1024u | 32768u)) != 0u || (fading_on_ && d.fade_in)) continue;
         if ((world_cull_ && outside(d)) || near_lod_beyond(d, eye)) continue;
         ShowroomPush push = d.push;
         world_draw_model(d, world_transform_, push.model);
+        std::memcpy(push.uv0, world_sun_, sizeof push.uv0), std::memcpy(push.uv1, world_up_, sizeof push.uv1);
         vkCmdPushConstants(cmd, world_pipeline_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
                            sizeof(ShowroomPush), &push);
         vkCmdDrawIndexed(cmd, d.index_count, 1, d.first_index, d.vertex_offset, 0);
@@ -903,10 +903,9 @@ void Showroom::record_z_prepass(VkCommandBuffer cmd) {
     const bool cull_ext_cockpit_z = !cockpit_camera_active_ && world_lit_ && !hub_room_active_;
     for (const auto& d : draws_) {
       if (d.glass || d.detached || d.is_blur_rim) continue;
-      if (cull_ext_cockpit_z) {
-        if (d.cockpit_role >= 1) continue;
-        if (uint32_t(d.push.params[0] + 0.5f) == 5u) continue;  // kGauge
-      }
+      const uint32_t dkl = uint32_t(d.push.params[0] + 0.5f);
+      if (cockpit_camera_active_ && dkl == 4u) continue;
+      if (cull_ext_cockpit_z && (d.cockpit_role >= 1 || dkl == 5u)) continue;
       const uint32_t dfl = uint32_t(std::lround(d.push.params[1]));
       if ((dfl & kFlagCutout) != 0u) continue;
       if (have_drive_lod1_ &&
@@ -1917,7 +1916,7 @@ void Showroom::record_world_textured(VkCommandBuffer cmd, const std::vector<Worl
         const VkPipeline op_dither_pipe =
             (world_day_only && world_opaque_dither_day_) ? world_opaque_dither_day_ : world_opaque_dither_;
         const VkPipeline op_solid_pipe =
-            (r_.z_prepass() && world_opaque_after_z_)
+            (r_.z_prepass() && world_opaque_after_z_ && d.cull && d.decal == 0 && !outgoing)
                 ? world_opaque_after_z_
                 : ((world_day_only && world_opaque_day_) ? world_opaque_day_ : world_opaque_);
         const VkPipeline op_pipe = (needs_dither && op_dither_pipe) ? op_dither_pipe : op_solid_pipe;

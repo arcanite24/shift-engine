@@ -263,8 +263,10 @@ vec3 eval_car_clearcoat_shading(inout CarSurface s, uint klass, uint flags, uint
   float p_fscl = 0.90;
   float p_cube = 1.00;
   if (klass == kCarbon) {
-    p_fidx = 2.95;
-    p_fscl = (submat == 25u) ? 0.75 : 0.85;
+    // Retail Shared.zip/ShaderSettings/Normal.xml <carbon_fiber>: FresnelIndex=1.95, FresnelScalar=0.15;
+    // AUD_R8Plus_13 <cockpit_carbon_fiber> (submat 25): FresnelScalar=0.20.
+    p_fidx = 1.95;
+    p_fscl = (submat == 25u) ? 0.20 : 0.15;
     p_cube = 1.00;
   } else if (!is_inst) {
     p_fidx = clamp(frame.paint_shader_a.x, 1.0, 5.0);
@@ -281,8 +283,16 @@ vec3 eval_car_clearcoat_shading(inout CarSurface s, uint klass, uint flags, uint
   float coat_fres_v = (!kMobileFast && !s.is_factory_matte && (kDriveMode || frame.drive.w > 0.5))
                           ? pow(max(omv_c, 0.0), 4.5)
                           : (omv_c2 * omv_c2 * omv_c);
-  float F_coat_v = clamp(F0_coat + (1.0 - F0_coat) * p_fscl * coat_fres_v, F0_coat, 0.90) * s.coat_mask;
-  float F_coat_l = clamp(F0_coat + (1.0 - F0_coat) * p_fscl * (oml_c2 * oml_c2 * oml_c), F0_coat, 0.90) * s.coat_mask;
+  // Retail shaders_v16::carbon_fiber/p0 ([311] PS case 18): FresnelScalar multiplies the entire
+  // Schlick Fresnel term F = saturate((F0 + (1 - F0)*(1 - N.V)^5) * FresnelScalar) (0.0156..0.15).
+  float F_coat_v = (klass == kCarbon)
+                       ? (clamp((F0_coat + (1.0 - F0_coat) * coat_fres_v) * p_fscl, 0.0, 0.90) * s.coat_mask)
+                       : (clamp(F0_coat + (1.0 - F0_coat) * p_fscl * coat_fres_v, F0_coat, 0.90) * s.coat_mask);
+  float F_coat_l = (klass == kCarbon)
+                       ? (clamp((F0_coat + (1.0 - F0_coat) * (oml_c2 * oml_c2 * oml_c)) * p_fscl, 0.0, 0.90) *
+                          s.coat_mask)
+                       : (clamp(F0_coat + (1.0 - F0_coat) * p_fscl * (oml_c2 * oml_c2 * oml_c), F0_coat, 0.90) *
+                          s.coat_mask);
   float up_coat = smoothstep(0.0, 0.60, dot(n_coat, up));
   float mat_cc_scale = (klass == kPaint && !s.is_factory_matte) ? clamp(frame.mat_car_scales.x, 0.4, 1.8) : 1.0;
   float coat_env_scale = ((kDriveMode || frame.drive.w > 0.5) ? mix(0.75, 1.15, up_coat) : 0.72) *
@@ -293,6 +303,30 @@ vec3 eval_car_clearcoat_shading(inout CarSurface s, uint klass, uint flags, uint
       (kMobileFast && is_inst && eye_dist > 75.0)
           ? (mix(frame.ground_color.rgb, frame.sky_color.rgb, 0.35 + 0.65 * up_coat) * occ_refl * coat_env_scale)
           : (env(r_coat, coat_env_lod) * frame.reflect_tint.rgb * occ_refl * coat_env_scale);
+  if (frame.fog_params.w < -0.5 && klass == kPaint && !s.is_factory_matte) {
+    // Retail FM3 shaders_v11::body/p0 ([47] PS case 14/19/20/32) + Metallic.xml / TrackSettings.xml:
+    // Fresnel = clamp(max(0.15, pow(1 - N.V, 1.5)), 0.15, 1.0) * (1 - lum * 0.20),
+    // env scale = CubeScale(1.50) * c255.y*sqrt(3)(0.368) * SHEnvMap(0.15..1.0) * shadow damp(0.45..1.0),
+    // PaintScale = 0.60 (metallic) / 0.80 (normal), dual-lobe R*L specular (1.40/75.0 + metallic 4.00/4.00).
+    float v11_lum = dot(s.base, vec3(0.2126, 0.7152, 0.0722));
+    float v11_fres = clamp(max(0.15, pow(max(1.0 - nv_c, 0.0), 1.5)), 0.15, 1.0) *
+                     clamp(1.0 - v11_lum * 0.20, 0.0, 1.0) * s.coat_mask;
+    float v11_env_damp = 0.552 * mix(0.15, 1.0, up_coat) * mix(0.45, 1.0, lit);
+    float v11_lod = clamp(0.18 + float(geom_spec_var) * 10.0, 0.0, 5.5);
+    vec3 v11_refl = (kMobileFast && is_inst && eye_dist > 75.0)
+                        ? (mix(frame.ground_color.rgb, frame.sky_color.rgb, 0.35 + 0.65 * up_coat) * occ_refl * v11_env_damp)
+                        : (env(r_coat, v11_lod) * frame.reflect_tint.rgb * occ_refl * v11_env_damp);
+    float v11_ps = (s.paint_metallic > 0.01) ? 0.60 : 0.80;
+    vec3 v11_base = s.base * v11_ps * diffuse_light;
+    highp float v11_rdotl = clamp(dot(r_coat, key), 0.0, 1.0);
+    highp float v11_p1 = spec_aa_power(75.0, geom_spec_var);
+    float v11_sp1 = float(safe_spec_pow(v11_rdotl, v11_p1)) * 1.40;
+    float v11_sp2 = (s.paint_metallic > 0.01) ? (float(safe_spec_pow(v11_rdotl, 4.0)) * 4.00 * 0.35) : 0.0;
+    vec3 v11_spec = (direct_col * v11_sp1 + s.base * v11_ps * direct_col * v11_sp2) * nl_c * lit * s.coat_mask +
+                    dyn_spec_coat * s.coat_mask;
+    return v11_base + v11_fres * v11_refl + v11_spec + s.emissive;
+  }
+
   float coat_rough = s.is_factory_matte ? 0.32 : ((klass == kCarbon && submat == 25u) ? 0.16 : 0.065);
   highp float coat_rough_aa = sqrt(clamp(coat_rough * coat_rough + geom_spec_var, 1e-4, 0.92));
   float coat_spec_scale = clamp(p_fscl * mat_cc_scale, 0.0, 1.5);

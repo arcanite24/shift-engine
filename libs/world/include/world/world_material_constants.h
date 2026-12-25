@@ -40,6 +40,18 @@ constexpr uint32_t kWmfRoadNoise =
 constexpr uint32_t kWmfDecalNoise = 1u << 24;  // H_VBLND_DECAL* / H_VBLND_*_OPAC*: splat holds decal noise/mask
 constexpr uint32_t kWmfFm3RoadModulate =
     1u << 25;  // FM3 ROAD_BLND_*/RDEDG: spec_map holds macro road wear (replaces bit-22 alias)
+constexpr uint32_t kWmfFm3RoadDiffSpec3 =
+    1u << 26;  // FM3 ROAD_BLND_DIFF_SPEC_3: road_base = Road + c1, mix(road_base * c2, road_base, Skids.r)
+constexpr uint32_t kWmfFm3TerrBlend =
+    1u << 27;  // FM3 TERR_BLND_SPEC_3 / TERR_2_BLND_SPEC_3: Blend_A *= c0.rgb before Splat.rgb mix
+constexpr uint32_t kWmfFm3TerrVclr =
+    1u << 28;  // FM3 TERR_*_VCLR_*: Blend_A *= COLOR0.rgb, Blend_B = mix(Blend_B, Blend_B * c2.rgb, COLOR0.a)
+constexpr uint32_t kWmfFm3Shldr4ClrMask =
+    1u << 29;  // FM3 SHLDR_4CLR_BLND_MASK_2: Paint_Mask (s1) * c2 + Diff_Spec (s0), mix(base*c0, base+c4, s2)
+constexpr uint32_t kWmfFm3BarrOvrly =
+    1u << 30;  // FM3 BARR_*_OVRLY*: albedo = Diffuse (s1) * Skid_Texture (s0 @ v_uv1 * c0.xy)
+constexpr uint32_t kWmfTreeNoAnimShadow =
+    1u << 31;  // FH2 TREE_*_NOANIM: 2-vector vertex constants + ShadowMaskSamp (s13) shadow receive
 
 struct WorldMaterialConstants {
   std::array<float, 4> c0{1.0f, 1.0f, 1.0f, 1.0f};

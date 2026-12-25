@@ -216,6 +216,13 @@ inline void append_entities_and_draws_json(std::string& out, const ParityManifes
   out += "    \"upload_queue_pending\": " + std::to_string(in.upload_queue_pending) + ",\n";
   out += "    \"particle_unresolved_effects\": " + std::to_string(in.particle_unresolved_effects) + ",\n";
   out += "    \"particle_rejected_count\": " + std::to_string(in.particle_rejected_count) + ",\n";
+  out += "    \"particle_expired_count\": " + std::to_string(in.particle_expired_count) + ",\n";
+  out += "    \"particle_unresolved_names\": [";
+  for (size_t i = 0; i < in.particle_unresolved_names.size(); ++i) {
+    if (i > 0u) out += ", ";
+    out += "\"" + escape_json_str(in.particle_unresolved_names[i]) + "\"";
+  }
+  out += "],\n";
   out += "    \"streaming_active\": " + std::string(in.streaming_active ? "true" : "false") + "\n";
   out += "  },\n";
 

@@ -1,11 +1,5 @@
-// carview showroom: draws one baked car (`carbake` output) with our own car
-// shader: the default paint, livery masks, lamps, interior, wheels placed at
-// the wheel-centre rows with rims, tyres, rotors and callipers, glass last,
-// and our own lighting approximation (a procedural studio environment, a key
-// and a fill light).
-//
-// Spec: FORMAT-CARS (Materials, Paint, Wheels, Brakes, Lights, glass),
-// AUTOSHOW_REFERENCE (what the showroom draws).
+// carview showroom: draws baked cars (paint, livery, lamps, interior, wheels, glass),
+// world scenery, sky/ToD, shadows, particles, skidmarks, and post-FX.
 #pragma once
 
 #include "render/world_arena_lru.h"
@@ -109,7 +103,6 @@ struct ShowroomFrame {
   float dyn_light_pos[6][4] = {};                      // xyz render-space pos, w radius (m)
   float dyn_light_col[6][4] = {};                      // rgb linear HDR color * intensity, w spec_scale
   float dyn_light_meta[4] = {0.0f, 0.0f, 0.0f, 0.0f};  // active count, rotor_front, rotor_rear, unused
-  // MaterialProfile & CircuitTrackLighting UBO parameters (offset 1264..1423, std140).
   float mat_foliage_water[4] = {1.0f, 1.0f, 1.0f, 1.0f};              // rgb foliage SSS scale, w water foam scale
   float mat_water_deep[4] = {0.00121f, 0.00121f, 0.00182f, 0.0f};     // rgb deep water, w active (>0.5)
   float mat_water_shallow[4] = {0.04971f, 0.05448f, 0.06480f, 1.0f};  // rgb shallow water, w night emissive scale
@@ -124,8 +117,9 @@ struct ShowroomFrame {
   float track_lightmap_params[4] = {1.4f, 0.0f, 0.05f, 0.0f};  // x lm_scale, y lm_bias, z ao_floor, w sh_blend
   float fog_scatter_range[4] = {5000.0f, 40000.0f, 0.0f, 1.0f};  // x sc_start, y sc_rampup, z c213.y lm_gain, w c213.z
   float emissive_switch[4] = {-1.0f, 0.0f, 0.0f, 0.0f};          // x c213.x thresh, y auth_lighting_active
+  float fm3_road_spec1[4] = {}, fm3_road_spec2[4] = {}, fm3_sky_params[4] = {};  // FM3 c223/c224/c222+c249
 };
-static_assert(sizeof(ShowroomFrame) == 1520);
+static_assert(sizeof(ShowroomFrame) == 1568);
 
 // Additional per-draw flags in ShowroomPush::params.y (exact float32 bits 0..23).
 inline constexpr uint32_t kFlagBlurRim = 4u;
@@ -553,11 +547,13 @@ class Showroom {
   // Restores factory body paint, finishes, regions, rim & caliper tints.
   void reset_paint_spec();
   bool wheel_is_paintable() const { return options_.visual.wheel_is_paintable; }
-  // Uploads a custom livery (RGBA8/BC1/BC3) onto GPU and binds it to paint material sets.
   bool set_custom_livery(const uint8_t* data, uint32_t width, uint32_t height, std::string& error,
                          cars::bake::TextureFormat fmt = cars::bake::TextureFormat::kRgba8, size_t byte_len = 0);
-  // Unbinds & destroys any custom vinyl livery, restoring the car's stock binding 2 texture.
   void clear_custom_livery();
+  bool set_digital_gauge_texture(const uint8_t* data, uint32_t width, uint32_t height, std::string& error,
+                                 cars::bake::TextureFormat fmt = cars::bake::TextureFormat::kRgba8,
+                                 size_t byte_len = 0);
+  void clear_digital_gauge_texture();
   void set_damage_state(const drive::CarDamageState& dmg);
   void set_voxel_damage(const struct CarVoxelDamagePayload& dmg);
   void refresh_shared_damage_textures();
@@ -572,21 +568,18 @@ class Showroom {
   // A prop's reach from its origin (m): the box test of LOD00 cells allows
   // an instance whose origin is inside the band but whose corners are not.
   static constexpr float kPropReach = 40;
-  // Full vehicle lamp state (CAR_LAMPS.md): headlights, DRLs, tail, brake,
-  // reverse, indicators, side lights, numplate, and cockpit gauge backlights.
   void set_braking(float glow);
-  // Sets thermal brake rotor glow [0..1] independently of instantaneous brake pedal lamps.
-  // Single-argument overload splits heat with ~70/30 front brake bias.
   void set_rotor_heat(float heat);
   void set_rotor_heat(float front_heat, float rear_heat);
   float rotor_glow_front() const { return rotor_glow_front_; }
   float rotor_glow_rear() const { return rotor_glow_rear_; }
   void set_lamp_state(const drive::CarLampState& state);
   void set_lamp_vectors(const drive::LampShaderVectors& vectors);
-  // Loads kind-5 .carbin lamp points and per-car ShaderSettings.xml from disc.
   void load_car_lamps(const std::filesystem::path& game_root, const std::string& car);
+  void load_car_lamps_from_vfs(const shift::vfs::VirtualFileSystem& vfs, const std::string& car);
   // Loads media/carlights/headlight_glow_1..7.xds + headlight_beam_dip.xds.
   bool upload_carlights(const std::filesystem::path& media_dir, std::string& error);
+  bool load_driver_assets(const std::filesystem::path& override_zip = {});
   // Updates world streetlamp / festival / outpost glow sprites for the active scenery.
   void set_world_glows(std::vector<world::WorldGlow> glows) { world_glows_ = std::move(glows); }
   // Optional showroom static cubemap (media/tracks/uiautoshow/staticcarcubemap.xpr).
@@ -1095,7 +1088,6 @@ class Showroom {
                                  float min_rear_z);
   void sync_paint_shader_uniforms();
   void apply_damage_part_transforms(float time_sec);
-  bool load_driver_assets();
 
   bool guest_ = false;
   bool have_drive_lod1_ = false;
@@ -1575,8 +1567,10 @@ class Showroom {
     float color[4];
     float light[4];
     float extra[4];
+    float uv_next[4];
+    float spec_params[4];
   };
-  static_assert(sizeof(ParticleGpu) == 96);
+  static_assert(sizeof(ParticleGpu) == 128);
   struct SkidGpuVertex {
     float pos[3];
     float normal[3];

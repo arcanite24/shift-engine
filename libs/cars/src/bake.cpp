@@ -166,13 +166,13 @@ void assign_slots(bake::Subsection& s, Role role, const std::set<std::string>& o
       if (t == "wood" || t == "cockpit_wood") {
         s.slots[1] = own.count("wood.xds") ? "car:wood.xds" : own_ref("interior_lod0.xds", "interior_lod0.xds");
       } else if (t == "interior" && role != Role::kCockpit) {
-        // Exterior "interior" technique (LOD0-5 cabin tub and seats) samples the main body atlas (`nodamage.xds`).
         s.slots[1] = "@atlas";
       } else {
         s.slots[1] = own_ref("interior_lod0.xds", "interior_lod0.xds");
       }
       break;
     case MaterialClass::kGauge:
+      if (t == "digital_gauge" || t == "cockpit_digital_gauge") break;
       s.slots[1] = (t.find("gauge_emissive") != std::string::npos && own.count("interior_emissive_lod0.xds"))
                        ? "car:interior_emissive_lod0.xds"
                        : own_ref("interior_lod0.xds", "interior_lod0.xds");

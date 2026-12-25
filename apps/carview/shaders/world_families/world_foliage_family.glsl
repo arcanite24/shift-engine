@@ -10,8 +10,9 @@ vec4 eval_world_tree_billboard(vec4 early_cutout_t, float early_a2c_alpha) {
     vec3 bb_sun_col = frame.sun_color.w >= 0.0 ? frame.sun_color.rgb : kSunColour;
     vec3 bb_sky_col = frame.sun_color.w >= 0.0 ? frame.sky_color.rgb : kSkyColour;
     vec3 bb_gnd_col = frame.sun_color.w >= 0.0 ? frame.ground_color.rgb : kGroundColour;
-    if (frame.track_light_color.w > 0.5) bb_sun_col *= frame.track_light_color.rgb;
-    if (frame.track_dark_color.w > 0.001) {
+    bool bb_is_fm3 = (frame.fog_params.w < -0.5);
+    if (!bb_is_fm3 && frame.track_light_color.w > 0.5) bb_sun_col *= frame.track_light_color.rgb;
+    if (!bb_is_fm3 && frame.track_dark_color.w > 0.001) {
       bb_gnd_col = mix(bb_gnd_col, frame.track_dark_color.rgb, clamp(frame.track_dark_color.w, 0.0, 1.0));
     }
     float bb_sh_scale = frame.sun_color.w >= 0.0 ? clamp(frame.sun_color.w, 0.0, 1.0) : clamp(frame.shadow.z, 0.0, 1.0);
@@ -46,8 +47,9 @@ vec4 eval_world_proc_vegetation(uint flags, bool have_early_cutout, vec4 early_c
     vec3 pv_sun_col = frame.sun_color.w >= 0.0 ? frame.sun_color.rgb : kSunColour;
     vec3 pv_sky_col = frame.sun_color.w >= 0.0 ? frame.sky_color.rgb : kSkyColour;
     vec3 pv_gnd_col = frame.sun_color.w >= 0.0 ? frame.ground_color.rgb : kGroundColour;
-    if (frame.track_light_color.w > 0.5) pv_sun_col *= frame.track_light_color.rgb;
-    if (frame.track_dark_color.w > 0.001) {
+    bool pv_is_fm3 = (frame.fog_params.w < -0.5);
+    if (!pv_is_fm3 && frame.track_light_color.w > 0.5) pv_sun_col *= frame.track_light_color.rgb;
+    if (!pv_is_fm3 && frame.track_dark_color.w > 0.001) {
       pv_gnd_col = mix(pv_gnd_col, frame.track_dark_color.rgb, clamp(frame.track_dark_color.w, 0.0, 1.0));
     }
     vec3 pv_amb = mix(pv_gnd_col, pv_sky_col, 0.5 + 0.5 * dot(pv_n, pv_up));
@@ -95,16 +97,21 @@ vec4 eval_world_mobile_coverage(uint blend, uint flags, bool have_early_cutout, 
                      ? early_cutout_t
                      : (((flags & kFlagTextured) != 0u) ? texture(albedo, v_uv0 * draw.tint.xy)
                                                         : vec4(draw.tint.rgb, 1.0));
+    bool cov_is_fm3 = (frame.fog_params.w < -0.5);
     if ((flags & kFlagVertexLit) != 0u) {
-      vec3 cvc = max(v_colour.rgb, blend == kCoverage ? vec3(0.24) : vec3(0.0));
-      cov_t.rgb *= (blend == kCoverage) ? (cvc * mix(vec3(1.0), sqrt(cvc), 0.45)) : (cvc * cvc);
+      if (cov_is_fm3) {
+        if ((flags & kFlagLightMap) != 0u) cov_t.rgb *= max(v_colour.rgb, vec3(0.0));
+      } else {
+        vec3 cvc = max(v_colour.rgb, blend == kCoverage ? vec3(0.24) : vec3(0.0));
+        cov_t.rgb *= (blend == kCoverage) ? (cvc * mix(vec3(1.0), sqrt(cvc), 0.45)) : (cvc * cvc);
+      }
     }
     float cov_ao = ((flags & kFlagAoMap) != 0u) ? (0.05 + 0.95 * texture(ao_map, v_uv2).g) : 1.0;
     vec3 cov_sun_col = frame.sun_color.w >= 0.0 ? frame.sun_color.rgb : kSunColour;
     vec3 cov_sky_col = frame.sun_color.w >= 0.0 ? frame.sky_color.rgb : kSkyColour;
     vec3 cov_gnd_col = frame.sun_color.w >= 0.0 ? frame.ground_color.rgb : kGroundColour;
-    if (frame.track_light_color.w > 0.5) cov_sun_col *= frame.track_light_color.rgb;
-    if (frame.track_dark_color.w > 0.001) {
+    if (!cov_is_fm3 && frame.track_light_color.w > 0.5) cov_sun_col *= frame.track_light_color.rgb;
+    if (!cov_is_fm3 && frame.track_dark_color.w > 0.001) {
       cov_gnd_col = mix(cov_gnd_col, frame.track_dark_color.rgb, clamp(frame.track_dark_color.w, 0.0, 1.0));
     }
     float cov_sh_scale = frame.sun_color.w >= 0.0 ? clamp(frame.sun_color.w, 0.0, 1.0) : clamp(frame.shadow.z, 0.0, 1.0);
@@ -118,7 +125,22 @@ vec4 eval_world_mobile_coverage(uint blend, uint flags, bool have_early_cutout, 
     bool cov_is_prop = ((flags & (kFlagLodNear | kFlagLodFar | kFlagLodOne)) != 0u);
     mediump vec3 cov_hemi = cov_is_prop ? (0.7 * cov_sky_col + 0.3 * cov_gnd_col)
                                         : mix(cov_gnd_col, cov_sky_col, 0.5 + 0.5 * dot(cov_n, cov_up));
-    mediump vec3 cov_col = cov_t.rgb * ((cov_sun_col * cov_ndl * cov_shade + cov_hemi) * cov_ao) * draw.up.w;
+    mediump vec3 cov_lit;
+    if (cov_is_fm3) {
+      mediump vec3 fm3_d = frame.track_dark_color.rgb;
+      mediump vec3 fm3_l = (frame.track_light_color.w > 0.5) ? frame.track_light_color.rgb : vec3(1.50);
+      mediump vec3 fm3_sc = (frame.track_shadow_color.w > 0.5) ? frame.track_shadow_color.rgb : vec3(0.35);
+      if ((flags & kFlagLightMap) != 0u) {
+        cov_lit = mix(fm3_d, fm3_l, sample_light_map_clamp(v_uv2).rgb);
+      } else if ((flags & kFlagVertexLit) != 0u) {
+        cov_lit = mix(fm3_d, fm3_l, clamp(v_colour.rgb, vec3(0.0), vec3(1.0)));
+      } else {
+        cov_lit = (cov_sun_col * cov_ndl + frame.ambient_color.rgb) * mix(fm3_sc, vec3(1.0), cov_shade);
+      }
+    } else {
+      cov_lit = (cov_sun_col * cov_ndl * cov_shade + cov_hemi) * cov_ao;
+    }
+    mediump vec3 cov_col = cov_t.rgb * cov_lit * draw.up.w;
     if (!kEnvProbe && !kWorldDayOnly && cov_eye_dist < 42.0) {
       int chl_count = min(int(headlights.count_night.x + 0.5), 2);
       mediump float chl_night = headlights.count_night.y;

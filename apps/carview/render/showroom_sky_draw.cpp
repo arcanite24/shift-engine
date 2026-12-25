@@ -191,10 +191,18 @@ void Showroom::apply_tod_to_frame() {
   copy_vec3_w(frame_.ground_color, t.hl_bottom, t.day_night_post);
   copy_vec3_w(frame_.fog_color, t.fog_color, t.fog_start);
   copy_vec3_w(frame_.fog_scatter, t.fog_sun_scatter_color, t.fog_sun_scatter_power);
-  frame_.fog_params[0] = std::max(t.fog_density, 0.0f) * 0.01f;
-  frame_.fog_params[1] = t.fog_height_fade_start;
-  frame_.fog_params[2] = t.fog_height_fade_end;
-  frame_.fog_params[3] = t.fog_height_fade_amount;
+  if (t.fog_linear_mode) {
+    // Retail FM3 linear-clamped c241 fog sentinel (w = -1.0f; FH1/FH2 height_fade_amount is [0..1]).
+    frame_.fog_params[0] = std::max(t.fog_linear_slope, 0.0f);
+    frame_.fog_params[1] = std::clamp(t.fog_linear_min, 0.0f, 1.0f);
+    frame_.fog_params[2] = std::clamp(t.fog_linear_max, 0.0f, 1.0f);
+    frame_.fog_params[3] = -1.0f;
+  } else {
+    frame_.fog_params[0] = std::max(t.fog_density, 0.0f) * 0.01f;
+    frame_.fog_params[1] = t.fog_height_fade_start;
+    frame_.fog_params[2] = t.fog_height_fade_end;
+    frame_.fog_params[3] = t.fog_height_fade_amount;
+  }
   copy_vec3_w(frame_.car_light_top, t.car_hl_top, t.ibl_ambient_scale);
   copy_vec3_w(frame_.car_light_bot, t.car_hl_bottom, tod_eye_game_y_);
   copy_vec3_w(frame_.ambient_color, t.ambient_color, t.ibl_ambient_scale);
@@ -206,6 +214,21 @@ void Showroom::apply_tod_to_frame() {
   frame_.emissive_switch[1] = t.auth_lighting_active ? 1.0f : 0.0f;
   frame_.emissive_switch[2] = t.auth_lighting_active ? t.road_spec_gain : 8.0f;
   frame_.emissive_switch[3] = t.auth_lighting_active ? t.road_spec_power : 20.0f;
+  if (t.fog_linear_mode) {
+    if (t.v2_lightmap_col1[3] > 0.5f) {
+      copy_vec3_w(frame_.track_dark_color, t.v2_lightmap_col1, 1.0f);
+    }
+    if (t.v2_lightmap_col2[3] > 0.5f) {
+      copy_vec3_w(frame_.track_light_color, t.v2_lightmap_col2, 1.0f);
+    }
+    std::memcpy(frame_.fm3_road_spec1, t.fm3_road_spec1.data(), sizeof(frame_.fm3_road_spec1));
+    std::memcpy(frame_.fm3_road_spec2, t.fm3_road_spec2.data(), sizeof(frame_.fm3_road_spec2));
+    std::memcpy(frame_.fm3_sky_params, t.fm3_sky_scale.data(), sizeof(frame_.fm3_sky_params));
+  } else {
+    std::memset(frame_.fm3_road_spec1, 0, sizeof(frame_.fm3_road_spec1));
+    std::memset(frame_.fm3_road_spec2, 0, sizeof(frame_.fm3_road_spec2));
+    std::memset(frame_.fm3_sky_params, 0, sizeof(frame_.fm3_sky_params));
+  }
 }
 
 void Showroom::fill_sky_uniforms(const ShowroomFrame& view_frame, SkyUniforms& u) const {

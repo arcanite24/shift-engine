@@ -259,14 +259,14 @@ int main() {
 
   // Test 5: Source contract — overlays & HUD must delegate to forzatech_hud_auth (no hardcoded green ring / bypass).
   {
-    const std::filesystem::path root(SHIFT_SOURCE_DIR);
-    const std::string overlays = read_text(root / "libs/forzatech_render/src/forzatech_hud_retail_overlays.cpp");
-    const std::string nametags = read_text(root / "libs/forzatech_render/src/forzatech_hud_nametags.cpp");
-    const std::string pop_cpp = read_text(root / "libs/forzatech_render/src/forzatech_hud_popularity.cpp");
-    const std::string pop_math = read_text(root / "libs/forzatech_render/src/forzatech_hud_popularity_math.cpp");
-    const std::string notifs = read_text(root / "libs/forzatech_render/src/forzatech_hud_retail_notifications.cpp");
-    const std::string hud_cpp = read_text(root / "libs/forzatech_render/src/forzatech_hud.cpp");
-    const std::string retail_cpp = read_text(root / "libs/forzatech_render/src/forzatech_hud_retail.cpp");
+    const auto d = std::filesystem::path(SHIFT_SOURCE_DIR) / "libs/forzatech_render/src";
+    const std::string overlays = read_text(d / "forzatech_hud_retail_overlays.cpp");
+    const std::string nametags = read_text(d / "forzatech_hud_nametags.cpp");
+    const std::string pop_cpp = read_text(d / "forzatech_hud_popularity.cpp");
+    const std::string pop_math = read_text(d / "forzatech_hud_popularity_math.cpp");
+    const std::string notifs = read_text(d / "forzatech_hud_retail_notifications.cpp");
+    const std::string hud_cpp = read_text(d / "forzatech_hud.cpp") + read_text(d / "forzatech_hud_fh1.cpp");
+    const std::string retail_cpp = read_text(d / "forzatech_hud_retail.cpp");
     check(nametags.find("PillKind::kHud01") != std::string::npos && nametags.find("list.rect(") == std::string::npos &&
               nametags.find("rgba(33, 33, 33,") != std::string::npos,
           "Test 5d: car nametags must use retail Material1504 charcoal brushed tape (no opaque solid rect)");

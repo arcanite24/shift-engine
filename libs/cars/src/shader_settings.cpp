@@ -312,13 +312,34 @@ bool parse_car_shader_settings_xml(std::string_view xml, CarShaderOverrides& out
   }
   if (parse_technique_scalar(xml, xml_low, "cockpit_bump_plastic",
                              {"CockpitPaintScale", "CockpitPlasticPaintScale", "PaintScale"},
+                             out.cockpit_bump_plastic_scale) ||
+      parse_technique_scalar(xml, xml_low, "cockpit_bump_plastic2",
+                             {"CockpitPaintScale", "CockpitPlasticPaintScale", "PaintScale"},
                              out.cockpit_bump_plastic_scale)) {
     out.has_cockpit_bump_plastic_scale = true;
     any = true;
   }
+  if (parse_technique_scalar(xml, xml_low, "cockpit_metal", {"PaintScale", "CockpitPaintScale"},
+                             out.cockpit_metal_scale)) {
+    out.has_cockpit_metal_scale = true;
+    any = true;
+  }
+  if (const std::string_view hblk = find_technique_block(xml, xml_low, "cockpit_headliner"); !hblk.empty()) {
+    const std::string h_low = shift::core::lower_ascii(hblk);
+    std::array<float, 3> rgb = out.cockpit_headliner_color;
+    if (find_tag_rgb(hblk, h_low, "CockpitHeadlinerColor", rgb)) {
+      out.cockpit_headliner_color = rgb;
+      out.has_cockpit_headliner_color = true;
+      any = true;
+    }
+  }
   any |= parse_technique_scalar(xml, xml_low, "cockpit_bump_leather", {"CockpitBumpScale"},
                                 out.cockpit_bump_leather_normal_scale);
+  any |= parse_technique_scalar(xml, xml_low, "cockpit_bump_leather2", {"CockpitBumpScale"},
+                                out.cockpit_bump_leather_normal_scale);
   any |= parse_technique_scalar(xml, xml_low, "cockpit_bump_plastic", {"CockpitBumpScale"},
+                                out.cockpit_bump_plastic_normal_scale);
+  any |= parse_technique_scalar(xml, xml_low, "cockpit_bump_plastic2", {"CockpitBumpScale"},
                                 out.cockpit_bump_plastic_normal_scale);
   any |= parse_technique_scalar(xml, xml_low, "cockpit_bump_stitching", {"CockpitBumpScale"},
                                 out.cockpit_bump_stitching_normal_scale);
@@ -365,6 +386,43 @@ bool parse_car_shader_settings_xml(std::string_view xml, CarShaderOverrides& out
   any |= parse_lamp_glass_block(xml, xml_low, "lights_gls_oldhead", out.lights_gls_oldhead);
   any |= parse_lamp_glass_block(xml, xml_low, "lights_gls_taillightst", out.lights_gls_taillightst);
   if (any) out.loaded_any = true;
+  return any;
+}
+
+bool parse_normal_cockpit_settings_xml(std::string_view xml, ShaderSettingsSet& out) {
+  if (xml.empty()) return false;
+  const std::string xml_low = shift::core::lower_ascii(xml);
+  bool any = false;
+  if (const std::string_view mblk = find_technique_block(xml, xml_low, "cockpit_metal"); !mblk.empty()) {
+    const std::string m_low = shift::core::lower_ascii(mblk);
+    float val = 1.0f;
+    if (find_tag_scalar(mblk, m_low, "PaintScale", val) && std::isfinite(val) && val > 0.0f) {
+      out.cockpit_metal_scale = val;
+    } else {
+      // Retail v11 (FM3) Normal.xml defines <cockpit_metal> without PaintScale (implicit 1.0).
+      out.cockpit_metal_scale = 1.0f;
+      out.is_v11_shader_profile = true;
+    }
+    out.has_cockpit_metal_scale = true;
+    any = true;
+  }
+  if (const std::string_view hblk = find_technique_block(xml, xml_low, "cockpit_headliner"); !hblk.empty()) {
+    const std::string h_low = shift::core::lower_ascii(hblk);
+    std::array<float, 3> rgb = out.cockpit_headliner_color;
+    if (find_tag_rgb(hblk, h_low, "CockpitHeadlinerColor", rgb)) {
+      out.cockpit_headliner_color = rgb;
+      any = true;
+    }
+  }
+  if (const std::string_view pblk = find_technique_block(xml, xml_low, "plastic2"); !pblk.empty()) {
+    const std::string p_low = shift::core::lower_ascii(pblk);
+    float val = out.plastic2_paint_scale;
+    if (find_tag_scalar(pblk, p_low, "PaintScale", val) && std::isfinite(val) && val > 0.0f) {
+      out.plastic2_paint_scale = val;
+      out.has_plastic2_paint_scale = true;
+      any = true;
+    }
+  }
   return any;
 }
 
@@ -434,6 +492,7 @@ bool load_shader_settings(const std::filesystem::path& shared_zip, ShaderSetting
       out.ui = out.normal;
       out.gauge_emissive_scale = out.normal.gauge_emissive_scale;
     }
+    any |= parse_normal_cockpit_settings_xml(xml, out);
   }
   if (read_member("ShaderSettings/Metallic.xml", xml)) {
     any |= parse_shader_settings_xml(xml, out.metallic);

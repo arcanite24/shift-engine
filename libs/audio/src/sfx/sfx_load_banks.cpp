@@ -274,13 +274,23 @@ void load_ui_fsb_and_countdowns(const std::filesystem::path& audio_dir, const Fe
 
   bool has_cd = sfx_jobs_contain(jobs, SfxSoundId::kCountdown321);
   bool has_tick = sfx_jobs_contain(jobs, SfxSoundId::kUiCountdownTick);
+  bool has_go = sfx_jobs_contain(jobs, SfxSoundId::kUiCountdownGo);
   bool has_rew_loop = sfx_jobs_contain(jobs, SfxSoundId::kRewindLoop);
   bool has_rew_stop = sfx_jobs_contain(jobs, SfxSoundId::kRewindTapeStop);
   for (const auto& ev : ui_fev.events) {
     const std::string lp = shift::core::lower_ascii(ev.path);
     std::filesystem::path bank;
     uint32_t sub = 0;
-    if (lp.find("horizoncountdowns/") != std::string::npos) {
+    if (!has_cd && lp == "uiingame/ui/321/321ambience" && sfx_resolve_event_sample(ui_fev, ev.path, bank, sub)) {
+      jobs.push_back({SfxSoundId::kCountdown321, bank, sub, -1, -1, true});
+      has_cd = true;
+    } else if (!has_tick && lp == "uiingame/ui/321/countbeep" && sfx_resolve_event_sample(ui_fev, ev.path, bank, sub)) {
+      jobs.push_back({SfxSoundId::kUiCountdownTick, bank, sub});
+      has_tick = true;
+    } else if (!has_go && lp == "uiingame/ui/321/gobeep" && sfx_resolve_event_sample(ui_fev, ev.path, bank, sub)) {
+      jobs.push_back({SfxSoundId::kUiCountdownGo, bank, sub});
+      has_go = true;
+    } else if (lp.find("horizoncountdowns/") != std::string::npos) {
       const bool looks_tick = (lp.find("tick") != std::string::npos || lp.find("beep") != std::string::npos ||
                                lp.find("blip") != std::string::npos);
       const auto multi = sfx_resolve_event_samples(ui_fev, ev.path, 4);
@@ -324,7 +334,9 @@ void load_ui_fsb_and_countdowns(const std::filesystem::path& audio_dir, const Fe
 void SfxEngineOps::build_ui_catalog_jobs(SfxEngine& eng, const std::filesystem::path& audio_dir,
                                          const FevProject& ui_fev, std::vector<DecodeJob>& ui_jobs) {
   FevProject gen_fev;
+  FevProject fe_fev;
   std::vector<const FevProject*> projects{&ui_fev};
+  if (load_fev(audio_dir / "UI/UIFrontEnd/UIFrontEnd.fev", fe_fev, nullptr)) projects.push_back(&fe_fev);
   if (load_fev(audio_dir / "gamemodes/General.fev", gen_fev, nullptr)) projects.push_back(&gen_fev);
   auto cat = std::make_shared<UiAudioCatalog>();
   cat->build(eng.ui_map_, projects);
@@ -497,10 +509,10 @@ void SfxEngineOps::load_ui_and_hub_banks(SfxEngine& eng, const std::filesystem::
         {SfxSoundId::kUiAccept, "Accept", "UIInGame/UI/Nav/Accept"},
         {SfxSoundId::kUiCancel, "Cancel", "UIInGame/UI/Nav/Back"},
         {SfxSoundId::kUiMove, "GridScroll", "UIInGame/UI/Nav/Move"},
-        {SfxSoundId::kUiError, "DenyAccess", "UIInGame/UI/Nav/Error"},
+        {SfxSoundId::kUiError, "DenyAccess", "UIInGame/UI/NavSounds/Error"},
         {SfxSoundId::kUiMenuOpen, "MenuVisible", "UIInGame/UI/Nav/SidePanel"},
-        {SfxSoundId::kUiPause, "Pause", "UIInGame/UI/Nav/HUD_Pause"},
-        {SfxSoundId::kUiUnPause, "UnPause", "UIInGame/UI/Nav/HUD_UnPause"},
+        {SfxSoundId::kUiPause, "Pause", "UIInGame/UI/NavSounds/PauseGame"},
+        {SfxSoundId::kUiUnPause, "UnPause", "UIInGame/UI/NavSounds/PauseUnpauseReplay"},
         {SfxSoundId::kUiVscroll, "Vscroll", "UIInGame/UI/Nav/Move"},
         {SfxSoundId::kRewindTapeStart, "Skip", "UIInGame/UI/Mulligan/TapeStart"},
         {SfxSoundId::kRewindLoop, "Rewind", "UIInGame/UI/Mulligan/TapeLoop"},

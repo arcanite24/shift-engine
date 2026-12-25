@@ -46,6 +46,7 @@ enum ShiftFrameFlags {
   SHIFT_FRAME_FLAG_AUTH_WORLD_OIDS = 1u << 4,
   SHIFT_FRAME_FLAG_AUTH_LIGHTING = 1u << 5,
   SHIFT_FRAME_FLAG_AUTH_HUD = 1u << 6,
+  SHIFT_FRAME_FLAG_AUTH_DIGITAL_GAUGES = 1u << 7,
 };
 
 // Live guest world lighting, atmospheric fog, and emissive-threshold constant bank
@@ -63,9 +64,19 @@ typedef struct ShiftAuthLightingState {
   float fog_consts2[4];        // VS c214: x = h_start, y = h_end, z = h_fade_amt, w = scatter_pow
   float fog_color2[4];         // VS c215: rgb = FogSunScatterColour, w = FogSunScatterRampupDistance
   float emissive_switch[4];    // VS/PS c213: x = SwitchOnLights [-1..1], y = lightmap_scale, z = emissive_scale
-  float v2_lightmap_col2[4];   // VS/PS c248: V2LightmapColor2
-  float road_spec_params2[4];  // VS/PS c224: RoadSpecularParams2
-  float time_gain[4];          // VS/PS c249: TimeGain (x = live world/flipbook time s, w = 8.0)
+  float v2_lightmap_col2[4];   // VS/PS c248: V2LightmapColor2 (LightColor)
+  float road_spec_params2[4];  // VS/PS c224: RoadSpecularParams2 (gloss, gloss2, darkPt, lightPt)
+  float time_gain[4];          // VS/PS c249: TimeGain (x = live time s, y = sky gain, w = spec gain)
+  // ABI v25: Live FM3/circuit world lightmap dark color, sky scale, road spec1, and L1 SH probe.
+  float v2_lightmap_col1[4];       // VS/PS c247: V2LightmapColor1 (DarkColor, w > 0.5 when valid)
+  float sky_scale[4];              // PS c222: SkyScale (x = sky_scale, w > 0.5 when valid)
+  float road_spec_params1[4];      // PS c223: RoadSpecularParams1 (RoadSpec, RoadSpec2, RoadSkid, RoadSkid2)
+  float track_lightmap_params[4];  // x = lm_scale, y = lm_bias, z = ao_floor, w = valid (> 0.5)
+  float sh_l1_r[4];                // L1 .sh probe R [L0, L1y, L1z, L1x]
+  float sh_l1_g[4];                // L1 .sh probe G [L0, L1y, L1z, L1x]
+  float sh_l1_b[4];                // L1 .sh probe B [L0, L1y, L1z, L1x]
+  uint8_t has_sh_l1;               // 1 when sh_l1_{r,g,b} carries a live guest L1 SH probe
+  uint8_t pad_v25[3];
 } ShiftAuthLightingState;
 
 #define SHIFT_PARTICLE_EMITTER_LOCAL_SPACE (1u << 0)

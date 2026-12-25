@@ -53,23 +53,7 @@ void append_srgb_rgba_mips(std::vector<bake::TextureLevel>& levels, uint32_t max
 
 }  // namespace
 
-bool Showroom::reload_car(const std::filesystem::path& bake_dir, const std::string& car, const ShowroomOptions& options,
-                          std::string& error) {
-  if (!r_.device_ || !sampler_ || !material_layout_) {
-    error = "showroom not uploaded";
-    return false;
-  }
-  if (!load(bake_dir, car, options, error)) return false;
-#ifdef __ANDROID__
-  const bool skip_interior_sh = true;
-#else
-  const bool skip_interior_sh = false;
-#endif
-  const auto& ssrc = !far_draws_.empty() ? far_draws_ : draws_;
-  rebuild_car_shadow_spans(ssrc, indices_, guest_, have_drive_lod1_, skip_interior_sh, shadow_body_first_,
-                           shadow_body_count_, shadow_body_model_, shadow_wheel_slices_);
-  return upload_reloaded_car_gpu(error);
-}
+// Showroom::reload_car (disc-folder path) lives in titles/fh1/fh1_disc_car_cache.cpp.
 
 bool Showroom::reload_car_from_bakes(cars::bake::Bake car, cars::bake::Bake wheel, cars::bake::Bake tyre,
                                      cars::bake::Bake tyre_textures, cars::bake::Bake shared,
@@ -78,6 +62,7 @@ bool Showroom::reload_car_from_bakes(cars::bake::Bake car, cars::bake::Bake whee
     error = "showroom not uploaded";
     return false;
   }
+  clear_digital_gauge_texture();
   if (!load_from_bakes(std::move(car), std::move(wheel), std::move(tyre), std::move(tyre_textures), std::move(shared),
                        options, error)) {
     return false;

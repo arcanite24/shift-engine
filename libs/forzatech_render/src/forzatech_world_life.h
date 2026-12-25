@@ -11,12 +11,12 @@
 #include "drive/surface_types.h"
 #include "drive/vehicle.h"
 #include "forzatech_crowd_flashes.h"
+#include "forzatech_particle_reconcile.h"
 #include "forzatech_vfx_surface.h"
 #include "forzatech_world_anim_worker.h"
 #include "forzatech_world_life_cache.h"
 #include "freeroam/collectibles.h"
 #include "world/smashables.h"
-#include "world/tod.h"
 #include "world/world_anim.h"
 
 namespace carview {
@@ -24,8 +24,13 @@ class Renderer;
 class SceneHost;
 }  // namespace carview
 
+namespace shift::vfs {
+class VirtualFileSystem;
+}
+
 namespace world {
 struct CircuitTrackLighting;
+struct TodSystem;
 }  // namespace world
 
 namespace shift::forzatech_render {
@@ -35,7 +40,7 @@ class ForzaTechWorldLife {
   ForzaTechWorldLife();
   ~ForzaTechWorldLife();
 
-  void init(const std::filesystem::path& game_root, const std::string& world_name, const std::string& default_world,
+  void init(const shift::vfs::VirtualFileSystem& vfs, const std::string& world_name, const std::string& default_world,
             bool showroom_mode, const world::TodSystem* tod_system, const world::CircuitTrackLighting* lighting,
             carview::SceneHost& scene, const std::string& game_id = "fh1");
 
@@ -57,8 +62,10 @@ class ForzaTechWorldLife {
                                   : static_cast<uint32_t>(particle_sys_.live_count());
   }
   uint32_t reconciled_crowd_count() const { return guest_crowds_ ? static_cast<uint32_t>(guest_crowds_->size()) : 0u; }
-  uint32_t particle_unresolved_effects() const { return last_particle_unresolved_effects_; }
-  uint32_t particle_rejected_count() const { return last_particle_rejected_count_; }
+  uint32_t particle_unresolved_effects() const { return last_particle_diag_.unresolved_effect_count; }
+  uint32_t particle_rejected_count() const { return last_particle_diag_.rejected_particle_count; }
+  uint32_t particle_expired_count() const { return last_particle_diag_.expired_particle_count; }
+  const std::vector<std::string>& particle_unresolved_names() const { return last_particle_diag_.unresolved_effects; }
   uint32_t consume_firework_detonations() { return particle_sys_.consume_firework_detonations(); }
   uint32_t skid_segment_count() const { return skid_cache_.count; }
   uint32_t active_debris_count() const { return static_cast<uint32_t>(smash_world_.active_dynamic_count()); }
@@ -97,8 +104,11 @@ class ForzaTechWorldLife {
   drive::SurfacePhysicsTable surface_table_;
   drive::Vehicle smash_proxy_veh_;
 
+  const shift::vfs::VirtualFileSystem* vfs_ = nullptr;
+  std::string active_world_;
   std::filesystem::path media_dir_;
   std::filesystem::path world_dir_;
+  bool is_fh1_ = true;
   bool showroom_mode_ = false;
   bool vfx_atlas_ready_ = false;
   bool anim_loaded_ = false;
@@ -148,8 +158,8 @@ class ForzaTechWorldLife {
   bool had_runtime_pgeos_ = false;
   bool had_spectators_ = false;
   bool auth_particles_active_ = false;
-  uint32_t last_particle_unresolved_effects_ = 0u;
-  uint32_t last_particle_rejected_count_ = 0u;
+  bool had_aux_particles_ = false;
+  ParticleReconcileDiag last_particle_diag_;
   std::shared_ptr<const std::vector<world::GuestCrowdSpectator>> guest_crowds_;
   CrowdSnapshotPool<world::GuestCrowdSpectator> crowd_pool_;
   bool auth_world_oids_ = false;

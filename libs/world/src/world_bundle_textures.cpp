@@ -26,11 +26,20 @@ struct StoredBundleTex {
   std::vector<uint8_t> payload;
 };
 
-using BundleMap = std::unordered_map<uint32_t, StoredBundleTex>;
+struct BundleMap {
+  std::unordered_map<uint32_t, StoredBundleTex> by_record;
+  std::unordered_map<uint32_t, StoredBundleTex> by_hex_id;
+};
+
+struct ZipCacheEntry {
+  size_t member_count = 0;
+  std::shared_ptr<const BundleMap> map;
+};
 
 struct BundleCache {
   std::mutex mu;
-  std::unordered_map<const shift::vfs::StreamingZipArchive*, std::shared_ptr<const BundleMap>> by_zip;
+  std::unordered_map<const shift::vfs::StreamingZipArchive*, ZipCacheEntry> by_zip;
+  std::unordered_map<std::string, std::shared_ptr<const BundleMap>> by_vfs_dir;
 };
 
 BundleCache& cache() {
@@ -38,10 +47,72 @@ BundleCache& cache() {
   return c;
 }
 
-std::shared_ptr<const BundleMap> get_or_load(const shift::vfs::StreamingZipArchive& zip) {
+void append_stx_entries(std::span<const uint8_t> bytes, BundleMap& out) {
+  std::vector<StxBundleEntry> stx_entries;
+  if (!parse_fm3_stx_bundle(bytes, stx_entries)) return;
+  for (auto& e : stx_entries) {
+    StoredBundleTex st{};
+    st.width = e.width;
+    st.height = e.height;
+    st.levels = e.levels;
+    st.format_word = e.format_word;
+    st.payload = std::move(e.payload);
+    if (e.hex_id != 0u && out.by_hex_id.find(e.hex_id) == out.by_hex_id.end()) {
+      out.by_hex_id.emplace(e.hex_id, st);
+    }
+    if (out.by_record.find(e.record_index) == out.by_record.end()) {
+      out.by_record.emplace(e.record_index, std::move(st));
+    }
+  }
+}
+
+void append_fh_bundle_entries(std::span<const uint8_t> bytes, BundleMap& out) {
+  std::vector<fh1::BundleEntry> entries;
+  if (!fh1::parse_bundle(bytes, entries, nullptr)) return;
+  for (const auto& e : entries) {
+    if (out.by_record.find(e.record) != out.by_record.end()) continue;
+    StoredBundleTex st{};
+    st.width = e.width;
+    st.height = e.height;
+    st.levels = e.levels;
+    st.format_word = e.format_word;
+    st.payload.assign(e.payload.begin(), e.payload.end());
+    out.by_record.emplace(e.record, std::move(st));
+  }
+}
+
+std::shared_ptr<const BundleMap> get_or_load_vfs(const shift::vfs::VirtualFileSystem& vfs, std::string_view track_dir) {
+  if (track_dir.empty()) return {};
+  const std::string key = std::to_string(reinterpret_cast<uintptr_t>(&vfs)) + "|" + shift::core::lower_ascii(track_dir);
   {
     std::lock_guard<std::mutex> lk(cache().mu);
-    if (auto it = cache().by_zip.find(&zip); it != cache().by_zip.end()) return it->second;
+    if (auto it = cache().by_vfs_dir.find(key); it != cache().by_vfs_dir.end()) return it->second;
+  }
+
+  auto out = std::make_shared<BundleMap>();
+  for (const auto& vp : vfs.list_files(std::string(track_dir))) {
+    const std::string lo = shift::core::lower_ascii(vp);
+    std::vector<uint8_t> bytes;
+    if (lo.ends_with(".bundle")) {
+      if (vfs.read_file(vp, bytes, nullptr)) append_fh_bundle_entries(bytes, *out);
+    } else if (lo.ends_with(".stx.bin")) {
+      if (vfs.read_file(vp, bytes, nullptr)) append_stx_entries(bytes, *out);
+    }
+  }
+
+  std::lock_guard<std::mutex> lk(cache().mu);
+  if (cache().by_vfs_dir.size() >= 8u) cache().by_vfs_dir.clear();
+  auto [it, inserted] = cache().by_vfs_dir.emplace(key, out);
+  return it->second;
+}
+
+std::shared_ptr<const BundleMap> get_or_load(const shift::vfs::StreamingZipArchive& zip) {
+  const size_t n_members = zip.list_members().size();
+  {
+    std::lock_guard<std::mutex> lk(cache().mu);
+    if (auto it = cache().by_zip.find(&zip); it != cache().by_zip.end() && it->second.member_count == n_members) {
+      return it->second.map;
+    }
   }
 
   const auto names = zip.list_members_with_suffix(".bundle");
@@ -56,37 +127,26 @@ std::shared_ptr<const BundleMap> get_or_load(const shift::vfs::StreamingZipArchi
       if (!fh1::parse_bundle(bytes, entries, nullptr)) return;
       std::lock_guard<std::mutex> lk(map_mu);
       for (const auto& e : entries) {
-        if (out->find(e.record) != out->end()) continue;
+        if (out->by_record.find(e.record) != out->by_record.end()) continue;
         StoredBundleTex st{};
         st.width = e.width;
         st.height = e.height;
         st.levels = e.levels;
         st.format_word = e.format_word;
         st.payload.assign(e.payload.begin(), e.payload.end());
-        out->emplace(e.record, std::move(st));
+        out->by_record.emplace(e.record, std::move(st));
       }
     });
   }
   const auto stx_names = zip.list_members_with_suffix(".stx.bin");
   for (const auto& sname : stx_names) {
     std::vector<uint8_t> bytes;
-    std::vector<StxBundleEntry> stx_entries;
-    if (!zip.read_member(sname, bytes, nullptr) || !parse_fm3_stx_bundle(bytes, stx_entries)) continue;
-    for (auto& e : stx_entries) {
-      if (out->find(e.record_index) != out->end()) continue;
-      StoredBundleTex st{};
-      st.width = e.width;
-      st.height = e.height;
-      st.levels = e.levels;
-      st.format_word = e.format_word;
-      st.payload = std::move(e.payload);
-      out->emplace(e.record_index, std::move(st));
-    }
+    if (zip.read_member(sname, bytes, nullptr)) append_stx_entries(bytes, *out);
   }
 
   std::lock_guard<std::mutex> lk(cache().mu);
-  auto [it, inserted] = cache().by_zip.emplace(&zip, out);
-  return it->second;
+  cache().by_zip[&zip] = ZipCacheEntry{n_members, out};
+  return out;
 }
 
 bool is_blended_effect_name(std::string_view eff) {
@@ -161,36 +221,81 @@ void release_bundle_index(const shift::vfs::StreamingZipArchive* zip) {
   cache().by_zip.erase(zip);
 }
 
-bool has_bundle_record(const shift::vfs::StreamingZipArchive& zip, uint32_t pvs_record, bool& out_is_real_tex) {
+bool resolve_bundle_slot(const BundleSource& src, uint32_t pvs_record, uint32_t hex_id, std::string& out_hint,
+                         bool& out_is_real_tex) {
+  out_hint.clear();
   out_is_real_tex = false;
-  const auto map = get_or_load(zip);
+  std::shared_ptr<const BundleMap> map;
+  if (src.zip) {
+    map = get_or_load(*src.zip);
+  } else if (src.vfs && !src.track_dir.empty()) {
+    map = get_or_load_vfs(*src.vfs, src.track_dir);
+  }
   if (!map) return false;
-  const auto it = map->find(pvs_record);
-  if (it == map->end()) return false;
-  // Retail type-1/type-3 .bundle entries (including 4x4 DXT1/DXN solid textures) are valid GPU bindings across all 8 slots.
-  out_is_real_tex = (it->second.width > 0u && it->second.height > 0u);
-  return true;
+  if (hex_id != 0u) {
+    if (const auto it = map->by_hex_id.find(hex_id); it != map->by_hex_id.end()) {
+      out_is_real_tex = (it->second.width > 0u && it->second.height > 0u);
+      out_hint = "__bundle_hex:" + std::to_string(hex_id);
+      return true;
+    }
+  }
+  if (const auto it = map->by_record.find(pvs_record); it != map->by_record.end()) {
+    out_is_real_tex = (it->second.width > 0u && it->second.height > 0u);
+    out_hint = make_bundle_hint(pvs_record);
+    return true;
+  }
+  return false;
+}
+
+bool has_bundle_record(const BundleSource& src, uint32_t pvs_record, bool& out_is_real_tex) {
+  std::string hint;
+  return resolve_bundle_slot(src, pvs_record, 0u, hint, out_is_real_tex);
+}
+
+bool has_bundle_record(const shift::vfs::StreamingZipArchive& zip, uint32_t pvs_record, bool& out_is_real_tex) {
+  return has_bundle_record(BundleSource{&zip, nullptr, {}}, pvs_record, out_is_real_tex);
 }
 
 std::string make_bundle_hint(uint32_t pvs_record) {
   return "__bundle:" + std::to_string(pvs_record);
 }
 
-bool try_decode_bundle_hint(const shift::vfs::StreamingZipArchive& zip, std::string_view hint, fh1::WorldTexture& out,
+bool try_decode_bundle_hint(const BundleSource& src, std::string_view hint, fh1::WorldTexture& out,
                             std::string* error) {
-  constexpr std::string_view kPrefix = "__bundle:";
-  if (hint.size() <= kPrefix.size() || hint.substr(0, kPrefix.size()) != kPrefix) return false;
+  constexpr std::string_view kRecPrefix = "__bundle:";
+  constexpr std::string_view kHexPrefix = "__bundle_hex:";
+  bool by_hex = false;
+  std::string_view num_sv;
+  if (hint.size() > kHexPrefix.size() && hint.substr(0, kHexPrefix.size()) == kHexPrefix) {
+    by_hex = true;
+    num_sv = hint.substr(kHexPrefix.size());
+  } else if (hint.size() > kRecPrefix.size() && hint.substr(0, kRecPrefix.size()) == kRecPrefix) {
+    num_sv = hint.substr(kRecPrefix.size());
+  } else {
+    return false;
+  }
   char* endp = nullptr;
-  const std::string num(hint.substr(kPrefix.size()));
-  const unsigned long rec = std::strtoul(num.c_str(), &endp, 10);
+  const std::string num(num_sv);
+  const unsigned long key = std::strtoul(num.c_str(), &endp, 10);
   if (endp == num.c_str()) return false;
-  const auto map = get_or_load(zip);
+  std::shared_ptr<const BundleMap> map;
+  if (src.zip) {
+    map = get_or_load(*src.zip);
+  } else if (src.vfs && !src.track_dir.empty()) {
+    map = get_or_load_vfs(*src.vfs, src.track_dir);
+  }
   if (!map) return false;
-  const auto it = map->find(static_cast<uint32_t>(rec));
-  if (it == map->end()) return false;
+  const auto& tbl = by_hex ? map->by_hex_id : map->by_record;
+  const auto it = tbl.find(static_cast<uint32_t>(key));
+  if (it == tbl.end()) return false;
   const auto& st = it->second;
   return fh1::decode_bundle_entry(
-      {static_cast<uint32_t>(rec), st.width, st.height, st.levels, st.format_word, st.payload}, out, error);
+      {static_cast<uint32_t>(key), st.width, st.height, st.levels, st.format_word, st.payload}, out, error);
+}
+
+bool try_decode_bundle_hint(const shift::vfs::StreamingZipArchive& zip, std::string_view hint, fh1::WorldTexture& out,
+                            std::string* error) {
+  return try_decode_bundle_hint(BundleSource{&zip, nullptr, {}}, hint, out, error);
 }
 
 std::vector<size_t> compute_rmb_uv_draw_index(const fh1::RenderModel& rmb) {

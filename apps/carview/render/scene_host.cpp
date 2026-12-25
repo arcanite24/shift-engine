@@ -200,7 +200,7 @@ bool SceneHost::upload_sky_assets(const world::RealTimeSkyAssets* assets, std::s
 bool SceneHost::register_car_bakes(cars::bake::Bake car, cars::bake::Bake wheel, cars::bake::Bake tyre,
                                    cars::bake::Bake tyre_textures, cars::bake::Bake shared, LoadedCarStats stats,
                                    float body_lift_y, bool is_slod, bool for_player, size_t& out_asset_index,
-                                   std::string& error) {
+                                   std::string& error, uint8_t upgrade_flags) {
   if (!primary_) {
     error = "SceneHost not initialized";
     return false;
@@ -211,6 +211,7 @@ bool SceneHost::register_car_bakes(cars::bake::Bake car, cars::bake::Bake wheel,
   slot.stats = std::move(stats);
   slot.body_lift_y = body_lift_y;
   slot.is_slod = is_slod;
+  slot.upgrade_flags = upgrade_flags;
 
   const size_t idx = cars_.size();
   cars_.push_back(std::move(slot));
@@ -240,6 +241,7 @@ bool SceneHost::ensure_primary_car_active(size_t asset_index) {
   if (!slot.bakes) return false;
   ShowroomOptions opt{};
   opt.game_root = resolve_world_game_root(this);
+  opt.visual.show_roll_cage = (slot.upgrade_flags & 1u) != 0u;
   const size_t colour = vfs_oem_colour_index(slot.bakes->car.car, slot.body_paint_rgb, slot.body_paint_prefer_stripe);
   if (slot.has_body_paint_override && colour != SIZE_MAX) opt.colour = colour;
   const VfsCarPaintScope paint_scope(opt, this, asset_index);
@@ -248,10 +250,14 @@ bool SceneHost::ensure_primary_car_active(size_t asset_index) {
   if (!primary_->reload_car_from_bakes(b.car, b.wheel, b.tyre, b.tyre_textures, b.shared, opt, err)) {
     return false;
   }
-  if (!opt.game_root.empty() && !slot.stats.media_name.empty()) {
+  if (!slot.stats.media_name.empty()) {
     std::string lamp_car = slot.stats.media_name;
     if (shift::core::iends_with_ascii(lamp_car, "_slod") && lamp_car.size() > 5u) lamp_car.resize(lamp_car.size() - 5u);
-    primary_->load_car_lamps(opt.game_root, lamp_car);
+    if (vfs_) primary_->load_car_lamps_from_vfs(*vfs_, lamp_car);
+#ifndef SHIFT_FORZATECH_RENDER_EXPORTS
+    else if (!opt.game_root.empty())
+      primary_->load_car_lamps(opt.game_root, lamp_car);
+#endif
   }
   primary_asset_idx_ = asset_index;
   if (slot.has_body_paint_override && !slot.has_custom_livery) {
@@ -261,6 +267,12 @@ bool SceneHost::ensure_primary_car_active(size_t asset_index) {
     std::string lerr;
     (void)primary_->set_custom_livery(slot.custom_livery_rgba.data(), slot.custom_livery_w, slot.custom_livery_h, lerr,
                                       slot.custom_livery_fmt, slot.custom_livery_rgba.size());
+  }
+  if (slot.has_digital_gauge && !slot.digital_gauge_bytes.empty()) {
+    std::string gerr;
+    (void)primary_->set_digital_gauge_texture(slot.digital_gauge_bytes.data(), slot.digital_gauge_w,
+                                              slot.digital_gauge_h, gerr, slot.digital_gauge_fmt,
+                                              slot.digital_gauge_bytes.size());
   }
   if (slot.has_voxel_damage && slot.voxel_damage) {
     primary_->set_voxel_damage(*slot.voxel_damage);
@@ -295,6 +307,7 @@ Showroom* SceneHost::ensure_guest_car(size_t asset_index, size_t clone_index, bo
   GuestCloneRequest req{asset_index,
                         this,
                         &r_,
+                        vfs_,
                         slot.bakes,
                         resolve_world_game_root(this),
                         slot.stats.media_name,
@@ -302,7 +315,8 @@ Showroom* SceneHost::ensure_guest_car(size_t asset_index, size_t clone_index, bo
                         slot.custom_livery_rgba,
                         slot.custom_livery_fmt,
                         slot.custom_livery_w,
-                        slot.custom_livery_h};
+                        slot.custom_livery_h,
+                        slot.upgrade_flags};
   if (!allow_sync) {
     if (slot.guests.size() + slot.pending_guest_clones <= clamped) {
       if (!guest_cloner_) guest_cloner_ = std::make_unique<AsyncGuestCloner>();
@@ -455,7 +469,7 @@ void SceneHost::set_frame_state(const float view_proj[16], const std::array<floa
     const bool live_tod_cube = tod_state && frame.shadow_far_bias[2] > 0.5f;
     compute_night_reflect_tint(eff_tod.switch_on_lights, frame.reflect_tint, live_tod_cube);
   }
-  apply_material_lighting_to_frame(frame, showroom_interior_ || (tod_state != nullptr));
+  apply_material_lighting_to_frame(frame, showroom_interior_ || (tod_state != nullptr && !tod_state->fog_linear_mode));
   primary_->set_frame(frame);
 
   primary_->set_driver_visible(!showroom_interior_);
@@ -680,6 +694,7 @@ void SceneHost::shutdown() {
   clear_world_light_fixtures(this);
   clear_vfs_car_paint(this);
   if (primary_) {
+    primary_->clear_digital_gauge_texture();
     clear_showroom_mirror_override(primary_.get());
     primary_->set_instances({});
   }
@@ -724,24 +739,6 @@ void build_vulkan_camera_vp_with_up_d(const std::array<double, 3>& eye, const st
 void build_vulkan_camera_vp(const std::array<float, 3>& eye, const std::array<float, 3>& target, float fovy_deg,
                             float aspect, float near_z, float far_z, float out_vp[16]) {
   build_vulkan_camera_vp_with_up(eye, target, {0.0f, 1.0f, 0.0f}, fovy_deg, aspect, near_z, far_z, out_vp);
-}
-
-void build_rearview_mirror_camera(const drive::Vehicle& car, float aspect, float out_vp[16],
-                                  std::array<float, 3>& out_eye) {
-  const drive::Vec3 pos = car.position();
-  const drive::Quat rot = car.orientation();
-  const drive::Vec3 offset = drive::rotate(rot, {0.0, 1.38, -1.65});
-  out_eye = {float(pos.x + offset.x), float(pos.y + offset.y), float(pos.z + offset.z)};
-  const auto norm3 = [](const drive::Vec3& v) -> std::array<float, 3> {
-    const float l = float(std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z));
-    return l > 1e-6f ? std::array<float, 3>{float(v.x) / l, float(v.y) / l, float(v.z) / l}
-                     : std::array<float, 3>{0, 0, 1};
-  };
-  const auto fwd = norm3(drive::rotate(rot, {0.0, 0.0, 1.0})), cup = norm3(drive::rotate(rot, {0.0, 1.0, 0.0}));
-  const auto rear = norm3({-fwd[0] - cup[0] * 0.045, -fwd[1] - cup[1] * 0.045, -fwd[2] - cup[2] * 0.045});
-  build_vulkan_camera_vp(out_eye,
-                         {out_eye[0] + rear[0] * 40.0f, out_eye[1] + rear[1] * 40.0f, out_eye[2] + rear[2] * 40.0f},
-                         52.0f, (std::isfinite(aspect) && aspect > 0.1f) ? aspect : 4.0f, 0.35f, 900.0f, out_vp);
 }
 
 }  // namespace carview

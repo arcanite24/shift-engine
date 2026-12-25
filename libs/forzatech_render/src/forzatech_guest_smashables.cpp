@@ -7,12 +7,12 @@
 #include <mutex>
 #include <vector>
 
-#include "fh1data/archive.h"
 #include "fh1data/xds.h"
 #include "forzatech_context_internal.h"
 #include "forzatech_world_life.h"
 #include "render/scene_host.h"
 #include "shift/core/string_utils.h"
+#include "shift/vfs/vfs.h"
 #include "showroom.h"
 #include "world/airwalker_anim.h"
 #include "world/smashables_external.h"
@@ -20,14 +20,6 @@
 namespace shift::forzatech_render {
 
 namespace {
-std::filesystem::path find_ci_media_child(const std::filesystem::path& dir, std::string_view name) {
-  std::error_code ec;
-  if (dir.empty() || !std::filesystem::exists(dir, ec)) return {};
-  for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
-    if (shift::core::iequals_ascii(entry.path().filename().string(), name)) return entry.path();
-  }
-  return {};
-}
 bool hidden_obj_matches(const ShiftHiddenWorldObject& a, const ShiftHiddenWorldObject& b) {
   if (a.rmb_member_filter != b.rmb_member_filter || a.persistent != b.persistent) return false;
   const float dx = a.pos[0] - b.pos[0], dy = a.pos[1] - b.pos[1], dz = a.pos[2] - b.pos[2];
@@ -38,7 +30,7 @@ struct AirwalkerDecodeState {
   std::future<std::shared_ptr<carview::WorldTextureData>> future;
   bool in_flight = false;
   bool done = false;
-  std::filesystem::path last_media_dir;
+  const shift::vfs::VirtualFileSystem* last_vfs = nullptr;
 };
 
 AirwalkerDecodeState& airwalker_decode_state() {
@@ -46,15 +38,19 @@ AirwalkerDecodeState& airwalker_decode_state() {
   return s;
 }
 
-std::shared_ptr<carview::WorldTextureData> decode_airwalker_texture_async(std::filesystem::path media_dir) {
-  const auto zip_path = find_ci_media_child(media_dir, "animatedobjects.zip");
-  std::string aerr;
-  auto arc = zip_path.empty() ? nullptr : fh1::Archive::open_shared(zip_path, &aerr);
-  if (!arc) return nullptr;
-  const auto bidx = arc->base_name_index();
-  const auto bit = bidx->by_name.find("obj_fest_airdancer.xds");
-  const auto rd = (bit != bidx->by_name.end()) ? arc->read(*bit->second) : arc->read("Textures/OBJ_FEST_Airdancer.xds");
-  auto xr = (rd.ok() && !rd.data.empty()) ? fh1::decode_xds(rd.data, false) : fh1::XdsResult{};
+std::shared_ptr<carview::WorldTextureData> decode_airwalker_texture_async(const shift::vfs::VirtualFileSystem* vfs) {
+  if (!vfs) return nullptr;
+  shift::vfs::StreamingZipArchive sz;
+  if (!sz.open(*vfs, "media/animatedobjects.zip", nullptr)) return nullptr;
+  std::vector<uint8_t> raw;
+  for (const auto& m : sz.list_members_with_suffix(".xds")) {
+    const std::string lo = shift::core::lower_ascii(m);
+    if (lo == "obj_fest_airdancer.xds" || lo.ends_with("/obj_fest_airdancer.xds") ||
+        lo.ends_with("\\obj_fest_airdancer.xds")) {
+      if (sz.read_member(m, raw) && !raw.empty()) break;
+    }
+  }
+  auto xr = !raw.empty() ? fh1::decode_xds(raw, false) : fh1::XdsResult{};
   if (xr.levels.empty() || xr.levels[0].width == 0 || xr.levels[0].height == 0 ||
       xr.levels[0].rgba.size() != size_t(xr.levels[0].width) * xr.levels[0].height * 4u) {
     return nullptr;
@@ -70,19 +66,19 @@ std::shared_ptr<carview::WorldTextureData> decode_airwalker_texture_async(std::f
 }  // namespace
 
 void ForzaTechWorldLife::ensure_airwalker_texture(carview::SceneHost& scene) {
-  if (airwalker_tex_failed_ || media_dir_.empty()) return;
+  if (airwalker_tex_failed_ || !vfs_) return;
   auto* sr = scene.showroom();
   if (!sr || sr->has_or_queued_world_texture(world::kAirwalkerTexRecord)) return;
   auto& st = airwalker_decode_state();
   std::lock_guard<std::mutex> lk(st.mu);
-  if (st.last_media_dir != media_dir_) {
-    st.last_media_dir = media_dir_;
+  if (st.last_vfs != vfs_) {
+    st.last_vfs = vfs_;
     st.done = false;
     if (!st.in_flight) st.future = {};
   }
   if (!st.in_flight && !st.done) {
     st.in_flight = true;
-    st.future = std::async(std::launch::async, decode_airwalker_texture_async, media_dir_);
+    st.future = std::async(std::launch::async, decode_airwalker_texture_async, vfs_);
     return;
   }
   if (!st.in_flight || !st.future.valid()) return;

@@ -62,6 +62,12 @@ struct ShaderSettingsSet {
   // Autoshow / UI showroom paint shader profile from ShaderSettings/ui.xml (appended for aggregate compatibility).
   ShaderFinishParams ui;
   bool has_ui = false;
+  bool has_cockpit_metal_scale = false;
+  float cockpit_metal_scale = 0.002f;
+  std::array<float, 3> cockpit_headliner_color{0.24f, 0.24f, 0.24f};
+  bool has_plastic2_paint_scale = false;
+  float plastic2_paint_scale = 0.75f;
+  bool is_v11_shader_profile = false;
 };
 
 struct RimShaderParams {
@@ -103,6 +109,10 @@ struct CarShaderOverrides {
   float cockpit_bump_leather_scale = 0.50f;
   bool has_cockpit_bump_plastic_scale = false;
   float cockpit_bump_plastic_scale = 0.30f;
+  bool has_cockpit_metal_scale = false;
+  float cockpit_metal_scale = 0.002f;
+  bool has_cockpit_headliner_color = false;
+  std::array<float, 3> cockpit_headliner_color{0.24f, 0.24f, 0.24f};
   float cockpit_bump_leather_normal_scale = 1.0f;
   float cockpit_bump_plastic_normal_scale = 1.0f;
   float cockpit_bump_stitching_normal_scale = 1.0f;
@@ -181,8 +191,11 @@ bool parse_rim_shader_settings_xml(std::string_view xml, RimShaderParams& out);
 bool parse_interior_final_scale_xml(std::string_view xml, float& out);
 
 // Parses per-car ShaderSettings.xml technique overrides (gauge emissive, interior FinalScale,
-// matte_colors, cockpit_* PaintScale, and lights_gls_* GlassMaxOpacity / PaintScale).
+// matte_colors, cockpit_* PaintScale / CockpitHeadlinerColor, and lights_gls_* params).
 bool parse_car_shader_settings_xml(std::string_view xml, CarShaderOverrides& out);
+
+// Parses cockpit defaults (<cockpit_metal>, <cockpit_headliner>) from Normal.xml into `out`.
+bool parse_normal_cockpit_settings_xml(std::string_view xml, ShaderSettingsSet& out);
 
 // Loads Normal.xml, Metallic.xml, and Matte.xml from media/cars/Shared.zip (or unpacked dir).
 bool load_shader_settings(const std::filesystem::path& shared_zip, ShaderSettingsSet& out,

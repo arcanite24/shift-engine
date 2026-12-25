@@ -61,8 +61,10 @@ AudioTitleDescriptor default_audio_title_descriptor(std::string_view game_id) {
   d.game_id = shift::core::lower_ascii(game_id);
   if (d.game_id == "fh2") {
     d.world_key = "Anthem";
+    d.ribbon_key = "Ribbon_00";
     d.off_station_name = "Radio4_Silent";
     d.dj_speakers = {"Amy Simpson", "Scott Tyler", "Rob da Bank", "Ben"};
+    d.ambience_fev_names = {"AMB_Quads.fev", "AMB_Festival.fev", "AMB_FA_Paintshop.fev"};
     // Retail AMB_Quads_Stream.fsb Front/Rear pairs: Town 16/17, Festival 2/3, Seashore 14/15;
     // Workshop uses AMB_FA_Paintshop.fsb sub 1 (fallback 0, fallback AMB_Quads_Stream 20/21).
     d.quad_biomes = {
@@ -77,13 +79,22 @@ AudioTitleDescriptor default_audio_title_descriptor(std::string_view game_id) {
     };
   } else if (d.game_id == "fh1") {
     d.world_key = "Colorado";
+    d.ribbon_key = "Ribbon_00";
     d.off_station_name = "Radio4_Silent";
     d.dj_speakers = {"Holly Cruz", "Scott Tyler", "Phoenix Fox"};
+    d.ambience_fev_names = {
+        "AMB_Quads.fev",         "AMB_Default.fev",   "AMB_Festival_Ambience.fev", "AMB_Festival.fev",
+        "AMB_Foothills.fev",     "AMB_Main_Town.fev", "AMB_Mountains.fev",         "AMB_Plains.fev",
+        "AMB_Red_Rock.fev",      "AMB_Redstone.fev",  "AMB_Reservoir.fev",         "Colorado_Festival.fev",
+        "Colorado_Ambience.fev",
+    };
   } else if (d.game_id == "fm3") {
     d.world_key = "LagunaSeca";
+    d.ribbon_key = "Ribbon_00";
     d.off_station_name = "Off";
   } else {
     d.world_key = d.game_id;
+    d.ribbon_key = "Ribbon_00";
     d.off_station_name = "Off";
   }
   return d;

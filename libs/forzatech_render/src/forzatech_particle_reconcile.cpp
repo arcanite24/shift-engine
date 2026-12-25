@@ -6,6 +6,9 @@
 #include <cstring>
 #include <unordered_map>
 
+#include "drive/vehicle.h"
+#include "world/vfx_composites.h"
+
 namespace shift::forzatech_render {
 namespace {
 
@@ -85,14 +88,48 @@ std::array<float, 4> eval_retail_rgba(const world::ParticleEffectDef& d, float u
   return rgba;
 }
 
+float eval_fm3_car_sphere_fade(const world::ParticleEffectDef& d, const ShiftFrameDesc& frame,
+                               const std::array<float, 3>& pos, float cam_dist) {
+  // Retail FM3 CStandardParticleRenderer: fade lit CParticleSystemNew smoke/dust
+  // inside each active car bounding sphere [0.65*R, 1.0*R] (R = 2.546 m -> [1.6549, 2.5460] m)
+  // plus near-camera fade min(view_depth - 0.5, 1.0).
+  if (d.ext.has_rgb_mid || d.ext.is_fm3_classic || d.ext.is_line_particle || !d.dynamic_lighting ||
+      d.shader_kind != world::ParticleShaderKind::kDefault) {
+    return 1.0f;
+  }
+  constexpr float kOuterR = 2.546f;
+  constexpr float kInnerR = 0.65f * kOuterR;  // 1.6549 m
+  constexpr float kInvSpan = 1.0f / (kOuterR - kInnerR);
+  float fade = std::clamp(cam_dist - 0.5f, 0.0f, 1.0f);
+  if (!frame.cars || frame.car_count == 0u) return fade;
+  const uint32_t cn = std::min<uint32_t>(frame.car_count, 8u);
+  for (uint32_t ci = 0u; ci < cn; ++ci) {
+    const double cx = frame.cars[ci].position[0];
+    const double cy = frame.cars[ci].position[1];
+    const double cz = frame.cars[ci].position[2];
+    if (!std::isfinite(cx) || !std::isfinite(cy) || !std::isfinite(cz)) continue;
+    const float dx = pos[0] - float(cx);
+    const float dy = pos[1] - float(cy);
+    const float dz = pos[2] - float(cz);
+    const float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+    if (dist < kOuterR) {
+      fade *= std::clamp((dist - kInnerR) * kInvSpan, 0.0f, 1.0f);
+    }
+  }
+  return fade;
+}
+
 void build_guest_sprite(const world::ParticleEffectDef& d, const ShiftParticleState& gp,
-                        const ShiftParticleEmitterState& em, uint16_t t0, uint16_t t1,
+                        const ShiftParticleEmitterState& em, const ShiftFrameDesc& frame, uint16_t t0, uint16_t t1,
                         const std::array<float, 3>& eye_game, std::vector<KeyedSprite>& alpha_sorted,
-                        std::vector<world::ParticleSprite>& out_additive, uint32_t& rejected) {
+                        std::vector<world::ParticleSprite>& out_additive, uint32_t& rejected, uint32_t& expired) {
   if (!finite3(gp.pos) || !std::isfinite(gp.size_x) || !std::isfinite(gp.size_y) || !std::isfinite(gp.age_sec) ||
-      !std::isfinite(gp.lifetime_sec) || gp.lifetime_sec <= 1e-4f || gp.age_sec < 0.0f ||
-      gp.age_sec >= gp.lifetime_sec) {
+      !std::isfinite(gp.lifetime_sec) || gp.lifetime_sec <= 1e-4f || gp.age_sec < 0.0f) {
     ++rejected;
+    return;
+  }
+  if (gp.age_sec >= gp.lifetime_sec) {
+    ++expired;
     return;
   }
   const bool local = (em.flags & SHIFT_PARTICLE_EMITTER_LOCAL_SPACE) != 0u;
@@ -110,15 +147,26 @@ void build_guest_sprite(const world::ParticleEffectDef& d, const ShiftParticleSt
   const float dy = pos[1] - eye_game[1];
   const float dz = pos[2] - eye_game[2];
   const float dist2 = dx * dx + dy * dy + dz * dz;
+  const float cam_dist = std::sqrt(dist2);
   const float u = std::clamp(gp.age_sec / gp.lifetime_sec, 0.0f, 1.0f);
-  const auto rgba = eval_retail_rgba(d, u, std::sqrt(dist2));
+  auto rgba = eval_retail_rgba(d, u, cam_dist);
+  rgba[3] *= eval_fm3_car_sphere_fade(d, frame, pos, cam_dist);
   if (rgba[3] <= 0.004f) return;
 
   world::ParticleSprite sp{};
   sp.pos = pos;
   sp.vel = vel;
-  sp.size_x = std::max(std::fabs(gp.size_x), 0.015f);
-  sp.size_y = std::max(std::fabs(gp.size_y), 0.015f);
+  if (d.ext.is_line_particle) {
+    const float vlen = std::sqrt(vel[0] * vel[0] + vel[1] * vel[1] + vel[2] * vel[2]);
+    const float half_s = std::fabs(gp.size_x);
+    sp.size_x = std::clamp(half_s * 0.15f, 0.008f, 0.03f);
+    sp.size_y = std::max(std::min(vlen * half_s, d.ext.line_max_length), 0.02f);
+  } else {
+    // Retail CParticle +32/+34 & SParticleNew +60 store half-extent radius ([-1,+1] VS corners);
+    // particle.vert uses [-0.5,+0.5] corners, so full quad diameter = 2.0 * size_x/y.
+    sp.size_x = std::max(std::fabs(gp.size_x) * 2.0f, 0.015f);
+    sp.size_y = std::max(std::fabs(gp.size_y) * 2.0f, 0.015f);
+  }
   sp.spin_rad = std::isfinite(gp.rotation_rad) ? gp.rotation_rad : 0.0f;
   const bool is_soft =
       (d.shader_kind == world::ParticleShaderKind::kSoft || d.shader_kind == world::ParticleShaderKind::kAnimatedSoft ||
@@ -129,23 +177,28 @@ void build_guest_sprite(const world::ParticleEffectDef& d, const ShiftParticleSt
   sp.age_u = u;
   sp.light_influence = d.light_influence;
   sp.headlight_power = d.headlight_power;
-  sp.max_screen_size = std::clamp(d.max_screen_size, 0.06f, 0.85f);
+  sp.max_screen_size = std::max(d.max_screen_size, 0.01f);
   sp.frames_x = std::max(1, d.num_frames_x);
   sp.frames_y = std::max(1, d.num_frames_y);
   const int seed_i = std::max(0, int(std::isfinite(gp.rand_seed) ? gp.rand_seed : 0.0f));
   const int anim_row = (sp.frames_y > 1) ? (seed_i % sp.frames_y) : 0;
   const int grad_rows = std::max(1, d.num_gradient_rows);
   const int grad_row = (grad_rows > 1) ? (seed_i % grad_rows) : 0;
-  if (d.shader_kind == world::ParticleShaderKind::kAnimatedRowOnly ||
-      d.shader_kind == world::ParticleShaderKind::kAnimatedRowOnlyGradient ||
-      d.shader_kind == world::ParticleShaderKind::kAnimatedRowOnlySoft) {
-    const int col = int(u * float(sp.frames_x) * std::max(d.anim_rate, 0.5f)) % sp.frames_x;
-    sp.frame_index = anim_row * sp.frames_x + col;
-  } else {
-    const int total = sp.frames_x * sp.frames_y;
-    sp.frame_index = (total > 1) ? (int(u * float(total) * std::max(d.anim_rate, 0.5f)) % total) : 0;
-  }
-  sp.texture_slot = t0;
+  const bool row_only = (d.shader_kind == world::ParticleShaderKind::kAnimatedRowOnly ||
+                         d.shader_kind == world::ParticleShaderKind::kAnimatedRowOnlyGradient ||
+                         d.shader_kind == world::ParticleShaderKind::kAnimatedRowOnlySoft);
+  world::eval_retail_flipbook_frame(u, d.anim_rate, sp.frames_x, sp.frames_y, anim_row, row_only, sp.frame_index,
+                                    sp.ext.frame_index_next, sp.ext.frame_blend);
+  sp.ext.spec_scale = d.ext.specular_light_influence;
+  sp.ext.spec_power = d.ext.spec_light_power;
+  sp.ext.min_diffuse = d.ext.spec_light_min_dif;
+  sp.ext.force_edge_on_fade_off = d.ext.force_edge_on_fade_off;
+  sp.ext.facing_matches_velocity = d.ext.facing_matches_velocity;
+  sp.ext.untextured = d.ext.is_line_particle || (d.ext.is_fm3_classic && d.texture_name.empty());
+  sp.ext.apply_fog = d.ext.is_fm3_classic;
+  sp.ext.has_custom_uv_rect = d.ext.has_custom_uv_rect;
+  std::memcpy(sp.ext.custom_uv_rect, d.ext.custom_uv_rect, sizeof(sp.ext.custom_uv_rect));
+  sp.texture_slot = sp.ext.untextured ? 0u : t0;
   sp.use_gradient = (d.shader_kind == world::ParticleShaderKind::kGradient ||
                      d.shader_kind == world::ParticleShaderKind::kGradientSoft ||
                      d.shader_kind == world::ParticleShaderKind::kAnimatedGradient ||
@@ -217,8 +270,20 @@ void reconcile_guest_particles(const world::ParticleLibrary& lib, const ShiftFra
     } else {
       const std::string key = normalize_effect_key(em.effect_name, sizeof(em.effect_name));
       def = key.empty() ? nullptr : lib.find_effect(key);
+      if (!def && !key.empty()) {
+        for (const std::string& sub : world::resolve_composite_effect(&lib, key)) {
+          if (const auto* cdef = lib.find_effect(sub)) {
+            def = cdef;
+            break;
+          }
+        }
+      }
       if (!def && key.rfind("amb_ground_flare_", 0u) == 0u) {
         def = lib.find_effect("amb_ground_flare");
+      }
+      if (!def && key.size() > 8u && key.rfind("backfire", 0u) == 0u &&
+          std::all_of(key.begin() + 8, key.end(), [](unsigned char c) { return std::isdigit(c) != 0; })) {
+        def = lib.find_effect("backfire");
       }
       if (def_cache.size() > 512u) def_cache.clear();
       def_cache.emplace(std::string(raw_sv), def);
@@ -226,15 +291,18 @@ void reconcile_guest_particles(const world::ParticleLibrary& lib, const ShiftFra
     if (!def) {
       ++diag.unresolved_effect_count;
       const std::string key = normalize_effect_key(em.effect_name, sizeof(em.effect_name));
-      if (!key.empty()) diag.unresolved_effects.push_back(key);
+      if (!key.empty() && std::find(diag.unresolved_effects.begin(), diag.unresolved_effects.end(), key) ==
+                              diag.unresolved_effects.end()) {
+        diag.unresolved_effects.push_back(key);
+      }
       continue;
     }
     const uint16_t t0 = intern_tex_slot(def->texture_name, tex_slots, out_used_textures);
     const uint16_t t1 = intern_tex_slot(def->texture2_name, tex_slots, out_used_textures);
     const uint32_t end_p = std::min(frame.particle_count, em.first_particle + em.particle_count);
     for (uint32_t pi = em.first_particle; pi < end_p; ++pi) {
-      build_guest_sprite(*def, frame.particles[pi], em, t0, t1, eye_game, alpha_sorted, out_additive,
-                         diag.rejected_particle_count);
+      build_guest_sprite(*def, frame.particles[pi], em, frame, t0, t1, eye_game, alpha_sorted, out_additive,
+                         diag.rejected_particle_count, diag.expired_particle_count);
     }
   }
 
@@ -246,6 +314,83 @@ void reconcile_guest_particles(const world::ParticleLibrary& lib, const ShiftFra
   diag.emitted_alpha_count = uint32_t(out_alpha.size());
   diag.emitted_add_count = uint32_t(out_additive.size());
   if (out_diag) *out_diag = std::move(diag);
+}
+
+void emit_guest_backfire_pulses(const ShiftFrameDesc& frame, std::span<const std::array<float, 3>> player_exhaust_tips,
+                                world::ParticleSystem& sys) {
+  if (!frame.cars || frame.car_count == 0u) return;
+  const ShiftCarState& p0 = frame.cars[0];
+  const uint32_t max_cars =
+      std::min<uint32_t>(frame.car_count, static_cast<uint32_t>(world::SkidMarkSystem::kMaxSkidVehicles));
+  for (uint32_t ci = 0u; ci < max_cars; ++ci) {
+    const ShiftCarState& cs = frame.cars[ci];
+    if (cs.backfire_pulse == 0u) continue;
+    if (ci > 0u) {
+      const double dx = cs.position[0] - p0.position[0];
+      const double dz = cs.position[2] - p0.position[2];
+      if (dx * dx + dz * dz > 120.0 * 120.0) continue;
+    }
+    const drive::Quat q{cs.orientation_quat[0], cs.orientation_quat[1], cs.orientation_quat[2], cs.orientation_quat[3]};
+    const drive::Vec3 cfwd = drive::rotate(q, {0.0, 0.0, 1.0});
+    const drive::Vec3 cright = drive::rotate(q, {1.0, 0.0, 0.0});
+    const drive::Vec3 cup = drive::rotate(q, {0.0, 1.0, 0.0});
+    const std::array<float, 3> exhaust_dir{float(-cfwd.x), float(-cfwd.y) + 0.05f, float(-cfwd.z)};
+    const std::array<float, 3> car_vel{cs.velocity[0], cs.velocity[1], cs.velocity[2]};
+    if (ci == 0u && !player_exhaust_tips.empty()) {
+      const size_t n = std::min<size_t>(player_exhaust_tips.size(), 4u);
+      for (size_t ti = 0u; ti < n; ++ti) {
+        const drive::Vec3 tw = drive::rotate(q, {double(player_exhaust_tips[ti][0]), double(player_exhaust_tips[ti][1]),
+                                                 -double(player_exhaust_tips[ti][2])});
+        const std::array<float, 3> tip{float(cs.position[0] + tw.x), float(cs.position[1] + tw.y),
+                                       float(cs.position[2] + tw.z)};
+        sys.spawn_burst("backfire", tip, exhaust_dir, car_vel, 2, 1.4f);
+      }
+    } else {
+      const std::array<float, 3> tip{float(cs.position[0] - cfwd.x * 1.85 + cright.x * 0.40 - cup.x * 0.05),
+                                     float(cs.position[1] - cfwd.y * 1.85 + cright.y * 0.40 - cup.y * 0.05),
+                                     float(cs.position[2] - cfwd.z * 1.85 + cright.z * 0.40 - cup.z * 0.05)};
+      sys.spawn_burst("backfire", tip, exhaust_dir, car_vel, 2, 1.4f);
+    }
+  }
+}
+
+void append_aux_particle_sprites(const std::vector<world::ParticleSprite>& src,
+                                 const std::vector<std::string>& src_textures, std::vector<world::ParticleSprite>& dst,
+                                 std::vector<std::string>& dst_textures) {
+  if (src.empty()) return;
+  auto remap = [&](uint16_t slot) -> uint16_t {
+    if (slot == 0u || slot > src_textures.size()) return 0u;
+    const std::string& name = src_textures[slot - 1u];
+    for (size_t i = 0u; i < dst_textures.size(); ++i) {
+      if (dst_textures[i] == name) return uint16_t(i + 1u);
+    }
+    dst_textures.push_back(name);
+    return uint16_t(dst_textures.size());
+  };
+  dst.reserve(dst.size() + src.size());
+  for (world::ParticleSprite sp : src) {
+    sp.texture_slot = remap(sp.texture_slot);
+    sp.texture2_slot = remap(sp.texture2_slot);
+    dst.push_back(sp);
+  }
+}
+
+void reconcile_guest_and_aux_particles(const world::ParticleLibrary& lib, const ShiftFrameDesc& frame,
+                                       const std::array<float, 3>& eye_game, world::ParticleSystem& sys,
+                                       std::vector<world::ParticleSprite>& out_alpha,
+                                       std::vector<world::ParticleSprite>& out_additive,
+                                       std::vector<std::string>& out_used_textures, ParticleReconcileDiag* out_diag) {
+  reconcile_guest_particles(lib, frame, eye_game, out_alpha, out_additive, out_used_textures, out_diag);
+  if (sys.live_count() == 0u) return;
+  thread_local std::vector<world::ParticleSprite> aux_alpha;
+  thread_local std::vector<world::ParticleSprite> aux_add;
+  sys.build_sprites(eye_game, aux_alpha, aux_add);
+  append_aux_particle_sprites(aux_alpha, sys.used_textures(), out_alpha, out_used_textures);
+  append_aux_particle_sprites(aux_add, sys.used_textures(), out_additive, out_used_textures);
+  if (out_diag) {
+    out_diag->emitted_alpha_count = uint32_t(out_alpha.size());
+    out_diag->emitted_add_count = uint32_t(out_additive.size());
+  }
 }
 
 }  // namespace shift::forzatech_render

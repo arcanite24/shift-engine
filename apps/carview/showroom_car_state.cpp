@@ -286,11 +286,10 @@ void Showroom::add_model(const bake::Model& model, const std::vector<std::string
           model.role == Role::kCockpit && is_cabin_part && (technique == "badge" || technique == "reflector");
       if (is_cockpit_badge_or_refl) {
         klass = MaterialClass::kInterior;
-        d.lamp_channel = drive::LampChannel::kNone;
-        d.brake_lamp = false;
+        d.lamp_channel = drive::LampChannel::kNone, d.brake_lamp = false;
       }
-      const bool is_cp_solid =
-          klass == MaterialClass::kInterior && (technique == "cockpit_solid" || technique == "solid");
+      const bool is_cp_solid = klass == MaterialClass::kInterior &&
+                               is_flat_interior_technique(technique, shader_settings_.is_v11_shader_profile);
       std::string slot1 =
           is_cp_solid ? std::string() : (is_cockpit_badge_or_refl ? std::string("car:interior_lod0.xds") : s.slots[1]);
       if (slot1.empty()) {
@@ -705,9 +704,10 @@ void Showroom::add_model(const bake::Model& model, const std::vector<std::string
           submat_id = 25.0f;
         }
       } else if (klass == MaterialClass::kInterior) {
-        configure_interior_draw(technique, car_shader_overrides_, submat_id, d.push);
+        configure_interior_draw(technique, car_shader_overrides_, submat_id, d.push, &shader_settings_);
       } else if (klass == MaterialClass::kOpaque) {
-        configure_opaque_draw(technique, part_name_l, car_shader_overrides_, flags, submat_id, d.push);
+        configure_opaque_draw(technique, part_name_l, car_shader_overrides_, flags, submat_id, d.push,
+                              &shader_settings_);
       }
       d.push.params[0] = float(uint32_t(klass));
       d.push.params[1] = float(flags);
@@ -1576,67 +1576,6 @@ void Showroom::reset_paint_spec() {
     active_paint_params_ = shader_settings_.normal;
     sync_paint_shader_uniforms();
   }
-}
-
-bool Showroom::set_custom_livery(const uint8_t* data, uint32_t width, uint32_t height, std::string& error,
-                                 cars::bake::TextureFormat fmt, size_t byte_len) {
-  if (!data || width == 0 || height == 0 || !r_.device_) {
-    error = "invalid custom livery or renderer not initialized";
-    return false;
-  }
-  if (custom_livery_img_.image != VK_NULL_HANDLE || car_draws_ > 0u) r_.wait_idle();
-  if (custom_livery_img_.image != VK_NULL_HANDLE) r_.destroy_image(custom_livery_img_);
-
-  const size_t blk = size_t((width + 3u) / 4u) * size_t((height + 3u) / 4u);
-  const size_t expected = (fmt == bake::TextureFormat::kBc1)   ? (blk * 8u)
-                          : (fmt == bake::TextureFormat::kBc3) ? (blk * 16u)
-                                                               : (size_t(width) * height * 4u);
-  const size_t nbytes = (byte_len >= expected || byte_len == 0u) ? expected : 0u;
-  if (nbytes == 0u) return (error = "truncated custom livery payload", false);
-  bake::Texture tex;
-  tex.name = "@custom_livery";
-  tex.format = fmt;
-  tex.levels.push_back({width, height, std::vector<uint8_t>(data, data + nbytes)});
-  if (!upload_texture(&tex, true, custom_livery_img_, error)) return false;
-
-  std::set<uint32_t> updated_sets;
-  for (auto& d : draws_) {
-    if (MaterialClass(uint32_t(d.push.params[0] + 0.5f)) != MaterialClass::kPaint) continue;
-    d.push.params[1] = float(uint32_t(std::lround(d.push.params[1])) | kFlagLivery);
-    if (d.descriptor < material_sets_.size() && updated_sets.insert(d.descriptor).second) {
-      VkDescriptorImageInfo info{sampler_, custom_livery_img_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-      VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-      w.dstSet = material_sets_[d.descriptor], w.dstBinding = 2, w.descriptorCount = 1;
-      w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, w.pImageInfo = &info;
-      vkUpdateDescriptorSets(r_.device_, 1, &w, 0, nullptr);
-    }
-  }
-  custom_livery_active_ = true;
-  frame_.options[2] = 2.0f;
-  return true;
-}
-
-void Showroom::clear_custom_livery() {
-  if (!custom_livery_active_ && custom_livery_img_.image == VK_NULL_HANDLE) return;
-  if (r_.device_) r_.wait_idle();
-  std::set<uint32_t> updated_sets;
-  for (auto& d : draws_) {
-    if (MaterialClass(uint32_t(d.push.params[0] + 0.5f)) != MaterialClass::kPaint) continue;
-    uint32_t flags = uint32_t(std::lround(d.push.params[1]));
-    d.push.params[1] = float(d.has_stock_livery ? (flags | kFlagLivery) : (flags & ~kFlagLivery));
-    if (r_.device_ && d.descriptor < material_sets_.size() && updated_sets.insert(d.descriptor).second &&
-        d.textures[2] < gpu_textures_.size() && gpu_textures_[d.textures[2]].view != VK_NULL_HANDLE) {
-      VkDescriptorImageInfo info{sampler_, gpu_textures_[d.textures[2]].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-      VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-      w.dstSet = material_sets_[d.descriptor], w.dstBinding = 2, w.descriptorCount = 1;
-      w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, w.pImageInfo = &info;
-      vkUpdateDescriptorSets(r_.device_, 1, &w, 0, nullptr);
-    }
-  }
-  r_.destroy_image(custom_livery_img_);
-  custom_livery_img_ = {};
-  custom_livery_active_ = false;
-  frame_.options[2] = options_.livery_overlay ? 2.0f : 0.0f;
 }
 
 void Showroom::set_damage_state(const drive::CarDamageState& dmg) {

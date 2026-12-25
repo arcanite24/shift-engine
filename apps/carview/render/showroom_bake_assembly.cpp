@@ -73,6 +73,7 @@ bool is_part_hidden(const std::string& name, const std::set<std::string>& real, 
   if (options.all_variants) return false;
   const std::string n = lower_ascii(name);
   const cars::VisualSetup& vis = options.visual;
+  if (vis.show_roll_cage && (family_member(n) == "cagerace" || family_member(n) == "rollcagerace")) return false;
   if (vis.active) {
     const std::string member = family_member(n);
     if (!member.empty()) {
@@ -257,11 +258,10 @@ std::vector<std::string> collect_stand_in_parts(const bake::Model& body, const b
   std::vector<std::string> fill;
   for (const auto& n : stand_ins) {
     if (n == "wheel" || iends_with_ascii(n, "_mid") || iends_with_ascii(n, "_max")) continue;
-    const bool by_stock = (stock || options.visual.active) && !family_member(n).empty();
-    if (by_stock && is_part_hidden(n, real, options, stock, desired_exhaust)) continue;
+    const bool has_vis = stock || options.visual.active || options.visual.show_roll_cage;
+    const bool by_stock = has_vis && !family_member(n).empty();
+    if (has_vis && is_part_hidden(n, real, options, stock, desired_exhaust)) continue;
     if (!by_stock && iends_with_ascii(n, "race")) continue;
-    if (!by_stock && (stock || options.visual.active) && is_part_hidden(n, real, options, stock, desired_exhaust))
-      continue;
     const std::string stem = by_stock ? std::string() : variant_stem_of(n);
     if (!options.all_variants && !stem.empty() && stems_drawn.count(stem)) continue;
     for (const auto& e : exterior.parts) {

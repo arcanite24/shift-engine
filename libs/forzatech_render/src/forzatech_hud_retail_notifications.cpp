@@ -87,7 +87,7 @@ std::string format_notify_args(std::string_view fmt, std::initializer_list<std::
 }
 
 NotifyPayload resolve_notify_payload(const RetailHudAssetHost::State& st, const ShiftDrivingHudState& hud,
-                                     uint32_t frame_flags, bool has_notify) {
+                                     uint32_t frame_flags, bool has_notify, bool split_gear_hud) {
   NotifyPayload out;
   if (!has_notify) {
     out.title = hud.sponsor_name;
@@ -119,12 +119,12 @@ NotifyPayload resolve_notify_payload(const RetailHudAssetHost::State& st, const 
     const std::string pct_s = found_s + "%";
     if (auto loc_title = st.strings.resolve_in_table("Activities", "IDS_FlyerCollected")) {
       loc_title_str = format_notify_args(strip_non_arg_tags(*loc_title), {found_s, total_s});
-    } else {
+    } else if (!split_gear_hud) {
       loc_title_str = format_notify_args("{0}/{1} DISCOUNT SIGNS SMASHED", {found_s, total_s});
     }
     if (auto loc_msg = st.strings.resolve_in_table("Activities", "IDS_FlyerCollected_Message")) {
       loc_msg_str = format_notify_args(strip_non_arg_tags(*loc_msg), {pct_s});
-    } else {
+    } else if (!split_gear_hud) {
       loc_msg_str = format_notify_args("Total upgrades discount: {0}", {pct_s});
     }
   }
@@ -227,9 +227,9 @@ void bind_notify_tag(carview::SceneScreen& sc, const carview::SceneDraw& sd, int
 }
 
 void draw_combined_notification(RetailHudAssetHost::State& st, carview::SceneScreen& sc, carview::ui::List& l,
-                                const ShiftDrivingHudState& hud, uint32_t frame_flags, bool has_notify, float fw,
-                                float fh, float sc_val) {
-  const NotifyPayload p = resolve_notify_payload(st, hud, frame_flags, has_notify);
+                                const ShiftDrivingHudState& hud, uint32_t frame_flags, bool has_notify,
+                                bool split_gear_hud, float fw, float fh, float sc_val) {
+  const NotifyPayload p = resolve_notify_payload(st, hud, frame_flags, has_notify, split_gear_hud);
   if (p.title.empty()) return;
   if (p.use_timeline && (p.age < 0.0 || p.age >= p.life)) return;
 
@@ -428,7 +428,7 @@ void RetailHudAssetHost::draw_notifications_and_prompts(carview::ui::List& l, co
   const bool has_legacy_sponsor = !has_notify && (hud.sponsor_active != 0u && hud.sponsor_name[0] != '\0');
   if (!has_notify && !has_legacy_sponsor) return;
   if (carview::SceneScreen* notify_sc = acquire_hud_screen()) {
-    draw_combined_notification(*state_, *notify_sc, l, hud, frame_flags, has_notify, fw, fh, sc_val);
+    draw_combined_notification(*state_, *notify_sc, l, hud, frame_flags, has_notify, split_gear_hud_, fw, fh, sc_val);
   }
 }
 

@@ -3292,11 +3292,11 @@ void SmashableWorld::build_debris_mesh(std::vector<DebrisVertex>& out_tris) cons
       }
       continue;
     }
-
-    // Synthetic box fallback (only when no game disc .rmb.bin library was loaded, e.g. unit tests).
-    const float hx = b.half_extents[0] * scale;
-    const float hy = b.half_extents[1] * scale;
-    const float hz = b.half_extents[2] * scale;
+    if (b.external_authoritative) {
+      ++unresolved_external_debris_;
+      continue;
+    }
+    const float hx = b.half_extents[0] * scale, hy = b.half_extents[1] * scale, hz = b.half_extents[2] * scale;
 
     std::array<std::array<float, 3>, 8> wv{};
     for (int i = 0; i < 8; ++i) {

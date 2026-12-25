@@ -227,8 +227,9 @@ void assign_subsection_slots(cars::bake::Subsection& s, cars::bake::Role role, c
   if (s.material != cars::bake::MaterialClass::kGauge) s.slots[0] = "@atlas";
   switch (s.material) {
     case cars::bake::MaterialClass::kInterior:
-      if (t == "cockpit_solid" || t == "solid") {
-        // Retail cockpit_solid (#1064/#1190) uses flat shader albedo c156=0.047, not interior_lod0.xds.
+      if (t == "cockpit_solid" || t == "solid" || t == "cockpit_headliner" || t == "headliner" ||
+          t == "suede_headliner") {
+        // Retail cockpit_solid (#1064/#1190) and cockpit_headliner (#921/[343]) use flat shader albedo.
         s.slots[1].clear();
       } else if (t == "wood" || t == "cockpit_wood") {
         s.slots[1] = own.count("wood.xds") ? "car:wood.xds" : own_ref("interior_lod0.xds", "interior.xds");
@@ -513,16 +514,29 @@ void load_vfs_paint_settings(const VfsCarSource& src, const VfsCarSource& shared
     if (!source.read_member(member, bytes, vfs)) return {};
     return {reinterpret_cast<const char*>(bytes.data()), bytes.size()};
   };
+  auto read_shared_xml = [&](const std::string& member, std::string_view loose_fallback) -> std::string_view {
+    if (const std::string_view sv = read_xml(shared, member); !sv.empty()) return sv;
+    bytes.clear();
+    if (!loose_fallback.empty() && vfs.read_file(loose_fallback, bytes, nullptr) && !bytes.empty()) {
+      return {reinterpret_cast<const char*>(bytes.data()), bytes.size()};
+    }
+    return {};
+  };
   auto& settings = out.paint.settings;
-  if (cars::parse_shader_settings_xml(read_xml(shared, "ShaderSettings/Normal.xml"), settings.normal)) {
-    settings.metallic = settings.matte = settings.normal;
-    settings.gauge_emissive_scale = settings.normal.gauge_emissive_scale;
-    settings.loaded_from_xml = true;
+  if (const std::string_view normal_xml =
+          read_shared_xml("ShaderSettings/Normal.xml", "media/cars/shadersettings/normal.xml");
+      !normal_xml.empty()) {
+    if (cars::parse_shader_settings_xml(normal_xml, settings.normal)) {
+      settings.metallic = settings.matte = settings.normal;
+      settings.gauge_emissive_scale = settings.normal.gauge_emissive_scale;
+      settings.loaded_from_xml = true;
+    }
+    settings.loaded_from_xml |= cars::parse_normal_cockpit_settings_xml(normal_xml, settings);
   }
-  settings.loaded_from_xml |=
-      cars::parse_shader_settings_xml(read_xml(shared, "ShaderSettings/Metallic.xml"), settings.metallic);
-  settings.loaded_from_xml |=
-      cars::parse_shader_settings_xml(read_xml(shared, "ShaderSettings/Matte.xml"), settings.matte);
+  settings.loaded_from_xml |= cars::parse_shader_settings_xml(
+      read_shared_xml("ShaderSettings/Metallic.xml", "media/cars/shadersettings/metallic.xml"), settings.metallic);
+  settings.loaded_from_xml |= cars::parse_shader_settings_xml(
+      read_shared_xml("ShaderSettings/Matte.xml", "media/cars/shadersettings/matte.xml"), settings.matte);
 
   constexpr std::string_view prefix = "colorshadersettings";
   constexpr std::string_view suffix = ".xml";

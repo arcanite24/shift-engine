@@ -388,42 +388,7 @@ bool parse_vinyl_carbin(const std::vector<uint8_t>& data, VinylMesh& out, std::s
   return !out.indices.empty();
 }
 
-bool LiveryLibrary::open(const std::filesystem::path& livery_zip, std::string* error) {
-  archive_.reset();
-  vinyls_.clear();
-  decals_.clear();
-  cache_.clear();
-  archive_ = fh1::Archive::open(livery_zip, error);
-  if (!archive_) return false;
-  for (const auto& m : archive_->members()) {
-    const std::string ln = lower(m.name);
-    if (ln.rfind("vinyls/", 0) == 0 && ln.size() > 7 && ln.substr(ln.size() - 7) == ".carbin") {
-      vinyls_.push_back(m.name);
-    } else if (ln.rfind("decals/", 0) == 0 && ln.size() > 7 && ln.substr(ln.size() - 7) == ".carbin") {
-      decals_.push_back(m.name);
-    }
-  }
-  std::sort(vinyls_.begin(), vinyls_.end());
-  std::sort(decals_.begin(), decals_.end());
-  return !vinyls_.empty() || !decals_.empty();
-}
-
-const VinylMesh* LiveryLibrary::load_shape(const std::string& member_path, std::string* error) {
-  if (auto it = cache_.find(member_path); it != cache_.end()) return &it->second;
-  if (!archive_) {
-    if (error) *error = "Livery.zip not open";
-    return nullptr;
-  }
-  auto r = archive_->read(member_path);
-  if (!r.ok()) {
-    if (error) *error = member_path + ": " + r.error;
-    return nullptr;
-  }
-  VinylMesh mesh;
-  if (!parse_vinyl_carbin(r.data, mesh, error)) return nullptr;
-  auto [ins, _] = cache_.emplace(member_path, std::move(mesh));
-  return &ins->second;
-}
+// LiveryLibrary::open, open_from_vfs, and load_shape live in livery_vfs.cpp.
 
 namespace {
 

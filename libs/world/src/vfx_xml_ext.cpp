@@ -103,14 +103,88 @@ void parse_particle_effect_xml_ext(std::string_view xml, ParticleEffectDef& out)
   }
   if (const size_t p = find_ci_tag(xml, "specular_light_influence", 0); p != std::string_view::npos) {
     const auto t = slice_tag(xml, p);
+    out.ext.has_spec_light_influence = true;
     read_attr_float(t, "v.x", out.ext.specular_light_influence);
     read_attr_float(t, "value", out.ext.specular_light_influence);
+    read_attr_float(t, "v.y", out.ext.spec_light_power);
+    read_attr_float(t, "v.z", out.ext.spec_light_min_dif);
   }
+  const bool has_shader_type = (find_ci_tag(xml, "ParticleShaderType", 0) != std::string_view::npos);
+  const bool has_density = (find_ci_tag(xml, "Density", 0) != std::string_view::npos);
   if (const size_t p = find_ci_tag(xml, "ParticleType", 0); p != std::string_view::npos) {
     const auto t = slice_tag(xml, p);
     float fe = 0.0f;
     if (read_attr_float(t, "forceEdgeOnFadeOff", fe)) out.ext.force_edge_on_fade_off = (fe > 0.5f);
+    float fmv = 0.0f;
+    if (read_attr_float(t, "facingMatchesVelocity", fmv)) out.ext.facing_matches_velocity = (fmv > 0.5f);
+    std::string mode;
+    if (read_attr_str(t, "value", mode)) {
+      const std::string lo = shift::core::lower_ascii(mode);
+      if (lo == "line") {
+        out.ext.is_line_particle = true;
+        out.velocity_quad = true;
+        out.texture_name.clear();
+      } else if (lo == "quad" && !has_shader_type && out.ext.spin_axis_mode == 1u) {
+        // FM3 Glass1.xml uses Quad + SpinAxis="Random" for 3D tumbling shards, not velocity streaks.
+        out.velocity_quad = false;
+      }
+    }
+    if (const size_t ml = find_ci_tag(xml, "MaxLength", p); ml != std::string_view::npos) {
+      read_attr_float(slice_tag(xml, ml), "value", out.ext.line_max_length);
+      out.ext.line_max_length = std::max(out.ext.line_max_length, 0.01f);
+    }
+    const bool has_child_li = (find_ci_tag(xml, "light_influence", p) != std::string_view::npos);
+    if (!has_child_li) {
+      float scalar_li = 0.0f;
+      if (read_attr_float(t, "light_influence", scalar_li)) {
+        out.light_influence = {0.0f, 1.0f, 1.0f, std::clamp(scalar_li, 0.0f, 1.0f)};
+      } else if (!out.dynamic_lighting || out.ext.is_line_particle) {
+        out.light_influence = {0.0f, 0.0f, 0.0f, 0.0f};
+      }
+    }
   }
+  out.ext.has_rgb_mid = (find_ci_tag(xml, "RGBMid", 0) != std::string_view::npos);
+  if (!out.ext.has_rgb_mid) {
+    // 2-stop color ramp (FM3 DefaultTrack.xml effects omit <RGBMid>): linear lerp RGBStart -> RGBEnd.
+    for (int c = 0; c < 4; ++c) out.rgb_mid[c] = 0.5f * (out.rgb_start[c] + out.rgb_end[c]);
+    if (find_ci_tag(xml, "FadeInTo", 0) == std::string_view::npos) out.fade_in_to = 0.5f;
+    if (find_ci_tag(xml, "FadeOutFrom", 0) == std::string_view::npos) out.fade_out_from = 0.5f;
+  }
+  if (!has_shader_type && !has_density && !out.ext.has_rgb_mid) {
+    out.shader_kind = ParticleShaderKind::kDefault;
+  }
+}
+
+void eval_retail_flipbook_frame(float age_u, float anim_rate, int frames_x, int frames_y, int anim_row, bool row_only,
+                                int& out_frame0, int& out_frame1, float& out_blend) {
+  const int fx = std::max(1, frames_x);
+  const int fy = std::max(1, frames_y);
+  const int row = std::clamp(anim_row, 0, fy - 1);
+  const int count = row_only ? fx : (fx * fy);
+  if (count <= 1) {
+    out_frame0 = row_only ? (row * fx) : 0;
+    out_frame1 = out_frame0;
+    out_blend = 0.0f;
+    return;
+  }
+  const float u = std::clamp(age_u, 0.0f, 1.0f);
+  const float rate = std::max(anim_rate, 0.0f);
+  const float span = std::max(rate * float(count) - 1.0f, 0.0f);
+  const float frame_f = u * span;
+  const int base_i = std::max(0, int(std::floor(frame_f)));
+  const float frac = frame_f - float(base_i);
+  out_blend = std::clamp(frac * 5.0f - 4.0f, 0.0f, 1.0f);
+  int f0 = 0;
+  int f1 = 0;
+  if (rate <= 1.0f + 1e-4f) {
+    f0 = std::min(base_i, count - 1);
+    f1 = std::min(f0 + 1, count - 1);
+  } else {
+    f0 = base_i % count;
+    f1 = (f0 + 1) % count;
+  }
+  out_frame0 = row_only ? (row * fx + f0) : f0;
+  out_frame1 = row_only ? (row * fx + f1) : f1;
 }
 
 void apply_particle_xml_ext_forces(const ParticleEffectDef& def, float age, float life, float step_dt,

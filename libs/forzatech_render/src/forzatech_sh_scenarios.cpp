@@ -1,5 +1,6 @@
 // Runtime FH1 Spherical Harmonics (.sh) light-probe cache and renderscenarios.zip resolver.
 #include "forzatech_sh_scenarios.h"
+#include "forzatech_title_profile.h"
 #include "forzatech_transition_smoothing.h"
 
 #include <algorithm>
@@ -20,31 +21,17 @@ uint64_t bucket_key(int32_t bx, int32_t bz) {
   return (uint64_t(uint32_t(bx)) << 32) | uint64_t(uint32_t(bz));
 }
 
-void load_scenarios_from_archive(const std::shared_ptr<fh1::Archive>& ar, fh1::RenderScenarioTable& dst) {
-  if (!ar) return;
-  for (const auto& m : ar->members()) {
-    const std::string lo = shift::core::lower_ascii(m.name);
-    if (!lo.ends_with(".xml")) continue;
-    const auto rd = ar->read(m);
-    if (!rd.ok() || rd.data.empty()) continue;
-    const std::string stem = std::filesystem::path(m.name).stem().string();
-    const std::string_view xml(reinterpret_cast<const char*>(rd.data.data()), rd.data.size());
-    (void)dst.parse_xml_entry(stem, xml);
-  }
-}
-
 const char* select_retail_scenario(const ShiftFrameDesc& frame, const std::string& active_world) {
-  if (frame.is_showroom != 0u) {
+  const ShiftGameplayPhase phase = resolve_gameplay_phase(frame, frame.is_showroom != 0u);
+  if (phase == SHIFT_GAMEPLAY_PHASE_SHOWROOM) {
     if (active_world.find("autoshow") != std::string::npos || active_world.find("paintshop") != std::string::npos ||
         active_world.find("workshop") != std::string::npos) {
       return "UI_Homespace";
     }
     return "UI_Showroom";
   }
-  if (frame.camera_mode == 6u) return "PhotoMode";
-  if (frame.game_mode == 3u || frame.game_mode == 18u || frame.game_mode == 20u) {
-    return "Horizon_Race";
-  }
+  if (phase == SHIFT_GAMEPLAY_PHASE_PHOTO_MODE) return "PhotoMode";
+  if (phase == SHIFT_GAMEPLAY_PHASE_PRERACE_GRID || phase == SHIFT_GAMEPLAY_PHASE_RACING) return "Horizon_Race";
   if (frame.car_count >= 12u) return "12-Car_Race";
   if (frame.car_count >= 6u) return "8-Car_Race";
   return "1-Car_Race";
@@ -79,17 +66,9 @@ void ForzaTechShScenarios::stop_sh_worker() {
 }
 
 bool ForzaTechShScenarios::read_and_parse_sh_tile(size_t idx, fh1::ShProbeTile& out) const {
-  if (idx >= sh_members_.size()) return false;
+  if (idx >= sh_members_.size() || !vfs_bin_zip_ || sh_members_[idx].vfs_member.empty()) return false;
   std::vector<uint8_t> raw;
-  if (bin_archive_ && sh_members_[idx].member) {
-    const auto rd = bin_archive_->read(*sh_members_[idx].member);
-    if (!rd.ok()) return false;
-    raw = rd.data;
-  } else if (vfs_bin_zip_ && !sh_members_[idx].vfs_member.empty()) {
-    if (!vfs_bin_zip_->read_member(sh_members_[idx].vfs_member, raw) || raw.empty()) return false;
-  } else {
-    return false;
-  }
+  if (!vfs_bin_zip_->read_member(sh_members_[idx].vfs_member, raw) || raw.empty()) return false;
   return fh1::parse_sh_probe_tile(raw, out);
 }
 
@@ -158,29 +137,22 @@ void ForzaTechShScenarios::enqueue_sh_tile(size_t idx) {
   sh_cv_.notify_one();
 }
 
-void ForzaTechShScenarios::init(const std::filesystem::path& game_root, const std::string& world_name,
-                                const shift::vfs::VirtualFileSystem* vfs) {
-  std::error_code ec;
+void ForzaTechShScenarios::init(const shift::vfs::VirtualFileSystem& vfs, const std::string& world_name) {
   if (scenarios_.count() == 0u) {
-    const auto sc_zip = game_root / "media" / "renderscenarios.zip";
     std::string err;
-    if (std::filesystem::exists(sc_zip, ec)) {
-      load_scenarios_from_archive(fh1::Archive::open_shared(sc_zip, &err), scenarios_);
-    } else if (vfs) {
-      shift::vfs::StreamingZipArchive sz;
-      if (sz.open(*vfs, "media/renderscenarios.zip", &err)) {
-        for (const auto& name : sz.list_members_with_suffix(".xml")) {
-          std::vector<uint8_t> raw;
-          if (!sz.read_member(name, raw) || raw.empty()) continue;
-          const std::string stem = std::filesystem::path(name).stem().string();
-          const std::string_view xml(reinterpret_cast<const char*>(raw.data()), raw.size());
-          (void)scenarios_.parse_xml_entry(stem, xml);
-        }
+    shift::vfs::StreamingZipArchive sz;
+    if (sz.open(vfs, "media/renderscenarios.zip", &err)) {
+      for (const auto& name : sz.list_members_with_suffix(".xml")) {
+        std::vector<uint8_t> raw;
+        if (!sz.read_member(name, raw) || raw.empty()) continue;
+        const std::string stem = std::filesystem::path(name).stem().string();
+        const std::string_view xml(reinterpret_cast<const char*>(raw.data()), raw.size());
+        (void)scenarios_.parse_xml_entry(stem, xml);
       }
     }
   }
   const std::string wlow = shift::core::lower_ascii(world_name);
-  if (wlow == active_world_ && (bin_index_loaded_ || bin_archive_ || vfs_bin_zip_)) return;
+  if (wlow == active_world_ && (bin_index_loaded_ || vfs_bin_zip_)) return;
   stop_sh_worker();
   active_world_ = wlow;
   active_sh_ = {};
@@ -194,12 +166,10 @@ void ForzaTechShScenarios::init(const std::filesystem::path& game_root, const st
   tile_use_seq_.clear();
   failed_tiles_.clear();
   bucket_to_members_.clear();
-  bin_archive_.reset();
   vfs_bin_zip_.reset();
   // Defer opening bin.zip (2.8 GB / 230k members) until first prefetch_sync()/apply_frame()
   // so mount_content() never pays a second synchronous central-directory parse on boot.
-  pending_game_root_ = game_root;
-  pending_vfs_ = vfs;
+  pending_vfs_ = &vfs;
   bin_index_loaded_ = false;
   bin_index_started_ = false;
 }
@@ -207,44 +177,30 @@ void ForzaTechShScenarios::init(const std::filesystem::path& game_root, const st
 void ForzaTechShScenarios::start_bin_index_async() {
   if (bin_index_loaded_ || bin_index_started_ || active_world_.empty()) return;
   bin_index_started_ = true;
-  const std::filesystem::path game_root = pending_game_root_;
   const std::string world = active_world_;
   const shift::vfs::VirtualFileSystem* vfs = pending_vfs_;
-  bin_index_future_ = std::async(std::launch::async, [game_root, world, vfs]() -> PendingShIndex {
+  bin_index_future_ = std::async(std::launch::async, [world, vfs]() -> PendingShIndex {
     PendingShIndex out{};
-    auto register_sh = [&](std::string_view name, const fh1::ArchiveMember* m, std::string vfs_name) {
-      int32_t cx = 0, cz = 0;
-      bool is_world_m = false;
-      const bool ok = parse_sh_tile_world_xz(name, cx, cz, is_world_m);
-      const float wx = is_world_m ? float(cx) : (float(cx) * 128.0f + 64.0f);
-      const float wz = is_world_m ? float(cz) : (float(cz) * 128.0f + 64.0f);
-      const size_t idx = out.sh_members.size();
-      out.sh_members.push_back({wx, wz, m, std::move(vfs_name)});
-      if (ok) {
-        ++out.matched_sh_count;
-        const int32_t bx = int32_t(std::floor(wx / kShBucketMeters));
-        const int32_t bz = int32_t(std::floor(wz / kShBucketMeters));
-        out.bucket_to_members[bucket_key(bx, bz)].push_back(idx);
-      }
-    };
-    std::error_code ec;
-    const auto bin_zip = game_root / "media" / "tracks" / world / "bin.zip";
+    if (!vfs) return out;
+    auto sz = std::make_unique<shift::vfs::StreamingZipArchive>();
     std::string err;
-    if (!game_root.empty() && std::filesystem::exists(bin_zip, ec)) {
-      out.bin_archive = fh1::Archive::open_shared(bin_zip, &err);
-    }
-    if (out.bin_archive) {
-      for (const auto& m : out.bin_archive->members()) {
-        if (shift::core::lower_ascii(m.name).ends_with(".sh")) register_sh(m.name, &m, {});
+    if (sz->open(*vfs, "media/tracks/" + world + "/bin.zip", &err)) {
+      for (const auto& name : sz->list_members_with_suffix(".sh")) {
+        int32_t cx = 0, cz = 0;
+        bool is_world_m = false;
+        const bool ok = parse_sh_tile_world_xz(name, cx, cz, is_world_m);
+        const float wx = is_world_m ? float(cx) : (float(cx) * 128.0f + 64.0f);
+        const float wz = is_world_m ? float(cz) : (float(cz) * 128.0f + 64.0f);
+        const size_t idx = out.sh_members.size();
+        out.sh_members.push_back({wx, wz, name});
+        if (ok) {
+          ++out.matched_sh_count;
+          const int32_t bx = int32_t(std::floor(wx / kShBucketMeters));
+          const int32_t bz = int32_t(std::floor(wz / kShBucketMeters));
+          out.bucket_to_members[bucket_key(bx, bz)].push_back(idx);
+        }
       }
-      return out;
-    }
-    if (vfs) {
-      auto sz = std::make_unique<shift::vfs::StreamingZipArchive>();
-      if (sz->open(*vfs, "media/tracks/" + world + "/bin.zip", &err)) {
-        for (const auto& name : sz->list_members_with_suffix(".sh")) register_sh(name, nullptr, name);
-        out.vfs_bin_zip = std::move(sz);
-      }
+      out.vfs_bin_zip = std::move(sz);
     }
     return out;
   });
@@ -259,7 +215,6 @@ void ForzaTechShScenarios::poll_bin_index_async() {
   if (!bin_index_future_.valid()) return;
   if (bin_index_future_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
   PendingShIndex res = bin_index_future_.get();
-  bin_archive_ = std::move(res.bin_archive);
   vfs_bin_zip_ = std::move(res.vfs_bin_zip);
   sh_members_ = std::move(res.sh_members);
   bucket_to_members_ = std::move(res.bucket_to_members);
@@ -269,7 +224,7 @@ void ForzaTechShScenarios::poll_bin_index_async() {
 
 void ForzaTechShScenarios::prefetch_sync(float x, float z) {
   poll_bin_index_async();
-  if ((!bin_archive_ && !vfs_bin_zip_) || bucket_to_members_.empty()) return;
+  if (!vfs_bin_zip_ || bucket_to_members_.empty()) return;
   drain_ready_tiles();
   const int32_t bx = int32_t(std::floor(x / kShBucketMeters));
   const int32_t bz = int32_t(std::floor(z / kShBucketMeters));
@@ -300,7 +255,7 @@ void ForzaTechShScenarios::prefetch_sync(float x, float z) {
 }
 
 bool ForzaTechShScenarios::load_sh_probe_for(float x, float z, fh1::ShL1Rgb& out, float tod_hours) {
-  if ((!bin_archive_ && !vfs_bin_zip_) || bucket_to_members_.empty()) return false;
+  if (!vfs_bin_zip_ || bucket_to_members_.empty()) return false;
   drain_ready_tiles();
   const int32_t bx = int32_t(std::floor(x / kShBucketMeters));
   const int32_t bz = int32_t(std::floor(z / kShBucketMeters));

@@ -111,6 +111,7 @@ std::unique_ptr<Showroom> build_guest_car_sync(const GuestCloneRequest& req) {
   const bool host_max_lod = req.host && req.host->showroom() && req.host->showroom()->force_max_lod();
   opt.prefer_lod1 = !host_max_lod && !g.max_lod && g.model_lod < modern::LodQuality::kUltra;
   opt.game_root = req.game_root;
+  opt.visual.show_roll_cage = (req.upgrade_flags & 1u) != 0u;
   const VfsCarPaintScope paint_scope(opt, req.host, req.asset_index);
   std::string err;
   const auto& b = *req.bakes;
@@ -118,12 +119,19 @@ std::unique_ptr<Showroom> build_guest_car_sync(const GuestCloneRequest& req) {
     gs->skip_wait_idle_on_destroy();
     return nullptr;
   }
-  if (!opt.game_root.empty() && !req.media_name.empty()) {
+  if (!req.media_name.empty()) {
     std::string lamp_car = req.media_name;
     if (shift::core::iends_with_ascii(lamp_car, "_slod") && lamp_car.size() > 5u) {
       lamp_car.resize(lamp_car.size() - 5u);
     }
-    gs->load_car_lamps(opt.game_root, lamp_car);
+    if (req.vfs) {
+      gs->load_car_lamps_from_vfs(*req.vfs, lamp_car);
+    }
+#ifndef SHIFT_FORZATECH_RENDER_EXPORTS
+    else if (!opt.game_root.empty()) {
+      gs->load_car_lamps(opt.game_root, lamp_car);
+    }
+#endif
   }
   if (req.has_custom_livery && !req.custom_livery_rgba.empty()) {
     std::string lerr;

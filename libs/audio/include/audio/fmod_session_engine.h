@@ -26,6 +26,7 @@ class VirtualFileSystem;
 }
 
 namespace audio {
+class MultiTitleMusicDirector;
 
 struct SessionWheelFrame {
   float slip_ratio = 0.0f;
@@ -101,6 +102,7 @@ class FmodSessionEngine {
 
   bool swap_car(const std::string& car_media, const CarAudioUpgrades& upgrades, double idle_rpm, double redline_rpm,
                 std::string* note = nullptr);
+  bool set_world(std::string_view world_name, std::string_view ribbon_name, const std::array<float, 3>& spawn_pos);
   bool set_other_car_engine(uint32_t car_id, const std::string& car_media, double idle_rpm, double redline_rpm);
 
   void push_vehicle_frame(const SessionVehicleFrame& frame);
@@ -112,6 +114,9 @@ class FmodSessionEngine {
   bool muted() const { return muted_.load(std::memory_order_acquire); }
   bool active() const { return active_.load(std::memory_order_acquire); }
   bool has_native_radio() const { return radio_ != nullptr; }
+  bool has_soundtrack() const { return soundtrack_track_count() > 0u; }
+  size_t soundtrack_track_count() const;
+  int fm3_music_layer() const { return fm3_music_layer_; }
   bool has_vo_player() const { return has_vo_; }
   bool has_satnav() const { return has_satnav_; }
   std::string active_car_media() const { return active_car_media_; }
@@ -201,6 +206,10 @@ class FmodSessionEngine {
   static constexpr size_t kBiomeCount = static_cast<size_t>(AmbienceBiome::kCount);
 
   void init_native_radio_and_vo(bool wait_for_sfx_decode);
+  bool load_radio_with_lst_fallback(std::string_view lang);
+  void init_fh2_location_radio_emitters(RadioPlayer& rp) const;
+  bool load_fm3_soundtrack(std::string_view world_name);
+  void load_fm3_ribbon_acoustics();
   void load_world_acoustics(const std::filesystem::path& root, const std::filesystem::path& cache_dir,
                             const std::array<float, 3>& spawn_pos);
   bool load_engine_player(const std::string& car_media, const CarAudioUpgrades& upgrades, double idle_rpm,
@@ -210,6 +219,7 @@ class FmodSessionEngine {
   void flush_pending_telemetry_locked();
   bool mix_quad_ambience(float* out_interleaved, size_t frames);
   bool mix_radio_music(float* out_interleaved, size_t frames);
+  bool mix_soundtrack_music(float* out_interleaved, size_t frames);
   bool mix_radio_vo(float* out_interleaved, size_t frames);
   void record_tap_frames(const float* stereo, size_t frames);
   std::string format_station_display_name(std::string_view raw_name) const;
@@ -221,6 +231,8 @@ class FmodSessionEngine {
   AudioTitleDescriptor desc_{};
   RadioData radio_data_;
   std::unique_ptr<Radio> radio_;
+  std::unique_ptr<MultiTitleMusicDirector> soundtrack_;
+  int fm3_music_layer_ = 0;
   int off_station_idx_ = -1;
   int last_music_station_ = 0;
   bool has_vo_ = false;

@@ -80,6 +80,9 @@ layout(set = 0, binding = 0) uniform Frame {
   vec4 track_lightmap_params;  // x lm_scale, y lm_bias, z ao_floor, w sh_blend [0..1]
   highp vec4 fog_scatter_range;  // x FogSunScatterStartDistance, y RampupDistance, z c213.y lm_gain, w c213.z em_gain
   vec4 emissive_switch;          // x c213.x SwitchOnLights threshold [-1..1], y auth_lighting_active
+  vec4 fm3_road_spec1;           // PS c223: RoadSpec, RoadSpec2, RoadSkid, RoadSkid2
+  vec4 fm3_road_spec2;           // PS c224: RoadGloss, RoadGloss2, DarkPoint, LightPoint
+  vec4 fm3_sky_params;           // x c222.x SkyScale, y c249.y TimeGain.y, z c249.w TimeGain.w, w active (>0.5)
 } frame;
 layout(set = 0, binding = 1) uniform samplerCube environment;
 layout(set = 0, binding = 2) uniform sampler2DArrayShadow shadow_map;
@@ -635,6 +638,13 @@ vec3 eval_cockpit_mfd(vec2 muv) {
 // Match world_frag.glsl ToD atmospheric distance fog + altitude fade + Mie sun in-scattering
 // (SKY_AND_TOD.md §4) so distant rivals and highway traffic match terrain fog identically.
 vec3 apply_car_haze_dir(vec3 colour, highp float d, vec3 view_dir, vec3 up, vec3 sun, float alpha_w, bool is_additive) {
+  if (frame.sun_color.w >= 0.0 && frame.fog_params.w < -0.5) {
+    // Retail FM3 linear-clamped c241 fog (verified live CrownJewel Draw #618 VS+PS).
+    highp float raw = (d - frame.fog_color.w) * frame.fog_params.x + frame.fog_params.y;
+    float fog_amt = float(clamp(max(raw, 0.0), 0.0, frame.fog_params.z));
+    if (is_additive) return colour * (1.0 - fog_amt);
+    return mix(colour, frame.fog_color.rgb * alpha_w, fog_amt);
+  }
   if (d < 12.0) return colour;
   float fog_amt = 0.0;
   vec3 fog_col = vec3(0.50, 0.56, 0.64);

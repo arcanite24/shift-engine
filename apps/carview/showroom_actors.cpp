@@ -1094,14 +1094,14 @@ void Showroom::set_showcase_mesh(const std::vector<ShowcaseVertex>& tris) {
   ++showcase_buf_.ver;
 }
 
-bool Showroom::load_driver_assets() {
-  if (guest_ || !r_.device_ || options_.game_root.empty()) return false;
+bool Showroom::load_driver_assets(const std::filesystem::path& override_zip) {
+  if (guest_ || !r_.device_ || (override_zip.empty() && options_.game_root.empty())) return false;
   driver_assets_tried_ = true;
   driver_assets_loaded_ = false;
-
   std::error_code ec;
-  std::filesystem::path zip_path = cars::mods::resolve(options_.game_root / "media" / "cars" / "Driver.zip");
-  if (!std::filesystem::exists(zip_path, ec)) {
+  std::filesystem::path zip_path =
+      !override_zip.empty() ? override_zip : cars::mods::resolve(options_.game_root / "media" / "cars" / "Driver.zip");
+  if (override_zip.empty() && !std::filesystem::exists(zip_path, ec)) {
     zip_path = cars::mods::resolve(options_.game_root / "media" / "cars" / "driver.zip");
   }
   if (!std::filesystem::exists(zip_path, ec)) return false;
@@ -1337,7 +1337,7 @@ void Showroom::record_driver_draw(VkCommandBuffer cmd) {
                          sizeof pc, &pc);
       vkCmdDraw(cmd, main_verts, 1, ranges.main_first, 0);
     }
-    if (band_verts > 0 && !cockpit_camera_active_) {
+    if (band_verts > 0) {
       // Draw Horizon wristband (`DriverWristBand.skinbin`) with vertex-lit tier tinting.
       if (use_tex) {
         const VkDescriptorSet wsets[2] = {frame_set_, world_white_set_};

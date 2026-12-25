@@ -190,7 +190,8 @@ ParityManifestInput collect_manifest_input(const ShiftRenderContext& ctx) {
     std::memcpy(in.sh_l1_g, sf.sh_l1_g, sizeof(in.sh_l1_g));
     std::memcpy(in.sh_l1_b, sf.sh_l1_b, sizeof(in.sh_l1_b));
   }
-  const auto& sdir = ctx.has_tod ? ctx.tod_state.sun_dir : ctx.sky_sample.sun_direction;
+  const auto& sdir =
+      (ctx.has_tod || ctx.tod_state.auth_lighting_active) ? ctx.tod_state.sun_dir : ctx.sky_sample.sun_direction;
   in.sun_dir[0] = sdir[0];
   in.sun_dir[1] = sdir[1];
   in.sun_dir[2] = sdir[2];
@@ -224,6 +225,8 @@ ParityManifestInput collect_manifest_input(const ShiftRenderContext& ctx) {
   in.live_particles = ctx.world_life.live_particle_count();
   in.particle_unresolved_effects = ctx.world_life.particle_unresolved_effects();
   in.particle_rejected_count = ctx.world_life.particle_rejected_count();
+  in.particle_expired_count = ctx.world_life.particle_expired_count();
+  in.particle_unresolved_names = ctx.world_life.particle_unresolved_names();
   in.skid_segments = ctx.world_life.skid_segment_count();
   in.active_debris = ctx.world_life.active_debris_count();
   in.broken_props = ctx.world_life.broken_prop_count();

@@ -15,50 +15,8 @@
 
 namespace carview {
 
-void Showroom::load_car_lamps(const std::filesystem::path& game_root, const std::string& car) {
-  lamp_points_.clear();
-  lamp_colors_ = drive::LampColorTable{};
-  if (game_root.empty() || car.empty()) return;
-  cars::Folder folder;
-  if (!open_disc_car_folder(game_root, car, folder)) return;
-  for (const auto& name : folder.names()) {
-    const std::string ml = lower(name);
-    const size_t slash = ml.find_last_of("/\\");
-    const std::string base = (slash == std::string::npos) ? ml : ml.substr(slash + 1);
-    // CAR-06: Match only the car's base ShaderSettings.xml so Color/Rim/BrakeShaderSettings XMLs
-    // never pollute the exterior lamp color/intensity table.
-    if (base == "shadersettings.xml") {
-      std::vector<uint8_t> data;
-      if (folder.read(name, data, nullptr)) {
-        const std::string xml(reinterpret_cast<const char*>(data.data()), data.size());
-        lamp_colors_.load_shader_settings_xml(xml);
-      }
-    } else if (ends_with(ml, ".carbin") && base.rfind("stripped_", 0) != 0 &&
-               ml.find("_cockpit") == std::string::npos && ml.find("_lod0") == std::string::npos &&
-               ml.find("_damage") == std::string::npos && lamp_points_.empty()) {
-      std::vector<uint8_t> data;
-      if (folder.read(name, data, nullptr)) {
-        auto pts = fh1::parse_carbin_lamp_points(data);
-        if (!pts.empty()) lamp_points_ = std::move(pts);
-      }
-    }
-  }
-  if (lamp_points_.empty()) {
-    for (const auto& name : folder.names()) {
-      const std::string ml = lower(name);
-      if (ends_with(ml, ".carbin")) {
-        std::vector<uint8_t> data;
-        if (folder.read(name, data, nullptr)) {
-          auto pts = fh1::parse_carbin_lamp_points(data);
-          if (!pts.empty()) {
-            lamp_points_ = std::move(pts);
-            break;
-          }
-        }
-      }
-    }
-  }
-}
+// Showroom::load_car_lamps (disc-folder path) lives in titles/fh1/fh1_disc_car_cache.cpp;
+// Showroom::load_car_lamps_from_vfs lives in render/showroom_vfs_lamps.cpp.
 
 void Showroom::update_frame_cookie_descriptor() {
   if (!r_.device_ || !headlight_cookie_.view) return;
@@ -547,21 +505,10 @@ void Showroom::record_lights_before(VkCommandBuffer cmd) {
     if (build_beam(rfb, c.inst->car->lamp_points_, c.inst->lamps, hl.beams[beam_count])) ++beam_count;
   }
   // Gate road spotlight projection by dusk/night/tunnel darkness (never in high or golden-hour sun).
-  const float sun_y = tod_active_ ? tod_state_.sun_dir[1] : 0.5f;
-  const bool high_sun_day = (sun_y > 0.07f) && (night_factor < 0.05f) && (tunnel_blend_ < 0.15f);
-  const float dusk_fade = tod_active_ ? std::clamp((0.07f - sun_y) / 0.06f, 0.0f, 1.0f) : 0.0f;
-  float tod_gate = 0.0f;
-  if (!high_sun_day && tod_active_ && drive::CarLampState::tod_requests_headlamps(double(tod_state_.tod_sec))) {
-    const float morning_t = (tod_state_.tod_sec >= 28920.0f && tod_state_.tod_sec < 29400.0f)
-                                ? std::clamp((29400.0f - tod_state_.tod_sec) / 480.0f, 0.0f, 1.0f)
-                                : 1.0f;
-    tod_gate = 0.85f * morning_t * std::max(night_factor, dusk_fade);
-  }
-  const float full_gate = (!high_sun_day && lamp_vectors_.dynamic_lights_2[1] > 0.5f)
-                              ? (0.45f * std::max({night_factor, tunnel_blend_, dusk_fade}))
-                              : 0.0f;
-  const float raw_gate = std::max({night_factor, tunnel_blend_, tod_gate, full_gate});
-  const float beam_gate = high_sun_day ? 0.0f : std::clamp(raw_gate, 0.0f, 1.0f);
+  const bool tod_lamps = tod_active_ && drive::CarLampState::tod_requests_headlamps(double(tod_state_.tod_sec));
+  const float beam_gate = eval_projected_headlight_beam_gate(
+      frame_.emissive_switch[1] > 0.5f, frame_.emissive_switch[0], night_factor, tunnel_blend_, tod_active_,
+      tod_state_.sun_dir[1], tod_state_.tod_sec, tod_lamps, lamp_vectors_.dynamic_lights_2[1] > 0.5f);
   hl.count_night[0] = float(beam_count);
   hl.count_night[1] = beam_gate;
   hl.count_night[2] = tod_real_time_;
@@ -658,12 +605,6 @@ void Showroom::record_lights_before(VkCommandBuffer cmd) {
                              : (0.16f * night_factor);
       push_dyn_light(0.0f, 0.74f, rear_z + (brk_on ? 0.65f : 0.55f), brk_on ? 3.2f : 2.8f, 0.36f * g, 0.02f * g,
                      0.01f * g, brk_on ? 0.45f : 0.35f);
-    }
-    // 3) Active player reverse lamp spill light.
-    if (draw_car_ && lamp_vectors_.dynamic_lights_amount[1] > 0.05f) {
-      const float rev = std::clamp(lamp_vectors_.dynamic_lights_amount[1], 0.0f, 1.0f);
-      const float gain = rev * (0.35f + 0.65f * night_factor);
-      push_dyn_light(0.0f, 0.72f, rear_z + 0.35f, 5.5f, 1.55f * gain, 1.50f * gain, 1.38f * gain, 1.0f);
     }
     frame_.dyn_light_meta[0] = float(dyn_light_count);
   }

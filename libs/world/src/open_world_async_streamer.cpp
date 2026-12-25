@@ -319,7 +319,7 @@ void process_pvsz_legacy_objects(const fh1::PvszZone& old_z, bool allow_props, c
 
 void collect_pgeo_tile_instances(const fh1::PgeoTile& tile, const ft360::PvsObjectTable& pvs_table, double focus_x,
                                  double focus_z, double prop_rad, int active_route,
-                                 const std::vector<uint32_t>* hidden_oids, PgeoBillboardCollector& bb,
+                                 const std::vector<uint32_t>* /*hidden_oids*/, PgeoBillboardCollector& bb,
                                  PvszStreamWork& pvs_work, const ResolvePgeoNameFn& resolve_pgeo_name,
                                  StreamedPgeoExtras& extras) {
   const bool visible_route = !tile.routes_u16.empty()
@@ -343,7 +343,6 @@ void collect_pgeo_tile_instances(const fh1::PgeoTile& tile, const ft360::PvsObje
   const double td2 = dx * dx + dz * dz;
   if (td2 <= 2600.0 * 2600.0) bb.append_tile(tile, pvs_table, focus_x, focus_z, 2600.0);
   if (td2 > prop_rad * prop_rad) return;
-
   for (const auto& grp : tile.groups) {
     if (grp.model_record >= tile.models.size() || grp.instances.empty()) continue;
     const auto& mr = tile.models[grp.model_record];
@@ -352,12 +351,13 @@ void collect_pgeo_tile_instances(const fh1::PgeoTile& tile, const ft360::PvsObje
     for (const auto& inst : grp.instances) {
       const fh1::Placement pl = fh1::pgeo_placement(inst);
       for (uint32_t oid : *lod_ids) {
-        if (oid >= pvs_table.objects.size() || !pvs_object_allows_main_view(pvs_table.objects[oid]) ||
-            OpenWorldStreamCache::is_oid_hidden(hidden_oids, oid))
-          continue;
+        if (oid >= pvs_table.objects.size() || !pvs_object_allows_main_view(pvs_table.objects[oid])) continue;
+        // Kind-7 .pgeo prototypes are hidden in static PVS (CPVSManager w0 & 1); keep ungrouped trees visible.
+        const size_t n0 = pvs_work.placed_items.size();
         pvs_work.placed_dedup.try_add(pvs_table, pvs_table.objects[oid].member, oid, double(inst.translation[0]),
                                       double(inst.translation[1]), double(inst.translation[2]), focus_x, focus_z,
                                       prop_rad, pl, pvs_work.placed_items);
+        if (!tile.has_routes && pvs_work.placed_items.size() > n0) pvs_work.placed_items.back().oid = 0xFFFFFFFFu;
       }
     }
   }

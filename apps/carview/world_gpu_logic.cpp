@@ -355,10 +355,14 @@ size_t apply_hide_sphere(HiddenSphereRec& hs, const std::vector<uint64_t>& keys,
   std::vector<std::array<float, 3>> matched_origins;
   bool origin_hit = false;
 
+  auto spatial_ok = [](const PropSpan& sp) -> bool {
+    const float ex = sp.bmax[0] - sp.bmin[0], ey = sp.bmax[1] - sp.bmin[1], ez = sp.bmax[2] - sp.bmin[2];
+    return sp.index_count <= 9000u && std::max(ex, ez) <= 14.0f && ey <= 24.0f;
+  };
   visit_overlapping_draws(draw_bounds, by_draw_key, keys, hs.pos, pad_xz, pad_y_lo, pad_y_hi, lookup_index_base,
                           [&](std::vector<PropSpan>& spans, uint32_t idx_base) {
                             for (auto& sp : spans) {
-                              if (!member_matches(hs.rmb_member_filter, sp.rmb_member)) continue;
+                              if (!spatial_ok(sp) || !member_matches(hs.rmb_member_filter, sp.rmb_member)) continue;
                               if (!prop_span_matches_origin(sp, hs.pos, hs.radius, hs.wide_origin || hs.persistent))
                                 continue;
                               origin_hit = true;
@@ -377,7 +381,7 @@ size_t apply_hide_sphere(HiddenSphereRec& hs, const std::vector<uint64_t>& keys,
         draw_bounds, by_draw_key, keys, hs.pos, pad_xz + 2.0f, pad_y_lo, pad_y_hi, lookup_index_base,
         [&](std::vector<PropSpan>& spans, uint32_t idx_base) {
           for (auto& sp : spans) {
-            if (sp.hidden) continue;
+            if (sp.hidden || !spatial_ok(sp)) continue;
             if (!member_matches(hs.rmb_member_filter, sp.rmb_member)) continue;
             if (!prop_span_matches_colocated_compact(sp, hs.pos) && !span_matches_any_origin(sp, matched_origins))
               continue;
@@ -396,7 +400,7 @@ size_t apply_hide_sphere(HiddenSphereRec& hs, const std::vector<uint64_t>& keys,
   visit_overlapping_draws(draw_bounds, by_draw_key, keys, hs.pos, pad_xz, pad_y_lo, pad_y_hi, lookup_index_base,
                           [&](std::vector<PropSpan>& spans, uint32_t idx_base) {
                             for (auto& sp : spans) {
-                              if (!member_matches(hs.rmb_member_filter, sp.rmb_member)) continue;
+                              if (!spatial_ok(sp) || !member_matches(hs.rmb_member_filter, sp.rmb_member)) continue;
                               if (sp.hidden || !prop_span_matches_aabb_fallback(sp, hs.pos, 0.85f)) continue;
                               sp.hidden = true;
                               hs.used_aabb_fallback = true;
@@ -411,7 +415,7 @@ size_t apply_hide_sphere(HiddenSphereRec& hs, const std::vector<uint64_t>& keys,
   visit_overlapping_draws(draw_bounds, by_draw_key, keys, hs.pos, prop_pad_xz, pad_y_lo + 10.0f, pad_y_hi,
                           lookup_index_base, [&](std::vector<PropSpan>& spans, uint32_t idx_base) {
                             for (auto& sp : spans) {
-                              if (!member_matches(hs.rmb_member_filter, sp.rmb_member)) continue;
+                              if (!spatial_ok(sp) || !member_matches(hs.rmb_member_filter, sp.rmb_member)) continue;
                               if (sp.hidden || !span_matches_any_origin(sp, fb_origins)) continue;
                               sp.hidden = true;
                               queue_zero(idx_base + sp.rel_index_offset, sp.index_count);

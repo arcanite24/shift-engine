@@ -366,6 +366,10 @@ void main() {
     l_prev = clamp(l_prev, 1e-4, 16.0);
     highp float alpha = clamp(p.mode.w, 0.0, 1.0);
     highp float l_adapt = clamp(mix(l_prev, l_frame, alpha), 1e-4, 16.0);
+    if (alpha < 0.999) {
+      // Bound per-frame exposure jump to +/-0.25 EV (2^-0.25 .. 2^+0.25) so camera cuts stay smooth.
+      l_adapt = clamp(l_adapt, l_prev * 0.8408964, l_prev * 1.1892071);
+    }
     out_color = vec4(l_adapt, l_frame, 0.0, 1.0);
     return;
   }

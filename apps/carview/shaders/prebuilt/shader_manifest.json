@@ -21,8 +21,8 @@
     "point_list_allowed": false
   },
   "summary": {
-    "total_shader_files": 63,
-    "entry_shaders": 59,
+    "total_shader_files": 65,
+    "entry_shaders": 61,
     "shared_headers": 4,
     "wgsl_shaders": 45,
     "max_push_constant_bytes_observed": 128,
@@ -31,9 +31,9 @@
     "bindless_shaders": 6,
     "ray_query_shaders": 7,
     "bda_shaders": 0,
-    "vulkan_1_3_ready": 59,
-    "metal_3_ready": 59,
-    "dx12_sm_6_6_ready": 59
+    "vulkan_1_3_ready": 61,
+    "metal_3_ready": 61,
+    "dx12_sm_6_6_ready": 61
   },
   "headers": [
     {
@@ -46,21 +46,21 @@
     {
       "name": "showroom_frag.glsl",
       "kind": "header",
-      "lines": 2109,
+      "lines": 419,
       "uses_bda": false,
       "notes": []
     },
     {
       "name": "world_frag.glsl",
       "kind": "header",
-      "lines": 2065,
+      "lines": 162,
       "uses_bda": false,
       "notes": []
     },
     {
       "name": "world_vert.glsl",
       "kind": "header",
-      "lines": 555,
+      "lines": 574,
       "uses_bda": false,
       "notes": []
     }
@@ -73,10 +73,16 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 11220,
+      "spirv_bytes": 16296,
       "local_size": null,
       "push_constant_bytes": 128,
-      "spec_constants": [],
+      "spec_constants": [
+        {
+          "id": 0,
+          "name": "kLinearOut",
+          "default": false
+        }
+      ],
       "bindings": [
         {
           "set": 0,
@@ -128,10 +134,16 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 4928,
+      "spirv_bytes": 7072,
       "local_size": null,
       "push_constant_bytes": 128,
-      "spec_constants": [],
+      "spec_constants": [
+        {
+          "id": 0,
+          "name": "kLinearOut",
+          "default": false
+        }
+      ],
       "bindings": [
         {
           "set": 0,
@@ -635,6 +647,94 @@
       "notes": []
     },
     {
+      "name": "hiz_gen_r32.comp",
+      "source": "apps/carview/shaders/hiz_gen_r32.comp",
+      "prebuilt_spv": "apps/carview/shaders/prebuilt/hiz_gen_r32.comp.spv",
+      "stage": "compute",
+      "entry_point": "main",
+      "spirv_version": "1.6",
+      "spirv_bytes": 14164,
+      "local_size": [
+        16,
+        16,
+        1
+      ],
+      "push_constant_bytes": 24,
+      "spec_constants": [],
+      "bindings": [
+        {
+          "set": 0,
+          "binding": 0,
+          "type": "combined_image_sampler",
+          "count": 1,
+          "name": "set0_b0",
+          "dim": "2D"
+        },
+        {
+          "set": 0,
+          "binding": 1,
+          "type": "storage_image",
+          "count": 1,
+          "name": "set0_b1",
+          "dim": "2D",
+          "readonly": false
+        },
+        {
+          "set": 0,
+          "binding": 2,
+          "type": "storage_image",
+          "count": 1,
+          "name": "set0_b2",
+          "dim": "2D",
+          "readonly": false
+        },
+        {
+          "set": 0,
+          "binding": 3,
+          "type": "storage_image",
+          "count": 1,
+          "name": "set0_b3",
+          "dim": "2D",
+          "readonly": false
+        },
+        {
+          "set": 0,
+          "binding": 4,
+          "type": "storage_image",
+          "count": 1,
+          "name": "set0_b4",
+          "dim": "2D",
+          "readonly": false
+        },
+        {
+          "set": 0,
+          "binding": 5,
+          "type": "storage_image",
+          "count": 1,
+          "name": "set0_b5",
+          "dim": "2D",
+          "readonly": false
+        }
+      ],
+      "vertex_inputs": [],
+      "capabilities": [
+        "Shader"
+      ],
+      "uses_point_size": false,
+      "uses_point_coord": false,
+      "uses_instance_index": false,
+      "uses_frag_coord": false,
+      "uses_bda": false,
+      "uses_ray_query": false,
+      "uses_bindless": false,
+      "readiness": {
+        "vulkan_1_3": true,
+        "metal_3_msl_3_1": true,
+        "dx12_hlsl_sm_6_6": true
+      },
+      "notes": []
+    },
+    {
       "name": "inspector_preview.frag",
       "source": "apps/carview/shaders/inspector_preview.frag",
       "prebuilt_spv": "apps/carview/shaders/prebuilt/inspector_preview.frag.spv",
@@ -789,7 +889,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 19584,
+      "spirv_bytes": 21668,
       "local_size": null,
       "push_constant_bytes": 48,
       "spec_constants": [
@@ -850,6 +950,14 @@
           "count": 1,
           "name": "set1_b1",
           "dim": "2D"
+        },
+        {
+          "set": 1,
+          "binding": 2,
+          "type": "combined_image_sampler",
+          "count": 1,
+          "name": "set1_b2",
+          "dim": "2D"
         }
       ],
       "vertex_inputs": [],
@@ -878,7 +986,7 @@
       "stage": "vertex",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 6732,
+      "spirv_bytes": 7864,
       "local_size": null,
       "push_constant_bytes": 0,
       "spec_constants": [],
@@ -915,6 +1023,14 @@
         {
           "location": 5,
           "name": "in_loc5"
+        },
+        {
+          "location": 6,
+          "name": "in_loc6"
+        },
+        {
+          "location": 7,
+          "name": "in_loc7"
         }
       ],
       "capabilities": [
@@ -943,7 +1059,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 100408,
+      "spirv_bytes": 98504,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -992,14 +1108,6 @@
           "count": 1,
           "name": "set0_b2",
           "dim": "3D"
-        },
-        {
-          "set": 0,
-          "binding": 3,
-          "type": "combined_image_sampler",
-          "count": 1,
-          "name": "set0_b3",
-          "dim": "2D"
         },
         {
           "set": 0,
@@ -1103,6 +1211,54 @@
       "push_constant_bytes": 0,
       "spec_constants": [],
       "bindings": [],
+      "vertex_inputs": [],
+      "capabilities": [
+        "Shader"
+      ],
+      "uses_point_size": false,
+      "uses_point_coord": false,
+      "uses_instance_index": false,
+      "uses_frag_coord": false,
+      "uses_bda": false,
+      "uses_ray_query": false,
+      "uses_bindless": false,
+      "readiness": {
+        "vulkan_1_3": true,
+        "metal_3_msl_3_1": true,
+        "dx12_hlsl_sm_6_6": true
+      },
+      "notes": [
+        "SPIRV-Cross emits flip_vert_y=true for Metal/DX12 clip-space Y parity"
+      ]
+    },
+    {
+      "name": "post_composite.vert",
+      "source": "apps/carview/shaders/post_composite.vert",
+      "prebuilt_spv": "apps/carview/shaders/prebuilt/post_composite.vert.spv",
+      "stage": "vertex",
+      "entry_point": "main",
+      "spirv_version": "1.6",
+      "spirv_bytes": 6092,
+      "local_size": null,
+      "push_constant_bytes": 128,
+      "spec_constants": [],
+      "bindings": [
+        {
+          "set": 0,
+          "binding": 3,
+          "type": "combined_image_sampler",
+          "count": 1,
+          "name": "set0_b3",
+          "dim": "2D"
+        },
+        {
+          "set": 0,
+          "binding": 5,
+          "type": "uniform_buffer",
+          "count": 1,
+          "name": "set0_b5"
+        }
+      ],
       "vertex_inputs": [],
       "capabilities": [
         "Shader"
@@ -2053,7 +2209,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 1184,
+      "spirv_bytes": 1280,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [],
@@ -2093,7 +2249,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 218620,
+      "spirv_bytes": 230548,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -2377,7 +2533,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 184252,
+      "spirv_bytes": 193332,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -2577,9 +2733,9 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 16132,
+      "spirv_bytes": 1604,
       "local_size": null,
-      "push_constant_bytes": 96,
+      "push_constant_bytes": 0,
       "spec_constants": [
         {
           "id": 0,
@@ -2588,36 +2744,6 @@
         }
       ],
       "bindings": [
-        {
-          "set": 0,
-          "binding": 0,
-          "type": "uniform_buffer",
-          "count": 1,
-          "name": "set0_b0"
-        },
-        {
-          "set": 0,
-          "binding": 2,
-          "type": "combined_image_sampler",
-          "count": 1,
-          "name": "set0_b2",
-          "dim": "2D"
-        },
-        {
-          "set": 0,
-          "binding": 3,
-          "type": "combined_image_sampler",
-          "count": 1,
-          "name": "set0_b3",
-          "dim": "2D"
-        },
-        {
-          "set": 0,
-          "binding": 4,
-          "type": "uniform_buffer",
-          "count": 1,
-          "name": "set0_b4"
-        },
         {
           "set": 1,
           "binding": 0,
@@ -2710,13 +2836,18 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 29036,
+      "spirv_bytes": 32792,
       "local_size": null,
       "push_constant_bytes": 0,
       "spec_constants": [
         {
           "id": 0,
           "name": "kLinearOut",
+          "default": false
+        },
+        {
+          "id": 2,
+          "name": "kMobileFast",
           "default": false
         }
       ],
@@ -3164,7 +3295,7 @@
       "stage": "compute",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 4080,
+      "spirv_bytes": 4128,
       "local_size": [
         64,
         1,
@@ -3674,7 +3805,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 245208,
+      "spirv_bytes": 286704,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -3691,6 +3822,11 @@
         {
           "id": 3,
           "name": "kEnablePcss",
+          "default": true
+        },
+        {
+          "id": 4,
+          "name": "kEnableHexTiling",
           "default": true
         },
         {
@@ -3873,7 +4009,7 @@
       "stage": "vertex",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 32476,
+      "spirv_bytes": 33824,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -3883,9 +4019,24 @@
           "default": false
         },
         {
+          "id": 2,
+          "name": "kMobileFast",
+          "default": false
+        },
+        {
           "id": 7,
           "name": "kWorldPassMode",
           "default": 0
+        },
+        {
+          "id": 10,
+          "name": "kCarPassMode",
+          "default": false
+        },
+        {
+          "id": 11,
+          "name": "kDriveMode",
+          "default": false
         }
       ],
       "bindings": [
@@ -3961,7 +4112,7 @@
       "stage": "compute",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 13140,
+      "spirv_bytes": 19904,
       "local_size": [
         64,
         1,
@@ -4045,7 +4196,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 250228,
+      "spirv_bytes": 291656,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -4062,6 +4213,11 @@
         {
           "id": 3,
           "name": "kEnablePcss",
+          "default": true
+        },
+        {
+          "id": 4,
+          "name": "kEnableHexTiling",
           "default": true
         },
         {
@@ -4212,7 +4368,7 @@
       "stage": "vertex",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 34488,
+      "spirv_bytes": 36348,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -4222,9 +4378,24 @@
           "default": false
         },
         {
+          "id": 2,
+          "name": "kMobileFast",
+          "default": false
+        },
+        {
           "id": 7,
           "name": "kWorldPassMode",
           "default": 0
+        },
+        {
+          "id": 10,
+          "name": "kCarPassMode",
+          "default": false
+        },
+        {
+          "id": 11,
+          "name": "kDriveMode",
+          "default": false
         }
       ],
       "bindings": [
@@ -4309,7 +4480,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 106704,
+      "spirv_bytes": 149300,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -4413,6 +4584,14 @@
           "count": 1,
           "name": "set0_b12",
           "readonly": true
+        },
+        {
+          "set": 0,
+          "binding": 13,
+          "type": "combined_image_sampler",
+          "count": 4,
+          "name": "set0_b13",
+          "dim": "Cube"
         },
         {
           "set": 1,
@@ -4472,7 +4651,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 102904,
+      "spirv_bytes": 146040,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -4576,6 +4755,14 @@
           "count": 1,
           "name": "set0_b12",
           "readonly": true
+        },
+        {
+          "set": 0,
+          "binding": 13,
+          "type": "combined_image_sampler",
+          "count": 4,
+          "name": "set0_b13",
+          "dim": "Cube"
         },
         {
           "set": 1,
@@ -4667,7 +4854,7 @@
       "stage": "vertex",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 9636,
+      "spirv_bytes": 10028,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [],

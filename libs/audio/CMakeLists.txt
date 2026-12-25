@@ -3,6 +3,7 @@ add_library(shift_audio STATIC
   src/vfs_audio_bridge.cpp
   src/audio_title_descriptor.cpp
   src/fmod_session_engine.cpp
+  src/fmod_session_multititle.cpp
   src/fmod_session_radio.cpp
   src/engine_sound.cpp
   src/fsb4.cpp

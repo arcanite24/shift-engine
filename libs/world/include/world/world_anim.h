@@ -473,6 +473,7 @@ class AnimatedWorldSystem {
   void reset_frame_cache() { frame_cache_ = SpectatorFrameCache{}; }
 
  private:
+  friend struct AnimatedWorldVfsAccess;
   struct CachedSpectatorGround {
     float y = 0.0f;
     bool valid = false;
@@ -498,8 +499,7 @@ class AnimatedWorldSystem {
     std::vector<CrowdCluster> crowds;
     std::vector<AnimatedWorldPlacement> pgeo_placements;
 
-    // Cached per-spectator & per-cell grass/prop ground heights & prebuilt catalog lookup pools
-    // (eliminates ~800/frame CPU BVH raycasts while auto-invalidating on world swap / Ground* change).
+    // Cached per-spectator/grass ground heights & prebuilt catalog lookup pools.
     mutable std::mutex cache_mutex;
     mutable const drive::Ground* cached_ground_ptr = nullptr;
     mutable std::vector<std::vector<CachedSpectatorGround>> crowd_ground_cache;

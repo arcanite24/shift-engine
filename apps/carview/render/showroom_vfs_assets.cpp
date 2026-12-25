@@ -13,6 +13,7 @@
 #include "shift/core/string_utils.h"
 #include "shift/vfs/vfs.h"
 #include "showroom.h"
+#include "world/vfx_vfs_loader.h"
 
 namespace carview {
 namespace {
@@ -209,46 +210,72 @@ bool upload_carlights_from_vfs(Showroom& sr, const shift::vfs::VirtualFileSystem
 
 void load_car_lamps_from_vfs(Showroom& sr, const shift::vfs::VirtualFileSystem& vfs, std::string_view car_media) {
   if (car_media.empty()) return;
-  std::string car_lo = shift::core::lower_ascii(car_media);
-  std::string base_lo = car_lo;
-  if (shift::core::iends_with_ascii(base_lo, "_slod") && base_lo.size() > 5u) {
-    base_lo.resize(base_lo.size() - 5u);
-  }
+  sr.load_car_lamps_from_vfs(vfs, std::string(car_media));
+}
 
-  ScopedTempDir tmp("shift_vfs_carlamps");
-  const fs::path staged_zip = tmp.root / "media" / "cars" / (car_lo + ".zip");
-  const std::array<std::string, 4> zip_candidates = {
-      "media/cars/" + car_lo + ".zip",
-      "media/cars/" + base_lo + ".zip",
-      "cars/" + car_lo + ".zip",
-      "cars/" + base_lo + ".zip",
+bool load_driver_assets_from_vfs(Showroom& sr, const shift::vfs::VirtualFileSystem& vfs) {
+  std::vector<uint8_t> zip_bytes;
+  if (vfs.read_file("media/cars/driver.zip", zip_bytes, nullptr) && !zip_bytes.empty()) {
+    ScopedTempDir tmp("shift_vfs_driver");
+    const fs::path zip_path = tmp.root / "Driver.zip";
+    return write_binary_file(zip_path, zip_bytes) && sr.load_driver_assets(zip_path);
+  }
+  if (vfs.read_file("cars/driver.zip", zip_bytes, nullptr) && !zip_bytes.empty()) {
+    ScopedTempDir tmp("shift_vfs_driver");
+    const fs::path zip_path = tmp.root / "Driver.zip";
+    return write_binary_file(zip_path, zip_bytes) && sr.load_driver_assets(zip_path);
+  }
+  // FM3 loose retail driver assets: media/cars/driver/driver.skinbin + driver.xds.
+  std::vector<uint8_t> skin_bytes;
+  std::vector<uint8_t> tex_bytes;
+  if (!vfs.read_file("media/cars/driver/driver.skinbin", skin_bytes, nullptr) || skin_bytes.empty()) {
+    return false;
+  }
+  if (!vfs.read_file("media/cars/driver/driver.xds", tex_bytes, nullptr) || tex_bytes.empty()) {
+    (void)vfs.read_file("media/cars/shared/driver.xds", tex_bytes, nullptr);
+  }
+  std::vector<std::pair<std::string, std::vector<uint8_t>>> entries;
+  entries.emplace_back("Driver01.skinbin", std::move(skin_bytes));
+  if (!tex_bytes.empty()) entries.emplace_back("Driver01_D.xds", std::move(tex_bytes));
+  ScopedTempDir tmp("shift_vfs_driver_loose");
+  const fs::path zip_path = tmp.root / "Driver.zip";
+  return write_store_zip(zip_path, entries) && sr.load_driver_assets(zip_path);
+}
+
+namespace {
+std::atomic<const shift::vfs::VirtualFileSystem*> g_active_vfx_vfs{nullptr};
+}
+
+void set_active_vfx_vfs(const shift::vfs::VirtualFileSystem* vfs) {
+  g_active_vfx_vfs.store(vfs, std::memory_order_release);
+}
+
+bool load_retail_treadmark_from_vfs(const shift::vfs::VirtualFileSystem& vfs, fh1::RgbaImage& out) {
+  static constexpr std::array<const char*, 3> kTreadPaths = {
+      "media/tracks/treadmark.xds",
+      "media/treadmark.dds",
+      "media/tracks/treadmark.dds",
   };
   std::vector<uint8_t> bytes;
-  for (const auto& vp : zip_candidates) {
-    if (vfs.read_file(vp, bytes, nullptr) && !bytes.empty()) {
-      if (write_binary_file(staged_zip, bytes)) {
-        sr.load_car_lamps(tmp.root, car_lo);
-      }
-      return;
+  for (const char* vp : kTreadPaths) {
+    if (vfs.read_file(vp, bytes, nullptr) && !bytes.empty() && world::decode_image_bytes_to_rgba(bytes, vp, out) &&
+        out.width >= 32u && out.height >= 32u) {
+      return true;
     }
   }
+  shift::vfs::StreamingZipArchive szip;
+  std::string member;
+  if (szip.open(vfs, "media/cars/shared.zip", nullptr) && szip.find_by_basename("treadmark.xds", member) &&
+      szip.read_member(member, bytes, nullptr) && !bytes.empty() &&
+      world::decode_image_bytes_to_rgba(bytes, member, out) && out.width >= 32u && out.height >= 32u) {
+    return true;
+  }
+  return false;
+}
 
-  // Fallback for unpacked/loose VFS car directories: pack .carbin + ShaderSettings.xml into a store ZIP.
-  std::vector<std::pair<std::string, std::vector<uint8_t>>> loose_entries;
-  const std::string dir_prefix = "media/cars/" + base_lo;
-  for (const auto& vp : vfs.list_files(dir_prefix)) {
-    const size_t slash = vp.find_last_of('/');
-    const std::string leaf = (slash == std::string::npos) ? vp : vp.substr(slash + 1u);
-    const std::string lo_leaf = shift::core::lower_ascii(leaf);
-    if (lo_leaf != "shadersettings.xml" && !shift::core::iends_with_ascii(lo_leaf, ".carbin")) continue;
-    bytes.clear();
-    if (vfs.read_file(vp, bytes, nullptr) && !bytes.empty()) {
-      loose_entries.emplace_back(leaf, std::move(bytes));
-    }
-  }
-  if (!loose_entries.empty() && write_store_zip(staged_zip, loose_entries)) {
-    sr.load_car_lamps(tmp.root, car_lo);
-  }
+bool load_active_vfs_treadmark(fh1::RgbaImage& out) {
+  const auto* vfs = g_active_vfx_vfs.load(std::memory_order_acquire);
+  return vfs != nullptr && load_retail_treadmark_from_vfs(*vfs, out);
 }
 
 }  // namespace carview

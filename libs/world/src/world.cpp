@@ -733,7 +733,7 @@ bool decal_effect(const std::string& e) {
 
 Blend effect_blend(const std::string& e) {
   auto starts = [&](const char* prefix) { return e.rfind(prefix, 0) == 0; };
-  if (starts("DIFF_GLOW") || starts("ADD_") || starts("LIGHT_POLLUTION")) return Blend::kAdditive;
+  if (starts("DIFF_GLOW") || starts("ADD_") || starts("FLARE_") || starts("LIGHT_POLLUTION")) return Blend::kAdditive;
   if ((starts("H_ROAD") && (e.find("_BLEND") != std::string::npos || e.find("_ALPHA") != std::string::npos)) ||
       starts("H_VBLND_DECAL") || (starts("H_VBLND") && e.find("_OPAC") != std::string::npos) || is_water_effect(e))
     return Blend::kAlpha;

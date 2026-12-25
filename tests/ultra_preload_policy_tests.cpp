@@ -483,7 +483,9 @@ void test_slice4_prerace_rivals_and_driver_zip() {
   const std::string actors_src = read_repo_file("apps/carview/showroom_actors.cpp");
   const std::string host_src = read_repo_file("apps/carview/render/scene_host.cpp");
   const std::string anim_src = read_repo_file("libs/world/src/world_anim.cpp");
-  const std::string ctx_src = read_repo_file("libs/forzatech_render/src/forzatech_render_context.cpp");
+  const std::string ctx_src = read_repo_file("libs/forzatech_render/src/forzatech_render_context.cpp") + "\n" +
+                              read_repo_file("libs/forzatech_render/src/forzatech_car_bridge.cpp") + "\n" +
+                              read_repo_file("libs/forzatech_render/src/forzatech_render_mount.cpp");
   std::string reason;
   CHECK(audit_slice4_prerace_rivals_sources(actors_src, host_src, anim_src, ctx_src, &reason));
 

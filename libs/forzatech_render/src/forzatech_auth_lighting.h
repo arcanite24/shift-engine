@@ -5,13 +5,20 @@
 #include <string_view>
 
 #include "shift/forzatech_render_hud_types.h"
+#include "world/sky_lighting.h"
 #include "world/tod.h"
+#include "world/world_backend.h"
 
 namespace shift::forzatech_render {
 
 // Validates and applies a live guest lighting/fog constant block onto TodState.
 // Returns true and sets tod.auth_lighting_active = true when all fields are valid and finite.
 bool apply_guest_auth_lighting(const ShiftAuthLightingState& src, world::TodState& tod);
+
+// Seeds a circuit-track TodState from static sky + TrackSettings lighting, then applies
+// live guest AUTH_LIGHTING constants (used on !has_tod titles such as FM3 circuits/studios).
+bool apply_circuit_guest_auth_lighting(const ShiftAuthLightingState& src, const world::SkyLightingSample& sky,
+                                       const world::CircuitTrackLighting* track_lighting, world::TodState& tod);
 
 // Evaluates retail world atmospheric fog (transmittance + fog color) matching WORLD_FOG_VS.
 struct RetailWorldFogResult {

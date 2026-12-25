@@ -95,7 +95,10 @@ AnimatedPgeoCategory classify_pgeo_name(const std::string& low_name) {
   if (low_name.find("planebanner") != std::string::npos || low_name.find("biplane") != std::string::npos ||
       low_name.find("plane") != std::string::npos || low_name.find("helicopter") != std::string::npos ||
       low_name.find("mustang") != std::string::npos || low_name.find("p51") != std::string::npos ||
-      low_name.find("timed_event") != std::string::npos || low_name.find("blimp") != std::string::npos) {
+      low_name.find("timed_event") != std::string::npos || low_name.find("blimp") != std::string::npos ||
+      low_name.find("red_arrow") != std::string::npos || low_name.find("redarrow") != std::string::npos ||
+      low_name.find("crop_duster") != std::string::npos || low_name.find("aircraft") != std::string::npos ||
+      low_name.find("jet") != std::string::npos) {
     return AnimatedPgeoCategory::kAircraft;
   }
   if (low_name.find("traffic") != std::string::npos) return AnimatedPgeoCategory::kTrafficLight;
@@ -529,6 +532,13 @@ struct Kind4AsyncState {
   std::vector<Kind4ScanEntry> found;
   bool in_flight = false;
   bool merged = false;
+  ~Kind4AsyncState() {
+    allow_start.store(false, std::memory_order_release);
+    stop.store(true, std::memory_order_release);
+    // On abnormal process exit (e.g. Windows DLL_PROCESS_DETACH without shutdown),
+    // detach rather than join to avoid loader-lock deadlocks and std::terminate.
+    if (worker.joinable()) worker.detach();
+  }
 };
 
 std::string normalize_kind4_key(std::string_view name) {

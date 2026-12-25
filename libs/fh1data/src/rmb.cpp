@@ -339,7 +339,7 @@ RmbVertexLayout rmb_vertex_layout(const std::string& e, uint32_t stride) {
   };
   const bool has_norm = e.find("_NORM") != std::string::npos || e.find("_NM1") != std::string::npos;
   const bool has_lm_ao = e.find("_LM") != std::string::npos || e.find("_AO") != std::string::npos;
-  if (stride == 24 && e == "ADD_DIFF_OPAC_RGBA") {
+  if (stride == 24 && (e == "ADD_DIFF_OPAC_RGBA" || e == "FLARE_DIFF_OPAC_RGBA")) {
     l.colour = 12, l.texcoord = {16, 20, -1};
   } else if (stride == 24 && starts("BUNTING_")) {
     l.normal = 12, l.texcoord = {16, -1, -1}, l.colour = 20;
@@ -377,8 +377,24 @@ RmbVertexLayout rmb_vertex_layout(const std::string& e, uint32_t stride) {
     l.normal = 12, l.texcoord = {16, -1, -1}, l.colour = 20;
   } else if (stride == 28 && starts("DIFF_") && e.find("_VERT") != std::string::npos) {
     l.normal = 12, l.colour = 16, l.texcoord = {20, 24, -1};
-  } else if (stride == 32 && starts("DIFF_") && has_norm) {
+  } else if (stride == 24 && starts("BARR_") && e.find("_NOLM") != std::string::npos) {
+    // Retail barr_shad_diff_spec_nolm_1.fxobj VS: POSITION0, NORMAL0, TEXCOORD0, COLOR0 (24B).
+    l.normal = 12, l.texcoord = {16, -1, -1}, l.colour = 20;
+  } else if (stride == 28 && starts("BARR_") && e.find("_OVRLY") != std::string::npos) {
+    // Retail barr_shad_diff_spec_ovrly_nolm_1.fxobj VS: POSITION0, NORMAL0, TEXCOORD1(Skid)@16, TEXCOORD0(Diff)@20, COLOR0@24.
+    l.normal = 12, l.texcoord = {20, 16, -1}, l.colour = 24;
+  } else if (stride == 32 && starts("BARR_") && has_norm && e.find("_NOLM") != std::string::npos) {
+    l.normal = 12, l.texcoord = {16, -1, -1}, l.colour = 20, l.tangent = 24;
+  } else if (stride == 36 && starts("BARR_") && has_norm && e.find("_NOLM") != std::string::npos) {
+    l.normal = 12, l.texcoord = {16, 20, -1}, l.colour = 24, l.tangent = 28;
+  } else if (stride == 32 && (starts("DIFF_") || starts("BARR_") || starts("RDDET_")) && has_norm) {
     l.normal = 12, l.texcoord = {16, 20, -1}, l.tangent = 24;
+  } else if (stride == 32 && starts("ROAD_BLND_DIFF_SPEC_3")) {
+    // Retail road_blnd_diff_spec_3.fxobj VS: POSITION0, NORMAL0, TEXCOORD0 (Road), TEXCOORD1 (Skids+LM), TANGENT0, BINORMAL0.
+    l.normal = 12, l.texcoord = {16, 20, -1}, l.tangent = 24;
+  } else if (stride == 32 && starts("TERR_BLND_SPEC_VCLR_MIX_3")) {
+    // Retail terr_blnd_spec_vclr_mix_3.fxobj VS: POSITION0, NORMAL0, COLOR0@16, TEXCOORD0@20, TEXCOORD2(LM)@24, TEXCOORD1(Splat)@28.
+    l.normal = 12, l.colour = 16, l.texcoord = {20, 28, 24};
   } else if (stride == 32 && starts("TERR_") && e.find("_VCLR") != std::string::npos) {
     l.normal = 12, l.texcoord = {16, 24, 28}, l.colour = 20;
   } else if ((stride == 32 || stride == 36) &&
@@ -395,9 +411,11 @@ RmbVertexLayout rmb_vertex_layout(const std::string& e, uint32_t stride) {
   } else {
     // Explicit .fxobj-verified effect family layouts (no blind fallback for unknown effects).
     const bool known_family =
-        starts("H_") || starts("TREE_") || starts("DIFF_") || starts("ANIM_") || starts("BUNTING_") ||
-        starts("LAKE_") || starts("SEA_") || starts("ADD_") || starts("ROAD_") || starts("SHLDR_") ||
-        starts("RDEDG_") || starts("TERR_") || starts("SHADOW") || starts("SKY") || starts("DECAL") ||
+        starts("H_") || starts("TREE_") || starts("TREECARD_") || starts("BUSH_") || starts("DIFF_") ||
+        starts("ANIM_") || starts("BUNTING_") || starts("LAKE_") || starts("SEA_") || starts("OCEAN_") ||
+        starts("ADD_") || starts("FLARE_") || starts("ROAD_") || starts("SHLDR_") || starts("RDEDG_") ||
+        starts("RDLINE_") || starts("RDDET_") || starts("BARR_") || starts("CHAIN_") || starts("SIGN_") ||
+        starts("CLR_") || starts("VERT_") || starts("TERR_") || starts("SHADOW") || starts("SKY") || starts("DECAL") ||
         starts("GLASS") || starts("WATER") || starts("ENV_") || starts("LIGHT") || starts("SOLID") || starts("BASIC") ||
         starts("COLOR") || starts("VERTEX") || starts("ALPHA") || starts("CROWD") || starts("FOLIAGE") ||
         starts("GRASS") || starts("RIVER") || starts("TRACK_") || starts("FESTIVAL") || starts("UNDERGROUND");

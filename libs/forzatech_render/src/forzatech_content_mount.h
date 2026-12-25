@@ -178,22 +178,27 @@ inline void apply_fm3_catalog_overlays(const shift::vfs::VirtualFileSystem& vfs,
 inline void mount_dlc_entry(shift::vfs::VirtualFileSystem& vfs, const std::filesystem::path& entry, int32_t& pri) {
   std::error_code ec;
   if (std::filesystem::is_directory(entry, ec)) {
+    size_t unpacked_pkgs = 0u;
+    (void)shift::vfs::mount_disc2_stfs_directory_or_iso(vfs, entry, shift::vfs::MountPriority::kDisc2 + pri,
+                                                        &unpacked_pkgs, nullptr);
+    if (unpacked_pkgs > 0u) {
+      pri += int32_t(unpacked_pkgs);
+      return;
+    }
     if (auto dm = shift::vfs::DirectoryMount::open(entry, nullptr)) {
       vfs.mount(std::move(dm), shift::vfs::MountLayer::kDlc, pri++, "");
     }
     return;
   }
   if (!std::filesystem::is_regular_file(entry, ec)) return;
-  if (auto stfs = shift::vfs::StfsMount::open(entry, nullptr)) {
-    vfs.mount(stfs, shift::vfs::MountLayer::kDlc, pri++);
-    for (const auto& rel : stfs->list_files("media/dlczips")) {
-      if (shift::core::iends_with_ascii(rel, ".zip")) {
-        if (auto nz = shift::vfs::NestedZipMount::open(stfs, rel, nullptr)) {
-          vfs.mount(std::move(nz), shift::vfs::MountLayer::kDlc, pri++);
-        }
-      }
-    }
-  } else if (shift::core::iends_with_ascii(entry.filename().string(), ".zip")) {
+  size_t stfs_pkgs = 0u;
+  if (shift::vfs::mount_disc2_stfs_directory_or_iso(vfs, entry, shift::vfs::MountPriority::kDisc2 + pri, &stfs_pkgs,
+                                                    nullptr) &&
+      stfs_pkgs > 0u) {
+    pri += int32_t(stfs_pkgs);
+    return;
+  }
+  if (shift::core::iends_with_ascii(entry.filename().string(), ".zip")) {
     if (auto zm = shift::vfs::ZipArchiveMount::open(entry, nullptr)) {
       vfs.mount(std::move(zm), shift::vfs::MountLayer::kDlc, pri++);
     }
@@ -202,7 +207,7 @@ inline void mount_dlc_entry(shift::vfs::VirtualFileSystem& vfs, const std::files
 
 inline bool mount_forzatech_content(shift::vfs::VirtualFileSystem& vfs, const std::filesystem::path& game_root,
                                     const std::filesystem::path* tu_path, const std::filesystem::path* dlc_path,
-                                    std::string* error) {
+                                    std::string* error, const std::filesystem::path* disc2_path = nullptr) {
   std::error_code ec;
   if (game_root.empty() || !std::filesystem::exists(game_root, ec)) {
     if (error) *error = "game root does not exist: " + game_root.string();
@@ -222,6 +227,11 @@ inline bool mount_forzatech_content(shift::vfs::VirtualFileSystem& vfs, const st
   if (tu_path && !tu_path->empty() && std::filesystem::exists(*tu_path, ec)) {
     shift::vfs::TitleUpdateMountStats tu_stats{};
     (void)shift::vfs::mount_title_update_path(vfs, *tu_path, tu_stats, 30, nullptr);
+  }
+  if (disc2_path && !disc2_path->empty() && std::filesystem::exists(*disc2_path, ec)) {
+    size_t d2_pkgs = 0u;
+    (void)shift::vfs::mount_disc2_stfs_directory_or_iso(vfs, *disc2_path, shift::vfs::MountPriority::kDisc2, &d2_pkgs,
+                                                        nullptr);
   }
   int32_t pri = 1;
   if (dlc_path && !dlc_path->empty() && std::filesystem::exists(*dlc_path, ec)) {

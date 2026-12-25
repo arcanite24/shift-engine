@@ -38,13 +38,13 @@ size_t hash_world_vertex(const WorldVertex& v) {
 
 void append_filtered_prop_spans(std::vector<gpuworld::PropSpan>& raw_prop_spans,
                                 std::vector<gpuworld::PropSpan>& out_spans) {
-  constexpr uint32_t kMaxSmashableSpanIndices = 3000u * 3u, kMaxOidSpanIndices = 9000u * 3u;
+  constexpr uint32_t kMaxSmashableSpanIndices = 3000u * 3u, kMaxOidSpanIndices = 32768u * 3u;
   out_spans.reserve(raw_prop_spans.size());
   for (auto& sp : raw_prop_spans) {
     const bool has_oid = (sp.world_oid != 0xFFFFFFFFu);
     const float ex = sp.bmax[0] - sp.bmin[0], ey = sp.bmax[1] - sp.bmin[1], ez = sp.bmax[2] - sp.bmin[2];
     if (sp.index_count == 0 || sp.index_count > (has_oid ? kMaxOidSpanIndices : kMaxSmashableSpanIndices) ||
-        std::max(ex, ez) > (has_oid ? 24.0f : 14.0f) || ey > (has_oid ? 30.0f : 24.0f))
+        std::max(ex, ez) > (has_oid ? 160.0f : 14.0f) || ey > (has_oid ? 120.0f : 24.0f))
       continue;
     out_spans.push_back(std::move(sp));
   }
@@ -223,14 +223,14 @@ WorldGeometry build_textured_world(const WorldTriangles& world,
     for (size_t j = first; j < last; ++j) {
       const uint32_t t = cells[j].second;
       const uint32_t tri_rel_idx = uint32_t(out.indices.size()) - d.first_index;
+      const uint32_t tri_oid = (t < world.tri_world_oid.size()) ? world.tri_world_oid[t] : 0xFFFFFFFFu;
       const bool is_prop_tri =
-          track_prop_spans && t < world.group.size() && world.group[t] == uint8_t(world::Surface::kProp) &&
-          t < world.instance.size();
+          track_prop_spans && t < world.instance.size() &&
+          ((t < world.group.size() && world.group[t] == uint8_t(world::Surface::kProp)) || tri_oid != 0xFFFFFFFFu);
       if (is_prop_tri) {
         const float gx = float(double(world.instance[t][0]) + world.origin_x), gy = world.instance[t][1],
                     gz = float(double(world.instance[t][2]) + world.origin_z);
         const int32_t tri_rmb = (t < world.tri_rmb_member.size()) ? world.tri_rmb_member[t] : -1;
-        const uint32_t tri_oid = (t < world.tri_world_oid.size()) ? world.tri_world_oid[t] : 0xFFFFFFFFu;
         const int64_t qk = (int64_t(std::llround(double(gx) * 100.0)) * 73856093ll) ^
                            (int64_t(std::llround(double(gy) * 100.0)) * 19349663ll) ^
                            (int64_t(std::llround(double(gz) * 100.0)) * 83492791ll) ^
@@ -1291,18 +1291,17 @@ bool Showroom::poll_world(bool wait, bool* swapped) {
       if (!wait) return true;
       if (vkWaitForFences(r_.device_, 1, &p.fence, VK_TRUE, UINT64_MAX) != VK_SUCCESS) return false;
     }
-    bool submitted_next = false;
     if (p.staged.arena && arena_on()) {
       const bool use_xfer = world_upload_scheduler::use_async_world_transfer(r_.transfer_queue_);
       VkQueue dst_q = use_xfer ? r_.transfer_queue_ : r_.queue_;
       std::mutex& dst_m = use_xfer ? r_.transfer_queue_mutex_ : r_.queue_mutex_;
-      if (!world_upload_scheduler::submit_next_slice(this, r_.device_, r_.pool_, dst_q, dst_m, *gpu_world_,
-                                                     p.staged.vertices->buffer, p.staged.indices->buffer, wait, p.cmd,
-                                                     p.fence, submitted_next, &r_, use_xfer)) {
-        drop_pending_world();
-        return false;
-      }
-      if (submitted_next) {
+      for (bool submitted_next = false;;) {
+        if (!world_upload_scheduler::submit_next_slice(this, r_.device_, r_.pool_, dst_q, dst_m, *gpu_world_,
+                                                       p.staged.vertices->buffer, p.staged.indices->buffer, wait, p.cmd,
+                                                       p.fence, submitted_next, &r_, use_xfer)) {
+          return drop_pending_world(), false;
+        }
+        if (!submitted_next) break;
         if (!wait) return true;
         if (vkWaitForFences(r_.device_, 1, &p.fence, VK_TRUE, UINT64_MAX) != VK_SUCCESS) return false;
       }

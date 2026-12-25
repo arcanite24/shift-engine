@@ -49,7 +49,7 @@ void SmashableWorld::sync_external_bodies(std::span<const ExternalSmashBody> bod
     // Match nearest static placed prop near origin_pos to inherit intact .rmb.bin member & mark broken.
     const PlacedProp* best_pp = nullptr;
     PlacedProp* best_pp_mut = nullptr;
-    float best_d2 = 9.0f;
+    float best_d2 = 16.0f;
     for (int dz = -1; dz <= 1; ++dz) {
       for (int dx = -1; dx <= 1; ++dx) {
         const auto git =
@@ -100,6 +100,7 @@ void SmashableWorld::sync_external_bodies(std::span<const ExternalSmashBody> bod
     db.colour = colour_for_prop(surf_idx, obj_type, stem);
     db.mass_kg = def ? std::max(1.0f, def->mass_kg()) : 10.0f;
     db.persistent_event_prop = ext.is_persistent;
+    db.external_authoritative = true;
     dynamic_bodies_.push_back(std::move(db));
 
     if (ext.newly_broken) {

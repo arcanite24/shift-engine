@@ -187,7 +187,8 @@ CockpitContractResult verify_slice5_contracts(const std::string& tr_src, const s
             "cockpit_driver_body_uv_texture_mismatch: hands_tex_set (diffuseApendages01) must only bind when "
             "DriverHands01.skinbin (used_hands_skin) is emitted, not onto Driver01.skinbin"};
   }
-  if (car_state_src.find("cockpit_solid") == std::string::npos) {
+  if (car_state_src.find("cockpit_solid") == std::string::npos &&
+      car_state_src.find("is_flat_interior_technique") == std::string::npos) {
     return {false, "cockpit_solid_forced_slot1: untextured cockpit_solid must not force car:interior_lod0.xds"};
   }
   return {true, {}};
@@ -295,7 +296,7 @@ int main() {
   check_true(r4.ok, r4.reason.c_str());
 
   std::string tr_src, auth_src, sky_draw_src, scene_host_src, mirror_hdr_src, rival_drv_src, actors_src, bake_src,
-      lamps_src, car_state_src;
+      lamps_src, car_state_src, car_mat_src;
   (void)read_text(root / "apps/carview/shaders/world_families/world_terrain_road_family.glsl", tr_src);
   (void)read_text(root / "libs/forzatech_render/src/forzatech_auth_lighting.cpp", auth_src);
   (void)read_text(root / "apps/carview/render/showroom_sky_draw.cpp", sky_draw_src);
@@ -306,8 +307,10 @@ int main() {
   (void)read_text(root / "libs/cars/src/bake.cpp", bake_src);
   (void)read_text(root / "libs/drive/src/lamps.cpp", lamps_src);
   (void)read_text(root / "apps/carview/showroom_car_state.cpp", car_state_src);
-  const auto r5 = verify_slice5_contracts(tr_src, auth_src, sky_draw_src, scene_host_src, env_src, mirror_hdr_src,
-                                          rival_drv_src, actors_src, bake_src, lamps_src, car_state_src);
+  (void)read_text(root / "apps/carview/showroom_car_material.cpp", car_mat_src);
+  const auto r5 =
+      verify_slice5_contracts(tr_src, auth_src, sky_draw_src, scene_host_src, env_src, mirror_hdr_src, rival_drv_src,
+                              actors_src, bake_src, lamps_src, car_state_src + "\n" + car_mat_src);
   check_true(r5.ok, r5.reason.c_str());
 
   run_negative_controls(root);

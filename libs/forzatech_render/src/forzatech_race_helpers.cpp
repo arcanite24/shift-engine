@@ -90,18 +90,9 @@ void apply_prime_route(ShiftRenderContext& ctx, std::string& want_world) {
 
 const drive::Ground* ShiftRenderContext::poll_frame_world_stream(const ShiftFrameDesc& frame) {
   const drive::Ground* active_ground = backend ? backend->collision().ground() : nullptr;
-  if (!backend || showroom_mode || backend->kind() == world::WorldKind::kCircuit) {
+  if (!backend || showroom_mode) {
     if (auto* sr = scene->showroom()) sr->set_world_ground(active_ground);
     return active_ground;
-  }
-  double focus_x = frame.eye_d[0];
-  double focus_z = frame.eye_d[2];
-  double vel_x = 0.0, vel_z = 0.0;
-  if (frame.cars && frame.car_count > 0u) {
-    focus_x = frame.cars[0].position[0];
-    focus_z = frame.cars[0].position[2];
-    vel_x = double(frame.cars[0].velocity[0]);
-    vel_z = double(frame.cars[0].velocity[2]);
   }
   world_life.set_auth_world_oids((frame.frame_flags & SHIFT_FRAME_FLAG_AUTH_WORLD_OIDS) != 0u);
   if ((frame.frame_flags & SHIFT_FRAME_FLAG_AUTH_WORLD_OIDS) != 0u &&
@@ -116,6 +107,19 @@ const drive::Ground* ShiftRenderContext::poll_frame_world_stream(const ShiftFram
     backend->set_guest_hidden_oids(std::move(hidden));
     has_guest_hidden_oids = true;
     last_hidden_world_oids_hash = frame.hidden_world_oids_hash;
+  }
+  if (backend->kind() == world::WorldKind::kCircuit) {
+    if (auto* sr = scene->showroom()) sr->set_world_ground(active_ground);
+    return active_ground;
+  }
+  double focus_x = frame.eye_d[0];
+  double focus_z = frame.eye_d[2];
+  double vel_x = 0.0, vel_z = 0.0;
+  if (frame.cars && frame.car_count > 0u) {
+    focus_x = frame.cars[0].position[0];
+    focus_z = frame.cars[0].position[2];
+    vel_x = double(frame.cars[0].velocity[0]);
+    vel_z = double(frame.cars[0].velocity[2]);
   }
   const bool wait_prerace_route = (frame.game_mode == 3u || frame.game_mode == 18u) && frame.race_started == 0u;
   shift::forzatech_render::sync_active_route(*this, frame.track_id, frame.game_mode, focus_x, focus_z,

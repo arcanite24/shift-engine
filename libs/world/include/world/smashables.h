@@ -136,7 +136,7 @@ struct BarnDoorCollider {
   std::array<float, 3> x_axis{1, 0, 0};
   std::array<float, 3> y_axis{0, 1, 0};
   std::array<float, 3> z_axis{0, 0, 1};
-  bool is_open = false;        // false = closed_coll_id active; true = open_coll_id active
+  bool is_open = false;  // false = closed_coll_id active; true = open_coll_id active
 };
 
 // Solid unbreakable barrier / festival crowd-control barricade OBB collider (game frame).
@@ -145,9 +145,9 @@ struct SolidBarrier {
   std::array<float, 3> x_axis{1, 0, 0};  // unit local axes in game frame
   std::array<float, 3> y_axis{0, 1, 0};
   std::array<float, 3> z_axis{0, 0, 1};
-  std::array<float, 3> local_center{};   // OBB center in prop local game frame
+  std::array<float, 3> local_center{};  // OBB center in prop local game frame
   std::array<float, 3> half_extents{1.25f, 0.75f, 0.20f};
-  std::vector<uint8_t> routes;           // empty = shown on every route; else route IDs (0 = free roam)
+  std::vector<uint8_t> routes;  // empty = shown on every route; else route IDs (0 = free roam)
   float radius = 1.5f;
 };
 
@@ -158,9 +158,9 @@ struct SmashEvent {
   std::string prop_stem;
   int8_t object_type_index = -1;  // 0 Fence, 1 Flyer, 2 Mailbox, 3 RaceActivation
   int32_t surface_type_index = -1;
-  int32_t global_index = -1;      // PhysicsDefinitions GlobalIndex (0..MaxGlobalIndex-1), or -1
+  int32_t global_index = -1;  // PhysicsDefinitions GlobalIndex (0..MaxGlobalIndex-1), or -1
   int debris_spawned = 0;
-  float hide_radius = 2.0f;       // radius (m) to mask out intact static world prop
+  float hide_radius = 2.0f;  // radius (m) to mask out intact static world prop
   float closing_speed_mps = 0.0f;
   bool by_ai = false;
 };
@@ -249,8 +249,7 @@ class SmashableWorld {
   bool read_texture(uint32_t record, fh1::WorldTexture& out, std::string* error = nullptr) const;
 
   // Registers barn-door colliders from GameObjs.xml (matching `closed_coll_id` / `open_coll_id`).
-  bool load_barn_doors(const std::filesystem::path& game_objs_path,
-                       const std::vector<BarnDoorCollider>& barn_specs);
+  bool load_barn_doors(const std::filesystem::path& game_objs_path, const std::vector<BarnDoorCollider>& barn_specs);
 
   // Updates each barn's open/closed collision state from discovered barn names / hidden set.
   void set_barn_open(std::string_view barn_name, bool open);
@@ -301,8 +300,8 @@ class SmashableWorld {
   // Adds, for each of `n` body spheres, its contact with an intact prop the
   // car would not break at `car_speed_mps`, or with a solid barrier, where
   // that is deeper than `hits[i]` (FEEL-21). The props are fixed bodies.
-  void add_sphere_contacts(const drive::Vec3& inside, double car_speed_mps, const drive::SphereQuery* spheres,
-                           int n, drive::SphereHit* hits) const;
+  void add_sphere_contacts(const drive::Vec3& inside, double car_speed_mps, const drive::SphereQuery* spheres, int n,
+                           drive::SphereHit* hits) const;
 
   // Explicitly shatters a discount sign (`Flyer`, 12 debris children) at `pos`.
   int spawn_flyer_shatter(const std::array<float, 3>& pos, const std::array<float, 3>& car_vel);
@@ -319,15 +318,12 @@ class SmashableWorld {
   // Drains world hidden spheres for props recently restored via distance respawn or reset_broken().
   std::vector<GatherOptions::HiddenSphere> consume_respawned_hidden();
 
-  // Rewind snapshot/restore: captures broken prop indices so props broken after
-  // the rewind keyframe are restored (and returns their hidden spheres to unhide).
+  // Rewind snapshot/restore: captures broken prop indices so props broken after rewind are restored.
   struct RewindSnapshot {
     std::vector<uint32_t> broken_indices;
   };
   RewindSnapshot capture_rewind() const;
   std::vector<GatherOptions::HiddenSphere> restore_rewind(const RewindSnapshot& s);
-
-  // Exports lit 3D triangle mesh for all active flying debris bodies.
   void build_debris_mesh(std::vector<DebrisVertex>& out_tris) const;
 
   // Queries & diagnostics.
@@ -346,6 +342,7 @@ class SmashableWorld {
     return broken_positions_;
   }
   uint64_t total_evictions() const { return evictions_; }
+  uint64_t unresolved_external_debris_count() const { return unresolved_external_debris_; }
 
   // Evaluates the BreakSpeedMph rule (exposed for unit tests).
   static bool should_break(const PropPhysicsDef& def, float impact_speed_mps);
@@ -358,9 +355,9 @@ class SmashableWorld {
   struct PlacedProp {
     CollObjPlacement place;
     const PropPhysicsDef* def = nullptr;
-    int32_t global_index = -1;       // exact GlobalIndex into PhysicsDefinitions (0..MaxGlobalIndex-1)
-    int32_t intact_member = -1;      // intact coloradoout.NNNNN.rmb.bin member (fallback debris mesh)
-    std::vector<uint8_t> routes;     // empty = shown on every route; else route IDs (0 = free roam)
+    int32_t global_index = -1;    // exact GlobalIndex into PhysicsDefinitions (0..MaxGlobalIndex-1)
+    int32_t intact_member = -1;   // intact coloradoout.NNNNN.rmb.bin member (fallback debris mesh)
+    std::vector<uint8_t> routes;  // empty = shown on every route; else route IDs (0 = free roam)
     float radius = 0.8f;
     bool broken = false;
   };
@@ -373,7 +370,7 @@ class SmashableWorld {
     std::array<float, 3> inv_inertia_diag{6.0f, 6.0f, 6.0f};
     std::array<float, 3> mesh_offset{};  // local game-frame CoM shift applied to real .rmb.bin vertices
     std::array<uint8_t, 4> colour{185, 145, 95, 255};
-    int32_t render_model_member = -1;    // real coloradoout.NNNNN.rmb.bin member (-1 = procedural box fallback)
+    int32_t render_model_member = -1;  // real coloradoout.NNNNN.rmb.bin member (-1 = procedural box fallback)
     int32_t surface_type_index = -1;
     int8_t object_type_index = -1;
     std::string prop_stem;
@@ -381,7 +378,8 @@ class SmashableWorld {
     float age = 0.0f;
     float bounce_cd = 0.0f;
     bool settled = false;
-    bool persistent_event_prop = false;  // CollObjects.xml movable prop (does not auto-despawn)
+    bool persistent_event_prop = false;   // CollObjects.xml movable prop (does not auto-despawn)
+    bool external_authoritative = false;  // Guest-authoritative Havok body (never draw synthetic brown box)
   };
 
   static std::array<float, 3> prop_physics_origin(const CollObjPlacement& place, const PropPhysicsDef& def);
@@ -410,7 +408,7 @@ class SmashableWorld {
   std::unordered_map<int64_t, std::vector<uint32_t>> grid_;  // 25 m XZ spatial grid
   std::vector<SolidBarrier> solid_barriers_;
   std::unordered_map<int64_t, std::vector<uint32_t>> barrier_grid_;  // 25 m XZ spatial grid
-  std::vector<DynamicBody> dynamic_bodies_;                  // capped at kMaxDynamicBodies (384)
+  std::vector<DynamicBody> dynamic_bodies_;                          // capped at kMaxDynamicBodies (384)
   std::vector<BarnDoorCollider> barn_doors_;
   std::vector<GatherOptions::HiddenSphere> persistent_hidden_;  // external persistent hides (Discount Signs)
   std::vector<GatherOptions::HiddenSphere> respawned_hidden_;   // queued unhide spheres for renderer/streamer
@@ -419,6 +417,7 @@ class SmashableWorld {
   std::shared_ptr<std::vector<GatherOptions::HiddenSphere>> broken_positions_;
   float respawn_timer_ = 0.0f;
   uint64_t evictions_ = 0;
+  mutable uint64_t unresolved_external_debris_ = 0;
   uint32_t rng_ = 0x51C4D3B7u;
 
   float rand01();
@@ -432,8 +431,7 @@ class SmashableGround : public drive::Ground {
  public:
   SmashableGround(const drive::Ground& base, const SmashableWorld& world, double car_speed_mps)
       : base_(base), world_(world), car_speed_(car_speed_mps) {}
-  bool raycast(const drive::Vec3& origin, const drive::Vec3& dir, double max_distance,
-               drive::Hit& hit) const override {
+  bool raycast(const drive::Vec3& origin, const drive::Vec3& dir, double max_distance, drive::Hit& hit) const override {
     return base_.raycast(origin, dir, max_distance, hit);
   }
   void sphere_contacts(const drive::Vec3& inside, const drive::SphereQuery* spheres, int n,

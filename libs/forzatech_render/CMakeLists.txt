@@ -5,8 +5,12 @@ set(_cv "${PROJECT_SOURCE_DIR}/apps/carview")
 
 add_library(shift_forzatech_render SHARED
   src/borrowed_renderer.cpp
+  src/borrowed_renderer_pipeline_vram.cpp
   src/borrowed_ui_pass.cpp
   src/forzatech_render_context.cpp
+  src/forzatech_render_mount.cpp
+  src/forzatech_car_bridge.cpp
+  src/forzatech_title_profile.cpp
   src/forzatech_native_graphics.cpp
   src/forzatech_parity_dump.cpp
   src/forzatech_preload_and_stats.cpp
@@ -14,6 +18,8 @@ add_library(shift_forzatech_render SHARED
   src/forzatech_fmv_bridge.cpp
   src/forzatech_hud.cpp
   src/forzatech_hud_auth.cpp
+  src/forzatech_hud_fh1.cpp
+  src/forzatech_hud_fh2.cpp
   src/forzatech_hud_fm3.cpp
   src/forzatech_hud_retail.cpp
   src/forzatech_hud_nametags.cpp
@@ -56,8 +62,6 @@ add_library(shift_forzatech_render SHARED
   "${_cv}/render/modern_core.cpp"
   "${_cv}/render/modern_settings.cpp"
   "${_cv}/render/showroom_core.cpp"
-  "${_cv}/titles/fh1/fh1_disc_car_cache.cpp"
-  "${_cv}/titles/fh1/fh1_car_loader.cpp"
   "${_cv}/showroom_car_material.cpp"
   "${_cv}/showroom_car_state.cpp"
   "${_cv}/showroom_pipelines.cpp"
@@ -101,6 +105,9 @@ add_library(shift_forzatech_render SHARED
   "${_cv}/render/world_pvs_gpu.cpp"
   "${_cv}/render/showroom_studio_lighting.cpp"
   "${_cv}/render/showroom_vfs_assets.cpp"
+  "${_cv}/render/showroom_vfs_lamps.cpp"
+  "${_cv}/render/showroom_digital_gauge.cpp"
+  "${_cv}/render/showroom_livery_upload.cpp"
   "${_cv}/render/texture_swizzle.cpp"
   "${_cv}/render/tod_post_sync.cpp"
   "${_cv}/render/world_draw_grid.cpp"

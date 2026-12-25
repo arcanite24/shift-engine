@@ -5,12 +5,15 @@ add_library(shift_world STATIC
   src/road_follow.cpp
   src/collision.cpp
   src/tod.cpp
+  src/tod_posteffects.cpp
   src/vfx.cpp
   src/vfx_xml_ext.cpp
   src/vfx_composites.cpp
+  src/vfx_vfs_loader.cpp
   src/smashables.cpp
   src/smashables_external.cpp
   src/world_anim.cpp
+  src/world_anim_vfs_loader.cpp
   src/world_crowd_skinning.cpp
   src/world_crowd_builder.cpp
   src/crowd_anim_decoder.cpp

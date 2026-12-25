@@ -1,138 +1,47 @@
-// Native FM3 Stage 4 driving HUD renderer calibrated to retail FM3 layout.
+// Native FM3 Stage 4 driving HUD renderer driven by retail Media/UI.zip 947_HUD assets.
 #include "forzatech_hud_fm3.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <string>
 
+#include "forzatech_hud_backend.h"
+#include "forzatech_hud_retail_internal.h"
+
 namespace shift::forzatech_render {
 namespace {
 
-carview::ui::TextStyle make_fm3_font(carview::ui::Font f, float px, uint32_t col,
-                                     carview::ui::Align a = carview::ui::Align::kLeft, float stretch = 1.0f) {
-  carview::ui::TextStyle ts{};
-  ts.font = f;
-  ts.size = px;
-  ts.color = col;
-  ts.align = a;
-  ts.stretch = stretch;
-  ts.keep_case = true;
-  return ts;
+using namespace hud_retail_detail;
+
+void format_fm3_clock(double sec, char out[32]) {
+  const long long ms = std::llround(std::max(0.0, sec) * 1000.0);
+  std::snprintf(out, 32, "%02lld:%02lld.%03lld", ms / 60000, (ms / 1000) % 60, ms % 1000);
 }
 
-void draw_fm3_tachometer(carview::ui::List& list, const ShiftDrivingHudState& hud, float s) {
-  using carview::ui::Align;
-  using carview::ui::fade;
-  using carview::ui::Font;
+uint32_t fm3_damage_tint(float dmg01) {
   using carview::ui::rgba;
-
-  // Retail FM3 analog tachometer center & radius least-squares fitted to 1280x720 Xenos dial:
-  // cx=1120.2, cy=595.4, r=77.2; 0 RPM at -3.14 rad (6:00), max RPM (7000) at +0.835 rad (~1:40).
-  const float cx = 1120.2f * s;
-  const float cy = 595.4f * s;
-  const float r_ring = 77.2f * s;
-  const float r_num = 64.5f * s;
-
-  // FM3 CCarDynamics+452 is hard rev-limiter (e.g. ~7000 RPM on Fiesta); dial numerals run 0..(top/1000 - 1)
-  // with redline covering the last ~820 RPM up to top (+0.369..+0.835 rad).
-  const float limit = std::max(6000.0f, hud.redline_rpm > 100.0f ? hud.redline_rpm : 7000.0f);
-  const float top = std::max(7000.0f, std::round(limit / 1000.0f) * 1000.0f);
-  const float red = std::max(1000.0f, top - 820.0f);
-  const float rpm = std::clamp(hud.rpm, 0.0f, top);
-
-  constexpr float kA0 = -3.14f;
-  constexpr float kA1 = 0.835f;
-  constexpr float kATail = 2.40f;
-  auto angle_of = [&](float r) { return kA0 + (kA1 - kA0) * std::clamp(r / top, 0.0f, 1.0f); };
-
-  const float a_red = angle_of(red);
-
-  // Thin grey continuation rim on right side (redline end -> fuel icon).
-  list.arc(cx, cy, r_ring + 0.5f * s, 2.4f * s, kA1 + 0.04f, kATail, rgba(132, 136, 144, 185), true);
-
-  // Segmented chunky arc dashes around the tachometer perimeter (matches FM3 retail dial).
-  const int max_k = int(std::lround(top / 1000.0f));
-  const int total_seg = max_k * 4;
-  const float da_seg = (kA1 - kA0) / float(total_seg);
-  for (int i = 0; i < total_seg; ++i) {
-    const float r_mid = (float(i) + 0.5f) * 250.0f;
-    if (r_mid >= red - 40.0f) continue;
-    const float a0 = kA0 + float(i) * da_seg + 0.016f;
-    const float a1 = kA0 + float(i + 1) * da_seg - 0.016f;
-    if (a1 <= a0) continue;
-    const bool dim_idle = (i < 4);
-    const uint32_t col = dim_idle ? rgba(112, 116, 124, 170) : rgba(240, 242, 246, 245);
-    list.arc(cx, cy, r_ring, 5.2f * s, a0, a1, col, true);
-  }
-
-  // Solid redline arc band from redline start to top.
-  if (kA1 > a_red + 0.02f) {
-    list.arc(cx, cy, r_ring, 5.6f * s, a_red, kA1, rgba(212, 32, 32, 245), true);
-  }
-
-  // Tick numerals (0 .. max_k - 1).
-  const auto num_ts = make_fm3_font(Font::kB, 10.6f * s, rgba(235, 238, 244, 240), Align::kCenter);
-  for (int k = 0; k < max_k; ++k) {
-    if (max_k > 9 && (k % 2 != 0)) continue;
-    const float ta = angle_of(float(k) * 1000.0f);
-    char nb[8];
-    std::snprintf(nb, sizeof(nb), "%d", k);
-    list.text(cx + r_num * std::sin(ta), cy - r_num * std::cos(ta) - 0.50f * num_ts.size, nb, num_ts);
-  }
-
-  // Red glowing needle.
-  const float na = angle_of(rpm);
-  const float sna = std::sin(na);
-  const float cna = std::cos(na);
-  list.line(cx + 42.0f * s * sna, cy - 42.0f * s * cna, cx + 79.5f * s * sna, cy - 79.5f * s * cna, 8.8f * s,
-            fade(rgba(235, 24, 24), 0.38f));
-  list.line(cx + 44.0f * s * sna, cy - 44.0f * s * cna, cx + 79.0f * s * sna, cy - 79.0f * s * cna, 4.2f * s,
-            rgba(242, 34, 28, 250));
-  list.line(cx + 48.0f * s * sna, cy - 48.0f * s * cna, cx + 77.5f * s * sna, cy - 77.5f * s * cna, 1.6f * s,
-            rgba(255, 210, 195, 245));
-
-  // Center bold gear numeral calibrated to Xenos ctr=(1122.4, 597.3).
-  char gbuf[8];
-  const char* gstr =
-      (hud.gear < 0) ? "R" : (hud.gear == 0 ? "N" : (std::snprintf(gbuf, sizeof(gbuf), "%d", hud.gear), gbuf));
-  const auto gear_ts = make_fm3_font(Font::kB, 34.0f * s, rgba(252, 253, 255, 255), Align::kCenter, 0.96f);
-  list.text(cx + 2.2f * s, cy - 17.5f * s, gstr, gear_ts);
-
-  // Bottom-left digital speed readout (MPH / KPH) calibrated to Xenos bbox (1012,625)..(1064,679).
-  const float spd_x = 1033.5f * s;
-  list.text(spd_x, 639.0f * s, hud.metric_units ? "KPH" : "MPH",
-            make_fm3_font(Font::kB, 9.2f * s, rgba(212, 216, 224, 225), Align::kCenter, 0.92f));
-  const float disp_spd = std::fabs(hud.speed_mps) * (hud.metric_units ? 3.6f : 2.2369363f);
-  const int spd_i = std::min(999, int(std::lround(disp_spd)));
-  char sbuf[12];
-  std::snprintf(sbuf, sizeof(sbuf), "%d", spd_i);
-  list.text(spd_x, 654.0f * s, sbuf,
-            make_fm3_font(Font::kB, 21.5f * s, rgba(252, 253, 255, 255), Align::kCenter, 0.90f));
-
-  // Small fuel gauge glyph at bottom-right of dial (~5 o'clock).
-  const float fx = 1173.0f * s;
-  const float fy = 655.0f * s;
-  list.rect(fx - 4.0f * s, fy - 5.5f * s, fx + 3.5f * s, fy + 5.5f * s, rgba(155, 160, 168, 195), 1.0f * s);
-  list.rect(fx - 2.5f * s, fy - 4.0f * s, fx + 2.0f * s, fy - 0.5f * s, rgba(24, 26, 30, 220), 0.0f);
-
-  // Launch "GO!" banner above tachometer during start launch (calibrated to Xenos bbox (1075,432)..(1168,470)).
-  if (hud.in_race && hud.race_time_s > 0.02 && hud.race_time_s < 1.35) {
-    list.text(1121.0f * s, 432.0f * s, "GO!",
-              make_fm3_font(Font::kB, 38.0f * s, rgba(254, 254, 255, 255), Align::kCenter, 1.02f));
-  }
+  const float d = std::clamp(dmg01, 0.0f, 1.0f);
+  if (d < 0.05f) return rgba(220, 224, 232, 110);
+  if (d < 0.35f) return rgba(245, 220, 48, 235);
+  if (d < 0.70f) return rgba(248, 132, 32, 245);
+  return rgba(236, 36, 32, 255);
 }
 
-void draw_fm3_minimap(carview::ui::List& list, const ShiftDrivingHudState& hud,
-                      const std::vector<race::AiLinePoint>& route, float s) {
+uint32_t fm3_tyre_temp_tint(float temp_c) {
+  using carview::ui::rgba;
+  if (temp_c <= 55.0f) return rgba(64, 156, 248, 220);
+  if (temp_c <= 95.0f) return rgba(68, 224, 96, 220);
+  if (temp_c <= 115.0f) return rgba(248, 184, 36, 235);
+  return rgba(242, 44, 36, 250);
+}
+
+void draw_fm3_minimap_overlay(carview::ui::List& list, const ShiftDrivingHudState& hud, const ShiftFrameDesc& frame,
+                              const std::vector<race::AiLinePoint>& route, float bx, float by, float bw, float bh,
+                              float s) {
   using carview::ui::rgba;
   if (!hud.show_minimap || route.size() < 4u) return;
-
-  // Retail FM3 bottom-left static circuit minimap calibrated to Xenos LOOP bbox (151,581)..(243,646).
-  const float box_x0 = 157.5f * s;
-  const float box_y0 = 581.0f * s;
-  const float box_w = 87.0f * s;
-  const float box_h = 62.0f * s;
 
   double min_x = double(route[0].x), max_x = double(route[0].x);
   double min_z = double(route[0].z), max_z = double(route[0].z);
@@ -144,11 +53,9 @@ void draw_fm3_minimap(carview::ui::List& list, const ShiftDrivingHudState& hud,
   }
   const double span_x = std::max(1.0, max_x - min_x);
   const double span_z = std::max(1.0, max_z - min_z);
-  const double sc = std::min(double(box_w) / span_x, double(box_h) / span_z);
-  const float off_x = box_x0 + 0.5f * (box_w - float(span_x * sc));
-  const float off_y = box_y0 + 0.5f * (box_h - float(span_z * sc));
-
-  // FM3 map orientation: -X right, +Z down (matches Xenos Ladera straight on left, heading up).
+  const double sc = std::min(double(bw) / span_x, double(bh) / span_z);
+  const float off_x = bx + 0.5f * (bw - float(span_x * sc));
+  const float off_y = by + 0.5f * (bh - float(span_z * sc));
   auto map_pt = [&](double wx, double wz, float& sx, float& sy) {
     sx = off_x + float((max_x - wx) * sc);
     sy = off_y + float((wz - min_z) * sc);
@@ -156,101 +63,424 @@ void draw_fm3_minimap(carview::ui::List& list, const ShiftDrivingHudState& hud,
 
   const size_t n = route.size();
   const size_t step = std::max<size_t>(1u, n / 96u);
-  const uint32_t track_col = rgba(124, 128, 136, 215);
+  const uint32_t track_col = rgba(104, 108, 114, 225);
   float px0 = 0.0f, py0 = 0.0f;
   map_pt(double(route[0].x), double(route[0].z), px0, py0);
-  float fx0 = px0, fy0 = py0;
+  const float fx0 = px0, fy0 = py0;
   for (size_t i = step; i < n; i += step) {
     float px1 = 0.0f, py1 = 0.0f;
     map_pt(double(route[i].x), double(route[i].z), px1, py1);
-    list.line(px0, py0, px1, py1, 4.6f * s, track_col);
+    list.line(px0, py0, px1, py1, 3.8f * s, track_col);
     px0 = px1;
     py0 = py1;
   }
-  list.line(px0, py0, fx0, fy0, 4.6f * s, track_col);
+  list.line(px0, py0, fx0, fy0, 3.8f * s, track_col);
 
-  // Opponent dots.
   if (hud.blips && hud.blip_count > 0u) {
     const uint32_t bn = std::min(hud.blip_count, 32u);
     for (uint32_t i = 0; i < bn; ++i) {
-      float bx = 0.0f, by = 0.0f;
-      map_pt(hud.blips[i].world_x, hud.blips[i].world_z, bx, by);
-      list.circle(bx, by, 3.2f * s, rgba(215, 218, 224, 235));
+      float dx = 0.0f, dy = 0.0f;
+      map_pt(hud.blips[i].world_x, hud.blips[i].world_z, dx, dy);
+      const bool is_leader = (hud.blips[i].kind == 2u);
+      const uint32_t col = is_leader ? rgba(255, 214, 48, 255)
+                                     : (hud.blips[i].color_rgba ? hud.blips[i].color_rgba : rgba(215, 218, 224, 235));
+      list.circle(dx, dy, (is_leader ? 3.5f : 2.5f) * s, col);
+    }
+  } else if (frame.cars && frame.car_count > 1u) {
+    const uint32_t cn = std::min(frame.car_count, 16u);
+    for (uint32_t i = 1u; i < cn; ++i) {
+      float dx = 0.0f, dy = 0.0f;
+      map_pt(frame.cars[i].position[0], frame.cars[i].position[2], dx, dy);
+      const bool is_leader = (i == 1u);
+      const uint32_t col = is_leader ? rgba(255, 214, 48, 255) : rgba(196, 200, 208, 235);
+      list.circle(dx, dy, (is_leader ? 3.2f : 2.4f) * s, col);
     }
   }
 
-  // Player solid bright green directional chevron calibrated to Xenos ARRW bbox (151,612)..(169,640).
   float plx = 0.0f, ply = 0.0f;
   map_pt(hud.player_x, hud.player_z, plx, ply);
   const float hd = hud.player_heading_rad;
-  const float dx = -std::sin(hd);
-  const float dy = std::cos(hd);
-  const float rx = -dy;
-  const float ry = dx;
-  const float len = 14.5f * s;
-  const float wid = 8.0f * s;
+  const float fdx = -std::sin(hd), fdy = std::cos(hd);
+  const float rx = -fdy, ry = fdx;
+  const float len = 14.5f * s, wid = 8.0f * s;
   const uint32_t green = rgba(30, 236, 30, 255);
   for (int layer = 0; layer < 5; ++layer) {
     const float frac = 1.0f - float(layer) * 0.20f;
-    const float tip_x = plx + dx * (len * frac);
-    const float tip_y = ply + dy * (len * frac);
-    const float bl_x = plx - dx * (len * 0.55f * frac) - rx * (wid * frac);
-    const float bl_y = ply - dy * (len * 0.55f * frac) - ry * (wid * frac);
-    const float br_x = plx - dx * (len * 0.55f * frac) + rx * (wid * frac);
-    const float br_y = ply - dy * (len * 0.55f * frac) + ry * (wid * frac);
-    list.line(bl_x, bl_y, tip_x, tip_y, 3.4f * s, green);
-    list.line(br_x, br_y, tip_x, tip_y, 3.4f * s, green);
+    const float tip_x = plx + fdx * (len * frac), tip_y = ply + fdy * (len * frac);
+    list.line(plx - fdx * (len * 0.55f * frac) - rx * (wid * frac),
+              ply - fdy * (len * 0.55f * frac) - ry * (wid * frac), tip_x, tip_y, 3.4f * s, green);
+    list.line(plx - fdx * (len * 0.55f * frac) + rx * (wid * frac),
+              ply - fdy * (len * 0.55f * frac) + ry * (wid * frac), tip_x, tip_y, 3.4f * s, green);
   }
 }
 
-void draw_fm3_top_bar(carview::ui::List& list, const ShiftDrivingHudState& hud, float s) {
-  using carview::ui::Align;
-  using carview::ui::Font;
-  using carview::ui::rgba;
+bool is_fm3_placeholder_car_name(std::string_view name) {
+  return name.size() >= 4u && name.substr(0u, 4u) == "CAR ";
+}
+
+void draw_fm3_retail_splits_and_board(carview::SceneScreen& sc, const carview::SceneDraw& sd, carview::ui::List& list,
+                                      const ShiftDrivingHudState& hud, const ShiftCircuitHudExt* ext,
+                                      const carview::SceneFrame& tl, float w, float h, float s) {
+  if (ext && ext->lap_split_delta_s != 0.0f && std::isfinite(ext->lap_split_delta_s)) {
+    if (const int sp = sc.node("Splits"); sp >= 0) {
+      show_all(sc, sp, 1.0f);
+      char db[24];
+      std::snprintf(db, sizeof(db), "%+.3f", ext->lap_split_delta_s);
+      const int ts = find_child(sd, sp, "TEXT_SPLITS");
+      sc.text(ts, db);
+      if (ts >= 0) {
+        sc.at(ts).tint = (ext->lap_split_delta_s <= 0.0f) ? carview::ui::rgba(60, 236, 96, 250)
+                                                          : carview::ui::rgba(242, 68, 56, 250);
+      }
+      sc.draw(list, make_hud_frame(HudAnchor::kTop, w, h, s), sp);
+    }
+  }
+  if (!hud.leaderboard || hud.leaderboard_count == 0u) return;
+  // Retail FM3 hides MiniScoreboardBlock in single-player career races; only draw when real
+  // multiplayer gamertags (not synthetic "CAR N" placeholders) are active.
+  bool has_live_gamertags = false;
+  const uint32_t n = std::min<uint32_t>(hud.leaderboard_count, 4u);
+  for (uint32_t i = 0; i < n; ++i) {
+    const std::string_view nm(hud.leaderboard[i].name);
+    if (!nm.empty() && !is_fm3_placeholder_car_name(nm)) {
+      has_live_gamertags = true;
+      break;
+    }
+  }
+  if (!has_live_gamertags) return;
+  const int msb = sc.node("MiniScoreboardBlock");
+  if (msb < 0) return;
+  show_all(sc, msb, 1.0f);
+  for (uint32_t i = 0; i < 4u; ++i) {
+    const std::string idx = std::to_string(i + 1u);
+    const int tp = find_child(sd, msb, "TEXT_PLACE_" + idx);
+    const int tg = find_child(sd, msb, "TEXT_GAMERTAG_" + idx);
+    const int ts = find_child(sd, msb, "TEXT_SCORE_" + idx);
+    if (i >= n) {
+      sc.hide(tp);
+      sc.hide(tg);
+      sc.hide(ts);
+      continue;
+    }
+    sc.text(tp, std::to_string(std::max(1, int(hud.leaderboard[i].place))));
+    sc.text(tg, hud.leaderboard[i].name);
+    if (std::fabs(hud.leaderboard[i].gap_s) >= 0.005f) {
+      char gb[24];
+      std::snprintf(gb, sizeof(gb), "%+.2f", double(hud.leaderboard[i].gap_s));
+      sc.text(ts, gb);
+    } else {
+      sc.text(ts, "");
+    }
+  }
+  sc.draw(list, tl, msb);
+}
+
+void tighten_fm3_ratio_triplet(carview::SceneScreen& sc, const carview::SceneDraw& sd, int lhs_n,
+                               std::string_view lhs_t, int slash_n, int rhs_n, std::string_view rhs_t,
+                               bool anchor_right) {
+  if (lhs_n < 0 || slash_n < 0 || rhs_n < 0) return;
+  constexpr float kGap = 1.0f;
+  const float w_lhs = sd.measure(lhs_n, lhs_t);
+  const float w_sl = sd.measure(slash_n, "/");
+  const float w_rhs = sd.measure(rhs_n, rhs_t);
+  if (anchor_right) {
+    const float rx = sd.at(rhs_n)[0];
+    const auto align = sd.style(rhs_n, {}, 0).align;
+    const float right_edge = (align == carview::ui::Align::kRight)    ? rx
+                             : (align == carview::ui::Align::kCenter) ? (rx + 0.5f * w_rhs)
+                                                                      : (rx + w_rhs);
+    const float rhs_left = right_edge - w_rhs;
+    const float sl_left = rhs_left - kGap - w_sl;
+    const float lhs_left = sl_left - kGap - w_lhs;
+    sc.at(rhs_n).dx = left_at(sd, rhs_n, rhs_t, rhs_left);
+    sc.at(slash_n).dx = left_at(sd, slash_n, "/", sl_left);
+    sc.at(lhs_n).dx = left_at(sd, lhs_n, lhs_t, lhs_left);
+  } else {
+    const float lx = sd.at(lhs_n)[0];
+    const auto align = sd.style(lhs_n, {}, 0).align;
+    const float left_edge = (align == carview::ui::Align::kRight)    ? (lx - w_lhs)
+                            : (align == carview::ui::Align::kCenter) ? (lx - 0.5f * w_lhs)
+                                                                     : lx;
+    const float sl_left = left_edge + w_lhs + kGap;
+    const float rhs_left = sl_left + w_sl + kGap;
+    sc.at(lhs_n).dx = left_at(sd, lhs_n, lhs_t, left_edge);
+    sc.at(slash_n).dx = left_at(sd, slash_n, "/", sl_left);
+    sc.at(rhs_n).dx = left_at(sd, rhs_n, rhs_t, rhs_left);
+  }
+}
+
+void draw_fm3_retail_top_blocks(carview::SceneScreen& sc, carview::ui::List& list, const ShiftDrivingHudState& hud,
+                                const ShiftCircuitHudExt* ext, float w, float h, float s) {
   if (!hud.in_race) return;
+  const carview::SceneDraw& sd = sc.scene();
+  sc.bindings().fit_text = false;
+  const carview::SceneFrame tl = make_hud_frame(HudAnchor::kTopLeft, w, h, s);
+  const carview::SceneFrame tr = make_hud_frame(HudAnchor::kTopRight, w, h, s);
 
-  // Top-left: PLACE calibrated to Xenos bbox (81,42)..(126,68) & (289,49)..(341,61).
-  if (hud.place > 0 && hud.total_cars > 0) {
-    char p1[12], p2[12];
-    std::snprintf(p1, sizeof(p1), "%d", hud.place);
-    std::snprintf(p2, sizeof(p2), "/%d", hud.total_cars);
-    list.text(81.0f * s, 42.0f * s, p1,
-              make_fm3_font(Font::kB, 22.5f * s, rgba(252, 253, 255, 255), Align::kLeft, 0.92f));
-    list.text(105.0f * s, 42.0f * s, p2,
-              make_fm3_font(Font::kB, 13.5f * s, rgba(235, 238, 244, 240), Align::kLeft, 0.90f));
-    list.text(289.0f * s, 49.0f * s, "PLACE",
-              make_fm3_font(Font::kB, 11.2f * s, rgba(242, 245, 250, 240), Align::kLeft, 0.92f));
+  if (const int pb = sc.node("PlaceBlock"); hud.place > 0 && hud.total_cars > 0 && pb >= 0) {
+    show_all(sc, pb, 1.0f);
+    const std::string p_cur = std::to_string(int(hud.place));
+    const std::string p_max = std::to_string(int(hud.total_cars));
+    const int n_cur = find_child(sd, pb, "TEXT_PLACE");
+    const int n_sl = find_child(sd, pb, "TEXT_PLACE_SLASH");
+    const int n_max = find_child(sd, pb, "TEXT_PLACE_MAX");
+    sc.text(find_child(sd, pb, "TEXT_PLACE_LABEL"), "PLACE");
+    sc.text(n_cur, p_cur);
+    sc.text(n_sl, "/");
+    sc.text(n_max, p_max);
+    tighten_fm3_ratio_triplet(sc, sd, n_cur, p_cur, n_sl, n_max, p_max, /*anchor_right=*/false);
+    sc.draw(list, tl, pb);
   }
 
-  // Top-right: LAPS + race clock calibrated to Xenos bbox (963,49)..(1201,95).
-  if (hud.circuit && hud.total_laps > 0) {
-    char l1[12], l2[12];
-    std::snprintf(l1, sizeof(l1), "%d", std::max(0, hud.lap));
-    std::snprintf(l2, sizeof(l2), "/%d", hud.total_laps);
-    list.text(963.0f * s, 49.0f * s, "LAPS",
-              make_fm3_font(Font::kB, 11.2f * s, rgba(242, 245, 250, 240), Align::kLeft, 0.92f));
-    list.text(1155.0f * s, 42.0f * s, l1,
-              make_fm3_font(Font::kB, 22.5f * s, rgba(252, 253, 255, 255), Align::kLeft, 0.92f));
-    list.text(1177.0f * s, 42.0f * s, l2,
-              make_fm3_font(Font::kB, 13.5f * s, rgba(235, 238, 244, 240), Align::kLeft, 0.90f));
+  if (const int ec = sc.node("EndConditionBlock"); ec >= 0) {
+    show_all(sc, ec, 1.0f);
+    const int n_cur = find_child(sd, ec, "TEXT_ENDCON_CURRENT");
+    const int n_sl = find_child(sd, ec, "TEXT_ENDCON_SLASH");
+    const int n_fin = find_child(sd, ec, "TEXT_ENDCON_FINAL");
+    if (hud.circuit && hud.total_laps > 0) {
+      const std::string l_cur = std::to_string(std::max(0, int(hud.lap)));
+      const std::string l_fin = std::to_string(int(hud.total_laps));
+      sc.text(find_child(sd, ec, "TEXT_ENDCON_UNITS"), "LAPS");
+      sc.text(n_cur, l_cur);
+      sc.text(n_sl, "/");
+      sc.text(n_fin, l_fin);
+      tighten_fm3_ratio_triplet(sc, sd, n_cur, l_cur, n_sl, n_fin, l_fin, /*anchor_right=*/true);
+    } else {
+      const int pct = int(std::lround(std::clamp(hud.progress_01, 0.0f, 1.0f) * 100.0f));
+      sc.text(find_child(sd, ec, "TEXT_ENDCON_UNITS"), "PROGRESS");
+      sc.text(n_cur, std::to_string(pct) + "%");
+      sc.hide(n_sl);
+      sc.hide(n_fin);
+    }
+    sc.draw(list, tr, ec);
   }
-  const double rt = std::max(0.0, hud.race_time_s);
-  const long long ms = std::llround(rt * 1000.0);
-  char tbuf[32];
-  std::snprintf(tbuf, sizeof(tbuf), "%02lld:%02lld.%03lld", ms / 60000, (ms / 1000) % 60, ms % 1000);
-  list.text(963.0f * s, 82.0f * s, tbuf,
-            make_fm3_font(Font::kB, 12.2f * s, rgba(246, 248, 252, 245), Align::kLeft, 0.72f));
-  list.text(1169.0f * s, 85.0f * s, "race",
-            make_fm3_font(Font::kB, 10.2f * s, rgba(235, 238, 244, 235), Align::kLeft, 0.85f));
+
+  if (const int sb = sc.node("I_HUD_SCORINGBLOCK"); sb >= 0) {
+    struct Row {
+      const char* label = nullptr;
+      char val[32]{};
+      bool dirty_icon = false;
+    };
+    std::array<Row, 4> rows{};
+    size_t row_n = 0u;
+    const double best_s = (ext && ext->best_lap_s > 0.0f) ? double(ext->best_lap_s) : hud.best_lap_s;
+    const double last_s = (ext && ext->last_lap_s > 0.0f) ? double(ext->last_lap_s) : hud.last_lap_s;
+    if (hud.circuit && hud.lap > 0 && hud.current_lap_s > 0.0) {
+      rows[row_n].label = "current";
+      format_fm3_clock(hud.current_lap_s, rows[row_n].val);
+      rows[row_n].dirty_icon = (ext != nullptr && ext->clean_lap == 0u);
+      ++row_n;
+    }
+    if (best_s > 0.0) {
+      rows[row_n].label = "best";
+      format_fm3_clock(best_s, rows[row_n++].val);
+    }
+    if (last_s > 0.0) {
+      rows[row_n].label = "last";
+      format_fm3_clock(last_s, rows[row_n++].val);
+    }
+    rows[row_n].label = "race";
+    format_fm3_clock(hud.race_time_s, rows[row_n++].val);
+
+    sc.show(sb, 1.0f);
+    sc.hide(find_child(sd, sb, "DRIFT_SCORE"));
+    sc.hide(find_child(sd, sb, "I_HUD_Drifting"));
+    sc.hide(find_child(sd, sb, "LINE_END"));
+    if (const int gl = find_child(sd, sb, "GROUP_LIST"); gl >= 0) {
+      sc.show(gl, 1.0f);
+      sc.hide(find_child(sd, gl, "I_HUD_ScoreTOP"));
+      sc.hide(find_child(sd, gl, "I_HUD_ScoreBKG"));
+      for (int i = 0; i < 5; ++i) {
+        const std::string idx = std::to_string(i + 1);
+        const int g = find_child(sd, gl, "GROUP_LINE_" + idx);
+        if (g < 0) continue;
+        if (size_t(i) >= row_n) {
+          sc.hide(g);
+          continue;
+        }
+        show_all(sc, g, 1.0f);
+        sc.hide(find_child(sd, g, "Rectangle_LFT"));
+        sc.hide(find_child(sd, g, "Rectangle_RHT"));
+        sc.text(find_child(sd, g, "TEXT_LINE_" + idx), rows[size_t(i)].val);
+        sc.text(find_child(sd, g, "TEXT_LINE_" + idx + "_LABEL"), rows[size_t(i)].label);
+        const int icon = find_child(sd, g, "LINE_" + idx + "_ICON");
+        if (icon >= 0) {
+          if (rows[size_t(i)].dirty_icon)
+            sc.show(icon, 1.0f);
+          else
+            sc.hide(icon);
+        }
+      }
+    }
+    sc.draw(list, tr, sb);
+  }
+  draw_fm3_retail_splits_and_board(sc, sd, list, hud, ext, tl, w, h, s);
 }
+
+void draw_fm3_retail_status_banners(carview::SceneScreen& sc, carview::ui::List& list, const ShiftDrivingHudState& hud,
+                                    const ShiftCircuitHudExt* ext, float w, float h, float s) {
+  const carview::SceneDraw& sd = sc.scene();
+  sc.bindings().fit_text = false;
+  if (hud.countdown_digit > 0u) {
+    if (const int root = sc.node("I_321_Go"); root >= 0) {
+      show_all(sc, root, 1.0f);
+      sc.hide(find_child(sd, root, "Paused"));
+      const int white = find_child(sd, root, "White");
+      const int go = find_child(sd, root, "GO");
+      if (hud.countdown_digit <= 3u) {
+        sc.hide(go);
+        sc.show(white, 1.0f);
+        sc.text(white, std::to_string(int(hud.countdown_digit)));
+      } else {
+        sc.hide(white);
+        sc.show(go, 1.0f);
+        sc.text(go, "GO!");
+      }
+      sc.draw(list, make_hud_frame(HudAnchor::kBottomRight, w, h, s), root);
+    }
+  }
+  if (ext && ext->in_pit_lane != 0u) {
+    if (const int pit = sc.node("Pitting"); pit >= 0) {
+      show_all(sc, pit, 1.0f);
+      sc.text(find_child(sd, pit, "TEXT_PITTING"), "PIT LANE");
+      sc.draw(list, make_hud_frame(HudAnchor::kTop, w, h, s), pit);
+    }
+  }
+  if (hud.wrong_way != 0u) {
+    if (const int ww = sc.node("WrongWay"); ww >= 0) {
+      show_all(sc, ww, 1.0f);
+      sc.draw(list, make_hud_frame(HudAnchor::kTop, w, h, s), ww);
+    }
+  }
+}
+
+void draw_fm3_retail_damage_heat(carview::SceneScreen& sc, carview::ui::List& list, const ShiftCircuitHudExt& ext,
+                                 float w, float h, float s) {
+  // Retail FM3 hides I_HUD_DAMAGE_HEAT on undamaged cars (never triggered by normal warm tyres).
+  bool any_alert = false;
+  for (float d : ext.damage_zones) any_alert = any_alert || (d > 0.08f);
+  for (float tw : ext.tyre_wear) any_alert = any_alert || (tw > 0.30f);
+  if (!any_alert) return;
+
+  const carview::SceneDraw& sd = sc.scene();
+  const int root = sc.node("I_HUD_DAMAGE_HEAT");
+  if (root < 0) return;
+  show_all(sc, root, 1.0f);
+  auto tint_tree = [&](const char* name, uint32_t col) {
+    const int n = find_child(sd, root, name);
+    if (n < 0) return;
+    sc.at(n).tint = col;
+    for (int c : sd.children_of(n)) sc.at(c).tint = col;
+  };
+  tint_tree("DMG_ENGINE", fm3_damage_tint(ext.damage_zones[0]));
+  tint_tree("DMG_TRANSMISSION", fm3_damage_tint(ext.damage_zones[1]));
+  tint_tree("DMG_SHIFTING", fm3_damage_tint(ext.damage_zones[2]));
+  tint_tree("DMG_DRIVELINE", fm3_damage_tint(ext.damage_zones[2]));
+  const uint32_t brk_col = fm3_damage_tint(ext.damage_zones[3]);
+  const uint32_t sus_col = fm3_damage_tint(ext.damage_zones[4]);
+  const uint32_t bod_col = fm3_damage_tint(ext.damage_zones[5]);
+  for (const char* n : {"DMG_BRAKE_FL", "DMG_BRAKE_FR", "DMG_BRAKE_BL", "DMG_BRAKE_BR"}) tint_tree(n, brk_col);
+  for (const char* n : {"DMG_SHOCK_FL", "DMG_SHOCK_FR", "DMG_SHOCK_BL", "DMG_SHOCK_BR", "DMG_STEERING"}) {
+    tint_tree(n, sus_col);
+  }
+  for (const char* n :
+       {"DMG_FRNT_BMPR", "DMG_BACK_BMPR", "DMG_DOOR_LFT", "DMG_DOOR_RHT", "DMG_FRNT_AERO", "DMG_BACK_AERO"}) {
+    tint_tree(n, bod_col);
+  }
+  static constexpr const char* kTireDmg[4] = {"DMG_TIRE_FL", "DMG_TIRE_FR", "DMG_TIRE_BL", "DMG_TIRE_BR"};
+  static constexpr const char* kTireHeat[4] = {"HEAT_FL", "HEAT_FR", "HEAT_BL", "HEAT_BR"};
+  for (size_t i = 0; i < 4u; ++i) {
+    tint_tree(kTireDmg[i], fm3_damage_tint(ext.tyre_wear[i]));
+    tint_tree(kTireHeat[i], fm3_tyre_temp_tint(ext.tyre_temp_c[i]));
+  }
+  sc.draw(list, make_hud_frame(HudAnchor::kBottomLeft, w, h, s), root);
+}
+
+bool draw_fm3_retail_digital_gauge(carview::SceneScreen& sc, carview::ui::List& list, const ShiftDrivingHudState& hud,
+                                   const ShiftCircuitHudExt& ext, float w, float h, float s) {
+  const carview::SceneDraw& sd = sc.scene();
+  const int root = sc.node("GAUGE_DIGITAL");
+  if (root < 0) return false;
+  sc.bindings().fit_text = false;
+  show_all(sc, root, 1.0f);
+  char gbuf[8];
+  const char* gstr =
+      (hud.gear < 0) ? "R" : (hud.gear == 0 ? "N" : (std::snprintf(gbuf, sizeof(gbuf), "%d", hud.gear), gbuf));
+  sc.text(find_child(sd, root, "TEXT_GEAR_DIGITAL"), gstr);
+  const float disp_spd = std::fabs(hud.speed_mps) * (hud.metric_units ? 3.6f : 2.2369363f);
+  sc.text(find_child(sd, root, "TEXT_SPEED_DIGITAL"), std::to_string(std::min(999, int(std::lround(disp_spd)))));
+  sc.text(find_child(sd, root, "TEXT_SPEED_UNIT_DIGITAL"), hud.metric_units ? "KPH" : "MPH");
+  if (const int fbar = find_child(sd, root, "I_HUD_Fuel_Level_Digital"); fbar >= 0) {
+    const auto r = sd.rect(fbar);
+    sc.at(fbar).visible_width = std::max(0.0f, (r[2] - r[0]) * std::clamp(ext.fuel_fraction, 0.0f, 1.0f));
+  }
+  return sc.draw(list, make_hud_frame(HudAnchor::kBottomRight, w, h, s), root) > 0;
+}
+
+class Fm3HudBackend final : public IForzaTechHudBackend {
+ public:
+  bool uses_async_minimap() const override { return false; }
+  bool uses_horizon_skill_chain() const override { return false; }
+
+  void draw(const ShiftFrameDesc& frame, ForzaTechHudDrawContext& ctx) override {
+    if (!frame.hud) return;
+    if (draw_fm3_retail_hud(ctx.retail, ctx.list, frame, ctx.circuit_route, ctx.rpm_rate, ctx.abs_flash, ctx.tcs_flash,
+                            ctx.stm_flash, ctx.width, ctx.height, ctx.scale)) {
+      return;
+    }
+    draw_fm3_driving_hud(ctx.list, *frame.hud, ctx.circuit_route, ctx.width, ctx.height, ctx.scale);
+  }
+};
 
 }  // namespace
 
+bool draw_fm3_retail_hud(RetailHudAssetHost& retail, carview::ui::List& list, const ShiftFrameDesc& frame,
+                         const std::vector<race::AiLinePoint>& circuit_route, float rpm_rate, float abs_flash,
+                         float tcs_flash, float stm_flash, float w, float h, float s) {
+  if (!retail.ready() || !frame.hud) return false;
+  const ShiftDrivingHudState& hud = *frame.hud;
+  const ShiftCircuitHudExt* ext = frame.circuit_hud_ext;
+
+  if (carview::SceneScreen* sc = retail.acquire_hud_screen()) {
+    draw_fm3_retail_top_blocks(*sc, list, hud, ext, w, h, s);
+  }
+  if (carview::SceneScreen* sc = retail.acquire_hud_screen()) {
+    draw_fm3_retail_status_banners(*sc, list, hud, ext, w, h, s);
+  }
+  if (ext) {
+    if (carview::SceneScreen* sc = retail.acquire_hud_screen()) {
+      draw_fm3_retail_damage_heat(*sc, list, *ext, w, h, s);
+    }
+  }
+
+  // Retail FM3 draws the track spline inside the compact inner camera footprint (~87x62 @ 1280x720)
+  // rather than stretching across the entire 206x138 I__HUD_MiniMap_Plane render-target quad.
+  const float map_x = 157.5f * s, map_y = 579.0f * s, map_w = 87.0f * s, map_h = 62.0f * s;
+  draw_fm3_minimap_overlay(list, hud, frame, circuit_route, map_x, map_y, map_w, map_h, s);
+
+  bool gauge_ok = false;
+  if (ext && ext->digital_gauge_mode != 0u) {
+    if (carview::SceneScreen* sc = retail.acquire_hud_screen()) {
+      gauge_ok = draw_fm3_retail_digital_gauge(*sc, list, hud, *ext, w, h, s);
+    }
+  }
+  if (!gauge_ok) {
+    const float fuel = ext ? std::clamp(ext->fuel_fraction, 0.0f, 1.0f) : 1.0f;
+    gauge_ok = retail.draw_gauge_analog(list, hud, rpm_rate, abs_flash, tcs_flash, stm_flash, w, h, s, fuel);
+  }
+  return gauge_ok;
+}
+
 void draw_fm3_driving_hud(carview::ui::List& list, const ShiftDrivingHudState& hud,
                           const std::vector<race::AiLinePoint>& circuit_route, float /*w*/, float /*h*/, float s) {
-  draw_fm3_top_bar(list, hud, s);
-  draw_fm3_minimap(list, hud, circuit_route, s);
-  draw_fm3_tachometer(list, hud, s);
+  const ShiftFrameDesc empty_frame{};
+  draw_fm3_minimap_overlay(list, hud, empty_frame, circuit_route, 157.5f * s, 579.0f * s, 87.0f * s, 62.0f * s, s);
+  const float cx = 1120.2f * s, cy = 595.4f * s;
+  list.arc(cx, cy, 77.2f * s, 5.2f * s, -3.14f, 0.835f, carview::ui::rgba(235, 238, 244, 220), true);
+}
+
+std::unique_ptr<IForzaTechHudBackend> create_fm3_hud_backend() {
+  return std::make_unique<Fm3HudBackend>();
 }
 
 }  // namespace shift::forzatech_render

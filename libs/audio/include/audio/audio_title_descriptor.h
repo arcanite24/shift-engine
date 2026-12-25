@@ -73,10 +73,12 @@ struct QuadBiomeBankSpec {
 struct AudioTitleDescriptor {
   std::string game_id;
   std::string world_key;  // e.g. "anthem", "colorado", or circuit track key
+  std::string ribbon_key = "Ribbon_00";
   std::string language = "EN";
   bool metric_units = true;
   std::string off_station_name = "Radio4_Silent";
   std::vector<std::string> dj_speakers;
+  std::vector<std::string> ambience_fev_names;
   std::vector<QuadBiomeBankSpec> quad_biomes;
 };
 

@@ -62,6 +62,8 @@ class SceneHost {
 
   bool init(std::string& error);
   void set_game_root(const std::filesystem::path& root);
+  void set_vfs(const shift::vfs::VirtualFileSystem* vfs) { vfs_ = vfs; }
+  const shift::vfs::VirtualFileSystem* vfs() const { return vfs_; }
   bool upload_sky_dome(const world::SkyLightingSample& sky, std::string& error);
   bool upload_sky_assets(const world::RealTimeSkyAssets* assets, std::string& error);
   bool upload_environment_cubemap(const shift::vfs::VirtualFileSystem& vfs, std::string_view cubemap_vpath,
@@ -92,10 +94,10 @@ class SceneHost {
                            const world::MaterialProfile& mat, LoadedCarStats& out_stats, size_t& out_asset_index,
                            std::string& error, bool prefer_slod = false, bool for_player = false);
   bool upload_prebaked_car(VfsCarBakeBundle&& bundle, bool prefer_slod, bool for_player, LoadedCarStats& out_stats,
-                           size_t& out_asset_index, std::string& error);
+                           size_t& out_asset_index, std::string& error, uint8_t upgrade_flags = 0u);
   bool register_uploaded_guest_car(VfsCarBakeBundle&& bundle, std::unique_ptr<Showroom> uploaded_guest,
                                    bool prefer_slod, LoadedCarStats& out_stats, size_t& out_asset_index,
-                                   std::string& error);
+                                   std::string& error, uint8_t upgrade_flags = 0u);
   bool upload_procedural_car(std::string_view media_name, const std::array<float, 3>& paint_rgb,
                              LoadedCarStats& out_stats, size_t& out_asset_idx, std::string& error);
 
@@ -171,6 +173,9 @@ class SceneHost {
   bool set_car_livery_encoded(size_t asset_index, std::span<const uint8_t> data, uint32_t width, uint32_t height,
                               cars::bake::TextureFormat fmt, std::string& error);
   void clear_car_livery(size_t asset_index);
+  bool set_car_digital_gauge_encoded(size_t asset_index, std::span<const uint8_t> data, uint32_t width, uint32_t height,
+                                     cars::bake::TextureFormat fmt, std::string& error);
+  void clear_car_digital_gauge(size_t asset_index);
   const std::vector<cars::bake::LiveryPlane>* car_livery_planes(size_t asset_index) const;
   void set_player_body_paint(size_t asset_index, const std::array<float, 3>& rgb,
                              cars::PaintFinish finish = cars::PaintFinish::kMetallic, int8_t prefer_stripe = -1);
@@ -205,6 +210,7 @@ class SceneHost {
     LoadedCarStats stats{};
     float body_lift_y = 0.0f;
     bool is_slod = false;
+    uint8_t upgrade_flags = 0u;
     bool has_custom_livery = false;
     std::vector<uint8_t> custom_livery_rgba;
     cars::bake::TextureFormat custom_livery_fmt = cars::bake::TextureFormat::kRgba8;
@@ -216,12 +222,17 @@ class SceneHost {
     int8_t body_paint_prefer_stripe = -1;
     bool has_voxel_damage = false;
     std::shared_ptr<CarVoxelDamagePayload> voxel_damage;
+    bool has_digital_gauge = false;
+    std::vector<uint8_t> digital_gauge_bytes;
+    cars::bake::TextureFormat digital_gauge_fmt = cars::bake::TextureFormat::kRgba8;
+    uint32_t digital_gauge_w = 0;
+    uint32_t digital_gauge_h = 0;
   };
 
   bool register_car_bakes(cars::bake::Bake car, cars::bake::Bake wheel, cars::bake::Bake tyre,
                           cars::bake::Bake tyre_textures, cars::bake::Bake shared, LoadedCarStats stats,
-                          float body_lift_y, bool is_slod, bool for_player, size_t& out_asset_index,
-                          std::string& error);
+                          float body_lift_y, bool is_slod, bool for_player, size_t& out_asset_index, std::string& error,
+                          uint8_t upgrade_flags = 0u);
   bool ensure_primary_car_active(size_t asset_index);
   Showroom* ensure_guest_car(size_t asset_index, size_t clone_index = 0u, bool allow_sync = true);
   void drain_ready_guest_clones();
@@ -230,6 +241,7 @@ class SceneHost {
   void update_showcase_mesh();
 
   Renderer& r_;
+  const shift::vfs::VirtualFileSystem* vfs_ = nullptr;
   std::unique_ptr<Showroom> primary_;
   std::vector<CarAssetSlot> cars_;
   size_t primary_asset_idx_ = SIZE_MAX;

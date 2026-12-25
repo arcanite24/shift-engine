@@ -40,6 +40,7 @@ enum class Category : int {
   kRallyCoDriver,
 };
 inline constexpr int kCategories = 22;
+inline constexpr int kMaxAuthCategories = 32;
 
 const char* category_name(Category c);
 bool category_from_name(std::string_view name, Category& out);
@@ -142,29 +143,35 @@ class SnapshotMatrix {
     return idx >= 0 && size_t(idx) < defs_.size() ? &defs_[size_t(idx)] : nullptr;
   }
 
-  // Lock-free guest-authoritative 22-category gain override (TU4 CAudioDynamics).
+  // Lock-free guest-authoritative category gain override (up to kMaxAuthCategories = 32; FH1 uses 22).
   void set_auth_category_gains(const float* gains, size_t count);
   void clear_auth_category_gains();
   bool auth_mix_active() const { return auth_mix_.active.load(std::memory_order_acquire); }
-  float auth_category_gain(size_t ci) const { return auth_mix_.gains[ci].load(std::memory_order_relaxed); }
+  size_t auth_category_count() const { return size_t(auth_mix_.count.load(std::memory_order_acquire)); }
+  float auth_category_gain(size_t ci) const {
+    return (ci < size_t(kMaxAuthCategories)) ? auth_mix_.gains[ci].load(std::memory_order_relaxed) : 1.0f;
+  }
 
  private:
   struct AuthMixMirror {
     std::atomic<bool> active{false};
-    std::array<std::atomic<float>, kCategories> gains{};
+    std::atomic<uint32_t> count{uint32_t(kCategories)};
+    std::array<std::atomic<float>, kMaxAuthCategories> gains{};
     AuthMixMirror() {
       for (auto& g : gains) g.store(1.0f, std::memory_order_relaxed);
     }
     AuthMixMirror(const AuthMixMirror& o) {
       active.store(o.active.load(std::memory_order_relaxed), std::memory_order_relaxed);
-      for (size_t i = 0; i < kCategories; ++i) {
+      count.store(o.count.load(std::memory_order_relaxed), std::memory_order_relaxed);
+      for (size_t i = 0; i < size_t(kMaxAuthCategories); ++i) {
         gains[i].store(o.gains[i].load(std::memory_order_relaxed), std::memory_order_relaxed);
       }
     }
     AuthMixMirror& operator=(const AuthMixMirror& o) {
       if (this != &o) {
         active.store(o.active.load(std::memory_order_relaxed), std::memory_order_relaxed);
-        for (size_t i = 0; i < kCategories; ++i) {
+        count.store(o.count.load(std::memory_order_relaxed), std::memory_order_relaxed);
+        for (size_t i = 0; i < size_t(kMaxAuthCategories); ++i) {
           gains[i].store(o.gains[i].load(std::memory_order_relaxed), std::memory_order_relaxed);
         }
       }

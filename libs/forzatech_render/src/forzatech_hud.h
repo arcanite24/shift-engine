@@ -3,12 +3,12 @@
 
 #include <array>
 #include <condition_variable>
-#include <filesystem>
+#include <memory>
 #include <mutex>
-#include <string>
 #include <thread>
 #include <vector>
 
+#include "forzatech_hud_backend.h"
 #include "forzatech_hud_cache.h"
 #include "forzatech_hud_pois.h"
 #include "forzatech_hud_retail.h"
@@ -57,9 +57,9 @@ class ForzaTechHud {
   ForzaTechHud(const ForzaTechHud&) = delete;
   ForzaTechHud& operator=(const ForzaTechHud&) = delete;
 
-  void init(const shift::vfs::VirtualFileSystem& vfs, const std::filesystem::path& game_root,
-            const std::string& world_name, const std::string& default_world = "colorado",
-            const std::string& mlp_stem = "", const std::string& game_id = "");
+  void init(const shift::vfs::VirtualFileSystem& vfs, const std::string& world_name,
+            const std::string& default_world = "colorado", const std::string& mlp_stem = "",
+            const std::string& game_id = "");
 
   void set_race_route(std::vector<race::AiLinePoint> route_pts);
 
@@ -92,13 +92,11 @@ class ForzaTechHud {
   void minimap_worker_loop();
   void fill_minimap_route_scratch(const ShiftDrivingHudState& hud, const ShiftFrameDesc& frame);
   bool poll_async_minimap(float real_time_sec);
-  void draw_tachometer(const ShiftDrivingHudState& hud, float dt, float real_t, float w, float h, float s);
   void draw_minimap(const ShiftDrivingHudState& hud, const ShiftFrameDesc& frame, float w, float h, float s);
-  void draw_race_and_skill(const ShiftDrivingHudState& hud, float w, float h, float s);
-  void draw_world_overlays(const ShiftDrivingHudState& hud, const ShiftFrameDesc& frame, float w, float h, float s);
 
   traffic::Roads roads_;
   RetailHudAssetHost retail_;
+  std::unique_ptr<IForzaTechHudBackend> backend_;
   std::string game_id_;
   std::vector<StaticHudPoi> static_pois_;
   bool roads_loaded_ = false;

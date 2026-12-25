@@ -16,6 +16,10 @@
 
 #include "cars/bake.h"
 
+namespace shift::vfs {
+class VirtualFileSystem;
+}
+
 namespace carview {
 
 class Renderer;
@@ -34,6 +38,7 @@ struct GuestCloneRequest {
   size_t asset_index = 0;
   const SceneHost* host = nullptr;
   Renderer* renderer = nullptr;
+  const shift::vfs::VirtualFileSystem* vfs = nullptr;
   std::shared_ptr<const SharedCarBakes> bakes;
   std::filesystem::path game_root;
   std::string media_name;
@@ -42,6 +47,7 @@ struct GuestCloneRequest {
   cars::bake::TextureFormat custom_livery_fmt = cars::bake::TextureFormat::kRgba8;
   uint32_t custom_livery_w = 0;
   uint32_t custom_livery_h = 0;
+  uint8_t upgrade_flags = 0u;
 };
 
 struct ReadyGuestClone {

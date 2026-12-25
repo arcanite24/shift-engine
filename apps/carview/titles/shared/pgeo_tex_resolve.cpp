@@ -1,4 +1,5 @@
-// Retail texture key selection and off-thread decoding for kind-4 animated `.pgeo` props.
+// Retail texture key selection and off-thread decoding for kind-4 animated `.pgeo` props
+// (100% VFS first for ISO/STFS/loose mounts, with host-FS fallback for standalone tools).
 #include "titles/shared/pgeo_tex_resolve.h"
 
 #include <cstdio>
@@ -16,6 +17,7 @@
 #include "fh1data/xds.h"
 #include "shift/core/io_utils.h"
 #include "shift/core/string_utils.h"
+#include "shift/vfs/vfs.h"
 
 namespace carview::pgeo_tex_resolve {
 namespace {
@@ -28,8 +30,117 @@ struct WorldPvsCacheEntry {
   std::shared_ptr<fh1::Archive> bin_zip;
 };
 
+struct VfsPgeoCache {
+  const shift::vfs::VirtualFileSystem* vfs = nullptr;
+  std::string world_name;
+  bool anim_zip_tried = false;
+  std::shared_ptr<shift::vfs::StreamingZipArchive> anim_zip;
+  bool pvs_tried = false;
+  fh1::PvsObjectTable pvs;
+  std::shared_ptr<shift::vfs::StreamingZipArchive> bin_zip;
+};
+
 std::mutex g_pvs_mu;
 std::unordered_map<std::string, std::shared_ptr<WorldPvsCacheEntry>> g_pvs_cache;
+VfsPgeoCache g_vfs_cache;
+
+bool copy_wt_to_bake(fh1::WorldTexture& wt, cars::bake::Texture& out) {
+  if (wt.width == 0u || wt.height == 0u || wt.blocks.levels.empty()) return false;
+  out = cars::bake::Texture{};
+  out.format = cars::bake::TextureFormat(uint32_t(wt.blocks.format));
+  out.swizzle = wt.blocks.swizzle;
+  out.levels.reserve(wt.blocks.levels.size());
+  for (auto& lvl : wt.blocks.levels) {
+    if (lvl.width == 0u || lvl.height == 0u || lvl.blocks.empty()) break;
+    out.levels.push_back({lvl.width, lvl.height, std::move(lvl.blocks)});
+  }
+  return !out.levels.empty();
+}
+
+bool decode_xds_to_rgba_bake(const std::vector<uint8_t>& raw, cars::bake::Texture& out) {
+  if (raw.empty()) return false;
+  auto xr = fh1::decode_xds(raw, false);
+  if (xr.levels.empty() || xr.levels[0].width == 0u || xr.levels[0].height == 0u ||
+      xr.levels[0].rgba.size() != size_t(xr.levels[0].width) * xr.levels[0].height * 4u) {
+    return false;
+  }
+  out = cars::bake::Texture{};
+  out.format = cars::bake::TextureFormat::kRgba8;
+  out.levels.push_back({xr.levels[0].width, xr.levels[0].height, std::move(xr.levels[0].rgba)});
+  return true;
+}
+
+bool decode_world_pvs_texture_vfs(uint32_t rec_id, cars::bake::Texture& out) {
+  std::shared_ptr<shift::vfs::StreamingZipArchive> bin_zip;
+  uint32_t hex_id = 0u;
+  {
+    std::lock_guard<std::mutex> lock(g_pvs_mu);
+    if (!g_vfs_cache.vfs || g_vfs_cache.world_name.empty()) return false;
+    if (!g_vfs_cache.pvs_tried) {
+      g_vfs_cache.pvs_tried = true;
+      const std::string rdir = "media/tracks/" + g_vfs_cache.world_name + "/ribbon_00";
+      std::vector<uint8_t> pvs_bytes;
+      for (const auto& vp : g_vfs_cache.vfs->list_files(rdir)) {
+        if (shift::core::iends_with_ascii(vp, ".pvs") && g_vfs_cache.vfs->read_file(vp, pvs_bytes, nullptr) &&
+            !pvs_bytes.empty()) {
+          if (fh1::parse_object_table(pvs_bytes, g_vfs_cache.pvs, nullptr) && !g_vfs_cache.pvs.textures.empty()) break;
+        }
+      }
+      auto sz = std::make_shared<shift::vfs::StreamingZipArchive>();
+      if (sz->open(*g_vfs_cache.vfs, "media/tracks/" + g_vfs_cache.world_name + "/bin.zip", nullptr)) {
+        g_vfs_cache.bin_zip = std::move(sz);
+      }
+    }
+    if (!g_vfs_cache.bin_zip || rec_id >= g_vfs_cache.pvs.textures.size()) return false;
+    hex_id = g_vfs_cache.pvs.textures[rec_id].id;
+    bin_zip = g_vfs_cache.bin_zip;
+  }
+
+  char name_bix[32], name_base[32], name_bin[32];
+  std::snprintf(name_bix, sizeof(name_bix), "_0x%08x.bix", hex_id);
+  std::snprintf(name_base, sizeof(name_base), "_0x%08x_b.bix", hex_id);
+  std::snprintf(name_bin, sizeof(name_bin), "_0x%08x.bin", hex_id);
+
+  fh1::WorldTexture wt{};
+  bool ok = false;
+  std::string member;
+  std::vector<uint8_t> bytes;
+  if (bin_zip->find_by_basename(name_bix, member) && bin_zip->read_member(member, bytes, nullptr) && !bytes.empty()) {
+    std::vector<uint8_t> base_bytes;
+    std::string bmem;
+    if (bin_zip->find_by_basename(name_base, bmem)) (void)bin_zip->read_member(bmem, base_bytes, nullptr);
+    ok = fh1::decode_bix(bytes, base_bytes, wt, nullptr);
+  } else if (bin_zip->find_by_basename(name_bin, member) && bin_zip->read_member(member, bytes, nullptr) &&
+             !bytes.empty()) {
+    ok = fh1::decode_caff(bytes, wt, nullptr);
+  }
+  return ok && copy_wt_to_bake(wt, out);
+}
+
+bool decode_anim_zip_xds_vfs(const std::string& name, cars::bake::Texture& out) {
+  std::shared_ptr<shift::vfs::StreamingZipArchive> anim_zip;
+  {
+    std::lock_guard<std::mutex> lock(g_pvs_mu);
+    if (!g_vfs_cache.vfs) return false;
+    if (!g_vfs_cache.anim_zip_tried) {
+      g_vfs_cache.anim_zip_tried = true;
+      auto sz = std::make_shared<shift::vfs::StreamingZipArchive>();
+      if (sz->open(*g_vfs_cache.vfs, "media/animatedobjects.zip", nullptr)) g_vfs_cache.anim_zip = std::move(sz);
+    }
+    anim_zip = g_vfs_cache.anim_zip;
+  }
+  if (!anim_zip) return false;
+  const size_t slash = name.find_last_of("/\\");
+  std::string key = shift::core::lower_ascii(slash == std::string::npos ? name : name.substr(slash + 1u));
+  if (!shift::core::iends_with_ascii(key, ".xds")) key += ".xds";
+  std::string member;
+  std::vector<uint8_t> bytes;
+  if (anim_zip->find_by_basename(key, member) && anim_zip->read_member(member, bytes, nullptr)) {
+    return decode_xds_to_rgba_bake(bytes, out);
+  }
+  if (anim_zip->read_member("Textures/" + key, bytes, nullptr)) return decode_xds_to_rgba_bake(bytes, out);
+  return false;
+}
 
 std::shared_ptr<WorldPvsCacheEntry> get_world_pvs_cache(const std::filesystem::path& game_root) {
   const std::string rkey = shift::core::lower_ascii(game_root.generic_string());
@@ -53,6 +164,8 @@ std::shared_ptr<WorldPvsCacheEntry> get_world_pvs_cache(const std::filesystem::p
 }
 
 bool decode_world_pvs_texture(const std::filesystem::path& game_root, uint32_t rec_id, cars::bake::Texture& out) {
+  if (decode_world_pvs_texture_vfs(rec_id, out)) return true;
+  if (game_root.empty()) return false;
   const auto cache = get_world_pvs_cache(game_root);
   if (!cache || !cache->loaded || !cache->bin_zip || rec_id >= cache->pvs.textures.size()) return false;
   const uint32_t hex_id = cache->pvs.textures[rec_id].id;
@@ -78,20 +191,12 @@ bool decode_world_pvs_texture(const std::filesystem::path& game_root, uint32_t r
     const auto rd_bin = cache->bin_zip->read(*it->second);
     if (rd_bin.ok() && !rd_bin.data.empty()) ok = fh1::decode_caff(rd_bin.data, wt, nullptr);
   }
-  if (!ok || wt.width == 0u || wt.height == 0u || wt.blocks.levels.empty()) return false;
-
-  out = cars::bake::Texture{};
-  out.format = cars::bake::TextureFormat(uint32_t(wt.blocks.format));
-  out.swizzle = wt.blocks.swizzle;
-  out.levels.reserve(wt.blocks.levels.size());
-  for (auto& lvl : wt.blocks.levels) {
-    if (lvl.width == 0u || lvl.height == 0u || lvl.blocks.empty()) break;
-    out.levels.push_back({lvl.width, lvl.height, std::move(lvl.blocks)});
-  }
-  return !out.levels.empty();
+  return ok && copy_wt_to_bake(wt, out);
 }
 
 bool decode_anim_zip_xds(const std::filesystem::path& game_root, const std::string& name, cars::bake::Texture& out) {
+  if (decode_anim_zip_xds_vfs(name, out)) return true;
+  if (game_root.empty()) return false;
   const auto zip_path = cars::mods::resolve(game_root / "media" / "animatedobjects.zip");
   std::error_code ec;
   std::string aerr;
@@ -103,18 +208,24 @@ bool decode_anim_zip_xds(const std::filesystem::path& game_root, const std::stri
   const auto bidx = arc->base_name_index();
   const auto bit = bidx->by_name.find(key);
   const auto rd = (bit != bidx->by_name.end()) ? arc->read(*bit->second) : arc->read("Textures/" + key);
-  auto xr = (rd.ok() && !rd.data.empty()) ? fh1::decode_xds(rd.data, false) : fh1::XdsResult{};
-  if (xr.levels.empty() || xr.levels[0].width == 0u || xr.levels[0].height == 0u ||
-      xr.levels[0].rgba.size() != size_t(xr.levels[0].width) * xr.levels[0].height * 4u) {
-    return false;
-  }
-  out = cars::bake::Texture{};
-  out.format = cars::bake::TextureFormat::kRgba8;
-  out.levels.push_back({xr.levels[0].width, xr.levels[0].height, std::move(xr.levels[0].rgba)});
-  return true;
+  return rd.ok() && decode_xds_to_rgba_bake(rd.data, out);
 }
 
 }  // namespace
+
+void set_vfs(const shift::vfs::VirtualFileSystem* vfs, std::string_view world_name) {
+  std::lock_guard<std::mutex> lock(g_pvs_mu);
+  const std::string wn = shift::core::lower_ascii(world_name);
+  if (g_vfs_cache.vfs == vfs && g_vfs_cache.world_name == wn) return;
+  g_vfs_cache = VfsPgeoCache{};
+  g_vfs_cache.vfs = vfs;
+  g_vfs_cache.world_name = wn;
+}
+
+bool has_vfs() {
+  std::lock_guard<std::mutex> lock(g_pvs_mu);
+  return g_vfs_cache.vfs != nullptr;
+}
 
 std::string select_texture_key(const world::AnimatedPgeoInstance& inst, const world::AnimatedPgeoSubmesh& sm) {
   if (!inst.obj) return {};
@@ -138,7 +249,7 @@ std::string select_texture_key(const world::AnimatedPgeoInstance& inst, const wo
 }
 
 bool decode_texture(const std::filesystem::path& game_root, const std::string& key, cars::bake::Texture& out) {
-  if (game_root.empty() || key.empty()) return false;
+  if (key.empty() || (game_root.empty() && !has_vfs())) return false;
   if (key.rfind(kWorldPvsPrefix, 0u) == 0u) {
     char* endp = nullptr;
     const unsigned long v = std::strtoul(key.c_str() + kWorldPvsPrefix.size(), &endp, 10);

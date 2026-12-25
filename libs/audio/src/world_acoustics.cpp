@@ -558,7 +558,7 @@ std::vector<std::pair<uint32_t, AmbienceEventReach>> load_ambience_event_reach(c
   if (game_root.empty()) return out;
   int base = 0;
   for (const auto& dir : ambience_fev_dirs(game_root)) {
-    for (const char* fev_name : fh1_ambience_fev_names()) {
+    for (const char* fev_name : multititle_ambience_fev_names()) {
       FevProject proj;
       if (!load_fev(cars::mods::resolve(dir / fev_name), proj, nullptr)) continue;
       const bool loops = decodes_event_loops(fev_name);
@@ -1906,7 +1906,7 @@ int AmbienceBedPlayer::load_from_disc(const std::filesystem::path& game_root, co
 
   static_assert(kMaxEventSamples == kEventSampleCap);
   for (const auto& amb_dir : ambience_fev_dirs(game_root)) {
-    for (const char* fev_name : fh1_ambience_fev_names()) {
+    for (const char* fev_name : multititle_ambience_fev_names()) {
       const auto fev_path = cars::mods::resolve(amb_dir / fev_name);
       FevProject proj;
       if (!load_fev(fev_path, proj, nullptr)) continue;

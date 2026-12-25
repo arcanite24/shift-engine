@@ -47,9 +47,11 @@ class SoundFiles {
   struct Member {
     size_t archive = 0;
     bool from_vfs_zip = false;
+    bool from_vfs_file = false;
     std::string name;
     std::filesystem::path loose_path;  // set when resolved from an extracted DLC directory
   };
+  const shift::vfs::VirtualFileSystem* vfs_ = nullptr;
   std::vector<std::unique_ptr<fh1::Archive>> archives_;
   std::vector<std::unique_ptr<shift::vfs::StreamingZipArchive>> vfs_archives_;
   std::map<std::string, Member> tunings_[3];  // lower-case file name

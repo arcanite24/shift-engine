@@ -59,4 +59,37 @@ float pack_particle_soft_and_grad(float soft_depth_m, bool use_gradient, float g
   return clamped_soft + float(q + 1u) * 4.0f;
 }
 
+uint32_t pack_particle_gpu_flags(bool vel_aligned, bool dynamic_lighting, bool additive, bool use_gradient,
+                                 bool force_edge_fade, bool facing_matches_vel, bool untextured, bool apply_fog,
+                                 float frame_blend, float age_u) {
+  uint32_t flags = (vel_aligned ? 1u : 0u) | (dynamic_lighting ? 2u : 0u) | (additive ? 4u : 0u) |
+                   (use_gradient ? 8u : 0u) | (force_edge_fade ? 16u : 0u) | (facing_matches_vel ? 32u : 0u) |
+                   (untextured ? 64u : 0u) | (apply_fog ? 128u : 0u);
+  const uint32_t blend_q = uint32_t(std::clamp(int(std::lround(std::clamp(frame_blend, 0.0f, 1.0f) * 255.0f)), 0, 255));
+  const uint32_t age_q = uint32_t(std::clamp(int(std::lround(std::clamp(age_u, 0.0f, 1.0f) * 255.0f)), 0, 255));
+  flags |= (blend_q << 8u) | (age_q << 16u);
+  return flags;
+}
+
+void compute_particle_dual_uvs(uint32_t tex_w, uint32_t tex_h, int frames_x, int frames_y, int frame0, int frame1,
+                               bool has_custom_rect, const float custom_rect[4], float out_uv0[4], float out_uv1[4]) {
+  if (has_custom_rect && custom_rect) {
+    for (int i = 0; i < 4; ++i) {
+      out_uv0[i] = custom_rect[i];
+      out_uv1[i] = custom_rect[i];
+    }
+    return;
+  }
+  const ParticleSubUv u0 = compute_native_particle_uv(tex_w, tex_h, frames_x, frames_y, frame0);
+  const ParticleSubUv u1 = compute_native_particle_uv(tex_w, tex_h, frames_x, frames_y, frame1);
+  out_uv0[0] = u0.u0;
+  out_uv0[1] = u0.v0;
+  out_uv0[2] = u0.su;
+  out_uv0[3] = u0.sv;
+  out_uv1[0] = u1.u0;
+  out_uv1[1] = u1.v0;
+  out_uv1[2] = u1.su;
+  out_uv1[3] = u1.sv;
+}
+
 }  // namespace carview

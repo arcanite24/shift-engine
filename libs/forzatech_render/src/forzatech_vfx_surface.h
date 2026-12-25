@@ -1,19 +1,22 @@
-// FH1 media/physics.zip/surfaceTypes.xml (+ TU4 overlay) loader for faithful wheel VFX & sparks.
+// VFS-backed media/physics.zip/surfaceTypes.xml (+ TU overlay) loader for faithful wheel VFX & sparks.
 #pragma once
 
 #include <cstdint>
-#include <filesystem>
 #include <vector>
 
 #include "drive/surface_types.h"
 #include "fh1data/collision.h"
 #include "world/vfx.h"
 
+namespace shift::vfs {
+class VirtualFileSystem;
+}
+
 namespace shift::forzatech_render {
 
 class ForzaTechSurfaceVfxTable {
  public:
-  void load(const std::filesystem::path& media_dir, const std::filesystem::path& world_dir);
+  void load(const shift::vfs::VirtualFileSystem& vfs);
   bool loaded() const { return !surfaces_.empty(); }
   bool should_spark(int32_t surface_index) const;
   void fill_wheel_surface_vfx(uint8_t surface_index, const drive::SurfacePhysicsTable& fallback, fh1::SurfaceType& out,

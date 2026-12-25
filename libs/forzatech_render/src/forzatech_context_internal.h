@@ -82,11 +82,12 @@ struct ShiftRenderContext {
   int active_route = 0;
   uint64_t last_hidden_world_oids_hash = 0u;
   bool has_guest_hidden_oids = false;
+  ShiftTitleId title_id = SHIFT_TITLE_FH1;
   std::string game_id = "fh1";
   std::string default_world_name = "colorado";
   std::string fallback_car_media = "cor_corrado_95";
   std::string active_world_name = "colorado";
-  std::filesystem::path mounted_game_root;
+  std::string active_ribbon_name = "ribbon_00";
   shift::forzatech_render::ForzaTechWorldLife world_life;
   shift::forzatech_render::ForzaTechShScenarios sh_scenarios;
   shift::forzatech_render::ForzaTechMotionSync motion_sync;
@@ -131,6 +132,7 @@ struct ShiftRenderContext {
   struct StableCarCacheEntry {
     int32_t car_id = 0;
     uint8_t prefer_slod = 0u;
+    uint8_t upgrade_flags = 0u;
     size_t asset_idx = SIZE_MAX;
   };
   std::unordered_map<std::string, size_t> car_asset_by_key;

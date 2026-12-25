@@ -244,9 +244,11 @@ bool parse_pgeo_header_layout(std::span<const uint8_t> d, uint32_t name_size, si
   if (d.size() < 0x98u) return false;
 
   // FH2 (FPVS 0x33) long .pgeo headers extend to 0xAC bytes to hold u16 route IDs at +0x86..+0xAB,
-  // leaving bytes 0x98..0xAB zero-padded before the ASCII tile name at 0xAC.
-  const bool is_fh2_long = d.size() >= 0xACu && !is_printable_name_at(d, 0x98u, name_size) &&
-                           all_zero(d, 0x98u, 0xACu) && (name_size == 0u || is_printable_name_at(d, 0xACu, name_size));
+  // leaving any bytes after the route table (0x86 + 2*n .. 0xAC) zero-padded before the ASCII tile name at 0xAC.
+  const size_t routes_end_u16 = (d.size() >= 0xACu) ? (0x86u + size_t(d[0x84]) * 2u) : 0xADu;
+  const bool is_fh2_long = d.size() >= 0xACu && routes_end_u16 <= 0xACu && !is_printable_name_at(d, 0x98u, name_size) &&
+                           all_zero(d, routes_end_u16, 0xACu) &&
+                           (name_size == 0u || is_printable_name_at(d, 0xACu, name_size));
   if (is_fh2_long) {
     out_header_size = 0xACu;
     const uint8_t n = d[0x84];

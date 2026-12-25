@@ -37,35 +37,55 @@ cars::LiveryPlaneKind map_plane_kind(int32_t plane) {
 
 }  // namespace
 
-void ForzaTechLiveryBridge::set_game_root(const std::filesystem::path& game_root) {
-  if (game_root == game_root_) return;
-  game_root_ = game_root;
-  lib_attempted_ = false;
-  masks_cache_.clear();
+ForzaTechLiveryBridge::~ForzaTechLiveryBridge() {
+  join_preload();
 }
 
-void ForzaTechLiveryBridge::ensure_library_loaded() {
-  if (lib_attempted_ || game_root_.empty()) return;
-  lib_attempted_ = true;
-  std::error_code ec;
-  const auto p1 = game_root_ / "media" / "Livery.zip";
-  const auto p2 = game_root_ / "Media" / "Livery.zip";
-  std::string err;
-  if (std::filesystem::exists(p1, ec)) {
-    (void)lib_.open(p1, &err);
-  } else if (std::filesystem::exists(p2, ec)) {
-    (void)lib_.open(p2, &err);
+void ForzaTechLiveryBridge::join_preload() {
+  if (preload_thread_.joinable()) preload_thread_.join();
+}
+
+void ForzaTechLiveryBridge::set_vfs(const shift::vfs::VirtualFileSystem* vfs) {
+  if (vfs == vfs_) return;
+  join_preload();
+  {
+    std::lock_guard<std::mutex> lock(lib_mtx_);
+    vfs_ = vfs;
+    lib_attempted_ = false;
+    masks_cache_.clear();
+  }
+  if (vfs) {
+    preload_thread_ = std::thread([this, vfs]() {
+      std::string err;
+      auto pre = std::make_unique<cars::LiveryLibrary>();
+      const bool ok = pre->open_from_vfs(*vfs, "media/livery.zip", &err);
+      std::lock_guard<std::mutex> lock(lib_mtx_);
+      if (vfs_ == vfs) {
+        if (ok) lib_ = std::move(pre);
+        lib_attempted_ = true;
+      }
+    });
   }
 }
 
+void ForzaTechLiveryBridge::ensure_library_loaded() {
+  join_preload();
+  std::lock_guard<std::mutex> lock(lib_mtx_);
+  if (lib_attempted_ || !vfs_) return;
+  lib_attempted_ = true;
+  std::string err;
+  auto pre = std::make_unique<cars::LiveryLibrary>();
+  if (pre->open_from_vfs(*vfs_, "media/livery.zip", &err)) lib_ = std::move(pre);
+}
+
 const cars::LiveryMaskSet* ForzaTechLiveryBridge::load_masks_cached(const std::string& car_media) {
-  if (car_media.empty() || game_root_.empty()) return nullptr;
+  if (car_media.empty() || !vfs_) return nullptr;
   const std::string key = shift::core::lower_ascii(car_media);
   auto it = masks_cache_.find(key);
   if (it != masks_cache_.end()) return it->second.empty() ? nullptr : &it->second;
   cars::LiveryMaskSet masks;
   std::string err;
-  (void)cars::load_livery_masks_for_car(game_root_, car_media, masks, &err);
+  (void)cars::load_livery_masks_for_car_from_vfs(*vfs_, car_media, masks, &err);
   auto [ins, ok] = masks_cache_.emplace(key, std::move(masks));
   return ins->second.empty() ? nullptr : &ins->second;
 }
@@ -115,7 +135,8 @@ bool ForzaTechLiveryBridge::compose_and_upload(carview::SceneHost& scene, size_t
   const cars::LiveryMaskSet* masks =
       (car_media_name && car_media_name[0]) ? load_masks_cached(car_media_name) : nullptr;
   const auto* planes = scene.car_livery_planes(asset_index);
-  if (!cars::composite_livery(doc, lib_.is_open() ? &lib_ : nullptr, planes, compose_rgba_, tex_size, masks)) {
+  if (!cars::composite_livery(doc, (lib_ && lib_->is_open()) ? lib_.get() : nullptr, planes, compose_rgba_, tex_size,
+                              masks)) {
     error = "composite_livery failed";
     return false;
   }

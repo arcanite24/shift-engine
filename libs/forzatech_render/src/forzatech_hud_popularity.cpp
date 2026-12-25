@@ -106,7 +106,8 @@ void apply_driving_score_group(carview::SceneScreen& sc, const carview::SceneDra
     const float mult_w = std::max(28.0f, x_w + m_w + 18.0f);
     const int mult_bg = find_child(sd, mult_h, "Background");
     const int mult_smudge = find_child(sd, mult_h, "Smudge_Tape");
-    for (auto [n, op] : {std::pair{mult_bg, 0.30f}, std::pair{mult_smudge, 0.50f}}) {
+    const int mult_fh2_bg = find_child(sd, mult_h, "Skill_Mutliply_BG");
+    for (auto [n, op] : {std::pair{mult_bg, 0.30f}, std::pair{mult_smudge, 0.50f}, std::pair{mult_fh2_bg, 0.55f}}) {
       if (n < 0) continue;
       sc.at(n).visible = true;
       sc.at(n).dx = mult_left - sd.rect(n)[0];
@@ -157,6 +158,7 @@ void apply_skill_rows(carview::SceneScreen& sc, const carview::SceneDraw& sd, in
     const int val_n = find_child(sd, skill1, "SkillValue");
     const int sk_bg = find_child(sd, skill1, "Background");
     const int sk_smudge = find_child(sd, skill1, "Smudge_Tape");
+    const int sk_fh2_bg = find_child(sd, skill1, "Skill_Combo_BG");
     const int sk_icon = find_child(sd, skill1, "ComboIcon");
     const std::string sk_name(hud.skill_label);
     const std::string sk_pts = (hud.skill_label_2[0] != '\0') ? std::string(hud.skill_label_2) : std::string{};
@@ -169,7 +171,7 @@ void apply_skill_rows(carview::SceneScreen& sc, const carview::SceneDraw& sd, in
       const float text_left = text_cx - 0.5f * text_w;
       const float tape_left = text_left - 16.0f;
       const float tape_w = std::max(80.0f, text_w + 32.0f);
-      for (auto [n, op] : {std::pair{sk_bg, 0.70f}, std::pair{sk_smudge, 0.50f}}) {
+      for (auto [n, op] : {std::pair{sk_bg, 0.70f}, std::pair{sk_smudge, 0.50f}, std::pair{sk_fh2_bg, 0.65f}}) {
         if (n < 0) continue;
         sc.at(n).visible = true;
         sc.at(n).dx = tape_left - sd.rect(n)[0];
@@ -194,7 +196,7 @@ void apply_skill_rows(carview::SceneScreen& sc, const carview::SceneDraw& sd, in
         }
       }
     } else {
-      for (int c : {sk_bg, sk_smudge, sk_icon}) sc.hide(c);
+      for (int c : {sk_bg, sk_smudge, sk_fh2_bg, sk_icon}) sc.hide(c);
       pack_row(sc, {{name_n, sk_name}, {val_n, sk_pts}}, kSkillCenterX, {sk_pts.empty() ? 0.0f : kSkillLineGap});
     }
     if (val_n >= 0) sc.at(val_n).tint = kSkillInkYellow;

@@ -2812,7 +2812,7 @@ void test_fm3_disc2_stfs_and_catalog_overlay() {
     std::string err;
     CHECK(shift::games::fm3::Fm3GameModule::mount_disc2(vfs, tmp.path / "disc2", &pkgs, &err));
     CHECK(pkgs == 2u);
-    CHECK(vfs.exists("media/disc2_loose.txt"));
+    CHECK(!vfs.exists("media/disc2_loose.txt"));
     CHECK(vfs.exists("media/cars/aud_r8lms_09/carattribs.xml"));
     CHECK(vfs.exists("media/tracks/nurburgringf1/bin/nurburgringf1out.sky.rmb.bin"));
 

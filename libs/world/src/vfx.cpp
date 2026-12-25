@@ -1,6 +1,7 @@
 #include "world/vfx.h"
 #include "vfx_xml_ext.h"
 #include "world/vfx_composites.h"
+#include "world/vfx_vfs_loader.h"
 
 #include <algorithm>
 #include <cctype>
@@ -258,20 +259,19 @@ bool parse_particle_effect_xml(std::string_view xml, const std::string& name, Pa
       const auto t = tag_slice(xml, sp);
       float vx = 0.0f;
       if (read_attr_f(t, "valueX", vx)) {
-        out.size_x = vx;
-        read_attr_f(t, "valueY", out.size_y);
-        read_attr_f(t, "variationX", out.size_var_x);
-        read_attr_f(t, "variationY", out.size_var_y);
-        read_attr_f(t, "growforX", out.grow_for_x);
-        read_attr_f(t, "growforY", out.grow_for_y);
-        read_attr_f(t, "shrinkforX", out.shrink_for_x);
-        read_attr_f(t, "shrinkforY", out.shrink_for_y);
-        read_attr_f(t, "maxValueX", out.max_size_x);
-        read_attr_f(t, "maxValueY", out.max_size_y);
-        read_attr_f(t, "endValueX", out.end_size_x);
-        read_attr_f(t, "endValueY", out.end_size_y);
-        read_attr_f(t, "growFrom", out.grow_from);
-        read_attr_f(t, "shrinkTo", out.shrink_to);
+        out.size_x = vx, read_attr_f(t, "valueY", out.size_y);
+        read_attr_f(t, "variationX", out.size_var_x), read_attr_f(t, "variationY", out.size_var_y);
+        read_attr_f(t, "growforX", out.grow_for_x), read_attr_f(t, "growforY", out.grow_for_y);
+        read_attr_f(t, "shrinkforX", out.shrink_for_x), read_attr_f(t, "shrinkforY", out.shrink_for_y);
+        read_attr_f(t, "maxValueX", out.max_size_x), read_attr_f(t, "maxValueY", out.max_size_y);
+        read_attr_f(t, "endValueX", out.end_size_x), read_attr_f(t, "endValueY", out.end_size_y);
+        read_attr_f(t, "growFrom", out.grow_from), read_attr_f(t, "shrinkTo", out.shrink_to);
+        break;
+      } else if (read_attr_f(t, "value", vx)) {
+        out.size_x = out.size_y = vx;
+        if (read_attr_f(t, "variation", vx)) out.size_var_x = out.size_var_y = vx;
+        if (read_attr_f(t, "growfor", vx)) out.grow_for_x = out.grow_for_y = vx;
+        if (read_attr_f(t, "fadefor", vx)) out.shrink_for_x = out.shrink_for_y = vx;
         break;
       }
     }
@@ -313,9 +313,8 @@ bool parse_particle_effect_xml(std::string_view xml, const std::string& name, Pa
     const size_t rn_end = std::min(xml.size(), xml.find("</Render>", rn));
     if (auto t = find_in("ParticleType", rn, rn_end); !t.empty()) {
       std::string mode;
-      int fmv = 0, dl = 1, zs = 0;
+      int dl = 1, zs = 0;
       if (read_attr(t, "value", mode)) out.velocity_quad = (to_lower(mode) == "quad");
-      if (read_attr_i(t, "facingMatchesVelocity", fmv) && fmv != 0) out.velocity_quad = true;
       if (read_attr_i(t, "dynamic_lighting", dl)) out.dynamic_lighting = (dl != 0);
       if (read_attr_i(t, "zsort", zs)) out.zsort = (zs != 0);
       read_attr_f(t, "max_screen_size", out.max_screen_size);
@@ -532,18 +531,16 @@ std::filesystem::path find_tu4_media_zip(const std::filesystem::path& media_dir,
 
 ParticleLibrary::ParticleLibrary() = default;
 ParticleLibrary::~ParticleLibrary() {
+  clear_vfs_particle_source(this);
   std::lock_guard<std::mutex> lk(g_tu4_overlay_mutex);
   g_tu4_overlays.erase(this);
 }
 
 bool ParticleLibrary::load(const std::filesystem::path& media_dir, const std::filesystem::path& world_dir,
                            std::string* error) {
-  effects_.clear();
-  xds_members_.clear();
-  smashable_effects_.clear();
-  world_emitters_.clear();
-  backfire_config_ = BackfireTimerConfig{};
-  rally_world_ = is_rally_world_dir(world_dir);
+  clear_vfs_particle_source(this);
+  effects_.clear(), xds_members_.clear(), smashable_effects_.clear(), world_emitters_.clear();
+  backfire_config_ = BackfireTimerConfig{}, rally_world_ = is_rally_world_dir(world_dir);
   {
     std::lock_guard<std::mutex> lk(g_tu4_overlay_mutex);
     g_tu4_overlays.erase(this);
@@ -675,6 +672,7 @@ std::string ParticleLibrary::smashable_effect_for(std::string_view stem) const {
 }
 
 bool ParticleLibrary::decode_texture(std::string_view filename, fh1::RgbaImage& out) const {
+  if (try_decode_vfs_particle_texture(this, filename, out)) return true;
   const std::string key = normalize_xds_name(filename);
   std::vector<uint8_t> raw_bytes;
   {
@@ -2132,7 +2130,7 @@ void ParticleSystem::build_sprites(const std::array<float, 3>& eye_game, std::ve
     float sy = eval_size(d.size_y, d.max_size_y, d.end_size_y, d.grow_for_y, d.shrink_for_y, d.grow_from, d.shrink_to,
                          u) *
                p.size_scale_y;
-    float max_scr = std::clamp(d.max_screen_size, 0.06f, 0.85f);
+    float max_scr = std::max(d.max_screen_size, 0.01f);
 
     // Evaluate 3-stop RGBA colour & alpha ramp (RGBStart -> RGBMid -> RGBEnd).
     const float f_in = std::clamp(d.fade_in_to, 0.01f, 0.95f);
@@ -2189,15 +2187,16 @@ void ParticleSystem::build_sprites(const std::array<float, 3>& eye_game, std::ve
     sp.max_screen_size = max_scr;
     sp.frames_x = std::max(1, d.num_frames_x);
     sp.frames_y = std::max(1, d.num_frames_y);
-    if (d.shader_kind == ParticleShaderKind::kAnimatedRowOnly ||
-        d.shader_kind == ParticleShaderKind::kAnimatedRowOnlyGradient ||
-        d.shader_kind == ParticleShaderKind::kAnimatedRowOnlySoft) {
-      const int col = int(u * float(sp.frames_x) * std::max(d.anim_rate, 0.5f)) % sp.frames_x;
-      sp.frame_index = p.anim_row * sp.frames_x + col;
-    } else {
-      const int total = sp.frames_x * sp.frames_y;
-      sp.frame_index = (total > 1) ? (int(u * float(total) * std::max(d.anim_rate, 0.5f)) % total) : 0;
-    }
+    const bool row_only = (d.shader_kind == ParticleShaderKind::kAnimatedRowOnly ||
+                           d.shader_kind == ParticleShaderKind::kAnimatedRowOnlyGradient ||
+                           d.shader_kind == ParticleShaderKind::kAnimatedRowOnlySoft);
+    eval_retail_flipbook_frame(u, d.anim_rate, sp.frames_x, sp.frames_y, p.anim_row, row_only, sp.frame_index,
+                               sp.ext.frame_index_next, sp.ext.frame_blend);
+    sp.ext.spec_scale = d.ext.specular_light_influence, sp.ext.spec_power = d.ext.spec_light_power,
+    sp.ext.min_diffuse = d.ext.spec_light_min_dif;
+    sp.ext.force_edge_on_fade_off = d.ext.force_edge_on_fade_off,
+    sp.ext.facing_matches_velocity = d.ext.facing_matches_velocity;
+    sp.ext.untextured = d.ext.is_line_particle, sp.ext.apply_fog = d.ext.is_fm3_classic;
     sp.texture_slot = p.tex_slot;
     sp.use_gradient = (d.shader_kind == ParticleShaderKind::kGradient ||
                        d.shader_kind == ParticleShaderKind::kGradientSoft ||

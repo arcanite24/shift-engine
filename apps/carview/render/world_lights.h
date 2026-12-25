@@ -1,6 +1,7 @@
 // Data-driven world streetlamp & festival emissive fixture extractor and night lighting helpers.
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <filesystem>
@@ -69,5 +70,31 @@ void fill_world_dyn_lights(const void* host_key, const float focus_xyz[3], float
                            float dyn_col[6][4], int& dyn_count);
 void append_world_glow_sprites(const void* host_key, const std::array<float, 3>& eye_xyz, float night_factor,
                                float hdr_scale, WorldGlowSpritePod* out_sprites, uint32_t& count, uint32_t max_sprites);
+
+// Computes projected road headlight cone gate [0..1]. Under live guest AUTH_LIGHTING, scales from
+// retail SwitchOnLights (c213.x) so golden-hour dusk (0.3176 at FH2 19:00) attenuates the projected
+// road beam to 0 while keeping taillights CCar-driven, ramping smoothly to 1.0 at night/tunnels.
+inline float eval_projected_headlight_beam_gate(bool auth_lighting_active, float auth_switch_on_lights,
+                                                float night_factor, float tunnel_blend, bool tod_active,
+                                                float tod_sun_y, float tod_sec, bool tod_requests_headlamps,
+                                                bool fullbeam_on) {
+  if (auth_lighting_active) {
+    const float sw = std::clamp(auth_switch_on_lights, 0.0f, 1.0f);
+    const float dusk = std::clamp((sw - 0.35f) / 0.55f, 0.0f, 1.0f);
+    return std::clamp(std::max(dusk * dusk, tunnel_blend), 0.0f, 1.0f);
+  }
+  const float sun_y = tod_active ? tod_sun_y : 0.5f;
+  const bool high_sun_day = (sun_y > 0.07f) && (night_factor < 0.05f) && (tunnel_blend < 0.15f);
+  if (high_sun_day) return 0.0f;
+  const float dusk_fade = tod_active ? std::clamp((0.07f - sun_y) / 0.06f, 0.0f, 1.0f) : 0.0f;
+  float tod_gate = 0.0f;
+  if (tod_active && tod_requests_headlamps) {
+    const float morning_t =
+        (tod_sec >= 28920.0f && tod_sec < 29400.0f) ? std::clamp((29400.0f - tod_sec) / 480.0f, 0.0f, 1.0f) : 1.0f;
+    tod_gate = 0.85f * morning_t * std::max(night_factor, dusk_fade);
+  }
+  const float full_gate = fullbeam_on ? (0.45f * std::max({night_factor, tunnel_blend, dusk_fade})) : 0.0f;
+  return std::clamp(std::max({night_factor, tunnel_blend, tod_gate, full_gate}), 0.0f, 1.0f);
+}
 
 }  // namespace carview

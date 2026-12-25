@@ -99,8 +99,16 @@ void configure_lamp_cover_draw(std::string_view technique, std::string_view part
   }
 }
 
+bool is_flat_interior_technique(std::string_view technique, bool is_v11_profile) {
+  std::string base_name(technique);
+  if (starts_with_sv(base_name, "cockpit_")) base_name.erase(0, 8);
+  while (!base_name.empty() && std::isdigit(static_cast<unsigned char>(base_name.back()))) base_name.pop_back();
+  if (base_name == "solid") return true;
+  return is_v11_profile && (base_name == "headliner" || base_name == "suede_headliner");
+}
+
 void configure_interior_draw(std::string_view technique, const cars::CarShaderOverrides& overrides, float& submat_id,
-                             ShowroomPush& push) {
+                             ShowroomPush& push, const cars::ShaderSettingsSet* settings) {
   std::string base_name(technique);
   if (starts_with_sv(base_name, "cockpit_")) base_name.erase(0, 8);
   else if (starts_with_sv(base_name, "engine_"))
@@ -108,7 +116,7 @@ void configure_interior_draw(std::string_view technique, const cars::CarShaderOv
   while (!base_name.empty() && std::isdigit(static_cast<unsigned char>(base_name.back()))) base_name.pop_back();
 
   if (base_name == "metal" || base_name == "smooth_metal" || base_name == "brushed_metal" ||
-      base_name == "bump_metal" || technique == "reflector") {
+      base_name == "bump_metal") {
     submat_id = 5.0f;
   } else if (base_name == "wood") {
     submat_id = 19.0f;
@@ -116,26 +124,46 @@ void configure_interior_draw(std::string_view technique, const cars::CarShaderOv
     submat_id = 21.0f;
   } else if (base_name == "stitching" || base_name == "bump_stitching") {
     submat_id = 22.0f;
+  } else if (base_name == "reflector" || technique == "reflector") {
+    // Retail Shared.zip/ShaderSettings/Normal.xml <cockpit_reflector>:
+    // FresnelIndex = 3.50, FresnelScalar = 0.20, PaintScale = 0.50 (sky-blue cubemap reflection).
+    submat_id = 31.0f;
   } else if (base_name == "cloth" || base_name == "tiling_cloth" || base_name == "suede" || base_name == "headliner" ||
-             base_name == "solid" || base_name == "mottled" || base_name == "rubber") {
-    // Matte cabin fabrics/rubber (retail Normal.xml: zero specular & zero env reflection).
+             base_name == "suede_headliner" || base_name == "solid" || base_name == "mottled" ||
+             base_name == "rubber") {
     submat_id = 23.0f;
+  }
+
+  // Flat-colour retail techniques (no diffuse texture sampler in shaders_v11 / shaders_v16).
+  if (base_name == "solid") {
+    push.tint[0] = push.tint[1] = push.tint[2] = 0.047f;
+    push.tint[3] = 0.50f;
+    return;
+  }
+  if (settings && settings->is_v11_shader_profile && (base_name == "headliner" || base_name == "suede_headliner")) {
+    std::array<float, 3> col = settings->cockpit_headliner_color;
+    if (overrides.has_cockpit_headliner_color) col = overrides.cockpit_headliner_color;
+    push.tint[0] = std::clamp(col[0], 0.01f, 1.0f);
+    push.tint[1] = std::clamp(col[1], 0.01f, 1.0f);
+    push.tint[2] = std::clamp(col[2], 0.01f, 1.0f);
+    push.tint[3] = 0.50f;
+    return;
   }
 
   // Retail Shared.zip/ShaderSettings/Normal.xml exact PaintScale / CockpitPaintScale defaults.
   float k = 0.50f;
   bool has_tech_scale = false;
   if (base_name == "bump_leather" && overrides.has_cockpit_bump_leather_scale) {
-    k = std::clamp(overrides.cockpit_bump_leather_scale, 0.12f, 1.35f);
+    k = std::clamp(overrides.cockpit_bump_leather_scale, 0.02f, 1.35f);
     has_tech_scale = true;
   } else if (base_name == "bump_plastic" && overrides.has_cockpit_bump_plastic_scale) {
-    k = std::clamp(overrides.cockpit_bump_plastic_scale, 0.12f, 1.35f);
+    k = std::clamp(overrides.cockpit_bump_plastic_scale, 0.02f, 1.35f);
     has_tech_scale = true;
   } else if (base_name == "leather" && overrides.has_cockpit_leather_scale) {
-    k = std::clamp(overrides.cockpit_leather_scale, 0.12f, 1.35f);
+    k = std::clamp(overrides.cockpit_leather_scale, 0.02f, 1.35f);
     has_tech_scale = true;
   } else if (base_name == "plastic" && overrides.has_cockpit_plastic_scale) {
-    k = std::clamp(overrides.cockpit_plastic_scale, 0.12f, 1.35f);
+    k = std::clamp(overrides.cockpit_plastic_scale, 0.02f, 1.35f);
     has_tech_scale = true;
   } else if (base_name == "mottled") {
     k = 0.35f;
@@ -144,13 +172,22 @@ void configure_interior_draw(std::string_view technique, const cars::CarShaderOv
   } else if (base_name == "wood") {
     k = 0.25f;
   } else if (base_name == "metal") {
-    // Retail Shared.zip/ShaderSettings/Normal.xml <cockpit_metal>: PaintScale = 0.00200
-    // (dark satin brushed metal bezels driven by specular/env rather than white albedo).
-    k = 0.002f;
+    if (overrides.has_cockpit_metal_scale) {
+      k = std::clamp(overrides.cockpit_metal_scale, 0.001f, 1.50f);
+      has_tech_scale = true;
+    } else if (settings && settings->has_cockpit_metal_scale) {
+      k = std::clamp(settings->cockpit_metal_scale, 0.001f, 1.50f);
+    } else {
+      // Retail FH1/FH2 Shared.zip/ShaderSettings/Normal.xml <cockpit_metal>: PaintScale = 0.00200.
+      k = 0.002f;
+    }
   } else if (base_name == "smooth_metal" || base_name == "brushed_metal" || base_name == "anodized_aluminum") {
     k = 1.00f;
-  } else if (technique == "badge" || technique == "reflector") {
+  } else if (technique == "badge") {
     k = 0.72f;
+  } else if (technique == "reflector" || base_name == "reflector") {
+    // Retail Shared.zip/ShaderSettings/Normal.xml <cockpit_reflector>: PaintScale = 0.50000.
+    k = 0.50f;
   }
 
   if (!has_tech_scale && overrides.has_interior_final_scale) {
@@ -171,7 +208,7 @@ void configure_interior_draw(std::string_view technique, const cars::CarShaderOv
 
 void configure_opaque_draw(std::string_view technique, std::string_view part_name_l,
                            const cars::CarShaderOverrides& overrides, uint32_t& flags, float& submat_id,
-                           ShowroomPush& push) {
+                           ShowroomPush& push, const cars::ShaderSettingsSet* settings) {
   if (technique == "badge" || technique == "liverybadge" || ends_with_sv(technique, "_alpha")) {
     flags |= kFlagCutout;
   }
@@ -187,7 +224,12 @@ void configure_opaque_draw(std::string_view technique, std::string_view part_nam
     if (technique == "matte_colors" && overrides.has_matte_paint_scale) {
       const float ms = std::clamp(overrides.matte_paint_scale, 0.02f, 1.50f);
       push.tint[0] = push.tint[1] = push.tint[2] = ms;
+    } else if (technique == "plastic2" && settings && settings->has_plastic2_paint_scale) {
+      const float ps = std::clamp(settings->plastic2_paint_scale, 0.02f, 1.50f);
+      push.tint[0] = push.tint[1] = push.tint[2] = ps;
     }
+  } else if (technique == "black_glass") {
+    submat_id = 30.0f;
   } else if (technique == "undercarriage" || technique == "underbody" || technique == "chassis" ||
              technique == "frame" || technique == "black" || technique == "black_noocclude" ||
              technique == "black_no_env" || technique == "rubber_trim" || technique == "weatherstrip" ||

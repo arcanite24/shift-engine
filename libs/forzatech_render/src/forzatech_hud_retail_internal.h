@@ -46,9 +46,12 @@ struct GaugeNodeCache {
   int up_trail = -1;
   int down_trail = -1;
   int speed_unit = -1;
+  int speed_text = -1;
   int gear_text = -1;
   int assists = -1;
   int fuel = -1;
+  int fuel_bar = -1;
+  int fuel_icon = -1;
   std::array<int, 3> digits{-1, -1, -1};
   std::array<AssistNodes, 4> assist_items{};
   std::vector<SlotRot> lh_slots;
@@ -75,6 +78,7 @@ struct RetailHudAssetHost::State {
   std::array<float, 4> minimap_icon_uv{};
   bool has_minimap_large_icon_uv = false;
   std::array<float, 4> minimap_large_icon_uv{};
+  bool had_active_radio = false;
 };
 
 namespace hud_retail_detail {

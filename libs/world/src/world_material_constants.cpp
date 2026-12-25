@@ -93,17 +93,34 @@ void resolve_water_and_anim(MeshMaterial& mm, const std::array<uint32_t, 8>& slo
       mc.c5 = {ao_str, ao_y_scale, ao_radius, ao_str};
     } else {
       if (is_anim) mc.shader_flags |= kWmfTreeLeafFlutter;
-      const float amb_w = (vc.size() > 0 && std::isfinite(vc[0][0])) ? vc[0][0] : 1.0f;
-      const float sun_w = (vc.size() > 1 && std::isfinite(vc[1][0])) ? vc[1][0] : 1.0f;
-      const float canopy_center_y = (vc.size() > 2) ? finite_or(vc[2][0], 0.0f) : 0.0f;
-      const auto vc7 = (vc.size() > 4) ? vc[4] : std::array<float, 4>{1.0f, 0.0f, 0.0f, 0.0f};
-      const auto vc8 = (vc.size() > 5) ? vc[5] : std::array<float, 4>{0.0f, 0.0f, 0.0f, 0.0f};
-      const float ao_y_scale = (vc.size() > 6) ? std::max(finite_or(vc[6][0], 1.0f), 0.1f) : 1.0f;
-      const float ao_radius = (vc.size() > 6) ? std::max(finite_or(vc[6][1], 5.0f), 0.1f) : 5.0f;
-      const float ao_str = std::clamp(finite_or(vc8[3], 0.0f), 0.0f, 1.0f);
-      mc.c1 = {amb_w, sun_w, canopy_center_y, ao_y_scale};
-      mc.c4 = vc7;
-      mc.c5 = {vc8[0], vc8[1], ao_radius, ao_str};
+      if (!is_anim && vc.size() <= 4) {
+        // Retail FH2 tree_diff_opac_dirlight_2_2sd_noanim.fxobj VS [0] + PS [4]/[5]:
+        // packs all 6 canopy params into 2 vertex constants and samples ShadowMaskSamp (s13):
+        //   vc[0] = {amb_w, sun_w, canopy_center_y, ao_str}
+        //   vc[1] = {ao_y_scale, ao_radius, ...}
+        const float amb_w = (vc.size() > 0 && std::isfinite(vc[0][0])) ? vc[0][0] : 1.0f;
+        const float sun_w = (vc.size() > 0 && std::isfinite(vc[0][1])) ? vc[0][1] : 1.0f;
+        const float canopy_center_y = (vc.size() > 0) ? finite_or(vc[0][2], 0.0f) : 0.0f;
+        const float ao_str = (vc.size() > 0) ? std::clamp(finite_or(vc[0][3], 0.0f), 0.0f, 1.0f) : 0.0f;
+        const float ao_y_scale = (vc.size() > 1) ? std::max(finite_or(vc[1][0], 1.0f), 0.1f) : 1.0f;
+        const float ao_radius = (vc.size() > 1) ? std::max(finite_or(vc[1][1], 5.0f), 0.1f) : 5.0f;
+        mc.shader_flags |= kWmfTreeNoAnimShadow;
+        mc.c1 = {amb_w, sun_w, canopy_center_y, ao_y_scale};
+        mc.c4 = {1.0f, 0.0f, 0.0f, 0.0f};
+        mc.c5 = {0.0f, 0.0f, ao_radius, ao_str};
+      } else {
+        const float amb_w = (vc.size() > 0 && std::isfinite(vc[0][0])) ? vc[0][0] : 1.0f;
+        const float sun_w = (vc.size() > 1 && std::isfinite(vc[1][0])) ? vc[1][0] : 1.0f;
+        const float canopy_center_y = (vc.size() > 2) ? finite_or(vc[2][0], 0.0f) : 0.0f;
+        const auto vc7 = (vc.size() > 4) ? vc[4] : std::array<float, 4>{1.0f, 0.0f, 0.0f, 0.0f};
+        const auto vc8 = (vc.size() > 5) ? vc[5] : std::array<float, 4>{0.0f, 0.0f, 0.0f, 0.0f};
+        const float ao_y_scale = (vc.size() > 6) ? std::max(finite_or(vc[6][0], 1.0f), 0.1f) : 1.0f;
+        const float ao_radius = (vc.size() > 6) ? std::max(finite_or(vc[6][1], 5.0f), 0.1f) : 5.0f;
+        const float ao_str = std::clamp(finite_or(vc8[3], 0.0f), 0.0f, 1.0f);
+        mc.c1 = {amb_w, sun_w, canopy_center_y, ao_y_scale};
+        mc.c4 = vc7;
+        mc.c5 = {vc8[0], vc8[1], ao_radius, ao_str};
+      }
     }
   }
   if (starts_with(mm.effect, "TREE_") || starts_with(mm.effect, "DIFF_TREEBEND") || has_token(mm.effect, "FOLIAGE") ||

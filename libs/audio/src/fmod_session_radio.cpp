@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include "audio/multi_title_audio.h"
 #include "audio/satnav_vo.h"
 #include "audio/vo_player.h"
 #include "audio/xma_decode.h"
@@ -16,7 +17,7 @@ void FmodSessionEngine::init_native_radio_and_vo(bool wait_for_sfx_decode) {
   off_station_idx_ = -1;
   last_music_station_ = 0;
   const std::string lang = desc_.language.empty() ? std::string("EN") : desc_.language;
-  if (load_radio(root_, radio_data_, nullptr, lang)) {
+  if (load_radio(root_, radio_data_, nullptr, lang) || load_radio_with_lst_fallback(lang)) {
     auto& levels = radio_data_.levels;
     const RadioLevels defaults;
     if (!std::isfinite(levels.master)) levels.master = defaults.master;
@@ -39,12 +40,15 @@ void FmodSessionEngine::init_native_radio_and_vo(bool wait_for_sfx_decode) {
     auto rp = std::make_unique<RadioPlayer>(*radio_, kSampleRate, !wait_for_sfx_decode);
     if (desc_.game_id == "fh1") {
       rp->set_location_emitters(default_colorado_location_emitters(*radio_));
+    } else if (desc_.game_id == "fh2") {
+      init_fh2_location_radio_emitters(*rp);
     }
     rp->volume = double(music_gain() > 1e-4f ? music_gain() : 1.0f);
     engine_.set_radio_held(false);
     engine_.set_radio(radio_.get(), std::move(rp));
   } else {
     engine_.set_radio_held(true);
+    (void)load_fm3_soundtrack(desc_.world_key);
   }
 
   engine_.set_external_buses(
@@ -73,7 +77,10 @@ void FmodSessionEngine::init_native_radio_and_vo(bool wait_for_sfx_decode) {
 
 void FmodSessionEngine::radio_press(int dir) {
   std::lock_guard<std::mutex> lock(render_mu_);
-  if (!radio_) return;
+  if (!radio_) {
+    if (soundtrack_ && soundtrack_->track_count() > 0u) (void)soundtrack_->next_track();
+    return;
+  }
   last_radio_off_ = false;
   engine_.radio_press(dir >= 0 ? 1 : -1);
 }
@@ -163,7 +170,10 @@ std::string FmodSessionEngine::format_station_display_name(std::string_view raw_
 }
 
 std::string FmodSessionEngine::now_playing_label() const {
-  if (!radio_) return {};
+  if (!radio_) {
+    std::lock_guard<std::mutex> lock(render_mu_);
+    return (soundtrack_ && soundtrack_->track_count() > 0u) ? soundtrack_->current_track_title() : std::string{};
+  }
   const auto tel = engine_.telemetry();
   if (tel.radio_selected < 0 || size_t(tel.radio_selected) >= radio_data_.stations.size()) return "Radio Off";
   const auto& st = radio_data_.stations[size_t(tel.radio_selected)];
@@ -188,7 +198,16 @@ std::string FmodSessionEngine::now_playing_label() const {
 
 FmodSessionEngine::RadioHudInfo FmodSessionEngine::radio_hud_info() const {
   RadioHudInfo out{};
-  if (!radio_) return out;
+  if (!radio_) {
+    std::lock_guard<std::mutex> lock(render_mu_);
+    if (soundtrack_ && soundtrack_->track_count() > 0u) {
+      out.station_idx = soundtrack_->current_track_index();
+      out.off = music_gain() <= 1e-4f;
+      out.station_name = audio_profile_for_game(desc_.game_id).default_soundtrack_label;
+      out.track_title = soundtrack_->current_track_title();
+    }
+    return out;
+  }
   const auto tel = engine_.telemetry();
   out.station_idx = tel.radio_selected;
   out.popup_alpha = float(std::clamp(tel.radio_popup.alpha, 0.0, 1.0));

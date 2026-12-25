@@ -145,11 +145,13 @@ void main() {
     s.reflectivity = 0.02;
     s.gloss = 0.05;
   } else if (kAllowOpaqueMats && klass == kCarbon) {
+    // Retail shaders_v16::carbon_fiber/p0 ([311] PS) + Normal.xml <CarbonFiberDiffuseColor r=0.05>:
+    // pure dark weave basecoat with zero secondary metallic-paint bounce.
     float cf_weave = (flags & kFlagSlot1) != 0u ? t1.a : 0.5;
-    s.base = mix(vec3(0.015), vec3(0.055), cf_weave);
+    s.base = mix(vec3(0.015), vec3(0.050), cf_weave);
     s.is_clearcoat = true;
     s.coat_uses_smooth_normal = true;
-    s.paint_metallic = (submat == 25u) ? 0.05 : 0.12;
+    s.paint_metallic = 0.0;
     s.paint_scale = 1.0;
     s.reflectivity = (submat == 25u) ? 0.03 : 0.06;
     s.gloss = (submat == 25u) ? 0.65 : 0.90;
@@ -168,7 +170,7 @@ void main() {
 
   float occlusion = mix(0.35, 1.0, v_prt_sh.x);
   bool in_cockpit_interior = (frame.shadow_bias.y > 0.5) && ((flags & kFlagInstanced) == 0u) &&
-                             (klass == kInterior || klass == kGauge || klass == kCarbon ||
+                             (klass == kInterior || klass == kGauge || (klass == kCarbon && submat == 25u) ||
                               (klass == kChrome && submat == 24u));
   vec3 key = safe_unit(frame.key_light.xyz, vec3(0.0, 1.0, 0.0));
   vec3 h = safe_half_vec(view, key);
@@ -190,8 +192,9 @@ void main() {
                        : (frame.sun_color.w >= 0.0 ? frame.sun_color.rgb * 0.48 : kSunColour * 0.48);
     vec3 sky_col = frame.sun_color.w >= 0.0 ? frame.car_light_top.rgb : kSkyColour;
     vec3 gnd_col = frame.sun_color.w >= 0.0 ? frame.car_light_bot.rgb : kGroundColour;
-    if (frame.track_light_color.w > 0.5) sun_col *= frame.track_light_color.rgb;
-    if (frame.track_dark_color.w > 0.001) {
+    bool car_is_fm3 = (frame.fog_params.w < -0.5);
+    if (!car_is_fm3 && frame.track_light_color.w > 0.5) sun_col *= frame.track_light_color.rgb;
+    if (!car_is_fm3 && frame.track_dark_color.w > 0.001) {
       gnd_col = mix(gnd_col, frame.track_dark_color.rgb, clamp(frame.track_dark_color.w, 0.0, 1.0));
     }
     float car_night_w = clamp(frame.sky_color.w, 0.0, 1.0);
@@ -328,13 +331,21 @@ void main() {
   } else {
     mediump float omv_std = 1.0 - s.nv;
     mediump float omv_std2 = omv_std * omv_std;
-    mediump float fresnel = s.reflectivity + (max(s.gloss, s.reflectivity) - s.reflectivity) * (omv_std2 * omv_std2 * omv_std);
+    mediump float omv_std5 = omv_std2 * omv_std2 * omv_std;
+    mediump float fresnel = (klass == kInterior && submat == 31u)
+                                ? (0.3086 + (1.0 - 0.3086) * 0.20 * omv_std5)
+                                : (s.reflectivity + (max(s.gloss, s.reflectivity) - s.reflectivity) * omv_std5);
     mediump vec3 specular_colour = mix(vec3(fresnel), s.base * mix(0.5, 1.0, fresnel), s.metal);
     mediump float env_gain = mix(0.12, 1.0, s.gloss * s.gloss);
     if (klass == kInterior || klass == kGauge) {
-      env_gain = (klass == kInterior && submat == 19u) ? 0.35 : ((klass == kInterior && submat == 5u) ? 0.22 : 0.0);
+      bool is_v11_cp_env = (frame.fog_params.w < -0.5);
+      env_gain = (klass == kInterior && submat == 31u)
+                     ? 0.72
+                     : ((klass == kInterior && submat == 19u)
+                            ? 0.35
+                            : ((klass == kInterior && submat == 5u && !is_v11_cp_env) ? 0.22 : 0.0));
     } else if (klass == kChrome && submat == 24u) {
-      env_gain = 0.30;
+      env_gain = in_cockpit_interior ? 0.30 : 0.0;
     } else if (s.is_matte_paint && !kIsInstPass && (flags & kFlagInstanced) == 0u) {
       env_gain = clamp(frame.paint_shader_a.z * 0.35, 0.04, 0.35);
     }
@@ -342,7 +353,8 @@ void main() {
     mediump vec3 reflection =
         (env_gain > 0.01) ? (env(s.r, std_env_lod) * frame.reflect_tint.rgb * occ_refl * env_gain) : vec3(0.0);
     if (klass == kInterior || klass == kGauge) {
-      vec3 cp_spec = eval_car_cockpit_specular(klass, submat, n_geom, s.r, view, key, direct_col, dyn_spec_std, lit);
+      vec3 cp_spec = eval_car_cockpit_specular(klass, submat, in_cockpit_interior, n_geom, s.r, view, key, direct_col,
+                                               dyn_spec_std, lit);
       colour = s.base * (1.0 - s.metal) * s.diffuse_scale * diffuse_light + specular_colour * reflection + cp_spec + s.emissive;
     } else {
       mediump float spec_exp = mix(8.0, 400.0, s.gloss);
@@ -353,10 +365,14 @@ void main() {
       }
       highp float spec_exp_aa = spec_aa_power(spec_exp, geom_spec_var);
       mediump float spec_pow_v = float(safe_spec_pow(nh, spec_exp_aa));
-      mediump vec3 highlight = (kDriveMode || frame.drive.w > 0.5)
-                                   ? (direct_col * spec_pow_v * min(float(spec_exp_aa + 8.0) * 0.04, 12.0) * ndl * lit * spec_gain +
-                                      dyn_spec_std)
-                                   : (spec_pow_v * direct_col * spec_gain * clamp(float((spec_exp_aa + 2.0) / (spec_exp + 2.0)), 0.30, 1.0));
+      mediump vec3 highlight =
+          (klass == kChrome && submat == 24u && !in_cockpit_interior)
+              ? vec3(0.0)
+              : ((kDriveMode || frame.drive.w > 0.5)
+                     ? (direct_col * spec_pow_v * min(float(spec_exp_aa + 8.0) * 0.04, 12.0) * ndl * lit * spec_gain +
+                        dyn_spec_std)
+                     : (spec_pow_v * direct_col * spec_gain *
+                        clamp(float((spec_exp_aa + 2.0) / (spec_exp + 2.0)), 0.30, 1.0)));
       colour = s.base * (1.0 - s.metal) * s.diffuse_scale * diffuse_light + specular_colour * (reflection + highlight) + s.emissive;
     }
     if (kAllowOpaqueMats && !(kMobileFast && kIsInstPass) && klass == kTyre) {

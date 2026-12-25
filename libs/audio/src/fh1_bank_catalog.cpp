@@ -13,11 +13,45 @@
 namespace audio {
 namespace {
 
-constexpr std::array<const char*, 13> kFh1AmbienceFevs = {
-    "AMB_Quads.fev",         "AMB_Default.fev",   "AMB_Festival_Ambience.fev", "AMB_Festival.fev",
-    "AMB_Foothills.fev",     "AMB_Main_Town.fev", "AMB_Mountains.fev",         "AMB_Plains.fev",
-    "AMB_Red_Rock.fev",      "AMB_Redstone.fev",  "AMB_Reservoir.fev",         "Colorado_Festival.fev",
+constexpr std::array<const char*, 38> kAllAmbienceFevs = {
+    "AMB_Quads.fev",
+    "AMB_Default.fev",
+    "AMB_Festival_Ambience.fev",
+    "AMB_Festival.fev",
+    "AMB_Foothills.fev",
+    "AMB_Main_Town.fev",
+    "AMB_Mountains.fev",
+    "AMB_Plains.fev",
+    "AMB_Red_Rock.fev",
+    "AMB_Redstone.fev",
+    "AMB_Reservoir.fev",
+    "Colorado_Festival.fev",
     "Colorado_Ambience.fev",
+    "AMB_FA_Autoshow.fev",
+    "AMB_FA_Paintshop.fev",
+    "AMB_FA_Workshop.fev",
+    "Amalfi.fev",
+    "AmalfiGP.fev",
+    "Autopark.fev",
+    "Catalunya.fev",
+    "CrownJewel.fev",
+    "FujimiKaido.fev",
+    "LagunaSeca.fev",
+    "LeMans.fev",
+    "MapleValley.fev",
+    "Motegi.fev",
+    "Mugello.fev",
+    "NewYork.fev",
+    "Nurburgring.fev",
+    "NurburgringF1.fev",
+    "RoadAmerica.fev",
+    "RoadAtlanta.fev",
+    "Sebring.fev",
+    "Silverstone.fev",
+    "SunsetInfield.fev",
+    "SunsetOval.fev",
+    "Suzuka.fev",
+    "Tsukuba.fev",
 };
 
 constexpr std::array<const char*, 6> kShortHornEvents = {
@@ -57,14 +91,18 @@ bool resolve_first_sounddef_entry(const FevProject& proj, const FevEvent& ev, st
 }  // namespace
 
 std::span<const char* const> fh1_ambience_fev_names() {
-  return kFh1AmbienceFevs;
+  return {kAllAmbienceFevs.data(), 13u};
+}
+
+std::span<const char* const> multititle_ambience_fev_names() {
+  return kAllAmbienceFevs;
 }
 
 int fh1_ambience_fev_priority(std::string_view filename) {
-  for (size_t i = 0; i < kFh1AmbienceFevs.size(); ++i) {
-    if (shift::core::iequals_ascii(filename, kFh1AmbienceFevs[i])) return static_cast<int>(i);
+  for (size_t i = 0; i < kAllAmbienceFevs.size(); ++i) {
+    if (shift::core::iequals_ascii(filename, kAllAmbienceFevs[i])) return static_cast<int>(i);
   }
-  return static_cast<int>(kFh1AmbienceFevs.size());
+  return static_cast<int>(kAllAmbienceFevs.size());
 }
 
 std::filesystem::path resolve_fh1_vo_fev(const std::filesystem::path& vo_dir, std::string_view lang) {

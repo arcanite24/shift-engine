@@ -633,6 +633,63 @@ void test_sort_draw_table_equivalence() {
   }
 }
 
+void test_circuit_auth_world_oids_and_negative_controls() {
+  // Large FM3 FPVS 0x18 circuit instance (80m grandstand, 15,000 indices) + sibling OID 43.
+  constexpr uint64_t kDrawKey = 0xC10C0001ull;
+  PropSpan grand42{};
+  grand42.gx = 100.0f;
+  grand42.gy = 10.0f;
+  grand42.gz = -200.0f;
+  grand42.bmin[0] = 60.0f;
+  grand42.bmin[1] = 0.0f;
+  grand42.bmin[2] = -240.0f;
+  grand42.bmax[0] = 140.0f;
+  grand42.bmax[1] = 28.0f;
+  grand42.bmax[2] = -160.0f;
+  grand42.rel_index_offset = 0u;
+  grand42.index_count = 15000u;
+  grand42.world_oid = 42u;
+  grand42.saved_indices = {1u, 2u, 3u};
+
+  PropSpan sibling43 = grand42;
+  sibling43.gx = 200.0f;
+  sibling43.bmin[0] = 160.0f;
+  sibling43.bmax[0] = 240.0f;
+  sibling43.rel_index_offset = 15000u;
+  sibling43.index_count = 6000u;
+  sibling43.world_oid = 43u;
+
+  SmashHideTracker tracker;
+  std::vector<std::pair<uint64_t, std::vector<PropSpan>>> spans{{kDrawKey, {grand42, sibling43}}};
+  const std::unordered_set<uint64_t> uploaded{kDrawKey};
+  const std::vector<uint64_t> keys{kDrawKey};
+  auto is_res = [&](uint64_t k) { return k == kDrawKey; };
+  auto lookup = [&](uint64_t k, uint32_t& base) {
+    if (k != kDrawKey) return false;
+    base = 1000u;
+    return true;
+  };
+  std::vector<std::pair<uint32_t, uint32_t>> zeroed;
+  std::vector<uint32_t> restored;
+  auto q_zero = [&](uint32_t first, uint32_t count) { zeroed.push_back({first, count}); };
+  auto q_rest = [&](uint32_t first, const std::vector<uint32_t>&) { restored.push_back(first); };
+
+  tracker.install_spans(spans, uploaded, is_res, lookup, q_zero);
+
+  // Negative control: legacy spatial hide_near MUST NOT hide large 80m circuit OID instances.
+  const size_t sp_hidden = tracker.hide_near({100.0f, 10.0f, -200.0f}, 6.0f, false, keys, lookup, q_zero);
+  CHECK(sp_hidden == 0u && zeroed.empty());
+
+  // Positive control: AUTH_WORLD_OIDS hiding {42} zeroes ONLY OID 42 (not sibling OID 43).
+  const size_t c1 = tracker.sync_hidden_oids({42u}, keys, lookup, q_zero, q_rest);
+  CHECK(c1 == 1u && zeroed.size() == 1u && zeroed[0].first == 1000u && zeroed[0].second == 15000u);
+  CHECK(tracker.by_draw_key[kDrawKey][0].hidden && !tracker.by_draw_key[kDrawKey][1].hidden);
+
+  // Unhiding restores OID 42 losslessly.
+  const size_t c2 = tracker.sync_hidden_oids({}, keys, lookup, q_zero, q_rest);
+  CHECK(c2 == 1u && restored.size() == 1u && restored[0] == 1000u && !tracker.by_draw_key[kDrawKey][0].hidden);
+}
+
 }  // namespace
 
 int main() {
@@ -648,6 +705,7 @@ int main() {
   test_smash_hide_tracker();
   test_stable_emissive_thresh();
   test_sort_draw_table_equivalence();
+  test_circuit_auth_world_oids_and_negative_controls();
   if (failures) {
     std::printf("%d failure(s)\n", failures);
     return 1;

@@ -15,6 +15,7 @@ class Ground;
 
 namespace shift::vfs {
 class StreamingZipArchive;
+class VirtualFileSystem;
 }
 
 namespace world {
@@ -23,6 +24,12 @@ struct WorldBounds;
 struct WorldVisualBatch;
 
 namespace world_bundle {
+
+struct BundleSource {
+  const shift::vfs::StreamingZipArchive* zip = nullptr;
+  const shift::vfs::VirtualFileSystem* vfs = nullptr;
+  std::string_view track_dir{};
+};
 
 inline constexpr uint32_t kGrassTextureId = 0x00005007u;
 
@@ -35,16 +42,19 @@ void index_zip_textures(const shift::vfs::StreamingZipArchive& zip, std::unorder
 // Releases cached bundle texture entries associated with a closing archive pointer.
 void release_bundle_index(const shift::vfs::StreamingZipArchive* zip);
 
-// Returns true when `pvs_record` exists inside any `*.bundle` member of `zip`.
-// Sets `out_is_real_tex` true when width > 4 or height > 4 (skipping 1x1/4x4 dummy stubs).
+// Returns true when `pvs_record` (or `.stx.bin` `hex_id`) exists inside any `*.bundle` / `*.stx.bin` member.
 bool has_bundle_record(const shift::vfs::StreamingZipArchive& zip, uint32_t pvs_record, bool& out_is_real_tex);
+bool has_bundle_record(const BundleSource& src, uint32_t pvs_record, bool& out_is_real_tex);
+bool resolve_bundle_slot(const BundleSource& src, uint32_t pvs_record, uint32_t hex_id, std::string& out_hint,
+                         bool& out_is_real_tex);
 
 // Encodes a PVS bundle record into a member hint understood by `try_decode_bundle_hint`.
 std::string make_bundle_hint(uint32_t pvs_record);
 
-// Decodes a `"__bundle:<record>"` hint from `zip` into `out`.
+// Decodes a `"__bundle:<record>"` hint from `zip` or loose VFS `track_dir` into `out`.
 bool try_decode_bundle_hint(const shift::vfs::StreamingZipArchive& zip, std::string_view hint, fh1::WorldTexture& out,
                             std::string* error);
+bool try_decode_bundle_hint(const BundleSource& src, std::string_view hint, fh1::WorldTexture& out, std::string* error);
 
 // Computes FH1 two-pass RMB draw-order `uvOffsetScale` indices: opaque/cutout submeshes first,
 // then alpha/additive-blended submeshes second (matching `world.cpp`).

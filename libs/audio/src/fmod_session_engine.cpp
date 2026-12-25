@@ -8,6 +8,7 @@
 #include <thread>
 
 #include "audio/engine_focus_dsp.h"
+#include "audio/multi_title_audio.h"
 #include "audio/satnav_vo.h"
 #include "audio/sfx_engine.h"
 #include "audio/sources.h"
@@ -127,6 +128,7 @@ void FmodSessionEngine::load_world_acoustics(const fs::path& root, const fs::pat
       if (parse_ambience_xml(amb_txt, ambs, nullptr) && !ambs.empty())
         acoustics_.set_ambience_templates(std::move(ambs));
     }
+    load_fm3_ribbon_acoustics();
   }
   if (!ac_root.empty() && engine_.load_ambience_beds(ac_root, cache_dir) == 0 && ac_root != host_root &&
       !host_root.empty()) {
@@ -683,10 +685,10 @@ bool FmodSessionEngine::mix_quad_ambience(float* out, size_t frames) {
 }
 
 bool FmodSessionEngine::mix_radio_music(float* out, size_t frames) {
+  if (!music_.samples) return mix_soundtrack_music(out, frames);
   const auto& levels = radio_data_.levels;
   const float gain = float(levels.music * levels.master) * music_gain();
-  if (!music_.samples || !std::isfinite(gain) || gain <= 1e-4f) return false;
-  if (snapshot_mode() == AudioSnapshotMode::kVideo) return false;
+  if (!std::isfinite(gain) || gain <= 1e-4f || snapshot_mode() == AudioSnapshotMode::kVideo) return false;
   mix_stereo_resampled(music_.samples->data(), music_.samples->size() / 2u, music_.rate, kSampleRate, gain, true,
                        music_.cursor, out, frames, false);
   radio_duck_ = apply_radio_duck(out, frames, radio_duck_, radio_vo_playing_, levels, kSampleRate);
@@ -736,9 +738,8 @@ void FmodSessionEngine::shutdown() {
   radio_vo_playing_ = false;
   engine_.stop();
   engine_ptr_ = nullptr;
-  ui_catalog_.reset();
-  baked_.reset();
-  radio_.reset();
+  ui_catalog_.reset(), baked_.reset();
+  radio_.reset(), soundtrack_.reset();
   has_vo_ = has_satnav_ = false;
   for (auto& bed : quad_amb_beds_) bed.clear();
   vfs_mount_.reset();

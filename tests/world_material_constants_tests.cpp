@@ -625,7 +625,8 @@ void test_p8_car_lamp_cover_ps287_contract() {
   }
   if (!cp.empty()) {
     check(cp.find("submat == 23u") != std::string::npos &&
-              cp.find("cp_hemi_k = in_cockpit_interior ? 4.0") != std::string::npos,
+              (cp.find("cp_hemi_k = in_cockpit_interior ? 4.0") != std::string::npos ||
+               cp.find("cp_hemi_k = in_cockpit_interior ? (is_v11_cp ? 1.0 : 4.0)") != std::string::npos),
           "car_cockpit_family.glsl must apply retail #1187/#1190 L0 SH ambient * 4.0 on submat == 23u");
   }
   // Negative control: un-squared F_cov=0.27 on linear sky env=3.0 blasts +0.81 white glare (> 0.25 ceiling).

@@ -224,7 +224,7 @@
       "max_nesting": 7
     },
     "apps/carview/showroom.h": {
-      "max_loc": 1903,
+      "max_loc": 1897,
       "max_func_loc": 178,
       "max_nesting": 7,
       "max_includes": 30
@@ -235,13 +235,13 @@
       "max_capture_lambda_loc": 92
     },
     "apps/carview/showroom_car_state.cpp": {
-      "max_loc": 1983,
+      "max_loc": 1922,
       "max_func_loc": 759,
       "max_capture_lambda_loc": 75,
       "max_nesting": 8
     },
     "apps/carview/showroom_draw.cpp": {
-      "max_loc": 2033,
+      "max_loc": 2032,
       "max_func_loc": 466,
       "max_capture_lambda_loc": 138,
       "max_nesting": 7
@@ -253,8 +253,8 @@
       "max_nesting": 6
     },
     "apps/carview/showroom_lights.cpp": {
-      "max_loc": 1068,
-      "max_func_loc": 620,
+      "max_loc": 1009,
+      "max_func_loc": 603,
       "max_capture_lambda_loc": 129,
       "max_nesting": 6
     },
@@ -279,8 +279,8 @@
       "max_capture_lambda_loc": 194
     },
     "apps/carview/showroom_vfx.cpp": {
-      "max_loc": 1842,
-      "max_func_loc": 481,
+      "max_loc": 1841,
+      "max_func_loc": 477,
       "max_capture_lambda_loc": 109,
       "max_nesting": 7
     },
@@ -289,7 +289,7 @@
       "max_func_loc": 291
     },
     "apps/carview/showroom_world_stream.cpp": {
-      "max_loc": 1429,
+      "max_loc": 1428,
       "max_func_loc": 461,
       "max_capture_lambda_loc": 37,
       "max_nesting": 6,
@@ -560,7 +560,7 @@
       "duplicate_helpers": 1
     },
     "libs/cars/src/livery.cpp": {
-      "max_loc": 1234,
+      "max_loc": 1199,
       "max_func_loc": 265,
       "max_capture_lambda_loc": 51,
       "max_nesting": 8
@@ -966,18 +966,18 @@
       "duplicate_helpers": 1
     },
     "libs/vfs/src/vfs.cpp": {
-      "max_loc": 2049,
+      "max_loc": 1759,
       "max_func_loc": 122,
       "duplicate_helpers": 1
     },
     "libs/world/include/world/smashables.h": {
-      "max_loc": 451
+      "max_loc": 449
     },
     "libs/world/include/world/tod.h": {
       "max_loc": 520
     },
     "libs/world/include/world/vfx.h": {
-      "max_loc": 516
+      "max_loc": 511
     },
     "libs/world/include/world/world.h": {
       "max_loc": 455
@@ -1017,8 +1017,8 @@
       "max_nesting": 6
     },
     "libs/world/src/vfx.cpp": {
-      "max_loc": 2477,
-      "max_func_loc": 186,
+      "max_loc": 2476,
+      "max_func_loc": 184,
       "max_capture_lambda_loc": 86,
       "max_nesting": 6
     },
@@ -1036,9 +1036,9 @@
       "duplicate_helpers": 2
     },
     "libs/world/src/world_backend.cpp": {
-      "max_loc": 3685,
+      "max_loc": 3680,
       "max_func_loc": 708,
-      "max_capture_lambda_loc": 89,
+      "max_capture_lambda_loc": 85,
       "max_nesting": 13
     },
     "tests/achievements_tests.cpp": {

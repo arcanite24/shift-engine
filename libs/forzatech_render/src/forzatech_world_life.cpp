@@ -13,12 +13,17 @@
 #include "freeroam/board_smash.h"
 #include "render/procedural_vfx.h"
 #include "render/scene_host.h"
+#include "render/showroom_vfs_assets.h"
 #include "render/spectator_prepack.h"
 #include "renderer.h"
 #include "shift/core/string_utils.h"
+#include "shift/vfs/vfs.h"
 #include "showroom.h"
+#include "titles/shared/pgeo_tex_resolve.h"
 #include "world/airwalker_anim.h"
 #include "world/smashables_external.h"
+#include "world/vfx_vfs_loader.h"
+#include "world/world_anim_vfs_loader.h"
 #include "world/world_backend.h"
 namespace world {
 void allow_world_kind4_pgeo_scan(bool allow);
@@ -28,55 +33,53 @@ void stop_world_kind4_pgeo_scan();
 namespace shift::forzatech_render {
 namespace {
 
-std::filesystem::path find_ci_child(const std::filesystem::path& parent, std::string_view name) {
-  std::error_code ec;
-  if (parent.empty() || !std::filesystem::is_directory(parent, ec)) return {};
-  for (const auto& entry : std::filesystem::directory_iterator(parent, ec)) {
-    if (shift::core::iequals_ascii(entry.path().filename().string(), name)) return entry.path();
+void resolve_vfs_host_dirs(const shift::vfs::VirtualFileSystem& vfs, const std::string& world_name,
+                           const std::string& default_world, std::filesystem::path& out_media,
+                           std::filesystem::path& out_world) {
+  out_media.clear(), out_world.clear();
+  const std::string fb = shift::core::lower_ascii(default_world.empty() ? std::string("colorado") : default_world);
+  const std::string want = shift::core::lower_ascii(world_name.empty() ? fb : world_name);
+  for (const std::string& w : {want, fb}) {
+    if (auto p = vfs.resolve_host_path("media/tracks/" + w + "/bin.zip"); p.has_value()) {
+      out_world = p->parent_path(), out_media = out_world.parent_path().parent_path();
+      return;
+    }
+    if (auto p = vfs.resolve_host_path("media/tracks/" + w + "/tracksettings.xml"); p.has_value()) {
+      out_world = p->parent_path(), out_media = out_world.parent_path().parent_path();
+      return;
+    }
   }
-  return {};
+  if (auto p = vfs.resolve_host_path("media/effects.zip")) out_media = p->parent_path();
 }
 
-void resolve_media_and_world_dirs(const std::filesystem::path& game_root, const std::string& world_name,
-                                  const std::string& default_world, std::filesystem::path& out_media,
-                                  std::filesystem::path& out_world) {
-  out_media.clear();
-  out_world.clear();
-  std::error_code ec;
-  if (game_root.empty() || !std::filesystem::is_directory(game_root, ec)) return;
-  if (shift::core::iequals_ascii(game_root.filename().string(), "media")) {
-    out_media = game_root;
-  } else {
-    out_media = find_ci_child(game_root, "media");
+bool load_fh1_collectibles_from_vfs(const shift::vfs::VirtualFileSystem& vfs, freeroam::Collectibles& out) {
+  shift::vfs::StreamingZipArchive modes;
+  std::vector<uint8_t> flyers, barns, objs;
+  if (!modes.open(vfs, "media/gamemodes.zip", nullptr) || !modes.read_member("Colorado/Flyers.xml", flyers) ||
+      !modes.read_member("Colorado/barnfinds.xml", barns) ||
+      !vfs.read_file("media/tracks/colorado/ribbon_00/gameobjs.xml", objs, nullptr) || objs.empty()) {
+    return false;
   }
-  if (out_media.empty()) return;
-  const auto tracks = find_ci_child(out_media, "tracks");
-  if (tracks.empty()) return;
-  const std::string fb = default_world.empty() ? std::string("colorado") : default_world;
-  const std::string want = world_name.empty() ? fb : world_name;
-  out_world = find_ci_child(tracks, want);
-  if (out_world.empty()) out_world = find_ci_child(tracks, fb);
+  auto sv = [](const std::vector<uint8_t>& v) {
+    return std::string_view(reinterpret_cast<const char*>(v.data()), v.size());
+  };
+  return freeroam::parse_collectibles(sv(flyers), sv(barns), sv(objs), out, nullptr);
 }
 
 world::SmashVehicleProxy build_smash_proxy(const ShiftCarState& src, bool is_player) {
   const drive::Quat q{src.orientation_quat[0], src.orientation_quat[1], src.orientation_quat[2],
                       src.orientation_quat[3]};
-  const drive::Vec3 fwd = drive::rotate(q, {0.0, 0.0, 1.0});
-  const drive::Vec3 right = drive::rotate(q, {1.0, 0.0, 0.0});
-  const drive::Vec3 up = drive::rotate(q, {0.0, 1.0, 0.0});
-  world::SmashVehicleProxy proxy{
-      .pos = {float(src.position[0]), float(src.position[1]), float(src.position[2])},
-      .vel = {src.velocity[0], src.velocity[1], src.velocity[2]},
-      .fwd = {float(fwd.x), float(fwd.y), float(fwd.z)},
-      .right = {float(right.x), float(right.y), float(right.z)},
-      .up = {float(up.x), float(up.y), float(up.z)},
-      .half_w = 0.96f,
-      .half_h = 0.72f,
-      .half_l = 2.25f,
-      .mass_kg = 1450.0f,
-      .is_player = is_player,
-  };
-  return proxy;
+  const drive::Vec3 f = drive::rotate(q, {0, 0, 1}), r = drive::rotate(q, {1, 0, 0}), u = drive::rotate(q, {0, 1, 0});
+  return {{float(src.position[0]), float(src.position[1]), float(src.position[2])},
+          {src.velocity[0], src.velocity[1], src.velocity[2]},
+          {float(f.x), float(f.y), float(f.z)},
+          {float(r.x), float(r.y), float(r.z)},
+          {float(u.x), float(u.y), float(u.z)},
+          0.96f,
+          0.72f,
+          2.25f,
+          1450.0f,
+          is_player};
 }
 
 drive::CarParams make_smash_proxy_params() {
@@ -89,14 +92,21 @@ ForzaTechWorldLife::ForzaTechWorldLife()
 ForzaTechWorldLife::~ForzaTechWorldLife() {
   anim_worker_.stop();
   world::stop_world_kind4_pgeo_scan();
+  world::stop_world_kind4_pgeo_vfs_scan();
+  carview::set_active_vfx_vfs(nullptr);
+  carview::pgeo_tex_resolve::set_vfs(nullptr, {});
 }
 
-void ForzaTechWorldLife::init(const std::filesystem::path& game_root, const std::string& world_name,
+void ForzaTechWorldLife::init(const shift::vfs::VirtualFileSystem& vfs, const std::string& world_name,
                               const std::string& default_world, bool showroom_mode, const world::TodSystem* tod_system,
                               const world::CircuitTrackLighting* lighting, carview::SceneHost& scene,
                               const std::string& game_id) {
   anim_worker_.stop();
   world::allow_world_kind4_pgeo_scan(false);
+  world::stop_world_kind4_pgeo_vfs_scan();
+  vfs_ = &vfs;
+  active_world_ = shift::core::lower_ascii(world_name.empty() ? default_world : world_name);
+  is_fh1_ = (game_id.empty() || game_id == "fh1");
   surface_table_ = (game_id == "fm3") ? drive::SurfacePhysicsTable::make_fm3_defaults()
                                       : drive::SurfacePhysicsTable::make_fh2_offroad_defaults();
   showroom_mode_ = showroom_mode;
@@ -108,46 +118,39 @@ void ForzaTechWorldLife::init(const std::filesystem::path& game_root, const std:
   pgeo_pulse_accum_s_ = anim_accum_s_ = mesh_accum_s_ = 0.0f;
   skid_sys_.clear(), skid_slot_ids_.fill(0u), skid_slot_stamp_.fill(0u), skid_frame_stamp_ = 0u;
   particle_sys_.clear(), crowd_flashes_.reset(), guest_crowds_.reset(), crowd_pool_.reset();
-  spec_verts_.clear();
-  spec_shadows_.clear();
+  spec_verts_.clear(), spec_shadows_.clear();
   smash_tex_uploaded_.clear(), smash_tex_requested_.clear(), smash_tex_failed_.clear();
   collectibles_ = freeroam::Collectibles{};
   sign_smashed_.clear(), applied_hidden_objs_.clear();
   std::filesystem::path media_dir, world_dir;
-  resolve_media_and_world_dirs(game_root, world_name, default_world, media_dir, world_dir);
+  resolve_vfs_host_dirs(vfs, world_name, default_world, media_dir, world_dir);
   media_dir_ = media_dir, world_dir_ = world_dir, kind4_merged_ = false;
-  if (!media_dir.empty()) {
-    fh1_surfaces_.load(media_dir, world_dir);
-    (void)vfx_lib_.load(media_dir, world_dir, nullptr);
-  }
+  carview::set_active_vfx_vfs(&vfs);
+  carview::pgeo_tex_resolve::set_vfs(&vfs, active_world_);
+  fh1_surfaces_.load(vfs);
+  (void)world::load_particle_library_from_vfs(vfx_lib_, vfs, world_name, default_world, nullptr);
   carview::populate_procedural_vfx_library(vfx_lib_);
   particle_sys_.set_library(&vfx_lib_);
   std::string atlas_err;
   vfx_atlas_ready_ = scene.init_particle_atlas(&vfx_lib_, atlas_err);
-  if (showroom_mode || media_dir.empty()) return;
-  if (!world_dir.empty()) {
-    smash_world_.set_active_route(0);
-    smash_loaded_ = smash_world_.load(media_dir, world_dir, nullptr);
-  }
-  const std::filesystem::path root_for_collectibles = media_dir.parent_path();
-  if (!root_for_collectibles.empty() && freeroam::load_collectibles(root_for_collectibles, collectibles_, nullptr)) {
-    collectibles_loaded_ = !collectibles_.signs.empty();
-    sign_smashed_.assign(collectibles_.signs.size(), 0u);
-  }
+  if (showroom_mode) return;
+  if (!media_dir.empty() && !world_dir.empty())
+    smash_world_.set_active_route(0), smash_loaded_ = smash_world_.load(media_dir, world_dir, nullptr);
+  if (is_fh1_ && !auth_world_oids_ && load_fh1_collectibles_from_vfs(vfs, collectibles_))
+    collectibles_loaded_ = !collectibles_.signs.empty(), sign_smashed_.assign(collectibles_.signs.size(), 0u);
   world::TrackPostConfig anim_post_cfg = tod_system ? tod_system->post_config : world::TrackPostConfig{};
   if (!tod_system && lighting && lighting->parsed) {
-    for (int k = 0; k < 3; ++k) {
-      anim_post_cfg.crowd_dark[k] = lighting->crowd_dark_rgb[size_t(k)];
+    for (int k = 0; k < 3; ++k)
+      anim_post_cfg.crowd_dark[k] = lighting->crowd_dark_rgb[size_t(k)],
       anim_post_cfg.crowd_light[k] = lighting->crowd_light_rgb[size_t(k)];
-    }
     anim_post_cfg.crowd_sprite_distance = lighting->crowd_sprite_dist;
   }
-  if (anim_world_.init(media_dir, anim_post_cfg, nullptr, world_dir)) {
+  const bool anim_ok = world::init_animated_world_from_vfs(anim_world_, vfs, anim_post_cfg, active_world_, nullptr);
+  if (anim_ok) {
     anim_loaded_ = true;
-    if (anim_world_.catalog().has_3d_spectators() && !anim_world_.catalog().atlas_rgba.empty()) {
-      std::string spec_err;
+    std::string spec_err;
+    if (anim_world_.catalog().has_3d_spectators() && !anim_world_.catalog().atlas_rgba.empty())
       spectator_atlas_ready_ = scene.init_spectator_atlas(anim_world_.catalog(), spec_err);
-    }
     ensure_airwalker_texture(scene);
     anim_worker_.start(&anim_world_, smash_loaded_ ? &smash_world_ : nullptr);
   } else if (smash_loaded_) {
@@ -288,7 +291,9 @@ void ForzaTechWorldLife::step_vehicles_vfx(const ShiftFrameDesc& frame, float dt
   prev_player_x_ = p0.position[0];
   prev_player_z_ = p0.position[2];
   has_prev_player_ = true;
-  if (auth_skids && auth_particles) return;
+  if (auth_particles) {
+    if (auth_skids) return;
+  }
   ++skid_frame_stamp_;
   const uint32_t max_cars =
       std::min<uint32_t>(frame.car_count, static_cast<uint32_t>(world::SkidMarkSystem::kMaxSkidVehicles));
@@ -318,15 +323,13 @@ void ForzaTechWorldLife::step_vehicles_vfx(const ShiftFrameDesc& frame, float dt
     vfx_in.car_up = surf_n;
     vfx_in.norm_rpm = std::clamp(cs.rpm_norm, 0.0f, 1.0f);
     vfx_in.throttle = std::clamp(cs.throttle, 0.0f, 1.0f);
-    if (cs.backfire_pulse != 0u) {
-      vfx_in.backfire_level = 2;
-      vfx_in.audio_backfire_pulses = cs.backfire_pulse;
+    if (!auth_particles && cs.backfire_pulse != 0u) {
+      vfx_in.backfire_level = 2, vfx_in.audio_backfire_pulses = cs.backfire_pulse;
       const auto tips = (ci == 0u) ? scene.car_exhaust_tips_local(0u) : std::vector<std::array<float, 3>>{};
       if (!tips.empty()) {
         const size_t n = std::min<size_t>(tips.size(), 4u);
         vfx_in.exhaust_tip_count = int(n);
         for (size_t ti = 0; ti < n; ++ti) {
-          // .carbin car-space (+X right, +Y up, +Z rear) -> game-frame (+Z forward -> negate Z).
           const drive::Vec3 tw = drive::rotate(q, {double(tips[ti][0]), double(tips[ti][1]), -double(tips[ti][2])});
           vfx_in.exhaust_tips[ti] = {float(cs.position[0] + tw.x), float(cs.position[1] + tw.y),
                                      float(cs.position[2] + tw.z)};
@@ -640,11 +643,15 @@ void ForzaTechWorldLife::update_and_push(const ShiftFrameDesc& frame, float tod_
                                          carview::Renderer& renderer, carview::SceneHost& scene) {
   WorldLifeTiming wt{};
   if (!showroom_mode_) sync_hidden_world_objects(frame, scene);
-  if (anim_loaded_ && !showroom_mode_ && !anim_worker_.is_busy() && !kind4_merged_ && !world_dir_.empty()) {
+  if (anim_loaded_ && !showroom_mode_ && !anim_worker_.is_busy() && !kind4_merged_) {
     const auto t0 = WorldLifeTiming::Clock::now();
-    world::allow_world_kind4_pgeo_scan(true);
-    if (world::load_world_kind4_pgeos(world_dir_, const_cast<world::SpectatorCatalog&>(anim_world_.catalog())) > 0u)
-      anim_dirty_ = true, kind4_merged_ = true;
+    auto& cat = const_cast<world::SpectatorCatalog&>(anim_world_.catalog());
+    size_t added = 0u;
+    if (!world_dir_.empty())
+      world::allow_world_kind4_pgeo_scan(true), added = world::load_world_kind4_pgeos(world_dir_, cat);
+    else if (vfs_ && !active_world_.empty())
+      added = world::load_world_kind4_pgeos_from_vfs(*vfs_, active_world_, cat);
+    if (added > 0u) anim_dirty_ = true, kind4_merged_ = true;
     wt.k4 += WorldLifeTiming::ms(t0, WorldLifeTiming::Clock::now());
   }
   const bool auth_particles = (frame.frame_flags & SHIFT_FRAME_FLAG_AUTH_PARTICLES) != 0u;
@@ -665,7 +672,7 @@ void ForzaTechWorldLife::update_and_push(const ShiftFrameDesc& frame, float tod_
         particle_sys_.update_world_emitters(focus, tod_hour, dt);
       }
     }
-    if (!auth_particles) particle_sys_.step(dt, wind_dir, 1.45f);
+    if (!auth_particles || particle_sys_.live_count() > 0u) particle_sys_.step(dt, wind_dir, 1.45f);
   }
   if (anim_loaded_ && !showroom_mode_ && (frame.frame_flags & SHIFT_FRAME_FLAG_AUTH_CROWDS) != 0u &&
       should_reconcile_guest_crowds(crowd_cache_, frame.crowd_layout_hash, frame.crowd_spectator_count)) {
@@ -696,23 +703,26 @@ void ForzaTechWorldLife::update_and_push(const ShiftFrameDesc& frame, float tod_
     const bool cockpit = (frame.car_count > 0u && frame.cars && frame.cars[0].is_cockpit_view != 0u);
     const std::array<float, 3> eye_f{float(frame.eye_d[0]), float(frame.eye_d[1]), float(frame.eye_d[2])};
     if (auth_particles) {
-      if (should_reconcile_guest_particles(particle_cache_, frame.particle_layout_hash, frame.particle_count,
+      const bool aux_live = particle_sys_.live_count() > 0u;
+      if (aux_live || had_aux_particles_ ||
+          should_reconcile_guest_particles(particle_cache_, frame.particle_layout_hash, frame.particle_count,
                                            frame.particle_emitter_count, near_p, cockpit, eye_f)) {
         const auto tpt = WorldLifeTiming::Clock::now();
         ParticleReconcileDiag pdiag{};
-        reconcile_guest_particles(vfx_lib_, frame, eye_f, alpha_sprites_, add_sprites_, particle_tex_scratch_, &pdiag);
-        last_particle_unresolved_effects_ = pdiag.unresolved_effect_count;
-        last_particle_rejected_count_ = pdiag.rejected_particle_count;
+        reconcile_guest_and_aux_particles(vfx_lib_, frame, eye_f, particle_sys_, alpha_sprites_, add_sprites_,
+                                          particle_tex_scratch_, &pdiag);
+        last_particle_diag_ = std::move(pdiag);
         scene.set_particles(alpha_sprites_, add_sprites_, particle_tex_scratch_, near_p, cockpit);
+        had_aux_particles_ = aux_live;
         const bool any_p = !alpha_sprites_.empty() || !add_sprites_.empty();
         particle_cache_ = make_guest_particle_cache_key(any_p, frame.particle_layout_hash, frame.particle_count,
                                                         frame.particle_emitter_count, near_p, cockpit, eye_f);
         wt.pt += WorldLifeTiming::ms(tpt, WorldLifeTiming::Clock::now());
       } else if (frame.particle_count == 0u) {
-        last_particle_unresolved_effects_ = 0u, last_particle_rejected_count_ = 0u;
+        last_particle_diag_ = {};
       }
     } else if (particle_sys_.live_count() > 0u || (anim_loaded_ && !showroom_mode_) || particle_cache_.had_particles) {
-      last_particle_unresolved_effects_ = 0u, last_particle_rejected_count_ = 0u;
+      last_particle_diag_ = {};
       particle_sys_.build_sprites(eye_f, alpha_sprites_, add_sprites_);
       if (anim_loaded_ && !showroom_mode_) {
         const std::array<double, 3> eye_d{frame.eye_d[0], frame.eye_d[1], frame.eye_d[2]};

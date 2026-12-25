@@ -1,10 +1,4 @@
-// Particle effects, world ambient emitters, exhaust backfire flames, and
-// persistent/fading tyre skidmarks & ruts (SPEC-VFX-AND-PARTICLES).
-//
-// Reads the player's media/effects.zip (261 XMLs + 72 .xds textures),
-// Ribbon_00/ParticleEmitters.xml (2,367 entries), Ribbon_00/SmashableEffects.xml,
-// and audio/BackfireTimerConfig.xml. All simulation positions and velocities
-// are in the game frame (+X right, +Y up, +Z forward/north).
+// Particle effects, world ambient emitters, exhaust backfire flames, and skidmarks.
 #pragma once
 
 #include <array>
@@ -170,8 +164,7 @@ class ParticleLibrary {
   ParticleLibrary();
   ~ParticleLibrary();
 
-  // Loads effects.zip, Ribbon_00/SmashableEffects.xml, Ribbon_00/ParticleEmitters.xml,
-  // and audio/BackfireTimerConfig.xml. Missing optional files degrade gracefully.
+  // Loads effects.zip, SmashableEffects/ParticleEmitters & BackfireTimerConfig.xml.
   bool load(const std::filesystem::path& media_dir, const std::filesystem::path& world_dir,
             std::string* error = nullptr);
 
@@ -191,6 +184,7 @@ class ParticleLibrary {
   void add_effect(ParticleEffectDef def);
 
  private:
+  friend struct ParticleLibraryVfsAccess;
   std::unique_ptr<fh1::Archive> effects_zip_;
   std::map<std::string, ParticleEffectDef> effects_;
   std::unordered_map<std::string, std::string> xds_members_;  // lower-case name -> archive member
@@ -223,6 +217,7 @@ struct ParticleSprite {
   bool velocity_aligned = false;
   bool dynamic_lighting = true;
   bool render_in_mirror = true;
+  ParticleSpriteExt ext{};
 };
 
 // Per-wheel state supplied each frame for tyre smoke/dust/gravel/ruts.

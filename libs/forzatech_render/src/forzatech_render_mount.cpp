@@ -1,0 +1,224 @@
+// Content mounting, world/ribbon switching, and title capability C ABI for shift_forzatech_render.
+#include "forzatech_content_mount.h"
+#include "forzatech_context_internal.h"
+#include "forzatech_hud.h"
+#include "forzatech_livery_bridge.h"
+#include "forzatech_post_sync.h"
+#include "forzatech_title_profile.h"
+
+#include <algorithm>
+#include <filesystem>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "forzatech360/layout.h"
+#include "render/scene_host.h"
+#include "render/scene_host_visual.h"
+#include "render/showroom_vfs_assets.h"
+#include "render/world_lights.h"
+#include "shift/catalog/racing_catalog.h"
+#include "shift/core/string_utils.h"
+#include "shift/forzatech_render_api.h"
+#include "world/sky_lighting.h"
+#include "world/world_backend.h"
+
+namespace {
+
+std::string combine_world_and_ribbon(const char* world_name, const char* ribbon_name) {
+  std::string w = (world_name && *world_name) ? std::string(world_name) : std::string();
+  if (w.empty() || !ribbon_name || !*ribbon_name) return w;
+  if (w.find_first_of("/:#") != std::string::npos) return w;
+  return w + "/" + std::string(ribbon_name);
+}
+
+}  // namespace
+
+bool ShiftRenderContext::open_world_internal(const std::string& world_name, double focus_x, double focus_z,
+                                             bool static_preload_only, std::string& error) {
+  if (!content_mounted) {
+    error = "content not mounted";
+    return false;
+  }
+  cancel_prime_spawn();
+  scene->shutdown_async_world_stream();
+  if (world_loaded) renderer.wait_idle();
+  bool is_showroom = false;
+  auto manifest = shift::forzatech_render::select_world_manifest(game_id, world_name, is_showroom);
+  const double rad = static_preload_only ? 0.0 : (is_showroom ? 200.0 : std::min(stream_radius_m, 180.0));
+  const double fx = (focus_x != 0.0 || focus_z != 0.0) ? focus_x : double(manifest.default_spawn[0]);
+  const double fz = (focus_x != 0.0 || focus_z != 0.0) ? focus_z : double(manifest.default_spawn[2]);
+
+  const bool is_circuit = (manifest.kind == world::WorldKind::kCircuit);
+  if (is_circuit) {
+    auto cb = std::make_unique<world::CircuitTrackBackend>();
+    if (!cb->open_from_vfs(vfs, manifest, 0u, &error)) return false;
+    backend = std::move(cb);
+  } else {
+    auto ow = std::make_unique<world::OpenWorldBackend>();
+    if (!ow->open_from_vfs(vfs, manifest, fx, fz, rad, &error)) return false;
+    backend = std::move(ow);
+  }
+  active_route = 0;
+  showroom_mode = is_showroom;
+  active_world_name = world_name.empty() ? default_world_name : world_name;
+  active_ribbon_name = manifest.ribbon_name.empty() ? "ribbon_00" : manifest.ribbon_name;
+  sh_scenarios.init(vfs, manifest.world_name.empty() ? active_world_name : manifest.world_name);
+  scene->set_showroom_interior(is_showroom && game_id != "fm3");
+  has_tod = has_tod_lut = has_disc_lut = false;
+  lut_zone_initialized = cockpit_exp_initialized = false;
+  last_lut_zone = -1;
+  if (!is_showroom && !is_circuit) {
+    const std::string td = "media/tracks/" + shift::core::lower_ascii(manifest.world_name);
+    const std::string fb = "media/tracks/" + default_world_name;
+    if (tod_system.load_from_vfs(vfs, td, nullptr) || tod_system.load_from_vfs(vfs, fb, nullptr)) {
+      has_tod = true;
+      has_tod_lut = !tod_system.zones.luts.empty();
+    }
+    shift::forzatech_render::load_disc_color_luts(vfs, td, default_world_name, *scene, has_disc_lut);
+    scene->set_external_post_lut_active(has_tod_lut);
+    if (!tod_system.sky_assets.loaded() && !sky_assets.loaded()) {
+      (void)sky_assets.load_from_vfs(vfs, "media/realtimesky.zip", nullptr);
+    }
+    std::vector<uint8_t> cb, gb;
+    const bool gc = vfs.read_file(td + "/ribbon_00/collobjs.xml", cb, nullptr) ||
+                    vfs.read_file(fb + "/ribbon_00/collobjs.xml", cb, nullptr);
+    const bool gg = vfs.read_file(td + "/ribbon_00/gameobjs.xml", gb, nullptr) ||
+                    vfs.read_file(fb + "/ribbon_00/gameobjs.xml", gb, nullptr);
+    if (gc || gg) {
+      auto sv = [](const std::vector<uint8_t>& v, bool ok) {
+        return ok ? std::string_view(reinterpret_cast<const char*>(v.data()), v.size()) : std::string_view{};
+      };
+      carview::ingest_world_coll_obj_lights_text(scene.get(), sv(cb, gc), sv(gb, gg));
+    }
+  }
+  sky_model = world::create_sky_lighting_model(backend->manifest(), &backend->lighting(), world::IblTodPreset::kNoon,
+                                               has_tod ? &tod_system : nullptr);
+  sky_sample = sky_model->evaluate(12.5f);
+  if ((is_showroom || is_circuit) && !manifest.cubemap_vpath.empty()) {
+    std::string cerr;
+    const std::string rib_cm =
+        (!manifest.world_name.empty() && !manifest.ribbon_name.empty())
+            ? ("media/tracks/" + manifest.world_name + "/" + manifest.ribbon_name + "/staticcarcubemap.xpr")
+            : std::string();
+    const std::string cm =
+        (!rib_cm.empty() && vfs.exists(rib_cm))
+            ? rib_cm
+            : (vfs.exists(manifest.cubemap_vpath) ? manifest.cubemap_vpath
+                                                  : std::string("media/tracks/staticcarcubemap.xpr"));
+    (void)scene->upload_environment_cubemap(vfs, cm, sky_sample, cerr);
+  }
+  if (const auto* rs =
+          tod_system.sky_assets.loaded() ? &tod_system.sky_assets : (sky_assets.loaded() ? &sky_assets : nullptr)) {
+    (void)scene->upload_sky_assets(rs, error);
+  }
+  (void)scene->upload_sky_dome(sky_sample, error);
+  if (!static_preload_only || is_circuit) {
+    size_t wt = 0, wtex = 0;
+    if (!scene->upload_world(*backend, mat_profile, nullptr, vfs, wt, wtex, error)) return false;
+  }
+  scene->set_material_and_lighting(mat_profile, &backend->lighting());
+  shift::forzatech_render::sync_graphics_lod_state(this, /*update_stream_radius=*/false);
+  if (auto* sr = scene->showroom()) sr->set_world_swap_fade(0.35);
+  world_life.init(vfs, manifest.world_name, default_world_name, showroom_mode, has_tod ? &tod_system : nullptr,
+                  &backend->lighting(), *scene, game_id);
+  if (hud) hud->init(vfs, manifest.world_name, default_world_name, manifest.mlp_stem, game_id);
+  world_loaded = true;
+  world_static_only = static_preload_only && !is_circuit;
+  return true;
+}
+
+extern "C" {
+
+SHIFT_RENDER_API int32_t shift_render_get_title_caps(uint32_t title_id, ShiftTitleCapabilities* out_caps) {
+  if (!out_caps) return -1;
+  shift::forzatech_render::fill_title_capabilities(static_cast<ShiftTitleId>(title_id), *out_caps);
+  return 0;
+}
+
+SHIFT_RENDER_API int32_t shift_render_mount_content(ShiftRenderContext* ctx, const ShiftContentMountDesc* mount,
+                                                    char* err_buf, size_t err_cap) {
+  if (!ctx || !mount || !mount->game_root || !*mount->game_root) {
+    shift::forzatech_render::copy_error_str("invalid mount descriptor", err_buf, err_cap);
+    return -1;
+  }
+  const std::filesystem::path game_root(mount->game_root);
+  const std::filesystem::path tu_path =
+      (mount->tu_path && *mount->tu_path) ? std::filesystem::path(mount->tu_path) : std::filesystem::path();
+  const std::filesystem::path dlc_dir =
+      (mount->dlc_dir && *mount->dlc_dir) ? std::filesystem::path(mount->dlc_dir) : std::filesystem::path();
+  const std::filesystem::path disc2_path =
+      (mount->disc2_path && *mount->disc2_path) ? std::filesystem::path(mount->disc2_path) : std::filesystem::path();
+  std::string err;
+  if (!shift::forzatech_render::mount_forzatech_content(ctx->vfs, game_root, tu_path.empty() ? nullptr : &tu_path,
+                                                        dlc_dir.empty() ? nullptr : &dlc_dir, &err,
+                                                        disc2_path.empty() ? nullptr : &disc2_path)) {
+    shift::forzatech_render::copy_error_str(err, err_buf, err_cap);
+    return -2;
+  }
+  const uint32_t nmods = std::min<uint32_t>(mount->mod_root_count, SHIFT_RENDER_MAX_EXTRA_ROOTS);
+  for (uint32_t i = 0; i < nmods; ++i) {
+    if (mount->mod_roots[i] && *mount->mod_roots[i]) {
+      if (auto dm = shift::vfs::DirectoryMount::open(std::filesystem::path(mount->mod_roots[i]))) {
+        ctx->vfs.mount(std::move(dm), shift::vfs::MountLayer::kUserMod, int32_t(i));
+      }
+    }
+  }
+  ctx->title_id =
+      shift::forzatech_render::resolve_title_id(ctx->vfs, mount->title_id, mount->game_id, mount->world_name);
+  ctx->game_id = shift::forzatech_render::title_id_to_game_id(ctx->title_id);
+  const auto layout = ::ft360::forza360_layout_for_id(ctx->game_id);
+  ctx->default_world_name = shift::core::lower_ascii(layout.default_track);
+  ctx->active_world_name = ctx->default_world_name;
+  ctx->mat_profile = world::material_profile_for_game(ctx->game_id);
+  auto sql_cat = std::make_unique<shift::catalog::ForzaSqliteCatalog>();
+  if (!sql_cat->load_from_vfs(ctx->vfs, layout, &err)) {
+    shift::forzatech_render::copy_error_str(err, err_buf, err_cap);
+    return -3;
+  }
+  if (ctx->game_id == "fm3") shift::forzatech_render::apply_fm3_catalog_overlays(ctx->vfs, *sql_cat);
+  ShiftTitleCapabilities caps{};
+  shift::forzatech_render::fill_title_capabilities(ctx->title_id, caps);
+  ctx->fallback_car_media = caps.fallback_car_media;
+  if (!sql_cat->cars().empty() && !sql_cat->cars().front().media_name.empty()) {
+    ctx->fallback_car_media = sql_cat->cars().front().media_name;
+  }
+  ctx->catalog = std::move(sql_cat);
+  ctx->scene->set_vfs(&ctx->vfs);
+  if (ctx->livery) ctx->livery->set_vfs(&ctx->vfs);
+  ctx->content_mounted = true;
+  if (auto* sr = ctx->scene->showroom()) {
+    std::string cl_err;
+    (void)carview::upload_carlights_from_vfs(*sr, ctx->vfs, cl_err);
+    (void)carview::load_driver_assets_from_vfs(*sr, ctx->vfs);
+  }
+  ctx->car_streamer.start(&ctx->vfs, ctx->catalog.get(), &ctx->renderer, ctx->fallback_car_media);
+  if (mount->stream_radius_m > 0.0f) ctx->stream_radius_m = double(mount->stream_radius_m);
+  const std::string init_world = combine_world_and_ribbon(mount->world_name, mount->ribbon_name);
+  if (!init_world.empty()) {
+    const bool static_only = (mount->initial_focus_x == 0.0 && mount->initial_focus_z == 0.0);
+    if (!ctx->open_world_internal(init_world, mount->initial_focus_x, mount->initial_focus_z, static_only, err)) {
+      shift::forzatech_render::copy_error_str(err, err_buf, err_cap);
+      return -4;
+    }
+  } else {
+    (void)ctx->open_world_internal(ctx->default_world_name, 0.0, 0.0, /*static_preload_only=*/true, err);
+  }
+  return 0;
+}
+
+SHIFT_RENDER_API int32_t shift_render_set_world(ShiftRenderContext* ctx, const char* world_name, double focus_x,
+                                                double focus_z, char* err_buf, size_t err_cap) {
+  if (!ctx || !world_name || !*world_name) {
+    shift::forzatech_render::copy_error_str("invalid world_name", err_buf, err_cap);
+    return -1;
+  }
+  std::string err;
+  if (!ctx->open_world_internal(world_name, focus_x, focus_z, /*static_preload_only=*/false, err)) {
+    shift::forzatech_render::copy_error_str(err, err_buf, err_cap);
+    return -2;
+  }
+  return 0;
+}
+
+}  // extern "C"

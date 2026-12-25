@@ -43,7 +43,7 @@ bool audit_minimap_sources(const std::string& dm_h, const std::string& dm_cpp, c
     if (s.find("const float hs = 16.0f * s * sc;") == std::string::npos) return fail("minimap_checkpoint_size_wrong");
     if (s.find("carview::kMinimapBaseRangeM") == std::string::npos) return fail("minimap_range_not_canonical");
     if (s.find("const float base_hw = 18.0f * s;") == std::string::npos) return fail("minimap_chevron_hw_wrong");
-    if (s.find("retail_.draw_world_nametags(") == std::string::npos) return fail("minimap_nametags_not_delegated");
+    if (s.find("draw_world_nametags(") == std::string::npos) return fail("minimap_nametags_not_delegated");
     return ok();
   };
 

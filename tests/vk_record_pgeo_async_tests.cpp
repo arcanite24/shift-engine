@@ -97,7 +97,9 @@ AuditResult audit_world_gpu_batch_and_no_shrink(const std::string& wg_src, const
 
 AuditResult audit_hud_and_airwalker_no_sync_io(const std::string& hud_src, const std::string& smash_src) {
   const size_t hfn = hud_src.find("draw_minimap(");
-  const size_t hend = (hfn != std::string::npos) ? hud_src.find("void ForzaTechHud::draw_race_and_skill(", hfn) : 0u;
+  size_t hend = (hfn != std::string::npos) ? hud_src.find("void ForzaTechHud::draw_race_and_skill(", hfn) : 0u;
+  if (hfn != std::string::npos && hend == std::string::npos)
+    hend = hud_src.find("void ForzaTechHud::build_and_push(", hfn);
   if (hfn == std::string::npos || hend == std::string::npos) return {false, "draw_minimap_missing"};
   const std::string hbody = hud_src.substr(hfn, hend - hfn);
   if (hbody.find("raster_driving_minimap(") != std::string::npos) {
@@ -243,7 +245,8 @@ AuditResult audit_minimap_refresh_rate(const std::string& hud_h, const std::stri
   }
   if (hud_h.find("drange > min_range_m") == std::string::npos) return {false, "minimap_missing_range_trigger"};
   const size_t fn = hud_cpp.find("void ForzaTechHud::draw_minimap(");
-  const size_t end = (fn != std::string::npos) ? hud_cpp.find("void ForzaTechHud::draw_race_and_skill(", fn) : 0u;
+  size_t end = (fn != std::string::npos) ? hud_cpp.find("void ForzaTechHud::draw_race_and_skill(", fn) : 0u;
+  if (fn != std::string::npos && end == std::string::npos) end = hud_cpp.find("void ForzaTechHud::build_and_push(", fn);
   if (fn == std::string::npos || end == std::string::npos) return {false, "draw_minimap_missing"};
   const std::string body = hud_cpp.substr(fn, end - fn);
   if (body.find("1.0f / 20.0f") != std::string::npos || body.find("map_dt >=") != std::string::npos) {
@@ -703,9 +706,10 @@ int main() {
   check(r8.ok, r8.offending.c_str());
   const auto r9 = audit_minimap_refresh_rate(hud_h_src, hud_src);
   check(r9.ok, r9.offending.c_str());
+  const std::string hud_all_src = hud_src + "\n" + read_repo_text("libs/forzatech_render/src/forzatech_hud_fh1.cpp");
   minimap_parity_audit::audit_minimap_sources(
       read_repo_text("apps/carview/screens/map/driving_minimap.h"),
-      read_repo_text("apps/carview/screens/map/driving_minimap.cpp"), hud_src,
+      read_repo_text("apps/carview/screens/map/driving_minimap.cpp"), hud_all_src,
       [](bool ok, const char* msg) { return AuditResult{ok, msg}; }, check);
 
   // Negative controls: deliberately inject defects and prove the audit catches them.

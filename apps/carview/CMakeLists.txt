@@ -93,6 +93,9 @@ add_library(carview_render STATIC
   render/world_pvs_gpu.cpp
   render/showroom_studio_lighting.cpp
   render/showroom_vfs_assets.cpp
+  render/showroom_vfs_lamps.cpp
+  render/showroom_digital_gauge.cpp
+  render/showroom_livery_upload.cpp
   render/texture_swizzle.cpp
   render/tod_post_sync.cpp
   render/world_draw_grid.cpp

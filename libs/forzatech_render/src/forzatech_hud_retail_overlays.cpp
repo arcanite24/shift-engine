@@ -151,8 +151,11 @@ void bind_radio_pill(carview::SceneScreen& sc, int parent, std::string_view text
     auto& ov = sc.at(bar);
     ov.visible_width = vis_w;
     if (sd.children_of(parent).size() > 0 && parent != bar) {
-      // FH2 right-aligned Text sits at the pill's right edge; position cropped Bar [x1 = x0 + vis_w] right-aligned to txt.
-      const float right_target = sd.at(txt)[0] + 12.0f;
+      const auto align = sd.style(txt, {}, 0).align;
+      const float right_edge = (align == carview::ui::Align::kRight)    ? sd.at(txt)[0]
+                               : (align == carview::ui::Align::kCenter) ? (sd.at(txt)[0] + 0.5f * tw)
+                                                                        : (sd.at(txt)[0] + tw);
+      const float right_target = right_edge + 12.0f;
       ov.dx = (right_target - vis_w) - bounds[0];
     } else {
       ov.dx = sd.at(txt)[0] - tw - 18.0f - bounds[0];
@@ -161,16 +164,22 @@ void bind_radio_pill(carview::SceneScreen& sc, int parent, std::string_view text
   }
 }
 
-void bind_radio_logo(carview::SceneScreen& sc, int logos, int off_node, uint8_t station_id, bool is_off) {
+void bind_radio_logo(carview::SceneScreen& sc, int logos, int off_node, uint8_t station_id, bool is_off,
+                     bool split_hud) {
   const auto& sd = sc.scene();
   thread_local const fh1::UiScene* cached_scene = nullptr;
   thread_local int cached_logos = -1;
+  thread_local bool cached_split = false;
   thread_local std::array<int, 3> cached_match{-1, -1, -1};
-  if (cached_scene != sd.scene() || cached_logos != logos) {
+  if (cached_scene != sd.scene() || cached_logos != logos || cached_split != split_hud) {
     cached_scene = sd.scene();
     cached_logos = logos;
+    cached_split = split_hud;
     cached_match = {-1, -1, -1};
-    static constexpr const char* kStems[3] = {"rs_bassarena", "rs_pulse", "rs_2eleven"};
+    // FH1: Radio1=Bass Arena (0), Radio2=Pulse (1), Radio3=Rocks (2).
+    // FH2: Radio1=Pulse (0), Radio2=Bass Arena (1), Radio3=XS (2, shares RS_2ELEVEN.TGA slot).
+    const char* stems[3] = {split_hud ? "rs_pulse" : "rs_bassarena", split_hud ? "rs_bassarena" : "rs_pulse",
+                            "rs_2eleven"};
     for (int st = 0; st < 3; ++st) {
       for (int child : sd.children_of(logos)) {
         if (child == off_node) continue;
@@ -178,7 +187,7 @@ void bind_radio_logo(carview::SceneScreen& sc, int logos, int off_node, uint8_t 
         for (size_t i = 0; i < stack.size(); ++i) {
           const int n = stack[i];
           const std::string tk = shift::core::lower_ascii(sd.texture_key_of(n));
-          if (!tk.empty() && tk.find(kStems[st]) != std::string::npos) {
+          if (!tk.empty() && tk.find(stems[st]) != std::string::npos) {
             cached_match[size_t(st)] = n;
             break;
           }
@@ -303,20 +312,41 @@ bool RetailHudAssetHost::draw_race_blocks(carview::ui::List& l, const ShiftDrivi
     sc.draw(l, tr, pi);
   }
   if (hud.countdown_digit > 0u) {
-    if (const int root = sc.node("I_321_Go"), grp = find_child(sd, root, "Group"); root >= 0 && grp >= 0) {
-      sc.hide(find_child(sd, grp, "Paused"));
-      if (hud.countdown_digit <= 3u) {
-        sc.hide(find_child(sd, grp, "GO"));
-        const int tc = find_child(sd, grp, "TEXT_COUNT");
-        sc.show(tc, 1.0f);
-        sc.text(tc, std::to_string(int(hud.countdown_digit)));
+    if (const int root = sc.node("I_321_Go"); root >= 0) {
+      if (const int grp = find_child(sd, root, "Group"); grp >= 0) {
+        sc.hide(find_child(sd, grp, "Paused"));
+        if (hud.countdown_digit <= 3u) {
+          sc.hide(find_child(sd, grp, "GO"));
+          const int tc = find_child(sd, grp, "TEXT_COUNT");
+          sc.show(tc, 1.0f);
+          sc.text(tc, std::to_string(int(hud.countdown_digit)));
+        } else {
+          sc.hide(find_child(sd, grp, "TEXT_COUNT"));
+          const int go = find_child(sd, grp, "GO");
+          sc.show(go, 1.0f);
+          sc.text(go, "GO!");
+        }
+        sc.draw(l, make_hud_frame(HudAnchor::kCentre, fw, fh, sc_val), root);
       } else {
-        sc.hide(find_child(sd, grp, "TEXT_COUNT"));
-        const int go = find_child(sd, grp, "GO");
-        sc.show(go, 1.0f);
-        sc.text(go, "GO!");
+        // Retail FH2 947_HUD::I_321_Go uses direct TEXT_GET / TEXT_READY / TEXT_GO children.
+        const int n_get = find_child(sd, root, "TEXT_GET");
+        const int n_ready = find_child(sd, root, "TEXT_READY");
+        const int n_go = find_child(sd, root, "TEXT_GO");
+        sc.hide(n_get);
+        sc.hide(n_ready);
+        sc.hide(n_go);
+        if (hud.countdown_digit == 3u && n_get >= 0) {
+          sc.show(n_get, 1.0f);
+          sc.text(n_get, "3");
+        } else if ((hud.countdown_digit == 2u || hud.countdown_digit == 1u) && n_ready >= 0) {
+          sc.show(n_ready, 1.0f);
+          sc.text(n_ready, std::to_string(int(hud.countdown_digit)));
+        } else if (hud.countdown_digit >= 4u && n_go >= 0) {
+          sc.show(n_go, 1.0f);
+          sc.text(n_go, "GO!");
+        }
+        sc.draw(l, make_hud_frame(HudAnchor::kCentre, fw, fh, sc_val), root);
       }
-      sc.draw(l, make_hud_frame(HudAnchor::kCentre, fw, fh, sc_val), root);
     }
   }
   if (hud.wrong_way) {
@@ -365,10 +395,19 @@ void RetailHudAssetHost::draw_radio_station(carview::ui::List& l, const ShiftDri
   sc.show(complete, 1.0f);
   sc.show(content, 1.0f);
   const bool is_off = (hud.radio_off != 0u) || (hud.radio_station_id >= 3u);
+  if (!is_off) {
+    state_->had_active_radio = true;
+  } else if (split_gear_hud_ && !state_->had_active_radio) {
+    return;
+  }
   if (const int logos = find_child(sd, content, "RSLogos"); logos >= 0) {
     sc.show(logos, 1.0f);
+    if (split_gear_hud_) {
+      sc.at(logos).dx += 20.0f;
+      sc.at(logos).dy -= 19.0f;
+    }
     const int off = find_child(sd, logos, "RadioOffIcon");
-    bind_radio_logo(sc, logos, off, hud.radio_station_id, is_off);
+    bind_radio_logo(sc, logos, off, hud.radio_station_id, is_off, split_gear_hud_);
     if (is_off && off >= 0) {
       show_all(sc, off, 1.0f);
       bind_radio_pill(sc, off, "RADIO OFF", carview::ui4::kPillGrey);
@@ -377,15 +416,13 @@ void RetailHudAssetHost::draw_radio_station(carview::ui::List& l, const ShiftDri
   const int track_n = find_child(sd, content, "Track");
   const int artist_n = find_child(sd, content, "Artist");
   bind_radio_pill(sc, track_n, is_off ? std::string_view{} : std::string_view(hud.radio_track),
-                  carview::ui4::kPillGrey);
+                  split_gear_hud_ ? carview::ui::rgba(44, 46, 50, 220) : carview::ui4::kPillGrey);
   bind_radio_pill(sc, artist_n, is_off ? std::string_view{} : std::string_view(hud.radio_artist),
-                  split_gear_hud_ ? carview::ui4::kPillGrey : kPlayerRow);
+                  split_gear_hud_ ? carview::ui::rgba(92, 94, 98, 225) : kPlayerRow);
   if (split_gear_hud_) {
     if (const int tt = find_child(sd, track_n, "Text"); tt >= 0) sc.at(tt).tint = kSkillYellow;
     if (const int at = find_child(sd, artist_n, "Text"); at >= 0)
       sc.at(at).tint = carview::ui::rgba(245, 245, 248, 255);
-    sc.at(root).dx = 20.0f;
-    sc.at(root).dy = -20.0f;
   }
   sc.draw(l, make_hud_frame(HudAnchor::kBottomRight, fw, fh, sc_val), root);
 }
@@ -428,9 +465,11 @@ static void draw_split_prompt_icon_overlay(const RetailHudAssetHost& retail, car
     const float ldv = (large_uv[3] - large_uv[1]) * 0.125f;
     const std::array<float, 4> hub_uv{large_uv[0] + 5.0f * ldu, large_uv[1], large_uv[0] + 6.0f * ldu,
                                       large_uv[1] + 2.0f * ldv};
-    const float hw = 32.0f * frame.s;
-    const float hh = 64.0f * frame.s;
-    l.image(icx - hw, icy - hh, icx + hw, icy + hh, hub_uv, carview::ui::rgba(255, 255, 255, 255));
+    const float hcx = icx - 7.5f * frame.s;
+    const float hcy = icy + 3.25f * frame.s;
+    const float hw = 37.0f * frame.s;
+    const float hh = 74.0f * frame.s;
+    l.image(hcx - hw, hcy - hh, hcx + hw, hcy + hh, hub_uv, carview::ui::rgba(255, 255, 255, 255));
     return;
   }
   const std::array<float, 4>& use_uv = has_large ? large_uv : sheet_uv;
@@ -481,7 +520,7 @@ static void configure_prompt_cta(carview::SceneScreen& sc, const carview::SceneD
   if (def < 0) return;
   show_all(sc, def);
   const std::string act =
-      split_hud ? (hud.prompt_action[0] ? std::string(hud.prompt_action) : std::string("Enter Now"))
+      split_hud ? (hud.prompt_action[0] ? std::string(hud.prompt_action) : std::string("Enter Race"))
                 : (hud.prompt_action[0] ? shift::core::upper_ascii(hud.prompt_action) : std::string("ENTER NOW"));
   const int ct = direct_child(sd, def, "Text");
   if (ct >= 0) {
@@ -496,7 +535,7 @@ static void configure_prompt_cta(carview::SceneScreen& sc, const carview::SceneD
     cta_dx = (name_ax + name_dx + (name_right - name_ax) * line_scale) - (sd.at(ct)[0] + kPromptPillTail) - 23.0f;
   }
   sc.at(cta).dx = cta_dx;
-  sc.at(cta).dy = split_hud ? (kPromptCtaDy + 28.0f) : kPromptCtaDy;
+  sc.at(cta).dy = split_hud ? (kPromptCtaDy + 33.5f) : kPromptCtaDy;
   if (const int bar = direct_child(sd, def, "Bar"); bar >= 0 && ct >= 0) {
     if (split_hud) {
       sc.hide(bar);
@@ -549,7 +588,7 @@ bool draw_activation_prompt(const RetailHudAssetHost& retail, carview::SceneScre
     if (!top_title.empty()) {
       sc.show(title_grp, 1.0f);
       sc.at(title_grp).dx = name_dx + (split_hud ? 2.0f : 0.0f);
-      sc.at(title_grp).dy = name_dy - (split_hud ? 6.0f : 0.0f);
+      sc.at(title_grp).dy = name_dy - (split_hud ? 3.0f : 0.0f);
       if (const int tt = direct_child(sd, title_grp, "Text"); tt >= 0) {
         sc.show(tt, 1.0f);
         sc.text(tt, top_title);
@@ -566,7 +605,7 @@ bool draw_activation_prompt(const RetailHudAssetHost& retail, carview::SceneScre
     sc.show(nt, 1.0f);
     sc.text(nt, ev_name);
     sc.at(nt).tint = carview::ui::rgba(238, 238, 238);
-    if (split_hud) sc.at(nt).stretch_x = 0.895f;
+    if (split_hud) sc.at(nt).stretch_x = 0.855f;
   }
   sc.at(name_grp).dx = name_dx;
   sc.at(name_grp).dy = name_dy;

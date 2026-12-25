@@ -31,7 +31,8 @@ class RetailHudAssetHost {
   carview::SceneScreen* acquire_hud_screen() const;
 
   bool draw_gauge_analog(carview::ui::List& l, const ShiftDrivingHudState& hud, float rpm_rate, float abs_flash,
-                         float tcs_flash, float stm_flash, float fw, float fh, float sc_val) const;
+                         float tcs_flash, float stm_flash, float fw, float fh, float sc_val,
+                         float fuel_fraction = -1.0f) const;
   bool draw_race_blocks(carview::ui::List& l, const ShiftDrivingHudState& hud, float fw, float fh, float sc_val) const;
   bool tick_skill_chain(const ShiftDrivingHudState& hud, double real_time_s, float dt_sec) const;
   void draw_skill_chain(carview::ui::List& l, const ShiftDrivingHudState& hud, float fw, float fh, float sc_val) const;

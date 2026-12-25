@@ -146,19 +146,15 @@ struct TodState {
   std::array<float, 3> shadow_color{0.35f, 0.35f, 0.35f};
   std::array<float, 3> shadow_light_dir{};  // towards the light in game space; zero uses sun_dir
 
-  // Atmospheric distance/height/scatter fog.
+  // Atmospheric distance/height/scatter fog (FH1/FH2 exponential + FM3 linear-clamped c241).
   std::array<float, 3> fog_color{0.091f, 0.1374f, 0.1446f};
-  float fog_density = 0.03f;
-  float fog_start = 975.0f;
+  float fog_density = 0.03f, fog_start = 975.0f;
+  bool fog_linear_mode = false;
+  float fog_linear_slope = 0.0f, fog_linear_min = 0.0f, fog_linear_max = 0.0f;
   std::array<float, 3> fog_sun_scatter_color{0.223f, 0.223f, 0.223f};
-  float fog_sun_scatter_power = 5.0f;
-  float fog_sun_scatter_start = 0.0f;
-  float fog_sun_scatter_rampup = 10000.0f;
-  float fog_height_fade_amount = 0.9f;
-  float fog_height_fade_start = 200.0f;
-  float fog_height_fade_end = 4000.0f;
-  float fog_sky_height_fade_start = 0.0f;
-  float fog_sky_height_fade_end = 1500.0f;
+  float fog_sun_scatter_power = 5.0f, fog_sun_scatter_start = 0.0f, fog_sun_scatter_rampup = 10000.0f;
+  float fog_height_fade_amount = 0.9f, fog_height_fade_start = 200.0f, fog_height_fade_end = 4000.0f;
+  float fog_sky_height_fade_start = 0.0f, fog_sky_height_fade_end = 1500.0f;
 
   // Clock, night lights, and post-processing multipliers.
   float time_speed = 28.0f;
@@ -182,8 +178,12 @@ struct TodState {
   float close_back_back_power = 8.0f, close_back_back_intensity = 0.125f;
   float close_back_top_power = 2.0f, close_back_top_intensity = 0.25f;
   float emissive_switch_thresh = -1.0f, lightmap_gain = 0.0f, emissive_gain = 1.0f;
-  float time_gain_sec = -1.0f, road_spec_gain = 8.0f, road_spec_power = 20.0f;  // Live guest c249.x/w & c251.w.
-  bool auth_lighting_active = false;
+  float time_gain_sec = -1.0f, time_gain_y = 0.0f, road_spec_gain = 8.0f, road_spec_power = 20.0f;
+  std::array<float, 4> v2_lightmap_col1{0.0f, 0.0f, 0.0f, 0.0f}, v2_lightmap_col2{0.0f, 0.0f, 0.0f, 0.0f};
+  std::array<float, 4> fm3_road_spec1{0.0f, 0.0f, 0.0f, 0.0f}, fm3_road_spec2{0.0f, 0.0f, 0.0f, 0.0f};
+  std::array<float, 4> fm3_sky_scale{0.0f, 0.0f, 0.0f, 0.0f};
+  std::array<std::array<float, 4>, 3> auth_sh_l1{};
+  bool auth_lighting_active = false, has_auth_sh_l1 = false;
 };
 
 // Continuous 24-hour clock with Colorado's non-uniform TimeSpeed schedule

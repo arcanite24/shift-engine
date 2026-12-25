@@ -19,6 +19,7 @@
 
 #include "audio/audio_title_descriptor.h"
 #include "audio/fmod_session_engine.h"
+#include "forzatech_audio_mount.h"
 #include "shift/core/string_utils.h"
 #include "shift/vfs/vfs.h"
 
@@ -29,122 +30,6 @@ void copy_str(const std::string& s, char* dst, size_t cap) {
   const size_t n = std::min(s.size(), cap - 1);
   if (n > 0) std::memcpy(dst, s.data(), n);
   dst[n] = '\0';
-}
-
-bool mount_audio_vfs(shift::vfs::VirtualFileSystem& vfs, const ShiftAudioMountDesc& desc, std::string& err) {
-  namespace fs = std::filesystem;
-  const fs::path root(desc.game_root);
-  std::error_code ec;
-  if (!fs::exists(root, ec)) {
-    err = "game_root does not exist: " + root.string();
-    return false;
-  }
-  if (fs::is_regular_file(root, ec) && shift::core::iends_with_ascii(root.filename().string(), ".iso")) {
-    auto iso = shift::vfs::XisoMount::open(root, &err);
-    if (!iso) return false;
-    vfs.mount(std::move(iso), shift::vfs::MountLayer::kBaseDisc, 0);
-  } else {
-    auto base_dir = shift::vfs::DirectoryMount::open(root);
-    if (!base_dir) {
-      err = "failed to open game_root directory mount";
-      return false;
-    }
-    const std::string prefix = shift::core::iequals_ascii(root.filename().string(), "media") ? "media" : "";
-    vfs.mount(std::move(base_dir), shift::vfs::MountLayer::kBaseDisc, 0, prefix);
-  }
-
-  // Mount key base media zips (media.zip, etc.) if present under root.
-  const fs::path media_dir = root / "media";
-  if (fs::exists(media_dir, ec)) {
-    for (const char* zname : {"media.zip", "audio.zip"}) {
-      const fs::path zp = media_dir / zname;
-      if (fs::exists(zp, ec)) {
-        std::string zerr;
-        if (auto zm = shift::vfs::ZipArchiveMount::open(zp, &zerr)) {
-          vfs.mount(std::move(zm), shift::vfs::MountLayer::kBaseDisc, 1);
-        }
-      }
-    }
-    // Mount track bin.zip archives under media/audio/ambience (lower priority than loose files)
-    // so AmbienceBedPlayer discovers the 8 bin.zip-only Colorado biome .fev/.fsb banks
-    // (AMB_Festival, AMB_Foothills, AMB_Main_Town, AMB_Mountains, AMB_Plains, AMB_Red_Rock,
-    // AMB_Redstone, AMB_Reservoir) and homespace ambience banks automatically.
-    const char* track_zips[] = {"colorado", "anthem", "uiautoshow", "uiworkshop", "uipaintshop"};
-    int32_t tpri = -10;
-    const fs::path tracks_dir = media_dir / "tracks";
-    for (const char* tdir : track_zips) {
-      fs::path zp = tracks_dir / tdir / "bin.zip";
-      if (!fs::exists(zp, ec) && fs::is_directory(tracks_dir, ec)) {
-        for (const auto& te : fs::directory_iterator(tracks_dir, ec)) {
-          if (te.is_directory(ec) && shift::core::iequals_ascii(te.path().filename().string(), tdir)) {
-            zp = te.path() / "bin.zip";
-            break;
-          }
-        }
-      }
-      if (!fs::exists(zp, ec)) continue;
-      std::string zerr;
-      if (auto zm = shift::vfs::ZipArchiveMount::open(zp, &zerr)) {
-        vfs.mount(zm, shift::vfs::MountLayer::kBaseDisc, tpri, "media/audio/ambience");
-        vfs.mount(std::move(zm), shift::vfs::MountLayer::kBaseDisc, tpri - 1,
-                  std::string("media/audio/tracks/") + tdir);
-        tpri -= 2;
-      }
-    }
-  }
-  if (desc.tu_path && *desc.tu_path) {
-    const fs::path tp(desc.tu_path);
-    if (fs::is_directory(tp, ec)) {
-      if (auto dm = shift::vfs::DirectoryMount::open(tp)) {
-        vfs.mount(std::move(dm), shift::vfs::MountLayer::kTitleUpdate, 0);
-      }
-      for (const fs::path& zcand : {tp / "media.zip", tp / "media" / "media.zip"}) {
-        if (fs::exists(zcand, ec)) {
-          std::string zerr;
-          if (auto zm = shift::vfs::ZipArchiveMount::open(zcand, &zerr)) {
-            vfs.mount(std::move(zm), shift::vfs::MountLayer::kTitleUpdate, 1);
-          }
-        }
-      }
-    } else if (fs::exists(tp, ec)) {
-      std::string zerr;
-      if (auto sm = shift::vfs::StfsMount::open(tp, &zerr)) {
-        vfs.mount(std::move(sm), shift::vfs::MountLayer::kTitleUpdate, 0);
-      } else if (auto zm = shift::vfs::ZipArchiveMount::open(tp, &zerr)) {
-        vfs.mount(std::move(zm), shift::vfs::MountLayer::kTitleUpdate, 0);
-      }
-    }
-  }
-  if (desc.dlc_dir && *desc.dlc_dir) {
-    const fs::path dp(desc.dlc_dir);
-    size_t disc2_pkgs = 0u;
-    (void)shift::vfs::mount_disc2_stfs_directory_or_iso(vfs, dp, shift::vfs::MountPriority::kDisc2, &disc2_pkgs,
-                                                        nullptr);
-    if (disc2_pkgs == 0u && fs::is_directory(dp, ec)) {
-      if (auto dm = shift::vfs::DirectoryMount::open(dp)) {
-        vfs.mount(std::move(dm), shift::vfs::MountLayer::kDlc, 0);
-      }
-      int32_t pri = 1;
-      for (const auto& entry : fs::recursive_directory_iterator(dp, ec)) {
-        if (!entry.is_regular_file(ec)) continue;
-        const std::string ext = shift::core::lower_ascii(entry.path().extension().string());
-        if (ext != ".zip") continue;
-        std::string zerr;
-        if (auto zm = shift::vfs::ZipArchiveMount::open(entry.path(), &zerr)) {
-          vfs.mount(std::move(zm), shift::vfs::MountLayer::kDlc, pri++);
-        }
-      }
-    }
-  }
-  const uint32_t nmods = std::min<uint32_t>(desc.mod_root_count, SHIFT_AUDIO_MAX_EXTRA_ROOTS);
-  for (uint32_t i = 0; i < nmods; ++i) {
-    if (desc.mod_roots[i] && *desc.mod_roots[i]) {
-      if (auto dm = shift::vfs::DirectoryMount::open(fs::path(desc.mod_roots[i]))) {
-        vfs.mount(std::move(dm), shift::vfs::MountLayer::kUserMod, int32_t(i));
-      }
-    }
-  }
-  return true;
 }
 
 }  // namespace
@@ -164,8 +49,9 @@ struct ShiftAudioContext {
   std::atomic<uint64_t> rendered_blocks{0};
   std::vector<audio::OtherCarAudio> other_scratch;
   std::string current_car;
+  int32_t next_track_zip_pri = -30;
   double last_tod_hour = -1.0;
-  std::array<int32_t, 10> last_dyn_snapshots{-1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
+  std::array<int32_t, SHIFT_AUDIO_MAX_GROUPS> last_dyn_snapshots{};
   int32_t last_auth_dsp_mode = -1;
   std::unordered_map<uint32_t, std::string> queued_other_cars;
   std::mutex other_engine_mu;
@@ -188,6 +74,7 @@ SHIFT_AUDIO_API int32_t shift_audio_create(uint32_t abi_version, ShiftAudioConte
     return -2;
   }
   auto ctx = std::make_unique<ShiftAudioContext>();
+  ctx->last_dyn_snapshots.fill(-1);
   ctx->session = std::make_unique<audio::FmodSessionEngine>();
   *out_ctx = ctx.release();
   return 0;
@@ -219,29 +106,26 @@ SHIFT_AUDIO_API int32_t shift_audio_mount_and_open(ShiftAudioContext* ctx, const
   std::lock_guard<std::mutex> lock(ctx->control_mutex);
   ctx->ready.store(false, std::memory_order_release);
   std::string err;
-  if (!mount_audio_vfs(ctx->vfs, *desc, err)) {
+  if (!shift::forzatech_audio::mount_audio_vfs(ctx->vfs, *desc, err)) {
     copy_str(err, err_buf, err_cap);
     return -2;
   }
-  std::string gid = (desc->game_id && *desc->game_id) ? shift::core::lower_ascii(desc->game_id) : std::string();
-  if (gid.empty()) {
-    if ((desc->world_name && shift::core::iequals_ascii(desc->world_name, "anthem")) ||
-        ctx->vfs.exists("media/tracks/anthem/bin.zip")) {
-      gid = "fh2";
-    } else if (ctx->vfs.exists("media/digitalgauges") || ctx->vfs.exists("media/tracks/lagunaseca/bin.zip") ||
-               ctx->vfs.exists("media/tracks/amalfigp/bin.zip")) {
-      gid = "fm3";
-    } else {
-      gid = "fh1";
-    }
-  }
+  const std::string gid = shift::forzatech_audio::resolve_audio_game_id(ctx->vfs, *desc);
   audio::AudioTitleDescriptor adesc = audio::default_audio_title_descriptor(gid);
   if (desc->world_name && *desc->world_name) {
     adesc.world_key = shift::core::lower_ascii(desc->world_name);
+  } else if (!adesc.world_key.empty()) {
+    (void)shift::forzatech_audio::mount_track_audio_zip(ctx->vfs, adesc.world_key, ctx->next_track_zip_pri);
+    ctx->next_track_zip_pri -= 2;
   }
   const std::filesystem::path disc_root(desc->game_root);
-  const std::filesystem::path cache_dir = (desc->cache_dir && *desc->cache_dir) ? std::filesystem::path(desc->cache_dir)
-                                                                                : (disc_root / ".shift_audio_cache");
+  std::error_code cache_ec;
+  const std::filesystem::path cache_dir =
+      (desc->cache_dir && *desc->cache_dir)
+          ? std::filesystem::path(desc->cache_dir)
+          : (std::filesystem::is_directory(disc_root, cache_ec)
+                 ? (disc_root / ".shift_audio_cache")
+                 : (std::filesystem::temp_directory_path(cache_ec) / "shift_audio_cache"));
   const char* default_car = (gid == "fh2") ? "LAM_Huracan_15" : ((gid == "fm3") ? "AUD_R8_08" : "MAZ_MX5_94");
   const std::string car_media =
       (desc->initial_car_media && *desc->initial_car_media) ? std::string(desc->initial_car_media) : default_car;
@@ -277,6 +161,20 @@ SHIFT_AUDIO_API int32_t shift_audio_mount_and_open(ShiftAudioContext* ctx, const
     });
   }
   return 0;
+}
+
+SHIFT_AUDIO_API int32_t shift_audio_set_world(ShiftAudioContext* ctx, const char* world_name, const char* ribbon_name,
+                                              const float spawn_pos[3]) {
+  if (!ctx || !world_name || !*world_name) return -1;
+  std::lock_guard<std::mutex> lock(ctx->control_mutex);
+  if (!ctx->ready.load(std::memory_order_acquire) || !ctx->session) return -2;
+  (void)shift::forzatech_audio::mount_track_audio_zip(ctx->vfs, world_name, ctx->next_track_zip_pri);
+  ctx->next_track_zip_pri -= 2;
+  const std::array<float, 3> spawn = spawn_pos ? std::array<float, 3>{spawn_pos[0], spawn_pos[1], spawn_pos[2]}
+                                               : std::array<float, 3>{0.0f, 0.0f, 0.0f};
+  const std::string_view rib =
+      (ribbon_name && *ribbon_name) ? std::string_view(ribbon_name) : std::string_view("Ribbon_00");
+  return ctx->session->set_world(world_name, rib, spawn) ? 0 : -3;
 }
 
 SHIFT_AUDIO_API int32_t shift_audio_swap_car(ShiftAudioContext* ctx, const char* car_media, double idle_rpm,
@@ -559,17 +457,8 @@ SHIFT_AUDIO_API void shift_audio_sync_dynamics_snapshots(ShiftAudioContext* ctx,
   for (size_t g = 0; g < 9u; ++g) {
     const int32_t sid = group_snapshot_ids[g];
     if (sid < 0 || sid >= 64 || sid == ctx->last_dyn_snapshots[g]) continue;
-    const int32_t prev_sid = ctx->last_dyn_snapshots[g];
     ctx->last_dyn_snapshots[g] = sid;
     ae.activate_matrix_snapshot_idx(sid);
-    // Group 4 tracks SpeedZone / AverageSpeed transitions (AverageSpeedEnter=23, AverageSpeedExit=24).
-    if (g == 4u && prev_sid >= 0) {
-      if (sid == 23 && prev_sid != 23) {
-        ctx->session->play_ui_event("AverageStart", {}, 0.9f);
-      } else if (sid == 24 && prev_sid == 23) {
-        ctx->session->play_ui_event("AverageEnd", {}, 0.9f);
-      }
-    }
   }
 }
 
@@ -582,7 +471,7 @@ SHIFT_AUDIO_API void shift_audio_sync_auth_mix(ShiftAudioContext* ctx, const Shi
     return;
   }
   const size_t n_cats = std::min<size_t>(mix->category_count ? mix->category_count : SHIFT_AUDIO_CATEGORY_COUNT,
-                                         SHIFT_AUDIO_CATEGORY_COUNT);
+                                         SHIFT_AUDIO_MAX_CATEGORIES);
   ae.set_auth_category_gains(mix->category_gains, n_cats);
   const int32_t dsp = (mix->car_dsp_mode <= 3u) ? int32_t(mix->car_dsp_mode) : 0;
   if (dsp != ctx->last_auth_dsp_mode) {
@@ -590,19 +479,11 @@ SHIFT_AUDIO_API void shift_audio_sync_auth_mix(ShiftAudioContext* ctx, const Shi
     ae.set_car_bus_dsp_mode(static_cast<audio::CarDspMode>(dsp));
   }
   const size_t n_groups =
-      std::min<size_t>(mix->group_count ? mix->group_count : SHIFT_AUDIO_GROUP_COUNT, SHIFT_AUDIO_GROUP_COUNT);
+      std::min<size_t>(mix->group_count ? mix->group_count : SHIFT_AUDIO_GROUP_COUNT, SHIFT_AUDIO_MAX_GROUPS);
   for (size_t g = 0; g < n_groups; ++g) {
     const int32_t sid = mix->group_snapshot_ids[g];
     if (sid < 0 || sid >= 64 || sid == ctx->last_dyn_snapshots[g]) continue;
-    const int32_t prev_sid = ctx->last_dyn_snapshots[g];
     ctx->last_dyn_snapshots[g] = sid;
-    if (g == 4u && prev_sid >= 0) {
-      if (sid == 23 && prev_sid != 23) {
-        ctx->session->play_ui_event("AverageStart", {}, 0.9f);
-      } else if (sid == 24 && prev_sid == 23) {
-        ctx->session->play_ui_event("AverageEnd", {}, 0.9f);
-      }
-    }
   }
 }
 

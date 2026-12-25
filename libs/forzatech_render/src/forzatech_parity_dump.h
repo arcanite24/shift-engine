@@ -91,6 +91,8 @@ struct ParityManifestInput {
   uint32_t live_particles = 0u;
   uint32_t particle_unresolved_effects = 0u;
   uint32_t particle_rejected_count = 0u;
+  uint32_t particle_expired_count = 0u;
+  std::vector<std::string> particle_unresolved_names;
   uint32_t skid_segments = 0u;
   uint32_t active_debris = 0u;
   uint32_t broken_props = 0u;

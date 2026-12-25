@@ -1,0 +1,268 @@
+// Car asset streaming, pose marshaling, race overlays, and interior submat 16u digital gauge bridge.
+#include "forzatech_context_internal.h"
+#include "forzatech_race_helpers.h"
+#include "forzatech_title_profile.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstring>
+#include <span>
+
+#include "render/scene_host.h"
+#include "render/scene_host_visual.h"
+#include "render/showroom_damage_deform.h"
+#include "render/showroom_driver_variants.h"
+#include "shift/catalog/racing_catalog.h"
+#include "shift/core/string_utils.h"
+
+namespace {
+
+cars::PaintFinish map_paint_finish(uint8_t finish) {
+  if (finish == 0u) return cars::PaintFinish::kNormal;
+  if (finish == 2u) return cars::PaintFinish::kMatte;
+  if (finish == 3u) return cars::PaintFinish::kTwoTone;
+  if (finish == 4u) return cars::PaintFinish::kChrome;
+  if (finish == 5u) return cars::PaintFinish::kCarbon;
+  return cars::PaintFinish::kMetallic;
+}
+
+bool map_gauge_format(uint32_t fmt, cars::bake::TextureFormat& out) {
+  if (fmt == SHIFT_LIVERY_FMT_RGBA8) return out = cars::bake::TextureFormat::kRgba8, true;
+  if (fmt == SHIFT_LIVERY_FMT_BC1) return out = cars::bake::TextureFormat::kBc1, true;
+  if (fmt == SHIFT_LIVERY_FMT_BC3) return out = cars::bake::TextureFormat::kBc3, true;
+  return false;
+}
+
+}  // namespace
+
+static_assert(SHIFT_CAR_UPGRADE_ROLL_CAGE == 1u, "AsyncCarStreamer/SceneHost expect bit 0 for roll cage");
+
+void ShiftRenderContext::drain_one_baked_car(std::string& err) {
+  shift::forzatech_render::ReadyCarBake ready{};
+  if (!car_streamer.try_pop_ready(ready)) return;
+  if (car_asset_by_key.count(ready.key) != 0u) return;
+  carview::LoadedCarStats stats{};
+  size_t idx = 0;
+  if (ready.ok) {
+    const bool uploaded =
+        ready.uploaded_guest
+            ? scene->register_uploaded_guest_car(std::move(ready.bundle), std::move(ready.uploaded_guest),
+                                                 ready.prefer_slod, stats, idx, err, ready.upgrade_flags)
+            : scene->upload_prebaked_car(std::move(ready.bundle), ready.prefer_slod, ready.for_player, stats, idx, err,
+                                         ready.upgrade_flags);
+    if (uploaded) {
+      car_asset_by_key[ready.key] = idx;
+      return;
+    }
+  }
+  const std::array<float, 3> fallback_paint{0.6f, 0.6f, 0.6f};
+  if (scene->upload_procedural_car(ready.media_name, fallback_paint, stats, idx, err)) {
+    car_asset_by_key[ready.key] = idx;
+  }
+}
+
+void ShiftRenderContext::build_car_poses(const ShiftFrameDesc& frame, std::string& err) {
+  const ShiftGameplayPhase phase = shift::forzatech_render::resolve_gameplay_phase(frame, showroom_mode);
+  const bool burst_drain = (phase == SHIFT_GAMEPLAY_PHASE_PRERACE_GRID);
+  const uint32_t max_drain = burst_drain ? std::clamp(frame.car_count, 1u, 16u) : 1u;
+  for (uint32_t d = 0u; d < max_drain; ++d) drain_one_baked_car(err);
+  if ((frame.frame_flags & SHIFT_FRAME_FLAG_AUTH_DIGITAL_GAUGES) != 0u) {
+    scene->clear_cockpit_gauge_3d();
+  }
+  pose_scratch.clear();
+  pose_scratch.reserve(frame.car_count);
+  for (uint32_t i = 0; i < frame.car_count; ++i) {
+    const ShiftCarState& src = frame.cars[i];
+    const size_t asset_idx = resolve_car_asset(src, err);
+    if (asset_idx == SIZE_MAX) continue;
+    if (src.is_player) {
+      carview::set_driver_hands_mode(src.driver_hands_mode);
+      if (src.stable_id != 0u && src.stable_id != player_stable_id) {
+        player_stable_id = src.stable_id;
+        if (auto vit = car_voxel_damage_by_stable_id.find(player_stable_id);
+            vit != car_voxel_damage_by_stable_id.end() && vit->second) {
+          scene->set_car_voxel_damage(asset_idx, *vit->second);
+        } else {
+          auto dit = car_damage_by_stable_id.find(player_stable_id);
+          carview::apply_scene_damage_state(
+              *scene, dit != car_damage_by_stable_id.end() ? dit->second : drive::CarDamageState{});
+        }
+      }
+      if (src.has_paint_override) {
+        const std::array<float, 3> rgb{src.paint_rgb[0], src.paint_rgb[1], src.paint_rgb[2]};
+        const int8_t pref_stripe = (src.has_stripe_override == 2u) ? 1 : (src.has_stripe_override == 1u ? 0 : -1);
+        if (asset_idx != last_paint_asset || rgb != last_paint_rgb || src.paint_finish != last_paint_finish ||
+            src.has_stripe_override != last_paint_stripe) {
+          scene->set_player_body_paint(asset_idx, rgb, map_paint_finish(src.paint_finish), pref_stripe);
+          last_paint_asset = asset_idx;
+          last_paint_rgb = rgb;
+          last_paint_finish = src.paint_finish;
+          last_paint_stripe = src.has_stripe_override;
+        }
+      }
+    }
+    carview::GpuCarPose dst{};
+    dst.asset_index = asset_idx;
+    dst.orientation = {src.orientation_quat[0], src.orientation_quat[1], src.orientation_quat[2],
+                       src.orientation_quat[3]};
+    dst.exact_chassis_transform = src.exact_chassis_transform != 0u;
+    if (dst.exact_chassis_transform) {
+      dst.position = {src.position[0], src.position[1], src.position[2]};
+    } else {
+      float wheel_rad = 0.0f, wheel_mid_z = 0.0f;
+      if (auto wit = car_wheel_rad_by_asset.find(asset_idx); wit != car_wheel_rad_by_asset.end()) {
+        wheel_rad = wit->second;
+        wheel_mid_z = car_wheel_mid_z_by_asset[asset_idx];
+      } else {
+        std::array<std::array<float, 3>, 4> wheel_centres{};
+        if (scene->car_wheel_geometry(asset_idx, wheel_centres, wheel_rad)) {
+          const float mean_r = 0.5f * (wheel_centres[0][1] + wheel_centres[2][1]);
+          if (std::isfinite(mean_r) && mean_r > 0.22f && mean_r < 0.75f) wheel_rad = mean_r;
+          const float mz = 0.5f * (wheel_centres[0][2] + wheel_centres[2][2]);
+          if (std::isfinite(mz)) wheel_mid_z = std::clamp(mz, -0.35f, 0.35f);
+          car_wheel_rad_by_asset[asset_idx] = wheel_rad;
+          car_wheel_mid_z_by_asset[asset_idx] = wheel_mid_z;
+        } else {
+          wheel_rad = (src.wheels[0].radius > 0.20f && src.wheels[0].radius < 0.75f) ? src.wheels[0].radius : 0.31f;
+        }
+      }
+      const drive::Vec3 up_axis = drive::rotate(dst.orientation, {0.0, 1.0, 0.0});
+      const drive::Vec3 fwd_axis = drive::rotate(dst.orientation, {0.0, 0.0, 1.0});
+      dst.position = {src.position[0] - up_axis.x * double(wheel_rad) - fwd_axis.x * double(wheel_mid_z),
+                      src.position[1] - up_axis.y * double(wheel_rad) - fwd_axis.y * double(wheel_mid_z),
+                      src.position[2] - up_axis.z * double(wheel_rad) - fwd_axis.z * double(wheel_mid_z)};
+    }
+    dst.paint = {src.paint_rgb[0], src.paint_rgb[1], src.paint_rgb[2]};
+    dst.brake_glow_front = src.brake_glow_front;
+    dst.brake_glow_rear = src.brake_glow_rear;
+    dst.active_aero_deploy = src.active_aero_deploy;
+    dst.steer_wheel_rad = src.steer_wheel_rad;
+    dst.speed_norm = std::clamp(src.speed_mps / 95.0f, 0.0f, 1.0f);
+    dst.tach_norm = std::clamp(src.rpm_norm, 0.0f, 1.0f);
+    dst.boost_norm = std::clamp(src.throttle, 0.0f, 1.0f);
+    dst.is_cockpit_view = src.is_cockpit_view != 0u;
+    dst.has_wheel_suspension = src.has_wheel_suspension != 0u;
+    dst.fade_alpha = src.fade_alpha > 0.0f ? src.fade_alpha : 1.0f;
+    dst.gear = int(src.gear);
+    dst.speed_mps = src.speed_mps;
+    dst.handbrake_on = src.handbrake != 0u;
+    dst.shifting = src.shifting != 0u;
+    dst.has_lamp_vectors = src.has_lamp_vectors != 0u;
+    std::memcpy(dst.lamp_vectors.dynamic_lights_amount, src.dynamic_lights_amount, sizeof(src.dynamic_lights_amount));
+    std::memcpy(dst.lamp_vectors.dynamic_lights_2, src.dynamic_lights_2, sizeof(src.dynamic_lights_2));
+    std::memcpy(dst.lamp_vectors.dynamic_lights_3, src.dynamic_lights_3, sizeof(src.dynamic_lights_3));
+    dst.headlights_on = src.dynamic_lights_2[0] > 0.5f;
+    dst.brake_lights_on = src.dynamic_lights_amount[0] > 0.5f;
+    dst.reverse_lights_on = src.dynamic_lights_amount[1] > 0.5f;
+    for (int w = 0; w < 4; ++w) {
+      dst.wheels[w].local_centre = {src.wheels[w].local_centre[0], src.wheels[w].local_centre[1],
+                                    src.wheels[w].local_centre[2]};
+      dst.wheels[w].steer_rad = src.wheels[w].steer_rad;
+      dst.wheels[w].spin_rad = src.wheels[w].spin_rad;
+      dst.wheels[w].radius = src.wheels[w].radius > 0.05f ? src.wheels[w].radius : 0.33f;
+      dst.wheels[w].right_side = src.wheels[w].right_side != 0u;
+      dst.wheels[w].omega_rad_s = src.wheels[w].omega_rad_s;
+    }
+    pose_scratch.push_back(dst);
+  }
+}
+
+void ShiftRenderContext::push_race_overlays(const ShiftFrameDesc& frame) {
+  if (has_checkpoints_) {
+    checkpoint_scratch.clear();
+    scene->set_checkpoints(checkpoint_scratch);
+    has_checkpoints_ = false;
+  }
+  if (has_driving_line_ || frame.driving_line_vertex_count > 0u) {
+    shift::forzatech_render::build_driving_line_ribbon(frame.driving_line_vertices, frame.driving_line_vertex_count,
+                                                       line_scratch);
+    scene->set_racing_line(line_scratch);
+    has_driving_line_ = frame.driving_line_vertex_count > 0u;
+  }
+}
+
+size_t ShiftRenderContext::resolve_car_asset(const ShiftCarState& cs, std::string& error) {
+  const uint8_t upg = cs.car_upgrade_flags & SHIFT_CAR_UPGRADE_ROLL_CAGE;
+  if (cs.stable_id != 0u) {
+    if (auto fit = car_asset_fast_cache.find(cs.stable_id);
+        fit != car_asset_fast_cache.end() && fit->second.car_id == cs.car_id &&
+        fit->second.prefer_slod == cs.prefer_slod && fit->second.upgrade_flags == upg) {
+      return fit->second.asset_idx;
+    }
+  }
+  std::string media = cs.media_name[0] ? std::string(cs.media_name) : std::string();
+  if (media.empty() && catalog && cs.car_id > 0) {
+    if (const auto* entry = catalog->find_car(cs.car_id)) media = entry->media_name;
+  }
+  if (media.empty()) media = fallback_car_media;
+  const std::string key =
+      shift::core::lower_ascii(media) + (cs.prefer_slod ? ":slod" : ":hi") + (upg != 0u ? ":cage" : "");
+  if (auto it = car_asset_by_key.find(key); it != car_asset_by_key.end()) {
+    car_asset_by_stable_id[cs.stable_id] = it->second;
+    if (cs.stable_id != 0u) car_asset_fast_cache[cs.stable_id] = {cs.car_id, cs.prefer_slod, upg, it->second};
+    return it->second;
+  }
+  if (content_mounted && catalog) {
+    car_streamer.enqueue(key, media, cs.prefer_slod != 0u, cs.is_player != 0u, upg);
+    return SIZE_MAX;
+  }
+  carview::LoadedCarStats stats{};
+  size_t idx = 0;
+  if (scene->upload_procedural_car(media, {cs.paint_rgb[0], cs.paint_rgb[1], cs.paint_rgb[2]}, stats, idx, error)) {
+    car_asset_by_key[key] = idx;
+    car_asset_by_stable_id[cs.stable_id] = idx;
+    if (cs.stable_id != 0u) car_asset_fast_cache[cs.stable_id] = {cs.car_id, cs.prefer_slod, upg, idx};
+    return idx;
+  }
+  return SIZE_MAX;
+}
+
+extern "C" {
+
+SHIFT_RENDER_API int32_t shift_render_has_car_asset(ShiftRenderContext* ctx, uint64_t stable_id) {
+  if (!ctx || stable_id == 0u) return 0;
+  return ctx->car_asset_by_stable_id.count(stable_id) != 0u ? 1 : 0;
+}
+
+SHIFT_RENDER_API int32_t shift_render_set_car_digital_gauge_rgba(ShiftRenderContext* ctx, uint64_t stable_id,
+                                                                 const uint8_t* rgba, uint32_t width, uint32_t height,
+                                                                 char* err_buf, size_t err_cap) {
+  if (!ctx || !ctx->scene || !rgba || width == 0u || height == 0u) return -1;
+  auto it = ctx->car_asset_by_stable_id.find(stable_id);
+  if (it == ctx->car_asset_by_stable_id.end()) return 1;
+  std::string err;
+  const size_t bytes = size_t(width) * size_t(height) * 4u;
+  if (!ctx->scene->set_car_digital_gauge_encoded(it->second, std::span<const uint8_t>(rgba, bytes), width, height,
+                                                 cars::bake::TextureFormat::kRgba8, err)) {
+    shift::forzatech_render::copy_error_str(err, err_buf, err_cap);
+    return -2;
+  }
+  return 0;
+}
+
+SHIFT_RENDER_API int32_t shift_render_set_car_digital_gauge_blocks(ShiftRenderContext* ctx, uint64_t stable_id,
+                                                                   const uint8_t* data, size_t data_bytes,
+                                                                   uint32_t width, uint32_t height, uint32_t format,
+                                                                   char* err_buf, size_t err_cap) {
+  cars::bake::TextureFormat fmt = cars::bake::TextureFormat::kRgba8;
+  if (!ctx || !ctx->scene || !data || data_bytes == 0u || width == 0u || height == 0u || !map_gauge_format(format, fmt))
+    return -1;
+  auto it = ctx->car_asset_by_stable_id.find(stable_id);
+  if (it == ctx->car_asset_by_stable_id.end()) return 1;
+  std::string err;
+  if (!ctx->scene->set_car_digital_gauge_encoded(it->second, std::span<const uint8_t>(data, data_bytes), width, height,
+                                                 fmt, err)) {
+    shift::forzatech_render::copy_error_str(err, err_buf, err_cap);
+    return -2;
+  }
+  return 0;
+}
+
+SHIFT_RENDER_API void shift_render_clear_car_digital_gauge(ShiftRenderContext* ctx, uint64_t stable_id) {
+  if (!ctx || !ctx->scene) return;
+  auto it = ctx->car_asset_by_stable_id.find(stable_id);
+  if (it != ctx->car_asset_by_stable_id.end()) ctx->scene->clear_car_digital_gauge(it->second);
+}
+
+}  // extern "C"

@@ -132,11 +132,12 @@ void main() {
       (flags & kFlagBillboard) == 0u && dot(n_geom, view) < 0.0) {
     n_geom = -n_geom;
   }
+  bool is_fm3 = (frame.fog_params.w < -0.5);
   vec3 sun_col = frame.sun_color.w >= 0.0 ? frame.sun_color.rgb : kSunColour;
   vec3 sky_col = frame.sun_color.w >= 0.0 ? frame.sky_color.rgb : kSkyColour;
   vec3 gnd_col = frame.sun_color.w >= 0.0 ? frame.ground_color.rgb : kGroundColour;
-  if (frame.track_light_color.w > 0.5) sun_col *= frame.track_light_color.rgb;
-  if (frame.track_dark_color.w > 0.001) {
+  if (!is_fm3 && frame.track_light_color.w > 0.5) sun_col *= frame.track_light_color.rgb;
+  if (!is_fm3 && frame.track_dark_color.w > 0.001) {
     gnd_col = mix(gnd_col, frame.track_dark_color.rgb, clamp(frame.track_dark_color.w, 0.0, 1.0));
   }
   float shadow_scale = frame.sun_color.w >= 0.0 ? clamp(frame.sun_color.w, 0.0, 1.0) : clamp(frame.shadow.z, 0.0, 1.0);

@@ -121,10 +121,14 @@ inline void classify_driver_zip_member(DriverZipMembers& out, std::string_view l
       out.rival_tex_mem[size_t(ri)] = raw_name;
     } else if (lower_base == "driver01_d.xds") {
       out.tex_mem = raw_name;
+    } else if (out.tex_mem.empty() && lower_base == "basicdiffuse01.xds") {
+      out.tex_mem = raw_name;
     } else if (lower_base == "diffuseapendages01.xds" ||
-               (out.hands_tex_mem.empty() && lower_base.find("apendages") != std::string_view::npos)) {
+               (out.hands_tex_mem.empty() && lower_base.find("apendages") != std::string_view::npos &&
+                lower_base.find("nml") == std::string_view::npos &&
+                lower_base.find("norm") == std::string_view::npos)) {
       out.hands_tex_mem = raw_name;
-    } else if (lower_base == "driver02_d.xds") {
+    } else if (lower_base == "driver02_d.xds" || (out.race_tex_mem.empty() && lower_base == "basicdiffuse02.xds")) {
       out.race_tex_mem = raw_name;
       if (out.tex_mem.empty()) out.tex_mem = raw_name;
     } else if (lower_base == "drivertraffic01_d.xds") {

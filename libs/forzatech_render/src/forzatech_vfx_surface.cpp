@@ -1,26 +1,26 @@
-// FH1 media/physics.zip/surfaceTypes.xml (+ TU4 overlay) loader for faithful wheel VFX & sparks.
+// VFS-backed media/physics.zip/surfaceTypes.xml (+ TU overlay) loader for faithful wheel VFX & sparks.
 #include "forzatech_vfx_surface.h"
 
-#include <algorithm>
 #include <string>
+#include <vector>
 
-#include "fh1data/archive.h"
 #include "shift/core/string_utils.h"
+#include "shift/vfs/vfs.h"
 
 namespace shift::forzatech_render {
 namespace {
 
-bool read_surface_xml_from_zip(const std::filesystem::path& zip_path, std::string& out_xml) {
-  std::error_code ec;
-  if (!std::filesystem::exists(zip_path, ec)) return false;
-  auto ar = fh1::Archive::open(zip_path, nullptr);
-  if (!ar) return false;
-  for (const auto& m : ar->members()) {
-    const std::string low = shift::core::lower_ascii(m.name);
+bool read_surface_xml_from_vfs_zip(const shift::vfs::VirtualFileSystem& vfs, std::string_view zip_vpath,
+                                   std::string& out_xml) {
+  if (!vfs.exists(zip_vpath)) return false;
+  shift::vfs::StreamingZipArchive sz;
+  if (!sz.open(vfs, zip_vpath, nullptr)) return false;
+  for (const auto& name : sz.list_members_with_suffix(".xml")) {
+    const std::string low = shift::core::lower_ascii(name);
     if (low == "surfacetypes.xml" || low.ends_with("/surfacetypes.xml") || low.ends_with("\\surfacetypes.xml")) {
-      const auto res = ar->read(m);
-      if (res.ok() && !res.data.empty()) {
-        out_xml.assign(reinterpret_cast<const char*>(res.data.data()), res.data.size());
+      std::vector<uint8_t> data;
+      if (sz.read_member(name, data, nullptr) && !data.empty()) {
+        out_xml.assign(reinterpret_cast<const char*>(data.data()), data.size());
         return true;
       }
     }
@@ -28,37 +28,37 @@ bool read_surface_xml_from_zip(const std::filesystem::path& zip_path, std::strin
   return false;
 }
 
-std::filesystem::path find_tu4_overlay_zip(const std::filesystem::path& media_dir,
-                                           const std::filesystem::path& world_dir) {
-  std::error_code ec;
-  const std::filesystem::path candidates[] = {
-      media_dir / "media.zip",
-      media_dir.parent_path() / "media.zip",
-      world_dir.empty() ? std::filesystem::path{} : world_dir.parent_path().parent_path() / "media.zip",
+bool read_loose_surface_xml(const shift::vfs::VirtualFileSystem& vfs, std::string& out_xml) {
+  static constexpr const char* kLoose[] = {
+      "media/surfacetypes.xml",
+      "media/physics/surfacetypes.xml",
+      "surfacetypes.xml",
   };
-  for (const auto& p : candidates) {
-    if (!p.empty() && std::filesystem::exists(p, ec)) return p;
+  std::vector<uint8_t> data;
+  for (const char* vp : kLoose) {
+    if (vfs.read_file(vp, data, nullptr) && !data.empty()) {
+      out_xml.assign(reinterpret_cast<const char*>(data.data()), data.size());
+      return true;
+    }
   }
-  return {};
+  return false;
 }
 
 }  // namespace
 
-void ForzaTechSurfaceVfxTable::load(const std::filesystem::path& media_dir, const std::filesystem::path& world_dir) {
+void ForzaTechSurfaceVfxTable::load(const shift::vfs::VirtualFileSystem& vfs) {
   surfaces_.clear();
-  if (media_dir.empty()) return;
   std::string xml;
-  if (read_surface_xml_from_zip(media_dir / "physics.zip", xml)) {
+  if (read_surface_xml_from_vfs_zip(vfs, "media/physics.zip", xml) || read_loose_surface_xml(vfs, xml)) {
     (void)fh1::parse_surface_types(xml, surfaces_, nullptr);
   }
-  if (const auto tu4 = find_tu4_overlay_zip(media_dir, world_dir); !tu4.empty()) {
-    std::string ov_xml;
-    if (read_surface_xml_from_zip(tu4, ov_xml)) {
-      if (surfaces_.empty()) {
-        (void)fh1::parse_surface_types(ov_xml, surfaces_, nullptr);
-      } else {
-        (void)fh1::overlay_surface_types(ov_xml, surfaces_, nullptr);
-      }
+  std::string ov_xml;
+  if (read_surface_xml_from_vfs_zip(vfs, "media/media.zip", ov_xml) ||
+      read_surface_xml_from_vfs_zip(vfs, "media.zip", ov_xml)) {
+    if (surfaces_.empty()) {
+      (void)fh1::parse_surface_types(ov_xml, surfaces_, nullptr);
+    } else {
+      (void)fh1::overlay_surface_types(ov_xml, surfaces_, nullptr);
     }
   }
 }
@@ -80,7 +80,6 @@ void ForzaTechSurfaceVfxTable::fill_wheel_surface_vfx(uint8_t surface_index, con
     return;
   }
 
-  // Fallback for non-FH1 titles (FM3/FH2) without media/physics.zip/surfaceTypes.xml.
   const drive::SurfacePhysicsEntry wsurf = fallback.classify_from_ground_material(surface_index, true);
   const bool paved =
       (wsurf.category == drive::SurfaceCategory::kAsphalt || wsurf.category == drive::SurfaceCategory::kConcrete ||

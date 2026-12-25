@@ -349,10 +349,10 @@ class OpenWorldBackend final : public IWorldBackend {
   std::vector<WorldPostZone> post_zones_;
   ft360::CrowdData crowd_;
 };
-
 // ForzaTech 360 Circuit-Track backend (FM3 & FM4, ARCH-19 & ARCH-20).
 class CircuitTrackBackend final : public IWorldBackend {
  public:
+  ~CircuitTrackBackend() override;
   bool open_from_vfs(const shift::vfs::VirtualFileSystem& vfs, const WorldManifest& manifest,
                      size_t max_rmb_models = 0, std::string* error = nullptr);
   WorldKind kind() const override { return WorldKind::kCircuit; }

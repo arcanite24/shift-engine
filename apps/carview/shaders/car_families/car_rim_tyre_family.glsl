@@ -143,10 +143,12 @@ void eval_car_chrome_material(inout CarSurface s, uint flags, uint submat, vec4 
     }
   }
   if (submat == 24u) {
+    // Retail shaders_v16::cockpit_chrome/p0: sh_amb * ChromeAmbientScale(0.02) + env^2 * CubeScale(0.30).
+    // Keep metal = 0.0 and reflectivity = 1.0 so showroom_frag does not crush reflection by s.base (0.02).
     s.base = vec3(0.02);
     s.gloss = 0.80;
-    s.metal = 0.96;
-    s.reflectivity = 0.30;
+    s.metal = 0.0;
+    s.reflectivity = 1.0;
   } else {
     s.gloss = 0.96;
     s.metal = 0.92;
@@ -181,7 +183,7 @@ void eval_car_opaque_material(inout CarSurface s, uint flags, uint submat, vec4 
   } else if (submat == 28u) {
     if ((flags & kFlagNoSlot0) != 0u) s.base = vec3(0.045, 0.047, 0.050);
     else s.base = mix(vec3(0.0), t0.rgb, t0.a) * draw.tint.rgb;
-    if (frame.track_shadow_color.w > 0.5) s.base *= 0.24;
+    if (frame.track_shadow_color.w > 0.5 && frame.fog_params.w >= -0.5) s.base *= 0.24;
     s.gloss = 0.18;
     s.reflectivity = 0.03;
   } else if (submat == 29u) {

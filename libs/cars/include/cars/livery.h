@@ -15,6 +15,15 @@
 #include "cars/shader_settings.h"
 #include "fh1data/archive.h"
 
+namespace fh1 {
+struct CarbinLampPoint;
+}  // namespace fh1
+
+namespace shift::vfs {
+class StreamingZipArchive;
+class VirtualFileSystem;
+}  // namespace shift::vfs
+
 namespace cars {
 
 struct VinylVertex {
@@ -39,8 +48,14 @@ bool parse_vinyl_carbin(const std::vector<uint8_t>& data, VinylMesh& out, std::s
 // & caches VinylMesh geometry on demand.
 class LiveryLibrary {
  public:
+  LiveryLibrary();
+  ~LiveryLibrary();
+  LiveryLibrary(const LiveryLibrary&) = delete;
+  LiveryLibrary& operator=(const LiveryLibrary&) = delete;
+
   bool open(const std::filesystem::path& livery_zip, std::string* error = nullptr);
-  bool is_open() const { return archive_ != nullptr; }
+  bool open_from_vfs(const shift::vfs::VirtualFileSystem& vfs, std::string_view vpath, std::string* error = nullptr);
+  bool is_open() const { return archive_ != nullptr || vfs_archive_ != nullptr; }
   const std::vector<std::string>& vinyl_names() const { return vinyls_; }
   const std::vector<std::string>& decal_names() const { return decals_; }
   size_t total_shapes() const { return vinyls_.size() + decals_.size(); }
@@ -48,6 +63,7 @@ class LiveryLibrary {
 
  private:
   std::unique_ptr<fh1::Archive> archive_;
+  std::unique_ptr<shift::vfs::StreamingZipArchive> vfs_archive_;
   std::vector<std::string> vinyls_;
   std::vector<std::string> decals_;
   std::map<std::string, VinylMesh> cache_;
@@ -158,6 +174,10 @@ bool load_livery_masks(const std::filesystem::path& car_archive_or_dir, LiveryMa
                        std::string* error = nullptr);
 bool load_livery_masks_for_car(const std::filesystem::path& game_root, const std::string& car_media,
                                LiveryMaskSet& out, std::string* error = nullptr);
+bool load_livery_masks_for_car_from_vfs(const shift::vfs::VirtualFileSystem& vfs, const std::string& car_media,
+                                        LiveryMaskSet& out, std::string* error = nullptr);
+bool load_car_lamps_from_vfs(const shift::vfs::VirtualFileSystem& vfs, const std::string& car_media,
+                             std::vector<fh1::CarbinLampPoint>& out_pts, std::string& out_shader_xml);
 
 // Composites all visible layers of `doc` onto a `size x size` (default 1024x1024)
 // RGBA8 texture in LiveryMasks UV space. When `lib` is null or a shape is a

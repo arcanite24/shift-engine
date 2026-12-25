@@ -123,6 +123,56 @@ void SceneHost::clear_car_livery(size_t asset_index) {
   }
 }
 
+bool SceneHost::set_car_digital_gauge_encoded(size_t asset_index, std::span<const uint8_t> data, uint32_t width,
+                                              uint32_t height, cars::bake::TextureFormat fmt, std::string& error) {
+  const size_t expected =
+      (fmt == cars::bake::TextureFormat::kBc1)   ? (size_t((width + 3u) / 4u) * size_t((height + 3u) / 4u) * 8u)
+      : (fmt == cars::bake::TextureFormat::kBc3) ? (size_t((width + 3u) / 4u) * size_t((height + 3u) / 4u) * 16u)
+                                                 : (size_t(width) * size_t(height) * 4u);
+  if (asset_index >= cars_.size() || width == 0u || height == 0u || data.size() < expected) {
+    error = "invalid digital gauge arguments";
+    return false;
+  }
+  auto& slot = cars_[asset_index];
+  slot.digital_gauge_bytes.assign(data.begin(), data.begin() + ptrdiff_t(expected));
+  slot.digital_gauge_fmt = fmt;
+  slot.digital_gauge_w = width;
+  slot.digital_gauge_h = height;
+  slot.has_digital_gauge = true;
+  if (primary_ && primary_asset_idx_ == asset_index) {
+    return primary_->set_digital_gauge_texture(slot.digital_gauge_bytes.data(), width, height, error, fmt, expected);
+  }
+  return true;
+}
+
+void SceneHost::clear_car_digital_gauge(size_t asset_index) {
+  if (asset_index >= cars_.size()) return;
+  auto& slot = cars_[asset_index];
+  slot.has_digital_gauge = false;
+  slot.digital_gauge_bytes.clear();
+  slot.digital_gauge_fmt = cars::bake::TextureFormat::kRgba8;
+  slot.digital_gauge_w = slot.digital_gauge_h = 0;
+  if (primary_ && primary_asset_idx_ == asset_index) primary_->clear_digital_gauge_texture();
+}
+
+void build_rearview_mirror_camera(const drive::Vehicle& car, float aspect, float out_vp[16],
+                                  std::array<float, 3>& out_eye) {
+  const drive::Vec3 pos = car.position();
+  const drive::Quat rot = car.orientation();
+  const drive::Vec3 offset = drive::rotate(rot, {0.0, 1.38, -1.65});
+  out_eye = {float(pos.x + offset.x), float(pos.y + offset.y), float(pos.z + offset.z)};
+  const auto norm3 = [](const drive::Vec3& v) -> std::array<float, 3> {
+    const float l = float(std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z));
+    return l > 1e-6f ? std::array<float, 3>{float(v.x) / l, float(v.y) / l, float(v.z) / l}
+                     : std::array<float, 3>{0, 0, 1};
+  };
+  const auto fwd = norm3(drive::rotate(rot, {0.0, 0.0, 1.0})), cup = norm3(drive::rotate(rot, {0.0, 1.0, 0.0}));
+  const auto rear = norm3({-fwd[0] - cup[0] * 0.045, -fwd[1] - cup[1] * 0.045, -fwd[2] - cup[2] * 0.045});
+  build_vulkan_camera_vp(out_eye,
+                         {out_eye[0] + rear[0] * 40.0f, out_eye[1] + rear[1] * 40.0f, out_eye[2] + rear[2] * 40.0f},
+                         52.0f, (std::isfinite(aspect) && aspect > 0.1f) ? aspect : 4.0f, 0.35f, 900.0f, out_vp);
+}
+
 void SceneHost::set_player_body_paint(size_t asset_index, const std::array<float, 3>& rgb, cars::PaintFinish finish,
                                       int8_t prefer_stripe) {
   if (asset_index >= cars_.size()) return;

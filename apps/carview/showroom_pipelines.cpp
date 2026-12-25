@@ -858,7 +858,7 @@ bool Showroom::create_pipelines(std::string& error) {
   // Discard-free Early-Z car pipelines for solid opaque panels; dedicated lean pipeline for instanced AI/traffic;
   // full showroom.frag for grilles/cutouts/spinning spokes; specialized glass pipelines with back-face culling on covers.
   queue_build(frag_opaque, r_.scene_format(), r_.samples_, true, true, 0, opaque_, VK_NULL_HANDLE, nullptr, false,
-              VK_NULL_HANDLE, cull_back, false, true, false, 3, 0);
+              VK_NULL_HANDLE, VK_CULL_MODE_NONE, false, true, false, 3, 0);
   if (r_.z_prepass())
     queue_build(frag_opaque, r_.scene_format(), r_.samples_, true, false, 0, opaque_after_z_, VK_NULL_HANDLE, nullptr,
                 false, VK_NULL_HANDLE, cull_back, true, true, false, 3, 0);

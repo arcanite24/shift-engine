@@ -687,9 +687,9 @@ bool decode_world_texture_from_zip(const shift::vfs::StreamingZipArchive* bin_zi
 bool decode_world_texture_from_vfs(const shift::vfs::VirtualFileSystem* vfs,
                                    const std::unordered_map<std::string, std::string>& basename_map,
                                    const fh1::PvsObjectTable& pvs_table,
-                                   const std::unordered_map<uint32_t, std::string>& zip_tex_map,
-                                   uint32_t tex_record_id, std::string_view member_hint,
-                                   fh1::WorldTexture& out, std::string* error) {
+                                   const std::unordered_map<uint32_t, std::string>& zip_tex_map, uint32_t tex_record_id,
+                                   std::string_view member_hint, fh1::WorldTexture& out, std::string* error,
+                                   std::string_view track_dir = {}) {
   out = fh1::WorldTexture{};
   if (!vfs) {
     if (error) *error = "world VFS is not open";
@@ -790,6 +790,7 @@ bool decode_world_texture_from_vfs(const shift::vfs::VirtualFileSystem* vfs,
   };
 
   if (!member_hint.empty()) {
+    if (world_bundle::try_decode_bundle_hint({nullptr, vfs, track_dir}, member_hint, out, error)) return true;
     const size_t sep = member_hint.find("::");
     if (sep != std::string_view::npos) {
       if (try_decode_zip_member(member_hint.substr(0, sep), member_hint.substr(sep + 2))) return true;
@@ -873,9 +874,9 @@ void append_rmb_visual_batches(const fh1::RenderModel& rmb, std::span<const uint
                                const fh1::Placement* placement, const fh1::PvsObjectTable* pvs_table,
                                const std::vector<uint32_t>* fallback_pvs_tex_ids,
                                const std::unordered_map<uint32_t, std::string>& zip_tex_map,
-                               const shift::vfs::StreamingZipArchive* bin_zip,
-                               std::vector<WorldVisualBatch>& out_batches, WorldBounds& bounds, size_t& total_tris,
-                               size_t max_tris, const CircuitTrackLighting* lighting = nullptr,
+                               const world_bundle::BundleSource& bundle_src, std::vector<WorldVisualBatch>& out_batches,
+                               WorldBounds& bounds, size_t& total_tris, size_t max_tris,
+                               const CircuitTrackLighting* lighting = nullptr,
                                const WorldBackendLodFilter* cross_chunk_lod = nullptr, bool is_secondary_chunk = false,
                                const PvsLodSpec* chunk_pvs_lod = nullptr) {
   const std::string mem_lo = lower_ascii(member_name);
@@ -956,13 +957,11 @@ void append_rmb_visual_batches(const fh1::RenderModel& rmb, std::span<const uint
                                                 WorldBackendLodFilter::kDefaultColocateGap, 2u))
         continue;
 
-      std::array<uint32_t, 8> slot_tokens{};
-      std::array<uint32_t, 8> file_slot_tokens{};
-      std::array<uint32_t, 8> slot_tex_ids{};
+      std::array<uint32_t, 8> slot_tokens{}, file_slot_tokens{}, slot_tex_ids{};
       std::array<std::string, 8> slot_tex_hints{};
-      slot_tokens.fill(kNoTexture);
-      file_slot_tokens.fill(kNoTexture);
-      std::array<float, 4> atlas_uv = {1.0f, 1.0f, 0.0f, 0.0f};  // {su, sv, ou, ov}
+      slot_tokens.fill(kNoTexture), file_slot_tokens.fill(kNoTexture);
+      std::array<std::array<float, 4>, 8> slot_atlas_uv{};
+      slot_atlas_uv.fill({1.0f, 1.0f, 0.0f, 0.0f});
       bool any_slot_bound = false;
 
       auto assign_slot = [&](size_t sl, uint32_t cand_id, std::string cand_hint, bool is_file_backed) {
@@ -991,21 +990,22 @@ void append_rmb_visual_batches(const fh1::RenderModel& rmb, std::span<const uint
         const auto& pt = pvs_table->textures[rec];
         const bool rec_file_backed =
             (pt.type != fh1::kPvsTextureNone && pt.type != fh1::kPvsTexturePlaceholder);
-        auto try_bundle = [&](size_t slot, uint32_t bid) {
+        auto try_bundle = [&](size_t slot, uint32_t bid, uint32_t hex_id) {
           bool real_b = false;
-          if (!bin_zip || !world_bundle::has_bundle_record(*bin_zip, bid, real_b)) return false;
-          assign_slot(slot, 0x80000000u | bid, world_bundle::make_bundle_hint(bid), real_b);
+          std::string hint;
+          if (!world_bundle::resolve_bundle_slot(bundle_src, bid, hex_id, hint, real_b)) return false;
+          assign_slot(slot, 0x80000000u | bid, std::move(hint), real_b);
           return true;
         };
         if (pt.is_atlas_sub && pt.base_index < pvs_table->textures.size()) {
           const auto& bp = pvs_table->textures[pt.base_index];
           const bool fb = (bp.type != fh1::kPvsTextureNone && bp.type != fh1::kPvsTexturePlaceholder);
-          if (try_bind_slot_id(sl, bp.id, fb) || try_bundle(sl, pt.base_index)) {
-            if (sl == 0u) atlas_uv = pt.uv_rect;
+          if (try_bind_slot_id(sl, bp.id, fb) || try_bundle(sl, pt.base_index, bp.id)) {
+            slot_atlas_uv[sl] = pt.uv_rect;
             return true;
           }
         }
-        return try_bind_slot_id(sl, pt.id, rec_file_backed) || try_bundle(sl, rec);
+        return try_bind_slot_id(sl, pt.id, rec_file_backed) || try_bundle(sl, rec, pt.id);
       };
 
       bool is_placeholder_sub = false;
@@ -1062,12 +1062,11 @@ void append_rmb_visual_batches(const fh1::RenderModel& rmb, std::span<const uint
 
       // Zero silent fallbacks: never modulo-wrap missing material indices into unrelated textures.
 
-      // Priority 5: Submesh material name directly matching a .xds/.bix/.bin basename in bin.zip.
-      if (!any_slot_bound && bin_zip && !sub.material.empty()) {
+      if (!any_slot_bound && bundle_src.zip && !sub.material.empty()) {
         std::string found;
-        if (bin_zip->find_by_basename(sub.material + ".xds", found) ||
-            bin_zip->find_by_basename(sub.material + ".bix", found) ||
-            bin_zip->find_by_basename(sub.material + ".bin", found)) {
+        if (bundle_src.zip->find_by_basename(sub.material + ".xds", found) ||
+            bundle_src.zip->find_by_basename(sub.material + ".bix", found) ||
+            bundle_src.zip->find_by_basename(sub.material + ".bin", found)) {
           assign_slot(0u, 0u, std::move(found), /*is_file_backed=*/true);
         }
       }
@@ -1275,6 +1274,12 @@ void append_rmb_visual_batches(const fh1::RenderModel& rmb, std::span<const uint
       const bool has_ao_or_lm = (batch.ao_map_tex_id != 0u || !batch.ao_map_tex_hint.empty() ||
                                  batch.light_map_tex_id != 0u || !batch.light_map_tex_hint.empty() ||
                                  eff_has_lm || norm_eff.find("_AO") != std::string::npos);
+      const size_t alb_sl = find_slot_index_for_token(slot_tokens, mm.albedo, 0u);
+      const size_t uv1_sl =
+          find_slot_index_for_token(slot_tokens, (mm.is_road & kRoadModulate) ? mm.spec_map : mm.splat, 1u);
+      const size_t lm_sl =
+          find_slot_index_for_token(slot_tokens, (mm.light_map != kNoTexture) ? mm.light_map : mm.ao_map, 7u);
+      apply_fm3_shldr_blend_uv_remap(slot_tokens, slot_atlas_uv, mm, lm_sl, batch);
       const int lightmap_slot = has_ao_or_lm ? layout.last_texcoord() : -1;
 
       constexpr uint32_t kUnmapped = std::numeric_limits<uint32_t>::max();
@@ -1312,43 +1317,39 @@ void append_rmb_visual_batches(const fh1::RenderModel& rmb, std::span<const uint
         };
         v.normal = decode_dir(layout.normal);
         v.tangent = decode_dir(layout.tangent);
-        auto decode_uv = [&](int slot_idx, bool apply_atlas = true) -> std::array<float, 2> {
+        auto decode_uv = [&](int slot_idx, int atlas_slot = -1) -> std::array<float, 2> {
           if (slot_idx < 0 || slot_idx >= 3) return {0.0f, 0.0f};
           const int off = layout.texcoord[size_t(slot_idx)];
           if (off < 0 || size_t(off) + 4u > obj.stride) return {0.0f, 0.0f};
           const auto t = fh1::rmb_texcoord(vp + off);
-          const float u = uv_raw[0] + uv_raw[2] * t[0];
-          const float v_coord = uv_raw[1] + uv_raw[3] * t[1];
-          if (apply_atlas && slot_idx == 0) {
-            return {u * atlas_uv[0] + atlas_uv[2], v_coord * atlas_uv[1] + atlas_uv[3]};
-          }
-          return {u, v_coord};
+          const std::array<float, 2> uv{uv_raw[0] + uv_raw[2] * t[0], uv_raw[1] + uv_raw[3] * t[1]};
+          return (atlas_slot >= 0 && atlas_slot < 8) ? apply_uv_atlas_rect(uv, slot_atlas_uv[size_t(atlas_slot)]) : uv;
         };
-        v.uv0 = use_world_road_uv ? std::array<float, 2>{p[0] * 1.25f, p[2] * 1.25f} : decode_uv(0);
+        v.uv0 = use_world_road_uv ? std::array<float, 2>{p[0] * 1.25f, p[2] * 1.25f} : decode_uv(0, int(alb_sl));
         if (use_world_road_uv) {
-          v.uv1 = decode_uv(0, false);
+          const int r_uv1 = ((mm.mat_consts.shader_flags & kWmfFm3Shldr4ClrMask) != 0u) ? 0 : layout.last_texcoord();
+          v.uv1 = decode_uv(r_uv1, int(uv1_sl));
         } else if (resolved.splat_uv >= 0) {
           const int tc_idx =
               (resolved.splat_uv == 1 && layout.texcoord[1] >= 0 && (!is_road_mat || lightmap_slot != 1)) ? 1 : 0;
-          const auto s = decode_uv(tc_idx, false);
-          v.uv1 = {s[0] * resolved.splat_tiling[0], s[1] * resolved.splat_tiling[1]};
+          const auto s = decode_uv(tc_idx);
+          v.uv1 = apply_uv_atlas_rect({s[0] * resolved.splat_tiling[0], s[1] * resolved.splat_tiling[1]},
+                                      slot_atlas_uv[uv1_sl]);
         } else {
-          const int uv1_slot = (lightmap_slot >= 0) ? lightmap_slot
-                                                    : ((layout.texcoord[1] >= 0) ? 1 : layout.last_texcoord());
-          v.uv1 = (uv1_slot >= 0) ? decode_uv(uv1_slot) : v.uv0;
+          const int uv1_slot = resolve_fm3_uv1_slot(norm_eff, mm.mat_consts.shader_flags, lightmap_slot,
+                                                    layout.texcoord[1], layout.texcoord[2], layout.last_texcoord());
+          v.uv1 = (uv1_slot >= 0) ? decode_uv(uv1_slot, int(uv1_sl)) : v.uv0;
         }
         const int uv2_slot = (layout.texcoord[2] >= 0) ? 2 : (has_ao_or_lm ? layout.last_texcoord() : -1);
         if (uv2_slot >= 0) {
           auto uv2_dec = decode_uv(uv2_slot);
           if (has_ao_or_lm) {
-            uv2_dec[0] = std::clamp(uv2_dec[0], 0.008f, 0.992f);
-            uv2_dec[1] = std::clamp(uv2_dec[1], 0.008f, 0.992f);
+            uv2_dec[0] = std::clamp(uv2_dec[0], 0.008f, 0.992f), uv2_dec[1] = std::clamp(uv2_dec[1], 0.008f, 0.992f);
+            uv2_dec = apply_uv_atlas_rect(uv2_dec, slot_atlas_uv[lm_sl]);
           }
-          v.uv2[0] = uv2_dec[0];
-          v.uv2[1] = uv2_dec[1];
+          v.uv2[0] = uv2_dec[0], v.uv2[1] = uv2_dec[1];
         } else {
-          v.uv2[0] = v.uv1[0];
-          v.uv2[1] = v.uv1[1];
+          v.uv2[0] = v.uv1[0], v.uv2[1] = v.uv1[1];
         }
         auto c = (layout.colour >= 0 && size_t(layout.colour) + 4u <= obj.stride)
                      ? fh1::rmb_colour(vp + layout.colour)
@@ -2389,8 +2390,8 @@ bool OpenWorldBackend::stream_visual_batches_into(
       return false;
     const size_t before = out_batches.size();
     append_rmb_visual_batches(cached->model, cached->raw, member_path, /*negate_z=*/true, manifest_.is_showroom,
-                              placement, &pvs_table_, &fallback_pvs_tex_ids_, zip_tex_map_, bin_zip_.get(), out_batches,
-                              out_bounds, total_tris, kMaxVisualTris, &lighting_, lod_flt, is_secondary);
+                              placement, &pvs_table_, &fallback_pvs_tex_ids_, zip_tex_map_, {bin_zip_.get()},
+                              out_batches, out_bounds, total_tris, kMaxVisualTris, &lighting_, lod_flt, is_secondary);
     if (out_batches.size() <= before) return false;
     if (placement)
       ++loaded_placed_props;
@@ -2479,7 +2480,7 @@ bool OpenWorldBackend::stream_visual_batches_into(
           const size_t start = dst.size();
           const WorldBackendLodFilter* flt = (j.placement || (j.pvs_lod && j.pvs_lod->valid())) ? nullptr : &lod_filter;
           append_rmb_visual_batches(j.cached->model, j.cached->raw, *j.mem, true, false, j.placement, &pvs_table_,
-                                    &fallback_pvs_tex_ids_, zip_tex_map_, bin_zip_.get(), dst, lb, lt, kMaxVisualTris,
+                                    &fallback_pvs_tex_ids_, zip_tex_map_, {bin_zip_.get()}, dst, lb, lt, kMaxVisualTris,
                                     &lighting_, flt, j.is_secondary, j.pvs_lod);
           if (j.world_oid != 0xFFFFFFFFu) {
             for (size_t bi = start; bi < dst.size(); ++bi) dst[bi].world_oid = j.world_oid;
@@ -2685,11 +2686,16 @@ std::string OpenWorldBackend::summary() const {
 
 // ---- CircuitTrackBackend (ARCH-19 & ARCH-20: FM3 & FM4 + Showrooms) ----
 
+CircuitTrackBackend::~CircuitTrackBackend() {
+  world_bundle::release_bundle_index(bin_zip_.get());
+}
+
 bool CircuitTrackBackend::open_from_vfs(const shift::vfs::VirtualFileSystem& vfs, const WorldManifest& manifest,
                                         size_t max_rmb_models, std::string* error) {
   manifest_ = manifest;
   loaded_ = false;
   vfs_ = &vfs;
+  world_bundle::release_bundle_index(bin_zip_.get());
   bin_zip_.reset();
   loose_basename_map_.clear();
   col_index_ = fh1::ColIndex{};
@@ -2708,14 +2714,12 @@ bool CircuitTrackBackend::open_from_vfs(const shift::vfs::VirtualFileSystem& vfs
 
   // 1. Parse monolithic per-ribbon .col collision (optional/tiny allowed for showrooms).
   bool have_col = false;
-  if (!manifest_.col_vpath.empty()) {
-    std::vector<uint8_t> col_bytes;
-    if (vfs.read_file(manifest_.col_vpath, col_bytes, manifest_.is_showroom ? nullptr : error)) {
-      have_col = fh1::parse_monolithic_col(col_bytes, col_index_, col_tiles_, manifest_.is_showroom ? nullptr : error);
-    }
+  std::vector<uint8_t> col_bytes;
+  if (!manifest_.col_vpath.empty() &&
+      vfs.read_file(manifest_.col_vpath, col_bytes, manifest_.is_showroom ? nullptr : error)) {
+    have_col = fh1::parse_monolithic_col(col_bytes, col_index_, col_tiles_, manifest_.is_showroom ? nullptr : error);
   }
   if (!have_col && !manifest_.is_showroom) return false;
-
   if (have_col && !col_tiles_.empty()) {
     collision_.build_from_tiles(col_tiles_);
     for (const auto& tile : col_tiles_) {
@@ -2723,13 +2727,9 @@ bool CircuitTrackBackend::open_from_vfs(const shift::vfs::VirtualFileSystem& vfs
         if (tri.v[0] >= tile.vertices.size() || tri.v[1] >= tile.vertices.size() || tri.v[2] >= tile.vertices.size()) {
           continue;
         }
-        WorldTriangle wt;
-        wt.a = tile.vertices[tri.v[0]];
-        wt.b = tile.vertices[tri.v[1]];
-        wt.c = tile.vertices[tri.v[2]];
-        wt.normal = tri.normal;
-        wt.color = surface_debug_color(tri.surface);
-        wt.surface = tri.surface;
+        const WorldTriangle wt{tile.vertices[tri.v[0]],          tile.vertices[tri.v[1]],
+                               tile.vertices[tri.v[2]],          tri.normal,
+                               surface_debug_color(tri.surface), tri.surface};
         expand_bounds(bounds_, wt.a);
         expand_bounds(bounds_, wt.b);
         expand_bounds(bounds_, wt.c);
@@ -2741,16 +2741,13 @@ bool CircuitTrackBackend::open_from_vfs(const shift::vfs::VirtualFileSystem& vfs
     }
   }
 
-  // 2. Parse TrackSettings.xml static lighting + resolve shared cubemap fallback.
+  // 2. Parse TrackSettings.xml static lighting + resolve per-ribbon/track/shared cubemap.
   std::vector<uint8_t> ts_bytes;
   if (!manifest_.track_settings_vpath.empty() && vfs.read_file(manifest_.track_settings_vpath, ts_bytes, nullptr)) {
     parse_track_settings_xml(std::string_view(reinterpret_cast<const char*>(ts_bytes.data()), ts_bytes.size()),
                              lighting_);
   }
-  if (!manifest_.cubemap_vpath.empty() && !vfs.exists(manifest_.cubemap_vpath) &&
-      vfs.exists("media/tracks/staticcarcubemap.xpr")) {
-    manifest_.cubemap_vpath = "media/tracks/staticcarcubemap.xpr";
-  }
+  resolve_fm3_cubemap_vpath(vfs, manifest_);
 
   // 3. Open bin.zip via StreamingZipArchive, or index loose mounted VFS files for Disc 2 / DLC
   //    tracks where zipmount.xml mounts <Track>_pri_65.zip directly under media/tracks/<track>/bin/.
@@ -2762,12 +2759,10 @@ bool CircuitTrackBackend::open_from_vfs(const shift::vfs::VirtualFileSystem& vfs
       bin_zip_ = std::move(szip);
     }
   }
+  const std::string track_dir = "media/tracks/" + manifest_.world_name;
   if (!bin_zip_ || !bin_zip_->is_open()) {
-    const std::string track_dir = "media/tracks/" + manifest_.world_name;
     const auto vfs_files = vfs.list_files(track_dir);
-    if (!vfs_files.empty()) {
-      index_vfs_track_files(vfs_files, zip_tex_map_, loose_basename_map_, loose_rmb_list);
-    }
+    if (!vfs_files.empty()) index_vfs_track_files(vfs_files, zip_tex_map_, loose_basename_map_, loose_rmb_list);
   }
 
   // 4. Parse FPVS header + object/texture table (0x18 in FM3).
@@ -2831,10 +2826,11 @@ bool CircuitTrackBackend::open_from_vfs(const shift::vfs::VirtualFileSystem& vfs
       }
       if (!has_any_verts) continue;
 
+      const world_bundle::BundleSource bsrc{bin_zip_.get(), vfs_, track_dir};
       if (is_sky) {
         append_rmb_visual_batches(rmb, bytes, m, fpvs_version_ == 24u || fpvs_version_ == 27u, manifest_.is_showroom,
-                                  nullptr, &pvs_table_, &fallback_pvs_tex_ids_, zip_tex_map_, bin_zip_.get(),
-                                  visual_batches_, bounds_, total_visual_tris, /*max_tris=*/0, &lighting_);
+                                  nullptr, &pvs_table_, &fallback_pvs_tex_ids_, zip_tex_map_, bsrc, visual_batches_,
+                                  bounds_, total_visual_tris, /*max_tris=*/0, &lighting_);
         ++rmb_loaded_;
       } else if (inst_list != nullptr) {
         size_t placed_emitted = 0;
@@ -2843,11 +2839,8 @@ bool CircuitTrackBackend::open_from_vfs(const shift::vfs::VirtualFileSystem& vfs
           const auto& inst = pvs_table_.fm3_instances[inst_idx];
           if (!inst.is_world_origin && placed_emitted >= kMaxPlacedPerModel) break;
           if (!inst.is_world_origin && total_visual_tris >= kMaxCircuitVisualTris) break;
-
-          if (!std::isfinite(inst.position[0]) || !std::isfinite(inst.position[1]) ||
-              !std::isfinite(inst.position[2])) {
+          if (!std::isfinite(inst.position[0]) || !std::isfinite(inst.position[1]) || !std::isfinite(inst.position[2]))
             continue;
-          }
           fh1::Placement pl{};
           for (int r = 0; r < 3; ++r) {
             for (int c = 0; c < 3; ++c) {
@@ -2861,10 +2854,12 @@ bool CircuitTrackBackend::open_from_vfs(const shift::vfs::VirtualFileSystem& vfs
                              L[0][1] * (L[1][0] * L[2][2] - L[1][2] * L[2][0]) +
                              L[0][2] * (L[1][0] * L[2][1] - L[1][1] * L[2][0]);
           if (std::fabs(det) < 1e-4) continue;
-
+          const size_t batch_start = visual_batches_.size();
           append_rmb_visual_batches(rmb, bytes, m, /*negate_z=*/false, manifest_.is_showroom, &pl, &pvs_table_,
-                                    &fallback_pvs_tex_ids_, zip_tex_map_, bin_zip_.get(), visual_batches_, bounds_,
+                                    &fallback_pvs_tex_ids_, zip_tex_map_, bsrc, visual_batches_, bounds_,
                                     total_visual_tris, inst.is_world_origin ? 0u : kMaxCircuitVisualTris, &lighting_);
+          for (size_t bi = batch_start; bi < visual_batches_.size(); ++bi)
+            visual_batches_[bi].world_oid = uint32_t(inst_idx);
           if (!inst.is_world_origin) ++placed_emitted;
           if (inst.is_world_origin && !added_scenery) {
             append_rmb_triangles(rmb, /*negate_z=*/true, scenery_, bounds_);
@@ -2885,7 +2880,7 @@ bool CircuitTrackBackend::open_from_vfs(const shift::vfs::VirtualFileSystem& vfs
         if ((!manifest_.is_showroom || have_col) && origin_prop_template) continue;
 
         append_rmb_visual_batches(rmb, bytes, m, default_negate_z, manifest_.is_showroom, nullptr, &pvs_table_,
-                                  &fallback_pvs_tex_ids_, zip_tex_map_, bin_zip_.get(), visual_batches_, bounds_,
+                                  &fallback_pvs_tex_ids_, zip_tex_map_, bsrc, visual_batches_, bounds_,
                                   total_visual_tris, /*max_tris=*/0, &lighting_);
         append_rmb_triangles(rmb, default_negate_z, scenery_, bounds_);
         ++rmb_loaded_;
@@ -2951,7 +2946,7 @@ bool CircuitTrackBackend::read_world_texture(uint32_t tex_record_id, std::string
     return false;
   }
   return decode_world_texture_from_vfs(vfs_, loose_basename_map_, pvs_table_, zip_tex_map_, tex_record_id, member_hint,
-                                       out, error);
+                                       out, error, "media/tracks/" + manifest_.world_name);
 }
 
 std::string CircuitTrackBackend::summary() const {
@@ -3648,7 +3643,7 @@ bool load_animated_object_pgeo_from_vfs(const shift::vfs::VirtualFileSystem& vfs
     WorldBounds local_bounds{};
     size_t total_tris = 0;
     append_rmb_visual_batches(rmb, pgeo_bytes, pgeo_member, /*negate_z=*/false, /*is_showroom=*/true, nullptr, nullptr,
-                              nullptr, kEmptyZipTexMap, from_zip ? &anim_zip : nullptr, out_batches, local_bounds,
+                              nullptr, kEmptyZipTexMap, {from_zip ? &anim_zip : nullptr}, out_batches, local_bounds,
                               total_tris, /*max_tris=*/0, nullptr);
     for (size_t bi = 0; bi < out_batches.size(); ++bi) {
       auto& b = out_batches[bi];

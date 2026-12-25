@@ -66,8 +66,13 @@ AudioAuthAudit verify_abi_and_wiring(const std::string& api_hdr, const std::stri
       api_hdr.find("shift_audio_sync_auth_mix") == std::string::npos) {
     return {false, "audio_abi_v6: missing ShiftAudioAuthMixDesc / shift_audio_sync_auth_mix in forzatech_audio_api.h"};
   }
-  if (api_hdr.find("group_snapshot_ids[10]") == std::string::npos ||
-      api_hdr.find("category_gains[22]") == std::string::npos) {
+  const bool has_v6_arrays = api_hdr.find("group_snapshot_ids[10]") != std::string::npos &&
+                             api_hdr.find("category_gains[22]") != std::string::npos;
+  const bool has_v7_arrays = api_hdr.find("SHIFT_AUDIO_CATEGORY_COUNT 22u") != std::string::npos &&
+                             api_hdr.find("SHIFT_AUDIO_GROUP_COUNT 10u") != std::string::npos &&
+                             api_hdr.find("group_snapshot_ids[SHIFT_AUDIO_MAX_GROUPS]") != std::string::npos &&
+                             api_hdr.find("category_gains[SHIFT_AUDIO_MAX_CATEGORIES]") != std::string::npos;
+  if (!has_v6_arrays && !has_v7_arrays) {
     return {false, "audio_abi_v6: ShiftAudioAuthMixDesc must carry 22 TU4 categories and 10 snapshot groups"};
   }
   if (ctx_src.find("shift_audio_sync_auth_mix") == std::string::npos ||

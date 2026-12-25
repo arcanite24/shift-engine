@@ -4,6 +4,9 @@
 #include <set>
 
 #include "cars/bake.h"
+#include "cars/sources.h"
+#include "fh1data/carbin.h"
+#include "render/car_shadow_spans.h"
 #include "shift/core/string_utils.h"
 #include "showroom_internal.h"
 
@@ -298,6 +301,67 @@ bool Showroom::discover_disc_cars(const std::filesystem::path& game_root, const 
                                   std::map<int64_t, std::string>& out_ids, std::vector<std::string>& out_media,
                                   std::string* error) {
   return Fh1DiscCarCache::instance().discover_cars(game_root, state_root, out_ids, out_media, error);
+}
+
+bool Showroom::reload_car(const std::filesystem::path& bake_dir, const std::string& car, const ShowroomOptions& options,
+                          std::string& error) {
+  if (!r_.device_ || !sampler_ || !material_layout_) {
+    error = "showroom not uploaded";
+    return false;
+  }
+  if (!load(bake_dir, car, options, error)) return false;
+#ifdef __ANDROID__
+  const bool skip_interior_sh = true;
+#else
+  const bool skip_interior_sh = false;
+#endif
+  const auto& ssrc = !far_draws_.empty() ? far_draws_ : draws_;
+  rebuild_car_shadow_spans(ssrc, indices_, guest_, have_drive_lod1_, skip_interior_sh, shadow_body_first_,
+                           shadow_body_count_, shadow_body_model_, shadow_wheel_slices_);
+  return upload_reloaded_car_gpu(error);
+}
+
+void Showroom::load_car_lamps(const std::filesystem::path& game_root, const std::string& car) {
+  lamp_points_.clear();
+  lamp_colors_ = drive::LampColorTable{};
+  if (game_root.empty() || car.empty()) return;
+  cars::Folder folder;
+  if (!open_disc_car_folder(game_root, car, folder)) return;
+  for (const auto& name : folder.names()) {
+    const std::string ml = lower(name);
+    const size_t slash = ml.find_last_of("/\\");
+    const std::string base = (slash == std::string::npos) ? ml : ml.substr(slash + 1);
+    if (base == "shadersettings.xml") {
+      std::vector<uint8_t> data;
+      if (folder.read(name, data, nullptr)) {
+        const std::string xml(reinterpret_cast<const char*>(data.data()), data.size());
+        lamp_colors_.load_shader_settings_xml(xml);
+      }
+    } else if (ends_with(ml, ".carbin") && base.rfind("stripped_", 0) != 0 &&
+               ml.find("_cockpit") == std::string::npos && ml.find("_lod0") == std::string::npos &&
+               ml.find("_damage") == std::string::npos && lamp_points_.empty()) {
+      std::vector<uint8_t> data;
+      if (folder.read(name, data, nullptr)) {
+        auto pts = fh1::parse_carbin_lamp_points(data);
+        if (!pts.empty()) lamp_points_ = std::move(pts);
+      }
+    }
+  }
+  if (lamp_points_.empty()) {
+    for (const auto& name : folder.names()) {
+      const std::string ml = lower(name);
+      if (ends_with(ml, ".carbin")) {
+        std::vector<uint8_t> data;
+        if (folder.read(name, data, nullptr)) {
+          auto pts = fh1::parse_carbin_lamp_points(data);
+          if (!pts.empty()) {
+            lamp_points_ = std::move(pts);
+            break;
+          }
+        }
+      }
+    }
+  }
 }
 
 }  // namespace carview
