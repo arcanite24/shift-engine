@@ -13,9 +13,12 @@
 #include "fh1data/archive.h"
 #include "fh1data/bytes.h"
 #include "fm3_material_resolve.h"
+#include "fm4_material_resolve.h"
 #include "shift/core/string_utils.h"
 #include "shift/vfs/archive_extent_cache.h"
 #include "world/collision_residency.h"
+#include "world/fh2_material_resolve.h"
+#include "world/fm4_circuit_manifest.h"
 #include "world/open_world_async_streamer.h"
 #include "world/streaming_policy.h"
 #include "world/world.h"
@@ -1015,6 +1018,10 @@ void append_rmb_visual_batches(const fh1::RenderModel& rmb, std::span<const uint
         if (model_tex_list && pvs_table) {
           for (size_t sl = 0; sl < nslots; ++sl) {
             const int32_t sv = mat->slots[sl];
+            if (sv == -1 && sl == 7u && placement && placement->lightmap_tex_idx > 0u) {
+              (void)try_bind_slot_pvs_record(7u, placement->lightmap_tex_idx);
+              continue;
+            }
             if (sv < 0 || size_t(sv) >= model_tex_list->size()) continue;
             const uint32_t rec = (*model_tex_list)[size_t(sv)];
             if (rec >= pvs_table->textures.size()) continue;
@@ -1088,89 +1095,8 @@ void append_rmb_visual_batches(const fh1::RenderModel& rmb, std::span<const uint
           norm_eff, slot_tokens, file_slot_tokens, pixel_constants, track_settings, slot_tex_ids[0], vertex_constants);
       MeshMaterial& mm = resolved.material;
 
-      // FH2 Sumo & extended world effect refinements:
-      // 1. Lightmap suffixes followed by variant tags (e.g. *_LM_SUMO_2).
       const bool eff_has_lm = norm_eff.ends_with("_LM") || norm_eff.find("_LM_") != std::string::npos;
-      if (eff_has_lm && mm.light_map == kNoTexture && file_slot_tokens[7] != kNoTexture) {
-        mm.light_map = file_slot_tokens[7];
-        if (pixel_constants.size() > 3) {
-          mm.emissive_force = std::clamp(pixel_constants[3][3], 0.0f, 1.0f);
-        }
-        mm.lightmap_scale = track_settings.lightmap_scale;
-        mm.lightmap_ao_floor = track_settings.lightmap_ao_floor;
-        mm.material_flags |= kMatFlagHasLmParams;
-      }
-      // 2. 3-layer Sumo vertex-blended terrain/road shaders (H_VBLND3_*_SUMO).
-      const bool is_sumo_vblnd3 = (norm_eff.rfind("H_VBLND3", 0) == 0);
-      if (is_sumo_vblnd3) {
-        mm.layers = Layers::kVertexBlend;
-        if (mm.layer_b == kNoTexture) mm.layer_b = file_slot_tokens[1];
-        const bool is_sumo_road = (norm_eff.find("_MODULATE") != std::string::npos ||
-                                   norm_eff.find("_MOD_") != std::string::npos);
-        if (is_sumo_road) {
-          mm.is_road = kRoadSurface;
-          mm.decal_noise_c4 = {track_settings.road_specular_scale, track_settings.road_glossiness};
-        }
-        const bool has_noise_or_mask =
-            (norm_eff.find("_NOISE") != std::string::npos || norm_eff.find("_MASK") != std::string::npos);
-        uint32_t lc = file_slot_tokens[5];
-        if (lc == kNoTexture && !has_noise_or_mask) lc = file_slot_tokens[2];
-        if (lc != kNoTexture && lc != mm.albedo && lc != mm.layer_b) {
-          mm.layer_c = lc;
-          if (pixel_constants.size() > 1) {
-            const auto& c1 = pixel_constants[1];
-            const float cx = (std::fabs(c1[0]) > 1e-4f && std::fabs(c1[0]) <= 16.0f && std::isfinite(c1[0]))
-                                 ? c1[0]
-                                 : mm.tiling[2];
-            const float cy = (std::fabs(c1[1]) > 1e-4f && std::fabs(c1[1]) <= 16.0f && std::isfinite(c1[1]))
-                                 ? c1[1]
-                                 : mm.tiling[3];
-            mm.tiling_c = {cx, cy};
-          } else {
-            mm.tiling_c = {mm.tiling[2], mm.tiling[3]};
-          }
-        }
-        if (norm_eff.find("_AO") != std::string::npos) {
-          if (file_slot_tokens[6] != kNoTexture) {
-            mm.ao_map = file_slot_tokens[6];
-          } else if (mm.ao_map == mm.layer_c) {
-            mm.ao_map = kNoTexture;
-          }
-        }
-      }
-      // 3. FH2 Mediterranean coastal water (SEA_ANIM*).
-      if (!mm.is_water && norm_eff.find("SEA_ANIM") != std::string::npos) {
-        mm.albedo = kNoTexture;
-        mm.is_water = 1;
-        mm.blend = Blend::kAlpha;
-        mm.normal_map = file_slot_tokens[1];
-        mm.layer_b = file_slot_tokens[2];
-      }
-      // 4. FH2 foliage effects (H_FOLIAGE*, DIFF_TREEBEND*, TREE_DIFF_*); keep bark/trunks opaque.
-      if (norm_eff.find("FOLIAGE") != std::string::npos || norm_eff.find("TREE") != std::string::npos) {
-        const bool is_bark = has_any_substr(sub_mlo, {"bark", "trunk", "wood", "log", "stump"});
-        if (!is_bark && mm.blend == Blend::kOpaque) mm.blend = Blend::kCoverage;
-        if (norm_eff.find("_NORM") != std::string::npos && mm.normal_map == kNoTexture &&
-            file_slot_tokens[1] != kNoTexture)
-          mm.normal_map = file_slot_tokens[1];
-      }
-      // 5. Day/night emissive effects: bind strictly from EmissiveMapSampler (slot 3),
-      // never stealing slot 2 (Cube_MapSampler on H_DIFF_SPEC_REFL_EMISSIVE_AO_4_LM).
-      if (norm_eff.find("EMIS") != std::string::npos && mm.is_emissive_map == kEmissiveNone) {
-        const uint32_t em = file_slot_tokens[3];
-        if (em != kNoTexture) {
-          if (mm.light_map == kNoTexture) {
-            mm.light_map = em;
-            mm.is_emissive_map = kEmissiveOnly;
-          } else if (mm.layer_c == kNoTexture) {
-            mm.layer_c = em;
-            mm.is_emissive_map = kEmissiveDualLm;
-          }
-          if (pixel_constants.size() > 3) {
-            mm.emissive_force = std::clamp(pixel_constants[3][3], 0.0f, 1.0f);
-          }
-        }
-      }
+      refine_fh2_sumo_material(norm_eff, sub_mlo, slot_tokens, file_slot_tokens, pixel_constants, track_settings, mm);
 
       auto resolve_token = [&](uint32_t tok, uint32_t& out_id, std::string& out_hint) {
         if (tok == kNoTexture) return;
@@ -1190,8 +1116,9 @@ void append_rmb_visual_batches(const fh1::RenderModel& rmb, std::span<const uint
       if (uv_idx < rmb.uv_offset_scale.size()) uv_raw = rmb.uv_offset_scale[uv_idx];
 
       WorldVisualBatch batch{};
-      refine_fm3_material_and_batch(norm_eff, sub_mlo, file_slot_tokens, pixel_constants, track_settings, is_sky_model,
-                                    mm, batch);
+      refine_circuit_material_and_batch(pvs_table && pvs_table->version >= 25u && pvs_table->version <= 27u, norm_eff,
+                                        sub_mlo, file_slot_tokens, pixel_constants, track_settings, is_sky_model, mm,
+                                        batch);
       if (mm.albedo != kNoTexture) {
         resolve_token(mm.albedo, batch.tex_record_id, batch.tex_member_hint);
       } else if (!mm.is_water && !mat) {
@@ -1281,6 +1208,13 @@ void append_rmb_visual_batches(const fh1::RenderModel& rmb, std::span<const uint
           find_slot_index_for_token(slot_tokens, (mm.light_map != kNoTexture) ? mm.light_map : mm.ao_map, 7u);
       apply_fm3_shldr_blend_uv_remap(slot_tokens, slot_atlas_uv, mm, lm_sl, batch);
       const int lightmap_slot = has_ao_or_lm ? layout.last_texcoord() : -1;
+      const int uv1_slot =
+          resolve_fm3_uv1_slot(norm_eff, mm.mat_consts.shader_flags, lightmap_slot, layout.texcoord[1],
+                               layout.texcoord[2], layout.last_texcoord(), mm.mat_consts.shader_flags_hi);
+      const int uv1_atlas_sl =
+          ((mm.mat_consts.shader_flags_hi & (kWmfHiSumoLayerBUv1 | kWmfHiSumoLayerCUv1 | kWmfHiSumoModUv1)) != 0u)
+              ? -1
+              : int(uv1_sl);
 
       constexpr uint32_t kUnmapped = std::numeric_limits<uint32_t>::max();
       std::vector<uint32_t> remap(obj.vertex_count, kUnmapped);
@@ -1336,9 +1270,7 @@ void append_rmb_visual_batches(const fh1::RenderModel& rmb, std::span<const uint
           v.uv1 = apply_uv_atlas_rect({s[0] * resolved.splat_tiling[0], s[1] * resolved.splat_tiling[1]},
                                       slot_atlas_uv[uv1_sl]);
         } else {
-          const int uv1_slot = resolve_fm3_uv1_slot(norm_eff, mm.mat_consts.shader_flags, lightmap_slot,
-                                                    layout.texcoord[1], layout.texcoord[2], layout.last_texcoord());
-          v.uv1 = (uv1_slot >= 0) ? decode_uv(uv1_slot, int(uv1_sl)) : v.uv0;
+          v.uv1 = (uv1_slot >= 0) ? decode_uv(uv1_slot, uv1_atlas_sl) : v.uv0;
         }
         const int uv2_slot = (layout.texcoord[2] >= 0) ? 2 : (has_ao_or_lm ? layout.last_texcoord() : -1);
         if (uv2_slot >= 0) {
@@ -1367,7 +1299,6 @@ void append_rmb_visual_batches(const fh1::RenderModel& rmb, std::span<const uint
         } else if (resolved.decal_fade && !has_splat_tex) {
           c[0] = c[3];
         }
-        if (is_sumo_vblnd3) c[3] = 255u;
         v.rgba = uint32_t(c[0]) | (uint32_t(c[1]) << 8) | (uint32_t(c[2]) << 16) | (uint32_t(c[3]) << 24);
         batch.vertices.push_back(v);
         return out_idx;
@@ -1713,55 +1644,46 @@ bool parse_track_settings_xml(std::string_view xml, CircuitTrackLighting& out) {
     any |= xml_any_attr_float_ci(body, {"value", "val"}, out.skybox_height_offset);
   }
   if (find_xml_element_ci(clean, "LightAmbient", body, inner)) {
-    any |= xml_attr_float_ci(body, "r", out.ambient_rgb[0]);
-    any |= xml_attr_float_ci(body, "g", out.ambient_rgb[1]);
-    any |= xml_attr_float_ci(body, "b", out.ambient_rgb[2]);
+    any |= xml_attr_float_ci(body, "r", out.ambient_rgb[0]) | xml_attr_float_ci(body, "g", out.ambient_rgb[1]) |
+           xml_attr_float_ci(body, "b", out.ambient_rgb[2]);
   }
   if (find_xml_element_ci(clean, "SHLighting", body, inner)) {
-    any |= xml_attr_float_ci(body, "SHTopRed", out.sh_top_rgb[0]);
-    any |= xml_attr_float_ci(body, "SHTopGreen", out.sh_top_rgb[1]);
-    any |= xml_attr_float_ci(body, "SHTopBlue", out.sh_top_rgb[2]);
-    any |= xml_attr_float_ci(body, "SHBottomRed", out.sh_bottom_rgb[0]);
-    any |= xml_attr_float_ci(body, "SHBottomGreen", out.sh_bottom_rgb[1]);
-    any |= xml_attr_float_ci(body, "SHBottomBlue", out.sh_bottom_rgb[2]);
-    any |= xml_attr_float_ci(body, "SHDirRed", out.sh_dir_rgb[0]);
-    any |= xml_attr_float_ci(body, "SHDirGreen", out.sh_dir_rgb[1]);
-    any |= xml_attr_float_ci(body, "SHDirBlue", out.sh_dir_rgb[2]);
+    any |= xml_attr_float_ci(body, "SHTopRed", out.sh_top_rgb[0]) |
+           xml_attr_float_ci(body, "SHTopGreen", out.sh_top_rgb[1]) |
+           xml_attr_float_ci(body, "SHTopBlue", out.sh_top_rgb[2]) |
+           xml_attr_float_ci(body, "SHBottomRed", out.sh_bottom_rgb[0]) |
+           xml_attr_float_ci(body, "SHBottomGreen", out.sh_bottom_rgb[1]) |
+           xml_attr_float_ci(body, "SHBottomBlue", out.sh_bottom_rgb[2]) |
+           xml_attr_float_ci(body, "SHDirRed", out.sh_dir_rgb[0]) |
+           xml_attr_float_ci(body, "SHDirGreen", out.sh_dir_rgb[1]) |
+           xml_attr_float_ci(body, "SHDirBlue", out.sh_dir_rgb[2]) |
+           xml_attr_float_ci(body, "SHEnvMapTop", out.sh_env_map_top) |
+           xml_attr_float_ci(body, "SHEnvMapBottom", out.sh_env_map_bottom);
   }
   if (find_xml_element_ci(clean, "ShadowLightDirection", body, inner)) {
     float sx = 0.0f, sy = 0.0f, sz = 0.0f;
-    const bool got_x = xml_attr_float_ci(body, "x", sx);
-    const bool got_y = xml_attr_float_ci(body, "y", sy);
-    const bool got_z = xml_attr_float_ci(body, "z", sz);
-    if (got_x || got_y || got_z) {
+    if (xml_attr_float_ci(body, "x", sx) | xml_attr_float_ci(body, "y", sy) | xml_attr_float_ci(body, "z", sz)) {
       const float len = std::sqrt(sx * sx + sy * sy + sz * sz);
       if (len > 1e-6f) {
-        // Forza's ShadowLightDirection points from the light downward (y < 0); flip to unit vector toward sun (+Y).
-        if (sy < 0.0f) {
-          sx = -sx;
-          sy = -sy;
-          sz = -sz;
-        }
-        out.sun_dir = {sx / len, sy / len, sz / len};
+        const float sign = (sy < 0.0f) ? -1.0f : 1.0f;
+        out.sun_dir = {sign * sx / len, sign * sy / len, sign * sz / len};
         out.has_sun_dir = true;
         any = true;
       }
     }
   }
   if (find_xml_element_ci(clean, "ShadowColor", body, inner)) {
-    any |= xml_attr_float_ci(body, "r", out.shadow_color_rgb[0]);
-    any |= xml_attr_float_ci(body, "g", out.shadow_color_rgb[1]);
-    any |= xml_attr_float_ci(body, "b", out.shadow_color_rgb[2]);
+    any |= xml_attr_float_ci(body, "r", out.shadow_color_rgb[0]) |
+           xml_attr_float_ci(body, "g", out.shadow_color_rgb[1]) |
+           xml_attr_float_ci(body, "b", out.shadow_color_rgb[2]);
   }
   if (find_xml_element_ci(clean, "LightColor", body, inner)) {
-    any |= xml_attr_float_ci(body, "r", out.light_color_rgb[0]);
-    any |= xml_attr_float_ci(body, "g", out.light_color_rgb[1]);
-    any |= xml_attr_float_ci(body, "b", out.light_color_rgb[2]);
+    any |= xml_attr_float_ci(body, "r", out.light_color_rgb[0]) | xml_attr_float_ci(body, "g", out.light_color_rgb[1]) |
+           xml_attr_float_ci(body, "b", out.light_color_rgb[2]);
   }
   if (find_xml_element_ci(clean, "DarkColor", body, inner)) {
-    any |= xml_attr_float_ci(body, "r", out.dark_color_rgb[0]);
-    any |= xml_attr_float_ci(body, "g", out.dark_color_rgb[1]);
-    any |= xml_attr_float_ci(body, "b", out.dark_color_rgb[2]);
+    any |= xml_attr_float_ci(body, "r", out.dark_color_rgb[0]) | xml_attr_float_ci(body, "g", out.dark_color_rgb[1]) |
+           xml_attr_float_ci(body, "b", out.dark_color_rgb[2]);
   }
 
   // Fog / Settings0 (supports both <Fog><Settings0 .../></Fog> and standalone <Settings0 .../>).
@@ -1860,6 +1782,12 @@ bool parse_track_settings_xml(std::string_view xml, CircuitTrackLighting& out) {
     any |= xml_any_attr_float_ci(body, {"light_y", "light_g"}, out.crowd_light_rgb[1]);
     any |= xml_any_attr_float_ci(body, {"light_z", "light_b"}, out.crowd_light_rgb[2]);
     any |= xml_any_attr_float_ci(body, {"SpriteDistance", "sprite_dist"}, out.crowd_sprite_dist);
+  }
+  if (find_xml_element_ci(clean, "Cubemap", body, inner)) {
+    any |= xml_any_attr_float_ci(body, {"FarDistance", "far_distance"}, out.cubemap_far_distance);
+  }
+  if (find_xml_element_ci(clean, "Performance", body, inner)) {
+    any |= xml_attr_bool_ci(body, {"DynamicCubemap"}, out.dynamic_cubemap);
   }
 
   out.parsed = any;
@@ -2741,13 +2669,8 @@ bool CircuitTrackBackend::open_from_vfs(const shift::vfs::VirtualFileSystem& vfs
     }
   }
 
-  // 2. Parse TrackSettings.xml static lighting + resolve per-ribbon/track/shared cubemap.
-  std::vector<uint8_t> ts_bytes;
-  if (!manifest_.track_settings_vpath.empty() && vfs.read_file(manifest_.track_settings_vpath, ts_bytes, nullptr)) {
-    parse_track_settings_xml(std::string_view(reinterpret_cast<const char*>(ts_bytes.data()), ts_bytes.size()),
-                             lighting_);
-  }
-  resolve_fm3_cubemap_vpath(vfs, manifest_);
+  // 2. Parse TrackSettings*.xml static lighting + resolve discrete Multi-TOD cubemap.
+  resolve_circuit_track_settings_and_cubemap(vfs, manifest_, lighting_);
 
   // 3. Open bin.zip via StreamingZipArchive, or index loose mounted VFS files for Disc 2 / DLC
   //    tracks where zipmount.xml mounts <Track>_pri_65.zip directly under media/tracks/<track>/bin/.
@@ -2765,29 +2688,29 @@ bool CircuitTrackBackend::open_from_vfs(const shift::vfs::VirtualFileSystem& vfs
     if (!vfs_files.empty()) index_vfs_track_files(vfs_files, zip_tex_map_, loose_basename_map_, loose_rmb_list);
   }
 
-  // 4. Parse FPVS header + object/texture table (0x18 in FM3).
+  // 4. Parse FPVS header + object/texture table (0x18 FM3, 0x1B FM4 + optional .pvspatch).
+  const bool is_fm4 = (lower_ascii(manifest_.game_id) == "fm4");
   std::vector<uint8_t> pvs_bytes;
   if (!manifest_.pvs_vpath.empty() && vfs.read_file(manifest_.pvs_vpath, pvs_bytes, nullptr)) {
     fpvs_version_ = read_fpvs_version(pvs_bytes);
     if (!fh1::parse_object_table(pvs_bytes, pvs_table_, nullptr)) {
-      fallback_pvs_tex_ids_ = recover_fallback_pvs_textures(pvs_bytes, zip_tex_map_);
+      if (!is_fm4) fallback_pvs_tex_ids_ = recover_fallback_pvs_textures(pvs_bytes, zip_tex_map_);
+    } else if (is_fm4 || fpvs_version_ == 27u) {
+      (void)apply_fm4_pvs_patch_if_present(vfs, manifest_, pvs_table_);
     }
   }
 
   // 5. Parse .crowd spectator file.
   (void)try_load_crowd_from_vfs(vfs, manifest_, crowd_);
 
-  // 6. Parse FM3 .rmb.bin visual chunks using FPVS 0x18 instance placements when available
-  //    (world-space chunks apply diag(1,1,-1) game-frame transform; props apply full 3x3 + translation).
+  // 6. Parse circuit .rmb.bin visual chunks (checking TU4 patch_bin/ overrides before bin.zip).
   const bool have_bin_zip = (bin_zip_ && bin_zip_->is_open());
-  if (have_bin_zip || !loose_rmb_list.empty()) {
-    const std::vector<std::string> rmb_list =
-        have_bin_zip ? bin_zip_->list_members_with_suffix(".rmb.bin") : loose_rmb_list;
+  const std::vector<std::string> rmb_list =
+      collect_circuit_rmb_members(vfs, bin_zip_.get(), manifest_, loose_rmb_list, loose_basename_map_, zip_tex_map_);
+  if (!rmb_list.empty()) {
     const bool use_fm3_instances = !pvs_table_.fm3_instances.empty();
-    const bool default_negate_z = (fpvs_version_ == 24u || fpvs_version_ == 27u ||
-                                   lower_ascii(manifest_.game_id) == "fm3" ||
-                                   lower_ascii(manifest_.game_id) == "fm4");
-
+    const bool default_negate_z =
+        (fpvs_version_ == 24u || fpvs_version_ == 27u || lower_ascii(manifest_.game_id) == "fm3" || is_fm4);
     std::unordered_map<uint16_t, std::vector<size_t>> inst_by_member;
     if (use_fm3_instances) {
       inst_by_member.reserve(pvs_table_.fm3_instances.size() / 2 + 16);
@@ -2795,10 +2718,9 @@ bool CircuitTrackBackend::open_from_vfs(const shift::vfs::VirtualFileSystem& vfs
         inst_by_member[pvs_table_.fm3_instances[idx].member].push_back(idx);
       }
     }
-
     size_t total_visual_tris = 0;
-    constexpr size_t kMaxCircuitVisualTris = 3500000u;
-    constexpr size_t kMaxPlacedPerModel = 256u;
+    const size_t max_circuit_tris = is_fm4 ? 0u : 3500000u;
+    const size_t max_placed_per_model = is_fm4 ? std::numeric_limits<size_t>::max() : 256u;
 
     for (const auto& m : rmb_list) {
       const bool is_sky = (m.find(".sky.") != std::string::npos);
@@ -2811,8 +2733,9 @@ bool CircuitTrackBackend::open_from_vfs(const shift::vfs::VirtualFileSystem& vfs
       }
 
       std::vector<uint8_t> bytes;
-      const bool read_ok = have_bin_zip ? bin_zip_->read_member(m, bytes, nullptr) : vfs.read_file(m, bytes, nullptr);
-      if (!read_ok) continue;
+      if (!read_circuit_rmb_with_patch_override(vfs, bin_zip_.get(), manifest_, loose_basename_map_, m, bytes)) {
+        continue;
+      }
       fh1::RenderModel rmb;
       if (!fh1::parse_render_model(bytes, rmb, nullptr)) continue;
       ensure_rmb_materials_parsed(bytes, rmb, zip_tex_map_);
@@ -2837,11 +2760,12 @@ bool CircuitTrackBackend::open_from_vfs(const shift::vfs::VirtualFileSystem& vfs
         bool added_scenery = false;
         for (size_t inst_idx : *inst_list) {
           const auto& inst = pvs_table_.fm3_instances[inst_idx];
-          if (!inst.is_world_origin && placed_emitted >= kMaxPlacedPerModel) break;
-          if (!inst.is_world_origin && total_visual_tris >= kMaxCircuitVisualTris) break;
+          if (!inst.is_world_origin && placed_emitted >= max_placed_per_model) break;
+          if (!inst.is_world_origin && max_circuit_tris > 0u && total_visual_tris >= max_circuit_tris) break;
           if (!std::isfinite(inst.position[0]) || !std::isfinite(inst.position[1]) || !std::isfinite(inst.position[2]))
             continue;
           fh1::Placement pl{};
+          pl.lightmap_tex_idx = inst.lightmap_tex_idx;
           for (int r = 0; r < 3; ++r) {
             for (int c = 0; c < 3; ++c) {
               const float v = inst.linear_col[size_t(3 * c + r)];
@@ -2857,7 +2781,7 @@ bool CircuitTrackBackend::open_from_vfs(const shift::vfs::VirtualFileSystem& vfs
           const size_t batch_start = visual_batches_.size();
           append_rmb_visual_batches(rmb, bytes, m, /*negate_z=*/false, manifest_.is_showroom, &pl, &pvs_table_,
                                     &fallback_pvs_tex_ids_, zip_tex_map_, bsrc, visual_batches_, bounds_,
-                                    total_visual_tris, inst.is_world_origin ? 0u : kMaxCircuitVisualTris, &lighting_);
+                                    total_visual_tris, inst.is_world_origin ? 0u : max_circuit_tris, &lighting_);
           for (size_t bi = batch_start; bi < visual_batches_.size(); ++bi)
             visual_batches_[bi].world_oid = uint32_t(inst_idx);
           if (!inst.is_world_origin) ++placed_emitted;
@@ -2934,16 +2858,19 @@ bool CircuitTrackBackend::read_world_texture(uint32_t tex_record_id, std::string
     return decode_world_texture_from_vfs(vfs_, loose_basename_map_, pvs_table_, zip_tex_map_, tex_record_id,
                                          member_hint, out, error);
   }
+  if (vfs_ && !loose_basename_map_.empty() &&
+      decode_world_texture_from_vfs(vfs_, loose_basename_map_, pvs_table_, zip_tex_map_, tex_record_id, member_hint,
+                                    out, nullptr)) {
+    return true;
+  }
   if (bin_zip_ && bin_zip_->is_open()) {
     if (decode_world_texture_from_zip(bin_zip_.get(), pvs_table_, zip_tex_map_, tex_record_id, member_hint, out,
                                       error)) {
       return true;
     }
-    if (vfs_ && !member_hint.empty()) {
-      return decode_world_texture_from_vfs(vfs_, loose_basename_map_, pvs_table_, zip_tex_map_, tex_record_id,
-                                           member_hint, out, error);
-    }
-    return false;
+    return vfs_ && !member_hint.empty() &&
+           decode_world_texture_from_vfs(vfs_, loose_basename_map_, pvs_table_, zip_tex_map_, tex_record_id,
+                                         member_hint, out, error);
   }
   return decode_world_texture_from_vfs(vfs_, loose_basename_map_, pvs_table_, zip_tex_map_, tex_record_id, member_hint,
                                        out, error, "media/tracks/" + manifest_.world_name);

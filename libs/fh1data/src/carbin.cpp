@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstring>
 
+#include "carbin_fm4_internal.h"
 #include "fh1data/bytes.h"
 
 namespace fh1 {
@@ -181,98 +182,6 @@ bool floats_sane(std::span<const uint8_t> data, size_t at, int count) {
   return true;
 }
 
-CarbinPool read_pool_fm4(BeReader& r) {
-  CarbinPool pool;
-  pool.count = r.i32();
-  pool.stride = r.u32();
-  pool.buffer_flag = 0;
-  if (pool.stride > 256) throw FormatError("fm4 pool stride " + std::to_string(pool.stride));
-  const size_t count = pool.vertex_count();
-  auto body = r.raw(count * pool.stride);
-  pool.raw_bytes = body.size();
-  if (pool.stride == kVertexStride || pool.stride == 32u) {
-    pool.vertices.resize(count);
-    for (size_t i = 0; i < count; ++i) {
-      const uint8_t* p = body.data() + i * pool.stride;
-      CarbinVertex& v = pool.vertices[i];
-      for (int k = 0; k < 4; ++k) v.position[k] = int16_t(load_be16(p + 2 * k));
-      v.uv0 = {load_be16(p + 8), load_be16(p + 10)};
-      v.uv1 = {load_be16(p + 12), load_be16(p + 14)};
-      for (int k = 0; k < 4; ++k) v.frame[k] = int16_t(load_be16(p + 16 + 2 * k));
-      for (int k = 0; k < 4; ++k) v.lighting[k] = p[24 + k];
-    }
-  } else {
-    pool.raw.assign(body.begin(), body.end());
-  }
-  return pool;
-}
-
-CarbinSubsection read_subsection_fm4(BeReader& r) {
-  CarbinSubsection s;
-  take(r, s.head);  // 4-byte sub_ver (3) + 1-byte flag
-  for (float& f : s.uv_transform) f = r.f32();
-  take(r, s.unknown1);
-  // FM4 subsection v3: validate [u32 name_size][ASCII material][i32 lod 0..6][u32 index_type 4|6].
-  // Some FM4 parts (e.g. 2013 SRT Viper interior/exterior parts with extra UV/bone metadata) insert
-  // additional bytes before name_size; verify at delta=0 first, then scan forward up to 48 bytes.
-  const size_t at_name = r.at();
-  auto try_mat_at = [&](size_t off, uint32_t& out_len) -> bool {
-    if (off + 12 > r.size()) return false;
-    r.seek(off);
-    const uint32_t len = r.u32();
-    if (len == 0 || len > 96 || off + 4 + len + 8 > r.size()) return false;
-    const auto nm = r.raw(len);
-    for (uint8_t c : nm) {
-      if (c < 0x20 || c > 0x7E) return false;
-    }
-    const int32_t lod = r.i32();
-    const uint32_t itype = r.u32();
-    if (lod < 0 || lod > 8) return false;
-    if (itype != 4u && itype != 6u) return false;
-    out_len = len;
-    return true;
-  };
-  uint32_t name_size = 0;
-  size_t found_off = at_name;
-  bool matched = try_mat_at(at_name, name_size);
-  if (!matched) {
-    for (size_t delta = 1; delta <= 48; ++delta) {
-      if (try_mat_at(at_name + delta, name_size)) {
-        found_off = at_name + delta;
-        matched = true;
-        break;
-      }
-    }
-  }
-  r.seek(found_off);
-  name_size = r.u32();
-  if (name_size > 256) throw FormatError("fm4 sub-section name of " + std::to_string(name_size) + " bytes");
-  auto name = r.raw(name_size);
-  s.material.assign(name.begin(), name.end());
-  s.lod = r.i32();
-  s.index_type = r.u32();
-  take(r, s.unknown2);
-  s.version_words = {r.u32(), r.u32()};
-  // FM4 subsection index header: check if version_words[1] is already index_count (1 version word) or 2 version words.
-  const size_t at_idx = r.at();
-  uint32_t count = r.u32();
-  uint32_t idx_size = r.u32();
-  if (idx_size != 2 && idx_size != 4) {
-    r.seek(at_idx - 4u);
-    count = r.u32();
-    idx_size = r.u32();
-  }
-  s.index_size = idx_size;
-  if (s.index_size != 2 && s.index_size != 4)
-    throw FormatError("fm4 index size " + std::to_string(s.index_size) + " in " + s.material);
-  auto bytes = r.raw(size_t(count) * s.index_size);
-  s.indices.resize(count);
-  for (uint32_t i = 0; i < count; ++i)
-    s.indices[i] = s.index_size == 2 ? load_be16(&bytes[2 * i]) : load_be32(&bytes[4 * i]);
-  take(r, s.end);
-  return s;
-}
-
 CarbinPool read_pool(BeReader& r) {
   CarbinPool pool;
   pool.count = r.i32();
@@ -373,39 +282,7 @@ CarbinPart read_part(BeReader& r) {
   part.name.assign(name.begin(), name.end());
   part.version = r.u32();
   if (part.version == 2u) {
-    // FM4 .carbin (part_marker == 5, part_version == 2): no buffer_flag/buffer_id, 32-byte vertices, sub_ver 3.
-    part.lod_pool = read_pool_fm4(r);
-    take(r, part.unknown4);
-    const uint32_t count = r.u32();
-    if (count > 4096) throw FormatError(std::to_string(count) + " fm4 sub-sections in " + part.name);
-    part.subsections.reserve(count);
-    for (uint32_t i = 0; i < count; ++i) part.subsections.push_back(read_subsection_fm4(r));
-    take(r, part.unknown5);
-    part.lod0_pool = read_pool_fm4(r);
-    // FM4 damage tail: tail_word (u32), damage_flag (u8), and two 3-word damage blocks (kind, count, stride, table).
-    if (r.remaining() > 24u) {
-      const size_t at_tail = r.at();
-      const uint32_t peek = r.u32();
-      r.seek(at_tail);
-      if (peek == 1u && r.remaining() > 29u) {
-        part.tail_word = r.u32();
-        part.damage_flag = r.u8();
-        for (int block = 0; block < 2; ++block) {
-          CarbinDamageBlock d;
-          d.kind = r.u32();
-          d.count = r.u32();
-          d.stride = r.u32();
-          d.extra = 0;
-          if (d.count > (1u << 22) || d.stride > 64) {
-            r.seek(at_tail);
-            part.damage.clear();
-            break;
-          }
-          d.table = take_vector(r, size_t(d.count) * d.stride);
-          part.damage.push_back(std::move(d));
-        }
-      }
-    }
+    detail::read_part_fm4_body(r, part);
     return part;
   }
   part.lod_pool = read_pool(r);
@@ -575,6 +452,7 @@ std::vector<CarbinLampPoint> parse_carbin_lamp_points(std::span<const uint8_t> d
   std::vector<CarbinLampPoint> out;
   if (data.size() < 344) return out;
   const uint32_t kind = load_be32(data.data());
+  if (kind == 2u) return detail::parse_fm4_carbin_lamp_points(data);
   if (kind != 5) return out;
   // Bound lamp-point table against the draw-list / part-count block so corrupt
   // or short headers never read into node/draw-list data.

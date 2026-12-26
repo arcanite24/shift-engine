@@ -19,7 +19,7 @@ struct WorldMaterialGpu {
   float c4[4]{1.0f, 0.0f, 1.0f, 0.0f};
   float c5[4]{1.0f, 1.0f, 1.0f, 0.0f};
   float aux[4]{0.05f, 1.0f, 1.40f, 0.05f};  // wave_amp, wave_speed, lm_scale, ao_floor
-  uint32_t meta[4]{0u, 0u, 0u, 0u};         // shader_flags, cubemap_slot, pad0, pad1
+  uint32_t meta[4]{0u, 0u, 0u, 0u};         // shader_flags, cubemap_slot, shader_flags_hi, effect_family_id
 };
 static_assert(sizeof(WorldMaterialGpu) == 128);
 

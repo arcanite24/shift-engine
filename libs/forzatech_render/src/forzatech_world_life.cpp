@@ -1,4 +1,5 @@
 #include "forzatech_world_life.h"
+#include "forzatech_world_life_fm4.h"
 
 #include <algorithm>
 #include <cmath>
@@ -107,8 +108,7 @@ void ForzaTechWorldLife::init(const shift::vfs::VirtualFileSystem& vfs, const st
   vfs_ = &vfs;
   active_world_ = shift::core::lower_ascii(world_name.empty() ? default_world : world_name);
   is_fh1_ = (game_id.empty() || game_id == "fh1");
-  surface_table_ = (game_id == "fm3") ? drive::SurfacePhysicsTable::make_fm3_defaults()
-                                      : drive::SurfacePhysicsTable::make_fh2_offroad_defaults();
+  surface_table_ = select_world_life_surface_table(game_id);
   showroom_mode_ = showroom_mode;
   vfx_atlas_ready_ = anim_loaded_ = spectator_atlas_ready_ = airwalker_tex_failed_ = false;
   media_dir_.clear();

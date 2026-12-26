@@ -146,7 +146,7 @@ bool parse_fm3_stx_bundle(std::span<const uint8_t> data, std::vector<StxBundleEn
     const uint32_t width = fh1::load_be16(&data[doff + 0x24u]);
     const uint32_t height = fh1::load_be16(&data[doff + 0x26u]);
     const uint32_t levels = std::max<uint32_t>(1u, data[doff + 0x30u]);
-    if (width == 0u || height == 0u || width > 4096u || height > 4096u || levels > 13u) continue;
+    if (width == 0u || height == 0u || width > 8192u || height > 8192u || levels > 14u) continue;
     if (resource_kind == 2u && !gpu_chunks[k].valid) continue;  // cubemaps use standalone CAFF .bin
 
     std::vector<uint8_t> payload;

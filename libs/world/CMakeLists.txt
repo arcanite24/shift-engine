@@ -40,7 +40,10 @@ add_library(shift_world STATIC
   src/collision_residency.cpp
   src/world_bundle_textures.cpp
   src/fm3_stx_bundle.cpp
-  src/fm3_material_resolve.cpp)
+  src/fm3_material_resolve.cpp
+  src/fh2_material_resolve.cpp
+  src/fm4_circuit_manifest.cpp
+  src/fm4_material_resolve.cpp)
 if(SHIFT_HAVE_X64_ASM)
   target_sources(shift_world PRIVATE src/spectator_skin_avx2.asm)
 elseif(SHIFT_HAVE_ARM64_ASM)

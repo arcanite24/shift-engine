@@ -33,7 +33,7 @@ typedef enum ShiftGameplayPhase {
   SHIFT_GAMEPLAY_PHASE_CUTSCENE = 6,
 } ShiftGameplayPhase;
 
-// FM3 / circuit telemetry HUD extension (ABI v24+).
+// FM3 / FM4 circuit telemetry HUD extension (ABI v24+; Rivals & Top Gear fields ABI v26+).
 typedef struct ShiftCircuitHudExt {
   float fuel_fraction;
   float tyre_wear[4];
@@ -46,6 +46,15 @@ typedef struct ShiftCircuitHudExt {
   float lap_split_delta_s;
   float best_lap_s;
   float last_lap_s;
+  // ABI v26: FM4 Rivals & Top Gear Car Bowling / Autocross challenge fields.
+  float rival_gap_s;
+  char rival_name[32];
+  uint32_t challenge_score;
+  uint32_t challenge_target;
+  uint16_t pins_knocked;
+  uint16_t pins_total;
+  uint8_t challenge_mode;  // 0=standard race, 1=rivals, 2=topgear_bowling, 3=autocross
+  uint8_t reserved_v26[3];
 } ShiftCircuitHudExt;
 
 // Xbox 360 FH2 / Horizon HUD extension (ABI v24+).

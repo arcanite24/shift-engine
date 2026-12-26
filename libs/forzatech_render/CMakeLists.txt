@@ -37,6 +37,7 @@ add_library(shift_forzatech_render SHARED
   src/forzatech_world_anim_worker.cpp
   src/forzatech_crowd_flashes.cpp
   src/forzatech_world_life.cpp
+  src/forzatech_world_life_fm4.cpp
   src/forzatech_vfx_surface.cpp
   src/forzatech_guest_smashables.cpp
   "${_cv}/ui.cpp"

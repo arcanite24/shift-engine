@@ -44,7 +44,7 @@ bool ShiftRenderContext::open_world_internal(const std::string& world_name, doub
   scene->shutdown_async_world_stream();
   if (world_loaded) renderer.wait_idle();
   bool is_showroom = false;
-  auto manifest = shift::forzatech_render::select_world_manifest(game_id, world_name, is_showroom);
+  auto manifest = shift::forzatech_render::select_world_manifest(game_id, world_name, is_showroom, active_tod_index);
   const double rad = static_preload_only ? 0.0 : (is_showroom ? 200.0 : std::min(stream_radius_m, 180.0));
   const double fx = (focus_x != 0.0 || focus_z != 0.0) ? focus_x : double(manifest.default_spawn[0]);
   const double fz = (focus_x != 0.0 || focus_z != 0.0) ? focus_z : double(manifest.default_spawn[2]);
@@ -64,7 +64,7 @@ bool ShiftRenderContext::open_world_internal(const std::string& world_name, doub
   active_world_name = world_name.empty() ? default_world_name : world_name;
   active_ribbon_name = manifest.ribbon_name.empty() ? "ribbon_00" : manifest.ribbon_name;
   sh_scenarios.init(vfs, manifest.world_name.empty() ? active_world_name : manifest.world_name);
-  scene->set_showroom_interior(is_showroom && game_id != "fm3");
+  scene->set_showroom_interior(is_showroom && game_id != "fm3" && game_id != "fm4");
   has_tod = has_tod_lut = has_disc_lut = false;
   lut_zone_initialized = cockpit_exp_initialized = false;
   last_lut_zone = -1;
@@ -97,15 +97,14 @@ bool ShiftRenderContext::open_world_internal(const std::string& world_name, doub
   sky_sample = sky_model->evaluate(12.5f);
   if ((is_showroom || is_circuit) && !manifest.cubemap_vpath.empty()) {
     std::string cerr;
+    const std::string wlo = shift::core::lower_ascii(manifest.world_name);
+    const std::string rlo = shift::core::lower_ascii(manifest.ribbon_name);
     const std::string rib_cm =
-        (!manifest.world_name.empty() && !manifest.ribbon_name.empty())
-            ? ("media/tracks/" + manifest.world_name + "/" + manifest.ribbon_name + "/staticcarcubemap.xpr")
-            : std::string();
-    const std::string cm =
-        (!rib_cm.empty() && vfs.exists(rib_cm))
-            ? rib_cm
-            : (vfs.exists(manifest.cubemap_vpath) ? manifest.cubemap_vpath
-                                                  : std::string("media/tracks/staticcarcubemap.xpr"));
+        (!wlo.empty() && !rlo.empty()) ? ("media/tracks/" + wlo + "/" + rlo + "/staticcarcubemap.xpr") : std::string();
+    const std::string base_cm = shift::core::lower_ascii(manifest.cubemap_vpath);
+    const std::string cm = (!rib_cm.empty() && vfs.exists(rib_cm))
+                               ? rib_cm
+                               : (vfs.exists(base_cm) ? base_cm : std::string("media/tracks/staticcarcubemap.xpr"));
     (void)scene->upload_environment_cubemap(vfs, cm, sky_sample, cerr);
   }
   if (const auto* rs =
@@ -119,7 +118,10 @@ bool ShiftRenderContext::open_world_internal(const std::string& world_name, doub
   }
   scene->set_material_and_lighting(mat_profile, &backend->lighting());
   shift::forzatech_render::sync_graphics_lod_state(this, /*update_stream_radius=*/false);
-  if (auto* sr = scene->showroom()) sr->set_world_swap_fade(0.35);
+  if (auto* sr = scene->showroom()) {
+    sr->set_world_swap_fade(0.35);
+    sr->invalidate_dyn_env();
+  }
   world_life.init(vfs, manifest.world_name, default_world_name, showroom_mode, has_tod ? &tod_system : nullptr,
                   &backend->lighting(), *scene, game_id);
   if (hud) hud->init(vfs, manifest.world_name, default_world_name, manifest.mlp_stem, game_id);
@@ -176,7 +178,10 @@ SHIFT_RENDER_API int32_t shift_render_mount_content(ShiftRenderContext* ctx, con
     shift::forzatech_render::copy_error_str(err, err_buf, err_cap);
     return -3;
   }
-  if (ctx->game_id == "fm3") shift::forzatech_render::apply_fm3_catalog_overlays(ctx->vfs, *sql_cat);
+  if (ctx->game_id == "fm3" || ctx->game_id == "fm4") {
+    shift::forzatech_render::apply_fm3_catalog_overlays(ctx->vfs, *sql_cat);
+  }
+  ctx->active_tod_index = mount->tod_index;
   ShiftTitleCapabilities caps{};
   shift::forzatech_render::fill_title_capabilities(ctx->title_id, caps);
   ctx->fallback_car_media = caps.fallback_car_media;

@@ -115,9 +115,10 @@ Forza360Layout forza360_layout_fm4() {
   l.game_id = "fm4";
   l.title_id = 0x4D530910u;
   l.default_track = "BerneseAlps";
+  l.digital_gauges_dir.clear();  // FM4 embeds per-car digitalgauge/dash_<car>.bgf inside each car archive.
   l.expected_carbin_minor = 0x0Fu;
-  l.expected_fpvs_version = 0x20u;
-  l.expected_fev_version = 0x3900u;
+  l.expected_fpvs_version = 0x1Bu;
+  l.expected_fev_version = 0x4000u;
   l.uses_tiled_fiz_collision = false;
   l.uses_dynamic_24h_sky = false;
   return l;

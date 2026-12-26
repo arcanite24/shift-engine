@@ -43,10 +43,9 @@ struct WorldManifest {
   std::string hex_vpath;
   std::string pvsz_lookup_vpath;
   std::string filename_map_vpath;
-  std::string track_settings_vpath;
-  std::string cubemap_vpath;
-  std::string crowd_vpath;
-  std::string mlp_stem;         // e.g. "LagunaSeca_00"
+  std::string track_settings_vpath, cubemap_vpath, crowd_vpath, mlp_stem;
+  std::string pvs_patch_vpath, sh_probe_vpath, patch_bin_prefix;
+  uint32_t tod_index = 0u;
   bool is_showroom = false;
   std::array<float, 3> default_spawn{0.0f, 1.0f, 0.0f};
   float default_heading_rad = 0.0f;
@@ -81,16 +80,13 @@ struct CircuitTrackLighting {
   float fog_far = 2500.0f;
   float fog_far_density = 0.0f;
 
-  float bloom_cutoff = 1.0f;
-  float bloom_scale = 1.0f;
-
-  float road_specular = 1.0f;
-  float road_glossiness = 24.0f;
-
+  float bloom_cutoff = 1.0f, bloom_scale = 1.0f;
+  float road_specular = 1.0f, road_glossiness = 24.0f;
   std::array<float, 3> crowd_dark_rgb{0.501f, 0.521f, 0.541f};
   std::array<float, 3> crowd_light_rgb{1.5f, 1.5f, 1.5f};
   float crowd_sprite_dist = 60.0f;
-
+  float sh_env_map_top = 1.0f, sh_env_map_bottom = 0.15f, cubemap_far_distance = 750.0f;
+  bool dynamic_cubemap = true;
   bool parsed = false;
 };
 

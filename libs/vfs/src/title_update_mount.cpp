@@ -6,6 +6,7 @@
 #include <fstream>
 #include <memory>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 #include "shift/core/string_utils.h"
@@ -17,6 +18,9 @@ namespace {
 
 using shift::core::iends_with_ascii;
 using shift::core::iequals_ascii;
+using shift::core::lower_ascii;
+
+constexpr uint32_t kStfsContentAvatarAward = 0x00009000u;
 
 bool is_stfs_magic_bytes(const uint8_t* p) {
   return (std::memcmp(p, "CON ", 4) == 0) || (std::memcmp(p, "LIVE", 4) == 0) || (std::memcmp(p, "PIRS", 4) == 0);
@@ -35,7 +39,101 @@ bool needs_media_prefix(const IMountSource& src) {
   if (!src.list_files("media").empty()) return false;
   return !src.list_files("db").empty() || !src.list_files("gamemodes").empty() ||
          !src.list_files("gametunablesettings").empty() || !src.list_files("tracks").empty() ||
-         !src.list_files("stringtables").empty() || !src.list_files("audio").empty() || !src.list_files("ui").empty();
+         !src.list_files("stringtables").empty() || !src.list_files("audio").empty() || !src.list_files("ui").empty() ||
+         !src.list_files("cars").empty() || !src.list_files("livery").empty() || !src.list_files("wheels").empty();
+}
+
+std::string strip_game_drive_prefix(std::string mount) {
+  if (mount.size() >= 6 && iequals_ascii(std::string_view(mount).substr(0, 5), "game:") &&
+      (mount[5] == '\\' || mount[5] == '/')) {
+    return mount.substr(6);
+  }
+  if (mount.size() >= 5 && iequals_ascii(std::string_view(mount).substr(0, 5), "game:")) {
+    return mount.substr(5);
+  }
+  return mount;
+}
+
+std::string read_xml_attr_ci(std::string_view tag_orig, std::string_view tag_low, std::string_view attr_low) {
+  size_t a = 0;
+  while ((a = tag_low.find(attr_low, a)) != std::string::npos) {
+    if (a > 0 && std::isalnum(static_cast<unsigned char>(tag_low[a - 1]))) {
+      a += attr_low.size();
+      continue;
+    }
+    size_t q = a + attr_low.size();
+    while (q < tag_orig.size() && std::isspace(static_cast<unsigned char>(tag_orig[q]))) ++q;
+    if (q >= tag_orig.size() || tag_orig[q] != '=') {
+      a += attr_low.size();
+      continue;
+    }
+    ++q;
+    while (q < tag_orig.size() && std::isspace(static_cast<unsigned char>(tag_orig[q]))) ++q;
+    if (q >= tag_orig.size() || (tag_orig[q] != '"' && tag_orig[q] != '\'')) {
+      a += attr_low.size();
+      continue;
+    }
+    const char quote = tag_orig[q++];
+    const size_t qend = tag_orig.find(quote, q);
+    if (qend == std::string::npos) return {};
+    return std::string(tag_orig.substr(q, qend - q));
+  }
+  return {};
+}
+
+// Parses `<looseZip Name="..." Mount="game:\..."/>` from FM4 `tu_mount.xml`.
+std::unordered_map<std::string, std::string> parse_tu_loose_zip_map(std::string_view xml) {
+  std::unordered_map<std::string, std::string> out;
+  const std::string low = lower_ascii(xml);
+  size_t pos = 0;
+  while ((pos = low.find("<loosezip", pos)) != std::string::npos) {
+    if (pos + 9 < low.size() && std::isalnum(static_cast<unsigned char>(low[pos + 9]))) {
+      pos += 9;
+      continue;
+    }
+    const size_t end = xml.find('>', pos);
+    if (end == std::string::npos) break;
+    const std::string_view tag_orig = xml.substr(pos, end - pos);
+    const std::string_view tag_low(low.data() + pos, end - pos);
+    pos = end + 1;
+    const std::string name = normalize_vpath(read_xml_attr_ci(tag_orig, tag_low, "name"));
+    const std::string mount = normalize_vpath(strip_game_drive_prefix(read_xml_attr_ci(tag_orig, tag_low, "mount")));
+    if (!name.empty() && !mount.empty()) out[name] = mount;
+  }
+  return out;
+}
+
+void mount_stfs_media_zip_and_loose(VirtualFileSystem& vfs, const std::shared_ptr<StfsMount>& stfs,
+                                    std::string_view zip_rel, int32_t sub_priority, TitleUpdateMountStats& stats) {
+  if (!stfs || !stfs->exists(zip_rel)) return;
+  auto mzip = NestedZipMount::open(stfs, std::string(zip_rel), nullptr);
+  if (!mzip) return;
+
+  std::vector<uint8_t> tu_xml;
+  if (mzip->exists("tu_mount.xml") && mzip->read_file("tu_mount.xml", tu_xml, nullptr)) {
+    const auto loose_map =
+        parse_tu_loose_zip_map(std::string_view(reinterpret_cast<const char*>(tu_xml.data()), tu_xml.size()));
+    for (const auto& [src_rel, mount_target] : loose_map) {
+      std::string resolved;
+      if (stfs->exists(src_rel)) {
+        resolved = src_rel;
+      } else if (stfs->exists("disc001/" + src_rel)) {
+        resolved = "disc001/" + src_rel;
+      }
+      if (resolved.empty()) continue;
+      if (auto lzip = NestedZipMount::open(stfs, resolved, nullptr)) {
+        const size_t members = lzip->member_count();
+        vfs.mount(std::move(lzip), MountLayer::kTitleUpdate, sub_priority + 2, mount_target);
+        stats.file_count += members;
+      }
+    }
+  }
+
+  const std::string prefix = needs_media_prefix(*mzip) ? "media" : "";
+  const size_t members = mzip->member_count();
+  vfs.mount(std::move(mzip), MountLayer::kTitleUpdate, sub_priority + 1, prefix);
+  stats.media_zip_members += members;
+  stats.file_count += members;
 }
 
 bool looks_like_stfs_candidate_name(std::string_view rel, size_t total_members) {
@@ -52,7 +150,7 @@ bool looks_like_stfs_candidate_name(std::string_view rel, size_t total_members) 
 
 void mount_stfs_package(VirtualFileSystem& vfs, std::shared_ptr<StfsMount> stfs, int32_t sub_priority,
                         TitleUpdateMountStats& stats) {
-  if (!stfs) return;
+  if (!stfs || stfs->content_type() == kStfsContentAvatarAward) return;
   const size_t stfs_files = stfs->file_count();
   const uint32_t tid = stfs->title_id();
   const std::string dname = stfs->display_name();
@@ -66,15 +164,8 @@ void mount_stfs_package(VirtualFileSystem& vfs, std::shared_ptr<StfsMount> stfs,
   if (stats.display_name.empty() && !dname.empty()) stats.display_name = dname;
   if (stats.source_label.empty()) stats.source_label = desc;
 
-  if (stfs->exists("media.zip")) {
-    if (auto mzip = NestedZipMount::open(stfs, "media.zip", nullptr)) {
-      const std::string prefix = needs_media_prefix(*mzip) ? "media" : "";
-      const size_t members = mzip->member_count();
-      vfs.mount(std::move(mzip), MountLayer::kTitleUpdate, sub_priority + 1, prefix);
-      stats.media_zip_members += members;
-      stats.file_count += members;
-    }
-  }
+  mount_stfs_media_zip_and_loose(vfs, stfs, "disc001/media.zip", sub_priority, stats);
+  mount_stfs_media_zip_and_loose(vfs, stfs, "media.zip", sub_priority, stats);
 
   constexpr std::string_view kDlcPrefix = "media/dlczips/";
   for (const auto& rel : stfs->list_files("media/dlczips")) {
@@ -90,7 +181,7 @@ void mount_stfs_package(VirtualFileSystem& vfs, std::shared_ptr<StfsMount> stfs,
 }
 
 bool mount_tu_zip_file(VirtualFileSystem& vfs, const fs::path& zip_path, int32_t sub_priority,
-                       TitleUpdateMountStats& stats, std::string* error) {
+                       TitleUpdateMountStats& stats, std::string* error, std::string_view explicit_mount_prefix = {}) {
   auto zip = ZipArchiveMount::open(zip_path, error);
   if (!zip) return false;
 
@@ -113,7 +204,8 @@ bool mount_tu_zip_file(VirtualFileSystem& vfs, const fs::path& zip_path, int32_t
     if (error) *error = "Title Update ZIP archive is empty: " + zip_path.string();
     return false;
   }
-  const std::string prefix = needs_media_prefix(*zip) ? "media" : "";
+  const std::string prefix = !explicit_mount_prefix.empty() ? normalize_vpath(explicit_mount_prefix)
+                                                            : (needs_media_prefix(*zip) ? "media" : "");
   const size_t count = zip->member_count();
   const std::string desc = zip->describe();
   vfs.mount(std::move(zip), MountLayer::kTitleUpdate, sub_priority, prefix);
@@ -121,6 +213,41 @@ bool mount_tu_zip_file(VirtualFileSystem& vfs, const fs::path& zip_path, int32_t
   stats.file_count += count;
   if (stats.source_label.empty()) stats.source_label = desc;
   return true;
+}
+
+std::unordered_map<std::string, std::string> collect_dir_tu_loose_zip_map(const std::vector<fs::path>& all_files) {
+  std::unordered_map<std::string, std::string> loose_map;
+  for (const auto& p : all_files) {
+    if (!iequals_ascii(p.filename().string(), "media.zip")) continue;
+    auto zip = ZipArchiveMount::open(p, nullptr);
+    if (!zip || !zip->exists("tu_mount.xml")) continue;
+    std::vector<uint8_t> tu_xml;
+    if (!zip->read_file("tu_mount.xml", tu_xml, nullptr)) continue;
+    auto parsed = parse_tu_loose_zip_map(std::string_view(reinterpret_cast<const char*>(tu_xml.data()), tu_xml.size()));
+    for (auto& [k, v] : parsed) loose_map.emplace(std::move(k), std::move(v));
+  }
+  return loose_map;
+}
+
+std::string lookup_tu_loose_zip_mount(const std::unordered_map<std::string, std::string>& loose_map,
+                                      const fs::path& tu_root, const fs::path& zip_path) {
+  if (loose_map.empty()) return {};
+  std::error_code ec;
+  const fs::path rel = fs::relative(zip_path, tu_root, ec);
+  if (ec) return {};
+  const std::string norm = normalize_vpath(rel.generic_string());
+  if (auto it = loose_map.find(norm); it != loose_map.end()) return it->second;
+  constexpr std::string_view kDisc001 = "disc001/";
+  if (norm.size() > kDisc001.size() && norm.compare(0, kDisc001.size(), kDisc001) == 0) {
+    if (auto it = loose_map.find(norm.substr(kDisc001.size())); it != loose_map.end()) return it->second;
+  }
+  for (const auto& [src_rel, mount_target] : loose_map) {
+    if (norm.size() > src_rel.size() && norm[norm.size() - src_rel.size() - 1u] == '/' &&
+        norm.compare(norm.size() - src_rel.size(), src_rel.size(), src_rel) == 0) {
+      return mount_target;
+    }
+  }
+  return {};
 }
 
 bool mount_tu_directory(VirtualFileSystem& vfs, const fs::path& tu_path, int32_t sub_priority,
@@ -138,6 +265,8 @@ bool mount_tu_directory(VirtualFileSystem& vfs, const fs::path& tu_path, int32_t
   std::sort(all_files.begin(), all_files.end(),
             [](const fs::path& a, const fs::path& b) { return a.generic_string() < b.generic_string(); });
 
+  const auto loose_zip_map = collect_dir_tu_loose_zip_map(all_files);
+
   bool has_loose_files = false;
   for (const auto& p : all_files) {
     std::error_code fec;
@@ -151,7 +280,9 @@ bool mount_tu_directory(VirtualFileSystem& vfs, const fs::path& tu_path, int32_t
       }
     } else if (!fec && fsz >= 22u && iequals_ascii(p.extension().string(), ".zip") && read_file_magic(p, magic) &&
                is_zip_magic_bytes(magic)) {
-      if (mount_tu_zip_file(vfs, p, sub_priority, stats, nullptr)) handled = true;
+      const std::string mount_target = lookup_tu_loose_zip_mount(loose_zip_map, tu_path, p);
+      const int32_t zip_pri = mount_target.empty() ? sub_priority : (sub_priority + 2);
+      if (mount_tu_zip_file(vfs, p, zip_pri, stats, nullptr, mount_target)) handled = true;
     }
     if (!handled) has_loose_files = true;
   }

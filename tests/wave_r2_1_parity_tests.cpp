@@ -104,7 +104,7 @@ void test_fh2_pgeo_long_header_n_gt_9() {
 }
 
 void test_abi_v25_auth_lighting_and_negative_control() {
-  static_assert(SHIFT_FORZATECH_RENDER_ABI_VERSION == 25u, "Render ABI must be v25");
+  static_assert(SHIFT_FORZATECH_RENDER_ABI_VERSION == 26u, "Render ABI must be v26");
   ShiftAuthLightingState src{};
   src.valid = 1u;
   src.sun_dir[0] = 0.5f;

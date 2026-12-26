@@ -233,7 +233,7 @@ bool try_parse_fm3_object_table(std::span<const uint8_t> d, PvsObjectTable& out)
   std::vector<std::string> shaders;
   const size_t after_shaders = names_end(d, sh_start, &shaders);
   if (!after_shaders || after_shaders + 4 > d.size()) return false;
-  const bool is_fm4_pvs = (out.version == 27u);
+  const bool is_fm4_pvs = (out.version >= 25u && out.version <= 27u);
   const size_t inst_stride = is_fm4_pvs ? 68u : 56u;
   const size_t pos_off = is_fm4_pvs ? 38u : 26u, mat_off = is_fm4_pvs ? 50u : 38u;
   const uint32_t n_inst = load_be32(&d[after_shaders]);
@@ -264,8 +264,8 @@ bool try_parse_fm3_object_table(std::span<const uint8_t> d, PvsObjectTable& out)
     out.objects[i].member = member;
     out.objects[i].field_4 = flags;
     auto& inst = out.fm3_instances[i];
-    inst.member = member;
-    inst.flags = flags;
+    inst.member = member, inst.flags = flags;
+    inst.lightmap_tex_idx = is_fm4_pvs ? load_be32(q + 6) : 0u;
     inst.position = {load_bef32(q + pos_off), load_bef32(q + pos_off + 4), load_bef32(q + pos_off + 8)};
     for (int k = 0; k < 9; ++k) inst.linear_col[size_t(k)] = half_to_float(load_be16(q + mat_off + size_t(k) * 2));
     inst.is_world_origin = (std::fabs(inst.position[0]) < 1e-3f && std::fabs(inst.position[1]) < 1e-3f &&
@@ -317,8 +317,8 @@ bool parse_object_table(std::span<const uint8_t> d, PvsObjectTable& out, std::st
     return fail(error, "not an FPVS file (no magic)");
   out.version = load_be32(&d[4]);
 
-  // FM3 FPVS 0x18 (56B placements) & FM4 FPVS 0x1B (68B placements) fast path.
-  if ((out.version == 24u || out.version == 27u) && try_parse_fm3_object_table(d, out)) {
+  // FM3 FPVS 0x18 (56B placements) & FM4 FPVS 0x19..0x1B (68B placements) fast path.
+  if (out.version >= 24u && out.version <= 27u && try_parse_fm3_object_table(d, out)) {
     return true;
   }
 

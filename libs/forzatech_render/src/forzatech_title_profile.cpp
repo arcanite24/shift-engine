@@ -4,6 +4,7 @@
 #include <cstdio>
 
 #include "shift/core/string_utils.h"
+#include "shift/vfs/title_update_mount.h"
 #include "shift/vfs/vfs.h"
 
 namespace shift::forzatech_render {
@@ -40,8 +41,29 @@ ShiftTitleId resolve_title_id(const shift::vfs::VirtualFileSystem& vfs, uint32_t
     const ShiftTitleId parsed = parse_title_id_string(explicit_game_id);
     if (parsed != SHIFT_TITLE_AUTO) return parsed;
   }
-  if (world_name && shift::core::iequals_ascii(world_name, "anthem")) return SHIFT_TITLE_FH2;
+  uint32_t xex_tid = 0u;
+  if (shift::vfs::read_xex2_title_id(vfs, xex_tid)) {
+    if (xex_tid == 0x4D530910u) return SHIFT_TITLE_FM4;
+    if (xex_tid == 0x4D53084Du) return SHIFT_TITLE_FM3;
+    if (xex_tid == 0x4D530AA4u) return SHIFT_TITLE_FH2;
+    if (xex_tid == 0x4D5309C9u) return SHIFT_TITLE_FH1;
+  }
+  if (world_name && *world_name) {
+    const std::string wlo = shift::core::lower_ascii(world_name);
+    if (wlo == "anthem") return SHIFT_TITLE_FH2;
+    if (wlo.find("bernesealps") != std::string::npos || wlo == "alps" || wlo.find("topgear") != std::string::npos ||
+        wlo.find("hockenheim") != std::string::npos || wlo.find("physicstrack") != std::string::npos ||
+        wlo.find("homespace_alps") != std::string::npos) {
+      return SHIFT_TITLE_FM4;
+    }
+  }
   if (vfs.exists("media/tracks/anthem/bin.zip")) return SHIFT_TITLE_FH2;
+  // Detect FM4 strictly BEFORE LagunaSeca (FM4 also ships LagunaSeca!).
+  if (vfs.exists("media/tracks/bernesealps/bin.zip") || vfs.exists("media/tracks/alps/bin.zip") ||
+      vfs.exists("media/tracks/topgear/bin.zip") || vfs.exists("media/tracks/hockenheim/bin.zip") ||
+      vfs.exists("media/tracks/physicstrack/bin.zip") || vfs.exists("media/tracks/homespace_alps/bin.zip")) {
+    return SHIFT_TITLE_FM4;
+  }
   if (vfs.exists("media/digitalgauges") || vfs.exists("media/tracks/lagunaseca/bin.zip") ||
       vfs.exists("media/tracks/amalfigp/bin.zip")) {
     return SHIFT_TITLE_FM3;
@@ -77,8 +99,8 @@ void fill_title_capabilities(ShiftTitleId id, ShiftTitleCapabilities& out) {
     out.has_digital_gauges = 1u;
     out.has_disc2_stfs = 1u;
     out.uses_loose_xma_soundtrack = 1u;
-    std::snprintf(out.default_world, sizeof(out.default_world), "%s", "berneralps");
-    std::snprintf(out.fallback_car_media, sizeof(out.fallback_car_media), "%s", "fer_458_10");
+    std::snprintf(out.default_world, sizeof(out.default_world), "%s", "bernesealps");
+    std::snprintf(out.fallback_car_media, sizeof(out.fallback_car_media), "%s", "FER_458Italia_10");
   } else {
     out.default_world_mode = SHIFT_WORLD_MODE_OPEN_WORLD;
     out.has_dynamic_tod = 1u;

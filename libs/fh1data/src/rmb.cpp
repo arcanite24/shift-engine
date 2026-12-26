@@ -129,8 +129,7 @@ bool parse_render_model(std::span<const uint8_t> data, RenderModel& out, std::st
   try {
     BeReader r(data);
     out.kind = r.u32();
-    if (out.kind != kModelKind && out.kind != kModelKindFm3)
-      throw FormatError("model kind " + std::to_string(out.kind));
+    if (out.kind < kModelKindFm3 || out.kind > kModelKind) throw FormatError("model kind " + std::to_string(out.kind));
     out.box_min = vec3_pad(r);
     out.box_max = vec3_pad(r);
     for (float& m : out.matrix) m = r.f32();

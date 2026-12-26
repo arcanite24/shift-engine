@@ -110,6 +110,11 @@ const uint kWmfSpecIsNormB = 1u << 0u, kWmfSplatGreen = 1u << 1u, kWmfFoliage = 
            kWmfRoadNoise = 1u << 23u, kWmfDecalNoise = 1u << 24u, kWmfFm3RoadModulate = 1u << 25u,
            kWmfFm3RoadDiffSpec3 = 1u << 26u, kWmfFm3TerrBlend = 1u << 27u, kWmfFm3TerrVclr = 1u << 28u,
            kWmfFm3Shldr4ClrMask = 1u << 29u, kWmfFm3BarrOvrly = 1u << 30u, kWmfTreeNoAnimShadow = 1u << 31u;
+const uint kWmfHiFm4HdriLogLuv = 1u << 0u, kWmfHiFm4Circuit = 1u << 1u,
+           kWmfHiFm4ProjLightmap = 1u << 2u, kWmfHiFm4DynamicCubeLogLuv = 1u << 3u,
+           kWmfHiSumoVblnd3 = 1u << 4u, kWmfHiSumoModulate2x = 1u << 5u,
+           kWmfHiSumoLayerBUv1 = 1u << 6u, kWmfHiSumoLayerCUv1 = 1u << 7u,
+           kWmfHiSumoModUv1 = 1u << 8u;
 
 vec3 sample_world_cubemap(uint slot, vec3 dir, float lod) {
   if (slot == 1u) return textureLod(world_cubemaps[1], dir, lod).rgb;

@@ -58,6 +58,7 @@ enum : uint8_t { kPvsTextureCaff = 0, kPvsTextureNone = 1, kPvsTexturePlaceholde
 struct PvsInstancePlacement {
   uint16_t member = 0;
   uint16_t flags = 0;
+  uint32_t lightmap_tex_idx = 0;  // FM4 FPVS 0x1A/0x1B u32 @ +6 per-instance Light_Map texture index
   std::array<float, 3> position{};
   std::array<float, 9> linear_col{};
   bool is_world_origin = false;
@@ -270,6 +271,7 @@ bool pvsz_record_rigid(const PvszRecord& record);
 struct Placement {
   std::array<std::array<double, 3>, 3> linear{};
   std::array<double, 3> offset{};
+  uint32_t lightmap_tex_idx = 0;
   std::array<double, 3> apply(const std::array<float, 3>& v) const;
 };
 

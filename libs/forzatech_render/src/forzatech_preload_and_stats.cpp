@@ -52,6 +52,7 @@ SHIFT_RENDER_API int32_t shift_render_get_debug_stats(ShiftRenderContext* ctx, S
   out_stats->world_tex_count = wt.resident_count;
   out_stats->upload_queue = sr ? static_cast<uint32_t>(sr->deferred_upload_queue_size()) : 0u;
   out_stats->loaded_cars = ctx->scene ? static_cast<uint32_t>(ctx->scene->loaded_car_asset_count()) : 0u;
+  out_stats->car_procedural_fallbacks = ctx->car_procedural_fallback_count;
   out_stats->live_particles = ctx->world_life.live_particle_count();
   out_stats->skid_segments = ctx->world_life.skid_segment_count();
   out_stats->crowd_spectators = ctx->scene ? static_cast<uint32_t>(ctx->scene->crowd_spectator_count()) : 0u;

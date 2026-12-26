@@ -60,16 +60,16 @@ AudioTitleProfile audio_profile_for_game(std::string_view game_id) {
   if (id == "fm4") {
     p.game_id = "fm4";
     p.label = "Forza Motorsport 4 (Circuit + Autovista Acoustics)";
-    p.engine_intake_gain = 1.15f;
-    p.engine_exhaust_gain = 1.22f;
-    p.gearbox_whine_gain = 0.30f;
+    p.engine_intake_gain = 0.60f;  // Retail AudioEngineConfig.xml gains
+    p.engine_exhaust_gain = 0.60f;
+    p.gearbox_whine_gain = 0.60f;
     p.tyre_screech_threshold = 0.15f;
-    p.tyre_screech_gain = 0.80f;
-    p.curb_rumble_gain = 0.92f;
+    p.tyre_screech_gain = 0.50f;
+    p.curb_rumble_gain = 0.60f;
     p.cockpit_reverb_wet = 0.28f;
-    p.pit_lane_ambience_gain = 0.38f;
-    p.music_default_gain = 0.32f;
-    p.vo_duck_gain = 0.25f;
+    p.pit_lane_ambience_gain = 0.80f;
+    p.music_default_gain = 0.70f;
+    p.vo_duck_gain = 0.40f;
     p.uses_loose_xma_music = true;
     p.default_soundtrack_label = "FM4 Soundtrack";
     p.default_stations = {"FM4 Soundtrack"};

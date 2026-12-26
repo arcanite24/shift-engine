@@ -92,6 +92,11 @@ AudioTitleDescriptor default_audio_title_descriptor(std::string_view game_id) {
     d.world_key = "LagunaSeca";
     d.ribbon_key = "Ribbon_00";
     d.off_station_name = "Off";
+  } else if (d.game_id == "fm4") {
+    d.world_key = "BerneseAlps";
+    d.ribbon_key = "Ribbon_00";
+    d.off_station_name = "Off";
+    d.ambience_fev_names = {"VO_DLC.fev"};
   } else {
     d.world_key = d.game_id;
     d.ribbon_key = "Ribbon_00";

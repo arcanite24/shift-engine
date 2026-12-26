@@ -99,8 +99,11 @@ void ShiftRenderContext::update_tod_and_lut(const ShiftFrameDesc& frame, const f
     if (((frame.frame_flags & SHIFT_FRAME_FLAG_AUTH_LIGHTING) != 0u) && frame.auth_lighting) {
       const auto* track_lit =
           (backend && backend->kind() == world::WorldKind::kCircuit) ? &backend->lighting() : nullptr;
-      if (shift::forzatech_render::apply_circuit_guest_auth_lighting(*frame.auth_lighting, sky_sample, track_lit,
-                                                                     tod_state)) {
+      const bool auth_ok = (game_id == "fm4") ? shift::forzatech_render::apply_fm4_guest_auth_lighting(
+                                                    *frame.auth_lighting, sky_sample, track_lit, tod_state)
+                                              : shift::forzatech_render::apply_circuit_guest_auth_lighting(
+                                                    *frame.auth_lighting, sky_sample, track_lit, tod_state);
+      if (auth_ok) {
         if (tod_state.has_auth_sh_l1) scene->set_sh_probe(tod_state.auth_sh_l1, 1.0f);
         if (frame.auth_lighting->track_lightmap_params[3] > 0.5f) {
           scene->set_track_lightmap_params(frame.auth_lighting->track_lightmap_params[0],
@@ -142,8 +145,9 @@ void ShiftRenderContext::update_tod_and_lut(const ShiftFrameDesc& frame, const f
     } else if (backend && backend->kind() == world::WorldKind::kCircuit) {
       shift::forzatech_render::apply_circuit_filmic_post(backend->lighting(), sky_sample.exposure, ps);
     }
-    const float mb_min = (game_id == "fm3") ? 6.0f : 12.0f;
-    const float mb_span = (game_id == "fm3") ? 22.0f : 55.0f;
+    const bool is_circuit_title = (game_id == "fm3" || game_id == "fm4");
+    const float mb_min = is_circuit_title ? 6.0f : 12.0f;
+    const float mb_span = is_circuit_title ? 22.0f : 55.0f;
     ps.motion_blur = !in_showroom && ((frame.post_fx_flags & 1u) == 0u) && !frame.is_paused && !frame.is_rewinding &&
                      (player_speed > mb_min);
     ps.motion_blur_strength = ps.motion_blur ? std::clamp((player_speed - mb_min) / mb_span, 0.0f, 1.0f) * 0.85f : 0.0f;
@@ -332,7 +336,8 @@ SHIFT_RENDER_API int32_t shift_render_record_frame(ShiftRenderContext* ctx, cons
   }
   ctx->renderer.set_temporal_freeze(frame->is_paused != 0u);
   const ShiftGameplayPhase phase = shift::forzatech_render::resolve_gameplay_phase(*frame, ctx->showroom_mode);
-  ctx->scene->set_showroom_interior(phase == SHIFT_GAMEPLAY_PHASE_SHOWROOM && ctx->game_id != "fm3");
+  ctx->scene->set_showroom_interior(phase == SHIFT_GAMEPLAY_PHASE_SHOWROOM && ctx->game_id != "fm3" &&
+                                    ctx->game_id != "fm4");
   ctx->scene->set_rearview_mirror(frame->rearview_mirror_enabled != 0u, frame->mirror_vp,
                                   {frame->mirror_eye[0], frame->mirror_eye[1], frame->mirror_eye[2]});
 

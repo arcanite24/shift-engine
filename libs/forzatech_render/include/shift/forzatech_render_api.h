@@ -29,7 +29,7 @@ extern "C" {
 #define SHIFT_RENDER_API
 #endif
 
-#define SHIFT_FORZATECH_RENDER_ABI_VERSION 25u
+#define SHIFT_FORZATECH_RENDER_ABI_VERSION 26u
 #define SHIFT_RENDER_MAX_EXTRA_ROOTS 16u
 // Bitmask flags for ShiftCarState::car_upgrade_flags (ABI v25 compatible; uses byte 0 of former reserved_v12[2]).
 #define SHIFT_CAR_UPGRADE_ROLL_CAGE (1u << 0)
@@ -80,6 +80,7 @@ typedef struct ShiftContentMountDesc {
   uint32_t title_id;        // ShiftTitleId (0 = auto-detect from game_id / VFS content).
   const char* disc2_path;   // Optional Disc 2 STFS/unpacked content directory or ISO path.
   const char* ribbon_name;  // Optional circuit ribbon (e.g. "ribbon_00", "01").
+  uint32_t tod_index;       // Discrete Multi-TOD index (FM4 Races.TimeOfDayIndex; 0 = default).
 } ShiftContentMountDesc;
 
 typedef struct ShiftWheelState {
@@ -135,6 +136,9 @@ typedef struct ShiftCarState {
   uint8_t reserved_v12;
   float stripe_rgb[3];
   ShiftWheelState wheels[4];
+  uint32_t bone_offset;  // Autovista *_SLOD first bone index into ShiftFrameDesc::anim_bones (ABI v26+).
+  uint16_t bone_count;   // Number of articulated bones for this car (0 = none).
+  uint16_t pad_v26;
 } ShiftCarState;
 
 // Checkpoint, driving-line, animated-object, and HUD structs live in forzatech_render_hud_types.h.
@@ -208,6 +212,8 @@ typedef struct ShiftFrameDesc {
   float tod_preset_blend;  // [0..1] blend from TimeOfDayA (0) to TimeOfDayB (1).
   const ShiftCircuitHudExt* circuit_hud_ext;
   const ShiftHorizonHudExt* horizon_hud_ext;
+  uint32_t tod_index;  // Live guest discrete Multi-TOD index (FM4 CTrackPresentation+5200; ABI v26+).
+  uint32_t pad_v26_frame;
 } ShiftFrameDesc;
 
 typedef struct ShiftRenderTargetDesc {

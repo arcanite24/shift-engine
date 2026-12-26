@@ -53,6 +53,31 @@ constexpr uint32_t kWmfFm3BarrOvrly =
 constexpr uint32_t kWmfTreeNoAnimShadow =
     1u << 31;  // FH2 TREE_*_NOANIM: 2-vector vertex constants + ShadowMaskSamp (s13) shadow receive
 
+// High-word shader feature flags carried in WorldMaterialConstants::shader_flags_hi -> WorldMaterialGpu::meta.z.
+constexpr uint32_t kWmfHiFm4HdriLogLuv = 1u << 0;    // FM4 HS_SKY_DIFF_HDRI_1: LogLuv HDRI sky decode
+constexpr uint32_t kWmfHiFm4Circuit = 1u << 1;       // FM4 track circuit shading (V2Lightmap + road spec + exp2 fog)
+constexpr uint32_t kWmfHiFm4ProjLightmap = 1u << 2;  // FM4 projTrackLightmap (s13 / c212)
+constexpr uint32_t kWmfHiFm4DynamicCubeLogLuv = 1u << 3;  // FM4 b0 bDoDynamicCubeLogLuv
+constexpr uint32_t kWmfHiSumoVblnd3 = 1u << 4;            // FH2 H_VBLND3_*_SUMO: never apply COLOR0.a^2 darkening
+constexpr uint32_t kWmfHiSumoModulate2x = 1u << 5;        // FH2 H_VBLND3_*_MOD*: (2*Modulate - 1)*COLOR0.a + 1
+constexpr uint32_t kWmfHiSumoLayerBUv1 = 1u << 6;         // FH2 H_VBLND3_122_*: Blend_B samples TEXCOORD1 * c0.zw
+constexpr uint32_t kWmfHiSumoLayerCUv1 = 1u << 7;         // FH2 H_VBLND3_112/122_*: Blend_C samples TEXCOORD1 * c1.xy
+constexpr uint32_t kWmfHiSumoModUv1 = 1u << 8;            // FH2 H_VBLND3_122_*_MOD*: Modulate samples TEXCOORD1 * c2.xy
+
+// Discrete shader effect family ID carried in WorldMaterialConstants::effect_family_id -> WorldMaterialGpu::meta.w.
+enum class WorldEffectFamilyId : uint32_t {
+  kGeneric = 0u,
+  kFm4Road = 1u,
+  kFm4Terrain = 2u,
+  kFm4Shoulder = 3u,
+  kFm4Barrier = 4u,
+  kFm4Sky = 5u,
+  kFm4HomespaceHdriSky = 6u,
+  kFm4Foliage = 7u,
+  kFm4Water = 8u,
+  kFm4Decal = 9u,
+};
+
 struct WorldMaterialConstants {
   std::array<float, 4> c0{1.0f, 1.0f, 1.0f, 1.0f};
   std::array<float, 4> c1{1.0f, 1.0f, 1.0f, 1.0f};
@@ -62,9 +87,14 @@ struct WorldMaterialConstants {
   std::array<float, 4> c5{1.0f, 1.0f, 1.0f, 0.0f};
   std::array<float, 2> wave_vs{0.05f, 1.0f};  // LAKE_* vc360_3.xy (waveAmp, waveSpeed)
   uint32_t shader_flags = 0u;
+  uint32_t shader_flags_hi = 0u;
+  uint32_t effect_family_id = 0u;
   uint32_t cubemap_tex_record = 0xFFFFFFFFu;  // kNoTexture; preserved LAKE_* slot 0 record
 
-  auto key() const { return std::make_tuple(c0, c1, c2, c3, c4, c5, wave_vs, shader_flags, cubemap_tex_record); }
+  auto key() const {
+    return std::make_tuple(c0, c1, c2, c3, c4, c5, wave_vs, shader_flags, shader_flags_hi, effect_family_id,
+                           cubemap_tex_record);
+  }
   bool operator==(const WorldMaterialConstants& o) const { return key() == o.key(); }
 };
 

@@ -14,6 +14,7 @@
 #include "shift/core/string_utils.h"
 #include "shift/vfs/title_update_mount.h"
 #include "shift/vfs/vfs.h"
+#include "world/fm4_circuit_manifest.h"
 #include "world/world_backend.h"
 
 namespace shift::forzatech_render {
@@ -43,8 +44,27 @@ inline world::WorldManifest build_track_manifest(const std::string& game_id, con
 inline std::string resolve_game_id(const shift::vfs::VirtualFileSystem& vfs, const char* explicit_id,
                                    const char* world_name) {
   if (explicit_id && *explicit_id) return shift::core::lower_ascii(explicit_id);
-  if (world_name && shift::core::iequals_ascii(world_name, "anthem")) return "fh2";
+  uint32_t xex_tid = 0u;
+  if (shift::vfs::read_xex2_title_id(vfs, xex_tid)) {
+    if (xex_tid == 0x4D530910u) return "fm4";
+    if (xex_tid == 0x4D53084Du) return "fm3";
+    if (xex_tid == 0x4D530AA4u) return "fh2";
+    if (xex_tid == 0x4D5309C9u) return "fh1";
+  }
+  if (world_name && *world_name) {
+    const std::string wlo = shift::core::lower_ascii(world_name);
+    if (wlo == "anthem") return "fh2";
+    if (wlo.find("bernesealps") != std::string::npos || wlo == "alps" || wlo.find("topgear") != std::string::npos ||
+        wlo.find("hockenheim") != std::string::npos || wlo.find("physicstrack") != std::string::npos) {
+      return "fm4";
+    }
+  }
   if (vfs.exists("media/tracks/anthem/bin.zip")) return "fh2";
+  if (vfs.exists("media/tracks/bernesealps/bin.zip") || vfs.exists("media/tracks/alps/bin.zip") ||
+      vfs.exists("media/tracks/topgear/bin.zip") || vfs.exists("media/tracks/hockenheim/bin.zip") ||
+      vfs.exists("media/tracks/physicstrack/bin.zip") || vfs.exists("media/tracks/homespace_alps/bin.zip")) {
+    return "fm4";
+  }
   if (vfs.exists("media/digitalgauges") || vfs.exists("media/tracks/lagunaseca/bin.zip") ||
       vfs.exists("media/tracks/amalfigp/bin.zip")) {
     return "fm3";
@@ -80,11 +100,32 @@ inline bool is_fm3_showroom_track(const std::string& lo) {
          lo == "uithumbig" || lo == "uithumbnail";
 }
 
+inline bool is_fm4_showroom_track(const std::string& lo) {
+  return lo.find("homespace") != std::string::npos || lo == "topgearstudio" || lo == "uitrack" || lo == "uiwhite" ||
+         lo == "uilivery" || lo == "uiupgrades" || lo == "uithumbig" || lo == "uithumbnail";
+}
+
 inline world::WorldManifest select_world_manifest(const std::string& game_id, const std::string& world_name,
-                                                  bool& out_is_showroom) {
+                                                  bool& out_is_showroom, uint32_t tod_index = 0u) {
   const std::string gid = shift::core::lower_ascii(game_id.empty() ? "fh1" : game_id);
   const std::string lo = shift::core::lower_ascii(world_name);
   out_is_showroom = false;
+  if (gid == "fm4") {
+    auto [track, ribbon] = parse_circuit_world_spec(world_name);
+    if (track.empty()) track = "Alps";
+    const std::string tlo = shift::core::lower_ascii(track);
+    if (tlo == "bernesealps") track = "Alps";
+    if (is_fm4_showroom_track(tlo)) {
+      out_is_showroom = true;
+      if (tlo == "homespace") track = "Homespace_Alps";
+    }
+    auto m = world::make_fm4_circuit_manifest(track, ribbon, tod_index);
+    if (out_is_showroom) {
+      m.is_showroom = true;
+      m.default_spawn = {0.0f, 0.2f, 0.0f};
+    }
+    return m;
+  }
   if (gid == "fm3") {
     auto [track, ribbon] = parse_circuit_world_spec(world_name);
     if (track.empty()) track = "LagunaSeca";

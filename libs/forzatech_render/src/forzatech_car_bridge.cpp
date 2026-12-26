@@ -34,6 +34,44 @@ bool map_gauge_format(uint32_t fmt, cars::bake::TextureFormat& out) {
   return false;
 }
 
+constexpr size_t kMaxCachedCarAssetKeys = 24u;
+
+void touch_car_lru(std::unordered_map<std::string, uint64_t>& lru, uint64_t& tick, const std::string& key) {
+  lru[key] = ++tick;
+}
+
+void evict_stale_car_keys(std::unordered_map<std::string, size_t>& by_key,
+                          std::unordered_map<std::string, uint64_t>& lru,
+                          std::unordered_map<uint64_t, size_t>& by_stable,
+                          std::unordered_map<uint64_t, ShiftRenderContext::StableCarCacheEntry>& fast_cache,
+                          const std::string& keep_key) {
+  while (by_key.size() > kMaxCachedCarAssetKeys) {
+    std::string victim_key;
+    uint64_t oldest_tick = UINT64_MAX;
+    for (const auto& [k, _idx] : by_key) {
+      if (k == keep_key) continue;
+      const auto it = lru.find(k);
+      const uint64_t t = (it != lru.end()) ? it->second : 0u;
+      if (t < oldest_tick) {
+        oldest_tick = t;
+        victim_key = k;
+      }
+    }
+    if (victim_key.empty()) break;
+    const size_t victim_idx = by_key[victim_key];
+    by_key.erase(victim_key);
+    lru.erase(victim_key);
+    for (auto it = by_stable.begin(); it != by_stable.end();) {
+      if (it->second == victim_idx) {
+        fast_cache.erase(it->first);
+        it = by_stable.erase(it);
+      } else {
+        ++it;
+      }
+    }
+  }
+}
+
 }  // namespace
 
 static_assert(SHIFT_CAR_UPGRADE_ROLL_CAGE == 1u, "AsyncCarStreamer/SceneHost expect bit 0 for roll cage");
@@ -53,12 +91,18 @@ void ShiftRenderContext::drain_one_baked_car(std::string& err) {
                                          ready.upgrade_flags);
     if (uploaded) {
       car_asset_by_key[ready.key] = idx;
+      touch_car_lru(car_asset_lru_tick, car_lru_tick, ready.key);
+      evict_stale_car_keys(car_asset_by_key, car_asset_lru_tick, car_asset_by_stable_id, car_asset_fast_cache,
+                           ready.key);
       return;
     }
   }
+  // Surface procedural fallback explicitly via diagnostic counter (never silent!).
+  ++car_procedural_fallback_count;
   const std::array<float, 3> fallback_paint{0.6f, 0.6f, 0.6f};
   if (scene->upload_procedural_car(ready.media_name, fallback_paint, stats, idx, err)) {
     car_asset_by_key[ready.key] = idx;
+    touch_car_lru(car_asset_lru_tick, car_lru_tick, ready.key);
   }
 }
 
@@ -199,6 +243,7 @@ size_t ShiftRenderContext::resolve_car_asset(const ShiftCarState& cs, std::strin
   const std::string key =
       shift::core::lower_ascii(media) + (cs.prefer_slod ? ":slod" : ":hi") + (upg != 0u ? ":cage" : "");
   if (auto it = car_asset_by_key.find(key); it != car_asset_by_key.end()) {
+    touch_car_lru(car_asset_lru_tick, car_lru_tick, key);
     car_asset_by_stable_id[cs.stable_id] = it->second;
     if (cs.stable_id != 0u) car_asset_fast_cache[cs.stable_id] = {cs.car_id, cs.prefer_slod, upg, it->second};
     return it->second;
@@ -207,10 +252,12 @@ size_t ShiftRenderContext::resolve_car_asset(const ShiftCarState& cs, std::strin
     car_streamer.enqueue(key, media, cs.prefer_slod != 0u, cs.is_player != 0u, upg);
     return SIZE_MAX;
   }
+  ++car_procedural_fallback_count;
   carview::LoadedCarStats stats{};
   size_t idx = 0;
   if (scene->upload_procedural_car(media, {cs.paint_rgb[0], cs.paint_rgb[1], cs.paint_rgb[2]}, stats, idx, error)) {
     car_asset_by_key[key] = idx;
+    touch_car_lru(car_asset_lru_tick, car_lru_tick, key);
     car_asset_by_stable_id[cs.stable_id] = idx;
     if (cs.stable_id != 0u) car_asset_fast_cache[cs.stable_id] = {cs.car_id, cs.prefer_slod, upg, idx};
     return idx;

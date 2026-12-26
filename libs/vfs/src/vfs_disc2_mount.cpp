@@ -22,10 +22,53 @@ namespace {
 using shift::core::iequals_ascii;
 using shift::core::lower_ascii;
 
+constexpr uint32_t kStfsContentAvatarAward = 0x00009000u;
+
 bool is_stfs_magic_bytes(const uint8_t bytes[4]) {
   return (bytes[0] == 'C' && bytes[1] == 'O' && bytes[2] == 'N' && bytes[3] == ' ') ||
          (bytes[0] == 'L' && bytes[1] == 'I' && bytes[2] == 'V' && bytes[3] == 'E') ||
          (bytes[0] == 'P' && bytes[1] == 'I' && bytes[2] == 'R' && bytes[3] == 'S');
+}
+
+uint64_t fnv1a_bytes(const uint8_t* data, size_t len) {
+  uint64_t h = 14695981039346656037ULL;
+  for (size_t i = 0; i < len; ++i) {
+    h ^= static_cast<uint64_t>(data[i]);
+    h *= 1099511628211ULL;
+  }
+  return h;
+}
+
+uint64_t stfs_package_fingerprint(const StfsMount& stfs, uint64_t file_size) {
+  uint64_t h = 14695981039346656037ULL;
+  auto mix = [&](uint64_t v) {
+    h ^= v;
+    h *= 1099511628211ULL;
+  };
+  mix(stfs.title_id());
+  mix(stfs.content_type());
+  mix(file_size);
+  mix(stfs.file_count());
+  const auto files = stfs.list_files("");
+  for (const auto& f : files) {
+    mix(fnv1a_bytes(reinterpret_cast<const uint8_t*>(f.data()), f.size()));
+    if (auto sz = stfs.file_size(f)) mix(*sz);
+  }
+  return h;
+}
+
+bool needs_media_prefix(const IMountSource& src) {
+  if (!src.list_files("media").empty()) return false;
+  return !src.list_files("cars").empty() || !src.list_files("tracks").empty() || !src.list_files("db").empty() ||
+         !src.list_files("stringtables").empty() || !src.list_files("audio").empty() || !src.list_files("ui").empty() ||
+         !src.list_files("livery").empty() || !src.list_files("wheels").empty() ||
+         !src.list_files("gametunablesettings").empty();
+}
+
+bool is_mountable_stfs_package(const StfsMount& stfs, uint32_t expected_title_id) {
+  if (stfs.content_type() == kStfsContentAvatarAward) return false;
+  if (expected_title_id != 0u && stfs.title_id() != expected_title_id) return false;
+  return true;
 }
 
 bool starts_with_prefix(std::string_view key, std::string_view prefix) {
@@ -162,7 +205,7 @@ class SubtreeMount final : public IMountSource {
 
 void mount_stfs_package_with_overlays(VirtualFileSystem& vfs, std::shared_ptr<StfsMount> stfs, MountLayer layer,
                                       int32_t base_priority) {
-  if (!stfs) return;
+  if (!stfs || stfs->content_type() == kStfsContentAvatarAward) return;
   vfs.mount(stfs, layer, base_priority);
   const auto dlc_files = stfs->list_files("media/dlczips");
   if (dlc_files.empty()) return;
@@ -174,7 +217,9 @@ void mount_stfs_package_with_overlays(VirtualFileSystem& vfs, std::shared_ptr<St
         parse_zipmount_xml(std::string_view(reinterpret_cast<const char*>(xml_bytes.data()), xml_bytes.size()));
   }
 
-  std::set<std::string> loose_subtrees;
+  std::set<std::string> media_subtrees;
+  std::set<std::string> all_loose_dirs;
+  std::set<std::string> mounted_zip_stems;
   constexpr std::string_view kDlcPrefix = "media/dlczips/";
   for (const auto& rel : dlc_files) {
     if (rel.size() <= kDlcPrefix.size() || rel.compare(0, kDlcPrefix.size(), kDlcPrefix) != 0) continue;
@@ -185,22 +230,37 @@ void mount_stfs_package_with_overlays(VirtualFileSystem& vfs, std::shared_ptr<St
         if (auto nzip = NestedZipMount::open(stfs, rel, nullptr)) {
           const int32_t pri = base_priority + parse_pri_suffix(tail);
           auto mit = zip_mount_map.find(std::string(tail));
-          const std::string mount_prefix = (mit != zip_mount_map.end()) ? mit->second : std::string{};
+          std::string mount_prefix;
+          if (mit != zip_mount_map.end()) {
+            mount_prefix = mit->second;
+          } else if (needs_media_prefix(*nzip)) {
+            mount_prefix = "media";
+          }
           vfs.mount(std::move(nzip), layer, pri, mount_prefix);
+          mounted_zip_stems.emplace(tail.substr(0, tail.size() - 4));
         }
       }
     } else {
       const std::string_view pack_dir = tail.substr(0, slash);
       const std::string_view after_pack = tail.substr(slash + 1);
-      if (starts_with_prefix(after_pack, "media")) loose_subtrees.emplace(pack_dir);
+      all_loose_dirs.emplace(pack_dir);
+      if (starts_with_prefix(after_pack, "media")) media_subtrees.emplace(pack_dir);
     }
   }
 
-  for (const auto& pack_dir : loose_subtrees) {
-    auto sub = std::make_shared<SubtreeMount>(stfs, std::string(kDlcPrefix) + pack_dir);
-    if (!sub->list_files("").empty()) {
-      const int32_t pri = base_priority + parse_pri_suffix(pack_dir);
-      vfs.mount(std::move(sub), layer, pri);
+  for (const auto& pack_dir : all_loose_dirs) {
+    const int32_t pri = base_priority + parse_pri_suffix(pack_dir);
+    if (media_subtrees.count(pack_dir) > 0u) {
+      auto sub = std::make_shared<SubtreeMount>(stfs, std::string(kDlcPrefix) + pack_dir);
+      if (!sub->list_files("").empty()) vfs.mount(std::move(sub), layer, pri);
+      continue;
+    }
+    if (mounted_zip_stems.count(pack_dir) > 0u) continue;
+    auto mit = zip_mount_map.find(pack_dir);
+    if (mit == zip_mount_map.end()) mit = zip_mount_map.find(pack_dir + ".zip");
+    if (mit != zip_mount_map.end()) {
+      auto sub = std::make_shared<SubtreeMount>(stfs, std::string(kDlcPrefix) + pack_dir);
+      if (!sub->list_files("").empty()) vfs.mount(std::move(sub), layer, pri, mit->second);
     }
   }
 }
@@ -262,7 +322,8 @@ bool mount_unpacked_dlczips_dir(VirtualFileSystem& vfs, const fs::path& dlczips_
         mounted_any = true;
       }
     } else if (mounted_zip_stems.count(dname) == 0u) {
-      auto mit = zip_mount_map.find(dname + ".zip");
+      auto mit = zip_mount_map.find(dname);
+      if (mit == zip_mount_map.end()) mit = zip_mount_map.find(dname + ".zip");
       if (mit != zip_mount_map.end()) {
         if (auto dm = DirectoryMount::open(p, nullptr)) {
           vfs.mount(std::move(dm), layer, pri, mit->second);
@@ -275,7 +336,7 @@ bool mount_unpacked_dlczips_dir(VirtualFileSystem& vfs, const fs::path& dlczips_
 }
 
 bool mount_disc2_directory(VirtualFileSystem& vfs, const fs::path& disc2_path, int priority, size_t& packages_mounted,
-                           std::string* error) {
+                           std::string* error, uint32_t expected_title_id) {
   std::error_code ec;
   std::vector<fs::path> all_files;
   std::vector<fs::path> dlczips_dirs;
@@ -296,22 +357,24 @@ bool mount_disc2_directory(VirtualFileSystem& vfs, const fs::path& disc2_path, i
             [](const fs::path& a, const fs::path& b) { return a.generic_string() < b.generic_string(); });
 
   bool has_loose_files = false;
+  std::set<uint64_t> seen_stfs_fingerprints;
   for (const auto& p : all_files) {
     std::error_code fec;
     const uint64_t fsz = fs::file_size(p, fec);
-    bool mounted_as_stfs = false;
-    if (!fec && fsz >= 0x03B0u) {
-      uint8_t magic[4]{};
-      std::ifstream f(p, std::ios::binary);
-      if (f && f.read(reinterpret_cast<char*>(magic), 4) && is_stfs_magic_bytes(magic)) {
-        if (auto stfs = StfsMount::open(p, nullptr)) {
-          mount_stfs_package_with_overlays(vfs, std::move(stfs), MountLayer::kInstallDisc2, priority);
-          ++packages_mounted;
-          mounted_as_stfs = true;
-        }
-      }
+    uint8_t magic[4]{};
+    std::ifstream f(p, std::ios::binary);
+    const bool is_stfs =
+        !fec && fsz >= 0x03B0u && f && f.read(reinterpret_cast<char*>(magic), 4) && is_stfs_magic_bytes(magic);
+    if (!is_stfs) {
+      has_loose_files = true;
+      continue;
     }
-    if (!mounted_as_stfs) has_loose_files = true;
+    auto stfs = StfsMount::open(p, nullptr);
+    if (!stfs || !is_mountable_stfs_package(*stfs, expected_title_id)) continue;
+    const uint64_t fp = stfs_package_fingerprint(*stfs, fsz);
+    if (!seen_stfs_fingerprints.insert(fp).second) continue;
+    mount_stfs_package_with_overlays(vfs, std::move(stfs), MountLayer::kInstallDisc2, priority);
+    ++packages_mounted;
   }
 
   for (const auto& dz : dlczips_dirs) {
@@ -333,10 +396,38 @@ bool mount_disc2_directory(VirtualFileSystem& vfs, const fs::path& disc2_path, i
   return true;
 }
 
+bool mount_disc2_xiso_packages(VirtualFileSystem& vfs, const fs::path& disc2_path, int priority,
+                               uint32_t expected_title_id, size_t& packages_mounted, std::string* error) {
+  auto xiso = XisoMount::open(disc2_path, error);
+  if (!xiso) return false;
+  bool has_loose_files = false;
+  std::set<uint64_t> seen_stfs_fingerprints;
+  for (const auto& rel : xiso->list_files("")) {
+    const auto sz = xiso->file_size(rel);
+    std::vector<uint8_t> head;
+    const bool is_stfs = sz && *sz >= 0x03B0u && xiso->read_file_range(rel, 0, 4, head, nullptr) && head.size() == 4 &&
+                         is_stfs_magic_bytes(head.data());
+    if (!is_stfs) {
+      has_loose_files = true;
+      continue;
+    }
+    auto stfs = StfsMount::open_from_source(xiso, rel, nullptr);
+    if (!stfs || !is_mountable_stfs_package(*stfs, expected_title_id)) continue;
+    const uint64_t fp = stfs_package_fingerprint(*stfs, *sz);
+    if (!seen_stfs_fingerprints.insert(fp).second) continue;
+    mount_stfs_package_with_overlays(vfs, std::move(stfs), MountLayer::kInstallDisc2, priority);
+    ++packages_mounted;
+  }
+  if (packages_mounted == 0 && has_loose_files) {
+    vfs.mount(xiso, MountLayer::kInstallDisc2, priority - 1);
+  }
+  return packages_mounted > 0 || xiso->file_count() > 0;
+}
+
 }  // namespace
 
 bool mount_disc2_stfs_directory_or_iso(VirtualFileSystem& vfs, const fs::path& disc2_path, int priority,
-                                       size_t* out_packages_mounted, std::string* error) {
+                                       size_t* out_packages_mounted, std::string* error, uint32_t expected_title_id) {
   if (out_packages_mounted) *out_packages_mounted = 0;
   std::error_code ec;
   if (disc2_path.empty() || !fs::exists(disc2_path, ec)) {
@@ -346,7 +437,7 @@ bool mount_disc2_stfs_directory_or_iso(VirtualFileSystem& vfs, const fs::path& d
 
   size_t packages_mounted = 0;
   if (fs::is_directory(disc2_path, ec)) {
-    const bool ok = mount_disc2_directory(vfs, disc2_path, priority, packages_mounted, error);
+    const bool ok = mount_disc2_directory(vfs, disc2_path, priority, packages_mounted, error, expected_title_id);
     if (out_packages_mounted) *out_packages_mounted = packages_mounted;
     return ok;
   }
@@ -358,35 +449,16 @@ bool mount_disc2_stfs_directory_or_iso(VirtualFileSystem& vfs, const fs::path& d
       if (f && f.read(reinterpret_cast<char*>(magic), 4) && is_stfs_magic_bytes(magic)) {
         auto stfs = StfsMount::open(disc2_path, error);
         if (!stfs) return false;
+        if (!is_mountable_stfs_package(*stfs, expected_title_id)) return true;
         mount_stfs_package_with_overlays(vfs, std::move(stfs), MountLayer::kInstallDisc2, priority);
         if (out_packages_mounted) *out_packages_mounted = 1;
         return true;
       }
     }
 
-    auto xiso = XisoMount::open(disc2_path, error);
-    if (!xiso) return false;
-    bool has_loose_files = false;
-    for (const auto& rel : xiso->list_files("")) {
-      const auto sz = xiso->file_size(rel);
-      bool mounted_as_stfs = false;
-      if (sz && *sz >= 0x03B0u) {
-        std::vector<uint8_t> head;
-        if (xiso->read_file_range(rel, 0, 4, head, nullptr) && head.size() == 4 && is_stfs_magic_bytes(head.data())) {
-          if (auto stfs = StfsMount::open_from_source(xiso, rel, nullptr)) {
-            mount_stfs_package_with_overlays(vfs, std::move(stfs), MountLayer::kInstallDisc2, priority);
-            ++packages_mounted;
-            mounted_as_stfs = true;
-          }
-        }
-      }
-      if (!mounted_as_stfs) has_loose_files = true;
-    }
-    if (packages_mounted == 0 && has_loose_files) {
-      vfs.mount(xiso, MountLayer::kInstallDisc2, priority - 1);
-    }
+    const bool ok = mount_disc2_xiso_packages(vfs, disc2_path, priority, expected_title_id, packages_mounted, error);
     if (out_packages_mounted) *out_packages_mounted = packages_mounted;
-    return packages_mounted > 0 || xiso->file_count() > 0;
+    return ok;
   }
 
   if (error) *error = "unsupported Disc 2 path: " + disc2_path.string();

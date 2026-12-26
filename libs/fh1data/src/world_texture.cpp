@@ -65,8 +65,8 @@ bool parse_bix_header(std::span<const uint8_t> bix, BixHeader& out, std::string*
   out.format_word = load_be32(&bix[16]);
   out.total_bytes = load_be32(&bix[20]);
   out.base_bytes = load_be32(&bix[24]);
-  if (out.width == 0 || out.height == 0 || out.width > 4096 || out.height > 4096 ||
-      out.levels == 0 || out.levels > 13 || out.base_bytes > out.total_bytes)
+  if (out.width == 0 || out.height == 0 || out.width > 8192 || out.height > 8192 || out.levels == 0 ||
+      out.levels > 14 || out.base_bytes > out.total_bytes)
     return fail(error, ".bix header out of range");
   return true;
 }
@@ -86,8 +86,7 @@ bool parse_caff_header(std::span<const uint8_t> bin, CaffHeader& out, std::strin
   if (texels > bin.size()) return fail(error, "CAFF texture: source path past the end");
   out.payload_offset = texels;
   out.texel_size = (string_end + 0x1E <= bin.size()) ? load_be32(&bin[string_end + 0x1A]) : 0u;
-  if (out.width == 0 || out.height == 0 || out.width > 4096 || out.height > 4096 ||
-      out.levels == 0 || out.levels > 13)
+  if (out.width == 0 || out.height == 0 || out.width > 8192 || out.height > 8192 || out.levels == 0 || out.levels > 14)
     return fail(error, "CAFF texture header out of range");
   return true;
 }

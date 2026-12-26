@@ -148,3 +148,25 @@ Each DLC pack ships a self-contained SQLite 3 database overlay `media/db/patch/<
 | `media/db/patch/100001_execute.sql` | Porsche Expansion | Updates `CareerEventTypes.BannerId` and `Events.EventOrder` |
 
 When running in **standalone DLC/TU mode** (without a Disc 1 `gamedb.slt`), SQL patches targeting base-disc-only tables (such as `PlayerLevelDef`) must be applied tolerantly per statement so missing base tables never abort DLC catalog synthesis.
+
+---
+
+## 5. Full Disc 1 + Disc 2 + TU v4 + 16 DLC Empirical Verification (Wave 1)
+
+| Source | Files | Total Size | Key Verified Assets |
+| --- | ---: | ---: | --- |
+| **Disc 1** | 4,030 | 7,615.7 MiB | 319 car ZIPs + 4 Autovista `*_SLOD` ZIPs (`5,286` `.carbin`), 32 track dirs (`83` `.pvs`, `83` `.col`, `76` `.sh`), `141/141` `UI.zip` scenes (`35,509` nodes, `0` parse failures), `210` car ZIPs with `233` embedded `digitalgauge/dash_*.bgf` gauges, `95/95` `.fev` (`0x00400000`), `9` `.wmv` FMVs (`4` WMV3 + `5` WVC1, `0` `.bik`) |
+| **Disc 2** | 63 | 2,922.5 MiB | Installer XEX + 5 content STFS packages (`2,866.89 MiB`, additional cars, tracks, Autovista SLODs) |
+| **TU v4** | 7 | 7.8 MiB | `disc001/media.zip` (`33` members) + `disc001/Media/tracks/LeMans/patch_bin.zip` (`226` members); `lemans_01.pvspatch` (`94,318` B) & `lemans_02.pvspatch` (`94,013` B) |
+| **DLCs** | 17 raw / 16 unique | 2,153.4 MiB | Launch Track Pack (`PhysicsTrack` 16 ribbons, `Soccer` 2 ribbons), Porsche Expansion (`30` cars), 2013 SRT Viper Pack, LCE Pack, Hyundai Veloster Pack, 11 monthly car packs |
+
+### 5.1 Binary Layout Confirmations
+
+- **`.carbin` (FM4 `part_version = 2`, `sub_ver = 3`):** Each subsection carries exactly one `u32` index-buffer version before `(index_count, index_size)` (no heuristic scan). 32-byte vertex pools pack 4-component signed-normalized (`SHORT4N`) L1 PRT SH coefficients in bytes `[24..31]` (`w, z, y, x` channel order). Exterior `kind == 2` files store an `anchor_count` at byte offset `352` and derive lamp anchor points from lamp-bearing sub-materials (`head_light`, `tail_light`, `reverse_light`, `lights_*`, `reflector`).
+- **`.pvs` (`FPVS`):** Racing circuits and Homespaces use `FPVS` versions `0x19` (`UIThumBig`), `0x1A` (`Alps/Ribbon_03..04`), and `0x1B` (79+ racing ribbons) with 68-byte instance records (`pos_off = 38`, `mat_off = 50`, and per-instance `Light_Map` texture record index `u32 @ +6` bound when a material sets `slots[7] == -1`); `UIThumbnail` uses `FPVS 0x18` (56-byte instance records).
+- **`.pvspatch` (`version = 1`):** Big-endian delta applied over FPVS `0x1B` `PvsObjectTable`: `u16[]` removed/added model IDs, `u32[]` removed/added texture indices, `u32[2][]` texture remaps, `u16[]` removed/added instance indices, 28-byte `PvsTexture[]`, per-model texture/effect lists with 80-byte bounds (16 floats + 4 floats), 68-byte `PvsInstancePlacement[]` (with `u32 @ +6` lightmap index), and trailing zone visibility bitset data.
+- **Per-Ribbon `*.sh` Probes:** Verified to exact EOF across all `87/87` Disc 1 + Disc 2 + DLC files (`13` version-2 files with `u32 spline_dist_m` group headers + `74` version-4 files with `u16 spline_dist_m, u16 slice_index` group headers): header `u32 version (2 or 4)`, `u32 num_bands (4)`, `u32 group_count`, followed by `u32 probe_count` and `probe_count` probes of `f32 lateral_key` + `3 x num_bands` big-endian `f32` L1 SH irradiance coefficients.
+- **World CAFF / `.bix` / `.stx.bin` Textures:** Sky dome CAFF textures (e.g. Bernese Alps `SKY_DIFF_1` `_0x00000005.bin`) reach full Xbox 360 Xenos `8192 x 2048` dimensions (`format = 0x52` DXT1, 8 MiB).
+- **`.fxobj` Shaders:** `100%` of inspected Disc 1 track and car `.fxobj` files (`421` unpacked) carry header `0x00000101` (`v1.1`). Car uber-shaders use `v16` (`shaders_v16.fxobj`, `shaders_ui_v16.fxobj`, `shaders_splitscreen_v16.fxobj`, `shaders_16car_v16.fxobj`, `shaders_slod_v16.fxobj`). Track fog uses exponential-2 attenuation (`1 - exp2(-c241.w * max(dist - c241.x, 0))`), and Homespace sky uses HDRI LogLuv (`HS_SKY_DIFF_HDRI_1`).
+- **`AudioEngineConfig.xml` Retail Gains:** `gamePlayerEngine=0.6`, `gameOpponentEngine=1.0`, `gameTransmission=0.6`, `gameTire=0.5`, `gameCollision=0.6`, `gameAmbientStatic=0.8`, `gameMusic=0.7`, `menuMusic=0.4`, `gameUI=0.7`.
+- **Database Schema:** `gamedb.slt` has `198` tables (`100%` strict subset of FH1's `221` tables; `List_DigitalGauges` removed in favor of per-car `digitalgauge/dash_*.bgf`).

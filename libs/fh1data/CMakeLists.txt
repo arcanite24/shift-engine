@@ -5,6 +5,9 @@ add_library(fh1data STATIC
   src/xds.cpp
   src/world_texture.cpp
   src/carbin.cpp
+  src/carbin_fm4.cpp
+  src/pvs_patch.cpp
+  src/fm4_sh_probes.cpp
   src/rmb.cpp
   src/members.cpp
   src/pgeo_header.cpp

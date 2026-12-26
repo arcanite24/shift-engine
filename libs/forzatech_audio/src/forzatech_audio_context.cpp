@@ -126,7 +126,9 @@ SHIFT_AUDIO_API int32_t shift_audio_mount_and_open(ShiftAudioContext* ctx, const
           : (std::filesystem::is_directory(disc_root, cache_ec)
                  ? (disc_root / ".shift_audio_cache")
                  : (std::filesystem::temp_directory_path(cache_ec) / "shift_audio_cache"));
-  const char* default_car = (gid == "fh2") ? "LAM_Huracan_15" : ((gid == "fm3") ? "AUD_R8_08" : "MAZ_MX5_94");
+  const char* default_car = (gid == "fh2")
+                                ? "LAM_Huracan_15"
+                                : ((gid == "fm4") ? "FER_458Italia_10" : ((gid == "fm3") ? "AUD_R8_08" : "MAZ_MX5_94"));
   const std::string car_media =
       (desc->initial_car_media && *desc->initial_car_media) ? std::string(desc->initial_car_media) : default_car;
   const double idle = (desc->idle_rpm > 200.0) ? desc->idle_rpm : 850.0;

@@ -31,7 +31,8 @@ void WorldMaterialTable::reset() {
 
 uint32_t WorldMaterialTable::intern(const world::WorldMaterialConstants& mc, float lm_scale, float ao_floor,
                                     uint32_t cubemap_slot) {
-  if (mc.shader_flags == 0u && cubemap_slot == 0u && lm_scale == 1.40f && ao_floor == 0.05f) {
+  if (mc.shader_flags == 0u && mc.shader_flags_hi == 0u && mc.effect_family_id == 0u && cubemap_slot == 0u &&
+      lm_scale == 1.40f && ao_floor == 0.05f) {
     return 0u;
   }
   WorldMaterialGpu g{};
@@ -49,6 +50,8 @@ uint32_t WorldMaterialTable::intern(const world::WorldMaterialConstants& mc, flo
   g.aux[3] = ao_floor;
   g.meta[0] = mc.shader_flags;
   g.meta[1] = cubemap_slot < kMaxWorldCubemaps ? cubemap_slot : 0u;
+  g.meta[2] = mc.shader_flags_hi;
+  g.meta[3] = mc.effect_family_id;
 
   const uint64_t key = fnv1a_bytes(&g, sizeof g);
   if (const auto it = hash_to_id_.find(key); it != hash_to_id_.end()) {

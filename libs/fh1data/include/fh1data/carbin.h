@@ -38,16 +38,19 @@ struct CarbinVertex {
   std::array<uint16_t, 2> uv1;
   std::array<int16_t, 4> frame;
   std::array<uint8_t, 4> lighting;
+  // FM4 32-byte vertices carry 4x BE int16_t SHORT4N L1 PRT SH in bytes [24..31].
+  std::array<int16_t, 4> prt_sh{};
 };
 
 struct CarbinPool {
   int32_t count = 0;          // signed: a few pools store a negative count (no vertices)
-  uint32_t stride = 0;        // 28 for every pool with vertices
+  uint32_t stride = 0;        // 28 (FH1/FH2) or 32 (FM4) for every pool with vertices
   uint32_t buffer_flag = 0;   // 0 no buffer, 1 a buffer with its data, 3 a stripped twin's
   std::optional<uint32_t> buffer_id;   // present when buffer_flag != 0
-  std::vector<CarbinVertex> vertices;  // decoded when stride == 28
-  std::vector<uint8_t> raw;            // the vertex bytes when stride != 28
+  std::vector<CarbinVertex> vertices;  // decoded when stride == 28 or 32
+  std::vector<uint8_t> raw;            // the vertex bytes when stride != 28/32
   size_t raw_bytes = 0;                // count x stride
+  bool has_prt_sh = false;             // true when FM4 32-byte SHORT4N PRT SH was decoded
   size_t vertex_count() const { return count > 0 ? size_t(count) : 0; }
 };
 
@@ -128,8 +131,24 @@ struct CarbinLampPoint {
   uint8_t outer_cone_deg = 255;        // 255 -> preset (65 deg)
 };
 
-// Parses the kind-5 header lamp-point array (fast header-only scan, no full mesh decode).
+// Parses the kind-5 header lamp-point array (fast header-only scan) or FM4 kind-2
+// sub-material lamp centroids derived directly from retail carbin geometry.
 std::vector<CarbinLampPoint> parse_carbin_lamp_points(std::span<const uint8_t> data);
+
+// FM4 kind==2 carbin header anchor metadata (offset 352 anchor_count, draw-list offset).
+struct CarbinFm4HeaderInfo {
+  uint32_t kind = 0;
+  uint32_t anchor_count = 0;
+  size_t draw_list_offset = 0;
+  bool valid = false;
+};
+
+CarbinFm4HeaderInfo parse_fm4_carbin_header_info(std::span<const uint8_t> data);
+
+struct Carbin;
+// Derives geometry-exact CarbinLampPoint entries from FM4 kind==2 lamp sub-materials
+// (head_light, tail_light, reverse_light, lights_*, detail_glass_*, reflector).
+std::vector<CarbinLampPoint> extract_fm4_submaterial_lamp_points(const Carbin& carbin);
 
 struct Carbin {
   uint32_t kind = 0;            // first word: 5 exterior/LOD0/cockpit (FH1/FH2); 1 rotors/calipers/FM3

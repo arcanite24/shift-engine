@@ -13,9 +13,11 @@
 
 #include "audio/audio_title_descriptor.h"
 #include "audio/fm3_music_playlist.h"
+#include "audio/multi_title_audio.h"
 #include "audio/radio.h"
 #include "audio/snapshots.h"
 #include "audio/sources.h"
+#include "forzatech_audio_mount.h"
 #include "shift/core/io_utils.h"
 #include "shift/forzatech_audio_api.h"
 #include "shift/vfs/vfs.h"
@@ -179,6 +181,125 @@ void test_disc2_loose_engine_and_harmonic_tuning_vfs() {
         "neg_ctrl: missing tuning fails cleanly");
 }
 
+void write_u16_le(std::vector<uint8_t>& out, uint16_t v) {
+  out.push_back(uint8_t(v & 0xFFu));
+  out.push_back(uint8_t((v >> 8) & 0xFFu));
+}
+
+void write_u32_le(std::vector<uint8_t>& out, uint32_t v) {
+  out.push_back(uint8_t(v & 0xFFu));
+  out.push_back(uint8_t((v >> 8) & 0xFFu));
+  out.push_back(uint8_t((v >> 16) & 0xFFu));
+  out.push_back(uint8_t((v >> 24) & 0xFFu));
+}
+
+uint32_t ieee_crc32(const std::string& data) {
+  uint32_t crc = 0xFFFFFFFFu;
+  for (unsigned char b : data) {
+    crc ^= uint32_t(b);
+    for (int i = 0; i < 8; ++i) crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
+  }
+  return ~crc;
+}
+
+std::vector<uint8_t> make_store_zip_bytes(const std::string& name, const std::string& payload) {
+  std::vector<uint8_t> buf;
+  const uint32_t crc = ieee_crc32(payload);
+  write_u32_le(buf, 0x04034B50u);
+  write_u16_le(buf, 20u);
+  write_u16_le(buf, 0u);
+  write_u16_le(buf, 0u);
+  write_u16_le(buf, 0u);
+  write_u16_le(buf, 0u);
+  write_u32_le(buf, crc);
+  write_u32_le(buf, uint32_t(payload.size()));
+  write_u32_le(buf, uint32_t(payload.size()));
+  write_u16_le(buf, uint16_t(name.size()));
+  write_u16_le(buf, 0u);
+  buf.insert(buf.end(), name.begin(), name.end());
+  buf.insert(buf.end(), payload.begin(), payload.end());
+  const uint32_t cd_off = uint32_t(buf.size());
+  write_u32_le(buf, 0x02014B50u);
+  write_u16_le(buf, 20u);
+  write_u16_le(buf, 20u);
+  write_u16_le(buf, 0u);
+  write_u16_le(buf, 0u);
+  write_u16_le(buf, 0u);
+  write_u16_le(buf, 0u);
+  write_u32_le(buf, crc);
+  write_u32_le(buf, uint32_t(payload.size()));
+  write_u32_le(buf, uint32_t(payload.size()));
+  write_u16_le(buf, uint16_t(name.size()));
+  write_u16_le(buf, 0u);
+  write_u16_le(buf, 0u);
+  write_u16_le(buf, 0u);
+  write_u16_le(buf, 0u);
+  write_u32_le(buf, 0u);
+  write_u32_le(buf, 0u);
+  buf.insert(buf.end(), name.begin(), name.end());
+  const uint32_t cd_sz = uint32_t(buf.size()) - cd_off;
+  write_u32_le(buf, 0x06054B50u);
+  write_u16_le(buf, 0u);
+  write_u16_le(buf, 0u);
+  write_u16_le(buf, 1u);
+  write_u16_le(buf, 1u);
+  write_u32_le(buf, cd_sz);
+  write_u32_le(buf, cd_off);
+  write_u16_le(buf, 0u);
+  return buf;
+}
+
+void test_fm4_audio_descriptor_profile_autodetect_and_vfs_zip() {
+  // 1. FM4 auto-detect beats LagunaSeca; FM3-only LagunaSeca still resolves fm3.
+  {
+    shift::vfs::VirtualFileSystem vfs;
+    auto mem = std::make_shared<shift::vfs::MemoryMount>("fm4_audio_detect");
+    mem->add_text("media/tracks/lagunaseca/bin.zip", "LS");
+    mem->add_text("media/tracks/alps/bin.zip", "ALPS");
+    vfs.mount(mem, shift::vfs::MountLayer::kBaseDisc, 0);
+    ShiftAudioMountDesc desc{};
+    check(shift::forzatech_audio::resolve_audio_game_id(vfs, desc) == "fm4",
+          "FM4 resolve_audio_game_id detects fm4 before lagunaseca");
+  }
+  {
+    shift::vfs::VirtualFileSystem vfs;
+    auto mem = std::make_shared<shift::vfs::MemoryMount>("fm3_audio_detect");
+    mem->add_text("media/tracks/lagunaseca/bin.zip", "LS");
+    vfs.mount(mem, shift::vfs::MountLayer::kBaseDisc, 0);
+    ShiftAudioMountDesc desc{};
+    check(shift::forzatech_audio::resolve_audio_game_id(vfs, desc) == "fm3",
+          "NC: FM3-only LagunaSeca audio VFS still resolves fm3");
+  }
+
+  // 2. FM4 AudioTitleDescriptor & retail AudioEngineConfig.xml gains.
+  const auto desc = audio::default_audio_title_descriptor("fm4");
+  check(desc.world_key == "BerneseAlps" && !desc.ambience_fev_names.empty(),
+        "FM4 AudioTitleDescriptor uses BerneseAlps");
+  bool has_vo_dlc = false;
+  for (const auto& f : desc.ambience_fev_names) {
+    if (f == "VO_DLC.fev") has_vo_dlc = true;
+  }
+  check(has_vo_dlc, "FM4 AudioTitleDescriptor includes VO_DLC.fev");
+  const auto prof = audio::audio_profile_for_game("fm4");
+  check(std::fabs(prof.engine_intake_gain - 0.60f) < 1e-4f && std::fabs(prof.gearbox_whine_gain - 0.60f) < 1e-4f &&
+            std::fabs(prof.tyre_screech_gain - 0.50f) < 1e-4f && std::fabs(prof.music_default_gain - 0.70f) < 1e-4f,
+        "FM4 audio_profile_for_game matches retail AudioEngineConfig.xml gains");
+
+  // 3. VFS-native mount_track_audio_zip works on in-memory VFS ZIP without resolve_host_path.
+  {
+    shift::vfs::VirtualFileSystem vfs;
+    auto mem = std::make_shared<shift::vfs::MemoryMount>("fm4_mem_zip");
+    mem->add_file("media/tracks/alps/bin.zip", make_store_zip_bytes("alps.fev", "FEV1_ALPS"));
+    vfs.mount(mem, shift::vfs::MountLayer::kBaseDisc, 0);
+    check(shift::forzatech_audio::mount_track_audio_zip(vfs, "Alps", 10),
+          "VFS-native mount_track_audio_zip opens in-memory VFS bin.zip without host path");
+    std::vector<uint8_t> fev_bytes;
+    check(vfs.read_file("media/audio/tracks/alps/alps.fev", fev_bytes, nullptr) &&
+              std::string(fev_bytes.begin(), fev_bytes.end()) == "FEV1_ALPS",
+          "VFS-native mount_track_audio_zip exposes alps.fev under media/audio/tracks/alps");
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -187,6 +308,7 @@ int main() {
   test_fm3_environment_layer_and_playlist_parsing();
   test_fh2_lst_radio_3_stations_silent_and_5_pa_feeds();
   test_disc2_loose_engine_and_harmonic_tuning_vfs();
+  test_fm4_audio_descriptor_profile_autodetect_and_vfs_zip();
   if (g_fail == 0) {
     std::printf("forzatech_audio_multititle_tests: ALL PASSED\n");
     return 0;

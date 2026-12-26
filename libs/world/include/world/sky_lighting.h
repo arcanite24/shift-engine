@@ -107,6 +107,7 @@ class MultiTodIblLightingModel final : public ISkyLightingModel {
   IblTodPreset preset_ = IblTodPreset::kNoon;
   std::string probe_vpath_;
   std::string name_;
+  CircuitTrackLighting settings_;
   float skybox_height_offset_ = 0.0f;
 };
 

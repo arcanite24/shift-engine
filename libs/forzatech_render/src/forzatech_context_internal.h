@@ -88,6 +88,9 @@ struct ShiftRenderContext {
   std::string fallback_car_media = "cor_corrado_95";
   std::string active_world_name = "colorado";
   std::string active_ribbon_name = "ribbon_00";
+  uint32_t active_tod_index = 0u;
+  uint32_t car_procedural_fallback_count = 0u;
+  uint64_t car_lru_tick = 0u;
   shift::forzatech_render::ForzaTechWorldLife world_life;
   shift::forzatech_render::ForzaTechShScenarios sh_scenarios;
   shift::forzatech_render::ForzaTechMotionSync motion_sync;
@@ -136,6 +139,7 @@ struct ShiftRenderContext {
     size_t asset_idx = SIZE_MAX;
   };
   std::unordered_map<std::string, size_t> car_asset_by_key;
+  std::unordered_map<std::string, uint64_t> car_asset_lru_tick;
   std::unordered_map<uint64_t, size_t> car_asset_by_stable_id;
   std::unordered_map<uint64_t, StableCarCacheEntry> car_asset_fast_cache;
   std::unordered_map<size_t, float> car_wheel_rad_by_asset;

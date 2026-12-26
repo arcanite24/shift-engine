@@ -35,9 +35,8 @@ std::string lower_ascii(std::string_view s) {
 
 uint32_t default_fev_version_for_profile(const AudioTitleProfile& profile) {
   const std::string id = lower_ascii(profile.game_id);
-  if (id == "fm3" || id == "fm4" || profile.uses_loose_xma_music) {
-    return LiveMultiTitleMixer::kFevVersionFm3;
-  }
+  if (id == "fm4") return LiveMultiTitleMixer::kFevVersionFh2;  // FM4 uses FEV1 0x4000 (verified 95/95 Disc 1 + DLC)
+  if (id == "fm3" || profile.uses_loose_xma_music) return LiveMultiTitleMixer::kFevVersionFm3;
   return LiveMultiTitleMixer::kFevVersionFh2;
 }
 

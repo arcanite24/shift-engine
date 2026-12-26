@@ -348,7 +348,7 @@ class StreamingZipArchive {
 // and loose files when present.
 bool mount_disc2_stfs_directory_or_iso(VirtualFileSystem& vfs, const std::filesystem::path& disc2_path,
                                        int priority = 0, size_t* out_packages_mounted = nullptr,
-                                       std::string* error = nullptr);
+                                       std::string* error = nullptr, uint32_t expected_title_id = 0u);
 
 const char* to_string(MountLayer layer);
 

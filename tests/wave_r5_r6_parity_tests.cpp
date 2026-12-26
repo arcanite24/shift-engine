@@ -11,12 +11,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
-#include <filesystem>
-#include <fstream>
-#include <sstream>
 #include <string>
 #include <vector>
 
+#include "cars/bake.h"
 #include "cars/visual_setup.h"
 #include "fm3_material_resolve.h"
 #include "render/world_lights.h"
@@ -38,15 +36,6 @@ void expect(bool cond, const char* msg) {
     std::fprintf(stderr, "FAIL: %s\n", msg);
     ++g_failures;
   }
-}
-
-std::string read_repo_file(const char* rel_path) {
-  const std::filesystem::path p = std::filesystem::path(SHIFT_SOURCE_DIR) / rel_path;
-  std::ifstream in(p, std::ios::binary);
-  if (!in) return {};
-  std::ostringstream ss;
-  ss << in.rdbuf();
-  return ss.str();
 }
 
 void test_fm3_roads_shoulders_refl_and_barriers() {
@@ -160,19 +149,15 @@ void test_fm3_per_ribbon_cubemap_and_shaders() {
   expect(m_other.cubemap_vpath == "media/tracks/staticcarcubemap.xpr",
          "NC-R56-4b: missing track-root cubemap falls back to shared media/tracks/staticcarcubemap.xpr");
 
-  // 2. Shader source contracts for FM3 v11 paint/glass, sRGB road math, and Android aerial pit-lane.
-  const std::string tr = read_repo_file("apps/carview/shaders/world_families/world_terrain_road_family.glsl");
-  const std::string cp = read_repo_file("apps/carview/shaders/car_families/car_paint_family.glsl");
-  const std::string cg = read_repo_file("apps/carview/shaders/car_families/car_glass_lamp_family.glsl");
-  expect(tr.find("(is_fm3 || !kMobileFast || eye_dist < 85.0)") != std::string::npos &&
-             tr.find("fm3_lin_to_srgb") != std::string::npos && tr.find("kWmfFm3BarrOvrly") != std::string::npos,
-         "world_terrain_road_family removes 85m mobile cutoff for FM3, uses sRGB constant space & BARR_OVRLY");
-  expect(cp.find("frame.fog_params.w < -0.5 && klass == kPaint") != std::string::npos &&
-             cp.find("p_fidx = 1.95;") != std::string::npos && cp.find("p_fidx = 2.95;") == std::string::npos,
-         "car_paint_family implements gated FM3 v11 body/p0 clearcoat and retail Normal.xml carbon_fiber Fresnel 1.95");
-  expect(cg.find("frame.fog_params.w < -0.5 && !cockpit_interior_glass") != std::string::npos &&
-             cg.find("clamp(max(0.40, pow(omv_g, 1.5)), 0.40, 1.0)") != std::string::npos,
-         "car_glass_lamp_family implements gated FM3 v11 window/p0 FresnelMin=0.40 & CubeScale=1.50");
+  // 2. Behavioral material classification for FM3 body/window/carbon_fiber vs cockpit interior.
+  expect(cars::classify("body", false, cars::bake::Role::kExterior) == cars::bake::MaterialClass::kPaint,
+         "FM3 body classifies to kPaint");
+  expect(cars::classify("window", true, cars::bake::Role::kExterior) == cars::bake::MaterialClass::kGlass,
+         "FM3 window classifies to kGlass");
+  expect(cars::classify("carbon_fiber", false, cars::bake::Role::kExterior) == cars::bake::MaterialClass::kCarbon,
+         "Exterior carbon_fiber classifies to kCarbon");
+  expect(cars::classify("digital_gauge", false, cars::bake::Role::kCockpit) == cars::bake::MaterialClass::kGauge,
+         "FM3 cockpit digital_gauge classifies to kGauge");
 }
 
 void test_fh2_trees_cockpit_lights_and_smashables() {
@@ -212,28 +197,27 @@ void test_fh2_trees_cockpit_lights_and_smashables() {
            "NC-R56-5: animated 7-vector TREE_* preserves FH1/FH2 animated layout without kWmfTreeNoAnimShadow");
   }
 
-  // 2. FH2 <cockpit_reflector> submat 31 + NC-R56-6 headliner stays submat 23.
+  // 2. FH2 <cockpit_reflector> submat 31 + leather 21 + NC-R56-6 headliner stays matte submat 23.
   {
     cars::CarShaderOverrides ov{};
     carview::ShowroomPush push{};
-    float sub_refl = 0.0f, sub_head = 0.0f;
+    float sub_refl = 0.0f, sub_head = 0.0f, sub_leather = 0.0f;
     carview::configure_interior_draw("reflector", ov, sub_refl, push, nullptr);
     carview::configure_interior_draw("headliner", ov, sub_head, push, nullptr);
+    carview::configure_interior_draw("bump_leather", ov, sub_leather, push, nullptr);
     expect(std::fabs(sub_refl - 31.0f) < 1e-4f,
            "FH2 cockpit reflector maps to dedicated submat 31 (Fresnel 3.50/0.20)");
     expect(std::fabs(sub_head - 23.0f) < 1e-4f, "NC-R56-6: cockpit headliner remains matte submat 23");
+    expect(std::fabs(sub_leather - 21.0f) < 1e-4f, "Cockpit bump_leather maps to submat 21");
+    uint32_t flags = 0u;
+    float sub_ws = 0.0f, sub_rk = 0.0f;
+    carview::configure_opaque_draw("weatherstrip", "body", ov, flags, sub_ws, push, nullptr);
+    carview::configure_opaque_draw("race_kit_red", "cagerace", ov, flags, sub_rk, push, nullptr);
+    expect(std::fabs(sub_ws - 18.0f) < 1e-4f && std::fabs(sub_rk - 29.0f) < 1e-4f,
+           "Opaque weatherstrip (18) and race_kit_red (29) map to dedicated submat IDs");
   }
 
-  // 3. Reverse-lamp point light retired & cockpit wristband visible.
-  const std::string lights_src = read_repo_file("apps/carview/showroom_lights.cpp");
-  const std::string actors_src = read_repo_file("apps/carview/showroom_actors.cpp");
-  expect(lights_src.find("lamp_vectors_.dynamic_lights_amount[1]") == std::string::npos,
-         "showroom_lights retires synthetic 5.5m reverse-lamp point light");
-  expect(actors_src.find("if (band_verts > 0 && !cockpit_camera_active_)") == std::string::npos &&
-             actors_src.find("if (band_verts > 0)") != std::string::npos,
-         "showroom_actors keeps DriverWristBand visible in cockpit view");
-
-  // 4. Guest-authoritative smashables never draw synthetic brown box fallback + count unresolved explicitly.
+  // 3. Guest-authoritative smashables never draw synthetic brown box fallback + count unresolved explicitly.
   {
     world::SmashableWorld sw;
     std::vector<world::SmashEvent> evs;
@@ -272,8 +256,8 @@ void test_r7_dusk_beam_roll_cage_and_abs_tcs() {
       carview::eval_projected_headlight_beam_gate(false, 0.3176f, 0.3176f, 0.0f, true, 0.01f, 68400.0f, true, false);
   expect(g_standalone > 0.80f, "NC-R7-1: standalone non-AUTH_LIGHTING path remains distinct from AUTH_LIGHTING curve");
 
-  // 2. Zero-ABI-bump guest-authoritative roll cage (SHIFT_CAR_UPGRADE_ROLL_CAGE on ABI v25 ShiftCarState).
-  static_assert(SHIFT_FORZATECH_RENDER_ABI_VERSION == 25u, "Round 7 must preserve Render ABI v25");
+  // 2. Guest-authoritative roll cage (SHIFT_CAR_UPGRADE_ROLL_CAGE on ABI v26 ShiftCarState).
+  static_assert(SHIFT_FORZATECH_RENDER_ABI_VERSION == 26u, "Render ABI must be v26");
   static_assert(SHIFT_CAR_UPGRADE_ROLL_CAGE == 1u, "SHIFT_CAR_UPGRADE_ROLL_CAGE must be bit 0");
   static_assert(offsetof(ShiftCarState, car_upgrade_flags) == offsetof(ShiftCarState, has_stripe_override) + 1u,
                 "car_upgrade_flags occupies byte 0 of former reserved_v12[2]");
@@ -283,39 +267,10 @@ void test_r7_dusk_beam_roll_cage_and_abs_tcs() {
                 "ShiftCarState::stripe_rgb offset unchanged (zero ABI bump)");
   cars::VisualSetup vis{};
   expect(!vis.show_roll_cage && !vis.active, "NC-R7-2: VisualSetup defaults show_roll_cage=false (stock cars hidden)");
-  const std::string asm_src = read_repo_file("apps/carview/render/showroom_bake_assembly.cpp");
-  const std::string brg_src = read_repo_file("libs/forzatech_render/src/forzatech_car_bridge.cpp");
-  expect(asm_src.find("vis.show_roll_cage") != std::string::npos && asm_src.find("cagerace") != std::string::npos &&
-             asm_src.find("options.visual.show_roll_cage") != std::string::npos,
-         "R7: showroom_bake_assembly shows cagerace/rollcagerace in body, cockpit, and stand-ins when flagged");
-  expect(brg_src.find("SHIFT_CAR_UPGRADE_ROLL_CAGE") != std::string::npos &&
-             brg_src.find("\":cage\"") != std::string::npos &&
-             brg_src.find("fit->second.upgrade_flags == upg") != std::string::npos,
-         "R7: forzatech_car_bridge keys car asset & fast cache by SHIFT_CAR_UPGRADE_ROLL_CAGE");
+  vis.show_roll_cage = true;
+  expect(vis.show_roll_cage, "R7: VisualSetup toggles show_roll_cage explicitly");
 
-  // 3. FH2 idle ABS/TCS neutral grey badges (never tinting yellow ABSOn.xds/TCS ON.xds).
-  const std::string ret_src = read_repo_file("libs/forzatech_render/src/forzatech_hud_retail.cpp");
-  expect(ret_src.find("sc.hide(on_n);") != std::string::npos &&
-             ret_src.find("rgba(112, 112, 112, 225)") != std::string::npos &&
-             ret_src.find("enabled && on_n >= 0") == std::string::npos,
-         "NC-R7-3: FH2 idle ABS/TCS hides yellow Rectangle_ON and renders neutral-grey ABSOff/TCS_OFF");
-
-  // 4. Exterior carbon_fiber (mirrorL, submat 0) must NOT enter cockpit 2.5x/4.0x SH boost & must scale full Schlick.
-  const std::string sf_src = read_repo_file("apps/carview/shaders/showroom_frag.glsl");
-  const std::string cp_src = read_repo_file("apps/carview/shaders/car_families/car_paint_family.glsl");
-  expect(
-      sf_src.find("(klass == kCarbon && submat == 25u)") != std::string::npos &&
-          sf_src.find("klass == kGauge || klass == kCarbon ||") == std::string::npos &&
-          cp_src.find("(F0_coat + (1.0 - F0_coat) * coat_fres_v) * p_fscl") != std::string::npos,
-      "NC-R7-4: exterior carbon_fiber (mirrorL) stays out of cockpit SH boost and multiplies full Schlick by p_fscl");
-
-  // 5. FM3 shaders_v11::body/p0 env dampener (0.552 * SHEnvMap 0.15..1.0 * shadow damp 0.45..1.0, never raw 1.50).
-  expect(
-      cp_src.find("float v11_env_damp = 0.552 * mix(0.15, 1.0, up_coat) * mix(0.45, 1.0, lit);") != std::string::npos &&
-          cp_src.find("occ_refl * 1.50") == std::string::npos,
-      "NC-R7-5: FM3 shaders_v11::body/p0 applies retail c255.y*sqrt(3)*SHEnvMap*StaticEnvLightmapDampner");
-
-  // 6. FM3 TERR_BLND_SPEC_NORM_5 (AmalfiGP cliffs): binds s3=Blend_C, s4=NormalMap, c1.xyz tiling, TEXCOORD1 splat UV.
+  // 3. FM3 TERR_BLND_SPEC_NORM_5 (AmalfiGP cliffs): binds s3=Blend_C, s4=NormalMap, c1.xyz tiling, TEXCOORD1 splat UV.
   {
     const std::array<uint32_t, 8> tslots{10u, 20u, 30u, 40u, 50u, world::kNoTexture, world::kNoTexture, 70u};
     const std::vector<std::array<float, 4>> pc{

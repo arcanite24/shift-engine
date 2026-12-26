@@ -40,6 +40,7 @@ typedef struct ShiftRenderDebugStats {
   uint32_t world_tex_count;
   uint32_t upload_queue;
   uint32_t loaded_cars;
+  uint32_t car_procedural_fallbacks;  // Non-zero means silent fallback box triggered (ABI v26+).
   uint32_t live_particles;
   uint32_t skid_segments;
   uint32_t crowd_spectators;

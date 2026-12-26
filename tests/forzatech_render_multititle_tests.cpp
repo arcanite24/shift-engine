@@ -16,7 +16,10 @@
 #include "forzatech_title_profile.h"
 #include "shift/core/io_utils.h"
 #include "shift/forzatech_render_api.h"
+#include "shift/forzatech_render_stats.h"
+#include "shift/vfs/title_update_mount.h"
 #include "shift/vfs/vfs.h"
+#include "world/fm4_circuit_manifest.h"
 #include "world/tod.h"
 #include "world/tod_posteffects.h"
 
@@ -118,7 +121,7 @@ bool write_store_zip(const std::filesystem::path& path,
 }
 
 void test_abi_v24_and_title_profiles() {
-  static_assert(SHIFT_FORZATECH_RENDER_ABI_VERSION == 25u, "Render ABI must be v25");
+  static_assert(SHIFT_FORZATECH_RENDER_ABI_VERSION == 26u, "Render ABI must be v26");
   static_assert(SHIFT_FRAME_FLAG_AUTH_DIGITAL_GAUGES == (1u << 7), "Digital gauge flag bit");
   static_assert(SHIFT_TITLE_AUTO == 0 && SHIFT_TITLE_FH1 == 1 && SHIFT_TITLE_FH2 == 2 && SHIFT_TITLE_FM3 == 3 &&
                     SHIFT_TITLE_FM4 == 4,
@@ -461,6 +464,132 @@ void test_wave2_shader_and_cockpit_contracts() {
         "forzatech_race_helpers.cpp syncs AUTH_WORLD_OIDS + hash BEFORE kCircuit early return");
 }
 
+void test_fm4_abi_v26_manifest_and_lighting() {
+  // 1. ABI v26 struct fields & diagnostic counter.
+  ShiftContentMountDesc mount{};
+  mount.title_id = SHIFT_TITLE_FM4;
+  mount.tod_index = 2u;
+  ShiftCarState car{};
+  car.bone_offset = 16u;
+  car.bone_count = 64u;
+  ShiftCircuitHudExt hud{};
+  hud.challenge_mode = 2u;
+  hud.rival_gap_s = -0.42f;
+  hud.challenge_score = 3500u;
+  hud.pins_knocked = 12u;
+  hud.pins_total = 30u;
+  ShiftFrameDesc frame{};
+  frame.tod_index = 2u;
+  frame.circuit_hud_ext = &hud;
+  ShiftRenderDebugStats dbg{};
+  dbg.car_procedural_fallbacks = 0u;
+  check(mount.tod_index == 2u && car.bone_offset == 16u && car.bone_count == 64u && frame.tod_index == 2u &&
+            hud.challenge_mode == 2u && hud.pins_knocked == 12u && dbg.car_procedural_fallbacks == 0u,
+        "FM4 ABI v26 fields & car_procedural_fallbacks compile cleanly");
+
+  // 2. FM4 auto-detect MUST win strictly BEFORE LagunaSeca (shared between FM3 and FM4).
+  {
+    shift::vfs::VirtualFileSystem vfs;
+    auto mem = std::make_shared<shift::vfs::MemoryMount>("fm4_detect");
+    mem->add_text("media/tracks/lagunaseca/bin.zip", "FM4_SHARED_LS");
+    mem->add_text("media/tracks/alps/bin.zip", "FM4_ALPS");
+    vfs.mount(mem, shift::vfs::MountLayer::kBaseDisc, 0);
+    check(shift::forzatech_render::resolve_game_id(vfs, nullptr, nullptr) == "fm4",
+          "FM4 auto-detect resolves fm4 before lagunaseca");
+    check(shift::forzatech_render::resolve_title_id(vfs, SHIFT_TITLE_AUTO, nullptr, nullptr) == SHIFT_TITLE_FM4,
+          "FM4 resolve_title_id(AUTO) resolves SHIFT_TITLE_FM4");
+  }
+  {
+    shift::vfs::VirtualFileSystem vfs;
+    auto mem = std::make_shared<shift::vfs::MemoryMount>("fm3_detect");
+    mem->add_text("media/tracks/lagunaseca/bin.zip", "FM3_LS");
+    vfs.mount(mem, shift::vfs::MountLayer::kBaseDisc, 0);
+    check(shift::forzatech_render::resolve_game_id(vfs, nullptr, nullptr) == "fm3",
+          "NC: FM3-only LagunaSeca VFS still resolves fm3");
+  }
+
+  // 3. FM4 manifest: reverse ribbon, _track_ crowd infix, .pvspatch, patch_bin/, *.sh, Multi-TOD.
+  {
+    const auto m = world::make_fm4_circuit_manifest("PhysicsTrack", "Ribbon_07_R", 1u);
+    check(m.game_id == "fm4" && m.pvs_vpath == "media/tracks/physicstrack/ribbon_07_r/physicstrack_07_r.pvs" &&
+              m.crowd_vpath == "media/tracks/physicstrack/ribbon_07_r/physicstrack_track_07_r.crowd" &&
+              m.pvs_patch_vpath == "media/tracks/physicstrack/ribbon_07_r/physicstrack_07_r.pvspatch" &&
+              m.sh_probe_vpath == "media/tracks/physicstrack/physicstrack_ribbon07.sh" &&
+              m.patch_bin_prefix == "media/tracks/physicstrack/patch_bin" && m.tod_index == 1u,
+          "FM4 manifest supports reverse Ribbon_07_R, _track_ crowd, pvspatch, sh_probe, patch_bin, tod_index");
+    bool is_show = false;
+    const auto alps = shift::forzatech_render::select_world_manifest("fm4", "BerneseAlps", is_show, 0u);
+    check(!is_show && alps.bin_zip_vpath == "media/tracks/alps/bin.zip",
+          "FM4 select_world_manifest maps BerneseAlps -> Alps");
+  }
+
+  // 4. FM4 guest AUTH_LIGHTING preserves exponential-2 fog (fog_linear_mode == false) + negative control.
+  {
+    ShiftAuthLightingState src{};
+    src.valid = 1u;
+    src.sun_dir[0] = 0.4f;
+    src.sun_dir[1] = 0.8f;
+    src.sun_dir[2] = 0.4f;
+    src.sun_color[0] = src.sun_color[1] = src.sun_color[2] = 1.2f;
+    src.fog_consts[0] = 40.0f;
+    src.fog_consts[3] = 0.00025f;
+    src.fog_color[0] = 0.5f;
+    src.fog_color[1] = 0.6f;
+    src.fog_color[2] = 0.7f;
+    world::SkyLightingSample sky{};
+    world::TodState tod{};
+    check(shift::forzatech_render::apply_fm4_guest_auth_lighting(src, sky, nullptr, tod) && tod.auth_lighting_active &&
+              !tod.fog_linear_mode && std::fabs(tod.fog_start - 40.0f) < 1e-4f &&
+              std::fabs(tod.fog_density - 0.025f) < 1e-5f,
+          "FM4 apply_fm4_guest_auth_lighting preserves exponential-2 fog (fog_linear_mode=false)");
+    src.sun_color[1] = std::nanf("");
+    check(!shift::forzatech_render::apply_fm4_guest_auth_lighting(src, sky, nullptr, tod) && !tod.auth_lighting_active,
+          "NC: FM4 apply_fm4_guest_auth_lighting rejects NaN sun_color");
+  }
+}
+
+void test_fm4_vfs_tu_and_porsche_mount() {
+  namespace fs = std::filesystem;
+  std::error_code ec;
+  const fs::path tmp = fs::temp_directory_path(ec) / "shift_fm4_vfs_tu_porsche_test";
+  fs::remove_all(tmp, ec);
+  const fs::path tu_dir = tmp / "tu4";
+  const fs::path dlc_dir = tmp / "porsche" / "Media" / "DLCZips";
+  fs::create_directories(tu_dir / "disc001" / "Media" / "tracks" / "LeMans", ec);
+  fs::create_directories(dlc_dir / "UI_pri_25034", ec);
+  const std::string tu_xml =
+      "<tumount><looseZip Name=\"Media\\tracks\\LeMans\\patch_bin.zip\" "
+      "Mount=\"game:\\Media\\tracks\\LeMans\\patch_bin\\\" /></tumount>";
+  check(write_store_zip(tu_dir / "disc001" / "media.zip", {{"tu_mount.xml", tu_xml}}), "write FM4 TU media.zip");
+  check(write_store_zip(tu_dir / "disc001" / "Media" / "tracks" / "LeMans" / "patch_bin.zip",
+                        {{"lemans_patch_01.rmb.bin", "PATCH_RMB"}}),
+        "write FM4 TU patch_bin.zip");
+  {
+    std::ofstream z(dlc_dir / "zipmount.xml", std::ios::binary);
+    z << "<zipmount><zip Name=\"UI_pri_25034\" Mount=\"game:\\Media\\audio\\UI\\\" /></zipmount>\n";
+    std::ofstream f(dlc_dir / "UI_pri_25034" / "UI_Porsche.fev", std::ios::binary);
+    f << "FEV_PORSCHE";
+  }
+  shift::vfs::VirtualFileSystem vfs;
+  shift::vfs::TitleUpdateMountStats tu_stats{};
+  check(shift::vfs::mount_title_update_path(vfs, tu_dir, tu_stats, 30, nullptr),
+        "mount FM4 TU directory with disc001/media.zip + tu_mount.xml");
+  std::vector<uint8_t> patch_bytes;
+  check(vfs.read_file("media/tracks/lemans/patch_bin/lemans_patch_01.rmb.bin", patch_bytes, nullptr) &&
+            std::string(patch_bytes.begin(), patch_bytes.end()) == "PATCH_RMB",
+        "FM4 tu_mount.xml <looseZip> mounts patch_bin.zip at media/tracks/lemans/patch_bin");
+  check(!vfs.exists("lemans_patch_01.rmb.bin"), "NC: FM4 patch_bin.zip does NOT leak to VFS root");
+  size_t pkgs = 0u;
+  check(shift::vfs::mount_disc2_stfs_directory_or_iso(vfs, tmp / "porsche", shift::vfs::MountPriority::kDisc2, &pkgs,
+                                                      nullptr),
+        "mount Porsche loose-dir zipmount.xml");
+  std::vector<uint8_t> ui_bytes;
+  check(vfs.read_file("media/audio/ui/ui_porsche.fev", ui_bytes, nullptr) &&
+            std::string(ui_bytes.begin(), ui_bytes.end()) == "FEV_PORSCHE",
+        "FM4 Porsche loose-dir zipmount.xml resolves UI_pri_25034 without .zip suffix");
+  fs::remove_all(tmp, ec);
+}
+
 }  // namespace
 
 int main() {
@@ -470,6 +599,8 @@ int main() {
   test_zero_raw_game_root_host_fs_bypasses();
   test_circuit_auth_lighting_and_negative_controls();
   test_wave2_shader_and_cockpit_contracts();
+  test_fm4_abi_v26_manifest_and_lighting();
+  test_fm4_vfs_tu_and_porsche_mount();
   if (g_fail == 0) {
     std::printf("forzatech_render_multititle_tests: ALL PASSED\n");
     return 0;

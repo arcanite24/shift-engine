@@ -206,9 +206,18 @@ MultiTodIblLightingModel::MultiTodIblLightingModel(IblTodPreset preset, std::str
     : preset_(preset),
       probe_vpath_(std::move(probe_vpath)),
       name_(std::string("MultiTodIbl(") + ibl_tod_preset_name(preset) + ")"),
-      skybox_height_offset_((track_settings && track_settings->parsed) ? track_settings->skybox_height_offset : 0.0f) {}
+      settings_(track_settings ? *track_settings : CircuitTrackLighting{}),
+      skybox_height_offset_(settings_.parsed ? settings_.skybox_height_offset : 0.0f) {}
 
 SkyLightingSample MultiTodIblLightingModel::evaluate(float /*hour_of_day*/) const {
+  if (settings_.parsed) {
+    // Retail FM4 Multi-TOD uses discrete per-TOD TrackSettings*.xml + staticCarCubemap*.xpr:
+    // derive directly from parsed XML with zero synthetic RGB fallbacks.
+    BakedTrackLightingModel baked(settings_, probe_vpath_);
+    SkyLightingSample s = baked.evaluate(12.0f);
+    s.kind = SkyLightingKind::kMultiTodIbl;
+    return s;
+  }
   SkyLightingSample s{};
   s.kind = SkyLightingKind::kMultiTodIbl;
   s.cubemap_vpath = probe_vpath_;
