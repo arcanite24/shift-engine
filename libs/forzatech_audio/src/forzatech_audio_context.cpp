@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "audio/audio_title_descriptor.h"
+#include "audio/fm4_audio_contract.h"
 #include "audio/fmod_session_engine.h"
 #include "forzatech_audio_mount.h"
 #include "shift/core/string_utils.h"
@@ -48,6 +49,7 @@ struct ShiftAudioContext {
   std::atomic<bool> ready{false};
   std::atomic<uint64_t> rendered_blocks{0};
   std::vector<audio::OtherCarAudio> other_scratch;
+  std::string game_id;
   std::string current_car;
   int32_t next_track_zip_pri = -30;
   double last_tod_hour = -1.0;
@@ -111,6 +113,7 @@ SHIFT_AUDIO_API int32_t shift_audio_mount_and_open(ShiftAudioContext* ctx, const
     return -2;
   }
   const std::string gid = shift::forzatech_audio::resolve_audio_game_id(ctx->vfs, *desc);
+  ctx->game_id = gid;
   audio::AudioTitleDescriptor adesc = audio::default_audio_title_descriptor(gid);
   if (desc->world_name && *desc->world_name) {
     adesc.world_key = shift::core::lower_ascii(desc->world_name);
@@ -474,7 +477,17 @@ SHIFT_AUDIO_API void shift_audio_sync_auth_mix(ShiftAudioContext* ctx, const Shi
   }
   const size_t n_cats = std::min<size_t>(mix->category_count ? mix->category_count : SHIFT_AUDIO_CATEGORY_COUNT,
                                          SHIFT_AUDIO_MAX_CATEGORIES);
-  ae.set_auth_category_gains(mix->category_gains, n_cats);
+  if (ctx->game_id == "fm4" &&
+      (n_cats == audio::kFm4AudioCategoryCount || n_cats == audio::kFm4AudioCategoryCount + 1u)) {
+    const float vo_duck =
+        (n_cats > audio::kFm4AudioCategoryCount) ? mix->category_gains[audio::kFm4AudioCategoryCount] : 1.0f;
+    std::array<float, audio::kCategories> mapped{};
+    audio::map_fm4_auth_category_gains(std::span<const float>(mix->category_gains, audio::kFm4AudioCategoryCount),
+                                       vo_duck, mapped);
+    ae.set_auth_category_gains(mapped.data(), mapped.size());
+  } else {
+    ae.set_auth_category_gains(mix->category_gains, n_cats);
+  }
   const int32_t dsp = (mix->car_dsp_mode <= 3u) ? int32_t(mix->car_dsp_mode) : 0;
   if (dsp != ctx->last_auth_dsp_mode) {
     ctx->last_auth_dsp_mode = dsp;

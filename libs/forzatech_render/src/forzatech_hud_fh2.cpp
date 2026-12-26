@@ -102,6 +102,7 @@ void draw_fh2_horizon_ext(RetailHudAssetHost& retail, carview::ui::List& list, c
 
 class Fh2HudBackend final : public IForzaTechHudBackend {
  public:
+  std::string_view backend_id() const override { return "fh2"; }
   bool uses_async_minimap() const override { return true; }
   bool uses_horizon_skill_chain() const override { return true; }
 

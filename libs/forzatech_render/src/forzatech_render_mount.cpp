@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "forzatech360/layout.h"
+#include "render/mobile_circuit_budget.h"
 #include "render/scene_host.h"
 #include "render/scene_host_visual.h"
 #include "render/showroom_vfs_assets.h"
@@ -119,6 +120,17 @@ bool ShiftRenderContext::open_world_internal(const std::string& world_name, doub
   }
   (void)scene->upload_sky_dome(sky_sample, error);
   if (!static_preload_only || is_circuit) {
+#ifdef __ANDROID__
+    if (is_circuit) {
+      if (auto* sr = scene->showroom()) {
+        const bool low_mem = renderer.device_local_bytes() > 0u && renderer.device_local_bytes() < (4ULL << 30);
+        const auto mplan = carview::modern::plan_mobile_circuit_budget(renderer.device_local_bytes(), low_mem,
+                                                                       /*monolithic_circuit=*/true);
+        sr->set_world_texture_budget({mplan.texture_lru_bytes, mplan.texture_lru_count});
+        if (sr->texture_cap() == carview::modern::TextureCap::kFull) sr->set_texture_cap(mplan.texture_cap);
+      }
+    }
+#endif
     size_t wt = 0, wtex = 0;
     if (!scene->upload_world(*backend, mat_profile, nullptr, vfs, wt, wtex, error)) return false;
   }

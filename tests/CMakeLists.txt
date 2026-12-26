@@ -1731,6 +1731,68 @@ else()
 endif()
 add_test(NAME fm4_wave3_m4_m5_engine_tests COMMAND fm4_wave3_m4_m5_engine_tests)
 
+add_executable(fm4_hud_m6_engine_tests
+  fm4_hud_m6_engine_tests.cpp
+  ../libs/forzatech_render/src/forzatech_hud_auth.cpp
+  ../libs/forzatech_render/src/forzatech_hud_fh1.cpp
+  ../libs/forzatech_render/src/forzatech_hud_fh2.cpp
+  ../libs/forzatech_render/src/forzatech_hud_fm3.cpp
+  ../libs/forzatech_render/src/forzatech_hud_fm4.cpp
+  ../libs/forzatech_render/src/forzatech_hud_retail.cpp
+  ../libs/forzatech_render/src/forzatech_hud_retail_notifications.cpp
+  ../libs/forzatech_render/src/forzatech_hud_retail_overlays.cpp
+  ../libs/forzatech_render/src/forzatech_hud_nametags.cpp
+  ../libs/forzatech_render/src/forzatech_hud_popularity.cpp
+  ../libs/forzatech_render/src/forzatech_hud_popularity_math.cpp
+  ../apps/carview/ui.cpp
+  ../apps/carview/ui4_chrome.cpp
+  ../apps/carview/hud_scene.cpp
+  ../apps/carview/scene_screen.cpp
+  ../apps/carview/scene_timeline.cpp)
+target_compile_definitions(fm4_hud_m6_engine_tests PRIVATE
+  SHIFT_SOURCE_ROOT="${PROJECT_SOURCE_DIR}"
+  SHIFT_FORZATECH_RENDER_STATIC=1)
+target_include_directories(fm4_hud_m6_engine_tests PRIVATE
+  ../apps/carview
+  ../libs/forzatech_render/include
+  ../libs/forzatech_render/src)
+target_link_libraries(fm4_hud_m6_engine_tests PRIVATE
+  shift_cars shift_garage shift_world shift_audio shift_ui shift_race shift_freeroam shift_catalog shift_vfs shift_core fh1data)
+if(MSVC)
+  target_compile_options(fm4_hud_m6_engine_tests PRIVATE /W4)
+else()
+  target_compile_options(fm4_hud_m6_engine_tests PRIVATE -Wall -Wextra)
+endif()
+add_test(NAME fm4_hud_m6_engine_tests COMMAND fm4_hud_m6_engine_tests)
+
+add_executable(fm4_audio_m7_engine_tests fm4_audio_m7_engine_tests.cpp)
+target_compile_definitions(fm4_audio_m7_engine_tests PRIVATE
+  SHIFT_SOURCE_ROOT="${PROJECT_SOURCE_DIR}"
+  SHIFT_FORZATECH_AUDIO_STATIC=1)
+target_include_directories(fm4_audio_m7_engine_tests PRIVATE
+  ../libs/forzatech_audio/include
+  ../libs/forzatech_audio/src)
+target_link_libraries(fm4_audio_m7_engine_tests PRIVATE shift_audio shift_vfs shift_core fh1data)
+if(MSVC)
+  target_compile_options(fm4_audio_m7_engine_tests PRIVATE /W4)
+else()
+  target_compile_options(fm4_audio_m7_engine_tests PRIVATE -Wall -Wextra)
+endif()
+add_test(NAME fm4_audio_m7_engine_tests COMMAND fm4_audio_m7_engine_tests)
+
+add_executable(fm4_android_circuit_budget_tests
+  fm4_android_circuit_budget_tests.cpp
+  ../apps/carview/render/mobile_circuit_budget.cpp)
+target_compile_definitions(fm4_android_circuit_budget_tests PRIVATE SHIFT_SOURCE_ROOT="${PROJECT_SOURCE_DIR}")
+target_include_directories(fm4_android_circuit_budget_tests PRIVATE ../apps/carview)
+target_link_libraries(fm4_android_circuit_budget_tests PRIVATE shift_core)
+if(MSVC)
+  target_compile_options(fm4_android_circuit_budget_tests PRIVATE /W4)
+else()
+  target_compile_options(fm4_android_circuit_budget_tests PRIVATE -Wall -Wextra)
+endif()
+add_test(NAME fm4_android_circuit_budget_tests COMMAND fm4_android_circuit_budget_tests)
+
 add_executable(wave3_cockpit_vfs_l5_tests wave3_cockpit_vfs_l5_tests.cpp)
 target_include_directories(wave3_cockpit_vfs_l5_tests PRIVATE ../libs/world/src ../apps/carview)
 target_link_libraries(wave3_cockpit_vfs_l5_tests PRIVATE shift_cars shift_world shift_vfs shift_core fh1data)
@@ -1748,6 +1810,7 @@ add_executable(wave4_hud_audio_parity_tests wave4_hud_audio_parity_tests.cpp
   ../libs/forzatech_render/src/forzatech_hud_fh1.cpp
   ../libs/forzatech_render/src/forzatech_hud_fh2.cpp
   ../libs/forzatech_render/src/forzatech_hud_fm3.cpp
+  ../libs/forzatech_render/src/forzatech_hud_fm4.cpp
   ../libs/forzatech_render/src/forzatech_hud_retail.cpp
   ../libs/forzatech_render/src/forzatech_hud_retail_notifications.cpp
   ../libs/forzatech_render/src/forzatech_hud_retail_overlays.cpp
@@ -1805,6 +1868,7 @@ add_executable(wave_r2_2_3_4_parity_tests
                ../libs/forzatech_render/src/forzatech_hud_fh1.cpp
                ../libs/forzatech_render/src/forzatech_hud_fh2.cpp
                ../libs/forzatech_render/src/forzatech_hud_fm3.cpp
+               ../libs/forzatech_render/src/forzatech_hud_fm4.cpp
                ../libs/forzatech_render/src/forzatech_hud_retail.cpp
                ../libs/forzatech_render/src/forzatech_hud_retail_notifications.cpp
                ../libs/forzatech_render/src/forzatech_hud_retail_overlays.cpp

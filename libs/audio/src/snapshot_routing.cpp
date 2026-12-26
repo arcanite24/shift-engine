@@ -17,7 +17,11 @@ void RetailMixLevels::load(const std::filesystem::path& game_root) {
   opponent = float(config.number("gameOpponentEngine", opponent));
   tyre = float(config.number("gameTire", tyre));
   wind = float(config.number("gameCarWind", wind));
+  active_aero = float(config.number("gameActiveAero", active_aero));
   ambience = float(config.number("gameAmbient", ambience));
+  if (!config.has("gameAmbient") && config.has("gameAmbientStatic")) {
+    ambience = float(config.number("gameAmbientStatic", ambience));
+  }
   music = float(config.number("gameMusic", music));
   speech_music = float(config.number("musicModifierDuringSpeech", speech_music));
   speech_engine = float(config.number("engineModifierDuringSpeech", speech_engine));
@@ -52,6 +56,7 @@ void RetailMixLevels::load_for_title(const std::filesystem::path& game_root, std
     opponent = 1.0f;
     tyre = 1.0f;
     wind = 1.0f;
+    active_aero = 1.0f;
     ambience = 1.0f;
     ambience_dynamic = 1.0f;
     music = kMusicReference;

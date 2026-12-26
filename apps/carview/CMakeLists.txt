@@ -76,6 +76,7 @@ add_library(carview_render STATIC
   ui/ui4_director_host.cpp
   ui/ui4_texture_pool.cpp
   render/render_depth.cpp
+  render/mobile_circuit_budget.cpp
   render/scene_host.cpp
   render/scene_host_car_lru.cpp
   render/scene_host_guest_cloner.cpp

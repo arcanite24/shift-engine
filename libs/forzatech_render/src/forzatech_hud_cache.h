@@ -200,6 +200,27 @@ inline void hash_hud_arrays(HudFnv64& k, const ShiftDrivingHudState& h, const Sh
   }
 }
 
+inline void hash_circuit_hud_ext(HudFnv64& k, const ShiftCircuitHudExt& ext) {
+  k.mix(ext.fuel_fraction);
+  k.mix(ext.tyre_wear);
+  k.mix(ext.tyre_temp_c);
+  k.mix(ext.damage_zones);
+  k.mix(ext.clean_lap);
+  k.mix(ext.in_pit_lane);
+  k.mix(ext.sector_index);
+  k.mix(ext.digital_gauge_mode);
+  k.mix(ext.lap_split_delta_s);
+  k.mix(ext.best_lap_s);
+  k.mix(ext.last_lap_s);
+  k.mix(ext.rival_gap_s);
+  k.mix_cstr(ext.rival_name, sizeof(ext.rival_name));
+  k.mix(ext.challenge_score);
+  k.mix(ext.challenge_target);
+  k.mix(ext.pins_knocked);
+  k.mix(ext.pins_total);
+  k.mix(ext.challenge_mode);
+}
+
 inline uint64_t compute_hud_state_hash(const ShiftFrameDesc& frame, uint32_t target_w, uint32_t target_h,
                                        uint64_t minimap_upload_seq, uint64_t route_gen, float rpm_rate, float abs_flash,
                                        float tcs_flash, float stm_flash) {
@@ -207,6 +228,7 @@ inline uint64_t compute_hud_state_hash(const ShiftFrameDesc& frame, uint32_t tar
   k.mix(target_w);
   k.mix(target_h);
   k.mix(frame.frame_flags);
+  k.mix(frame.hud_only_diff_mode);
   k.mix(minimap_upload_seq);
   k.mix(route_gen);
   k.mix(rpm_rate);
@@ -217,6 +239,8 @@ inline uint64_t compute_hud_state_hash(const ShiftFrameDesc& frame, uint32_t tar
     hash_hud_telemetry(k, *frame.hud);
     hash_hud_arrays(k, *frame.hud, frame);
   }
+  k.mix(uint8_t(frame.circuit_hud_ext ? 1u : 0u));
+  if (frame.circuit_hud_ext) hash_circuit_hud_ext(k, *frame.circuit_hud_ext);
   return k.h;
 }
 

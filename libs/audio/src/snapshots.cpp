@@ -1,4 +1,5 @@
 #include "audio/snapshots.h"
+#include "audio/fm4_audio_contract.h"
 #include "audio/vfs_audio_bridge.h"
 
 #include <algorithm>
@@ -189,23 +190,9 @@ bool SnapshotMatrix::parse(std::string_view xml, std::string* error) {
 
   bool saw_rally = false;
   for (const auto& child : root.children) {
-    if (iequals(child.name, "DynamicsData")) {
-      if (const XmlNode* cd = child.child("CrashData")) {
-        dynamics_.crash_threshold_mph = float(cd->number("threshold", dynamics_.crash_threshold_mph));
-        dynamics_.crash_drop_mph = float(cd->number("drop", dynamics_.crash_drop_mph));
-      }
-      if (const XmlNode* ts = child.child("TopSpeedData")) {
-        dynamics_.top_speed_threshold = float(ts->number("threshold", dynamics_.top_speed_threshold));
-      }
-      if (const XmlNode* mh = child.child("MusicHighpass")) {
-        dynamics_.music_hp_fadein = float(mh->number("fadeinrate", dynamics_.music_hp_fadein));
-        dynamics_.music_hp_fadeout = float(mh->number("fadeoutrate", dynamics_.music_hp_fadeout));
-        dynamics_.music_hp_cutoff = float(mh->number("zonefilterlevel", dynamics_.music_hp_cutoff));
-      }
-      continue;
-    }
+    if (consume_snapshot_dynamics_node(child, dynamics_)) continue;
     SnapshotGroup g{};
-    if (!child.has("group") || !snapshot_group_from_name(child.attr("group"), g)) continue;
+    if (!resolve_snapshot_node_group(child, dynamics_, g)) continue;
     if (g == SnapshotGroup::kRallyCoDriver) has_rally_codriver_group_ = true;
     MixSnapshotDef def;
     def.name = child.name;
@@ -592,7 +579,8 @@ bool GlobalDspConfig::parse(std::string_view xml, std::string* error) {
     rewind.bandwidth = float(r->number("Bandwidth", 1.0));
     rewind.center = float(r->number("Center", 1000.0));
   }
-  if (const XmlNode* c = root.child("ThreeTwoOneDSPConfig")) {
+  if (const XmlNode* c =
+          root.child("ThreeTwoOneDSPConfig") ? root.child("ThreeTwoOneDSPConfig") : root.child("321DSPConfig")) {
     countdown.bypass = parse_bool_attr(*c, "Bypass", true);
     countdown.gain = float(c->number("Gain", 1.0));
     countdown.bandwidth = float(c->number("Bandwidth", 1.0));

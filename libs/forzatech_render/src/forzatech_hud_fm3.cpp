@@ -76,6 +76,29 @@ void draw_fm3_minimap_overlay(carview::ui::List& list, const ShiftDrivingHudStat
   }
   list.line(px0, py0, fx0, fy0, 3.8f * s, track_col);
 
+  // Draw compact player arrow BEFORE opponent dots so tight starting-grid AI blips remain clearly visible.
+  float plx = 0.0f, ply = 0.0f;
+  map_pt(hud.player_x, hud.player_z, plx, ply);
+  const float hd = hud.player_heading_rad;
+  const float fdx = -std::sin(hd), fdy = std::cos(hd);
+  const float rx = -fdy, ry = fdx;
+  const float len = 10.5f * s, wid = 5.8f * s;
+  const uint32_t green = rgba(30, 236, 30, 255);
+  for (int layer = 0; layer < 4; ++layer) {
+    const float frac = 1.0f - float(layer) * 0.25f;
+    const float tip_x = plx + fdx * (len * frac), tip_y = ply + fdy * (len * frac);
+    list.line(plx - fdx * (len * 0.55f * frac) - rx * (wid * frac),
+              ply - fdy * (len * 0.55f * frac) - ry * (wid * frac), tip_x, tip_y, 2.8f * s, green);
+    list.line(plx - fdx * (len * 0.55f * frac) + rx * (wid * frac),
+              ply - fdy * (len * 0.55f * frac) + ry * (wid * frac), tip_x, tip_y, 2.8f * s, green);
+  }
+
+  const uint32_t dot_outline = rgba(12, 14, 18, 235);
+  auto draw_ai_dot = [&](float dx, float dy, bool is_leader, uint32_t fill_col) {
+    const float r = (is_leader ? 3.8f : 3.0f) * s;
+    list.circle(dx, dy, r + 1.0f * s, dot_outline);
+    list.circle(dx, dy, r, fill_col);
+  };
   if (hud.blips && hud.blip_count > 0u) {
     const uint32_t bn = std::min(hud.blip_count, 32u);
     for (uint32_t i = 0; i < bn; ++i) {
@@ -83,8 +106,8 @@ void draw_fm3_minimap_overlay(carview::ui::List& list, const ShiftDrivingHudStat
       map_pt(hud.blips[i].world_x, hud.blips[i].world_z, dx, dy);
       const bool is_leader = (hud.blips[i].kind == 2u);
       const uint32_t col = is_leader ? rgba(255, 214, 48, 255)
-                                     : (hud.blips[i].color_rgba ? hud.blips[i].color_rgba : rgba(215, 218, 224, 235));
-      list.circle(dx, dy, (is_leader ? 3.5f : 2.5f) * s, col);
+                                     : (hud.blips[i].color_rgba ? hud.blips[i].color_rgba : rgba(224, 228, 234, 245));
+      draw_ai_dot(dx, dy, is_leader, col);
     }
   } else if (frame.cars && frame.car_count > 1u) {
     const uint32_t cn = std::min(frame.car_count, 16u);
@@ -92,25 +115,9 @@ void draw_fm3_minimap_overlay(carview::ui::List& list, const ShiftDrivingHudStat
       float dx = 0.0f, dy = 0.0f;
       map_pt(frame.cars[i].position[0], frame.cars[i].position[2], dx, dy);
       const bool is_leader = (i == 1u);
-      const uint32_t col = is_leader ? rgba(255, 214, 48, 255) : rgba(196, 200, 208, 235);
-      list.circle(dx, dy, (is_leader ? 3.2f : 2.4f) * s, col);
+      const uint32_t col = is_leader ? rgba(255, 214, 48, 255) : rgba(212, 216, 224, 245);
+      draw_ai_dot(dx, dy, is_leader, col);
     }
-  }
-
-  float plx = 0.0f, ply = 0.0f;
-  map_pt(hud.player_x, hud.player_z, plx, ply);
-  const float hd = hud.player_heading_rad;
-  const float fdx = -std::sin(hd), fdy = std::cos(hd);
-  const float rx = -fdy, ry = fdx;
-  const float len = 14.5f * s, wid = 8.0f * s;
-  const uint32_t green = rgba(30, 236, 30, 255);
-  for (int layer = 0; layer < 5; ++layer) {
-    const float frac = 1.0f - float(layer) * 0.20f;
-    const float tip_x = plx + fdx * (len * frac), tip_y = ply + fdy * (len * frac);
-    list.line(plx - fdx * (len * 0.55f * frac) - rx * (wid * frac),
-              ply - fdy * (len * 0.55f * frac) - ry * (wid * frac), tip_x, tip_y, 3.4f * s, green);
-    list.line(plx - fdx * (len * 0.55f * frac) + rx * (wid * frac),
-              ply - fdy * (len * 0.55f * frac) + ry * (wid * frac), tip_x, tip_y, 3.4f * s, green);
   }
 }
 
@@ -419,6 +426,7 @@ bool draw_fm3_retail_digital_gauge(carview::SceneScreen& sc, carview::ui::List& 
 
 class Fm3HudBackend final : public IForzaTechHudBackend {
  public:
+  std::string_view backend_id() const override { return "fm3"; }
   bool uses_async_minimap() const override { return false; }
   bool uses_horizon_skill_chain() const override { return false; }
 

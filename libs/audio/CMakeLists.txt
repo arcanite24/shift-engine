@@ -20,6 +20,7 @@ add_library(shift_audio STATIC
   src/snapshots.cpp
   src/snapshot_auth.cpp
   src/snapshot_routing.cpp
+  src/fm4_audio_contract.cpp
   src/pcm_tap_clock.cpp
   src/fev.cpp
   src/fh1_bank_catalog.cpp

@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 
+#include "audio/fm4_audio_contract.h"
 #include "shift/core/string_utils.h"
 #include "shift/vfs/title_update_mount.h"
 
@@ -89,11 +90,7 @@ class VfsZipAudioMount final : public shift::vfs::IMountSource {
 void mount_base_audio_archives(shift::vfs::VirtualFileSystem& vfs, const ShiftAudioMountDesc& desc,
                                std::string_view gid) {
   for (const char* vpath : {"media/media.zip", "media/audio.zip"}) {
-    if (auto host = vfs.resolve_host_path(vpath)) {
-      if (auto zm = shift::vfs::ZipArchiveMount::open(*host, nullptr)) {
-        vfs.mount(std::move(zm), shift::vfs::MountLayer::kBaseDisc, 1);
-      }
-    } else if (vfs.exists(vpath)) {
+    if (vfs.exists(vpath)) {
       if (auto vzm = VfsZipAudioMount::open(vfs, vpath)) {
         vfs.mount(std::move(vzm), shift::vfs::MountLayer::kBaseDisc, 1);
       }
@@ -104,7 +101,7 @@ void mount_base_audio_archives(shift::vfs::VirtualFileSystem& vfs, const ShiftAu
     if (mount_track_audio_zip(vfs, desc.world_name, pri)) pri -= 2;
   }
   if (gid == "fm4") {
-    for (const char* hs : {"homespace_alps", "topgearstudio"}) {
+    for (std::string_view hs : audio::fm4_homespace_studio_track_keys()) {
       if (mount_track_audio_zip(vfs, hs, pri)) pri -= 2;
     }
     return;
@@ -125,13 +122,6 @@ bool mount_track_audio_zip(shift::vfs::VirtualFileSystem& vfs, std::string_view 
   if (track.empty()) return false;
   if (track == "bernesealps") track = "alps";
   const std::string bin_vpath = "media/tracks/" + track + "/bin.zip";
-  if (auto host = vfs.resolve_host_path(bin_vpath)) {
-    if (auto zm = shift::vfs::ZipArchiveMount::open(*host, nullptr)) {
-      vfs.mount(zm, shift::vfs::MountLayer::kBaseDisc, sub_priority, "media/audio/ambience");
-      vfs.mount(std::move(zm), shift::vfs::MountLayer::kBaseDisc, sub_priority - 1, "media/audio/tracks/" + track);
-      return true;
-    }
-  }
   if (vfs.exists(bin_vpath)) {
     if (auto vzm = VfsZipAudioMount::open(vfs, bin_vpath)) {
       vfs.mount(vzm, shift::vfs::MountLayer::kBaseDisc, sub_priority, "media/audio/ambience");

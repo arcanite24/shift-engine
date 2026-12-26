@@ -21,6 +21,7 @@ add_library(shift_forzatech_render SHARED
   src/forzatech_hud_fh1.cpp
   src/forzatech_hud_fh2.cpp
   src/forzatech_hud_fm3.cpp
+  src/forzatech_hud_fm4.cpp
   src/forzatech_hud_retail.cpp
   src/forzatech_hud_nametags.cpp
   src/forzatech_hud_popularity_math.cpp
@@ -88,6 +89,7 @@ add_library(shift_forzatech_render SHARED
   "${_cv}/render/cockpit_gauge_quad.cpp"
   "${_cv}/render/color_grading.cpp"
   "${_cv}/render/render_depth.cpp"
+  "${_cv}/render/mobile_circuit_budget.cpp"
   "${_cv}/render/scene_host.cpp"
   "${_cv}/render/scene_host_car_lru.cpp"
   "${_cv}/render/scene_host_guest_cloner.cpp"

@@ -33,6 +33,7 @@ struct ForzaTechHudDrawContext {
 class IForzaTechHudBackend {
  public:
   virtual ~IForzaTechHudBackend() = default;
+  virtual std::string_view backend_id() const = 0;
   virtual bool uses_async_minimap() const = 0;
   virtual bool uses_horizon_skill_chain() const = 0;
   virtual void draw(const ShiftFrameDesc& frame, ForzaTechHudDrawContext& ctx) = 0;
@@ -41,6 +42,7 @@ class IForzaTechHudBackend {
 std::unique_ptr<IForzaTechHudBackend> create_fh1_hud_backend();
 std::unique_ptr<IForzaTechHudBackend> create_fh2_hud_backend();
 std::unique_ptr<IForzaTechHudBackend> create_fm3_hud_backend();
+std::unique_ptr<IForzaTechHudBackend> create_fm4_hud_backend();
 std::unique_ptr<IForzaTechHudBackend> create_hud_backend_for_game(std::string_view game_id);
 
 void draw_horizon_fallback_tachometer(carview::ui::List& list, const ShiftDrivingHudState& hud, float rpm_rate,

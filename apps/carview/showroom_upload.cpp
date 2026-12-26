@@ -5,6 +5,7 @@
 #include <cstring>
 #include <limits>
 #include <unordered_set>
+#include "render/mobile_circuit_budget.h"
 #include "render/particle_gpu_pool.h"
 #include "render/pgeo_tex_async.h"
 #include "render/showroom_driver_variants.h"
@@ -18,12 +19,7 @@ bool Showroom::upload(std::string& error) {
   modern::WorldMemoryBudget mem_budget =
       modern::choose_world_memory_budget(r_.device_local_bytes(), low_memory_mode_, reflection_rate_);
 #ifdef __ANDROID__
-  // Android shares unified RAM; cap arena/LRU below LMK while preserving 600+ active textures.
-  mem_budget.vertex_arena_bytes = std::min<uint64_t>(mem_budget.vertex_arena_bytes, low_memory_mode_ ? (64ULL << 20) : (96ULL << 20));
-  mem_budget.texture_lru_bytes = std::min<uint64_t>(mem_budget.texture_lru_bytes, low_memory_mode_ ? (96ULL << 20) : (160ULL << 20));
-  mem_budget.texture_lru_count = std::min<uint32_t>(mem_budget.texture_lru_count, low_memory_mode_ ? 1024u : 1536u);
-  mem_budget.dyn_env_size = low_memory_mode_ ? 64u : 128u;
-  mem_budget.dyn_env_mips = low_memory_mode_ ? 7u : 8u;
+  modern::apply_android_world_memory_budget(mem_budget, r_.device_local_bytes(), low_memory_mode_, true);
 #endif
   dyn_env_size_ = mem_budget.dyn_env_size;
   dyn_env_mips_ = std::min(mem_budget.dyn_env_mips, kDynEnvMips);

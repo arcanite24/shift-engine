@@ -33,6 +33,7 @@ uint32_t assist_color(bool enabled, bool active, float flash_timer) {
 
 class Fh1HudBackend final : public IForzaTechHudBackend {
  public:
+  std::string_view backend_id() const override { return "fh1"; }
   bool uses_async_minimap() const override { return true; }
   bool uses_horizon_skill_chain() const override { return true; }
 
@@ -218,7 +219,8 @@ std::unique_ptr<IForzaTechHudBackend> create_fh1_hud_backend() {
 
 std::unique_ptr<IForzaTechHudBackend> create_hud_backend_for_game(std::string_view game_id) {
   const std::string lo = shift::core::lower_ascii(game_id);
-  if (lo == "fm3" || lo == "fm4") return create_fm3_hud_backend();
+  if (lo == "fm4") return create_fm4_hud_backend();
+  if (lo == "fm3") return create_fm3_hud_backend();
   if (lo == "fh2") return create_fh2_hud_backend();
   return create_fh1_hud_backend();
 }

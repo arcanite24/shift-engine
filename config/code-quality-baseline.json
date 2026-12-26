@@ -274,8 +274,8 @@
       "max_nesting": 7
     },
     "apps/carview/showroom_upload.cpp": {
-      "max_loc": 1786,
-      "max_func_loc": 1091,
+      "max_loc": 1782,
+      "max_func_loc": 1086,
       "max_capture_lambda_loc": 194
     },
     "apps/carview/showroom_vfx.cpp": {
@@ -523,7 +523,7 @@
       "raw_new_delete": 5
     },
     "libs/audio/src/snapshots.cpp": {
-      "max_loc": 888,
+      "max_loc": 876,
       "max_nesting": 6
     },
     "libs/audio/src/vo_player.cpp": {
