@@ -131,7 +131,7 @@ void main() {
         eval_car_glass_material(s, flags, submat, draw_tint, t1, has_voxel_dmg_frag, kIsGlassAdd, early_mul_color);
 #endif
   } else if (kAllowOpaqueMats && klass == kLamp) {
-    eval_car_lamp_material(s, flags, draw_tint, t0, t1, has_voxel_dmg_frag, kIsInstPass);
+    eval_car_lamp_material(s, flags, submat, draw_tint, t0, t1, has_voxel_dmg_frag, kIsInstPass);
   } else if (kAllowOpaqueMats && (klass == kInterior || (kAllowFullSpecial && klass == kGauge))) {
     eval_car_cockpit_material(s, klass, flags, submat, draw_tint, t0, t1, kAllowFullSpecial);
   } else if (kAllowOpaqueMats && klass == kTyre) {
@@ -227,13 +227,19 @@ void main() {
       diffuse_light = eval_car_cockpit_diffuse_light(klass, submat, in_cockpit_interior, sun_col, sky_col, gnd_col,
                                                      hemi_col, ndl, lit, sh_t, car_ibl_amb, car_night_w, v_prt_sh.x);
     } else if (klass == kPaint) {
-      // Retail shaders_v16 Draw #1716/#1828/#1121 (Cases 1..5): L1 SH sun visibility (vc36 = 1.1816, 2.0449*sunDir)
-      // gated by c139/c140 smoothstep(0.20, 0.80, (prt_sun * c42).r) to threshold shadow-side L0 bleed & prevent
-      // low-sun paint blowout, plus PRT-occluded SH ambient.
-      float prt_sun = max((0.5908 + 0.5112 * dot(s.n, key)) * occlusion, 0.0);
-      vec3 raw_sun = sun_col * prt_sun;
-      float sun_gate = smoothstep(0.20, 0.80, raw_sun.r);
-      diffuse_light = raw_sun * (sun_gate * lit) + hemi_col * mix(0.20, 1.0, v_prt_sh.x);
+      if (car_is_fm3) {
+        // Retail FM3 shaders_v11::body/p0 ([47] PS cases 32..34): direct sun N.L * shadow + ambient SH hemisphere
+        // (zero FH1 shaders_v16 smoothstep(0.20, 0.80, raw_sun.r) threshold gate).
+        diffuse_light = sun_col * ndl * lit * occlusion + hemi_col * mix(0.20, 1.0, v_prt_sh.x);
+      } else {
+        // Retail shaders_v16 Draw #1716/#1828/#1121 (Cases 1..5): L1 SH sun visibility (vc36 = 1.1816, 2.0449*sunDir)
+        // gated by c139/c140 smoothstep(0.20, 0.80, (prt_sun * c42).r) to threshold shadow-side L0 bleed & prevent
+        // low-sun paint blowout, plus PRT-occluded SH ambient.
+        float prt_sun = max((0.5908 + 0.5112 * dot(s.n, key)) * occlusion, 0.0);
+        vec3 raw_sun = sun_col * prt_sun;
+        float sun_gate = smoothstep(0.20, 0.80, raw_sun.r);
+        diffuse_light = raw_sun * (sun_gate * lit) + hemi_col * mix(0.20, 1.0, v_prt_sh.x);
+      }
     } else {
       diffuse_light = sun_col * ndl * lit * mix(0.6, 1.0, occlusion) + hemi_col * occlusion;
     }
@@ -328,6 +334,27 @@ void main() {
   } else if (kAllowOpaqueMats && !(kMobileFast && kIsInstPass) && klass == kRim && (submat == 3u || submat == 13u)) {
     colour = eval_car_rotor_shading(s, flags, submat, h, T_frame, geom_spec_var, ndl, lit, occ_refl, diffuse_light,
                                     direct_col, dyn_spec_std, kIsInstPass);
+  } else if (kAllowOpaqueMats && frame.fog_params.w < -0.5 && klass == kOpaque && submat == 26u) {
+    // Retail FM3 shaders_v11::emblem/p0 ([105] PS) + Normal.xml: PaintScale=0.80, SpecularAmount=1.0,
+    // SpecularPower=75.0, FresnelMin=0.15..Max=1.0 pow 1.0, CubeScale=1.0, lerp(lit_base+spec, env_refl, fresnel).
+    float emb_fres = clamp(max(0.15, 1.0 - s.nv), 0.15, 1.0);
+    float emb_damp = (frame.shadow_far_bias.z > 0.5) ? 0.30 : 0.50;
+    vec3 emb_refl = env(s.r, 0.35) * frame.reflect_tint.rgb * mix(1.0 - emb_damp, 1.0, lit) * occlusion;
+    highp float emb_rdotl = clamp(dot(s.r, key), 0.0, 1.0);
+    highp float emb_p = spec_aa_power(75.0, geom_spec_var);
+    vec3 emb_lit =
+        s.base * 0.80 * diffuse_light + direct_col * float(safe_spec_pow(emb_rdotl, emb_p)) * ndl * lit + dyn_spec_std;
+    colour = mix(emb_lit, emb_refl, emb_fres) + s.emissive;
+  } else if (kAllowOpaqueMats && frame.fog_params.w < -0.5 && klass == kLamp && submat == 32u) {
+    // Retail FM3 shaders_v11::head_light/p0 ([90] PS) + Normal.xml: SpecularAmount=14.14, SpecularPower=80.0,
+    // FresnelMin=0.15..Max=1.0 pow 1.5, CubeScale=1.0, lerp(lightsSampler*diffuse + spec, env_refl, fresnel).
+    float hl_fres = clamp(max(0.15, pow(max(1.0 - s.nv, 0.0), 1.5)), 0.15, 1.0);
+    float hl_damp = (frame.shadow_far_bias.z > 0.5) ? 0.30 : 0.50;
+    vec3 hl_refl = env(s.r, 0.25) * frame.reflect_tint.rgb * mix(1.0 - hl_damp, 1.0, lit) * occlusion;
+    highp float hl_rdotl = clamp(dot(s.r, key), 0.0, 1.0);
+    highp float hl_p = spec_aa_power(80.0, geom_spec_var);
+    vec3 hl_spec = direct_col * (14.14 * float(safe_spec_pow(hl_rdotl, hl_p)) * lit) + dyn_spec_coat;
+    colour = mix(s.base * diffuse_light + hl_spec, hl_refl, hl_fres) + s.emissive;
   } else {
     mediump float omv_std = 1.0 - s.nv;
     mediump float omv_std2 = omv_std * omv_std;

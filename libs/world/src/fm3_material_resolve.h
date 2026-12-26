@@ -50,23 +50,39 @@ inline void apply_fm3_shldr_blend_uv_remap(const std::array<uint32_t, 8>& slot_t
 }
 
 inline void resolve_fm3_cubemap_vpath(const shift::vfs::VirtualFileSystem& vfs, WorldManifest& manifest) {
+  auto low = [](std::string_view s) {
+    std::string out(s);
+    for (char& c : out) {
+      if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
+    }
+    return out;
+  };
   if (!manifest.world_name.empty() && !manifest.ribbon_name.empty()) {
     const std::string rib =
-        "media/tracks/" + manifest.world_name + "/" + manifest.ribbon_name + "/staticcarcubemap.xpr";
+        "media/tracks/" + low(manifest.world_name) + "/" + low(manifest.ribbon_name) + "/staticcarcubemap.xpr";
     if (vfs.exists(rib)) {
       manifest.cubemap_vpath = rib;
       return;
     }
   }
-  if (!manifest.cubemap_vpath.empty() && !vfs.exists(manifest.cubemap_vpath) &&
-      vfs.exists("media/tracks/staticcarcubemap.xpr")) {
+  const std::string base_cm =
+      !manifest.cubemap_vpath.empty()
+          ? low(manifest.cubemap_vpath)
+          : (!manifest.world_name.empty() ? ("media/tracks/" + low(manifest.world_name) + "/staticcarcubemap.xpr")
+                                          : std::string());
+  if (!base_cm.empty() && vfs.exists(base_cm)) {
+    manifest.cubemap_vpath = base_cm;
+  } else if (vfs.exists("media/tracks/staticcarcubemap.xpr")) {
     manifest.cubemap_vpath = "media/tracks/staticcarcubemap.xpr";
   }
 }
 
-// Retail FM3 terr_blnd_spec_norm_5 & terr_blnduv2_spec_3 sample Blend_Value from TEXCOORD1 and Light_Map from TEXCOORD2.
+// Retail FM3 terr_blnd_spec_norm_5 / terr_blnduv2_spec_3 and FH2 H_VBLND3_112/122_*_SUMO sample
+// secondary detail / Blend_Value from TEXCOORD1 while keeping Light_Map / AO on TEXCOORD2.
 inline int resolve_fm3_uv1_slot(std::string_view norm_eff, uint32_t shader_flags, int lightmap_slot, int tc1, int tc2,
-                                int last_tc) {
+                                int last_tc, uint32_t shader_flags_hi = 0u) {
+  const bool sumo_detail_uv1 = (shader_flags_hi & (kWmfHiSumoLayerBUv1 | kWmfHiSumoLayerCUv1 | kWmfHiSumoModUv1)) != 0u;
+  if (sumo_detail_uv1 && tc1 >= 0) return 1;
   const bool terr_uv1_splat =
       ((shader_flags & (kWmfFm3TerrBlend | kWmfSplatGreen)) == (kWmfFm3TerrBlend | kWmfSplatGreen)) ||
       (norm_eff.find("BLNDUV2") != std::string_view::npos);

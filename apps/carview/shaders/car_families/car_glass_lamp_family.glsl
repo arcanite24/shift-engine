@@ -202,14 +202,15 @@ vec3 eval_car_glass_shading(inout CarSurface s, uint flags, uint submat, vec4 dr
 }
 #endif
 
-void eval_car_lamp_material(inout CarSurface s, uint flags, vec4 draw_tint, vec4 t0, vec4 t1,
+void eval_car_lamp_material(inout CarSurface s, uint flags, uint submat, vec4 draw_tint, vec4 t0, vec4 t1,
                             bool has_voxel_dmg_frag, bool kIsInstPass) {
   s.base = (flags & kFlagSlot1) != 0u ? t1.rgb : t0.rgb;
   bool lamp_emissive = (flags & kFlagLampEmissive) != 0u;
-  s.reflectivity = lamp_emissive ? 0.30 : 0.14;
-  s.gloss = lamp_emissive ? 0.85 : 0.62;
-  s.metal = lamp_emissive ? 0.50 : 0.35;
-  if (!lamp_emissive) s.base *= 0.78;
+  bool is_v11_headlight = (frame.fog_params.w < -0.5) && (submat == 32u);
+  s.reflectivity = lamp_emissive ? 0.30 : (is_v11_headlight ? 0.15 : 0.14);
+  s.gloss = lamp_emissive ? 0.85 : (is_v11_headlight ? 0.90 : 0.62);
+  s.metal = lamp_emissive ? 0.50 : (is_v11_headlight ? 0.0 : 0.35);
+  if (!lamp_emissive && !is_v11_headlight) s.base *= 0.78;
   float lamp_alive = 1.0;
   if (!kIsInstPass && (flags & kFlagInstanced) == 0u) {
     if (has_voxel_dmg_frag) {

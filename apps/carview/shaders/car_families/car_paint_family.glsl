@@ -304,18 +304,21 @@ vec3 eval_car_clearcoat_shading(inout CarSurface s, uint klass, uint flags, uint
           ? (mix(frame.ground_color.rgb, frame.sky_color.rgb, 0.35 + 0.65 * up_coat) * occ_refl * coat_env_scale)
           : (env(r_coat, coat_env_lod) * frame.reflect_tint.rgb * occ_refl * coat_env_scale);
   if (frame.fog_params.w < -0.5 && klass == kPaint && !s.is_factory_matte) {
-    // Retail FM3 shaders_v11::body/p0 ([47] PS case 14/19/20/32) + Metallic.xml / TrackSettings.xml:
-    // Fresnel = clamp(max(0.15, pow(1 - N.V, 1.5)), 0.15, 1.0) * (1 - lum * 0.20),
-    // env scale = CubeScale(1.50) * c255.y*sqrt(3)(0.368) * SHEnvMap(0.15..1.0) * shadow damp(0.45..1.0),
+    // Retail FM3 shaders_v11::body/p0 ([47] PS cases 10..20, 32..34) + Normal.xml/Metallic.xml + TrackSettings.xml:
+    // Fresnel = clamp(max(0.15, pow(1 - N.V, 1.5)), 0.15, 1.0) * (1 - lum * 0.20) with Rec.709 c255=(0.2125,0.7154,0.0721),
+    // SHEnvMap hemisphere = mix(SHEnvMapBottom=0.15, SHEnvMapTop=1.00, 0.5 + 0.5 * dot(N, up)) * PRT occlusion,
+    // env scale = CubeScale(1.50) * SHEnvMap * lerp(1.0, trackLightmap, DynamicEnvLightmapDampner=0.30 | Static=0.50),
     // PaintScale = 0.60 (metallic) / 0.80 (normal), dual-lobe R*L specular (1.40/75.0 + metallic 4.00/4.00).
-    float v11_lum = dot(s.base, vec3(0.2126, 0.7152, 0.0722));
+    float v11_lum = dot(s.base, vec3(0.2125, 0.7154, 0.0721));
     float v11_fres = clamp(max(0.15, pow(max(1.0 - nv_c, 0.0), 1.5)), 0.15, 1.0) *
                      clamp(1.0 - v11_lum * 0.20, 0.0, 1.0) * s.coat_mask;
-    float v11_env_damp = 0.552 * mix(0.15, 1.0, up_coat) * mix(0.45, 1.0, lit);
+    float v11_sh_env = mix(0.15, 1.0, clamp(0.5 + 0.5 * dot(n_coat, up), 0.0, 1.0)) * mix(0.35, 1.0, v_prt_sh.x);
+    float v11_lm_damp = (frame.shadow_far_bias.z > 0.5) ? 0.30 : 0.50;
+    float v11_env_scale = 1.50 * v11_sh_env * mix(1.0 - v11_lm_damp, 1.0, lit);
     float v11_lod = clamp(0.18 + float(geom_spec_var) * 10.0, 0.0, 5.5);
     vec3 v11_refl = (kMobileFast && is_inst && eye_dist > 75.0)
-                        ? (mix(frame.ground_color.rgb, frame.sky_color.rgb, 0.35 + 0.65 * up_coat) * occ_refl * v11_env_damp)
-                        : (env(r_coat, v11_lod) * frame.reflect_tint.rgb * occ_refl * v11_env_damp);
+                        ? (mix(frame.ground_color.rgb, frame.sky_color.rgb, 0.35 + 0.65 * up_coat) * v11_env_scale)
+                        : (env(r_coat, v11_lod) * frame.reflect_tint.rgb * v11_env_scale);
     float v11_ps = (s.paint_metallic > 0.01) ? 0.60 : 0.80;
     vec3 v11_base = s.base * v11_ps * diffuse_light;
     highp float v11_rdotl = clamp(dot(r_coat, key), 0.0, 1.0);

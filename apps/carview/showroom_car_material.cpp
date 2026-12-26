@@ -230,9 +230,10 @@ void configure_opaque_draw(std::string_view technique, std::string_view part_nam
     }
   } else if (technique == "black_glass") {
     submat_id = 30.0f;
-  } else if (technique == "undercarriage" || technique == "underbody" || technique == "chassis" ||
-             technique == "frame" || technique == "black" || technique == "black_noocclude" ||
-             technique == "black_no_env" || technique == "rubber_trim" || technique == "weatherstrip" ||
+  } else if (technique == "undercarriage" || technique == "underbody" || technique == "bottom" ||
+             technique == "bottom_2" || technique == "chassis" || technique == "frame" || technique == "black" ||
+             technique == "black_noocclude" || technique == "black_no_env" || technique == "rubber_trim" ||
+             technique == "rubber_trim_2" || technique == "weatherstrip" ||
              part_name_l.find("undercarriage") != std::string_view::npos ||
              part_name_l.find("underbody") != std::string_view::npos ||
              part_name_l.find("bumper_frame") != std::string_view::npos ||

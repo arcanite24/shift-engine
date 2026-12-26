@@ -12,6 +12,7 @@
 #include "cars/livery.h"
 #include "fh1data/carbin.h"
 #include "fh1data/xds.h"
+#include "fxobj_ctab_audit.h"
 #include "shift/core/string_utils.h"
 #include "shift/vfs/title_update_mount.h"
 #include "shift/vfs/vfs.h"
@@ -33,15 +34,18 @@ struct CarStaticAuditReport {
   size_t carbin_failures = 0;
   size_t bad_index_count = 0;
   size_t unresolved_materials = 0;
+  size_t unknown_techniques = 0;
+  size_t draw_list_coverage_fail = 0;
   size_t xds_checked = 0;
   size_t xds_failures = 0;
   size_t livery_masks_loaded = 0;
   std::set<std::string> techniques;
+  std::set<std::string> unknown_technique_names;
   std::vector<std::string> failures;
 
   bool ok() const {
-    return carbin_failures == 0u && bad_index_count == 0u && unresolved_materials == 0u && xds_failures == 0u &&
-           failures.empty();
+    return carbin_failures == 0u && bad_index_count == 0u && unresolved_materials == 0u && unknown_techniques == 0u &&
+           draw_list_coverage_fail == 0u && xds_failures == 0u && failures.empty();
   }
 };
 
@@ -49,10 +53,20 @@ bool is_known_car_technique(std::string_view tech) {
   if (tech.empty()) return false;
   const std::string lo = shift::core::lower_ascii(tech);
   const auto cls = cars::classify(lo, false, cars::bake::Role::kExterior);
-  return cls != cars::bake::MaterialClass::kOpaque || lo.find("cockpit") != std::string::npos ||
-         lo.find("plastic") != std::string::npos || lo.find("rubber") != std::string::npos ||
-         lo.find("metal") != std::string::npos || lo.find("leather") != std::string::npos ||
-         lo.find("badge") != std::string::npos || lo.find("grille") != std::string::npos;
+  if (cls != cars::bake::MaterialClass::kOpaque) return true;
+  static constexpr const char* kKnownOpaqueTokens[] = {
+      "cockpit", "plastic", "rubber", "metal",    "leather", "badge",   "grille",  "grill",   "carpet",  "fabric",
+      "suede",   "wood",    "chrome", "matte",    "tire",    "tyre",    "brake",   "rotor",   "caliper", "rim",
+      "wheel",   "emblem",  "decal",  "mirror",   "gauge",   "dash",    "seat",    "belt",    "stitch",  "carbon",
+      "kevlar",  "alu",     "steel",  "iron",     "mesh",    "vent",    "head",    "tail",    "lamp",    "light",
+      "lens",    "glass",   "shadow", "under",    "engine",  "exhaust", "muffler", "pipe",    "vinyl",   "paint",
+      "body",    "bumper",  "trim",   "interior", "chassis", "floor",   "plate",   "license", "roll",    "cage",
+      "frame",   "spring",  "shock",  "strut",
+  };
+  for (const char* tok : kKnownOpaqueTokens) {
+    if (lo.find(tok) != std::string::npos) return true;
+  }
+  return false;
 }
 
 void audit_carbin_bytes(std::span<const uint8_t> bytes, std::string_view car_name, std::string_view member_name,
@@ -61,7 +75,7 @@ void audit_carbin_bytes(std::span<const uint8_t> bytes, std::string_view car_nam
   std::string err;
   if (!fh1::parse_carbin(bytes, carbin, &err)) {
     ++report.carbin_failures;
-    if (report.failures.size() < 32u) {
+    if (report.failures.size() < 48u) {
       report.failures.push_back(std::string(car_name) + "/" + std::string(member_name) + ": parse_carbin: " + err);
     }
     return;
@@ -70,9 +84,17 @@ void audit_carbin_bytes(std::span<const uint8_t> bytes, std::string_view car_nam
   const size_t bad = fh1::carbin_bad_indices(carbin);
   if (bad > 0u) {
     report.bad_index_count += bad;
-    if (report.failures.size() < 32u) {
+    if (report.failures.size() < 48u) {
       report.failures.push_back(std::string(car_name) + "/" + std::string(member_name) +
                                 ": bad_indices=" + std::to_string(bad));
+    }
+  }
+  const std::string ml = shift::core::lower_ascii(member_name);
+  if (ml.find("cockpit") != std::string::npos && !carbin.parts.empty() && !fh1::carbin_draw_lists_cover(carbin)) {
+    ++report.draw_list_coverage_fail;
+    if (report.failures.size() < 48u) {
+      report.failures.push_back(std::string(car_name) + "/" + std::string(member_name) +
+                                ": cockpit draw-list visibility coverage incomplete");
     }
   }
   for (const auto& part : carbin.parts) {
@@ -81,9 +103,16 @@ void audit_carbin_bytes(std::span<const uint8_t> bytes, std::string_view car_nam
       report.techniques.insert(sub.material);
       if (sub.material.empty()) {
         ++report.unresolved_materials;
-        if (report.failures.size() < 32u) {
+        if (report.failures.size() < 48u) {
           report.failures.push_back(std::string(car_name) + "/" + std::string(member_name) + " part=" + part.name +
                                     ": empty material technique");
+        }
+      } else if (!is_known_car_technique(sub.material)) {
+        ++report.unknown_techniques;
+        report.unknown_technique_names.insert(sub.material);
+        if (report.failures.size() < 48u) {
+          report.failures.push_back(std::string(car_name) + "/" + std::string(member_name) + " part=" + part.name +
+                                    ": unknown car technique '" + sub.material + "'");
         }
       }
     }
@@ -113,8 +142,60 @@ void test_fh2_car_unit_and_negative_controls() {
           "L1B NC1: corrupt .carbin fails loudly and names exact car/member");
   }
 
-  // 3. Mandatory Negative Control 2: empty technique name MUST be rejected as unresolved.
-  check(!is_known_car_technique(""), "L1B NC2: empty technique fails loudly");
+  // 3. Mandatory Negative Control 2: empty or unmapped technique name MUST be rejected.
+  check(!is_known_car_technique(""), "L1B NC2a: empty technique fails loudly");
+  check(!is_known_car_technique("unmapped_fxobj_xyz_99"), "L1B NC2b: unknown car technique fails loudly");
+}
+
+void audit_fh2_car_zip(const shift::vfs::VirtualFileSystem& vfs, const std::string& zp, CarStaticAuditReport& rep,
+                       std::vector<uint8_t>& first_carbin_raw, std::string& first_car_name) {
+  const size_t sl = zp.rfind('/');
+  std::string car_stem = (sl == std::string::npos) ? zp : zp.substr(sl + 1u);
+  if (car_stem.size() > 4u) car_stem.resize(car_stem.size() - 4u);
+  if (car_stem == "shared" || car_stem == "nullcar" || car_stem == "nul_car_00") return;
+
+  std::string err;
+  shift::vfs::StreamingZipArchive sz;
+  if (!sz.open(vfs, zp, &err)) {
+    ++rep.carbin_failures;
+    rep.failures.push_back(zp + ": open failed: " + err);
+    return;
+  }
+  ++rep.cars_checked;
+  for (const auto& m : sz.list_members()) {
+    const std::string ml = shift::core::lower_ascii(m);
+    const size_t msl = ml.find_last_of("/\\");
+    const std::string leaf = (msl == std::string::npos) ? ml : ml.substr(msl + 1u);
+    if (shift::core::iends_with_ascii(leaf, ".carbin") && leaf.rfind("stripped_", 0) != 0) {
+      std::vector<uint8_t> raw;
+      if (!sz.read_member(m, raw, &err)) {
+        ++rep.carbin_failures;
+        if (rep.failures.size() < 48u) rep.failures.push_back(car_stem + "/" + m + ": read failed");
+        continue;
+      }
+      if (first_carbin_raw.empty()) {
+        first_carbin_raw = raw;
+        first_car_name = car_stem;
+      }
+      audit_carbin_bytes(raw, car_stem, m, rep);
+    } else if (shift::core::iends_with_ascii(leaf, ".xds")) {
+      std::vector<uint8_t> raw;
+      fh1::XdsBlocks blocks{};
+      if (!sz.read_member(m, raw, nullptr) || raw.empty()) continue;
+      ++rep.xds_checked;
+      if (!fh1::extract_xds_blocks(raw, blocks, nullptr) || blocks.levels.empty() || blocks.header.width == 0u ||
+          blocks.header.height == 0u) {
+        ++rep.xds_failures;
+        if (rep.failures.size() < 48u) rep.failures.push_back(car_stem + "/" + m + ": XDS block decode failed");
+      }
+    }
+  }
+  if (rep.livery_masks_loaded < 25u) {
+    cars::LiveryMaskSet masks;
+    if (cars::load_livery_masks_for_car_from_vfs(vfs, car_stem, masks, nullptr) && !masks.empty()) {
+      ++rep.livery_masks_loaded;
+    }
+  }
 }
 
 int run_fh2_car_corpus_gate() {
@@ -147,7 +228,6 @@ int run_fh2_car_corpus_gate() {
     (void)shift::vfs::mount_title_update_path(vfs, fs::path(tu_env), st, 30, nullptr);
   }
 
-  // Enumerate 100% of FH2 car archives under media/cars/*.zip via VFS.
   CarStaticAuditReport rep{};
   std::vector<std::string> car_zips;
   for (const auto& vp : vfs.list_files("media/cars")) {
@@ -157,54 +237,7 @@ int run_fh2_car_corpus_gate() {
 
   std::vector<uint8_t> first_carbin_raw;
   std::string first_car_name;
-  for (const auto& zp : car_zips) {
-    const size_t sl = zp.rfind('/');
-    std::string car_stem = (sl == std::string::npos) ? zp : zp.substr(sl + 1u);
-    if (car_stem.size() > 4u) car_stem.resize(car_stem.size() - 4u);
-    if (car_stem == "shared" || car_stem == "nullcar" || car_stem == "nul_car_00") continue;
-
-    shift::vfs::StreamingZipArchive sz;
-    if (!sz.open(vfs, zp, &err)) {
-      ++rep.carbin_failures;
-      rep.failures.push_back(zp + ": open failed: " + err);
-      continue;
-    }
-    ++rep.cars_checked;
-    for (const auto& m : sz.list_members()) {
-      const std::string ml = shift::core::lower_ascii(m);
-      const size_t msl = ml.find_last_of("/\\");
-      const std::string leaf = (msl == std::string::npos) ? ml : ml.substr(msl + 1u);
-      if (shift::core::iends_with_ascii(leaf, ".carbin") && leaf.rfind("stripped_", 0) != 0) {
-        std::vector<uint8_t> raw;
-        if (!sz.read_member(m, raw, &err)) {
-          ++rep.carbin_failures;
-          if (rep.failures.size() < 32u) rep.failures.push_back(car_stem + "/" + m + ": read failed");
-          continue;
-        }
-        if (first_carbin_raw.empty()) {
-          first_carbin_raw = raw;
-          first_car_name = car_stem;
-        }
-        audit_carbin_bytes(raw, car_stem, m, rep);
-      } else if (shift::core::iends_with_ascii(leaf, ".xds")) {
-        std::vector<uint8_t> raw;
-        fh1::XdsHeader hdr{};
-        if (sz.read_member(m, raw, nullptr) && !raw.empty()) {
-          ++rep.xds_checked;
-          if (!fh1::parse_xds_header(raw, hdr, nullptr) || hdr.width == 0u || hdr.height == 0u) {
-            ++rep.xds_failures;
-            if (rep.failures.size() < 32u) rep.failures.push_back(car_stem + "/" + m + ": XDS header failed");
-          }
-        }
-      }
-    }
-    if (rep.livery_masks_loaded < 25u) {
-      cars::LiveryMaskSet masks;
-      if (cars::load_livery_masks_for_car_from_vfs(vfs, car_stem, masks, nullptr) && !masks.empty()) {
-        ++rep.livery_masks_loaded;
-      }
-    }
-  }
+  for (const auto& zp : car_zips) audit_fh2_car_zip(vfs, zp, rep, first_carbin_raw, first_car_name);
 
   // Live corpus negative control: corrupt a real VFS-loaded FH2 .carbin -> MUST fail loudly and name the car.
   if (!first_carbin_raw.empty()) {
@@ -218,23 +251,24 @@ int run_fh2_car_corpus_gate() {
           "L1B corpus NC: corrupted real FH2 .carbin fails loudly and names exact car");
   }
 
-  // Verify FH2 car .fxobj count in VFS.
-  size_t fh2_car_fxobjs = 0u;
-  for (const auto& vp : vfs.list_files("media/shaders/cars")) {
-    if (shift::core::iends_with_ascii(vp, ".fxobj")) ++fh2_car_fxobjs;
-  }
+  // Verify FH2 car + DriverHands .fxobj CTAB contracts in VFS.
+  shift::parity_audit::FxobjContractMap car_fx, hand_fx;
+  const size_t fh2_car_fxobjs = shift::parity_audit::load_fxobj_contracts_from_vfs(vfs, "media/shaders/cars", car_fx);
+  const size_t fh2_hand_fxobjs =
+      shift::parity_audit::load_fxobj_contracts_from_vfs(vfs, "media/shaders/driverhands", hand_fx);
 
   std::printf(
       "L1B FH2 cars audit: zips=%zu cars=%zu carbins=%zu carbin_fail=%zu bad_idx=%zu unres_mat=%zu "
-      "techniques=%zu xds=%zu(fail=%zu) livery_masks=%zu car_fxobjs=%zu\n",
+      "unk_tech=%zu draw_cov_fail=%zu techniques=%zu xds=%zu(fail=%zu) livery_masks=%zu car_fx=%zu hand_fx=%zu\n",
       car_zips.size(), rep.cars_checked, rep.carbins_parsed, rep.carbin_failures, rep.bad_index_count,
-      rep.unresolved_materials, rep.techniques.size(), rep.xds_checked, rep.xds_failures, rep.livery_masks_loaded,
-      fh2_car_fxobjs);
+      rep.unresolved_materials, rep.unknown_techniques, rep.draw_list_coverage_fail, rep.techniques.size(),
+      rep.xds_checked, rep.xds_failures, rep.livery_masks_loaded, fh2_car_fxobjs, fh2_hand_fxobjs);
+  for (const auto& ut : rep.unknown_technique_names) std::fprintf(stderr, "  L1B_UNK_TECH: %s\n", ut.c_str());
   for (const auto& f : rep.failures) std::fprintf(stderr, "  L1B_FAIL: %s\n", f.c_str());
   check(rep.cars_checked >= 200u && rep.carbins_parsed >= 400u && rep.ok(),
-        "L1B corpus: 100% FH2 .carbin models parse with 0 bad indices & 0 unresolved materials");
-  check(rep.livery_masks_loaded > 0u && fh2_car_fxobjs >= 100u,
-        "L1B corpus: VFS livery masks loaded and FH2 car .fxobj files present");
+        "L1B corpus: 100% FH2 .carbin models, techniques, cockpit draw-lists & XDS blocks pass with 0 defects");
+  check(rep.livery_masks_loaded > 0u && fh2_car_fxobjs >= 100u && fh2_hand_fxobjs >= 2u,
+        "L1B corpus: VFS livery masks loaded and FH2 car + DriverHands .fxobj CTAB contracts parsed");
   return g_fail == 0 ? 0 : 1;
 }
 
@@ -243,7 +277,8 @@ int run_fh2_car_corpus_gate() {
 int main(int argc, char** argv) {
   bool corpus = false;
   for (int i = 1; i < argc; ++i) {
-    if (std::string_view(argv[i]) == "--corpus") corpus = true;
+    const std::string_view arg(argv[i]);
+    if (arg == "--corpus" || arg == "--strict-v2") corpus = true;
   }
   if (corpus) return run_fh2_car_corpus_gate();
   test_fh2_car_unit_and_negative_controls();

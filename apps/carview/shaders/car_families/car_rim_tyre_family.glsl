@@ -170,11 +170,13 @@ void eval_car_opaque_material(inout CarSurface s, uint flags, uint submat, vec4 
     s.gloss = 0.15;
     s.reflectivity = 0.03;
   } else if (submat == 26u) {
+    // Retail shaders_v11::emblem/p0 ([105] PS) + Normal.xml: PaintScale=0.80 dielectric enamel under clearcoat
+    // (preserve vivid emblem base artwork such as the blue Ford oval rather than crushing diffuse via high metalness).
     s.base = (flags & kFlagNoSlot0) == 0u ? t0.rgb : vec3(0.75);
-    s.metal = 0.82;
-    s.gloss = 0.90;
-    s.reflectivity = 0.65;
-    s.diffuse_scale = 0.30;
+    s.metal = 0.0;
+    s.gloss = 0.88;
+    s.reflectivity = 0.15;
+    s.diffuse_scale = 0.80;
   } else if (submat == 27u) {
     s.base = ((flags & kFlagNoSlot0) == 0u ? t0.rgb : vec3(0.40)) * 0.30;
     s.metal = 0.45;

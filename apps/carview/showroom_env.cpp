@@ -994,7 +994,7 @@ void Showroom::record_offscreen_view(VkCommandBuffer cmd, VkImageView color_view
                          world_transform_[c * 4 + 2] * e[2];
       return out;
     }();
-    const float cube_far = tod_active_ ? std::clamp(tod_state_.cube_far_distance, 120.0f, 320.0f) : 200.0f;
+    const float cube_far = tod_active_ ? std::clamp(tod_state_.cube_far_distance, 120.0f, 750.0f) : 200.0f;
 #ifdef __ANDROID__
     const float max_dist =
         is_cubemap ? std::min(cube_far, 110.0f) : (include_cars ? (low_memory_mode_ ? 110.0f : 125.0f) : 115.0f);
@@ -1033,17 +1033,16 @@ void Showroom::record_offscreen_view(VkCommandBuffer cmd, VkImageView color_view
       const auto& d = world_draws_[di];
       const uint32_t fl = d.flags_u32;
       const bool is_water = (fl & 32768u) != 0u;
-      // Fast squared AABB distance cull before frustum planes (cuts ~3,400 draws down to ~150-250).
+      const bool is_circuit_sky = ((fl & 1024u) != 0u) && (d.push.tint[3] < 0.0f);
       float d2 = 0.0f;
       for (int k = 0; k < 3; ++k) {
         const float q = std::max({d.box_min[k] - eye_sc[size_t(k)], 0.0f, eye_sc[size_t(k)] - d.box_max[k]});
         d2 += q * q;
       }
-      if (d2 > max_dist2) continue;
-      if (!is_water && d.blend == 1 && d2 > cutout_dist2) continue;
-      // In the 128x128 / 256x256 car-paint reflection cubemap, avoid drawing both overlapping LOD00
-      // and LOD02 prop tiers at once and skip sub-1.2 m roadside clutter (sub-pixel in cubemap faces).
-      if (is_cubemap && !is_water) {
+      if (!is_circuit_sky && d2 > max_dist2) continue;
+      if (!is_water && !is_circuit_sky && d.blend == 1 && d2 > cutout_dist2) continue;
+      // In car-paint reflection cubemaps, avoid overlapping LOD00/LOD02 tiers and sub-1.2 m clutter.
+      if (is_cubemap && !is_water && !is_circuit_sky) {
         if ((fl & 128u) != 0u && d2 > 28.0f * 28.0f) continue;
         if ((fl & 256u) != 0u && d2 < 20.0f * 20.0f) continue;
         if ((fl & (128u | 256u | 512u)) != 0u) {
@@ -1052,7 +1051,7 @@ void Showroom::record_offscreen_view(VkCommandBuffer cmd, VkImageView color_view
           if (ex < 1.2f) continue;
         }
       }
-      if (outside(d) || (d.pvs_lod.valid() && near_lod_beyond(d, eye_sc))) continue;
+      if (!is_circuit_sky && (outside(d) || (d.pvs_lod.valid() && near_lod_beyond(d, eye_sc)))) continue;
       if (is_water) {
         water_draws.push_back(&d);
         continue;

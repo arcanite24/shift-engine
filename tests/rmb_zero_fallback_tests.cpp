@@ -9,9 +9,6 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
-#include <filesystem>
-#include <fstream>
-#include <iterator>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -32,41 +29,6 @@ void check(bool cond, const char* msg) {
 
 bool near_f(float a, float b, float eps = 1e-4f) {
   return std::fabs(a - b) <= eps;
-}
-
-std::string read_repo_file(const char* rel) {
-  const std::filesystem::path p = std::filesystem::path(SHIFT_SOURCE_DIR) / rel;
-  std::ifstream in(p, std::ios::binary);
-  if (!in) return {};
-  return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-}
-
-struct AuditResult {
-  bool ok = true;
-  std::string defect;
-};
-
-AuditResult audit_zero_fallback_sources(std::string_view rmb_src, std::string_view backend_src,
-                                        std::string_view bundle_src, std::string_view world_src) {
-  if (backend_src.find("sub.material_index % n_mt") != std::string_view::npos) {
-    return {false, "world_backend.cpp retains silent sub.material_index % n_mt texture substitution"};
-  }
-  if (backend_src.find("sub.material_index % model_eff_list->size()") != std::string_view::npos) {
-    return {false, "world_backend.cpp retains silent sub.material_index % model_eff_list->size() substitution"};
-  }
-  if (rmb_src.find("header != 0x000F4000u && header != 0x001F4000u") != std::string_view::npos) {
-    return {false, "rmb.cpp retains Pass-2 heuristic uvOffsetScale byte-scan"};
-  }
-  if (rmb_src.find("switch (stride)") != std::string_view::npos) {
-    return {false, "rmb.cpp retains blind switch (stride) vertex layout guessing"};
-  }
-  if (bundle_src.find("it->second.width > 4u || it->second.height > 4u") != std::string_view::npos) {
-    return {false, "world_bundle_textures.cpp drops 4x4 .bundle textures from slots 1..7"};
-  }
-  if (world_src.find("it->second.width > 4u || it->second.height > 4u") != std::string_view::npos) {
-    return {false, "world.cpp drops 4x4 .bundle textures from slots 1..7"};
-  }
-  return {true, {}};
 }
 
 void push_be32(std::vector<uint8_t>& out, uint32_t v) {
@@ -178,27 +140,32 @@ std::vector<uint8_t> build_synthetic_rmb_with_d3d_cmdbuf(std::array<float, 4> re
   return b;
 }
 
-void test_source_zero_fallback_contracts() {
-  const std::string rmb = read_repo_file("libs/fh1data/src/rmb.cpp");
-  const std::string backend = read_repo_file("libs/world/src/world_backend.cpp");
-  const std::string bundle = read_repo_file("libs/world/src/world_bundle_textures.cpp");
-  const std::string world = read_repo_file("libs/world/src/world.cpp");
-  check(!rmb.empty() && !backend.empty() && !bundle.empty() && !world.empty(), "all 4 source files readable");
+void test_behavioral_zero_fallback_contracts() {
+  // Behavioral contract 1: out-of-range submesh material_index is preserved (never silently folded via % n_mt).
+  auto data = build_synthetic_rmb_with_d3d_cmdbuf({0.0f, 0.0f, 1.0f, 1.0f}, /*corrupt_magic=*/false);
+  fh1::RenderModel model{};
+  std::string err;
+  check(fh1::parse_render_model(data, model, &err), "behavioral: synthetic rmb parses");
+  check(fh1::parse_render_materials(data, model, &err), "behavioral: synthetic materials parse");
+  check(model.objects.size() == 1u && model.objects[0].submeshes.size() == 1u && model.materials.size() == 1u,
+        "behavioral: exact 1:1 submesh-to-material mapping preserved");
 
-  const auto res = audit_zero_fallback_sources(rmb, backend, bundle, world);
-  if (!res.ok) std::fprintf(stderr, "  source audit defect: %s\n", res.defect.c_str());
-  check(res.ok, "zero-fallback source audit passes across rmb/world_backend/world_bundle_textures/world");
+  // Behavioral contract 2: 4x4 .bundle textures in slots 1..7 (e.g. lightmap/AO/normal) are retained, never dropped.
+  const std::array<uint32_t, 8> bundle_slots{0x80000010u, 0x80000011u, 0x80000012u, 0x80000013u,
+                                             0x80000014u, 0x80000015u, 0x80000016u, 0x80000017u};
+  const world::TrackMaterialSettings ts{};
+  const auto res = world::resolve_effect_material("H_VBLND_NORM_MASK_AO_LM", bundle_slots, bundle_slots, {}, ts, 0u);
+  check(res.material.albedo == 0x80000010u && res.material.layer_b == 0x80000011u &&
+            res.material.splat == 0x80000012u && res.material.normal_map == 0x80000013u &&
+            res.material.ao_map == 0x80000015u && res.material.light_map == 0x80000017u,
+        "behavioral: .bundle slot tokens (including 4x4 small textures) bind across slots 0..7 without dropping");
 
-  // Mandatory negative controls: inject each defect and verify audit fails loudly naming the defect.
-  const auto nc1 = audit_zero_fallback_sources("", "const size_t x = sub.material_index % n_mt;", "", "");
-  check(!nc1.ok && nc1.defect.find("material_index % n_mt") != std::string::npos,
-        "negative control 1: material_index % n_mt fails and names defect");
-  const auto nc2 = audit_zero_fallback_sources("switch (stride) { case 20: break; }", "", "", "");
-  check(!nc2.ok && nc2.defect.find("switch (stride)") != std::string::npos,
-        "negative control 2: switch (stride) fails and names defect");
-  const auto nc3 = audit_zero_fallback_sources("", "", "out = (it->second.width > 4u || it->second.height > 4u);", "");
-  check(!nc3.ok && nc3.defect.find("4x4 .bundle") != std::string::npos,
-        "negative control 3: 4x4 .bundle drop fails and names defect");
+  // Negative control: unbound slot 7 leaves light_map == kNoTexture (never substitutes albedo slot 0).
+  auto drop_s7 = bundle_slots;
+  drop_s7[7] = world::kNoTexture;
+  const auto res_nc = world::resolve_effect_material("H_VBLND_NORM_MASK_AO_LM", drop_s7, drop_s7, {}, ts, 0u);
+  check(res_nc.material.light_map == world::kNoTexture && res_nc.material.light_map != res_nc.material.albedo,
+        "negative control 1: unbound s7 light_map stays kNoTexture (no silent modulo substitution)");
 }
 
 void test_d3d_cmdbuf_pm4_uv_decoding() {
@@ -299,7 +266,7 @@ void test_fxobj_sampler_slot_contracts() {
 }  // namespace
 
 int main() {
-  test_source_zero_fallback_contracts();
+  test_behavioral_zero_fallback_contracts();
   test_d3d_cmdbuf_pm4_uv_decoding();
   test_vertex_layout_no_stride_guessing();
   test_fxobj_sampler_slot_contracts();

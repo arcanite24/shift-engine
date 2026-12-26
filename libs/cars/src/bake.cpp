@@ -485,26 +485,26 @@ std::vector<float> decode_carbin_crush_weights(const fh1::CarbinPart& part,
 MaterialClass classify(const std::string& technique, bool transparent, Role role) {
   (void)role;
   const std::string t = lower(technique);
-  // Spinning-rim blur cards (cross-faded with wheel0..3.xds at speed): never kHidden or kGlass.
   if (t == "blur_rim" || t == "blur_rim_v2" || t == "blur_lip" || t == "blur_lip_v2") return MaterialClass::kRim;
   if (t == "chrome_blur_rim" || t == "chrome_blur_rim_v2" || t == "chrome_blur_lip" || t == "chrome_blur_lip_v2")
     return MaterialClass::kChrome;
   if (t == "defrost_lines") return MaterialClass::kGlass;
   if (t == "gauge_emissive" || t == "z_gauge_emissive_alpha" || t == "cockpit_z_gauge_emissive_alpha" ||
       t == "gauge_emissive_alpha" || t == "gauge_needle" || t == "cockpit_gauge_needle" || t == "digital_gauge" ||
-      t == "cockpit_digital_gauge" || starts_with(t, "cockpit_gauge_emissive"))
+      t == "cockpit_digital_gauge" || t == "gauge_red" || t == "cockpit_gauge" ||
+      starts_with(t, "cockpit_gauge_emissive"))
     return MaterialClass::kGauge;
   if (transparent) return MaterialClass::kGlass;
-  if (t == "black_glass_breakable" || t == "window") return MaterialClass::kGlass;
-  // Classify wheel/brake techniques regardless of model role so embedded rims/rotors
-  // inside _lod0.carbin or kRotor never fall through to kOpaque.
+  if (t == "black_glass_breakable" || t == "window" || t == "window_2" || t == "glass_2" || t == "cockpit_glass" ||
+      t == "red_glass")
+    return MaterialClass::kGlass;
   if (t == "chrome_rim" || t == "chrome_rim_v2") return MaterialClass::kChrome;
-  if (t == "rim" || t == "rim_v2" || t == "rim_simple" ||
-      t == "inner_rim" || t == "inner_rim_v2" || t == "outer_rim" || t == "outer_rim_v2" ||
-      t == "wheel_black" || t == "hub" || t == "rotor" || t == "brake" || t == "drum" ||
+  if (t == "rim" || t == "rim_v2" || t == "rim_simple" || t == "inner_rim" || t == "inner_rim_v2" || t == "outer_rim" ||
+      t == "outer_rim_v2" || t == "wheel_black" || t == "hub" || t == "rotor" || t == "brake" || t == "drum" ||
       starts_with(t, "wheel_emblem") || starts_with(t, "rim_bump_metal"))
     return MaterialClass::kRim;
-  if (t == "tire" || t == "sidewall" || t == "tread" || t == "exterior_tread") return MaterialClass::kTyre;
+  if (t == "tire" || t == "tire_v2" || t == "sidewall" || t == "tread" || t == "exterior_tread")
+    return MaterialClass::kTyre;
   if (t == "body" || t == "body_2" || t == "body_3" || t == "body_simple" || t == "headlight_paint" ||
       t == "cockpit_body" || t == "lights_body" || t == "engine_body" || t == "body_sh" || t == "body_traffic" ||
       t == "stripe_badge" || t == "sagaris_paint" || t == "bentley_paint" || t == "delorean_paint" ||

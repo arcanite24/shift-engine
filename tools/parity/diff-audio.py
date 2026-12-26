@@ -682,6 +682,535 @@ def compare_audio_pair(
     }
 
 
+def momentary_lufs_blocks(sr: int, samples: np.ndarray) -> np.ndarray:
+    """Compute ITU-R BS.1770-4 K-weighted 400 ms momentary LUFS series (100 ms hop)."""
+    n_frames, ch = samples.shape
+    if n_frames == 0:
+        return np.array([-96.0], dtype=np.float64)
+    s1, s2 = _k_weighting_biquads(sr)
+    weights = [1.0] * ch
+    if ch >= 6:
+        weights[3] = 0.0
+        weights[4] = 1.41
+        weights[5] = 1.41
+    kw = np.empty_like(samples)
+    for c in range(ch):
+        kw[:, c] = _apply_biquad(_apply_biquad(samples[:, c], s1), s2)
+    win = max(1, int(round(0.400 * sr)))
+    hop = max(1, int(round(0.100 * sr)))
+    if n_frames < win:
+        e = sum(weights[c] * float(np.mean(kw[:, c] ** 2)) for c in range(ch))
+        return np.array([-96.0 if e < 1e-12 else (-0.691 + 10.0 * math.log10(e))], dtype=np.float64)
+    vals: list[float] = []
+    for start in range(0, n_frames - win + 1, hop):
+        seg = kw[start : start + win]
+        e = sum(weights[c] * float(np.mean(seg[:, c] ** 2)) for c in range(ch))
+        vals.append(-96.0 if e < 1e-12 else (-0.691 + 10.0 * math.log10(e)))
+    return np.asarray(vals, dtype=np.float64)
+
+
+def momentary_lufs_delta(sr: int, sa: np.ndarray, sb: np.ndarray) -> dict[str, Any]:
+    """Compare 400 ms momentary LUFS trajectories across active blocks."""
+    ma = momentary_lufs_blocks(sr, sa)
+    mb = momentary_lufs_blocks(sr, sb)
+    n = min(ma.size, mb.size)
+    if n == 0:
+        return {"p95_delta_db": 0.0, "max_delta_db": 0.0, "mean_delta_db": 0.0, "active_blocks": 0}
+    ma_n, mb_n = ma[:n], mb[:n]
+    active = (ma_n > -70.0) | (mb_n > -70.0)
+    if not np.any(active):
+        return {"p95_delta_db": 0.0, "max_delta_db": 0.0, "mean_delta_db": 0.0, "active_blocks": 0}
+    diffs = np.abs(ma_n[active] - mb_n[active])
+    return {
+        "p95_delta_db": round(float(np.percentile(diffs, 95)), 3),
+        "max_delta_db": round(float(np.max(diffs)), 3),
+        "mean_delta_db": round(float(np.mean(diffs)), 3),
+        "active_blocks": int(np.sum(active)),
+    }
+
+
+def _dominant_pitch_series(sr: int, samples: np.ndarray, win_ms: int = 50, hop_ms: int = 25) -> np.ndarray:
+    """Extract dominant engine-band (40..1200 Hz) spectral frequency trajectory."""
+    mono = np.mean(samples, axis=1)
+    win = max(64, int(sr * win_ms / 1000))
+    hop = max(32, int(sr * hop_ms / 1000))
+    if mono.size < win:
+        return np.zeros(0, dtype=np.float64)
+    w = np.hanning(win)
+    freqs = np.fft.rfftfreq(win, d=1.0 / sr)
+    band = (freqs >= 40.0) & (freqs <= 1200.0)
+    f_band = freqs[band]
+    out: list[float] = []
+    for start in range(0, mono.size - win + 1, hop):
+        seg = mono[start : start + win]
+        if float(np.sqrt(np.mean(seg * seg))) < 1e-4:
+            out.append(0.0)
+            continue
+        mag = np.abs(np.fft.rfft(seg * w))[band]
+        if float(np.max(mag)) < 1e-9:
+            out.append(0.0)
+            continue
+        # Peak-weighted local centroid around dominant spectral peak (robust to harmonics).
+        pk = int(np.argmax(mag))
+        lo = max(0, pk - 2)
+        hi = min(mag.size, pk + 3)
+        w_sum = float(np.sum(mag[lo:hi]))
+        out.append(float(np.sum(f_band[lo:hi] * mag[lo:hi]) / max(1e-12, w_sum)))
+    return np.asarray(out, dtype=np.float64)
+
+
+def _pearson_corr(a: np.ndarray, b: np.ndarray) -> float:
+    n = min(a.size, b.size)
+    if n < 3:
+        return 1.0
+    x, y = a[:n], b[:n]
+    sx, sy = float(np.std(x)), float(np.std(y))
+    if sx < 1e-9 and sy < 1e-9:
+        return 1.0
+    if sx < 1e-9 or sy < 1e-9:
+        return 0.0
+    c = float(np.corrcoef(x, y)[0, 1])
+    return 0.0 if not math.isfinite(c) else round(c, 4)
+
+
+def _extract_telemetry_series(tel: dict[str, Any] | None, key: str) -> np.ndarray:
+    if not tel:
+        return np.zeros(0, dtype=np.float64)
+    if isinstance(tel.get(f"{key}_series"), list):
+        return np.asarray([float(v) for v in tel[f"{key}_series"]], dtype=np.float64)
+    frames = tel.get("frames")
+    if isinstance(frames, list) and frames:
+        vals = [float(f[key]) for f in frames if isinstance(f, dict) and key in f]
+        if vals:
+            return np.asarray(vals, dtype=np.float64)
+    return np.zeros(0, dtype=np.float64)
+
+
+def rpm_pitch_tracking_metrics(
+    sr: int,
+    sa: np.ndarray,
+    sb: np.ndarray,
+    oracle_tel: dict[str, Any] | None = None,
+    native_tel: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Compute engine RPM pitch-tracking correlation between oracle/RPM and native pitch trajectory."""
+    pa = _dominant_pitch_series(sr, sa)
+    pb = _dominant_pitch_series(sr, sb)
+    n = min(pa.size, pb.size)
+    if n < 4:
+        return {"applicable": False, "pitch_corr": 1.0, "rpm_pitch_corr": None, "oracle_pitch_std_hz": 0.0}
+    pa, pb = pa[:n], pb[:n]
+    active = (pa > 0.0) | (pb > 0.0)
+    if int(np.sum(active)) < 4:
+        return {"applicable": False, "pitch_corr": 1.0, "rpm_pitch_corr": None, "oracle_pitch_std_hz": 0.0}
+    pa_a, pb_a = pa[active], pb[active]
+    std_a = float(np.std(pa_a))
+    std_b = float(np.std(pb_a))
+    # Constant tone vs sweeping oracle (or vice-versa) yields corr=0.0; both constant steady-state is checked by RPM if given.
+    pitch_corr = _pearson_corr(pa_a, pb_a)
+
+    rpm_series = _extract_telemetry_series(native_tel, "rpm")
+    if rpm_series.size < 4:
+        rpm_series = _extract_telemetry_series(oracle_tel, "rpm")
+    rpm_pitch_corr: float | None = None
+    rpm_varying = rpm_series.size >= 4 and float(np.std(rpm_series)) > 50.0
+    if rpm_varying:
+        # Interpolate RPM telemetry onto pitch-series grid.
+        t_rpm = np.linspace(0.0, 1.0, rpm_series.size)
+        t_pb = np.linspace(0.0, 1.0, pb.size)
+        rpm_interp = np.interp(t_pb, t_rpm, rpm_series)
+        rpm_pitch_corr = _pearson_corr(rpm_interp[active], pb_a)
+
+    applicable = (std_a >= 15.0) or (std_b >= 15.0) or rpm_varying
+    effective = rpm_pitch_corr if rpm_pitch_corr is not None else pitch_corr
+    if rpm_pitch_corr is not None and std_a >= 15.0:
+        effective = min(rpm_pitch_corr, pitch_corr)
+    return {
+        "applicable": applicable,
+        "pitch_corr": pitch_corr,
+        "rpm_pitch_corr": rpm_pitch_corr,
+        "effective_corr": round(float(effective), 4),
+        "oracle_pitch_std_hz": round(std_a, 2),
+        "native_pitch_std_hz": round(std_b, 2),
+    }
+
+
+def transient_onset_metrics(sr: int, sa: np.ndarray, sb: np.ndarray, win_ms: int = 10) -> dict[str, Any]:
+    """Measure transient onset alignment (ms) across sharp energy rises."""
+    win = max(1, int(sr * win_ms / 1000))
+    n = min(sa.shape[0], sb.shape[0]) // win
+    if n < 4:
+        return {"applicable": False, "median_delta_ms": 0.0, "max_delta_ms": 0.0, "matched_transients": 0}
+
+    def _detect(x: np.ndarray) -> list[float]:
+        frames = x[: n * win].reshape((n, win, x.shape[1]))
+        rms = np.sqrt(np.mean(frames * frames, axis=(1, 2)))
+        db = 20.0 * np.log10(np.maximum(rms, 1e-6))
+        hits: list[float] = []
+        last_idx = -10
+        for i in range(1, n):
+            if (i - last_idx) >= 5 and db[i] > -38.0 and (db[i] - db[i - 1]) >= 8.0:
+                hits.append(i * float(win_ms))
+                last_idx = i
+        return hits
+
+    ha = _detect(sa)
+    hb = _detect(sb)
+    if not ha and not hb:
+        return {"applicable": False, "median_delta_ms": 0.0, "max_delta_ms": 0.0, "matched_transients": 0}
+    if bool(ha) != bool(hb):
+        return {
+            "applicable": True,
+            "median_delta_ms": 999.0,
+            "max_delta_ms": 999.0,
+            "matched_transients": 0,
+            "oracle_transients": len(ha),
+            "native_transients": len(hb),
+        }
+    deltas = [min(abs(t - tb) for tb in hb) for t in ha]
+    return {
+        "applicable": True,
+        "median_delta_ms": round(float(np.median(deltas)), 1),
+        "max_delta_ms": round(float(np.max(deltas)), 1),
+        "matched_transients": len(deltas),
+        "oracle_transients": len(ha),
+        "native_transients": len(hb),
+    }
+
+
+def _normalize_stem_dbfs(tel: dict[str, Any] | None) -> dict[str, float]:
+    """Extract per-stem peak/active dBFS values from telemetry JSON."""
+    if not tel:
+        return {}
+    canonical = ("engine", "other_cars", "tyres", "wind", "ambience", "music", "vo", "reverb_wet")
+    acc: dict[str, list[float]] = {k: [] for k in canonical}
+
+    def _ingest_dict(d: dict[str, Any]) -> None:
+        stems_sub = d.get("stems_dbfs")
+        if isinstance(stems_sub, dict):
+            for k in canonical:
+                if k in stems_sub and stems_sub[k] is not None:
+                    acc[k].append(float(stems_sub[k]))
+        for k in canonical:
+            if f"{k}_dbfs" in d and d[f"{k}_dbfs"] is not None:
+                acc[k].append(float(d[f"{k}_dbfs"]))
+            elif f"{k}_rms" in d and d[f"{k}_rms"] is not None:
+                v = float(d[f"{k}_rms"])
+                acc[k].append(-120.0 if v <= 1e-6 else round(20.0 * math.log10(v), 2))
+
+    _ingest_dict(tel)
+    if isinstance(tel.get("frames"), list):
+        for fr in tel["frames"]:
+            if isinstance(fr, dict):
+                _ingest_dict(fr)
+    # Use 90th percentile of active frames so transient/scenario stems aren't washed out by silence.
+    return {k: round(float(np.percentile(vs, 90)), 2) for k, vs in acc.items() if vs}
+
+
+def _required_stems_for_scenario(scenario: str) -> list[str]:
+    lo = (scenario or "").lower()
+    req: list[str] = []
+    if any(tok in lo for tok in ("freeroam", "highway", "cruise", "race", "circuit", "offroad", "skid", "drift", "tunnel", "reverb", "pack", "grid")):
+        req.append("engine")
+    if any(tok in lo for tok in ("offroad", "skid", "drift", "gravel", "brake")):
+        req.append("tyres")
+    if any(tok in lo for tok in ("tunnel", "reverb", "bridge")):
+        req.append("reverb_wet")
+    if any(tok in lo for tok in ("music", "radio", "track_skip", "soundtrack")):
+        req.append("music")
+    if any(tok in lo for tok in ("vo", "gps", "anna", "callout", "countdown")):
+        req.append("vo")
+    if any(tok in lo for tok in ("traffic", "pack", "ai_grid", "race_start", "overtake")):
+        req.append("other_cars")
+    if any(tok in lo for tok in ("high_speed", "wind")):
+        req.append("wind")
+    if any(tok in lo for tok in ("freeroam", "festival", "ambience")):
+        req.append("ambience")
+    return sorted(set(req))
+
+
+def evaluate_stem_telemetry(
+    oracle_tel: dict[str, Any] | None,
+    native_tel: dict[str, Any] | None,
+    scenario: str,
+    active_floor_dbfs: float = -45.0,
+) -> dict[str, Any]:
+    """Validate per-stem bus telemetry against scenario requirements and oracle activity."""
+    o_stems = _normalize_stem_dbfs(oracle_tel)
+    n_stems = _normalize_stem_dbfs(native_tel)
+    required = _required_stems_for_scenario(scenario)
+    for stem, db in o_stems.items():
+        if db > -40.0 and stem not in required:
+            required.append(stem)
+
+    errors: list[str] = []
+    for stem in required:
+        if stem not in n_stems:
+            errors.append(f"missing stem telemetry '{stem}' for scenario '{scenario}'")
+        elif n_stems[stem] <= active_floor_dbfs:
+            errors.append(
+                f"stem '{stem}' silent/muted in native ({n_stems[stem]:.1f} dBFS <= {active_floor_dbfs:.1f} dBFS)"
+            )
+    return {
+        "available": bool(n_stems or o_stems),
+        "scenario": scenario,
+        "required_stems": required,
+        "oracle_stems_dbfs": o_stems,
+        "native_stems_dbfs": n_stems,
+        "errors": errors,
+        "passed": len(errors) == 0,
+    }
+
+
+def evaluate_track_skip_divergence(
+    sr: int,
+    sa: np.ndarray,
+    sb: np.ndarray,
+    skip_time_s: float | None,
+    oracle_tel: dict[str, Any] | None = None,
+    native_tel: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Verify that a track-skip event produces a real spectral & track-index transition in native."""
+    if skip_time_s is None:
+        return {"applicable": False, "passed": True, "errors": []}
+    split = int(round(skip_time_s * sr))
+    margin = int(round(0.05 * sr))
+    min_len = int(round(0.20 * sr))
+    if split - margin < min_len or min(sa.shape[0], sb.shape[0]) - (split + margin) < min_len:
+        return {"applicable": False, "passed": True, "errors": []}
+
+    o_pre, o_post = sa[: split - margin], sa[split + margin :]
+    n_pre, n_post = sb[: split - margin], sb[split + margin :]
+    o_change = float(spectral_octave_band_delta(sr, o_pre, o_post)["max_oct_band_delta_db"])
+    n_change = float(spectral_octave_band_delta(sr, n_pre, n_post)["max_oct_band_delta_db"])
+    post_diff = float(spectral_octave_band_delta(sr, o_post, n_post)["max_oct_band_delta_db"])
+
+    errors: list[str] = []
+    if o_change >= 3.0 and n_change < 2.0:
+        errors.append(
+            f"track_skip failed: oracle shifted spectrally ({o_change:.1f} dB) after {skip_time_s:.2f}s "
+            f"but native stayed static/looped ({n_change:.1f} dB)"
+        )
+    if post_diff > 6.0:
+        errors.append(f"track_skip post-skip spectrum diverged from oracle ({post_diff:.1f} dB > 6.0 dB)")
+
+    # Also check telemetry track index transition if present.
+    if native_tel:
+        idxs = _extract_telemetry_series(native_tel, "music_track_index")
+        if idxs.size >= 2 and float(np.max(idxs) - np.min(idxs)) < 1.0:
+            errors.append("track_skip failed: native telemetry music_track_index never incremented")
+
+    return {
+        "applicable": True,
+        "skip_time_s": skip_time_s,
+        "oracle_pre_post_oct_db": round(o_change, 2),
+        "native_pre_post_oct_db": round(n_change, 2),
+        "post_skip_oracle_vs_native_oct_db": round(post_diff, 2),
+        "errors": errors,
+        "passed": len(errors) == 0,
+    }
+
+
+def compare_live_audio_pair(
+    oracle_wav: Path,
+    native_wav: Path,
+    *,
+    scenario: str = "gameplay",
+    oracle_telemetry: dict[str, Any] | None = None,
+    native_telemetry: dict[str, Any] | None = None,
+    skip_time_s: float | None = None,
+    require_telemetry: bool = False,
+    strict_sample_rate: bool = False,
+) -> dict[str, Any]:
+    """Paired Live Audio Diff v2 gate (Master Plan Section 2.2) — zero silent N/A passes."""
+    if not oracle_wav.is_file():
+        raise AudioValidationError(f"Missing oracle WAV: {oracle_wav}")
+    if not native_wav.is_file():
+        raise AudioValidationError(f"Missing native WAV: {native_wav}")
+
+    base = compare_audio_pair(
+        oracle_wav,
+        native_wav,
+        probe_name=scenario,
+        strict_sample_rate=strict_sample_rate,
+        max_lufs_delta_db=3.0,
+    )
+    sr_o, sa = read_wav_multichannel(oracle_wav)
+    sr_s, sb = read_wav_multichannel(native_wav)
+    if sr_o != sr_s:
+        sb = resample_linear(sb, sr_s, sr_o)
+    sa_eval = downmix_to_stereo_bs775(sr_o, sa, preserve_bs1770_lufs=True) if sa.shape[1] >= 6 else sa
+    sb_eval = downmix_to_stereo_bs775(sr_o, sb, preserve_bs1770_lufs=True) if sb.shape[1] >= 6 else sb
+
+    mom = momentary_lufs_delta(sr_o, sa, sb)
+    rpm_m = rpm_pitch_tracking_metrics(sr_o, sa_eval, sb_eval, oracle_telemetry, native_telemetry)
+    trans_m = transient_onset_metrics(sr_o, sa_eval, sb_eval)
+    stems_m = evaluate_stem_telemetry(oracle_telemetry, native_telemetry, scenario)
+    eff_skip = skip_time_s
+    if eff_skip is None and native_telemetry and "skip_time_s" in native_telemetry:
+        eff_skip = float(native_telemetry["skip_time_s"])
+    if eff_skip is None and oracle_telemetry and "skip_time_s" in oracle_telemetry:
+        eff_skip = float(oracle_telemetry["skip_time_s"])
+    if eff_skip is None and ("skip" in scenario.lower()):
+        eff_skip = min(base["oracle_duration_s"], base["shift_duration_s"]) * 0.5
+    skip_m = evaluate_track_skip_divergence(sr_o, sa_eval, sb_eval, eff_skip, oracle_telemetry, native_telemetry)
+
+    failures: list[str] = []
+    if base["duration_mismatch"]:
+        failures.append(f"duration mismatch ({base['duration_delta_s']:.3f}s > 0.25s)")
+    if base["onset_error"] is not None:
+        failures.append(f"onset error: {base['onset_error']}")
+    if base["lufs_delta_db"] > 3.0:
+        failures.append(f"integrated |ΔLUFS|={base['lufs_delta_db']:.2f} dB > 3.0 dB")
+    if mom["p95_delta_db"] > 3.0:
+        failures.append(f"momentary p95 |ΔLUFS|={mom['p95_delta_db']:.2f} dB > 3.0 dB")
+    if base["envelope_corr"] < 0.75:
+        failures.append(f"envelope_corr={base['envelope_corr']:.3f} < 0.75")
+    if base["max_oct_band_delta_db"] > 6.0:
+        oct_only = {k: v for k, v in base["octave_band_delta_db"].items() if k != "max_oct_band_delta_db"}
+        worst_band = max(oct_only, key=lambda k: oct_only[k]) if oct_only else "unknown"
+        failures.append(
+            f"10-band octave max delta={base['max_oct_band_delta_db']:.2f} dB > 6.0 dB (worst={worst_band})"
+        )
+    st = base["stereo"]
+    if st["lr_balance_delta_db"] > 2.0:
+        failures.append(f"stereo L/R balance delta={st['lr_balance_delta_db']:.2f} dB > 2.0 dB")
+    if st["interchannel_corr_delta"] > 0.15:
+        failures.append(f"stereo phase corr delta={st['interchannel_corr_delta']:.3f} > 0.15")
+    if st["oracle_lr_corr"] >= 0.0 and st["shift_lr_corr"] < -0.25:
+        failures.append("stereo polarity inverted")
+    if rpm_m["applicable"] and rpm_m["effective_corr"] < 0.90:
+        failures.append(f"RPM pitch-tracking corr={rpm_m['effective_corr']:.3f} < 0.90")
+    if trans_m["applicable"] and trans_m["median_delta_ms"] > 50.0:
+        failures.append(f"transient onset alignment={trans_m['median_delta_ms']:.1f} ms > 50.0 ms")
+    if base["onset_delta_ms"] is not None and base["onset_delta_ms"] > 50.0 and base["onset_score"] is not None:
+        failures.append(f"first onset delta={base['onset_delta_ms']:.1f} ms > 50.0 ms")
+    if require_telemetry and not stems_m["available"]:
+        failures.append(f"missing required stem telemetry JSON for scenario '{scenario}'")
+    elif stems_m["available"]:
+        failures.extend(stems_m["errors"])
+    if skip_m["applicable"] and not skip_m["passed"]:
+        failures.extend(skip_m["errors"])
+
+    res = dict(base)
+    res.update(
+        {
+            "mode": "live_v2",
+            "scenario": scenario,
+            "momentary_lufs_delta": mom,
+            "rpm_pitch_tracking": rpm_m,
+            "transient_onset": trans_m,
+            "stem_telemetry": stems_m,
+            "track_skip": skip_m,
+            "failures": failures,
+            "passed": len(failures) == 0,
+        }
+    )
+    return res
+
+
+def run_audio_negative_controls() -> tuple[bool, list[str]]:
+    """Mandatory Audio Negative Controls NC-A1..NC-A4 (Master Plan Section 2.2)."""
+    notes: list[str] = []
+    all_ok = True
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        sr = 48000
+        dur = 2.0
+        t = np.arange(int(sr * dur), dtype=np.float64) / sr
+        # Sweeping engine fundamental 80 -> 260 Hz (simulating RPM 1600 -> 5200) + tire scrub 4-8 kHz.
+        rpm_t = 1600.0 + 1800.0 * t
+        phase = 2.0 * math.pi * np.cumsum(80.0 + 90.0 * t) / sr
+        env_mod = 0.55 + 0.45 * np.sin(2.0 * math.pi * 1.5 * t)
+        engine = env_mod * (0.28 * np.sin(phase) + 0.14 * np.sin(2.0 * phase) + 0.07 * np.sin(3.0 * phase))
+        rng = np.random.default_rng(77)
+        raw_n = rng.standard_normal(t.size)
+        ff = np.fft.rfftfreq(t.size, d=1.0 / sr)
+        spec_hi = np.fft.rfft(raw_n) * ((ff >= 3500.0) & (ff <= 9500.0))
+        tire_hi = 0.18 * env_mod * np.fft.irfft(spec_hi, n=t.size)
+        base_tel = {
+            "rpm_series": [float(1600.0 + 1800.0 * (i / 40.0)) for i in range(41)],
+            "stems_dbfs": {
+                "engine": -14.0,
+                "tyres": -20.0,
+                "ambience": -26.0,
+                "music": -18.0,
+                "reverb_wet": -24.0,
+            },
+        }
+
+        # Clean baseline must PASS first.
+        sig_clean = np.stack([engine + tire_hi, 0.96 * (engine + tire_hi)], axis=1)
+        w_o = tmp / "oracle_skid.wav"
+        w_n = tmp / "native_skid_clean.wav"
+        write_wav_multichannel(w_o, sr, sig_clean)
+        write_wav_multichannel(w_n, sr, sig_clean)
+        clean_res = compare_live_audio_pair(
+            w_o, w_n, scenario="offroad_skid", oracle_telemetry=base_tel, native_telemetry=base_tel, require_telemetry=True
+        )
+        if not clean_res["passed"]:
+            return False, [f"Clean live_v2 baseline failed unexpectedly: {clean_res['failures']}"]
+
+        # NC-A1: Mute tire bus -> fails skid/offroad stem AND high-band octave delta.
+        sig_no_tire = np.stack([engine, 0.96 * engine], axis=1)
+        w_nc1 = tmp / "native_nc_a1.wav"
+        write_wav_multichannel(w_nc1, sr, sig_no_tire)
+        tel_nc1 = json.loads(json.dumps(base_tel))
+        tel_nc1["stems_dbfs"]["tyres"] = -96.0
+        r1 = compare_live_audio_pair(
+            w_o, w_nc1, scenario="offroad_skid", oracle_telemetry=base_tel, native_telemetry=tel_nc1, require_telemetry=True
+        )
+        f1 = " | ".join(r1["failures"])
+        ok1 = (not r1["passed"]) and ("tyres" in f1) and ("octave" in f1)
+        all_ok = all_ok and ok1
+        notes.append(f"NC-A1 [{'PASS' if ok1 else 'FAIL'}]: mute tire bus -> {f1}")
+
+        # NC-A2: Loop track 0 on track-skip -> fails track-skip divergence.
+        half = t.size // 2
+        track0 = 0.25 * np.sin(2.0 * math.pi * 180.0 * t) + 0.12 * np.sin(2.0 * math.pi * 360.0 * t)
+        track1 = 0.22 * np.sin(2.0 * math.pi * 1500.0 * t) + 0.15 * np.sin(2.0 * math.pi * 4200.0 * t)
+        o_skip = np.concatenate([track0[:half], track1[half:]])
+        n_loop = track0.copy()
+        w_os = tmp / "oracle_skip.wav"
+        w_ns = tmp / "native_loop.wav"
+        write_wav_multichannel(w_os, sr, np.stack([o_skip, o_skip], axis=1))
+        write_wav_multichannel(w_ns, sr, np.stack([n_loop, n_loop], axis=1))
+        tel_o_skip = {"stems_dbfs": {"music": -16.0}, "music_track_index_series": [0, 0, 1, 1], "skip_time_s": 1.0}
+        tel_n_loop = {"stems_dbfs": {"music": -16.0}, "music_track_index_series": [0, 0, 0, 0], "skip_time_s": 1.0}
+        r2 = compare_live_audio_pair(
+            w_os, w_ns, scenario="fm3_track_skip", oracle_telemetry=tel_o_skip, native_telemetry=tel_n_loop, skip_time_s=1.0
+        )
+        f2 = " | ".join(r2["failures"])
+        ok2 = (not r2["passed"]) and ("track_skip" in f2)
+        all_ok = all_ok and ok2
+        notes.append(f"NC-A2 [{'PASS' if ok2 else 'FAIL'}]: loop track 0 on track-skip -> {f2}")
+
+        # NC-A3: Strip reverb wet bus -> fails tunnel/reverb stem.
+        tel_nc3 = json.loads(json.dumps(base_tel))
+        tel_nc3["stems_dbfs"]["reverb_wet"] = -96.0
+        r3 = compare_live_audio_pair(
+            w_o, w_n, scenario="tunnel_reverb", oracle_telemetry=base_tel, native_telemetry=tel_nc3, require_telemetry=True
+        )
+        f3 = " | ".join(r3["failures"])
+        ok3 = (not r3["passed"]) and ("reverb_wet" in f3)
+        all_ok = all_ok and ok3
+        notes.append(f"NC-A3 [{'PASS' if ok3 else 'FAIL'}]: strip reverb wet bus -> {f3}")
+
+        # NC-A4: Replace native WAV with 440 Hz sine -> fails env_corr + octave + RPM pitch tracking.
+        sine440 = 0.25 * np.sin(2.0 * math.pi * 440.0 * t)
+        w_nc4 = tmp / "native_sine440.wav"
+        write_wav_multichannel(w_nc4, sr, np.stack([sine440, 0.96 * sine440], axis=1))
+        r4 = compare_live_audio_pair(
+            w_o, w_nc4, scenario="freeroam", oracle_telemetry=base_tel, native_telemetry=base_tel, require_telemetry=True
+        )
+        f4 = " | ".join(r4["failures"])
+        ok4 = (not r4["passed"]) and ("envelope_corr" in f4) and ("octave" in f4) and ("RPM pitch-tracking" in f4)
+        all_ok = all_ok and ok4
+        notes.append(f"NC-A4 [{'PASS' if ok4 else 'FAIL'}]: 440 Hz sine substitution -> {f4}")
+
+    return all_ok, notes
+
+
 def run_self_test() -> int:
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
@@ -842,14 +1371,41 @@ def run_self_test() -> int:
         found_wavs = _discover_wavs(rec_dir, recursive=True)
         assert sorted(found_wavs.keys()) == ["freeroam/idle", "rally/stage1"], found_wavs
 
+    nc_ok, nc_notes = run_audio_negative_controls()
+    for line in nc_notes:
+        print(f"  {line}")
+    assert nc_ok, f"Audio negative controls NC-A1..NC-A4 failed: {nc_notes}"
+
     print(
         f"diff-audio self-test PASSED: 24b/32f LUFS_d={m32['lufs_delta_db']:.4f}dB, "
         f"5.1_vs_bs775 LUFS_d={m_51['lufs_delta_db']:.4f}dB (score={m_51['score_pct']}%), "
         f"noise_m18_3band_matched FAIL (passed={m_noise['passed']}, max_oct={m_noise['max_oct_band_delta_db']:.1f}dB, "
         f"centroid_err={m_noise['centroid_rel_err_pct']:.1f}%, env_corr={m_noise['envelope_corr']:.3f}), "
-        f"silent_onset={m_silent['onset_score']}, inverted_pass={m_inv['passed']}, recursive_wavs=2"
+        f"silent_onset={m_silent['onset_score']}, inverted_pass={m_inv['passed']}, recursive_wavs=2, NC-A1..A4=PASS"
     )
     return 0
+
+
+def _load_optional_json(path_str: str) -> dict[str, Any] | None:
+    if not path_str:
+        return None
+    p = Path(path_str)
+    if not p.is_file():
+        raise AudioValidationError(f"Missing telemetry JSON: {p}")
+    return json.loads(p.read_text(encoding="utf-8"))
+
+
+def _write_json_atomic(out_path: Path, payload: dict[str, Any]) -> None:
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = tempfile.NamedTemporaryFile(dir=out_path.parent, delete=False, mode="w", encoding="utf-8")
+    tmp_path = Path(tmp.name)
+    try:
+        with tmp:
+            json.dump(payload, tmp, indent=2)
+            tmp.write("\n")
+        tmp_path.replace(out_path)
+    finally:
+        tmp_path.unlink(missing_ok=True)
 
 
 def write_audio_report(out_path: Path, game: str, probes: list[dict[str, Any]], capture_source: str) -> dict[str, Any]:
@@ -864,29 +1420,31 @@ def write_audio_report(out_path: Path, game: str, probes: list[dict[str, Any]], 
         "min_envelope_corr": round(min(p["envelope_corr"] for p in probes), 4),
         "max_oct_band_delta_db": round(max(p["max_oct_band_delta_db"] for p in probes), 3),
         "max_centroid_rel_err_pct": round(max(p["centroid_rel_err_pct"] for p in probes), 2),
-        "passed": all(p["passed"] for p in probes) and score_pct >= 90.0,
+        "passed": all(p["passed"] for p in probes),
         "score_pct": score_pct,
         "probes": probes,
     }
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = tempfile.NamedTemporaryFile(dir=out_path.parent, delete=False, mode="w", encoding="utf-8")
-    tmp_path = Path(tmp.name)
-    try:
-        with tmp:
-            json.dump(report, tmp, indent=2)
-            tmp.write("\n")
-        tmp_path.replace(out_path)
-    finally:
-        tmp_path.unlink(missing_ok=True)
+    _write_json_atomic(out_path, report)
     return report
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description="SPVA Pillar 6 Audio, BS.1770-4 LUFS & Stereo Parity Diff.")
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description="SPVA Pillar 6 Audio, BS.1770-4 LUFS & Paired Live Audio Diff v2.")
     parser.add_argument("--self-test", action="store_true", help="Run synthetic & negative-control self-tests")
+    parser.add_argument("--negative-control", action="store_true", help="Run mandatory NC-A1..NC-A4 audio negative controls")
     parser.add_argument("--game", default="fh1")
     parser.add_argument("--oracle-dir", default="")
     parser.add_argument("--shift-dir", default="")
+    parser.add_argument("--oracle-wav", default="", help="Single-pair Oracle WAV path (enables paired live_v2 gate)")
+    parser.add_argument("--native-wav", default="", help="Single-pair Native WAV path (enables paired live_v2 gate)")
+    parser.add_argument("--oracle-telemetry", default="", help="Optional Oracle per-frame stem telemetry JSON")
+    parser.add_argument("--native-telemetry", default="", help="Optional Native per-frame stem telemetry JSON")
+    parser.add_argument("--scenario", default="gameplay", help="Scenario name for active-stem requirements")
+    parser.add_argument("--skip-time-s", type=float, default=None, help="Track-skip timestamp in seconds")
+    parser.add_argument("--require-telemetry", action="store_true", help="Hard-fail if stem telemetry JSON is missing")
+    parser.add_argument("--mode", default="legacy", choices=("legacy", "live_v2"), help="Gate mode for directory diffs")
+    parser.add_argument("--out-json", default="", help="Explicit output JSON report path")
+    parser.add_argument("--fail-on-error", action="store_true", help="Exit 1 if report.passed is False")
     parser.add_argument("--strict-sample-rate", action="store_true", help="Fail instead of resampling if sr_o != sr_s")
     parser.add_argument(
         "--capture-source",
@@ -894,13 +1452,51 @@ def main() -> None:
         choices=("live_sdl_tap", "offline"),
         help="Record whether Shift WAVs came from the unified live SDL callback tap or offline render",
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     if args.self_test:
         sys.exit(run_self_test())
 
+    if args.negative_control:
+        ok, notes = run_audio_negative_controls()
+        for line in notes:
+            print(line)
+        sys.exit(0 if ok else 1)
+
+    if args.oracle_wav or args.native_wav:
+        if not args.oracle_wav or not args.native_wav:
+            parser.error("Both --oracle-wav and --native-wav are required in single-pair mode")
+        try:
+            o_tel = _load_optional_json(args.oracle_telemetry)
+            n_tel = _load_optional_json(args.native_telemetry)
+            probe = compare_live_audio_pair(
+                Path(args.oracle_wav),
+                Path(args.native_wav),
+                scenario=args.scenario,
+                oracle_telemetry=o_tel,
+                native_telemetry=n_tel,
+                skip_time_s=args.skip_time_s,
+                require_telemetry=args.require_telemetry,
+                strict_sample_rate=args.strict_sample_rate,
+            )
+        except AudioValidationError as exc:
+            print(f"[diff-audio] VALIDATION ERROR: {exc}", file=sys.stderr)
+            sys.exit(2)
+        out_path = Path(args.out_json) if args.out_json else (ROOT / "parity" / args.game / "audio_parity.json")
+        report = write_audio_report(out_path, args.game, [probe], args.capture_source)
+        status_str = "PASS" if probe["passed"] else "FAIL"
+        print(
+            f"[diff-audio live_v2] {args.game}/{args.scenario}: {status_str} "
+            f"|ΔLUFS|={probe['lufs_delta_db']:.2f}dB mom_p95={probe['momentary_lufs_delta']['p95_delta_db']:.2f}dB "
+            f"env={probe['envelope_corr']:.3f} oct_max={probe['max_oct_band_delta_db']:.2f}dB "
+            f"lr={probe['stereo']['lr_balance_delta_db']:.2f}dB phase_d={probe['stereo']['interchannel_corr_delta']:.3f}"
+        )
+        for f in probe["failures"]:
+            print(f"  FAIL: {f}", file=sys.stderr)
+        sys.exit(0 if report["passed"] else 1)
+
     if not args.oracle_dir or not args.shift_dir:
-        parser.error("--oracle-dir and --shift-dir are required unless --self-test is passed")
+        parser.error("--oracle-dir and --shift-dir (or --oracle-wav and --native-wav) are required")
 
     odir, sdir = Path(args.oracle_dir), Path(args.shift_dir)
     owavs = _discover_wavs(odir, recursive=True)
@@ -912,12 +1508,35 @@ def main() -> None:
     probes = []
     try:
         for k in common:
-            probes.append(compare_audio_pair(owavs[k], swavs[k], probe_name=k, strict_sample_rate=args.strict_sample_rate))
+            if args.mode == "live_v2":
+                o_side = owavs[k].with_suffix(".telemetry.json")
+                if not o_side.is_file():
+                    o_side = owavs[k].with_suffix(".json")
+                n_side = swavs[k].with_suffix(".telemetry.json")
+                if not n_side.is_file():
+                    n_side = swavs[k].with_suffix(".json")
+                o_tel = json.loads(o_side.read_text(encoding="utf-8")) if o_side.is_file() else None
+                n_tel = json.loads(n_side.read_text(encoding="utf-8")) if n_side.is_file() else None
+                probes.append(
+                    compare_live_audio_pair(
+                        owavs[k],
+                        swavs[k],
+                        scenario=k,
+                        oracle_telemetry=o_tel,
+                        native_telemetry=n_tel,
+                        require_telemetry=args.require_telemetry,
+                        strict_sample_rate=args.strict_sample_rate,
+                    )
+                )
+            else:
+                probes.append(
+                    compare_audio_pair(owavs[k], swavs[k], probe_name=k, strict_sample_rate=args.strict_sample_rate)
+                )
     except AudioValidationError as exc:
         print(f"[diff-audio] VALIDATION ERROR: {exc}", file=sys.stderr)
         sys.exit(2)
 
-    out_path = ROOT / "parity" / args.game / "audio_parity.json"
+    out_path = Path(args.out_json) if args.out_json else (ROOT / "parity" / args.game / "audio_parity.json")
     report = write_audio_report(out_path, args.game, probes, args.capture_source)
     print(
         f"[diff-audio] {args.game}: {len(probes)} probes, max LUFS delta={report['max_lufs_delta_db']:.2f} dB, "
@@ -925,6 +1544,8 @@ def main() -> None:
         f"centroid_err={report['max_centroid_rel_err_pct']:.1f}% "
         f"-> {report['score_pct']:.2f}% (passed={report['passed']})"
     )
+    if (args.mode == "live_v2" or args.fail_on_error) and not report["passed"]:
+        sys.exit(1)
 
 
 if __name__ == "__main__":

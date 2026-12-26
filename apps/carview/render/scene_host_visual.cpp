@@ -41,6 +41,8 @@ void SceneHost::apply_material_lighting_to_tod(world::TodState& tod, bool dynami
   for (int k = 0; k < 3; ++k) {
     tod.shadow_color[k] = clamp_finite_ubo(mat_lighting_->lighting.shadow_color_rgb[size_t(k)], 0.0f, 1.0f, 0.35f);
   }
+  tod.cube_far_distance = clamp_finite_ubo(mat_lighting_->lighting.cubemap_far_distance, 120.0f, 750.0f, 750.0f);
+  tod.cube_sky_saturation = 1.0f;
 }
 
 void SceneHost::set_sh_probe(const std::array<std::array<float, 4>, 3>& rgb, float blend) {

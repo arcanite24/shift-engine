@@ -262,6 +262,82 @@ def analyze_layer1_scene(
             "message": f"Animated object count mismatch: guest={g_anim} vs native={n_anim}",
         })
 
+    # Level 1 v2: Particle emitter world positions (<= 0.25 m)
+    g_emitters = g_ent.get("particle_emitters") or []
+    n_emitters = n_ent.get("particle_emitters") or []
+    particle_emitter_mismatches: list[dict[str, Any]] = []
+    if g_emitters:
+        if len(n_emitters) < len(g_emitters):
+            issues.append({
+                "layer": 1,
+                "severity": "error",
+                "category": "particles",
+                "message": f"Particle emitter count mismatch: guest={len(g_emitters)} vs native={len(n_emitters)}",
+            })
+        n_by_id = {e.get("id", idx): e for idx, e in enumerate(n_emitters)}
+        for idx, ge in enumerate(g_emitters):
+            eid = ge.get("id", idx)
+            ne = n_by_id.get(eid)
+            if ne is None and n_emitters:
+                # Match nearest native emitter if explicit id absent
+                gpos = ge.get("pos", [0.0, 0.0, 0.0])
+                ne = min(n_emitters, key=lambda x: _vec_l2(gpos, x.get("pos", [0.0, 0.0, 0.0]), 3))
+            if ne is not None:
+                d_m = _vec_l2(ge.get("pos", [0.0, 0.0, 0.0]), ne.get("pos", [0.0, 0.0, 0.0]), 3)
+                if d_m > 0.25:
+                    particle_emitter_mismatches.append({"id": eid, "delta_m": round(d_m, 4)})
+                    issues.append({
+                        "layer": 1,
+                        "severity": "error",
+                        "category": "particles",
+                        "message": f"Particle emitter {eid} position mismatch: {d_m:.3f} m (> 0.25 m)",
+                    })
+
+    # Level 1 v2: 3D world markers / pins / cones / smashables
+    for ent_key, cat_name in (("world_markers", "world_markers"), ("smashables", "smashables")):
+        g_items = g_ent.get(ent_key) or []
+        n_items = n_ent.get(ent_key) or []
+        if g_items and len(n_items) < len(g_items):
+            issues.append({
+                "layer": 1,
+                "severity": "error",
+                "category": cat_name,
+                "message": f"{ent_key} count mismatch: guest={len(g_items)} vs native={len(n_items)}",
+            })
+
+    # Level 1 v2: HUD exact minimap AI blip count & screen coordinates
+    g_hud = guest.get("hud") or {}
+    n_hud = native.get("hud") or {}
+    g_blips = g_hud.get("minimap_ai_blips")
+    n_blips = n_hud.get("minimap_ai_blips")
+    if isinstance(g_blips, list):
+        if not isinstance(n_blips, list) or len(n_blips) != len(g_blips):
+            issues.append({
+                "layer": 1,
+                "severity": "error",
+                "category": "hud_minimap",
+                "message": (
+                    f"Minimap AI blip count mismatch: guest={len(g_blips)} "
+                    f"vs native={len(n_blips) if isinstance(n_blips, list) else 'missing'}"
+                ),
+            })
+        else:
+            for bi, gb in enumerate(g_blips):
+                nb = n_blips[bi]
+                gxy = gb.get("xy") or [gb.get("x", 0.0), gb.get("y", 0.0)]
+                nxy = nb.get("xy") or [nb.get("x", 0.0), nb.get("y", 0.0)]
+                dist = _vec_l2(gxy, nxy, 2)
+                # Normalized [0..1] uses <= 0.01; pixel space uses <= 4.0 px.
+                is_norm = max(abs(float(gxy[0])), abs(float(gxy[1]))) <= 1.5
+                tol = 0.01 if is_norm else 4.0
+                if dist > tol:
+                    issues.append({
+                        "layer": 1,
+                        "severity": "error",
+                        "category": "hud_minimap",
+                        "message": f"Minimap AI blip[{bi}] coord mismatch: delta={dist:.4f} (> {tol})",
+                    })
+
     passed = not any(i["severity"] == "error" for i in issues)
     return {
         "passed": passed,
@@ -275,6 +351,7 @@ def analyze_layer1_scene(
         "extra_cars": extra_cars,
         "unloaded_cars": unloaded_cars,
         "car_pos_mismatches": car_pos_mismatches,
+        "particle_emitter_mismatches": particle_emitter_mismatches,
         "crowd_counts": {
             "guest": g_crowds,
             "native": n_crowds_reconciled,
@@ -318,12 +395,36 @@ def _census_family_label(matches: list[tuple[Path, dict[str, Any]]]) -> str:
     return f"{qualified[0]}(+{len(qualified) - 1})"
 
 
+def _classify_fxobj_draw_class(family_name: str) -> str:
+    up = family_name.upper()
+    if "CROSSWALK" in up or "ZEBRA" in up:
+        return "crosswalk"
+    if "ROAD_DECAL" in up or "DECAL" in up or "GRID" in up:
+        return "road_decal"
+    if "SHADOW" in up:
+        return "shadow"
+    if "MARKER" in up or "PIN" in up or "GATE" in up:
+        return "world_marker"
+    if "GLASS" in up or "WINDOW" in up or "WINDSHIELD" in up:
+        return "car_glass"
+    if "CAR" in up or "BODY" in up or "PAINT" in up or "SHADERS_V11" in up:
+        return "car_paint"
+    if "TREE" in up or "LEAF" in up or "GRASS" in up or "BUSH" in up:
+        return "foliage"
+    if "SKY" in up or "CLOUD" in up:
+        return "sky"
+    if "ROAD" in up or "TERR" in up or "SHLDR" in up:
+        return "terrain_road"
+    return "world_other"
+
+
 def analyze_layer2_draws(
     native: dict[str, Any],
     xenos_dump_path: Path | None,
     fx_multi: dict[bytes, list[tuple[Path, dict[str, Any]]]] | None = None,
     *,
     game: str = "fh1",
+    require_xenos_dump: bool = False,
 ) -> tuple[dict[str, Any], dict[str, list[float]]]:
     """Returns (layer2_report, xenos_world_lighting_regs)."""
     issues: list[dict[str, Any]] = []
@@ -334,6 +435,12 @@ def analyze_layer2_draws(
     white_draws = int(fallbacks.get("placeholder_white_draws", draws_sum.get("placeholder_white_draws", 0)))
     layer_fb = int(fallbacks.get("layer_fallback_draws", draws_sum.get("layer_fallback_draws", 0)))
     upload_pending = int(fallbacks.get("upload_queue_pending", draws_sum.get("upload_queue_pending", 0)))
+    untextured_quads = int(
+        fallbacks.get("untextured_solid_quad_anomalies", draws_sum.get("untextured_solid_quad_anomalies", 0))
+    )
+    car_missing_cubemap = int(
+        fallbacks.get("car_missing_env_cubemap", draws_sum.get("car_missing_env_cubemap", 0))
+    )
     draws_drawn = int(draws_sum.get("draws_drawn", 0))
     resident_draws = int(draws_sum.get("resident_draws", 0))
 
@@ -350,6 +457,29 @@ def analyze_layer2_draws(
             "severity": "error",
             "category": "zero_fallback",
             "message": f"layer_fallback_draws={layer_fb} (> 0): material texture layer fallback triggered",
+        })
+    if untextured_quads > 0:
+        issues.append({
+            "layer": 2,
+            "severity": "error",
+            "category": "untextured_quad",
+            "message": f"untextured_solid_quad_anomalies={untextured_quads} (> 0): solid untextured quad anomaly",
+        })
+    for c in (n_ent.get("cars") or []):
+        if c.get("model_loaded", True) and c.get("has_env_cubemap") is False:
+            car_missing_cubemap += 1
+            issues.append({
+                "layer": 2,
+                "severity": "error",
+                "category": "missing_env_cubemap",
+                "message": f"Car stable_id={c.get('stable_id')} rendered without env cubemap (has_env_cubemap=False)",
+            })
+    if car_missing_cubemap > 0 and not any(i["category"] == "missing_env_cubemap" for i in issues):
+        issues.append({
+            "layer": 2,
+            "severity": "error",
+            "category": "missing_env_cubemap",
+            "message": f"car_missing_env_cubemap={car_missing_cubemap} (> 0): car paint missing env cubemap",
         })
     if upload_pending > 0:
         issues.append({
@@ -369,7 +499,15 @@ def analyze_layer2_draws(
     xenos_census: dict[str, Any] = {"available": False}
     xenos_world_regs: dict[str, list[float]] = {}
 
-    if xenos_dump_path and xenos_dump_path.exists():
+    if not (xenos_dump_path and xenos_dump_path.exists()):
+        if require_xenos_dump:
+            issues.append({
+                "layer": 2,
+                "severity": "error",
+                "category": "missing_artifact",
+                "message": "Missing xenos.fh1frame dump: PASS (N/A) is banned under Zero-False-Pass v2",
+            })
+    else:
         pixel_inspect = _load_re_module("inspect_fh1_pixel", "inspect-fh1-pixel.py")
         verify_draws = _load_re_module("verify_fh1_frame_draws", "verify-fh1-frame-draws.py")
         _, regs, init_sh, pkts, mem = pixel_inspect.read_frame_dump(xenos_dump_path)
@@ -442,6 +580,35 @@ def analyze_layer2_draws(
                 "active_material_samplers": sorted(family_samplers.get(fam, set())),
             })
 
+        xenos_class_counts: Counter[str] = Counter()
+        for fam, cnt in family_counts.items():
+            if fam != "<unmatched_ps>":
+                xenos_class_counts[_classify_fxobj_draw_class(fam)] += cnt
+
+        # Level 2 v2: diff Xenos draw classes vs Native draws_by_class when present
+        native_by_class = native.get("draws_by_class") or draws_sum.get("draws_by_class") or {}
+        if isinstance(native_by_class, dict) and native_by_class:
+            checked_classes = (
+                "road_decal",
+                "crosswalk",
+                "grid_box",
+                "cone_smashable",
+                "world_marker",
+                "shadow",
+                "car_paint",
+                "car_glass",
+            )
+            for cls_name in checked_classes:
+                xcnt = int(xenos_class_counts.get(cls_name, 0))
+                ncnt = int(native_by_class.get(cls_name, 0))
+                if xcnt > 0 and ncnt == 0:
+                    issues.append({
+                        "layer": 2,
+                        "severity": "error",
+                        "category": "missing_draw_class",
+                        "message": f"Xenos drew {xcnt} '{cls_name}' draw(s) but native drew 0",
+                    })
+
         xenos_census = {
             "available": True,
             "total_xenos_draws": len(draws),
@@ -449,6 +616,7 @@ def analyze_layer2_draws(
             "unmatched_fxobj_draws": unmatched_draws,
             "unique_fxobj_families": len([k for k in family_counts if k != "<unmatched_ps>"]),
             "blend_modes": dict(blend_counts),
+            "draws_by_class": dict(xenos_class_counts),
             "top_families": top_families,
             "lighting_sample_draws": len(reg_samples.get("sun_dir", [])),
         }
@@ -592,6 +760,37 @@ def analyze_layer3_constants(
                         ),
                     })
 
+        # Level 3 v2: exposure/tonemap/luma gain, fog start/end/density, car-paint Fresnel/cubemap env scale, shadow bounds
+        v2_scalar_or_vec_pairs = [
+            ("exposure_tonemap", "exposure_tonemap", "exposure_tonemap", 0.05),
+            ("luma_gain", "luma_gain", "luma_gain", 0.05),
+            ("fog_range", "fog_range", "fog_range", 0.05),
+            ("car_paint_fresnel", "car_paint_fresnel", "car_paint_fresnel", 0.05),
+            ("cubemap_env_scale", "cubemap_env_scale", "cubemap_env_scale", 0.05),
+            ("shadow_map_bounds", "shadow_map_bounds", "shadow_map_bounds", 0.05),
+        ]
+        for label, g_key, n_key, tol in v2_scalar_or_vec_pairs:
+            gv_raw = g_auth.get(g_key)
+            nv_raw = n_lp.get(n_key)
+            if gv_raw is None or nv_raw is None:
+                continue
+            gv = [float(gv_raw)] if isinstance(gv_raw, (int, float)) else [float(x) for x in gv_raw]
+            nv = [float(nv_raw)] if isinstance(nv_raw, (int, float)) else [float(x) for x in nv_raw]
+            n_comp = min(len(gv), len(nv))
+            if n_comp == 0:
+                continue
+            diff = _vec_l2(gv, nv, n_comp)
+            scale = max(1e-4, _vec_l2(gv, [0.0] * n_comp, n_comp))
+            rel = diff / scale
+            comparisons[label] = {"guest": gv[:n_comp], "native": nv[:n_comp], "l2": round(diff, 5), "rel": round(rel, 5)}
+            if rel > tol and diff > 0.02:
+                issues.append({
+                    "layer": 3,
+                    "severity": "error",
+                    "category": "lighting_constant",
+                    "message": f"{label} mismatch: L2={diff:.4f} (rel={rel:.3f} > {tol})",
+                })
+
     # Optional general c0..c255 constant bank diff (for FM3/FH2/FH1 extended shader constant bundles)
     g_bank = guest.get("constant_bank") or {}
     n_bank = native.get("constant_bank") or {}
@@ -611,7 +810,7 @@ def analyze_layer3_constants(
                     "message": f"Constant register {reg_key} mismatch: L2={diff:.4f} (rel={rel:.3f})",
                 })
 
-    # 3-way triangulation against live Xenos GPU registers from xenos.fh1frame
+    # 3-way HARD triangulation against live Xenos GPU registers from xenos.fh1frame (Master Plan L3 v2)
     xenos_triangulation: dict[str, Any] = {}
     if xenos_regs:
         tri_regs = ("sun_dir", "sun_color", "amb_color", "sky_color", "ground_color", "fog_color")
@@ -624,17 +823,31 @@ def analyze_layer3_constants(
                 if reg_name == "sun_dir":
                     ang = _angle_deg(xv, nv)
                     xenos_triangulation["sun_dir_xenos_vs_native_deg"] = round(ang, 4)
-                    if ang > 2.5:
+                    if ang > 2.0:
                         issues.append({
                             "layer": 3,
-                            "severity": "warn",
+                            "severity": "error",
                             "category": "xenos_reg_drift",
-                            "message": f"Xenos GPU c250 sun_dir vs native differs by {ang:.2f} deg",
+                            "message": f"Xenos GPU c250 sun_dir vs native differs by {ang:.2f} deg (> 2.0 deg)",
                         })
                 else:
                     n_comp = 1 if reg_name == "sky_scale" else 3
                     diff = _vec_l2(xv, nv, n_comp)
+                    scale = max(1e-4, _vec_l2(xv, [0.0] * n_comp, n_comp))
+                    rel = diff / scale
                     xenos_triangulation[f"{reg_name}_xenos_vs_native_l2"] = round(diff, 5)
+                    xenos_triangulation[f"{reg_name}_xenos_vs_native_rel"] = round(rel, 5)
+                    if rel > 0.05 and diff > 0.03:
+                        issues.append({
+                            "layer": 3,
+                            "severity": "error",
+                            "category": "xenos_reg_drift",
+                            "message": (
+                                f"Xenos GPU {reg_name} vs native drift: rel={rel:.3f} (> 0.05), L2={diff:.4f} "
+                                f"xenos={[round(float(v), 4) for v in xv[:n_comp]]} "
+                                f"native={[round(float(v), 4) for v in nv[:n_comp]]}"
+                            ),
+                        })
 
     passed = not any(i["severity"] == "error" for i in issues)
     return {
@@ -744,13 +957,25 @@ def analyze_layer4_depth_and_visual(
     bundle_dir: Path,
     compare_png: Path | None = None,
     heatmap_out: Path | None = None,
+    *,
+    require_depth: bool = True,
+    require_visual: bool = True,
+    max_flip_mean: float = 0.12,
 ) -> dict[str, Any]:
     issues: list[dict[str, Any]] = []
     depth_report: dict[str, Any] = {"available": False}
 
     native_depth_path = bundle_dir / "native_depth.f32"
     xenos_depth_path = bundle_dir / "xenos_depth.f32"
-    if native_depth_path.exists():
+    if not native_depth_path.exists():
+        if require_depth:
+            issues.append({
+                "layer": 4,
+                "severity": "error",
+                "category": "missing_artifact",
+                "message": "Missing native_depth.f32: PASS (N/A) is banned under Zero-False-Pass v2",
+            })
+    else:
         nd = read_f32d(native_depth_path)
         finite = np.isfinite(nd)
         finite_ratio = float(np.mean(finite))
@@ -861,13 +1086,23 @@ def analyze_layer4_depth_and_visual(
         if heatmap_out is not None:
             save_heatmap_png(fmap, heatmap_out)
             visual_report["heatmap_path"] = str(heatmap_out)
-        if mean_flip > 0.35:
+        if mean_flip > max_flip_mean:
             issues.append({
                 "layer": 4,
-                "severity": "warn",
+                "severity": "error",
                 "category": "visual_flip",
-                "message": f"High perceptual LDR-FLIP error: mean={mean_flip:.4f}, p95={p95_flip:.4f} (worst tile {hotspots[0]['grid']}={hotspots[0]['mean_flip']:.4f})",
+                "message": (
+                    f"Perceptual LDR-FLIP error exceeds hard gate: mean={mean_flip:.4f} > {max_flip_mean:.2f}, "
+                    f"p95={p95_flip:.4f} (worst tile {hotspots[0]['grid']}={hotspots[0]['mean_flip']:.4f})"
+                ),
             })
+    elif require_visual:
+        issues.append({
+            "layer": 4,
+            "severity": "error",
+            "category": "missing_artifact",
+            "message": "Missing paired/split compare PNGs (xenos_final.png+native_final.png or compare.png): PASS (N/A) is banned",
+        })
 
     passed = not any(i["severity"] == "error" for i in issues)
     return {
@@ -1130,10 +1365,10 @@ def render_markdown_ledger(ledger: dict[str, Any]) -> str:
     lines.append("| --- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |")
     for b in ledger["bundles"]:
         xc = b["layer2"]["xenos_census"]
-        xstr = f"{xc['total_xenos_draws']} ({xc['unique_fxobj_families']} fams)" if xc.get("available") else "N/A"
+        xstr = f"{xc['total_xenos_draws']} ({xc['unique_fxobj_families']} fams)" if xc.get("available") else "MISSING"
         wf = f"{b['layer2']['placeholder_white_draws']}/{b['layer2']['layer_fallback_draws']}"
         vis = b["layer4"]["visual"]
-        fl = f"{vis['ldr_flip_mean']:.4f}" if vis.get("available") else "N/A"
+        fl = f"{vis['ldr_flip_mean']:.4f}" if vis.get("available") else "MISSING"
         lines.append(
             f"| `{b['label']}` | {'CLEAN' if b['layer1']['strict_retail_clean'] else 'DIRTY'} | "
             f"{xstr} | {wf} | {'PASS' if b['layer1']['passed'] else 'FAIL'} | "
@@ -1425,6 +1660,77 @@ def run_negative_controls(game: str = "fh1") -> tuple[bool, list[str]]:
             all_ok = False
             notes.append(f"NC7 [FAIL] Layer 2 ({game}): expected matched pass + unmatched fail (ok={r7_ok}, bad={r7_bad})")
 
+    # NC8 (Zero-False-Pass v2): Missing xenos.fh1frame / native_depth.f32 / compare PNGs MUST HARD FAIL (no PASS N/A)
+    with tempfile.TemporaryDirectory(prefix="parity_nc8_") as tmp:
+        bdir = Path(tmp) / "partial_bundle"
+        bdir.mkdir()
+        (bdir / "guest_state.json").write_text(json.dumps(base_g), encoding="utf-8")
+        (bdir / "native_manifest.json").write_text(json.dumps(base_n), encoding="utf-8")
+        rep8 = analyze_bundle_dir(
+            bdir, compare_dir=None, out_dir=None, fx_multi=None, enforce_strict_retail=True, game=game,
+            require_artifacts=True,
+        )
+        l2_miss = any(i["category"] == "missing_artifact" for i in rep8["layer2"]["issues"])
+        l4_miss = sum(1 for i in rep8["layer4"]["issues"] if i["category"] == "missing_artifact")
+        if (not rep8["passed"]) and l2_miss and l4_miss >= 2:
+            notes.append("NC8 [PASS] Zero-False-Pass v2: missing xenos.fh1frame/depth/PNGs hard-fail (0 PASS N/A)")
+        else:
+            all_ok = False
+            notes.append(f"NC8 [FAIL] Zero-False-Pass v2: expected missing-artifact hard fail (rep8={rep8})")
+
+    # NC9 (Layer 4 v2): FLIP mean > 0.12 (even < 0.35) MUST HARD FAIL with severity=error
+    with tempfile.TemporaryDirectory(prefix="parity_nc9_") as tmp:
+        bdir = Path(tmp) / "flip_bundle"
+        bdir.mkdir()
+        # Write valid native_depth.f32 (64x64 at 15.0m)
+        depth_arr = np.full((64, 64), 15.0, dtype="<f4")
+        (bdir / "native_depth.f32").write_bytes(struct.pack("<4I", 0x44323346, 64, 64, 0) + depth_arr.tobytes())
+        ref_i = np.full((64, 64, 3), 90, dtype=np.uint8)
+        tst_i = ref_i.copy()
+        tst_i[8:56, 8:56, :] = 185  # ~0.18..0.30 FLIP mean: caught by <= 0.12 hard gate, missed by old 0.35 warn
+        Image.fromarray(ref_i, mode="RGB").save(bdir / "xenos_final.png")
+        Image.fromarray(tst_i, mode="RGB").save(bdir / "native_final.png")
+        r9 = analyze_layer4_depth_and_visual(bdir, require_depth=True, require_visual=True, max_flip_mean=0.12)
+        if (not r9["passed"]) and any(i["severity"] == "error" and i["category"] == "visual_flip" for i in r9["issues"]):
+            notes.append(
+                f"NC9 [PASS] Layer 4 v2: FLIP mean={r9['visual']['ldr_flip_mean']:.3f} > 0.12 hard-failed as error"
+            )
+        else:
+            all_ok = False
+            notes.append(f"NC9 [FAIL] Layer 4 v2: FLIP > 0.12 did not hard-fail ({r9})")
+
+    # NC10 (Layer 3 v2): Xenos GPU constant triangulation > 5% RGB / > 2.0 deg sun_dir MUST HARD FAIL
+    xregs_bad = {
+        "sun_dir": [0.75, 0.55, 0.36, 0.0],  # > 10 deg off base_n sun_dir
+        "amb_color": [0.45, 0.45, 0.45, 1.0],  # > 100% off base_n amb_color
+    }
+    r10 = analyze_layer3_constants(base_g, base_n, xenos_regs=xregs_bad, game=game)
+    x_errs = [i for i in r10["issues"] if i["severity"] == "error" and i["category"] == "xenos_reg_drift"]
+    if (not r10["passed"]) and len(x_errs) >= 2:
+        notes.append("NC10 [PASS] Layer 3 v2: Xenos GPU sun_dir (>2 deg) & amb_color (>5%) triangulation hard-failed")
+    else:
+        all_ok = False
+        notes.append(f"NC10 [FAIL] Layer 3 v2: Xenos GPU triangulation did not hard-fail ({r10})")
+
+    # NC11 (Layer 1/2 v2): particle emitter >0.25m, minimap AI blip mismatch, missing car env cubemap, untextured quad
+    g11 = copy.deepcopy(base_g)
+    n11 = copy.deepcopy(base_n)
+    g11["entities"]["particle_emitters"] = [{"id": "smoke_0", "pos": [10.0, 1.0, 20.0]}]
+    n11["entities"]["particle_emitters"] = [{"id": "smoke_0", "pos": [10.6, 1.0, 20.0]}]
+    g11["hud"] = {"minimap_ai_blips": [{"x": 100.0, "y": 200.0}, {"x": 120.0, "y": 210.0}]}
+    n11["hud"] = {"minimap_ai_blips": [{"x": 100.0, "y": 200.0}]}
+    r11_l1 = analyze_layer1_scene(g11, n11)
+    n11["entities"]["cars"][0]["has_env_cubemap"] = False
+    n11["draws_summary"]["untextured_solid_quad_anomalies"] = 1
+    r11_l2, _ = analyze_layer2_draws(n11, None, game=game, require_xenos_dump=False)
+    l1_cats = {i["category"] for i in r11_l1["issues"] if i["severity"] == "error"}
+    l2_cats = {i["category"] for i in r11_l2["issues"] if i["severity"] == "error"}
+    if ("particles" in l1_cats) and ("hud_minimap" in l1_cats) and ("missing_env_cubemap" in l2_cats) and ("untextured_quad" in l2_cats):
+        notes.append("NC11 [PASS] Layer 1/2 v2: particle >0.25m, minimap blips, car env cubemap, untextured quad caught")
+    else:
+        all_ok = False
+        notes.append(f"NC11 [FAIL] Layer 1/2 v2: l1_cats={l1_cats}, l2_cats={l2_cats}")
+
     return all_ok, notes
 
 
@@ -1460,6 +1766,8 @@ def analyze_bundle_dir(
     enforce_strict_retail: bool,
     *,
     game: str = "fh1",
+    require_artifacts: bool = True,
+    max_flip_mean: float = 0.12,
 ) -> dict[str, Any]:
     meta_path = bundle_dir / "bundle_meta.json"
     guest_path = bundle_dir / "guest_state.json"
@@ -1467,8 +1775,10 @@ def analyze_bundle_dir(
     xenos_path = bundle_dir / "xenos.fh1frame"
 
     meta = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.exists() else {}
-    guest = json.loads(guest_path.read_text(encoding="utf-8")) if guest_path.exists() else {}
-    native = json.loads(native_path.read_text(encoding="utf-8")) if native_path.exists() else {}
+    guest_present = guest_path.exists()
+    native_present = native_path.exists()
+    guest = json.loads(guest_path.read_text(encoding="utf-8")) if guest_present else {}
+    native = json.loads(native_path.read_text(encoding="utf-8")) if native_present else {}
     label = str(meta.get("bundle_label") or bundle_dir.name)
 
     cmp_png: Path | None = None
@@ -1482,11 +1792,39 @@ def analyze_bundle_dir(
     heatmap_out = (out_dir / f"{label}_flip_heatmap.png") if out_dir else None
 
     l1 = analyze_layer1_scene(guest, native, enforce_strict_retail=enforce_strict_retail)
+    if require_artifacts and not guest_present:
+        l1["issues"].append({
+            "layer": 1,
+            "severity": "error",
+            "category": "missing_artifact",
+            "message": "Missing guest_state.json: PASS (N/A) is banned under Zero-False-Pass v2",
+        })
+        l1["passed"] = False
+    if require_artifacts and not native_present:
+        l1["issues"].append({
+            "layer": 1,
+            "severity": "error",
+            "category": "missing_artifact",
+            "message": "Missing native_manifest.json: PASS (N/A) is banned under Zero-False-Pass v2",
+        })
+        l1["passed"] = False
+
     l2, xenos_regs = analyze_layer2_draws(
-        native, xenos_path if xenos_path.exists() else None, fx_multi=fx_multi, game=game
+        native,
+        xenos_path if xenos_path.exists() else None,
+        fx_multi=fx_multi,
+        game=game,
+        require_xenos_dump=require_artifacts,
     )
     l3 = analyze_layer3_constants(guest, native, xenos_regs=xenos_regs, game=game)
-    l4 = analyze_layer4_depth_and_visual(bundle_dir, compare_png=cmp_png, heatmap_out=heatmap_out)
+    l4 = analyze_layer4_depth_and_visual(
+        bundle_dir,
+        compare_png=cmp_png,
+        heatmap_out=heatmap_out,
+        require_depth=require_artifacts,
+        require_visual=require_artifacts,
+        max_flip_mean=max_flip_mean,
+    )
 
     return {
         "label": label,
@@ -1509,8 +1847,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--compare-dir", type=Path, default=None, help="Optional dir with 2xW compare=3 PNGs (<label>.png)")
     ap.add_argument("--trace", type=Path, default=None, help="Optional Layer 5 temporal_trace.jsonl")
     ap.add_argument("--out-dir", type=Path, default=None, help="Output directory for parity_ledger.json & .md")
-    ap.add_argument("--negative-control", action="store_true", help="Run mandatory 5-layer negative control suite (NC1-NC7)")
+    ap.add_argument("--negative-control", action="store_true", help="Run mandatory 5-layer negative control suite (NC1-NC11)")
     ap.add_argument("--allow-non-strict", action="store_true", help="Do not fail Layer 1 on non-strict-retail flags")
+    ap.add_argument("--allow-partial-artifacts", action="store_true", help="Allow missing xenos.fh1frame/depth/PNGs (debug only; disabled in v2 gates)")
+    ap.add_argument("--max-flip-mean", type=float, default=0.12, help="Hard LDR-FLIP mean error ceiling (default: 0.12)")
     ap.add_argument("--no-fxobj", action="store_true", help="Skip indexing retail .fxobj directory")
     args = ap.parse_args(argv)
 
@@ -1552,6 +1892,8 @@ def main(argv: list[str] | None = None) -> int:
             fx_multi=fx_multi,
             enforce_strict_retail=not args.allow_non_strict,
             game=args.game,
+            require_artifacts=not args.allow_partial_artifacts,
+            max_flip_mean=args.max_flip_mean,
         )
         for b in bundle_dirs
     ]

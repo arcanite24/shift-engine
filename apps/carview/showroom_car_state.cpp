@@ -692,17 +692,14 @@ void Showroom::add_model(const bake::Model& model, const std::vector<std::string
       } else if (klass == MaterialClass::kChrome) {
         // CAR-27: Enable cutout alpha-test (A2C) on chrome badges with alpha surrounds, and extend
         // dimmed cockpit chrome (submat 24) to _lod0 interior parts as well as _cockpit.carbin.
-        if (technique.find("badge") != std::string::npos || ends_with(technique, "_alpha")) {
-          flags |= kFlagCutout;
-        }
-        if (is_cockpit_chrome) {
-          submat_id = 24.0f;
-        }
+        if (technique.find("badge") != std::string::npos || ends_with(technique, "_alpha")) flags |= kFlagCutout;
+        if (is_cockpit_chrome) submat_id = 24.0f;
       } else if (klass == MaterialClass::kCarbon) {
         if (technique.find("unicolor") != std::string::npos || technique.find("cockpit") != std::string::npos ||
-            technique == "carbon_fiber_no_env") {
+            technique == "carbon_fiber_no_env")
           submat_id = 25.0f;
-        }
+      } else if (klass == MaterialClass::kLamp) {
+        if (technique == "head_light") submat_id = 32.0f;
       } else if (klass == MaterialClass::kInterior) {
         configure_interior_draw(technique, car_shader_overrides_, submat_id, d.push, &shader_settings_);
       } else if (klass == MaterialClass::kOpaque) {

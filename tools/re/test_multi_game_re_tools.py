@@ -509,11 +509,29 @@ class StructuralDrawAndNegativeControlTests(unittest.TestCase):
             bad_report = json.loads(buf_bad.getvalue())
             self.assertTrue(any("stale slot s1" in e for e in bad_report["errors"]))
 
-    def test_runtime_parity_analyzer_nc1_to_nc7_across_games(self):
+    def _populate_complete_bundle_artifacts(
+        self, bundle: Path, *, vs_code: bytes | None = None, ps_code: bytes | None = None
+    ) -> None:
+        import numpy as np  # type: ignore
+        from PIL import Image  # type: ignore
+
+        _build_synthetic_fh1frame(
+            bundle / "xenos.fh1frame",
+            vs_code=vs_code or (b"\xAA\xBB\xCC\xDD" * 6),
+            ps_code=ps_code or (b"\x55\x66\x77\x88" * 6),
+            bound_tex_slots=[0],
+        )
+        depth = np.full((32, 32), 20.0, dtype="<f4")
+        (bundle / "native_depth.f32").write_bytes(struct.pack("<4I", 0x44323346, 32, 32, 0) + depth.tobytes())
+        img = np.full((32, 32, 3), 120, dtype=np.uint8)
+        Image.fromarray(img, mode="RGB").save(bundle / "xenos_final.png")
+        Image.fromarray(img, mode="RGB").save(bundle / "native_final.png")
+
+    def test_runtime_parity_analyzer_nc1_to_nc11_across_games(self):
         for game in ("fh1", "fh2", "fm3", "fm4"):
             ok, notes = parity_analyzer.run_negative_controls(game=game)
-            self.assertTrue(ok, f"NC1-NC7 failed for {game}: {notes}")
-            self.assertEqual(len(notes), 7)
+            self.assertTrue(ok, f"NC1-NC11 failed for {game}: {notes}")
+            self.assertEqual(len(notes), 11)
             for i, note in enumerate(notes, 1):
                 self.assertIn(f"NC{i} [PASS]", note)
 
@@ -543,6 +561,16 @@ class StructuralDrawAndNegativeControlTests(unittest.TestCase):
                 (b / "bundle_meta.json").write_text(json.dumps({"bundle_label": f"fm4_b{idx}"}), encoding="utf-8")
                 (b / "guest_state.json").write_text(json.dumps(guest), encoding="utf-8")
                 (b / "native_manifest.json").write_text(json.dumps(native), encoding="utf-8")
+
+            # Partial bundle (missing xenos.fh1frame, depth, PNGs) MUST HARD FAIL under default v2 mode!
+            buf_part = io.StringIO()
+            with redirect_stdout(buf_part):
+                rc_part = parity_analyzer.main(["--game", "fm4", "--bundle-dir", str(run_dir), "--no-fxobj"])
+            self.assertEqual(rc_part, 1, "Expected partial bundle without xenos/depth/PNG to fail under v2")
+
+            # Now populate complete artifacts -> MUST PASS!
+            for b in (b1, b2):
+                self._populate_complete_bundle_artifacts(b)
 
             discovered = parity_analyzer.discover_bundles(run_dir)
             self.assertEqual(len(discovered), 2)
@@ -582,7 +610,7 @@ class StructuralDrawAndNegativeControlTests(unittest.TestCase):
             (bundle / "bundle_meta.json").write_text(json.dumps({"bundle_label": "bernese_01"}), encoding="utf-8")
             (bundle / "guest_state.json").write_text(json.dumps(guest), encoding="utf-8")
             (bundle / "native_manifest.json").write_text(json.dumps(native), encoding="utf-8")
-            _build_synthetic_fh1frame(bundle / "xenos.fh1frame", vs_code=vs_code, ps_code=ps_code, bound_tex_slots=[0])
+            self._populate_complete_bundle_artifacts(bundle, vs_code=vs_code, ps_code=ps_code)
 
             # Matched .fxobj -> PASS (unmatched_fxobj_draws == 0)
             out_ok = tmp_p / "out_ok"
@@ -642,6 +670,7 @@ class StructuralDrawAndNegativeControlTests(unittest.TestCase):
             native["constant_bank"] = {"c12": [1.0, 2.0, 3.0, 4.0]}
             (bundle / "guest_state.json").write_text(json.dumps(guest), encoding="utf-8")
             (bundle / "native_manifest.json").write_text(json.dumps(native), encoding="utf-8")
+            self._populate_complete_bundle_artifacts(bundle)
 
             buf = io.StringIO()
             with redirect_stdout(buf):
