@@ -12,6 +12,7 @@
 
 #include "borrowed_renderer.h"
 #include "forzatech_auth_lighting.h"
+#include "forzatech_auth_lighting_fm4.h"
 #include "forzatech_context_internal.h"
 #include "forzatech_fmv_bridge.h"
 #include "forzatech_hud.h"
@@ -45,6 +46,30 @@ void copy_error_str(const std::string& msg, char* buf, size_t cap) {
 namespace {
 void copy_error(const std::string& msg, char* buf, size_t cap) {
   shift::forzatech_render::copy_error_str(msg, buf, cap);
+}
+
+void maybe_switch_fm4_runtime_tod(ShiftRenderContext& ctx, uint32_t new_tod_index, float hour) {
+  if (ctx.game_id != "fm4" || !ctx.backend || ctx.backend->kind() != world::WorldKind::kCircuit ||
+      new_tod_index == ctx.active_tod_index) {
+    return;
+  }
+  shift::forzatech_render::Fm4DiscreteTodSelection tod_sel{};
+  if (!shift::forzatech_render::resolve_fm4_discrete_tod_assets(
+          ctx.vfs, ctx.backend->manifest().world_name, ctx.backend->manifest().ribbon_name, new_tod_index, tod_sel)) {
+    return;
+  }
+  ctx.active_tod_index = new_tod_index;
+  ctx.fm4_tod_lighting_override = tod_sel.lighting;
+  ctx.has_fm4_tod_lighting_override = tod_sel.lighting.parsed;
+  const auto* eff_lit = ctx.has_fm4_tod_lighting_override ? &ctx.fm4_tod_lighting_override : &ctx.backend->lighting();
+  ctx.sky_model =
+      world::create_sky_lighting_model(ctx.backend->manifest(), eff_lit, world::IblTodPreset::kNoon, nullptr);
+  ctx.sky_sample = ctx.sky_model->evaluate(hour);
+  if (!tod_sel.cubemap_vpath.empty() && ctx.vfs.exists(tod_sel.cubemap_vpath)) {
+    std::string cerr;
+    (void)ctx.scene->upload_environment_cubemap(ctx.vfs, tod_sel.cubemap_vpath, ctx.sky_sample, cerr);
+  }
+  ctx.scene->set_material_and_lighting(ctx.mat_profile, eff_lit);
 }
 }  // namespace
 
@@ -94,11 +119,14 @@ void ShiftRenderContext::update_tod_and_lut(const ShiftFrameDesc& frame, const f
     scene->set_wind_direction(wx, wz);
     scene->set_moon_phase(0);
   } else {
+    maybe_switch_fm4_runtime_tod(*this, frame.tod_index, float(hour));
     tod_state.auth_lighting_active = false;
     tod_state.has_auth_sh_l1 = false;
     if (((frame.frame_flags & SHIFT_FRAME_FLAG_AUTH_LIGHTING) != 0u) && frame.auth_lighting) {
       const auto* track_lit =
-          (backend && backend->kind() == world::WorldKind::kCircuit) ? &backend->lighting() : nullptr;
+          (game_id == "fm4" && has_fm4_tod_lighting_override)
+              ? &fm4_tod_lighting_override
+              : ((backend && backend->kind() == world::WorldKind::kCircuit) ? &backend->lighting() : nullptr);
       const bool auth_ok = (game_id == "fm4") ? shift::forzatech_render::apply_fm4_guest_auth_lighting(
                                                     *frame.auth_lighting, sky_sample, track_lit, tod_state)
                                               : shift::forzatech_render::apply_circuit_guest_auth_lighting(

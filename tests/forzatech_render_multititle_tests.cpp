@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "forzatech_auth_lighting.h"
+#include "forzatech_auth_lighting_fm4.h"
 #include "forzatech_content_mount.h"
 #include "forzatech_title_profile.h"
 #include "shift/core/io_utils.h"

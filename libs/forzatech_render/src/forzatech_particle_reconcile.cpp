@@ -90,11 +90,14 @@ std::array<float, 4> eval_retail_rgba(const world::ParticleEffectDef& d, float u
 
 float eval_fm3_car_sphere_fade(const world::ParticleEffectDef& d, const ShiftFrameDesc& frame,
                                const std::array<float, 3>& pos, float cam_dist) {
-  // Retail FM3 CStandardParticleRenderer: fade lit CParticleSystemNew smoke/dust
+  // Retail FM3/FM4 CStandardParticleRenderer: fade lit CParticleSystemNew smoke/dust
   // inside each active car bounding sphere [0.65*R, 1.0*R] (R = 2.546 m -> [1.6549, 2.5460] m)
-  // plus near-camera fade min(view_depth - 0.5, 1.0).
-  if (d.ext.has_rgb_mid || d.ext.is_fm3_classic || d.ext.is_line_particle || !d.dynamic_lighting ||
-      d.shader_kind != world::ParticleShaderKind::kDefault) {
+  // across up to 16 cars (FM4 CarPositions[16]/FadeDistances[16]) plus near-camera fade.
+  const bool eligible_shader =
+      (d.shader_kind == world::ParticleShaderKind::kDefault || d.shader_kind == world::ParticleShaderKind::kSoft ||
+       d.shader_kind == world::ParticleShaderKind::kAnimatedSoft ||
+       d.shader_kind == world::ParticleShaderKind::kGradientSoft);
+  if (d.ext.has_rgb_mid || d.ext.is_fm3_classic || d.ext.is_line_particle || !d.dynamic_lighting || !eligible_shader) {
     return 1.0f;
   }
   constexpr float kOuterR = 2.546f;
@@ -102,7 +105,7 @@ float eval_fm3_car_sphere_fade(const world::ParticleEffectDef& d, const ShiftFra
   constexpr float kInvSpan = 1.0f / (kOuterR - kInnerR);
   float fade = std::clamp(cam_dist - 0.5f, 0.0f, 1.0f);
   if (!frame.cars || frame.car_count == 0u) return fade;
-  const uint32_t cn = std::min<uint32_t>(frame.car_count, 8u);
+  const uint32_t cn = std::min<uint32_t>(frame.car_count, 16u);
   for (uint32_t ci = 0u; ci < cn; ++ci) {
     const double cx = frame.cars[ci].position[0];
     const double cy = frame.cars[ci].position[1];

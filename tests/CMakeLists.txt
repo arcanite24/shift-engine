@@ -1579,6 +1579,7 @@ add_test(NAME parity_dump_manifest_tests COMMAND parity_dump_manifest_tests)
 
 add_executable(forzatech_render_multititle_tests forzatech_render_multititle_tests.cpp
   ../libs/forzatech_render/src/forzatech_auth_lighting.cpp
+  ../libs/forzatech_render/src/forzatech_auth_lighting_fm4.cpp
   ../libs/forzatech_render/src/forzatech_title_profile.cpp)
 target_compile_definitions(forzatech_render_multititle_tests PRIVATE
   SHIFT_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
@@ -1682,6 +1683,53 @@ endif()
 add_test(NAME fm4_car_corpus_tests COMMAND fm4_car_corpus_tests)
 add_test(NAME fm4_car_corpus_corpus COMMAND fm4_car_corpus_tests --corpus)
 set_tests_properties(fm4_car_corpus_corpus PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600 LABELS corpus)
+
+add_executable(fm4_auth_lighting_engine_tests
+  fm4_auth_lighting_engine_tests.cpp
+  ../libs/forzatech_render/src/forzatech_auth_lighting.cpp
+  ../libs/forzatech_render/src/forzatech_auth_lighting_fm4.cpp)
+target_include_directories(fm4_auth_lighting_engine_tests PRIVATE
+  ../libs/forzatech_render/include
+  ../libs/forzatech_render/src)
+target_link_libraries(fm4_auth_lighting_engine_tests PRIVATE shift_world shift_vfs shift_core fh1data)
+if(MSVC)
+  target_compile_options(fm4_auth_lighting_engine_tests PRIVATE /W4)
+else()
+  target_compile_options(fm4_auth_lighting_engine_tests PRIVATE -Wall -Wextra)
+endif()
+add_test(NAME fm4_auth_lighting_engine_tests COMMAND fm4_auth_lighting_engine_tests)
+
+add_executable(fm4_world_oids_engine_tests
+  fm4_world_oids_engine_tests.cpp
+  ../apps/carview/world_gpu_logic.cpp)
+target_include_directories(fm4_world_oids_engine_tests PRIVATE ../apps/carview)
+target_compile_definitions(fm4_world_oids_engine_tests PRIVATE SHIFT_SOURCE_ROOT="${PROJECT_SOURCE_DIR}")
+target_link_libraries(fm4_world_oids_engine_tests PRIVATE fh1data shift_world shift_core)
+if(MSVC)
+  target_compile_options(fm4_world_oids_engine_tests PRIVATE /W4)
+else()
+  target_compile_options(fm4_world_oids_engine_tests PRIVATE -Wall -Wextra)
+endif()
+add_test(NAME fm4_world_oids_engine_tests COMMAND fm4_world_oids_engine_tests)
+
+add_executable(fm4_wave3_m4_m5_engine_tests
+  fm4_wave3_m4_m5_engine_tests.cpp
+  ../libs/forzatech_render/src/forzatech_particle_reconcile.cpp
+  ../apps/carview/render/showroom_autovista_bones.cpp)
+target_include_directories(fm4_wave3_m4_m5_engine_tests PRIVATE
+  ../libs/forzatech_render/include
+  ../libs/forzatech_render/src
+  ../apps/carview)
+target_compile_definitions(fm4_wave3_m4_m5_engine_tests PRIVATE
+  SHIFT_SOURCE_ROOT="${PROJECT_SOURCE_DIR}"
+  SHIFT_AUTOVISTA_BONES_NO_SHOWROOM=1)
+target_link_libraries(fm4_wave3_m4_m5_engine_tests PRIVATE shift_world shift_drive shift_core fh1data)
+if(MSVC)
+  target_compile_options(fm4_wave3_m4_m5_engine_tests PRIVATE /W4)
+else()
+  target_compile_options(fm4_wave3_m4_m5_engine_tests PRIVATE -Wall -Wextra)
+endif()
+add_test(NAME fm4_wave3_m4_m5_engine_tests COMMAND fm4_wave3_m4_m5_engine_tests)
 
 add_executable(wave3_cockpit_vfs_l5_tests wave3_cockpit_vfs_l5_tests.cpp)
 target_include_directories(wave3_cockpit_vfs_l5_tests PRIVATE ../libs/world/src ../apps/carview)

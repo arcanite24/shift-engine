@@ -441,9 +441,9 @@ class SkidMarkSystem {
  public:
   // Matches CSkidMarks ring-buffer capacity constants (4,000 segments -> 16,000 verts).
   static constexpr size_t kMaxSegments = 4000;
-  static constexpr size_t kMaxSkidVehicles = 8;  // slot 0 = player, slots 1..7 = nearby AI/opponent cars
+  static constexpr size_t kMaxSkidVehicles = 16;  // slot 0 = player, slots 1..15 = nearby AI/opponent cars
   static constexpr size_t kWheelsPerVehicle = 4;
-  static constexpr size_t kMaxWheels = kMaxSkidVehicles * kWheelsPerVehicle;  // 32
+  static constexpr size_t kMaxWheels = kMaxSkidVehicles * kWheelsPerVehicle;  // 64
   static constexpr float kSkidLiftM = 0.008f;    // 8 mm tight road lift (post-blended draw order)
 
   static constexpr size_t wheel_slot_for(size_t vehicle_slot, size_t wheel_index) {

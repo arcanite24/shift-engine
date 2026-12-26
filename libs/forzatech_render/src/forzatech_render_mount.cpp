@@ -42,7 +42,10 @@ bool ShiftRenderContext::open_world_internal(const std::string& world_name, doub
   }
   cancel_prime_spawn();
   scene->shutdown_async_world_stream();
-  if (world_loaded) renderer.wait_idle();
+  if (world_loaded) {
+    renderer.wait_idle();
+    evict_all_cached_car_assets();
+  }
   bool is_showroom = false;
   auto manifest = shift::forzatech_render::select_world_manifest(game_id, world_name, is_showroom, active_tod_index);
   const double rad = static_preload_only ? 0.0 : (is_showroom ? 200.0 : std::min(stream_radius_m, 180.0));
@@ -95,18 +98,21 @@ bool ShiftRenderContext::open_world_internal(const std::string& world_name, doub
   sky_model = world::create_sky_lighting_model(backend->manifest(), &backend->lighting(), world::IblTodPreset::kNoon,
                                                has_tod ? &tod_system : nullptr);
   sky_sample = sky_model->evaluate(12.5f);
-  if ((is_showroom || is_circuit) && !manifest.cubemap_vpath.empty()) {
+  if ((is_showroom || is_circuit) && !backend->manifest().cubemap_vpath.empty()) {
     std::string cerr;
+    const std::string resolved_cm = shift::core::lower_ascii(backend->manifest().cubemap_vpath);
     const std::string wlo = shift::core::lower_ascii(manifest.world_name);
     const std::string rlo = shift::core::lower_ascii(manifest.ribbon_name);
-    const std::string rib_cm =
-        (!wlo.empty() && !rlo.empty()) ? ("media/tracks/" + wlo + "/" + rlo + "/staticcarcubemap.xpr") : std::string();
-    const std::string base_cm = shift::core::lower_ascii(manifest.cubemap_vpath);
-    const std::string cm = (!rib_cm.empty() && vfs.exists(rib_cm))
-                               ? rib_cm
-                               : (vfs.exists(base_cm) ? base_cm : std::string("media/tracks/staticcarcubemap.xpr"));
+    const std::string rib_cm = (game_id != "fm4" && !wlo.empty() && !rlo.empty())
+                                   ? ("media/tracks/" + wlo + "/" + rlo + "/staticcarcubemap.xpr")
+                                   : std::string();
+    const std::string cm =
+        (!rib_cm.empty() && vfs.exists(rib_cm))
+            ? rib_cm
+            : (vfs.exists(resolved_cm) ? resolved_cm : std::string("media/tracks/staticcarcubemap.xpr"));
     (void)scene->upload_environment_cubemap(vfs, cm, sky_sample, cerr);
   }
+  has_fm4_tod_lighting_override = false;
   if (const auto* rs =
           tod_system.sky_assets.loaded() ? &tod_system.sky_assets : (sky_assets.loaded() ? &sky_assets : nullptr)) {
     (void)scene->upload_sky_assets(rs, error);

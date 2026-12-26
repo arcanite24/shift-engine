@@ -30,6 +30,7 @@ add_library(shift_forzatech_render SHARED
   src/forzatech_race_helpers.cpp
   src/forzatech_sh_scenarios.cpp
   src/forzatech_auth_lighting.cpp
+  src/forzatech_auth_lighting_fm4.cpp
   src/forzatech_pgeo_reconcile.cpp
   src/forzatech_crowd_reconcile.cpp
   src/forzatech_skid_reconcile.cpp
@@ -88,9 +89,11 @@ add_library(shift_forzatech_render SHARED
   "${_cv}/render/color_grading.cpp"
   "${_cv}/render/render_depth.cpp"
   "${_cv}/render/scene_host.cpp"
+  "${_cv}/render/scene_host_car_lru.cpp"
   "${_cv}/render/scene_host_guest_cloner.cpp"
   "${_cv}/render/scene_host_visual.cpp"
   "${_cv}/render/scene_host_async_world.cpp"
+  "${_cv}/render/showroom_autovista_bones.cpp"
   "${_cv}/render/world_chunk_cache.cpp"
   "${_cv}/render/showroom_bake_assembly.cpp"
   "${_cv}/render/showroom_bake_wheels.cpp"

@@ -227,6 +227,10 @@ void refine_fm3_material_and_batch(std::string_view norm_eff, std::string_view s
                                    WorldVisualBatch& batch) {
   (void)sub_mat_lower;
   if (is_sky_model || starts_with(norm_eff, "SKY_")) {
+    if (!starts_with(norm_eff, "SKY_") && !starts_with(norm_eff, "UI_SKY_") && !has_sub(norm_eff, "_NOLM") &&
+        mm.light_map == kNoTexture && file_slot_tokens[7] != kNoTexture) {
+      mm.light_map = file_slot_tokens[7];
+    }
     mm.blend = Blend::kOpaque;
     mm.anim_flag = 5u;
     mm.tiling = {1.0f, 1.0f, 1.0f, -1.0f};

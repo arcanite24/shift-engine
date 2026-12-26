@@ -1,4 +1,5 @@
 #include "render/contact_shadow.h"
+#include "render/showroom_autovista_bones.h"
 #include "shift/core/string_utils.h"
 #include "showroom_car_material.h"
 #include "showroom_internal.h"
@@ -1056,25 +1057,11 @@ void Showroom::record_all_instances(VkCommandBuffer cmd, bool depth_equal, int p
     const float min_inst_d2 = gb.min_inst_d2;
     const uint32_t grp_offset = gb.offset;
     const uint32_t fade_off = gb.fade_offset, fade_cnt = gb.fade_count;
-    // Distance-based guest LOD thresholds scaled by model_lod_scale_.
-#ifdef __ANDROID__
-    const float mid_dist = 10.0f * model_lod_scale_, far_dist = (low_memory_mode_ ? 36.0f : 48.0f) * model_lod_scale_;
-    const float far_lod_d = (low_memory_mode_ ? 5.0f : 6.0f) * model_lod_scale_, interior_dist = 0.0f;
-    const float caliper_dist = (low_memory_mode_ ? 4.0f : 6.0f) * model_lod_scale_;
-#elif defined(__APPLE__)
-    const float mid_dist = 24.0f * model_lod_scale_, far_dist = 90.0f * model_lod_scale_;
-    const float far_lod_d = 18.0f * model_lod_scale_, interior_dist = 10.0f * model_lod_scale_;
-    const float caliper_dist = 10.0f * model_lod_scale_;
-#else
-    const float mid_dist = (low_memory_mode_ ? 48.0f : 90.0f) * model_lod_scale_;
-    const float far_dist = (low_memory_mode_ ? 120.0f : 180.0f) * model_lod_scale_;
-    const float far_lod_d = (low_memory_mode_ ? 40.0f : 75.0f) * model_lod_scale_;
-    const float interior_dist = (low_memory_mode_ ? 32.0f : 55.0f) * model_lod_scale_;
-    const float caliper_dist = (low_memory_mode_ ? 26.0f : 45.0f) * model_lod_scale_;
-#endif
-    const bool use_far_lod = !force_max_lod_ && !g->far_draws_.empty() && min_inst_d2 > far_lod_d * far_lod_d;
-    const bool lod_mid = !force_max_lod_ && min_inst_d2 > mid_dist * mid_dist;
-    const bool lod_far = !force_max_lod_ && min_inst_d2 > far_dist * far_dist;
+    const GuestCarLodDecision lod = select_guest_car_lod_tier(g->guest_, force_max_lod_, low_memory_mode_,
+                                                              !g->far_draws_.empty(), model_lod_scale_, min_inst_d2);
+    const bool use_far_lod = lod.use_far_lod;
+    const bool lod_mid = lod.lod_mid;
+    const bool lod_far = lod.lod_far;
     bool hit_by_dyn = false;
     if (inst_dyn_cnt > 0) {
       for (const auto& in : instances_) {
@@ -1094,10 +1081,8 @@ void Showroom::record_all_instances(VkCommandBuffer cmd, bool depth_equal, int p
     }
     const bool inst_can_day = (!inst_has_hl || min_inst_d2 > 36.0f * 36.0f) && !hit_by_dyn;
     const VkPipeline op_pipe = inst_can_day ? op_pipe_day : op_pipe_full;
-    const bool skip_guest_interior =
-        g->guest_ && min_inst_d2 >= (force_max_lod_ ? (65.0f * 65.0f) : (interior_dist * interior_dist));
-    const bool skip_guest_caliper =
-        g->guest_ && min_inst_d2 > (force_max_lod_ ? (45.0f * 45.0f) : (caliper_dist * caliper_dist));
+    const bool skip_guest_interior = lod.skip_interior;
+    const bool skip_guest_caliper = lod.skip_caliper;
     const auto& inst_draws = use_far_lod ? g->far_draws_ : g->draws_;
     const VkDeviceSize zero = 0;
     vkCmdBindVertexBuffers(cmd, 0, 1, &g->vertex_buffer_.buffer, &zero);

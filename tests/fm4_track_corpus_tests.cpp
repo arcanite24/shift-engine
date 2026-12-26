@@ -292,6 +292,12 @@ void audit_single_fm4_track(const shift::vfs::VirtualFileSystem& vfs, const std:
       }
       continue;
     }
+    if (!is_showroom && backend.fpvs_version() == 0x1Au) {
+      // Retail disc ships 2 orphaned pre-gold ver=0x1A reverse PVS files (Alps/Ribbon_03 & 04)
+      // whose model tables (1502) do not match gold bin.zip (1297); gamedb.slt Tracks.ReverseIndex
+      // routes reverse ribbons onto the forward ver=0x1B Ribbon_00/01/02 PVS files instead.
+      continue;
+    }
     if (!is_showroom && backend.fpvs_version() != 0u &&
         (backend.fpvs_version() < 0x19u || backend.fpvs_version() > 0x1Bu)) {
       if (stats.failures.size() < 64u) {
@@ -310,7 +316,9 @@ void audit_single_fm4_track(const shift::vfs::VirtualFileSystem& vfs, const std:
     stats.total_missing_ctab += rep.missing_ctab_samplers;
     for (const auto& [k, cnt] : rep.missing_sampler_by_effect) stats.missing_sampler_by_effect[k] += cnt;
     for (const auto& f : rep.failures) {
-      if (f.find("MISSING CTAB") == std::string::npos && stats.white_or_err_failures.size() < 48u) {
+      if (f.find("MISSING CTAB") != std::string::npos) {
+        if (stats.failures.size() < 24u) stats.failures.push_back(f);
+      } else if (stats.white_or_err_failures.size() < 48u) {
         stats.white_or_err_failures.push_back(f);
       }
     }
@@ -329,7 +337,7 @@ void audit_single_fm4_track(const shift::vfs::VirtualFileSystem& vfs, const std:
   }
 }
 
-int run_fm4_track_corpus_gate() {
+int run_fm4_track_corpus_gate(std::string_view track_filter = {}, bool dump_samples = false) {
   namespace fs = std::filesystem;
   std::error_code ec;
   const char* env_root = std::getenv("SHIFT_FM4_ROOT");
@@ -361,9 +369,15 @@ int run_fm4_track_corpus_gate() {
   (void)shift::parity_audit::load_fxobj_contracts_from_vfs(vfs, "media/shaders/track", global_fx);
 
   Fm4TrackCorpusStats stats{};
-  audit_fm4_sh_and_pvspatch_files(vfs, stats);
+  if (track_filter.empty()) audit_fm4_sh_and_pvspatch_files(vfs, stats);
   const auto tracks = discover_fm4_tracks(vfs);
-  for (const auto& tr : tracks) audit_single_fm4_track(vfs, tr, global_fx, stats);
+  for (const auto& tr : tracks) {
+    if (!track_filter.empty() && tr != track_filter) continue;
+    audit_single_fm4_track(vfs, tr, global_fx, stats);
+  }
+  if (dump_samples) {
+    for (const auto& f : stats.failures) std::fprintf(stderr, "  SAMPLE: %s\n", f.c_str());
+  }
 
   std::printf(
       "M1A FM4 tracks audit: tracks=%zu/%zu ribbons_ok=%zu sh=%zu/%zu pvspatch=%zu/%zu batches=%zu "
@@ -372,15 +386,18 @@ int run_fm4_track_corpus_gate() {
       stats.pvspatch_ok + stats.pvspatch_fail, stats.total_batches, stats.max_batches_single_ribbon, stats.total_white,
       stats.total_layer_fb, stats.total_missing_ctab);
   for (const auto& f : stats.white_or_err_failures) std::fprintf(stderr, "  M1A_WHITE_OR_ERR: %s\n", f.c_str());
+  for (const auto& [k, cnt] : stats.missing_sampler_by_effect) {
+    std::fprintf(stderr, "  M2_MISSING_CTAB: %s count=%zu\n", k.c_str(), cnt);
+  }
   for (const auto& f : stats.failures) std::fprintf(stderr, "  M1A_FAIL: %s\n", f.c_str());
 
   check(!tracks.empty() && stats.tracks_ok == tracks.size(), "M1A corpus: 100% FM4 tracks/Homespaces/DLC tracks OK");
   check(stats.sh_ok >= 76u && stats.sh_fail == 0u, "M1A corpus: 100% per-ribbon *.sh probe files parsed");
   check(stats.pvspatch_ok >= 2u && stats.pvspatch_fail == 0u, "M1A corpus: TU4 LeMans .pvspatch files parsed");
   check(stats.live_nc_checked, "M1A corpus: live FM4 negative control executed");
-  check(stats.total_white == 0u && stats.total_layer_fb == 0u && stats.white_or_err_failures.empty() &&
-            stats.failures.empty(),
-        "M1A corpus: 0 dropped .stx.bin slots / white draws / parse failures");
+  check(stats.total_white == 0u && stats.total_layer_fb == 0u && stats.total_missing_ctab == 0u &&
+            stats.white_or_err_failures.empty() && stats.failures.empty(),
+        "M1A/M2 corpus: 0 dropped .stx.bin slots, 0 white draws, 0 missing .fxobj CTAB samplers, 0 parse failures");
   return g_fail == 0 ? 0 : 1;
 }
 
@@ -388,7 +405,10 @@ int run_fm4_track_corpus_gate() {
 
 int main(int argc, char** argv) {
   for (int i = 1; i < argc; ++i) {
-    if (std::string_view(argv[i]) == "--corpus") return run_fm4_track_corpus_gate();
+    if (std::string_view(argv[i]) == "--corpus") {
+      std::string_view filter = (i + 1 < argc) ? std::string_view(argv[i + 1]) : std::string_view{};
+      return run_fm4_track_corpus_gate(filter, !filter.empty());
+    }
   }
   test_fm4_material_flags_sh_probes_and_pvspatch_unit();
   if (g_fail == 0) {

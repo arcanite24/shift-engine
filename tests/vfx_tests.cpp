@@ -710,7 +710,7 @@ void test_r3_multi_vehicle_skids_quad_exhaust_and_glass_shatter() {
   // 1. Multi-vehicle AI skidmark slots (kMaxSkidVehicles = 8), smooth strip start alpha (0 -> target),
   //    and tight 0.008 m road lift.
   {
-    CHECK(world::SkidMarkSystem::kMaxSkidVehicles == 8u);
+    CHECK(world::SkidMarkSystem::kMaxSkidVehicles == 16u && world::SkidMarkSystem::kMaxWheels == 64u);
     CHECK(std::fabs(world::SkidMarkSystem::kSkidLiftM - 0.008f) < 1e-6f);
 
     world::SkidMarkSystem skids;
@@ -741,15 +741,15 @@ void test_r3_multi_vehicle_skids_quad_exhaust_and_glass_shatter() {
         skids.update_vehicle_wheel(veh, 0, w, float(step) * 0.1f);
       }
     }
-    // 8 vehicles * 3 emitted segments each = 24 segments (12 asphalt + 12 dirt ruts).
-    CHECK(skids.segment_count() == 24u);
-    CHECK(skids.count_by_texture(0) == 12u);
-    CHECK(skids.count_by_texture(1) == 12u);
+    // 16 vehicles * 3 emitted segments each = 48 segments (24 asphalt + 24 dirt ruts).
+    CHECK(skids.segment_count() == 48u);
+    CHECK(skids.count_by_texture(0) == 24u);
+    CHECK(skids.count_by_texture(1) == 24u);
 
     std::vector<world::SkidVertex> asph_tris, rut_tris;
     skids.build_geometry(asph_tris, rut_tris);
-    CHECK(asph_tris.size() == 12u * 6u);
-    CHECK(rut_tris.size() == 12u * 6u);
+    CHECK(asph_tris.size() == 24u * 6u);
+    CHECK(rut_tris.size() == 24u * 6u);
 
     // First segment of the strip must ramp smoothly from alpha == 0 on leading edge (v0, v1)
     // to target alpha > 0 on trailing edge (v2, v3), with exact 0.008 m Y lift.
@@ -769,11 +769,11 @@ void test_r3_multi_vehicle_skids_quad_exhaust_and_glass_shatter() {
     w.surface = asphalt;
     w.contact_pos = {0.0f, 0.0f, 2.0f};
     skids.update_vehicle_wheel(0, 0, w, 0.4f);
-    CHECK(skids.segment_count() == 25u);  // player slot 0 immediately appended next segment
+    CHECK(skids.segment_count() == 49u);  // player slot 0 immediately appended next segment
     w.surface = dirt;
     w.contact_pos = {12.0f, 0.0f, 2.0f};
     skids.update_vehicle_wheel(3, 0, w, 0.4f);
-    CHECK(skids.segment_count() == 25u);  // broken slot 3 only anchored new strip start (0 new segs)
+    CHECK(skids.segment_count() == 49u);  // broken slot 3 only anchored new strip start (0 new segs)
   }
 
   // 2. Quad-tip (4-tip) exhaust backfires + dark exhaust puff + isolated AI vehicle dust/smoke.

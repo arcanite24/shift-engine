@@ -144,6 +144,26 @@ void apply_car_wheels(Showroom& sr, const GpuCarPose& pose) {
   sr.set_wheel_poses(wp);
 }
 
+void apply_player_car_frame(Showroom& sr, const GpuCarPose& p0, float real_time_sec, float dt) {
+  apply_car_wheels(sr, p0);
+  if (p0.has_lamp_vectors)
+    sr.set_lamp_vectors(p0.lamp_vectors);
+  else
+    sr.set_lamp_state(build_lamp_state(p0));
+  sr.set_rotor_heat(p0.brake_glow_front, p0.brake_glow_rear);
+  sr.set_animated_car_parts(p0.active_aero_deploy, p0.headlights_on ? 1.0f : 0.0f, real_time_sec, dt);
+  sr.set_articulated_panels(p0.hood_open, p0.door_left_open, p0.door_right_open, p0.trunk_open);
+  if (!p0.autovista_bones.empty()) sr.apply_autovista_bones(p0.autovista_bones);
+  Showroom::CockpitTelemetry ct{};
+  ct.gear = p0.gear;
+  ct.speed_mps = p0.speed_mps;
+  ct.handbrake_active = p0.handbrake_on;
+  ct.shifting = p0.shifting;
+  ct.dt = dt;
+  sr.set_cockpit_telemetry(ct);
+  sr.set_cockpit_anim({p0.steer_wheel_rad, p0.speed_norm, p0.tach_norm, p0.boost_norm, 0.85f}, p0.is_cockpit_view);
+}
+
 }  // namespace
 
 SceneHost::SceneHost(Renderer& renderer) : r_(renderer), cockpit_gauge_(renderer) {}
@@ -235,7 +255,7 @@ const std::vector<cars::bake::LiveryPlane>* SceneHost::car_livery_planes(size_t 
 }
 
 bool SceneHost::ensure_primary_car_active(size_t asset_index) {
-  if (!primary_ || asset_index >= cars_.size()) return false;
+  if (!primary_ || asset_index >= cars_.size() || cars_[asset_index].evicted) return false;
   if (primary_asset_idx_ == asset_index) return true;
   auto& slot = cars_[asset_index];
   if (!slot.bakes) return false;
@@ -299,7 +319,7 @@ void SceneHost::drain_ready_guest_clones() {
 }
 
 Showroom* SceneHost::ensure_guest_car(size_t asset_index, size_t clone_index, bool allow_sync) {
-  if (!primary_ || asset_index >= cars_.size()) return nullptr;
+  if (!primary_ || asset_index >= cars_.size() || cars_[asset_index].evicted) return nullptr;
   auto& slot = cars_[asset_index];
   const size_t clamped = std::min(clone_index, kMaxGuestWheelClones - 1u);
   if (clamped < slot.guests.size() && slot.guests[clamped]) return slot.guests[clamped].get();
@@ -466,31 +486,14 @@ void SceneHost::set_frame_state(const float view_proj[16], const std::array<floa
     frame.reflect_tint[3] = 1.0f;
     frame.ground_color[3] = -1.0f;
   } else {
-    const bool live_tod_cube = tod_state && frame.shadow_far_bias[2] > 0.5f;
-    compute_night_reflect_tint(eff_tod.switch_on_lights, frame.reflect_tint, live_tod_cube);
+    compute_night_reflect_tint(eff_tod.switch_on_lights, frame.reflect_tint,
+                               tod_state && frame.shadow_far_bias[2] > 0.5f);
   }
   apply_material_lighting_to_frame(frame, showroom_interior_ || (tod_state != nullptr && !tod_state->fog_linear_mode));
   primary_->set_frame(frame);
 
   primary_->set_driver_visible(!showroom_interior_);
-  if (have_player) {
-    const auto& p0 = cars[0];
-    apply_car_wheels(*primary_, p0);
-    if (p0.has_lamp_vectors)
-      primary_->set_lamp_vectors(p0.lamp_vectors);
-    else
-      primary_->set_lamp_state(build_lamp_state(p0));
-    primary_->set_rotor_heat(p0.brake_glow_front, p0.brake_glow_rear);
-    primary_->set_animated_car_parts(p0.active_aero_deploy, p0.headlights_on ? 1.0f : 0.0f, real_time_sec, dt);
-    primary_->set_articulated_panels(p0.hood_open, p0.door_left_open, p0.door_right_open, p0.trunk_open);
-    primary_->set_cockpit_telemetry({.gear = p0.gear,
-                                     .speed_mps = p0.speed_mps,
-                                     .handbrake_active = p0.handbrake_on,
-                                     .shifting = p0.shifting,
-                                     .dt = dt});
-    primary_->set_cockpit_anim({p0.steer_wheel_rad, p0.speed_norm, p0.tach_norm, p0.boost_norm, 0.85f},
-                               p0.is_cockpit_view);
-  }
+  if (have_player) apply_player_car_frame(*primary_, cars[0], real_time_sec, dt);
 
   update_guest_instances(M_inv_d, eye, cars);
   cockpit_gauge_.set_frame_camera(view_proj, eye);

@@ -89,6 +89,8 @@ struct ShiftRenderContext {
   std::string active_world_name = "colorado";
   std::string active_ribbon_name = "ribbon_00";
   uint32_t active_tod_index = 0u;
+  world::CircuitTrackLighting fm4_tod_lighting_override{};
+  bool has_fm4_tod_lighting_override = false;
   uint32_t car_procedural_fallback_count = 0u;
   uint64_t car_lru_tick = 0u;
   shift::forzatech_render::ForzaTechWorldLife world_life;
@@ -159,6 +161,7 @@ struct ShiftRenderContext {
   std::vector<world::SkidVertex> line_scratch;
 
   void drain_one_baked_car(std::string& err);
+  void evict_all_cached_car_assets();
   void cancel_prime_spawn();
   bool is_prime_spawn_busy() const;
   const drive::Ground* poll_frame_world_stream(const ShiftFrameDesc& frame);

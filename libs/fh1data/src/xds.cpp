@@ -849,7 +849,7 @@ bool extract_car_thumbnail(const XdsResult& decoded, CarThumbVariant variant, Rg
 
 std::vector<size_t> xds_untrimmed_regions(const XdsHeader& h) {
   const Format* f = find_format(h.format);
-  if (!f || h.dimension != XdsDimension::k2D || !h.tiled) return {};
+  if (!f || h.dimension != XdsDimension::k2D) return {};
   std::vector<Level> levels;
   const size_t total = layout(h, *f, levels);
   std::vector<size_t> starts;
@@ -862,7 +862,7 @@ std::vector<size_t> xds_untrimmed_regions(const XdsHeader& h) {
 
 std::vector<size_t> xds_trimmed_regions(const XdsHeader& h) {
   const Format* f = find_format(h.format);
-  if (!f || h.dimension != XdsDimension::k2D || !h.tiled) return {};
+  if (!f || h.dimension != XdsDimension::k2D) return {};
   std::vector<Level> levels;
   const size_t total = layout(h, *f, levels);
   const uint32_t log2 = uint32_t(std::bit_width(f->block_bytes) - 1);
@@ -872,7 +872,7 @@ std::vector<size_t> xds_trimmed_regions(const XdsHeader& h) {
     if (starts.size() <= lv.region) starts.push_back(lv.start);
   std::vector<size_t> sizes(starts.size());
   for (size_t r = 0; r < starts.size(); ++r) sizes[r] = (r + 1 < starts.size() ? starts[r + 1] : total) - starts[r];
-  // The last region: the tiled bytes its levels touch, rounded to 4,096.
+  if (!h.tiled) return sizes;
   size_t touched = 0;
   for (const Level& lv : levels) {
     if (lv.region + 1 != starts.size()) continue;
@@ -893,7 +893,7 @@ bool extract_region_blocks(const XdsHeader& h, std::span<const std::span<const u
     if (error) *error = why;
     return false;
   };
-  if (h.dimension != XdsDimension::k2D || !h.tiled) return fail("not a tiled 2D texture");
+  if (h.dimension != XdsDimension::k2D) return fail("not a 2D texture");
   const Format* f = find_format(h.format);
   if (!f) return fail("format " + std::to_string(h.format));
   if (!block_format(h, *f, out, error)) return false;

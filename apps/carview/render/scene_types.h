@@ -5,9 +5,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <vector>
 
 #include "drive/lamps.h"
 #include "drive/vehicle.h"
+#include "render/showroom_autovista_bones.h"
 
 namespace carview {
 
@@ -53,6 +55,7 @@ struct GpuCarPose {
   bool shifting = false;
   bool has_lamp_vectors = false;
   drive::LampShaderVectors lamp_vectors{};
+  std::vector<AutovistaBoneMatrix> autovista_bones;
 };
 
 struct BonusBoardPose {

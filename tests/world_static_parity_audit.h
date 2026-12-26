@@ -44,15 +44,24 @@ struct WorldStaticAuditReport {
 
 struct TextureDecodeCache {
   std::unordered_map<std::string, bool> by_key;
+  std::unordered_map<std::string, std::string> err_by_key;
 
-  bool verify(const world::IWorldBackend& backend, uint32_t tex_id, std::string_view hint) {
+  bool verify(const world::IWorldBackend& backend, uint32_t tex_id, std::string_view hint,
+              std::string* out_err = nullptr) {
     if (tex_id == 0u && hint.empty()) return false;
     std::string key = std::to_string(tex_id) + "|" + std::string(hint);
-    if (auto it = by_key.find(key); it != by_key.end()) return it->second;
+    if (auto it = by_key.find(key); it != by_key.end()) {
+      if (!it->second && out_err) *out_err = err_by_key[key];
+      return it->second;
+    }
     ft360::WorldTexture tex{};
     std::string err;
     const bool decoded = backend.read_world_texture(tex_id, hint, tex, &err) && tex.width > 0u && tex.height > 0u &&
                          (!tex.blocks.levels.empty() || !tex.faces[0].levels.empty());
+    if (!decoded) {
+      err_by_key[key] = err;
+      if (out_err) *out_err = err;
+    }
     by_key.emplace(std::move(key), decoded);
     return decoded;
   }
@@ -124,14 +133,16 @@ inline void audit_ctab_samplers_for_batch(const world::IWorldBackend& backend, c
                   std::to_string(smp.slot) + " (" + smp.name + " -> " + sv.name + ")");
       continue;
     }
-    if (!cache.verify(backend, sv.id, *sv.hint)) {
+    std::string derr;
+    if (!cache.verify(backend, sv.id, *sv.hint, &derr)) {
       if (smp.slot == 0u)
         ++report.placeholder_white_draws;
       else
         ++report.layer_fallback_draws;
       record_fail(std::string(scope_label) + " batch#" + std::to_string(batch_idx) +
                   " rmb=" + std::to_string(b.rmb_member) + " effect=" + b.effect_name + " decode-fail s" +
-                  std::to_string(smp.slot) + " (" + smp.name + ") hint=" + *sv.hint + " id=" + std::to_string(sv.id));
+                  std::to_string(smp.slot) + " (" + smp.name + ") hint=" + *sv.hint + " id=" + std::to_string(sv.id) +
+                  " err=" + derr);
     }
   }
 }
@@ -202,11 +213,12 @@ inline void audit_world_visual_batches(const world::IWorldBackend& backend,
     };
     for (const auto& sl : secondary_slots) {
       if (sl.id == 0u && sl.hint->empty()) continue;
-      if (!cache.verify(backend, sl.id, *sl.hint)) {
+      std::string derr;
+      if (!cache.verify(backend, sl.id, *sl.hint, &derr)) {
         ++report.layer_fallback_draws;
         record_fail(std::string(scope_label) + " batch#" + std::to_string(i) + " rmb=" + std::to_string(b.rmb_member) +
                     " effect=" + b.effect_name + " slot=" + sl.name + " hint=" + *sl.hint +
-                    " id=" + std::to_string(sl.id));
+                    " id=" + std::to_string(sl.id) + " err=" + derr);
       }
     }
   }

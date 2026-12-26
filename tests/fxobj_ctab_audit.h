@@ -230,7 +230,8 @@ inline NativeBatchSlot map_ctab_sampler_to_slot(uint16_t slot, std::string_view 
     return NativeBatchSlot::kSpec;
   }
   if (lo.find("normal") != std::string::npos || lo.find("bump") != std::string::npos) {
-    if (effect_key.rfind("ANIM_FLAG", 0) == 0 && slot == 2u) return NativeBatchSlot::kSpec;
+    if ((effect_key.rfind("ANIM_FLAG", 0) == 0 || effect_key.rfind("ANIM_WINDSOCK", 0) == 0) && slot == 2u)
+      return NativeBatchSlot::kSpec;
     return NativeBatchSlot::kNormal;
   }
   if (lo.find("blend_c") != std::string::npos || lo.find("layer_c") != std::string::npos) {

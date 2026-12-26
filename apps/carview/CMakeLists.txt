@@ -77,8 +77,10 @@ add_library(carview_render STATIC
   ui/ui4_texture_pool.cpp
   render/render_depth.cpp
   render/scene_host.cpp
+  render/scene_host_car_lru.cpp
   render/scene_host_guest_cloner.cpp
   render/scene_host_visual.cpp
+  render/showroom_autovista_bones.cpp
   render/showroom_bake_assembly.cpp
   render/showroom_bake_wheels.cpp
   render/showroom_damage_deform.cpp

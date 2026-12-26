@@ -100,6 +100,9 @@ class SceneHost {
                                    std::string& error, uint8_t upgrade_flags = 0u);
   bool upload_procedural_car(std::string_view media_name, const std::array<float, 3>& paint_rgb,
                              LoadedCarStats& out_stats, size_t& out_asset_idx, std::string& error);
+  size_t evict_car_asset(size_t asset_index);
+  size_t evict_unused_car_assets(std::span<const size_t> keep_indices);
+  size_t resident_car_asset_count() const;
 
   void set_frame_state(const float view_proj[16], const std::array<float, 3>& eye, const world::SkyLightingSample& sky,
                        std::span<const GpuCarPose> cars, const world::TodState* tod_state = nullptr,
@@ -227,6 +230,7 @@ class SceneHost {
     cars::bake::TextureFormat digital_gauge_fmt = cars::bake::TextureFormat::kRgba8;
     uint32_t digital_gauge_w = 0;
     uint32_t digital_gauge_h = 0;
+    bool evicted = false;
   };
 
   bool register_car_bakes(cars::bake::Bake car, cars::bake::Bake wheel, cars::bake::Bake tyre,

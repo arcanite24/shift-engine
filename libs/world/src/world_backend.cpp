@@ -991,8 +991,8 @@ void append_rmb_visual_batches(const fh1::RenderModel& rmb, std::span<const uint
       auto try_bind_slot_pvs_record = [&](size_t sl, uint32_t rec) -> bool {
         if (sl >= 8u || !pvs_table || rec >= pvs_table->textures.size()) return false;
         const auto& pt = pvs_table->textures[rec];
-        const bool rec_file_backed =
-            (pt.type != fh1::kPvsTextureNone && pt.type != fh1::kPvsTexturePlaceholder);
+        const bool fm4 = pvs_table->version >= 25u && pvs_table->version <= 27u;
+        const bool rec_fb = fm4 || (pt.type != fh1::kPvsTextureNone && pt.type != fh1::kPvsTexturePlaceholder);
         auto try_bundle = [&](size_t slot, uint32_t bid, uint32_t hex_id) {
           bool real_b = false;
           std::string hint;
@@ -1002,13 +1002,13 @@ void append_rmb_visual_batches(const fh1::RenderModel& rmb, std::span<const uint
         };
         if (pt.is_atlas_sub && pt.base_index < pvs_table->textures.size()) {
           const auto& bp = pvs_table->textures[pt.base_index];
-          const bool fb = (bp.type != fh1::kPvsTextureNone && bp.type != fh1::kPvsTexturePlaceholder);
+          const bool fb = fm4 || (bp.type != fh1::kPvsTextureNone && bp.type != fh1::kPvsTexturePlaceholder);
           if (try_bind_slot_id(sl, bp.id, fb) || try_bundle(sl, pt.base_index, bp.id)) {
             slot_atlas_uv[sl] = pt.uv_rect;
             return true;
           }
         }
-        return try_bind_slot_id(sl, pt.id, rec_file_backed) || try_bundle(sl, rec, pt.id);
+        return try_bind_slot_id(sl, pt.id, rec_fb) || try_bundle(sl, rec, pt.id);
       };
 
       bool is_placeholder_sub = false;

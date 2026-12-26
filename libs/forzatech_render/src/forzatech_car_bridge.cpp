@@ -11,6 +11,7 @@
 
 #include "render/scene_host.h"
 #include "render/scene_host_visual.h"
+#include "render/showroom_autovista_bones.h"
 #include "render/showroom_damage_deform.h"
 #include "render/showroom_driver_variants.h"
 #include "shift/catalog/racing_catalog.h"
@@ -35,40 +36,69 @@ bool map_gauge_format(uint32_t fmt, cars::bake::TextureFormat& out) {
 }
 
 constexpr size_t kMaxCachedCarAssetKeys = 24u;
+constexpr size_t kMaxCachedSlodCarKeys = 2u;
 
 void touch_car_lru(std::unordered_map<std::string, uint64_t>& lru, uint64_t& tick, const std::string& key) {
   lru[key] = ++tick;
 }
 
-void evict_stale_car_keys(std::unordered_map<std::string, size_t>& by_key,
-                          std::unordered_map<std::string, uint64_t>& lru,
-                          std::unordered_map<uint64_t, size_t>& by_stable,
-                          std::unordered_map<uint64_t, ShiftRenderContext::StableCarCacheEntry>& fast_cache,
-                          const std::string& keep_key) {
-  while (by_key.size() > kMaxCachedCarAssetKeys) {
+bool is_slod_cache_key(std::string_view key) {
+  return key.find(":slod") != std::string_view::npos;
+}
+
+void evict_one_car_key(ShiftRenderContext& ctx, const std::string& victim_key) {
+  const auto kit = ctx.car_asset_by_key.find(victim_key);
+  if (kit == ctx.car_asset_by_key.end()) return;
+  const size_t victim_idx = kit->second;
+  ctx.car_asset_by_key.erase(kit);
+  ctx.car_asset_lru_tick.erase(victim_key);
+  ctx.car_wheel_rad_by_asset.erase(victim_idx);
+  ctx.car_wheel_mid_z_by_asset.erase(victim_idx);
+  for (auto it = ctx.car_asset_by_stable_id.begin(); it != ctx.car_asset_by_stable_id.end();) {
+    if (it->second == victim_idx) {
+      ctx.car_asset_fast_cache.erase(it->first);
+      it = ctx.car_asset_by_stable_id.erase(it);
+    } else {
+      ++it;
+    }
+  }
+  if (ctx.scene) (void)ctx.scene->evict_car_asset(victim_idx);
+}
+
+void evict_stale_car_keys(ShiftRenderContext& ctx, const std::string& keep_key) {
+  auto pick_oldest = [&](bool slod_only) -> std::string {
     std::string victim_key;
     uint64_t oldest_tick = UINT64_MAX;
-    for (const auto& [k, _idx] : by_key) {
+    for (const auto& [k, _idx] : ctx.car_asset_by_key) {
       if (k == keep_key) continue;
-      const auto it = lru.find(k);
-      const uint64_t t = (it != lru.end()) ? it->second : 0u;
+      if (slod_only && !is_slod_cache_key(k)) continue;
+      const auto it = ctx.car_asset_lru_tick.find(k);
+      const uint64_t t = (it != ctx.car_asset_lru_tick.end()) ? it->second : 0u;
       if (t < oldest_tick) {
         oldest_tick = t;
         victim_key = k;
       }
     }
-    if (victim_key.empty()) break;
-    const size_t victim_idx = by_key[victim_key];
-    by_key.erase(victim_key);
-    lru.erase(victim_key);
-    for (auto it = by_stable.begin(); it != by_stable.end();) {
-      if (it->second == victim_idx) {
-        fast_cache.erase(it->first);
-        it = by_stable.erase(it);
-      } else {
-        ++it;
-      }
+    return victim_key;
+  };
+
+  auto count_slods = [&]() -> size_t {
+    size_t n = 0u;
+    for (const auto& [k, _idx] : ctx.car_asset_by_key) {
+      if (is_slod_cache_key(k)) ++n;
     }
+    return n;
+  };
+
+  while (count_slods() > kMaxCachedSlodCarKeys) {
+    const std::string victim = pick_oldest(/*slod_only=*/true);
+    if (victim.empty()) break;
+    evict_one_car_key(ctx, victim);
+  }
+  while (ctx.car_asset_by_key.size() > kMaxCachedCarAssetKeys) {
+    const std::string victim = pick_oldest(/*slod_only=*/false);
+    if (victim.empty()) break;
+    evict_one_car_key(ctx, victim);
   }
 }
 
@@ -92,8 +122,7 @@ void ShiftRenderContext::drain_one_baked_car(std::string& err) {
     if (uploaded) {
       car_asset_by_key[ready.key] = idx;
       touch_car_lru(car_asset_lru_tick, car_lru_tick, ready.key);
-      evict_stale_car_keys(car_asset_by_key, car_asset_lru_tick, car_asset_by_stable_id, car_asset_fast_cache,
-                           ready.key);
+      evict_stale_car_keys(*this, ready.key);
       return;
     }
   }
@@ -208,8 +237,28 @@ void ShiftRenderContext::build_car_poses(const ShiftFrameDesc& frame, std::strin
       dst.wheels[w].right_side = src.wheels[w].right_side != 0u;
       dst.wheels[w].omega_rad_s = src.wheels[w].omega_rad_s;
     }
-    pose_scratch.push_back(dst);
+    if (src.bone_count > 0u && frame.anim_bones &&
+        size_t(src.bone_offset) + size_t(src.bone_count) <= size_t(frame.anim_bone_count)) {
+      const size_t nb = std::min<size_t>(src.bone_count, 64u);
+      dst.autovista_bones.resize(nb);
+      for (size_t bi = 0u; bi < nb; ++bi) {
+        const auto& sb = frame.anim_bones[size_t(src.bone_offset) + bi];
+        (void)carview::decode_autovista_bone_matrix(sb.trans, sb.rot_f16, dst.autovista_bones[bi]);
+      }
+    }
+    pose_scratch.push_back(std::move(dst));
   }
+}
+
+void ShiftRenderContext::evict_all_cached_car_assets() {
+  car_asset_by_key.clear();
+  car_asset_lru_tick.clear();
+  car_asset_by_stable_id.clear();
+  car_asset_fast_cache.clear();
+  car_wheel_rad_by_asset.clear();
+  car_wheel_mid_z_by_asset.clear();
+  last_paint_asset = SIZE_MAX;
+  if (scene) (void)scene->evict_unused_car_assets({});
 }
 
 void ShiftRenderContext::push_race_overlays(const ShiftFrameDesc& frame) {

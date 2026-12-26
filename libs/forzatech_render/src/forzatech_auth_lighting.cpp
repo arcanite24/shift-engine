@@ -182,21 +182,6 @@ bool apply_circuit_guest_auth_lighting(const ShiftAuthLightingState& src, const 
   return true;
 }
 
-bool apply_fm4_guest_auth_lighting(const ShiftAuthLightingState& src, const world::SkyLightingSample& sky,
-                                   const world::CircuitTrackLighting* track_lighting, world::TodState& tod) {
-  if (!apply_circuit_guest_auth_lighting(src, sky, track_lighting, tod)) return false;
-  // Verified FM4 track .fxobj fog (ROAD_BLND_DIFF_SPEC_3 VS[0]+PS[3]):
-  //   fog = saturate(1 - exp2(-c241.w * max(dist - c241.x, 0))) -> exp2 mode, NOT FM3 linear fog!
-  tod.fog_linear_mode = false;
-  tod.fog_linear_slope = 0.0f;
-  tod.fog_linear_min = 0.0f;
-  tod.fog_linear_max = 0.0f;
-  tod.fog_start = src.fog_consts[0];
-  tod.fog_density = std::max(src.fog_consts[3], 0.0f) * 100.0f;
-  tod.fog_height_fade_amount = 0.0f;
-  return true;
-}
-
 RetailWorldFogResult eval_retail_world_fog(const world::TodState& tod, float dist_m, float world_y_m,
                                            float view_dot_sun) {
   RetailWorldFogResult out{};

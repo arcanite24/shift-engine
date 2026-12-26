@@ -20,11 +20,6 @@ bool apply_guest_auth_lighting(const ShiftAuthLightingState& src, world::TodStat
 bool apply_circuit_guest_auth_lighting(const ShiftAuthLightingState& src, const world::SkyLightingSample& sky,
                                        const world::CircuitTrackLighting* track_lighting, world::TodState& tod);
 
-// FM4 Multi-TOD circuit AUTH_LIGHTING: preserves verified FM4 exponential-2 fog
-// (`1 - exp2(-c241.w * max(dist - c241.x, 0))`) plus V2Lightmap, RoadSpecular1/2, SkyScale, and L1 SH.
-bool apply_fm4_guest_auth_lighting(const ShiftAuthLightingState& src, const world::SkyLightingSample& sky,
-                                   const world::CircuitTrackLighting* track_lighting, world::TodState& tod);
-
 // Evaluates retail world atmospheric fog (transmittance + fog color) matching WORLD_FOG_VS.
 struct RetailWorldFogResult {
   float transmittance = 1.0f;

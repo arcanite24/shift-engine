@@ -39,11 +39,9 @@
 #include "world_texture_lru.h"
 
 namespace carview {
-
-// One wheel's pose for set_wheel_poses, in the body frame (FORMAT-CARS:
-// +X right, +Y up, +Z forward): the hub centre, the steer angle about y
-// (positive towards +x) and the rolling angle about x (positive rolling
-// forward).
+struct AutovistaBoneMatrix;
+// One wheel's pose for set_wheel_poses, in body frame (+X right, +Y up, +Z forward): hub centre,
+// steer angle about +y (towards +x), rolling angle about +x, and angular speed omega (blur_rim blend).
 struct WheelPose {
   float centre[3] = {0, 0, 0};
   float steer = 0, spin = 0;
@@ -321,6 +319,7 @@ class Showroom {
   bool upload_environment_faces(uint32_t size, const std::array<std::vector<std::array<float, 3>>, 6>& faces,
                                 std::string& error);
   void set_articulated_panels(float hood_open, float door_l_open, float door_r_open, float trunk_open);
+  size_t apply_autovista_bones(std::span<const AutovistaBoneMatrix> bones);
   void set_extra_scene_hooks(std::function<void(VkCommandBuffer)> before, std::function<void(VkCommandBuffer)> draw);
   bool upload_spectator_atlas(const world::SpectatorCatalog& cat, std::string& error);
   void set_external_spectator_mesh(std::span<const world::SpectatorVertex> verts,
