@@ -4,6 +4,7 @@
 #include "fh1data/xds.h"
 #include "glow_frag_spv.h"
 #include "glow_vert_spv.h"
+#include "render/headlight_shadow_gpu.h"
 #include "render/world_lights.h"
 #include "showroom_internal.h"
 
@@ -74,7 +75,7 @@ bool Showroom::upload_carlights(const std::filesystem::path& media_dir, std::str
     tex.format = bake::TextureFormat::kRgba8;
     std::vector<uint8_t> raw;
     fh1::RgbaImage img;
-    bool decoded = false;
+    bool decoded = false, xds_srgb = false;
     if (std::filesystem::exists(path)) {
       if (FILE* f = std::fopen(path.string().c_str(), "rb")) {
         std::fseek(f, 0, SEEK_END);
@@ -87,7 +88,7 @@ bool Showroom::upload_carlights(const std::filesystem::path& media_dir, std::str
             if (!xr.levels.empty() && xr.levels[0].width > 0 && xr.levels[0].height > 0 &&
                 xr.levels[0].rgba.size() == size_t(xr.levels[0].width) * xr.levels[0].height * 4) {
               img = std::move(xr.levels[0]);
-              decoded = true;
+              decoded = true, xds_srgb = xr.header.gamma;
             }
           }
         }
@@ -117,7 +118,7 @@ bool Showroom::upload_carlights(const std::filesystem::path& media_dir, std::str
     } else {
       tex.levels.push_back({1, 1, {255, 255, 255, 255}});
     }
-    return upload_texture(&tex, false, out, error);
+    return upload_texture(&tex, decoded && xds_srgb, out, error);
   };
 
   const auto carlights = media_dir / "carlights";
@@ -150,7 +151,7 @@ bool Showroom::upload_carlights(const std::filesystem::path& media_dir, std::str
               tex.levels.push_back({xr.levels[0].width, xr.levels[0].height, std::move(xr.levels[0].rgba)});
               GpuTexture full_cookie;
               std::string full_err;
-              if (upload_texture(&tex, false, full_cookie, full_err)) {
+              if (upload_texture(&tex, xr.header.gamma, full_cookie, full_err)) {
                 headlight_cookie_full_ = full_cookie;
                 Renderer* rptr = &r_;
                 GpuTexture doomed_full = headlight_cookie_full_;
@@ -461,8 +462,7 @@ void Showroom::record_lights_before(VkCommandBuffer cmd) {
   HeadlightUbo hl{};
   const float night_factor = tod_active_ ? std::clamp(tod_state_.switch_on_lights, 0.0f, 1.0f) : 0.0f;
   int beam_count = 0;
-  // Retail emits a single merged projector per car at 0.5*(mount_L + mount_R),
-  // capped at 8 nearest active beams (player slot 0 = 60 m, AI slots 1..7 = 25 m).
+  bool player_has_beam = false;
   constexpr int kRetailMaxBeams = 8;
   if (draw_car_ && world_lit_ && lamp_vectors_.dynamic_lights_2[0] > 0.01f) {
     float ltm[16];
@@ -479,6 +479,7 @@ void Showroom::record_lights_before(VkCommandBuffer cmd) {
     if (merged_mult > 0.005f && beam_count < kRetailMaxBeams &&
         build_beam_at(ltm, spec.origin_body, spec.color, head_amt, true, merged_mult, hl.beams[beam_count])) {
       ++beam_count;
+      player_has_beam = true;
     }
   }
   // Nearest traffic / AI vehicles with headlamps on (capped at 8 total beams).
@@ -547,9 +548,8 @@ void Showroom::record_lights_before(VkCommandBuffer cmd) {
     dst_b.color_cos[3] = 0.72f;  // ~44 deg volumetric cone half-angle matching automotive low/high beam
   }
 
-  if (headlights_ubo_.ready()) {
-    std::memcpy(headlights_ubo_.ptr(slot), &hl, sizeof(HeadlightUbo));
-  }
+  HeadlightShadowGpu::prepare_tiles(*this, hl, beam_count, beam_gate, player_has_beam);
+  if (headlights_ubo_.ready()) std::memcpy(headlights_ubo_.ptr(slot), &hl, sizeof(HeadlightUbo));
 
   // R3-REN-10 & R3-REN-19: Populate dynamic car point lights (player brake/reverse/backfire spill
   // + top-N nearest active night streetlamp/tunnel fixtures) and front/rear brake rotor heat.
@@ -818,30 +818,27 @@ void Showroom::record_lights_before(VkCommandBuffer cmd) {
       s_wg_cache.glows.reserve(world_glows_.size());
       s_wg_cache.validated_cursor = 0;
 
-      // Collect visible prop draw AABBs (exclude huge far-ring/terrain slabs) once for fast fixture anchoring.
+      // Collect visible prop AABBs (exclude huge terrain slabs) for fixture anchoring.
       s_wg_cache.prop_boxes.clear();
       s_wg_cache.prop_boxes.reserve(world_draws_.size());
       for (const auto& d : world_draws_) {
         if (d.index_count == 0 || !d.cull) continue;
-        const float ex = d.box_max[0] - d.box_min[0];
-        const float ey = d.box_max[1] - d.box_min[1];
-        const float ez = d.box_max[2] - d.box_min[2];
+        const float ex = d.box_max[0] - d.box_min[0], ey = d.box_max[1] - d.box_min[1],
+                    ez = d.box_max[2] - d.box_min[2];
         if (ex > 320.0f || ez > 320.0f || ey > 65.0f || ey < 0.25f) continue;
-        const bool compact = (ex <= 24.0f && ez <= 24.0f);
         s_wg_cache.prop_boxes.push_back({{d.box_min[0], d.box_min[1], d.box_min[2]},
                                          {d.box_max[0], d.box_max[1], d.box_max[2]},
-                                         compact});
+                                         (ex <= 24.0f && ez <= 24.0f)});
       }
     }
     if (s_wg_cache.validated_cursor < world_glows_.size()) {
-      // Amortize fixture anchoring & terrain raycasts across frames (<= 64 glows/frame)
-      // so dusk/night 200 m world swaps never cause a 2-6 ms render-thread hitch.
+      // Amortize fixture anchoring & raycasts (<= 64 glows/frame) to avoid swap-frame hitches.
       constexpr size_t kMaxGlowsPerFrame = 64;
       const size_t end_idx = std::min(world_glows_.size(), s_wg_cache.validated_cursor + kMaxGlowsPerFrame);
       const auto& prop_boxes = s_wg_cache.prop_boxes;
       for (size_t gi = s_wg_cache.validated_cursor; gi < end_idx; ++gi) {
         const auto& g = world_glows_[gi];
-        if (g.radius <= 0.01f) continue;  // point-only Festival stage light (no floating orb sprite)
+        if (g.radius <= 0.01f || g.is_shaft) continue;  // point-only or cylindrical shaft (emitted separately)
         std::array<float, 3> pos = g.position;
         if (!prop_boxes.empty() && g.radius < 1.4f) {
           bool anchored = false;
@@ -914,26 +911,21 @@ void Showroom::record_lights_before(VkCommandBuffer cmd) {
         s_wg_cache.glows.push_back(vg);
       }
       s_wg_cache.validated_cursor = end_idx;
-      if (s_wg_cache.validated_cursor >= world_glows_.size()) {
-        s_wg_cache.prop_boxes.clear();
-      }
+      if (s_wg_cache.validated_cursor >= world_glows_.size()) s_wg_cache.prop_boxes.clear();
     }
 
     if (outdoor_lamps_on || s_wg_cache.has_always_lit) {
-    // Sync world glow range to prop edge fade-out distance so glows never outlive culled poles.
-    const float max_glow_dist =
-        (world_fade_[3] > 30.0f) ? std::min(300.0f, world_fade_[3] - 10.0f) : 240.0f;
-    const float fade_start_dist =
-        (world_fade_[2] > 20.0f && world_fade_[2] < max_glow_dist) ? world_fade_[2] : (max_glow_dist * 0.65f);
-    const float max_glow_d2 = max_glow_dist * max_glow_dist;
-    const float dusk_env = std::clamp((night_factor - 0.14f) / 0.34f, 0.0f, 1.0f);
-
-    struct WorldCand {
-      float dist2;
-      size_t idx;
-      float fade;
-      std::array<float, 3> pos;
-    };
+      const float max_glow_dist = (world_fade_[3] > 30.0f) ? std::min(300.0f, world_fade_[3] - 10.0f) : 240.0f;
+      const float fade_start_dist =
+          (world_fade_[2] > 20.0f && world_fade_[2] < max_glow_dist) ? world_fade_[2] : (max_glow_dist * 0.65f);
+      const float max_glow_d2 = max_glow_dist * max_glow_dist;
+      const float dusk_env = std::clamp((night_factor - 0.14f) / 0.34f, 0.0f, 1.0f);
+      struct WorldCand {
+        float dist2;
+        size_t idx;
+        float fade;
+        std::array<float, 3> pos;
+      };
     std::vector<WorldCand> wc;
     wc.reserve(s_wg_cache.glows.size());
     for (size_t i = 0; i < s_wg_cache.glows.size(); ++i) {
@@ -967,23 +959,23 @@ void Showroom::record_lights_before(VkCommandBuffer cmd) {
       if (sprites.size() >= kMaxGlowSprites) break;
       const auto& g = s_wg_cache.glows[c.idx];
       GlowSpriteGpu s{};
-      s.pos_radius[0] = c.pos[0];
-      s.pos_radius[1] = c.pos[1];
-      s.pos_radius[2] = c.pos[2];
-      s.pos_radius[3] = g.radius;
-      s.dir_inner[0] = 0.0f;
-      s.dir_inner[1] = 0.0f;
-      s.dir_inner[2] = 0.0f;
-      s.dir_inner[3] = -1.0f;  // omnidirectional world fixture glow
-      s.color_outer[0] = g.color[0];
-      s.color_outer[1] = g.color[1];
-      s.color_outer[2] = g.color[2];
+      s.pos_radius[0] = c.pos[0], s.pos_radius[1] = c.pos[1], s.pos_radius[2] = c.pos[2], s.pos_radius[3] = g.radius;
+      s.dir_inner[0] = 0.0f, s.dir_inner[1] = 0.0f, s.dir_inner[2] = 0.0f, s.dir_inner[3] = -1.0f;
+      s.color_outer[0] = g.color[0], s.color_outer[1] = g.color[1], s.color_outer[2] = g.color[2],
       s.color_outer[3] = -1.0f;
-      s.extra[0] = 0.0f;
-      s.extra[1] = 0.08f;  // tight camera bias so halo stays seated on the fixture
-      s.extra[2] = max_glow_dist;
-      s.extra[3] = c.fade;
+      s.extra[0] = 0.0f, s.extra[1] = 0.08f, s.extra[2] = max_glow_dist, s.extra[3] = c.fade;
       sprites.push_back(s);
+    }
+    if (sprites.size() < kMaxGlowSprites) {
+      WorldGlowSpritePod sh[64];
+      uint32_t sh_n = 0u;
+      const uint32_t cap = std::min<uint32_t>(64u, uint32_t(kMaxGlowSprites - sprites.size()));
+      append_pgeo_shaft_sprites(world_glows_, world_transform_, frame_.eye, night_factor, max_glow_dist, sh, sh_n, cap);
+      if (sh_n > 0u) {
+        const size_t base = sprites.size();
+        sprites.resize(base + sh_n);
+        std::memcpy(sprites.data() + base, sh, size_t(sh_n) * sizeof(GlowSpriteGpu));
+      }
     }
     }
   }

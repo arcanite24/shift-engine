@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <span>
 #include <string_view>
+#include <vector>
 
 namespace audio {
 
@@ -12,6 +13,17 @@ std::span<const char* const> fh1_ambience_fev_names();
 
 // Priority-ordered multi-title (FH1 + FH2 homespace + FM3 track) ambience .fev banks.
 std::span<const char* const> multititle_ambience_fev_names();
+
+// Ambience search directories (Tracks/* + media/audio/ambience + explicit world_key track dir for VFS).
+std::vector<std::filesystem::path> ambience_fev_search_dirs(const std::filesystem::path& game_root,
+                                                            std::string_view world_key = {});
+
+// Priority-ordered ambience .fev paths present under game_root (incl. per-track <world_key>.fev via VFS).
+std::vector<std::filesystem::path> collect_ambience_fev_paths(const std::filesystem::path& game_root,
+                                                              std::string_view world_key = {});
+
+// Maps a lowercased ambience event path to an AmbienceBedSlot index (0..5), or -1 if unmatched.
+int classify_ambience_bed_slot_index(std::string_view lower_event_path);
 
 // Deterministic load priority index for an AMB_*.fev filename (lower = higher priority).
 int fh1_ambience_fev_priority(std::string_view filename);

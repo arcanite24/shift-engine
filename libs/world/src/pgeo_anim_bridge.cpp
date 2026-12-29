@@ -9,6 +9,7 @@
 #include <unordered_set>
 
 #include "shift/core/string_utils.h"
+#include "shift/vfs/vfs.h"
 
 namespace world {
 namespace {
@@ -156,6 +157,20 @@ StreamedPgeoExtras latest_streamed_pgeo_extras() {
   return g_streamed_extras;
 }
 
+std::array<float, 3> sample_streamed_world_lightmap_rgb(double world_x, double world_z) {
+  std::lock_guard<std::mutex> lock(g_streamed_extras_mu);
+  for (const auto& lm : g_streamed_extras.light_maps) {
+    if (!lm.tile || lm.tile->nodes.empty()) continue;
+    const double ox = double(lm.origin_xz[0]);
+    const double oz = double(lm.origin_xz[1]);
+    const double span = double(lm.cell_size_m);
+    if (world_x >= ox && world_x < ox + span && world_z >= oz && world_z < oz + span) {
+      return fh1::sample_pgeo_lightmap_tile_rgb(*lm.tile, float(world_x), float(world_z));
+    }
+  }
+  return {0.0f, 0.0f, 0.0f};
+}
+
 void collect_pgeo_extra_tile(const fh1::PgeoTile& tile, double focus_x, double focus_z, double prop_rad,
                              const ResolvePgeoNameFn& resolve_pgeo_name, StreamedPgeoExtras& out_extras) {
   const double min_x = std::min(double(tile.box_min[0]), double(tile.box_max[0]));
@@ -179,18 +194,70 @@ void collect_pgeo_extra_tile(const fh1::PgeoTile& tile, double focus_x, double f
     }
   } else if (tile.kind == 6u) {
     for (const auto& g : tile.light_glows) {
-      // Preserve authored sprite halo radius; derive night point-light pool from bulb cores (!is_halo).
-      const float halo_r = std::clamp(g.radius, 0.25f, 4.0f);
+      // Preserve Group B cylindrical stage shafts (outer_radius >= 4 m) without clamping to 4 m.
+      const bool is_shaft = g.is_halo && g.outer_radius >= 4.0f;
+      const float halo_r = is_shaft ? std::clamp(g.radius, 0.5f, 20.0f) : std::clamp(g.radius, 0.25f, 4.0f);
       const float pt_r = g.is_halo ? 0.0f : (g.radius > 4.0f ? g.radius : std::clamp(g.radius * 18.0f, 16.0f, 36.0f));
       const float pt_i = g.is_halo ? 0.0f : (g.radius > 4.0f ? 1.0f : (g.radius >= 1.4f ? 2.4f : 1.75f));
       const bool lamp = g.radius < 1.4f;
-      out_extras.light_glows.push_back({g.position, g.color, halo_r, pt_r, pt_i, lamp});
+      out_extras.light_glows.push_back(
+          {g.position, g.color, halo_r, pt_r, pt_i, lamp, g.direction, is_shaft ? g.outer_radius : 0.0f, is_shaft});
     }
   } else if (tile.kind == 8u) {
     for (const auto& lm : tile.light_maps) {
-      out_extras.light_maps.push_back({lm.tile_origin_xz, float(lm.cell_size_m), lm.tile_ix, lm.tile_iz, lm.tex_ref});
+      auto sp = lm.nodes.empty() ? std::shared_ptr<const fh1::PgeoLightMapTile>{}
+                                 : std::make_shared<fh1::PgeoLightMapTile>(lm);
+      out_extras.light_maps.push_back(
+          {lm.tile_origin_xz, float(lm.cell_size_m), lm.tile_ix, lm.tile_iz, lm.tex_ref, std::move(sp)});
     }
   }
+}
+
+void reset_streamed_pgeo_sync_state(const void* state_key) {
+  if (!state_key) return;
+  std::lock_guard<std::mutex> lk(g_sync_mu);
+  g_sync_state.erase(state_key);
+}
+
+void publish_showroom_pgeo_extras_from_zip(const shift::vfs::StreamingZipArchive& bin_zip, double focus_x,
+                                           double focus_z) {
+  std::vector<fh1::PgeoTile> tiles;
+  std::unordered_map<uint32_t, std::string> id_to_name;
+  std::vector<uint8_t> bytes;
+  for (const auto& m : bin_zip.list_members()) {
+    const std::string low = shift::core::lower_ascii(m);
+    if (!shift::core::iends_with_ascii(low, ".pgeo")) continue;
+    if (!bin_zip.read_member(m, bytes, nullptr) || bytes.empty()) continue;
+    fh1::PgeoTile tile{};
+    if (!fh1::parse_pgeo_any(bytes, tile, nullptr)) continue;
+    const size_t sl = low.find_last_of("/\\");
+    const std::string_view leaf =
+        (sl == std::string::npos) ? std::string_view(low) : std::string_view(low).substr(sl + 1u);
+    if (leaf.size() >= 14u && leaf.rfind("__r00g", 0) == 0 && !tile.name.empty()) {
+      uint32_t id = 0u;
+      bool ok = true;
+      for (size_t i = 6u; i < 11u; ++i) {
+        if (leaf[i] < '0' || leaf[i] > '9') {
+          ok = false;
+          break;
+        }
+        id = id * 10u + uint32_t(leaf[i] - '0');
+      }
+      if (ok) id_to_name[id] = tile.name;
+    }
+    tiles.push_back(std::move(tile));
+  }
+  StreamedPgeoExtras extras;
+  const ResolvePgeoNameFn resolve = [&](uint32_t pgeo_id) -> std::string {
+    const auto it = id_to_name.find(pgeo_id);
+    return (it != id_to_name.end()) ? it->second : std::string{};
+  };
+  for (const auto& tile : tiles) {
+    if (tile.kind != 2u && tile.kind != 7u) {
+      collect_pgeo_extra_tile(tile, focus_x, focus_z, 500.0, resolve, extras);
+    }
+  }
+  publish_streamed_pgeo_extras(std::move(extras));
 }
 
 bool sync_streamed_pgeo_to_anim_state(const void* state_key, const SpectatorCatalog& cat,

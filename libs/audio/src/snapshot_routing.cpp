@@ -16,6 +16,7 @@ void RetailMixLevels::load(const std::filesystem::path& game_root) {
   player = float(config.number("gamePlayerEngine", player));
   opponent = float(config.number("gameOpponentEngine", opponent));
   tyre = float(config.number("gameTire", tyre));
+  collision = float(config.number("gameCollision", collision));
   wind = float(config.number("gameCarWind", wind));
   active_aero = float(config.number("gameActiveAero", active_aero));
   ambience = float(config.number("gameAmbient", ambience));
@@ -47,14 +48,13 @@ void RetailMixLevels::load(const std::filesystem::path& game_root) {
 
 void RetailMixLevels::load_for_title(const std::filesystem::path& game_root, std::string_view game_id) {
   load(game_root);
-  if (game_id == "fh2") {
-    driving_bed_gain = 1.4f;
-  } else if (game_id == "fh1") {
-    // Retail FH1 ignores AudioEngineConfig.xml game* levels in free roam/race;
-    // live mix comes solely from AudioMixerSnapshots.xml / TU4 CAudioDynamics.
+  if (game_id == "fh1" || game_id == "fh2") {
+    // Retail FH1 and FH2 share identical AudioEngineConfig.xml & AudioMixerSnapshots.xml schemas;
+    // live mix comes solely from AudioMixerSnapshots.xml / guest CAudioDynamics category gains.
     player = kPlayerReference;
     opponent = 1.0f;
     tyre = 1.0f;
+    collision = 1.0f;
     wind = 1.0f;
     active_aero = 1.0f;
     ambience = 1.0f;
@@ -78,6 +78,8 @@ float RetailMixLevels::scale(Bus bus, std::string_view gameplay) const {
       return opponent;
     case Bus::kTyres:
       return tyre;
+    case Bus::kCollision:
+      return collision;
     case Bus::kWind:
       return wind;
     case Bus::kAmbience:

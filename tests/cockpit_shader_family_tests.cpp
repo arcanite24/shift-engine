@@ -56,6 +56,38 @@ CockpitContractResult verify_gauge_contract(const std::string& src) {
   return {true, {}};
 }
 
+// Contract 1b: Digital gauge (submat == 16u) split between FM3 shaders_v11 (DigitalGaugeScale=0.70, unshadowed)
+// and FH1/FH2 shaders_v16 (DigitalGaugeScale=0.09, MinShadowValue=0.95).
+CockpitContractResult verify_digital_gauge_submat16_contract(const std::string& cockpit_src,
+                                                             const std::string& showroom_src) {
+  const size_t pos = cockpit_src.find("submat == 16u");
+  if (pos == std::string::npos) {
+    return {false, "digital_gauge_submat16: missing submat == 16u branch in car_cockpit_family.glsl"};
+  }
+  const std::string block = cockpit_src.substr(pos, 720u);
+  if (block.find("frame.fog_params.w < -0.5") == std::string::npos) {
+    return {false, "digital_gauge_submat16: missing shaders_v11 FM3 sentinel (frame.fog_params.w < -0.5)"};
+  }
+  if (block.find("0.70") == std::string::npos) {
+    return {false, "digital_gauge_submat16: missing FM3 Normal.xml DigitalGaugeScale 0.70"};
+  }
+  if (block.find("0.09") == std::string::npos) {
+    return {false, "digital_gauge_submat16: missing FH1/FH2 Normal.xml DigitalGaugeScale 0.09"};
+  }
+  if (block.find("s.emissive = dig_tex * 0.09;") != std::string::npos) {
+    return {false, "digital_gauge_submat16: unconditional 0.09 crush overrides FM3 DigitalGaugeScale 0.70"};
+  }
+  const size_t em_pos = showroom_src.find("submat == 16u");
+  if (em_pos == std::string::npos) {
+    return {false, "digital_gauge_submat16: missing submat == 16u emissive line in showroom_frag.glsl"};
+  }
+  const std::string em_line = showroom_src.substr(em_pos, 180u);
+  if (em_line.find("frame.fog_params.w < -0.5") == std::string::npos && em_line.find("is_v11") == std::string::npos) {
+    return {false, "digital_gauge_submat16: showroom_frag.glsl must not apply v16 MinShadowValue 0.95 to FM3 v11"};
+  }
+  return {true, {}};
+}
+
 // Contract 2: Cockpit interior/headliner/dash lighting & specular (retail PS#348/#1177/#1187/#1190/#1191).
 CockpitContractResult verify_interior_lighting_contract(const std::string& src) {
   if (src.find("4.0") == std::string::npos || src.find("2.5") == std::string::npos) {
@@ -72,6 +104,13 @@ CockpitContractResult verify_interior_lighting_contract(const std::string& src) 
   }
   if (src.find("0.02") == std::string::npos) {
     return {false, "cockpit_plastic (#1177): missing retail MinCockpitSpecular 0.02"};
+  }
+  if (src.find("is_v11_cp ? 1.0") == std::string::npos) {
+    return {false, "fm3_cockpit_prt_vis (#776): FM3 shaders_v11 must bypass FH1 prt_vis (0.637x) darkening"};
+  }
+  if (src.find("submat == 33u") == std::string::npos || src.find("1.50") == std::string::npos) {
+    return {false,
+            "fm3_cockpit_plastic_minshadow (#776): FM3 cockpit_plastic missing retail Normal.xml MinShadowValue 1.50"};
   }
   return {true, {}};
 }
@@ -266,6 +305,94 @@ void run_negative_controls(const std::filesystem::path& root) {
                               "cockpit_z_gauge_emissive_alpha", "cockpit_z_gauge_emissive_alpha", "cockpit_solid");
   check_true(!nc10.ok && nc10.reason.find("cockpit_driver_body_uv_texture_mismatch") != std::string::npos,
              "NC10: binding diffuseApendages01 onto Driver01.skinbin in cockpit view must fail");
+
+  // Negative Control 11 (FM3 submat 16): Unconditional FH1 0.09 crush on FM3 digital gauge -> must fail.
+  const auto nc11 = verify_digital_gauge_submat16_contract(
+      "else if (kAllowFullSpecial && submat == 16u) { s.emissive = dig_tex * 0.09; }",
+      "vec3 cp_em = (klass == kGauge && submat == 16u && !(frame.fog_params.w < -0.5)) ? s.emissive * 0.95 : "
+      "s.emissive;");
+  check_true(!nc11.ok && nc11.reason.find("digital_gauge_submat16") != std::string::npos,
+             "NC11: unconditional 0.09 digital gauge crush without FM3 0.70 must fail");
+
+  // Negative Control 12 (FM3 submat 16): Dropping FH1/FH2 0.09 scale -> must fail.
+  const auto nc12 = verify_digital_gauge_submat16_contract(
+      "else if (kAllowFullSpecial && submat == 16u) { bool is_v11 = (frame.fog_params.w < -0.5); s.emissive = dig_tex "
+      "* 0.70; }",
+      "vec3 cp_em = (klass == kGauge && submat == 16u && !(frame.fog_params.w < -0.5)) ? s.emissive * 0.95 : "
+      "s.emissive;");
+  check_true(!nc12.ok && nc12.reason.find("0.09") != std::string::npos,
+             "NC12: dropping FH1/FH2 DigitalGaugeScale 0.09 must fail");
+
+  // Negative Control 13 (FM3 submat 16): Applying v16 0.95 shadow floor unconditionally in showroom_frag -> must fail.
+  const auto nc13 = verify_digital_gauge_submat16_contract(
+      "else if (kAllowFullSpecial && submat == 16u) { bool is_v11 = (frame.fog_params.w < -0.5); s.emissive = dig_tex "
+      "* (is_v11 ? 0.70 : 0.09); }",
+      "vec3 cp_em = (klass == kGauge && submat == 16u) ? (s.emissive * mix(0.95, 1.0, lit)) : s.emissive;");
+  check_true(!nc13.ok && nc13.reason.find("MinShadowValue") != std::string::npos,
+             "NC13: unconditional v16 MinShadowValue 0.95 on FM3 submat 16 must fail");
+
+  // Negative Control 14 (FM3 #776): Dropping FM3 prt_vis bypass or cockpit_plastic MinShadowValue=1.50 -> must fail.
+  const auto nc14 = verify_interior_lighting_contract(
+      "float a=4.0; float b=2.5; float c=0.047; float d=0.02; float prt_vis = mix(0.16, 0.92, prt_l0);");
+  check_true(!nc14.ok && nc14.reason.find("fm3_cockpit_prt_vis") != std::string::npos,
+             "NC14: dropping FM3 shaders_v11 prt_vis=1.0 bypass must fail");
+  const auto nc15 = verify_interior_lighting_contract(
+      "float a=4.0; float b=2.5; float c=0.047; float d=0.02; float prt_vis = is_v11_cp ? 1.0 : 0.5;");
+  check_true(!nc15.ok && nc15.reason.find("fm3_cockpit_plastic_minshadow") != std::string::npos,
+             "NC15: dropping FM3 cockpit_plastic submat 33 MinShadowValue=1.50 must fail");
+}
+
+void verify_pass_c_needle_vent_grille_contracts(const std::string& car_state_src, const std::string& cockpit_src,
+                                                const std::string& rim_src, const std::string& showroom_src) {
+  // Pass C2 (#930): Opaque needle hubs inside tach_min/speed_min must NOT be hijacked to submat 15 (GaugeEmissiveScale=5).
+  check_true(car_state_src.find("(d.cockpit_role >= 1 && klass == MaterialClass::kGauge)") != std::string::npos &&
+                 car_state_src.find("d.cockpit_role >= 1 || technique == \"gauge_needle\"") == std::string::npos,
+             "Pass C2: needle hub submeshes require kGauge (non-kGauge hubs keep retail dark interior material)");
+
+  // Pass C3a (#928): Retail FH1/FH2 Normal.xml <cockpit_metal> (95.0/8.5, 0.75/0.25, MinSpec=0.10, CubeScale=0.04)
+  // & <cockpit_chrome> zero invented sun specular highlight.
+  check_true(cockpit_src.find("0.10 * aa_damp") != std::string::npos &&
+                 cockpit_src.find("is_v11_cp ? 40.0 : 95.0") != std::string::npos &&
+                 cockpit_src.find("is_v11_cp ? 5.0 : 8.5") != std::string::npos &&
+                 cockpit_src.find("* 0.75 + float(safe_spec_pow(rdotl_bump, m2)) * 0.25") != std::string::npos,
+             "Pass C3a: cockpit_metal uses retail FH1/FH2 Normal.xml (95/8.5, 0.75/0.25, MinCockpitSpecular=0.10)");
+  check_true(showroom_src.find("submat == 5u && !(frame.fog_params.w < -0.5)) ? 0.04 : 0.0") != std::string::npos &&
+                 showroom_src.find("(klass == kChrome && submat == 24u && !in_cockpit_interior)") == std::string::npos,
+             "Pass C3a: cockpit_metal uses CubeScale=0.04 and cockpit_chrome has zero invented sun specular highlight");
+
+  // Pass C3b (#928): Retail shaders_v16::grille1_alpha/p0 ([424] PS) pure diffuse (GrilleColor=0.80, zero env/spec).
+  check_true(rim_src.find("s.base *= 0.80;") != std::string::npos &&
+                 showroom_src.find("if ((flags & kFlagGrille) != 0u) { env_gain = 0.0; }") != std::string::npos &&
+                 showroom_src.find("((klass == kChrome && submat == 24u) || (flags & kFlagGrille) != 0u)") !=
+                     std::string::npos,
+             "Pass C3b: grille1/grille1_alpha uses retail GrilleColor=0.80 pure diffuse with zero cubemap/specular");
+}
+
+CockpitContractResult verify_pass_d_contracts(const std::string& car_state_src, const std::string& cockpit_src,
+                                              const std::string& paint_src, const std::string& rim_src,
+                                              const std::string& showroom_src, const std::string& vfs_bake_src,
+                                              const std::string& bake_asm_src) {
+  if (car_state_src.find("if (technique == \"badge\") flags |= kFlagCutout;") == std::string::npos) {
+    return {false, "cockpit_badge_cutout: cockpit badge reclassified to kInterior missing kFlagCutout"};
+  }
+  if (cockpit_src.find("if (!is_v11_cp && klass == kChrome && submat == 24u)") == std::string::npos ||
+      showroom_src.find("std_env = min(std_env, vec3(1.0))") == std::string::npos ||
+      showroom_src.find("? max(lit, 0.20) : occ_refl") == std::string::npos) {
+    return {false, "cockpit_chrome_unorm_env: missing retail shaders_v16 UNORM [0,1] cubemap clamp or 0.02 ambient"};
+  }
+  if (paint_src.find("raw_coat_env = min(raw_coat_env, vec3(1.0));") == std::string::npos) {
+    return {false, "carbon_unorm_env: carbon_fiber missing retail Xenos UNORM [0,1] cubemap clamp"};
+  }
+  if (showroom_src.find("(submat == 27u || (submat == 28u && !car_is_fm3))") == std::string::npos ||
+      showroom_src.find("0.5908 + 0.5112 * dot(s.n, key)") == std::string::npos ||
+      rim_src.find("m_env = min(m_env, vec3(1.0))") == std::string::npos) {
+    return {false, "misc_plastic2_l1_sh: misc/plastic2 missing retail L1 SH directional + MinShadowValue=0.10"};
+  }
+  if (vfs_bake_src.find("caranimationevents.xml") == std::string::npos ||
+      bake_asm_src.find("paint->has_rear_wing_anim") == std::string::npos) {
+    return {false, "rear_wing_anim_wire: showroom_bake_assembly still hardcodes has_rear_wing_anim=false"};
+  }
+  return {true, {}};
 }
 
 }  // namespace
@@ -285,6 +412,9 @@ int main() {
 
   const auto r1 = verify_gauge_contract(active_cockpit);
   check_true(r1.ok, r1.reason.c_str());
+
+  const auto r1b = verify_digital_gauge_submat16_contract(active_cockpit, showroom_src);
+  check_true(r1b.ok, r1b.reason.c_str());
 
   const auto r2 = verify_interior_lighting_contract(active_cockpit);
   check_true(r2.ok, r2.reason.c_str());
@@ -312,6 +442,29 @@ int main() {
       verify_slice5_contracts(tr_src, auth_src, sky_draw_src, scene_host_src, env_src, mirror_hdr_src, rival_drv_src,
                               actors_src, bake_src, lamps_src, car_state_src + "\n" + car_mat_src);
   check_true(r5.ok, r5.reason.c_str());
+
+  std::string rim_src, paint_src, vfs_bake_src, bake_asm_src;
+  check_true(read_text(root / "apps/carview/shaders/car_families/car_rim_tyre_family.glsl", rim_src),
+             "read car_rim_tyre_family.glsl");
+  check_true(read_text(root / "apps/carview/shaders/car_families/car_paint_family.glsl", paint_src),
+             "read car_paint_family.glsl");
+  check_true(read_text(root / "apps/carview/titles/shared/vfs_carbin_bake.cpp", vfs_bake_src),
+             "read vfs_carbin_bake.cpp");
+  check_true(read_text(root / "apps/carview/render/showroom_bake_assembly.cpp", bake_asm_src),
+             "read showroom_bake_assembly.cpp");
+  verify_pass_c_needle_vent_grille_contracts(car_state_src, active_cockpit, rim_src, showroom_src);
+  const auto r_d = verify_pass_d_contracts(car_state_src, active_cockpit, paint_src, rim_src, showroom_src,
+                                           vfs_bake_src, bake_asm_src);
+  check_true(r_d.ok, r_d.reason.c_str());
+  // Negative controls for Pass D1/D2: dropping cockpit badge cutout or carbon UNORM clamp must fail loudly.
+  const auto nc_d1 = verify_pass_d_contracts("if (is_cockpit_badge_or_refl) { klass = kInterior; }", active_cockpit,
+                                             paint_src, rim_src, showroom_src, vfs_bake_src, bake_asm_src);
+  check_true(!nc_d1.ok && nc_d1.reason.find("cockpit_badge_cutout") != std::string::npos,
+             "NC-D1: dropping kFlagCutout on cockpit badge must fail");
+  const auto nc_d2 = verify_pass_d_contracts(car_state_src, active_cockpit, "vec3 coat_refl = env(r_coat, 0.2);",
+                                             rim_src, showroom_src, vfs_bake_src, bake_asm_src);
+  check_true(!nc_d2.ok && nc_d2.reason.find("carbon_unorm_env") != std::string::npos,
+             "NC-D2: dropping UNORM cubemap clamp on carbon_fiber must fail");
 
   run_negative_controls(root);
 

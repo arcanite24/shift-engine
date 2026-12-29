@@ -67,6 +67,7 @@ carview::NextGenWeatherRuntime step_nextgen_weather_for(const void* owner_key, f
                                                         bool indoor_showroom = false, float tunnel_blend = 0.0f);
 carview::NextGenWeatherRuntime query_nextgen_weather_for(const void* owner_key);
 float query_latest_dry_wet_blend();
+void apply_nextgen_dry_wet_grading(const NextGenGraphicsSettings& ng, float eff_balance[3], float& eff_desat);
 void reset_nextgen_weather_for(const void* owner_key);
 
 }  // namespace carview::modern

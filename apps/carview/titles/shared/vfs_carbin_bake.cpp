@@ -451,6 +451,8 @@ void populate_car_info_defaults(const VfsCarSource& src, const shift::catalog::I
   if (entry) {
     if (!entry->display_name.empty()) info.display_name = entry->display_name;
     info.car_id = entry->id;
+    info.has_livery = entry->has_livery;
+    info.has_race_livery = entry->race_livery;
     if (entry->has_oem_paint) {
       fallback.rgb = entry->oem_paint_rgb;
       fallback.metallic = entry->oem_paint_metallic;
@@ -542,6 +544,23 @@ void load_vfs_paint_settings(const VfsCarSource& src, const VfsCarSource& shared
   constexpr std::string_view suffix = ".xml";
   for (const auto& member : src.members) {
     const std::string name = basename_lower(member);
+    if (name == "carattribs.xml") {
+      const std::string_view cxml = read_xml(src, member);
+      (void)parse_car_driver_attribs_xml(cxml, out.paint.driver_attribs);
+      if (shift::core::lower_ascii(cxml).find("root_wing") != std::string::npos) out.paint.has_rear_wing_anim = true;
+      continue;
+    }
+    if (name == "caranimationevents.xml") {
+      const std::string axml = shift::core::lower_ascii(read_xml(src, member));
+      if (axml.find("rearwing") != std::string::npos || axml.find("rear_wing") != std::string::npos) {
+        out.paint.has_rear_wing_anim = true;
+      }
+      if (axml.find("headlight") != std::string::npos) out.paint.has_headlight_anim = true;
+      if (axml.find("enginevent") != std::string::npos || axml.find("engine_vent") != std::string::npos) {
+        out.paint.has_engine_vent_anim = true;
+      }
+      continue;
+    }
     if (name == "shadersettings.xml") {
       (void)cars::parse_car_shader_settings_xml(read_xml(src, member), out.paint.overrides);
       continue;

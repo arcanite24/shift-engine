@@ -110,18 +110,21 @@ class WorldTextureCollector {
       seen.emplace(key, reqs.size());
       reqs.push_back({key, id, hint, srgb, use_header_gamma});
     };
+    const bool fm3_header_gamma = (backend_.kind() == world::WorldKind::kCircuit &&
+                                   shift::core::lower_ascii(backend_.manifest().game_id) == "fm3");
     for (size_t idx : order) {
       const auto& b = batches[idx];
       const bool is_water = (b.material_flags & world::kMatWater) != 0u;
-      add(b.tex_record_id, b.tex_member_hint, true);
-      add(b.layer_b_tex_id, b.layer_b_tex_hint, !(is_water || b.has_water_normal_b));
+      add(b.tex_record_id, b.tex_member_hint, !fm3_header_gamma, fm3_header_gamma);
+      add(b.layer_b_tex_id, b.layer_b_tex_hint, !fm3_header_gamma && !(is_water || b.has_water_normal_b),
+          fm3_header_gamma);
       add(b.splat_tex_id, b.splat_tex_hint, false);
-      add(b.light_map_tex_id, b.light_map_tex_hint, true);
+      add(b.light_map_tex_id, b.light_map_tex_hint, !fm3_header_gamma, fm3_header_gamma);
       add(b.normal_map_tex_id, b.normal_map_tex_hint, false);
       add(b.ao_map_tex_id, b.ao_map_tex_hint, false);
-      add(b.layer_c_tex_id, b.layer_c_tex_hint, true);
+      add(b.layer_c_tex_id, b.layer_c_tex_hint, !fm3_header_gamma, fm3_header_gamma);
       add(b.spec_map_tex_id, b.spec_map_tex_hint, false, true);
-      add(b.cubemap_tex_id, b.cubemap_tex_hint, true);
+      add(b.cubemap_tex_id, b.cubemap_tex_hint, !fm3_header_gamma, fm3_header_gamma);
     }
     if (reqs.size() < 4u) return;
     std::vector<std::shared_ptr<WorldTextureData>> decoded(reqs.size());
@@ -133,7 +136,7 @@ class WorldTextureCollector {
       td->srgb = rq.use_header_gamma ? (wtex.format.gamma != 0) : rq.srgb;
       td->cutout_alpha = int8_t(-1);
       const std::string tname = !rq.key.hint.empty() ? rq.key.hint : ("wtex_" + std::to_string(rq.id));
-      td->texture = convert_world_texture_to_bake(wtex, tname, rq.srgb);
+      td->texture = convert_world_texture_to_bake(wtex, tname, td->srgb);
       if (wtex.is_cubemap) {
         td->is_cubemap = true;
         for (size_t f = 0; f < 6u; ++f)
@@ -195,7 +198,7 @@ class WorldTextureCollector {
     // rather than forcing opaque bark/trunks into black cutout cards.
     td->cutout_alpha = int8_t(-1);
     const std::string tname = !key.hint.empty() ? key.hint : ("wtex_" + std::to_string(id));
-    td->texture = convert_world_texture_to_bake(wtex, tname, srgb);
+    td->texture = convert_world_texture_to_bake(wtex, tname, td->srgb);
     if (wtex.is_cubemap) {
       td->is_cubemap = true;
       for (size_t f = 0; f < 6u; ++f) {
@@ -209,6 +212,11 @@ class WorldTextureCollector {
     ++loaded_;
     cache_[key] = rec;
     return rec;
+  }
+
+  bool use_fm3_header_gamma() const {
+    return backend_.kind() == world::WorldKind::kCircuit &&
+           shift::core::lower_ascii(backend_.manifest().game_id) == "fm3";
   }
 
   uint32_t loaded_count() const { return loaded_; }
@@ -254,15 +262,17 @@ WorldTriangles::Material build_batch_material(const world::WorldVisualBatch& b, 
   const bool is_cutout =
       (b.blend_mode == 1u) || (b.blend_mode == 0u && (b.material_flags & world::kMatCutout) != 0u && !is_decal);
   const std::string eff_up = shift::core::upper_ascii(b.effect_name);
-  m.texture = tex.resolve(b.tex_record_id, b.tex_member_hint, /*srgb=*/true);
-  m.layer_b = tex.resolve(b.layer_b_tex_id, b.layer_b_tex_hint, /*srgb=*/!(is_water || b.has_water_normal_b));
+  const bool fm3_hg = tex.use_fm3_header_gamma();
+  m.texture = tex.resolve(b.tex_record_id, b.tex_member_hint, /*srgb=*/!fm3_hg, fm3_hg);
+  m.layer_b = tex.resolve(b.layer_b_tex_id, b.layer_b_tex_hint, /*srgb=*/!fm3_hg && !(is_water || b.has_water_normal_b),
+                          fm3_hg);
   m.splat = tex.resolve(b.splat_tex_id, b.splat_tex_hint, /*srgb=*/false);
-  m.light_map = tex.resolve(b.light_map_tex_id, b.light_map_tex_hint, /*srgb=*/true);
+  m.light_map = tex.resolve(b.light_map_tex_id, b.light_map_tex_hint, /*srgb=*/!fm3_hg, fm3_hg);
   m.normal_map = tex.resolve(b.normal_map_tex_id, b.normal_map_tex_hint, /*srgb=*/false);
   m.ao_map = tex.resolve(b.ao_map_tex_id, b.ao_map_tex_hint, /*srgb=*/false);
-  m.layer_c = tex.resolve(b.layer_c_tex_id, b.layer_c_tex_hint, /*srgb=*/true);
+  m.layer_c = tex.resolve(b.layer_c_tex_id, b.layer_c_tex_hint, /*srgb=*/!fm3_hg, fm3_hg);
   m.spec_map = tex.resolve(b.spec_map_tex_id, b.spec_map_tex_hint, /*srgb=*/false, /*use_header_gamma=*/true);
-  m.cubemap = tex.resolve(b.cubemap_tex_id, b.cubemap_tex_hint, /*srgb=*/true);
+  m.cubemap = tex.resolve(b.cubemap_tex_id, b.cubemap_tex_hint, /*srgb=*/!fm3_hg, fm3_hg);
   m.mat_consts = b.mat_consts;
   m.is_water = is_water ? 1u : 0u;
   if (is_water || b.blend_mode == 2u)
@@ -330,6 +340,7 @@ WorldTriangles::Material build_batch_material(const world::WorldVisualBatch& b, 
   } else if (is_cloth_flag) {
     m.anim_flag = world::kAnimFlagCloth;
   } else if (!is_billboard && !is_water && !is_noanim && !b.is_grass &&
+             !(fm3_hg && (b.mat_consts.shader_flags & (world::kWmfTreeTrunkBend | world::kWmfTreeLeafFlutter)) == 0u) &&
              (((b.material_flags & world::kMatFoliage) != 0u) || eff_up.rfind("DIFF_TREEBEND", 0) == 0)) {
     m.anim_flag = world::kAnimTreeSway;
   }
@@ -360,7 +371,7 @@ WorldTriangles::Material build_batch_material(const world::WorldVisualBatch& b, 
     m.fade = 0u;
     return m;
   }
-  if (b.anim_flag == 6u) m.anim_flag = 6u;
+  if (b.anim_flag == 6u || b.anim_flag == 8u) m.anim_flag = b.anim_flag;
   return m;
 }
 
@@ -411,7 +422,11 @@ void append_batch_triangles(const world::WorldVisualBatch& b, uint32_t mat_idx, 
       out.corner_indices.push_back(index);
       out_idxs[k] = index;
       const auto& v = b.vertices[idxs[k]];
-      out.positions.push_back({float(double(v.pos[0]) - origin_x), v.pos[1], float(double(v.pos[2]) - origin_z)});
+      if (b.anim_flag == 5u) {
+        out.positions.push_back({v.pos[0], v.pos[1], v.pos[2]});
+      } else {
+        out.positions.push_back({float(double(v.pos[0]) - origin_x), v.pos[1], float(double(v.pos[2]) - origin_z)});
+      }
       out.normals.push_back(v.normal);
       out.tangents.push_back(v.tangent);
       out.uv0.push_back({v.uv0[0] * b.uv_scale_offset[0] + b.uv_scale_offset[2],
@@ -518,7 +533,7 @@ uint32_t float_bits(float v) {
 struct MaterialKey {
   std::array<uint32_t, 9> tex{};
   std::array<uint8_t, 11> flags{};
-  std::array<uint32_t, 37> fbits{};
+  std::array<uint32_t, 39> fbits{};
   bool operator==(const MaterialKey&) const = default;
 };
 
@@ -565,6 +580,8 @@ MaterialKey make_material_key(const WorldTriangles::Material& m) {
       float_bits(mc.wave_vs[0]),
       float_bits(mc.wave_vs[1]),
       mc.shader_flags,
+      mc.shader_flags_hi,
+      mc.effect_family_id,
       mc.cubemap_tex_record,
   };
   return k;

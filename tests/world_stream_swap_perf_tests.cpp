@@ -19,6 +19,8 @@
 #include <unordered_set>
 #include <vector>
 
+#include "render/shadow_tree_policy.h"
+#include "render/world_arena_swap_policy.h"
 #include "world_gpu_logic.h"
 
 namespace {
@@ -338,12 +340,89 @@ void test_structural_contracts_with_negative_controls() {
   }
 }
 
+void test_fh2_tree_shadow_and_atomic_arena_swap() {
+  // 1. FH2 TREE_*_NOANIM shadow cutout 0.75 alpha cutoff (kFlagGrass = 262144) + non-foliage NC.
+  constexpr uint32_t kWmfFoliageBit = 1u << 2;
+  constexpr uint32_t kFlagTextured = 1u;
+  constexpr uint32_t kFlagGrass = 262144u;
+  check(
+      carview::shadow_tree::resolve_cutout_shadow_flags(kFlagTextured, kWmfFoliageBit) == (kFlagTextured | kFlagGrass),
+      "FH2 tree shadow: foliage cutout (TREE_*_NOANIM) receives kFlagGrass 0.75 alpha cutoff in shadow pass");
+  check(carview::shadow_tree::resolve_cutout_shadow_flags(kFlagTextured, 0u) == kFlagTextured,
+        "NC-FH2-TREE-1: non-foliage cutout (fence/sign) stays at 0.42 cutoff without kFlagGrass");
+  check(carview::shadow_tree::is_3d_tree_cutout_caster(1u, kFlagTextured),
+        "NC-FH2-TREE-2: TREE_*_NOANIM main-pass flags stay recognized by TreeCutoutGrid");
+
+  // 2. FH2 Card-3 horizontal crown cap disabled (12 verts/tree) while FH1 default keeps 18 verts/tree (+ NC).
+  int dummy_host = 0;
+  check(carview::shadow_tree::tree_crown_cap_enabled(&dummy_host) &&
+            carview::shadow_tree::shadow_tree_verts_per_tree(true) == 18u,
+        "FH1 default shadow tree keeps 18 verts/tree (with crown cap)");
+  carview::shadow_tree::set_tree_crown_cap_enabled(&dummy_host, false);
+  check(!carview::shadow_tree::tree_crown_cap_enabled(&dummy_host) &&
+            carview::shadow_tree::shadow_tree_verts_per_tree(false) == 12u,
+        "FH2 shadow tree disables synthetic Card-3 crown cap (12 verts/tree)");
+  carview::shadow_tree::clear_tree_crown_cap_enabled(&dummy_host);
+  check(carview::shadow_tree::tree_crown_cap_enabled(&dummy_host),
+        "NC-FH2-TREE-3: clearing crown-cap entry restores default true");
+
+  // 3. Atomic world arena swap policy + prerace wait cap (+ negative controls).
+  carview::world_arena_swap::mark_arena_reset(&dummy_host, true);
+  check(carview::world_arena_swap::consume_arena_reset(&dummy_host),
+        "ATOMIC-SWAP-1: mark_arena_reset sets one-shot reset token");
+  check(!carview::world_arena_swap::consume_arena_reset(&dummy_host),
+        "NC-ATOMIC-SWAP-1: second consume_arena_reset returns false");
+  check(carview::world_arena_swap::should_immediate_swap(false, true, true, true, false, true, true),
+        "ATOMIC-SWAP-2: arena reset forces immediate atomic swap while old world_draws_ remains non-empty");
+  check(!carview::world_arena_swap::should_immediate_swap(false, true, false, true, false, true, true),
+        "NC-ATOMIC-SWAP-2: non-reset live swap stays async");
+  check(!carview::world_arena_swap::should_immediate_swap(false, true, true, true, false, true, false),
+        "NC-ATOMIC-SWAP-3: empty staged draws never trigger immediate swap");
+  check(carview::world_arena_swap::prerace_stream_wait_cap_ms(true) >= 3000.0 &&
+            carview::world_arena_swap::prerace_stream_wait_cap_ms(false) == 1500.0,
+        "ATOMIC-SWAP-3: prerace wait extends cap to 3.5s while async stream active, stays 1.5s when idle");
+
+  // 4. Source structural guard: place_world_arena must not clear world_draws_/gpu_world_ on reset.
+  const std::string gpu_src = read_repo_text("apps/carview/showroom_world_gpu.cpp");
+  const size_t p_reset = gpu_src.find("did_reset = true;");
+  const size_t p_rt = gpu_src.find("// RT-mode path:");
+  check(p_reset != std::string::npos && p_rt != std::string::npos && p_rt > p_reset,
+        "ATOMIC-SWAP-4: located place_world_arena non-RT reset block");
+  if (p_reset != std::string::npos && p_rt != std::string::npos && p_rt > p_reset) {
+    const std::string reset_slice = gpu_src.substr(p_reset, p_rt - p_reset);
+    check(reset_slice.find("world_draws_.clear()") == std::string::npos &&
+              reset_slice.find("set_table({},") == std::string::npos &&
+              reset_slice.find("mark_arena_reset(this, true)") != std::string::npos,
+          "ATOMIC-SWAP-5: place_world_arena does not wipe world_draws_/gpu_world_ before atomic upload commit");
+  }
+  const std::string mount_src = read_repo_text("libs/forzatech_render/src/forzatech_render_mount.cpp");
+  check(mount_src.find("set_tree_crown_cap_enabled(sr, ctx->title_id != SHIFT_TITLE_FH2)") != std::string::npos,
+        "FH2-TREE-MOUNT: forzatech_render_mount disables Card-3 crown cap for SHIFT_TITLE_FH2");
+
+  // 5. Pass C1 (#932): Partial route/world stub guard (4005 -> 3 void swap rejection + NCs).
+  check(carview::world_arena_swap::should_reject_partial_world_stub(0u, 4005u, 12u, 3u),
+        "PASS-C1-1: rejects chunks=3 partial stub over populated 4005-chunk world even after live_keys clear");
+  check(carview::world_arena_swap::should_reject_partial_world_stub(4005u, 4005u, 3u, 3u),
+        "PASS-C1-2: rejects chunks=3 / draws=3 stub over populated world");
+  check(!carview::world_arena_swap::should_reject_partial_world_stub(0u, 4005u, 4200u, 8118u),
+        "NC-PASS-C1-1: accepts full 8118-chunk route world replacement");
+  check(!carview::world_arena_swap::should_reject_partial_world_stub(0u, 0u, 12u, 3u),
+        "NC-PASS-C1-2: cold boot (0 chunks) accepts initial small stream");
+  check(!carview::world_arena_swap::should_reject_partial_world_stub(8u, 8u, 4u, 3u),
+        "NC-PASS-C1-3: compact showroom/circuit (<= 64 chunks) is never falsely rejected");
+  const std::string async_src = read_repo_text("apps/carview/render/scene_host_async_world.cpp");
+  check(async_src.find("should_reject_partial_world_stub(") != std::string::npos &&
+            async_src.find("partial_stub_rejected") != std::string::npos,
+        "PASS-C1-3: SceneHost::poll_async_world_stream enforces should_reject_partial_world_stub");
+}
+
 }  // namespace
 
 int main() {
   test_smash_hide_install_spans_behavior_and_perf();
   test_sort_draw_table_behavior_and_negative_control();
   test_structural_contracts_with_negative_controls();
+  test_fh2_tree_shadow_and_atomic_arena_swap();
   if (g_fail != 0) {
     std::fprintf(stderr, "world_stream_swap_perf_tests: %d failure(s)\n", g_fail);
     return 1;

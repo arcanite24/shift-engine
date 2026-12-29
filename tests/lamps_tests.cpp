@@ -3,6 +3,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -10,6 +12,8 @@
 #include "drive/vehicle.h"
 #include "fh1data/archive.h"
 #include "fh1data/carbin.h"
+#include "fh1data/pgeo_header.h"
+#include "fh1data/placements.h"
 #include "fh1data/xds.h"
 #define CARVIEW_ARENA_LRU_ONLY
 #include "../apps/carview/showroom.h"
@@ -430,6 +434,134 @@ void test_dual_headlights_and_rotor_bias() {
   }
 }
 
+void test_car_headlight_paint_decode_contract() {
+  const auto check_src = [](const std::string& src) {
+    return src.find("hl_sum * hl_night * 0.20;") != std::string::npos &&
+           src.find("ndl_hl * ndl_hl * ndl_hl * ndl_hl") != std::string::npos &&
+           src.find("hl_sum * hl_night * 0.85;") == std::string::npos;
+  };
+  const std::filesystem::path p =
+      std::filesystem::path(__FILE__).parent_path().parent_path() / "apps/carview/shaders/showroom_frag.glsl";
+  std::ifstream in(p, std::ios::binary);
+  std::ostringstream ss;
+  ss << in.rdbuf();
+  check(check_src(ss.str()), "showroom_frag.glsl uses retail c111.y=0.20 and pow(NdotL, 4.0) for car headlights");
+  check(!check_src("diffuse_light += hl_sum * hl_night * 0.85;"),
+        "NC: inflated 0.85 headlight car diffuse must fail contract");
+}
+
+void write_be32_vec(std::vector<uint8_t>& buf, size_t off, uint32_t v) {
+  buf[off + 0] = uint8_t(v >> 24);
+  buf[off + 1] = uint8_t(v >> 16);
+  buf[off + 2] = uint8_t(v >> 8);
+  buf[off + 3] = uint8_t(v);
+}
+
+void write_bef32_vec(std::vector<uint8_t>& buf, size_t off, float f) {
+  uint32_t v = 0;
+  std::memcpy(&v, &f, 4);
+  write_be32_vec(buf, off, v);
+}
+
+void write_be16_vec(std::vector<uint8_t>& buf, size_t off, uint16_t v) {
+  buf[off + 0] = uint8_t(v >> 8);
+  buf[off + 1] = uint8_t(v);
+}
+
+void test_kind8_lightmap_quadtree_and_shaft_contracts() {
+  // 1. Synthetic kind-8 quadtree: root + 4 leaves matching child order q = x + 2*(1-z).
+  constexpr size_t kAfter = 0x50u;
+  std::vector<uint8_t> synth(kAfter + 0x30u + 5u * 8u, 0u);
+  write_be32_vec(synth, 0x40u, 0u);
+  write_bef32_vec(synth, kAfter + 0x0Cu - 0x0Cu, -1024.0f);
+  write_bef32_vec(synth, kAfter + 0x04u, -256.0f);
+  write_be32_vec(synth, kAfter + 0x0Cu, 64u);
+  write_be32_vec(synth, kAfter + 0x10u, 64u);
+  write_be32_vec(synth, kAfter + 0x14u, 128u);
+  write_bef32_vec(synth, kAfter + 0x18u, -1024.0f);
+  write_bef32_vec(synth, kAfter + 0x1Cu, -256.0f);
+  write_be32_vec(synth, kAfter + 0x2Cu, 5u);
+  const size_t n0 = kAfter + 0x30u;
+  // q=0 (x<0.5, z>=0.5) -> node 1 (red), q=1 (x>=0.5, z>=0.5) -> node 2 (green),
+  // q=2 (x<0.5, z<0.5)  -> node 3 (blue), q=3 (x>=0.5, z<0.5) -> node 4 (white).
+  write_be16_vec(synth, n0 + 0u, 1u);
+  write_be16_vec(synth, n0 + 2u, 2u);
+  write_be16_vec(synth, n0 + 4u, 3u);
+  write_be16_vec(synth, n0 + 6u, 4u);
+  auto put_leaf = [&](size_t idx, uint16_t r, uint16_t g, uint16_t b) {
+    write_be16_vec(synth, n0 + idx * 8u + 0u, 0xFFFFu);
+    write_be16_vec(synth, n0 + idx * 8u + 2u, r);
+    write_be16_vec(synth, n0 + idx * 8u + 4u, g);
+    write_be16_vec(synth, n0 + idx * 8u + 6u, b);
+  };
+  put_leaf(1u, 255u, 0u, 0u);
+  put_leaf(2u, 0u, 255u, 0u);
+  put_leaf(3u, 0u, 0u, 255u);
+  put_leaf(4u, 255u, 255u, 255u);
+  fh1::PgeoTile pt{};
+  fh1::decode_kind8_light_maps(synth, kAfter, pt);
+  check(pt.light_maps.size() == 1u && pt.light_maps[0].nodes.size() == 5u,
+        "decode_kind8_light_maps parses synthetic 5-node quadtree");
+  if (!pt.light_maps.empty()) {
+    const auto q0 = fh1::sample_pgeo_lightmap_tile_rgb(pt.light_maps[0], -1000.0f, -160.0f);
+    const auto q2 = fh1::sample_pgeo_lightmap_tile_rgb(pt.light_maps[0], -1000.0f, -224.0f);
+    const auto q3 = fh1::sample_pgeo_lightmap_tile_rgb(pt.light_maps[0], -928.0f, -224.0f);
+    check(q0[0] > 0.9f && q0[2] < 0.05f, "quadtree q0 (x<0.5, z>=0.5) returns red leaf");
+    check(q2[2] > 0.9f && q2[0] < 0.05f, "quadtree q2 (x<0.5, z<0.5) returns blue leaf (child order x+2*(1-z))");
+    check(q3[0] > 0.9f && q3[1] > 0.9f && q3[2] > 0.9f, "quadtree q3 (x>=0.5, z<0.5) returns white leaf");
+    // Negative control: swapping q0/q2 (broken z-order) fails blue/red check.
+    fh1::PgeoLightMapTile swapped = pt.light_maps[0];
+    std::swap(swapped.nodes[0][0], swapped.nodes[0][2]);
+    const auto q2_bad = fh1::sample_pgeo_lightmap_tile_rgb(swapped, -1000.0f, -224.0f);
+    check(q2_bad[2] < 0.05f && q2_bad[0] > 0.9f, "NC: swapped quadtree z-order fails leaf lookup");
+  }
+
+  // 2. Retail corpus verification against Bose LightMap_39_47 vs live FH1FRM01 c113.
+  const std::filesystem::path root = std::filesystem::path(__FILE__).parent_path().parent_path();
+  const std::filesystem::path lm_path = root / "../horizon1-recomp/.local/re/world/all/__R00G05681.pgeo";
+  if (std::filesystem::exists(lm_path)) {
+    std::ifstream in(lm_path, std::ios::binary | std::ios::ate);
+    const std::streamsize sz = in.tellg();
+    in.seekg(0, std::ios::beg);
+    std::vector<uint8_t> raw(size_t(sz > 0 ? sz : 0));
+    if (sz > 0) in.read(reinterpret_cast<char*>(raw.data()), sz);
+    fh1::PgeoTile bose{};
+    std::string perr;
+    check(fh1::parse_pgeo_any(raw, bose, &perr) && !bose.light_maps.empty() && bose.light_maps[0].nodes.size() == 1785u,
+          "Bose LightMap_39_47 decodes exact 1785 quadtree nodes");
+    if (!bose.light_maps.empty()) {
+      const auto lm = fh1::sample_pgeo_lightmap_tile_rgb(bose.light_maps[0], -1029.62f, -146.69f);
+      const float r = lm[0] * 0.45f, g = lm[1] * 0.45f, b = lm[2] * 0.45f;
+      check(std::fabs(r - 0.34575f) < 0.02f && std::fabs(g - 0.44343f) < 0.02f && std::fabs(b - 0.45000f) < 0.02f,
+            "Bose LightMap_39_47 at (-1029.62,-146.69) * 0.45 matches live c113 (0.34575, 0.44343, 0.45000)");
+    }
+  }
+
+  // 3. Kind-6 Group B shaft preservation + glow shader shaft branch contract.
+  auto read_rel = [&](const char* rel) {
+    std::ifstream f(root / rel, std::ios::binary);
+    std::ostringstream oss;
+    oss << f.rdbuf();
+    return oss.str();
+  };
+  const std::string bridge_src = read_rel("libs/world/src/pgeo_anim_bridge.cpp");
+  const std::string gv_src = read_rel("apps/carview/shaders/glow.vert");
+  const std::string gf_src = read_rel("apps/carview/shaders/glow.frag");
+  const std::string lights_src = read_rel("apps/carview/showroom_lights.cpp");
+  check(bridge_src.find("const bool is_shaft = g.is_halo && g.outer_radius >= 4.0f;") != std::string::npos &&
+            bridge_src.find("is_shaft ? std::clamp(g.radius, 0.5f, 20.0f)") != std::string::npos &&
+            bridge_src.find("is_shaft ? g.outer_radius : 0.0f") != std::string::npos,
+        "pgeo_anim_bridge preserves Group B cylindrical shaft radius and length without 4 m clamp");
+  check(gv_src.find("in_dir_inner.w > 1.5 && in_extra.x < -0.5") != std::string::npos &&
+            gv_src.find("v_world_corona = 2.0;") != std::string::npos &&
+            gf_src.find("v_world_corona >= 1.5") != std::string::npos,
+        "glow.vert/glow.frag implement retail Group B cylindrical stage shaft branch");
+  check(lights_src.find("reinterpret_cast<std::vector<WorldGlowSpritePod>") == std::string::npos &&
+            lights_src.find("append_pgeo_shaft_sprites(world_glows_, world_transform_, frame_.eye, night_factor") !=
+                std::string::npos,
+        "showroom_lights.cpp appends shafts cleanly without reinterpret_cast UB");
+}
+
 }  // namespace
 
 int main() {
@@ -437,6 +569,8 @@ int main() {
   test_technique_classification_and_emission();
   test_cockpit_animation_math();
   test_dual_headlights_and_rotor_bias();
+  test_car_headlight_paint_decode_contract();
+  test_kind8_lightmap_quadtree_and_shaft_contracts();
   test_disc_lamp_points_if_available();
   if (g_failures == 0) std::printf("lamps_tests: all checks passed\n");
   return g_failures ? 1 : 0;

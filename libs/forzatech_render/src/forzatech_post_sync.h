@@ -95,11 +95,8 @@ inline void apply_post_fx_flags_and_motion_blur(const world::TrackPostConfig& pc
       is_paused || is_rewinding || is_showroom || ((post_fx_flags & (1u | 8u | 16u)) != 0u) || shutter_scale <= 0.0f;
   float mb = 0.0f;
   if (!mb_blocked) {
-    mb = pcfg.motion_blur_strength(double(player_speed_mps));
-    if (mb <= 0.005f && player_speed_mps > 6.0f) {
-      mb = std::clamp((player_speed_mps - 6.0f) / 48.0f, 0.0f, 1.0f) * 0.62f;
-    }
-    mb = std::clamp(mb * shutter_scale, 0.0f, 1.15f);
+    mb = (pcfg.motion_blur_amount > 0.005f) ? pcfg.motion_blur_amount : 0.50f;
+    mb = std::clamp(mb * shutter_scale, 0.0f, 4.0f);
   }
   ps.motion_blur = !mb_blocked && (mb > 0.005f);
   ps.motion_blur_strength = ps.motion_blur ? mb : 0.0f;
@@ -114,7 +111,8 @@ inline void sync_fh1_tod_post_settings(const world::TodSystem& tod_system, const
                                        float cockpit_exp_blend, bool is_paused, bool is_rewinding, bool is_showroom,
                                        bool is_photo_mode, uint8_t post_fx_flags, float player_speed_mps, float dt_sec,
                                        float shutter_scale, float real_time_sec, float near_plane, const float vp[16],
-                                       float proj00, float proj11, carview::PostSettings& ps) {
+                                       float proj00, float proj11, carview::PostSettings& ps,
+                                       uint32_t camera_mode = 0u) {
   const auto& pcfg = tod_system.post_config;
   const float dn = std::clamp(tod_state.day_night_post, 0.0f, 1.0f);
   ps.enabled = true;
@@ -203,9 +201,18 @@ inline void sync_fh1_tod_post_settings(const world::TodSystem& tod_system, const
   const float ev_max = std::max(pcfg.exposure_min, pcfg.exposure_max);
   const float filmic_ev = pcfg.filmic_exposure + dn * (pcfg.filmic_exposure_night - pcfg.filmic_exposure);
   ps.exposure = std::clamp(filmic_ev + cs.exposure_bias, ev_min, ev_max);
+  const float* ext_keys = pcfg.exterior_keys;
+  const float* ext_ev = pcfg.exterior_ev;
+  if (camera_mode == 4u && pcfg.has_bumper_exposure) {
+    ext_keys = pcfg.bumper_keys;
+    ext_ev = pcfg.bumper_ev;
+  } else if (camera_mode == 3u && pcfg.has_hood_exposure) {
+    ext_keys = pcfg.hood_keys;
+    ext_ev = pcfg.hood_ev;
+  }
   for (int k = 0; k < 4; ++k) {
-    const float key_k = pcfg.exterior_keys[k] + cb * (pcfg.cockpit_keys[k] - pcfg.exterior_keys[k]);
-    const float ev_k = pcfg.exterior_ev[k] + cb * (pcfg.cockpit_ev[k] - pcfg.exterior_ev[k]);
+    const float key_k = ext_keys[k] + cb * (pcfg.cockpit_keys[k] - ext_keys[k]);
+    const float ev_k = ext_ev[k] + cb * (pcfg.cockpit_ev[k] - ext_ev[k]);
     ps.exp_keys[k] = key_k;
     ps.exp_ev[k] = std::clamp(ev_k + ps.exposure, ev_min, ev_max) - ps.exposure;
   }
@@ -215,11 +222,60 @@ inline void sync_fh1_tod_post_settings(const world::TodSystem& tod_system, const
 }
 
 inline void apply_circuit_filmic_post(const world::CircuitTrackLighting& tl, float sky_exposure,
-                                      carview::PostSettings& ps) {
+                                      carview::PostSettings& ps, bool is_fm3_gamma_space = false,
+                                      bool is_cockpit = false) {
   static constexpr std::array<float, 6> kCircuitHable{0.151f, 0.038f, 0.566f, 0.210f, 0.003f, 0.141f};
   for (size_t k = 0; k < 6u; ++k) ps.hable[k] = kCircuitHable[k];
   ps.white = 1.50f;
   ps.auto_exposure = false;
+  ps.output_no_gamma_sqrt = is_fm3_gamma_space;
+  // Retail FM3/FM4 bloom threshold: zero below bloomCutoff, linear above (default bloom_lower_grad=1.0
+  // would bypass bloomCutoff completely and add a uniform +20% full-screen washout on UITrack).
+  ps.bloom_lower_grad = 0.0f;
+  ps.bloom_upper_grad = 1.0f;
+  if (is_fm3_gamma_space) {
+    // Retail FM3 ToneMap VS (shader_39261B9EDF0BA567) + PS (shader_8F98F16E32A856BA):
+    // adapts white/black/gamma between DarkCurve and LightCurve across TrackLumLimits / TrackCockpitLumLimits.
+    const float wp_light = (tl.parsed && std::isfinite(tl.tone_map_white_point) && tl.tone_map_white_point > 1.0f)
+                               ? std::clamp(tl.tone_map_white_point, 128.0f, 1020.0f)
+                               : 255.0f;
+    const float wp_dark =
+        (tl.parsed && std::isfinite(tl.tone_map_dark_white_point) && tl.tone_map_dark_white_point > 1.0f)
+            ? std::clamp(tl.tone_map_dark_white_point, 64.0f, 1020.0f)
+            : wp_light;
+    const bool use_cockpit_limits = is_cockpit && tl.parsed && std::isfinite(tl.track_cockpit_lum_min) &&
+                                    std::isfinite(tl.track_cockpit_lum_max) &&
+                                    (tl.track_cockpit_lum_max > tl.track_cockpit_lum_min + 1.0f);
+    const float lum_min = use_cockpit_limits ? tl.track_cockpit_lum_min : tl.track_lum_min;
+    const float lum_max = use_cockpit_limits ? tl.track_cockpit_lum_max : tl.track_lum_max;
+    const bool has_lum_limits =
+        tl.parsed && std::isfinite(lum_min) && std::isfinite(lum_max) && (lum_max > lum_min + 1.0f);
+    ps.white = std::clamp(wp_light / 255.0f, 0.50f, 4.0f);
+    ps.auto_exposure = has_lum_limits;
+    ps.exp_keys[0] = has_lum_limits ? std::clamp(lum_min, 0.0f, 255.0f) : 0.0f;
+    ps.exp_keys[1] = has_lum_limits ? std::clamp(lum_max, ps.exp_keys[0] + 1.0f, 510.0f) : 255.0f;
+    ps.exp_keys[2] = wp_dark;
+    ps.exp_keys[3] = wp_light;
+    ps.exp_ev[0] = tl.parsed ? std::clamp(tl.tone_map_dark_black_point / 255.0f, -0.5f, 0.5f) : 0.0f;
+    ps.exp_ev[1] = tl.parsed ? std::clamp(tl.tone_map_black_point / 255.0f, -0.5f, 0.5f) : 0.0f;
+    ps.exp_ev[2] = (tl.parsed && std::isfinite(tl.tone_map_dark_gamma) && tl.tone_map_dark_gamma > 0.1f)
+                       ? std::clamp(tl.tone_map_dark_gamma, 0.2f, 4.0f)
+                       : 1.0f;
+    ps.exp_ev[3] = (tl.parsed && std::isfinite(tl.tone_map_gamma) && tl.tone_map_gamma > 0.1f)
+                       ? std::clamp(tl.tone_map_gamma, 0.2f, 4.0f)
+                       : 1.0f;
+    ps.adapt_alpha = (tl.parsed && std::isfinite(tl.tone_map_delay) && tl.tone_map_delay > 1e-4f)
+                         ? std::clamp(tl.tone_map_delay * 4.0f, 0.02f, 1.0f)
+                         : 0.08f;
+    ps.exposure = 1.0f;
+    ps.brightness = 0.0f;
+    ps.bloom_cutoff = tl.parsed ? std::clamp(tl.bloom_cutoff, 0.40f, 4.0f) : 1.0f;
+    ps.bloom_scale = tl.parsed ? std::clamp(tl.bloom_scale * 0.35f, 0.0f, 1.0f) : 0.35f;
+    ps.desaturate = 1.0f;
+    ps.contrast = 1.0f;
+    ps.lut_enabled = false;
+    return;
+  }
   ps.exposure = 0.94f * std::clamp(sky_exposure, 0.75f, 1.35f);
   ps.brightness = 0.0f;
   ps.bloom_cutoff = tl.parsed ? std::clamp(tl.bloom_cutoff, 0.20f, 4.0f) : 1.15f;

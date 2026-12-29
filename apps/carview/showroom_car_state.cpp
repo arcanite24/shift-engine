@@ -1,6 +1,7 @@
 #include "cars/bake.h"
 #include "cars/texture_mods.h"
 #include "cars/visual_setup.h"
+#include "render/car_driver_attribs.h"
 #include "render/car_shadow_spans.h"
 #include "render/showroom_damage_deform.h"
 #include "showroom_car_material.h"
@@ -106,14 +107,10 @@ void Showroom::add_model(const bake::Model& model, const std::vector<std::string
       const int32_t sub_vertex_offset = (is_far_sub && far_separate_pool) ? far_vertex_offset : vertex_offset;
       const cars::BlurRimKind blur_kind = cars::classify_blur_rim(s.technique);
       if (s.material == MaterialClass::kHidden && blur_kind == cars::BlurRimKind::kNone) continue;
-      // `liveryBadge` (not in FORMAT-CARS's technique tables) is the
-      // surface a livery's badges go on. Without a livery the game shows
-      // nothing there, while its atlas texels are opaque white, which
-      // drew a light patch on the Challenger SRT8 392's door and quarter
-      // (ours, SPEC_QUESTIONS Q31). Draw on HasRaceLivery=1 cars or when
-      // a livery overlay / custom livery is active.
-      const bool show_livery_badge =
-          (stock_ && stock_->race_livery) || options_.livery_overlay || custom_livery_active_;
+      // `liveryBadge` (SPEC_QUESTIONS Q31) draws only on stock race-livery cars (psIsStockRaceCar) or when a livery
+      // overlay / custom livery is active; otherwise its opaque white atlas texels draw a light patch on doors.
+      const bool race_liv = (stock_ && stock_->race_livery) || car_.car.has_race_livery;
+      const bool show_livery_badge = race_liv || options_.livery_overlay || custom_livery_active_;
       if (!show_livery_badge && lower(s.technique) == "liverybadge") continue;
       // Car models carry a tyre in their rim ("tire"); tyres are drawn from
       // the tyre model.
@@ -252,6 +249,8 @@ void Showroom::add_model(const bake::Model& model, const std::vector<std::string
       // Force tyre techniques and Role::kTyre meshes to stay opaque rubber (kTyre).
       if (model.role == Role::kTyre || technique == "tire" || technique == "sidewall" || technique == "tread") {
         klass = MaterialClass::kTyre;
+      } else if (technique == "emblem" || technique.rfind("emblem", 0) == 0) {
+        klass = MaterialClass::kOpaque;
       }
       if (klass == MaterialClass::kOpaque && d.lamp_channel != drive::LampChannel::kNone) {
         // Keep license plates (kNumPlate) as kLamp rather than kGauge: showroom_draw.cpp culls
@@ -267,11 +266,10 @@ void Showroom::add_model(const bake::Model& model, const std::vector<std::string
         d.is_blur_rim = true;
         flags |= kFlagBlurRim;
       }
-      const bool is_exterior_part =
-          part_name_l.rfind("headlight", 0) == 0 || part_name_l.rfind("taillight", 0) == 0 ||
-          part_name_l.rfind("mirror", 0) == 0 || part_name_l.rfind("a_pillar", 0) == 0 ||
-          part_name_l.rfind("hood", 0) == 0 || part_name_l.rfind("body", 0) == 0 ||
-          part_name_l.rfind("bumper", 0) == 0;
+      const bool is_exterior_part = part_name_l.rfind("headlight", 0) == 0 || part_name_l.rfind("taillight", 0) == 0 ||
+                                    part_name_l.rfind("mirror", 0) == 0 || part_name_l.rfind("a_pillar", 0) == 0 ||
+                                    part_name_l.rfind("hood", 0) == 0 || part_name_l.rfind("body", 0) == 0 ||
+                                    part_name_l.rfind("bumper", 0) == 0 || part_name_l.rfind("exhaust", 0) == 0;
       const bool is_cabin_part =
           !is_exterior_part &&
           (part_name_l == "interior" || part_name_l.rfind("interior", 0) == 0 ||
@@ -286,6 +284,7 @@ void Showroom::add_model(const bake::Model& model, const std::vector<std::string
           model.role == Role::kCockpit && is_cabin_part && (technique == "badge" || technique == "reflector");
       if (is_cockpit_badge_or_refl) {
         klass = MaterialClass::kInterior;
+        if (technique == "badge") flags |= kFlagCutout;
         d.lamp_channel = drive::LampChannel::kNone, d.brake_lamp = false;
       }
       const bool is_cp_solid = klass == MaterialClass::kInterior &&
@@ -370,8 +369,8 @@ void Showroom::add_model(const bake::Model& model, const std::vector<std::string
           d.push.tint[2] = srgb_to_linear(float(colour->rgb & 0xFF) / 255.0f);
           if (colour->metallic) flags |= kFlagMetallic;
           // Retail exterior paint + stripe_badge techniques on a striped colour row (FORMAT-CARS, PS#434).
-          d.stripe_able = !(stock_ && stock_->race_livery) &&
-                          (s.technique == "body" || s.technique == "body_2" || s.technique == "stripe_badge");
+          d.stripe_able =
+              !race_liv && (s.technique == "body" || s.technique == "body_2" || s.technique == "stripe_badge");
           if (s.technique == "stripe_badge") flags |= kFlagCutout;
           if (colour->has_stripe && d.stripe_able) {
             flags |= kFlagStripe;
@@ -381,9 +380,8 @@ void Showroom::add_model(const bake::Model& model, const std::vector<std::string
           }
         }
         if (livery != UINT32_MAX) flags |= kFlagLivery;
-        // A factory livery (HasRaceLivery): the texel at every alpha, no
-        // paint (FORMAT-CARS, Factory liveries).
-        if (stock_ && stock_->race_livery) flags |= kFlagRaceLivery;
+        // A factory livery (HasRaceLivery / FM3 baked race livery): the texel at every alpha, no paint.
+        if (race_liv) flags |= kFlagRaceLivery;
       } else if (klass == MaterialClass::kCaliper) {
         // FORMAT-CARS: Data_Car.CaliperRGBFront/Rear are passed directly as linear 0..1 floats
         // (without sRGB linearization, which crushes red/gold Brembo calipers too dark).
@@ -616,38 +614,36 @@ void Showroom::add_model(const bake::Model& model, const std::vector<std::string
                    pname_l.rfind("doorr", 0) == 0) {
           submat_id = guest_ ? 21.0f : 23.0f;
         }
-      } else if (d.cockpit_role >= 1 || technique == "gauge_needle" || technique == "cockpit_gauge_needle") {
+      } else if (technique == "gauge_needle" || technique == "cockpit_gauge_needle" ||
+                 (d.cockpit_role >= 1 && klass == MaterialClass::kGauge)) {
         submat_id = 15.0f;
+        if (shader_settings_.is_v11_shader_profile) {
+          const auto& ov = car_shader_overrides_;
+          float gn = ov.has_gauge_emissive_override ? ov.gauge_emissive_scale : 1.0f;
+          if (ov.has_gauge_needle_emissive_scale) gn = ov.gauge_needle_emissive_scale;
+          d.push.tint[0] = d.push.tint[1] = d.push.tint[2] = std::clamp(gn, 0.5f, 8.0f);
+        }
       } else if (d.lamp_channel == drive::LampChannel::kDigitalGauge) {
         submat_id = 16.0f;
-        // Pack the MFD screen's local car-space XY bounds into push.uv1 so showroom.frag
-        // renders right-side-up active backlit telemetry across any car's digital cluster.
         float dmin_x = 1e9f, dmax_x = -1e9f, dmin_y = 1e9f, dmax_y = -1e9f;
         for (uint32_t idx : s.indices) {
           if (idx >= sub_pool.size()) continue;
           const auto p = transform_point(transform, sub_pool[idx].position);
-          dmin_x = std::min(dmin_x, p[0]);
-          dmax_x = std::max(dmax_x, p[0]);
-          dmin_y = std::min(dmin_y, p[1]);
-          dmax_y = std::max(dmax_y, p[1]);
+          dmin_x = std::min(dmin_x, p[0]), dmax_x = std::max(dmax_x, p[0]);
+          dmin_y = std::min(dmin_y, p[1]), dmax_y = std::max(dmax_y, p[1]);
         }
-        const float dx = std::max(dmax_x - dmin_x, 1e-3f);
-        const float dy = std::max(dmax_y - dmin_y, 1e-3f);
-        d.push.uv1[0] = dmin_x;
-        d.push.uv1[1] = 1.0f / dx;
-        d.push.uv1[2] = dmin_y;
-        d.push.uv1[3] = 1.0f / dy;
+        d.push.uv1[0] = dmin_x, d.push.uv1[1] = 1.0f / std::max(dmax_x - dmin_x, 1e-3f);
+        d.push.uv1[2] = dmin_y, d.push.uv1[3] = 1.0f / std::max(dmax_y - dmin_y, 1e-3f);
       } else if (klass == MaterialClass::kGauge && slot1 == "car:interior_emissive_lod0.xds" && t1 != UINT32_MAX) {
         submat_id = 17.0f;
       } else if (klass == MaterialClass::kRim) {
         if (technique == "outer_rim" || technique == "outer_rim_v2") submat_id = 1.0f;
         else if (technique == "inner_rim" || technique == "inner_rim_v2" || technique == "wheel_black") submat_id = 2.0f;
-        else if (technique == "rotor" || technique == "brake" || technique == "drum") {
-          // CAR-25: Separate cast-iron drum brakes (submat 14, non-glowing) from glowing disc
-          // rotors (submat 3/13) and pass per-axle BrakeSize outer radius in params[3].
+        else if (technique == "rotor" || technique == "brake" || technique == "drum" || technique == "drum_") {
           const auto& vis_brk = options_.visual.brakes[size_t(axle)];
           const std::string mname_l = lower(model.name);
-          const bool is_drum = (technique == "drum") || (mname_l.find("drum") != std::string::npos) ||
+          const bool is_drum = (technique == "drum" || technique == "drum_") ||
+                               (mname_l.find("drum") != std::string::npos) ||
                                (options_.visual.active && vis_brk.type_id == 1);
           d.is_rotor = true;
           if (is_drum) {
@@ -669,19 +665,16 @@ void Showroom::add_model(const bake::Model& model, const std::vector<std::string
             }
             d.push.params[3] = rotor_r;
           }
-        } else if (technique == "hub") submat_id = 4.0f;
+        } else if (technique == "hub" || technique == "hub_") {
+          submat_id = 4.0f;
+        }
         const bool is_paintable_rim_sub =
             (submat_id != 2.0f && submat_id != 3.0f && submat_id != 4.0f && submat_id != 13.0f && submat_id != 14.0f);
         if (is_paintable_rim_sub && options_.visual.active && !options_.visual.wheel_is_chrome) {
-          uint32_t rim_rgb = 0;
-          bool apply_rim_tint = false;
-          if (options_.visual.has_rim_paint) {
-            rim_rgb = options_.visual.rim_paint_rgb;
-            apply_rim_tint = true;
-          } else if (!options_.visual.wheel_is_stock && options_.visual.wheel_rgb != 0u) {
-            rim_rgb = options_.visual.wheel_rgb;
-            apply_rim_tint = true;
-          }
+          const bool apply_rim_tint =
+              options_.visual.has_rim_paint || (!options_.visual.wheel_is_stock && options_.visual.wheel_rgb != 0u);
+          const uint32_t rim_rgb =
+              options_.visual.has_rim_paint ? options_.visual.rim_paint_rgb : options_.visual.wheel_rgb;
           if (apply_rim_tint) {
             d.push.tint[0] = srgb_to_linear(float((rim_rgb >> 16) & 0xFF) / 255.0f);
             d.push.tint[1] = srgb_to_linear(float((rim_rgb >> 8) & 0xFF) / 255.0f);
@@ -1010,7 +1003,8 @@ void Showroom::apply_damage_part_transforms(float time_sec) {
 
 void Showroom::set_animated_car_parts(float aero_deploy, float popup_open, float time_sec, float dt) {
   const float step = std::clamp(dt * 4.5f, 0.01f, 1.0f);
-  aero_deploy_smooth_ += (std::clamp(aero_deploy, 0.0f, 1.0f) - aero_deploy_smooth_) * step;
+  aero_deploy_smooth_ +=
+      (std::clamp(aero_deploy, 0.0f, 1.0f) - aero_deploy_smooth_) * std::clamp(dt * 18.0f, 0.25f, 1.0f);
   popup_open_smooth_ += (std::clamp(popup_open, 0.0f, 1.0f) - popup_open_smooth_) * step;
   auto make_rot_x = [](const std::array<float, 3>& pivot, float angle, float dy, float out[16]) {
     const float c = std::cos(angle), s = std::sin(angle);
@@ -1190,22 +1184,7 @@ void Showroom::set_cockpit_telemetry(const CockpitTelemetry& t) {
   // Smooth gear-shift reach and handbrake pull driver hand animations.
   const float safe_dt = std::clamp(t.dt, 0.0f, 0.15f);
   if (safe_dt > 1e-5f) cockpit_last_dt_ = safe_dt;
-  if (t.gear != driver_last_gear_ && t.gear != 0) {
-    driver_shift_timer_ = 0.36f;
-    driver_last_gear_ = t.gear;
-  } else if (t.shifting && driver_shift_timer_ < 0.22f) {
-    driver_shift_timer_ = 0.22f;
-  }
-  if (driver_shift_timer_ > 0.0f) {
-    driver_shift_timer_ = std::max(0.0f, driver_shift_timer_ - safe_dt);
-    const float u = 1.0f - (driver_shift_timer_ / 0.36f);
-    // Smooth attack (0..0.3), hold (0.3..0.65), release (0.65..1.0).
-    if (u < 0.30f) driver_shift_blend_ = std::clamp(u / 0.30f, 0.0f, 1.0f);
-    else if (u < 0.65f) driver_shift_blend_ = 1.0f;
-    else driver_shift_blend_ = std::clamp((1.0f - u) / 0.35f, 0.0f, 1.0f);
-  } else {
-    driver_shift_blend_ = std::max(0.0f, driver_shift_blend_ - safe_dt * 6.0f);
-  }
+  update_driver_shift_state(t.gear, t.shifting, safe_dt, driver_last_gear_, driver_shift_timer_, driver_shift_blend_);
   const float hb_target = t.handbrake_active ? 1.0f : 0.0f;
   driver_handbrake_blend_ += (hb_target - driver_handbrake_blend_) * std::clamp(safe_dt * 12.0f, 0.0f, 1.0f);
 }
@@ -1245,7 +1224,7 @@ void Showroom::set_cockpit_anim(const drive::CockpitAnimState& anim, bool cockpi
     if (!rig.valid) continue;
     float angle = 0.0f;
     if (d.cockpit_role == 0) {
-      angle = anim.wheel_rad;
+      angle = cockpit_camera_active_ ? std::clamp(anim.wheel_rad, -1.5707963f, 1.5707963f) : anim.wheel_rad;
     } else {
       // CAR-23: Allow signed [-1, 1] gauge ranges (e.g. boost vacuum / negative <TickMark>).
       const float n = std::clamp(norms[d.cockpit_role - 1], -1.0f, 1.0f);
@@ -1358,7 +1337,7 @@ void Showroom::preview_colour(size_t index) {
   const bool alt_livery_tex =
       (!lod0_l.empty() && lod0_l.find("livery") != std::string::npos) ||
       (!lod_l.empty() && lod_l.find("livery") != std::string::npos);
-  const bool is_race_liv = (stock_ && stock_->race_livery) || alt_livery_tex;
+  const bool is_race_liv = (stock_ && stock_->race_livery) || car_.car.has_race_livery || alt_livery_tex;
   auto lookup_atlas_idx = [&](bool want_lod0) -> uint32_t {
     const std::string& mem = (want_lod0 && !c.atlas_lod0.empty())
                                  ? c.atlas_lod0

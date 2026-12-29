@@ -37,6 +37,7 @@ struct VFont {
   float space_width = 0.25f;  // em
   float baseline_offset = 0;  // em
   uint32_t ascent = 0, descent = 0, em_size = 1;  // font units (Windows ascent, descent)
+  int32_t line_top = 0, line_bottom = 0;          // CAFF metrics m+56 / m+60 signed line bounds
   std::unordered_map<uint32_t, VFontGlyph> glyphs;  // by code point
   const VFontGlyph* find(uint32_t code_point) const;
   // The top of the inside triangles of `H` (or of `0`), em: the cap height.

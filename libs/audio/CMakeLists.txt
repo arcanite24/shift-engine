@@ -42,6 +42,8 @@ add_library(shift_audio STATIC
   src/codriver_vo.cpp
   src/vo_player.cpp
   src/world_acoustics.cpp
+  src/multititle_acoustics_loader.cpp
+  src/ui_music_loader.cpp
   src/xma_decode.cpp
   src/audio_engine.cpp
   src/multi_title_audio.cpp

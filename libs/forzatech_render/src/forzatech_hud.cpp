@@ -23,6 +23,30 @@ constexpr uint32_t kMinimapPx = 256u;
 constexpr uint32_t kMinimapPx = 512u;
 #endif
 
+void build_ahead_race_route(const std::vector<race::AiLinePoint>& track, double focus_x, double focus_z,
+                            std::vector<std::array<double, 2>>& out_route) {
+  out_route.clear();
+  if (track.size() < 2u) return;
+  size_t best_i = 0u;
+  double best_d2 = 1e30;
+  for (size_t i = 0u; i < track.size(); ++i) {
+    const double dx = track[i].x - focus_x;
+    const double dz = track[i].z - focus_z;
+    if (const double d2 = dx * dx + dz * dz; d2 < best_d2) best_d2 = d2, best_i = i;
+  }
+  const size_t n = track.size();
+  out_route.reserve(n);
+  out_route.push_back({focus_x, focus_z});
+  double acc_m = 0.0;
+  for (size_t step = 1u; step < n && acc_m < 900.0; ++step) {
+    const size_t idx = (best_i + step) % n;
+    const auto& prev = track[(idx + n - 1u) % n];
+    const auto& pt = track[idx];
+    acc_m += std::hypot(pt.x - prev.x, pt.z - prev.z);
+    out_route.push_back({pt.x, pt.z});
+  }
+}
+
 carview::ui::TextStyle make_font(carview::ui::Font f, float px, uint32_t col,
                                  carview::ui::Align a = carview::ui::Align::kLeft) {
   carview::ui::TextStyle ts{};
@@ -135,9 +159,9 @@ void draw_minimap_markers(carview::ui::List& list, const carview::DrivingMinimap
       const auto p = proj.to_radar(mp, cx, cy, rad);
       const float sc = std::clamp(mp.scale, 0.55f, 1.30f);
       if (sheets.has_sheet && b.kind <= 2u) {
-        const float hs = (b.kind == 0u ? 5.5f : 10.5f) * s * sc;
+        const float hs = 5.5f * s * sc;
         const uint32_t col =
-            b.color_rgba ? b.color_rgba : ((b.kind == 0u) ? rgba(96, 98, 102, 220) : rgba(249, 0, 100, 250));
+            b.color_rgba ? b.color_rgba : ((b.kind == 0u) ? rgba(96, 98, 102, 220) : rgba(100, 0, 249, 250));
         list.image(p[0] - hs, p[1] - hs, p[0] + hs, p[1] + hs, sheets.cell(5, 3), col);
       } else if (b.kind == 3u) {
         draw_minimap_poi_icon(list, sheets, p[0], p[1], sc, s, b.poi_icon_id, b.color_rgba, b.is_new != 0u,
@@ -296,6 +320,11 @@ void ForzaTechHud::init(const shift::vfs::VirtualFileSystem& vfs, const std::str
     }
   }
   load_static_hud_pois_from_vfs(vfs, wlo, dlo, static_pois_);
+  (void)load_custom_map_icon_atlas_from_vfs(vfs, custom_map_atlas_);
+  if (game_id_ == "fh2")
+    (void)load_custom_map_large_icon_atlas_from_vfs(vfs, custom_map_large_atlas_);
+  else
+    custom_map_large_atlas_ = {};
   minimap_uploaded_ = minimap_has_uv_ = last_ui_empty_ = false;
   minimap_uv_ = {};
   minimap_upload_seq_ = route_gen_ = 0u;
@@ -326,24 +355,7 @@ void ForzaTechHud::fill_minimap_route_scratch(const ShiftDrivingHudState& hud, c
   if (hud.in_race) {
     if (cached_race_route_.size() >= 2u) {
       track_scratch_ = cached_race_route_;
-      size_t best_i = 0u;
-      double best_d2 = 1e30;
-      for (size_t i = 0u; i < cached_race_route_.size(); ++i) {
-        const double dx = cached_race_route_[i].x - hud.player_x;
-        const double dz = cached_race_route_[i].z - hud.player_z;
-        if (const double d2 = dx * dx + dz * dz; d2 < best_d2) best_d2 = d2, best_i = i;
-      }
-      const size_t n = cached_race_route_.size();
-      route_scratch_.reserve(n);
-      route_scratch_.push_back({hud.player_x, hud.player_z});
-      double acc_m = 0.0;
-      for (size_t step = 1u; step < n && acc_m < 900.0; ++step) {
-        const size_t idx = (best_i + step) % n;
-        const auto& prev = cached_race_route_[(idx + n - 1u) % n];
-        const auto& pt = cached_race_route_[idx];
-        acc_m += std::hypot(pt.x - prev.x, pt.z - prev.z);
-        route_scratch_.push_back({pt.x, pt.z});
-      }
+      build_ahead_race_route(cached_race_route_, hud.player_x, hud.player_z, route_scratch_);
     } else if (hud.gps_route && hud.gps_route_count >= 2u) {
       route_scratch_.reserve(hud.gps_route_count);
       for (uint32_t i = 0; i < hud.gps_route_count; ++i)
@@ -527,6 +539,37 @@ void ForzaTechHud::build_and_push(const ShiftFrameDesc& frame, uint32_t target_w
     renderer.ui_atlas_put(patch.x, patch.y, patch.w, patch.h, std::move(patch.rgba));
   }
   renderer.set_ui(list_.items());
+}
+
+bool ForzaTechHud::render_custom_map_rgba(double focus_x, double focus_z, float heading_rad, double range_m,
+                                          uint32_t dim, std::vector<uint8_t>& out_rgba,
+                                          std::span<const CustomMapBlip> blips,
+                                          std::span<const std::array<double, 2>> gps_route,
+                                          std::span<const carview::MinimapEllipse> ellipses, bool in_race) const {
+  if (dim < 16u || dim > 1024u) return false;
+  if (!has_roads() && blips.empty() && ellipses.empty() && gps_route.empty()) return false;
+  const double safe_range = std::clamp(std::isfinite(range_m) ? range_m : carview::kMinimapBaseRangeM, 40.0, 4000.0);
+  const float safe_hdg = std::isfinite(heading_rad) ? heading_rad : 0.0f;
+  const carview::DrivingMinimapProjection proj(focus_x, focus_z, double(safe_hdg), safe_range);
+  const auto& style = map_style_.roads.empty() ? carview::default_minimap_profile() : map_style_;
+  const std::span<const race::AiLinePoint> track =
+      in_race ? std::span<const race::AiLinePoint>(cached_race_route_) : std::span<const race::AiLinePoint>{};
+  std::vector<std::array<double, 2>> ahead_route;
+  std::span<const std::array<double, 2>> active_route = gps_route;
+  if (in_race && active_route.empty() && cached_race_route_.size() >= 2u) {
+    build_ahead_race_route(cached_race_route_, focus_x, focus_z, ahead_route);
+    active_route = ahead_route;
+  }
+  // Retail 947_HUD DRAW_FF_MESH applies the circular s1 mask + sqrt() gamma2 encode to the 256x256 CUSTOM_MAP RTT.
+  carview::raster_driving_minimap(out_rgba, dim, proj, roads_loaded_ ? &roads_ : nullptr, track, active_route, style,
+                                  ellipses, /*apply_radial_feather=*/false, /*linearize_for_ui4_gamma2=*/true);
+  if (out_rgba.size() != size_t(dim) * size_t(dim) * 4u) return false;
+  const bool draw_player_arrow = (safe_range < 900.0);
+  const CustomMapTitle map_title = (game_id_ == "fh2") ? CustomMapTitle::kFh2 : CustomMapTitle::kFh1;
+  const CustomMapIconAtlas* large_ptr = custom_map_large_atlas_.valid() ? &custom_map_large_atlas_ : nullptr;
+  (void)render_custom_map_sprites_rgba(out_rgba, dim, proj, custom_map_atlas_, blips, draw_player_arrow, map_title,
+                                       large_ptr);
+  return true;
 }
 
 }  // namespace shift::forzatech_render

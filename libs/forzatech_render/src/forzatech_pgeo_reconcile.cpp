@@ -19,6 +19,8 @@ namespace shift::forzatech_render {
 namespace {
 
 struct CachedPgeoMeta {
+  std::string name;
+  size_t submesh_count = 0u;
   float cx = 0.0f, cy = 0.0f, cz = 0.0f;
   float c_len = 0.0f;
   float height = 1.0f;
@@ -27,7 +29,10 @@ struct CachedPgeoMeta {
 
 const CachedPgeoMeta& cached_pgeo_meta(const world::AnimatedPgeoObject& obj) {
   thread_local std::unordered_map<const world::AnimatedPgeoObject*, CachedPgeoMeta> meta_cache;
-  if (const auto it = meta_cache.find(&obj); it != meta_cache.end()) return it->second;
+  if (const auto it = meta_cache.find(&obj);
+      it != meta_cache.end() && it->second.name == obj.name && it->second.submesh_count == obj.submeshes.size()) {
+    return it->second;
+  }
   std::array<float, 3> vmin{1e9f, 1e9f, 1e9f};
   std::array<float, 3> vmax{-1e9f, -1e9f, -1e9f};
   bool any = false;
@@ -44,6 +49,8 @@ const CachedPgeoMeta& cached_pgeo_meta(const world::AnimatedPgeoObject& obj) {
     vmax = {0.0f, 1.0f, 0.0f};
   }
   CachedPgeoMeta m{};
+  m.name = obj.name;
+  m.submesh_count = obj.submeshes.size();
   m.cx = 0.5f * (vmin[0] + vmax[0]);
   m.cy = 0.5f * (vmin[1] + vmax[1]);
   m.cz = 0.5f * (vmin[2] + vmax[2]);
@@ -56,7 +63,8 @@ const CachedPgeoMeta& cached_pgeo_meta(const world::AnimatedPgeoObject& obj) {
   }
   m.name_hash = h;
   if (meta_cache.size() > 1024u) meta_cache.clear();
-  return meta_cache.emplace(&obj, m).first->second;
+  auto [it, _] = meta_cache.insert_or_assign(&obj, std::move(m));
+  return it->second;
 }
 
 void emit_runtime_pgeo_quat(const world::AnimatedPgeoObject* obj, double px, double py, double pz,

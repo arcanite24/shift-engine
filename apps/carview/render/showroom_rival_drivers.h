@@ -82,6 +82,7 @@ inline uint32_t select_guest_driver_slot(bool is_traffic, bool in_race_mode, uin
 
 struct DriverZipMembers {
   std::string body_mem, race_body_mem, hands_mem, band_mem, tex_mem, race_tex_mem, hands_tex_mem;
+  std::array<std::string, 8> wristband_tex_mem;  // [0]=DriverWristBand_D.xds, [1..7]=wristbandDiffuse1..7.xds
   std::array<std::string, 2> traffic_body_mem;
   std::array<std::string, 2> traffic_tex_mem;
   std::array<std::string, kRivalTrafficCount> rival_body_mem;
@@ -119,6 +120,11 @@ inline void classify_driver_zip_member(DriverZipMembers& out, std::string_view l
   } else if (lower_base.ends_with(".xds")) {
     if (int ri = match_rival_traffic_member(lower_base, "_d.xds"); ri >= 0) {
       out.rival_tex_mem[size_t(ri)] = raw_name;
+    } else if (lower_base == "driverwristband_d.xds") {
+      out.wristband_tex_mem[0] = raw_name;
+    } else if (lower_base.size() == 21u && lower_base.starts_with("wristbanddiffuse") && lower_base[16] >= '1' &&
+               lower_base[16] <= '7') {
+      out.wristband_tex_mem[size_t(lower_base[16] - '0')] = raw_name;
     } else if (lower_base == "driver01_d.xds") {
       out.tex_mem = raw_name;
     } else if (out.tex_mem.empty() && lower_base == "basicdiffuse01.xds") {

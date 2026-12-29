@@ -1,5 +1,7 @@
 #include "render/contact_shadow.h"
+#include "render/nextgen_frame_sync.h"
 #include "render/showroom_autovista_bones.h"
+#include "render/showroom_cockpit_vis.h"
 #include "shift/core/string_utils.h"
 #include "showroom_car_material.h"
 #include "showroom_internal.h"
@@ -13,7 +15,6 @@
 #include <unordered_map>
 
 namespace carview {
-
 namespace {
 
 struct DrivingLineAnchor {
@@ -339,9 +340,9 @@ void Showroom::write_frame_ubo(MappedRing& ring, uint32_t slot, const ShowroomFr
     copy.rim_tint_dirt[k] = rim_tint_dirt_[k];
   }
   copy.cockpit_mfd_ext[3] = std::clamp(lamp_vectors_.dynamic_lights_2[0], 0.0f, 1.0f);
-  // WLD-20: Propagate TrackSettings.xml WindDirection into env_basis_y/z.w for foliage/tree shaders.
-  copy.env_basis_y[3] = wind_dir_[0];
-  copy.env_basis_z[3] = wind_dir_[1];
+  copy.env_basis_y[3] = wind_dir_[0], copy.env_basis_z[3] = wind_dir_[1];
+  const auto& ng = r_.graphics_settings().nextgen;
+  sync_nextgen_frame_uniforms(this, copy, ng, hub_room_active_ || sky_hidden_, tunnel_blend_);
   for (int r = 0; r < 3; ++r) {
     for (int k = 0; k < 4; ++k) {
       copy.region_two_tone[r][k] = region_two_tone_[r][k];
@@ -489,8 +490,7 @@ void Showroom::record_draws(VkCommandBuffer cmd, VkPipeline opaque, VkPipeline g
     const bool use_drive_lod1 =
         have_drive_lod1_ && !force_max_lod_ && world_lit_ && !hub_room_active_ && !cockpit_camera_active_ && (opaque != glass);
     auto skip_lod = [&](const Draw& d) -> bool {
-      if (!have_drive_lod1_) return false;
-      return use_drive_lod1 ? (d.lod_group == 1u || d.lod_group == 3u) : (d.lod_group == 2u);
+      return showroom_lod_group_skipped(d.lod_group, have_drive_lod1_, use_drive_lod1, cockpit_camera_active_);
     };
     const bool cull_external_cockpit = !cockpit_camera_active_ && world_lit_ && !hub_room_active_ && (opaque != glass);
     // Player car's own forward-facing headlights never illuminate its own body; only use the
@@ -609,10 +609,8 @@ void Showroom::record_draws(VkCommandBuffer cmd, VkPipeline opaque, VkPipeline g
   std::vector<const Draw*> sorted;
   for (const auto& d : draws_) {
     if (d.detached) continue;
-    if (have_drive_lod1_ &&
-        (use_drive_lod1_glass ? (d.lod_group == 1u || d.lod_group == 3u) : (d.lod_group == 2u))) {
+    if (showroom_lod_group_skipped(d.lod_group, have_drive_lod1_, use_drive_lod1_glass, cockpit_camera_active_))
       continue;
-    }
     if (d.is_blur_rim && d.push.params[3] <= 0.05f) continue;
     const bool fading_spoke = d.is_static_spoke && d.push.params[3] > 0.35f && d.push.params[3] < 0.85f;
     if (d.glass || fading_spoke) sorted.push_back(&d);
@@ -909,10 +907,7 @@ void Showroom::record_z_prepass(VkCommandBuffer cmd) {
       if (cull_ext_cockpit_z && (d.cockpit_role >= 1 || dkl == 5u)) continue;
       const uint32_t dfl = uint32_t(std::lround(d.push.params[1]));
       if ((dfl & kFlagCutout) != 0u) continue;
-      if (have_drive_lod1_ &&
-          (use_drive_lod1_z ? (d.lod_group == 1u || d.lod_group == 3u) : (d.lod_group == 2u))) {
-        continue;
-      }
+      if (showroom_lod_group_skipped(d.lod_group, have_drive_lod1_, use_drive_lod1_z, cockpit_camera_active_)) continue;
       if (d.is_static_spoke && d.push.params[3] > 0.35f) continue;
       vkCmdPushConstants(cmd, pipeline_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
                          sizeof(ShowroomPush), &d.push);
@@ -1354,7 +1349,7 @@ void Showroom::record_player_mirror_rear(VkCommandBuffer cmd, VkPipeline car_opa
   uint32_t bound_desc = UINT32_MAX;
   for (const auto& d : draws_) {
     if (d.glass || d.detached || d.is_blur_rim || d.cockpit_role >= 0) continue;
-    if (have_drive_lod1_ && (d.lod_group == 1u || d.lod_group == 3u)) continue;
+    if (d.lod_group == kLodGroupCockpitOnly || (have_drive_lod1_ && (d.lod_group == 1u || d.lod_group == 3u))) continue;
     const uint32_t klass = uint32_t(d.push.params[0] + 0.5f);
     if (klass == 4u || klass == 5u) continue;  // kInterior, kGauge
     const uint32_t flags = uint32_t(std::lround(d.push.params[1]));

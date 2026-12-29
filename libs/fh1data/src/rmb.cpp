@@ -329,13 +329,52 @@ bool parse_render_materials(std::span<const uint8_t> data, RenderModel& m, std::
   return true;
 }
 
+namespace {
+
+bool rmb_effect_starts_with(const std::string& e, std::string_view prefix) {
+  if (e.size() >= prefix.size() && e.compare(0, prefix.size(), prefix) == 0) return true;
+  return e.size() >= prefix.size() + 3 && e.compare(0, 3, "UI_") == 0 && e.compare(3, prefix.size(), prefix) == 0;
+}
+
+RmbVertexLayout rmb_generic_family_layout(const std::string& e, uint32_t stride) {
+  RmbVertexLayout l;
+  l.known = true;
+  auto starts = [&](std::string_view p) { return rmb_effect_starts_with(e, p); };
+  const bool known_family =
+      starts("H_") || starts("TREE_") || starts("TREECARD_") || starts("BUSH_") || starts("DIFF_") || starts("ANIM_") ||
+      starts("BUNTING_") || starts("LAKE_") || starts("SEA_") || starts("OCEAN_") || starts("ADD_") ||
+      starts("FLARE_") || starts("ROAD_") || starts("SHLDR_") || starts("RDEDG_") || starts("RDLINE_") ||
+      starts("RDDET_") || starts("BARR_") || starts("CHAIN_") || starts("SIGN_") || starts("CLR_") || starts("VERT_") ||
+      starts("TERR_") || starts("SHADOW") || starts("SKY") || starts("DECAL") || starts("GLASS") || starts("WATER") ||
+      starts("ENV_") || starts("LIGHT") || starts("SOLID") || starts("BASIC") || starts("COLOR") || starts("VERTEX") ||
+      starts("ALPHA") || starts("CROWD") || starts("FOLIAGE") || starts("GRASS") || starts("RIVER") ||
+      starts("TRACK_") || starts("FESTIVAL") || starts("UNDERGROUND");
+  if (!known_family) {
+    l.known = false;
+  } else if (stride == 16) {
+    l.texcoord = {12, -1, -1};
+  } else if (stride == 20) {
+    l.normal = 12, l.texcoord = {16, -1, -1};
+  } else if (stride == 24) {
+    l.normal = 12, l.texcoord = {16, 20, -1};
+  } else if (stride == 28) {
+    l.normal = 12, l.texcoord = {16, 20, -1}, l.colour = 24;
+  } else if (stride == 32) {
+    l.normal = 12, l.texcoord = {16, 20, 24}, l.colour = 28;
+  } else if (stride == 36) {
+    l.normal = 12, l.texcoord = {16, 20, 24}, l.tangent = 28, l.colour = 32;
+  } else {
+    l.known = false;
+  }
+  return l;
+}
+
+}  // namespace
+
 RmbVertexLayout rmb_vertex_layout(const std::string& e, uint32_t stride) {
   RmbVertexLayout l;
   l.known = true;
-  auto starts = [&](std::string_view prefix) {
-    if (e.size() >= prefix.size() && e.compare(0, prefix.size(), prefix) == 0) return true;
-    return e.size() >= prefix.size() + 3 && e.compare(0, 3, "UI_") == 0 && e.compare(3, prefix.size(), prefix) == 0;
-  };
+  auto starts = [&](std::string_view prefix) { return rmb_effect_starts_with(e, prefix); };
   const bool has_norm = e.find("_NORM") != std::string::npos || e.find("_NM1") != std::string::npos;
   const bool has_lm_ao = e.find("_LM") != std::string::npos || e.find("_AO") != std::string::npos;
   if (stride == 24 && (e == "ADD_DIFF_OPAC_RGBA" || e == "FLARE_DIFF_OPAC_RGBA")) {
@@ -344,12 +383,34 @@ RmbVertexLayout rmb_vertex_layout(const std::string& e, uint32_t stride) {
     l.normal = 12, l.texcoord = {16, -1, -1}, l.colour = 20;
   } else if (stride == 24 && e == "TREE_DIFF_OPAC_DIRLIGHT_2_2SD") {
     l.texcoord = {12, -1, -1}, l.normal = 16, l.colour = 20;
+  } else if (stride == 20 && (starts("TREECARD_") || starts("BUSH_") || starts("GRASS_") || starts("TREE_")) &&
+             e.find("_OPAC") != std::string::npos) {
+    // Retail FM3 treecard_diff_opac_2_2sd / bush_diff_opac_2_2sd_lod / grass_diff_opac_2_2sd VS:
+    // POSITION0@0, TEXCOORD0@12, TEXCOORD2@16 (no NORMAL0; reading offset 12 as normal scrambled diffuse UVs).
+    l.normal = -1, l.texcoord = {12, -1, 16};
+  } else if (stride == 28 && (starts("TREE_") || starts("BUSH_")) && e.find("_OPAC") != std::string::npos &&
+             e.find("_VCLR") != std::string::npos) {
+    // Retail FM3 tree_diff_opac_vclr_2_2sd.fxobj VS:
+    // POSITION0@0, COLOR0@12, TEXCOORD0@16, TEXCOORD2@20, NORMAL0@24.
+    l.colour = 12, l.texcoord = {16, -1, 20}, l.normal = 24;
+  } else if (stride == 24 && (starts("TREE_") || starts("BUSH_")) && e.find("_OPAC") != std::string::npos &&
+             e.find("_VCLR") != std::string::npos) {
+    // Retail FM3 tree_diff_opac_vclr_2_2sd_nofade / bush_diff_opac_2_2sd_vclr VS (no NORMAL0):
+    // POSITION0@0, COLOR0@12, TEXCOORD0@16, TEXCOORD2@20.
+    l.colour = 12, l.texcoord = {16, -1, 20}, l.normal = -1;
+  } else if (stride == 24 && (starts("TREE_") || starts("BUSH_")) && e.find("_OPAC_2_2SD_FADE") != std::string::npos) {
+    // Retail FM3 tree_diff_opac_2_2sd_fade / bush_diff_opac_2_2sd_fade VS:
+    // POSITION0@0, TEXCOORD0@12, TEXCOORD2@16, NORMAL0@20.
+    l.texcoord = {12, -1, 16}, l.normal = 20;
   } else if (stride == 28 && starts("ANIM_FLAG_")) {
     l.texcoord = {12, 24, -1}, l.colour = 16, l.tangent = 20;
   } else if (stride == 32 && starts("ANIM_FLAG_")) {
     l.texcoord = {12, 24, 28}, l.colour = 16, l.tangent = 20;
   } else if (stride == 32 && starts("LAKE_")) {
     l.normal = 12, l.texcoord = {24, -1, 16}, l.colour = 20, l.tangent = 28;
+  } else if (stride == 28 && starts("OCEAN_ANIM_NORM_REFL_")) {
+    // Retail FM3 OCEAN_ANIM_NORM_REFL_5.fxobj VS: POSITION0@0, TEXCOORD0@12, COLOR0@16, TANGENT0@20, BINORMAL0@24.
+    l.normal = -1, l.texcoord = {12, -1, -1}, l.colour = 16, l.tangent = 20;
   } else if (stride == 28 && e == "DIFF_GLOW_1") {
     l.normal = 12, l.texcoord = {16, -1, 20}, l.colour = 24;
   } else if (stride == 24 && (starts("H_DIFF_") || starts("H_INT_")) && e.find("_NORM") != std::string::npos) {
@@ -374,8 +435,15 @@ RmbVertexLayout rmb_vertex_layout(const std::string& e, uint32_t stride) {
     l.normal = -1, l.texcoord = {12, -1, -1}, l.colour = 16;
   } else if (stride == 24 && e.find("_NOLM_VCLR") != std::string::npos) {
     l.normal = 12, l.texcoord = {16, -1, -1}, l.colour = 20;
+  } else if (stride == 24 && starts("DIFF_") && e.find("_VERT") != std::string::npos) {
+    // Retail diff_spec_vert_nolm_1.fxobj VS: POSITION0@0, NORMAL0@12, TEXCOORD0@16, COLOR0@20 (24B).
+    l.normal = 12, l.texcoord = {16, -1, -1}, l.colour = 20;
   } else if (stride == 28 && starts("DIFF_") && e.find("_VERT") != std::string::npos) {
     l.normal = 12, l.colour = 16, l.texcoord = {20, 24, -1};
+  } else if (stride == 28 && starts("DIFF_SPEC_OVLY_2")) {
+    // Retail FM3 diff_spec_ovly_2.fxobj VS: POSITION0@0, NORMAL0@12, TEXCOORD1(Diffuse)@16,
+    // TEXCOORD0(Overlay)@20, TEXCOORD2(LightMap)@24 (28B).
+    l.normal = 12, l.texcoord = {16, 20, 24};
   } else if (stride == 24 && starts("BARR_") && e.find("_NOLM") != std::string::npos) {
     // Retail barr_shad_diff_spec_nolm_1.fxobj VS: POSITION0, NORMAL0, TEXCOORD0, COLOR0 (24B).
     l.normal = 12, l.texcoord = {16, -1, -1}, l.colour = 20;
@@ -385,7 +453,10 @@ RmbVertexLayout rmb_vertex_layout(const std::string& e, uint32_t stride) {
   } else if (stride == 32 && starts("BARR_") && has_norm && e.find("_NOLM") != std::string::npos) {
     l.normal = 12, l.texcoord = {16, -1, -1}, l.colour = 20, l.tangent = 24;
   } else if (stride == 36 && starts("BARR_") && has_norm && e.find("_NOLM") != std::string::npos) {
-    l.normal = 12, l.texcoord = {16, 20, -1}, l.colour = 24, l.tangent = 28;
+    // Retail ui_barr_shad_diff_spec_norm_ovrly_nolm_2.fxobj VS: TEXCOORD1@16, TEXCOORD0@20, COLOR0@24, TANGENT0@28.
+    l.normal = 12, l.colour = 24, l.tangent = 28;
+    l.texcoord =
+        (e.find("_OVRLY") != std::string::npos) ? std::array<int, 3>{20, 16, -1} : std::array<int, 3>{16, 20, -1};
   } else if (stride == 32 && (starts("DIFF_") || starts("BARR_") || starts("RDDET_")) && has_norm) {
     l.normal = 12, l.texcoord = {16, 20, -1}, l.tangent = 24;
   } else if (stride == 32 && starts("ROAD_BLND_DIFF_SPEC_3")) {
@@ -396,6 +467,9 @@ RmbVertexLayout rmb_vertex_layout(const std::string& e, uint32_t stride) {
     l.normal = 12, l.colour = 16, l.texcoord = {20, 28, 24};
   } else if (stride == 32 && starts("TERR_") && e.find("_VCLR") != std::string::npos) {
     l.normal = 12, l.texcoord = {16, 24, 28}, l.colour = 20;
+  } else if (stride == 28 && starts("SHLDR_") && e.find("_VCLR") != std::string::npos) {
+    // Retail shldr_blnd_spec_vclr_mix_3.fxobj VS: POSITION0@0, NORMAL0@12, COLOR0@16, TEXCOORD0@20, TEXCOORD2@24.
+    l.normal = 12, l.colour = 16, l.texcoord = {20, -1, 24};
   } else if ((stride == 32 || stride == 36) &&
              (starts("ROAD_") || starts("SHLDR_") || starts("RDEDG_") || starts("TERR_")) &&
              e.find("_VCLR") == std::string::npos && e.find("_VERT") == std::string::npos &&
@@ -408,33 +482,7 @@ RmbVertexLayout rmb_vertex_layout(const std::string& e, uint32_t stride) {
   } else if (stride == 40 && (has_norm || has_lm_ao)) {
     l.normal = 12, l.texcoord = {16, 20, 24}, l.tangent = 28, l.colour = 32;
   } else {
-    // Explicit .fxobj-verified effect family layouts (no blind fallback for unknown effects).
-    const bool known_family =
-        starts("H_") || starts("TREE_") || starts("TREECARD_") || starts("BUSH_") || starts("DIFF_") ||
-        starts("ANIM_") || starts("BUNTING_") || starts("LAKE_") || starts("SEA_") || starts("OCEAN_") ||
-        starts("ADD_") || starts("FLARE_") || starts("ROAD_") || starts("SHLDR_") || starts("RDEDG_") ||
-        starts("RDLINE_") || starts("RDDET_") || starts("BARR_") || starts("CHAIN_") || starts("SIGN_") ||
-        starts("CLR_") || starts("VERT_") || starts("TERR_") || starts("SHADOW") || starts("SKY") || starts("DECAL") ||
-        starts("GLASS") || starts("WATER") || starts("ENV_") || starts("LIGHT") || starts("SOLID") || starts("BASIC") ||
-        starts("COLOR") || starts("VERTEX") || starts("ALPHA") || starts("CROWD") || starts("FOLIAGE") ||
-        starts("GRASS") || starts("RIVER") || starts("TRACK_") || starts("FESTIVAL") || starts("UNDERGROUND");
-    if (!known_family) {
-      l.known = false;
-    } else if (stride == 16) {
-      l.texcoord = {12, -1, -1};
-    } else if (stride == 20) {
-      l.normal = 12, l.texcoord = {16, -1, -1};
-    } else if (stride == 24) {
-      l.normal = 12, l.texcoord = {16, 20, -1};
-    } else if (stride == 28) {
-      l.normal = 12, l.texcoord = {16, 20, -1}, l.colour = 24;
-    } else if (stride == 32) {
-      l.normal = 12, l.texcoord = {16, 20, 24}, l.colour = 28;
-    } else if (stride == 36) {
-      l.normal = 12, l.texcoord = {16, 20, 24}, l.tangent = 28, l.colour = 32;
-    } else {
-      l.known = false;
-    }
+    return rmb_generic_family_layout(e, stride);
   }
   return l;
 }

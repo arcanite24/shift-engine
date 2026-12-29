@@ -20,6 +20,20 @@ struct ParityCarEntry {
   bool asset_loaded = false;
 };
 
+struct ParityParticleEmitterEntry {
+  std::string effect_name;
+  uint32_t particle_count = 0u;
+  bool local_space = false;
+  double pos[3]{};
+};
+
+struct ParityMinimapBlipEntry {
+  uint8_t kind = 0u;
+  double world_x = 0.0;
+  double world_z = 0.0;
+  std::string label;
+};
+
 struct ParityManifestInput {
   std::string world_name;
   std::string device_name;
@@ -103,8 +117,11 @@ struct ParityManifestInput {
   uint32_t depth_h = 0u;
   bool depth_dumped = false;
   bool hud_enabled = false;
+  uint32_t hud_blip_count = 0u;
   uint32_t wristband_tier = 0u;
   std::vector<ParityCarEntry> cars;
+  std::vector<ParityParticleEmitterEntry> particle_emitters;
+  std::vector<ParityMinimapBlipEntry> minimap_ai_blips;
 };
 
 void capture_parity_frame_meta(ShiftRenderContext& ctx, const ShiftFrameDesc& frame);

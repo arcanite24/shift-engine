@@ -243,7 +243,7 @@ void test_retail_fm4_disc_audio_assets_if_present() {
 }  // namespace
 
 int main() {
-  static_assert(SHIFT_FORZATECH_AUDIO_ABI_VERSION == 7u, "Audio ABI must remain frozen at v7");
+  static_assert(SHIFT_FORZATECH_AUDIO_ABI_VERSION >= 7u, "Audio ABI must be >= v7");
   test_20_category_table_and_vo_ducking();
   test_fm4_xml_parsing_config_snapshots_and_dsp();
   test_vfs_only_homespace_autovista_and_vodlc_paths();

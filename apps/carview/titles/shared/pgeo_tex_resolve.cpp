@@ -2,6 +2,7 @@
 // (100% VFS first for ISO/STFS/loose mounts, with host-FS fallback for standalone tools).
 #include "titles/shared/pgeo_tex_resolve.h"
 
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
@@ -41,6 +42,7 @@ struct VfsPgeoCache {
 };
 
 std::mutex g_pvs_mu;
+std::atomic<bool> g_has_vfs{false};
 std::unordered_map<std::string, std::shared_ptr<WorldPvsCacheEntry>> g_pvs_cache;
 VfsPgeoCache g_vfs_cache;
 
@@ -73,23 +75,38 @@ bool decode_xds_to_rgba_bake(const std::vector<uint8_t>& raw, cars::bake::Textur
 bool decode_world_pvs_texture_vfs(uint32_t rec_id, cars::bake::Texture& out) {
   std::shared_ptr<shift::vfs::StreamingZipArchive> bin_zip;
   uint32_t hex_id = 0u;
+  const shift::vfs::VirtualFileSystem* vfs = nullptr;
+  std::string wn;
+  bool need_load = false;
   {
     std::lock_guard<std::mutex> lock(g_pvs_mu);
     if (!g_vfs_cache.vfs || g_vfs_cache.world_name.empty()) return false;
-    if (!g_vfs_cache.pvs_tried) {
+    if (g_vfs_cache.pvs_tried) {
+      if (!g_vfs_cache.bin_zip || rec_id >= g_vfs_cache.pvs.textures.size()) return false;
+      hex_id = g_vfs_cache.pvs.textures[rec_id].id;
+      bin_zip = g_vfs_cache.bin_zip;
+    } else {
+      vfs = g_vfs_cache.vfs;
+      wn = g_vfs_cache.world_name;
+      need_load = true;
+    }
+  }
+  if (need_load) {
+    fh1::PvsObjectTable loaded_pvs;
+    const std::string rdir = "media/tracks/" + wn + "/ribbon_00";
+    std::vector<uint8_t> pvs_bytes;
+    for (const auto& vp : vfs->list_files(rdir)) {
+      if (shift::core::iends_with_ascii(vp, ".pvs") && vfs->read_file(vp, pvs_bytes, nullptr) && !pvs_bytes.empty()) {
+        if (fh1::parse_object_table(pvs_bytes, loaded_pvs, nullptr) && !loaded_pvs.textures.empty()) break;
+      }
+    }
+    auto loaded_zip = std::make_shared<shift::vfs::StreamingZipArchive>();
+    if (!loaded_zip->open(*vfs, "media/tracks/" + wn + "/bin.zip", nullptr)) loaded_zip.reset();
+    std::lock_guard<std::mutex> lock(g_pvs_mu);
+    if (g_vfs_cache.vfs == vfs && g_vfs_cache.world_name == wn && !g_vfs_cache.pvs_tried) {
       g_vfs_cache.pvs_tried = true;
-      const std::string rdir = "media/tracks/" + g_vfs_cache.world_name + "/ribbon_00";
-      std::vector<uint8_t> pvs_bytes;
-      for (const auto& vp : g_vfs_cache.vfs->list_files(rdir)) {
-        if (shift::core::iends_with_ascii(vp, ".pvs") && g_vfs_cache.vfs->read_file(vp, pvs_bytes, nullptr) &&
-            !pvs_bytes.empty()) {
-          if (fh1::parse_object_table(pvs_bytes, g_vfs_cache.pvs, nullptr) && !g_vfs_cache.pvs.textures.empty()) break;
-        }
-      }
-      auto sz = std::make_shared<shift::vfs::StreamingZipArchive>();
-      if (sz->open(*g_vfs_cache.vfs, "media/tracks/" + g_vfs_cache.world_name + "/bin.zip", nullptr)) {
-        g_vfs_cache.bin_zip = std::move(sz);
-      }
+      g_vfs_cache.pvs = std::move(loaded_pvs);
+      g_vfs_cache.bin_zip = std::move(loaded_zip);
     }
     if (!g_vfs_cache.bin_zip || rec_id >= g_vfs_cache.pvs.textures.size()) return false;
     hex_id = g_vfs_cache.pvs.textures[rec_id].id;
@@ -119,13 +136,25 @@ bool decode_world_pvs_texture_vfs(uint32_t rec_id, cars::bake::Texture& out) {
 
 bool decode_anim_zip_xds_vfs(const std::string& name, cars::bake::Texture& out) {
   std::shared_ptr<shift::vfs::StreamingZipArchive> anim_zip;
+  const shift::vfs::VirtualFileSystem* vfs = nullptr;
+  bool need_load = false;
   {
     std::lock_guard<std::mutex> lock(g_pvs_mu);
     if (!g_vfs_cache.vfs) return false;
-    if (!g_vfs_cache.anim_zip_tried) {
+    if (g_vfs_cache.anim_zip_tried) {
+      anim_zip = g_vfs_cache.anim_zip;
+    } else {
+      vfs = g_vfs_cache.vfs;
+      need_load = true;
+    }
+  }
+  if (need_load) {
+    auto loaded_zip = std::make_shared<shift::vfs::StreamingZipArchive>();
+    if (!loaded_zip->open(*vfs, "media/animatedobjects.zip", nullptr)) loaded_zip.reset();
+    std::lock_guard<std::mutex> lock(g_pvs_mu);
+    if (g_vfs_cache.vfs == vfs && !g_vfs_cache.anim_zip_tried) {
       g_vfs_cache.anim_zip_tried = true;
-      auto sz = std::make_shared<shift::vfs::StreamingZipArchive>();
-      if (sz->open(*g_vfs_cache.vfs, "media/animatedobjects.zip", nullptr)) g_vfs_cache.anim_zip = std::move(sz);
+      g_vfs_cache.anim_zip = std::move(loaded_zip);
     }
     anim_zip = g_vfs_cache.anim_zip;
   }
@@ -220,11 +249,11 @@ void set_vfs(const shift::vfs::VirtualFileSystem* vfs, std::string_view world_na
   g_vfs_cache = VfsPgeoCache{};
   g_vfs_cache.vfs = vfs;
   g_vfs_cache.world_name = wn;
+  g_has_vfs.store(vfs != nullptr, std::memory_order_release);
 }
 
 bool has_vfs() {
-  std::lock_guard<std::mutex> lock(g_pvs_mu);
-  return g_vfs_cache.vfs != nullptr;
+  return g_has_vfs.load(std::memory_order_acquire);
 }
 
 std::string select_texture_key(const world::AnimatedPgeoInstance& inst, const world::AnimatedPgeoSubmesh& sm) {

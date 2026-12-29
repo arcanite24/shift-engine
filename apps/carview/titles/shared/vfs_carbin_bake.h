@@ -12,6 +12,7 @@
 
 #include "cars/bake_format.h"
 #include "cars/shader_settings.h"
+#include "render/car_driver_attribs.h"
 #include "render/scene_types.h"
 #include "shift/catalog/racing_catalog.h"
 #include "shift/vfs/vfs.h"
@@ -25,6 +26,10 @@ struct ShowroomOptions;
 struct VfsCarPaint {
   cars::ShaderSettingsSet settings;
   cars::CarShaderOverrides overrides;
+  CarDriverAttribs driver_attribs;
+  bool has_rear_wing_anim = false;
+  bool has_headlight_anim = false;
+  bool has_engine_vent_anim = false;
 };
 
 void append_vfs_oem_colours(std::span<const shift::catalog::CatalogPaintSwatch> swatches,

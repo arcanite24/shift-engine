@@ -1,8 +1,8 @@
-#include "renderer_internal.h"
-
 #include <algorithm>
 #include <chrono>
 #include <cstring>
+#include "render/headlight_shadow_gpu.h"
+#include "renderer_internal.h"
 
 #include "fxaa_frag_spv.h"
 #include "hdr_output_frag_spv.h"
@@ -45,17 +45,15 @@ void Renderer::reset_vrs(VkCommandBuffer cmd) const {
 
 void Renderer::set_graphics_settings(const modern::GraphicsSettings& g) {
   const modern::GraphicsSettings clamped = modern::clamp_graphics(g);
-  const bool need_targets =
-      clamped.scale != graphics_.scale || clamped.base_540p != graphics_.base_540p ||
-      clamped.render_height != graphics_.render_height ||
-      clamped.retina_mode != graphics_.retina_mode ||
-      clamped.ssao != graphics_.ssao || clamped.contact_shadows != graphics_.contact_shadows ||
-      clamped.ssr != graphics_.ssr || clamped.volumetric_fog != graphics_.volumetric_fog ||
-      clamped.velocity_blur != graphics_.velocity_blur || clamped.hdr != graphics_.hdr ||
-      clamped.hdr_compare != graphics_.hdr_compare ||
-      clamped.aa != graphics_.aa || clamped.upscaler != graphics_.upscaler ||
-      clamped.frame_gen != graphics_.frame_gen ||
-      clamped.rt_mode != graphics_.rt_mode;
+  const bool need_targets = clamped.scale != graphics_.scale || clamped.base_540p != graphics_.base_540p ||
+                            clamped.render_height != graphics_.render_height ||
+                            clamped.retina_mode != graphics_.retina_mode || clamped.ssao != graphics_.ssao ||
+                            clamped.contact_shadows != graphics_.contact_shadows || clamped.ssr != graphics_.ssr ||
+                            clamped.volumetric_fog != graphics_.volumetric_fog ||
+                            clamped.velocity_blur != graphics_.velocity_blur || clamped.hdr != graphics_.hdr ||
+                            clamped.hdr_compare != graphics_.hdr_compare || clamped.aa != graphics_.aa ||
+                            clamped.upscaler != graphics_.upscaler || clamped.frame_gen != graphics_.frame_gen ||
+                            clamped.rt_mode != graphics_.rt_mode || clamped.nextgen.hdr_aa != graphics_.nextgen.hdr_aa;
   const bool hdr_changed = (clamped.hdr != graphics_.hdr) || (clamped.auto_hdr != graphics_.auto_hdr);
   graphics_ = clamped;
   lut_strength_ = graphics_.lut_strength / 100.0f;
@@ -244,14 +242,14 @@ bool Renderer::create_modern_passes(std::string& error) {
   ssr_set_info.pBindings = ssr_bindings;
   VK_TRY(vkCreateDescriptorSetLayout(device_, &ssr_set_info, nullptr, &ssr_set_layout_), "ssr set layout");
 
-  const VkDescriptorSetLayoutBinding vol_bindings[4] = {
+  const VkDescriptorSetLayoutBinding vol_bindings[5] = {
       {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
       {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
       {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
-      {3, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}};
+      {3, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+      {4, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}};
   VkDescriptorSetLayoutCreateInfo vol_set_info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-  vol_set_info.bindingCount = 4;
-  vol_set_info.pBindings = vol_bindings;
+  vol_set_info.bindingCount = 5, vol_set_info.pBindings = vol_bindings;
   VK_TRY(vkCreateDescriptorSetLayout(device_, &vol_set_info, nullptr, &vol_set_layout_), "volumetric set layout");
 
   auto make_layout = [&](VkDescriptorSetLayout set_layout, uint32_t push_bytes, VkPipelineLayout& out,
@@ -636,43 +634,52 @@ void Renderer::update_modern_descriptors() {
   };
   const VkImageView vol_sh_view = (shadow_map_.view && shadow_sampler_) ? shadow_map_.view : depth_v;
   const VkSampler vol_sh_samp = shadow_sampler_ ? shadow_sampler_ : post_depth_sampler_;
-  VkDescriptorImageInfo vol_imgs[6] = {
+  VkSampler hl_sh_samp = vol_sh_samp;
+  VkImageView hl_sh_view = depth_v;
+  HeadlightShadowGpu::descriptor_for_renderer(this, hl_sh_samp, hl_sh_view);
+  VkDescriptorImageInfo vol_imgs[8] = {
       {post_depth_sampler_, depth_v, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL},
       {vol_sh_samp, vol_sh_view, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL},
       {post_depth_sampler_, vol_fb, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+      {hl_sh_samp, hl_sh_view, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL},
       {post_depth_sampler_, depth_v, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL},
       {vol_sh_samp, vol_sh_view, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL},
       {post_depth_sampler_, vol_raw_.view ? vol_raw_.view : vol_fb, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+      {hl_sh_samp, hl_sh_view, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL},
   };
   VkDescriptorBufferInfo vol_buf_info{vol_ubo_.buffer, 0, sizeof(VolumetricState)};
-  VkWriteDescriptorSet b_writes[16]{};
+  VkWriteDescriptorSet b_writes[18]{};
   for (int i = 0; i < 8; ++i) {
-    b_writes[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-    b_writes[i].dstSet = ssr_sets_[i / 4];
-    b_writes[i].dstBinding = uint32_t(i % 4);
-    b_writes[i].descriptorCount = 1;
-    b_writes[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    b_writes[i].pImageInfo = &ssr_imgs[i];
+    b_writes[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,    nullptr,      ssr_sets_[i / 4], uint32_t(i % 4), 0, 1,
+                   VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &ssr_imgs[i], nullptr,          nullptr};
   }
   for (int s = 0; s < 2; ++s) {
     for (int b = 0; b < 3; ++b) {
-      const int idx = 8 + s * 4 + b;
-      b_writes[idx] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-      b_writes[idx].dstSet = vol_sets_[s];
-      b_writes[idx].dstBinding = uint32_t(b);
-      b_writes[idx].descriptorCount = 1;
-      b_writes[idx].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-      b_writes[idx].pImageInfo = &vol_imgs[s * 3 + b];
+      b_writes[8 + s * 5 + b] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                                 nullptr,
+                                 vol_sets_[s],
+                                 uint32_t(b),
+                                 0,
+                                 1,
+                                 VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                                 &vol_imgs[s * 4 + b],
+                                 nullptr,
+                                 nullptr};
     }
-    const int uidx = 8 + s * 4 + 3;
-    b_writes[uidx] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-    b_writes[uidx].dstSet = vol_sets_[s];
-    b_writes[uidx].dstBinding = 3;
-    b_writes[uidx].descriptorCount = 1;
-    b_writes[uidx].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
-    b_writes[uidx].pBufferInfo = &vol_buf_info;
+    b_writes[8 + s * 5 + 3] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,    nullptr, vol_sets_[s],  3,      0, 1,
+                               VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, nullptr, &vol_buf_info, nullptr};
+    b_writes[8 + s * 5 + 4] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                               nullptr,
+                               vol_sets_[s],
+                               4,
+                               0,
+                               1,
+                               VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                               &vol_imgs[s * 4 + 3],
+                               nullptr,
+                               nullptr};
   }
-  vkUpdateDescriptorSets(device_, 16, b_writes, 0, nullptr);
+  vkUpdateDescriptorSets(device_, 18, b_writes, 0, nullptr);
 }
 
 

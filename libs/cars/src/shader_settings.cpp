@@ -183,7 +183,7 @@ bool parse_finish_block(std::string_view scope, ShaderFinishParams& out) {
 
 bool parse_gauge_emissive_scale(std::string_view xml, float& out) {
   const std::string xml_low = shift::core::lower_ascii(xml);
-  for (std::string_view tech : {"gauge_emissive", "cockpit_gauge_emissive", "gauge_needle"}) {
+  for (std::string_view tech : {"gauge_emissive", "cockpit_gauge_emissive", "cockpit_gauge_needle", "gauge_needle"}) {
     const std::string_view blk = find_technique_block(xml, xml_low, tech);
     if (!blk.empty()) {
       const std::string blk_low = shift::core::lower_ascii(blk);
@@ -201,6 +201,30 @@ bool read_text_file(const std::filesystem::path& path, std::string& out) {
   in.seekg(0);
   out.resize(static_cast<size_t>(len));
   return bool(in.read(out.data(), len));
+}
+
+bool parse_misc_shader_block(std::string_view xml, std::string_view xml_low, MiscShaderParams& out) {
+  const std::string_view blk = find_technique_block(xml, xml_low, "misc");
+  if (blk.empty()) return false;
+  const std::string blk_low = shift::core::lower_ascii(blk);
+  bool any = false;
+  float v = 0.0f;
+  if (find_tag_scalar(blk, blk_low, "PaintScale", v) && std::isfinite(v) && v >= 0.0f) {
+    out.paint_scale = v, out.mask |= MiscShaderParams::kPaintScale, any = true;
+  }
+  if (find_tag_scalar(blk, blk_low, "SpecularAmount", v) && std::isfinite(v) && v >= 0.0f) {
+    out.specular_amount = v, out.mask |= MiscShaderParams::kSpecularAmount, any = true;
+  }
+  if (find_tag_scalar(blk, blk_low, "SpecularPower", v) && std::isfinite(v) && v > 0.0f) {
+    out.specular_power = v, out.mask |= MiscShaderParams::kSpecularPower, any = true;
+  }
+  if (find_tag_scalar(blk, blk_low, "FresnelIndex", v) && std::isfinite(v) && v > 1.0f) {
+    out.fresnel_index = v, out.mask |= MiscShaderParams::kFresnelIndex, any = true;
+  }
+  if (find_tag_scalar(blk, blk_low, "FresnelScalar", v) && std::isfinite(v) && v >= 0.0f) {
+    out.fresnel_scalar = v, out.mask |= MiscShaderParams::kFresnelScalar, any = true;
+  }
+  return any;
 }
 
 }  // namespace
@@ -282,6 +306,12 @@ bool parse_car_shader_settings_xml(std::string_view xml, CarShaderOverrides& out
   if (parse_gauge_emissive_scale(xml, val)) {
     out.gauge_emissive_scale = val;
     out.has_gauge_emissive_override = true;
+    any = true;
+  }
+  if (parse_technique_scalar(xml, xml_low, "cockpit_gauge_needle", {"GaugeEmissiveScale"},
+                             out.gauge_needle_emissive_scale) ||
+      parse_technique_scalar(xml, xml_low, "gauge_needle", {"GaugeEmissiveScale"}, out.gauge_needle_emissive_scale)) {
+    out.has_gauge_needle_emissive_scale = true;
     any = true;
   }
   val = out.interior_final_scale;
@@ -385,6 +415,7 @@ bool parse_car_shader_settings_xml(std::string_view xml, CarShaderOverrides& out
   any |= parse_lamp_glass_block(xml, xml_low, "lights_gls_indicator_right", out.lights_gls_indicator_right);
   any |= parse_lamp_glass_block(xml, xml_low, "lights_gls_oldhead", out.lights_gls_oldhead);
   any |= parse_lamp_glass_block(xml, xml_low, "lights_gls_taillightst", out.lights_gls_taillightst);
+  if (parse_misc_shader_block(xml, xml_low, out.misc)) out.has_misc = true, any = true;
   if (any) out.loaded_any = true;
   return any;
 }
@@ -423,6 +454,7 @@ bool parse_normal_cockpit_settings_xml(std::string_view xml, ShaderSettingsSet& 
       any = true;
     }
   }
+  if (parse_misc_shader_block(xml, xml_low, out.misc)) out.has_misc = true, any = true;
   return any;
 }
 

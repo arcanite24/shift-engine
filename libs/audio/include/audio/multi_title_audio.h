@@ -73,9 +73,22 @@ class IMusicDirector {
 
 class MultiTitleMusicDirector final : public IMusicDirector {
  public:
+  using LazyDecodeFn =
+      std::function<bool(const MusicTrackEntry& meta, std::vector<float>& out_pcm, int& out_channels, int& out_rate)>;
+
   MultiTitleMusicDirector() = default;
 
   void clear_playlist() override;
+  void set_lazy_decoder(LazyDecodeFn fn) { lazy_decoder_ = std::move(fn); }
+  void set_allow_decode_in_mix(bool allow) { allow_decode_in_mix_ = allow; }
+  bool ensure_track_decoded(int index);
+  int resolve_track_index(std::string_view track_key, int track_index) const;
+  int resolve_next_track_index() const;
+  bool is_track_intro_cue(int index) const;
+  bool prepare_track_decode(int index, MusicTrackEntry& out_meta, LazyDecodeFn& out_decoder) const;
+  bool install_decoded_pcm(int index, std::vector<float> interleaved_pcm, int channels, int sample_rate);
+  void mark_decode_attempted(int index);
+  bool select_resolved_at_no_decode(int index, uint32_t position_ms);
   void add_track(const MusicTrackEntry& track) override;
   // Loads decoded PCM directly for track `index` (or appends a new track if index < 0).
   bool load_pcm_track(const MusicTrackEntry& track, std::vector<float> interleaved_pcm, int channels, int sample_rate);
@@ -91,6 +104,8 @@ class MultiTitleMusicDirector final : public IMusicDirector {
   int current_track_index() const override { return current_index_; }
   std::string current_track_title() const override;
   bool select_track(int index) override;
+  bool select_track_at(std::string_view track_key, int track_index, uint32_t position_ms);
+  double play_cursor_seconds() const;
   bool next_track() override;
   void set_volume(float linear_gain) override;
   void set_duck_gain(float duck_mult) override;
@@ -106,14 +121,17 @@ class MultiTitleMusicDirector final : public IMusicDirector {
     MusicTrackEntry meta;
     std::vector<float> stereo_pcm;  // interleaved L/R
     int sample_rate = 48000;
+    bool decode_attempted = false;
   };
   std::vector<LoadedTrack> tracks_;
+  LazyDecodeFn lazy_decoder_;
   int current_index_ = -1;
   double play_cursor_frames_ = 0.0;
   float volume_ = 0.38f;
   float target_duck_ = 1.0f;
   float current_duck_ = 1.0f;
   bool paused_ = false;
+  bool allow_decode_in_mix_ = true;
 };
 
 // ---------------------------------------------------------------------------

@@ -166,8 +166,9 @@ void main() {
   if (d.draw.x == 0u) return;  // template-only row (e.g. hardware-instanced trees)
   const uint batch = min(d.draw.w, 6u);
   const uint flags = uint(round(d.params.y));
+  const bool is_tex_sky = ((flags & 1024u) != 0u) && (d.tint.w < 0.0);
   atomicAdd(counts[7u + batch], 1u);
-  if (p.info.z != 0u) {
+  if (p.info.z != 0u && !is_tex_sky) {
     for (int k = 0; k < 4; ++k) {
       const vec4 pl = p.planes[k];
       const vec3 c = vec3(pl.x >= 0.0 ? d.box_max.x : d.box_min.x, pl.y >= 0.0 ? d.box_max.y : d.box_min.y,
@@ -205,7 +206,7 @@ void main() {
   }
   // Hi-Z cull solid opaque/dither draws directly, and alpha-cutout trees (batch 2) with a
   // conservative 1.2 m AABB expansion (exceeds max wind sway) so hidden forests behind hills/buildings cull cleanly.
-  if (p.hiz_info.x != 0u && (batch == 0u || batch == 4u || batch == 2u) &&
+  if (p.hiz_info.x != 0u && !is_tex_sky && (batch == 0u || batch == 4u || batch == 2u) &&
       (flags & (kFlagSky | kFlagGrass)) == 0u && (batch == 2u || (flags & kFlagAnimFlag) == 0u) && d.params.z < 0.5) {
     const vec3 pad = (batch == 2u) ? vec3(1.2) : vec3(0.0);
     if (hiz_occluded(d.box_min.xyz - pad, d.box_max.xyz + pad)) {

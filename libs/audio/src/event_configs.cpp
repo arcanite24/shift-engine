@@ -243,6 +243,40 @@ bool TiresConfig::merge_surface_changes(std::string_view xml, std::string* error
   return true;
 }
 
+bool TiresConfig::apply_physics_surface_types_xml(std::string_view xml) {
+  XmlNode root;
+  if (!parse_xml(xml, root, nullptr)) return false;
+  const XmlNode* list = iequals(root.name, "SurfaceTypes") ? &root : root.child("SurfaceTypes");
+  if (!list || list->children.empty()) return false;
+  physics_surfaces_by_index.clear();
+  physics_surfaces_by_index.reserve(list->children.size());
+  for (const auto& ch : list->children) {
+    if (!ch.name.empty()) physics_surfaces_by_index.push_back(ch.name);
+  }
+  if (physics_surfaces_by_index.empty()) return false;
+  bool any_explicit = false;
+  for (const auto& s : surfaces) {
+    if (s.surface_index != 0) {
+      any_explicit = true;
+      break;
+    }
+  }
+  if (!any_explicit) {
+    for (auto& s : surfaces) {
+      int matched = -1;
+      for (size_t i = 0; i < physics_surfaces_by_index.size(); ++i) {
+        if (iequals(physics_surfaces_by_index[i], s.physics_surface)) {
+          matched = int(i);
+          break;
+        }
+      }
+      s.surface_index = matched;
+    }
+    surface_index_from_physics_xml = true;
+  }
+  return true;
+}
+
 bool TiresConfig::load(const std::filesystem::path& game_root, std::string* error,
                        const std::filesystem::path& state_root) {
   const auto dir = game_root / "media" / "audio" / "cars" / "Tires";
@@ -263,6 +297,18 @@ bool TiresConfig::load(const std::filesystem::path& game_root, std::string* erro
     }
   }
   if (!ok) return false;
+
+  bool any_nonzero_idx = false;
+  for (const auto& s : surfaces) {
+    if (s.surface_index != 0) {
+      any_nonzero_idx = true;
+      break;
+    }
+  }
+  if (!any_nonzero_idx) {
+    const std::string st_xml = read_text(cars::mods::resolve(game_root / "media" / "physics" / "surfaceTypes.xml"));
+    if (!st_xml.empty()) (void)apply_physics_surface_types_xml(st_xml);
+  }
 
   const std::string sc = read_text(resolved_sc);
   bool have_sc = !sc.empty() && parse_surface_changes(sc, nullptr);
@@ -287,6 +333,11 @@ const TireSurfaceEntry* TiresConfig::find_surface_by_index(int surface_index) co
   for (const auto& s : surfaces)
     if (s.surface_index == surface_index) return &s;
   return nullptr;
+}
+
+std::string_view TiresConfig::physics_surface_name_by_index(int surface_index) const noexcept {
+  if (surface_index < 0 || size_t(surface_index) >= physics_surfaces_by_index.size()) return {};
+  return physics_surfaces_by_index[size_t(surface_index)];
 }
 
 int TiresConfig::find_surface_entry_index(std::string_view physics_surface) const noexcept {
@@ -589,11 +640,21 @@ float RolloffCurve::eval(float distance_m, float fov_scale) const {
     return y0 + (y1 - y0) * ((x - x0) / span);
   };
   if (d <= p1) return 1.0f;
-  if (d <= p2) return lerp_seg(d, p1, 1.0f, p2, 0.35f);
-  if (d <= p3) return lerp_seg(d, p2, 0.35f, p3, 0.10f);
-  if (d <= p4) return lerp_seg(d, p3, 0.10f, p4, 0.05f);
-  if (d <= p5) return lerp_seg(d, p4, 0.05f, p5, 0.0f);
+  if (d <= p2) return lerp_seg(d, p1, 1.0f, p2, vol_pct1);
+  if (d <= p3) return lerp_seg(d, p2, vol_pct1, p3, vol_pct2);
+  if (d <= p4) return lerp_seg(d, p3, vol_pct2, p4, vol_pct3);
+  if (d <= p5) return lerp_seg(d, p4, vol_pct3, p5, 0.0f);
   return 0.0f;
+}
+
+void RolloffConfig::set_volume_percentages(float p1, float p2, float p3) {
+  const float c1 = std::clamp(p1, 0.0f, 1.0f);
+  const float c2 = std::clamp(p2, 0.0f, c1);
+  const float c3 = std::clamp(p3, 0.0f, c2);
+  for (RolloffCurve* c :
+       {&intake_chuff, &burble, &backfire, &chassis_intake, &chassis_ambient, &chassis_exhaust_l, &chassis_exhaust_r}) {
+    c->vol_pct1 = c1, c->vol_pct2 = c2, c->vol_pct3 = c3;
+  }
 }
 
 bool RolloffConfig::parse(std::string_view xml, bool replay, std::string* error) {

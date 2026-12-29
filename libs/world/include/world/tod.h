@@ -233,13 +233,12 @@ struct TrackPostConfig {
   float filmic_exposure = 0.31f, filmic_exposure_night = 0.31f;
 
   // 4-key piecewise-linear adaptive exposure tables (SPEC-SKY-AND-TOD §5.2).
-  float exterior_keys[4] = {0.0f, 4.0f, 13.0f, 65.0f};
-  float exterior_ev[4] = {1.300f, 0.437f, 0.001f, -0.800f};
-  float cockpit_keys[4] = {0.0f, 9.0f, 50.0f, 65.0f};
-  float cockpit_ev[4] = {1.300f, -0.400f, -0.400f, -0.800f};
-  float tonemap_delay = 0.075f;
-  float exposure_min = -2.0f;
-  float exposure_max = 6.0f;
+  float exterior_keys[4] = {0.0f, 4.0f, 13.0f, 65.0f}, exterior_ev[4] = {1.300f, 0.437f, 0.001f, -0.800f};
+  float cockpit_keys[4] = {0.0f, 9.0f, 50.0f, 65.0f}, cockpit_ev[4] = {1.300f, -0.400f, -0.400f, -0.800f};
+  float bumper_keys[4] = {0.0f, 4.0f, 13.0f, 65.0f}, bumper_ev[4] = {1.300f, 0.437f, 0.001f, -0.800f};
+  float hood_keys[4] = {0.0f, 4.0f, 13.0f, 65.0f}, hood_ev[4] = {1.300f, 0.437f, 0.001f, -0.800f};
+  bool has_bumper_exposure = false, has_hood_exposure = false;
+  float tonemap_delay = 0.075f, exposure_min = -2.0f, exposure_max = 6.0f;
 
   // Colour desaturation, post-tint, and track-wide color settings defaults.
   float desat_amount = 0.90f;

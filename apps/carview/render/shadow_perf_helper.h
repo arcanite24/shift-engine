@@ -33,7 +33,8 @@ inline bool should_update_far_cascade(bool atlas_valid, bool have_inv_world, boo
     deferred_from_swap = false;
     return true;
   }
-  return (world_frame & 1ull) == 0ull;
+  (void)world_frame;
+  return true;
 }
 
 inline bool should_update_far_for_host(FarCascadeState& st, bool atlas_valid, bool have_inv_world, bool sun_moved,

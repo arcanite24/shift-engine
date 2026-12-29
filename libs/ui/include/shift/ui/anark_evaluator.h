@@ -155,12 +155,20 @@ void restart_dynamic_curve_v4(BgfCurve& curve, float live_value);
 struct SlideClock {
   float time_ms = 0.0f;
   float duration_ms = 0.0f;
+  // Anark 4.0.7 retail bitfield:
+  // bits 0..1 = loop_count (0=infinite, 1..3=finite cycles)
+  // bit 2 (0x04) = paused
+  // bit 3 (0x08) = ping_pong (reverses odd cycles & suppresses completed=1 unless play_through)
+  // bit 4 (0x10) = play_through (fires COMMAND_GOTONEXTSLIDE on finish)
   uint8_t flags = 0;
   bool paused = false;
   bool reversed = false;
+  uint32_t cycles_completed = 0;
+  bool completed = false;
 
   // Advances clock by dt_ms. Returns true when a finite slide reaches its end.
   bool advance(float dt_ms);
+  bool should_play_through() const { return (flags & 0x10u) != 0u; }
 };
 
 // ---------------- Camera Projection (Anark 4.0.7 kCamera) ----------------

@@ -165,6 +165,7 @@ class SceneHost {
   void set_checkpoints(std::span<const CheckpointArchGpuPose> checkpoints);
   void set_bonus_boards(std::span<const BonusBoardPose> boards);
   void set_festival_banners(std::span<const FestivalBannerGpuPose> banners);
+  void set_world_markers(std::span<const WorldMarkerGpuPose> markers) { overlay_.set_world_markers(markers); }
   void set_showcase_rival(const ShowcaseRivalGpuPose& rival);
   void set_ocean_plane(bool enabled, float sea_level_y, std::array<float, 3> deep_color = {0.03f, 0.24f, 0.40f});
   void set_speed_traps(std::span<const SpeedTrapGpuPose> traps);
@@ -178,6 +179,7 @@ class SceneHost {
   void clear_car_livery(size_t asset_index);
   bool set_car_digital_gauge_encoded(size_t asset_index, std::span<const uint8_t> data, uint32_t width, uint32_t height,
                                      cars::bake::TextureFormat fmt, std::string& error);
+  bool set_car_digital_gauge_view(size_t asset_index, VkImageView view);
   void clear_car_digital_gauge(size_t asset_index);
   const std::vector<cars::bake::LiveryPlane>* car_livery_planes(size_t asset_index) const;
   void set_player_body_paint(size_t asset_index, const std::array<float, 3>& rgb,

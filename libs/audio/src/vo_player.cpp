@@ -132,6 +132,43 @@ std::filesystem::path find_rally_vo_dir(const std::filesystem::path& root) {
   return {};
 }
 
+size_t index_fev_and_fsb_triggers(const std::filesystem::path& fev_path, const std::vector<FsbSample>& samples,
+                                  uint8_t bank_id,
+                                  std::unordered_map<std::string, std::vector<VoScriptEntry>>& out_triggers,
+                                  const std::unordered_map<std::string, std::vector<VoScriptEntry>>* existing) {
+  size_t added = 0;
+  FevProject proj;
+  if (!fev_path.empty() && io_exists(fev_path) && load_fev(fev_path, proj, nullptr)) {
+    for (const auto& ev : proj.events) {
+      auto add_insts = [&](const std::vector<FevSoundInstance>& insts) {
+        for (const auto& si : insts) {
+          if (si.sound_def_index >= proj.sound_defs.size()) continue;
+          for (const auto& en : proj.sound_defs[si.sound_def_index].entries) {
+            if (en.entry_type != 0 || en.subsound_index >= samples.size()) continue;
+            const std::string key = lower_str(ev.path);
+            out_triggers[key].push_back({samples[en.subsound_index].name, en.subsound_index, bank_id});
+            if (const auto sl = key.rfind('/'); sl != std::string::npos && sl + 1 < key.size()) {
+              out_triggers[key.substr(sl + 1)].push_back({samples[en.subsound_index].name, en.subsound_index, bank_id});
+            }
+            ++added;
+          }
+        }
+      };
+      add_insts(ev.simple_instances);
+      for (const auto& ly : ev.layers) add_insts(ly.instances);
+    }
+  }
+  for (uint32_t i = 0; i < samples.size(); ++i) {
+    const std::string nm = lower_str(samples[i].name);
+    if (nm.empty()) continue;
+    if ((!existing || !existing->count(nm)) && !out_triggers.count(nm)) {
+      out_triggers[nm].push_back({samples[i].name, i, bank_id});
+      ++added;
+    }
+  }
+  return added;
+}
+
 }  // namespace
 
 const std::vector<VoScriptEntry>* VoScript::find(std::string_view trigger_id) const {
@@ -211,7 +248,23 @@ bool VoPlayer::load(const std::filesystem::path& game_root, std::string_view lan
     if (!io_exists(fsb_path)) resolve_fh1_vo_wavebank(vo_dir, lang, fsb_path);
   }
   if (!io_exists(xml_path) || !io_exists(fsb_path)) {
-    if (note) *note = "vo: DialogueScript_EN.xml or VO_EN_Stream.fsb not found";
+    // FM3 / FEV-only VO layout (media/audio/VO/<LANG>/VO.fev + VO.fsb, no DialogueScript_*.xml).
+    const std::string req_lang = upper_str(language.empty() ? "EN" : language);
+    const auto fev_path = resolve_fh1_vo_fev(vo_dir, req_lang);
+    std::filesystem::path fm3_fsb;
+    if (!fev_path.empty() && resolve_fh1_vo_wavebank(vo_dir, req_lang, fm3_fsb) &&
+        read_fsb_headers(fm3_fsb, fsb_samples_) &&
+        index_fev_and_fsb_triggers(fev_path, fsb_samples_, 0, script_.triggers, nullptr) > 0u) {
+      script_.language = req_lang;
+      fsb_path_ = fm3_fsb;
+      ensure_pool();
+      if (note) {
+        *note = "vo: loaded " + std::to_string(script_.trigger_count()) + " FEV/FSB triggers (" + req_lang + ", " +
+                std::to_string(fsb_samples_.size()) + " samples)";
+      }
+      return true;
+    }
+    if (note) *note = "vo: DialogueScript_EN.xml or VO bank not found";
     return false;
   }
 
@@ -286,38 +339,7 @@ bool VoPlayer::load_rally_vo(const std::filesystem::path& rally_root_or_state_ro
 
     if (std::filesystem::exists(fsb_path, ec) && read_fsb_headers(fsb_path, new_rally_samples)) {
       new_rally_path = fsb_path;
-      FevProject proj;
-      if (std::filesystem::exists(fev_path, ec) && load_fev(fev_path, proj, nullptr)) {
-        for (const auto& ev : proj.events) {
-          auto add_insts = [&](const std::vector<FevSoundInstance>& insts) {
-            for (const auto& si : insts) {
-              if (si.sound_def_index >= proj.sound_defs.size()) continue;
-              for (const auto& en : proj.sound_defs[si.sound_def_index].entries) {
-                if (en.entry_type != 0 || en.subsound_index >= new_rally_samples.size()) continue;
-                const std::string key = lower_str(ev.path);
-                appended_triggers[key].push_back({new_rally_samples[en.subsound_index].name, en.subsound_index, 1});
-                // Also register short cue tail for convenience.
-                if (const auto sl = key.rfind('/'); sl != std::string::npos && sl + 1 < key.size()) {
-                  appended_triggers[key.substr(sl + 1)].push_back(
-                      {new_rally_samples[en.subsound_index].name, en.subsound_index, 1});
-                }
-                ++added;
-              }
-            }
-          };
-          add_insts(ev.simple_instances);
-          for (const auto& ly : ev.layers) add_insts(ly.instances);
-        }
-      }
-      // Also index every named FSB4 subsound so direct subsound trigger names resolve.
-      for (uint32_t i = 0; i < new_rally_samples.size(); ++i) {
-        const std::string nm = lower_str(new_rally_samples[i].name);
-        if (nm.empty()) continue;
-        if (!script_.triggers.count(nm) && !appended_triggers.count(nm)) {
-          appended_triggers[nm].push_back({new_rally_samples[i].name, i, 1});
-          ++added;
-        }
-      }
+      added += index_fev_and_fsb_triggers(fev_path, new_rally_samples, 1, appended_triggers, &script_.triggers);
     }
   }
 

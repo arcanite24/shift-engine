@@ -4,6 +4,8 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <mutex>
+#include <unordered_map>
 #include <vector>
 
 namespace carview::shadow_tree {
@@ -14,6 +16,51 @@ inline constexpr float kShadowTreeRebuildDistSq = 256.0f;
 // Cutout flags matching shadow.frag retail TREE_DIFF_OPAC_DIRLIGHT_2_2SD PS [6] 0.75 alpha test:
 // kFlagTextured (1) | kFlagGrass (262144).
 inline constexpr uint32_t kShadowTreeCutoutFlags = 1u | 262144u;
+
+// Retail TREE_DIFF_OPAC_DIRLIGHT_2_2SD[_NOANIM] PS uses 0.75 alpha cutoff (shadow.frag kFlagGrass=262144).
+// Inject kFlagGrass strictly into the shadow-cutout push constant for foliage draws (world::kWmfFoliage = 1<<2)
+// without tagging main-pass flags, preserving 3D-tree cutout grid classification and Near-cascade eligibility.
+inline uint32_t resolve_cutout_shadow_flags(uint32_t draw_flags, uint32_t mat_shader_flags) {
+  constexpr uint32_t kWmfFoliageBit = 1u << 2;
+  constexpr uint32_t kFlagGrassBit = 262144u;
+  return ((mat_shader_flags & kWmfFoliageBit) != 0u) ? (draw_flags | kFlagGrassBit) : draw_flags;
+}
+
+inline uint32_t shadow_tree_verts_per_tree(bool emit_crown_cap) {
+  return emit_crown_cap ? 18u : 12u;
+}
+
+struct CrownCapRegistry {
+  std::mutex mutex;
+  std::unordered_map<const void*, bool> enabled_by_host;
+};
+
+inline CrownCapRegistry& crown_cap_registry() {
+  static CrownCapRegistry reg;
+  return reg;
+}
+
+inline void set_tree_crown_cap_enabled(const void* key, bool enabled) {
+  if (!key) return;
+  auto& reg = crown_cap_registry();
+  std::lock_guard<std::mutex> lk(reg.mutex);
+  reg.enabled_by_host[key] = enabled;
+}
+
+inline bool tree_crown_cap_enabled(const void* key) {
+  if (!key) return true;
+  auto& reg = crown_cap_registry();
+  std::lock_guard<std::mutex> lk(reg.mutex);
+  const auto it = reg.enabled_by_host.find(key);
+  return (it == reg.enabled_by_host.end()) ? true : it->second;
+}
+
+inline void clear_tree_crown_cap_enabled(const void* key) {
+  if (!key) return;
+  auto& reg = crown_cap_registry();
+  std::lock_guard<std::mutex> lk(reg.mutex);
+  reg.enabled_by_host.erase(key);
+}
 
 // True for 3D tree/prop cutout shadow casters (includes TREE_*_NOANIM, excludes billboards & ground grass).
 inline bool is_3d_tree_cutout_caster(uint32_t blend, uint32_t flags) {

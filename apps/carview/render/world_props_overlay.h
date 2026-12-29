@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "render/scene_types.h"
+#include "render/world_markers_overlay.h"
 #include "showroom.h"
 #include "world/vfx.h"
 
@@ -21,6 +22,8 @@ class WorldPropsOverlay {
   void set_bonus_boards(std::span<const BonusBoardPose> boards);
   void set_festival_banners(std::span<const FestivalBannerGpuPose> banners);
   void set_event_balloons(std::span<const EventBalloonGpuPose> balloons);
+  void set_world_markers(std::span<const WorldMarkerGpuPose> markers);
+  void set_world_marker_ambient(const std::array<float, 3>& ambient_rgb) { marker_ambient_rgb_ = ambient_rgb; }
   void set_speed_traps(std::span<const SpeedTrapGpuPose> traps);
   void set_showcase_rival(const ShowcaseRivalGpuPose& rival);
   void set_racing_line(std::span<const world::SkidVertex> line_tris);
@@ -44,6 +47,8 @@ class WorldPropsOverlay {
   std::vector<BonusBoardPose> boards_;
   std::vector<FestivalBannerGpuPose> banners_;
   std::vector<EventBalloonGpuPose> event_balloons_;
+  std::vector<WorldMarkerGpuPose> world_markers_;
+  std::array<float, 3> marker_ambient_rgb_{0.55f, 0.55f, 0.55f};
   std::vector<SpeedTrapGpuPose> speed_traps_;
   ShowcaseRivalGpuPose showcase_rival_{};
   std::vector<world::SkidVertex> racing_line_;

@@ -4,6 +4,7 @@
 #include "forzatech_hud.h"
 #include "forzatech_livery_bridge.h"
 #include "forzatech_post_sync.h"
+#include "forzatech_session_ledger.h"
 #include "forzatech_title_profile.h"
 
 #include <algorithm>
@@ -16,6 +17,8 @@
 #include "render/mobile_circuit_budget.h"
 #include "render/scene_host.h"
 #include "render/scene_host_visual.h"
+#include "render/shadow_tree_policy.h"
+#include "render/showroom_studio_lighting.h"
 #include "render/showroom_vfs_assets.h"
 #include "render/world_lights.h"
 #include "shift/catalog/racing_catalog.h"
@@ -31,6 +34,18 @@ std::string combine_world_and_ribbon(const char* world_name, const char* ribbon_
   if (w.empty() || !ribbon_name || !*ribbon_name) return w;
   if (w.find_first_of("/:#") != std::string::npos) return w;
   return w + "/" + std::string(ribbon_name);
+}
+
+std::string resolve_circuit_cubemap(const shift::vfs::VirtualFileSystem& vfs, const std::string& game_id,
+                                    const world::WorldManifest& manifest, const std::string& fallback_vpath) {
+  const std::string resolved_cm = shift::core::lower_ascii(fallback_vpath);
+  const std::string wlo = shift::core::lower_ascii(manifest.world_name);
+  const std::string rlo = shift::core::lower_ascii(manifest.ribbon_name);
+  const std::string rib_cm = (game_id != "fm4" && !wlo.empty() && !rlo.empty())
+                                 ? ("media/tracks/" + wlo + "/" + rlo + "/staticcarcubemap.xpr")
+                                 : std::string();
+  if (!rib_cm.empty() && vfs.exists(rib_cm)) return rib_cm;
+  return vfs.exists(resolved_cm) ? resolved_cm : std::string("media/tracks/staticcarcubemap.xpr");
 }
 
 }  // namespace
@@ -56,11 +71,17 @@ bool ShiftRenderContext::open_world_internal(const std::string& world_name, doub
   const bool is_circuit = (manifest.kind == world::WorldKind::kCircuit);
   if (is_circuit) {
     auto cb = std::make_unique<world::CircuitTrackBackend>();
-    if (!cb->open_from_vfs(vfs, manifest, 0u, &error)) return false;
+    if (!cb->open_from_vfs(vfs, manifest, 0u, &error)) {
+      shift::forzatech_render::record_render_session_event(SHIFT_MISSING_WORLD_ASSET, world_name, error);
+      return false;
+    }
     backend = std::move(cb);
   } else {
     auto ow = std::make_unique<world::OpenWorldBackend>();
-    if (!ow->open_from_vfs(vfs, manifest, fx, fz, rad, &error)) return false;
+    if (!ow->open_from_vfs(vfs, manifest, fx, fz, rad, &error)) {
+      shift::forzatech_render::record_render_session_event(SHIFT_MISSING_WORLD_ASSET, world_name, error);
+      return false;
+    }
     backend = std::move(ow);
   }
   active_route = 0;
@@ -101,17 +122,16 @@ bool ShiftRenderContext::open_world_internal(const std::string& world_name, doub
   sky_sample = sky_model->evaluate(12.5f);
   if ((is_showroom || is_circuit) && !backend->manifest().cubemap_vpath.empty()) {
     std::string cerr;
-    const std::string resolved_cm = shift::core::lower_ascii(backend->manifest().cubemap_vpath);
-    const std::string wlo = shift::core::lower_ascii(manifest.world_name);
-    const std::string rlo = shift::core::lower_ascii(manifest.ribbon_name);
-    const std::string rib_cm = (game_id != "fm4" && !wlo.empty() && !rlo.empty())
-                                   ? ("media/tracks/" + wlo + "/" + rlo + "/staticcarcubemap.xpr")
-                                   : std::string();
-    const std::string cm =
-        (!rib_cm.empty() && vfs.exists(rib_cm))
-            ? rib_cm
-            : (vfs.exists(resolved_cm) ? resolved_cm : std::string("media/tracks/staticcarcubemap.xpr"));
+    const std::string cm = resolve_circuit_cubemap(vfs, game_id, manifest, backend->manifest().cubemap_vpath);
     (void)scene->upload_environment_cubemap(vfs, cm, sky_sample, cerr);
+  }
+  if (auto* sr = scene->showroom()) {
+    bool dyn_cube = !backend->lighting().parsed || backend->lighting().dynamic_cubemap;
+    if (is_showroom && !is_circuit) {
+      const auto* st = carview::active_studio_interior_lighting();
+      dyn_cube = (st && st->parsed_xml) ? st->dynamic_cubemap : false;
+    }
+    sr->set_dynamic_cubemap_enabled(dyn_cube);
   }
   has_fm4_tod_lighting_override = false;
   if (const auto* rs =
@@ -211,6 +231,7 @@ SHIFT_RENDER_API int32_t shift_render_mount_content(ShiftRenderContext* ctx, con
   if (ctx->livery) ctx->livery->set_vfs(&ctx->vfs);
   ctx->content_mounted = true;
   if (auto* sr = ctx->scene->showroom()) {
+    carview::shadow_tree::set_tree_crown_cap_enabled(sr, ctx->title_id != SHIFT_TITLE_FH2);
     std::string cl_err;
     (void)carview::upload_carlights_from_vfs(*sr, ctx->vfs, cl_err);
     (void)carview::load_driver_assets_from_vfs(*sr, ctx->vfs);

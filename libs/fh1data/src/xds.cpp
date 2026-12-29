@@ -94,8 +94,8 @@ void bc1_palette(const uint8_t* block, bool allow_transparent, std::array<Texel,
   const bool four = c0 > c1 || !allow_transparent;
   for (int c = 0; c < 3; ++c) {
     const uint32_t a = palette[0][c], b = palette[1][c];
-    palette[2][c] = uint8_t(four ? (2 * a + b + 1) / 3 : (a + b + 1) / 2);
-    palette[3][c] = uint8_t(four ? (a + 2 * b + 1) / 3 : 0);
+    palette[2][c] = uint8_t(four ? (2 * a + b) / 3 : (a + b) / 2);
+    palette[3][c] = uint8_t(four ? (a + 2 * b) / 3 : 0);
   }
   palette[2][3] = 255;
   palette[3][3] = four ? 255 : 0;

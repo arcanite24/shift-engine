@@ -720,9 +720,9 @@ bool is_water_effect(std::string_view effect) {
   std::string up;
   up.reserve(effect.size());
   for (char c : effect) up.push_back(char(std::toupper(static_cast<unsigned char>(c))));
-  if (up.rfind("LAKE", 0) == 0 || up.find("_LAKE") != std::string::npos) return true;
-  if (up.find("RIVER") != std::string::npos || up.find("POND") != std::string::npos) return true;
-  if (up.find("WATER") != std::string::npos && up.find("WATERMARK") == std::string::npos) return true;
+  auto h = [&](const char* s) { return up.find(s) != std::string::npos; };
+  if (up.rfind("LAKE", 0) == 0 || up.rfind("SEA_", 0) == 0 || up.rfind("OCEAN", 0) == 0) return true;
+  if (h("_LAKE") || h("RIVER") || h("POND") || (h("WATER") && !h("WATERMARK"))) return true;
   return false;
 }
 

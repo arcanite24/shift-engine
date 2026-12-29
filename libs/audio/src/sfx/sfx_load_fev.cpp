@@ -89,6 +89,8 @@ int8_t find_ev_param(const FevEvent& ev, EvParam p) {
       return find_ev_param_any(ev, {"CombinedSlip"});
     case EvParam::kSpeed:
       return find_ev_param_any(ev, {"Speed", "CarSpeedMph", "CarSpeed", "VehicleSpeed"});
+    case EvParam::kTireVelocity:
+      return find_ev_param_any(ev, {"TireVelocity"});
     case EvParam::kTopSpeedPercent:
       return find_ev_param_any(ev, {"TopSpeedPercent"});
     case EvParam::kBoostCarWindAudio:
@@ -353,12 +355,14 @@ void SfxEngineOps::bind_vehicle_subsystems(SfxEngine& eng, const std::filesystem
   }
   FevProject tb_fev;
   if (load_fev(cars::mods::resolve(audio_dir / "cars/Turbos/Turbos.fev"), tb_fev, nullptr)) {
-    bind_event_loop(eng.turbo_events_[0], tb_fev, tb_fev.find_event("Turbos/Turbos/L1 Group/L1"), false, alloc,
-                    next_flange, max_flange);
-    bind_event_loop(eng.turbo_events_[1], tb_fev, tb_fev.find_event("Turbos/Turbos/L2 Group/L2"), false, alloc,
-                    next_flange, max_flange);
-    bind_event_loop(eng.turbo_events_[2], tb_fev, tb_fev.find_event("Turbos/Turbos/L3 Group/L3"), false, alloc,
-                    next_flange, max_flange);
+    static constexpr const char* kTbFh[3] = {"Turbos/Turbos/L1 Group/L1", "Turbos/Turbos/L2 Group/L2",
+                                             "Turbos/Turbos/L3 Group/L3"};
+    static constexpr const char* kTbFm3[3] = {"Turbos/Turbos/L1", "Turbos/Turbos/L2", "Turbos/Turbos/L3"};
+    for (int lvl = 0; lvl < 3; ++lvl) {
+      const FevEvent* ev = tb_fev.find_event(kTbFh[lvl]);
+      if (!ev) ev = tb_fev.find_event(kTbFm3[lvl]);
+      bind_event_loop(eng.turbo_events_[size_t(lvl)], tb_fev, ev, false, alloc, next_flange, max_flange);
+    }
   }
   FevProject sc_fev;
   if (load_fev(cars::mods::resolve(audio_dir / "cars/SuperChargers/SuperChargers.fev"), sc_fev, nullptr)) {
@@ -379,8 +383,9 @@ void SfxEngineOps::bind_vehicle_subsystems(SfxEngine& eng, const std::filesystem
         "EngineLFE/EngineLFE/EngineLFE_6cyl",  "EngineLFE/EngineLFE/EngineLFE_8cyl",
         "EngineLFE/EngineLFE/EngineLFE_10cyl", "EngineLFE/EngineLFE/EngineLFE_12cyl"};
     for (int i = 0; i < 6; ++i) {
-      bind_event_loop(eng.engine_lfe_events_[size_t(i)], lfe_fev, lfe_fev.find_event(kLfePaths[i]), false, alloc,
-                      next_flange, max_flange);
+      const FevEvent* ev = lfe_fev.find_event(kLfePaths[i]);
+      if (!ev && i == 0) ev = lfe_fev.find_event("EngineLFE/EngineLFE/EngineLFE_8cyl");
+      bind_event_loop(eng.engine_lfe_events_[size_t(i)], lfe_fev, ev, false, alloc, next_flange, max_flange);
     }
   }
   FevProject exh_fev;
@@ -416,6 +421,20 @@ void SfxEngineOps::load_core_vehicle_banks(const std::filesystem::path& audio_di
                  {SfxSoundId::kSurfaceLeavesOn, "Tires/Tires/SurfaceChanges/Leaves_On"},
                  {SfxSoundId::kSurfaceLeavesOff, "Tires/Tires/SurfaceChanges/Leaves_Off"}},
                 jobs);
+  if (!sfx_jobs_contain(jobs, SfxSoundId::kTireRollOnRoad)) {
+    add_batch_fev(audio_dir, "cars/Tires/Tires.fev",
+                  {{SfxSoundId::kTireRollOnRoad, "Tires/Tires/LOD1/Asphalt/LF"},
+                   {SfxSoundId::kTireSkidOnRoad, "Tires/Tires/LOD1/Asphalt/LF"},
+                   {SfxSoundId::kTireRollOffRoad, "Tires/Tires/LOD1/Gravel/LF"},
+                   {SfxSoundId::kTireSkidOffRoad, "Tires/Tires/LOD1/Gravel/LF"},
+                   {SfxSoundId::kTireRollGrass, "Tires/Tires/LOD1/Grass/LF"},
+                   {SfxSoundId::kTireSkidGrass, "Tires/Tires/LOD1/Grass/LF"},
+                   {SfxSoundId::kTireRollBrick, "Tires/Tires/LOD1/Brick/LF"},
+                   {SfxSoundId::kTireSkidBrick, "Tires/Tires/LOD1/Brick/LF"},
+                   {SfxSoundId::kTireRollTrackway, "Tires/Tires/LOD1/RumbleStrip/LF"},
+                   {SfxSoundId::kTireSkidTrackway, "Tires/Tires/LOD1/RumbleStrip/LF"}},
+                  jobs);
+  }
   add_batch_fev(audio_dir, "cars/Transmissions/Transmissions.fev",
                 {{SfxSoundId::kTransWhine, "Transmissions/Transmissions/L0"},
                  {SfxSoundId::kTransWhineL1, "Transmissions/Transmissions/L1"},
@@ -437,9 +456,16 @@ void SfxEngineOps::load_core_vehicle_banks(const std::filesystem::path& audio_di
       uint32_t sub = 0;
       if (sfx_resolve_event_sample(turbo_fev, ev_path, bank, sub)) jobs.push_back({id, bank, sub});
     };
-    add_turbo(SfxSoundId::kTurboSpool, "Turbos/Turbos/L1 Group/L1");
-    add_turbo(SfxSoundId::kTurboSpoolL2, "Turbos/Turbos/L2 Group/L2");
-    add_turbo(SfxSoundId::kTurboSpoolL3, "Turbos/Turbos/L3 Group/L3");
+    auto add_turbo_alt = [&](SfxSoundId id, std::string_view p1, std::string_view p2) {
+      std::filesystem::path bank;
+      uint32_t sub = 0;
+      if (sfx_resolve_event_sample(turbo_fev, p1, bank, sub) || sfx_resolve_event_sample(turbo_fev, p2, bank, sub)) {
+        jobs.push_back({id, bank, sub});
+      }
+    };
+    add_turbo_alt(SfxSoundId::kTurboSpool, "Turbos/Turbos/L1 Group/L1", "Turbos/Turbos/L1");
+    add_turbo_alt(SfxSoundId::kTurboSpoolL2, "Turbos/Turbos/L2 Group/L2", "Turbos/Turbos/L2");
+    add_turbo_alt(SfxSoundId::kTurboSpoolL3, "Turbos/Turbos/L3 Group/L3", "Turbos/Turbos/L3");
     for (int lvl = 1; lvl <= 3; ++lvl) {
       const std::string grp = "Turbos/Turbos/L" + std::to_string(lvl) + " Group/L" + std::to_string(lvl) + "_BlowOff_";
       for (int ch = 1; ch <= 5; ++ch) {
@@ -583,9 +609,10 @@ void SfxEngineOps::load_all_event_loops(SfxEngine& eng, const std::filesystem::p
   EventSlotAllocator alloc{{}, jobs};
   FevProject tires;
   if (load_fev(cars::mods::resolve(audio_dir / "cars/Tires/Tires.fev"), tires, nullptr)) {
-    static constexpr const char* kGroups[SfxEngine::kTyreGroups] = {"OnRoad", "OffRoad", "Grass", "Brick", "Trackway"};
-    static constexpr const char* kFm3Groups[SfxEngine::kTyreGroups] = {"Asphalt", "Gravel", "Grass", "Brick",
-                                                                       "RumbleStrip"};
+    static constexpr const char* kGroups[SfxEngine::kTyreGroups] = {"OnRoad", "OffRoad",  "Grass",
+                                                                    "Brick",  "Trackway", nullptr};
+    static constexpr const char* kFm3Groups[SfxEngine::kTyreGroups] = {"Asphalt", "Gravel",      "Grass",
+                                                                       "Brick",   "RumbleStrip", "Concrete"};
     static constexpr const char* kWheels[4] = {"LF", "RF", "LR", "RR"};
     static constexpr const char* kKinds[2] = {"Roll", "Skid"};
     for (int g = 0; g < SfxEngine::kTyreGroups; ++g) {
@@ -593,9 +620,11 @@ void SfxEngineOps::load_all_event_loops(SfxEngine& eng, const std::filesystem::p
       for (int w = 0; w < 4; ++w) {
         const FevEvent* fm3_ev = tires.find_event(std::string("Tires/Tires/LOD1/") + kFm3Groups[g] + "/" + kWheels[w]);
         for (int k = 0; k < 2; ++k) {
-          const std::string path = std::string("Tires/Tires/LOD1/") + kGroups[g] + "/" + kKinds[k] + "_" + kWheels[w];
-          const FevEvent* ev = tires.find_event(path);
-          if (!ev) ev = fm3_ev;
+          const FevEvent* ev =
+              kGroups[g]
+                  ? tires.find_event(std::string("Tires/Tires/LOD1/") + kGroups[g] + "/" + kKinds[k] + "_" + kWheels[w])
+                  : nullptr;
+          if (!ev && k == 0) ev = fm3_ev;
           bind_event_loop(eng.tyre_events_[size_t(g)][size_t(w)][size_t(k)], tires, ev, allow_spawns, alloc,
                           eng.next_flange_slot_, SfxEngine::kMaxFlangeStates);
         }
@@ -603,8 +632,8 @@ void SfxEngineOps::load_all_event_loops(SfxEngine& eng, const std::filesystem::p
       const FevEvent* fm3_l2 =
           tires.find_event((g == 1 || g == 2) ? "Tires/Tires/LOD2/SoftSurface" : "Tires/Tires/LOD2/HardSurface");
       for (int k = 0; k < 2; ++k) {
-        const FevEvent* l2ev = find_lod2_tyre_event(tires, kGroups[g], kKinds[k]);
-        if (!l2ev) l2ev = fm3_l2;
+        const FevEvent* l2ev = kGroups[g] ? find_lod2_tyre_event(tires, kGroups[g], kKinds[k]) : nullptr;
+        if (!l2ev && k == 0) l2ev = fm3_l2;
         if (l2ev) bind_tyre_lod2(eng.tyre_lod2_defs_[size_t(g)][size_t(k)], tires, l2ev, alloc);
       }
     }
@@ -637,10 +666,12 @@ void SfxEngineOps::load_all_event_loops(SfxEngine& eng, const std::filesystem::p
   if (load_fev(cars::mods::resolve(audio_dir / "collisions/Collisions.fev"), coll, nullptr)) {
     for (const auto& ev : coll.events) {
       const std::string low = shift::core::lower_ascii(ev.path);
-      const bool impact = low.size() > 10 &&
-                          (low.ends_with("/impact_3d") || low.ends_with("/impact_lfe") || low.ends_with("/whoosh_3d") ||
-                           low.find("whoosh") != std::string::npos || low.find("/ndg_") != std::string::npos ||
-                           low.find("debris") != std::string::npos || low.find("/smashables/") != std::string::npos);
+      const bool is_lfe =
+          low.ends_with("/impact_lfe") || (low.find("/impact_") != std::string::npos && low.ends_with("_lfe"));
+      const bool impact =
+          low.size() > 10 && (low.ends_with("/impact_3d") || is_lfe || low.ends_with("/whoosh_3d") ||
+                              low.find("whoosh") != std::string::npos || low.find("/ndg_") != std::string::npos ||
+                              low.find("debris") != std::string::npos || low.find("/smashables/") != std::string::npos);
       if (!impact || !ev.is_complex()) continue;
       ImpactEvent ie;
       if (!bind_impact_event(ie, coll, ev, alloc)) continue;

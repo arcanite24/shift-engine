@@ -22,6 +22,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "render/world_arena_swap_policy.h"
 #include "render/world_atomic_stage.h"
 #include "render/world_chunk_cache.h"
 #include "render/world_lights.h"
@@ -352,8 +353,7 @@ struct SceneHost::AsyncWorldState {
   WorldStreamTrace trace;
   world::WorldDemandPlanner demand_planner;
   std::shared_ptr<WorldRenderChunkCache> render_cache = std::make_shared<WorldRenderChunkCache>();
-  std::shared_ptr<const std::unordered_set<uint64_t>> live_draw_keys;
-  std::shared_ptr<const std::unordered_set<uint64_t>> pending_draw_keys;
+  std::shared_ptr<const std::unordered_set<uint64_t>> live_draw_keys, pending_draw_keys;
   uint64_t active_request_gen = 0;
   std::shared_ptr<std::atomic<bool>> cancel_flag = std::make_shared<std::atomic<bool>>(false);
   std::future<AsyncStreamResult> future;
@@ -364,10 +364,8 @@ struct SceneHost::AsyncWorldState {
   std::future<AsyncCollisionResult> collision_future;
   bool collision_in_flight = false;
   size_t pending_chunk_count = 0;
-  bool pending_glows = false;
-  bool has_pending_prebuilt_glows = false;
-  double pending_glow_ox = 0.0;
-  double pending_glow_oz = 0.0;
+  bool pending_glows = false, has_pending_prebuilt_glows = false;
+  double pending_glow_ox = 0.0, pending_glow_oz = 0.0;
   std::vector<world::WorldGlow> pending_prebuilt_glows;
   std::mutex dispose_mtx;
   std::condition_variable dispose_cv;
@@ -605,25 +603,26 @@ bool SceneHost::poll_async_world_stream(const drive::Ground*& out_ground, bool* 
     }
   }
   if (!async_world_->ready.has_value()) return pt.maybe_log(), any_update;
-  auto* trace = async_world_->ready->sample.get();
-  const bool stale = async_world_->ready->request_gen != async_world_->active_request_gen ||
-                     !async_world_->ready->backend ||
-                     !async_world_->ready->backend->can_commit_stream_snapshot(async_world_->ready->snapshot);
-  if (stale) {
+  const auto& rdy = *async_world_->ready;
+  auto* trace = rdy.sample.get();
+  const bool stale = rdy.request_gen != async_world_->active_request_gen || !rdy.backend ||
+                     !rdy.backend->can_commit_stream_snapshot(rdy.snapshot);
+  const bool partial_stub =
+      !stale && world_arena_swap::should_reject_partial_world_stub(
+                    async_world_->live_draw_keys ? async_world_->live_draw_keys->size() : 0u, world_chunk_count_,
+                    rdy.staged ? rdy.staged->draws.size() : 0u, rdy.chunk_count);
+  if (stale || partial_stub) {
     AsyncStreamResult discarded = std::move(*async_world_->ready);
     async_world_->ready.reset();
-    async_world_->trace.finish(std::move(discarded.sample), "stale_rejected");
-    async_world_->dispose_result(std::move(discarded));
-    return any_update;
+    async_world_->trace.finish(std::move(discarded.sample), partial_stub ? "partial_stub_rejected" : "stale_rejected");
+    return async_world_->dispose_result(std::move(discarded)), any_update;
   }
   if (primary_->has_pending_world()) {
-    if (trace) ++trace->gpu_blocked_frames;
-    return any_update;
+    return (trace ? ++trace->gpu_blocked_frames : 0u), any_update;
   }
   const size_t queued = primary_->deferred_upload_queue_size();
   if (should_wait_for_stream_textures(primary_.get(), *async_world_->ready, world_origin_x_, world_origin_z_)) {
-    if (trace) ++trace->texture_blocked_frames;
-    return any_update;
+    return (trace ? ++trace->texture_blocked_frames : 0u), any_update;
   }
   if (trace) trace->submit = WorldStreamSample::Clock::now(), trace->queue_submit = queued;
   AsyncStreamResult res = std::move(*async_world_->ready);

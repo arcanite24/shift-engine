@@ -109,8 +109,9 @@ void test_fm3_rmb_layouts_and_materials() {
              l_barr_lm.tangent == 24,
          "UI_BARR_SHAD_DIFF_SPEC_NORM_2 32B layout");
 
+  // Retail ui_barr_shad_diff_spec_norm_ovrly_nolm_2.fxobj VS: TEXCOORD1@16, TEXCOORD0@20, COLOR0@24, TANGENT0@28.
   const auto l_barr_ovly = fh1::rmb_vertex_layout("UI_BARR_SHAD_DIFF_SPEC_NORM_OVRLY_NOLM_2", 36u);
-  expect(l_barr_ovly.known && l_barr_ovly.texcoord[0] == 16 && l_barr_ovly.texcoord[1] == 20 &&
+  expect(l_barr_ovly.known && l_barr_ovly.texcoord[0] == 20 && l_barr_ovly.texcoord[1] == 16 &&
              l_barr_ovly.colour == 24 && l_barr_ovly.tangent == 28,
          "UI_BARR_SHAD_DIFF_SPEC_NORM_OVRLY_NOLM_2 36B layout");
 

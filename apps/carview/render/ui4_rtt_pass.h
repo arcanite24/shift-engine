@@ -2,6 +2,7 @@
 
 #include <volk.h>
 
+#include <array>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -40,8 +41,12 @@ class Ui4RttPass {
   void init(VkDevice device, VmaAllocator_T* allocator, VkFormat stencil_format);
   void shutdown();
 
+  static constexpr uint32_t kRetireSlots = 9u;
+
   // Acquires or resizes a pooled offscreen RGBA8 (+ stencil) RTT target.
-  Ui4RttTarget* acquire(uint32_t group_id, uint32_t width, uint32_t height, std::string* error = nullptr);
+  Ui4RttTarget* acquire(uint32_t group_id, uint32_t width, uint32_t height, std::string* error = nullptr,
+                        uint32_t retire_slot = 0u);
+  void drain_retired(uint32_t slot);
   const Ui4RttTarget* find(uint32_t group_id) const;
 
   // Transitions an RTT target into COLOR_ATTACHMENT_OPTIMAL and begins dynamic rendering.
@@ -59,6 +64,7 @@ class Ui4RttPass {
   VmaAllocator_T* allocator_ = nullptr;
   VkFormat stencil_format_ = VK_FORMAT_UNDEFINED;
   std::vector<Ui4RttTarget> targets_;
+  std::array<std::vector<Ui4RttTarget>, kRetireSlots> retired_;
 };
 
 }  // namespace carview

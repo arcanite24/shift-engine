@@ -69,7 +69,9 @@ class AsyncCarStreamer {
     }
     std::lock_guard<std::mutex> lk(mu_);
     queued_or_done_.clear();
+    in_flight_.clear();
     ready_.clear();
+    ++generation_;
     vfs_ = nullptr;
     catalog_ = nullptr;
     renderer_ = nullptr;
@@ -86,13 +88,36 @@ class AsyncCarStreamer {
     std::lock_guard<std::mutex> lk(mu_);
     if (stopping_ || !vfs_ || !catalog_) return;
     if (!queued_or_done_.insert(key).second) return;
-    Job job{key, media_name, prefer_slod, for_player, upgrade_flags};
+    Job job{key, media_name, prefer_slod, for_player, upgrade_flags, generation_};
     if (for_player) {
       queue_.push_front(std::move(job));
     } else {
       queue_.push_back(std::move(job));
     }
     cv_.notify_one();
+  }
+
+  void forget(const std::string& key) {
+    if (key.empty()) return;
+    std::lock_guard<std::mutex> lk(mu_);
+    queue_.erase(std::remove_if(queue_.begin(), queue_.end(), [&](const Job& j) { return j.key == key; }),
+                 queue_.end());
+    ready_.erase(std::remove_if(ready_.begin(), ready_.end(), [&](const ReadyCarBake& r) { return r.key == key; }),
+                 ready_.end());
+    if (in_flight_.count(key) == 0u) queued_or_done_.erase(key);
+  }
+
+  void forget_all() {
+    std::lock_guard<std::mutex> lk(mu_);
+    ++generation_;
+    queue_.clear();
+    ready_.clear();
+    queued_or_done_.clear();
+  }
+
+  bool is_tracked(const std::string& key) {
+    std::lock_guard<std::mutex> lk(mu_);
+    return queued_or_done_.count(key) != 0u;
   }
 
   bool try_pop_ready(ReadyCarBake& out) {
@@ -110,6 +135,7 @@ class AsyncCarStreamer {
     bool prefer_slod = false;
     bool for_player = false;
     uint8_t upgrade_flags = 0u;
+    uint64_t generation = 0u;
   };
 
   static bool compute_prefer_lod1(const carview::Renderer* renderer) {
@@ -132,6 +158,7 @@ class AsyncCarStreamer {
         if (stopping_) return;
         job = std::move(queue_.front());
         queue_.pop_front();
+        in_flight_.insert(job.key);
         vfs = vfs_;
         catalog = catalog_;
         renderer = renderer_;
@@ -179,7 +206,8 @@ class AsyncCarStreamer {
         }
       }
       std::lock_guard<std::mutex> lk(mu_);
-      if (!stopping_) {
+      in_flight_.erase(job.key);
+      if (!stopping_ && job.generation == generation_) {
         if (res.for_player) {
           ready_.push_front(std::move(res));
         } else {
@@ -202,6 +230,8 @@ class AsyncCarStreamer {
   std::deque<Job> queue_;
   std::deque<ReadyCarBake> ready_;
   std::unordered_set<std::string> queued_or_done_;
+  std::unordered_set<std::string> in_flight_;
+  uint64_t generation_ = 0u;
 };
 
 }  // namespace shift::forzatech_render

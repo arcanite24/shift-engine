@@ -24,7 +24,7 @@ extern "C" {
 #define SHIFT_AUDIO_API
 #endif
 
-#define SHIFT_FORZATECH_AUDIO_ABI_VERSION 7u
+#define SHIFT_FORZATECH_AUDIO_ABI_VERSION 10u
 #define SHIFT_AUDIO_MAX_EXTRA_ROOTS 8u
 #define SHIFT_AUDIO_CATEGORY_COUNT 22u
 #define SHIFT_AUDIO_GROUP_COUNT 10u
@@ -102,6 +102,9 @@ typedef struct ShiftAudioVehicleFrame {
   float camera_forward[3];
   uint8_t has_camera_pose;
   uint8_t reserved_cam[3];
+  float engine_torque;  // Normalized guest engine torque [-1..1] when has_engine_torque != 0 (ABI v8+).
+  uint8_t has_engine_torque;
+  uint8_t reserved_v8[3];
 } ShiftAudioVehicleFrame;
 
 typedef struct ShiftAudioShowcaseState {
@@ -188,6 +191,12 @@ SHIFT_AUDIO_API void shift_audio_set_bus_gains(ShiftAudioContext* ctx, float eng
 SHIFT_AUDIO_API void shift_audio_set_full_dynamic_range(ShiftAudioContext* ctx, uint8_t on);
 SHIFT_AUDIO_API void shift_audio_radio_press(ShiftAudioContext* ctx, int32_t dir);
 SHIFT_AUDIO_API void shift_audio_radio_select(ShiftAudioContext* ctx, int32_t station, uint8_t user_change);
+// Guest-authoritative deterministic radio/soundtrack track lock + seek (ABI v9+).
+// Matches `track_key` case-insensitively against loaded station playlist / .lst / .xma stems
+// (or `fmodname` / `title`), falling back to `track_index >= 0` when unresolved or empty.
+// Returns 0 on success (including station-off), negative on invalid ctx/station/track.
+SHIFT_AUDIO_API int32_t shift_audio_radio_select_track(ShiftAudioContext* ctx, int32_t station, const char* track_key,
+                                                       int32_t track_index, uint32_t position_ms, uint8_t user_change);
 SHIFT_AUDIO_API void shift_audio_set_radio_off(ShiftAudioContext* ctx, uint8_t off);
 SHIFT_AUDIO_API void shift_audio_trigger_ui(ShiftAudioContext* ctx, uint32_t cue);
 SHIFT_AUDIO_API void shift_audio_play_ui_event(ShiftAudioContext* ctx, const char* play_name, const char* scene,
@@ -221,6 +230,8 @@ SHIFT_AUDIO_API void shift_audio_set_ambience_state(ShiftAudioContext* ctx, floa
                                                     float camera_type, float crowd_excitement);
 SHIFT_AUDIO_API void shift_audio_push_showcase(ShiftAudioContext* ctx, const ShiftAudioShowcaseState* showcase);
 SHIFT_AUDIO_API void shift_audio_trigger_firework(ShiftAudioContext* ctx, float dist_m, float pan_lr, float gain);
+SHIFT_AUDIO_API void shift_audio_set_pa_emitter(ShiftAudioContext* ctx, uint8_t active, const float pos[3],
+                                                float min_dist, float max_dist);
 
 // Lock-free synchronous stereo 48 kHz float32 PCM pull (interleaved L, R).
 // Returns number of stereo frames written (0 if engine not yet open/ready).
@@ -230,3 +241,5 @@ SHIFT_AUDIO_API int32_t shift_audio_get_stats(ShiftAudioContext* ctx, ShiftAudio
 #ifdef __cplusplus
 }
 #endif
+
+#include "shift/forzatech_audio_session_api.h"

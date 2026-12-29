@@ -6,9 +6,56 @@
 
 #include "borrowed_gpu_timing.h"
 #include "forzatech_context_internal.h"
+#include "forzatech_session_ledger.h"
+#include "render/ui4_ff_executor.h"
 #include "shift/catalog/racing_catalog.h"
+#include "shift/core/session_ledger.h"
 #include "shift/core/string_utils.h"
 #include "showroom.h"
+
+namespace shift::forzatech_render {
+
+void record_render_frame_session_fallbacks(const ShiftRenderContext& ctx, const ShiftFrameDesc& frame) {
+  auto& ledger = shift::core::render_session_ledger();
+  if (!ledger.enabled()) return;
+
+  int32_t player_car_id = 0;
+  if (frame.cars && frame.car_count > 0u) player_car_id = frame.cars[0].car_id;
+  ledger.set_frame_context(frame.frame_seq, ctx.last_world_pos.data(), player_car_id);
+
+  if (const auto* sr = ctx.scene ? ctx.scene->showroom() : nullptr) {
+    const auto ws = sr->world_draw_stats();
+    if (ws.white > 0u) {
+      char buf[64];
+      std::snprintf(buf, sizeof(buf), "placeholder_white_draws=%zu", ws.white);
+      ledger.record(SHIFT_MISSING_TEXTURE, "world:placeholder_white", buf, frame.frame_seq, ctx.last_world_pos.data(),
+                    player_car_id);
+    }
+    if (ws.layer_fallback > 0u) {
+      char buf[64];
+      std::snprintf(buf, sizeof(buf), "layer_fallback_draws=%zu", ws.layer_fallback);
+      ledger.record(SHIFT_MISSING_MATERIAL_FALLBACK, "world:layer_fallback", buf, frame.frame_seq,
+                    ctx.last_world_pos.data(), player_car_id);
+    }
+  }
+
+  for (const auto& eff : ctx.world_life.particle_unresolved_names()) {
+    ledger.record(SHIFT_MISSING_PARTICLE_PROP, eff, "unresolved_particle_effect", frame.frame_seq,
+                  ctx.last_world_pos.data(), player_car_id);
+  }
+
+  if (ctx.ui4_ff_executor) {
+    const auto& ustats = ctx.ui4_ff_executor->last_stats();
+    if (ustats.unresolved_fonts > 0u) {
+      char buf[64];
+      std::snprintf(buf, sizeof(buf), "unresolved_fonts=%u", ustats.unresolved_fonts);
+      ledger.record(SHIFT_MISSING_UI4_TEXTURE, "ui4:unresolved_font", buf, frame.frame_seq, ctx.last_world_pos.data(),
+                    player_car_id);
+    }
+  }
+}
+
+}  // namespace shift::forzatech_render
 
 extern "C" {
 

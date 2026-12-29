@@ -72,9 +72,19 @@ void Ui4RttPass::destroy_target(Ui4RttTarget& t) {
   t.stencil_layout = VK_IMAGE_LAYOUT_UNDEFINED;
 }
 
+void Ui4RttPass::drain_retired(uint32_t slot) {
+  auto& q = retired_[slot % kRetireSlots];
+  for (auto& t : q) destroy_target(t);
+  q.clear();
+}
+
 void Ui4RttPass::shutdown() {
   for (auto& t : targets_) destroy_target(t);
   targets_.clear();
+  for (auto& q : retired_) {
+    for (auto& t : q) destroy_target(t);
+    q.clear();
+  }
   device_ = VK_NULL_HANDLE;
   allocator_ = nullptr;
 }
@@ -86,7 +96,8 @@ const Ui4RttTarget* Ui4RttPass::find(uint32_t group_id) const {
   return nullptr;
 }
 
-Ui4RttTarget* Ui4RttPass::acquire(uint32_t group_id, uint32_t width, uint32_t height, std::string* error) {
+Ui4RttTarget* Ui4RttPass::acquire(uint32_t group_id, uint32_t width, uint32_t height, std::string* error,
+                                  uint32_t retire_slot) {
   if (!device_ || !allocator_ || width == 0u || height == 0u) {
     if (error) *error = "Ui4RttPass not initialized or zero extent";
     return nullptr;
@@ -94,7 +105,17 @@ Ui4RttTarget* Ui4RttPass::acquire(uint32_t group_id, uint32_t width, uint32_t he
   for (auto& t : targets_) {
     if (t.group_id == group_id) {
       if (t.width == width && t.height == height && t.color_image != VK_NULL_HANDLE) return &t;
-      destroy_target(t);
+      if (t.color_image || t.color_view || t.stencil_image || t.stencil_view) {
+        retired_[retire_slot % kRetireSlots].push_back(t);
+        t.color_image = VK_NULL_HANDLE;
+        t.color_view = VK_NULL_HANDLE;
+        t.color_alloc = nullptr;
+        t.color_layout = VK_IMAGE_LAYOUT_UNDEFINED;
+        t.stencil_image = VK_NULL_HANDLE;
+        t.stencil_view = VK_NULL_HANDLE;
+        t.stencil_alloc = nullptr;
+        t.stencil_layout = VK_IMAGE_LAYOUT_UNDEFINED;
+      }
       t.width = width;
       t.height = height;
       t.color_format = VK_FORMAT_R8G8B8A8_UNORM;

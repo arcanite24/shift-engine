@@ -4,22 +4,19 @@
 #include "world/vfx_vfs_loader.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cmath>
 #include <cstdlib>
 #include <fstream>
 #include <mutex>
 #include <sstream>
-
 #include "fh1data/archive.h"
 #include "world/world.h"
-
 namespace world {
 namespace {
-
 constexpr float kPi = 3.14159265358979323846f;
 constexpr float kDegToRad = kPi / 180.0f;
-
 std::string to_lower(std::string_view s) {
   std::string out(s);
   for (char& c : out) c = char(std::tolower(static_cast<unsigned char>(c)));
@@ -486,7 +483,6 @@ std::vector<std::string> expand_composite_effect(const void* lib_owner, std::str
 }
 
 namespace {
-
 struct Tu4EffectsOverlay {
   std::unique_ptr<fh1::Archive> zip;
   std::unordered_map<std::string, std::string> xds_members;
@@ -529,17 +525,24 @@ std::filesystem::path find_tu4_media_zip(const std::filesystem::path& media_dir,
 
 }  // namespace
 
-ParticleLibrary::ParticleLibrary() = default;
+void ParticleLibrary::bump_generation() {
+  static std::atomic<uint64_t> next_gen{1u};
+  generation_ = next_gen.fetch_add(1u, std::memory_order_relaxed);
+}
+ParticleLibrary::ParticleLibrary() {
+  bump_generation();
+}
 ParticleLibrary::~ParticleLibrary() {
+  generation_ = 0u;
   clear_vfs_particle_source(this);
   std::lock_guard<std::mutex> lk(g_tu4_overlay_mutex);
   g_tu4_overlays.erase(this);
 }
-
 bool ParticleLibrary::load(const std::filesystem::path& media_dir, const std::filesystem::path& world_dir,
                            std::string* error) {
   clear_vfs_particle_source(this);
   effects_.clear(), xds_members_.clear(), smashable_effects_.clear(), world_emitters_.clear();
+  bump_generation();
   backfire_config_ = BackfireTimerConfig{}, rally_world_ = is_rally_world_dir(world_dir);
   {
     std::lock_guard<std::mutex> lk(g_tu4_overlay_mutex);
@@ -647,9 +650,7 @@ bool ParticleLibrary::load(const std::filesystem::path& media_dir, const std::fi
   }
 
   const auto bf_path = media_dir / "audio" / "BackfireTimerConfig.xml";
-  if (std::filesystem::exists(bf_path)) {
-    parse_backfire_timer_config_xml(read_text_file(bf_path), backfire_config_);
-  }
+  if (std::filesystem::exists(bf_path)) parse_backfire_timer_config_xml(read_text_file(bf_path), backfire_config_);
   return !effects_.empty();
 }
 
@@ -660,12 +661,10 @@ std::vector<std::string> ParticleLibrary::xds_names() const {
   std::sort(names.begin(), names.end());
   return names;
 }
-
 const ParticleEffectDef* ParticleLibrary::find_effect(std::string_view name) const {
   const auto it = effects_.find(to_lower(name));
   return it == effects_.end() ? nullptr : &it->second;
 }
-
 std::string ParticleLibrary::smashable_effect_for(std::string_view stem) const {
   const auto it = smashable_effects_.find(to_lower(stem));
   return it == smashable_effects_.end() ? std::string{} : it->second;
@@ -704,6 +703,7 @@ void ParticleLibrary::add_effect(ParticleEffectDef def) {
   const std::string k = to_lower(def.name);
   def.name = k;
   effects_[k] = std::move(def);
+  bump_generation();
 }
 
 namespace {

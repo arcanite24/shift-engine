@@ -122,7 +122,11 @@ bool write_store_zip(const std::filesystem::path& path,
 }
 
 void test_abi_v24_and_title_profiles() {
-  static_assert(SHIFT_FORZATECH_RENDER_ABI_VERSION == 26u, "Render ABI must be v26");
+  static_assert(SHIFT_FORZATECH_RENDER_ABI_VERSION == 29u, "Render ABI must be v29");
+  static_assert(SHIFT_UI4_STREAM_ABI_VERSION == 1u, "UI4 fixed-function command stream ABI must be v1");
+  static_assert(sizeof(ShiftWorldMarkerState) >= 32u, "ShiftWorldMarkerState must carry double pos[3] + metadata");
+  static_assert(sizeof(ShiftUi4FixedFuncCommandStream) >= 32u,
+                "ShiftUi4FixedFuncCommandStream must expose full ABI v1 header");
   static_assert(SHIFT_FRAME_FLAG_AUTH_DIGITAL_GAUGES == (1u << 7), "Digital gauge flag bit");
   static_assert(SHIFT_TITLE_AUTO == 0 && SHIFT_TITLE_FH1 == 1 && SHIFT_TITLE_FH2 == 2 && SHIFT_TITLE_FM3 == 3 &&
                     SHIFT_TITLE_FM4 == 4,
@@ -591,6 +595,146 @@ void test_fm4_vfs_tu_and_porsche_mount() {
   fs::remove_all(tmp, ec);
 }
 
+void test_fh2_r345_exposure_and_shader_contracts() {
+  // 1. FH2 TrackSettings.xml bumper & hood adaptive exposure parsing + camera_mode selection + NC.
+  const std::string xml =
+      "<TrackSettings>"
+      "<ToneMapAdaptiveExposure Key_ExtraDark=\"0\" Key_Dark=\"4\" Key_Light=\"13\" Key_ExtraLight=\"65\" "
+      "Exp_ExtraDark=\"1.30\" Exp_Dark=\"0.437\" Exp_Light=\"0.001\" Exp_ExtraLight=\"-0.80\"/>"
+      "<ToneMapHighBumperExposure Key_ExtraDark=\"0\" Key_Dark=\"10\" Key_Light=\"22\" Key_ExtraLight=\"65\" "
+      "Exp_ExtraDark=\"1.30\" Exp_Dark=\"1.00\" Exp_Light=\"0.101\" Exp_ExtraLight=\"-0.80\"/>"
+      "<ToneMapHoodExposure Key_ExtraDark=\"0\" Key_Dark=\"7\" Key_Light=\"16\" Key_ExtraLight=\"65\" "
+      "Exp_ExtraDark=\"1.30\" Exp_Dark=\"1.00\" Exp_Light=\"0.100\" Exp_ExtraLight=\"-0.80\"/>"
+      "</TrackSettings>";
+  world::TrackPostConfig cfg{};
+  check(cfg.load_xml(xml) && cfg.has_bumper_exposure && cfg.has_hood_exposure &&
+            std::fabs(cfg.bumper_keys[1] - 10.0f) < 1e-4f && std::fabs(cfg.bumper_ev[1] - 1.0f) < 1e-4f &&
+            std::fabs(cfg.hood_keys[1] - 7.0f) < 1e-4f && std::fabs(cfg.hood_ev[2] - 0.10f) < 1e-4f,
+        "FH2-R5: TrackPostConfig parses ToneMapHighBumperExposure & ToneMapHoodExposure");
+
+  // Negative control: XML without bumper/hood tags leaves has_* flags false.
+  world::TrackPostConfig cfg_nc{};
+  check(cfg_nc.load_xml("<TrackSettings><ToneMapAdaptiveExposure Key_Dark=\"4\" Exp_Dark=\"0.4\"/></TrackSettings>") &&
+            !cfg_nc.has_bumper_exposure && !cfg_nc.has_hood_exposure,
+        "FH2-R5 NC: TrackPostConfig without bumper/hood tags leaves has_bumper_exposure/has_hood_exposure false");
+
+  // 2. Static source-of-truth contract checks for Wave P1-B (#416 SLOD, FH2-R3 mirrors/nav/hands, R4 backfire/diffuser,
+  // R5 clouds/fireflies/SH).
+  auto read_src = [](const char* rel) -> std::string {
+    std::ifstream in(std::filesystem::path(SHIFT_SOURCE_DIR) / rel);
+    return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  };
+  const std::string sh_frag = read_src("apps/carview/shaders/showroom_frag.glsl");
+  check(
+      sh_frag.find("kAllowFullSpecial && (flags & kFlagMirror) != 0u") != std::string::npos &&
+          sh_frag.find("kCarPassMode == 0 && (flags & kFlagMirror)") == std::string::npos &&
+          sh_frag.find("submat == 16u") != std::string::npos &&
+          sh_frag.find("mix(0.95, 1.0, lit)") != std::string::npos,
+      "FH2-R3: showroom_frag dispatches mirrors via kAllowFullSpecial and applies 0.95 floor on submat 16 nav screen");
+  const std::string rim_glsl = read_src("apps/carview/shaders/car_families/car_rim_tyre_family.glsl");
+  check(rim_glsl.find("s.base *= 0.24") == std::string::npos,
+        "FH2-R4: car_rim_tyre_family removes unverified 0.24 crush on submat 28 diffuser");
+  const std::string fol_glsl = read_src("apps/carview/shaders/world_families/world_foliage_family.glsl");
+  check(fol_glsl.find("texture(headlight_cookie, buv)") != std::string::npos &&
+            fol_glsl.find("near_fade") != std::string::npos && fol_glsl.find("vec3(4.0)") != std::string::npos,
+        "FH2-R5: world_foliage_family projects headlight_cookie + near_fade + clamp(4.0) to stop midnight fireflies");
+  const std::string sky_glsl = read_src("apps/carview/shaders/sky.frag");
+  check(sky_glsl.find("far_horiz_pow") != std::string::npos &&
+            sky_glsl.find("sky.far_thin.w * 0.03") == std::string::npos,
+        "FH2-R5: sky.frag applies FarCloudAlphaPower to horizon falloff instead of density*0.03");
+  const std::string tr_glsl = read_src("apps/carview/shaders/world_families/world_terrain_road_family.glsl");
+  check(tr_glsl.find("mix(0.20, 1.0, shade)") != std::string::npos &&
+            tr_glsl.find("sun_col * (0.10 * drv_sh)") != std::string::npos &&
+            tr_glsl.find("drv_l0 * (0.23 * mix(1.0, 0.45, night_amb_w))") != std::string::npos &&
+            tr_glsl.find("4.0 * 0.23") == std::string::npos,
+        "FH2-R3c: DriverHands/DiffNormSpec uses exact c115=(0.20, 40.0, 0.23, 0.10) without spurious 4x/2.5x boost");
+  const std::string car_br = read_src("libs/forzatech_render/src/forzatech_car_bridge.cpp");
+  check(car_br.find("kMaxCachedSlodCarKeys = 12u") != std::string::npos &&
+            car_br.find("active_car_keys_this_frame") != std::string::npos,
+        "#416: SLOD cache cap >= 12 and active-frame eviction guard present");
+  const std::string pr_cpp = read_src("libs/forzatech_render/src/forzatech_particle_reconcile.cpp");
+  const std::string wl_cpp = read_src("libs/forzatech_render/src/forzatech_world_life.cpp");
+  check(pr_cpp.find("-double(player_exhaust_tips[ti][2])") == std::string::npos &&
+            wl_cpp.find("-double(tips[ti][2])") == std::string::npos,
+        "FH2-R4: backfire exhaust tip transforms preserve body-frame +Z/-Z without erroneous negation");
+  const std::string ctx_cpp = read_src("libs/forzatech_render/src/forzatech_render_context.cpp");
+  check(ctx_cpp.find("if (!tod_state.has_auth_sh_l1)") != std::string::npos,
+        "FH2-R5: sh_scenarios does not overwrite guest auth_sh_l1");
+  check(ctx_cpp.find("shift_render_submit_ui4_stream") != std::string::npos &&
+            ctx_cpp.find("SHIFT_UI4_STREAM_ABI_VERSION") != std::string::npos,
+        "ABI v27: shift_render_submit_ui4_stream validates SHIFT_UI4_STREAM_ABI_VERSION");
+
+  // ABI v27 struct wiring: ShiftFrameDesc carries world_markers + ShiftUi4FixedFuncCommandStream fields.
+  ShiftWorldMarkerState wm{};
+  wm.pos[0] = -4254.51;
+  wm.pos[1] = 67.83;
+  wm.pos[2] = -1727.37;
+  wm.color_rgba = 0xE5336AFFu;
+  wm.stem_height_m = 42.0f;
+  wm.kind = 1u;
+  wm.is_active = 1u;
+  ShiftFrameDesc fd{};
+  fd.world_marker_count = 1u;
+  fd.world_markers = &wm;
+  check(fd.world_marker_count == 1u && fd.world_markers->kind == 1u && fd.world_markers->stem_height_m == 42.0f,
+        "ABI v27: ShiftFrameDesc binds ShiftWorldMarkerState list");
+
+  ShiftUi4FixedFuncCommandStream ui4{};
+  ui4.abi_version = SHIFT_UI4_STREAM_ABI_VERSION;
+  ui4.canvas_width = 1280u;
+  ui4.canvas_height = 720u;
+  check(ui4.abi_version == 1u && ui4.canvas_width == 1280u && SHIFT_UI4_CMD_DRAW_FF_MESH == 3,
+        "ABI v27: ShiftUi4FixedFuncCommandStream exposes exact Wave P2-0 ABI fields and opcodes");
+}
+
+void test_fm3_r3c_and_wave_p23_contracts() {
+  auto read_src = [](const char* rel) -> std::string {
+    std::ifstream f(std::filesystem::path(SHIFT_SOURCE_DIR) / rel);
+    std::ostringstream ss;
+    ss << f.rdbuf();
+    return ss.str();
+  };
+  const std::string ctx_cpp = read_src("libs/forzatech_render/src/forzatech_render_context.cpp");
+  // FM3-R3c: apply_circuit_guest_auth_lighting preserves TrackSettings SHDir=(0.80,0.80,0.80) in car_sun_color
+  // and apply_circuit_filmic_post maps LightCurveWhitePoint (275->1.0784, 296.6->1.1631) into ps.white.
+  ShiftAuthLightingState auth{};
+  auth.valid = 1u;
+  auth.sun_dir[1] = 1.0f;
+  auth.sun_color[0] = auth.sun_color[1] = auth.sun_color[2] = 1.0f;
+  auth.fog_consts[0] = 50.0f;
+  auth.fog_consts[1] = 0.001f;
+  auth.fog_consts[3] = 0.5f;
+  world::SkyLightingSample sky{};
+  sky.sun_direction = {0.0f, 1.0f, 0.0f};
+  world::CircuitTrackLighting ui_tl{};
+  ui_tl.parsed = true;
+  ui_tl.sh_dir_rgb = {0.80f, 0.80f, 0.80f};
+  ui_tl.tone_map_white_point = 275.0f;
+  world::TodState tod_with_tl{}, tod_no_tl{};
+  check(shift::forzatech_render::apply_circuit_guest_auth_lighting(auth, sky, &ui_tl, tod_with_tl) &&
+            std::fabs(tod_with_tl.car_sun_color[0] - 0.80f) < 1e-4f &&
+            std::fabs(tod_with_tl.sun_color[0] - 1.0f) < 1e-4f,
+        "FM3-R3c: circuit guest auth preserves TrackSettings SHDir=(0.80) for car_sun_color");
+  check(shift::forzatech_render::apply_circuit_guest_auth_lighting(auth, sky, nullptr, tod_no_tl) &&
+            std::fabs(tod_no_tl.car_sun_color[0] - 1.0f) < 1e-4f,
+        "NC-FM3-R3c: circuit guest auth without TrackSettings falls back to guest sun_color=(1.0)");
+  const std::string ps_h = read_src("libs/forzatech_render/src/forzatech_post_sync.h");
+  check(ps_h.find("tl.tone_map_white_point") != std::string::npos &&
+            ps_h.find("ps.white = std::clamp(wp_light / 255.0f") != std::string::npos,
+        "FM3-R3c/R3e: apply_circuit_filmic_post maps LightCurveWhitePoint/255 into ps.white for FM3 gamma-space");
+
+  // Wave P2-3: direct GPU VkImageView binding for FM3 512x288 DigitalGaugeTexture -> submat==16u + custom bridge.
+  const std::string dg_cpp = read_src("apps/carview/render/showroom_digital_gauge.cpp");
+  const std::string shv_cpp = read_src("apps/carview/render/scene_host_visual.cpp");
+  const std::string p23_cpp = read_src("libs/forzatech_render/src/forzatech_ui4_custom_bridge.cpp");
+  check(dg_cpp.find("set_digital_gauge_external_view") != std::string::npos &&
+            shv_cpp.find("clear_cockpit_gauge_3d()") != std::string::npos &&
+            ctx_cpp.find("last_digital_gauge_rtt_id()") != std::string::npos &&
+            p23_cpp.find("apply_ui4_movie_color_grade") != std::string::npos &&
+            p23_cpp.find("snap_ui4_map_vp_dim") != std::string::npos,
+        "Wave P2-3: direct FM3 512x288 DigitalGaugeTexture -> submat==16u binding + Map/Movie/Present custom bridge");
+}
+
 }  // namespace
 
 int main() {
@@ -602,6 +746,8 @@ int main() {
   test_wave2_shader_and_cockpit_contracts();
   test_fm4_abi_v26_manifest_and_lighting();
   test_fm4_vfs_tu_and_porsche_mount();
+  test_fh2_r345_exposure_and_shader_contracts();
+  test_fm3_r3c_and_wave_p23_contracts();
   if (g_fail == 0) {
     std::printf("forzatech_render_multititle_tests: ALL PASSED\n");
     return 0;

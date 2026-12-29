@@ -1,4 +1,7 @@
+#include "render/weather_state.h"
+#include "render/world_lights.h"
 #include "showroom_internal.h"
+#include "world/open_world_async_streamer.h"
 
 #include <algorithm>
 #include <cmath>
@@ -229,6 +232,61 @@ void Showroom::apply_tod_to_frame() {
     std::memset(frame_.fm3_road_spec2, 0, sizeof(frame_.fm3_road_spec2));
     std::memset(frame_.fm3_sky_params, 0, sizeof(frame_.fm3_sky_params));
   }
+  if (!t.fog_linear_mode && t.switch_on_lights > 0.01f) {
+    const float tx = world_transform_[12], ty = world_transform_[13], tz = world_transform_[14];
+    const double car_gx =
+        world_origin_[0] - double(world_transform_[0] * tx + world_transform_[1] * ty + world_transform_[2] * tz);
+    const double car_gz =
+        world_origin_[1] - double(world_transform_[8] * tx + world_transform_[9] * ty + world_transform_[10] * tz);
+    const auto lm = world::sample_streamed_world_lightmap_rgb(car_gx, car_gz);
+    const float gain = 0.45f * std::clamp(t.switch_on_lights, 0.0f, 1.0f);
+    frame_.car_lightmap_color[0] = lm[0] * gain;
+    frame_.car_lightmap_color[1] = lm[1] * gain;
+    frame_.car_lightmap_color[2] = lm[2] * gain;
+    frame_.car_lightmap_color[3] = (lm[0] > 1e-4f || lm[1] > 1e-4f || lm[2] > 1e-4f) ? 1.0f : 0.0f;
+  } else {
+    std::memset(frame_.car_lightmap_color, 0, sizeof(frame_.car_lightmap_color));
+  }
+}
+
+void append_pgeo_shaft_sprites(std::span<const world::WorldGlow> world_glows, const float world_xform[16],
+                               const float eye_render[3], float night_factor, float max_dist,
+                               WorldGlowSpritePod* out_sprites, uint32_t& count, uint32_t max_sprites) {
+  if (!out_sprites || night_factor <= 0.14f || count >= max_sprites) return;
+  const float fade_base = std::clamp((night_factor - 0.14f) / 0.34f, 0.0f, 1.0f);
+  const float max_d = std::max(max_dist, 120.0f);
+  const float max_d2 = max_d * max_d;
+  for (const auto& g : world_glows) {
+    // Retail wide Festival stage beams (B[0] r=19 m, len=37.59 m) only; narrow < 2 m streetlamp
+    // Group B records are soft bulb coronas, not downward conical beams.
+    if (!g.is_shaft || g.radius < 8.0f || g.shaft_length < 4.0f || count >= max_sprites) continue;
+    const float gx = g.position[0], gy = g.position[1], gz = g.position[2];
+    const float px = world_xform[0] * gx + world_xform[4] * gy + world_xform[8] * gz + world_xform[12];
+    const float py = world_xform[1] * gx + world_xform[5] * gy + world_xform[9] * gz + world_xform[13];
+    const float pz = world_xform[2] * gx + world_xform[6] * gy + world_xform[10] * gz + world_xform[14];
+    const float dx = px - eye_render[0], dy = py - eye_render[1], dz = pz - eye_render[2];
+    if (dx * dx + dy * dy + dz * dz > max_d2) continue;
+    const float ax =
+        world_xform[0] * g.direction[0] + world_xform[4] * g.direction[1] + world_xform[8] * g.direction[2];
+    const float ay =
+        world_xform[1] * g.direction[0] + world_xform[5] * g.direction[1] + world_xform[9] * g.direction[2];
+    const float az =
+        world_xform[2] * g.direction[0] + world_xform[6] * g.direction[1] + world_xform[10] * g.direction[2];
+    const float alen = std::sqrt(ax * ax + ay * ay + az * az);
+    if (alen < 1e-4f) continue;
+    const float inv_a = 1.0f / alen;
+    WorldGlowSpritePod& s = out_sprites[count++];
+    s = {};
+    s.pos_radius[0] = px, s.pos_radius[1] = py, s.pos_radius[2] = pz;
+    // Retail Group B wide stage beams (r=19 m): softer wider half-width matching Xenos glow cones.
+    s.pos_radius[3] = std::clamp(g.radius * 0.65f, 3.0f, 12.5f);
+    s.dir_inner[0] = ax * inv_a, s.dir_inner[1] = ay * inv_a, s.dir_inner[2] = az * inv_a, s.dir_inner[3] = 2.0f;
+    // Soft atmospheric intensity matched to retail PS 6165e98068 additive s1 ramp under night auto-exposure.
+    const float gain = 0.16f;
+    s.color_outer[0] = g.color[0] * gain, s.color_outer[1] = g.color[1] * gain, s.color_outer[2] = g.color[2] * gain;
+    s.color_outer[3] = std::clamp(g.shaft_length, 4.0f, 60.0f);
+    s.extra[0] = -1.0f, s.extra[1] = 0.0f, s.extra[2] = max_d, s.extra[3] = fade_base;
+  }
 }
 
 void Showroom::fill_sky_uniforms(const ShowroomFrame& view_frame, SkyUniforms& u) const {
@@ -290,6 +348,11 @@ void Showroom::fill_sky_uniforms(const ShowroomFrame& view_frame, SkyUniforms& u
     }
   }
   fill_sky_cloud_and_fog_uniforms(t, scroll_st, sky_has_textures_, u);
+  const auto& ng = r_.graphics_settings().nextgen;
+  u.fog_scatter_range[2] = float(uint8_t(ng.atmosphere));
+  u.fog_scatter_range[3] = (ng.atmosphere >= modern::AtmosphereQuality::kFull)
+                               ? modern::query_nextgen_weather_for(this).rainbow_intensity
+                               : 0.0f;
 }
 
 void Showroom::record_sky_before(VkCommandBuffer /*cmd*/) {

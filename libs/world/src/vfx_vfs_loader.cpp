@@ -23,6 +23,7 @@ namespace world {
 struct ParticleLibraryVfsAccess {
   static void reset(ParticleLibrary& lib, bool rally_world) {
     lib.effects_.clear();
+    lib.bump_generation();
     lib.xds_members_.clear();
     lib.smashable_effects_.clear();
     lib.world_emitters_.clear();
@@ -35,6 +36,7 @@ struct ParticleLibraryVfsAccess {
   static auto& smashable_effects(ParticleLibrary& lib) { return lib.smashable_effects_; }
   static auto& world_emitters(ParticleLibrary& lib) { return lib.world_emitters_; }
   static auto& backfire_config(ParticleLibrary& lib) { return lib.backfire_config_; }
+  static void bump_generation(ParticleLibrary& lib) { lib.bump_generation(); }
 };
 
 namespace {
@@ -550,6 +552,7 @@ bool load_particle_library_from_vfs(ParticleLibrary& lib, const shift::vfs::Virt
     std::lock_guard<std::mutex> lk(g_vfs_particle_mu);
     g_vfs_particle_sources[&lib] = std::move(src);
   }
+  ParticleLibraryVfsAccess::bump_generation(lib);
   return !effects.empty();
 }
 

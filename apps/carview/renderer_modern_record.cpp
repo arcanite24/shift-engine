@@ -679,9 +679,9 @@ void Renderer::record_mblur_tiles(VkCommandBuffer cmd) {
     vkCmdSetScissor(cmd, 0, 1, &sc);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, mblur_tile_pipe_);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, mblur_tile_layout_, 0, 1, &set, 0, nullptr);
-    const bool has_dynamic_mv = motion_scene_.has_player_car || motion_scene_.has_world_transform;
-    const float car_protect = has_dynamic_mv ? 0.0f : options_.post.motion_blur_car_protect;
-    const float pc[4] = {inv_w, inv_h, mode, car_protect};
+    const auto& ms = motion_scene_;
+    const bool dyn_mv = ms.has_player_car || ms.has_world_transform || ms.dynamic_car_count > 0;
+    const float pc[4] = {inv_w, inv_h, mode, dyn_mv ? 0.0f : options_.post.motion_blur_car_protect};
     vkCmdPushConstants(cmd, mblur_tile_layout_, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), pc);
     vkCmdDraw(cmd, 3, 1, 0, 0);
     vkCmdEndRendering(cmd);

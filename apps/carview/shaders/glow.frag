@@ -13,6 +13,19 @@ layout(location = 0) out vec4 out_color;
 
 void main() {
   if (v_color.a <= 0.001) discard;
+  vec3 col;
+  if (v_world_corona >= 1.5) {
+    // Retail kind-6 Group B cylindrical stage shaft (PS=6165e98068): smooth radial + axial falloff.
+    float across = clamp(1.0 - abs(v_uv.x * 2.0 - 1.0), 0.0, 1.0);
+    float radial = pow(across, 1.8);
+    float axial = smoothstep(0.0, 0.08, v_uv.y) * pow(clamp(1.0 - v_uv.y, 0.0, 1.0), 1.6);
+    float mask = radial * axial;
+    if (mask <= 0.001) discard;
+    col = v_color.rgb * mask * v_color.a;
+    if (kLinearOut) col = min(col, vec3(6.5));
+    out_color = vec4(col, clamp(v_color.a, 0.0, 1.0));
+    return;
+  }
   // Strictly circular radial envelope so square quad corners are always exact zero
   // even under high night auto-exposure (+4 EV) and bloom.
   vec2 d = v_uv * 2.0 - 1.0;
@@ -21,7 +34,6 @@ void main() {
   float r = sqrt(r2);
   float radial_fade = 1.0 - smoothstep(0.72, 1.0, r);
 
-  vec3 col;
   if (v_world_corona >= 0.5) {
     // World streetlamp / outpost / festival fixture corona: pinpoint bulb core + soft atmospheric halo
     // (never a hard-edged bright cyan-white orb under night auto-exposure).

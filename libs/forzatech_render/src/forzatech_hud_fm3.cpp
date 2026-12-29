@@ -93,11 +93,8 @@ void draw_fm3_minimap_overlay(carview::ui::List& list, const ShiftDrivingHudStat
               ply - fdy * (len * 0.55f * frac) + ry * (wid * frac), tip_x, tip_y, 2.8f * s, green);
   }
 
-  const uint32_t dot_outline = rgba(12, 14, 18, 235);
   auto draw_ai_dot = [&](float dx, float dy, bool is_leader, uint32_t fill_col) {
-    const float r = (is_leader ? 3.8f : 3.0f) * s;
-    list.circle(dx, dy, r + 1.0f * s, dot_outline);
-    list.circle(dx, dy, r, fill_col);
+    list.circle(dx, dy, (is_leader ? 3.8f : 3.0f) * s, fill_col);
   };
   if (hud.blips && hud.blip_count > 0u) {
     const uint32_t bn = std::min(hud.blip_count, 32u);

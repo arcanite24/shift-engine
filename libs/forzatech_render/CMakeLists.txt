@@ -14,8 +14,13 @@ add_library(shift_forzatech_render SHARED
   src/forzatech_native_graphics.cpp
   src/forzatech_parity_dump.cpp
   src/forzatech_preload_and_stats.cpp
+  src/forzatech_session_ledger.cpp
   src/forzatech_livery_bridge.cpp
   src/forzatech_fmv_bridge.cpp
+  src/forzatech_ui4_custom_bridge.cpp
+  src/forzatech_custom_map.cpp
+  src/forzatech_thumbnail_math.cpp
+  src/forzatech_thumbnail_renderer.cpp
   src/forzatech_hud.cpp
   src/forzatech_hud_auth.cpp
   src/forzatech_hud_fh1.cpp
@@ -64,6 +69,15 @@ add_library(shift_forzatech_render SHARED
   "${_cv}/renderer_frame.cpp"
   "${_cv}/render/modern_core.cpp"
   "${_cv}/render/modern_settings.cpp"
+  "${_cv}/render/nextgen_settings.cpp"
+  "${_cv}/render/nextgen_frame_sync.cpp"
+  "${_cv}/render/nextgen_pbr_math.cpp"
+  "${_cv}/render/nextgen_atmo_math.cpp"
+  "${_cv}/render/weather_state.cpp"
+  "${_cv}/render/weather_vfx.cpp"
+  "${_cv}/render/headlight_shadow_pass.cpp"
+  "${_cv}/render/headlight_shadow_gpu.cpp"
+  "${_cv}/render/tonemap_msaa_pass.cpp"
   "${_cv}/render/showroom_core.cpp"
   "${_cv}/showroom_car_material.cpp"
   "${_cv}/showroom_car_state.cpp"
@@ -72,6 +86,7 @@ add_library(shift_forzatech_render SHARED
   "${_cv}/showroom_draw.cpp"
   "${_cv}/showroom_shadows.cpp"
   "${_cv}/showroom_env.cpp"
+  "${_cv}/render/showroom_mirror_pipes.cpp"
   "${_cv}/render/showroom_sky_upload.cpp"
   "${_cv}/render/showroom_sky_draw.cpp"
   "${_cv}/showroom_lights.cpp"
@@ -118,7 +133,18 @@ add_library(shift_forzatech_render SHARED
   "${_cv}/render/tod_post_sync.cpp"
   "${_cv}/render/world_draw_grid.cpp"
   "${_cv}/render/world_lights.cpp"
+  "${_cv}/render/world_markers_overlay.cpp"
   "${_cv}/render/world_props_overlay.cpp"
+  "${_cv}/render/ui4_rtt_pass.cpp"
+  "${_cv}/render/ui4_ff_math.cpp"
+  "${_cv}/render/ui4_ff_vfont_gpu.cpp"
+  "${_cv}/render/ui4_ff_executor_pipelines.cpp"
+  "${_cv}/render/ui4_ff_executor_io.cpp"
+  "${_cv}/render/ui4_ff_xds_upload.cpp"
+  "${_cv}/render/ui4_ff_map_pass.cpp"
+  "${_cv}/render/ui4_ff_executor_draws.cpp"
+  "${_cv}/render/ui4_ff_executor.cpp"
+  "${_cv}/titles/shared/ui4_ff_forzatech_codecs.cpp"
   "${_cv}/render/particle_native_textures.cpp"
   "${_cv}/render/particle_gpu_pool.cpp"
   "${_cv}/titles/shared/world_backend_render_source.cpp"

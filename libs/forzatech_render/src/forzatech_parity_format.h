@@ -197,6 +197,31 @@ inline void append_entities_and_draws_json(std::string& out, const ParityManifes
     append_num(out, double(c.speed_mps));
     out += ", \"asset_loaded\": " + std::string(c.asset_loaded ? "true" : "false") + "}";
   }
+  out += "],\n    \"particle_emitters\": [";
+  for (size_t i = 0; i < in.particle_emitters.size(); ++i) {
+    const auto& em = in.particle_emitters[i];
+    if (i > 0u) out += ", ";
+    out += "{\"id\": " + std::to_string(i) + ", \"effect_name\": \"" + escape_json_str(em.effect_name) +
+           "\", \"particle_count\": " + std::to_string(em.particle_count) +
+           ", \"local_space\": " + std::string(em.local_space ? "true" : "false") + ", \"pos\": ";
+    append_vec_d(out, em.pos, 3u);
+    out += "}";
+  }
+  out += "]\n  },\n";
+
+  out += "  \"hud\": {\n";
+  out += "    \"enabled\": " + std::string(in.hud_enabled ? "true" : "false") + ",\n";
+  out += "    \"blip_count\": " + std::to_string(in.hud_blip_count) + ",\n";
+  out += "    \"minimap_ai_blips\": [";
+  for (size_t i = 0; i < in.minimap_ai_blips.size(); ++i) {
+    const auto& bl = in.minimap_ai_blips[i];
+    if (i > 0u) out += ", ";
+    out += "{\"kind\": " + std::to_string(unsigned(bl.kind)) + ", \"world_x\": ";
+    append_num(out, bl.world_x);
+    out += ", \"world_z\": ";
+    append_num(out, bl.world_z);
+    out += ", \"label\": \"" + escape_json_str(bl.label) + "\"}";
+  }
   out += "]\n  },\n";
 
   out += "  \"draws_summary\": {\n";

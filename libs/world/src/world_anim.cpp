@@ -519,36 +519,42 @@ bool parse_skinbin(std::span<const uint8_t> data, SpectatorMeshLod& out, int pre
   std::array<uint32_t, SpectatorMeshLod::kMaxBones> b_cnt{};
   uint8_t max_bone = 0;
 
+  auto is_finite_f32 = [](float x) noexcept -> bool {
+    uint32_t bits = 0;
+    std::memcpy(&bits, &x, sizeof(bits));
+    return (bits & 0x7F800000u) != 0x7F800000u;
+  };
+  auto is_finite_f64 = [](double x) noexcept -> bool {
+    uint64_t bits = 0;
+    std::memcpy(&bits, &x, sizeof(bits));
+    return (bits & 0x7FF0000000000000ull) != 0x7FF0000000000000ull;
+  };
+  std::vector<uint8_t> vert_valid(vert_count, 1u);
   for (uint32_t i = 0; i < vert_count; ++i) {
     const uint8_t* vp = p + verts_off + size_t(i) * 36;
     auto& v = out.vertices[i];
-    v.pos = {read_bef32(vp + 0), read_bef32(vp + 4), read_bef32(vp + 8)};
-    v.normal = vnorm({read_bef32(vp + 12), read_bef32(vp + 16), read_bef32(vp + 20)});
+    const float px = read_bef32(vp + 0), py = read_bef32(vp + 4), pz = read_bef32(vp + 8);
+    const float nx = read_bef32(vp + 12), ny = read_bef32(vp + 16), nz = read_bef32(vp + 20);
+    if (!is_finite_f32(px) || !is_finite_f32(py) || !is_finite_f32(pz)) {
+      vert_valid[i] = 0u;
+      v.pos = {0.0f, 0.0f, 0.0f};
+      v.normal = {0.0f, 1.0f, 0.0f};
+    } else {
+      v.pos = {px, py, pz};
+      v.normal = (is_finite_f32(nx) && is_finite_f32(ny) && is_finite_f32(nz)) ? vnorm({nx, ny, nz})
+                                                                               : std::array<float, 3>{0.0f, 1.0f, 0.0f};
+    }
     v.uv = {float(read_be16(vp + 24)) / 65535.0f, float(read_be16(vp + 26)) / 65535.0f};
-    v.bone0 = vp[28];
-    v.bone1 = vp[29];
-    v.weight0 = vp[30];
-    v.weight1 = vp[31];
-    v.bone2 = 0;
-    v.bone3 = 0;
-    v.weight2 = 0;
-    v.weight3 = 0;
-    // Decode 3rd and 4th bone influences from vertex bytes 32..35 when the
-    // first two weights do not already saturate 255 (avoiding false reads of
-    // trailing 2-bone padding words).
+    v.bone0 = vp[28], v.bone1 = vp[29], v.weight0 = vp[30], v.weight1 = vp[31];
+    v.bone2 = v.bone3 = v.weight2 = v.weight3 = 0;
+    // Decode 3rd/4th bone influences from bytes 32..35 when first two weights do not saturate 255.
     const int w01 = int(v.weight0) + int(v.weight1);
     if (w01 < 255) {
-      const uint8_t b2 = vp[32];
-      const uint8_t b3 = vp[33];
-      const uint8_t w2 = vp[34];
-      const uint8_t w3 = vp[35];
+      const uint8_t b2 = vp[32], b3 = vp[33], w2 = vp[34], w3 = vp[35];
       const bool valid_b2 = (w2 == 0) || (b2 < SpectatorMeshLod::kMaxBones);
       const bool valid_b3 = (w3 == 0) || (b3 < SpectatorMeshLod::kMaxBones);
       if ((w2 > 0 || w3 > 0) && valid_b2 && valid_b3 && (w01 + int(w2) + int(w3) <= 260)) {
-        v.bone2 = b2;
-        v.bone3 = b3;
-        v.weight2 = w2;
-        v.weight3 = w3;
+        v.bone2 = b2, v.bone3 = b3, v.weight2 = w2, v.weight3 = w3;
         out.has_4bone_weights = true;
       }
     }
@@ -556,12 +562,11 @@ bool parse_skinbin(std::span<const uint8_t> data, SpectatorMeshLod& out, int pre
     if (v.weight1 > 0) max_bone = std::max(max_bone, v.bone1);
     if (v.weight2 > 0) max_bone = std::max(max_bone, v.bone2);
     if (v.weight3 > 0) max_bone = std::max(max_bone, v.bone3);
+    if (!vert_valid[i]) continue;
     out.min_y = std::min(out.min_y, v.pos[1]);
     if (v.bone0 < SpectatorMeshLod::kMaxBones && v.weight0 >= 128) {
-      b_sum[v.bone0][0] += double(v.pos[0]);
-      b_sum[v.bone0][1] += double(v.pos[1]);
-      b_sum[v.bone0][2] += double(v.pos[2]);
-      ++b_cnt[v.bone0];
+      b_sum[v.bone0][0] += double(v.pos[0]), b_sum[v.bone0][1] += double(v.pos[1]);
+      b_sum[v.bone0][2] += double(v.pos[2]), ++b_cnt[v.bone0];
     }
   }
   if (out.min_y > 1e8f) out.min_y = 0.0f;
@@ -609,38 +614,28 @@ bool parse_skinbin(std::span<const uint8_t> data, SpectatorMeshLod& out, int pre
     dst.clear();
     if (cnt < 3 || off + cnt > total_idx) return;
     cnt -= cnt % 3;
-    // Determine outward winding consistently at the mesh/LOD level rather than
-    // flipping individual triangles (which tears creases on smooth-shaded meshes).
+    // Mesh-level outward winding check skipping non-finite verts (e.g. FH2 Driver01 NaNs under /fp:fast).
     double signed_dot_sum = 0.0;
     for (uint32_t i = 0; i + 2 < cnt; i += 3) {
-      const uint16_t i0 = read_be16(ip + size_t(off + i + 0) * 2);
-      const uint16_t i1 = read_be16(ip + size_t(off + i + 1) * 2);
-      const uint16_t i2 = read_be16(ip + size_t(off + i + 2) * 2);
+      const uint16_t i0 = read_be16(ip + size_t(off + i + 0) * 2), i1 = read_be16(ip + size_t(off + i + 1) * 2),
+                     i2 = read_be16(ip + size_t(off + i + 2) * 2);
       if (i0 >= vert_count || i1 >= vert_count || i2 >= vert_count || i0 == i1 || i1 == i2 || i0 == i2) continue;
-      const auto& v0 = out.vertices[i0];
-      const auto& v1 = out.vertices[i1];
-      const auto& v2 = out.vertices[i2];
+      if (!vert_valid[i0] || !vert_valid[i1] || !vert_valid[i2]) continue;
+      const auto &v0 = out.vertices[i0], &v1 = out.vertices[i1], &v2 = out.vertices[i2];
       const auto fn = vcross(vsub(v1.pos, v0.pos), vsub(v2.pos, v0.pos));
-      signed_dot_sum += double(fn[0]) * double(v0.normal[0] + v1.normal[0] + v2.normal[0]) +
-                        double(fn[1]) * double(v0.normal[1] + v1.normal[1] + v2.normal[1]) +
-                        double(fn[2]) * double(v0.normal[2] + v1.normal[2] + v2.normal[2]);
+      const double contrib = double(fn[0]) * double(v0.normal[0] + v1.normal[0] + v2.normal[0]) +
+                             double(fn[1]) * double(v0.normal[1] + v1.normal[1] + v2.normal[1]) +
+                             double(fn[2]) * double(v0.normal[2] + v1.normal[2] + v2.normal[2]);
+      if (is_finite_f64(contrib)) signed_dot_sum += contrib;
     }
-    const bool flip_winding = (signed_dot_sum < 0.0);
+    const bool flip_winding = is_finite_f64(signed_dot_sum) && (signed_dot_sum < 0.0);
     dst.reserve(cnt);
     for (uint32_t i = 0; i + 2 < cnt; i += 3) {
-      const uint16_t i0 = read_be16(ip + size_t(off + i + 0) * 2);
-      const uint16_t i1 = read_be16(ip + size_t(off + i + 1) * 2);
-      const uint16_t i2 = read_be16(ip + size_t(off + i + 2) * 2);
+      const uint16_t i0 = read_be16(ip + size_t(off + i + 0) * 2), i1 = read_be16(ip + size_t(off + i + 1) * 2),
+                     i2 = read_be16(ip + size_t(off + i + 2) * 2);
       if (i0 >= vert_count || i1 >= vert_count || i2 >= vert_count || i0 == i1 || i1 == i2 || i0 == i2) continue;
-      if (flip_winding) {
-        dst.push_back(i0);
-        dst.push_back(i2);
-        dst.push_back(i1);
-      } else {
-        dst.push_back(i0);
-        dst.push_back(i1);
-        dst.push_back(i2);
-      }
+      if (!vert_valid[i0] || !vert_valid[i1] || !vert_valid[i2]) continue;
+      dst.push_back(i0), dst.push_back(flip_winding ? i2 : i1), dst.push_back(flip_winding ? i1 : i2);
     }
   };
 

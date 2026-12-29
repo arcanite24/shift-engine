@@ -353,8 +353,22 @@ highp float ign_shadow() {
 
 float sample_cascade_pcf(highp vec4 s, highp float layer) {
   highp vec2 uv = s.xy * 0.5 + 0.5;
+  if (!kMobileFast && frame.shadow.w > 1.5) {
+    highp float t = frame.shadow.y * 0.70;
+    float acc = 0.0;
+    acc += texture(shadow_map, vec4(clamp(uv + vec2(-t, -t), vec2(0.0005), vec2(0.9995)), layer, s.z)) * 1.0;
+    acc += texture(shadow_map, vec4(clamp(uv + vec2(0.0, -t), vec2(0.0005), vec2(0.9995)), layer, s.z)) * 2.0;
+    acc += texture(shadow_map, vec4(clamp(uv + vec2(t, -t), vec2(0.0005), vec2(0.9995)), layer, s.z)) * 1.0;
+    acc += texture(shadow_map, vec4(clamp(uv + vec2(-t, 0.0), vec2(0.0005), vec2(0.9995)), layer, s.z)) * 2.0;
+    acc += texture(shadow_map, vec4(clamp(uv, vec2(0.0005), vec2(0.9995)), layer, s.z)) * 4.0;
+    acc += texture(shadow_map, vec4(clamp(uv + vec2(t, 0.0), vec2(0.0005), vec2(0.9995)), layer, s.z)) * 2.0;
+    acc += texture(shadow_map, vec4(clamp(uv + vec2(-t, t), vec2(0.0005), vec2(0.9995)), layer, s.z)) * 1.0;
+    acc += texture(shadow_map, vec4(clamp(uv + vec2(0.0, t), vec2(0.0005), vec2(0.9995)), layer, s.z)) * 2.0;
+    acc += texture(shadow_map, vec4(clamp(uv + vec2(t, t), vec2(0.0005), vec2(0.9995)), layer, s.z)) * 1.0;
+    return acc * 0.0625;
+  }
   if (frame.shadow.w > 1.5) {
-    highp float t = frame.shadow.y * 0.75;
+    highp float t = frame.shadow.y * 0.65;
     highp vec2 uv0 = clamp(uv + vec2(-t, -t), vec2(0.0005), vec2(0.9995));
     highp vec2 uv1 = clamp(uv + vec2(t, -t), vec2(0.0005), vec2(0.9995));
     highp vec2 uv2 = clamp(uv + vec2(-t, t), vec2(0.0005), vec2(0.9995));

@@ -139,6 +139,33 @@ bool Showroom::upload_environment_faces(uint32_t size, const std::array<std::vec
   return true;
 }
 
+void Showroom::set_dynamic_cubemap_enabled(bool enabled) {
+  const bool want_bound = enabled && dyn_env_ready_ && r_.post();
+  const bool changed = (allow_dyn_env_ != enabled) || (dyn_env_bound_ != want_bound);
+  allow_dyn_env_ = enabled;
+  dyn_env_bound_ = want_bound;
+  if (!enabled) {
+    dyn_env_initialized_ = false;
+    dyn_env_pending_prefilter_face_ = -1;
+  }
+  if (!changed || !r_.device_ || !sampler_ || !frame_layout_ || guest_) return;
+  r_.wait_idle();
+  const VkImageView cube_view = bound_dyn_env_view_
+                                    ? bound_dyn_env_view_
+                                    : ((dyn_env_bound_ && dyn_env_.view) ? dyn_env_.view : environment_.view);
+  const VkImageView mirror_view = (dyn_env_ready_ && mirror_tex_.view)
+                                      ? mirror_tex_.view
+                                      : (gpu_textures_.size() > 1 ? gpu_textures_[1].view : VK_NULL_HANDLE);
+  for (uint32_t s = 0; s < Renderer::kFramesInFlight; ++s) {
+    if (frame_sets_dip_[s]) {
+      write_frame_set(frame_sets_dip_[s], s, frame_buffer_.buf.buffer, frame_buffer_.offset(s), cube_view, sampler_,
+                      headlight_cookie_.view, mirror_view);
+    }
+  }
+  sync_fullbeam_frame_sets(cube_view, sampler_);
+  refresh_world_cubemap_descriptors();
+}
+
 void Showroom::set_extra_scene_hooks(std::function<void(VkCommandBuffer)> before,
                                      std::function<void(VkCommandBuffer)> draw) {
   extra_before_hook_ = std::move(before);

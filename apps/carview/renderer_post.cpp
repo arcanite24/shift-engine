@@ -1,4 +1,5 @@
 #include "render/post_luminance.h"
+#include "render/weather_state.h"
 #include "renderer_internal.h"
 
 #include <algorithm>
@@ -522,8 +523,7 @@ bool Renderer::create_post(std::string& error) {
 void Renderer::record_post(VkCommandBuffer cmd, VkImageView final_view, VkPipeline pipe, float out_alpha,
                            VkPipeline inline_ui_pipe, const float* inline_ui_xform) {
   const PostSettings& s = options_.post;
-  const uint32_t aw = active_render_width();
-  const uint32_t ah = active_render_height();
+  const uint32_t aw = active_render_width(), ah = active_render_height();
   const float vp_uv_sc = viewport_uv_scale();
   if (post_optical_buf_.buffer) {
     struct PostOpticalUbo {
@@ -533,10 +533,16 @@ void Renderer::record_post(VkCommandBuffer cmd, VkImageView final_view, VkPipeli
       float texel_size[4], modern_p[4], sota_p[4], phase_b[4], display_p[4], screen_fade[4];
     };
     static_assert(sizeof(PostOpticalUbo) == 272);
-    const uint32_t oflags = (s.motion_blur ? 1u : 0u) | (s.dof ? 2u : 0u) | (s.god_rays ? 4u : 0u) |
-                            (s.lens_flare ? 8u : 0u) | (options_.reverse_z ? 16u : 0u) |
-                            (s.paired_vignette ? 32u : 0u) | (s.motion_blur_directional ? 64u : 0u) |
-                            (s.backdrop_blur ? (128u | 2u) : 0u);
+    const bool mb_on = s.motion_blur && (graphics_.velocity_blur != modern::VelocityBlur::kOff) && motion_vec_.view;
+    const bool mb_ret = mb_on && graphics_.velocity_blur == modern::VelocityBlur::kRetail;
+    const float mb_taps =
+        !mb_on ? 0.0f
+               : (mb_ret ? (s.motion_blur_per_pixel_5tap ? 6.0f : 5.0f)
+                         : (mblur_neighbor_.view ? float(modern::velocity_blur_taps(graphics_.velocity_blur)) : 0.f));
+    const uint32_t oflags = ((s.motion_blur_directional ? (mb_taps > 0.5f) : s.motion_blur) ? 1u : 0u) |
+                            (s.dof ? 2u : 0u) | (s.god_rays ? 4u : 0u) | (s.lens_flare ? 8u : 0u) |
+                            (options_.reverse_z ? 16u : 0u) | (s.paired_vignette ? 32u : 0u) |
+                            (s.motion_blur_directional ? 64u : 0u) | (s.backdrop_blur ? (128u | 2u) : 0u);
     PostOpticalUbo u{};
     auto set4 = [](float d[4], float x, float y, float z, float w) { d[0] = x, d[1] = y, d[2] = z, d[3] = w; };
     set4(u.flags_near, float(oflags), (cam_vp_set_ && cam_near_ > 0.01f) ? cam_near_ : s.near_plane, s.contrast,
@@ -560,7 +566,7 @@ void Renderer::record_post(VkCommandBuffer cmd, VkImageView final_view, VkPipeli
       std::memcpy(post_prev_vp_, clip_from_world, sizeof(post_prev_vp_));
       post_prev_vp_valid_ = true;
     }
-    u.mblur[2] = s.motion_blur_strength, u.mblur[3] = s.motion_blur_car_protect;
+    u.mblur[2] = s.motion_blur_strength, u.mblur[3] = motion_scene_.has_player_car ? 0.0f : s.motion_blur_car_protect;
     float eff_dof_blur = s.dof_max_blur;
     if (s.backdrop_blur && s.backdrop_blur_radius > 0.0f)
       eff_dof_blur = std::max(eff_dof_blur, std::clamp(s.backdrop_blur_radius / 6.0f, 0.0f, 1.0f));
@@ -577,8 +583,7 @@ void Renderer::record_post(VkCommandBuffer cmd, VkImageView final_view, VkPipeli
     set4(u.vig_bot_rot, std::cos(s.vig_bot_rot), std::sin(s.vig_bot_rot), s.vig_bot_feather, vm_on ? 1.0f : 0.0f);
     set4(u.texel_size, aw ? 1.0f / float(aw) : 1.0f / 1280.0f, ah ? 1.0f / float(ah) : 1.0f / 720.0f, s.time_sec,
          stochastic_jitter());
-    // Gate raster screen-space passes off when hardware RT is active (matches renderer_frame.cpp,
-    // which skips SSAO/SSCS/SSR/Volumetric under rt_active so stale buffers are never composited over RT HDR).
+    // Gate raster screen-space passes off when hardware RT is active (matches renderer_frame.cpp).
     const bool rt_active = options_.post.enabled && (post_final_ != VK_NULL_HANDLE) &&
                            (active_rt_mode() != rt::RtMode::kOff) && bool(scene_.record_rt);
     const bool ssao_on = !rt_active && modern_ready_ && (graphics_.ssao != modern::SsaoQuality::kOff) &&
@@ -597,11 +602,7 @@ void Renderer::record_post(VkCommandBuffer cmd, VkImageView final_view, VkPipeli
                                 : graphics_.contact_shadows == modern::ContactShadows::kHigh    ? 0.85f
                                 : graphics_.contact_shadows == modern::ContactShadows::kUltra   ? 0.95f
                                                                                                 : 0.0f;
-    const bool vel_mblur_ready = s.motion_blur && (graphics_.velocity_blur != modern::VelocityBlur::kOff) &&
-                                 mblur_neighbor_.view && motion_vec_.view;
-    u.sota_p[0] = float(int(graphics_.tonemapper));
-    u.sota_p[1] = sscs_strength;
-    u.sota_p[2] = vel_mblur_ready ? float(modern::velocity_blur_taps(graphics_.velocity_blur)) : 0.0f;
+    u.sota_p[0] = float(int(graphics_.tonemapper)), u.sota_p[1] = sscs_strength, u.sota_p[2] = mb_taps;
     u.sota_p[3] = !ssao_on ? 0.0f
                            : ((graphics_.ssao == modern::SsaoQuality::kHigh ||
                                graphics_.ssao == modern::SsaoQuality::kUltra)
@@ -618,13 +619,9 @@ void Renderer::record_post(VkCommandBuffer cmd, VkImageView final_view, VkPipeli
     u.phase_b[3] = vol_height_ ? 1.0f / float(vol_height_) : 0.0f;
     const bool need_hdr_stage =
         hdr_mode_ != modern::HdrMode::kOff || graphics_.hdr_compare || hdr_pattern_ != 0u;
-    u.display_p[0] = !need_hdr_stage ? display_brightness_offset_ : 0.0f;
-    // tonemapWeightRange 1D vertical auto-exposure band (SPEC-SKY-AND-TOD §8.1):
-    // cockpit camera (keys {0, 9, 50, 65}) -> (0.25, 0.40) windshield band; exterior -> (0.0, 0.0) uniform.
-    const float cockpit_w = std::clamp((s.exp_keys[2] - 13.0f) / 37.0f, 0.0f, 1.0f);
-    u.display_p[1] = 0.25f * cockpit_w;
-    u.display_p[2] = 0.40f * cockpit_w;
-    u.display_p[3] = (vp_uv_sc < 0.999f) ? vp_uv_sc : 0.0f;
+    const float cockpit_w = s.output_no_gamma_sqrt ? 0.0f : std::clamp((s.exp_keys[2] - 13.0f) / 37.0f, 0.0f, 1.0f);
+    set4(u.display_p, !need_hdr_stage ? display_brightness_offset_ : 0.0f, 0.25f * cockpit_w, 0.40f * cockpit_w,
+         (vp_uv_sc < 0.999f) ? vp_uv_sc : 0.0f);
     for (int k = 0; k < 4; ++k) u.screen_fade[k] = std::clamp(s.screen_fade_rgba[k], 0.0f, 1.0f);
     if (post_optical_mapped_) {
       std::memcpy(static_cast<uint8_t*>(post_optical_mapped_) + size_t(slot_ * kOpticalUboStride), &u, sizeof u);
@@ -678,20 +675,19 @@ void Renderer::record_post(VkCommandBuffer cmd, VkImageView final_view, VkPipeli
   const float safe_bloom_scale = std::clamp(finite_or(s.bloom_scale, 0.25f), 0.0f, 4.0f);
   const float safe_adapt_alpha = std::clamp(finite_or(s.adapt_alpha, 0.075f), 0.0f, 1.0f);
   const bool lut_perceptual = !graphics_.lut.empty() || (lut_image_size_ != 16u);
+  const uint32_t ng_bg = uint8_t(graphics_.nextgen.bloom_grading);
   const uint32_t flags = (s.bloom ? 1u : 0u) | (s.lut_enabled ? 2u : 0u) | (s.auto_exposure ? 4u : 0u) |
-                         (lut_perceptual ? 8u : 0u);
+                         (lut_perceptual ? 8u : 0u) | (s.output_no_gamma_sqrt ? 16u : 0u) | (ng_bg >= 1u ? 32u : 0u) |
+                         (ng_bg >= 2u ? 64u : 0u);
   float eff_desat = std::clamp(finite_or(s.desaturate, 0.0f), 0.0f, 1.5f);
   float eff_balance[3] = {finite_or(s.balance[0], 1.0f), finite_or(s.balance[1], 1.0f), finite_or(s.balance[2], 1.0f)};
+  modern::apply_nextgen_dry_wet_grading(graphics_.nextgen, eff_balance, eff_desat);
   if (s.backdrop_blur) {
-    const float bd_desat = std::clamp(finite_or(s.backdrop_blur_desat, 0.0f), 0.0f, 1.0f);
-    eff_desat *= (1.0f - bd_desat);
+    eff_desat *= (1.0f - std::clamp(finite_or(s.backdrop_blur_desat, 0.0f), 0.0f, 1.0f));
     const float tint_a = std::clamp(finite_or(s.backdrop_blur_tint[3], 0.0f), 0.0f, 1.0f);
-    if (tint_a > 0.001f) {
-      for (int c = 0; c < 3; ++c) {
-        const float tc = std::clamp(finite_or(s.backdrop_blur_tint[c], 0.0f), 0.0f, 1.0f);
-        eff_balance[c] *= (1.0f - tint_a) + tint_a * tc;
-      }
-    }
+    if (tint_a > 0.001f)
+      for (int c = 0; c < 3; ++c)
+        eff_balance[c] *= (1.0f - tint_a) + tint_a * std::clamp(finite_or(s.backdrop_blur_tint[c], 0.0f), 0.0f, 1.0f);
   }
   struct {
     float mode[4], abc[4], def[4], desat[4], bloom[4], balance[4], exp_keys[4], exp_ev[4];
@@ -909,8 +905,9 @@ void Renderer::record_post(VkCommandBuffer cmd, VkImageView final_view, VkPipeli
   }
 
   // 3. Final composite (scene + McGuire MBlur + XeGTAO + SSCS + bloom -> exposure -> selected tonemapper -> LUT -> display).
-  const bool no_opt_fx = (!s.motion_blur || s.motion_blur_strength <= 0.005f) && (!s.dof || s.dof_max_blur <= 0.005f) &&
-                         !s.backdrop_blur &&
+  const bool mb_off_drv = s.motion_blur_directional && graphics_.velocity_blur == modern::VelocityBlur::kOff;
+  const bool no_opt_fx = (!s.motion_blur || mb_off_drv || s.motion_blur_strength <= 0.005f) &&
+                         (!s.dof || s.dof_max_blur <= 0.005f) && !s.backdrop_blur &&
                          (!s.god_rays || s.sun_visibility <= 0.01f || s.god_ray_strength <= 0.005f) &&
                          (!s.lens_flare || s.lens_flare_strength <= 0.005f || s.sun_visibility <= 0.01f) &&
                          !(g_vmirror_active_fast.load(std::memory_order_acquire) &&

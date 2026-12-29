@@ -112,8 +112,9 @@ void test_negative_controls_and_android_cmake_flags() {
   const std::string car_bridge_src = read_repo_file("libs/forzatech_render/src/forzatech_car_bridge.cpp");
   check(cmake_src.find("-Wl,-z,max-page-size=16384") != std::string::npos,
         "CMakeLists.txt links Android arm64-v8a libraries with -Wl,-z,max-page-size=16384");
-  check(car_bridge_src.find("kMaxCachedSlodCarKeys = 2u") != std::string::npos,
-        "forzatech_car_bridge.cpp enforces kMaxCachedSlodCarKeys = 2u SLOD LRU cap");
+  check(car_bridge_src.find("kMaxCachedSlodCarKeys") != std::string::npos &&
+            car_bridge_src.find("count_slods() > kMaxCachedSlodCarKeys") != std::string::npos,
+        "forzatech_car_bridge.cpp enforces kMaxCachedSlodCarKeys SLOD LRU cap");
 }
 
 }  // namespace

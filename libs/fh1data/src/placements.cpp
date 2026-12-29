@@ -265,7 +265,7 @@ bool try_parse_fm3_object_table(std::span<const uint8_t> d, PvsObjectTable& out)
     out.objects[i].field_4 = flags;
     auto& inst = out.fm3_instances[i];
     inst.member = member, inst.flags = flags;
-    inst.lightmap_tex_idx = is_fm4_pvs ? load_be32(q + 6) : 0u;
+    inst.lightmap_tex_idx = (load_be32(q + 6) < n_tex) ? load_be32(q + 6) : 0u;
     inst.position = {load_bef32(q + pos_off), load_bef32(q + pos_off + 4), load_bef32(q + pos_off + 8)};
     for (int k = 0; k < 9; ++k) inst.linear_col[size_t(k)] = half_to_float(load_be16(q + mat_off + size_t(k) * 2));
     inst.is_world_origin = (std::fabs(inst.position[0]) < 1e-3f && std::fabs(inst.position[1]) < 1e-3f &&

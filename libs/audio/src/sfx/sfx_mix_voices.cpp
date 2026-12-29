@@ -496,6 +496,8 @@ void SfxEngine::mix_loop_pcm(LoopVoice& v, const PcmSample* pcm, float target_ga
   const size_t n = pcm->frame_count();
   const double rate_ratio = double(std::max(1, pcm->rate)) / double(rate_);
   const float p_clamped = sfx_safe_clamp(target_pitch, 0.25f, 4.0f, 1.0f);
+  // Retail FMOD Ex (FH1/FH2/FM3) uses linear resampling (FMOD_DSP_RESAMPLER_LINEAR); keeping
+  // linear preserves 16 kHz energy on 20-30 kHz FH2 Transmissions/Tires banks and AVX2/NEON SIMD.
 #if defined(SHIFT_HAVE_X64_ASM) || defined(SHIFT_HAVE_ARM64_ASM)
   if (fh1::use_asm_kernels() && frames > 0 && n > 0 && n < 0x7FFFFFF0ull) {
     const float one_m = 1.0f - smooth_;

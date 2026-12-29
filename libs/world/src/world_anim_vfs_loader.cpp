@@ -15,6 +15,7 @@
 
 #include "crowd_anim_decoder.h"
 #include "fh1data/xds.h"
+#include "pgeo_anim_bridge.h"
 #include "shift/core/string_utils.h"
 #include "shift/vfs/vfs.h"
 #include "world/world_anim.h"
@@ -468,6 +469,7 @@ bool init_animated_world_from_vfs(AnimatedWorldSystem& anim, const shift::vfs::V
     st.pools_ready = false;
   }
   anim.reset_frame_cache();
+  reset_streamed_pgeo_sync_state(&st);
   if (w_low == "colorado") AnimatedWorldVfsAccess::populate_colorado(anim);
   return loaded;
 }

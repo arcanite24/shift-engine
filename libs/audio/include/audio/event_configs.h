@@ -58,9 +58,12 @@ struct SurfaceChangeSpecView {
 struct TiresConfig {
   std::vector<TireSurfaceEntry> surfaces;
   std::vector<SurfaceChangePair> changes;
+  std::vector<std::string> physics_surfaces_by_index;
+  bool surface_index_from_physics_xml = false;
 
   bool parse_tires(std::string_view xml, std::string* error = nullptr);
   bool parse_surface_changes(std::string_view xml, std::string* error = nullptr);
+  bool apply_physics_surface_types_xml(std::string_view xml);
   bool merge_tires(std::string_view xml, std::string* error = nullptr);
   bool merge_surface_changes(std::string_view xml, std::string* error = nullptr);
   bool load(const std::filesystem::path& game_root, std::string* error = nullptr,
@@ -68,6 +71,7 @@ struct TiresConfig {
 
   const TireSurfaceEntry* find_surface(std::string_view physics_surface) const noexcept;
   const TireSurfaceEntry* find_surface_by_index(int surface_index) const noexcept;
+  std::string_view physics_surface_name_by_index(int surface_index) const noexcept;
   // Unique 0-based index into `surfaces` (preserves all 42+ distinct surface names without
   // lossy SurfaceIndex collisions); returns -1 if not found.
   int find_surface_entry_index(std::string_view physics_surface) const noexcept;
@@ -152,6 +156,9 @@ struct RolloffCurve {
   float max_dist = 30.0f;
   float begin_fade_to_zero_dist = 70.0f;
   float fade_to_zero_dist = 100.0f;
+  float vol_pct1 = 0.35f;  // AudioEngineConfig.xml customRolloffVolumePercentage1
+  float vol_pct2 = 0.10f;  // AudioEngineConfig.xml customRolloffVolumePercentage2
+  float vol_pct3 = 0.05f;  // AudioEngineConfig.xml customRolloffVolumePercentage3
 
   float eval(float distance_m, float fov_scale = 1.0f) const;
 };
@@ -165,6 +172,7 @@ struct RolloffConfig {
   RolloffCurve chassis_exhaust_l{};
   RolloffCurve chassis_exhaust_r{};
 
+  void set_volume_percentages(float p1, float p2, float p3);
   bool parse(std::string_view xml, bool replay = false, std::string* error = nullptr);
   bool load(const std::filesystem::path& game_root, bool traffic = false, bool replay = false,
             std::string* error = nullptr);

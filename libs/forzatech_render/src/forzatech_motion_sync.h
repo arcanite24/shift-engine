@@ -19,7 +19,9 @@ struct ForzaTechMotionSync {
   float saved_prev_vp[16]{};
   float saved_post_prev_vp[16]{};
   carview::Renderer::MotionSceneState saved_prev_scene{};
+  uint64_t last_frame_seq = 0u;
   bool has_last_vp = false;
+  bool has_last_frame_seq = false;
   bool saved_valid = false;
   bool saved_post_valid = false;
   float accum_dt_sec = 1.0f / 30.0f;
@@ -30,6 +32,8 @@ struct ForzaTechMotionSync {
 
   void reset(carview::Renderer& r) {
     has_last_vp = false;
+    has_last_frame_seq = false;
+    last_frame_seq = 0u;
     saved_valid = false;
     saved_post_valid = false;
     last_eye_d[0] = last_eye_d[1] = last_eye_d[2] = 0.0;
@@ -38,7 +42,51 @@ struct ForzaTechMotionSync {
     carview::BorrowedVulkanBridge::reset_motion_history(r);
   }
 
-  // Updates step cadence and returns shutter_scale = clamp((1/30) / step_dt, 0.25, 2.0).
+  // Physical per-frame 180-deg shutter: never scale > 1.0x across multiple frames at 60-144 Hz
+  // (avoids 4x multi-frame ghost overlap and 5-tap quintuple-vision strobing while staying bit-identical at 30 Hz).
+  static float compute_shutter_scale(float dt_sec) {
+    if (!std::isfinite(dt_sec) || dt_sec <= 0.0f) return 1.0f;
+    return 1.0f;
+  }
+
+  // Decides whether the current present is a new guest simulation step (advance prev_vp -> exact 0
+  // velocity when parked) vs. a repeated presentation of the same guest frame (< 50 ms window).
+  bool decide_frame_stepped(uint64_t frame_seq, bool pose_changed, bool had_prev_vp, float dt_sec) {
+    const float dt = std::clamp(dt_sec, 0.001f, 1.0f);
+    accum_dt_sec = std::min(accum_dt_sec + dt, 1.0f);
+    bool stepped = !had_prev_vp;
+    if (frame_seq != 0u) {
+      const bool is_new_seq = !has_last_frame_seq || (frame_seq != last_frame_seq);
+      last_frame_seq = frame_seq;
+      has_last_frame_seq = true;
+      stepped = is_new_seq || pose_changed || (accum_dt_sec >= 0.05f);
+    } else if (had_prev_vp) {
+      stepped = pose_changed || (accum_dt_sec >= 0.05f);
+    }
+    if (stepped) {
+      if (had_prev_vp && accum_dt_sec <= 0.075f) {
+        const float sample = std::clamp(accum_dt_sec, 1.0f / 120.0f, 0.075f);
+        step_dt_sec = step_dt_sec * 0.85f + sample * 0.15f;
+      }
+      accum_dt_sec = 0.0f;
+    }
+    return stepped;
+  }
+
+  float update_step_cadence(float dt_sec, bool stepped, bool had_prev_vp) {
+    const float dt = std::clamp(dt_sec, 0.001f, 1.0f);
+    accum_dt_sec = std::min(accum_dt_sec + dt, 1.0f);
+    if (stepped) {
+      if (had_prev_vp && accum_dt_sec <= 0.075f) {
+        const float sample = std::clamp(accum_dt_sec, 1.0f / 120.0f, 0.075f);
+        step_dt_sec = step_dt_sec * 0.85f + sample * 0.15f;
+      }
+      accum_dt_sec = 0.0f;
+    }
+    return compute_shutter_scale(step_dt_sec);
+  }
+
+  // Updates step cadence and returns guest-authoritative shutter_scale (1.0 driving, 0.0 on cut).
   float update_and_sync(carview::Renderer& r, const ShiftFrameDesc& frame, const float vp_model[16],
                         bool showroom_mode) {
     const bool mode_cut =
@@ -55,22 +103,25 @@ struct ForzaTechMotionSync {
       std::memcpy(last_vp, vp_model, sizeof(last_vp));
       std::memcpy(last_eye_d, frame.eye_d, sizeof(last_eye_d));
       has_last_vp = true;
+      if (frame.frame_seq != 0u) {
+        last_frame_seq = frame.frame_seq;
+        has_last_frame_seq = true;
+      }
       return 0.0f;
     }
 
-    const float dt = std::clamp(frame.dt_sec, 0.001f, 1.0f);
-    accum_dt_sec = std::min(accum_dt_sec + dt, 1.0f);
-    bool stepped = !has_last_vp;
-    if (has_last_vp) {
+    const bool had_prev_vp = has_last_vp;
+    bool pose_changed = !had_prev_vp;
+    if (had_prev_vp) {
       float max_diff = 0.0f;
       for (int i = 0; i < 16; ++i) max_diff = std::max(max_diff, std::fabs(vp_model[i] - last_vp[i]));
       double eye_diff = 0.0;
       for (int i = 0; i < 3; ++i) eye_diff = std::max(eye_diff, std::fabs(frame.eye_d[i] - last_eye_d[i]));
-      stepped = (max_diff > 1e-6f) || (eye_diff > 1e-5);
+      pose_changed = (max_diff > 1e-6f) || (eye_diff > 1e-5);
     }
+    const bool stepped = decide_frame_stepped(frame.frame_seq, pose_changed, had_prev_vp, frame.dt_sec);
+    const float shutter_scale = compute_shutter_scale(step_dt_sec);
     if (stepped) {
-      if (has_last_vp) step_dt_sec = std::clamp(accum_dt_sec, 1.0f / 240.0f, 1.0f);
-      accum_dt_sec = 0.0f;
       std::memcpy(last_vp, vp_model, sizeof(last_vp));
       std::memcpy(last_eye_d, frame.eye_d, sizeof(last_eye_d));
       has_last_vp = true;
@@ -82,8 +133,7 @@ struct ForzaTechMotionSync {
       carview::BorrowedVulkanBridge::sync_stepped_motion_history(r, stepped, saved_prev_vp, saved_prev_scene,
                                                                  saved_valid, saved_post_prev_vp, saved_post_valid);
     }
-    // Normalize per-step screen velocity (proportional to step_dt_sec) to a retail 30 Hz shutter window.
-    return std::clamp((1.0f / 30.0f) / std::max(step_dt_sec, 1.0f / 240.0f), 0.10f, 1.25f);
+    return shutter_scale;
   }
 
   static void apply_clip_jitter(const double src_d[16], float jx_uv, float jy_uv, double dst_d[16], float dst_f[16]) {
@@ -129,7 +179,7 @@ struct ForzaTechMotionSync {
       r.set_post_settings(ps);
       return shutter_scale <= 0.0f;
     } else if (ps.motion_blur) {
-      ps.motion_blur_strength = std::clamp(ps.motion_blur_strength * shutter_scale, 0.0f, 1.15f);
+      ps.motion_blur_strength = std::clamp(ps.motion_blur_strength * shutter_scale, 0.0f, 4.0f);
       r.set_post_settings(ps);
     }
     return false;

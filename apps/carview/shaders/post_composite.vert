@@ -70,14 +70,34 @@ void main() {
   highp vec2 uv = vec2(float((gl_VertexIndex << 1) & 2), float(gl_VertexIndex & 2));
   v_uv = uv;
   if (p.mode.x > 1.5 && p.mode.x < 2.5) {
-    highp float exp_scale = eval_auto_exposure_v();
-    highp float inv_w = 1.0 / max(hable_white_v(max(p.abc.w, 0.05)), 1e-4);
+    uint flags = uint(p.bloom_p.z + 0.5);
     highp float aspect = clamp(opt.texel_size.y / max(opt.texel_size.x, 1e-6), 0.5, 5.0);
     highp float disp_g = (abs(opt.display_p.x) > 1e-5) ? exp2(-clamp(opt.display_p.x, -0.35, 0.35) * 1.8) : 1.0;
-    v_post_const = vec4(exp_scale, inv_w, aspect, disp_g);
-    mediump float n = max(opt.modern_p.y, 2.0);
-    mediump float m = opt.vig_top_rot.w > 1.5 ? opt.vig_top_rot.w : n;
-    v_post_lut = vec2((n - 1.0) / m, 0.5 / m);
+    if ((flags & 16u) != 0u) {
+      // Retail FM3 ToneMap VS (shader_39261B9EDF0BA567): interpolate DarkCurve..LightCurve across TrackLumLimits.
+      highp float wp = max(p.abc.w, 0.25);
+      highp float bp = 0.0;
+      highp float inv_gam = 1.0;
+      if ((flags & 4u) != 0u && p.exp_keys.y > p.exp_keys.x + 1e-3 && p.exp_keys.z > 1.0 && p.exp_keys.w > 1.0) {
+        highp float raw_l = textureLod(lum_adapt, vec2(0.5), 0.0).r;
+        if (isnan(raw_l) || isinf(raw_l)) raw_l = 0.35;
+        highp float lum_255 = clamp(raw_l * 255.0, 0.0, 4096.0);
+        highp float t_lum = clamp((lum_255 - p.exp_keys.x) / max(p.exp_keys.y - p.exp_keys.x, 1e-3), 0.0, 1.0);
+        wp = clamp(mix(p.exp_keys.z, p.exp_keys.w, t_lum) / 255.0, 0.25, 4.0);
+        bp = clamp(mix(p.exp_ev.x, p.exp_ev.y, t_lum), -0.5, wp - 0.05);
+        inv_gam = 1.0 / clamp(mix(p.exp_ev.z, p.exp_ev.w, t_lum), 0.2, 4.0);
+      }
+      highp float inv_r = 1.0 / max(wp - bp, 0.05);
+      v_post_const = vec4(p.def.w, inv_r, aspect, disp_g);
+      v_post_lut = vec2(bp * inv_r, inv_gam);
+    } else {
+      highp float exp_scale = eval_auto_exposure_v();
+      highp float inv_w = 1.0 / max(hable_white_v(max(p.abc.w, 0.05)), 1e-4);
+      v_post_const = vec4(exp_scale, inv_w, aspect, disp_g);
+      mediump float n = max(opt.modern_p.y, 2.0);
+      mediump float m = opt.vig_top_rot.w > 1.5 ? opt.vig_top_rot.w : n;
+      v_post_lut = vec2((n - 1.0) / m, 0.5 / m);
+    }
   } else {
     v_post_const = vec4(1.0, 1.0, 1.7777778, 1.0);
     v_post_lut = vec2(15.0 / 16.0, 0.5 / 16.0);

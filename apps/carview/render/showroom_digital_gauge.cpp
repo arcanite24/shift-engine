@@ -11,6 +11,7 @@ namespace {
 
 struct DigitalGaugeSlot {
   size_t tex_idx = SIZE_MAX;
+  VkImageView external_view = VK_NULL_HANDLE;
   bool active = false;
 };
 
@@ -83,8 +84,43 @@ bool Showroom::set_digital_gauge_texture(const uint8_t* data, uint32_t width, ui
   }
 
   std::lock_guard<std::mutex> lk(gauge_mutex());
-  gauge_slots()[this] = {slot_idx, true};
+  gauge_slots()[this] = {slot_idx, VK_NULL_HANDLE, true};
   return true;
+}
+
+bool Showroom::set_digital_gauge_external_view(VkImageView view) {
+  if (!view || !r_.device_ || !sampler_) return false;
+  size_t slot_idx = SIZE_MAX;
+  {
+    std::lock_guard<std::mutex> lk(gauge_mutex());
+    auto it = gauge_slots().find(this);
+    if (it != gauge_slots().end()) {
+      if (it->second.active && it->second.external_view == view) return true;
+      slot_idx = it->second.tex_idx;
+    }
+  }
+  if (car_draws_ > 0u) r_.wait_idle();
+  std::set<uint32_t> updated_sets;
+  uint32_t bound_count = 0u;
+  for (auto& d : draws_) {
+    const uint32_t submat = uint32_t(std::max(d.push.params[2], 0.0f) + 0.5f);
+    if (submat != 16u) continue;
+    d.push.params[1] = float(uint32_t(std::lround(d.push.params[1])) | kFlagSlot1);
+    ++bound_count;
+    if (d.descriptor < material_sets_.size() && updated_sets.insert(d.descriptor).second) {
+      VkDescriptorImageInfo info{sampler_, view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+      VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+      w.dstSet = material_sets_[d.descriptor];
+      w.dstBinding = 1;
+      w.descriptorCount = 1;
+      w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+      w.pImageInfo = &info;
+      vkUpdateDescriptorSets(r_.device_, 1, &w, 0, nullptr);
+    }
+  }
+  std::lock_guard<std::mutex> lk(gauge_mutex());
+  gauge_slots()[this] = {slot_idx, view, true};
+  return bound_count > 0u;
 }
 
 void Showroom::clear_digital_gauge_texture() {

@@ -32,6 +32,7 @@ void ui4_vk_shutdown_for(const Renderer* r, VkDevice dev = VK_NULL_HANDLE, VkDes
 bool ui4_pending(const Renderer* r);
 namespace detail {
 void destroy_post_luminance(const Renderer* owner);
+void destroy_tonemap_msaa(const Renderer* owner);
 }
 
 struct BorrowedQueueHooks {

@@ -22,6 +22,7 @@
 namespace carview {
 class Renderer;
 class SceneHost;
+class Showroom;
 }  // namespace carview
 
 namespace shift::vfs {
@@ -55,7 +56,8 @@ class ForzaTechWorldLife {
 
   void update_and_push(const ShiftFrameDesc& frame, float tod_hour, const std::array<float, 3>& wind_dir,
                        const drive::Ground* ground, std::shared_ptr<const drive::Ground> ground_shared,
-                       carview::Renderer& renderer, carview::SceneHost& scene);
+                       carview::Renderer& renderer, carview::SceneHost& scene, char* slow_diag_buf = nullptr,
+                       size_t slow_diag_cap = 0u);
 
   uint32_t live_particle_count() const {
     return auth_particles_active_ ? static_cast<uint32_t>(alpha_sprites_.size() + add_sprites_.size())
@@ -87,6 +89,7 @@ class ForzaTechWorldLife {
   void step_discount_signs(const ShiftCarState& player, const drive::Vehicle::Pose& pose, float dt,
                            carview::SceneHost& scene);
   void ensure_airwalker_texture(carview::SceneHost& scene);
+  void resolve_smash_debris_textures(carview::Showroom* sr, std::vector<world::DebrisVertex>& tris);
   void push_debris_mesh(bool mesh_updated, carview::SceneHost& scene);
   void push_world_anim(const ShiftFrameDesc& frame, const drive::Ground* ground,
                        const std::shared_ptr<const drive::Ground>& ground_shared, carview::Renderer& renderer,

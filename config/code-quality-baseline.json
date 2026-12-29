@@ -162,7 +162,7 @@
       "max_func_loc": 205
     },
     "apps/carview/renderer.h": {
-      "max_loc": 1490,
+      "max_loc": 1489,
       "max_includes": 21
     },
     "apps/carview/renderer_device.cpp": {
@@ -172,8 +172,8 @@
       "raw_new_delete": 1
     },
     "apps/carview/renderer_frame.cpp": {
-      "max_loc": 1311,
-      "max_func_loc": 661,
+      "max_loc": 1307,
+      "max_func_loc": 647,
       "max_capture_lambda_loc": 70
     },
     "apps/carview/renderer_modern_record.cpp": {
@@ -186,12 +186,12 @@
       "max_capture_lambda_loc": 59
     },
     "apps/carview/renderer_post.cpp": {
-      "max_loc": 937,
-      "max_func_loc": 414
+      "max_loc": 934,
+      "max_func_loc": 410
     },
     "apps/carview/renderer_resources.cpp": {
-      "max_loc": 1031,
-      "max_func_loc": 345
+      "max_loc": 1029,
+      "max_func_loc": 344
     },
     "apps/carview/renderer_swapchain.cpp": {
       "max_loc": 1119,
@@ -224,19 +224,19 @@
       "max_nesting": 7
     },
     "apps/carview/showroom.h": {
-      "max_loc": 1896,
+      "max_loc": 1825,
       "max_func_loc": 178,
       "max_nesting": 7,
       "max_includes": 30
     },
     "apps/carview/showroom_actors.cpp": {
-      "max_loc": 1563,
-      "max_func_loc": 787,
-      "max_capture_lambda_loc": 92
+      "max_loc": 1353,
+      "max_func_loc": 700,
+      "max_capture_lambda_loc": 80
     },
     "apps/carview/showroom_car_state.cpp": {
-      "max_loc": 1919,
-      "max_func_loc": 756,
+      "max_loc": 1898,
+      "max_func_loc": 748,
       "max_capture_lambda_loc": 75,
       "max_nesting": 8
     },
@@ -247,14 +247,14 @@
       "max_nesting": 7
     },
     "apps/carview/showroom_env.cpp": {
-      "max_loc": 2019,
-      "max_func_loc": 650,
+      "max_loc": 1782,
+      "max_func_loc": 637,
       "max_capture_lambda_loc": 57,
       "max_nesting": 6
     },
     "apps/carview/showroom_lights.cpp": {
-      "max_loc": 1009,
-      "max_func_loc": 603,
+      "max_loc": 1001,
+      "max_func_loc": 594,
       "max_capture_lambda_loc": 129,
       "max_nesting": 6
     },
@@ -263,19 +263,19 @@
       "max_nesting": 6
     },
     "apps/carview/showroom_pipelines.cpp": {
-      "max_loc": 1242,
-      "max_func_loc": 660,
+      "max_loc": 1241,
+      "max_func_loc": 659,
       "max_capture_lambda_loc": 111
     },
     "apps/carview/showroom_shadows.cpp": {
-      "max_loc": 1162,
-      "max_func_loc": 662,
-      "max_capture_lambda_loc": 350,
+      "max_loc": 1090,
+      "max_func_loc": 658,
+      "max_capture_lambda_loc": 345,
       "max_nesting": 7
     },
     "apps/carview/showroom_upload.cpp": {
-      "max_loc": 1782,
-      "max_func_loc": 1086,
+      "max_loc": 1781,
+      "max_func_loc": 1084,
       "max_capture_lambda_loc": 194
     },
     "apps/carview/showroom_vfx.cpp": {
@@ -285,12 +285,12 @@
       "max_nesting": 7
     },
     "apps/carview/showroom_world_gpu.cpp": {
-      "max_loc": 1464,
-      "max_func_loc": 291
+      "max_loc": 1454,
+      "max_func_loc": 280
     },
     "apps/carview/showroom_world_stream.cpp": {
-      "max_loc": 1428,
-      "max_func_loc": 461,
+      "max_loc": 1426,
+      "max_func_loc": 456,
       "max_capture_lambda_loc": 37,
       "max_nesting": 6,
       "raw_new_delete": 10
@@ -461,21 +461,21 @@
       "duplicate_helpers": 3
     },
     "libs/audio/include/audio/audio_engine.h": {
-      "max_loc": 494,
+      "max_loc": 490,
       "max_includes": 23
     },
     "libs/audio/include/audio/radio.h": {
-      "max_loc": 493
+      "max_loc": 491
     },
     "libs/audio/include/audio/sfx_engine.h": {
-      "max_loc": 1004,
+      "max_loc": 1001,
       "max_includes": 16
     },
     "libs/audio/include/audio/world_acoustics.h": {
-      "max_loc": 578
+      "max_loc": 572
     },
     "libs/audio/src/audio_engine.cpp": {
-      "max_loc": 2387,
+      "max_loc": 2370,
       "max_func_loc": 683,
       "max_nesting": 6,
       "raw_new_delete": 37
@@ -488,7 +488,7 @@
       "raw_new_delete": 9
     },
     "libs/audio/src/engine_player.cpp": {
-      "max_func_loc": 287
+      "max_func_loc": 268
     },
     "libs/audio/src/engine_sound.cpp": {
       "max_func_loc": 249
@@ -523,23 +523,18 @@
       "raw_new_delete": 5
     },
     "libs/audio/src/snapshots.cpp": {
-      "max_loc": 876,
+      "max_loc": 873,
       "max_nesting": 6
     },
     "libs/audio/src/vo_player.cpp": {
-      "max_func_loc": 142,
-      "max_nesting": 7
+      "max_func_loc": 142
     },
     "libs/audio/src/world_acoustics.cpp": {
-      "max_loc": 2835,
-      "max_func_loc": 241,
-      "max_capture_lambda_loc": 53,
+      "max_loc": 2818,
+      "max_func_loc": 233,
+      "max_capture_lambda_loc": 50,
       "max_nesting": 6,
       "raw_new_delete": 19
-    },
-    "libs/audio/src/xma_decode.cpp": {
-      "max_func_loc": 195,
-      "max_capture_lambda_loc": 45
     },
     "libs/audio/src/xml.cpp": {
       "max_nesting": 7
@@ -604,7 +599,7 @@
       "max_nesting": 7
     },
     "libs/catalog/src/racing_catalog.cpp": {
-      "max_loc": 3937,
+      "max_loc": 3929,
       "max_func_loc": 1540,
       "max_capture_lambda_loc": 163,
       "max_nesting": 7
@@ -974,10 +969,10 @@
       "max_loc": 449
     },
     "libs/world/include/world/tod.h": {
-      "max_loc": 520
+      "max_loc": 519
     },
     "libs/world/include/world/vfx.h": {
-      "max_loc": 511
+      "max_loc": 510
     },
     "libs/world/include/world/world.h": {
       "max_loc": 455
@@ -1012,7 +1007,7 @@
       "max_capture_lambda_loc": 48
     },
     "libs/world/src/tod.cpp": {
-      "max_loc": 1953,
+      "max_loc": 1952,
       "max_func_loc": 215,
       "max_nesting": 6
     },
@@ -1029,14 +1024,14 @@
       "max_nesting": 9
     },
     "libs/world/src/world_anim.cpp": {
-      "max_loc": 3793,
+      "max_loc": 3788,
       "max_func_loc": 897,
       "max_capture_lambda_loc": 62,
       "max_nesting": 7,
       "duplicate_helpers": 2
     },
     "libs/world/src/world_backend.cpp": {
-      "max_loc": 3607,
+      "max_loc": 3606,
       "max_func_loc": 708,
       "max_capture_lambda_loc": 82,
       "max_nesting": 13

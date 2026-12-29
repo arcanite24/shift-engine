@@ -89,38 +89,56 @@ void restart_dynamic_curve_v4(BgfCurve& curve, float live_value) {
 }
 
 bool SlideClock::advance(float dt_ms) {
-  if (paused || dt_ms <= 0.0f) return false;
+  const uint8_t loop_count = flags & 0x03u;
+  const bool flag_paused = (flags & 0x04u) != 0u;
+  const bool ping_pong = (flags & 0x08u) != 0u;
+  const bool play_through = (flags & 0x10u) != 0u;
+
+  if (paused || flag_paused || completed || dt_ms <= 0.0f) return false;
   if (duration_ms <= 0.0f) {
     time_ms = 0.0f;
-    return true;
+    if (loop_count == 0u) return false;
+    cycles_completed = loop_count;
+    completed = true;
+    return !ping_pong || play_through;
   }
 
-  const uint8_t play_mode = flags & 0x03u;
-  const bool ping_pong = ((flags & 0x10u) != 0u) || (play_mode == 2u);
-  const bool loop = (play_mode == 1u);
+  const float cycle_pos = reversed ? (duration_ms - time_ms) : time_ms;
+  const float total_elapsed = static_cast<float>(cycles_completed) * duration_ms + cycle_pos + dt_ms;
 
-  if (ping_pong) {
-    time_ms += reversed ? -dt_ms : dt_ms;
-    if (time_ms >= duration_ms) {
-      time_ms = duration_ms - std::fmod(time_ms - duration_ms, duration_ms);
-      reversed = true;
-    } else if (time_ms <= 0.0f) {
-      time_ms = std::fmod(-time_ms, duration_ms);
-      reversed = false;
+  if (loop_count == 0u) {
+    // Infinite playback (forward or ping-pong across odd/even cycles).
+    const uint32_t cur_cycle = static_cast<uint32_t>(total_elapsed / duration_ms);
+    const float rem = std::fmod(total_elapsed, duration_ms);
+    cycles_completed = cur_cycle;
+    reversed = ping_pong && ((cur_cycle & 1u) != 0u);
+    time_ms = reversed ? (duration_ms - rem) : rem;
+    return false;
+  }
+
+  const float total_span = static_cast<float>(loop_count) * duration_ms;
+  if (total_elapsed >= total_span) {
+    cycles_completed = loop_count;
+    completed = true;
+    if (ping_pong) {
+      // Odd loop_count (e.g. flags=9: loop_count=1 | ping_pong=0x08) plays once 0->duration and holds;
+      // even loop_count reverses on the final cycle back to 0 and holds. Ping-pong suppresses completed=1
+      // unless play_through (0x10) explicitly requests COMMAND_GOTONEXTSLIDE.
+      const bool ended_on_reverse = ((loop_count & 1u) == 0u);
+      reversed = ended_on_reverse;
+      time_ms = ended_on_reverse ? 0.0f : duration_ms;
+      return play_through;
     }
-    return false;
-  }
-
-  time_ms += dt_ms;
-  if (loop) {
-    if (time_ms >= duration_ms) time_ms = std::fmod(time_ms, duration_ms);
-    return false;
-  }
-
-  if (time_ms >= duration_ms) {
+    reversed = false;
     time_ms = duration_ms;
     return true;
   }
+
+  const uint32_t cur_cycle = static_cast<uint32_t>(total_elapsed / duration_ms);
+  const float rem = std::fmod(total_elapsed, duration_ms);
+  cycles_completed = cur_cycle;
+  reversed = ping_pong && ((cur_cycle & 1u) != 0u);
+  time_ms = reversed ? (duration_ms - rem) : rem;
   return false;
 }
 

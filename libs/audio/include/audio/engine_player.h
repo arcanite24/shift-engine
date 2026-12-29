@@ -56,6 +56,10 @@ class EnginePlayer {
     // for Chassis directional cones and Pan3d blend (defaults preserve all callers).
     bool has_listener_local = false;
     std::array<double, 3> listener_local{0.0, 0.0, 0.0};
+    // Optional camera-relative stereo azimuth pan [-1..1] for detached 3D views (e.g. FM3 3-2-1
+    // <Default> Pan3d=1.0), overriding car-local dx/dlen when the camera rotates around the car.
+    bool has_listener_pan_x = false;
+    double listener_pan_x = 0.0;
     // Optional drivetrain_spring inputs (SPEC-ENGINE-SOUND): torque delta
     // clamped [-30, 30], clutch disengagement [0..1], active gear ratio, and dt.
     double drivetrain_torque_delta = 0.0;
@@ -104,9 +108,15 @@ class EnginePlayer {
   // and the focus-car exhaust shaping (FocusPEQ, Distortion, TrashDSP) are the
   // focus car's alone (SPEC-ENGINE-SOUND, Mix basics and Focus DSP).
   bool positional = false;
+  // Non-zero deterministic loop-start seed for positional opponent cars (0 keeps focus/FH1/FH2 phase = 0).
+  uint32_t phase_seed = 0;
   // Retail AudioEngineConfig.xml sets maxExhaustR="0"; Basic/Follow already
   // pans ExhaustL across both front channels, so rendering ExhaustR skews R.
   bool skip_exhaust_r = false;
+  // When true (FH2 TU2 retail path), runs all focus emission groups through the
+  // exact retail FocusCar cat -> 5.1 FocusPEQ/TrashDSP/Compressor -> VolumeCompensate*1.3*0.175
+  // chain without FH1-fitted pre-drive/fold/ambient-split workarounds (false keeps FH1 bit-identical).
+  bool retail_focus_chain = false;
   // Minimum cutoff floor (Hz) for non-focus distance Lowpass rolloff (SPEC-ENGINE-SOUND).
   double dist_lowpass_min_hz = 1200.0;
 

@@ -26,6 +26,10 @@ inline std::string_view sfx_fixed_cstr(const char* buf, size_t cap) noexcept {
 }
 
 inline constexpr float kSfxTyreEventLevel = 1.55f;
+// Retail FM3 has no AudioMixerSnapshots.xml (Bus::kTyres = 1.0 vs FH1 <Tire destvolume="0.30"/>),
+// Tires.fev speaker_level = 0.7071 vs FH1 1.0, and kEngineMaster = 0.60 vs FH1 1.20 * 0.35 = 0.42:
+// 1.55 * 0.30 * 0.70710678 * (0.60 / 0.42) = 0.4697f -> 0.47f.
+inline constexpr float kFm3TyreEventLevel = 0.47f;
 inline constexpr float kSfxOffRoadSkidScale = 0.81f;
 
 struct SfxCamSubAcoustics {
@@ -167,7 +171,7 @@ struct SfxEngineOps {
   static void render_wheel_suspension(SfxEngine& eng, const SfxRenderCtx& ctx, int w, float pl, float pr,
                                       int& crest_touchdowns, float& max_crest_air);
   static void render_wheel_tyres(SfxEngine& eng, const SfxRenderCtx& ctx, int w, float pl, float pr, float axle_scale,
-                                 float tire_temp, bool tyre_events_loaded, float* tyre_bus);
+                                 float tire_temp, bool tyre_events_loaded, float* tyre_bus, bool wheel_active = true);
   static void render_tyres_and_suspension(SfxEngine& eng, const SfxRenderCtx& ctx);
 
   static void render_transmission(SfxEngine& eng, const SfxRenderCtx& ctx, float norm_rpm, float cur_thr,

@@ -324,8 +324,12 @@ def analyze_layer1_scene(
         else:
             for bi, gb in enumerate(g_blips):
                 nb = n_blips[bi]
-                gxy = gb.get("xy") or [gb.get("x", 0.0), gb.get("y", 0.0)]
-                nxy = nb.get("xy") or [nb.get("x", 0.0), nb.get("y", 0.0)]
+                gxy = gb.get("xy") or (
+                    [gb["world_x"], gb["world_z"]] if "world_x" in gb else [gb.get("x", 0.0), gb.get("y", 0.0)]
+                )
+                nxy = nb.get("xy") or (
+                    [nb["world_x"], nb["world_z"]] if "world_x" in nb else [nb.get("x", 0.0), nb.get("y", 0.0)]
+                )
                 dist = _vec_l2(gxy, nxy, 2)
                 # Normalized [0..1] uses <= 0.01; pixel space uses <= 4.0 px.
                 is_norm = max(abs(float(gxy[0])), abs(float(gxy[1]))) <= 1.5

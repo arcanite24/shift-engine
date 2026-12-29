@@ -464,22 +464,33 @@ highp float safe_spec_pow_hp(highp float x, highp float e) {
 
 vec3 out_rgb(vec3 c) { return kLinearOut ? sanitize_hdr(c, 64.0) : encode_srgb(sanitize_hdr(c, 64.0)); }
 
-// 2/3-layer 2D array stabilized CSM + Contact-Hardening PCSS (Near ~24m, Mid ~90m, Far ~320m)
-// with fast hardware bilinear / 4-tap PCF on retail & mobile presets.
+// 2/3-layer 2D array stabilized CSM + Contact-Hardening PCSS (Near 16m, Mid ~56m, Far ~202m)
+// with gap-free 9-tap 3x3 Tent PCF on desktop Retail Pure (zero 4-ghost stairstepping)
+// and tight 4-tap PCF on mobile.
 float sample_cascade_pcf(highp vec4 s, highp float layer, bool is_far) {
   highp vec2 uv = s.xy * 0.5 + 0.5;
-  if ((!is_far || !kMobileFast) && frame.shadow.w > 1.5) {
-    highp float pcf_r = kMobileFast ? 0.95 : (is_far ? 1.25 : 1.65);
-    highp float t = frame.shadow.y * pcf_r;
+  if (!kMobileFast && frame.shadow.w > 1.5) {
+    highp float t = frame.shadow.y * (is_far ? 0.65 : 0.85);
+    float acc = 0.0;
+    acc += texture(shadow_map, vec4(clamp(uv + vec2(-t, -t), vec2(0.0005), vec2(0.9995)), layer, s.z)) * 1.0;
+    acc += texture(shadow_map, vec4(clamp(uv + vec2(0.0, -t), vec2(0.0005), vec2(0.9995)), layer, s.z)) * 2.0;
+    acc += texture(shadow_map, vec4(clamp(uv + vec2(t, -t), vec2(0.0005), vec2(0.9995)), layer, s.z)) * 1.0;
+    acc += texture(shadow_map, vec4(clamp(uv + vec2(-t, 0.0), vec2(0.0005), vec2(0.9995)), layer, s.z)) * 2.0;
+    acc += texture(shadow_map, vec4(clamp(uv, vec2(0.0005), vec2(0.9995)), layer, s.z)) * 4.0;
+    acc += texture(shadow_map, vec4(clamp(uv + vec2(t, 0.0), vec2(0.0005), vec2(0.9995)), layer, s.z)) * 2.0;
+    acc += texture(shadow_map, vec4(clamp(uv + vec2(-t, t), vec2(0.0005), vec2(0.9995)), layer, s.z)) * 1.0;
+    acc += texture(shadow_map, vec4(clamp(uv + vec2(0.0, t), vec2(0.0005), vec2(0.9995)), layer, s.z)) * 2.0;
+    acc += texture(shadow_map, vec4(clamp(uv + vec2(t, t), vec2(0.0005), vec2(0.9995)), layer, s.z)) * 1.0;
+    return acc * 0.0625;
+  }
+  if (!is_far && frame.shadow.w > 1.5) {
+    highp float t = frame.shadow.y * 0.65;
     highp vec2 uv0 = clamp(uv + vec2(-t, -0.5 * t), vec2(0.0005), vec2(0.9995));
     highp vec2 uv1 = clamp(uv + vec2(0.5 * t, -t), vec2(0.0005), vec2(0.9995));
     highp vec2 uv2 = clamp(uv + vec2(t, 0.5 * t), vec2(0.0005), vec2(0.9995));
     highp vec2 uv3 = clamp(uv + vec2(-0.5 * t, t), vec2(0.0005), vec2(0.9995));
-    float acc = texture(shadow_map, vec4(uv0, layer, s.z));
-    acc += texture(shadow_map, vec4(uv1, layer, s.z));
-    acc += texture(shadow_map, vec4(uv2, layer, s.z));
-    acc += texture(shadow_map, vec4(uv3, layer, s.z));
-    return acc * 0.25;
+    return 0.25 * (texture(shadow_map, vec4(uv0, layer, s.z)) + texture(shadow_map, vec4(uv1, layer, s.z)) +
+                   texture(shadow_map, vec4(uv2, layer, s.z)) + texture(shadow_map, vec4(uv3, layer, s.z)));
   }
   highp vec2 uvc = clamp(uv, vec2(0.0005), vec2(0.9995));
   return texture(shadow_map, vec4(uvc, layer, s.z));

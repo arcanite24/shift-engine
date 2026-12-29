@@ -670,4 +670,27 @@ void FmvPlayer::audio_worker(std::string cmd) {
   audio_eof_.store(true, std::memory_order_release);
 }
 
+#ifndef _WIN32
+bool FmvPlayer::sync_to_pts(double target_pts_s) {
+  if (!active_.load(std::memory_order_acquire) || target_pts_s < 0.0) return false;
+  double t = target_pts_s;
+  if (loop_ && duration_s_ > 0.0) {
+    t = std::fmod(t, duration_s_);
+    if (t < 0.0) t += duration_s_;
+  }
+  const double half_frame = 0.5 / std::max(1.0, fps_);
+  std::lock_guard<std::mutex> lk(video_mu_);
+  bool popped = false;
+  while (!video_q_.empty() && video_q_.front().pts <= t + half_frame) {
+    current_frame_pts_ = video_q_.front().pts;
+    current_frame_ = std::move(video_q_.front().rgba);
+    video_q_.pop_front();
+    popped = true;
+  }
+  if (popped) ++frame_serial_;
+  clock_s_ = t;
+  return !current_frame_.empty();
+}
+#endif
+
 }  // namespace carview

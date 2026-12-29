@@ -182,7 +182,7 @@ void decode_glow_record(const uint8_t* p, bool is_halo, std::vector<PgeoLightGlo
   if (!finite3(pos)) return;
   const std::array<float, 3> dir{load_bef32(p + 12u), load_bef32(p + 16u), load_bef32(p + 20u)};
   // Group A (60B bulb core): +24 inner_cone, +28 outer_cone, +40 bulb radius, +56 ARGB.
-  // Group B (52B soft outer halo): +28 glow radius, +32 outer falloff radius, +48 ARGB.
+  // Group B (52B cylindrical shaft / outer halo): +28 shaft width radius, +32 axial length, +48 packed ARGB.
   const float rad = load_bef32(p + (is_halo ? 28u : 40u));
   const float outer = is_halo ? load_bef32(p + 32u) : 0.0f;
   const float inner_cone = is_halo ? 0.0f : load_bef32(p + 24u);
@@ -191,7 +191,13 @@ void decode_glow_record(const uint8_t* p, bool is_halo, std::vector<PgeoLightGlo
   float r = float((argb >> 16u) & 0xFFu) * (1.0f / 255.0f);
   float g = float((argb >> 8u) & 0xFFu) * (1.0f / 255.0f);
   float b = float(argb & 0xFFu) * (1.0f / 255.0f);
-  if (!is_halo && std::max({r, g, b}) < 0.08f) {
+  if (is_halo && outer >= 4.0f) {
+    // Retail PS 6165e98068 modulates Group B shafts by the bright 1D s1 ramp (230..239/255) rather
+    // than the packed +48 bytes (which are dark/phase-packed, e.g. 0x0d0f1406).
+    r = 0.90f;
+    g = 0.89f;
+    b = 0.92f;
+  } else if (!is_halo && std::max({r, g, b}) < 0.08f) {
     r = 1.0f;
     g = 0.80f;
     b = 0.45f;

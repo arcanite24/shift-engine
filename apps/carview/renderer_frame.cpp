@@ -1,3 +1,4 @@
+#include "render/tonemap_msaa_pass.h"
 #include "renderer_internal.h"
 
 #include <algorithm>
@@ -98,10 +99,8 @@ void Renderer::record_scene(VkCommandBuffer cmd, VkImage final_image, VkImageVie
     dst_access = VK_ACCESS_2_TRANSFER_WRITE_BIT;
   };
 
-  // Fast path when a 100% opaque fullscreen overlay (World Map or FMV) covers the
-  // viewport: skip 3D scene, shadows, GTAO, Hi-Z, and post passes completely.
-  const bool need_hdr_stage_fast =
-      (hdr_mode_ != modern::HdrMode::kOff) || graphics_.hdr_compare || (hdr_pattern_ != 0);
+  // Fast path when a 100% opaque fullscreen overlay covers the viewport.
+  const bool need_hdr_stage_fast = (hdr_mode_ != modern::HdrMode::kOff) || graphics_.hdr_compare || (hdr_pattern_ != 0);
   if (will_skip_scene(capture_dst != VK_NULL_HANDLE)) {
     const bool route_standin = need_hdr_stage_fast;
     VkImage dst_img = route_standin ? stand_in_.image : final_image;
@@ -159,18 +158,12 @@ void Renderer::record_scene(VkCommandBuffer cmd, VkImage final_image, VkImageVie
   const bool msaa = samples_ != VK_SAMPLE_COUNT_1_BIT;
   if (scene_.before) scene_.before(cmd);
   const bool post = options_.post.enabled && hdr_.view;
-  // In full Path Tracing / Photo Mode PT, keep the fast depth-only Z-prepass (when available)
-  // so motion_vectors.frag, ReSTIR DI temporal reuse, and SVGF retain accurate world/car depth,
-  // while skipping redundant heavy forward color shading, Hi-Z build, and raster particles.
   // Clear HDR to black when raster color is skipped so rt_pathtrace.comp always evaluates eval_tod_sky.
   const rt::RtMode active_rt = active_rt_mode();
   const bool rt_full_pt =
       post && bool(scene_.record_rt) && bool(scene_.draw_z_prepass) &&
       (active_rt == rt::RtMode::kPathTraced || active_rt == rt::RtMode::kPhotoModePt ||
        (photo_pt_accumulate() && active_rt != rt::RtMode::kOff));
-  // Defer final_image (swapchain) COLOR_ATTACHMENT_OUTPUT barrier when rendering to
-  // offscreen HDR first: lets shadows, 3D scene, Hi-Z, and post passes overlap with
-  // swapchain presentation instead of stalling on image_ready before scene draw.
   if (!post) {
     image_barrier(cmd, final_image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
                   VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, color_stage, color_write, color_stage, color_write);
@@ -183,8 +176,6 @@ void Renderer::record_scene(VkCommandBuffer cmd, VkImage final_image, VkImageVie
   const uint32_t rh = render_height();
   const uint32_t aw = active_render_width();
   const uint32_t ah = active_render_height();
-  // Under the post chain the scene goes to the HDR image (resolved into
-  // it with MSAA), and the composite writes the final image.
   const VkImageView scene_view = post ? hdr_.view : final_view;
   if (post)
     image_barrier(cmd, hdr_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
@@ -270,54 +261,43 @@ void Renderer::record_scene(VkCommandBuffer cmd, VkImage final_image, VkImageVie
     mark(cmd, "zpre");
   }
 
+  const bool tm_msaa = msaa && post && graphics_.nextgen.hdr_aa == modern::HdrAaMode::kTonemapMsaa && post_sampler_;
   const bool resolve_pass1 = msaa && (!two_pass || gmem_msaa_resolve);
   VkRenderingAttachmentInfo color{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
   color.imageView = msaa ? msaa_color_.view : scene_view;
   color.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
   color.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-  color.storeOp = resolve_pass1 ? VK_ATTACHMENT_STORE_OP_DONT_CARE : VK_ATTACHMENT_STORE_OP_STORE;
+  color.storeOp = (resolve_pass1 && !tm_msaa) ? VK_ATTACHMENT_STORE_OP_DONT_CARE : VK_ATTACHMENT_STORE_OP_STORE;
   color.clearValue.color = {{scene_.clear[0], scene_.clear[1], scene_.clear[2], scene_.clear[3]}};
   if (post) {
     if (rt_full_pt) {
-      // Clear HDR to exact 0 so rt_pathtrace.comp always falls through to analytical eval_tod_sky.
-      color.clearValue.color.float32[0] = 0.0f;
-      color.clearValue.color.float32[1] = 0.0f;
-      color.clearValue.color.float32[2] = 0.0f;
-      color.clearValue.color.float32[3] = 0.0f;
+      color.clearValue.color = {{0.0f, 0.0f, 0.0f, 0.0f}};
     } else {
       for (int k = 0; k < 3; ++k) {
-        // The clear colour is display (sRGB) encoded: linear for the HDR scene.
         const float c = scene_.clear[k];
         color.clearValue.color.float32[k] = c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f);
       }
-      // Clear HDR alpha (surface gloss channel for Hi-Z SSR) to 0.0 so sky/matte areas stay reflection-free.
       color.clearValue.color.float32[3] = 0.0f;
     }
   }
-  if (resolve_pass1) {
-    color.resolveMode = VK_RESOLVE_MODE_AVERAGE_BIT;
-    color.resolveImageView = scene_view;
+  if (resolve_pass1 && !tm_msaa) {
+    color.resolveMode = VK_RESOLVE_MODE_AVERAGE_BIT, color.resolveImageView = scene_view;
     color.resolveImageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
   }
   VkRenderingAttachmentInfo depth{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
-  depth.imageView = depth_.view;
-  depth.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+  depth.imageView = depth_.view, depth.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
   depth.loadOp = run_z_prepass ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_CLEAR;
   const bool need_depth_store =
       depth_readable_ || (!gmem_msaa_resolve && two_pass) || (!msaa && need_depth_resolve);
   depth.storeOp = need_depth_store ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE;
   depth.clearValue.depthStencil = {options_.reverse_z ? 0.0f : 1.0f, 0};
   if (can_msaa_depth_resolve && need_depth_resolve) {
-    depth.resolveMode = VK_RESOLVE_MODE_SAMPLE_ZERO_BIT;
-    depth.resolveImageView = depth_resolved_.view;
+    depth.resolveMode = VK_RESOLVE_MODE_SAMPLE_ZERO_BIT, depth.resolveImageView = depth_resolved_.view;
     depth.resolveImageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
   }
   VkRenderingInfo rendering{VK_STRUCTURE_TYPE_RENDERING_INFO};
-  rendering.renderArea = {{0, 0}, {aw, ah}};
-  rendering.layerCount = 1;
-  rendering.colorAttachmentCount = 1;
-  rendering.pColorAttachments = &color;
-  rendering.pDepthAttachment = &depth;
+  rendering.renderArea = {{0, 0}, {aw, ah}}, rendering.layerCount = 1, rendering.colorAttachmentCount = 1;
+  rendering.pColorAttachments = &color, rendering.pDepthAttachment = &depth;
   vkCmdBeginRendering(cmd, &rendering);
   in_render_pass_ = true;
   VkViewport viewport{0, 0, float(aw), float(ah), 0.0f, 1.0f};
@@ -344,6 +324,14 @@ void Renderer::record_scene(VkCommandBuffer cmd, VkImage final_image, VkImageVie
   }
   in_render_pass_ = false;
   vkCmdEndRendering(cmd);
+  auto tm_resolve = [&]() {
+    (void)detail::record_tonemap_msaa_resolve(
+        this, cmd,
+        detail::make_tonemap_msaa_params(device_, pipeline_cache_, post_sampler_, scene_format(), msaa_color_.image,
+                                         msaa_color_.view, hdr_.image, hdr_.view, aw, ah, uint32_t(samples_),
+                                         options_.post.hable, options_.post.white));
+  };
+  if (resolve_pass1 && tm_msaa) tm_resolve();
   if (lazy_memory_supported_) mark(cmd, "scene");
 
   VkImageLayout depth_layout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
@@ -356,9 +344,6 @@ void Renderer::record_scene(VkCommandBuffer cmd, VkImage final_image, VkImageVie
                     VK_ACCESS_2_SHADER_SAMPLED_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT);
       depth_resolved_inited_ = true;
     } else if (!msaa) {
-      // Zero-copy 1x MSAA depth: transition depth_ directly to DEPTH_STENCIL_READ_ONLY_OPTIMAL
-      // so particles (depthWrite=false), Hi-Z, GTAO, SSCS, SSR, volumetrics, and post sample it
-      // without allocating a second D32 buffer or executing a per-frame vkCmdCopyImage.
       image_barrier(cmd, depth_.image, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
                     VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL, depth_stages,
                     VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
@@ -413,16 +398,17 @@ void Renderer::record_scene(VkCommandBuffer cmd, VkImage final_image, VkImageVie
       depth.resolveImageView = VK_NULL_HANDLE;
     } else {
       color.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
-      color.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-      color.resolveMode = VK_RESOLVE_MODE_AVERAGE_BIT;
-      color.resolveImageView = scene_view;
-      color.resolveImageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+      color.storeOp = tm_msaa ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE;
+      if (!tm_msaa) {
+        color.resolveMode = VK_RESOLVE_MODE_AVERAGE_BIT;
+        color.resolveImageView = scene_view;
+        color.resolveImageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+      }
       depth.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
       depth.storeOp = depth_readable_ ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE;
       depth.resolveMode = VK_RESOLVE_MODE_NONE;
       depth.resolveImageView = VK_NULL_HANDLE;
     }
-    // Only shrink Pass 2 renderArea when Pass 2 is NOT responsible for full-screen MSAA resolve.
     const bool tight_particle_area = gmem_msaa_resolve || !msaa;
     rendering.renderArea = tight_particle_area ? particle_area : VkRect2D{{0, 0}, {aw, ah}};
     vkCmdBeginRendering(cmd, &rendering);
@@ -431,6 +417,7 @@ void Renderer::record_scene(VkCommandBuffer cmd, VkImage final_image, VkImageVie
     set_vrs(1, 1);
     scene_.draw_particles(cmd);
     vkCmdEndRendering(cmd);
+    if (!gmem_msaa_resolve && tm_msaa) tm_resolve();
     mark(cmd, "particles");
   }
 
@@ -445,8 +432,8 @@ void Renderer::record_scene(VkCommandBuffer cmd, VkImage final_image, VkImageVie
     record_volumetric(cmd);
   }
   const bool vel_on = graphics_.velocity_blur != modern::VelocityBlur::kOff;
-  const bool need_mblur_tiles = post && options_.post.motion_blur && vel_on && mblur_tile_.view != VK_NULL_HANDLE &&
-                                mblur_neighbor_.view != VK_NULL_HANDLE;
+  const bool need_mblur_tiles = post && options_.post.motion_blur && vel_on && mblur_tile_.view &&
+                                mblur_neighbor_.view && graphics_.velocity_blur != modern::VelocityBlur::kRetail;
   const bool need_motion =
       post && (active_upscaler().temporal || active_frame_gen() == modern::FrameGen::kMetalFx || vel_on || rt_active ||
                (inspector_active_ && inspector_view_ == InspectorView::kMotion));
@@ -809,12 +796,13 @@ void Renderer::record_scene_pre_metalfx(VkCommandBuffer cmd, const FrameConstant
     mark(cmd, "zpre");
   }
 
+  const bool tm_msaa = msaa && graphics_.nextgen.hdr_aa == modern::HdrAaMode::kTonemapMsaa && post_sampler_;
   const bool resolve_pass1 = msaa && (!two_pass || gmem_msaa_resolve);
   VkRenderingAttachmentInfo color{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
   color.imageView = msaa ? msaa_color_.view : hdr_.view;
   color.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
   color.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-  color.storeOp = resolve_pass1 ? VK_ATTACHMENT_STORE_OP_DONT_CARE : VK_ATTACHMENT_STORE_OP_STORE;
+  color.storeOp = (resolve_pass1 && !tm_msaa) ? VK_ATTACHMENT_STORE_OP_DONT_CARE : VK_ATTACHMENT_STORE_OP_STORE;
   if (rt_full_pt) {
     color.clearValue.color = {{0.0f, 0.0f, 0.0f, 0.0f}};
   } else {
@@ -824,7 +812,7 @@ void Renderer::record_scene_pre_metalfx(VkCommandBuffer cmd, const FrameConstant
     }
     color.clearValue.color.float32[3] = 0.0f;
   }
-  if (resolve_pass1) {
+  if (resolve_pass1 && !tm_msaa) {
     color.resolveMode = VK_RESOLVE_MODE_AVERAGE_BIT;
     color.resolveImageView = hdr_.view;
     color.resolveImageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
@@ -873,6 +861,14 @@ void Renderer::record_scene_pre_metalfx(VkCommandBuffer cmd, const FrameConstant
   }
   in_render_pass_ = false;
   vkCmdEndRendering(cmd);
+  auto tm_resolve = [&]() {
+    (void)detail::record_tonemap_msaa_resolve(
+        this, cmd,
+        detail::make_tonemap_msaa_params(device_, pipeline_cache_, post_sampler_, scene_format(), msaa_color_.image,
+                                         msaa_color_.view, hdr_.image, hdr_.view, aw, ah, uint32_t(samples_),
+                                         options_.post.hable, options_.post.white));
+  };
+  if (resolve_pass1 && tm_msaa) tm_resolve();
   if (lazy_memory_supported_) mark(cmd, "scene");
 
   {
@@ -929,16 +925,15 @@ void Renderer::record_scene_pre_metalfx(VkCommandBuffer cmd, const FrameConstant
       depth.resolveImageView = VK_NULL_HANDLE;
     } else {
       color.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
-      color.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-      color.resolveMode = VK_RESOLVE_MODE_AVERAGE_BIT;
-      color.resolveImageView = hdr_.view;
+      color.storeOp = tm_msaa ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE;
+      color.resolveMode = tm_msaa ? VK_RESOLVE_MODE_NONE : VK_RESOLVE_MODE_AVERAGE_BIT;
+      color.resolveImageView = tm_msaa ? VK_NULL_HANDLE : hdr_.view;
       color.resolveImageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
       depth.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
       depth.storeOp = depth_readable_ ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE;
       depth.resolveMode = VK_RESOLVE_MODE_NONE;
       depth.resolveImageView = VK_NULL_HANDLE;
     }
-    // Only shrink Pass 2 renderArea when Pass 2 is NOT responsible for full-screen MSAA resolve.
     const bool tight_particle_area = gmem_msaa_resolve || !msaa;
     rendering.renderArea = tight_particle_area ? particle_area : VkRect2D{{0, 0}, {aw, ah}};
     vkCmdBeginRendering(cmd, &rendering);
@@ -947,6 +942,7 @@ void Renderer::record_scene_pre_metalfx(VkCommandBuffer cmd, const FrameConstant
     set_vrs(1, 1);
     scene_.draw_particles(cmd);
     vkCmdEndRendering(cmd);
+    if (!gmem_msaa_resolve && tm_msaa) tm_resolve();
     mark(cmd, "particles");
   }
 
@@ -961,8 +957,8 @@ void Renderer::record_scene_pre_metalfx(VkCommandBuffer cmd, const FrameConstant
     record_volumetric(cmd);
   }
   const bool vel_on = graphics_.velocity_blur != modern::VelocityBlur::kOff;
-  const bool need_mblur_tiles = options_.post.motion_blur && vel_on && mblur_tile_.view != VK_NULL_HANDLE &&
-                                mblur_neighbor_.view != VK_NULL_HANDLE;
+  const bool need_mblur_tiles = options_.post.motion_blur && vel_on && mblur_tile_.view && mblur_neighbor_.view &&
+                                graphics_.velocity_blur != modern::VelocityBlur::kRetail;
   const bool need_motion = active_upscaler().temporal || active_frame_gen() == modern::FrameGen::kMetalFx || vel_on ||
                            rt_active || (inspector_active_ && inspector_view_ == InspectorView::kMotion);
   if (need_motion && motion_vec_.view != VK_NULL_HANDLE)

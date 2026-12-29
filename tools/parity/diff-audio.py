@@ -729,34 +729,95 @@ def momentary_lufs_delta(sr: int, sa: np.ndarray, sb: np.ndarray) -> dict[str, A
     }
 
 
-def _dominant_pitch_series(sr: int, samples: np.ndarray, win_ms: int = 50, hop_ms: int = 25) -> np.ndarray:
-    """Extract dominant engine-band (40..1200 Hz) spectral frequency trajectory."""
-    mono = np.mean(samples, axis=1)
+def _dominant_pitch_series(sr: int, samples: np.ndarray, win_ms: int = 80, hop_ms: int = 25) -> np.ndarray:
+    """Extract engine fundamental pitch trajectory (Hz) via pre-whitened harmonic-comb Viterbi tracking.
+
+    Subtracts the local spectral envelope (~100 Hz) so broadband tyre/wind noise and impacts cancel out,
+    scores multi-harmonic engine combs (1..5*f0) over a dense log-frequency grid (35..850 Hz) with
+    subharmonic/octave-up disambiguation, and decodes a smooth trajectory via Viterbi DP so isolated
+    music chords and kick-drum hits cannot cause spurious bin hops.
+    """
+    mono = np.mean(samples, axis=1) if samples.ndim == 2 else np.asarray(samples, dtype=np.float64)
     win = max(64, int(sr * win_ms / 1000))
     hop = max(32, int(sr * hop_ms / 1000))
     if mono.size < win:
         return np.zeros(0, dtype=np.float64)
+
+    nfft = 1 << int(math.ceil(math.log2(win * 4)))
     w = np.hanning(win)
-    freqs = np.fft.rfftfreq(win, d=1.0 / sr)
-    band = (freqs >= 40.0) & (freqs <= 1200.0)
-    f_band = freqs[band]
-    out: list[float] = []
-    for start in range(0, mono.size - win + 1, hop):
-        seg = mono[start : start + win]
+    freqs = np.fft.rfftfreq(nfft, d=1.0 / sr)
+    df = float(freqs[1] - freqs[0])
+    f_max_idx = int(min(freqs.size - 1, math.ceil(4400.0 / max(df, 1e-6))))
+
+    f_grid = np.geomspace(35.0, 850.0, 260)
+    log_f = np.log2(f_grid)
+    harmonics = np.array([1.0, 2.0, 3.0, 4.0, 5.0], dtype=np.float64)
+    h_weights = np.array([1.00, 0.90, 0.78, 0.62, 0.48], dtype=np.float64)
+    h_weights /= float(np.sum(h_weights))
+
+    h_bins = np.clip(np.round((harmonics[:, None] * f_grid[None, :]) / df).astype(int), 1, max(1, f_max_idx - 1))
+    sub_bins = np.clip(np.round((0.5 * f_grid) / df).astype(int), 1, max(1, f_max_idx - 1))
+    has_sub = (0.5 * f_grid) >= 35.0
+
+    bg_half = max(4, int(round(50.0 / max(df, 1e-6))))
+    bg_win = 2 * bg_half + 1
+    kernel = np.ones(bg_win, dtype=np.float64) / float(bg_win)
+
+    n_frames = 1 + (mono.size - win) // hop
+    scores = np.zeros((n_frames, f_grid.size), dtype=np.float64)
+    active = np.zeros(n_frames, dtype=bool)
+
+    for i in range(n_frames):
+        seg = mono[i * hop : i * hop + win]
         if float(np.sqrt(np.mean(seg * seg))) < 1e-4:
-            out.append(0.0)
             continue
-        mag = np.abs(np.fft.rfft(seg * w))[band]
+        mag = np.abs(np.fft.rfft(seg * w, n=nfft))[: f_max_idx + 1]
         if float(np.max(mag)) < 1e-9:
-            out.append(0.0)
             continue
-        # Peak-weighted local centroid around dominant spectral peak (robust to harmonics).
-        pk = int(np.argmax(mag))
-        lo = max(0, pk - 2)
-        hi = min(mag.size, pk + 3)
-        w_sum = float(np.sum(mag[lo:hi]))
-        out.append(float(np.sum(f_band[lo:hi] * mag[lo:hi]) / max(1e-12, w_sum)))
-    return np.asarray(out, dtype=np.float64)
+        active[i] = True
+        log_mag = np.log(mag + 1e-9)
+        bg = np.convolve(log_mag, kernel, mode="same")
+        prom = np.maximum(0.0, log_mag - bg)
+        # 3-bin peak pooling around each harmonic eliminates log-grid quantization misses.
+        h_prom = np.maximum(np.maximum(prom[h_bins - 1], prom[h_bins]), prom[h_bins + 1])
+        add_s = np.sum(h_weights[:, None] * h_prom, axis=0)
+        geo_s = np.cbrt(
+            np.maximum(h_prom[0], 0.05) * np.maximum(h_prom[1], 0.05) * np.maximum(h_prom[2], 0.05)
+        )
+        sub_p = np.maximum(np.maximum(prom[sub_bins - 1], prom[sub_bins]), prom[sub_bins + 1])
+        sub_pen = np.where(has_sub, 0.35 * sub_p, 0.0)
+        scores[i] = 0.55 * add_s + 0.45 * geo_s - sub_pen
+
+    k_states = f_grid.size
+    dp = np.full((n_frames, k_states), -1e18, dtype=np.float64)
+    back = np.zeros((n_frames, k_states), dtype=np.int32)
+    diff_oct = np.abs(log_f[:, None] - log_f[None, :])
+    # Smooth quadratic transition cost capped at 0.45 oct so genuine gear shifts stay allowed while noise hops fail.
+    trans = -14.0 * np.minimum(diff_oct, 0.45) ** 2 - 2.0 * np.maximum(0.0, diff_oct - 0.45)
+    for i in range(n_frames):
+        if not active[i]:
+            continue
+        if i == 0 or not active[i - 1]:
+            dp[i] = scores[i]
+        else:
+            cand = dp[i - 1][:, None] + trans
+            best_prev = np.argmax(cand, axis=0)
+            back[i] = best_prev
+            dp[i] = cand[best_prev, np.arange(k_states)] + scores[i]
+
+    path = np.zeros(n_frames, dtype=np.int32)
+    i = n_frames - 1
+    while i >= 0:
+        if not active[i]:
+            i -= 1
+            continue
+        path[i] = int(np.argmax(dp[i]))
+        j = i
+        while j > 0 and active[j - 1]:
+            path[j - 1] = back[j, path[j]]
+            j -= 1
+        i = j - 1
+    return np.where(active, f_grid[path], 0.0)
 
 
 def _pearson_corr(a: np.ndarray, b: np.ndarray) -> float:
@@ -798,16 +859,50 @@ def rpm_pitch_tracking_metrics(
     pb = _dominant_pitch_series(sr, sb)
     n = min(pa.size, pb.size)
     if n < 4:
-        return {"applicable": False, "pitch_corr": 1.0, "rpm_pitch_corr": None, "oracle_pitch_std_hz": 0.0}
+        return {
+            "applicable": False,
+            "pitch_corr": 1.0,
+            "rpm_pitch_corr": None,
+            "effective_corr": 1.0,
+            "median_pitch_err_oct": 0.0,
+            "oracle_pitch_std_hz": 0.0,
+            "native_pitch_std_hz": 0.0,
+        }
     pa, pb = pa[:n], pb[:n]
-    active = (pa > 0.0) | (pb > 0.0)
-    if int(np.sum(active)) < 4:
-        return {"applicable": False, "pitch_corr": 1.0, "rpm_pitch_corr": None, "oracle_pitch_std_hz": 0.0}
-    pa_a, pb_a = pa[active], pb[active]
-    std_a = float(np.std(pa_a))
-    std_b = float(np.std(pb_a))
-    # Constant tone vs sweeping oracle (or vice-versa) yields corr=0.0; both constant steady-state is checked by RPM if given.
-    pitch_corr = _pearson_corr(pa_a, pb_a)
+    o_act = pa > 0.0
+    n_act = pb > 0.0
+    both_act = o_act & n_act
+    any_act = o_act | n_act
+    if int(np.sum(any_act)) < 4:
+        return {
+            "applicable": False,
+            "pitch_corr": 1.0,
+            "rpm_pitch_corr": None,
+            "effective_corr": 1.0,
+            "median_pitch_err_oct": 0.0,
+            "oracle_pitch_std_hz": 0.0,
+            "native_pitch_std_hz": 0.0,
+        }
+
+    std_a = float(np.std(pa[o_act])) if int(np.sum(o_act)) >= 2 else 0.0
+    std_b = float(np.std(pb[n_act])) if int(np.sum(n_act)) >= 2 else 0.0
+    err_oct = 0.0
+    if int(np.sum(o_act)) >= 4 and int(np.sum(both_act)) < max(4, int(0.5 * int(np.sum(o_act)))):
+        pitch_corr = 0.0
+        err_oct = 1.0
+    elif int(np.sum(both_act)) < 4:
+        pitch_corr = 0.0
+        err_oct = 1.0
+    else:
+        log_pa = np.log2(pa[both_act])
+        log_pb = np.log2(pb[both_act])
+        raw_corr = _pearson_corr(log_pa, log_pb)
+        err_oct = float(np.median(np.abs(log_pb - log_pa)))
+        # Penalize constant pitch-ratio shifts (e.g. +20% / -15% cylinder/gear error) while preserving negative sign.
+        if raw_corr > 0.0:
+            pitch_corr = round(raw_corr * math.exp(-((err_oct / 0.16) ** 2)), 4)
+        else:
+            pitch_corr = raw_corr
 
     rpm_series = _extract_telemetry_series(native_tel, "rpm")
     if rpm_series.size < 4:
@@ -815,21 +910,25 @@ def rpm_pitch_tracking_metrics(
     rpm_pitch_corr: float | None = None
     rpm_varying = rpm_series.size >= 4 and float(np.std(rpm_series)) > 50.0
     if rpm_varying:
-        # Interpolate RPM telemetry onto pitch-series grid.
         t_rpm = np.linspace(0.0, 1.0, rpm_series.size)
         t_pb = np.linspace(0.0, 1.0, pb.size)
         rpm_interp = np.interp(t_pb, t_rpm, rpm_series)
-        rpm_pitch_corr = _pearson_corr(rpm_interp[active], pb_a)
+        rpm_mask = n_act & (rpm_interp > 100.0)
+        if int(np.sum(rpm_mask)) >= 4:
+            rpm_pitch_corr = _pearson_corr(np.log2(rpm_interp[rpm_mask]), np.log2(pb[rpm_mask]))
+        else:
+            rpm_pitch_corr = 0.0
 
-    applicable = (std_a >= 15.0) or (std_b >= 15.0) or rpm_varying
+    applicable = (std_a >= 10.0) or (std_b >= 10.0) or rpm_varying or (err_oct >= 0.12)
     effective = rpm_pitch_corr if rpm_pitch_corr is not None else pitch_corr
-    if rpm_pitch_corr is not None and std_a >= 15.0:
+    if rpm_pitch_corr is not None and (std_a >= 10.0 or err_oct >= 0.12):
         effective = min(rpm_pitch_corr, pitch_corr)
     return {
         "applicable": applicable,
         "pitch_corr": pitch_corr,
         "rpm_pitch_corr": rpm_pitch_corr,
         "effective_corr": round(float(effective), 4),
+        "median_pitch_err_oct": round(err_oct, 4),
         "oracle_pitch_std_hz": round(std_a, 2),
         "native_pitch_std_hz": round(std_b, 2),
     }

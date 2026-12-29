@@ -1,3 +1,4 @@
+#include "render/shadow_cascade_math.h"
 #include "render/shadow_perf_helper.h"
 #include "render/shadow_tree_policy.h"
 #include "render/spectator_gpu_buffer.h"
@@ -56,111 +57,57 @@ void Showroom::place_shadow() {
   const auto pcss_q = r_.graphics_settings().shadow_pcss;
   const bool three_cascades = (r_.shadow_cascades_ >= 3u) && (shadow_set_mid_ != VK_NULL_HANDLE) &&
                               (shadow_set_far_ != VK_NULL_HANDLE);
-  // Wire parsed TrackSettings.xml ShadowEnds (ShadowNear / InGameShadowEnd) into stabilized CSM splits.
-  // In 2-cascade retail mode, give Near enough reach (~34 m) so high-res car & roadside shadows stay crisp
-  // and let Far extend out to ~210+ m with building/tree shadow casters enabled.
-  const float parsed_near = tod_active_ ? std::clamp(tod_state_.shadow_near, 38.0f, 55.0f)
-                                        : (three_cascades ? 38.0f : std::min(s.radius, 45.0f));
-  const float parsed_far =
-      tod_active_ ? std::clamp(tod_state_.shadow_far, 180.0f, 360.0f)
-                  : (three_cascades ? 320.0f : std::max(s.radius * 3.5f, 210.0f));
   const float dist_scale = carview::modern::shadow_distance_scale(r_.graphics_settings().shadow_distance);
 #ifdef __ANDROID__
-  // Keep Near cascade tightly focused around the player car (22-24 m radius -> 2.3-4.3 cm/texel
-  // at 1024-2048) instead of stretching to 34 m, while Far covers the full 180-220 m horizon.
-  const float base_near = three_cascades ? std::min(parsed_near, 22.0f) : std::min(s.radius, 24.0f);
-  const float base_far = three_cascades
-                             ? (pcss_q == modern::ShadowPcss::kUltra ? std::max(parsed_far, 260.0f) : parsed_far)
-                             : std::max(s.radius * 5.5f, parsed_far);
+  constexpr bool kIsMobile = true;
 #else
-  const float base_near = three_cascades ? parsed_near : std::max(std::min(s.radius, parsed_near), 34.0f);
-  const float base_far = three_cascades
-                             ? (pcss_q == modern::ShadowPcss::kUltra ? std::max(parsed_far, 260.0f) : parsed_far)
-                             : std::max(s.radius * 3.5f, parsed_far);
+  constexpr bool kIsMobile = false;
 #endif
-  // Keep near_radius tight around the player car while stretching mid & far cascades by shadow_distance_scale.
-  const float near_radius = base_near * std::clamp(0.85f + 0.15f * dist_scale, 0.85f, 1.35f);
-  const float far_radius = std::clamp(base_far * dist_scale, 140.0f, 1150.0f);
-  const float mid_radius = std::clamp(std::sqrt(near_radius * far_radius), near_radius * 2.2f, far_radius * 0.55f);
-  const float kDepth = std::max(1200.0f, far_radius * 2.5f);
-  auto dot3 = [](const float* a, const float* b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; };
-  auto normalise = [&](float* v) {
-    const float l = std::sqrt(dot3(v, v));
-    if (l < 1e-6f) return false;
-    for (int k = 0; k < 3; ++k) v[k] /= l;
-    return true;
-  };
-  auto cross = [](const float* a, const float* b, float* out) {
-    out[0] = a[1] * b[2] - a[2] * b[1];
-    out[1] = a[2] * b[0] - a[0] * b[2];
-    out[2] = a[0] * b[1] - a[1] * b[0];
-  };
-  const float* from = shadow_direction_set_ ? shadow_direction_ : world_sun_;
-  float sun[3] = {from[0], from[1], from[2]};
-  float up[3] = {world_up_[0], world_up_[1], world_up_[2]};
-  if (!normalise(sun)) sun[0] = 0, sun[1] = 1, sun[2] = 0;
-  if (!normalise(up)) up[0] = 0, up[1] = 1, up[2] = 0;
-  const float* vp = frame_.view_projection;
-  float ahead[3] = {vp[3], vp[7], vp[11]};
-  const float along_up = dot3(ahead, up);
-  for (int k = 0; k < 3; ++k) ahead[k] -= along_up * up[k];
-  if (!normalise(ahead)) ahead[0] = 0, ahead[1] = 0, ahead[2] = 1;
-  const float forward[3] = {-sun[0], -sun[1], -sun[2]};
-  float right[3], across[3];
-  cross(forward, up, right);
-  if (!normalise(right)) {
-    const float x[3] = {1, 0, 0};
-    cross(forward, x, right);
-    normalise(right);
-  }
-  cross(right, forward, across);
-  // Anchor texel grid to a LOCAL 64 m world cell origin (lever arm <= 45 m instead of 2-5 km
-  // Colorado origin) so continuous TOD sun progression and idle suspension micro-heave produce
-  // zero float32 rounding shimmer on static shadows!
-  const double cell_gx = std::floor(world_origin_[0] / 64.0) * 64.0;
-  const double cell_gz = std::floor(world_origin_[1] / 64.0) * 64.0;
-  const float local_dx = float(cell_gx - world_origin_[0]);
-  const float local_dz = float(cell_gz - world_origin_[1]);
-  const float local_anchor[3] = {
-      world_transform_[12] + world_transform_[0] * local_dx + world_transform_[8] * local_dz,
-      world_transform_[13] + world_transform_[1] * local_dx + world_transform_[9] * local_dz,
-      world_transform_[14] + world_transform_[2] * local_dx + world_transform_[10] * local_dz,
-  };
-  const float ox = dot3(local_anchor, right), oy = dot3(local_anchor, across), oz = dot3(local_anchor, sun);
+  const auto radii = shadow_cascade::compute_cascade_radii(three_cascades, tod_active_, tod_state_.shadow_near,
+                                                           tod_state_.shadow_far, s.radius, cockpit_camera_active_,
+                                                           pcss_q == modern::ShadowPcss::kUltra, dist_scale, kIsMobile);
+  const float kDepth = std::max(1200.0f, radii.far_r * 2.5f);
 
-  auto build_cascade = [&](float radius, float ahead_bias, float m[16], float& texel_out, float centre_out[3]) {
-    for (int k = 0; k < 3; ++k) centre_out[k] = frame_.eye[k] + ahead[k] * radius * ahead_bias;
-    const float texel =
-        64.0f / std::max(1.0f, std::round(64.0f / std::max(2.0f * radius / float(r_.shadow_size_), 1e-4f)));
-    radius = 0.5f * texel * float(r_.shadow_size_), texel_out = texel;
-    float cx = dot3(centre_out, right), cy = dot3(centre_out, across);
-    cx = ox + std::round((cx - ox) / texel) * texel;
-    cy = oy + std::round((cy - oy) / texel) * texel;
-    const float depth_step = (2.0f * kDepth) / 1048576.0f;
-    const float cz = oz + std::round((dot3(centre_out, sun) - oz) / depth_step) * depth_step;
-    std::memset(m, 0, 16 * sizeof(float));
-    for (int k = 0; k < 3; ++k) {
-      m[k * 4 + 0] = right[k] / radius;
-      m[k * 4 + 1] = across[k] / radius;
-      m[k * 4 + 2] = -sun[k] / (2.0f * kDepth);
-    }
-    m[12] = -cx / radius;
-    m[13] = -cy / radius;
-    m[14] = 0.5f + cz / (2.0f * kDepth);
-    m[15] = 1.0f;
+  shadow_cascade::ShadowWorldPose wpose{};
+  const bool has_wpose = shadow_cascade::get_world_pose(this, wpose);
+  const float* from = shadow_direction_set_ ? shadow_direction_ : world_sun_;
+  double raw_sun_w[3] = {
+      has_wpose ? wpose.sun_w[0] : double(from[0]),
+      has_wpose ? wpose.sun_w[1] : double(from[1]),
+      has_wpose ? wpose.sun_w[2] : double(from[2]),
   };
+  double sun_w[3]{};
+  const bool sun_relatched = shadow_cascade::update_host_sun_latch(this, raw_sun_w, world_generation_, sun_w);
+  const double* m_d = wpose.model_to_world;
+  const double eye_w[3] = {
+      has_wpose ? wpose.eye_w[0] : double(frame_.eye[0]),
+      has_wpose ? wpose.eye_w[1] : double(frame_.eye[1]),
+      has_wpose ? wpose.eye_w[2] : double(frame_.eye[2]),
+  };
+  const float* vp = frame_.view_projection;
+  const double ac[3] = {double(vp[3]), double(vp[7]), double(vp[11])};
+  double ahead_w[3] = {
+      m_d[0] * ac[0] + m_d[4] * ac[1] + m_d[8] * ac[2],
+      0.0,
+      m_d[2] * ac[0] + m_d[6] * ac[1] + m_d[10] * ac[2],
+  };
+  if (!shadow_cascade::normalize3_d(ahead_w)) ahead_w[0] = 0.0, ahead_w[1] = 0.0, ahead_w[2] = 1.0;
 
   float m_near[16], m_mid[16], m_far[16];
   float texel_near = 0.0f, texel_mid = 0.0f, texel_far = 0.0f;
-  float centre_near[3], centre_mid[3], centre_far[3];
-  build_cascade(near_radius, 0.28f, m_near, texel_near, centre_near);
+  shadow_cascade::build_stabilized_world_cascade(sun_w, eye_w, ahead_w, m_d, double(radii.near_r),
+                                                 double(radii.ahead_near), double(kDepth), r_.shadow_size_, true,
+                                                 m_near, texel_near);
   if (three_cascades) {
-    build_cascade(mid_radius, 0.50f, m_mid, texel_mid, centre_mid);
+    shadow_cascade::build_stabilized_world_cascade(sun_w, eye_w, ahead_w, m_d, double(radii.mid_r),
+                                                   double(radii.ahead_mid), double(kDepth), r_.shadow_size_, true,
+                                                   m_mid, texel_mid);
   } else {
     std::memset(m_mid, 0, sizeof m_mid);
-    centre_mid[0] = centre_mid[1] = centre_mid[2] = 0.0f;
   }
-  build_cascade(far_radius, 0.52f, m_far, texel_far, centre_far);
+  shadow_cascade::build_stabilized_world_cascade(sun_w, eye_w, ahead_w, m_d, double(radii.far_r),
+                                                 double(radii.ahead_far), double(kDepth), r_.shadow_size_, true, m_far,
+                                                 texel_far);
 
   // Compute inverse of rigid/affine world_transform_ so cached shadow cascades stored in
   // scenery-space stay pixel-locked across turns and driving (zero 30 Hz shadow sliding).
@@ -201,27 +148,12 @@ void Showroom::place_shadow() {
   float inv_world[16];
   const bool have_inv_world = invert_affine(world_transform_, inv_world);
 
-  // Compare sun direction in scenery space so vehicle turns do not trigger spurious cascade resets;
-  // only actual time-of-day sun movement invalidates the cached cascade.
-  float sun_sc[3] = {sun[0], sun[1], sun[2]};
-  if (have_inv_world) {
-    sun_sc[0] = inv_world[0] * sun[0] + inv_world[4] * sun[1] + inv_world[8] * sun[2];
-    sun_sc[1] = inv_world[1] * sun[0] + inv_world[5] * sun[1] + inv_world[9] * sun[2];
-    sun_sc[2] = inv_world[2] * sun[0] + inv_world[6] * sun[1] + inv_world[10] * sun[2];
-    const float len = std::sqrt(sun_sc[0] * sun_sc[0] + sun_sc[1] * sun_sc[1] + sun_sc[2] * sun_sc[2]);
-    if (len > 1e-6f) {
-      sun_sc[0] /= len;
-      sun_sc[1] /= len;
-      sun_sc[2] /= len;
-    }
-  }
-  const float sun_dot =
-      sun_sc[0] * shadow_cached_sun_[0] + sun_sc[1] * shadow_cached_sun_[1] + sun_sc[2] * shadow_cached_sun_[2];
-  const bool atlas_reset = !shadow_atlas_valid_ || (shadow_atlas_world_gen_ != world_generation_) || (sun_dot < 0.9999f);
+  const float sun_dot = sun_relatched ? 0.0f : 1.0f;
+  const bool atlas_reset = !shadow_atlas_valid_ || (shadow_atlas_world_gen_ != world_generation_) || sun_relatched;
   if (atlas_reset) {
-    shadow_cached_sun_[0] = sun_sc[0];
-    shadow_cached_sun_[1] = sun_sc[1];
-    shadow_cached_sun_[2] = sun_sc[2];
+    shadow_cached_sun_[0] = float(sun_w[0]);
+    shadow_cached_sun_[1] = float(sun_w[1]);
+    shadow_cached_sun_[2] = float(sun_w[2]);
   }
 #if defined(__ANDROID__)
   // With per-layer 2D array cascades (each layer cleared independently with UBWC-safe
@@ -269,7 +201,7 @@ void Showroom::place_shadow() {
   if (three_cascades) {
     if (shadow_update_mid_) {
       mul_mat4(m_mid, world_transform_, shadow_cached_mid_matrix_);
-      shadow_cached_mid_bias_ = std::min(1.25f * texel_mid, 0.10f);
+      shadow_cached_mid_bias_ = std::clamp(1.35f * texel_mid, 0.025f, 0.14f);
     } else {
       mul_mat4(shadow_cached_mid_matrix_, inv_world, m_mid);
     }
@@ -307,10 +239,10 @@ void Showroom::place_shadow() {
   frame_.shadow[1] = 1.0f / float(r_.shadow_size_);
   frame_.shadow[2] = shadow_intensity;
   frame_.shadow[3] = float(s.taps);
-  frame_.shadow_bias[0] = std::min(1.00f * texel_near, 0.028f);
+  frame_.shadow_bias[0] = std::clamp(1.15f * texel_near, 0.010f, 0.065f);
   frame_.shadow_bias[1] = frame_.shadow_bias[2] = 0.0f;
   frame_.shadow_bias[3] = shadow_rgb_bits;
-  frame_.shadow_mid_bias[0] = three_cascades ? shadow_cached_mid_bias_ : std::min(1.25f * texel_mid, 0.10f);
+  frame_.shadow_mid_bias[0] = three_cascades ? shadow_cached_mid_bias_ : std::clamp(1.35f * texel_mid, 0.025f, 0.14f);
   frame_.shadow_mid_bias[1] = three_cascades ? 1.0f : 0.0f;
   frame_.shadow_mid_bias[2] = (pcss_q == modern::ShadowPcss::kUltra) ? 2.0f
                             : (pcss_q == modern::ShadowPcss::kHigh)  ? 1.0f
@@ -408,7 +340,8 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
 #else
   const bool allow_shadow_cutouts = true;
 #endif
-  if (allow_shadow_cutouts && !world_trees_.empty() && shadow_cutout_) {
+  const bool fm3_cars_only = (frame_.fog_params[3] < -0.5f);
+  if (!fm3_cars_only && !hub_room_active_ && allow_shadow_cutouts && !world_trees_.empty() && shadow_cutout_) {
     const float* from = shadow_direction_set_ ? shadow_direction_ : world_sun_;
     float sun_sc[3] = {
         world_transform_[0] * from[0] + world_transform_[1] * from[1] + world_transform_[2] * from[2],
@@ -661,11 +594,11 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
     VkPipeline bound = VK_NULL_HANDLE;
     VkDescriptorSet bound_set = VK_NULL_HANDLE;
     thread_local std::vector<uint32_t> touched_textures, cutout_indices, shadow_cands;
-    touched_textures.clear(), cutout_indices.clear();
-    world_draw_grid::query_shadow_cascade(this, world_generation_, world_draws_, clip, allow_middist, allow_uberlod,
-                                          shadow_cands);
+    touched_textures.clear(), cutout_indices.clear(), shadow_cands.clear();
+    if (!fm3_cars_only && !hub_room_active_)
+      world_draw_grid::query_shadow_cascade(this, world_generation_, world_draws_, clip, allow_middist, allow_uberlod,
+                                            shadow_cands);
     const bool touch_lru = (world_frame_ & 7ull) == 0ull;
-    // Pass 1: all depth-only opaque shadow casters (no FS, 2x Z-only rate on Adreno, zero pipeline switches).
     for (uint32_t di : shadow_cands) {
       const auto& d = world_draws_[di];
       if (!allow_uberlod && d.push.params[2] > 1.5f) continue;  // allow UberLOD mountains in extended Far cascade (>420 m)
@@ -703,10 +636,8 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
         const float h_m = d.box_max[1] - d.box_min[1];
         const float w_m = std::max(d.box_max[0] - d.box_min[0], d.box_max[2] - d.box_min[2]);
         if (!shadow_tree::allow_far_cutout_shadow(is_far, ultra_pcss, extended_shadows, h_m, w_m)) continue;
-        if (!is_far && !ultra_pcss) {
-          if ((fl & 262144u) != 0u && (fl & 131072u) == 0u) continue;
-          if (h_m < 1.2f && w_m < 1.6f) continue;
-        }
+        if (!is_far && (fl & 262144u) != 0u && (fl & 131072u) == 0u) continue;
+        if (!is_far && !ultra_pcss && h_m < 1.2f && w_m < 1.6f) continue;
         if (is_far && !ultra_pcss && h_m < 1.8f && w_m < 2.2f) continue;
         cutout_indices.push_back(di);
         continue;
@@ -751,23 +682,20 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
       if (shadow_cutout_ != bound) vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, bound = shadow_cutout_);
       for (uint32_t di : cutout_indices) {
         const auto& d = world_draws_[di];
-        ++shadow_drawn_;
-        ShowroomPush push = d.push;
         VkDescriptorSet set = (d.cached_set_gen == world_sets_gen_ && d.cached_set != VK_NULL_HANDLE)
                                   ? d.cached_set
                                   : resolve_cutout_set(d.texture);
-        if (set) {
-          if (touch_lru && d.texture != kNoWorldTexture) touched_textures.push_back(d.texture);
-        } else {
-          set = world_white_set_;
-          push.params[1] = 0;
-        }
+        if (!set) continue;
+        ShowroomPush push = d.push;
+        ++shadow_drawn_;
+        if (touch_lru && d.texture != kNoWorldTexture) touched_textures.push_back(d.texture);
         if (set != bound_set)
           vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_pipeline_layout_, 1, 1,
                                   &(bound_set = set), 0, nullptr);
         world_draw_model(d, world_transform_, push.model);
         std::memcpy(push.uv0, world_sun_, sizeof push.uv0);
         std::memcpy(push.uv1, world_up_, sizeof push.uv1);
+        push.params[1] = float(shadow_tree::resolve_cutout_shadow_flags(d.flags_u32, d.mat_consts.shader_flags));
         push.params[2] = 0;
         vkCmdPushConstants(cmd, world_pipeline_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
                            sizeof(ShowroomPush), &push);

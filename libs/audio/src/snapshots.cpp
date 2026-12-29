@@ -691,26 +691,34 @@ bool MasterDspConfig::parse(std::string_view xml, std::string* error) {
   XmlNode root;
   if (!parse_xml(xml, root, error)) return false;
   compressor_bypass = parse_bool_attr(root, "compressorBypass", compressor_bypass);
-  compressor_level = float(root.number("compressorLevel", compressor_level));
-  compressor_threshold = float(root.number("compressorThreshold", compressor_threshold));
-  compressor_attack = float(root.number("compressorAttack", compressor_attack));
-  compressor_release = float(root.number("compressorRelease", compressor_release));
-  compressor_ratio = float(root.number("compressorRatio", compressor_ratio));
-  compressor_gain_makeup = float(root.number("compressorGainMakeup", compressor_gain_makeup));
-
   compressor_bypass_tv = parse_bool_attr(root, "compressorBypassTV", compressor_bypass_tv);
-  compressor_level_tv = float(root.number("compressorLevelTV", compressor_level_tv));
-  compressor_threshold_tv = float(root.number("compressorThresholdTV", compressor_threshold_tv));
-  compressor_attack_tv = float(root.number("compressorAttackTV", compressor_attack_tv));
-  compressor_release_tv = float(root.number("compressorReleaseTV", compressor_release_tv));
-  compressor_ratio_tv = float(root.number("compressorRatioTV", compressor_ratio_tv));
-  compressor_gain_makeup_tv = float(root.number("compressorGainMakeupTV", compressor_gain_makeup_tv));
-  saturator_bypass = parse_bool_attr(root, "saturatorBypass", saturator_bypass);
-  saturator_level = float(root.number("saturatorLevel", saturator_level));
-  saturator_saturation = float(root.number("saturatorSaturation", saturator_saturation));
-  saturator_gain = float(root.number("saturatorGain", saturator_gain));
-  backfire_reverb_wet_send_mb = float(root.number("backfireReverbWetSendOverride", backfire_reverb_wet_send_mb));
+  const bool has_sat = root.has("saturatorBypass") || root.has("saturatorLevel") || root.has("saturatorSaturation");
+  saturator_bypass = has_sat ? parse_bool_attr(root, "saturatorBypass", saturator_bypass) : true;
+  const std::pair<const char*, float*> kFields[] = {{"compressorLevel", &compressor_level},
+                                                    {"compressorThreshold", &compressor_threshold},
+                                                    {"compressorAttack", &compressor_attack},
+                                                    {"compressorRelease", &compressor_release},
+                                                    {"compressorRatio", &compressor_ratio},
+                                                    {"compressorGainMakeup", &compressor_gain_makeup},
+                                                    {"compressorLevelTV", &compressor_level_tv},
+                                                    {"compressorThresholdTV", &compressor_threshold_tv},
+                                                    {"compressorAttackTV", &compressor_attack_tv},
+                                                    {"compressorReleaseTV", &compressor_release_tv},
+                                                    {"compressorRatioTV", &compressor_ratio_tv},
+                                                    {"compressorGainMakeupTV", &compressor_gain_makeup_tv},
+                                                    {"saturatorLevel", &saturator_level},
+                                                    {"saturatorSaturation", &saturator_saturation},
+                                                    {"saturatorGain", &saturator_gain},
+                                                    {"backfireReverbWetSendOverride", &backfire_reverb_wet_send_mb},
+                                                    {"customRolloffVolumePercentage1", &rolloff_vol_pct1},
+                                                    {"customRolloffVolumePercentage2", &rolloff_vol_pct2},
+                                                    {"customRolloffVolumePercentage3", &rolloff_vol_pct3}};
+  for (const auto& [k, p] : kFields) *p = float(root.number(k, *p));
   if (root.has("maxExhaustR")) max_exhaust_r = int(std::lround(root.number("maxExhaustR", double(max_exhaust_r))));
+  if (root.has("maxTire")) max_tire = std::clamp(int(std::lround(root.number("maxTire", double(max_tire)))), 1, 4);
+  auto cl = [&](const char* k, float v) { return std::clamp(float(root.number(k, v)), 0.05f, 4.0f); };
+  listener_rolloff_scalar_focus = cl("listenerRolloffScalarFocusCar", listener_rolloff_scalar_focus);
+  listener_rolloff_scalar_non_focus = cl("listenerRolloffScalarNonFocusCar", listener_rolloff_scalar_non_focus);
   return true;
 }
 
@@ -718,36 +726,25 @@ bool MasterDspConfig::load(const std::filesystem::path& game_root, std::string* 
                            const std::filesystem::path& state_root) {
   const auto base_path = game_root / "media" / "audio" / "AudioEngineConfig.xml";
   const auto path = cars::mods::resolve(base_path);
-  const bool mod_overridden = (path != base_path);
   const std::string text = read_text_file(path);
   bool ok = !text.empty() && parse(text, error);
-  if (!mod_overridden && !state_root.empty()) {
-    const std::string tu4 = read_tu4_audio_xml(game_root, state_root, "audio/AudioEngineConfig.xml");
-    if (!tu4.empty()) ok = parse(tu4, ok ? nullptr : error) || ok;
+  if (path == base_path && !state_root.empty()) {
+    if (const std::string tu4 = read_tu4_audio_xml(game_root, state_root, "audio/AudioEngineConfig.xml"); !tu4.empty())
+      ok = parse(tu4, ok ? nullptr : error) || ok;
   }
   if (!ok && error && error->empty()) *error = "cannot read " + path.string();
   return ok;
 }
-
 // ------------------------------------------------------------ MasterRmsStage
-
 float master_saturate(float x, float level, float saturation, float gain) {
-  const float t = 1.0f - saturation;
-  const float a = std::fabs(x) * level;
-  const float shaped = (a <= t) ? a : a / (1.0f + a - t);
-  const float sgn = x < 0.0f ? -1.0f : 1.0f;
-  return sgn * gain * shaped;
+  const float t = 1.0f - saturation, a = std::fabs(x) * level;
+  return (x < 0.0f ? -1.0f : 1.0f) * gain * ((a <= t) ? a : a / (1.0f + a - t));
 }
 
 void MasterRmsStage::prepare(int rate) {
-  rate_ = std::max(8000, rate);
-  rms_ring_.fill(0.0f);
-  rms_pos_ = 0;
-  rms_accum_sq_ = 0.0;
-  rms_accum_samples_ = rms_accum_frames_ = 0;
-  prev_gain_ = target_gain_ = 1.0f;
-  peak_ = 0.0f;
-  beat_ = {};
+  rate_ = std::max(8000, rate), rms_ring_.fill(0.0f);
+  rms_pos_ = rms_accum_samples_ = rms_accum_frames_ = 0;
+  rms_accum_sq_ = 0.0, prev_gain_ = target_gain_ = 1.0f, peak_ = 0.0f, beat_ = {};
 }
 
 void MasterRmsStage::set_config(const MasterDspConfig& cfg) { cfg_ = cfg; }

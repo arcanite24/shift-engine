@@ -265,7 +265,7 @@ bool mf_decode_frame_from_reader(IMFSourceReader* reader, double time_s, int tar
     }
     if (!sample) continue;
     // ASF/WMV seeks to the preceding keyframe; advance until reaching `target_hns`.
-    if (target_hns > 0 && ts + 500000 < target_hns && attempt < 239) {
+    if (target_hns > 0 && ts + 160000 < target_hns && attempt < 239) {
       sample->Release();
       continue;
     }
@@ -485,6 +485,58 @@ bool mf_decode_frame_wmv_bytes(std::span<const uint8_t> bytes, double time_s, in
   return ok;
 }
 
+bool mf_apply_seek_request(IMFSourceReader* reader, double req_seek, LONGLONG& seek_skip_until_hns, double& pts_offset,
+                           double& last_pts, bool& v_eof, bool& a_eof, bool audio_enabled) {
+  PROPVARIANT pos;
+  PropVariantInit(&pos);
+  pos.vt = VT_I8;
+  pos.hVal.QuadPart = LONGLONG(req_seek * 1e7);
+  const bool ok = SUCCEEDED(reader->SetCurrentPosition(GUID_NULL, pos));
+  PropVariantClear(&pos);
+  if (!ok) return false;
+  seek_skip_until_hns = LONGLONG(req_seek * 1e7);
+  pts_offset = 0.0;
+  last_pts = req_seek;
+  v_eof = false;
+  a_eof = !audio_enabled;
+  return true;
+}
+
+enum class SampleDecodeResult { kNone, kVideo, kAudio };
+
+SampleDecodeResult mf_decode_sample(IMFSample* sample, DWORD actual_stream, DWORD video_idx, DWORD audio_idx,
+                                    const MfVideoFormat& vfmt, const MfAudioFormat& afmt, MfAudioResampleState& rs,
+                                    LONGLONG& seek_skip_until_hns, LONGLONG ts, double pts_offset, double& last_pts,
+                                    size_t dst_bytes, int target_w, int target_h, std::vector<float>& audio_out,
+                                    std::vector<uint8_t>& out_rgba, double& out_pts) {
+  if (!sample) return SampleDecodeResult::kNone;
+  IMFMediaBuffer* buf = nullptr;
+  if (FAILED(sample->ConvertToContiguousBuffer(&buf)) || !buf) return SampleDecodeResult::kNone;
+  BYTE* data = nullptr;
+  DWORD cur_len = 0;
+  if (FAILED(buf->Lock(&data, nullptr, &cur_len)) || !data || cur_len == 0) {
+    buf->Release();
+    return SampleDecodeResult::kNone;
+  }
+  SampleDecodeResult res = SampleDecodeResult::kNone;
+  if (actual_stream == video_idx && cur_len >= DWORD(std::abs(vfmt.stride) * vfmt.src_h)) {
+    if (seek_skip_until_hns < 0 || ts + 160000 >= seek_skip_until_hns) {
+      seek_skip_until_hns = -1;
+      out_pts = pts_offset + std::max(0.0, double(ts) * 1e-7);
+      last_pts = std::max(last_pts, out_pts);
+      out_rgba.resize(dst_bytes);
+      convert_bgra_to_rgba_scaled(data, vfmt.src_w, vfmt.src_h, vfmt.stride, out_rgba.data(), target_w, target_h);
+      res = SampleDecodeResult::kVideo;
+    }
+  } else if (afmt.enabled && actual_stream == audio_idx) {
+    mf_decode_audio_buffer(data, cur_len, afmt, rs, audio_out);
+    if (!audio_out.empty()) res = SampleDecodeResult::kAudio;
+  }
+  buf->Unlock();
+  buf->Release();
+  return res;
+}
+
 }  // namespace fmv_detail
 
 void FmvPlayer::mf_run_reader(void* reader_ptr, int target_video_id, int target_audio_id, int target_w, int target_h,
@@ -513,12 +565,20 @@ void FmvPlayer::mf_run_reader(void* reader_ptr, int target_video_id, int target_
   const size_t dst_bytes = size_t(target_w) * size_t(target_h) * 4;
   MfAudioResampleState rs{};
   std::vector<float> audio_out;
-  double pts_offset = 0.0;
-  double last_pts = 0.0;
-  bool v_eof = false;
-  bool a_eof = !afmt.enabled;
+  double pts_offset = 0.0, last_pts = 0.0;
+  LONGLONG seek_skip_until_hns = -1;
+  bool v_eof = false, a_eof = !afmt.enabled;
 
   while (!stop_.load(std::memory_order_acquire)) {
+    const double req_seek = pending_seek_pts_.exchange(-1.0, std::memory_order_acq_rel);
+    if (req_seek >= 0.0) {
+      if (fmv_detail::mf_apply_seek_request(reader, req_seek, seek_skip_until_hns, pts_offset, last_pts, v_eof, a_eof,
+                                            afmt.enabled)) {
+        std::lock_guard<std::mutex> lk(video_mu_);
+        video_q_.clear();
+      }
+      seek_done_gen_.store(seek_gen_.load(std::memory_order_acquire), std::memory_order_release);
+    }
     const bool v_full = video_queue_full();
     const bool a_full = !afmt.enabled || (audio_ring_.available_read() >= size_t(kAudioRate) * 2);
     if (v_eof && !loop && (a_eof || a_full)) break;
@@ -533,8 +593,7 @@ void FmvPlayer::mf_run_reader(void* reader_ptr, int target_video_id, int target_
     else if ((a_full || a_eof) && !v_full && !v_eof)
       want_stream = video_idx;
 
-    DWORD actual_stream = 0;
-    DWORD flags = 0;
+    DWORD actual_stream = 0, flags = 0;
     LONGLONG ts = 0;
     IMFSample* sample = nullptr;
     if (FAILED(reader->ReadSample(want_stream, 0, &actual_stream, &flags, &ts, &sample))) {
@@ -549,51 +608,30 @@ void FmvPlayer::mf_run_reader(void* reader_ptr, int target_video_id, int target_
     }
     if (flags & MF_SOURCE_READERF_ENDOFSTREAM) {
       if (sample) sample->Release();
-      if (actual_stream == video_idx)
-        v_eof = true;
-      else if (actual_stream == audio_idx)
-        a_eof = true;
-      else {
-        v_eof = true;
-        a_eof = true;
-      }
+      v_eof = v_eof || (actual_stream == video_idx || actual_stream != audio_idx);
+      a_eof = a_eof || (actual_stream == audio_idx || actual_stream != video_idx);
       if (v_eof && !loop) {
         video_eof_.store(true, std::memory_order_release);
         if (a_eof || !afmt.enabled || audio_ring_.available_read() >= size_t(kAudioRate) * 2) break;
       }
       if (v_eof && a_eof) {
-        if (loop && mf_seek_to_start(reader)) {
-          pts_offset = last_pts + (1.0 / std::max(1.0, fps_));
-          v_eof = false;
-          a_eof = !afmt.enabled;
-          continue;
-        }
-        break;
+        if (!loop || !mf_seek_to_start(reader)) break;
+        pts_offset = last_pts + (1.0 / std::max(1.0, fps_));
+        v_eof = false;
+        a_eof = !afmt.enabled;
       }
       continue;
     }
-    if (!sample) continue;
-
-    IMFMediaBuffer* buf = nullptr;
-    if (SUCCEEDED(sample->ConvertToContiguousBuffer(&buf)) && buf) {
-      BYTE* data = nullptr;
-      DWORD cur_len = 0;
-      if (SUCCEEDED(buf->Lock(&data, nullptr, &cur_len)) && data && cur_len > 0) {
-        if (actual_stream == video_idx && cur_len >= DWORD(std::abs(vfmt.stride) * vfmt.src_h)) {
-          const double pts = pts_offset + std::max(0.0, double(ts) * 1e-7);
-          last_pts = std::max(last_pts, pts);
-          std::vector<uint8_t> rgba(dst_bytes);
-          convert_bgra_to_rgba_scaled(data, vfmt.src_w, vfmt.src_h, vfmt.stride, rgba.data(), target_w, target_h);
-          push_video_frame(pts, std::move(rgba));
-        } else if (afmt.enabled && actual_stream == audio_idx) {
-          mf_decode_audio_buffer(data, cur_len, afmt, rs, audio_out);
-          if (!audio_out.empty()) push_audio_stereo(audio_out.data(), audio_out.size());
-        }
-        buf->Unlock();
-      }
-      buf->Release();
-    }
-    sample->Release();
+    std::vector<uint8_t> rgba;
+    double out_pts = 0.0;
+    const auto decoded =
+        fmv_detail::mf_decode_sample(sample, actual_stream, video_idx, audio_idx, vfmt, afmt, rs, seek_skip_until_hns,
+                                     ts, pts_offset, last_pts, dst_bytes, target_w, target_h, audio_out, rgba, out_pts);
+    if (decoded == fmv_detail::SampleDecodeResult::kVideo)
+      push_video_frame(out_pts, std::move(rgba));
+    else if (decoded == fmv_detail::SampleDecodeResult::kAudio)
+      push_audio_stereo(audio_out.data(), audio_out.size());
+    if (sample) sample->Release();
   }
 }
 
@@ -619,6 +657,69 @@ void FmvPlayer::mf_worker_bytes(std::vector<uint8_t> bytes, int target_video_id,
   }
   video_eof_.store(true, std::memory_order_release);
   audio_eof_.store(true, std::memory_order_release);
+}
+
+bool FmvPlayer::sync_to_pts(double target_pts_s) {
+  if (!active_.load(std::memory_order_acquire) || target_pts_s < 0.0) return false;
+  double t = target_pts_s;
+  if (loop_ && duration_s_ > 0.0) {
+    t = std::fmod(t, duration_s_);
+    if (t < 0.0) t += duration_s_;
+  }
+  const double half_frame = 0.5 / std::max(1.0, fps_);
+  if (current_frame_pts_ >= 0.0 && std::fabs(current_frame_pts_ - t) <= half_frame && !current_frame_.empty()) {
+    clock_s_ = t;
+    return true;
+  }
+  auto pop_to_target = [&]() -> bool {
+    bool popped = false;
+    std::lock_guard<std::mutex> lk(video_mu_);
+    while (!video_q_.empty() && video_q_.front().pts <= t + half_frame) {
+      current_frame_pts_ = video_q_.front().pts;
+      current_frame_ = std::move(video_q_.front().rgba);
+      video_q_.pop_front();
+      popped = true;
+    }
+    return popped;
+  };
+  if (pop_to_target()) {
+    ++frame_serial_;
+    if (std::fabs(current_frame_pts_ - t) <= (1.5 / std::max(1.0, fps_))) {
+      clock_s_ = t;
+      return true;
+    }
+  }
+  const bool need_seek =
+      (current_frame_pts_ < 0.0) || (t + half_frame < current_frame_pts_) || (t - current_frame_pts_ > 0.35);
+  if (need_seek) {
+    const uint64_t gen = seek_gen_.fetch_add(1u, std::memory_order_acq_rel) + 1u;
+    pending_seek_pts_.store(t, std::memory_order_release);
+    current_frame_pts_ = -1.0;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(1200);
+    while (!stop_.load(std::memory_order_acquire) && std::chrono::steady_clock::now() < deadline) {
+      if (seek_done_gen_.load(std::memory_order_acquire) >= gen) {
+        if (pop_to_target()) {
+          ++frame_serial_;
+          clock_s_ = t;
+          return true;
+        }
+        if (video_eof_.load(std::memory_order_acquire)) break;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    return current_frame_pts_ >= 0.0;
+  }
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(250);
+  while (!stop_.load(std::memory_order_acquire) && std::chrono::steady_clock::now() < deadline) {
+    if (pop_to_target()) {
+      ++frame_serial_;
+      if (std::fabs(current_frame_pts_ - t) <= (1.5 / std::max(1.0, fps_))) break;
+    }
+    if (video_eof_.load(std::memory_order_acquire)) break;
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  clock_s_ = t;
+  return !current_frame_.empty();
 }
 
 }  // namespace carview

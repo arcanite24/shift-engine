@@ -155,6 +155,14 @@ inline world::WorldManifest select_world_manifest(const std::string& game_id, co
     out_is_showroom = true;
     return build_track_manifest(gid, "uipaintshop", true, false);
   }
+  if (lo == "uithumbnail") {
+    out_is_showroom = true;
+    return build_track_manifest(gid, "uithumbnail", true, false);
+  }
+  if (lo == "uithumbig") {
+    out_is_showroom = true;
+    return build_track_manifest(gid, "uithumbig", true, false);
+  }
   if (gid == "fh2") return world::make_fh2_anthem_manifest();
   return world::make_fh1_colorado_manifest();
 }

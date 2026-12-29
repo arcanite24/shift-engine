@@ -112,8 +112,9 @@ void main() {
     for (int x = -1; x <= 1; ++x) {
       vec4 mv = texture(motion_tex, clamp(src_uv + vec2(float(x), float(y)) * d, vec2(0.0), vec2(1.0)));
       max_reactive = max(max_reactive, mv.b);
-      if (mv.a < best_depth) {
-        best_depth = mv.a;
+      float d_m = abs(mv.a);
+      if (d_m < best_depth) {
+        best_depth = d_m;
         best_vel = mv.rg;
       }
     }

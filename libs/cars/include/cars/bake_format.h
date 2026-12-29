@@ -196,6 +196,7 @@ struct CarInfo {
   std::array<std::array<float, 3>, 4> wheel_centres_body{};
   std::array<std::array<float, 3>, 10> part_positions{};
   bool has_livery = false;
+  bool has_race_livery = false;
   int64_t wing_mask = 0;
   // Every Data_Car row of this model, the baked row first.
   std::vector<StockRow> stock_rows;

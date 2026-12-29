@@ -70,13 +70,17 @@ struct WorldLifeTiming {
   static double ms(Clock::time_point a, Clock::time_point b) {
     return std::chrono::duration<double, std::milli>(b - a).count();
   }
+  void format(char* buf, size_t cap, double total) const {
+    if (!buf || cap == 0u) return;
+    std::snprintf(buf, cap, "wl=%.2f[k4=%.2f sm=%.2f cr=%.2f sk=%.2f pt=%.2f sp=%.2f pg=%.2f db=%.2f nv=%zu ni=%zu]",
+                  total, k4, sm, cr, sk, pt, sp, pg, db, nv, ni);
+  }
   void maybe_log(double thresh_ms = 3.0) const {
     const double total = ms(enter, Clock::now());
     if (total < thresh_ms) return;
-    std::fprintf(stderr,
-                 "forzatech_world_life: slow update_and_push %.2fms [k4=%.2f sm=%.2f cr=%.2f sk=%.2f pt=%.2f sp=%.2f "
-                 "pg=%.2f db=%.2f nv=%zu ni=%zu]\n",
-                 total, k4, sm, cr, sk, pt, sp, pg, db, nv, ni);
+    char msg[192]{};
+    format(msg, sizeof(msg), total);
+    std::fprintf(stderr, "forzatech_world_life: slow update_and_push %s\n", msg);
   }
 };
 

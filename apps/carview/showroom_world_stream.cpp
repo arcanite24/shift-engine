@@ -1,6 +1,7 @@
 #include "showroom_internal.h"
 
 #include "fh1data/worker_pool.h"
+#include "render/world_arena_swap_policy.h"
 #include "render/world_material_residency.h"
 #include "render/world_stream_metrics.h"
 #include "render/world_tangent_pack.h"
@@ -437,17 +438,12 @@ WorldGeometry build_textured_world(const WorldTriangles& world,
       d.normal_map = mat.normal_map;
       flags |= 4096u;  // world.frag kFlagNormalMap
     }
-    if (mat.ao_map != kNoWorldTexture) {
-      d.ao_map = mat.ao_map;
-      flags |= 8192u;  // world.frag kFlagAoMap
-    }
-    if (flags && mat.layer_c != kNoWorldTexture && mat.is_emissive_map != 2) {
-      d.layer_c = mat.layer_c;
-      flags |= 16384u;  // world.frag kFlagLayerC
-    }
+    if (mat.ao_map != kNoWorldTexture) d.ao_map = mat.ao_map, flags |= 8192u;
+    if (flags && mat.layer_c != kNoWorldTexture && mat.is_emissive_map != 2) d.layer_c = mat.layer_c, flags |= 16384u;
     if (mat.is_water) {
-      flags |= 32768u;  // world.frag kFlagWater (kWmfWaterNormalB carries slot-2 normal presence)
+      flags |= 32768u;
       if (mat.layer_b != kNoWorldTexture) d.texture_b = mat.layer_b;
+      if (mat.splat != kNoWorldTexture) d.splat = mat.splat, flags |= 2097152u;
     }
     if (mat.anim_flag == 1) {
       flags |= 131072u;  // world.vert kFlagAnimFlag (waving cloth flag)
@@ -1260,12 +1256,14 @@ bool Showroom::begin_world(StagedWorld staged, std::string& error) {
   const bool allow_reset = !had_world_before || std::hypot(p->staged.origin_x - world_origin_[0],
                                                            p->staged.origin_z - world_origin_[1]) > 250.0;
   if (p->staged.vertices && p->staged.indices && !submit_pending_world_upload(*p, allow_reset, error)) {
+    world_arena_swap::clear_arena_reset(this);
     pending_world_ = std::move(p), drop_pending_world();
     return false;
   }
-  const bool need_immediate_swap =
-      !p->deferred_arena_place && had_world_before && p->staged.arena && arena_on() && world_draws_.empty() &&
-      p->staged.vertices && p->staged.indices && !p->staged.draws.empty();
+  const bool arena_reset = world_arena_swap::consume_arena_reset(this);
+  const bool need_immediate_swap = world_arena_swap::should_immediate_swap(
+      p->deferred_arena_place, had_world_before, arena_reset, p->staged.arena && arena_on(), world_draws_.empty(),
+      p->staged.vertices && p->staged.indices, !p->staged.draws.empty());
   pending_world_ = std::move(p);
   if (!pending_world_->fence) evict_world_textures();
   if (need_immediate_swap) (void)poll_world(true, nullptr);

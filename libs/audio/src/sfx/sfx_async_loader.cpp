@@ -6,6 +6,7 @@
 
 #include "audio/bake.h"
 #include "audio/fsb4.h"
+#include "audio/snapshots.h"
 #include "audio/vfs_audio_bridge.h"
 #include "audio/xma_decode.h"
 #include "cars/mods.h"
@@ -140,6 +141,15 @@ bool SfxEngine::load(const std::filesystem::path& game_root, const std::filesyst
   backfire_cfg_.load(game_root, nullptr);
   car_rolloff_.load(game_root, false, false, nullptr);
   traffic_rolloff_.load(game_root, true, false, nullptr);
+  MasterDspConfig engine_cfg;
+  if (engine_cfg.load(game_root, nullptr, state_root)) {
+    car_rolloff_.set_volume_percentages(engine_cfg.rolloff_vol_pct1, engine_cfg.rolloff_vol_pct2,
+                                        engine_cfg.rolloff_vol_pct3);
+    traffic_rolloff_.set_volume_percentages(engine_cfg.rolloff_vol_pct1, engine_cfg.rolloff_vol_pct2,
+                                            engine_cfg.rolloff_vol_pct3);
+    focus_rolloff_scalar_.store(std::clamp(engine_cfg.listener_rolloff_scalar_focus, 0.05f, 4.0f),
+                                std::memory_order_release);
+  }
 
   std::vector<DecodeJob> jobs;
   std::vector<DecodeJob> ui_jobs;

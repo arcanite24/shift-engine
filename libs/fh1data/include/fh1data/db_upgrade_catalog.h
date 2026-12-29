@@ -3,7 +3,9 @@
 #pragma once
 
 #include <cstdint>
+#include <span>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 struct sqlite3;
@@ -198,7 +200,16 @@ struct DbUpgradeCatalog {
   void merge_from(const DbUpgradeCatalog& overlay);
 };
 
+struct StockEngineAudioLevels {
+  int32_t intake_level = 0;
+  int32_t exhaust_level = 0;
+  int32_t cam_level = 0;
+};
+
 bool load_db_upgrade_catalog(sqlite3* db, DbUpgradeCatalog& out, std::string* error = nullptr);
 size_t count_upgrade_parts_in_category(const DbUpgradeCatalog& cat, UpgradePartCategory category);
+bool load_stock_engine_audio_levels_from_sqlite_bytes(std::span<const uint8_t> db_bytes,
+                                                      std::unordered_map<std::string, StockEngineAudioLevels>& out,
+                                                      std::string* error = nullptr);
 
 }  // namespace fh1

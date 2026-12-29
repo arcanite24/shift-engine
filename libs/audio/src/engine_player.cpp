@@ -32,6 +32,55 @@ double eval_chassis_cone(const ChassisEmitterConfig& c, const std::array<double,
   const double t = (full_angle_deg - c.inner_angle_deg) / (c.outer_angle_deg - c.inner_angle_deg);
   return std::clamp(1.0 + (c.outer_volume - 1.0) * t, 0.0, 1.0);
 }
+
+// Retail stereo exhaust banks (ch0 ExhaustL + ch1 ExhaustR) play on a single stereo
+// FMOD channel at ExhaustL's view level via 6 setSpeakerLevels calls even when maxExhaustR=0.
+double group_view_level(const EngineSound& sound, const Group& group, size_t view, bool skip_exhaust_r) {
+  if (!skip_exhaust_r || !iequals(group.name, "ExhaustR") || group.loops.empty() || group.loops[0].channel <= 0) {
+    return group.view_level[view];
+  }
+  for (const auto& og : sound.groups) {
+    if (iequals(og.name, "ExhaustL")) return og.view_level[view];
+  }
+  return group.view_level[view];
+}
+
+double initial_voice_phase(bool positional, uint32_t seed, size_t g, size_t i, const PcmSample* pcm) {
+  if (!positional || seed == 0u || !pcm || pcm->frame_count() <= 64u) return 0.0;
+  const uint32_t h = (seed ^ uint32_t(g * 131u + i * 17u + 1u)) * 2654435761u;
+  return double(h % uint32_t(pcm->frame_count()));
+}
+
+void apply_focus_group_3d_pan(const Group& group, const EnginePlayer::Update& u, size_t view, bool use_51,
+                              double& cone_gain, double& pan_l, double& pan_r,
+                              std::array<double, kFocusSurroundChannels>& pan5) {
+  const double raw_cone = eval_chassis_cone(group.chassis, u.listener_local);
+  const double p3d = std::clamp(group.pan_3d[view], 0.0, 1.0);
+  if (p3d <= 1e-4) return;
+  cone_gain = (1.0 - p3d) + p3d * raw_cone;
+  const double dx = group.chassis.pos[0] - u.listener_local[0];
+  const double dy = group.chassis.pos[1] - u.listener_local[1];
+  const double dz = group.chassis.pos[2] - u.listener_local[2];
+  const double dlen = std::sqrt(dx * dx + dy * dy + dz * dz);
+  const double pan_x = u.has_listener_pan_x ? std::clamp(u.listener_pan_x, -1.0, 1.0)
+                                            : (dlen > 1e-4 ? std::clamp(dx / dlen, -1.0, 1.0) : 0.0);
+  const double theta = (pan_x + 1.0) * (0.25 * kPi);
+  const double l3d = std::cos(theta), r3d = std::sin(theta);
+  pan_l = (1.0 - p3d) * pan_l + p3d * l3d;
+  pan_r = (1.0 - p3d) * pan_r + p3d * r3d;
+  double p5_scale = 1.0;
+  if (u.has_listener_pan_x && use_51) {
+    constexpr double kHalfPow = 0.7071067811865475;
+    const double fl_f = pan5[0] + kHalfPow * (pan5[2] + pan5[3]);
+    const double fr_f = pan5[1] + kHalfPow * (pan5[2] + pan5[4]);
+    p5_scale = std::clamp(std::hypot(fl_f, fr_f), 0.5, 2.5);
+  }
+  pan5[0] = (1.0 - p3d) * pan5[0] + p3d * l3d * p5_scale;
+  pan5[1] = (1.0 - p3d) * pan5[1] + p3d * r3d * p5_scale;
+  pan5[2] *= (1.0 - p3d);
+  pan5[3] *= (1.0 - p3d);
+  pan5[4] *= (1.0 - p3d);
+}
 }  // namespace
 
 EnginePlayer::EnginePlayer(const EngineSound& sound, std::vector<std::vector<const PcmSample*>> pcm, int out_rate,
@@ -358,38 +407,19 @@ void EnginePlayer::set(const Update& u) {
     std::array<double, kFocusSurroundChannels> pan5 =
         use_51 ? group.pan_51[view] : std::array<double, kFocusSurroundChannels>{pan_l, pan_r, 0.0, 0.0, 0.0};
     if (u.has_listener_local && group.chassis.present) {
-      const double raw_cone = eval_chassis_cone(group.chassis, u.listener_local);
       if (positional) {
-        cone_gain = raw_cone;
+        cone_gain = eval_chassis_cone(group.chassis, u.listener_local);
       } else {
-        const double p3d = std::clamp(group.pan_3d[view], 0.0, 1.0);
-        if (p3d > 1e-4) {
-          cone_gain = (1.0 - p3d) + p3d * raw_cone;
-          const double dx = group.chassis.pos[0] - u.listener_local[0];
-          const double dy = group.chassis.pos[1] - u.listener_local[1];
-          const double dz = group.chassis.pos[2] - u.listener_local[2];
-          const double dlen = std::sqrt(dx * dx + dy * dy + dz * dz);
-          const double pan_x = dlen > 1e-4 ? std::clamp(dx / dlen, -1.0, 1.0) : 0.0;
-          const double theta = (pan_x + 1.0) * (0.25 * kPi);
-          const double l3d = std::cos(theta);
-          const double r3d = std::sin(theta);
-          pan_l = (1.0 - p3d) * pan_l + p3d * l3d;
-          pan_r = (1.0 - p3d) * pan_r + p3d * r3d;
-          pan5[0] = (1.0 - p3d) * pan5[0] + p3d * l3d;
-          pan5[1] = (1.0 - p3d) * pan5[1] + p3d * r3d;
-          pan5[2] *= (1.0 - p3d);
-          pan5[3] *= (1.0 - p3d);
-          pan5[4] *= (1.0 - p3d);
-        }
+        apply_focus_group_3d_pan(group, u, view, use_51, cone_gain, pan_l, pan_r, pan5);
       }
     }
-    st.base_target_gain = group.gain.eval(in, neg_raises) * group.view_level[view] * global * cone_gain;
+    st.base_target_gain =
+        group.gain.eval(in, neg_raises) * group_view_level(sound_, group, view, skip_exhaust_r) * global * cone_gain;
     st.target_gain = st.base_target_gain * (1.0 + st.exp_state);
     st.left = pan_l;
     st.right = pan_r;
     st.pan5 = pan5;
     st.has_pan_51 = use_51;
-
     // FMOD Ex's Lowpass is 24 dB/oct: two prewarped bilinear sections of the
     // 4-pole Butterworth prototype (damping 0.765367 and 1.847759), with each
     // section's damping divided by the resonance (1..10, default 1).
@@ -463,7 +493,7 @@ void EnginePlayer::set(const Update& u) {
                                   16.0, 1.0);
       if (!v.active && v.target_gain > 0.001) {
         v.active = true;
-        v.phase = 0;
+        v.phase = initial_voice_phase(positional, phase_seed, g, i, pcm);
         v.gain = 0;
         v.step = v.target_step;
       }
@@ -491,11 +521,16 @@ void EnginePlayer::render(float* out, int frames) {
   if (run_focus_dsp) {
     for (const auto& st : state_) any_51 = any_51 || st.has_pan_51;
   }
-  const double pre_gain = kFocusPreScale * cat * (any_51 ? kFocus51PreDrive : 1.0);
-  const double fold_norm = any_51 ? kFocus51FoldScale : 1.0;
+  const double pre_gain =
+      run_trash ? (retail_focus_chain ? cat : (kFocusPreScale * cat * (any_51 ? kFocus51PreDrive : 1.0))) : 1.0;
+  const double fold_norm = (any_51 && run_trash && !retail_focus_chain) ? kFocus51FoldScale : 1.0;
   const double post_gain =
-      cur_master_ * kFocusPostScale * fold_norm * cat_out * (run_trash ? cur_trash_group_gain_ : 1.0);
-  const double amb_dry_gain = cur_master_ * kFocusPostScale * (any_51 ? kFocus51AmbientDryScale : 1.0) * cat * cat_out;
+      run_trash
+          ? (cur_master_ * (retail_focus_chain ? 1.0 : kFocusPostScale) * fold_norm * cat_out * cur_trash_group_gain_)
+          : (cur_master_ * (category_applied_after ? (cat > 1e-4 ? 1.0 : 0.0) : cat));
+  const double band3_out = run_trash ? std::pow(10.0, trash_now_[2].out_db * shift_factor_ / 20.0) : 1.0;
+  const double amb_dry_gain =
+      cur_master_ * kFocusPostScale * (any_51 ? kFocus51AmbientDryScale : 1.0) * band3_out * cat * cat_out;
   const double gain_dn_smooth = 1.0 - std::exp(-1.0 / (0.014 * double(rate_)));
 
   // 256-frame stack chunks: the focus car's groups feed 5.1 non-LFE channels
@@ -508,11 +543,14 @@ void EnginePlayer::render(float* out, int frames) {
     float* out_chunk = out + 2 * size_t(off);
     if (run_focus_dsp) std::fill(scoped_buf, scoped_buf + kFocusSurroundChannels * size_t(n_chunk), 0.0f);
     for (size_t g = 0; g < state_.size(); ++g) {
-      if (skip_exhaust_r && iequals(sound_.groups[g].name, "ExhaustR")) continue;
+      const bool is_exh_r = iequals(sound_.groups[g].name, "ExhaustR");
+      const bool stereo_exh_r = is_exh_r && !sound_.groups[g].loops.empty() && sound_.groups[g].loops[0].channel > 0;
+      if (skip_exhaust_r && is_exh_r && !stereo_exh_r) continue;
       GroupState& st = state_[g];
-      // Route mechanical EngineAmbient post-TrashDSP on 5.1 focus cars so its
-      // wide 4-16 kHz mechanical spectrum is not overdriven by TrashDSP Band 3.
-      const bool amb_split = run_focus_dsp && run_trash && any_51 && iequals(sound_.groups[g].name, "EngineAmbient");
+      // Route mechanical EngineAmbient post-TrashDSP on FH1 5.1 focus cars; retail_focus_chain
+      // routes all 4 emission groups through <car> FocusPEQ/TrashDSP matching retail TU2 FMOD.
+      const bool amb_split = !retail_focus_chain && run_focus_dsp && run_trash && any_51 &&
+                             iequals(sound_.groups[g].name, "EngineAmbient");
       const double group_post = amb_split ? amb_dry_gain : (run_focus_dsp ? pre_gain : cur_master_);
       const double g_sm = smooth_;
       for (int f = 0; f < n_chunk; ++f) {

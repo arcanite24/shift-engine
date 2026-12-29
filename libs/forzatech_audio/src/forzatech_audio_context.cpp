@@ -21,6 +21,8 @@
 #include "audio/fm4_audio_contract.h"
 #include "audio/fmod_session_engine.h"
 #include "forzatech_audio_mount.h"
+#include "forzatech_audio_session.h"
+#include "shift/core/session_ledger.h"
 #include "shift/core/string_utils.h"
 #include "shift/vfs/vfs.h"
 
@@ -31,6 +33,37 @@ void copy_str(const std::string& s, char* dst, size_t cap) {
   const size_t n = std::min(s.size(), cap - 1);
   if (n > 0) std::memcpy(dst, s.data(), n);
   dst[n] = '\0';
+}
+
+// Retail ForzaTech normalizes wheel load into corner-weight units [0..3.0] = clamp(Fz * 4 / (m*g), 0, 3).
+// Callers forwarding raw Newtons (e.g. FM3 CWheel Fz_a+Fz_b, ~1500-8000 N/wheel) otherwise peg Tires.fev
+// Load envelopes to 3.0; normalized callers (FH1/FH2, <= 20.0) pass through unchanged.
+void normalize_wheel_loads_for_tyres(const ShiftAudioVehicleFrame& f, float& static_weight_n, float out_load[4]) {
+  float raw[4]{};
+  float max_load = 0.0f;
+  float load_sum = 0.0f;
+  int grounded_cnt = 0;
+  for (size_t i = 0; i < 4; ++i) {
+    if (f.wheels[i].contact != 0u && std::isfinite(f.wheels[i].load) && f.wheels[i].load > 0.0f) {
+      raw[i] = f.wheels[i].load;
+      max_load = std::max(max_load, raw[i]);
+      load_sum += raw[i];
+      ++grounded_cnt;
+    }
+  }
+  if (max_load <= 20.0f) {
+    for (size_t i = 0; i < 4; ++i) out_load[i] = raw[i];
+    return;
+  }
+  if (grounded_cnt == 4 && load_sum > 2000.0f) {
+    static_weight_n = (static_weight_n <= 0.0f) ? load_sum : (static_weight_n + (load_sum - static_weight_n) * 0.01f);
+  } else if (static_weight_n <= 0.0f && grounded_cnt > 0 && load_sum > 500.0f) {
+    static_weight_n = load_sum * (4.0f / float(grounded_cnt));
+  }
+  const float denom = std::max(4000.0f, static_weight_n);
+  for (size_t i = 0; i < 4; ++i) {
+    out_load[i] = std::clamp(raw[i] * 4.0f / denom, 0.0f, 3.0f);
+  }
 }
 
 }  // namespace
@@ -53,6 +86,7 @@ struct ShiftAudioContext {
   std::string current_car;
   int32_t next_track_zip_pri = -30;
   double last_tod_hour = -1.0;
+  float raw_wheel_weight_n = 0.0f;
   std::array<int32_t, SHIFT_AUDIO_MAX_GROUPS> last_dyn_snapshots{};
   int32_t last_auth_dsp_mode = -1;
   std::unordered_map<uint32_t, std::string> queued_other_cars;
@@ -61,6 +95,11 @@ struct ShiftAudioContext {
   std::deque<OtherEngineLoadReq> other_engine_queue;
   bool other_engine_stop = false;
   std::thread other_engine_thread;
+  shift::forzatech_audio::LockFreePcmRing pcm_ring;
+  std::atomic<uint64_t> frame_seq{0u};
+  uint64_t last_recorded_stalls = 0u;
+  uint64_t last_recorded_underruns = 0u;
+  uint32_t sample_rate_hz = 48000u;
 };
 
 extern "C" {
@@ -145,6 +184,8 @@ SHIFT_AUDIO_API int32_t shift_audio_mount_and_open(ShiftAudioContext* ctx, const
     return -3;
   }
   ctx->current_car = car_media;
+  ctx->raw_wheel_weight_n = 0.0f;
+  ctx->sample_rate_hz = (desc->sample_rate >= 8000u) ? desc->sample_rate : 48000u;
   ctx->session->set_snapshot_mode(audio::AudioSnapshotMode::kFreeRoam);
   ctx->ready.store(true, std::memory_order_release);
   if (!ctx->other_engine_thread.joinable()) {
@@ -179,7 +220,11 @@ SHIFT_AUDIO_API int32_t shift_audio_set_world(ShiftAudioContext* ctx, const char
                                                : std::array<float, 3>{0.0f, 0.0f, 0.0f};
   const std::string_view rib =
       (ribbon_name && *ribbon_name) ? std::string_view(ribbon_name) : std::string_view("Ribbon_00");
-  return ctx->session->set_world(world_name, rib, spawn) ? 0 : -3;
+  const bool ok = ctx->session->set_world(world_name, rib, spawn);
+  if (!ok) {
+    shift::forzatech_audio::record_audio_session_event(SHIFT_AUDIO_MISSING_REVERB_XML, world_name, "set_world_failed");
+  }
+  return ok ? 0 : -3;
 }
 
 SHIFT_AUDIO_API int32_t shift_audio_swap_car(ShiftAudioContext* ctx, const char* car_media, double idle_rpm,
@@ -196,10 +241,13 @@ SHIFT_AUDIO_API int32_t shift_audio_swap_car(ShiftAudioContext* ctx, const char*
   const double red = (redline_rpm > 1500.0) ? redline_rpm : 7000.0;
   std::string note;
   if (!ctx->session->swap_car(car_media, up, idle, red, &note)) {
+    shift::forzatech_audio::record_audio_session_event(SHIFT_AUDIO_MISSING_FSB_WAVE, car_media,
+                                                       note.empty() ? "swap_car_failed" : note);
     copy_str(note, err_buf, err_cap);
     return -3;
   }
   ctx->current_car = car_media;
+  ctx->raw_wheel_weight_n = 0.0f;
   return 0;
 }
 
@@ -221,7 +269,10 @@ SHIFT_AUDIO_API void shift_audio_push_vehicle_frame(ShiftAudioContext* ctx, cons
   const double rpm_norm = std::clamp((vf.rpm - vf.idle_rpm) / std::max(500.0, vf.redline_rpm - vf.idle_rpm), 0.0, 1.0);
   vf.full_torque = 1.0;
   vf.closed_torque = -1.0;
-  if (vf.throttle > 0.04) {
+  if (f->has_engine_torque != 0u && std::isfinite(f->engine_torque)) {
+    // Guest-authoritative normalized engine torque [-1..1] (ABI v8+; retires synthetic curve).
+    vf.engine_torque = std::clamp(double(f->engine_torque), -1.0, 1.0);
+  } else if (vf.throttle > 0.04) {
     vf.engine_torque = std::clamp(vf.throttle * (0.55 + 0.45 * rpm_norm), 0.0, 1.0);
   } else if (f->speed_mps > 2.5 && vf.rpm > vf.idle_rpm * 1.35) {
     vf.engine_torque = -std::clamp(rpm_norm * 0.85, 0.0, 1.0);
@@ -259,6 +310,8 @@ SHIFT_AUDIO_API void shift_audio_push_vehicle_frame(ShiftAudioContext* ctx, cons
   // Guest slip_ratio follows the car's forward axis, so reverse wheelspin is negative;
   // flip to travel direction so Tires.fev PeelOut (positive SlipRatio) plays when reversing.
   const float travel_dir = (f->gear < 0) ? -1.0f : 1.0f;
+  float norm_load[4]{};
+  normalize_wheel_loads_for_tyres(*f, ctx->raw_wheel_weight_n, norm_load);
   for (size_t i = 0; i < 4; ++i) {
     const bool contact = f->wheels[i].contact != 0u;
     const float sr = contact ? (f->wheels[i].slip_ratio * travel_dir) : 0.0f;
@@ -267,13 +320,17 @@ SHIFT_AUDIO_API void shift_audio_push_vehicle_frame(ShiftAudioContext* ctx, cons
     vf.wheels[i].slip_angle = sa;
     vf.wheels[i].slip_combined = std::hypot(sr, sa);
     vf.wheels[i].wheel_rpm = f->wheels[i].wheel_rpm;
-    vf.wheels[i].load = contact ? f->wheels[i].load : 0.0f;
+    vf.wheels[i].load = norm_load[i];
     vf.wheels[i].bottom_out_force = std::max(0.0f, f->wheels[i].bottom_out_force);
     vf.wheels[i].susp_vel = f->wheels[i].susp_vel;
     vf.wheels[i].surface_group = f->wheels[i].surface_group;
     vf.wheels[i].surface_index = f->wheels[i].surface_index;
   }
   ctx->session->push_vehicle_frame(vf);
+  const uint64_t seq = ctx->frame_seq.fetch_add(1u, std::memory_order_relaxed) + 1u;
+  if (shift::core::audio_session_ledger().enabled()) {
+    shift::core::audio_session_ledger().set_frame_context(seq, f->position, 0);
+  }
   if (std::isfinite(f->time_of_day_hours) && std::fabs(double(f->time_of_day_hours) - ctx->last_tod_hour) > 0.05) {
     ctx->session->set_radio_time_of_day(double(f->time_of_day_hours));
     ctx->last_tod_hour = double(f->time_of_day_hours);
@@ -366,6 +423,17 @@ SHIFT_AUDIO_API void shift_audio_radio_press(ShiftAudioContext* ctx, int32_t dir
 SHIFT_AUDIO_API void shift_audio_radio_select(ShiftAudioContext* ctx, int32_t station, uint8_t user_change) {
   if (!ctx || !ctx->ready.load(std::memory_order_acquire) || !ctx->session) return;
   ctx->session->radio_select(station, user_change != 0u);
+}
+
+SHIFT_AUDIO_API int32_t shift_audio_radio_select_track(ShiftAudioContext* ctx, int32_t station, const char* track_key,
+                                                       int32_t track_index, uint32_t position_ms, uint8_t user_change) {
+  if (!ctx || !ctx->ready.load(std::memory_order_acquire) || !ctx->session) return -1;
+  const std::string_view key = (track_key && *track_key) ? std::string_view(track_key) : std::string_view{};
+  const bool ok = ctx->session->radio_select_track(station, key, track_index, position_ms, user_change != 0u);
+  if (!ok && !key.empty()) {
+    shift::forzatech_audio::record_audio_session_event(SHIFT_AUDIO_MISSING_XMA_MUSIC, key, "radio_select_track_failed");
+  }
+  return ok ? 0 : -2;
 }
 
 SHIFT_AUDIO_API void shift_audio_set_radio_off(ShiftAudioContext* ctx, uint8_t off) {
@@ -534,6 +602,15 @@ SHIFT_AUDIO_API void shift_audio_trigger_firework(ShiftAudioContext* ctx, float 
   ctx->session->trigger_firework(dist_m, pan_lr, gain);
 }
 
+SHIFT_AUDIO_API void shift_audio_set_pa_emitter(ShiftAudioContext* ctx, uint8_t active, const float pos[3],
+                                                float min_dist, float max_dist) {
+  if (!ctx || !ctx->ready.load(std::memory_order_acquire) || !ctx->session) return;
+  const std::array<float, 3> p = (pos && std::isfinite(pos[0]) && std::isfinite(pos[1]) && std::isfinite(pos[2]))
+                                     ? std::array<float, 3>{pos[0], pos[1], pos[2]}
+                                     : std::array<float, 3>{0.0f, 0.0f, 0.0f};
+  ctx->session->set_live_pa_emitter(active != 0u, p, min_dist, max_dist);
+}
+
 SHIFT_AUDIO_API int32_t shift_audio_render_stereo(ShiftAudioContext* ctx, float* out_interleaved_lr, int32_t frames) {
   if (!ctx || !out_interleaved_lr || frames <= 0) return 0;
   if (!ctx->ready.load(std::memory_order_acquire) || !ctx->session) {
@@ -541,6 +618,7 @@ SHIFT_AUDIO_API int32_t shift_audio_render_stereo(ShiftAudioContext* ctx, float*
     return 0;
   }
   ctx->session->render_stereo_block(out_interleaved_lr, size_t(frames));
+  ctx->pcm_ring.push_stereo(out_interleaved_lr, static_cast<uint32_t>(frames));
   ctx->rendered_blocks.fetch_add(1u, std::memory_order_relaxed);
   return frames;
 }
@@ -559,6 +637,18 @@ SHIFT_AUDIO_API int32_t shift_audio_get_stats(ShiftAudioContext* ctx, ShiftAudio
   out_stats->radio_station = t.radio_selected;
   out_stats->stalls = t.stalls;
   out_stats->underruns = t.underruns;
+  if (shift::core::audio_session_ledger().enabled()) {
+    if (t.stalls > ctx->last_recorded_stalls) {
+      shift::forzatech_audio::record_audio_session_event(SHIFT_AUDIO_STALL_DROPOUT, "audio:render_stall",
+                                                         "stalls=" + std::to_string(t.stalls));
+      ctx->last_recorded_stalls = t.stalls;
+    }
+    if (t.underruns > ctx->last_recorded_underruns) {
+      shift::forzatech_audio::record_audio_session_event(SHIFT_AUDIO_STALL_DROPOUT, "audio:buffer_underrun",
+                                                         "underruns=" + std::to_string(t.underruns));
+      ctx->last_recorded_underruns = t.underruns;
+    }
+  }
   out_stats->peak = t.peak;
   out_stats->avg_block_ms = t.avg_block_ms;
   copy_str(ctx->session->active_car_media(), out_stats->active_car, sizeof(out_stats->active_car));
@@ -572,6 +662,29 @@ SHIFT_AUDIO_API int32_t shift_audio_get_stats(ShiftAudioContext* ctx, ShiftAudio
   copy_str(rh.track_title, out_stats->radio_track, sizeof(out_stats->radio_track));
   copy_str(rh.track_artist, out_stats->radio_artist, sizeof(out_stats->radio_artist));
   return 0;
+}
+
+SHIFT_AUDIO_API void shift_audio_set_session_recording(ShiftAudioContext* ctx, uint8_t enabled) {
+  if (!ctx) return;
+  auto& ledger = shift::core::audio_session_ledger();
+  if (enabled != 0u && !ledger.enabled()) ledger.clear();
+  ledger.set_enabled(enabled != 0u);
+  ctx->pcm_ring.set_recording(enabled != 0u, ctx->sample_rate_hz);
+}
+
+SHIFT_AUDIO_API uint32_t shift_audio_copy_recent_pcm(ShiftAudioContext* ctx, float* out_interleaved_lr,
+                                                     uint32_t max_frames, uint32_t* out_sample_rate) {
+  if (!ctx) {
+    if (out_sample_rate) *out_sample_rate = 48000u;
+    return 0u;
+  }
+  return ctx->pcm_ring.copy_recent(out_interleaved_lr, max_frames, out_sample_rate);
+}
+
+SHIFT_AUDIO_API uint32_t shift_audio_drain_missing_events(ShiftAudioContext* ctx, ShiftAudioMissingEvent* out_events,
+                                                          uint32_t max_events) {
+  if (!ctx) return 0u;
+  return shift::forzatech_audio::drain_audio_session_events(out_events, max_events);
 }
 
 }  // extern "C"

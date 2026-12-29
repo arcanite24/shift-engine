@@ -500,6 +500,7 @@ bool ForzaSqliteCatalog::refresh(std::string* error) {
 
   struct HeroPaintInfo {
     std::array<float, 3> rgb{0.82f, 0.14f, 0.12f};
+    uint32_t raw_rgb = 0u, swatch_count = 0u;
     bool metallic = true;
     int64_t sequence = std::numeric_limits<int64_t>::max();
   };
@@ -509,10 +510,8 @@ bool ForzaSqliteCatalog::refresh(std::string* error) {
     auto cit = state_->cols_by_table_lower.find("combo_colors");
     if (it != state_->table_exact.end() && cit != state_->cols_by_table_lower.end()) {
       ColSelector sel(cit->second);
-      const int c_ord = sel.pick({"Ordinal", "CarID", "CarId"});
-      const int c_seq = sel.pick({"Sequence"});
-      const int c_met = sel.pick({"Metallic"});
-      const int c_rgb = sel.pick({"RGB"});
+      const int c_ord = sel.pick({"Ordinal", "CarID", "CarId"}), c_seq = sel.pick({"Sequence"});
+      const int c_met = sel.pick({"Metallic"}), c_rgb = sel.pick({"RGB"});
       if (c_ord >= 0 && c_rgb >= 0) {
         std::string sql = "SELECT " + sel.select_list() + " FROM " + quote_id(it->second) + " WHERE " +
                           quote_id(sel.selected[static_cast<size_t>(c_rgb)]) + " IS NOT NULL";
@@ -528,13 +527,14 @@ bool ForzaSqliteCatalog::refresh(std::string* error) {
             const int64_t ordinal = col_i64(st, c_ord);
             const int64_t seq =
                 (c_seq >= 0 && col_has_value(st, c_seq)) ? col_i64(st, c_seq) : std::numeric_limits<int64_t>::max();
-            auto existing = hero_paint_by_car.find(ordinal);
-            if (existing == hero_paint_by_car.end() || seq < existing->second.sequence) {
-              HeroPaintInfo info;
+            auto& info = hero_paint_by_car[ordinal];
+            ++info.swatch_count;
+            if (info.swatch_count == 1u || seq < info.sequence) {
               info.rgb = rgb;
+              info.raw_rgb = (uint32_t(std::lround(rgb[0] * 255.0f)) << 16u) |
+                             (uint32_t(std::lround(rgb[1] * 255.0f)) << 8u) | uint32_t(std::lround(rgb[2] * 255.0f));
               info.metallic = (c_met >= 0) ? (col_has_value(st, c_met) && col_f64(st, c_met, 0.0) != 0.0) : true;
               info.sequence = seq;
-              hero_paint_by_car[ordinal] = info;
             }
           }
           sqlite3_finalize(st);
@@ -546,30 +546,17 @@ bool ForzaSqliteCatalog::refresh(std::string* error) {
   // 2. Data_Car
   if (auto it = state_->table_exact.find("data_car"); it != state_->table_exact.end()) {
     ColSelector sel(state_->cols_by_table_lower["data_car"]);
-    const int c_id = sel.pick({"Id", "ID"});
-    const int c_make = sel.pick({"MakeID"});
-    const int c_year = sel.pick({"Year"});
-    const int c_disp = sel.pick({"DisplayName"});
-    const int c_short = sel.pick({"ModelShort"});
-    const int c_media = sel.pick({"MediaName"});
-    const int c_cls = sel.pick({"ClassID"});
-    const int c_cost = sel.pick({"BaseCost"});
-    const int c_pi = sel.pick({"PerformanceIndex"});
-    const int c_drive = sel.pick({"DriveTypeID"});
-    const int c_region = sel.pick({"RegionID"});
-    const int c_country = sel.pick({"CountryID"});
-    const int c_wheel = sel.pick({"StockWheelID"});
-    const int c_gauge = sel.pick({"GaugeID"});
-    const int c_weight = sel.pick({"CurbWeight"});
-    const int c_sel = sel.pick({"IsSelectable"});
-    const int c_drv = sel.pick({"IsDrivable"});
-    const int c_uni = sel.pick({"IsUnicorn"});
-    const int c_liv = sel.pick({"HasLivery"});
-    const int c_rliv = sel.pick({"HasRaceLivery"});
-    const int c_r_spd = sel.pick({"SpeedRating"});
-    const int c_r_hnd = sel.pick({"HandlingRating"});
-    const int c_r_acc = sel.pick({"AccelerationRating"});
-    const int c_r_lnc = sel.pick({"LaunchRating"});
+    const int c_id = sel.pick({"Id", "ID"}), c_make = sel.pick({"MakeID"}), c_year = sel.pick({"Year"});
+    const int c_disp = sel.pick({"DisplayName"}), c_short = sel.pick({"ModelShort"}), c_media = sel.pick({"MediaName"});
+    const int c_cls = sel.pick({"ClassID"}), c_cost = sel.pick({"BaseCost"}), c_pi = sel.pick({"PerformanceIndex"});
+    const int c_drive = sel.pick({"DriveTypeID"}), c_region = sel.pick({"RegionID"}),
+              c_country = sel.pick({"CountryID"});
+    const int c_wheel = sel.pick({"StockWheelID"}), c_gauge = sel.pick({"GaugeID"}),
+              c_weight = sel.pick({"CurbWeight"});
+    const int c_sel = sel.pick({"IsSelectable"}), c_drv = sel.pick({"IsDrivable"}), c_uni = sel.pick({"IsUnicorn"});
+    const int c_liv = sel.pick({"HasLivery"}), c_rliv = sel.pick({"HasRaceLivery"});
+    const int c_r_spd = sel.pick({"SpeedRating"}), c_r_hnd = sel.pick({"HandlingRating"});
+    const int c_r_acc = sel.pick({"AccelerationRating"}), c_r_lnc = sel.pick({"LaunchRating"});
     const int c_r_brk = sel.pick({"BrakingRating"});
     const int c_cyl = has_column(it->second, "CylinderID") ? sel.pick({"CylinderID"}) : -1;
     const int c_asp = has_column(it->second, "AspirationTypeId")
@@ -638,6 +625,11 @@ bool ForzaSqliteCatalog::refresh(std::string* error) {
             c.oem_paint_rgb = pit->second.rgb;
             c.has_oem_paint = true;
             c.oem_paint_metallic = pit->second.metallic;
+            // FM3 Data_Car omits HasRaceLivery; baked race/tuner/stock-car liveries live in nodamage*.xds RGB
+            // (a == 0) and are tagged by HasLivery=1 with a single 0xA6A3A2 sentinel row in Combo_Colors.
+            if (c_rliv < 0 && c.has_livery && pit->second.swatch_count == 1u && pit->second.raw_rgb == 0xA6A3A2u) {
+              c.race_livery = true;
+            }
           }
           car_by_id_[c.id] = cars_.size();
           if (!c.media_name.empty()) car_by_media_[shift::core::lower_ascii(c.media_name)] = cars_.size();

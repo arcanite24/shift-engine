@@ -27,10 +27,15 @@ class IWorldBackend;
 class ISkyLightingModel;
 }  // namespace world
 
+namespace carview {
+class ShiftFixedFuncUiExecutor;
+}  // namespace carview
+
 namespace shift::forzatech_render {
 class ForzaTechLiveryBridge;
 class ForzaTechFmvBridge;
 class ForzaTechHud;
+class ForzaTechUi4CustomBridge;
 struct PrimeSpawnState;
 
 void copy_error_str(const std::string& msg, char* buf, size_t cap);
@@ -99,6 +104,14 @@ struct ShiftRenderContext {
   std::unique_ptr<shift::forzatech_render::ForzaTechLiveryBridge> livery;
   std::unique_ptr<shift::forzatech_render::ForzaTechFmvBridge> fmv;
   std::unique_ptr<shift::forzatech_render::ForzaTechHud> hud;
+  std::unique_ptr<carview::ShiftFixedFuncUiExecutor> ui4_ff_executor;
+  std::unique_ptr<shift::forzatech_render::ForzaTechUi4CustomBridge> ui4_custom_bridge;
+  ShiftUi4FixedFuncCommandStream pending_ui4_stream{};
+  std::vector<uint8_t> pending_ui4_bytes;
+  bool has_pending_ui4_stream = false;
+  uint64_t ui4_stream_frame_seq = 0u;
+  float last_hud_heading_rad = 0.0f;
+  float last_frame_dt_sec = 1.0f / 60.0f;
   std::unique_ptr<shift::forzatech_render::PrimeSpawnState> prime_state;
   std::array<float, 3> last_world_pos{};
   float last_tod_hours = 12.5f;
@@ -125,13 +138,30 @@ struct ShiftRenderContext {
     uint8_t wristband_tier = 0u;
     uint8_t quality_preset = 4u;
     uint8_t valid = 0u;
+    uint8_t has_auth_fog_c241 = 0u;
+    float auth_fog_c241[4]{};
+    uint32_t hud_blip_count = 0u;
     struct CarSnap {
       uint64_t stable_id = 0u;
       int32_t car_id = 0;
       float pos[3]{};
       float speed_mps = 0.0f;
     };
+    struct ParticleEmitterSnap {
+      std::string effect_name;
+      uint32_t particle_count = 0u;
+      bool local_space = false;
+      double pos[3]{};
+    };
+    struct MinimapBlipSnap {
+      uint8_t kind = 0u;
+      double world_x = 0.0;
+      double world_z = 0.0;
+      std::string label;
+    };
     std::vector<CarSnap> cars;
+    std::vector<ParticleEmitterSnap> particle_emitters;
+    std::vector<MinimapBlipSnap> minimap_ai_blips;
   } last_parity_meta{};
 
   struct StableCarCacheEntry {
@@ -142,12 +172,14 @@ struct ShiftRenderContext {
   };
   std::unordered_map<std::string, size_t> car_asset_by_key;
   std::unordered_map<std::string, uint64_t> car_asset_lru_tick;
+  std::vector<std::string> active_car_keys_this_frame;
   std::unordered_map<uint64_t, size_t> car_asset_by_stable_id;
   std::unordered_map<uint64_t, StableCarCacheEntry> car_asset_fast_cache;
   std::unordered_map<size_t, float> car_wheel_rad_by_asset;
   std::unordered_map<size_t, float> car_wheel_mid_z_by_asset;
   bool has_checkpoints_ = false;
   bool has_driving_line_ = false;
+  bool has_world_markers_ = false;
   shift::forzatech_render::AsyncCarStreamer car_streamer;
   size_t last_paint_asset = SIZE_MAX;
   uint64_t player_stable_id = 0u;
@@ -158,6 +190,7 @@ struct ShiftRenderContext {
   uint8_t last_paint_stripe = 255u;
   std::vector<carview::GpuCarPose> pose_scratch;
   std::vector<carview::CheckpointArchGpuPose> checkpoint_scratch;
+  std::vector<carview::WorldMarkerGpuPose> world_marker_scratch;
   std::vector<world::SkidVertex> line_scratch;
 
   void drain_one_baked_car(std::string& err);
@@ -169,6 +202,8 @@ struct ShiftRenderContext {
   void push_race_overlays(const ShiftFrameDesc& frame);
   size_t resolve_car_asset(const ShiftCarState& cs, std::string& error);
   void update_tod_and_lut(const ShiftFrameDesc& frame, const float vp[16]);
+  bool flush_pending_ui4_stream(const ShiftRenderTargetDesc& target, std::string& error,
+                                const ShiftDrivingHudState* hud_state = nullptr);
   bool open_world_internal(const std::string& world_name, double focus_x, double focus_z, bool static_preload_only,
                            std::string& error);
 };

@@ -495,6 +495,9 @@ int run_fh2_corpus_gate(bool strict_v2) {
         "L1A corpus: Anthem emits H_VBLND_DECAL* road decals and H_VBLND3_*_MOD* modulated road surfaces");
   check(anthem_rep.billboard_batches > 0u || anthem_rep.vegetation_batches > 0u,
         "L1A corpus: Anthem emits kind-2 vegetation / kind-7 tree billboards");
+  check(anthem_rep.missing_sampler_by_effect.count("SEA_ANIM_NORM_GRAD_REFL_2:s2(NoiseMapSampler)") == 0u &&
+            anthem_rep.missing_sampler_by_effect.count("SEA_ANIM_NORM_GRAD_REFL_3:s2(NoiseMapSampler)") == 0u,
+        "FH2-R5 corpus: SEA_ANIM_NORM_GRAD_REFL_2/3 have 0 missing s2(NoiseMapSampler) CTAB samplers");
 
   // 3. Audit all 3 FH2 UI Showrooms (uiautoshow, uipaintshop, uiworkshop) via 100% VFS.
   for (const char* sr_name : {"uiautoshow", "uipaintshop", "uiworkshop"}) {
@@ -502,6 +505,72 @@ int run_fh2_corpus_gate(bool strict_v2) {
   }
 
   return g_fail == 0 ? 0 : 1;
+}
+
+void test_fh2_r5_sea_anim_water_and_negative_controls() {
+  const std::array<uint32_t, 8> slots = {
+      10u, 11u, 12u, world::kNoTexture, world::kNoTexture, world::kNoTexture, world::kNoTexture, world::kNoTexture};
+  const std::vector<std::array<float, 4>> pc = {
+      {1.2f, 0.9f, 2.0f, 0.45f}, {0.01f, 0.04f, 0.07f, 1.0f}, {0.20f, 0.92f, 0.04f, 1.0f}};
+  const std::vector<std::array<float, 4>> vc = {{10.0f, 16.0f, 0.02f, -0.015f}, {3.0f, 1.0f, 0.0f, 0.0f}};
+  world::TrackMaterialSettings ts{};
+
+  auto r2 = world::resolve_effect_material("SEA_ANIM_NORM_GRAD_REFL_2", slots, slots, pc, ts, 0u, vc);
+  world::refine_fh2_sumo_material("SEA_ANIM_NORM_GRAD_REFL_2", "sea", slots, slots, pc, ts, r2.material);
+  check(r2.material.is_water == 1u && r2.material.blend == world::Blend::kAlpha && r2.material.normal_map == 11u &&
+            r2.material.splat == 12u && r2.material.layer_b == world::kNoTexture &&
+            r2.material.mat_consts.cubemap_tex_record == 10u &&
+            (r2.material.mat_consts.shader_flags & (world::kWmfWaterCube | world::kWmfHasWaterConst)) ==
+                (world::kWmfWaterCube | world::kWmfHasWaterConst) &&
+            (r2.material.mat_consts.shader_flags_hi & world::kWmfHiSeaAnim) != 0u &&
+            (r2.material.mat_consts.shader_flags_hi & world::kWmfHiSeaAnimFoam) == 0u,
+        "FH2-R5: SEA_ANIM_NORM_GRAD_REFL_2 binds s0=cube, s1=normal, s2=splat(Noise) + kWmfHiSeaAnim (no foam)");
+
+  auto r3 = world::resolve_effect_material("SEA_ANIM_NORM_GRAD_REFL_3", slots, slots, pc, ts, 0u, vc);
+  world::refine_fh2_sumo_material("SEA_ANIM_NORM_GRAD_REFL_3", "sea", slots, slots, pc, ts, r3.material);
+  check(r3.material.splat == 12u && r3.material.layer_b == world::kNoTexture &&
+            (r3.material.mat_consts.shader_flags_hi & (world::kWmfHiSeaAnim | world::kWmfHiSeaAnimFoam)) ==
+                (world::kWmfHiSeaAnim | world::kWmfHiSeaAnimFoam),
+        "FH2-R5: SEA_ANIM_NORM_GRAD_REFL_3 binds s2=splat(Noise) + kWmfHiSeaAnim|kWmfHiSeaAnimFoam");
+
+  // Positive + Negative control against CTAB contract for SEA_ANIM_NORM_GRAD_REFL_3 s2(NoiseMapSampler).
+  StubWorldBackend stub;
+  stub.valid_hints["__bundle:10"] = true;
+  stub.valid_hints["__bundle:11"] = true;
+  stub.valid_hints["__bundle:12"] = true;
+  shift::parity_audit::FxobjContractMap contracts;
+  shift::parity_audit::FxobjContract c{};
+  c.effect_key = "SEA_ANIM_NORM_GRAD_REFL_3";
+  c.parsed = true;
+  c.ps_material_samplers = {{1, "NormalMapSampler"}, {2, "NoiseMapSampler"}};
+  contracts[c.effect_key] = c;
+
+  auto b = make_minimal_batch("SEA_ANIM_NORM_GRAD_REFL_3", "", world::kMatWater);
+  b.tex_record_id = 0u;
+  b.mat_consts = r3.material.mat_consts;
+  b.normal_map_tex_id = 11u;
+  b.normal_map_tex_hint = "__bundle:11";
+  b.splat_tex_id = 12u;
+  b.splat_tex_hint = "__bundle:12";
+  {
+    const std::array<world::WorldVisualBatch, 1> arr{b};
+    shift::parity_audit::TextureDecodeCache cache;
+    shift::parity_audit::WorldStaticAuditReport rep{};
+    shift::parity_audit::audit_world_visual_batches(stub, arr, "fh2_r5_sea3_ok", cache, rep, &contracts, true);
+    check(rep.ok() && rep.missing_ctab_samplers == 0u, "FH2-R5: SEA_ANIM_3 with s2 splat passes strict CTAB audit");
+  }
+  b.splat_tex_id = 0u;
+  b.splat_tex_hint.clear();
+  {
+    const std::array<world::WorldVisualBatch, 1> arr{b};
+    shift::parity_audit::TextureDecodeCache cache;
+    shift::parity_audit::WorldStaticAuditReport rep{};
+    shift::parity_audit::audit_world_visual_batches(stub, arr, "fh2_r5_sea3_nc", cache, rep, &contracts, true);
+    check(!rep.ok() && rep.missing_ctab_samplers == 1u && !rep.failures.empty() &&
+              rep.failures[0].find("NoiseMapSampler") != std::string::npos &&
+              rep.failures[0].find("s2") != std::string::npos,
+          "FH2-R5 NC: dropping s2 NoiseMapSampler on SEA_ANIM_3 fails loudly naming NoiseMapSampler + s2");
+  }
 }
 
 }  // namespace
@@ -522,6 +591,7 @@ int main(int argc, char** argv) {
   test_fh2_ctab_negative_controls();
   test_fh2_r1_sumo_road_and_decal_contracts();
   test_fh2_r1_decal_and_negative_controls();
+  test_fh2_r5_sea_anim_water_and_negative_controls();
   if (g_fail == 0) {
     std::printf("fh2_world_static_parity_tests: ALL PASSED\n");
     return 0;

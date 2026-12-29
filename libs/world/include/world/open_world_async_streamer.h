@@ -15,6 +15,10 @@
 
 #include "world/world_backend.h"
 
+namespace fh1 {
+struct PgeoLightMapTile;
+}  // namespace fh1
+
 namespace world {
 
 struct CachedBatchGroup;
@@ -72,6 +76,9 @@ struct StreamedLightGlow {
   float point_radius = 0.0f;
   float point_intensity = 0.0f;
   bool is_streetlamp = true;
+  std::array<float, 3> direction{0.0f, -1.0f, 0.0f};
+  float shaft_length = 0.0f;
+  bool is_shaft = false;
 };
 
 struct StreamedLightMapTile {
@@ -80,6 +87,7 @@ struct StreamedLightMapTile {
   uint32_t tile_ix = 0u;
   uint32_t tile_iz = 0u;
   uint32_t tex_ref = 0u;
+  std::shared_ptr<const fh1::PgeoLightMapTile> tile;
 };
 
 struct StreamedCrowdSpot {
@@ -108,6 +116,7 @@ struct StreamedPgeoExtras {
 void publish_streamed_pgeo_extras(StreamedPgeoExtras extras);
 uint64_t streamed_pgeo_extras_generation();
 StreamedPgeoExtras latest_streamed_pgeo_extras();
+std::array<float, 3> sample_streamed_world_lightmap_rgb(double world_x, double world_z);
 
 struct HexPvsGatherResult {
   std::vector<uint32_t> primary_world_ids;

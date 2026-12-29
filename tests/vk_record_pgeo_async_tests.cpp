@@ -664,6 +664,11 @@ void test_festival_hub_perf_and_stream_hitches(const std::string& vfx_src) {
         "negative control: staged.texels bypassing slice scheduler must fail");
   check(!audit_festival_hub_perf_and_stream_hitches(skin_src, vfx_src, wl_src, sws_src, "upload_world_textures(").ok,
         "negative control: sync cubemap upload without deferred queue must fail");
+  const std::string pgeo_src = read_repo_text("apps/carview/titles/shared/pgeo_tex_resolve.cpp");
+  check(pgeo_src.find("bool has_vfs()") != std::string::npos &&
+            pgeo_src.find("g_has_vfs.load(std::memory_order_acquire);") != std::string::npos &&
+            pgeo_src.find("if (need_load)") != std::string::npos,
+        "pgeo_tex_resolve::has_vfs must be lock-free and decode VFS archives off g_pvs_mu");
 }
 
 int main() {

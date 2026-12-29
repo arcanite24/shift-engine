@@ -270,16 +270,16 @@ ResolvedMaterialSlots resolve_effect_material(const std::string& effect, const s
 struct WorldGlow {
   std::array<float, 3> position{};  // game frame
   std::array<float, 3> color{1.0f, 0.78f, 0.42f};
-  float radius = 1.6f;
-  float threshold = 0.35f;          // switches on when SwitchOnLights >= threshold
+  float radius = 1.6f, threshold = 0.35f;  // switches on when SwitchOnLights >= threshold
   struct Point {
     std::array<float, 3> color{};
-    float radius = 0.0f;
-    float intensity = 1.0f;
+    float radius = 0.0f, intensity = 1.0f;
     bool streetlamp = false;
   } point;  // zero radius keeps legacy sprite-derived lighting
+  std::array<float, 3> direction{0.0f, -1.0f, 0.0f};
+  float shaft_length = 0.0f;
+  bool is_shaft = false;  // true = kind-6 Group B cylindrical stage shaft
 };
-
 struct Mesh {
   std::vector<std::array<float, 3>> positions;
   std::vector<std::array<float, 3>> tangents;

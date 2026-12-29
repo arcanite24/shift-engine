@@ -252,9 +252,15 @@ void reconcile_guest_particles(const world::ParticleLibrary& lib, const ShiftFra
   thread_local std::unordered_map<std::string, uint16_t> tex_slots;
   tex_slots.clear();
   thread_local const world::ParticleLibrary* cached_lib = nullptr;
+  thread_local uint64_t cached_lib_gen = 0u;
+  thread_local size_t cached_effect_count = 0u;
   thread_local std::unordered_map<std::string, const world::ParticleEffectDef*, RawSvHash, RawSvEq> def_cache;
-  if (cached_lib != &lib) {
+  const uint64_t lib_gen = lib.generation();
+  const size_t effect_count = lib.effects().size();
+  if (cached_lib != &lib || cached_lib_gen != lib_gen || cached_effect_count != effect_count) {
     cached_lib = &lib;
+    cached_lib_gen = lib_gen;
+    cached_effect_count = effect_count;
     def_cache.clear();
   }
   thread_local std::vector<KeyedSprite> alpha_sorted;
@@ -343,7 +349,7 @@ void emit_guest_backfire_pulses(const ShiftFrameDesc& frame, std::span<const std
       const size_t n = std::min<size_t>(player_exhaust_tips.size(), 4u);
       for (size_t ti = 0u; ti < n; ++ti) {
         const drive::Vec3 tw = drive::rotate(q, {double(player_exhaust_tips[ti][0]), double(player_exhaust_tips[ti][1]),
-                                                 -double(player_exhaust_tips[ti][2])});
+                                                 double(player_exhaust_tips[ti][2])});
         const std::array<float, 3> tip{float(cs.position[0] + tw.x), float(cs.position[1] + tw.y),
                                        float(cs.position[2] + tw.z)};
         sys.spawn_burst("backfire", tip, exhaust_dir, car_vel, 2, 1.4f);

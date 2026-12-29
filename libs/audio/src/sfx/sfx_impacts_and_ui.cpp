@@ -121,6 +121,10 @@ const CollisionEventSpec* resolve_solid_collision_pair(const CollisionAudioConfi
     if (const auto* ts = tires_cfg.find_surface_by_index(hit.surface_type_index)) {
       if (const auto* p = coll_cfg.find_pair(ts->physics_surface, "CarAluminum")) return p;
     }
+    const std::string_view pname = tires_cfg.physics_surface_name_by_index(hit.surface_type_index);
+    if (!pname.empty()) {
+      if (const auto* p = coll_cfg.find_pair(pname, "CarAluminum")) return p;
+    }
   }
   std::string_view surf_name = "Asphalt";
   if (hit.surface_hint == 1)
@@ -264,6 +268,8 @@ uint8_t SfxEngine::map_surface_group(std::string_view physics_surface) const {
     return 1;
   }
   if (shift::core::icontains_ascii(s, "grass")) return 2;
+  if (tires_cfg_.surface_index_from_physics_xml && shift::core::icontains_ascii(s, "concrete")) return 5;
+  if (tires_cfg_.surface_index_from_physics_xml && shift::core::icontains_ascii(s, "rumble")) return 4;
   if (shift::core::icontains_ascii(s, "brick") || shift::core::icontains_ascii(s, "cobble") ||
       shift::core::icontains_ascii(s, "rumble") || shift::core::icontains_ascii(s, "curb") ||
       shift::core::icontains_ascii(s, "kerb")) {
@@ -302,7 +308,10 @@ int SfxEngine::start_impact_event(const ImpactEvent& ie, float mph, float dist_m
   std::array<FevInstanceLevel, kMaxEventVoices> lv{};
   const int n = std::min(evaluate_fev_event(ie.ev, raw.data(), np, lv.data(), kMaxEventVoices), ie.count);
   const float ev_pitch = std::exp2(ie.ev.pitch * kFevPitchOctaves);
-  const float gs = std::isfinite(gain_scale) ? std::max(0.0f, gain_scale) : 1.0f;
+  // Honor retail 3D FEV speaker_level (e.g. FM3 Collisions.fev 0.7071 = -3.01 dB vs FH1 1.0).
+  const float spk_lr = ie.ev.is_3d() ? std::max(ie.ev.speaker_level[1], ie.ev.speaker_level[2]) : 1.0f;
+  const float spk_scale = (spk_lr > 1e-3f && spk_lr < 0.999f) ? spk_lr : 1.0f;
+  const float gs = (std::isfinite(gain_scale) ? std::max(0.0f, gain_scale) : 1.0f) * spk_scale;
   int started = 0;
   for (int i = 0; i < n; ++i) {
     const auto& in = ie.inst[size_t(i)];
@@ -475,9 +484,11 @@ void SfxEngine::trigger_collision(const CollisionHit& hit, const VehicleAudioSta
   CollisionTriggerParams cp{};
   cp.mph = std::clamp(hit.rel_speed_mps * 2.2369f, 0.0f, 299.0f);
   cp.car_mph = std::clamp(st.speed_mph, 0.0f, 299.0f);
+  // Two-body car-on-car reduced mass m_eff = m/2 (and glancing race contact < 1.0 closing transfer)
+  // produces smaller impulse than striking an immovable concrete wall (m_eff = m).
   cp.mom_diff = hit.momentum_diff > 0.0f
                     ? collision_momentum_diff_from_si(hit.momentum_diff)
-                    : collision_momentum_diff_from_si(hit.rel_speed_mps * (hit.is_car_on_car ? 1400.0f : 1000.0f));
+                    : collision_momentum_diff_from_si(hit.rel_speed_mps * (hit.is_car_on_car ? 450.0f : 1000.0f));
   last_collision_momentum_diff_ = cp.mom_diff;
   cp.brk_state = hit.break_state > 0.0f ? hit.break_state : (hit.is_break ? 1.0f : (hit.break_kind == 2 ? 2.0f : 0.0f));
 

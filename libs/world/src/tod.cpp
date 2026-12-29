@@ -783,19 +783,18 @@ bool TrackPostConfig::load_xml(const std::string& xml_text) {
       hable_night[i] = f->num((std::string(keys[i]) + "Night").c_str(), f->num(keys[i], hable_night[i]));
     }
   }
-  auto read_exposure = [](const XmlElem* e, float keys[4], float ev[4]) {
-    if (!e) return;
-    keys[0] = e->num("Key_ExtraDark", keys[0]);
-    keys[1] = e->num("Key_Dark", keys[1]);
-    keys[2] = e->num("Key_Light", keys[2]);
-    keys[3] = e->num("Key_ExtraLight", keys[3]);
-    ev[0] = e->num("Exp_ExtraDark", ev[0]);
-    ev[1] = e->num("Exp_Dark", ev[1]);
-    ev[2] = e->num("Exp_Light", ev[2]);
-    ev[3] = e->num("Exp_ExtraLight", ev[3]);
+  auto read_exposure = [](const XmlElem* e, float keys[4], float ev[4]) -> bool {
+    if (!e) return false;
+    keys[0] = e->num("Key_ExtraDark", keys[0]), keys[1] = e->num("Key_Dark", keys[1]);
+    keys[2] = e->num("Key_Light", keys[2]), keys[3] = e->num("Key_ExtraLight", keys[3]);
+    ev[0] = e->num("Exp_ExtraDark", ev[0]), ev[1] = e->num("Exp_Dark", ev[1]);
+    ev[2] = e->num("Exp_Light", ev[2]), ev[3] = e->num("Exp_ExtraLight", ev[3]);
+    return true;
   };
   read_exposure(root.child_ci("ToneMapAdaptiveExposure"), exterior_keys, exterior_ev);
   read_exposure(root.child_ci("ToneMapCockpitExposure"), cockpit_keys, cockpit_ev);
+  has_bumper_exposure = read_exposure(root.child_ci("ToneMapHighBumperExposure"), bumper_keys, bumper_ev);
+  has_hood_exposure = read_exposure(root.child_ci("ToneMapHoodExposure"), hood_keys, hood_ev);
   if (const auto* d = root.child_ci("ToneMapeDelay")) tonemap_delay = d->num("val", tonemap_delay);
   if (const auto* r = root.child_ci("CameraExposureRange")) {
     exposure_min = r->num("minval", exposure_min);

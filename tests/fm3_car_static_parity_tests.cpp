@@ -13,6 +13,7 @@
 #include "fh1data/carbin.h"
 #include "fh1data/ui_scene.h"
 #include "fh1data/xds.h"
+#include "fm3_driver_hands_checks.h"
 #include "forzatech_content_mount.h"
 #include "fxobj_ctab_audit.h"
 #include "shift/core/io_utils.h"
@@ -56,20 +57,45 @@ struct Fm3CarStaticReport {
   }
 };
 
-bool is_known_fm3_car_technique(std::string_view tech, const std::set<std::string>* sv11_techs = nullptr) {
+cars::bake::Role infer_fm3_carbin_role(std::string_view member) {
+  const std::string lo = shift::core::lower_ascii(member);
+  if (lo.find("_caliper") != std::string::npos) return cars::bake::Role::kCaliper;
+  if (lo.find("_rotor") != std::string::npos) return cars::bake::Role::kRotor;
+  if (lo.find("_cockpit") != std::string::npos) return cars::bake::Role::kCockpit;
+  if (lo.find("_lod0") != std::string::npos) return cars::bake::Role::kLod0;
+  return cars::bake::Role::kExterior;
+}
+
+bool is_retail_3dsmax_default_slot(std::string_view lo) {
+  if (lo == "01___default" || lo == "02___default" || lo == "unwrapchecker" || lo == "lod1" ||
+      lo == "4_mer_slr_05_damage") {
+    return true;
+  }
+  if (lo.rfind("material__", 0) == 0 && lo.size() > 10u) {
+    for (size_t i = 10u; i < lo.size(); ++i) {
+      if (lo[i] < '0' || lo[i] > '9') return false;
+    }
+    return true;
+  }
+  return false;
+}
+
+bool is_known_fm3_car_technique(std::string_view tech, const std::set<std::string>* sv11_techs = nullptr,
+                                cars::bake::Role role = cars::bake::Role::kExterior) {
   if (tech.empty()) return false;
   const std::string lo = shift::core::lower_ascii(tech);
   if (sv11_techs && sv11_techs->count(lo) > 0u) return true;
-  const auto cls = cars::classify(lo, false, cars::bake::Role::kExterior);
+  const auto cls = cars::classify(lo, false, role);
   if (cls != cars::bake::MaterialClass::kOpaque) return true;
   // Exact retail shaders_v11.fxobj opaque techniques verified via XenosRecomp ([48],[55],[57] PS).
   static constexpr const char* kExactOpaque[] = {
-      "black", "black_no_env", "black_noocclude", "bottom",       "bottom_2",
+      "black", "black_no_env", "black_noocclude", "bottom",       "bottom_2",     "matt_colors",
       "misc",  "misc2",        "misc_no_env",     "race_kit_red", "weatherstrip",
   };
   for (const char* e : kExactOpaque) {
     if (lo == e) return true;
   }
+  if (is_retail_3dsmax_default_slot(lo)) return true;
   static constexpr const char* kTokens[] = {
       "cockpit", "plastic",  "rubber",  "metal",   "leather", "badge", "grille", "grill",  "carpet",  "fabric",
       "suede",   "wood",     "chrome",  "matte",   "tire",    "tyre",  "brake",  "rotor",  "caliper", "rim",
@@ -92,7 +118,8 @@ bool audit_fm3_car_shader_sources(std::string_view paint_glsl, std::string_view 
     out_err = "car_paint_family.glsl retains non-retail 0.552 / 0.45 FM3 env dampener";
     return false;
   }
-  if (paint_glsl.find("1.50 * v11_sh_env") == std::string_view::npos ||
+  if ((paint_glsl.find("1.50 * v11_sh_env") == std::string_view::npos &&
+       paint_glsl.find("(1.50 * 0.3680607) * v11_sh_env") == std::string_view::npos) ||
       paint_glsl.find("0.2125, 0.7154, 0.0721") == std::string_view::npos) {
     out_err = "car_paint_family.glsl missing retail shaders_v11 [47] PS CubeScale(1.50) / SHEnvMap / c255 luminance";
     return false;
@@ -109,8 +136,9 @@ bool audit_fm3_car_shader_sources(std::string_view paint_glsl, std::string_view 
     return false;
   }
   if (showroom_glsl.find("submat == 32u") == std::string_view::npos ||
-      showroom_glsl.find("14.14") == std::string_view::npos) {
-    out_err = "showroom_frag.glsl missing retail shaders_v11::head_light/p0 [90] PS (14.14/80.0)";
+      (showroom_glsl.find("14.14") == std::string_view::npos && rim_glsl.find("14.14") == std::string_view::npos)) {
+    out_err =
+        "showroom_frag.glsl/car_rim_tyre_family.glsl missing retail shaders_v11::head_light/p0 [90] PS (14.14/80.0)";
     return false;
   }
   return true;
@@ -136,6 +164,7 @@ void audit_fm3_carbin(std::span<const uint8_t> raw, std::string_view car_name, s
                              ": bad_indices=" + std::to_string(bad));
     }
   }
+  const cars::bake::Role role = infer_fm3_carbin_role(member);
   for (const auto& part : cb.parts) {
     for (const auto& sub : part.subsections) {
       if (sub.indices.empty()) continue;
@@ -146,7 +175,7 @@ void audit_fm3_carbin(std::span<const uint8_t> raw, std::string_view car_name, s
           rep.failures.push_back(std::string(car_name) + "/" + std::string(member) + " part=" + part.name +
                                  ": empty material technique");
         }
-      } else if (!is_known_fm3_car_technique(sub.material, sv11_techs)) {
+      } else if (!is_known_fm3_car_technique(sub.material, sv11_techs, role)) {
         ++rep.unknown_techniques;
         rep.unknown_technique_names.insert(sub.material);
         if (rep.failures.size() < 48u) {
@@ -201,6 +230,14 @@ void test_fm3_car_unit_and_negative_controls() {
           "FM3-R1: tire_v2 -> kTyre");
     check(cars::classify("gauge_red", false, cars::bake::Role::kCockpit) == cars::bake::MaterialClass::kGauge,
           "FM3-R1: gauge_red -> kGauge");
+    check(cars::classify("drum_", false, cars::bake::Role::kRotor) == cars::bake::MaterialClass::kRim,
+          "FM3-R1: drum_ -> kRim");
+    check(cars::classify("hub_", false, cars::bake::Role::kRotor) == cars::bake::MaterialClass::kRim,
+          "FM3-R1: hub_ -> kRim");
+    check(cars::classify("front", false, cars::bake::Role::kCaliper) == cars::bake::MaterialClass::kCaliper,
+          "FM3-R1: caliper carbin default slot -> kCaliper");
+    check(cars::classify("left_side", false, cars::bake::Role::kRotor) == cars::bake::MaterialClass::kRim,
+          "FM3-R1: rotor carbin default slot -> kRim");
 
     // TrackSettings.xml <Cubemap FarDistance>, <Performance DynamicCubemap>, <SHLighting SHEnvMapTop/Bottom>.
     world::CircuitTrackLighting laguna{}, uitrack{};
@@ -260,6 +297,10 @@ void test_fm3_car_unit_and_negative_controls() {
             "FM3-R1 NC: crushed emblem diffuse (metal=0.82) fails shader audit loudly");
     }
   }
+
+  // 5. FM3-R2B unit + GLSL/rig contracts + mandatory negative controls.
+  fm3_driver_hands_checks::run_unit_and_negative_controls(std::filesystem::path(__FILE__).parent_path().parent_path(),
+                                                          check);
 }
 
 void audit_fm3_digital_gauges(const shift::vfs::VirtualFileSystem& vfs, Fm3CarStaticReport& rep,
@@ -433,6 +474,9 @@ int run_fm3_car_corpus_gate() {
   // 3. Audit 100% of Media/DigitalGauges/Dash_*.zip archives + decompress inner scene members via VFS.
   size_t dash_members_ok = 0u;
   audit_fm3_digital_gauges(vfs, rep, dash_members_ok);
+
+  // 4. FM3-R2B corpus: Driver.skinbin + Driver.xds + ACU_66_ARX02a_09 & FOR_Fiesta_09 carattribs/steering_wheel rigs.
+  fm3_driver_hands_checks::run_corpus_checks(vfs, check);
 
   // 5. Live corpus negative control: corrupt a real VFS-loaded FM3 .carbin -> MUST fail loudly and name the car.
   {

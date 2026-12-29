@@ -18,6 +18,9 @@ void refine_fm3_material_and_batch(std::string_view norm_eff, std::string_view s
                                    const TrackMaterialSettings& track_settings, bool is_sky_model, MeshMaterial& mm,
                                    WorldVisualBatch& batch);
 
+// Parses retail FM3 TrackSettings.xml <ToneMappingLevels>, <TrackLumLimits>, and <ToneMapeDelay>.
+bool parse_fm3_tonemap_xml(std::string_view clean_xml, CircuitTrackLighting& out);
+
 inline std::array<float, 2> apply_uv_atlas_rect(const std::array<float, 2>& uv, const std::array<float, 4>& rect) {
   return {uv[0] * rect[0] + rect[2], uv[1] * rect[1] + rect[3]};
 }
@@ -30,23 +33,52 @@ inline size_t find_slot_index_for_token(const std::array<uint32_t, 8>& slot_toke
   return fallback;
 }
 
-// Computes exact Blend_ValueSampler UV remap from atlased v_uv2 (Light_Map) for FM3 SHLDR_4CLR_BLND_MASK_2.
-// Atlas rects are {scale_u, scale_v, off_u, off_v}. Stores scale in c5[2..3] and offset in c3[2..3].
+// Computes exact secondary-slot UV remap from atlased v_uv2 (Light_Map) for FM3 multi-slot road/shoulder shaders:
+//   - SHLDR_4CLR_BLND_MASK_2: remaps s2 Blend_Value into c5[2..3] (scale) and c3[2..3] (offset).
+//   - RDEDG_BLND_DIFF_SPEC_LOW_3: remaps s2 Blend_Value into c4[0..1] (scale) and c4[2..3] (offset).
+//   - UI_/RDEDG_BLND_DIFF_SPEC_BUMP_4: remaps s1 Skids into c4[0..1] (scale) and c4[2..3] (offset).
 inline void apply_fm3_shldr_blend_uv_remap(const std::array<uint32_t, 8>& slot_tokens,
                                            const std::array<std::array<float, 4>, 8>& slot_atlas_uv,
                                            const MeshMaterial& mm, size_t lm_sl, WorldVisualBatch& batch) {
-  if ((batch.mat_consts.shader_flags & kWmfFm3Shldr4ClrMask) == 0u || mm.splat == kNoTexture) return;
-  const size_t bv_sl = find_slot_index_for_token(slot_tokens, mm.splat, 2u);
-  const auto& lm_r = slot_atlas_uv[lm_sl];
-  const auto& bv_r = slot_atlas_uv[bv_sl];
-  const float lsx = (lm_r[0] > 1e-5f || lm_r[0] < -1e-5f) ? lm_r[0] : 1.0f;
-  const float lsy = (lm_r[1] > 1e-5f || lm_r[1] < -1e-5f) ? lm_r[1] : 1.0f;
-  const float kx = (bv_r[0] * batch.mat_consts.c5[2]) / lsx;
-  const float ky = (bv_r[1] * batch.mat_consts.c5[3]) / lsy;
-  batch.mat_consts.c5[2] = kx;
-  batch.mat_consts.c5[3] = ky;
-  batch.mat_consts.c3[2] = bv_r[2] - lm_r[2] * kx;
-  batch.mat_consts.c3[3] = bv_r[3] - lm_r[3] * ky;
+  auto compute_remap = [&](size_t target_sl, float sx_in, float sy_in, float& kx, float& ky, float& ox, float& oy) {
+    const auto& lm_r = slot_atlas_uv[lm_sl];
+    const auto& tv_r = slot_atlas_uv[target_sl];
+    const float lsx = (lm_r[0] > 1e-5f || lm_r[0] < -1e-5f) ? lm_r[0] : 1.0f;
+    const float lsy = (lm_r[1] > 1e-5f || lm_r[1] < -1e-5f) ? lm_r[1] : 1.0f;
+    kx = (tv_r[0] * sx_in) / lsx;
+    ky = (tv_r[1] * sy_in) / lsy;
+    ox = tv_r[2] - lm_r[2] * kx;
+    oy = tv_r[3] - lm_r[3] * ky;
+  };
+  if ((batch.mat_consts.shader_flags & kWmfFm3Shldr4ClrMask) != 0u && mm.splat != kNoTexture) {
+    const size_t bv_sl = find_slot_index_for_token(slot_tokens, mm.splat, 2u);
+    float kx = 1.0f, ky = 1.0f, ox = 0.0f, oy = 0.0f;
+    compute_remap(bv_sl, batch.mat_consts.c5[2], batch.mat_consts.c5[3], kx, ky, ox, oy);
+    batch.mat_consts.c5[2] = kx;
+    batch.mat_consts.c5[3] = ky;
+    batch.mat_consts.c3[2] = ox;
+    batch.mat_consts.c3[3] = oy;
+  } else if ((batch.mat_consts.shader_flags_hi & kWmfHiFm3RdedgLow3) != 0u && mm.splat != kNoTexture) {
+    const size_t bv_sl = find_slot_index_for_token(slot_tokens, mm.splat, 2u);
+    compute_remap(bv_sl, 1.0f, 1.0f, batch.mat_consts.c4[0], batch.mat_consts.c4[1], batch.mat_consts.c4[2],
+                  batch.mat_consts.c4[3]);
+  } else if ((batch.mat_consts.shader_flags_hi & kWmfHiFm3RdedgBump4) != 0u && mm.spec_map != kNoTexture) {
+    const size_t sk_sl = find_slot_index_for_token(slot_tokens, mm.spec_map, 1u);
+    compute_remap(sk_sl, 1.0f, 1.0f, batch.mat_consts.c4[0], batch.mat_consts.c4[1], batch.mat_consts.c4[2],
+                  batch.mat_consts.c4[3]);
+  }
+}
+
+inline int resolve_fm3_world_road_uv1_slot(const WorldMaterialConstants& mc, int last_tc) {
+  const bool use_tc0 = ((mc.shader_flags & kWmfFm3Shldr4ClrMask) != 0u) ||
+                       ((mc.shader_flags_hi & kWmfHiFm3RdedgLow3) != 0u) ||
+                       (((mc.shader_flags_hi & kWmfHiFm3RoadOvly2) != 0u) && mc.c1[2] > 0.5f);
+  return use_tc0 ? 0 : last_tc;
+}
+
+inline int resolve_fm3_uv1_atlas_slot(uint32_t shader_flags_hi, int uv1_sl) {
+  constexpr uint32_t kNoAtlasMask = kWmfHiSumoLayerBUv1 | kWmfHiSumoLayerCUv1 | kWmfHiSumoModUv1 | kWmfHiFm3RdedgBump4;
+  return ((shader_flags_hi & kNoAtlasMask) != 0u) ? -1 : uv1_sl;
 }
 
 inline void resolve_fm3_cubemap_vpath(const shift::vfs::VirtualFileSystem& vfs, WorldManifest& manifest) {
@@ -81,8 +113,11 @@ inline void resolve_fm3_cubemap_vpath(const shift::vfs::VirtualFileSystem& vfs, 
 // secondary detail / Blend_Value from TEXCOORD1 while keeping Light_Map / AO on TEXCOORD2.
 inline int resolve_fm3_uv1_slot(std::string_view norm_eff, uint32_t shader_flags, int lightmap_slot, int tc1, int tc2,
                                 int last_tc, uint32_t shader_flags_hi = 0u) {
-  const bool sumo_detail_uv1 = (shader_flags_hi & (kWmfHiSumoLayerBUv1 | kWmfHiSumoLayerCUv1 | kWmfHiSumoModUv1)) != 0u;
+  const bool sumo_detail_uv1 =
+      (shader_flags_hi & (kWmfHiSumoLayerBUv1 | kWmfHiSumoLayerCUv1 | kWmfHiSumoModUv1 | kWmfHiFm3RdlineBlnd |
+                          kWmfHiFm3RdedgBump4 | kWmfHiFm3RdedgOvly3)) != 0u;
   if (sumo_detail_uv1 && tc1 >= 0) return 1;
+  if ((shader_flags & kWmfFm3BarrOvrly) != 0u && tc1 >= 0) return 1;
   const bool terr_uv1_splat =
       ((shader_flags & (kWmfFm3TerrBlend | kWmfSplatGreen)) == (kWmfFm3TerrBlend | kWmfSplatGreen)) ||
       (norm_eff.find("BLNDUV2") != std::string_view::npos);

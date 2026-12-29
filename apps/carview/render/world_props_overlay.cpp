@@ -490,6 +490,10 @@ void WorldPropsOverlay::set_event_balloons(std::span<const EventBalloonGpuPose> 
   event_balloons_.assign(balloons.begin(), balloons.end());
 }
 
+void WorldPropsOverlay::set_world_markers(std::span<const WorldMarkerGpuPose> markers) {
+  world_markers_.assign(markers.begin(), markers.end());
+}
+
 void WorldPropsOverlay::set_speed_traps(std::span<const SpeedTrapGpuPose> traps) {
   speed_traps_.assign(traps.begin(), traps.end());
 }
@@ -512,6 +516,7 @@ void WorldPropsOverlay::clear() {
   boards_.clear();
   banners_.clear();
   event_balloons_.clear();
+  world_markers_.clear();
   speed_traps_.clear();
   showcase_rival_ = {};
   racing_line_.clear();
@@ -534,6 +539,9 @@ void WorldPropsOverlay::build_overlay(double origin_x, double origin_z, const st
   // Real disc .pvsz Bonus Boards, Speed Camera poles, Hot-Air Balloons, and Stage Lights stream
   // natively via .pvsz/.pgeo (CRuntimeAnimatedScene); omit procedural placeholder pins/searchlights.
   if (!banners_.empty()) append_festival_banners(banners_, origin_x, origin_z, real_time_sec, out_verts);
+  if (!world_markers_.empty()) {
+    append_world_marker_pins(world_markers_, marker_ambient_rgb_, origin_x, origin_z, eye_world, out_verts);
+  }
   if (showcase_rival_.active && !has_pgeo_showcase) {
     append_fallback_showcase_rival(showcase_rival_, origin_x, origin_z, out_verts);
   }

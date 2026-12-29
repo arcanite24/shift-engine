@@ -219,7 +219,7 @@ add_test(NAME garage_tests COMMAND garage_tests)
 
 # The pause menu's settings page (plain C++).
 add_executable(settings_tests settings_tests.cpp ../apps/carview/settings_page.cpp
-               ../apps/carview/render/modern_core.cpp ../apps/carview/render/modern_settings.cpp ../apps/carview/rt_logic.cpp)
+               ../apps/carview/render/modern_core.cpp ../apps/carview/render/modern_settings.cpp ../apps/carview/render/nextgen_settings.cpp ../apps/carview/rt_logic.cpp)
 target_include_directories(settings_tests PRIVATE ../apps/carview)
 target_link_libraries(settings_tests PRIVATE shift_drive shift_race shift_core)
 add_test(NAME settings_tests COMMAND settings_tests)
@@ -239,9 +239,19 @@ add_executable(event_skill_xp_tests event_skill_xp_tests.cpp)
 target_link_libraries(event_skill_xp_tests PRIVATE shift_race shift_vfs)
 add_test(NAME event_skill_xp_tests COMMAND event_skill_xp_tests)
 
+add_executable(nextgen_xb1_graphics_tests nextgen_xb1_graphics_tests.cpp
+               ../apps/carview/render/modern_core.cpp ../apps/carview/render/modern_settings.cpp
+               ../apps/carview/render/nextgen_settings.cpp ../apps/carview/render/nextgen_frame_sync.cpp
+               ../apps/carview/render/nextgen_pbr_math.cpp ../apps/carview/render/nextgen_atmo_math.cpp ../apps/carview/render/weather_state.cpp
+               ../apps/carview/render/weather_vfx.cpp ../apps/carview/render/headlight_shadow_pass.cpp
+               ../apps/carview/rt_logic.cpp)
+target_include_directories(nextgen_xb1_graphics_tests PRIVATE ../apps/carview ../libs/forzatech_render/include ../libs/world/include ../libs/fh1data/include)
+target_link_libraries(nextgen_xb1_graphics_tests PRIVATE shift_core)
+add_test(NAME nextgen_xb1_graphics_tests COMMAND nextgen_xb1_graphics_tests)
+
 # Slice 11: render scale / HUD / HDR / upscaler fallbacks / .cube reader / frame stats (no Vulkan).
 add_executable(render_modern_tests render_modern_tests.cpp ../apps/carview/render/modern_core.cpp
-               ../apps/carview/render/modern_settings.cpp ../apps/carview/rt_logic.cpp
+               ../apps/carview/render/modern_settings.cpp ../apps/carview/render/nextgen_settings.cpp ../apps/carview/rt_logic.cpp
                ../apps/carview/perf_overlay.cpp ../apps/carview/engine_overlay_ui.cpp ../apps/carview/frame_inspector.cpp
                ../apps/carview/upscaler.cpp ../apps/carview/ui.cpp
                ../apps/carview/platform_support.cpp)
@@ -249,7 +259,7 @@ target_include_directories(render_modern_tests PRIVATE ../apps/carview)
 target_link_libraries(render_modern_tests PRIVATE shift_stb fh1data shift_ui shift_core SDL3::SDL3-static)
 add_test(NAME render_modern_tests COMMAND render_modern_tests)
 add_executable(windows_perf_policy_tests windows_perf_policy_tests.cpp ../apps/carview/windows_perf_policy.cpp
-               ../apps/carview/render/modern_core.cpp ../apps/carview/render/modern_settings.cpp ../apps/carview/rt_logic.cpp)
+               ../apps/carview/render/modern_core.cpp ../apps/carview/render/modern_settings.cpp ../apps/carview/render/nextgen_settings.cpp ../apps/carview/rt_logic.cpp)
 target_include_directories(windows_perf_policy_tests PRIVATE ../apps/carview)
 target_link_libraries(windows_perf_policy_tests PRIVATE shift_core)
 add_test(NAME windows_perf_policy_tests COMMAND windows_perf_policy_tests)
@@ -270,7 +280,7 @@ add_test(NAME world_gpu_tests COMMAND world_gpu_tests)
 
 # Hardware Ray Tracing & Path Tracing capability negotiation, tier clamping, BVH masks, BLAS LRU & settings (no Vulkan).
 add_executable(rt_logic_tests rt_logic_tests.cpp ../apps/carview/rt_logic.cpp
-               ../apps/carview/render/modern_core.cpp ../apps/carview/render/modern_settings.cpp
+               ../apps/carview/render/modern_core.cpp ../apps/carview/render/modern_settings.cpp ../apps/carview/render/nextgen_settings.cpp
                ../apps/carview/settings_page.cpp)
 target_include_directories(rt_logic_tests PRIVATE ../apps/carview)
 target_link_libraries(rt_logic_tests PRIVATE shift_drive shift_race shift_core)
@@ -305,7 +315,7 @@ target_link_libraries(smashables_tests PRIVATE shift_world)
 add_test(NAME smashables_tests COMMAND smashables_tests)
 
 add_executable(world_polish_tests world_polish_tests.cpp ../apps/carview/settings_page.cpp
-               ../apps/carview/render/modern_core.cpp ../apps/carview/render/modern_settings.cpp ../apps/carview/rt_logic.cpp)
+               ../apps/carview/render/modern_core.cpp ../apps/carview/render/modern_settings.cpp ../apps/carview/render/nextgen_settings.cpp ../apps/carview/rt_logic.cpp)
 target_include_directories(world_polish_tests PRIVATE ../apps/carview)
 target_link_libraries(world_polish_tests PRIVATE shift_world shift_drive shift_race shift_core)
 add_test(NAME world_polish_tests COMMAND world_polish_tests)
@@ -324,14 +334,14 @@ target_link_libraries(sh_probes_tests PRIVATE fh1data)
 add_test(NAME sh_probes_tests COMMAND sh_probes_tests)
 
 add_executable(gps_tests gps_tests.cpp ../apps/carview/settings_page.cpp
-               ../apps/carview/render/modern_core.cpp ../apps/carview/render/modern_settings.cpp ../apps/carview/rt_logic.cpp)
+               ../apps/carview/render/modern_core.cpp ../apps/carview/render/modern_settings.cpp ../apps/carview/render/nextgen_settings.cpp ../apps/carview/rt_logic.cpp)
 target_include_directories(gps_tests PRIVATE ../apps/carview)
 target_link_libraries(gps_tests PRIVATE shift_traffic shift_audio shift_drive shift_race shift_core)
 add_test(NAME gps_tests COMMAND gps_tests)
 
 add_executable(road_discovery_tests road_discovery_tests.cpp ../apps/carview/map_view.cpp ../apps/carview/map_anim.cpp
                ../apps/carview/settings_page.cpp ../apps/carview/render/modern_core.cpp
-               ../apps/carview/render/modern_settings.cpp ../apps/carview/rt_logic.cpp)
+               ../apps/carview/render/modern_settings.cpp ../apps/carview/render/nextgen_settings.cpp ../apps/carview/rt_logic.cpp)
 target_include_directories(road_discovery_tests PRIVATE ../apps/carview)
 target_link_libraries(road_discovery_tests PRIVATE shift_freeroam shift_traffic shift_profile shift_drive fh1data shift_audio shift_race shift_core)
 add_test(NAME road_discovery_tests COMMAND road_discovery_tests)
@@ -514,7 +524,7 @@ endif()
 
 add_executable(photo_mode_tests photo_mode_tests.cpp ../apps/carview/photo_mode.cpp ../apps/carview/screens/photo_mode_session.cpp
                ../apps/carview/ui.cpp ../apps/carview/ui4_chrome.cpp ../apps/carview/settings_page.cpp
-               ../apps/carview/render/modern_core.cpp ../apps/carview/render/modern_settings.cpp ../apps/carview/rt_logic.cpp)
+               ../apps/carview/render/modern_core.cpp ../apps/carview/render/modern_settings.cpp ../apps/carview/render/nextgen_settings.cpp ../apps/carview/rt_logic.cpp)
 target_include_directories(photo_mode_tests PRIVATE ../apps/carview)
 target_link_libraries(photo_mode_tests PRIVATE carview_hud shift_drive shift_stb fh1data shift_volk shift_rhi shift_race shift_core)
 add_test(NAME photo_mode_tests COMMAND photo_mode_tests)
@@ -901,7 +911,7 @@ add_executable(pause_settings_menu_tests pause_settings_menu_tests.cpp
                ../apps/carview/ui.cpp
                ../apps/carview/settings_page.cpp
                ../apps/carview/render/modern_core.cpp
-               ../apps/carview/render/modern_settings.cpp
+               ../apps/carview/render/modern_settings.cpp ../apps/carview/render/nextgen_settings.cpp
                ../apps/carview/rt_logic.cpp)
 target_include_directories(pause_settings_menu_tests PRIVATE ../apps/carview)
 target_link_libraries(pause_settings_menu_tests PRIVATE shift_audio shift_drive shift_race shift_ui shift_core fh1data)
@@ -1314,6 +1324,12 @@ else()
 endif()
 add_test(NAME world_material_constants_tests COMMAND world_material_constants_tests)
 
+add_executable(emissive_reflection_parity_tests emissive_reflection_parity_tests.cpp
+               ../apps/carview/render/modern_core.cpp)
+target_include_directories(emissive_reflection_parity_tests PRIVATE ../apps/carview)
+target_link_libraries(emissive_reflection_parity_tests PRIVATE shift_world shift_core)
+add_test(NAME emissive_reflection_parity_tests COMMAND emissive_reflection_parity_tests)
+
 add_executable(world_pvs_lod_tests world_pvs_lod_tests.cpp)
 target_link_libraries(world_pvs_lod_tests PRIVATE shift_world fh1data)
 if(MSVC)
@@ -1598,7 +1614,8 @@ add_test(NAME forzatech_render_multititle_tests COMMAND forzatech_render_multiti
 
 add_executable(forzatech_audio_multititle_tests forzatech_audio_multititle_tests.cpp
   ../libs/forzatech_audio/src/forzatech_audio_context.cpp
-  ../libs/forzatech_audio/src/forzatech_audio_mount.cpp)
+  ../libs/forzatech_audio/src/forzatech_audio_mount.cpp
+  ../libs/forzatech_audio/src/forzatech_audio_session.cpp)
 target_compile_definitions(forzatech_audio_multititle_tests PRIVATE
   SHIFT_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
   SHIFT_FORZATECH_AUDIO_STATIC=1)
@@ -1625,6 +1642,18 @@ add_test(NAME fh2_world_static_parity_tests COMMAND fh2_world_static_parity_test
 add_test(NAME fh2_world_static_parity_corpus COMMAND fh2_world_static_parity_tests --corpus)
 set_tests_properties(fh2_world_static_parity_corpus PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300 LABELS corpus)
 
+add_executable(fh2_r1b_road_markings_tests fh2_r1b_road_markings_tests.cpp)
+target_include_directories(fh2_r1b_road_markings_tests PRIVATE
+  ${CMAKE_SOURCE_DIR}/libs/forzatech_render/include
+  ${CMAKE_SOURCE_DIR}/libs/forzatech_render/src)
+target_link_libraries(fh2_r1b_road_markings_tests PRIVATE shift_world shift_vfs shift_core fh1data)
+if(MSVC)
+  target_compile_options(fh2_r1b_road_markings_tests PRIVATE /W4)
+else()
+  target_compile_options(fh2_r1b_road_markings_tests PRIVATE -Wall -Wextra)
+endif()
+add_test(NAME fh2_r1b_road_markings_tests COMMAND fh2_r1b_road_markings_tests)
+
 add_executable(fh2_car_static_parity_tests fh2_car_static_parity_tests.cpp)
 target_link_libraries(fh2_car_static_parity_tests PRIVATE shift_cars shift_vfs shift_core fh1data)
 if(MSVC)
@@ -1649,7 +1678,7 @@ add_test(NAME fm3_track_static_parity_corpus COMMAND fm3_track_static_parity_tes
 set_tests_properties(fm3_track_static_parity_corpus PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600 LABELS corpus)
 
 add_executable(fm3_car_static_parity_tests fm3_car_static_parity_tests.cpp)
-target_include_directories(fm3_car_static_parity_tests PRIVATE ../libs/forzatech_render/src)
+target_include_directories(fm3_car_static_parity_tests PRIVATE ../libs/forzatech_render/src ../apps/carview)
 target_link_libraries(fm3_car_static_parity_tests PRIVATE shift_cars shift_world shift_vfs shift_catalog shift_core fh1data)
 if(MSVC)
   target_compile_options(fm3_car_static_parity_tests PRIVATE /W4)
@@ -1819,6 +1848,7 @@ add_executable(wave4_hud_audio_parity_tests wave4_hud_audio_parity_tests.cpp
   ../libs/forzatech_render/src/forzatech_hud_popularity_math.cpp
   ../libs/forzatech_audio/src/forzatech_audio_context.cpp
   ../libs/forzatech_audio/src/forzatech_audio_mount.cpp
+  ../libs/forzatech_audio/src/forzatech_audio_session.cpp
   ../apps/carview/ui.cpp
   ../apps/carview/ui4_chrome.cpp
   ../apps/carview/hud_scene.cpp
@@ -1923,3 +1953,147 @@ endif()
 add_test(NAME static_audio_bank_parity_tests COMMAND static_audio_bank_parity_tests)
 add_test(NAME static_audio_bank_parity_corpus COMMAND static_audio_bank_parity_tests --corpus)
 set_tests_properties(static_audio_bank_parity_corpus PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300 LABELS corpus)
+
+add_executable(fm3_r2_cockpit_mirror_tests
+               fm3_r2_cockpit_mirror_tests.cpp
+               ../apps/carview/render/world_draw_grid.cpp)
+target_include_directories(fm3_r2_cockpit_mirror_tests PRIVATE
+  ../apps/carview
+  ../libs/forzatech_render/include
+  ../libs/forzatech_render/src)
+target_link_libraries(fm3_r2_cockpit_mirror_tests PRIVATE
+  shift_world shift_cars shift_catalog shift_vfs shift_core fh1data shift_rhi shift_volk shift_vma SDL3::SDL3-static)
+if(MSVC)
+  target_compile_options(fm3_r2_cockpit_mirror_tests PRIVATE /W4)
+else()
+  target_compile_options(fm3_r2_cockpit_mirror_tests PRIVATE -Wall -Wextra)
+endif()
+add_test(NAME fm3_r2_cockpit_mirror_tests COMMAND fm3_r2_cockpit_mirror_tests)
+add_test(NAME fm3_r2_cockpit_mirror_corpus COMMAND fm3_r2_cockpit_mirror_tests --corpus)
+set_tests_properties(fm3_r2_cockpit_mirror_corpus PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120 LABELS corpus)
+
+add_executable(fm3_r3_color_road_hud_tests
+               fm3_r3_color_road_hud_tests.cpp
+               ../apps/carview/showroom_car_material.cpp
+               ../apps/carview/titles/shared/vfs_carbin_bake.cpp
+               ../apps/carview/titles/shared/forzatech_car_filter.cpp
+               ../apps/carview/runtime/asset_audit.cpp)
+target_compile_definitions(fm3_r3_color_road_hud_tests PRIVATE SHIFT_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+target_include_directories(fm3_r3_color_road_hud_tests PRIVATE
+  ../apps/carview
+  ../libs/world/src
+  ../libs/forzatech_render/include
+  ../libs/forzatech_render/src)
+target_link_libraries(fm3_r3_color_road_hud_tests PRIVATE
+  carview_render shift_world shift_cars shift_drive shift_catalog shift_vfs shift_core fh1data shift_rhi shift_volk shift_vma SDL3::SDL3-static)
+if(MSVC)
+  target_compile_options(fm3_r3_color_road_hud_tests PRIVATE /W4)
+else()
+  target_compile_options(fm3_r3_color_road_hud_tests PRIVATE -Wall -Wextra)
+endif()
+add_test(NAME fm3_r3_color_road_hud_tests COMMAND fm3_r3_color_road_hud_tests)
+
+add_executable(ui4_ff_executor_tests ui4_ff_executor_tests.cpp)
+target_compile_definitions(ui4_ff_executor_tests PRIVATE
+  SHIFT_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
+  SHIFT_FORZATECH_RENDER_STATIC=1)
+target_include_directories(ui4_ff_executor_tests PRIVATE
+  ../apps/carview
+  ../libs/forzatech_render/include)
+target_link_libraries(ui4_ff_executor_tests PRIVATE
+  carview_render shift_ui shift_vfs shift_core fh1data shift_volk shift_vma)
+if(MSVC)
+  target_compile_options(ui4_ff_executor_tests PRIVATE /W4)
+else()
+  target_compile_options(ui4_ff_executor_tests PRIVATE -Wall -Wextra)
+endif()
+add_test(NAME ui4_ff_executor_tests COMMAND ui4_ff_executor_tests)
+
+add_executable(fh2_r3b_r5b_parity_tests fh2_r3b_r5b_parity_tests.cpp)
+target_compile_definitions(fh2_r3b_r5b_parity_tests PRIVATE SHIFT_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+target_include_directories(fh2_r3b_r5b_parity_tests PRIVATE ../apps/carview)
+target_link_libraries(fh2_r3b_r5b_parity_tests PRIVATE
+  carview_render shift_world shift_cars shift_core fh1data shift_volk shift_vma)
+if(MSVC)
+  target_compile_options(fh2_r3b_r5b_parity_tests PRIVATE /W4)
+else()
+  target_compile_options(fh2_r3b_r5b_parity_tests PRIVATE -Wall -Wextra)
+endif()
+add_test(NAME fh2_r3b_r5b_parity_tests COMMAND fh2_r3b_r5b_parity_tests)
+
+add_executable(custom_map_parity_tests
+               custom_map_parity_tests.cpp
+               ../libs/forzatech_render/src/forzatech_custom_map.cpp
+               ../apps/carview/screens/map/driving_minimap.cpp
+               ../apps/carview/screens/map/map_profile.cpp
+               ../apps/carview/ui.cpp)
+target_compile_definitions(custom_map_parity_tests PRIVATE SHIFT_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+target_include_directories(custom_map_parity_tests PRIVATE
+  ../apps/carview
+  ../libs/forzatech_render/src)
+target_link_libraries(custom_map_parity_tests PRIVATE
+  shift_traffic shift_race shift_audio shift_ui shift_vfs shift_core fh1data shift_stb)
+if(MSVC)
+  target_compile_options(custom_map_parity_tests PRIVATE /W4)
+else()
+  target_compile_options(custom_map_parity_tests PRIVATE -Wall -Wextra)
+endif()
+add_test(NAME custom_map_parity_tests COMMAND custom_map_parity_tests)
+
+add_executable(session_recorder_tests
+               session_recorder_tests.cpp
+               ../libs/forzatech_render/src/forzatech_session_ledger.cpp
+               ../libs/forzatech_audio/src/forzatech_audio_context.cpp
+               ../libs/forzatech_audio/src/forzatech_audio_mount.cpp
+               ../libs/forzatech_audio/src/forzatech_audio_session.cpp)
+target_compile_definitions(session_recorder_tests PRIVATE
+  SHIFT_FORZATECH_RENDER_STATIC=1
+  SHIFT_FORZATECH_AUDIO_STATIC=1)
+target_include_directories(session_recorder_tests PRIVATE
+  ../apps/carview
+  ../libs/forzatech_render/include
+  ../libs/forzatech_render/src
+  ../libs/forzatech_audio/include
+  ../libs/forzatech_audio/src)
+target_link_libraries(session_recorder_tests PRIVATE
+  carview_render shift_audio shift_vfs shift_core shift_world shift_drive shift_cars shift_catalog shift_rhi shift_volk shift_vma fh1data)
+if(MSVC)
+  target_compile_options(session_recorder_tests PRIVATE /W4)
+else()
+  target_compile_options(session_recorder_tests PRIVATE -Wall -Wextra)
+endif()
+add_test(NAME session_recorder_tests COMMAND session_recorder_tests)
+
+add_executable(forzatech_thumbnail_renderer_tests
+               forzatech_thumbnail_renderer_tests.cpp
+               ../libs/forzatech_render/src/forzatech_thumbnail_math.cpp)
+target_include_directories(forzatech_thumbnail_renderer_tests PRIVATE
+  ../libs/forzatech_render/include
+  ../libs/forzatech_render/src
+  ../libs/world/include
+  ../libs/catalog/include
+  ../libs/data/include
+  ../libs/vfs/include
+  ../libs/core/include)
+target_link_libraries(forzatech_thumbnail_renderer_tests PRIVATE
+  shift_world shift_catalog shift_data shift_vfs shift_core)
+if(MSVC)
+  target_compile_options(forzatech_thumbnail_renderer_tests PRIVATE /W4)
+else()
+  target_compile_options(forzatech_thumbnail_renderer_tests PRIVATE -Wall -Wextra)
+endif()
+add_test(NAME forzatech_thumbnail_renderer_tests COMMAND forzatech_thumbnail_renderer_tests)
+
+add_executable(motion_blur_parity_tests motion_blur_parity_tests.cpp)
+target_include_directories(motion_blur_parity_tests PRIVATE
+  ../libs/forzatech_render/include
+  ../libs/forzatech_render/src
+  ../apps/carview)
+target_link_libraries(motion_blur_parity_tests PRIVATE
+  carview_render shift_world shift_core shift_rhi shift_volk shift_vma fh1data)
+if(MSVC)
+  target_compile_options(motion_blur_parity_tests PRIVATE /W4)
+else()
+  target_compile_options(motion_blur_parity_tests PRIVATE -Wall -Wextra)
+endif()
+add_test(NAME motion_blur_parity_tests COMMAND motion_blur_parity_tests)

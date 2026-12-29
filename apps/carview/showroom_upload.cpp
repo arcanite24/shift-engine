@@ -5,6 +5,7 @@
 #include <cstring>
 #include <limits>
 #include <unordered_set>
+#include "render/headlight_shadow_gpu.h"
 #include "render/mobile_circuit_budget.h"
 #include "render/particle_gpu_pool.h"
 #include "render/pgeo_tex_async.h"
@@ -254,7 +255,7 @@ bool Showroom::upload(std::string& error) {
       for (uint32_t di = 0; di < uint32_t(ssrc.size()); ++di) {
         const auto& d = ssrc[di];
         if (d.glass || d.detached || d.is_blur_rim || d.cockpit_role >= 0) continue;
-        if (!guest_ && have_drive_lod1_ && (d.lod_group == 1u || d.lod_group == 3u)) continue;
+        if (d.lod_group == 4u || (!guest_ && have_drive_lod1_ && (d.lod_group == 1u || d.lod_group == 3u))) continue;
         const uint32_t kl = uint32_t(d.push.params[0] + 0.5f);
 #ifdef __ANDROID__
         if (kl == 4u || kl == 5u || kl == 8u) continue;
@@ -607,7 +608,7 @@ bool Showroom::upload(std::string& error) {
     }
     // Populate all per-slot frame, shadow cascade, and offscreen env/mirror descriptor sets.
     VkImageView main_cube_view = environment_.view;
-    if (dyn_env_ready_ && r_.post()) {
+    if (dyn_env_ready_ && allow_dyn_env_ && r_.post()) {
       main_cube_view = dyn_env_.view;
       dyn_env_bound_ = true;
     }
@@ -876,14 +877,13 @@ bool Showroom::upload(std::string& error) {
           vs.height_p[2] = frame_.fog_params[3];
           vs.height_p[3] = 0.0f;
           for (uint32_t bi = 0; bi < vol_beam_count_ && bi < 8u; ++bi) vs.beams[bi] = vol_beams_[bi];
+          HeadlightShadowGpu::fill_volumetric(*this, vs);
           r_.set_volumetric_state(vs);
         }
       }
     }
-    // Flush queued smashable prop index hides/restores before env-cubemap, mirror, Z-prepass,
-    // shadows, and main world draws so smashed props vanish on the exact impact frame everywhere.
     flush_world_index_patches(cmd);
-    if (world_lit_ && dyn_env_ready_) {
+    if (world_lit_ && dyn_env_ready_ && allow_dyn_env_) {
       record_env_and_mirror(cmd);
     }
     frame_.shadow_far_bias[2] = (dyn_env_bound_ && dyn_env_initialized_) ? 1.0f : 0.0f;
@@ -987,13 +987,12 @@ bool Showroom::upload(std::string& error) {
     spectator_gpu_buffer::flush_copy(this, cmd);
     if (shadows) {
       write_frame_ubo(shadow_frame_buffer_, fslot, shadow_frame_);
-      if (shadow_frame_mid_buffer_.ready())
-        write_frame_ubo(shadow_frame_mid_buffer_, fslot, shadow_frame_mid_);
-      if (shadow_frame_far_buffer_.ready())
-        write_frame_ubo(shadow_frame_far_buffer_, fslot, shadow_frame_far_);
+      if (shadow_frame_mid_buffer_.ready()) write_frame_ubo(shadow_frame_mid_buffer_, fslot, shadow_frame_mid_);
+      if (shadow_frame_far_buffer_.ready()) write_frame_ubo(shadow_frame_far_buffer_, fslot, shadow_frame_far_);
       record_shadow(cmd);
       r_.mark(cmd, "shadows");
     }
+    HeadlightShadowGpu::record_depth_pass(*this, cmd, fslot);
     if (r_.active_rt_mode() != rt::RtMode::kOff) {
       if (!rt_scene_ && !rt_init_failed_) {
         auto sc = std::make_unique<RtScene>(r_);

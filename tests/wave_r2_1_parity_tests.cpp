@@ -104,7 +104,7 @@ void test_fh2_pgeo_long_header_n_gt_9() {
 }
 
 void test_abi_v25_auth_lighting_and_negative_control() {
-  static_assert(SHIFT_FORZATECH_RENDER_ABI_VERSION == 26u, "Render ABI must be v26");
+  static_assert(SHIFT_FORZATECH_RENDER_ABI_VERSION >= 26u, "Render ABI must be >= v26");
   ShiftAuthLightingState src{};
   src.valid = 1u;
   src.sun_dir[0] = 0.5f;
@@ -254,8 +254,10 @@ void test_shader_and_studio_contracts() {
             road_fam.find("frame.fm3_sky_params") != std::string::npos,
         "world_terrain_road_family implements FM3 road/sky/V2Lightmap equations");
   check(cockpit_fam.find("is_v11_cp_mat ? 0.0 : 0.25") != std::string::npos &&
-            cockpit_fam.find("pow(rdotl_bump, 40.0) * 0.093") != std::string::npos &&
-            show_frag.find("submat == 5u && !is_v11_cp_env") != std::string::npos,
+            cockpit_fam.find("spec_aa_power(is_v11_cp ? 40.0 : 95.0") != std::string::npos &&
+            cockpit_fam.find("* 0.093") != std::string::npos &&
+            (show_frag.find("submat == 5u && !is_v11_cp_env") != std::string::npos ||
+             show_frag.find("submat == 5u && !(frame.fog_params.w < -0.5)") != std::string::npos),
         "FM3 v11 cockpit_metal disables CubeSampler reflection and uses retail Normal.xml specular");
   check(studio_src.find("<shlighting ") != std::string::npos &&
             studio_src.find("<tonemappinglevels ") != std::string::npos &&

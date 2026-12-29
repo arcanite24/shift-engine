@@ -65,7 +65,7 @@ void rebuild_car_shadow_spans(const std::vector<DrawT>& ssrc, std::vector<uint32
   bool have_body_m = false;
   auto is_shadow_caster = [&](const DrawT& d) -> bool {
     if (d.glass || d.detached || d.is_blur_rim || d.cockpit_role >= 0) return false;
-    if (!guest && have_drive_lod1 && (d.lod_group == 1u || d.lod_group == 3u)) return false;
+    if (d.lod_group == 4u || (!guest && have_drive_lod1 && (d.lod_group == 1u || d.lod_group == 3u))) return false;
     const uint32_t kl = uint32_t(d.push.params[0] + 0.5f);
     if (kl == 5u || kl == 8u) return false;  // kGauge, kCaliper
     if (skip_interior_class && kl == 4u) return false;

@@ -1,7 +1,5 @@
-// Slice 2 .fev/FSB4 SFX runtime and 3D opponent/traffic car engine player
-// (SPEC-AUDIO-EVENTS Parts 1-3). Decodes referenced FSB4 XMA2/MPEG subsounds
-// asynchronously on a background worker (with on-disk PCM cache) so the audio
-// render thread never blocks, locks, or performs disk I/O.
+// .fev/FSB4 SFX runtime and 3D opponent/traffic car engine player; decodes
+// FSB4 XMA2/MPEG subsounds asynchronously so the audio thread never blocks.
 #pragma once
 
 #include <array>
@@ -507,16 +505,14 @@ class SfxEngine {
   }
   static constexpr int kMaxUiSamples = 4096;
 
-  // Other cars' own engine sounds (SPEC-ENGINE-SOUND: an opponent or traffic
-  // car plays its own engine tuning and banks, heard at the Default view).
-  // Control thread, lock-free: gives car `car_id` (OtherCarAudio::car_id) its
-  // player, or removes it with nullptr; replaced players come back to the
-  // control thread through reclaim_other_car_engines().
+  // Other cars' own engine sounds (control thread, lock-free; reclaimed via reclaim_other_car_engines).
   void set_other_car_engine(uint32_t car_id, std::unique_ptr<EnginePlayer> player);
   void reclaim_other_car_engines();
-  // When on, a car with no player of its own is silent (its sound is still
-  // loading, or it has none) instead of playing the shared opponent loops;
-  // an electric car still plays the ElectricMotor loop.
+  void set_fm3_51_pan(bool on) { fm3_51_pan_.store(on, std::memory_order_release); }
+  bool fm3_51_pan() const { return fm3_51_pan_.load(std::memory_order_acquire); }
+  void set_listener_rolloff_scalar_focus(float s) { focus_rolloff_scalar_.store(std::clamp(s, 0.05f, 4.0f)); }
+  float listener_rolloff_scalar_focus() const { return focus_rolloff_scalar_.load(std::memory_order_acquire); }
+  // When on, cars without their own EnginePlayer stay silent instead of shared loops (electric still plays).
   void set_other_car_engines_owned(bool on) { other_engines_owned_.store(on, std::memory_order_release); }
   int other_car_engine_count() const;  // players the audio thread holds
   static constexpr int kMaxOtherEngines = 24;
@@ -595,8 +591,7 @@ class SfxEngine {
   };
 
  public:
-  // The parameters the game sets on its vehicle & world FEV events, by name;
-  // an event takes those it has.
+  // Parameters set on vehicle & world FEV events by name; each event takes those it has.
   enum class EvParam : uint8_t {
     kSlipAngle = 0,
     kSlipRatio,
@@ -605,6 +600,7 @@ class SfxEngine {
     kLoad,
     kCombinedSlip,
     kSpeed,
+    kTireVelocity,
     kTopSpeedPercent,
     kBoostCarWindAudio,
     kMusicActive,
@@ -838,8 +834,8 @@ class SfxEngine {
   CollisionAudioConfig coll_cfg_{};
   UiAudioMap ui_map_{};
   BackfireConfig backfire_cfg_{};
-  RolloffConfig car_rolloff_{};
-  RolloffConfig traffic_rolloff_{};
+  RolloffConfig car_rolloff_{}, traffic_rolloff_{};
+  std::atomic<float> focus_rolloff_scalar_{1.0f};
 
   std::array<PcmSample*, int(SfxSoundId::kCount)> samples_{};
   std::array<PcmSample*, int(SfxSoundId::kCount)> samples_r_{};
@@ -897,7 +893,7 @@ class SfxEngine {
   int damage_param_rpm_ = -1;
   int damage_param_throttle_ = -1;
   // Tires.fev LOD1/LOD2, Wind.fev, and car/world FEV event loops (heap-allocated once at construction).
-  static constexpr int kTyreGroups = 5;
+  static constexpr int kTyreGroups = 6;
   std::vector<std::array<std::array<EventLoop, 2>, 4>> tyre_events_;
   std::vector<std::array<TyreLod2Def, 2>> tyre_lod2_defs_;
   EventLoop wind_event_{};
@@ -939,6 +935,7 @@ class SfxEngine {
   SpscQueue<EnginePlayer*> other_engine_retired_q_{128};       // producer: audio thread
   std::mutex other_engine_mu_;
   std::atomic<bool> other_engines_owned_{false};
+  std::atomic<bool> fm3_51_pan_{false};
   std::atomic<int> other_engine_count_{0};
   std::vector<float> other_engine_scratch_;  // stereo, sized at construction
   LoopVoice showcase_voice_{};

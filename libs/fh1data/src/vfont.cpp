@@ -126,6 +126,8 @@ bool parse_vfont(std::span<const uint8_t> b, VFont& out, std::string* error) {
   out.baseline_offset = bef(d, m + 28);
   out.ascent = be32(d, m + 36);
   out.descent = be32(d, m + 40);
+  out.line_top = static_cast<int32_t>(be32(d, m + 56));
+  out.line_bottom = static_cast<int32_t>(be32(d, m + 60));
   out.em_size = std::max<uint32_t>(1, be32(d, m + 68));
   const size_t vbytes = 8 * vertex_count, ibase = gpu + vbytes;
   if (ibase + 2 * index_count > b.size()) return fail(error, "mesh buffers out of range");

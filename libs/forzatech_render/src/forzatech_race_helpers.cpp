@@ -12,6 +12,7 @@
 #include "forzatech_context_internal.h"
 #include "forzatech_hud.h"
 #include "race/owt.h"
+#include "render/world_arena_swap_policy.h"
 #include "shift/catalog/racing_catalog.h"
 #include "showroom.h"
 #include "world/world_backend.h"
@@ -44,9 +45,10 @@ void sync_active_route(ShiftRenderContext& ctx, uint32_t track_id, uint32_t game
     ctx.hud->set_race_route(std::move(race_pts));
   }
   ctx.scene->request_async_world_stream(ctx.backend.get(), focus_x, focus_z, 0.0, 0.0, ctx.stream_radius_m);
-  // Pre-race grid entry (want_route > 0, race_started == 0): wait briefly for the route chunks
-  // (HORIZON teardrop flags, tents, barriers) to swap in so frame 1 of grid flyby matches retail.
-  if (wait_prerace_route_stream && want_route > 0) {
+  // Pre-race grid entry (want_route > 0, race_started == 0): wait for route chunks only on a
+  // cold empty world. When an open world is already populated (> 64 chunks), let the async worker
+  // swap in smoothly without stalling the render thread for 1.5-3.5 seconds.
+  if (wait_prerace_route_stream && want_route > 0 && ctx.scene->world_chunk_count() <= 64u) {
     const auto t0 = std::chrono::steady_clock::now();
     const drive::Ground* g = nullptr;
     bool swapped = false;
@@ -60,7 +62,8 @@ void sync_active_route(ShiftRenderContext& ctx, uint32_t track_id, uint32_t game
         ctx.world_life.on_world_stream_swapped(*ctx.scene);
         break;
       }
-      if (std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() >= 1500.0) {
+      if (std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() >=
+          carview::world_arena_swap::prerace_stream_wait_cap_ms(ctx.scene->is_async_world_streaming())) {
         break;
       }
       std::this_thread::sleep_for(std::chrono::milliseconds(1));

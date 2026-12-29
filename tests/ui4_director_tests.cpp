@@ -155,6 +155,8 @@ std::shared_ptr<v4::AnarkSceneV4> make_menu_scene(std::string_view title_text, b
     sl.owner_elem_idx = owner;
     sl.name = name;
     sl.duration_ms = dur_ms;
+    // Retail Anark BGF SlideClock flags: bits 0..1 = loop_count (0=infinite, 1=play once).
+    sl.flags = (dur_ms > 0u) ? 1u : 0u;
     sl.tracks.push_back({owner, true, {}, {}});
     sc->bgf.slides.push_back(std::move(sl));
   };

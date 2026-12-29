@@ -52,6 +52,9 @@ struct RiffXmaInfo {
   uint16_t block_count = 1;
   size_t data_offset = 0;
   size_t data_size = 0;
+  // Verbatim XMAWAVEFORMAT extradata (fmt chunk bytes from offset +4: 8 + 20 * num_streams)
+  // for AV_CODEC_ID_XMA1 (format_tag == 0x0165). Empty for XMA2 (0x0166).
+  std::vector<uint8_t> xma1_extradata;
 };
 
 // Parses a standalone RIFF/WAVE XMA/XMA2 header without decoding audio samples.

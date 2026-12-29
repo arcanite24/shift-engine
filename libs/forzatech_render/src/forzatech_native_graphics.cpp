@@ -240,7 +240,15 @@ int32_t apply_native_graphics_desc(ShiftRenderContext* ctx, const ShiftNativeGra
   if (!ctx) return -1;
   std::string err;
   auto g = ctx->renderer.graphics_settings();
+  auto spec_mask_of = [](const carview::modern::GraphicsSettings& gs) -> uint32_t {
+    return ((gs.shadow_pcss != carview::modern::ShadowPcss::kOff) ? 1u : 0u) | (gs.hex_tiling ? 2u : 0u) |
+           (gs.car_detail ? 4u : 0u) | ((gs.ssr != carview::modern::SsrQuality::kOff) ? 8u : 0u);
+  };
+  const uint32_t prev_spec_mask = spec_mask_of(g);
   const auto prev_scene_fmt = ctx->renderer.scene_format();
+  uint32_t prev_shadow_size = 0u, prev_shadow_cascades = 0u;
+  carview::BorrowedVulkanBridge::get_shadow_config(ctx->renderer, prev_shadow_size, prev_shadow_cascades);
+  const uint64_t prev_shadow_view = carview::BorrowedVulkanBridge::shadow_view_handle(ctx->renderer);
   auto* sr = ctx->scene ? ctx->scene->showroom() : nullptr;
   const auto prev_cap = sr ? sr->texture_cap() : carview::modern::TextureCap::kFull;
   const uint8_t base_preset =
@@ -258,7 +266,7 @@ int32_t apply_native_graphics_desc(ShiftRenderContext* ctx, const ShiftNativeGra
   g.nextgen = carview::modern::resolve_nextgen_for_native_preset(desc.quality_preset, desc.apply_overrides != 0u,
                                                                  kMobile, unpack_requested_nextgen(desc));
   if (g.nextgen.hdr_aa == carview::modern::HdrAaMode::kTaaNative) g.aa = carview::modern::AaMode::kTaa;
-  if (desc.velocity_blur >= 1u && desc.velocity_blur <= 3u) g.velocity_blur = to_vel_blur(desc.velocity_blur);
+  if (desc.velocity_blur <= 3u) g.velocity_blur = to_vel_blur(desc.velocity_blur);
   if (desc.anisotropy > 0.0f) g.anisotropy = std::clamp(desc.anisotropy, 1.0f, 16.0f);
   if (std::fabs(desc.mip_bias) > 1e-4f || desc.apply_overrides != 0u) {
     g.mip_bias = std::clamp(desc.mip_bias, -2.0f, 0.5f);
@@ -293,9 +301,6 @@ int32_t apply_native_graphics_desc(ShiftRenderContext* ctx, const ShiftNativeGra
     }
     pipelines_rebuilt = true;
   }
-  if (pipelines_rebuilt) {
-    ctx->renderer.save_pipeline_cache(false);
-  }
   if (desc.shadow_size > 0u) {
     carview::ShadowSettings ss{};
     ss.size = desc.shadow_size;
@@ -312,6 +317,24 @@ int32_t apply_native_graphics_desc(ShiftRenderContext* ctx, const ShiftNativeGra
       copy_gfx_error(err, err_buf, err_cap);
       return -3;
     }
+  }
+  uint32_t new_shadow_size = 0u, new_shadow_cascades = 0u;
+  carview::BorrowedVulkanBridge::get_shadow_config(ctx->renderer, new_shadow_size, new_shadow_cascades);
+  const uint64_t new_shadow_view = carview::BorrowedVulkanBridge::shadow_view_handle(ctx->renderer);
+  const uint32_t new_spec_mask = spec_mask_of(g);
+  if (sr && (new_shadow_view != prev_shadow_view || new_shadow_cascades != prev_shadow_cascades)) {
+    sr->refresh_shadow_descriptors();
+  }
+  if (sr && !pipelines_rebuilt && (new_shadow_cascades != prev_shadow_cascades || new_spec_mask != prev_spec_mask)) {
+    ctx->renderer.wait_idle();
+    if (!sr->rebuild_msaa_pipelines(err)) {
+      copy_gfx_error(err, err_buf, err_cap);
+      return -5;
+    }
+    pipelines_rebuilt = true;
+  }
+  if (pipelines_rebuilt) {
+    ctx->renderer.save_pipeline_cache(false);
   }
   return 0;
 }
@@ -331,6 +354,7 @@ SHIFT_RENDER_API int32_t shift_render_set_quality(ShiftRenderContext* ctx, uint3
   desc.shadow_size = shadow_size;
   desc.shadow_cascades = uint8_t(shadow_cascades);
   desc.rt_mode = rt_mode;
+  desc.velocity_blur = 255u;  // Preserve quality preset's default velocity blur mode.
   return shift::forzatech_render::apply_native_graphics_desc(ctx, desc, err_buf, err_cap);
 }
 

@@ -57,6 +57,10 @@ struct CarAudioUpgrades {
   int engine_swap_id = -1;
   bool turbo = false;
   bool supercharger = false;
+  bool explicit_levels = false;  // When false and levels are all 0, resolve retail IsStock=1 levels from gamedb.slt.
+  int stock_intake_level = 0;
+  int stock_exhaust_level = 0;
+  int stock_cam_level = 0;
 };
 
 struct QuadBiomeBankSpec {

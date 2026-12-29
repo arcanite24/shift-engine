@@ -112,14 +112,19 @@ bool parse_studio_track_settings_from_vfs(const shift::vfs::VirtualFileSystem& v
         parse_xml_tag_attr(xml_lo, "shadowlightdirection", "z", 0.0f),
     };
   }
+  if (xml_lo.find("<performance ") != std::string::npos) {
+    out.dynamic_cubemap = parse_xml_tag_attr(xml_lo, "performance", "dynamiccubemap", 0.0f) > 0.5f;
+  }
   if (xml_lo.find("<imagebasedlighting ") != std::string::npos) {
-    const float ibl_dir = parse_xml_tag_attr(xml_lo, "imagebasedlighting", "ibldirectscale", 1.0f) *
-                          parse_xml_tag_attr(xml_lo, "imagebasedlighting", "ibldirectscalecar", 0.63f);
-    out.car_key = {
-        parse_xml_tag_attr(xml_lo, "imagebasedlighting", "iblsuncolorr", 1.0f) * ibl_dir,
-        parse_xml_tag_attr(xml_lo, "imagebasedlighting", "iblsuncolorg", 1.0f) * ibl_dir,
-        parse_xml_tag_attr(xml_lo, "imagebasedlighting", "iblsuncolorb", 1.0f) * ibl_dir,
+    const float direct_scale = parse_xml_tag_attr(xml_lo, "imagebasedlighting", "ibldirectscale", 1.0f);
+    const float ibl_dir = direct_scale * parse_xml_tag_attr(xml_lo, "imagebasedlighting", "ibldirectscalecar", 0.63f);
+    const std::array<float, 3> ibl_sun = {
+        parse_xml_tag_attr(xml_lo, "imagebasedlighting", "iblsuncolorr", 1.0f),
+        parse_xml_tag_attr(xml_lo, "imagebasedlighting", "iblsuncolorg", 1.0f),
+        parse_xml_tag_attr(xml_lo, "imagebasedlighting", "iblsuncolorb", 1.0f),
     };
+    out.car_key = {ibl_sun[0] * ibl_dir, ibl_sun[1] * ibl_dir, ibl_sun[2] * ibl_dir};
+    out.world_key = {ibl_sun[0] * direct_scale, ibl_sun[1] * direct_scale, ibl_sun[2] * direct_scale};
     out.ibl_ambient_scale = std::clamp(
         parse_xml_tag_attr(xml_lo, "imagebasedlighting", "iblambientscale", out.ibl_ambient_scale), 0.2f, 8.0f);
     out.ibl_ambient_saturation =
@@ -131,6 +136,10 @@ bool parse_studio_track_settings_from_vfs(const shift::vfs::VirtualFileSystem& v
                    parse_xml_tag_attr(xml_lo, "shlighting", "shdirblue", out.car_key[2])};
   }
 
+  if (xml_lo.find("<cameraexposurerange ") != std::string::npos) {
+    out.exposure_min = parse_xml_tag_attr(xml_lo, "cameraexposurerange", "minval", out.exposure_min);
+    out.exposure_max = parse_xml_tag_attr(xml_lo, "cameraexposurerange", "maxval", out.exposure_max);
+  }
   if (xml_lo.find("<filmictone ") != std::string::npos) {
     out.has_filmic_tone = true;
     static constexpr const char* kKeys[6] = {
@@ -140,10 +149,11 @@ bool parse_studio_track_settings_from_vfs(const shift::vfs::VirtualFileSystem& v
       out.hable[size_t(i)] = parse_xml_tag_attr(xml_lo, "filmictone", kKeys[i], out.hable[size_t(i)]);
     }
     out.white = std::max(0.25f, parse_xml_tag_attr(xml_lo, "filmictone", "white", out.white));
-    const int ver = int(parse_xml_tag_attr(xml_lo, "filmictone", "version", 1.0f));
     const float raw_exp = parse_xml_tag_attr(xml_lo, "filmictone", "exposure", out.exposure_ev);
-    const float base_ev = (ver >= 2) ? std::log2(std::max(0.05f, raw_exp)) : raw_exp;
-    out.exposure_ev = base_ev + parse_xml_tag_attr(xml_lo, "exposurebias", "value", 0.0f);
+    // FH1 TrackSettings.xml <filmicTone exposure="..."> is already in EV stops,
+    // clamped by <CameraExposureRange minval maxval/> (matching tod.cpp:921).
+    out.exposure_ev = std::clamp(raw_exp + parse_xml_tag_attr(xml_lo, "exposurebias", "value", 0.0f), out.exposure_min,
+                                 out.exposure_max);
   } else if (xml_lo.find("<tonemappinglevels ") != std::string::npos) {
     // FM3 TrackSettings.xml <ToneMappingLevels LightCurveWhitePoint="275" DarkCurveWhitePoint="165" .../>:
     // normalize white point (255 = 1.0) and derive studio exposure without clipping white studio sweep.
@@ -189,12 +199,12 @@ void update_studio_cubemap_mean(const std::array<std::vector<std::array<float, 3
 
 world::TodState build_studio_interior_tod(const StudioInteriorLighting& studio) {
   world::TodState t{};
-  // Light direction points toward overhead studio key (slightly front-3/4 angled when strictly vertical
-  // so specular clearcoat highlights sweep naturally across the hood and fenders).
+  // Use exact normalized retail ShadowLightDirection when parsed; otherwise angle slightly
+  // front-3/4 when strictly vertical so clearcoat highlights sweep naturally across the hood.
   float sx = -studio.light_travel[0];
   float sy = -studio.light_travel[1];
   float sz = -studio.light_travel[2];
-  if (std::fabs(sx) < 0.05f && std::fabs(sz) < 0.05f) {
+  if (!studio.parsed_xml && std::fabs(sx) < 0.05f && std::fabs(sz) < 0.05f) {
     sx = 0.24f;
     sy = 0.94f;
     sz = 0.24f;
@@ -204,16 +214,22 @@ world::TodState build_studio_interior_tod(const StudioInteriorLighting& studio) 
       (len > 1e-4f) ? std::array<float, 3>{sx / len, sy / len, sz / len} : std::array<float, 3>{0.24f, 0.94f, 0.24f};
   t.sun_object_dir = t.sun_dir;
   t.haze_dir = t.sun_dir;
-  t.sun_color = {0.0f, 0.0f, 0.0f};
+  t.sun_color = studio.world_key;
   t.hl_top = studio.hemi_top;
   t.hl_bottom = studio.hemi_bottom;
   for (size_t k = 0; k < 3u; ++k) {
     t.ambient_color[k] = std::clamp(studio.ibl_ambient[k], 0.12f, 0.55f);
   }
   for (size_t k = 0; k < 3u; ++k) {
-    t.car_sun_color[k] = std::max(studio.car_key[k] * 1.15f, 0.58f);
-    t.car_hl_top[k] = std::max(studio.cube_mean[k] * 0.90f, 0.34f);
-    t.car_hl_bottom[k] = std::max(studio.cube_mean[k] * 1.25f, 0.44f);
+    if (studio.parsed_xml) {
+      t.car_sun_color[k] = studio.car_key[k];
+      t.car_hl_top[k] = studio.hemi_top[k] + studio.cube_mean[k] * 0.90f;
+      t.car_hl_bottom[k] = studio.hemi_bottom[k] + studio.cube_mean[k] * 0.90f;
+    } else {
+      t.car_sun_color[k] = std::max(studio.car_key[k] * 1.15f, 0.58f);
+      t.car_hl_top[k] = std::max(studio.cube_mean[k] * 0.90f, 0.34f);
+      t.car_hl_bottom[k] = std::max(studio.cube_mean[k] * 1.25f, 0.44f);
+    }
   }
   t.day_night_post = -1.0f;
   t.ibl_ambient_scale = 1.0f;
@@ -224,6 +240,14 @@ world::TodState build_studio_interior_tod(const StudioInteriorLighting& studio) 
   t.fog_start = 1.0e6f;
   t.fog_height_fade_amount = 0.0f;
   return t;
+}
+
+void apply_showroom_auth_lighting_override(const world::TodState* tod_state, world::TodState& eff_tod) {
+  if (!tod_state || !tod_state->auth_lighting_active) return;
+  eff_tod.sun_dir = eff_tod.sun_object_dir = eff_tod.haze_dir = tod_state->sun_dir;
+  eff_tod.sun_color = tod_state->sun_color;
+  eff_tod.hl_top = tod_state->hl_top;
+  eff_tod.hl_bottom = tod_state->hl_bottom;
 }
 
 void apply_studio_interior_post(const StudioInteriorLighting& studio, double cfg_exposure_given, PostSettings& ps) {
@@ -242,8 +266,9 @@ void apply_studio_interior_post(const StudioInteriorLighting& studio, double cfg
   }
   ps.contrast = 1.02f;
   ps.brightness = 0.0f;
+  ps.bloom = (studio.bloom_scale > 0.0f);
   ps.bloom_cutoff = studio.bloom_cutoff;
-  ps.bloom_scale = studio.bloom_scale * 0.65f;
+  ps.bloom_scale = studio.bloom_scale;
   ps.bloom_persist = 0.001f;
   ps.bloom_lower_grad = 0.06f;
   ps.bloom_upper_grad = 3.0f;

@@ -12,7 +12,9 @@
 #include <string_view>
 #include <vector>
 
+#include "fh1data/rmb.h"
 #include "forzatech_content_mount.h"
+#include "shift/core/io_utils.h"
 #include "shift/core/string_utils.h"
 #include "shift/vfs/vfs.h"
 #include "world/world.h"
@@ -212,6 +214,25 @@ void run_live_fm3_negative_control(const world::CircuitTrackBackend& backend, co
   }
 }
 
+void audit_amalfi_anim_flags(const world::CircuitTrackBackend& backend, const std::string& scope,
+                             std::vector<std::string>& out_failures) {
+  size_t flag_batches = 0u;
+  for (const auto& b : backend.visual_batches()) {
+    const std::string eu = shift::core::upper_ascii(b.effect_name);
+    if (eu.rfind("ANIM_FLAG_", 0) != 0 || eu.rfind("ANIM_FLAGPOLE", 0) == 0 || eu.find("_BUMP") == std::string::npos) {
+      continue;
+    }
+    ++flag_batches;
+    if (b.normal_map_tex_hint.empty() || b.tex_member_hint == b.normal_map_tex_hint) {
+      out_failures.push_back(scope + ": " + b.effect_name + " missing s0/s1 FlagBump/Diffuse swap");
+    }
+    if (eu.find("_NOLM") != std::string::npos && !b.light_map_tex_hint.empty()) {
+      out_failures.push_back(scope + ": " + b.effect_name + " picked up stale light_map_tex_hint");
+    }
+  }
+  if (flag_batches == 0u) out_failures.push_back(scope + ": 0 ANIM_FLAG_*_BUMP batches found");
+}
+
 void audit_fm3_track(const shift::vfs::VirtualFileSystem& vfs, const char* track_name, bool is_studio, bool strict_v2,
                      Fm3TrackCorpusStats& stats) {
   auto ribs = discover_track_ribbons_in_vfs(vfs, track_name);
@@ -253,12 +274,29 @@ void audit_fm3_track(const shift::vfs::VirtualFileSystem& vfs, const char* track
     }
     if (!is_studio && backend.fpvs_version() == 0x18u) {
       size_t oid_tagged = 0u;
+      size_t stx_lm_atlas = 0u;
+      size_t collided_64_lm = 0u;
       for (const auto& b : backend.visual_batches()) {
         if (b.world_oid != 0xFFFFFFFFu) ++oid_tagged;
+        if (!b.light_map_tex_hint.empty()) {
+          if (b.light_map_tex_hint.rfind("__bundle:", 0) == 0) ++stx_lm_atlas;
+          if (b.light_map_tex_hint.rfind("_0x0000000", 0) == 0 && b.light_map_tex_hint.ends_with(".bin"))
+            ++collided_64_lm;
+        }
       }
       if (oid_tagged == 0u) {
         stats.all_failures.push_back(std::string(track_name) + "/" + rib +
                                      ": FPVS 0x18 circuit emitted 0 world_oid-tagged batches");
+      }
+      if (collided_64_lm > 0u) {
+        stats.all_failures.push_back(std::string(track_name) + "/" + rib + ": " + std::to_string(collided_64_lm) +
+                                     " batches collided with standalone 64x64 _0x0000000*.bin instead of STX atlas");
+      }
+      if (stx_lm_atlas == 0u && shift::core::lower_ascii(track_name) == "amalfigp") {
+        stats.all_failures.push_back(std::string(track_name) + "/" + rib + ": 0 STX lightmap atlases resolved");
+      }
+      if (shift::core::lower_ascii(track_name) == "amalfigp") {
+        audit_amalfi_anim_flags(backend, std::string(track_name) + "/" + rib, stats.all_failures);
       }
     }
     shift::parity_audit::TextureDecodeCache cache;
@@ -363,6 +401,34 @@ int run_fm3_track_corpus_gate(bool strict_v2) {
   return g_fail == 0 ? 0 : 1;
 }
 
+void test_pass_d4b_crownjewel_grandstand_contracts() {
+  // Retail FM3 diff_spec_ovly_2.fxobj VS: POSITION0@0, NORMAL0@12, TEXCOORD1(Diff)@16, TEXCOORD0(Ovly)@20,
+  // TEXCOORD2(LM)@24 (28B). Generic 28B layout previously routed offset 24 to colour and dropped LightMap UV.
+  const auto ov_layout = fh1::rmb_vertex_layout("DIFF_SPEC_OVLY_2", 28u);
+  check(ov_layout.known && ov_layout.normal == 12 && ov_layout.texcoord[0] == 16 && ov_layout.texcoord[1] == 20 &&
+            ov_layout.texcoord[2] == 24 && ov_layout.colour == -1,
+        "Pass D4b: DIFF_SPEC_OVLY_2 28B layout preserves TEXCOORD2(LightMap)@24 without aliasing colour");
+
+  // Negative control: 28B generic layout without DIFF_SPEC_OVLY_2 entry would have colour == 24 and texcoord[2] == -1.
+  const auto gen_layout = fh1::rmb_vertex_layout("DIFF_1", 28u);
+  check(gen_layout.texcoord[2] == -1 && gen_layout.colour == 24,
+        "Pass D4b NC: generic 28B layout differs from DIFF_SPEC_OVLY_2");
+
+  // Shader contract: DIFF_NoLM_VCLR_1 / DIFF_SPEC_VERT_noLM_1 have zero shadow map sampler (no min(..., fm3_sh_irrad)).
+  std::string tr_src;
+  const std::filesystem::path repo_root = std::filesystem::path(__FILE__).parent_path().parent_path();
+  check(shift::core::read_text_file(repo_root / "apps/carview/shaders/world_families/world_terrain_road_family.glsl",
+                                    tr_src),
+        "Pass D4b: read world_terrain_road_family.glsl");
+  check(tr_src.find("light = mix(fm3_dark, fm3_light, clamp(v_colour.rgb, vec3(0.0), vec3(1.0)));") !=
+                std::string::npos &&
+            tr_src.find("min(mix(fm3_dark, fm3_light, clamp(v_colour.rgb, vec3(0.0), vec3(1.0))), fm3_sh_irrad)") ==
+                std::string::npos,
+        "Pass D4b: FM3 kFlagVertexLit omits non-retail shadow-map min(..., fm3_sh_irrad) clamp");
+  check(tr_src.find("fm3_overlay(fm3_to_eval(ov_tex), fm3_to_eval(t.rgb))") != std::string::npos,
+        "Pass D4b: DIFF_SPEC_OVLY_2 evaluates retail Photoshop Overlay blend in gamma space");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -374,6 +440,7 @@ int main(int argc, char** argv) {
   }
   if (corpus) return run_fm3_track_corpus_gate(strict_v2);
   test_fm3_track_material_contracts_and_negative_controls();
+  test_pass_d4b_crownjewel_grandstand_contracts();
   if (g_fail == 0) {
     std::printf("fm3_track_static_parity_tests: ALL PASSED\n");
     return 0;

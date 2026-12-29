@@ -9,7 +9,9 @@
 #include "shift/forzatech_render_extras.h"
 #include "shift/forzatech_render_hud_types.h"
 #include "shift/forzatech_render_stats.h"
+#include "shift/forzatech_session_api.h"
 #include "shift/forzatech_title_types.h"
+#include "shift/forzatech_ui4_stream_api.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -29,7 +31,7 @@ extern "C" {
 #define SHIFT_RENDER_API
 #endif
 
-#define SHIFT_FORZATECH_RENDER_ABI_VERSION 26u
+#define SHIFT_FORZATECH_RENDER_ABI_VERSION 30u
 #define SHIFT_RENDER_MAX_EXTRA_ROOTS 16u
 // Bitmask flags for ShiftCarState::car_upgrade_flags (ABI v25 compatible; uses byte 0 of former reserved_v12[2]).
 #define SHIFT_CAR_UPGRADE_ROLL_CAGE (1u << 0)
@@ -214,6 +216,9 @@ typedef struct ShiftFrameDesc {
   const ShiftHorizonHudExt* horizon_hud_ext;
   uint32_t tod_index;  // Live guest discrete Multi-TOD index (FM4 CTrackPresentation+5200; ABI v26+).
   uint32_t pad_v26_frame;
+  uint32_t world_marker_count;  // Live guest 3D world event/festival pins (ABI v27+; Sumo_Marker SDF).
+  uint32_t pad_v27_markers;
+  const ShiftWorldMarkerState* world_markers;
 } ShiftFrameDesc;
 
 typedef struct ShiftRenderTargetDesc {
@@ -309,6 +314,12 @@ SHIFT_RENDER_API int32_t shift_render_record_frame(ShiftRenderContext* ctx, cons
                                                    ShiftRenderFrameOutput* out_info, char* err_buf, size_t err_cap);
 SHIFT_RENDER_API int32_t shift_render_record_hud_overlay(ShiftRenderContext* ctx, const ShiftFrameDesc* frame,
                                                          const ShiftRenderTargetDesc* target, char* err_buf,
+                                                         size_t err_cap);
+SHIFT_RENDER_API int32_t shift_render_submit_ui4_stream(ShiftRenderContext* ctx,
+                                                        const ShiftUi4FixedFuncCommandStream* stream, char* err_buf,
+                                                        size_t err_cap);
+SHIFT_RENDER_API int32_t shift_render_car_thumbnail_rgba(ShiftRenderContext* ctx, const ShiftCarThumbnailDesc* desc,
+                                                         uint8_t* out_rgba, size_t out_rgba_bytes, char* err_buf,
                                                          size_t err_cap);
 
 SHIFT_RENDER_API int32_t shift_render_set_quality(ShiftRenderContext* ctx, uint32_t msaa, uint32_t shadow_size,

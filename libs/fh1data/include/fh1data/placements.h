@@ -185,7 +185,12 @@ struct PgeoLightMapTile {
   uint32_t tile_iz = 0u;
   uint32_t entry_count = 0u;
   uint32_t tex_ref = 0u;
+  std::vector<std::array<uint16_t, 4>> nodes;  // 8B/node BE quadtree (0xFFFF = leaf with u16 rgb)
 };
+
+// Samples a decoded kind-8 CProceduralLightMaps quadtree at world (x, z) using 2x2 bilinear
+// filtering over the (cell_size_m / 64) grid in squared linear RGB [0..1].
+std::array<float, 3> sample_pgeo_lightmap_tile_rgb(const PgeoLightMapTile& tile, float world_x, float world_z);
 
 struct PgeoTile {
   uint32_t kind = 0;  // 7

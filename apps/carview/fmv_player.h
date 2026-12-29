@@ -188,6 +188,10 @@ class FmvPlayer {
   // `audio_synced` is true and audio is streaming). Returns true while active.
   bool update(double dt, bool audio_synced = false);
 
+  // Synchronizes playback to an exact guest-authoritative PTS (in seconds), seeking
+  // cleanly on cold-start jumps or loop wrap and stepping forward otherwise.
+  bool sync_to_pts(double target_pts_s);
+
   // Drains decoded stereo 48 kHz PCM into `out` (interleaved, added/overwritten).
   // Thread-safe for calling from AudioEngine's render thread.
   int read_audio(float* out, int frames);
@@ -235,6 +239,10 @@ class FmvPlayer {
   double fps_ = 24.0;
   double duration_s_ = 0.0;
   double clock_s_ = 0.0;
+  double current_frame_pts_ = -1.0;
+  std::atomic<double> pending_seek_pts_{-1.0};
+  std::atomic<uint64_t> seek_gen_{0};
+  std::atomic<uint64_t> seek_done_gen_{0};
   bool loop_ = false;  // a looping backdrop (PressStart.wmv): its clock runs past the duration
   FmvMovieId movie_id_ = FmvMovieId::kFmv01Opening;
   std::string title_;

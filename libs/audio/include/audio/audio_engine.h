@@ -100,17 +100,13 @@ class AudioEngine {
   void set_acoustics_sample(const AcousticsSample& sample);
   void set_listener_pose(std::array<float, 3> pos, float heading_rad);
   int load_ambience_beds(const std::filesystem::path& game_root, const std::filesystem::path& cache_dir,
-                         const std::filesystem::path& state_root = {});
+                         const std::filesystem::path& state_root = {}, std::string_view world_key = {});
   int load_rally_ambience_beds(const std::filesystem::path& rally_root_or_state_root,
                                const std::filesystem::path& cache_dir);
-  // Decodes the loops of these ambience events (the map's placements);
-  // control thread.
+  // Decodes the loops of these ambience events (the map's placements); control thread.
   int want_ambience_events(const std::vector<uint32_t>& event_hashes);
   void set_rally_world(bool on);
-  // The game state the ambience events read that the audio thread cannot see
-  // itself (InRace, PreRaceAmbience, CameraType, CrowdExcitement; each 0..1).
-  // CurrentTime, CarSpeed, Speed, Engine_RPM and RadioIsPlaying come from the
-  // time of day, the focus car and the radio.
+  // Game state ambience events read (InRace, PreRaceAmbience, CameraType, CrowdExcitement; 0..1).
   void set_ambience_state(float in_race, float pre_race_ambience, float camera_type, float crowd_excitement);
   void set_ambience_bed_sample(AmbienceBedSlot slot, PcmSample pcm);
   void set_rally_ambience_bed_sample(int region_idx, std::string_view region_name, PcmSample pcm);

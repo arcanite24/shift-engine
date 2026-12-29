@@ -71,6 +71,11 @@ void fill_world_dyn_lights(const void* host_key, const float focus_xyz[3], float
 void append_world_glow_sprites(const void* host_key, const std::array<float, 3>& eye_xyz, float night_factor,
                                float hdr_scale, WorldGlowSpritePod* out_sprites, uint32_t& count, uint32_t max_sprites);
 
+// Appends kind-6 Group B cylindrical stage light shafts into the glow sprite buffer (main + cubemap).
+void append_pgeo_shaft_sprites(std::span<const world::WorldGlow> world_glows, const float world_xform[16],
+                               const float eye_render[3], float night_factor, float max_dist,
+                               WorldGlowSpritePod* out_sprites, uint32_t& count, uint32_t max_sprites);
+
 // Computes projected road headlight cone gate [0..1]. Under live guest AUTH_LIGHTING, scales from
 // retail SwitchOnLights (c213.x) so golden-hour dusk (0.3176 at FH2 19:00) attenuates the projected
 // road beam to 0 while keeping taillights CCar-driven, ramping smoothly to 1.0 at night/tunnels.

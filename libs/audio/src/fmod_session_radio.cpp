@@ -7,6 +7,7 @@
 #include "audio/satnav_vo.h"
 #include "audio/vo_player.h"
 #include "audio/xma_decode.h"
+#include "shift/core/session_ledger.h"
 #include "shift/core/string_utils.h"
 
 namespace audio {
@@ -44,9 +45,11 @@ void FmodSessionEngine::init_native_radio_and_vo(bool wait_for_sfx_decode) {
       init_fh2_location_radio_emitters(*rp);
     }
     rp->volume = double(music_gain() > 1e-4f ? music_gain() : 1.0f);
+    radio_player_ptr_ = rp.get();
     engine_.set_radio_held(false);
     engine_.set_radio(radio_.get(), std::move(rp));
   } else {
+    radio_player_ptr_ = nullptr;
     engine_.set_radio_held(true);
     (void)load_fm3_soundtrack(desc_.world_key);
   }
@@ -75,14 +78,66 @@ void FmodSessionEngine::init_native_radio_and_vo(bool wait_for_sfx_decode) {
   }
 }
 
-void FmodSessionEngine::radio_press(int dir) {
-  std::lock_guard<std::mutex> lock(render_mu_);
-  if (!radio_) {
-    if (soundtrack_ && soundtrack_->track_count() > 0u) (void)soundtrack_->next_track();
-    return;
+namespace {
+
+struct PendingTrackDecode {
+  int index = -1;
+  MusicTrackEntry meta{};
+  MultiTitleMusicDirector::LazyDecodeFn decoder;
+  std::vector<float> pcm;
+  int channels = 0;
+  int rate = 0;
+  bool decoded = false;
+};
+
+void run_pending_decode_off_lock(PendingTrackDecode& job) {
+  if (job.index >= 0 && job.decoder) {
+    job.decoded =
+        job.decoder(job.meta, job.pcm, job.channels, job.rate) && !job.pcm.empty() && job.channels > 0 && job.rate > 0;
   }
-  last_radio_off_ = false;
-  engine_.radio_press(dir >= 0 ? 1 : -1);
+}
+
+void install_pending_decode_locked(MultiTitleMusicDirector& dir, PendingTrackDecode& job) {
+  if (job.index < 0 || !job.decoder) return;
+  if (job.decoded) {
+    (void)dir.install_decoded_pcm(job.index, std::move(job.pcm), job.channels, job.rate);
+  } else {
+    shift::core::audio_session_ledger().record_in_context(3u, job.meta.vfs_path, "xma_decode_failed");
+    dir.mark_decode_attempted(job.index);
+  }
+}
+
+}  // namespace
+
+void FmodSessionEngine::radio_press(int dir) {
+  MultiTitleMusicDirector* dir_ptr = nullptr;
+  int next_idx = -1;
+  PendingTrackDecode job0{};
+  PendingTrackDecode job1{};
+  {
+    std::lock_guard<std::mutex> lock(render_mu_);
+    if (radio_) {
+      last_radio_off_ = false;
+      engine_.radio_press(dir >= 0 ? 1 : -1);
+      return;
+    }
+    if (!soundtrack_ || soundtrack_->track_count() == 0u) return;
+    next_idx = soundtrack_->resolve_next_track_index();
+    if (next_idx < 0) return;
+    dir_ptr = soundtrack_.get();
+    if (soundtrack_->prepare_track_decode(next_idx, job0.meta, job0.decoder)) job0.index = next_idx;
+    if (soundtrack_->is_track_intro_cue(next_idx) &&
+        soundtrack_->prepare_track_decode(next_idx + 1, job1.meta, job1.decoder)) {
+      job1.index = next_idx + 1;
+    }
+  }
+  run_pending_decode_off_lock(job0);
+  run_pending_decode_off_lock(job1);
+  std::lock_guard<std::mutex> lock(render_mu_);
+  if (radio_ || soundtrack_.get() != dir_ptr) return;
+  install_pending_decode_locked(*soundtrack_, job0);
+  install_pending_decode_locked(*soundtrack_, job1);
+  (void)soundtrack_->select_resolved_at_no_decode(next_idx, 0u);
 }
 
 void FmodSessionEngine::radio_select(int station, bool user_change) {
@@ -92,6 +147,47 @@ void FmodSessionEngine::radio_select(int station, bool user_change) {
   if (!is_off) last_music_station_ = station;
   last_radio_off_ = is_off;
   engine_.radio_select(station, user_change);
+}
+
+bool FmodSessionEngine::radio_select_track(int station, std::string_view track_key, int track_index,
+                                           uint32_t position_ms, bool user_change) {
+  MultiTitleMusicDirector* dir_ptr = nullptr;
+  int resolved = -1;
+  PendingTrackDecode job0{};
+  PendingTrackDecode job1{};
+  {
+    std::lock_guard<std::mutex> lock(render_mu_);
+    if (radio_) {
+      if (station < 0 || size_t(station) >= radio_data_.stations.size()) return false;
+      engine_.drain_commands_if_stopped();
+      if (!radio_->select_track(station, track_key, track_index, double(position_ms) * 0.001, user_change)) {
+        return false;
+      }
+      const bool is_off = radio_data_.stations[size_t(station)].off;
+      if (!is_off) last_music_station_ = station;
+      last_radio_off_ = is_off;
+      engine_.set_radio_held(is_off || snapshot_mode() == AudioSnapshotMode::kVideo);
+      return true;
+    }
+    if (!soundtrack_) return false;
+    resolved = soundtrack_->resolve_track_index(track_key, track_index);
+    if (resolved < 0) return false;
+    dir_ptr = soundtrack_.get();
+    if (soundtrack_->prepare_track_decode(resolved, job0.meta, job0.decoder)) job0.index = resolved;
+    if (soundtrack_->is_track_intro_cue(resolved) &&
+        soundtrack_->prepare_track_decode(resolved + 1, job1.meta, job1.decoder)) {
+      job1.index = resolved + 1;
+    }
+  }
+  // Decode loose XMA tracks completely outside render_mu_ so render_stereo_block on the
+  // real-time audio thread never stalls (e.g. ~280 ms FM3 *_Intro.xma decode at race start).
+  run_pending_decode_off_lock(job0);
+  run_pending_decode_off_lock(job1);
+  std::lock_guard<std::mutex> lock(render_mu_);
+  if (radio_ || soundtrack_.get() != dir_ptr) return false;
+  install_pending_decode_locked(*soundtrack_, job0);
+  install_pending_decode_locked(*soundtrack_, job1);
+  return soundtrack_->select_resolved_at_no_decode(resolved, position_ms);
 }
 
 void FmodSessionEngine::set_radio_off(bool off) {
@@ -212,7 +308,11 @@ FmodSessionEngine::RadioHudInfo FmodSessionEngine::radio_hud_info() const {
   out.station_idx = tel.radio_selected;
   out.popup_alpha = float(std::clamp(tel.radio_popup.alpha, 0.0, 1.0));
   out.is_press = tel.radio_popup.press;
-  const int st_idx = (tel.radio_popup.station >= 0) ? tel.radio_popup.station : tel.radio_selected;
+  int st_idx = (tel.radio_popup.station >= 0) ? tel.radio_popup.station : tel.radio_selected;
+  if (st_idx < 0) {
+    std::lock_guard<std::mutex> lock(render_mu_);
+    if (radio_) st_idx = radio_->selected();
+  }
   if (st_idx < 0 || size_t(st_idx) >= radio_data_.stations.size()) {
     out.off = true;
     out.station_name = "Radio Off";
@@ -240,11 +340,20 @@ FmodSessionEngine::RadioHudInfo FmodSessionEngine::radio_hud_info() const {
 }
 
 void FmodSessionEngine::trigger_vo(std::string_view trigger_id, bool interrupt, int variant) {
-  if (has_vo_ && !trigger_id.empty()) engine_.trigger_vo(trigger_id, interrupt, variant);
+  if (has_vo_ && !trigger_id.empty()) {
+    engine_.trigger_vo(trigger_id, interrupt, variant);
+  } else if (!trigger_id.empty()) {
+    shift::core::audio_session_ledger().record_in_context(4u, trigger_id, "vo_player_unavailable");
+  }
 }
 
 void FmodSessionEngine::trigger_satnav(SatNavCue cue) {
-  if (has_satnav_) engine_.trigger_satnav(cue);
+  if (has_satnav_) {
+    engine_.trigger_satnav(cue);
+  } else if (shift::core::audio_session_ledger().enabled()) {
+    shift::core::audio_session_ledger().record_in_context(4u, "satnav:" + std::to_string(int(cue)),
+                                                          "satnav_unavailable");
+  }
 }
 
 void FmodSessionEngine::set_satnav_enabled(bool on) {
@@ -264,6 +373,12 @@ void FmodSessionEngine::set_music_pcm(std::shared_ptr<const std::vector<float>> 
   std::lock_guard<std::mutex> lock(render_mu_);
   music_ =
       stereo_pcm && stereo_pcm->size() >= 4u && src_rate > 0 ? RadioPcm{std::move(stereo_pcm), src_rate} : RadioPcm{};
+}
+
+void FmodSessionEngine::set_soundtrack_director(std::unique_ptr<MultiTitleMusicDirector> dir) {
+  std::lock_guard<std::mutex> lock(render_mu_);
+  if (dir) dir->set_allow_decode_in_mix(false);
+  soundtrack_ = std::move(dir);
 }
 
 bool FmodSessionEngine::play_radio_vo_subsound(uint32_t subsound_idx, float gain) {

@@ -33,6 +33,28 @@ int lod2_group_from_tire_id(SfxSoundId tid) {
   }
 }
 
+void compute_other_car_pan(const SfxEngine& eng, Vec3f lp, Vec3f lright, Vec3f ep, float& pl, float& pr) {
+  if (!eng.fm3_51_pan()) {
+    compute_stereo_pan(lp, lright, ep, pl, pr);
+    return;
+  }
+  // Retail FM3 FMOD Ex runs FMOD_SPEAKERMODE_5POINT1 (FL=-30 deg, C=0 deg, FR=+30 deg; sin(30 deg)=0.5).
+  // Flanking cars at |azimuth| >= 30 deg project cleanly to FL/FR without 2.0 +-90 deg opposite-channel bleed.
+  const Vec3f clp = clamp_audio_position(lp);
+  const Vec3f cep = clamp_audio_position(ep);
+  const float dx = cep.x - clp.x, dy = cep.y - clp.y, dz = cep.z - clp.z;
+  const float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+  if (dist < 1e-3f) {
+    pl = pr = 0.70710678f;
+    return;
+  }
+  const float dot_r = (dx * lright.x + dy * lright.y + dz * lright.z) / dist;
+  const float pan = std::clamp(dot_r * 2.0f, -1.0f, 1.0f);
+  const float angle = (pan + 1.0f) * 0.25f * 3.14159265f;
+  pl = std::cos(angle);
+  pr = std::sin(angle);
+}
+
 }  // namespace
 
 void SfxEngineOps::assign_other_car_slots(SfxEngine& eng, const VehicleAudioState& st, const Vec3f& lp,
@@ -168,8 +190,9 @@ void SfxEngineOps::render_other_car_engine(SfxEngine& eng, const SfxRenderCtx& c
                                                 SfxSoundId::kOtherCarLoop2Hi, SfxSoundId::kOtherCarLoop3Hi};
   const float p_scale = sfx_safe_clamp(car.pitch_scale, 0.70f, 1.40f, 1.0f);
   EnginePlayer* own = eng.other_engine_for(eff_id);
+  const bool fm3 = eng.fm3_51_pan();
   const bool owned_mode = eng.other_engines_owned_.load(std::memory_order_acquire);
-  if (own || (owned_mode && car.archetype != 5)) {
+  if (own || (owned_mode && !fm3 && car.archetype != 5)) {
     if (own) {
       EnginePlayer::Update u;
       u.rpm = car.rpm;
@@ -186,8 +209,9 @@ void SfxEngineOps::render_other_car_engine(SfxEngine& eng, const SfxRenderCtx& c
               ? std::clamp(0.08f + 0.16f * float(u.throttle) * std::clamp(car.rpm / 6500.0f, 0.0f, 1.0f), 0.0f, 0.24f)
               : 0.0f;
       sl.eng_dist_drive = dd;
-      eng.mix_other_engine(sl, *own, ctx.sim_live ? (0.52f * atten * ctx.view_other * crowd_scale) : 0.0f, pl, pr,
-                           other_bus, ctx.frames, dd);
+      // Retail FM3 mixes opponents directly via gameOpponentEngine=0.60 and CMT <Default> (no 0.52x or 1/sqrt(N) crush).
+      const float opp_gain = fm3 ? (atten * ctx.view_other) : (0.52f * atten * ctx.view_other * crowd_scale);
+      eng.mix_other_engine(sl, *own, ctx.sim_live ? opp_gain : 0.0f, pl, pr, other_bus, ctx.frames, dd);
     } else {
       sl.eng_gain *= std::exp(-float(ctx.dt) / 0.005f);
       if (sl.eng_gain < 1e-5f) sl.eng_gain = 0.0f;
@@ -224,8 +248,18 @@ void SfxEngineOps::render_other_car_engine(SfxEngine& eng, const SfxRenderCtx& c
   const SfxSoundId prev_hi = sl.last_hi_id;
   sl.last_lo_id = lo_id;
   if (has_hi) sl.last_hi_id = hi_id;
-  const float base_gain = ctx.sim_live ? (0.55f * atten * ctx.view_other * crowd_scale) : 0.0f;
+  const float base_gain =
+      ctx.sim_live ? (fm3 ? (0.85f * atten * ctx.view_other) : (0.55f * atten * ctx.view_other * crowd_scale)) : 0.0f;
+  auto seed_phase = [&](SfxEngine::LoopVoice& v, SfxSoundId sid, uint32_t seed) {
+    if (!eng.fm3_51_pan() || v.phase > 1e-6 || v.gain > 1e-6f) return;
+    const size_t idx = size_t(sid);
+    if (idx < eng.samples_.size() && eng.samples_[idx] && eng.samples_[idx]->frame_count() > 64u) {
+      v.phase = double((seed * 2654435761u) % uint32_t(eng.samples_[idx]->frame_count()));
+    }
+  };
+  seed_phase(sl.lo_voice, lo_id, eff_id ^ 0x13579BDFu);
   if (has_hi) {
+    seed_phase(sl.hi_voice, hi_id, eff_id ^ 0x2468ACE0u);
     const float xf_lo = (car.is_traffic || car.archetype == 6) ? 2200.0f : 2800.0f;
     const float xf_span = (car.is_traffic || car.archetype == 6) ? 1800.0f : 2400.0f;
     const float u = std::clamp((car.rpm - xf_lo) / xf_span, 0.0f, 1.0f);
@@ -373,7 +407,7 @@ void SfxEngineOps::render_other_cars(SfxEngine& eng, const SfxRenderCtx& ctx) {
     }
     const float doppler = compute_doppler_pitch(st.listener_pos, st.listener_vel, car.pos, car.vel, 1.0f);
     float pl = 0.707f, pr = 0.707f;
-    compute_stereo_pan(st.listener_pos, st.listener_right, car.pos, pl, pr);
+    compute_other_car_pan(eng, st.listener_pos, st.listener_right, car.pos, pl, pr);
     render_other_car_engine(eng, ctx, sl, car, eff_ids[size_t(c)], dist, atten, doppler, pl, pr, crowd_scale,
                             other_bus);
     render_other_car_tyres_and_whoosh(eng, ctx, sl, car, rx, ry, rz, dist, doppler, pl, pr, other_bus);

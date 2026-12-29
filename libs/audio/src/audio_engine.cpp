@@ -13,6 +13,7 @@
 #include "audio/fsb4.h"
 #include "audio/xma_decode.h"
 #include "cars/mods.h"
+#include "ui_music_loader.h"
 
 #if defined(__SSE__) || defined(_M_X64) || defined(_M_IX86)
 #include <xmmintrin.h>
@@ -251,25 +252,7 @@ void AudioEngine::init_ui_music(const std::filesystem::path& game_root, const st
   ui_music_subsounds_.fill(-1);
   for (auto& st : ui_music_state_) st.store(0, std::memory_order_release);
   if (game_root.empty()) return;
-  const auto bank_path = cars::mods::resolve(game_root / "media" / "audio" / "UI" / "UIInGame" / "UIInGame_Streams.fsb");
-  std::vector<FsbSample> samples;
-  if (!read_fsb4_file_headers(bank_path, samples, nullptr) || samples.empty()) return;
-  ui_music_bank_path_ = bank_path;
-  auto find_sub = [&](std::string_view needle) -> int {
-    std::string want(needle);
-    for (char& c : want) c = char(std::tolower(static_cast<unsigned char>(c)));
-    for (size_t i = 0; i < samples.size(); ++i) {
-      std::string nm = samples[i].name;
-      for (char& c : nm) c = char(std::tolower(static_cast<unsigned char>(c)));
-      if (nm.find(want) != std::string::npos) return int(i);
-    }
-    return -1;
-  };
-  ui_music_subsounds_[size_t(UiMusicMode::kTitle)] = find_sub("pressstart_music");
-  ui_music_subsounds_[size_t(UiMusicMode::kHomespace)] = find_sub("multiplayer_autoshow_loop");
-  ui_music_subsounds_[size_t(UiMusicMode::kLoading)] = find_sub("01_loadingscreen_band");
-  ui_music_subsounds_[size_t(UiMusicMode::kMap)] = find_sub("map_ambientbackgroundloop");
-  ui_music_subsounds_[size_t(UiMusicMode::kPostRaceVictory)] = find_sub("cs_postrace_victory_cutscene");
+  if (!resolve_ui_music_source(game_root, ui_music_bank_path_, ui_music_subsounds_)) return;
   // Pre-decode PressStart_Music in the background during boot so title music
   // starts immediately with zero decode gap once Press Start appears.
   if (ui_music_subsounds_[size_t(UiMusicMode::kTitle)] >= 0) {
@@ -323,7 +306,7 @@ void AudioEngine::request_ui_music_load(UiMusicMode mode) {
     if (!ok && !stop_ui_music_.load(std::memory_order_acquire)) {
       const auto ff = has_inprocess_xma2_decoder() ? std::filesystem::path{} : find_ffmpeg();
       std::vector<float> f32;
-      if (decode_fsb_subsound_stereo(bank_path, uint32_t(sub), f32, tr->rate, ff, {}) && !f32.empty()) {
+      if (decode_ui_music_track(bank_path, sub, f32, tr->rate, ff) && !f32.empty()) {
         tr->stereo.resize(f32.size());
         for (size_t i = 0; i < f32.size(); ++i) {
           tr->stereo[i] = int16_t(std::clamp(std::lround(double(f32[i]) * 32767.0), -32768l, 32767l));
@@ -952,8 +935,8 @@ void AudioEngine::apply_car_bus_dsp_targets() {
 }
 
 int AudioEngine::load_ambience_beds(const std::filesystem::path& game_root, const std::filesystem::path& cache_dir,
-                                    const std::filesystem::path& state_root) {
-  int total = ambience_bed_.load_from_disc(game_root, cache_dir);
+                                    const std::filesystem::path& state_root, std::string_view world_key) {
+  int total = ambience_bed_.load_from_disc(game_root, cache_dir, world_key);
   if (!state_root.empty()) {
     total += ambience_bed_.load_rally_from_disc(state_root, cache_dir);
   }
@@ -1646,12 +1629,12 @@ void AudioEngine::render_block(float* out, int frames) {
   const float* buses[kBuses] = {};
   float* sfx_buses[kBuses] = {};
 
+  const bool use_auth_or_matrix = use_matrix_ || matrix_.auth_mix_active();
   if (engine_) {
-    // FocusCar category gain applies ahead of the shaper (Q337); the matrix mix
-    // applies it again after, so the player divides it back out.
-    engine_->category_applied_after = use_matrix_;
+    // FocusCar gain applies ahead of shaper (Q337) and divides out when applied after.
+    engine_->category_applied_after = use_auth_or_matrix;
     engine_->skip_exhaust_r = (rms_stage_.config().max_exhaust_r == 0);
-    if (use_matrix_) engine_->category_gain = matrix_.bus_gain(Bus::kEngine);
+    if (use_auth_or_matrix) engine_->category_gain = matrix_.bus_gain(Bus::kEngine);
     engine_->render(bus_bufs_[int(Bus::kEngine)].data(), frames);
     buses[int(Bus::kEngine)] = bus_bufs_[int(Bus::kEngine)].data();
   } else if (sfx_) {
@@ -2055,9 +2038,7 @@ void AudioEngine::render_block(float* out, int frames) {
       last_vo_playing_ = vo_duck_now;
       matrix_.activate(vo_duck_now ? "VOPlaying" : "VONotPlaying");
     }
-    if (codriver_now != matrix_.codriver_playing()) {
-      matrix_.set_codriver_playing(codriver_now);
-    }
+    if (codriver_now != matrix_.codriver_playing()) matrix_.set_codriver_playing(codriver_now);
     if (have_acoustics_) {
       if (last_acoustics_.in_tunnel != last_in_tunnel_) {
         last_in_tunnel_ = last_acoustics_.in_tunnel;
@@ -2072,6 +2053,8 @@ void AudioEngine::render_block(float* out, int frames) {
         matrix_.activate(snap_v);
       }
     }
+  }
+  if (use_auth_or_matrix) {
     std::fill(out, out + samples, 0.0f);
     const float a = 1.0f - std::exp(-1.0f / (0.01f * float(rate_)));
     bool any_rev_sent = false;
@@ -2159,10 +2142,10 @@ void AudioEngine::render_block(float* out, int frames) {
     // into L/R immediately before the single master_saturate() stage.
     rms_stage_.process(out, frames, 2, sfx_ ? lfe_buf_.data() : nullptr);
     const double dt = std::min(double(frames) / double(rate_), 0.05);
-    if (!last_veh_state_.sim_paused && !mixer_.muted()) {
+    if (use_matrix_ && !last_veh_state_.sim_paused && !mixer_.muted()) {
       matrix_.update_dynamics(dt, last_veh_state_.speed_mph, last_veh_state_.top_speed_mph);
     }
-    matrix_.advance(dt);
+    if (use_matrix_) matrix_.advance(dt);
     mixer_.snapshots().advance(dt);
   } else {
     if (vo_duck_now != last_vo_playing_) {

@@ -1,6 +1,7 @@
 add_library(shift_forzatech_audio SHARED
   src/forzatech_audio_context.cpp
   src/forzatech_audio_mount.cpp
+  src/forzatech_audio_session.cpp
 )
 
 target_include_directories(shift_forzatech_audio

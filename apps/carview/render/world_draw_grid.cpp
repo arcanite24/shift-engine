@@ -49,7 +49,8 @@ struct FlatGrid2D {
       } else {
         if ((fl & 2u) != 0u) continue;
         const bool is_water = (fl & 32768u) != 0u;
-        if (!is_water && d.blend > 1) continue;
+        const bool is_mirror_road_decal = (d.blend == 2u) && (((fl & 1048576u) != 0u) || d.decal != 0u);
+        if (!is_water && !is_mirror_road_decal && d.blend > 1) continue;
       }
       const float min_x = d.box_min[0], max_x = d.box_max[0];
       const float min_z = d.box_min[2], max_z = d.box_max[2];

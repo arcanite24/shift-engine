@@ -136,6 +136,149 @@ bool decode_xma2_via_cli(const FsbSample& s, std::span<const uint8_t> raw_xma,
   return true;
 }
 
+#ifdef SHIFT_HAVE_INPROCESS_XMA2
+void append_decoded_avframe(const AVFrame* frame, int ch, std::vector<float>& out) {
+  const int nb = frame->nb_samples;
+  const int fch = std::max(1, frame->channels);
+  const size_t base = out.size();
+  out.resize(base + size_t(nb) * size_t(ch));
+  if (frame->format == AV_SAMPLE_FMT_FLTP) {
+    for (int i = 0; i < nb; ++i) {
+      for (int c = 0; c < ch; ++c) {
+        const auto* plane = reinterpret_cast<const float*>(frame->extended_data[std::min(c, fch - 1)]);
+        const float v = plane ? plane[i] : 0.0f;
+        out[base + size_t(i) * size_t(ch) + size_t(c)] = std::isfinite(v) ? std::clamp(v, -1.0f, 1.0f) : 0.0f;
+      }
+    }
+  } else if (frame->format == AV_SAMPLE_FMT_S16P) {
+    for (int i = 0; i < nb; ++i) {
+      for (int c = 0; c < ch; ++c) {
+        const auto* plane = reinterpret_cast<const int16_t*>(frame->extended_data[std::min(c, fch - 1)]);
+        out[base + size_t(i) * size_t(ch) + size_t(c)] = plane ? (float(plane[i]) / 32768.0f) : 0.0f;
+      }
+    }
+  } else if (frame->format == AV_SAMPLE_FMT_FLT) {
+    const auto* src = reinterpret_cast<const float*>(frame->data[0]);
+    for (int i = 0; i < nb; ++i) {
+      for (int c = 0; c < ch; ++c) {
+        const float v = src ? src[size_t(i) * size_t(fch) + size_t(std::min(c, fch - 1))] : 0.0f;
+        out[base + size_t(i) * size_t(ch) + size_t(c)] = std::isfinite(v) ? std::clamp(v, -1.0f, 1.0f) : 0.0f;
+      }
+    }
+  } else if (frame->format == AV_SAMPLE_FMT_S16) {
+    const auto* src = reinterpret_cast<const int16_t*>(frame->data[0]);
+    for (int i = 0; i < nb; ++i) {
+      for (int c = 0; c < ch; ++c) {
+        out[base + size_t(i) * size_t(ch) + size_t(c)] =
+            src ? (float(src[size_t(i) * size_t(fch) + size_t(std::min(c, fch - 1))]) / 32768.0f) : 0.0f;
+      }
+    }
+  }
+}
+
+bool decode_xma_packets_with_codec(AVCodecID codec_id, int ch, int rate, uint32_t expected_frames,
+                                   std::span<const uint8_t> extradata, std::span<const uint8_t> raw_xma,
+                                   std::vector<float>& interleaved_out, int& out_channels, int& out_rate,
+                                   std::string* error) {
+  static std::once_flag s_log_once;
+  std::call_once(s_log_once, []() { av_log_set_level(AV_LOG_QUIET); });
+  const size_t aligned_bytes = (raw_xma.size() / kXmaPacket) * kXmaPacket;
+  if (aligned_bytes < kXmaPacket) {
+    if (error) *error = "XMA payload shorter than one 2048-byte packet";
+    return false;
+  }
+  const AVCodec* codec = avcodec_find_decoder(codec_id);
+  if (!codec) {
+    if (error)
+      *error = (codec_id == AV_CODEC_ID_XMA1) ? "AV_CODEC_ID_XMA1 decoder unavailable"
+                                              : "AV_CODEC_ID_XMA2 decoder unavailable";
+    return false;
+  }
+  AVCodecContext* ctx = avcodec_alloc_context3(codec);
+  if (!ctx) {
+    if (error) *error = "avcodec_alloc_context3 failed";
+    return false;
+  }
+  ctx->channels = ch;
+  ctx->sample_rate = rate;
+  ctx->block_align = int(kXmaPacket);
+  ctx->bits_per_coded_sample = 16;
+  ctx->extradata_size = int(extradata.size());
+  ctx->extradata = static_cast<uint8_t*>(av_mallocz(extradata.size() + AV_INPUT_BUFFER_PADDING_SIZE));
+  if (!ctx->extradata) {
+    avcodec_free_context(&ctx);
+    if (error) *error = "extradata allocation failed";
+    return false;
+  }
+  if (!extradata.empty()) std::memcpy(ctx->extradata, extradata.data(), extradata.size());
+
+  // avcodec_open2 is not guaranteed thread-safe across concurrent threads in FFmpeg 4.x.
+  static std::mutex s_open_mu;
+  int open_rc = 0;
+  {
+    std::lock_guard<std::mutex> lk(s_open_mu);
+    open_rc = avcodec_open2(ctx, codec, nullptr);
+  }
+  if (open_rc < 0) {
+    avcodec_free_context(&ctx);
+    if (error) *error = "avcodec_open2(XMA) failed";
+    return false;
+  }
+  AVPacket* pkt = av_packet_alloc();
+  AVFrame* frame = av_frame_alloc();
+  if (!pkt || !frame) {
+    if (pkt) av_packet_free(&pkt);
+    if (frame) av_frame_free(&frame);
+    avcodec_free_context(&ctx);
+    if (error) *error = "packet/frame allocation failed";
+    return false;
+  }
+  auto drain = [&]() {
+    while (avcodec_receive_frame(ctx, frame) == 0) {
+      append_decoded_avframe(frame, ch, interleaved_out);
+      av_frame_unref(frame);
+    }
+  };
+  constexpr size_t kMaxSaneFrames = 48000ull * 900ull;  // 15 min @ 48 kHz
+  const size_t max_expected_frames = std::min<size_t>(kMaxSaneFrames, aligned_bytes * 16ull + 65536ull);
+  if (expected_frames > 0 && size_t(expected_frames) <= max_expected_frames) {
+    interleaved_out.reserve(size_t(expected_frames + 4096) * size_t(ch));
+  }
+  for (size_t off = 0; off + kXmaPacket <= aligned_bytes; off += kXmaPacket) {
+    if (av_new_packet(pkt, int(kXmaPacket)) < 0) break;
+    std::memcpy(pkt->data, raw_xma.data() + off, kXmaPacket);
+    int eagain_retries = 0;
+    for (;;) {
+      const int sr = avcodec_send_packet(ctx, pkt);
+      if (sr == AVERROR(EAGAIN)) {
+        const size_t before = interleaved_out.size();
+        drain();
+        if (interleaved_out.size() == before && ++eagain_retries > 16) break;
+        continue;
+      }
+      if (sr >= 0) drain();
+      break;
+    }
+    av_packet_unref(pkt);
+  }
+  avcodec_send_packet(ctx, nullptr);
+  drain();
+  av_frame_free(&frame);
+  av_packet_free(&pkt);
+  avcodec_free_context(&ctx);
+  if (interleaved_out.empty()) {
+    if (error) *error = "XMA decoder produced 0 frames";
+    return false;
+  }
+  if (expected_frames > 0 && size_t(expected_frames) <= max_expected_frames) {
+    interleaved_out.resize(size_t(expected_frames) * size_t(ch), 0.0f);
+  }
+  out_channels = ch;
+  out_rate = rate;
+  return true;
+}
+#endif
+
 }  // namespace
 
 bool has_inprocess_xma2_decoder() {
@@ -146,9 +289,8 @@ bool has_inprocess_xma2_decoder() {
 #endif
 }
 
-bool decode_xma2_interleaved(const FsbSample& s, std::span<const uint8_t> raw_xma,
-                             std::vector<float>& interleaved_out, int& out_channels, int& out_rate,
-                             std::string* error) {
+bool decode_xma2_interleaved(const FsbSample& s, std::span<const uint8_t> raw_xma, std::vector<float>& interleaved_out,
+                             int& out_channels, int& out_rate, std::string* error) {
   interleaved_out.clear();
   out_channels = 0;
   out_rate = 0;
@@ -158,9 +300,6 @@ bool decode_xma2_interleaved(const FsbSample& s, std::span<const uint8_t> raw_xm
   if (error) *error = "in-process XMA2 decoder not enabled";
   return false;
 #else
-  static std::once_flag s_log_once;
-  std::call_once(s_log_once, []() { av_log_set_level(AV_LOG_QUIET); });
-
   const int ch = std::clamp<int>(s.channels ? s.channels : 1, 1, 8);
   const int rate = s.rate > 0 ? s.rate : 48000;
   const size_t aligned_bytes = (raw_xma.size() / kXmaPacket) * kXmaPacket;
@@ -168,29 +307,28 @@ bool decode_xma2_interleaved(const FsbSample& s, std::span<const uint8_t> raw_xm
     if (error) *error = "XMA2 payload shorter than one 2048-byte packet";
     return false;
   }
-
-  const AVCodec* codec = avcodec_find_decoder(AV_CODEC_ID_XMA2);
-  if (!codec) {
-    if (error) *error = "AV_CODEC_ID_XMA2 decoder unavailable";
-    return false;
-  }
-
-  AVCodecContext* ctx = avcodec_alloc_context3(codec);
-  if (!ctx) {
-    if (error) *error = "avcodec_alloc_context3 failed";
-    return false;
-  }
-
   // Build standard 34-byte XMA2WAVEFORMATEX extradata (matches xma2_wave() speaker masks).
   const uint16_t num_streams = uint16_t((ch + 1) / 2);
   uint32_t channel_mask = 0x3u;
   switch (ch) {
-    case 1:  channel_mask = 0x4u; break;     // FC
-    case 2:  channel_mask = 0x3u; break;     // FL | FR
-    case 4:  channel_mask = 0x33u; break;    // FL | FR | BL | BR (quad)
-    case 6:  channel_mask = 0x3Fu; break;    // 5.1 (FL|FR|FC|LFE|BL|BR)
-    case 8:  channel_mask = 0x63Fu; break;   // 7.1
-    default: channel_mask = (1u << ch) - 1u; break;
+    case 1:
+      channel_mask = 0x4u;
+      break;  // FC
+    case 2:
+      channel_mask = 0x3u;
+      break;  // FL | FR
+    case 4:
+      channel_mask = 0x33u;
+      break;  // FL | FR | BL | BR (quad)
+    case 6:
+      channel_mask = 0x3Fu;
+      break;  // 5.1 (FL|FR|FC|LFE|BL|BR)
+    case 8:
+      channel_mask = 0x63Fu;
+      break;  // 7.1
+    default:
+      channel_mask = (1u << ch) - 1u;
+      break;
   }
   const uint16_t block_count = std::max<uint16_t>(1u, s.xma_block_count);
   const uint32_t bytes_per_block =
@@ -206,139 +344,15 @@ bool decode_xma2_interleaved(const FsbSample& s, std::span<const uint8_t> raw_xm
   put32_le(extra, channel_mask);
   put32_le(extra, s.frames);
   put32_le(extra, bytes_per_block);
-  put32_le(extra, 0);              // play begin
-  put32_le(extra, s.frames);       // play length
-  put32_le(extra, loop_begin);     // loop begin
-  put32_le(extra, loop_length);    // loop length
+  put32_le(extra, 0);                  // play begin
+  put32_le(extra, s.frames);           // play length
+  put32_le(extra, loop_begin);         // loop begin
+  put32_le(extra, loop_length);        // loop length
   extra.push_back(looping ? 255 : 0);  // loop count
-  extra.push_back(4);              // encoder version
-  put16_le(extra, block_count);    // block count
-
-  ctx->channels = ch;
-  ctx->sample_rate = rate;
-  ctx->block_align = int(kXmaPacket);
-  ctx->bits_per_coded_sample = 16;
-  ctx->extradata_size = int(extra.size());
-  ctx->extradata = static_cast<uint8_t*>(av_mallocz(extra.size() + AV_INPUT_BUFFER_PADDING_SIZE));
-  if (!ctx->extradata) {
-    avcodec_free_context(&ctx);
-    if (error) *error = "extradata allocation failed";
-    return false;
-  }
-  std::memcpy(ctx->extradata, extra.data(), extra.size());
-
-  // avcodec_open2 is not guaranteed thread-safe across concurrent threads in FFmpeg 4.x.
-  static std::mutex s_open_mu;
-  int open_rc = 0;
-  {
-    std::lock_guard<std::mutex> lk(s_open_mu);
-    open_rc = avcodec_open2(ctx, codec, nullptr);
-  }
-  if (open_rc < 0) {
-    avcodec_free_context(&ctx);
-    if (error) *error = "avcodec_open2(XMA2) failed";
-    return false;
-  }
-
-  AVPacket* pkt = av_packet_alloc();
-  AVFrame* frame = av_frame_alloc();
-  if (!pkt || !frame) {
-    if (pkt) av_packet_free(&pkt);
-    if (frame) av_frame_free(&frame);
-    avcodec_free_context(&ctx);
-    if (error) *error = "packet/frame allocation failed";
-    return false;
-  }
-
-  auto drain_frames = [&]() {
-    while (avcodec_receive_frame(ctx, frame) == 0) {
-      const int nb = frame->nb_samples;
-      const int fch = std::max(1, frame->channels);
-      const size_t base = interleaved_out.size();
-      interleaved_out.resize(base + size_t(nb) * size_t(ch));
-      if (frame->format == AV_SAMPLE_FMT_FLTP) {
-        for (int i = 0; i < nb; ++i) {
-          for (int c = 0; c < ch; ++c) {
-            const int sc = std::min(c, fch - 1);
-            const auto* plane = reinterpret_cast<const float*>(frame->extended_data[sc]);
-            const float v = plane ? plane[i] : 0.0f;
-            interleaved_out[base + size_t(i) * size_t(ch) + size_t(c)] = std::isfinite(v) ? std::clamp(v, -1.0f, 1.0f) : 0.0f;
-          }
-        }
-      } else if (frame->format == AV_SAMPLE_FMT_S16P) {
-        for (int i = 0; i < nb; ++i) {
-          for (int c = 0; c < ch; ++c) {
-            const int sc = std::min(c, fch - 1);
-            const auto* plane = reinterpret_cast<const int16_t*>(frame->extended_data[sc]);
-            interleaved_out[base + size_t(i) * size_t(ch) + size_t(c)] = plane ? (float(plane[i]) / 32768.0f) : 0.0f;
-          }
-        }
-      } else if (frame->format == AV_SAMPLE_FMT_FLT) {
-        const auto* src = reinterpret_cast<const float*>(frame->data[0]);
-        for (int i = 0; i < nb; ++i) {
-          for (int c = 0; c < ch; ++c) {
-            const int sc = std::min(c, fch - 1);
-            const float v = src ? src[size_t(i) * size_t(fch) + size_t(sc)] : 0.0f;
-            interleaved_out[base + size_t(i) * size_t(ch) + size_t(c)] = std::isfinite(v) ? std::clamp(v, -1.0f, 1.0f) : 0.0f;
-          }
-        }
-      } else if (frame->format == AV_SAMPLE_FMT_S16) {
-        const auto* src = reinterpret_cast<const int16_t*>(frame->data[0]);
-        for (int i = 0; i < nb; ++i) {
-          for (int c = 0; c < ch; ++c) {
-            const int sc = std::min(c, fch - 1);
-            interleaved_out[base + size_t(i) * size_t(ch) + size_t(c)] =
-                src ? (float(src[size_t(i) * size_t(fch) + size_t(sc)]) / 32768.0f) : 0.0f;
-          }
-        }
-      }
-      av_frame_unref(frame);
-    }
-  };
-
-  // Cap reserve/resize by a sane bound derived from decoded payload size (XMA2 max ~25:1 compression
-  // plus 64K frames slack) so malformed FSB headers cannot trigger multi-GB OOM allocations.
-  constexpr size_t kMaxSaneFrames = 48000ull * 900ull;  // 15 min @ 48 kHz
-  const size_t max_expected_frames = std::min<size_t>(kMaxSaneFrames, aligned_bytes * 16ull + 65536ull);
-  if (s.frames > 0 && size_t(s.frames) <= max_expected_frames) {
-    interleaved_out.reserve(size_t(s.frames + 4096) * size_t(ch));
-  }
-
-  for (size_t off = 0; off + kXmaPacket <= aligned_bytes; off += kXmaPacket) {
-    if (av_new_packet(pkt, int(kXmaPacket)) < 0) break;
-    std::memcpy(pkt->data, raw_xma.data() + off, kXmaPacket);
-    int eagain_retries = 0;
-    for (;;) {
-      const int sr = avcodec_send_packet(ctx, pkt);
-      if (sr == AVERROR(EAGAIN)) {
-        const size_t before = interleaved_out.size();
-        drain_frames();
-        if (interleaved_out.size() == before && ++eagain_retries > 16) break;
-        continue;
-      }
-      if (sr >= 0) drain_frames();
-      break;
-    }
-    av_packet_unref(pkt);
-  }
-  avcodec_send_packet(ctx, nullptr);
-  drain_frames();
-
-  av_frame_free(&frame);
-  av_packet_free(&pkt);
-  avcodec_free_context(&ctx);
-
-  if (interleaved_out.empty()) {
-    if (error) *error = "XMA2 decoder produced 0 frames";
-    return false;
-  }
-  if (s.frames > 0 && size_t(s.frames) <= max_expected_frames) {
-    const size_t target = size_t(s.frames) * size_t(ch);
-    interleaved_out.resize(target, 0.0f);
-  }
-  out_channels = ch;
-  out_rate = rate;
-  return true;
+  extra.push_back(4);                  // encoder version
+  put16_le(extra, block_count);        // block count
+  return decode_xma_packets_with_codec(AV_CODEC_ID_XMA2, ch, rate, s.frames, extra, raw_xma, interleaved_out,
+                                       out_channels, out_rate, error);
 #endif
 }
 
@@ -526,6 +540,10 @@ bool parse_riff_xma_header(std::span<const uint8_t> bytes, RiffXmaInfo& out, std
         }
         out.channels = std::clamp(total_ch > 0 ? total_ch : 2, 1, 8);
         out.sample_rate = rate > 0 ? rate : 48000;
+        const size_t xma1_extra_sz = 8u + size_t(num_streams) * 20u;
+        if (csz >= 4u + xma1_extra_sz) {
+          out.xma1_extradata.assign(bytes.data() + body + 4u, bytes.data() + body + 4u + xma1_extra_sz);
+        }
         got_fmt = true;
       } else if (out.format_tag == 0x0166u && csz >= 52) {
         // XMA2WAVEFORMATEX: standard 18-byte WAVEFORMATEX + 34-byte XMA2 extra.
@@ -554,12 +572,21 @@ bool decode_loose_xma_interleaved(std::span<const uint8_t> riff_bytes, std::vect
                                   int& out_channels, int& out_rate, std::string* error) {
   RiffXmaInfo info;
   if (!parse_riff_xma_header(riff_bytes, info, error)) return false;
+  const auto payload = riff_bytes.subspan(info.data_offset, info.data_size);
+#ifdef SHIFT_HAVE_INPROCESS_XMA2
+  if (info.format_tag == 0x0165u && !info.xma1_extradata.empty()) {
+    interleaved_out.clear();
+    out_channels = 0;
+    out_rate = 0;
+    return decode_xma_packets_with_codec(AV_CODEC_ID_XMA1, info.channels, info.sample_rate, info.sample_frames,
+                                         info.xma1_extradata, payload, interleaved_out, out_channels, out_rate, error);
+  }
+#endif
   FsbSample s{};
   s.channels = uint16_t(info.channels);
   s.rate = info.sample_rate;
   s.frames = info.sample_frames;
   s.xma_block_count = info.block_count;
-  const auto payload = riff_bytes.subspan(info.data_offset, info.data_size);
   return decode_xma2_interleaved(s, payload, interleaved_out, out_channels, out_rate, error);
 }
 

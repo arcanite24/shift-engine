@@ -26,7 +26,10 @@ void main() {
       for (int x = 0; x < 4; ++x) {
         vec2 suv = clamp(tile_origin + vec2(float(x), float(y)) * (inv_src * 4.0), vec2(0.001), vec2(0.999));
         vec4 mv = texture(src_vel, suv);
-        // Suppress foreground player-car velocity in chase camera to eliminate silhouette smear.
+        // Exclude player-car pixels (mv.a < 0) and sky pixels (mv.a > 5000) so neither
+        // dilates false velocity halos onto nearby scenery or horizon silhouettes.
+        if (mv.a < 0.0 || mv.a > 5000.0) continue;
+        // Suppress foreground player-car velocity in chase camera when OBB pass is inactive.
         float car_w = protect_m > 0.1 ? smoothstep(protect_m * 0.72, protect_m * 1.35, mv.a) : 1.0;
         vec2 v = mv.rg * car_w;
         float l2 = dot(v, v);

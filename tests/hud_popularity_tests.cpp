@@ -267,6 +267,61 @@ void test_car_nametags_and_lod() {
   check(far_lead.visible && far_lead.alpha >= 0.55f, "leader star tag stays visible past 140m");
 }
 
+void test_save_load_rank_jump_ignored() {
+  using namespace shift::forzatech_render;
+  // Negative control: initial save-load sync jumping 250 -> 166 must NOT fire a fake rank-up disc.
+  SkillHudEventState st;
+  ShiftDrivingHudState hud{};
+  hud.popularity_rank = 250;
+  hud.popularity_progress_01 = 0.0f;
+  advance_skill_hud_state(st, hud, 10.0, 1.0f / 60.0f);
+  hud.popularity_rank = 166;
+  hud.popularity_progress_01 = 0.5f;
+  advance_skill_hud_state(st, hud, 10.016, 1.0f / 60.0f);
+  const auto jump_plan = plan_popularity_bar_frame(st, hud);
+  check(!jump_plan.rank_up && !jump_plan.visible,
+        "NegCtrl: save-load rank jump 250->166 must NOT trigger spurious popularity disc");
+
+  // Positive control: genuine earned single-rank improvement 166 -> 165 DOES trigger rank-up.
+  hud.popularity_rank = 165;
+  advance_skill_hud_state(st, hud, 10.032, 1.0f / 60.0f);
+  const auto real_plan = plan_popularity_bar_frame(st, hud);
+  check(real_plan.rank_up && real_plan.visible, "genuine rank-up 166->165 triggers popularity disc");
+}
+
+void test_active_feat_commit_does_not_show_popularity_disc() {
+  using namespace shift::forzatech_render;
+  SkillHudEventState st;
+  ShiftDrivingHudState hud{};
+  hud.popularity_rank = 166;
+  hud.popularity_progress_01 = 0.5f;
+  advance_skill_hud_state(st, hud, 10.0, 1.0f / 60.0f);
+
+  // Positive case: active feat (BURNOUT 100) committing into running chain sets skill_banked=1
+  // (CHudStatusDrivingFeat + 48) while skill_active=1; PopularityBar must stay hidden.
+  hud.skill_active = 1u;
+  hud.skill_points = 100;
+  hud.skill_mult = 1.0f;
+  hud.skill_banked = 1u;
+  hud.pop_bank_seq = 0u;
+  std::snprintf(hud.skill_label, sizeof(hud.skill_label), "BURNOUT");
+  std::snprintf(hud.skill_label_2, sizeof(hud.skill_label_2), "100");
+  advance_skill_hud_state(st, hud, 10.016, 1.0f / 60.0f);
+  const auto active_plan = plan_popularity_bar_frame(st, hud);
+  check(!active_plan.visible && !active_plan.disc_banked,
+        "active feat commit (skill_active=1, skill_banked=1) must NOT show PopularityBar disc");
+
+  // Negative control: chain ends and pop_bank_seq increments -> PopularityBar disc MUST appear.
+  hud.skill_active = 0u;
+  hud.skill_points = 0;
+  hud.skill_banked_total = 100;
+  hud.pop_bank_seq = 1u;
+  advance_skill_hud_state(st, hud, 10.032, 1.0f / 60.0f);
+  const auto banked_plan = plan_popularity_bar_frame(st, hud);
+  check(banked_plan.visible && banked_plan.disc_banked,
+        "NegCtrl: chain bank (skill_active=0, pop_bank_seq bumped) must show PopularityBar disc");
+}
+
 }  // namespace
 
 int main() {
@@ -277,6 +332,8 @@ int main() {
   test_skill_queue_combo_and_hiding();
   test_popularity_unlock_banner();
   test_car_nametags_and_lod();
+  test_save_load_rank_jump_ignored();
+  test_active_feat_commit_does_not_show_popularity_disc();
   if (g_fail == 0) {
     std::printf("hud_popularity_tests: ALL PASSED\n");
     return 0;

@@ -9,6 +9,8 @@
 
 namespace carview {
 
+class ShiftFixedFuncUiExecutor;
+
 class BorrowedVulkanBridge {
  public:
   struct LumReadbackState {
@@ -50,14 +52,23 @@ class BorrowedVulkanBridge {
                                     const FrameConstants& fc, bool want_motion_vectors, bool hud_only_diff,
                                     ShiftRenderFrameOutput& out, std::string& error);
   static bool record_hud_overlay(Renderer& r, const ShiftRenderTargetDesc& target, std::string& error);
+  static bool init_ui4_ff_executor(Renderer& r, ShiftFixedFuncUiExecutor& exec, std::string& error);
+  static bool record_ui4_ff_stream(Renderer& r, ShiftFixedFuncUiExecutor& exec, const ShiftRenderTargetDesc& target,
+                                   const ShiftUi4FixedFuncCommandStream& stream, uint64_t frame_index,
+                                   bool default_gamma2, bool default_fm3_snap, std::string& error);
   static bool readback_resolved_depth(Renderer& r, uint32_t& out_w, uint32_t& out_h, std::vector<float>& out_raw_depth,
                                       std::string& error);
+  static bool render_car_thumbnail_hdr(Renderer& r, class Showroom& sr, uint32_t width, uint32_t height,
+                                       uint32_t& out_color_format, std::vector<uint8_t>& out_color_bytes,
+                                       std::vector<float>& out_depth, std::string& error);
   static void get_shadow_config(const Renderer& r, uint32_t& out_size, uint32_t& out_cascades);
+  static uint64_t shadow_view_handle(const Renderer& r);
   static void apply_quality_preset(modern::GraphicsSettings& g, uint8_t preset, uint8_t rt_mode, uint32_t msaa);
 
  private:
   static void init_lum_readback(Renderer& r, LumReadbackState& lum);
   static bool ensure_fmv_resources(Renderer& r, FmvBlitState& st, uint32_t w, uint32_t h, std::string& error);
+  static void sync_motion_targets(Renderer& r, bool want_motion_vectors, bool hud_only_diff);
 };
 
 }  // namespace carview

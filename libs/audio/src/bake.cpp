@@ -420,9 +420,11 @@ bool load_baked_sound(const std::filesystem::path& out_dir, const std::string& m
     if (parse(f, h)) read_harmonic(engine, h, element, out.loaded.sound, &e);
   }
   // The loop index rule needs each bank's full sample count ("bank" lines).
+  // Reject stale caches missing a harmonic's bank (e.g. pre-FSB3 FM3 caches) so runtime re-bakes cleanly.
   for (auto& g : out.loaded.sound.groups) {
+    if (g.bank.empty() || silent_name(g.bank)) continue;
     const auto it = out.loaded.banks.find(lower_name(g.bank));
-    if (it == out.loaded.banks.end()) continue;
+    if (it == out.loaded.banks.end() || it->second.empty()) return fail("incomplete cache missing bank " + g.bank);
     std::vector<int> channels;
     for (const auto& s : it->second) channels.push_back(std::max<int>(1, s.channels));
     resolve_loop_indices(g.loops, int(it->second.size()), channels);

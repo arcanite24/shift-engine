@@ -470,7 +470,7 @@ struct PostSettings {
   bool enabled = false;
   bool bloom = true;                                                        // 5-level multi-mip bloom pyramid
   bool auto_exposure = false;                                               // 4-key adaptive exposure (SKY_AND_TOD §5.2)
-  bool lut_enabled = false;                                                 // 16^3 3D colour-grading LUT
+  bool lut_enabled = false, output_no_gamma_sqrt = false;                   // 16^3 LUT; FM3 non-gamma display transfer
   float hable[6] = {0.700001f, 0.038f, 0.634f, 0.220001f, 0.003f, 0.107f};  // A, B, C, D, E, F
   float white = 1.0f;
   float exposure = 0.31f;   // linear multiplier (fixed) or filmic_exposure+bias EV (auto_exposure)
@@ -501,9 +501,9 @@ struct PostSettings {
   bool lens_flare = false;
   bool paired_vignette = false;
   float motion_blur_strength = 0.0f;     // 0..1 blur intensity
-  // true: the driving camera's blur, six taps along the camera's screen
-  // motion (FEEL-31); false: the photo-mode radial blur around the centre.
+  // true: driving camera blur; false: photo-mode radial blur around centre.
   bool motion_blur_directional = false;
+  bool motion_blur_per_pixel_5tap = false;
   float motion_blur_center[2] = {0.5f, 0.45f};
   float motion_blur_car_protect = 6.5f;  // metres: keeps player car crisp
   float dof_focal_distance = 12.0f;      // metres
@@ -863,7 +863,6 @@ class Renderer {
     MotionCarDesc dynamic_cars[kMaxDynamicCars]{};
   };
   void set_motion_scene(const MotionSceneState& state) { motion_scene_ = state; }
-  // Phase B Volumetric Sun Shafts / Aerial Perspective / Night Headlight Cones UBO state.
   struct VolumetricBeam {
     float origin_range[4] = {0, 0, 0, 1};
     float dir_power[4] = {0, 0, 1, 0};
@@ -878,16 +877,15 @@ class Renderer {
     float sun_dir_vis[4] = {0, 1, 0, 0};
     float sun_col_str[4] = {1, 0.85f, 0.6f, 0.45f};
     float fog_col_dens[4] = {0.1f, 0.14f, 0.16f, 0.001f};
-    float shadow_p[4] = {0, 0, 0, 0};  // shadows_on, three_cascades, night_factor, beam_count
+    float shadow_p[4] = {0, 0, 0, 0};
     float up_eyey[4] = {0, 1, 0, 150.0f};
     float height_p[4] = {200.0f, 4000.0f, 0.9f, 0.0f};
     VolumetricBeam beams[8];
+    float hl_shadow_vp[4][16] = {};
+    float hl_shadow_info[4] = {-1.0f, -1.0f, -1.0f, -1.0f};
   };
-  static_assert(sizeof(VolumetricState) == 256 + 7 * 16 + 8 * 48);
-  void set_volumetric_state(const VolumetricState& state) {
-    vol_state_ = state;
-    vol_state_valid_ = true;
-  }
+  static_assert(sizeof(VolumetricState) == 256 + 7 * 16 + 8 * 48 + 4 * 64 + 16);
+  void set_volumetric_state(const VolumetricState& state) { vol_state_ = state, vol_state_valid_ = true; }
   void set_hud_layout(const modern::HudLayout& layout) { hud_layout_ = layout; }
   // When true (opaque fullscreen World Map or FMV), skip 3D scene/shadow/post passes and draw overlays + UI directly.
   void set_skip_scene(bool skip) { skip_scene_ = skip; }
@@ -1475,6 +1473,7 @@ class Renderer {
   uint32_t validation_messages_ = 0;
   FrameTimings last_frame_timings_{};
   friend class Showroom;
+  friend struct HeadlightShadowGpu;
   friend class WorldGpu;
   friend class RtScene;
   friend class RtPipeline;

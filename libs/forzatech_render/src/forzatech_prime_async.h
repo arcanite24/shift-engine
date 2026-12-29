@@ -44,9 +44,12 @@ struct PrimeSpawnState {
   std::vector<uint32_t> required_base_textures;
   std::vector<std::shared_ptr<const carview::WorldTextureData>> required_tex_data;
   bool in_flight = false;
+  bool pending_tex_upload = false;
   bool awaiting_swap = false;
   bool world_ready = false;
   bool has_target = false;
+  size_t pending_tex_cursor = 0u;
+  std::unordered_set<uint32_t> pending_tex_seen;
   double target_x = 0.0;
   double target_z = 0.0;
   double gather_ms = 0.0;
@@ -67,31 +70,36 @@ struct PrimeSpawnState {
     required_base_textures.clear();
     required_tex_data.clear();
     in_flight = false;
+    pending_tex_upload = false;
     awaiting_swap = false;
     world_ready = false;
     has_target = false;
+    pending_tex_cursor = 0u;
+    pending_tex_seen.clear();
     synced_tex = 0u;
     committed_chunks = 0u;
     target_world.clear();
   }
 
-  bool is_busy() const { return in_flight || awaiting_swap; }
+  bool is_busy() const { return in_flight || pending_tex_upload || awaiting_swap; }
 };
 
-inline size_t upload_missing_prime_textures(carview::Showroom& sr, const PrimeSpawnState& st) {
+inline size_t upload_missing_prime_textures(carview::Showroom& sr, PrimeSpawnState& st, size_t max_count = 0u) {
   constexpr size_t kSafeBindlessCount = 8064u;
-  std::unordered_set<uint32_t> seen;
-  seen.reserve(st.required_tex_data.size() * 2u + 8u);
+  if (max_count == 0u) {
+    st.pending_tex_cursor = 0u;
+    st.pending_tex_seen.clear();
+  }
+  st.pending_tex_seen.reserve(st.required_tex_data.size() * 2u + 8u);
   std::vector<std::shared_ptr<const carview::WorldTextureData>> to_upload;
-  to_upload.reserve(st.required_tex_data.size());
   const size_t resident_now = sr.world_texture_count();
-  size_t non_cube_added = 0u;
-  size_t cube_added = 0u;
-  for (const auto& t : st.required_tex_data) {
-    if (!t || !seen.insert(t->record).second) continue;
+  size_t non_cube_added = 0u, cube_added = 0u;
+  while (st.pending_tex_cursor < st.required_tex_data.size()) {
+    if (max_count > 0u && to_upload.size() >= max_count) break;
+    const auto& t = st.required_tex_data[st.pending_tex_cursor++];
+    if (!t || !st.pending_tex_seen.insert(t->record).second) continue;
     if (t->is_cubemap) {
-      to_upload.push_back(t);
-      ++cube_added;
+      to_upload.push_back(t), ++cube_added;
       continue;
     }
     if (sr.has_world_texture(t->record)) continue;
@@ -100,8 +108,7 @@ inline size_t upload_missing_prime_textures(carview::Showroom& sr, const PrimeSp
       continue;
     }
     if (resident_now + non_cube_added >= kSafeBindlessCount) continue;
-    to_upload.push_back(t);
-    ++non_cube_added;
+    to_upload.push_back(t), ++non_cube_added;
   }
   if (to_upload.empty()) return 0u;
   std::string up_err;
@@ -250,13 +257,13 @@ inline bool step_async_prime_spawn(ShiftRenderContext& ctx, const std::string& w
   if (!ctx.prime_state) ctx.prime_state = std::make_unique<PrimeSpawnState>();
   auto& st = *ctx.prime_state;
 
-  const bool live_near = (st.in_flight || st.awaiting_swap) ||
+  const bool live_near = (st.in_flight || st.pending_tex_upload || st.awaiting_swap) ||
                          (!ctx.world_static_only && ctx.scene->world_chunk_count() > 0u &&
                           std::hypot(focus_x - sr->world_origin_x(), focus_z - sr->world_origin_z()) <= 250.0);
   const bool same_target = st.has_target && st.target_world == want_world && live_near &&
                            std::hypot(focus_x - st.target_x, focus_z - st.target_z) <= 250.0;
   if (!same_target) {
-    if (st.in_flight || st.awaiting_swap) {
+    if (st.in_flight || st.pending_tex_upload || st.awaiting_swap) {
       st.cancel_and_join();
       sr->set_world_swap_fade(0.35);
     }
@@ -311,20 +318,30 @@ inline bool step_async_prime_spawn(ShiftRenderContext& ctx, const std::string& w
     }
     st.required_base_textures = std::move(res.required_base_textures);
     st.required_tex_data = std::move(res.required_tex_data);
-    // Synchronously upload spawn cubemaps (which begin_world defers because pump_deferred_uploads
-    // does not run until after Native activates) and any required base textures not uploaded in p.cmd
-    // BEFORE poll_world() calls build_gpu_table(), preventing Frame-0 flat/white draws.
-    st.synced_tex = upload_missing_prime_textures(*sr, st);
-    st.begin_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin_t0).count();
-    st.swap_t0 = std::chrono::steady_clock::now();
-    // Preserve primed 180 m draw keys so the immediate 900 m async stream reuses them instead of re-uploading.
+    st.pending_tex_cursor = 0u;
+    st.pending_tex_seen.clear();
     ctx.scene->seed_async_world_live_keys(std::move(prime_live_keys));
-    if (res.light_fixtures) {
-      carview::install_world_light_fixtures(ctx.scene.get(), std::move(res.light_fixtures));
-    }
+    if (res.light_fixtures) carview::install_world_light_fixtures(ctx.scene.get(), std::move(res.light_fixtures));
     sr->set_world_glows(carview::collect_world_light_glows(ctx.scene.get(), ox, oz));
     (void)ctx.backend->commit_stream_snapshot(std::move(res.snapshot));
     st.committed_chunks = res.chunk_count;
+    st.swap_t0 = std::chrono::steady_clock::now();
+    st.begin_ms = std::chrono::duration<double, std::milli>(st.swap_t0 - begin_t0).count();
+    // On live-gameplay re-primes, yield ctx_mutex_ between small batches of texture uploads so
+    // SUBMISSION_WORKER does not stall ~40 ms on teleport swaps; cold boot uploads in one shot.
+    if (ctx.world_loaded && !ctx.world_static_only) {
+      st.pending_tex_upload = true;
+      return true;
+    }
+    st.synced_tex = upload_missing_prime_textures(*sr, st);
+    st.awaiting_swap = true;
+  }
+
+  if (st.pending_tex_upload) {
+    constexpr size_t kMaxLivePrimeTexPerPoll = 4u;
+    st.synced_tex += upload_missing_prime_textures(*sr, st, kMaxLivePrimeTexPerPoll);
+    if (st.pending_tex_cursor < st.required_tex_data.size()) return true;
+    st.pending_tex_upload = false;
     st.awaiting_swap = true;
   }
 

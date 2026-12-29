@@ -10,11 +10,13 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include "forzatech_particle_reconcile.h"
 #include "render/particle_native_textures.h"
+#include "shift/core/io_utils.h"
 #include "shift/vfs/vfs.h"
 #include "world/vfx.h"
 #include "world/vfx_vfs_loader.h"
@@ -611,6 +613,131 @@ void test_mounted_fm3_and_fh2_vfs_particles() {
   }
 }
 
+void test_pass_d_auth_particles_collision_and_debris_contract() {
+  const std::filesystem::path root = std::filesystem::path(__FILE__).parent_path().parent_path();
+  std::string smash_src, life_src;
+  if (!shift::core::read_text_file(root / "libs/forzatech_render/src/forzatech_guest_smashables.cpp", smash_src) ||
+      !shift::core::read_text_file(root / "libs/forzatech_render/src/forzatech_world_life.cpp", life_src)) {
+    fail_msg("pass_d_read_sources", "failed to read forzatech_guest_smashables.cpp / forzatech_world_life.cpp");
+    return;
+  }
+  auto audit = [](const std::string& sm, const std::string& wl, std::string& err) -> bool {
+    if (sm.find("SHIFT_FRAME_FLAG_AUTH_PARTICLES") == std::string::npos ||
+        sm.find("if (auth_particles) continue;") == std::string::npos) {
+      err = "smashable_burst_unbounded: step_guest_smashables spawns synthetic burst under AUTH_PARTICLES";
+      return false;
+    }
+    if (sm.find("if (showroom_mode_ || auth_particles_active_ || !pos || !normal || !vel) return;") ==
+            std::string::npos ||
+        wl.find("if (!vfx_atlas_ready_ || showroom_mode_ || auth_particles_active_) return;") == std::string::npos) {
+      err =
+          "collision_vfx_unbounded: trigger_collision_vfx[_ex] spawns smokecollision cotton-ball under AUTH_PARTICLES";
+      return false;
+    }
+    if (sm.find("smash_world_.read_texture(raw_rec, wt, nullptr)") == std::string::npos ||
+        sm.find("v.rgba[0] = 72u;") == std::string::npos || wl.find("185u") != std::string::npos) {
+      err = "white_debris_placeholder: smashable debris still flashes untextured white placeholder slabs";
+      return false;
+    }
+    return true;
+  };
+  std::string err;
+  if (!audit(smash_src, life_src, err)) fail_msg("pass_d3_contract", err);
+  // Negative control: dropping auth_particles_active_ guard must fail naming collision_vfx_unbounded.
+  std::string nc_err;
+  const std::string bad_wl = "if (!vfx_atlas_ready_ || showroom_mode_) return;";
+  if (audit(smash_src, bad_wl, nc_err) || nc_err.find("collision_vfx_unbounded") == std::string::npos) {
+    fail_msg("pass_d3_nc", "negative control failed to catch ungated trigger_collision_vfx");
+  }
+}
+
+void test_particle_library_reload_invalidates_def_cache() {
+  auto make_smoke_frame = [](const ShiftParticleEmitterState& em, const ShiftParticleState& pt) -> ShiftFrameDesc {
+    ShiftFrameDesc f{};
+    f.frame_flags = SHIFT_FRAME_FLAG_AUTH_PARTICLES;
+    f.particle_emitters = &em;
+    f.particle_emitter_count = 1u;
+    f.particles = &pt;
+    f.particle_count = 1u;
+    return f;
+  };
+  ShiftParticleEmitterState em{};
+  std::snprintf(em.effect_name, sizeof(em.effect_name), "smoke");
+  em.first_particle = 0u;
+  em.particle_count = 1u;
+  const ShiftParticleState pt{{0.0f, 1.0f, 0.0f}, {0.0f, 0.5f, 0.0f}, 1.0f, 1.0f, 0.25f, 1.0f, 0.0f, 0.0f};
+  const ShiftFrameDesc frame = make_smoke_frame(em, pt);
+  const std::array<float, 3> eye{0.0f, 1.0f, -5.0f};
+  std::vector<world::ParticleSprite> alpha, add;
+  std::vector<std::string> tex;
+  ParticleReconcileDiag diag{};
+
+  // 1. In-place VFS reload (colorado -> uiworkshop -> colorado crash repro).
+  world::ParticleLibrary lib;
+  const uint64_t gen0 = lib.generation();
+  if (gen0 == 0u) fail_msg("reload_gen_nonzero", "ParticleLibrary generation must be non-zero on construction");
+
+  world::ParticleEffectDef old_def{};
+  old_def.name = "smoke";
+  old_def.texture_name = "old_smoke.xds";
+  lib.add_effect(old_def);
+  const uint64_t gen1 = lib.generation();
+  if (gen1 == gen0) fail_msg("reload_gen_add_effect", "add_effect did not bump ParticleLibrary generation");
+
+  reconcile_guest_particles(lib, frame, eye, alpha, add, tex, &diag);
+  if (diag.unresolved_effect_count != 0u || std::find(tex.begin(), tex.end(), "old_smoke.xds") == tex.end()) {
+    fail_msg("reload_initial_smoke", "expected initial old_smoke.xds texture");
+  }
+
+  shift::vfs::VirtualFileSystem empty_vfs;
+  (void)world::load_particle_library_from_vfs(lib, empty_vfs, "uiworkshop", "colorado", nullptr);
+  const uint64_t gen2 = lib.generation();
+  if (gen2 == gen1) fail_msg("reload_gen_vfs_reset", "load_particle_library_from_vfs did not bump generation");
+
+  reconcile_guest_particles(lib, frame, eye, alpha, add, tex, &diag);
+  if (!alpha.empty() || !add.empty() || diag.unresolved_effect_count != 1u) {
+    fail_msg("reload_empty_miss", "expected unresolved smoke after empty VFS reload");
+  }
+
+  (void)world::load_particle_library_from_vfs(lib, empty_vfs, "colorado", "colorado", nullptr);
+  world::ParticleEffectDef new_def{};
+  new_def.name = "smoke";
+  new_def.texture_name = "reloaded_smoke.xds";
+  lib.add_effect(new_def);
+  if (lib.generation() == gen2) fail_msg("reload_gen_second", "second reload did not bump generation");
+
+  reconcile_guest_particles(lib, frame, eye, alpha, add, tex, &diag);
+  if (diag.unresolved_effect_count != 0u || std::find(tex.begin(), tex.end(), "reloaded_smoke.xds") == tex.end()) {
+    fail_msg("reload_after_vfs", "expected reloaded_smoke.xds without stale pointer or negative-cache hit");
+  }
+
+  // 2. Same-address destroy & reconstruct via std::optional in-place reuse.
+  std::optional<world::ParticleLibrary> slot;
+  slot.emplace();
+  const uint64_t gen_a = slot->generation();
+  world::ParticleEffectDef addr_a{};
+  addr_a.name = "smoke";
+  addr_a.texture_name = "addr_a.xds";
+  slot->add_effect(addr_a);
+  reconcile_guest_particles(*slot, frame, eye, alpha, add, tex, &diag);
+  if (std::find(tex.begin(), tex.end(), "addr_a.xds") == tex.end()) {
+    fail_msg("reload_addr_a", "expected addr_a.xds before destroy");
+  }
+  const world::ParticleLibrary* prev_addr = &*slot;
+  slot.reset();
+  slot.emplace();
+  if (&*slot != prev_addr) fail_msg("reload_addr_same", "std::optional did not reuse storage address");
+  if (slot->generation() == gen_a) fail_msg("reload_addr_gen", "reconstructed ParticleLibrary reused generation");
+  world::ParticleEffectDef addr_b{};
+  addr_b.name = "smoke";
+  addr_b.texture_name = "addr_b.xds";
+  slot->add_effect(addr_b);
+  reconcile_guest_particles(*slot, frame, eye, alpha, add, tex, &diag);
+  if (diag.unresolved_effect_count != 0u || std::find(tex.begin(), tex.end(), "addr_b.xds") == tex.end()) {
+    fail_msg("reload_addr_b", "expected addr_b.xds after same-address reconstruct");
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -621,6 +748,8 @@ int main() {
   test_round3_fm3_xml_and_classic_particles();
   test_fm3_car_sphere_smoke_fade();
   test_mounted_fm3_and_fh2_vfs_particles();
+  test_pass_d_auth_particles_collision_and_debris_contract();
+  test_particle_library_reload_invalidates_def_cache();
   if (g_fails > 0) {
     std::fprintf(stderr, "particles_ownership_tests FAILED (%d failures)\n", g_fails);
     return 1;

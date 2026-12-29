@@ -80,7 +80,10 @@ struct CircuitTrackLighting {
   float fog_far = 2500.0f;
   float fog_far_density = 0.0f;
 
-  float bloom_cutoff = 1.0f, bloom_scale = 1.0f;
+  float bloom_cutoff = 1.0f, bloom_scale = 1.0f, tone_map_white_point = 255.0f;
+  float tone_map_dark_white_point = 255.0f, tone_map_black_point = 0.0f, tone_map_dark_black_point = 0.0f;
+  float tone_map_gamma = 1.0f, tone_map_dark_gamma = 1.0f, tone_map_delay = 0.02f;
+  float track_lum_min = 0.0f, track_lum_max = 0.0f, track_cockpit_lum_min = 0.0f, track_cockpit_lum_max = 0.0f;
   float road_specular = 1.0f, road_glossiness = 24.0f;
   std::array<float, 3> crowd_dark_rgb{0.501f, 0.521f, 0.541f};
   std::array<float, 3> crowd_light_rgb{1.5f, 1.5f, 1.5f};

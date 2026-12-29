@@ -40,8 +40,8 @@ void test_far_cascade_stagger() {
   CHECK(sp::should_update_far_for_host(st, true, true, true, 3u, false, 4u));
   // Normal even frame without swap updates Far.
   CHECK(sp::should_update_far_for_host(st, true, true, false, 3u, false, 6u));
-  // Normal odd frame without swap skips Far.
-  CHECK(!sp::should_update_far_for_host(st, true, true, false, 3u, false, 7u));
+  // Normal odd frame without swap also updates Far on desktop (no half-rate Far dynamic stutter).
+  CHECK(sp::should_update_far_for_host(st, true, true, false, 3u, false, 7u));
   // Stream swap on even frame MUST defer Far by exactly 1 frame (never stack onto build_gpu_table).
   CHECK(!sp::should_update_far_for_host(st, true, true, false, 4u, false, 8u));
   CHECK(st.deferred_from_swap);

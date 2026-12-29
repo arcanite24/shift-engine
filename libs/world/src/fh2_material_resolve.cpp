@@ -133,13 +133,21 @@ void refine_fh2_sumo_material(std::string_view norm_eff, std::string_view sub_ma
     refine_sumo_vblnd3(norm_eff, slot_tokens, file_slot_tokens, pixel_constants, track_settings, mm);
   }
 
-  // 3. FH2 Mediterranean coastal water (SEA_ANIM*).
-  if (!mm.is_water && has_sub(norm_eff, "SEA_ANIM")) {
+  // 3. FH2 Mediterranean coastal water (SEA_ANIM_NORM_GRAD_REFL_2/3: s0=cube, s1=normal, s2=NoiseMapSampler->splat).
+  if (has_sub(norm_eff, "SEA_ANIM")) {
     mm.albedo = kNoTexture;
     mm.is_water = 1u;
     mm.blend = Blend::kAlpha;
-    mm.normal_map = file_slot_tokens[1];
-    mm.layer_b = file_slot_tokens[2];
+    if (mm.normal_map == kNoTexture) mm.normal_map = file_slot_tokens[1];
+    if (mm.splat == kNoTexture) mm.splat = file_slot_tokens[2];
+    mm.layer_b = kNoTexture;
+    mm.mat_consts.shader_flags &= ~kWmfWaterNormalB;
+    if (mm.mat_consts.cubemap_tex_record == kNoTexture && file_slot_tokens[0] != kNoTexture) {
+      mm.mat_consts.cubemap_tex_record = file_slot_tokens[0];
+      mm.mat_consts.shader_flags |= kWmfWaterCube;
+    }
+    mm.mat_consts.shader_flags_hi |= kWmfHiSeaAnim;
+    if (has_sub(norm_eff, "_3")) mm.mat_consts.shader_flags_hi |= kWmfHiSeaAnimFoam;
   }
 
   // 4. FH2 foliage effects (H_FOLIAGE*, DIFF_TREEBEND*, TREE_DIFF_*); keep bark/trunks opaque.

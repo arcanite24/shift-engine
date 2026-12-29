@@ -167,11 +167,9 @@ class StationSchedule {
     on_festival_played_ = cb;
     on_festival_played_ctx_ = ctx;
   }
-  // Locks playback to an explicit ordered track list (e.g. Viper intro 2-track drive).
-  // The first track starts from its beginning at `now_clock`; with
-  // `then_normal` the station's own picks resume once the list has played
-  // (CSetRadioPlaylist normalBehaviourAfterListPlayed), else the list loops.
+  // Locks playback to an explicit ordered track list or single track at `position_s`.
   void set_locked_playlist(std::vector<int> track_indices, double now_clock, bool then_normal = false);
+  bool select_track_at(int track_idx, double now_clock, double position_s);
   void clear_locked_playlist();
   bool has_locked_playlist() const { return !locked_tracks_.empty(); }
   // Silent idents (Audio.enable_radio_silent_idents): an ident keeps its
@@ -224,10 +222,10 @@ class Radio {
   bool on() const;
   // D-pad right (+1) or left (-1).
   void press(int dir);
-  // Starts on this station (an index into data().stations), no popup.
-  // Pass `user_change = true` when initiated by a user station-cycle press so
-  // the fast `change_fade` (0.25 s) is used instead of `change_fade_normal`.
+  // Starts on this station (index into data().stations); `user_change` uses fast change_fade.
   void select(int station, bool user_change = false);
+  bool select_track(int station, std::string_view track_key, int track_index, double position_s,
+                    bool user_change = false);
   bool last_change_was_user() const { return last_change_was_user_; }
   int find_station(std::string_view name) const;  // -1 if not found
   std::string selected_name() const;

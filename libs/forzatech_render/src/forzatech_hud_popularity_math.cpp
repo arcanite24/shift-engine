@@ -86,7 +86,8 @@ void detect_skill_transitions(SkillHudEventState& st, const ShiftDrivingHudState
   st.was_active = chain_live;
 
   const bool bank_seq_bump = (hud.pop_bank_seq != 0u && hud.pop_bank_seq != st.last_bank_seq);
-  const bool guest_bank_edge = (hud.skill_banked != 0u && !st.last_guest_banked);
+  const bool guest_bank_edge =
+      !chain_live && hud.pop_bank_seq == 0u && (hud.skill_banked != 0u && !st.last_guest_banked);
   if (bank_seq_bump || guest_bank_edge) {
     st.banked_at_s = now;
     const int32_t fallback_total = int32_t(std::llround(double(std::max(st.live_points, hud.skill_points)) * mult));
@@ -119,7 +120,9 @@ void detect_popularity_transitions(SkillHudEventState& st, const ShiftDrivingHud
   st.last_progress = target_prog;
 
   const bool rank_seq_bump = (hud.pop_rank_up_seq != 0u && hud.pop_rank_up_seq != st.last_rank_up_seq);
-  const bool rank_improved = (st.last_rank > 0 && hud.popularity_rank > 0 && hud.popularity_rank < st.last_rank);
+  const bool rank_improved = !rank_seq_bump && hud.pop_rank_up_seq == 0u && st.last_rank > 0 &&
+                             hud.popularity_rank > 0 && hud.popularity_rank < st.last_rank &&
+                             (st.last_rank - hud.popularity_rank) <= 10;
   if (rank_seq_bump || rank_improved) {
     st.prev_rank = (hud.pop_prev_rank > 0 && hud.pop_prev_rank != hud.popularity_rank)
                        ? hud.pop_prev_rank

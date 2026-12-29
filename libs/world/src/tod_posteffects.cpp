@@ -104,17 +104,31 @@ bool apply_tod_posteffects_xml(std::string_view xml_text, TrackPostConfig& cfg, 
     for (int i = 0; i < 6; ++i) updated |= read_attr_f(attrs, kKeys[i], cfg.hable_day[i]);
   }
 
+  auto read_exp_attrs = [&](std::string_view tag, float keys[4], float ev[4]) -> bool {
+    std::string_view ea;
+    if (!find_tag_attrs(xml_text, low_pe, tag, ea)) return false;
+    bool hit = false;
+    hit |= read_attr_f(ea, "key_extradark", keys[0]);
+    hit |= read_attr_f(ea, "key_dark", keys[1]);
+    hit |= read_attr_f(ea, "key_light", keys[2]);
+    hit |= read_attr_f(ea, "key_extralight", keys[3]);
+    hit |= read_attr_f(ea, "exp_extradark", ev[0]);
+    hit |= read_attr_f(ea, "exp_dark", ev[1]);
+    hit |= read_attr_f(ea, "exp_light", ev[2]);
+    hit |= read_attr_f(ea, "exp_extralight", ev[3]);
+    return hit;
+  };
   const bool ts_has_adapt = has_xml_tag(low_ts, "tonemapadaptiveexposure");
   const bool zero_adapt = (cfg.exterior_keys[3] <= 0.0f && cfg.exterior_ev[0] == 0.0f && cfg.exterior_ev[1] == 0.0f);
-  if ((!ts_has_adapt || zero_adapt) && find_tag_attrs(xml_text, low_pe, "toneadaptiveexposure", attrs)) {
-    updated |= read_attr_f(attrs, "key_extradark", cfg.exterior_keys[0]);
-    updated |= read_attr_f(attrs, "key_dark", cfg.exterior_keys[1]);
-    updated |= read_attr_f(attrs, "key_light", cfg.exterior_keys[2]);
-    updated |= read_attr_f(attrs, "key_extralight", cfg.exterior_keys[3]);
-    updated |= read_attr_f(attrs, "exp_extradark", cfg.exterior_ev[0]);
-    updated |= read_attr_f(attrs, "exp_dark", cfg.exterior_ev[1]);
-    updated |= read_attr_f(attrs, "exp_light", cfg.exterior_ev[2]);
-    updated |= read_attr_f(attrs, "exp_extralight", cfg.exterior_ev[3]);
+  if (!ts_has_adapt || zero_adapt)
+    updated |= read_exp_attrs("toneadaptiveexposure", cfg.exterior_keys, cfg.exterior_ev);
+  if (!cfg.has_bumper_exposure && read_exp_attrs("tonemaphighbumperexposure", cfg.bumper_keys, cfg.bumper_ev)) {
+    cfg.has_bumper_exposure = true;
+    updated = true;
+  }
+  if (!cfg.has_hood_exposure && read_exp_attrs("tonemaphoodexposure", cfg.hood_keys, cfg.hood_ev)) {
+    cfg.has_hood_exposure = true;
+    updated = true;
   }
 
   const bool ts_has_bloom = has_xml_tag(low_ts, "bloom");
@@ -136,6 +150,11 @@ bool apply_tod_posteffects_xml(std::string_view xml_text, TrackPostConfig& cfg, 
   if (!has_xml_tag(low_ts, "cameraexposurerange") && find_tag_attrs(xml_text, low_pe, "cameraexposurerange", attrs)) {
     updated |= read_attr_f(attrs, "minval", cfg.exposure_min);
     updated |= read_attr_f(attrs, "maxval", cfg.exposure_max);
+  }
+  // Retail FH2 Anthem/Ribbon_00/TimeOfDay.xml carries <motionBlur motionBlurAmount="0.500000"/>
+  // while TrackSettings.xml zeroes motionBlurAmount to 0.0; preserve any explicit non-zero value.
+  if (cfg.motion_blur_amount <= 0.0f && find_tag_attrs(xml_text, low_pe, "motionblur", attrs)) {
+    updated |= read_attr_f(attrs, "motionbluramount", cfg.motion_blur_amount);
   }
   return updated;
 }

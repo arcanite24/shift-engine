@@ -14,6 +14,7 @@
 #include "fh1data/bytes.h"
 #include "fm3_material_resolve.h"
 #include "fm4_material_resolve.h"
+#include "pgeo_anim_bridge.h"
 #include "shift/core/string_utils.h"
 #include "shift/vfs/archive_extent_cache.h"
 #include "world/collision_residency.h"
@@ -543,8 +544,8 @@ uint32_t classify_material_flags(std::string_view effect_name, std::string_view 
       has_tok("PAVEMENT") || has_tok("TRACK_SURFACE") || has_tok("CURB") || has_tok("KERB") || has_tok("SIDEWALK") ||
       has_tok("STREET"))
     flags |= kMatRoad;
-  const bool is_water_shader =
-      has_tok("SEA_ANIM") || has_tok("LAKE_ANIM") || has_tok("H_WATER") || has_tok("WATER_SURF");
+  const bool is_water_shader = has_tok("SEA_ANIM") || has_tok("LAKE_ANIM") || has_tok("OCEAN_ANIM") ||
+                               has_tok("H_WATER") || has_tok("WATER_SURF");
   const bool is_explicit_water =
       is_water_shader ||
       (effect_name.empty() && ((flags & kMatRoad) == 0u) && !has_tok("TERR") && !has_tok("WALL") &&
@@ -1003,7 +1004,8 @@ void append_rmb_visual_batches(const fh1::RenderModel& rmb, std::span<const uint
         if (pt.is_atlas_sub && pt.base_index < pvs_table->textures.size()) {
           const auto& bp = pvs_table->textures[pt.base_index];
           const bool fb = fm4 || (bp.type != fh1::kPvsTextureNone && bp.type != fh1::kPvsTexturePlaceholder);
-          if (try_bind_slot_id(sl, bp.id, fb) || try_bundle(sl, pt.base_index, bp.id)) {
+          if ((!fm4 && try_bundle(sl, pt.base_index, 0u)) || try_bind_slot_id(sl, bp.id, fb) ||
+              try_bundle(sl, pt.base_index, bp.id)) {
             slot_atlas_uv[sl] = pt.uv_rect;
             return true;
           }
@@ -1018,10 +1020,6 @@ void append_rmb_visual_batches(const fh1::RenderModel& rmb, std::span<const uint
         if (model_tex_list && pvs_table) {
           for (size_t sl = 0; sl < nslots; ++sl) {
             const int32_t sv = mat->slots[sl];
-            if (sv == -1 && sl == 7u && placement && placement->lightmap_tex_idx > 0u) {
-              (void)try_bind_slot_pvs_record(7u, placement->lightmap_tex_idx);
-              continue;
-            }
             if (sv < 0 || size_t(sv) >= model_tex_list->size()) continue;
             const uint32_t rec = (*model_tex_list)[size_t(sv)];
             if (rec >= pvs_table->textures.size()) continue;
@@ -1033,8 +1031,10 @@ void append_rmb_visual_batches(const fh1::RenderModel& rmb, std::span<const uint
             }
             (void)try_bind_slot_pvs_record(sl, rec);
           }
+          if (is_placeholder_sub) continue;
+          if (placement && placement->lightmap_tex_idx > 0u && (nslots <= 7u || mat->slots[7] == -1))
+            (void)try_bind_slot_pvs_record(7u, placement->lightmap_tex_idx);
         }
-        if (is_placeholder_sub) continue;
 
         // Priority 2: Direct index into PVS texture table (when model_tex_list yielded no bindings).
         if (!any_slot_bound && !model_tex_list && pvs_table && !pvs_table->textures.empty()) {
@@ -1211,10 +1211,7 @@ void append_rmb_visual_batches(const fh1::RenderModel& rmb, std::span<const uint
       const int uv1_slot =
           resolve_fm3_uv1_slot(norm_eff, mm.mat_consts.shader_flags, lightmap_slot, layout.texcoord[1],
                                layout.texcoord[2], layout.last_texcoord(), mm.mat_consts.shader_flags_hi);
-      const int uv1_atlas_sl =
-          ((mm.mat_consts.shader_flags_hi & (kWmfHiSumoLayerBUv1 | kWmfHiSumoLayerCUv1 | kWmfHiSumoModUv1)) != 0u)
-              ? -1
-              : int(uv1_sl);
+      const int uv1_atlas_sl = resolve_fm3_uv1_atlas_slot(mm.mat_consts.shader_flags_hi, int(uv1_sl));
 
       constexpr uint32_t kUnmapped = std::numeric_limits<uint32_t>::max();
       std::vector<uint32_t> remap(obj.vertex_count, kUnmapped);
@@ -1261,7 +1258,7 @@ void append_rmb_visual_batches(const fh1::RenderModel& rmb, std::span<const uint
         };
         v.uv0 = use_world_road_uv ? std::array<float, 2>{p[0] * 1.25f, p[2] * 1.25f} : decode_uv(0, int(alb_sl));
         if (use_world_road_uv) {
-          const int r_uv1 = ((mm.mat_consts.shader_flags & kWmfFm3Shldr4ClrMask) != 0u) ? 0 : layout.last_texcoord();
+          const int r_uv1 = resolve_fm3_world_road_uv1_slot(mm.mat_consts, layout.last_texcoord());
           v.uv1 = decode_uv(r_uv1, int(uv1_sl));
         } else if (resolved.splat_uv >= 0) {
           const int tc_idx =
@@ -1789,7 +1786,7 @@ bool parse_track_settings_xml(std::string_view xml, CircuitTrackLighting& out) {
   if (find_xml_element_ci(clean, "Performance", body, inner)) {
     any |= xml_attr_bool_ci(body, {"DynamicCubemap"}, out.dynamic_cubemap);
   }
-
+  any |= parse_fm3_tonemap_xml(clean, out);
   out.parsed = any;
   return any;
 }
@@ -2425,12 +2422,11 @@ bool OpenWorldBackend::stream_visual_batches_into(
   }
 
   if (manifest_.is_showroom) {
-    if (out_batches.empty() && !rmb_members_.empty()) {
-      for (const auto& m : rmb_members_) {
-        if (loaded_world_chunks >= kMaxWorldChunks || total_tris >= kMaxVisualTris) break;
-        (void)emit_rmb(m, nullptr, false, false);
-      }
-    }
+    if (bin_zip_) publish_showroom_pgeo_extras_from_zip(*bin_zip_, focus_x, focus_z);
+    if (out_batches.empty() && !rmb_members_.empty())
+      for (const auto& m : rmb_members_)
+        if (loaded_world_chunks < kMaxWorldChunks && total_tris < kMaxVisualTris)
+          (void)emit_rmb(m, nullptr, false, false);
   } else {
     if (loaded_world_chunks < 8u && hex_grid_.empty() && !rmb_members_.empty()) {
       const size_t total = rmb_members_.size();
@@ -2782,8 +2778,11 @@ bool CircuitTrackBackend::open_from_vfs(const shift::vfs::VirtualFileSystem& vfs
           append_rmb_visual_batches(rmb, bytes, m, /*negate_z=*/false, manifest_.is_showroom, &pl, &pvs_table_,
                                     &fallback_pvs_tex_ids_, zip_tex_map_, bsrc, visual_batches_, bounds_,
                                     total_visual_tris, inst.is_world_origin ? 0u : max_circuit_tris, &lighting_);
-          for (size_t bi = batch_start; bi < visual_batches_.size(); ++bi)
-            visual_batches_[bi].world_oid = uint32_t(inst_idx);
+          for (size_t bi = batch_start; bi < visual_batches_.size(); ++bi) {
+            auto& b = visual_batches_[bi];
+            b.world_oid = uint32_t(inst_idx);
+            if (inst.is_world_origin) b.material_flags &= ~kMatProp, b.has_placement_origin = false;
+          }
           if (!inst.is_world_origin) ++placed_emitted;
           if (inst.is_world_origin && !added_scenery) {
             append_rmb_triangles(rmb, /*negate_z=*/true, scenery_, bounds_);

@@ -1,10 +1,20 @@
+#include "render/headlight_shadow_gpu.h"
 #include "render/world_cubemap_upload.h"
 #include "render/world_material_ssbo.h"
 #include "showroom.h"
 
+#include <cmath>
 #include <cstring>
+#include <mutex>
+#include <unordered_map>
 
 namespace carview {
+namespace {
+
+std::mutex g_world_mat_gen_mutex;
+std::unordered_map<const Showroom*, uint64_t> g_world_mat_synced_gen;
+
+}  // namespace
 
 bool Showroom::init_world_materials_gpu(std::string& error) {
   world_mat_table_ = std::make_unique<WorldMaterialTable>();
@@ -15,10 +25,16 @@ bool Showroom::init_world_materials_gpu(std::string& error) {
     return false;
   }
   sync_world_materials_ssbo();
+  if (!HeadlightShadowGpu::init(*this, error)) return false;
   return true;
 }
 
 void Showroom::destroy_world_materials_gpu() {
+  HeadlightShadowGpu::destroy(*this);
+  {
+    std::lock_guard<std::mutex> lock(g_world_mat_gen_mutex);
+    g_world_mat_synced_gen.erase(this);
+  }
   destroy_dyn_buffer(world_mat_buf_);
   if (world_cubemaps_) world_cubemaps_->destroy(r_.device_, r_.allocator_);
   world_cubemaps_.reset();
@@ -60,6 +76,29 @@ bool Showroom::upload_world_cubemap_if_needed(const WorldTextureData& t, VkComma
 
 void Showroom::sync_world_materials_ssbo() {
   if (guest_ || !world_mat_table_ || !world_mat_buf_.ready()) return;
+  bool need_intern = false;
+  {
+    std::lock_guard<std::mutex> lock(g_world_mat_gen_mutex);
+    auto it = g_world_mat_synced_gen.find(this);
+    if (it == g_world_mat_synced_gen.end() || it->second != world_generation_) {
+      g_world_mat_synced_gen[this] = world_generation_;
+      need_intern = true;
+    }
+  }
+  if (need_intern) {
+    auto pack_draw_mat = [&](std::vector<WorldGeometry::Draw>& draws) {
+      for (auto& d : draws) {
+        if (d.mat_id == 0u) d.mat_id = intern_world_material(d.mat_consts, d.cubemap, 1.40f, 0.05f);
+        if (d.mat_id != 0u) {
+          const uint32_t p0 = (uint32_t(d.blend) & 3u) | (d.decal ? 4u : 0u) | ((d.mat_id & 0xFFFu) << 3u);
+          d.push.params[0] = float(p0);
+          if ((d.flags_u32 & 32768u) != 0u) std::memcpy(&d.push.tint[3], &d.mat_id, sizeof(uint32_t));
+        }
+      }
+    };
+    pack_draw_mat(world_draws_);
+    if (fading_on_) pack_draw_mat(fading_.draws);
+  }
   const auto& entries = world_mat_table_->entries();
   if (entries.empty()) return;
   const VkDeviceSize bytes = VkDeviceSize(entries.size()) * sizeof(WorldMaterialGpu);
@@ -86,7 +125,13 @@ void Showroom::write_world_mat_bindings(VkDescriptorSet dst, VkImageView fallbac
   } else {
     for (auto& ci : cube_infos) ci = {sampler_, fb, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
   }
-  VkWriteDescriptorSet w[2]{};
+  VkSampler hl_samp = r_.shadow_sampler_ ? r_.shadow_sampler_ : sampler_;
+  VkImageView hl_view = r_.depth_resolved_view();
+  if (!HeadlightShadowGpu::descriptor_for(this, hl_samp, hl_view)) {
+    HeadlightShadowGpu::descriptor_for_renderer(&r_, hl_samp, hl_view);
+  }
+  VkDescriptorImageInfo hl_info{hl_samp, hl_view, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
+  VkWriteDescriptorSet w[3]{};
   w[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
   w[0].dstSet = dst;
   w[0].dstBinding = 12u;
@@ -99,12 +144,18 @@ void Showroom::write_world_mat_bindings(VkDescriptorSet dst, VkImageView fallbac
   w[1].descriptorCount = WorldMaterialTable::kMaxWorldCubemaps;
   w[1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
   w[1].pImageInfo = cube_infos.data();
-  vkUpdateDescriptorSets(r_.device_, 2u, w, 0u, nullptr);
+  w[2] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+  w[2].dstSet = dst;
+  w[2].dstBinding = 14u;
+  w[2].descriptorCount = 1u;
+  w[2].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+  w[2].pImageInfo = &hl_info;
+  vkUpdateDescriptorSets(r_.device_, hl_view ? 3u : 2u, w, 0u, nullptr);
 }
 
 void Showroom::refresh_world_cubemap_descriptors() {
   if (!r_.device_ || !sampler_ || !world_cubemaps_) return;
-  const VkImageView fb = (dyn_env_ready_ && dyn_env_.view) ? dyn_env_.view : environment_.view;
+  const VkImageView fb = (dyn_env_bound_ && dyn_env_.view) ? dyn_env_.view : environment_.view;
   std::array<VkDescriptorImageInfo, WorldMaterialTable::kMaxWorldCubemaps> cube_infos{};
   world_cubemaps_->fill_image_infos(sampler_, fb, cube_infos);
   auto upd = [&](VkDescriptorSet ds) {

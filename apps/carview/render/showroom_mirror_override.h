@@ -94,19 +94,51 @@ inline void store_guest_mirror_vp(bool enabled, const float mirror_vp[16], const
   out_valid = true;
 }
 
+// Determinant of the directional 3x3 submatrix (clip rows X, Y, W x world cols X, Y, Z) of a
+// column-major view-projection matrix. Its sign is invariant to eye position, look direction,
+// FOV, aspect, and Z range, and uniquely determines screen-space triangle winding handedness.
+inline double clip_proj_dir_det_d(const double m[16]) {
+  const double a00 = m[0], a01 = m[4], a02 = m[8];
+  const double a10 = m[1], a11 = m[5], a12 = m[9];
+  const double a20 = m[3], a21 = m[7], a22 = m[11];
+  return a00 * (a11 * a22 - a12 * a21) - a01 * (a10 * a22 - a12 * a20) + a02 * (a10 * a21 - a11 * a20);
+}
+
+inline double clip_proj_dir_det_f(const float m[16]) {
+  double d[16];
+  for (int i = 0; i < 16; ++i) d[i] = double(m[i]);
+  return clip_proj_dir_det_d(d);
+}
+
 inline void update_showroom_mirror_from_world(const Showroom* owner, bool enabled, bool has_guest_vp,
                                               const float guest_vp[16], const std::array<float, 3>& guest_eye,
-                                              const double m_d[16], const double m_inv_d[16]) {
+                                              const double m_d[16], const double m_inv_d[16],
+                                              const double main_vp_d[16] = nullptr) {
   if (!owner || !enabled || !has_guest_vp) {
     clear_showroom_mirror_override(owner);
     return;
+  }
+  // Mirror glass shading (`eval_car_mirror_shading` in car_cockpit_family.glsl) performs the
+  // horizontal reflection (`1.0 - u_loc`) when sampling `mirror_map`, and `env_world_opaque_`
+  // uses back-face culling compiled for the main camera's clip-space winding handedness.
+  // If a host passes a pre-reflected / inverted-handedness rear VP (`det(mir) * det(main) < 0`,
+  // e.g. negating forward without negating right), negate clip X (row 0) so the offscreen mirror
+  // RTT renders front-facing road/track geometry un-culled and maps left/right bands accurately.
+  bool flip_clip_x = false;
+  if (main_vp_d) {
+    const double det_main = clip_proj_dir_det_d(main_vp_d);
+    const double det_mir = clip_proj_dir_det_f(guest_vp);
+    if (std::isfinite(det_main) && std::isfinite(det_mir) && std::fabs(det_main) > 1e-9 && std::fabs(det_mir) > 1e-9 &&
+        (det_main * det_mir) < 0.0) {
+      flip_clip_x = true;
+    }
   }
   float vp_model[16]{};
   for (int c = 0; c < 4; ++c) {
     for (int r = 0; r < 4; ++r) {
       double s = 0.0;
       for (int k = 0; k < 4; ++k) s += double(guest_vp[k * 4 + r]) * m_d[c * 4 + k];
-      vp_model[c * 4 + r] = float(s);
+      vp_model[c * 4 + r] = float((flip_clip_x && r == 0) ? -s : s);
     }
   }
   const std::array<float, 3> eye_model{

@@ -51,7 +51,7 @@ constexpr uint32_t kWmfFm3Shldr4ClrMask =
 constexpr uint32_t kWmfFm3BarrOvrly =
     1u << 30;  // FM3 BARR_*_OVRLY*: albedo = Diffuse (s1) * Skid_Texture (s0 @ v_uv1 * c0.xy)
 constexpr uint32_t kWmfTreeNoAnimShadow =
-    1u << 31;  // FH2 TREE_*_NOANIM: 2-vector vertex constants + ShadowMaskSamp (s13) shadow receive
+    1u << 31;  // Retired: FH2 TREE_*_NOANIM s13 ShadowMaskSamp is deferred headlights, not CSM sun shadow
 
 // High-word shader feature flags carried in WorldMaterialConstants::shader_flags_hi -> WorldMaterialGpu::meta.z.
 constexpr uint32_t kWmfHiFm4HdriLogLuv = 1u << 0;    // FM4 HS_SKY_DIFF_HDRI_1: LogLuv HDRI sky decode
@@ -63,6 +63,28 @@ constexpr uint32_t kWmfHiSumoModulate2x = 1u << 5;        // FH2 H_VBLND3_*_MOD*
 constexpr uint32_t kWmfHiSumoLayerBUv1 = 1u << 6;         // FH2 H_VBLND3_122_*: Blend_B samples TEXCOORD1 * c0.zw
 constexpr uint32_t kWmfHiSumoLayerCUv1 = 1u << 7;         // FH2 H_VBLND3_112/122_*: Blend_C samples TEXCOORD1 * c1.xy
 constexpr uint32_t kWmfHiSumoModUv1 = 1u << 8;            // FH2 H_VBLND3_122_*_MOD*: Modulate samples TEXCOORD1 * c2.xy
+constexpr uint32_t kWmfHiFm3RoadOpac = 1u << 9;     // FM3 RDDET/RDLINE_*_OPAC*: alpha = Diffuse.a (Z-ro + decal bias)
+constexpr uint32_t kWmfHiFm3RdlineBlnd = 1u << 10;  // FM3 RDLINE_BLND_DIFF_OPAC_2: mix(c0.rgb, s0.rgb, s1.r) * c1.z
+constexpr uint32_t kWmfHiSeaAnim = 1u << 11;        // FH2 SEA_ANIM_NORM_GRAD_REFL_2/3: s2=NoiseMapSampler, world-XZ UVs
+constexpr uint32_t kWmfHiSeaAnimFoam = 1u << 12;   // FH2 SEA_ANIM_NORM_GRAD_REFL_3: noise.y whitecap foam + depth alpha
+constexpr uint32_t kWmfHiFm3RdedgLow3 = 1u << 13;  // FM3 RDEDG_BLND_DIFF_SPEC_LOW_3: mix(A+c0, B*c2, Blend_Value.r)
+constexpr uint32_t kWmfHiFm3ShldrDiffSpec1 = 1u << 14;  // FM3 SHLDR_DIFF_SPEC_1: s0.rgb * c0.z (TC0 * c0.xy)
+constexpr uint32_t kWmfHiFm3RdedgBump4 =
+    1u << 15;  // FM3 UI_/RDEDG_BLND_DIFF_SPEC_BUMP_4: s0=Road, s1=Skids, s2=Shoulder, s3=BumpBlend
+constexpr uint32_t kWmfHiFm3ShldrVclrMix3 =
+    1u << 16;  // FM3 SHLDR_BLND_SPEC_VCLR_MIX_3: rotated Blend_A/A1 + COLOR0 + Blend_B*c2 by s2.b/.r
+constexpr uint32_t kWmfHiFm3BarrWrapSun =
+    1u << 17;  // FM3 UI_BARR_SHAD_DIFF_SPEC_NORM_*NOLM_2: sunColor * (sat(N.L+0.25) + sat(-N.L+0.25))
+constexpr uint32_t kWmfHiFm3RoadOvly2 =
+    1u << 18;  // FM3 ROAD_DIFF_SPEC_OVLY_* / SHLDR_DIFF_SPEC_OVLY_VENDOR_2: Photoshop Overlay(s0, s1)
+constexpr uint32_t kWmfHiFm3RdedgOvly3 =
+    1u << 19;  // FM3 RDEDG_OVLY_BLND_DIFF_SPEC_3: mix(Blend_A, Blend_B, s2.a) overlaid with s2.rgb
+constexpr uint32_t kWmfHiFm3OceanAnim =
+    1u << 20;  // FM3 OCEAN_ANIM_NORM_REFL_5: s0=CubeMap, s1=NormalMapA, pc[0..2], vc360_7/8, V2Lightmap + opaque alpha
+constexpr uint32_t kWmfHiFh2TreeTrunkNoShadow =
+    1u << 21;  // FH2 DIFF_TREEBEND_1_NOANIM: compact 2-pc/2-vc trunks; s13 is deferred headlights (no CSM shadow)
+constexpr uint32_t kWmfHiReflEmissive =
+    1u << 22;  // FH1 H_DIFF_SPEC_REFL_EMISSIVE_AO_4*: SpecularMap.g window glow (never on plain REFL_AO_4)
 
 // Discrete shader effect family ID carried in WorldMaterialConstants::effect_family_id -> WorldMaterialGpu::meta.w.
 enum class WorldEffectFamilyId : uint32_t {

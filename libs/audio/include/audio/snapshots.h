@@ -289,6 +289,12 @@ struct MasterDspConfig {
   float saturator_gain = 1.0f;
   float backfire_reverb_wet_send_mb = -60.0f;  // AudioEngineConfig.xml backfireReverbWetSendOverride (mB)
   int max_exhaust_r = -1;                      // AudioEngineConfig.xml maxExhaustR (-1 = unset, 0 = disabled in FH1)
+  int max_tire = 4;                            // AudioEngineConfig.xml maxTire (FM3=2, FH1/FH2=4)
+  float rolloff_vol_pct1 = 0.35f;              // customRolloffVolumePercentage1 (FM3=0.60, FH1/FH2=0.35)
+  float rolloff_vol_pct2 = 0.10f;              // customRolloffVolumePercentage2 (FM3=0.35, FH1/FH2=0.10)
+  float rolloff_vol_pct3 = 0.05f;              // customRolloffVolumePercentage3 (FM3=0.25, FH1/FH2=0.05)
+  float listener_rolloff_scalar_focus = 1.0f;  // listenerRolloffScalarFocusCar (FM3=0.45, FH1/FH2=1.0)
+  float listener_rolloff_scalar_non_focus = 1.0f;  // listenerRolloffScalarNonFocusCar (FM3=0.45, FH1/FH2=1.0)
 
   float backfire_reverb_wet_send_linear() const;
   bool parse(std::string_view xml, std::string* error = nullptr);

@@ -2,6 +2,7 @@
 #include "borrowed_renderer.h"
 
 #include "borrowed_gpu_timing.h"
+#include "render/ui4_ff_executor.h"
 #include "renderer_internal.h"
 
 #include <algorithm>
@@ -9,6 +10,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <thread>
 #include <vector>
 
@@ -86,22 +88,30 @@ void BorrowedVulkanBridge::apply_quality_preset(modern::GraphicsSettings& g, uin
                                                 uint32_t /*msaa*/) {
   g = modern::GraphicsSettings{};
   g.scale = 0, g.aa = modern::AaMode::kOff, g.frame_gen = modern::FrameGen::kOff, g.hdr = false;
-  g.texture_cap = modern::TextureCap::kFull, g.velocity_blur = modern::VelocityBlur::kOff;
+  g.texture_cap = modern::TextureCap::kFull;
+  g.nextgen = modern::default_retail_nextgen();
 #ifdef __ANDROID__
   constexpr bool kMobile = true;
 #else
   constexpr bool kMobile = false;
 #endif
-  g.vrs = kMobile ? (preset != SHIFT_RENDER_QUALITY_ULTRA)
-                  : (preset != SHIFT_RENDER_QUALITY_RETAIL && preset != SHIFT_RENDER_QUALITY_ULTRA);
+  const bool is_ultra = (preset == SHIFT_RENDER_QUALITY_ULTRA || preset == SHIFT_RENDER_QUALITY_NEXTGEN);
+  g.velocity_blur = (preset == SHIFT_RENDER_QUALITY_RETAIL) ? modern::VelocityBlur::kRetail
+                    : (preset == SHIFT_RENDER_QUALITY_HIGH)
+                        ? (kMobile ? modern::VelocityBlur::kOff : modern::VelocityBlur::kLow)
+                    : is_ultra ? (kMobile ? modern::VelocityBlur::kRetail : modern::VelocityBlur::kHigh)
+                               : modern::VelocityBlur::kOff;
+  g.vrs = kMobile ? (!is_ultra) : (preset != SHIFT_RENDER_QUALITY_RETAIL && !is_ultra);
   if (preset == SHIFT_RENDER_QUALITY_LOW || preset == SHIFT_RENDER_QUALITY_RETAIL) {
     g.ssao = modern::SsaoQuality::kOff, g.contact_shadows = modern::ContactShadows::kOff;
     g.ssr = modern::SsrQuality::kOff, g.volumetric_fog = modern::VolumetricFog::kOff;
+    g.shadow_pcss = modern::ShadowPcss::kOff, g.hex_tiling = false;
     g.tonemapper = modern::Tonemapper::kHable;
   } else if (preset == SHIFT_RENDER_QUALITY_MEDIUM) {
     g.ssao = kMobile ? modern::SsaoQuality::kOff : modern::SsaoQuality::kLow;
-    g.contact_shadows = modern::ContactShadows::kOff;
-    g.ssr = modern::SsrQuality::kOff, g.volumetric_fog = modern::VolumetricFog::kOff;
+    g.contact_shadows = kMobile ? modern::ContactShadows::kOff : modern::ContactShadows::kLow;
+    g.shadow_pcss = kMobile ? modern::ShadowPcss::kOff : modern::ShadowPcss::kLow;
+    g.ssr = modern::SsrQuality::kOff, g.volumetric_fog = modern::VolumetricFog::kOff, g.hex_tiling = false;
   } else if (kMobile) {
     // Keep SSR off across mobile presets so B10G11R11_UFLOAT_PACK32 HDR stays active (half GMEM
     // bandwidth and zero full-scene pipeline recompilations when switching quality presets).
@@ -111,13 +121,17 @@ void BorrowedVulkanBridge::apply_quality_preset(modern::GraphicsSettings& g, uin
         (preset == SHIFT_RENDER_QUALITY_HIGH) ? modern::ContactShadows::kOff : modern::ContactShadows::kLow;
     g.volumetric_fog =
         (preset == SHIFT_RENDER_QUALITY_HIGH) ? modern::VolumetricFog::kOff : modern::VolumetricFog::kQuarter;
+  } else if (is_ultra) {
+    // Align Desktop Ultra & Next-Gen with modern_settings.cpp SOTA Ultra preset.
+    g.ssao = modern::SsaoQuality::kUltra, g.contact_shadows = modern::ContactShadows::kUltra;
+    g.hex_tiling = true, g.shadow_pcss = modern::ShadowPcss::kUltra;
+    g.ssr = modern::SsrQuality::kFull, g.volumetric_fog = modern::VolumetricFog::kHalf;
   } else {
-    g.ssao = modern::SsaoQuality::kHigh, g.ssr = modern::SsrQuality::kHalf;
-    g.contact_shadows =
-        (preset == SHIFT_RENDER_QUALITY_HIGH) ? modern::ContactShadows::kLow : modern::ContactShadows::kHigh;
-    g.volumetric_fog = modern::VolumetricFog::kQuarter;
+    g.ssao = modern::SsaoQuality::kHigh, g.contact_shadows = modern::ContactShadows::kHigh;
+    g.hex_tiling = true, g.shadow_pcss = modern::ShadowPcss::kHigh;
+    g.ssr = modern::SsrQuality::kHalf, g.volumetric_fog = modern::VolumetricFog::kQuarter;
   }
-  if (preset == SHIFT_RENDER_QUALITY_ULTRA || (preset == SHIFT_RENDER_QUALITY_RETAIL && !kMobile)) {
+  if (is_ultra || (preset == SHIFT_RENDER_QUALITY_RETAIL && !kMobile)) {
     g.anisotropy = 16.0f, g.model_lod = g.draw_distance = modern::LodQuality::kUltra, g.car_detail = g.max_lod = true;
   } else if (preset == SHIFT_RENDER_QUALITY_HIGH) {
     g.anisotropy = kMobile ? 8.0f : 16.0f, g.model_lod = g.draw_distance = modern::LodQuality::kHigh;
@@ -127,6 +141,9 @@ void BorrowedVulkanBridge::apply_quality_preset(modern::GraphicsSettings& g, uin
     g.anisotropy = (med && !kMobile) ? 8.0f : 4.0f;
     g.model_lod = g.draw_distance = med ? modern::LodQuality::kMedium : modern::LodQuality::kLow;
     g.car_detail = g.max_lod = false;
+  }
+  if (preset == SHIFT_RENDER_QUALITY_NEXTGEN) {
+    g.nextgen = modern::default_full_nextgen(kMobile);
   }
   g.rt_mode = (rt_mode == SHIFT_RENDER_RT_HYBRID)      ? rt::RtMode::kHybrid
               : (rt_mode == SHIFT_RENDER_RT_PATHTRACE) ? rt::RtMode::kPathTraced
@@ -293,7 +310,7 @@ bool BorrowedVulkanBridge::prewarm_targets_ex(Renderer& r, uint32_t width, uint3
   // motion blur mid-gameplay never triggers targets_dirty_ + wait_idle() reallocation hitches.
   const auto saved_vb = r.graphics_.velocity_blur;
   const bool saved_mb = r.options_.post.motion_blur;
-  if (saved_vb == modern::VelocityBlur::kOff) {
+  if (saved_vb == modern::VelocityBlur::kOff || saved_vb == modern::VelocityBlur::kRetail) {
     r.graphics_.velocity_blur = modern::VelocityBlur::kLow;
     r.targets_dirty_ = true;
   }
@@ -317,6 +334,10 @@ void BorrowedVulkanBridge::reset_auto_exposure(Renderer& r) {
 
 void BorrowedVulkanBridge::bind_render_thread(Renderer& r) {
   r.render_thread_ = std::this_thread::get_id();
+}
+
+uint64_t BorrowedVulkanBridge::shadow_view_handle(const Renderer& r) {
+  return reinterpret_cast<uint64_t>(r.shadow_map_.view);
 }
 
 void BorrowedVulkanBridge::reset_motion_history(Renderer& r) {
@@ -352,22 +373,30 @@ void BorrowedVulkanBridge::sync_stepped_motion_history(Renderer& r, bool stepped
   }
 }
 
+void BorrowedVulkanBridge::sync_motion_targets(Renderer& r, bool want_motion_vectors, bool hud_only_diff) {
+  const bool want_sota_tiles = r.graphics_.velocity_blur == modern::VelocityBlur::kLow ||
+                               r.graphics_.velocity_blur == modern::VelocityBlur::kHigh;
+  const bool need_mv =
+      !hud_only_diff &&
+      (want_motion_vectors || (r.options_.post.motion_blur && r.graphics_.velocity_blur != modern::VelocityBlur::kOff));
+  if (want_motion_vectors && !hud_only_diff && r.graphics_.velocity_blur == modern::VelocityBlur::kOff) {
+    r.graphics_.velocity_blur = modern::VelocityBlur::kLow;
+    if (!r.motion_vec_.view) r.targets_dirty_ = true;
+  } else if (!need_mv && r.graphics_.velocity_blur == modern::VelocityBlur::kLow && !r.options_.post.motion_blur) {
+    r.graphics_.velocity_blur = modern::VelocityBlur::kOff;
+  } else if (need_mv &&
+             (!r.motion_vec_.view || (r.options_.post.motion_blur && want_sota_tiles && !r.mblur_neighbor_.view))) {
+    r.targets_dirty_ = true;
+  }
+}
+
 bool BorrowedVulkanBridge::record_borrowed_frame(Renderer& r, LumReadbackState& lum,
                                                  const ShiftRenderTargetDesc& target, const FrameConstants& fc,
                                                  bool want_motion_vectors, bool hud_only_diff,
                                                  ShiftRenderFrameOutput& out, std::string& error) {
   r.render_thread_ = std::this_thread::get_id();
   const VkFormat fmt = target.color_format ? static_cast<VkFormat>(target.color_format) : r.color_format_;
-  const bool need_mv = !hud_only_diff && (want_motion_vectors || r.options_.post.motion_blur);
-  if (need_mv && r.graphics_.velocity_blur == modern::VelocityBlur::kOff) {
-    r.graphics_.velocity_blur = modern::VelocityBlur::kLow;
-    if (want_motion_vectors && !r.options_.post.motion_blur) r.options_.post.motion_blur = false;
-    if (!r.motion_vec_.view || (r.options_.post.motion_blur && !r.mblur_neighbor_.view)) r.targets_dirty_ = true;
-  } else if (!need_mv && r.graphics_.velocity_blur == modern::VelocityBlur::kLow) {
-    r.graphics_.velocity_blur = modern::VelocityBlur::kOff;
-  } else if (need_mv && r.options_.post.motion_blur && !r.mblur_neighbor_.view) {
-    r.targets_dirty_ = true;
-  }
+  sync_motion_targets(r, want_motion_vectors, hud_only_diff);
   if (!ensure_target_format_and_size(r, target.width, target.height, fmt, error)) return false;
 
   r.slot_ = static_cast<uint32_t>(r.frames_submitted_ % r.frames_in_flight_);
@@ -470,6 +499,54 @@ bool BorrowedVulkanBridge::record_borrowed_frame(Renderer& r, LumReadbackState& 
   out.output_is_pre_gamma_sqrt = 1u;
   out.gpu_frame_ms = (r.gpu_frame_ms_ >= 0.0) ? static_cast<float>(r.gpu_frame_ms_) : 0.0f;
   borrowed_timing::copy_passes_to_abi(r.slot_stages_, out.gpu_passes, out.gpu_pass_count);
+  return true;
+}
+
+bool BorrowedVulkanBridge::init_ui4_ff_executor(Renderer& r, ShiftFixedFuncUiExecutor& exec, std::string& error) {
+  if (exec.is_initialized()) return true;
+  if (!r.device_ || !r.physical_ || !r.allocator_ || !r.queue_) {
+    error = "BorrowedVulkanBridge::init_ui4_ff_executor renderer not initialized";
+    return false;
+  }
+  if (!exec.init(r.device_, r.physical_, r.allocator_, r.queue_, r.queue_family_, r.color_format_, error,
+                 &r.queue_mutex_)) {
+    return false;
+  }
+  const auto hooks = get_borrowed_queue_hooks(&r);
+  exec.set_queue_lock_hooks({hooks.user, hooks.lock, hooks.unlock});
+  return true;
+}
+
+bool BorrowedVulkanBridge::record_ui4_ff_stream(Renderer& r, ShiftFixedFuncUiExecutor& exec,
+                                                const ShiftRenderTargetDesc& target,
+                                                const ShiftUi4FixedFuncCommandStream& stream, uint64_t frame_index,
+                                                bool default_gamma2, bool default_fm3_snap, std::string& error) {
+  if (!init_ui4_ff_executor(r, exec, error)) return false;
+  auto cmd = reinterpret_cast<VkCommandBuffer>(target.cmd);
+  auto img = reinterpret_cast<VkImage>(target.color_image);
+  auto view = reinterpret_cast<VkImageView>(target.color_view);
+  const VkFormat fmt = target.color_format ? static_cast<VkFormat>(target.color_format) : r.color_format_;
+  const auto final_layout = static_cast<VkImageLayout>(target.color_final_layout);
+
+  VkImageLayout layout = final_layout;
+  VkPipelineStageFlags2 stage = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+  VkAccessFlags2 access = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
+  if (!exec.execute_stream(cmd, img, view, fmt, layout, stage, access, target.width, target.height, frame_index, stream,
+                           default_gamma2, default_fm3_snap, &error)) {
+    return false;
+  }
+  if (layout != final_layout) {
+    image_barrier(cmd, img, VK_IMAGE_ASPECT_COLOR_BIT, layout, final_layout, stage, access,
+                  VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT);
+  }
+  if (const char* dump_dir = std::getenv("SHIFT_UI4_ORACLE_DUMP_DIR"); dump_dir && dump_dir[0] != '\0') {
+    const uint64_t oracle_frame = (stream.frame_index != 0u) ? stream.frame_index : frame_index;
+    std::string oracle_err;
+    if (!exec.dump_stream_oracle_frame(std::filesystem::path(dump_dir), oracle_frame, stream, default_gamma2,
+                                       default_fm3_snap, &oracle_err)) {
+      std::fprintf(stderr, "[ui4-oracle] dump_stream_oracle_frame failed: %s\n", oracle_err.c_str());
+    }
+  }
   return true;
 }
 

@@ -48,6 +48,33 @@ void main() {
   }
   vec3 view_dir = to_eye / dist;
 
+  // Retail kind-6 Group B cylindrical stage light shaft (VS=95289ad893, c159=(0.98, 0.95, 2.0, 6.0)).
+  if (in_dir_inner.w > 1.5 && in_extra.x < -0.5) {
+    vec3 axis = normalize(in_dir_inner.xyz);
+    vec3 side_raw = cross(view_dir, axis);
+    float side_l2 = dot(side_raw, side_raw);
+    float ang_fade = clamp((abs(dot(view_dir, axis)) - 0.98) / (0.95 - 0.98), 0.0, 1.0);
+    float near_fade = clamp((dist - 2.0) * 0.25, 0.0, 1.0);
+    float max_d = max(in_extra.z, 10.0);
+    float dist_fade = 1.0 - smoothstep(max_d * 0.65, max_d, dist);
+    float alpha = ang_fade * near_fade * dist_fade * in_extra.w;
+    if (side_l2 < 1e-5 || alpha <= 0.002) {
+      gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+      v_color = vec4(0.0);
+      return;
+    }
+    vec3 side = side_raw * inversesqrt(side_l2);
+    float t_along = c.y * 0.5 + 0.5;
+    float along = t_along * max(in_color_outer.w, 1.0);
+    float width = radius * mix(0.22, 1.0, t_along);
+    vec3 world_p = pos + axis * along + side * (c.x * width);
+    v_world_corona = 2.0;
+    v_uv = vec2(c.x * 0.5 + 0.5, t_along);
+    v_color = vec4(in_color_outer.rgb, alpha);
+    gl_Position = frame.view_projection * vec4(world_p, 1.0);
+    return;
+  }
+
   // Angular cone falloff for directional car lamps (omnidirectional when dir == 0 -> world fixture glow).
   float cone = 1.0;
   float dir_len2 = dot(in_dir_inner.xyz, in_dir_inner.xyz);

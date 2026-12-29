@@ -136,6 +136,14 @@ bool apply_circuit_guest_auth_lighting(const ShiftAuthLightingState& src, const 
     patched.fog_color2[3] = 1.0f;
   }
   if (!apply_guest_auth_lighting(patched, tod)) return false;
+  if (track_lighting && track_lighting->parsed) {
+    // Preserve FM3 TrackSettings.xml SHDir (e.g. UITrack 0.80,0.80,0.80) for car direct lighting
+    // instead of letting unscaled guest auth sun_color=(1,1,1) boost car sun by +25%.
+    const float car_scale = std::clamp(tod.ibl_direct_car, 0.0f, 4.0f);
+    tod.car_sun_color = {std::max(track_lighting->sh_dir_rgb[0], 0.0f) * car_scale,
+                         std::max(track_lighting->sh_dir_rgb[1], 0.0f) * car_scale,
+                         std::max(track_lighting->sh_dir_rgb[2], 0.0f) * car_scale};
+  }
   // Retail FM3 linear-clamped fog (verified live CrownJewel Draw #618 VS+PS):
   //   fog = clamp(max((dist - vc241.x) * vc241.y + vc241.z, 0.0), 0.0, vc241.w);
   //   oC0.xyz = lerp(shadedColor, c242.xyz, fog).

@@ -17,6 +17,7 @@
 #include "audio/vo_player.h"
 #include "audio/xma_decode.h"
 #include "cars/sources.h"
+#include "shift/core/session_ledger.h"
 #include "shift/core/string_utils.h"
 
 namespace audio {
@@ -25,6 +26,11 @@ namespace {
 namespace fs = std::filesystem;
 
 void balance_single_exhaust_pan(EngineSound& snd) {
+  for (const auto& g : snd.groups) {
+    // Stereo exhaust banks (ExhaustR channel > 0) route ch0 via ExhaustL and ch1 via ExhaustR;
+    // preserve their complementary L/R surround pans instead of collapsing ExhaustL to mono.
+    if (g.name == "ExhaustR" && !g.loops.empty() && g.loops[0].channel > 0) return;
+  }
   for (auto& g : snd.groups) {
     if (g.name != "ExhaustL") continue;
     for (int v = 0; v < kViews; ++v) {
@@ -95,8 +101,8 @@ void FmodSessionEngine::load_world_acoustics(const fs::path& root, const fs::pat
                                              const std::array<float, 3>& spawn_pos) {
   const fs::path ac_root = !root.empty() ? root : disc_root_;
   const fs::path host_root = !disc_root_.empty() ? disc_root_ : root;
-  if (!acoustics_.load_configs(ac_root, nullptr) && ac_root != host_root) {
-    (void)acoustics_.load_configs(host_root, nullptr);
+  if (!acoustics_.load_configs(ac_root, nullptr, desc_.world_key, desc_.ribbon_key) && ac_root != host_root) {
+    (void)acoustics_.load_configs(host_root, nullptr, desc_.world_key, desc_.ribbon_key);
   }
   const bool is_rally = shift::core::iequals_ascii(desc_.world_key, "coloradodirt");
   acoustics_.set_rally_world(is_rally);
@@ -129,10 +135,13 @@ void FmodSessionEngine::load_world_acoustics(const fs::path& root, const fs::pat
         acoustics_.set_ambience_templates(std::move(ambs));
     }
     load_fm3_ribbon_acoustics();
+    if (acoustics_.reverb_templates().empty()) {
+      shift::core::audio_session_ledger().record_in_context(5u, desc_.world_key, "missing_reverb_xml");
+    }
   }
-  if (!ac_root.empty() && engine_.load_ambience_beds(ac_root, cache_dir) == 0 && ac_root != host_root &&
-      !host_root.empty()) {
-    (void)engine_.load_ambience_beds(host_root, cache_dir);
+  if (!ac_root.empty() && engine_.load_ambience_beds(ac_root, cache_dir, {}, desc_.world_key) == 0 &&
+      ac_root != host_root && !host_root.empty()) {
+    (void)engine_.load_ambience_beds(host_root, cache_dir, {}, desc_.world_key);
   }
   if (!acoustics_.emitters().empty()) {
     std::vector<uint32_t> hashes;
@@ -172,7 +181,8 @@ bool FmodSessionEngine::load_engine_player(const std::string& car_media, const C
                                            double idle_rpm, double redline_rpm, std::string* note) {
   std::string err;
   auto baked = std::make_shared<BakedSound>();
-  const UpgradeLevels lvls{upgrades.intake_level, upgrades.exhaust_level};
+  const CarAudioUpgrades eff = resolve_car_upgrades(car_media, upgrades);
+  const UpgradeLevels lvls{eff.intake_level, eff.exhaust_level};
   if (!load_baked_sound(cache_dir_, car_media, *baked, nullptr, lvls)) {
     SoundFiles files;
     bool opened = false;
@@ -199,14 +209,16 @@ bool FmodSessionEngine::load_engine_player(const std::string& car_media, const C
   auto ep = std::make_unique<EnginePlayer>(baked->loaded.sound, baked->table(), kSampleRate, safe_idle, safe_red,
                                            baked->intake_chuff());
   ep->master = engine_base_master();
-  ep->descriptor_scalar =
-      EnginePlayer::descriptor_dsp_scalar(upgrades.intake_level, upgrades.exhaust_level, upgrades.cam_level);
+  ep->retail_focus_chain = (desc_.game_id == "fh2");
+  ep->descriptor_scalar = EnginePlayer::descriptor_dsp_scalar(std::max(0, eff.intake_level - eff.stock_intake_level),
+                                                              std::max(0, eff.exhaust_level - eff.stock_exhaust_level),
+                                                              std::max(0, eff.cam_level - eff.stock_cam_level));
   ep->attach_owner(baked);
   std::lock_guard<std::mutex> render_lock(render_mu_);
   engine_.reclaim();
   engine_ptr_ = ep.get();
   baked_ = std::move(baked);
-  upgrades_ = upgrades;
+  upgrades_ = eff;
   active_car_media_ = car_media;
   prev_gear_ = 0;
   engine_.set_open_cockpit(baked_->loaded.sound.open_cockpit);
@@ -216,39 +228,10 @@ bool FmodSessionEngine::load_engine_player(const std::string& car_media, const C
   if (note) {
     char buf[256];
     std::snprintf(buf, sizeof(buf), "fmod-session-audio: car=%s L(%d/%d/%d) groups=%zu dsp=%.2f", car_media.c_str(),
-                  upgrades.intake_level, upgrades.exhaust_level, upgrades.cam_level, baked_->loaded.sound.groups.size(),
+                  eff.intake_level, eff.exhaust_level, eff.cam_level, baked_->loaded.sound.groups.size(),
                   engine_ptr_->descriptor_scalar);
     *note = buf;
   }
-  return true;
-}
-
-bool FmodSessionEngine::set_other_car_engine(uint32_t car_id, const std::string& car_media, double idle_rpm,
-                                             double redline_rpm) {
-  if (car_media.empty() || !active_.load(std::memory_order_acquire)) return false;
-  std::string err;
-  auto baked = std::make_shared<BakedSound>();
-  if (!load_baked_sound(cache_dir_, car_media, *baked, nullptr)) {
-    SoundFiles files;
-    bool opened = false;
-    if (vfs_) {
-      opened = files.open_from_vfs(*vfs_, root_, &err);
-    } else if (!disc_root_.empty()) {
-      cars::Install install{};
-      opened = cars::discover_install(disc_root_, {}, {}, install, &err) && files.open(install, &err);
-    }
-    if (!opened || !decode_engine_sound_runtime(files, car_media, cache_dir_, *baked, &err)) return false;
-  }
-  balance_single_exhaust_pan(baked->loaded.sound);
-  const double safe_idle = std::clamp(std::isfinite(idle_rpm) && idle_rpm > 100.0 ? idle_rpm : 850.0, 400.0, 2500.0);
-  const double safe_red = std::clamp(
-      std::isfinite(redline_rpm) && redline_rpm > safe_idle + 1000.0 ? redline_rpm : 7500.0, 3500.0, 14000.0);
-  auto ep = std::make_unique<EnginePlayer>(baked->loaded.sound, baked->table(), kSampleRate, safe_idle, safe_red,
-                                           baked->intake_chuff());
-  ep->master = engine_base_master();
-  ep->attach_owner(baked);
-  engine_.set_other_car_engine(car_id, std::move(ep));
-  engine_.set_other_car_engines_owned(true);
   return true;
 }
 
@@ -269,16 +252,16 @@ bool FmodSessionEngine::open(const shift::vfs::VirtualFileSystem* vfs, const fs:
     root_ = disc_root_;
   }
   cache_dir_ = cache_dir.empty() ? (fs::temp_directory_path() / "shift_fmod_audio_cache") : cache_dir;
-
-  if (!load_engine_player(car_media, upgrades, idle_rpm, redline_rpm, note)) return false;
+  load_stock_audio_levels();
   (void)engine_.load_mixer_configs(root_);
+  if (!load_engine_player(car_media, upgrades, idle_rpm, redline_rpm, note)) return false;
   engine_.set_playback_system(PlaybackSystem::kHomeTheater);
   engine_.set_master_volume(master_gain());
   engine_.set_mute(muted());
   engine_.set_boot_muted(false);
   engine_.set_title_screen(false);
   mix_levels_.load_for_title(root_, desc_.game_id);
-  for (auto bus : {Bus::kOtherCars, Bus::kTyres, Bus::kWind, Bus::kAmbience}) set_mix_bus_gain(bus, 1.0f);
+  apply_initial_mix_bus_gains();
   set_engine_gain(engine_gain());
 
   // Native retail RadioSystem.xml + Radio_Music.fsb + Radio_VO_EN.fsb, VoPlayer, and SatNavVoPlayer.
@@ -291,6 +274,7 @@ bool FmodSessionEngine::open(const shift::vfs::VirtualFileSystem* vfs, const fs:
   engine_.set_car_bus_dsp_mode(CarDspMode::kOff);
 
   auto sfx = std::make_unique<SfxEngine>(kSampleRate);
+  sfx->set_fm3_51_pan(desc_.game_id == "fm3");
   const auto& init_burble = baked_->loaded.sound.burble;
   (void)sfx->load(root_, cache_dir_, init_burble.wavebank);
   if (shift::core::iequals_ascii(desc_.world_key, "coloradodirt")) {
@@ -448,8 +432,8 @@ VehicleAudioState FmodSessionEngine::build_vehicle_state(const SessionVehicleFra
 
 void FmodSessionEngine::push_vehicle_frame(const SessionVehicleFrame& f) {
   if (!active()) return;
-  const float hdg = std::atan2(f.forward[0], f.forward[2]);
-  const auto ac = acoustics_.evaluate(f.position[0], f.position[1], f.position[2], hdg);
+  const auto ac =
+      acoustics_.evaluate(f.position[0], f.position[1], f.position[2], std::atan2(f.forward[0], f.forward[2]));
   last_speed_mph_.store(float(std::fabs(f.speed_mps) * 2.2369363), std::memory_order_relaxed);
   std::lock_guard<std::mutex> lock(telemetry_mu_);
   pending_vehicle_ = f;
@@ -505,7 +489,9 @@ void FmodSessionEngine::flush_pending_telemetry_locked() {
     const double idle = std::max(1.0, std::isfinite(f.idle_rpm) ? f.idle_rpm : 850.0);
     const double thr = std::clamp(std::isfinite(f.throttle) ? f.throttle : 0.0, 0.0, 1.0);
     engine_ptr_->master =
-        base_m * (1.0 + 0.55 * std::clamp((1.28 * idle - u.rpm) / (0.32 * idle), 0.0, 1.0) * (1.0 - thr));
+        engine_ptr_->retail_focus_chain
+            ? base_m
+            : base_m * (1.0 + 0.55 * std::clamp((1.28 * idle - u.rpm) / (0.32 * idle), 0.0, 1.0) * (1.0 - thr));
   }
   const float hdg = std::atan2(f.forward[0], f.forward[2]);
   auto vst = build_vehicle_state(f, u);
@@ -632,7 +618,12 @@ void FmodSessionEngine::play_ui_event(std::string_view play_name, std::string_vi
       return;
     }
   }
-  if (UiCue cue = UiCue::kAccept; fallback_ui_cue_from_name(play_name, cue)) trigger_ui(cue);
+  if (UiCue cue = UiCue::kAccept; fallback_ui_cue_from_name(play_name, cue)) {
+    shift::core::audio_session_ledger().record_in_context(1u, play_name, "ui_fev_fallback");
+    trigger_ui(cue);
+  } else if (!play_name.empty()) {
+    shift::core::audio_session_ledger().record_in_context(1u, play_name, "ui_fev_unmapped");
+  }
 }
 
 void FmodSessionEngine::trigger_freeroam_stinger(FreeroamStinger kind) {
@@ -738,6 +729,7 @@ void FmodSessionEngine::shutdown() {
   radio_vo_playing_ = false;
   engine_.stop();
   engine_ptr_ = nullptr;
+  radio_player_ptr_ = nullptr;
   ui_catalog_.reset(), baked_.reset();
   radio_.reset(), soundtrack_.reset();
   has_vo_ = has_satnav_ = false;

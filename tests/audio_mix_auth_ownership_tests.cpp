@@ -9,11 +9,16 @@
 #include <string>
 
 #include "audio/audio_engine.h"
+#include "audio/bake.h"
+#include "audio/engine_player.h"
 #include "audio/fmod_session_engine.h"
 #include "audio/snapshot_routing.h"
 #include "audio/snapshots.h"
+#include "audio/sources.h"
+#include "fh1data/db_upgrade_catalog.h"
 #include "shift/core/io_utils.h"
 #include "shift/forzatech_audio_api.h"
+#include "shift/vfs/vfs.h"
 
 namespace {
 
@@ -230,13 +235,15 @@ void test_fh1_external_mix_and_master_parity(const std::filesystem::path& root) 
   check_true(std::fabs(fh1_mix.scale(audio::Bus::kEngine, "FreeRoam") - 1.0f) < 1e-5f,
              "FH1 RetailMixLevels keeps Bus::kEngine at 1.0 (no FH2 1.4x trim leak)");
 
-  // 2. FH2 load_for_title preserves its verified 1.4x driving bed trim.
+  // 2. FH2 load_for_title matches retail AudioEngineConfig.xml (1.0x driving bed, no synthetic 1.4x trim).
   audio::RetailMixLevels fh2_mix;
   fh2_mix.load_for_title(tmp, "fh2");
-  check_true(std::fabs(fh2_mix.scale(audio::Bus::kAmbience, "FreeRoam") - 1.4f) < 1e-5f,
-             "FH2 RetailMixLevels retains 1.4x driving_bed_gain");
+  check_true(std::fabs(fh2_mix.scale(audio::Bus::kAmbience, "FreeRoam") - 1.0f) < 1e-5f,
+             "FH2 RetailMixLevels keeps Bus::kAmbience at exact retail 1.0x (no synthetic 1.4x trim)");
 
-  // 3. Under auth_mix_active() == true, AudioEngine ignores even hostile FH2/legacy RetailMixLevels.
+  // 3. Under auth_mix_active() == true, AudioEngine ignores even hostile synthetic RetailMixLevels overrides.
+  audio::RetailMixLevels hostile_mix = fh2_mix;
+  hostile_mix.driving_bed_gain = 1.4f;
   audio::AudioEngine eng(48000);
   check_true(eng.load_snapshot_matrix_xml(
                  R"xml(<MixSnapshots><FreeRoam group="Gameplay"><FocusCar active="1" destvolume="0.35"/>)"
@@ -251,7 +258,7 @@ void test_fh1_external_mix_and_master_parity(const std::filesystem::path& root) 
         for (int i = 0; i < frames; ++i) out[2 * i + (bus == audio::Bus::kAmbience)] = 0.2f;
         return true;
       },
-      nullptr, &fh2_mix);
+      nullptr, &hostile_mix);
   std::array<float, audio::kCategories> auth{};
   auth.fill(1.0f);
   auth[int(audio::Category::kFocusCar)] = 0.35f;
@@ -262,9 +269,9 @@ void test_fh1_external_mix_and_master_parity(const std::filesystem::path& root) 
   std::array<float, 4096 * 2> pcm{};
   for (int i = 0; i < 4; ++i) eng.render_offline(pcm.data(), 4096);
   check_true(std::fabs(pcm[8190] - 0.12f) < 1e-4f, "auth_mix_active renders exact GameMusic=0.60 without scaling");
-  check_true(std::fabs(pcm[8191] - 0.20f) < 1e-4f, "auth_mix_active blocks FH2 1.4x trim on AmbientStatic");
+  check_true(std::fabs(pcm[8191] - 0.20f) < 1e-4f, "auth_mix_active blocks synthetic 1.4x trim on AmbientStatic");
 
-  // 4. Non-auth FH1 mix also renders AmbientStatic at exact 1.0x (0.20f), FH2 renders 1.4x (0.28f).
+  // 4. Non-auth FH1 and FH2 mixes both render AmbientStatic at exact retail 1.0x (0.20f).
   eng.clear_auth_category_gains();
   eng.set_external_buses(
       [](void*, audio::Bus bus, float* out, int frames) {
@@ -284,7 +291,7 @@ void test_fh1_external_mix_and_master_parity(const std::filesystem::path& root) 
       },
       nullptr, &fh2_mix);
   for (int i = 0; i < 4; ++i) eng.render_offline(pcm.data(), 4096);
-  check_true(std::fabs(pcm[8191] - 0.28f) < 1e-4f, "non-auth FH2 retains AmbientStatic=1.4x");
+  check_true(std::fabs(pcm[8191] - 0.20f) < 1e-4f, "non-auth FH2 renders exact retail AmbientStatic=1.0x");
   std::filesystem::remove_all(tmp);
 
   // 5. FmodSessionEngine FH1 master parity + lock-free unchanged setters (#157).
@@ -327,6 +334,97 @@ void test_fh1_external_mix_and_master_parity(const std::filesystem::path& root) 
   session.set_snapshot_mode(audio::AudioSnapshotMode::kFreeRoam);
 }
 
+double measure_player_rms_db(audio::EnginePlayer& ep, double rpm) {
+  ep.master = audio::FmodSessionEngine::kFh1EngineMaster;
+  ep.category_gain = 0.35;
+  ep.category_applied_after = true;
+  audio::EnginePlayer::Update u{};
+  u.rpm = rpm;
+  u.throttle = 1.0;
+  u.pos_torque = 1.0;
+  u.view = audio::View::kFollow;
+  std::vector<float> buf(9600 * 2, 0.0f);
+  for (int k = 0; k < 6; ++k) {
+    ep.set(u);
+    ep.render(buf.data(), 9600);
+  }
+  double sq = 0.0;
+  for (float s : buf) sq += double(s) * double(s);
+  const double rms = std::sqrt(sq / double(buf.size())) * 0.35;  // post-matrix FreeRoam FocusCar 0.35
+  return 20.0 * std::log10(std::max(rms, 1e-6));
+}
+
+void test_stock_upgrade_descriptor_delta_contract() {
+  // SPEC-ENGINE-SOUND Q322: descriptor_dsp_scalar uses fitted - stock (0 for stock cars even when stock is L1/L2).
+  check_true(std::fabs(audio::EnginePlayer::descriptor_dsp_scalar(0, 0, 0) - 0.0) < 1e-6,
+             "AUD-4b: stock car (fitted == stock) has descriptor_dsp_scalar == 0.0");
+  // Career upgraded car: +2 intake, +2 exhaust, +1 cam over stock L(1/1/2) -> (0.33 + 1.34 + 0.165) / 3 = 0.61167.
+  const double expected_up = (0.165 * 2 + 0.67 * 2 + 0.165 * 1) / 3.0;
+  check_true(std::fabs(audio::EnginePlayer::descriptor_dsp_scalar(2, 2, 1) - expected_up) < 1e-6,
+             "AUD-4b: upgraded car uses fitted - stock delta for descriptor_dsp_scalar");
+}
+
+void test_retail_fh2_r8_stock_upgrade_levels(const std::filesystem::path& root) {
+  const auto fh2_disc = root.parent_path() / "lavender-shift/.local/game/disc";
+  if (!std::filesystem::exists(fh2_disc / "media/db/gamedb.slt") ||
+      !std::filesystem::exists(fh2_disc / "media/audio/cars/Engines/EngineTuning.zip")) {
+    return;
+  }
+  shift::vfs::VirtualFileSystem vfs;
+  auto dm = shift::vfs::DirectoryMount::open(fh2_disc);
+  if (!dm) return;
+  vfs.mount(std::move(dm), shift::vfs::MountLayer::kBaseDisc);
+
+  std::vector<uint8_t> db_bytes;
+  check_true(vfs.read_file("media/db/gamedb.slt", db_bytes, nullptr), "AUD-4b: read FH2 gamedb.slt via VFS");
+  std::unordered_map<std::string, fh1::StockEngineAudioLevels> stock_map;
+  std::string db_err;
+  check_true(fh1::load_stock_engine_audio_levels_from_sqlite_bytes(db_bytes, stock_map, &db_err),
+             "AUD-4b: parse FH2 gamedb.slt IsStock upgrade levels");
+  check_true(stock_map.size() >= 200u, "AUD-4b: FH2 gamedb.slt exposes >= 200 stock car audio rows");
+  const auto r8_it = stock_map.find("aud_r8plus_13");
+  check_true(r8_it != stock_map.end() && r8_it->second.intake_level == 1 && r8_it->second.exhaust_level == 1 &&
+                 r8_it->second.cam_level == 2,
+             "AUD-4b: retail FH2 AUD_R8Plus_13 IsStock levels are L(1/1/2), not L0");
+  const auto hur_it = stock_map.find("lam_huracan_15");
+  check_true(hur_it != stock_map.end() && hur_it->second.intake_level == 2 && hur_it->second.exhaust_level == 1,
+             "AUD-4b: retail FH2 LAM_Huracan_15 IsStock levels are L(2/1/x)");
+  const auto cor_it = stock_map.find("vw_corrado_95");
+  check_true(cor_it != stock_map.end() && cor_it->second.intake_level == 0 && cor_it->second.exhaust_level == 0,
+             "AUD-4b: retail FH2 VW_Corrado_95 IsStock levels stay L(0/0/0)");
+
+  audio::ScopedVfsAudioMount vm(&vfs);
+  audio::SoundFiles sf;
+  if (!sf.open_from_vfs(vfs, vm.root())) return;
+  const auto tmp_cache = std::filesystem::temp_directory_path() / "shift_aud4b_r8_probe";
+  auto render_r8 = [&](int in_lv, int ex_lv, size_t& out_groups) {
+    audio::BakedSound baked;
+    std::string err;
+    out_groups = 0;
+    if (!audio::decode_engine_sound_runtime(sf, "AUD_R8Plus_13", tmp_cache, baked, &err, {in_lv, ex_lv})) {
+      return -120.0;
+    }
+    out_groups = baked.loaded.sound.groups.size();
+    audio::EnginePlayer ep(baked.loaded.sound, baked.table(), 48000, 800.0, 9000.0, baked.intake_chuff());
+    ep.descriptor_scalar = audio::EnginePlayer::descriptor_dsp_scalar(0, 0, 0);
+    return measure_player_rms_db(ep, 6000.0);
+  };
+  size_t groups_l0 = 0, groups_stock = 0;
+  const double db_l0 = render_r8(0, 0, groups_l0);
+  const double db_stock = render_r8(r8_it->second.intake_level, r8_it->second.exhaust_level, groups_stock);
+  std::printf(
+      "AUD-4b retail FH2 AUD_R8Plus_13: broken_L0(groups=%zu)=%.2f dBFS vs stock_L1(groups=%zu)=%.2f dBFS "
+      "(recovery=+%.2f dB)\n",
+      groups_l0, db_l0, groups_stock, db_stock, db_stock - db_l0);
+  check_true(groups_stock == 4u && db_stock > -22.0,
+             "AUD-4b: retail stock AUD_R8Plus_13 L(1/1) loads all 4 emission groups above -22 dBFS");
+  // Negative control: hardcoded L0 omits Intake+Exhaust (NA.xml), collapsing to 1 group and dropping >= 6 dB.
+  check_true(groups_l0 == 1u && db_l0 < db_stock - 6.0,
+             "AUD-4b NC: hardcoded L0 on AUD_R8Plus_13 collapses to 1 group and loses >= 6 dB");
+  std::error_code ec;
+  std::filesystem::remove_all(tmp_cache, ec);
+}
+
 }  // namespace
 
 int main() {
@@ -344,6 +442,8 @@ int main() {
 
   test_live_snapshot_matrix_auth_authority();
   test_fh1_external_mix_and_master_parity(root);
+  test_stock_upgrade_descriptor_delta_contract();
+  test_retail_fh2_r8_stock_upgrade_levels(root);
   run_negative_controls();
 
   if (g_failures == 0) {

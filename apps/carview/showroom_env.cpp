@@ -1,18 +1,13 @@
 #include "render/particle_gpu_pool.h"
 #include "render/showroom_mirror_override.h"
+#include "render/showroom_mirror_pipes.h"
 #include "render/world_draw_grid.h"
 #include "showroom_internal.h"
 
 #include "env_prefilter_frag_spv.h"
 #include "glow_frag_spv.h"
 #include "glow_vert_spv.h"
-#include "particle_frag_spv.h"
-#include "particle_vert_spv.h"
 #include "post_vert_spv.h"
-#include "showroom_frag_spv.h"
-#include "showroom_vert_spv.h"
-#include "world_frag_spv.h"
-#include "world_vert_spv.h"
 
 #include <algorithm>
 #include <cmath>
@@ -29,13 +24,6 @@ namespace {
 std::mutex g_env_glow_mutex;
 std::unordered_map<const Showroom*, VkPipeline> g_env_glow_pipes;
 
-struct MirrorExtraPipes {
-  VkPipeline car_glass = VK_NULL_HANDLE;
-  VkPipeline particle_alpha = VK_NULL_HANDLE;
-  VkPipeline particle_add = VK_NULL_HANDLE;
-  VkPipeline world_water = VK_NULL_HANDLE;
-  VkPipeline world_dither = VK_NULL_HANDLE;
-};
 std::mutex g_mirror_extra_mutex;
 std::unordered_map<const Showroom*, MirrorExtraPipes> g_mirror_extra_pipes;
 
@@ -73,233 +61,6 @@ struct EnvRawMipCube {
 };
 std::mutex g_env_raw_mutex;
 std::unordered_map<const Showroom*, EnvRawMipCube> g_env_raw_cubes;
-
-MirrorExtraPipes create_mirror_extra_pipes(VkDevice device, VkPipelineCache cache, VkPipelineLayout car_layout,
-                                           VkPipelineLayout particle_layout, VkPipelineLayout world_layout,
-                                           VkFormat hdr_fmt, VkFormat depth_format, bool reverse_z) {
-  MirrorExtraPipes out{};
-  auto make_mod = [&](const uint32_t* code, size_t bytes, VkShaderModule& m) {
-    VkShaderModuleCreateInfo ci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-    ci.codeSize = bytes;
-    ci.pCode = code;
-    return vkCreateShaderModule(device, &ci, nullptr, &m);
-  };
-  const VkBool32 spec_vals[2] = {VK_TRUE, reverse_z ? VK_TRUE : VK_FALSE};
-  const VkSpecializationMapEntry spec_map[2] = {{0, 0, sizeof(VkBool32)}, {1, sizeof(VkBool32), sizeof(VkBool32)}};
-  const VkSpecializationInfo spec2{2, spec_map, sizeof(spec_vals), spec_vals};
-
-  VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
-  ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
-  VkPipelineViewportStateCreateInfo vp{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
-  vp.viewportCount = vp.scissorCount = 1;
-  VkPipelineRasterizationStateCreateInfo rs{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
-  rs.polygonMode = VK_POLYGON_MODE_FILL;
-  rs.cullMode = VK_CULL_MODE_NONE;
-  rs.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
-  rs.lineWidth = 1.0f;
-  VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
-  ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
-  VkPipelineDepthStencilStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
-  ds.depthTestEnable = VK_TRUE;
-  ds.depthWriteEnable = VK_FALSE;
-  ds.depthCompareOp = reverse_z ? VK_COMPARE_OP_GREATER_OR_EQUAL : VK_COMPARE_OP_LESS_OR_EQUAL;
-  const VkDynamicState dyn_states[2] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
-  VkPipelineDynamicStateCreateInfo dyn{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
-  dyn.dynamicStateCount = 2;
-  dyn.pDynamicStates = dyn_states;
-  VkPipelineRenderingCreateInfo rend{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
-  rend.colorAttachmentCount = 1;
-  rend.pColorAttachmentFormats = &hdr_fmt;
-  rend.depthAttachmentFormat = depth_format;
-
-  // 1. 1-sample HDR car glass pipeline for trailing cars in cockpit mirrors.
-  if (car_layout) {
-    VkShaderModule sv = VK_NULL_HANDLE, sf = VK_NULL_HANDLE;
-    if (make_mod(kShowroom_vert_spv, sizeof(kShowroom_vert_spv), sv) == VK_SUCCESS &&
-        make_mod(kShowroom_frag_spv, sizeof(kShowroom_frag_spv), sf) == VK_SUCCESS) {
-      const VkPipelineShaderStageCreateInfo st[2] = {{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0,
-                                                      VK_SHADER_STAGE_VERTEX_BIT, sv, "main", nullptr},
-                                                     {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0,
-                                                      VK_SHADER_STAGE_FRAGMENT_BIT, sf, "main", &spec2}};
-      VkVertexInputBindingDescription vbind{0, sizeof(cars::bake::Vertex), VK_VERTEX_INPUT_RATE_VERTEX};
-      const VkVertexInputAttributeDescription vattrs[5] = {
-          {0, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(cars::bake::Vertex, position)},
-          {1, 0, VK_FORMAT_R16G16B16A16_SNORM, offsetof(cars::bake::Vertex, frame)},
-          {2, 0, VK_FORMAT_R16G16_UNORM, offsetof(cars::bake::Vertex, uv0)},
-          {3, 0, VK_FORMAT_R16G16_UNORM, offsetof(cars::bake::Vertex, uv1)},
-          {4, 0, VK_FORMAT_R8G8B8A8_UNORM, offsetof(cars::bake::Vertex, lighting)}};
-      VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
-      vi.vertexBindingDescriptionCount = 1;
-      vi.pVertexBindingDescriptions = &vbind;
-      vi.vertexAttributeDescriptionCount = 5;
-      vi.pVertexAttributeDescriptions = vattrs;
-      VkPipelineColorBlendAttachmentState ba{};
-      ba.blendEnable = VK_TRUE;
-      ba.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
-      ba.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
-      ba.colorBlendOp = VK_BLEND_OP_ADD;
-      ba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
-      ba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
-      ba.alphaBlendOp = VK_BLEND_OP_ADD;
-      ba.colorWriteMask =
-          VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
-      VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
-      cb.attachmentCount = 1;
-      cb.pAttachments = &ba;
-      VkGraphicsPipelineCreateInfo gp{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
-      gp.pNext = &rend;
-      gp.stageCount = 2;
-      gp.pStages = st;
-      gp.pVertexInputState = &vi;
-      gp.pInputAssemblyState = &ia;
-      gp.pViewportState = &vp;
-      gp.pRasterizationState = &rs;
-      gp.pMultisampleState = &ms;
-      gp.pDepthStencilState = &ds;
-      gp.pColorBlendState = &cb;
-      gp.pDynamicState = &dyn;
-      gp.layout = car_layout;
-      vkCreateGraphicsPipelines(device, cache, 1, &gp, nullptr, &out.car_glass);
-    }
-    if (sv) vkDestroyShaderModule(device, sv, nullptr);
-    if (sf) vkDestroyShaderModule(device, sf, nullptr);
-  }
-
-  // 2. 1-sample HDR particle alpha + additive pipelines for RenderInMirror particles.
-  if (particle_layout) {
-    VkShaderModule pv = VK_NULL_HANDLE, pf = VK_NULL_HANDLE;
-    if (make_mod(kParticle_vert_spv, sizeof(kParticle_vert_spv), pv) == VK_SUCCESS &&
-        make_mod(kParticle_frag_spv, sizeof(kParticle_frag_spv), pf) == VK_SUCCESS) {
-      const VkPipelineShaderStageCreateInfo st[2] = {{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0,
-                                                      VK_SHADER_STAGE_VERTEX_BIT, pv, "main", nullptr},
-                                                     {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0,
-                                                      VK_SHADER_STAGE_FRAGMENT_BIT, pf, "main", &spec2}};
-      VkVertexInputBindingDescription bind{0, 96, VK_VERTEX_INPUT_RATE_INSTANCE};
-      const VkVertexInputAttributeDescription attrs[6] = {
-          {0, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 0},  {1, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 16},
-          {2, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 32}, {3, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 48},
-          {4, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 64}, {5, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 80}};
-      VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
-      vi.vertexBindingDescriptionCount = 1;
-      vi.pVertexBindingDescriptions = &bind;
-      vi.vertexAttributeDescriptionCount = 6;
-      vi.pVertexAttributeDescriptions = attrs;
-      VkPipelineColorBlendAttachmentState ba{};
-      ba.blendEnable = VK_TRUE;
-      ba.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
-      ba.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
-      ba.colorBlendOp = VK_BLEND_OP_ADD;
-      ba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
-      ba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
-      ba.alphaBlendOp = VK_BLEND_OP_ADD;
-      ba.colorWriteMask =
-          VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
-      VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
-      cb.attachmentCount = 1;
-      cb.pAttachments = &ba;
-      VkGraphicsPipelineCreateInfo gp{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
-      gp.pNext = &rend;
-      gp.stageCount = 2;
-      gp.pStages = st;
-      gp.pVertexInputState = &vi;
-      gp.pInputAssemblyState = &ia;
-      gp.pViewportState = &vp;
-      gp.pRasterizationState = &rs;
-      gp.pMultisampleState = &ms;
-      gp.pDepthStencilState = &ds;
-      gp.pColorBlendState = &cb;
-      gp.pDynamicState = &dyn;
-      gp.layout = particle_layout;
-      vkCreateGraphicsPipelines(device, cache, 1, &gp, nullptr, &out.particle_alpha);
-      ba.dstColorBlendFactor = VK_BLEND_FACTOR_ONE;
-      ba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
-      vkCreateGraphicsPipelines(device, cache, 1, &gp, nullptr, &out.particle_add);
-    }
-    if (pv) vkDestroyShaderModule(device, pv, nullptr);
-    if (pf) vkDestroyShaderModule(device, pf, nullptr);
-  }
-
-  // 3. 1-sample HDR world water pipeline for alpine lakes & rivers in cubemaps and mirrors.
-  if (world_layout) {
-    VkShaderModule wv = VK_NULL_HANDLE, wf = VK_NULL_HANDLE;
-    if (make_mod(kWorld_vert_spv, sizeof(kWorld_vert_spv), wv) == VK_SUCCESS &&
-        make_mod(kWorld_frag_spv, sizeof(kWorld_frag_spv), wf) == VK_SUCCESS) {
-      const VkPipelineShaderStageCreateInfo st[2] = {{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0,
-                                                      VK_SHADER_STAGE_VERTEX_BIT, wv, "main", &spec2},
-                                                     {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0,
-                                                      VK_SHADER_STAGE_FRAGMENT_BIT, wf, "main", &spec2}};
-      VkVertexInputBindingDescription wbind{0, sizeof(WorldVertex), VK_VERTEX_INPUT_RATE_VERTEX};
-      const VkVertexInputAttributeDescription wattrs[7] = {
-          {0, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(WorldVertex, position)},
-          {1, 0, VK_FORMAT_R8G8B8A8_SNORM, offsetof(WorldVertex, normal)},
-          {2, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(WorldVertex, uv0)},
-          {3, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(WorldVertex, uv1)},
-          {4, 0, VK_FORMAT_R8G8B8A8_UNORM, offsetof(WorldVertex, colour)},
-          {5, 0, VK_FORMAT_R16G16B16A16_SINT, offsetof(WorldVertex, centre)},
-          {6, 0, VK_FORMAT_R16G16_SFLOAT, offsetof(WorldVertex, uv2)}};
-      VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
-      vi.vertexBindingDescriptionCount = 1;
-      vi.pVertexBindingDescriptions = &wbind;
-      vi.vertexAttributeDescriptionCount = 7;
-      vi.pVertexAttributeDescriptions = wattrs;
-      VkPipelineRasterizationStateCreateInfo wrs = rs;
-      wrs.frontFace = VK_FRONT_FACE_CLOCKWISE;
-      wrs.depthBiasEnable = VK_TRUE;
-      VkPipelineDepthStencilStateCreateInfo wds = ds;
-      wds.depthWriteEnable = VK_TRUE;
-      const VkDynamicState wdyn_states[3] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR,
-                                             VK_DYNAMIC_STATE_DEPTH_BIAS};
-      VkPipelineDynamicStateCreateInfo wdyn{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
-      wdyn.dynamicStateCount = 3;
-      wdyn.pDynamicStates = wdyn_states;
-      VkPipelineColorBlendAttachmentState ba{};
-      ba.blendEnable = VK_TRUE;
-      ba.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
-      ba.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
-      ba.colorBlendOp = VK_BLEND_OP_ADD;
-      ba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
-      ba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
-      ba.alphaBlendOp = VK_BLEND_OP_ADD;
-      ba.colorWriteMask =
-          VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
-      VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
-      cb.attachmentCount = 1;
-      cb.pAttachments = &ba;
-      VkGraphicsPipelineCreateInfo gp{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
-      gp.pNext = &rend;
-      gp.stageCount = 2;
-      gp.pStages = st;
-      gp.pVertexInputState = &vi;
-      gp.pInputAssemblyState = &ia;
-      gp.pViewportState = &vp;
-      gp.pRasterizationState = &wrs;
-      gp.pMultisampleState = &ms;
-      gp.pDepthStencilState = &wds;
-      gp.pColorBlendState = &cb;
-      gp.pDynamicState = &wdyn;
-      gp.layout = world_layout;
-      vkCreateGraphicsPipelines(device, cache, 1, &gp, nullptr, &out.world_water);
-
-      // 4. 1-sample HDR world dither pipeline (world_frag + back-face culling) so LOD-fading
-      //    world draws in cubemaps and mirrors do not double-draw overlapping LOD00+LOD02.
-      VkPipelineRasterizationStateCreateInfo drs = wrs;
-      drs.cullMode = VK_CULL_MODE_BACK_BIT;
-      VkPipelineColorBlendAttachmentState dba{};
-      dba.blendEnable = VK_FALSE;
-      dba.colorWriteMask =
-          VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
-      VkPipelineColorBlendStateCreateInfo dcb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
-      dcb.attachmentCount = 1;
-      dcb.pAttachments = &dba;
-      gp.pRasterizationState = &drs;
-      gp.pColorBlendState = &dcb;
-      vkCreateGraphicsPipelines(device, cache, 1, &gp, nullptr, &out.world_dither);
-    }
-    if (wv) vkDestroyShaderModule(device, wv, nullptr);
-    if (wf) vkDestroyShaderModule(device, wf, nullptr);
-  }
-  return out;
-}
 
 VkPipeline create_env_glow_pipeline(VkDevice device, VkPipelineCache cache, VkPipelineLayout layout, VkFormat hdr_fmt,
                                     VkFormat depth_format, bool reverse_z) {
@@ -396,6 +157,30 @@ VkPipeline create_env_glow_pipeline(VkDevice device, VkPipelineCache cache, VkPi
 void desaturate_rgb(float rgb[3], float sat) {
   const float luma = rgb[0] * 0.2126f + rgb[1] * 0.7152f + rgb[2] * 0.0722f;
   for (int i = 0; i < 3; ++i) rgb[i] = std::max(0.0f, luma + (rgb[i] - luma) * sat);
+}
+
+template <typename RetiredVecT>
+MirrorExtraPipes get_or_create_mirror_extra_pipes(const Showroom* key, VkDevice dev, VkPipelineCache cache,
+                                                  VkPipelineLayout car_l, VkPipelineLayout part_l,
+                                                  VkPipelineLayout world_l, VkFormat hdr_fmt, VkFormat depth_fmt,
+                                                  bool rev_z, std::mutex& ret_mtx, RetiredVecT& retired) {
+  std::lock_guard<std::mutex> lock(g_mirror_extra_mutex);
+  if (auto it = g_mirror_extra_pipes.find(key); it != g_mirror_extra_pipes.end()) return it->second;
+  MirrorExtraPipes extra = create_mirror_extra_pipes(dev, cache, car_l, part_l, world_l, hdr_fmt, depth_fmt, rev_z);
+  g_mirror_extra_pipes.emplace(key, extra);
+  std::lock_guard<std::mutex> rlock(ret_mtx);
+  retired.push_back({std::numeric_limits<uint64_t>::max(), [dev, key]() {
+                       MirrorExtraPipes doomed{};
+                       {
+                         std::lock_guard<std::mutex> lk(g_mirror_extra_mutex);
+                         if (auto jt = g_mirror_extra_pipes.find(key); jt != g_mirror_extra_pipes.end()) {
+                           doomed = jt->second;
+                           g_mirror_extra_pipes.erase(jt);
+                         }
+                       }
+                       destroy_mirror_extra_pipes(dev, doomed);
+                     }});
+  return extra;
 }
 
 }  // namespace
@@ -747,11 +532,7 @@ void Showroom::cleanup_offscreen_extra_pipelines() {
       g_mirror_extra_pipes.erase(jt);
     }
   }
-  if (doomed_extra.car_glass) vkDestroyPipeline(r_.device_, doomed_extra.car_glass, nullptr);
-  if (doomed_extra.particle_alpha) vkDestroyPipeline(r_.device_, doomed_extra.particle_alpha, nullptr);
-  if (doomed_extra.particle_add) vkDestroyPipeline(r_.device_, doomed_extra.particle_add, nullptr);
-  if (doomed_extra.world_water) vkDestroyPipeline(r_.device_, doomed_extra.world_water, nullptr);
-  if (doomed_extra.world_dither) vkDestroyPipeline(r_.device_, doomed_extra.world_dither, nullptr);
+  destroy_mirror_extra_pipes(r_.device_, doomed_extra);
   VkPipeline doomed_glow = VK_NULL_HANDLE;
   {
     std::lock_guard<std::mutex> lk(g_env_glow_mutex);
@@ -888,8 +669,8 @@ void Showroom::record_offscreen_view(VkCommandBuffer cmd, VkImageView color_view
       std::memcpy(u.sun_obj_col, t.cube_sun_object_color.data(), 3 * sizeof(float));
       u.sun_obj_dir[3] = std::clamp(t.cube_sun_object_size * 0.0032f, 0.025f, 0.14f);
       u.close_back_dense_col[3] = std::clamp(t.cube_sky_saturation, 0.0f, 2.0f);
+      if (u.fog_scatter_range[2] > 0.5f) u.fog_scatter_range[2] += 4.0f;
     }
-    // Offscreen cubemaps & mirrors do not draw stars: always combine atmosphere + disc + clouds + fog into mode 2.
     u.cam_fwd[3] = 2.0f;
     std::memcpy(env_sky_ubo_.ptr(ring_idx), &u, sizeof(SkyUniforms));
   }
@@ -926,40 +707,12 @@ void Showroom::record_offscreen_view(VkCommandBuffer cmd, VkImageView color_view
   vkCmdSetViewport(cmd, 0, 1, &vp);
   vkCmdSetScissor(cmd, 0, 1, &sc);
 
-  // Ensure lazily compiled offscreen extra pipelines (world water, trailing car glass, mirror particles) are ready.
   MirrorExtraPipes extra_pipes{};
   if (env_frame_set_) {
-    std::lock_guard<std::mutex> lock(g_mirror_extra_mutex);
-    auto it = g_mirror_extra_pipes.find(this);
-    if (it != g_mirror_extra_pipes.end()) {
-      extra_pipes = it->second;
-    } else {
-      extra_pipes = create_mirror_extra_pipes(
-          r_.device_, r_.pipeline_cache(), pipeline_layout_, particle_pipe_layout_, world_pipeline_layout_,
-          low_memory_mode_ ? r_.bloom_format() : VK_FORMAT_R16G16B16A16_SFLOAT, r_.depth_format_, r_.reverse_z());
-      g_mirror_extra_pipes.emplace(this, extra_pipes);
-      VkDevice dev = r_.device_;
-      const Showroom* key = this;
-      {
-        std::lock_guard<std::mutex> rlock(retired_mutex_);
-        retired_.push_back({std::numeric_limits<uint64_t>::max(), [dev, key]() {
-                              MirrorExtraPipes doomed{};
-                              {
-                                std::lock_guard<std::mutex> lk(g_mirror_extra_mutex);
-                                auto jt = g_mirror_extra_pipes.find(key);
-                                if (jt != g_mirror_extra_pipes.end()) {
-                                  doomed = jt->second;
-                                  g_mirror_extra_pipes.erase(jt);
-                                }
-                              }
-                              if (doomed.car_glass) vkDestroyPipeline(dev, doomed.car_glass, nullptr);
-                              if (doomed.particle_alpha) vkDestroyPipeline(dev, doomed.particle_alpha, nullptr);
-                              if (doomed.particle_add) vkDestroyPipeline(dev, doomed.particle_add, nullptr);
-                              if (doomed.world_water) vkDestroyPipeline(dev, doomed.world_water, nullptr);
-                              if (doomed.world_dither) vkDestroyPipeline(dev, doomed.world_dither, nullptr);
-                            }});
-      }
-    }
+    extra_pipes = get_or_create_mirror_extra_pipes(this, r_.device_, r_.pipeline_cache(), pipeline_layout_,
+                                                   particle_pipe_layout_, world_pipeline_layout_,
+                                                   low_memory_mode_ ? r_.bloom_format() : VK_FORMAT_R16G16B16A16_SFLOAT,
+                                                   r_.depth_format_, r_.reverse_z(), retired_mutex_, retired_);
   }
 
   // 1. Opaque AND alpha-tested (blend 0 + blend 1) world terrain, roads, mountains, trees,
@@ -1040,6 +793,8 @@ void Showroom::record_offscreen_view(VkCommandBuffer cmd, VkImageView color_view
         d2 += q * q;
       }
       if (!is_circuit_sky && d2 > max_dist2) continue;
+      const bool is_mirror_road_decal = !is_water && d.blend == 2u;
+      if (is_mirror_road_decal && (is_cubemap || !extra_pipes.world_alpha || d2 > cutout_dist2)) continue;
       if (!is_water && !is_circuit_sky && d.blend == 1 && d2 > cutout_dist2) continue;
       // In car-paint reflection cubemaps, avoid overlapping LOD00/LOD02 tiers and sub-1.2 m clutter.
       if (is_cubemap && !is_water && !is_circuit_sky) {
@@ -1088,7 +843,8 @@ void Showroom::record_offscreen_view(VkCommandBuffer cmd, VkImageView color_view
       if (d.blend == 1) out_fl |= 64u;
       // Cubemap reflections do not need LOD screen-door dither (saves HSR & keeps discard-free opaque shader).
       const bool use_dither = !is_cubemap && ((fl & (128u | 256u | 512u)) != 0u) && extra_pipes.world_dither;
-      const uint8_t bucket = (d.blend == 1 && env_world_coverage_) ? 2u : (use_dither ? 1u : 0u);
+      const uint8_t bucket =
+          is_mirror_road_decal ? 3u : ((d.blend == 1 && env_world_coverage_) ? 2u : (use_dither ? 1u : 0u));
       env_items.push_back({&d, set, out_fl, bucket});
     }
     if (env_items.size() > 1) {
@@ -1099,11 +855,22 @@ void Showroom::record_offscreen_view(VkCommandBuffer cmd, VkImageView color_view
     }
     VkPipeline bound_pipe = VK_NULL_HANDLE;
     VkDescriptorSet bound_set = VK_NULL_HANDLE;
+    bool bias_on = false;
+    const float decal_sign = r_.reverse_z() ? 1.0f : -1.0f;
     for (const auto& item : env_items) {
       const auto& d = *item.d;
-      VkPipeline want_pipe = (item.bucket == 2u) ? env_world_coverage_
-                                                 : ((item.bucket == 1u) ? extra_pipes.world_dither : env_world_opaque_);
+      VkPipeline want_pipe =
+          (item.bucket == 3u)
+              ? extra_pipes.world_alpha
+              : ((item.bucket == 2u) ? env_world_coverage_
+                                     : ((item.bucket == 1u) ? extra_pipes.world_dither : env_world_opaque_));
       if (want_pipe != bound_pipe) vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, bound_pipe = want_pipe);
+      const bool want_bias = (item.bucket == 3u);
+      if (want_bias != bias_on) {
+        bias_on = want_bias;
+        vkCmdSetDepthBias(cmd, want_bias ? decal_sign * kDecalBiasConstant : 0.0f, 0.0f,
+                          want_bias ? decal_sign * kDecalBiasSlope : 0.0f);
+      }
       if (item.set != bound_set)
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_pipeline_layout_, 1, 1,
                                 &(bound_set = item.set), 0, nullptr);
@@ -1119,6 +886,7 @@ void Showroom::record_offscreen_view(VkCommandBuffer cmd, VkImageView color_view
       vkCmdDrawIndexed(cmd, d.index_count, 1, d.first_index, d.vertex_offset, 0);
       if (draw_counter) ++(*draw_counter);
     }
+    if (bias_on) vkCmdSetDepthBias(cmd, 0.0f, 0.0f, 0.0f);
 
     // 1b. Distance-capped coarse GPU/world trees (`world_trees_`) billboarded per-view in world.vert
     //     so car paint cubemaps and rearview mirrors reflect Colorado's pine & aspen forests.
@@ -1563,26 +1331,21 @@ void Showroom::record_env_and_mirror(VkCommandBuffer cmd) {
                                                      {1, 0, 0},  {1, 0, 0}, {-1, 0, 0}};
   static constexpr std::array<float, 3> kUp[6] = {{0, 1, 0}, {0, 1, 0}, {0, 0, -1}, {0, 0, 1}, {0, 1, 0}, {0, 1, 0}};
 
-  // Schedule dynamic cubemap face updates per preset.reflection_rate and stagger 3-band cockpit mirrors.
-  // On Android high-refresh (120 Hz), cap to 0.25 (1 face every 4 frames = 5 Hz full dynamic cube
-  // at 120 FPS, matching retail Xbox 360 FH1's exact 5 Hz cadence). On macOS/Apple Silicon,
-  // phase-split cubemap face rendering (even frames) and GGX prefiltering (odd frames) once
-  // initialized so env_cubemap (~0.80 ms) and env_prefilter (~0.73 ms) never stack in the same
-  // 8.33 ms 120 Hz frame (10 Hz full cube, 2x retail, saving ~0.76 ms/frame of GPU budget).
+  // Schedule dynamic cubemap face updates per preset.reflection_rate:
+  // Android 120 Hz: 8-frame cycle (env/prefilter/shadows/mirrors never stack).
+  // Apple Silicon: phase-split 1/60s (10 Hz cube). Desktop: unclamped (1 face/frame = 24 Hz at 144 fps).
 #ifdef __ANDROID__
-  // On Android 120 Hz, run a deterministic 8-frame auxiliary cycle so no two heavy offscreen
-  // passes ever stack in the same 8.33 ms frame:
-  //   frame % 8 == 0: env_cubemap (1 face -> 15 faces/s = 2.5 Hz full dynamic cube, matching 30fps retail)
-  //   frame % 8 == 4: env_prefilter (prefilter that face)
-  //   frame % 8 == 2,6: shadows_far (world-locked 30 Hz Far cascade in showroom_shadows.cpp)
-  //   frame % 8 == 1,3,5,7: cockpit mirrors (staggered odd-frame bands, zero overlap with env/shadows)
   const float eff_refl_rate = std::min(reflection_rate_, 0.25f);
   const bool android_phase_split = dyn_env_initialized_ && !scene_frozen_ && eff_refl_rate > 0.0f;
   const bool mac_phase_split = false;
-#else
+#elif defined(__APPLE__)
   const float eff_refl_rate = std::min(reflection_rate_, 0.5f);
   const bool android_phase_split = false;
   const bool mac_phase_split = dyn_env_initialized_ && !scene_frozen_ && eff_refl_rate > 0.0f;
+#else
+  const float eff_refl_rate = reflection_rate_;
+  const bool android_phase_split = false;
+  const bool mac_phase_split = false;
 #endif
   modern::ReflectionStep rstep{};
   bool do_cubemap_render = false, do_prefilter = false;

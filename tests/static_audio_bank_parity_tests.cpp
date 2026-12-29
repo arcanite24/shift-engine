@@ -18,6 +18,7 @@
 #include "audio/fmod_session_engine.h"
 #include "audio/fsb4.h"
 #include "audio/multi_title_audio.h"
+#include "audio/vo_player.h"
 #include "audio/world_acoustics.h"
 #include "forzatech_content_mount.h"
 #include "shift/core/string_utils.h"
@@ -242,6 +243,59 @@ void audit_fh2_audio_corpus(const std::filesystem::path& root, const char* tu_en
   }
 }
 
+void audit_fm3_soundtrack_live(const shift::vfs::VirtualFileSystem& vfs, const std::filesystem::path& root,
+                               const std::vector<audio::Fm3PlaylistSong>& all_songs, AudioStaticAuditReport& rep) {
+  if (all_songs.size() < 2u) return;
+  audio::FmodSessionEngine eng;
+  audio::AudioTitleDescriptor desc = audio::default_audio_title_descriptor("fm3");
+  desc.world_key = "AmalfiGP";
+  desc.ribbon_key = "Ribbon_00";
+  audio::CarAudioUpgrades upg{};
+  (void)eng.open(&vfs, root, {}, desc, "", upg, 900.0, 7500.0, {0.0f, 0.0f, 0.0f}, false, nullptr);
+  const size_t loaded_tracks = eng.soundtrack_track_count();
+  if (loaded_tracks < all_songs.size()) {
+    record_failure(rep, "FM3 FmodSessionEngine soundtrack loaded " + std::to_string(loaded_tracks) + "/" +
+                            std::to_string(all_songs.size()) + " playlist tracks");
+  }
+  eng.set_music_gain(1.0f);
+  eng.set_master_gain(1.0f);
+  const std::string title0 = eng.now_playing_label();
+  for (int skip = 1; skip <= 2; ++skip) {
+    eng.radio_press(+1);
+    std::vector<float> buf(4096u, 0.0f);
+    eng.render_stereo_block(buf.data(), 2048u);
+    float peak = 0.0f;
+    for (float v : buf) peak = std::max(peak, std::abs(v));
+    if (peak <= 1e-5f) {
+      record_failure(rep, "FM3 FmodSessionEngine track#" + std::to_string(skip) +
+                              " after radio_press(+1) rendered silence (decoded_first bug)");
+    }
+    if (skip == 1 && !title0.empty() && eng.now_playing_label() == title0) {
+      record_failure(rep, "FM3 FmodSessionEngine radio_press(+1) failed to advance past song 0 (" + title0 + ")");
+    }
+  }
+  if (!eng.has_vo_player()) {
+    record_failure(rep, "FM3 FmodSessionEngine has_vo_player() == false (VO/EN/VO.fev not loaded)");
+  }
+  eng.shutdown();
+
+  audio::MultiTitleMusicDirector dir;
+  std::string err;
+  for (size_t i = 0; i < std::min<size_t>(all_songs.size(), 4u); ++i) {
+    std::vector<uint8_t> xraw;
+    audio::MusicTrackEntry ent{};
+    ent.id = "fm3_" + std::to_string(i);
+    ent.title = all_songs[i].title;
+    ent.vfs_path = all_songs[i].vfs_path;
+    ent.is_loose_xma = true;
+    if (vfs.read_file(all_songs[i].vfs_path, xraw, nullptr) && dir.load_loose_xma_track(ent, xraw, &err)) {
+      ++rep.soundtrack_songs_decoded;
+    } else {
+      record_failure(rep, "FM3 XMA decode failed for " + all_songs[i].vfs_path + ": " + err);
+    }
+  }
+}
+
 void audit_fm3_audio_corpus(const std::filesystem::path& root, const char* disc2_env, AudioStaticAuditReport& rep) {
   namespace fs = std::filesystem;
   std::error_code ec;
@@ -261,6 +315,23 @@ void audit_fm3_audio_corpus(const std::filesystem::path& root, const char* disc2
   const auto vo_resolved = audio::resolve_fh1_vo_fev(root / "media" / "audio" / "VO", "EN");
   if (vo_resolved.empty()) {
     record_failure(rep, "FM3 audio: resolve_fh1_vo_fev(media/audio/VO, EN) failed to locate VO/EN/VO.fev");
+  }
+  {
+    audio::VoPlayer vo(48000, false);
+    if (!vo.load(root, "EN", nullptr) || vo.script().trigger_count() == 0u) {
+      record_failure(rep, "FM3 audio: VoPlayer::load(root, EN) failed to load VO/EN/VO.fev + VO.fsb");
+    }
+  }
+  {
+    audio::WorldAcousticsData ac_amalfi, ac_laguna;
+    const bool ok_a = ac_amalfi.load_configs(root, nullptr, "AmalfiGP", "Ribbon_00");
+    const bool ok_l = ac_laguna.load_configs(root, nullptr, "LagunaSeca", "Ribbon_00");
+    if (!ok_a || !ok_l || ac_laguna.reverb_templates().empty() || ac_laguna.emitters().empty()) {
+      record_failure(rep, "FM3 audio: active track/ribbon acoustics failed for AmalfiGP or LagunaSeca");
+    } else if (!ac_amalfi.emitters().empty() &&
+               ac_amalfi.emitters()[0].object_name == ac_laguna.emitters()[0].object_name) {
+      record_failure(rep, "FM3 audio: LagunaSeca/Ribbon_00 fell back to AmalfiGP emitters");
+    }
   }
 
   // 2. All FM3 *Ribbon_XXReverb.xml files parse cleanly.
@@ -300,47 +371,7 @@ void audit_fm3_audio_corpus(const std::filesystem::path& root, const char* disc2
       record_failure(rep, "FM3 playlist missing intro XMA file: " + all_songs[i].intro_vfs_path);
     }
   }
-  // Live check: open FmodSessionEngine on FM3, verify track count AND skip to track 1 to verify track 1 renders audio!
-  if (all_songs.size() >= 2u) {
-    audio::FmodSessionEngine eng;
-    audio::AudioTitleDescriptor desc = audio::default_audio_title_descriptor("fm3");
-    desc.world_key = "AmalfiGP";
-    desc.ribbon_key = "Ribbon_00";
-    audio::CarAudioUpgrades upg{};
-    (void)eng.open(&vfs, root, {}, desc, "", upg, 900.0, 7500.0, {0.0f, 0.0f, 0.0f}, false, nullptr);
-    const size_t loaded_tracks = eng.soundtrack_track_count();
-    if (loaded_tracks < all_songs.size()) {
-      record_failure(rep, "FM3 FmodSessionEngine soundtrack loaded " + std::to_string(loaded_tracks) + "/" +
-                              std::to_string(all_songs.size()) + " playlist tracks");
-    }
-    eng.set_music_gain(1.0f);
-    eng.set_master_gain(1.0f);
-    eng.radio_press(+1);
-    std::vector<float> buf(4096u, 0.0f);
-    eng.render_stereo_block(buf.data(), 2048u);
-    float peak = 0.0f;
-    for (float v : buf) peak = std::max(peak, std::abs(v));
-    if (peak <= 1e-5f) {
-      record_failure(rep, "FM3 FmodSessionEngine track#1 after radio_press(+1) rendered silence (decoded_first bug)");
-    }
-    eng.shutdown();
-
-    // Directly decode first 4 songs via MultiTitleMusicDirector to verify retail XMA2 decode works on all tracks.
-    audio::MultiTitleMusicDirector dir;
-    for (size_t i = 0; i < std::min<size_t>(all_songs.size(), 4u); ++i) {
-      std::vector<uint8_t> xraw;
-      audio::MusicTrackEntry ent{};
-      ent.id = "fm3_" + std::to_string(i);
-      ent.title = all_songs[i].title;
-      ent.vfs_path = all_songs[i].vfs_path;
-      ent.is_loose_xma = true;
-      if (vfs.read_file(all_songs[i].vfs_path, xraw, nullptr) && dir.load_loose_xma_track(ent, xraw, &err)) {
-        ++rep.soundtrack_songs_decoded;
-      } else {
-        record_failure(rep, "FM3 XMA decode failed for " + all_songs[i].vfs_path + ": " + err);
-      }
-    }
-  }
+  audit_fm3_soundtrack_live(vfs, root, all_songs, rep);
 }
 
 void audit_fh1_audio_corpus(const std::filesystem::path& root, AudioStaticAuditReport& rep) {

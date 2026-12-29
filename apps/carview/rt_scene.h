@@ -116,6 +116,7 @@ class RtScene {
   // and this frame slot's TLAS rebuild + metadata SSBO updates into `cmd`.
   // Safe no-op if `!ready_`.
   void record_update(VkCommandBuffer cmd, const Showroom& host);
+  static void record_showroom_car_only(Showroom& sr, VkCommandBuffer cmd);
 
   static constexpr uint32_t kMaxRtGeomBuffers = 256;
 

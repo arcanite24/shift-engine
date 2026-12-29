@@ -437,12 +437,14 @@ bool Renderer::create_targets(uint32_t width, uint32_t height, std::string& erro
   const uint32_t rh = (drs_scale_ < 0.995f)
                           ? std::max<uint32_t>(180u, uint32_t(std::lround(double(base_rh) * drs_scale_)) & ~1u)
                           : base_rh;
-  const bool gmem_msaa = (samples_ != VK_SAMPLE_COUNT_1_BIT) && depth_resolve_supported_;
+  const bool msaa_sample = (samples_ != VK_SAMPLE_COUNT_1_BIT) &&
+                           (!lazy_memory_supported_ || graphics_.nextgen.hdr_aa == modern::HdrAaMode::kTonemapMsaa);
+  const bool gmem_msaa = (samples_ != VK_SAMPLE_COUNT_1_BIT) && depth_resolve_supported_ && !msaa_sample;
+  const VkImageUsageFlags msaa_u = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
+                                   (msaa_sample ? VK_IMAGE_USAGE_SAMPLED_BIT : 0u) |
+                                   (gmem_msaa ? VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT : 0u);
   if (samples_ != VK_SAMPLE_COUNT_1_BIT &&
-      !create_image(rw, rh, 1, scene_format(), samples_,
-                    VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
-                        (gmem_msaa ? VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT : 0u),
-                    VK_IMAGE_ASPECT_COLOR_BIT, msaa_color_)) {
+      !create_image(rw, rh, 1, scene_format(), samples_, msaa_u, VK_IMAGE_ASPECT_COLOR_BIT, msaa_color_)) {
     error = "MSAA colour target";
     return false;
   }
@@ -467,7 +469,6 @@ bool Renderer::create_targets(uint32_t width, uint32_t height, std::string& erro
     }
   }
   if (options_.post.enabled) {
-    // Resolved HDR scene (always needed when post is on) + lazily allocated optional passes.
     const bool rt_on = active_rt_mode() != rt::RtMode::kOff;
     const VkImageUsageFlags usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
     const VkImageUsageFlags hdr_usage =
@@ -485,12 +486,10 @@ bool Renderer::create_targets(uint32_t width, uint32_t height, std::string& erro
     pipeline_compile_ms_ += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - post_t0).count();
     const auto up_choice = modern::resolve_upscaler(graphics_.upscaler, upscaler_runtime_.support, {rw, rh},
                                                     {width, height}, graphics_.aa);
-    // SDR brightness is folded into upscale.frag / post.frag (no stand_in_ target needed).
     const modern::ModernTargetPlan plan = modern::plan_modern_targets(
         graphics_, {rw, rh}, {width, height}, options_.post.bloom, hdr_mode_, hdr_pattern_, inspector_active_,
         inspector_view_ == InspectorView::kMotion, up_choice, options_.post.motion_blur, false);
     allocated_targets_ = plan;
-
     if (plan.bloom) {
 #if defined(__ANDROID__)
       const uint32_t bdiv = 4u;
@@ -979,9 +978,8 @@ bool Renderer::set_sampler_filtering(float anisotropy, float mip_bias) {
   options_.anisotropy = new_aniso;
   return changed;
 }
-
-
 void Renderer::destroy_targets() {
+  detail::destroy_tonemap_msaa(this);
   depth_resolved_inited_ = false;
   destroy_image(msaa_color_);
   destroy_image(depth_);

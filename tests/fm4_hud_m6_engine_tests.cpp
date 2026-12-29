@@ -240,7 +240,7 @@ void test_retail_fm4_947_hud_if_present() {
 }  // namespace
 
 int main() {
-  static_assert(SHIFT_FORZATECH_RENDER_ABI_VERSION == 26u, "Render ABI must remain frozen at v26");
+  static_assert(SHIFT_FORZATECH_RENDER_ABI_VERSION >= 26u, "Render ABI must be >= v26");
   test_fm4_backend_identity_no_fm3_alias();
   test_zero_lap_guard_and_challenge_formatting();
   test_composite_policy_and_hud_cache_sensitivity();

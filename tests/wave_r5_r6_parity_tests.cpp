@@ -11,12 +11,19 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <limits>
+#include <sstream>
 #include <string>
 #include <vector>
 
 #include "cars/bake.h"
+#include "cars/shader_settings.h"
 #include "cars/visual_setup.h"
 #include "fm3_material_resolve.h"
+#include "render/car_driver_attribs.h"
 #include "render/world_lights.h"
 #include "shift/forzatech_render_api.h"
 #include "shift/vfs/vfs.h"
@@ -24,12 +31,22 @@
 #include "showroom_car_material.h"
 #include "world/smashables.h"
 #include "world/smashables_external.h"
+#include "world/tod_posteffects.h"
 #include "world/world.h"
+#include "world/world_anim.h"
+#include "world/world_backend.h"
 #include "world/world_material_constants.h"
 
 namespace {
 
 int g_failures = 0;
+
+std::string read_repo_text(const char* rel) {
+  std::ifstream f(std::filesystem::path(SHIFT_SOURCE_DIR) / rel);
+  std::ostringstream ss;
+  ss << f.rdbuf();
+  return ss.str();
+}
 
 void expect(bool cond, const char* msg) {
   if (!cond) {
@@ -171,19 +188,44 @@ void test_fh2_trees_cockpit_lights_and_smashables() {
                                       world::kNoTexture};
   const world::TrackMaterialSettings ts{};
 
-  // 1. FH2 TREE_*_NOANIM 2-vector vertex constants + shadow receive flag; NC-R56-5 animated 7-vector tree.
+  // 1. Slice FH2-R5B: FH2 TREE_*_NOANIM (2-vc) & DIFF_TREEBEND_1_NOANIM (2-pc/2-vc) retail .fxobj contract:
+  //    s13 ShadowMaskSamp is log2-decoded deferred headlight radiance, NEVER a CSM sun shadow map.
+  //    Negative controls verify FH1 7-vc / 4-pc layouts and shader audit catch bogus CSM self-shadowing.
   {
     const std::vector<std::array<float, 4>> vc2{{0.45f, 0.85f, 3.20f, 0.75f}, {1.60f, 6.50f, 0.0f, 0.0f}};
     const auto r_na =
         world::resolve_effect_material("TREE_DIFF_OPAC_DIRLIGHT_2_2SD_NOANIM", slots, slots, {}, ts, 0u, vc2);
     const auto& mc = r_na.material.mat_consts;
-    expect(
-        (mc.shader_flags & world::kWmfTreeNoAnimShadow) != 0u && (mc.shader_flags & world::kWmfTreeLeafFlutter) == 0u,
-        "FH2 TREE_*_NOANIM sets kWmfTreeNoAnimShadow and leaves kWmfTreeLeafFlutter clear");
+    expect((mc.shader_flags & world::kWmfTreeNoAnimShadow) == 0u &&
+               (mc.shader_flags & world::kWmfTreeLeafFlutter) == 0u && (mc.shader_flags & world::kWmfFoliage) != 0u,
+           "FH2-R5B: TREE_*_NOANIM keeps kWmfTreeNoAnimShadow clear (s13 is deferred headlights, not CSM)");
     expect(std::fabs(mc.c1[0] - 0.45f) < 1e-4f && std::fabs(mc.c1[1] - 0.85f) < 1e-4f &&
                std::fabs(mc.c1[2] - 3.20f) < 1e-4f && std::fabs(mc.c1[3] - 1.60f) < 1e-4f &&
                std::fabs(mc.c5[2] - 6.50f) < 1e-4f && std::fabs(mc.c5[3] - 0.75f) < 1e-4f,
-           "FH2 TREE_*_NOANIM unpacks 2-vector canopy amb_w/sun_w/cy/ao_str/ao_y_scale/ao_radius accurately");
+           "FH2-R5B: TREE_*_NOANIM unpacks 2-vector canopy amb_w/sun_w/cy/ao_str/ao_y_scale/ao_radius accurately");
+
+    const std::vector<std::array<float, 4>> fh2_trunk_pc{{1.0f, 1.0f, 1.0f, 0.0f}, {0.55f, 0.90f, 1.0f, 1.25f}};
+    const std::vector<std::array<float, 4>> fh2_trunk_vc{{8.50f, 2.40f, 0.65f, 1.35f}, {5.20f, 0.0f, 0.0f, 0.0f}};
+    const auto r_fh2_tk =
+        world::resolve_effect_material("DIFF_TREEBEND_1_NOANIM", slots, slots, fh2_trunk_pc, ts, 0u, fh2_trunk_vc);
+    const auto& tmc = r_fh2_tk.material.mat_consts;
+    expect((tmc.shader_flags_hi & world::kWmfHiFh2TreeTrunkNoShadow) != 0u &&
+               (tmc.shader_flags & world::kWmfTreeTrunkBend) == 0u && std::fabs(tmc.c1[0] - 0.55f) < 1e-4f &&
+               std::fabs(tmc.c1[1] - 0.90f) < 1e-4f && std::fabs(tmc.c1[2] - 2.40f) < 1e-4f &&
+               std::fabs(tmc.c1[3] - 1.35f) < 1e-4f && std::fabs(tmc.c3[1] - 1.25f) < 1e-4f &&
+               std::fabs(tmc.c4[2] - 8.50f) < 1e-4f && std::fabs(tmc.c5[2] - 5.20f) < 1e-4f &&
+               std::fabs(tmc.c5[3] - 0.65f) < 1e-4f,
+           "FH2-R5B: DIFF_TREEBEND_1_NOANIM unpacks compact 2-pc/2-vc layout and sets kWmfHiFh2TreeTrunkNoShadow");
+
+    const std::vector<std::array<float, 4>> fh1_trunk_pc{
+        {1.0f, 1.0f, 1.0f, 0.0f}, {0.90f, 0.0f, 0.0f, 0.0f}, {0.80f, 0.0f, 0.0f, 0.0f}, {10.0f, 0.80f, 0.0f, 0.0f}};
+    const std::vector<std::array<float, 4>> fh1_trunk_vc{{0.0f, 0.0f, 9.73f, 10.0f}, {0.50f, 1.0f, 5.0f, 0.0f}};
+    const auto r_fh1_tk =
+        world::resolve_effect_material("DIFF_TREEBEND_1_NOANIM", slots, slots, fh1_trunk_pc, ts, 0u, fh1_trunk_vc);
+    expect((r_fh1_tk.material.mat_consts.shader_flags_hi & world::kWmfHiFh2TreeTrunkNoShadow) == 0u &&
+               std::fabs(r_fh1_tk.material.mat_consts.c1[1] - 0.80f) < 1e-4f &&
+               std::fabs(r_fh1_tk.material.mat_consts.c4[2] - 9.73f) < 1e-4f,
+           "NC-FH2-R5B-1: FH1 4-pc DIFF_TREEBEND_1_NOANIM remains bit-identical without kWmfHiFh2TreeTrunkNoShadow");
 
     const std::vector<std::array<float, 4>> vc7{
         {0.50f, 0.0f, 0.0f, 0.0f}, {0.90f, 0.0f, 0.0f, 0.0f}, {4.00f, 0.0f, 0.0f, 0.0f},  {0.0f, 0.0f, 0.0f, 0.0f},
@@ -195,6 +237,17 @@ void test_fh2_trees_cockpit_lights_and_smashables() {
                std::fabs(r_an.material.mat_consts.c1[1] - 0.90f) < 1e-4f &&
                std::fabs(r_an.material.mat_consts.c5[3] - 0.65f) < 1e-4f,
            "NC-R56-5: animated 7-vector TREE_* preserves FH1/FH2 animated layout without kWmfTreeNoAnimShadow");
+
+    auto audit_fh2_tree_no_csm = [](const std::string& glsl) -> bool {
+      return glsl.find("tree_receives_shadow") == std::string::npos &&
+             glsl.find("skip_fh2_trunk_shadow") != std::string::npos &&
+             glsl.find("!skip_fh2_trunk_shadow") != std::string::npos;
+    };
+    const std::string tr_glsl = read_repo_text("apps/carview/shaders/world_families/world_terrain_road_family.glsl");
+    expect(audit_fh2_tree_no_csm(tr_glsl),
+           "FH2-R5B: world_terrain_road_family.glsl eliminates bogus CSM self-shadowing on FH2 3D trees & trunks");
+    expect(!audit_fh2_tree_no_csm(tr_glsl + " else if (tree_receives_shadow) raw_shade = sun_shadow();"),
+           "NC-FH2-R5B-2: negative control catches re-injected tree_receives_shadow CSM self-shadow defect");
   }
 
   // 2. FH2 <cockpit_reflector> submat 31 + leather 21 + NC-R56-6 headliner stays matte submat 23.
@@ -257,7 +310,7 @@ void test_r7_dusk_beam_roll_cage_and_abs_tcs() {
   expect(g_standalone > 0.80f, "NC-R7-1: standalone non-AUTH_LIGHTING path remains distinct from AUTH_LIGHTING curve");
 
   // 2. Guest-authoritative roll cage (SHIFT_CAR_UPGRADE_ROLL_CAGE on ABI v26 ShiftCarState).
-  static_assert(SHIFT_FORZATECH_RENDER_ABI_VERSION == 26u, "Render ABI must be v26");
+  static_assert(SHIFT_FORZATECH_RENDER_ABI_VERSION >= 26u, "Render ABI must be >= v26");
   static_assert(SHIFT_CAR_UPGRADE_ROLL_CAGE == 1u, "SHIFT_CAR_UPGRADE_ROLL_CAGE must be bit 0");
   static_assert(offsetof(ShiftCarState, car_upgrade_flags) == offsetof(ShiftCarState, has_stripe_override) + 1u,
                 "car_upgrade_flags occupies byte 0 of former reserved_v12[2]");
@@ -293,6 +346,315 @@ void test_r7_dusk_beam_roll_cage_and_abs_tcs() {
   }
 }
 
+void test_fm3_r3c_fujimi_and_uitrack_contracts() {
+  // 1. FM3 RDLINE_DIFF_OPAC_2 c0.xy UV tiling (Fujimi zebra crosswalk 2x1) + NC on RDLINE_BLND.
+  {
+    const std::array<uint32_t, 8> tslots{10u,
+                                         20u,
+                                         world::kNoTexture,
+                                         world::kNoTexture,
+                                         world::kNoTexture,
+                                         world::kNoTexture,
+                                         world::kNoTexture,
+                                         world::kNoTexture};
+    const std::vector<std::array<float, 4>> pc{{2.0f, 1.0f, 1.0f, 0.2f}};
+    world::MeshMaterial mm_cwalk{}, mm_blnd{};
+    mm_cwalk.albedo = mm_blnd.albedo = 10u;
+    world::WorldVisualBatch b{};
+    const world::TrackMaterialSettings ts{};
+    world::refine_fm3_material_and_batch("RDLINE_DIFF_OPAC_2", "cwalk", tslots, pc, ts, false, mm_cwalk, b);
+    world::refine_fm3_material_and_batch("RDLINE_BLND_DIFF_OPAC_2", "line", tslots, pc, ts, false, mm_blnd, b);
+    expect(std::fabs(mm_cwalk.tiling[0] - 2.0f) < 1e-4f && std::fabs(mm_cwalk.tiling[1] - 1.0f) < 1e-4f,
+           "FM3-R3c: RDLINE_DIFF_OPAC_2 applies c0.xy (2x1) UV tiling for Fujimi crosswalk");
+    expect(std::fabs(mm_blnd.tiling[0] - 1.0f) < 1e-4f && std::fabs(mm_blnd.tiling[1] - 1.0f) < 1e-4f,
+           "NC-FM3-R3c-1: RDLINE_BLND_DIFF_OPAC_2 preserves 1x1 tiling (c0 is blend RGB, not UV tiling)");
+  }
+
+  // 2. FM3 TrackSettings.xml <ToneMappingLevels LightCurveWhitePoint> + <Performance DynamicCubemap="0"/>.
+  {
+    world::CircuitTrackLighting ui_tl{}, fuji_tl{}, def_tl{};
+    const char* kUiXml =
+        "<TrackSettings>"
+        "<SHLighting SHDirRed=\"0.80\" SHDirGreen=\"0.80\" SHDirBlue=\"0.80\"/>"
+        "<ToneMappingLevels LightCurveWhitePoint=\"275.000000\"/>"
+        "<Performance DynamicCubemap=\"0\"/>"
+        "</TrackSettings>";
+    const char* kFujiXml =
+        "<TrackSettings><ToneMappingLevels LightCurveWhitePoint=\"296.600000\"/>"
+        "<Performance DynamicCubemap=\"1\"/></TrackSettings>";
+    expect(world::parse_track_settings_xml(kUiXml, ui_tl) && std::fabs(ui_tl.tone_map_white_point - 275.0f) < 1e-3f &&
+               !ui_tl.dynamic_cubemap,
+           "FM3-R3c: parses UITrack LightCurveWhitePoint=275 and DynamicCubemap=0");
+    expect(world::parse_track_settings_xml(kFujiXml, fuji_tl) &&
+               std::fabs(fuji_tl.tone_map_white_point - 296.6f) < 1e-2f && fuji_tl.dynamic_cubemap,
+           "FM3-R3c: parses Fujimi LightCurveWhitePoint=296.6 and DynamicCubemap=1");
+    expect(std::fabs(def_tl.tone_map_white_point - 255.0f) < 1e-3f && def_tl.dynamic_cubemap,
+           "NC-FM3-R3c-2: CircuitTrackLighting defaults to white_point=255 (1.0x) and dynamic_cubemap=true");
+  }
+
+  // 3. Source & shader structural contracts (Fujimi is_world_origin, shaders_v11 PS[47], ToneMap, sky dome, dyn_env).
+  auto read_file_str = [](const char* rel) -> std::string {
+    std::ifstream f(std::filesystem::path(SHIFT_SOURCE_DIR) / rel);
+    std::ostringstream ss;
+    ss << f.rdbuf();
+    return ss.str();
+  };
+  const std::string wb = read_file_str("libs/world/src/world_backend.cpp");
+  const std::string paint = read_file_str("apps/carview/shaders/car_families/car_paint_family.glsl");
+  const std::string post = read_file_str("apps/carview/shaders/post.frag");
+  const std::string wv = read_file_str("apps/carview/shaders/world_vert.glsl");
+  const std::string wc = read_file_str("apps/carview/shaders/world_cull.comp");
+  const std::string su = read_file_str("apps/carview/showroom_upload.cpp");
+  expect(wb.find("if (inst.is_world_origin)") != std::string::npos &&
+             wb.find("material_flags &= ~kMatProp") != std::string::npos &&
+             wb.find("has_placement_origin = false") != std::string::npos,
+         "FM3-R3c: world_backend clears kMatProp and has_placement_origin for is_world_origin chunks");
+  expect(paint.find("1.50 * 0.3680607") != std::string::npos,
+         "FM3-R3c: shaders_v11 PS[47] applies 0.2125*sqrt(3)=0.3680607 env scale");
+  const std::string pvert = read_file_str("apps/carview/shaders/post_composite.vert");
+  expect(post.find("c_lin * inv_r") != std::string::npos && pvert.find("max(p.abc.w, 0.25)") != std::string::npos,
+         "FM3-R3c/R3e: post_composite.vert + post.frag divide FM3 gamma-space by adapted DarkCurve..LightCurve wp");
+  expect(wv.find("frame.eye.xyz + sky_dir") != std::string::npos && wc.find("is_tex_sky") != std::string::npos,
+         "FM3-R3c: textured circuit sky dome centers on camera eye and bypasses frustum/HiZ cull");
+  expect(su.find("world_lit_ && dyn_env_ready_ && allow_dyn_env_") != std::string::npos,
+         "FM3-R3c: showroom_upload honors Performance DynamicCubemap=0 via allow_dyn_env_");
+}
+
+void test_fh2_r5c_motion_blur_re_parity() {
+  // 1. Retail FH2 Anthem/Ribbon_00/TimeOfDay.xml <motionBlur motionBlurAmount="0.500000"/>
+  //    must populate TrackPostConfig::motion_blur_amount when TrackSettings.xml zeroes it,
+  //    while preserving any explicit non-zero TrackSettings.xml motionBlurAmount.
+  const std::string fh2_ts =
+      "<TrackSettings><DetailBlurMPHForMaxBlur value=\"60.000000\"/>"
+      "<motionBlurAmount value=\"0.000000\"/></TrackSettings>";
+  const std::string fh2_tod = "<posteffects><motionBlur motionBlurAmount=\"0.500000\"/></posteffects>";
+  world::TrackPostConfig cfg{};
+  cfg.motion_blur_amount = 0.0f;
+  cfg.detail_blur_mph_max = 60.0f;
+  expect(world::apply_tod_posteffects_xml(fh2_tod, cfg, fh2_ts),
+         "FH2-R5C: Ribbon_00/TimeOfDay.xml parses <motionBlur motionBlurAmount>");
+  expect(std::fabs(cfg.motion_blur_amount - 0.50f) < 1e-5f, "FH2-R5C: motion_blur_amount matches retail 0.50");
+  // At 60 mph (26.8224 m/s) and 100 mph (44.704 m/s), retail strength caps cleanly at 0.50 (never 0.62 fallback).
+  expect(std::fabs(cfg.motion_blur_strength(26.8224) - 0.50f) < 1e-3f &&
+             std::fabs(cfg.motion_blur_strength(44.704) - 0.50f) < 1e-3f,
+         "FH2-R5C: motion_blur_strength caps at retail 0.50 above 60 mph");
+  // Non-regression: explicit non-zero TrackSettings.xml motionBlurAmount is preserved.
+  world::TrackPostConfig explicit_cfg{};
+  explicit_cfg.motion_blur_amount = 0.75f;
+  (void)world::apply_tod_posteffects_xml(fh2_tod, explicit_cfg, fh2_ts);
+  expect(std::fabs(explicit_cfg.motion_blur_amount - 0.75f) < 1e-5f,
+         "FH2-R5C: explicit non-zero TrackSettings motionBlurAmount is preserved");
+  // Negative control: omitting <motionBlur> must leave motion_blur_amount at 0.0 (fails retail 0.50 check).
+  world::TrackPostConfig neg_cfg{};
+  neg_cfg.motion_blur_amount = 0.0f;
+  (void)world::apply_tod_posteffects_xml("<posteffects/>", neg_cfg, fh2_ts);
+  expect(neg_cfg.motion_blur_amount == 0.0f && neg_cfg.motion_blur_strength(44.704) == 0.0f,
+         "FH2-R5C neg_ctrl: missing <motionBlur> tag yields 0.0 strength instead of silent 0.50");
+
+  // 2. Retail FH2 vel_ADD2 (vel_ndc = 2*vel_uv) + composite_614588022744BF6B ([-0.5,+0.5]) parity:
+  //    (2*vel_uv) * motionBlurAmount * [-0.5,+0.5] == (vel_uv * motionBlurAmount) * [-1,+1],
+  //    giving exact 1.0 * vel_uv total blur diameter at retail motionBlurAmount=0.50 (neither 2x
+  //    over-smear from 0.62*1.25 nor 2x under-blur from double-halving 0.5 * 0.50).
+  auto audit_post_mblur = [](const std::string& src) -> bool {
+    return src.find("highp float half_shutter = clamp(opt.mblur.z, 0.0, 4.0);") != std::string::npos &&
+           src.find("vn *= half_shutter;") != std::string::npos &&
+           src.find("highp float max_px = 12.0 * res_scale;") != std::string::npos &&
+           src.find("highp float wsum = 1.0 / max(vc_px, 0.5);") != std::string::npos &&
+           src.find("0.5 * clamp(opt.mblur.z") == std::string::npos && src.find("vn *= shutter;") == std::string::npos;
+  };
+  const std::string post_src = read_repo_text("apps/carview/shaders/post.frag");
+  expect(audit_post_mblur(post_src),
+         "FH2-R5C: post.frag matches retail vel_ADD2+composite_6145 (half_shutter=clamp(mblur.z,0,1), 10px half / 20px "
+         "full)");
+  expect(!audit_post_mblur("highp float half_shutter = 0.5 * clamp(opt.mblur.z, 0.0, 2.0); vn *= half_shutter;"),
+         "FH2-R5C neg_ctrl: double-halved 0.5 * mblur.z under-blur regression must fail audit");
+  expect(!audit_post_mblur("highp float shutter = clamp(opt.mblur.z, 0.0, 2.0); vn *= shutter;"),
+         "FH2-R5C neg_ctrl: un-clamped vn *= shutter over-smear regression must fail audit");
+
+  // 3. ForzaTechMotionSync guest-authoritative shutter_scale >= 1.0 (immune to compare=3 slow frames).
+  auto audit_motion_sync = [](const std::string& src) -> bool {
+    return src.find("static float compute_shutter_scale(float dt_sec) {") != std::string::npos &&
+           src.find("if (!std::isfinite(dt_sec) || dt_sec >= 0.028f) return 1.0f;") != std::string::npos &&
+           src.find("1.0f, 4.0f);") != std::string::npos && src.find("0.50f, 1.0f") == std::string::npos &&
+           src.find("(1.0f / 30.0f) / std::max(dt_sec, 1.0f / 240.0f), 0.50f") == std::string::npos;
+  };
+  const std::string ms_src = read_repo_text("libs/forzatech_render/src/forzatech_motion_sync.h");
+  expect(audit_motion_sync(ms_src),
+         "FH2-R5C: ForzaTechMotionSync keeps guest-authoritative shutter_scale=1.0 across host wall-clock jitter");
+  expect(!audit_motion_sync("return std::clamp((1.0f / 30.0f) / std::max(dt_sec, 1.0f / 240.0f), 0.50f, 1.0f);"),
+         "FH2-R5C neg_ctrl: wall-clock dt_sec divisor collapsing blur on 15fps compare=3 frames must fail audit");
+}
+
+void test_misc_plastic2_and_fiesta_contracts() {
+  // 1. FH2 AUD_R8Plus_13 <misc> Normal.xml + per-car ShaderSettings.xml parsing & submat=27 packing (+ NC).
+  cars::ShaderSettingsSet normal_set{};
+  const char* kNormalXml =
+      "<ShaderSettings><misc><PaintScale value=\"0.25\"/><SpecularAmount value=\"0.20\"/>"
+      "<SpecularPower value=\"20.0\"/><FresnelIndex value=\"1.65\"/><FresnelScalar value=\"0.10\"/></misc>"
+      "</ShaderSettings>";
+  expect(cars::parse_normal_cockpit_settings_xml(kNormalXml, normal_set) && normal_set.has_misc &&
+             std::fabs(normal_set.misc.paint_scale - 0.25f) < 1e-4f &&
+             std::fabs(normal_set.misc.fresnel_index - 1.65f) < 1e-4f,
+         "MISC-1: parses retail Normal.xml <misc> defaults");
+
+  cars::CarShaderOverrides r8_ov{}, empty_ov{};
+  const char* kR8Xml =
+      "<ShaderSettings><misc><PaintScale value=\"0.65\"/><SpecularAmount value=\"0.50\"/>"
+      "<SpecularPower value=\"5.0\"/><FresnelIndex value=\"1.20\"/><FresnelScalar value=\"0.20\"/></misc>"
+      "</ShaderSettings>";
+  expect(cars::parse_car_shader_settings_xml(kR8Xml, r8_ov) && r8_ov.has_misc &&
+             std::fabs(r8_ov.misc.paint_scale - 0.65f) < 1e-4f && std::fabs(r8_ov.misc.fresnel_scalar - 0.20f) < 1e-4f,
+         "MISC-2: parses AUD_R8Plus_13 per-car <misc> overrides");
+
+  uint32_t flags = 0u;
+  float submat = 0.0f;
+  carview::ShowroomPush p_r8{}, p_def{}, p_noenv{};
+  carview::configure_opaque_draw("misc", "bumperf", r8_ov, flags, submat, p_r8, &normal_set);
+  expect(submat == 27.0f && std::fabs(p_r8.tint[0] - 0.65f) < 1e-4f && std::fabs(p_r8.tint[1] - 0.50f) < 1e-4f &&
+             std::fabs(p_r8.tint[2] - 5.0f) < 1e-4f && std::fabs(p_r8.tint[3] - 0.20f) < 1e-4f &&
+             std::fabs(p_r8.params[3] - 1.20f) < 1e-4f,
+         "MISC-3: configure_opaque_draw packs R8 <misc> dielectric params into submat 27");
+  carview::configure_opaque_draw("misc", "bumperf", empty_ov, flags, submat, p_def, &normal_set);
+  expect(submat == 27.0f && std::fabs(p_def.tint[0] - 0.25f) < 1e-4f && std::fabs(p_def.params[3] - 1.65f) < 1e-4f,
+         "NC-MISC-1: absent per-car <misc> preserves Normal.xml 0.25 / 1.65 defaults");
+  carview::configure_opaque_draw("misc_no_env", "bumperf", r8_ov, flags, submat, p_noenv, &normal_set);
+  expect(submat == 27.0f && p_noenv.tint[3] == 0.0f, "NC-MISC-2: misc_no_env zeroes fresnel_scalar");
+
+  // 2. FM3 FOR_Fiesta_09 weatherstrip/rubber_trim split out of submat 18 (+ black/undercarriage & FH2 NCs).
+  cars::ShaderSettingsSet v11_set{};
+  v11_set.is_v11_shader_profile = true;
+  carview::ShowroomPush p_ws{}, p_rt{}, p_blk{}, p_uc{}, p_fh2_ws{};
+  float sm_ws = 0.0f, sm_rt = 0.0f, sm_blk = 0.0f, sm_uc = 0.0f, sm_fh2_ws = 0.0f;
+  carview::configure_opaque_draw("weatherstrip", "bumperr", empty_ov, flags, sm_ws, p_ws, &v11_set);
+  carview::configure_opaque_draw("rubber_trim", "bumperr", empty_ov, flags, sm_rt, p_rt, &v11_set);
+  carview::configure_opaque_draw("black", "bumperr", empty_ov, flags, sm_blk, p_blk, &v11_set);
+  carview::configure_opaque_draw("undercarriage", "underbody", empty_ov, flags, sm_uc, p_uc, &v11_set);
+  carview::configure_opaque_draw("weatherstrip", "bumperr", empty_ov, flags, sm_fh2_ws, p_fh2_ws, &normal_set);
+  expect(sm_ws == 33.0f && std::fabs(p_ws.tint[0] - 0.20f) < 1e-4f && std::fabs(p_ws.params[3] - 7.51f) < 1e-3f,
+         "FIESTA-1: FM3 weatherstrip routes to submat 33 with Normal.xml 0.20 albedo / 7.51 spec power");
+  expect(sm_rt == 34.0f && std::fabs(p_rt.tint[0] - 0.1125f) < 1e-4f && std::fabs(p_rt.params[3] - 10.0f) < 1e-3f,
+         "FIESTA-2: FM3 rubber_trim routes to submat 34 with Normal.xml 0.1125 albedo / 10.0 spec power");
+  expect(sm_blk == 18.0f && sm_uc == 18.0f, "NC-FIESTA-1: FM3 black & undercarriage remain on dark submat 18");
+  expect(sm_fh2_ws == 18.0f, "NC-FIESTA-2: FH1/FH2 weatherstrip remains on v16 submat 18");
+
+  // 3. FM3 FOR_Fiesta_09 LeftHandOffsetLOD0/RightHandOffsetLOD0 & round-wheel l_lift=0 (+ FH1/FH2 & exterior NCs).
+  const char* kFiestaAttribs =
+      "<CarAttributes><Use10_2Animations value=\"0\"/>"
+      "<Driver BodyScale=\"1.05\" LeftHandOffset.x=\"0\" LeftHandOffset.y=\"0\" LeftHandOffset.z=\"0\" "
+      "RightHandOffset.x=\"0\" RightHandOffset.y=\"0\" RightHandOffset.z=\"0\" "
+      "LeftHandOffsetLOD0.x=\"0.000000\" LeftHandOffsetLOD0.y=\"0.010000\" LeftHandOffsetLOD0.z=\"-0.010000\" "
+      "RightHandOffsetLOD0.x=\"-0.000000\" RightHandOffsetLOD0.y=\"0.010000\" RightHandOffsetLOD0.z=\"-0.010000\"/>"
+      "</CarAttributes>";
+  carview::CarDriverAttribs da{};
+  expect(carview::parse_car_driver_attribs_xml(kFiestaAttribs, da) && da.has_hand_offset_lod0 &&
+             std::fabs(da.left_hand_offset_lod0[1] - 0.010f) < 1e-5f &&
+             std::fabs(da.left_hand_offset_lod0[2] + 0.010f) < 1e-5f &&
+             std::fabs(da.right_hand_offset_lod0[1] - 0.010f) < 1e-5f,
+         "FIESTA-3: parses FOR_Fiesta_09 LeftHandOffsetLOD0/RightHandOffsetLOD0 from <Driver>");
+  expect(carview::resolve_driver_wheel_hand_lift(true, false, true) == 0.0f &&
+             carview::resolve_driver_wheel_hand_lift(true, false, false) == 0.0f &&
+             carview::resolve_driver_wheel_hand_lift(true, true, false) == 0.0f,
+         "FIESTA-4/PASSA: cockpit hands anchor directly on wheel rim without 3.2cm rearward pull-back");
+  std::array<float, 3> lh{0.0f, 0.0f, 0.0f}, rh{0.0f, 0.0f, 0.0f};
+  carview::apply_driver_hand_offsets(true, da, lh, rh);
+  expect(std::fabs(lh[1] - 0.010f) < 1e-5f && std::fabs(lh[2] - 0.010f) < 1e-5f && std::fabs(rh[1] - 0.010f) < 1e-5f &&
+             std::fabs(rh[2] - 0.010f) < 1e-5f,
+         "FIESTA-5: cockpit LOD0 applies car-space (+Y,+0.01; -Z,+0.01) -> model-space (+0.01,+0.01)");
+  std::array<float, 3> lh_ext{0.0f, 0.0f, 0.0f}, rh_ext{0.0f, 0.0f, 0.0f};
+  carview::apply_driver_hand_offsets(false, da, lh_ext, rh_ext);
+  expect(lh_ext[1] == 0.0f && lh_ext[2] == 0.0f, "NC-FIESTA-3: exterior view does not apply LOD0 hand offsets");
+
+  // 4. Shader source contracts: dielectric misc + unclamped geom_spec_var_raw on plastic2 + FM3 v11 trim.
+  const std::string rim_src = read_repo_text("apps/carview/shaders/car_families/car_rim_tyre_family.glsl");
+  const std::string frag_src = read_repo_text("apps/carview/shaders/showroom_frag.glsl");
+  const std::string cp_src = read_repo_text("apps/carview/shaders/car_families/car_cockpit_family.glsl");
+  const std::string paint_src = read_repo_text("apps/carview/shaders/car_families/car_paint_family.glsl");
+  const std::string bake_src = read_repo_text("apps/carview/render/showroom_bake_assembly.cpp");
+  expect(rim_src.find("eval_car_misc_shading") != std::string::npos &&
+             rim_src.find("t0.rgb : vec3(0.40)) * 0.30") == std::string::npos &&
+             rim_src.find("eval_car_v11_trim_shading") != std::string::npos &&
+             rim_src.find("mix(p2_paint, t0.rgb, t0.a)") != std::string::npos &&
+             frag_src.find("eval_car_plastic2_shading(s, key, geom_spec_var_raw,") != std::string::npos,
+         "SHADER-MISC-P2: dielectric misc, FM3 plastic2 mix(PaintColor*PaintScale,t0,a), and unclamped spec-AA");
+  expect(frag_src.find("mix(0.70, 1.0, lit * sun_hemi)") != std::string::npos &&
+             frag_src.find("max(lit, 0.10) * misc_occ") != std::string::npos &&
+             frag_src.find("eval_car_cockpit_specular(klass, submat, in_cockpit_interior, n_geom, s.r, view, key, "
+                           "direct_col,") != std::string::npos &&
+             cp_src.find("highp float geom_spec_var_raw)") != std::string::npos &&
+             paint_src.find("0.65 * clamp(v_prt_sh.x, 0.02, 1.0)") != std::string::npos,
+         "PASSA-3: shaded <misc> 0.70 env/0.10 shadow, cockpit spec-AA, and carbon_fiber PRT occlusion");
+  expect(cp_src.find("(!is_v11_cp && (submat == 15u || submat == 17u))") != std::string::npos &&
+             cp_src.find("s.base *= gn_scale;") != std::string::npos &&
+             bake_src.find("cockpit_real.count(\"a_pillar\") != 0u") != std::string::npos &&
+             bake_src.find("d.lod_group = kLodGroupExteriorOnly;") != std::string::npos,
+         "PASSA-5: FM3 gauge_needle bypasses v16 dark-gauge crush w/ GaugeEmissiveScale & hides dup body black_glass");
+}
+
+std::vector<uint8_t> build_synthetic_skinbin(bool inward_cw, bool include_nan_tri) {
+  std::vector<uint8_t> b;
+  auto push_be32 = [&](uint32_t v) {
+    b.push_back(uint8_t(v >> 24)), b.push_back(uint8_t(v >> 16)), b.push_back(uint8_t(v >> 8)), b.push_back(uint8_t(v));
+  };
+  auto push_be16 = [&](uint16_t v) { b.push_back(uint8_t(v >> 8)), b.push_back(uint8_t(v)); };
+  auto push_f32 = [&](float f) {
+    uint32_t u = 0;
+    std::memcpy(&u, &f, 4);
+    push_be32(u);
+  };
+  const uint32_t vc = include_nan_tri ? 6u : 3u;
+  const uint32_t ic = include_nan_tri ? 6u : 3u;
+  push_be32(0u), push_be32(1u);  // magic, num_lods = 1
+  for (int k = 0; k < 3; ++k) push_be32(0u);
+  push_be32(ic), push_be32(0u);
+  push_be32(0x04u), push_be32(vc), push_be32(4u);  // verts at 0x28
+  auto emit_v = [&](float x, float y, float z, float ny) {
+    push_f32(x), push_f32(y), push_f32(z), push_f32(0.0f), push_f32(ny), push_f32(0.0f);
+    push_be16(0u), push_be16(0u);
+    b.insert(b.end(), {5u, 0u, 255u, 0u, 0u, 0u, 0u, 0u});
+  };
+  emit_v(0.0f, 0.7f, 0.0f, 1.0f), emit_v(0.0f, 0.7f, 1.0f, 1.0f), emit_v(1.0f, 0.7f, 0.0f, 1.0f);
+  if (include_nan_tri) {
+    const float qnan = std::numeric_limits<float>::quiet_NaN();
+    emit_v(qnan, qnan, qnan, 1.0f), emit_v(qnan, qnan, qnan, 1.0f), emit_v(qnan, qnan, qnan, 1.0f);
+  }
+  push_be32(ic);
+  if (inward_cw) {
+    push_be16(0u), push_be16(2u), push_be16(1u);
+  } else {
+    push_be16(0u), push_be16(1u), push_be16(2u);
+  }
+  if (include_nan_tri) push_be16(3u), push_be16(4u), push_be16(5u);
+  return b;
+}
+
+void test_pass_a_skinbin_nan_and_fiesta_needle_units() {
+  // 1. Item 1: parse_skinbin with NaN verts (repro of FH2 Driver01.skinbin under /fp:fast) preserves CCW winding.
+  world::SpectatorMeshLod ccw_mesh{};
+  const auto ccw_buf = build_synthetic_skinbin(/*inward_cw=*/false, /*include_nan_tri=*/true);
+  expect(world::parse_skinbin(ccw_buf, ccw_mesh, 0) && ccw_mesh.indices.size() == 3u && ccw_mesh.indices[0] == 0u &&
+             ccw_mesh.indices[1] == 1u && ccw_mesh.indices[2] == 2u,
+         "PASSA-1: parse_skinbin skips NaN triangles and preserves outward CCW winding (no /fp:fast inversion)");
+  // NC-PASSA-1: inward-CW mesh with NaN triangle MUST still flip to outward CCW {0, 1, 2}.
+  world::SpectatorMeshLod cw_mesh{};
+  const auto cw_buf = build_synthetic_skinbin(/*inward_cw=*/true, /*include_nan_tri=*/true);
+  expect(world::parse_skinbin(cw_buf, cw_mesh, 0) && cw_mesh.indices.size() == 3u && cw_mesh.indices[0] == 0u &&
+             cw_mesh.indices[1] == 1u && cw_mesh.indices[2] == 2u,
+         "NC-PASSA-1: parse_skinbin still flips inward-CW triangles to outward CCW even when NaN verts exist");
+
+  // 2. Item 5: FOR_Fiesta_09 <cockpit_gauge_needle><GaugeEmissiveScale value="5.000000"/> parser + NC.
+  const char* kFiestaNeedleXml =
+      "<ShaderSettings><cockpit_gauge_needle><GaugeEmissiveScale value=\"5.000000\"/></cockpit_gauge_needle>"
+      "</ShaderSettings>";
+  cars::CarShaderOverrides ov{};
+  expect(cars::parse_car_shader_settings_xml(kFiestaNeedleXml, ov) && ov.has_gauge_needle_emissive_scale &&
+             std::fabs(ov.gauge_needle_emissive_scale - 5.0f) < 1e-4f,
+         "PASSA-5-XML: parses FOR_Fiesta_09 <cockpit_gauge_needle><GaugeEmissiveScale value=5.0/>");
+  cars::CarShaderOverrides ov_nc{};
+  expect(!cars::parse_car_shader_settings_xml("<ShaderSettings></ShaderSettings>", ov_nc) &&
+             !ov_nc.has_gauge_needle_emissive_scale && std::fabs(ov_nc.gauge_needle_emissive_scale - 1.0f) < 1e-4f,
+         "NC-PASSA-5-XML: empty ShaderSettings leaves gauge_needle_emissive_scale unset at default 1.0");
+}
+
 }  // namespace
 
 int main() {
@@ -300,6 +662,10 @@ int main() {
   test_fm3_per_ribbon_cubemap_and_shaders();
   test_fh2_trees_cockpit_lights_and_smashables();
   test_r7_dusk_beam_roll_cage_and_abs_tcs();
+  test_fm3_r3c_fujimi_and_uitrack_contracts();
+  test_fh2_r5c_motion_blur_re_parity();
+  test_misc_plastic2_and_fiesta_contracts();
+  test_pass_a_skinbin_nan_and_fiesta_needle_units();
   if (g_failures > 0) {
     std::fprintf(stderr, "wave_r5_r6_parity_tests: %d failure(s)\n", g_failures);
     return 1;

@@ -103,7 +103,8 @@ bool is_flat_interior_technique(std::string_view technique, bool is_v11_profile)
   std::string base_name(technique);
   if (starts_with_sv(base_name, "cockpit_")) base_name.erase(0, 8);
   while (!base_name.empty() && std::isdigit(static_cast<unsigned char>(base_name.back()))) base_name.pop_back();
-  if (base_name == "solid") return true;
+  // Retail shaders_v16 [348] PS & shaders_v11 [73] PS both sample CockpitInteriorHiSampler
+  // (interior_lod0.xds) for cockpit_solid/solid; only FM3 v11 headliner is flat-colored.
   return is_v11_profile && (base_name == "headliner" || base_name == "suede_headliner");
 }
 
@@ -115,6 +116,7 @@ void configure_interior_draw(std::string_view technique, const cars::CarShaderOv
     base_name.erase(0, 7);
   while (!base_name.empty() && std::isdigit(static_cast<unsigned char>(base_name.back()))) base_name.pop_back();
 
+  const bool is_v11 = (settings && settings->is_v11_shader_profile);
   if (base_name == "metal" || base_name == "smooth_metal" || base_name == "brushed_metal" ||
       base_name == "bump_metal") {
     submat_id = 5.0f;
@@ -132,14 +134,12 @@ void configure_interior_draw(std::string_view technique, const cars::CarShaderOv
              base_name == "suede_headliner" || base_name == "solid" || base_name == "mottled" ||
              base_name == "rubber") {
     submat_id = 23.0f;
+  } else if (is_v11 && base_name == "plastic") {
+    // Retail FM3 Normal.xml <cockpit_plastic>: MinShadowValue = 1.50 (disables VSM self-shadowing).
+    submat_id = 33.0f;
   }
 
-  // Flat-colour retail techniques (no diffuse texture sampler in shaders_v11 / shaders_v16).
-  if (base_name == "solid") {
-    push.tint[0] = push.tint[1] = push.tint[2] = 0.047f;
-    push.tint[3] = 0.50f;
-    return;
-  }
+  // Flat-colour retail techniques (only FM3 v11 headliner omits interior_lod0.xds).
   if (settings && settings->is_v11_shader_profile && (base_name == "headliner" || base_name == "suede_headliner")) {
     std::array<float, 3> col = settings->cockpit_headliner_color;
     if (overrides.has_cockpit_headliner_color) col = overrides.cockpit_headliner_color;
@@ -150,8 +150,10 @@ void configure_interior_draw(std::string_view technique, const cars::CarShaderOv
     return;
   }
 
-  // Retail Shared.zip/ShaderSettings/Normal.xml exact PaintScale / CockpitPaintScale defaults.
-  float k = 0.50f;
+  // Retail Shared.zip/ShaderSettings/Normal.xml exact PaintScale / CockpitPaintScale defaults:
+  // FM3 shaders_v11 cockpit_bump_plastic / cockpit_leather / cockpit_plastic sample interior_lod0 at 1.0x;
+  // FH1/FH2 shaders_v16 default to 0.50x (0.30x bump_plastic).
+  float k = is_v11 ? 1.00f : 0.50f;
   bool has_tech_scale = false;
   if (base_name == "bump_leather" && overrides.has_cockpit_bump_leather_scale) {
     k = std::clamp(overrides.cockpit_bump_leather_scale, 0.02f, 1.35f);
@@ -168,7 +170,7 @@ void configure_interior_draw(std::string_view technique, const cars::CarShaderOv
   } else if (base_name == "mottled") {
     k = 0.35f;
   } else if (base_name == "bump_plastic") {
-    k = 0.30f;
+    k = is_v11 ? 1.00f : 0.30f;
   } else if (base_name == "wood") {
     k = 0.25f;
   } else if (base_name == "metal") {
@@ -215,11 +217,20 @@ void configure_opaque_draw(std::string_view technique, std::string_view part_nam
   if (technique == "race_kit_red" || technique == "racekit_red") {
     submat_id = 29.0f;
   } else if (technique == "emblem" || starts_with_sv(technique, "emblem")) {
+    flags |= kFlagCutout;
     submat_id = 26.0f;
   } else if (technique == "misc" || technique == "misc2" || technique == "misc_no_env") {
     submat_id = 27.0f;
-  } else if (technique == "matte_colors" || technique == "matte" || technique == "dullplastic" ||
-             technique == "dull_plastic" || technique == "matte_plastic" || technique == "plastic2") {
+    cars::MiscShaderParams m = (settings && settings->has_misc) ? settings->misc : cars::MiscShaderParams{};
+    if (overrides.has_misc) m = cars::merge_misc_shader_params(m, overrides.misc);
+    push.tint[0] = std::clamp(m.paint_scale, 0.02f, 2.0f);
+    push.tint[1] = std::clamp(m.specular_amount, 0.0f, 4.0f);
+    push.tint[2] = std::clamp(m.specular_power, 1.0f, 128.0f);
+    push.tint[3] = (technique == "misc_no_env") ? 0.0f : std::clamp(m.fresnel_scalar, 0.0f, 1.0f);
+    push.params[3] = std::clamp(m.fresnel_index, 1.01f, 3.0f);
+  } else if (technique == "matte_colors" || technique == "matt_colors" || technique == "matte" ||
+             technique == "dullplastic" || technique == "dull_plastic" || technique == "matte_plastic" ||
+             technique == "plastic2") {
     submat_id = 28.0f;
     if (technique == "matte_colors" && overrides.has_matte_paint_scale) {
       const float ms = std::clamp(overrides.matte_paint_scale, 0.02f, 1.50f);
@@ -230,6 +241,21 @@ void configure_opaque_draw(std::string_view technique, std::string_view part_nam
     }
   } else if (technique == "black_glass") {
     submat_id = 30.0f;
+  } else if (settings && settings->is_v11_shader_profile && technique == "weatherstrip") {
+    // Retail FM3 Normal.xml <weatherstrip> + shaders_v11::weatherstrip/p0 ([55] PS):
+    // PaintColor=(0.20), PaintScale=1.0, SpecularAmount=0.60, SpecularColor=(0.70), SpecularPower=7.51.
+    submat_id = 33.0f;
+    push.tint[0] = push.tint[1] = push.tint[2] = 0.20f;
+    push.tint[3] = 0.42f;
+    push.params[3] = 7.51f;
+  } else if (settings && settings->is_v11_shader_profile &&
+             (technique == "rubber_trim" || technique == "rubber_trim_2")) {
+    // Retail FM3 Normal.xml <rubber_trim> + shaders_v11::rubber_trim/p0 ([56] PS):
+    // PaintColor=(0.15), PaintScale=0.75 -> 0.1125, SpecularAmount=1.0, SpecularColor=(0.50), SpecularPower=10.0.
+    submat_id = 34.0f;
+    push.tint[0] = push.tint[1] = push.tint[2] = 0.1125f;
+    push.tint[3] = 0.50f;
+    push.params[3] = 10.0f;
   } else if (technique == "undercarriage" || technique == "underbody" || technique == "bottom" ||
              technique == "bottom_2" || technique == "chassis" || technique == "frame" || technique == "black" ||
              technique == "black_noocclude" || technique == "black_no_env" || technique == "rubber_trim" ||

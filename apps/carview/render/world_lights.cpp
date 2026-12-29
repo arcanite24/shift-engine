@@ -494,11 +494,14 @@ std::vector<world::WorldGlow> collect_glows_locked(const std::vector<WorldLightF
   glows.reserve(extras.light_glows.size() + prop_lights.size() + batch_lights.size());
   seen.reserve(extras.light_glows.size() + prop_lights.size() + batch_lights.size() + 16u);
   auto push_streamed = [&](const world::StreamedLightGlow& sg) {
-    if (!seen.insert(quantize_cell_key(sg.pos[0], sg.pos[1], sg.pos[2], 1.5f)).second) return;
+    const uint64_t key =
+        quantize_cell_key(sg.pos[0], sg.pos[1], sg.pos[2], 1.5f) ^ (sg.is_shaft ? 0x5A5A5A5A5A5A5A5Aull : 0ull);
+    if (!seen.insert(key).second) return;
     world::WorldGlow g{};
     g.position = {float(double(sg.pos[0]) - origin_x), sg.pos[1], float(double(sg.pos[2]) - origin_z)};
     g.color = sg.color, g.radius = sg.radius, g.threshold = 0.25f;
     g.point = {sg.color, sg.point_radius, sg.point_intensity, sg.is_streetlamp};
+    g.direction = sg.direction, g.shaft_length = sg.shaft_length, g.is_shaft = sg.is_shaft;
     glows.push_back(g);
   };
   for (const auto& sg : extras.light_glows)

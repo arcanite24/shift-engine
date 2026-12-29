@@ -44,6 +44,24 @@ if(SHIFT_EMBED_XMA2)
       file(WRITE "${_shift_ff_arm64_videodsp}" "${_shift_ff_vdsp_patched}")
     endif()
   endif()
+  # FFmpeg 4.4 XMA1/XMA2 buffers up to 64 512-sample frames per 2048-byte packet before flushing;
+  # quiet XMA1 intro packets (e.g. FM3 Music/*_Intro.xma) hold >64 frames and overflow offset >= 64,
+  # dropping 16-41% of the track unless xma_decode_packet flushes when the 64-frame buffer fills.
+  set(_shift_ff_wmapro "${SHIFT_FFMPEG_DIR}/libavcodec/wmaprodec.c")
+  if(EXISTS "${_shift_ff_wmapro}")
+    file(READ "${_shift_ff_wmapro}" _shift_ff_wma_src)
+    string(REPLACE
+           "if (s->xma[s->current_stream].packet_done ||\n        s->xma[s->current_stream].packet_loss) {\n        /* copy samples from buffer to output if possible */"
+           "if (s->xma[s->current_stream].packet_done ||\n        s->xma[s->current_stream].packet_loss ||\n        s->offset[s->current_stream] >= 64) {\n        /* copy samples from buffer to output if possible */"
+           _shift_ff_wma_patched "${_shift_ff_wma_src}")
+    string(REPLACE
+           "if (s->xma[s->current_stream].packet_done ||\r\n        s->xma[s->current_stream].packet_loss) {\r\n        /* copy samples from buffer to output if possible */"
+           "if (s->xma[s->current_stream].packet_done ||\r\n        s->xma[s->current_stream].packet_loss ||\r\n        s->offset[s->current_stream] >= 64) {\r\n        /* copy samples from buffer to output if possible */"
+           _shift_ff_wma_patched "${_shift_ff_wma_patched}")
+    if(NOT _shift_ff_wma_patched STREQUAL _shift_ff_wma_src)
+      file(WRITE "${_shift_ff_wmapro}" "${_shift_ff_wma_patched}")
+    endif()
+  endif()
   set(SHIFT_FFMPEG_OVERLAY "${CMAKE_BINARY_DIR}/ffmpeg_xma2_overlay")
   file(MAKE_DIRECTORY "${SHIFT_FFMPEG_OVERLAY}/libavcodec")
   if(_shift_embed_fmv)
@@ -63,6 +81,7 @@ if(SHIFT_EMBED_XMA2)
   if(_shift_embed_fmv)
     _shift_write_if_changed("${SHIFT_FFMPEG_OVERLAY}/libavcodec/codec_list.c"
 "static const AVCodec * const codec_list[] = {
+    &ff_xma1_decoder,
     &ff_xma2_decoder,
     &ff_wmapro_decoder,
     &ff_wmav2_decoder,
@@ -90,6 +109,7 @@ if(SHIFT_EMBED_XMA2)
   else()
     _shift_write_if_changed("${SHIFT_FFMPEG_OVERLAY}/libavcodec/codec_list.c"
 "static const AVCodec * const codec_list[] = {
+    &ff_xma1_decoder,
     &ff_xma2_decoder,
     &ff_wmapro_decoder,
     &ff_xmaframes_decoder,

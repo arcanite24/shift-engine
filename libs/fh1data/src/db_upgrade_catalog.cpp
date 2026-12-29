@@ -2,6 +2,8 @@
 
 #include <sqlite3.h>
 
+#include <algorithm>
+#include <cstring>
 #include <memory>
 #include <string_view>
 
@@ -474,6 +476,65 @@ size_t count_upgrade_parts_in_category(const DbUpgradeCatalog& cat, UpgradePartC
     if (p.category == category) ++count;
   }
   return count;
+}
+
+bool load_stock_engine_audio_levels_from_sqlite_bytes(std::span<const uint8_t> db_bytes,
+                                                      std::unordered_map<std::string, StockEngineAudioLevels>& out,
+                                                      std::string* error) {
+  out.clear();
+  if (db_bytes.empty()) return fail(error, "empty gamedb.slt buffer");
+  struct DbDeleter {
+    void operator()(sqlite3* d) const {
+      if (d) sqlite3_close(d);
+    }
+  };
+  sqlite3* raw_db = nullptr;
+  if (sqlite3_open(":memory:", &raw_db) != SQLITE_OK) {
+    std::unique_ptr<sqlite3, DbDeleter> guard(raw_db);
+    return fail(error, raw_db ? sqlite3_errmsg(raw_db) : "sqlite3_open failed");
+  }
+  std::unique_ptr<sqlite3, DbDeleter> db(raw_db);
+  auto* copy = static_cast<unsigned char*>(sqlite3_malloc64(db_bytes.size()));
+  if (!copy) return fail(error, "sqlite3_malloc64 failed");
+  std::memcpy(copy, db_bytes.data(), db_bytes.size());
+  const sqlite3_int64 sz = static_cast<sqlite3_int64>(db_bytes.size());
+  if (sqlite3_deserialize(db.get(), "main", copy, sz, sz,
+                          SQLITE_DESERIALIZE_FREEONCLOSE | SQLITE_DESERIALIZE_READONLY) != SQLITE_OK) {
+    return fail(error, sqlite3_errmsg(db.get()));
+  }
+  if (!table_exists(db.get(), "Data_Car", error) || !table_exists(db.get(), "List_UpgradeEngine", error)) {
+    return fail(error, "missing Data_Car or List_UpgradeEngine table");
+  }
+  const bool has_int = table_exists(db.get(), "List_UpgradeEngineIntake", error);
+  const bool has_exh = table_exists(db.get(), "List_UpgradeEngineExhaust", error);
+  const bool has_cam = table_exists(db.get(), "List_UpgradeEngineCamshaft", error);
+  std::string sql = "SELECT LOWER(c.MediaName), ";
+  sql += has_int
+             ? "COALESCE((SELECT i.Level FROM List_UpgradeEngineIntake i WHERE i.EngineID=e.EngineID AND i.IsStock=1 "
+               "LIMIT 1), 0), "
+             : "0, ";
+  sql += has_exh
+             ? "COALESCE((SELECT x.Level FROM List_UpgradeEngineExhaust x WHERE x.EngineID=e.EngineID AND x.IsStock=1 "
+               "LIMIT 1), 0), "
+             : "0, ";
+  sql += has_cam
+             ? "COALESCE((SELECT k.Level FROM List_UpgradeEngineCamshaft k WHERE k.EngineID=e.EngineID AND k.IsStock=1 "
+               "LIMIT 1), 0) "
+             : "0 ";
+  sql += "FROM Data_Car c JOIN List_UpgradeEngine e ON e.Ordinal = c.Id AND e.IsStock = 1";
+  UniqueStmt s;
+  if (!prepare(db.get(), sql.c_str(), s, error)) return false;
+  int rc = SQLITE_OK;
+  while ((rc = sqlite3_step(s.get())) == SQLITE_ROW) {
+    std::string media = text_col(s.get(), 0);
+    if (media.empty()) continue;
+    StockEngineAudioLevels lv{};
+    lv.intake_level = std::clamp(sqlite3_column_int(s.get(), 1), 0, 3);
+    lv.exhaust_level = std::clamp(sqlite3_column_int(s.get(), 2), 0, 3);
+    lv.cam_level = std::clamp(sqlite3_column_int(s.get(), 3), 0, 3);
+    out[std::move(media)] = lv;
+  }
+  return rc == SQLITE_DONE ? true : fail(error, sqlite3_errmsg(db.get()));
 }
 
 }  // namespace fh1

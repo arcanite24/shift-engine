@@ -7,6 +7,7 @@
 #include <mutex>
 #include <vector>
 
+#include "fh1data/world_texture.h"
 #include "fh1data/xds.h"
 #include "forzatech_context_internal.h"
 #include "forzatech_world_life.h"
@@ -179,6 +180,7 @@ void ForzaTechWorldLife::step_guest_smashables(const ShiftFrameDesc& frame, carv
   smash_world_.sync_external_bodies(ext_smash_scratch_, smash_events_);
   if (auto* sr = scene.showroom()) {
     const bool auth_oids = (frame.frame_flags & SHIFT_FRAME_FLAG_AUTH_WORLD_OIDS) != 0u;
+    const bool auth_particles = (frame.frame_flags & SHIFT_FRAME_FLAG_AUTH_PARTICLES) != 0u;
     std::vector<std::array<float, 3>> burst_origins;
     for (const auto& ev : smash_events_) {
       if (!auth_oids) {
@@ -186,6 +188,7 @@ void ForzaTechWorldLife::step_guest_smashables(const ShiftFrameDesc& frame, carv
         const bool persist = (ev.object_type_index == 1);
         sr->hide_world_props_near(ev.pos, hr, persist, persist);
       }
+      if (auth_particles) continue;
       bool dup = false;
       for (const auto& bo : burst_origins) {
         const float dx = ev.pos[0] - bo[0], dy = ev.pos[1] - bo[1], dz = ev.pos[2] - bo[2];
@@ -203,10 +206,67 @@ void ForzaTechWorldLife::step_guest_smashables(const ShiftFrameDesc& frame, carv
   }
 }
 
+namespace {
+std::shared_ptr<carview::WorldTextureData> build_smash_world_texture(uint32_t raw_rec, fh1::WorldTexture& wt) {
+  constexpr uint32_t kSmashTexBase = 0xC0000000u;
+  auto d = std::make_shared<carview::WorldTextureData>();
+  d->record = kSmashTexBase | raw_rec;
+  d->srgb = wt.format.gamma;
+  d->cutout_alpha = fh1::world_texture_has_cutout(wt) ? 1 : 0;
+  d->texture.format = cars::bake::TextureFormat(uint32_t(wt.blocks.format));
+  d->texture.swizzle = wt.blocks.swizzle;
+  d->texture.levels.reserve(wt.blocks.levels.size());
+  for (auto& lvl : wt.blocks.levels) {
+    d->texture.levels.push_back({lvl.width, lvl.height, std::move(lvl.blocks)});
+  }
+  return d;
+}
+}  // namespace
+
+void ForzaTechWorldLife::resolve_smash_debris_textures(carview::Showroom* sr, std::vector<world::DebrisVertex>& tris) {
+  constexpr uint32_t kSmashTexBase = 0xC0000000u;
+  constexpr uint32_t kMaxSyncDecodes = 4u;
+  uint32_t sync_decoded = 0u;
+  uint32_t cached_raw = carview::kNoWorldTexture;
+  uint32_t cached_mapped = carview::kNoWorldTexture;
+  for (auto& v : tris) {
+    const uint32_t raw_rec = v.texture_record;
+    if (raw_rec == carview::kNoWorldTexture) continue;
+    if (raw_rec != cached_raw) {
+      cached_raw = raw_rec;
+      cached_mapped = carview::kNoWorldTexture;
+      if (smash_tex_uploaded_.count(raw_rec) != 0u && sr && sr->has_or_queued_world_texture(kSmashTexBase | raw_rec)) {
+        cached_mapped = kSmashTexBase | raw_rec;
+      } else if (sr && smash_tex_failed_.count(raw_rec) == 0u && sync_decoded < kMaxSyncDecodes) {
+        ++sync_decoded;
+        fh1::WorldTexture wt;
+        if (smash_world_.read_texture(raw_rec, wt, nullptr) && !wt.blocks.levels.empty()) {
+          sr->queue_deferred_world_texture(build_smash_world_texture(raw_rec, wt));
+          smash_tex_uploaded_.insert(raw_rec);
+          smash_tex_requested_.erase(raw_rec);
+          cached_mapped = kSmashTexBase | raw_rec;
+        } else {
+          smash_tex_failed_.insert(raw_rec);
+          smash_tex_requested_.erase(raw_rec);
+        }
+      } else if (sr && smash_tex_failed_.count(raw_rec) == 0u && smash_tex_requested_.insert(raw_rec).second) {
+        anim_worker_.request_smash_texture(raw_rec);
+      }
+    }
+    v.texture_record = cached_mapped;
+    if (cached_mapped == carview::kNoWorldTexture) {
+      // Never flash pure-white untextured debris slabs over kNoWorldTexture (white 1x1 sampler).
+      v.rgba[0] = 72u;
+      v.rgba[1] = 66u;
+      v.rgba[2] = 60u;
+    }
+  }
+}
+
 void ForzaTechWorldLife::trigger_collision_vfx_ex(const double pos[3], const float normal[3], const float vel[3],
                                                   float rel_speed_mps, int32_t surface_index, bool is_scrape,
                                                   bool glass_shatter) {
-  if (showroom_mode_ || !pos || !normal || !vel) return;
+  if (showroom_mode_ || auth_particles_active_ || !pos || !normal || !vel) return;
   const std::array<float, 3> p{float(pos[0]), float(pos[1]), float(pos[2])};
   const std::array<float, 3> n{normal[0], normal[1], normal[2]};
   const std::array<float, 3> v{vel[0], vel[1], vel[2]};

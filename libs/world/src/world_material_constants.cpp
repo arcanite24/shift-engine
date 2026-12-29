@@ -29,6 +29,116 @@ inline bool has_token(const std::string& s, const char* tok) {
   return s.find(tok) != std::string::npos;
 }
 
+void resolve_sea_anim_water(MeshMaterial& mm, const std::array<uint32_t, 8>& file_slot_records,
+                            const std::vector<std::array<float, 4>>& pc, std::span<const std::array<float, 4>> vc) {
+  auto& mc = mm.mat_consts;
+  // Retail FH2 sea_anim_norm_grad_refl_2/3.fxobj: s0=CubeMapSampler, s1=NormalMapSampler,
+  // s2=NoiseMapSampler (bound to splat), pc[0..2]=c0..c2, vc[0]=vc3 (uvScale/scroll), vc[1]=vc4 (noiseScale).
+  mm.splat = file_slot_records[2];
+  mc.shader_flags_hi |= kWmfHiSeaAnim;
+  if (has_token(mm.effect, "_3")) mc.shader_flags_hi |= kWmfHiSeaAnimFoam;
+  mc.c0 = pc.size() > 0 ? pc[0] : std::array<float, 4>{1.0f, 0.85f, 1.0f, 0.45f};
+  mc.c1 = pc.size() > 1 ? pc[1] : std::array<float, 4>{0.008f, 0.032f, 0.055f, 1.0f};
+  mc.c2 = pc.size() > 2 ? pc[2] : std::array<float, 4>{0.25f, 0.95f, 0.03f, 1.0f};
+  mc.c3 = vc.size() > 0 ? vc[0] : std::array<float, 4>{12.0f, 18.0f, 0.015f, -0.012f};
+  mc.c4 = vc.size() > 1 ? vc[1] : std::array<float, 4>{2.5f, 1.0f, 0.0f, 0.0f};
+  mc.wave_vs = {0.0f, 1.0f};
+  mc.shader_flags |= kWmfHasWaterConst;
+}
+
+void resolve_fm3_ocean_anim_water(MeshMaterial& mm, const std::vector<std::array<float, 4>>& pc,
+                                  std::span<const std::array<float, 4>> vc) {
+  auto& mc = mm.mat_consts;
+  // Retail FM3 OCEAN_ANIM_NORM_REFL_5.fxobj [0] VS + [1] PS:
+  //   s0=CubeMapSampler, s1=NormalMapASampler (dual-sampled), NO second normal map, NO lightmap.
+  //   pc[0]=c360_0 (grazing color), pc[1]=c360_1 (deep color), pc[2]=c360_2 (refl, spec, power, fresnel).
+  //   vc[4]=vc360_7 (normStr, scroll2*100, uvScale2), vc[5]=vc360_8 (rot, scroll1*100, uvScale1).
+  mm.layer_b = kNoTexture;
+  mc.shader_flags &= ~kWmfWaterNormalB;
+  mc.shader_flags_hi |= kWmfHiFm3OceanAnim;
+  mc.c0 = pc.size() > 0 ? pc[0] : std::array<float, 4>{0.08f, 0.28f, 0.34f, 1.0f};
+  mc.c1 = pc.size() > 1 ? pc[1] : std::array<float, 4>{0.01f, 0.08f, 0.14f, 1.0f};
+  mc.c2 = pc.size() > 2 ? pc[2] : std::array<float, 4>{0.65f, 0.45f, 80.0f, 1.0f};
+  mc.c3 = vc.size() > 4 ? vc[4] : std::array<float, 4>{0.5f, 0.5f, 0.5f, 1.0f};
+  mc.c4 = vc.size() > 5 ? vc[5] : std::array<float, 4>{0.0f, -0.5f, 0.5f, 1.0f};
+  mc.wave_vs = {0.0f, 1.0f};
+  mc.shader_flags |= kWmfHasWaterConst;
+}
+
+void resolve_tree_constants(MeshMaterial& mm, const std::vector<std::array<float, 4>>& pc,
+                            std::span<const std::array<float, 4>> vc) {
+  auto& mc = mm.mat_consts;
+  const bool is_anim = !has_token(mm.effect, "NOANIM");
+  if (is_anim) mm.anim_flag = kAnimTreeSway;
+  // Retail .rmb.bin vertex constants start at c3 (vc[i] == vc360_{i+3}).
+  if (starts_with(mm.effect, "DIFF_TREEBEND")) {
+    if (is_anim) mc.shader_flags |= kWmfTreeTrunkBend;
+    if (!is_anim && pc.size() <= 2 && vc.size() <= 2) {
+      // Retail FH2 DIFF_TREEBEND_1_NOANIM.fxobj VS [0] + PS [3]/[4]:
+      //   vc[0] = {height_scale, ao_center_y, ao_str, ao_y_scale}, vc[1] = {ao_radius, ...}
+      //   pc[0] = {uv_scale_x, uv_scale_y, diffuse_scale, spec_str}
+      //   pc[1] = {amb_w, sun_w, spec_pow_scale, height_pow}
+      //   s13 ShadowMaskSamp is log2-decoded deferred headlight radiance, not a sun shadow map.
+      const auto vc3 = (vc.size() > 0) ? vc[0] : std::array<float, 4>{7.3f, 0.0f, 0.0f, 1.0f};
+      const auto vc4 = (vc.size() > 1) ? vc[1] : std::array<float, 4>{5.0f, 0.0f, 0.0f, 0.0f};
+      const float amb_w = (pc.size() > 1 && std::isfinite(pc[1][0])) ? pc[1][0] : 1.0f;
+      const float sun_w = (pc.size() > 1 && std::isfinite(pc[1][1])) ? pc[1][1] : 1.0f;
+      const float height_pow =
+          (pc.size() > 1 && std::isfinite(pc[1][3]) && pc[1][3] > 1e-4f) ? std::clamp(pc[1][3], 0.05f, 4.0f) : 0.8f;
+      const float height_scale = std::max(finite_or(vc3[0], 7.3f), 0.5f);
+      const float ao_base = finite_or(vc3[1], 0.0f);
+      const float ao_str = std::clamp(finite_or(vc3[2], 0.0f), 0.0f, 1.0f);
+      const float ao_y_scale = std::max(finite_or(vc3[3], 1.0f), 0.1f);
+      const float ao_radius = std::max(finite_or(vc4[0], 5.0f), 0.1f);
+      mc.shader_flags_hi |= kWmfHiFh2TreeTrunkNoShadow;
+      mc.c1 = {amb_w, sun_w, ao_base, ao_y_scale};
+      mc.c3 = {1.0f, height_pow, 1.0f, 0.0f};
+      mc.c4 = {0.0f, 0.0f, height_scale, ao_base};
+      mc.c5 = {ao_str, ao_y_scale, ao_radius, ao_str};
+    } else {
+      const auto vc3 = (vc.size() > 0) ? vc[0] : std::array<float, 4>{0.0f, 0.0f, 7.3f, 0.0f};
+      const auto vc4 = (vc.size() > 1) ? vc[1] : std::array<float, 4>{0.0f, 1.0f, 5.0f, 0.0f};
+      const float amb_w = (pc.size() > 1 && std::isfinite(pc[1][0])) ? pc[1][0] : 1.0f;
+      const float sun_w = (pc.size() > 2 && std::isfinite(pc[2][0])) ? pc[2][0] : 1.0f;
+      const float ao_base = finite_or(vc3[3], 0.0f);
+      const float ao_str = std::clamp(finite_or(vc4[0], 0.0f), 0.0f, 1.0f);
+      const float ao_y_scale = std::max(finite_or(vc4[1], 1.0f), 0.1f);
+      const float ao_radius = std::max(finite_or(vc4[2], 5.0f), 0.1f);
+      mc.c1 = {amb_w, sun_w, ao_base, ao_y_scale};
+      mc.c4 = vc3;
+      mc.c5 = {ao_str, ao_y_scale, ao_radius, ao_str};
+    }
+    return;
+  }
+  if (is_anim) mc.shader_flags |= kWmfTreeLeafFlutter;
+  if (!is_anim && vc.size() <= 4) {
+    // Retail FH2 tree_diff_opac_dirlight_2_2sd_noanim.fxobj VS [0] + PS [4]/[5]:
+    // packs all 6 canopy params into 2 vertex constants; s13 ShadowMaskSamp is log2-decoded
+    // deferred headlight radiance (NOT CSM sun shadow).
+    const float amb_w = (vc.size() > 0 && std::isfinite(vc[0][0])) ? vc[0][0] : 1.0f;
+    const float sun_w = (vc.size() > 0 && std::isfinite(vc[0][1])) ? vc[0][1] : 1.0f;
+    const float canopy_center_y = (vc.size() > 0) ? finite_or(vc[0][2], 0.0f) : 0.0f;
+    const float ao_str = (vc.size() > 0) ? std::clamp(finite_or(vc[0][3], 0.0f), 0.0f, 1.0f) : 0.0f;
+    const float ao_y_scale = (vc.size() > 1) ? std::max(finite_or(vc[1][0], 1.0f), 0.1f) : 1.0f;
+    const float ao_radius = (vc.size() > 1) ? std::max(finite_or(vc[1][1], 5.0f), 0.1f) : 5.0f;
+    mc.c1 = {amb_w, sun_w, canopy_center_y, ao_y_scale};
+    mc.c4 = {1.0f, 0.0f, 0.0f, 0.0f};
+    mc.c5 = {0.0f, 0.0f, ao_radius, ao_str};
+  } else {
+    const float amb_w = (vc.size() > 0 && std::isfinite(vc[0][0])) ? vc[0][0] : 1.0f;
+    const float sun_w = (vc.size() > 1 && std::isfinite(vc[1][0])) ? vc[1][0] : 1.0f;
+    const float canopy_center_y = (vc.size() > 2) ? finite_or(vc[2][0], 0.0f) : 0.0f;
+    const auto vc7 = (vc.size() > 4) ? vc[4] : std::array<float, 4>{1.0f, 0.0f, 0.0f, 0.0f};
+    const auto vc8 = (vc.size() > 5) ? vc[5] : std::array<float, 4>{0.0f, 0.0f, 0.0f, 0.0f};
+    const float ao_y_scale = (vc.size() > 6) ? std::max(finite_or(vc[6][0], 1.0f), 0.1f) : 1.0f;
+    const float ao_radius = (vc.size() > 6) ? std::max(finite_or(vc[6][1], 5.0f), 0.1f) : 5.0f;
+    const float ao_str = std::clamp(finite_or(vc8[3], 0.0f), 0.0f, 1.0f);
+    mc.c1 = {amb_w, sun_w, canopy_center_y, ao_y_scale};
+    mc.c4 = vc7;
+    mc.c5 = {vc8[0], vc8[1], ao_radius, ao_str};
+  }
+}
+
 void resolve_water_and_anim(MeshMaterial& mm, const std::array<uint32_t, 8>& slot_records,
                             const std::array<uint32_t, 8>& file_slot_records,
                             const std::vector<std::array<float, 4>>& pc, std::span<const std::array<float, 4>> vc,
@@ -38,22 +148,21 @@ void resolve_water_and_anim(MeshMaterial& mm, const std::array<uint32_t, 8>& slo
     mm.albedo = kNoTexture;
     mm.is_water = 1;
     mm.normal_map = file_slot_records[1];
-    mm.layer_b = file_slot_records[2];
-    if (mm.layer_b != kNoTexture) mc.shader_flags |= kWmfWaterNormalB;
     mc.cubemap_tex_record = file_slot_records[0] != kNoTexture ? file_slot_records[0] : slot_records[0];
     if (mc.cubemap_tex_record != kNoTexture) mc.shader_flags |= kWmfWaterCube;
-    if (vc.size() > 3) {
-      mc.wave_vs = {finite_or(vc[3][0], 0.05f), finite_or(vc[3][1], 1.0f)};
+    if (starts_with(mm.effect, "SEA_")) {
+      resolve_sea_anim_water(mm, file_slot_records, pc, vc);
+    } else if (starts_with(mm.effect, "OCEAN_")) {
+      resolve_fm3_ocean_anim_water(mm, pc, vc);
     } else {
-      mc.wave_vs = {0.0f, 1.0f};
-    }
-    if (pc.size() >= 5) {
-      mc.c0 = pc[0];
-      mc.c1 = pc[1];
-      mc.c2 = pc[2];
-      mc.c3 = pc[3];
-      mc.c4 = pc[4];
-      mc.shader_flags |= kWmfHasWaterConst;
+      mm.layer_b = file_slot_records[2];
+      if (mm.layer_b != kNoTexture) mc.shader_flags |= kWmfWaterNormalB;
+      mc.wave_vs = (vc.size() > 3) ? std::array<float, 2>{finite_or(vc[3][0], 0.05f), finite_or(vc[3][1], 1.0f)}
+                                   : std::array<float, 2>{0.0f, 1.0f};
+      if (pc.size() >= 5) {
+        mc.c0 = pc[0], mc.c1 = pc[1], mc.c2 = pc[2], mc.c3 = pc[3], mc.c4 = pc[4];
+        mc.shader_flags |= kWmfHasWaterConst;
+      }
     }
   } else if (starts_with(mm.effect, "ADD_")) {
     mm.layers = Layers::kVertexBlend;
@@ -75,53 +184,7 @@ void resolve_water_and_anim(MeshMaterial& mm, const std::array<uint32_t, 8>& slo
     if (vc.size() > 4) mc.c4 = vc[4];
     if (vc.size() > 5) mc.c5 = vc[5];
   } else if (starts_with(mm.effect, "TREE_") || starts_with(mm.effect, "DIFF_TREEBEND")) {
-    const bool is_anim = !has_token(mm.effect, "NOANIM");
-    if (is_anim) mm.anim_flag = kAnimTreeSway;
-    // Retail .rmb.bin vertex constants start at c3 (vc[i] == vc360_{i+3}).
-    if (starts_with(mm.effect, "DIFF_TREEBEND")) {
-      if (is_anim) mc.shader_flags |= kWmfTreeTrunkBend;
-      const auto vc3 = (vc.size() > 0) ? vc[0] : std::array<float, 4>{0.0f, 0.0f, 7.3f, 0.0f};
-      const auto vc4 = (vc.size() > 1) ? vc[1] : std::array<float, 4>{0.0f, 1.0f, 5.0f, 0.0f};
-      const float amb_w = (pc.size() > 1 && std::isfinite(pc[1][0])) ? pc[1][0] : 1.0f;
-      const float sun_w = (pc.size() > 2 && std::isfinite(pc[2][0])) ? pc[2][0] : 1.0f;
-      const float ao_base = finite_or(vc3[3], 0.0f);
-      const float ao_str = std::clamp(finite_or(vc4[0], 0.0f), 0.0f, 1.0f);
-      const float ao_y_scale = std::max(finite_or(vc4[1], 1.0f), 0.1f);
-      const float ao_radius = std::max(finite_or(vc4[2], 5.0f), 0.1f);
-      mc.c1 = {amb_w, sun_w, ao_base, ao_y_scale};
-      mc.c4 = vc3;
-      mc.c5 = {ao_str, ao_y_scale, ao_radius, ao_str};
-    } else {
-      if (is_anim) mc.shader_flags |= kWmfTreeLeafFlutter;
-      if (!is_anim && vc.size() <= 4) {
-        // Retail FH2 tree_diff_opac_dirlight_2_2sd_noanim.fxobj VS [0] + PS [4]/[5]:
-        // packs all 6 canopy params into 2 vertex constants and samples ShadowMaskSamp (s13):
-        //   vc[0] = {amb_w, sun_w, canopy_center_y, ao_str}
-        //   vc[1] = {ao_y_scale, ao_radius, ...}
-        const float amb_w = (vc.size() > 0 && std::isfinite(vc[0][0])) ? vc[0][0] : 1.0f;
-        const float sun_w = (vc.size() > 0 && std::isfinite(vc[0][1])) ? vc[0][1] : 1.0f;
-        const float canopy_center_y = (vc.size() > 0) ? finite_or(vc[0][2], 0.0f) : 0.0f;
-        const float ao_str = (vc.size() > 0) ? std::clamp(finite_or(vc[0][3], 0.0f), 0.0f, 1.0f) : 0.0f;
-        const float ao_y_scale = (vc.size() > 1) ? std::max(finite_or(vc[1][0], 1.0f), 0.1f) : 1.0f;
-        const float ao_radius = (vc.size() > 1) ? std::max(finite_or(vc[1][1], 5.0f), 0.1f) : 5.0f;
-        mc.shader_flags |= kWmfTreeNoAnimShadow;
-        mc.c1 = {amb_w, sun_w, canopy_center_y, ao_y_scale};
-        mc.c4 = {1.0f, 0.0f, 0.0f, 0.0f};
-        mc.c5 = {0.0f, 0.0f, ao_radius, ao_str};
-      } else {
-        const float amb_w = (vc.size() > 0 && std::isfinite(vc[0][0])) ? vc[0][0] : 1.0f;
-        const float sun_w = (vc.size() > 1 && std::isfinite(vc[1][0])) ? vc[1][0] : 1.0f;
-        const float canopy_center_y = (vc.size() > 2) ? finite_or(vc[2][0], 0.0f) : 0.0f;
-        const auto vc7 = (vc.size() > 4) ? vc[4] : std::array<float, 4>{1.0f, 0.0f, 0.0f, 0.0f};
-        const auto vc8 = (vc.size() > 5) ? vc[5] : std::array<float, 4>{0.0f, 0.0f, 0.0f, 0.0f};
-        const float ao_y_scale = (vc.size() > 6) ? std::max(finite_or(vc[6][0], 1.0f), 0.1f) : 1.0f;
-        const float ao_radius = (vc.size() > 6) ? std::max(finite_or(vc[6][1], 5.0f), 0.1f) : 5.0f;
-        const float ao_str = std::clamp(finite_or(vc8[3], 0.0f), 0.0f, 1.0f);
-        mc.c1 = {amb_w, sun_w, canopy_center_y, ao_y_scale};
-        mc.c4 = vc7;
-        mc.c5 = {vc8[0], vc8[1], ao_radius, ao_str};
-      }
-    }
+    resolve_tree_constants(mm, pc, vc);
   }
   if (starts_with(mm.effect, "TREE_") || starts_with(mm.effect, "DIFF_TREEBEND") || has_token(mm.effect, "FOLIAGE") ||
       has_token(mm.effect, "GRASS")) {
@@ -184,7 +247,11 @@ void resolve_road_and_decal(ResolvedMaterialSlots& out, const std::array<uint32_
     if (mm.splat != kNoTexture) mc.shader_flags |= kWmfDecalNoise;
     const auto c1 = get_const(pc, 1);
     mm.tiling = {1.0f, 1.0f, finite_nz(c1[2], 1.0f), finite_nz(c1[3], 1.0f)};
-    if (pc.size() > 4) mm.decal_noise_c4 = {pc[4][0], std::max(std::fabs(pc[4][1]), 0.01f)};
+    if (pc.size() > 4 && std::isfinite(pc[4][0]) && std::isfinite(pc[4][1])) {
+      mm.decal_noise_c4 = {pc[4][0], pc[4][1]};
+      mc.c4 = {pc[4][0], pc[4][1], finite_or(pc[4][2], 0.0f), finite_or(pc[4][3], 0.0f)};
+      mc.shader_flags |= kWmfHasRoadC4;
+    }
   } else if (has_mask) {
     uint32_t mask_tex = file_slot_records[2] != kNoTexture ? file_slot_records[2] : file_slot_records[1];
     if (mask_tex != kNoTexture) {
@@ -194,8 +261,11 @@ void resolve_road_and_decal(ResolvedMaterialSlots& out, const std::array<uint32_
       const auto c0 = get_const(pc, 0);
       const auto c1 = get_const(pc, 1);
       mm.tiling = {finite_nz(c0[0], 1.0f), finite_nz(c0[1], 1.0f), finite_nz(c1[2], 1.0f), finite_nz(c1[3], 1.0f)};
-      if (pc.size() > 4 && std::isfinite(pc[4][0]) && std::isfinite(pc[4][1]) && std::fabs(pc[4][1]) > 0.01f) {
-        mm.decal_noise_c4 = {pc[4][0], std::fabs(pc[4][1])};
+      if (pc.size() > 4 && std::isfinite(pc[4][0]) && std::isfinite(pc[4][1])) {
+        // Retail H_VBLND_DECAL_MASK_BIAS_LM uses c4.xy verbatim, including c4=(0,0) -> fade=0.5.
+        mm.decal_noise_c4 = {pc[4][0], pc[4][1]};
+        mc.c4 = {pc[4][0], pc[4][1], finite_or(pc[4][2], 0.0f), finite_or(pc[4][3], 0.0f)};
+        mc.shader_flags |= kWmfHasRoadC4;
       } else {
         mm.decal_noise_c4 = {1.0f, -1.0f};
       }
@@ -254,7 +324,11 @@ void resolve_lm_refl_interior(MeshMaterial& mm, const std::array<uint32_t, 8>& f
       if (has_lm && mm.light_map == kNoTexture && mm.ao_map != kNoTexture) mm.light_map = mm.ao_map;
     }
   }
-  if (has_emis && file_slot_records[3] != kNoTexture) {
+  if (has_emis && has_refl) {
+    // Retail H_DIFF_SPEC_REFL_EMISSIVE_AO_4[_LM].fxobj has no s3 EmissiveMapSampler;
+    // window glow is driven strictly by SpecularMap.g (even when slot 3 carries a 2x2 dummy).
+    mc.shader_flags_hi |= kWmfHiReflEmissive;
+  } else if (has_emis && file_slot_records[3] != kNoTexture) {
     const uint32_t em = file_slot_records[3];
     if (mm.light_map == kNoTexture) {
       mm.light_map = em;
@@ -467,6 +541,10 @@ ResolvedMaterialSlots resolve_effect_material(const std::string& effect, const s
   resolve_normal_ao_spec(mm, file_slot_records, road, splat, blnd3, vblend, decal, prop_diff, has_norm, has_ao,
                          has_spec, has_modulate, has_mask, has_refl);
   populate_rmb_constants(mm, pixel_constants, road, splat, vblend, decal, has_mask);
+  if (has_emis && !pixel_constants.empty() && std::isfinite(pixel_constants[0][2]) && pixel_constants[0][2] > 0.0f) {
+    // Preserve retail c360_0.z emissive gain (mm.tiling[2] defaults to 1.0 when not road/vblend).
+    mm.mat_consts.c0[2] = pixel_constants[0][2];
+  }
   return out;
 }
 

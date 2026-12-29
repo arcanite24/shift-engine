@@ -1,5 +1,6 @@
 #include "showroom_internal.h"
 
+#include "render/world_arena_swap_policy.h"
 #include "render/world_material_residency.h"
 #include "render/world_stream_metrics.h"
 #include "render/world_table_cache.h"
@@ -641,7 +642,7 @@ bool Showroom::place_world_arena(StagedWorld& st, std::vector<WorldGpu::Copy>& v
       for (size_t i = 0; i < st.draws.size() && !has_omitted_draws; ++i)
         has_omitted_draws =
             st.draws[i].vertex_count && st.draws[i].index_count && !can_copy_staged(st.draws[i], staged_first[i]);
-      if (!allow_blocking_reset || has_omitted_draws) {
+      if (!allow_blocking_reset || has_omitted_draws || st.draws.empty()) {
         if (!has_omitted_draws && deferred_busy && arena_lru_.has_inflight_unreferenced(r_.frames_done())) {
           st.uploaded_keys.clear(), *deferred_busy = true;
           stream_metrics::record_arena_placement(this, 0, 0, vertex_copies, index_copies, true, false);
@@ -657,18 +658,13 @@ bool Showroom::place_world_arena(StagedWorld& st, std::vector<WorldGpu::Copy>& v
       r_.wait_idle();
       drop_fading_world(true);
       for (auto& d : world_draws_) d.resident = false;
-      world_draws_.clear(), world_trees_.clear(), active_gpu_table_records_.clear(),
-          gpu_table_missing_textures_.clear();
-      if (gpu_world_) {
-        std::string clear_err;
-        (void)gpu_world_->set_table({}, clear_err);
-      }
       {
         std::lock_guard<std::mutex> lock(g_smash_hide_mutex);
         if (auto it = g_smash_hide.find(this); it != g_smash_hide.end())
           it->second.by_draw_key.clear(), it->second.draw_bounds.clear();
       }
       release_retired(), arena_lru_.reset(cap_v, cap_i);
+      world_arena_swap::mark_arena_reset(this, true);
       if (!attempt_lru()) {
         arena_lru_.reset(cap_v, cap_i);
         vertex_copies.clear(), index_copies.clear(), st.uploaded_keys.clear();
@@ -765,26 +761,20 @@ bool Showroom::place_world_arena(StagedWorld& st, std::vector<WorldGpu::Copy>& v
       *deferred_busy = true;
       return true;
     }
+    if (st.draws.empty()) return false;
     r_.wait_idle();
     drop_fading_world(true);
     for (auto& d : world_draws_) d.resident = false;
-    world_draws_.clear();
-    world_trees_.clear();
-    active_gpu_table_records_.clear();
-    gpu_table_missing_textures_.clear();
-    if (gpu_world_) {
-      std::string clear_err;
-      (void)gpu_world_->set_table({}, clear_err);
-    }
     {
       std::lock_guard<std::mutex> lock(g_smash_hide_mutex);
       if (auto it = g_smash_hide.find(this); it != g_smash_hide.end()) {
-          it->second.by_draw_key.clear();
-          it->second.draw_bounds.clear();
-        }
+        it->second.by_draw_key.clear();
+        it->second.draw_bounds.clear();
+      }
     }
     release_retired();
     res.reset(cap_v, cap_i);
+    world_arena_swap::mark_arena_reset(this, true);
     if (!attempt_rt()) {
       res.reset(cap_v, cap_i);
       vertex_copies.clear();

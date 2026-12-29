@@ -233,7 +233,7 @@ highp float ign_noise(highp vec2 px) {
 
 // McGuire et al. (2012) depth-aware velocity motion blur helpers.
 highp float soft_depth_compare(highp float za, highp float zb) {
-  highp float soft_z = max(0.03 * min(za, zb), 0.12);
+  highp float soft_z = max(0.06 * min(za, zb), 0.25);
   return clamp(1.0 - (za - zb) / soft_z, 0.0, 1.0);
 }
 
@@ -538,13 +538,15 @@ void main() {
     int mcguire_taps = kPostEnableSota ? int(opt.sota_p.z + 0.5) : 0;
     if (kPostEnableSota && mcguire_taps >= 7) {
       highp float far_fade_mb = 1.0 - smoothstep(180.0, 480.0, float(pix_dist));
-      highp vec2 vn = texture(mblur_neighbor_tex, clamp(v_uv, vec2(0.001), vec2(0.999))).rg;
-      // Retail FH2 vel_ADD2 computes vel_ndc = 2.0 * vel_uv; composite_6145 scales by
-      // motionBlurAmount (0.50 from Ribbon_00/TimeOfDay.xml) and samples t in [-0.5, +0.5]:
-      //   offset_uv = (2.0 * vel_uv) * motionBlurAmount * [-0.5, +0.5]
-      //             = (vel_uv * motionBlurAmount) * [-1.0, +1.0]
-      // So half-velocity in UV is vel_uv * motionBlurAmount (total diameter = 2 * half = 1.0 * vel_uv at 0.50).
-      highp float half_shutter = clamp(opt.mblur.z, 0.0, 4.0);
+      // Small +/-0.25-tile stochastic offset eliminates 16x16 NeighborMax tile boundaries.
+      highp vec2 tile_sz_uv = opt.texel_size.xy * 16.0;
+      highp float tj_x = fract(ign_noise(gl_FragCoord.xy + vec2(17.0, 31.0)) + opt.texel_size.w * 0.61803399) - 0.5;
+      highp float tj_y = fract(ign_noise(gl_FragCoord.xy + vec2(53.0, 11.0)) + opt.texel_size.w * 0.38196601) - 0.5;
+      highp vec2 vn_uv = clamp(v_uv + vec2(tj_x, tj_y) * (tile_sz_uv * 0.5), vec2(0.001), vec2(0.999));
+      highp vec2 vn = texture(mblur_neighbor_tex, vn_uv).rg;
+      // Retail 180-deg shutter full diameter = 0.50 * vel_uv at motionBlurAmount=0.50:
+      // sampling t in [-1, +1] uses half_shutter = 0.5 * motionBlurAmount = 0.25.
+      highp float half_shutter = 0.5 * clamp(opt.mblur.z, 0.0, 2.0);
       vn *= half_shutter;
       highp vec2 inv_texel = 1.0 / max(opt.texel_size.xy, vec2(1e-6));
       highp float max_px = 12.0 * res_scale;
@@ -553,36 +555,45 @@ void main() {
         vn *= (max_px / vn_px);
         vn_px = max_px;
       }
-      // Only run gather on non-sky pixels when the tile neighborhood has visible motion (> 0.7 px total span).
-      // FH2 XB1 stencil/depth car protection keeps foreground player car & cockpit razor-sharp while world blurs.
+      // Player-car pixels carry negative signed depth in motion_tex.a: isolate from background/road bleed.
+      highp vec4 mv_c = texture(motion_tex, v_uv);
+      bool center_is_player = (mv_c.a < 0.0);
       highp float protect_m = max(opt.mblur.w, 0.0);
-      bool center_fg_sota = (protect_m > 0.05) && (pix_dist < protect_m);
+      bool center_fg_sota = center_is_player || ((protect_m > 0.05) && (pix_dist < protect_m));
       if (!center_fg_sota && pix_dist < 5000.0 && far_fade_mb > 0.01 && vn_px > 0.35) {
-        highp vec4 mv_c = texture(motion_tex, v_uv);
         highp vec2 vc = mv_c.rg * half_shutter;
         highp float vc_px = min(length(vc * inv_texel), max_px);
+        if (length(vc * inv_texel) > max_px) vc *= (max_px / max(length(vc * inv_texel), 1e-6));
         highp float jitter = fract(ign_noise(gl_FragCoord.xy) + opt.texel_size.w * 0.61803399) - 0.5;
-        // Center sample weighted inversely by center half-velocity (McGuire eq. 1).
-        highp float wsum = 1.0 / max(vc_px, 0.5);
+        int n_taps = clamp(mcguire_taps, 7, 15);
+        // Normalize center weight by tap count so 9-tap (LOW) and 13-tap (HIGH) keep consistent blend ratio.
+        highp float wsum = (float(n_taps) / 8.0) / max(vc_px, 0.5);
         highp vec3 acc = scene_raw;
         acc *= wsum;
-        int n_taps = clamp(mcguire_taps, 7, 15);
         for (int i = 0; i < n_taps; ++i) {
           highp float t = ((float(i) + 0.5 + jitter) / float(n_taps) - 0.5) * 2.0;
-          highp vec2 suv = clamp(v_uv + vn * t, vec2(0.001), vec2(0.999));
+          // Jimenez dual-velocity split: odd taps sample along local vc when moving so cross-moving AI cars
+          // blur along their own trajectory instead of inheriting the road's NeighborMax vector.
+          bool use_vc = ((i & 1) == 1) && (vc_px > 0.75);
+          highp vec2 dir_uv = use_vc ? vc : vn;
+          highp float dir_px = use_vc ? vc_px : vn_px;
+          highp vec2 suv = clamp(v_uv + dir_uv * t, vec2(0.001), vec2(0.999));
           highp vec4 mv_s = texture(motion_tex, suv);
-          highp float ds = mv_s.a;
-          if (protect_m > 0.05 && ds < protect_m) continue;
+          bool tap_is_player = (mv_s.a < 0.0);
+          highp float ds = abs(mv_s.a);
+          if (tap_is_player || (protect_m > 0.05 && ds < protect_m)) continue;
           highp vec2 vs = (ds > 5000.0) ? vec2(0.0) : (mv_s.rg * half_shutter);
           highp float vs_px = min(length(vs * inv_texel), max_px);
-          highp float sample_d_px = abs(t) * vn_px;
-          // McGuire et al. (2012): f = 1 when sample is in front of center (fast foreground blurs
-          // over background), b = 1 when center is in front of sample (fast center uncovers background).
+          highp float sample_d_px = abs(t) * dir_px;
           highp float f = soft_depth_compare(ds, pix_dist);
           highp float b = soft_depth_compare(pix_dist, ds);
-          highp float ay = f * cone_weight(sample_d_px, vs_px) +
-                           b * cone_weight(sample_d_px, vc_px) +
-                           cylinder_weight(sample_d_px, vs_px) * cylinder_weight(sample_d_px, vc_px) * 2.0;
+          highp float dir_align = 1.0;
+          if (vs_px > 0.5 && dir_px > 0.5) {
+            dir_align = max(abs(dot(normalize(vs), normalize(dir_uv))), 0.15);
+          }
+          highp float ay = (f * cone_weight(sample_d_px, vs_px) + b * cone_weight(sample_d_px, vc_px) +
+                            cylinder_weight(sample_d_px, vs_px) * cylinder_weight(sample_d_px, vc_px) * 2.0) *
+                           dir_align;
           highp vec3 s_col = raw_scene(suv);
           acc += s_col * ay;
           wsum += ay;
@@ -593,38 +604,45 @@ void main() {
       // Retail FH1 (#3928/#3930/#4033) & FH2 TU2 (#2807/#2809/#2842) per-pixel 5-tap motion blur:
       // zero TileMax/NeighborMax dilation. Velocity computes vel_ndc = 2.0 * vel_uv, applies soft
       // rolloff v_scaled = v_len + (v_len * rolloff_k) / (1 + (v_len * 16.66667)^4) (FH1 c133.w=1.0,
-      // FH2 #2807=0.83770), encodes *5.0+0.5 into A8R8G8B8, unpacks [-0.10, +0.10] NDC, scales by
-      // c42.x=0.25 (max +/-0.025 NDC = +/-0.0125 UV half-span after NDC->UV *0.5 = 16 px @ 1280),
-      // rejects player car & depth-discontinuous silhouettes, and gathers 5 equal 0.20 taps.
+      // FH2 #2807=0.83770), radially clamps length <= 0.10 NDC (preserving exact blur angle),
+      // scales full UV span by c42.x=0.25 (max 0.025 UV diameter / +/-0.0125 half-span = 16 px @ 1280),
+      // isolates player car & depth discontinuities, and gathers 5 equal 0.20 taps with 3 independent jitters.
       highp float far_fade_mb = 1.0 - smoothstep(180.0, 480.0, float(pix_dist));
       highp float protect_m = max(opt.mblur.w, 0.0);
-      bool center_fg = (protect_m > 0.05) && (pix_dist < protect_m);
       highp vec4 mv_c = texture(motion_tex, v_uv);
-      highp float fps_shutter = max(opt.mblur.z / 0.50, 0.0);
-      highp float vel_scale = (opt.mblur.z > 0.50) ? min(fps_shutter, 4.0) : 1.0;
+      bool center_is_player = (mv_c.a < 0.0);
+      bool center_fg = center_is_player || ((protect_m > 0.05) && (pix_dist < protect_m));
       highp float amount_scale = clamp(opt.mblur.z * 2.0, 0.0, 1.0);
-      highp vec2 vel_ndc = center_fg ? vec2(0.0) : (mv_c.rg * (2.0 * vel_scale));
+      highp vec2 vel_ndc = center_fg ? vec2(0.0) : (mv_c.rg * 2.0);
       highp float v_len = length(vel_ndc);
       highp float x = v_len * 16.66667;
       highp float x2 = x * x;
       highp float rolloff_k = (mcguire_taps == 6) ? 0.83770 : 1.0;
       highp float v_scaled = v_len + (v_len * rolloff_k) / (1.0 + x2 * x2);
-      highp vec2 vel_unpacked =
-          (v_len > 1e-5) ? clamp((vel_ndc / v_len) * v_scaled, vec2(-0.10), vec2(0.10)) : vec2(0.0);
-      // Convert NDC velocity * c42.x(0.25) into UV space (* 0.5) => max +/-0.0125 UV half-span (16 px @ 1280).
-      highp vec2 span_uv = clamp(vel_unpacked * (0.25 * 0.5 * amount_scale), vec2(-0.0125), vec2(0.0125));
+      // Retail #3928 radial magnitude clamp (preserves exact blur direction; zero 45-deg box distortion).
+      highp float v_clamped = min(v_scaled, 0.10);
+      highp vec2 vel_unpacked = (v_len > 1e-5) ? (vel_ndc * (v_clamped / v_len)) : vec2(0.0);
+      // Retail #4033 full diameter = vel_ndc * c42.x(0.25) = 0.50 * vel_uv (180-deg shutter; half-span <= 0.0125 UV).
+      highp vec2 full_span_uv = vel_unpacked * (0.25 * amount_scale);
+      highp float full_len = length(full_span_uv);
+      highp float max_full_uv = 0.025 * amount_scale;
+      if (full_len > max_full_uv && full_len > 1e-6) full_span_uv *= (max_full_uv / full_len);
       highp vec2 inv_texel = 1.0 / max(opt.texel_size.xy, vec2(1e-6));
-      highp float span_px = length(span_uv * inv_texel);
+      highp float span_px = 0.5 * length(full_span_uv * inv_texel);
       if (!center_fg && pix_dist < 5000.0 && far_fade_mb > 0.01 && span_px > 0.35) {
-        highp float j = (fract(ign_noise(gl_FragCoord.xy) + opt.texel_size.w * 0.61803399) * 0.20 - 0.10) * 0.70;
+        // Retail #4033 3 independent jitter channels in [-0.07, +0.07] (c42.z = 0.70).
+        highp float j0 = (fract(ign_noise(gl_FragCoord.xy) + opt.texel_size.w * 0.61803399) * 0.20 - 0.10) * 0.70;
+        highp float j1 = (fract(ign_noise(gl_FragCoord.xy + vec2(37.0, 17.0)) + opt.texel_size.w * 0.38196601) * 0.20 - 0.10) * 0.70;
+        highp float j2 = (fract(ign_noise(gl_FragCoord.xy + vec2(13.0, 71.0)) + opt.texel_size.w * 0.75487767) * 0.20 - 0.10) * 0.70;
+        highp float tap_t[5] = float[5](-0.50 + j1, -0.25 + j2, 0.0 + j0, 0.25 + j1, 0.50 + j1);
         highp float depth_thresh = max(pix_dist * 0.25, 3.0);
         highp vec3 acc = vec3(0.0);
         for (int i = 0; i < 5; ++i) {
-          highp float t = (float(i) - 2.0) * 0.5 + j;
-          highp vec2 suv = clamp(v_uv + span_uv * t, vec2(0.001), vec2(0.999));
+          highp vec2 suv = clamp(v_uv + full_span_uv * tap_t[i], vec2(0.001), vec2(0.999));
           highp vec4 mv_s = texture(motion_tex, suv);
-          highp float tap_dist = mv_s.a;
-          bool sample_fg = (protect_m > 0.05) && (tap_dist < protect_m);
+          bool tap_is_player = (mv_s.a < 0.0);
+          highp float tap_dist = abs(mv_s.a);
+          bool sample_fg = tap_is_player || ((protect_m > 0.05) && (tap_dist < protect_m));
           bool depth_edge = abs(tap_dist - pix_dist) > depth_thresh;
           bool fg_still = (tap_dist < pix_dist - 0.4) && (dot(mv_s.rg, mv_s.rg) < dot(mv_c.rg, mv_c.rg) * 0.0625);
           acc += (sample_fg || fg_still || depth_edge) ? scene_raw : raw_scene(suv);

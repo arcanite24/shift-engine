@@ -163,13 +163,12 @@ class ParticleLibrary {
  public:
   ParticleLibrary();
   ~ParticleLibrary();
-
   // Loads effects.zip, SmashableEffects/ParticleEmitters & BackfireTimerConfig.xml.
   bool load(const std::filesystem::path& media_dir, const std::filesystem::path& world_dir,
             std::string* error = nullptr);
-
   const ParticleEffectDef* find_effect(std::string_view name) const;
   const std::map<std::string, ParticleEffectDef>& effects() const { return effects_; }
+  uint64_t generation() const { return generation_; }
   size_t xds_count() const { return xds_members_.size(); }
   std::vector<std::string> xds_names() const;
   bool is_rally_world() const { return rally_world_; }
@@ -177,20 +176,20 @@ class ParticleLibrary {
   std::string smashable_effect_for(std::string_view stem) const;
   const std::vector<WorldEmitter>& world_emitters() const { return world_emitters_; }
   const BackfireTimerConfig& backfire_config() const { return backfire_config_; }
-
   // Decodes a named .xds texture from media/effects.zip (case-insensitive).
   bool decode_texture(std::string_view filename, fh1::RgbaImage& out) const;
   // Registers a synthetic effect (for unit tests without disc files).
   void add_effect(ParticleEffectDef def);
-
  private:
   friend struct ParticleLibraryVfsAccess;
+  void bump_generation();
   std::unique_ptr<fh1::Archive> effects_zip_;
   std::map<std::string, ParticleEffectDef> effects_;
   std::unordered_map<std::string, std::string> xds_members_;  // lower-case name -> archive member
   std::map<std::string, std::string> smashable_effects_;      // lower-case stem -> effect name
   std::vector<WorldEmitter> world_emitters_;
   BackfireTimerConfig backfire_config_;
+  uint64_t generation_ = 0u;
   bool rally_world_ = false;
 };
 

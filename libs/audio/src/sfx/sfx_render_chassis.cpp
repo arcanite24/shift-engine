@@ -10,6 +10,22 @@
 #include "shift/core/string_utils.h"
 
 namespace audio {
+namespace {
+
+uint8_t resolve_wheel_surface_group(const SfxEngine& eng, const TiresConfig& tires_cfg, const WheelAudio& wh,
+                                    uint8_t max_groups) {
+  if (wh.surface_group > 0u && wh.surface_group < max_groups) return wh.surface_group;
+  if (tires_cfg.surface_index_from_physics_xml && wh.surface_index > 0) {
+    if (const auto* ts = tires_cfg.find_surface_by_index(wh.surface_index)) {
+      return eng.map_surface_group(ts->physics_surface);
+    }
+    const std::string_view pname = tires_cfg.physics_surface_name_by_index(wh.surface_index);
+    if (!pname.empty()) return eng.map_surface_group(pname);
+  }
+  return wh.surface_group < max_groups ? wh.surface_group : uint8_t(1u);
+}
+
+}  // namespace
 
 SfxSoundId SfxEngineOps::roll_for_surface(const SfxEngine& eng, bool rally_mode, uint8_t sgrp) {
   if (rally_mode) {
@@ -40,6 +56,7 @@ SfxSoundId SfxEngineOps::roll_for_surface(const SfxEngine& eng, bool rally_mode,
     case 4:
       return eng.resolve_fallback(SfxSoundId::kTireRollTrackway, SfxSoundId::kTireRollOnRoad);
     case 5:
+      if (eng.tires_cfg_.surface_index_from_physics_xml) return SfxSoundId::kTireRollOnRoad;
       return eng.resolve_fallback(SfxSoundId::kRallyTireRollMud,
                                   eng.resolve_fallback(SfxSoundId::kTireRollOffRoad, SfxSoundId::kTireRollOnRoad));
     default:
@@ -76,6 +93,7 @@ SfxSoundId SfxEngineOps::skid_for_surface(const SfxEngine& eng, bool rally_mode,
     case 4:
       return eng.resolve_fallback(SfxSoundId::kTireSkidTrackway, SfxSoundId::kTireSkidOnRoad);
     case 5:
+      if (eng.tires_cfg_.surface_index_from_physics_xml) return SfxSoundId::kTireSkidOnRoad;
       return eng.resolve_fallback(SfxSoundId::kRallyTireSkidMud,
                                   eng.resolve_fallback(SfxSoundId::kTireSkidOffRoad, SfxSoundId::kTireSkidOnRoad));
     default:
@@ -176,13 +194,14 @@ void SfxEngineOps::render_wheel_surface_change(SfxEngine& eng, const SfxRenderCt
   const auto& st = ctx.st;
   const auto& wh = st.wheels[size_t(w)];
   const int16_t cur_sidx = wh.surface_index;
+  const uint8_t eff_grp = resolve_wheel_surface_group(eng, eng.tires_cfg_, wh, uint8_t(SfxEngine::kTyreGroups));
   const int16_t prev_sidx = eng.prev_wheel_surface_idx_[size_t(w)];
   const std::string_view cur_sname = sfx_fixed_cstr(wh.surface_name, sizeof(wh.surface_name));
   const std::string_view prev_sname =
       sfx_fixed_cstr(eng.prev_wheel_surface_name_[size_t(w)].data(), eng.prev_wheel_surface_name_[size_t(w)].size());
   const bool sname_ch = !cur_sname.empty() && !prev_sname.empty() && !shift::core::iequals_ascii(cur_sname, prev_sname);
   const bool sidx_ch = (cur_sidx >= 0 && prev_sidx >= 0 && cur_sidx != prev_sidx);
-  const bool sgrp_ch = (wh.surface_group != eng.prev_wheel_surface_[size_t(w)]);
+  const bool sgrp_ch = (eff_grp != eng.prev_wheel_surface_[size_t(w)]);
 
   if (ctx.sim_live && (sname_ch || sidx_ch || sgrp_ch) && st.speed_mph > 5.0f &&
       (eng.time_s_ - eng.wheel_surface_change_cooldown_s_[size_t(w)]) >= 0.060) {
@@ -218,14 +237,14 @@ void SfxEngineOps::render_wheel_surface_change(SfxEngine& eng, const SfxRenderCt
         sc_id = eng.resolve_fallback(SfxSoundId::kSurfaceLeavesOn, SfxSoundId::kSurfaceDirtToHard);
       } else if (prev_leaves && !cur_leaves) {
         sc_id = eng.resolve_fallback(SfxSoundId::kSurfaceLeavesOff, SfxSoundId::kSurfaceDirtToHard);
-      } else if (wh.surface_group == 1 || wh.surface_group == 2 || eng.prev_wheel_surface_[size_t(w)] == 1 ||
+      } else if (eff_grp == 1 || eff_grp == 2 || eng.prev_wheel_surface_[size_t(w)] == 1 ||
                  eng.prev_wheel_surface_[size_t(w)] == 2) {
         sc_id = SfxSoundId::kSurfaceDirtToHard;
       }
       eng.spawn_one_shot(sc_id, Bus::kTyres, base_g, pl, pr, pj);
     }
   }
-  eng.prev_wheel_surface_[size_t(w)] = wh.surface_group;
+  eng.prev_wheel_surface_[size_t(w)] = eff_grp;
   if (cur_sidx >= 0) eng.prev_wheel_surface_idx_[size_t(w)] = cur_sidx;
   if (!cur_sname.empty()) {
     std::memcpy(eng.prev_wheel_surface_name_[size_t(w)].data(), wh.surface_name,
@@ -278,14 +297,16 @@ void SfxEngineOps::render_wheel_suspension(SfxEngine& eng, const SfxRenderCtx& c
 }
 
 void SfxEngineOps::render_wheel_tyres(SfxEngine& eng, const SfxRenderCtx& ctx, int w, float pl, float pr,
-                                      float axle_scale, float tire_temp, bool tyre_events_loaded, float* tyre_bus) {
+                                      float axle_scale, float tire_temp, bool tyre_events_loaded, float* tyre_bus,
+                                      bool wheel_active) {
   const auto& st = ctx.st;
   const auto& wh = st.wheels[size_t(w)];
   const int16_t cur_sidx = wh.surface_index;
-  const bool grounded = wh.load > 1e-4f;
+  const uint8_t eff_grp = resolve_wheel_surface_group(eng, eng.tires_cfg_, wh, uint8_t(SfxEngine::kTyreGroups));
+  const bool grounded = wheel_active && wh.load > 1e-4f;
   if (tyre_events_loaded && !st.rally_mode) {
-    static constexpr int16_t kGroupIndex[SfxEngine::kTyreGroups] = {0, 11, 15, 2, 0};
-    const int grp = wh.surface_group < SfxEngine::kTyreGroups ? int(wh.surface_group) : 1;
+    static constexpr int16_t kGroupIndex[SfxEngine::kTyreGroups] = {0, 11, 15, 2, 0, 0};
+    const int grp = int(eff_grp);
     std::array<float, int(EvParam::kCount)> in{};
     in[int(EvParam::kSlipAngle)] = (ctx.sim_live && grounded) ? std::fabs(wh.slip_angle) : 0.0f;
     in[int(EvParam::kSlipRatio)] = (ctx.sim_live && grounded) ? wh.slip_ratio : 0.0f;
@@ -295,16 +316,38 @@ void SfxEngineOps::render_wheel_tyres(SfxEngine& eng, const SfxRenderCtx& ctx, i
     in[int(EvParam::kLoad)] = (ctx.sim_live && grounded) ? std::max(0.0f, wh.load) : 0.0f;
     in[int(EvParam::kCombinedSlip)] = (ctx.sim_live && grounded) ? wh.slip_combined : 0.0f;
     in[int(EvParam::kSpeed)] = ctx.sim_live ? std::max(0.0f, st.speed_mph) : 0.0f;
+    in[int(EvParam::kTireVelocity)] = ctx.sim_live ? (std::max(0.0f, st.speed_mph) * 0.44704f) : 0.0f;
     // Retail Tires.fev TireTemperature parameter is in degrees Fahrenheit (150..300 F).
     in[int(EvParam::kTireTemperature)] = 150.0f + 150.0f * tire_temp;
+    float cam_dist = st.cockpit_view ? 1.2f : 4.5f;
+    if (st.has_focus_car_pos) {
+      const float dx = st.listener_pos.x - st.focus_car_pos.x;
+      const float dy = st.listener_pos.y - st.focus_car_pos.y;
+      const float dz = st.listener_pos.z - st.focus_car_pos.z;
+      const float d = std::sqrt(dx * dx + dy * dy + dz * dz);
+      if (d > 0.1f) cam_dist = d;
+    }
     for (int g = 0; g < SfxEngine::kTyreGroups; ++g) {
+      const bool fm3_unified = !eng.tyre_events_[size_t(g)][size_t(w)][1].ok;
+      const float tyre_lv = fm3_unified ? kFm3TyreEventLevel : kSfxTyreEventLevel;
+      float dist_atten = 1.0f;
+      if (fm3_unified) {
+        const auto& fev = eng.tyre_events_[size_t(g)][size_t(w)][0].ev;
+        if (fev.is_3d() && fev.min_distance > 0.0f) {
+          // Retail FM3 Tires.fev LOD1 events are 3D (min_distance = 3.0 m) scaled by AudioEngineConfig.xml
+          // listenerRolloffScalarFocusCar="0.45" (Follow cam 4.5 m * 0.45 = 2.025 m < 3.0 m -> unity 1.0).
+          const float axle_off = st.cockpit_view ? 0.0f : ((w < 2) ? 1.15f : -1.15f);
+          const float scaled_dist = std::max(0.5f, cam_dist + axle_off) * eng.listener_rolloff_scalar_focus();
+          dist_atten = std::clamp(fev.min_distance / std::max(fev.min_distance, scaled_dist), 0.1f, 1.0f);
+        }
+      }
       for (int k = 0; k < 2; ++k) {
         const float offroad_trim = (g == 1 && k == 1) ? kSfxOffRoadSkidScale : 1.0f;
-        eng.mix_event(eng.tyre_events_[size_t(g)][size_t(w)][size_t(k)], in,
-                      (ctx.sim_live && grounded && g == grp)
-                          ? ctx.view_tyre * axle_scale * kSfxTyreEventLevel * offroad_trim
-                          : 0.0f,
-                      1.0f, pl, pr, tyre_bus, ctx.frames);
+        const float tyre_gain = (ctx.sim_live && grounded && g == grp)
+                                    ? (ctx.view_tyre * axle_scale * tyre_lv * offroad_trim * dist_atten)
+                                    : 0.0f;
+        eng.mix_event(eng.tyre_events_[size_t(g)][size_t(w)][size_t(k)], in, tyre_gain, 1.0f, pl, pr, tyre_bus,
+                      ctx.frames);
       }
     }
     return;
@@ -322,7 +365,7 @@ void SfxEngineOps::render_wheel_tyres(SfxEngine& eng, const SfxRenderCtx& ctx, i
       sidx_pitch = 0.92f + 0.03f * float(bucket);
     }
   }
-  const float load_f = ctx.sim_live ? std::clamp(wh.load, 0.0f, 1.4f) : 0.0f;
+  const float load_f = (ctx.sim_live && wheel_active) ? std::clamp(wh.load, 0.0f, 1.4f) : 0.0f;
   const float wheel_linear_mph = ctx.sim_live ? (std::fabs(wh.wheel_rpm) * 0.065f) : 0.0f;
   const float w_speed_mph = ctx.sim_live ? std::max(st.speed_mph, wheel_linear_mph) : 0.0f;
   const float roll_g =
@@ -330,15 +373,15 @@ void SfxEngineOps::render_wheel_tyres(SfxEngine& eng, const SfxRenderCtx& ctx, i
           ? (0.12f * std::clamp(w_speed_mph / 90.0f, 0.0f, 1.0f) * load_f * ctx.view_tyre * axle_scale * sidx_gain)
           : 0.0f;
   const float roll_p = (0.65f + 0.75f * std::clamp(w_speed_mph / 130.0f, 0.0f, 1.0f) + 0.015f * float(w)) * sidx_pitch;
-  eng.mix_loop_crossfade(eng.tire_roll_xfade_[size_t(w)], roll_for_surface(eng, st.rally_mode, wh.surface_group),
-                         roll_g, roll_p, pl, pr, tyre_bus, ctx.frames);
+  eng.mix_loop_crossfade(eng.tire_roll_xfade_[size_t(w)], roll_for_surface(eng, st.rally_mode, eff_grp), roll_g, roll_p,
+                         pl, pr, tyre_bus, ctx.frames);
 
   const float slip_long = ctx.sim_live ? sfx_safe_clamp(std::fabs(wh.slip_ratio), 0.0f, 4.0f, 0.0f) : 0.0f;
   const float slip_lat = ctx.sim_live ? sfx_safe_clamp(std::fabs(wh.slip_angle), 0.0f, 4.0f, 0.0f) : 0.0f;
   const float eff_slip =
       ctx.sim_live ? std::max(sfx_safe_clamp(wh.slip_combined, 0.0f, 4.0f, 0.0f), std::hypot(slip_long, slip_lat))
                    : 0.0f;
-  const bool loose = (wh.surface_group == 1 || wh.surface_group == 2 || wh.surface_group == 5);
+  const bool loose = (eff_grp == 1 || eff_grp == 2 || (eff_grp == 5 && !eng.tires_cfg_.surface_index_from_physics_xml));
   const float scrub_t = std::clamp((eff_slip - (loose ? 0.08f : 0.10f)) / 0.34f, 0.0f, 1.0f);
   const float scrub_env = scrub_t * scrub_t * (3.0f - 2.0f * scrub_t);
   const float screech_t = std::clamp((eff_slip - 0.32f) / 0.78f, 0.0f, 1.0f);
@@ -353,8 +396,8 @@ void SfxEngineOps::render_wheel_tyres(SfxEngine& eng, const SfxRenderCtx& ctx, i
   const float skid_p = ((loose ? 0.72f : 0.78f) + 0.22f * scrub_env + (loose ? 0.18f : 0.26f) * screech_t +
                         0.08f * std::clamp(w_speed_mph / 120.0f, 0.0f, 1.0f) + 0.012f * float(w)) *
                        sidx_pitch * (loose ? 1.0f : (0.96f + 0.08f * tire_temp));
-  eng.mix_loop_crossfade(eng.tire_skid_xfade_[size_t(w)], skid_for_surface(eng, st.rally_mode, wh.surface_group),
-                         skid_g, skid_p, pl, pr, tyre_bus, ctx.frames);
+  eng.mix_loop_crossfade(eng.tire_skid_xfade_[size_t(w)], skid_for_surface(eng, st.rally_mode, eff_grp), skid_g, skid_p,
+                         pl, pr, tyre_bus, ctx.frames);
 }
 
 void SfxEngineOps::render_tyres_and_suspension(SfxEngine& eng, const SfxRenderCtx& ctx) {
@@ -366,6 +409,7 @@ void SfxEngineOps::render_tyres_and_suspension(SfxEngine& eng, const SfxRenderCt
   int crest_touchdowns = 0;
   float max_crest_air = 0.0f;
 
+  // All 4 grounded focus-car wheels stay active (AudioEngineConfig.xml maxTire="2" is a per-car pack budget).
   for (int w = 0; w < 4; ++w) {
     float pl = ctx.cam_ac.pan_l[w];
     float pr = ctx.cam_ac.pan_r[w];
@@ -373,7 +417,7 @@ void SfxEngineOps::render_tyres_and_suspension(SfxEngine& eng, const SfxRenderCt
     const float axle_scale = (w < 2) ? ctx.cam_ac.front_tyre : ctx.cam_ac.rear_tyre;
     render_wheel_surface_change(eng, ctx, w, pl, pr, axle_scale);
     render_wheel_suspension(eng, ctx, w, pl, pr, crest_touchdowns, max_crest_air);
-    if (tyre_bus) render_wheel_tyres(eng, ctx, w, pl, pr, axle_scale, tire_temp, tyre_events_loaded, tyre_bus);
+    if (tyre_bus) render_wheel_tyres(eng, ctx, w, pl, pr, axle_scale, tire_temp, tyre_events_loaded, tyre_bus, true);
   }
 
   if (ctx.sim_live && crest_touchdowns >= 2 && (eng.time_s_ - eng.last_landing_s_) > 0.18) {

@@ -171,6 +171,10 @@ void FmvPlayer::reset_stream_state(int target_w, int target_h, double fps, doubl
   audio_eof_.store(false, std::memory_order_release);
   audio_frames_played_.store(0, std::memory_order_release);
   clock_s_ = 0.0;
+  current_frame_pts_ = -1.0;
+  pending_seek_pts_.store(-1.0, std::memory_order_release);
+  seek_gen_.store(0u, std::memory_order_release);
+  seek_done_gen_.store(0u, std::memory_order_release);
   eof_drain_elapsed_ = 0.0;
   eof_drain_stall_ = 0.0;
   eof_drain_last_played_ = -1;
@@ -577,6 +581,7 @@ bool FmvPlayer::update(double dt, bool audio_synced) {
   {
     std::lock_guard<std::mutex> lk(video_mu_);
     while (!video_q_.empty() && video_q_.front().pts <= clock_s_ + (0.5 / fps_)) {
+      current_frame_pts_ = video_q_.front().pts;
       current_frame_ = std::move(video_q_.front().rgba);
       video_q_.pop_front();
       popped = true;

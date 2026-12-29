@@ -10,10 +10,12 @@ namespace audio {
 
 struct RetailMixLevels {
   static constexpr float kPlayerReference = 0.45f;
+  static constexpr float kTyreReference = 0.25f;
+  static constexpr float kCollisionReference = 0.75f;
   static constexpr float kMusicReference = 0.40f;
 
-  float player = kPlayerReference, opponent = 0.25f, tyre = 0.25f, wind = 1.0f, ambience = 1.0f,
-        music = kMusicReference;
+  float player = kPlayerReference, opponent = 0.25f, tyre = kTyreReference, collision = kCollisionReference,
+        wind = 1.0f, ambience = 1.0f, music = kMusicReference;
   float active_aero = 1.0f;
   float ambience_dynamic = 1.0f;
   float driving_bed_gain = 1.0f;

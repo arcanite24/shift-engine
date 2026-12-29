@@ -53,6 +53,33 @@ struct ShaderFinishParams {
   float two_tone_scale = 0.0f;
 };
 
+struct MiscShaderParams {
+  static constexpr uint8_t kPaintScale = 1u << 0;
+  static constexpr uint8_t kSpecularAmount = 1u << 1;
+  static constexpr uint8_t kSpecularPower = 1u << 2;
+  static constexpr uint8_t kFresnelIndex = 1u << 3;
+  static constexpr uint8_t kFresnelScalar = 1u << 4;
+
+  // Retail FH1/FH2 Shared.zip/ShaderSettings/Normal.xml <misc> defaults.
+  float paint_scale = 0.25f;
+  float specular_amount = 0.20f;
+  float specular_power = 20.0f;
+  float fresnel_index = 1.65f;
+  float fresnel_scalar = 0.10f;
+  uint8_t mask = 0u;
+};
+
+inline MiscShaderParams merge_misc_shader_params(const MiscShaderParams& base, const MiscShaderParams& ov) {
+  MiscShaderParams out = base;
+  if ((ov.mask & MiscShaderParams::kPaintScale) != 0u) out.paint_scale = ov.paint_scale;
+  if ((ov.mask & MiscShaderParams::kSpecularAmount) != 0u) out.specular_amount = ov.specular_amount;
+  if ((ov.mask & MiscShaderParams::kSpecularPower) != 0u) out.specular_power = ov.specular_power;
+  if ((ov.mask & MiscShaderParams::kFresnelIndex) != 0u) out.fresnel_index = ov.fresnel_index;
+  if ((ov.mask & MiscShaderParams::kFresnelScalar) != 0u) out.fresnel_scalar = ov.fresnel_scalar;
+  out.mask = static_cast<uint8_t>(base.mask | ov.mask);
+  return out;
+}
+
 struct ShaderSettingsSet {
   ShaderFinishParams normal;
   ShaderFinishParams metallic;
@@ -68,6 +95,8 @@ struct ShaderSettingsSet {
   bool has_plastic2_paint_scale = false;
   float plastic2_paint_scale = 0.75f;
   bool is_v11_shader_profile = false;
+  bool has_misc = false;
+  MiscShaderParams misc;
 };
 
 struct RimShaderParams {
@@ -97,6 +126,8 @@ struct CarShaderOverrides {
   BrakeShaderParams brake;
   bool has_gauge_emissive_override = false;
   float gauge_emissive_scale = 3.0f;
+  bool has_gauge_needle_emissive_scale = false;
+  float gauge_needle_emissive_scale = 1.0f;
   bool has_interior_final_scale = false;
   float interior_final_scale = 1.0f;
   bool has_matte_paint_scale = false;
@@ -135,6 +166,8 @@ struct CarShaderOverrides {
   LampGlassParams lights_gls_indicator_right;
   LampGlassParams lights_gls_oldhead;
   LampGlassParams lights_gls_taillightst;
+  bool has_misc = false;
+  MiscShaderParams misc;
   bool loaded_any = false;
 
   // Resolves a color override across sparse ColorShaderSettings<N>.xml sequences:

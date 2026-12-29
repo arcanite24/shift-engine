@@ -11,6 +11,8 @@
 #include "drive/from_bake.h"
 #include "render/render_depth.h"
 #include "render/scene_host_guest_cloner.h"
+#include "render/shadow_cascade_math.h"
+#include "render/weather_vfx.h"
 #include "render/world_lights.h"
 #include "shift/core/string_utils.h"
 #include "titles/shared/vfs_carbin_bake.h"
@@ -30,38 +32,25 @@ std::array<float, 3> transform_pt_4x4(const float m[16], const std::array<float,
 drive::CarLampState build_lamp_state(const GpuCarPose& pose) {
   drive::CarLampState st{};
   if (pose.has_lamp_vectors) {
-    st.brake_on = pose.lamp_vectors.dynamic_lights_amount[0] > 0.5f;
-    st.reverse_on = pose.lamp_vectors.dynamic_lights_amount[1] > 0.5f;
-    st.ind_left = pose.lamp_vectors.dynamic_lights_amount[2];
-    st.ind_right = pose.lamp_vectors.dynamic_lights_amount[3];
-    st.headlamps_on = pose.lamp_vectors.dynamic_lights_2[0] > 0.5f;
-    st.fullbeam_on = pose.lamp_vectors.dynamic_lights_2[1] > 0.5f;
-    st.drl_on = pose.lamp_vectors.dynamic_lights_2[2] > 0.5f;
-    st.fog_on = pose.lamp_vectors.dynamic_lights_2[3] > 0.5f;
-    st.left_ind_active = pose.lamp_vectors.dynamic_lights_3[0] > 0.5f;
-    st.right_ind_active = pose.lamp_vectors.dynamic_lights_3[1] > 0.5f;
+    const auto& l0 = pose.lamp_vectors.dynamic_lights_amount;
+    const auto& l2 = pose.lamp_vectors.dynamic_lights_2;
+    const auto& l3 = pose.lamp_vectors.dynamic_lights_3;
+    st.brake_on = l0[0] > 0.5f, st.reverse_on = l0[1] > 0.5f, st.ind_left = l0[2], st.ind_right = l0[3];
+    st.headlamps_on = l2[0] > 0.5f, st.fullbeam_on = l2[1] > 0.5f, st.drl_on = l2[2] > 0.5f, st.fog_on = l2[3] > 0.5f;
+    st.left_ind_active = l3[0] > 0.5f, st.right_ind_active = l3[1] > 0.5f;
     return st;
   }
-  st.headlamps_on = pose.headlights_on;
-  st.brake_on = pose.brake_lights_on;
-  st.reverse_on = pose.reverse_lights_on;
+  st.headlamps_on = pose.headlights_on, st.brake_on = pose.brake_lights_on, st.reverse_on = pose.reverse_lights_on;
   st.left_ind_active = pose.turn_left_on || pose.hazard_on;
   st.right_ind_active = pose.turn_right_on || pose.hazard_on;
-  st.ind_left = st.left_ind_active ? 1.0f : 0.0f;
-  st.ind_right = st.right_ind_active ? 1.0f : 0.0f;
+  st.ind_left = st.left_ind_active ? 1.0f : 0.0f, st.ind_right = st.right_ind_active ? 1.0f : 0.0f;
   return st;
 }
-
 world::TodState synthesize_tod_from_sky(const world::SkyLightingSample& sky) {
   world::TodState t{};
-  t.sun_dir = sky.sun_direction;
-  t.sun_object_dir = sky.sun_direction;
-  t.haze_dir = sky.sun_direction;
-  t.sun_color = sky.sun_rgb;
-  t.car_sun_color = sky.sun_rgb;
-  t.ambient_color = sky.ambient_rgb;
-  t.hl_top = sky.sh_top_rgb;
-  t.hl_bottom = sky.sh_bottom_rgb;
+  t.sun_dir = t.sun_object_dir = t.haze_dir = sky.sun_direction;
+  t.sun_color = t.car_sun_color = sky.sun_rgb;
+  t.ambient_color = sky.ambient_rgb, t.hl_top = sky.sh_top_rgb, t.hl_bottom = sky.sh_bottom_rgb;
   t.car_hl_top = sky.sh_top_rgb;
   t.car_hl_bottom = sky.sh_bottom_rgb;
   t.atmo_top = sky.sky_top_rgb;
@@ -202,13 +191,10 @@ bool SceneHost::init(std::string& error) {
 void SceneHost::set_game_root(const std::filesystem::path& root) {
   set_world_game_root(this, root);
 }
-
 bool SceneHost::upload_sky_dome(const world::SkyLightingSample& sky, std::string& error) {
   (void)error;
   sky_sample_ = sky;
-  if (primary_) {
-    primary_->set_background(sky.sky_horizon_rgb[0], sky.sky_horizon_rgb[1], sky.sky_horizon_rgb[2]);
-  }
+  if (primary_) primary_->set_background(sky.sky_horizon_rgb[0], sky.sky_horizon_rgb[1], sky.sky_horizon_rgb[2]);
   return true;
 }
 
@@ -256,7 +242,7 @@ const std::vector<cars::bake::LiveryPlane>* SceneHost::car_livery_planes(size_t 
 
 bool SceneHost::ensure_primary_car_active(size_t asset_index) {
   if (!primary_ || asset_index >= cars_.size() || cars_[asset_index].evicted) return false;
-  if (primary_asset_idx_ == asset_index) return true;
+  if (primary_asset_idx_ == asset_index) return primary_->set_draw_car(true), true;
   auto& slot = cars_[asset_index];
   if (!slot.bakes) return false;
   ShowroomOptions opt{};
@@ -280,6 +266,7 @@ bool SceneHost::ensure_primary_car_active(size_t asset_index) {
 #endif
   }
   primary_asset_idx_ = asset_index;
+  primary_->set_draw_car(true);
   if (slot.has_body_paint_override && !slot.has_custom_livery) {
     apply_vfs_body_paint(*primary_, slot.body_paint_rgb, slot.body_paint_finish, slot.body_paint_prefer_stripe);
   }
@@ -426,9 +413,21 @@ void SceneHost::set_frame_state(const float view_proj[16], const std::array<floa
   has_last_frame_time_ = true;
   world::TodState eff_tod = showroom_interior_ ? build_studio_interior_tod(studio_lighting_)
                                                : (tod_state ? *tod_state : synthesize_tod_from_sky(sky));
-  if (!showroom_interior_) apply_material_lighting_to_tod(eff_tod, tod_state != nullptr);
+  if (showroom_interior_)
+    apply_showroom_auth_lighting_override(tod_state, eff_tod);
+  else
+    apply_material_lighting_to_tod(eff_tod, tod_state != nullptr);
   grading_.update(r_, dt, sky, showroom_interior_ ? nullptr : tod_state);
-
+  const bool has_c0 = !cars.empty();
+  const std::array<float, 3> c0_p =
+      has_c0 ? std::array<float, 3>{float(cars[0].position.x), float(cars[0].position.y), float(cars[0].position.z)}
+             : std::array<float, 3>{};
+  const std::array<float, 4> c0_q =
+      has_c0 ? std::array<float, 4>{float(cars[0].orientation.x), float(cars[0].orientation.y),
+                                    float(cars[0].orientation.z), float(cars[0].orientation.w)}
+             : std::array<float, 4>{0, 0, 0, 1};
+  modern::record_weather_vfx_pose(primary_.get(), eye, has_c0, c0_p, c0_q, has_c0 ? cars[0].speed_norm * 75.0f : 0.0f,
+                                  real_time_sec, showroom_interior_, primary_->tunnel_blend());
   double M_d[16]{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
   double M_inv_d[16]{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
   float M_inv[16];
@@ -461,13 +460,16 @@ void SceneHost::set_frame_state(const float view_proj[16], const std::array<floa
   const auto up_model = transform_render_direction(M_inv, {0.0f, 1.0f, 0.0f});
   const float world_gain = (showroom_interior_ || tod_state != nullptr) ? 1.0f : std::max(0.25f, sky.exposure);
   primary_->set_world_light(sun_model.data(), up_model.data(), world_gain);
+  const auto shadow_sun_w =
+      (eff_tod.shadow_light_dir == std::array<float, 3>{}) ? eff_tod.sun_dir : eff_tod.shadow_light_dir;
   primary_->set_shadow_direction(shadow_model.data());
+  shadow_cascade::set_world_pose(primary_.get(), M_d, eff_eye_d.data(), shadow_sun_w.data());
   primary_->set_sky_hidden(showroom_interior_);
   primary_->set_hub_room_active(showroom_interior_);
   primary_->set_tod(eff_tod, moon_phase_, real_time_sec, eye[1]);
   primary_->set_virtual_mirror_enabled(mirror_enabled_);
   update_showroom_mirror_from_world(primary_.get(), mirror_enabled_, guest_mirror_valid_, guest_mirror_vp_,
-                                    guest_mirror_eye_, M_d, M_inv_d);
+                                    guest_mirror_eye_, M_d, M_inv_d, vp_d);
 
   ShowroomFrame frame = primary_->frame();
   std::memcpy(frame.view_projection, vp_model, sizeof(vp_model));
@@ -497,20 +499,18 @@ void SceneHost::set_frame_state(const float view_proj[16], const std::array<floa
 
   update_guest_instances(M_inv_d, eye, cars);
   cockpit_gauge_.set_frame_camera(view_proj, eye);
-  if (showroom_interior_) {
+  const uint64_t glow_gen = world::streamed_pgeo_extras_generation();
+  if (!world_glows_synced_ || glow_gen != last_streamed_glow_gen_) {
+    primary_->set_world_glows(collect_world_light_glows(this, world_origin_x_, world_origin_z_));
+    world_glows_synced_ = true, last_streamed_glow_gen_ = glow_gen;
+  }
+  if (showroom_interior_)
     overlay_scratch_.clear();
-  } else {
-    if (!overlay_.has_event_balloons()) {
-      auto balloons = collect_world_event_balloons(this);
-      if (!balloons.empty()) overlay_.set_event_balloons(balloons);
-    }
-    const uint64_t glow_gen = world::streamed_pgeo_extras_generation();
-    if (!world_glows_synced_ || glow_gen != last_streamed_glow_gen_) {
-      primary_->set_world_glows(collect_world_light_glows(this, world_origin_x_, world_origin_z_));
-      world_glows_synced_ = true;
-      last_streamed_glow_gen_ = glow_gen;
-    }
+  else {
+    if (!overlay_.has_event_balloons())
+      if (auto balloons = collect_world_event_balloons(this); !balloons.empty()) overlay_.set_event_balloons(balloons);
     overlay_.set_ocean_night_factor(eff_tod.switch_on_lights, eff_tod.fog_color);
+    overlay_.set_world_marker_ambient(eff_tod.ambient_color);
     overlay_.build_overlay(world_origin_x_, world_origin_z_, eye, real_time_sec, !showcase_pgeo_verts_.empty(),
                            overlay_scratch_);
   }
@@ -569,6 +569,8 @@ void SceneHost::set_particles(std::span<const world::ParticleSprite> alpha_parti
                               std::span<const std::string> used_textures, float near_plane, bool cockpit_camera) {
   if (!primary_ || !vfx_initialized_) return;
   alpha_part_scratch_.assign(alpha_particles.begin(), alpha_particles.end());
+  modern::append_weather_vfx_for_owner(primary_.get(), r_.graphics_settings().nextgen, cockpit_camera,
+                                       alpha_part_scratch_);
   add_part_scratch_.assign(add_particles.begin(), add_particles.end());
   part_tex_scratch_.assign(used_textures.begin(), used_textures.end());
   primary_->set_particles(alpha_part_scratch_, add_part_scratch_, part_tex_scratch_,
@@ -699,6 +701,7 @@ void SceneHost::shutdown() {
   if (primary_) {
     primary_->clear_digital_gauge_texture();
     clear_showroom_mirror_override(primary_.get());
+    shadow_cascade::clear_world_pose(primary_.get());
     primary_->set_instances({});
   }
   cockpit_gauge_.shutdown();

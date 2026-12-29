@@ -8,12 +8,12 @@
 #include <thread>
 #include <vector>
 
+#include "forzatech_custom_map.h"
 #include "forzatech_hud_backend.h"
 #include "forzatech_hud_cache.h"
 #include "forzatech_hud_pois.h"
 #include "forzatech_hud_retail.h"
 #include "race/owt.h"
-#include "screens/map/driving_minimap.h"
 #include "screens/map/map_profile.h"
 #include "traffic/roads.h"
 #include "ui.h"
@@ -65,6 +65,17 @@ class ForzaTechHud {
 
   void build_and_push(const ShiftFrameDesc& frame, uint32_t target_w, uint32_t target_h, carview::Renderer& renderer);
 
+  using CustomMapBlip = shift::forzatech_render::CustomMapBlip;
+
+  bool has_roads() const { return roads_loaded_ || !cached_race_route_.empty(); }
+  void set_custom_map_icon_atlas(CustomMapIconAtlas atlas) { custom_map_atlas_ = std::move(atlas); }
+
+  // Rasterizes a native RGBA8 road/minimap view + retail MapIconSheetSmall sprites & player arrow for CUSTOM_MAP.
+  bool render_custom_map_rgba(double focus_x, double focus_z, float heading_rad, double range_m, uint32_t dim,
+                              std::vector<uint8_t>& out_rgba, std::span<const CustomMapBlip> blips = {},
+                              std::span<const std::array<double, 2>> gps_route = {},
+                              std::span<const carview::MinimapEllipse> ellipses = {}, bool in_race = false) const;
+
  private:
   struct MinimapJob {
     double x = 0.0;
@@ -102,6 +113,8 @@ class ForzaTechHud {
   bool roads_loaded_ = false;
   bool fonts_loaded_ = false;
   carview::MapProfileStyle map_style_{};
+  CustomMapIconAtlas custom_map_atlas_{};
+  CustomMapIconAtlas custom_map_large_atlas_{};
   carview::ui::List list_;
   std::vector<uint8_t> minimap_rgba_;
   std::vector<race::AiLinePoint> cached_race_route_;

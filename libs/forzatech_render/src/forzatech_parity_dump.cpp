@@ -11,6 +11,7 @@
 #include "borrowed_renderer.h"
 #include "forzatech_context_internal.h"
 #include "forzatech_parity_format.h"
+#include "renderer_internal.h"
 #include "showroom.h"
 
 namespace carview {
@@ -100,7 +101,7 @@ bool BorrowedVulkanBridge::readback_resolved_depth(Renderer& r, uint32_t& out_w,
   submit.commandBufferCount = 1u;
   submit.pCommandBuffers = &cmd;
   {
-    std::lock_guard<std::mutex> qlock(r.queue_mutex_);
+    ScopedQueueLock qlock(&r, /*is_transfer=*/false, r.queue_mutex_);
     const VkResult sr = vkQueueSubmit(r.queue_, 1u, &submit, VK_NULL_HANDLE);
     if (sr == VK_SUCCESS) vkQueueWaitIdle(r.queue_);
     if (sr != VK_SUCCESS) {
@@ -137,6 +138,59 @@ void BorrowedVulkanBridge::get_shadow_config(const Renderer& r, uint32_t& out_si
 namespace shift::forzatech_render {
 
 namespace {
+
+void collect_fog_c241_and_dynamic_lists(const ShiftRenderContext& ctx, ParityManifestInput& in) {
+  const auto& pm = ctx.last_parity_meta;
+  // Emit retail Xenos VS c241 (FogConsts): [fog_start, 0, 0, fog_density*0.01] for FH1/FH2
+  // or [fog_start, fog_linear_slope, fog_linear_min, fog_linear_max] for FM3 linear fog.
+  if (pm.has_auth_fog_c241 != 0u && ctx.tod_state.auth_lighting_active) {
+    std::memcpy(in.fog_params, pm.auth_fog_c241, sizeof(in.fog_params));
+  } else if (ctx.tod_state.fog_linear_mode) {
+    in.fog_params[0] = ctx.tod_state.fog_start;
+    in.fog_params[1] = ctx.tod_state.fog_linear_slope;
+    in.fog_params[2] = ctx.tod_state.fog_linear_min;
+    in.fog_params[3] = ctx.tod_state.fog_linear_max;
+  } else {
+    in.fog_params[0] = ctx.tod_state.fog_start;
+    in.fog_params[1] = 0.0f;
+    in.fog_params[2] = 0.0f;
+    in.fog_params[3] = std::max(ctx.tod_state.fog_density, 0.0f) * 0.01f;
+  }
+
+  in.cars.reserve(pm.cars.size());
+  for (const auto& cs : pm.cars) {
+    ParityCarEntry ce{};
+    ce.stable_id = cs.stable_id;
+    ce.car_id = cs.car_id;
+    ce.pos[0] = cs.pos[0];
+    ce.pos[1] = cs.pos[1];
+    ce.pos[2] = cs.pos[2];
+    ce.speed_mps = cs.speed_mps;
+    ce.asset_loaded = (ctx.car_asset_by_stable_id.find(cs.stable_id) != ctx.car_asset_by_stable_id.end());
+    in.cars.push_back(ce);
+  }
+  in.particle_emitters.reserve(pm.particle_emitters.size());
+  for (const auto& em : pm.particle_emitters) {
+    ParityParticleEmitterEntry pe{};
+    pe.effect_name = em.effect_name;
+    pe.particle_count = em.particle_count;
+    pe.local_space = em.local_space;
+    pe.pos[0] = em.pos[0];
+    pe.pos[1] = em.pos[1];
+    pe.pos[2] = em.pos[2];
+    in.particle_emitters.push_back(std::move(pe));
+  }
+  in.hud_blip_count = pm.hud_blip_count;
+  in.minimap_ai_blips.reserve(pm.minimap_ai_blips.size());
+  for (const auto& bl : pm.minimap_ai_blips) {
+    ParityMinimapBlipEntry mb{};
+    mb.kind = bl.kind;
+    mb.world_x = bl.world_x;
+    mb.world_z = bl.world_z;
+    mb.label = bl.label;
+    in.minimap_ai_blips.push_back(std::move(mb));
+  }
+}
 
 ParityManifestInput collect_manifest_input(const ShiftRenderContext& ctx) {
   ParityManifestInput in{};
@@ -182,7 +236,6 @@ ParityManifestInput collect_manifest_input(const ShiftRenderContext& ctx) {
     std::memcpy(in.amb_color, sf.ambient_color, sizeof(in.amb_color));
     std::memcpy(in.fog_color, sf.fog_color, sizeof(in.fog_color));
     std::memcpy(in.fog_scatter, sf.fog_scatter, sizeof(in.fog_scatter));
-    std::memcpy(in.fog_params, sf.fog_params, sizeof(in.fog_params));
     std::memcpy(in.fog_scatter_range, sf.fog_scatter_range, sizeof(in.fog_scatter_range));
     std::memcpy(in.emissive_switch, sf.emissive_switch, sizeof(in.emissive_switch));
     std::memcpy(in.track_lightmap_params, sf.track_lightmap_params, sizeof(in.track_lightmap_params));
@@ -235,19 +288,7 @@ ParityManifestInput collect_manifest_input(const ShiftRenderContext& ctx) {
   in.hidden_world_oids_hash = ctx.last_hidden_world_oids_hash;
   in.hud_enabled = pm.hud_enabled != 0u;
   in.wristband_tier = pm.wristband_tier;
-
-  in.cars.reserve(pm.cars.size());
-  for (const auto& cs : pm.cars) {
-    ParityCarEntry ce{};
-    ce.stable_id = cs.stable_id;
-    ce.car_id = cs.car_id;
-    ce.pos[0] = cs.pos[0];
-    ce.pos[1] = cs.pos[1];
-    ce.pos[2] = cs.pos[2];
-    ce.speed_mps = cs.speed_mps;
-    ce.asset_loaded = (ctx.car_asset_by_stable_id.find(cs.stable_id) != ctx.car_asset_by_stable_id.end());
-    in.cars.push_back(ce);
-  }
+  collect_fog_c241_and_dynamic_lists(ctx, in);
   return in;
 }
 
@@ -302,6 +343,58 @@ void capture_parity_frame_meta(ShiftRenderContext& ctx, const ShiftFrameDesc& fr
       snap.pos[2] = static_cast<float>(frame.cars[i].position[2]);
       snap.speed_mps = frame.cars[i].speed_mps;
       pm.cars.push_back(snap);
+    }
+  }
+  pm.has_auth_fog_c241 = 0u;
+  if (frame.auth_lighting && frame.auth_lighting->valid != 0u) {
+    std::memcpy(pm.auth_fog_c241, frame.auth_lighting->fog_consts, sizeof(pm.auth_fog_c241));
+    pm.has_auth_fog_c241 = 1u;
+  }
+  pm.particle_emitters.clear();
+  if (frame.particle_emitters && frame.particle_emitter_count > 0u) {
+    const uint32_t elim = std::min<uint32_t>(frame.particle_emitter_count, 64u);
+    pm.particle_emitters.reserve(elim);
+    for (uint32_t i = 0u; i < elim; ++i) {
+      const auto& em = frame.particle_emitters[i];
+      ShiftRenderContext::ParityFrameMeta::ParticleEmitterSnap snap{};
+      const size_t elen = strnlen(em.effect_name, sizeof(em.effect_name));
+      snap.effect_name.assign(em.effect_name, elen);
+      snap.particle_count = em.particle_count;
+      snap.local_space = (em.flags & SHIFT_PARTICLE_EMITTER_LOCAL_SPACE) != 0u;
+      snap.pos[0] = double(em.world_mat[12]);
+      snap.pos[1] = double(em.world_mat[13]);
+      snap.pos[2] = double(em.world_mat[14]);
+      if (!snap.local_space && frame.particles && em.particle_count > 0u && em.first_particle < frame.particle_count) {
+        const uint32_t pcount = std::min<uint32_t>(em.particle_count, frame.particle_count - em.first_particle);
+        double sx = 0.0, sy = 0.0, sz = 0.0;
+        for (uint32_t k = 0u; k < pcount; ++k) {
+          const auto& pt = frame.particles[em.first_particle + k];
+          sx += double(pt.pos[0]);
+          sy += double(pt.pos[1]);
+          sz += double(pt.pos[2]);
+        }
+        if (pcount > 0u) {
+          snap.pos[0] = sx / double(pcount);
+          snap.pos[1] = sy / double(pcount);
+          snap.pos[2] = sz / double(pcount);
+        }
+      }
+      pm.particle_emitters.push_back(std::move(snap));
+    }
+  }
+  pm.hud_blip_count = (frame.hud && frame.hud->blips) ? frame.hud->blip_count : 0u;
+  pm.minimap_ai_blips.clear();
+  if (frame.hud && frame.hud->blips && frame.hud->blip_count > 0u) {
+    for (uint32_t i = 0u; i < frame.hud->blip_count && pm.minimap_ai_blips.size() < 32u; ++i) {
+      const auto& bl = frame.hud->blips[i];
+      if (bl.kind > 2u) continue;
+      ShiftRenderContext::ParityFrameMeta::MinimapBlipSnap snap{};
+      snap.kind = bl.kind;
+      snap.world_x = bl.world_x;
+      snap.world_z = bl.world_z;
+      const size_t llen = strnlen(bl.label, sizeof(bl.label));
+      snap.label.assign(bl.label, llen);
+      pm.minimap_ai_blips.push_back(std::move(snap));
     }
   }
   pm.valid = 1u;

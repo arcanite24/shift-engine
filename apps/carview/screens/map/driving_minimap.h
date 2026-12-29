@@ -98,6 +98,7 @@ inline void raster_map_line_mask(std::span<float> mask, int w, int h, double ax,
 void raster_driving_minimap(std::vector<uint8_t>& rgba, uint32_t size, const DrivingMinimapProjection& projection,
                             const traffic::Roads* roads, std::span<const race::AiLinePoint> track,
                             std::span<const std::array<double, 2>> route, const MapProfileStyle& style,
-                            std::span<const MinimapEllipse> ellipses = {});
+                            std::span<const MinimapEllipse> ellipses = {}, bool apply_radial_feather = true,
+                            bool linearize_for_ui4_gamma2 = false);
 
 }  // namespace carview

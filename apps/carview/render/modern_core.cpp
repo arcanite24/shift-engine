@@ -296,16 +296,18 @@ std::array<float, 3> tonemap_pbr_neutral(const std::array<float, 3>& rgb) {
 }
 
 int velocity_blur_taps(VelocityBlur q) {
-  return q == VelocityBlur::kLow ? 9 : (q == VelocityBlur::kHigh ? 13 : 0);
+  return q == VelocityBlur::kRetail ? 5 : (q == VelocityBlur::kLow ? 9 : (q == VelocityBlur::kHigh ? 13 : 0));
 }
 
 const char* velocity_blur_name(VelocityBlur q) {
+  if (q == VelocityBlur::kRetail) return "retail";
   return q == VelocityBlur::kLow ? "low" : (q == VelocityBlur::kHigh ? "high" : "off");
 }
 
 VelocityBlur parse_velocity_blur(std::string_view name) {
+  if (name == "retail" || name == "classic" || name == "5tap") return VelocityBlur::kRetail;
   if (name == "low" || name == "on" || name == "medium") return VelocityBlur::kLow;
-  if (name == "high" || name == "ultra") return VelocityBlur::kHigh;
+  if (name == "high" || name == "ultra" || name == "sota") return VelocityBlur::kHigh;
   return VelocityBlur::kOff;
 }
 

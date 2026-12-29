@@ -78,7 +78,7 @@ void main() {
     vec3 rel = view_pos - obb_center;
     vec3 t = 2.0 * cross(-qxyz, rel);
     vec3 local_p = rel + qw * t + cross(-qxyz, t);
-    if (any(greaterThan(abs(local_p), half_ext)) || local_p.y < -half_ext.y + 0.08) discard;
+    if (any(greaterThan(abs(local_p), half_ext))) discard;
 
     vec4 clip = vec4(ndc, z, 1.0);
     // Input and output current-frame jitter are folded into rows 0..2 by pack_dynamic_push(),
@@ -108,7 +108,7 @@ void main() {
       wheel_reactive = low_y * outer_x * axle_z * 0.75;
     }
     float reactive = clamp(max(max(edge_reactive, speed_reactive), wheel_reactive), 0.0, 1.0);
-    out_motion = vec4(vel, reactive, lin_d);
+    out_motion = vec4(vel, reactive, is_player ? -lin_d : lin_d);
     return;
   }
 

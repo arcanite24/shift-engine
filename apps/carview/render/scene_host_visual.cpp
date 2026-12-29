@@ -142,9 +142,19 @@ bool SceneHost::set_car_digital_gauge_encoded(size_t asset_index, std::span<cons
   slot.digital_gauge_h = height;
   slot.has_digital_gauge = true;
   if (primary_ && primary_asset_idx_ == asset_index) {
+    clear_cockpit_gauge_3d();
     return primary_->set_digital_gauge_texture(slot.digital_gauge_bytes.data(), width, height, error, fmt, expected);
   }
   return true;
+}
+
+bool SceneHost::set_car_digital_gauge_view(size_t asset_index, VkImageView view) {
+  if (asset_index >= cars_.size() || !view) return false;
+  clear_cockpit_gauge_3d();
+  if (primary_ && primary_asset_idx_ == asset_index) {
+    return primary_->set_digital_gauge_external_view(view);
+  }
+  return false;
 }
 
 void SceneHost::clear_car_digital_gauge(size_t asset_index) {

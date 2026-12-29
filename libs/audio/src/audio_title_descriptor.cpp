@@ -64,7 +64,13 @@ AudioTitleDescriptor default_audio_title_descriptor(std::string_view game_id) {
     d.ribbon_key = "Ribbon_00";
     d.off_station_name = "Radio4_Silent";
     d.dj_speakers = {"Amy Simpson", "Scott Tyler", "Rob da Bank", "Ben"};
-    d.ambience_fev_names = {"AMB_Quads.fev", "AMB_Festival.fev", "AMB_FA_Paintshop.fev"};
+    d.ambience_fev_names = {
+        "AMB_Quads.fev",        "AMB_Default.fev",       "AMB_Festival.fev",    "AMB_Airfield.fev",
+        "AMB_Amalfi.fev",       "AMB_Amalifi_Coast.fev", "AMB_Castiglione.fev", "AMB_Docks.fev",
+        "AMB_Golf_Course.fev",  "AMB_Manarola.fev",      "AMB_Nice.fev",        "AMB_Park.fev",
+        "AMB_Ruined_Abbey.fev", "AMB_SanGimino.fev",     "AMB_Warehouses.fev",  "Triggerable_Events.fev",
+        "AMB_FA_Paintshop.fev",
+    };
     // Retail AMB_Quads_Stream.fsb Front/Rear pairs: Town 16/17, Festival 2/3, Seashore 14/15;
     // Workshop uses AMB_FA_Paintshop.fsb sub 1 (fallback 0, fallback AMB_Quads_Stream 20/21).
     d.quad_biomes = {
@@ -83,10 +89,10 @@ AudioTitleDescriptor default_audio_title_descriptor(std::string_view game_id) {
     d.off_station_name = "Radio4_Silent";
     d.dj_speakers = {"Holly Cruz", "Scott Tyler", "Phoenix Fox"};
     d.ambience_fev_names = {
-        "AMB_Quads.fev",         "AMB_Default.fev",   "AMB_Festival_Ambience.fev", "AMB_Festival.fev",
-        "AMB_Foothills.fev",     "AMB_Main_Town.fev", "AMB_Mountains.fev",         "AMB_Plains.fev",
-        "AMB_Red_Rock.fev",      "AMB_Redstone.fev",  "AMB_Reservoir.fev",         "Colorado_Festival.fev",
-        "Colorado_Ambience.fev",
+        "AMB_Quads.fev",         "AMB_Default.fev",        "AMB_Festival_Ambience.fev", "AMB_Festival.fev",
+        "AMB_Foothills.fev",     "AMB_Main_Town.fev",      "AMB_Mountains.fev",         "AMB_Plains.fev",
+        "AMB_Red_Rock.fev",      "AMB_Redstone.fev",       "AMB_Reservoir.fev",         "Colorado_Festival.fev",
+        "Colorado_Ambience.fev", "Triggerable_Events.fev",
     };
   } else if (d.game_id == "fm3") {
     d.world_key = "LagunaSeca";

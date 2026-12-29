@@ -323,6 +323,8 @@ bool AnarkSceneInstance::goto_slide(uint32_t owner_elem_idx, int slide_local_idx
   owner.clock.flags = sl.flags;
   owner.clock.paused = false;
   owner.clock.reversed = false;
+  owner.clock.cycles_completed = 0;
+  owner.clock.completed = false;
   frame_lists_.slide_enter.push_back(owner_elem_idx);
   pending_audio_slide_enters_.push_back(owner_elem_idx);
   fire_event(owner_elem_idx, event_hash::kOnSlideEnter);
@@ -483,7 +485,7 @@ void AnarkSceneInstance::tick(float dt_sec, const Ui4AudioConfig* audio_cfg) {
         }
       }
     }
-    if (finished && st.auto_advance_on_end) {
+    if (finished && (st.auto_advance_on_end || st.clock.should_play_through())) {
       cmd_queue_.push_back({static_cast<uint32_t>(i), cmd_hash::kGotoNextSlide, 0u, 0u, {}});
     }
   }

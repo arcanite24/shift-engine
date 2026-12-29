@@ -193,4 +193,78 @@ bool resolve_radio_event_channel(const RadioData& data, RadioChannel preferred, 
   return false;
 }
 
+namespace {
+
+std::string track_key_stem_lower(std::string_view raw) {
+  while (!raw.empty() && (raw.front() == ' ' || raw.front() == '\t')) raw.remove_prefix(1u);
+  while (!raw.empty() && (raw.back() == ' ' || raw.back() == '\t')) raw.remove_suffix(1u);
+  const size_t slash = raw.find_last_of("\\/");
+  if (slash != std::string_view::npos) raw = raw.substr(slash + 1u);
+  const size_t dot = raw.find_last_of('.');
+  if (dot != std::string_view::npos) raw = raw.substr(0u, dot);
+  return lower(raw);
+}
+
+int match_station_track_index(const RadioStation& st, std::string_view track_key, int track_index) {
+  if (!track_key.empty()) {
+    const std::string raw_lo = lower(track_key);
+    const std::string stem_lo = track_key_stem_lower(track_key);
+    for (size_t i = 0; i < st.tracks.size(); ++i) {
+      const auto& tr = st.tracks[i];
+      if (lower(tr.name) == raw_lo || lower(tr.name) == stem_lo || lower(tr.title) == raw_lo) return int(i);
+    }
+    if (!stem_lo.empty()) {
+      for (size_t i = 0; i < st.tracks.size(); ++i) {
+        if (track_key_stem_lower(st.tracks[i].name) == stem_lo) return int(i);
+      }
+    }
+    if (stem_lo.size() >= 4u) {
+      for (size_t i = 0; i < st.tracks.size(); ++i) {
+        const std::string nlo = lower(st.tracks[i].name);
+        const std::string tlo = lower(st.tracks[i].title);
+        if (nlo.find(stem_lo) != std::string::npos || tlo.find(stem_lo) != std::string::npos) return int(i);
+      }
+    }
+  }
+  if (track_index >= 0 && size_t(track_index) < st.tracks.size()) return track_index;
+  return -1;
+}
+
+}  // namespace
+
+bool StationSchedule::select_track_at(int track_idx, double now_clock, double position_s) {
+  if (track_idx < 0 || size_t(track_idx) >= st_.tracks.size()) return false;
+  const int clip_idx = st_.tracks[size_t(track_idx)].clip;
+  if (clip_idx < 0 || size_t(clip_idx) >= data_.music.size()) return false;
+  locked_tracks_.clear();
+  locked_cursor_ = 0;
+  locked_then_normal_ = false;
+  pending_special_.clear();
+  pending_festival_.clear();
+  events_.clear();
+  const RadioClip& c = data_.music[size_t(clip_idx)];
+  const double max_pos = std::max(0.0, c.length - 0.05);
+  const double pos_s = std::clamp(std::isfinite(position_s) ? position_s : 0.0, 0.0, max_pos);
+  const double start_t = now_clock - pos_s;
+  events_.push_back({RadioKind::kTrack, clip_idx, track_idx, start_t, start_t + c.length, next_id_++});
+  return true;
+}
+
+bool Radio::select_track(int station, std::string_view track_key, int track_index, double position_s,
+                         bool user_change) {
+  if (station < 0 || size_t(station) >= data_.stations.size()) return false;
+  const auto& st = data_.stations[size_t(station)];
+  if (st.off) {
+    select(station, user_change);
+    return true;
+  }
+  const int resolved = match_station_track_index(st, track_key, track_index);
+  if (resolved < 0) return false;
+  select(station, user_change);
+  StationSchedule* sc = schedule(station);
+  if (!sc || !sc->select_track_at(resolved, clock_, position_s)) return false;
+  if (const RadioEvent* ev = sc->track_at(clock_)) seen_track_ = ev->id;
+  return true;
+}
+
 }  // namespace audio

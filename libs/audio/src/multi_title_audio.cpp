@@ -189,17 +189,151 @@ std::string MultiTitleMusicDirector::current_track_title() const {
   return tracks_[static_cast<size_t>(current_index_)].meta.title;
 }
 
+bool MultiTitleMusicDirector::is_track_intro_cue(int index) const {
+  return index >= 0 && static_cast<size_t>(index) < tracks_.size() &&
+         tracks_[static_cast<size_t>(index)].meta.is_intro_cue;
+}
+
+bool MultiTitleMusicDirector::prepare_track_decode(int index, MusicTrackEntry& out_meta,
+                                                   LazyDecodeFn& out_decoder) const {
+  if (index < 0 || static_cast<size_t>(index) >= tracks_.size() || !lazy_decoder_) return false;
+  const auto& tr = tracks_[static_cast<size_t>(index)];
+  if (!tr.stereo_pcm.empty() || tr.decode_attempted) return false;
+  out_meta = tr.meta;
+  out_decoder = lazy_decoder_;
+  return true;
+}
+
+bool MultiTitleMusicDirector::install_decoded_pcm(int index, std::vector<float> interleaved_pcm, int channels,
+                                                  int sample_rate) {
+  if (index < 0 || static_cast<size_t>(index) >= tracks_.size()) return false;
+  auto& tr = tracks_[static_cast<size_t>(index)];
+  tr.decode_attempted = true;
+  if (interleaved_pcm.empty() || channels <= 0 || sample_rate <= 0) return false;
+  const size_t frames = interleaved_pcm.size() / static_cast<size_t>(channels);
+  if (frames == 0u) return false;
+  tr.sample_rate = sample_rate;
+  tr.stereo_pcm.resize(frames * 2u);
+  if (channels == 1) {
+    for (size_t i = 0; i < frames; ++i) {
+      tr.stereo_pcm[i * 2u] = interleaved_pcm[i];
+      tr.stereo_pcm[i * 2u + 1u] = interleaved_pcm[i];
+    }
+  } else {
+    for (size_t i = 0; i < frames; ++i) {
+      tr.stereo_pcm[i * 2u] = interleaved_pcm[i * static_cast<size_t>(channels)];
+      tr.stereo_pcm[i * 2u + 1u] = interleaved_pcm[i * static_cast<size_t>(channels) + 1u];
+    }
+  }
+  return true;
+}
+
+void MultiTitleMusicDirector::mark_decode_attempted(int index) {
+  if (index >= 0 && static_cast<size_t>(index) < tracks_.size()) {
+    tracks_[static_cast<size_t>(index)].decode_attempted = true;
+  }
+}
+
+bool MultiTitleMusicDirector::ensure_track_decoded(int index) {
+  if (index < 0 || static_cast<size_t>(index) >= tracks_.size()) return false;
+  if (!tracks_[static_cast<size_t>(index)].stereo_pcm.empty()) return true;
+  MusicTrackEntry meta{};
+  LazyDecodeFn decoder;
+  if (!prepare_track_decode(index, meta, decoder)) return false;
+  mark_decode_attempted(index);
+  std::vector<float> pcm;
+  int ch = 0;
+  int rate = 0;
+  if (!decoder(meta, pcm, ch, rate)) return false;
+  return install_decoded_pcm(index, std::move(pcm), ch, rate);
+}
+
+int MultiTitleMusicDirector::resolve_track_index(std::string_view track_key, int track_index) const {
+  auto stem_lower = [](std::string_view s) {
+    const size_t slash = s.find_last_of("\\/");
+    if (slash != std::string_view::npos) s = s.substr(slash + 1u);
+    const size_t dot = s.find_last_of('.');
+    if (dot != std::string_view::npos) s = s.substr(0u, dot);
+    return lower_ascii(s);
+  };
+  int resolved = -1;
+  if (!track_key.empty()) {
+    const std::string raw_lo = lower_ascii(track_key);
+    const std::string stem_lo = stem_lower(track_key);
+    // Pass 1: exact track id or .xma stem match (distinguishes *_Intro.xma from main song sharing title).
+    for (size_t i = 0; i < tracks_.size(); ++i) {
+      const auto& m = tracks_[i].meta;
+      if (lower_ascii(m.id) == raw_lo || stem_lower(m.vfs_path) == stem_lo) {
+        resolved = int(i);
+        break;
+      }
+    }
+    // Pass 2: display title fallback when caller passes a song title rather than an id/stem.
+    if (resolved < 0) {
+      for (size_t i = 0; i < tracks_.size(); ++i) {
+        if (lower_ascii(tracks_[i].meta.title) == raw_lo) {
+          resolved = int(i);
+          if (!tracks_[i].meta.is_intro_cue) break;
+        }
+      }
+    }
+  } else if (track_index >= 0 && static_cast<size_t>(track_index) < tracks_.size()) {
+    resolved = track_index;
+  }
+  return resolved;
+}
+
+int MultiTitleMusicDirector::resolve_next_track_index() const {
+  if (tracks_.empty()) return -1;
+  const int prev = current_index_;
+  const int count = static_cast<int>(tracks_.size());
+  int next = (prev + 1) % count;
+  if (prev >= 0 && prev < count && tracks_[static_cast<size_t>(prev)].meta.is_intro_cue &&
+      !tracks_[static_cast<size_t>(next)].meta.is_intro_cue &&
+      tracks_[static_cast<size_t>(next)].meta.title == tracks_[static_cast<size_t>(prev)].meta.title && count > 2) {
+    next = (next + 1) % count;
+  }
+  return next;
+}
+
+bool MultiTitleMusicDirector::select_resolved_at_no_decode(int index, uint32_t position_ms) {
+  if (index < 0 || static_cast<size_t>(index) >= tracks_.size()) return false;
+  const auto& tr = tracks_[static_cast<size_t>(index)];
+  if (tr.stereo_pcm.empty() && lazy_decoder_) return false;
+  current_index_ = index;
+  const size_t frames = tr.stereo_pcm.size() / 2u;
+  const double want = double(position_ms) * 0.001 * double(std::max(1, tr.sample_rate));
+  play_cursor_frames_ = (frames > 0u) ? std::clamp(want, 0.0, double(frames - 1u)) : std::max(0.0, want);
+  return true;
+}
+
 bool MultiTitleMusicDirector::select_track(int index) {
   if (index < 0 || static_cast<size_t>(index) >= tracks_.size()) return false;
+  if (tracks_[static_cast<size_t>(index)].stereo_pcm.empty() && lazy_decoder_ && !ensure_track_decoded(index)) {
+    return false;
+  }
   current_index_ = index;
   play_cursor_frames_ = 0.0;
   return true;
 }
 
+bool MultiTitleMusicDirector::select_track_at(std::string_view track_key, int track_index, uint32_t position_ms) {
+  const int resolved = resolve_track_index(track_key, track_index);
+  if (resolved < 0 || !select_track(resolved)) return false;
+  return select_resolved_at_no_decode(resolved, position_ms);
+}
+
+double MultiTitleMusicDirector::play_cursor_seconds() const {
+  if (current_index_ < 0 || static_cast<size_t>(current_index_) >= tracks_.size()) return 0.0;
+  return play_cursor_frames_ / double(std::max(1, tracks_[static_cast<size_t>(current_index_)].sample_rate));
+}
+
 bool MultiTitleMusicDirector::next_track() {
-  if (tracks_.empty()) return false;
-  current_index_ = (current_index_ + 1) % static_cast<int>(tracks_.size());
+  const int next = resolve_next_track_index();
+  if (next < 0) return false;
+  current_index_ = next;
   play_cursor_frames_ = 0.0;
+  (void)ensure_track_decoded(current_index_);
   return true;
 }
 
@@ -222,26 +356,39 @@ void MultiTitleMusicDirector::mix_into(float* stereo_out, size_t frames, int sam
       static_cast<size_t>(current_index_) >= tracks_.size()) {
     return;
   }
-  const auto& tr = tracks_[static_cast<size_t>(current_index_)];
-  const size_t src_frames = tr.stereo_pcm.size() / 2;
-  if (src_frames == 0 || tr.sample_rate <= 0) return;
+  if (allow_decode_in_mix_) (void)ensure_track_decoded(current_index_);
+  const auto* tr = &tracks_[static_cast<size_t>(current_index_)];
+  size_t src_frames = tr->stereo_pcm.size() / 2;
+  if (src_frames == 0 || tr->sample_rate <= 0) return;
 
-  const double step = static_cast<double>(tr.sample_rate) / static_cast<double>(sample_rate);
+  double step = static_cast<double>(tr->sample_rate) / static_cast<double>(sample_rate);
   const float smooth = 1.0f - std::exp(-12.0f / static_cast<float>(sample_rate));
 
   for (size_t i = 0; i < frames; ++i) {
     current_duck_ += (target_duck_ - current_duck_) * smooth;
     const float gain = volume_ * current_duck_;
 
-    while (play_cursor_frames_ >= static_cast<double>(src_frames)) {
-      play_cursor_frames_ -= static_cast<double>(src_frames);
+    if (play_cursor_frames_ >= static_cast<double>(src_frames)) {
+      if (tr->meta.is_intro_cue && static_cast<size_t>(current_index_ + 1) < tracks_.size()) {
+        ++current_index_;
+        play_cursor_frames_ = 0.0;
+        if (allow_decode_in_mix_) (void)ensure_track_decoded(current_index_);
+        tr = &tracks_[static_cast<size_t>(current_index_)];
+        src_frames = tr->stereo_pcm.size() / 2;
+        if (src_frames == 0 || tr->sample_rate <= 0) return;
+        step = static_cast<double>(tr->sample_rate) / static_cast<double>(sample_rate);
+      } else {
+        while (play_cursor_frames_ >= static_cast<double>(src_frames)) {
+          play_cursor_frames_ -= static_cast<double>(src_frames);
+        }
+      }
     }
     const size_t i0 = static_cast<size_t>(play_cursor_frames_);
     const size_t i1 = (i0 + 1) % src_frames;
     const float frac = static_cast<float>(play_cursor_frames_ - static_cast<double>(i0));
 
-    const float l = tr.stereo_pcm[i0 * 2] * (1.0f - frac) + tr.stereo_pcm[i1 * 2] * frac;
-    const float r = tr.stereo_pcm[i0 * 2 + 1] * (1.0f - frac) + tr.stereo_pcm[i1 * 2 + 1] * frac;
+    const float l = tr->stereo_pcm[i0 * 2] * (1.0f - frac) + tr->stereo_pcm[i1 * 2] * frac;
+    const float r = tr->stereo_pcm[i0 * 2 + 1] * (1.0f - frac) + tr->stereo_pcm[i1 * 2 + 1] * frac;
     stereo_out[i * 2] += l * gain;
     stereo_out[i * 2 + 1] += r * gain;
     play_cursor_frames_ += step;

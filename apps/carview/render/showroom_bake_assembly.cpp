@@ -4,7 +4,9 @@
 
 #include "cars/bake.h"
 #include "cars/visual_setup.h"
+#include "render/showroom_cockpit_vis.h"
 #include "render/showroom_damage_deform.h"
+#include "render/showroom_driver_variants.h"
 #include "shift/catalog/racing_catalog.h"
 #include "shift/core/string_utils.h"
 #include "titles/shared/vfs_carbin_bake.h"
@@ -135,44 +137,10 @@ void build_hinge_rotation_matrix(const std::array<float, 3>& pivot, const std::a
 }
 
 void extract_steering_wheel_rig(const bake::Part& sw, std::array<float, 3>& out_pivot, std::array<float, 3>& out_axis,
-                                float& out_radius, bool& out_valid) {
-  const auto* pool = best_vertex_pool(sw);
-  if (!pool || pool->size() < 3) return;
-  std::array<double, 3> mean{0, 0, 0};
-  for (const auto& v : *pool) {
-    for (int k = 0; k < 3; ++k) mean[size_t(k)] += v.position[size_t(k)];
+                                float& out_radius, bool& out_valid, bool& out_butterfly) {
+  if (const auto* pool = best_vertex_pool(sw)) {
+    compute_steering_wheel_pivot_and_axis(*pool, out_pivot, out_axis, out_radius, out_valid, &out_butterfly);
   }
-  for (int k = 0; k < 3; ++k) mean[size_t(k)] /= double(pool->size());
-  double syy = 0, syz = 0, szz = 0;
-  for (const auto& v : *pool) {
-    const double dy = v.position[1] - mean[1];
-    const double dz = v.position[2] - mean[2];
-    syy += dy * dy;
-    syz += dy * dz;
-    szz += dz * dz;
-  }
-  const double theta = 0.5 * std::atan2(2.0 * syz, syy - szz);
-  const double ay1 = std::cos(theta), az1 = std::sin(theta);
-  const double ay2 = -az1, az2 = ay1;
-  const double v1 = ay1 * ay1 * syy + 2.0 * ay1 * az1 * syz + az1 * az1 * szz;
-  const double v2 = ay2 * ay2 * syy + 2.0 * ay2 * az2 * syz + az2 * az2 * szz;
-  float ay = float(v1 < v2 ? ay1 : ay2);
-  float az = float(v1 < v2 ? az1 : az2);
-  if (az > 0.0f) {
-    ay = -ay;
-    az = -az;
-  }
-  out_valid = true;
-  out_pivot = {float(mean[0]), float(mean[1]), float(mean[2])};
-  out_axis = vec3_norm({0.0f, ay, az});
-  float max_r = 0.0f;
-  for (const auto& v : *pool) {
-    const auto d = vec3_sub(v.position, out_pivot);
-    const float proj = vec3_dot(d, out_axis);
-    const std::array<float, 3> rad{d[0] - out_axis[0] * proj, d[1] - out_axis[1] * proj, d[2] - out_axis[2] * proj};
-    max_r = std::max(max_r, std::sqrt(vec3_dot(rad, rad)));
-  }
-  out_radius = (max_r > 0.08f) ? std::clamp(max_r * 0.91f, 0.12f, 0.22f) : 0.165f;
 }
 
 void extract_gauge_needle_rig(const bake::Part& pmin, const bake::Part* pmid, const bake::Part& pmax,
@@ -237,8 +205,8 @@ std::vector<std::string> collect_stand_in_parts(const bake::Model& body, const b
                                                 const bake::Model& exterior, const std::set<std::string>& body_names,
                                                 const std::set<std::string>& body_real,
                                                 const std::set<std::string>& cockpit_real,
-                                                const ShowroomOptions& options, const cars::bake::StockRow* stock,
-                                                const std::string& desired_exhaust) {
+                                                const std::set<std::string>& skip_names, const ShowroomOptions& options,
+                                                const cars::bake::StockRow* stock, const std::string& desired_exhaust) {
   std::set<std::string> stand_ins;
   for (const auto& p : body.parts) {
     if (placeholder(p)) stand_ins.insert(lower_ascii(p.name));
@@ -257,7 +225,7 @@ std::vector<std::string> collect_stand_in_parts(const bake::Model& body, const b
   }
   std::vector<std::string> fill;
   for (const auto& n : stand_ins) {
-    if (n == "wheel" || iends_with_ascii(n, "_mid") || iends_with_ascii(n, "_max")) continue;
+    if (n == "wheel" || skip_names.count(n) || iends_with_ascii(n, "_mid") || iends_with_ascii(n, "_max")) continue;
     const bool has_vis = stock || options.visual.active || options.visual.show_roll_cage;
     const bool by_stock = has_vis && !family_member(n).empty();
     if (has_vis && is_part_hidden(n, real, options, stock, desired_exhaust)) continue;
@@ -422,7 +390,15 @@ size_t vfs_oem_colour_index(const cars::bake::CarInfo& car, const std::array<flo
   }
   const auto it = std::find_if(car.colours.begin(), car.colours.end(),
                                [packed](const auto& colour) { return colour.rgb == packed; });
-  return it != car.colours.end() ? size_t(it - car.colours.begin()) : SIZE_MAX;
+  if (it != car.colours.end()) return size_t(it - car.colours.begin());
+  if (car.has_race_livery && !car.colours.empty()) {
+    const uint32_t target = car.colours[0].rgb;
+    const auto near_ch = [](uint32_t a, uint32_t b, uint32_t sh) {
+      return std::abs(int((a >> sh) & 0xffu) - int((b >> sh) & 0xffu)) <= 2;
+    };
+    if (near_ch(packed, target, 16u) && near_ch(packed, target, 8u) && near_ch(packed, target, 0u)) return 0u;
+  }
+  return SIZE_MAX;
 }
 
 std::array<float, 3> vfs_oem_linear_rgb(const cars::bake::Colour& colour) {
@@ -434,7 +410,7 @@ std::array<float, 3> vfs_oem_linear_rgb(const cars::bake::Colour& colour) {
 void apply_vfs_body_paint(Showroom& showroom, const std::array<float, 3>& rgb, cars::PaintFinish finish,
                           int8_t prefer_stripe) {
   const size_t index = vfs_oem_colour_index(showroom.car(), rgb, prefer_stripe);
-  if (index != SIZE_MAX && (finish == cars::PaintFinish::kMetallic ||
+  if (index != SIZE_MAX && (showroom.car().has_race_livery || finish == cars::PaintFinish::kMetallic ||
                             (finish == cars::PaintFinish::kNormal && !showroom.colours()[index].metallic))) {
     showroom.preview_colour(index);
     return;
@@ -582,16 +558,26 @@ bool Showroom::assemble_body_and_cockpit_draws(const std::string& car_name, cons
 #endif
   add_model(*body, body_parts, identity_m, car_, 0, -1, build_drive_lod1 ? 1u : 0u);
 
-  std::set<std::string> cockpit_real;
+  std::set<std::string> cockpit_real, split_names;
   if (cockpit) {
-    for (const auto& p : cockpit->parts) {
+    for (const auto& p : cockpit->parts)
       if (!placeholder(p)) cockpit_real.insert(lower_ascii(p.name));
-    }
   }
   if (cockpit && !cockpit_real.empty()) {
+    if (cockpit_real.count("a_pillar") != 0u) {
+      // Exterior `body` black_glass frit (submat 30) duplicates cockpit `a_pillar` and leaks
+      // an exterior upper-windshield sun-band tab into cockpit view (e.g. FM3 FOR_Fiesta_09).
+      for (auto& d : draws_) {
+        if (d.part_name == "body" && uint32_t(std::max(d.push.params[2], 0.0f) + 0.5f) == 30u) {
+          d.lod_group = kLodGroupExteriorOnly;
+        }
+      }
+    }
+    bool sw_butterfly = false;
     if (const bake::Part* sw = find_cockpit_part(*cockpit, "steering_wheel")) {
       extract_steering_wheel_rig(*sw, cockpit_rigs_[0].pivot, cockpit_rigs_[0].axis, cockpit_rigs_[0].radius,
-                                 cockpit_rigs_[0].valid);
+                                 cockpit_rigs_[0].valid, sw_butterfly);
+      set_driver_butterfly_wheel(this, sw_butterfly);
     }
     static constexpr const char* kGauges[5] = {"speed", "tach", "fuel", "boost", "power"};
     for (int g = 0; g < 5; ++g) {
@@ -602,25 +588,24 @@ bool Showroom::assemble_body_and_cockpit_draws(const std::string& car_name, cons
       auto& rig = cockpit_rigs_[size_t(g + 1)];
       extract_gauge_needle_rig(*pmin, pmid, *pmax, rig.pivot, rig.axis, rig.ang_mid, rig.ang_max, rig.valid);
     }
-    std::vector<std::string> cockpit_parts;
-    for (const auto& p : cockpit->parts) {
-      const std::string n = lower_ascii(p.name);
-      const bool needle = iends_with_ascii(n, "_mid") || iends_with_ascii(n, "_max");
-      if (body_names.count(n) || needle || placeholder(p) ||
-          is_part_hidden(n, cockpit_real, options_, stock_, desired_exhaust_letter)) {
-        skipped_parts_.push_back(cockpit->name + "/" + p.name);
-        continue;
-      }
-      cockpit_parts.push_back(p.name);
-    }
-    add_model(*cockpit, cockpit_parts, identity_m, car_, 0, -1, build_drive_lod1 ? 3u : 0u);
+    const auto* ext_parts = (exterior && body != exterior) ? &exterior->parts : nullptr;
+    auto split = partition_cockpit_exterior_parts(
+        cockpit->parts, ext_parts, body_names, body_real, [](const bake::Part& p) { return placeholder(p); },
+        [&](const std::string& n) { return is_part_hidden(n, cockpit_real, options_, stock_, desired_exhaust_letter); },
+        &skipped_parts_, cockpit->name);
+    split_names = std::move(split.split_lower_names);
+    if (!split.shared_cockpit_parts.empty())
+      add_model(*cockpit, split.shared_cockpit_parts, identity_m, car_, 0, -1, build_drive_lod1 ? 3u : 0u);
+    if (!split.cockpit_only_parts.empty())
+      add_model(*cockpit, split.cockpit_only_parts, identity_m, car_, 0, -1, kLodGroupCockpitOnly);
+    if (!split.exterior_only_parts.empty())
+      add_model(*exterior, split.exterior_only_parts, identity_m, car_, 0, -1, kLodGroupExteriorOnly);
   } else {
     notes_.push_back("no cockpit geometry: interior from the body model only");
   }
-
   if (exterior && body != exterior) {
-    const auto fill = collect_stand_in_parts(*body, cockpit, *exterior, body_names, body_real, cockpit_real, options_,
-                                             stock_, desired_exhaust_letter);
+    const auto fill = collect_stand_in_parts(*body, cockpit, *exterior, body_names, body_real, cockpit_real,
+                                             split_names, options_, stock_, desired_exhaust_letter);
     if (!fill.empty()) {
       notes_.push_back(std::to_string(fill.size()) + " stand-in parts drawn from the LOD1-5 model");
       add_model(*exterior, fill, identity_m, car_, 0, -1, build_drive_lod1 ? 1u : 0u);
@@ -653,9 +638,19 @@ bool Showroom::load_from_bakes(cars::bake::Bake car, cars::bake::Bake wheel, car
   options_ = options;
   reset_car_load_state();
   shader_settings_ = {};
+  bool has_rear_wing_anim = false;
+  bool has_headlight_anim = false;
+  bool has_engine_vent_anim = false;
   if (const auto* paint = VfsCarPaintScope::get(options)) {
     shader_settings_ = paint->settings;
     car_shader_overrides_ = paint->overrides;
+    set_driver_attribs(this, paint->driver_attribs);
+    driver_hands_scale_ = paint->driver_attribs.driver_hands_scale;
+    has_rear_wing_anim = paint->has_rear_wing_anim;
+    has_headlight_anim = paint->has_headlight_anim;
+    has_engine_vent_anim = paint->has_engine_vent_anim;
+  } else {
+    set_driver_attribs(this, CarDriverAttribs{});
   }
   car_ = std::move(car);
   wheel_ = std::move(wheel);
@@ -673,8 +668,9 @@ bool Showroom::load_from_bakes(cars::bake::Bake car, cars::bake::Bake wheel, car
   const std::array<int64_t, 2> stock_aspect = {info.tyre_aspect[0], info.tyre_aspect[1]};
   const std::array<bake::Model, 2> empty_models{};
   const std::array<bool, 2> no_upg{false, false};
-  return assemble_loaded_bakes(lower_ascii(info.media_name), false, false, false, empty_models, no_upg, empty_models,
-                               no_upg, stock_rim_in, stock_width_mm, stock_aspect, error);
+  return assemble_loaded_bakes(lower_ascii(info.media_name), has_rear_wing_anim, has_headlight_anim,
+                               has_engine_vent_anim, empty_models, no_upg, empty_models, no_upg, stock_rim_in,
+                               stock_width_mm, stock_aspect, error);
 }
 
 bool Showroom::assemble_loaded_bakes(const std::string& car_name, bool has_rear_wing_anim, bool has_headlight_anim,

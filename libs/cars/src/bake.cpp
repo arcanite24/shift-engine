@@ -483,7 +483,6 @@ std::vector<float> decode_carbin_crush_weights(const fh1::CarbinPart& part,
 }
 
 MaterialClass classify(const std::string& technique, bool transparent, Role role) {
-  (void)role;
   const std::string t = lower(technique);
   if (t == "blur_rim" || t == "blur_rim_v2" || t == "blur_lip" || t == "blur_lip_v2") return MaterialClass::kRim;
   if (t == "chrome_blur_rim" || t == "chrome_blur_rim_v2" || t == "chrome_blur_lip" || t == "chrome_blur_lip_v2")
@@ -494,14 +493,14 @@ MaterialClass classify(const std::string& technique, bool transparent, Role role
       t == "cockpit_digital_gauge" || t == "gauge_red" || t == "cockpit_gauge" ||
       starts_with(t, "cockpit_gauge_emissive"))
     return MaterialClass::kGauge;
-  if (transparent) return MaterialClass::kGlass;
+  if (transparent) return (t == "emblem" || starts_with(t, "emblem")) ? MaterialClass::kOpaque : MaterialClass::kGlass;
   if (t == "black_glass_breakable" || t == "window" || t == "window_2" || t == "glass_2" || t == "cockpit_glass" ||
       t == "red_glass")
     return MaterialClass::kGlass;
   if (t == "chrome_rim" || t == "chrome_rim_v2") return MaterialClass::kChrome;
   if (t == "rim" || t == "rim_v2" || t == "rim_simple" || t == "inner_rim" || t == "inner_rim_v2" || t == "outer_rim" ||
-      t == "outer_rim_v2" || t == "wheel_black" || t == "hub" || t == "rotor" || t == "brake" || t == "drum" ||
-      starts_with(t, "wheel_emblem") || starts_with(t, "rim_bump_metal"))
+      t == "outer_rim_v2" || t == "wheel_black" || t == "hub" || t == "hub_" || t == "rotor" || t == "brake" ||
+      t == "drum" || t == "drum_" || starts_with(t, "wheel_emblem") || starts_with(t, "rim_bump_metal"))
     return MaterialClass::kRim;
   if (t == "tire" || t == "tire_v2" || t == "sidewall" || t == "tread" || t == "exterior_tread")
     return MaterialClass::kTyre;
@@ -562,7 +561,8 @@ MaterialClass classify(const std::string& technique, bool transparent, Role role
   if (kInterior.count(t) || (!base.empty() && kInterior.count(base)) || starts_with(t, "cockpit_bump_") ||
       starts_with(t, "cockpit_embossed") || starts_with(t, "cockpit_brushed_") || starts_with(t, "engine_"))
     return MaterialClass::kInterior;
-  return MaterialClass::kOpaque;
+  if (role == Role::kCaliper) return MaterialClass::kCaliper;
+  return (role == Role::kRotor) ? MaterialClass::kRim : MaterialClass::kOpaque;
 }
 
 bool decode_tga(const std::vector<uint8_t>& d, uint32_t& width, uint32_t& height, std::vector<uint8_t>& rgba,

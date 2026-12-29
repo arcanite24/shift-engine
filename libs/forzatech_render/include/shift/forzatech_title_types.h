@@ -70,6 +70,17 @@ typedef struct ShiftHorizonHudExt {
   char satnav_prompt[128];
 } ShiftHorizonHudExt;
 
+// 3D world-space event / festival marker pin (ABI v27+; Sumo_Marker SDF billboard).
+typedef struct ShiftWorldMarkerState {
+  double pos[3];
+  uint32_t color_rgba;  // Packed 0xRRGGBBAA (0 = default color for kind).
+  float stem_height_m;  // Vertical tether stem height in meters (<= 0 uses kind default: 42m hub / 26m event).
+  uint8_t kind;         // 0=generic, 1=festival_hub (H), 2=race, 3=xp/smash, 4=bucket_list.
+  uint8_t poi_icon_id;
+  uint8_t is_completed;
+  uint8_t is_active;
+} ShiftWorldMarkerState;
+
 // Static title capabilities queried via shift_render_get_title_caps().
 typedef struct ShiftTitleCapabilities {
   uint32_t title_id;

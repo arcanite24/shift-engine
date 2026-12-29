@@ -109,6 +109,10 @@ class FmodSessionEngine {
   void push_other_cars(std::span<const OtherCarAudio> cars);
   void push_showcase(const ShowcaseAudioState& showcase);
   void trigger_firework(float dist_m, float pan_lr, float gain = 1.0f);
+  void set_live_pa_emitter(bool active, const std::array<float, 3>& pos, float min_dist, float max_dist);
+  bool has_live_pa_emitter() const { return live_pa_active_.load(std::memory_order_acquire); }
+  double engine_base_master_for_test() const { return engine_base_master(); }
+  static std::array<float, 2> compute_non_matrix_tyre_collision_gains(const RetailMixLevels& levels);
 
   void set_muted(bool muted) { muted_.store(muted, std::memory_order_release); }
   bool muted() const { return muted_.load(std::memory_order_acquire); }
@@ -124,6 +128,8 @@ class FmodSessionEngine {
   // Native retail RadioSystem.xml + Radio_Music.fsb + Radio_VO_EN.fsb controls.
   void radio_press(int dir);
   void radio_select(int station, bool user_change = false);
+  bool radio_select_track(int station, std::string_view track_key, int track_index, uint32_t position_ms,
+                          bool user_change = false);
   void set_radio_off(bool off);
   bool is_radio_off() const;
   void set_radio_dj_enabled(bool on);
@@ -151,6 +157,7 @@ class FmodSessionEngine {
 
   // External loose-track music (titles without RadioSystem.xml) & direct Radio VO subsound.
   void set_music_pcm(std::shared_ptr<const std::vector<float>> stereo_pcm, int src_rate);
+  void set_soundtrack_director(std::unique_ptr<MultiTitleMusicDirector> dir);
   bool play_radio_vo_subsound(uint32_t subsound_idx, float gain = 0.90f);
   void stop_radio_vo();
 
@@ -195,9 +202,18 @@ class FmodSessionEngine {
   }
   const AudioEngine& audio_engine() const { return engine_; }
   AudioEngine& audio_engine() { return engine_; }
+  const WorldAcousticsData& acoustics() const { return acoustics_; }
   const AudioTitleDescriptor& descriptor() const { return desc_; }
+  CarAudioUpgrades resolve_car_upgrades(std::string_view car_media, const CarAudioUpgrades& requested) const;
+  size_t stock_audio_level_count() const { return stock_audio_levels_.size(); }
 
  private:
+  struct StockAudioLevelEntry {
+    std::string media;
+    int intake_level = 0;
+    int exhaust_level = 0;
+    int cam_level = 0;
+  };
   struct RadioPcm {
     std::shared_ptr<const std::vector<float>> samples;
     int rate = kSampleRate;
@@ -206,10 +222,12 @@ class FmodSessionEngine {
   static constexpr size_t kBiomeCount = static_cast<size_t>(AmbienceBiome::kCount);
 
   void init_native_radio_and_vo(bool wait_for_sfx_decode);
+  void apply_initial_mix_bus_gains();
   bool load_radio_with_lst_fallback(std::string_view lang);
   void init_fh2_location_radio_emitters(RadioPlayer& rp) const;
   bool load_fm3_soundtrack(std::string_view world_name);
   void load_fm3_ribbon_acoustics();
+  void load_stock_audio_levels();
   void load_world_acoustics(const std::filesystem::path& root, const std::filesystem::path& cache_dir,
                             const std::array<float, 3>& spawn_pos);
   bool load_engine_player(const std::string& car_media, const CarAudioUpgrades& upgrades, double idle_rpm,
@@ -223,7 +241,9 @@ class FmodSessionEngine {
   bool mix_radio_vo(float* out_interleaved, size_t frames);
   void record_tap_frames(const float* stereo, size_t frames);
   std::string format_station_display_name(std::string_view raw_name) const;
-  double engine_base_master() const { return (desc_.game_id == "fh1") ? kFh1EngineMaster : kEngineMaster; }
+  double engine_base_master() const {
+    return (desc_.game_id == "fh1" || desc_.game_id == "fh2") ? kFh1EngineMaster : kEngineMaster;
+  }
 
   const shift::vfs::VirtualFileSystem* vfs_ = nullptr;
   ShowcaseAudioState showcase_{};
@@ -231,6 +251,8 @@ class FmodSessionEngine {
   AudioTitleDescriptor desc_{};
   RadioData radio_data_;
   std::unique_ptr<Radio> radio_;
+  RadioPlayer* radio_player_ptr_ = nullptr;
+  std::atomic<bool> live_pa_active_{false};
   std::unique_ptr<MultiTitleMusicDirector> soundtrack_;
   int fm3_music_layer_ = 0;
   int off_station_idx_ = -1;
@@ -247,6 +269,7 @@ class FmodSessionEngine {
   std::filesystem::path root_, disc_root_, cache_dir_;
   std::shared_ptr<BakedSound> baked_;
   CarAudioUpgrades upgrades_{};
+  std::vector<StockAudioLevelEntry> stock_audio_levels_;
   EnginePlayer* engine_ptr_ = nullptr;
   mutable std::mutex control_mu_, render_mu_, telemetry_mu_;
   SessionVehicleFrame pending_vehicle_{};

@@ -1,6 +1,8 @@
 // World fragment shader dispatch root (shared by world.frag, world_opaque.frag, world_gpu*.frag).
 // Organized into clean retail .fxobj shader family modules under world_families/.
 #include "world_families/world_common.glsl"
+#include "world_families/world_pbr_xb1.glsl"
+#include "world_families/world_wetness_xb1.glsl"
 #include "world_families/world_foliage_family.glsl"
 #include "world_families/world_water_family.glsl"
 #include "world_families/world_terrain_road_family.glsl"
@@ -16,7 +18,7 @@ void main() {
   g_tex1 = items[v_draw].tex1;
   draw.sun.w = (g_tex1.w & 1u) != 0u ? push.swap_pad.x : 2.0;
 #endif
-  uint blend = uint(draw.params.x + 0.5) & 3u;
+  uint blend = uint(round(draw.params.x)) & 3u;
   uint flags = uint(round(draw.params.y));
   WorldMaterialGpu wmat = world_materials[v_mat_id < 4096u ? v_mat_id : 0u];
   uint wmf = wmat.meta.x;
@@ -57,15 +59,19 @@ void main() {
                                                       : texture(albedo, v_uv0 * draw.tint.xy);
     if (is_proc_veg) {
       early_a2c_alpha = early_cutout_t.a * clamp(v_fade.x, 0.0, 1.0);
-      if (((flags & kFlagAlphaTest) != 0u && early_a2c_alpha < 0.5) || early_a2c_alpha <= 0.004) discard;
+      if (((kWorldPassMode != 2 || kMobileFast) && (flags & kFlagAlphaTest) != 0u && early_a2c_alpha < 0.5) ||
+          early_a2c_alpha <= 0.004)
+        discard;
     } else {
       if (kMobileFast) {
         early_a2c_alpha = (early_cutout_t.a >= 0.85) ? 1.0 : clamp((early_cutout_t.a - 0.36) * 8.0, 0.0, 1.0);
       } else {
-        float a_fw_e = clamp(max(fwidth(early_cutout_t.a), 1e-4), 0.015, 0.16);
+        float a_fw_e = clamp(max(fwidth(early_cutout_t.a), 1e-4), 0.12, 0.35);
         early_a2c_alpha = (early_cutout_t.a >= 0.85) ? 1.0 : clamp((early_cutout_t.a - 0.42) / a_fw_e + 0.5, 0.0, 1.0);
       }
-      if (((flags & kFlagAlphaTest) != 0u && early_cutout_t.a < 0.42) || early_a2c_alpha <= 0.004) discard;
+      if (((kWorldPassMode != 2 || kMobileFast) && (flags & kFlagAlphaTest) != 0u && early_cutout_t.a < 0.42) ||
+          early_a2c_alpha <= 0.004)
+        discard;
     }
     have_early_cutout = true;
   }

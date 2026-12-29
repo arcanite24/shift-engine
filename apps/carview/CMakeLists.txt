@@ -36,6 +36,7 @@ add_library(carview_render STATIC
   showroom_draw.cpp
   showroom_shadows.cpp
   showroom_env.cpp
+  render/showroom_mirror_pipes.cpp
   render/showroom_sky_upload.cpp
   render/showroom_sky_draw.cpp
   showroom_lights.cpp
@@ -51,6 +52,15 @@ add_library(carview_render STATIC
   touch_controls.cpp
   render/modern_core.cpp
   render/modern_settings.cpp
+  render/nextgen_settings.cpp
+  render/nextgen_frame_sync.cpp
+  render/nextgen_pbr_math.cpp
+  render/nextgen_atmo_math.cpp
+  render/weather_state.cpp
+  render/weather_vfx.cpp
+  render/headlight_shadow_pass.cpp
+  render/headlight_shadow_gpu.cpp
+  render/tonemap_msaa_pass.cpp
   windows_perf_policy.cpp
   rt_logic.cpp
   rt_scene.cpp
@@ -68,6 +78,15 @@ add_library(carview_render STATIC
   render/cockpit_gauge_quad.cpp
   render/color_grading.cpp
   render/ui4_backdrop_blur.cpp
+  render/ui4_ff_math.cpp
+  render/ui4_ff_vfont_gpu.cpp
+  render/ui4_ff_executor_pipelines.cpp
+  render/ui4_ff_executor_io.cpp
+  render/ui4_ff_xds_upload.cpp
+  render/ui4_ff_map_pass.cpp
+  render/ui4_ff_executor_draws.cpp
+  render/ui4_ff_executor.cpp
+  titles/shared/ui4_ff_forzatech_codecs.cpp
   render/ui4_rtt_pass.cpp
   render/ui4_vk_pipelines.cpp
   render/ui4_vk_renderer.cpp
@@ -103,13 +122,15 @@ add_library(carview_render STATIC
   render/tod_post_sync.cpp
   render/world_draw_grid.cpp
   render/world_lights.cpp
+  render/world_markers_overlay.cpp
   render/world_props_overlay.cpp
   render/particle_native_textures.cpp
   render/particle_gpu_pool.cpp
   ${shader_headers})
 add_dependencies(carview_render shift_carview_shaders_gen)
 set_target_properties(carview_render PROPERTIES POSITION_INDEPENDENT_CODE ON)
-target_include_directories(carview_render PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}" "${generated}")
+target_include_directories(carview_render PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}" "${generated}"
+  "${PROJECT_SOURCE_DIR}/libs/forzatech_render/include")
 target_compile_definitions(carview_render PUBLIC
   SHIFT_GIT_COMMIT="${SHIFT_GIT_COMMIT}"
   SHIFT_BUILD_CONFIG="$<IF:$<BOOL:$<CONFIG>>,$<CONFIG>,${CMAKE_BUILD_TYPE}>"
