@@ -67,6 +67,9 @@ StreamingPolicy streaming_policy_for_tier(StreamingTier tier, uint64_t host_ram_
       p.fiz_cache_entries = 512u;
       p.batch_cache_bytes = 96ull << 20;
       p.render_cache_bytes = 128ull << 20;
+      p.visual_recenter_m = 64.0;
+      p.prefetch_lead_s = 2.0;
+      p.prefetch_max_lead_m = 120.0;
 #else
       p.rmb_cache_entries = 2048u;
       p.rmb_cache_bytes = 256ull << 20;
@@ -75,10 +78,10 @@ StreamingPolicy streaming_policy_for_tier(StreamingTier tier, uint64_t host_ram_
       p.fiz_cache_entries = 768u;
       p.batch_cache_bytes = 256ull << 20;
       p.render_cache_bytes = 256ull << 20;
-#endif
       p.visual_recenter_m = 96.0;
       p.prefetch_lead_s = 1.5;
       p.prefetch_max_lead_m = 90.0;
+#endif
       p.rewind_history_samples = 8u;
       p.recommended_stream_radius_m = 650.0;
       p.allow_extent_warming = false;
@@ -169,7 +172,7 @@ StreamVisualLimits compute_stream_visual_limits(const StreamingPolicy& policy, b
   lim.max_world_chunks = 1792u;
   lim.max_placed_props = 5200u;
   lim.max_visual_tris = 4000000u;
-  lim.prop_radius_m = std::min(std::max(radius_m, 760.0), 920.0);
+  lim.prop_radius_m = std::min(std::max(radius_m + 140.0, 480.0), 760.0);
 #else
   lim.max_world_chunks = tight_pack ? 768u : policy.max_world_chunks;
   lim.max_placed_props = tight_pack ? 2000u : policy.max_placed_props;

@@ -269,8 +269,7 @@ struct FrameUploadLimits {
 
 inline FrameUploadLimits world_upload_limits(bool initial_burst) {
 #ifdef __ANDROID__
-  (void)initial_burst;
-  return {1ull << 20, 4u, 4u};
+  return {initial_burst ? (8ull << 20) : (4ull << 20), initial_burst ? 24u : 12u, 24u};
 #elif defined(__APPLE__)
   (void)initial_burst;
   return {2ull << 20, 6u, 6u};

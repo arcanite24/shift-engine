@@ -40,9 +40,15 @@
 namespace carview {
 namespace {
 
+#ifdef __ANDROID__
+constexpr size_t kMaxDeferredTexQueueBeforeSwap = 64u;
+constexpr double kMaxRequiredTexWaitMs = 750.0;
+constexpr double kMaxFarJumpTexWaitMs = 1500.0;
+#else
 constexpr size_t kMaxDeferredTexQueueBeforeSwap = 32u;
 constexpr double kMaxRequiredTexWaitMs = 4000.0;
 constexpr double kMaxFarJumpTexWaitMs = 5000.0;
+#endif
 
 std::vector<uint32_t> collect_material_texture_records(const WorldTriangles& wt) {
   std::unordered_set<uint32_t> unique;

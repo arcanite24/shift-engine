@@ -115,8 +115,10 @@ void BorrowedVulkanBridge::apply_quality_preset(modern::GraphicsSettings& g, uin
   } else if (kMobile) {
     // Keep SSR off across mobile presets so B10G11R11_UFLOAT_PACK32 HDR stays active (half GMEM
     // bandwidth and zero full-scene pipeline recompilations when switching quality presets).
+    // Keep SSAO off on Mobile High as well so retail-faithful High stays on the fast GMEM/post
+    // path without forcing full-res depth resolve + 3-pass GTAO on passively cooled phones.
     g.ssr = modern::SsrQuality::kOff;
-    g.ssao = (preset == SHIFT_RENDER_QUALITY_HIGH) ? modern::SsaoQuality::kLow : modern::SsaoQuality::kHigh;
+    g.ssao = (preset == SHIFT_RENDER_QUALITY_HIGH) ? modern::SsaoQuality::kOff : modern::SsaoQuality::kHigh;
     g.contact_shadows =
         (preset == SHIFT_RENDER_QUALITY_HIGH) ? modern::ContactShadows::kOff : modern::ContactShadows::kLow;
     g.volumetric_fog =

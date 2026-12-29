@@ -91,6 +91,8 @@ class ForzaTechUi4CustomBridge {
   uint32_t cached_map_cw_ = 0u;
   uint32_t cached_map_ch_ = 0u;
   uint64_t cached_map_sig_ = 0u;
+  bool cached_map_in_race_ = false;
+  float cached_map_age_s_ = 1e9f;
   uint32_t map_renders_ = 0u;
   uint32_t movie_renders_ = 0u;
   uint32_t present_renders_ = 0u;

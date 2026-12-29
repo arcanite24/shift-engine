@@ -340,7 +340,7 @@ class MinimapStripRasterizer {
         const float grad2 = du_dx * du_dx + du_dy * du_dy + dv_dx * dv_dx + dv_dy * dv_dy;
         const float half_inv_g = (grad2 > 1e-12f) ? (0.5f / std::sqrt(grad2)) : 1e6f;
         const float neg_u = std::clamp(-u, 0.0f, 1.0f);
-        const float d = std::sqrt(neg_u * neg_u + v * v);
+        const float d = (neg_u > 0.0f) ? std::sqrt(neg_u * neg_u + v * v) : std::fabs(v);
         const float clamp_aa = std::clamp(half_inv_g, 0.0f, 1.0f);
         const float crisp = std::clamp(half_inv_g * (1.0f - 2.0f * d) + 0.5f, 0.0f, 1.0f);
         // Exact retail Pass 1 (PS=7006f51743, c255={0.75,0.5,1,2}) vs Pass 2 (PS=2c79ce39a3, c255={-2,0.5,1,0}).
@@ -468,6 +468,18 @@ void feather_minimap(std::vector<uint8_t>& rgba, uint32_t size) {
 void raster_barn_find_ellipses(std::vector<uint8_t>& rgba, uint32_t size, const DrivingMinimapProjection& proj,
                                std::span<const MinimapEllipse> ellipses, const MapProfileStyle& style) {
   if (ellipses.empty() || size < 5u) return;
+  const double range_m = std::max(proj.range_m(), 10.0);
+  // Pre-cull ellipses completely outside the minimap's visible horizon before running the 256x256 loop.
+  std::array<MinimapEllipse, 9> visible{};
+  size_t vis_n = 0u;
+  const double max_reach = range_m * 8.0;
+  for (const auto& e : ellipses) {
+    if (e.rx <= 1.0f || e.rz <= 1.0f || vis_n >= visible.size()) continue;
+    const double lim = max_reach + double(std::max(e.rx, e.rz)) * 1.05;
+    const double dx = e.x - proj.x(), dz = e.z - proj.z();
+    if (dx * dx + dz * dz <= lim * lim) visible[vis_n++] = e;
+  }
+  if (vis_n == 0u) return;
   const MapProfileColor fill =
       style.barn_find_ellipse.valid ? style.barn_find_ellipse.fill : MapProfileColor{255, 255, 255, 255};
   // Retail MapProfileMinimap.xml barn_find_region draws ellipse (255,255,255,255) with A=ZERO MAX ONE
@@ -477,7 +489,6 @@ void raster_barn_find_ellipses(std::vector<uint8_t>& rgba, uint32_t size, const 
                                : 51u;
   const float fill_a = std::clamp(float(retail_a) / 255.0f, 0.0f, 1.0f);
   const float inv_r = 1.0f / (0.5f * float(size));
-  const double range_m = std::max(proj.range_m(), 10.0);
   const double w0 = range_m * kMinimapCotHalfFov;
   for (uint32_t y = 0; y < size; ++y) {
     const float py = float((double(y) + 0.5) * double(inv_r) - 1.0);
@@ -498,8 +509,8 @@ void raster_barn_find_ellipses(std::vector<uint8_t>& rgba, uint32_t size, const 
       double wx = 0.0, wz = 0.0;
       if (!proj.unproject_radar(px, py, wx, wz)) continue;
       float best_cov = 0.0f;
-      for (const auto& e : ellipses) {
-        if (e.rx <= 1.0f || e.rz <= 1.0f) continue;
+      for (size_t ei = 0u; ei < vis_n; ++ei) {
+        const auto& e = visible[ei];
         const double ex = (wx - e.x) / double(e.rx);
         const double ez = (wz - e.z) / double(e.rz);
         const double d = std::sqrt(ex * ex + ez * ez);
@@ -537,20 +548,32 @@ void raster_driving_minimap(std::vector<uint8_t>& rgba, uint32_t size, const Dri
 
   static thread_local std::vector<RoadRun> road_runs;
   static thread_local std::vector<uint32_t> road_style_masks;
+  static thread_local const traffic::Roads* cached_mask_roads = nullptr;
+  static thread_local size_t cached_mask_road_count = 0u;
+  static thread_local const MapLineSymbolizer* cached_mask_style_ptr = nullptr;
+  static thread_local size_t cached_mask_style_count = 0u;
   const bool have_roads = (roads && !style.roads.empty());
   if (have_roads) {
-    const double gather_r = std::max(projection.range_m() * 10.0, 1800.0);
+    const double gather_r = (projection.range_m() < 600.0) ? std::max(projection.range_m() * 6.0, 900.0)
+                                                           : std::max(projection.range_m() * 10.0, 1800.0);
     const auto segments = roads->segments_within(projection.x(), projection.z(), gather_r);
     gather_contiguous_road_runs(segments, road_runs);
     const size_t style_n = std::min<size_t>(style.roads.size(), 32u);
-    road_style_masks.assign(roads->roads().size(), 0u);
-    for (size_t ri = 0u; ri < roads->roads().size(); ++ri) {
-      const auto& rtype = roads->roads()[ri].type;
-      uint32_t m = 0u;
-      for (size_t si = 0u; si < style_n; ++si) {
-        if (shift::core::iequals_ascii(rtype, style.roads[si].filter_value)) m |= (1u << si);
+    if (cached_mask_roads != roads || cached_mask_road_count != roads->roads().size() ||
+        cached_mask_style_ptr != style.roads.data() || cached_mask_style_count != style_n) {
+      road_style_masks.assign(roads->roads().size(), 0u);
+      for (size_t ri = 0u; ri < roads->roads().size(); ++ri) {
+        const auto& rtype = roads->roads()[ri].type;
+        uint32_t m = 0u;
+        for (size_t si = 0u; si < style_n; ++si) {
+          if (shift::core::iequals_ascii(rtype, style.roads[si].filter_value)) m |= (1u << si);
+        }
+        road_style_masks[ri] = m;
       }
-      road_style_masks[ri] = m;
+      cached_mask_roads = roads;
+      cached_mask_road_count = roads->roads().size();
+      cached_mask_style_ptr = style.roads.data();
+      cached_mask_style_count = style_n;
     }
   }
 

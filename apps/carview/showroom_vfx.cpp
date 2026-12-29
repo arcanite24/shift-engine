@@ -1336,10 +1336,7 @@ void Showroom::record_debris_pass(VkCommandBuffer cmd, bool blended) {
     const bool rev_z = r_.reverse_z();
     for (int c = 0; c < 4; ++c) {
       const float x = vp[c * 4 + 0], y = vp[c * 4 + 1], z = vp[c * 4 + 2], wv = vp[c * 4 + 3];
-      p_planes[0][c] = wv + x;
-      p_planes[1][c] = wv - x;
-      p_planes[2][c] = wv + y;
-      p_planes[3][c] = wv - y;
+      p_planes[0][c] = wv + x, p_planes[1][c] = wv - x, p_planes[2][c] = wv + y, p_planes[3][c] = wv - y;
       p_planes[4][c] = rev_z ? (wv - z) : z;
     }
     for (int pi = 0; pi < 5; ++pi) {
@@ -1349,6 +1346,7 @@ void Showroom::record_debris_pass(VkCommandBuffer cmd, bool blended) {
     const bool hide_day_beams = frame_.sky_color[3] < 0.08f;
     ShowroomPush ppc = pc;
     const StaticPgeoGpuMesh* bound_mesh = nullptr;
+    VkBuffer bound_vb = VK_NULL_HANDLE;
     for (const auto& ad : pgeo_active_draws_) {
       if (!ad.mesh || ad.mesh->index_count == 0) continue;
       if (hide_day_beams && ad.mesh->is_stage_light_beam) continue;
@@ -1400,12 +1398,14 @@ void Showroom::record_debris_pass(VkCommandBuffer cmd, bool blended) {
         ppc.tint[0] = ppc.tint[1] = ppc.tint[2] = ppc.tint[3] = 1.0f;
       else
         ppc.tint[0] = ppc.tint[1] = ppc.tint[2] = is_beam ? 0.18f : 0.32f, ppc.tint[3] = 1.0f;
+      const VkBuffer vb_bind = (ad.skin_vb != VK_NULL_HANDLE) ? ad.skin_vb : ad.mesh->vb.buffer;
+      const VkDeviceSize vb_off = 0;
       if (ad.mesh != bound_mesh) {
-        bound_mesh = ad.mesh;
-        const VkDeviceSize vb_off = 0;
-        const VkBuffer vb_bind = (ad.skin_vb != VK_NULL_HANDLE) ? ad.skin_vb : ad.mesh->vb.buffer;
+        bound_mesh = ad.mesh, bound_vb = vb_bind;
         vkCmdBindVertexBuffers(cmd, 0, 1, &vb_bind, &vb_off),
             vkCmdBindIndexBuffer(cmd, ad.mesh->ib.buffer, 0, VK_INDEX_TYPE_UINT16);
+      } else if (vb_bind != bound_vb) {
+        bound_vb = vb_bind, vkCmdBindVertexBuffers(cmd, 0, 1, &vb_bind, &vb_off);
       }
       vkCmdPushConstants(cmd, world_pipeline_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
                          sizeof ppc, &ppc);

@@ -701,8 +701,8 @@ bool Showroom::upload(std::string& error) {
   // Keep MoltenVK 120 Hz smooth while draining newly streamed textures.
   upload_budget_ms_ = 0.95;
 #elif defined(__ANDROID__)
-  // Keep Android 60/120 Hz smooth while draining newly streamed textures.
-  upload_budget_ms_ = 1.1;
+  // Keep Android 60/120 Hz smooth while draining newly streamed textures quickly.
+  upload_budget_ms_ = 2.2;
 #else
   upload_budget_ms_ = 1.5;  // <= 1.5 ms/frame streaming upload budget (SHIFT_UPLOAD_BUDGET_MS)
 #endif

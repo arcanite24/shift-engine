@@ -66,21 +66,23 @@ void apply_ui4_movie_color_grade(std::span<const uint8_t> src_rgba, const float 
   }
 
   const size_t px_count = src_rgba.size() / 4u;
+  auto fast_u8 = [](float v) noexcept -> uint8_t {
+    return static_cast<uint8_t>(std::clamp(v, 0.0f, 1.0f) * 255.0f + 0.5f);
+  };
   for (size_t i = 0; i < px_count; ++i) {
-    const float r0 = float(src_rgba[i * 4u + 0u]) / 255.0f;
-    const float g0 = float(src_rgba[i * 4u + 1u]) / 255.0f;
-    const float b0 = float(src_rgba[i * 4u + 2u]) / 255.0f;
-    const float a0 = float(src_rgba[i * 4u + 3u]) / 255.0f;
+    const float r0 = float(src_rgba[i * 4u + 0u]) * (1.0f / 255.0f);
+    const float g0 = float(src_rgba[i * 4u + 1u]) * (1.0f / 255.0f);
+    const float b0 = float(src_rgba[i * 4u + 2u]) * (1.0f / 255.0f);
+    const float a0 = float(src_rgba[i * 4u + 3u]) * (1.0f / 255.0f);
     const float luma = r0 * 0.2125f + g0 * 0.7154f + b0 * 0.0721f;
     auto grade_ch = [&](float c, float bias) -> uint8_t {
       const float s = luma + (c - luma) * sat;
-      const float v = std::clamp((s - 0.5f) * contrast + 0.5f + bright + bias, 0.0f, 1.0f);
-      return static_cast<uint8_t>(std::lround(v * 255.0f));
+      return fast_u8((s - 0.5f) * contrast + 0.5f + bright + bias);
     };
     out_rgba[i * 4u + 0u] = grade_ch(r0, bias_r);
     out_rgba[i * 4u + 1u] = grade_ch(g0, bias_g);
     out_rgba[i * 4u + 2u] = grade_ch(b0, bias_b);
-    out_rgba[i * 4u + 3u] = static_cast<uint8_t>(std::lround(std::clamp(a0 * alpha, 0.0f, 1.0f) * 255.0f));
+    out_rgba[i * 4u + 3u] = fast_u8(a0 * alpha);
   }
 }
 
@@ -105,6 +107,7 @@ void ForzaTechUi4CustomBridge::set_frame_context(std::array<float, 3> world_pos,
   world_pos_ = world_pos;
   heading_rad_ = heading_rad;
   dt_sec_ = std::clamp(std::isfinite(dt_sec) ? dt_sec : (1.0f / 60.0f), 1.0f / 240.0f, 0.1f);
+  cached_map_age_s_ = std::min(cached_map_age_s_ + dt_sec_, 10.0f);
   hud_state_ = hud_state;
 }
 
@@ -226,11 +229,22 @@ void ForzaTechUi4CustomBridge::handle_map(carview::ShiftFixedFuncUiExecutor& exe
   bool in_race = false;
   const uint64_t content_sig = collect_hud_map_inputs(hud_state_, in_race, blips, gps_route, ellipses);
 
+#ifdef __ANDROID__
+  const bool cadence_hit = (raw_w < 640.0f && cached_map_exec_ == &exec && cached_map_view_ != VK_NULL_HANDLE &&
+                            cached_map_rtt_id_ == rtt_id && cached_map_dim_ == dim && cached_map_cw_ == upload_w &&
+                            cached_map_ch_ == upload_h && cached_map_in_race_ == in_race && cached_map_age_s_ < 0.033f);
+  const double pos_eps = (raw_w < 640.0f) ? 1.2 : 0.25;
+  const float hdg_eps = (raw_w < 640.0f) ? 0.015f : 0.005f;
+#else
+  constexpr bool cadence_hit = false;
+  constexpr double pos_eps = 0.25;
+  constexpr float hdg_eps = 0.005f;
+#endif
   const bool cache_hit =
-      (cached_map_exec_ == &exec && cached_map_view_ != VK_NULL_HANDLE && cached_map_rtt_id_ == rtt_id &&
-       cached_map_dim_ == dim && cached_map_cw_ == upload_w && cached_map_ch_ == upload_h &&
-       cached_map_sig_ == content_sig && std::fabs(fx - cached_map_x_) < 0.25 && std::fabs(fz - cached_map_z_) < 0.25 &&
-       std::fabs(hdg - cached_map_hdg_) < 0.005f);
+      cadence_hit || (cached_map_exec_ == &exec && cached_map_view_ != VK_NULL_HANDLE && cached_map_rtt_id_ == rtt_id &&
+                      cached_map_dim_ == dim && cached_map_cw_ == upload_w && cached_map_ch_ == upload_h &&
+                      cached_map_sig_ == content_sig && std::fabs(fx - cached_map_x_) < pos_eps &&
+                      std::fabs(fz - cached_map_z_) < pos_eps && std::fabs(hdg - cached_map_hdg_) < hdg_eps);
   if (cache_hit) {
     exec.set_active_custom_view(6u, cached_map_view_);
     exec.set_persistent_custom_view(6u, cached_map_view_);
@@ -273,6 +287,8 @@ void ForzaTechUi4CustomBridge::handle_map(carview::ShiftFixedFuncUiExecutor& exe
     cached_map_cw_ = upload_w;
     cached_map_ch_ = upload_h;
     cached_map_sig_ = content_sig;
+    cached_map_in_race_ = in_race;
+    cached_map_age_s_ = 0.0f;
     ++map_renders_;
   }
 }

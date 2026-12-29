@@ -426,6 +426,27 @@ void update_scene_and_world_life(ShiftRenderContext& ctx, const ShiftFrameDesc& 
   }
 }
 
+void append_slow_vk_diag(const ShiftRenderContext& ctx, float vk_ms, float sc_ms, float ui4_ms, uint64_t os_before,
+                         char* err_buf, size_t err_cap) {
+  if (vk_ms < 8.0f) return;
+  char vk_diag[144]{};
+  const auto ustats = ctx.ui4_ff_executor ? ctx.ui4_ff_executor->last_stats() : carview::Ui4FfExecStats{};
+  const uint64_t os_delta = (ctx.ui4_ff_executor && ctx.ui4_ff_executor->oneshot_submit_count() >= os_before)
+                                ? (ctx.ui4_ff_executor->oneshot_submit_count() - os_before)
+                                : 0u;
+  std::snprintf(vk_diag, sizeof(vk_diag), "vk[sc=%.2f ui4=%.2f(ff=%u tx=%u mp=%u os=%llu)]", sc_ms, ui4_ms,
+                ustats.ff_mesh_draws, ustats.text_draws, ustats.custom_map_draws,
+                static_cast<unsigned long long>(os_delta));
+  if (err_buf && err_cap > 0u) {
+    const size_t len = std::strlen(err_buf);
+    if (len + 2u < err_cap) {
+      std::snprintf(err_buf + len, err_cap - len, "%s%s", len ? " " : "", vk_diag);
+    }
+  }
+  std::fprintf(stderr, "ft: slow vk_record %.2fms [scene=%.2f ui4=%.2f chunks=%u]\n", vk_ms, sc_ms, ui4_ms,
+               static_cast<uint32_t>(ctx.scene->world_chunk_count()));
+}
+
 }  // namespace
 
 SHIFT_RENDER_API int32_t shift_render_record_frame(ShiftRenderContext* ctx, const ShiftFrameDesc* frame,
@@ -512,6 +533,7 @@ SHIFT_RENDER_API int32_t shift_render_record_frame(ShiftRenderContext* ctx, cons
     return -2;
   }
   const auto t_ui4_0 = Clock::now();
+  const uint64_t ui4_os_before = ctx->ui4_ff_executor ? ctx->ui4_ff_executor->oneshot_submit_count() : 0u;
   if (ctx->has_pending_ui4_stream && !ctx->flush_pending_ui4_stream(*target, err, frame->hud)) {
     copy_error(err, err_buf, err_cap);
     return -3;
@@ -521,18 +543,7 @@ SHIFT_RENDER_API int32_t shift_render_record_frame(ShiftRenderContext* ctx, cons
   const float scene_rec_ms = elapsed_ms(t_scene0, t_ui4_0);
   const float ui4_exec_ms = elapsed_ms(t_ui4_0, t_end);
   cpu_ms.vk_record_ms = elapsed_ms(t_hud1, t_end);
-  if (cpu_ms.vk_record_ms >= 8.0f) {
-    char vk_diag[96]{};
-    std::snprintf(vk_diag, sizeof(vk_diag), "vk[sc=%.2f ui4=%.2f]", scene_rec_ms, ui4_exec_ms);
-    if (err_buf && err_cap > 0u) {
-      const size_t len = std::strlen(err_buf);
-      if (len + 2u < err_cap) {
-        std::snprintf(err_buf + len, err_cap - len, "%s%s", len ? " " : "", vk_diag);
-      }
-    }
-    std::fprintf(stderr, "ft: slow vk_record %.2fms [scene=%.2f ui4=%.2f chunks=%u]\n", cpu_ms.vk_record_ms,
-                 scene_rec_ms, ui4_exec_ms, static_cast<uint32_t>(ctx->scene->world_chunk_count()));
-  }
+  append_slow_vk_diag(*ctx, cpu_ms.vk_record_ms, scene_rec_ms, ui4_exec_ms, ui4_os_before, err_buf, err_cap);
   cpu_ms.total_ms = elapsed_ms(t_start, t_end);
   ctx->last_cpu_ms = cpu_ms;
   info.cpu_ms = cpu_ms;

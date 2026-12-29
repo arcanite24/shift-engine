@@ -16,7 +16,7 @@
 namespace carview::showroom_skinned_pgeo {
 namespace {
 
-constexpr uint32_t kSlots = Renderer::kFramesInFlight;
+constexpr uint32_t kSlots = 4u;
 
 struct SlotBuf {
   VkBuffer buffer = VK_NULL_HANDLE;
@@ -29,6 +29,7 @@ struct SlotBuf {
 struct SkinnedMeshRing {
   std::array<SlotBuf, kSlots> slots{};
   uint32_t last_slot = 0u;
+  uint32_t write_cursor = 0u;
   bool has_any = false;
   uint64_t last_bones_hash = 0u;
   uint16_t last_bone_count = 0u;
@@ -212,10 +213,10 @@ VkBuffer upload(const Showroom* owner, VmaAllocator allocator, const void* mesh_
       sm.vertices.empty()) {
     return VK_NULL_HANDLE;
   }
+  (void)frame_slot;
   const auto* bones = static_cast<const world::PgeoBone32*>(skin_bones);
   const uint64_t bones_hash = hash_bones_palette(bones, uint32_t(bone_count));
   const VkDeviceSize bytes = VkDeviceSize(sm.vertices.size()) * sizeof(WorldVertex);
-  const uint32_t slot = frame_slot % kSlots;
 
   const bool in_batch = (tl_batch_owner == owner && tl_batch_state != nullptr);
   std::unique_lock<std::mutex> lock(g_mu, std::defer_lock);
@@ -229,6 +230,8 @@ VkBuffer upload(const Showroom* owner, VmaAllocator allocator, const void* mesh_
     return ring.slots[ring.last_slot].buffer;
   }
 
+  const uint32_t slot = ring.write_cursor;
+  ring.write_cursor = (ring.write_cursor + 1u) % kSlots;
   SlotBuf& sb = ring.slots[slot];
   if (sb.cap < bytes) {
     if (sb.buffer != VK_NULL_HANDLE) vmaDestroyBuffer(allocator, sb.buffer, sb.allocation);

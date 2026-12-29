@@ -207,8 +207,8 @@ void sync_graphics_lod_state(ShiftRenderContext* ctx, bool update_stream_radius)
       ctx->scene->set_world_fade(200.0f, 45.0f, 520.0f, 640.0f);
       if (update_stream_radius) ctx->stream_radius_m = 520.0;
     } else if (g.draw_distance == carview::modern::LodQuality::kHigh) {
-      ctx->scene->set_world_fade(140.0f, 35.0f, 380.0f, 470.0f);
-      if (update_stream_radius) ctx->stream_radius_m = 400.0;
+      ctx->scene->set_world_fade(125.0f, 30.0f, 330.0f, 410.0f);
+      if (update_stream_radius) ctx->stream_radius_m = 340.0;
     } else if (g.draw_distance == carview::modern::LodQuality::kMedium) {
       ctx->scene->set_world_fade(85.0f, 22.0f, 225.0f, 285.0f);
       if (update_stream_radius) ctx->stream_radius_m = 240.0;
