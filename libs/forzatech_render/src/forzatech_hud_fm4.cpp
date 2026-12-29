@@ -655,9 +655,9 @@ void fm4_map_blend_px(std::vector<uint8_t>& rgba, uint32_t w, uint32_t h, int x,
 }
 
 float fm4_map_edge_fade(float px, float py, float fw, float fh) {
-  const float fx = std::min(px / (fw * 0.16f), (fw - 1.0f - px) / (fw * 0.16f));
-  const float fy = std::min(py / (fh * 0.16f), (fh - 1.0f - py) / (fh * 0.16f));
-  return std::clamp(std::min(fx, fy), 0.0f, 1.0f);
+  // Exact live Xenos Draw #1765 PS c255 = (1.0, 0.7, 10/3, 0.0): linear fade across |ndc| in [0.7, 1.0].
+  const float m = std::max(std::fabs((px / fw) * 2.0f - 1.0f), std::fabs((py / fh) * 2.0f - 1.0f));
+  return (m <= 0.7f) ? 1.0f : std::clamp((1.0f - m) * (10.0f / 3.0f), 0.0f, 1.0f);
 }
 
 void fm4_map_draw_seg(std::vector<uint8_t>& rgba, uint32_t w, uint32_t h, float x0, float y0, float x1, float y1,
@@ -685,8 +685,10 @@ bool raster_fm4_inline_minimap_rgba(double focus_x, double focus_z, float headin
                                     std::span<const CustomMapBlip> blips, std::vector<uint8_t>& out_rgba) {
   if (w < 16u || h < 16u || w > 1024u || h > 1024u || circuit_route.size() < 2u) return false;
   out_rgba.assign(size_t(w) * size_t(h) * 4u, 0u);
-  const float fw = float(w), fh = float(h), cx = fw * 0.5f, cy = fh * (2.0f / 3.0f);
-  const double sh = std::sin(double(heading_rad)), ch = std::cos(double(heading_rad)), ppm = double(fh) / 380.0;
+  const float fw = float(w), fh = float(h), cx = fw * 0.5f, cy = fh * 0.665f;
+  // Exact retail TU4 CUIMinimapRenderer scale (0.20 px/m at 193x186 viewport; vc1.w = -0.33 -> cy = 0.665*h).
+  const double sh = std::sin(double(heading_rad)), ch = std::cos(double(heading_rad)),
+               ppm = 0.20 * (double(fh) / 186.0);
   auto proj = [&](double wx, double wz) -> std::array<float, 2> {
     const double dx = wx - focus_x, dz = wz - focus_z;
     return {cx + float((dx * ch - dz * sh) * ppm), cy - float((dx * sh + dz * ch) * ppm)};
@@ -699,7 +701,7 @@ bool raster_fm4_inline_minimap_rgba(double focus_x, double focus_z, float headin
   for (size_t i = 0; i < n; i += step) pts.push_back(proj(double(circuit_route[i].x), double(circuit_route[i].z)));
   if (closed && pts.size() >= 2u) pts.push_back(pts.front());
   for (int pass = 0; pass < 2; ++pass) {
-    const float hw = (pass == 0) ? 3.2f : 2.1f, ba = (pass == 0) ? 0.72f : 0.92f;
+    const float hw = (pass == 0) ? 2.4f : 1.5f, ba = (pass == 0) ? 0.72f : 0.92f;
     const uint8_t cr = (pass == 0) ? 28u : 204u, cg = (pass == 0) ? 30u : 204u, cb = (pass == 0) ? 34u : 204u;
     for (size_t i = 1u; i < pts.size(); ++i)
       fm4_map_draw_seg(out_rgba, w, h, pts[i - 1u][0], pts[i - 1u][1], pts[i][0], pts[i][1], hw, cr, cg, cb, ba);
