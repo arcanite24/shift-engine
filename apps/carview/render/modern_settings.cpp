@@ -86,59 +86,25 @@ float clamp_anisotropy(float aniso) {
 }
 
 const std::vector<std::string>& graphics_option_names() {
-  static const std::vector<std::string> names = {"--render-scale",
-                                                 "--scene-540p",
-                                                 "--no-scene-540p",
-                                                 "--retina",
-                                                 "--msaa",
-                                                 "--aa",
-                                                 "--ssao",
-                                                 "--contact-shadows",
-                                                 "--tonemapper",
-                                                 "--hex-tiling",
-                                                 "--no-hex-tiling",
-                                                 "--velocity-blur",
-                                                 "--shadow-pcss",
-                                                 "--ssr",
-                                                 "--volumetric-fog",
-                                                 "--car-detail",
-                                                 "--no-car-detail",
-                                                 "--lut",
-                                                 "--lut-strength",
-                                                 "--vrs",
-                                                 "--no-vrs",
-                                                 "--drs",
-                                                 "--no-drs",
-                                                 "--texture-cap",
-                                                 "--anisotropy",
-                                                 "--mip-bias",
-                                                 "--model-lod",
-                                                 "--draw-distance",
-                                                 "--max-lod",
-                                                 "--no-max-lod",
-                                                 "--vsync",
-                                                 "--fps-cap",
-                                                 "--output",
-                                                 "--sharpening",
-                                                 "--frame-gen",
-                                                 "--hdr",
-                                                 "--no-hdr",
-                                                 "--auto-hdr",
-                                                 "--no-auto-hdr",
-                                                 "--hdr-paper-white",
-                                                 "--hdr-highlights",
-                                                 "--hdr-peak",
-                                                 "--hdr-compare",
-                                                 "--no-hdr-compare",
-                                                 "--hud-scale",
-                                                 "--safe-zone",
-                                                 "--hud-16-9",
-                                                 "--no-hud-16-9",
-                                                 "--rt",
-                                                 "--rt-bounces",
-                                                 "--rt-spp",
-                                                 "--rt-denoise",
-                                                 "--no-rt-denoise"};
+  static const std::vector<std::string> names = []() {
+    constexpr std::string_view kBase =
+        "--render-scale --scene-540p --no-scene-540p --retina --msaa --aa --ssao --contact-shadows --tonemapper "
+        "--hex-tiling --no-hex-tiling --velocity-blur --shadow-pcss --ssr --volumetric-fog --car-detail "
+        "--no-car-detail --lut --lut-strength --vrs --no-vrs --drs --no-drs --texture-cap --anisotropy --mip-bias "
+        "--model-lod --draw-distance --max-lod --no-max-lod --vsync --fps-cap --output --sharpening --frame-gen "
+        "--hdr --no-hdr --auto-hdr --no-auto-hdr --hdr-paper-white --hdr-highlights --hdr-peak --hdr-compare "
+        "--no-hdr-compare --hud-scale --safe-zone --hud-16-9 --no-hud-16-9 --rt --rt-bounces --rt-spp "
+        "--rt-denoise --no-rt-denoise";
+    std::vector<std::string> v;
+    for (size_t i = 0; i < kBase.size();) {
+      size_t j = kBase.find(' ', i);
+      if (j == std::string_view::npos) j = kBase.size();
+      v.emplace_back(kBase.substr(i, j - i));
+      i = j + 1;
+    }
+    append_nextgen_option_names(v);
+    return v;
+  }();
   return names;
 }
 
@@ -197,6 +163,7 @@ std::vector<std::string> graphics_tokens(const GraphicsSettings& s) {
   if (s.rt_bounces != d.rt_bounces) add("--rt-bounces", std::to_string(rt::clamp_rt_bounces(s.rt_bounces)));
   if (s.rt_spp != d.rt_spp) add("--rt-spp", std::to_string(rt::clamp_rt_spp(s.rt_spp)));
   if (!s.rt_denoise) t.push_back("--no-rt-denoise");
+  append_nextgen_tokens(s.nextgen, t);
   return t;
 }
 
@@ -303,7 +270,7 @@ bool apply_graphics_quality_option(GraphicsSettings& s, const std::vector<std::s
 }
 
 bool apply_graphics_option(GraphicsSettings& s, const std::vector<std::string>& args, size_t& i) {
-  if (apply_graphics_quality_option(s, args, i)) return true;
+  if (apply_graphics_quality_option(s, args, i) || apply_nextgen_option(s.nextgen, args, i)) return true;
   const std::string& a = args[i];
   auto value = [&]() -> std::string { return i + 1 < args.size() ? args[++i] : std::string(); };
   auto number = [&](float fallback) {
@@ -393,6 +360,7 @@ GraphicsSettings clamp_graphics(GraphicsSettings s) {
   if (s.fps_cap != 0 && std::find(kFpsCaps.begin(), kFpsCaps.end(), s.fps_cap) == kFpsCaps.end()) s.fps_cap = 60;
   s.rt_bounces = rt::clamp_rt_bounces(s.rt_bounces);
   s.rt_spp = rt::clamp_rt_spp(s.rt_spp);
+  s.nextgen = clamp_nextgen(s.nextgen);
   return s;
 }
 
@@ -406,7 +374,8 @@ ModernTargetPlan plan_modern_targets(const GraphicsSettings& g, Extent render, E
   p.sscs = (g.contact_shadows != ContactShadows::kOff);
   p.ssr = (g.ssr != SsrQuality::kOff);
   p.volumetric = (g.volumetric_fog != VolumetricFog::kOff);
-  p.mblur_tiles = post_motion_blur && (g.velocity_blur != VelocityBlur::kOff);
+  p.mblur_tiles = post_motion_blur && (g.velocity_blur == VelocityBlur::kLow || g.velocity_blur == VelocityBlur::kHigh);
+  const bool need_mblur_vel = post_motion_blur && (g.velocity_blur != VelocityBlur::kOff);
   const bool need_scale = (render.w != output.w || render.h != output.h);
   const bool need_upscaler =
       need_scale || g.upscaler != Upscaler::kBilinear || g.dynamic_resolution || up_choice.temporal;
@@ -423,7 +392,7 @@ ModernTargetPlan plan_modern_targets(const GraphicsSettings& g, Extent render, E
   p.temporal_hist = p.modern_chain && up_choice.temporal && up_choice.active != Upscaler::kMetalFxTemporal;
   p.rt_active = (g.rt_mode != rt::RtMode::kOff);
   p.motion_vec = p.temporal_hist || (p.modern_chain && up_choice.active == Upscaler::kMetalFxTemporal) ||
-                 need_fg_metalfx || p.mblur_tiles || p.rt_active || (inspector_active && inspector_needs_motion);
+                 need_fg_metalfx || need_mblur_vel || p.rt_active || (inspector_active && inspector_needs_motion);
   p.inspector = inspector_active;
   return p;
 }
@@ -602,6 +571,17 @@ constexpr PresetDef kPresets[] = {
      VF::kOff,   kRetailCarDetail,
      kRetailLod, kRetailLod,
      TC::kFull,  kRetailMaxLod},
+    {"next-gen", {"next-gen", "nextgen", "xb1", "enhanced"},
+     false,      4,
+     false,      "high",
+     true,       16.0f,
+     120,        1.0f,
+     SQ::kUltra, CS::kUltra,
+     true,       VB::kHigh,
+     SP::kUltra, SR::kFull,
+     VF::kHalf,  true,
+     LQ::kUltra, LQ::kUltra,
+     TC::kFull,  true},
     {"ultra",    {"ultra", "best-graphics", nullptr, nullptr},
      false,      4,
      false,      "high",
@@ -713,6 +693,12 @@ bool resolve_graphics_preset(std::string_view name, GraphicsPresetSpec& out) {
     }
     if (!matched) continue;
     const int fps = (p == "balanced-40") ? 40 : def.target_fps;
+    const bool is_nextgen = (std::string_view(def.canonical) == "next-gen");
+#ifdef __ANDROID__
+    constexpr bool kPresetMobile = true;
+#else
+    constexpr bool kPresetMobile = false;
+#endif
     out = {def.keep_input_name ? p : std::string(def.canonical),
            def.msaa,
            def.low_preset,
@@ -734,7 +720,8 @@ bool resolve_graphics_preset(std::string_view name, GraphicsPresetSpec& out) {
            0.0f,
            modern::ShadowDistance::kDefault,
            def.texture_cap,
-           def.max_lod};
+           def.max_lod,
+           is_nextgen ? modern::default_full_nextgen(kPresetMobile) : modern::default_retail_nextgen()};
     return true;
   }
   return false;

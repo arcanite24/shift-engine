@@ -7,6 +7,7 @@
 #include <string_view>
 #include <vector>
 
+#include "render/nextgen_settings.h"
 #include "rt_logic.h"
 
 namespace carview::modern {
@@ -79,7 +80,7 @@ std::array<float, 3> tonemap_agx(const std::array<float, 3>& rgb);
 std::array<float, 3> tonemap_gt_filmic(const std::array<float, 3>& rgb);
 std::array<float, 3> tonemap_pbr_neutral(const std::array<float, 3>& rgb);
 
-enum class VelocityBlur : int { kOff = 0, kLow = 1, kHigh = 2 };
+enum class VelocityBlur : int { kOff = 0, kLow = 1, kHigh = 2, kRetail = 3 };
 int velocity_blur_taps(VelocityBlur q);
 const char* velocity_blur_name(VelocityBlur q);
 VelocityBlur parse_velocity_blur(std::string_view name);
@@ -276,20 +277,15 @@ struct GraphicsSettings {
   float hud_scale = 100.0f;
   float safe_zone = 0.0f;
   bool hud_lock_16_9 = true;
-  // Hardware Ray Tracing & Path Tracing (RT-1..RT-4).
   rt::RtMode rt_mode = rt::RtMode::kOff;
-  int rt_bounces = 2;
-  int rt_spp = 1;
+  int rt_bounces = 2, rt_spp = 1;
   bool rt_denoise = true;
+  NextGenGraphicsSettings nextgen{};
   bool operator==(const GraphicsSettings&) const = default;
 };
-// Settings.txt tokens ("--render-scale", "2", ...) for the non-default values
-// only, and the reverse; an unknown token is left for the caller.
+// Settings.txt tokens ("--render-scale", "2", ...) for non-default values and option parser.
 std::vector<std::string> graphics_tokens(const GraphicsSettings& s);
-// Applies one option (and its value, advancing `i`) from `args`; false if
-// args[i] is not a graphics option.
 bool apply_graphics_option(GraphicsSettings& s, const std::vector<std::string>& args, size_t& i);
-// The option names the settings file keeps.
 const std::vector<std::string>& graphics_option_names();
 GraphicsSettings clamp_graphics(GraphicsSettings s);
 
@@ -321,6 +317,7 @@ struct GraphicsPresetSpec {
   modern::ShadowDistance shadow_distance = modern::ShadowDistance::kDefault;
   modern::TextureCap texture_cap = modern::TextureCap::kFull;
   bool max_lod = false;
+  modern::NextGenGraphicsSettings nextgen{};
 };
 
 bool resolve_graphics_preset(std::string_view name, GraphicsPresetSpec& out);

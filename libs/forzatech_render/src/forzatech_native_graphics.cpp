@@ -40,9 +40,25 @@ carview::modern::SsaoQuality to_ssao(uint8_t v) {
       return carview::modern::SsaoQuality::kMedium;
     case 3u:
       return carview::modern::SsaoQuality::kHigh;
+    case 4u:
+      return carview::modern::SsaoQuality::kUltra;
     default:
       return carview::modern::SsaoQuality::kOff;
   }
+}
+
+carview::modern::ContactShadows to_contact_shadows(uint8_t v) {
+  if (v == 1u) return carview::modern::ContactShadows::kLow;
+  if (v == 2u) return carview::modern::ContactShadows::kHigh;
+  if (v >= 3u) return carview::modern::ContactShadows::kUltra;
+  return carview::modern::ContactShadows::kOff;
+}
+
+carview::modern::ShadowPcss to_shadow_pcss(uint8_t v) {
+  if (v == 1u) return carview::modern::ShadowPcss::kLow;
+  if (v == 2u) return carview::modern::ShadowPcss::kHigh;
+  if (v >= 3u) return carview::modern::ShadowPcss::kUltra;
+  return carview::modern::ShadowPcss::kOff;
 }
 
 carview::modern::SsrQuality to_ssr(uint8_t v) {
@@ -73,6 +89,8 @@ carview::modern::VelocityBlur to_vel_blur(uint8_t v) {
       return carview::modern::VelocityBlur::kLow;
     case 2u:
       return carview::modern::VelocityBlur::kHigh;
+    case 3u:
+      return carview::modern::VelocityBlur::kRetail;
     default:
       return carview::modern::VelocityBlur::kOff;
   }
@@ -110,9 +128,29 @@ carview::modern::ShadowDistance to_shadow_dist(uint8_t v) {
       return carview::modern::ShadowDistance::kFar;
     case 2u:
       return carview::modern::ShadowDistance::kUltra;
+    case 3u:
+      return carview::modern::ShadowDistance::kVeryFar;
+    case 4u:
+      return carview::modern::ShadowDistance::kUltra;
     default:
       return carview::modern::ShadowDistance::kDefault;
   }
+}
+
+carview::modern::NextGenGraphicsSettings unpack_requested_nextgen(const ShiftNativeGraphicsDesc& desc) {
+  carview::modern::NextGenGraphicsSettings ng{};
+  ng.weather = static_cast<carview::modern::WeatherQuality>(desc.weather_quality);
+  ng.weather_preset = static_cast<carview::modern::WeatherPreset>(desc.weather_preset);
+  ng.wetness_override = desc.wetness_override;
+  ng.atmosphere = static_cast<carview::modern::AtmosphereQuality>(desc.atmosphere_quality);
+  ng.cloud_shadows = static_cast<carview::modern::CloudShadowsQuality>(desc.cloud_shadows);
+  ng.pbr_ibl = static_cast<carview::modern::PbrIblQuality>(desc.pbr_ibl_quality);
+  ng.foliage = static_cast<carview::modern::FoliageQuality>(desc.foliage_quality);
+  ng.hdr_aa = static_cast<carview::modern::HdrAaMode>(desc.hdr_aa_mode);
+  ng.bloom_grading = static_cast<carview::modern::BloomGradingMode>(desc.bloom_grading_mode);
+  ng.headlight_shadows = static_cast<carview::modern::HeadlightShadowsQuality>(desc.headlight_shadows);
+  ng.water = static_cast<carview::modern::WaterQuality>(desc.water_quality);
+  return ng;
 }
 
 void apply_granular_overrides(carview::modern::GraphicsSettings& g, const ShiftNativeGraphicsDesc& desc) {
@@ -120,11 +158,10 @@ void apply_granular_overrides(carview::modern::GraphicsSettings& g, const ShiftN
   g.mip_bias = std::clamp(desc.mip_bias, -2.0f, 0.5f);
   g.texture_cap = to_tex_cap(desc.texture_cap);
   g.ssao = to_ssao(desc.ssao);
-  g.contact_shadows =
-      desc.contact_shadows ? carview::modern::ContactShadows::kHigh : carview::modern::ContactShadows::kOff;
+  g.contact_shadows = to_contact_shadows(desc.contact_shadows);
   g.ssr = to_ssr(desc.ssr);
   g.volumetric_fog = to_vol_fog(desc.volumetric_fog);
-  g.shadow_pcss = desc.shadow_pcss ? carview::modern::ShadowPcss::kHigh : carview::modern::ShadowPcss::kOff;
+  g.shadow_pcss = to_shadow_pcss(desc.shadow_pcss);
   g.shadow_distance = to_shadow_dist(desc.shadow_distance);
   g.velocity_blur = to_vel_blur(desc.velocity_blur);
   g.vrs = (desc.vrs != 0u);
@@ -213,6 +250,15 @@ int32_t apply_native_graphics_desc(ShiftRenderContext* ctx, const ShiftNativeGra
   if (desc.apply_overrides != 0u || desc.quality_preset == SHIFT_RENDER_QUALITY_CUSTOM) {
     apply_granular_overrides(g, desc);
   }
+#ifdef __ANDROID__
+  constexpr bool kMobile = true;
+#else
+  constexpr bool kMobile = false;
+#endif
+  g.nextgen = carview::modern::resolve_nextgen_for_native_preset(desc.quality_preset, desc.apply_overrides != 0u,
+                                                                 kMobile, unpack_requested_nextgen(desc));
+  if (g.nextgen.hdr_aa == carview::modern::HdrAaMode::kTaaNative) g.aa = carview::modern::AaMode::kTaa;
+  if (desc.velocity_blur >= 1u && desc.velocity_blur <= 3u) g.velocity_blur = to_vel_blur(desc.velocity_blur);
   if (desc.anisotropy > 0.0f) g.anisotropy = std::clamp(desc.anisotropy, 1.0f, 16.0f);
   if (std::fabs(desc.mip_bias) > 1e-4f || desc.apply_overrides != 0u) {
     g.mip_bias = std::clamp(desc.mip_bias, -2.0f, 0.5f);
@@ -303,8 +349,16 @@ SHIFT_RENDER_API int32_t shift_render_record_hud_overlay(ShiftRenderContext* ctx
     shift::forzatech_render::copy_gfx_error("invalid argument to shift_render_record_hud_overlay", err_buf, err_cap);
     return -1;
   }
-  if (ctx->hud) ctx->hud->build_and_push(*frame, target->width, target->height, ctx->renderer);
   std::string err;
+  if (ctx->has_pending_ui4_stream) {
+    // Skip legacy synthesized HUD overlay when the guest-authoritative UI4 stream is active.
+    if (!ctx->flush_pending_ui4_stream(*target, err)) {
+      shift::forzatech_render::copy_gfx_error(err, err_buf, err_cap);
+      return -3;
+    }
+    return 0;
+  }
+  if (ctx->hud) ctx->hud->build_and_push(*frame, target->width, target->height, ctx->renderer);
   if (!carview::BorrowedVulkanBridge::record_hud_overlay(ctx->renderer, *target, err)) {
     shift::forzatech_render::copy_gfx_error(err, err_buf, err_cap);
     return -2;
