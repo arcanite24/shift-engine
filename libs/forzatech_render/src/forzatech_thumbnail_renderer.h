@@ -5,6 +5,7 @@
 #include <cstdint>
 
 #include "shift/forzatech_render_extras.h"
+#include "shift/forzatech_title_types.h"
 
 namespace shift::forzatech_render {
 
@@ -25,8 +26,10 @@ struct ThumbnailTonemapParams {
 
 // Builds a column-major Vulkan VP matrix from ShiftCarThumbnailDesc.
 // Uses desc.view_mat_guest when has_view_mat != 0 and valid; otherwise uses
-// exact retail media/ThumbnailCamSettings.xml defaults for track 302 / 303.
-bool build_thumbnail_camera_vp(const ShiftCarThumbnailDesc& desc, bool reverse_z, ThumbnailCameraSpec& out);
+// exact retail media/ThumbnailCamSettings.xml defaults for track 302 / 303
+// matching the mounted title (FH1 default, FH2 when title_id == SHIFT_TITLE_FH2).
+bool build_thumbnail_camera_vp(const ShiftCarThumbnailDesc& desc, bool reverse_z, ThumbnailCameraSpec& out,
+                               ShiftTitleId title_id = SHIFT_TITLE_FH1);
 
 // Downsamples a 2x supersampled offscreen car render into straight-alpha RGBA8.
 // Supports VK_FORMAT_R16G16B16A16_SFLOAT (97), VK_FORMAT_B10G11R11_UFLOAT_PACK32 (122),

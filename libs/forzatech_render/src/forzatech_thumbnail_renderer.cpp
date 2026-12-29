@@ -73,7 +73,7 @@ size_t ensure_thumbnail_car_asset(ShiftRenderContext& ctx, const ShiftCarThumbna
 ThumbnailTonemapParams load_thumb_studio_lighting(ShiftRenderContext& ctx, uint32_t track_id,
                                                   carview::StudioInteriorLighting& out_studio,
                                                   std::string& out_cube_vpath) {
-  const std::string track = (track_id == 302u) ? "uithumbnail" : "uithumbig";
+  const std::string track = (track_id == 302u || track_id == 10302u) ? "uithumbnail" : "uithumbig";
   out_cube_vpath = "media/tracks/" + track + "/staticcarcubemap.xpr";
   out_studio = carview::StudioInteriorLighting{};
   (void)carview::parse_studio_track_settings_from_vfs(ctx.vfs, out_cube_vpath, out_studio);
@@ -338,7 +338,7 @@ SHIFT_RENDER_API int32_t shift_render_car_thumbnail_rgba(ShiftRenderContext* ctx
   }
   std::string err;
   ThumbnailCameraSpec cam{};
-  if (!build_thumbnail_camera_vp(*desc, ctx->renderer.reverse_z(), cam)) {
+  if (!build_thumbnail_camera_vp(*desc, ctx->renderer.reverse_z(), cam, ctx->title_id)) {
     copy_error_str("failed to build thumbnail camera view-projection", err_buf, err_cap);
     return -4;
   }

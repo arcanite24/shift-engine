@@ -109,6 +109,36 @@ void test_camera_vp_and_handedness() {
 
   std::memset(d303.view_mat_guest, 0, sizeof(d303.view_mat_guest));
   assert(!build_thumbnail_camera_vp(d303, true, c303));
+
+  // FH2 retail media/thumbnailcamsettings.xml fallback defaults (302/10302 & 303/10303).
+  ShiftCarThumbnailDesc fh2_303{};
+  fh2_303.struct_size = sizeof(fh2_303);
+  fh2_303.track_id = 303u;
+  fh2_303.width = 608u;
+  fh2_303.height = 288u;
+  ThumbnailCameraSpec c_fh2_303{};
+  assert(build_thumbnail_camera_vp(fh2_303, true, c_fh2_303, SHIFT_TITLE_FH2));
+  assert(near_f(c_fh2_303.eye[0], 3.461639f) && near_f(c_fh2_303.eye[1], 0.747780f) &&
+         near_f(c_fh2_303.eye[2], 5.878082f));
+  assert(near_f(c_fh2_303.fov_deg, 20.0f));
+  // FH2 303 camera sits on +X side (opposite FH1 -X): car nose (+Z) projects RIGHT of tail (-Z).
+  project_point(c_fh2_303.view_proj, nose, n_ndc);
+  project_point(c_fh2_303.view_proj, tail, t_ndc);
+  assert(n_ndc[0] > t_ndc[0]);
+
+  ShiftCarThumbnailDesc fh2_302{};
+  fh2_302.struct_size = sizeof(fh2_302);
+  fh2_302.track_id = 10302u;
+  fh2_302.width = 288u;
+  fh2_302.height = 160u;
+  ThumbnailCameraSpec c_fh2_302{};
+  assert(build_thumbnail_camera_vp(fh2_302, true, c_fh2_302, SHIFT_TITLE_FH2));
+  assert(near_f(c_fh2_302.eye[0], 11.101906f) && near_f(c_fh2_302.eye[1], 1.077774f) &&
+         near_f(c_fh2_302.eye[2], 1.148407f));
+  assert(near_f(c_fh2_302.fov_deg, 17.5f));
+  project_point(c_fh2_302.view_proj, nose, n_ndc);
+  project_point(c_fh2_302.view_proj, tail, t_ndc);
+  assert(n_ndc[0] > t_ndc[0]);
 }
 
 void test_downsample_rgba16f_b10g11r11_and_negative_control() {

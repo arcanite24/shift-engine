@@ -29,6 +29,20 @@ constexpr RetailThumbCam kThumbCam303 = {
 constexpr RetailThumbCam kThumbCam302 = {
     {8.422455f, 1.271755f, 5.626522f}, {-0.835921f, -0.035124f, -0.547725f}, 16.383614f, -0.217202f};
 
+// Exact retail FH2 media/thumbnailcamsettings.xml defaults (ordinal="-1").
+constexpr RetailThumbCam kFh2ThumbCam303 = {
+    {3.461639f, 0.747780f, 5.878082f}, {-0.539021f, 0.0f, -0.842292f}, 20.000000f, 0.0f};
+constexpr RetailThumbCam kFh2ThumbCam302 = {
+    {11.101906f, 1.077774f, 1.148407f}, {-0.995442f, 0.0f, -0.095370f}, 17.500000f, 0.0f};
+
+const RetailThumbCam& select_default_thumb_cam(uint32_t track_id, ShiftTitleId title_id) {
+  const bool is_small = (track_id == 302u || track_id == 10302u);
+  if (title_id == SHIFT_TITLE_FH2) {
+    return is_small ? kFh2ThumbCam302 : kFh2ThumbCam303;
+  }
+  return is_small ? kThumbCam302 : kThumbCam303;
+}
+
 bool is_finite_vec3(const float v[3]) {
   return std::isfinite(v[0]) && std::isfinite(v[1]) && std::isfinite(v[2]);
 }
@@ -200,13 +214,14 @@ void build_proj_and_vp(const float view[16], float fov_deg, float aspect, float 
 
 }  // namespace
 
-bool build_thumbnail_camera_vp(const ShiftCarThumbnailDesc& desc, bool reverse_z, ThumbnailCameraSpec& out) {
+bool build_thumbnail_camera_vp(const ShiftCarThumbnailDesc& desc, bool reverse_z, ThumbnailCameraSpec& out,
+                               ShiftTitleId title_id) {
   out = {};
   if (desc.width == 0u || desc.height == 0u) return false;
   const float aspect = float(desc.width) / float(desc.height);
   if (!(aspect > 0.1f && aspect < 16.0f)) return false;
 
-  const RetailThumbCam& def = (desc.track_id == 302u) ? kThumbCam302 : kThumbCam303;
+  const RetailThumbCam& def = select_default_thumb_cam(desc.track_id, title_id);
   const float zn = (desc.near_z > 0.001f && desc.near_z < 50.0f) ? desc.near_z : 0.1f;
   const float zf = (desc.far_z > zn + 1.0f && desc.far_z <= 100000.0f) ? desc.far_z : 20000.0f;
   const float fov_deg = (desc.fov_deg > 1.0f && desc.fov_deg < 170.0f) ? desc.fov_deg : def.fov_deg;
