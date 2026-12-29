@@ -159,6 +159,26 @@ void tighten_fm4_ratio_triplet(carview::SceneScreen& sc, const carview::SceneDra
   }
 }
 
+void place_fm4_label_left_of(carview::SceneScreen& sc, const carview::SceneDraw& sd, int label_n,
+                             std::string_view label_t, int value_n, std::string_view value_t, float gap_px) {
+  if (label_n < 0 || value_n < 0 || label_t.empty()) return;
+  const float w_val = sd.measure(value_n, value_t);
+  const float vx = sd.at(value_n)[0] + sc.at(value_n).dx;
+  const auto align = sd.style(value_n, {}, 0).align;
+  const float val_left = (align == carview::ui::Align::kRight)    ? (vx - w_val)
+                         : (align == carview::ui::Align::kCenter) ? (vx - 0.5f * w_val)
+                                                                  : vx;
+  const float w_lbl = sd.measure(label_n, label_t);
+  const float lx = sd.at(label_n)[0];
+  const auto lalign = sd.style(label_n, {}, 0).align;
+  const float lbl_right = (lalign == carview::ui::Align::kRight)    ? lx
+                          : (lalign == carview::ui::Align::kCenter) ? (lx + 0.5f * w_lbl)
+                                                                    : (lx + w_lbl);
+  if (lbl_right > val_left - gap_px) {
+    sc.at(label_n).dx = left_at(sd, label_n, label_t, val_left - gap_px - w_lbl);
+  }
+}
+
 void draw_fm4_challenge_panel(carview::ui::List& list, const Fm4ChallengeSummary& ch, float w, float s) {
   if (!ch.active) return;
   using carview::ui::Align;
@@ -262,22 +282,32 @@ void draw_fm4_retail_top_blocks(carview::SceneScreen& sc, carview::ui::List& lis
 
   if (const int ec = sc.node("EndConditionBlock"); ec >= 0) {
     show_all(sc, ec, 1.0f);
+    const int n_units = find_child(sd, ec, "TEXT_ENDCON_UNITS");
     const int n_cur = find_child(sd, ec, "TEXT_ENDCON_CURRENT");
     const int n_sl = find_child(sd, ec, "TEXT_ENDCON_SLASH");
     const int n_fin = find_child(sd, ec, "TEXT_ENDCON_FINAL");
     if (hud.circuit && hud.total_laps > 0) {
       const std::string l_cur = std::to_string(std::max(1, int(hud.lap)));
       const std::string l_fin = std::to_string(int(hud.total_laps));
-      sc.text(find_child(sd, ec, "TEXT_ENDCON_UNITS"), "LAPS");
+      sc.text(n_units, "LAPS");
       sc.text(n_cur, l_cur);
       sc.text(n_sl, "/");
       sc.text(n_fin, l_fin);
       tighten_fm4_ratio_triplet(sc, sd, n_cur, l_cur, n_sl, n_fin, l_fin, /*anchor_right=*/true);
+      place_fm4_label_left_of(sc, sd, n_units, "LAPS", n_cur, l_cur, 10.0f);
     } else {
-      sc.text(find_child(sd, ec, "TEXT_ENDCON_UNITS"), "PROGRESS");
-      sc.text(n_cur, format_fm4_end_condition_ratio(hud));
-      sc.hide(n_sl);
-      sc.hide(n_fin);
+      const std::string val = format_fm4_end_condition_ratio(hud);
+      sc.text(n_units, "PROGRESS");
+      if (n_fin >= 0) {
+        sc.text(n_fin, val);
+        sc.hide(n_cur);
+        sc.hide(n_sl);
+        place_fm4_label_left_of(sc, sd, n_units, "PROGRESS", n_fin, val, 10.0f);
+      } else {
+        sc.text(n_cur, val);
+        sc.hide(n_sl);
+        place_fm4_label_left_of(sc, sd, n_units, "PROGRESS", n_cur, val, 10.0f);
+      }
     }
     sc.draw(list, tr, ec);
   }
@@ -328,8 +358,11 @@ void draw_fm4_retail_top_blocks(carview::SceneScreen& sc, carview::ui::List& lis
         show_all(sc, g, 1.0f);
         sc.hide(find_child(sd, g, "Rectangle_LFT"));
         sc.hide(find_child(sd, g, "Rectangle_RHT"));
-        sc.text(find_child(sd, g, "TEXT_LINE_" + idx), rows[size_t(i)].val);
-        sc.text(find_child(sd, g, "TEXT_LINE_" + idx + "_LABEL"), rows[size_t(i)].label);
+        const int val_n = find_child(sd, g, "TEXT_LINE_" + idx);
+        const int lbl_n = find_child(sd, g, "TEXT_LINE_" + idx + "_LABEL");
+        sc.text(val_n, rows[size_t(i)].val);
+        sc.text(lbl_n, rows[size_t(i)].label);
+        place_fm4_label_left_of(sc, sd, lbl_n, rows[size_t(i)].label, val_n, rows[size_t(i)].val, 8.0f);
         const int icon = find_child(sd, g, "LINE_" + idx + "_ICON");
         if (icon >= 0) {
           if (rows[size_t(i)].dirty_icon)

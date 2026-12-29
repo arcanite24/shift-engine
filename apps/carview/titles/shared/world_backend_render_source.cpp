@@ -116,7 +116,9 @@ class WorldTextureCollector {
     for (size_t idx : order) {
       const auto& b = batches[idx];
       const bool is_water = (b.material_flags & world::kMatWater) != 0u;
-      add(b.tex_record_id, b.tex_member_hint, !fm3_header_gamma, fm3_header_gamma);
+      const bool is_logluv_hdri = (b.mat_consts.shader_flags_hi & world::kWmfHiFm4HdriLogLuv) != 0u;
+      add(b.tex_record_id, b.tex_member_hint, !is_logluv_hdri && !fm3_header_gamma,
+          !is_logluv_hdri && fm3_header_gamma);
       add(b.layer_b_tex_id, b.layer_b_tex_hint, !fm3_header_gamma && !(is_water || b.has_water_normal_b),
           fm3_header_gamma);
       add(b.splat_tex_id, b.splat_tex_hint, false);
@@ -264,7 +266,9 @@ WorldTriangles::Material build_batch_material(const world::WorldVisualBatch& b, 
       (b.blend_mode == 1u) || (b.blend_mode == 0u && (b.material_flags & world::kMatCutout) != 0u && !is_decal);
   const std::string eff_up = shift::core::upper_ascii(b.effect_name);
   const bool fm3_hg = tex.use_fm3_header_gamma();
-  m.texture = tex.resolve(b.tex_record_id, b.tex_member_hint, /*srgb=*/!fm3_hg, fm3_hg);
+  const bool is_logluv_hdri = (b.mat_consts.shader_flags_hi & world::kWmfHiFm4HdriLogLuv) != 0u;
+  m.texture =
+      tex.resolve(b.tex_record_id, b.tex_member_hint, /*srgb=*/!is_logluv_hdri && !fm3_hg, !is_logluv_hdri && fm3_hg);
   m.layer_b = tex.resolve(b.layer_b_tex_id, b.layer_b_tex_hint, /*srgb=*/!fm3_hg && !(is_water || b.has_water_normal_b),
                           fm3_hg);
   m.splat = tex.resolve(b.splat_tex_id, b.splat_tex_hint, /*srgb=*/false);
@@ -276,14 +280,7 @@ WorldTriangles::Material build_batch_material(const world::WorldVisualBatch& b, 
   m.cubemap = tex.resolve(b.cubemap_tex_id, b.cubemap_tex_hint, /*srgb=*/!fm3_hg, fm3_hg);
   m.mat_consts = b.mat_consts;
   m.is_water = is_water ? 1u : 0u;
-  if (is_water || b.blend_mode == 2u)
-    m.blend = 2u;
-  else if (b.blend_mode == 3u)
-    m.blend = 3u;
-  else if (is_cutout)
-    m.blend = 1u;
-  else
-    m.blend = is_decal ? 2u : 0u;
+  m.blend = (is_water || b.blend_mode == 2u) ? 2u : (b.blend_mode == 3u ? 3u : (is_cutout ? 1u : (is_decal ? 2u : 0u)));
   m.decal = (is_decal && !is_water) ? 1u : 0u;
   m.layers = b.layers;
   m.tiling = {b.tiling[0], b.tiling[1], b.tiling[2], b.tiling[3]};
@@ -423,7 +420,8 @@ void append_batch_triangles(const world::WorldVisualBatch& b, uint32_t mat_idx, 
       out.corner_indices.push_back(index);
       out_idxs[k] = index;
       const auto& v = b.vertices[idxs[k]];
-      if (b.anim_flag == 5u) {
+      const bool is_world_hdri = (b.mat_consts.shader_flags_hi & world::kWmfHiFm4HdriLogLuv) != 0u;
+      if (b.anim_flag == 5u && !is_world_hdri) {
         out.positions.push_back({v.pos[0], v.pos[1], v.pos[2]});
       } else {
         out.positions.push_back({float(double(v.pos[0]) - origin_x), v.pos[1], float(double(v.pos[2]) - origin_z)});

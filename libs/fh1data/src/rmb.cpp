@@ -371,6 +371,18 @@ RmbVertexLayout rmb_generic_family_layout(const std::string& e, uint32_t stride)
 
 bool rmb_fm4_vertex_layout(const std::string& e, uint32_t stride, RmbVertexLayout& l) {
   auto starts = [&](std::string_view p) { return rmb_effect_starts_with(e, p); };
+  if (starts("HS_SKY_")) {
+    // Retail FM4 HS_SKY_DIFF_HDRI_1 / HS_SKY_DIFF_HDRI_SHAD_1 VS (live Xenos HomeSpace03 Draw #524):
+    // 16B stride packs POS@0 (12B) + TC0@12 (4B); 20B+ adds NORM@12, TC0@16.
+    if (stride == 16) {
+      l.texcoord = {12, -1, -1};
+      return true;
+    }
+    if (stride >= 20) {
+      l.normal = 12, l.texcoord = {16, -1, -1};
+      return true;
+    }
+  }
   const bool has_vlit = e.find("_VLIT") != std::string::npos;
   const bool has_nolm = e.find("_NOLM") != std::string::npos;
   if (stride == 32 &&

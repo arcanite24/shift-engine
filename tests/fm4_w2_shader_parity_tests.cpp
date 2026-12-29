@@ -310,6 +310,33 @@ void test_fm4_cockpit_autovista_and_ai_paint_contracts() {
             vfs_bake_cpp.find("\"wheel_s_lod0.xds\"") != std::string::npos &&
             vfs_bake_cpp.find("\"shadersettings_slod.xml\"") != std::string::npos,
         "W3-SLOD: vfs_carbin_bake classifies FM4 *_cockpit_s.carbin as kCockpit and binds *_s_lod0.xds textures");
+  const fh1::RmbVertexLayout hs_l16 = fh1::rmb_vertex_layout("HS_SKY_DIFF_HDRI_SHAD_1", 16u);
+  const fh1::RmbVertexLayout hs_bad = fh1::rmb_vertex_layout("HS_SKY_DIFF_HDRI_SHAD_1", 12u);
+  check(hs_l16.known && hs_l16.texcoord[0] == 12 && !hs_bad.known,
+        "W5-HS03: HS_SKY_DIFF_HDRI_SHAD_1 16B layout decodes TC0@12 and rejects unsupported 12B stride");
+  {
+    world::MeshMaterial mm{};
+    world::WorldVisualBatch b{};
+    std::array<uint32_t, 8> slots{};
+    slots.fill(world::kNoTexture);
+    slots[0] = 1u;
+    world::refine_fm4_material_and_batch("HS_SKY_DIFF_HDRI_SHAD_1", "sky", slots, {}, world::TrackMaterialSettings{},
+                                         false, mm, b);
+    check((mm.mat_consts.shader_flags_hi & world::kWmfHiFm4HdriLogLuv) != 0u &&
+              std::fabs(mm.mat_consts.c0[3] - 0.41f) < 1e-4f,
+          "W5-HS03: HS_SKY_DIFF_HDRI_SHAD_1 sets kWmfHiFm4HdriLogLuv and retail Draw #524 c240=0.41 shadow floor");
+  }
+  std::string wv_glsl, wt_glsl, bake_cpp;
+  check(shift::core::read_text_file(root / "apps/carview/shaders/world_vert.glsl", wv_glsl) &&
+            wv_glsl.find("(world_materials[mat_id].meta.z & 1u) != 0u") != std::string::npos &&
+            shift::core::read_text_file(root / "apps/carview/shaders/world_families/world_terrain_road_family.glsl",
+                                        wt_glsl) &&
+            wt_glsl.find("sun_shadow(v_position, vec3(0.0, 1.0, 0.0), false, false)") != std::string::npos,
+        "W5-HS03: world shaders render LogLuv HDRI Homespace in world space with real depth and shadow reception");
+  check(
+      shift::core::read_text_file(root / "libs/cars/src/bake.cpp", bake_cpp) &&
+          bake_cpp.find("t == \"plastic\" || t == \"dullplastic\" || t == \"plastic2\"") != std::string::npos,
+      "W5-458: unprefixed plastic/dullplastic/plastic2/grille1..3 route to kOpaque baseSampler (not cockpit interior)");
   check(shift::core::read_text_file(root / "libs/forzatech_render/src/forzatech_car_bridge.cpp", cb_cpp) &&
             cb_cpp.find("dst.has_paint_override = (src.has_paint_override != 0u);") != std::string::npos &&
             shift::core::read_text_file(root / "apps/carview/render/scene_host_visual.cpp", sh_vis_cpp) &&

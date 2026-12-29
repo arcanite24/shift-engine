@@ -266,8 +266,13 @@ void assign_subsection_slots(cars::bake::Subsection& s, cars::bake::Role role, c
     default:
       if (t == "numplate") s.slots[1] = own_ref("lights_s_lod0.xds", "lights_lod0.xds", "lights.xds");
       if (t == "bumper_frame") s.slots[1] = "shared:bumper_frame.xds";
-      if (t == "grille1" || t == "grille1_alpha") s.slots[1] = "shared:grille1_alpha.xds";
+      if (t == "grille1" || t == "grille1_alpha" || t == "grille1_alpha_s_lod0") {
+        s.slots[1] = "shared:grille1_alpha.xds";
+      }
       if (t == "grille2" || t == "grille2_alpha") s.slots[1] = "shared:grille2_alpha.xds";
+      if (t == "grille3" || t == "grille3_alpha") {
+        s.slots[1] = own.count("grill3_s_lod0.xds") ? "car:grill3_s_lod0.xds" : "shared:grille2_alpha.xds";
+      }
       break;
   }
 }

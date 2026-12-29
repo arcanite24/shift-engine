@@ -594,9 +594,11 @@ void refine_fm4_material_and_batch(std::string_view norm_eff, std::string_view s
   const uint32_t fam = classify_fm4_effect_family(norm_eff, is_sky_model);
   mm.mat_consts.effect_family_id = fam;
 
-  // Homespace HDRI sky (`HS_SKY_DIFF_HDRI_1` / `HS_SKY_DIFF_HDRI_SHAD_1` PS[1]): LogLuv HDRI decode + sky dome pass.
+  // Homespace HDRI sky (`HS_SKY_DIFF_HDRI_1` / `HS_SKY_DIFF_HDRI_SHAD_1` PS[1]): LogLuv HDRI decode + world stage.
   if (fam == static_cast<uint32_t>(WorldEffectFamilyId::kFm4HomespaceHdriSky)) {
     mm.mat_consts.shader_flags_hi |= kWmfHiFm4HdriLogLuv;
+    // Retail HS_SKY_DIFF_HDRI_SHAD_1 (live Xenos HomeSpace03 Draw #524): shadow floor c240 = 0.41.
+    mm.mat_consts.c0[3] = has_tok(norm_eff, "_SHAD_") ? 0.41f : 0.0f;
     if (file_slot_tokens[0] != kNoTexture) mm.albedo = file_slot_tokens[0];
     mm.light_map = kNoTexture;
     mm.normal_map = kNoTexture;

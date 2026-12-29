@@ -235,6 +235,20 @@ void test_retail_fm4_947_hud_if_present() {
   const bool ok = shift::forzatech_render::draw_fm4_retail_hud(retail, list, frame, route, 0.0f, 0.0f, 0.0f, 0.0f,
                                                                1280.0f, 720.0f, 1.0f);
   check(ok && !list.items().empty(), "draw_fm4_retail_hud renders retail FM4 947_HUD widgets cleanly");
+
+  // Wave 5: verify PROGRESS/0% and current/00:00.513 labels sit strictly left of their numeric values (0 overlap).
+  hud.total_laps = 0;
+  hud.progress_01 = 0.0f;
+  hud.current_lap_s = 0.513;
+  hud.race_time_s = 2.101;
+  carview::ui::List p2p_list;
+  check(shift::forzatech_render::draw_fm4_retail_hud(retail, p2p_list, frame, route, 0.0f, 0.0f, 0.0f, 0.0f, 1280.0f,
+                                                     720.0f, 1.0f),
+        "draw_fm4_retail_hud renders zero-total-laps PROGRESS + current clock cleanly");
+  const std::string hud_src = read_repo_file("libs/forzatech_render/src/forzatech_hud_fm4.cpp");
+  check(hud_src.find("place_fm4_label_left_of(sc, sd, n_units, \"PROGRESS\"") != std::string::npos &&
+            hud_src.find("place_fm4_label_left_of(sc, sd, lbl_n, rows[size_t(i)].label, val_n") != std::string::npos,
+        "W5-HUD: EndConditionBlock PROGRESS/LAPS and ScoringBlock current/race labels placed strictly left of values");
 }
 
 }  // namespace

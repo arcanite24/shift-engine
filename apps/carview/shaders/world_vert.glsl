@@ -311,6 +311,19 @@ void main() {
     return;
   }
   if (!kVertCutoutOnly && (flags & kFlagUnlitVertexColor) != 0u && draw.tint.w < 0.0) {
+    if ((world_materials[mat_id].meta.z & 1u) != 0u) {
+      // Retail FM4 HS_SKY_DIFF_HDRI_SHAD_1 / HS_SKY_DIFF_HDRI_1 (live Xenos HomeSpace03 Draw #524):
+      // world-space hangar/stage shell with real depth (floor at Y=0), NOT eye-centered far-plane skybox.
+      vec4 world_p = draw.model * vec4(in_pos, 1.0);
+      v_position = world_p.xyz;
+      v_normal = vec3(0.0, 1.0, 0.0);
+      v_uv0 = in_uv0;
+      v_uv1 = in_uv1;
+      v_uv2 = in_uv2;
+      v_colour = in_colour;
+      gl_Position = frame.view_projection * world_p;
+      return;
+    }
     // Camera-centered textured circuit sky dome (FM3/FM4 *.sky.rmb.bin, e.g. uitrackout.sky.rmb.bin):
     // dome vertices sit in dome-local space with SkyboxHeightOffset baked into Y; rotate and anchor on eye.
     vec3 sky_dir = mat3(draw.model) * in_position;

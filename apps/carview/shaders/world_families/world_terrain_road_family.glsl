@@ -20,6 +20,11 @@ vec4 eval_world_anim_led(uint flags) {
                     vec3(0.0));
       float sky_sc = (frame.fm3_sky_params.w > 0.5) ? max(frame.fm3_sky_params.x, 0.0) : 1.0;
       sky_rgb *= sky_sc;
+      if (wmat_sky.c0.w > 0.01) {
+        // Retail HS_SKY_DIFF_HDRI_SHAD_1 (live Xenos HomeSpace03 Draw #524): car shadow floor c240 = 0.41.
+        float sh_hdri = sun_shadow(v_position, vec3(0.0, 1.0, 0.0), false, false);
+        sky_rgb *= mix(wmat_sky.c0.w, 1.0, sh_hdri);
+      }
     } else if (((frame.fog_params.w < -0.5) || ((wmf_hi & kWmfHiFm4Circuit) != 0u)) && frame.fm3_sky_params.w > 0.5) {
       // Retail FM3/FM4 sky_diff_1.fxobj: Diffuse.rgb * (Diffuse.a * TimeGain.y + SkyScale.x).
       sky_rgb = sk.rgb * max(sk.a * frame.fm3_sky_params.y + frame.fm3_sky_params.x, 0.0);

@@ -401,6 +401,29 @@ int run_fm4_track_corpus_gate(std::string_view track_filter = {}, bool dump_samp
   return g_fail == 0 ? 0 : 1;
 }
 
+void test_fm4_homespace03_hdri_uv_and_shadow_floor() {
+  namespace fs = std::filesystem;
+  std::error_code ec;
+  const fs::path root = "C:/Users/neri/code/crimson-shift/.local/game/disc";
+  if (!fs::exists(root / "Media/Tracks/HomeSpace03/bin.zip", ec)) return;
+  shift::vfs::VirtualFileSystem vfs;
+  std::string err;
+  if (!shift::forzatech_render::mount_forzatech_content(vfs, root, nullptr, nullptr, &err)) return;
+  auto manifest = world::make_fm4_circuit_manifest("homespace03", "ribbon_00", 0u);
+  manifest.is_showroom = true;
+  world::CircuitTrackBackend backend;
+  if (!backend.open_from_vfs(vfs, manifest, 0u, &err) || backend.visual_batches().empty()) return;
+  const auto& b = backend.visual_batches()[0];
+  float max_u = 0.0f, max_v = 0.0f;
+  for (const auto& v : b.vertices) {
+    max_u = std::max(max_u, std::fabs(v.uv0[0]));
+    max_v = std::max(max_v, std::fabs(v.uv0[1]));
+  }
+  std::printf("M1A HS03 UV0: max_u=%.3f max_v=%.3f c240=%.2f\n", max_u, max_v, b.mat_consts.c0[3]);
+  check(max_u > 0.5f && max_v > 0.5f && std::fabs(b.mat_consts.c0[3] - 0.41f) < 1e-4f,
+        "M1A HS03: HS_SKY_DIFF_HDRI_SHAD_1 decodes non-zero panoramic HDRI UV0s and c240=0.41 shadow floor");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -411,6 +434,7 @@ int main(int argc, char** argv) {
     }
   }
   test_fm4_material_flags_sh_probes_and_pvspatch_unit();
+  test_fm4_homespace03_hdri_uv_and_shadow_floor();
   if (g_fail == 0) {
     std::printf("fm4_track_corpus_tests: ALL PASSED\n");
     return 0;
