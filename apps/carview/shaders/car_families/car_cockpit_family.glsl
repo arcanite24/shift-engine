@@ -126,6 +126,9 @@ vec3 eval_car_cockpit_diffuse_light(uint klass, uint submat, bool in_cockpit_int
     if (in_cockpit_interior) {
       min_cp_shadow = (submat == 33u) ? 1.50 : ((klass == kChrome && submat == 24u) ? 0.20 : 0.25);
     }
+  } else if (is_fm4_cp) {
+    // Retail FM4 live Hockenheim Dusk cockpit Draw #403/#413: c87 MinShadowValue = 0.20 (plastic/leather) / 0.60+ (metal).
+    min_cp_shadow = (submat == 5u) ? 0.60 : (in_cockpit_interior ? 0.20 : 0.0);
   } else {
     min_cp_shadow = (submat == 5u) ? 0.60
                                    : ((klass == kChrome && submat == 24u) ? (in_cockpit_interior ? 0.20 : 0.0) : 0.0);

@@ -58,12 +58,7 @@ bool parse_hex_tex_id_from_name(std::string_view base_lo, uint32_t& out_id) {
 
 void parse_fm4_ibl_tag(std::string_view xml, CircuitTrackLighting& out) {
   const std::string low = lower_ascii(xml);
-  const size_t pos = low.find("<imagebasedlighting");
-  if (pos == std::string::npos) return;
-  const size_t end = low.find('>', pos);
-  if (end == std::string::npos) return;
-  const std::string_view tag = std::string_view(low).substr(pos, end - pos);
-  auto read_attr = [&](std::string_view key, float& dst) -> bool {
+  auto read_tag_float = [&](std::string_view tag, std::string_view key, float& dst) -> bool {
     const size_t kp = tag.find(key);
     if (kp == std::string_view::npos) return false;
     const size_t q0 = tag.find('"', kp + key.size());
@@ -79,9 +74,24 @@ void parse_fm4_ibl_tag(std::string_view xml, CircuitTrackLighting& out) {
     }
     return false;
   };
+  if (const size_t pos = low.find("<skyboxindex"); pos != std::string::npos) {
+    if (const size_t end = low.find('>', pos); end != std::string::npos) {
+      const std::string_view tag = std::string_view(low).substr(pos, end - pos);
+      float idx_f = 0.0f;
+      if ((read_tag_float(tag, "value=", idx_f) || read_tag_float(tag, "val=", idx_f)) && idx_f >= 0.0f &&
+          idx_f <= 32.0f) {
+        out.skybox_index = static_cast<uint32_t>(std::lround(idx_f));
+      }
+    }
+  }
+  const size_t pos = low.find("<imagebasedlighting");
+  if (pos == std::string::npos) return;
+  const size_t end = low.find('>', pos);
+  if (end == std::string::npos) return;
+  const std::string_view tag = std::string_view(low).substr(pos, end - pos);
   bool any = false;
-  any |= read_attr("iblambientscale", out.ibl_ambient_scale);
-  any |= read_attr("ibldirectscale", out.ibl_direct_scale);
+  any |= read_tag_float(tag, "iblambientscale", out.ibl_ambient_scale);
+  any |= read_tag_float(tag, "ibldirectscale", out.ibl_direct_scale);
   if (any) out.has_ibl_settings = true;
 }
 
@@ -231,6 +241,29 @@ bool read_circuit_rmb_with_patch_override(const shift::vfs::VirtualFileSystem& v
   if (vfs.exists(member) && vfs.read_file(member, out_bytes, nullptr)) return true;
   if (bin_zip && bin_zip->is_open()) return bin_zip->read_member(member, out_bytes, nullptr);
   return false;
+}
+
+void filter_fm4_active_skybox_batches(std::vector<WorldVisualBatch>& batches, const CircuitTrackLighting& lighting) {
+  std::vector<size_t> sky_dome_indices;
+  for (size_t i = 0; i < batches.size(); ++i) {
+    const auto& b = batches[i];
+    if ((b.material_flags & kMatSky) == 0u) continue;
+    const std::string eff = shift::core::upper_ascii(b.effect_name);
+    if (eff == "SKY_DIFF_1" || eff == "UI_SKY_DIFF_1") sky_dome_indices.push_back(i);
+  }
+  if (sky_dome_indices.size() <= 1u) return;
+  const size_t keep_ord = (lighting.skybox_index >= 1u && lighting.skybox_index <= sky_dome_indices.size())
+                              ? size_t(lighting.skybox_index - 1u)
+                              : 0u;
+  const size_t keep_idx = sky_dome_indices[keep_ord];
+  size_t write = 0u;
+  for (size_t i = 0; i < batches.size(); ++i) {
+    const bool is_sky_dome = std::binary_search(sky_dome_indices.begin(), sky_dome_indices.end(), i);
+    if (is_sky_dome && i != keep_idx) continue;
+    if (write != i) batches[write] = std::move(batches[i]);
+    ++write;
+  }
+  batches.resize(write);
 }
 
 }  // namespace world

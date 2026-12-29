@@ -237,7 +237,31 @@ vec4 eval_world_terrain_road_family(uint blend, uint flags, WorldMaterialGpu wma
           fm3_road_alpha = b.a;
         } else {
         vec4 sp = texture(splat_map, v_uv1);
-        if (is_fm4 && (wmf_hi & kWmfHiFm4ShldrSpec6) != 0u) {
+        if (is_fm4 && (wmf_hi & kWmfHiFm4ShldrDeposit5) != 0u) {
+          // Retail FM4 SHLDR_BLND_SPEC_DEPOSIT_5 / SHLDR_DIFF_SPEC_DEPOSIT_UV2_5 PS[3]:
+          // base = mix(Blend_A, Blend_B, BlendVal(TC2).g); dep_w = 1 / (1 + exp2(-c0.w * (Deposit.a - heightMap.g)));
+          // albedo = mix(base, Deposit(TC1*tc), dep_w) * COLOR0.rgb * c0.x.
+          vec3 base_ab = t.rgb;
+          if ((flags & kFlagAuxSplat) != 0u && ((wmf & kWmfSplatGreen) != 0u)) {
+            float bv_w = clamp(texture(splat_map, v_uv2 * wmat.c4.xy + wmat.c4.zw).g, 0.0, 1.0);
+            base_ab = mix(t.rgb, b.rgb, bv_w);
+            layer_b_w = bv_w;
+          }
+          if ((flags & kFlagLayerC) != 0u) {
+            highp vec2 tc = unpackHalf2x16(floatBitsToUint(draw.params.w));
+            if (abs(tc.x) < 1e-4) tc.x = 1.0;
+            if (abs(tc.y) < 1e-4) tc.y = 1.0;
+            vec4 dep = texture(layer_c, v_uv1 * tc);
+            highp vec2 hm_sc = (abs(wmat.c3.x) > 1e-4 && abs(wmat.c3.y) > 1e-4) ? wmat.c3.xy : vec2(1.0);
+            float h_m = ((flags & kFlagSpecMap) != 0u) ? texture(spec_map, v_uv0 * hm_sc).g : 0.0;
+            float sharp = max(wmat.c0.w, 0.01);
+            float dep_w = 1.0 / (1.0 + exp2(clamp(-sharp * (dep.a - h_m), -32.0, 32.0)));
+            base_ab = mix(base_ab, dep.rgb, dep_w);
+            layer_c_w = dep_w;
+          }
+          float gain = (wmat.c0.x > 1e-4) ? wmat.c0.x : 1.0;
+          t.rgb = base_ab * max(v_colour.rgb, vec3(0.0)) * gain;
+        } else if (is_fm4 && (wmf_hi & kWmfHiFm4ShldrSpec6) != 0u) {
           // Retail FM4 SHLDR_BLND_spec_6.fx: base = mix(Blend_A, Blend_B, sp.g); mix(base*c0, base, Skid_Map) * COLOR0.
           float bv_w = clamp(sp.g, 0.0, 1.0);
           vec3 base_ab = mix(t.rgb, b.rgb, bv_w);
@@ -245,16 +269,23 @@ vec4 eval_world_terrain_road_family(uint blend, uint flags, WorldMaterialGpu wma
           t.rgb = mix(base_ab * wmat.c0.rgb, base_ab, sk_m) * max(v_colour.rgb, vec3(0.0));
           layer_b_w = bv_w;
         } else if (is_fm4 && (wmf_hi & kWmfHiFm4TerrVclrMul) != 0u) {
-          // Retail FM4 SHLDR_BLND_SPEC_3 / TERR_BLND_SPEC_3 / DUALMIX_4: mix(A*c0, B*c2, sp.g) * COLOR0 * c1.z.
-          float bv_w = clamp(sp.g, 0.0, 1.0);
+          // Retail FM4 SHLDR_BLND_3 / SHLDR_BLND_SPEC_3 / TERR_BLND_SPEC_3 / DUALMIX_4:
+          // (mix(A*c0, B*c2, bv) * COLOR0.rgb + COLOR0.a * c3.rgb) * c1.z.
+          float bv_w = ((wmf_hi & kWmfHiSumoLayerBUv1) != 0u)
+                           ? clamp(texture(splat_map, v_uv2 * wmat.c4.xy + wmat.c4.zw).g, 0.0, 1.0)
+                           : clamp(sp.g, 0.0, 1.0);
           float c1z = (wmat.c1.z > 1e-4) ? wmat.c1.z : 1.0;
-          t.rgb = mix(t.rgb * wmat.c0.rgb, b.rgb * wmat.c2.rgb, bv_w) * max(v_colour.rgb, vec3(0.0)) * c1z;
+          t.rgb = (mix(t.rgb * wmat.c0.rgb, b.rgb * wmat.c2.rgb, bv_w) * max(v_colour.rgb, vec3(0.0)) +
+                   clamp(v_colour.a, 0.0, 1.0) * wmat.c3.rgb) * c1z;
           layer_b_w = bv_w;
         } else if (is_fm3 && (wmf & kWmfFm3TerrVclr) != 0u) {
           // Retail terr_2_blnd_spec_vclr_3.fxobj: Blend_A *= COLOR0.rgb, Blend_B = mix(Blend_B, Blend_B*c2, COLOR0.a).
           vec3 ba = t.rgb * max(v_colour.rgb, vec3(0.0));
           vec3 bb = mix(b.rgb, b.rgb * wmat.c2.rgb, clamp(v_colour.a, 0.0, 1.0));
-          vec3 sp_w = ((wmf & kWmfSplatGreen) != 0u) ? vec3(sp.g) : sp.rgb;
+          vec4 sp_eff = (is_fm4 && ((wmf_hi & kWmfHiSumoLayerBUv1) != 0u))
+                            ? texture(splat_map, v_uv2 * wmat.c4.xy + wmat.c4.zw)
+                            : sp;
+          vec3 sp_w = ((wmf & kWmfSplatGreen) != 0u) ? vec3(sp_eff.g) : sp_eff.rgb;
           t.rgb = mix(ba, bb, clamp(sp_w, vec3(0.0), vec3(1.0)));
           layer_b_w = clamp(sp_w.r, 0.0, 1.0);
         } else if (is_fm3 && (wmf & kWmfFm3TerrBlend) != 0u && (wmf & kWmfSplatGreen) != 0u) {
@@ -379,9 +410,10 @@ vec4 eval_world_terrain_road_family(uint blend, uint flags, WorldMaterialGpu wma
           vec3 out_s = mix(base_s * wmat.c0.rgb, max(base_s + wmat.c4.rgb, vec3(0.0)), bv_s);
           t.rgb = fm3_from_eval(out_s, fm3_direct);
         } else if (is_fm3 && (wmf & kWmfFm3RoadDiffSpec3) != 0u) {
-          // Retail road_blnd_diff_spec_3 / ui_road_blnd_diff_spec_3.fxobj:
-          // Sample ONLY s1.r & s1.a (never s1.g/s1.rgb) and ONLY s2.a & s2.g (never s2.rgb).
-          vec4 r_skid = texture(spec_map, v_uv1);
+          // Retail FM3/FM4 road_blnd_diff_spec_3 / road_blnd_diff_localspec_3 / road_blnd_diff_spec_trilin_3:
+          // FM4 samples Skids at remapped TC2 (v_uv2*c4.xy+c4.zw), BumpBlend.a at (TC1.x, TC1.y*c0.y),
+          // and BumpBlend.g at fract(world.xz*c0.z) -> road_base * bb_a * mix(1.0, bb_g, skid_a).
+          vec4 r_skid = is_fm4 ? texture(spec_map, v_uv2 * wmat.c4.xy + wmat.c4.zw) : texture(spec_map, v_uv1);
           bool fm3_unorm = fm3_direct;
           float skid_ch = is_fm4 ? r_skid.g : r_skid.r;
           fm3_skid_r = clamp(fm3_unorm ? skid_ch : pow(max(skid_ch, 0.0), 1.0 / 2.2), 0.0, 1.0);
@@ -391,7 +423,11 @@ vec4 eval_world_terrain_road_family(uint blend, uint flags, WorldMaterialGpu wma
             highp vec2 world_xz = v_uv0 * 0.8;
             highp float bb_sc_y = (abs(wmat.c0.y) > 1e-4) ? wmat.c0.y : 1.0;
             highp float bb_sc_z = (abs(wmat.c0.z) > 1e-4) ? wmat.c0.z : 1.0;
-            if (wmat.c4.x > 0.5) {
+            if (is_fm4) {
+              float bb_a = clamp(texture(splat_map, vec2(v_uv1.x, v_uv1.y * bb_sc_y)).a, 0.0, 1.0);
+              float bb_g = clamp(texture(splat_map, fract(world_xz * bb_sc_z)).g, 0.0, 1.0);
+              road_base *= bb_a * mix(1.0, bb_g, skid_a);
+            } else if (wmat.c4.x > 0.5) {
               highp float bb_sc_w = (abs(wmat.c0.w) > 1e-4) ? wmat.c0.w : bb_sc_z;
               float bb_a = clamp(texture(splat_map, world_xz * bb_sc_z).a, 0.0, 1.0);
               float bb_g_raw = texture(splat_map, world_xz * bb_sc_w).g;
@@ -652,7 +688,7 @@ vec4 eval_world_terrain_road_family(uint blend, uint flags, WorldMaterialGpu wma
   float spec_mask = 0.0;
   bool has_real_spec = !kEnvProbe && !(kMobileFast && kWorldPassMode == 2) && (flags & kFlagSpecMap) != 0u &&
                        !spec_slot_is_norm_b && ((wmf & kWmfFm3BarrOvrly) == 0u) &&
-                       ((wmf_hi & (kWmfHiFm3RdedgBump4 | kWmfHiFm3ShldrVclrMix3 | kWmfHiFm3RoadOvly2 | kWmfHiFm4ShldrSpec6)) == 0u) &&
+                       ((wmf_hi & (kWmfHiFm3RdedgBump4 | kWmfHiFm3ShldrVclrMix3 | kWmfHiFm3RoadOvly2 | kWmfHiFm4ShldrSpec6 | kWmfHiFm4ShldrDeposit5)) == 0u) &&
                        (flags & kFlagBillboard) == 0u &&
                        !(kMobileFast && (flags & (kFlagVertexBlend | kFlagSplat)) != 0u && (flags & kFlagNormalMap) != 0u) &&
                        (!kMobileFast || ((flags & kFlagRoad) != 0u) || eye_dist < 48.0);

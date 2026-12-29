@@ -182,12 +182,12 @@ void main() {
     vec3 gnd_col = frame.sun_color.w >= 0.0 ? frame.car_light_bot.rgb : kGroundColour;
     bool car_is_fm3 = (frame.fog_params.w < -0.5);
     bool car_is_fm4 = (!car_is_fm3 && frame.fm3_sky_params.w > 1.5);
-    if (!car_is_fm3 && frame.track_light_color.w > 0.5) sun_col *= frame.track_light_color.rgb;
-    if (!car_is_fm3 && frame.track_dark_color.w > 0.001) {
+    if (!car_is_fm3 && !car_is_fm4 && frame.track_light_color.w > 0.5) sun_col *= frame.track_light_color.rgb;
+    if (!car_is_fm3 && !car_is_fm4 && frame.track_dark_color.w > 0.001) {
       gnd_col = mix(gnd_col, frame.track_dark_color.rgb, clamp(frame.track_dark_color.w, 0.0, 1.0));
     }
     float car_night_w = clamp(frame.sky_color.w, 0.0, 1.0);
-    sun_col *= mix(1.0, 0.22, car_night_w);
+    if (!car_is_fm4) sun_col *= mix(1.0, 0.22, car_night_w);
     vec3 world_gnd_bounce = frame.ground_color.w >= -0.5 ? (frame.ground_color.rgb * 0.16) : vec3(0.0);
     world_gnd_bounce *= mix(1.0, 0.18, car_night_w);
     gnd_col = max(gnd_col, max(world_gnd_bounce, min(sky_col * 0.08, vec3(0.018))));
@@ -224,14 +224,12 @@ void main() {
       diffuse_light = eval_car_cockpit_diffuse_light(klass, submat, in_cockpit_interior, sun_col, sky_col, gnd_col,
                                                      hemi_col, ndl, lit, sh_t, car_ibl_amb, car_night_w, v_prt_sh.x);
     } else if (klass == kPaint) {
-      if (car_is_fm3) {
-        // Retail FM3 shaders_v11::body/p0 ([47] PS cases 32..34): direct sun N.L * shadow + ambient SH hemisphere
-        // (zero FH1 shaders_v16 smoothstep(0.20, 0.80, raw_sun.r) threshold gate).
-        diffuse_light = sun_col * ndl * lit * occlusion + hemi_col * mix(0.20, 1.0, v_prt_sh.x);
+      if (car_is_fm3 || car_is_fm4) {
+        // FM3 body/p0 & FM4 Hockenheim Dusk Draw #388: direct sun c42 * max(lit, c88) without FH1 smoothstep gate.
+        float paint_lit = car_is_fm4 ? max(lit, 0.10) : lit;
+        diffuse_light = sun_col * ndl * paint_lit * occlusion + hemi_col * mix(0.20, 1.0, v_prt_sh.x);
       } else {
-        // Retail shaders_v16 Draw #1716/#1828/#1121 (Cases 1..5): L1 SH sun visibility (vc36 = 1.1816, 2.0449*sunDir)
-        // gated by c139/c140 smoothstep(0.20, 0.80, (prt_sun * c42).r) to threshold shadow-side L0 bleed & prevent
-        // low-sun paint blowout, plus PRT-occluded SH ambient.
+        // Retail shaders_v16 Draw #1716/#1828/#1121: L1 SH sun visibility gated by smoothstep(0.20, 0.80, raw_sun.r).
         float prt_sun = max((0.5908 + 0.5112 * dot(s.n, key)) * occlusion, 0.0);
         vec3 raw_sun = sun_col * prt_sun;
         float sun_gate = smoothstep(0.20, 0.80, raw_sun.r);

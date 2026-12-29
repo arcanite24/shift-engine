@@ -625,7 +625,9 @@ void ShiftFixedFuncUiExecutor::exec_begin_pass_cmd(VkCommandBuffer cmd, uint32_t
     const uint32_t rh = bp.rt_height ? bp.rt_height : 288u;
     if (Ui4RttTarget* rt = rtt_.acquire(it->second, rw, rh, error, slot)) {
       rtt_.begin_target(cmd, *rt, (bp.clear_flags & SHIFT_UI4_CLEAR_COLOR) != 0u);
-      if (bp.pass_mode == 1u) last_digital_gauge_rtt_id_ = bp.rt_target_id;
+      if (bp.pass_mode == 1u && (last_digital_gauge_rtt_id_ == 0u || rw <= 512u)) {
+        last_digital_gauge_rtt_id_ = bp.rt_target_id;
+      }
       ps = {};
       ps.active = ps.is_rtt = true, ps.rt_target_id = bp.rt_target_id, ps.rtt = rt;
       ps.color_format = rt->color_format, ps.ds_format = rt->stencil_format;

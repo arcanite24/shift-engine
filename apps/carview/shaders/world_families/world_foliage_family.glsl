@@ -10,7 +10,7 @@ vec4 eval_world_tree_billboard(vec4 early_cutout_t, float early_a2c_alpha) {
     vec3 bb_sun_col = frame.sun_color.w >= 0.0 ? frame.sun_color.rgb : kSunColour;
     vec3 bb_sky_col = frame.sun_color.w >= 0.0 ? frame.sky_color.rgb : kSkyColour;
     vec3 bb_gnd_col = frame.sun_color.w >= 0.0 ? frame.ground_color.rgb : kGroundColour;
-    bool bb_is_fm3 = (frame.fog_params.w < -0.5);
+    bool bb_is_fm3 = (frame.fog_params.w < -0.5) || (frame.fm3_sky_params.w > 1.5);
     if (!bb_is_fm3 && frame.track_light_color.w > 0.5) bb_sun_col *= frame.track_light_color.rgb;
     if (!bb_is_fm3 && frame.track_dark_color.w > 0.001) {
       bb_gnd_col = mix(bb_gnd_col, frame.track_dark_color.rgb, clamp(frame.track_dark_color.w, 0.0, 1.0));
@@ -51,7 +51,7 @@ vec4 eval_world_proc_vegetation(uint flags, bool have_early_cutout, vec4 early_c
     vec3 pv_sun_col = frame.sun_color.w >= 0.0 ? frame.sun_color.rgb : kSunColour;
     vec3 pv_sky_col = frame.sun_color.w >= 0.0 ? frame.sky_color.rgb : kSkyColour;
     vec3 pv_gnd_col = frame.sun_color.w >= 0.0 ? frame.ground_color.rgb : kGroundColour;
-    bool pv_is_fm3 = (frame.fog_params.w < -0.5);
+    bool pv_is_fm3 = (frame.fog_params.w < -0.5) || (frame.fm3_sky_params.w > 1.5);
     if (!pv_is_fm3 && frame.track_light_color.w > 0.5) pv_sun_col *= frame.track_light_color.rgb;
     if (!pv_is_fm3 && frame.track_dark_color.w > 0.001) {
       pv_gnd_col = mix(pv_gnd_col, frame.track_dark_color.rgb, clamp(frame.track_dark_color.w, 0.0, 1.0));
@@ -116,7 +116,7 @@ vec4 eval_world_mobile_coverage(uint blend, uint flags, bool have_early_cutout, 
                      ? early_cutout_t
                      : (((flags & kFlagTextured) != 0u) ? texture(albedo, v_uv0 * draw.tint.xy)
                                                         : vec4(draw.tint.rgb, 1.0));
-    bool cov_is_fm3 = (frame.fog_params.w < -0.5);
+    bool cov_is_fm3 = (frame.fog_params.w < -0.5) || (frame.fm3_sky_params.w > 1.5);
     if ((flags & kFlagVertexLit) != 0u) {
       if (cov_is_fm3) {
         if ((flags & kFlagLightMap) != 0u) cov_t.rgb *= max(v_colour.rgb, vec3(0.0));

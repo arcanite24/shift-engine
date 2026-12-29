@@ -305,8 +305,18 @@ void audit_single_fm4_track(const shift::vfs::VirtualFileSystem& vfs, const std:
                                  std::to_string(backend.fpvs_version()));
       }
     }
-    shift::parity_audit::WorldStaticAuditReport rep{};
     const std::string scope = track_lo + "/" + rib;
+    size_t sky_dome_count = 0u;
+    for (const auto& b : backend.visual_batches()) {
+      if ((b.material_flags & world::kMatSky) != 0u && shift::core::upper_ascii(b.effect_name) == "SKY_DIFF_1") {
+        ++sky_dome_count;
+      }
+    }
+    if (sky_dome_count > 1u && stats.failures.size() < 64u) {
+      stats.failures.push_back(scope + ": duplicate overlapping SKY_DIFF_1 domes (" + std::to_string(sky_dome_count) +
+                               ")");
+    }
+    shift::parity_audit::WorldStaticAuditReport rep{};
     shift::parity_audit::audit_world_visual_batches(backend, backend.visual_batches(), scope, cache, rep, &fx_contracts,
                                                     false);
     stats.total_batches += rep.total_batches;

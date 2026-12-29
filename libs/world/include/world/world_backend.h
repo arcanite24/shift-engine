@@ -76,9 +76,7 @@ struct CircuitTrackLighting {
 
   bool fog_enabled = false;
   std::array<float, 3> fog_color_rgb{0.74f, 0.80f, 0.88f};
-  float fog_near = 150.0f;
-  float fog_far = 2500.0f;
-  float fog_far_density = 0.0f;
+  float fog_near = 150.0f, fog_far = 2500.0f, fog_far_density = 0.0f;
 
   float bloom_cutoff = 1.0f, bloom_scale = 1.0f, tone_map_white_point = 255.0f;
   float tone_map_dark_white_point = 255.0f, tone_map_black_point = 0.0f, tone_map_dark_black_point = 0.0f;
@@ -90,6 +88,7 @@ struct CircuitTrackLighting {
   float crowd_sprite_dist = 60.0f;
   float sh_env_map_top = 1.0f, sh_env_map_bottom = 0.15f, cubemap_far_distance = 750.0f;
   float ibl_ambient_scale = 1.0f, ibl_direct_scale = 1.0f;
+  uint32_t skybox_index = 0u;
   bool has_ibl_settings = false, dynamic_cubemap = true, parsed = false;
 };
 

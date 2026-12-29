@@ -426,6 +426,22 @@ bool rmb_fm4_vertex_layout(const std::string& e, uint32_t stride, RmbVertexLayou
     l.normal = 12, l.texcoord = {24, 16, 20}, l.tangent = 28;
     return true;
   }
+  if (stride == 24 && (e == "ROAD_BLND_DIFF_SPEC_3" || e == "ROAD_BLND_DIFF_LOCALSPEC_3" ||
+                       e == "ROAD_BLND_DIFF_SPEC_TRILIN_3" || e == "ROAD_BLND_DIFF_SPEC_UNLIT_3")) {
+    // Retail FM4 vfetch: POS@0, NORM@12, TC1(BumpBlend)@16, TC2(Skids/v3lighting)@20.
+    l.normal = 12, l.texcoord = {16, 16, 20};
+    return true;
+  }
+  if (stride == 32 && e == "SHLDR_BLND_SPEC_DEPOSIT_5") {
+    // Retail FM4 vfetch: POS@0, NORM@12, TC0@16, TC2(BlendVal/LM)@20, TC1(Deposit)@24, COLOR0@28.
+    l.normal = 12, l.texcoord = {16, 24, 20}, l.colour = 28;
+    return true;
+  }
+  if (stride == 40 && (e == "SHLDR_DIFF_SPEC_DEPOSIT_UV2_5" || e == "SHLDR_DIFF_SPEC_DECAL_MULT_NORM_5")) {
+    // Retail FM4 vfetch: POS@0, NORM@12, TC0@16, TC1@20, COLOR0@24, TC2(LM)@28, TANGENT@32.
+    l.normal = 12, l.texcoord = {16, 20, 28}, l.colour = 24, l.tangent = 32;
+    return true;
+  }
   if (stride == 32 && (e == "ROAD_BLND_2" || e == "ROAD_BLND_TRILIN_2" || e == "SHLDR_BLND_SPEC_2")) {
     // Retail FM4 vfetch: POS@0, NORM@12, TC2(BlendVal/LM)@16, TC0@20, TANGENT@24 (+BINORMAL@28).
     l.normal = 12, l.texcoord = {20, 16, 16}, l.tangent = 24;

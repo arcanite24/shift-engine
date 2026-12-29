@@ -15,9 +15,11 @@
 #include "fh1data/rmb.h"
 #include "fh1data/world_texture.h"
 #include "fh1data/xds.h"
+#include "fm3_material_resolve.h"
 #include "fm4_material_resolve.h"
 #include "forzatech_auth_lighting_fm4.h"
 #include "shift/core/io_utils.h"
+#include "world/fm4_circuit_manifest.h"
 #include "world/world.h"
 #include "world/world_backend.h"
 #include "world/world_material_constants.h"
@@ -346,6 +348,110 @@ void test_fm4_cockpit_autovista_and_ai_paint_contracts() {
         "W3-AI: AI cars preserve stock OEM paint when has_paint_override==0 and linearize custom overrides");
 }
 
+void test_fm4_p3_skybox_road_curb_dusk_and_nc() {
+  // Task 1: Multi-ToD SKY_DIFF_1 dome deduplication via <SkyboxIndex> (fixes Top Gear & Hockenheim Z-fighting holes).
+  auto make_sky_fixture = []() {
+    std::vector<world::WorldVisualBatch> v(3u);
+    v[0].effect_name = "SKY_DIFF_1", v[0].material_flags = world::kMatSky, v[0].tex_member_hint = "_0x0000000b.bin";
+    v[1].effect_name = "SKY_DIFF_1", v[1].material_flags = world::kMatSky, v[1].tex_member_hint = "_0x0000000c.bin";
+    v[2].effect_name = "DIFF_1", v[2].material_flags = world::kMatSky, v[2].tex_member_hint = "horizon_ring.bin";
+    return v;
+  };
+  {
+    auto b1 = make_sky_fixture();
+    world::CircuitTrackLighting l1{};
+    l1.skybox_index = 1u;
+    world::filter_fm4_active_skybox_batches(b1, l1);
+    check(b1.size() == 2u && b1[0].tex_member_hint == "_0x0000000b.bin" && b1[1].effect_name == "DIFF_1",
+          "P3-T1: SkyboxIndex=1 keeps dome #1 and preserves distant DIFF_1 horizon ring");
+    auto b2 = make_sky_fixture();
+    world::CircuitTrackLighting l2{};
+    l2.skybox_index = 2u;
+    world::filter_fm4_active_skybox_batches(b2, l2);
+    check(b2.size() == 2u && b2[0].tex_member_hint == "_0x0000000c.bin" && b2[1].effect_name == "DIFF_1",
+          "P3-T1: SkyboxIndex=2 selects Hockenheim/TopGear ToD dome #2");
+    // Negative Control: unfiltered multi-ToD fixture fails single-dome invariant.
+    auto b_nc = make_sky_fixture();
+    size_t dup_domes = 0u;
+    for (const auto& x : b_nc) dup_domes += (x.effect_name == "SKY_DIFF_1" ? 1u : 0u);
+    check(dup_domes == 2u, "P3-T1 NC: raw multi-ToD fixture has 2 overlapping SKY_DIFF_1 domes before filtering");
+  }
+
+  // Task 2: Camino SHLDR_BLND_3 (neon curb), Top Gear SHLDR_BLND_SPEC_DEPOSIT_5 / DEPOSIT_UV2_5 / ROAD_BLND_DIFF_*.
+  const std::array<uint32_t, 8> slots{10u, 20u, 30u, 40u, 50u, 60u, 70u, 80u};
+  const world::TrackMaterialSettings ts{};
+  {
+    world::MeshMaterial mm{};
+    world::WorldVisualBatch b{};
+    const std::vector<std::array<float, 4>> pc{
+        {10.0f, 1.0f, 1.0f, 1.0f},   // c0: Blend_A UV tiling (10,1), gain=1
+        {1.0f, 1.0f, 1.0f, 1.0f},    // c1: Blend_B RGB tint
+        {5.0f, 5.0f, 120.0f, 1.0f},  // c2: Blend_B UV tiling (5,5), spec power=120 (NOT blue=120!)
+        {0.0f, 0.0f, 0.0f, 0.0f},    // c3: COLOR0.a additive
+    };
+    world::refine_fm4_material_and_batch("SHLDR_BLND_3", "curb", slots, pc, ts, false, mm, b);
+    check(std::fabs(mm.tiling[0] - 10.0f) < 1e-4f && std::fabs(mm.tiling[2] - 5.0f) < 1e-4f &&
+              std::fabs(mm.mat_consts.c0[0] - 1.0f) < 1e-4f && std::fabs(mm.mat_consts.c2[2] - 1.0f) < 1e-4f &&
+              (mm.mat_consts.shader_flags_hi & world::kWmfHiSumoLayerBUv1) != 0u,
+          "P3-T2: SHLDR_BLND_3 maps c0.xy/c2.xy to UV tiling & c1.rgb to Blend_B tint (no 120x blue neon curb)");
+    check(mm.mat_consts.c2[2] < 2.0f, "P3-T2 NC: SHLDR_BLND_3 never leaks spec power 120.0 into Blend_B blue tint");
+  }
+  {
+    const auto dep5 = fh1::rmb_vertex_layout("SHLDR_BLND_SPEC_DEPOSIT_5", 32u);
+    check(dep5.normal == 12 && dep5.texcoord[0] == 16 && dep5.texcoord[2] == 20 && dep5.texcoord[1] == 24 &&
+              dep5.colour == 28,
+          "P3-T2: SHLDR_BLND_SPEC_DEPOSIT_5(32B) maps TC0@16, TC2@20, TC1@24, COLOR0@28");
+    const auto dep_uv2 = fh1::rmb_vertex_layout("SHLDR_DIFF_SPEC_DEPOSIT_UV2_5", 40u);
+    const auto dec_n5 = fh1::rmb_vertex_layout("SHLDR_DIFF_SPEC_DECAL_MULT_NORM_5", 40u);
+    check(dep_uv2.colour == 24 && dep_uv2.texcoord[2] == 28 && dep_uv2.tangent == 32 && dec_n5.colour == 24 &&
+              dec_n5.texcoord[2] == 28,
+          "P3-T2: 40B SHLDR deposit/decal layouts map COLOR0@24, TC2@28, TANGENT@32 (not COLOR0 as TC2)");
+    const auto road24 = fh1::rmb_vertex_layout("ROAD_BLND_DIFF_SPEC_TRILIN_3", 24u);
+    check(road24.normal == 12 && road24.texcoord[0] == 16 && road24.texcoord[2] == 20,
+          "P3-T2: ROAD_BLND_DIFF_SPEC_TRILIN_3(24B) maps TC1@16, TC2@20");
+
+    world::MeshMaterial md{};
+    world::WorldVisualBatch bd{};
+    const std::vector<std::array<float, 4>> pcd{
+        {1.0f, 6.0f, 6.0f, 30.0f}, {8.0f, 8.0f, 0.3f, 20.0f}, {3.0f, 3.0f, 0.0f, 1.0f}, {4.0f, 4.0f, 1.0f, 1.0f}};
+    world::refine_fm4_material_and_batch("SHLDR_BLND_SPEC_DEPOSIT_5", "apron", slots, pcd, ts, false, md, bd);
+    check(md.layers == world::Layers::kSplat && (md.mat_consts.shader_flags_hi & world::kWmfHiFm4ShldrDeposit5) != 0u &&
+              std::fabs(md.tiling[0] - 6.0f) < 1e-4f && std::fabs(md.tiling[2] - 8.0f) < 1e-4f &&
+              std::fabs(md.tiling_c[0] - 3.0f) < 1e-4f,
+          "P3-T2: SHLDR_BLND_SPEC_DEPOSIT_5 enables kSplat + kWmfHiFm4ShldrDeposit5 + exact tiling");
+
+    world::MeshMaterial mr{};
+    world::WorldVisualBatch br{};
+    world::refine_fm4_material_and_batch("ROAD_BLND_DIFF_SPEC_TRILIN_3", "runway", slots, pcd, ts, false, mr, br);
+    check(world::resolve_fm3_world_road_uv1_slot(mr.mat_consts, 2) == 0 &&
+              world::resolve_fm3_world_road_uv1_atlas_slot(mr.mat_consts, 2) == -1 && mr.mat_consts.c4[0] == 1.0f,
+          "P3-T2: FM4 ROAD_BLND_DIFF_SPEC_TRILIN_3 routes TC1 un-atlased to uv1 and remaps TC2->Skids via c4");
+  }
+
+  // Task 3 & Task 4 static shader/context contract checks.
+  const std::filesystem::path root = std::filesystem::path(__FILE__).parent_path().parent_path();
+  std::string sr_glsl, cp_glsl, fol_glsl, ctx_cpp;
+  check(shift::core::read_text_file(root / "apps/carview/shaders/showroom_frag.glsl", sr_glsl) &&
+            sr_glsl.find("if (!car_is_fm3 && !car_is_fm4 && frame.track_light_color.w > 0.5)") != std::string::npos &&
+            sr_glsl.find("if (!car_is_fm3 && !car_is_fm4 && frame.track_dark_color.w > 0.001)") != std::string::npos &&
+            sr_glsl.find("if (car_is_fm3 || car_is_fm4)") != std::string::npos,
+        "P3-T3: showroom_frag skips FH1 track_light_color/dark_color crush and smoothstep paint gate on FM4 dusk");
+  check(shift::core::read_text_file(root / "apps/carview/shaders/car_families/car_cockpit_family.glsl", cp_glsl) &&
+            cp_glsl.find("} else if (is_fm4_cp) {") != std::string::npos &&
+            cp_glsl.find("in_cockpit_interior ? 0.20 : 0.0") != std::string::npos,
+        "P3-T3: car_cockpit_family uses live FM4 Draw #413 MinShadowValue=0.20 on cockpit interior");
+  check(shift::core::read_text_file(root / "apps/carview/shaders/world_families/world_foliage_family.glsl", fol_glsl) &&
+            fol_glsl.find("bb_is_fm3 = (frame.fog_params.w < -0.5) || (frame.fm3_sky_params.w > 1.5);") !=
+                std::string::npos &&
+            fol_glsl.find("cov_is_fm3 = (frame.fog_params.w < -0.5) || (frame.fm3_sky_params.w > 1.5);") !=
+                std::string::npos,
+        "P3-T3: world_foliage_family guards FM4 foliage from FH1 track_light_color/dark_color crush");
+  check(shift::core::read_text_file(root / "libs/forzatech_render/src/forzatech_render_context.cpp", ctx_cpp) &&
+            ctx_cpp.find("default_gamma2 = (game_id != \"fm3\")") != std::string::npos &&
+            ctx_cpp.find("default_fm3_snap = (game_id == \"fm3\" || game_id == \"fm4\")") != std::string::npos,
+        "P4-T4: ForzaTechRenderContext enables gamma2=true + pixel_snap=true for FM4 CUserInterface4 stream");
+}
+
 }  // namespace
 
 int main() {
@@ -356,6 +462,7 @@ int main() {
   test_fm4_material_resolution();
   test_fm4_prt_sh_32b_unpack_and_nc();
   test_fm4_cockpit_autovista_and_ai_paint_contracts();
+  test_fm4_p3_skybox_road_curb_dusk_and_nc();
   if (g_fail == 0) {
     std::printf("fm4_w2_shader_parity_tests: PASS (all checks + negative controls)\n");
     return 0;

@@ -66,18 +66,39 @@ inline void apply_fm3_shldr_blend_uv_remap(const std::array<uint32_t, 8>& slot_t
     const size_t sk_sl = find_slot_index_for_token(slot_tokens, mm.spec_map, 1u);
     compute_remap(sk_sl, 1.0f, 1.0f, batch.mat_consts.c4[0], batch.mat_consts.c4[1], batch.mat_consts.c4[2],
                   batch.mat_consts.c4[3]);
+  } else if ((batch.mat_consts.shader_flags & kWmfFm3RoadDiffSpec3) != 0u &&
+             (batch.mat_consts.shader_flags_hi & kWmfHiFm4Circuit) != 0u && mm.spec_map != kNoTexture) {
+    const size_t sk_sl = find_slot_index_for_token(slot_tokens, mm.spec_map, 2u);
+    compute_remap(sk_sl, 1.0f, 1.0f, batch.mat_consts.c4[0], batch.mat_consts.c4[1], batch.mat_consts.c4[2],
+                  batch.mat_consts.c4[3]);
+  } else if ((((batch.mat_consts.shader_flags_hi & kWmfHiFm4ShldrDeposit5) != 0u) ||
+              (((batch.mat_consts.shader_flags_hi & (kWmfHiFm4Circuit | kWmfHiSumoLayerBUv1)) ==
+                (kWmfHiFm4Circuit | kWmfHiSumoLayerBUv1)) &&
+               (((batch.mat_consts.shader_flags_hi & kWmfHiFm4TerrVclrMul) != 0u) ||
+                ((batch.mat_consts.shader_flags & kWmfFm3TerrVclr) != 0u)))) &&
+             mm.splat != kNoTexture) {
+    const size_t sp_sl = find_slot_index_for_token(slot_tokens, mm.splat, 2u);
+    compute_remap(sp_sl, 1.0f, 1.0f, batch.mat_consts.c4[0], batch.mat_consts.c4[1], batch.mat_consts.c4[2],
+                  batch.mat_consts.c4[3]);
   }
 }
 
 inline int resolve_fm3_world_road_uv1_slot(const WorldMaterialConstants& mc, int last_tc) {
-  const bool use_tc0 = ((mc.shader_flags & kWmfFm3Shldr4ClrMask) != 0u) ||
-                       ((mc.shader_flags_hi & kWmfHiFm3RdedgLow3) != 0u) ||
-                       (((mc.shader_flags_hi & kWmfHiFm3RoadOvly2) != 0u) && mc.c1[2] > 0.5f);
+  const bool use_tc0 =
+      ((mc.shader_flags & kWmfFm3Shldr4ClrMask) != 0u) || ((mc.shader_flags_hi & kWmfHiFm3RdedgLow3) != 0u) ||
+      (((mc.shader_flags & kWmfFm3RoadDiffSpec3) != 0u) && ((mc.shader_flags_hi & kWmfHiFm4Circuit) != 0u)) ||
+      (((mc.shader_flags_hi & kWmfHiFm3RoadOvly2) != 0u) && mc.c1[2] > 0.5f);
   return use_tc0 ? 0 : last_tc;
 }
 
+inline int resolve_fm3_world_road_uv1_atlas_slot(const WorldMaterialConstants& mc, int uv1_sl) {
+  return (((mc.shader_flags & kWmfFm3RoadDiffSpec3) != 0u) && ((mc.shader_flags_hi & kWmfHiFm4Circuit) != 0u)) ? -1
+                                                                                                               : uv1_sl;
+}
+
 inline int resolve_fm3_uv1_atlas_slot(uint32_t shader_flags_hi, int uv1_sl) {
-  constexpr uint32_t kNoAtlasMask = kWmfHiSumoLayerBUv1 | kWmfHiSumoLayerCUv1 | kWmfHiSumoModUv1 | kWmfHiFm3RdedgBump4;
+  constexpr uint32_t kNoAtlasMask =
+      kWmfHiSumoLayerBUv1 | kWmfHiSumoLayerCUv1 | kWmfHiSumoModUv1 | kWmfHiFm3RdedgBump4 | kWmfHiFm4ShldrDeposit5;
   return ((shader_flags_hi & kNoAtlasMask) != 0u) ? -1 : uv1_sl;
 }
 
@@ -115,7 +136,7 @@ inline int resolve_fm3_uv1_slot(std::string_view norm_eff, uint32_t shader_flags
                                 int last_tc, uint32_t shader_flags_hi = 0u) {
   const bool sumo_detail_uv1 =
       (shader_flags_hi & (kWmfHiSumoLayerBUv1 | kWmfHiSumoLayerCUv1 | kWmfHiSumoModUv1 | kWmfHiFm3RdlineBlnd |
-                          kWmfHiFm3RdedgBump4 | kWmfHiFm3RdedgOvly3)) != 0u;
+                          kWmfHiFm3RdedgBump4 | kWmfHiFm3RdedgOvly3 | kWmfHiFm4ShldrDeposit5)) != 0u;
   if (sumo_detail_uv1 && tc1 >= 0) return 1;
   if ((shader_flags & kWmfFm3BarrOvrly) != 0u && tc1 >= 0) return 1;
   const bool terr_uv1_splat =

@@ -550,7 +550,7 @@ bool ShiftRenderContext::flush_pending_ui4_stream(const ShiftRenderTargetDesc& t
   ui4_custom_bridge->set_frame_context(last_world_pos, last_hud_heading_rad, last_frame_dt_sec, hud_state);
   ui4_custom_bridge->attach(*ui4_ff_executor, &vfs, hud.get());
   const bool default_gamma2 = (game_id != "fm3");
-  const bool default_fm3_snap = (game_id == "fm3");
+  const bool default_fm3_snap = (game_id == "fm3" || game_id == "fm4");
   ShiftUi4FixedFuncCommandStream st = pending_ui4_stream;
   st.command_bytes = pending_ui4_bytes.empty() ? nullptr : pending_ui4_bytes.data();
   st.command_bytes_size = static_cast<uint32_t>(pending_ui4_bytes.size());

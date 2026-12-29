@@ -45,4 +45,8 @@ bool read_circuit_rmb_with_patch_override(const shift::vfs::VirtualFileSystem& v
                                           const std::unordered_map<std::string, std::string>& loose_basename_map,
                                           const std::string& member, std::vector<uint8_t>& out_bytes);
 
+// Filters FM4 multi-ToD tracks containing multiple overlapping `SKY_DIFF_1` sky domes so only the single
+// active dome selected by `TrackSettings*.xml` `<SkyboxIndex>` remains (eliminating dome Z-fighting).
+void filter_fm4_active_skybox_batches(std::vector<WorldVisualBatch>& batches, const CircuitTrackLighting& lighting);
+
 }  // namespace world

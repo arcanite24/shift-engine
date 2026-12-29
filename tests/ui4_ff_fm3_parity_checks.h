@@ -337,6 +337,49 @@ inline void verify_fm3_ui4_parity_contracts(carview::ShiftFixedFuncUiExecutor& e
   verify_ui4_upload_rgba_tex_opcode(exec, check);
   verify_fm3_ui4_cleardepth_and_revz(exec, check);
   verify_fm3_ui4_msaa2_and_negative_controls(exec, check);
+
+  // Wave P4 FM4 UI4 readiness: gamma2=1 + pixel_snap=1 + dual pass_mode=1 DigitalGauge RTTs (512x288 cockpit +
+  // 1024x576 HUD) preserve cockpit RTT ID while both targets remain valid; NC proves 1024x576-only binds cleanly.
+  {
+    auto push_rtt_pass = [](std::vector<uint8_t>& out, uint64_t rtt_id, uint16_t rw, uint16_t rh) {
+      ShiftUi4CmdBeginPass bp{};
+      bp.hdr = {SHIFT_UI4_CMD_BEGIN_PASS, sizeof(bp)};
+      bp.pass_mode = 1u;
+      bp.gamma2_encode = 1u;
+      bp.fm3_pixel_snap = 1u;
+      bp.clear_flags = SHIFT_UI4_CLEAR_COLOR;
+      bp.rt_target_id = rtt_id;
+      bp.rt_width = rw;
+      bp.rt_height = rh;
+      fm3p_append(out, &bp, sizeof(bp));
+      ShiftUi4CmdEndPass ep{{SHIFT_UI4_CMD_END_PASS, sizeof(ep)}};
+      fm3p_append(out, &ep, sizeof(ep));
+    };
+    std::vector<uint8_t> dual;
+    push_rtt_pass(dual, 0xF4C0C001ull, 512u, 288u);
+    push_rtt_pass(dual, 0xF4D0D002ull, 1024u, 576u);
+    (void)render_fm3_stream_rgba(exec, dual, 4u, kDim, 7610u);
+    const auto* r512 = exec.find_rtt_target(0xF4C0C001ull);
+    const auto* r1024 = exec.find_rtt_target(0xF4D0D002ull);
+    check(exec.last_digital_gauge_rtt_id() == 0xF4C0C001ull && r512 && r512->color_view && r1024 && r1024->color_view,
+          "P4-FM4: dual 512x288 + 1024x576 pass_mode=1 RTTs keep cockpit 512x288 ID with both views valid");
+
+    std::vector<uint8_t> hud_only;
+    push_rtt_pass(hud_only, 0xF4D0D003ull, 1024u, 576u);
+    (void)render_fm3_stream_rgba(exec, hud_only, 2u, kDim, 7611u);
+    check(exec.last_digital_gauge_rtt_id() == 0xF4D0D003ull,
+          "P4-FM4 NC: 1024x576-only pass_mode=1 stream binds 1024x576 digital gauge RTT ID");
+
+    // Non-16:9 safe-frame projection_mode=1 viewport scaling checks (4K 16:9, 21:9 ultrawide, 16:10, 1:1 RTT).
+    const auto vp4k = carview::ui4_scale_viewport_rect(0, 0, 1280, 720, 1280, 720, 3840, 2160, false);
+    const auto vp21 = carview::ui4_scale_viewport_rect(0, 0, 1280, 720, 1280, 720, 2560, 1080, false);
+    const auto vp16 = carview::ui4_scale_viewport_rect(0, 0, 1280, 720, 1280, 720, 1920, 1200, false);
+    const auto vprtt = carview::ui4_scale_viewport_rect(0, 0, 512, 288, 512, 288, 512, 288, true);
+    check(std::fabs(vp4k[2] - 3840.0f) < 0.5f && std::fabs(vp21[0] - 320.0f) < 0.5f &&
+              std::fabs(vp21[2] - 1920.0f) < 0.5f && std::fabs(vp16[1] - 60.0f) < 0.5f &&
+              std::fabs(vp16[3] - 1080.0f) < 0.5f && std::fabs(vprtt[2] - 512.0f) < 0.5f,
+          "P4-FM4: safe-frame viewport scaling exact across 4K, 21:9 ultrawide, 16:10, and 1:1 RTT");
+  }
 }
 
 }  // namespace ui4_test

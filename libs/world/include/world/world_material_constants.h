@@ -93,6 +93,8 @@ constexpr uint32_t kWmfHiFm4TerrVclrMul =
     1u << 26;  // FM4 SHLDR_BLND_SPEC_3 / TERR_BLND_SPEC_3 / DUALMIX_4: mix(A*c0, B*c2, sp.g) * COLOR0.rgb * c1.z
 constexpr uint32_t kWmfHiFm4ShldrSpec6 =
     1u << 27;  // FM4 SHLDR_BLND_spec_6.fx: base=mix(A,B,sp.g), mix(base*c0, base, Skid_Map) * COLOR0.rgb
+constexpr uint32_t kWmfHiFm4ShldrDeposit5 =
+    1u << 28;  // FM4 SHLDR_BLND_SPEC_DEPOSIT_5 / SHLDR_DIFF_SPEC_DEPOSIT_UV2_5: sigmoid heightMap deposit blend
 
 // Discrete shader effect family ID carried in WorldMaterialConstants::effect_family_id -> WorldMaterialGpu::meta.w.
 enum class WorldEffectFamilyId : uint32_t {

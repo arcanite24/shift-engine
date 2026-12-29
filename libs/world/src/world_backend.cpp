@@ -1259,7 +1259,7 @@ void append_rmb_visual_batches(const fh1::RenderModel& rmb, std::span<const uint
         v.uv0 = use_world_road_uv ? std::array<float, 2>{p[0] * 1.25f, p[2] * 1.25f} : decode_uv(0, int(alb_sl));
         if (use_world_road_uv) {
           const int r_uv1 = resolve_fm3_world_road_uv1_slot(mm.mat_consts, layout.last_texcoord());
-          v.uv1 = decode_uv(r_uv1, int(uv1_sl));
+          v.uv1 = decode_uv(r_uv1, resolve_fm3_world_road_uv1_atlas_slot(mm.mat_consts, int(uv1_sl)));
         } else if (resolved.splat_uv >= 0) {
           const int tc_idx =
               (resolved.splat_uv == 1 && layout.texcoord[1] >= 0 && (!is_road_mat || lightmap_slot != 1)) ? 1 : 0;
@@ -2747,9 +2747,9 @@ bool CircuitTrackBackend::open_from_vfs(const shift::vfs::VirtualFileSystem& vfs
 
       const world_bundle::BundleSource bsrc{bin_zip_.get(), vfs_, track_dir};
       if (is_sky) {
-        append_rmb_visual_batches(rmb, bytes, m, fpvs_version_ == 24u || fpvs_version_ == 27u, manifest_.is_showroom,
-                                  nullptr, &pvs_table_, &fallback_pvs_tex_ids_, zip_tex_map_, bsrc, visual_batches_,
-                                  bounds_, total_visual_tris, /*max_tris=*/0, &lighting_);
+        append_rmb_visual_batches(rmb, bytes, m, default_negate_z, manifest_.is_showroom, nullptr, &pvs_table_,
+                                  &fallback_pvs_tex_ids_, zip_tex_map_, bsrc, visual_batches_, bounds_,
+                                  total_visual_tris, /*max_tris=*/0, &lighting_);
         ++rmb_loaded_;
       } else if (inst_list != nullptr) {
         size_t placed_emitted = 0;
@@ -2810,9 +2810,9 @@ bool CircuitTrackBackend::open_from_vfs(const shift::vfs::VirtualFileSystem& vfs
       }
       if (max_rmb_models > 0 && rmb_loaded_ >= max_rmb_models) break;
     }
+    if (is_fm4) filter_fm4_active_skybox_batches(visual_batches_, lighting_);
   }
-
-  // 7. Compute floor_y_ & showroom spawn (center on real .col stage when present, e.g. FM3 UITrack).
+  // 7. Compute floor_y_ & showroom spawn.
   if (manifest_.is_showroom) {
     if (have_col && collision_.triangle_count() >= 2u) {
       double sum_x = 0.0, sum_z = 0.0;
