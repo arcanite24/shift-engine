@@ -110,6 +110,9 @@ class ShiftFixedFuncUiExecutor {
   void set_asset_codecs(Ui4AssetCodecs codecs);
   void set_queue_lock_hooks(Ui4QueueLockHooks hooks) { queue_hooks_ = hooks; }
   void set_pipeline_cache(VkPipelineCache cache);
+  void set_fm4_alpha_sq(bool enable) { fm4_alpha_sq_ = enable; }
+  bool fm4_alpha_sq() const { return fm4_alpha_sq_; }
+  void set_inline_custom_map_quad(VkImageView view, float x, float y, float w, float h, float alpha = 1.0f);
   void set_custom_callbacks(Ui4FfCustomCallbacks cbs) { custom_cbs_ = std::move(cbs); }
   Ui4VFontGpuCache& vfont_cache() { return vfont_cache_; }
   const Ui4FfExecStats& last_stats() const { return stats_; }
@@ -120,11 +123,7 @@ class ShiftFixedFuncUiExecutor {
   // Registers an external VkImageView (RTT presentation, livery, thumbnail, movie, map) for ShiftUi4TextureRef.
   void register_external_texture(uint64_t stable_id, VkImageView view);
   void unregister_external_texture(uint64_t stable_id);
-
-  // Uploads and registers a raw RGBA8 texture (ShiftUi4TextureRef::kind == 7).
   bool register_raw_rgba_texture(uint64_t stable_id, uint32_t width, uint32_t height, std::span<const uint8_t> rgba);
-
-  // Uploads RGBA8 and binds it as both cached (kind=7) and external (kind=2..6) texture view for Wave P2-3 renderers.
   bool upload_external_rgba(uint64_t stable_id, uint32_t width, uint32_t height, std::span<const uint8_t> rgba,
                             VkImageView* out_view = nullptr);
   bool upload_external_rgba_cmd(VkCommandBuffer cmd, uint64_t stable_id, uint32_t width, uint32_t height,
@@ -133,37 +132,23 @@ class ShiftFixedFuncUiExecutor {
                                         uint32_t dst_x, uint32_t dst_y, uint32_t sub_w, uint32_t sub_h,
                                         std::span<const uint8_t> sub_rgba, VkImageView* out_view = nullptr,
                                         bool is_srgb = false);
-
   void set_active_custom_view(uint8_t kind, VkImageView view);
   void set_persistent_custom_view(uint8_t kind, VkImageView view);
-
-  // Acquires or resizes a pooled offscreen RGBA8 RTT target registered under stable_id (Wave P2-3).
   Ui4RttTarget* acquire_rtt_target(uint64_t stable_id, uint32_t width, uint32_t height, std::string* error = nullptr);
   void begin_rtt_target(VkCommandBuffer cmd, Ui4RttTarget& target, bool clear_color = true);
   void end_rtt_target(VkCommandBuffer cmd, Ui4RttTarget& target);
-
-  // Returns the latest FM3 passMode==1 DigitalGaugeTexture RTT ID rendered in the last executed stream (0 if none).
   uint64_t last_digital_gauge_rtt_id() const { return last_digital_gauge_rtt_id_; }
-  // True when the currently executing stream contains guest-authoritative CMapRenderer MAP_PASS_* records.
   bool stream_has_map_pass() const { return stream_has_map_pass_; }
-
-  // Executes a complete packed ShiftUi4FixedFuncCommandStream onto the target color image (and any offscreen RTTs).
   bool execute_stream(VkCommandBuffer cmd, VkImage main_image, VkImageView main_view, VkFormat main_format,
                       VkImageLayout& main_layout, VkPipelineStageFlags2& last_stage, VkAccessFlags2& last_access,
                       uint32_t target_w, uint32_t target_h, uint64_t frame_index,
                       const ShiftUi4FixedFuncCommandStream& stream, bool default_gamma2, bool default_fm3_snap,
                       std::string* error = nullptr);
-
-  // Returns an offscreen RTT target rendered by BEGIN_PASS/END_PASS with rt_target_id != 0.
   const Ui4RttTarget* find_rtt_target(uint64_t rt_target_id) const;
-  // Reads back an RGBA8 image to host memory.
   bool readback_target_rgba(VkImage src_image, VkImageLayout src_layout, uint32_t width, uint32_t height,
                             std::vector<uint8_t>& out_rgba, std::string* error = nullptr);
-  // Dumps an RGBA8 oracle target to disk (.ppm or raw .rgba).
   bool dump_ui4_oracle_rgba(const std::filesystem::path& path, VkImage src_image, VkImageLayout src_layout,
                             uint32_t width, uint32_t height, std::string* error = nullptr);
-
-  // Renders stream into an RGBA8 oracle target and writes native_ui4_frame_%04u.rgba + stats JSONL.
   bool dump_stream_oracle_frame(const std::filesystem::path& out_dir, uint64_t frame_index,
                                 const ShiftUi4FixedFuncCommandStream& stream, bool default_gamma2,
                                 bool default_fm3_snap, std::string* error = nullptr);
@@ -281,7 +266,12 @@ class ShiftFixedFuncUiExecutor {
                            uint32_t rec_bytes, std::string* error);
   void exec_map_draw(VkCommandBuffer cmd, uint32_t slot, const PassState& ps, const uint8_t* rec, uint32_t rec_bytes);
   void exec_map_pass_end(VkCommandBuffer cmd, PassState& ps, const uint8_t* rec, uint32_t rec_bytes);
-
+  void composite_inline_custom_map(VkCommandBuffer cmd, uint32_t slot, uint32_t ds_idx, VkImage main_image,
+                                   VkImageView main_view, VkFormat main_format, VkImageLayout& main_layout,
+                                   VkPipelineStageFlags2& last_stage, VkAccessFlags2& last_access, uint32_t target_w,
+                                   uint32_t target_h, uint32_t stream_cw, uint32_t stream_ch, const PassState& saved,
+                                   bool default_gamma2, bool default_fm3_snap, bool stream_has_z, bool has_z_en,
+                                   bool has_z_wr, bool preserve_depth, PassState& ps);
   bool initialized_ = false;
   VkDevice device_ = VK_NULL_HANDLE;
   VkPhysicalDevice phys_ = VK_NULL_HANDLE;
@@ -291,7 +281,6 @@ class ShiftFixedFuncUiExecutor {
   std::mutex* queue_mutex_ = nullptr;
   Ui4QueueLockHooks queue_hooks_{};
   const shift::vfs::VirtualFileSystem* vfs_ = nullptr;
-
   VkCommandPool upload_pool_ = VK_NULL_HANDLE;
   VkSampler sampler_linear_ = VK_NULL_HANDLE;
   VkSampler sampler_repeat_ = VK_NULL_HANDLE;
@@ -299,14 +288,13 @@ class ShiftFixedFuncUiExecutor {
   VkDeviceSize ubo_align_ = 256u;
   bool msaa2_supported_ = false;
   bool bc_supported_ = false;
-
+  bool fm4_alpha_sq_ = false;
   VkShaderModule ff_vert_ = VK_NULL_HANDLE;
   VkShaderModule ff_frag_ = VK_NULL_HANDLE;
   VkShaderModule ov_vert_ = VK_NULL_HANDLE;
   VkShaderModule ov_frag_ = VK_NULL_HANDLE;
   VkShaderModule vf_vert_ = VK_NULL_HANDLE;
   VkShaderModule vf_frag_ = VK_NULL_HANDLE;
-
   VkDescriptorSetLayout ff_dsl_ = VK_NULL_HANDLE;
   VkDescriptorSetLayout ov_dsl_ = VK_NULL_HANDLE;
   VkDescriptorSetLayout vf_dsl_ = VK_NULL_HANDLE;
@@ -324,6 +312,9 @@ class ShiftFixedFuncUiExecutor {
   Ui4RttTarget* active_map_rtt_ = nullptr;
   bool active_map_inline_ = false;
   bool stream_has_map_pass_ = false;
+  VkImageView inline_custom_map_view_ = VK_NULL_HANDLE;
+  std::array<float, 4> inline_custom_map_rect_{};
+  float inline_custom_map_alpha_ = 1.0f;
 
   std::array<VkDescriptorPool, kTotalSlots> desc_pools_{};
   std::array<GpuBuf, kTotalSlots> vbs_{};

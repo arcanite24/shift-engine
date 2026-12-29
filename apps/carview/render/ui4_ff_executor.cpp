@@ -240,25 +240,20 @@ void ShiftFixedFuncUiExecutor::set_vfs(const shift::vfs::VirtualFileSystem* vfs)
   }
   vfont_cache_.set_vfs(vfs);
 }
-
 void ShiftFixedFuncUiExecutor::set_asset_codecs(Ui4AssetCodecs codecs) {
   asset_codecs_ = codecs;
   ui4_ff_exec_cache::clear_raw_xds(this), ui4_ff_exec_cache::clear_text_meshes(this);
   vfont_cache_.set_codecs(std::move(codecs));
 }
-
 void ShiftFixedFuncUiExecutor::set_pipeline_cache(VkPipelineCache cache) {
   ui4_ff_exec_cache::set_pipeline_cache(this, cache);
 }
-
 void ShiftFixedFuncUiExecutor::register_external_texture(uint64_t stable_id, VkImageView view) {
   if (stable_id != 0u && view) external_textures_[stable_id] = view;
 }
-
 void ShiftFixedFuncUiExecutor::unregister_external_texture(uint64_t stable_id) {
   external_textures_.erase(stable_id);
 }
-
 bool ShiftFixedFuncUiExecutor::register_raw_rgba_texture(uint64_t stable_id, uint32_t width, uint32_t height,
                                                          std::span<const uint8_t> rgba) {
   if (!initialized_ || stable_id == 0u) return false;
@@ -270,7 +265,6 @@ bool ShiftFixedFuncUiExecutor::register_raw_rgba_texture(uint64_t stable_id, uin
   cached_textures_[stable_id] = tex;
   return true;
 }
-
 bool ShiftFixedFuncUiExecutor::upload_external_rgba(uint64_t stable_id, uint32_t width, uint32_t height,
                                                     std::span<const uint8_t> rgba, VkImageView* out_view) {
   if (!register_raw_rgba_texture(stable_id, width, height, rgba)) return false;
@@ -279,11 +273,9 @@ bool ShiftFixedFuncUiExecutor::upload_external_rgba(uint64_t stable_id, uint32_t
   if (out_view) *out_view = view;
   return true;
 }
-
 void ShiftFixedFuncUiExecutor::set_active_custom_view(uint8_t kind, VkImageView view) {
   if (kind < active_custom_views_.size()) active_custom_views_[kind] = view;
 }
-
 void ShiftFixedFuncUiExecutor::set_persistent_custom_view(uint8_t kind, VkImageView view) {
   if (kind < persistent_custom_views_.size()) persistent_custom_views_[kind] = view;
 }
@@ -580,7 +572,15 @@ bool ShiftFixedFuncUiExecutor::execute_stream_slot(VkCommandBuffer cmd, uint32_t
       exec_draw_text(cmd, slot, ps, rec, hdr.total_bytes);
     } else if (hdr.opcode == SHIFT_UI4_CMD_CUSTOM_MAP || hdr.opcode == SHIFT_UI4_CMD_CUSTOM_MOVIE ||
                hdr.opcode == SHIFT_UI4_CMD_CUSTOM_PRESENT) {
+      const PassState saved_pre = ps;
+      inline_custom_map_view_ = VK_NULL_HANDLE;
       exec_custom_cmd(cmd, ps, stream_cw, stream_ch, hdr.opcode, rec, hdr.total_bytes, error);
+      if (hdr.opcode == SHIFT_UI4_CMD_CUSTOM_MAP && inline_custom_map_view_ && !saved_pre.is_rtt) {
+        composite_inline_custom_map(cmd, slot, ds_idx, main_image, main_view, main_format, main_layout, last_stage,
+                                    last_access, target_w, target_h, stream_cw, stream_ch, saved_pre, default_gamma2,
+                                    default_fm3_snap, stream_has_z, has_z_en, has_z_wr, main_pass_opened, ps);
+        main_pass_opened = true;
+      }
     } else if (hdr.opcode == SHIFT_UI4_CMD_UPLOAD_RGBA_TEX) {
       if (!ui4_ff_exec_cache::is_preuploaded_upload(this, ci)) {
         exec_upload_rgba_cmd(cmd, ds_idx, main_image, main_view, main_format, main_layout, last_stage, last_access,

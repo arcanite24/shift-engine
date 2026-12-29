@@ -76,6 +76,10 @@ class ForzaTechHud {
                               std::span<const std::array<double, 2>> gps_route = {},
                               std::span<const carview::MinimapEllipse> ellipses = {}, bool in_race = false) const;
 
+  // Rasterizes FM4's car-centered heading-up transparent circuit minimap for inline CUIMinimapRenderer CUSTOM_MAP.
+  bool render_fm4_inline_minimap_rgba(double focus_x, double focus_z, float heading_rad, uint32_t w, uint32_t h,
+                                      std::vector<uint8_t>& out_rgba, std::span<const CustomMapBlip> blips = {}) const;
+
  private:
   struct MinimapJob {
     double x = 0.0;

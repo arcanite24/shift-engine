@@ -251,6 +251,29 @@ void test_retail_fm4_947_hud_if_present() {
         "W5-HUD: EndConditionBlock PROGRESS/LAPS and ScoringBlock current/race labels placed strictly left of values");
 }
 
+void test_fm4_inline_minimap_rasterizer_and_nc() {
+  std::vector<race::AiLinePoint> route{
+      {0.0f, 0.0f, -60.0f}, {0.0f, 0.0f, 80.0f}, {90.0f, 0.0f, 80.0f}, {90.0f, 0.0f, -60.0f}};
+  std::vector<shift::forzatech_render::CustomMapBlip> blips;
+  blips.push_back({0.0, 40.0, 0u, 2u, 0u, 0u, 0u});
+  std::vector<uint8_t> rgba;
+  const bool ok =
+      shift::forzatech_render::raster_fm4_inline_minimap_rgba(0.0, 0.0, 0.0f, 193u, 186u, route, blips, rgba);
+  check(ok && rgba.size() == size_t(193u) * 186u * 4u, "P4.2-G2: raster_fm4_inline_minimap_rgba fills 193x186 RGBA8");
+  const size_t corner = 0u;
+  const size_t chevron = (size_t(124u) * 193u + 96u) * 4u;
+  size_t spline_px = 0u;
+  for (size_t i = 0; i + 3u < rgba.size(); i += 4u) {
+    if (rgba[i + 3u] > 100u && rgba[i] >= 160u && rgba[i + 1u] >= 160u && rgba[i + 2u] >= 160u) ++spline_px;
+  }
+  check(rgba[corner + 3u] == 0u && spline_px > 400u && rgba[chevron] > 200u && rgba[chevron + 1u] > 150u &&
+            rgba[chevron + 2u] < 80u && rgba[chevron + 3u] > 200u,
+        "P4.2-G2: FM4 inline minimap has transparent background, silver track spline, and gold player chevron");
+  std::vector<uint8_t> empty_out;
+  check(!shift::forzatech_render::raster_fm4_inline_minimap_rgba(0.0, 0.0, 0.0f, 193u, 186u, {}, {}, empty_out),
+        "NC-P4.2-G2: empty circuit route returns false without fabricating opaque box");
+}
+
 }  // namespace
 
 int main() {
@@ -259,6 +282,7 @@ int main() {
   test_zero_lap_guard_and_challenge_formatting();
   test_composite_policy_and_hud_cache_sensitivity();
   test_retail_fm4_947_hud_if_present();
+  test_fm4_inline_minimap_rasterizer_and_nc();
   if (g_failures == 0) {
     std::printf("fm4_hud_m6_engine_tests: ALL PASSED\n");
     return 0;

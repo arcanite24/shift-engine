@@ -3,9 +3,11 @@
 #pragma once
 
 #include <cstdint>
+#include <span>
 #include <string>
 #include <vector>
 
+#include "forzatech_custom_map.h"
 #include "forzatech_hud_retail.h"
 #include "race/owt.h"
 #include "shift/forzatech_render_api.h"
@@ -48,5 +50,11 @@ bool draw_fm4_retail_hud(RetailHudAssetHost& retail, carview::ui::List& list, co
 // Headless fallback driving HUD used only when Media/UI.zip is absent in synthetic unit tests.
 void draw_fm4_driving_hud(carview::ui::List& list, const ShiftDrivingHudState& hud, const ShiftCircuitHudExt* ext,
                           const std::vector<race::AiLinePoint>& circuit_route, float w, float h, float s);
+
+// Rasterizes FM4's retail car-centered heading-up circuit minimap spline + AI dots + gold player chevron
+// onto a transparent RGBA8 surface (193x186 default) for inline CUIMinimapRenderer CUSTOM_MAP compositing.
+bool raster_fm4_inline_minimap_rgba(double focus_x, double focus_z, float heading_rad, uint32_t w, uint32_t h,
+                                    std::span<const race::AiLinePoint> circuit_route,
+                                    std::span<const CustomMapBlip> blips, std::vector<uint8_t>& out_rgba);
 
 }  // namespace shift::forzatech_render

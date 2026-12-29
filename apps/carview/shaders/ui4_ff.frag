@@ -136,8 +136,10 @@ void main() {
 
   vec3 lit = cur_rgb + v_color1;
   if (u.flags_vec.z > 0.5) {
-    // FH1/FH2 exact PS gamma-2.0 encode: sqrt(abs(cur_rgb + iColor1.rgb)).
-    out_color = vec4(sqrt(abs(lit)), cur_a);
+    // FH1/FH2 exact PS gamma-2.0 encode: sqrt(abs(cur_rgb + iColor1.rgb));
+    // FM4 RenderScene p0/p1 also squares alpha: oC0.w = r1.w * r1.w (flags_vec.z == 2.0).
+    float out_a = (u.flags_vec.z > 1.5) ? (cur_a * cur_a) : cur_a;
+    out_color = vec4(sqrt(abs(lit)), out_a);
   } else {
     // FM3 exact PS: linear/gamma-space passthrough (no sqrt).
     out_color = vec4(lit, cur_a);

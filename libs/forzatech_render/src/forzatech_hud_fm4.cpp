@@ -638,4 +638,101 @@ std::unique_ptr<IForzaTechHudBackend> create_fm4_hud_backend() {
   return std::make_unique<Fm4HudBackend>();
 }
 
+namespace {
+
+void fm4_map_blend_px(std::vector<uint8_t>& rgba, uint32_t w, uint32_t h, int x, int y, uint8_t r, uint8_t g, uint8_t b,
+                      float a) {
+  if (x < 0 || y < 0 || uint32_t(x) >= w || uint32_t(y) >= h || a <= 0.002f) return;
+  uint8_t* p = &rgba[(size_t(y) * size_t(w) + size_t(x)) * 4u];
+  const float sa = std::clamp(a, 0.0f, 1.0f), da = float(p[3]) * (1.0f / 255.0f);
+  const float oa = sa + da * (1.0f - sa);
+  if (oa <= 1e-4f) return;
+  const float inv = 1.0f / oa, m = da * (1.0f - sa);
+  p[0] = uint8_t(std::clamp((float(r) * sa + float(p[0]) * m) * inv, 0.0f, 255.0f));
+  p[1] = uint8_t(std::clamp((float(g) * sa + float(p[1]) * m) * inv, 0.0f, 255.0f));
+  p[2] = uint8_t(std::clamp((float(b) * sa + float(p[2]) * m) * inv, 0.0f, 255.0f));
+  p[3] = uint8_t(std::clamp(oa * 255.0f + 0.5f, 0.0f, 255.0f));
+}
+
+float fm4_map_edge_fade(float px, float py, float fw, float fh) {
+  const float fx = std::min(px / (fw * 0.16f), (fw - 1.0f - px) / (fw * 0.16f));
+  const float fy = std::min(py / (fh * 0.16f), (fh - 1.0f - py) / (fh * 0.16f));
+  return std::clamp(std::min(fx, fy), 0.0f, 1.0f);
+}
+
+void fm4_map_draw_seg(std::vector<uint8_t>& rgba, uint32_t w, uint32_t h, float x0, float y0, float x1, float y1,
+                      float hw, uint8_t r, uint8_t g, uint8_t b, float base_a) {
+  const float fw = float(w), fh = float(h), pad = hw + 2.0f;
+  const int min_x = std::max(0, int(std::floor(std::min(x0, x1) - pad)));
+  const int max_x = std::min(int(w) - 1, int(std::ceil(std::max(x0, x1) + pad)));
+  const int min_y = std::max(0, int(std::floor(std::min(y0, y1) - pad)));
+  const int max_y = std::min(int(h) - 1, int(std::ceil(std::max(y0, y1) + pad)));
+  const float vx = x1 - x0, vy = y1 - y0, l2 = vx * vx + vy * vy;
+  for (int y = min_y; y <= max_y; ++y) {
+    for (int x = min_x; x <= max_x; ++x) {
+      const float px = float(x) + 0.5f, py = float(y) + 0.5f;
+      const float t = (l2 > 1e-5f) ? std::clamp(((px - x0) * vx + (py - y0) * vy) / l2, 0.0f, 1.0f) : 0.0f;
+      const float cov = std::clamp(hw + 0.75f - std::hypot(px - (x0 + vx * t), py - (y0 + vy * t)), 0.0f, 1.0f);
+      if (cov > 0.0f) fm4_map_blend_px(rgba, w, h, x, y, r, g, b, cov * base_a * fm4_map_edge_fade(px, py, fw, fh));
+    }
+  }
+}
+
+}  // namespace
+
+bool raster_fm4_inline_minimap_rgba(double focus_x, double focus_z, float heading_rad, uint32_t w, uint32_t h,
+                                    std::span<const race::AiLinePoint> circuit_route,
+                                    std::span<const CustomMapBlip> blips, std::vector<uint8_t>& out_rgba) {
+  if (w < 16u || h < 16u || w > 1024u || h > 1024u || circuit_route.size() < 2u) return false;
+  out_rgba.assign(size_t(w) * size_t(h) * 4u, 0u);
+  const float fw = float(w), fh = float(h), cx = fw * 0.5f, cy = fh * (2.0f / 3.0f);
+  const double sh = std::sin(double(heading_rad)), ch = std::cos(double(heading_rad)), ppm = double(fh) / 380.0;
+  auto proj = [&](double wx, double wz) -> std::array<float, 2> {
+    const double dx = wx - focus_x, dz = wz - focus_z;
+    return {cx + float((dx * ch - dz * sh) * ppm), cy - float((dx * sh + dz * ch) * ppm)};
+  };
+  const size_t n = circuit_route.size(), step = std::max<size_t>(1u, n / 360u);
+  const bool closed = std::hypot(circuit_route.front().x - circuit_route.back().x,
+                                 circuit_route.front().z - circuit_route.back().z) < 60.0f;
+  std::vector<std::array<float, 2>> pts;
+  pts.reserve((n / step) + 2u);
+  for (size_t i = 0; i < n; i += step) pts.push_back(proj(double(circuit_route[i].x), double(circuit_route[i].z)));
+  if (closed && pts.size() >= 2u) pts.push_back(pts.front());
+  for (int pass = 0; pass < 2; ++pass) {
+    const float hw = (pass == 0) ? 3.2f : 2.1f, ba = (pass == 0) ? 0.72f : 0.92f;
+    const uint8_t cr = (pass == 0) ? 28u : 204u, cg = (pass == 0) ? 30u : 204u, cb = (pass == 0) ? 34u : 204u;
+    for (size_t i = 1u; i < pts.size(); ++i)
+      fm4_map_draw_seg(out_rgba, w, h, pts[i - 1u][0], pts[i - 1u][1], pts[i][0], pts[i][1], hw, cr, cg, cb, ba);
+  }
+  for (const auto& bl : blips) {
+    const auto bp = proj(bl.x, bl.z);
+    const float ef = fm4_map_edge_fade(bp[0], bp[1], fw, fh);
+    if (ef <= 0.01f) continue;
+    const bool ldr = (bl.kind == 2u);
+    const uint8_t br = ldr ? 255u : 220u, bg = ldr ? 214u : 224u, bb = ldr ? 48u : 230u;
+    for (int y = std::max(0, int(bp[1]) - 4); y <= std::min(int(h) - 1, int(bp[1]) + 4); ++y) {
+      for (int x = std::max(0, int(bp[0]) - 4); x <= std::min(int(w) - 1, int(bp[0]) + 4); ++x) {
+        const float d = std::hypot(float(x) + 0.5f - bp[0], float(y) + 0.5f - bp[1]);
+        if (d < 3.8f) fm4_map_blend_px(out_rgba, w, h, x, y, 22u, 24u, 28u, std::clamp(3.8f - d, 0.0f, 1.0f) * ef);
+        if (d < 2.8f) fm4_map_blend_px(out_rgba, w, h, x, y, br, bg, bb, std::clamp(2.8f - d, 0.0f, 1.0f) * ef);
+      }
+    }
+  }
+  // Gold player chevron centered at (cx, cy) facing UP (matching measured Xenos 18x17 px chevron).
+  const float ax0 = cx, ay0 = cy - 8.5f, ax1 = cx - 7.5f, ay1 = cy + 6.5f, ax2 = cx + 7.5f, ay2 = cy + 6.5f;
+  auto c2 = [](float px, float py, float qx, float qy, float rx, float ry) {
+    return (qx - px) * (ry - py) - (qy - py) * (rx - px);
+  };
+  for (int y = std::max(0, int(ay0) - 2); y <= std::min(int(h) - 1, int(ay1) + 2); ++y) {
+    for (int x = std::max(0, int(ax1) - 2); x <= std::min(int(w) - 1, int(ax2) + 2); ++x) {
+      const float px = float(x) + 0.5f, py = float(y) + 0.5f;
+      if (c2(ax0, ay0, ax1, ay1, px, py) <= 0.0f && c2(ax1, ay1, ax2, ay2, px, py) <= 0.0f &&
+          c2(ax2, ay2, ax0, ay0, px, py) <= 0.0f && !(py > cy + 3.5f && std::fabs(px - cx) < 2.5f)) {
+        fm4_map_blend_px(out_rgba, w, h, x, y, 240u, 196u, 42u, 1.0f);
+      }
+    }
+  }
+  return true;
+}
+
 }  // namespace shift::forzatech_render

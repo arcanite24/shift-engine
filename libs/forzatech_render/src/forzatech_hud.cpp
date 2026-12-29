@@ -1,5 +1,6 @@
 // Native multi-title driving HUD host & async minimap rasterizer (100% VFS, pluggable title backends).
 #include "forzatech_hud.h"
+#include "forzatech_hud_fm4.h"
 
 #include <algorithm>
 #include <cmath>
@@ -570,6 +571,12 @@ bool ForzaTechHud::render_custom_map_rgba(double focus_x, double focus_z, float 
   (void)render_custom_map_sprites_rgba(out_rgba, dim, proj, custom_map_atlas_, blips, draw_player_arrow, map_title,
                                        large_ptr);
   return true;
+}
+
+bool ForzaTechHud::render_fm4_inline_minimap_rgba(double focus_x, double focus_z, float heading_rad, uint32_t w,
+                                                  uint32_t h, std::vector<uint8_t>& out_rgba,
+                                                  std::span<const CustomMapBlip> blips) const {
+  return raster_fm4_inline_minimap_rgba(focus_x, focus_z, heading_rad, w, h, cached_race_route_, blips, out_rgba);
 }
 
 }  // namespace shift::forzatech_render

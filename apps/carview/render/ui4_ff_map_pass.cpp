@@ -362,4 +362,104 @@ void ShiftFixedFuncUiExecutor::exec_map_pass_end(VkCommandBuffer cmd, PassState&
   active_map_rtt_id_ = 0u;
 }
 
+void ShiftFixedFuncUiExecutor::set_inline_custom_map_quad(VkImageView view, float x, float y, float w, float h,
+                                                          float alpha) {
+  inline_custom_map_view_ = view;
+  inline_custom_map_rect_ = {x, y, w, h};
+  inline_custom_map_alpha_ = std::clamp(std::isfinite(alpha) ? alpha : 1.0f, 0.0f, 1.0f);
+}
+
+void ShiftFixedFuncUiExecutor::composite_inline_custom_map(
+    VkCommandBuffer cmd, uint32_t slot, uint32_t ds_idx, VkImage main_image, VkImageView main_view,
+    VkFormat main_format, VkImageLayout& main_layout, VkPipelineStageFlags2& last_stage, VkAccessFlags2& last_access,
+    uint32_t target_w, uint32_t target_h, uint32_t stream_cw, uint32_t stream_ch, const PassState& saved,
+    bool default_gamma2, bool default_fm3_snap, bool stream_has_z, bool has_z_en, bool has_z_wr, bool preserve_depth,
+    PassState& ps) {
+  const VkImageView view = inline_custom_map_view_;
+  const auto rect = inline_custom_map_rect_;
+  const float alpha = inline_custom_map_alpha_;
+  inline_custom_map_view_ = VK_NULL_HANDLE;
+  if (!view || rect[2] <= 0.5f || rect[3] <= 0.5f) return;
+
+  const uint32_t cw = saved.canvas_w ? saved.canvas_w : (stream_cw ? stream_cw : target_w);
+  const uint32_t ch = saved.canvas_h ? saved.canvas_h : (stream_ch ? stream_ch : target_h);
+  const bool g2 = saved.active ? saved.gamma2_encode : default_gamma2;
+  const bool snap = saved.active ? saved.fm3_pixel_snap : default_fm3_snap;
+  const bool revz = saved.active ? saved.fm3_revz : (default_fm3_snap && stream_has_z);
+  const uint8_t proj_m = saved.active ? saved.projection_mode : 0u;
+  if (!ps.active) {
+    begin_main_pass(cmd, ds_idx, main_image, main_view, main_format, main_layout, last_stage, last_access, target_w,
+                    target_h, cw, ch, 0u, 0u, proj_m, g2, snap, revz, has_z_en, has_z_wr, preserve_depth, ps);
+  }
+  if (!ps.active) return;
+
+  struct InlineOvVert {
+    float pos[3];
+    float color[4];
+    float uv[2];
+  };
+  struct alignas(16) InlineOvUbo {
+    float transform[16];
+    float uv_scale_offset[4];
+    float diffuse_color[4];
+    float ambient_color[4];
+    float weights[4];
+    float global_params[4];
+  };
+
+  const float fcw = float(std::max(1u, ps.canvas_w ? ps.canvas_w : ps.width));
+  const float fch = float(std::max(1u, ps.canvas_h ? ps.canvas_h : ps.height));
+  const float x0 = 2.0f * (rect[0] / fcw) - 1.0f;
+  const float x1 = 2.0f * ((rect[0] + rect[2]) / fcw) - 1.0f;
+  const float y_top = 1.0f - 2.0f * (rect[1] / fch);
+  const float y_bot = 1.0f - 2.0f * ((rect[1] + rect[3]) / fch);
+  const InlineOvVert verts[6] = {
+      {{x0, y_top, 0.0f}, {1.0f, 1.0f, 1.0f, 1.0f}, {0.0f, 0.0f}},
+      {{x1, y_top, 0.0f}, {1.0f, 1.0f, 1.0f, 1.0f}, {1.0f, 0.0f}},
+      {{x1, y_bot, 0.0f}, {1.0f, 1.0f, 1.0f, 1.0f}, {1.0f, 1.0f}},
+      {{x0, y_top, 0.0f}, {1.0f, 1.0f, 1.0f, 1.0f}, {0.0f, 0.0f}},
+      {{x1, y_bot, 0.0f}, {1.0f, 1.0f, 1.0f, 1.0f}, {1.0f, 1.0f}},
+      {{x0, y_bot, 0.0f}, {1.0f, 1.0f, 1.0f, 1.0f}, {0.0f, 1.0f}},
+  };
+  InlineOvUbo ub{};
+  ub.transform[0] = ub.transform[5] = ub.transform[10] = ub.transform[15] = 1.0f;
+  ub.uv_scale_offset[0] = ub.uv_scale_offset[1] = 1.0f;
+  ub.weights[1] = 1.0f;
+  ub.global_params[0] = alpha;
+  ub.global_params[1] = 1.0f;
+
+  size_t vb_off = 0u, ubo_off = 0u;
+  if (!ensure_buf_space(slot, vbs_[slot], sizeof(verts), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, 16u, vb_off) ||
+      !ensure_buf_space(slot, ubos_[slot], sizeof(ub), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, ubo_align_, ubo_off)) {
+    return;
+  }
+  std::memcpy(static_cast<uint8_t*>(vbs_[slot].mapped) + vb_off, verts, sizeof(verts));
+  std::memcpy(static_cast<uint8_t*>(ubos_[slot].mapped) + ubo_off, &ub, sizeof(ub));
+
+  Ui4FfPipelineKey pk{};
+  pk.kind = 1u;
+  pk.color_format = ps.color_format;
+  pk.ds_format = ps.ds_format;
+  pk.has_depth_att = ps.is_rtt ? 0u : 1u;
+  pk.sample_count = (ps.sample_count == 2u) ? 2u : 1u;
+  pk.blend_enable = 1u;
+  pk.src_blend = 6u;
+  pk.dst_blend = 7u;
+  pk.blend_op = 1u;
+  pk.cull_mode = 1u;
+  pk.topology = SHIFT_UI4_PRIM_TRIANGLELIST;
+  VkPipeline pipe = get_or_create_pipeline(pk);
+  VkDescriptorSet dset = alloc_overlay_desc_set(slot, ubos_[slot].buffer, ubo_off, sizeof(ub), view);
+  if (!pipe || !dset) return;
+
+  ShiftUi4RenderState rs{};
+  if (!apply_dynamic_viewport_scissor(cmd, rs, ps)) return;
+  vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+  const uint32_t dyn_off = static_cast<uint32_t>(ubo_off);
+  vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, ov_layout_, 0u, 1u, &dset, 1u, &dyn_off);
+  const VkDeviceSize vbo = vb_off;
+  vkCmdBindVertexBuffers(cmd, 0u, 1u, &vbs_[slot].buffer, &vbo);
+  vkCmdDraw(cmd, 6u, 1u, 0u, 0u);
+}
+
 }  // namespace carview

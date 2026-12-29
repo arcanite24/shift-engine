@@ -113,8 +113,8 @@ void ForzaTechUi4CustomBridge::set_frame_context(std::array<float, 3> world_pos,
 
 void ForzaTechUi4CustomBridge::prewarm_map(carview::ShiftFixedFuncUiExecutor& exec, uint32_t canvas_w,
                                            uint32_t canvas_h) {
-  // Single-shot cold-start prewarm only: once a map view is cached for this executor, never thrash
-  // cached_map_rtt_id_ against the live stream's ext->rtt_stable_id on subsequent frames.
+  // Single-shot cold-start prewarm only (FH1/FH2 RTT path; FM4 composites CUSTOM_MAP inline).
+  if (exec.fm4_alpha_sq()) return;
   if (cached_map_exec_ == &exec && cached_map_view_ != VK_NULL_HANDLE) return;
   if (!hud_ || !hud_->has_roads()) return;
   if (std::fabs(world_pos_[0]) <= 1e-3f && std::fabs(world_pos_[2]) <= 1e-3f) return;
@@ -201,8 +201,16 @@ void ForzaTechUi4CustomBridge::handle_map(carview::ShiftFixedFuncUiExecutor& exe
   const float raw_w = (ext && ext->viewport[2] > 1.0f) ? ext->viewport[2] : cm.viewport[2];
   const float raw_h = (ext && ext->viewport[3] > 1.0f) ? ext->viewport[3] : cm.viewport[3];
   const bool snap_edram = (!ext || ext->use_material_vp != 0u);
+  const bool is_fm4_inline = exec.fm4_alpha_sq() && ext && ext->use_material_vp == 0u;
   const uint32_t dim = snap_edram ? snap_ui4_map_vp_dim(std::min(raw_w, raw_h), 256u)
                                   : std::clamp(uint32_t(std::max(raw_w, raw_h)), 64u, 512u);
+  const uint32_t fm4_w =
+      (std::isfinite(raw_w) && raw_w >= 16.0f && raw_w <= 512.0f) ? uint32_t(std::lround(raw_w)) : 193u;
+  const uint32_t fm4_h =
+      (std::isfinite(raw_h) && raw_h >= 16.0f && raw_h <= 512.0f) ? uint32_t(std::lround(raw_h)) : 186u;
+  const float fm4_x = (std::isfinite(raw_x) && raw_x > 1.0f) ? raw_x : 65.0f;
+  const float fm4_y = (std::isfinite(raw_y) && raw_y > 1.0f) ? raw_y : 500.0f;
+  const float fm4_alpha = (std::isfinite(cm.alpha) && cm.alpha > 0.01f) ? std::clamp(cm.alpha, 0.0f, 1.0f) : 1.0f;
   const auto focus_xz = resolve_ui4_map_focus_xz(raw_w, world_pos_, ext ? ext->focus_xyz : nullptr);
   const double fx = focus_xz[0];
   const double fz = focus_xz[1];
@@ -214,9 +222,10 @@ void ForzaTechUi4CustomBridge::handle_map(carview::ShiftFixedFuncUiExecutor& exe
   // of a full canvas RTT (1280x720), and HUD DRAW_FF_MESH samples [0..dim/canvas_w, 0..dim/canvas_h] via uv_transform.
   const uint32_t canvas_w = (target_w >= dim && target_w <= 2048u) ? target_w : 1280u;
   const uint32_t canvas_h = (target_h >= dim && target_h <= 2048u) ? target_h : 720u;
-  const bool embed_in_canvas = snap_edram && (dim < canvas_w || dim < canvas_h);
-  const uint32_t upload_w = embed_in_canvas ? canvas_w : dim;
-  const uint32_t upload_h = embed_in_canvas ? canvas_h : dim;
+  const bool embed_in_canvas = !is_fm4_inline && snap_edram && (dim < canvas_w || dim < canvas_h);
+  const uint32_t upload_w = is_fm4_inline ? fm4_w : (embed_in_canvas ? canvas_w : dim);
+  const uint32_t upload_h = is_fm4_inline ? fm4_h : (embed_in_canvas ? canvas_h : dim);
+  const uint32_t cache_dim = is_fm4_inline ? fm4_w : dim;
   const uint32_t vx = (std::isfinite(raw_x) && raw_x >= 0.0f) ? uint32_t(raw_x) : 0u;
   const uint32_t vy = (std::isfinite(raw_y) && raw_y >= 0.0f) ? uint32_t(raw_y) : 0u;
 
@@ -230,9 +239,10 @@ void ForzaTechUi4CustomBridge::handle_map(carview::ShiftFixedFuncUiExecutor& exe
   const uint64_t content_sig = collect_hud_map_inputs(hud_state_, in_race, blips, gps_route, ellipses);
 
 #ifdef __ANDROID__
-  const bool cadence_hit = (raw_w < 640.0f && cached_map_exec_ == &exec && cached_map_view_ != VK_NULL_HANDLE &&
-                            cached_map_rtt_id_ == rtt_id && cached_map_dim_ == dim && cached_map_cw_ == upload_w &&
-                            cached_map_ch_ == upload_h && cached_map_in_race_ == in_race && cached_map_age_s_ < 0.033f);
+  const bool cadence_hit =
+      (raw_w < 640.0f && cached_map_exec_ == &exec && cached_map_view_ != VK_NULL_HANDLE &&
+       cached_map_rtt_id_ == rtt_id && cached_map_dim_ == cache_dim && cached_map_cw_ == upload_w &&
+       cached_map_ch_ == upload_h && cached_map_in_race_ == in_race && cached_map_age_s_ < 0.033f);
   const double pos_eps = (raw_w < 640.0f) ? 1.2 : 0.25;
   const float hdg_eps = (raw_w < 640.0f) ? 0.015f : 0.005f;
 #else
@@ -242,22 +252,26 @@ void ForzaTechUi4CustomBridge::handle_map(carview::ShiftFixedFuncUiExecutor& exe
 #endif
   const bool cache_hit =
       cadence_hit || (cached_map_exec_ == &exec && cached_map_view_ != VK_NULL_HANDLE && cached_map_rtt_id_ == rtt_id &&
-                      cached_map_dim_ == dim && cached_map_cw_ == upload_w && cached_map_ch_ == upload_h &&
+                      cached_map_dim_ == cache_dim && cached_map_cw_ == upload_w && cached_map_ch_ == upload_h &&
                       cached_map_sig_ == content_sig && std::fabs(fx - cached_map_x_) < pos_eps &&
                       std::fabs(fz - cached_map_z_) < pos_eps && std::fabs(hdg - cached_map_hdg_) < hdg_eps);
   if (cache_hit) {
     exec.set_active_custom_view(6u, cached_map_view_);
     exec.set_persistent_custom_view(6u, cached_map_view_);
+    if (is_fm4_inline)
+      exec.set_inline_custom_map_quad(cached_map_view_, fm4_x, fm4_y, float(fm4_w), float(fm4_h), fm4_alpha);
     ++map_renders_;
     return;
   }
 
   bool rendered = false;
   if (hud_) {
-    rendered =
-        hud_->render_custom_map_rgba(fx, fz, hdg, range_m, dim, map_rgba_scratch_, blips, gps_route, ellipses, in_race);
+    rendered = is_fm4_inline ? hud_->render_fm4_inline_minimap_rgba(fx, fz, hdg, fm4_w, fm4_h, map_rgba_scratch_, blips)
+                             : hud_->render_custom_map_rgba(fx, fz, hdg, range_m, dim, map_rgba_scratch_, blips,
+                                                            gps_route, ellipses, in_race);
   }
   if (!rendered) {
+    if (is_fm4_inline) return;
     // Clean visible dark-slate fallback when nav roads are not loaded in synthetic unit-test fixtures.
     map_rgba_scratch_.assign(size_t(dim) * size_t(dim) * 4u, 0u);
     for (size_t i = 0; i < size_t(dim) * size_t(dim); ++i) {
@@ -277,13 +291,14 @@ void ForzaTechUi4CustomBridge::handle_map(carview::ShiftFixedFuncUiExecutor& exe
   if (uploaded && view) {
     exec.set_active_custom_view(6u, view);
     exec.set_persistent_custom_view(6u, view);
+    if (is_fm4_inline) exec.set_inline_custom_map_quad(view, fm4_x, fm4_y, float(fm4_w), float(fm4_h), fm4_alpha);
     cached_map_exec_ = &exec;
     cached_map_view_ = view;
     cached_map_rtt_id_ = rtt_id;
     cached_map_x_ = fx;
     cached_map_z_ = fz;
     cached_map_hdg_ = hdg;
-    cached_map_dim_ = dim;
+    cached_map_dim_ = cache_dim;
     cached_map_cw_ = upload_w;
     cached_map_ch_ = upload_h;
     cached_map_sig_ = content_sig;

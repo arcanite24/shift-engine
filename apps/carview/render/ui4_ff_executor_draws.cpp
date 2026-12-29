@@ -102,7 +102,7 @@ ShiftUi4RenderState normalize_fm3_revz_state(ShiftUi4RenderState rs, bool fm3_re
 }
 
 void fill_ff_ubo_base(const ShiftUi4CmdDrawFfMesh& d, const ShiftUi4FixedFuncLight* lights_ptr, uint32_t nl,
-                      uint32_t pass_w, uint32_t pass_h, bool gamma2, bool fm3_snap, bool fm3_revz,
+                      uint32_t pass_w, uint32_t pass_h, bool gamma2, bool fm3_snap, bool fm3_revz, bool fm4_alpha_sq,
                       Ui4FfUniformBlock& ub) {
   std::memcpy(ub.world, d.world, sizeof(ub.world));
   const float vp_w = (d.rs.viewport[2] > 0.5f) ? d.rs.viewport[2] : float(pass_w);
@@ -132,7 +132,7 @@ void fill_ff_ubo_base(const ShiftUi4CmdDrawFfMesh& d, const ShiftUi4FixedFuncLig
   ub.mat_params[3] = mat.blur_step[1];
   ub.flags_vec[0] = float(nl);
   ub.flags_vec[1] = mat.specular_enabled ? 1.0f : 0.0f;
-  ub.flags_vec[2] = gamma2 ? 1.0f : 0.0f;
+  ub.flags_vec[2] = gamma2 ? (fm4_alpha_sq ? 2.0f : 1.0f) : 0.0f;
   ub.flags_vec[3] = fm3_revz ? 2.0f : (fm3_snap ? 1.0f : 0.0f);
   ub.alpha_test_vec[0] = d.rs.alpha_test_enable ? 1.0f : 0.0f;
   // When alpha_test_enable==1 and alpha_func==0 (unset by host, alpha_ref>0), default to GREATER (5) per #478.
@@ -228,7 +228,7 @@ void ShiftFixedFuncUiExecutor::exec_draw_ff_mesh(VkCommandBuffer cmd, uint32_t s
   const uint32_t ref_w = ps.canvas_w ? ps.canvas_w : ps.width;
   const uint32_t ref_h = ps.canvas_h ? ps.canvas_h : ps.height;
   const bool fm3_revz = fm3_snap && ps.fm3_revz && !ps.is_rtt;
-  fill_ff_ubo_base(p.d, p.lights, p.nl, ref_w, ref_h, gamma2, fm3_snap, fm3_revz, ub);
+  fill_ff_ubo_base(p.d, p.lights, p.nl, ref_w, ref_h, gamma2, fm3_snap, fm3_revz, fm4_alpha_sq_, ub);
   std::array<VkImageView, 3> views{white_tex_.view, white_tex_.view, white_tex_.view};
   std::array<bool, 3> repeat{false, false, false};
   uint32_t stage_mask = 0u;
