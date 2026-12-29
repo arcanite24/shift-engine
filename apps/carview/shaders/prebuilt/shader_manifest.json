@@ -21,8 +21,8 @@
     "point_list_allowed": false
   },
   "summary": {
-    "total_shader_files": 65,
-    "entry_shaders": 61,
+    "total_shader_files": 74,
+    "entry_shaders": 70,
     "shared_headers": 4,
     "wgsl_shaders": 45,
     "max_push_constant_bytes_observed": 128,
@@ -31,9 +31,9 @@
     "bindless_shaders": 6,
     "ray_query_shaders": 7,
     "bda_shaders": 0,
-    "vulkan_1_3_ready": 61,
-    "metal_3_ready": 61,
-    "dx12_sm_6_6_ready": 61
+    "vulkan_1_3_ready": 70,
+    "metal_3_ready": 70,
+    "dx12_sm_6_6_ready": 70
   },
   "headers": [
     {
@@ -46,21 +46,21 @@
     {
       "name": "showroom_frag.glsl",
       "kind": "header",
-      "lines": 446,
+      "lines": 448,
       "uses_bda": false,
       "notes": []
     },
     {
       "name": "world_frag.glsl",
       "kind": "header",
-      "lines": 162,
+      "lines": 168,
       "uses_bda": false,
       "notes": []
     },
     {
       "name": "world_vert.glsl",
       "kind": "header",
-      "lines": 574,
+      "lines": 644,
       "uses_bda": false,
       "notes": []
     }
@@ -73,7 +73,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 16296,
+      "spirv_bytes": 22104,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -423,7 +423,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 3900,
+      "spirv_bytes": 4888,
       "local_size": null,
       "push_constant_bytes": 0,
       "spec_constants": [
@@ -469,7 +469,7 @@
       "stage": "vertex",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 4912,
+      "spirv_bytes": 6612,
       "local_size": null,
       "push_constant_bytes": 0,
       "spec_constants": [],
@@ -883,6 +883,45 @@
       "notes": []
     },
     {
+      "name": "msaa_tonemap_resolve.frag",
+      "source": "apps/carview/shaders/msaa_tonemap_resolve.frag",
+      "prebuilt_spv": "apps/carview/shaders/prebuilt/msaa_tonemap_resolve.frag.spv",
+      "stage": "fragment",
+      "entry_point": "main",
+      "spirv_version": "1.6",
+      "spirv_bytes": 5788,
+      "local_size": null,
+      "push_constant_bytes": 48,
+      "spec_constants": [],
+      "bindings": [
+        {
+          "set": 0,
+          "binding": 0,
+          "type": "combined_image_sampler",
+          "count": 1,
+          "name": "set0_b0",
+          "dim": "2D"
+        }
+      ],
+      "vertex_inputs": [],
+      "capabilities": [
+        "Shader"
+      ],
+      "uses_point_size": false,
+      "uses_point_coord": false,
+      "uses_instance_index": false,
+      "uses_frag_coord": true,
+      "uses_bda": false,
+      "uses_ray_query": false,
+      "uses_bindless": false,
+      "readiness": {
+        "vulkan_1_3": true,
+        "metal_3_msl_3_1": true,
+        "dx12_hlsl_sm_6_6": true
+      },
+      "notes": []
+    },
+    {
       "name": "particle.frag",
       "source": "apps/carview/shaders/particle.frag",
       "prebuilt_spv": "apps/carview/shaders/prebuilt/particle.frag.spv",
@@ -1059,7 +1098,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 98504,
+      "spirv_bytes": 106096,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -1238,7 +1277,7 @@
       "stage": "vertex",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 6092,
+      "spirv_bytes": 8196,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [],
@@ -2249,7 +2288,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 242496,
+      "spirv_bytes": 288284,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -2533,7 +2572,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 205280,
+      "spirv_bytes": 247276,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -2836,7 +2875,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 32792,
+      "spirv_bytes": 39036,
       "local_size": null,
       "push_constant_bytes": 0,
       "spec_constants": [
@@ -3459,6 +3498,207 @@
       ]
     },
     {
+      "name": "ui4_ff.frag",
+      "source": "apps/carview/shaders/ui4_ff.frag",
+      "prebuilt_spv": "apps/carview/shaders/prebuilt/ui4_ff.frag.spv",
+      "stage": "fragment",
+      "entry_point": "main",
+      "spirv_version": "1.6",
+      "spirv_bytes": 16556,
+      "local_size": null,
+      "push_constant_bytes": 0,
+      "spec_constants": [],
+      "bindings": [
+        {
+          "set": 0,
+          "binding": 0,
+          "type": "uniform_buffer",
+          "count": 1,
+          "name": "set0_b0"
+        },
+        {
+          "set": 0,
+          "binding": 1,
+          "type": "combined_image_sampler",
+          "count": 1,
+          "name": "set0_b1",
+          "dim": "2D"
+        },
+        {
+          "set": 0,
+          "binding": 2,
+          "type": "combined_image_sampler",
+          "count": 1,
+          "name": "set0_b2",
+          "dim": "2D"
+        },
+        {
+          "set": 0,
+          "binding": 3,
+          "type": "combined_image_sampler",
+          "count": 1,
+          "name": "set0_b3",
+          "dim": "2D"
+        }
+      ],
+      "vertex_inputs": [],
+      "capabilities": [
+        "DemoteToHelperInvocation",
+        "Shader"
+      ],
+      "uses_point_size": false,
+      "uses_point_coord": false,
+      "uses_instance_index": false,
+      "uses_frag_coord": false,
+      "uses_bda": false,
+      "uses_ray_query": false,
+      "uses_bindless": false,
+      "readiness": {
+        "vulkan_1_3": true,
+        "metal_3_msl_3_1": true,
+        "dx12_hlsl_sm_6_6": true
+      },
+      "notes": []
+    },
+    {
+      "name": "ui4_ff.vert",
+      "source": "apps/carview/shaders/ui4_ff.vert",
+      "prebuilt_spv": "apps/carview/shaders/prebuilt/ui4_ff.vert.spv",
+      "stage": "vertex",
+      "entry_point": "main",
+      "spirv_version": "1.6",
+      "spirv_bytes": 9120,
+      "local_size": null,
+      "push_constant_bytes": 0,
+      "spec_constants": [],
+      "bindings": [
+        {
+          "set": 0,
+          "binding": 0,
+          "type": "uniform_buffer",
+          "count": 1,
+          "name": "set0_b0"
+        }
+      ],
+      "vertex_inputs": [
+        {
+          "location": 0,
+          "name": "in_loc0"
+        },
+        {
+          "location": 1,
+          "name": "in_loc1"
+        },
+        {
+          "location": 2,
+          "name": "in_loc2"
+        }
+      ],
+      "capabilities": [
+        "Shader"
+      ],
+      "uses_point_size": false,
+      "uses_point_coord": false,
+      "uses_instance_index": false,
+      "uses_frag_coord": false,
+      "uses_bda": false,
+      "uses_ray_query": false,
+      "uses_bindless": false,
+      "readiness": {
+        "vulkan_1_3": true,
+        "metal_3_msl_3_1": true,
+        "dx12_hlsl_sm_6_6": true
+      },
+      "notes": [
+        "SPIRV-Cross emits flip_vert_y=true for Metal/DX12 clip-space Y parity"
+      ]
+    },
+    {
+      "name": "ui4_map.frag",
+      "source": "apps/carview/shaders/ui4_map.frag",
+      "prebuilt_spv": "apps/carview/shaders/prebuilt/ui4_map.frag.spv",
+      "stage": "fragment",
+      "entry_point": "main",
+      "spirv_version": "1.6",
+      "spirv_bytes": 10396,
+      "local_size": null,
+      "push_constant_bytes": 84,
+      "spec_constants": [],
+      "bindings": [
+        {
+          "set": 0,
+          "binding": 0,
+          "type": "combined_image_sampler",
+          "count": 1,
+          "name": "set0_b0",
+          "dim": "2D"
+        }
+      ],
+      "vertex_inputs": [],
+      "capabilities": [
+        "DemoteToHelperInvocation",
+        "Shader"
+      ],
+      "uses_point_size": false,
+      "uses_point_coord": false,
+      "uses_instance_index": false,
+      "uses_frag_coord": false,
+      "uses_bda": false,
+      "uses_ray_query": false,
+      "uses_bindless": false,
+      "readiness": {
+        "vulkan_1_3": true,
+        "metal_3_msl_3_1": true,
+        "dx12_hlsl_sm_6_6": true
+      },
+      "notes": []
+    },
+    {
+      "name": "ui4_map.vert",
+      "source": "apps/carview/shaders/ui4_map.vert",
+      "prebuilt_spv": "apps/carview/shaders/prebuilt/ui4_map.vert.spv",
+      "stage": "vertex",
+      "entry_point": "main",
+      "spirv_version": "1.6",
+      "spirv_bytes": 1532,
+      "local_size": null,
+      "push_constant_bytes": 84,
+      "spec_constants": [],
+      "bindings": [],
+      "vertex_inputs": [
+        {
+          "location": 0,
+          "name": "in_loc0"
+        },
+        {
+          "location": 1,
+          "name": "in_loc1"
+        },
+        {
+          "location": 2,
+          "name": "in_loc2"
+        }
+      ],
+      "capabilities": [
+        "Shader"
+      ],
+      "uses_point_size": false,
+      "uses_point_coord": false,
+      "uses_instance_index": false,
+      "uses_frag_coord": false,
+      "uses_bda": false,
+      "uses_ray_query": false,
+      "uses_bindless": false,
+      "readiness": {
+        "vulkan_1_3": true,
+        "metal_3_msl_3_1": true,
+        "dx12_hlsl_sm_6_6": true
+      },
+      "notes": [
+        "SPIRV-Cross emits flip_vert_y=true for Metal/DX12 clip-space Y parity"
+      ]
+    },
+    {
       "name": "ui4_mesh.frag",
       "source": "apps/carview/shaders/ui4_mesh.frag",
       "prebuilt_spv": "apps/carview/shaders/prebuilt/ui4_mesh.frag.spv",
@@ -3524,6 +3764,194 @@
       "spirv_bytes": 1548,
       "local_size": null,
       "push_constant_bytes": 64,
+      "spec_constants": [],
+      "bindings": [],
+      "vertex_inputs": [
+        {
+          "location": 0,
+          "name": "in_loc0"
+        },
+        {
+          "location": 1,
+          "name": "in_loc1"
+        },
+        {
+          "location": 2,
+          "name": "in_loc2"
+        },
+        {
+          "location": 3,
+          "name": "in_loc3"
+        }
+      ],
+      "capabilities": [
+        "Shader"
+      ],
+      "uses_point_size": false,
+      "uses_point_coord": false,
+      "uses_instance_index": false,
+      "uses_frag_coord": false,
+      "uses_bda": false,
+      "uses_ray_query": false,
+      "uses_bindless": false,
+      "readiness": {
+        "vulkan_1_3": true,
+        "metal_3_msl_3_1": true,
+        "dx12_hlsl_sm_6_6": true
+      },
+      "notes": [
+        "SPIRV-Cross emits flip_vert_y=true for Metal/DX12 clip-space Y parity"
+      ]
+    },
+    {
+      "name": "ui4_overlay.frag",
+      "source": "apps/carview/shaders/ui4_overlay.frag",
+      "prebuilt_spv": "apps/carview/shaders/prebuilt/ui4_overlay.frag.spv",
+      "stage": "fragment",
+      "entry_point": "main",
+      "spirv_version": "1.6",
+      "spirv_bytes": 2624,
+      "local_size": null,
+      "push_constant_bytes": 0,
+      "spec_constants": [],
+      "bindings": [
+        {
+          "set": 0,
+          "binding": 0,
+          "type": "uniform_buffer",
+          "count": 1,
+          "name": "set0_b0"
+        },
+        {
+          "set": 0,
+          "binding": 1,
+          "type": "combined_image_sampler",
+          "count": 1,
+          "name": "set0_b1",
+          "dim": "2D"
+        }
+      ],
+      "vertex_inputs": [],
+      "capabilities": [
+        "Shader"
+      ],
+      "uses_point_size": false,
+      "uses_point_coord": false,
+      "uses_instance_index": false,
+      "uses_frag_coord": false,
+      "uses_bda": false,
+      "uses_ray_query": false,
+      "uses_bindless": false,
+      "readiness": {
+        "vulkan_1_3": true,
+        "metal_3_msl_3_1": true,
+        "dx12_hlsl_sm_6_6": true
+      },
+      "notes": []
+    },
+    {
+      "name": "ui4_overlay.vert",
+      "source": "apps/carview/shaders/ui4_overlay.vert",
+      "prebuilt_spv": "apps/carview/shaders/prebuilt/ui4_overlay.vert.spv",
+      "stage": "vertex",
+      "entry_point": "main",
+      "spirv_version": "1.6",
+      "spirv_bytes": 1984,
+      "local_size": null,
+      "push_constant_bytes": 0,
+      "spec_constants": [],
+      "bindings": [
+        {
+          "set": 0,
+          "binding": 0,
+          "type": "uniform_buffer",
+          "count": 1,
+          "name": "set0_b0"
+        }
+      ],
+      "vertex_inputs": [
+        {
+          "location": 0,
+          "name": "in_loc0"
+        },
+        {
+          "location": 1,
+          "name": "in_loc1"
+        },
+        {
+          "location": 2,
+          "name": "in_loc2"
+        }
+      ],
+      "capabilities": [
+        "Shader"
+      ],
+      "uses_point_size": false,
+      "uses_point_coord": false,
+      "uses_instance_index": false,
+      "uses_frag_coord": false,
+      "uses_bda": false,
+      "uses_ray_query": false,
+      "uses_bindless": false,
+      "readiness": {
+        "vulkan_1_3": true,
+        "metal_3_msl_3_1": true,
+        "dx12_hlsl_sm_6_6": true
+      },
+      "notes": [
+        "SPIRV-Cross emits flip_vert_y=true for Metal/DX12 clip-space Y parity"
+      ]
+    },
+    {
+      "name": "ui4_vfont.frag",
+      "source": "apps/carview/shaders/ui4_vfont.frag",
+      "prebuilt_spv": "apps/carview/shaders/prebuilt/ui4_vfont.frag.spv",
+      "stage": "fragment",
+      "entry_point": "main",
+      "spirv_version": "1.6",
+      "spirv_bytes": 2264,
+      "local_size": null,
+      "push_constant_bytes": 80,
+      "spec_constants": [],
+      "bindings": [
+        {
+          "set": 0,
+          "binding": 0,
+          "type": "combined_image_sampler",
+          "count": 1,
+          "name": "set0_b0",
+          "dim": "2D"
+        }
+      ],
+      "vertex_inputs": [],
+      "capabilities": [
+        "DemoteToHelperInvocation",
+        "Shader"
+      ],
+      "uses_point_size": false,
+      "uses_point_coord": false,
+      "uses_instance_index": false,
+      "uses_frag_coord": false,
+      "uses_bda": false,
+      "uses_ray_query": false,
+      "uses_bindless": false,
+      "readiness": {
+        "vulkan_1_3": true,
+        "metal_3_msl_3_1": true,
+        "dx12_hlsl_sm_6_6": true
+      },
+      "notes": []
+    },
+    {
+      "name": "ui4_vfont.vert",
+      "source": "apps/carview/shaders/ui4_vfont.vert",
+      "prebuilt_spv": "apps/carview/shaders/prebuilt/ui4_vfont.vert.spv",
+      "stage": "vertex",
+      "entry_point": "main",
+      "spirv_version": "1.6",
+      "spirv_bytes": 1556,
+      "local_size": null,
+      "push_constant_bytes": 80,
       "spec_constants": [],
       "bindings": [],
       "vertex_inputs": [
@@ -3743,7 +4171,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 22472,
+      "spirv_bytes": 24656,
       "local_size": null,
       "push_constant_bytes": 32,
       "spec_constants": [],
@@ -3778,6 +4206,14 @@
           "type": "uniform_buffer",
           "count": 1,
           "name": "set0_b3"
+        },
+        {
+          "set": 0,
+          "binding": 4,
+          "type": "combined_image_sampler",
+          "count": 1,
+          "name": "set0_b4",
+          "dim": "2D"
         }
       ],
       "vertex_inputs": [],
@@ -3805,7 +4241,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 290020,
+      "spirv_bytes": 346484,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -3919,6 +4355,14 @@
           "dim": "Cube"
         },
         {
+          "set": 0,
+          "binding": 14,
+          "type": "combined_image_sampler",
+          "count": 1,
+          "name": "set0_b14",
+          "dim": "2D"
+        },
+        {
           "set": 1,
           "binding": 0,
           "type": "combined_image_sampler",
@@ -4009,7 +4453,7 @@
       "stage": "vertex",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 33824,
+      "spirv_bytes": 37792,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -4112,7 +4556,7 @@
       "stage": "compute",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 19904,
+      "spirv_bytes": 20136,
       "local_size": [
         64,
         1,
@@ -4196,7 +4640,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 295124,
+      "spirv_bytes": 351488,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -4310,6 +4754,14 @@
           "dim": "Cube"
         },
         {
+          "set": 0,
+          "binding": 14,
+          "type": "combined_image_sampler",
+          "count": 1,
+          "name": "set0_b14",
+          "dim": "2D"
+        },
+        {
           "set": 1,
           "binding": 0,
           "type": "sampler",
@@ -4368,7 +4820,7 @@
       "stage": "vertex",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 36348,
+      "spirv_bytes": 40104,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -4480,7 +4932,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 152816,
+      "spirv_bytes": 190356,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -4592,6 +5044,14 @@
           "count": 4,
           "name": "set0_b13",
           "dim": "Cube"
+        },
+        {
+          "set": 0,
+          "binding": 14,
+          "type": "combined_image_sampler",
+          "count": 1,
+          "name": "set0_b14",
+          "dim": "2D"
         },
         {
           "set": 1,
@@ -4651,7 +5111,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 149404,
+      "spirv_bytes": 188008,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -4763,6 +5223,14 @@
           "count": 4,
           "name": "set0_b13",
           "dim": "Cube"
+        },
+        {
+          "set": 0,
+          "binding": 14,
+          "type": "combined_image_sampler",
+          "count": 1,
+          "name": "set0_b14",
+          "dim": "2D"
         },
         {
           "set": 1,
@@ -4854,7 +5322,7 @@
       "stage": "vertex",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 10028,
+      "spirv_bytes": 12228,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [],

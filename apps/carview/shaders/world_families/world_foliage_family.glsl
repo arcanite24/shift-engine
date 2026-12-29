@@ -29,6 +29,10 @@ vec4 eval_world_tree_billboard(vec4 early_cutout_t, float early_a2c_alpha) {
                               ? frame.ambient_color.rgb
                               : mix(bb_gnd_col, bb_sky_col, 0.5 + 0.5 * dot(bb_n, bb_up));
     mediump vec3 bb_col = bb_albedo * (bb_sun_col * (bb_ndl * bb_slope_sh) + bb_amb) * draw.up.w;
+    if (frame.nextgen_flags.z >= 0.5) {
+      bb_col += xb1_foliage_backlit_sss(bb_albedo, bb_n, bb_sun, bb_sun_col, bb_slope_sh, frame.nextgen_ibl_params.y) *
+                draw.up.w;
+    }
     bb_col = apply_haze_dir(bb_col, bb_eye_dist, -bb_view, bb_up, bb_sun);
     out_color = vec4(out_rgb(bb_col), early_a2c_alpha);
   return vec4(out_rgb(bb_col), early_a2c_alpha);
@@ -61,24 +65,39 @@ vec4 eval_world_proc_vegetation(uint flags, bool have_early_cutout, vec4 early_c
       float pv_sv = sun_shadow(v_position, pv_n, false, true);
       pv_lit = mix(pv_amb, pv_vert, mix(1.0, pv_sv, pv_sh_scale));
     }
-    if (!kEnvProbe && !kWorldDayOnly && pv_night > 0.02 && pv_eye_dist < 85.0) {
+    if (!kEnvProbe && !kWorldDayOnly && pv_night > 0.02 && pv_eye_dist < 75.0) {
       int phl_count = min(int(headlights.count_night.x + 0.5), 4);
-      vec3 pv_hl = vec3(0.0);
+      mediump vec3 pv_hl = vec3(0.0);
       for (int i = 0; i < phl_count; ++i) {
         highp vec3 h_o = headlights.beams[i].origin_range.xyz;
         highp float h_r = headlights.beams[i].origin_range.w;
         highp vec3 to_p = v_position - h_o;
         highp float d2 = dot(to_p, to_p);
         if (d2 >= h_r * h_r || d2 < 0.04) continue;
-        float dist_h = sqrt(d2);
-        vec3 dir_h = vec3(to_p / dist_h);
-        float cone = smoothstep(0.65, 0.94, dot(dir_h, headlights.beams[i].dir_power.xyz));
-        float atten = (1.0 - dist_h / h_r);
-        pv_hl += headlights.beams[i].color.rgb * (cone * atten * atten * headlights.beams[i].dir_power.w * pv_night);
+        highp float fwd_dot = dot(to_p, headlights.beams[i].dir_power.xyz);
+        float near_fade = clamp(float(fwd_dot - 1.5), 0.0, 1.0);
+        if (near_fade <= 0.001) continue;
+        highp vec4 c_hl = headlights.beams[i].proj * vec4(v_position, 1.0);
+        if (c_hl.w <= 0.05) continue;
+        highp vec2 buv = c_hl.xy / c_hl.w * 0.5 + 0.5;
+        if (buv.x <= 0.0 || buv.x >= 1.0 || buv.y <= 0.0 || buv.y >= 1.0) continue;
+        vec3 ck = texture(headlight_cookie, buv).rgb;
+        highp float dist_h = sqrt(d2);
+        float t_r = clamp(float(dist_h / h_r), 0.0, 1.0);
+        float att = 1.0 - t_r * t_r * (3.0 - 2.0 * t_r);
+        highp vec3 to_hl_n = (h_o + pv_up * 1.42) - v_position;
+        float facing = clamp(dot(pv_n, vec3(normalize(to_hl_n))), 0.0, 1.0);
+        vec3 beam_l = min(ck * headlights.beams[i].color.rgb * (att * near_fade * headlights.beams[i].dir_power.w),
+                          vec3(4.0));
+        pv_hl += beam_l * facing;
       }
-      pv_lit += pv_hl;
+      pv_lit += pv_hl * pv_night;
     }
     vec3 pv_col = (pv_t.rgb * max(v_colour.rgb, vec3(0.15))) * pv_lit * draw.up.w;
+    if (frame.nextgen_flags.z >= 0.5) {
+      pv_col += xb1_foliage_backlit_sss(pv_t.rgb * max(v_colour.rgb, vec3(0.15)), pv_n, pv_sun, pv_sun_col, 1.0,
+                                        frame.nextgen_ibl_params.y) * draw.up.w;
+    }
     pv_col = apply_haze_dir(pv_col, pv_eye_dist, -pv_view, pv_up, pv_sun);
     out_color = vec4(out_rgb(pv_col), pv_alpha);
   return vec4(out_rgb(pv_col), pv_alpha);
@@ -141,6 +160,10 @@ vec4 eval_world_mobile_coverage(uint blend, uint flags, bool have_early_cutout, 
       cov_lit = (cov_sun_col * cov_ndl * cov_shade + cov_hemi) * cov_ao;
     }
     mediump vec3 cov_col = cov_t.rgb * cov_lit * draw.up.w;
+    if (frame.nextgen_flags.z >= 0.5 && !cov_is_fm3) {
+      cov_col += xb1_foliage_backlit_sss(cov_t.rgb, cov_n, cov_sun, cov_sun_col, cov_shade, frame.nextgen_ibl_params.y) *
+                 cov_ao * draw.up.w;
+    }
     if (!kEnvProbe && !kWorldDayOnly && cov_eye_dist < 42.0) {
       int chl_count = min(int(headlights.count_night.x + 0.5), 2);
       mediump float chl_night = headlights.count_night.y;
@@ -181,7 +204,9 @@ vec4 eval_world_mobile_coverage(uint blend, uint flags, bool have_early_cutout, 
       if (em_g > 0.002) {
         highp vec2 em_uv = v_uv0 * draw.tint.xy;
         vec3 em = ((flags & kFlagLightMap) != 0u) ? texture(layer_c, em_uv).rgb : texture(light_map, em_uv).rgb;
-        cov_col += em * em_g * (1.6 * frame.fog_scatter_range.w * frame.mat_water_shallow.w) * draw.up.w;
+        WorldMaterialGpu wmat_em = world_materials[v_mat_id < 4096u ? v_mat_id : 0u];
+        float em_c0_z = (wmat_em.c0.z > 0.001) ? wmat_em.c0.z : 1.0;
+        cov_col += em * em_g * (em_c0_z * frame.fog_scatter_range.w) * draw.up.w;
       }
     }
     cov_col = apply_haze_dir(cov_col, cov_eye_dist, -cov_view, cov_up, cov_sun);

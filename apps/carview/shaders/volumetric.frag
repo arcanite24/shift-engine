@@ -13,6 +13,7 @@ precision highp float;
 layout(set = 0, binding = 0) uniform sampler2D depth_tex;
 layout(set = 0, binding = 1) uniform sampler2DArrayShadow shadow_map;
 layout(set = 0, binding = 2) uniform sampler2D vol_in;
+layout(set = 0, binding = 4) uniform sampler2DShadow headlight_shadow_atlas;
 
 struct VolBeam {
   vec4 origin_range;  // xyz origin (render space), w range (m)
@@ -33,6 +34,8 @@ layout(set = 0, binding = 3) uniform VolumetricUbo {
   vec4 up_eyey;       // xyz world_up (render space), w eye_game_y
   vec4 height_p;      // x height_start, y height_end, z height_fade, w frame_jitter [0..1]
   VolBeam beams[8];
+  mat4 hl_shadow_vp[4];
+  vec4 hl_shadow_info;  // beam index assigned to each 2x2 atlas tile (-1 if inactive)
 } vol;
 
 layout(push_constant) uniform VolPush {
@@ -269,6 +272,27 @@ void main() {
           float occ = smoothstep(bias, bias + max(1.2, q_d * 0.08), q_d - s_d);
           beam_vis *= (1.0 - occ);
           if (beam_vis < 0.02) break;
+        }
+        if (beam_vis < 0.02) continue;
+        // Live 2x2 D32 headlight spot-shadow atlas occlusion for 3D volumetric headlight cones.
+        int hl_tile = -1;
+        for (int ti = 0; ti < 4; ++ti) {
+          if (abs(vol.hl_shadow_info[ti] - float(bi)) < 0.25) {
+            hl_tile = ti;
+            break;
+          }
+        }
+        if (hl_tile >= 0) {
+          vec4 sc = vol.hl_shadow_vp[hl_tile] * vec4(P, 1.0);
+          if (sc.w > 0.1) {
+            vec2 suv = sc.xy / sc.w * 0.5 + 0.5;
+            float sz = sc.z / sc.w;
+            if (suv.x > 0.004 && suv.x < 0.996 && suv.y > 0.004 && suv.y < 0.996 && sz > 0.001 && sz < 0.999) {
+              vec2 tile_org = vec2(float(hl_tile & 1), float((hl_tile >> 1) & 1)) * 0.5;
+              vec2 auv = tile_org + clamp(suv, vec2(0.003), vec2(0.997)) * 0.5;
+              beam_vis *= texture(headlight_shadow_atlas, vec3(auv, clamp(sz - 0.0006, 0.0, 1.0)));
+            }
+          }
         }
         if (beam_vis < 0.02) continue;
 

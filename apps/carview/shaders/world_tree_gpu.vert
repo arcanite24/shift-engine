@@ -31,6 +31,20 @@ layout(set = 0, binding = 0) uniform Frame {
   vec4 env_basis_x;  // xyz game X in render space, w real_time_sec
   vec4 env_basis_y;  // xyz game Y in render space, w wind_dir_x (TrackSettings WindDirection.x)
   vec4 env_basis_z;  // xyz game Z in render space, w wind_dir_z (TrackSettings WindDirection.z)
+  vec4 pad_ng_a[4];
+  vec4 car_sun_color;
+  mat4 shadow_matrix_mid;
+  vec4 pad_ng_b[10];
+  vec4 region_two_tone[3];
+  vec4 region_finish[3];
+  vec4 pad_ng_c[2];
+  vec4 dyn_light_pos[6];
+  vec4 dyn_light_col[6];
+  vec4 pad_ng_d[21];
+  vec4 nextgen_flags;
+  vec4 nextgen_weather;
+  vec4 nextgen_weather2;
+  vec4 nextgen_ibl_params;
 } frame;
 
 struct DrawGpu {
@@ -162,7 +176,20 @@ void main() {
   r_axis = len > 1e-4 ? (r_axis / len) : vec3(1.0, 0.0, 0.0);
 
   // Retail TREE_BILLBOARD has zero artificial wind sway (eliminates distant ridge shimmer).
+  // Opt-in FH2 XB1 FoliageQuality==kSssAndWind applies root-pinned, distance-faded 4-harmonic top sway.
   vec3 bb_off = r_axis * ox + u_axis * oy;
+  if (frame.nextgen_flags.z >= 1.5 && oy > 0.01 && eye_dist < 160.0) {
+    float ph = (world.x + world.z) * 0.11;
+    vec4 wt = frame.env_basis_x.w * vec4(1.975, 0.793, 0.375, 0.193) + vec4(ph);
+    vec4 ws = abs(2.0 * fract(wt) - 1.0);
+    ws = ws * ws * (3.0 - 2.0 * ws);
+    float sig = ((ws.z + 0.5 * ws.w) / 1.5) * 2.0 - 1.0;
+    float dfade = 1.0 - smoothstep(65.0, 160.0, eye_dist);
+    float disp = sig * min(oy * 0.032, 0.32) * clamp(frame.nextgen_weather2.w, 0.2, 2.0) * dfade;
+    float orig_l = length(bb_off);
+    vec3 bent = bb_off + r_axis * disp;
+    bb_off = (orig_l > 1e-4) ? (normalize(bent) * orig_l) : bent;
+  }
   world.xyz += bb_off;
   v_tree_rel = bb_off;
 

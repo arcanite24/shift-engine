@@ -56,6 +56,45 @@ layout(set = 0, binding = 0) uniform Frame {
   mat4 shadow_matrix_mid;
   vec4 shadow_mid_bias;
   vec4 phase_b_params;
+  vec4 ambient_color;
+  vec4 cockpit_mfd;
+  vec4 cockpit_mfd_ext;
+  vec4 damage_corners;
+  vec4 paint_shader_a;
+  vec4 paint_shader_b;
+  vec4 paint_shader_c;
+  vec4 paint_shader_d;
+  vec4 region_two_tone[3];
+  vec4 region_finish[3];
+  vec4 rim_shader;
+  vec4 rim_tint_dirt;
+  vec4 dyn_light_pos[6];
+  vec4 dyn_light_col[6];
+  vec4 dyn_light_meta;
+  vec4 mat_foliage_water;
+  vec4 mat_water_deep;
+  vec4 mat_water_shallow;
+  vec4 mat_car_scales;
+  vec4 track_road_rotor;
+  vec4 track_shadow_color;
+  vec4 track_light_color;
+  vec4 track_dark_color;
+  vec4 track_crowd_dark;
+  vec4 track_crowd_light;
+  vec4 sh_l1_r;
+  vec4 sh_l1_g;
+  vec4 sh_l1_b;
+  vec4 track_lightmap_params;
+  vec4 fog_scatter_range;
+  vec4 emissive_switch;
+  vec4 fm3_road_spec1;
+  vec4 fm3_road_spec2;
+  vec4 fm3_sky_params;
+  vec4 car_lightmap_color;
+  vec4 nextgen_flags;
+  vec4 nextgen_weather;
+  vec4 nextgen_weather2;
+  vec4 nextgen_ibl_params;
 } frame;
 
 struct WorldMaterialGpu {
@@ -106,7 +145,8 @@ layout(push_constant) uniform Draw {
 #endif
 
 const uint kFlagSky = 2u, kFlagBillboard = 32u, kFlagLodNear = 128u, kFlagLodFar = 256u, kFlagLodOne = 512u,
-           kFlagWater = 32768u, kFlagVertexLit = 65536u, kFlagAnimFlag = 131072u, kFlagGrass = 262144u;
+           kFlagUnlitVertexColor = 1024u, kFlagWater = 32768u, kFlagVertexLit = 65536u, kFlagAnimFlag = 131072u,
+           kFlagGrass = 262144u, kFlagRoad = 1048576u;
 // Far-ring levels are pushed away from the eye by this much each (ours):
 // unchanged on screen, behind the near terrain where both are drawn.
 const float kFarPush = 0.03;
@@ -197,17 +237,19 @@ void main() {
 #ifdef GPU_DRIVEN
   uint mat_id = floatBitsToUint(items[did].box_min.w);
 #else
-  uint mat_id = ((flags & kFlagWater) != 0u) ? floatBitsToUint(draw.tint.w) : 0u;
+  uint mat_id = ((flags & kFlagWater) != 0u) ? floatBitsToUint(draw.tint.w)
+                                             : ((uint(round(draw.params.x)) >> 3u) & 0xFFFu);
 #endif
   if (mat_id >= 4096u) mat_id = 0u;
   v_mat_id = mat_id;
   v_tangent = vec4(0.0);
-  v_tree_rel = vec3(0.0);
+  v_tree_rel = ((flags & kFlagRoad) != 0u && (flags & kFlagBillboard) == 0u) ? in_pos : vec3(0.0);
   if (kWorldVertMode != 0) {
     // Dedicated shadow vertex fast path (1 = opaque depth-only, 2 = cutout depth+uv0):
     // strips emissive sin() hash, sky, water, billboard, wind sway, normal transforms, and unused varyings.
+    const bool is_tex_sky = ((flags & kFlagUnlitVertexColor) != 0u) && (draw.tint.w < 0.0);
     vec4 sh_world = draw.model * vec4(in_pos, 1.0);
-    bool sh_hidden = false;
+    bool sh_hidden = is_tex_sky;
     if ((flags & (kFlagLodNear | kFlagLodFar | kFlagLodOne)) != 0u && (flags & kFlagBillboard) == 0u &&
         frame.world_fade.y > 0.0) {
       vec3 centre = sh_world.xyz + mat3(draw.model) * (vec3(in_centre.xyz) * 0.1);
@@ -266,6 +308,20 @@ void main() {
     v_colour = vec4(1.0);
     gl_Position = frame.view_projection * vec4(frame.eye.xyz + dir, 1.0);
     gl_Position.z = kReverseZ ? 0.0 : gl_Position.w * 0.9999999;
+    return;
+  }
+  if (!kVertCutoutOnly && (flags & kFlagUnlitVertexColor) != 0u && draw.tint.w < 0.0) {
+    // Camera-centered textured circuit sky dome (FM3/FM4 *.sky.rmb.bin, e.g. uitrackout.sky.rmb.bin):
+    // dome vertices sit in dome-local space with SkyboxHeightOffset baked into Y; rotate and anchor on eye.
+    vec3 sky_dir = mat3(draw.model) * in_position;
+    v_position = sky_dir;
+    v_normal = vec3(0.0, 1.0, 0.0);
+    v_uv0 = in_uv0;
+    v_uv1 = in_uv1;
+    v_uv2 = in_uv2;
+    v_colour = in_colour;
+    gl_Position = frame.view_projection * vec4(frame.eye.xyz + sky_dir, 1.0);
+    gl_Position.z = kReverseZ ? (gl_Position.w * 1e-6) : (gl_Position.w * 0.999999);
     return;
   }
   // Night-only vertex-lit stage searchlight / laser cones (rgba.a in (0.02, 0.22), params.w > 0.75):
@@ -409,7 +465,7 @@ void main() {
   v_position = world.xyz;
   v_tree_rel = -(normal_matrix * (vec3(in_centre.xyz) * 0.1));
   v_normal = dot(in_normal.xyz, in_normal.xyz) > 0.01 ? normal_matrix * in_normal.xyz : vec3(0.0);
-  uint p0_bits = uint(draw.params.x + 0.5);
+  uint p0_bits = uint(round(draw.params.x));
   uint blend_v = p0_bits & 3u;
   bool is_decal_v = (p0_bits & 4u) != 0u;
   bool is_tree_sway = (flags & (kFlagAnimFlag | kFlagGrass)) == (kFlagAnimFlag | kFlagGrass);
@@ -439,9 +495,19 @@ void main() {
       vec4 w_leaf = crysis_wind_waves(t * (0.65 * wspd), tree_phase + dot(in_pos.xyz, vec3(0.37, 0.23, 0.41)));
       float height_w = smoothstep(1.2, 8.5, rel_y);
       float w_scale = height_w * min(wamp, 0.55);
-      // Primary trunk/branch bend along horizontal -sunDir with pivot-distance renormalization.
+      // Primary trunk/branch bend along horizontal wind with pivot-distance length renormalization.
       float bend_sig = ((w_trunk.x + 0.5 * w_trunk.y) / 1.5) * 2.0 - 1.0;
       float bend_amp = bend_sig * min(rel_y * 0.028, 0.24) * w_scale;
+      if (frame.nextgen_flags.z >= 1.5) {
+        // FH2 XB1 quartic trunk bend h=(y*kh+1)^2, bend=h^2-h scaled by Wind.Intensity (0.4..1.0).
+        float ng_wi = clamp(frame.nextgen_weather2.w, 0.2, 2.0);
+        float h_lin = max(rel_y, 0.0) * 0.08 + 1.0;
+        float h2 = h_lin * h_lin;
+        float q_bend = min(h2 * h2 - h2, 3.5);
+        vec3 ng_wdir = normalize(frame.env_basis_x.xyz * w_xz.x + frame.env_basis_z.xyz * w_xz.y);
+        wind_dir = mix(wind_dir, ng_wdir, 0.75);
+        bend_amp = bend_sig * q_bend * 0.055 * ng_wi * (1.0 - smoothstep(45.0, sway_lim, length(sway_to_eye)));
+      }
       vec3 rel_world = -(normal_matrix * (vec3(in_centre.xyz) * 0.1));
       float orig_len = length(rel_world);
       if (orig_len > 0.05) {
@@ -451,14 +517,18 @@ void main() {
       } else {
         world.xyz += wind_dir * bend_amp;
       }
-      // High-frequency leaf-edge flutter on TREE_* canopies only (skipped on DIFF_TREEBEND* trunks).
+      // Gate leaf flutter strictly on kWmfTreeLeafFlutter (bit 18; excludes trunks & TREE_*_NOANIM)
+      // and fade smoothly past 12..24 m where sub-pixel per-vertex flutter causes foliage fireflies.
       const uint wmf_v = world_materials[v_mat_id].meta.x;
-      if ((wmf_v & (1u << 17)) == 0u) {
-        float leaf_w = dot(in_colour.rgb, vec3(0.3333));
-        vec3 n_dir = dot(v_normal, v_normal) > 1e-4 ? normalize(v_normal) : wind_dir;
-        float flutter_n = (w_leaf.z * 2.0 - 1.0) * 0.026 * w_scale;
-        float flutter_y = (w_leaf.w * 2.0 - 1.0) * 0.018 * w_scale;
-        world.xyz += (n_dir * flutter_n + up_v * flutter_y) * leaf_w;
+      if ((wmf_v & (1u << 18)) != 0u) {
+        float near_flutter = 1.0 - smoothstep(12.0, 24.0, length(sway_to_eye));
+        if (near_flutter > 0.001) {
+          float leaf_w = dot(in_colour.rgb, vec3(0.3333)) * near_flutter;
+          vec3 n_dir = dot(v_normal, v_normal) > 1e-4 ? normalize(v_normal) : wind_dir;
+          float flutter_n = (w_leaf.z * 2.0 - 1.0) * 0.006 * w_scale;
+          float flutter_y = (w_leaf.w * 2.0 - 1.0) * 0.004 * w_scale;
+          world.xyz += (n_dir * flutter_n + up_v * flutter_y) * leaf_w;
+        }
       }
       v_position = world.xyz;
     }

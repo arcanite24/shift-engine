@@ -90,6 +90,11 @@ layout(set = 0, binding = 0) uniform Frame {
   vec4 fm3_road_spec1;           // PS c223: RoadSpec, RoadSpec2, RoadSkid, RoadSkid2
   vec4 fm3_road_spec2;           // PS c224: RoadGloss, RoadGloss2, DarkPoint, LightPoint
   vec4 fm3_sky_params;           // x c222.x SkyScale, y c249.y TimeGain.y, z c249.w TimeGain.w, w active (>0.5)
+  vec4 car_lightmap_color;       // rgb retail kind-8 psLightMapColour (c113), w active (>0.5)
+  highp vec4 nextgen_flags;      // x feature_mask, y pbr_ibl_tier, z foliage_tier, w water_tier
+  vec4 nextgen_weather;          // x dampness, y wetness, z puddles, w rain_intensity
+  vec4 nextgen_weather2;         // x raindrop_thresh, y car_beading, z cloud_sh_int, w wind_int
+  vec4 nextgen_ibl_params;       // x max_cube_in_shadow, y veg_sss, z rt_refl, w dry_wet_blend
 } frame;
 layout(set = 0, binding = 1) uniform samplerCube environment;
 layout(set = 0, binding = 2) uniform sampler2DArrayShadow shadow_map;
@@ -101,6 +106,7 @@ struct WorldMaterialGpu {
 };
 layout(std430, set = 0, binding = 12) readonly buffer WorldMaterials { WorldMaterialGpu world_materials[]; };
 layout(set = 0, binding = 13) uniform samplerCube world_cubemaps[4];
+layout(set = 0, binding = 14) uniform sampler2DShadow headlight_shadow_atlas;
 
 const uint kWmfSpecIsNormB = 1u << 0u, kWmfSplatGreen = 1u << 1u, kWmfFoliage = 1u << 2u,
            kWmfNm1Only = 1u << 3u, kWmfWaterCube = 1u << 4u, kWmfRoadModulate = 1u << 9u,
@@ -114,7 +120,13 @@ const uint kWmfHiFm4HdriLogLuv = 1u << 0u, kWmfHiFm4Circuit = 1u << 1u,
            kWmfHiFm4ProjLightmap = 1u << 2u, kWmfHiFm4DynamicCubeLogLuv = 1u << 3u,
            kWmfHiSumoVblnd3 = 1u << 4u, kWmfHiSumoModulate2x = 1u << 5u,
            kWmfHiSumoLayerBUv1 = 1u << 6u, kWmfHiSumoLayerCUv1 = 1u << 7u,
-           kWmfHiSumoModUv1 = 1u << 8u;
+           kWmfHiSumoModUv1 = 1u << 8u, kWmfHiFm3RoadOpac = 1u << 9u, kWmfHiFm3RdlineBlnd = 1u << 10u,
+           kWmfHiSeaAnim = 1u << 11u, kWmfHiSeaAnimFoam = 1u << 12u,
+           kWmfHiFm3RdedgLow3 = 1u << 13u, kWmfHiFm3ShldrDiffSpec1 = 1u << 14u,
+           kWmfHiFm3RdedgBump4 = 1u << 15u, kWmfHiFm3ShldrVclrMix3 = 1u << 16u,
+           kWmfHiFm3BarrWrapSun = 1u << 17u, kWmfHiFm3RoadOvly2 = 1u << 18u,
+           kWmfHiFm3RdedgOvly3 = 1u << 19u, kWmfHiFm3OceanAnim = 1u << 20u, kWmfHiFh2TreeTrunkNoShadow = 1u << 21u,
+           kWmfHiReflEmissive = 1u << 22u;
 
 vec3 sample_world_cubemap(uint slot, vec3 dir, float lod) {
   if (slot == 1u) return textureLod(world_cubemaps[1], dir, lod).rgb;
@@ -140,8 +152,9 @@ struct HeadlightBeam {
   vec4 color;         // rgb tint (xenon/halogen/HID), w unused
 };
 layout(set = 0, binding = 4) uniform Headlights {
-  highp vec4 count_night;   // x active beam count (0..24), y night_scale (0..1), z time_sec, w unused
+  highp vec4 count_night;   // x active beam count (0..24), y night_scale (0..1), z time_sec, w shadow_tile_count
   HeadlightBeam beams[24];
+  highp mat4 shadow_vp[4];  // 2x2 512x512 D32 headlight spot-shadow atlas matrices (Next-Gen)
 } headlights;
 
 #ifdef GPU_DRIVEN

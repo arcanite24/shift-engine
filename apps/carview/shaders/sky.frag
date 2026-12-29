@@ -90,11 +90,64 @@ mediump vec3 out_rgb(mediump vec3 c) {
   return kLinearOut ? c : encode_srgb(c);
 }
 
+// FH2 Xbox One physical Rayleigh + Henyey-Greenstein Mie sky (TimeOfDay.fxb + blob_119/120):
+//   SunIntensity=5.0, RayleighScatter=0.55, RGB=(1.00, 2.36, 4.07), MieScatter=0.21, MiePhase=0.76.
+vec3 xb1_eval_rayleigh_mie(highp vec3 V, highp vec3 sun_u, int atmo_tier, bool is_cube, float sky_alpha) {
+  highp float vy = max(V.y, 0.015);
+  highp float sy = sun_u.y;
+  highp float cos_t = clamp(dot(V, sun_u), -1.0, 1.0);
+  highp float day_w = smoothstep(-0.10, 0.16, sy);
+  highp float airmass_v = 1.0 / (vy + 0.15 * pow(vy * 90.0 + 3.885, -1.253));
+  highp float airmass_s = 1.0 / (max(sy, 0.02) + 0.15);
+  highp float opt_d = min(airmass_v * 0.42 + airmass_s * 0.18, 14.0);
+  highp float phase_r = (3.0 / (16.0 * kPi)) * (1.0 + cos_t * cos_t);
+  const highp float g = 0.76;
+  const highp float g2 = g * g;
+  highp float phase_m = ((1.0 - g2) / (4.0 * kPi)) / pow(max(1.0 + g2 - 2.0 * g * cos_t, 1e-3), 1.5);
+  highp vec3 beta_r = vec3(1.00, 2.36, 4.07) * (0.55 * 0.042);
+  highp float beta_m = 0.21 * 0.045;
+  highp vec3 trans_r = exp(-beta_r * opt_d);
+  highp float trans_m = exp(-beta_m * 1.10 * opt_d);
+  vec3 res = vec3((beta_r * phase_r * airmass_v * trans_r + vec3(beta_m * phase_m * min(airmass_v, 6.0) * trans_m)) *
+                  (5.0 * day_w));
+  if (atmo_tier >= 2) {
+    float night_w = 1.0 - float(smoothstep(-0.14, 0.10, sy));
+    float day_fade = clamp(max(0.8 - clamp(sky_alpha, 0.0, 1.0), 0.0) * 1.25, 0.0, 1.0);
+    float horiz = pow(1.0 - clamp(float(vy), 0.0, 1.0), 2.4);
+    res += vec3(0.010 + 0.018 * horiz, 0.018 + 0.036 * horiz, 0.036 + 0.048 * horiz) * night_w;
+    highp vec3 mdir = normalize(vec3(-sun_u.x, max(-sun_u.y, 0.12), -sun_u.z));
+    highp float cm = clamp(dot(V, mdir), -1.0, 1.0);
+    highp float mmie = ((1.0 - g2) / (4.0 * kPi)) / pow(max(1.0 + g2 - 2.0 * g * cm, 1e-3), 1.5);
+    res += vec3(0.78, 0.86, 1.00) * (min(float(mmie) * 0.06, 0.45) * night_w * day_fade);
+  }
+  if (is_cube) {
+    float pk = max(res.r, max(res.g, res.b));
+    res *= 1.0 / (1.0 + pk * 0.25);
+  }
+  return max(res, vec3(0.0));
+}
+
+// FH2 XB1 procedural post-storm anti-solar rainbow (40.0..42.6 deg around -sun_dir).
+vec3 xb1_eval_rainbow(highp vec3 V, highp vec3 sun_u, float inten) {
+  if (inten <= 0.005 || V.y <= 0.0) return vec3(0.0);
+  highp float ang_deg = degrees(acos(clamp(-dot(V, sun_u), -1.0, 1.0)));
+  float u = float((ang_deg - 40.0) / 2.6);
+  if (u <= 0.0 || u >= 1.0) return vec3(0.0);
+  float env = sin(u * 3.14159265) * float(smoothstep(0.0, 0.09, V.y));
+  vec3 spec = vec3(clamp(1.0 - abs(u - 0.82) * 3.2, 0.0, 1.0),
+                   clamp(1.0 - abs(u - 0.50) * 3.0, 0.0, 1.0),
+                   clamp(1.0 - abs(u - 0.20) * 3.2, 0.0, 1.0));
+  return spec * (inten * env * 0.42);
+}
+
 void main() {
   highp vec3 V = normalize(sky.cam_fwd.xyz + v_ndc.x * sky.cam_right.xyz - v_ndc.y * sky.cam_up.xyz);
   int mode = int(sky.cam_fwd.w + 0.5);
 
   highp vec3 sun_u = sky.sun_dir.xyz;
+  int atmo_bits = int(sky.fog_scatter_range.z + 0.5);
+  int atmo_tier = atmo_bits & 3;
+  bool is_cube_sky = (atmo_bits & 4) != 0;
   highp float sun_sc_cached = -1.0;
   vec3 base_lin_rgb = vec3(0.0);
   if (mode == 0 || mode == 2) {
@@ -121,6 +174,17 @@ void main() {
                          sky.atmo_haze_p.w;
 
     vec3 lin_rgb = clamp(mix(base_rgb, sky.atmo_haze.rgb, float(haze_t)), vec3(0.0), vec3(1.0)) * float(sky.sun_dir.w);
+    if (atmo_tier >= 1) {
+      float retail_luma = max(dot(lin_rgb, vec3(0.2125, 0.7154, 0.0721)), 0.04);
+      vec3 phys_sky = xb1_eval_rayleigh_mie(V, sun_u, atmo_tier, is_cube_sky, clamp(retail_luma, 0.0, 1.0));
+      float phys_luma = max(dot(phys_sky, vec3(0.2125, 0.7154, 0.0721)), 0.04);
+      // Match TOD exposure energy while bringing physical Rayleigh gradient + Mie solar scatter.
+      vec3 phys_matched = phys_sky * clamp(retail_luma / phys_luma, 0.45, 2.20);
+      lin_rgb = mix(lin_rgb, phys_matched, 0.58 * float(smoothstep(-0.02, 0.08, V.y)));
+      if (atmo_tier >= 2 && sky.fog_scatter_range.w > 0.005) {
+        lin_rgb += xb1_eval_rainbow(V, sun_u, sky.fog_scatter_range.w) * float(sky.sun_dir.w);
+      }
+    }
     // Transition smoothly across the geometric horizon into the horizon fog colour over a wide
     // C1-smooth band (-0.08..+0.04) so high-elevation mountain gaps never show a bright-to-dark
     // horizontal shelf or crease at V.y = 0.
@@ -132,7 +196,7 @@ void main() {
       // Strictly below the geometric horizon (V.y <= -0.005, looking down into road/terrain),
       // clamp sky radiance below bloom cutoff and blend into neutral road/terrain fog tone so
       // sub-pixel road chunk T-junction cracks neither bloom into starlights nor shelf above eye level.
-      float ground_t = smoothstep(-0.005, -0.075, V.y);
+      float ground_t = 1.0 - smoothstep(-0.075, -0.005, V.y);
       vec3 ground_fill = clamp(sky.fog_color.rgb * 0.58, vec3(0.16, 0.15, 0.14), vec3(0.55, 0.52, 0.48));
       lin_rgb = mix(lin_rgb, ground_fill, ground_t);
       if (V.y < -0.005) {
@@ -201,7 +265,10 @@ void main() {
       highp vec2 plane_uv = V.xz / (max(V.y, 0.0) + 0.14) * 0.22;
       float horizon_t = smoothstep(-0.01, 0.24, V.y);
 
-      float far_exp = clamp(sky.far_thin.w * 0.03, 0.35, 3.0);
+      // Retail FarClouds (#1560 PS 210dcbb39b): far_thin.w = FarCloudAlphaPower (10.0) shapes horizon
+      // falloff lerp(centre_alpha, edge_alpha, pow(1 - horizon_t, far_alpha_power)), NOT density gamma.
+      float far_horiz_pow = clamp(sky.far_thin.w, 0.5, 24.0);
+      float far_horiz_w = pow(clamp(1.0 - horizon_t, 0.0, 1.0), far_horiz_pow);
       // Front far layer first so mobile can skip back far layer when opaque front cloud covers pixel.
       float alpha_f = 0.0;
       vec3 col_f = vec3(0.0);
@@ -210,10 +277,9 @@ void main() {
         float mf1 = texture(tex_far_mask, plane_uv * 1.01 + sky.far_scroll.xy).r;
         float mf2 = kMobileFast ? mf1 : texture(tex_far_mask, plane_uv * 3.20 + sky.far_scroll.xy).r;
         float raw_f = texture(tex_far_front, uv_f_diff).r * (0.5 * (mf1 + mf2));
-        float dens_f = clamp((raw_f - (1.0 - sky.far_params.z)) * 1.8, 0.0, 1.0);
+        float dens_f = clamp((raw_f - (1.0 - sky.far_params.z)) * 1.45, 0.0, 1.0);
         alpha_f = (dens_f > 0.001)
-                      ? (pow(dens_f, far_exp) * mix(sky.far_params.y, sky.far_params.x, horizon_t) * horizon_t *
-                         0.55)
+                      ? (dens_f * mix(sky.far_params.x, sky.far_params.y, far_horiz_w) * horizon_t * 0.55)
                       : 0.0;
         col_f = mix(sky.far_thin.rgb * sky.far_dense.w, sky.far_dense.rgb, dens_f);
       }
@@ -227,10 +293,9 @@ void main() {
         float mb1 = texture(tex_far_mask, plane_uv * 1.01 + sky.far_scroll.zw).r;
         float mb2 = kMobileFast ? mb1 : texture(tex_far_mask, plane_uv * 3.20 + sky.far_scroll.zw).r;
         float raw_b = texture(tex_far_back, uv_b_diff).r * (0.5 * (mb1 + mb2));
-        float dens_b = clamp((raw_b - (1.0 - sky.far_params.w)) * 1.8, 0.0, 1.0);
+        float dens_b = clamp((raw_b - (1.0 - sky.far_params.w)) * 1.45, 0.0, 1.0);
         alpha_b = (dens_b > 0.001)
-                      ? (pow(dens_b, far_exp) * mix(sky.far_back_thin.w, sky.far_back_dense.w, horizon_t) *
-                         horizon_t * 0.45)
+                      ? (dens_b * mix(sky.far_back_dense.w, sky.far_back_thin.w, far_horiz_w) * horizon_t * 0.45)
                       : 0.0;
         col_b = mix(sky.far_back_thin.rgb * sky.far_dense.w, sky.far_back_dense.rgb, dens_b);
       }
@@ -238,6 +303,10 @@ void main() {
       float far_a = clamp(alpha_f + alpha_b * (1.0 - alpha_f), 0.0, 1.0);
       vec3 far_premul = col_f * alpha_f + col_b * alpha_b * (1.0 - alpha_f);
       if (far_a > 0.001) {
+        if (atmo_tier >= 1) {
+          float cloud_aerial = exp(-max(float(V.y), 0.01) * 5.5) * 0.45;
+          far_premul = mix(far_premul, sky.fog_color.rgb * float(sky.sun_dir.w) * far_a, cloud_aerial);
+        }
         acc_premul = far_premul + acc_premul * (1.0 - far_a);
         acc_a = far_a + acc_a * (1.0 - far_a);
       }
@@ -271,7 +340,7 @@ void main() {
         float top_phase = mix(0.42, 1.0, pow(sun_wrap, max(sky.close_top_col.w * 0.5, 0.5)));
         float top_mask_pow = max(sky.close_masks.x, 0.25);
         float bot_mask_pow = max(sky.close_masks.y, 0.25);
-        float alpha_curve = clamp(sky.close_intens.w * 0.10, 0.45, 2.2);
+        float alpha_curve = clamp(sky.close_intens.w * 0.25, 0.85, 3.0);
 
         // Soft horizon dissolution so clouds extend down to the horizon mist instead of cutting off above it.
         float h_fade = smoothstep(-0.005, 0.16, V.y) *
@@ -339,7 +408,7 @@ void main() {
     float ft = clamp((V.y - f_start) / (f_end - f_start), 0.0, 1.0);
     float fog_a = clamp((1.0 - ft * ft * (3.0 - 2.0 * ft)) * clamp(sky.fog_sky.y, 0.0, 1.0), 0.0, 1.0);
     // Fade the bright horizon fog skirt out below -0.04 so downward-looking road cracks stay dark.
-    fog_a *= 1.0 - smoothstep(-0.04, -0.14, V.y);
+    fog_a *= smoothstep(-0.14, -0.04, V.y);
     if (fog_a > 0.001) {
       // Retail #3954 Sky Horizon Fog Skirt: full angular sun scatter * SkyGain (reuses cached scatter when computed).
       highp float scatter = (sun_sc_cached >= 0.0) ? sun_sc_cached

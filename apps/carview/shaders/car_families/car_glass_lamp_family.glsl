@@ -73,10 +73,9 @@ bool eval_car_glass_material(inout CarSurface s, uint flags, uint submat, vec4 d
   s.gloss = 0.97;
   s.alpha = is_instrument_glass ? 0.10 : (is_windshield ? mix(0.05, 0.22, raw_wtint) : mix(0.29, 0.82, wtint));
   if (frame.fog_params.w < -0.5 && !is_instrument_glass && !cockpit_interior_glass) {
-    // Retail FM3 shaders_v11::window/p0 ([60] PS) + Normal.xml / uitrack.xml:
-    // GlassColor = (0.10, 0.10, 0.10, 0.30) on rear/side windows (0.10 alpha on windshield).
-    s.base = vec3(0.010);
-    s.alpha = is_windshield ? mix(0.10, 0.28, raw_wtint) : mix(0.30, 0.85, wtint);
+    // Retail FM3 shaders_v11::window/p0 ([60] PS): GlassColor = (0.10, 0.10, 0.10, 0.30) in gamma space.
+    s.base = vec3(0.10);
+    s.alpha = is_windshield ? mix(0.15, 0.30, raw_wtint) : mix(0.30, 0.70, wtint);
   }
   if (!is_instrument_glass && !cockpit_interior_glass) {
     s.alpha = clamp(s.alpha * clamp(frame.mat_car_scales.z, 0.5, 1.6), 0.05, 0.92);
@@ -129,7 +128,8 @@ bool eval_car_glass_material(inout CarSurface s, uint flags, uint submat, vec4 d
 
 vec3 eval_car_glass_shading(inout CarSurface s, uint flags, uint submat, vec4 draw_tint, vec4 t1,
                             bool has_voxel_dmg_frag, bool kIsGlassAdd, highp float geom_spec_var, float occlusion,
-                            float lit, float sun_hemi, vec3 diffuse_light, vec3 dyn_spec_coat) {
+                            float lit, float sun_hemi, vec3 diffuse_light, vec3 dyn_spec_coat, vec3 key,
+                            vec3 direct_col) {
   if (kIsGlassAdd || ((flags & kFlagCover) != 0u && submat == 8u)) {
     float cov_occ = occlusion * mix(0.24, 1.0, lit * sun_hemi);
     vec3 cov_refl = env(s.r, clamp(float(geom_spec_var) * 8.0, 0.0, 3.0)) * frame.reflect_tint.rgb * cov_occ;
@@ -144,14 +144,14 @@ vec3 eval_car_glass_shading(inout CarSurface s, uint flags, uint submat, vec4 dr
       vec3 cov_emit = vec3(0.0);
       if (cov_lit) {
         float t1_max = max(t1.r, max(t1.g, t1.b));
-        float lens_rib = mix(0.22, 0.92, smoothstep(0.04, 0.65, t1_max));
+        float lens_rib = smoothstep(0.04, 0.65, t1_max);
         float ang = 0.55 + 0.45 * pow(s.nv, 1.15);
         bool red_cov = (draw_tint.r > max(draw_tint.g, draw_tint.b) * 2.0);
         // Retail shaders_v16::tail_light/p0 (#1033) outputs BrakeColor/TailLightColor directly
-        // without synthetic night boost multipliers that blow out FH2 night bloom.
-        float cov_hdr_gain = red_cov ? 0.45 : 0.42;
+        // modulated by lens filament texture without solid-fill red halo over-bloom.
+        float cov_hdr_gain = red_cov ? 0.22 : 0.35;
         vec3 cov_tint = red_cov ? vec3(draw_tint.r, draw_tint.g * 0.12, draw_tint.b * 0.12) : draw_tint.rgb;
-        cov_emit = cov_tint * mix(vec3(1.0), t1.rgb, 0.35) * lens_rib * ang * (kLinearOut ? cov_hdr_gain : 0.45);
+        cov_emit = cov_tint * mix(vec3(0.25), t1.rgb, 0.75) * lens_rib * ang * (kLinearOut ? cov_hdr_gain : 0.35);
       }
       return (F_cov_lin * cov_refl + cov_emit) * lmask_add;
     }
@@ -162,6 +162,36 @@ vec3 eval_car_glass_shading(inout CarSurface s, uint flags, uint submat, vec4 dr
   }
   bool cockpit_interior_glass = (frame.shadow_bias.y > 0.5) && ((flags & kFlagInstanced) == 0u);
   bool drive_ext_glass = !cockpit_interior_glass && (kDriveMode || frame.drive.w > 0.5);
+  // FH2 XB1 car_windsheild raindrop streaks + wiper sweep arc (SweepDuration=1.2s, Delay=0.5s, DryingBand=0.30).
+  // Gated on active rain_intensity (nextgen_weather.w > 0.01) so indoor showrooms and tunnels suppress new streaks.
+  if (submat == 20u && (uint(frame.nextgen_flags.x + 0.5) & 4u) != 0u && frame.nextgen_weather.w > 0.01 && !kMobileFast) {
+    float rain_w = clamp(max(frame.nextgen_weather.w, frame.nextgen_weather2.y * 0.65), 0.0, 1.0);
+    float cyc = mod(frame.env_basis_x.w, 1.7);
+    float wiper_clear = 0.0;
+    if (cyc <= 1.2 && frame.nextgen_weather.w > 0.05) {
+      float wp = cyc / 1.2;
+      float wang = (wp < 0.5) ? (wp * 2.0) : (2.0 - wp * 2.0);
+      vec2 wrel = vec2(v_uv0.x - 0.5, 1.0 - v_uv0.y);
+      float wr = length(wrel);
+      if (wr > 0.08 && wr < 0.78) {
+        float nang = clamp(atan(wrel.x, max(wrel.y, 0.001)) / 1.15 + 0.5, 0.0, 1.0);
+        wiper_clear = clamp(1.0 - abs(nang - wang) / 0.30, 0.0, 1.0);
+      }
+    }
+    highp vec2 suv =
+        vec2(v_uv0.x * 26.0, v_uv0.y * 12.0 - frame.env_basis_x.w * (1.2 + 2.4 * frame.nextgen_weather.w));
+    highp vec2 sip = floor(suv);
+    highp float sh = fract(sin(dot(sip, vec2(127.1, 311.7))) * 43758.5453);
+    highp float sh2 = fract(sin(dot(sip, vec2(269.5, 183.3))) * 43758.5453);
+    highp vec2 scell = fract(suv) - vec2(0.5) - (vec2(sh, sh2) - vec2(0.5)) * 0.36;
+    float streak = (1.0 - smoothstep(0.04, 0.28, length(vec2(scell.x * 1.8, scell.y * 0.7)))) * step(0.52, sh);
+    float drop_vis = streak * rain_w * (1.0 - wiper_clear * 0.90);
+    if (drop_vis > 0.01) {
+      s.n = normalize(s.n + vec3(scell.x, scell.y, 0.0) * (drop_vis * 0.45));
+      s.r = reflect(-normalize(frame.eye.xyz - v_position), s.n);
+      s.alpha = clamp(s.alpha + drop_vis * 0.14, 0.0, 0.92);
+    }
+  }
   float omv_g = clamp(1.0 - s.nv, 0.0, 1.0);
   float omv_g2 = omv_g * omv_g;
   float omv_g5 = omv_g2 * omv_g2 * omv_g;
@@ -182,13 +212,17 @@ vec3 eval_car_glass_shading(inout CarSurface s, uint flags, uint submat, vec4 dr
            s.glass_crack_rgb * (diffuse_light + vec3(0.18)) + s.emissive;
   }
   if (frame.fog_params.w < -0.5 && !cockpit_interior_glass) {
-    // Retail FM3 shaders_v11::window/p0 ([60] PS): Fresnel = clamp(max(0.40, pow(1 - N.V, 1.5)), 0.40, 1.0),
-    // oC0.w = clamp(Fresnel + GlassColor.w, 0, GlassMaxOpacity), oC0.rgb = mix(glass_lit, env_refl * CubeScale(1.5), Fresnel).
-    float F_v11 = clamp(max(0.40, pow(omv_g, 1.5)), 0.40, 1.0);
-    vec3 v11_refl = raw_glass_env * frame.reflect_tint.rgb * glass_occ * 1.50;
+    // Retail FM3 shaders_v11::window/p0 ([60] PS): GlassColor=(0.10,0.10,0.10,0.30),
+    // F = clamp((1-N.V)^1.5, 0.15, 1.0), oC0.w = min(F + 0.30, 1.0),
+    // oC0.rgb = lerp(GlassColor.rgb * shade + spec(3.5, 50), envCube * CubeScale(1.0), F).
+    float F_v11 = clamp(pow(omv_g, 1.5), 0.15, 1.0);
+    vec3 v11_refl = raw_glass_env * frame.reflect_tint.rgb * glass_occ;
+    highp float v11_g_rdotl = clamp(dot(s.r, key), 0.0, 1.0);
+    highp float v11_g_p = spec_aa_power(50.0, geom_spec_var);
+    vec3 v11_spec = direct_col * (3.5 * float(safe_spec_pow(v11_g_rdotl, v11_g_p)) * lit) + glass_spec;
     float out_a = clamp(s.alpha + F_v11, 0.0, 1.0);
-    vec3 glass_rgb = mix(s.base * diffuse_light, v11_refl, F_v11) +
-                     s.glass_crack_rgb * (diffuse_light + vec3(0.25)) + glass_spec + s.emissive;
+    vec3 glass_rgb = mix(s.base * diffuse_light + v11_spec, v11_refl, F_v11) +
+                     s.glass_crack_rgb * (diffuse_light + vec3(0.25)) + s.emissive;
     float premul_a = kLinearOut ? out_a : pow(out_a, 2.2);
     s.alpha = out_a;
     return glass_rgb * premul_a;
@@ -245,12 +279,12 @@ void eval_car_lamp_material(inout CarSurface s, uint flags, uint submat, vec4 dr
   }
   if ((flags & kFlagLampEmissive) != 0u) {
     float peak = max(s.base.r, max(s.base.g, s.base.b));
-    float lens_detail = mix(0.65, 1.30, smoothstep(0.02, 0.60, peak));
+    float lens_detail = mix(0.12, 1.0, smoothstep(0.02, 0.55, peak));
     float ang = 0.65 + 0.35 * pow(s.nv, 0.85);
     vec3 lamp_tint = draw_tint.rgb;
     bool is_red_lamp = (lamp_tint.r > max(lamp_tint.g, lamp_tint.b) * 2.5);
     // Retail shaders_v16::tail_light/p0 (#1033) outputs BrakeColor/TailLightColor directly
-    // (zero synthetic sky_color.w night boost).
+    // (zero synthetic sky_color.w night boost or unlit housing bleed).
     float lamp_hdr_gain = 1.0;
     if (is_red_lamp) lamp_tint.gb *= 0.10;
     s.emissive = lamp_tint * lens_detail * ang * (kLinearOut ? lamp_hdr_gain : 0.95) * lamp_alive;

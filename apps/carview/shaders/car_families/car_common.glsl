@@ -83,6 +83,11 @@ layout(set = 0, binding = 0) uniform Frame {
   vec4 fm3_road_spec1;           // PS c223: RoadSpec, RoadSpec2, RoadSkid, RoadSkid2
   vec4 fm3_road_spec2;           // PS c224: RoadGloss, RoadGloss2, DarkPoint, LightPoint
   vec4 fm3_sky_params;           // x c222.x SkyScale, y c249.y TimeGain.y, z c249.w TimeGain.w, w active (>0.5)
+  vec4 car_lightmap_color;       // rgb retail kind-8 psLightMapColour (c113), w active (>0.5)
+  highp vec4 nextgen_flags;      // x feature_mask, y pbr_ibl_tier, z foliage_tier, w water_tier
+  vec4 nextgen_weather;          // x dampness, y wetness, z puddles, w rain_intensity
+  vec4 nextgen_weather2;         // x raindrop_thresh, y car_beading, z cloud_sh_int, w wind_int
+  vec4 nextgen_ibl_params;       // x max_cube_in_shadow, y veg_sss, z rt_refl, w dry_wet_blend
 } frame;
 layout(set = 0, binding = 1) uniform samplerCube environment;
 layout(set = 0, binding = 2) uniform sampler2DArrayShadow shadow_map;

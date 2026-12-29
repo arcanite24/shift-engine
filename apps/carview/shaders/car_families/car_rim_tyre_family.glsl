@@ -23,6 +23,11 @@ void eval_car_tyre_material(inout CarSurface s, uint flags, vec4 t1, bool kIsIns
   }
   s.reflectivity = 0.035;
   s.gloss = 0.18;
+  if ((uint(frame.nextgen_flags.x + 0.5) & 1u) != 0u && frame.nextgen_weather.x > 0.01) {
+    float tw = clamp(max(frame.nextgen_weather.x * 0.65, frame.nextgen_weather.y), 0.0, 1.0);
+    s.base *= (1.0 - 0.45 * tw);
+    s.gloss = mix(s.gloss, 0.52, tw);
+  }
 }
 
 void eval_car_rim_material(inout CarSurface s, uint flags, uint submat, vec4 draw_tint, vec4 t0, vec4 t1,
@@ -150,56 +155,106 @@ void eval_car_chrome_material(inout CarSurface s, uint flags, uint submat, vec4 
     s.metal = 0.0;
     s.reflectivity = 1.0;
   } else {
+    if ((flags & kFlagBlurRim) == 0u) {
+      // Retail Normal.xml <chrome>: ChromeDiffuseScale=0.0, CubeScale=0.80 (FH1/FH2) / 1.0 (FM3).
+      s.base = vec3((frame.fog_params.w < -0.5) ? 1.0 : 0.80);
+    }
     s.gloss = 0.96;
-    s.metal = 0.92;
+    s.metal = 1.0;
     s.reflectivity = 0.80;
   }
 }
 
 void eval_car_opaque_material(inout CarSurface s, uint flags, uint submat, vec4 t0, vec4 t1, vec3 n_geom) {
 #ifndef SHOWROOM_OPAQUE_NO_DISCARD
-  if ((flags & kFlagCutout) != 0u && (flags & kFlagGrille) == 0u && (flags & kFlagNoSlot0) == 0u) {
+  if ((flags & kFlagCutout) != 0u && (flags & kFlagGrille) == 0u && (flags & kFlagNoSlot0) == 0u && submat != 26u) {
     if (t0.a < 0.35) discard;
     s.alpha = t0.a;
   }
 #endif
   if ((flags & kFlagGrille) != 0u) {
-    s.gloss = 0.25;
-    s.reflectivity = 0.04;
+    // Retail shaders_v16::grille1_alpha/p0 ([424] PS) + Normal.xml: GrilleColor=(0.80), pure diffuse (zero spec/env).
+    s.base *= 0.80;
+    s.gloss = 0.0;
+    s.reflectivity = 0.0;
   } else if ((flags & kFlagFlat) != 0u) {
     s.gloss = 0.15;
     s.reflectivity = 0.03;
   } else if (submat == 26u) {
-    // Retail shaders_v11::emblem/p0 ([105] PS) + Normal.xml: PaintScale=0.80 dielectric enamel under clearcoat
-    // (preserve vivid emblem base artwork such as the blue Ford oval rather than crushing diffuse via high metalness).
-    s.base = (flags & kFlagNoSlot0) == 0u ? t0.rgb : vec3(0.75);
+    // Retail shaders_v11::emblem/p0 ([105] PS) + Normal.xml: un-premultiply baseSampler (nodamage_lod0.xds),
+    // alphaTest >= 0.0627, col = lerp(PaintColor * PaintScale(0.80), rgb, s0.a).
+    if ((flags & kFlagNoSlot0) == 0u) {
+#ifndef SHOWROOM_OPAQUE_NO_DISCARD
+      if (frame.fog_params.w < -0.5 && t0.a < 0.0627) discard;
+#endif
+      vec3 emb_rgb = (frame.fog_params.w < -0.5)
+                         ? clamp((t0.rgb * 256.0) / (1.0 + t0.a * 255.0), vec3(0.0), vec3(1.0))
+                         : t0.rgb;
+      s.base = (frame.fog_params.w < -0.5) ? (emb_rgb * t0.a) : emb_rgb;
+      s.alpha = t0.a;
+    } else {
+      s.base = vec3(0.75);
+    }
     s.metal = 0.0;
     s.gloss = 0.88;
     s.reflectivity = 0.15;
     s.diffuse_scale = 0.80;
   } else if (submat == 27u) {
-    s.base = ((flags & kFlagNoSlot0) == 0u ? t0.rgb : vec3(0.40)) * 0.30;
-    s.metal = 0.45;
+    // Retail shaders_v16::misc/p0 ([278] PS): dielectric baseSampler.rgb * PaintScale (no 0.30/metal crush).
+    float misc_ps = (draw.tint.r > 0.001) ? draw.tint.r : 0.25;
+    s.base = ((flags & kFlagNoSlot0) == 0u ? t0.rgb : vec3(1.0)) * misc_ps;
+    s.metal = 0.0;
     s.gloss = 0.50;
-    s.reflectivity = 0.12;
+    s.reflectivity = 0.04;
+  } else if (submat == 33u || submat == 34u) {
+    // Retail FM3 shaders_v11::weatherstrip/p0 ([55] PS) & rubber_trim/p0 ([56] PS):
+    // weatherstrip blends PaintColor*PaintScale (0.20) with baseSampler by baseSampler.a;
+    // rubber_trim uses PaintColor*PaintScale (0.1125) directly.
+    s.base = (submat == 33u && (flags & kFlagNoSlot0) == 0u) ? mix(draw.tint.rgb, t0.rgb, t0.a) : draw.tint.rgb;
+    s.metal = 0.0;
+    s.gloss = 0.22;
+    s.reflectivity = (submat == 33u) ? 0.12 : 0.0;
   } else if (submat == 28u) {
-    if ((flags & kFlagNoSlot0) != 0u) s.base = vec3(0.045, 0.047, 0.050);
-    else s.base = mix(vec3(0.0), t0.rgb, t0.a) * draw.tint.rgb;
-    if (frame.track_shadow_color.w > 0.5 && frame.fog_params.w >= -0.5) s.base *= 0.24;
+    if (frame.fog_params.w < -0.5) {
+      // Retail FM3 shaders_v11::plastic2/p0 ([86] PS) + Normal.xml (PaintColor=(1,1,1), PaintScale=0.15):
+      // mix(PaintColor * PaintScale, baseSampler.rgb, baseSampler.a) — never crush baseSampler.rgb by 0.15!
+      vec3 p2_paint = (draw.tint.r < 0.99 || draw.tint.g < 0.99 || draw.tint.b < 0.99) ? draw.tint.rgb : vec3(0.15);
+      s.base = ((flags & kFlagNoSlot0) != 0u) ? p2_paint : mix(p2_paint, t0.rgb, t0.a);
+      s.diffuse_scale = 1.0;
+    } else {
+      // Retail FH1/FH2 shaders_v16::plastic2/p0 ([364]) & matte_colors/p0 ([436]): baseSampler.rgb * PaintScale ONCE
+      // (showroom_car_material.cpp packs Normal.xml PaintScale into draw.tint.rgb; avoid squaring 0.75*0.75).
+      vec3 p2_tex = ((flags & kFlagNoSlot0) != 0u) ? vec3(1.0) : t0.rgb;
+      s.base = p2_tex * draw.tint.rgb;
+      s.diffuse_scale = (draw.tint.r < 0.99 || draw.tint.g < 0.99 || draw.tint.b < 0.99) ? 1.0 : 0.75;
+    }
     s.gloss = 0.18;
-    s.reflectivity = 0.03;
+    s.reflectivity = 0.0;
   } else if (submat == 29u) {
     vec3 ao_r = (flags & kFlagNoSlot0) == 0u ? mix(vec3(0.45), clamp(t0.rgb, vec3(0.0), vec3(1.0)), 0.55) : vec3(1.0);
     s.base = vec3(0.55, 0.02, 0.02) * ao_r;
     s.gloss = 0.62;
     s.reflectivity = 0.045;
   } else if (submat == 18u) {
-    vec3 ao = (flags & kFlagNoSlot0) == 0u ? mix(vec3(0.35), clamp(t0.rgb, vec3(0.0), vec3(1.0)), 0.65) : vec3(1.0);
-    vec3 uc = (flags & kFlagSlot1) != 0u ? mix(vec3(0.028, 0.030, 0.033), t1.rgb * 0.35, 0.70)
-                                         : vec3(0.028, 0.030, 0.033);
-    s.base = uc * ao;
-    s.gloss = 0.10;
-    s.reflectivity = 0.02;
+    // Retail shaders_v16::black/p0 & weatherstrip/p0 ([284] 96B PS): zero samplers, pure BlackColor=(0.20) * SH
+    // on FH1/FH2 (do not crush BlackColor by dark t0.rgb); keep textured undercarriage & FM3 dark tint intact.
+    if (frame.fog_params.w < -0.5) {
+      vec3 ao = (flags & kFlagNoSlot0) == 0u ? mix(vec3(0.35), clamp(t0.rgb, vec3(0.0), vec3(1.0)), 0.65) : vec3(1.0);
+      vec3 uc = (flags & kFlagSlot1) != 0u ? mix(vec3(0.028, 0.030, 0.033), t1.rgb * 0.35, 0.70)
+                                           : vec3(0.028, 0.030, 0.033);
+      s.base = uc * ao;
+      s.gloss = 0.10;
+      s.reflectivity = 0.02;
+    } else if ((flags & kFlagSlot1) != 0u) {
+      vec3 ao = (flags & kFlagNoSlot0) == 0u ? mix(vec3(0.35), clamp(t0.rgb, vec3(0.0), vec3(1.0)), 0.65) : vec3(1.0);
+      s.base = mix(vec3(0.20), t1.rgb * 0.35, 0.70) * ao;
+      s.gloss = 0.10;
+      s.reflectivity = 0.02;
+    } else {
+      s.base = vec3(0.20);
+      s.gloss = 0.0;
+      s.reflectivity = 0.0;
+    }
   } else if ((flags & kFlagNoSlot0) != 0u) {
     s.base = vec3(0.040, 0.042, 0.046);
     s.gloss = 0.15;
@@ -248,4 +303,103 @@ vec3 eval_car_rotor_shading(CarSurface s, uint flags, uint submat, vec3 h, vec3 
   }
   mediump vec3 reflection = env(s.r, (1.0 - s.gloss) * 6.0) * frame.reflect_tint.rgb * occ_refl;
   return s.base * (1.0 - s.metal) * diffuse_light + rotor_f * reflection * 0.85 + aniso_spec + thermal_glow + s.emissive;
+}
+
+vec3 eval_car_emblem_shading(CarSurface s, vec3 key, highp float geom_spec_var, float ndl, float lit, float occlusion,
+                             vec3 diffuse_light, vec3 direct_col, vec3 dyn_spec_std) {
+  // Retail Normal.xml <emblem>: FM3 PaintScale=0.80, SpecularAmount=1.0, SpecularPower=75.0, FresnelMin=0.15,
+  // CubeScale=1.0; FH1/FH2 PaintScale=0.13, SpecularAmount=0.0, FresnelIndex=1.65, CubeScale=0.80.
+  bool is_fm3_emb = (frame.fog_params.w < -0.5);
+  float emb_omv = clamp(1.0 - s.nv, 0.0, 1.0);
+  float emb_fres = is_fm3_emb ? clamp(max(0.15, emb_omv), 0.15, 1.0)
+                              : clamp(0.22 + 0.78 * emb_omv * sqrt(emb_omv), 0.22, 1.0);
+  float emb_damp = (frame.shadow_far_bias.z > 0.5) ? 0.30 : (is_fm3_emb ? 0.50 : 0.85);
+  vec3 emb_refl = env(s.r, 0.35) * frame.reflect_tint.rgb * (is_fm3_emb ? 1.0 : 0.80) *
+                  mix(1.0 - emb_damp, 1.0, lit) * occlusion;
+  highp float emb_rdotl = clamp(dot(s.r, key), 0.0, 1.0);
+  highp float emb_p = spec_aa_power(75.0, geom_spec_var);
+  vec3 emb_spec = is_fm3_emb ? (direct_col * float(safe_spec_pow(emb_rdotl, emb_p)) * ndl * lit) : vec3(0.0);
+  vec3 emb_lit = s.base * (is_fm3_emb ? 1.0 : 0.13) * diffuse_light + emb_spec + dyn_spec_std;
+  return mix(emb_lit, emb_refl, emb_fres) + s.emissive;
+}
+
+vec3 eval_car_misc_shading(CarSurface s, vec3 key, highp float geom_spec_var, float ndl, float lit, float occ_refl,
+                           vec3 diffuse_light, vec3 direct_col, vec3 dyn_spec_std, vec4 draw_tint, float fres_ior) {
+  // Retail shaders_v16::misc/p0 ([278] PS): dielectric Schlick Fresnel from FresnelIndex/FresnelScalar,
+  // Phong specular (SpecularAmount, SpecularPower), lerp(base*diffuse + spec, env_refl, fresnel).
+  float ior = (fres_ior > 1.005) ? fres_ior : 1.65;
+  float f0_r = (1.0 - ior) / (1.0 + ior);
+  float f0 = f0_r * f0_r;
+  float omv = clamp(1.0 - s.nv, 0.0, 1.0);
+  float omv2 = omv * omv;
+  float fres = clamp((f0 + (1.0 - f0) * (omv2 * omv2 * omv)) * clamp(draw_tint.a, 0.0, 1.0), 0.0, 1.0);
+  float spec_amt = max(draw_tint.g, 0.0);
+  float spec_pow = max(draw_tint.b, 1.0);
+  highp float m_rdotl = clamp(dot(s.r, key), 0.0, 1.0);
+  highp float m_exp = spec_aa_power(spec_pow, geom_spec_var);
+  float dir_lum = dot(direct_col, vec3(0.2125, 0.7154, 0.0721));
+  float spec_mask = min(clamp(ndl * dir_lum, 0.0, 1.0), lit);
+  vec3 m_spec = direct_col * (spec_amt * float(safe_spec_pow(m_rdotl, m_exp)) * spec_mask) + dyn_spec_std;
+  vec3 m_env = env(s.r, clamp(0.35 + float(geom_spec_var) * 4.0, 0.0, 5.0));
+  if (!(frame.fog_params.w < -0.5)) m_env = min(m_env, vec3(1.0));
+  vec3 m_refl = (fres > 0.001) ? (m_env * frame.reflect_tint.rgb * occ_refl) : vec3(0.0);
+  return mix(s.base * diffuse_light + m_spec, m_refl, fres) + s.emissive;
+}
+
+vec3 eval_car_v11_trim_shading(CarSurface s, uint submat, vec3 key, highp float geom_spec_var, float ndl, float lit,
+                               float occ_refl, vec3 diffuse_light, vec3 direct_col, vec3 dyn_spec_std, vec4 draw_tint,
+                               float spec_pow) {
+  // Retail FM3 shaders_v11::weatherstrip/p0 ([55] PS: FresnelMin=0.15..Max=1.0 pow 2.3, SpecPower=7.51)
+  // & rubber_trim/p0 ([56] PS: zero cubemap sampler, SpecPower=10.0, SpecularAmount*SpecularColor in draw_tint.a).
+  highp float t_rdotl = clamp(dot(s.r, key), 0.0, 1.0);
+  highp float t_exp = spec_aa_power(max(spec_pow, 2.0), geom_spec_var);
+  float dir_lum = dot(direct_col, vec3(0.2125, 0.7154, 0.0721));
+  float spec_mask = min(clamp(ndl * dir_lum, 0.0, 1.0), lit);
+  vec3 t_spec =
+      direct_col * (max(draw_tint.a, 0.0) * float(safe_spec_pow(t_rdotl, t_exp)) * spec_mask) + dyn_spec_std;
+  vec3 t_lit = s.base * diffuse_light + t_spec;
+  if (submat == 33u) {
+    float omv = clamp(1.0 - s.nv, 0.0, 1.0);
+    float fres = clamp(max(0.15, omv * omv * sqrt(max(omv, 1e-4))) * 0.35, 0.05, 0.45);
+    vec3 t_refl = env(s.r, clamp(1.2 + float(geom_spec_var) * 4.0, 0.5, 5.5)) * frame.reflect_tint.rgb * occ_refl;
+    return mix(t_lit, t_refl, fres) + s.emissive;
+  }
+  return t_lit + s.emissive;
+}
+
+vec3 eval_car_plastic2_shading(CarSurface s, vec3 key, highp float geom_spec_var_raw, float ndl, float lit,
+                               vec3 diffuse_light, vec3 direct_col, vec3 dyn_spec_std) {
+  // Retail shaders_v16::plastic2/p0 ([364]) & shaders_v11::plastic2/p0 ([86]): zero cubemap sampler;
+  // FM3 Normal.xml uses dual-lobe SpecularPower=120/Amount=1.0*0.4 + Power2=10/Amount2=1.0; FH1/FH2 uses
+  // SpecularPower=8.0/Amount=2.0*0.4, with unclamped normal-variance spec-AA suppressing honeycomb slat spikes.
+  highp float p2_rdotl = clamp(dot(s.r, key), 0.0, 1.0);
+  float dir_lum = dot(direct_col, vec3(0.2125, 0.7154, 0.0721));
+  float spec_mask = min(clamp(ndl * dir_lum, 0.0, 1.0), lit);
+  vec3 p2_spec;
+  if (frame.fog_params.w < -0.5) {
+    highp float p1 = spec_aa_power(120.0, geom_spec_var_raw);
+    highp float p2 = spec_aa_power(10.0, geom_spec_var_raw);
+    float aa1 = clamp(float((p1 + 2.0) / 122.0), 0.04, 1.0) / (1.0 + 3.5 * float(geom_spec_var_raw));
+    float aa2 = clamp(float((p2 + 2.0) / 12.0), 0.04, 1.0) / (1.0 + 3.5 * float(geom_spec_var_raw));
+    float sp = 0.4 * float(safe_spec_pow(p2_rdotl, p1)) * aa1 + 0.18 * float(safe_spec_pow(p2_rdotl, p2)) * aa2;
+    p2_spec = direct_col * (sp * spec_mask);
+  } else {
+    highp float p2_exp = spec_aa_power(8.0, geom_spec_var_raw);
+    float aa_norm = clamp(float((p2_exp + 2.0) / 10.0), 0.02, 1.0) / (1.0 + 4.5 * float(geom_spec_var_raw));
+    p2_spec = vec3(0.4) * (2.0 * dir_lum * float(safe_spec_pow(p2_rdotl, p2_exp)) * aa_norm * spec_mask);
+  }
+  return s.base * s.diffuse_scale * diffuse_light + p2_spec + dyn_spec_std + s.emissive;
+}
+
+vec3 eval_car_v11_headlight_shading(CarSurface s, vec3 key, highp float geom_spec_var, float lit, float occlusion,
+                                    vec3 diffuse_light, vec3 direct_col, vec3 dyn_spec_coat) {
+  // Retail FM3 shaders_v11::head_light/p0 ([90] PS) + Normal.xml: SpecularAmount=14.14, SpecularPower=80.0,
+  // FresnelMin=0.15..Max=1.0 pow 1.5, CubeScale=1.0, lerp(lightsSampler*diffuse + spec, env_refl, fresnel).
+  float hl_fres = clamp(max(0.15, pow(max(1.0 - s.nv, 0.0), 1.5)), 0.15, 1.0);
+  float hl_damp = (frame.shadow_far_bias.z > 0.5) ? 0.30 : 0.50;
+  vec3 hl_refl = env(s.r, 0.25) * frame.reflect_tint.rgb * mix(1.0 - hl_damp, 1.0, lit) * occlusion;
+  highp float hl_rdotl = clamp(dot(s.r, key), 0.0, 1.0);
+  highp float hl_p = spec_aa_power(80.0, geom_spec_var);
+  vec3 hl_spec = direct_col * (14.14 * float(safe_spec_pow(hl_rdotl, hl_p)) * lit) + dyn_spec_coat;
+  return mix(s.base * diffuse_light + hl_spec, hl_refl, hl_fres) + s.emissive;
 }

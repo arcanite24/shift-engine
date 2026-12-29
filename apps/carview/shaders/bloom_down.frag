@@ -33,10 +33,29 @@ layout(location = 0) in highp vec2 v_uv;
 layout(location = 0) out vec4 out_color;
 layout(constant_id = 0) const bool kMobileFast = false;
 
-// Must stay bit-identical to eval_auto_exposure() in post.frag so bloom bright-pass
-// and final filmic tonemapping share exact exposure math (including negative EVs).
+// Must stay bit-identical to post_composite.vert so bloom bright-pass and final tonemapping
+// share exact exposure math (FH1/FH2 EV curve when (flags & 16u) == 0, or retail FM3
+// shader_1C3A492133B71AF9 adapted DarkCurve..LightCurve inverse white-point when (flags & 16u) != 0).
 highp float eval_auto_exposure() {
   uint flags = uint(p.bloom_p.z + 0.5);
+  if ((flags & 16u) != 0u) {
+    // Retail FM3 bloom threshold PS (shader_1C3A492133B71AF9) divides the 320x192 scene by the
+    // adapted DarkCurve..LightCurve white-point (same TrackLumLimits math as ToneMap VS
+    // shader_39261B9EDF0BA567) before subtracting bloomCutoff. Never feed FM3's packed
+    // exp_keys={lum_min,lum_max,wp_dark,wp_light} & exp_ev={bp_d,bp_l,gam_d,gam_l} into FH1's
+    // exp2(ev_curve + p.def.w), which returned 2.0x..4.0x and flooded sunlit chase scenes with bloom.
+    highp float wp = max(p.abc.w, 0.25);
+    highp float bp = 0.0;
+    if ((flags & 4u) != 0u && p.exp_keys.y > p.exp_keys.x + 1e-3 && p.exp_keys.z > 1.0 && p.exp_keys.w > 1.0) {
+      highp float raw_l = texture(lum_adapt, vec2(0.5)).r;
+      if (isnan(raw_l) || isinf(raw_l)) raw_l = 0.35;
+      highp float lum_255 = clamp(raw_l * 255.0, 0.0, 4096.0);
+      highp float t_lum = clamp((lum_255 - p.exp_keys.x) / max(p.exp_keys.y - p.exp_keys.x, 1e-3), 0.0, 1.0);
+      wp = clamp(mix(p.exp_keys.z, p.exp_keys.w, t_lum) / 255.0, 0.25, 4.0);
+      bp = clamp(mix(p.exp_ev.x, p.exp_ev.y, t_lum), -0.5, wp - 0.05);
+    }
+    return p.def.w / max(wp - bp, 0.05);
+  }
   if ((flags & 4u) == 0u) return p.def.w;
   highp float raw_l = texture(lum_adapt, vec2(0.5)).r;
   if (isnan(raw_l) || isinf(raw_l)) raw_l = 0.25;
@@ -75,8 +94,22 @@ vec3 retail_bloom_threshold(vec3 c, highp float exp_scale) {
   highp float lo_g = max(p.bloom_p.w, 0.0);
   highp float hi_g = max(p.balance.w, 0.01);
   highp float new_lum = max(lum * hi_g + (lo_g - hi_g) * cutoff, lum * lo_g);
-  return vec3(clamp(max(ch * (new_lum / lum) - vec3(1.0 / 255.0), vec3(0.0)) * max(p.bloom_p.y, 0.0), vec3(0.0),
-                    vec3(16.0)));
+  return vec3(clamp(max(ch * (new_lum / lum) - vec3(1.0 / 255.0), vec3(0.0)), vec3(0.0), vec3(16.0)));
+}
+
+// FH2 Xbox One hue-preserving luminance-capped dual-band bloom extract (TimeOfDay.fxb + blob_194):
+//   Small band: Cutoff=0.9, SmallCap=1.0, SmallBlurScale=0.6
+//   Large band: LargeCutoff=4.0, LargeCap=4.0, LargeBlurScale=1.7
+vec3 xb1_hue_cap(vec3 c, float cap) {
+  float peak = max(c.r, max(c.g, c.b));
+  return c * (min(peak, cap) / max(peak, 0.001));
+}
+
+vec3 xb1_dual_band_bloom_extract(vec3 c, highp float exp_scale) {
+  highp vec3 ch = max(c, vec3(0.0)) * exp_scale;
+  vec3 sm = xb1_hue_cap(vec3(max(ch - vec3(0.9), vec3(0.0))), 1.0) * 0.6;
+  vec3 lg = xb1_hue_cap(vec3(max(ch - vec3(4.0), vec3(0.0))), 4.0) * (1.7 * 0.25);
+  return clamp(sm + lg, vec3(0.0), vec3(16.0));
 }
 
 vec3 sample_src(highp vec2 uv, highp vec2 uv_lo, highp vec2 uv_hi) {
@@ -104,7 +137,10 @@ void main() {
     vec3 avg = g * 0.20 + (c0 + c1 + c2 + c3) * 0.20;
     if (mip == 0) {
       highp float exp_scale = eval_auto_exposure();
-      out_color = vec4(retail_bloom_threshold(avg, exp_scale), 1.0);
+      uint bflags = uint(p.bloom_p.z + 0.5);
+      vec3 bright = ((bflags & 32u) != 0u) ? xb1_dual_band_bloom_extract(avg, exp_scale)
+                                           : retail_bloom_threshold(avg, exp_scale);
+      out_color = vec4(clamp(bright * max(p.bloom_p.y, 0.0), vec3(0.0), vec3(16.0)), 1.0);
     } else {
       out_color = vec4(max(avg, vec3(0.0)), 1.0);
     }
@@ -136,10 +172,13 @@ void main() {
   vec3 m = sample_src(base_uv + vec2( 2.0 * d.x, -2.0 * d.y), uv_lo, uv_hi);
 
   if (mip == 0) {
-    // Retail 13-tap box downsample followed by exact #4009 2-gradient threshold (no Karis suppression).
+    // Retail 13-tap box downsample followed by exact #3891/#4009 2-gradient threshold
+    // (or FH2 XB1 hue-capped dual-band extract when Next-Gen flag bit 32 is active).
     highp float exp_scale = eval_auto_exposure();
+    uint bflags = uint(p.bloom_p.z + 0.5);
     vec3 avg = g * 0.125 + (a + c + k + m) * 0.03125 + (b + f + h + l) * 0.0625 + (d_t + e_t + i_t + j_t) * 0.125;
-    vec3 bright = retail_bloom_threshold(avg, exp_scale);
+    vec3 bright = ((bflags & 32u) != 0u) ? xb1_dual_band_bloom_extract(avg, exp_scale)
+                                         : retail_bloom_threshold(avg, exp_scale);
     float persist = clamp(p.mode.w, 0.0, 0.70);
     if (persist > 0.0005) {
       vec3 prev = texture(aux, clamp(v_uv, vec2(0.0005), vec2(0.9995))).rgb;
@@ -147,6 +186,7 @@ void main() {
       prev = mix(prev, vec3(0.0), isinf(prev));
       bright = max(vec3(0.0), bright + max(prev, vec3(0.0)) * persist);
     }
+    bright = clamp(bright * max(p.bloom_p.y, 0.0), vec3(0.0), vec3(16.0));
     out_color = vec4(bright, 1.0);
     return;
   }

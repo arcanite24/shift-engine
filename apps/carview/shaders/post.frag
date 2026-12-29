@@ -57,7 +57,7 @@ layout(push_constant) uniform Post {
   highp vec4 abc;      // Hable A, B, C, white
   highp vec4 def;      // Hable D, E, F, exposure (filmic_exposure+bias when auto-exp, else linear multiplier)
   vec4 desat;    // luminance weights rgb, amount s
-  highp vec4 bloom_p;  // x cutoff, y scale, z flags (1=bloom, 2=lut, 4=auto_exp, 8=lut_perceptual), w lower_grad
+  highp vec4 bloom_p;  // x cutoff, y scale, z flags (1=bloom, 2=lut, 4=auto_exp, 8=lut_perceptual, 16=no_gamma_sqrt), w lower_grad
   vec4 balance;  // rgb post-mod / balance, w upper_grad
   highp vec4 exp_keys; // Key_ExtraDark, Key_Dark, Key_Light, Key_ExtraLight
   highp vec4 exp_ev;   // Exp_ExtraDark, Exp_Dark, Exp_Light, Exp_ExtraLight
@@ -233,7 +233,7 @@ highp float ign_noise(highp vec2 px) {
 
 // McGuire et al. (2012) depth-aware velocity motion blur helpers.
 highp float soft_depth_compare(highp float za, highp float zb) {
-  highp float soft_z = max(0.06 * min(za, zb), 0.25);
+  highp float soft_z = max(0.03 * min(za, zb), 0.12);
   return clamp(1.0 - (za - zb) / soft_z, 0.0, 1.0);
 }
 
@@ -539,24 +539,31 @@ void main() {
     if (kPostEnableSota && mcguire_taps >= 7) {
       highp float far_fade_mb = 1.0 - smoothstep(180.0, 480.0, float(pix_dist));
       highp vec2 vn = texture(mblur_neighbor_tex, clamp(v_uv, vec2(0.001), vec2(0.999))).rg;
-      // Scale velocity by shutter strength (no +0.20 floor so strength==0 produces zero blur).
-      highp float shutter = clamp(opt.mblur.z, 0.0, 2.0);
-      vn *= shutter;
+      // Retail FH2 vel_ADD2 computes vel_ndc = 2.0 * vel_uv; composite_6145 scales by
+      // motionBlurAmount (0.50 from Ribbon_00/TimeOfDay.xml) and samples t in [-0.5, +0.5]:
+      //   offset_uv = (2.0 * vel_uv) * motionBlurAmount * [-0.5, +0.5]
+      //             = (vel_uv * motionBlurAmount) * [-1.0, +1.0]
+      // So half-velocity in UV is vel_uv * motionBlurAmount (total diameter = 2 * half = 1.0 * vel_uv at 0.50).
+      highp float half_shutter = clamp(opt.mblur.z, 0.0, 4.0);
+      vn *= half_shutter;
       highp vec2 inv_texel = 1.0 / max(opt.texel_size.xy, vec2(1e-6));
-      highp float max_px = 13.0 * res_scale;
+      highp float max_px = 12.0 * res_scale;
       highp float vn_px = length(vn * inv_texel);
       if (vn_px > max_px) {
         vn *= (max_px / vn_px);
         vn_px = max_px;
       }
-      // Only run gather on non-sky pixels when the tile neighborhood has visible motion (> 0.6 px).
-      if (pix_dist < 5000.0 && far_fade_mb > 0.01 && vn_px > 0.6) {
+      // Only run gather on non-sky pixels when the tile neighborhood has visible motion (> 0.7 px total span).
+      // FH2 XB1 stencil/depth car protection keeps foreground player car & cockpit razor-sharp while world blurs.
+      highp float protect_m = max(opt.mblur.w, 0.0);
+      bool center_fg_sota = (protect_m > 0.05) && (pix_dist < protect_m);
+      if (!center_fg_sota && pix_dist < 5000.0 && far_fade_mb > 0.01 && vn_px > 0.35) {
         highp vec4 mv_c = texture(motion_tex, v_uv);
-        highp vec2 vc = mv_c.rg * shutter;
+        highp vec2 vc = mv_c.rg * half_shutter;
         highp float vc_px = min(length(vc * inv_texel), max_px);
         highp float jitter = fract(ign_noise(gl_FragCoord.xy) + opt.texel_size.w * 0.61803399) - 0.5;
-        // Center sample weighted inversely by center pixel velocity (McGuire eq. 1).
-        highp float wsum = 1.0 / max(vc_px * 0.5, 0.5);
+        // Center sample weighted inversely by center half-velocity (McGuire eq. 1).
+        highp float wsum = 1.0 / max(vc_px, 0.5);
         highp vec3 acc = scene_raw;
         acc *= wsum;
         int n_taps = clamp(mcguire_taps, 7, 15);
@@ -565,7 +572,8 @@ void main() {
           highp vec2 suv = clamp(v_uv + vn * t, vec2(0.001), vec2(0.999));
           highp vec4 mv_s = texture(motion_tex, suv);
           highp float ds = mv_s.a;
-          highp vec2 vs = (ds > 5000.0) ? vec2(0.0) : (mv_s.rg * shutter);
+          if (protect_m > 0.05 && ds < protect_m) continue;
+          highp vec2 vs = (ds > 5000.0) ? vec2(0.0) : (mv_s.rg * half_shutter);
           highp float vs_px = min(length(vs * inv_texel), max_px);
           highp float sample_d_px = abs(t) * vn_px;
           // McGuire et al. (2012): f = 1 when sample is in front of center (fast foreground blurs
@@ -580,6 +588,48 @@ void main() {
           wsum += ay;
         }
         scene_raw = mix(scene_raw, vec3(acc / max(wsum, 1e-4)), far_fade_mb);
+      }
+    } else if (kPostEnableSota && (mcguire_taps == 5 || mcguire_taps == 6)) {
+      // Retail FH1 (#3928/#3930/#4033) & FH2 TU2 (#2807/#2809/#2842) per-pixel 5-tap motion blur:
+      // zero TileMax/NeighborMax dilation. Velocity computes vel_ndc = 2.0 * vel_uv, applies soft
+      // rolloff v_scaled = v_len + (v_len * rolloff_k) / (1 + (v_len * 16.66667)^4) (FH1 c133.w=1.0,
+      // FH2 #2807=0.83770), encodes *5.0+0.5 into A8R8G8B8, unpacks [-0.10, +0.10] NDC, scales by
+      // c42.x=0.25 (max +/-0.025 NDC = +/-0.0125 UV half-span after NDC->UV *0.5 = 16 px @ 1280),
+      // rejects player car & depth-discontinuous silhouettes, and gathers 5 equal 0.20 taps.
+      highp float far_fade_mb = 1.0 - smoothstep(180.0, 480.0, float(pix_dist));
+      highp float protect_m = max(opt.mblur.w, 0.0);
+      bool center_fg = (protect_m > 0.05) && (pix_dist < protect_m);
+      highp vec4 mv_c = texture(motion_tex, v_uv);
+      highp float fps_shutter = max(opt.mblur.z / 0.50, 0.0);
+      highp float vel_scale = (opt.mblur.z > 0.50) ? min(fps_shutter, 4.0) : 1.0;
+      highp float amount_scale = clamp(opt.mblur.z * 2.0, 0.0, 1.0);
+      highp vec2 vel_ndc = center_fg ? vec2(0.0) : (mv_c.rg * (2.0 * vel_scale));
+      highp float v_len = length(vel_ndc);
+      highp float x = v_len * 16.66667;
+      highp float x2 = x * x;
+      highp float rolloff_k = (mcguire_taps == 6) ? 0.83770 : 1.0;
+      highp float v_scaled = v_len + (v_len * rolloff_k) / (1.0 + x2 * x2);
+      highp vec2 vel_unpacked =
+          (v_len > 1e-5) ? clamp((vel_ndc / v_len) * v_scaled, vec2(-0.10), vec2(0.10)) : vec2(0.0);
+      // Convert NDC velocity * c42.x(0.25) into UV space (* 0.5) => max +/-0.0125 UV half-span (16 px @ 1280).
+      highp vec2 span_uv = clamp(vel_unpacked * (0.25 * 0.5 * amount_scale), vec2(-0.0125), vec2(0.0125));
+      highp vec2 inv_texel = 1.0 / max(opt.texel_size.xy, vec2(1e-6));
+      highp float span_px = length(span_uv * inv_texel);
+      if (!center_fg && pix_dist < 5000.0 && far_fade_mb > 0.01 && span_px > 0.35) {
+        highp float j = (fract(ign_noise(gl_FragCoord.xy) + opt.texel_size.w * 0.61803399) * 0.20 - 0.10) * 0.70;
+        highp float depth_thresh = max(pix_dist * 0.25, 3.0);
+        highp vec3 acc = vec3(0.0);
+        for (int i = 0; i < 5; ++i) {
+          highp float t = (float(i) - 2.0) * 0.5 + j;
+          highp vec2 suv = clamp(v_uv + span_uv * t, vec2(0.001), vec2(0.999));
+          highp vec4 mv_s = texture(motion_tex, suv);
+          highp float tap_dist = mv_s.a;
+          bool sample_fg = (protect_m > 0.05) && (tap_dist < protect_m);
+          bool depth_edge = abs(tap_dist - pix_dist) > depth_thresh;
+          bool fg_still = (tap_dist < pix_dist - 0.4) && (dot(mv_s.rg, mv_s.rg) < dot(mv_c.rg, mv_c.rg) * 0.0625);
+          acc += (sample_fg || fg_still || depth_edge) ? scene_raw : raw_scene(suv);
+        }
+        scene_raw = mix(scene_raw, vec3(acc * 0.20), far_fade_mb);
       }
     } else if ((oflags & 64u) != 0u) {
       // Tier-0 driving motion blur: combines camera rotation motion (mblur.xy) with a depth-faded
@@ -836,8 +886,22 @@ void main() {
   // FH1's TrackSettings exposure (~0.31) is calibrated for Hable's ~2.4x mid-tone shoulder gain;
   // matching the exposure pivot keeps AgX / GT Filmic / PBR Neutral luminance-matched at mid-grey.
   int tm_mode = kPostHableOnly ? 0 : int(opt.sota_p.x + 0.5);
+  bool no_gamma_sqrt = (flags & 16u) != 0u;
   vec3 t;
-  if (!kPostHableOnly && tm_mode == 1) {
+  if (no_gamma_sqrt) {
+    // Retail FM3 ToneMap PS (shader_8F98F16E32A856BA): adapted DarkCurve..LightCurve divide & gamma.
+    float inv_r = float(v_post_const.y);
+    float bp_n = float(v_post_lut.x);
+    float inv_g = float(v_post_lut.y);
+    if (abs(bp_n) < 1e-4 && abs(inv_g - 1.0) < 1e-4) {
+      t = clamp(c_lin * inv_r, vec3(0.0), vec3(1.0));
+    } else {
+      float lum_in = max(dot(c_lin, p.desat.rgb), 1e-5);
+      float u_in = max(lum_in * inv_r - bp_n, 1e-5);
+      float lum_out = pow(u_in, inv_g);
+      t = clamp(c_lin * (lum_out / lum_in), vec3(0.0), vec3(1.0));
+    }
+  } else if (!kPostHableOnly && tm_mode == 1) {
     t = tonemap_agx(c_lin * 2.5);
   } else if (!kPostHableOnly && tm_mode == 2) {
     t = tonemap_gt_filmic(c_lin * 2.3);
@@ -845,6 +909,16 @@ void main() {
     t = tonemap_pbr_neutral(c_lin * 2.2);
   } else if (kPostHableOnly) {
     t = clamp(hable_fast(min(c_lin, vec3(64.0))) * float(v_post_const.y), vec3(0.0), vec3(1.0));
+  } else if ((flags & 64u) != 0u && opt.display_p.y > 0.01 && opt.display_p.z > opt.display_p.y) {
+    // FH2 XB1 separate Cockpit Hable curve (dynamicpost/Presets.xml: A=0.20, B=0.15, C=0.20, D=0.20, E=0.01, F=0.26, white=5.5).
+    highp vec3 xcp = max(c_lin, vec3(0.0));
+    highp vec3 cp_num = xcp * (0.20 * xcp + 0.03) + 0.002;
+    highp vec3 cp_den = xcp * (0.20 * xcp + 0.15) + 0.052;
+    highp float w_cp = (5.5 * (0.20 * 5.5 + 0.03) + 0.002) / (5.5 * (0.20 * 5.5 + 0.15) + 0.052) - (0.01 / 0.26);
+    vec3 t_cp = clamp(vec3(cp_num / cp_den - vec3(0.01 / 0.26)) / max(w_cp, 1e-4), vec3(0.0), vec3(1.0));
+    vec3 t_main = clamp(vec3(hable(c_lin)) * float(v_post_const.y), vec3(0.0), vec3(1.0));
+    float cp_w = smoothstep(1.2, 4.5, float(pix_dist));
+    t = mix(mix(t_main, t_cp, 0.35), t_main, cp_w);
   } else {
     t = clamp(vec3(hable(c_lin)) * float(v_post_const.y), vec3(0.0), vec3(1.0));
   }
@@ -943,7 +1017,9 @@ void main() {
           m_raw = mix(m_raw, vec3(0.0), isinf(m_raw));
           vec3 m_lin = min(max(m_raw, vec3(0.0)), vec3(64.0)) * exp_scale;
           vec3 m_tm;
-          if (tm_mode == 1) {
+          if (no_gamma_sqrt) {
+            m_tm = clamp(m_lin * float(v_post_const.y), vec3(0.0), vec3(1.0));
+          } else if (tm_mode == 1) {
             m_tm = tonemap_agx(m_lin * 2.5);
           } else if (tm_mode == 2) {
             m_tm = tonemap_gt_filmic(m_lin * 2.3);
@@ -983,7 +1059,7 @@ void main() {
 
   // FH1 display transfer (SKY_AND_TOD.md §5.5): gamma-2.0 sqrt output, preserving modern_p.w alpha.
   // Apply display brightness as a black-preserving power curve so pure blacks never lift to milky gray.
-  vec3 disp = sqrt(max(t, vec3(0.0)));
+  vec3 disp = no_gamma_sqrt ? clamp(t, vec3(0.0), vec3(1.0)) : sqrt(max(t, vec3(0.0)));
   if (abs(opt.display_p.x) > 1e-5) {
     disp = clamp(pow(disp, vec3(float(v_post_const.w))), 0.0, 1.0);
   }
