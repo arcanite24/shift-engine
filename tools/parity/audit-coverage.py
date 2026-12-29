@@ -24,11 +24,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
 import tempfile
 import tomllib
-from collections import defaultdict
+import zipfile
+from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -767,6 +769,259 @@ def _verify_fev_locale_families(
     return verified_families, invalid_families
 
 
+def classify_fh2_track_fxobj(name: str) -> tuple[str, str]:
+    """Classify a retail FH2 track/homespace .fxobj by shader family (inventory ONLY)."""
+    lo = Path(name).name.lower()
+    if any(k in lo for k in ("lake", "water", "ocean", "river", "sea")):
+        return ("water", "INVENTORIED_UNVERIFIED")
+    if any(k in lo for k in ("tree", "foliage", "grass", "leaf", "bush", "vine")):
+        return ("vegetation", "INVENTORIED_UNVERIFIED")
+    if any(k in lo for k in ("anim_flag", "bunting", "flag")):
+        return ("animated_cloth", "INVENTORIED_UNVERIFIED")
+    if any(k in lo for k in ("countdown", "flipbook")):
+        return ("led_emissive", "INVENTORIED_UNVERIFIED")
+    if any(k in lo for k in ("light_pollution", "diff_glow", "glow")):
+        return ("glow_pollution", "INVENTORIED_UNVERIFIED")
+    if any(k in lo for k in ("depthbias", "decal")):
+        return ("road_decal_depthbias", "INVENTORIED_UNVERIFIED")
+    if any(k in lo for k in ("h_road", "road_", "tarmac", "asphalt")):
+        return ("road_surface", "INVENTORIED_UNVERIFIED")
+    if any(k in lo for k in ("h_diff_fade", "mask_fade")):
+        return ("fade_prop", "INVENTORIED_UNVERIFIED")
+    if any(k in lo for k in ("opac", "add_diff", "alpha")):
+        return ("transparent_blend", "INVENTORIED_UNVERIFIED")
+    if any(k in lo for k in ("blnd", "terrain")):
+        return ("terrain_multiblend", "INVENTORIED_UNVERIFIED")
+    if "emissive" in lo:
+        return ("emissive", "INVENTORIED_UNVERIFIED")
+    if any(k in lo for k in ("underground", "tunnel")):
+        return ("tunnel_underground", "INVENTORIED_UNVERIFIED")
+    if any(
+        k in lo
+        for k in (
+            "diff_spec",
+            "diff_mask",
+            "diff_1",
+            "h_diff",
+            "ubershader",
+            "uberlod",
+            "reference",
+        )
+    ):
+        return ("opaque_prop", "INVENTORIED_UNVERIFIED")
+    return ("other", "INVENTORIED_UNVERIFIED")
+
+
+def classify_fh2_car_fxobj(name: str) -> tuple[str, str]:
+    """Classify a retail FH2 car .fxobj by shader family (inventory ONLY)."""
+    lo = Path(name).name.lower()
+    if "dropshadow" in lo:
+        return ("car_dropshadow", "INVENTORIED_UNVERIFIED")
+    if any(
+        k in lo
+        for k in (
+            "bentley_paint",
+            "delorean_paint",
+            "reventon_paint",
+            "sagaris_paint",
+            "ferrari_paint",
+            "lamborghini_paint",
+        )
+    ):
+        return ("oem_special_paint", "INVENTORIED_UNVERIFIED")
+    if any(
+        k in lo
+        for k in (
+            "brake",
+            "rotor",
+            "caliper",
+            "rim",
+            "wheel",
+            "tire",
+            "tyre",
+            "tread",
+        )
+    ):
+        return ("wheel_brake", "INVENTORIED_UNVERIFIED")
+    if any(k in lo for k in ("glass", "window", "lens")):
+        return ("car_glass", "INVENTORIED_UNVERIFIED")
+    if any(
+        k in lo
+        for k in (
+            "cockpit",
+            "gauge",
+            "interior",
+            "leather",
+            "fabric",
+            "dash",
+            "engine_",
+            "grille",
+            "metal",
+            "plastic",
+            "cloth",
+            "stitch",
+            "suede",
+        )
+    ):
+        return ("cockpit_interior", "INVENTORIED_UNVERIFIED")
+    if any(
+        k in lo
+        for k in (
+            "paint",
+            "carbon",
+            "chrome",
+            "metallic",
+            "matte",
+            "carbody",
+            "carshader",
+            "car_",
+            "badge",
+        )
+    ):
+        return ("car_paint", "INVENTORIED_UNVERIFIED")
+    if any(k in lo for k in ("light", "lamp", "reflector", "glow", "emissive")):
+        return ("car_lights", "INVENTORIED_UNVERIFIED")
+    return ("car_master_container", "INVENTORIED_UNVERIFIED")
+
+
+def inventory_fh2_fxobj_shaders(media_roots: list[Path]) -> dict[str, Any]:
+    """Static AOT asset inventory of FH2 track/car/homespace .fxobj shader families.
+
+    IMPORTANT: Inventory ONLY — never proves shader, parser, or behavioral coverage
+    and MUST NOT contribute to SPVA Pillar 1 `score_pct`.
+    """
+    track_fxobjs: set[str] = set()
+    homespace_fxobjs: set[str] = set()
+    car_fxobjs: set[str] = set()
+    driver_hands_fxobjs: set[str] = set()
+    vfx_v2_fxobjs: set[str] = set()
+    test_track_fxobjs: set[str] = set()
+    scanned_roots: list[str] = []
+
+    def _record_relative_fxobj(rel_posix: str) -> None:
+        lo = rel_posix.lower().lstrip("/")
+        if lo.startswith("media/"):
+            lo = lo[len("media/") :]
+        base = os.path.basename(rel_posix)
+        if not base or not lo.endswith(".fxobj"):
+            return
+        if lo.startswith("shaders/cars/"):
+            car_fxobjs.add(base)
+        elif lo.startswith("shaders/track/"):
+            track_fxobjs.add(base)
+        elif lo.startswith("shaders/driverhands/"):
+            driver_hands_fxobjs.add(base)
+        elif lo.startswith("shaders/v2/"):
+            vfx_v2_fxobjs.add(base)
+        elif lo.startswith("tracks/"):
+            parts = lo.split("/")
+            track_name = parts[1] if len(parts) >= 3 else ""
+            if track_name.startswith("ui"):
+                homespace_fxobjs.add(f"{track_name}/{base}")
+            elif track_name == "test":
+                test_track_fxobjs.add(f"{track_name}/{base}")
+            else:
+                track_fxobjs.add(base)
+
+    def _scan_zip_for_fxobj(zp: Path, track_name: str | None = None) -> None:
+        try:
+            with zipfile.ZipFile(zp, "r") as zf:
+                for name in zf.namelist():
+                    if not name.lower().endswith(".fxobj"):
+                        continue
+                    base = os.path.basename(name)
+                    if not base:
+                        continue
+                    if track_name is not None:
+                        tl = track_name.lower()
+                        if tl.startswith("ui"):
+                            homespace_fxobjs.add(f"{tl}/{base}")
+                        elif tl == "test":
+                            test_track_fxobjs.add(f"{tl}/{base}")
+                        else:
+                            track_fxobjs.add(base)
+                    else:
+                        _record_relative_fxobj(name.replace("\\", "/"))
+        except (OSError, zipfile.BadZipFile):
+            return
+
+    for raw_root in media_roots:
+        root_dir = Path(raw_root)
+        if not root_dir.is_dir():
+            continue
+        # Accept either `<game>/media` directly or `<game>` containing `media/`.
+        media_dir = root_dir / "media" if (root_dir / "media").is_dir() and not (root_dir / "shaders").is_dir() else root_dir
+        scanned_roots.append(str(media_dir))
+
+        tracks_dir = media_dir / "tracks"
+        if tracks_dir.is_dir():
+            for zp in sorted(tracks_dir.rglob("*.zip")):
+                rel_parts = zp.relative_to(tracks_dir).parts
+                track_name = rel_parts[0] if len(rel_parts) >= 2 else zp.parent.name
+                _scan_zip_for_fxobj(zp, track_name=track_name)
+            for fx in sorted(tracks_dir.rglob("*.fxobj")):
+                rel_posix = "tracks/" + fx.relative_to(tracks_dir).as_posix()
+                _record_relative_fxobj(rel_posix)
+
+        shaders_dir = media_dir / "shaders"
+        if shaders_dir.is_dir():
+            for fx in sorted(shaders_dir.rglob("*.fxobj")):
+                rel_posix = "shaders/" + fx.relative_to(shaders_dir).as_posix()
+                _record_relative_fxobj(rel_posix)
+
+        checked_zips: set[Path] = set()
+        for base_dir in (root_dir, media_dir):
+            for zip_name in ("media.zip", "Media.zip"):
+                media_zip = base_dir / zip_name
+                if media_zip.is_file() and media_zip.resolve() not in checked_zips:
+                    checked_zips.add(media_zip.resolve())
+                    _scan_zip_for_fxobj(media_zip, track_name=None)
+
+    track_entries = [
+        {"shader": s, "family": fam, "status": st}
+        for s in sorted(track_fxobjs)
+        for fam, st in [classify_fh2_track_fxobj(s)]
+    ]
+    car_entries = [
+        {"shader": s, "family": fam, "status": st}
+        for s in sorted(car_fxobjs)
+        for fam, st in [classify_fh2_car_fxobj(s)]
+    ]
+    homespace_entries = [
+        {"shader": s, "family": fam, "status": st}
+        for s in sorted(homespace_fxobjs)
+        for fam, st in [classify_fh2_track_fxobj(s)]
+    ]
+
+    return {
+        "schema": "shift-engine.fh2-fxobj-shader-inventory.v1",
+        "inventory_only": True,
+        "behavioral_coverage_verified": False,
+        "note": "Static retail .fxobj asset inventory only; never establishes behavioral or visual parity.",
+        "media_roots": scanned_roots,
+        "summary": {
+            "track_total": len(track_entries),
+            "track_status": dict(Counter(x["status"] for x in track_entries)),
+            "track_families": dict(Counter(x["family"] for x in track_entries)),
+            "car_total": len(car_entries),
+            "car_status": dict(Counter(x["status"] for x in car_entries)),
+            "car_families": dict(Counter(x["family"] for x in car_entries)),
+            "homespace_total": len(homespace_entries),
+            "homespace_status": dict(Counter(x["status"] for x in homespace_entries)),
+            "homespace_families": dict(Counter(x["family"] for x in homespace_entries)),
+            "driver_hands_total": len(driver_hands_fxobjs),
+            "vfx_v2_total": len(vfx_v2_fxobjs),
+            "test_track_total": len(test_track_fxobjs),
+        },
+        "track_shaders": track_entries,
+        "car_shaders": car_entries,
+        "homespace_shaders": homespace_entries,
+        "driver_hands_shaders": sorted(driver_hands_fxobjs),
+        "vfx_v2_shaders": sorted(vfx_v2_fxobjs),
+        "test_track_shaders": sorted(test_track_fxobjs),
+    }
+
+
 def audit_from_inputs(
     game: str,
     manifest: dict[str, Any],
@@ -775,6 +1030,7 @@ def audit_from_inputs(
     engine_roots: list[str],
     base_root: Path = ROOT,
     key_tables_override: set[str] | None = None,
+    fxobj_media_roots: list[Path] | None = None,
 ) -> dict[str, Any]:
     if game == "fh2":
         sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -1104,7 +1360,7 @@ def audit_from_inputs(
         2,
     )
 
-    return {
+    report = {
         "game": game,
         "pillar": "p1_coverage",
         "status": "measured",
@@ -1131,6 +1387,26 @@ def audit_from_inputs(
             "xml_by_category": xml_audit,
         },
     }
+    if game == "fh2":
+        candidate_roots: list[Path] = []
+        if fxobj_media_roots is not None:
+            candidate_roots = [Path(p) for p in fxobj_media_roots]
+        else:
+            sources = manifest.get("sources", {})
+            for key in ("disc_media", "tu_media", "update_dir", "unpacked_disc"):
+                val = sources.get(key)
+                if val:
+                    p = Path(val)
+                    if p.is_dir():
+                        candidate_roots.append(p)
+        if candidate_roots:
+            fx_inv = inventory_fh2_fxobj_shaders(candidate_roots)
+            fx_sum = fx_inv["summary"]
+            if fxobj_media_roots is not None or (
+                fx_sum["track_total"] + fx_sum["car_total"] + fx_sum["homespace_total"] > 0
+            ):
+                report["fxobj_shader_inventory"] = fx_inv
+    return report
 
 
 def measure_game(game: str, root: Path = ROOT) -> dict[str, Any]:
@@ -1416,10 +1692,40 @@ def main() -> None:
     parser.add_argument("--self-test", action="store_true", help="Run comment-stripping, reachability & SQL/XML self-tests")
     parser.add_argument("--game", default="fh1")
     parser.add_argument("--out", type=Path, help="Write an isolated report instead of updating tracked coverage")
+    parser.add_argument(
+        "--fxobj-inventory",
+        action="store_true",
+        help="Run standalone FH2 .fxobj track/car/homespace shader family asset inventory (inventory ONLY)",
+    )
+    parser.add_argument(
+        "--fxobj-media-root",
+        type=Path,
+        action="append",
+        default=[],
+        help="Retail FH2 media directory to scan for .fxobj shaders (repeatable)",
+    )
     args = parser.parse_args()
 
     if args.self_test:
         sys.exit(run_self_test())
+
+    if args.fxobj_inventory:
+        roots = list(args.fxobj_media_root)
+        if not roots:
+            reg = tomllib.loads((ROOT / "parity/games.toml").read_text(encoding="utf-8"))
+            cfg = reg["games"].get(args.game, {})
+            for key in ("disc_media_dir", "tu_media_dir", "update_dir", "unpacked_disc_dir"):
+                val = cfg.get(key)
+                if val:
+                    cand = Path(val) if Path(val).is_absolute() else (ROOT / val)
+                    if cand.is_dir():
+                        roots.append(cand)
+        inv = inventory_fh2_fxobj_shaders(roots)
+        if args.out:
+            args.out.parent.mkdir(parents=True, exist_ok=True)
+            args.out.write_text(json.dumps(inv, indent=2) + "\n", encoding="utf-8")
+        print(json.dumps(inv["summary"], indent=2))
+        return
 
     try:
         r = audit_game(args.game, args.out)
@@ -1450,6 +1756,13 @@ def main() -> None:
         f"  Audio .fev:      {s['audio_fev_banks']['covered']}/{s['audio_fev_banks']['total']} ({s['audio_fev_banks']['pct']}%) "
         f"[+{s['audio_fev_banks']['locale_collapsed']} locale_collapsed, {s['audio_fev_banks']['fev_events_total']} events]"
     )
+    if "fxobj_shader_inventory" in r:
+        fx = r["fxobj_shader_inventory"]["summary"]
+        print(
+            f"  FH2 .fxobj inv:  track={fx['track_total']} car={fx['car_total']} "
+            f"homespace={fx['homespace_total']} driver_hands={fx['driver_hands_total']} "
+            f"v2={fx['vfx_v2_total']} [inventory only; behavioral_coverage_verified=False]"
+        )
     if r["invalid_parser_bindings"]:
         print(f"  WARNING invalid parser_bindings: {r['invalid_parser_bindings']}")
     if r["gaps"]["db_key_tables_missing"]:
