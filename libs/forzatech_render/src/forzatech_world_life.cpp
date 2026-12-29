@@ -10,6 +10,7 @@
 #include "fh1data/xds.h"
 #include "forzatech_crowd_reconcile.h"
 #include "forzatech_particle_reconcile.h"
+#include "forzatech_pgeo_reconcile.h"
 #include "forzatech_skid_reconcile.h"
 #include "freeroam/board_smash.h"
 #include "render/procedural_vfx.h"
@@ -601,17 +602,22 @@ void ForzaTechWorldLife::push_world_anim(const ShiftFrameDesc& frame, const driv
   const bool has_runtime_pgeos = anim_loaded_ && !showroom_mode_ &&
                                  ((frame.checkpoints && frame.checkpoint_count > 0u) ||
                                   (frame.animated_objects && frame.animated_object_count > 0u));
+  const uint32_t rt_obj_count = has_runtime_pgeos ? (frame.checkpoint_count + frame.animated_object_count) : 0u;
   const uint64_t rt_sig = has_runtime_pgeos ? hash_runtime_pgeo_state(frame) : 0u;
   const bool rt_changed = (rt_sig != last_runtime_pgeo_sig_);
   const bool pulse_due = has_runtime_pgeos && should_refresh_pgeo_pulse(frame, pgeo_pulse_accum_s_, rt_changed);
   const bool auth_needs_clear = auth_anim_pgeo && !has_runtime_pgeos && !pgeo_insts_.empty();
-  if (pgeo_updated || rt_changed || pulse_due || auth_needs_clear || (had_runtime_pgeos_ != has_runtime_pgeos)) {
+  const float pgeo_dt = (frame.is_paused || frame.is_rewinding) ? 0.0f : std::clamp(frame.dt_sec, 0.001f, 0.05f);
+  if (should_refresh_runtime_pgeos(pgeo_updated, auth_needs_clear, had_runtime_pgeos_ != has_runtime_pgeos,
+                                   last_runtime_pgeo_count_, rt_obj_count, rt_changed, pulse_due, pgeo_anim_accum_s_,
+                                   pgeo_dt)) {
     const size_t base_n = auth_anim_pgeo ? 0u : base_pgeo_insts_.size();
     const bool copy_base = (pgeo_updated || pgeo_insts_.size() < base_n) && base_n > 0u;
     pgeo_insts_.resize(base_n);
     if (copy_base) std::copy(base_pgeo_insts_.begin(), base_pgeo_insts_.end(), pgeo_insts_.begin());
     if (has_runtime_pgeos || auth_anim_pgeo) append_runtime_pgeos_to(anim_world_.catalog(), frame, ground, pgeo_insts_);
-    had_runtime_pgeos_ = has_runtime_pgeos, last_runtime_pgeo_sig_ = rt_sig, pgeo_pulse_accum_s_ = 0.0f;
+    had_runtime_pgeos_ = has_runtime_pgeos, last_runtime_pgeo_sig_ = rt_sig, last_runtime_pgeo_count_ = rt_obj_count,
+    pgeo_pulse_accum_s_ = 0.0f;
     const auto tp0 = WorldLifeTiming::Clock::now();
     scene.set_pgeo_instances(pgeo_insts_);
     if (wt) wt->pg += WorldLifeTiming::ms(tp0, WorldLifeTiming::Clock::now()), wt->ni = pgeo_insts_.size();
@@ -659,7 +665,10 @@ void ForzaTechWorldLife::update_and_push(const ShiftFrameDesc& frame, float tod_
     if (!auth_particles || particle_sys_.live_count() > 0u) particle_sys_.step(dt, wind_dir, 1.45f);
   }
   if (anim_loaded_ && (frame.frame_flags & SHIFT_FRAME_FLAG_AUTH_CROWDS) != 0u &&
-      should_reconcile_guest_crowds(crowd_cache_, frame.crowd_layout_hash, frame.crowd_spectator_count)) {
+      should_reconcile_guest_crowds(crowd_cache_, frame.crowd_layout_hash, frame.crowd_spectator_count) &&
+      should_reconcile_crowd_snapshot(crowd_cache_.valid, crowd_cache_.hash, crowd_cache_.count,
+                                      frame.crowd_layout_hash, frame.crowd_spectator_count, crowd_reconcile_accum_s_,
+                                      dt)) {
     const auto tcr = WorldLifeTiming::Clock::now();
     const bool force_rebuild = should_force_crowd_rebuild(crowd_cache_, frame.crowd_spectator_count);
     auto next = crowd_pool_.acquire();

@@ -143,7 +143,7 @@ void test_pcm_ringbuffer_wraparound_and_chronology() {
 }
 
 void test_render_abi_v28_and_audio_abi_v10_session_drain() {
-  static_assert(SHIFT_FORZATECH_RENDER_ABI_VERSION == 29u, "Render ABI must be v29");
+  static_assert(SHIFT_FORZATECH_RENDER_ABI_VERSION == 30u, "Render ABI must be v30");
   static_assert(SHIFT_FORZATECH_AUDIO_ABI_VERSION == 10u, "Audio ABI must be v10");
   static_assert(sizeof(ShiftMissingEvent) == sizeof(ShiftAudioMissingEvent),
                 "Render and Audio Shift*MissingEvent POD layouts must match");

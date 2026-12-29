@@ -177,8 +177,8 @@
       "max_capture_lambda_loc": 70
     },
     "apps/carview/renderer_modern_record.cpp": {
-      "max_loc": 914,
-      "max_func_loc": 311,
+      "max_loc": 911,
+      "max_func_loc": 307,
       "max_capture_lambda_loc": 44
     },
     "apps/carview/renderer_modern_setup.cpp": {
@@ -247,7 +247,7 @@
       "max_nesting": 7
     },
     "apps/carview/showroom_env.cpp": {
-      "max_loc": 1782,
+      "max_loc": 1775,
       "max_func_loc": 637,
       "max_capture_lambda_loc": 57,
       "max_nesting": 6
@@ -268,9 +268,9 @@
       "max_capture_lambda_loc": 111
     },
     "apps/carview/showroom_shadows.cpp": {
-      "max_loc": 1090,
-      "max_func_loc": 658,
-      "max_capture_lambda_loc": 345,
+      "max_loc": 1078,
+      "max_func_loc": 646,
+      "max_capture_lambda_loc": 344,
       "max_nesting": 7
     },
     "apps/carview/showroom_upload.cpp": {

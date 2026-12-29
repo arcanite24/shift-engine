@@ -50,6 +50,8 @@ struct UnpackedPaletteCache {
 
 std::mutex g_mu;
 std::unordered_map<const Showroom*, OwnerState> g_states;
+thread_local const Showroom* tl_batch_owner = nullptr;
+thread_local OwnerState* tl_batch_state = nullptr;
 
 inline int8_t fast_snorm8(float x) noexcept {
   const int v = int(x * 127.0f + (x >= 0.0f ? 0.5f : -0.5f));
@@ -183,6 +185,26 @@ bool skin_and_pack_direct(const world::AnimatedPgeoSubmesh& sm, const world::Pge
 
 }  // namespace
 
+BatchScope::BatchScope(const Showroom* owner) {
+  if (!owner) return;
+  prev_owner_ = tl_batch_owner;
+  prev_state_ = tl_batch_state;
+  if (tl_batch_owner != owner) {
+    g_mu.lock();
+    locked_ = true;
+    tl_batch_owner = owner;
+    tl_batch_state = &g_states[owner];
+  }
+}
+
+BatchScope::~BatchScope() {
+  if (locked_) {
+    tl_batch_owner = prev_owner_;
+    tl_batch_state = static_cast<OwnerState*>(prev_state_);
+    g_mu.unlock();
+  }
+}
+
 VkBuffer upload(const Showroom* owner, VmaAllocator allocator, const void* mesh_key,
                 const world::AnimatedPgeoSubmesh& sm, const void* skin_bones, uint16_t bone_count, uint32_t frame_slot,
                 float* out_bounds_radius, float out_bounds_center[3]) {
@@ -195,8 +217,11 @@ VkBuffer upload(const Showroom* owner, VmaAllocator allocator, const void* mesh_
   const VkDeviceSize bytes = VkDeviceSize(sm.vertices.size()) * sizeof(WorldVertex);
   const uint32_t slot = frame_slot % kSlots;
 
-  std::lock_guard<std::mutex> lock(g_mu);
-  SkinnedMeshRing& ring = g_states[owner].rings[mesh_key];
+  const bool in_batch = (tl_batch_owner == owner && tl_batch_state != nullptr);
+  std::unique_lock<std::mutex> lock(g_mu, std::defer_lock);
+  if (!in_batch) lock.lock();
+  OwnerState& owner_state = in_batch ? *tl_batch_state : g_states[owner];
+  SkinnedMeshRing& ring = owner_state.rings[mesh_key];
   if (ring.has_any && ring.last_bones_hash == bones_hash && ring.last_bone_count == bone_count &&
       ring.last_vert_count == sm.vertices.size()) {
     if (out_bounds_radius) *out_bounds_radius = ring.last_radius;

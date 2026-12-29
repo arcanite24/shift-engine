@@ -278,22 +278,15 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
   const bool do_far = (cascades >= 2u && shadow_set_far_ && r_.shadow_cascade_views_[far_layer] &&
                        (force_all || shadow_update_far_));
 
-  auto transition_layer = [&](uint32_t layer, VkImageLayout old_l, VkImageLayout new_l,
-                              VkPipelineStageFlags2 src_s, VkAccessFlags2 src_a,
-                              VkPipelineStageFlags2 dst_s, VkAccessFlags2 dst_a) {
+  auto transition_layer = [&](uint32_t layer, VkImageLayout old_l, VkImageLayout new_l, VkPipelineStageFlags2 src_s,
+                              VkAccessFlags2 src_a, VkPipelineStageFlags2 dst_s, VkAccessFlags2 dst_a) {
     VkImageMemoryBarrier2 b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
-    b.srcStageMask = src_s;
-    b.srcAccessMask = src_a;
-    b.dstStageMask = dst_s;
-    b.dstAccessMask = dst_a;
-    b.oldLayout = old_l;
-    b.newLayout = new_l;
+    b.srcStageMask = src_s, b.srcAccessMask = src_a, b.dstStageMask = dst_s, b.dstAccessMask = dst_a;
+    b.oldLayout = old_l, b.newLayout = new_l;
     b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    b.image = r_.shadow_map_.image;
-    b.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, layer, 1};
+    b.image = r_.shadow_map_.image, b.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, layer, 1};
     VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
-    dep.imageMemoryBarrierCount = 1;
-    dep.pImageMemoryBarriers = &b;
+    dep.imageMemoryBarrierCount = 1, dep.pImageMemoryBarriers = &b;
     vkCmdPipelineBarrier2(cmd, &dep);
   };
 
@@ -305,15 +298,11 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
                      VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
                      VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
     VkRenderingAttachmentInfo depth{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
-    depth.imageView = r_.shadow_cascade_views_[layer];
-    depth.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
-    depth.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-    depth.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    depth.imageView = r_.shadow_cascade_views_[layer], depth.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+    depth.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR, depth.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
     depth.clearValue.depthStencil = {1.0f, 0};
     VkRenderingInfo rendering{VK_STRUCTURE_TYPE_RENDERING_INFO};
-    rendering.renderArea = {{0, 0}, {size, size}};
-    rendering.layerCount = 1;
-    rendering.pDepthAttachment = &depth;
+    rendering.renderArea = {{0, 0}, {size, size}}, rendering.layerCount = 1, rendering.pDepthAttachment = &depth;
     vkCmdBeginRendering(cmd, &rendering);
   };
 
@@ -599,6 +588,7 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
       world_draw_grid::query_shadow_cascade(this, world_generation_, world_draws_, clip, allow_middist, allow_uberlod,
                                             shadow_cands);
     const bool touch_lru = (world_frame_ & 7ull) == 0ull;
+    shadow_perf::OpaqueShadowPcCache op_pc{};
     for (uint32_t di : shadow_cands) {
       const auto& d = world_draws_[di];
       if (!allow_uberlod && d.push.params[2] > 1.5f) continue;  // allow UberLOD mountains in extended Far cascade (>420 m)
@@ -667,13 +657,13 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
       }
       ++shadow_drawn_;
       if (shadow_world_ != bound) vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, bound = shadow_world_);
-      ShowroomPush push = d.push;
-      world_draw_model(d, world_transform_, push.model);
-      std::memcpy(push.uv0, world_sun_, sizeof push.uv0);
-      std::memcpy(push.uv1, world_up_, sizeof push.uv1);
-      push.params[2] = 0;
-      vkCmdPushConstants(cmd, world_pipeline_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
-                         sizeof(ShowroomPush), &push);
+      if (op_pc.needs_push(d.shift[0], d.shift[1], fl, d.push.tint[3])) {
+        ShowroomPush push = d.push;
+        world_draw_model(d, world_transform_, push.model);
+        push.params[2] = 0;
+        vkCmdPushConstants(cmd, world_pipeline_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+                           sizeof(ShowroomPush), &push);
+      }
       vkCmdDrawIndexed(cmd, d.index_count, 1, d.first_index, d.vertex_offset, 0);
     }
     // Pass 2: alpha-tested shadow cutouts (grouped by texture to minimize descriptor binds).
@@ -713,9 +703,7 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
       std::memcpy(dpc.uv0, world_sun_, sizeof dpc.uv0);
       std::memcpy(dpc.uv1, world_up_, sizeof dpc.uv1);
       dpc.tint[0] = dpc.tint[1] = dpc.tint[2] = dpc.tint[3] = 1.0f;
-      dpc.params[0] = 0.0f;
-      dpc.params[1] = 0.0f;
-      dpc.params[2] = 0.0f;
+      dpc.params[0] = dpc.params[1] = dpc.params[2] = 0.0f;
       dpc.params[3] = 1.0f;
 #if defined(__ANDROID__)
       // Keep Near/Mid tree shadows on mobile; allow Far-cascade trees when extended shadows are enabled.

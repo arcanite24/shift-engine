@@ -28,7 +28,7 @@ function(shift_ensure_carview_shaders out_generated_dir out_headers_var)
     world.vert world.frag world_opaque.frag world_gpu.vert world_gpu.frag world_gpu_opaque.frag
     world_tree_gpu.vert world_cull.comp tree_cull.comp hiz_gen.comp hiz_gen_r32.comp
     post.vert post_composite.vert post.frag msaa_tonemap_resolve.frag bloom_down.frag bloom_up.frag ssao.frag sscs.frag ssr.frag volumetric.frag
-    fxaa.frag upscale.frag motion_vectors.frag mblur_tile.frag temporal_upscale.frag
+    fxaa.frag upscale.frag motion_vectors.frag car_motion.frag mblur_tile.frag temporal_upscale.frag
     inspector_preview.frag hdr_output.frag shadow.frag
     ui.vert ui.frag ui_fast.vert ui_fast.frag ui4_mesh.vert ui4_mesh.frag ui_blur.frag
     ui4_ff.vert ui4_ff.frag ui4_overlay.vert ui4_overlay.frag ui4_vfont.vert ui4_vfont.frag

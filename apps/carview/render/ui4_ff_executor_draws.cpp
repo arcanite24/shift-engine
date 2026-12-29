@@ -1,4 +1,5 @@
 // Draw record execution (FF Mesh, COverlayRenderer, GPU Loop-Blinn VFont) for ShiftFixedFuncUiExecutor (Wave P2-1).
+#include "render/ui4_ff_exec_cache.h"
 #include "render/ui4_ff_executor.h"
 
 #include <algorithm>
@@ -286,7 +287,8 @@ void ShiftFixedFuncUiExecutor::exec_draw_ff_mesh(VkCommandBuffer cmd, uint32_t s
 
   if (!apply_dynamic_viewport_scissor(cmd, p.d.rs, ps)) return;
   vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
-  vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, ff_layout_, 0u, 1u, &dset, 0u, nullptr);
+  const uint32_t dyn_off = static_cast<uint32_t>(ubo_off);
+  vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, ff_layout_, 0u, 1u, &dset, 1u, &dyn_off);
   const VkDeviceSize vbo = vb_off;
   vkCmdBindVertexBuffers(cmd, 0u, 1u, &vbs_[slot].buffer, &vbo);
   if (p.d.index_count > 0u) {
@@ -375,7 +377,8 @@ void ShiftFixedFuncUiExecutor::exec_draw_overlay(VkCommandBuffer cmd, uint32_t s
 
   if (!apply_dynamic_viewport_scissor(cmd, d.rs, ps)) return;
   vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
-  vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, ov_layout_, 0u, 1u, &dset, 0u, nullptr);
+  const uint32_t dyn_off = static_cast<uint32_t>(ubo_off);
+  vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, ov_layout_, 0u, 1u, &dset, 1u, &dyn_off);
   const VkDeviceSize vbo = vb_off;
   vkCmdBindVertexBuffers(cmd, 0u, 1u, &vbs_[slot].buffer, &vbo);
   vkCmdDraw(cmd, d.vertex_count, 1u, 0u, 0u);
@@ -402,17 +405,18 @@ void ShiftFixedFuncUiExecutor::exec_draw_text(VkCommandBuffer cmd, uint32_t slot
     ++stats_.invalid_records;
     return;
   }
-  std::vector<uint16_t> utf16(d.utf16_chars);
-  if (utf16_bytes > 0u) std::memcpy(utf16.data(), rec + off, utf16_bytes);
-
-  Ui4VFontMeshBuild mesh{};
+  std::span<const uint16_t> utf16_span(reinterpret_cast<const uint16_t*>(rec + off), d.utf16_chars);
   const bool y_up = (d.proj[5] > 0.0f);
-  if (!vfont_cache_.build_text_mesh(d, fname, utf16, ps.gamma2_encode, mesh, y_up, ps.fm3_pixel_snap)) {
+  const Ui4VFontMeshBuild* cached_mesh =
+      ui4_ff_exec_cache::get_or_build_text_mesh(this, vfont_cache_, vfont_cache_.font_generation(), d, fname,
+                                                utf16_span, ps.gamma2_encode, y_up, ps.fm3_pixel_snap);
+  if (!cached_mesh) {
     ++stats_.unresolved_fonts;
     return;
   }
+  const Ui4VFontMeshBuild& mesh = *cached_mesh;
   if (mesh.vertices.empty() || mesh.indices.empty()) return;
-  if (mesh.used_cjk_atlas) sync_cjk_atlas_gpu();
+  if (mesh.used_cjk_atlas && vfont_cache_.cjk_atlas_dirty()) sync_cjk_atlas_gpu();
 
   size_t vb_off = 0, ib_off = 0;
   const size_t vb_bytes = mesh.vertices.size() * sizeof(Ui4VFontGpuVertex);
@@ -465,64 +469,75 @@ void ShiftFixedFuncUiExecutor::exec_draw_text(VkCommandBuffer cmd, uint32_t slot
   ++stats_.text_draws;
 }
 
-VkDescriptorSet ShiftFixedFuncUiExecutor::alloc_ff_desc_set(uint32_t slot, VkBuffer ubo, VkDeviceSize ubo_off,
+VkDescriptorSet ShiftFixedFuncUiExecutor::alloc_ff_desc_set(uint32_t slot, VkBuffer ubo, VkDeviceSize /*ubo_off*/,
                                                             VkDeviceSize ubo_sz,
                                                             const std::array<VkImageView, 3>& stage_views,
                                                             const std::array<bool, 3>& stage_repeat) {
+  const std::array<VkImageView, 3> norm_views{stage_views[0] ? stage_views[0] : white_tex_.view,
+                                              stage_views[1] ? stage_views[1] : white_tex_.view,
+                                              stage_views[2] ? stage_views[2] : white_tex_.view};
+  const uint8_t rmask =
+      uint8_t((stage_repeat[0] ? 1u : 0u) | (stage_repeat[1] ? 2u : 0u) | (stage_repeat[2] ? 4u : 0u));
+  if (VkDescriptorSet cached = ui4_ff_exec_cache::find_ff_desc(this, slot, ubo, norm_views, rmask)) return cached;
   VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
   ai.descriptorPool = desc_pools_[slot];
   ai.descriptorSetCount = 1u;
   ai.pSetLayouts = &ff_dsl_;
   VkDescriptorSet set = VK_NULL_HANDLE;
   if (vkAllocateDescriptorSets(device_, &ai, &set) != VK_SUCCESS) return VK_NULL_HANDLE;
-  VkDescriptorBufferInfo bi{ubo, ubo_off, ubo_sz};
+  VkDescriptorBufferInfo bi{ubo, 0u, ubo_sz};
   VkDescriptorImageInfo ii[3]{};
   VkWriteDescriptorSet ws[4]{};
-  ws[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 0u,     0u, 1u,
-           VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,      nullptr, &bi, nullptr};
+  ws[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,    nullptr, set, 0u,     0u, 1u,
+           VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, nullptr, &bi, nullptr};
   for (uint32_t s = 0; s < 3u; ++s) {
-    ii[s] = {stage_repeat[s] ? sampler_repeat_ : sampler_linear_, stage_views[s] ? stage_views[s] : white_tex_.view,
+    ii[s] = {stage_repeat[s] ? sampler_repeat_ : sampler_linear_, norm_views[s],
              VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     ws[s + 1u] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,    nullptr, set,     s + 1u, 0u, 1u,
                   VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &ii[s],  nullptr, nullptr};
   }
   vkUpdateDescriptorSets(device_, 4u, ws, 0u, nullptr);
+  ui4_ff_exec_cache::store_ff_desc(this, slot, ubo, norm_views, rmask, set);
   return set;
 }
 
-VkDescriptorSet ShiftFixedFuncUiExecutor::alloc_overlay_desc_set(uint32_t slot, VkBuffer ubo, VkDeviceSize ubo_off,
+VkDescriptorSet ShiftFixedFuncUiExecutor::alloc_overlay_desc_set(uint32_t slot, VkBuffer ubo, VkDeviceSize /*ubo_off*/,
                                                                  VkDeviceSize ubo_sz, VkImageView tex_view) {
+  VkImageView norm_v = tex_view ? tex_view : white_tex_.view;
+  if (VkDescriptorSet cached = ui4_ff_exec_cache::find_ov_desc(this, slot, ubo, norm_v)) return cached;
   VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
   ai.descriptorPool = desc_pools_[slot];
   ai.descriptorSetCount = 1u;
   ai.pSetLayouts = &ov_dsl_;
   VkDescriptorSet set = VK_NULL_HANDLE;
   if (vkAllocateDescriptorSets(device_, &ai, &set) != VK_SUCCESS) return VK_NULL_HANDLE;
-  VkDescriptorBufferInfo bi{ubo, ubo_off, ubo_sz};
-  VkDescriptorImageInfo ii{sampler_linear_, tex_view ? tex_view : white_tex_.view,
-                           VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+  VkDescriptorBufferInfo bi{ubo, 0u, ubo_sz};
+  VkDescriptorImageInfo ii{sampler_linear_, norm_v, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
   const VkWriteDescriptorSet ws[2] = {
-      {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 0u, 0u, 1u, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr,
-       &bi, nullptr},
+      {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 0u, 0u, 1u, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC,
+       nullptr, &bi, nullptr},
       {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 1u, 0u, 1u, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &ii,
        nullptr, nullptr},
   };
   vkUpdateDescriptorSets(device_, 2u, ws, 0u, nullptr);
+  ui4_ff_exec_cache::store_ov_desc(this, slot, ubo, norm_v, set);
   return set;
 }
 
 VkDescriptorSet ShiftFixedFuncUiExecutor::alloc_vfont_desc_set(uint32_t slot, VkImageView cjk_view) {
+  VkImageView norm_v = cjk_view ? cjk_view : cjk_tex_.view;
+  if (VkDescriptorSet cached = ui4_ff_exec_cache::find_samp_desc(this, slot, sampler_linear_, norm_v)) return cached;
   VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
   ai.descriptorPool = desc_pools_[slot];
   ai.descriptorSetCount = 1u;
   ai.pSetLayouts = &vf_dsl_;
   VkDescriptorSet set = VK_NULL_HANDLE;
   if (vkAllocateDescriptorSets(device_, &ai, &set) != VK_SUCCESS) return VK_NULL_HANDLE;
-  VkDescriptorImageInfo ii{sampler_linear_, cjk_view ? cjk_view : cjk_tex_.view,
-                           VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+  VkDescriptorImageInfo ii{sampler_linear_, norm_v, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
   const VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,    nullptr, set,     0u,     0u, 1u,
                                VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &ii,     nullptr, nullptr};
   vkUpdateDescriptorSets(device_, 1u, &w, 0u, nullptr);
+  ui4_ff_exec_cache::store_samp_desc(this, slot, sampler_linear_, norm_v, set);
   return set;
 }
 
@@ -562,7 +577,8 @@ void ShiftFixedFuncUiExecutor::blit_msaa_bg_quad(VkCommandBuffer cmd, uint32_t s
   vkCmdSetScissor(cmd, 0u, 1u, &sc);
   vkCmdSetStencilReference(cmd, VK_STENCIL_FACE_FRONT_AND_BACK, 0u);
   vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
-  vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, ov_layout_, 0u, 1u, &dset, 0u, nullptr);
+  const uint32_t dyn_off = static_cast<uint32_t>(ubo_off);
+  vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, ov_layout_, 0u, 1u, &dset, 1u, &dyn_off);
   const VkDeviceSize vbo = vb_off;
   vkCmdBindVertexBuffers(cmd, 0u, 1u, &vbs_[slot].buffer, &vbo);
   vkCmdDraw(cmd, 6u, 1u, 0u, 0u);

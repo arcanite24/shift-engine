@@ -451,38 +451,37 @@ void test_fh2_r5c_motion_blur_re_parity() {
   expect(neg_cfg.motion_blur_amount == 0.0f && neg_cfg.motion_blur_strength(44.704) == 0.0f,
          "FH2-R5C neg_ctrl: missing <motionBlur> tag yields 0.0 strength instead of silent 0.50");
 
-  // 2. Retail FH2 vel_ADD2 (vel_ndc = 2*vel_uv) + composite_614588022744BF6B ([-0.5,+0.5]) parity:
-  //    (2*vel_uv) * motionBlurAmount * [-0.5,+0.5] == (vel_uv * motionBlurAmount) * [-1,+1],
-  //    giving exact 1.0 * vel_uv total blur diameter at retail motionBlurAmount=0.50 (neither 2x
-  //    over-smear from 0.62*1.25 nor 2x under-blur from double-halving 0.5 * 0.50).
+  // 2. Retail FH1/FH2 180-deg shutter parity (verified from #3928/#4033 & TimeOfDay.xml motionBlurAmount=0.50):
+  //    sampling t in [-1,+1] uses half_shutter = 0.5 * clamp(mblur.z, 0, 2) = 0.25 -> full diameter 0.50 * vel_uv
+  //    (exact 180-deg shutter; zero 2x-4x multi-frame smear).
   auto audit_post_mblur = [](const std::string& src) -> bool {
-    return src.find("highp float half_shutter = clamp(opt.mblur.z, 0.0, 4.0);") != std::string::npos &&
+    return src.find("highp float half_shutter = 0.5 * clamp(opt.mblur.z, 0.0, 2.0);") != std::string::npos &&
            src.find("vn *= half_shutter;") != std::string::npos &&
            src.find("highp float max_px = 12.0 * res_scale;") != std::string::npos &&
-           src.find("highp float wsum = 1.0 / max(vc_px, 0.5);") != std::string::npos &&
-           src.find("0.5 * clamp(opt.mblur.z") == std::string::npos && src.find("vn *= shutter;") == std::string::npos;
+           src.find("highp float wsum = (float(n_taps) / 8.0) / max(vc_px, 0.5);") != std::string::npos &&
+           src.find("clamp(opt.mblur.z, 0.0, 4.0)") == std::string::npos &&
+           src.find("vn *= shutter;") == std::string::npos;
   };
   const std::string post_src = read_repo_text("apps/carview/shaders/post.frag");
   expect(audit_post_mblur(post_src),
-         "FH2-R5C: post.frag matches retail vel_ADD2+composite_6145 (half_shutter=clamp(mblur.z,0,1), 10px half / 20px "
-         "full)");
-  expect(!audit_post_mblur("highp float half_shutter = 0.5 * clamp(opt.mblur.z, 0.0, 2.0); vn *= half_shutter;"),
-         "FH2-R5C neg_ctrl: double-halved 0.5 * mblur.z under-blur regression must fail audit");
+         "FH2-R5C: post.frag enforces 180-deg shutter (half_shutter=0.5*mblur.z) & tap-normalized McGuire gather");
+  expect(!audit_post_mblur("highp float half_shutter = clamp(opt.mblur.z, 0.0, 4.0); vn *= half_shutter;"),
+         "FH2-R5C neg_ctrl: unhalved 2x-4x clamp(mblur.z,0,4) over-smear regression must fail audit");
   expect(!audit_post_mblur("highp float shutter = clamp(opt.mblur.z, 0.0, 2.0); vn *= shutter;"),
          "FH2-R5C neg_ctrl: un-clamped vn *= shutter over-smear regression must fail audit");
 
-  // 3. ForzaTechMotionSync guest-authoritative shutter_scale >= 1.0 (immune to compare=3 slow frames).
+  // 3. ForzaTechMotionSync physical per-frame shutter_scale == 1.0 (immune to 144Hz 4x over-smear and slow frames).
   auto audit_motion_sync = [](const std::string& src) -> bool {
     return src.find("static float compute_shutter_scale(float dt_sec) {") != std::string::npos &&
-           src.find("if (!std::isfinite(dt_sec) || dt_sec >= 0.028f) return 1.0f;") != std::string::npos &&
-           src.find("1.0f, 4.0f);") != std::string::npos && src.find("0.50f, 1.0f") == std::string::npos &&
-           src.find("(1.0f / 30.0f) / std::max(dt_sec, 1.0f / 240.0f), 0.50f") == std::string::npos;
+           src.find("if (!std::isfinite(dt_sec) || dt_sec <= 0.0f) return 1.0f;") != std::string::npos &&
+           src.find("return 1.0f;") != std::string::npos && src.find("1.0f, 4.0f") == std::string::npos &&
+           src.find("0.50f, 1.0f") == std::string::npos;
   };
   const std::string ms_src = read_repo_text("libs/forzatech_render/src/forzatech_motion_sync.h");
   expect(audit_motion_sync(ms_src),
-         "FH2-R5C: ForzaTechMotionSync keeps guest-authoritative shutter_scale=1.0 across host wall-clock jitter");
-  expect(!audit_motion_sync("return std::clamp((1.0f / 30.0f) / std::max(dt_sec, 1.0f / 240.0f), 0.50f, 1.0f);"),
-         "FH2-R5C neg_ctrl: wall-clock dt_sec divisor collapsing blur on 15fps compare=3 frames must fail audit");
+         "FH2-R5C: ForzaTechMotionSync keeps physical shutter_scale=1.0 across 30-144Hz without multi-frame smear");
+  expect(!audit_motion_sync("return std::clamp((1.0f / 30.0f) / std::max(dt_sec, 1.0f / 240.0f), 1.0f, 4.0f);"),
+         "FH2-R5C neg_ctrl: 4x high-FPS shutter amplification must fail audit");
 }
 
 void test_misc_plastic2_and_fiesta_contracts() {

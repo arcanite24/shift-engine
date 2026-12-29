@@ -1,4 +1,5 @@
 // Native GPU BC1..BC5 multi-mip upload with exact fetch-constant swizzle for UI4 .xds textures.
+#include "render/ui4_ff_exec_cache.h"
 #include "render/ui4_ff_executor.h"
 
 #if defined(_MSC_VER)
@@ -265,9 +266,32 @@ bool ShiftFixedFuncUiExecutor::upload_rgba_image_inband(VkCommandBuffer cmd, uin
 
 void ShiftFixedFuncUiExecutor::preupload_stream_textures(VkCommandBuffer cmd,
                                                          const ShiftUi4FixedFuncCommandStream& stream) {
+  ui4_ff_exec_cache::clear_preuploaded_uploads(this);
   if (!cmd || !stream.command_bytes || stream.command_bytes_size == 0u) return;
   preupload_cmd_ = cmd;
   if (vfont_cache_.cjk_atlas_dirty()) sync_cjk_atlas_gpu();
+
+  // Count per-stable_id inline RGBA uploads so single-occurrence uploads run in-band BEFORE
+  // any render pass starts (zero mid-pass vkCmdEndRendering / LOAD_OP_LOAD breaks).
+  std::unordered_map<uint64_t, uint32_t> rgba_id_counts;
+  {
+    size_t scan = 0u;
+    for (uint32_t ci = 0u; ci < stream.command_count && scan + sizeof(ShiftUi4CmdHeader) <= stream.command_bytes_size;
+         ++ci) {
+      ShiftUi4CmdHeader hdr{};
+      std::memcpy(&hdr, stream.command_bytes + scan, sizeof(hdr));
+      if (hdr.total_bytes < sizeof(ShiftUi4CmdHeader) || scan + hdr.total_bytes > stream.command_bytes_size) break;
+      if (hdr.opcode == SHIFT_UI4_CMD_UPLOAD_RGBA_TEX && hdr.total_bytes >= sizeof(ShiftUi4CmdUploadRgbaTex)) {
+        uint64_t sid = 0u;
+        std::memcpy(&sid, stream.command_bytes + scan + offsetof(ShiftUi4CmdUploadRgbaTex, stable_id), sizeof(sid));
+        if (sid != 0u) ++rgba_id_counts[sid];
+      }
+      scan += hdr.total_bytes;
+    }
+  }
+
+  bool cur_gamma2 = true;
+  bool cur_fm3_snap = false;
   size_t cursor = 0u;
   for (uint32_t ci = 0u; ci < stream.command_count && cursor + sizeof(ShiftUi4CmdHeader) <= stream.command_bytes_size;
        ++ci) {
@@ -276,7 +300,35 @@ void ShiftFixedFuncUiExecutor::preupload_stream_textures(VkCommandBuffer cmd,
     if (hdr.total_bytes < sizeof(ShiftUi4CmdHeader) || cursor + hdr.total_bytes > stream.command_bytes_size) break;
     const uint8_t* rec = stream.command_bytes + cursor;
     cursor += hdr.total_bytes;
-    if (hdr.opcode == SHIFT_UI4_CMD_DRAW_FF_MESH && hdr.total_bytes >= sizeof(ShiftUi4CmdDrawFfMesh)) {
+    if (hdr.opcode == SHIFT_UI4_CMD_BEGIN_PASS && hdr.total_bytes >= sizeof(ShiftUi4CmdBeginPass)) {
+      ShiftUi4CmdBeginPass bp{};
+      std::memcpy(&bp, rec, sizeof(bp));
+      cur_gamma2 = bp.gamma2_encode != 0u;
+      cur_fm3_snap = bp.fm3_pixel_snap != 0u;
+    } else if (hdr.opcode == SHIFT_UI4_CMD_UPLOAD_RGBA_TEX && hdr.total_bytes >= sizeof(ShiftUi4CmdUploadRgbaTex)) {
+      ShiftUi4CmdUploadRgbaTex u{};
+      std::memcpy(&u, rec, sizeof(u));
+      const size_t px_bytes = size_t(u.width) * size_t(u.height) * 4u;
+      const bool valid = u.stable_id != 0u && u.width > 0u && u.height > 0u && u.width <= SHIFT_UI4_MAX_UPLOAD_DIM &&
+                         u.height <= SHIFT_UI4_MAX_UPLOAD_DIM && sizeof(u) + px_bytes <= hdr.total_bytes;
+      if (valid && rgba_id_counts[u.stable_id] == 1u) {
+        exec_upload_rgba_tex(cmd, rec, hdr.total_bytes);
+        ui4_ff_exec_cache::mark_preuploaded_upload(this, ci);
+      }
+    } else if (hdr.opcode == SHIFT_UI4_CMD_DRAW_TEXT && hdr.total_bytes >= sizeof(ShiftUi4CmdDrawText)) {
+      ShiftUi4CmdDrawText d{};
+      std::memcpy(&d, rec, sizeof(d));
+      size_t off = sizeof(ShiftUi4CmdDrawText);
+      if (off + d.font_name_bytes <= hdr.total_bytes) {
+        const std::string_view fname(reinterpret_cast<const char*>(rec + off), d.font_name_bytes);
+        off = (off + d.font_name_bytes + 3u) & ~size_t(3u);
+        if (off + size_t(d.utf16_chars) * 2u <= hdr.total_bytes) {
+          std::span<const uint16_t> u16(reinterpret_cast<const uint16_t*>(rec + off), d.utf16_chars);
+          (void)ui4_ff_exec_cache::get_or_build_text_mesh(this, vfont_cache_, vfont_cache_.font_generation(), d, fname,
+                                                          u16, cur_gamma2, d.proj[5] > 0.0f, cur_fm3_snap);
+        }
+      }
+    } else if (hdr.opcode == SHIFT_UI4_CMD_DRAW_FF_MESH && hdr.total_bytes >= sizeof(ShiftUi4CmdDrawFfMesh)) {
       ShiftUi4CmdDrawFfMesh d{};
       std::memcpy(&d, rec, sizeof(d));
       const uint32_t nl = std::min(d.light_count, SHIFT_UI4_MAX_LIGHTS);
@@ -312,6 +364,7 @@ void ShiftFixedFuncUiExecutor::preupload_stream_textures(VkCommandBuffer cmd,
       }
     }
   }
+  if (vfont_cache_.cjk_atlas_dirty()) sync_cjk_atlas_gpu();
   preupload_cmd_ = VK_NULL_HANDLE;
   stats_ = {};
 }

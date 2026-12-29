@@ -1,5 +1,6 @@
 // Guest-authoritative CMapRenderer Vulkan 1.3 pass for ShiftFixedFuncUiExecutor (Render ABI v29).
 // Implements exact retail Xenos minimap road/icon shaders and blend modes (including VK_BLEND_OP_MAX).
+#include "render/ui4_ff_exec_cache.h"
 #include "render/ui4_ff_executor.h"
 
 #include <algorithm>
@@ -210,7 +211,10 @@ VkPipeline ShiftFixedFuncUiExecutor::get_or_create_map_pipeline(VkFormat color_f
   pci.layout = map_layout_;
 
   VkPipeline pipe = VK_NULL_HANDLE;
-  if (vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1u, &pci, nullptr, &pipe) != VK_SUCCESS) return VK_NULL_HANDLE;
+  if (vkCreateGraphicsPipelines(device_, ui4_ff_exec_cache::pipeline_cache(this), 1u, &pci, nullptr, &pipe) !=
+      VK_SUCCESS) {
+    return VK_NULL_HANDLE;
+  }
   map_pipelines_.emplace(key, pipe);
   return pipe;
 }
@@ -295,9 +299,13 @@ void ShiftFixedFuncUiExecutor::exec_map_draw(VkCommandBuffer cmd, uint32_t slot,
   VkImageView tex_view = ((md.shader_mode == 2u || md.shader_mode == 3u || md.shader_mode == 4u) && md.tex.kind != 0u)
                              ? resolve_texture_view(md.tex, inline_path, true, &is_pwl_srgb)
                              : white_tex_.view;
-  VkDescriptorSet dset =
-      alloc_map_desc_set(device_, desc_pools_[slot], vf_dsl_, map_sampler_ ? map_sampler_ : sampler_linear_,
-                         tex_view ? tex_view : white_tex_.view);
+  VkSampler map_smp = map_sampler_ ? map_sampler_ : sampler_linear_;
+  VkImageView bind_view = tex_view ? tex_view : white_tex_.view;
+  VkDescriptorSet dset = ui4_ff_exec_cache::find_samp_desc(this, slot, map_smp, bind_view);
+  if (!dset) {
+    dset = alloc_map_desc_set(device_, desc_pools_[slot], vf_dsl_, map_smp, bind_view);
+    if (dset) ui4_ff_exec_cache::store_samp_desc(this, slot, map_smp, bind_view, dset);
+  }
   if (!dset) return;
 
   const float sx = active_map_inline_ ? (float(ps.width) / float(std::max(1u, ps.canvas_w))) : 1.0f;

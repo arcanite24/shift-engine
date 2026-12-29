@@ -19,9 +19,7 @@ struct ForzaTechMotionSync {
   float saved_prev_vp[16]{};
   float saved_post_prev_vp[16]{};
   carview::Renderer::MotionSceneState saved_prev_scene{};
-  uint64_t last_frame_seq = 0u;
   bool has_last_vp = false;
-  bool has_last_frame_seq = false;
   bool saved_valid = false;
   bool saved_post_valid = false;
   float accum_dt_sec = 1.0f / 30.0f;
@@ -32,8 +30,6 @@ struct ForzaTechMotionSync {
 
   void reset(carview::Renderer& r) {
     has_last_vp = false;
-    has_last_frame_seq = false;
-    last_frame_seq = 0u;
     saved_valid = false;
     saved_post_valid = false;
     last_eye_d[0] = last_eye_d[1] = last_eye_d[2] = 0.0;
@@ -49,20 +45,17 @@ struct ForzaTechMotionSync {
     return 1.0f;
   }
 
-  // Decides whether the current present is a new guest simulation step (advance prev_vp -> exact 0
-  // velocity when parked) vs. a repeated presentation of the same guest frame (< 50 ms window).
-  bool decide_frame_stepped(uint64_t frame_seq, bool pose_changed, bool had_prev_vp, float dt_sec) {
+  // Decides whether the current present advances motion history (pose stepped or >= 50 ms parked
+  // timeout -> exact 0 velocity when stationary) vs. a repeated-pose high-Hz present (< 50 ms)
+  // that must replay saved_prev_vp to prevent sharp<->blurred strobing at 60-144 Hz.
+  // Note: frame_seq increments on every VdSwap present (100-144 Hz), NOT only on guest pose steps.
+  bool decide_frame_stepped(uint64_t /*frame_seq*/, bool pose_changed, bool had_prev_vp, float dt_sec,
+                            bool* out_parked_timeout = nullptr) {
     const float dt = std::clamp(dt_sec, 0.001f, 1.0f);
     accum_dt_sec = std::min(accum_dt_sec + dt, 1.0f);
-    bool stepped = !had_prev_vp;
-    if (frame_seq != 0u) {
-      const bool is_new_seq = !has_last_frame_seq || (frame_seq != last_frame_seq);
-      last_frame_seq = frame_seq;
-      has_last_frame_seq = true;
-      stepped = is_new_seq || pose_changed || (accum_dt_sec >= 0.05f);
-    } else if (had_prev_vp) {
-      stepped = pose_changed || (accum_dt_sec >= 0.05f);
-    }
+    const bool parked_timeout = had_prev_vp && !pose_changed && (accum_dt_sec >= 0.05f);
+    if (out_parked_timeout) *out_parked_timeout = parked_timeout;
+    const bool stepped = !had_prev_vp || pose_changed || parked_timeout;
     if (stepped) {
       if (had_prev_vp && accum_dt_sec <= 0.075f) {
         const float sample = std::clamp(accum_dt_sec, 1.0f / 120.0f, 0.075f);
@@ -103,10 +96,6 @@ struct ForzaTechMotionSync {
       std::memcpy(last_vp, vp_model, sizeof(last_vp));
       std::memcpy(last_eye_d, frame.eye_d, sizeof(last_eye_d));
       has_last_vp = true;
-      if (frame.frame_seq != 0u) {
-        last_frame_seq = frame.frame_seq;
-        has_last_frame_seq = true;
-      }
       return 0.0f;
     }
 
@@ -119,7 +108,9 @@ struct ForzaTechMotionSync {
       for (int i = 0; i < 3; ++i) eye_diff = std::max(eye_diff, std::fabs(frame.eye_d[i] - last_eye_d[i]));
       pose_changed = (max_diff > 1e-6f) || (eye_diff > 1e-5);
     }
-    const bool stepped = decide_frame_stepped(frame.frame_seq, pose_changed, had_prev_vp, frame.dt_sec);
+    bool parked_timeout = false;
+    const bool stepped =
+        decide_frame_stepped(frame.frame_seq, pose_changed, had_prev_vp, frame.dt_sec, &parked_timeout);
     const float shutter_scale = compute_shutter_scale(step_dt_sec);
     if (stepped) {
       std::memcpy(last_vp, vp_model, sizeof(last_vp));
@@ -132,6 +123,10 @@ struct ForzaTechMotionSync {
     if (frame.want_motion_vectors == 0u) {
       carview::BorrowedVulkanBridge::sync_stepped_motion_history(r, stepped, saved_prev_vp, saved_prev_scene,
                                                                  saved_valid, saved_post_prev_vp, saved_post_valid);
+      if (parked_timeout) {
+        saved_valid = false;
+        saved_post_valid = false;
+      }
     }
     return shutter_scale;
   }

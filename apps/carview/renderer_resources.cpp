@@ -614,10 +614,10 @@ bool Renderer::create_targets(uint32_t width, uint32_t height, std::string& erro
       fg_width_ = 0;
       fg_height_ = 0;
     }
-    if (plan.motion_vec &&
-        !create_image(rw, rh, 1, VK_FORMAT_R16G16B16A16_SFLOAT, VK_SAMPLE_COUNT_1_BIT,
-                      VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_COLOR_BIT,
-                      motion_vec_, metal_objects_ext_)) {
+    const VkImageUsageFlags mv_u =
+        VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+    if (plan.motion_vec && !create_image(rw, rh, 1, VK_FORMAT_R16G16B16A16_SFLOAT, VK_SAMPLE_COUNT_1_BIT, mv_u,
+                                         VK_IMAGE_ASPECT_COLOR_BIT, motion_vec_, metal_objects_ext_)) {
       error = "post motion target";
       return false;
     }

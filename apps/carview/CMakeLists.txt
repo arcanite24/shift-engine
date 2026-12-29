@@ -60,6 +60,7 @@ add_library(carview_render STATIC
   render/weather_vfx.cpp
   render/headlight_shadow_pass.cpp
   render/headlight_shadow_gpu.cpp
+  render/player_motion_pass.cpp
   render/tonemap_msaa_pass.cpp
   windows_perf_policy.cpp
   rt_logic.cpp
@@ -80,6 +81,7 @@ add_library(carview_render STATIC
   render/ui4_backdrop_blur.cpp
   render/ui4_ff_math.cpp
   render/ui4_ff_vfont_gpu.cpp
+  render/ui4_ff_exec_cache.cpp
   render/ui4_ff_executor_pipelines.cpp
   render/ui4_ff_executor_io.cpp
   render/ui4_ff_xds_upload.cpp

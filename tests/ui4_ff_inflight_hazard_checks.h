@@ -16,6 +16,7 @@
 
 #include "render/ui4_ff_executor.h"
 #include "ui4_ff_inband_xds_check.h"
+#include "ui4_ff_perf_stall_checks.h"
 #include "ui4_ff_test_vk.h"
 
 namespace ui4_test {
@@ -345,6 +346,7 @@ inline void verify_ui4_inflight_hazard_stress(HeadlessVk& vk, carview::ShiftFixe
         "In-band CUSTOM_MAP ring performs 24/24 uploads with 0 mid-frame submit_oneshot stalls");
   verify_inflight_wiring_contracts(check);
   verify_inband_vfs_xds_preupload(vk, exec, ring.imgs[0], ring.views[0], kDim, check);
+  verify_ui4_midpass_zero_stall_and_caches(vk, exec, ring.imgs[0], ring.views[0], kDim, check);
   ring.shutdown(vk);
 }
 

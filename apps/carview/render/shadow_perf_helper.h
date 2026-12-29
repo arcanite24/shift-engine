@@ -159,6 +159,23 @@ inline void sort_cutout_draws_by_texture(std::vector<uint32_t>& cutout_indices, 
   });
 }
 
+struct OpaqueShadowPcCache {
+  bool valid = false;
+  float sx = 0.0f;
+  float sz = 0.0f;
+  uint32_t fl = 0u;
+  bool neg_tw = false;
+
+  bool needs_push(float shift_x, float shift_z, uint32_t flags_u32, float tint_w) {
+    constexpr uint32_t kMask = 32u | 128u | 256u | 512u | 1024u;
+    const uint32_t sh_fl = flags_u32 & kMask;
+    const bool ntw = tint_w < 0.0f;
+    if (valid && shift_x == sx && shift_z == sz && sh_fl == fl && ntw == neg_tw) return false;
+    valid = true, sx = shift_x, sz = shift_z, fl = sh_fl, neg_tw = ntw;
+    return true;
+  }
+};
+
 struct ShadowPerfTimer {
   using Clock = std::chrono::steady_clock;
   Clock::time_point enter = Clock::now();

@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cstring>
 
+#include "render/ui4_ff_exec_cache.h"
 #include "render/ui4_ff_math.h"
 #include "shift/core/session_ledger.h"
 #include "shift/vfs/vfs.h"
@@ -118,7 +119,7 @@ bool ShiftFixedFuncUiExecutor::init(VkDevice device, VkPhysicalDevice phys, VmaA
   }
 
   const VkDescriptorPoolSize pool_sizes[2] = {
-      {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 2048u},
+      {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 2048u},
       {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 6144u},
   };
   VkDescriptorPoolCreateInfo dpci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
@@ -223,6 +224,7 @@ void ShiftFixedFuncUiExecutor::shutdown() {
   sampler_repeat_ = VK_NULL_HANDLE;
   upload_pool_ = VK_NULL_HANDLE;
   vfont_cache_.clear();
+  ui4_ff_exec_cache::erase_owner(this);
   device_ = VK_NULL_HANDLE;
   phys_ = VK_NULL_HANDLE;
   allocator_ = nullptr;
@@ -233,16 +235,20 @@ void ShiftFixedFuncUiExecutor::shutdown() {
 void ShiftFixedFuncUiExecutor::set_vfs(const shift::vfs::VirtualFileSystem* vfs) {
   if (vfs_ != vfs) {
     vfs_ = vfs;
-    ui_tex_zips_.clear();
-    ui_tex_zips_checked_ = false;
-    missing_vfs_textures_.clear();
+    ui_tex_zips_.clear(), ui_tex_zips_checked_ = false, missing_vfs_textures_.clear();
+    ui4_ff_exec_cache::clear_raw_xds(this), ui4_ff_exec_cache::clear_text_meshes(this);
   }
   vfont_cache_.set_vfs(vfs);
 }
 
 void ShiftFixedFuncUiExecutor::set_asset_codecs(Ui4AssetCodecs codecs) {
   asset_codecs_ = codecs;
+  ui4_ff_exec_cache::clear_raw_xds(this), ui4_ff_exec_cache::clear_text_meshes(this);
   vfont_cache_.set_codecs(std::move(codecs));
+}
+
+void ShiftFixedFuncUiExecutor::set_pipeline_cache(VkPipelineCache cache) {
+  ui4_ff_exec_cache::set_pipeline_cache(this, cache);
 }
 
 void ShiftFixedFuncUiExecutor::register_external_texture(uint64_t stable_id, VkImageView view) {
@@ -515,6 +521,7 @@ bool ShiftFixedFuncUiExecutor::execute_stream_slot(VkCommandBuffer cmd, uint32_t
   if (stream.command_count == 0u || !stream.command_bytes || stream.command_bytes_size == 0u) return true;
 
   vkResetDescriptorPool(device_, desc_pools_[slot], 0u);
+  ui4_ff_exec_cache::reset_slot_descriptors(this, slot);
   for (auto& rb : retired_bufs_[slot]) destroy_buf(rb);
   retired_bufs_[slot].clear();
   for (auto& rt : retired_texs_[slot]) destroy_tex(rt);
@@ -534,11 +541,13 @@ bool ShiftFixedFuncUiExecutor::execute_stream_slot(VkCommandBuffer cmd, uint32_t
   stream_has_map_pass_ = has_map_pass;
   const bool stream_has_z = has_clear_depth || has_z_en || has_z_wr;
   PassState ps{};
+  bool main_pass_opened = false;
   auto ensure_pass = [&]() {
     if (!ps.active) {
       begin_main_pass(cmd, ds_idx, main_image, main_view, main_format, main_layout, last_stage, last_access, target_w,
                       target_h, stream_cw, stream_ch, 0u, 0u, stream.projection_mode, default_gamma2, default_fm3_snap,
-                      default_fm3_snap && stream_has_z, has_z_en, has_z_wr, false, ps);
+                      default_fm3_snap && stream_has_z, has_z_en, has_z_wr, main_pass_opened, ps);
+      main_pass_opened = true;
     }
   };
 
@@ -557,6 +566,7 @@ bool ShiftFixedFuncUiExecutor::execute_stream_slot(VkCommandBuffer cmd, uint32_t
     if (hdr.opcode == SHIFT_UI4_CMD_BEGIN_PASS && hdr.total_bytes >= sizeof(ShiftUi4CmdBeginPass)) {
       exec_begin_pass_cmd(cmd, slot, ds_idx, main_image, main_view, main_format, main_layout, last_stage, last_access,
                           target_w, target_h, stream_cw, stream_ch, stream_has_z, has_z_en, has_z_wr, rec, ps, error);
+      if (ps.active && !ps.is_rtt) main_pass_opened = true;
     } else if (hdr.opcode == SHIFT_UI4_CMD_END_PASS) {
       end_active_pass(cmd, ps);
     } else if (hdr.opcode == SHIFT_UI4_CMD_DRAW_FF_MESH) {
@@ -572,8 +582,10 @@ bool ShiftFixedFuncUiExecutor::execute_stream_slot(VkCommandBuffer cmd, uint32_t
                hdr.opcode == SHIFT_UI4_CMD_CUSTOM_PRESENT) {
       exec_custom_cmd(cmd, ps, stream_cw, stream_ch, hdr.opcode, rec, hdr.total_bytes, error);
     } else if (hdr.opcode == SHIFT_UI4_CMD_UPLOAD_RGBA_TEX) {
-      exec_upload_rgba_cmd(cmd, ds_idx, main_image, main_view, main_format, main_layout, last_stage, last_access,
-                           target_w, target_h, rec, hdr.total_bytes, ps);
+      if (!ui4_ff_exec_cache::is_preuploaded_upload(this, ci)) {
+        exec_upload_rgba_cmd(cmd, ds_idx, main_image, main_view, main_format, main_layout, last_stage, last_access,
+                             target_w, target_h, rec, hdr.total_bytes, ps);
+      }
     } else if (hdr.opcode == SHIFT_UI4_CMD_CLEAR_DEPTH) {
       exec_clear_depth(cmd, ps, rec, hdr.total_bytes);
     } else if (hdr.opcode == SHIFT_UI4_CMD_MAP_PASS_BEGIN) {
@@ -614,23 +626,12 @@ void ShiftFixedFuncUiExecutor::exec_begin_pass_cmd(VkCommandBuffer cmd, uint32_t
     if (Ui4RttTarget* rt = rtt_.acquire(it->second, rw, rh, error, slot)) {
       rtt_.begin_target(cmd, *rt, (bp.clear_flags & SHIFT_UI4_CLEAR_COLOR) != 0u);
       if (bp.pass_mode == 1u) last_digital_gauge_rtt_id_ = bp.rt_target_id;
-      ps = {true,
-            true,
-            bp.rt_target_id,
-            rt,
-            rt->color_format,
-            rt->stencil_format,
-            rw,
-            rh,
-            rw,
-            rh,
-            bp.ortho_half_pixel_mode,
-            bp.gamma2_encode != 0u,
-            bp.fm3_pixel_snap != 0u,
-            false,
-            false,
-            false,
-            1u};
+      ps = {};
+      ps.active = ps.is_rtt = true, ps.rt_target_id = bp.rt_target_id, ps.rtt = rt;
+      ps.color_format = rt->color_format, ps.ds_format = rt->stencil_format;
+      ps.width = ps.canvas_w = rw, ps.height = ps.canvas_h = rh;
+      ps.projection_mode = bp.ortho_half_pixel_mode, ps.gamma2_encode = bp.gamma2_encode != 0u;
+      ps.fm3_pixel_snap = bp.fm3_pixel_snap != 0u, ps.sample_count = 1u;
       in_render_pass_ = true, ++stats_.passes_executed, ++stats_.rtt_passes;
     }
     return;
@@ -669,6 +670,8 @@ void ShiftFixedFuncUiExecutor::exec_custom_cmd(VkCommandBuffer cmd, PassState& p
   const uint32_t pw = ps.width ? ps.width : target_w;
   const uint32_t ph = ps.height ? ps.height : target_h;
   if (opcode == SHIFT_UI4_CMD_CUSTOM_MAP && rec_bytes >= sizeof(ShiftUi4CmdCustomMap)) {
+    const PassState saved = ps;
+    end_active_pass(cmd, ps);
     ShiftUi4CmdCustomMap cm{};
     std::memcpy(&cm, rec, sizeof(cm));
     ShiftUi4CustomMapExt ext{};
@@ -678,8 +681,12 @@ void ShiftFixedFuncUiExecutor::exec_custom_cmd(VkCommandBuffer cmd, PassState& p
       custom_cbs_.on_map_ext(cmd, cm, has_ext ? &ext : nullptr, pw, ph);
     else if (custom_cbs_.on_map)
       custom_cbs_.on_map(cmd, cm, pw, ph);
+    if (saved.active && saved.is_rtt && saved.rtt)
+      rtt_.begin_target(cmd, *saved.rtt, false), ps = saved, in_render_pass_ = true;
     ++stats_.custom_map_draws;
   } else if (opcode == SHIFT_UI4_CMD_CUSTOM_MOVIE && rec_bytes >= sizeof(ShiftUi4CmdCustomMovie)) {
+    const PassState saved = ps;
+    end_active_pass(cmd, ps);
     ShiftUi4CmdCustomMovie cm{};
     std::memcpy(&cm, rec, sizeof(cm));
     ShiftUi4CustomMovieExt ext{};
@@ -688,11 +695,12 @@ void ShiftFixedFuncUiExecutor::exec_custom_cmd(VkCommandBuffer cmd, PassState& p
     ShiftUi4CustomMovieSyncExt sync_ext{};
     const bool has_sync = has_ext && (rec_bytes >= sizeof(cm) + sizeof(ext) + sizeof(sync_ext));
     if (has_sync) std::memcpy(&sync_ext, rec + sizeof(cm) + sizeof(ext), sizeof(sync_ext));
-    if (custom_cbs_.on_movie_ext) {
+    if (custom_cbs_.on_movie_ext)
       custom_cbs_.on_movie_ext(cmd, cm, has_ext ? &ext : nullptr, has_sync ? &sync_ext : nullptr, pw, ph);
-    } else if (custom_cbs_.on_movie) {
+    else if (custom_cbs_.on_movie)
       custom_cbs_.on_movie(cmd, cm, pw, ph);
-    }
+    if (saved.active && saved.is_rtt && saved.rtt)
+      rtt_.begin_target(cmd, *saved.rtt, false), ps = saved, in_render_pass_ = true;
     ++stats_.custom_movie_draws;
   } else if (opcode == SHIFT_UI4_CMD_CUSTOM_PRESENT && rec_bytes >= sizeof(ShiftUi4CmdCustomPresent)) {
     ShiftUi4CmdCustomPresent cp{};

@@ -1,4 +1,5 @@
 // Vulkan 1.3 pipeline cache, D3D9 state mapping, and descriptor layouts for ShiftFixedFuncUiExecutor (Wave P2-1).
+#include "render/ui4_ff_exec_cache.h"
 #include "render/ui4_ff_executor.h"
 
 #if defined(_MSC_VER)
@@ -206,7 +207,8 @@ bool ShiftFixedFuncUiExecutor::init_layouts_and_shaders(std::string& error) {
 
   // FF layout: binding 0 UBO (VS+FS) + bindings 1..3 combined image samplers (stages 0..2).
   const VkDescriptorSetLayoutBinding ff_b[4] = {
-      {0u, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1u, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+      {0u, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 1u, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+       nullptr},
       {1u, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1u, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
       {2u, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1u, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
       {3u, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1u, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
@@ -221,7 +223,8 @@ bool ShiftFixedFuncUiExecutor::init_layouts_and_shaders(std::string& error) {
 
   // Overlay layout: binding 0 UBO (VS+FS) + binding 1 sampler.
   const VkDescriptorSetLayoutBinding ov_b[2] = {
-      {0u, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1u, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+      {0u, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 1u, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+       nullptr},
       {1u, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1u, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
   };
   dci.bindingCount = 2u;
@@ -369,7 +372,10 @@ VkPipeline ShiftFixedFuncUiExecutor::get_or_create_pipeline(const Ui4FfPipelineK
   pci.layout = layout;
 
   VkPipeline pipe = VK_NULL_HANDLE;
-  if (vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1u, &pci, nullptr, &pipe) != VK_SUCCESS) return VK_NULL_HANDLE;
+  if (vkCreateGraphicsPipelines(device_, ui4_ff_exec_cache::pipeline_cache(this), 1u, &pci, nullptr, &pipe) !=
+      VK_SUCCESS) {
+    return VK_NULL_HANDLE;
+  }
   pipelines_.emplace(key, pipe);
   return pipe;
 }

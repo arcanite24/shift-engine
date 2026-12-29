@@ -514,6 +514,7 @@ bool BorrowedVulkanBridge::init_ui4_ff_executor(Renderer& r, ShiftFixedFuncUiExe
   }
   const auto hooks = get_borrowed_queue_hooks(&r);
   exec.set_queue_lock_hooks({hooks.user, hooks.lock, hooks.unlock});
+  exec.set_pipeline_cache(r.pipeline_cache_);
   return true;
 }
 

@@ -295,6 +295,7 @@ void Ui4VFontGpuCache::set_vfs(const shift::vfs::VirtualFileSystem* vfs) {
   fonts_zip_.reset();
   fonts_zip_checked_ = false;
   missing_vfonts_.clear();
+  ++font_gen_;
 }
 
 void Ui4VFontGpuCache::load_fontmap_xml(std::string_view xml) {
@@ -311,6 +312,7 @@ void Ui4VFontGpuCache::load_fontmap_xml(std::string_view xml) {
     pos = end + 1u;
   }
   missing_vfonts_.clear();
+  ++font_gen_;
 }
 
 std::string Ui4VFontGpuCache::map_font_key(std::string_view font_name) const {
@@ -391,11 +393,13 @@ void Ui4VFontGpuCache::register_vfont(std::string_view font_name, Ui4VectorFont 
   const std::string key = shift::core::lower_ascii(font_name);
   missing_vfonts_.erase(key);
   vfonts_[key] = std::move(font);
+  ++font_gen_;
 }
 
 void Ui4VFontGpuCache::register_cjk_glyph(uint32_t code_point, Ui4CjkGlyphImage glyph) {
   registered_cjk_[code_point] = std::move(glyph);
   cjk_slots_.erase(code_point);
+  ++font_gen_;
 }
 
 const Ui4VectorFont* Ui4VFontGpuCache::resolve_vfont(std::string_view font_name) {
@@ -599,6 +603,7 @@ void Ui4VFontGpuCache::clear() {
   cjk_row_h_ = 0u;
   cjk_atlas_dirty_ = false;
   unresolved_fonts_ = 0u;
+  ++font_gen_;
 }
 
 }  // namespace carview

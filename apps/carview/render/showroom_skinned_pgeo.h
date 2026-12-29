@@ -16,6 +16,20 @@ class Showroom;
 
 namespace showroom_skinned_pgeo {
 
+// Acquires the skinned-pgeo mutex and owner state ONCE per Showroom::set_pgeo_instances()
+// call instead of locking/hashing per submesh on the GPU Submission thread.
+struct BatchScope {
+  explicit BatchScope(const Showroom* owner);
+  ~BatchScope();
+  BatchScope(const BatchScope&) = delete;
+  BatchScope& operator=(const BatchScope&) = delete;
+
+ private:
+  const Showroom* prev_owner_ = nullptr;
+  void* prev_state_ = nullptr;
+  bool locked_ = false;
+};
+
 // Skins `sm` with the packed 32-byte bone palette (`PgeoBone32[bone_count]`) into a
 // persistently-mapped triple-buffered dynamic `WorldVertex` buffer keyed by `(owner, mesh_key)`.
 // Skips CPU skinning + GPU write when the bone palette hash is unchanged since the last upload.

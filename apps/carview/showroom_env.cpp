@@ -944,16 +944,16 @@ void Showroom::record_offscreen_view(VkCommandBuffer cmd, VkImageView color_view
               size_t idx;
             };
             std::vector<TreeCand> cands;
-            cands.reserve(512);
-            for (size_t i = 0; i < world_trees_.size(); ++i) {
-              const auto& t = world_trees_[i];
+            thread_local std::vector<uint32_t> tree_grid_cands;
+            world_draw_grid::query_tree_radius(this, world_generation_, world_trees_, eye_sc, max_tree_r,
+                                               tree_grid_cands);
+            cands.reserve(tree_grid_cands.size());
+            for (uint32_t ti : tree_grid_cands) {
+              const auto& t = world_trees_[ti];
               if (t.texture == kNoWorldTexture || t.half_width <= 0.05f || t.height <= 0.05f) continue;
-              const float dx = t.base[0] - eye_sc[0];
-              const float dy = t.base[1] - eye_sc[1];
-              const float dz = t.base[2] - eye_sc[2];
+              const float dx = t.base[0] - eye_sc[0], dy = t.base[1] - eye_sc[1], dz = t.base[2] - eye_sc[2];
               const float d2 = dx * dx + dy * dy + dz * dz;
-              if (d2 > max_tree_r2) continue;
-              cands.push_back({d2, t.texture, i});
+              if (d2 <= max_tree_r2) cands.push_back({d2, t.texture, size_t(ti)});
             }
             if (cands.size() > cap_trees) {
               std::nth_element(cands.begin(), cands.begin() + ptrdiff_t(cap_trees), cands.end(),
@@ -1332,20 +1332,20 @@ void Showroom::record_env_and_mirror(VkCommandBuffer cmd) {
   static constexpr std::array<float, 3> kUp[6] = {{0, 1, 0}, {0, 1, 0}, {0, 0, -1}, {0, 0, 1}, {0, 1, 0}, {0, 1, 0}};
 
   // Schedule dynamic cubemap face updates per preset.reflection_rate:
-  // Android 120 Hz: 8-frame cycle (env/prefilter/shadows/mirrors never stack).
-  // Apple Silicon: phase-split 1/60s (10 Hz cube). Desktop: unclamped (1 face/frame = 24 Hz at 144 fps).
+  // Android: 8-frame phase-split. Desktop & Apple Silicon: 60 Hz phase-split (10 Hz full cube,
+  // never running both cubemap face render + prefilter on the same 144 Hz frame).
 #ifdef __ANDROID__
   const float eff_refl_rate = std::min(reflection_rate_, 0.25f);
   const bool android_phase_split = dyn_env_initialized_ && !scene_frozen_ && eff_refl_rate > 0.0f;
-  const bool mac_phase_split = false;
+  const bool desktop_phase_split = false;
 #elif defined(__APPLE__)
   const float eff_refl_rate = std::min(reflection_rate_, 0.5f);
   const bool android_phase_split = false;
-  const bool mac_phase_split = dyn_env_initialized_ && !scene_frozen_ && eff_refl_rate > 0.0f;
+  const bool desktop_phase_split = dyn_env_initialized_ && !scene_frozen_ && eff_refl_rate > 0.0f;
 #else
   const float eff_refl_rate = reflection_rate_;
   const bool android_phase_split = false;
-  const bool mac_phase_split = false;
+  const bool desktop_phase_split = dyn_env_initialized_ && !scene_frozen_ && eff_refl_rate > 0.0f;
 #endif
   modern::ReflectionStep rstep{};
   bool do_cubemap_render = false, do_prefilter = false;
@@ -1353,33 +1353,26 @@ void Showroom::record_env_and_mirror(VkCommandBuffer cmd) {
   if (android_phase_split) {
     const uint64_t slot8 = world_frame_ & 7ull;
     if (slot8 == 0ull) {
-      rstep.render_cubemap = true;
-      rstep.first_face = uint32_t((world_frame_ >> 3) % 6ull);
-      rstep.face_count = 1u;
-      do_cubemap_render = true;
-      dyn_env_pending_prefilter_face_ = int(rstep.first_face);
+      rstep = {true, uint32_t((world_frame_ >> 3) % 6ull), 1u, false};
+      do_cubemap_render = true, dyn_env_pending_prefilter_face_ = int(rstep.first_face);
     } else if (slot8 == 4ull && dyn_env_pending_prefilter_face_ >= 0) {
-      do_prefilter = true;
-      prefilter_first = uint32_t(dyn_env_pending_prefilter_face_ % 6);
-      prefilter_count = 1u;
+      do_prefilter = true, prefilter_first = uint32_t(dyn_env_pending_prefilter_face_ % 6), prefilter_count = 1u;
       dyn_env_pending_prefilter_face_ = -1;
     }
-  } else if (mac_phase_split) {
+  } else if (desktop_phase_split) {
     static thread_local const Showroom* s_env_owner = nullptr;
     static thread_local float s_env_last_t = -1e9f;
     static thread_local uint32_t s_env_face = 0u;
+    const float face_interval = (1.0f / 60.0f) / std::clamp(eff_refl_rate, 0.1f, 1.0f);
     if (dyn_env_pending_prefilter_face_ >= 0) {
-      do_prefilter = true;
-      prefilter_first = uint32_t(dyn_env_pending_prefilter_face_ % 6);
-      prefilter_count = 1u;
+      do_prefilter = true, prefilter_first = uint32_t(dyn_env_pending_prefilter_face_ % 6), prefilter_count = 1u;
       dyn_env_pending_prefilter_face_ = -1;
     } else if (s_env_owner != this || tod_real_time_ < s_env_last_t ||
-               (tod_real_time_ - s_env_last_t) >= (1.0f / 60.0f)) {
-      s_env_owner = this;
-      s_env_last_t = tod_real_time_;
+               ((tod_real_time_ - s_env_last_t) >= (1.0f / 60.0f) &&
+                (tod_real_time_ - s_env_last_t) >= face_interval)) {
+      s_env_owner = this, s_env_last_t = tod_real_time_;
       rstep = {true, s_env_face++ % 6u, 1u, false};
-      do_cubemap_render = true;
-      dyn_env_pending_prefilter_face_ = int(rstep.first_face);
+      do_cubemap_render = true, dyn_env_pending_prefilter_face_ = int(rstep.first_face);
     }
   } else {
     rstep = (scene_frozen_ && dyn_env_initialized_)

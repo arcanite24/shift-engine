@@ -16,6 +16,7 @@
 #include "fh1data/placements.h"
 #include "forzatech_crowd_flashes.h"
 #include "forzatech_crowd_reconcile.h"
+#include "forzatech_pgeo_reconcile.h"
 #include "pgeo_anim_bridge.h"
 #include "world/vfx.h"
 #include "world/world_anim.h"
@@ -447,6 +448,92 @@ void test_world_life_reload_and_lazy_route_filter_contract() {
   }
 }
 
+void test_pgeo_and_crowd_60hz_cadence_and_negative_controls() {
+  using shift::forzatech_render::should_reconcile_crowd_snapshot;
+  using shift::forzatech_render::should_refresh_runtime_pgeos;
+
+  // 1. Steady-count 144 Hz simulation with every-frame animated bone / walker changes:
+  //    must refresh ~60 times/sec (not 144 and not 0), keeping animations smooth and crowds live.
+  constexpr float kDt144 = 1.0f / 144.0f;
+  float pgeo_accum = 0.0f;
+  float crowd_accum = 0.0f;
+  int pgeo_refreshes = 0;
+  int crowd_reconciles = 0;
+  uint64_t cached_hash = 1u;
+  for (int f = 0; f < 144; ++f) {
+    if (should_refresh_runtime_pgeos(false, false, false, 12u, 12u, true, false, pgeo_accum, kDt144)) {
+      ++pgeo_refreshes;
+    }
+    const uint64_t next_hash = uint64_t(f) + 2u;
+    if (should_reconcile_crowd_snapshot(true, cached_hash, 4000u, next_hash, 4000u, crowd_accum, kDt144)) {
+      cached_hash = next_hash;
+      ++crowd_reconciles;
+    }
+  }
+  if (pgeo_refreshes < 55 || pgeo_refreshes > 65) {
+    fail_msg("pgeo_60hz_cadence",
+             "expected 55..65 steady-count .pgeo refreshes over 144 frames, got " + std::to_string(pgeo_refreshes));
+  }
+  if (crowd_reconciles < 55 || crowd_reconciles > 65) {
+    fail_msg("crowd_60hz_cadence",
+             "expected 55..65 steady-count crowd reconciles over 144 frames, got " + std::to_string(crowd_reconciles));
+  }
+
+  // 2. Structural / count / stream / visibility changes MUST bypass throttle immediately (0-frame delay).
+  float zero_acc = 0.0f;
+  if (!should_refresh_runtime_pgeos(false, false, false, 12u, 13u, false, false, zero_acc, kDt144)) {
+    fail_msg("pgeo_immediate_count_change", "count change must refresh immediately");
+  }
+  if (!should_refresh_runtime_pgeos(true, false, false, 12u, 12u, false, false, zero_acc, kDt144)) {
+    fail_msg("pgeo_immediate_stream_update", "pgeo_updated must refresh immediately");
+  }
+  if (!should_refresh_runtime_pgeos(false, false, true, 12u, 12u, false, false, zero_acc, kDt144)) {
+    fail_msg("pgeo_immediate_active_toggle", "active_toggled must refresh immediately");
+  }
+  if (should_refresh_runtime_pgeos(false, false, false, 12u, 12u, false, false, zero_acc, 0.1f)) {
+    fail_msg("pgeo_idle_skip", "unchanged steady-count .pgeo must not refresh");
+  }
+  if (!should_reconcile_crowd_snapshot(false, 0u, 0u, 99u, 500u, zero_acc, kDt144)) {
+    fail_msg("crowd_immediate_cold_cache", "!cache_valid must reconcile immediately");
+  }
+  if (!should_reconcile_crowd_snapshot(true, 99u, 500u, 100u, 501u, zero_acc, kDt144)) {
+    fail_msg("crowd_immediate_count_change", "spectator count change must reconcile immediately");
+  }
+  if (should_reconcile_crowd_snapshot(true, 99u, 500u, 99u, 500u, zero_acc, 0.1f)) {
+    fail_msg("crowd_idle_skip", "identical crowd hash must not reconcile");
+  }
+
+  // 3. NEGATIVE CONTROLS: frozen interval reproduces animation/walker freeze; 0 interval reproduces 144 Hz thrash.
+  float nc_freeze_pgeo = 0.0f;
+  float nc_freeze_crowd = 0.0f;
+  int frozen_pgeo = 0;
+  int frozen_crowd = 0;
+  int thrash_pgeo = 0;
+  int thrash_crowd = 0;
+  float nc_thrash_pgeo = 0.0f;
+  float nc_thrash_crowd = 0.0f;
+  for (int f = 0; f < 144; ++f) {
+    if (should_refresh_runtime_pgeos(false, false, false, 12u, 12u, true, false, nc_freeze_pgeo, kDt144, 1e9f)) {
+      ++frozen_pgeo;
+    }
+    if (should_reconcile_crowd_snapshot(true, 1u, 4000u, uint64_t(f + 2), 4000u, nc_freeze_crowd, kDt144, 1e9f)) {
+      ++frozen_crowd;
+    }
+    if (should_refresh_runtime_pgeos(false, false, false, 12u, 12u, true, false, nc_thrash_pgeo, kDt144, 0.0f)) {
+      ++thrash_pgeo;
+    }
+    if (should_reconcile_crowd_snapshot(true, 1u, 4000u, uint64_t(f + 2), 4000u, nc_thrash_crowd, kDt144, 0.0f)) {
+      ++thrash_crowd;
+    }
+  }
+  if (frozen_pgeo != 0 || frozen_crowd != 0) {
+    fail_msg("neg_control_animation_freeze", "frozen interval did not reproduce 0 refreshes");
+  }
+  if (thrash_pgeo != 144 || thrash_crowd != 144) {
+    fail_msg("neg_control_144hz_thrash", "zero interval did not reproduce 144/144 unthrottled refreshes");
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -454,6 +541,7 @@ int main() {
   test_retail_500_cap_and_temporal_motion();
   test_camera_flash_authority_and_frustum();
   test_world_life_reload_and_lazy_route_filter_contract();
+  test_pgeo_and_crowd_60hz_cadence_and_negative_controls();
   if (g_fails > 0) {
     std::fprintf(stderr, "crowd_ownership_tests FAILED (%d failures)\n", g_fails);
     return 1;

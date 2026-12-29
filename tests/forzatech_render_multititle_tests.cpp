@@ -122,7 +122,7 @@ bool write_store_zip(const std::filesystem::path& path,
 }
 
 void test_abi_v24_and_title_profiles() {
-  static_assert(SHIFT_FORZATECH_RENDER_ABI_VERSION == 29u, "Render ABI must be v29");
+  static_assert(SHIFT_FORZATECH_RENDER_ABI_VERSION == 30u, "Render ABI must be v30");
   static_assert(SHIFT_UI4_STREAM_ABI_VERSION == 1u, "UI4 fixed-function command stream ABI must be v1");
   static_assert(sizeof(ShiftWorldMarkerState) >= 32u, "ShiftWorldMarkerState must carry double pos[3] + metadata");
   static_assert(sizeof(ShiftUi4FixedFuncCommandStream) >= 32u,

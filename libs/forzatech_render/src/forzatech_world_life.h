@@ -139,6 +139,9 @@ class ForzaTechWorldLife {
   GuestCrowdCacheKey crowd_cache_;
   uint64_t last_skid_rev_ = 0u;
   uint64_t last_runtime_pgeo_sig_ = 0u;
+  uint32_t last_runtime_pgeo_count_ = 0u;
+  float pgeo_anim_accum_s_ = 0.0f;
+  float crowd_reconcile_accum_s_ = 0.0f;
   float pgeo_pulse_accum_s_ = 0.0f;
   float anim_accum_s_ = 0.0f;
   float mesh_accum_s_ = 0.0f;

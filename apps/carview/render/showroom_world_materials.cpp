@@ -1,4 +1,5 @@
 #include "render/headlight_shadow_gpu.h"
+#include "render/player_motion_pass.h"
 #include "render/world_cubemap_upload.h"
 #include "render/world_material_ssbo.h"
 #include "showroom.h"
@@ -26,10 +27,12 @@ bool Showroom::init_world_materials_gpu(std::string& error) {
   }
   sync_world_materials_ssbo();
   if (!HeadlightShadowGpu::init(*this, error)) return false;
+  PlayerMotionPass::register_showroom(*this);
   return true;
 }
 
 void Showroom::destroy_world_materials_gpu() {
+  PlayerMotionPass::unregister_showroom(*this);
   HeadlightShadowGpu::destroy(*this);
   {
     std::lock_guard<std::mutex> lock(g_world_mat_gen_mutex);

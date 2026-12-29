@@ -109,6 +109,7 @@ class ShiftFixedFuncUiExecutor {
   void set_vfs(const shift::vfs::VirtualFileSystem* vfs);
   void set_asset_codecs(Ui4AssetCodecs codecs);
   void set_queue_lock_hooks(Ui4QueueLockHooks hooks) { queue_hooks_ = hooks; }
+  void set_pipeline_cache(VkPipelineCache cache);
   void set_custom_callbacks(Ui4FfCustomCallbacks cbs) { custom_cbs_ = std::move(cbs); }
   Ui4VFontGpuCache& vfont_cache() { return vfont_cache_; }
   const Ui4FfExecStats& last_stats() const { return stats_; }

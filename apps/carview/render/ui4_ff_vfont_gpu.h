@@ -101,7 +101,7 @@ class Ui4VFontGpuCache {
   Ui4VFontGpuCache& operator=(const Ui4VFontGpuCache&) = delete;
 
   void set_vfs(const shift::vfs::VirtualFileSystem* vfs);
-  void set_codecs(Ui4AssetCodecs codecs) { codecs_ = std::move(codecs); }
+  void set_codecs(Ui4AssetCodecs codecs) { codecs_ = std::move(codecs), ++font_gen_; }
 
   // Parses retail FontMap.xml (<mapping fontname="..." target="..."/>) for 1-letter / style-key font resolution.
   void load_fontmap_xml(std::string_view xml);
@@ -121,6 +121,7 @@ class Ui4VFontGpuCache {
   void clear_cjk_atlas_dirty() { cjk_atlas_dirty_ = false; }
 
   uint32_t unresolved_font_count() const { return unresolved_fonts_; }
+  uint64_t font_generation() const { return font_gen_; }
   void clear();
 
  private:
@@ -152,6 +153,7 @@ class Ui4VFontGpuCache {
   uint32_t cjk_row_h_ = 0u;
   bool cjk_atlas_dirty_ = false;
   uint32_t unresolved_fonts_ = 0u;
+  uint64_t font_gen_ = 1u;
 };
 
 }  // namespace carview

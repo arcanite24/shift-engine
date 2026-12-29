@@ -992,8 +992,8 @@ void Showroom::set_pgeo_instances(const std::vector<world::AnimatedPgeoInstance>
     const int v = int(x * 127.0f + (x >= 0.0f ? 0.5f : -0.5f));
     return int8_t(v < -127 ? -127 : (v > 127 ? 127 : v));
   };
-  constexpr float kPi = 3.14159265f;
   pgeo_active_draws_.reserve(instances.size());
+  const showroom_skinned_pgeo::BatchScope skin_batch(this);
   const auto pgeo_root = !options_.game_root.empty() ? options_.game_root : resolve_world_game_root(nullptr);
   int new_pgeo_uploads = 0;
   for (const auto& inst : instances) {
@@ -1034,7 +1034,7 @@ void Showroom::set_pgeo_instances(const std::vector<world::AnimatedPgeoInstance>
         max_r2 = std::max(max_r2, px * px + py * py + pz * pz);
         const float v_h = std::clamp((sv.pos[1] - b_min_y) / b_h, 0.0f, 1.0f);
         const float v_ang = std::atan2(pz, px);
-        const int band = int(std::floor((v_ang + kPi) / (2.0f * kPi) * 12.0f)) + int(v_h * 4.0f);
+        const int band = int(std::floor((v_ang + 3.14159265f) / 6.28318530f * 12.0f)) + int(v_h * 4.0f);
         std::array<uint8_t, 4> rgba{220, 220, 220, 255};
         if (pgeo_tex_set != VK_NULL_HANDLE || expect_tex) {
           rgba = {255, 255, 255, 255};

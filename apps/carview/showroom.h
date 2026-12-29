@@ -1184,8 +1184,7 @@ class Showroom {
     ms.world_origin[1] = world_origin_[1];
     ms.has_player_car = draw_car_ && have_bounds_;
     if (ms.has_player_car) {
-      // Pad car OBB tightly around wheels/mirrors with a single +3.5 cm tire-contact lift
-      // so the road surface underneath stays outside the player-car OBB without clipping bumpers.
+      // Fallback player OBB bounds (only used when pixel-exact PlayerMotionPass is unavailable).
       const float lift_bot = (bounds_max_[1] - bounds_min_[1] > 0.2f) ? 0.035f : 0.0f;
       ms.player_bmin[0] = bounds_min_[0] - 0.06f;
       ms.player_bmin[1] = bounds_min_[1] + lift_bot;
@@ -1814,6 +1813,7 @@ class Showroom {
   friend class RtScene;
   friend class RtPipeline;
   friend struct HeadlightShadowGpu;
+  friend struct PlayerMotionPass;
 };
 namespace detail {
 void register_virtual_mirror(const Renderer* r, VkImageView view);

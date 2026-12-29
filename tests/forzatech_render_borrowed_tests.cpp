@@ -1,12 +1,15 @@
 // Standalone borrowed-VkDevice smoke test for shift_forzatech_render shared library.
 #include <volk.h>
 
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "shift/forzatech_render_api.h"
@@ -294,6 +297,144 @@ ShiftBorrowedVulkanDesc make_borrowed_desc(HostVulkan& host) {
   return desc;
 }
 
+int check_player_motion_readback(VkDevice dev, VkDeviceMemory mv_mem, uint32_t w, uint32_t h) {
+  void* mv_map = nullptr;
+  vkMapMemory(dev, mv_mem, 0, VK_WHOLE_SIZE, 0, &mv_map);
+  const auto* h16 = static_cast<const uint16_t*>(mv_map);
+  uint32_t neg_a = 0u, pos_a = 0u;
+  for (uint32_t i = 0; i < w * h; ++i) {
+    const uint16_t a_bits = h16[i * 4u + 3u];
+    if ((a_bits & 0x8000u) != 0u && (a_bits & 0x7FFFu) != 0u)
+      ++neg_a;
+    else if ((a_bits & 0x7FFFu) != 0u)
+      ++pos_a;
+  }
+  const uint16_t center_a = h16[((h / 2u) * w + (w / 2u)) * 4u + 3u];
+  const uint16_t under_a = h16[((h - 12u) * w + (w / 2u)) * 4u + 3u];
+  const bool center_is_player = (center_a & 0x8000u) != 0u && (center_a & 0x7FFFu) != 0u;
+  const bool under_is_world = (under_a & 0x8000u) == 0u && (under_a & 0x7FFFu) != 0u;
+  vkUnmapMemory(dev, mv_mem);
+  std::printf("player-motion GPU test: neg_a(player)=%u pos_a(world)=%u center_player=%d under_world=%d\n", neg_a,
+              pos_a, int(center_is_player), int(under_is_world));
+  if (neg_a < 10000u || !center_is_player || !under_is_world) {
+    std::fprintf(stderr, "FAIL: PlayerMotionPass neg_a=%u center_player=%d under_world=%d\n", neg_a,
+                 int(center_is_player), int(under_is_world));
+    return 16;
+  }
+  return 0;
+}
+
+int verify_player_motion_pass_gpu(HostVulkan& host, uint32_t w, uint32_t h, VkFormat fmt) {
+  const std::filesystem::path fh1_root =
+      std::getenv("SHIFT_TEST_FH1_GAME_ROOT")
+          ? std::filesystem::path(std::getenv("SHIFT_TEST_FH1_GAME_ROOT"))
+          : std::filesystem::path("C:/Users/neri/code/horizon1-recomp/.local/game/base");
+  if (!std::filesystem::exists(fh1_root / "media" / "cars" / "MAZ_MX5SL_10.zip")) return 0;
+
+  char err[512]{};
+  ShiftBorrowedVulkanDesc pm_desc = make_borrowed_desc(host);
+  pm_desc.msaa = 4;
+  pm_desc.quality_preset = SHIFT_RENDER_QUALITY_ULTRA;
+  ShiftRenderContext* pm_ctx = nullptr;
+  if (shift_render_create(&pm_desc, &pm_ctx, err, sizeof(err)) != 0 || !pm_ctx) return 11;
+  ShiftContentMountDesc mount{};
+  const std::string root_s = fh1_root.string();
+  mount.game_root = root_s.c_str();
+  mount.game_id = "fh1";
+  TargetObjects pm_tgt{};
+  if (shift_render_mount_content(pm_ctx, &mount, err, sizeof(err)) != 0 ||
+      shift_render_prewarm_ex(pm_ctx, w, h, uint32_t(fmt), 1, err, sizeof(err)) != 0 ||
+      !pm_tgt.create(host, w, h, fmt)) {
+    pm_tgt.destroy(host.device);
+    shift_render_destroy(pm_ctx);
+    return 12;
+  }
+
+  VkBuffer mv_rb = VK_NULL_HANDLE;
+  VkDeviceMemory mv_mem = VK_NULL_HANDLE;
+  VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+  bci.size = VkDeviceSize(w) * h * 8u;
+  bci.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+  vkCreateBuffer(host.device, &bci, nullptr, &mv_rb);
+  VkMemoryRequirements bmr{};
+  vkGetBufferMemoryRequirements(host.device, mv_rb, &bmr);
+  VkMemoryAllocateInfo bmai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+  bmai.allocationSize = bmr.size;
+  bmai.memoryTypeIndex = find_mem_type(host.physical, bmr.memoryTypeBits,
+                                       VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+  vkAllocateMemory(host.device, &bmai, nullptr, &mv_mem);
+  vkBindBufferMemory(host.device, mv_rb, mv_mem, 0);
+
+  ShiftCarState pm_car{};
+  pm_car.stable_id = 42;
+  std::snprintf(pm_car.media_name, sizeof(pm_car.media_name), "MAZ_MX5SL_10");
+  pm_car.orientation_quat[3] = 1.0f;
+  pm_car.paint_rgb[0] = 0.85f, pm_car.paint_rgb[1] = 0.12f, pm_car.paint_rgb[2] = 0.12f;
+  pm_car.is_player = 1, pm_car.fade_alpha = 1.0f, pm_car.speed_mps = 35.0f;
+  shift_render_prewarm_car(pm_ctx, 0, "MAZ_MX5SL_10", 42);
+
+  ShiftRenderFrameOutput pm_out{};
+  uint64_t ready_frames = 0;
+  for (uint64_t f = 0; f < 120 && ready_frames < 3; ++f) {
+    if (shift_render_has_car_asset(pm_ctx, 42) == 0 && f > 0)
+      std::this_thread::sleep_for(std::chrono::milliseconds(15));
+    if (shift_render_has_car_asset(pm_ctx, 42) != 0) ++ready_frames;
+    vkResetCommandBuffer(pm_tgt.cmd, 0);
+    vkResetFences(host.device, 1, &pm_tgt.fence);
+    VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    vkBeginCommandBuffer(pm_tgt.cmd, &bi);
+
+    pm_car.position[2] = double(f) * 0.6;
+    ShiftFrameDesc fr{};
+    fr.frame_seq = f + 1;
+    double eye[3] = {0.0, 1.4, pm_car.position[2] - 4.2};
+    double tgt_pt[3] = {0.0, 0.7, pm_car.position[2]};
+    build_test_vp(eye, tgt_pt, double(w) / double(h), fr.view_proj_d);
+    std::memcpy(fr.eye_d, eye, sizeof(eye));
+    fr.near_plane = 0.25f, fr.far_plane = 4000.0f;
+    fr.proj00 = float(1.0 / (std::tan(30.0 * 3.14159265 / 180.0) * (double(w) / double(h))));
+    fr.proj11 = -float(1.0 / std::tan(30.0 * 3.14159265 / 180.0));
+    fr.time_of_day_sec = 45000.0f, fr.real_time_sec = float(f) * 0.016f, fr.dt_sec = 0.016f;
+    fr.car_count = 1, fr.cars = &pm_car;
+
+    ShiftRenderTargetDesc rt{};
+    rt.cmd = pm_tgt.cmd;
+    rt.color_image = reinterpret_cast<ShiftVkObject>(pm_tgt.color_img);
+    rt.color_view = reinterpret_cast<ShiftVkObject>(pm_tgt.color_view);
+    rt.color_format = uint32_t(fmt), rt.color_final_layout = uint32_t(VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    rt.width = w, rt.height = h;
+    if (shift_render_record_frame(pm_ctx, &fr, &rt, &pm_out, err, sizeof(err)) != 0) return 14;
+    if (ready_frames == 3 && pm_out.motion_image != 0u) {
+      auto mv_img = reinterpret_cast<VkImage>(pm_out.motion_image);
+      VkImageMemoryBarrier2 b1{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+      b1.srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+      b1.srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT | VK_ACCESS_2_MEMORY_READ_BIT;
+      b1.dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT, b1.dstAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT;
+      b1.oldLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, b1.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+      b1.srcQueueFamilyIndex = b1.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+      b1.image = mv_img, b1.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+      VkDependencyInfo d1{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+      d1.imageMemoryBarrierCount = 1, d1.pImageMemoryBarriers = &b1;
+      vkCmdPipelineBarrier2(pm_tgt.cmd, &d1);
+      VkBufferImageCopy cp{0, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {w, h, 1}};
+      vkCmdCopyImageToBuffer(pm_tgt.cmd, mv_img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, mv_rb, 1, &cp);
+    }
+    vkEndCommandBuffer(pm_tgt.cmd);
+    VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+    si.commandBufferCount = 1, si.pCommandBuffers = &pm_tgt.cmd;
+    vkQueueSubmit(host.queue0, 1, &si, pm_tgt.fence);
+    vkWaitForFences(host.device, 1, &pm_tgt.fence, VK_TRUE, UINT64_MAX);
+  }
+  const int rc = check_player_motion_readback(host.device, mv_mem, w, h);
+  vkDestroyBuffer(host.device, mv_rb, nullptr);
+  vkFreeMemory(host.device, mv_mem, nullptr);
+  pm_tgt.destroy(host.device);
+  shift_render_destroy(pm_ctx);
+  if (vkQueueWaitIdle(host.queue0) != VK_SUCCESS) return 15;
+  return rc;
+}
+
 }  // namespace
 
 int main() {
@@ -398,6 +539,8 @@ int main() {
   shift_render_destroy(ctx);
   if (vkQueueWaitIdle(host.queue0) != VK_SUCCESS) return 9;
   tgt.destroy(host.device);
+  const int pm_rc = verify_player_motion_pass_gpu(host, kW, kH, kFmt);
   host.destroy();
+  if (pm_rc != 0) return pm_rc;
   return (non_zero > (kW * kH) / 4u && out.depth_image != 0u && out.output_is_pre_gamma_sqrt == 1u) ? 0 : 10;
 }

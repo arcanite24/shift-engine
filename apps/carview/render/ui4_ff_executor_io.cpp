@@ -1,5 +1,6 @@
 // GPU buffer/texture upload, VFS .xds texture resolution, depth-stencil management,
 // and 1280x720 RGBA8 oracle readback/dump for ShiftFixedFuncUiExecutor (Wave P2-1).
+#include "render/ui4_ff_exec_cache.h"
 #include "render/ui4_ff_executor.h"
 
 #if defined(_MSC_VER)
@@ -505,21 +506,25 @@ VkImageView ShiftFixedFuncUiExecutor::resolve_texture_view(const ShiftUi4Texture
     return white_tex_.view;
   }
 
-  // Kind 1: .xds texture resolved via VFS (loose overrides first, then mounted retail UI texture .zip archives).
+  // Kind 1: .xds texture resolved via VFS (zero-alloc raw path cache before normalization).
   const std::string_view raw_path =
       !inline_path.empty() ? inline_path : (ref.vfs_path ? std::string_view(ref.vfs_path) : std::string_view{});
-  const std::string norm = normalize_ui_xds_path(raw_path);
-  if (norm.empty()) {
-    ++stats_.unresolved_textures;
-    return white_tex_.view;
+  ui4_ff_exec_cache::RawXdsHit raw_hit{};
+  if (ui4_ff_exec_cache::find_raw_xds(this, raw_path, raw_hit)) {
+    if (raw_hit.missing || !raw_hit.view) return ++stats_.unresolved_textures, white_tex_.view;
+    if (out_is_pwl_srgb) *out_is_pwl_srgb = (ref.is_srgb != 0u) || (pass_gamma2 && raw_hit.is_srgb);
+    return raw_hit.view;
   }
+  const std::string norm = normalize_ui_xds_path(raw_path);
+  if (norm.empty()) return ++stats_.unresolved_textures, white_tex_.view;
   if (auto it = vfs_textures_.find(norm); it != vfs_textures_.end() && it->second.view) {
+    ui4_ff_exec_cache::store_raw_xds(this, raw_path, it->second.view, it->second.is_srgb, false);
     if (out_is_pwl_srgb) *out_is_pwl_srgb = (ref.is_srgb != 0u) || (pass_gamma2 && it->second.is_srgb);
     return it->second.view;
   }
   if (missing_vfs_textures_.count(norm) != 0u || !vfs_) {
-    ++stats_.unresolved_textures;
-    return white_tex_.view;
+    if (vfs_) ui4_ff_exec_cache::store_raw_xds(this, raw_path, VK_NULL_HANDLE, false, true);
+    return ++stats_.unresolved_textures, white_tex_.view;
   }
 
   const std::array<std::string, 4> probes = {
@@ -573,6 +578,7 @@ VkImageView ShiftFixedFuncUiExecutor::resolve_texture_view(const ShiftUi4Texture
   if (out_is_pwl_srgb) *out_is_pwl_srgb = (ref.is_srgb != 0u) || (pass_gamma2 && xds_srgb);
   const VkImageView view = tex.view;
   vfs_textures_.emplace(norm, tex);
+  ui4_ff_exec_cache::store_raw_xds(this, raw_path, view, xds_srgb, false);
   return view;
 }
 

@@ -1,3 +1,4 @@
+#include "render/player_motion_pass.h"
 #include "renderer_internal.h"
 
 #include <algorithm>
@@ -307,12 +308,9 @@ void Renderer::record_motion_vectors(VkCommandBuffer cmd) {
   // cam_vp_ and prev_cam_vp_ are unjittered view-projection matrices, while depth_tex was
   // rasterized with current-frame UV jitter (curr_jitter_x, curr_jitter_y). Both Pass 0
   // and dynamic OBB passes unjitter depth coordinates and output exact unjittered velocity.
-  const float curr_jitter_x = cam_jitter_uv_x_;
-  const float curr_jitter_y = cam_jitter_uv_y_;
+  const float curr_jitter_x = cam_jitter_uv_x_, curr_jitter_y = cam_jitter_uv_y_;
   const float safe_near = std::max(cam_near_, 0.05f);
-  if (!prev_cam_vp_valid_) {
-    prev_motion_scene_valid_ = false;
-  }
+  if (!prev_cam_vp_valid_) prev_motion_scene_valid_ = false;
 
   float curr_inv[16];
   const bool have_curr_inv = cam_vp_set_ && motion_math::mat4_inv(cam_vp_, curr_inv);
@@ -371,10 +369,11 @@ void Renderer::record_motion_vectors(VkCommandBuffer cmd) {
   vkCmdPushConstants(cmd, motion_layout_, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
   vkCmdDraw(cmd, 3, 1, 0, 0);
 
-  // Pass 1..K: Exact per-object dynamic vehicle OBB passes (player car + up to 8 nearest AI/traffic cars).
-  // Rendered inside the same dynamic rendering pass with tight per-vehicle screen-space scissors.
-  const bool can_dynamic = have_prev && !scene_cut && std::fabs(cam_proj00_) > 1e-4f && std::fabs(cam_proj11_) > 1e-4f &&
-                           (motion_scene_.has_player_car || motion_scene_.dynamic_car_count > 0);
+  // Pass 1..K: Dynamic vehicle OBB passes (AI/traffic cars; player car uses pixel-exact geometry when active).
+  const bool exact_player = PlayerMotionPass::active_for(this);
+  const bool can_dynamic = have_prev && !scene_cut && std::fabs(cam_proj00_) > 1e-4f &&
+                           std::fabs(cam_proj11_) > 1e-4f &&
+                           ((motion_scene_.has_player_car && !exact_player) || motion_scene_.dynamic_car_count > 0);
   if (can_dynamic) {
     float view_mat[16];
     motion_math::extract_view_from_vp(cam_vp_, cam_proj00_, cam_proj11_, view_mat);
@@ -435,29 +434,25 @@ void Renderer::record_motion_vectors(VkCommandBuffer cmd) {
       return true;
     };
 
-    if (motion_scene_.has_player_car) {
-      const float hx = 0.5f * (motion_scene_.player_bmax[0] - motion_scene_.player_bmin[0]);
-      const float hy = 0.5f * (motion_scene_.player_bmax[1] - motion_scene_.player_bmin[1]);
-      const float hz = 0.5f * (motion_scene_.player_bmax[2] - motion_scene_.player_bmin[2]);
-      if (hx > 0.1f && hy > 0.1f && hz > 0.1f) {
-        float id_m[16];
-        motion_math::mat4_identity(id_m);
-        VkRect2D psc{};
-        if (compute_scissor(id_m, motion_scene_.player_bmin, motion_scene_.player_bmax, psc)) {
-          DynJob& j = jobs[job_count++];
-          j.is_player = true;
-          std::memcpy(j.curr_model, id_m, sizeof(id_m));
-          std::memcpy(j.prev_model, id_m, sizeof(id_m));
-          for (int k = 0; k < 3; ++k) {
-            j.bmin[k] = motion_scene_.player_bmin[k];
-            j.bmax[k] = motion_scene_.player_bmax[k];
-          }
-          const float cx = 0.5f * (j.bmin[0] + j.bmax[0]);
-          const float cy = 0.5f * (j.bmin[1] + j.bmax[1]);
-          const float cz = 0.5f * (j.bmin[2] + j.bmax[2]);
-          j.depth_m = -(view_mat[2] * cx + view_mat[6] * cy + view_mat[10] * cz + view_mat[14]);
-          j.scissor = psc;
-        }
+    if (motion_scene_.has_player_car && !exact_player) {
+      const float hx = 0.5f * (motion_scene_.player_bmax[0] - motion_scene_.player_bmin[0]),
+                  hy = 0.5f * (motion_scene_.player_bmax[1] - motion_scene_.player_bmin[1]),
+                  hz = 0.5f * (motion_scene_.player_bmax[2] - motion_scene_.player_bmin[2]);
+      float id_m[16];
+      motion_math::mat4_identity(id_m);
+      VkRect2D psc{};
+      if (hx > 0.1f && hy > 0.1f && hz > 0.1f &&
+          compute_scissor(id_m, motion_scene_.player_bmin, motion_scene_.player_bmax, psc)) {
+        DynJob& j = jobs[job_count++];
+        j.is_player = true;
+        std::memcpy(j.curr_model, id_m, sizeof(id_m));
+        std::memcpy(j.prev_model, id_m, sizeof(id_m));
+        std::memcpy(j.bmin, motion_scene_.player_bmin, sizeof(j.bmin));
+        std::memcpy(j.bmax, motion_scene_.player_bmax, sizeof(j.bmax));
+        const float cx = 0.5f * (j.bmin[0] + j.bmax[0]), cy = 0.5f * (j.bmin[1] + j.bmax[1]),
+                    cz = 0.5f * (j.bmin[2] + j.bmax[2]);
+        j.depth_m = -(view_mat[2] * cx + view_mat[6] * cy + view_mat[10] * cz + view_mat[14]);
+        j.scissor = psc;
       }
     }
 
@@ -523,15 +518,12 @@ void Renderer::record_motion_vectors(VkCommandBuffer cmd) {
         j.is_player = false;
         std::memcpy(j.curr_model, cc.model, sizeof(j.curr_model));
         std::memcpy(j.prev_model, prev_motion_scene_.dynamic_cars[best_pi].model, sizeof(j.prev_model));
-        for (int k = 0; k < 3; ++k) {
-          j.bmin[k] = cc.bmin[k];
-          j.bmax[k] = cc.bmax[k];
-        }
+        std::memcpy(j.bmin, cc.bmin, sizeof(j.bmin));
+        std::memcpy(j.bmax, cc.bmax, sizeof(j.bmax));
         float mv[16];
         motion_math::mat4_mul(view_mat, cc.model, mv);
-        const float cx = 0.5f * (j.bmin[0] + j.bmax[0]);
-        const float cy = 0.5f * (j.bmin[1] + j.bmax[1]);
-        const float cz = 0.5f * (j.bmin[2] + j.bmax[2]);
+        const float cx = 0.5f * (j.bmin[0] + j.bmax[0]), cy = 0.5f * (j.bmin[1] + j.bmax[1]),
+                    cz = 0.5f * (j.bmin[2] + j.bmax[2]);
         j.depth_m = -(mv[2] * cx + mv[6] * cy + mv[10] * cz + mv[14]);
         j.scissor = csc;
       }
@@ -575,15 +567,20 @@ void Renderer::record_motion_vectors(VkCommandBuffer cmd) {
     if (job_count > 0) vkCmdSetScissor(cmd, 0, 1, &sc);
   }
   vkCmdEndRendering(cmd);
+  if (have_prev && !scene_cut && motion_scene_.has_player_car && exact_player) {
+    float rp[16];
+    motion_math::mat4_mul(prev_cam_vp_, curr_inv, rp);
+    const auto p = make_player_motion_params(device_, pipeline_cache_, depth_format_, motion_vec_.image,
+                                             motion_vec_.view, depth_resolved_view(), rw, rh, slot_, rp, curr_jitter_x,
+                                             curr_jitter_y, safe_near, options_.reverse_z, need_reactive);
+    PlayerMotionPass::record(this, cmd, p);
+  }
   image_barrier(cmd, motion_vec_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, color_stage, color_write, read_stage, read_acc);
   if (cam_vp_set_) {
     std::memcpy(prev_cam_vp_, cam_vp_, sizeof(cam_vp_));
-    prev_jitter_uv_x_ = cam_jitter_uv_x_;
-    prev_jitter_uv_y_ = cam_jitter_uv_y_;
-    prev_cam_vp_valid_ = true;
-    prev_motion_scene_ = motion_scene_;
-    prev_motion_scene_valid_ = true;
+    prev_jitter_uv_x_ = cam_jitter_uv_x_, prev_jitter_uv_y_ = cam_jitter_uv_y_;
+    prev_cam_vp_valid_ = prev_motion_scene_valid_ = true, prev_motion_scene_ = motion_scene_;
   }
   mark(cmd, "motion");
 }
