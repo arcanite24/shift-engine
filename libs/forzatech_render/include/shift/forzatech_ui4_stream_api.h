@@ -13,7 +13,7 @@ extern "C" {
 typedef struct ShiftUi4TextureRef {
   uint64_t stable_id;  // Guest CTexture* / RTT key (0 = unbound/fallback).
   uint8_t
-      kind;  // 0=none, 1=xds_vfs, 2=rtt_presentation, 3=rtt_livery, 4=rtt_thumbnail, 5=movie_yuv, 6=map_rt, 7=raw_rgba
+      kind;  // 0=none, 1=xds_vfs, 2=rtt_presentation, 3=rtt_livery, 4=rtt_thumbnail, 5=movie_yuv, 6=map_rt, 7=raw_rgba, 8=rtt_digital_gauge
   uint8_t is_srgb;  // 1 = hardware sRGB fetch.
   uint16_t width;
   uint16_t height;

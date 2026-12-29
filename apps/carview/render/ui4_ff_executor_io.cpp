@@ -470,8 +470,8 @@ VkImageView ShiftFixedFuncUiExecutor::resolve_texture_view(const ShiftUi4Texture
   if (out_is_pwl_srgb) *out_is_pwl_srgb = false;
   if (ref.kind == 0u) return white_tex_.view;
 
-  // Kind 2..6: offscreen RTT target, registered external handle, or active/persistent custom renderer view.
-  if (ref.kind >= 2u && ref.kind <= 6u) {
+  // Kind 2..6 and 8 (digital gauge): offscreen RTT target, registered external handle, or custom renderer view.
+  if ((ref.kind >= 2u && ref.kind <= 6u) || ref.kind == 8u) {
     auto rtt_fn = [this](uint64_t id) { return find_rtt_target(id); };
     if (VkImageView v = resolve_custom_view_ref(ref, pass_gamma2, external_textures_, active_custom_views_,
                                                 persistent_custom_views_, dynamic_textures_, rtt_fn, out_is_pwl_srgb)) {
