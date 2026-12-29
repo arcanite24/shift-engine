@@ -110,8 +110,9 @@ class WorldTextureCollector {
       seen.emplace(key, reqs.size());
       reqs.push_back({key, id, hint, srgb, use_header_gamma});
     };
-    const bool fm3_header_gamma = (backend_.kind() == world::WorldKind::kCircuit &&
-                                   shift::core::lower_ascii(backend_.manifest().game_id) == "fm3");
+    const std::string gid_lo = shift::core::lower_ascii(backend_.manifest().game_id);
+    const bool fm3_header_gamma =
+        (backend_.kind() == world::WorldKind::kCircuit && (gid_lo == "fm3" || gid_lo == "fm4"));
     for (size_t idx : order) {
       const auto& b = batches[idx];
       const bool is_water = (b.material_flags & world::kMatWater) != 0u;
@@ -215,8 +216,8 @@ class WorldTextureCollector {
   }
 
   bool use_fm3_header_gamma() const {
-    return backend_.kind() == world::WorldKind::kCircuit &&
-           shift::core::lower_ascii(backend_.manifest().game_id) == "fm3";
+    const std::string gid_lo = shift::core::lower_ascii(backend_.manifest().game_id);
+    return backend_.kind() == world::WorldKind::kCircuit && (gid_lo == "fm3" || gid_lo == "fm4");
   }
 
   uint32_t loaded_count() const { return loaded_; }

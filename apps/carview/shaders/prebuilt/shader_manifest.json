@@ -21,8 +21,8 @@
     "point_list_allowed": false
   },
   "summary": {
-    "total_shader_files": 74,
-    "entry_shaders": 70,
+    "total_shader_files": 75,
+    "entry_shaders": 71,
     "shared_headers": 4,
     "wgsl_shaders": 45,
     "max_push_constant_bytes_observed": 128,
@@ -31,9 +31,9 @@
     "bindless_shaders": 6,
     "ray_query_shaders": 7,
     "bda_shaders": 0,
-    "vulkan_1_3_ready": 70,
-    "metal_3_ready": 70,
-    "dx12_sm_6_6_ready": 70
+    "vulkan_1_3_ready": 71,
+    "metal_3_ready": 71,
+    "dx12_sm_6_6_ready": 71
   },
   "headers": [
     {
@@ -267,6 +267,44 @@
       "notes": [
         "SPIRV-Cross emits flip_vert_y=true for Metal/DX12 clip-space Y parity"
       ]
+    },
+    {
+      "name": "car_motion.frag",
+      "source": "apps/carview/shaders/car_motion.frag",
+      "prebuilt_spv": "apps/carview/shaders/prebuilt/car_motion.frag.spv",
+      "stage": "fragment",
+      "entry_point": "main",
+      "spirv_version": "1.6",
+      "spirv_bytes": 2688,
+      "local_size": null,
+      "push_constant_bytes": 0,
+      "spec_constants": [],
+      "bindings": [
+        {
+          "set": 1,
+          "binding": 0,
+          "type": "uniform_buffer",
+          "count": 1,
+          "name": "set1_b0"
+        }
+      ],
+      "vertex_inputs": [],
+      "capabilities": [
+        "Shader"
+      ],
+      "uses_point_size": false,
+      "uses_point_coord": false,
+      "uses_instance_index": false,
+      "uses_frag_coord": true,
+      "uses_bda": false,
+      "uses_ray_query": false,
+      "uses_bindless": false,
+      "readiness": {
+        "vulkan_1_3": true,
+        "metal_3_msl_3_1": true,
+        "dx12_hlsl_sm_6_6": true
+      },
+      "notes": []
     },
     {
       "name": "contact_shadow.frag",
@@ -810,7 +848,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 3012,
+      "spirv_bytes": 3272,
       "local_size": null,
       "push_constant_bytes": 16,
       "spec_constants": [],
@@ -849,7 +887,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 12312,
+      "spirv_bytes": 12144,
       "local_size": null,
       "push_constant_bytes": 80,
       "spec_constants": [],
@@ -1098,7 +1136,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 106096,
+      "spirv_bytes": 108440,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -2288,7 +2326,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 288284,
+      "spirv_bytes": 292680,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -2572,7 +2610,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 247276,
+      "spirv_bytes": 251672,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -3279,7 +3317,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 9096,
+      "spirv_bytes": 9120,
       "local_size": null,
       "push_constant_bytes": 48,
       "spec_constants": [],
@@ -4241,7 +4279,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 346484,
+      "spirv_bytes": 361184,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -4640,7 +4678,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 351488,
+      "spirv_bytes": 366376,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -4932,7 +4970,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 190356,
+      "spirv_bytes": 198200,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -5111,7 +5149,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 188008,
+      "spirv_bytes": 195664,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [

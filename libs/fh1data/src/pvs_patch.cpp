@@ -120,12 +120,19 @@ bool apply_pvs_patch(PvsObjectTable& table, const PvsPatch& patch, std::string* 
     return false;
   }
 
-  // 1. Merge added/patched texture records at their target indices.
+  // 1. Merge added/patched texture records at their target indices (namespaced to patch_bin/).
   for (size_t i = 0; i < patch.added_textures.size(); ++i) {
     const uint32_t target =
         (i < patch.added_texture_indices.size()) ? patch.added_texture_indices[i] : uint32_t(table.textures.size());
     if (target >= table.textures.size()) table.textures.resize(size_t(target) + 1u);
-    table.textures[target] = patch.added_textures[i];
+    PvsTexture rec = patch.added_textures[i];
+    if (rec.id != 0u && (rec.id & 0xC0000000u) == 0u) rec.id |= kPvsPatchTexIdBit;
+    table.textures[target] = rec;
+  }
+  for (const auto& [old_idx, new_idx] : patch.texture_remaps) {
+    if (old_idx < table.textures.size() && new_idx < table.textures.size()) {
+      table.textures[old_idx] = table.textures[new_idx];
+    }
   }
   table.record_count = static_cast<uint32_t>(table.textures.size());
 

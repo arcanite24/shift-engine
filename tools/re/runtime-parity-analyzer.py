@@ -524,7 +524,39 @@ def analyze_layer2_draws(
         matched_draws = 0
         unmatched_draws = 0
 
-        reg_samples: dict[str, list[list[float]]] = defaultdict(list)
+        reg_samples_world: dict[str, list[list[float]]] = defaultdict(list)
+        reg_samples_main_vp: dict[str, list[list[float]]] = defaultdict(list)
+        reg_samples_all: dict[str, list[list[float]]] = defaultdict(list)
+
+        car_or_nonworld_prefixes = (
+            "shaders_",
+            "cockpit_",
+            "brake_",
+            "detail_glass",
+            "rim_",
+            "head_light",
+            "emblem",
+            "plastic",
+            "grille",
+            "matte_",
+            "brushed_",
+            "chrome",
+            "lights_",
+            "engine_",
+            "dropshadow",
+            "apendages",
+            "sleeves",
+            "stitching",
+            "whitefelt",
+            "lrg_logo",
+        )
+
+        def _is_main_world_family(label: str) -> bool:
+            lo = label.lower()
+            if "::realtimecubemap" in lo or "::tracklightmap" in lo or "::shadow" in lo:
+                return False
+            stem = lo.split("::", 1)[0].rsplit("/", 1)[-1].rsplit("\\", 1)[-1]
+            return not stem.startswith(car_or_nonworld_prefixes)
 
         lighting_regs = lighting_regs_for_game(game)
         for d in draws:
@@ -532,6 +564,7 @@ def analyze_layer2_draws(
             blend_counts[blend] += 1
             ps_code = d.get("ps_code")
             matches = fx_multi.get(ps_code, []) if (fx_multi is not None and ps_code) else []
+            fam = ""
             if matches:
                 matched_draws += 1
                 fam = _census_family_label(matches)
@@ -552,12 +585,23 @@ def analyze_layer2_draws(
                 sdir = [float(ps_c[250 * 4 + k]) for k in range(3)]
                 slen = math.sqrt(sum(v * v for v in sdir))
                 if 0.90 <= slen <= 1.10 and int(d.get("count", 0)) >= 30:
+                    vp = d.get("viewport") or ()
+                    is_main_vp = True
+                    if len(vp) >= 4:
+                        is_main_vp = (abs(float(vp[0])) * 2.0 >= 640.0) and (abs(float(vp[2])) * 2.0 >= 360.0)
+                    is_world_draw = is_main_vp and (
+                        fx_multi is None or (bool(matches) and _is_main_world_family(fam))
+                    )
                     for name, reg_idx in lighting_regs.items():
                         src = vs_c if (name in ("fog_params", "fog_consts2") and len(vs_c) >= (reg_idx + 1) * 4) else ps_c
                         if len(src) >= (reg_idx + 1) * 4:
                             val = [float(src[reg_idx * 4 + k]) for k in range(4)]
                             if all(math.isfinite(x) for x in val):
-                                reg_samples[name].append(val)
+                                reg_samples_all[name].append(val)
+                                if is_main_vp:
+                                    reg_samples_main_vp[name].append(val)
+                                if is_world_draw:
+                                    reg_samples_world[name].append(val)
 
         if fx_multi is not None and unmatched_draws > 0:
             issues.append({
@@ -570,10 +614,23 @@ def analyze_layer2_draws(
                 ),
             })
 
-        for name, samples in reg_samples.items():
-            if samples:
-                arr = np.array(samples, dtype=np.float64)
-                xenos_world_regs[name] = [round(float(x), 5) for x in np.median(arr, axis=0)]
+        reg_samples = reg_samples_world if reg_samples_world.get("sun_dir") else (
+            reg_samples_main_vp if reg_samples_main_vp.get("sun_dir") else reg_samples_all
+        )
+        for name in lighting_regs:
+            samples = (
+                reg_samples_world.get(name)
+                or reg_samples_main_vp.get(name)
+                or reg_samples_all.get(name)
+            )
+            if not samples:
+                continue
+            if name == "fog_color":
+                nz = [v for v in samples if max(abs(v[0]), abs(v[1]), abs(v[2])) > 1e-6]
+                if nz:
+                    samples = nz
+            arr = np.array(samples, dtype=np.float64)
+            xenos_world_regs[name] = [round(float(x), 5) for x in np.median(arr, axis=0)]
 
         top_families = []
         for fam, cnt in family_counts.most_common(25):

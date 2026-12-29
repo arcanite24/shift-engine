@@ -12,6 +12,10 @@
 
 namespace fh1 {
 
+// Namespace bit separating TU `.pvspatch` / `patch_bin.zip` texture IDs from base `bin.zip` IDs
+// (TU4 `patch_bin.zip` reuses low hex IDs such as 0x000001DB for distinct textures).
+constexpr uint32_t kPvsPatchTexIdBit = 0x40000000u;
+
 struct PvsPatchModelEntry {
   std::vector<uint32_t> textures;
   std::vector<uint32_t> effects;

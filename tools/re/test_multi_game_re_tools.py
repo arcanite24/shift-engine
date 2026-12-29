@@ -695,6 +695,133 @@ class StructuralDrawAndNegativeControlTests(unittest.TestCase):
             self.assertFalse(l3["passed"])
             self.assertTrue(any("c12" in i["message"] for i in l3["issues"]))
 
+    def test_runtime_parity_analyzer_fm4_layer3_c242_main_world_filter(self):
+        """Layer 3 c242 fog_color aggregation must filter to main-camera world draws only,
+        excluding mirror/cubemap/shadow viewports, car shaders, and zero-fog post draws."""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = Path(tmp)
+            fx_dir = tmp_p / "shaders"
+            fx_dir.mkdir()
+            vs_code = b"\x00\x01\x02\x03" * 6
+            ps_world = b"\xAA\xBB\xCC\xDD" * 6
+            ps_car = b"\x55\x66\x77\x88" * 6
+            _build_synthetic_multi_tech_fxobj(
+                fx_dir / "ROAD_BLND_2.fxobj",
+                [
+                    _build_shader_container(vs_code, is_vs=True),
+                    _build_shader_container(ps_world, is_vs=False, samplers=[(0, "Blend_BSampler")]),
+                ],
+                [("Default", [("Rendering", 0, 1)])],
+            )
+            _build_synthetic_multi_tech_fxobj(
+                fx_dir / "shaders_v16.fxobj",
+                [
+                    _build_shader_container(vs_code, is_vs=True),
+                    _build_shader_container(ps_car, is_vs=False, samplers=[(0, "DiffuseSampler")]),
+                ],
+                [("Default", [("Rendering", 0, 1)])],
+            )
+            fx_multi = verify_draws.build_multi_fxobj_index(game="fm4", search_dirs=[fx_dir])
+
+            guest, native = parity_analyzer._make_clean_synthetic_pair(game="fm4")
+            guest["auth_lighting"]["fog_color_c242"] = [0.991, 0.992, 0.994, 10.0]
+            native["lighting_and_post"]["fog_color"] = [0.991, 0.992, 0.994, 10.0]
+
+            # Build multi-pass synthetic FH1FRM01 frame:
+            # 3 mirror draws (384x128, stale c242=0.51), 3 car draws (1280x720, stale c242=0.14),
+            # 3 post zero draws (1280x720, c242=0), and 2 main-camera world draws (1280x720, c242=0.991).
+            lp = native["lighting_and_post"]
+            fm4_regs = parity_analyzer.lighting_regs_for_game("fm4")
+
+            def _pack_c(fog_rgb: tuple[float, float, float]) -> list[int]:
+                c = [0.0] * (256 * 4)
+                for rname, ridx in fm4_regs.items():
+                    if rname in ("fog_params", "fog_consts2") or rname not in lp:
+                        continue
+                    v = list(lp[rname])
+                    while len(v) < 4:
+                        v.append(0.0)
+                    c[ridx * 4 : ridx * 4 + 4] = [float(x) for x in v[:4]]
+                c[242 * 4 : 242 * 4 + 4] = [fog_rgb[0], fog_rgb[1], fog_rgb[2], 1.0]
+                return list(struct.unpack(f"<{len(c)}I", struct.pack(f"<{len(c)}f", *c)))
+
+            def _type0(reg: int, words: list[int]) -> list[int]:
+                return [((len(words) - 1) << 16) | reg] + words
+
+            def _load_ps(code: bytes) -> list[int]:
+                # PM4 Type-3 IM_LOAD_IMMEDIATE (op=0x2B): type=1 (PS), size_dwords, big-endian shader words
+                w = list(struct.unpack(f">{len(code) // 4}I", code))
+                body = [1, len(w)] + w
+                return [(3 << 30) | ((len(body) - 1) << 16) | (0x2B << 8)] + body
+
+            draw_pkt = [(3 << 30) | (0 << 16) | (0x36 << 8), 4 | (2 << 6) | (60 << 16)]
+            regs = [0] * 0x5000
+            for k, w in enumerate(struct.unpack("<4I", struct.pack("<4f", 640.0, 640.0, -360.0, 360.0))):
+                regs[pixel_inspect.REG_PA_CL_VPORT_XSCALE + k] = w
+            regs[pixel_inspect.REG_RB_BLENDCONTROL0] = 0x00000001
+            regs[pixel_inspect.REG_PA_SU_SC_MODE_CNTL] = 0x00000002
+            ps_c_base = pixel_inspect.ALU_BASE + 0x400
+            for idx, val in enumerate(_pack_c((0.51, 0.55, 0.65))):
+                regs[ps_c_base + idx] = val
+
+            packets: list[int] = []
+            # 3 mirror draws (384x128 -> xscale=192, yscale=-64)
+            mirror_vp = list(struct.unpack("<4I", struct.pack("<4f", 192.0, 192.0, -64.0, 64.0)))
+            packets += _type0(pixel_inspect.REG_PA_CL_VPORT_XSCALE, mirror_vp)
+            for _ in range(3):
+                packets += draw_pkt
+            # Switch to main viewport 1280x720 + car shader with stale cubemap c242=(0.14, 0.32, 0.52)
+            main_vp = list(struct.unpack("<4I", struct.pack("<4f", 640.0, 640.0, -360.0, 360.0)))
+            packets += _type0(pixel_inspect.REG_PA_CL_VPORT_XSCALE, main_vp)
+            packets += _load_ps(ps_car)
+            packets += _type0(ps_c_base + 242 * 4, list(struct.unpack("<4I", struct.pack("<4f", 0.14, 0.32, 0.52, 1.0))))
+            for _ in range(3):
+                packets += draw_pkt
+            # 3 world draws with zero c242 (glass/post)
+            packets += _load_ps(ps_world)
+            packets += _type0(ps_c_base + 242 * 4, list(struct.unpack("<4I", struct.pack("<4f", 0.0, 0.0, 0.0, 0.0))))
+            for _ in range(3):
+                packets += draw_pkt
+            # 2 main-camera world draws with true directional fog c242=(0.991, 0.992, 0.994)
+            packets += _type0(ps_c_base + 242 * 4, list(struct.unpack("<4I", struct.pack("<4f", 0.991, 0.992, 0.994, 1.0))))
+            for _ in range(2):
+                packets += draw_pkt
+
+            vs_words = struct.unpack(f">{len(vs_code) // 4}I", vs_code)
+            ps_words = struct.unpack(f">{len(ps_world) // 4}I", ps_world)
+            dump = tmp_p / "xenos.fh1frame"
+            out = bytearray(b"FH1FRM01")
+            out.extend(struct.pack("<Q", 1))
+            out.extend(struct.pack("<I", len(regs)))
+            out.extend(struct.pack(f"<{len(regs)}I", *regs))
+            out.extend(struct.pack("<I", 2))
+            out.extend(struct.pack("<II", 0, len(vs_words)))
+            out.extend(struct.pack(f"<{len(vs_words)}I", *vs_words))
+            out.extend(struct.pack("<II", 1, len(ps_words)))
+            out.extend(struct.pack(f"<{len(ps_words)}I", *ps_words))
+            out.extend(struct.pack("<I", len(packets)))
+            out.extend(struct.pack(f">{len(packets)}I", *packets))
+            out.extend(struct.pack("<I", 0))
+            dump.write_bytes(bytes(out))
+
+            l2, xenos_regs = parity_analyzer.analyze_layer2_draws(
+                native, dump, fx_multi=fx_multi, game="fm4"
+            )
+            self.assertTrue(l2["passed"], l2["issues"])
+            self.assertIn("fog_color", xenos_regs)
+            self.assertAlmostEqual(xenos_regs["fog_color"][0], 0.991, places=3)
+            self.assertAlmostEqual(xenos_regs["fog_color"][1], 0.992, places=3)
+            self.assertAlmostEqual(xenos_regs["fog_color"][2], 0.994, places=3)
+            l3_ok = parity_analyzer.analyze_layer3_constants(guest, native, xenos_regs=xenos_regs, game="fm4")
+            self.assertTrue(l3_ok["passed"], l3_ok["issues"])
+
+            # Negative control: drift native fog_color -> Layer 3 MUST fail loudly on c242!
+            bad_native = json.loads(json.dumps(native))
+            bad_native["lighting_and_post"]["fog_color"] = [0.51, 0.55, 0.65, 10.0]
+            l3_bad = parity_analyzer.analyze_layer3_constants(guest, bad_native, xenos_regs=xenos_regs, game="fm4")
+            self.assertFalse(l3_bad["passed"])
+            self.assertTrue(any("fog_color" in i["message"] for i in l3_bad["issues"]))
+
 
 if __name__ == "__main__":
     unittest.main()

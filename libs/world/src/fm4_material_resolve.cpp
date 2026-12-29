@@ -1,6 +1,8 @@
 // FM4 `.fxobj`-driven world material resolver (verified against 421 unpacked FM4 `.fxobj` CTABs).
 #include "fm4_material_resolve.h"
 
+#include <cmath>
+
 #include "fm3_material_resolve.h"
 
 namespace world {
@@ -16,6 +18,22 @@ bool has_tok(std::string_view s, std::string_view needle) {
 
 bool ends_with(std::string_view s, std::string_view sfx) {
   return s.size() >= sfx.size() && s.compare(s.size() - sfx.size(), sfx.size(), sfx) == 0;
+}
+
+bool fm4_finite_pos(float v, float lo = 0.01f, float hi = 256.0f) {
+  return std::isfinite(v) && v >= lo && v <= hi;
+}
+
+void copy_fm4_consts(const std::vector<std::array<float, 4>>& pc, MeshMaterial& mm) {
+  auto ok4 = [](const std::array<float, 4>& a) {
+    return std::isfinite(a[0]) && std::isfinite(a[1]) && std::isfinite(a[2]) && std::isfinite(a[3]);
+  };
+  if (pc.size() > 0u && ok4(pc[0])) mm.mat_consts.c0 = pc[0];
+  if (pc.size() > 1u && ok4(pc[1])) mm.mat_consts.c1 = pc[1];
+  if (pc.size() > 2u && ok4(pc[2])) mm.mat_consts.c2 = pc[2];
+  if (pc.size() > 3u && ok4(pc[3])) mm.mat_consts.c3 = pc[3];
+  if (pc.size() > 4u && ok4(pc[4])) mm.mat_consts.c4 = pc[4];
+  if (pc.size() > 5u && ok4(pc[5])) mm.mat_consts.c5 = pc[5];
 }
 
 void bind_if_valid(uint32_t& dst, uint32_t tok) {
@@ -81,7 +99,23 @@ bool bind_fm4_water_ctab(std::string_view eff, const std::array<uint32_t, 8>& s,
 }
 
 // Binds FM4 road / road-edge / road-line shaders verified against retail .fxobj CTABs.
-bool bind_fm4_road_ctab(std::string_view eff, const std::array<uint32_t, 8>& s, MeshMaterial& mm) {
+bool bind_fm4_road_ctab(std::string_view eff, const std::array<uint32_t, 8>& s,
+                        const std::vector<std::array<float, 4>>& pc, MeshMaterial& mm) {
+  if (eff == "ROAD_VCLR_1") {
+    // Retail FM4 ROAD_VCLR_1.fxobj: s0=Road(world.xz*c1.x), s7=v3lighting; Road*COLOR0.rgb + c0.rgb.
+    bind_if_valid(mm.albedo, s[0]);
+    mm.layers = Layers::kOne;
+    mm.layer_b = kNoTexture;
+    mm.is_road = kRoadSurface;
+    mm.anim_flag = 7u;
+    mm.mat_consts.c0 = {0.0f, 0.0f, 0.0f, 0.0f};
+    mm.mat_consts.c1 = {1.0f, 1.0f, 1.0f, 1.0f};
+    copy_fm4_consts(pc, mm);
+    const float sc = (pc.size() > 1u && fm4_finite_pos(pc[1][0], 0.005f, 64.0f)) ? (pc[1][0] / 1.25f) : (1.0f / 1.25f);
+    mm.tiling = {sc, sc, 1.0f, 1.0f};
+    mm.mat_consts.shader_flags_hi |= kWmfHiFm4RoadVclr1;
+    return true;
+  }
   if (eff == "ROAD_BLND_2" || eff == "ROAD_BLND_TRILIN_2" || eff == "ROAD_4CLR_BLND_2" || eff == "SHLDR_BLND_2" ||
       eff == "ROAD_BLND_NORM_ANI3_4" || eff == "ROAD_BLND_REFL_NORM_4" || eff == "ROAD_BLND_REFL_NORM_ANI3_VCLR_4" ||
       eff == "ROAD_BLND_REFL_NORM_NOCUBE_4" || eff == "HS_RDBLND_REFLNORM_ANISO_VALPHA_4") {
@@ -108,13 +142,26 @@ bool bind_fm4_road_ctab(std::string_view eff, const std::array<uint32_t, 8>& s, 
     mm.layers = Layers::kSplat;
     return true;
   }
-  if (eff == "ROAD_BLND_DIFF_LOCALSPEC_3" || eff == "ROAD_BLND_DIFF_SPEC_TRILIN_3" ||
+  if (eff == "ROAD_BLND_DIFF_SPEC_3" || eff == "ROAD_BLND_DIFF_LOCALSPEC_3" || eff == "ROAD_BLND_DIFF_SPEC_TRILIN_3" ||
       eff == "ROAD_BLND_DIFF_SPEC_UNLIT_3") {
-    // Retail CTAB: s0=Road, s1=BumpBlend, s2=Skids, s7=v3lighting.
+    // Retail FM4 CTAB: s0=Road(world.xz*c2.x), s1=BumpBlend(c2.y/.z), s2=Skids, s7=v3lighting;
+    // c0.rgb=skid_tint, c1.rgb=road_add, c2=(road_sc, bb_vy, bb_gz). Remap to kWmfFm3RoadDiffSpec3 layout.
     bind_if_valid(mm.albedo, s[0]);
     bind_if_valid(mm.splat, s[1]);
     bind_if_valid(mm.spec_map, s[2]);
-    mm.is_road |= (kRoadModulate | kRoadNoise);
+    mm.layers = Layers::kOne;
+    mm.layer_b = kNoTexture;
+    mm.is_road = kRoadSurface | kRoadModulate | kRoadNoise;
+    mm.anim_flag = 7u;
+    mm.mat_consts.shader_flags |= (kWmfFm3RoadModulate | kWmfFm3RoadDiffSpec3);
+    const float r_sc = (pc.size() > 2u && fm4_finite_pos(pc[2][0], 0.005f, 128.0f)) ? pc[2][0] : 1.0f;
+    const float bb_y = (pc.size() > 2u && fm4_finite_pos(pc[2][1], 0.005f, 128.0f)) ? pc[2][1] : 1.0f;
+    const float bb_z = (pc.size() > 2u && fm4_finite_pos(pc[2][2], 0.005f, 128.0f)) ? pc[2][2] : 1.0f;
+    mm.tiling = {r_sc / 1.25f, r_sc / 1.25f, 1.0f, 1.0f};
+    mm.mat_consts.c0 = {r_sc, bb_y, bb_z, bb_z};
+    mm.mat_consts.c1 = (pc.size() > 1u) ? pc[1] : std::array<float, 4>{0.0f, 0.0f, 0.0f, 1.0f};
+    mm.mat_consts.c2 = (!pc.empty()) ? pc[0] : std::array<float, 4>{1.0f, 1.0f, 1.0f, 1.0f};
+    mm.mat_consts.c4 = {0.0f, 0.0f, 0.0f, 0.0f};
     return true;
   }
   if (eff == "ROAD_DIFF_SPEC_OVLY_2" || eff == "ROAD_DIFF_SPEC_OVLY_DETAILSCALE_2") {
@@ -125,14 +172,34 @@ bool bind_fm4_road_ctab(std::string_view eff, const std::array<uint32_t, 8>& s, 
   return false;
 }
 
-bool bind_fm4_rdedg_rdline_ctab(std::string_view eff, const std::array<uint32_t, 8>& s, MeshMaterial& mm) {
+bool bind_fm4_rdedg_rdline_ctab(std::string_view eff, const std::array<uint32_t, 8>& s,
+                                const std::vector<std::array<float, 4>>& pc, MeshMaterial& mm) {
   if (eff == "RDEDG_BLND_DIFF_LOCALSPEC_BUMP_4" || eff == "RDEDG_BLND_DIFF_SPEC_BUMP_4" ||
       eff == "RDEDG_BLND_DIFF_SPEC_BUMP_5") {
-    // Retail CTAB: s0=Shoulder, s1=Road, s2=Skids, s4=BumpBlend, s7=v3lighting.
-    bind_if_valid(mm.albedo, s[0]);
-    bind_if_valid(mm.layer_b, s[1]);
+    // Retail FM4 CTAB: s0=Shoulder(TC0*c0.xy), s1=Road(world.xz*c0.z), s2=Skids(TC2), s4=BumpBlend(TC1*c3.z, xz*c0.w).
+    // Remap onto kWmfHiFm3RdedgBump4 (albedo=Road, layer_b=Shoulder, spec_map=Skids, splat=BumpBlend).
+    bind_if_valid(mm.albedo, s[1]);
+    bind_if_valid(mm.layer_b, s[0]);
     bind_if_valid(mm.spec_map, s[2]);
     bind_if_valid(mm.splat, s[4]);
+    mm.blend = Blend::kOpaque;
+    mm.is_road = kRoadSurface;
+    mm.anim_flag = 0u;
+    const float sx = (!pc.empty() && fm4_finite_pos(pc[0][0])) ? pc[0][0] : 1.0f;
+    const float sy = (!pc.empty() && fm4_finite_pos(pc[0][1])) ? pc[0][1] : 1.0f;
+    const float r_sc = (!pc.empty() && fm4_finite_pos(pc[0][2], 0.005f, 128.0f)) ? pc[0][2] : 1.0f;
+    const float bb_z = (!pc.empty() && fm4_finite_pos(pc[0][3], 0.005f, 128.0f)) ? pc[0][3] : 1.0f;
+    const float bb_y = (pc.size() > 3u && fm4_finite_pos(pc[3][2], 0.005f, 128.0f)) ? pc[3][2] : 1.0f;
+    mm.tiling = {1.0f, 1.0f, sx, sy};
+    mm.mat_consts.c0 = {r_sc, sx, sy, 1.0f};
+    mm.mat_consts.c1 = (pc.size() > 2u) ? pc[2] : std::array<float, 4>{0.0f, 0.0f, 0.0f, 1.0f};
+    mm.mat_consts.c2 = (pc.size() > 1u) ? pc[1] : std::array<float, 4>{1.0f, 1.0f, 1.0f, 1.0f};
+    mm.mat_consts.c3 = {1.0f, bb_y, bb_z, 1.0f};
+    mm.mat_consts.c4 = {1.0f, 1.0f, 0.0f, 0.0f};
+    if (mm.albedo != kNoTexture && mm.layer_b != kNoTexture && mm.splat != kNoTexture) {
+      mm.layers = Layers::kSplat;
+      mm.mat_consts.shader_flags_hi |= kWmfHiFm3RdedgBump4;
+    }
     return true;
   }
   if (eff == "RDEDG_BLND_DIFF_OPAC_3") {
@@ -212,7 +279,8 @@ bool bind_fm4_rdedg_rdline_ctab(std::string_view eff, const std::array<uint32_t,
 }
 
 // Binds FM4 shoulder & terrain multi-layer blend shaders verified against retail .fxobj CTABs.
-bool bind_fm4_shldr_terr_ctab(std::string_view eff, const std::array<uint32_t, 8>& s, MeshMaterial& mm) {
+bool bind_fm4_shldr_terr_ctab(std::string_view eff, const std::array<uint32_t, 8>& s,
+                              const std::vector<std::array<float, 4>>& pc, MeshMaterial& mm) {
   if (eff == "SHLDR_4CLR_BLND_MASK_2" || eff == "SHLDR_4CLR_BLND_MASK_HDR_2") {
     bind_if_valid(mm.albedo, s[0]);
     bind_if_valid(mm.spec_map, s[1]);
@@ -222,19 +290,66 @@ bool bind_fm4_shldr_terr_ctab(std::string_view eff, const std::array<uint32_t, 8
   }
   if (eff == "SHLDR_BLND_SPEC_2" || eff == "SHLDR_BLND_SPEC_2_VCOLOR" || eff == "SHLDR_BLND_SKIDSPEC_2" ||
       eff == "SHLDR_BLND_UV2_SPEC_2") {
-    // Retail CTAB: s0=Blend_B, s1=Blend_A.
+    // Retail FM4 SHLDR_BLND_SPEC_2.fxobj: multiplicative Blend_A(TC0*c1.xy) * Blend_B(TC2*c0.xy) * c0.z.
     bind_if_valid(mm.albedo, s[1]);
     bind_if_valid(mm.layer_b, s[0]);
     mm.layers = Layers::kVertexBlend;
+    mm.mat_consts.c0 = {1.0f, 1.0f, 1.0f, 1.0f};
+    mm.mat_consts.c1 = {1.0f, 1.0f, 1.0f, 1.0f};
+    copy_fm4_consts(pc, mm);
+    const float ax = (pc.size() > 1u && fm4_finite_pos(pc[1][0])) ? pc[1][0] : 1.0f;
+    const float ay = (pc.size() > 1u && fm4_finite_pos(pc[1][1])) ? pc[1][1] : 1.0f;
+    const float bx = (!pc.empty() && fm4_finite_pos(pc[0][0])) ? pc[0][0] : 1.0f;
+    const float by = (!pc.empty() && fm4_finite_pos(pc[0][1])) ? pc[0][1] : 1.0f;
+    mm.tiling = {ax, ay, bx, by};
+    mm.mat_consts.shader_flags_hi |= (kWmfHiFm4ShldrMul2 | kWmfHiSumoLayerBUv1);
     return true;
   }
   if (eff == "SHLDR_BLND_3" || eff == "SHLDR_BLND_SPEC_3" || eff == "SHLDR_BLND_UV2_SPEC_3" || eff == "TERR_BLND_3" ||
       eff == "TERR_BLND_SPEC_3" || eff == "TERR_2_BLND_SPEC_3" || eff == "TERR_2_BLND_SPEC_VCLR_3" ||
       eff == "TERR_BLNDUV2_SPEC_3" || eff == "TERR_BLND_SPEC_LIT_3") {
-    // Retail CTAB: s0=Blend_A, s1=Blend_B, s5=Blend_Value, s7=Light_Map.
+    // Retail FM4 CTAB: s0=Blend_A, s1=Blend_B, s5=Blend_Value(.y green channel), s7=Light_Map.
     bind_if_valid(mm.albedo, s[0]);
     bind_if_valid(mm.layer_b, s[1]);
     bind_if_valid(mm.splat, s[5]);
+    mm.mat_consts.shader_flags |= kWmfSplatGreen;
+    if (mm.layer_b != kNoTexture && mm.splat != kNoTexture) mm.layers = Layers::kSplat;
+    if (starts_with(eff, "SHLDR_")) {
+      mm.mat_consts.c0 = {1.0f, 1.0f, 1.0f, 1.0f};
+      mm.mat_consts.c1 = {1.0f, 1.0f, 1.0f, 1.0f};
+      mm.mat_consts.c2 = {1.0f, 1.0f, 1.0f, 1.0f};
+      mm.mat_consts.c3 = {1.0f, 1.0f, 1.0f, 1.0f};
+      copy_fm4_consts(pc, mm);
+      const float ax = (pc.size() > 1u && fm4_finite_pos(pc[1][0])) ? pc[1][0] : 1.0f;
+      const float ay = (pc.size() > 1u && fm4_finite_pos(pc[1][1])) ? pc[1][1] : 1.0f;
+      const float bx = (pc.size() > 3u && fm4_finite_pos(pc[3][0])) ? pc[3][0] : 1.0f;
+      const float by = (pc.size() > 3u && fm4_finite_pos(pc[3][1])) ? pc[3][1] : 1.0f;
+      mm.tiling = {ax, ay, bx, by};
+      mm.mat_consts.shader_flags_hi |= kWmfHiFm4TerrVclrMul;
+    } else if (eff != "TERR_2_BLND_SPEC_VCLR_3") {
+      mm.mat_consts.c1[2] = 1.0f;
+      mm.mat_consts.c2 = {1.0f, 1.0f, 1.0f, 1.0f};
+      mm.mat_consts.shader_flags_hi |= kWmfHiFm4TerrVclrMul;
+    }
+    return true;
+  }
+  if (eff == "SHLDR_BLND_SPEC_6") {
+    // Retail FM4 SHLDR_BLND_spec_6.fx: s0=Blend_A(c1.xy), s1=Blend_B(c2.xy), s2=Skid_Map, s6=Blend_Value(.y).
+    bind_if_valid(mm.albedo, s[0]);
+    bind_if_valid(mm.layer_b, s[1]);
+    bind_if_valid(mm.spec_map, s[2]);
+    bind_if_valid(mm.splat, s[6]);
+    mm.mat_consts.c0 = {1.0f, 1.0f, 1.0f, 1.0f};
+    mm.mat_consts.c1 = {1.0f, 1.0f, 1.0f, 1.0f};
+    mm.mat_consts.c2 = {1.0f, 1.0f, 1.0f, 1.0f};
+    copy_fm4_consts(pc, mm);
+    const float ax = (pc.size() > 1u && fm4_finite_pos(pc[1][0])) ? pc[1][0] : 1.0f;
+    const float ay = (pc.size() > 1u && fm4_finite_pos(pc[1][1])) ? pc[1][1] : 1.0f;
+    const float bx = (pc.size() > 2u && fm4_finite_pos(pc[2][0])) ? pc[2][0] : 1.0f;
+    const float by = (pc.size() > 2u && fm4_finite_pos(pc[2][1])) ? pc[2][1] : 1.0f;
+    mm.tiling = {ax, ay, bx, by};
+    mm.mat_consts.shader_flags |= kWmfSplatGreen;
+    mm.mat_consts.shader_flags_hi |= kWmfHiFm4ShldrSpec6;
     if (mm.layer_b != kNoTexture && mm.splat != kNoTexture) mm.layers = Layers::kSplat;
     return true;
   }
@@ -259,7 +374,8 @@ bool bind_fm4_shldr_terr_ctab(std::string_view eff, const std::array<uint32_t, 8
   return false;
 }
 
-bool bind_fm4_shldr_detail_ctab(std::string_view eff, const std::array<uint32_t, 8>& s, MeshMaterial& mm) {
+bool bind_fm4_shldr_detail_ctab(std::string_view eff, const std::array<uint32_t, 8>& s,
+                                const std::vector<std::array<float, 4>>& pc, MeshMaterial& mm) {
   if (eff == "SHLDR_BLND_SPEC_5" || eff == "SHLDR_BLND_SPEC_NOROTATE_5" || eff == "SHLDR_BLND_SPEC_NOROTATE_UV2_5" ||
       eff == "TERR_BLND_SPEC_NOROTATE_5") {
     // Retail CTAB: s0=Diffuse_A, s1=Diffuse_B, s2=Blend_A, s3=Diffuse_C, s4=Blend_B.
@@ -310,6 +426,19 @@ bool bind_fm4_shldr_detail_ctab(std::string_view eff, const std::array<uint32_t,
     bind_if_valid(mm.layer_b, s[1]);
     bind_if_valid(mm.spec_map, s[3]);
     bind_if_valid(mm.splat, s[6]);
+    mm.mat_consts.c0 = {1.0f, 1.0f, 1.0f, 1.0f};
+    mm.mat_consts.c1 = {1.0f, 1.0f, 1.0f, 1.0f};
+    mm.mat_consts.c2 = {1.0f, 1.0f, 1.0f, 1.0f};
+    mm.mat_consts.c3 = {1.0f, 1.0f, 1.0f, 1.0f};
+    copy_fm4_consts(pc, mm);
+    const float ax = (pc.size() > 1u && fm4_finite_pos(pc[1][0])) ? pc[1][0] : 1.0f;
+    const float ay = (pc.size() > 1u && fm4_finite_pos(pc[1][1])) ? pc[1][1] : 1.0f;
+    const float bx = (pc.size() > 3u && fm4_finite_pos(pc[3][0])) ? pc[3][0] : 1.0f;
+    const float by = (pc.size() > 3u && fm4_finite_pos(pc[3][1])) ? pc[3][1] : 1.0f;
+    mm.tiling = {ax, ay, bx, by};
+    mm.mat_consts.c1[2] = 1.0f;
+    mm.mat_consts.shader_flags |= kWmfSplatGreen;
+    mm.mat_consts.shader_flags_hi |= kWmfHiFm4TerrVclrMul;
     mm.layers = Layers::kSplat;
     return true;
   }
@@ -465,7 +594,7 @@ void refine_fm4_material_and_batch(std::string_view norm_eff, std::string_view s
   const uint32_t fam = classify_fm4_effect_family(norm_eff, is_sky_model);
   mm.mat_consts.effect_family_id = fam;
 
-  // Homespace HDRI sky (`HS_SKY_DIFF_HDRI_1` PS[1]/[2]): LogLuv HDRI decode + sky dome pass.
+  // Homespace HDRI sky (`HS_SKY_DIFF_HDRI_1` / `HS_SKY_DIFF_HDRI_SHAD_1` PS[1]): LogLuv HDRI decode + sky dome pass.
   if (fam == static_cast<uint32_t>(WorldEffectFamilyId::kFm4HomespaceHdriSky)) {
     mm.mat_consts.shader_flags_hi |= kWmfHiFm4HdriLogLuv;
     if (file_slot_tokens[0] != kNoTexture) mm.albedo = file_slot_tokens[0];
@@ -473,6 +602,9 @@ void refine_fm4_material_and_batch(std::string_view norm_eff, std::string_view s
     mm.normal_map = kNoTexture;
     mm.spec_map = kNoTexture;
     mm.blend = Blend::kOpaque;
+    mm.anim_flag = 5u;
+    mm.tiling = {1.0f, 1.0f, 1.0f, -1.0f};
+    batch.tint_rgba = {1.0f, 1.0f, 1.0f, 1.0f};
     batch.material_flags |= kMatSky;
     return;
   }
@@ -486,14 +618,39 @@ void refine_fm4_material_and_batch(std::string_view norm_eff, std::string_view s
   const std::string_view eff = starts_with(norm_eff, "UI_") ? norm_eff.substr(3) : norm_eff;
 
   // Ensure s7 Light_Map / v3lighting is bound whenever present on non-_NOLM/_VLIT FM4 effects.
-  if (!has_tok(eff, "_NOLM") && !has_tok(eff, "_VLIT") && mm.light_map == kNoTexture &&
-      file_slot_tokens[7] != kNoTexture) {
+  const bool is_vlit_or_nolm = has_tok(eff, "_NOLM") || has_tok(eff, "_VLIT");
+  if (is_vlit_or_nolm) {
+    mm.light_map = kNoTexture;
+    if (starts_with(eff, "DIFF_") || starts_with(eff, "BARR_") || starts_with(eff, "CHAIN_") ||
+        starts_with(eff, "SIGN_")) {
+      mm.anim_flag = 8u;
+    }
+  } else if (mm.light_map == kNoTexture && file_slot_tokens[7] != kNoTexture) {
     mm.light_map = file_slot_tokens[7];
   }
 
-  if (!bind_fm4_water_ctab(eff, file_slot_tokens, mm, batch) && !bind_fm4_road_ctab(eff, file_slot_tokens, mm) &&
-      !bind_fm4_rdedg_rdline_ctab(eff, file_slot_tokens, mm) && !bind_fm4_shldr_terr_ctab(eff, file_slot_tokens, mm) &&
-      !bind_fm4_shldr_detail_ctab(eff, file_slot_tokens, mm)) {
+  // Retail FM4 DIFF_SPEC_TINT_1 / DIFF_SPEC_TINT_VLIT_1 / DIFF_TINT_VLIT_1_2SD: Diffuse(TC0*c1.xy) * c0.rgb * c1.z.
+  if (starts_with(eff, "DIFF_") && has_tok(eff, "_TINT_")) {
+    mm.mat_consts.c0 = {1.0f, 1.0f, 1.0f, 1.0f};
+    mm.mat_consts.c1 = {1.0f, 1.0f, 1.0f, 1.0f};
+    copy_fm4_consts(pixel_constants, mm);
+    if (pixel_constants.size() > 1u && fm4_finite_pos(pixel_constants[1][0]) && fm4_finite_pos(pixel_constants[1][1])) {
+      mm.tiling[0] = pixel_constants[1][0];
+      mm.tiling[1] = pixel_constants[1][1];
+    }
+    mm.mat_consts.shader_flags_hi |= kWmfHiFm4TintC0C1z;
+  } else if ((starts_with(eff, "DIFF_") && !has_tok(eff, "_REFL")) || starts_with(eff, "CHAIN_")) {
+    if (!pixel_constants.empty() && fm4_finite_pos(pixel_constants[0][0]) && fm4_finite_pos(pixel_constants[0][1])) {
+      mm.tiling[0] = pixel_constants[0][0];
+      mm.tiling[1] = pixel_constants[0][1];
+    }
+  }
+
+  if (!bind_fm4_water_ctab(eff, file_slot_tokens, mm, batch) &&
+      !bind_fm4_road_ctab(eff, file_slot_tokens, pixel_constants, mm) &&
+      !bind_fm4_rdedg_rdline_ctab(eff, file_slot_tokens, pixel_constants, mm) &&
+      !bind_fm4_shldr_terr_ctab(eff, file_slot_tokens, pixel_constants, mm) &&
+      !bind_fm4_shldr_detail_ctab(eff, file_slot_tokens, pixel_constants, mm)) {
     bind_fm4_prop_and_hq_ctab(eff, file_slot_tokens, mm);
   }
 }

@@ -1701,6 +1701,22 @@ add_test(NAME fm4_track_corpus_tests COMMAND fm4_track_corpus_tests)
 add_test(NAME fm4_track_corpus_corpus COMMAND fm4_track_corpus_tests --corpus)
 set_tests_properties(fm4_track_corpus_corpus PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 900 LABELS corpus)
 
+add_executable(fm4_w2_shader_parity_tests
+  fm4_w2_shader_parity_tests.cpp
+  ../libs/forzatech_render/src/forzatech_auth_lighting.cpp
+  ../libs/forzatech_render/src/forzatech_auth_lighting_fm4.cpp)
+target_include_directories(fm4_w2_shader_parity_tests PRIVATE
+  ../libs/forzatech_render/include
+  ../libs/forzatech_render/src
+  ../libs/world/src)
+target_link_libraries(fm4_w2_shader_parity_tests PRIVATE shift_world shift_vfs shift_catalog shift_core fh1data)
+if(MSVC)
+  target_compile_options(fm4_w2_shader_parity_tests PRIVATE /W4)
+else()
+  target_compile_options(fm4_w2_shader_parity_tests PRIVATE -Wall -Wextra)
+endif()
+add_test(NAME fm4_w2_shader_parity_tests COMMAND fm4_w2_shader_parity_tests)
+
 add_executable(fm4_car_corpus_tests fm4_car_corpus_tests.cpp)
 target_include_directories(fm4_car_corpus_tests PRIVATE ../libs/forzatech_render/src)
 target_link_libraries(fm4_car_corpus_tests PRIVATE shift_cars shift_world shift_vfs shift_catalog shift_core fh1data)

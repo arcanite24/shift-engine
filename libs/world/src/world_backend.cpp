@@ -955,19 +955,19 @@ void append_rmb_visual_batches(const fh1::RenderModel& rmb, std::span<const uint
           eff_name = clean_effect_name(pvs_table->shaders[eidx]);
         }
       }
-      if (eff_name == "UNDERGROUND" || eff_name == "ERRORSHADER" || eff_name == "LIGHT_POLLUTION") continue;
+      if (eff_name == "UNDERGROUND" || eff_name == "ERRORSHADER" || eff_name == "LIGHT_POLLUTION" ||
+          eff_name == "NONRENDER_0")
+        continue;
       if (!is_showroom && !placement && cross_chunk_lod && is_uberlod_terrain_proxy(obj.name, eff_name) &&
           cross_chunk_lod->is_object_suppressed(lod_fam, lod_lvl, ob_min, ob_max, is_secondary_chunk,
                                                 WorldBackendLodFilter::kDefaultColocateGap, 2u))
         continue;
-
       std::array<uint32_t, 8> slot_tokens{}, file_slot_tokens{}, slot_tex_ids{};
       std::array<std::string, 8> slot_tex_hints{};
       slot_tokens.fill(kNoTexture), file_slot_tokens.fill(kNoTexture);
       std::array<std::array<float, 4>, 8> slot_atlas_uv{};
       slot_atlas_uv.fill({1.0f, 1.0f, 0.0f, 0.0f});
       bool any_slot_bound = false;
-
       auto assign_slot = [&](size_t sl, uint32_t cand_id, std::string cand_hint, bool is_file_backed) {
         if (sl >= 8u) return;
         const uint32_t tok =

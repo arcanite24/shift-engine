@@ -181,22 +181,17 @@ Fm4TrackFogOutput eval_fm4_track_exp2_fog(const world::TodState& tod, float dist
 }
 
 std::array<float, 3> decode_fm4_homespace_logluv_sky(const std::array<float, 4>& logluv_rgba, float sky_scale_x) {
-  // Verified retail HS_SKY_DIFF_HDRI_1 PS[1]/[2] LogLuv HDRI decode:
-  //   L = exp2((tex.z * 255 + tex.w - 127) * 0.5), recover CIE XYZ from tex.xy, XYZ -> linear RGB, * SkyScale.x.
+  // Verified retail HS_SKY_DIFF_HDRI_1 / HS_SKY_DIFF_HDRI_SHAD_1 PS[1] Christer Ericson LogLuv32 decode:
+  //   Yp = exp2((tex.z * 255 + tex.w - 127) * 0.5), Zp = Yp / tex.y, Xp = Zp * tex.x,
+  //   RGB = M^-1 * (Zp, Xp, Yp) * SkyScale.x.
   const float le = logluv_rgba[2] * 255.0f + logluv_rgba[3];
-  const float y_lum = std::exp2((le - 127.0f) * 0.5f);
-  const float u_prime = std::clamp(logluv_rgba[0], 1e-4f, 0.9999f);
-  const float v_prime = std::clamp(logluv_rgba[1], 1e-4f, 0.9999f);
-  const float denom = std::max(6.0f * u_prime - 16.0f * v_prime + 12.0f, 1e-4f);
-  const float cie_x = (9.0f * u_prime) / denom;
-  const float cie_y = std::max((4.0f * v_prime) / denom, 1e-4f);
-  const float X = y_lum * (cie_x / cie_y);
-  const float Y = y_lum;
-  const float Z = y_lum * ((1.0f - cie_x - cie_y) / cie_y);
+  const float yp = std::exp2(std::clamp((le - 127.0f) * 0.5f, -16.0f, 16.0f));
+  const float zp = yp / std::max(logluv_rgba[1], 1e-4f);
+  const float xp = zp * logluv_rgba[0];
   const float scale = std::max(sky_scale_x, 0.0f);
-  const float r = std::max(3.2406f * X - 1.5372f * Y - 0.4986f * Z, 0.0f) * scale;
-  const float g = std::max(-0.9689f * X + 1.8758f * Y + 0.0415f * Z, 0.0f) * scale;
-  const float b = std::max(0.0557f * X - 0.2040f * Y + 1.0570f * Z, 0.0f) * scale;
+  const float r = std::max(0.3007f * zp + 6.0013f * xp - 1.3320f * yp, 0.0f) * scale;
+  const float g = std::max(-1.0880f * zp - 2.7000f * xp + 3.1029f * yp, 0.0f) * scale;
+  const float b = std::max(5.6268f * zp - 1.7995f * xp - 5.7720f * yp, 0.0f) * scale;
   return {r, g, b};
 }
 
@@ -207,16 +202,16 @@ std::array<float, 4> encode_fm4_dynamic_cube_b0(const std::array<float, 3>& line
   if (!b0_dynamic_cube_logluv) {
     return {r, g, b, 1.0f};
   }
-  const float X = 0.4124f * r + 0.3576f * g + 0.1805f * b;
-  const float Y = std::max(0.2126f * r + 0.7152f * g + 0.0722f * b, 1e-6f);
-  const float Z = 0.0193f * r + 0.1192f * g + 0.9505f * b;
-  const float uv_den = std::max(X + 15.0f * Y + 3.0f * Z, 1e-6f);
-  const float u_prime = std::clamp((4.0f * X) / uv_den, 0.0f, 1.0f);
-  const float v_prime = std::clamp((9.0f * Y) / uv_den, 0.0f, 1.0f);
-  const float le = std::clamp(2.0f * std::log2(Y) + 127.0f, 0.0f, 255.996f);
+  // Exact inverse M of retail Christer Ericson M^-1 from HS_SKY_DIFF_HDRI_1 PS[1].
+  const float zp = std::max(0.41824f * r + 0.73177f * g + 0.29686f * b, 1e-6f);
+  const float xp = std::max(0.22088f * r + 0.11379f * g + 0.01020f * b, 0.0f);
+  const float yp = std::max(0.33885f * r + 0.67788f * g + 0.11297f * b, 1e-6f);
+  const float u_enc = std::clamp(xp / zp, 0.0f, 1.0f);
+  const float v_enc = std::clamp(yp / zp, 0.0f, 1.0f);
+  const float le = std::clamp(2.0f * std::log2(yp) + 127.0f, 0.0f, 255.996f);
   const float z_hi = std::floor(le) / 255.0f;
   const float w_lo = le - std::floor(le);
-  return {u_prime, v_prime, std::clamp(z_hi, 0.0f, 1.0f), std::clamp(w_lo, 0.0f, 1.0f)};
+  return {u_enc, v_enc, std::clamp(z_hi, 0.0f, 1.0f), std::clamp(w_lo, 0.0f, 1.0f)};
 }
 
 bool resolve_fm4_discrete_tod_assets(const shift::vfs::VirtualFileSystem& vfs, std::string_view world_name,

@@ -167,13 +167,17 @@ std::vector<std::string> collect_circuit_rmb_members(const shift::vfs::VirtualFi
 
   for (const auto& vp : patch_files) {
     const std::string base = basename_lower(vp);
-    loose_basename_map[base] = vp;
     if (iends_with_ascii(base, ".rmb.bin")) {
+      loose_basename_map[base] = vp;
       if (existing_basenames.insert(base).second) out.push_back(vp);
     } else if (iends_with_ascii(base, ".bix") || iends_with_ascii(base, ".bin")) {
       if (!iends_with_ascii(base, "_b.bix") && !iends_with_ascii(base, ".stx.bin")) {
         uint32_t tex_id = 0u;
-        if (parse_hex_tex_id_from_name(base, tex_id)) zip_tex_map[tex_id] = vp;
+        if (parse_hex_tex_id_from_name(base, tex_id)) {
+          // Keep patch_bin textures under kPvsPatchTexIdBit so they never clobber base bin.zip textures.
+          zip_tex_map[tex_id | fh1::kPvsPatchTexIdBit] = vp;
+          if (zip_tex_map.find(tex_id) == zip_tex_map.end()) zip_tex_map[tex_id] = vp;
+        }
       }
     }
   }

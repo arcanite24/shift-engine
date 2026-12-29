@@ -369,11 +369,95 @@ RmbVertexLayout rmb_generic_family_layout(const std::string& e, uint32_t stride)
   return l;
 }
 
+bool rmb_fm4_vertex_layout(const std::string& e, uint32_t stride, RmbVertexLayout& l) {
+  auto starts = [&](std::string_view p) { return rmb_effect_starts_with(e, p); };
+  const bool has_vlit = e.find("_VLIT") != std::string::npos;
+  const bool has_nolm = e.find("_NOLM") != std::string::npos;
+  if (stride == 32 &&
+      ((starts("BARR_") && has_nolm) || (starts("DIFF_") && has_vlit) || e == "DIFF_SPEC_VERT_NOLM_1")) {
+    // Retail FM4 vfetch: POS@0, NORM@12, TC0@16, COLOR0@20, TANGENT@24 (+BINORMAL@28).
+    l.normal = 12, l.texcoord = {16, -1, -1}, l.colour = 20, l.tangent = 24;
+    return true;
+  }
+  if (stride == 24 && (starts("CHAIN_") && has_nolm)) {
+    // Retail FM4 CHAIN_DIFF_SPEC_OPAC_2_2SD_noLM: POS@0, NORM@12, TC0@16, COLOR0@20.
+    l.normal = 12, l.texcoord = {16, -1, -1}, l.colour = 20;
+    return true;
+  }
+  if (stride == 24 && (e == "ROAD_VCLR_1" || e == "SIGN_DIFF_SPEC_SHAD_VLIT_1")) {
+    // Retail FM4 ROAD_VCLR_1 / SIGN_DIFF_SPEC_SHAD_VLIT_1: POS@0, NORM@12, COLOR0@16, TC2@20.
+    l.normal = 12, l.colour = 16, l.texcoord = {20, -1, 20};
+    return true;
+  }
+  if (stride == 36 &&
+      (e == "DIFF_SPEC_1" || e == "DIFF_SPEC_SHAD_1" || e == "DIFF_SPEC_TINT_1" || e == "DIFF_SPEC_1_HQ" ||
+       e == "DIFF_SPEC_NORM_SHAD_3" || e == "DIFF_1_2SD" || e == "DIFF_OPAC_2" || e == "DIFF_OPAC_2_2SD" ||
+       e == "BARR_SHAD_DIFF_SPEC_1" || e == "SHLDR_BLND_SPEC_3" || e == "SHLDR_BLND_SPEC_VCLR_DUALMIX_4" ||
+       e == "TERR_BLND_SPEC_3" || e == "RDLINE_BLND_SPEC_OPAC_3" || e == "RDLINE_BLND_SPEC_OPAC_3_HQ" ||
+       e == "RDLINE_BLND_DIFF_SPEC_OPAC_3")) {
+    // Retail FM4 vfetch: POS@0, NORM@12, COLOR0@16, TC0@20, TC2@24, TANGENT@28 (+BINORMAL@32).
+    l.normal = 12, l.colour = 16, l.texcoord = {20, -1, 24}, l.tangent = 28;
+    return true;
+  }
+  if (stride == 28 && (e == "DIFF_SPEC_1" || e == "DIFF_SPEC_SHAD_1")) {
+    // Retail FM4 non-tangent 28B variant: POS@0, NORM@12, COLOR0@16, TC0@20, TC2@24.
+    l.normal = 12, l.colour = 16, l.texcoord = {20, -1, 24};
+    return true;
+  }
+  if (stride == 36 && (e == "RDEDG_BLND_DIFF_SPEC_BUMP_4" || e == "RDEDG_BLND_DIFF_LOCALSPEC_BUMP_4")) {
+    // Retail FM4 vfetch: POS@0, NORM@12, TC0(Shoulder)@16, TC2(Skids/LM)@20, TC1(BumpBlend)@24, TANGENT@28.
+    l.normal = 12, l.texcoord = {16, 24, 20}, l.tangent = 28;
+    return true;
+  }
+  if (stride == 36 && e == "SHLDR_4CLR_BLND_MASK_2") {
+    // Retail FM4 vfetch: POS@0, NORM@12, TC1(BlendVal)@16, TC2(LM)@20, TC0(PaintMask)@24, TANGENT@28.
+    l.normal = 12, l.texcoord = {24, 16, 20}, l.tangent = 28;
+    return true;
+  }
+  if (stride == 32 && (e == "ROAD_BLND_2" || e == "ROAD_BLND_TRILIN_2" || e == "SHLDR_BLND_SPEC_2")) {
+    // Retail FM4 vfetch: POS@0, NORM@12, TC2(BlendVal/LM)@16, TC0@20, TANGENT@24 (+BINORMAL@28).
+    l.normal = 12, l.texcoord = {20, 16, 16}, l.tangent = 24;
+    return true;
+  }
+  if (stride == 32 &&
+      (e == "CHAIN_DIFF_SPEC_OPAC_3_2SD" || e == "DIFF_1" || e == "DIFF_CLR_SPEC_2" ||
+       e == "DIFF_CLR_SPEC_OPAC_REFL_4" || e == "DIFF_OPAC_2_2SD_NOCUBE" || e == "DIFF_SPEC_1_2SD" ||
+       e == "DIFF_SPEC_OPAC_2" || e == "DIFF_SPEC_OPAC_NORM_SHAD_3_2SD" || e == "DIFF_SPEC_OPAC_REFL_NORM_4" ||
+       e == "DIFF_SPEC_REFL_NORM_4" || e == "RDLINE_BLND_DIFF_OPAC_2" || e == "RDEDG_BLND_DIFF_SPEC_MIX_4")) {
+    // Retail FM4 vfetch: POS@0, NORM@12, TC0@16, TC2@20, TANGENT@24 (+BINORMAL@28).
+    l.normal = 12, l.texcoord = {16, 20, 20}, l.tangent = 24;
+    return true;
+  }
+  if (stride == 40 && e == "TERR_2_BLND_SPEC_VCLR_3") {
+    // Retail FM4 vfetch: POS@0, NORM@12, TC0@16, COLOR0@20, TC1@24, TC2@28, TANGENT@32.
+    l.normal = 12, l.texcoord = {16, 24, 28}, l.colour = 20, l.tangent = 32;
+    return true;
+  }
+  if (stride == 40 && (e == "SHLDR_BLND_SPEC_6" || e == "SHLDR_BLND_3" || e == "TERR_BLND_3" ||
+                       e == "TERR_BLND_SPEC_VCLR_MIX_4" || e == "RDEDG_DIFF_OPAC_2")) {
+    // Retail FM4 vfetch: POS@0, NORM@12, COLOR0@16, TC0@20, TC1@24, TC2@28, TANGENT@32.
+    l.normal = 12, l.colour = 16, l.texcoord = {20, 24, 28}, l.tangent = 32;
+    return true;
+  }
+  if (stride == 32 && e == "TREE_DIFF_OPAC_DIRLIGHT_TRACK_2_2SD") {
+    // Retail FM4 vfetch: POS@0, COLOR0@12, TC0@16, NORM@20, TC1@24, TC2@28.
+    l.colour = 12, l.texcoord = {16, 24, 28}, l.normal = 20;
+    return true;
+  }
+  if (stride == 28 && (e == "BUSH_DIFF_OPAC_2_2SD" || e == "GRASS_DIFF_OPAC_2_2SD")) {
+    // Retail FM4 vfetch: POS@0, TC0@12, TC2@16, NORM@20, COLOR0@24.
+    l.texcoord = {12, -1, 16}, l.normal = 20, l.colour = 24;
+    return true;
+  }
+  return false;
+}
+
 }  // namespace
 
 RmbVertexLayout rmb_vertex_layout(const std::string& e, uint32_t stride) {
   RmbVertexLayout l;
   l.known = true;
+  if (rmb_fm4_vertex_layout(e, stride, l)) return l;
   auto starts = [&](std::string_view prefix) { return rmb_effect_starts_with(e, prefix); };
   const bool has_norm = e.find("_NORM") != std::string::npos || e.find("_NM1") != std::string::npos;
   const bool has_lm_ao = e.find("_LM") != std::string::npos || e.find("_AO") != std::string::npos;

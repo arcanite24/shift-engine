@@ -85,6 +85,14 @@ constexpr uint32_t kWmfHiFh2TreeTrunkNoShadow =
     1u << 21;  // FH2 DIFF_TREEBEND_1_NOANIM: compact 2-pc/2-vc trunks; s13 is deferred headlights (no CSM shadow)
 constexpr uint32_t kWmfHiReflEmissive =
     1u << 22;  // FH1 H_DIFF_SPEC_REFL_EMISSIVE_AO_4*: SpecularMap.g window glow (never on plain REFL_AO_4)
+constexpr uint32_t kWmfHiFm4TintC0C1z =
+    1u << 23;  // FM4 DIFF_SPEC_TINT_1 / DIFF_SPEC_TINT_VLIT_1: Diffuse(c1.xy) * c0.rgb * c1.z
+constexpr uint32_t kWmfHiFm4RoadVclr1 = 1u << 24;  // FM4 ROAD_VCLR_1: Road(world.xz * c1.x) * COLOR0.rgb + c0.rgb
+constexpr uint32_t kWmfHiFm4ShldrMul2 = 1u << 25;  // FM4 SHLDR_BLND_SPEC_2: Blend_A(c1.xy) * Blend_B(c0.xy) * c0.z
+constexpr uint32_t kWmfHiFm4TerrVclrMul =
+    1u << 26;  // FM4 SHLDR_BLND_SPEC_3 / TERR_BLND_SPEC_3 / DUALMIX_4: mix(A*c0, B*c2, sp.g) * COLOR0.rgb * c1.z
+constexpr uint32_t kWmfHiFm4ShldrSpec6 =
+    1u << 27;  // FM4 SHLDR_BLND_spec_6.fx: base=mix(A,B,sp.g), mix(base*c0, base, Skid_Map) * COLOR0.rgb
 
 // Discrete shader effect family ID carried in WorldMaterialConstants::effect_family_id -> WorldMaterialGpu::meta.w.
 enum class WorldEffectFamilyId : uint32_t {

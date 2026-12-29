@@ -126,7 +126,8 @@ const uint kWmfHiFm4HdriLogLuv = 1u << 0u, kWmfHiFm4Circuit = 1u << 1u,
            kWmfHiFm3RdedgBump4 = 1u << 15u, kWmfHiFm3ShldrVclrMix3 = 1u << 16u,
            kWmfHiFm3BarrWrapSun = 1u << 17u, kWmfHiFm3RoadOvly2 = 1u << 18u,
            kWmfHiFm3RdedgOvly3 = 1u << 19u, kWmfHiFm3OceanAnim = 1u << 20u, kWmfHiFh2TreeTrunkNoShadow = 1u << 21u,
-           kWmfHiReflEmissive = 1u << 22u;
+           kWmfHiReflEmissive = 1u << 22u, kWmfHiFm4TintC0C1z = 1u << 23u, kWmfHiFm4RoadVclr1 = 1u << 24u,
+           kWmfHiFm4ShldrMul2 = 1u << 25u, kWmfHiFm4TerrVclrMul = 1u << 26u, kWmfHiFm4ShldrSpec6 = 1u << 27u;
 
 vec3 sample_world_cubemap(uint slot, vec3 dir, float lod) {
   if (slot == 1u) return textureLod(world_cubemaps[1], dir, lod).rgb;

@@ -177,6 +177,13 @@ void test_fm4_homespace_logluv_and_b0() {
             std::fabs(decoded[2] - hdr_in[2]) < 0.05f,
         "M2: Homespace LogLuv encode(b0=true) -> HS_SKY_DIFF_HDRI_1 decode round-trips HDR RGB");
 
+  // Retail HS_SKY_DIFF_HDRI_1 PS[1] Christer Ericson white check (rejects legacy green-crushed CIE XYZ matrix).
+  const std::array<float, 4> white_ll{0.23836f, 0.78079f, 127.0f / 255.0f, 0.3517f};
+  const auto white_rgb = shift::forzatech_render::decode_fm4_homespace_logluv_sky(white_ll, 1.0f);
+  check(std::fabs(white_rgb[0] - 1.0f) < 0.02f && std::fabs(white_rgb[1] - 1.0f) < 0.02f &&
+            std::fabs(white_rgb[2] - 1.0f) < 0.02f,
+        "M2: HS_SKY_DIFF_HDRI_1 Christer Ericson M^-1 decodes neutral white without green shift");
+
   const auto scaled = shift::forzatech_render::decode_fm4_homespace_logluv_sky(encoded_b0_on, 2.0f);
   check(std::fabs(scaled[0] - decoded[0] * 2.0f) < 1e-4f, "M2: HS_SKY_DIFF_HDRI_1 applies SkyScale.x linearly");
 

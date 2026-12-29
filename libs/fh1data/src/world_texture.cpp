@@ -48,7 +48,8 @@ XdsHeader world_xds_header(uint32_t width, uint32_t height, uint32_t levels, uin
   h.levels = std::max(levels, 1u);
   h.packed_mips = true;
   h.dimension = XdsDimension::k2D;
-  h.swizzle = kIdentitySwizzle;
+  const uint32_t sw = (format_word >> 18u) & 0xFFFu;
+  h.swizzle = (sw != 0u) ? sw : kIdentitySwizzle;
   h.gamma = f.gamma;
   h.sign = f.sign;
   return h;

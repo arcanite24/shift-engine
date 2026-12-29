@@ -1,0 +1,243 @@
+// Wave 2 FM4 shader, material, texture swizzle, pvspatch, vertex layout, and LogLuv parity tests
+// with mandatory negative controls (100% retail .fxobj / live Xenos vfetch ground truth).
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <string>
+#include <vector>
+
+#include "fh1data/pvs_patch.h"
+#include "fh1data/rmb.h"
+#include "fh1data/world_texture.h"
+#include "fh1data/xds.h"
+#include "fm4_material_resolve.h"
+#include "forzatech_auth_lighting_fm4.h"
+#include "world/world.h"
+#include "world/world_backend.h"
+#include "world/world_material_constants.h"
+
+namespace {
+
+int g_fail = 0;
+
+void check(bool cond, const char* msg) {
+  if (!cond) {
+    std::fprintf(stderr, "FAIL: %s\n", msg);
+    ++g_fail;
+  }
+}
+
+void test_logluv_ericson_matrix_and_nc() {
+  // Retail HS_SKY_DIFF_HDRI_1 PS[1] Christer Ericson M^-1 decode on neutral white (1,1,1):
+  // Forward M * (1,1,1) = (Zp=1.44687, Xp=0.34487, Yp=1.12970) => u=0.23836, v=0.78079, Le=127+2*log2(1.1297)=127.3517.
+  const std::array<float, 4> white_logluv{0.23836f, 0.78079f, 127.0f / 255.0f, 0.3517f};
+  const auto rgb = shift::forzatech_render::decode_fm4_homespace_logluv_sky(white_logluv, 1.0f);
+  check(std::fabs(rgb[0] - 1.0f) < 0.02f && std::fabs(rgb[1] - 1.0f) < 0.02f && std::fabs(rgb[2] - 1.0f) < 0.02f,
+        "W2-1: Christer Ericson LogLuv32 decodes neutral white to ~(1,1,1)");
+
+  const auto rgb_scaled = shift::forzatech_render::decode_fm4_homespace_logluv_sky(white_logluv, 1.55f);
+  check(std::fabs(rgb_scaled[0] - 1.55f) < 0.03f && std::fabs(rgb_scaled[1] - 1.55f) < 0.03f &&
+            std::fabs(rgb_scaled[2] - 1.55f) < 0.03f,
+        "W2-1: HomeSpace07 SkyScale=1.55 scales LogLuv RGB linearly");
+
+  // Negative Control 1: prove decoded white is NOT green-dominant (old broken CIE XYZ matrix gave R=0, G=1.78, B=0).
+  check(rgb[0] > 0.85f && rgb[2] > 0.85f && std::fabs(rgb[1] - rgb[0]) < 0.05f,
+        "W2-1 NC1: LogLuv white decode rejects green-crushed CIE XYZ corruption");
+
+  // Round-trip encode_fm4_dynamic_cube_b0 -> decode_fm4_homespace_logluv_sky on warm HDR sky sample.
+  const std::array<float, 3> hdr_sky{0.62f, 0.88f, 1.45f};
+  const auto enc = shift::forzatech_render::encode_fm4_dynamic_cube_b0(hdr_sky, true);
+  const auto dec = shift::forzatech_render::decode_fm4_homespace_logluv_sky(enc, 1.0f);
+  check(std::fabs(dec[0] - hdr_sky[0]) < 0.03f && std::fabs(dec[1] - hdr_sky[1]) < 0.03f &&
+            std::fabs(dec[2] - hdr_sky[2]) < 0.03f,
+        "W2-1: Christer Ericson M -> M^-1 round-trips HDR sky RGB");
+}
+
+void test_d3dformat_swizzle_decoding_and_nc() {
+  // D3DFMT_A8L8 (fmt=10, k_8_8): swizzle bits [18..29] = 0x200 => (R, R, R, G) = (0, 0, 0, 1).
+  constexpr uint32_t kD3dFmtA8L8 = (0x200u << 18u) | 0x014Au;
+  const fh1::XdsHeader h_a8l8 = fh1::world_xds_header(64u, 64u, 1u, kD3dFmtA8L8);
+  check(h_a8l8.swizzle == 0x200u, "W2-2: world_xds_header preserves D3DFMT_A8L8 12-bit swizzle 0x200");
+  check(!h_a8l8.gamma, "W2-2: D3DFMT_A8L8 road texture is linear (gamma=0)");
+
+  // Extract blocks for 4x4 A8L8 and verify XdsBlocks::swizzle is {0,0,0,1} (NOT yellow-green {0,1,4,5}!).
+  std::vector<uint8_t> raw_a8l8(fh1::xds_layout_bytes(h_a8l8), 0x80u);
+  fh1::XdsBlocks blk_a8l8{};
+  const std::array<std::span<const uint8_t>, 1> regs{raw_a8l8};
+  check(fh1::extract_region_blocks(h_a8l8, regs, blk_a8l8, nullptr), "W2-2: A8L8 extract_region_blocks succeeds");
+  check(blk_a8l8.swizzle == std::array<uint8_t, 4>{0u, 0u, 0u, 1u},
+        "W2-2: D3DFMT_A8L8 XdsBlocks swizzle is RRRG {0,0,0,1} (fixes yellow-green Camino road)");
+
+  // Negative Control 2: confirm A8L8 swizzle does NOT map B=ZERO(4), A=ONE(5).
+  check(blk_a8l8.swizzle[2] == 0u && blk_a8l8.swizzle[3] == 1u,
+        "W2-2 NC2: A8L8 never falls back to RG01 yellow-green swizzle");
+
+  // D3DFMT_A8R8G8B8 BGRA (0x18280186) -> swizzle 0x60A = {2, 1, 0, 3}; X8R8G8B8 (0x28280186) -> 0xA0A = {2, 1, 0, 5}.
+  const fh1::XdsHeader h_bgra = fh1::world_xds_header(4u, 4u, 1u, 0x18280186u);
+  const fh1::XdsHeader h_bgr1 = fh1::world_xds_header(4u, 4u, 1u, 0x28280186u);
+  const fh1::XdsHeader h_dxt1 = fh1::world_xds_header(4u, 4u, 1u, 0x1A207F52u);
+  check(h_bgra.swizzle == 0x60Au, "W2-2: D3DFMT_A8R8G8B8 BGRA swizzle == 0x60A");
+  check(h_bgr1.swizzle == 0xA0Au, "W2-2: D3DFMT_X8R8G8B8 BGR1 swizzle == 0xA0A");
+  check(h_dxt1.swizzle == 0x688u && h_dxt1.gamma, "W2-2: D3DFMT_DXT1 sRGB swizzle == 0x688");
+}
+
+void test_pvspatch_texture_namespace_and_remaps() {
+  // Verify TU4 patch_bin.zip textures are isolated under kPvsPatchTexIdBit so base bin.zip textures
+  // sharing the same low hex ID (e.g. Le Mans 0x000001DB DXT5 catch-fence) are never overwritten.
+  fh1::PvsObjectTable tbl{};
+  tbl.textures.resize(4u);
+  tbl.textures[0].id = 0x000001DBu;  // base catch-fence (unpatched)
+  tbl.textures[1].id = 0x00000115u;  // billboard to be remapped to added idx 4
+
+  fh1::PvsPatch patch{};
+  patch.version = 1u;
+  patch.added_texture_indices = {4u, 5u};
+  fh1::PvsTexture t_patch_1db{};
+  t_patch_1db.id = 0x000001DBu;
+  fh1::PvsTexture t_patch_1dd{};
+  t_patch_1dd.id = 0x000001DDu;
+  patch.added_textures = {t_patch_1db, t_patch_1dd};
+  patch.texture_remaps = {{1u, 5u}};
+
+  check(fh1::apply_pvs_patch(tbl, patch, nullptr), "W2-3: apply_pvs_patch succeeds");
+  check(tbl.textures[0].id == 0x000001DBu, "W2-3: base 0x000001DB catch-fence ID stays unpatched");
+  check(tbl.textures[4].id == (0x000001DBu | fh1::kPvsPatchTexIdBit),
+        "W2-3: added patch_bin 0x000001DB carries kPvsPatchTexIdBit");
+  check(tbl.textures[1].id == (0x000001DDu | fh1::kPvsPatchTexIdBit),
+        "W2-3: texture_remaps redirects old index 1 to patched 0x000001DD record");
+  check(tbl.textures[0].id != tbl.textures[4].id,
+        "W2-3 NC3: base bin.zip 0x1DB and patch_bin 0x1DB have distinct lookup keys");
+}
+
+void test_fm4_vertex_layouts() {
+  const auto barr = fh1::rmb_vertex_layout("BARR_SHAD_DIFF_SPEC_ANISO4_NOLM_1", 32u);
+  check(barr.normal == 12 && barr.texcoord[0] == 16 && barr.colour == 20 && barr.tangent == 24,
+        "W2-4: BARR_SHAD_DIFF_SPEC_ANISO4_NOLM_1(32B) reads COLOR0@20 (not BINORMAL@28)");
+
+  const auto diff36 = fh1::rmb_vertex_layout("DIFF_OPAC_2_2SD", 36u);
+  check(diff36.normal == 12 && diff36.colour == 16 && diff36.texcoord[0] == 20 && diff36.texcoord[2] == 24 &&
+            diff36.tangent == 28,
+        "W2-4: DIFF_OPAC_2_2SD(36B) reads COLOR0@16, TC0@20, TC2@24 (not COLOR0 as TC0)");
+
+  const auto shldr6 = fh1::rmb_vertex_layout("SHLDR_BLND_SPEC_6", 40u);
+  check(shldr6.colour == 16 && shldr6.texcoord[0] == 20 && shldr6.texcoord[1] == 24 && shldr6.texcoord[2] == 28 &&
+            shldr6.tangent == 32,
+        "W2-4: SHLDR_BLND_SPEC_6(40B) matches live vfetch layout");
+
+  const auto terr_vclr = fh1::rmb_vertex_layout("TERR_2_BLND_SPEC_VCLR_3", 40u);
+  check(terr_vclr.texcoord[0] == 16 && terr_vclr.colour == 20 && terr_vclr.texcoord[1] == 24 &&
+            terr_vclr.texcoord[2] == 28 && terr_vclr.tangent == 32,
+        "W2-4: TERR_2_BLND_SPEC_VCLR_3(40B) matches live vfetch layout");
+
+  const auto chain3 = fh1::rmb_vertex_layout("CHAIN_DIFF_SPEC_OPAC_3_2SD", 32u);
+  check(chain3.texcoord[0] == 16 && chain3.texcoord[2] == 20 && chain3.tangent == 24 && chain3.colour == -1,
+        "W2-4: CHAIN_DIFF_SPEC_OPAC_3_2SD(32B) reads TC2@20 (not TANGENT@24)");
+
+  const auto chain2 = fh1::rmb_vertex_layout("CHAIN_DIFF_SPEC_OPAC_2_2SD_NOLM", 24u);
+  check(chain2.texcoord[0] == 16 && chain2.colour == 20, "W2-4: CHAIN_DIFF_SPEC_OPAC_2_2SD_NOLM(24B) reads COLOR0@20");
+
+  const auto rdedg = fh1::rmb_vertex_layout("RDEDG_BLND_DIFF_LOCALSPEC_BUMP_4", 36u);
+  check(rdedg.texcoord[0] == 16 && rdedg.texcoord[1] == 24 && rdedg.texcoord[2] == 20 && rdedg.tangent == 28,
+        "W2-4: RDEDG_BLND_DIFF_LOCALSPEC_BUMP_4(36B) maps TC0@16, TC1@24, TC2@20");
+
+  const auto road_vclr = fh1::rmb_vertex_layout("ROAD_VCLR_1", 24u);
+  check(road_vclr.colour == 16 && road_vclr.texcoord[2] == 20, "W2-4: ROAD_VCLR_1(24B) maps COLOR0@16, TC2@20");
+}
+
+void test_fm4_material_resolution() {
+  const std::array<uint32_t, 8> slots{10u, 20u, 30u, 40u, 50u, 60u, 70u, 80u};
+  const world::TrackMaterialSettings ts{};
+
+  // 1. HS_SKY_DIFF_HDRI_SHAD_1 even with is_sky_model=false sets anim_flag=5 & tiling[3]=-1.
+  {
+    world::MeshMaterial mm{};
+    world::WorldVisualBatch b{};
+    world::refine_fm4_material_and_batch("HS_SKY_DIFF_HDRI_SHAD_1", "sky", slots, {}, ts, /*is_sky_model=*/false, mm,
+                                         b);
+    check(mm.anim_flag == 5u && mm.tiling[3] < -0.5f &&
+              (mm.mat_consts.shader_flags_hi & world::kWmfHiFm4HdriLogLuv) != 0u,
+          "W2-5: HS_SKY_DIFF_HDRI_SHAD_1 sets anim_flag=5, tiling[3]=-1, kWmfHiFm4HdriLogLuv even when !is_sky_model");
+  }
+
+  // 2. SKY_DIFF_1 zenith cap with pc[0]=(0,0,0,1) preserves zero UV tiling (fixes Top Gear/Hockenheim zenith seam).
+  {
+    world::MeshMaterial mm{};
+    world::WorldVisualBatch b{};
+    const std::vector<std::array<float, 4>> pc{{0.0f, 0.0f, 0.0f, 1.0f}};
+    world::refine_fm4_material_and_batch("SKY_DIFF_1", "sky_cap", slots, pc, ts, true, mm, b);
+    check(mm.anim_flag == 5u && mm.tiling[0] == 0.0f && mm.tiling[1] == 0.0f && mm.tiling[3] < -0.5f,
+          "W2-5: SKY_DIFF_1 zenith cap honors pc[0].xy == (0,0)");
+  }
+
+  // 3. ROAD_BLND_DIFF_LOCALSPEC_3 remaps FM4 s1=BumpBlend, s2=Skids, c0=skid_tint, c1=road_add, c2=(road_sc,y,z).
+  {
+    world::MeshMaterial mm{};
+    world::WorldVisualBatch b{};
+    const std::vector<std::array<float, 4>> pc{
+        {0.55f, 0.52f, 0.50f, 1.0f},  // c0 skid_tint
+        {0.02f, 0.02f, 0.02f, 1.0f},  // c1 road_add
+        {0.50f, 2.0f, 0.30f, 1.0f},   // c2 (road_sc, bb_vy, bb_gz)
+    };
+    world::refine_fm4_material_and_batch("ROAD_BLND_DIFF_LOCALSPEC_3", "road", slots, pc, ts, false, mm, b);
+    check(mm.albedo == 10u && mm.splat == 20u && mm.spec_map == 30u && std::fabs(mm.mat_consts.c2[0] - 0.55f) < 1e-4f &&
+              std::fabs(mm.mat_consts.c0[0] - 0.50f) < 1e-4f,
+          "W2-5: FM4 ROAD_BLND_DIFF_LOCALSPEC_3 unswaps BumpBlend/Skids and remaps c0/c1/c2");
+  }
+
+  // 4. RDEDG_BLND_DIFF_LOCALSPEC_BUMP_4 unswaps Road(s1) and Shoulder(s0) and sets kWmfHiFm3RdedgBump4.
+  {
+    world::MeshMaterial mm{};
+    world::WorldVisualBatch b{};
+    const std::vector<std::array<float, 4>> pc{
+        {4.0f, 4.0f, 0.55f, 0.30f},   // c0 (shldr_uv, road_sc, bb_gz)
+        {0.40f, 0.40f, 0.40f, 1.0f},  // c1 skid_tint
+        {0.03f, 0.03f, 0.03f, 1.0f},  // c2 road_add
+        {1.0f, 1.0f, 2.0f, 1.0f},     // c3.z = bb_vy
+    };
+    world::refine_fm4_material_and_batch("RDEDG_BLND_DIFF_LOCALSPEC_BUMP_4", "edge", slots, pc, ts, false, mm, b);
+    check(mm.albedo == 20u && mm.layer_b == 10u && mm.spec_map == 30u && mm.splat == 50u &&
+              mm.layers == world::Layers::kSplat && (mm.mat_consts.shader_flags_hi & world::kWmfHiFm3RdedgBump4) != 0u,
+          "W2-5: FM4 RDEDG_BLND_DIFF_LOCALSPEC_BUMP_4 binds Road=s1, Shoulder=s0, kWmfHiFm3RdedgBump4");
+  }
+
+  // 5. SHLDR_BLND_SPEC_2 (multiplicative), SHLDR_BLND_SPEC_6, DIFF_SPEC_TINT_VLIT_1, CHAIN_DIFF_SPEC_OPAC_2_2SD_NOLM.
+  {
+    world::MeshMaterial m2{}, m6{}, mt{}, mc{};
+    world::WorldVisualBatch b{};
+    const std::vector<std::array<float, 4>> pc2{{2.0f, 2.0f, 1.2f, 1.0f}, {3.0f, 3.0f, 1.0f, 1.0f}};
+    world::refine_fm4_material_and_batch("SHLDR_BLND_SPEC_2", "sh", slots, pc2, ts, false, m2, b);
+    check((m2.mat_consts.shader_flags_hi & world::kWmfHiFm4ShldrMul2) != 0u && m2.albedo == 20u && m2.layer_b == 10u,
+          "W2-5: FM4 SHLDR_BLND_SPEC_2 uses multiplicative kWmfHiFm4ShldrMul2");
+
+    world::refine_fm4_material_and_batch("SHLDR_BLND_SPEC_6", "sh6", slots, pc2, ts, false, m6, b);
+    check((m6.mat_consts.shader_flags_hi & world::kWmfHiFm4ShldrSpec6) != 0u &&
+              (m6.mat_consts.shader_flags & world::kWmfSplatGreen) != 0u && m6.splat == 70u && m6.spec_map == 30u,
+          "W2-5: FM4 SHLDR_BLND_SPEC_6 binds s6 splat (.g) + s2 Skid_Map + kWmfHiFm4ShldrSpec6");
+
+    world::refine_fm4_material_and_batch("DIFF_SPEC_TINT_VLIT_1", "tint", slots, pc2, ts, false, mt, b);
+    check(mt.anim_flag == 8u && mt.light_map == world::kNoTexture &&
+              (mt.mat_consts.shader_flags_hi & world::kWmfHiFm4TintC0C1z) != 0u && mt.tiling[0] == 3.0f,
+          "W2-5: FM4 DIFF_SPEC_TINT_VLIT_1 sets anim_flag=8, kWmfHiFm4TintC0C1z, tiling=c1.xy");
+
+    world::refine_fm4_material_and_batch("CHAIN_DIFF_SPEC_OPAC_2_2SD_NOLM", "fence", slots, {}, ts, false, mc, b);
+    check(mc.anim_flag == 8u && mc.blend == world::Blend::kCoverage && mc.light_map == world::kNoTexture,
+          "W2-5: FM4 CHAIN_DIFF_SPEC_OPAC_2_2SD_NOLM sets anim_flag=8 and kCoverage");
+  }
+}
+
+}  // namespace
+
+int main() {
+  test_logluv_ericson_matrix_and_nc();
+  test_d3dformat_swizzle_decoding_and_nc();
+  test_pvspatch_texture_namespace_and_remaps();
+  test_fm4_vertex_layouts();
+  test_fm4_material_resolution();
+  if (g_fail == 0) {
+    std::printf("fm4_w2_shader_parity_tests: PASS (all checks + negative controls)\n");
+    return 0;
+  }
+  std::fprintf(stderr, "fm4_w2_shader_parity_tests: %d FAILED\n", g_fail);
+  return 1;
+}

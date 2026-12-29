@@ -217,19 +217,26 @@ void Showroom::apply_tod_to_frame() {
   frame_.emissive_switch[1] = t.auth_lighting_active ? 1.0f : 0.0f;
   frame_.emissive_switch[2] = t.auth_lighting_active ? t.road_spec_gain : 8.0f;
   frame_.emissive_switch[3] = t.auth_lighting_active ? t.road_spec_power : 20.0f;
-  if (t.fog_linear_mode) {
+  if (t.fog_linear_mode || t.v2_lightmap_col1[3] > 0.5f) {
     if (t.v2_lightmap_col1[3] > 0.5f) {
       copy_vec3_w(frame_.track_dark_color, t.v2_lightmap_col1, 1.0f);
     }
+  }
+  if (t.fog_linear_mode || t.v2_lightmap_col2[3] > 0.5f) {
     if (t.v2_lightmap_col2[3] > 0.5f) {
       copy_vec3_w(frame_.track_light_color, t.v2_lightmap_col2, 1.0f);
     }
+  }
+  if (t.fog_linear_mode || t.fm3_road_spec2[0] > 0.5f || t.fm3_road_spec2[1] > 0.5f) {
     std::memcpy(frame_.fm3_road_spec1, t.fm3_road_spec1.data(), sizeof(frame_.fm3_road_spec1));
     std::memcpy(frame_.fm3_road_spec2, t.fm3_road_spec2.data(), sizeof(frame_.fm3_road_spec2));
-    std::memcpy(frame_.fm3_sky_params, t.fm3_sky_scale.data(), sizeof(frame_.fm3_sky_params));
   } else {
     std::memset(frame_.fm3_road_spec1, 0, sizeof(frame_.fm3_road_spec1));
     std::memset(frame_.fm3_road_spec2, 0, sizeof(frame_.fm3_road_spec2));
+  }
+  if (t.fog_linear_mode || t.fm3_sky_scale[3] > 0.5f) {
+    std::memcpy(frame_.fm3_sky_params, t.fm3_sky_scale.data(), sizeof(frame_.fm3_sky_params));
+  } else {
     std::memset(frame_.fm3_sky_params, 0, sizeof(frame_.fm3_sky_params));
   }
   if (!t.fog_linear_mode && t.switch_on_lights > 0.01f) {

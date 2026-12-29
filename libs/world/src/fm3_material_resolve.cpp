@@ -564,7 +564,9 @@ void refine_fm3_material_and_batch(std::string_view norm_eff, std::string_view s
     }
     mm.blend = Blend::kOpaque;
     mm.anim_flag = 5u;
-    mm.tiling = {1.0f, 1.0f, 1.0f, -1.0f};
+    const bool ok_uv = !pixel_constants.empty() && finite_pos(pixel_constants[0][0], 0.0f, 64.0f) &&
+                       finite_pos(pixel_constants[0][1], 0.0f, 64.0f);
+    mm.tiling = {ok_uv ? pixel_constants[0][0] : 1.0f, ok_uv ? pixel_constants[0][1] : 1.0f, 1.0f, -1.0f};
     batch.tint_rgba = {1.0f, 1.0f, 1.0f, 1.0f};
     return;
   }
