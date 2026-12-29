@@ -174,7 +174,6 @@ struct TodState {
   std::array<float, 3> desat_luminosity_mult{1.0f, 1.0f, 1.0f};
   std::array<float, 3> desat_post_mod_mult{1.0f, 1.0f, 1.0f};
   float contrast_mult = 1.0f;
-
   float close_back_back_power = 8.0f, close_back_back_intensity = 0.125f;
   float close_back_top_power = 2.0f, close_back_top_intensity = 0.25f;
   float emissive_switch_thresh = -1.0f, lightmap_gain = 0.0f, emissive_gain = 1.0f;
@@ -183,6 +182,7 @@ struct TodState {
   std::array<float, 4> fm3_road_spec1{0.0f, 0.0f, 0.0f, 0.0f}, fm3_road_spec2{0.0f, 0.0f, 0.0f, 0.0f};
   std::array<float, 4> fm3_sky_scale{0.0f, 0.0f, 0.0f, 0.0f};
   std::array<std::array<float, 4>, 3> auth_sh_l1{};
+  uint32_t fm4_skybox_index = 0u;
   bool auth_lighting_active = false, has_auth_sh_l1 = false;
 };
 

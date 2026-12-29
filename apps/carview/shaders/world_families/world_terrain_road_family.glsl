@@ -255,7 +255,9 @@ vec4 eval_world_terrain_road_family(uint blend, uint flags, WorldMaterialGpu wma
             highp vec2 hm_sc = (abs(wmat.c3.x) > 1e-4 && abs(wmat.c3.y) > 1e-4) ? wmat.c3.xy : vec2(1.0);
             float h_m = ((flags & kFlagSpecMap) != 0u) ? texture(spec_map, v_uv0 * hm_sc).g : 0.0;
             float sharp = max(wmat.c0.w, 0.01);
-            float dep_w = 1.0 / (1.0 + exp2(clamp(-sharp * (dep.a - h_m), -32.0, 32.0)));
+            // Retail FM4 SHLDR_BLND_SPEC_DEPOSIT_5 / SHLDR_DIFF_SPEC_DEPOSIT_UV2_5 PS[3] (Draw #441):
+            // dep_w = 1 / (1 + exp2(-c0.w * (COLOR0.a - heightMap.g))).
+            float dep_w = 1.0 / (1.0 + exp2(clamp(-sharp * (v_colour.a - h_m), -32.0, 32.0)));
             base_ab = mix(base_ab, dep.rgb, dep_w);
             layer_c_w = dep_w;
           }

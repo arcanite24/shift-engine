@@ -189,7 +189,7 @@ inline void verify_fm3_r4c_road_terr_contracts(CheckFn&& check) {
   check(tr_glsl.find("kWmfHiFm3RoadOvly2") != std::string::npos &&
             tr_glsl.find("kWmfHiFm3RdedgOvly3") != std::string::npos &&
             tr_glsl.find("is_road_pix ? min(fm3_lm_lit, fm3_sh_irrad) : fm3_lm_lit") != std::string::npos &&
-            wb_src.find("(!fm4 && try_bundle(sl, pt.base_index, 0u))") != std::string::npos &&
+            wb_src.find("if (try_bundle(sl, pt.base_index, 0u) ||") != std::string::npos &&
             wrs_src.find("if (b.anim_flag == 6u || b.anim_flag == 8u)") != std::string::npos,
         "FM3-R4C: shader & bridge enforce STX atlas-first, anim_flag=8, and road-scoped shadow");
 }

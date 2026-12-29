@@ -325,7 +325,22 @@ void main() {
       return;
     }
     // Camera-centered textured circuit sky dome (FM3/FM4 *.sky.rmb.bin, e.g. uitrackout.sky.rmb.bin):
-    // dome vertices sit in dome-local space with SkyboxHeightOffset baked into Y; rotate and anchor on eye.
+    // multi-ToD FM4 tracks tag each SKY_DIFF_1 dome with its 1-based <SkyboxIndex> in c5.w (default 0.0) so
+    // runtime tod_index switches (TopGear overcast, Hockenheim dusk) cull inactive domes with zero Z-fighting.
+    float dome_idx = world_materials[mat_id].c5.w;
+    if (dome_idx > 0.5) {
+      float req_sky = (frame.fm3_sky_params.w > 2.5) ? floor(frame.fm3_sky_params.w - 1.5) : 1.0;
+      if (abs(dome_idx - req_sky) > 0.5) {
+        gl_Position = vec4(uintBitsToFloat(0x7FC00000u));
+        v_position = vec3(0.0);
+        v_normal = vec3(0.0, 1.0, 0.0);
+        v_uv0 = vec2(0.0);
+        v_uv1 = vec2(0.0);
+        v_uv2 = vec2(0.0);
+        v_colour = vec4(0.0);
+        return;
+      }
+    }
     vec3 sky_dir = mat3(draw.model) * in_position;
     v_position = sky_dir;
     v_normal = vec3(0.0, 1.0, 0.0);

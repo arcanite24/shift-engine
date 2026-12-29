@@ -43,6 +43,7 @@ void seed_tod_from_fm4_track(const world::SkyLightingSample& sky, const world::C
   tod.ibl_direct_car = 1.0f;
   tod.fm4_car_lighting = true;
   if (track_lighting && track_lighting->parsed) {
+    tod.fm4_skybox_index = track_lighting->skybox_index;
     if (track_lighting->has_ibl_settings && std::isfinite(track_lighting->ibl_ambient_scale) &&
         track_lighting->ibl_ambient_scale > 0.05f) {
       tod.ibl_ambient_scale = std::clamp(track_lighting->ibl_ambient_scale, 0.25f, 3.0f);

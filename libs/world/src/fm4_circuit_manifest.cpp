@@ -243,7 +243,8 @@ bool read_circuit_rmb_with_patch_override(const shift::vfs::VirtualFileSystem& v
   return false;
 }
 
-void filter_fm4_active_skybox_batches(std::vector<WorldVisualBatch>& batches, const CircuitTrackLighting& lighting) {
+void filter_fm4_active_skybox_batches(std::vector<WorldVisualBatch>& batches,
+                                      const CircuitTrackLighting& /*lighting*/) {
   std::vector<size_t> sky_dome_indices;
   for (size_t i = 0; i < batches.size(); ++i) {
     const auto& b = batches[i];
@@ -252,18 +253,12 @@ void filter_fm4_active_skybox_batches(std::vector<WorldVisualBatch>& batches, co
     if (eff == "SKY_DIFF_1" || eff == "UI_SKY_DIFF_1") sky_dome_indices.push_back(i);
   }
   if (sky_dome_indices.size() <= 1u) return;
-  const size_t keep_ord = (lighting.skybox_index >= 1u && lighting.skybox_index <= sky_dome_indices.size())
-                              ? size_t(lighting.skybox_index - 1u)
-                              : 0u;
-  const size_t keep_idx = sky_dome_indices[keep_ord];
-  size_t write = 0u;
-  for (size_t i = 0; i < batches.size(); ++i) {
-    const bool is_sky_dome = std::binary_search(sky_dome_indices.begin(), sky_dome_indices.end(), i);
-    if (is_sky_dome && i != keep_idx) continue;
-    if (write != i) batches[write] = std::move(batches[i]);
-    ++write;
+  // Multi-ToD FM4 tracks (TopGear, Hockenheim, etc.) pack one SKY_DIFF_1 dome per <SkyboxIndex> (1..N).
+  // Keep every dome resident and tag mat_consts.c5[3] (default 0.0) with its 1-based ordinal so world_vert.glsl
+  // culls inactive domes dynamically when runtime tod_index switches (0 -> 1) without reloading the track.
+  for (size_t k = 0; k < sky_dome_indices.size(); ++k) {
+    batches[sky_dome_indices[k]].mat_consts.c5[3] = static_cast<float>(k + 1u);
   }
-  batches.resize(write);
 }
 
 }  // namespace world

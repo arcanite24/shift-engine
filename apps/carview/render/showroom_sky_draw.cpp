@@ -243,7 +243,10 @@ void Showroom::apply_tod_to_frame() {
       frame_.fm3_sky_params[2] = t.road_spec_gain;
       frame_.fm3_sky_params[3] = 1.0f;
     }
-    if (t.fm4_car_lighting) frame_.fm3_sky_params[3] = 2.0f;
+    if (t.fm4_car_lighting) {
+      const uint32_t sky_idx = (t.fm4_skybox_index >= 1u) ? std::min(t.fm4_skybox_index, 32u) : 1u;
+      frame_.fm3_sky_params[3] = 2.0f + float(sky_idx);
+    }
   } else {
     std::memset(frame_.fm3_sky_params, 0, sizeof(frame_.fm3_sky_params));
   }

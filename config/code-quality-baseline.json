@@ -715,7 +715,7 @@
       "max_func_loc": 123
     },
     "libs/fh1data/src/xds.cpp": {
-      "max_loc": 1224,
+      "max_loc": 1223,
       "max_func_loc": 300,
       "max_capture_lambda_loc": 39,
       "max_nesting": 7

@@ -87,6 +87,38 @@ void test_d3dformat_swizzle_decoding_and_nc() {
   check(h_bgra.swizzle == 0x60Au, "W2-2: D3DFMT_A8R8G8B8 BGRA swizzle == 0x60A");
   check(h_bgr1.swizzle == 0xA0Au, "W2-2: D3DFMT_X8R8G8B8 BGR1 swizzle == 0xA0A");
   check(h_dxt1.swizzle == 0x688u && h_dxt1.gamma, "W2-2: D3DFMT_DXT1 sRGB swizzle == 0x688");
+
+  // D3DFMT_DXT3A_AS_1_1_1_1 (fmt=61, 0x1A207F7D): PhysicsTrack .stx.bin sym[238] lightmap atlas.
+  // Each 4-bit nibble decodes MSB-to-LSB: bit3=R, bit2=G, bit1=B, bit0=A (0 or 255).
+  const fh1::XdsHeader h_dxt3a1111 = fh1::world_xds_header(4u, 4u, 1u, 0x1A207F7Du);
+  check(h_dxt3a1111.format == 61u && std::string(fh1::xenos_format_name(61u)) == "k_DXT3A_AS_1_1_1_1",
+        "W2-2: Xenos format 61 maps to k_DXT3A_AS_1_1_1_1");
+  std::vector<uint8_t> raw_1111(fh1::xds_layout_bytes(h_dxt3a1111), 0u);
+  // Untiled endian=0 test block: texel0=0x8 (R), texel1=0x4 (G), texel2=0x2 (B), texel3=0x1 (A).
+  fh1::XdsHeader h_lin_1111 = h_dxt3a1111;
+  h_lin_1111.tiled = false;
+  h_lin_1111.packed_mips = false;
+  h_lin_1111.endian = 0u;
+  h_lin_1111.swizzle = 0x688u;  // XYZW identity
+  std::vector<uint8_t> lin_1111(fh1::xds_layout_bytes(h_lin_1111), 0u);
+  lin_1111[0] = 0x48u;  // t0=0x8 (R=255), t1=0x4 (G=255)
+  lin_1111[1] = 0x12u;  // t2=0x2 (B=255), t3=0x1 (A=255)
+  fh1::XdsBlocks blk_1111{};
+  const std::array<std::span<const uint8_t>, 1> regs_1111{lin_1111};
+  check(fh1::extract_region_blocks(h_lin_1111, regs_1111, blk_1111, nullptr) &&
+            blk_1111.format == fh1::XdsBlockFormat::kRgba8 && !blk_1111.levels.empty() &&
+            blk_1111.levels[0].blocks.size() == 64u,
+        "W2-2: k_DXT3A_AS_1_1_1_1 extracts 4x4 block into 64B RGBA8");
+  if (!blk_1111.levels.empty() && blk_1111.levels[0].blocks.size() >= 16u) {
+    const auto& px = blk_1111.levels[0].blocks;
+    check(px[0] == 255u && px[1] == 0u && px[2] == 0u && px[3] == 0u && px[4] == 0u && px[5] == 255u && px[6] == 0u &&
+              px[7] == 0u && px[8] == 0u && px[9] == 0u && px[10] == 255u && px[11] == 0u && px[12] == 0u &&
+              px[13] == 0u && px[14] == 0u && px[15] == 255u,
+          "W2-2: k_DXT3A_AS_1_1_1_1 decodes 4-bit nibbles as bit3=R, bit2=G, bit1=B, bit0=A");
+    // Negative control: flipping nibble 0 from 0x8 (R) to 0x1 (A) must NOT decode R=255.
+    check(px[0] != px[12] && px[3] != px[15],
+          "W2-2 NC: k_DXT3A_AS_1_1_1_1 distinguishes R(bit3) from A(bit0) instead of broadcasting 1 channel");
+  }
 }
 
 void test_pvspatch_texture_namespace_and_remaps() {
@@ -362,19 +394,13 @@ void test_fm4_p3_skybox_road_curb_dusk_and_nc() {
     world::CircuitTrackLighting l1{};
     l1.skybox_index = 1u;
     world::filter_fm4_active_skybox_batches(b1, l1);
-    check(b1.size() == 2u && b1[0].tex_member_hint == "_0x0000000b.bin" && b1[1].effect_name == "DIFF_1",
-          "P3-T1: SkyboxIndex=1 keeps dome #1 and preserves distant DIFF_1 horizon ring");
-    auto b2 = make_sky_fixture();
-    world::CircuitTrackLighting l2{};
-    l2.skybox_index = 2u;
-    world::filter_fm4_active_skybox_batches(b2, l2);
-    check(b2.size() == 2u && b2[0].tex_member_hint == "_0x0000000c.bin" && b2[1].effect_name == "DIFF_1",
-          "P3-T1: SkyboxIndex=2 selects Hockenheim/TopGear ToD dome #2");
-    // Negative Control: unfiltered multi-ToD fixture fails single-dome invariant.
+    check(b1.size() == 3u && std::fabs(b1[0].mat_consts.c5[3] - 1.0f) < 1e-4f &&
+              std::fabs(b1[1].mat_consts.c5[3] - 2.0f) < 1e-4f && std::fabs(b1[2].mat_consts.c5[3]) < 1e-4f,
+          "P3-T1: multi-ToD SKY_DIFF_1 domes keep both resident and tag c5.w = 1..2 for runtime ToD culling");
+    // Negative Control: untagged multi-ToD fixture has c5.w == 0 on both domes (would overlap & Z-fight).
     auto b_nc = make_sky_fixture();
-    size_t dup_domes = 0u;
-    for (const auto& x : b_nc) dup_domes += (x.effect_name == "SKY_DIFF_1" ? 1u : 0u);
-    check(dup_domes == 2u, "P3-T1 NC: raw multi-ToD fixture has 2 overlapping SKY_DIFF_1 domes before filtering");
+    check(b_nc[0].mat_consts.c5[3] == 0.0f && b_nc[1].mat_consts.c5[3] == 0.0f,
+          "P3-T1 NC: raw multi-ToD fixture has untagged c5.w==0 domes before ordinal tagging");
   }
 
   // Task 2: Camino SHLDR_BLND_3 (neon curb), Top Gear SHLDR_BLND_SPEC_DEPOSIT_5 / DEPOSIT_UV2_5 / ROAD_BLND_DIFF_*.
@@ -430,7 +456,16 @@ void test_fm4_p3_skybox_road_curb_dusk_and_nc() {
 
   // Task 3 & Task 4 static shader/context contract checks.
   const std::filesystem::path root = std::filesystem::path(__FILE__).parent_path().parent_path();
-  std::string sr_glsl, cp_glsl, fol_glsl, ctx_cpp;
+  std::string sr_glsl, cp_glsl, fol_glsl, ctx_cpp, wv_glsl, wt_glsl;
+  check(
+      shift::core::read_text_file(root / "apps/carview/shaders/world_vert.glsl", wv_glsl) &&
+          wv_glsl.find("float dome_idx = world_materials[mat_id].c5.w;") != std::string::npos &&
+          wv_glsl.find("abs(dome_idx - req_sky) > 0.5") != std::string::npos &&
+          shift::core::read_text_file(root / "apps/carview/shaders/world_families/world_terrain_road_family.glsl",
+                                      wt_glsl) &&
+          wt_glsl.find("clamp(-sharp * (v_colour.a - h_m), -32.0, 32.0)") != std::string::npos &&
+          wt_glsl.find("dep.a - h_m") == std::string::npos,
+      "P3-T1/T2: world_vert culls inactive multi-ToD sky domes via c5.w and deposit blend uses COLOR0.a - heightMap.g");
   check(shift::core::read_text_file(root / "apps/carview/shaders/showroom_frag.glsl", sr_glsl) &&
             sr_glsl.find("if (!car_is_fm3 && !car_is_fm4 && frame.track_light_color.w > 0.5)") != std::string::npos &&
             sr_glsl.find("if (!car_is_fm3 && !car_is_fm4 && frame.track_dark_color.w > 0.001)") != std::string::npos &&

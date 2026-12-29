@@ -76,6 +76,32 @@ void maybe_switch_fm4_runtime_tod(ShiftRenderContext& ctx, uint32_t new_tod_inde
   }
   ctx.scene->set_material_and_lighting(ctx.mat_profile, eff_lit);
 }
+
+void update_circuit_tod_and_auth(ShiftRenderContext& ctx, const ShiftFrameDesc& frame, float hour) {
+  maybe_switch_fm4_runtime_tod(ctx, frame.tod_index, hour);
+  ctx.tod_state.auth_lighting_active = false;
+  ctx.tod_state.has_auth_sh_l1 = false;
+  const auto* track_lit =
+      (ctx.game_id == "fm4" && ctx.has_fm4_tod_lighting_override)
+          ? &ctx.fm4_tod_lighting_override
+          : ((ctx.backend && ctx.backend->kind() == world::WorldKind::kCircuit) ? &ctx.backend->lighting() : nullptr);
+  if (ctx.game_id == "fm4") {
+    ctx.tod_state.fm4_car_lighting = true;
+    ctx.tod_state.fm4_skybox_index = (track_lit && track_lit->parsed) ? track_lit->skybox_index : 0u;
+  }
+  if (((frame.frame_flags & SHIFT_FRAME_FLAG_AUTH_LIGHTING) == 0u) || !frame.auth_lighting) return;
+  const bool auth_ok = (ctx.game_id == "fm4") ? shift::forzatech_render::apply_fm4_guest_auth_lighting(
+                                                    *frame.auth_lighting, ctx.sky_sample, track_lit, ctx.tod_state)
+                                              : shift::forzatech_render::apply_circuit_guest_auth_lighting(
+                                                    *frame.auth_lighting, ctx.sky_sample, track_lit, ctx.tod_state);
+  if (!auth_ok) return;
+  if (ctx.tod_state.has_auth_sh_l1) ctx.scene->set_sh_probe(ctx.tod_state.auth_sh_l1, 1.0f);
+  if (frame.auth_lighting->track_lightmap_params[3] > 0.5f) {
+    ctx.scene->set_track_lightmap_params(frame.auth_lighting->track_lightmap_params[0],
+                                         frame.auth_lighting->track_lightmap_params[1],
+                                         frame.auth_lighting->track_lightmap_params[2]);
+  }
+}
 }  // namespace
 
 ShiftRenderContext::ShiftRenderContext()
@@ -124,27 +150,7 @@ void ShiftRenderContext::update_tod_and_lut(const ShiftFrameDesc& frame, const f
     scene->set_wind_direction(wx, wz);
     scene->set_moon_phase(0);
   } else {
-    maybe_switch_fm4_runtime_tod(*this, frame.tod_index, float(hour));
-    tod_state.auth_lighting_active = false;
-    tod_state.has_auth_sh_l1 = false;
-    if (((frame.frame_flags & SHIFT_FRAME_FLAG_AUTH_LIGHTING) != 0u) && frame.auth_lighting) {
-      const auto* track_lit =
-          (game_id == "fm4" && has_fm4_tod_lighting_override)
-              ? &fm4_tod_lighting_override
-              : ((backend && backend->kind() == world::WorldKind::kCircuit) ? &backend->lighting() : nullptr);
-      const bool auth_ok = (game_id == "fm4") ? shift::forzatech_render::apply_fm4_guest_auth_lighting(
-                                                    *frame.auth_lighting, sky_sample, track_lit, tod_state)
-                                              : shift::forzatech_render::apply_circuit_guest_auth_lighting(
-                                                    *frame.auth_lighting, sky_sample, track_lit, tod_state);
-      if (auth_ok) {
-        if (tod_state.has_auth_sh_l1) scene->set_sh_probe(tod_state.auth_sh_l1, 1.0f);
-        if (frame.auth_lighting->track_lightmap_params[3] > 0.5f) {
-          scene->set_track_lightmap_params(frame.auth_lighting->track_lightmap_params[0],
-                                           frame.auth_lighting->track_lightmap_params[1],
-                                           frame.auth_lighting->track_lightmap_params[2]);
-        }
-      }
-    }
+    update_circuit_tod_and_auth(*this, frame, float(hour));
   }
   if (has_tod && has_tod_lut) {
     shift::forzatech_render::sync_tod_zone_lut(tod_system, tod_state, eye_x, eye_z, frame.dt_sec, zone_teleported,
@@ -189,7 +195,9 @@ void ShiftRenderContext::update_tod_and_lut(const ShiftFrameDesc& frame, const f
       if ((frame.post_fx_flags & SHIFT_POST_FX_DISABLE_BLOOM) != 0u) ps.bloom = false;
       ps.lut_enabled = false;
     } else if (backend && backend->kind() == world::WorldKind::kCircuit) {
-      shift::forzatech_render::apply_circuit_filmic_post(backend->lighting(), sky_sample.exposure, ps, false);
+      const auto& eff_tl =
+          (game_id == "fm4" && has_fm4_tod_lighting_override) ? fm4_tod_lighting_override : backend->lighting();
+      shift::forzatech_render::apply_circuit_filmic_post(eff_tl, sky_sample.exposure, ps, false);
     }
     const bool is_circuit_title = (game_id == "fm3" || game_id == "fm4");
     const float mb_min = is_circuit_title ? 6.0f : 12.0f;

@@ -307,14 +307,17 @@ void audit_single_fm4_track(const shift::vfs::VirtualFileSystem& vfs, const std:
     }
     const std::string scope = track_lo + "/" + rib;
     size_t sky_dome_count = 0u;
+    std::set<int> sky_dome_tags;
     for (const auto& b : backend.visual_batches()) {
       if ((b.material_flags & world::kMatSky) != 0u && shift::core::upper_ascii(b.effect_name) == "SKY_DIFF_1") {
         ++sky_dome_count;
+        const int tag = int(std::lround(b.mat_consts.c5[3]));
+        if (tag >= 1) sky_dome_tags.insert(tag);
       }
     }
-    if (sky_dome_count > 1u && stats.failures.size() < 64u) {
-      stats.failures.push_back(scope + ": duplicate overlapping SKY_DIFF_1 domes (" + std::to_string(sky_dome_count) +
-                               ")");
+    if (sky_dome_count > 1u && sky_dome_tags.size() != sky_dome_count && stats.failures.size() < 64u) {
+      stats.failures.push_back(scope + ": untagged overlapping SKY_DIFF_1 domes (" + std::to_string(sky_dome_count) +
+                               ", tagged=" + std::to_string(sky_dome_tags.size()) + ")");
     }
     shift::parity_audit::WorldStaticAuditReport rep{};
     shift::parity_audit::audit_world_visual_batches(backend, backend.visual_batches(), scope, cache, rep, &fx_contracts,
@@ -434,6 +437,51 @@ void test_fm4_homespace03_hdri_uv_and_shadow_floor() {
         "M1A HS03: HS_SKY_DIFF_HDRI_SHAD_1 decodes non-zero panoramic HDRI UV0s and c240=0.41 shadow floor");
 }
 
+void test_fm4_topgear_lightmap_and_skybox_parity() {
+  namespace fs = std::filesystem;
+  std::error_code ec;
+  const fs::path root = "C:/Users/neri/code/crimson-shift/.local/game/disc";
+  if (!fs::exists(root / "Media/Tracks/TopGear/bin.zip", ec)) return;
+  shift::vfs::VirtualFileSystem vfs;
+  std::string err;
+  if (!shift::forzatech_render::mount_forzatech_content(vfs, root, nullptr, nullptr, &err)) return;
+  auto manifest = world::make_fm4_circuit_manifest("topgear", "ribbon_03", 1u);
+  world::CircuitTrackBackend backend;
+  if (!backend.open_from_vfs(vfs, manifest, 0u, &err)) return;
+  check(backend.lighting().skybox_index == 2u, "TopGear/ribbon_03 tod=1 parses <SkyboxIndex value=\"2\"/>");
+  size_t sky_tagged = 0u;
+  bool found_454_standalone = false;
+  bool found_456_atlas = false;
+  for (const auto& b : backend.visual_batches()) {
+    const std::string eff = shift::core::upper_ascii(b.effect_name);
+    if ((b.material_flags & world::kMatSky) != 0u && eff == "SKY_DIFF_1" && b.mat_consts.c5[3] >= 1.0f) {
+      ++sky_tagged;
+    }
+    if (eff == "ROAD_BLND_DIFF_SPEC_TRILIN_3") {
+      if (b.spec_map_tex_hint == "_0x00000353.bix") {
+        // Live Xenos Draw #454: standalone 128x128 _0x00000357.bix with identity c116=(0,0,1,1) -> c4=(1,1,0,0).
+        ft360::WorldTexture lm{};
+        const bool ok_lm = backend.read_world_texture(b.light_map_tex_id, b.light_map_tex_hint, lm, nullptr);
+        found_454_standalone = ok_lm && b.light_map_tex_hint == "_0x00000357.bix" && lm.width == 128u &&
+                               lm.height == 128u && std::fabs(b.mat_consts.c4[0] - 1.0f) < 1e-3f;
+      }
+      if (b.spec_map_tex_hint == "_0x0000033d.bix") {
+        // Live Xenos Draw #456: 512x512 stx.bin atlas __bundle:560 with c116=(0.96484,0.46484,0.00781,0.00781).
+        ft360::WorldTexture lm{};
+        const bool ok_lm = backend.read_world_texture(b.light_map_tex_id, b.light_map_tex_hint, lm, nullptr);
+        found_456_atlas = ok_lm && b.light_map_tex_hint == "__bundle:560" && lm.width == 512u && lm.height == 512u &&
+                          std::fabs(b.mat_consts.c4[0] - 128.0f) < 1e-2f;
+      }
+    }
+  }
+  check(sky_tagged == 2u, "TopGear/ribbon_03 keeps both SKY_DIFF_1 domes tagged 1..2 for runtime ToD switching");
+  check(found_454_standalone,
+        "TopGear Draw #454 left runway binds standalone 128x128 _0x00000357.bix (not unrelated 64x64 _0x00000018.bin)");
+  check(
+      found_456_atlas,
+      "TopGear Draw #456 right runway binds 512x512 stx.bin atlas __bundle:560 (not unrelated 64x64 _0x00000016.bin)");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -445,6 +493,7 @@ int main(int argc, char** argv) {
   }
   test_fm4_material_flags_sh_probes_and_pvspatch_unit();
   test_fm4_homespace03_hdri_uv_and_shadow_floor();
+  test_fm4_topgear_lightmap_and_skybox_parity();
   if (g_fail == 0) {
     std::printf("fm4_track_corpus_tests: ALL PASSED\n");
     return 0;

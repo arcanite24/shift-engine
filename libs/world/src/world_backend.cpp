@@ -1001,18 +1001,18 @@ void append_rmb_visual_batches(const fh1::RenderModel& rmb, std::span<const uint
           assign_slot(slot, 0x80000000u | bid, std::move(hint), real_b);
           return true;
         };
+        if (fm4 && try_bind_slot_id(sl, pt.id, rec_fb)) return true;
         if (pt.is_atlas_sub && pt.base_index < pvs_table->textures.size()) {
           const auto& bp = pvs_table->textures[pt.base_index];
-          const bool fb = fm4 || (bp.type != fh1::kPvsTextureNone && bp.type != fh1::kPvsTexturePlaceholder);
-          if ((!fm4 && try_bundle(sl, pt.base_index, 0u)) || try_bind_slot_id(sl, bp.id, fb) ||
-              try_bundle(sl, pt.base_index, bp.id)) {
+          const bool fb = bp.type != fh1::kPvsTextureNone && bp.type != fh1::kPvsTexturePlaceholder;
+          if (try_bundle(sl, pt.base_index, 0u) ||
+              (!fm4 && (try_bind_slot_id(sl, bp.id, fb) || try_bundle(sl, pt.base_index, bp.id)))) {
             slot_atlas_uv[sl] = pt.uv_rect;
             return true;
           }
         }
-        return try_bind_slot_id(sl, pt.id, rec_fb) || try_bundle(sl, rec, pt.id);
+        return (!fm4 && try_bind_slot_id(sl, pt.id, rec_fb)) || try_bundle(sl, rec, pt.id);
       };
-
       bool is_placeholder_sub = false;
       if (mat) {
         const size_t nslots = std::min<size_t>(mat->slots.size(), 8u);

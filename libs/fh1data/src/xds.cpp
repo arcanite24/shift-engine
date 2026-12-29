@@ -7,6 +7,7 @@
 #include <cstring>
 
 #include "fh1data/bytes.h"
+#include "shift/core/string_utils.h"
 
 namespace fh1 {
 namespace {
@@ -32,6 +33,7 @@ enum class Kind {
   kDxt3a,
   kDxt5a,
   kCtx1,
+  kDxt3a1111,
 };
 
 struct Format {
@@ -44,7 +46,7 @@ struct Format {
 
 // Xenos TextureFormat numbers. The _AS_16_16_16_16 variants store the same
 // blocks as their base formats.
-constexpr std::array<Format, 22> kFormats = {{
+constexpr std::array<Format, 23> kFormats = {{
     {2, Kind::k8, 1, 1, "k_8"},
     {3, Kind::k1555, 1, 2, "k_1_5_5_5"},
     {4, Kind::k565, 1, 2, "k_5_6_5"},
@@ -67,6 +69,7 @@ constexpr std::array<Format, 22> kFormats = {{
     {58, Kind::kDxt3a, 4, 8, "k_DXT3A"},
     {59, Kind::kDxt5a, 4, 8, "k_DXT5A"},
     {60, Kind::kCtx1, 4, 8, "k_CTX1"},
+    {61, Kind::kDxt3a1111, 4, 8, "k_DXT3A_AS_1_1_1_1"},
 }};
 
 const Format* find_format(uint32_t number) {
@@ -281,6 +284,13 @@ void decode_block(Kind kind, const uint8_t* b, std::array<Texel, 16>& texels) {
       // One-channel formats: the value in every component.
       kind == Kind::kDxt3a ? explicit_channel(b, ch0) : interpolated_channel(b, ch0);
       for (int t = 0; t < 16; ++t) texels[t] = {ch0[t], ch0[t], ch0[t], ch0[t]};
+      return;
+    case Kind::kDxt3a1111:
+      for (int t = 0; t < 16; ++t) {
+        const uint32_t n = (b[t / 2] >> (4 * (t & 1))) & 0xFu;
+        texels[t] = {uint8_t((n & 8u) ? 255 : 0), uint8_t((n & 4u) ? 255 : 0), uint8_t((n & 2u) ? 255 : 0),
+                     uint8_t((n & 1u) ? 255 : 0)};
+      }
       return;
     case Kind::kDxn:
       // Two interpolated channels (X then Y), as BC5.
@@ -591,6 +601,7 @@ bool block_format(const XdsHeader& h, const Format& f, XdsBlocks& out, std::stri
     case Kind::k4444:
     case Kind::k2101010:
     case Kind::k16161616f:
+    case Kind::kDxt3a1111:
       out.format = XdsBlockFormat::kRgba8;
       out_bb = 4;
       out_bt = 1;
@@ -616,18 +627,6 @@ bool block_format(const XdsHeader& h, const Format& f, XdsBlocks& out, std::stri
   }
   out.block_bytes = out_bb;
   out.block_texels = out_bt;
-  return true;
-}
-
-bool ascii_iequal(std::string_view a, std::string_view b) {
-  if (a.size() != b.size()) return false;
-  for (size_t i = 0; i < a.size(); ++i) {
-    char ca = a[i];
-    char cb = b[i];
-    if (ca >= 'A' && ca <= 'Z') ca = char(ca - 'A' + 'a');
-    if (cb >= 'A' && cb <= 'Z') cb = char(cb - 'A' + 'a');
-    if (ca != cb) return false;
-  }
   return true;
 }
 
@@ -947,7 +946,7 @@ bool decode_xpr_cubemap(std::span<const uint8_t> data, XprCubemap& out, std::str
         while (name_end < 12 + size_t(header_size) && data[name_end] != 0) ++name_end;
         const std::string_view entry_name(reinterpret_cast<const char*>(data.data() + name_off),
                                           name_end - name_off);
-        if (ascii_iequal(entry_name, resource_name)) {
+        if (shift::core::iequals_ascii(entry_name, resource_name)) {
           xds_off = cand_off;
           found = true;
           break;
