@@ -1030,7 +1030,7 @@
       "duplicate_helpers": 2
     },
     "libs/world/src/world_backend.cpp": {
-      "max_loc": 3606,
+      "max_loc": 3604,
       "max_func_loc": 708,
       "max_capture_lambda_loc": 82,
       "max_nesting": 13

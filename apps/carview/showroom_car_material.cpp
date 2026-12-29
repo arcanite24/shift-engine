@@ -134,6 +134,19 @@ void configure_interior_draw(std::string_view technique, const cars::CarShaderOv
              base_name == "suede_headliner" || base_name == "solid" || base_name == "mottled" ||
              base_name == "rubber") {
     submat_id = 23.0f;
+    if (!is_v11 && (base_name == "headliner" || base_name == "suede_headliner")) {
+      // Retail FM4 cockpit_headliner (live Xenos Draw #412): flat linear sRGB_to_linear(CockpitHeadlinerColor)
+      // passed via unused kInterior push.params[3] (submat stays 23 so FH1/FH2/FM3 stay untouched).
+      std::array<float, 3> col =
+          settings ? settings->cockpit_headliner_color : std::array<float, 3>{0.24f, 0.24f, 0.24f};
+      if (overrides.has_cockpit_headliner_color) col = overrides.cockpit_headliner_color;
+      auto srgb_to_lin = [](float v) {
+        v = std::clamp(v, 0.0f, 1.0f);
+        return (v <= 0.04045f) ? (v / 12.92f) : std::pow((v + 0.055f) / 1.055f, 2.4f);
+      };
+      const float lin_avg = (srgb_to_lin(col[0]) + srgb_to_lin(col[1]) + srgb_to_lin(col[2])) / 3.0f;
+      push.params[3] = std::clamp(lin_avg, 0.005f, 1.0f);
+    }
   } else if (is_v11 && base_name == "plastic") {
     // Retail FM3 Normal.xml <cockpit_plastic>: MinShadowValue = 1.50 (disables VSM self-shadowing).
     submat_id = 33.0f;

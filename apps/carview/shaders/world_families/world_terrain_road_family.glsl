@@ -242,7 +242,7 @@ vec4 eval_world_terrain_road_family(uint blend, uint flags, WorldMaterialGpu wma
           // base = mix(Blend_A, Blend_B, BlendVal(TC2).g); dep_w = 1 / (1 + exp2(-c0.w * (Deposit.a - heightMap.g)));
           // albedo = mix(base, Deposit(TC1*tc), dep_w) * COLOR0.rgb * c0.x.
           vec3 base_ab = t.rgb;
-          if ((flags & kFlagAuxSplat) != 0u && ((wmf & kWmfSplatGreen) != 0u)) {
+          if ((wmf & kWmfSplatGreen) != 0u) {
             float bv_w = clamp(texture(splat_map, v_uv2 * wmat.c4.xy + wmat.c4.zw).g, 0.0, 1.0);
             base_ab = mix(t.rgb, b.rgb, bv_w);
             layer_b_w = bv_w;

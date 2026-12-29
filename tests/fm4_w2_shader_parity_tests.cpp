@@ -487,6 +487,53 @@ void test_fm4_p3_skybox_road_curb_dusk_and_nc() {
         "P4-T4: ForzaTechRenderContext enables gamma2=true + pixel_snap=true for FM4 CUserInterface4 stream");
 }
 
+void test_fm4_p32_filmic_skybox_curb_headliner_and_nc() {
+  const std::filesystem::path root = std::filesystem::path(__FILE__).parent_path().parent_path();
+  const char* hock_xml = R"(
+    <TrackSettings Version="59">
+      <SkyboxHeightOffset value="-900.000000"/>
+      <DesaturateAmount value="0.850000"/>
+      <ToneMapAdaptiveExposure Key_ExtraDark="2.0" Key_Dark="17.0" Key_Light="72.0" Key_ExtraLight="82.0"
+                               Exp_ExtraDark="1.25" Exp_Dark="0.0" Exp_Light="0.012" Exp_ExtraLight="-0.30"/>
+      <ToneMapCockpitExposure Key_ExtraDark="0.0" Key_Dark="9.75" Key_Light="65.0" Key_ExtraLight="72.0"
+                              Exp_ExtraDark="1.50" Exp_Dark="0.0" Exp_Light="0.0" Exp_ExtraLight="-0.58"/>
+      <ToneMapeDelay val="0.150000"/>
+      <filmicTone Version="2" white="1.000000" shoulderStrength="0.700001" linearStrength="0.040000"
+                  linearAngle="0.634000" toeStrength="0.250000" toeNumerator="0.003000" toeDenominator="0.141000"
+                  exposure="0.309999"/>
+    </TrackSettings>
+  )";
+  world::CircuitTrackLighting tl{};
+  check(world::parse_track_settings_xml(hock_xml, tl) && tl.has_filmic_tone && tl.has_adaptive_exp &&
+            tl.has_cockpit_exp && std::fabs(tl.filmic_hable[0] - 0.700001f) < 1e-4f &&
+            std::fabs(tl.filmic_white - 1.0f) < 1e-4f && std::fabs(tl.filmic_exposure - 0.31f) < 1e-3f &&
+            std::fabs(tl.desaturate_amount - 0.85f) < 1e-4f && std::fabs(tl.exp_cp_ev[0] - 1.50f) < 1e-4f,
+        "P3.2-F1: parse_track_settings_xml parses FM4 <filmicTone> + adaptive/cockpit exposure curves");
+  world::CircuitTrackLighting empty_tl{};
+  check(!empty_tl.has_filmic_tone && !empty_tl.has_adaptive_exp,
+        "P3.2-F1 NC: unparsed CircuitTrackLighting defaults has_filmic_tone/has_adaptive_exp to false");
+
+  std::string wb_cpp, wt_glsl, cp_glsl, mat_cpp, ps_h;
+  check(shift::core::read_text_file(root / "libs/world/src/world_backend.cpp", wb_cpp) &&
+            wb_cpp.find("kMatSky) != 0u &&") != std::string::npos &&
+            wb_cpp.find("kWmfHiFm4HdriLogLuv) == 0u") != std::string::npos &&
+            wb_cpp.find("member != 0xFFFFu") != std::string::npos,
+        "P3.2-F2/F3: world_backend applies SkyboxHeightOffset to FM4 kMatSky domes and skips 0xFFFF tombstones");
+  check(shift::core::read_text_file(root / "apps/carview/shaders/world_families/world_terrain_road_family.glsl",
+                                    wt_glsl) &&
+            wt_glsl.find("if ((wmf & kWmfSplatGreen) != 0u) {") != std::string::npos &&
+            wt_glsl.find("if ((flags & kFlagAuxSplat) != 0u && ((wmf & kWmfSplatGreen) != 0u))") == std::string::npos,
+        "P3.2-F4 + NC: SHLDR_BLND_SPEC_DEPOSIT_5 mixes Blend_A/Blend_B via kWmfSplatGreen (no dead kFlagAuxSplat)");
+  check(shift::core::read_text_file(root / "apps/carview/shaders/car_families/car_cockpit_family.glsl", cp_glsl) &&
+            cp_glsl.find("is_fm4_headliner") != std::string::npos &&
+            cp_glsl.find("draw.params.w > 0.001") != std::string::npos &&
+            shift::core::read_text_file(root / "apps/carview/showroom_car_material.cpp", mat_cpp) &&
+            mat_cpp.find("push.params[3] = std::clamp(lin_avg, 0.005f, 1.0f);") != std::string::npos &&
+            shift::core::read_text_file(root / "libs/forzatech_render/src/forzatech_post_sync.h", ps_h) &&
+            ps_h.find("if (tl.parsed && tl.has_filmic_tone)") != std::string::npos,
+        "P3.2-F1/F5: FM4 headliner submat 23 + params.w linear color & filmicTone post sync wired");
+}
+
 }  // namespace
 
 int main() {
@@ -498,6 +545,7 @@ int main() {
   test_fm4_prt_sh_32b_unpack_and_nc();
   test_fm4_cockpit_autovista_and_ai_paint_contracts();
   test_fm4_p3_skybox_road_curb_dusk_and_nc();
+  test_fm4_p32_filmic_skybox_curb_headliner_and_nc();
   if (g_fail == 0) {
     std::printf("fm4_w2_shader_parity_tests: PASS (all checks + negative controls)\n");
     return 0;

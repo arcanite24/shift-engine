@@ -748,6 +748,29 @@ void test_fm3_r4b_amalfi_material_contracts() {
   }
 
   fm3_test::verify_fm3_r4c_road_terr_contracts(check);
+  {
+    world::CircuitTrackLighting tl{};
+    tl.parsed = tl.has_filmic_tone = tl.has_adaptive_exp = tl.has_cockpit_exp = true;
+    tl.filmic_hable = {0.70f, 0.04f, 0.634f, 0.25f, 0.003f, 0.141f};
+    tl.filmic_white = 1.0f, tl.filmic_exposure = 0.31f, tl.desaturate_amount = 0.85f;
+    tl.exp_ext_ev = {1.25f, 0.0f, 0.012f, -0.30f}, tl.exp_cp_ev = {1.50f, 0.0f, 0.0f, -0.58f};
+    carview::PostSettings pe{}, pc{};
+    shift::forzatech_render::apply_circuit_filmic_post(tl, 1.0f, pe, false, false);
+    shift::forzatech_render::apply_circuit_filmic_post(tl, 1.0f, pc, false, true);
+    check(pe.auto_exposure && pc.auto_exposure && std::fabs(pe.hable[0] - 0.70f) < 1e-3f &&
+              std::fabs(pe.white - 1.0f) < 1e-3f && std::fabs(pe.exp_ev[0] - 1.25f) < 1e-3f &&
+              std::fabs(pc.exp_ev[0] - 1.50f) < 1e-3f && std::fabs(pc.exposure - 0.31f) < 1e-3f,
+          "FM4-P3.2: apply_circuit_filmic_post applies retail <filmicTone> + adaptive/cockpit EV curves");
+    cars::ShaderSettingsSet ss{};
+    ss.cockpit_headliner_color = {0.24f, 0.24f, 0.24f};
+    carview::ShowroomPush push{}, push_cloth{};
+    float sm = 0.0f, sm_cloth = 0.0f;
+    carview::configure_interior_draw("cockpit_headliner", cars::CarShaderOverrides{}, sm, push, &ss);
+    carview::configure_interior_draw("cockpit_cloth", cars::CarShaderOverrides{}, sm_cloth, push_cloth, &ss);
+    check(std::fabs(sm - 23.0f) < 0.01f && std::fabs(push.params[3] - 0.046665f) < 0.002f && push.params[3] < 0.08f &&
+              std::fabs(push_cloth.params[3]) < 1e-6f,
+          "FM4-P3.2 + NC: FM4 cockpit_headliner keeps submat 23 with params[3]=0.0467 linear (cloth stays 0.0)");
+  }
 }
 
 }  // namespace

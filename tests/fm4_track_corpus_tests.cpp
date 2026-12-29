@@ -482,6 +482,49 @@ void test_fm4_topgear_lightmap_and_skybox_parity() {
       "TopGear Draw #456 right runway binds 512x512 stx.bin atlas __bundle:560 (not unrelated 64x64 _0x00000016.bin)");
 }
 
+void test_fm4_p32_lemans_oid_and_camino_skybox() {
+  namespace fs = std::filesystem;
+  std::error_code ec;
+  const fs::path root = "C:/Users/neri/code/crimson-shift/.local/game/disc";
+  const fs::path tu = "C:/Users/neri/code/crimson-shift/.local/game/update";
+  if (!fs::exists(root / "Media/Tracks/LeMans/bin.zip", ec) || !fs::exists(tu, ec)) return;
+  shift::vfs::VirtualFileSystem vfs;
+  std::string err;
+  if (!shift::forzatech_render::mount_forzatech_content(vfs, root, &tu, nullptr, &err)) return;
+  {
+    auto lm_man = world::make_fm4_circuit_manifest("lemans", "ribbon_02", 0u);
+    world::CircuitTrackBackend lm;
+    if (lm.open_from_vfs(vfs, lm_man, 0u, &err)) {
+      size_t tombstones = 0u;
+      for (const auto& inst : lm.pvs_table().fm3_instances) {
+        if (inst.member == 0xFFFFu) ++tombstones;
+      }
+      uint32_t max_oid = 0u;
+      for (const auto& b : lm.visual_batches()) {
+        if (b.world_oid != 0xFFFFFFFFu) max_oid = std::max(max_oid, b.world_oid);
+      }
+      check(lm.pvs_table().fm3_instances.size() == 10692u && tombstones == 509u && max_oid == 10691u,
+            "LeMans/ribbon_02 .pvspatch preserves uncompacted 10497+195=10692 OID slots with 509 tombstones");
+    }
+  }
+  {
+    auto cj_man = world::make_fm4_circuit_manifest("crownjewel", "ribbon_00", 0u);
+    world::CircuitTrackBackend cj;
+    if (cj.open_from_vfs(vfs, cj_man, 0u, &err)) {
+      check(std::fabs(cj.lighting().skybox_height_offset - (-900.0f)) < 1e-2f && cj.lighting().has_filmic_tone &&
+                cj.lighting().has_adaptive_exp && cj.lighting().has_cockpit_exp,
+            "CrownJewel (Camino Viejo) parses SkyboxHeightOffset=-900 and retail <filmicTone> + exposure curves");
+      float sky_min_y = 1e9f;
+      for (const auto& b : cj.visual_batches()) {
+        if ((b.material_flags & world::kMatSky) != 0u && shift::core::upper_ascii(b.effect_name) == "SKY_DIFF_1") {
+          for (const auto& v : b.vertices) sky_min_y = std::min(sky_min_y, v.pos[1]);
+        }
+      }
+      check(sky_min_y < -200.0f, "CrownJewel SKY_DIFF_1 applies SkyboxHeightOffset=-900m (fixes floating valley/gaps)");
+    }
+  }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -494,6 +537,7 @@ int main(int argc, char** argv) {
   test_fm4_material_flags_sh_probes_and_pvspatch_unit();
   test_fm4_homespace03_hdri_uv_and_shadow_floor();
   test_fm4_topgear_lightmap_and_skybox_parity();
+  test_fm4_p32_lemans_oid_and_camino_skybox();
   if (g_fail == 0) {
     std::printf("fm4_track_corpus_tests: ALL PASSED\n");
     return 0;

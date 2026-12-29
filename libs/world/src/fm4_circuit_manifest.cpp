@@ -261,4 +261,72 @@ void filter_fm4_active_skybox_batches(std::vector<WorldVisualBatch>& batches,
   }
 }
 
+bool parse_fm4_filmic_tonemap_xml(std::string_view clean_xml, CircuitTrackLighting& out) {
+  const std::string lc = lower_ascii(clean_xml);
+  auto find_tag = [&](std::string_view tag) -> std::string_view {
+    const std::string needle = "<" + lower_ascii(tag);
+    size_t p = lc.find(needle);
+    while (p != std::string::npos) {
+      const size_t after = p + needle.size();
+      if (after < lc.size() && (lc[after] == ' ' || lc[after] == '\t' || lc[after] == '\r' || lc[after] == '\n' ||
+                                lc[after] == '/' || lc[after] == '>')) {
+        const size_t end = lc.find('>', after);
+        if (end != std::string::npos) return clean_xml.substr(after, end - after);
+      }
+      p = lc.find(needle, after);
+    }
+    return {};
+  };
+  auto parse_attr = [&](std::string_view attrs, std::string_view name, float& dst) -> bool {
+    const std::string la = lower_ascii(attrs);
+    const std::string key = lower_ascii(name) + "=";
+    const size_t p = la.find(key);
+    if (p == std::string::npos) return false;
+    size_t v0 = p + key.size();
+    while (v0 < attrs.size() && (attrs[v0] == ' ' || attrs[v0] == '\"' || attrs[v0] == '\'')) ++v0;
+    const char* s = attrs.data() + v0;
+    char* e = nullptr;
+    const float val = std::strtof(s, &e);
+    if (e == s || !std::isfinite(val)) return false;
+    dst = val;
+    return true;
+  };
+  bool any = false;
+  if (const std::string_view ft = find_tag("filmicTone"); !ft.empty()) {
+    bool got = false;
+    got |= parse_attr(ft, "white", out.filmic_white);
+    got |= parse_attr(ft, "shoulderStrength", out.filmic_hable[0]);
+    got |= parse_attr(ft, "linearStrength", out.filmic_hable[1]);
+    got |= parse_attr(ft, "linearAngle", out.filmic_hable[2]);
+    got |= parse_attr(ft, "toeStrength", out.filmic_hable[3]);
+    got |= parse_attr(ft, "toeNumerator", out.filmic_hable[4]);
+    got |= parse_attr(ft, "toeDenominator", out.filmic_hable[5]);
+    got |= parse_attr(ft, "exposure", out.filmic_exposure);
+    if (got) out.has_filmic_tone = true, any = true;
+  }
+  auto parse_exp = [&](std::string_view tag, std::array<float, 4>& k, std::array<float, 4>& ev, bool& flag) {
+    if (const std::string_view el = find_tag(tag); !el.empty()) {
+      bool ok = false;
+      ok |= parse_attr(el, "Key_ExtraDark", k[0]);
+      ok |= parse_attr(el, "Key_Dark", k[1]);
+      ok |= parse_attr(el, "Key_Light", k[2]);
+      ok |= parse_attr(el, "Key_ExtraLight", k[3]);
+      ok |= parse_attr(el, "Exp_ExtraDark", ev[0]);
+      ok |= parse_attr(el, "Exp_Dark", ev[1]);
+      ok |= parse_attr(el, "Exp_Light", ev[2]);
+      ok |= parse_attr(el, "Exp_ExtraLight", ev[3]);
+      if (ok) flag = true, any = true;
+    }
+  };
+  parse_exp("ToneMapAdaptiveExposure", out.exp_ext_keys, out.exp_ext_ev, out.has_adaptive_exp);
+  parse_exp("ToneMapCockpitExposure", out.exp_cp_keys, out.exp_cp_ev, out.has_cockpit_exp);
+  if (const std::string_view ds = find_tag("DesaturateAmount"); !ds.empty()) {
+    any |= parse_attr(ds, "value", out.desaturate_amount) || parse_attr(ds, "val", out.desaturate_amount);
+  }
+  if (const std::string_view bp = find_tag("bloomPersist"); !bp.empty()) {
+    any |= parse_attr(bp, "value", out.bloom_persist) || parse_attr(bp, "val", out.bloom_persist);
+  }
+  return any;
+}
+
 }  // namespace world

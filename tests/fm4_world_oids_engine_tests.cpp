@@ -107,6 +107,8 @@ void test_pvs_patch_preserves_instance_oid_indexing() {
   }
   fh1::PvsPatch patch{};
   patch.version = 1u;
+  patch.removed_instances.push_back(0u);
+  patch.removed_models.push_back(1u);
   fh1::PvsInstancePlacement added{};
   added.member = 99u;
   added.flags = 0x0FFFu;
@@ -116,9 +118,15 @@ void test_pvs_patch_preserves_instance_oid_indexing() {
   patch.added_instances.push_back(added);
 
   std::string err;
-  check(fh1::apply_pvs_patch(tbl, patch, &err), "M3: apply_pvs_patch merges added FM4 instance");
-  check(tbl.fm3_instances.size() == 4u && tbl.fm3_instances[3].member == 99u,
-        "M3: patched FM4 instance receives deterministic world_oid index 3");
+  check(fh1::apply_pvs_patch(tbl, patch, &err),
+        "M3: apply_pvs_patch tombstones removed base slots & merges added FM4 instance");
+  check(tbl.fm3_instances.size() == 4u && tbl.fm3_instances[0].member == 0xFFFFu &&
+            tbl.fm3_instances[1].member == 0xFFFFu && tbl.fm3_instances[2].member == 2u &&
+            tbl.fm3_instances[3].member == 99u,
+        "M3: uncompacted .pvspatch keeps surviving base world_oid=2 at index 2 and added instance at index 3");
+  // Negative Control: legacy compaction would shrink size to 2 and shift surviving base OID 2 down to index 0!
+  check(tbl.fm3_instances.size() != 2u && tbl.fm3_instances[0].member != 2u,
+        "M3 NC-P32: .pvspatch never compacts base instances or shifts surviving Le Mans world_oids");
 
   // Negative Control 2: unsupported patch version fails loudly without mutating PvsObjectTable.
   fh1::PvsPatch bad{};

@@ -25,24 +25,12 @@ struct OpenWorldStreamCache;
 struct OpenWorldStreamSnapshot;
 struct StreamedPgeoExtras;
 
-enum class WorldKind : uint8_t {
-  kOpenWorld = 0,
-  kCircuit = 1,
-  kPointToPoint = 2,
-};
+enum class WorldKind : uint8_t { kOpenWorld = 0, kCircuit = 1, kPointToPoint = 2 };
 
-// Parameterized descriptor for any ForzaTech 360 open world or circuit track (ARCH-18/19).
 struct WorldManifest {
-  std::string game_id;
-  std::string world_name;       // e.g. "colorado", "anthem", "lagunaseca"
-  std::string ribbon_name = "ribbon_00";
+  std::string game_id, world_name, ribbon_name = "ribbon_00";
   WorldKind kind = WorldKind::kOpenWorld;
-  std::string bin_zip_vpath;
-  std::string col_vpath;
-  std::string pvs_vpath;
-  std::string hex_vpath;
-  std::string pvsz_lookup_vpath;
-  std::string filename_map_vpath;
+  std::string bin_zip_vpath, col_vpath, pvs_vpath, hex_vpath, pvsz_lookup_vpath, filename_map_vpath;
   std::string track_settings_vpath, cubemap_vpath, crowd_vpath, mlp_stem;
   std::string pvs_patch_vpath, sh_probe_vpath, patch_bin_prefix;
   uint32_t tod_index = 0u;
@@ -88,7 +76,12 @@ struct CircuitTrackLighting {
   float crowd_sprite_dist = 60.0f;
   float sh_env_map_top = 1.0f, sh_env_map_bottom = 0.15f, cubemap_far_distance = 750.0f;
   float ibl_ambient_scale = 1.0f, ibl_direct_scale = 1.0f;
+  std::array<float, 6> filmic_hable{0.151f, 0.038f, 0.566f, 0.210f, 0.003f, 0.141f};
+  float filmic_white = 1.50f, filmic_exposure = 0.0f, desaturate_amount = 0.94f, bloom_persist = 0.0f;
+  std::array<float, 4> exp_ext_keys{0.0f, 16.0f, 65.0f, 80.0f}, exp_ext_ev{0.0f, 0.0f, 0.0f, 0.0f};
+  std::array<float, 4> exp_cp_keys{0.0f, 10.0f, 65.0f, 72.0f}, exp_cp_ev{0.0f, 0.0f, 0.0f, 0.0f};
   uint32_t skybox_index = 0u;
+  bool has_filmic_tone = false, has_adaptive_exp = false, has_cockpit_exp = false;
   bool has_ibl_settings = false, dynamic_cubemap = true, parsed = false;
 };
 

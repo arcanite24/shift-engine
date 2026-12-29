@@ -150,21 +150,26 @@ bool apply_pvs_patch(PvsObjectTable& table, const PvsPatch& patch, std::string* 
     for (size_t k = 0; k < 15u; ++k) table.model_obbs[target].values[k] = patch.added_model_entries[i].bounds_20f[k];
   }
 
-  // 3. Remove invalidated instance placements and merge added 68-byte placements.
+  // 3. Tombstone removed base placements IN PLACE (TU4 never compacts base_count slots;
+  //    every surviving base instance preserves its exact original world_oid == inst_idx)
+  //    and install added 68-byte placements at their exact added_instance_indices[i].
   std::unordered_set<uint16_t> removed_inst(patch.removed_instances.begin(), patch.removed_instances.end());
   std::unordered_set<uint16_t> removed_mdl(patch.removed_models.begin(), patch.removed_models.end());
   if (!removed_inst.empty() || !removed_mdl.empty()) {
-    std::vector<PvsInstancePlacement> kept;
-    kept.reserve(table.fm3_instances.size() + patch.added_instances.size());
     for (size_t idx = 0; idx < table.fm3_instances.size(); ++idx) {
-      if (idx < 65536u && removed_inst.count(static_cast<uint16_t>(idx)) > 0u) continue;
-      if (removed_mdl.count(table.fm3_instances[idx].member) > 0u) continue;
-      kept.push_back(table.fm3_instances[idx]);
+      if ((idx < 65536u && removed_inst.count(static_cast<uint16_t>(idx)) > 0u) ||
+          removed_mdl.count(table.fm3_instances[idx].member) > 0u) {
+        table.fm3_instances[idx].member = 0xFFFFu;
+      }
     }
-    table.fm3_instances = std::move(kept);
   }
-  for (const auto& inst : patch.added_instances) {
-    table.fm3_instances.push_back(inst);
+  PvsInstancePlacement tombstone{};
+  tombstone.member = 0xFFFFu;
+  for (size_t i = 0; i < patch.added_instances.size(); ++i) {
+    const size_t target = (i < patch.added_instance_indices.size()) ? size_t(patch.added_instance_indices[i])
+                                                                    : table.fm3_instances.size();
+    if (target >= table.fm3_instances.size()) table.fm3_instances.resize(target + 1u, tombstone);
+    table.fm3_instances[target] = patch.added_instances[i];
   }
   return true;
 }

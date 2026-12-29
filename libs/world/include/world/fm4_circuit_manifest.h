@@ -49,4 +49,8 @@ bool read_circuit_rmb_with_patch_override(const shift::vfs::VirtualFileSystem& v
 // active dome selected by `TrackSettings*.xml` `<SkyboxIndex>` remains (eliminating dome Z-fighting).
 void filter_fm4_active_skybox_batches(std::vector<WorldVisualBatch>& batches, const CircuitTrackLighting& lighting);
 
+// Parses retail FM4 TrackSettings*.xml <filmicTone>, <ToneMapAdaptiveExposure>,
+// <ToneMapCockpitExposure>, <DesaturateAmount>, and <bloomPersist>.
+bool parse_fm4_filmic_tonemap_xml(std::string_view clean_xml, CircuitTrackLighting& out);
+
 }  // namespace world

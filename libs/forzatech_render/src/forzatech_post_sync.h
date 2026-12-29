@@ -276,6 +276,34 @@ inline void apply_circuit_filmic_post(const world::CircuitTrackLighting& tl, flo
     ps.lut_enabled = false;
     return;
   }
+  if (tl.parsed && tl.has_filmic_tone) {
+    // Retail FM4 TrackSettings*.xml <filmicTone> + <ToneMapAdaptiveExposure>/<ToneMapCockpitExposure>
+    // (verified live Xenos Hockenheim Draw #1766 & Camino Viejo Draw #2167 ToneMap VS/PS).
+    for (size_t k = 0; k < 6u; ++k) ps.hable[k] = tl.filmic_hable[k];
+    ps.white = std::clamp(tl.filmic_white, 0.25f, 8.0f);
+    const bool use_cp_exp = is_cockpit && tl.has_cockpit_exp;
+    const bool has_ae = use_cp_exp || tl.has_adaptive_exp;
+    ps.auto_exposure = has_ae;
+    if (has_ae) {
+      const auto& keys = use_cp_exp ? tl.exp_cp_keys : tl.exp_ext_keys;
+      const auto& evs = use_cp_exp ? tl.exp_cp_ev : tl.exp_ext_ev;
+      for (size_t k = 0; k < 4u; ++k) ps.exp_keys[k] = keys[k], ps.exp_ev[k] = evs[k];
+      ps.exposure = std::clamp(tl.filmic_exposure, -2.0f, 4.0f);
+      ps.adapt_alpha = (std::isfinite(tl.tone_map_delay) && tl.tone_map_delay > 1e-4f)
+                           ? std::clamp(tl.tone_map_delay, 0.02f, 1.0f)
+                           : 0.10f;
+    } else {
+      ps.exposure = std::exp2(std::clamp(tl.filmic_exposure, -2.0f, 4.0f));
+    }
+    ps.brightness = 0.0f;
+    ps.bloom_cutoff = std::clamp(tl.bloom_cutoff, 0.20f, 4.0f);
+    ps.bloom_scale = std::clamp(tl.bloom_scale * 0.55f, 0.0f, 1.5f);
+    ps.bloom_persist = std::clamp(tl.bloom_persist * 60.0f, 0.0f, 0.90f);
+    ps.desaturate = std::clamp(tl.desaturate_amount, 0.50f, 1.40f);
+    ps.contrast = 1.0f;
+    ps.lut_enabled = false;
+    return;
+  }
   ps.exposure = 0.94f * std::clamp(sky_exposure, 0.75f, 1.35f);
   ps.brightness = 0.0f;
   ps.bloom_cutoff = tl.parsed ? std::clamp(tl.bloom_cutoff, 0.20f, 4.0f) : 1.15f;

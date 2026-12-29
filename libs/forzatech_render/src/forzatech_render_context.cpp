@@ -197,7 +197,7 @@ void ShiftRenderContext::update_tod_and_lut(const ShiftFrameDesc& frame, const f
     } else if (backend && backend->kind() == world::WorldKind::kCircuit) {
       const auto& eff_tl =
           (game_id == "fm4" && has_fm4_tod_lighting_override) ? fm4_tod_lighting_override : backend->lighting();
-      shift::forzatech_render::apply_circuit_filmic_post(eff_tl, sky_sample.exposure, ps, false);
+      shift::forzatech_render::apply_circuit_filmic_post(eff_tl, sky_sample.exposure, ps, false, is_cockpit);
     }
     const bool is_circuit_title = (game_id == "fm3" || game_id == "fm4");
     const float mb_min = is_circuit_title ? 6.0f : 12.0f;

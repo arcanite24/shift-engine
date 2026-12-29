@@ -1196,8 +1196,7 @@ void append_rmb_visual_batches(const fh1::RenderModel& rmb, std::span<const uint
       }
       batch.lod_tier = lod_tier;
 
-      const bool is_road_mat = (mm.is_road != 0u);
-      const bool has_splat_tex = (mm.splat != kNoTexture);
+      const bool is_road_mat = (mm.is_road != 0u), has_splat_tex = (mm.splat != kNoTexture);
       const bool has_ao_or_lm = (batch.ao_map_tex_id != 0u || !batch.ao_map_tex_hint.empty() ||
                                  batch.light_map_tex_id != 0u || !batch.light_map_tex_hint.empty() ||
                                  eff_has_lm || norm_eff.find("_AO") != std::string::npos);
@@ -1212,12 +1211,12 @@ void append_rmb_visual_batches(const fh1::RenderModel& rmb, std::span<const uint
           resolve_fm3_uv1_slot(norm_eff, mm.mat_consts.shader_flags, lightmap_slot, layout.texcoord[1],
                                layout.texcoord[2], layout.last_texcoord(), mm.mat_consts.shader_flags_hi);
       const int uv1_atlas_sl = resolve_fm3_uv1_atlas_slot(mm.mat_consts.shader_flags_hi, int(uv1_sl));
-
+      const bool sky_y = is_sky_model || ((batch.material_flags & kMatSky) != 0u &&
+                                          (mm.mat_consts.shader_flags_hi & kWmfHiFm4HdriLogLuv) == 0u);
       constexpr uint32_t kUnmapped = std::numeric_limits<uint32_t>::max();
       std::vector<uint32_t> remap(obj.vertex_count, kUnmapped);
       batch.indices.reserve(tris.size());
       batch.vertices.reserve(std::min<size_t>(obj.vertex_count, tris.size()));
-
       auto map_vertex = [&](uint32_t vi) -> uint32_t {
         if (remap[vi] != kUnmapped) return remap[vi];
         const uint32_t out_idx = static_cast<uint32_t>(batch.vertices.size());
@@ -1230,7 +1229,7 @@ void append_rmb_visual_batches(const fh1::RenderModel& rmb, std::span<const uint
           p = {static_cast<float>(q[0]), static_cast<float>(q[1]), static_cast<float>(q[2])};
         }
         if (negate_z) p[2] = -p[2];
-        if (is_sky_model && lighting && lighting->parsed) p[1] += lighting->skybox_height_offset;
+        if (sky_y && lighting && lighting->parsed) p[1] += lighting->skybox_height_offset;
         v.pos = p;
         auto decode_dir = [&](int off) -> std::array<float, 3> {
           if (off < 0 || size_t(off) + 4u > obj.stride) return {0.0f, 0.0f, 0.0f};
@@ -1786,7 +1785,7 @@ bool parse_track_settings_xml(std::string_view xml, CircuitTrackLighting& out) {
   if (find_xml_element_ci(clean, "Performance", body, inner)) {
     any |= xml_attr_bool_ci(body, {"DynamicCubemap"}, out.dynamic_cubemap);
   }
-  any |= parse_fm3_tonemap_xml(clean, out);
+  any |= parse_fm3_tonemap_xml(clean, out) | parse_fm4_filmic_tonemap_xml(clean, out);
   out.parsed = any;
   return any;
 }
@@ -2711,13 +2710,12 @@ bool CircuitTrackBackend::open_from_vfs(const shift::vfs::VirtualFileSystem& vfs
     if (use_fm3_instances) {
       inst_by_member.reserve(pvs_table_.fm3_instances.size() / 2 + 16);
       for (size_t idx = 0; idx < pvs_table_.fm3_instances.size(); ++idx) {
-        inst_by_member[pvs_table_.fm3_instances[idx].member].push_back(idx);
+        if (pvs_table_.fm3_instances[idx].member != 0xFFFFu)
+          inst_by_member[pvs_table_.fm3_instances[idx].member].push_back(idx);
       }
     }
     size_t total_visual_tris = 0;
-    const size_t max_circuit_tris = is_fm4 ? 0u : 3500000u;
-    const size_t max_placed_per_model = is_fm4 ? std::numeric_limits<size_t>::max() : 256u;
-
+    const size_t max_circuit_tris = is_fm4 ? 0u : 3500000u, max_placed_per_model = is_fm4 ? SIZE_MAX : 256u;
     for (const auto& m : rmb_list) {
       const bool is_sky = (m.find(".sky.") != std::string::npos);
       const uint32_t model_num = parse_rmb_model_number(m);

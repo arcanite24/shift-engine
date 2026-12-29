@@ -55,7 +55,12 @@ void eval_car_cockpit_material(inout CarSurface s, uint klass, uint flags, uint 
     s.emissive = mark * (0.30 * head_amt * gauge_night_atten);
     s.gloss = 0.25;
   } else if (!kAllowFullSpecial || klass == kInterior) {
-    if ((flags & kFlagSlot1) != 0u) {
+    bool is_fm4_headliner =
+        (frame.fog_params.w >= -0.5 && frame.fm3_sky_params.w > 1.5 && submat == 23u && draw.params.w > 0.001);
+    if (is_fm4_headliner) {
+      // Retail FM4 cockpit_headliner (Draw #412): flat linear CockpitHeadlinerColor (c81 = 0.04696), no diffuse map.
+      s.base = vec3(draw.params.w);
+    } else if ((flags & kFlagSlot1) != 0u) {
       s.base = t1.rgb * draw_tint.rgb;
     } else if (submat == 5u) {
       s.base = vec3(0.24, 0.25, 0.27) * draw_tint.rgb;
@@ -127,8 +132,10 @@ vec3 eval_car_cockpit_diffuse_light(uint klass, uint submat, bool in_cockpit_int
       min_cp_shadow = (submat == 33u) ? 1.50 : ((klass == kChrome && submat == 24u) ? 0.20 : 0.25);
     }
   } else if (is_fm4_cp) {
-    // Retail FM4 live Hockenheim Dusk cockpit Draw #403/#413: c87 MinShadowValue = 0.20 (plastic/leather) / 0.60+ (metal).
-    min_cp_shadow = (submat == 5u) ? 0.60 : (in_cockpit_interior ? 0.20 : 0.0);
+    // Retail FM4 live Hockenheim Dusk cockpit Draw #403/#413: c87 MinShadowValue = 0.20 (plastic/leather) / 0.60+ (metal),
+    // Draw #412 cockpit_headliner (submat 23 + params.w > 0): c82.x = 0.0.
+    min_cp_shadow =
+        (submat == 5u) ? 0.60 : ((submat == 23u && draw.params.w > 0.001) ? 0.0 : (in_cockpit_interior ? 0.20 : 0.0));
   } else {
     min_cp_shadow = (submat == 5u) ? 0.60
                                    : ((klass == kChrome && submat == 24u) ? (in_cockpit_interior ? 0.20 : 0.0) : 0.0);
@@ -142,7 +149,8 @@ vec3 eval_car_cockpit_diffuse_light(uint klass, uint submat, bool in_cockpit_int
   vec3 l0_probe = max(vec3(frame.sh_l1_r.x, frame.sh_l1_g.x, frame.sh_l1_b.x) * (1.1807 * 0.31830989),
                       mix(gnd_col, sky_col, max(sh_t, 0.45)) * car_ibl_amb);
   l0_probe *= mix(1.0, 0.45, car_night_w);
-  vec3 sh_amb_cp = (submat == 23u) ? (l0_probe * prt_vis) : (mix(hemi_col, l0_probe, 0.45) * prt_vis);
+  vec3 sh_amb_cp =
+      (submat == 23u || submat == 34u) ? (l0_probe * prt_vis) : (mix(hemi_col, l0_probe, 0.45) * prt_vis);
   if (!is_v11_cp && klass == kChrome && submat == 24u) {
     // Retail shaders_v16::cockpit_chrome/p0 ([346] PS): ChromeDiffuseScale=0.0, ChromeAmbientScale=0.02
     // (s.base already carries 0.02; no 2.5x sun or 4.0x shLightScalars amplification).
@@ -187,11 +195,12 @@ vec3 eval_car_cockpit_specular(uint klass, uint submat, bool in_cockpit_interior
   } else if (submat == 21u || submat == 22u) {
     highp float lp = spec_aa_power(12.0, geom_spec_var_raw);
     sp = float(safe_spec_pow(rdotl_bump, lp)) * 0.17 * aa_damp;
-  } else if (submat != 23u && submat != 31u) {
+  } else if (submat != 23u && submat != 31u && submat != 34u) {
     highp float pp = spec_aa_power(7.0, geom_spec_var_raw);
     sp = float(safe_spec_pow(rdotl_bump, pp)) * 0.17 * aa_damp;
   }
-  return direct_col * (cp_spec_k * sp * spec_shadow) + dyn_spec_std * ((klass == kGauge || submat == 23u) ? 0.0 : 0.25);
+  return direct_col * (cp_spec_k * sp * spec_shadow) +
+         dyn_spec_std * ((klass == kGauge || submat == 23u || submat == 34u) ? 0.0 : 0.25);
 }
 
 vec3 eval_car_mirror_shading(uint submat, vec3 r, float occlusion) {
