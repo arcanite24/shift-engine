@@ -211,7 +211,7 @@ CarAtlasSelection select_car_atlas_members(const std::vector<std::string>& membe
     const bool is_l0 = base.find("lod0") != std::string::npos;
     int s0 = 0;
     int s1 = 0;
-    if (base == "nodamage_lod0.xds") {
+    if (base == "nodamage_lod0.xds" || base == "nodamage_s_lod0.xds") {
       s0 = 110;
       s1 = 70;
     } else if (base == "nodamage.xds") {

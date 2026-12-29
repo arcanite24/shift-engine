@@ -149,7 +149,7 @@ struct TodState {
   // Atmospheric distance/height/scatter fog (FH1/FH2 exponential + FM3 linear-clamped c241).
   std::array<float, 3> fog_color{0.091f, 0.1374f, 0.1446f};
   float fog_density = 0.03f, fog_start = 975.0f;
-  bool fog_linear_mode = false;
+  bool fog_linear_mode = false, fm4_car_lighting = false;
   float fog_linear_slope = 0.0f, fog_linear_min = 0.0f, fog_linear_max = 0.0f;
   std::array<float, 3> fog_sun_scatter_color{0.223f, 0.223f, 0.223f};
   float fog_sun_scatter_power = 5.0f, fog_sun_scatter_start = 0.0f, fog_sun_scatter_rampup = 10000.0f;

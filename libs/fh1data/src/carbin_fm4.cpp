@@ -30,10 +30,21 @@ std::vector<uint8_t> take_vec(BeReader& r, size_t n) {
   return {bytes.begin(), bytes.end()};
 }
 
-uint8_t snorm16_to_u8_01(int16_t raw) {
+uint8_t prt_l0_snorm16_to_ao_u8(int16_t raw) {
+  // Verified Cars/shaders_v16.fxobj VS[13]: TEXCOORD3 is SHORT4N unpacked as
+  // (raw * 0.5 + 0.5) * c126.y + c126.x (c126 ~= [-0.334, 0.665]), so open-sky L0
+  // (1/(2*sqrt(pi)) = 0.28209) corresponds to raw ~= +0.848. showroom.vert expects
+  // in_light.x in [0..100] (occ = clamp(in_light.x * 255 / 100, 0, 1)).
+  const float norm = static_cast<float>(raw) / 32767.0f;
+  const float ao01 = std::clamp(norm / 0.848f, 0.0f, 1.0f);
+  return static_cast<uint8_t>(std::lround(ao01 * 100.0f));
+}
+
+uint8_t prt_l1_snorm16_to_i8_bits(int16_t raw) {
+  // showroom.vert decodes bytes 1..3 as two's-complement int8 (-ny, +nz, -nx) / 90.0.
   const float norm = std::clamp(static_cast<float>(raw) / 32767.0f, -1.0f, 1.0f);
-  const float unit = std::clamp(norm * 0.5f + 0.5f, 0.0f, 1.0f);
-  return static_cast<uint8_t>(std::lround(unit * 255.0f));
+  const int v = std::clamp(static_cast<int>(std::lround(norm * 90.0f)), -127, 127);
+  return static_cast<uint8_t>(static_cast<int8_t>(v));
 }
 
 struct LampMatRule {
@@ -96,10 +107,16 @@ CarbinPool read_pool_fm4(BeReader& r) {
       for (int k = 0; k < 4; ++k) v.frame[k] = static_cast<int16_t>(load_be16(p + 16 + 2 * k));
       if (pool.stride == kVertexStrideFm4) {
         for (int k = 0; k < 4; ++k) v.prt_sh[k] = static_cast<int16_t>(load_be16(p + 24 + 2 * k));
-        // Verified Cars/shaders_v16.fxobj VS[13]: TEXCOORD3 is SHORT4N L1 PRT SH unpacked as
-        // (raw.wzyx * 0.5 + 0.5). Populate lighting[0..3] with the swizzled 0..255 equivalents.
-        v.lighting = {snorm16_to_u8_01(v.prt_sh[3]), snorm16_to_u8_01(v.prt_sh[2]), snorm16_to_u8_01(v.prt_sh[1]),
-                      snorm16_to_u8_01(v.prt_sh[0])};
+        // Verified Cars/shaders_v16.fxobj VS[13] (double .wzyx = original xyzw):
+        // prt_sh[0..3] = (L0, -ny, +nz, -nx). Flat unbaked pools (~0) keep open-sky default.
+        const bool unbaked = std::abs(int(v.prt_sh[0])) <= 512 && std::abs(int(v.prt_sh[1])) <= 512 &&
+                             std::abs(int(v.prt_sh[2])) <= 512 && std::abs(int(v.prt_sh[3])) <= 512;
+        if (unbaked) {
+          v.lighting = {100u, 0u, 0u, 0u};
+        } else {
+          v.lighting = {prt_l0_snorm16_to_ao_u8(v.prt_sh[0]), prt_l1_snorm16_to_i8_bits(v.prt_sh[1]),
+                        prt_l1_snorm16_to_i8_bits(v.prt_sh[2]), prt_l1_snorm16_to_i8_bits(v.prt_sh[3])};
+        }
       } else {
         for (int k = 0; k < 4; ++k) v.lighting[k] = p[24 + k];
       }

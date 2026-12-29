@@ -160,6 +160,7 @@ void ShiftRenderContext::update_tod_and_lut(const ShiftFrameDesc& frame, const f
   const ShiftGameplayPhase phase = shift::forzatech_render::resolve_gameplay_phase(frame, showroom_mode);
   const bool in_showroom = (phase == SHIFT_GAMEPLAY_PHASE_SHOWROOM);
   const bool in_photo_mode = (phase == SHIFT_GAMEPLAY_PHASE_PHOTO_MODE);
+  scene->set_driver_hidden(in_showroom);
   auto ps = renderer.post_settings();
   if (has_tod) {
     const float cb = shift::forzatech_render::advance_cockpit_exposure_blend(

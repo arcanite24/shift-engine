@@ -41,7 +41,12 @@ void seed_tod_from_fm4_track(const world::SkyLightingSample& sky, const world::C
   tod.fog_start = 150.0f;
   tod.fog_density = sky.fog_density * 100.0f;
   tod.ibl_direct_car = 1.0f;
+  tod.fm4_car_lighting = true;
   if (track_lighting && track_lighting->parsed) {
+    if (track_lighting->has_ibl_settings && std::isfinite(track_lighting->ibl_ambient_scale) &&
+        track_lighting->ibl_ambient_scale > 0.05f) {
+      tod.ibl_ambient_scale = std::clamp(track_lighting->ibl_ambient_scale, 0.25f, 3.0f);
+    }
     for (int k = 0; k < 3; ++k) {
       const float sc = track_lighting->shadow_color_rgb[size_t(k)];
       tod.shadow_color[size_t(k)] = std::isfinite(sc) ? std::clamp(sc, 0.0f, 1.0f) : 0.35f;
@@ -83,11 +88,19 @@ bool apply_fm4_guest_auth_lighting(const ShiftAuthLightingState& src, const worl
                    std::max(src.sun_color[2], 0.0f)};
   const float car_scale = std::clamp(tod.ibl_direct_car, 0.0f, 4.0f);
   tod.car_sun_color = {tod.sun_color[0] * car_scale, tod.sun_color[1] * car_scale, tod.sun_color[2] * car_scale};
-  tod.hl_top = {std::max(src.sky_color[0], 0.0f), std::max(src.sky_color[1], 0.0f), std::max(src.sky_color[2], 0.0f)};
-  tod.hl_bottom = {std::max(src.ground_color[0], 0.0f), std::max(src.ground_color[1], 0.0f),
-                   std::max(src.ground_color[2], 0.0f)};
-  tod.car_hl_top = tod.hl_top;
-  tod.car_hl_bottom = tod.hl_bottom;
+  // FM4 shaders do not populate FH1 hemispheric c196/c197; preserve TrackSettings.xml
+  // <SHLighting SHTop*, SHBottom*> (seeded above) when guest c196/c197 are zero.
+  const bool has_sky_c196 = (src.sky_color[0] > 1e-4f || src.sky_color[1] > 1e-4f || src.sky_color[2] > 1e-4f);
+  const bool has_gnd_c197 = (src.ground_color[0] > 1e-4f || src.ground_color[1] > 1e-4f || src.ground_color[2] > 1e-4f);
+  if (has_sky_c196) {
+    tod.hl_top = {std::max(src.sky_color[0], 0.0f), std::max(src.sky_color[1], 0.0f), std::max(src.sky_color[2], 0.0f)};
+    tod.car_hl_top = tod.hl_top;
+  }
+  if (has_gnd_c197) {
+    tod.hl_bottom = {std::max(src.ground_color[0], 0.0f), std::max(src.ground_color[1], 0.0f),
+                     std::max(src.ground_color[2], 0.0f)};
+    tod.car_hl_bottom = tod.hl_bottom;
+  }
   tod.ambient_color = {std::max(src.amb_color[0], 0.0f), std::max(src.amb_color[1], 0.0f),
                        std::max(src.amb_color[2], 0.0f)};
 

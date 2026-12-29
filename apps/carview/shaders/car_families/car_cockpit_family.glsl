@@ -101,9 +101,10 @@ void eval_car_cockpit_material(inout CarSurface s, uint klass, uint flags, uint 
 vec3 eval_car_cockpit_diffuse_light(uint klass, uint submat, bool in_cockpit_interior, vec3 sun_col, vec3 sky_col,
                                     vec3 gnd_col, vec3 hemi_col, float ndl, float lit, float sh_t, float car_ibl_amb,
                                     float car_night_w, float prt_l0) {
-  // Retail shaders_v16 (FH1/FH2) shLightScalars = (2.5, 4.0); retail shaders_v11 (FM3 circuit fog_params.w < -0.5)
-  // uses worldLightDirScalar = 1.5 and SH ambient scale = 1.0 (verified FM3 frame_1880 Draws #897-#921).
+  // Retail shaders_v16: FM4 live PS c69 shLightScalars = (5.0, 8.0) (verified LeMans/Hockenheim draws #351/#412),
+  // FH1/FH2 = (2.5, 4.0); FM3 shaders_v11 (fog_params.w < -0.5) = (1.5, 1.0).
   bool is_v11_cp = (frame.fog_params.w < -0.5);
+  bool is_fm4_cp = (!is_v11_cp && frame.fm3_sky_params.w > 1.5);
   // Retail FM3 shaders_v11::gauge_needle/p0 ([65] PS) uses full cockpit SH ambient & MinShadowValue=0.25;
   // only FH1/FH2 v16 submat 15/17 and digital gauge submat 16 use the dark-gauge branch.
   bool is_v16_dark_gauge = (!is_v11_cp && (submat == 15u || submat == 17u)) || (submat == 16u);
@@ -144,8 +145,8 @@ vec3 eval_car_cockpit_diffuse_light(uint klass, uint submat, bool in_cockpit_int
     // (s.base already carries 0.02; no 2.5x sun or 4.0x shLightScalars amplification).
     return sh_amb_cp;
   }
-  float cp_dir_k = in_cockpit_interior ? (is_v11_cp ? 1.5 : 2.5) : (is_v11_cp ? 0.18 : 1.0);
-  float cp_hemi_k = in_cockpit_interior ? (is_v11_cp ? 1.0 : 4.0) : (is_v11_cp ? 0.32 : 1.0);
+  float cp_dir_k = in_cockpit_interior ? (is_v11_cp ? 1.5 : (is_fm4_cp ? 5.0 : 2.5)) : (is_v11_cp ? 0.18 : 1.0);
+  float cp_hemi_k = in_cockpit_interior ? (is_v11_cp ? 1.0 : (is_fm4_cp ? 8.0 : 4.0)) : (is_v11_cp ? 0.32 : 1.0);
   return sun_col * (cp_dir_k * ndl * diff_shadow) + sh_amb_cp * cp_hemi_k;
 }
 
@@ -156,7 +157,8 @@ vec3 eval_car_cockpit_specular(uint klass, uint submat, bool in_cockpit_interior
   // 1.5 on FM3 v11) and max(shadow, MinCockpitSpecular = 0.02); cloth/headliner (submat 23) has zero specular.
   // Apply Toksvig/Kaplanyan geometric normal-variance spec-AA so thin curved air-vent slats never firefly.
   bool is_v11_cp = (frame.fog_params.w < -0.5);
-  float cp_spec_k = is_v11_cp ? 1.5 : 2.5;
+  bool is_fm4_cp = (!is_v11_cp && frame.fm3_sky_params.w > 1.5);
+  float cp_spec_k = is_v11_cp ? 1.5 : (is_fm4_cp ? 5.0 : 2.5);
   float rdotl_geom = clamp(dot(reflect(-view, n_geom), key), 0.0, 1.0);
   float rdotl_bump = clamp(dot(r, key), 0.0, 1.0);
   float aa_damp = 1.0 / (1.0 + 3.5 * float(geom_spec_var_raw));

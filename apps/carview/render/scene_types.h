@@ -26,6 +26,8 @@ struct GpuCarPose {
   drive::Vec3 position{};
   drive::Quat orientation{};
   std::array<float, 3> paint{0.82f, 0.14f, 0.12f};
+  bool has_paint_override = true;  // false = keep baked OEM swatch instead of overriding paint_rgb
+  int8_t paint_finish = -1;        // -1 = auto/OEM, 0..5 = cars::PaintFinish override
   std::array<GpuWheelPose, 4> wheels{};
   size_t asset_index = 0;  // index into uploaded car assets (0 = player car)
   float brake_glow_front = 0.0f;

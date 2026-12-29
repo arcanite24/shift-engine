@@ -129,6 +129,39 @@ void test_fm4_car_unit_and_negative_controls() {
     const fh1::CarbinFm4HeaderInfo info = fh1::parse_fm4_carbin_header_info(tiny);
     check(!info.valid, "M1B NC2: truncated FM4 header rejected by parse_fm4_carbin_header_info");
   }
+
+  // 5. Mounted FER_F142_10_SLOD verification: confirm _cockpit_s.carbin contains real hood/cockpit parts.
+  {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path slod_root = "C:/Users/neri/code/crimson-shift/.local/game/disc";
+    if (fs::exists(slod_root / "Media/cars/fer_f142_10_slod.zip", ec)) {
+      shift::vfs::VirtualFileSystem vfs;
+      std::string err;
+      if (shift::forzatech_render::mount_forzatech_content(vfs, slod_root, nullptr, nullptr, &err)) {
+        shift::vfs::StreamingZipArchive sz;
+        if (sz.open(vfs, "media/cars/fer_f142_10_slod.zip", &err)) {
+          auto inspect_member = [&](const char* mem) {
+            std::vector<uint8_t> raw;
+            fh1::Carbin cb{};
+            if (!sz.read_member(mem, raw, &err) || !fh1::parse_carbin(raw, cb, &err)) return size_t(0u);
+            size_t hood_parts = 0u;
+            for (const auto& p : cb.parts) {
+              if (p.empty_box()) continue;
+              const std::string nl = shift::core::lower_ascii(p.name);
+              if (nl.find("hood") != std::string::npos) ++hood_parts;
+            }
+            return hood_parts;
+          };
+          const size_t s_lod0_hood = inspect_member("fer_f142_10_s_lod0.carbin");
+          const size_t cockpit_s_hood = inspect_member("fer_f142_10_cockpit_s.carbin");
+          std::printf("M1B SLOD FER_F142_10: s_lod0_hood=%zu cockpit_s_hood=%zu\n", s_lod0_hood, cockpit_s_hood);
+          check(s_lod0_hood + cockpit_s_hood > 0u,
+                "M1B SLOD: FER_F142_10_SLOD has real non-placeholder hood part across s_lod0 + cockpit_s");
+        }
+      }
+    }
+  }
 }
 
 void audit_zip_car(const shift::vfs::VirtualFileSystem& vfs, const std::string& vp, const std::string& stem,

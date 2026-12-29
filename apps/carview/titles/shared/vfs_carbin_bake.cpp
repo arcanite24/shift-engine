@@ -148,7 +148,10 @@ cars::bake::Role classify_carbin_role(std::string_view base_low, cars::bake::Cor
       corner = cars::bake::Corner::kRR;
     return is_caliper ? cars::bake::Role::kCaliper : cars::bake::Role::kRotor;
   }
-  if (shift::core::iends_with_ascii(base_low, "_cockpit.carbin")) return cars::bake::Role::kCockpit;
+  if (shift::core::iends_with_ascii(base_low, "_cockpit.carbin") ||
+      shift::core::iends_with_ascii(base_low, "_cockpit_s.carbin")) {
+    return cars::bake::Role::kCockpit;
+  }
   if (shift::core::iends_with_ascii(base_low, "_lod0.carbin")) return cars::bake::Role::kLod0;
   return cars::bake::Role::kExterior;
 }
@@ -207,14 +210,15 @@ std::vector<cars::bake::MorphTarget> decode_wheel_morphs(const fh1::CarbinPart& 
 
 void assign_subsection_slots(cars::bake::Subsection& s, cars::bake::Role role, const std::set<std::string>& own) {
   const std::string t = shift::core::lower_ascii(s.technique);
-  auto own_ref = [&](const std::string& a, const std::string& b) -> std::string {
+  auto own_ref = [&](const std::string& a, const std::string& b, const std::string& c = {}) -> std::string {
     const std::string pfx = (role == cars::bake::Role::kWheel || role == cars::bake::Role::kTyre) ? "wheel:" : "car:";
-    if (own.count(a)) return pfx + a;
-    if (own.count(b)) return pfx + b;
+    if (!a.empty() && own.count(a)) return pfx + a;
+    if (!b.empty() && own.count(b)) return pfx + b;
+    if (!c.empty() && own.count(c)) return pfx + c;
     return "";
   };
   if (role == cars::bake::Role::kWheel) {
-    s.slots[0] = own_ref(s.lod == 0 ? "wheel_lod0.xds" : "wheel.xds", "wheel_lod0.xds");
+    s.slots[0] = own_ref("wheel_s_lod0.xds", s.lod == 0 ? "wheel_lod0.xds" : "wheel.xds", "wheel_lod0.xds");
     if (cars::is_blur_rim_technique(t) && own.count("wheel0.xds")) s.slots[1] = "wheel:wheel0.xds";
     return;
   }
@@ -232,22 +236,23 @@ void assign_subsection_slots(cars::bake::Subsection& s, cars::bake::Role role, c
         // Retail cockpit_solid (#1064/#1190) and cockpit_headliner (#921/[343]) use flat shader albedo.
         s.slots[1].clear();
       } else if (t == "wood" || t == "cockpit_wood") {
-        s.slots[1] = own.count("wood.xds") ? "car:wood.xds" : own_ref("interior_lod0.xds", "interior.xds");
+        s.slots[1] = own.count("wood.xds") ? "car:wood.xds"
+                                           : own_ref("interior_s_lod0.xds", "interior_lod0.xds", "interior.xds");
       } else if (t == "interior" && role != cars::bake::Role::kCockpit) {
         s.slots[1] = "@atlas";
       } else {
-        s.slots[1] = own_ref("interior_lod0.xds", "interior.xds");
+        s.slots[1] = own_ref("interior_s_lod0.xds", "interior_lod0.xds", "interior.xds");
       }
       break;
     case cars::bake::MaterialClass::kGauge:
       if (t.find("gauge_emissive") != std::string::npos && own.count("interior_emissive_lod0.xds")) {
         s.slots[1] = "car:interior_emissive_lod0.xds";
       } else {
-        s.slots[1] = own_ref("interior_lod0.xds", "interior.xds");
+        s.slots[1] = own_ref("interior_s_lod0.xds", "interior_lod0.xds", "interior.xds");
       }
       break;
     case cars::bake::MaterialClass::kLamp:
-      s.slots[1] = own_ref("lights_lod0.xds", "lights.xds");
+      s.slots[1] = own_ref("lights_s_lod0.xds", "lights_lod0.xds", "lights.xds");
       break;
     case cars::bake::MaterialClass::kCarbon:
       s.slots[1] = "shared:carbonfiber.xds";
@@ -255,11 +260,11 @@ void assign_subsection_slots(cars::bake::Subsection& s, cars::bake::Role role, c
     case cars::bake::MaterialClass::kGlass:
       if (shift::core::istarts_with_ascii(t, "detail_glass_") || shift::core::istarts_with_ascii(t, "lights_gls_") ||
           t == "lights_glass" || t == "light_glass") {
-        s.slots[1] = own_ref("lights_lod0.xds", "lights.xds");
+        s.slots[1] = own_ref("lights_s_lod0.xds", "lights_lod0.xds", "lights.xds");
       }
       break;
     default:
-      if (t == "numplate") s.slots[1] = own_ref("lights_lod0.xds", "lights.xds");
+      if (t == "numplate") s.slots[1] = own_ref("lights_s_lod0.xds", "lights_lod0.xds", "lights.xds");
       if (t == "bumper_frame") s.slots[1] = "shared:bumper_frame.xds";
       if (t == "grille1" || t == "grille1_alpha") s.slots[1] = "shared:grille1_alpha.xds";
       if (t == "grille2" || t == "grille2_alpha") s.slots[1] = "shared:grille2_alpha.xds";
@@ -561,7 +566,7 @@ void load_vfs_paint_settings(const VfsCarSource& src, const VfsCarSource& shared
       }
       continue;
     }
-    if (name == "shadersettings.xml") {
+    if (name == "shadersettings.xml" || name == "shadersettings_slod.xml") {
       (void)cars::parse_car_shader_settings_xml(read_xml(src, member), out.paint.overrides);
       continue;
     }
@@ -612,7 +617,8 @@ bool build_car_bake_from_vfs(const shift::vfs::VirtualFileSystem& vfs, const shi
     if (m.find('/') != std::string::npos || m.find('\\') != std::string::npos) continue;
     const std::string base = basename_lower(m);
     if (!shift::core::iends_with_ascii(base, ".carbin") || shift::core::istarts_with_ascii(base, "stripped_")) continue;
-    if (shift::core::iends_with_ascii(base, "_cockpit.carbin")) {
+    if (shift::core::iends_with_ascii(base, "_cockpit.carbin") ||
+        shift::core::iends_with_ascii(base, "_cockpit_s.carbin")) {
       cockpit_later.push_back(m);
     } else {
       exterior_first.push_back(m);
@@ -653,7 +659,13 @@ bool build_car_bake_from_vfs(const shift::vfs::VirtualFileSystem& vfs, const shi
     out.tyre_textures = out.tyre;
   }
   if (!out.car.car.wheel_media.empty()) {
-    out.stats.has_real_wheel_mesh = load_wheel_or_tyre_from_vfs(vfs, out.car.car.wheel_media, false, out.wheel);
+    if (out.stats.is_slod) {
+      out.stats.has_real_wheel_mesh =
+          load_wheel_or_tyre_from_vfs(vfs, out.car.car.wheel_media + "_slod", false, out.wheel);
+    }
+    if (!out.stats.has_real_wheel_mesh) {
+      out.stats.has_real_wheel_mesh = load_wheel_or_tyre_from_vfs(vfs, out.car.car.wheel_media, false, out.wheel);
+    }
   }
   if (!out.stats.has_real_wheel_mesh) {
     for (const auto& wf : vfs.list_files("media/wheels")) {

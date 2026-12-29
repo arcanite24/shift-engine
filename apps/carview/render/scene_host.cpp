@@ -368,10 +368,13 @@ void SceneHost::update_guest_instances(const double m_inv_d[16], const std::arra
     const bool unique_clone = (clone_idx < kMaxGuestWheelClones);
     Showroom* guest = ensure_guest_car(ci.asset_index, unique_clone ? clone_idx : 0u, /*allow_sync=*/false);
     if (!guest) continue;
-    const size_t colour = vfs_oem_colour_index(guest->car(), ci.paint);
+    Showroom::Instance inst{};
+    inst.car = guest;
+    const size_t colour = configure_guest_instance_paint(ci.asset_index, *guest, ci, inst);
     const bool own_clone = unique_clone && clone_idx < cars_[ci.asset_index].guests.size() &&
                            guest == cars_[ci.asset_index].guests[clone_idx].get();
     if (own_clone) {
+      guest->set_driver_visible(!showroom_interior_ && !driver_hidden_);
       apply_car_wheels(*guest, ci);
       const size_t stock = colour == SIZE_MAX ? 0u : colour;
       if (stock != guest->colour_index()) guest->preview_colour(stock);
@@ -381,18 +384,7 @@ void SceneHost::update_guest_instances(const double m_inv_d[16], const std::arra
     const double g_pitch = ci.exact_chassis_transform ? 0.0 : guest->car().pitch;
     const double g_lift = ci.exact_chassis_transform ? 0.0 : guest->car().lift;
     model_to_world_d(g_pitch, g_lift, ci.orientation, ci.position, G_d);
-    Showroom::Instance inst{};
-    inst.car = guest;
     mat4_mul_d_to_f(m_inv_d, G_d, inst.model);
-    inst.has_paint = true;
-    const auto rgb = colour == SIZE_MAX ? ci.paint : vfs_oem_linear_rgb(guest->colours()[colour]);
-    std::copy(rgb.begin(), rgb.end(), inst.paint_rgb);
-    if (colour != SIZE_MAX) inst.paint_finish = guest->colours()[colour].metallic ? 1 : 0;
-    const auto& slot = cars_[ci.asset_index];
-    if (slot.has_body_paint_override && slot.body_paint_rgb == ci.paint &&
-        (colour == SIZE_MAX || slot.body_paint_finish != cars::PaintFinish::kMetallic)) {
-      inst.paint_finish = static_cast<int8_t>(slot.body_paint_finish);
-    }
     inst.has_lamps = true;
     inst.lamps = ci.has_lamp_vectors ? ci.lamp_vectors : build_lamp_state(ci).vectors();
     inst.fade_alpha = std::clamp(ci.fade_alpha, 0.0f, 1.0f);
@@ -494,7 +486,7 @@ void SceneHost::set_frame_state(const float view_proj[16], const std::array<floa
   apply_material_lighting_to_frame(frame, showroom_interior_ || (tod_state != nullptr && !tod_state->fog_linear_mode));
   primary_->set_frame(frame);
 
-  primary_->set_driver_visible(!showroom_interior_);
+  primary_->set_driver_visible(!showroom_interior_ && !driver_hidden_);
   if (have_player) apply_player_car_frame(*primary_, cars[0], real_time_sec, dt);
 
   update_guest_instances(M_inv_d, eye, cars);

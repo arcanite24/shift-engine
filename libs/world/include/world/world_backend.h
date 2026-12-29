@@ -89,8 +89,8 @@ struct CircuitTrackLighting {
   std::array<float, 3> crowd_light_rgb{1.5f, 1.5f, 1.5f};
   float crowd_sprite_dist = 60.0f;
   float sh_env_map_top = 1.0f, sh_env_map_bottom = 0.15f, cubemap_far_distance = 750.0f;
-  bool dynamic_cubemap = true;
-  bool parsed = false;
+  float ibl_ambient_scale = 1.0f, ibl_direct_scale = 1.0f;
+  bool has_ibl_settings = false, dynamic_cubemap = true, parsed = false;
 };
 
 bool parse_track_settings_xml(std::string_view xml, CircuitTrackLighting& out);

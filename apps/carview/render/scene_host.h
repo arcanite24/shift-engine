@@ -147,6 +147,8 @@ class SceneHost {
 
   void set_showroom_interior(bool on);
   bool showroom_interior() const { return showroom_interior_; }
+  void set_driver_hidden(bool hidden) { driver_hidden_ = hidden; }
+  bool driver_hidden() const { return driver_hidden_; }
   void set_external_post_lut_active(bool active);
   bool external_post_lut_active() const { return grading_.external_lut_active(); }
   void set_moon_phase(int phase);
@@ -273,6 +275,7 @@ class SceneHost {
   float last_frame_time_sec_ = 0.0f;
   bool has_last_frame_time_ = false;
   bool showroom_interior_ = false;
+  bool driver_hidden_ = false;
   bool has_xpr_cubemap_ = false;
   bool vfx_initialized_ = false;
   bool world_glows_synced_ = false;
@@ -283,6 +286,8 @@ class SceneHost {
   std::shared_ptr<MaterialLightingState> mat_lighting_;
   void apply_material_lighting_to_tod(world::TodState& tod, bool dynamic_tod_active) const;
   void apply_material_lighting_to_frame(ShowroomFrame& frame, bool dynamic_tod_active) const;
+  size_t configure_guest_instance_paint(size_t asset_index, const Showroom& guest, const GpuCarPose& ci,
+                                        Showroom::Instance& inst) const;
   std::unique_ptr<AsyncGuestCloner> guest_cloner_;
   void (*stop_car_prefetch_fn_)(SceneHost*) = nullptr;
   bool mirror_enabled_ = false;

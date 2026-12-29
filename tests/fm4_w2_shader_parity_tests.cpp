@@ -4,15 +4,20 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
 #include <string>
 #include <vector>
 
+#include "carbin_fm4_internal.h"
+#include "fh1data/bytes.h"
+#include "fh1data/carbin.h"
 #include "fh1data/pvs_patch.h"
 #include "fh1data/rmb.h"
 #include "fh1data/world_texture.h"
 #include "fh1data/xds.h"
 #include "fm4_material_resolve.h"
 #include "forzatech_auth_lighting_fm4.h"
+#include "shift/core/io_utils.h"
 #include "world/world.h"
 #include "world/world_backend.h"
 #include "world/world_material_constants.h"
@@ -226,6 +231,94 @@ void test_fm4_material_resolution() {
   }
 }
 
+void push_be16(std::vector<uint8_t>& out, uint16_t v) {
+  out.push_back(uint8_t((v >> 8u) & 0xFFu));
+  out.push_back(uint8_t(v & 0xFFu));
+}
+
+void push_be32(std::vector<uint8_t>& out, uint32_t v) {
+  out.push_back(uint8_t((v >> 24u) & 0xFFu));
+  out.push_back(uint8_t((v >> 16u) & 0xFFu));
+  out.push_back(uint8_t((v >> 8u) & 0xFFu));
+  out.push_back(uint8_t(v & 0xFFu));
+}
+
+void test_fm4_prt_sh_32b_unpack_and_nc() {
+  // Real FER_Dino246_69_cockpit.carbin pool@1636052 values: L0=+0.777, -ny=-0.743, +nz=-0.136, -nx=-0.963.
+  const std::array<int16_t, 4> left_dash{25460, -24345, -4456, -31555};
+  const std::array<int16_t, 4> unbaked{360, 360, 360, 360};
+  std::vector<uint8_t> raw;
+  push_be32(raw, 2u);   // vertex count
+  push_be32(raw, 32u);  // FM4 32B SHORT4N PRT SH stride
+  auto push_v = [&](const std::array<int16_t, 4>& sh) {
+    for (int k = 0; k < 4; ++k) push_be16(raw, 0u);  // position
+    for (int k = 0; k < 4; ++k) push_be16(raw, 0u);  // uv0, uv1
+    for (int k = 0; k < 3; ++k) push_be16(raw, 0u);  // frame xyz
+    push_be16(raw, 32767u);                          // frame w
+    for (int k = 0; k < 4; ++k) push_be16(raw, uint16_t(sh[size_t(k)]));
+  };
+  push_v(left_dash);
+  push_v(unbaked);
+
+  fh1::BeReader reader(raw);
+  const fh1::CarbinPool pool = fh1::detail::read_pool_fm4(reader);
+  check(pool.has_prt_sh && pool.vertices.size() == 2u, "W3-PRT: read_pool_fm4 parses 32B SHORT4N PRT SH pool");
+  if (pool.vertices.size() == 2u) {
+    const auto& v0 = pool.vertices[0];
+    const auto& v1 = pool.vertices[1];
+    check(v0.lighting[0] >= 88u && v0.lighting[0] <= 95u,
+          "W3-PRT: FM4 prt_sh[0] L0 unpacks to [0..100] AO (~92, never crushed by prt_sh[3] -nx)");
+    const int8_t b1 = static_cast<int8_t>(v0.lighting[1]);
+    const int8_t b2 = static_cast<int8_t>(v0.lighting[2]);
+    const int8_t b3 = static_cast<int8_t>(v0.lighting[3]);
+    check(std::abs(int(b1) - (-67)) <= 2 && std::abs(int(b2) - (-12)) <= 2 && std::abs(int(b3) - (-87)) <= 2,
+          "W3-PRT: FM4 prt_sh[1..3] unpack to two's-complement int8 (-ny,+nz,-nx)*90 matching showroom.vert");
+    check(v1.lighting[0] == 100u && v1.lighting[1] == 0u && v1.lighting[2] == 0u && v1.lighting[3] == 0u,
+          "W3-PRT: unbaked flat-zero FM4 PRT pool keeps open-sky {100,0,0,0} default");
+
+    // Negative control: legacy reversed [3,2,1,0] unsigned packing crushed left-side dashboard AO to ~0.05.
+    const uint8_t legacy_l0 = static_cast<uint8_t>(
+        std::lround(std::clamp((float(left_dash[3]) / 32767.0f) * 0.5f + 0.5f, 0.0f, 1.0f) * 255.0f));
+    check(legacy_l0 <= 8u && float(legacy_l0) / 100.0f < 0.10f,
+          "W3-PRT NC: legacy reversed prt_sh[3] -> lighting[0] crushed left cockpit AO < 0.10");
+  }
+}
+
+void test_fm4_cockpit_autovista_and_ai_paint_contracts() {
+  const std::filesystem::path root = std::filesystem::path(__FILE__).parent_path().parent_path();
+  std::string cp_glsl, sr_glsl, ctx_cpp, sh_cpp, sh_vis_cpp, cb_cpp;
+  check(shift::core::read_text_file(root / "apps/carview/shaders/car_families/car_cockpit_family.glsl", cp_glsl) &&
+            cp_glsl.find("bool is_fm4_cp = (!is_v11_cp && frame.fm3_sky_params.w > 1.5);") != std::string::npos &&
+            cp_glsl.find("(is_fm4_cp ? 5.0 : 2.5)") != std::string::npos &&
+            cp_glsl.find("(is_fm4_cp ? 8.0 : 4.0)") != std::string::npos,
+        "W3-CP: FM4 cockpit shader uses retail live Xenos PS c69 shLightScalars=(5.0, 8.0)");
+  check(shift::core::read_text_file(root / "apps/carview/shaders/showroom_frag.glsl", sr_glsl) &&
+            sr_glsl.find("bool car_is_fm4 = (!car_is_fm3 && frame.fm3_sky_params.w > 1.5);") != std::string::npos &&
+            sr_glsl.find("car_is_fm4 ? 2.50 : 1.45") != std::string::npos,
+        "W3-AV: showroom_frag honors FM4 HomeSpace03 iblAmbientScale=2.0 (2.50 clamp)");
+  check(shift::core::read_text_file(root / "libs/forzatech_render/src/forzatech_render_context.cpp", ctx_cpp) &&
+            ctx_cpp.find("scene->set_driver_hidden(in_showroom);") != std::string::npos &&
+            shift::core::read_text_file(root / "apps/carview/render/scene_host.cpp", sh_cpp) &&
+            sh_cpp.find("primary_->set_driver_visible(!showroom_interior_ && !driver_hidden_);") != std::string::npos &&
+            sh_cpp.find("guest->set_driver_visible(!showroom_interior_ && !driver_hidden_);") != std::string::npos,
+        "W3-AV: FM4 Homespace/Autovista showroom mode hides primary and guest driver silhouettes");
+  std::string vfs_bake_cpp;
+  check(shift::core::read_text_file(root / "apps/carview/titles/shared/vfs_carbin_bake.cpp", vfs_bake_cpp) &&
+            vfs_bake_cpp.find("\"_cockpit_s.carbin\"") != std::string::npos &&
+            vfs_bake_cpp.find("\"interior_s_lod0.xds\"") != std::string::npos &&
+            vfs_bake_cpp.find("\"lights_s_lod0.xds\"") != std::string::npos &&
+            vfs_bake_cpp.find("\"wheel_s_lod0.xds\"") != std::string::npos &&
+            vfs_bake_cpp.find("\"shadersettings_slod.xml\"") != std::string::npos,
+        "W3-SLOD: vfs_carbin_bake classifies FM4 *_cockpit_s.carbin as kCockpit and binds *_s_lod0.xds textures");
+  check(shift::core::read_text_file(root / "libs/forzatech_render/src/forzatech_car_bridge.cpp", cb_cpp) &&
+            cb_cpp.find("dst.has_paint_override = (src.has_paint_override != 0u);") != std::string::npos &&
+            shift::core::read_text_file(root / "apps/carview/render/scene_host_visual.cpp", sh_vis_cpp) &&
+            sh_vis_cpp.find("if (!ci.has_paint_override)") != std::string::npos &&
+            sh_vis_cpp.find("inst.has_paint = false;") != std::string::npos &&
+            sh_vis_cpp.find("to_lin(ci.paint[0])") != std::string::npos,
+        "W3-AI: AI cars preserve stock OEM paint when has_paint_override==0 and linearize custom overrides");
+}
+
 }  // namespace
 
 int main() {
@@ -234,6 +327,8 @@ int main() {
   test_pvspatch_texture_namespace_and_remaps();
   test_fm4_vertex_layouts();
   test_fm4_material_resolution();
+  test_fm4_prt_sh_32b_unpack_and_nc();
+  test_fm4_cockpit_autovista_and_ai_paint_contracts();
   if (g_fail == 0) {
     std::printf("fm4_w2_shader_parity_tests: PASS (all checks + negative controls)\n");
     return 0;

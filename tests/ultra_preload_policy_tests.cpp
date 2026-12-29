@@ -436,10 +436,10 @@ bool audit_slice4_prerace_rivals_sources(const std::string& actors_src, const st
       actors_src.find("is_open_cockpit_name(") == std::string::npos) {
     return fail("actors_hardcodes_guest_closed_cab");
   }
-  const size_t set_drv = host_src.find("primary_->set_driver_visible(!showroom_interior_);");
+  const size_t set_drv = host_src.find("primary_->set_driver_visible(!showroom_interior_");
   const size_t apply_p0 = host_src.find("apply_car_wheels(*primary_, p0);");
   if (set_drv == std::string::npos || (apply_p0 != std::string::npos && set_drv > apply_p0) ||
-      host_src.find("if (have_player) { primary_->set_driver_visible(!showroom_interior_);") != std::string::npos) {
+      host_src.find("if (have_player) { primary_->set_driver_visible(!showroom_interior_") != std::string::npos) {
     return fail("set_driver_visible_gated_on_have_player");
   }
   if (anim_src.find("kMaxDecodedGeomPgeos = 1024;") == std::string::npos) {

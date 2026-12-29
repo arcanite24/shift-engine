@@ -248,6 +248,9 @@ void ShiftRenderContext::build_car_poses(const ShiftFrameDesc& frame, std::strin
                       src.position[2] - up_axis.z * double(wheel_rad) - fwd_axis.z * double(wheel_mid_z)};
     }
     dst.paint = {src.paint_rgb[0], src.paint_rgb[1], src.paint_rgb[2]};
+    dst.has_paint_override = (src.has_paint_override != 0u);
+    dst.paint_finish =
+        (src.has_paint_override != 0u) ? static_cast<int8_t>(map_paint_finish(src.paint_finish)) : int8_t(-1);
     dst.brake_glow_front = src.brake_glow_front;
     dst.brake_glow_rear = src.brake_glow_rear;
     dst.active_aero_deploy = src.active_aero_deploy;

@@ -3,6 +3,8 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
+#include <cstdlib>
 #include <set>
 
 #include "fh1data/pvs_patch.h"
@@ -52,6 +54,35 @@ bool parse_hex_tex_id_from_name(std::string_view base_lo, uint32_t& out_id) {
   }
   out_id = val;
   return true;
+}
+
+void parse_fm4_ibl_tag(std::string_view xml, CircuitTrackLighting& out) {
+  const std::string low = lower_ascii(xml);
+  const size_t pos = low.find("<imagebasedlighting");
+  if (pos == std::string::npos) return;
+  const size_t end = low.find('>', pos);
+  if (end == std::string::npos) return;
+  const std::string_view tag = std::string_view(low).substr(pos, end - pos);
+  auto read_attr = [&](std::string_view key, float& dst) -> bool {
+    const size_t kp = tag.find(key);
+    if (kp == std::string_view::npos) return false;
+    const size_t q0 = tag.find('"', kp + key.size());
+    if (q0 == std::string_view::npos) return false;
+    const size_t q1 = tag.find('"', q0 + 1u);
+    if (q1 == std::string_view::npos || q1 <= q0 + 1u) return false;
+    const std::string val(tag.substr(q0 + 1u, q1 - (q0 + 1u)));
+    char* ep = nullptr;
+    const float f = std::strtof(val.c_str(), &ep);
+    if (ep != val.c_str() && std::isfinite(f)) {
+      dst = f;
+      return true;
+    }
+    return false;
+  };
+  bool any = false;
+  any |= read_attr("iblambientscale", out.ibl_ambient_scale);
+  any |= read_attr("ibldirectscale", out.ibl_direct_scale);
+  if (any) out.has_ibl_settings = true;
 }
 
 }  // namespace
@@ -113,8 +144,9 @@ void resolve_circuit_track_settings_and_cubemap(const shift::vfs::VirtualFileSys
     std::vector<uint8_t> ts_bytes;
     if (vfs.read_file(cand, ts_bytes, nullptr)) {
       manifest.track_settings_vpath = cand;
-      parse_track_settings_xml(std::string_view(reinterpret_cast<const char*>(ts_bytes.data()), ts_bytes.size()),
-                               out_lighting);
+      const std::string_view ts_sv(reinterpret_cast<const char*>(ts_bytes.data()), ts_bytes.size());
+      parse_track_settings_xml(ts_sv, out_lighting);
+      parse_fm4_ibl_tag(ts_sv, out_lighting);
       break;
     }
   }

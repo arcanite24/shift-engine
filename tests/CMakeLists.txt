@@ -1706,6 +1706,7 @@ add_executable(fm4_w2_shader_parity_tests
   ../libs/forzatech_render/src/forzatech_auth_lighting.cpp
   ../libs/forzatech_render/src/forzatech_auth_lighting_fm4.cpp)
 target_include_directories(fm4_w2_shader_parity_tests PRIVATE
+  ../libs/fh1data/src
   ../libs/forzatech_render/include
   ../libs/forzatech_render/src
   ../libs/world/src)

@@ -181,6 +181,7 @@ void main() {
     vec3 sky_col = frame.sun_color.w >= 0.0 ? frame.car_light_top.rgb : kSkyColour;
     vec3 gnd_col = frame.sun_color.w >= 0.0 ? frame.car_light_bot.rgb : kGroundColour;
     bool car_is_fm3 = (frame.fog_params.w < -0.5);
+    bool car_is_fm4 = (!car_is_fm3 && frame.fm3_sky_params.w > 1.5);
     if (!car_is_fm3 && frame.track_light_color.w > 0.5) sun_col *= frame.track_light_color.rgb;
     if (!car_is_fm3 && frame.track_dark_color.w > 0.001) {
       gnd_col = mix(gnd_col, frame.track_dark_color.rgb, clamp(frame.track_dark_color.w, 0.0, 1.0));
@@ -198,7 +199,7 @@ void main() {
       lit *= xb1_eval_cloud_shadow(v_position.xz, eye_dist, frame.env_basis_x.w, vec2(frame.env_basis_y.w, frame.env_basis_z.w), frame.nextgen_weather2.z, (uint(frame.nextgen_flags.x + 0.5) & 64u) != 0u);
     float sh_u = clamp(0.5 + 0.5 * dot(s.n, up), 0.0, 1.0);
     float sh_t = (kMobileFast ? (sh_u * sh_u) : pow(sh_u, 1.85)) * 0.56;
-    float car_ibl_amb = (frame.sun_color.w >= 0.0 ? clamp(frame.car_light_top.w, 0.55, 1.45) : 1.0) *
+    float car_ibl_amb = (frame.sun_color.w >= 0.0 ? clamp(frame.car_light_top.w, 0.55, car_is_fm4 ? 2.50 : 1.45) : 1.0) *
                         mix(1.0, in_cockpit_interior ? 0.52 : 0.48, car_night_w);
     vec3 hemi_col = mix(gnd_col, sky_col, sh_t) * car_ibl_amb;
     if (!car_is_fm3 && !in_cockpit_interior && klass != kInterior && klass != kGauge &&

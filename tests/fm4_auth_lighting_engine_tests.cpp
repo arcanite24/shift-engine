@@ -230,12 +230,56 @@ void test_fm4_discrete_multi_tod_selection() {
         "M2 NC5: fallback paths resolve to base TrackSettings.xml + staticcarcubemap.xpr");
 }
 
+void test_fm4_autovista_zero_c196_and_ibl_scale() {
+  auto mem = std::make_unique<MemoryVfsMount>();
+  mem->add_text("media/tracks/homespace03/tracksettings.xml",
+                "<TrackSettings><LightAmbient r=\"0.30\" g=\"0.30\" b=\"0.30\"/>"
+                "<SHLighting SHTopRed=\"0.30\" SHTopGreen=\"0.30\" SHTopBlue=\"0.30\" "
+                "SHBottomRed=\"0.10\" SHBottomGreen=\"0.10\" SHBottomBlue=\"0.10\"/>"
+                "<imageBasedLighting Version=\"3\" Enable=\"1\" LogLuvEncode=\"1\" "
+                "iblAmbientScale=\"2.000000\" iblDirectScale=\"0.650000\"/></TrackSettings>");
+  shift::vfs::VirtualFileSystem vfs;
+  vfs.mount(std::move(mem), shift::vfs::MountLayer::kBaseDisc);
+
+  shift::forzatech_render::Fm4DiscreteTodSelection hs{};
+  check(shift::forzatech_render::resolve_fm4_discrete_tod_assets(vfs, "HomeSpace03", "ribbon_00", 0u, hs) &&
+            hs.lighting.has_ibl_settings && std::fabs(hs.lighting.ibl_ambient_scale - 2.0f) < 1e-4f &&
+            std::fabs(hs.lighting.ibl_direct_scale - 0.65f) < 1e-4f,
+        "W3-AV: HomeSpace03 TrackSettings.xml parses imageBasedLighting iblAmbientScale=2.0 and iblDirectScale=0.65");
+
+  ShiftAuthLightingState src{};
+  src.valid = 1u;
+  src.sun_dir[1] = 1.0f;
+  src.sun_color[0] = src.sun_color[1] = src.sun_color[2] = 0.65f;
+  src.amb_color[0] = src.amb_color[1] = src.amb_color[2] = 0.30f;
+  // Retail FM4 leaves FH1 c196/c197 sky_color & ground_color at zero.
+  src.emissive_switch[2] = 1.0f;
+
+  world::SkyLightingSample sky{};
+  sky.sh_top_rgb = {0.30f, 0.30f, 0.30f};
+  sky.sh_bottom_rgb = {0.10f, 0.10f, 0.10f};
+  world::TodState tod{};
+  check(shift::forzatech_render::apply_fm4_guest_auth_lighting(src, sky, &hs.lighting, tod) && tod.fm4_car_lighting &&
+            std::fabs(tod.ibl_ambient_scale - 2.0f) < 1e-4f && std::fabs(tod.car_hl_top[0] - 0.30f) < 1e-4f &&
+            std::fabs(tod.car_hl_bottom[0] - 0.10f) < 1e-4f,
+        "W3-AV: zero FM4 c196/c197 preserves TrackSettings SHTop/SHBottom and iblAmbientScale=2.0");
+
+  // Negative control: explicit non-zero c196/c197 overrides seeded SHTop/SHBottom.
+  src.sky_color[0] = 0.50f;
+  src.sky_color[1] = 0.60f;
+  src.sky_color[2] = 0.70f;
+  check(shift::forzatech_render::apply_fm4_guest_auth_lighting(src, sky, &hs.lighting, tod) &&
+            std::fabs(tod.car_hl_top[0] - 0.50f) < 1e-4f && std::fabs(tod.car_hl_top[2] - 0.70f) < 1e-4f,
+        "W3-AV NC: explicit non-zero sky_color overrides seeded car_hl_top");
+}
+
 }  // namespace
 
 int main() {
   test_fm4_exp2_fog_and_constants();
   test_fm4_homespace_logluv_and_b0();
   test_fm4_discrete_multi_tod_selection();
+  test_fm4_autovista_zero_c196_and_ibl_scale();
   if (g_fail == 0) {
     std::printf("fm4_auth_lighting_engine_tests: ALL PASSED\n");
     return 0;

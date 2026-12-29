@@ -1,6 +1,8 @@
 #include "render/scene_host_visual.h"
 #include "render/showroom_damage_deform.h"
 
+#include <algorithm>
+#include <cmath>
 #include <memory>
 
 #include "render/material_lighting_ubo.h"
@@ -195,6 +197,34 @@ void SceneHost::set_player_body_paint(size_t asset_index, const std::array<float
   slot.body_paint_prefer_stripe = prefer_stripe;
   if (!primary_ || primary_asset_idx_ != asset_index || slot.has_custom_livery) return;
   apply_vfs_body_paint(*primary_, rgb, finish, prefer_stripe);
+}
+
+size_t SceneHost::configure_guest_instance_paint(size_t asset_index, const Showroom& guest, const GpuCarPose& ci,
+                                                 Showroom::Instance& inst) const {
+  if (!ci.has_paint_override) {
+    inst.has_paint = false;
+    return 0u;
+  }
+  const size_t colour = vfs_oem_colour_index(guest.car(), ci.paint);
+  inst.has_paint = true;
+  const auto to_lin = [](float c) { return std::pow(std::clamp(c, 0.0f, 1.0f), 2.2f); };
+  const std::array<float, 3> rgb =
+      (colour == SIZE_MAX) ? std::array<float, 3>{to_lin(ci.paint[0]), to_lin(ci.paint[1]), to_lin(ci.paint[2])}
+                           : vfs_oem_linear_rgb(guest.colours()[colour]);
+  std::copy(rgb.begin(), rgb.end(), inst.paint_rgb);
+  if (colour != SIZE_MAX) {
+    inst.paint_finish = guest.colours()[colour].metallic ? 1 : 0;
+  } else if (ci.paint_finish >= 0) {
+    inst.paint_finish = ci.paint_finish;
+  }
+  if (asset_index < cars_.size()) {
+    const auto& slot = cars_[asset_index];
+    if (slot.has_body_paint_override && slot.body_paint_rgb == ci.paint &&
+        (colour == SIZE_MAX || slot.body_paint_finish != cars::PaintFinish::kMetallic)) {
+      inst.paint_finish = static_cast<int8_t>(slot.body_paint_finish);
+    }
+  }
+  return colour;
 }
 
 void SceneHost::set_car_voxel_damage(size_t asset_index, const CarVoxelDamagePayload& dmg) {

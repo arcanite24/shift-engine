@@ -234,8 +234,16 @@ void Showroom::apply_tod_to_frame() {
     std::memset(frame_.fm3_road_spec1, 0, sizeof(frame_.fm3_road_spec1));
     std::memset(frame_.fm3_road_spec2, 0, sizeof(frame_.fm3_road_spec2));
   }
-  if (t.fog_linear_mode || t.fm3_sky_scale[3] > 0.5f) {
-    std::memcpy(frame_.fm3_sky_params, t.fm3_sky_scale.data(), sizeof(frame_.fm3_sky_params));
+  if (t.fog_linear_mode || t.fm3_sky_scale[3] > 0.5f || t.fm4_car_lighting) {
+    if (t.fm3_sky_scale[3] > 0.5f || t.fog_linear_mode) {
+      std::memcpy(frame_.fm3_sky_params, t.fm3_sky_scale.data(), sizeof(frame_.fm3_sky_params));
+    } else {
+      frame_.fm3_sky_params[0] = 1.0f;
+      frame_.fm3_sky_params[1] = t.time_gain_y;
+      frame_.fm3_sky_params[2] = t.road_spec_gain;
+      frame_.fm3_sky_params[3] = 1.0f;
+    }
+    if (t.fm4_car_lighting) frame_.fm3_sky_params[3] = 2.0f;
   } else {
     std::memset(frame_.fm3_sky_params, 0, sizeof(frame_.fm3_sky_params));
   }
