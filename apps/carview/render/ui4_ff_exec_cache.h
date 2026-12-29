@@ -20,6 +20,12 @@ class ShiftFixedFuncUiExecutor;
 
 namespace ui4_ff_exec_cache {
 
+#ifdef __ANDROID__
+inline constexpr size_t kMinDynamicBufCapacity = 512u * 1024u;
+#else
+inline constexpr size_t kMinDynamicBufCapacity = 2u * 1024u * 1024u;
+#endif
+
 struct RawXdsHit {
   VkImageView view = VK_NULL_HANDLE;
   bool is_srgb = false;

@@ -321,6 +321,8 @@ class StreamingZipArchive {
     return it->second;
   }
   bool read_member(std::string_view member_name, std::vector<uint8_t>& out, std::string* error = nullptr) const;
+  bool resolve_entry_payload_offset(const std::string& key, const Entry& e, uint64_t& out_offset,
+                                    std::string* error = nullptr) const;
   size_t read_members_batched(std::span<const std::string_view> member_names,
                               std::vector<std::vector<uint8_t>>& out_buffers, std::vector<uint8_t>& out_ok,
                               size_t max_window_bytes = 2u << 20, double max_read_amplification = 2.0) const;
@@ -339,7 +341,10 @@ class StreamingZipArchive {
   std::unordered_map<std::string, Entry> entries_;
   std::vector<std::string> ordered_members_;
   std::unordered_map<std::string, std::string> basename_index_;
+  struct PayloadOffsetCache;
+  void reset_payload_offset_cache();
   std::shared_ptr<ArchiveExtentCache> extent_cache_;
+  mutable std::shared_ptr<PayloadOffsetCache> payload_cache_;
 };
 
 // Mounts an Xbox 360 Content Install Disc 2 directory, standalone STFS package, or

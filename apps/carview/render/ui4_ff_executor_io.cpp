@@ -283,13 +283,12 @@ bool ShiftFixedFuncUiExecutor::ensure_buf_space(uint32_t slot, GpuBuf& b, size_t
   const size_t aligned_off = (b.used + a - 1u) & ~(a - 1u);
   const size_t needed = aligned_off + add_bytes;
   if (needed > b.capacity) {
-    // Never destroy a VkBuffer already referenced by earlier draws in the same open VkCommandBuffer:
-    // retire the old buffer into retired_bufs_[slot] and start a fresh buffer from offset 0.
+    // Retire old buffer into retired_bufs_[slot] so earlier draws in this command buffer stay valid.
     if (b.buffer) {
       retired_bufs_[slot].push_back(b);
       b = {};
     }
-    const size_t new_cap = std::max(add_bytes * 2u, size_t(2u * 1024u * 1024u));
+    const size_t new_cap = std::max(add_bytes * 2u, ui4_ff_exec_cache::kMinDynamicBufCapacity);
     VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
     bci.size = new_cap;
     bci.usage = usage;

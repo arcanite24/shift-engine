@@ -267,6 +267,14 @@ inline bool step_async_prime_spawn(ShiftRenderContext& ctx, const std::string& w
       st.cancel_and_join();
       sr->set_world_swap_fade(0.35);
     }
+#ifdef __ANDROID__
+    // Release cold CPU render-unit cache and unreferenced textures before a teleport re-prime
+    // to prevent double-peaking unified RAM on 8 GB Android handhelds.
+    if (ctx.world_loaded && !ctx.world_static_only) {
+      if (auto cache = ctx.scene->shared_render_cache()) cache->clear();
+      sr->set_world_texture_budget(sr->world_texture_budget());
+    }
+#endif
     st.cancel_flag = std::make_shared<std::atomic<bool>>(false);
     st.has_target = true;
     st.world_ready = false;

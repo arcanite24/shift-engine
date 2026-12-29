@@ -58,6 +58,16 @@ StreamingPolicy streaming_policy_for_tier(StreamingTier tier, uint64_t host_ram_
   switch (tier) {
     case StreamingTier::kConstrained:
       p.pvs_coverage_safety_m = 150.0;
+#ifdef __ANDROID__
+      // Keep stacked CPU decode/batch/render caches compact on 8 GB unified-RAM Android devices.
+      p.rmb_cache_entries = 768u;
+      p.rmb_cache_bytes = 96ull << 20;
+      p.pvsz_cache_entries = 384u;
+      p.pgeo_cache_entries = 512u;
+      p.fiz_cache_entries = 512u;
+      p.batch_cache_bytes = 96ull << 20;
+      p.render_cache_bytes = 128ull << 20;
+#else
       p.rmb_cache_entries = 2048u;
       p.rmb_cache_bytes = 256ull << 20;
       p.pvsz_cache_entries = 512u;
@@ -65,6 +75,7 @@ StreamingPolicy streaming_policy_for_tier(StreamingTier tier, uint64_t host_ram_
       p.fiz_cache_entries = 768u;
       p.batch_cache_bytes = 256ull << 20;
       p.render_cache_bytes = 256ull << 20;
+#endif
       p.visual_recenter_m = 96.0;
       p.prefetch_lead_s = 1.5;
       p.prefetch_max_lead_m = 90.0;

@@ -150,6 +150,25 @@ void BorrowedVulkanBridge::apply_quality_preset(modern::GraphicsSettings& g, uin
                                                        : rt::RtMode::kOff;
 }
 
+static VkResult create_borrowed_vma_allocator(VkInstance instance, VkPhysicalDevice physical, VkDevice device,
+                                              uint64_t feat, VmaAllocator* out_allocator) {
+  VmaVulkanFunctions funcs{};
+  funcs.vkGetInstanceProcAddr = vkGetInstanceProcAddr;
+  funcs.vkGetDeviceProcAddr = vkGetDeviceProcAddr;
+  VmaAllocatorCreateInfo ai{};
+  ai.flags = ((feat & SHIFT_VK_FEAT_RAY_QUERY) != 0u) ? VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT : 0u;
+  ai.physicalDevice = physical;
+  ai.device = device;
+  ai.pVulkanFunctions = &funcs;
+  ai.instance = instance;
+  ai.vulkanApiVersion = VK_API_VERSION_1_3;
+#ifdef __ANDROID__
+  // Bound VMA slab size on unified-RAM mobile devices so small growth does not pin 256 MiB blocks.
+  ai.preferredLargeHeapBlockSize = 32ULL << 20;
+#endif
+  return vmaCreateAllocator(&ai, out_allocator);
+}
+
 bool BorrowedVulkanBridge::init_borrowed(Renderer& r, const ShiftBorrowedVulkanDesc& desc, LumReadbackState& lum,
                                          std::string& error) {
   if (!desc.instance || !desc.physical_device || !desc.device || !desc.graphics_queue || !desc.get_instance_proc_addr) {
@@ -243,17 +262,8 @@ bool BorrowedVulkanBridge::init_borrowed(Renderer& r, const ShiftBorrowedVulkanD
       borrowed_timing::create_pipeline_cache_from_disk(r.device_, r.options_.pipeline_cache_path, r.pipeline_cache_);
   r.pipeline_cache_loaded_ = loaded_cache_bytes > 0u;
   r.pipeline_cache_loaded_bytes_ = loaded_cache_bytes;
-  VmaVulkanFunctions funcs{};
-  funcs.vkGetInstanceProcAddr = vkGetInstanceProcAddr;
-  funcs.vkGetDeviceProcAddr = vkGetDeviceProcAddr;
-  VmaAllocatorCreateInfo ai{};
-  ai.flags = ((feat & SHIFT_VK_FEAT_RAY_QUERY) != 0u) ? VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT : 0u;
-  ai.physicalDevice = r.physical_;
-  ai.device = r.device_;
-  ai.pVulkanFunctions = &funcs;
-  ai.instance = r.instance_;
-  ai.vulkanApiVersion = VK_API_VERSION_1_3;
-  VK_TRY(vmaCreateAllocator(&ai, &r.allocator_), "vmaCreateAllocator(borrowed)");
+  VK_TRY(create_borrowed_vma_allocator(r.instance_, r.physical_, r.device_, feat, &r.allocator_),
+         "vmaCreateAllocator(borrowed)");
   VkCommandPoolCreateInfo pool{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
   pool.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
   pool.queueFamilyIndex = r.queue_family_;

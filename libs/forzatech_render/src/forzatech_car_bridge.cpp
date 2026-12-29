@@ -42,8 +42,13 @@ bool map_gauge_format(uint32_t fmt, cars::bake::TextureFormat& out) {
   return false;
 }
 
+#ifdef __ANDROID__
+constexpr size_t kMaxCachedCarAssetKeys = 10u;
+constexpr size_t kMaxCachedSlodCarKeys = 5u;
+#else
 constexpr size_t kMaxCachedCarAssetKeys = 32u;
 constexpr size_t kMaxCachedSlodCarKeys = 12u;
+#endif
 
 void touch_car_lru(std::unordered_map<std::string, uint64_t>& lru, uint64_t& tick, const std::string& key) {
   lru[key] = ++tick;

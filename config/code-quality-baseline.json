@@ -961,8 +961,7 @@
       "duplicate_helpers": 1
     },
     "libs/vfs/src/vfs.cpp": {
-      "max_loc": 1759,
-      "max_func_loc": 122,
+      "max_loc": 1745,
       "duplicate_helpers": 1
     },
     "libs/world/include/world/smashables.h": {

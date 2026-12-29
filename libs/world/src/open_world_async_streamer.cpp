@@ -12,6 +12,7 @@
 #include "fh1data/bytes.h"
 #include "fh1data/worker_pool.h"
 #include "fh2_pgeo_billboards.h"
+#include "open_world_batch_io.h"
 #include "pgeo_anim_bridge.h"
 #include "shift/vfs/range_read_probe.h"
 #include "world/collision_trace.h"
@@ -101,38 +102,10 @@ struct CachedPgeoData {
   bool valid = false;
 };
 
-void read_u32_vec(fh1::BeReader& r, std::vector<uint32_t>& dst) {
-  const uint32_t n = r.u32();
-  if (n > r.remaining() / 4u) throw fh1::FormatError("u32 section overflow");
-  dst.resize(n);
-  for (uint32_t& v : dst) v = r.u32();
-}
-
-void read_u16_vec(fh1::BeReader& r, std::vector<uint16_t>& dst) {
-  const uint32_t n = r.u32();
-  if (n > r.remaining() / 2u) throw fh1::FormatError("u16 section overflow");
-  dst.resize(n);
-  for (uint16_t& v : dst) v = r.u16();
-}
-
-void read_u8_vec(fh1::BeReader& r, std::vector<uint8_t>& dst) {
-  const uint32_t n = r.u32();
-  if (n > r.remaining()) throw fh1::FormatError("u8 section overflow");
-  const auto sp = r.raw(n);
-  dst.assign(sp.begin(), sp.end());
-}
-
-void read_ext_vec(fh1::BeReader& r, std::vector<fh1data::PvszExternalRef>& dst) {
-  const uint32_t n = r.u32();
-  if (n > r.remaining() / 16u) throw fh1::FormatError("ext section overflow");
-  dst.resize(n);
-  for (auto& ref : dst) {
-    ref.resource_id = r.u32();
-    ref.param = r.u32();
-    ref.type = r.u32();
-    ref.filename_map_index = r.u32();
-  }
-}
+using batch_io::read_ext_vec;
+using batch_io::read_u16_vec;
+using batch_io::read_u32_vec;
+using batch_io::read_u8_vec;
 
 bool decode_pvsz_section11(std::span<const uint8_t> data, size_t sec11_start, size_t expected_count,
                            size_t route_elem_bytes, std::vector<fh1data::PvszPlacement>& out_pls,
@@ -584,6 +557,8 @@ bool OpenWorldStreamCache::build_collision_tiles(const shift::vfs::StreamingZipA
     unique_recs.push_back(c);
     if (unique_recs.size() >= max_tiles) break;
   }
+  batch_io::prefetch_missing_fiz_batch(bin_zip, std::span<const ft360::ColRecord>(unique_recs), impl_->fiz_cache,
+                                       impl_->fiz_misses);
   std::vector<std::shared_ptr<const ft360::FizTile>> loaded_fiz(unique_recs.size());
   auto* io_acc = shift::vfs::RangeReadProbe::current_accumulator();
   fh1::parallel_for(unique_recs.size(), [this, &bin_zip, &unique_recs, &loaded_fiz, io_acc](size_t i) {
@@ -600,7 +575,6 @@ bool OpenWorldStreamCache::build_collision_tiles(const shift::vfs::StreamingZipA
     out_tiles.push_back({std::move(ft), unique_recs[i].cell});
   }
   if (out_tiles.empty()) return false;
-
   const CollisionSurfaceTable* surf_ptr = impl_->surfaces.empty() ? nullptr : &impl_->surfaces;
   const std::unordered_set<uint32_t>* occ_ptr = impl_->occupied_cells.empty() ? nullptr : &impl_->occupied_cells;
   out_ground = build_filtered_fiz_mesh_ground(filtered_inputs, active_route, &col_index, occ_ptr, surf_ptr, nullptr,
@@ -696,21 +670,22 @@ void OpenWorldStreamCache::gather_hex_pvs_zones(const shift::vfs::StreamingZipAr
                                   bb_collector, pvs_work, resolve_pgeo_name, streamed_extras);
     }
   };
-  for (const ActiveZoneRing& rz : zones) {
-    const bool allow_world = (rz.ring <= 2u);
-    const bool allow_props = (rz.ring <= 4u);
-    const bool allow_secondary_pgeo = (rz.ring <= 5u);
-    std::string pvsz_name;
-    if (!pvsz_lookup.empty() && !filename_map.empty()) {
-      pvsz_name = pvsz_lookup.zone_filename(static_cast<uint32_t>(rz.zid), filename_map);
-    }
-    if (pvsz_name.empty()) {
-      char buf[32];
-      std::snprintf(buf, sizeof(buf), "__r00z%05u.pvsz", static_cast<unsigned>(rz.zid));
-      pvsz_name = buf;
-    }
-    std::string resolved;
-    if (!bin_zip.find_by_basename(pvsz_name, resolved)) continue;
+  const auto resolved_zones =
+      batch_io::prefetch_hex_pvs_and_pgeo<ActiveZoneRing, decltype(impl_->pvsz_cache), decltype(impl_->pgeo_cache),
+                                          CachedPvszData, CachedPgeoData>(
+          bin_zip, zones, pvsz_lookup, filename_map, !pvs_table.objects.empty(), impl_->pvsz_cache, impl_->pvsz_misses,
+          impl_->pgeo_cache, impl_->pgeo_misses,
+          [&](const std::string& r) { return impl_->get_or_load_pvsz(bin_zip, r); },
+          [](const std::vector<uint8_t>& bytes, CachedPvszData& entry) {
+            if (parse_pvsz_zone_flexible(bytes, entry.zone, entry.has_placements, entry.placement_routes_u16)) {
+              entry.valid = true;
+            } else if (fh1::parse_pvsz(bytes, entry.legacy_zone, nullptr)) {
+              entry.is_legacy = true;
+              entry.valid = true;
+            }
+          });
+  for (const auto& [rz, resolved] : resolved_zones) {
+    const bool allow_world = (rz.ring <= 2u), allow_props = (rz.ring <= 4u), allow_secondary_pgeo = (rz.ring <= 5u);
     auto cz = impl_->get_or_load_pvsz(bin_zip, resolved);
     if (!cz || !cz->valid) continue;
     if (!cz->is_legacy) {

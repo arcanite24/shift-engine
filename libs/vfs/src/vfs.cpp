@@ -868,11 +868,9 @@ std::vector<std::string> VirtualFileSystem::list_files(std::string_view prefix) 
 
 bool StreamingZipArchive::open(const VirtualFileSystem& vfs, std::string_view archive_vpath, std::string* error) {
   vfs_ = nullptr;
-  archive_vpath_.clear();
-  archive_size_ = 0;
-  entries_.clear();
-  ordered_members_.clear();
-  basename_index_.clear();
+  archive_vpath_.clear(), archive_size_ = 0;
+  entries_.clear(), ordered_members_.clear(), basename_index_.clear();
+  reset_payload_offset_cache();
 
   const auto sz_opt = vfs.file_size(archive_vpath);
   if (!sz_opt || *sz_opt < 22u) {
@@ -1040,19 +1038,7 @@ bool StreamingZipArchive::read_member(std::string_view member_name, std::vector<
   }
   const Entry& e = it->second;
   uint64_t payload_off = 0;
-  if (e.has_payload_offset_1123) {
-    payload_off = e.payload_offset_1123;
-  } else {
-    std::vector<uint8_t> lhdr;
-    if (!vfs_->read_file_range(archive_vpath_, e.local_header_offset, 30u, lhdr, error) || lhdr.size() != 30u ||
-        lhdr[0] != 0x50 || lhdr[1] != 0x4B || lhdr[2] != 0x03 || lhdr[3] != 0x04) {
-      if (error) *error = "streaming zip: invalid local header";
-      return false;
-    }
-    const uint16_t l_name = rd_u16_le(lhdr.data() + 26);
-    const uint16_t l_extra = rd_u16_le(lhdr.data() + 28);
-    payload_off = e.local_header_offset + 30u + l_name + l_extra;
-  }
+  if (!resolve_entry_payload_offset(key, e, payload_off, error)) return false;
   if (payload_off + e.compressed_size > archive_size_) {
     if (error) *error = "streaming zip: payload out of bounds";
     return false;

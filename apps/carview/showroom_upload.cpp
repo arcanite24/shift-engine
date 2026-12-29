@@ -20,7 +20,7 @@ bool Showroom::upload(std::string& error) {
   modern::WorldMemoryBudget mem_budget =
       modern::choose_world_memory_budget(r_.device_local_bytes(), low_memory_mode_, reflection_rate_);
 #ifdef __ANDROID__
-  modern::apply_android_world_memory_budget(mem_budget, r_.device_local_bytes(), low_memory_mode_, true);
+  modern::apply_android_world_memory_budget(mem_budget, r_.device_local_bytes(), low_memory_mode_, false);
 #endif
   dyn_env_size_ = mem_budget.dyn_env_size;
   dyn_env_mips_ = std::min(mem_budget.dyn_env_mips, kDynEnvMips);

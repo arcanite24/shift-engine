@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <mutex>
+#include <unordered_map>
 
 #include "fh1data/archive.h"
 #include "fh1data/inflate.h"
@@ -258,6 +260,44 @@ ExtentCacheStats StreamingZipArchive::extent_cache_stats() const {
   return extent_cache_ ? extent_cache_->stats() : ExtentCacheStats{};
 }
 
+struct StreamingZipArchive::PayloadOffsetCache {
+  std::mutex mutex;
+  std::unordered_map<std::string, uint64_t> offsets;
+};
+
+void StreamingZipArchive::reset_payload_offset_cache() {
+  payload_cache_ = std::make_shared<PayloadOffsetCache>();
+}
+
+bool StreamingZipArchive::resolve_entry_payload_offset(const std::string& key, const Entry& e, uint64_t& out_offset,
+                                                       std::string* error) const {
+  if (e.has_payload_offset_1123) {
+    out_offset = e.payload_offset_1123;
+    return true;
+  }
+  if (payload_cache_) {
+    std::lock_guard<std::mutex> lock(payload_cache_->mutex);
+    if (const auto it = payload_cache_->offsets.find(key); it != payload_cache_->offsets.end()) {
+      out_offset = it->second;
+      return true;
+    }
+  }
+  std::vector<uint8_t> lhdr;
+  if (!vfs_->read_file_range(archive_vpath_, e.local_header_offset, 30u, lhdr, error) || lhdr.size() != 30u ||
+      lhdr[0] != 0x50 || lhdr[1] != 0x4B || lhdr[2] != 0x03 || lhdr[3] != 0x04) {
+    if (error) *error = "streaming zip: invalid local header";
+    return false;
+  }
+  const uint16_t l_name = static_cast<uint16_t>(uint16_t(lhdr[26]) | (uint16_t(lhdr[27]) << 8));
+  const uint16_t l_extra = static_cast<uint16_t>(uint16_t(lhdr[28]) | (uint16_t(lhdr[29]) << 8));
+  out_offset = e.local_header_offset + 30u + l_name + l_extra;
+  if (payload_cache_) {
+    std::lock_guard<std::mutex> lock(payload_cache_->mutex);
+    payload_cache_->offsets.emplace(key, out_offset);
+  }
+  return true;
+}
+
 size_t StreamingZipArchive::read_members_batched(std::span<const std::string_view> member_names,
                                                  std::vector<std::vector<uint8_t>>& out_buffers,
                                                  std::vector<uint8_t>& out_ok, size_t max_window_bytes,
@@ -277,22 +317,24 @@ size_t StreamingZipArchive::read_members_batched(std::span<const std::string_vie
   size_t ok_count = 0u;
 
   for (size_t i = 0; i < member_names.size(); ++i) {
-    const auto it = entries_.find(normalize_vpath(member_names[i]));
+    const std::string key = normalize_vpath(member_names[i]);
+    const auto it = entries_.find(key);
     if (it == entries_.end()) continue;
     const Entry& e = it->second;
-    if (!e.has_payload_offset_1123 || e.payload_offset_1123 + e.compressed_size > archive_size_) {
-      if (read_member(member_names[i], out_buffers[i], nullptr)) out_ok[i] = 1u, ++ok_count;
+    uint64_t payload_off = 0;
+    if (!resolve_entry_payload_offset(key, e, payload_off, nullptr) ||
+        payload_off + e.compressed_size > archive_size_) {
       continue;
     }
     if (extent_cache_) {
       std::vector<uint8_t> comp;
-      if (extent_cache_->try_read_range(e.payload_offset_1123, static_cast<size_t>(e.compressed_size), comp)) {
+      if (extent_cache_->try_read_range(payload_off, static_cast<size_t>(e.compressed_size), comp)) {
         if (decompress_zip_payload(e, comp, out_buffers[i], nullptr)) out_ok[i] = 1u, ++ok_count;
         continue;
       }
     }
-    items[i] = {&e, e.payload_offset_1123};
-    to_fetch.push_back({e.payload_offset_1123, e.compressed_size, i});
+    items[i] = {&e, payload_off};
+    to_fetch.push_back({payload_off, e.compressed_size, i});
   }
 
   std::sort(to_fetch.begin(), to_fetch.end(), [](const ResolvedExtent& a, const ResolvedExtent& b) {
@@ -302,6 +344,30 @@ size_t StreamingZipArchive::read_members_batched(std::span<const std::string_vie
 
   std::atomic<size_t> batch_ok{0u};
   auto* io_acc = RangeReadProbe::current_accumulator();
+#ifdef __ANDROID__
+  // Stream coalesced windows sequentially on queue-depth-1 mobile/SD storage to avoid seek
+  // thrashing, while fanning out LZX/inflate decompression across CPU cores per window.
+  std::vector<uint8_t> win_buf;
+  for (const auto& w : windows) {
+    if (!vfs_->read_file_range(archive_vpath_, w.offset, static_cast<size_t>(w.length), win_buf, nullptr) ||
+        win_buf.size() < w.length) {
+      continue;
+    }
+    fh1::parallel_for(w.request_indices.size(), [&](size_t ri) {
+      const size_t idx = w.request_indices[ri];
+      const auto& item = items[idx];
+      if (!item.entry) return;
+      const uint64_t rel = item.payload_off - w.offset;
+      if (rel + item.entry->compressed_size > win_buf.size()) return;
+      const std::span<const uint8_t> comp(win_buf.data() + rel, static_cast<size_t>(item.entry->compressed_size));
+      if (decompress_zip_payload(*item.entry, comp, out_buffers[idx], nullptr)) {
+        out_ok[idx] = 1u;
+        batch_ok.fetch_add(1u, std::memory_order_relaxed);
+      }
+    });
+  }
+  (void)io_acc;
+#else
   fh1::parallel_for(windows.size(), [&, io_acc](size_t wi) {
     RangeReadProbe probe(io_acc);
     const auto& w = windows[wi];
@@ -322,6 +388,7 @@ size_t StreamingZipArchive::read_members_batched(std::span<const std::string_vie
       }
     }
   });
+#endif
   return ok_count + batch_ok.load(std::memory_order_relaxed);
 }
 
