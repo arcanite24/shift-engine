@@ -1,7 +1,6 @@
 #include "render/weather_state.h"
 
 #include <algorithm>
-#include <atomic>
 #include <cmath>
 #include <mutex>
 #include <unordered_map>
@@ -69,7 +68,6 @@ struct OwnerWeatherEntry {
 
 std::mutex g_weather_mutex;
 std::unordered_map<const void*, OwnerWeatherEntry> g_weather_map;
-std::atomic<float> g_latest_dry_wet_blend{0.0f};
 
 }  // namespace
 
@@ -266,7 +264,6 @@ carview::NextGenWeatherRuntime step_nextgen_weather_for(const void* owner_key, f
     e.last_ng = ng;
     e.last_indoor = indoor_showroom;
     e.last_tunnel = tunnel_blend;
-    g_latest_dry_wet_blend.store(e.last_rt.dry_wet_blend, std::memory_order_relaxed);
     return e.last_rt;
   }
   const float dt = (e.initialized && raw_dt > 1e-6f) ? std::min(raw_dt, 0.25f) : 0.0f;
@@ -280,7 +277,6 @@ carview::NextGenWeatherRuntime step_nextgen_weather_for(const void* owner_key, f
   e.last_ng = ng;
   e.last_indoor = indoor_showroom;
   e.last_tunnel = tunnel_blend;
-  g_latest_dry_wet_blend.store(e.last_rt.dry_wet_blend, std::memory_order_relaxed);
   return e.last_rt;
 }
 
@@ -299,20 +295,6 @@ uint64_t query_nextgen_weather_step_count(const void* owner_key) {
 size_t nextgen_weather_owner_count() {
   std::lock_guard<std::mutex> lk(g_weather_mutex);
   return g_weather_map.size();
-}
-
-float query_latest_dry_wet_blend() {
-  return g_latest_dry_wet_blend.load(std::memory_order_relaxed);
-}
-
-void apply_nextgen_dry_wet_grading(const NextGenGraphicsSettings& ng, float eff_balance[3], float& eff_desat) {
-  if (ng.bloom_grading < BloomGradingMode::kFull || ng.weather == WeatherQuality::kOff) return;
-  const float dwb = std::clamp(query_latest_dry_wet_blend(), 0.0f, 1.0f);
-  if (dwb <= 0.001f) return;
-  eff_balance[0] *= (1.0f - 0.06f * dwb);
-  eff_balance[1] *= (1.0f - 0.01f * dwb);
-  eff_balance[2] *= (1.0f + 0.05f * dwb);
-  eff_desat *= (1.0f - 0.08f * dwb);
 }
 
 void reset_nextgen_weather_for(const void* owner_key) {

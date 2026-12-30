@@ -1,0 +1,81 @@
+#version 450
+precision highp int;
+precision highp float;
+// FH2 Xbox One Dual-Band Bloom Stage 3 & 4: Large-Band Pyramid + Dual-Band Combine (blob_198/195/200/043).
+// mode = 0: Large-band extract (LargeCutoff=4.0, hue-preserving LargeCap=4.0) + 4-tap +-0.4 texel downsample.
+// mode = 1: Progressive 4-tap +-0.4 texel downsample (blob_195).
+// mode = 2: 4-tap +-0.9 texel tent upsample blending mix(base, up, sat(spread=0.7)) (blob_200).
+// mode = 3: Dual-band combine: txBloom1 * SmallScale(0.6) + txBloom2 * LargeScale(1.7) (blob_043).
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform sampler2D src_a;  // primary input (hot / higher mip / up mip / small band)
+layout(set = 0, binding = 1) uniform sampler2D src_b;  // secondary input (base mip for mode 2 / large band for mode 3)
+layout(set = 0, binding = 2, rgba16f) writeonly uniform image2D dst_img;
+
+layout(push_constant) uniform LargeCB {
+  vec4 mode_p;   // x=mode(0..3), y=large_cutoff(4.0) or spread(0.7) or small_scale(0.6), z=large_cap(4.0) or large_scale(1.7), w=unused
+  vec4 src_inv;  // xy = 1/src_a_size, zw = 1/dst_size
+} u;
+
+vec3 safe_sample(sampler2D s, vec2 uv) {
+  vec3 c = textureLod(s, clamp(uv, vec2(0.0005), vec2(0.9995)), 0.0).rgb;
+  c = mix(c, vec3(0.0), isnan(c));
+  c = mix(c, vec3(0.0), isinf(c));
+  return max(c, vec3(0.0));
+}
+
+vec3 extract_large(vec3 c, float cutoff, float cap) {
+  float luma = dot(c, vec3(0.212671, 0.715160, 0.072169));
+  float excess = max(luma - cutoff, 0.0);
+  vec3 lg = (luma > 1e-6) ? (c * (excess / luma)) : vec3(0.0);
+  float pk = max(lg.r, max(lg.g, lg.b));
+  return lg * (min(pk, cap) / max(pk, 0.001));
+}
+
+void main() {
+  ivec2 dst_sz = imageSize(dst_img);
+  ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+  if (gid.x >= dst_sz.x || gid.y >= dst_sz.y) return;
+
+  int mode = int(u.mode_p.x + 0.5);
+  vec2 uv = (vec2(gid) + 0.5) * u.src_inv.zw;
+
+  if (mode == 0 || mode == 1) {
+    // 4-tap +-0.4 texel downsample (blob_198 / blob_195).
+    vec2 o = u.src_inv.xy * 0.4;
+    vec3 s0 = safe_sample(src_a, uv + vec2(-o.x, -o.y));
+    vec3 s1 = safe_sample(src_a, uv + vec2( o.x, -o.y));
+    vec3 s2 = safe_sample(src_a, uv + vec2(-o.x,  o.y));
+    vec3 s3 = safe_sample(src_a, uv + vec2( o.x,  o.y));
+    if (mode == 0) {
+      float cut = max(u.mode_p.y, 0.0);
+      float cap = max(u.mode_p.z, 0.01);
+      s0 = extract_large(s0, cut, cap);
+      s1 = extract_large(s1, cut, cap);
+      s2 = extract_large(s2, cut, cap);
+      s3 = extract_large(s3, cut, cap);
+    }
+    vec3 out_rgb = (s0 + s1 + s2 + s3) * 0.25;
+    imageStore(dst_img, gid, vec4(clamp(out_rgb, vec3(0.0), vec3(32.0)), 1.0));
+    return;
+  }
+
+  if (mode == 2) {
+    // 4-tap +-0.9 texel tent upsample blending mix(base, up, sat(spread)) (blob_200).
+    vec2 o = u.src_inv.xy * 0.9;
+    vec3 up = (safe_sample(src_a, uv + vec2(-o.x, -o.y)) + safe_sample(src_a, uv + vec2( o.x, -o.y)) +
+               safe_sample(src_a, uv + vec2(-o.x,  o.y)) + safe_sample(src_a, uv + vec2( o.x,  o.y))) *
+              0.25;
+    vec3 base = safe_sample(src_b, uv);
+    float spread = clamp(u.mode_p.y, 0.0, 1.0);
+    imageStore(dst_img, gid, vec4(clamp(mix(base, up, spread), vec3(0.0), vec3(32.0)), 1.0));
+    return;
+  }
+
+  // mode == 3: Dual-band combine (blob_043): txBloom1 * SmallScale(0.6) + txBloom2 * LargeScale(1.7).
+  vec3 small_rgb = safe_sample(src_a, uv);
+  vec3 large_rgb = safe_sample(src_b, uv);
+  vec3 combined = small_rgb * max(u.mode_p.y, 0.0) + large_rgb * max(u.mode_p.z, 0.0);
+  imageStore(dst_img, gid, vec4(clamp(combined, vec3(0.0), vec3(32.0)), 1.0));
+}

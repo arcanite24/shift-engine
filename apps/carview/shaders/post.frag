@@ -582,7 +582,7 @@ void main() {
           highp vec4 mv_s = texture(motion_tex, suv);
           bool tap_is_player = (mv_s.a < 0.0);
           highp float ds = abs(mv_s.a);
-          if (tap_is_player || (protect_m > 0.05 && ds < protect_m)) continue;
+          if (tap_is_player != center_is_player || tap_is_player || (protect_m > 0.05 && ds < protect_m)) continue;
           highp vec2 vs = (ds > 5000.0) ? vec2(0.0) : (mv_s.rg * half_shutter);
           highp float vs_px = min(length(vs * inv_texel), max_px);
           highp float sample_d_px = abs(t) * dir_px;
@@ -889,16 +889,21 @@ void main() {
     }
   }
 
-  // Exact retail FH1 bloom + LightRays composite (verified live #4009 + #3926 + #4145 PS):
-  // Xenos 7e3 (exp_bias=-2) sqrt buffer supports linear HDR [0, 16.0]; LightRays add in sqrt space
-  // before squaring and scaling by exp_scale: c_lin += (sqrt(bloom) + ray * LightRaysColour)^2 * exp_scale.
+  // Exact retail FH1 bloom + LightRays composite (verified live #4009 + #3926 + #4145 PS),
+  // OR FH2 XB1 dual-band bloom (flag bit 32, non-FM3) where txCombinedBloom is already in
+  // exposed linear HDR space (exposure applied strictly ONCE in xb1_bloom_extract.comp).
   if ((flags & 1u) != 0u || ray_accum > 0.0005) {
     vec3 bloom_rgb = ((flags & 1u) != 0u) ? texture(aux, clamp(v_uv, vec2(0.001), vec2(0.999))).rgb : vec3(0.0);
     bloom_rgb = mix(bloom_rgb, vec3(0.0), isnan(bloom_rgb));
     bloom_rgb = mix(bloom_rgb, vec3(0.0), isinf(bloom_rgb));
-    vec3 bloom_sqrt = sqrt(clamp(bloom_rgb, vec3(0.0), vec3(16.0)));
-    vec3 combined_sqrt = bloom_sqrt + ray_accum * opt.sun_color.rgb;
-    c_lin += (combined_sqrt * combined_sqrt) * exp_scale;
+    if ((flags & 32u) != 0u && (flags & 16u) == 0u) {
+      vec3 ray_lin = (ray_accum * opt.sun_color.rgb) * (ray_accum * opt.sun_color.rgb) * exp_scale;
+      c_lin += clamp(bloom_rgb, vec3(0.0), vec3(32.0)) + ray_lin;
+    } else {
+      vec3 bloom_sqrt = sqrt(clamp(bloom_rgb, vec3(0.0), vec3(16.0)));
+      vec3 combined_sqrt = bloom_sqrt + ray_accum * opt.sun_color.rgb;
+      c_lin += (combined_sqrt * combined_sqrt) * exp_scale;
+    }
   }
 
   // Selectable SOTA Filmic Tonemapper (0 = FH1 Hable default, 1 = AgX, 2 = GT Filmic, 3 = Khronos PBR Neutral).
@@ -928,16 +933,6 @@ void main() {
     t = tonemap_pbr_neutral(c_lin * 2.2);
   } else if (kPostHableOnly) {
     t = clamp(hable_fast(min(c_lin, vec3(64.0))) * float(v_post_const.y), vec3(0.0), vec3(1.0));
-  } else if ((flags & 64u) != 0u && opt.display_p.y > 0.01 && opt.display_p.z > opt.display_p.y) {
-    // FH2 XB1 separate Cockpit Hable curve (dynamicpost/Presets.xml: A=0.20, B=0.15, C=0.20, D=0.20, E=0.01, F=0.26, white=5.5).
-    highp vec3 xcp = max(c_lin, vec3(0.0));
-    highp vec3 cp_num = xcp * (0.20 * xcp + 0.03) + 0.002;
-    highp vec3 cp_den = xcp * (0.20 * xcp + 0.15) + 0.052;
-    highp float w_cp = (5.5 * (0.20 * 5.5 + 0.03) + 0.002) / (5.5 * (0.20 * 5.5 + 0.15) + 0.052) - (0.01 / 0.26);
-    vec3 t_cp = clamp(vec3(cp_num / cp_den - vec3(0.01 / 0.26)) / max(w_cp, 1e-4), vec3(0.0), vec3(1.0));
-    vec3 t_main = clamp(vec3(hable(c_lin)) * float(v_post_const.y), vec3(0.0), vec3(1.0));
-    float cp_w = smoothstep(1.2, 4.5, float(pix_dist));
-    t = mix(mix(t_main, t_cp, 0.35), t_main, cp_w);
   } else {
     t = clamp(vec3(hable(c_lin)) * float(v_post_const.y), vec3(0.0), vec3(1.0));
   }

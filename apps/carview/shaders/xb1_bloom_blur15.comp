@@ -1,0 +1,46 @@
+#version 450
+precision highp int;
+precision highp float;
+// FH2 Xbox One Dual-Band Bloom Stage 2: Small-Band Hue-Preserving Cap + 15-Tap Separable Gaussian (blob_194).
+// Mode 0 (Horizontal): applies hue-preserving peak cap (SmallCap = 1.0) per texel, then 15-tap H blur.
+// Mode 1 (Vertical):   15-tap V blur producing txBloom1 (Small band).
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform sampler2D src_tex;
+layout(set = 0, binding = 1, rgba16f) writeonly uniform image2D dst_img;
+
+layout(push_constant) uniform Blur15CB {
+  vec4 dir_cap;  // xy = step direction in UV (1/w, 0) or (0, 1/h), z = small_cap (>0 applies hue cap), w = unused
+  vec4 w03;      // symmetric Gaussian weights k = 0..3
+  vec4 w47;      // symmetric Gaussian weights k = 4..7
+} u;
+
+vec3 fetch_capped(vec2 uv) {
+  vec3 c = textureLod(src_tex, clamp(uv, vec2(0.0005), vec2(0.9995)), 0.0).rgb;
+  c = mix(c, vec3(0.0), isnan(c));
+  c = mix(c, vec3(0.0), isinf(c));
+  c = max(c, vec3(0.0));
+  if (u.dir_cap.z > 0.0) {
+    float pk = max(c.r, max(c.g, c.b));
+    c *= min(pk, u.dir_cap.z) / max(pk, 0.001);
+  }
+  return c;
+}
+
+void main() {
+  ivec2 dst_sz = imageSize(dst_img);
+  ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+  if (gid.x >= dst_sz.x || gid.y >= dst_sz.y) return;
+
+  vec2 uv = (vec2(gid) + 0.5) / vec2(dst_sz);
+  vec2 d = u.dir_cap.xy;
+
+  float w[8] = float[8](u.w03.x, u.w03.y, u.w03.z, u.w03.w, u.w47.x, u.w47.y, u.w47.z, u.w47.w);
+  vec3 acc = fetch_capped(uv) * w[0];
+  for (int k = 1; k <= 7; ++k) {
+    vec2 off = d * float(k);
+    acc += (fetch_capped(uv - off) + fetch_capped(uv + off)) * w[k];
+  }
+  imageStore(dst_img, gid, vec4(clamp(acc, vec3(0.0), vec3(32.0)), 1.0));
+}

@@ -37,6 +37,10 @@ class Folder;
 #endif
 
 namespace carview {
+namespace detail {
+void set_cockpit_camera_active(const Renderer* owner, bool active);
+void set_xb1_weather_owner(const Renderer* owner, const void* showroom_key);
+}  // namespace detail
 
 namespace bake = cars::bake;
 using bake::MaterialClass;

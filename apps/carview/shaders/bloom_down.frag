@@ -97,21 +97,6 @@ vec3 retail_bloom_threshold(vec3 c, highp float exp_scale) {
   return vec3(clamp(max(ch * (new_lum / lum) - vec3(1.0 / 255.0), vec3(0.0)), vec3(0.0), vec3(16.0)));
 }
 
-// FH2 Xbox One hue-preserving luminance-capped dual-band bloom extract (TimeOfDay.fxb + blob_194):
-//   Small band: Cutoff=0.9, SmallCap=1.0, SmallBlurScale=0.6
-//   Large band: LargeCutoff=4.0, LargeCap=4.0, LargeBlurScale=1.7
-vec3 xb1_hue_cap(vec3 c, float cap) {
-  float peak = max(c.r, max(c.g, c.b));
-  return c * (min(peak, cap) / max(peak, 0.001));
-}
-
-vec3 xb1_dual_band_bloom_extract(vec3 c, highp float exp_scale) {
-  highp vec3 ch = max(c, vec3(0.0)) * exp_scale;
-  vec3 sm = xb1_hue_cap(vec3(max(ch - vec3(0.9), vec3(0.0))), 1.0) * 0.6;
-  vec3 lg = xb1_hue_cap(vec3(max(ch - vec3(4.0), vec3(0.0))), 4.0) * (1.7 * 0.25);
-  return clamp(sm + lg, vec3(0.0), vec3(16.0));
-}
-
 vec3 sample_src(highp vec2 uv, highp vec2 uv_lo, highp vec2 uv_hi) {
   vec3 c = texture(src, clamp(uv, uv_lo, uv_hi)).rgb;
   c = mix(c, vec3(0.0), isnan(c));
@@ -137,9 +122,7 @@ void main() {
     vec3 avg = g * 0.20 + (c0 + c1 + c2 + c3) * 0.20;
     if (mip == 0) {
       highp float exp_scale = eval_auto_exposure();
-      uint bflags = uint(p.bloom_p.z + 0.5);
-      vec3 bright = ((bflags & 32u) != 0u) ? xb1_dual_band_bloom_extract(avg, exp_scale)
-                                           : retail_bloom_threshold(avg, exp_scale);
+      vec3 bright = retail_bloom_threshold(avg, exp_scale);
       out_color = vec4(clamp(bright * max(p.bloom_p.y, 0.0), vec3(0.0), vec3(16.0)), 1.0);
     } else {
       out_color = vec4(max(avg, vec3(0.0)), 1.0);
@@ -172,13 +155,10 @@ void main() {
   vec3 m = sample_src(base_uv + vec2( 2.0 * d.x, -2.0 * d.y), uv_lo, uv_hi);
 
   if (mip == 0) {
-    // Retail 13-tap box downsample followed by exact #3891/#4009 2-gradient threshold
-    // (or FH2 XB1 hue-capped dual-band extract when Next-Gen flag bit 32 is active).
+    // Retail 13-tap box downsample followed by exact #3891/#4009 2-gradient threshold.
     highp float exp_scale = eval_auto_exposure();
-    uint bflags = uint(p.bloom_p.z + 0.5);
     vec3 avg = g * 0.125 + (a + c + k + m) * 0.03125 + (b + f + h + l) * 0.0625 + (d_t + e_t + i_t + j_t) * 0.125;
-    vec3 bright = ((bflags & 32u) != 0u) ? xb1_dual_band_bloom_extract(avg, exp_scale)
-                                         : retail_bloom_threshold(avg, exp_scale);
+    vec3 bright = retail_bloom_threshold(avg, exp_scale);
     float persist = clamp(p.mode.w, 0.0, 0.70);
     if (persist > 0.0005) {
       vec3 prev = texture(aux, clamp(v_uv, vec2(0.0005), vec2(0.9995))).rgb;

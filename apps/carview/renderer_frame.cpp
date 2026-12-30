@@ -177,10 +177,10 @@ void Renderer::record_scene(VkCommandBuffer cmd, VkImage final_image, VkImageVie
   const uint32_t aw = active_render_width();
   const uint32_t ah = active_render_height();
   const VkImageView scene_view = post ? hdr_.view : final_view;
+  const auto hdr_rd = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
   if (post)
     image_barrier(cmd, hdr_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
-                  VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_NONE,
-                  color_stage, color_write);
+                  VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, hdr_rd, VK_ACCESS_2_NONE, color_stage, color_write);
   const auto depth_stages =
       VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
   image_barrier(cmd, depth_.image, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
@@ -310,10 +310,9 @@ void Renderer::record_scene(VkCommandBuffer cmd, VkImage final_image, VkImageVie
     } else if (index_count_ > 0 && vertex_buffer_.buffer != VK_NULL_HANDLE &&
                index_buffer_.buffer != VK_NULL_HANDLE) {
       vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_);
-      vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_layout_, 0, 1,
-                              &descriptor_set_, 0, nullptr);
-      vkCmdPushConstants(cmd, pipeline_layout_,
-                         VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+      vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_layout_, 0, 1, &descriptor_set_, 0,
+                              nullptr);
+      vkCmdPushConstants(cmd, pipeline_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
                          sizeof(FrameConstants), &constants);
       VkDeviceSize zero = 0;
       vkCmdBindVertexBuffers(cmd, 0, 1, &vertex_buffer_.buffer, &zero);
@@ -324,11 +323,13 @@ void Renderer::record_scene(VkCommandBuffer cmd, VkImage final_image, VkImageVie
   in_render_pass_ = false;
   vkCmdEndRendering(cmd);
   auto tm_resolve = [&]() {
-    (void)detail::record_tonemap_msaa_resolve(
-        this, cmd,
-        detail::make_tonemap_msaa_params(device_, pipeline_cache_, post_sampler_, scene_format(), msaa_color_.image,
-                                         msaa_color_.view, hdr_.image, hdr_.view, aw, ah, uint32_t(samples_),
-                                         options_.post.hable, options_.post.white));
+    const auto& p = options_.post;
+    const bool x = graphics_.nextgen.bloom_grading >= modern::BloomGradingMode::kFull && !p.output_no_gamma_sqrt;
+    const auto tp = detail::make_tonemap_msaa_params(
+        this, device_, pipeline_cache_, post_sampler_, scene_format(), msaa_color_.image, msaa_color_.view, hdr_.image,
+        hdr_.view, lum_adapt_[1].view, aw, ah, uint32_t(samples_), slot_, p.auto_exposure, x, p.hable, p.white,
+        p.exposure, p.exp_keys, p.exp_ev);
+    if (!detail::record_tonemap_msaa_resolve(this, cmd, tp)) mark(cmd, "tm_msaa_err");
   };
   if (resolve_pass1 && tm_msaa) tm_resolve();
   if (lazy_memory_supported_) mark(cmd, "scene");
@@ -345,13 +346,11 @@ void Renderer::record_scene(VkCommandBuffer cmd, VkImage final_image, VkImageVie
     } else if (!msaa) {
       image_barrier(cmd, depth_.image, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
                     VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL, depth_stages,
-                    VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
-                    read_stages | depth_stages,
+                    VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, read_stages | depth_stages,
                     VK_ACCESS_2_SHADER_SAMPLED_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT);
       depth_layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
       depth_resolved_inited_ = true;
     } else if (depth_resolved_.image) {
-      // Fallback if GPU lacks MSAA depth resolve: clear resolved depth to far plane.
       const VkClearDepthStencilValue far_v{options_.reverse_z ? 0.0f : 1.0f, 0};
       const VkImageSubresourceRange rng{VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
       vkCmdClearDepthStencilImage(cmd, depth_resolved_.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &far_v, 1, &rng);
@@ -423,8 +422,8 @@ void Renderer::record_scene(VkCommandBuffer cmd, VkImage final_image, VkImageVie
   const bool rt_active = post && (active_rt_mode() != rt::RtMode::kOff) && bool(scene_.record_rt);
   if (post && !rt_active) {
     image_barrier(cmd, hdr_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, color_stage, color_write,
-                  VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+                  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, color_stage, color_write, hdr_rd,
+                  VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
     record_ssao(cmd);
     record_sscs(cmd);
     record_ssr(cmd);
@@ -449,8 +448,7 @@ void Renderer::record_scene(VkCommandBuffer cmd, VkImage final_image, VkImageVie
     scene_.record_rt(cmd, hdr_.image, hdr_.view, depth_res_view, mv, rw, rh);
     image_barrier(cmd, hdr_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL,
                   VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-                  VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
-                  VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+                  VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, hdr_rd, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
   }
   if (need_mblur_tiles) {
     record_mblur_tiles(cmd);
@@ -730,9 +728,9 @@ void Renderer::record_scene_pre_metalfx(VkCommandBuffer cmd, const FrameConstant
   const uint32_t rh = render_height();
   const uint32_t aw = active_render_width();
   const uint32_t ah = active_render_height();
+  const auto hdr_rd = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
   image_barrier(cmd, hdr_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
-                VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_NONE,
-                color_stage, color_write);
+                VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, hdr_rd, VK_ACCESS_2_NONE, color_stage, color_write);
   image_barrier(cmd, depth_.image, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
                 VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL, depth_stages,
                 VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, depth_stages,
@@ -847,10 +845,9 @@ void Renderer::record_scene_pre_metalfx(VkCommandBuffer cmd, const FrameConstant
     } else if (index_count_ > 0 && vertex_buffer_.buffer != VK_NULL_HANDLE &&
                index_buffer_.buffer != VK_NULL_HANDLE) {
       vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_);
-      vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_layout_, 0, 1,
-                              &descriptor_set_, 0, nullptr);
-      vkCmdPushConstants(cmd, pipeline_layout_,
-                         VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+      vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_layout_, 0, 1, &descriptor_set_, 0,
+                              nullptr);
+      vkCmdPushConstants(cmd, pipeline_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
                          sizeof(FrameConstants), &constants);
       VkDeviceSize zero = 0;
       vkCmdBindVertexBuffers(cmd, 0, 1, &vertex_buffer_.buffer, &zero);
@@ -861,11 +858,13 @@ void Renderer::record_scene_pre_metalfx(VkCommandBuffer cmd, const FrameConstant
   in_render_pass_ = false;
   vkCmdEndRendering(cmd);
   auto tm_resolve = [&]() {
-    (void)detail::record_tonemap_msaa_resolve(
-        this, cmd,
-        detail::make_tonemap_msaa_params(device_, pipeline_cache_, post_sampler_, scene_format(), msaa_color_.image,
-                                         msaa_color_.view, hdr_.image, hdr_.view, aw, ah, uint32_t(samples_),
-                                         options_.post.hable, options_.post.white));
+    const auto& p = options_.post;
+    const bool x = graphics_.nextgen.bloom_grading >= modern::BloomGradingMode::kFull && !p.output_no_gamma_sqrt;
+    const auto tp = detail::make_tonemap_msaa_params(
+        this, device_, pipeline_cache_, post_sampler_, scene_format(), msaa_color_.image, msaa_color_.view, hdr_.image,
+        hdr_.view, lum_adapt_[1].view, aw, ah, uint32_t(samples_), slot_, p.auto_exposure, x, p.hable, p.white,
+        p.exposure, p.exp_keys, p.exp_ev);
+    if (!detail::record_tonemap_msaa_resolve(this, cmd, tp)) mark(cmd, "tm_msaa_err");
   };
   if (resolve_pass1 && tm_msaa) tm_resolve();
   if (lazy_memory_supported_) mark(cmd, "scene");
@@ -880,8 +879,7 @@ void Renderer::record_scene_pre_metalfx(VkCommandBuffer cmd, const FrameConstant
     } else if (!msaa) {
       image_barrier(cmd, depth_.image, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
                     VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL, depth_stages,
-                    VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
-                    read_stages | depth_stages,
+                    VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, read_stages | depth_stages,
                     VK_ACCESS_2_SHADER_SAMPLED_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT);
     } else if (depth_resolved_.image) {
       const VkClearDepthStencilValue far_v{options_.reverse_z ? 0.0f : 1.0f, 0};
@@ -948,8 +946,8 @@ void Renderer::record_scene_pre_metalfx(VkCommandBuffer cmd, const FrameConstant
   const bool rt_active = (active_rt_mode() != rt::RtMode::kOff) && bool(scene_.record_rt);
   if (!rt_active) {
     image_barrier(cmd, hdr_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, color_stage, color_write,
-                  VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+                  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, color_stage, color_write, hdr_rd,
+                  VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
     record_ssao(cmd);
     record_sscs(cmd);
     record_ssr(cmd);
@@ -973,8 +971,7 @@ void Renderer::record_scene_pre_metalfx(VkCommandBuffer cmd, const FrameConstant
     scene_.record_rt(cmd, hdr_.image, hdr_.view, depth_res_view, mv, rw, rh);
     image_barrier(cmd, hdr_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL,
                   VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-                  VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
-                  VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+                  VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, hdr_rd, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
   }
   if (need_mblur_tiles) {
     record_mblur_tiles(cmd);

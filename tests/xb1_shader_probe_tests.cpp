@@ -1,6 +1,6 @@
-// Slice 0 XB1 Parity Probe Suite: ST-4/ST-5/ST-6 + NC-S4/NC-S5/NC-S6/NC-S7.
-// Executes compiled msaa_tonemap_resolve.frag.spv on a real headless Vulkan 1.3 device
-// under VK_LAYER_KHRONOS_validation and verifies multi-title preset/override/lifecycle/manifest contracts.
+// Slice 0/1 XB1 Parity Probe Suite: ST-4/ST-5/ST-6 + NC-S4/NC-S5/NC-S6/NC-S7/NC-R7.
+// Executes compiled msaa_tonemap_resolve, xb1_lut8_composite, and xb1_bloom SPIR-V on a real
+// headless Vulkan 1.3 device under VK_LAYER_KHRONOS_validation.
 #include <volk.h>
 
 #if defined(_MSC_VER)
@@ -411,6 +411,9 @@ struct MsaaProbeTargets {
   VkImage dst_img = VK_NULL_HANDLE;
   VmaAllocation dst_alloc = nullptr;
   VkImageView dst_view = VK_NULL_HANDLE;
+  VkImage lum_img = VK_NULL_HANDLE;
+  VmaAllocation lum_alloc = nullptr;
+  VkImageView lum_view = VK_NULL_HANDLE;
   VkBuffer readback = VK_NULL_HANDLE;
   VmaAllocation rb_alloc = nullptr;
   void* rb_mapped = nullptr;
@@ -422,13 +425,12 @@ struct MsaaProbeTargets {
     w = width;
     h = height;
     samples = sample_count;
-    const VkFormat fmt = VK_FORMAT_R16G16B16A16_SFLOAT;
-    auto mk_img = [&](VkSampleCountFlagBits sc, VkImageUsageFlags usage, VkImage& img, VmaAllocation& al,
-                      VkImageView& view) -> bool {
+    auto mk_img = [&](uint32_t iw, uint32_t ih, VkFormat fmt, VkSampleCountFlagBits sc, VkImageUsageFlags usage,
+                      VkImage& img, VmaAllocation& al, VkImageView& view) -> bool {
       VkImageCreateInfo ici{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
       ici.imageType = VK_IMAGE_TYPE_2D;
       ici.format = fmt;
-      ici.extent = {w, h, 1u};
+      ici.extent = {iw, ih, 1u};
       ici.mipLevels = 1u;
       ici.arrayLayers = 1u;
       ici.samples = sc;
@@ -444,13 +446,17 @@ struct MsaaProbeTargets {
       ivci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0u, 1u, 0u, 1u};
       return vkCreateImageView(vk.dev, &ivci, nullptr, &view) == VK_SUCCESS;
     };
+    const VkFormat f16 = VK_FORMAT_R16G16B16A16_SFLOAT;
     const auto sc = (samples == 2u) ? VK_SAMPLE_COUNT_2_BIT : VK_SAMPLE_COUNT_4_BIT;
-    if (!mk_img(sc, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, msaa_img, msaa_alloc, msaa_view))
+    if (!mk_img(w, h, f16, sc, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, msaa_img, msaa_alloc,
+                msaa_view))
       return false;
-    if (!mk_img(VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, dst_img,
-                dst_alloc, dst_view)) {
+    if (!mk_img(w, h, f16, VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+                dst_img, dst_alloc, dst_view))
       return false;
-    }
+    if (!mk_img(1u, 1u, VK_FORMAT_R16G16_SFLOAT, VK_SAMPLE_COUNT_1_BIT,
+                VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, lum_img, lum_alloc, lum_view))
+      return false;
     VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
     bci.size = VkDeviceSize(w) * VkDeviceSize(h) * 8u;
     bci.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
@@ -465,6 +471,8 @@ struct MsaaProbeTargets {
 
   void destroy(ui4_test::HeadlessVk& vk) {
     if (readback) vmaDestroyBuffer(vk.alloc, readback, rb_alloc);
+    if (lum_view) vkDestroyImageView(vk.dev, lum_view, nullptr);
+    if (lum_img) vmaDestroyImage(vk.alloc, lum_img, lum_alloc);
     if (dst_view) vkDestroyImageView(vk.dev, dst_view, nullptr);
     if (dst_img) vmaDestroyImage(vk.alloc, dst_img, dst_alloc);
     if (msaa_view) vkDestroyImageView(vk.dev, msaa_view, nullptr);
@@ -493,7 +501,8 @@ void barrier_img(VkCommandBuffer cmd, VkImage img, VkImageLayout old_l, VkImageL
 
 bool run_tonemap_resolve_probe(ui4_test::HeadlessVk& vk, const carview::Renderer* owner_tag, VkSampler smp,
                                MsaaProbeTargets& t, const std::array<std::array<float, 4>, 8>& col_vals, float white,
-                               float exposure, std::array<std::array<float, 4>, 8>& out_cols) {
+                               float exposure, uint32_t frame_slot, bool auto_exp, float lum_val, bool force_full,
+                               std::array<std::array<float, 4>, 8>& out_cols) {
   VkCommandBuffer cmd = VK_NULL_HANDLE;
   VkCommandBufferAllocateInfo ai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
   ai.commandPool = vk.pool;
@@ -504,6 +513,26 @@ bool run_tonemap_resolve_probe(ui4_test::HeadlessVk& vk, const carview::Renderer
   VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
   bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
   vkBeginCommandBuffer(cmd, &bi);
+
+  barrier_img(cmd, t.lum_img, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+              VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, 0u, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+              VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+  VkRenderingAttachmentInfo latt{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+  latt.imageView = t.lum_view;
+  latt.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+  latt.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+  latt.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+  latt.clearValue.color = {{lum_val, lum_val, 0.0f, 1.0f}};
+  VkRenderingInfo lri{VK_STRUCTURE_TYPE_RENDERING_INFO};
+  lri.renderArea = {{0, 0}, {1u, 1u}};
+  lri.layerCount = 1u;
+  lri.colorAttachmentCount = 1u;
+  lri.pColorAttachments = &latt;
+  vkCmdBeginRendering(cmd, &lri);
+  vkCmdEndRendering(cmd);
+  barrier_img(cmd, t.lum_img, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+              VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+              VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
 
   barrier_img(cmd, t.msaa_img, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
               VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, 0u, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
@@ -534,11 +563,14 @@ bool run_tonemap_resolve_probe(ui4_test::HeadlessVk& vk, const carview::Renderer
   }
   vkCmdEndRendering(cmd);
 
-  static constexpr float kHable[6] = {0.22f, 0.30f, 0.10f, 0.20f, 0.01f, 0.30f};
-  carview::detail::TonemapMsaaParams p =
-      carview::detail::make_tonemap_msaa_params(vk.dev, VK_NULL_HANDLE, smp, VK_FORMAT_R16G16B16A16_SFLOAT, t.msaa_img,
-                                                t.msaa_view, t.dst_img, t.dst_view, t.w, t.h, t.samples, kHable, white);
-  p.exposure = exposure;
+  static constexpr float kHable[6] = {0.301f, 0.10f, 0.20f, 0.20f, 0.001f, 0.30f};
+  static constexpr float kKeys[4] = {0.0f, 18.0f, 85.0f, 160.0f};
+  static constexpr float kEv[4] = {3.0f, 1.9f, 1.0f, 0.6f};
+  carview::detail::TonemapMsaaParams p = carview::detail::make_tonemap_msaa_params(
+      owner_tag, vk.dev, VK_NULL_HANDLE, smp, VK_FORMAT_R16G16B16A16_SFLOAT, t.msaa_img, t.msaa_view, t.dst_img,
+      t.dst_view, t.lum_view, t.w, t.h, t.samples, frame_slot, auto_exp, /*xb1_full_curves=*/false, kHable, white,
+      exposure, kKeys, kEv);
+  p.force_full_path = force_full;
   const bool ok = carview::detail::record_tonemap_msaa_resolve(owner_tag, cmd, p);
 
   barrier_img(cmd, t.dst_img, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
@@ -594,37 +626,42 @@ void test_st4_st6_gpu_tonemap_msaa_and_nc_s4(ui4_test::HeadlessVk& vk) {
   MsaaProbeTargets tgt{};
   check(tgt.create(vk, 32u, 4u, 4u), "ST-4: create 4x MSAA FP16 HDR probe targets");
 
-  // 1. NC-S4: Run compiled msaa_tonemap_resolve.frag.spv with current 360 white=4.0 -> catches HDR clip!
-  std::array<std::array<float, 4>, 8> out_w4{};
-  check(run_tonemap_resolve_probe(vk, owner, smp, tgt, hdr_cols, /*white=*/4.0f, /*exposure=*/1.0f, out_w4),
-        "ST-4: GPU execution of msaa_tonemap_resolve.frag.spv (white=4.0)");
-  std::string clip_diag;
-  check(detect_hdr_clip_nc_s4(25.0f, out_w4[5][0], clip_diag),
-        "NC-S4: HDR clip detector catches white=4.0 truncation on real GPU readback");
-  std::printf("[EXPECTED_RED_BASELINE][Slice 1 open] GPU msaa_tonemap_resolve(white=4.0) in=25.0 -> out=%.3f (%s)\n",
-              double(out_w4[5][0]), clip_diag.c_str());
-
-  // 2. ST-4: Run compiled msaa_tonemap_resolve.frag.spv with XB1 white=11.0 on [0.18..32.0] highlights.
+  // 1. Slice 1 HARD PASS: unclamped Hable forward+inverse recovers [0.18..32.0] with white=11.0 (force_full=true).
   std::array<std::array<float, 4>, 8> out_w11{};
-  check(run_tonemap_resolve_probe(vk, owner, smp, tgt, hdr_cols, /*white=*/11.0f, /*exposure=*/1.0f, out_w11),
-        "ST-4: GPU execution of msaa_tonemap_resolve.frag.spv (white=11.0)");
-  check(near_f(out_w11[0][0], 0.18f, 0.01f) && near_f(out_w11[1][0], 1.0f, 0.02f) &&
-            near_f(out_w11[2][0], 4.0f, 0.05f) && near_f(out_w11[3][0], 8.0f, 0.10f),
-        "ST-4: GPU Hable MSAA round-trip accurate across [0.18, 8.0] linear range");
+  check(run_tonemap_resolve_probe(vk, owner, smp, tgt, hdr_cols, 11.0f, 1.0f, 0u, false, 1.0f, true, out_w11),
+        "ST-4: GPU execution of msaa_tonemap_resolve.frag.spv (white=11.0, full unclamped path)");
+  float max_rel_err = 0.0f;
+  for (size_t c = 0u; c < 8u; ++c) {
+    for (size_t ch = 0u; ch < 3u; ++ch) {
+      const float expected = hdr_cols[c][ch];
+      const float rel = std::fabs(out_w11[c][ch] - expected) / std::max(expected, 1.0f);
+      if (rel > max_rel_err) max_rel_err = rel;
+    }
+  }
+  check(max_rel_err <= 2e-3f, "ST-4: GPU unclamped Hable MSAA round-trip rel_err <= 2e-3 across [0.18..32.0]");
   check(near_f(out_w11[0][3], 0.625f, 0.01f) && near_f(out_w11[7][3], 0.80f, 0.01f),
         "ST-4: GPU msaa_tonemap_resolve preserves linear SSR gloss alpha channel");
+  std::string diag;
+  check(!detect_hdr_clip_nc_s4(25.0f, out_w11[5][0], diag) && !detect_hdr_clip_nc_s4(32.0f, out_w11[6][0], diag),
+        "ST-4: zero HDR clipping at 25.0 and 32.0 on real GPU readback");
 
-  std::string w11_diag;
-  if (detect_hdr_clip_nc_s4(25.0f, out_w11[5][0], w11_diag)) {
-    std::printf(
-        "[EXPECTED_RED_BASELINE][Slice 1 open] GPU msaa_tonemap_resolve(white=11.0) "
-        "in=25.0 -> out=%.3f, in=32.0 -> out=%.3f (%s)\n",
-        double(out_w11[5][0]), double(out_w11[6][0]), w11_diag.c_str());
-  }
-  check(!detect_hdr_clip_nc_s4(25.0f, 24.95f, w11_diag),
-        "NC-S4: detector passes cleanly when HDR peak >= 24.5 is preserved");
+  // 2. Unclamped algebraic inverse STILL recovers 25.0 and 32.0 even with white=4.0 AND with live auto_exposure!
+  std::array<std::array<float, 4>, 8> out_w4{}, out_ae{};
+  check(run_tonemap_resolve_probe(vk, owner, smp, tgt, hdr_cols, 4.0f, 1.0f, 1u, false, 1.0f, true, out_w4),
+        "ST-4: GPU execution of msaa_tonemap_resolve.frag.spv (white=4.0, unclamped)");
+  check(!detect_hdr_clip_nc_s4(25.0f, out_w4[5][0], diag) && !detect_hdr_clip_nc_s4(32.0f, out_w4[6][0], diag),
+        "ST-4: unclamped Hable preserves [0..32.0] even when white=4.0");
+  check(run_tonemap_resolve_probe(vk, owner, smp, tgt, hdr_cols, 11.0f, 0.0f, 2u, true, 0.25f, true, out_ae),
+        "ST-4: GPU execution with live lum_adapt auto_exposure=true");
+  check(!detect_hdr_clip_nc_s4(25.0f, out_ae[5][0], diag) && !detect_hdr_clip_nc_s4(32.0f, out_ae[6][0], diag),
+        "ST-4: live lum_adapt exposure round-trip preserves [0..32.0] highlights");
+  std::printf("[PASS][Slice 1 GPU] msaa_tonemap_resolve max_rel_err=%.5f in25->%.3f in32->%.3f (ae in32->%.3f)\n",
+              double(max_rel_err), double(out_w11[5][0]), double(out_w11[6][0]), double(out_ae[6][0]));
 
-  // 3. ST-6: 12-frame Vulkan validation stress across resize (32x4 <-> 64x8) and MSAA (4x <-> 2x) switches.
+  // NC-S4 negative control: synthetic 4.0 clip MUST still trigger the detector loudly.
+  check(detect_hdr_clip_nc_s4(25.0f, 3.998f, diag), "NC-S4: detector catches synthetic 4.0 HDR truncation");
+
+  // 3. ST-6: 12-frame Vulkan validation stress across resize (32x4 <-> 64x8), MSAA (4x <-> 2x), and 3 frame slots.
   const std::array<std::array<uint32_t, 3>, 4> configs = {{{32u, 4u, 4u}, {64u, 8u, 2u}, {64u, 8u, 4u}, {32u, 4u, 2u}}};
   for (uint32_t f = 0u; f < 12u; ++f) {
     const auto& cfg = configs[f % configs.size()];
@@ -633,8 +670,8 @@ void test_st4_st6_gpu_tonemap_msaa_and_nc_s4(ui4_test::HeadlessVk& vk) {
       check(tgt.create(vk, cfg[0], cfg[1], cfg[2]), "ST-6: recreate probe target on resize/MSAA switch");
     }
     std::array<std::array<float, 4>, 8> frame_out{};
-    check(run_tonemap_resolve_probe(vk, owner, smp, tgt, hdr_cols, 11.0f, 1.0f, frame_out),
-          "ST-6: resolve frame succeeds across resize/MSAA switches");
+    check(run_tonemap_resolve_probe(vk, owner, smp, tgt, hdr_cols, 11.0f, 0.0f, f % 3u, true, 0.4f, false, frame_out),
+          "ST-6: resolve frame succeeds across resize/MSAA/frame_slot switches");
   }
 
   tgt.destroy(vk);
@@ -644,6 +681,8 @@ void test_st4_st6_gpu_tonemap_msaa_and_nc_s4(ui4_test::HeadlessVk& vk) {
 }
 
 }  // namespace
+
+void test_slice1_lut8_bloom_and_exposure_probes(ui4_test::HeadlessVk& vk, int& fail_count);
 
 int main() {
   test_st5_preset_matrix_and_nc_s6_s7();
@@ -657,10 +696,11 @@ int main() {
   }
   test_live_dll_preset_and_manifest_contract(vk);
   test_st4_st6_gpu_tonemap_msaa_and_nc_s4(vk);
+  test_slice1_lut8_bloom_and_exposure_probes(vk, g_fail);
   vk.shutdown();
 
   if (g_fail == 0) {
-    std::printf("xb1_shader_probe_tests: ALL PASSED (Slice 0 P0 fixes + GPU probes + NC-S4/S5/S6/S7 verified)\n");
+    std::printf("xb1_shader_probe_tests: ALL PASSED (Slice 0+1 GPU probes + NC-S4/S5/S6/S7/R7 verified)\n");
     return 0;
   }
   std::fprintf(stderr, "xb1_shader_probe_tests: %d FAILURE(S)\n", g_fail);

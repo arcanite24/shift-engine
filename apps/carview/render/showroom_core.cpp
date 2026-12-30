@@ -229,9 +229,13 @@ void Showroom::destroy_sky_and_vfx_resources(VkDevice d) {
   if (skid_sampler_) vkDestroySampler(d, skid_sampler_, nullptr);
 }
 
-Showroom::Showroom(Renderer& renderer) : r_(renderer) {}
+Showroom::Showroom(Renderer& renderer) : r_(renderer) {
+  detail::set_xb1_weather_owner(&r_, this);
+}
 
 Showroom::~Showroom() {
+  detail::set_cockpit_camera_active(&r_, false);
+  detail::set_xb1_weather_owner(&r_, nullptr);
   modern::reset_nextgen_weather_for(this);
   world_draw_grid::erase(this);
   clear_smash_hide_state();

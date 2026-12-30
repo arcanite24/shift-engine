@@ -1190,7 +1190,7 @@ void Showroom::set_cockpit_telemetry(const CockpitTelemetry& t) {
 }
 
 void Showroom::set_cockpit_anim(const drive::CockpitAnimState& anim, bool cockpit_camera) {
-  cockpit_camera_active_ = cockpit_camera;
+  cockpit_camera_active_ = cockpit_camera, detail::set_cockpit_camera_active(&r_, cockpit_camera);
   update_mirror_mode();
   // CAR-23: Slew-rate limit power gauge (power_W) so instantaneous drivetrain power spikes
   // never peg or jitter the dash needle across frames.
@@ -1802,7 +1802,7 @@ bool Showroom::upload_reloaded_car_gpu(std::string& error) {
   lamp_state_active_ = false;
   lamp_vectors_ = {};
   driver_wheel_rad_ = 0.0f;
-  cockpit_camera_active_ = false;
+  cockpit_camera_active_ = false, detail::set_cockpit_camera_active(&r_, false);
   update_driver_mesh(0.0f);
   refresh_shared_damage_textures();
   if (pool_ && frame_layout_ && sampler_ && shared_dirt_mask_.view) {

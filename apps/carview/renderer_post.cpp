@@ -1,5 +1,6 @@
 #include "render/post_luminance.h"
-#include "render/weather_state.h"
+#include "render/xb1_bloom_pass.h"
+#include "render/xb1_lut8_grading_pass.h"
 #include "renderer_internal.h"
 
 #include <algorithm>
@@ -521,7 +522,6 @@ bool Renderer::create_post(std::string& error) {
   return true;
 }
 
-
 void Renderer::record_post(VkCommandBuffer cmd, VkImageView final_view, VkPipeline pipe, float out_alpha,
                            VkPipeline inline_ui_pipe, const float* inline_ui_xform) {
   const PostSettings& s = options_.post;
@@ -596,7 +596,10 @@ void Renderer::record_post(VkCommandBuffer cmd, VkImageView final_view, VkPipeli
                               : graphics_.ssao == modern::SsaoQuality::kHigh  ? 0.88f
                               : graphics_.ssao == modern::SsaoQuality::kUltra ? 0.96f
                                                                               : 0.0f;
-    set4(u.modern_p, ao_strength, float(lut_image_size_), lut_strength_, out_alpha);
+    const bool xb1_lut =
+        (uint8_t(graphics_.nextgen.bloom_grading) >= 2u) && !s.output_no_gamma_sqrt && graphics_.lut.empty();
+    set4(u.modern_p, ao_strength, xb1_lut ? 16.0f : float(lut_image_size_),
+         xb1_lut ? std::max(lut_strength_, 1.0f) : lut_strength_, out_alpha);
     const bool sscs_on = !rt_active && modern_ready_ && sscs_pipe_ &&
                          (graphics_.contact_shadows != modern::ContactShadows::kOff) && sscs_.view;
     const float sscs_strength = !sscs_on                                                        ? 0.0f
@@ -621,7 +624,7 @@ void Renderer::record_post(VkCommandBuffer cmd, VkImageView final_view, VkPipeli
     u.phase_b[3] = vol_height_ ? 1.0f / float(vol_height_) : 0.0f;
     const bool need_hdr_stage =
         hdr_mode_ != modern::HdrMode::kOff || graphics_.hdr_compare || hdr_pattern_ != 0u;
-    const float cockpit_w = s.output_no_gamma_sqrt ? 0.0f : std::clamp((s.exp_keys[2] - 13.0f) / 37.0f, 0.0f, 1.0f);
+    const float cockpit_w = (!s.output_no_gamma_sqrt && detail::is_cockpit_camera_active(this)) ? 1.0f : 0.0f;
     set4(u.display_p, !need_hdr_stage ? display_brightness_offset_ : 0.0f, 0.25f * cockpit_w, 0.40f * cockpit_w,
          (vp_uv_sc < 0.999f) ? vp_uv_sc : 0.0f);
     for (int k = 0; k < 4; ++k) u.screen_fade[k] = std::clamp(s.screen_fade_rgba[k], 0.0f, 1.0f);
@@ -678,12 +681,10 @@ void Renderer::record_post(VkCommandBuffer cmd, VkImageView final_view, VkPipeli
   const float safe_adapt_alpha = std::clamp(finite_or(s.adapt_alpha, 0.075f), 0.0f, 1.0f);
   const bool lut_perceptual = !graphics_.lut.empty() || (lut_image_size_ != 16u);
   const uint32_t ng_bg = uint8_t(graphics_.nextgen.bloom_grading);
-  const uint32_t flags = (s.bloom ? 1u : 0u) | (s.lut_enabled ? 2u : 0u) | (s.auto_exposure ? 4u : 0u) |
-                         (lut_perceptual ? 8u : 0u) | (s.output_no_gamma_sqrt ? 16u : 0u) | (ng_bg >= 1u ? 32u : 0u) |
-                         (ng_bg >= 2u ? 64u : 0u);
+  uint32_t flags = (s.bloom ? 1u : 0u) | (s.lut_enabled ? 2u : 0u) | (s.auto_exposure ? 4u : 0u) |
+                   (lut_perceptual ? 8u : 0u) | (s.output_no_gamma_sqrt ? 16u : 0u) | (ng_bg >= 2u ? 64u : 0u);
   float eff_desat = std::clamp(finite_or(s.desaturate, 0.0f), 0.0f, 1.5f);
   float eff_balance[3] = {finite_or(s.balance[0], 1.0f), finite_or(s.balance[1], 1.0f), finite_or(s.balance[2], 1.0f)};
-  modern::apply_nextgen_dry_wet_grading(graphics_.nextgen, eff_balance, eff_desat);
   if (s.backdrop_blur) {
     eff_desat *= (1.0f - std::clamp(finite_or(s.backdrop_blur_desat, 0.0f), 0.0f, 1.0f));
     const float tint_a = std::clamp(finite_or(s.backdrop_blur_tint[3], 0.0f), 0.0f, 1.0f);
@@ -706,6 +707,13 @@ void Renderer::record_post(VkCommandBuffer cmd, VkImageView final_view, VkPipeli
             {finite_or(s.exp_ev[0], 1.0f), finite_or(s.exp_ev[1], 0.0f), finite_or(s.exp_ev[2], -0.8f),
              finite_or(s.exp_ev[3], -1.6f)}};
   static_assert(sizeof(push) == 128);
+  if (detail::apply_xb1_post_grading_and_exposure(
+          this, cmd, device_, allocator_, pipeline_cache_, post_sampler_, lut3d_.image, lut_tex_extent_,
+          lut_needs_layout_init_, s.output_no_gamma_sqrt, ng_bg >= 2u && graphics_.lut.empty(), s.auto_exposure,
+          push.abc, push.def, push.exp_keys, push.exp_ev, lut_image_size_)) {
+    flags = (flags | 2u) & ~8u;
+    push.bloom[2] = float(flags);
+  }
   const auto color_stage = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
   const auto color_write = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
   const auto read_stage = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
@@ -760,24 +768,10 @@ void Renderer::record_post(VkCommandBuffer cmd, VkImageView final_view, VkPipeli
   const float eff_adapt_alpha = lum_reset_ ? 1.0f : safe_adapt_alpha;
 #endif
   if (run_lum_update) {
-    const detail::PostLumParams lp{device_,
-                                   allocator_,
-                                   pipeline_cache_,
-                                   post_set_layout_,
-                                   post_layout_,
-                                   post_quarter_,
-                                   post_sets_[0],
-                                   lum_16_.image,
-                                   lum_16_.view,
-                                   post_sampler_,
-                                   post_depth_sampler_,
-                                   ao_white_.view,
-                                   depth_resolved_view(),
-                                   lut3d_.view,
-                                   lum_adapt_[1].view,
-                                   post_optical_buf_.buffer,
-                                   kOpticalUboStride,
-                                   uint32_t(slot_ * kOpticalUboStride)};
+    const detail::PostLumParams lp(device_, allocator_, pipeline_cache_, post_set_layout_, post_layout_, post_quarter_,
+                                   post_sets_[0], lum_16_.image, lum_16_.view, post_sampler_, post_depth_sampler_,
+                                   ao_white_.view, depth_resolved_view(), lut3d_.view, lum_adapt_[1].view,
+                                   post_optical_buf_.buffer, kOpticalUboStride, uint32_t(slot_ * kOpticalUboStride));
     if (!detail::record_full_coverage_lum16(this, cmd, lp, push.mode)) {
       to_write(lum_16_);
       pass(lum_16_.view, 16, 16, post_quarter_, post_sets_[0], 3, 0.25f / 16.0f, 0.25f / 16.0f);
@@ -787,17 +781,13 @@ void Renderer::record_post(VkCommandBuffer cmd, VkImageView final_view, VkPipeli
     const float alpha = eff_adapt_alpha;
     lum_reset_ = false;
     pass(lum_adapt_[0].view, 1, 1, post_quarter_, post_sets_[1], 4, 0, 0, alpha);
-    // Copy adapted 1x1 luminance into lum_adapt_[1] for next frame, leave lum_adapt_[0] readable.
     image_barrier(cmd, lum_adapt_[0].image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                   VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, color_stage, color_write, VK_PIPELINE_STAGE_2_COPY_BIT,
                   VK_ACCESS_2_TRANSFER_READ_BIT);
     image_barrier(cmd, lum_adapt_[1].image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, read_stage, read, VK_PIPELINE_STAGE_2_COPY_BIT,
                   VK_ACCESS_2_TRANSFER_WRITE_BIT);
-    VkImageCopy cp{};
-    cp.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    cp.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    cp.extent = {1, 1, 1};
+    VkImageCopy cp{{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {}, {1, 1, 1}};
     vkCmdCopyImage(cmd, lum_adapt_[0].image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, lum_adapt_[1].image,
                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &cp);
     image_barrier(cmd, lum_adapt_[0].image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
@@ -807,9 +797,16 @@ void Renderer::record_post(VkCommandBuffer cmd, VkImageView final_view, VkPipeli
                   VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_COPY_BIT,
                   VK_ACCESS_2_TRANSFER_WRITE_BIT, read_stage, read);
   }
-
-  // 2. Physically-Based Jimenez / Dual-Kawase bloom pyramid.
-  if (s.bloom && bloom_a_[0].image && bloom_b_[0].image && post_bloom_down_ && post_bloom_up_) {
+  const float xb1_persist = std::clamp(finite_or(s.bloom_persist, 0.0f), 0.0f, 0.85f);
+  if (s.bloom && ng_bg >= 1u && !s.output_no_gamma_sqrt && bloom_b_[0].image &&
+      detail::record_xb1_bloom_if_active(this, cmd, device_, allocator_, pipeline_cache_, post_sampler_, hdr_.view,
+                                         lum_adapt_[1].view, bloom_b_[0].image, bloom_w_[0], bloom_h_[0], render_width_,
+                                         render_height_, slot_, vp_uv_sc, s.auto_exposure, push.def[3], push.exp_keys,
+                                         push.exp_ev, xb1_persist)) {
+    flags |= 32u;
+    push.bloom[2] = float(flags);
+    bloom_prev_valid_ = true, bloom_zero_cleared_ = false, mark(cmd, "bloom");
+  } else if (s.bloom && bloom_a_[0].image && bloom_b_[0].image && post_bloom_down_ && post_bloom_up_) {
     Image& persist_img = bloom_b_[5].image ? bloom_b_[5] : bloom_b_[0];
     // On first bloom frame (or after resize), clear & transition persist target to SHADER_READ_ONLY_OPTIMAL
     // so binding 1 (`aux`) in post_sets_[2] is always in a valid readable layout.

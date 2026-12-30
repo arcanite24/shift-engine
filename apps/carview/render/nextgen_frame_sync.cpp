@@ -103,7 +103,6 @@ void pack_nextgen_frame_uniforms(ShowroomFrame& f, const modern::NextGenGraphics
   f.nextgen_ibl_params[0] = (ng.pbr_ibl >= modern::PbrIblQuality::kShadowClampFresnel) ? 0.22f : 0.0f;
   f.nextgen_ibl_params[1] = (ng.foliage >= modern::FoliageQuality::kBacklitSss) ? 0.20f : 0.0f;
   f.nextgen_ibl_params[2] = std::clamp(w.rt_reflection, 0.0f, 1.0f);
-  f.nextgen_ibl_params[3] = std::clamp(w.dry_wet_blend, 0.0f, 1.0f);
 }
 
 void sync_nextgen_frame_uniforms(const void* owner_key, ShowroomFrame& f, const modern::NextGenGraphicsSettings& ng,

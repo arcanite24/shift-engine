@@ -1,0 +1,89 @@
+#version 450
+precision highp int;
+precision highp float;
+// FH2 Xbox One Dual-Band Bloom Stage 1: Quarter-Res Luminance Hot Extract (blob_189 + blob_037).
+// Performs 4x4 box downsample in exposed linear HDR space (applying exposure strictly ONCE),
+// extracts excess luminance above SmallCutoff (0.9) capped at HotCap, and blends optional
+// temporal persistence from previous-frame txOldBloom.
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform sampler2D hdr_src;
+layout(set = 0, binding = 1) uniform sampler2D lum_adapt;
+layout(set = 0, binding = 2) uniform sampler2D old_bloom;
+layout(set = 0, binding = 3, rgba16f) writeonly uniform image2D hot_out;
+
+layout(push_constant) uniform ExtractCB {
+  vec4 params;    // x=small_cutoff(0.9), y=hot_cap(16.0), z=persist_decay, w=persist_sub
+  vec4 exp_cfg;   // x=exposure_bias_or_scale, y=flags(bit0=auto_exp), z=uv_scale, w=unused
+  vec4 exp_keys;  // 0..255 luminance keys
+  vec4 exp_ev;    // EV curve values
+} u;
+
+float eval_exp_scale() {
+  uint flags = uint(u.exp_cfg.y + 0.5);
+  if ((flags & 1u) == 0u) return max(u.exp_cfg.x, 1e-4);
+  float raw_l = textureLod(lum_adapt, vec2(0.5), 0.0).r;
+  if (isnan(raw_l) || isinf(raw_l)) raw_l = 0.25;
+  float L = max(raw_l, 0.0);
+  vec4 keys = u.exp_keys * (1.0 / 255.0);
+  float ev_curve = u.exp_ev.x;
+  if (L <= keys.x) {
+    ev_curve = u.exp_ev.x;
+  } else if (L <= keys.y) {
+    ev_curve = mix(u.exp_ev.x, u.exp_ev.y, clamp((L - keys.x) / max(keys.y - keys.x, 1e-6), 0.0, 1.0));
+  } else if (L <= keys.z) {
+    ev_curve = mix(u.exp_ev.y, u.exp_ev.z, clamp((L - keys.y) / max(keys.z - keys.y, 1e-6), 0.0, 1.0));
+  } else if (L <= keys.w) {
+    ev_curve = mix(u.exp_ev.z, u.exp_ev.w, clamp((L - keys.z) / max(keys.w - keys.z, 1e-6), 0.0, 1.0));
+  } else {
+    ev_curve = u.exp_ev.w;
+  }
+  return exp2(clamp(ev_curve + u.exp_cfg.x, -2.0, 6.0));
+}
+
+vec3 safe_rgb(vec3 c) {
+  c = mix(c, vec3(0.0), isnan(c));
+  c = mix(c, vec3(0.0), isinf(c));
+  return clamp(c, vec3(0.0), vec3(65504.0));
+}
+
+void main() {
+  ivec2 dst_sz = imageSize(hot_out);
+  ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+  if (gid.x >= dst_sz.x || gid.y >= dst_sz.y) return;
+
+  float uv_sc = (u.exp_cfg.z > 0.1) ? clamp(u.exp_cfg.z, 0.5, 1.0) : 1.0;
+  vec2 inv_dst = 1.0 / vec2(dst_sz);
+  vec2 center_uv = (vec2(gid) + 0.5) * inv_dst * uv_sc;
+  vec2 q_step = inv_dst * (0.25 * uv_sc);
+
+  // 4-bilinear-tap 4x4 box downsample covering the full 4x4 source footprint.
+  vec3 avg = vec3(0.0);
+  avg += safe_rgb(textureLod(hdr_src, clamp(center_uv + vec2(-q_step.x, -q_step.y), vec2(0.0), vec2(uv_sc)), 0.0).rgb);
+  avg += safe_rgb(textureLod(hdr_src, clamp(center_uv + vec2( q_step.x, -q_step.y), vec2(0.0), vec2(uv_sc)), 0.0).rgb);
+  avg += safe_rgb(textureLod(hdr_src, clamp(center_uv + vec2(-q_step.x,  q_step.y), vec2(0.0), vec2(uv_sc)), 0.0).rgb);
+  avg += safe_rgb(textureLod(hdr_src, clamp(center_uv + vec2( q_step.x,  q_step.y), vec2(0.0), vec2(uv_sc)), 0.0).rgb);
+  avg *= 0.25;
+
+  float exp_scale = eval_exp_scale();
+  vec3 exposed = avg * exp_scale;
+
+  // Exact blob_189 luminance extract:
+  //   luma   = dot(rgb, (0.212671, 0.715160, 0.072169))
+  //   excess = clamp(luma - SmallCutoff, 0.0, HotCap)
+  //   hot    = (luma > 1e-6) ? rgb * (excess / luma) : 0
+  float luma = dot(exposed, vec3(0.212671, 0.715160, 0.072169));
+  float excess = clamp(luma - max(u.params.x, 0.0), 0.0, max(u.params.y, 0.01));
+  vec3 hot = (luma > 1e-6) ? (exposed * (excess / luma)) : vec3(0.0);
+
+  // Optional temporal persistence (blob_037): max(hot + txOldBloom * decay - sub, 0).
+  float decay = clamp(u.params.z, 0.0, 0.70);
+  if (decay > 0.001) {
+    vec2 prev_uv = (vec2(gid) + 0.5) * inv_dst;
+    vec3 prev = safe_rgb(textureLod(old_bloom, clamp(prev_uv, vec2(0.0005), vec2(0.9995)), 0.0).rgb);
+    hot = max(hot + prev * decay - vec3(max(u.params.w, 0.0)), vec3(0.0));
+  }
+
+  imageStore(hot_out, gid, vec4(clamp(hot, vec3(0.0), vec3(64.0)), 1.0));
+}

@@ -79,6 +79,8 @@ add_library(shift_forzatech_render SHARED
   "${_cv}/render/headlight_shadow_gpu.cpp"
   "${_cv}/render/player_motion_pass.cpp"
   "${_cv}/render/tonemap_msaa_pass.cpp"
+  "${_cv}/render/xb1_bloom_pass.cpp"
+  "${_cv}/render/xb1_lut8_grading_pass.cpp"
   "${_cv}/render/showroom_core.cpp"
   "${_cv}/showroom_car_material.cpp"
   "${_cv}/showroom_car_state.cpp"

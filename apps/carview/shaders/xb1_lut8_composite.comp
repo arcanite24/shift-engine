@@ -1,0 +1,46 @@
+#version 450
+precision highp int;
+precision highp float;
+// FH2 Xbox One (Durango ForzaTech) 8-LUT 3D Colour-Grading Compute Pass (blob_188 equivalent).
+// Trilinearly blends 8 16x16x16 3D grading LUTs across (Zone A/B, Weather A/B, Day/Night)
+// once per frame into a single 16x16x16 RGBA8_UNORM 3D volume texture sampled by post.frag.
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+// Verified SRV order:
+//   0: ZoneAWeatherA       1: ZoneAWeatherB
+//   2: ZoneBWeatherA       3: ZoneBWeatherB
+//   4: ZoneAWeatherANight  5: ZoneAWeatherBNight
+//   6: ZoneBWeatherANight  7: ZoneBWeatherBNight
+layout(set = 0, binding = 0) uniform sampler3D lut_in[8];
+layout(set = 0, binding = 1, rgba8) writeonly uniform image3D lut_out;
+
+layout(push_constant) uniform CompositeCB {
+  float zone_blend;
+  float weather_blend;
+  float night_blend;
+  float pad;
+} cb;
+
+void main() {
+  ivec3 gid = ivec3(gl_GlobalInvocationID);
+  if (gid.x >= 16 || gid.y >= 16 || gid.z >= 16) return;
+
+  float z_w = clamp(cb.zone_blend, 0.0, 1.0);
+  float w_w = clamp(cb.weather_blend, 0.0, 1.0);
+  float n_w = clamp(cb.night_blend, 0.0, 1.0);
+
+  vec3 t0 = texelFetch(lut_in[0], gid, 0).rgb;
+  vec3 t1 = texelFetch(lut_in[1], gid, 0).rgb;
+  vec3 t2 = texelFetch(lut_in[2], gid, 0).rgb;
+  vec3 t3 = texelFetch(lut_in[3], gid, 0).rgb;
+  vec3 t4 = texelFetch(lut_in[4], gid, 0).rgb;
+  vec3 t5 = texelFetch(lut_in[5], gid, 0).rgb;
+  vec3 t6 = texelFetch(lut_in[6], gid, 0).rgb;
+  vec3 t7 = texelFetch(lut_in[7], gid, 0).rgb;
+
+  vec3 day = mix(mix(t0, t1, w_w), mix(t2, t3, w_w), z_w);
+  vec3 ngt = mix(mix(t4, t5, w_w), mix(t6, t7, w_w), z_w);
+  vec3 res = clamp(mix(day, ngt, n_w), vec3(0.0), vec3(1.0));
+  imageStore(lut_out, gid, vec4(res, 1.0));
+}

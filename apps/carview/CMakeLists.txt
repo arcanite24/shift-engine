@@ -63,6 +63,8 @@ add_library(carview_render STATIC
   render/headlight_shadow_gpu.cpp
   render/player_motion_pass.cpp
   render/tonemap_msaa_pass.cpp
+  render/xb1_bloom_pass.cpp
+  render/xb1_lut8_grading_pass.cpp
   windows_perf_policy.cpp
   rt_logic.cpp
   rt_scene.cpp
