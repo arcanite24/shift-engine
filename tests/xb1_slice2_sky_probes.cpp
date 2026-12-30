@@ -496,6 +496,8 @@ void probe_xb1_sky_integral_and_sky_frag(ui4_test::HeadlessVk& vk, VkSampler smp
   chk(fails, (h_dsk[0] / std::max(h_dsk[2], 1e-4f)) > (z_clr[0] / std::max(z_clr[2], 1e-4f)),
       "S2-Sky: Dusk solar horizon shows warmer Rayleigh extinction than Noon zenith");
   chk(fails, z_stm[2] < z_clr[2] * 0.55f, "S2-Sky: Storm3 Noon is darker than Clear Noon");
+  chk(fails, z_stm[0] > 0.01f && z_stm[1] > 0.01f && z_stm[2] > 0.01f && m_stm < z_clr[2] * 1.25f,
+      "S2-Sky: Storm3 Noon overcast strata stays continuous without crushed-black holes or bright clear spikes");
   chk(fails, z_ngt[2] > 0.002f && m_ngt > z_ngt[2] * 1.05f,
       "S2-Sky: Night emits TimeOfDay airglow + real MoonDir Mie halo");
   chk(fails, m_cub <= 6.05f, "S2-Sky: ApplyCubemapSettings clamps cubemap peak <= 6.0");

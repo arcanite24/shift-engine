@@ -11,6 +11,8 @@
 #include "borrowed_renderer.h"
 #include "forzatech_context_internal.h"
 #include "forzatech_parity_format.h"
+#include "render/nextgen_frame_sync.h"
+#include "render/weather_state.h"
 #include "renderer_internal.h"
 #include "showroom.h"
 
@@ -220,7 +222,15 @@ void copy_nextgen_manifest_fields(const carview::modern::NextGenGraphicsSettings
   in.nextgen_headlight_shadows = static_cast<uint8_t>(ng.headlight_shadows);
   in.nextgen_water_quality = static_cast<uint8_t>(ng.water);
   in.nextgen_wetness_override = ng.wetness_override;
-  if (sr) {
+  if (ng.any_active()) {
+    carview::ShowroomFrame tmp{};
+    const bool has_stepped = sr && (carview::modern::query_nextgen_weather_step_count(sr) > 0u);
+    const carview::NextGenWeatherRuntime wrt =
+        has_stepped ? carview::modern::query_nextgen_weather_for(sr) : carview::NextGenWeatherRuntime{};
+    carview::pack_nextgen_frame_uniforms(tmp, ng, has_stepped ? &wrt : nullptr);
+    std::memcpy(in.nextgen_weather_state, tmp.nextgen_weather, sizeof(in.nextgen_weather_state));
+    std::memcpy(in.nextgen_weather_state2, tmp.nextgen_weather2, sizeof(in.nextgen_weather_state2));
+  } else if (sr) {
     const auto& sf = sr->frame();
     std::memcpy(in.nextgen_weather_state, sf.nextgen_weather, sizeof(in.nextgen_weather_state));
     std::memcpy(in.nextgen_weather_state2, sf.nextgen_weather2, sizeof(in.nextgen_weather_state2));

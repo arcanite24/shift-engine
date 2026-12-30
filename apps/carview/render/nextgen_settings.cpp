@@ -116,6 +116,20 @@ NextGenGraphicsSettings resolve_nextgen_for_native_preset(uint8_t quality_preset
   return default_retail_nextgen();
 }
 
+void apply_preset_nextgen_defaults(NextGenGraphicsSettings& dst, const NextGenGraphicsSettings& preset_ng) {
+  if (!preset_ng.any_active()) return;
+  if (dst.weather == WeatherQuality::kOff) dst.weather = preset_ng.weather;
+  if (dst.atmosphere == AtmosphereQuality::kRetail) dst.atmosphere = preset_ng.atmosphere;
+  if (dst.cloud_shadows == CloudShadowsQuality::kOff) dst.cloud_shadows = preset_ng.cloud_shadows;
+  if (dst.pbr_ibl == PbrIblQuality::kRetail) dst.pbr_ibl = preset_ng.pbr_ibl;
+  if (dst.foliage == FoliageQuality::kRetail) dst.foliage = preset_ng.foliage;
+  if (dst.hdr_aa == HdrAaMode::kLinearMsaa) dst.hdr_aa = preset_ng.hdr_aa;
+  if (dst.bloom_grading == BloomGradingMode::kRetail) dst.bloom_grading = preset_ng.bloom_grading;
+  if (dst.headlight_shadows == HeadlightShadowsQuality::kOff) dst.headlight_shadows = preset_ng.headlight_shadows;
+  if (dst.water == WaterQuality::kRetail) dst.water = preset_ng.water;
+  dst = clamp_nextgen(dst);
+}
+
 const char* weather_quality_name(WeatherQuality q) {
   switch (q) {
     case WeatherQuality::kWetnessOnly:

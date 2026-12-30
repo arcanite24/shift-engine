@@ -64,10 +64,12 @@ void main() {
   vec3 T_frame = vec3(1.0, 0.0, 0.0);
   vec3 B_frame = vec3(0.0, 0.0, 1.0);
   bool need_tb_nm = (flags & kFlagNormalMap) != 0u && !(kMobileFast && kIsInstPass);
-  if (kAllowOpaqueMats && !(kMobileFast && kIsInstPass) &&
-      (need_tb_nm ||
-       (klass == kPaint && ((!kMobileFast && kEnableCarDetail) || (!kIsInstPass && (flags & kFlagCarbonTex) != 0u))) ||
-       klass == kCarbon || (klass == kRim && (submat == 3u || submat == 13u)))) {
+  if (!(kMobileFast && kIsInstPass) &&
+      ((kAllowOpaqueMats &&
+        (need_tb_nm ||
+         (klass == kPaint && ((!kMobileFast && kEnableCarDetail) || (!kIsInstPass && (flags & kFlagCarbonTex) != 0u))) ||
+         klass == kCarbon || (klass == kRim && (submat == 3u || submat == 13u)))) ||
+       (kCarNextGen && (kIsGlassBlend || kCarPassMode == 0) && klass == kGlass && submat == 20u))) {
     vec3 up_ref = abs(s.n.y) < 0.95 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
     vec3 T_fb = safe_unit(cross(up_ref, s.n), vec3(1.0, 0.0, 0.0));
     vec3 B_fb = cross(s.n, T_fb);
@@ -337,7 +339,7 @@ void main() {
     if ((klass == kChrome && submat == 24u) || (klass == kInterior && submat == 5u)) refl_occ /= (1.0 + 2.5 * float(geom_spec_var_raw));
     mediump vec3 std_env = (env_gain > 0.01) ? env(s.r, std_env_lod) : vec3(0.0);
     if (!(frame.fog_params.w < -0.5) && ((klass == kChrome && submat == 24u) || klass == kInterior)) std_env = min(std_env, vec3(1.0));
-    if (kCarNextGen && frame.nextgen_flags.y >= 0.5 && env_gain > 0.01) {
+    if (kCarNextGen && frame.nextgen_flags.y >= 0.5 && env_gain > 0.01 && !in_cockpit_interior) {
       if (car_fm3_srgb) {
         vec3 env_lin = xb1_clamp_shadowed_ibl(pow(max(std_env, vec3(0.0)), vec3(2.2)), lit, max(frame.nextgen_ibl_params.x, 0.05));
         std_env = pow(max(env_lin, vec3(0.0)), vec3(1.0 / 2.2));

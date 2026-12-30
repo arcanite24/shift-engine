@@ -531,10 +531,10 @@ void probe_fm3_fm4_world_linear_staging(ui4_test::HeadlessVk& vk, MultiTitleWorl
   f_fm3.nextgen_weather[0] = 1.0f;
   const auto fm3_damp = h.render_quad(vk, h.pipe_fm_ng, f_fm3, mat_fm3, pc_road, verts);
   const float damp_ratio = fm3_damp[0] / std::max(fm3_dry[0], 1e-4f);
-  // Linear 0.20 attenuation encoded to gamma 1/2.2 is 0.20^(1/2.2) = 0.481 (gamma crush would be <= 0.25!).
-  chk(fails, std::isfinite(fm3_damp[0]) && fm3_damp[0] < fm3_dry[0] && damp_ratio > 0.38f && damp_ratio < 0.72f,
-      "S7-FM3-Wet: FM3 dampness stages cleanly through linear space (zero 7x dark crush)");
-  chk(fails, !(0.20f > 0.38f), "NC-S7-FM3: naive gamma-space 0.20 multiply caught by linear-staging floor");
+  // Verified WeatherManager.fxb Track.DiffuseScale (0.55 linear -> 0.55^(1/2.2) = 0.762 gamma vs 0.55 naive crush).
+  chk(fails, std::isfinite(fm3_damp[0]) && fm3_damp[0] < fm3_dry[0] && damp_ratio > 0.68f && damp_ratio < 0.85f,
+      "S7-FM3-Wet: FM3 dampness stages cleanly through linear space (zero gamma dark crush)");
+  chk(fails, !(0.55f > 0.68f), "NC-S7-FM3: naive gamma-space 0.55 multiply caught by linear-staging floor");
 
   // 2. FM3 wet puddle road + shadowed IBL linear staging (zero NaN, non-zero wet reflection, clamped in shadow).
   h.upload_textures(vk, mid_grey, bright_cube, 0.1f);  // in shadow

@@ -237,6 +237,37 @@ void test_fh1_preset_override_and_retail_negative_control() {
       resolve_nextgen_for_native_preset(SHIFT_RENDER_QUALITY_NEXTGEN, true, false, partial_req);
   CHECK(ng_ovr.feature_mask() == default_full_nextgen(false).feature_mask());
   CHECK(ng_ovr.weather_preset == WeatherPreset::kRain && near(ng_ovr.wetness_override, 0.5f));
+
+  // 5. Bug 5a: CLI --preset next-gen helper populates all unset Next-Gen tiers while honoring explicit overrides.
+  GraphicsPresetSpec cli_ng_spec{};
+  CHECK(resolve_graphics_preset("next-gen", cli_ng_spec));
+  NextGenGraphicsSettings cli_dst{};
+  cli_dst.weather_preset = WeatherPreset::kStorm;
+  cli_dst.wetness_override = 0.85f;
+  cli_dst.atmosphere = AtmosphereQuality::kRayleighMie;
+  apply_preset_nextgen_defaults(cli_dst, cli_ng_spec.nextgen);
+  CHECK(cli_dst.weather == WeatherQuality::kFull && cli_dst.pbr_ibl == PbrIblQuality::kFull);
+  CHECK(cli_dst.atmosphere == AtmosphereQuality::kRayleighMie);
+  CHECK(cli_dst.weather_preset == WeatherPreset::kStorm && near(cli_dst.wetness_override, 0.85f));
+  GraphicsPresetSpec cli_ret_spec{};
+  CHECK(resolve_graphics_preset("retail", cli_ret_spec));
+  NextGenGraphicsSettings cli_ret_dst{};
+  apply_preset_nextgen_defaults(cli_ret_dst, cli_ret_spec.nextgen);
+  CHECK(!cli_ret_dst.any_active());
+
+  // 6. Bug 5b: Post-storm rainbow activates during drying wetness_override transition after storm.
+  WeatherStateMachine rsm{};
+  rsm.reset(WeatherPhase::kClear);
+  NextGenGraphicsSettings w_ng = default_full_nextgen(false);
+  w_ng.wetness_override = 1.0f;
+  rsm.step(0.0f, w_ng, 0.30f);
+  CHECK(near(rsm.rainbow_intensity, 0.0f));  // Active storm has no rainbow
+  w_ng.wetness_override = 0.35f;             // Post-storm clearing/drying with lingering puddles
+  for (int i = 0; i < 10; ++i) rsm.step(1.0f, w_ng, 0.30f);
+  CHECK(rsm.rainbow_intensity > 0.05f);
+  w_ng.wetness_override = 0.0f;
+  for (int i = 0; i < 4; ++i) rsm.step(1.0f, w_ng, 0.30f);
+  CHECK(near(rsm.rainbow_intensity, 0.0f));  // Completely dry clears rainbow
 }
 
 void test_phase2_indoor_showroom_and_tunnel_shelter() {

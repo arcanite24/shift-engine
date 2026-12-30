@@ -94,7 +94,8 @@ void main() {
     }
   }
   if (has_swap_dither || has_lod_dither) {
-    float door = dither_threshold();
+    // Low-res mirror/env-probe RTs use a clean 0.5 cutover to avoid coarse screen-door grid holes.
+    float door = kEnvProbe ? 0.5 : dither_threshold();
     if (swap < 1.5 ? door >= swap : swap > 2.5 && door < swap - 3.0) discard;
     if (!is_proc_veg && (flags & kFlagBillboard) != 0u) {
       if (door >= v_fade.x || door < v_fade.y) discard;

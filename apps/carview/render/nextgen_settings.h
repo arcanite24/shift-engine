@@ -119,6 +119,9 @@ NextGenGraphicsSettings clamp_nextgen(NextGenGraphicsSettings s);
 // non-Retail presets applies all requested granular tiers verbatim.
 NextGenGraphicsSettings resolve_nextgen_for_native_preset(uint8_t quality_preset, bool apply_overrides, bool mobile,
                                                           const NextGenGraphicsSettings& requested);
+// Populates unset Next-Gen tiers in `dst` from a resolved CLI preset (`pspec.nextgen`) while
+// preserving any explicit CLI overrides (--weather, --weather-preset, --wetness, --atmosphere, etc.).
+void apply_preset_nextgen_defaults(NextGenGraphicsSettings& dst, const NextGenGraphicsSettings& preset_ng);
 
 const char* weather_quality_name(WeatherQuality q);
 WeatherQuality parse_weather_quality(std::string_view v);

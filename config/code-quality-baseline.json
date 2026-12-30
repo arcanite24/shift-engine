@@ -46,8 +46,8 @@
       "max_func_loc": 326
     },
     "apps/carview/drive_cli.cpp": {
-      "max_loc": 1243,
-      "max_func_loc": 885
+      "max_loc": 1240,
+      "max_func_loc": 882
     },
     "apps/carview/drive_cli.h": {
       "max_includes": 16

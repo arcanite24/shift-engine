@@ -961,8 +961,14 @@ vec4 eval_world_terrain_road_family(uint blend, uint flags, uint mat_idx, uvec4 
   wet_res.ripple_xy = vec2(0.0);
   if (kWorldNextGen) {
     wet_res = xb1_eval_world_wetness(world_xz, n, n_geom, up, is_road_pix, spec_mask);
+    if (blend == kAlpha && is_road_pix && !is_fm3 && (wmf_hi & kWmfHiFm3RoadOpac) == 0u) {
+      float skirt_fade = 1.0 - clamp(v_colour.b, 0.0, 1.0);
+      wet_res.m_puddle *= skirt_fade;
+      wet_res.m_wet *= skirt_fade;
+    }
     if (wet_res.m_damp > 0.001 && !is_driver_pix && (flags & kFlagBillboard) == 0u) {
-      float damp_atten = 1.0 - 0.80 * wet_res.m_damp;
+      // Verified WeatherManager.fxb Track.DiffuseScale = 0.78 sRGB (~0.55 linear; 45% max darkening).
+      float damp_atten = 1.0 - 0.45 * wet_res.m_damp;
       albedo_shaded = fm3_srgb_rt ? fm3_lin_to_srgb(fm3_srgb_to_lin(albedo_shaded) * damp_atten)
                                   : (albedo_shaded * damp_atten);
       n = wet_res.wet_normal;

@@ -370,12 +370,15 @@ void test_live_dll_preset_and_manifest_contract(ui4_test::HeadlessVk& vk) {
   ng_ovr.apply_overrides = 1u;
   ng_ovr.anisotropy = 16.0f;
   ng_ovr.hdr_aa_mode = 3u;  // kUpscalerNativeAa
-  ng_ovr.wetness_override = -1.0f;
+  ng_ovr.weather_preset = 4u;
+  ng_ovr.wetness_override = 1.0f;
   check(shift_render_set_graphics(ctx, &ng_ovr, err, sizeof(err)) == 0,
-        "ST-5: shift_render_set_graphics(NEXTGEN, apply_overrides=1, aniso=16, NativeAA) succeeds");
+        "ST-5: shift_render_set_graphics(NEXTGEN, apply_overrides=1, aniso=16, NativeAA, Storm) succeeds");
   const std::string ng_ovr_json = dump_and_read();
   check(ng_ovr_json.find("\"velocity_blur_mode\": 2") != std::string::npos,
         "NC-S7: NEXTGEN + apply_overrides=1 preserves velocity_blur=kHigh (2)");
+  check(ng_ovr_json.find("\"weather_state\": [1, 1, 1, 1]") != std::string::npos,
+        "Bug 5c: live Storm manifest reports true 4-channel weather_state [1,1,1,1] (not [0,0,0,0])");
   check(ng_ovr_json.find("\"weather_quality\": 3") != std::string::npos &&
             ng_ovr_json.find("\"atmosphere_quality\": 2") != std::string::npos &&
             ng_ovr_json.find("\"hdr_aa_mode\": 3") != std::string::npos,

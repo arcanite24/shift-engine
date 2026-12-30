@@ -338,7 +338,11 @@ void main() {
     highp float w_inner = opt.display_p.y;
     highp float w_outer = opt.display_p.z;
     highp float w = 1.0;
-    if (w_outer > w_inner + 1e-4) {
+    // XB1 Next-Gen full grading (flag bit 64) already uses the Durango Cockpit exposure curve
+    // (Keys=[0,7,35,101]) calibrated for full-frame metering; skip the 360 center-window mask to
+    // avoid double-compensating cockpit exposure (~1.2 EV dash crush). Retail Pure is untouched.
+    uint lum_flags = uint(p.bloom_p.z + 0.5);
+    if ((lum_flags & 64u) == 0u && w_outer > w_inner + 1e-4) {
       highp float dv = 0.5 - abs(v_uv.y - 0.5);
       highp float u = clamp((dv - w_inner) / (w_outer - w_inner), 0.0, 1.0);
       w = u * u * (3.0 - 2.0 * u);
@@ -756,7 +760,10 @@ void main() {
     float direct_fade = 1.0 - 0.65 * smoothstep(0.25, 1.15, lum_lin);
     float spec_keep = 1.0 - 0.35 * scene_gloss * smoothstep(0.20, 0.85, lum_lin);
     float emissive_keep = 1.0 / (1.0 + max(lum_lin - 1.2, 0.0) * 1.6);
-    float ao_amt = clamp(opt.modern_p.x, 0.0, 1.0) * direct_fade * spec_keep * emissive_keep;
+    // Cockpit interior geometry (< 2.2m) already carries baked ForzaTech PRT vertex occlusion;
+    // fade screen-space XeGTAO inside the cabin so dashes & recessed gauges never double-crush.
+    float cp_ao_fade = (opt.display_p.y > 0.01) ? smoothstep(1.4, 2.6, float(pix_dist)) : 1.0;
+    float ao_amt = clamp(opt.modern_p.x, 0.0, 1.0) * direct_fade * spec_keep * emissive_keep * cp_ao_fade;
     c_lin *= mix(vec3(1.0), ao_mb * bn_mod, ao_amt);
   }
 
@@ -784,7 +791,8 @@ void main() {
     float shadow_floor = mix(0.65, 0.0, smoothstep(0.04, 0.22, lum_lin));
     float sscs_eff = max(sscs, shadow_floor);
     float emissive_keep = 1.0 / (1.0 + max(lum_lin - 1.4, 0.0) * 1.2);
-    c_lin *= mix(1.0, sscs_eff, clamp(opt.sota_p.y, 0.0, 1.0) * emissive_keep);
+    float cp_sc_fade = (opt.display_p.y > 0.01) ? smoothstep(1.4, 2.6, float(pix_dist)) : 1.0;
+    c_lin *= mix(1.0, sscs_eff, clamp(opt.sota_p.y, 0.0, 1.0) * emissive_keep * cp_sc_fade);
   }
 
   // Phase B Volumetric Sun Shafts, Aerial Perspective & Night Headlight Cones (bilateral upsample).

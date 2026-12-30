@@ -48,14 +48,14 @@
     {
       "name": "showroom_frag.glsl",
       "kind": "header",
-      "lines": 419,
+      "lines": 421,
       "uses_bda": false,
       "notes": []
     },
     {
       "name": "world_frag.glsl",
       "kind": "header",
-      "lines": 172,
+      "lines": 173,
       "uses_bda": false,
       "notes": []
     },
@@ -1146,7 +1146,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 108768,
+      "spirv_bytes": 109492,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -2341,7 +2341,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 373088,
+      "spirv_bytes": 376036,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -2651,7 +2651,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 327704,
+      "spirv_bytes": 326528,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -2980,7 +2980,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 60104,
+      "spirv_bytes": 75272,
       "local_size": null,
       "push_constant_bytes": 0,
       "spec_constants": [
@@ -4361,7 +4361,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 551948,
+      "spirv_bytes": 554356,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -4799,7 +4799,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 559772,
+      "spirv_bytes": 562196,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -5130,7 +5130,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 292540,
+      "spirv_bytes": 294916,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -5392,7 +5392,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 287708,
+      "spirv_bytes": 290068,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -5968,7 +5968,7 @@
       "stage": "compute",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 4576,
+      "spirv_bytes": 4732,
       "local_size": [
         64,
         1,
@@ -6011,7 +6011,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 7124,
+      "spirv_bytes": 9300,
       "local_size": null,
       "push_constant_bytes": 112,
       "spec_constants": [],
@@ -6100,7 +6100,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 3664,
+      "spirv_bytes": 3688,
       "local_size": null,
       "push_constant_bytes": 16,
       "spec_constants": [],

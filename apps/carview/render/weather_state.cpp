@@ -269,6 +269,13 @@ void WeatherStateMachine::step(float dt_sec, const NextGenGraphicsSettings& ng, 
     const float fast = (dt <= 0.0f) ? 100.0f : 4.0f;
     const float step_dt = (dt <= 0.0f) ? 1.0f : dt;
     is_drying = (w < env_wetness);
+    // Arm a post-storm clearing rainbow when manually transitioning downward from heavy wetness/storm
+    // into a drying/clearing state with lingering puddles and sun above the horizon.
+    if (env_wetness >= 0.70f && w < env_wetness - 0.15f) {
+      post_storm_sec = 90.0f;
+    } else if (w >= 0.85f || (w <= 0.01f && puddles < 0.05f)) {
+      post_storm_sec = 0.0f;
+    }
     env_wetness = approach(env_wetness, w, fast, fast, step_dt);
     dampness = approach(dampness, tgt.damp, fast, fast, step_dt);
     wetness = approach(wetness, tgt.wet, fast, fast, step_dt);
@@ -277,11 +284,21 @@ void WeatherStateMachine::step(float dt_sec, const NextGenGraphicsSettings& ng, 
     car_beading = approach(car_beading, tgt.wet, fast, fast, step_dt);
     cloud_shadow_intensity = approach(cloud_shadow_intensity, tgt.cloud, fast, fast, step_dt);
     wind_intensity = approach(wind_intensity, tgt.wind, fast, fast, step_dt);
-    rainbow_intensity = 0.0f;
+    if (post_storm_sec > 0.0f && w < 0.85f) {
+      post_storm_sec = std::max(post_storm_sec - dt, 0.0f);
+      const float sun_ok = std::clamp((sun_elevation - 0.04f) / 0.25f, 0.0f, 1.0f) *
+                           std::clamp((0.75f - sun_elevation) / 0.25f, 0.0f, 1.0f);
+      const float fade = std::sin(std::clamp(post_storm_sec / 90.0f, 0.0f, 1.0f) * 3.14159265f);
+      rainbow_intensity = std::clamp(fade * sun_ok * std::max(puddles, 0.25f), 0.0f, 1.0f);
+    } else {
+      rainbow_intensity = 0.0f;
+    }
+    wiper_timer_sec += dt;
     return;
   }
 
   // Preset-locked or dynamic cycling (WeatherManager.fxb ChangeDelay 150..210s).
+  const WeatherPhase prev_phase = phase;
   if (ng.weather_preset == WeatherPreset::kDry) {
     phase = WeatherPhase::kClear;
   } else if (ng.weather_preset == WeatherPreset::kOvercast) {
@@ -293,14 +310,13 @@ void WeatherStateMachine::step(float dt_sec, const NextGenGraphicsSettings& ng, 
   } else {
     phase_timer_sec += dt;
     if (phase_timer_sec >= change_delay_sec) {
-      const WeatherPhase prev = phase;
       phase = next_dynamic_phase(phase);
       phase_timer_sec = 0.0f;
       change_delay_sec = 150.0f + std::fmod(change_delay_sec + 23.0f, 60.0f);
-      if (prev == WeatherPhase::kStorm && phase == WeatherPhase::kClear) {
-        post_storm_sec = 90.0f;  // 90s post-storm rainbow window while roads still dry
-      }
     }
+  }
+  if (prev_phase == WeatherPhase::kStorm && phase == WeatherPhase::kClear) {
+    post_storm_sec = 90.0f;  // 90s post-storm rainbow window while roads still dry
   }
 
   tgt = targets_for_phase(phase);

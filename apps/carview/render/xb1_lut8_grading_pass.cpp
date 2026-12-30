@@ -114,23 +114,31 @@ bool create_lut3d_img(VkDevice dev, VmaAllocator alloc, VkImageUsageFlags usage,
 std::vector<uint8_t> build_graded_lut(float tint_r, float tint_g, float tint_b, float sat, float contrast) {
   std::vector<uint8_t> data(kLutBytes, 255u);
   const float inv = 1.0f / float(kLutDim - 1u);
+  // Operate saturation and black-preserving S-curve contrast in perceptual gamma-2.0 space before
+  // squaring back to linear post-tonemap space so dark cockpit shadows (0..0.03 linear) never clip to 0.
+  const float s_amt = std::clamp(contrast - 1.0f, -0.5f, 0.5f);
+  auto apply_s_curve = [s_amt](float v) {
+    const float c = std::clamp(v, 0.0f, 1.0f);
+    const float sc = c * c * (3.0f - 2.0f * c);
+    return std::clamp(c + (sc - c) * (s_amt * 2.5f), 0.0f, 1.0f);
+  };
   for (uint32_t b = 0u; b < kLutDim; ++b) {
     for (uint32_t g = 0u; g < kLutDim; ++g) {
       for (uint32_t r = 0u; r < kLutDim; ++r) {
-        float cr = float(r) * inv;
-        float cg = float(g) * inv;
-        float cb = float(b) * inv;
-        const float lum = cr * 0.2126f + cg * 0.7152f + cb * 0.0722f;
-        cr = lum + (cr - lum) * sat;
-        cg = lum + (cg - lum) * sat;
-        cb = lum + (cb - lum) * sat;
-        cr = std::clamp((cr - 0.5f) * contrast + 0.5f, 0.0f, 1.0f) * tint_r;
-        cg = std::clamp((cg - 0.5f) * contrast + 0.5f, 0.0f, 1.0f) * tint_g;
-        cb = std::clamp((cb - 0.5f) * contrast + 0.5f, 0.0f, 1.0f) * tint_b;
+        float pr = std::sqrt(float(r) * inv);
+        float pg = std::sqrt(float(g) * inv);
+        float pb = std::sqrt(float(b) * inv);
+        const float lum = pr * 0.2126f + pg * 0.7152f + pb * 0.0722f;
+        pr = apply_s_curve(lum + (pr - lum) * sat);
+        pg = apply_s_curve(lum + (pg - lum) * sat);
+        pb = apply_s_curve(lum + (pb - lum) * sat);
+        const float cr = std::clamp(pr * pr * tint_r, 0.0f, 1.0f);
+        const float cg = std::clamp(pg * pg * tint_g, 0.0f, 1.0f);
+        const float cb = std::clamp(pb * pb * tint_b, 0.0f, 1.0f);
         const size_t idx = ((size_t(b) * kLutDim + g) * kLutDim + r) * 4u;
-        data[idx + 0u] = uint8_t(std::lround(std::clamp(cr, 0.0f, 1.0f) * 255.0f));
-        data[idx + 1u] = uint8_t(std::lround(std::clamp(cg, 0.0f, 1.0f) * 255.0f));
-        data[idx + 2u] = uint8_t(std::lround(std::clamp(cb, 0.0f, 1.0f) * 255.0f));
+        data[idx + 0u] = uint8_t(std::lround(cr * 255.0f));
+        data[idx + 1u] = uint8_t(std::lround(cg * 255.0f));
+        data[idx + 2u] = uint8_t(std::lround(cb * 255.0f));
         data[idx + 3u] = 255u;
       }
     }

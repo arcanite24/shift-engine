@@ -36,17 +36,29 @@ layout(location = 3) in vec3 v_world_pos;
 
 layout(location = 0) out vec4 out_rain;
 
-float linear_depth(float z) {
+float linear_depth(float z, bool rev_z) {
   float n = max(pc.eye_near.w, 0.05);
-  if (pc.light_revz.w > 0.5) return (z <= 1e-6) ? 1e5 : (n / z);
+  if (rev_z) return (z <= 1e-6) ? 1e5 : (n / z);
   return (z >= 0.999999) ? 1e5 : (n / (1.0 - z));
 }
 
 void main() {
   if (v_alpha <= 0.001) discard;
-  vec2 depth_uv = clamp(gl_FragCoord.xy / max(vec2(textureSize(scene_depth, 0)) * 0.25, vec2(1.0)),
-                        vec2(0.001), vec2(0.999));
-  float sd = linear_depth(textureLod(scene_depth, depth_uv, 0.0).r);
+  uint rflags = uint(pc.light_revz.w + 0.5);
+  bool rev_z = (rflags & 1u) != 0u;
+  bool cockpit_cam = (rflags & 2u) != 0u;
+  vec2 dsz = max(vec2(textureSize(scene_depth, 0)), vec2(1.0));
+  vec2 qsz = max(floor(dsz * 0.25), vec2(1.0));
+  vec2 depth_uv = clamp(gl_FragCoord.xy / qsz, vec2(0.001), vec2(0.999));
+  // Conservative 4-corner min-depth across the 4x4 full-res pixel footprint so thin foreground
+  // occluders (cockpit A-pillars, mirror stalks, roof frames) never leak outdoor rain streaks.
+  vec2 foot = 1.5 / dsz;
+  float sd0 = linear_depth(textureLod(scene_depth, clamp(depth_uv + vec2(-foot.x, -foot.y), vec2(0.001), vec2(0.999)), 0.0).r, rev_z);
+  float sd1 = linear_depth(textureLod(scene_depth, clamp(depth_uv + vec2( foot.x, -foot.y), vec2(0.001), vec2(0.999)), 0.0).r, rev_z);
+  float sd2 = linear_depth(textureLod(scene_depth, clamp(depth_uv + vec2(-foot.x,  foot.y), vec2(0.001), vec2(0.999)), 0.0).r, rev_z);
+  float sd3 = linear_depth(textureLod(scene_depth, clamp(depth_uv + vec2( foot.x,  foot.y), vec2(0.001), vec2(0.999)), 0.0).r, rev_z);
+  float sd = min(min(sd0, sd1), min(sd2, sd3));
+  if (cockpit_cam && sd < 2.25) discard;
   float soft_occ = clamp((sd - v_lin_depth) / 0.45, 0.0, 1.0);
   if (soft_occ <= 0.005) discard;
 

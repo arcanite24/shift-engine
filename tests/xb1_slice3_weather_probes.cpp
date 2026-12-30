@@ -196,6 +196,14 @@ void probe_world_puddles_nc_r1_mip_and_beading(int& fails) {
   chk(fails, iou_world > 0.999f && iou_old < 0.85f,
       "S3-NC-R1: 2-frame world-XZ puddle IoU == 1.0 (old car-local fails)");
   chk(fails, grass_puddles == 0, "S3-RoadGate: 0% standing puddles on non-road grass/roofs/walls");
+  // Bug 1 regression + negative control: large world_xz (~4500m) must preserve smooth FP32 noise
+  // variation instead of collapsing to quantized FP16 blocks (where fract(4500 * 1.45) == 0).
+  const float fp32_a = vnoise(std::fmod(4500.10f * 1.45f, 1024.0f), std::fmod(4812.30f * 1.45f, 1024.0f));
+  const float fp32_b = vnoise(std::fmod(4500.35f * 1.45f, 1024.0f), std::fmod(4812.30f * 1.45f, 1024.0f));
+  const float fp16_a = half_to_float(float_to_half(4500.10f * 1.45f));
+  const float fp16_b = half_to_float(float_to_half(4500.35f * 1.45f));
+  chk(fails, std::fabs(fp32_a - fp32_b) > 1e-3f && fp16_a == fp16_b,
+      "S3-FP32-Wetness: highp world-XZ noise stays smooth at 4500m while FP16 collapses to identical block");
 
   // Exact XB1 log2 cubemap mip curve verification (<= 1e-4).
   auto xb1_mip = [](float g) {
@@ -371,7 +379,7 @@ void probe_xb1_ssr_prepass_gpu(ui4_test::HeadlessVk& vk, VkSampler smp, int& fai
 }
 
 struct RainProbeTargets {
-  static constexpr uint32_t kW = 64u, kH = 32u;
+  static constexpr uint32_t kW = 128u, kH = 64u;
   VkImage col_img = VK_NULL_HANDLE, dep_img = VK_NULL_HANDLE;
   VmaAllocation col_al = nullptr, dep_al = nullptr, rb_al = nullptr;
   VkImageView col_v = VK_NULL_HANDLE, dep_v = VK_NULL_HANDLE;
@@ -419,7 +427,8 @@ struct RainProbeTargets {
 };
 
 bool run_rain_probe_frame(ui4_test::HeadlessVk& vk, VkSampler smp, const RainProbeTargets& t, const void* owner,
-                          float time_sec, std::vector<float>& out_luma, float& occ_mean, float& sky_mean) {
+                          float time_sec, bool cockpit_cam, std::vector<float>& out_luma, float& occ_mean,
+                          float& sky_mean) {
   constexpr uint32_t kW = RainProbeTargets::kW, kH = RainProbeTargets::kH;
   VkCommandBuffer cmd = begin_cmd(vk);
   barrier_img(cmd, t.dep_img, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
@@ -455,7 +464,8 @@ bool run_rain_probe_frame(ui4_test::HeadlessVk& vk, VkSampler smp, const RainPro
   rp.device = vk.dev, rp.allocator = vk.alloc, rp.linear_sampler = smp, rp.depth_sampler = smp;
   rp.out_format = VK_FORMAT_R16G16B16A16_SFLOAT, rp.dst_color_image = t.col_img, rp.dst_color_view = t.col_v;
   rp.depth_view = t.dep_v, rp.width = kW, rp.height = kH, rp.reverse_z = true, rp.near_plane = 0.25f;
-  rp.state.active = true, rp.state.eff_rain = 1.0f, rp.state.emission_rate = 1.0f, rp.state.time_sec = time_sec;
+  rp.state.active = true, rp.state.cockpit_camera = cockpit_cam, rp.state.eff_rain = 1.0f,
+  rp.state.emission_rate = 1.0f, rp.state.time_sec = time_sec;
   rp.state.light_rgb[0] = 1.0f, rp.state.light_rgb[1] = 1.0f, rp.state.light_rgb[2] = 1.0f;
   const float vp[16] = {1.0f, 0.0f, 0.0f, 0.0f,  0.0f, -1.5f, 0.0f,  0.0f,
                         0.0f, 0.0f, 0.0f, -1.0f, 0.0f, 0.0f,  0.25f, 0.0f};
@@ -499,19 +509,23 @@ void probe_xb1_rain_gpu_and_bilateral_upsample(ui4_test::HeadlessVk& vk, VkSampl
     return;
   }
   int owner = 0;
-  std::vector<float> f0, f1;
-  float occ0 = 0.0f, sky0 = 0.0f, occ1 = 0.0f, sky1 = 0.0f;
+  std::vector<float> f0, f1, fc;
+  float occ0 = 0.0f, sky0 = 0.0f, occ1 = 0.0f, sky1 = 0.0f, occ_cp = 0.0f, sky_cp = 0.0f;
   chk(fails,
-      run_rain_probe_frame(vk, smp, t, &owner, 1.0f, f0, occ0, sky0) &&
-          run_rain_probe_frame(vk, smp, t, &owner, 1.4f, f1, occ1, sky1),
+      run_rain_probe_frame(vk, smp, t, &owner, 1.0f, false, f0, occ0, sky0) &&
+          run_rain_probe_frame(vk, smp, t, &owner, 1.4f, false, f1, occ1, sky1) &&
+          run_rain_probe_frame(vk, smp, t, &owner, 1.8f, true, fc, occ_cp, sky_cp),
       "S3-Rain: GPU compute sim + quarter-res render + bilateral upsample succeed (0 validation errors)");
   float max_diff = 0.0f;
   for (size_t i = 0; i < f0.size() && i < f1.size(); ++i) max_diff = std::max(max_diff, std::fabs(f1[i] - f0[i]));
-  chk(fails, sky0 > 0.0005f && occ0 < sky0 * 0.25f,
-      "S3-Rain: open sky renders lit GPU rain streaks & depth occludes wall");
+  chk(fails, sky0 > 0.0005f && occ0 < sky0 * 0.15f,
+      "S3-Rain: open sky renders lit GPU rain streaks & tight bilateral depth occludes wall");
+  chk(fails, occ_cp < 1e-5f && sky_cp > 0.0001f,
+      "S3-Rain Cockpit: 0.000 bleed over <2.25m cockpit A-pillar/dash while exterior sky renders rain");
   chk(fails, max_diff > 0.002f, "S3-Rain: GPU rain streaks animate across frames (temporal delta > 0)");
-  std::printf("[PASS][Slice 3 GPU] xb1_rain occMean=%.4f skyMean=%.4f temporalDelta=%.4f\n", double(occ0), double(sky0),
-              double(max_diff));
+  std::printf(
+      "[PASS][Slice 3 GPU] xb1_rain occMean=%.5f skyMean=%.4f cockpitOcc=%.6f cockpitSky=%.5f temporalDelta=%.4f\n",
+      double(occ0), double(sky0), double(occ_cp), double(sky_cp), double(max_diff));
   carview::detail::destroy_xb1_rain(&owner);
   t.destroy(vk);
 }

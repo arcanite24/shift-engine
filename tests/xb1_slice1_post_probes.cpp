@@ -254,6 +254,32 @@ void probe_xb1_lut8_compute(ui4_test::HeadlessVk& vk, VkSampler smp, int& fails)
   std::printf("[PASS][Slice 1 GPU] xb1_lut8_composite.comp.spv max_abs_err=%u/255 (NC diff=%u/255)\n", worst_err,
               nc_diff);
 
+  // Default-bank Wet-Day dark-shadow preservation probe (Bug 4c): perceptual S-curve LUT must not
+  // clip low linear cockpit shadows (texel (1,1,1) = 1/15) toward zero while keeping (0,0,0) == 0.
+  int def_owner_tag = 0;
+  const auto* def_owner = reinterpret_cast<const carview::Renderer*>(&def_owner_tag);
+  {
+    VkCommandBuffer cmd = begin_cmd(vk);
+    carview::detail::Xb1Lut8Params lp{vk.dev, vk.alloc, VK_NULL_HANDLE, smp, dst_img, kN, false, 0.0f, 1.0f, 0.0f};
+    const bool ok = carview::detail::record_xb1_lut8_grading(def_owner, cmd, lp);
+    barrier_img(cmd, dst_img, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
+                VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+    VkBufferImageCopy cp{};
+    cp.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0u, 0u, 1u};
+    cp.imageExtent = {kN, kN, kN};
+    vkCmdCopyImageToBuffer(cmd, dst_img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, rb.buf, 1u, &cp);
+    barrier_img(cmd, dst_img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT,
+                VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+    chk(fails, ok && submit_and_wait(vk, cmd), "S1-LUT8: default Wet-Day bank GPU dispatch succeeds");
+    const auto* gpu = static_cast<const uint8_t*>(rb.mapped);
+    const size_t t111 = ((1u * kN + 1u) * kN + 1u) * 4u;
+    chk(fails, gpu[0] == 0u && gpu[1] == 0u && gpu[2] == 0u, "S1-LUT8: default Wet-Day black point stays exact 0");
+    chk(fails, gpu[t111] >= 13u && gpu[t111 + 1u] >= 13u && gpu[t111 + 2u] >= 13u,
+        "S1-LUT8: default Wet-Day preserves dark linear shadow texel (1,1,1) >= 13/255 (no black-toe crush)");
+  }
+  carview::detail::destroy_xb1_lut8(def_owner);
   carview::detail::destroy_xb1_lut8(owner);
   rb.destroy(vk.alloc);
   vmaDestroyImage(vk.alloc, dst_img, dst_alloc);

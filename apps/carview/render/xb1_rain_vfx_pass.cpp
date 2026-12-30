@@ -385,8 +385,9 @@ bool record_xb1_rain_pass(const void* owner, VkCommandBuffer cmd, const Xb1RainP
   std::memcpy(dpc.view_proj, p.state.view_proj, sizeof(dpc.view_proj));
   dpc.eye_near[0] = p.state.eye_pos[0], dpc.eye_near[1] = p.state.eye_pos[1], dpc.eye_near[2] = p.state.eye_pos[2];
   dpc.eye_near[3] = std::max(p.near_plane, 0.05f);
+  const float rain_flags = float((p.reverse_z ? 1u : 0u) | (p.state.cockpit_camera ? 2u : 0u));
   dpc.light_revz[0] = p.state.sun_dir[0], dpc.light_revz[1] = p.state.sun_dir[1],
-  dpc.light_revz[2] = p.state.sun_dir[2], dpc.light_revz[3] = p.reverse_z ? 1.0f : 0.0f;
+  dpc.light_revz[2] = p.state.sun_dir[2], dpc.light_revz[3] = rain_flags;
   dpc.light_col_r[0] = p.state.light_rgb[0], dpc.light_col_r[1] = p.state.light_rgb[1],
   dpc.light_col_r[2] = p.state.light_rgb[2], dpc.light_col_r[3] = eff;
   vkCmdBeginRendering(cmd, &qri);
@@ -416,8 +417,7 @@ bool record_xb1_rain_pass(const void* owner, VkCommandBuffer cmd, const Xb1RainP
   VkRenderingInfo uri{VK_STRUCTURE_TYPE_RENDERING_INFO};
   uri.renderArea = {{0, 0}, {p.width, p.height}}, uri.layerCount = 1u, uri.colorAttachmentCount = 1u;
   uri.pColorAttachments = &uatt;
-  const RainUpsamplePc upc{
-      {1.0f / float(st.q_w), 1.0f / float(st.q_h), std::max(p.near_plane, 0.05f), p.reverse_z ? 1.0f : 0.0f}};
+  const RainUpsamplePc upc{{1.0f / float(st.q_w), 1.0f / float(st.q_h), std::max(p.near_plane, 0.05f), rain_flags}};
   vkCmdBeginRendering(cmd, &uri);
   VkViewport fvp{0.0f, 0.0f, float(p.width), float(p.height), 0.0f, 1.0f};
   VkRect2D fsc{{0, 0}, {p.width, p.height}};

@@ -60,11 +60,11 @@ void main() {
                   pc.eye_time.y + (1.0 - wy) * kBoxHeight - 3.5,
                   pc.eye_time.z + (wz * 2.0 - 1.0) * kBoxHalfXz);
 
-  // Exclude rain streaks inside cockpit cabin when cockpit camera is active.
+  // Exclude rain streaks inside cockpit cabin & hood/A-pillar volume when cockpit camera is active.
   float alpha = (0.14 + 0.14 * h_var) * eff_rain;
   if (pc.flags_cnt.y > 0.5) {
-    vec2 d_xz = pos.xz - pc.eye_time.xz;
-    if (dot(d_xz, d_xz) < 4.84) {
+    vec3 d_eye = pos - pc.eye_time.xyz;
+    if (dot(d_eye.xz, d_eye.xz) < 6.76 || dot(d_eye, d_eye) < 7.84) {
       alpha = 0.0;
     }
   }

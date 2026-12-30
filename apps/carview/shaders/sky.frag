@@ -349,21 +349,44 @@ void main() {
       vec3 far_premul = col_f * alpha_f + col_b * alpha_b * (1.0 - alpha_f);
       if (atmo_tier >= 1) {
         // XB1 4-layer dynamic cloud progression: Layer 0 Cirrus (0.2) + Layer 1 Summer (0.3)
-        // with smoothstep density fade f = sat(2*(2*fade - (1-fade_map))) and SkyFogParams aerial.
+        // with smooth non-clipping coverage scaling and SkyFogParams aerial perspective.
         float w_cirrus = clamp(xb1.cloud_layer_w.x, 0.0, 1.0);
         float w_summer = clamp(xb1.cloud_layer_w.y, 0.0, 1.0);
-        float f_c = clamp(2.0 * (2.0 * w_cirrus - (1.0 - clamp(alpha_f * 2.0, 0.0, 1.0))), 0.0, 1.0);
-        float f_s = clamp(2.0 * (2.0 * w_summer - (1.0 - clamp(alpha_b * 2.0, 0.0, 1.0))), 0.0, 1.0);
-        float op_f = alpha_f * (f_c * f_c * (3.0 - 2.0 * f_c));
-        float op_b = alpha_b * (f_s * f_s * (3.0 - 2.0 * f_s));
+        float storm_cov = smoothstep(0.32, 0.92, max(xb1.cloud_layer_w.z, xb1.cloud_layer_w.w));
+        float op_f = alpha_f * mix(0.55, 1.0, w_cirrus);
+        float op_b = alpha_b * mix(0.55, 1.0, w_summer);
         far_a = clamp(op_f + op_b * (1.0 - op_f), 0.0, 1.0);
+        vec3 sky_sc = (mode == 2) ? base_lin_rgb : (xb1.sky_fog_col.rgb * float(sky.sun_dir.w));
         if (far_a > 0.001) {
           vec3 far_straight = (col_f * op_f + col_b * op_b * (1.0 - op_f)) / max(far_a, 1e-4);
-          far_straight *= clamp(xb1.moon_mie.w, 0.20, 1.0);
-          vec3 sky_sc = (mode == 2) ? base_lin_rgb : (xb1.sky_fog_col.rgb * float(sky.sun_dir.w));
+          float storm_dk = mix(1.0, clamp(xb1.moon_mie.w, 0.42, 1.0), storm_cov);
+          far_straight *= storm_dk;
           far_premul = xb1_apply_cloud_aerial(far_straight, sky_sc, V.y, far_a, is_cube_sky);
         } else {
           far_premul = vec3(0.0);
+        }
+        // Continuous soft multi-octave overcast storm stratus veil filling gaps between sparse
+        // clear-day cloud textures when Threatening/Stormy layers are active (zero bright holes).
+        if (storm_cov > 0.01 && V.y > -0.01) {
+          highp vec2 str_uv = V.xz / (max(V.y, 0.0) + 0.22);
+          highp vec2 warp = vec2(xb1_sky_fbm(str_uv * 0.26 + vec2(xb1.cloud_speeds.z * 3.0, 2.1)),
+                                 xb1_sky_fbm(str_uv * 0.26 + vec2(-1.7, xb1.cloud_speeds.w * 2.4))) -
+                            vec2(0.5);
+          float str_hi = xb1_sky_fbm((str_uv + warp * 0.65) * 0.42 + vec2(xb1.cloud_speeds.z * 5.0, xb1.cloud_speeds.z * 3.2));
+          float str_lo = xb1_sky_fbm((str_uv - warp * 0.45) * 0.78 + vec2(-xb1.cloud_speeds.w * 4.0, xb1.cloud_speeds.w * 2.8) +
+                                     vec2(17.3, 9.1));
+          float deck_n = str_hi * 0.62 + str_lo * 0.38;
+          float h_str = smoothstep(-0.01, 0.14, V.y);
+          float str_a = clamp(storm_cov * mix(0.62, 0.94, smoothstep(0.22, 0.78, deck_n)) * h_str, 0.0, 0.94);
+          float day_v = smoothstep(-0.08, 0.16, sun_u.y);
+          float sky_lum = clamp(dot(sky_sc, vec3(0.2126, 0.7152, 0.0722)), 0.008, 1.8);
+          float sun_sc = pow(clamp(dot(V, sun_u), 0.0, 1.0), 4.0) * day_v;
+          vec3 deck_base = mix(vec3(0.32, 0.35, 0.40), vec3(0.62, 0.66, 0.72), smoothstep(0.28, 0.78, deck_n));
+          vec3 deck_col = (deck_base * mix(0.18, 1.0, day_v) + vec3(0.22, 0.21, 0.19) * sun_sc * (1.0 - 0.5 * deck_n)) *
+                          max(sky_lum * 1.15, 0.025);
+          vec3 str_premul = xb1_apply_cloud_aerial(deck_col, sky_sc, V.y, str_a, is_cube_sky);
+          acc_premul = str_premul + acc_premul * (1.0 - str_a);
+          acc_a = str_a + acc_a * (1.0 - str_a);
         }
       }
       if (far_a > 0.001) {
@@ -429,10 +452,13 @@ void main() {
           lit_f = base_f + back_f + top_f + bot_f;
           ca_f = pow(smoothstep(0.03, 0.96, ad_f.r), alpha_curve) * sky.close_layers.x;
           if (atmo_tier >= 1) {
-            float w_thr = clamp(xb1.cloud_layer_w.z, 0.0, 1.0);
-            float f_thr = clamp(2.0 * (2.0 * w_thr - (1.0 - ad_f.r)), 0.0, 1.0);
-            ca_f *= (f_thr * f_thr * (3.0 - 2.0 * f_thr));
-            lit_f *= clamp(xb1.moon_mie.w, 0.20, 1.0);
+            float storm_cov = smoothstep(0.32, 0.92, max(xb1.cloud_layer_w.z, xb1.cloud_layer_w.w));
+            // Preserve soft retail cloud fringes on clear/night skies (no hard camo clipping);
+            // smoothly soften & harmonize close cloud strata into overcast storm lighting.
+            ca_f = mix(ca_f, smoothstep(0.03, 0.85, ad_f.r) * sky.close_layers.x * 0.72, storm_cov);
+            float luma_f = dot(lit_f, vec3(0.2126, 0.7152, 0.0722));
+            vec3 soft_storm_f = mix(lit_f, vec3(luma_f) * vec3(0.92, 0.95, 1.02), storm_cov * 0.65);
+            lit_f = soft_storm_f * mix(1.0, clamp(xb1.moon_mie.w, 0.52, 1.0), storm_cov);
           }
         }
         float ca_f_h = clamp(ca_f * h_fade, 0.0, 1.0);
@@ -467,10 +493,11 @@ void main() {
           lit_b = base_b + back_b + top_b + bot_b;
           ca_b = pow(smoothstep(0.03, 0.96, ad_b.r), alpha_curve) * sky.close_layers.y;
           if (atmo_tier >= 1) {
-            float w_stm = clamp(xb1.cloud_layer_w.w, 0.0, 1.0);
-            float f_stm = clamp(2.0 * (2.0 * w_stm - (1.0 - ad_b.r)), 0.0, 1.0);
-            ca_b *= (f_stm * f_stm * (3.0 - 2.0 * f_stm));
-            lit_b *= clamp(xb1.moon_mie.w, 0.20, 1.0);
+            float storm_cov = smoothstep(0.32, 0.92, max(xb1.cloud_layer_w.z, xb1.cloud_layer_w.w));
+            ca_b = mix(ca_b, smoothstep(0.03, 0.85, ad_b.r) * sky.close_layers.y * 0.78, storm_cov);
+            float luma_b = dot(lit_b, vec3(0.2126, 0.7152, 0.0722));
+            vec3 soft_storm_b = mix(lit_b, vec3(luma_b) * vec3(0.90, 0.94, 1.02), storm_cov * 0.70);
+            lit_b = soft_storm_b * mix(1.0, clamp(xb1.moon_mie.w, 0.50, 1.0), storm_cov);
           }
           }
         }
@@ -497,29 +524,34 @@ void main() {
       float sun_dot = clamp(dot(V, sun_u), 0.0, 1.0);
       float sun_wrap = clamp(dot(V, sun_u) * 0.5 + 0.5, 0.0, 1.0);
       float day_vis = smoothstep(-0.08, 0.16, sun_u.y);
-      float storm_dk = clamp(xb1.moon_mie.w, 0.20, 1.0);
+      float storm_dk = clamp(xb1.moon_mie.w, 0.42, 1.0);
       vec3 sky_sc = (mode == 2) ? base_lin_rgb : (xb1.sky_fog_col.rgb * float(sky.sun_dir.w));
-      float sky_ill = clamp(dot(sky_sc, vec3(0.2126, 0.7152, 0.0722)) * 3.5, 0.015, 1.5);
+      float sky_ill = clamp(dot(sky_sc, vec3(0.2126, 0.7152, 0.0722)) * 3.2, 0.015, 1.5);
 
-      float n0 = xb1_sky_fbm(dome_uv * 1.10 + vec2(xb1.cloud_speeds.x * 8.0, xb1.cloud_speeds.x * 5.0));
-      float n1 = xb1_sky_fbm(dome_uv * 0.72 + vec2(xb1.cloud_speeds.y * 6.0, -xb1.cloud_speeds.y * 4.0) + vec2(11.3, 3.7));
-      float n2 = xb1_sky_fbm(dome_uv * 0.48 + vec2(-xb1.cloud_speeds.z * 5.0, xb1.cloud_speeds.z * 4.0) + vec2(23.1, 17.9));
-      float n3 = xb1_sky_fbm(dome_uv * 0.34 + vec2(xb1.cloud_speeds.w * 4.0, xb1.cloud_speeds.w * 3.0) + vec2(5.9, 31.4));
+      highp vec2 warp_p = vec2(xb1_sky_fbm(dome_uv * 0.25 + vec2(xb1.cloud_speeds.z * 2.5, 4.1)),
+                               xb1_sky_fbm(dome_uv * 0.25 + vec2(9.3, -xb1.cloud_speeds.w * 2.1))) -
+                          vec2(0.5);
+      highp vec2 p_uv = dome_uv + warp_p * 0.55;
+      float n0 = xb1_sky_fbm(p_uv * 1.10 + vec2(xb1.cloud_speeds.x * 8.0, xb1.cloud_speeds.x * 5.0));
+      float n1 = xb1_sky_fbm(p_uv * 0.72 + vec2(xb1.cloud_speeds.y * 6.0, -xb1.cloud_speeds.y * 4.0) + vec2(11.3, 3.7));
+      float n2 = xb1_sky_fbm(p_uv * 0.48 + vec2(-xb1.cloud_speeds.z * 5.0, xb1.cloud_speeds.z * 4.0) + vec2(23.1, 17.9));
+      float n3 = xb1_sky_fbm(p_uv * 0.34 + vec2(xb1.cloud_speeds.w * 4.0, xb1.cloud_speeds.w * 3.0) + vec2(5.9, 31.4));
 
       float weights[4] = float[4](xb1.cloud_layer_w.x, xb1.cloud_layer_w.y, xb1.cloud_layer_w.z, xb1.cloud_layer_w.w);
-      float fields[4] = float[4](smoothstep(0.46, 0.80, n0) * 0.42,
-                                 smoothstep(0.44, 0.78, n1) * 0.65,
-                                 smoothstep(0.42, 0.76, n2) * 0.82,
-                                 smoothstep(0.40, 0.74, n3) * 0.92);
+      float noises[4] = float[4](n0, n1, n2, n3);
+      float max_op[4] = float[4](0.40, 0.58, 0.78, 0.90);
       for (int li = 0; li < 4; ++li) {
         float wl = clamp(weights[li], 0.0, 1.0);
-        float ml = fields[li];
-        float fl = clamp(2.0 * (2.0 * wl - (1.0 - ml)), 0.0, 1.0);
-        float op = clamp(ml * (fl * fl * (3.0 - 2.0 * fl)) * h_fade, 0.0, 1.0);
+        // Smooth coverage threshold lowers continuously with layer weight so Threatening/Stormy
+        // form soft continuous overcast strata instead of hard-edged camo blobs with bright holes.
+        float lo = mix(0.58, 0.16, wl);
+        float hi = mix(0.86, 0.72, wl);
+        float ml = smoothstep(lo, hi, noises[li]);
+        float op = clamp(ml * mix(0.18, max_op[li], wl) * h_fade, 0.0, 1.0);
         if (op > 0.002) {
           float depth_l = float(li) * 0.25;
-          vec3 amb_c = mix(vec3(0.42, 0.47, 0.54), vec3(0.24, 0.27, 0.32), depth_l) * mix(0.08, 1.0, day_vis);
-          vec3 sun_c = vec3(1.15, 1.06, 0.94) * (day_vis * (0.35 + 0.65 * sun_wrap + 0.55 * pow(sun_dot, 6.0) * (1.0 - 0.5 * ml)));
+          vec3 amb_c = mix(vec3(0.46, 0.50, 0.56), vec3(0.30, 0.33, 0.38), depth_l) * mix(0.08, 1.0, day_vis);
+          vec3 sun_c = vec3(1.12, 1.05, 0.95) * (day_vis * (0.32 + 0.58 * sun_wrap + 0.45 * pow(sun_dot, 6.0) * (1.0 - 0.5 * ml)));
           vec3 bot2 = xb1.cloud_bot2_col.rgb * xb1.cloud_bot2_col.w * pow(sun_dot, max(xb1.cloud_bot2_p.x, 0.5));
           vec3 lit_c = (amb_c + sun_c + bot2) * (sky_ill * storm_dk);
           vec3 layer_premul = xb1_apply_cloud_aerial(lit_c, sky_sc, V.y, op, is_cube_sky);

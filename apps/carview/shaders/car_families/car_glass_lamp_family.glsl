@@ -165,20 +165,30 @@ vec3 eval_car_glass_shading(inout CarSurface s, uint flags, uint submat, vec4 dr
   // FH2 XB1 car_windsheild tangent-space raindrop perturbation + dual-sweep wiper & drying band
   // (SweepDuration=1.2s, SweepDelay=0.5s, DryingBandSize=0.30, DryingSpeed=0.25) gated on kCarNextGen.
   float xb1_ws_refl_mod = 1.0;
-  if (kCarNextGen && submat == 20u && (uint(frame.nextgen_flags.x + 0.5) & 4u) != 0u &&
+  float xb1_ws_drop_vis = 0.0;
+  float xb1_ws_drop_rim = 0.0;
+  float xb1_ws_wet_film = 0.0;
+  bool is_ws_rain_glass = (submat == 20u) || (cockpit_interior_glass && submat == 0u);
+  if (kCarNextGen && is_ws_rain_glass && (uint(frame.nextgen_flags.x + 0.5) & 4u) != 0u &&
       frame.nextgen_weather.w > 0.01 && !kMobileFast) {
     float rain_w = clamp(max(frame.nextgen_weather.w, frame.nextgen_weather2.y * 0.65), 0.0, 1.0);
     // WeatherManager.fxb Windscreen.ReflectionIntensity: 0.989 dry -> 0.0 heavy storm.
     xb1_ws_refl_mod = mix(0.989, 0.25, smoothstep(0.37, 0.57, rain_w));
     const float kSweepDur = 1.2;
     const float kSweepCycle = 1.7;  // SweepDuration (1.2s) + SweepDelay (0.5s)
-    float cyc = mod(frame.env_basis_x.w, kSweepCycle);
+    highp float t_ws = frame.env_basis_x.w;
+    float cyc = float(mod(t_ws, kSweepCycle));
     float wiper_clear = 0.0;
     float dry_band = 0.0;
-    if (frame.nextgen_weather.w > 0.05) {
+    // Use stable windshield coordinates (v_uv0 when spanning, or car-local XY projection fallback).
+    highp vec2 ws_uv = v_uv0;
+    if (cockpit_interior_glass && dot(ws_uv, ws_uv) < 1e-4) {
+      ws_uv = clamp(vec2(v_local_pos.x * 0.72 + 0.5, 1.0 - (v_local_pos.y - 0.75) * 1.45), vec2(0.0), vec2(1.0));
+    }
+    if (submat == 20u && frame.nextgen_weather.w > 0.05) {
       float wp = clamp(cyc / kSweepDur, 0.0, 1.0);
       float wang = (cyc <= kSweepDur) ? ((wp < 0.5) ? (wp * 2.0) : (2.0 - wp * 2.0)) : 0.0;
-      vec2 wrel = vec2(v_uv0.x - 0.5, 1.0 - v_uv0.y);
+      vec2 wrel = vec2(float(ws_uv.x) - 0.5, 1.0 - float(ws_uv.y));
       float wr = length(wrel);
       if (wr > 0.08 && wr < 0.78) {
         float nang = clamp(atan(wrel.x, max(wrel.y, 0.001)) / 1.15 + 0.5, 0.0, 1.0);
@@ -192,20 +202,42 @@ vec3 eval_car_glass_shading(inout CarSurface s, uint flags, uint submat, vec4 dr
         }
       }
     }
+    // Build orthonormal gravity-aligned glass basis (T_ws horizontal, B_ws up along glass).
+    vec3 up_ws = (dot(frame.drive.xyz, frame.drive.xyz) > 0.1) ? normalize(frame.drive.xyz) : vec3(0.0, 1.0, 0.0);
+    vec3 T_ws = safe_unit(cross(up_ws, s.n), T_frame);
+    vec3 B_ws = safe_unit(cross(s.n, T_ws), B_frame);
+
     highp float spd = clamp(frame.cockpit_mfd.x, 0.0, 1.0);
-    highp vec2 suv =
-        vec2(v_uv0.x * 28.0, v_uv0.y * 13.0 - frame.env_basis_x.w * (1.2 + (2.4 + 2.0 * spd) * frame.nextgen_weather.w));
-    highp vec2 sip = floor(suv);
-    highp float sh = fract(sin(dot(sip, vec2(127.1, 311.7))) * 43758.5453);
-    highp float sh2 = fract(sin(dot(sip, vec2(269.5, 183.3))) * 43758.5453);
-    highp vec2 scell = fract(suv) - vec2(0.5) - (vec2(sh, sh2) - vec2(0.5)) * 0.36;
-    float streak = (1.0 - smoothstep(0.04, 0.28, length(vec2(scell.x * 1.8, scell.y * 0.7)))) * step(0.50, sh);
-    float drop_vis = streak * rain_w * clamp(1.0 - wiper_clear * 0.90 - dry_band, 0.0, 1.0);
+    highp float flow_rate = 0.65 + (1.35 + 1.40 * spd) * frame.nextgen_weather.w;
+    // Layer 0: Larger sliding raindrop beads + wet tail trails.
+    highp vec2 uv0_r = vec2(ws_uv.x * 22.0, ws_uv.y * 11.0 - t_ws * flow_rate);
+    highp vec2 ip0 = floor(uv0_r);
+    highp float h0a = fract(sin(dot(ip0, vec2(127.1, 311.7))) * 43758.5453);
+    highp float h0b = fract(sin(dot(ip0, vec2(269.5, 183.3))) * 43758.5453);
+    highp vec2 c0 = fract(uv0_r) - vec2(0.5) - (vec2(h0a, h0b) - vec2(0.5)) * 0.38;
+    float d0 = length(vec2(float(c0.x) * 1.45, float(c0.y) * 0.85));
+    float bead0 = (1.0 - smoothstep(0.06, 0.26, d0)) * step(0.42, float(h0a));
+    float rim0 = smoothstep(0.10, 0.22, d0) * (1.0 - smoothstep(0.22, 0.29, d0)) * step(0.42, float(h0a));
+    // Layer 1: Finer rain mist droplets clinging across the windshield.
+    highp vec2 uv1_r = vec2(ws_uv.x * 46.0 + 7.3, ws_uv.y * 28.0 - t_ws * (flow_rate * 0.35));
+    highp vec2 ip1 = floor(uv1_r);
+    highp float h1a = fract(sin(dot(ip1, vec2(113.5, 271.9))) * 43758.5453);
+    highp float h1b = fract(sin(dot(ip1, vec2(241.3, 157.7))) * 43758.5453);
+    highp vec2 c1 = fract(uv1_r) - vec2(0.5) - (vec2(h1a, h1b) - vec2(0.5)) * 0.42;
+    float d1 = length(vec2(float(c1.x) * 1.15, float(c1.y) * 1.15));
+    float bead1 = (1.0 - smoothstep(0.05, 0.24, d1)) * step(0.48, float(h1a)) * 0.72;
+
+    float wiper_keep = clamp(1.0 - wiper_clear * 0.90 - dry_band, 0.0, 1.0);
+    float drop_vis = clamp(max(bead0, bead1) * rain_w * wiper_keep, 0.0, 1.0);
+    xb1_ws_drop_vis = drop_vis;
+    xb1_ws_drop_rim = clamp((rim0 + bead1 * 0.45) * rain_w * wiper_keep, 0.0, 1.0);
+    xb1_ws_wet_film = rain_w * wiper_keep;
     if (drop_vis > 0.01) {
-      vec2 t_grad = scell * (drop_vis * 0.45);
-      s.n = normalize(s.n + T_frame * t_grad.x + B_frame * t_grad.y);
-      s.r = reflect(-normalize(frame.eye.xyz - v_position), s.n);
-      s.nv = clamp(dot(s.n, normalize(frame.eye.xyz - v_position)), 0.0, 1.0);
+      vec2 t_grad = (vec2(c0) * bead0 * 0.75 + vec2(c1) * bead1 * 0.45) * (rain_w * wiper_keep);
+      s.n = normalize(s.n + T_ws * t_grad.x + B_ws * t_grad.y);
+      vec3 v_ws = normalize(frame.eye.xyz - v_position);
+      s.r = reflect(-v_ws, s.n);
+      s.nv = clamp(dot(s.n, v_ws), 0.0, 1.0);
       s.alpha = clamp(s.alpha + drop_vis * 0.14, 0.0, 0.92);
     }
   }
@@ -235,8 +267,17 @@ vec3 eval_car_glass_shading(inout CarSurface s, uint flags, uint submat, vec4 dr
   if (cockpit_interior_glass) {
     float eff_alpha = min(s.alpha, 0.06);
     float glass_premul = kLinearOut ? eff_alpha : pow(clamp(eff_alpha, 0.0, 1.0), 2.2);
-    s.alpha = clamp(max(eff_alpha + F_env * 0.08, s.glass_crack_vein * 0.75), 0.0, 0.85);
-    return s.base * diffuse_light * glass_premul + (F_env * 0.16) * glass_refl + glass_spec +
+    float drop_alpha = xb1_ws_drop_vis * 0.34 + xb1_ws_wet_film * 0.03;
+    s.alpha = clamp(max(eff_alpha + F_env * 0.08 + drop_alpha, s.glass_crack_vein * 0.75), 0.0, 0.85);
+    vec3 drop_col = vec3(0.0);
+    if (xb1_ws_drop_vis > 0.01) {
+      // Crisp refractive/specular raindrop beads + wet rim glints clearly visible from cockpit view.
+      vec3 bead_env = max(raw_glass_env, vec3(0.18, 0.21, 0.25)) * frame.reflect_tint.rgb;
+      highp float nh_ws = clamp(dot(s.n, normalize(key + normalize(frame.eye.xyz - v_position))), 0.0, 1.0);
+      vec3 bead_spec = direct_col * (float(safe_spec_pow(nh_ws, 96.0)) * 0.85 * lit);
+      drop_col = (bead_env * (0.38 + 0.55 * xb1_ws_drop_rim) + bead_spec) * xb1_ws_drop_vis;
+    }
+    return s.base * diffuse_light * glass_premul + (F_env * 0.16) * glass_refl + drop_col + glass_spec +
            s.glass_crack_rgb * (diffuse_light + vec3(0.18)) + s.emissive;
   }
   if (frame.fog_params.w < -0.5 && !cockpit_interior_glass) {

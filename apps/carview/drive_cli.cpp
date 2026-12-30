@@ -839,17 +839,13 @@ bool DriveConfig::parse(int argc, char** argv, int& exit_code) {
       low_preset = pspec.low_preset;
       preset_reflection_rate = pspec.env_map_rate;
       if (!cli_msaa_explicit) {
-        msaa = pspec.msaa;
-        cli_graphics.msaa = pspec.msaa;
+        msaa = cli_graphics.msaa = pspec.msaa;
       } else {
         cli_graphics.msaa = carview::modern::clamp_msaa(msaa);
       }
       if (!cli_shadows_explicit && shadows_flag.empty()) shadows_flag = pspec.shadows;
       if (!cli_bloom_explicit && bloom_flag < 0) bloom_flag = pspec.bloom ? 1 : 0;
-      if (!cli_aniso_explicit) {
-        cli_graphics.anisotropy = pspec.anisotropy;
-        preset_anisotropy = pspec.anisotropy;
-      }
+      if (!cli_aniso_explicit) cli_graphics.anisotropy = preset_anisotropy = pspec.anisotropy;
       if (!cli_model_lod_explicit) cli_graphics.model_lod = pspec.model_lod;
       if (!cli_draw_dist_explicit) cli_graphics.draw_distance = pspec.draw_distance;
       if (!cli_ssao_explicit) cli_graphics.ssao = pspec.gtao;
@@ -861,6 +857,7 @@ bool DriveConfig::parse(int argc, char** argv, int& exit_code) {
       if (!cli_volfog_explicit) cli_graphics.volumetric_fog = pspec.volumetric_fog;
       if (!cli_cardetail_explicit) cli_graphics.car_detail = pspec.car_detail;
       if (!cli_fpscap_explicit && pspec.target_fps > 0) cli_graphics.fps_cap = pspec.target_fps;
+      carview::modern::apply_preset_nextgen_defaults(cli_graphics.nextgen, pspec.nextgen);
     }
 #ifdef __ANDROID__
     {

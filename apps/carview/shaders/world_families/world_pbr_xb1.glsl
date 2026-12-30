@@ -82,16 +82,17 @@ vec3 xb1_eval_car_radiosity(vec3 local_pos, vec3 n_local, vec3 base_rgb, vec4 la
   return max(base_rgb, vec3(0.06)) * (tint_head + tint_tail + tint_ind);
 }
 
-float xb1_cloud_hash21(vec2 p) {
-  vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+highp float xb1_cloud_hash21(highp vec2 p) {
+  highp vec2 pw = mod(p, 1024.0);
+  highp vec3 p3 = fract(vec3(pw.xyx) * 0.1031);
   p3 += dot(p3, p3.yzx + 33.33);
   return fract((p3.x + p3.y) * p3.z);
 }
 
-float xb1_cloud_noise(vec2 p) {
-  vec2 i = floor(p);
-  vec2 f = fract(p);
-  vec2 u = f * f * (3.0 - 2.0 * f);
+highp float xb1_cloud_noise(highp vec2 p) {
+  highp vec2 i = floor(p);
+  highp vec2 f = fract(p);
+  highp vec2 u = f * f * (3.0 - 2.0 * f);
   return mix(mix(xb1_cloud_hash21(i), xb1_cloud_hash21(i + vec2(1.0, 0.0)), u.x),
              mix(xb1_cloud_hash21(i + vec2(0.0, 1.0)), xb1_cloud_hash21(i + vec2(1.0, 1.0)), u.x), u.y);
 }
