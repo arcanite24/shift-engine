@@ -2320,13 +2320,22 @@ void AmbienceBedPlayer::render_oneshot_voices(float* out_stereo, int frames) {
   }
 }
 
+namespace {
+inline float xorshift_unit(uint32_t& s) {
+  s ^= s << 13;
+  s ^= s >> 17;
+  s ^= s << 5;
+  return float(s & 0xFFFFFFu) * (1.0f / 16777216.0f);
+}
+inline float xorshift_signed(uint32_t& s) {
+  s ^= s << 13;
+  s ^= s >> 17;
+  s ^= s << 5;
+  return float(int32_t(s)) * (1.0f / 2147483648.0f);
+}
+}  // namespace
+
 void AmbienceBedPlayer::tick_zone_oneshots(AmbienceBedSlot region, float region_gain, float crowd_gain, float dt_s) {
-  auto next_unit = [&]() {
-    rng_ ^= rng_ << 13;
-    rng_ ^= rng_ >> 17;
-    rng_ ^= rng_ << 5;
-    return float(rng_ & 0xFFFFFFu) * (1.0f / 16777216.0f);
-  };
   auto step_slot = [&](AmbienceBedSlot slot, float active_gain) {
     const size_t idx = size_t(slot);
     if (idx >= zone_oneshots_.size()) return;
@@ -2335,15 +2344,13 @@ void AmbienceBedPlayer::tick_zone_oneshots(AmbienceBedSlot region, float region_
     const float lo = zone_oneshot_min_s_[idx];
     const float hi = std::max(lo, zone_oneshot_max_s_[idx]);
     float& timer = zone_oneshot_timer_[idx];
-    if (timer < 0.0f) {
-      timer = lo * 0.25f + (hi - lo * 0.25f) * next_unit();
-    }
+    if (timer < 0.0f) timer = lo * 0.25f + (hi - lo * 0.25f) * xorshift_unit(rng_);
     timer -= dt_s;
     if (timer <= 0.0f) {
-      const float pan = -0.80f + 1.60f * next_unit();
-      const float pitch = 0.96f + 0.08f * next_unit();
+      const float pan = -0.80f + 1.60f * xorshift_unit(rng_);
+      const float pitch = 0.96f + 0.08f * xorshift_unit(rng_);
       spawn_oneshot_voice(pcm, -1 - int(idx), 0x5A0E0000u | uint32_t(idx), active_gain, pan, pitch, 2u);
-      timer = lo + (hi - lo) * next_unit();
+      timer = lo + (hi - lo) * xorshift_unit(rng_);
     }
   };
   step_slot(region, region_gain);
@@ -2393,28 +2400,20 @@ bool AmbienceBedPlayer::render_event_emitter(const EventTable& t, const RtAmbien
         if (pcm && !pcm->empty() && !fade_out) {
           const float shot_gain = lv[k].gain * tpl->volume;
           if (shot_gain > 1e-4f) {
-            auto next_u = [&]() {
-              v.rng ^= v.rng << 13;
-              v.rng ^= v.rng >> 17;
-              v.rng ^= v.rng << 5;
-              return float(v.rng & 0xFFFFFFu) * (1.0f / 16777216.0f);
-            };
             const float min_s = std::max(0.05f, float(tpl->spawn_min_ms) * 0.001f);
             const float max_s = std::max(min_s + 0.05f, float(tpl->spawn_max_ms) * 0.001f);
             float& timer = v.ev_spawn_timer_[size_t(k)];
-            if (timer < 0.0f) {
-              timer = min_s * 0.25f + (max_s - min_s * 0.25f) * next_u();
-            }
+            if (timer < 0.0f) timer = min_s * 0.25f + (max_s - min_s * 0.25f) * xorshift_unit(v.rng);
             timer -= dt_s;
             if (timer <= 0.0f) {
               float oct = tpl->pitch * kFevPitchOctaves;
               if (lv[k].has_pitch_env) oct += (lv[k].pitch_env - 0.5f) * kFevPitchEnvOctaves;
-              const float base_pitch = std::pow(2.0f, std::clamp(oct, -1.5f, 1.5f));
-              const float pitch = base_pitch * (0.97f + 0.06f * next_u());
-              const float pan_jitter = std::clamp(v.pan + (-0.18f + 0.36f * next_u()), -1.0f, 1.0f);
+              const float bp = std::pow(2.0f, std::clamp(oct, -1.5f, 1.5f));
+              const float pitch = bp * (0.97f + 0.06f * xorshift_unit(v.rng));
+              const float pan_jitter = std::clamp(v.pan + (-0.18f + 0.36f * xorshift_unit(v.rng)), -1.0f, 1.0f);
               spawn_oneshot_voice(pcm, id, v.id_hash, shot_gain, pan_jitter, pitch,
                                   std::max<uint32_t>(1u, tpl->max_spawned));
-              timer = min_s + (max_s - min_s) * next_u();
+              timer = min_s + (max_s - min_s) * xorshift_unit(v.rng);
             }
           }
         }
@@ -2444,12 +2443,32 @@ void AmbienceBedPlayer::render_3d_emitters(const RtAcousticsSample& sample, floa
   const EventTable* tbl = events_.load(std::memory_order_acquire);
   if (tbl) {
     constexpr size_t kVoices = std::tuple_size_v<decltype(emitter_voices_)>;
-    std::array<bool, kVoices> used{};
-    std::array<int, RtAcousticsSample::kMaxActiveEmitters> voice_of{};
-    voice_of.fill(-1);
-    for (size_t ei = 0; ei < voice_of.size(); ++ei) {
+    constexpr size_t kMaxEm = RtAcousticsSample::kMaxActiveEmitters;
+    std::array<size_t, kMaxEm> order{};
+    for (size_t i = 0; i < kMaxEm; ++i) order[i] = i;
+    std::sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+      const auto& ea = sample.active_emitters[a];
+      const auto& eb = sample.active_emitters[b];
+      return (ea.active != eb.active) ? ea.active : (ea.distance_m < eb.distance_m);
+    });
+    std::array<bool, kMaxEm> allowed{};
+    for (size_t oi = 0; oi < kMaxEm; ++oi) {
+      const size_t ei = order[oi];
       const auto& em = sample.active_emitters[ei];
       if (!em.active || em.id_hash == 0u) continue;
+      const EventTable::Ref* ref = tbl->find(em.event_hash);
+      const uint32_t mp = ref ? tbl->projects[ref->proj].events[ref->ev].max_playbacks : 0u;
+      uint32_t cnt = 0u;
+      for (size_t pj = 0; pj < oi; ++pj)
+        if (allowed[order[pj]] && sample.active_emitters[order[pj]].event_hash == em.event_hash) ++cnt;
+      allowed[ei] = (mp == 0u || cnt < mp);
+    }
+    std::array<bool, kVoices> used{};
+    std::array<int, kMaxEm> voice_of{};
+    voice_of.fill(-1);
+    for (size_t ei = 0; ei < kMaxEm; ++ei) {
+      const auto& em = sample.active_emitters[ei];
+      if (!allowed[ei]) continue;
       for (size_t vi = 0; vi < kVoices; ++vi) {
         if (!used[vi] && emitter_voices_[vi].id_hash == em.id_hash) {
           used[vi] = true;
@@ -2458,10 +2477,8 @@ void AmbienceBedPlayer::render_3d_emitters(const RtAcousticsSample& sample, floa
         }
       }
     }
-    for (size_t ei = 0; ei < voice_of.size(); ++ei) {
-      const auto& em = sample.active_emitters[ei];
-      if (!em.active || em.id_hash == 0u || voice_of[ei] >= 0) continue;
-      // A free voice: silent first, else the quietest one fading out.
+    for (size_t ei = 0; ei < kMaxEm; ++ei) {
+      if (!allowed[ei] || voice_of[ei] >= 0) continue;
       int best = -1;
       for (size_t vi = 0; vi < kVoices; ++vi) {
         if (used[vi]) continue;
@@ -2472,7 +2489,7 @@ void AmbienceBedPlayer::render_3d_emitters(const RtAcousticsSample& sample, floa
       used[size_t(best)] = true;
       voice_of[ei] = best;
     }
-    for (size_t ei = 0; ei < voice_of.size(); ++ei) {
+    for (size_t ei = 0; ei < kMaxEm; ++ei) {
       if (voice_of[ei] < 0) continue;
       auto& v = emitter_voices_[size_t(voice_of[ei])];
       v.last = sample.active_emitters[ei];
@@ -2500,32 +2517,20 @@ void AmbienceBedPlayer::render_3d_emitters(const RtAcousticsSample& sample, floa
       continue;
     }
     const PcmSample* pcm = nullptr;
-    float base_scale = 0.055f;
-    float lp_a = 0.08f;
-    float bp_a = 0.012f;
-    if (em.kind == AmbientEmitterKind::kCrowd) {
-      const BedPcm* b = beds_[size_t(AmbienceBedSlot::kCrowd)];
+    float base_scale = 0.055f, lp_a = 0.08f, bp_a = 0.012f;
+    if (em.kind == AmbientEmitterKind::kCrowd || em.kind == AmbientEmitterKind::kFestival) {
+      const bool fest = (em.kind == AmbientEmitterKind::kFestival);
+      const BedPcm* b = beds_[size_t(fest ? AmbienceBedSlot::kFestival : AmbienceBedSlot::kCrowd)];
+      if (fest && (!b || b->empty())) b = beds_[size_t(AmbienceBedSlot::kCrowd)];
       pcm = (b && !b->empty()) ? &b->left : nullptr;
-      base_scale = pcm ? 0.14f : 0.045f;
-      lp_a = 0.10f;
-      bp_a = 0.018f;
-    } else if (em.kind == AmbientEmitterKind::kFestival) {
-      const BedPcm* b = beds_[size_t(AmbienceBedSlot::kFestival)];
-      if (!b || b->empty()) b = beds_[size_t(AmbienceBedSlot::kCrowd)];
-      pcm = (b && !b->empty()) ? &b->left : nullptr;
-      base_scale = pcm ? 0.14f : 0.050f;
-      lp_a = 0.12f;
-      bp_a = 0.015f;
+      base_scale = pcm ? 0.14f : (fest ? 0.050f : 0.045f);
+      lp_a = fest ? 0.12f : 0.10f;
+      bp_a = fest ? 0.015f : 0.018f;
     } else if (em.kind == AmbientEmitterKind::kWater) {
-      base_scale = 0.075f;
-      lp_a = 0.16f;
-      bp_a = 0.025f;
+      base_scale = 0.075f, lp_a = 0.16f, bp_a = 0.025f;
     } else if (em.kind == AmbientEmitterKind::kTrees) {
-      base_scale = 0.040f;
-      lp_a = 0.07f;
-      bp_a = 0.010f;
+      base_scale = 0.040f, lp_a = 0.07f, bp_a = 0.010f;
     }
-
     if (pcm && !pcm->empty()) {
       const size_t n = pcm->frame_count();
       const double step = double(std::max(1, pcm->rate)) / double(rate_);
@@ -2534,12 +2539,10 @@ void AmbienceBedPlayer::render_3d_emitters(const RtAcousticsSample& sample, floa
       for (int i = 0; i < frames; ++i) {
         v.gain += (target_g - v.gain) * sm;
         v.pan += (target_pan - v.pan) * sm;
-        const float pan_l = std::sqrt(0.5f * (1.0f - v.pan));
-        const float pan_r = std::sqrt(0.5f * (1.0f + v.pan));
+        const float pan_l = std::sqrt(0.5f * (1.0f - v.pan)), pan_r = std::sqrt(0.5f * (1.0f + v.pan));
         const size_t k = size_t(ph) % n;
-        const float frac = float(ph - std::floor(ph));
         const float s0 = pcm->sample_at(k);
-        const float s = (s0 + (pcm->sample_at((k + 1) % n) - s0) * frac) * v.gain * base_scale;
+        const float s = (s0 + (pcm->sample_at((k + 1) % n) - s0) * float(ph - std::floor(ph))) * v.gain * base_scale;
         out_stereo[2 * i] += s * pan_l;
         out_stereo[2 * i + 1] += s * pan_r;
         ph += step;
@@ -2550,13 +2553,8 @@ void AmbienceBedPlayer::render_3d_emitters(const RtAcousticsSample& sample, floa
       for (int i = 0; i < frames; ++i) {
         v.gain += (target_g - v.gain) * sm;
         v.pan += (target_pan - v.pan) * sm;
-        const float pan_l = std::sqrt(0.5f * (1.0f - v.pan));
-        const float pan_r = std::sqrt(0.5f * (1.0f + v.pan));
-        v.rng ^= v.rng << 13;
-        v.rng ^= v.rng >> 17;
-        v.rng ^= v.rng << 5;
-        const float n = float(int32_t(v.rng)) * (1.0f / 2147483648.0f);
-        v.lp += (n - v.lp) * lp_a;
+        const float pan_l = std::sqrt(0.5f * (1.0f - v.pan)), pan_r = std::sqrt(0.5f * (1.0f + v.pan));
+        v.lp += (xorshift_signed(v.rng) - v.lp) * lp_a;
         v.bp += (v.lp - v.bp) * bp_a;
         const float s = (v.lp - v.bp) * v.gain * base_scale;
         out_stereo[2 * i] += s * pan_l;
@@ -2582,8 +2580,9 @@ void AmbienceBedPlayer::render(const RtAcousticsSample& sample, float speed_mph,
 }
 
 void AmbienceBedPlayer::render(const RtAcousticsSample& sample, const AmbienceParams& params, float* out_stereo,
-                               int frames) {
+                               int frames, float* out_dynamic_stereo) {
   if (!out_stereo || frames <= 0) return;
+  float* const dyn_out = out_dynamic_stereo ? out_dynamic_stereo : out_stereo;
   drain_loaded();
   params_ = params;
   const float speed_mph = std::isfinite(params.car_speed_mph) ? params.car_speed_mph : 0.0f;
@@ -2610,6 +2609,8 @@ void AmbienceBedPlayer::render(const RtAcousticsSample& sample, const AmbiencePa
     if (s == int(AmbienceBedSlot::kTrackWind)) {
       const BedPcm* wb = beds_[size_t(s)];
       g = scale_track_wind_bed_gain(ev, g, bed_phase_[size_t(s)], wb ? wb->rate() : rate_);
+    } else if (ev.is_3d() && ev.find_param("CarSpeed") < 0 && ev.find_param("Speed") < 0) {
+      g *= std::clamp((40.0f - speed_mph) / 5.0f, 0.0f, 1.0f);
     }
     *out = g;
     return true;
@@ -2717,9 +2718,9 @@ void AmbienceBedPlayer::render(const RtAcousticsSample& sample, const AmbiencePa
       const float crowd_target = fest_target > 1e-4f ? (0.28f * fest_target) : 0.0f;
       mix_bed(beds_[size_t(AmbienceBedSlot::kCrowd)], bed_phase_[size_t(AmbienceBedSlot::kCrowd)],
               bed_gain_[size_t(AmbienceBedSlot::kCrowd)], crowd_target);
-      render_3d_emitters(sample, out_stereo, frames);
+      render_3d_emitters(sample, dyn_out, frames);
       tick_zone_oneshots(AmbienceBedSlot::kDefault, rally_active_gain, crowd_target, dt_s);
-      render_oneshot_voices(out_stereo, frames);
+      render_oneshot_voices(dyn_out, frames);
       return;
     }
   } else {
@@ -2772,9 +2773,9 @@ void AmbienceBedPlayer::render(const RtAcousticsSample& sample, const AmbiencePa
 
   // Only synthesize procedural fallback for layers missing real disc PCM beds.
   if (have_reg_pcm && (have_crowd_pcm || tbl)) {
-    render_3d_emitters(sample, out_stereo, frames);
+    render_3d_emitters(sample, dyn_out, frames);
     tick_zone_oneshots(region, region_active_gain, crowd_active_gain, dt_s);
-    render_oneshot_voices(out_stereo, frames);
+    render_oneshot_voices(dyn_out, frames);
     return;
   }
 
@@ -2788,31 +2789,20 @@ void AmbienceBedPlayer::render(const RtAcousticsSample& sample, const AmbiencePa
   for (int i = 0; i < frames; ++i) {
     env_speed_ += (speed_target - env_speed_) * sm;
     env_festival_ += (fest_target - env_festival_) * sm;
-    rng_ ^= rng_ << 13;
-    rng_ ^= rng_ >> 17;
-    rng_ ^= rng_ << 5;
-    const float nl = float(int32_t(rng_)) * (1.0f / 2147483648.0f);
-    rng_ ^= rng_ << 13;
-    rng_ ^= rng_ >> 17;
-    rng_ ^= rng_ << 5;
-    const float nr = float(int32_t(rng_)) * (1.0f / 2147483648.0f);
-
-    lp_l_ += (nl - lp_l_) * lp_a;
-    lp_r_ += (nr - lp_r_) * lp_a;
+    lp_l_ += (xorshift_signed(rng_) - lp_l_) * lp_a;
+    lp_r_ += (xorshift_signed(rng_) - lp_r_) * lp_a;
     bp_l_ += (lp_l_ - bp_l_) * 0.008f;
     bp_r_ += (lp_r_ - bp_r_) * 0.008f;
-
     phase_ = std::fmod(phase_ + 0.18 / double(rate_), 1.0);
     const float swell = 0.85f + 0.15f * (1.0f - 4.0f * std::fabs(float(phase_) - 0.5f));
     const float nature_gain = have_reg_pcm ? 0.0f : (0.018f * env_speed_ * swell);
     const float crowd_gain = (have_crowd_pcm || tbl) ? 0.0f : (0.045f * env_festival_);
-
     out_stereo[2 * i] += (lp_l_ - bp_l_) * nature_gain + lp_l_ * crowd_gain;
     out_stereo[2 * i + 1] += (lp_r_ - bp_r_) * nature_gain + lp_r_ * crowd_gain;
   }
-  render_3d_emitters(sample, out_stereo, frames);
+  render_3d_emitters(sample, dyn_out, frames);
   tick_zone_oneshots(region, region_active_gain, crowd_active_gain, dt_s);
-  render_oneshot_voices(out_stereo, frames);
+  render_oneshot_voices(dyn_out, frames);
 }
 
 }  // namespace audio

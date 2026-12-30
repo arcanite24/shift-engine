@@ -390,11 +390,9 @@ void FmodSessionEngine::set_live_pa_emitter(bool active, const std::array<float,
       }
     }
     radio_player_ptr_->set_location_emitters(std::move(emitters));
-  } else if (desc_.game_id == "fh2") {
-    init_fh2_location_radio_emitters(*radio_player_ptr_);
-  } else if (desc_.game_id == "fh1") {
-    radio_player_ptr_->set_location_emitters(default_colorado_location_emitters(*radio_));
   } else {
+    // Guest-authoritative: when the live host reports no active 3D PA emitter,
+    // clear PA emitters instead of fabricating hardcoded festival/homespace zones.
     radio_player_ptr_->set_location_emitters({});
   }
 }

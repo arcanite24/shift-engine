@@ -9,12 +9,10 @@
 #include <string>
 #include <vector>
 
+#include "audio/audio_engine.h"
 #include "audio/event_configs.h"
 #include "audio/fh1_bank_catalog.h"
 #include "audio/multi_title_audio.h"
-#include "audio/radio.h"
-#include "audio/sfx_engine.h"
-#include "audio/world_acoustics.h"
 #include "forzatech_audio_pass_b_checks.h"
 #include "forzatech_audio_pass_e_checks.h"
 #include "shift/forzatech_audio_api.h"
@@ -270,10 +268,65 @@ inline void test_v9_fm3_world_scoped_ambience_and_stereo_bed(CheckFn check) {
         "NC: point emitter keeps pan1 == pan2");
 }
 
+inline void test_v9_fh2_ambience_parity_and_controls(CheckFn check) {
+  check(audio::classify_ambience_bed_slot_index("hz2_sfx_amb_fl_autoshow_tone") == -1 &&
+            audio::classify_ambience_bed_slot_index("hz2_sfx_amb_workshop") == -1 &&
+            audio::classify_ambience_bed_slot_index("hz2_sfx_amb_paintshop") == -1,
+        "NC: FH2 interior homespace tones never steal outdoor kDefault ambience slot");
+  check(audio::classify_ambience_bed_slot_index("hz2_sfx_amb_ocean_quad") == -1 &&
+            audio::classify_ambience_bed_slot_index("hz2_sfx_amb_rural_arid_tone") == 0 &&
+            audio::classify_ambience_bed_slot_index("hz2_sfx_amb_countryside") == 0,
+        "FH2 rural/countryside tone binds kDefault while generic hz2_sfx_amb_*_quad is rejected");
+  check(audio::classify_ambience_bed_slot_index("amb_quad_loop") == 0,
+        "FH1 non-hz2 quad ambience bed continues binding kDefault");
+
+  auto render_amb_rms = [](float view_amb_scale) {
+    audio::AudioEngine eng(48000);
+    float gains[22];
+    for (float& g : gains) g = 1.0f;
+    eng.set_auth_category_gains(gains, 22u);
+    eng.set_acoustics_sample(audio::AcousticsSample{});
+    eng.set_ambience_bed_sample(audio::AmbienceBedSlot::kDefault, make_test_tone(400.0, 24000, 48000, 0.30f));
+    audio::VehicleAudioState vs{};
+    vs.view_ambience_scale = view_amb_scale;
+    eng.set_vehicle_state(vs);
+    std::vector<float> buf(9600u * 2u, 0.0f);
+    for (int i = 0; i < 4; ++i) eng.render_offline(buf.data(), 9600);
+    double sum_sq = 0.0;
+    for (float x : buf) sum_sq += double(x) * double(x);
+    return std::sqrt(sum_sq / double(buf.size()));
+  };
+  const double rms_unity = render_amb_rms(1.0f);
+  const double rms_follow = render_amb_rms(0.60f);
+  const double rms_muted = render_amb_rms(0.0f);
+  const double ratio = rms_unity > 1e-6 ? (rms_follow / rms_unity) : 0.0;
+  check(rms_unity > 0.01 && ratio > 0.56 && ratio < 0.64,
+        "Bus::kAmbience honors _CMT AmbientVolume view_ambience_scale (0.60 Follow = -4.44 dB)");
+  check(rms_muted < 1e-4, "NC: view_ambience_scale=0.0 mutes Bus::kAmbience completely");
+
+  // 3D Track3D emitters split cleanly onto AmbientDynamic (out_dynamic_stereo), separate from AmbientStatic.
+  audio::AmbienceBedPlayer amb_split(48000);
+  amb_split.set_bed_sample(audio::AmbienceBedSlot::kDefault, make_test_tone(200.0, 24000, 48000, 0.25f));
+  audio::AcousticsSample ac3{};
+  ac3.active_emitters[0].active = true;
+  ac3.active_emitters[0].id_hash = 0x12345678u;
+  ac3.active_emitters[0].gain = 1.0f;
+  ac3.active_emitters[0].kind = audio::AmbientEmitterKind::kCrowd;
+  amb_split.set_bed_sample(audio::AmbienceBedSlot::kCrowd, make_test_tone(1500.0, 24000, 48000, 0.35f));
+  std::vector<float> st_buf(4800u * 2u, 0.0f), dyn_buf(4800u * 2u, 0.0f);
+  audio::AmbienceParams ap3{};
+  amb_split.render(audio::RtAcousticsSample::from_sample(ac3), ap3, st_buf.data(), 4800, dyn_buf.data());
+  const double st_hf = compute_band_rms(st_buf, 1200, 1800);
+  const double dyn_hf = compute_band_rms(dyn_buf, 1200, 1800);
+  check(dyn_hf > 0.005 && st_hf < dyn_hf * 0.1,
+        "AmbienceBedPlayer splits 3D Track3D emitters strictly into AmbientDynamic buffer (not AmbientStatic)");
+}
+
 inline void run_forzatech_audio_v9_checks(CheckFn check) {
   test_v9_radio_select_track(check);
   test_v9_fm3_surface_types_hf_and_collisions(check);
   test_v9_fm3_world_scoped_ambience_and_stereo_bed(check);
+  test_v9_fh2_ambience_parity_and_controls(check);
   forzatech_audio_pass_b_tests::run_forzatech_audio_pass_b_checks(check);
   forzatech_audio_pass_e_tests::run_forzatech_audio_pass_e_checks(check);
 }

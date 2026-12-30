@@ -417,9 +417,9 @@ class AmbienceBedPlayer {
   // Frees any replaced bed PCM buffers retired by the audio thread (control thread only).
   void reclaim_retired();
 
-  // With the disc's events: the region bed's gain, every emitter's sound and
-  // its rolloff come from the events' parameter curves at `params`.
-  void render(const RtAcousticsSample& sample, const AmbienceParams& params, float* out_stereo, int frames);
+  // Evaluates disc event curves at `params`; `out_dynamic_stereo` splits 3D emitters onto AmbientDynamic.
+  void render(const RtAcousticsSample& sample, const AmbienceParams& params, float* out_stereo, int frames,
+              float* out_dynamic_stereo = nullptr);
   void render(const AcousticsSample& sample, float speed_mph, float* out_stereo, int frames,
               float tod_hour = 12.0f);
   void render(const RtAcousticsSample& sample, float speed_mph, float* out_stereo, int frames,

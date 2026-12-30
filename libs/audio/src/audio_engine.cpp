@@ -1870,11 +1870,11 @@ void AudioEngine::render_block(float* out, int frames) {
       ap.car_speed_mph = ap.speed = std::isfinite(last_veh_state_.speed_mph) ? std::fabs(last_veh_state_.speed_mph) : 0.0f;
       ap.engine_rpm = std::isfinite(last_veh_state_.rpm) ? last_veh_state_.rpm : 0.0f;
       ap.radio_is_playing = (user_music_on || runtime_radio_on || (radio_ && radio_->on())) ? 1.0f : 0.0f;
-      ambience_bed_.render(last_acoustics_, ap, abuf.data(), frames);
+      ambience_bed_.render(last_acoustics_, ap, abuf.data(), frames, amb_dynamic_buf_.data());
+      has_amb_dynamic = true;
     }
     if (radio_player_) {
-      // AUD-11: Duck 3D Festival/Outpost PA loudspeakers by -12 dB (~0.25f) when in-car radio
-      // is actively playing, and mute world PA audio in Rally (ColoradoDirt) and inside hub/homespace rooms.
+      // AUD-11: Duck 3D PA by -12 dB during radio; mute in Rally or homespace rooms.
       const bool in_rally_world = rally_world_ || (have_acoustics_ && last_acoustics_.is_rally_world);
       const bool in_homespace_room =
           (eff_homespace > 0) || homespace_radio_active || (ui_music_mode_ == UiMusicMode::kHomespace);
@@ -2066,7 +2066,7 @@ void AudioEngine::render_block(float* out, int frames) {
       if (on_title && Bus(b) != Bus::kUi && Bus(b) != Bus::kMenuMusic && Bus(b) != Bus::kVo) {
         snap_g = 0.0f;
       } else if (Bus(b) == Bus::kAmbience) {
-        snap_g = matrix_.ambient_static_gain();
+        snap_g = matrix_.ambient_static_gain() * last_veh_state_.view_ambience_scale;
       } else {
         snap_g = matrix_.bus_gain(Bus(b));
       }
@@ -2106,8 +2106,8 @@ void AudioEngine::render_block(float* out, int frames) {
     }
     // Mix AmbientDynamic (roadside reflections + 3D PA radio) with its own snapshot gain (AUD-29).
     {
-      const float target_dyn = mixer_.bus_level(Bus::kAmbience) * (on_title ? 0.0f : matrix_.ambient_dynamic_gain()) *
-                               external_mix_scale(Bus::kAmbience, true);
+      const float dyn_g = on_title ? 0.0f : (matrix_.ambient_dynamic_gain() * last_veh_state_.view_ambience_scale);
+      const float target_dyn = mixer_.bus_level(Bus::kAmbience) * dyn_g * external_mix_scale(Bus::kAmbience, true);
       if (has_amb_dynamic) {
         for (int i = 0; i < frames; ++i) {
           matrix_amb_dyn_smooth_ += (target_dyn - matrix_amb_dyn_smooth_) * a;

@@ -157,13 +157,15 @@ std::vector<std::filesystem::path> collect_ambience_fev_paths(const std::filesys
 
 int classify_ambience_bed_slot_index(std::string_view lp) {
   auto has = [&](std::string_view s) { return lp.find(s) != std::string_view::npos; };
+  if (has("autoshow") || has("workshop") || has("paintshop")) return -1;
   if (has("w2d_wind")) return 6;
   if (has("crowd") || has("cheer") || has("w2d_prerace")) return 5;
   if (has("festival") || has("stage")) return 4;
   if (has("mountain") || has("forest") || has("alpine")) return 2;
   if (has("redrock") || has("canyon") || has("desert")) return 3;
   if (has("town") || has("urban") || has("city")) return 1;
-  if (has("default") || has("plain") || has("quad") || has("w2d_ambgen")) return 0;
+  if (has("default") || has("plain") || has("rural") || has("countryside") || has("w2d_ambgen")) return 0;
+  if (has("quad") && !has("hz2_sfx_amb_")) return 0;
   return -1;
 }
 

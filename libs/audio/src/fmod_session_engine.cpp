@@ -139,10 +139,10 @@ void FmodSessionEngine::load_world_acoustics(const fs::path& root, const fs::pat
       shift::core::audio_session_ledger().record_in_context(5u, desc_.world_key, "missing_reverb_xml");
     }
   }
-  if (!ac_root.empty() && engine_.load_ambience_beds(ac_root, cache_dir, {}, desc_.world_key) == 0 &&
-      ac_root != host_root && !host_root.empty()) {
-    (void)engine_.load_ambience_beds(host_root, cache_dir, {}, desc_.world_key);
-  }
+  int loaded_beds = 0;
+  if (!ac_root.empty()) loaded_beds = engine_.load_ambience_beds(ac_root, cache_dir, {}, desc_.world_key);
+  if (loaded_beds == 0 && ac_root != host_root && !host_root.empty())
+    loaded_beds = engine_.load_ambience_beds(host_root, cache_dir, {}, desc_.world_key);
   if (!acoustics_.emitters().empty()) {
     std::vector<uint32_t> hashes;
     hashes.reserve(acoustics_.emitters().size());
@@ -154,22 +154,23 @@ void FmodSessionEngine::load_world_acoustics(const fs::path& root, const fs::pat
     if (!hashes.empty()) (void)engine_.want_ambience_events(hashes);
   }
   for (auto& bed : quad_amb_beds_) bed.clear();
-  for (const auto& spec : desc_.quad_biomes) {
-    const size_t bi = static_cast<size_t>(spec.biome);
-    if (bi >= kBiomeCount || spec.fsb_vpath.empty()) continue;
-    const fs::path fsb = root / fs::path(spec.fsb_vpath);
-    if (!io_exists(fsb)) continue;
-    auto& bed = quad_amb_beds_[bi];
-    if (bed.empty()) {
-      if (blend_fsb_subsound_48k(fsb, cache_dir, spec.sub_a, spec.gain_a, bed, true)) {
-        if (spec.has_sub_b) (void)blend_fsb_subsound_48k(fsb, cache_dir, spec.sub_b, spec.gain_b, bed, false);
-      } else if (spec.sub_b != spec.sub_a) {
-        (void)blend_fsb_subsound_48k(fsb, cache_dir, spec.sub_b, spec.gain_b, bed, true);
+  if (loaded_beds == 0) {
+    for (const auto& spec : desc_.quad_biomes) {
+      const size_t bi = static_cast<size_t>(spec.biome);
+      if (bi >= kBiomeCount || spec.fsb_vpath.empty()) continue;
+      const fs::path fsb = root / fs::path(spec.fsb_vpath);
+      if (!io_exists(fsb)) continue;
+      auto& bed = quad_amb_beds_[bi];
+      if (bed.empty()) {
+        if (blend_fsb_subsound_48k(fsb, cache_dir, spec.sub_a, spec.gain_a, bed, true)) {
+          if (spec.has_sub_b) (void)blend_fsb_subsound_48k(fsb, cache_dir, spec.sub_b, spec.gain_b, bed, false);
+        } else if (spec.sub_b != spec.sub_a) {
+          (void)blend_fsb_subsound_48k(fsb, cache_dir, spec.sub_b, spec.gain_b, bed, true);
+        }
+      } else if (spec.gain_a < 0.99f) {
+        if (!blend_fsb_subsound_48k(fsb, cache_dir, spec.sub_a, spec.gain_a, bed, false, true) && spec.has_sub_b)
+          (void)blend_fsb_subsound_48k(fsb, cache_dir, spec.sub_b, spec.gain_b, bed, false, true);
       }
-    } else if (spec.gain_a < 0.99f) {
-      // Secondary overlay layer (e.g. festival crowd cheer layered onto festival quad bed).
-      if (!blend_fsb_subsound_48k(fsb, cache_dir, spec.sub_a, spec.gain_a, bed, false, true) && spec.has_sub_b)
-        (void)blend_fsb_subsound_48k(fsb, cache_dir, spec.sub_b, spec.gain_b, bed, false, true);
     }
   }
   quad_amb_cursor_ = 0u;
@@ -346,10 +347,12 @@ EnginePlayer::Update FmodSessionEngine::build_engine_update(const SessionVehicle
   u.throttle = thr;
   u.pos_torque = (f.engine_torque > 0.0 && f.full_torque > 0.0) ? (f.engine_torque / f.full_torque) : 0.0;
   u.neg_torque = (f.engine_torque < 0.0 && f.closed_torque < 0.0) ? (f.engine_torque / f.closed_torque) : 0.0;
-  const double idle_blend =
-      std::clamp((1.28 * idle - rpm) / (0.32 * idle), 0.0, 1.0) * (1.0 - std::clamp(thr, 0.0, 1.0));
-  u.throttle = std::max(u.throttle, 0.06 * idle_blend);
-  u.pos_torque = std::max(u.pos_torque, 0.10 * idle_blend);
+  if (!engine_ptr_ || !engine_ptr_->retail_focus_chain) {
+    const double idle_blend =
+        std::clamp((1.28 * idle - rpm) / (0.32 * idle), 0.0, 1.0) * (1.0 - std::clamp(thr, 0.0, 1.0));
+    u.throttle = std::max(u.throttle, 0.06 * idle_blend);
+    u.pos_torque = std::max(u.pos_torque, 0.10 * idle_blend);
+  }
   u.neg_torque *= std::clamp((rpm - 1.15 * idle) / (0.35 * idle), 0.0, 1.0);
   reconcile_shift_fuel_cut(u.throttle, u.pos_torque, u.neg_torque, f.shifting, float(f.throttle));
   u.view = session_camera_view(f.camera_view);
