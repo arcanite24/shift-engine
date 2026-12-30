@@ -425,13 +425,15 @@ void Showroom::record_sky_before(VkCommandBuffer cmd) {
       std::sqrt(u.cam_right[0] * u.cam_right[0] + u.cam_right[1] * u.cam_right[1] + u.cam_right[2] * u.cam_right[2]);
   const float ry_l = std::sqrt(u.cam_up[0] * u.cam_up[0] + u.cam_up[1] * u.cam_up[1] + u.cam_up[2] * u.cam_up[2]);
   detail::Xb1SsrFrameConfig scfg{};
-  scfg.active = (ng.weather >= modern::WeatherQuality::kDynamicPuddles) && !hub_room_active_ &&
-                (wrt.rt_reflection > 0.005f) && r_.post();
+  const bool water_ssr_on = (ng.water >= modern::WaterQuality::kEnhanced) && !hub_room_active_ && r_.post();
+  scfg.active =
+      (((ng.weather >= modern::WeatherQuality::kDynamicPuddles) && (wrt.rt_reflection > 0.005f)) || water_ssr_on) &&
+      !hub_room_active_ && r_.post();
   scfg.proj_inv_x = (rx_l > 0.05f) ? rx_l : 1.0f;
   scfg.proj_inv_y = (ry_l > 0.05f) ? ry_l : 0.5625f;
-  scfg.near_plane = 0.25f;
+  scfg.near_plane = std::max(r_.cam_near_, 0.10f);
   scfg.reverse_z = r_.reverse_z();
-  scfg.rt_refl_mag = scfg.active ? wrt.rt_reflection : 0.0f;
+  scfg.rt_refl_mag = scfg.active ? std::max(wrt.rt_reflection, water_ssr_on ? 0.85f : 0.0f) : 0.0f;
   detail::set_xb1_ssr_config(&r_, scfg);
   const VkSampler lin_smp = r_.post_sampler_ ? r_.post_sampler_ : sky_samp;
   const VkSampler dep_smp = r_.post_depth_sampler_ ? r_.post_depth_sampler_ : sky_samp;
@@ -447,14 +449,22 @@ void Showroom::record_sky_before(VkCommandBuffer cmd) {
                                          scfg};
   if (detail::record_xb1_ssr_prepass(&r_, cmd, ssrp)) {
     const VkImageView live_ssr = detail::query_xb1_ssr_view(&r_);
+    const VkImageView live_dep = detail::query_xb1_scene_depth_view(&r_);
+    const VkImageView fallback_dep = gpu_textures_.size() > 1 ? gpu_textures_[1].view : VK_NULL_HANDLE;
+    const VkImageView dep_v = live_dep ? live_dep : fallback_dep;
     if (live_ssr && slot < Renderer::kFramesInFlight) {
       VkDescriptorImageInfo si{sampler_, live_ssr, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-      VkWriteDescriptorSet sw[2]{};
+      VkDescriptorImageInfo di{dep_smp, dep_v, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+      VkWriteDescriptorSet sw[4]{};
       uint32_t swn = 0u;
       for (VkDescriptorSet ds : {frame_sets_dip_[slot], frame_sets_fullbeam_[slot]}) {
         if (!ds) continue;
         sw[swn++] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,    nullptr, ds,      15u,    0u, 1u,
                      VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &si,     nullptr, nullptr};
+        if (dep_v) {
+          sw[swn++] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,    nullptr, ds,      17u,    0u, 1u,
+                       VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &di,     nullptr, nullptr};
+        }
       }
       if (swn > 0u) vkUpdateDescriptorSets(r_.device_, swn, sw, 0u, nullptr);
     }

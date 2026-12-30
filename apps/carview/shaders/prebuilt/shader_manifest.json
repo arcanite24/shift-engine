@@ -62,7 +62,7 @@
     {
       "name": "world_vert.glsl",
       "kind": "header",
-      "lines": 673,
+      "lines": 692,
       "uses_bda": false,
       "notes": []
     }
@@ -4361,13 +4361,18 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 440472,
+      "spirv_bytes": 548468,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
         {
           "id": 0,
           "name": "kLinearOut",
+          "default": false
+        },
+        {
+          "id": 1,
+          "name": "kReverseZ",
           "default": false
         },
         {
@@ -4509,6 +4514,14 @@
           "readonly": true
         },
         {
+          "set": 0,
+          "binding": 17,
+          "type": "combined_image_sampler",
+          "count": 1,
+          "name": "set0_b17",
+          "dim": "2D"
+        },
+        {
           "set": 1,
           "binding": 0,
           "type": "combined_image_sampler",
@@ -4599,7 +4612,7 @@
       "stage": "vertex",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 38928,
+      "spirv_bytes": 47916,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -4786,13 +4799,18 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 447960,
+      "spirv_bytes": 556292,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
         {
           "id": 0,
           "name": "kLinearOut",
+          "default": false
+        },
+        {
+          "id": 1,
+          "name": "kReverseZ",
           "default": false
         },
         {
@@ -4934,6 +4952,14 @@
           "readonly": true
         },
         {
+          "set": 0,
+          "binding": 17,
+          "type": "combined_image_sampler",
+          "count": 1,
+          "name": "set0_b17",
+          "dim": "2D"
+        },
+        {
           "set": 1,
           "binding": 0,
           "type": "sampler",
@@ -4992,7 +5018,7 @@
       "stage": "vertex",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 41204,
+      "spirv_bytes": 50124,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -5104,7 +5130,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 266396,
+      "spirv_bytes": 289072,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -5366,7 +5392,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 261564,
+      "spirv_bytes": 284240,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -5603,7 +5629,7 @@
       "stage": "vertex",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 12276,
+      "spirv_bytes": 13452,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [],

@@ -56,6 +56,8 @@ struct Xb1SsrCaptureParams {
 
 // Queries current active SSR view for a Renderer owner (returns VK_NULL_HANDLE if not yet created).
 VkImageView query_xb1_ssr_view(const void* owner);
+// Queries previous-frame resolved scene depth (R32F in SHADER_READ_ONLY_OPTIMAL) for Next-Gen water absorption LUT.
+VkImageView query_xb1_scene_depth_view(const void* owner);
 
 // Stores per-Renderer SSR configuration for the current frame (called from Showroom::record_sky_before).
 void set_xb1_ssr_config(const Renderer* r, const Xb1SsrFrameConfig& cfg);

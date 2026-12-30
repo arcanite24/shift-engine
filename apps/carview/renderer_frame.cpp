@@ -186,11 +186,7 @@ void Renderer::record_scene(VkCommandBuffer cmd, VkImage final_image, VkImageVie
   VkRect2D particle_area{{0, 0}, {aw, ah}};
   bool two_pass = !rt_full_pt && bool(scene_.draw_particles) && depth_res_view != VK_NULL_HANDLE &&
                   (!scene_.has_particles || scene_.has_particles());
-  if (two_pass && scene_.particle_render_area) {
-    if (!scene_.particle_render_area(aw, ah, particle_area)) {
-      two_pass = false;
-    }
-  }
+  if (two_pass && scene_.particle_render_area && !scene_.particle_render_area(aw, ah, particle_area)) two_pass = false;
   const bool need_hiz = !rt_full_pt && bool(scene_.build_hiz) && depth_res_view != VK_NULL_HANDLE;
   const bool mb_needs_depth =
       options_.post.motion_blur && options_.post.motion_blur_strength > 0.005f &&
@@ -202,7 +198,8 @@ void Renderer::record_scene(VkCommandBuffer cmd, VkImage final_image, VkImageVie
        graphics_.volumetric_fog != modern::VolumetricFog::kOff ||
        graphics_.velocity_blur != modern::VelocityBlur::kOff ||
        graphics_.nextgen.atmosphere >= modern::AtmosphereQuality::kFull ||
-       graphics_.nextgen.weather >= modern::WeatherQuality::kDynamicPuddles || active_upscaler().temporal ||
+       graphics_.nextgen.weather >= modern::WeatherQuality::kDynamicPuddles ||
+       graphics_.nextgen.water >= modern::WaterQuality::kEnhanced || active_upscaler().temporal ||
        active_frame_gen() == modern::FrameGen::kMetalFx || inspector_active_ || options_.post.backdrop_blur ||
        mb_needs_depth || (options_.post.dof && options_.post.dof_max_blur > 0.005f) ||
        (options_.post.god_rays && options_.post.sun_visibility > 0.01f && options_.post.god_ray_strength > 0.005f) ||

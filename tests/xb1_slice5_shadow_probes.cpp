@@ -190,32 +190,25 @@ struct Slice5GpuHarness {
   }
 
   bool init_layouts_and_sets(ui4_test::HeadlessVk& vk) {
-    const VkDescriptorSetLayoutBinding b0[17] = {
-        {0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
-        {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
-        {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
-        {3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
-        {4, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
-        {5, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
-        {6, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
-        {7, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
-        {8, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
-        {9, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
-        {10, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
-        {11, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
-        {12, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
-        {13, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 4, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
-        {14, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
-        {15, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
-        {16, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
-    };
+    VkDescriptorSetLayoutBinding b0[18]{};
+    for (uint32_t i = 0u; i < 18u; ++i)
+      b0[i] = {i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1u, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+    b0[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+    b0[0].stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
+    b0[4].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+    b0[6].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    b0[6].stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
+    b0[12].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    b0[12].stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
+    b0[13].descriptorCount = 4u;
+    b0[16].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     VkDescriptorSetLayoutBinding bw[8]{}, bc[5]{};
     for (uint32_t i = 0u; i < 8u; ++i)
       bw[i] = {i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1u, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
     for (uint32_t i = 0u; i < 5u; ++i)
       bc[i] = {i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1u, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
     VkDescriptorSetLayoutCreateInfo dci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    dci.bindingCount = 17u, dci.pBindings = b0;
+    dci.bindingCount = 18u, dci.pBindings = b0;
     if (vkCreateDescriptorSetLayout(vk.dev, &dci, nullptr, &s0_lay) != VK_SUCCESS) return false;
     dci.bindingCount = 8u, dci.pBindings = bw;
     if (vkCreateDescriptorSetLayout(vk.dev, &dci, nullptr, &wmat_lay) != VK_SUCCESS) return false;
@@ -262,8 +255,8 @@ struct Slice5GpuHarness {
     VkDescriptorImageInfo ii_hl{cmp_smp, hl_v, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
     VkDescriptorImageInfo ii_t{lin_smp, tex_v, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     auto write_s0 = [&](VkDescriptorSet ds, const VkDescriptorBufferInfo* ubo_bi) {
-      VkWriteDescriptorSet w[17]{};
-      for (uint32_t i = 0u; i < 17u; ++i)
+      VkWriteDescriptorSet w[18]{};
+      for (uint32_t i = 0u; i < 18u; ++i)
         w[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,    nullptr, ds,      i,      0u, 1u,
                 VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &ii_t,   nullptr, nullptr};
       w[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, w[0].pImageInfo = nullptr, w[0].pBufferInfo = ubo_bi;
@@ -273,7 +266,7 @@ struct Slice5GpuHarness {
       w[12].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, w[12].pImageInfo = nullptr, w[12].pBufferInfo = &bi_wm;
       w[13].descriptorCount = 4u, w[13].pImageInfo = ii_c4, w[14].pImageInfo = &ii_hl;
       w[16].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, w[16].pImageInfo = nullptr, w[16].pBufferInfo = &bi_fp;
-      vkUpdateDescriptorSets(vk.dev, 17u, w, 0u, nullptr);
+      vkUpdateDescriptorSets(vk.dev, 18u, w, 0u, nullptr);
     };
     write_s0(s0_set, &bi_u);
     write_s0(s0_hl_set, &bi_tu);

@@ -29,7 +29,10 @@ vec4 eval_world_tree_billboard(vec4 early_cutout_t, float early_a2c_alpha) {
                               : mix(bb_gnd_col, bb_sky_col, 0.5 + 0.5 * dot(bb_n, bb_up));
     mediump vec3 bb_col = bb_albedo * (bb_sun_col * (bb_ndl * bb_slope_sh) + bb_amb) * draw.up.w;
     if (kWorldNextGen && frame.nextgen_flags.z >= 0.5) {
-      bb_col += xb1_foliage_backlit_sss(bb_albedo, bb_n, bb_sun, bb_sun_col, bb_slope_sh, frame.nextgen_ibl_params.y) *
+      float bb_sh_scale = frame.sun_color.w >= 0.0 ? clamp(frame.sun_color.w, 0.0, 1.0) : clamp(frame.shadow.z, 0.0, 1.0);
+      float bb_sh = (bb_sh_scale > 0.001) ? mix(1.0, sun_shadow(v_position, bb_up, false, true), bb_sh_scale) : 1.0;
+      bb_col += xb1_foliage_backlit_sss(bb_albedo, bb_n, bb_sun, bb_sun_col, bb_slope_sh * bb_sh,
+                                        frame.nextgen_ibl_params.y) *
                 draw.up.w;
     }
     bb_col = apply_haze_dir(bb_col, bb_eye_dist, -bb_view, bb_up, bb_sun);
@@ -59,10 +62,14 @@ vec4 eval_world_proc_vegetation(uint flags, bool have_early_cutout, vec4 early_c
     float pv_sh_scale = frame.sun_color.w >= 0.0 ? clamp(frame.sun_color.w, 0.0, 1.0) : clamp(frame.shadow.z, 0.0, 1.0);
     float pv_night = (!kEnvProbe && !kWorldDayOnly) ? headlights.count_night.y : 0.0;
     vec3 pv_lit = pv_vert;
+    float pv_shadow_vis = 1.0;
+    bool pv_sampled_sh = false;
     if (pv_night <= 0.35 && pv_sh_scale > 0.001 && pv_eye_dist < ((kMobileFast && !kThreeCascades) ? 90.0 : 220.0) &&
         dot(pv_n, pv_sun) > 0.0) {
       float pv_sv = sun_shadow(v_position, pv_n, false, true);
-      pv_lit = mix(pv_amb, pv_vert, mix(1.0, pv_sv, pv_sh_scale));
+      pv_shadow_vis = mix(1.0, pv_sv, pv_sh_scale);
+      pv_sampled_sh = true;
+      pv_lit = mix(pv_amb, pv_vert, pv_shadow_vis);
     }
     if (!kEnvProbe && !kWorldDayOnly && pv_night > 0.02 && pv_eye_dist < 75.0) {
       int phl_count = min(int(headlights.count_night.x + 0.5), 4);
@@ -94,8 +101,13 @@ vec4 eval_world_proc_vegetation(uint flags, bool have_early_cutout, vec4 early_c
     }
     vec3 pv_col = (pv_t.rgb * max(v_colour.rgb, vec3(0.15))) * pv_lit * draw.up.w;
     if (kWorldNextGen && frame.nextgen_flags.z >= 0.5) {
-      pv_col += xb1_foliage_backlit_sss(pv_t.rgb * max(v_colour.rgb, vec3(0.15)), pv_n, pv_sun, pv_sun_col, 1.0,
-                                        frame.nextgen_ibl_params.y) * draw.up.w;
+      float pv_sss_vis = pv_shadow_vis;
+      if (!pv_sampled_sh && pv_sh_scale > 0.001) {
+        pv_sss_vis = (pv_night <= 0.35) ? mix(1.0, sun_shadow(v_position, pv_up, false, true), pv_sh_scale) : 0.0;
+      }
+      pv_col += xb1_foliage_backlit_sss(pv_t.rgb * max(v_colour.rgb, vec3(0.15)), pv_n, pv_sun, pv_sun_col, pv_sss_vis,
+                                        frame.nextgen_ibl_params.y) *
+                draw.up.w;
     }
     pv_col = apply_haze_dir(pv_col, pv_eye_dist, -pv_view, pv_up, pv_sun);
     return vec4(out_rgb(pv_col), pv_alpha);
@@ -162,7 +174,12 @@ vec4 eval_world_mobile_coverage(uint blend, uint flags, bool have_early_cutout, 
     }
     mediump vec3 cov_col = cov_t.rgb * cov_lit * draw.up.w;
     if (kWorldNextGen && frame.nextgen_flags.z >= 0.5 && !cov_is_fm3) {
-      cov_col += xb1_foliage_backlit_sss(cov_t.rgb, cov_n, cov_sun, cov_sun_col, cov_shade, frame.nextgen_ibl_params.y) *
+      float cov_sss_vis = cov_shade;
+      if (cov_sh_scale > 0.001 && cov_ndl <= 0.0 && (kThreeCascades || cov_eye_dist < 90.0)) {
+        cov_sss_vis = mix(1.0, sun_shadow(v_position, cov_up, false, true), cov_sh_scale);
+      }
+      cov_col += xb1_foliage_backlit_sss(cov_t.rgb, cov_n, cov_sun, cov_sun_col, cov_sss_vis,
+                                         frame.nextgen_ibl_params.y) *
                  cov_ao * draw.up.w;
     }
     if (!kEnvProbe && !kWorldDayOnly && cov_eye_dist < 42.0) {

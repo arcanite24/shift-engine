@@ -79,26 +79,6 @@ struct WeatherStateMachine {
   carview::NextGenWeatherRuntime runtime(const NextGenGraphicsSettings& ng) const;
 };
 
-struct RoadWetnessEval {
-  float m_damp = 0.0f;
-  float m_wet = 0.0f;
-  float m_puddle = 0.0f;
-  float albedo_scale = 1.0f;
-  float f0 = 0.04559f;
-  float gloss = 0.10f;
-  float surf_gloss_ssr = 0.0f;
-};
-
-// Pure C++ reference mirroring world_wetness_xb1.glsl (exact verified FH2 XB1 diff1norm1_road equations).
-RoadWetnessEval eval_xb1_road_wetness(float base_noise_01, float height_01, float geom_ny, float base_surf_gloss,
-                                      float dampness, float wetness, float puddles, bool enable_puddles);
-
-// Exact FH2 XB1 basewaterbeading slope mask: clamp(sat(ny + 0.934) * 2.45098, 0, 1).
-float eval_xb1_car_beading_slope(float geom_ny);
-
-// Windscreen wiper sweep mask (SweepDuration=1.2s, SweepDelay=0.5s, DryingBandSize=0.30).
-float eval_xb1_wiper_clear_mask(float u, float v, float time_sec, float rain_intensity);
-
 // Per-owner runtime stepper (keyed by Showroom/Renderer pointer) so Showroom::write_frame_ubo
 // advances dynamic weather with zero extra fields in showroom.h.
 carview::NextGenWeatherRuntime step_nextgen_weather_for(const void* owner_key, float time_sec,

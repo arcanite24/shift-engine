@@ -364,61 +364,6 @@ carview::NextGenWeatherRuntime WeatherStateMachine::runtime(const NextGenGraphic
   return r;
 }
 
-RoadWetnessEval eval_xb1_road_wetness(float base_noise_01, float height_01, float geom_ny, float base_surf_gloss,
-                                      float dampness, float wetness, float puddles, bool enable_puddles) {
-  RoadWetnessEval out{};
-  out.surf_gloss_ssr = base_surf_gloss;
-  const float d_in = std::clamp(dampness, 0.0f, 1.0f);
-  const float w_in = std::clamp(wetness, 0.0f, 1.0f);
-  const float p_in = enable_puddles ? std::clamp(puddles, 0.0f, 1.0f) : 0.0f;
-  if (d_in <= 0.0005f && w_in <= 0.0005f && p_in <= 0.0005f) {
-    return out;
-  }
-  // Exact verified diff1norm1_road equations:
-  //   noise = mix(1.0, n_tex, 0.40)
-  //   m_damp = sat(noise * h) * dampness
-  //   m_wet = sat(noise * h - 0.10) * wetness
-  //   m_puddle = sat(noise * h - 0.20) * puddles * sat(N_geom.y)
-  const float noise = 1.0f + (std::clamp(base_noise_01, 0.0f, 1.0f) - 1.0f) * 0.40f;
-  const float nh = noise * std::clamp(height_01, 0.0f, 1.0f);
-  out.m_damp = std::clamp(nh, 0.0f, 1.0f) * d_in;
-  out.m_wet = std::clamp((nh - 0.10f) / 0.90f, 0.0f, 1.0f) * w_in;
-  out.m_puddle = std::clamp((nh - 0.20f) / 0.80f, 0.0f, 1.0f) * p_in * std::clamp(geom_ny, 0.0f, 1.0f);
-  // Porosity darkening: 80% max darkening on fully saturated damp asphalt.
-  out.albedo_scale = 1.0f - 0.80f * out.m_damp;
-  // Optical F0 & gloss transition: dry -> wet film (0.017909 / 0.40) -> puddle IOR 1.333 (0.020373 / 1.00).
-  const float f0_wet = 0.045594f + (0.017909f - 0.045594f) * out.m_wet;
-  out.f0 = f0_wet + (0.020373f - f0_wet) * out.m_puddle;
-  const float g_wet = out.gloss + (0.40f - out.gloss) * out.m_wet;
-  out.gloss = g_wet + (1.00f - g_wet) * out.m_puddle;
-  // Drive Hi-Z SSR / RT reflection gloss channel up to 0.95 on standing puddles.
-  const float p_ssr = std::clamp((out.m_puddle - 0.15f) / 0.55f, 0.0f, 1.0f);
-  const float w_ssr = std::max(base_surf_gloss, 0.28f * out.m_wet);
-  out.surf_gloss_ssr = w_ssr + (0.95f - w_ssr) * p_ssr;
-  return out;
-}
-
-float eval_xb1_car_beading_slope(float geom_ny) {
-  return std::clamp(std::clamp(geom_ny + 0.934f, 0.0f, 1.0f) * 2.45098f, 0.0f, 1.0f);
-}
-
-float eval_xb1_wiper_clear_mask(float u, float v, float time_sec, float rain_intensity) {
-  if (rain_intensity <= 0.05f) return 0.0f;
-  // Verified car_windsheild timing: SweepDuration=1.2s, SweepDelay=0.5s, DryingBandSize=0.30.
-  const float cycle = 1.7f;
-  const float t = std::fmod(std::max(time_sec, 0.0f), cycle);
-  if (t > 1.2f) return 0.0f;
-  const float p = t / 1.2f;
-  const float angle = (p < 0.5f) ? (p * 2.0f) : (2.0f - p * 2.0f);
-  const float px = u - 0.5f;
-  const float py = 1.0f - v;
-  const float r = std::sqrt(px * px + py * py);
-  if (r < 0.08f || r > 0.78f) return 0.0f;
-  const float norm_ang = std::clamp(std::atan2(px, std::max(py, 0.001f)) / 1.15f + 0.5f, 0.0f, 1.0f);
-  const float dist = std::fabs(norm_ang - angle);
-  return std::clamp(1.0f - dist / 0.30f, 0.0f, 1.0f);
-}
-
 carview::NextGenWeatherRuntime step_nextgen_weather_for(const void* owner_key, float time_sec,
                                                         const NextGenGraphicsSettings& ng, float sun_elevation,
                                                         bool indoor_showroom, float tunnel_blend) {
@@ -461,12 +406,14 @@ carview::NextGenWeatherRuntime query_nextgen_weather_for(const void* owner_key) 
   return (it != g_weather_map.end()) ? it->second.last_rt : carview::NextGenWeatherRuntime{};
 }
 
+// ST1-TEST-HOOK: once-per-frame tick counter telemetry verified by xb1_shader_probe_tests.
 uint64_t query_nextgen_weather_step_count(const void* owner_key) {
   std::lock_guard<std::mutex> lk(g_weather_mutex);
   auto it = g_weather_map.find(owner_key);
   return (it != g_weather_map.end()) ? it->second.step_count : 0u;
 }
 
+// ST1-TEST-HOOK: owner-map leak-check telemetry verified by xb1_shader_probe_tests.
 size_t nextgen_weather_owner_count() {
   std::lock_guard<std::mutex> lk(g_weather_mutex);
   return g_weather_map.size();

@@ -450,7 +450,7 @@ bool Showroom::upload_environment(std::string& error) {
 }
 
 bool Showroom::create_pipelines(std::string& error) {
-  const VkDescriptorSetLayoutBinding frame_bindings[17] = {
+  const VkDescriptorSetLayoutBinding frame_bindings[18] = {
       {0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
       {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
       {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
@@ -467,21 +467,19 @@ bool Showroom::create_pipelines(std::string& error) {
       {13, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 4, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
       {14, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
       {15, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
-      {16, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}};
+      {16, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+      {17, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}};
   VkDescriptorSetLayoutCreateInfo set{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
   if (!frame_layout_) {
-    set.bindingCount = 17, set.pBindings = frame_bindings;
+    set.bindingCount = 18, set.pBindings = frame_bindings;
     VK_TRY(vkCreateDescriptorSetLayout(r_.device_, &set, nullptr, &frame_layout_), "frame set layout");
   }
   VkDescriptorSetLayoutBinding material_bindings[5];
   for (uint32_t i = 0; i < 5; ++i)
-    material_bindings[i] = {i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT,
-                            nullptr};
+    material_bindings[i] = {i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
   if (!material_layout_) {
-    set.bindingCount = 5;
-    set.pBindings = material_bindings;
-    VK_TRY(vkCreateDescriptorSetLayout(r_.device_, &set, nullptr, &material_layout_),
-           "material set layout");
+    set.bindingCount = 5, set.pBindings = material_bindings;
+    VK_TRY(vkCreateDescriptorSetLayout(r_.device_, &set, nullptr, &material_layout_), "material set layout");
   }
   VkDescriptorSetLayoutBinding world_material_bindings[8];
   for (uint32_t i = 0; i < 8; ++i)
@@ -605,8 +603,9 @@ bool Showroom::create_pipelines(std::string& error) {
   const VkSpecializationMapEntry car_vert_spec_entries[1] = {
       {10, offsetof(SpecData, car_pass_mode), sizeof(int32_t)},
   };
-  const VkSpecializationMapEntry world_spec_entries[11] = {
+  const VkSpecializationMapEntry world_spec_entries[12] = {
       {0, offsetof(SpecData, linear_out), sizeof(VkBool32)},
+      {1, offsetof(SpecData, reverse_z), sizeof(VkBool32)},
       {2, offsetof(SpecData, mobile_fast), sizeof(VkBool32)},
       {3, offsetof(SpecData, enable_pcss), sizeof(VkBool32)},
       {4, offsetof(SpecData, enable_hex), sizeof(VkBool32)},
@@ -1010,9 +1009,10 @@ bool Showroom::create_pipelines(std::string& error) {
                 false, world_pipeline_layout_, VK_CULL_MODE_NONE, false, true, false, 8);
     queue_build(world_frag, r_.scene_format(), r_.samples_, true, false, 1, world_alpha_day_, world_vert, &world_input,
                 false, world_pipeline_layout_, VK_CULL_MODE_NONE, false, true, false, 9);
-    // Lake water writes surface depth with back-face culling ON per WATER_SHADERS.md.
-    queue_build(world_frag, r_.scene_format(), r_.samples_, true, true, 4, world_water_, world_vert, &world_input,
-                false, world_pipeline_layout_, cull_back, false, true, false, 3);
+    // Retail lake water writes surface depth; Next-Gen water preserves pre-water seabed depth for xb1_scene_depth.
+    queue_build(world_frag, r_.scene_format(), r_.samples_, true, gs.nextgen.water < modern::WaterQuality::kEnhanced, 4,
+                world_water_, world_vert, &world_input, false, world_pipeline_layout_, cull_back, false, true, false,
+                3);
     if (!guest_) {
       const VkFormat env_fmt = low_memory_mode_ ? r_.bloom_format() : VK_FORMAT_R16G16B16A16_SFLOAT;
       queue_build(world_opaque_frag, env_fmt, VK_SAMPLE_COUNT_1_BIT, true, true, 0,

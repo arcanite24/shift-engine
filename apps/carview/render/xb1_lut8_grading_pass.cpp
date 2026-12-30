@@ -337,6 +337,7 @@ float query_xb1_weather_blend(const Renderer* owner) {
   return std::clamp(modern::query_nextgen_weather_for(key).dry_wet_blend, 0.0f, 1.0f);
 }
 
+// ST1-TEST-HOOK: external 8-LUT .swatchbin bank injection API verified by xb1_slice1_post_probes.
 void set_xb1_lut8_bank(const Renderer* owner, const std::array<std::vector<uint8_t>, 8>& bank) {
   if (!owner) return;
   for (const auto& lut : bank) {

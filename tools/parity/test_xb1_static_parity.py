@@ -335,6 +335,168 @@ class StaticParityNegativeControlsTests(unittest.TestCase):
             self.assertIn("dead_fake_mirror_eval", dead_syms)
             self.assertTrue(dead_syms["dead_fake_mirror_eval"]["tested_only_theater"])
 
+    def test_nc_s1_st1_test_hook_accepts_telemetry_and_rejects_eval_mirror(self):
+        """NC-S1+: `// ST1-TEST-HOOK:` exempts non-math telemetry hooks ONLY and MUST reject `eval_*` mirrors."""
+        with tempfile.TemporaryDirectory(prefix="xb1_ncs1_hook_") as tmp:
+            root = Path(tmp)
+            self._create_clean_mini_repo(root)
+            weather_cpp = root / "apps" / "carview" / "render" / "weather_state.cpp"
+            weather_cpp.write_text(
+                "// ST1-TEST-HOOK: lifecycle telemetry getter\n"
+                "size_t query_weather_owner_count() { return 0u; }\n",
+                encoding="utf-8",
+            )
+            (root / "tests" / "telemetry_test.cpp").write_text(
+                "void t() { (void)query_weather_owner_count(); }\n", encoding="utf-8"
+            )
+            ok_rep = xb1_static_parity.audit_st1_reachability_and_ubo(root)
+            self.assertTrue(ok_rep["passed"], ok_rep)
+            self.assertEqual(ok_rep["dead_function_count"], 0)
+            self.assertEqual([h["short_name"] for h in ok_rep["annotated_test_hooks"]], ["query_weather_owner_count"])
+
+            # Negative control: tagging an `eval_*` shader mirror with `// ST1-TEST-HOOK:` MUST STILL FAIL ST-1!
+            weather_cpp.write_text(
+                weather_cpp.read_text(encoding="utf-8")
+                + "\n// ST1-TEST-HOOK: attempted bypass on shader mirror\n"
+                + "float eval_xb1_fake_wetness(float x) { return x; }\n",
+                encoding="utf-8",
+            )
+            bad_rep = xb1_static_parity.audit_st1_reachability_and_ubo(root)
+            self.assertFalse(bad_rep["passed"])
+            dead_syms = {d["short_name"]: d for d in bad_rep["dead_functions"]}
+            self.assertIn("eval_xb1_fake_wetness", dead_syms)
+            self.assertTrue(dead_syms["eval_xb1_fake_wetness"].get("rejected_test_hook_tag"))
+
+    def test_st3_dynamicpost_presets_bloom_and_clouds_xml_with_negative_controls(self):
+        """ST-3 XML: Validate dynamicpost/Presets.xml, AnthemTrackSettings.xml bloom, and Sky.zip/CloudDefinitions.xml + NCs."""
+        with tempfile.TemporaryDirectory(prefix="xb1_st3_xml_") as tmp:
+            root = Path(tmp) / "repo"
+            mount = Path(tmp) / "mount"
+            rdir = root / "apps" / "carview" / "render"
+            rdir.mkdir(parents=True)
+            (mount / "media" / "dynamicpost").mkdir(parents=True)
+            (mount / "media" / "tracks").mkdir(parents=True)
+
+            (mount / "media" / "dynamicpost" / "Presets.xml").write_text(
+                "<DynamicPost>\n"
+                '  <Tonemap Name="defaultDryDayTonemap">\n'
+                "    <Main>\n"
+                '      <Exposure Key_ExtraDark="0" Key_Dark="18" Key_Light="85" Key_ExtraLight="160" '
+                'Exp_ExtraDark="3.0" Exp_Dark="1.9" Exp_Light="1.0" Exp_ExtraLight="0.6"/>\n'
+                '      <Filmic white="10.999998" shoulderStrength="0.300999" linearStrength="0.1" '
+                'linearAngle="0.2" toeStrength="0.2" toeNumerator="0.001" toeDenominator="0.300001" exposure="0.0"/>\n'
+                "    </Main>\n"
+                "    <Cockpit>\n"
+                '      <Exposure Key_ExtraDark="0" Key_Dark="7" Key_Light="35" Key_ExtraLight="101" '
+                'Exp_ExtraDark="3.17" Exp_Dark="1.9" Exp_Light="1.0" Exp_ExtraLight="0.6"/>\n'
+                '      <Filmic white="5.5" shoulderStrength="0.2" linearStrength="0.15" '
+                'linearAngle="0.2" toeStrength="0.2" toeNumerator="0.01" toeDenominator="0.26" exposure="0.0"/>\n'
+                "    </Cockpit>\n"
+                "  </Tonemap>\n"
+                '  <Tonemap Name="defaultDryNightTonemap">\n'
+                '    <Cockpit><Filmic toeDenominator="0.18"/></Cockpit>\n'
+                "  </Tonemap>\n"
+                "</DynamicPost>\n",
+                encoding="utf-8",
+            )
+            (mount / "media" / "tracks" / "AnthemTrackSettings.xml").write_text(
+                "<TrackSettings>\n"
+                '  <bloomPersist value="0.0"/>\n'
+                '  <bloomCutoff value="0.9"/>\n'
+                '  <bloomScale value="0.6"/>\n'
+                '  <bloomPersist value="4.0"/>\n'
+                '  <bloomWeights x="1.7" y="0.7" z="4.0" w="1.0"/>\n'
+                "</TrackSettings>\n",
+                encoding="utf-8",
+            )
+            with zipfile.ZipFile(mount / "media" / "Sky.zip", "w") as zf:
+                zf.writestr(
+                    "CloudDefinitions.xml",
+                    "<CloudDefinitions>\n"
+                    '  <CloudLayer name="Cirrus" todParams="CirrusTOD" speed="0.2" renderOrder="0"/>\n'
+                    '  <CloudLayer name="Summer" todParams="SummerTOD" speed="0.3" renderOrder="1"/>\n'
+                    '  <CloudLayer name="Threatening" todParams="ThreateningTOD" speed="1" renderOrder="2"/>\n'
+                    '  <CloudLayer name="Stormy" todParams="StormyTOD" speed="0.7" renderOrder="3"/>\n'
+                    "</CloudDefinitions>\n",
+                )
+
+            lut_cpp = rdir / "xb1_lut8_grading_pass.cpp"
+            lut_cpp.write_text(
+                "Xb1ExposureProfile xb1_exposure_profile(bool is_cockpit, bool is_night) {\n"
+                "  Xb1ExposureProfile p{};\n"
+                "  if (is_cockpit) {\n"
+                "    p.hable[0] = 0.20f; p.hable[1] = 0.15f; p.hable[2] = 0.20f;\n"
+                "    p.hable[3] = 0.20f; p.hable[4] = 0.01f; p.hable[5] = is_night ? 0.18f : 0.26f;\n"
+                "    p.white = 5.5f; p.exposure = 0.0f;\n"
+                "    p.exp_keys[0] = 0.0f; p.exp_keys[1] = 7.0f; p.exp_keys[2] = 35.0f; p.exp_keys[3] = 101.0f;\n"
+                "    p.exp_ev[0] = 3.17f; p.exp_ev[1] = 1.9f; p.exp_ev[2] = 1.0f; p.exp_ev[3] = 0.6f;\n"
+                "  } else {\n"
+                "    p.hable[0] = 0.301f; p.hable[1] = 0.10f; p.hable[2] = 0.20f;\n"
+                "    p.hable[3] = 0.20f; p.hable[4] = 0.001f; p.hable[5] = 0.30f;\n"
+                "    p.white = 11.0f; p.exposure = 0.0f;\n"
+                "    p.exp_keys[0] = 0.0f; p.exp_keys[1] = 18.0f; p.exp_keys[2] = 85.0f; p.exp_keys[3] = 160.0f;\n"
+                "    p.exp_ev[0] = 3.0f; p.exp_ev[1] = 1.9f; p.exp_ev[2] = 1.0f; p.exp_ev[3] = 0.6f;\n"
+                "  }\n"
+                "  return p;\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            bloom_h = rdir / "xb1_bloom_pass.h"
+            bloom_h.write_text(
+                "struct Xb1BloomParams {\n"
+                "  float small_cutoff = 0.9f;\n"
+                "  float small_cap = 1.0f;\n"
+                "  float small_scale = 0.6f;\n"
+                "  float large_cutoff = 4.0f;\n"
+                "  float large_cap = 4.0f;\n"
+                "  float large_spread = 0.7f;\n"
+                "  float large_scale = 1.7f;\n"
+                "};\n",
+                encoding="utf-8",
+            )
+            sky_cpp = rdir / "xb1_sky_pass.cpp"
+            sky_cpp.write_text(
+                "void pack() {\n"
+                "  u.cloud_speeds[0] = std::fmod(p.real_time_sec * 0.2f * 0.002f, 1.0f);\n"
+                "  u.cloud_speeds[1] = std::fmod(p.real_time_sec * 0.3f * 0.002f, 1.0f);\n"
+                "  u.cloud_speeds[2] = std::fmod(p.real_time_sec * 1.0f * 0.002f, 1.0f);\n"
+                "  u.cloud_speeds[3] = std::fmod(p.real_time_sec * 0.7f * 0.002f, 1.0f);\n"
+                "}\n",
+                encoding="utf-8",
+            )
+
+            dp_ok = xb1_static_parity.audit_st3_dynamicpost_and_bloom_xml(mount, repo_root=root)
+            self.assertTrue(dp_ok["passed"], dp_ok)
+            cd_ok = xb1_static_parity.audit_st3_cloud_definitions_xml(mount, repo_root=root)
+            self.assertTrue(cd_ok["passed"], cd_ok)
+
+            # Negative control 1: perturb Cockpit white + Main Key_Light + Bloom LargeBlurCutoff
+            lut_cpp.write_text(
+                lut_cpp.read_text(encoding="utf-8")
+                .replace("p.white = 5.5f;", "p.white = 4.0f;")
+                .replace("p.exp_keys[2] = 85.0f;", "p.exp_keys[2] = 50.0f;"),
+                encoding="utf-8",
+            )
+            bloom_h.write_text(
+                bloom_h.read_text(encoding="utf-8").replace("large_cutoff = 4.0f;", "large_cutoff = 2.0f;"),
+                encoding="utf-8",
+            )
+            dp_bad = xb1_static_parity.audit_st3_dynamicpost_and_bloom_xml(mount, repo_root=root)
+            self.assertFalse(dp_bad["passed"])
+            bad_keys = {d["key"] for d in dp_bad["drifts"]}
+            self.assertIn("Cockpit.Filmic.white", bad_keys)
+            self.assertIn("Main.Exposure.Key_Light", bad_keys)
+            self.assertIn("Bloom.LargeBlurCutoff", bad_keys)
+
+            # Negative control 2: perturb CloudLayer[2] Threatening speed
+            sky_cpp.write_text(
+                sky_cpp.read_text(encoding="utf-8").replace("* 1.0f *", "* 0.5f *"),
+                encoding="utf-8",
+            )
+            cd_bad = xb1_static_parity.audit_st3_cloud_definitions_xml(mount, repo_root=root)
+            self.assertFalse(cd_bad["passed"])
+            self.assertEqual([d["key"] for d in cd_bad["drifts"]], ["CloudLayer[2].Threatening.speed"])
+
     def test_nc_s2_unread_ubo_slot_detection(self):
         """NC-S2: Packed Next-Gen UBO float never read in GLSL MUST fail ST-1 naming the slot."""
         with tempfile.TemporaryDirectory(prefix="xb1_ncs2_") as tmp:

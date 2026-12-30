@@ -59,6 +59,7 @@ function(shift_ensure_carview_shaders out_generated_dir out_headers_var)
     "${shader_dir}/world_families/world_common.glsl"
     "${shader_dir}/world_families/world_pbr_xb1.glsl"
     "${shader_dir}/world_families/world_wetness_xb1.glsl"
+    "${shader_dir}/world_families/world_wind_xb1.glsl"
     "${shader_dir}/world_families/world_water_family.glsl"
     "${shader_dir}/world_families/world_foliage_family.glsl"
     "${shader_dir}/world_families/world_terrain_road_family.glsl")

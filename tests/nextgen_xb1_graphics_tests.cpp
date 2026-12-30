@@ -147,25 +147,9 @@ void test_c_abi_v30_layout() {
 // now live in tests/xb1_shader_probe_tests.cpp.
 
 void test_phase2_weather_wetness_puddles_and_beading() {
-  // 1. Negative control: wetness == 0 is bit-identical to dry asphalt (albedo_scale=1.0, surf_gloss unchanged).
-  const RoadWetnessEval dry = eval_xb1_road_wetness(0.5f, 0.8f, 1.0f, 0.12f, 0.0f, 0.0f, 0.0f, true);
-  CHECK(dry.m_damp == 0.0f && dry.m_wet == 0.0f && dry.m_puddle == 0.0f);
-  CHECK(near(dry.albedo_scale, 1.0f) && near(dry.surf_gloss_ssr, 0.12f));
-
-  // 2. Standing puddle in rain: 80% max porosity darkening, water IOR 1.333 F0=0.02037, gloss->1.0, SSR gloss>=0.90.
-  const RoadWetnessEval puddle = eval_xb1_road_wetness(1.0f, 1.0f, 1.0f, 0.12f, 1.0f, 1.0f, 1.0f, true);
-  CHECK(near(puddle.m_damp, 1.0f));
-  CHECK(near(puddle.albedo_scale, 0.20f, 1e-3f));
-  CHECK(near(puddle.f0, 0.02037f, 2e-3f));
-  CHECK(puddle.gloss >= 0.88f);
-  CHECK(puddle.surf_gloss_ssr >= 0.90f);
-
-  // 3. Negative control: vertical wall (geom_ny = 0) never accumulates standing puddles.
-  const RoadWetnessEval wall = eval_xb1_road_wetness(1.0f, 1.0f, 0.0f, 0.12f, 1.0f, 1.0f, 1.0f, true);
-  CHECK(wall.m_puddle == 0.0f);
-  CHECK(wall.surf_gloss_ssr < 0.50f);
-
-  // 4. 4-channel state machine wetten/dry ordering & dynamic storm->clear rainbow trigger.
+  // 1. 4-channel state machine wetten/dry ordering & dynamic storm->clear rainbow trigger.
+  //    (Shader-level road wetness, car beading, and windscreen wiper math are verified on live
+  //     SPIR-V in tests/xb1_slice3_weather_probes.cpp; dead C++ mirrors retired in Slice 6.)
   WeatherStateMachine sm{};
   sm.reset(WeatherPhase::kClear);
   NextGenGraphicsSettings ng = default_full_nextgen(false);
@@ -181,13 +165,7 @@ void test_phase2_weather_wetness_puddles_and_beading() {
   CHECK(sm.rain_intensity < 0.05f);
   CHECK(sm.puddles > 0.70f);
 
-  // 5. Car beading slope mask (hood ny=1 -> 1.0, underside ny=-0.95 -> 0.0) & wiper sweep arc.
-  CHECK(near(eval_xb1_car_beading_slope(1.0f), 1.0f));
-  CHECK(eval_xb1_car_beading_slope(-0.95f) == 0.0f);
-  CHECK(eval_xb1_wiper_clear_mask(0.5f, 0.5f, 0.30f, 0.8f) > 0.5f);
-  CHECK(eval_xb1_wiper_clear_mask(0.5f, 0.5f, 1.50f, 0.8f) == 0.0f);  // in SweepDelay window
-
-  // 6. Multi-car wet wheel spray emitter (player + AI) with valid mist texture handle + dry negative control.
+  // 2. Multi-car wet wheel spray emitter (player + AI) with valid mist texture handle + dry negative control.
   //    (Falling rain streaks migrated to GPU compute/render in xb1_rain_vfx_pass & verified in xb1_shader_probe_tests.)
   std::vector<world::ParticleSprite> parts;
   std::vector<std::string> tex_names = {"spark_additive.xds", "water_spray_mist.xds"};

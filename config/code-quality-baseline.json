@@ -172,8 +172,8 @@
       "raw_new_delete": 1
     },
     "apps/carview/renderer_frame.cpp": {
-      "max_loc": 1275,
-      "max_func_loc": 626,
+      "max_loc": 1272,
+      "max_func_loc": 623,
       "max_capture_lambda_loc": 70
     },
     "apps/carview/renderer_modern_record.cpp": {

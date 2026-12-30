@@ -19,6 +19,8 @@ import argparse
 import json
 import re
 import sys
+import xml.etree.ElementTree as ET
+import zipfile
 from pathlib import Path
 from typing import Any
 
@@ -124,9 +126,24 @@ _CPP_KEYWORDS = {
 }
 
 
+_ST1_TEST_HOOK_RE = re.compile(r"//\s*ST1-TEST-HOOK\s*:")
+
+
+def _is_disallowed_st1_mirror(fn: dict[str, Any]) -> bool:
+    """Return True for shader/math mirror functions that may NEVER be exempted by `ST1-TEST-HOOK`."""
+    short = str(fn.get("name", ""))
+    rel = str(fn.get("rel_file", ""))
+    if short.startswith(("eval_", "compute_")):
+        return True
+    if "_math." in rel:
+        return True
+    return False
+
+
 def extract_public_cpp_functions(cpp_path: Path) -> list[dict[str, Any]]:
     """Extract non-anonymous-namespace function definitions & their bodies from a C++ file."""
     raw = cpp_path.read_text(encoding="utf-8", errors="replace")
+    raw_lines = raw.splitlines()
     clean = strip_c_comments(raw)
 
     # Track anonymous namespace spans so internal helpers are ignored
@@ -144,6 +161,18 @@ def extract_public_cpp_functions(cpp_path: Path) -> list[dict[str, Any]]:
 
     def _in_anon(pos: int) -> bool:
         return any(a <= pos < b for a, b in anon_ranges)
+
+    def _has_st1_test_hook_tag(line_no: int) -> bool:
+        # Check same line and immediately preceding comment lines (up to 3 lines above)
+        for ln in (line_no - 1, line_no - 2, line_no - 3):
+            if ln < 0 or ln >= len(raw_lines):
+                continue
+            txt = raw_lines[ln].strip()
+            if _ST1_TEST_HOOK_RE.search(txt):
+                return True
+            if ln < line_no - 1 and txt and not txt.startswith("//"):
+                break
+        return False
 
     funcs: list[dict[str, Any]] = []
     for m in _FUNC_DEF_RE.finditer(clean):
@@ -178,6 +207,7 @@ def extract_public_cpp_functions(cpp_path: Path) -> list[dict[str, Any]]:
             "file": cpp_path.as_posix(),
             "line": line_no,
             "body": body,
+            "has_test_hook_tag": _has_st1_test_hook_tag(line_no),
         })
     return funcs
 
@@ -283,19 +313,33 @@ def audit_st1_reachability_and_ubo(
                     changed = True
 
     dead_functions: list[dict[str, Any]] = []
+    annotated_test_hooks: list[dict[str, Any]] = []
     live_functions: list[str] = []
     for fn in audited_funcs:
         if fn["key"] in reachable:
             live_functions.append(f"{fn['rel_file']}:{fn['line']}:{fn['name']}")
+        elif fn.get("has_test_hook_tag") and not _is_disallowed_st1_mirror(fn):
+            annotated_test_hooks.append({
+                "file": fn["rel_file"],
+                "line": fn["line"],
+                "symbol": fn["qualified_name"],
+                "short_name": fn["name"],
+                "test_callers": fn["test_callers"],
+            })
         else:
-            dead_functions.append({
+            rejected_tag = bool(fn.get("has_test_hook_tag") and _is_disallowed_st1_mirror(fn))
+            entry: dict[str, Any] = {
                 "file": fn["rel_file"],
                 "line": fn["line"],
                 "symbol": fn["qualified_name"],
                 "short_name": fn["name"],
                 "tested_only_theater": len(fn["test_callers"]) > 0,
                 "test_callers": fn["test_callers"],
-            })
+            }
+            if rejected_tag:
+                entry["rejected_test_hook_tag"] = True
+                entry["reason"] = "eval_*/math mirror functions cannot be exempted via ST1-TEST-HOOK"
+            dead_functions.append(entry)
 
     # 5. Next-Gen UBO slot usage audit (packed in C++ vs read in GLSL)
     ubo_header = repo_root / "apps" / "carview" / "render" / "showroom_frame_ubo.h"
@@ -341,6 +385,8 @@ def audit_st1_reachability_and_ubo(
         "passed": passed,
         "audited_cpp_files": [p.relative_to(repo_root).as_posix() for p in target_files],
         "live_function_count": len(live_functions),
+        "annotated_test_hook_count": len(annotated_test_hooks),
+        "annotated_test_hooks": annotated_test_hooks,
         "dead_function_count": len(dead_functions),
         "dead_functions": dead_functions,
         "unread_ubo_slot_count": len(unread_ubo_slots),
@@ -1062,12 +1108,335 @@ def compare_curve_values(
     }
 
 
+def _extract_xb1_exposure_profiles_cpp(repo_root: Path) -> dict[str, dict[str, float]]:
+    """Extract Main & Cockpit exposure/filmic parameters from `xb1_lut8_grading_pass.cpp`."""
+    cpp = repo_root / "apps" / "carview" / "render" / "xb1_lut8_grading_pass.cpp"
+    if not cpp.is_file():
+        return {}
+    clean = strip_c_comments(cpp.read_text(encoding="utf-8", errors="replace"))
+    m_fn = re.search(r"\bxb1_exposure_profile\s*\([^)]*\)\s*\{", clean)
+    if not m_fn:
+        return {}
+    blk = _extract_braced_block(clean, m_fn.end() - 1)
+    if blk is None:
+        return {}
+    body = blk[0]
+
+    def _parse_branch(txt: str) -> dict[str, float]:
+        vals: dict[str, float] = {}
+        for idx, attr in enumerate(("Key_ExtraDark", "Key_Dark", "Key_Light", "Key_ExtraLight")):
+            m = re.search(rf"\bp\.exp_keys\s*\[\s*{idx}\s*\]\s*=\s*([-+]?[0-9.]+)f?\s*;", txt)
+            if m:
+                vals[f"Exposure.{attr}"] = float(m.group(1))
+        for idx, attr in enumerate(("Exp_ExtraDark", "Exp_Dark", "Exp_Light", "Exp_ExtraLight")):
+            m = re.search(rf"\bp\.exp_ev\s*\[\s*{idx}\s*\]\s*=\s*([-+]?[0-9.]+)f?\s*;", txt)
+            if m:
+                vals[f"Exposure.{attr}"] = float(m.group(1))
+        for idx, attr in enumerate(
+            ("shoulderStrength", "linearStrength", "linearAngle", "toeStrength", "toeNumerator", "toeDenominator")
+        ):
+            m_tern = re.search(
+                rf"\bp\.hable\s*\[\s*{idx}\s*\]\s*=\s*is_night\s*\?\s*([-+]?[0-9.]+)f?\s*:\s*([-+]?[0-9.]+)f?\s*;",
+                txt,
+            )
+            if m_tern:
+                vals[f"Filmic.{attr}.night"] = float(m_tern.group(1))
+                vals[f"Filmic.{attr}"] = float(m_tern.group(2))
+            else:
+                m = re.search(rf"\bp\.hable\s*\[\s*{idx}\s*\]\s*=\s*([-+]?[0-9.]+)f?\s*;", txt)
+                if m:
+                    vals[f"Filmic.{attr}"] = float(m.group(1))
+        m_w = re.search(r"\bp\.white\s*=\s*([-+]?[0-9.]+)f?\s*;", txt)
+        if m_w:
+            vals["Filmic.white"] = float(m_w.group(1))
+        m_e = re.search(r"\bp\.exposure\s*=\s*([-+]?[0-9.]+)f?\s*;", txt)
+        if m_e:
+            vals["Filmic.exposure"] = float(m_e.group(1))
+        return vals
+
+    out: dict[str, dict[str, float]] = {}
+    m_if = re.search(r"\bif\s*\(\s*is_cockpit\s*\)\s*\{", body)
+    if m_if:
+        cb = _extract_braced_block(body, m_if.end() - 1)
+        if cb is not None:
+            out["Cockpit"] = _parse_branch(cb[0])
+            rest = body[cb[1] :]
+            m_else = re.search(r"\belse\s*\{", rest)
+            if m_else:
+                mb = _extract_braced_block(rest, m_else.end() - 1)
+                if mb is not None:
+                    out["Main"] = _parse_branch(mb[0])
+    return out
+
+
+def _extract_xb1_bloom_params_cpp(repo_root: Path) -> dict[str, float]:
+    """Extract dual-band bloom defaults from `apps/carview/render/xb1_bloom_pass.h`."""
+    hdr = repo_root / "apps" / "carview" / "render" / "xb1_bloom_pass.h"
+    if not hdr.is_file():
+        return {}
+    clean = strip_c_comments(hdr.read_text(encoding="utf-8", errors="replace"))
+    m_st = re.search(r"\bstruct\s+Xb1BloomParams\s*\{", clean)
+    if not m_st:
+        return {}
+    blk = _extract_braced_block(clean, m_st.end() - 1)
+    if blk is None:
+        return {}
+    body = blk[0]
+    field_map = {
+        "small_cutoff": "Bloom.SmallCutoff",
+        "small_cap": "Bloom.SmallCap",
+        "small_scale": "Bloom.SmallBlurScale",
+        "large_cutoff": "Bloom.LargeBlurCutoff",
+        "large_cap": "Bloom.LargeCap",
+        "large_spread": "Bloom.LargeBlurSpread",
+        "large_scale": "Bloom.LargeBlurScale",
+    }
+    out: dict[str, float] = {}
+    for cpp_field, key in field_map.items():
+        m = re.search(rf"\bfloat\s+{re.escape(cpp_field)}\s*=\s*([-+]?[0-9.]+)f?\s*;", body)
+        if m:
+            out[key] = float(m.group(1))
+    return out
+
+
+def audit_st3_dynamicpost_and_bloom_xml(
+    mount: Path,
+    *,
+    repo_root: Path = REPO_ROOT,
+    abs_tol: float = 1e-3,
+    rel_tol: float = 1e-3,
+) -> dict[str, Any]:
+    """ST-3 XML check: `dynamicpost/Presets.xml` (Main/Cockpit exposure & filmic) + `AnthemTrackSettings.xml` dual-band bloom."""
+    presets_xml = mount / "media" / "dynamicpost" / "Presets.xml"
+    track_xml = mount / "media" / "tracks" / "AnthemTrackSettings.xml"
+
+    expected: dict[str, float] = {}
+    actual: dict[str, float] = {}
+    issues: list[str] = []
+
+    if not presets_xml.is_file():
+        issues.append(f"Missing dynamicpost/Presets.xml at {presets_xml}")
+    else:
+        root = ET.parse(presets_xml).getroot()
+        day_tm = next((el for el in root.findall("Tonemap") if el.attrib.get("Name") == "defaultDryDayTonemap"), None)
+        night_tm = next((el for el in root.findall("Tonemap") if el.attrib.get("Name") == "defaultDryNightTonemap"), None)
+        if day_tm is None:
+            issues.append("Missing Tonemap Name='defaultDryDayTonemap' in dynamicpost/Presets.xml")
+        else:
+            for mode in ("Main", "Cockpit"):
+                sub = day_tm.find(mode)
+                if sub is None:
+                    issues.append(f"Missing <{mode}> in defaultDryDayTonemap")
+                    continue
+                ex = sub.find("Exposure")
+                fi = sub.find("Filmic")
+                if ex is not None:
+                    for attr in (
+                        "Key_ExtraDark", "Key_Dark", "Key_Light", "Key_ExtraLight",
+                        "Exp_ExtraDark", "Exp_Dark", "Exp_Light", "Exp_ExtraLight",
+                    ):
+                        if attr in ex.attrib:
+                            expected[f"{mode}.Exposure.{attr}"] = float(ex.attrib[attr])
+                if fi is not None:
+                    for attr in (
+                        "white", "shoulderStrength", "linearStrength", "linearAngle",
+                        "toeStrength", "toeNumerator", "toeDenominator", "exposure",
+                    ):
+                        if attr in fi.attrib:
+                            expected[f"{mode}.Filmic.{attr}"] = float(fi.attrib[attr])
+        if night_tm is not None:
+            c_sub = night_tm.find("Cockpit")
+            c_fi = c_sub.find("Filmic") if c_sub is not None else None
+            if c_fi is not None and "toeDenominator" in c_fi.attrib:
+                expected["Cockpit.Filmic.toeDenominator.night"] = float(c_fi.attrib["toeDenominator"])
+
+        cpp_profiles = _extract_xb1_exposure_profiles_cpp(repo_root)
+        for mode in ("Main", "Cockpit"):
+            for k, v in cpp_profiles.get(mode, {}).items():
+                actual[f"{mode}.{k}"] = v
+
+    if not track_xml.is_file():
+        issues.append(f"Missing tracks/AnthemTrackSettings.xml at {track_xml}")
+    else:
+        troot = ET.parse(track_xml).getroot()
+        el_cut = troot.find("bloomCutoff")
+        el_sc = troot.find("bloomScale")
+        el_wt = troot.find("bloomWeights")
+        persists = [float(el.attrib["value"]) for el in troot.findall("bloomPersist") if "value" in el.attrib]
+        nz_persists = [v for v in persists if v > 0.0]
+        if el_cut is not None and "value" in el_cut.attrib:
+            expected["Bloom.SmallCutoff"] = float(el_cut.attrib["value"])
+        if el_sc is not None and "value" in el_sc.attrib:
+            expected["Bloom.SmallBlurScale"] = float(el_sc.attrib["value"])
+        if nz_persists:
+            expected["Bloom.LargeBlurCutoff"] = nz_persists[-1]
+        if el_wt is not None:
+            if "x" in el_wt.attrib:
+                expected["Bloom.LargeBlurScale"] = float(el_wt.attrib["x"])
+            if "y" in el_wt.attrib:
+                expected["Bloom.LargeBlurSpread"] = float(el_wt.attrib["y"])
+            if "z" in el_wt.attrib:
+                expected["Bloom.LargeCap"] = float(el_wt.attrib["z"])
+            if "w" in el_wt.attrib:
+                expected["Bloom.SmallCap"] = float(el_wt.attrib["w"])
+        actual.update(_extract_xb1_bloom_params_cpp(repo_root))
+
+    drifts: list[dict[str, Any]] = []
+    missing_keys: list[str] = []
+    max_abs_err = 0.0
+    max_rel_err = 0.0
+    for k, rv in sorted(expected.items()):
+        if k not in actual:
+            missing_keys.append(k)
+            continue
+        cv = actual[k]
+        ae = abs(cv - rv)
+        re_val = ae / max(abs(rv), 1e-6)
+        max_abs_err = max(max_abs_err, ae)
+        max_rel_err = max(max_rel_err, re_val)
+        is_norm = 0.0 <= rv <= 1.0
+        failed = (ae > abs_tol) if is_norm else (re_val > rel_tol and ae > abs_tol)
+        if failed:
+            drifts.append({
+                "key": k,
+                "expected": round(rv, 6),
+                "actual": round(cv, 6),
+                "abs_err": round(ae, 6),
+                "rel_err": round(re_val, 6),
+            })
+
+    passed = len(issues) == 0 and len(missing_keys) == 0 and len(drifts) == 0 and len(expected) > 0
+    return {
+        "check": "ST-3-XML-DynamicPost",
+        "passed": passed,
+        "presets_xml_present": presets_xml.is_file(),
+        "bloom_xml_present": track_xml.is_file(),
+        "checked_count": len(expected) - len(missing_keys),
+        "missing_keys": missing_keys,
+        "drift_count": len(drifts),
+        "max_abs_err": round(max_abs_err, 6),
+        "max_rel_err": round(max_rel_err, 6),
+        "drifts": drifts,
+        "issues": issues,
+    }
+
+
+def _extract_xb1_cloud_speeds_cpp(repo_root: Path) -> dict[int, float]:
+    """Extract 4-layer cloud speed multipliers from `apps/carview/render/xb1_sky_pass.cpp`."""
+    cpp = repo_root / "apps" / "carview" / "render" / "xb1_sky_pass.cpp"
+    if not cpp.is_file():
+        return {}
+    clean = strip_c_comments(cpp.read_text(encoding="utf-8", errors="replace"))
+    out: dict[int, float] = {}
+    pat_assign = re.compile(
+        r"\bu\.cloud_speeds\s*\[\s*([0-3])\s*\]\s*=\s*std::fmod\s*\([^,]*?\*\s*([0-9.]+)f?(?:\s*\*|\s*,)",
+        re.MULTILINE,
+    )
+    for m in pat_assign.finditer(clean):
+        out[int(m.group(1))] = float(m.group(2))
+    if len(out) == 4:
+        return out
+    # Aggregate-initializer form inside pack_xb1_sky_ubo:
+    # {std::fmod(rt * 0.2f, 1.0f), std::fmod(rt * 0.3f, 1.0f), std::fmod(rt * 1.0f, 1.0f), std::fmod(rt * 0.7f, 1.0f)}
+    pat_agg = re.compile(
+        r"\{\s*"
+        r"std::fmod\s*\([^,]*?\*\s*([0-9.]+)f?(?:\s*\*[^,]*)?,\s*1\.0f?\s*\)\s*,\s*"
+        r"std::fmod\s*\([^,]*?\*\s*([0-9.]+)f?(?:\s*\*[^,]*)?,\s*1\.0f?\s*\)\s*,\s*"
+        r"std::fmod\s*\([^,]*?\*\s*([0-9.]+)f?(?:\s*\*[^,]*)?,\s*1\.0f?\s*\)\s*,\s*"
+        r"std::fmod\s*\([^,]*?\*\s*([0-9.]+)f?(?:\s*\*[^,]*)?,\s*1\.0f?\s*\)\s*"
+        r"\}",
+        re.MULTILINE,
+    )
+    m_agg = pat_agg.search(clean)
+    if m_agg:
+        for i in range(4):
+            out[i] = float(m_agg.group(i + 1))
+    return out
+
+
+def audit_st3_cloud_definitions_xml(
+    mount: Path,
+    *,
+    repo_root: Path = REPO_ROOT,
+    abs_tol: float = 1e-4,
+) -> dict[str, Any]:
+    """ST-3 XML check: `Sky.zip/CloudDefinitions.xml` 4 cloud layers & speeds vs `xb1_sky_pass.cpp`."""
+    sky_zip = mount / "media" / "Sky.zip"
+    loose_xml = mount / "media" / "Sky" / "CloudDefinitions.xml"
+    issues: list[str] = []
+    xml_bytes: bytes | None = None
+    source_desc = ""
+
+    if sky_zip.is_file():
+        with zipfile.ZipFile(sky_zip) as zf:
+            cand = next((n for n in zf.namelist() if n.lower().endswith("clouddefinitions.xml")), None)
+            if cand is not None:
+                xml_bytes = zf.read(cand)
+                source_desc = f"{sky_zip}:{cand}"
+    if xml_bytes is None and loose_xml.is_file():
+        xml_bytes = loose_xml.read_bytes()
+        source_desc = str(loose_xml)
+
+    layers: list[dict[str, Any]] = []
+    drifts: list[dict[str, Any]] = []
+    missing_keys: list[str] = []
+    max_abs_err = 0.0
+
+    if xml_bytes is None:
+        issues.append(f"Missing CloudDefinitions.xml in {sky_zip} or {loose_xml}")
+    else:
+        root = ET.fromstring(xml_bytes.decode("utf-8", errors="replace"))
+        for el in root.findall("CloudLayer"):
+            layers.append({
+                "name": el.attrib.get("name", ""),
+                "tod_params": el.attrib.get("todParams", ""),
+                "speed": float(el.attrib.get("speed", "0")),
+                "render_order": int(el.attrib.get("renderOrder", len(layers))),
+            })
+        layers.sort(key=lambda x: x["render_order"])
+        if len(layers) != 4:
+            issues.append(f"Expected 4 CloudLayer definitions in CloudDefinitions.xml, got {len(layers)}")
+
+        cpp_speeds = _extract_xb1_cloud_speeds_cpp(repo_root)
+        for lay in layers:
+            idx = lay["render_order"]
+            key = f"CloudLayer[{idx}].{lay['name']}.speed"
+            if idx not in cpp_speeds:
+                missing_keys.append(key)
+                continue
+            rv = lay["speed"]
+            cv = cpp_speeds[idx]
+            ae = abs(cv - rv)
+            max_abs_err = max(max_abs_err, ae)
+            if ae > abs_tol:
+                drifts.append({
+                    "key": key,
+                    "expected": round(rv, 6),
+                    "actual": round(cv, 6),
+                    "abs_err": round(ae, 6),
+                })
+
+    passed = len(issues) == 0 and len(missing_keys) == 0 and len(drifts) == 0 and len(layers) == 4
+    return {
+        "check": "ST-3-XML-CloudDefinitions",
+        "passed": passed,
+        "source": source_desc,
+        "layer_count": len(layers),
+        "layers": layers,
+        "missing_keys": missing_keys,
+        "drift_count": len(drifts),
+        "max_abs_err": round(max_abs_err, 6),
+        "drifts": drifts,
+        "issues": issues,
+    }
+
+
 def audit_st3_fxb_curves(
     xb1_mount: Path,
     *,
     repo_root: Path = REPO_ROOT,
 ) -> dict[str, Any]:
-    """ST-3: Verify TimeOfDay.fxb (227 params) vs xb1_sky_pass.cpp and WeatherManager.fxb (45 params) vs weather_state.cpp."""
+    """ST-3: Verify TimeOfDay.fxb, WeatherManager.fxb, dynamicpost/Presets.xml + bloom, and Sky.zip/CloudDefinitions.xml."""
     mount = resolve_xb1_mount(xb1_mount)
     tod_path = mount / "media" / "timeofday" / "xboxone" / "TimeOfDay.fxb"
     weather_path = mount / "media" / "weather" / "xboxone" / "WeatherManager.fxb"
@@ -1187,6 +1556,22 @@ def audit_st3_fxb_curves(
                 f"{len(w_cmp['missing_keys'])} missing key(s) "
                 f"(max_abs_err={w_cmp['max_abs_err']}, max_rel_err={w_cmp['max_rel_err']})"
             )
+
+    dp_rep = audit_st3_dynamicpost_and_bloom_xml(mount, repo_root=repo_root)
+    report["dynamicpost_xml_parity"] = dp_rep
+    if not dp_rep["passed"]:
+        report["issues"].append(
+            f"dynamicpost/Presets.xml + bloom XML parity RED: "
+            f"drifts={dp_rep['drift_count']}, missing={len(dp_rep['missing_keys'])}, issues={dp_rep['issues']}"
+        )
+
+    cd_rep = audit_st3_cloud_definitions_xml(mount, repo_root=repo_root)
+    report["cloud_definitions_xml_parity"] = cd_rep
+    if not cd_rep["passed"]:
+        report["issues"].append(
+            f"Sky.zip/CloudDefinitions.xml parity RED: "
+            f"layers={cd_rep['layer_count']}, drifts={cd_rep['drift_count']}, missing={len(cd_rep['missing_keys'])}"
+        )
 
     report["passed"] = len(report["issues"]) == 0
     return report

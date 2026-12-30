@@ -316,6 +316,13 @@ VkImageView query_xb1_ssr_view(const void* owner) {
   return (it != g_ssr_map.end()) ? it->second.ssr_tex.view : VK_NULL_HANDLE;
 }
 
+VkImageView query_xb1_scene_depth_view(const void* owner) {
+  if (!owner) return VK_NULL_HANDLE;
+  std::lock_guard<std::mutex> lk(g_ssr_mutex);
+  auto it = g_ssr_map.find(owner);
+  return (it != g_ssr_map.end() && it->second.prev_valid) ? it->second.prev_depth.view : VK_NULL_HANDLE;
+}
+
 void set_xb1_ssr_config(const Renderer* r, const Xb1SsrFrameConfig& cfg) {
   if (!r) return;
   std::lock_guard<std::mutex> lk(g_ssr_mutex);
@@ -374,12 +381,16 @@ bool record_xb1_ssr_capture_prev(const void* owner, VkCommandBuffer cmd, const X
   const VkImageLayout old_h = st.prev_hdr.inited ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED;
   const VkImageLayout old_d =
       st.prev_depth.inited ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED;
-  const VkPipelineStageFlags2 old_s =
+  const VkPipelineStageFlags2 old_s_h =
       st.prev_hdr.inited ? VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT : VK_PIPELINE_STAGE_2_NONE;
-  const VkAccessFlags2 old_a = st.prev_hdr.inited ? VK_ACCESS_2_SHADER_SAMPLED_READ_BIT : VK_ACCESS_2_NONE;
-  barrier_img(cmd, st.prev_hdr.image, old_h, VK_IMAGE_LAYOUT_GENERAL, old_s, old_a,
+  const VkAccessFlags2 old_a_h = st.prev_hdr.inited ? VK_ACCESS_2_SHADER_SAMPLED_READ_BIT : VK_ACCESS_2_NONE;
+  const VkPipelineStageFlags2 old_s_d =
+      st.prev_depth.inited ? (VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT)
+                           : VK_PIPELINE_STAGE_2_NONE;
+  const VkAccessFlags2 old_a_d = st.prev_depth.inited ? VK_ACCESS_2_SHADER_SAMPLED_READ_BIT : VK_ACCESS_2_NONE;
+  barrier_img(cmd, st.prev_hdr.image, old_h, VK_IMAGE_LAYOUT_GENERAL, old_s_h, old_a_h,
               VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
-  barrier_img(cmd, st.prev_depth.image, old_d, VK_IMAGE_LAYOUT_GENERAL, old_s, old_a,
+  barrier_img(cmd, st.prev_depth.image, old_d, VK_IMAGE_LAYOUT_GENERAL, old_s_d, old_a_d,
               VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
 
   const SsrPrepassPc pc{
@@ -398,7 +409,8 @@ bool record_xb1_ssr_capture_prev(const void* owner, VkCommandBuffer cmd, const X
               VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
   barrier_img(cmd, st.prev_depth.image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
               VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
-              VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+              VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+              VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
   st.prev_hdr.inited = st.prev_depth.inited = st.prev_valid = true;
   return true;
 }

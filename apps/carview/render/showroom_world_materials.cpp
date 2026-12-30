@@ -152,7 +152,7 @@ void Showroom::write_world_mat_bindings(VkDescriptorSet dst, VkImageView fallbac
   const bool use_xb1_sh = Xb1ShadowPass::descriptor_for(this, xb1_cmp, xb1_raw, xb1_sh_v);
   VkDescriptorImageInfo xb1_sh_cmp{xb1_cmp, xb1_sh_v, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
   VkDescriptorImageInfo xb1_sh_raw{xb1_raw, xb1_sh_v, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
-  VkWriteDescriptorSet w[7]{};
+  VkWriteDescriptorSet w[8]{};
   uint32_t wn = 0u;
   w[wn] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
   w[wn].dstSet = dst, w[wn].dstBinding = 12u, w[wn].descriptorCount = 1u;
@@ -171,6 +171,10 @@ void Showroom::write_world_mat_bindings(VkDescriptorSet dst, VkImageView fallbac
   if (ssr_view) {
     w[wn] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
     w[wn].dstSet = dst, w[wn].dstBinding = 15u, w[wn].descriptorCount = 1u;
+    w[wn].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, w[wn].pImageInfo = &ssr_info;
+    ++wn;
+    w[wn] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+    w[wn].dstSet = dst, w[wn].dstBinding = 17u, w[wn].descriptorCount = 1u;
     w[wn].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, w[wn].pImageInfo = &ssr_info;
     ++wn;
   }

@@ -128,6 +128,7 @@ layout(std430, set = 0, binding = 16) readonly buffer Xb1ForwardPlusBuf {
   uint cluster_grid[3072];     // 16*8*24 packed (offset_24b << 8u) | count_8b
   uint cluster_indices[16384]; // Flat index list into lights[]
 } fplus;
+layout(set = 0, binding = 17) uniform sampler2D xb1_scene_depth;
 
 const uint kWmfSpecIsNormB = 1u << 0u, kWmfSplatGreen = 1u << 1u, kWmfFoliage = 1u << 2u,
            kWmfNm1Only = 1u << 3u, kWmfWaterCube = 1u << 4u, kWmfRoadModulate = 1u << 9u,
@@ -372,6 +373,7 @@ vec3 sky_colour(vec3 dir, vec3 up, vec3 sun) {
 // The drive renders linear HDR for its post chain (post.frag), clipped at
 // 4.0 as the game's resolve is; the showroom encodes sRGB here.
 layout(constant_id = 0) const bool kLinearOut = false;
+layout(constant_id = 1) const bool kWorldReverseZ = false;
 layout(constant_id = 2) const bool kMobileFast = false;
 layout(constant_id = 3) const bool kEnablePcss = true;
 layout(constant_id = 4) const bool kEnableHexTiling = true;

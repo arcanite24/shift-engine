@@ -969,8 +969,14 @@ vec4 eval_world_terrain_road_family(uint blend, uint flags, uint mat_idx, uvec4 
       kWorldNextGen && is_road_pix && (wet_res.m_wet > 0.001 || wet_res.m_puddle > 0.001) && !is_driver_pix &&
       (flags & kFlagBillboard) == 0u;
   mediump vec3 colour = albedo_shaded * light * draw.up.w;
-  if (kWorldNextGen && is_3d_tree && frame.nextgen_flags.z >= 0.5) {
-    colour += xb1_foliage_backlit_sss(albedo_shaded, n, sun, sun_col, shade, frame.nextgen_ibl_params.y) *
+  if (kWorldNextGen && frame.nextgen_flags.z >= 0.5 && !is_fm3 &&
+      (is_3d_tree || (is_foliage_mat && !is_bb_shadow && !is_flag_cloth))) {
+    // Shadow-coupled backlit SSS: sample real CSM visibility even for 3D trees & back-facing leaves (0 tunnel glow).
+    float fol_sss_vis = shade;
+    if (shadow_scale > 0.001 && (is_3d_tree || ndl <= 0.0)) {
+      fol_sss_vis = mix(1.0, sun_shadow(v_position, up, false, true), shadow_scale);
+    }
+    colour += xb1_foliage_backlit_sss(albedo_shaded, n, sun, sun_col, fol_sss_vis, frame.nextgen_ibl_params.y) *
               (ao * tree_ao * draw.up.w);
   }
 

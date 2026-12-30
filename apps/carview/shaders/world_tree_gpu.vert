@@ -94,6 +94,8 @@ layout(location = 9) out vec4 v_tangent;
 layout(location = 10) flat out uint v_mat_id;
 layout(location = 11) out vec3 v_tree_rel;
 
+#include "world_families/world_wind_xb1.glsl"
+
 vec3 unpack_oct_norm_u16(uint p) {
   int ix = int(p & 0xFFu);
   int iy = int((p >> 8u) & 0xFFu);
@@ -178,19 +180,13 @@ void main() {
   r_axis = len > 1e-4 ? (r_axis / len) : vec3(1.0, 0.0, 0.0);
 
   // Retail TREE_BILLBOARD has zero artificial wind sway (eliminates distant ridge shimmer).
-  // Opt-in FH2 XB1 FoliageQuality==kSssAndWind applies root-pinned, distance-faded 4-harmonic top sway.
+  // Opt-in FH2 XB1 FoliageQuality==kSssAndWind applies true world-wind quartic 4-harmonic sway (zero camera-right drift).
   vec3 bb_off = r_axis * ox + u_axis * oy;
-  if (frame.nextgen_flags.z >= 1.5 && oy > 0.01 && eye_dist < 160.0) {
-    float ph = (world.x + world.z) * 0.11;
-    vec4 wt = frame.env_basis_x.w * vec4(1.975, 0.793, 0.375, 0.193) + vec4(ph);
-    vec4 ws = abs(2.0 * fract(wt) - 1.0);
-    ws = ws * ws * (3.0 - 2.0 * ws);
-    float sig = ((ws.z + 0.5 * ws.w) / 1.5) * 2.0 - 1.0;
-    float dfade = 1.0 - smoothstep(65.0, 160.0, eye_dist);
-    float disp = sig * min(oy * 0.032, 0.32) * clamp(frame.nextgen_weather2.w, 0.2, 2.0) * dfade;
-    float orig_l = length(bb_off);
-    vec3 bent = bb_off + r_axis * disp;
-    bb_off = (orig_l > 1e-4) ? (normalize(bent) * orig_l) : bent;
+  if (frame.nextgen_flags.z >= 1.5 && oy > 0.0 && eye_dist < 160.0) {
+    vec3 wdir = xb1_world_wind_dir(frame.env_basis_x.xyz, frame.env_basis_z.xyz, frame.env_basis_y.w,
+                                   frame.env_basis_z.w);
+    bb_off = xb1_apply_billboard_wind(bb_off, world.xyz, wdir, oy, frame.env_basis_x.w,
+                                      clamp(frame.nextgen_weather2.w, 0.1, 2.0), eye_dist);
   }
   world.xyz += bb_off;
   v_tree_rel = bb_off;
