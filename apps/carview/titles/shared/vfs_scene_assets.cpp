@@ -18,6 +18,7 @@
 #include "fh1data/xds.h"
 #include "render/showroom_studio_lighting.h"
 #include "render/world_lights.h"
+#include "render/world_mesh_parallel_build.h"
 #include "shift/core/string_utils.h"
 #include "shift/vfs/vfs.h"
 #include "titles/shared/vfs_carbin_bake.h"
@@ -201,11 +202,9 @@ bool SceneHost::upload_environment_cubemap(const shift::vfs::VirtualFileSystem& 
   return true;
 }
 
-bool SceneHost::upload_world(const world::IWorldBackend& backend, const world::MaterialProfile& mat,
-                             const race::MlpCircuitData* mlp, const shift::vfs::VirtualFileSystem& /*vfs*/,
-                             size_t& out_world_tris, size_t& out_xds_textures_used, std::string& error) {
-  out_world_tris = 0;
-  out_xds_textures_used = 0;
+bool SceneHost::prepare_world_upload(const world::IWorldBackend& backend, const world::MaterialProfile& mat,
+                                     const race::MlpCircuitData* mlp, PreparedWorldUpload& out, std::string& error) {
+  out = PreparedWorldUpload{};
   if (!primary_) {
     error = "SceneHost not initialized";
     return false;
@@ -218,24 +217,49 @@ bool SceneHost::upload_world(const world::IWorldBackend& backend, const world::M
     origin_x = ow->stream_focus_x();
     origin_z = ow->stream_focus_z();
   }
-
   WorldTriangles wt{};
-  if (!build_world_triangles_from_backend(backend, mat, mlp, this, origin_x, origin_z, wt, out_world_tris,
-                                          out_xds_textures_used, error)) {
+  if (!build_world_triangles_from_backend(backend, mat, mlp, this, origin_x, origin_z, wt, out.world_tris,
+                                          out.xds_textures_used, error)) {
     return false;
   }
-  const size_t new_chunk_count = std::max<size_t>(wt.materials.size(), wt.positions.empty() ? 0u : 1u);
-  if (!primary_->set_world(wt, error)) return false;
+  out.chunk_count = std::max<size_t>(wt.materials.size(), wt.positions.empty() ? 0u : 1u);
+  WorldGeometry geom = primary_->build_world(wt);
+  set_monolithic_world_stage_hint(true);
+  const bool staged_ok = primary_->stage_world(std::move(geom), out.staged, error, wt.origin_x, wt.origin_z);
+  set_monolithic_world_stage_hint(false);
+  return staged_ok;
+}
+
+bool SceneHost::commit_prepared_world_upload(PreparedWorldUpload&& prepared, std::string& error) {
+  if (!primary_) {
+    error = "SceneHost not initialized";
+    return false;
+  }
+  if (!primary_->set_world(std::move(prepared.staged), error)) {
+    return false;
+  }
   invalidate_async_world_live_keys();
   world_origin_x_ = primary_->world_origin_x();
   world_origin_z_ = primary_->world_origin_z();
-  world_chunk_count_ = new_chunk_count;
+  world_chunk_count_ = prepared.chunk_count;
   primary_->set_world_glows(collect_world_light_glows(this, world_origin_x_, world_origin_z_));
   world_glows_synced_ = false;
   last_streamed_glow_gen_ = world::streamed_pgeo_extras_generation();
   overlay_.set_event_balloons(showroom_interior_ ? std::vector<EventBalloonGpuPose>{}
                                                  : collect_world_event_balloons(this));
   return true;
+}
+
+bool SceneHost::upload_world(const world::IWorldBackend& backend, const world::MaterialProfile& mat,
+                             const race::MlpCircuitData* mlp, const shift::vfs::VirtualFileSystem& /*vfs*/,
+                             size_t& out_world_tris, size_t& out_xds_textures_used, std::string& error) {
+  out_world_tris = 0;
+  out_xds_textures_used = 0;
+  PreparedWorldUpload prepared{};
+  if (!prepare_world_upload(backend, mat, mlp, prepared, error)) return false;
+  out_world_tris = prepared.world_tris;
+  out_xds_textures_used = prepared.xds_textures_used;
+  return commit_prepared_world_upload(std::move(prepared), error);
 }
 
 bool SceneHost::load_and_upload_car(const shift::vfs::VirtualFileSystem& vfs,

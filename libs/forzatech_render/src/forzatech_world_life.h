@@ -108,6 +108,9 @@ class ForzaTechWorldLife {
   drive::Vehicle smash_proxy_veh_;
 
   const shift::vfs::VirtualFileSystem* vfs_ = nullptr;
+  const shift::vfs::VirtualFileSystem* session_vfx_vfs_ = nullptr;
+  size_t session_vfx_mounts_ = 0u;
+  bool session_vfx_loaded_ = false;
   std::string active_world_;
   std::filesystem::path media_dir_;
   std::filesystem::path world_dir_;

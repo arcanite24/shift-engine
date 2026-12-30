@@ -111,7 +111,9 @@ void ForzaTechWorldLife::init(const shift::vfs::VirtualFileSystem& vfs, const st
   is_fh1_ = (game_id.empty() || game_id == "fh1");
   surface_table_ = select_world_life_surface_table(game_id);
   showroom_mode_ = showroom_mode;
-  vfx_atlas_ready_ = anim_loaded_ = spectator_atlas_ready_ = airwalker_tex_failed_ = false;
+  const bool keep_session_vfx =
+      session_vfx_loaded_ && session_vfx_vfs_ == &vfs && session_vfx_mounts_ == vfs.mount_count() && vfx_atlas_ready_;
+  vfx_atlas_ready_ = keep_session_vfx, anim_loaded_ = spectator_atlas_ready_ = airwalker_tex_failed_ = false;
   media_dir_.clear();
   smash_loaded_ = collectibles_loaded_ = has_prev_player_ = had_debris_ = false;
   skid_cache_ = {}, particle_cache_ = {}, crowd_cache_ = {}, anim_dirty_ = true, had_spectators_ = false;
@@ -131,12 +133,15 @@ void ForzaTechWorldLife::init(const shift::vfs::VirtualFileSystem& vfs, const st
   media_dir_ = media_dir, world_dir_ = world_dir, kind4_merged_ = false;
   carview::set_active_vfx_vfs(&vfs);
   carview::pgeo_tex_resolve::set_vfs(&vfs, active_world_);
-  fh1_surfaces_.load(vfs);
-  (void)world::load_particle_library_from_vfs(vfx_lib_, vfs, world_name, default_world, nullptr);
-  carview::populate_procedural_vfx_library(vfx_lib_);
+  if (!keep_session_vfx) {
+    fh1_surfaces_.load(vfs);
+    (void)world::load_particle_library_from_vfs(vfx_lib_, vfs, world_name, default_world, nullptr);
+    carview::populate_procedural_vfx_library(vfx_lib_);
+    std::string atlas_err;
+    vfx_atlas_ready_ = scene.init_particle_atlas(&vfx_lib_, atlas_err);
+    session_vfx_vfs_ = &vfs, session_vfx_mounts_ = vfs.mount_count(), session_vfx_loaded_ = vfx_atlas_ready_;
+  }
   particle_sys_.set_library(&vfx_lib_);
-  std::string atlas_err;
-  vfx_atlas_ready_ = scene.init_particle_atlas(&vfx_lib_, atlas_err);
   if (!showroom_mode && !media_dir.empty() && !world_dir.empty())
     smash_world_.set_active_route(0), smash_loaded_ = smash_world_.load(media_dir, world_dir, nullptr);
   if (!showroom_mode && is_fh1_ && !auth_world_oids_ && load_fh1_collectibles_from_vfs(vfs, collectibles_))

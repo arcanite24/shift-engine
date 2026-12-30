@@ -68,6 +68,15 @@ class SceneHost {
   bool upload_sky_assets(const world::RealTimeSkyAssets* assets, std::string& error);
   bool upload_environment_cubemap(const shift::vfs::VirtualFileSystem& vfs, std::string_view cubemap_vpath,
                                   const world::SkyLightingSample& sky, std::string& error);
+  struct PreparedWorldUpload {
+    Showroom::StagedWorld staged;
+    size_t chunk_count = 0u;
+    size_t world_tris = 0u;
+    size_t xds_textures_used = 0u;
+  };
+  bool prepare_world_upload(const world::IWorldBackend& backend, const world::MaterialProfile& mat,
+                            const race::MlpCircuitData* mlp, PreparedWorldUpload& out, std::string& error);
+  bool commit_prepared_world_upload(PreparedWorldUpload&& prepared, std::string& error);
   bool upload_world(const world::IWorldBackend& backend, const world::MaterialProfile& mat,
                     const race::MlpCircuitData* mlp, const shift::vfs::VirtualFileSystem& vfs, size_t& out_world_tris,
                     size_t& out_xds_textures_used, std::string& error);

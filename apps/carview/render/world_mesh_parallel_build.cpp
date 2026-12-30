@@ -557,4 +557,61 @@ WorldGeometry build_textured_world_parallel(const WorldTriangles& world,
   return out;
 }
 
+namespace {
+thread_local bool g_monolithic_world_stage_hint = false;
+}  // namespace
+
+void set_monolithic_world_stage_hint(bool on) {
+  g_monolithic_world_stage_hint = on;
+}
+bool monolithic_world_stage_hint() {
+  return g_monolithic_world_stage_hint;
+}
+
+uint64_t hash_world_draw_content(const WorldGeometry::Draw& d, const WorldGeometry& geometry, double origin_x,
+                                 double origin_z) {
+  uint64_t h = 0x9e3779b97f4a7c15ull;
+  for (uint32_t t : {d.texture, d.texture_b, d.splat, d.light_map, d.normal_map, d.ao_map, d.layer_c, d.spec_map})
+    h = gpuworld::hash_mix(h, t);
+  h = gpuworld::hash_mix(h, uint64_t(d.blend) | uint64_t(d.decal) << 8 | uint64_t(d.cull) << 16);
+  for (float f : d.push.params) {
+    uint32_t bits = 0;
+    std::memcpy(&bits, &f, sizeof(bits));
+    h = gpuworld::hash_mix(h, bits);
+  }
+  for (float f : d.push.tint) {
+    uint32_t bits = 0;
+    std::memcpy(&bits, &f, sizeof(bits));
+    h = gpuworld::hash_mix(h, bits);
+  }
+  h = gpuworld::hash_mix(h, uint64_t(d.index_count) << 32 | d.vertex_count);
+  h = gpuworld::hash_bytes(h, &geometry.indices[d.first_index], size_t(d.index_count) * sizeof(uint32_t));
+  const uint32_t hi = d.vertex_begin + d.vertex_count - 1u;
+  for (uint32_t v = d.vertex_begin; v <= hi; ++v) {
+    const WorldVertex& wv = geometry.textured_vertices[v];
+    h = gpuworld::hash_mix(h, uint64_t(gpuworld::quantize_mm(double(wv.position[0]) + origin_x)));
+    h = gpuworld::hash_mix(h, uint64_t(gpuworld::quantize_mm(double(wv.position[1]))));
+    h = gpuworld::hash_mix(h, uint64_t(gpuworld::quantize_mm(double(wv.position[2]) + origin_z)));
+    h = gpuworld::hash_bytes(h, reinterpret_cast<const unsigned char*>(&wv) + sizeof(wv.position),
+                             sizeof(wv) - sizeof(wv.position));
+  }
+  return h;
+}
+
+void copy_staged_world_texels(const Showroom::StagedWorld& st, uint8_t* dst, VkDeviceSize texel_bytes) {
+  auto copy_one = [&st, dst](size_t i) {
+    if (!st.texel_ranges[i].second) return;
+    size_t at = size_t(st.texel_ranges[i].first);
+    for (uint32_t l = st.texel_skips[i]; l < st.texel_ranges[i].second; ++l) {
+      const auto& data = st.textures[i]->texture.levels[l].data;
+      if (!data.empty()) std::memcpy(dst + at, data.data(), data.size());
+      at += data.size();
+    }
+  };
+  if (st.textures.size() >= 16u && texel_bytes >= (4u << 20))
+    parallel_for_items(st.textures.size(), copy_one);
+  else
+    for (size_t i = 0; i < st.textures.size(); ++i) copy_one(i);
+}
+
 }  // namespace carview

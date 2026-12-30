@@ -74,6 +74,21 @@ void load_open_world_tod_and_lights(ShiftRenderContext& ctx, const world::WorldM
   }
 }
 
+void apply_mobile_circuit_budget_if_needed(ShiftRenderContext& ctx, bool is_circuit) {
+#ifdef __ANDROID__
+  if (!is_circuit) return;
+  if (auto* sr = ctx.scene->showroom()) {
+    const bool low_mem = ctx.renderer.device_local_bytes() > 0u && ctx.renderer.device_local_bytes() < (4ULL << 30);
+    const auto mplan = carview::modern::plan_mobile_circuit_budget(ctx.renderer.device_local_bytes(), low_mem, true);
+    sr->set_world_texture_budget({mplan.texture_lru_bytes, mplan.texture_lru_count});
+    if (sr->texture_cap() == carview::modern::TextureCap::kFull) sr->set_texture_cap(mplan.texture_cap);
+  }
+#else
+  (void)ctx;
+  (void)is_circuit;
+#endif
+}
+
 }  // namespace
 
 bool ShiftRenderContext::open_world_internal(const std::string& world_name, double focus_x, double focus_z,
@@ -104,29 +119,37 @@ bool ShiftRenderContext::open_world_internal(const std::string& world_name, doub
     world_static_only = true;
     return true;
   }
-  if (world_loaded) {
-    renderer.wait_idle();
-    trim_cached_car_assets_for_world_switch();
-  }
+  std::unique_ptr<world::IWorldBackend> new_backend;
+  carview::SceneHost::PreparedWorldUpload prepared_circuit{};
+  bool has_prepared_circuit = false;
   const double rad = static_preload_only ? 0.0 : (is_showroom ? 200.0 : std::min(stream_radius_m, 180.0));
   const double fx = (focus_x != 0.0 || focus_z != 0.0) ? focus_x : double(manifest.default_spawn[0]);
   const double fz = (focus_x != 0.0 || focus_z != 0.0) ? focus_z : double(manifest.default_spawn[2]);
 
+  // Prepare CPU circuit backend + textures + mesh + Vulkan staging BEFORE wait_idle().
   if (is_circuit) {
+    apply_mobile_circuit_budget_if_needed(*this, true);
     auto cb = std::make_unique<world::CircuitTrackBackend>();
     if (!cb->open_from_vfs(vfs, manifest, 0u, &error)) {
       shift::forzatech_render::record_render_session_event(SHIFT_MISSING_WORLD_ASSET, world_name, error);
       return false;
     }
-    backend = std::move(cb);
+    if (!scene->prepare_world_upload(*cb, mat_profile, nullptr, prepared_circuit, error)) return false;
+    has_prepared_circuit = true;
+    new_backend = std::move(cb);
   } else {
     auto ow = std::make_unique<world::OpenWorldBackend>();
     if (!ow->open_from_vfs(vfs, manifest, fx, fz, rad, &error)) {
       shift::forzatech_render::record_render_session_event(SHIFT_MISSING_WORLD_ASSET, world_name, error);
       return false;
     }
-    backend = std::move(ow);
+    new_backend = std::move(ow);
   }
+  if (world_loaded) {
+    renderer.wait_idle();
+    trim_cached_car_assets_for_world_switch();
+  }
+  backend = std::move(new_backend);
   active_route = 0;
   showroom_mode = is_showroom;
   active_world_name = world_name.empty() ? default_world_name : world_name;
@@ -160,19 +183,12 @@ bool ShiftRenderContext::open_world_internal(const std::string& world_name, doub
   }
   (void)scene->upload_sky_dome(sky_sample, error);
   if (!static_preload_only || is_circuit) {
-#ifdef __ANDROID__
-    if (is_circuit) {
-      if (auto* sr = scene->showroom()) {
-        const bool low_mem = renderer.device_local_bytes() > 0u && renderer.device_local_bytes() < (4ULL << 30);
-        const auto mplan = carview::modern::plan_mobile_circuit_budget(renderer.device_local_bytes(), low_mem,
-                                                                       /*monolithic_circuit=*/true);
-        sr->set_world_texture_budget({mplan.texture_lru_bytes, mplan.texture_lru_count});
-        if (sr->texture_cap() == carview::modern::TextureCap::kFull) sr->set_texture_cap(mplan.texture_cap);
-      }
+    if (has_prepared_circuit) {
+      if (!scene->commit_prepared_world_upload(std::move(prepared_circuit), error)) return false;
+    } else {
+      size_t wt = 0, wtex = 0;
+      if (!scene->upload_world(*backend, mat_profile, nullptr, vfs, wt, wtex, error)) return false;
     }
-#endif
-    size_t wt = 0, wtex = 0;
-    if (!scene->upload_world(*backend, mat_profile, nullptr, vfs, wt, wtex, error)) return false;
   }
   scene->set_material_and_lighting(mat_profile, &backend->lighting());
   shift::forzatech_render::sync_graphics_lod_state(this, /*update_stream_radius=*/false);

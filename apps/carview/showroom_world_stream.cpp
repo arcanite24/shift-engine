@@ -131,7 +131,10 @@ bool Showroom::set_world(WorldGeometry geometry, std::string& error) {
   drop_fading_world(true);
   if (arena_on() && geometry.textured && !geometry.indices.empty()) {
     StagedWorld st;
-    if (!stage_world(std::move(geometry), st, error, origin_x, origin_z)) return false;
+    set_monolithic_world_stage_hint(true);
+    const bool staged_ok = stage_world(std::move(geometry), st, error, origin_x, origin_z);
+    set_monolithic_world_stage_hint(false);
+    if (!staged_ok) return false;
     world_release_draws(world_draws_), world_draws_.clear();
     const bool ok = begin_world(std::move(st), error) && poll_world(true, nullptr);
     drop_fading_world(true);
@@ -209,6 +212,7 @@ bool Showroom::stage_world(WorldGeometry geometry, StagedWorld& out, std::string
       std::lock_guard<std::mutex> clock(cutout_cache_mutex_);
       for (const auto& wt : out.textures) {
         if (!wt) continue;
+        if (wt->cutout_alpha < 0 && cutout_cache_.count(wt->record) != 0u) continue;
         cutout_cache_[wt->record] =
             (wt->cutout_alpha >= 0) ? (wt->cutout_alpha != 0) : texture_has_cutout_alpha(wt->texture);
       }
@@ -251,9 +255,10 @@ bool Showroom::stage_world(WorldGeometry geometry, StagedWorld& out, std::string
         out.trees.push_back(tr);
       }
     }
-    // The resident arenas: relocalize indices and hash content keys (skipping pre-baked d.key != 0 draws).
+    // Relocalize arena indices and assign draw keys (monolithic set_world skips 100 MB content hashing).
     out.arena = true;
-    fh1::parallel_for(out.draws.size(), [&](size_t di) {
+    const bool monolithic = monolithic_world_stage_hint();
+    fh1::parallel_for(out.draws.size(), [this, &out, &geometry, origin_x, origin_z, monolithic](size_t di) {
       auto& d = out.draws[di];
       if (d.index_count == 0 || d.key != 0) return;
       uint32_t lo = ~0u, hi = 0;
@@ -261,34 +266,10 @@ bool Showroom::stage_world(WorldGeometry geometry, StagedWorld& out, std::string
         const uint32_t v = geometry.indices[size_t(d.first_index) + k];
         lo = std::min(lo, v), hi = std::max(hi, v);
       }
-      d.vertex_begin = lo;
-      d.vertex_count = hi - lo + 1;
+      d.vertex_begin = lo, d.vertex_count = hi - lo + 1;
       for (uint32_t k = 0; k < d.index_count; ++k) geometry.indices[size_t(d.first_index) + k] -= lo;
-      uint64_t h = 0x9e3779b97f4a7c15ull;
-      for (uint32_t t : {d.texture, d.texture_b, d.splat, d.light_map, d.normal_map, d.ao_map, d.layer_c, d.spec_map})
-        h = gpuworld::hash_mix(h, t);
-      h = gpuworld::hash_mix(h, uint64_t(d.blend) | uint64_t(d.decal) << 8 | uint64_t(d.cull) << 16);
-      for (float f : d.push.params) {
-        uint32_t bits;
-        std::memcpy(&bits, &f, sizeof bits);
-        h = gpuworld::hash_mix(h, bits);
-      }
-      for (float f : d.push.tint) {
-        uint32_t bits;
-        std::memcpy(&bits, &f, sizeof bits);
-        h = gpuworld::hash_mix(h, bits);
-      }
-      h = gpuworld::hash_mix(h, uint64_t(d.index_count) << 32 | d.vertex_count);
-      h = gpuworld::hash_bytes(h, &geometry.indices[d.first_index], size_t(d.index_count) * sizeof(uint32_t));
-      for (uint32_t v = lo; v <= hi; ++v) {
-        const WorldVertex& wv = geometry.textured_vertices[v];
-        h = gpuworld::hash_mix(h, uint64_t(gpuworld::quantize_mm(double(wv.position[0]) + origin_x)));
-        h = gpuworld::hash_mix(h, uint64_t(gpuworld::quantize_mm(double(wv.position[1]))));
-        h = gpuworld::hash_mix(h, uint64_t(gpuworld::quantize_mm(double(wv.position[2]) + origin_z)));
-        h = gpuworld::hash_bytes(h, reinterpret_cast<const unsigned char*>(&wv) + sizeof wv.position,
-                                 sizeof wv - sizeof wv.position);
-      }
-      d.key = h;
+      d.key = monolithic ? cpu_draw_key_seq_.fetch_add(1, std::memory_order_relaxed)
+                         : hash_world_draw_content(d, geometry, origin_x, origin_z);
     });
     // Populate saved_indices on the per-prop-instance spans extracted during build_textured_world()
     // using the relocalized arena indices.
@@ -428,16 +409,7 @@ bool Showroom::stage_world(WorldGeometry geometry, StagedWorld& out, std::string
                         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, *out.texels) &&
         vmaMapMemory(r.allocator_, out.texels->allocation, &mapped) == VK_SUCCESS;
     if (ok_buf && mapped) {
-      auto* dst = static_cast<uint8_t*>(mapped);
-      for (size_t i = 0; i < out.textures.size(); ++i) {
-        if (!out.texel_ranges[i].second) continue;
-        size_t at = size_t(out.texel_ranges[i].first);
-        for (uint32_t l = out.texel_skips[i]; l < out.texel_ranges[i].second; ++l) {
-          const auto& data = out.textures[i]->texture.levels[l].data;
-          if (!data.empty()) std::memcpy(dst + at, data.data(), data.size());
-          at += data.size();
-        }
-      }
+      copy_staged_world_texels(out, static_cast<uint8_t*>(mapped), texel_bytes);
       vmaUnmapMemory(r.allocator_, out.texels->allocation);
       world_staging_bytes_.fetch_add(uint64_t(texel_bytes), std::memory_order_relaxed);
     } else {
