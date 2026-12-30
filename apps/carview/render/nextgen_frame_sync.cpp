@@ -3,6 +3,7 @@
 #include "render/weather_state.h"
 
 #include <algorithm>
+#include <cmath>
 
 namespace carview {
 
@@ -40,13 +41,15 @@ void apply_weather_shelter(NextGenWeatherRuntime& w, bool indoor_showroom, float
 }
 
 void pack_nextgen_frame_uniforms(ShowroomFrame& f, const modern::NextGenGraphicsSettings& ng,
-                                 const NextGenWeatherRuntime* weather) {
+                                 const NextGenWeatherRuntime* weather, const double* world_origin_xz,
+                                 const float* world_transform) {
   const uint32_t mask = ng.feature_mask();
   if (mask == 0u) {
     for (int k = 0; k < 4; ++k) {
       f.nextgen_flags[k] = 0.0f;
       f.nextgen_weather[k] = 0.0f;
       f.nextgen_ibl_params[k] = 0.0f;
+      f.nextgen_world_xz[k] = 0.0f;
     }
     f.nextgen_weather2[0] = 1.0f;
     f.nextgen_weather2[1] = 0.0f;
@@ -103,17 +106,42 @@ void pack_nextgen_frame_uniforms(ShowroomFrame& f, const modern::NextGenGraphics
   f.nextgen_ibl_params[0] = (ng.pbr_ibl >= modern::PbrIblQuality::kShadowClampFresnel) ? 0.22f : 0.0f;
   f.nextgen_ibl_params[1] = (ng.foliage >= modern::FoliageQuality::kBacklitSss) ? 0.20f : 0.0f;
   f.nextgen_ibl_params[2] = std::clamp(w.rt_reflection, 0.0f, 1.0f);
+
+  // True world-space XZ origin (wrapped modulo TimeOfDay.fxb Clouds.Shadows.Size = 5866.3169 m)
+  // so cloud shadows & road puddles remain 100% world-anchored when driving/rotating.
+  constexpr double kCloudShadowPeriod = 5866.3169;
+  double car_gx = world_origin_xz ? world_origin_xz[0] : 0.0;
+  double car_gz = world_origin_xz ? world_origin_xz[1] : 0.0;
+  if (world_transform) {
+    const double tx = world_transform[12], ty = world_transform[13], tz = world_transform[14];
+    car_gx -= double(world_transform[0]) * tx + double(world_transform[1]) * ty + double(world_transform[2]) * tz;
+    car_gz -= double(world_transform[8]) * tx + double(world_transform[9]) * ty + double(world_transform[10]) * tz;
+  }
+  auto wrap_period = [](double v, double p) -> float {
+    v = std::fmod(v, p);
+    if (v < 0.0) v += p;
+    return float(v);
+  };
+  f.nextgen_world_xz[0] = wrap_period(car_gx, kCloudShadowPeriod);
+  f.nextgen_world_xz[1] = wrap_period(car_gz, kCloudShadowPeriod);
+  f.nextgen_world_xz[2] = (ng.cloud_shadows >= modern::CloudShadowsQuality::kDualLayer)
+                              ? std::clamp(0.35f + 0.50f * std::max(w.wetness, w.rain_intensity), 0.0f, 1.0f)
+                              : 0.0f;
+  // Verified TimeOfDay.fxb Clouds.Shadows.AtCameraIntensity (0.65) scaled by active cloud shadow intensity.
+  f.nextgen_world_xz[3] =
+      (ng.cloud_shadows != modern::CloudShadowsQuality::kOff) ? (f.nextgen_weather2[2] * (0.65f / 0.85f)) : 0.0f;
 }
 
 void sync_nextgen_frame_uniforms(const void* owner_key, ShowroomFrame& f, const modern::NextGenGraphicsSettings& ng,
-                                 bool indoor_showroom, float tunnel_blend) {
+                                 bool indoor_showroom, float tunnel_blend, const double* world_origin_xz,
+                                 const float* world_transform) {
   if (!ng.any_active()) {
-    pack_nextgen_frame_uniforms(f, ng, nullptr);
+    pack_nextgen_frame_uniforms(f, ng, nullptr, nullptr, nullptr);
     return;
   }
   const NextGenWeatherRuntime w =
       modern::step_nextgen_weather_for(owner_key, f.env_basis_x[3], ng, f.key_light[1], indoor_showroom, tunnel_blend);
-  pack_nextgen_frame_uniforms(f, ng, &w);
+  pack_nextgen_frame_uniforms(f, ng, &w, world_origin_xz, world_transform);
 }
 
 }  // namespace carview

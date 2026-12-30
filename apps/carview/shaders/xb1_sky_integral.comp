@@ -1,0 +1,125 @@
+#version 450
+precision highp int;
+precision highp float;
+// FH2 Xbox One Precomputed Atmospheric Optical-Depth Integral Compute Shader (blob_264/265/266/270).
+// Writes a 128x32 RGBA16F LUT:
+//   x in [0..63]   -> v_Rayleigh integral (RGB)
+//   x in [64..127] -> v_Mie integral (RGB)
+// Smoothly blends against previous-frame integral via AtmosphericColourBlend.
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform sampler2D prev_lut;
+layout(set = 0, binding = 1, rgba16f) writeonly uniform image2D out_lut;
+
+layout(push_constant) uniform AtmoIntegralCB {
+  vec4 sun_dir_int;     // xyz sun_dir (game frame), w Atmosphere.SunIntensity
+  vec4 rayleigh_rgb_s;  // rgb Rayleigh(R,G,B)Scale, w RayleighScatter
+  vec4 mie_ext;         // x RayleighExtinction, y MieScatter, z MieExtinction, w AtmosphericColourBlend
+  vec4 geom_p;          // x planet_radius_km (6360), y atmo_radius_km (6420), z height_offset_km (0.1), w reset_flag
+} u;
+
+const float kRayleighScaleH = 8.0;
+const float kMieScaleH = 1.2;
+const float kBetaRBase = 0.0058;
+const float kBetaMBase = 0.0210;
+
+float ray_sphere_exit(float r0, float mu, float r_max) {
+  float b = r0 * mu;
+  float c = r0 * r0 - r_max * r_max;
+  float disc = max(b * b - c, 0.0);
+  return max(-b + sqrt(disc), 0.0);
+}
+
+vec2 optical_depth_sun(vec3 pos, vec3 sun_dir, float r_planet, float r_atmo) {
+  float r = length(pos);
+  float mu = dot(pos, sun_dir) / max(r, 1e-4);
+  // Check planet shadow intersection when sun is below local horizon.
+  float h_min = r * sqrt(max(1.0 - mu * mu, 0.0));
+  if (mu < 0.0 && h_min < r_planet - 1.5) return vec2(1e4, 1e4);
+  float s_max = ray_sphere_exit(r, mu, r_atmo);
+  const int kSunSteps = 6;
+  float ds = s_max / float(kSunSteps);
+  vec2 od = vec2(0.0);
+  for (int i = 0; i < kSunSteps; ++i) {
+    vec3 sp = pos + sun_dir * ((float(i) + 0.5) * ds);
+    float h = max(length(sp) - r_planet, 0.0);
+    od.x += exp(-h / kRayleighScaleH) * ds;
+    od.y += exp(-h / kMieScaleH) * ds;
+  }
+  return od;
+}
+
+void main() {
+  ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+  ivec2 sz = imageSize(out_lut);
+  if (gid.x >= sz.x || gid.y >= sz.y) return;
+
+  int half_w = sz.x / 2;
+  bool is_mie_half = (gid.x >= half_w);
+  int lx = is_mie_half ? (gid.x - half_w) : gid.x;
+
+  // Non-linear elevation mapping concentrates texels near the horizon (V.y in [-0.05..1.0]).
+  float v_norm = (float(gid.y) + 0.5) / float(sz.y);
+  float u_norm = (float(lx) + 0.5) / float(half_w);
+  float vy = clamp(-0.05 + 1.05 * (v_norm * v_norm), -0.05, 0.9999);
+  float sin_el = sqrt(max(1.0 - vy * vy, 0.0));
+  float cos_az = 1.0 - 2.0 * u_norm;
+  float sin_az = sqrt(max(1.0 - cos_az * cos_az, 0.0));
+
+  vec3 sun_u = normalize(u.sun_dir_int.xyz);
+  vec2 sh = sun_u.xz;
+  float sh_l = length(sh);
+  vec2 s_fwd = (sh_l > 1e-4) ? (sh / sh_l) : vec2(1.0, 0.0);
+  vec2 s_lat = vec2(-s_fwd.y, s_fwd.x);
+  vec2 vh = s_fwd * cos_az + s_lat * sin_az;
+  vec3 V = normalize(vec3(vh.x * sin_el, vy, vh.y * sin_el));
+
+  float r_planet = max(u.geom_p.x, 1000.0);
+  float r_atmo = max(u.geom_p.y, r_planet + 10.0);
+  float r0 = r_planet + max(u.geom_p.z, 0.02);
+  vec3 p0 = vec3(0.0, r0, 0.0);
+
+  float view_len = ray_sphere_exit(r0, V.y, r_atmo);
+  view_len = min(view_len, 420.0);
+  const int kViewSteps = 16;
+  float ds = view_len / float(kViewSteps);
+
+  vec3 beta_r_scat = max(u.rayleigh_rgb_s.rgb, vec3(0.0)) * max(u.rayleigh_rgb_s.w, 0.0) * kBetaRBase;
+  vec3 beta_r_ext = beta_r_scat * max(u.mie_ext.x, 0.0);
+  float beta_m_scat = max(u.mie_ext.y, 0.0) * kBetaMBase;
+  float beta_m_ext = beta_m_scat * max(u.mie_ext.z, 0.0) * 1.11;
+
+  vec2 od_view = vec2(0.0);
+  vec3 sum_r = vec3(0.0);
+  vec3 sum_m = vec3(0.0);
+  for (int i = 0; i < kViewSteps; ++i) {
+    vec3 p = p0 + V * ((float(i) + 0.5) * ds);
+    float h = max(length(p) - r_planet, 0.0);
+    float d_r = exp(-h / kRayleighScaleH) * ds;
+    float d_m = exp(-h / kMieScaleH) * ds;
+    od_view += vec2(d_r, d_m);
+
+    vec2 od_sun = optical_depth_sun(p, sun_u, r_planet, r_atmo);
+    if (od_sun.x < 5e3) {
+      vec3 tau = beta_r_ext * (od_view.x + od_sun.x) + vec3(beta_m_ext * (od_view.y + od_sun.y));
+      vec3 trans = exp(-min(tau, vec3(40.0)));
+      sum_r += trans * d_r;
+      sum_m += trans * d_m;
+    }
+  }
+
+  float sun_int = max(u.sun_dir_int.w, 0.0);
+  vec3 curr = is_mie_half ? (sum_m * beta_m_scat * sun_int) : (sum_r * beta_r_scat * sun_int);
+  curr = clamp(curr, vec3(0.0), vec3(64.0));
+
+  float blend = clamp(u.mie_ext.w, 0.0, 1.0);
+  if (u.geom_p.w < 0.5 && blend < 0.999) {
+    vec2 uv = (vec2(gid) + 0.5) / vec2(sz);
+    vec3 prev = max(textureLod(prev_lut, uv, 0.0).rgb, vec3(0.0));
+    prev = mix(prev, curr, isnan(prev));
+    prev = mix(prev, curr, isinf(prev));
+    curr = mix(prev, curr, blend);
+  }
+  imageStore(out_lut, gid, vec4(curr, 1.0));
+}

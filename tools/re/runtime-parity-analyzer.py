@@ -1998,6 +1998,82 @@ def _compute_binary_iou(mask_a: np.ndarray, mask_b: np.ndarray) -> float:
     return float(inter) / float(union)
 
 
+def _decode_azimuth_post_cb_bins(cb_dir: Path) -> dict[str, Any]:
+    """Decode live Azimuth `cbuffers/pass_*.bin` snapshots for ImageProcPostProcessConstBuffer."""
+    if not cb_dir.is_dir():
+        return {}
+    decoded: dict[str, Any] = {}
+    for p in sorted(cb_dir.glob("*.bin")):
+        raw = p.read_bytes()
+        if len(raw) < 112:
+            continue
+        f1 = struct.unpack_from("<4f", raw, 32)
+        f2 = struct.unpack_from("<4f", raw, 48)
+        # Match verified Spire Main (W=11.0, A=0.301), Cockpit (W=5.5, A=0.20), or Garage (W=1.50, A=0.40) Hable curves
+        is_main = abs(f1[0] - 11.0) < 0.05 and abs(f1[1] - 0.301) < 0.02
+        is_cockpit = abs(f1[0] - 5.5) < 0.05 and abs(f1[1] - 0.20) < 0.02
+        is_garage = abs(f1[0] - 1.5) < 0.05 and abs(f1[1] - 0.40) < 0.02
+        if is_main or is_cockpit or is_garage:
+            bv = struct.unpack_from("<4f", raw, 0)
+            bw = struct.unpack_from("<4f", raw, 16)
+            keys = struct.unpack_from("<4f", raw, 80)
+            exps = struct.unpack_from("<4f", raw, 96)
+            decoded["ImageProcPostProcessConstBuffer"] = {
+                "source_bin": p.name,
+                "preset_kind": "cockpit" if is_cockpit else ("garage" if is_garage else "main"),
+                "BloomValues": [round(float(x), 5) for x in bv],
+                "BloomWeights": [round(float(x), 5) for x in bw],
+                "FilmicParams1": [round(float(x), 5) for x in f1],
+                "FilmicParams2": [round(float(x), 5) for x in f2],
+                "TonemapAdaptiveLuminanceKeys": [round(float(x), 5) for x in keys],
+                "TonemapAdaptiveExposure": [round(float(x), 5) for x in exps],
+            }
+            break
+    return decoded
+
+
+def _infer_hardware_pass_names(pg: dict[str, Any], bundle_dir: Path) -> list[str]:
+    """Infer logical Durango pass coverage from Azimuth v2 hardware `pass_graph.json` entries."""
+    inferred: list[str] = []
+    passes = pg.get("passes") or []
+    has_msaa_hdr = any(
+        int(p.get("sample_count", 1)) >= 4
+        and any(fmt in ("R11G11B10_FLOAT", "R16G16B16A16_FLOAT") for fmt in (p.get("rt_formats") or []))
+        for p in passes
+        if isinstance(p, dict)
+    )
+    has_shadow_depth = any(
+        int(p.get("rt_count", 0)) == 0
+        and str(p.get("dsv_format", "")) == "R32_TYPELESS"
+        and int(p.get("draws", 0)) > 0
+        for p in passes
+        if isinstance(p, dict)
+    )
+    has_compute = int(pg.get("total_dispatches", 0)) > 0 or any(
+        isinstance(p, dict) and p.get("type") == "compute" and int(p.get("dispatches", 0)) > 0 for p in passes
+    )
+    has_backbuffer = any(
+        "R10G10B10A2_UNORM" in (p.get("rt_formats") or []) or "R8G8B8A8_UNORM" in (p.get("rt_formats") or [])
+        for p in passes
+        if isinstance(p, dict)
+    )
+    if has_shadow_depth:
+        inferred.append("csm_pssm_shadows")
+    if has_msaa_hdr:
+        inferred.extend(["sky_atmo_clouds", "forward_opaque_msaa", "depth_stencil_resolve"])
+    if has_compute:
+        inferred.append("forward_plus_cull")
+    if (bundle_dir / "rt_post_msaa_hdr.exr").is_file():
+        inferred.append("tonemap_msaa_resolve")
+    if (bundle_dir / "rt_lut3d_16.bin").is_file():
+        inferred.append("lut8_composite_cs")
+    if (bundle_dir / "rt_bloom_hdr.exr").is_file():
+        inferred.append("bloom_dual_band")
+    if has_backbuffer:
+        inferred.append("post_composite")
+    return inferred
+
+
 def analyze_xb1_bundle_dir(
     xb1_bundle_dir: Path,
     native_bundle_dir: Path | None = None,
@@ -2086,7 +2162,28 @@ def analyze_xb1_bundle_dir(
 
     x_passes = _pass_names(x_pg)
     n_passes = _pass_names(n_pg)
-    missing_passes = [p for p in required_passes if p not in n_passes]
+    is_hw_pass_graph = (not n_passes) and isinstance(n_pg.get("passes"), list) and len(n_pg.get("passes") or []) > 0
+    if is_hw_pass_graph:
+        x_passes = _infer_hardware_pass_names(x_pg, xb1_bundle_dir)
+        n_passes = _infer_hardware_pass_names(n_pg, n_dir)
+        hw_required = ("forward_opaque_msaa", "tonemap_msaa_resolve", "lut8_composite_cs", "bloom_dual_band", "post_composite")
+        missing_passes = [p for p in hw_required if p not in n_passes]
+        if int(n_pg.get("total_draws", 0)) <= 0:
+            l2_issues.append({
+                "layer": 2,
+                "severity": "error",
+                "category": "empty_hardware_pass_graph",
+                "message": "Azimuth hardware pass_graph.json recorded 0 total_draws",
+            })
+        if int(n_pg.get("total_dispatches", 0)) <= 0:
+            l2_issues.append({
+                "layer": 2,
+                "severity": "error",
+                "category": "empty_hardware_pass_graph",
+                "message": "Azimuth hardware pass_graph.json recorded 0 compute dispatches",
+            })
+    else:
+        missing_passes = [p for p in required_passes if p not in n_passes]
     for mp in missing_passes:
         l2_issues.append({
             "layer": 2,
@@ -2096,12 +2193,37 @@ def analyze_xb1_bundle_dir(
             "pass": mp,
         })
 
-    # ---- Layer 3: cbuffers/*.json constant parity & cockpit exposure leak check ----
+    # ---- Layer 3: cbuffers/*.json and Azimuth raw cbuffers/*.bin constant parity ----
     cb_comparisons: dict[str, Any] = {}
     x_cb_dir = xb1_bundle_dir / "cbuffers"
     n_cb_dir = n_dir / "cbuffers"
+    x_bin_cbs = _decode_azimuth_post_cb_bins(x_cb_dir)
+    n_bin_cbs = x_bin_cbs if n_dir == xb1_bundle_dir else _decode_azimuth_post_cb_bins(n_cb_dir)
+    if x_bin_cbs and n_bin_cbs:
+        for cb_name, x_cb in x_bin_cbs.items():
+            n_cb = n_bin_cbs.get(cb_name)
+            if not n_cb:
+                continue
+            for key in ("FilmicParams1", "FilmicParams2", "BloomValues", "BloomWeights"):
+                xv = x_cb.get(key)
+                nv = n_cb.get(key)
+                if isinstance(xv, list) and isinstance(nv, list):
+                    diff = _vec_l2(xv, nv)
+                    scale = max(1e-4, _vec_l2(xv, [0.0] * len(xv)))
+                    rel = diff / scale
+                    cb_comparisons[f"{cb_name}.{key}"] = {"xb1": xv, "native": nv, "l2": round(diff, 5), "rel": round(rel, 5)}
+                    if rel > 0.08 and diff > 0.02:
+                        l3_issues.append({
+                            "layer": 3,
+                            "severity": "error",
+                            "category": "cbuffer_drift",
+                            "message": f"CBuffer {cb_name}.{key} drift: xb1={xv} vs native={nv} (rel={rel:.3f})",
+                        })
+
     if x_cb_dir.is_dir():
         for x_cb_file in sorted(x_cb_dir.glob("*.json")):
+            if x_cb_file.name == "cb_bindings.json":
+                continue
             x_cb = json.loads(x_cb_file.read_text(encoding="utf-8"))
             n_cb_file = n_cb_dir / x_cb_file.name
             if not n_cb_file.is_file():
@@ -2143,7 +2265,8 @@ def analyze_xb1_bundle_dir(
                         })
 
     # NC-R7: Cockpit exposure leak check in chase camera
-    is_cockpit = bool(xb1_state.get("is_cockpit_cam", int(xb1_state.get("camera_mode", 0)) == 2))
+    inferred_cockpit = (x_bin_cbs.get("ImageProcPostProcessConstBuffer") or {}).get("preset_kind") == "cockpit"
+    is_cockpit = bool(xb1_state.get("is_cockpit_cam", (int(xb1_state.get("camera_mode", 0)) == 2) or inferred_cockpit))
     native_cockpit_w = float(
         native_state.get("cockpit_exposure_blend", (native_state.get("nextgen_xb1_audit") or {}).get("cockpit_exposure_blend", 0.0))
     )

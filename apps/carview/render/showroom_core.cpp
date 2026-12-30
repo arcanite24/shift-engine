@@ -3,6 +3,7 @@
 #include "render/particle_gpu_pool.h"
 #include "render/showroom_skinned_pgeo.h"
 #include "render/spectator_gpu_buffer.h"
+#include "render/xb1_sky_pass.h"
 #include "showroom_internal.h"
 
 #include <algorithm>
@@ -233,17 +234,25 @@ Showroom::Showroom(Renderer& renderer) : r_(renderer) {
   detail::set_xb1_weather_owner(&r_, this);
 }
 
+namespace {
+void clear_showroom_side_tables(const void* showroom, const Renderer* r) {
+  detail::set_cockpit_camera_active(r, false);
+  detail::set_xb1_weather_owner(r, nullptr);
+  modern::reset_nextgen_weather_for(showroom);
+  world_draw_grid::erase(showroom);
+  pgeo_tex_async::clear_owner(showroom);
+}
+}  // namespace
+
 Showroom::~Showroom() {
-  detail::set_cockpit_camera_active(&r_, false);
-  detail::set_xb1_weather_owner(&r_, nullptr);
-  modern::reset_nextgen_weather_for(this);
-  world_draw_grid::erase(this);
+  clear_showroom_side_tables(this, &r_);
   clear_smash_hide_state();
   clear_world_cutout_cache();
-  pgeo_tex_async::clear_owner(this);
   VkDevice d = r_.device_;
   if (!d) return;
   if (!skip_wait_idle_on_destroy_) r_.wait_idle();
+  detail::destroy_xb1_sky(this);
+  detail::destroy_xb1_sky(&r_);
   rt_pipeline_.reset();
   rt_scene_.reset();
   drop_pending_world();

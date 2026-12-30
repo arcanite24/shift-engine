@@ -23,8 +23,10 @@ struct NextGenWeatherRuntime {
 
 void apply_weather_shelter(NextGenWeatherRuntime& w, bool indoor_showroom, float tunnel_blend);
 void pack_nextgen_frame_uniforms(ShowroomFrame& f, const modern::NextGenGraphicsSettings& ng,
-                                 const NextGenWeatherRuntime* weather = nullptr);
+                                 const NextGenWeatherRuntime* weather = nullptr,
+                                 const double* world_origin_xz = nullptr, const float* world_transform = nullptr);
 void sync_nextgen_frame_uniforms(const void* owner_key, ShowroomFrame& f, const modern::NextGenGraphicsSettings& ng,
-                                 bool indoor_showroom = false, float tunnel_blend = 0.0f);
+                                 bool indoor_showroom = false, float tunnel_blend = 0.0f,
+                                 const double* world_origin_xz = nullptr, const float* world_transform = nullptr);
 
 }  // namespace carview

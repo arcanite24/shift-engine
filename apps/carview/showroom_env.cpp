@@ -669,8 +669,8 @@ void Showroom::record_offscreen_view(VkCommandBuffer cmd, VkImageView color_view
       std::memcpy(u.sun_obj_col, t.cube_sun_object_color.data(), 3 * sizeof(float));
       u.sun_obj_dir[3] = std::clamp(t.cube_sun_object_size * 0.0032f, 0.025f, 0.14f);
       u.close_back_dense_col[3] = std::clamp(t.cube_sky_saturation, 0.0f, 2.0f);
-      if (u.fog_scatter_range[2] > 0.5f) u.fog_scatter_range[2] += 4.0f;
     }
+    if (is_cubemap && u.fog_scatter_range[2] > 0.5f) u.fog_scatter_range[2] += 4.0f;
     u.cam_fwd[3] = 2.0f;
     std::memcpy(env_sky_ubo_.ptr(ring_idx), &u, sizeof(SkyUniforms));
   }

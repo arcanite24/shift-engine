@@ -35,7 +35,7 @@ function(shift_ensure_carview_shaders out_generated_dir out_headers_var)
     ui.vert ui.frag ui_fast.vert ui_fast.frag ui4_mesh.vert ui4_mesh.frag ui_blur.frag
     ui4_ff.vert ui4_ff.frag ui4_overlay.vert ui4_overlay.frag ui4_vfont.vert ui4_vfont.frag
     ui4_map.vert ui4_map.frag
-    sky.vert sky.frag stars.vert stars.frag glow.vert glow.frag
+    sky.vert sky.frag stars.vert stars.frag xb1_sky_integral.comp xb1_rainbow.frag glow.vert glow.frag
     particle.vert particle.frag skid.vert skid.frag env_prefilter.frag
     contact_shadow.vert contact_shadow.frag)
   if(SHIFT_ENABLE_RAY_TRACING)

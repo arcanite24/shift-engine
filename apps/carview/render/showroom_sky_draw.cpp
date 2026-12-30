@@ -1,5 +1,6 @@
 #include "render/weather_state.h"
 #include "render/world_lights.h"
+#include "render/xb1_sky_pass.h"
 #include "showroom_internal.h"
 #include "world/open_world_async_streamer.h"
 
@@ -373,7 +374,7 @@ void Showroom::fill_sky_uniforms(const ShowroomFrame& view_frame, SkyUniforms& u
                                : 0.0f;
 }
 
-void Showroom::record_sky_before(VkCommandBuffer /*cmd*/) {
+void Showroom::record_sky_before(VkCommandBuffer cmd) {
   if (!sky_ubo_.ready()) return;
   SkyUniforms u{};
   fill_sky_uniforms(frame_, u);
@@ -384,6 +385,38 @@ void Showroom::record_sky_before(VkCommandBuffer /*cmd*/) {
     u.cam_fwd[3] = need_stars ? float(m) : 2.0f;
     std::memcpy(sky_ubo_.ptr(base_slot + m), &u, sizeof(SkyUniforms));
   }
+  const auto& ng = r_.graphics_settings().nextgen;
+  const NextGenWeatherRuntime wrt = modern::query_nextgen_weather_for(this);
+  const VkSampler sky_samp = r_.sampler_ ? r_.sampler_ : sampler_;
+  detail::Xb1SkyIntegralParams sp{};
+  sp.device = r_.device_;
+  sp.allocator = r_.allocator_;
+  sp.pipe_cache = r_.pipeline_cache();
+  sp.sampler = sky_samp;
+  sp.active = (ng.atmosphere != modern::AtmosphereQuality::kRetail);
+  sp.is_moon = tod_state_.is_moon;
+  sp.tod_hours = tod_state_.tod_sec / 3600.0f;
+  sp.real_time_sec = tod_real_time_;
+  for (int i = 0; i < 3; ++i) {
+    sp.sun_dir[i] = tod_state_.sun_dir[size_t(i)];
+    sp.moon_dir[i] = tod_state_.is_moon ? tod_state_.sun_object_dir[size_t(i)] : -tod_state_.sun_dir[size_t(i)];
+    sp.fog_color[i] = tod_state_.fog_color[size_t(i)];
+  }
+  if (!tod_state_.is_moon) sp.moon_dir[1] = std::max(sp.moon_dir[1], 0.15f);
+  sp.storm_weight = std::clamp(wrt.rain_intensity, 0.0f, 1.0f);
+  sp.overcast_weight = std::clamp(std::max(wrt.cloud_shadow_intensity, wrt.dampness), 0.0f, 1.0f);
+  (void)detail::record_xb1_sky_integral(this, cmd, sp);
+
+  detail::Xb1RainbowFrameState rbs{};
+  rbs.active = (ng.atmosphere >= modern::AtmosphereQuality::kFull) && (wrt.rainbow_intensity > 0.005f);
+  rbs.intensity = rbs.active ? wrt.rainbow_intensity : 0.0f;
+  for (int i = 0; i < 3; ++i) {
+    rbs.cam_fwd[i] = u.cam_fwd[i];
+    rbs.cam_right[i] = u.cam_right[i];
+    rbs.cam_up[i] = u.cam_up[i];
+    rbs.sun_dir[i] = u.sun_dir[i];
+  }
+  detail::set_xb1_rainbow_state(&r_, rbs);
 }
 
 void Showroom::record_sky_draw(VkCommandBuffer cmd) {

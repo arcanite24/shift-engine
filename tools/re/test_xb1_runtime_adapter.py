@@ -170,6 +170,56 @@ class Xb1RuntimeAdapterTests(unittest.TestCase):
             self.assertFalse(rep8["passed"])
             self.assertIn("xb1_clamp_shadowed_ibl", _msgs(rep8))
 
+    def test_azimuth_v2_hardware_pass_graph_and_raw_cb_bin_decoding(self):
+        """Regression test for live Azimuth v2.3 proxy bundles (hardware pass_graph + raw .bin CBs)."""
+        import struct
+        from PIL import Image
+
+        with tempfile.TemporaryDirectory(prefix="xb1_azm_v2_") as tmp_s:
+            bdir = Path(tmp_s) / "xb1_s1_live"
+            (bdir / "cbuffers").mkdir(parents=True)
+            (bdir / "xb1_state.json").write_text(
+                json.dumps({"schema_version": 2, "oracle_format": "d3d12_xb1", "width": 64, "height": 64, "max_msaa_samples": 4}),
+                encoding="utf-8",
+            )
+            (bdir / "pass_graph.json").write_text(
+                json.dumps({
+                    "schema_version": 2,
+                    "total_draws": 1800,
+                    "total_dispatches": 53,
+                    "passes": [
+                        {"pass_index": 0, "type": "graphics", "rt_count": 0, "sample_count": 1, "dsv_format": "R32_TYPELESS", "rt_formats": [], "draws": 160, "dispatches": 0},
+                        {"pass_index": 1, "type": "graphics", "rt_count": 1, "sample_count": 4, "dsv_format": "R32_TYPELESS", "rt_formats": ["R11G11B10_FLOAT"], "draws": 1200, "dispatches": 0},
+                        {"pass_index": 2, "type": "compute", "rt_count": 0, "sample_count": 1, "dsv_format": "UNKNOWN", "rt_formats": [], "draws": 0, "dispatches": 53},
+                        {"pass_index": 3, "type": "graphics", "rt_count": 1, "sample_count": 1, "dsv_format": "UNKNOWN", "rt_formats": ["R10G10B10A2_UNORM"], "draws": 1, "dispatches": 0},
+                    ],
+                }),
+                encoding="utf-8",
+            )
+            # Pack raw ImageProcPostProcessConstBuffer binary (Main Hable W=11.0, A=0.301)
+            cb_raw = bytearray(256)
+            struct.pack_into("<4f", cb_raw, 0, 0.74, 0.9, 0.004, 4.0)
+            struct.pack_into("<4f", cb_raw, 16, 0.025, 0.07, 0.25, 0.069)
+            struct.pack_into("<4f", cb_raw, 32, 11.0, 0.301, 0.1, 0.2)
+            struct.pack_into("<4f", cb_raw, 48, 0.2, 0.001, 0.3, 0.0)
+            struct.pack_into("<4f", cb_raw, 80, 0.0, 18.0, 85.0, 160.0)
+            struct.pack_into("<4f", cb_raw, 96, 3.0, 1.9, 1.0, 0.6)
+            (bdir / "cbuffers" / "pass_055_cb21_240.bin").write_bytes(bytes(cb_raw))
+            (bdir / "cbuffers" / "cb_bindings.json").write_text(json.dumps({"bindings": []}), encoding="utf-8")
+
+            depth = np.full((64, 64), 0.85, dtype="<f4")
+            (bdir / "depth.f32").write_bytes(struct.pack("<4I", 0x44323346, 64, 64, 0) + depth.tobytes())
+            rpa.write_hdr_f32(bdir / "rt_post_msaa_hdr.exr", np.full((64, 64, 3), 14.875, dtype=np.float32))
+            rpa.write_hdr_f32(bdir / "rt_bloom_hdr.exr", np.full((16, 16, 3), 1.5, dtype=np.float32))
+            (bdir / "rt_lut3d_16.bin").write_bytes(bytes(16 * 16 * 16 * 4))
+            Image.fromarray(np.full((64, 64, 3), 120, dtype=np.uint8), mode="RGB").save(bdir / "final_ldr.png")
+
+            rep = rpa.analyze_xb1_bundle_dir(bdir, require_artifacts=True)
+            self.assertTrue(rep["passed"], rep)
+            self.assertIn("ImageProcPostProcessConstBuffer.FilmicParams1", rep["layer3"]["comparisons"])
+            self.assertEqual(rep["layer3"]["comparisons"]["ImageProcPostProcessConstBuffer.FilmicParams1"]["xb1"][0], 11.0)
+            self.assertAlmostEqual(rep["layer4"]["hdr_targets"]["rt_post_msaa_hdr.exr"]["xb1_peak"], 14.875, places=3)
+
     def test_xenos_fh1frame_backward_compatibility(self):
         """Existing xenos_fh1frame mode & NC1..NC11 remain 100% backward-compatible."""
         buf = io.StringIO()

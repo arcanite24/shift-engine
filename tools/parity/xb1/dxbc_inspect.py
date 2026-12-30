@@ -627,6 +627,38 @@ def scan_shaders_zip(zip_path: Path, *, limit: int = 0) -> dict[str, Any]:
     }
 
 
+def decode_cbuffer_bin(raw_bytes: bytes, rdef_cbuffer: dict[str, Any]) -> dict[str, Any]:
+    """Decode raw D3D12 constant-buffer bytes using an RDEF `cbuffer` variable table."""
+    out: dict[str, Any] = {}
+    for var in rdef_cbuffer.get("variables") or []:
+        name = str(var.get("name") or "")
+        off = int(var.get("offset", 0))
+        sz = int(var.get("size", 0))
+        vtype = var.get("type") or {}
+        base_t = str(vtype.get("type", "float"))
+        rows = max(1, int(vtype.get("rows", 1)))
+        cols = max(1, int(vtype.get("cols", 1)))
+        elems = int(vtype.get("elements", 0))
+        if not name or off < 0 or off + 4 > len(raw_bytes):
+            continue
+        fmt_ch = "f" if base_t == "float" else ("I" if base_t in ("uint", "bool") else ("i" if base_t == "int" else ""))
+        if not fmt_ch:
+            continue
+        count = min(max(1, sz // 4), rows * cols * max(1, elems))
+        if off + count * 4 > len(raw_bytes):
+            count = (len(raw_bytes) - off) // 4
+        if count <= 0:
+            continue
+        vals = list(struct.unpack_from(f"<{count}{fmt_ch}", raw_bytes, off))
+        if base_t == "bool" and count == 1:
+            out[name] = bool(vals[0] != 0)
+        elif count == 1:
+            out[name] = float(vals[0]) if fmt_ch == "f" else int(vals[0])
+        else:
+            out[name] = [round(float(v), 6) if fmt_ch == "f" else int(v) for v in vals]
+    return out
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--xb1-mount", type=Path, default=None, help="Root of extracted Spire 1.0.0.6 Mount directory")

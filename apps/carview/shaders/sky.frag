@@ -69,6 +69,22 @@ layout(set = 0, binding = 8) uniform sampler2D tex_close_am_f; // CloseCloudAmbi
 layout(set = 0, binding = 9) uniform sampler2D tex_close_am_b; // CloseCloudAmbientBack0.xds
 layout(set = 0, binding = 10) uniform sampler2D tex_close_tb_f;// CloseCloudTopBottomAmbientFront0.xds
 layout(set = 0, binding = 11) uniform sampler2D tex_close_tb_b;// CloseCloudTopBottomAmbientBack0.xds
+layout(set = 0, binding = 12) uniform sampler2D tex_xb1_sky_lut; // 128x32 RGBA16F precomputed Rayleigh|Mie integral
+layout(set = 0, binding = 13) uniform Xb1SkyUbo {
+  highp vec4 rayleigh_mie_k;   // x k_R, y k_M, z p_z(1+g^2), w p_w(2g)
+  vec4 airglow_bot;            // rgb AirGlowBottom, w airglow_power
+  vec4 airglow_top;            // rgb AirGlowTop, w alpha_scale
+  highp vec4 moon_dir;         // xyz real MoonDirection (game frame), w alpha_pow
+  vec4 moon_glow;              // rgb MoonGlowColour, w m_k
+  highp vec4 moon_mie;         // x m_z, y m_w, z brightness_max, w cloud_storm_darken
+  vec4 cube_tweak;             // rgb cube_glow_col, w cube_glow_pow
+  highp vec4 cube_scale_fog;   // x cube_scale, y cube_clamp, z sky_fog_density, w sky_fog_near_dist
+  vec4 sky_fog_col;            // rgb SkyFogColour, w cloud_fade_bias
+  vec4 cloud_layer_w;          // x Cirrus, y Summer, z Threatening, w Stormy coverage weights
+  highp vec4 cloud_speeds;     // x Cirrus(0.2), y Summer(0.3), z Threatening(1.0), w Stormy(0.7) scroll phase
+  vec4 cloud_bot2_col;         // rgb BottomLight2 color, w BottomLight2 intensity
+  vec4 cloud_bot2_p;           // x bot2_pow, y bot2_mask_pow, z back_mask_pow, w cube_cloud_scale
+} xb1;
 
 layout(location = 0) in highp vec2 v_ndc;
 layout(location = 1) in highp vec2 v_uv;
@@ -90,54 +106,67 @@ mediump vec3 out_rgb(mediump vec3 c) {
   return kLinearOut ? c : encode_srgb(c);
 }
 
-// FH2 Xbox One physical Rayleigh + Henyey-Greenstein Mie sky (TimeOfDay.fxb + blob_119/120):
-//   SunIntensity=5.0, RayleighScatter=0.55, RGB=(1.00, 2.36, 4.07), MieScatter=0.21, MiePhase=0.76.
-vec3 xb1_eval_rayleigh_mie(highp vec3 V, highp vec3 sun_u, int atmo_tier, bool is_cube, float sky_alpha) {
-  highp float vy = max(V.y, 0.015);
-  highp float sy = sun_u.y;
-  highp float cos_t = clamp(dot(V, sun_u), -1.0, 1.0);
-  highp float day_w = smoothstep(-0.10, 0.16, sy);
-  highp float airmass_v = 1.0 / (vy + 0.15 * pow(vy * 90.0 + 3.885, -1.253));
-  highp float airmass_s = 1.0 / (max(sy, 0.02) + 0.15);
-  highp float opt_d = min(airmass_v * 0.42 + airmass_s * 0.18, 14.0);
-  highp float phase_r = (3.0 / (16.0 * kPi)) * (1.0 + cos_t * cos_t);
-  const highp float g = 0.76;
-  const highp float g2 = g * g;
-  highp float phase_m = ((1.0 - g2) / (4.0 * kPi)) / pow(max(1.0 + g2 - 2.0 * g * cos_t, 1e-3), 1.5);
-  highp vec3 beta_r = vec3(1.00, 2.36, 4.07) * (0.55 * 0.042);
-  highp float beta_m = 0.21 * 0.045;
-  highp vec3 trans_r = exp(-beta_r * opt_d);
-  highp float trans_m = exp(-beta_m * 1.10 * opt_d);
-  vec3 res = vec3((beta_r * phase_r * airmass_v * trans_r + vec3(beta_m * phase_m * min(airmass_v, 6.0) * trans_m)) *
-                  (5.0 * day_w));
+// FH2 Xbox One physical Rayleigh + Cornette-Shanks Mie sky (blob_119 + blob_264/265 integral LUT):
+// Zero 58% blending over the 360 gradient dome; evaluates exact precomputed integral LUT + phase +
+// TimeOfDay.fxb NightAirglow + real MoonDir Mie halo + ApplyCubemapSettings glow/clamp.
+vec3 xb1_eval_physical_sky(highp vec3 V, highp vec3 sun_u, int atmo_tier, bool is_cube) {
+  highp vec2 sh = sun_u.xz;
+  highp float sh_l = length(sh);
+  highp vec2 s_fwd = (sh_l > 1e-4) ? (sh / sh_l) : vec2(1.0, 0.0);
+  highp vec2 vh = V.xz;
+  highp float vh_l = length(vh);
+  highp float cos_az = (vh_l > 1e-4) ? clamp(dot(vh / vh_l, s_fwd), -1.0, 1.0) : 1.0;
+  highp float u_lut = clamp(0.5 - 0.5 * cos_az, 0.0, 1.0);
+  highp float v_lin = clamp((V.y + 0.05) / 1.05, 0.0, 1.0);
+  highp float v_lut = clamp(sqrt(v_lin), 0.0, 1.0);
+
+  // Half-width texel-centre addressing into 128x32 side-by-side Rayleigh (left) | Mie (right) LUT.
+  highp float u_r = (0.5 + u_lut * 63.0) / 128.0;
+  highp float u_m = (64.5 + u_lut * 63.0) / 128.0;
+  highp float v_c = (0.5 + v_lut * 31.0) / 32.0;
+  vec3 v_rayleigh = max(textureLod(tex_xb1_sky_lut, vec2(u_r, v_c), 0.0).rgb, vec3(0.0));
+  vec3 v_mie = max(textureLod(tex_xb1_sky_lut, vec2(u_m, v_c), 0.0).rgb, vec3(0.0));
+
+  // Exact blob_119 Rayleigh + Cornette-Shanks Mie phase functions.
+  highp float cos_s = clamp(dot(V, sun_u), -1.0, 1.0);
+  highp float c2 = 1.0 + cos_s * cos_s;
+  highp float p_r = xb1.rayleigh_mie_k.x * c2;
+  highp float p_m = xb1.rayleigh_mie_k.y * c2 /
+                    pow(max(abs(xb1.rayleigh_mie_k.z - xb1.rayleigh_mie_k.w * cos_s), 1e-4), 1.5);
+  vec3 res = v_rayleigh * float(p_r) + v_mie * float(p_m);
+
   if (atmo_tier >= 2) {
-    float night_w = 1.0 - float(smoothstep(-0.14, 0.10, sy));
-    float day_fade = clamp(max(0.8 - clamp(sky_alpha, 0.0, 1.0), 0.0) * 1.25, 0.0, 1.0);
-    float horiz = pow(1.0 - clamp(float(vy), 0.0, 1.0), 2.4);
-    res += vec3(0.010 + 0.018 * horiz, 0.018 + 0.036 * horiz, 0.036 + 0.048 * horiz) * night_w;
-    highp vec3 mdir = normalize(vec3(-sun_u.x, max(-sun_u.y, 0.12), -sun_u.z));
-    highp float cm = clamp(dot(V, mdir), -1.0, 1.0);
-    highp float mmie = ((1.0 - g2) / (4.0 * kPi)) / pow(max(1.0 + g2 - 2.0 * g * cm, 1e-3), 1.5);
-    res += vec3(0.78, 0.86, 1.00) * (min(float(mmie) * 0.06, 0.45) * night_w * day_fade);
+    // Exact blob_119 Night Airglow + Moon daylight fade max(0.8 - alpha, 0) * 1.25 + real MoonDir halo.
+    highp float t_air = pow(clamp(0.5 * (V.y + 1.0), 0.0, 1.0), max(xb1.airglow_bot.w, 0.1));
+    res += mix(xb1.airglow_bot.rgb, xb1.airglow_top.rgb, float(t_air));
+    highp float sky_alpha = pow(clamp(length(res) * xb1.airglow_top.w, 0.0, 1.0), max(xb1.moon_dir.w, 0.1));
+    float moon_fade = clamp(max(0.8 - float(sky_alpha), 0.0) * 1.25, 0.0, 1.0);
+    highp vec3 moon_u = normalize(xb1.moon_dir.xyz);
+    highp float cos_m = clamp(dot(V, moon_u), -1.0, 1.0);
+    highp float p_moon = xb1.moon_glow.w * (1.0 + cos_m * cos_m) /
+                         pow(max(abs(xb1.moon_mie.x - xb1.moon_mie.y * cos_m), 1e-4), 1.5);
+    res += xb1.moon_glow.rgb * (moon_fade * float(p_moon));
   }
+
   if (is_cube) {
-    float pk = max(res.r, max(res.g, res.b));
-    res *= 1.0 / (1.0 + pk * 0.25);
+    // Exact blob_119 ApplyCubemapSettings: glow + CubemapScale + CubemapClamp.
+    highp float g_c = pow(clamp(0.5 * (cos_s + 1.0), 0.0, 1.0), max(xb1.cube_tweak.w, 0.5));
+    res = min((res + xb1.cube_tweak.rgb * float(g_c)) * float(xb1.cube_scale_fog.x), vec3(xb1.cube_scale_fog.y));
   }
-  return max(res, vec3(0.0));
+  return clamp(res, vec3(0.0), vec3(max(xb1.moon_mie.z, 1.0)));
 }
 
-// FH2 XB1 procedural post-storm anti-solar rainbow (40.0..42.6 deg around -sun_dir).
-vec3 xb1_eval_rainbow(highp vec3 V, highp vec3 sun_u, float inten) {
-  if (inten <= 0.005 || V.y <= 0.0) return vec3(0.0);
-  highp float ang_deg = degrees(acos(clamp(-dot(V, sun_u), -1.0, 1.0)));
-  float u = float((ang_deg - 40.0) / 2.6);
-  if (u <= 0.0 || u >= 1.0) return vec3(0.0);
-  float env = sin(u * 3.14159265) * float(smoothstep(0.0, 0.09, V.y));
-  vec3 spec = vec3(clamp(1.0 - abs(u - 0.82) * 3.2, 0.0, 1.0),
-                   clamp(1.0 - abs(u - 0.50) * 3.0, 0.0, 1.0),
-                   clamp(1.0 - abs(u - 0.20) * 3.2, 0.0, 1.0));
-  return spec * (inten * env * 0.42);
+// Exact blob_120 & blob_155 exponential SkyFogParams aerial perspective applied across ALL cloud layers.
+vec3 xb1_apply_cloud_aerial(vec3 cloud_rgb, vec3 sky_scatter, highp float vy, float alpha, bool is_cube) {
+  highp float dist_km = clamp(1.8 / max(vy + 0.06, 0.04), 0.0, 80.0);
+  highp float near_km = max(xb1.cube_scale_fog.w, 0.0);
+  highp float fog_d = max(xb1.cube_scale_fog.z, 0.0) * 0.045;
+  float trans = float(exp(-max(dist_km - near_km, 0.0) * fog_d));
+  vec3 c = mix(sky_scatter, cloud_rgb, trans);
+  if (is_cube) {
+    c = min(c * xb1.cloud_bot2_p.w, vec3(xb1.cube_scale_fog.y));
+  }
+  return c * alpha;
 }
 
 void main() {
@@ -151,39 +180,28 @@ void main() {
   highp float sun_sc_cached = -1.0;
   vec3 base_lin_rgb = vec3(0.0);
   if (mode == 0 || mode == 2) {
-    // 1. Atmosphere gradient dome + elliptical sun haze (SKY_AND_TOD.md §3.2):
-    // honor AtmosphereBottomClampPower (atmo_bottom.w), AtmosphereClampPower (atmo_haze.w),
-    // and AtmosphereColourPower (atmo_top.w) with a C1-smooth soft knee at the horizon so
-    // atmo_pow < 1.0 never creates a razor-sharp horizontal white shelf at V.y = lo.
-    highp float lo = clamp(sky.atmo_bottom.w, 0.0, 0.85);
-    highp float hi = max(sky.atmo_haze.w, lo + 0.08);
-    highp float atmo_pow = max(sky.atmo_top.w, 0.04);
-    highp float h_u = clamp((V.y - lo * 0.25) / max(hi - lo * 0.25, 0.08), 0.0, 1.0);
-    highp float h_raw = pow(max(h_u, 0.0), atmo_pow);
-    highp float h_t = clamp(h_raw, 0.0, 1.0) * smoothstep(-0.015, 0.045, V.y);
-    vec3 base_rgb = mix(sky.atmo_bottom.rgb, sky.atmo_top.rgb, float(h_t));
-
-    // Retail #3949 Sky Dome: vertical tangent orthogonal to haze_dir stretches sunset haze along horizon.
-    highp vec3 S = sky.haze_dir.xyz;
-    highp vec3 up_t = vec3(0.0, -1.0, 0.0) - dot(vec3(0.0, -1.0, 0.0), S) * S;
-    highp float tl = length(up_t);
-    highp vec3 T = tl > 1e-4 ? (up_t / tl) : vec3(0.0, -1.0, 0.0);
-    highp float haze_dot = clamp(dot(V, S), 0.0, 1.0) *
-                           clamp(1.0 + (sky.atmo_haze_p.z - 1.0) * abs(dot(V, T)), 0.15, 4.0);
-    highp float haze_t = clamp(sky.atmo_haze_p.y * pow(max(haze_dot, 0.0), max(sky.atmo_haze_p.x, 0.5)), 0.0, 1.0) *
-                         sky.atmo_haze_p.w;
-
-    vec3 lin_rgb = clamp(mix(base_rgb, sky.atmo_haze.rgb, float(haze_t)), vec3(0.0), vec3(1.0)) * float(sky.sun_dir.w);
+    vec3 lin_rgb;
     if (atmo_tier >= 1) {
-      float retail_luma = max(dot(lin_rgb, vec3(0.2125, 0.7154, 0.0721)), 0.04);
-      vec3 phys_sky = xb1_eval_rayleigh_mie(V, sun_u, atmo_tier, is_cube_sky, clamp(retail_luma, 0.0, 1.0));
-      float phys_luma = max(dot(phys_sky, vec3(0.2125, 0.7154, 0.0721)), 0.04);
-      // Match TOD exposure energy while bringing physical Rayleigh gradient + Mie solar scatter.
-      vec3 phys_matched = phys_sky * clamp(retail_luma / phys_luma, 0.45, 2.20);
-      lin_rgb = mix(lin_rgb, phys_matched, 0.58 * float(smoothstep(-0.02, 0.08, V.y)));
-      if (atmo_tier >= 2 && sky.fog_scatter_range.w > 0.005) {
-        lin_rgb += xb1_eval_rainbow(V, sun_u, sky.fog_scatter_range.w) * float(sky.sun_dir.w);
-      }
+      lin_rgb = xb1_eval_physical_sky(V, sun_u, atmo_tier, is_cube_sky);
+    } else {
+      // 1. Retail 360 atmosphere gradient dome + elliptical sun haze (SKY_AND_TOD.md §3.2).
+      highp float lo = clamp(sky.atmo_bottom.w, 0.0, 0.85);
+      highp float hi = max(sky.atmo_haze.w, lo + 0.08);
+      highp float atmo_pow = max(sky.atmo_top.w, 0.04);
+      highp float h_u = clamp((V.y - lo * 0.25) / max(hi - lo * 0.25, 0.08), 0.0, 1.0);
+      highp float h_raw = pow(max(h_u, 0.0), atmo_pow);
+      highp float h_t = clamp(h_raw, 0.0, 1.0) * smoothstep(-0.015, 0.045, V.y);
+      vec3 base_rgb = mix(sky.atmo_bottom.rgb, sky.atmo_top.rgb, float(h_t));
+
+      highp vec3 S = sky.haze_dir.xyz;
+      highp vec3 up_t = vec3(0.0, -1.0, 0.0) - dot(vec3(0.0, -1.0, 0.0), S) * S;
+      highp float tl = length(up_t);
+      highp vec3 T = tl > 1e-4 ? (up_t / tl) : vec3(0.0, -1.0, 0.0);
+      highp float haze_dot = clamp(dot(V, S), 0.0, 1.0) *
+                             clamp(1.0 + (sky.atmo_haze_p.z - 1.0) * abs(dot(V, T)), 0.15, 4.0);
+      highp float haze_t = clamp(sky.atmo_haze_p.y * pow(max(haze_dot, 0.0), max(sky.atmo_haze_p.x, 0.5)), 0.0, 1.0) *
+                           sky.atmo_haze_p.w;
+      lin_rgb = clamp(mix(base_rgb, sky.atmo_haze.rgb, float(haze_t)), vec3(0.0), vec3(1.0)) * float(sky.sun_dir.w);
     }
     // Transition smoothly across the geometric horizon into the horizon fog colour over a wide
     // C1-smooth band (-0.08..+0.04) so high-elevation mountain gaps never show a bright-to-dark
@@ -302,11 +320,26 @@ void main() {
 
       float far_a = clamp(alpha_f + alpha_b * (1.0 - alpha_f), 0.0, 1.0);
       vec3 far_premul = col_f * alpha_f + col_b * alpha_b * (1.0 - alpha_f);
-      if (far_a > 0.001) {
-        if (atmo_tier >= 1) {
-          float cloud_aerial = exp(-max(float(V.y), 0.01) * 5.5) * 0.45;
-          far_premul = mix(far_premul, sky.fog_color.rgb * float(sky.sun_dir.w) * far_a, cloud_aerial);
+      if (atmo_tier >= 1) {
+        // XB1 4-layer dynamic cloud progression: Layer 0 Cirrus (0.2) + Layer 1 Summer (0.3)
+        // with smoothstep density fade f = sat(2*(2*fade - (1-fade_map))) and SkyFogParams aerial.
+        float w_cirrus = clamp(xb1.cloud_layer_w.x, 0.0, 1.0);
+        float w_summer = clamp(xb1.cloud_layer_w.y, 0.0, 1.0);
+        float f_c = clamp(2.0 * (2.0 * w_cirrus - (1.0 - clamp(alpha_f * 2.0, 0.0, 1.0))), 0.0, 1.0);
+        float f_s = clamp(2.0 * (2.0 * w_summer - (1.0 - clamp(alpha_b * 2.0, 0.0, 1.0))), 0.0, 1.0);
+        float op_f = alpha_f * (f_c * f_c * (3.0 - 2.0 * f_c));
+        float op_b = alpha_b * (f_s * f_s * (3.0 - 2.0 * f_s));
+        far_a = clamp(op_f + op_b * (1.0 - op_f), 0.0, 1.0);
+        if (far_a > 0.001) {
+          vec3 far_straight = (col_f * op_f + col_b * op_b * (1.0 - op_f)) / max(far_a, 1e-4);
+          far_straight *= clamp(xb1.moon_mie.w, 0.20, 1.0);
+          vec3 sky_sc = (mode == 2) ? base_lin_rgb : (xb1.sky_fog_col.rgb * float(sky.sun_dir.w));
+          far_premul = xb1_apply_cloud_aerial(far_straight, sky_sc, V.y, far_a, is_cube_sky);
+        } else {
+          far_premul = vec3(0.0);
         }
+      }
+      if (far_a > 0.001) {
         acc_premul = far_premul + acc_premul * (1.0 - far_a);
         acc_a = far_a + acc_a * (1.0 - far_a);
       }
@@ -354,13 +387,26 @@ void main() {
                                   : textureGrad(tex_close_tb_f, cuv_f, cuv_dx, cuv_dy).rg;
           vec3 base_f = mix(sky.close_dense_col.rgb * sky.close_dense_col.w,
                             sky.close_thin_col.rgb * sky.close_thin_col.w, am_f);
-          vec3 back_f = sky.close_back_col.rgb * sky.close_intens.x * back_phase * (1.0 - ad_f.g);
+          float back_m_f = (atmo_tier >= 1) ? pow(clamp(1.0 - ad_f.g, 0.0, 1.0), max(xb1.cloud_bot2_p.z, 0.25))
+                                            : (1.0 - ad_f.g);
+          vec3 back_f = sky.close_back_col.rgb * sky.close_intens.x * back_phase * back_m_f;
           vec3 top_f = sky.close_top_col.rgb * sky.close_intens.y * top_phase * pow(tb_f.r, top_mask_pow);
           vec3 bot_f = sky.close_bot_col.rgb * sky.close_intens.z *
                        mix(0.36, 1.0, pow(sun_wrap, max(sky.close_bot_col.w * 0.5, 0.5))) *
                        pow(tb_f.g, bot_mask_pow);
+          if (atmo_tier >= 1) {
+            float bot2_ph = pow(sun_dot, max(xb1.cloud_bot2_p.x, 0.5));
+            bot_f += xb1.cloud_bot2_col.rgb * xb1.cloud_bot2_col.w * bot2_ph *
+                     pow(tb_f.g, max(xb1.cloud_bot2_p.y, 0.25));
+          }
           lit_f = base_f + back_f + top_f + bot_f;
           ca_f = pow(smoothstep(0.03, 0.96, ad_f.r), alpha_curve) * sky.close_layers.x;
+          if (atmo_tier >= 1) {
+            float w_thr = clamp(xb1.cloud_layer_w.z, 0.0, 1.0);
+            float f_thr = clamp(2.0 * (2.0 * w_thr - (1.0 - ad_f.r)), 0.0, 1.0);
+            ca_f *= (f_thr * f_thr * (3.0 - 2.0 * f_thr));
+            lit_f *= clamp(xb1.moon_mie.w, 0.20, 1.0);
+          }
         }
         float ca_f_h = clamp(ca_f * h_fade, 0.0, 1.0);
 
@@ -379,13 +425,26 @@ void main() {
                             sky.close_back_thin_col.rgb * sky.close_thin_col.w, am_b);
           float back_phase_b = kMobileFast ? back_phase : pow(sun_dot, max(sky.close_back_curves.x, 0.5));
           float top_phase_b = kMobileFast ? top_phase : mix(0.42, 1.0, pow(sun_wrap, max(sky.close_back_curves.z * 0.5, 0.5)));
-          vec3 back_b = sky.close_back_col.rgb * sky.close_back_curves.y * back_phase_b * (1.0 - ad_b.g);
+          float back_m_b = (atmo_tier >= 1) ? pow(clamp(1.0 - ad_b.g, 0.0, 1.0), max(xb1.cloud_bot2_p.z, 0.25))
+                                            : (1.0 - ad_b.g);
+          vec3 back_b = sky.close_back_col.rgb * sky.close_back_curves.y * back_phase_b * back_m_b;
           vec3 top_b = sky.close_top_col.rgb * sky.close_back_curves.w * top_phase_b * pow(tb_b.r, top_mask_pow);
           vec3 bot_b = sky.close_back_bot_col.rgb * sky.close_back_thin_col.w *
                        (kMobileFast ? top_phase : mix(0.36, 1.0, pow(sun_wrap, max(sky.close_back_bot_col.w * 0.5, 0.5)))) *
                        pow(tb_b.g, bot_mask_pow);
+          if (atmo_tier >= 1) {
+            float bot2_ph = pow(sun_dot, max(xb1.cloud_bot2_p.x, 0.5));
+            bot_b += xb1.cloud_bot2_col.rgb * xb1.cloud_bot2_col.w * bot2_ph *
+                     pow(tb_b.g, max(xb1.cloud_bot2_p.y, 0.25));
+          }
           lit_b = base_b + back_b + top_b + bot_b;
           ca_b = pow(smoothstep(0.03, 0.96, ad_b.r), alpha_curve) * sky.close_layers.y;
+          if (atmo_tier >= 1) {
+            float w_stm = clamp(xb1.cloud_layer_w.w, 0.0, 1.0);
+            float f_stm = clamp(2.0 * (2.0 * w_stm - (1.0 - ad_b.r)), 0.0, 1.0);
+            ca_b *= (f_stm * f_stm * (3.0 - 2.0 * f_stm));
+            lit_b *= clamp(xb1.moon_mie.w, 0.20, 1.0);
+          }
           }
         }
 
@@ -393,6 +452,10 @@ void main() {
         float close_a = clamp(ca_f_h + ca_b_h * (1.0 - ca_f_h), 0.0, 1.0);
         vec3 close_premul = lit_f * ca_f_h + lit_b * ca_b_h * (1.0 - ca_f_h);
         if (close_a > 0.001) {
+          if (atmo_tier >= 1) {
+            vec3 sky_sc = (mode == 2) ? base_lin_rgb : (xb1.sky_fog_col.rgb * float(sky.sun_dir.w));
+            close_premul = xb1_apply_cloud_aerial(close_premul / max(close_a, 1e-4), sky_sc, V.y, close_a, is_cube_sky);
+          }
           acc_premul = close_premul + acc_premul * (1.0 - close_a);
           acc_a = close_a + acc_a * (1.0 - close_a);
         }

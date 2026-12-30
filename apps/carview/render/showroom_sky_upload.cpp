@@ -1,3 +1,4 @@
+#include "render/xb1_sky_pass.h"
 #include "showroom_internal.h"
 
 #include "sky_frag_spv.h"
@@ -47,21 +48,24 @@ bool create_sky_shaders(VkDevice device, SkyShaderBundle& s, std::string& error)
 
 void write_sky_descriptor_sets(VkDevice device, VkSampler sky_samp, VkBuffer ubo_buf, VkDeviceSize ubo_size,
                                VkDescriptorSet sets[6], const VkImageView disc_views[6],
-                               const VkImageView shared_views[10]) {
+                               const VkImageView shared_views[10], VkImageView xb1_lut_view, VkBuffer xb1_ubo_buf,
+                               VkDeviceSize xb1_ubo_size) {
   for (int disc = 0; disc < 6; ++disc) {
     VkDescriptorBufferInfo buf{ubo_buf, 0, ubo_size};
-    VkImageView views[11];
+    VkDescriptorBufferInfo xb1_buf{xb1_ubo_buf, 0, xb1_ubo_size};
+    VkImageView views[12];
     views[0] = disc_views[disc];
     for (int i = 0; i < 10; ++i) views[i + 1] = shared_views[i];
-    VkDescriptorImageInfo imgs[11];
-    VkWriteDescriptorSet writes[12]{};
+    views[11] = xb1_lut_view;
+    VkDescriptorImageInfo imgs[12];
+    VkWriteDescriptorSet writes[14]{};
     writes[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
     writes[0].dstSet = sets[disc];
     writes[0].dstBinding = 0;
     writes[0].descriptorCount = 1;
     writes[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
     writes[0].pBufferInfo = &buf;
-    for (uint32_t b = 0; b < 11; ++b) {
+    for (uint32_t b = 0; b < 12; ++b) {
       imgs[b] = {sky_samp, views[b], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
       writes[b + 1] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
       writes[b + 1].dstSet = sets[disc];
@@ -70,7 +74,13 @@ void write_sky_descriptor_sets(VkDevice device, VkSampler sky_samp, VkBuffer ubo
       writes[b + 1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
       writes[b + 1].pImageInfo = &imgs[b];
     }
-    vkUpdateDescriptorSets(device, 12, writes, 0, nullptr);
+    writes[13] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+    writes[13].dstSet = sets[disc];
+    writes[13].dstBinding = 13;
+    writes[13].descriptorCount = 1;
+    writes[13].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+    writes[13].pBufferInfo = &xb1_buf;
+    vkUpdateDescriptorSets(device, 14, writes, 0, nullptr);
   }
 }
 
@@ -224,11 +234,12 @@ VkResult build_sky_pipelines(VkDevice device, VkPipelineCache cache, VkFormat sc
 
 bool create_sky_descriptor_pool_and_sets(VkDevice device, VkDescriptorSetLayout layout, VkDescriptorPool& pool,
                                          VkDescriptorSet sets[6]) {
-  const VkDescriptorPoolSize psizes[2] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 6},
-                                          {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 6 * 11}};
+  const VkDescriptorPoolSize psizes[3] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 6},
+                                          {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 6 * 12},
+                                          {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 6}};
   VkDescriptorPoolCreateInfo pool_ci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
   pool_ci.maxSets = 6;
-  pool_ci.poolSizeCount = 2;
+  pool_ci.poolSizeCount = 3;
   pool_ci.pPoolSizes = psizes;
   if (vkCreateDescriptorPool(device, &pool_ci, nullptr, &pool) != VK_SUCCESS) return false;
   VkDescriptorSetLayout set_layouts[6];
@@ -294,12 +305,13 @@ bool Showroom::upload_sky(const world::RealTimeSkyAssets& assets, std::string& e
     return false;
   }
 
-  VkDescriptorSetLayoutBinding bindings[12]{};
+  VkDescriptorSetLayoutBinding bindings[14]{};
   bindings[0] = {0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
-  for (uint32_t b = 1; b < 12; ++b)
+  for (uint32_t b = 1; b < 13; ++b)
     bindings[b] = {b, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+  bindings[13] = {13, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
   VkDescriptorSetLayoutCreateInfo set_ci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-  set_ci.bindingCount = 12;
+  set_ci.bindingCount = 14;
   set_ci.pBindings = bindings;
   VK_TRY(vkCreateDescriptorSetLayout(r_.device_, &set_ci, nullptr, &sky_set_layout_), "sky set layout");
 
@@ -325,8 +337,16 @@ bool Showroom::upload_sky(const world::RealTimeSkyAssets& assets, std::string& e
       sky_dither_.view,     sky_far_f_.view,      sky_far_b_.view,      sky_far_mask_.view,   sky_close_ad_f_.view,
       sky_close_ad_b_.view, sky_close_am_f_.view, sky_close_am_b_.view, sky_close_tb_f_.view, sky_close_tb_b_.view};
   const VkSampler sky_samp = r_.sampler_ ? r_.sampler_ : sampler_;
+  VkImageView xb1_lut_view = VK_NULL_HANDLE;
+  VkBuffer xb1_ubo_buf = VK_NULL_HANDLE;
+  VkDeviceSize xb1_ubo_size = 0u;
+  if (!detail::ensure_xb1_sky_resources(this, r_.device_, r_.allocator_, r_.pipeline_cache(), sky_samp, xb1_lut_view,
+                                        xb1_ubo_buf, xb1_ubo_size)) {
+    error = "xb1 sky resources";
+    return false;
+  }
   write_sky_descriptor_sets(r_.device_, sky_samp, sky_ubo_.buf.buffer, sizeof(SkyUniforms), sky_sets_, disc_views,
-                            shared_views);
+                            shared_views, xb1_lut_view, xb1_ubo_buf, xb1_ubo_size);
 
   SkyShaderBundle sh;
   if (!create_sky_shaders(r_.device_, sh, error)) return false;
@@ -343,7 +363,7 @@ bool Showroom::upload_sky(const world::RealTimeSkyAssets& assets, std::string& e
   if (dyn_env_ready_ && env_sky_ubo_.ready() &&
       create_sky_descriptor_pool_and_sets(r_.device_, sky_set_layout_, env_pool_, env_sky_sets_)) {
     write_sky_descriptor_sets(r_.device_, sky_samp, env_sky_ubo_.buf.buffer, sizeof(SkyUniforms), env_sky_sets_,
-                              disc_views, shared_views);
+                              disc_views, shared_views, xb1_lut_view, xb1_ubo_buf, xb1_ubo_size);
   }
   sky_ready_ = true;
   return true;

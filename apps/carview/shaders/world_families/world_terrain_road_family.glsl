@@ -845,8 +845,9 @@ vec4 eval_world_terrain_road_family(uint blend, uint flags, uint mat_idx, uvec4 
   mediump vec3 light;
   if (kWorldNextGen && (uint(frame.nextgen_flags.x + 0.5) & 32u) != 0u && frame.nextgen_weather2.z > 0.001 && !is_driver_pix) {
     bool dual_cs = (uint(frame.nextgen_flags.x + 0.5) & 64u) != 0u;
-    shade *= xb1_eval_cloud_shadow(v_position.xz, eye_dist, frame.env_basis_x.w,
-                                   vec2(frame.env_basis_y.w, frame.env_basis_z.w), frame.nextgen_weather2.z, dual_cs);
+    highp vec2 wxz = xb1_world_xz(v_position, frame.env_basis_x.xyz, frame.env_basis_z.xyz, frame.nextgen_world_xz.xy);
+    shade *= xb1_eval_cloud_shadow(wxz, eye_dist, frame.env_basis_x.w, vec2(frame.env_basis_y.w, frame.env_basis_z.w),
+                                   frame.nextgen_weather2.z, frame.nextgen_world_xz.z, frame.nextgen_world_xz.w, dual_cs);
   }
   if (is_fm3 && !is_driver_pix) {
     // Retail FM3 daytime baked V2Lightmap lighting (verified diff_1, road_blnd_2, road_blnd_diff_spec_3,

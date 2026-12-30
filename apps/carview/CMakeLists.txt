@@ -56,7 +56,7 @@ add_library(carview_render STATIC
   render/nextgen_settings.cpp
   render/nextgen_frame_sync.cpp
   render/nextgen_pbr_math.cpp
-  render/nextgen_atmo_math.cpp
+  render/xb1_sky_pass.cpp
   render/weather_state.cpp
   render/weather_vfx.cpp
   render/headlight_shadow_pass.cpp

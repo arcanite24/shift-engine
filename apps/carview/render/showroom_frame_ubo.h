@@ -79,8 +79,9 @@ struct ShowroomFrame {
   float nextgen_weather[4] = {0.0f, 0.0f, 0.0f, 0.0f};   // x dampness, y wetness, z puddles, w rain_intensity
   float nextgen_weather2[4] = {1.0f, 0.0f, 0.0f, 0.4f};  // x raindrop_thresh, y car_beading, z cloud_sh_int, w wind_int
   float nextgen_ibl_params[4] = {0.0f, 0.0f, 0.0f,
-                                 0.0f};  // x max_cube_in_shadow, y veg_sss, z rt_refl, w dry_wet_blend
+                                 0.0f};                  // x max_cube_in_shadow, y veg_sss, z rt_refl, w dry_wet_blend
+  float nextgen_world_xz[4] = {0.0f, 0.0f, 0.0f, 0.0f};  // x world_ox, y world_oz, z cloud_sh_blend, w cloud_sh_at_cam
 };
-static_assert(sizeof(ShowroomFrame) == 1648);
+static_assert(sizeof(ShowroomFrame) == 1664);
 
 }  // namespace carview

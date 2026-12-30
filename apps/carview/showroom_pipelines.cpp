@@ -648,7 +648,7 @@ bool Showroom::create_pipelines(std::string& error) {
             dmode ? VK_TRUE : VK_FALSE,
             day_only ? VK_TRUE : VK_FALSE,
             is_fm3_fm4,
-            env_p ? VK_FALSE : nextgen_on};
+            nextgen_on};
   };
   const SpecData spec_data_modes[10] = {
       make_spec_data(false, 0, 0, false, false),  // 0: opaque (night/all)

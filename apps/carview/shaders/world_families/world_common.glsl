@@ -95,6 +95,7 @@ layout(set = 0, binding = 0) uniform Frame {
   vec4 nextgen_weather;          // x dampness, y wetness, z puddles, w rain_intensity
   vec4 nextgen_weather2;         // x raindrop_thresh, y car_beading, z cloud_sh_int, w wind_int
   vec4 nextgen_ibl_params;       // x max_cube_in_shadow, y veg_sss, z rt_refl, w dry_wet_blend
+  highp vec4 nextgen_world_xz;   // x world_ox, y world_oz, z cloud_sh_blend, w cloud_sh_at_cam
 } frame;
 layout(set = 0, binding = 1) uniform samplerCube environment;
 layout(set = 0, binding = 2) uniform sampler2DArrayShadow shadow_map;

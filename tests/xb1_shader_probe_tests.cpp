@@ -683,6 +683,7 @@ void test_st4_st6_gpu_tonemap_msaa_and_nc_s4(ui4_test::HeadlessVk& vk) {
 }  // namespace
 
 void test_slice1_lut8_bloom_and_exposure_probes(ui4_test::HeadlessVk& vk, int& fail_count);
+void test_slice2_sky_cloud_and_rainbow_probes(ui4_test::HeadlessVk& vk, int& fail_count);
 
 int main() {
   test_st5_preset_matrix_and_nc_s6_s7();
@@ -697,10 +698,11 @@ int main() {
   test_live_dll_preset_and_manifest_contract(vk);
   test_st4_st6_gpu_tonemap_msaa_and_nc_s4(vk);
   test_slice1_lut8_bloom_and_exposure_probes(vk, g_fail);
+  test_slice2_sky_cloud_and_rainbow_probes(vk, g_fail);
   vk.shutdown();
 
   if (g_fail == 0) {
-    std::printf("xb1_shader_probe_tests: ALL PASSED (Slice 0+1 GPU probes + NC-S4/S5/S6/S7/R7 verified)\n");
+    std::printf("xb1_shader_probe_tests: ALL PASSED (Slice 0+1+2 GPU probes + NC-S4/S5/S6/S7/R1/R7 verified)\n");
     return 0;
   }
   std::fprintf(stderr, "xb1_shader_probe_tests: %d FAILURE(S)\n", g_fail);

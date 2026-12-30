@@ -2142,8 +2142,9 @@ endif()
 add_test(NAME shadow_stability_parity_tests COMMAND shadow_stability_parity_tests)
 
 if(SHIFT_BUILD_CARVIEW AND SHIFT_BUILD_FORZATECH_RENDER AND NOT EMSCRIPTEN)
-  add_executable(xb1_shader_probe_tests xb1_shader_probe_tests.cpp xb1_slice1_post_probes.cpp)
+  add_executable(xb1_shader_probe_tests xb1_shader_probe_tests.cpp xb1_slice1_post_probes.cpp xb1_slice2_sky_probes.cpp)
   target_include_directories(xb1_shader_probe_tests PRIVATE
+    ${CMAKE_BINARY_DIR}/generated/carview_shaders
     ../apps/carview
     ../libs/forzatech_render/include
     ../libs/forzatech_render/src)

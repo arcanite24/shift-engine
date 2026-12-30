@@ -1,4 +1,5 @@
 #include "render/tonemap_msaa_pass.h"
+#include "render/xb1_sky_pass.h"
 #include "renderer_internal.h"
 
 #include <algorithm>
@@ -21,9 +22,8 @@ void transition_idle_once(VkCommandBuffer cmd, VkImage img, VkImageView view, ui
 }  // namespace
 
 void Renderer::record_scene(VkCommandBuffer cmd, VkImage final_image, VkImageView final_view,
-                            VkImageLayout final_layout, const FrameConstants& constants,
-                            VkBuffer capture_dst, bool capture_before_ui, VkFormat final_format,
-                            VkBuffer inspector_dst) {
+                            VkImageLayout final_layout, const FrameConstants& constants, VkBuffer capture_dst,
+                            bool capture_before_ui, VkFormat final_format, VkBuffer inspector_dst) {
   if (final_format == VK_FORMAT_UNDEFINED) final_format = color_format_;
   const auto color_stage = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
   const auto color_write = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
@@ -32,8 +32,8 @@ void Renderer::record_scene(VkCommandBuffer cmd, VkImage final_image, VkImageVie
                            VkAccessFlags2& dst_access) {
     if (!overlay_staged_) return;
     const VkPipelineStageFlags2 xfer_stage = VK_PIPELINE_STAGE_2_COPY_BIT | VK_PIPELINE_STAGE_2_BLIT_BIT;
-    image_barrier(cmd, dst_img, VK_IMAGE_ASPECT_COLOR_BIT, dst_layout, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                  dst_stage, dst_access, xfer_stage, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+    image_barrier(cmd, dst_img, VK_IMAGE_ASPECT_COLOR_BIT, dst_layout, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, dst_stage,
+                  dst_access, xfer_stage, VK_ACCESS_2_TRANSFER_WRITE_BIT);
     VkBufferImageCopy regions[kOverlayLayers]{};
     uint32_t copy_count = 0;
     auto flush_copies = [&]() {
@@ -59,14 +59,14 @@ void Renderer::record_scene(VkCommandBuffer cmd, VkImage final_image, VkImageVie
       flush_copies();
       if (l.gpu_img.image == VK_NULL_HANDLE) continue;
       if (l.upload_needed) {
-        const VkPipelineStageFlags2 prev_stage =
-            l.gpu_layout == VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL ? VK_PIPELINE_STAGE_2_BLIT_BIT
-                                                                 : VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT;
+        const VkPipelineStageFlags2 prev_stage = l.gpu_layout == VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL
+                                                     ? VK_PIPELINE_STAGE_2_BLIT_BIT
+                                                     : VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT;
         const VkAccessFlags2 prev_access =
             l.gpu_layout == VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL ? VK_ACCESS_2_TRANSFER_READ_BIT : VK_ACCESS_2_NONE;
         image_barrier(cmd, l.gpu_img.image, VK_IMAGE_ASPECT_COLOR_BIT, l.gpu_layout,
-                      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, prev_stage, prev_access,
-                      VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+                      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, prev_stage, prev_access, VK_PIPELINE_STAGE_2_COPY_BIT,
+                      VK_ACCESS_2_TRANSFER_WRITE_BIT);
         VkBufferImageCopy region{};
         region.bufferOffset = l.offset;
         region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
@@ -107,8 +107,7 @@ void Renderer::record_scene(VkCommandBuffer cmd, VkImage final_image, VkImageVie
     VkImageView dst_view = route_standin ? stand_in_.view : final_view;
     VkPipeline dst_ui_pipe = route_standin ? ui_pipeline_sdr_ : ui_pipeline_;
     image_barrier(cmd, dst_img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
-                  VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, color_stage, VK_ACCESS_2_NONE,
-                  color_stage, color_write);
+                  VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, color_stage, VK_ACCESS_2_NONE, color_stage, color_write);
     VkImageLayout layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
     VkPipelineStageFlags2 last_stage = color_stage;
     VkAccessFlags2 last_access = color_write;
@@ -129,15 +128,13 @@ void Renderer::record_scene(VkCommandBuffer cmd, VkImage final_image, VkImageVie
       vkCmdBeginRendering(cmd, &ri);
       vkCmdEndRendering(cmd);
     }
-    record_ui(cmd, dst_img, dst_view, layout, last_stage, last_access, dst_ui_pipe, target_width_,
-              target_height_);
+    record_ui(cmd, dst_img, dst_view, layout, last_stage, last_access, dst_ui_pipe, target_width_, target_height_);
     if (route_standin) {
-      image_barrier(cmd, stand_in_.image, VK_IMAGE_ASPECT_COLOR_BIT, layout,
-                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, last_stage, last_access,
-                    VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+      image_barrier(cmd, stand_in_.image, VK_IMAGE_ASPECT_COLOR_BIT, layout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                    last_stage, last_access, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                    VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
       image_barrier(cmd, final_image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
-                    VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, color_stage, VK_ACCESS_2_NONE,
-                    color_stage, color_write);
+                    VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, color_stage, VK_ACCESS_2_NONE, color_stage, color_write);
       record_hdr_output(cmd, hdr_set_standin_, final_image, final_view, final_format, target_width_, target_height_);
       layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
       last_stage = color_stage;
@@ -160,18 +157,16 @@ void Renderer::record_scene(VkCommandBuffer cmd, VkImage final_image, VkImageVie
   const bool post = options_.post.enabled && hdr_.view;
   // Clear HDR to black when raster color is skipped so rt_pathtrace.comp always evaluates eval_tod_sky.
   const rt::RtMode active_rt = active_rt_mode();
-  const bool rt_full_pt =
-      post && bool(scene_.record_rt) && bool(scene_.draw_z_prepass) &&
-      (active_rt == rt::RtMode::kPathTraced || active_rt == rt::RtMode::kPhotoModePt ||
-       (photo_pt_accumulate() && active_rt != rt::RtMode::kOff));
+  const bool rt_full_pt = post && bool(scene_.record_rt) && bool(scene_.draw_z_prepass) &&
+                          (active_rt == rt::RtMode::kPathTraced || active_rt == rt::RtMode::kPhotoModePt ||
+                           (photo_pt_accumulate() && active_rt != rt::RtMode::kOff));
   if (!post) {
     image_barrier(cmd, final_image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
                   VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, color_stage, color_write, color_stage, color_write);
   }
-  if (msaa) {
+  if (msaa)
     image_barrier(cmd, msaa_color_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
                   VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, color_stage, color_write, color_stage, color_write);
-  }
   const uint32_t rw = render_width();
   const uint32_t rh = render_height();
   const uint32_t aw = active_render_width();
@@ -181,13 +176,11 @@ void Renderer::record_scene(VkCommandBuffer cmd, VkImage final_image, VkImageVie
   if (post)
     image_barrier(cmd, hdr_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
                   VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, hdr_rd, VK_ACCESS_2_NONE, color_stage, color_write);
-  const auto depth_stages =
-      VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
+  const auto depth_stages = VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
   image_barrier(cmd, depth_.image, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
-                VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL, depth_stages,
-                VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, depth_stages,
-                VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
-                    VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
+                VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL, depth_stages, VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                depth_stages,
+                VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
 
   const VkImageView depth_res_view = depth_resolved_view();
   VkRect2D particle_area{{0, 0}, {aw, ah}};
@@ -207,7 +200,8 @@ void Renderer::record_scene(VkCommandBuffer cmd, VkImage final_image, VkImageVie
       (active_rt != rt::RtMode::kOff || graphics_.ssao != modern::SsaoQuality::kOff ||
        graphics_.contact_shadows != modern::ContactShadows::kOff || graphics_.ssr != modern::SsrQuality::kOff ||
        graphics_.volumetric_fog != modern::VolumetricFog::kOff ||
-       graphics_.velocity_blur != modern::VelocityBlur::kOff || active_upscaler().temporal ||
+       graphics_.velocity_blur != modern::VelocityBlur::kOff ||
+       graphics_.nextgen.atmosphere >= modern::AtmosphereQuality::kFull || active_upscaler().temporal ||
        active_frame_gen() == modern::FrameGen::kMetalFx || inspector_active_ || options_.post.backdrop_blur ||
        mb_needs_depth || (options_.post.dof && options_.post.dof_max_blur > 0.005f) ||
        (options_.post.god_rays && options_.post.sun_visibility > 0.01f && options_.post.god_ray_strength > 0.005f) ||
@@ -228,8 +222,8 @@ void Renderer::record_scene(VkCommandBuffer cmd, VkImage final_image, VkImageVie
   auto set_vrs = [&](uint32_t w, uint32_t h) {
     if (!vrs_supported_ || !vkCmdSetFragmentShadingRateKHR) return;
     const VkExtent2D sz{w, h};
-    const VkFragmentShadingRateCombinerOpKHR ops[2] = {
-        VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR, VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR};
+    const VkFragmentShadingRateCombinerOpKHR ops[2] = {VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR,
+                                                       VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR};
     vkCmdSetFragmentShadingRateKHR(cmd, &sz, ops);
   };
 
@@ -286,8 +280,7 @@ void Renderer::record_scene(VkCommandBuffer cmd, VkImage final_image, VkImageVie
   VkRenderingAttachmentInfo depth{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
   depth.imageView = depth_.view, depth.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
   depth.loadOp = run_z_prepass ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_CLEAR;
-  const bool need_depth_store =
-      depth_readable_ || (!gmem_msaa_resolve && two_pass) || (!msaa && need_depth_resolve);
+  const bool need_depth_store = depth_readable_ || (!gmem_msaa_resolve && two_pass) || (!msaa && need_depth_resolve);
   depth.storeOp = need_depth_store ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE;
   depth.clearValue.depthStencil = {options_.reverse_z ? 0.0f : 1.0f, 0};
   if (can_msaa_depth_resolve && need_depth_resolve) {
@@ -307,8 +300,7 @@ void Renderer::record_scene(VkCommandBuffer cmd, VkImage final_image, VkImageVie
   if (!rt_full_pt) {
     if (scene_.draw) {
       scene_.draw(cmd);
-    } else if (index_count_ > 0 && vertex_buffer_.buffer != VK_NULL_HANDLE &&
-               index_buffer_.buffer != VK_NULL_HANDLE) {
+    } else if (index_count_ > 0 && vertex_buffer_.buffer != VK_NULL_HANDLE && index_buffer_.buffer != VK_NULL_HANDLE) {
       vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_);
       vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_layout_, 0, 1, &descriptor_set_, 0,
                               nullptr);
@@ -356,8 +348,7 @@ void Renderer::record_scene(VkCommandBuffer cmd, VkImage final_image, VkImageVie
       vkCmdClearDepthStencilImage(cmd, depth_resolved_.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &far_v, 1, &rng);
       image_barrier(cmd, depth_resolved_.image, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                     VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_CLEAR_BIT,
-                    VK_ACCESS_2_TRANSFER_WRITE_BIT, read_stages,
-                    VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+                    VK_ACCESS_2_TRANSFER_WRITE_BIT, read_stages, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
       depth_resolved_inited_ = true;
     }
     if (need_hiz) {
@@ -418,9 +409,11 @@ void Renderer::record_scene(VkCommandBuffer cmd, VkImage final_image, VkImageVie
     if (!gmem_msaa_resolve && tm_msaa) tm_resolve();
     mark(cmd, "particles");
   }
-
   const bool rt_active = post && (active_rt_mode() != rt::RtMode::kOff) && bool(scene_.record_rt);
   if (post && !rt_active) {
+    if (need_depth_resolve)
+      detail::record_xb1_rainbow(this, cmd, device_, pipeline_cache_, post_depth_sampler_, scene_format(), hdr_.image,
+                                 hdr_.view, depth_res_view, aw, ah, slot_, options_.reverse_z, cam_near_);
     image_barrier(cmd, hdr_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                   VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, color_stage, color_write, hdr_rd,
                   VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
@@ -441,8 +434,7 @@ void Renderer::record_scene(VkCommandBuffer cmd, VkImage final_image, VkImageVie
     transition_idle_once(cmd, motion_vec_.image, motion_vec_.view, rw, rh, true);
   if (rt_active) {
     image_barrier(cmd, hdr_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                  VK_IMAGE_LAYOUT_GENERAL, color_stage, color_write,
-                  VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                  VK_IMAGE_LAYOUT_GENERAL, color_stage, color_write, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
                   VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
     const VkImageView mv = motion_vec_.view ? motion_vec_.view : vel_zero_.view;
     scene_.record_rt(cmd, hdr_.image, hdr_.view, depth_res_view, mv, rw, rh);
@@ -450,20 +442,17 @@ void Renderer::record_scene(VkCommandBuffer cmd, VkImage final_image, VkImageVie
                   VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
                   VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, hdr_rd, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
   }
-  if (need_mblur_tiles) {
+  if (need_mblur_tiles)
     record_mblur_tiles(cmd);
-  } else if (post)
+  else if (post)
     transition_idle_once(cmd, mblur_neighbor_.image, mblur_neighbor_.view, rw, rh, false);
-
-  const bool need_hdr_stage =
-      (hdr_mode_ != modern::HdrMode::kOff) || graphics_.hdr_compare || (hdr_pattern_ != 0);
+  const bool need_hdr_stage = (hdr_mode_ != modern::HdrMode::kOff) || graphics_.hdr_compare || (hdr_pattern_ != 0);
   const bool need_fxaa_world = modern::aa_uses_world_post(graphics_.aa) && fxaa_pipe_ != VK_NULL_HANDLE;
   const bool need_fxaa_all = (graphics_.aa == modern::AaMode::kFxaaAll) && fxaa_pipe_ != VK_NULL_HANDLE;
   const bool use_modern_chain = uses_modern_chain();
 
   if (depth_readable_) {
-    image_barrier(cmd, depth_.image, VK_IMAGE_ASPECT_DEPTH_BIT,
-                  depth_layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+    image_barrier(cmd, depth_.image, VK_IMAGE_ASPECT_DEPTH_BIT, depth_layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                   depth_stages | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
                   VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
                   VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
@@ -473,8 +462,8 @@ void Renderer::record_scene(VkCommandBuffer cmd, VkImage final_image, VkImageVie
   VkPipelineStageFlags2 last_stage = color_stage;
   VkAccessFlags2 last_access = post ? VK_ACCESS_2_NONE : color_write;
   auto record_capture_copy = [&]() {
-    image_barrier(cmd, final_image, VK_IMAGE_ASPECT_COLOR_BIT, layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                  last_stage, last_access, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+    image_barrier(cmd, final_image, VK_IMAGE_ASPECT_COLOR_BIT, layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, last_stage,
+                  last_access, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
     VkBufferImageCopy copy{};
     copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
     copy.imageExtent = {target_width_, target_height_, 1};
@@ -493,9 +482,7 @@ void Renderer::record_scene(VkCommandBuffer cmd, VkImage final_image, VkImageVie
     last_access = VK_ACCESS_2_TRANSFER_READ_BIT;
   };
   auto copy_overlays = [&](VkImage dst_img, VkImageLayout& dst_layout, VkPipelineStageFlags2& dst_stage,
-                           VkAccessFlags2& dst_access) {
-    emit_overlays(dst_img, dst_layout, dst_stage, dst_access);
-  };
+                           VkAccessFlags2& dst_access) { emit_overlays(dst_img, dst_layout, dst_stage, dst_access); };
 
   if (!use_modern_chain) {
     const bool can_inline_ui = post && !overlay_staged_ && !ui4_pending(this) &&
@@ -523,22 +510,20 @@ void Renderer::record_scene(VkCommandBuffer cmd, VkImage final_image, VkImageVie
     if (capture_dst != VK_NULL_HANDLE && !capture_before_ui) record_capture_copy();
   } else {
     const bool direct_to_final = !need_fxaa_all && !need_hdr_stage;
-    const bool bypass_1to1_upscale =
-        !direct_to_final && !need_fxaa_world && !inspector_active_ &&
-        aw == rw && ah == rh &&
-        rw == target_width_ && rh == target_height_ &&
-        graphics_.upscaler == modern::Upscaler::kBilinear && !active_upscaler().temporal;
+    const bool bypass_1to1_upscale = !direct_to_final && !need_fxaa_world && !inspector_active_ && aw == rw &&
+                                     ah == rh && rw == target_width_ && rh == target_height_ &&
+                                     graphics_.upscaler == modern::Upscaler::kBilinear && !active_upscaler().temporal;
     if (bypass_1to1_upscale) {
       // Native 1:1 bilinear + HDR/standin path (e.g. Ultra / Ultra HDR): render post
       // directly into stand_in_ and skip the redundant 1080p bilinear upscale pass.
       image_barrier(cmd, stand_in_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
-                    VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
-                    VK_ACCESS_2_NONE, color_stage, color_write);
+                    VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_NONE,
+                    color_stage, color_write);
       record_post(cmd, stand_in_.view, post_final_sdr_, 0.0f);
     } else {
       image_barrier(cmd, scene_sdr_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
-                    VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
-                    VK_ACCESS_2_NONE, color_stage, color_write);
+                    VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_NONE,
+                    color_stage, color_write);
       record_post(cmd, scene_sdr_.view, post_final_sdr_, 0.0f);
       image_barrier(cmd, scene_sdr_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, color_stage, color_write,
@@ -667,16 +652,14 @@ void Renderer::record_scene(VkCommandBuffer cmd, VkImage final_image, VkImageVie
 
 bool Renderer::uses_standin_target() const {
   if (!uses_modern_chain()) return false;
-  const bool need_hdr_stage =
-      (hdr_mode_ != modern::HdrMode::kOff) || graphics_.hdr_compare || (hdr_pattern_ != 0);
+  const bool need_hdr_stage = (hdr_mode_ != modern::HdrMode::kOff) || graphics_.hdr_compare || (hdr_pattern_ != 0);
   const bool need_fxaa_all = (graphics_.aa == modern::AaMode::kFxaaAll) && fxaa_pipe_ != VK_NULL_HANDLE;
   return need_fxaa_all || need_hdr_stage;
 }
 
 bool Renderer::will_skip_scene(bool has_capture_dst) const {
   if (!skip_scene_ || inspector_active_ || has_capture_dst) return false;
-  const bool need_hdr_stage =
-      (hdr_mode_ != modern::HdrMode::kOff) || graphics_.hdr_compare || (hdr_pattern_ != 0);
+  const bool need_hdr_stage = (hdr_mode_ != modern::HdrMode::kOff) || graphics_.hdr_compare || (hdr_pattern_ != 0);
   return !need_hdr_stage ||
          (uses_modern_chain() && stand_in_.view != VK_NULL_HANDLE && hdr_pipe_sdr_ != VK_NULL_HANDLE);
 }
@@ -699,8 +682,7 @@ bool Renderer::uses_modern_chain() const {
   const bool need_upscaler = need_scale || drs_active_scale || graphics_.upscaler != modern::Upscaler::kBilinear ||
                              active_upscaler().temporal || active_frame_gen() == modern::FrameGen::kMetalFx;
 #endif
-  const bool need_hdr_stage =
-      (hdr_mode_ != modern::HdrMode::kOff) || graphics_.hdr_compare || (hdr_pattern_ != 0);
+  const bool need_hdr_stage = (hdr_mode_ != modern::HdrMode::kOff) || graphics_.hdr_compare || (hdr_pattern_ != 0);
   const bool need_fxaa_world = modern::aa_uses_world_post(graphics_.aa) && fxaa_pipe_ != VK_NULL_HANDLE;
   const bool need_fxaa_all = (graphics_.aa == modern::AaMode::kFxaaAll) && fxaa_pipe_ != VK_NULL_HANDLE;
   if ((need_hdr_stage || need_fxaa_all) && !stand_in_.view) return false;
@@ -711,19 +693,16 @@ void Renderer::record_scene_pre_metalfx(VkCommandBuffer cmd, const FrameConstant
                                         bool prep_upscale_tmp, bool prep_fg_interp, MetalFxPreState& out) {
   const auto color_stage = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
   const auto color_write = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
-  const auto depth_stages =
-      VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
+  const auto depth_stages = VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
   const bool msaa = samples_ != VK_SAMPLE_COUNT_1_BIT;
   if (scene_.before) scene_.before(cmd);
   const rt::RtMode active_rt = active_rt_mode();
-  const bool rt_full_pt =
-      bool(scene_.record_rt) && bool(scene_.draw_z_prepass) &&
-      (active_rt == rt::RtMode::kPathTraced || active_rt == rt::RtMode::kPhotoModePt ||
-       (photo_pt_accumulate() && active_rt != rt::RtMode::kOff));
-  if (msaa) {
+  const bool rt_full_pt = bool(scene_.record_rt) && bool(scene_.draw_z_prepass) &&
+                          (active_rt == rt::RtMode::kPathTraced || active_rt == rt::RtMode::kPhotoModePt ||
+                           (photo_pt_accumulate() && active_rt != rt::RtMode::kOff));
+  if (msaa)
     image_barrier(cmd, msaa_color_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
                   VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, color_stage, color_write, color_stage, color_write);
-  }
   const uint32_t rw = render_width();
   const uint32_t rh = render_height();
   const uint32_t aw = active_render_width();
@@ -732,8 +711,8 @@ void Renderer::record_scene_pre_metalfx(VkCommandBuffer cmd, const FrameConstant
   image_barrier(cmd, hdr_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
                 VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, hdr_rd, VK_ACCESS_2_NONE, color_stage, color_write);
   image_barrier(cmd, depth_.image, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
-                VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL, depth_stages,
-                VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, depth_stages,
+                VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL, depth_stages, VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                depth_stages,
                 VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
 
   const VkImageView depth_res_view = depth_resolved_view();
@@ -761,8 +740,8 @@ void Renderer::record_scene_pre_metalfx(VkCommandBuffer cmd, const FrameConstant
   auto set_vrs = [&](uint32_t w, uint32_t h) {
     if (!vrs_supported_ || !vkCmdSetFragmentShadingRateKHR) return;
     const VkExtent2D sz{w, h};
-    const VkFragmentShadingRateCombinerOpKHR ops[2] = {
-        VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR, VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR};
+    const VkFragmentShadingRateCombinerOpKHR ops[2] = {VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR,
+                                                       VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR};
     vkCmdSetFragmentShadingRateKHR(cmd, &sz, ops);
   };
 
@@ -842,8 +821,7 @@ void Renderer::record_scene_pre_metalfx(VkCommandBuffer cmd, const FrameConstant
   if (!rt_full_pt) {
     if (scene_.draw) {
       scene_.draw(cmd);
-    } else if (index_count_ > 0 && vertex_buffer_.buffer != VK_NULL_HANDLE &&
-               index_buffer_.buffer != VK_NULL_HANDLE) {
+    } else if (index_count_ > 0 && vertex_buffer_.buffer != VK_NULL_HANDLE && index_buffer_.buffer != VK_NULL_HANDLE) {
       vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_);
       vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_layout_, 0, 1, &descriptor_set_, 0,
                               nullptr);
@@ -942,9 +920,10 @@ void Renderer::record_scene_pre_metalfx(VkCommandBuffer cmd, const FrameConstant
     if (!gmem_msaa_resolve && tm_msaa) tm_resolve();
     mark(cmd, "particles");
   }
-
   const bool rt_active = (active_rt_mode() != rt::RtMode::kOff) && bool(scene_.record_rt);
   if (!rt_active) {
+    detail::record_xb1_rainbow(this, cmd, device_, pipeline_cache_, post_depth_sampler_, scene_format(), hdr_.image,
+                               hdr_.view, depth_res_view, aw, ah, slot_, options_.reverse_z, cam_near_);
     image_barrier(cmd, hdr_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                   VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, color_stage, color_write, hdr_rd,
                   VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
@@ -964,8 +943,7 @@ void Renderer::record_scene_pre_metalfx(VkCommandBuffer cmd, const FrameConstant
     transition_idle_once(cmd, motion_vec_.image, motion_vec_.view, rw, rh, true);
   if (rt_active) {
     image_barrier(cmd, hdr_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                  VK_IMAGE_LAYOUT_GENERAL, color_stage, color_write,
-                  VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                  VK_IMAGE_LAYOUT_GENERAL, color_stage, color_write, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
                   VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
     const VkImageView mv = motion_vec_.view ? motion_vec_.view : vel_zero_.view;
     scene_.record_rt(cmd, hdr_.image, hdr_.view, depth_res_view, mv, rw, rh);
@@ -979,8 +957,8 @@ void Renderer::record_scene_pre_metalfx(VkCommandBuffer cmd, const FrameConstant
     transition_idle_once(cmd, mblur_neighbor_.image, mblur_neighbor_.view, rw, rh, false);
 
   image_barrier(cmd, scene_sdr_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
-                VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
-                VK_ACCESS_2_NONE, color_stage, color_write);
+                VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_NONE,
+                color_stage, color_write);
   record_post(cmd, scene_sdr_.view, post_final_sdr_, 0.0f);
   image_barrier(cmd, scene_sdr_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, color_stage, color_write,
@@ -1014,27 +992,25 @@ void Renderer::record_scene_pre_metalfx(VkCommandBuffer cmd, const FrameConstant
 }
 
 void Renderer::record_scene_post_metalfx(VkCommandBuffer cmd, VkImage final_image, VkImageView final_view,
-                                         VkImageLayout final_layout, const MetalFxPreState& pre,
-                                         bool use_upscale_tmp, bool use_fg_interp, VkBuffer capture_dst,
-                                         bool capture_before_ui, VkFormat final_format) {
+                                         VkImageLayout final_layout, const MetalFxPreState& pre, bool use_upscale_tmp,
+                                         bool use_fg_interp, VkBuffer capture_dst, bool capture_before_ui,
+                                         VkFormat final_format) {
   if (final_format == VK_FORMAT_UNDEFINED) final_format = color_format_;
   const auto color_stage = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
   const auto color_write = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
   const uint32_t rw = render_width();
   const uint32_t rh = render_height();
-  const bool need_hdr_stage =
-      (hdr_mode_ != modern::HdrMode::kOff) || graphics_.hdr_compare || (hdr_pattern_ != 0);
+  const bool need_hdr_stage = (hdr_mode_ != modern::HdrMode::kOff) || graphics_.hdr_compare || (hdr_pattern_ != 0);
   const bool need_fxaa_all = (graphics_.aa == modern::AaMode::kFxaaAll) && fxaa_pipe_ != VK_NULL_HANDLE;
   const bool direct_to_final = !need_fxaa_all && !need_hdr_stage;
   const float sharp = graphics_.sharpening / 100.0f;
 
-  auto draw_sampled_fullscreen = [&](VkDescriptorSet src_set, uint32_t sw, uint32_t sh,
-                                     VkImage dst_img, VkImageView dst_view, float mode,
-                                     VkPipeline pipe, bool leave_color_att) {
+  auto draw_sampled_fullscreen = [&](VkDescriptorSet src_set, uint32_t sw, uint32_t sh, VkImage dst_img,
+                                     VkImageView dst_view, float mode, VkPipeline pipe, bool leave_color_att) {
     image_barrier(cmd, dst_img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
                   VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                  leave_color_att ? color_stage : VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
-                  VK_ACCESS_2_NONE, color_stage, color_write);
+                  leave_color_att ? color_stage : VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_NONE,
+                  color_stage, color_write);
     VkRenderingAttachmentInfo col{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
     col.imageView = dst_view;
     col.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
@@ -1072,8 +1048,8 @@ void Renderer::record_scene_post_metalfx(VkCommandBuffer cmd, VkImage final_imag
                            VkAccessFlags2& dst_access) {
     if (!overlay_staged_) return;
     const VkPipelineStageFlags2 xfer_stage = VK_PIPELINE_STAGE_2_COPY_BIT | VK_PIPELINE_STAGE_2_BLIT_BIT;
-    image_barrier(cmd, dst_img, VK_IMAGE_ASPECT_COLOR_BIT, dst_layout, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                  dst_stage, dst_access, xfer_stage, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+    image_barrier(cmd, dst_img, VK_IMAGE_ASPECT_COLOR_BIT, dst_layout, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, dst_stage,
+                  dst_access, xfer_stage, VK_ACCESS_2_TRANSFER_WRITE_BIT);
     VkBufferImageCopy regions[kOverlayLayers]{};
     uint32_t copy_count = 0;
     auto flush_copies = [&]() {
@@ -1097,14 +1073,14 @@ void Renderer::record_scene_post_metalfx(VkCommandBuffer cmd, VkImage final_imag
       flush_copies();
       if (l.gpu_img.image == VK_NULL_HANDLE) continue;
       if (l.upload_needed) {
-        const VkPipelineStageFlags2 prev_stage =
-            l.gpu_layout == VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL ? VK_PIPELINE_STAGE_2_BLIT_BIT
-                                                                 : VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT;
+        const VkPipelineStageFlags2 prev_stage = l.gpu_layout == VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL
+                                                     ? VK_PIPELINE_STAGE_2_BLIT_BIT
+                                                     : VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT;
         const VkAccessFlags2 prev_access =
             l.gpu_layout == VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL ? VK_ACCESS_2_TRANSFER_READ_BIT : VK_ACCESS_2_NONE;
         image_barrier(cmd, l.gpu_img.image, VK_IMAGE_ASPECT_COLOR_BIT, l.gpu_layout,
-                      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, prev_stage, prev_access,
-                      VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+                      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, prev_stage, prev_access, VK_PIPELINE_STAGE_2_COPY_BIT,
+                      VK_ACCESS_2_TRANSFER_WRITE_BIT);
         VkBufferImageCopy region{};
         region.bufferOffset = l.offset;
         region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
@@ -1154,8 +1130,8 @@ void Renderer::record_scene_post_metalfx(VkCommandBuffer cmd, VkImage final_imag
   VkAccessFlags2 last_access = VK_ACCESS_2_NONE;
 
   auto record_capture_copy = [&]() {
-    image_barrier(cmd, final_image, VK_IMAGE_ASPECT_COLOR_BIT, layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                  last_stage, last_access, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+    image_barrier(cmd, final_image, VK_IMAGE_ASPECT_COLOR_BIT, layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, last_stage,
+                  last_access, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
     VkBufferImageCopy copy{};
     copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
     copy.imageExtent = {target_width_, target_height_, 1};
@@ -1187,8 +1163,8 @@ void Renderer::record_scene_post_metalfx(VkCommandBuffer cmd, VkImage final_imag
     } else if (use_upscale_tmp && upscale_set_tmp_) {
       // MetalFX Spatial/Temporal already sharpens internally; do not stack AMD RCAS
       // on top (double-sharpening amplifies high-frequency noise on roads & foliage).
-      draw_sampled_fullscreen(upscale_set_tmp_, target_width_, target_height_, dst_img, dst_view,
-                              0.0f, pipe, leave_color_att);
+      draw_sampled_fullscreen(upscale_set_tmp_, target_width_, target_height_, dst_img, dst_view, 0.0f, pipe,
+                              leave_color_att);
       mark(cmd, "metalfx");
     } else {
       record_upscale(cmd, pre.cur_img, pre.cur_up_set, pre.cur_is_fxaa, rw, rh, dst_img, dst_view, target_width_,
