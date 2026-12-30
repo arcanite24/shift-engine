@@ -34,6 +34,16 @@ struct ParityMinimapBlipEntry {
   std::string label;
 };
 
+struct ParityWorldMarkerEntry {
+  uint8_t kind = 0u;
+  uint8_t poi_icon_id = 0u;
+  bool is_active = false;
+  bool is_completed = false;
+  uint32_t color_rgba = 0u;
+  float stem_height_m = 0.0f;
+  double pos[3]{};
+};
+
 struct ParityManifestInput {
   std::string world_name;
   std::string device_name;
@@ -119,9 +129,16 @@ struct ParityManifestInput {
   bool hud_enabled = false;
   uint32_t hud_blip_count = 0u;
   uint32_t wristband_tier = 0u;
+  bool post_motion_blur = false;
+  bool motion_blur_5tap = false;
+  bool has_tod = false;
+  uint32_t velocity_blur_mode = 0u;
+  uint32_t post_fx_flags = 0u;
+  float motion_blur_strength = 0.0f;
   std::vector<ParityCarEntry> cars;
   std::vector<ParityParticleEmitterEntry> particle_emitters;
   std::vector<ParityMinimapBlipEntry> minimap_ai_blips;
+  std::vector<ParityWorldMarkerEntry> world_markers;
 };
 
 void capture_parity_frame_meta(ShiftRenderContext& ctx, const ShiftFrameDesc& frame);

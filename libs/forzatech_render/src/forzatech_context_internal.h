@@ -138,6 +138,7 @@ struct ShiftRenderContext {
     uint8_t hud_enabled = 0u;
     uint8_t wristband_tier = 0u;
     uint8_t quality_preset = 4u;
+    uint8_t post_fx_flags = 0u;
     uint8_t valid = 0u;
     uint8_t has_auth_fog_c241 = 0u;
     float auth_fog_c241[4]{};
@@ -160,9 +161,19 @@ struct ShiftRenderContext {
       double world_z = 0.0;
       std::string label;
     };
+    struct WorldMarkerSnap {
+      uint8_t kind = 0u;
+      uint8_t poi_icon_id = 0u;
+      uint8_t is_active = 0u;
+      uint8_t is_completed = 0u;
+      uint32_t color_rgba = 0u;
+      float stem_height_m = 0.0f;
+      double pos[3]{};
+    };
     std::vector<CarSnap> cars;
     std::vector<ParticleEmitterSnap> particle_emitters;
     std::vector<MinimapBlipSnap> minimap_ai_blips;
+    std::vector<WorldMarkerSnap> world_markers;
   } last_parity_meta{};
 
   struct StableCarCacheEntry {

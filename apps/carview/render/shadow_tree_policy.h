@@ -30,6 +30,27 @@ inline uint32_t shadow_tree_verts_per_tree(bool emit_crown_cap) {
   return emit_crown_cap ? 18u : 12u;
 }
 
+template <typename VertexT>
+inline void append_tree_crown_cap(std::vector<VertexT>& out, const float base[3], const float u[3], float rx, float ry,
+                                  float rz, float fx, float fy, float fz, float hw, float th, const float uv[4]) {
+  static constexpr int kQuad[6] = {0, 1, 2, 0, 2, 3};
+  const float crown_y = th * 0.58f;
+  const float crown_r = hw * 0.84f;
+  const float crown_v_bot = uv[1] + (uv[3] - uv[1]) * 0.64f;
+  for (int qi = 0; qi < 6; ++qi) {
+    const int corner = kQuad[qi];
+    const float ox = (corner == 1 || corner == 2) ? crown_r : -crown_r;
+    const float oz = (corner >= 2) ? crown_r : -crown_r;
+    VertexT v{};
+    v.position[0] = base[0] + u[0] * crown_y + rx * ox + fx * oz;
+    v.position[1] = base[1] + u[1] * crown_y + ry * ox + fy * oz;
+    v.position[2] = base[2] + u[2] * crown_y + rz * ox + fz * oz;
+    v.uv0[0] = (corner == 1 || corner == 2) ? uv[2] : uv[0];
+    v.uv0[1] = (corner >= 2) ? uv[1] : crown_v_bot;
+    out.push_back(v);
+  }
+}
+
 struct CrownCapRegistry {
   std::mutex mutex;
   std::unordered_map<const void*, bool> enabled_by_host;

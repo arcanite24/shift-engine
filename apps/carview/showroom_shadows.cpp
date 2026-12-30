@@ -1,6 +1,7 @@
 #include "render/shadow_cascade_math.h"
 #include "render/shadow_perf_helper.h"
 #include "render/shadow_tree_policy.h"
+#include "render/showroom_cockpit_vis.h"
 #include "render/spectator_gpu_buffer.h"
 #include "render/world_draw_grid.h"
 #include "showroom_internal.h"
@@ -38,6 +39,7 @@ struct ShadowTreeCache {
   float eye_sc[3] = {1e9f, 1e9f, 1e9f};
   float sun_sc[3] = {0.0f, 1.0f, 0.0f};
   float max_tree_r = 0.0f;
+  bool crown_cap = true;
   uint64_t ver = 0;
   uint64_t slot_ver[Renderer::kFramesInFlight] = {};
 };
@@ -389,8 +391,10 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
       const float max_tree_r = low_memory_mode_ ? std::clamp(85.0f * dist_scale, 70.0f, 180.0f)
                                                 : std::clamp(320.0f * dist_scale, 220.0f, 820.0f);
 #endif
+      const bool emit_crown = shadow_tree::tree_crown_cap_enabled(this);
       if (tree_cache->world_gen != world_generation_ || moved2 > shadow_tree::kShadowTreeRebuildDistSq ||
-          std::fabs(tree_cache->max_tree_r - max_tree_r) > 1.0f || tree_cache->ver == 0) {
+          std::fabs(tree_cache->max_tree_r - max_tree_r) > 1.0f || tree_cache->crown_cap != emit_crown ||
+          tree_cache->ver == 0) {
         if (tree_cache->world_gen != world_generation_) {
           std::vector<shadow_tree::TreeCutoutBox> boxes;
           boxes.reserve(world_draws_.size() / 4u + 16u);
@@ -406,6 +410,7 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
         }
         tree_cache->world_gen = world_generation_;
         tree_cache->max_tree_r = max_tree_r;
+        tree_cache->crown_cap = emit_crown;
         for (int k = 0; k < 3; ++k) tree_cache->eye_sc[k] = eye[size_t(k)], tree_cache->sun_sc[k] = sun_sc[k];
         const float max_tree_r2 = max_tree_r * max_tree_r;
 #ifdef __ANDROID__
@@ -449,8 +454,9 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
           eff_max_r = std::min(max_tree_r, kept_max);
         }
         std::sort(cands.begin(), cands.end(), [](const Cand& a, const Cand& b) { return a.tex < b.tex; });
+        const uint32_t vpt = shadow_tree::shadow_tree_verts_per_tree(emit_crown);
         tree_cache->cpu.clear();
-        tree_cache->cpu.reserve(cands.size() * kVertsPerShadowTree);
+        tree_cache->cpu.reserve(cands.size() * vpt);
         tree_cache->batches.clear();
         static constexpr int kQuad[6] = {0, 1, 2, 0, 2, 3};
         for (const auto& c : cands) {
@@ -500,26 +506,13 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
           // Card 1 & Card 2: orthogonal vertical X-cards for full volumetric azimuth silhouettes.
           emit_card(rx, ry, rz);
           emit_card(fx, fy, fz);
-          // Card 3: horizontal leafy crown cap in the upper canopy so high-noon sun casts full dappled shadows.
-          const float crown_y = th * 0.58f;
-          const float crown_r = hw * 0.84f;
-          const float crown_v_bot = t.uv[1] + (t.uv[3] - t.uv[1]) * 0.64f;
-          for (int qi = 0; qi < 6; ++qi) {
-            const int corner = kQuad[qi];
-            const float ox = (corner == 1 || corner == 2) ? crown_r : -crown_r;
-            const float oz = (corner >= 2) ? crown_r : -crown_r;
-            WorldVertex v{};
-            v.position[0] = t.base[0] + u[0] * crown_y + rx * ox + fx * oz;
-            v.position[1] = t.base[1] + u[1] * crown_y + ry * ox + fy * oz;
-            v.position[2] = t.base[2] + u[2] * crown_y + rz * ox + fz * oz;
-            v.uv0[0] = (corner == 1 || corner == 2) ? t.uv[2] : t.uv[0];
-            v.uv0[1] = (corner >= 2) ? t.uv[1] : crown_v_bot;
-            tree_cache->cpu.push_back(v);
+          if (emit_crown) {
+            shadow_tree::append_tree_crown_cap(tree_cache->cpu, t.base, u, rx, ry, rz, fx, fy, fz, hw, th, t.uv);
           }
           if (!tree_cache->batches.empty() && tree_cache->batches.back().texture == c.tex) {
-            tree_cache->batches.back().vertex_count += kVertsPerShadowTree;
+            tree_cache->batches.back().vertex_count += vpt;
           } else {
-            tree_cache->batches.push_back({c.tex, first_v, kVertsPerShadowTree});
+            tree_cache->batches.push_back({c.tex, first_v, vpt});
           }
         }
         ++tree_cache->ver;
@@ -943,12 +936,14 @@ void Showroom::record_shadow_car(VkCommandBuffer cmd, const float* m, VkDescript
   for (const auto& d : fallback_src) {
     if (d.glass || d.detached || d.is_blur_rim || (!cockpit_camera_active_ && d.cockpit_role >= 0))
       continue;  // skip glass, detached, blur_rim, non-cockpit cabin parts
-    if (have_drive_lod1_ && !cockpit_camera_active_ && !hub_room_active_ && (d.lod_group == 1u || d.lod_group == 3u)) continue;   // cast car shadows from compact LOD1 + wheels
+    if (showroom_lod_group_skipped(d.lod_group, have_drive_lod1_, !cockpit_camera_active_ && !hub_room_active_,
+                                   cockpit_camera_active_))
+      continue;  // cast car shadows matching visible LOD/cockpit geometry
     const uint32_t kl = uint32_t(d.push.params[0] + 0.5f);
 #ifdef __ANDROID__
-    if (kl == 4u || kl == 5u || kl == 8u) continue;  // kInterior, kGauge, kCaliper
+    if ((!cockpit_camera_active_ && kl == 4u) || kl == 5u || kl == 8u) continue;
 #else
-    if (kl == 5u || kl == 8u) continue;  // keep kInterior casting shadows so cabins/convertibles don't leak sun
+    if (kl == 5u || kl == 8u) continue;
 #endif
     ShowroomPush push = d.push;
     if (m) multiply(m, d.push.model, push.model);
@@ -957,7 +952,6 @@ void Showroom::record_shadow_car(VkCommandBuffer cmd, const float* m, VkDescript
     vkCmdDrawIndexed(cmd, d.index_count, 1, d.first_index, d.vertex_offset, 0);
   }
 }
-
 
 bool Showroom::render_mask(uint32_t width, uint32_t height, std::vector<uint8_t>& mask,
                            std::string& error, bool fraction) {

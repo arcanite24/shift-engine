@@ -106,6 +106,19 @@ inline void append_strict_and_camera_json(std::string& out, const ParityManifest
     if (i > 0u) out += ", ";
     out += "\"" + escape_json_str(violations[i]) + "\"";
   }
+  out += "],\n    \"world_markers\": [";
+  for (size_t i = 0; i < in.world_markers.size(); ++i) {
+    const auto& wm = in.world_markers[i];
+    if (i > 0u) out += ", ";
+    out += "{\"kind\": " + std::to_string(unsigned(wm.kind)) +
+           ", \"poi_icon_id\": " + std::to_string(unsigned(wm.poi_icon_id)) +
+           ", \"color_rgba\": " + std::to_string(wm.color_rgba) + ", \"stem_height_m\": ";
+    append_num(out, double(wm.stem_height_m));
+    out += ", \"is_active\": " + std::string(wm.is_active ? "true" : "false") +
+           ", \"is_completed\": " + std::string(wm.is_completed ? "true" : "false") + ", \"pos\": ";
+    append_vec_d(out, wm.pos, 3u);
+    out += "}";
+  }
   out += "]\n  },\n";
 
   out += "  \"camera\": {\n    \"view_proj\": ";
@@ -163,6 +176,13 @@ inline void append_lighting_json(std::string& out, const ParityManifestInput& in
   append_vec(out, in.sh_l1_g, 4u);
   out += ",\n    \"sh_l1_b\": ";
   append_vec(out, in.sh_l1_b, 4u);
+  out += ",\n    \"motion_blur_diag\": {\"post_motion_blur\": " + std::string(in.post_motion_blur ? "true" : "false") +
+         ", \"motion_blur_strength\": ";
+  append_num(out, double(in.motion_blur_strength));
+  out += ", \"velocity_blur_mode\": " + std::to_string(in.velocity_blur_mode) +
+         ", \"motion_blur_5tap\": " + std::string(in.motion_blur_5tap ? "true" : "false") +
+         ", \"has_tod\": " + std::string(in.has_tod ? "true" : "false") +
+         ", \"post_fx_flags\": " + std::to_string(in.post_fx_flags) + "}";
   out += "\n  },\n";
 }
 
@@ -205,6 +225,19 @@ inline void append_entities_and_draws_json(std::string& out, const ParityManifes
            "\", \"particle_count\": " + std::to_string(em.particle_count) +
            ", \"local_space\": " + std::string(em.local_space ? "true" : "false") + ", \"pos\": ";
     append_vec_d(out, em.pos, 3u);
+    out += "}";
+  }
+  out += "],\n    \"world_markers\": [";
+  for (size_t i = 0; i < in.world_markers.size(); ++i) {
+    const auto& wm = in.world_markers[i];
+    if (i > 0u) out += ", ";
+    out += "{\"kind\": " + std::to_string(unsigned(wm.kind)) +
+           ", \"poi_icon_id\": " + std::to_string(unsigned(wm.poi_icon_id)) +
+           ", \"color_rgba\": " + std::to_string(wm.color_rgba) + ", \"stem_height_m\": ";
+    append_num(out, double(wm.stem_height_m));
+    out += ", \"is_active\": " + std::string(wm.is_active ? "true" : "false") +
+           ", \"is_completed\": " + std::string(wm.is_completed ? "true" : "false") + ", \"pos\": ";
+    append_vec_d(out, wm.pos, 3u);
     out += "}";
   }
   out += "]\n  },\n";

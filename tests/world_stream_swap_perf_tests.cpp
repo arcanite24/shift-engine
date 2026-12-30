@@ -398,6 +398,10 @@ void test_fh2_tree_shadow_and_atomic_arena_swap() {
   const std::string mount_src = read_repo_text("libs/forzatech_render/src/forzatech_render_mount.cpp");
   check(mount_src.find("set_tree_crown_cap_enabled(sr, ctx->title_id != SHIFT_TITLE_FH2)") != std::string::npos,
         "FH2-TREE-MOUNT: forzatech_render_mount disables Card-3 crown cap for SHIFT_TITLE_FH2");
+  const std::string shadows_src = read_repo_text("apps/carview/showroom_shadows.cpp");
+  check(shadows_src.find("tree_crown_cap_enabled(this)") != std::string::npos &&
+            shadows_src.find("shadow_tree_verts_per_tree(") != std::string::npos,
+        "FH2-TREE-SHADOWS: showroom_shadows enforces tree_crown_cap_enabled(this) and shadow_tree_verts_per_tree");
 
   // 5. Pass C1 (#932): Partial route/world stub guard (4005 -> 3 void swap rejection + NCs).
   check(carview::world_arena_swap::should_reject_partial_world_stub(0u, 4005u, 12u, 3u),

@@ -12,6 +12,7 @@
 #include <string>
 #include <vector>
 
+#include "cars/bake.h"
 #include "cars/shader_settings.h"
 #include "fh1data/rmb.h"
 #include "fm3_material_resolve.h"
@@ -96,6 +97,15 @@ void test_cockpit_shader_settings() {
              "<ShaderSettings><cockpit_metal><PaintScale value=\"-1\"/></cockpit_metal></ShaderSettings>", bad),
          "NC-W3-1: negative PaintScale rejected");
   expect(!bad.has_cockpit_metal_scale, "NC-W3-1: has_cockpit_metal_scale stays false");
+
+  // 4. Retail FH2 AUD_R8Plus_13 cockpit.carbin raw "plastic" maps to shaders_v16::cockpit_plastic/p0 (kInterior),
+  // while exterior LOD0 "plastic" and "plastic2" remain kOpaque (+ negative controls).
+  expect(cars::classify("plastic", false, cars::bake::Role::kCockpit) == cars::bake::MaterialClass::kInterior,
+         "cockpit raw 'plastic' classifies as kInterior (binds interior_lod0.xds + CockpitPlasticPaintScale)");
+  expect(cars::classify("plastic", false, cars::bake::Role::kLod0) == cars::bake::MaterialClass::kOpaque,
+         "NC-W3-2: exterior LOD0 'plastic' stays kOpaque");
+  expect(cars::classify("plastic2", false, cars::bake::Role::kCockpit) == cars::bake::MaterialClass::kOpaque,
+         "NC-W3-3: 'plastic2' stays kOpaque (dullplastic/p0)");
 }
 
 void test_fm3_rmb_layouts_and_materials() {

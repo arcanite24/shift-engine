@@ -336,10 +336,12 @@ bool BorrowedVulkanBridge::prewarm_targets_ex(Renderer& r, uint32_t width, uint3
     r.ui_ready_ = r.create_ui(ui_err);
     if (!r.ui_ready_) std::fprintf(stderr, "ft: prewarm create_ui failed: %s\n", ui_err.c_str());
   }
-  if (!want_motion_vectors) {
+  // Always restore the preset's velocity_blur mode (e.g. kRetail) after target pre-allocation;
+  // only keep kLow when the preset was kOff and a temporal upscaler explicitly requested motion vectors.
+  if (!want_motion_vectors || saved_vb != modern::VelocityBlur::kOff) {
     r.graphics_.velocity_blur = saved_vb;
-    r.options_.post.motion_blur = saved_mb;
   }
+  r.options_.post.motion_blur = saved_mb;
   return ok;
 }
 
@@ -397,8 +399,6 @@ void BorrowedVulkanBridge::sync_motion_targets(Renderer& r, bool want_motion_vec
   if (want_motion_vectors && !hud_only_diff && r.graphics_.velocity_blur == modern::VelocityBlur::kOff) {
     r.graphics_.velocity_blur = modern::VelocityBlur::kLow;
     if (!r.motion_vec_.view) r.targets_dirty_ = true;
-  } else if (!need_mv && r.graphics_.velocity_blur == modern::VelocityBlur::kLow && !r.options_.post.motion_blur) {
-    r.graphics_.velocity_blur = modern::VelocityBlur::kOff;
   } else if (need_mv &&
              (!r.motion_vec_.view || (r.options_.post.motion_blur && want_sota_tiles && !r.mblur_neighbor_.view))) {
     r.targets_dirty_ = true;

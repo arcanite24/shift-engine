@@ -190,6 +190,20 @@ void collect_fog_c241_and_dynamic_lists(const ShiftRenderContext& ctx, ParityMan
     mb.label = bl.label;
     in.minimap_ai_blips.push_back(std::move(mb));
   }
+  in.world_markers.reserve(pm.world_markers.size());
+  for (const auto& wm : pm.world_markers) {
+    ParityWorldMarkerEntry me{};
+    me.kind = wm.kind;
+    me.poi_icon_id = wm.poi_icon_id;
+    me.is_active = wm.is_active != 0u;
+    me.is_completed = wm.is_completed != 0u;
+    me.color_rgba = wm.color_rgba;
+    me.stem_height_m = wm.stem_height_m;
+    me.pos[0] = wm.pos[0];
+    me.pos[1] = wm.pos[1];
+    me.pos[2] = wm.pos[2];
+    in.world_markers.push_back(me);
+  }
 }
 
 ParityManifestInput collect_manifest_input(const ShiftRenderContext& ctx) {
@@ -288,6 +302,13 @@ ParityManifestInput collect_manifest_input(const ShiftRenderContext& ctx) {
   in.hidden_world_oids_hash = ctx.last_hidden_world_oids_hash;
   in.hud_enabled = pm.hud_enabled != 0u;
   in.wristband_tier = pm.wristband_tier;
+  const auto& ps = ctx.renderer.post_settings();
+  in.post_motion_blur = ps.motion_blur;
+  in.motion_blur_5tap = ps.motion_blur_per_pixel_5tap;
+  in.has_tod = ctx.has_tod;
+  in.velocity_blur_mode = static_cast<uint32_t>(g.velocity_blur);
+  in.post_fx_flags = pm.post_fx_flags;
+  in.motion_blur_strength = ps.motion_blur_strength;
   collect_fog_c241_and_dynamic_lists(ctx, in);
   return in;
 }
@@ -331,6 +352,7 @@ void capture_parity_frame_meta(ShiftRenderContext& ctx, const ShiftFrameDesc& fr
   pm.hidden_world_oid_count = frame.hidden_world_oid_count;
   pm.hud_enabled = (frame.hud && frame.hud->enabled != 0u) ? 1u : 0u;
   pm.wristband_tier = frame.wristband_tier;
+  pm.post_fx_flags = frame.post_fx_flags;
   pm.cars.clear();
   if (frame.cars && frame.car_count > 0u) {
     pm.cars.reserve(frame.car_count);
@@ -395,6 +417,25 @@ void capture_parity_frame_meta(ShiftRenderContext& ctx, const ShiftFrameDesc& fr
       const size_t llen = strnlen(bl.label, sizeof(bl.label));
       snap.label.assign(bl.label, llen);
       pm.minimap_ai_blips.push_back(std::move(snap));
+    }
+  }
+  pm.world_markers.clear();
+  if (frame.world_markers && frame.world_marker_count > 0u) {
+    const uint32_t mlim = std::min<uint32_t>(frame.world_marker_count, 64u);
+    pm.world_markers.reserve(mlim);
+    for (uint32_t i = 0u; i < mlim; ++i) {
+      const auto& wm = frame.world_markers[i];
+      ShiftRenderContext::ParityFrameMeta::WorldMarkerSnap snap{};
+      snap.kind = wm.kind;
+      snap.poi_icon_id = wm.poi_icon_id;
+      snap.is_active = wm.is_active;
+      snap.is_completed = wm.is_completed;
+      snap.color_rgba = wm.color_rgba;
+      snap.stem_height_m = wm.stem_height_m;
+      snap.pos[0] = wm.pos[0];
+      snap.pos[1] = wm.pos[1];
+      snap.pos[2] = wm.pos[2];
+      pm.world_markers.push_back(snap);
     }
   }
   pm.valid = 1u;

@@ -523,12 +523,12 @@ MaterialClass classify(const std::string& technique, bool transparent, Role role
   if (kLampExact.count(t) || starts_with(t, "tail_light") || starts_with(t, "indicator_") ||
       starts_with(t, "reverse_light") || starts_with(t, "drl") || starts_with(t, "slin"))
     return MaterialClass::kLamp;
-  // Check carbon fiber & chrome before kInterior so cockpit_carbon_fiber / cockpit_chrome* stay out of kInterior.
   if (t.find("carbon_fiber") != std::string::npos || t == "engine_embossed_cf") return MaterialClass::kCarbon;
-  if (starts_with(t, "chrome") || starts_with(t, "cockpit_chrome") ||
-      t == "badge_chrome" || t == "lights_chrome" || t == "brake_chrome")
+  if (starts_with(t, "chrome") || starts_with(t, "cockpit_chrome") || t == "badge_chrome" || t == "lights_chrome" ||
+      t == "brake_chrome")
     return MaterialClass::kChrome;
-  if (t == "plastic" || t == "dullplastic" || t == "plastic2" || t == "grille1" || t == "grille2" || t == "grille3")
+  if ((t == "plastic" && role != Role::kCockpit) || t == "dullplastic" || t == "plastic2" || t == "grille1" ||
+      t == "grille2" || t == "grille3")
     return MaterialClass::kOpaque;
   static const std::set<std::string> kInterior = {"leather",
                                                   "cloth",
