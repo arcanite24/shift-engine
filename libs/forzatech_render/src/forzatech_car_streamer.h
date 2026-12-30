@@ -51,7 +51,7 @@ class AsyncCarStreamer {
 #ifdef __ANDROID__
     const size_t worker_count = std::clamp<size_t>(hw / 4u, 2u, 4u);
 #else
-    const size_t worker_count = std::clamp<size_t>(hw / 2u, 2u, 8u);
+    const size_t worker_count = std::clamp<size_t>(hw / 4u, 2u, 4u);
 #endif
     workers_.reserve(worker_count);
     for (size_t i = 0; i < worker_count; ++i) {
@@ -71,14 +71,20 @@ class AsyncCarStreamer {
     for (auto& w : to_join) {
       if (w.joinable()) w.join();
     }
-    std::lock_guard<std::mutex> lk(mu_);
-    queued_or_done_.clear();
-    in_flight_.clear();
-    ready_.clear();
-    ++generation_;
-    vfs_ = nullptr;
-    catalog_ = nullptr;
-    renderer_ = nullptr;
+    std::deque<ReadyCarBake> dropped_ready;
+    {
+      std::lock_guard<std::mutex> lk(mu_);
+      queued_or_done_.clear();
+      in_flight_.clear();
+      dropped_ready.swap(ready_);
+      ++generation_;
+      vfs_ = nullptr;
+      catalog_ = nullptr;
+      renderer_ = nullptr;
+    }
+    for (auto& r : dropped_ready) {
+      if (r.uploaded_guest) r.uploaded_guest->skip_wait_idle_on_destroy();
+    }
   }
 
   void set_prefer_lod1(bool prefer_lod1) {
@@ -103,20 +109,38 @@ class AsyncCarStreamer {
 
   void forget(const std::string& key) {
     if (key.empty()) return;
-    std::lock_guard<std::mutex> lk(mu_);
-    queue_.erase(std::remove_if(queue_.begin(), queue_.end(), [&](const Job& j) { return j.key == key; }),
-                 queue_.end());
-    ready_.erase(std::remove_if(ready_.begin(), ready_.end(), [&](const ReadyCarBake& r) { return r.key == key; }),
-                 ready_.end());
-    if (in_flight_.count(key) == 0u) queued_or_done_.erase(key);
+    std::vector<ReadyCarBake> dropped;
+    {
+      std::lock_guard<std::mutex> lk(mu_);
+      queue_.erase(std::remove_if(queue_.begin(), queue_.end(), [&](const Job& j) { return j.key == key; }),
+                   queue_.end());
+      for (auto it = ready_.begin(); it != ready_.end();) {
+        if (it->key == key) {
+          dropped.push_back(std::move(*it));
+          it = ready_.erase(it);
+        } else {
+          ++it;
+        }
+      }
+      if (in_flight_.count(key) == 0u) queued_or_done_.erase(key);
+    }
+    for (auto& r : dropped) {
+      if (r.uploaded_guest) r.uploaded_guest->skip_wait_idle_on_destroy();
+    }
   }
 
   void forget_all() {
-    std::lock_guard<std::mutex> lk(mu_);
-    ++generation_;
-    queue_.clear();
-    ready_.clear();
-    queued_or_done_.clear();
+    std::deque<ReadyCarBake> dropped;
+    {
+      std::lock_guard<std::mutex> lk(mu_);
+      ++generation_;
+      queue_.clear();
+      dropped.swap(ready_);
+      queued_or_done_.clear();
+    }
+    for (auto& r : dropped) {
+      if (r.uploaded_guest) r.uploaded_guest->skip_wait_idle_on_destroy();
+    }
   }
 
   bool is_tracked(const std::string& key) {
@@ -208,17 +232,25 @@ class AsyncCarStreamer {
             gs->load_car_lamps_from_vfs(*vfs, lamp_car);
           }
           res.uploaded_guest = std::move(gs);
-        }
-      }
-      std::lock_guard<std::mutex> lk(mu_);
-      in_flight_.erase(job.key);
-      if (!stopping_ && job.generation == generation_) {
-        if (res.for_player) {
-          ready_.push_front(std::move(res));
         } else {
-          ready_.push_back(std::move(res));
+          gs->skip_wait_idle_on_destroy();
         }
       }
+      std::unique_ptr<carview::Showroom> discarded_guest;
+      {
+        std::lock_guard<std::mutex> lk(mu_);
+        in_flight_.erase(job.key);
+        if (!stopping_ && job.generation == generation_) {
+          if (res.for_player) {
+            ready_.push_front(std::move(res));
+          } else {
+            ready_.push_back(std::move(res));
+          }
+        } else {
+          discarded_guest = std::move(res.uploaded_guest);
+        }
+      }
+      if (discarded_guest) discarded_guest->skip_wait_idle_on_destroy();
     }
   }
 

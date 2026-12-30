@@ -254,10 +254,11 @@ class Showroom {
   bool upload_spectator_atlas(const world::SpectatorCatalog& cat, std::string& error);
   void set_external_spectator_mesh(std::span<const world::SpectatorVertex> verts,
                                    std::span<const std::array<float, 4>> shadow_discs = {});
-  void set_reflection_rate(float rate) { reflection_rate_ = std::clamp(rate, 0.0f, 1.0f); }
+  void set_reflection_rate(float rate) { reflection_rate_ = std::clamp(rate, 0.0f, 6.0f); }
   float reflection_rate() const { return reflection_rate_; }
   void set_low_memory_mode(bool on) { low_memory_mode_ = on; }
   void drain_world_buffer_pool();
+  void retire(std::function<void()> f);
   void set_virtual_mirror_enabled(bool enabled);
   bool virtual_mirror_enabled() const { return virtual_mirror_enabled_; }
   bool virtual_mirror_active() const { return virtual_mirror_active_; }
@@ -948,7 +949,6 @@ class Showroom {
   // `retire` once the frame in flight is done with what `f` frees
   // (release_retired, from poll_world, hands those over).
   void reap(std::function<void()> f);
-  void retire(std::function<void()> f);
   void retire_pool_sets(std::vector<VkDescriptorSet> sets);
   void release_retired();
   void stop_reaper();

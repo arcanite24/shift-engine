@@ -689,32 +689,29 @@ bool split_bindless_supported(const SplitBindlessLimits& limits, uint32_t textur
 ReflectionStep schedule_reflections(uint64_t frame_index, float reflection_rate, bool cubemap_initialized,
                                     bool mirror_active, bool mirror_initialized) {
   ReflectionStep s{};
+  const uint64_t f = frame_index > 0 ? frame_index - 1ull : 0ull;
   if (reflection_rate > 0.0f) {
     if (!cubemap_initialized) {
-      s.render_cubemap = true;
-      s.face_count = 6;
+      s.render_cubemap = true, s.face_count = 6;
+    } else if (reflection_rate > 1.01f) {
+      const uint32_t faces = std::clamp(uint32_t(std::lround(reflection_rate)), 2u, 6u);
+      s.render_cubemap = true, s.first_face = uint32_t((f * uint64_t(faces)) % 6ull), s.face_count = faces;
     } else {
       const uint64_t interval = reflection_rate >= 0.99f   ? 1ull
                                 : reflection_rate >= 0.49f ? 2ull
                                 : reflection_rate >= 0.24f ? 4ull
                                 : reflection_rate >= 0.12f ? 8ull
                                                            : 16ull;
-      const uint64_t f = frame_index > 0 ? frame_index - 1ull : 0ull;
-      if ((f % interval) == 0ull) {
-        s.render_cubemap = true;
-        s.first_face = uint32_t((f / interval) % 6ull);
-        s.face_count = 1;
-      }
+      if ((f % interval) == 0ull)
+        s.render_cubemap = true, s.first_face = uint32_t((f / interval) % 6ull), s.face_count = 1;
     }
   }
   if (mirror_active) {
     s.render_mirror = true;
-    if (!mirror_initialized) {
+    if (!mirror_initialized)
       s.mirror_band_count = 3;
-    } else {
-      s.mirror_band_begin = uint32_t((frame_index > 0 ? frame_index - 1ull : 0ull) % 3ull);
-      s.mirror_band_count = 1;
-    }
+    else
+      s.mirror_band_begin = uint32_t(f % 3ull), s.mirror_band_count = 1;
   }
   return s;
 }

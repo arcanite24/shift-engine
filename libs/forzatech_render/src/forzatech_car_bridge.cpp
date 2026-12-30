@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <span>
@@ -47,9 +48,9 @@ constexpr size_t kMaxCachedCarAssetKeys = 10u;
 constexpr size_t kMaxCachedSlodCarKeys = 5u;
 constexpr size_t kRetainCarAssetKeysOnWorldSwitch = 4u;
 #else
-constexpr size_t kMaxCachedCarAssetKeys = 32u;
-constexpr size_t kMaxCachedSlodCarKeys = 12u;
-constexpr size_t kRetainCarAssetKeysOnWorldSwitch = 16u;
+constexpr size_t kMaxCachedCarAssetKeys = 96u;
+constexpr size_t kMaxCachedSlodCarKeys = 48u;
+constexpr size_t kRetainCarAssetKeysOnWorldSwitch = 32u;
 #endif
 
 void touch_car_lru(std::unordered_map<std::string, uint64_t>& lru, uint64_t& tick, const std::string& key) {
@@ -158,6 +159,21 @@ void evict_stale_car_keys(ShiftRenderContext& ctx, const std::string& keep_key) 
   }
 }
 
+void drain_frame_baked_cars(ShiftRenderContext& ctx, const ShiftFrameDesc& frame, std::string& err) {
+  const ShiftGameplayPhase phase = shift::forzatech_render::resolve_gameplay_phase(frame, ctx.showroom_mode);
+  const bool burst_drain = (phase == SHIFT_GAMEPLAY_PHASE_PRERACE_GRID || phase == SHIFT_GAMEPLAY_PHASE_SHOWROOM ||
+                            phase == SHIFT_GAMEPLAY_PHASE_CUTSCENE);
+  const uint32_t max_drain = burst_drain ? std::clamp(frame.car_count, 2u, 16u) : 4u;
+  const auto drain_start = std::chrono::steady_clock::now();
+  for (uint32_t d = 0u; d < max_drain; ++d) {
+    ctx.drain_one_baked_car(err);
+    if (!burst_drain &&
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - drain_start).count() >= 2.0) {
+      break;
+    }
+  }
+}
+
 }  // namespace
 
 static_assert(SHIFT_CAR_UPGRADE_ROLL_CAGE == 1u, "AsyncCarStreamer/SceneHost expect bit 0 for roll cage");
@@ -165,7 +181,10 @@ static_assert(SHIFT_CAR_UPGRADE_ROLL_CAGE == 1u, "AsyncCarStreamer/SceneHost exp
 void ShiftRenderContext::drain_one_baked_car(std::string& err) {
   shift::forzatech_render::ReadyCarBake ready{};
   if (!car_streamer.try_pop_ready(ready)) return;
-  if (car_asset_by_key.count(ready.key) != 0u) return;
+  if (car_asset_by_key.count(ready.key) != 0u) {
+    if (ready.uploaded_guest) ready.uploaded_guest->skip_wait_idle_on_destroy();
+    return;
+  }
   carview::LoadedCarStats stats{};
   size_t idx = 0;
   if (ready.ok) {
@@ -182,6 +201,7 @@ void ShiftRenderContext::drain_one_baked_car(std::string& err) {
       return;
     }
   }
+  if (ready.uploaded_guest) ready.uploaded_guest->skip_wait_idle_on_destroy();
   // Surface procedural fallback explicitly via diagnostic counter (never silent!).
   ++car_procedural_fallback_count;
   shift::forzatech_render::record_render_session_event(SHIFT_MISSING_CAR_FALLBACK, ready.media_name,
@@ -214,11 +234,7 @@ void ShiftRenderContext::trim_cached_car_assets_for_world_switch() {
 
 void ShiftRenderContext::build_car_poses(const ShiftFrameDesc& frame, std::string& err) {
   mark_active_car_keys(*this, frame);
-  const ShiftGameplayPhase phase = shift::forzatech_render::resolve_gameplay_phase(frame, showroom_mode);
-  const bool burst_drain = (phase == SHIFT_GAMEPLAY_PHASE_PRERACE_GRID || phase == SHIFT_GAMEPLAY_PHASE_SHOWROOM ||
-                            phase == SHIFT_GAMEPLAY_PHASE_CUTSCENE);
-  const uint32_t max_drain = burst_drain ? std::clamp(frame.car_count, 2u, 16u) : 4u;
-  for (uint32_t d = 0u; d < max_drain; ++d) drain_one_baked_car(err);
+  drain_frame_baked_cars(*this, frame, err);
   if ((frame.frame_flags & SHIFT_FRAME_FLAG_AUTH_DIGITAL_GAUGES) != 0u) {
     scene->clear_cockpit_gauge_3d();
   }

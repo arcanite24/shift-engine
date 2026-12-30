@@ -91,9 +91,25 @@ void test_desktop_reflection_cadence() {
     check(st.render_cubemap && st.face_count == 1 && st.first_face == uint32_t(f - 1),
           "desktop rate=1.0 schedules 1 cubemap face per frame cycling 0..5");
   }
+  // High-Hz desktop multi-face cadence: rate=2.0 schedules 2 faces/frame (0, 2, 4 => 48 Hz full cube at 144 fps).
+  for (uint64_t f = 1; f <= 3; ++f) {
+    const auto st = carview::modern::schedule_reflections(f, 2.0f, true, false, false);
+    check(st.render_cubemap && st.face_count == 2 && st.first_face == uint32_t((f - 1) * 2),
+          "desktop rate=2.0 schedules 2 cubemap faces per frame cycling 0,2,4");
+  }
+  // Full 6-face-per-frame cadence: rate=6.0 updates all 6 faces every frame.
+  const auto full6 = carview::modern::schedule_reflections(5, 6.0f, true, false, false);
+  check(full6.render_cubemap && full6.face_count == 6 && full6.first_face == 0,
+        "desktop rate=6.0 schedules all 6 cubemap faces per frame");
   // Negative control: clamped 0.5 rate skips alternating frames.
   const auto skip = carview::modern::schedule_reflections(2, 0.5f, true, false, false);
   check(!skip.render_cubemap, "NC: clamped rate=0.5 skips frame 2");
+  // Negative control: showroom_env.cpp must not re-enable desktop 60 Hz phase-split on non-Apple desktop.
+  const auto root = std::filesystem::path(__FILE__).parent_path().parent_path();
+  std::string env_cpp;
+  check(shift::core::read_text_file(root / "apps/carview/showroom_env.cpp", env_cpp), "read showroom_env.cpp");
+  check(env_cpp.find("desktop_phase_split") == std::string::npos,
+        "NC: showroom_env.cpp must not throttle Windows/Linux desktop cubemap to desktop_phase_split");
 }
 
 }  // namespace

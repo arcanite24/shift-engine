@@ -1330,25 +1330,21 @@ void Showroom::record_env_and_mirror(VkCommandBuffer cmd) {
                                                      {1, 0, 0},  {1, 0, 0}, {-1, 0, 0}};
   static constexpr std::array<float, 3> kUp[6] = {{0, 1, 0}, {0, 1, 0}, {0, 0, -1}, {0, 0, 1}, {0, 1, 0}, {0, 1, 0}};
 
-  // Schedule dynamic cubemap face updates per preset.reflection_rate:
-  // Android: 8-frame phase-split. Desktop & Apple Silicon: 60 Hz phase-split (10 Hz full cube,
-  // never running both cubemap face render + prefilter on the same 144 Hz frame).
+  // Dynamic cubemap cadence: Android 8-frame split, Apple 60 Hz split, Desktop unthrottled (2 faces/frame at full rate).
 #ifdef __ANDROID__
   const float eff_refl_rate = std::min(reflection_rate_, 0.25f);
   const bool android_phase_split = dyn_env_initialized_ && !scene_frozen_ && eff_refl_rate > 0.0f;
-  const bool desktop_phase_split = false;
 #elif defined(__APPLE__)
   const float eff_refl_rate = std::min(reflection_rate_, 0.5f);
-  const bool android_phase_split = false;
-  const bool desktop_phase_split = dyn_env_initialized_ && !scene_frozen_ && eff_refl_rate > 0.0f;
+  const bool apple_phase_split = dyn_env_initialized_ && !scene_frozen_ && eff_refl_rate > 0.0f;
 #else
-  const float eff_refl_rate = reflection_rate_;
-  const bool android_phase_split = false;
-  const bool desktop_phase_split = dyn_env_initialized_ && !scene_frozen_ && eff_refl_rate > 0.0f;
+  const float eff_refl_rate =
+      (!low_memory_mode_ && reflection_rate_ >= 0.99f && reflection_rate_ <= 1.01f) ? 2.0f : reflection_rate_;
 #endif
   modern::ReflectionStep rstep{};
   bool do_cubemap_render = false, do_prefilter = false;
   uint32_t prefilter_first = 0, prefilter_count = 0;
+#ifdef __ANDROID__
   if (android_phase_split) {
     const uint64_t slot8 = world_frame_ & 7ull;
     if (slot8 == 0ull) {
@@ -1358,7 +1354,9 @@ void Showroom::record_env_and_mirror(VkCommandBuffer cmd) {
       do_prefilter = true, prefilter_first = uint32_t(dyn_env_pending_prefilter_face_ % 6), prefilter_count = 1u;
       dyn_env_pending_prefilter_face_ = -1;
     }
-  } else if (desktop_phase_split) {
+  } else
+#elif defined(__APPLE__)
+  if (apple_phase_split) {
     static thread_local const Showroom* s_env_owner = nullptr;
     static thread_local float s_env_last_t = -1e9f;
     static thread_local uint32_t s_env_face = 0u;
@@ -1373,7 +1371,9 @@ void Showroom::record_env_and_mirror(VkCommandBuffer cmd) {
       rstep = {true, s_env_face++ % 6u, 1u, false};
       do_cubemap_render = true, dyn_env_pending_prefilter_face_ = int(rstep.first_face);
     }
-  } else {
+  } else
+#endif
+  {
     rstep = (scene_frozen_ && dyn_env_initialized_)
                 ? modern::ReflectionStep{}
                 : modern::schedule_reflections(world_frame_, eff_refl_rate, dyn_env_initialized_, mirror_enabled_,

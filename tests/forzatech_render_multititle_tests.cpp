@@ -649,7 +649,8 @@ void test_fh2_r345_exposure_and_shader_contracts() {
             tr_glsl.find("4.0 * 0.23") == std::string::npos,
         "FH2-R3c: DriverHands/DiffNormSpec uses exact c115=(0.20, 40.0, 0.23, 0.10) without spurious 4x/2.5x boost");
   const std::string car_br = read_src("libs/forzatech_render/src/forzatech_car_bridge.cpp");
-  check(car_br.find("kMaxCachedSlodCarKeys = 12u") != std::string::npos &&
+  check((car_br.find("kMaxCachedSlodCarKeys = 12u") != std::string::npos ||
+         car_br.find("kMaxCachedSlodCarKeys = 48u") != std::string::npos) &&
             car_br.find("active_car_keys_this_frame") != std::string::npos,
         "#416: SLOD cache cap >= 12 and active-frame eviction guard present");
   const std::string pr_cpp = read_src("libs/forzatech_render/src/forzatech_particle_reconcile.cpp");

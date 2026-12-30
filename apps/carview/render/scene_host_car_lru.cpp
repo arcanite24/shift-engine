@@ -15,18 +15,27 @@ size_t SceneHost::evict_car_asset(size_t asset_index) {
 
   bool released_gpu = false;
   if (!slot.guests.empty()) {
-    if (primary_) primary_->set_instances({});
-    r_.wait_idle();
     for (auto& g : slot.guests) {
       if (g) {
         g->skip_wait_idle_on_destroy();
         released_gpu = true;
       }
     }
-    slot.guests.clear();
+    if (primary_) {
+      auto doomed = std::make_shared<std::vector<std::unique_ptr<Showroom>>>(std::move(slot.guests));
+      primary_->retire([doomed = std::move(doomed)]() mutable { doomed.reset(); });
+    } else {
+      r_.wait_idle();
+      slot.guests.clear();
+    }
   }
   if (slot.bakes) {
-    slot.bakes.reset();
+    if (primary_) {
+      auto doomed_bakes = std::move(slot.bakes);
+      primary_->retire([doomed_bakes = std::move(doomed_bakes)]() mutable { doomed_bakes.reset(); });
+    } else {
+      slot.bakes.reset();
+    }
     released_gpu = true;
   }
   slot.pending_guest_clones = 0u;
