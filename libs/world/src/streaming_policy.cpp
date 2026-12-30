@@ -173,14 +173,17 @@ StreamVisualLimits compute_stream_visual_limits(const StreamingPolicy& policy, b
   lim.max_placed_props = 5200u;
   lim.max_visual_tris = 4000000u;
   lim.prop_radius_m = std::min(std::max(radius_m + 140.0, 480.0), 760.0);
+  // Preserve full horizon mountain/hill vista chunks (uberlod/middist) so distant hills never
+  // vanish behind tree billboards while placed props stay bounded by prop_radius_m.
+  lim.chunk_limit_m = std::max(std::max(radius_m, 650.0) * 3.8, 16000.0);
 #else
   lim.max_world_chunks = tight_pack ? 768u : policy.max_world_chunks;
   lim.max_placed_props = tight_pack ? 2000u : policy.max_placed_props;
   lim.max_visual_tris = policy.max_visual_tris;
   lim.prop_radius_m = tight_pack ? radius_m : std::min(std::max(radius_m, 920.0), policy.max_prop_stream_radius_m);
-#endif
   lim.chunk_limit_m =
       tight_pack ? std::max(radius_m * 4.0, 1200.0) : std::max(std::max(radius_m, 650.0) * 3.8, 16000.0);
+#endif
   return lim;
 }
 

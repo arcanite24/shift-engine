@@ -327,7 +327,9 @@ void test_fm4_cockpit_autovista_and_ai_paint_contracts() {
             cp_glsl.find("(is_fm4_cp ? 8.0 : 4.0)") != std::string::npos,
         "W3-CP: FM4 cockpit shader uses retail live Xenos PS c69 shLightScalars=(5.0, 8.0)");
   check(shift::core::read_text_file(root / "apps/carview/shaders/showroom_frag.glsl", sr_glsl) &&
-            sr_glsl.find("bool car_is_fm4 = (!car_is_fm3 && frame.fm3_sky_params.w > 1.5);") != std::string::npos &&
+            (sr_glsl.find("bool car_is_fm4 = (!car_is_fm3 && frame.fm3_sky_params.w > 1.5);") != std::string::npos ||
+             sr_glsl.find("bool car_is_fm4 = kCarFm3Fm4 && (!car_is_fm3 && frame.fm3_sky_params.w > 1.5);") !=
+                 std::string::npos) &&
             sr_glsl.find("car_is_fm4 ? 2.50 : 1.45") != std::string::npos,
         "W3-AV: showroom_frag honors FM4 HomeSpace03 iblAmbientScale=2.0 (2.50 clamp)");
   check(shift::core::read_text_file(root / "libs/forzatech_render/src/forzatech_render_context.cpp", ctx_cpp) &&
@@ -476,10 +478,16 @@ void test_fm4_p3_skybox_road_curb_dusk_and_nc() {
             cp_glsl.find("in_cockpit_interior ? 0.20 : 0.0") != std::string::npos,
         "P3-T3: car_cockpit_family uses live FM4 Draw #413 MinShadowValue=0.20 on cockpit interior");
   check(shift::core::read_text_file(root / "apps/carview/shaders/world_families/world_foliage_family.glsl", fol_glsl) &&
-            fol_glsl.find("bb_is_fm3 = (frame.fog_params.w < -0.5) || (frame.fm3_sky_params.w > 1.5);") !=
-                std::string::npos &&
-            fol_glsl.find("cov_is_fm3 = (frame.fog_params.w < -0.5) || (frame.fm3_sky_params.w > 1.5);") !=
-                std::string::npos,
+            (fol_glsl.find("bb_is_fm3 = (frame.fog_params.w < -0.5) || (frame.fm3_sky_params.w > 1.5);") !=
+                 std::string::npos ||
+             fol_glsl.find(
+                 "bb_is_fm3 = kWorldFm3Fm4 && ((frame.fog_params.w < -0.5) || (frame.fm3_sky_params.w > 1.5));") !=
+                 std::string::npos) &&
+            (fol_glsl.find("cov_is_fm3 = (frame.fog_params.w < -0.5) || (frame.fm3_sky_params.w > 1.5);") !=
+                 std::string::npos ||
+             fol_glsl.find(
+                 "cov_is_fm3 = kWorldFm3Fm4 && ((frame.fog_params.w < -0.5) || (frame.fm3_sky_params.w > 1.5));") !=
+                 std::string::npos),
         "P3-T3: world_foliage_family guards FM4 foliage from FH1 track_light_color/dark_color crush");
   check(shift::core::read_text_file(root / "libs/forzatech_render/src/forzatech_render_context.cpp", ctx_cpp) &&
             ctx_cpp.find("default_gamma2 = (game_id != \"fm3\")") != std::string::npos &&

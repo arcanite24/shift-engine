@@ -1,6 +1,7 @@
 #include "showroom_internal.h"
 
 #include "render/world_arena_swap_policy.h"
+#include "render/world_inline_upload.h"
 #include "render/world_material_residency.h"
 #include "render/world_stream_metrics.h"
 #include "render/world_table_cache.h"
@@ -901,9 +902,9 @@ void Showroom::clear_smash_hide_state() {
 }
 
 void Showroom::flush_world_index_patches(VkCommandBuffer cmd) {
-  if (arena_on() && gpu_world_) {
-    gpu_world_->flush_index_patches(cmd);
-  }
+  if (arena_on() && gpu_world_)
+    world_inline_upload::record_into(this, cmd, *gpu_world_, r_.frames_submitted() + 1u),
+        gpu_world_->flush_index_patches(cmd);
   std::vector<CpuIndexPatch> patches;
   {
     std::lock_guard<std::mutex> lock(cpu_index_patches_mutex_);
@@ -912,8 +913,7 @@ void Showroom::flush_world_index_patches(VkCommandBuffer cmd) {
   if (patches.empty()) return;
   auto buffer_size_of = [&](VkBuffer buf) -> VkDeviceSize {
     if (buf == world_indices_.buffer) return world_indices_.size;
-    if (fading_on_ && buf == fading_.indices.buffer) return fading_.indices.size;
-    return 0;
+    return (fading_on_ && buf == fading_.indices.buffer) ? fading_.indices.size : 0;
   };
   VkBuffer touched[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
   uint32_t touched_n = 0;

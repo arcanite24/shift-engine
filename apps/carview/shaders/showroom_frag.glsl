@@ -135,8 +135,8 @@ void main() {
     // Retail Normal.xml <carbon_fiber> sRGB CarbonFiberDiffuseColor/Color2 linearized to linear space:
     // FH1/FH2 (0.05..0.10 sRGB -> 0.0014..0.0063 lin), FM3 (0.01..0.10 sRGB -> 0.0001..0.0063 lin).
     float cf_weave = (flags & kFlagSlot1) != 0u ? t1.a : 0.5;
-    s.base = (frame.fog_params.w < -0.5) ? mix(vec3(0.0001), vec3(0.0063), cf_weave)
-                                         : mix(vec3(0.0014), vec3(0.0063), cf_weave);
+    s.base = (kCarFm3Fm4 && frame.fog_params.w < -0.5) ? mix(vec3(0.0001), vec3(0.0063), cf_weave)
+                                                       : mix(vec3(0.0014), vec3(0.0063), cf_weave);
     s.is_clearcoat = true;
     s.coat_uses_smooth_normal = true;
     s.paint_metallic = 0.0;
@@ -180,8 +180,8 @@ void main() {
                        : (frame.sun_color.w >= 0.0 ? frame.sun_color.rgb * 0.48 : kSunColour * 0.48);
     vec3 sky_col = frame.sun_color.w >= 0.0 ? frame.car_light_top.rgb : kSkyColour;
     vec3 gnd_col = frame.sun_color.w >= 0.0 ? frame.car_light_bot.rgb : kGroundColour;
-    bool car_is_fm3 = (frame.fog_params.w < -0.5);
-    bool car_is_fm4 = (!car_is_fm3 && frame.fm3_sky_params.w > 1.5);
+    bool car_is_fm3 = kCarFm3Fm4 && (frame.fog_params.w < -0.5);
+    bool car_is_fm4 = kCarFm3Fm4 && (!car_is_fm3 && frame.fm3_sky_params.w > 1.5);
     if (!car_is_fm3 && !car_is_fm4 && frame.track_light_color.w > 0.5) sun_col *= frame.track_light_color.rgb;
     if (!car_is_fm3 && !car_is_fm4 && frame.track_dark_color.w > 0.001) {
       gnd_col = mix(gnd_col, frame.track_dark_color.rgb, clamp(frame.track_dark_color.w, 0.0, 1.0));
@@ -195,7 +195,7 @@ void main() {
     bool fast_car_sh = kIsInstPass || kMobileFast;
     float raw_lit = (shadow_scale > 0.001 && ndl > 0.0) ? drive_shadow(v_position, n_geom, fast_car_sh) : 1.0;
     lit = mix(1.0, mix(1.0, raw_lit, smoothstep(0.01, 0.10, ndl)), shadow_scale);
-    if ((uint(frame.nextgen_flags.x + 0.5) & 32u) != 0u && frame.nextgen_weather2.z > 0.001)
+    if (kCarNextGen && (uint(frame.nextgen_flags.x + 0.5) & 32u) != 0u && frame.nextgen_weather2.z > 0.001)
       lit *= xb1_eval_cloud_shadow(v_position.xz, eye_dist, frame.env_basis_x.w, vec2(frame.env_basis_y.w, frame.env_basis_z.w), frame.nextgen_weather2.z, (uint(frame.nextgen_flags.x + 0.5) & 64u) != 0u);
     float sh_u = clamp(0.5 + 0.5 * dot(s.n, up), 0.0, 1.0);
     float sh_t = (kMobileFast ? (sh_u * sh_u) : pow(sh_u, 1.85)) * 0.56;
@@ -346,10 +346,10 @@ void main() {
                                    direct_col, dyn_spec_std, draw_tint, draw.params.w);
   } else if (kAllowOpaqueMats && klass == kOpaque && submat == 28u && !s.is_matte_paint) {
     colour = eval_car_plastic2_shading(s, key, geom_spec_var_raw, ndl, lit, diffuse_light, direct_col, dyn_spec_std);
-  } else if (kAllowOpaqueMats && klass == kOpaque && (submat == 33u || submat == 34u)) {
+  } else if (kCarFm3Fm4 && kAllowOpaqueMats && klass == kOpaque && (submat == 33u || submat == 34u)) {
     colour = eval_car_v11_trim_shading(s, submat, key, geom_spec_var, ndl, lit, occ_refl, diffuse_light, direct_col,
                                        dyn_spec_std, draw_tint, draw.params.w);
-  } else if (kAllowOpaqueMats && frame.fog_params.w < -0.5 && klass == kLamp && submat == 32u) {
+  } else if (kCarFm3Fm4 && kAllowOpaqueMats && frame.fog_params.w < -0.5 && klass == kLamp && submat == 32u) {
     colour = eval_car_v11_headlight_shading(s, key, geom_spec_var, lit, occlusion, diffuse_light, direct_col, dyn_spec_coat);
   } else {
     mediump float omv_std = 1.0 - s.nv;
@@ -357,8 +357,8 @@ void main() {
     mediump float omv_std5 = omv_std2 * omv_std2 * omv_std;
     mediump float fresnel = (klass == kInterior && submat == 31u)
                                 ? ((0.3086 + (1.0 - 0.3086) * omv_std5) * 0.20)
-                                : (frame.nextgen_flags.y >= 0.5 ? xb1_lagarde_fresnel(s.reflectivity, s.gloss, s.nv)
-                                                                : (s.reflectivity + (max(s.gloss, s.reflectivity) - s.reflectivity) * omv_std5));
+                                : ((kCarNextGen && frame.nextgen_flags.y >= 0.5) ? xb1_lagarde_fresnel(s.reflectivity, s.gloss, s.nv)
+                                                                                 : (s.reflectivity + (max(s.gloss, s.reflectivity) - s.reflectivity) * omv_std5));
     mediump vec3 specular_colour = mix(vec3(fresnel), s.base * mix(0.5, 1.0, fresnel), s.metal);
     mediump float env_gain = mix(0.12, 1.0, s.gloss * s.gloss);
     bool is_cp_refl = (klass == kInterior && submat == 31u);
@@ -377,7 +377,7 @@ void main() {
     if ((klass == kChrome && submat == 24u) || (klass == kInterior && submat == 5u)) refl_occ /= (1.0 + 2.5 * float(geom_spec_var_raw));
     mediump vec3 std_env = (env_gain > 0.01) ? env(s.r, std_env_lod) : vec3(0.0);
     if (!(frame.fog_params.w < -0.5) && ((klass == kChrome && submat == 24u) || klass == kInterior)) std_env = min(std_env, vec3(1.0));
-    if (frame.nextgen_flags.y >= 0.5 && env_gain > 0.01 && !(frame.fog_params.w < -0.5)) std_env = xb1_clamp_shadowed_ibl(std_env, lit, max(frame.nextgen_ibl_params.x, 0.05));
+    if (kCarNextGen && frame.nextgen_flags.y >= 0.5 && !(kCarFm3Fm4 && frame.fog_params.w < -0.5) && env_gain > 0.01) std_env = xb1_clamp_shadowed_ibl(std_env, lit, max(frame.nextgen_ibl_params.x, 0.05));
     mediump vec3 reflection = (env_gain > 0.01) ? (std_env * frame.reflect_tint.rgb * refl_occ * env_gain) : vec3(0.0);
     if (klass == kInterior || klass == kGauge) {
       vec3 cp_spec = eval_car_cockpit_specular(klass, submat, in_cockpit_interior, n_geom, s.r, view, key, direct_col, dyn_spec_std, lit, geom_spec_var_raw);
@@ -419,7 +419,7 @@ void main() {
     colour = apply_car_haze_dir(colour, eye_dist, -view, up, key, haze_alpha, is_add_pass);
 #endif
   }
-  if (frame.nextgen_flags.y >= 1.5 && klass == kLamp && max(s.emissive.r, max(s.emissive.g, s.emissive.b)) > 0.01) colour += s.base * s.emissive * 0.15;
+  if (kCarNextGen && frame.nextgen_flags.y >= 1.5 && klass == kLamp && max(s.emissive.r, max(s.emissive.g, s.emissive.b)) > 0.01) colour += s.base * s.emissive * 0.15;
   colour *= frame.options.x;
   float out_a = s.alpha;
   bool post_premul = false;

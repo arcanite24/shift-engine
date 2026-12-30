@@ -199,24 +199,24 @@ void Renderer::record_scene(VkCommandBuffer cmd, VkImage final_image, VkImageVie
     }
   }
   const bool need_hiz = !rt_full_pt && bool(scene_.build_hiz) && depth_res_view != VK_NULL_HANDLE;
+  const bool mb_needs_depth =
+      options_.post.motion_blur && options_.post.motion_blur_strength > 0.005f &&
+      (!options_.post.motion_blur_directional || graphics_.velocity_blur != modern::VelocityBlur::kOff);
   const bool need_post_depth =
-      post && (active_rt != rt::RtMode::kOff ||
-               graphics_.ssao != modern::SsaoQuality::kOff ||
-               graphics_.contact_shadows != modern::ContactShadows::kOff ||
-               graphics_.ssr != modern::SsrQuality::kOff ||
-               graphics_.volumetric_fog != modern::VolumetricFog::kOff ||
-               graphics_.velocity_blur != modern::VelocityBlur::kOff ||
-               active_upscaler().temporal || active_frame_gen() == modern::FrameGen::kMetalFx ||
-               inspector_active_ ||
-               options_.post.backdrop_blur ||
-               (options_.post.motion_blur && options_.post.motion_blur_strength > 0.005f) ||
-               (options_.post.dof && options_.post.dof_max_blur > 0.005f) ||
-               (options_.post.god_rays && options_.post.sun_visibility > 0.01f && options_.post.god_ray_strength > 0.005f) ||
-               (options_.post.lens_flare && options_.post.sun_visibility > 0.01f && options_.post.lens_flare_strength > 0.005f));
+      post &&
+      (active_rt != rt::RtMode::kOff || graphics_.ssao != modern::SsaoQuality::kOff ||
+       graphics_.contact_shadows != modern::ContactShadows::kOff || graphics_.ssr != modern::SsrQuality::kOff ||
+       graphics_.volumetric_fog != modern::VolumetricFog::kOff ||
+       graphics_.velocity_blur != modern::VelocityBlur::kOff || active_upscaler().temporal ||
+       active_frame_gen() == modern::FrameGen::kMetalFx || inspector_active_ || options_.post.backdrop_blur ||
+       mb_needs_depth || (options_.post.dof && options_.post.dof_max_blur > 0.005f) ||
+       (options_.post.god_rays && options_.post.sun_visibility > 0.01f && options_.post.god_ray_strength > 0.005f) ||
+       (options_.post.lens_flare && options_.post.sun_visibility > 0.01f &&
+        options_.post.lens_flare_strength > 0.005f));
   const bool need_depth_resolve = two_pass || need_hiz || need_post_depth || !depth_resolved_inited_;
   const bool can_msaa_depth_resolve = msaa && depth_resolve_supported_ && depth_resolved_.view != VK_NULL_HANDLE;
   const bool gmem_msaa_resolve = can_msaa_depth_resolve;
-  if (msaa && need_depth_resolve && depth_resolved_.image) {
+  if (msaa && need_depth_resolve && depth_resolved_.image)
     image_barrier(
         cmd, depth_resolved_.image, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
         can_msaa_depth_resolve ? VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
@@ -224,7 +224,6 @@ void Renderer::record_scene(VkCommandBuffer cmd, VkImage final_image, VkImageVie
         can_msaa_depth_resolve ? (depth_stages | color_stage) : VK_PIPELINE_STAGE_2_COPY_BIT,
         can_msaa_depth_resolve ? (VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | color_write)
                                : VK_ACCESS_2_TRANSFER_WRITE_BIT);
-  }
 
   auto set_vrs = [&](uint32_t w, uint32_t h) {
     if (!vrs_supported_ || !vkCmdSetFragmentShadingRateKHR) return;

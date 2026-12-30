@@ -5,6 +5,7 @@
 #include "contact_shadow_frag_spv.h"
 #include "contact_shadow_vert_spv.h"
 #include "mask_frag_spv.h"
+#include "render/world_gpu_pipe_helper.h"
 #include "shadow_frag_spv.h"
 #include "showroom_frag_spv.h"
 #include "showroom_opaque_frag_spv.h"
@@ -574,11 +575,7 @@ bool Showroom::create_pipelines(std::string& error) {
   //   3: kEnablePcss     4: kEnableHexTiling  5: kEnableCarDetail  6: kEnvProbe
   //   7: kWorldPassMode (0=opaque, 1=dither_opaque, 2=coverage, 3=alpha/water, 4=billboard)
   //   8: kThreeCascades  9: kEnableSsr
-  //  10: kCarPassMode (0=player/full, 1=instanced_opaque, 2=glass_mul, 3=glass_add, 4=glass_blend)
-  //  11: kDriveMode (true for instanced drive cars & env probe; false for player/glass so Autoshow works)
-  //  12: kWorldDayOnly (true strips headlight/point-light/hub-room branches for daytime world passes)
-  // Dead-code eliminates PCSS, Hex-Tiling, Car Detail, unused pass branches, 3-cascade shadows,
-  // SSR gloss, MFD/damage/dirt/finishes on instanced cars, and lighting on glass_mul in QCC / Turnip IR3 / Metal AIR.
+  //  10: kCarPassMode (0..6)  11: kDriveMode  12: kWorldDayOnly  13: kFm3Fm4  14: kNextGen
   const auto& gs = r_.graphics_settings();
 #ifdef __ANDROID__
   // Enable kMobileFast dead-code elimination on Android low AND retail (non-PCSS) presets so
@@ -592,20 +589,14 @@ bool Showroom::create_pipelines(std::string& error) {
   const VkBool32 enable_car_detail = gs.car_detail ? VK_TRUE : VK_FALSE;
   const VkBool32 three_cascades = (r_.shadow_cascades_ >= 3u) ? VK_TRUE : VK_FALSE;
   const VkBool32 enable_ssr = (gs.ssr != modern::SsrQuality::kOff) ? VK_TRUE : VK_FALSE;
+  const VkBool32 is_fm3_fm4 = world_gpu_detail::is_horizon_title_only(&r_) ? VK_FALSE : VK_TRUE;
+  const VkBool32 nextgen_on = world_gpu_detail::nextgen_world_features_enabled(gs.nextgen) ? VK_TRUE : VK_FALSE;
   struct SpecData {
-    VkBool32 linear_out;
-    VkBool32 reverse_z;
-    VkBool32 mobile_fast;
-    VkBool32 enable_pcss;
-    VkBool32 enable_hex;
-    VkBool32 enable_car_detail;
-    VkBool32 env_probe;
+    VkBool32 linear_out, reverse_z, mobile_fast, enable_pcss, enable_hex, enable_car_detail, env_probe;
     int32_t world_pass_mode;
-    VkBool32 three_cascades;
-    VkBool32 enable_ssr;
+    VkBool32 three_cascades, enable_ssr;
     int32_t car_pass_mode;
-    VkBool32 drive_mode;
-    VkBool32 world_day_only;
+    VkBool32 drive_mode, world_day_only, fm3_fm4, nextgen;
   };
   const VkSpecializationMapEntry vert_spec_entries[2] = {
       {1, offsetof(SpecData, reverse_z), sizeof(VkBool32)},
@@ -614,7 +605,7 @@ bool Showroom::create_pipelines(std::string& error) {
   const VkSpecializationMapEntry car_vert_spec_entries[1] = {
       {10, offsetof(SpecData, car_pass_mode), sizeof(int32_t)},
   };
-  const VkSpecializationMapEntry world_spec_entries[9] = {
+  const VkSpecializationMapEntry world_spec_entries[11] = {
       {0, offsetof(SpecData, linear_out), sizeof(VkBool32)},
       {2, offsetof(SpecData, mobile_fast), sizeof(VkBool32)},
       {3, offsetof(SpecData, enable_pcss), sizeof(VkBool32)},
@@ -624,8 +615,10 @@ bool Showroom::create_pipelines(std::string& error) {
       {8, offsetof(SpecData, three_cascades), sizeof(VkBool32)},
       {9, offsetof(SpecData, enable_ssr), sizeof(VkBool32)},
       {12, offsetof(SpecData, world_day_only), sizeof(VkBool32)},
+      {13, offsetof(SpecData, fm3_fm4), sizeof(VkBool32)},
+      {14, offsetof(SpecData, nextgen), sizeof(VkBool32)},
   };
-  const VkSpecializationMapEntry car_spec_entries[10] = {
+  const VkSpecializationMapEntry car_spec_entries[12] = {
       {0, offsetof(SpecData, linear_out), sizeof(VkBool32)},
       {2, offsetof(SpecData, mobile_fast), sizeof(VkBool32)},
       {3, offsetof(SpecData, enable_pcss), sizeof(VkBool32)},
@@ -636,9 +629,11 @@ bool Showroom::create_pipelines(std::string& error) {
       {10, offsetof(SpecData, car_pass_mode), sizeof(int32_t)},
       {11, offsetof(SpecData, drive_mode), sizeof(VkBool32)},
       {12, offsetof(SpecData, world_day_only), sizeof(VkBool32)},
+      {13, offsetof(SpecData, fm3_fm4), sizeof(VkBool32)},
+      {14, offsetof(SpecData, nextgen), sizeof(VkBool32)},
   };
-  auto make_spec_data = [&](bool env_p, int32_t wmode, int32_t cmode = 0, bool dmode = false,
-                            bool day_only = false, bool car_clean = false) -> SpecData {
+  auto make_spec_data = [&](bool env_p, int32_t wmode, int32_t cmode = 0, bool dmode = false, bool day_only = false,
+                            bool car_clean = false) -> SpecData {
     return {r_.post() ? VK_TRUE : VK_FALSE,
             r_.reverse_z() ? VK_TRUE : VK_FALSE,
             mobile_fast,
@@ -651,7 +646,9 @@ bool Showroom::create_pipelines(std::string& error) {
             env_p ? VK_FALSE : enable_ssr,
             cmode,
             dmode ? VK_TRUE : VK_FALSE,
-            day_only ? VK_TRUE : VK_FALSE};
+            day_only ? VK_TRUE : VK_FALSE,
+            is_fm3_fm4,
+            env_p ? VK_FALSE : nextgen_on};
   };
   const SpecData spec_data_modes[10] = {
       make_spec_data(false, 0, 0, false, false),  // 0: opaque (night/all)

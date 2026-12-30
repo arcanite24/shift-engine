@@ -462,32 +462,14 @@ bool WorldGpu::create_pipelines(std::string& error) {
   queue_comp(hiz_comp, hiz_pipeline_layout_, hiz_gen_);
 
   const auto& gs = r_.graphics_settings();
-  struct WorldGpuSpec {
-    VkBool32 linear_out, reverse_z, mobile_fast, enable_pcss, enable_hex, enable_car_detail, env_probe;
-    int32_t world_pass_mode;
-    VkBool32 three_cascades, enable_ssr, day_only, vert_opaque_only, vert_cutout_only;
-  };
-  const VkSpecializationMapEntry vert_spec_entries[4] = {
-      {1, offsetof(WorldGpuSpec, reverse_z), sizeof(VkBool32)},
-      {2, offsetof(WorldGpuSpec, mobile_fast), sizeof(VkBool32)},
-      {10, offsetof(WorldGpuSpec, vert_opaque_only), sizeof(VkBool32)},
-      {11, offsetof(WorldGpuSpec, vert_cutout_only), sizeof(VkBool32)}};
-  const VkSpecializationMapEntry frag_spec_entries[9] = {
-      {0, offsetof(WorldGpuSpec, linear_out), sizeof(VkBool32)},
-      {2, offsetof(WorldGpuSpec, mobile_fast), sizeof(VkBool32)},
-      {3, offsetof(WorldGpuSpec, enable_pcss), sizeof(VkBool32)},
-      {4, offsetof(WorldGpuSpec, enable_hex), sizeof(VkBool32)},
-      {6, offsetof(WorldGpuSpec, env_probe), sizeof(VkBool32)},
-      {7, offsetof(WorldGpuSpec, world_pass_mode), sizeof(int32_t)},
-      {8, offsetof(WorldGpuSpec, three_cascades), sizeof(VkBool32)},
-      {9, offsetof(WorldGpuSpec, enable_ssr), sizeof(VkBool32)},
-      {12, offsetof(WorldGpuSpec, day_only), sizeof(VkBool32)},
-  };
+  using world_gpu_detail::WorldGpuSpec;
 #ifdef __ANDROID__
   const VkBool32 mobile_fast = (gs.shadow_pcss == carview::modern::ShadowPcss::kOff) ? VK_TRUE : VK_FALSE;
 #else
   const VkBool32 mobile_fast = VK_FALSE;
 #endif
+  const VkBool32 enable_fm3_fm4 = world_gpu_detail::is_horizon_title_only(&r_) ? VK_FALSE : VK_TRUE;
+  const VkBool32 enable_nextgen = world_gpu_detail::nextgen_world_features_enabled(gs.nextgen) ? VK_TRUE : VK_FALSE;
   auto make_spec = [&](int32_t pass_mode, bool day_only) -> WorldGpuSpec {
     return {r_.post() ? VK_TRUE : VK_FALSE,
             r_.reverse_z() ? VK_TRUE : VK_FALSE,
@@ -501,18 +483,22 @@ bool WorldGpu::create_pipelines(std::string& error) {
             gs.ssr != carview::modern::SsrQuality::kOff ? VK_TRUE : VK_FALSE,
             day_only ? VK_TRUE : VK_FALSE,
             (pass_mode == 0 || pass_mode == 1) ? VK_TRUE : VK_FALSE,
-            (pass_mode == 2) ? VK_TRUE : VK_FALSE};
+            (pass_mode == 2) ? VK_TRUE : VK_FALSE,
+            enable_fm3_fm4,
+            enable_nextgen};
   };
   const WorldGpuSpec sd[8] = {make_spec(0, false), make_spec(1, false), make_spec(2, false), make_spec(4, false),
                               make_spec(0, true),  make_spec(1, true),  make_spec(2, true),  make_spec(4, true)};
-  const VkSpecializationInfo vert_spec_op{4, vert_spec_entries, sizeof sd[0], &sd[0]},
-      vert_spec_full{4, vert_spec_entries, sizeof sd[2], &sd[2]},
-      spec_opaque{9, frag_spec_entries, sizeof sd[0], &sd[0]}, spec_dither{9, frag_spec_entries, sizeof sd[1], &sd[1]},
-      spec_cov{9, frag_spec_entries, sizeof sd[2], &sd[2]}, spec_tree{9, frag_spec_entries, sizeof sd[3], &sd[3]},
-      spec_opaque_day{9, frag_spec_entries, sizeof sd[4], &sd[4]},
-      spec_dither_day{9, frag_spec_entries, sizeof sd[5], &sd[5]},
-      spec_cov_day{9, frag_spec_entries, sizeof sd[6], &sd[6]},
-      spec_tree_day{9, frag_spec_entries, sizeof sd[7], &sd[7]};
+  const VkSpecializationInfo vert_spec_op{4, world_gpu_detail::kVertSpecEntries, sizeof sd[0], &sd[0]},
+      vert_spec_full{4, world_gpu_detail::kVertSpecEntries, sizeof sd[2], &sd[2]},
+      spec_opaque{11, world_gpu_detail::kFragSpecEntries, sizeof sd[0], &sd[0]},
+      spec_dither{11, world_gpu_detail::kFragSpecEntries, sizeof sd[1], &sd[1]},
+      spec_cov{11, world_gpu_detail::kFragSpecEntries, sizeof sd[2], &sd[2]},
+      spec_tree{11, world_gpu_detail::kFragSpecEntries, sizeof sd[3], &sd[3]},
+      spec_opaque_day{11, world_gpu_detail::kFragSpecEntries, sizeof sd[4], &sd[4]},
+      spec_dither_day{11, world_gpu_detail::kFragSpecEntries, sizeof sd[5], &sd[5]},
+      spec_cov_day{11, world_gpu_detail::kFragSpecEntries, sizeof sd[6], &sd[6]},
+      spec_tree_day{11, world_gpu_detail::kFragSpecEntries, sizeof sd[7], &sd[7]};
 
   VkVertexInputBindingDescription binding{0, sizeof(WorldVertex), VK_VERTEX_INPUT_RATE_VERTEX};
   const VkVertexInputAttributeDescription attributes[7] = {

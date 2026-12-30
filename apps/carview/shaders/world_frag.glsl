@@ -20,9 +20,10 @@ void main() {
 #endif
   uint blend = uint(round(draw.params.x)) & 3u;
   uint flags = uint(round(draw.params.y));
-  WorldMaterialGpu wmat = world_materials[v_mat_id < 4096u ? v_mat_id : 0u];
-  uint wmf = wmat.meta.x;
+  uint mat_idx = v_mat_id < 4096u ? v_mat_id : 0u;
 #ifdef OPAQUE_NO_DISCARD
+  uvec4 wmeta = world_materials[mat_idx].meta;
+  uint wmf = wmeta.x;
   bool need_quad_uv_deriv = !kMobileFast && kEnableHexTiling && (kWorldPassMode != 4);
   bool need_quad_pos_deriv = !kMobileFast && kEnableHexTiling && (kWorldPassMode != 4);
 #else
@@ -52,7 +53,6 @@ void main() {
   if (kWorldPassMode != 2 && kWorldPassMode != 4 && kWorldPassMode != 5 && (flags & kFlagSky) != 0u) {
     out_color = vec4(out_rgb(sky_colour(normalize(v_position), normalize(draw.up.xyz), normalize(draw.sun.xyz))), 1.0);
   } else {
-  if ((wmf & (1u << 20)) != 0u && !gl_FrontFacing) discard;
   const bool is_proc_veg = ((flags & (kFlagBillboard | kFlagGrass)) == (kFlagBillboard | kFlagGrass));
   if ((kWorldPassMode == 2 || kWorldPassMode == 4) && (flags & kFlagTextured) != 0u && blend == kCoverage) {
     early_cutout_t = ((flags & kFlagBillboard) != 0u) ? sample_albedo_clamp(v_uv0 * draw.tint.xy)
@@ -75,6 +75,9 @@ void main() {
     }
     have_early_cutout = true;
   }
+  uvec4 wmeta = (kWorldPassMode == 4) ? uvec4(0u) : world_materials[mat_idx].meta;
+  uint wmf = wmeta.x;
+  if (kWorldPassMode != 4 && (wmf & (1u << 20)) != 0u && !gl_FrontFacing) discard;
   float swap = draw.sun.w;
   bool has_swap_dither = (swap < 1.5 || swap > 2.5);
   bool has_pvs_dither = !is_proc_veg && (kWorldPassMode != 4) && (v_fade.y < -0.5);
@@ -138,7 +141,7 @@ void main() {
       (flags & kFlagBillboard) == 0u && dot(n_geom, view) < 0.0) {
     n_geom = -n_geom;
   }
-  bool is_fm3 = (frame.fog_params.w < -0.5) || ((wmat.meta.z & kWmfHiFm4Circuit) != 0u);
+  bool is_fm3 = kWorldFm3Fm4 && ((frame.fog_params.w < -0.5) || ((wmeta.z & kWmfHiFm4Circuit) != 0u));
   vec3 sun_col = frame.sun_color.w >= 0.0 ? frame.sun_color.rgb : kSunColour;
   vec3 sky_col = frame.sun_color.w >= 0.0 ? frame.sky_color.rgb : kSkyColour;
   vec3 gnd_col = frame.sun_color.w >= 0.0 ? frame.ground_color.rgb : kGroundColour;
@@ -149,13 +152,14 @@ void main() {
   float shadow_scale = frame.sun_color.w >= 0.0 ? clamp(frame.sun_color.w, 0.0, 1.0) : clamp(frame.shadow.z, 0.0, 1.0);
 #ifndef OPAQUE_NO_DISCARD
   if (kWorldPassMode == 3 && (flags & kFlagWater) != 0u) {
-    out_color = eval_world_water_family(blend, flags, wmat, wmf, up, sun, view, n_geom, eye_dist, sun_col, sky_col,
+    out_color = eval_world_water_family(blend, flags, mat_idx, wmf, up, sun, view, n_geom, eye_dist, sun_col, sky_col,
                                         gnd_col, shadow_scale, uv0_dx_quad, uv0_dy_quad);
   } else {
 #endif
-  out_color = eval_world_terrain_road_family(blend, flags, wmat, wmf, up, sun, view, n_geom, eye_dist, sun_col, sky_col,
-                                             gnd_col, shadow_scale, dp1_quad, dp2_quad, uv0_dx_quad, uv0_dy_quad,
-                                             geom_spec_var, have_early_cutout, early_cutout_t, early_a2c_alpha);
+  out_color = eval_world_terrain_road_family(blend, flags, mat_idx, wmeta, wmf, up, sun, view, n_geom, eye_dist, sun_col,
+                                             sky_col, gnd_col, shadow_scale, dp1_quad, dp2_quad, uv0_dx_quad,
+                                             uv0_dy_quad, geom_spec_var, have_early_cutout, early_cutout_t,
+                                             early_a2c_alpha);
 #ifndef OPAQUE_NO_DISCARD
   }
   }

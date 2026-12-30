@@ -750,20 +750,19 @@ void Showroom::record_offscreen_view(VkCommandBuffer cmd, VkImageView color_view
     const float cube_far = tod_active_ ? std::clamp(tod_state_.cube_far_distance, 120.0f, 750.0f) : 200.0f;
 #ifdef __ANDROID__
     const float max_dist =
-        is_cubemap ? std::min(cube_far, 110.0f) : (include_cars ? (low_memory_mode_ ? 110.0f : 125.0f) : 115.0f);
+        is_cubemap ? std::min(cube_far, 95.0f) : (include_cars ? (low_memory_mode_ ? 110.0f : 125.0f) : 115.0f);
     const float max_dist2 = max_dist * max_dist;
     const float cutout_dist2 =
-        is_cubemap
-            ? (30.0f * 30.0f)
-            : ((!is_cubemap && include_cars) ? (low_memory_mode_ ? 45.0f * 45.0f : 55.0f * 55.0f) : (45.0f * 45.0f));
+        is_cubemap ? (24.0f * 24.0f) : ((include_cars && !low_memory_mode_) ? (55.0f * 55.0f) : (45.0f * 45.0f));
+    const float layer_dist2 = is_cubemap ? (45.0f * 45.0f) : (include_cars ? 120.0f * 120.0f : 80.0f * 80.0f);
 #else
     const float max_dist = is_cubemap ? (low_memory_mode_ ? std::min(cube_far, 150.0f) : cube_far)
                                       : (include_cars ? (low_memory_mode_ ? 200.0f : 320.0f) : 160.0f);
     const float max_dist2 = max_dist * max_dist;
     const float cutout_dist2 = (!is_cubemap && include_cars) ? (low_memory_mode_ ? 110.0f * 110.0f : 165.0f * 165.0f)
                                                              : (low_memory_mode_ ? 85.0f * 85.0f : 120.0f * 120.0f);
-#endif
     const float layer_dist2 = (!is_cubemap && include_cars) ? 120.0f * 120.0f : 80.0f * 80.0f;
+#endif
     constexpr uint32_t kExtraTexFlags =
         4u | 8u | 2048u | 4096u | 8192u | 16384u | 524288u | 2097152u | 4194304u | 8388608u;
     if (!world_draws_.empty()) world_bind_buffers(cmd, false);

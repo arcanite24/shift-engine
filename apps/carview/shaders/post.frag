@@ -72,6 +72,7 @@ layout(constant_id = 0) const bool kPostCompositeOnly = false;
 layout(constant_id = 1) const bool kPostEnableSota = true;
 layout(constant_id = 2) const bool kPostHableOnly = false;
 layout(constant_id = 3) const bool kPostViewportDrs = false;
+layout(constant_id = 4) const bool kPostMobileFast = false;
 
 mediump vec3 hable_fast(mediump vec3 x) {
   mediump float A = float(p.abc.x), B = float(p.abc.y), C = float(p.abc.z);
@@ -414,10 +415,10 @@ void main() {
   vec3 scene_raw = min(max(scene_rgba.rgb, vec3(0.0)), vec3(64.0));
   float scene_gloss = clamp(scene_rgba.a, 0.0, 1.0);
 
-  const bool kAllowOptFx = !(kPostHableOnly && !kPostEnableSota);
+  // Lightweight optical FX (god rays, lens flare, DoF, backdrop blur, virtual mirror) stay active
+  // on the lean Hable/non-SOTA composite pipeline so daytime Colorado avoids the giant SOTA uber-shader.
   bool need_depth_pix =
-      (kAllowOptFx && (((oflags & 1u) != 0u && opt.mblur.z > 0.005) ||
-                       ((oflags & 2u) != 0u && opt.dof.z > 0.005))) ||
+      (((oflags & 1u) != 0u && opt.mblur.z > 0.005) || ((oflags & 2u) != 0u && opt.dof.z > 0.005)) ||
       (kPostEnableSota &&
        (opt.phase_b.x > 0.001 || opt.phase_b.y > 0.5 || opt.modern_p.x > 0.001 || opt.sota_p.y > 0.001));
   highp float pix_dist = need_depth_pix ? linear_depth_m(v_uv, rev_z) : 100.0;
@@ -473,7 +474,7 @@ void main() {
   highp float aspect = v_post_const.z;
 
   // Depth of Field (Poisson bokeh gather driven by TrackSettings focal parameters).
-  if (kAllowOptFx && (oflags & 2u) != 0u && opt.dof.z > 0.005) {
+  if ((oflags & 2u) != 0u && opt.dof.z > 0.005) {
     highp float focal_d = max(opt.dof.x, 2.0);
     highp float focal_rng = max(opt.dof.y, 6.0);
     // 128: a UI popup's backdrop, blurred evenly at any depth.
@@ -534,7 +535,7 @@ void main() {
   // right up to its sharp silhouette while road 1 px outside the bumper blurs cleanly and passing
   // AI/traffic vehicles streak naturally), or on Tier 0 the camera-motion blur (driving) or
   // the radial blur (photo mode).
-  if (kAllowOptFx && (oflags & 1u) != 0u && opt.mblur.z > 0.005) {
+  if ((oflags & 1u) != 0u && opt.mblur.z > 0.005) {
     int mcguire_taps = kPostEnableSota ? int(opt.sota_p.z + 0.5) : 0;
     if (kPostEnableSota && mcguire_taps >= 7) {
       highp float far_fade_mb = 1.0 - smoothstep(180.0, 480.0, float(pix_dist));
@@ -812,14 +813,14 @@ void main() {
     c_lin = c_lin * clamp(vol_s.a, 0.55, 1.0) + max(vol_s.rgb, vec3(0.0)) * exp_scale;
   }
   float ray_accum = 0.0;
-  if (kAllowOptFx && (oflags & 4u) != 0u && opt.sun.z > 0.01 && opt.sun.w > 0.005) {
+  if ((oflags & 4u) != 0u && opt.sun.z > 0.01 && opt.sun.w > 0.005) {
     // Retail #3924/#3926 LightRays: 100% radial occlusion march toward SunObjectPos using
     // depthMultiplier=90.0, unscaled UV lengthScale=0.50 falloff, and #4145 sqrt-bloom coupling.
     highp vec2 sun_uv = opt.sun.xy;
     float radial_falloff = clamp(1.0 - length(sun_uv - v_uv) / 0.50, 0.0, 1.0);
     float ray_scale = radial_falloff * opt.sun.z * opt.sun.w;
-    if (ray_scale > 0.001) {
-      int ray_taps = 16;
+    if (ray_scale > (kPostMobileFast ? 0.005 : 0.001)) {
+      int ray_taps = kPostMobileFast ? 8 : 16;
       highp vec2 delta = (sun_uv - v_uv) * (1.0 / float(ray_taps));
       highp float sub = fract(ign_noise(gl_FragCoord.xy) + opt.texel_size.w * 0.61803399);
       highp vec2 sample_uv = v_uv + delta * sub;
@@ -837,7 +838,7 @@ void main() {
 
   // Subtle physically positioned solar corona, horizontal anamorphic streak & hollow chromatic
   // iris ghosts — only when the sun disc is visibly unoccluded in the sky (never muddy filled blobs over the car).
-  if (kAllowOptFx && (oflags & 8u) != 0u && opt.sun.z > 0.01 && opt.sun_color.w > 0.005) {
+  if ((oflags & 8u) != 0u && opt.sun.z > 0.01 && opt.sun_color.w > 0.005) {
     vec2 sun_uv = opt.sun.xy;
     if (sun_uv.x > -0.15 && sun_uv.x < 1.15 && sun_uv.y > -0.15 && sun_uv.y < 1.15) {
       vec2 asp = vec2(aspect, 1.0);
@@ -999,8 +1000,8 @@ void main() {
   t = clamp(t * p.balance.rgb, vec3(0.0), vec3(1.0));
 
   // Virtual rearview mirror strip for Bumper & Hood cameras (center band of live 1024x256 mirror_tex_).
-  float vm_alpha = kAllowOptFx ? clamp(opt.vig_bot_rot.w, 0.0, 1.0) : 0.0;
-  if (kAllowOptFx && vm_alpha > 0.01) {
+  float vm_alpha = clamp(opt.vig_bot_rot.w, 0.0, 1.0);
+  if (vm_alpha > 0.01) {
     float half_h = 0.056;
     float half_w = min(half_h * (3.6 / aspect), 0.24);
     vec2 m_center = vec2(0.5, 0.082);
@@ -1037,12 +1038,14 @@ void main() {
           vec3 m_tm;
           if (no_gamma_sqrt) {
             m_tm = clamp(m_lin * float(v_post_const.y), vec3(0.0), vec3(1.0));
-          } else if (tm_mode == 1) {
+          } else if (!kPostHableOnly && tm_mode == 1) {
             m_tm = tonemap_agx(m_lin * 2.5);
-          } else if (tm_mode == 2) {
+          } else if (!kPostHableOnly && tm_mode == 2) {
             m_tm = tonemap_gt_filmic(m_lin * 2.3);
-          } else if (tm_mode == 3) {
+          } else if (!kPostHableOnly && tm_mode == 3) {
             m_tm = tonemap_pbr_neutral(m_lin * 2.2);
+          } else if (kPostHableOnly) {
+            m_tm = clamp(hable_fast(m_lin) * float(v_post_const.y), vec3(0.0), vec3(1.0));
           } else {
             vec3 denom = max(hable(vec3(max(p.abc.w, 0.05))), vec3(1e-4));
             m_tm = clamp(hable(m_lin) / denom, vec3(0.0), vec3(1.0));

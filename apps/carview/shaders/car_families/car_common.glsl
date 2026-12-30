@@ -173,6 +173,8 @@ layout(constant_id = 9) const bool kEnableSsr = true;
 layout(constant_id = 10) const int kCarPassMode = 0;
 layout(constant_id = 11) const bool kDriveMode = false;
 layout(constant_id = 12) const bool kCarDayOnly = false;
+layout(constant_id = 13) const bool kCarFm3Fm4 = true;
+layout(constant_id = 14) const bool kCarNextGen = true;
 vec3 filmic_showroom(vec3 x) {
   // Soft Hable shoulder for standalone UNORM showroom (drive.w < 0.5) so HDR
   // staticcarcubemap.xpr 80-97 studio strips roll cleanly without clipping white paint.

@@ -703,9 +703,10 @@ void test_slice6a_tree_fxobj_parity() {
     if (tr_src.find("tree_xz + vec3(up) * dy_c") == std::string::npos) {
       return {false, "tree_missing_3d_spherical_canopy_normal"};
     }
-    if (tr_src.find("ao_1 * ao_1") == std::string::npos || tr_src.find("wmat.c5.z") == std::string::npos) {
+    const bool has_ao_c5z = tr_src.find("wmat.c5.z") != std::string::npos ||
+                            tr_src.find("world_materials[mat_idx].c5.z") != std::string::npos;
+    if (tr_src.find("ao_1 * ao_1") == std::string::npos || !has_ao_c5z)
       return {false, "tree_missing_3d_ellipsoidal_ao_sq"};
-    }
     if (tr_src.find("flag_c0x + (1.0 - flag_c0x)") == std::string::npos) {
       return {false, "anim_flag_missing_retail_backlit_transmittance"};
     }

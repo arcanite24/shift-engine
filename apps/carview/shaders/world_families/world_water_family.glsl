@@ -1,8 +1,9 @@
 // Retail FH1 LAKE_ANIM_NORM_OPAC_REFL_3 water family.
 #ifndef OPAQUE_NO_DISCARD
-vec4 eval_world_water_family(uint blend, uint flags, WorldMaterialGpu wmat, uint wmf, vec3 up, vec3 sun, vec3 view,
+vec4 eval_world_water_family(uint blend, uint flags, uint mat_idx, uint wmf, vec3 up, vec3 sun, vec3 view,
                              vec3 n_geom, highp float eye_dist, vec3 sun_col, vec3 sky_col, vec3 gnd_col,
                              float shadow_scale, highp vec2 uv0_dx_quad, highp vec2 uv0_dy_quad) {
+    WorldMaterialGpu wmat = world_materials[mat_idx];
     highp float t_sec = frame.env_basis_x.w;
     highp vec2 wp = v_uv2;
     vec3 t_hat;

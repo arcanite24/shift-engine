@@ -170,7 +170,7 @@ void Showroom::place_shadow() {
     shadow_update_far_ = false;
   } else {
     shadow_update_mid_ = three_cascades && ((world_frame_ & 1ull) == 1ull);
-    shadow_update_far_ = ((world_frame_ & 3ull) == 2ull);
+    shadow_update_far_ = ((world_frame_ & 7ull) == 2ull);
   }
 #elif defined(__EMSCRIPTEN__)
   // Refresh all active cascades every frame on WebGPU.
@@ -628,30 +628,26 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
         if (!shadow_tree::allow_far_cutout_shadow(is_far, ultra_pcss, extended_shadows, h_m, w_m)) continue;
         if (!is_far && (fl & 262144u) != 0u && (fl & 131072u) == 0u) continue;
         if (!is_far && !ultra_pcss && h_m < 1.2f && w_m < 1.6f) continue;
+#ifdef __ANDROID__
+        if (is_far && !ultra_pcss && h_m < 4.5f && w_m < 5.0f) continue;
+#else
         if (is_far && !ultra_pcss && h_m < 1.8f && w_m < 2.2f) continue;
+#endif
         cutout_indices.push_back(di);
         continue;
       }
+      const float h_m = d.box_max[1] - d.box_min[1];
+      const float w_m = std::max(d.box_max[0] - d.box_min[0], d.box_max[2] - d.box_min[2]);
       if (!allow_shadow_cutouts && is_far) {
-        if ((fl & (128u | 256u | 512u)) != 0u) continue;
-        const float h_m = d.box_max[1] - d.box_min[1];
-        const float w_m = std::max(d.box_max[0] - d.box_min[0], d.box_max[2] - d.box_min[2]);
-        if (h_m < 5.5f && w_m < 14.0f) continue;
+        if ((fl & (128u | 256u | 512u)) != 0u || (h_m < 5.5f && w_m < 14.0f)) continue;
       }
       if (!is_far && (fl & (128u | 256u | 512u)) != 0u) {
-        const float h_m = d.box_max[1] - d.box_min[1];
-        const float w_m = std::max(d.box_max[0] - d.box_min[0], d.box_max[2] - d.box_min[2]);
         if (!allow_shadow_cutouts ? (h_m < 1.8f && w_m < 2.2f) : (h_m < 0.75f && w_m < 1.0f)) continue;
       }
       if (is_far && !ultra_pcss && (fl & (128u | 256u | 512u)) != 0u) {
 #ifdef __ANDROID__
-        if ((fl & 128u) != 0u) continue;
-        const float h_m = d.box_max[1] - d.box_min[1];
-        const float w_m = std::max(d.box_max[0] - d.box_min[0], d.box_max[2] - d.box_min[2]);
-        if (h_m < 6.0f && w_m < 8.0f) continue;
+        if ((fl & 128u) != 0u || (h_m < 6.0f && w_m < 8.0f)) continue;
 #else
-        const float h_m = d.box_max[1] - d.box_min[1];
-        const float w_m = std::max(d.box_max[0] - d.box_min[0], d.box_max[2] - d.box_min[2]);
         if (h_m < 3.0f && w_m < 3.5f) continue;
 #endif
       }

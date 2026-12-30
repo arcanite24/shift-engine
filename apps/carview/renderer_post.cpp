@@ -19,6 +19,11 @@
 namespace carview {
 namespace {
 
+#ifdef __ANDROID__
+constexpr VkBool32 kMobilePostFast = VK_TRUE;
+#else
+constexpr VkBool32 kMobilePostFast = VK_FALSE;
+#endif
 struct VirtualMirrorHookState {
   VkImageView view = VK_NULL_HANDLE;
   bool active = false;
@@ -181,17 +186,16 @@ bool Renderer::rebuild_post_final_pipeline(std::string& error) {
   info.pDynamicState = &dynamic;
   info.layout = post_layout_;
   struct PostSpecData {
-    VkBool32 composite_only;
-    VkBool32 enable_sota;
-    VkBool32 hable_only;
+    VkBool32 composite_only, enable_sota, hable_only, mobile_fast;
   };
-  const PostSpecData fast_spec_data{VK_TRUE, VK_FALSE, VK_TRUE};
-  const VkSpecializationMapEntry fast_spec_map[3] = {
+  const PostSpecData fast_spec_data{VK_TRUE, VK_FALSE, VK_TRUE, kMobilePostFast};
+  const VkSpecializationMapEntry fast_spec_map[4] = {
       {0, offsetof(PostSpecData, composite_only), sizeof(VkBool32)},
       {1, offsetof(PostSpecData, enable_sota), sizeof(VkBool32)},
       {2, offsetof(PostSpecData, hable_only), sizeof(VkBool32)},
+      {4, offsetof(PostSpecData, mobile_fast), sizeof(VkBool32)},
   };
-  const VkSpecializationInfo fast_spec{3, fast_spec_map, sizeof(PostSpecData), &fast_spec_data};
+  const VkSpecializationInfo fast_spec{4, fast_spec_map, sizeof(PostSpecData), &fast_spec_data};
   const VkPipelineShaderStageCreateInfo stages_fast[2] = {
       stages[0],
       {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, frag, "main",
@@ -447,23 +451,21 @@ bool Renderer::create_post(std::string& error) {
   dynamic.dynamicStateCount = 2;
   dynamic.pDynamicStates = dynamic_states;
   struct PostSpecData {
-    VkBool32 composite_only;
-    VkBool32 enable_sota;
-    VkBool32 hable_only;
-    VkBool32 viewport_drs;
+    VkBool32 composite_only, enable_sota, hable_only, viewport_drs, mobile_fast;
   };
-  const PostSpecData quarter_spec_data{VK_FALSE, VK_TRUE, VK_FALSE, VK_TRUE};
-  const PostSpecData fast_spec_data{VK_TRUE, VK_FALSE, VK_TRUE, VK_FALSE};
-  const PostSpecData fast_drs_spec_data{VK_TRUE, VK_FALSE, VK_TRUE, VK_TRUE};
-  const VkSpecializationMapEntry fast_spec_map[4] = {
+  const PostSpecData quarter_spec_data{VK_FALSE, VK_TRUE, VK_FALSE, VK_TRUE, VK_FALSE};
+  const PostSpecData fast_spec_data{VK_TRUE, VK_FALSE, VK_TRUE, VK_FALSE, kMobilePostFast};
+  const PostSpecData fast_drs_spec_data{VK_TRUE, VK_FALSE, VK_TRUE, VK_TRUE, kMobilePostFast};
+  const VkSpecializationMapEntry fast_spec_map[5] = {
       {0, offsetof(PostSpecData, composite_only), sizeof(VkBool32)},
       {1, offsetof(PostSpecData, enable_sota), sizeof(VkBool32)},
       {2, offsetof(PostSpecData, hable_only), sizeof(VkBool32)},
       {3, offsetof(PostSpecData, viewport_drs), sizeof(VkBool32)},
+      {4, offsetof(PostSpecData, mobile_fast), sizeof(VkBool32)},
   };
-  const VkSpecializationInfo quarter_spec{4, fast_spec_map, sizeof(PostSpecData), &quarter_spec_data};
-  const VkSpecializationInfo fast_spec{4, fast_spec_map, sizeof(PostSpecData), &fast_spec_data};
-  const VkSpecializationInfo fast_drs_spec{4, fast_spec_map, sizeof(PostSpecData), &fast_drs_spec_data};
+  const VkSpecializationInfo quarter_spec{5, fast_spec_map, sizeof(PostSpecData), &quarter_spec_data};
+  const VkSpecializationInfo fast_spec{5, fast_spec_map, sizeof(PostSpecData), &fast_spec_data};
+  const VkSpecializationInfo fast_drs_spec{5, fast_spec_map, sizeof(PostSpecData), &fast_drs_spec_data};
   const VkFormat formats[8] = {lum_fmt, bfmt, bfmt, color_format_, VK_FORMAT_R8G8B8A8_UNORM, color_format_,
                                VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R8G8B8A8_UNORM};
   const VkShaderModule fmods[8] = {frag, frag_bdown, frag_bup, frag, frag, frag, frag, frag};
@@ -905,14 +907,7 @@ void Renderer::record_post(VkCommandBuffer cmd, VkImageView final_view, VkPipeli
   }
 
   // 3. Final composite (scene + McGuire MBlur + XeGTAO + SSCS + bloom -> exposure -> selected tonemapper -> LUT -> display).
-  const bool mb_off_drv = s.motion_blur_directional && graphics_.velocity_blur == modern::VelocityBlur::kOff;
-  const bool no_opt_fx = (!s.motion_blur || mb_off_drv || s.motion_blur_strength <= 0.005f) &&
-                         (!s.dof || s.dof_max_blur <= 0.005f) && !s.backdrop_blur &&
-                         (!s.god_rays || s.sun_visibility <= 0.01f || s.god_ray_strength <= 0.005f) &&
-                         (!s.lens_flare || s.lens_flare_strength <= 0.005f || s.sun_visibility <= 0.01f) &&
-                         !(g_vmirror_active_fast.load(std::memory_order_acquire) &&
-                           g_vmirror_owner_fast.load(std::memory_order_acquire) == this);
-  const bool use_fast_post = no_opt_fx && graphics_.ssao == modern::SsaoQuality::kOff &&
+  const bool use_fast_post = ng_bg < 2u && graphics_.ssao == modern::SsaoQuality::kOff &&
                              graphics_.contact_shadows == modern::ContactShadows::kOff &&
                              graphics_.ssr == modern::SsrQuality::kOff &&
                              graphics_.volumetric_fog == modern::VolumetricFog::kOff &&

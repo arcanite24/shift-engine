@@ -357,6 +357,8 @@ layout(constant_id = 4) const bool kEnableHexTiling = true;
 layout(constant_id = 6) const bool kEnvProbe = false;
 layout(constant_id = 7) const int kWorldPassMode = 3;  // 0=opaque, 1=dither_opaque, 2=coverage, 3=all/water, 4=billboard, 5=alpha_no_water
 layout(constant_id = 12) const bool kWorldDayOnly = false;
+layout(constant_id = 13) const bool kWorldFm3Fm4 = true;
+layout(constant_id = 14) const bool kWorldNextGen = true;
 layout(constant_id = 8) const bool kThreeCascades = true;
 layout(constant_id = 9) const bool kEnableSsr = true;
 
@@ -380,7 +382,7 @@ mediump float haze_transmittance(highp vec3 position, mediump vec3 up) {
   highp vec3 to = position - frame.eye.xyz;
   highp float d = length(to);
   if (frame.sun_color.w >= 0.0) {
-    if (frame.fog_params.w < -0.5) {
+    if (kWorldFm3Fm4 && frame.fog_params.w < -0.5) {
       // Retail FM3 linear-clamped c241 fog: clamp(max((d - c241.x) * c241.y + c241.z, 0), 0, c241.w).
       highp float raw = (d - frame.fog_color.w) * frame.fog_params.x + frame.fog_params.y;
       mediump float fog_amt = clamp(max(raw, 0.0), 0.0, frame.fog_params.z);
@@ -402,7 +404,7 @@ mediump float haze_transmittance(highp vec3 position, mediump vec3 up) {
 }
 mediump vec3 apply_haze_dir(mediump vec3 colour, highp float d, mediump vec3 view_dir, mediump vec3 up, mediump vec3 sun) {
   if (frame.sun_color.w >= 0.0) {
-    if (frame.fog_params.w < -0.5) {
+    if (kWorldFm3Fm4 && frame.fog_params.w < -0.5) {
       // Retail FM3 linear-clamped c241 fog (verified live CrownJewel Draw #618 VS+PS).
       highp float raw = (d - frame.fog_color.w) * frame.fog_params.x + frame.fog_params.y;
       mediump float fog_amt = clamp(max(raw, 0.0), 0.0, frame.fog_params.z);
@@ -455,9 +457,18 @@ highp vec3 safe_half_vec(highp vec3 a, highp vec3 b) {
   highp float l2 = dot(s, s);
   return l2 > 1e-5 ? s * inversesqrt(l2) : vec3(0.0);
 }
+mediump vec3 safe_half_vec_mp(mediump vec3 a, mediump vec3 b) {
+  mediump vec3 s = a + b;
+  mediump float l2 = dot(s, s);
+  return l2 > 1e-4 ? s * inversesqrt(l2) : vec3(0.0);
+}
 highp float safe_spec_pow(highp float x, highp float e) {
   highp float xc = clamp(x, 0.0, 1.0);
   return xc > 1e-4 ? pow(xc, e) : 0.0;
+}
+mediump float safe_spec_pow_mp(mediump float x, mediump float e) {
+  mediump float xc = clamp(x, 0.0, 1.0);
+  return xc > 1e-3 ? pow(xc, e) : 0.0;
 }
 highp float safe_spec_pow_hp(highp float x, highp float e) {
   highp float xc = clamp(x, 0.0, 1.0);
@@ -686,18 +697,23 @@ bool select_sun_cascade(highp vec3 p, vec3 n, out highp vec4 out_sc, out highp f
   return true;
 }
 
-float sun_shadow_fast_1tap(highp vec3 p, mediump vec3 n) {
+float sun_shadow_fast_1tap(highp vec3 p, mediump vec3 n, bool fast_1tap) {
   if (frame.shadow.x < 0.5) return 1.0;
   highp vec3 nh = vec3(n);
   highp vec4 sn = frame.shadow_matrix * vec4(p + nh * frame.shadow_bias.x, 1.0);
   highp float edge_n = max(abs(sn.x), abs(sn.y));
   if (edge_n < 1.0 && sn.z > 0.0 && sn.z < 1.0) {
     highp vec2 uv = sn.xy * 0.5 + 0.5;
-    highp float t = frame.shadow.y * 0.95;
-    float lit = 0.25 * (texture(shadow_map, vec4(clamp(uv + vec2(-t, -0.5 * t), vec2(0.0005), vec2(0.9995)), 0.0, sn.z)) +
-                        texture(shadow_map, vec4(clamp(uv + vec2(0.5 * t, -t), vec2(0.0005), vec2(0.9995)), 0.0, sn.z)) +
-                        texture(shadow_map, vec4(clamp(uv + vec2(t, 0.5 * t), vec2(0.0005), vec2(0.9995)), 0.0, sn.z)) +
-                        texture(shadow_map, vec4(clamp(uv + vec2(-0.5 * t, t), vec2(0.0005), vec2(0.9995)), 0.0, sn.z)));
+    float lit;
+    if (fast_1tap) {
+      lit = texture(shadow_map, vec4(clamp(uv, vec2(0.0005), vec2(0.9995)), 0.0, sn.z));
+    } else {
+      highp float t = frame.shadow.y * 0.95;
+      lit = 0.25 * (texture(shadow_map, vec4(clamp(uv + vec2(-t, -0.5 * t), vec2(0.0005), vec2(0.9995)), 0.0, sn.z)) +
+                    texture(shadow_map, vec4(clamp(uv + vec2(0.5 * t, -t), vec2(0.0005), vec2(0.9995)), 0.0, sn.z)) +
+                    texture(shadow_map, vec4(clamp(uv + vec2(t, 0.5 * t), vec2(0.0005), vec2(0.9995)), 0.0, sn.z)) +
+                    texture(shadow_map, vec4(clamp(uv + vec2(-0.5 * t, t), vec2(0.0005), vec2(0.9995)), 0.0, sn.z)));
+    }
     if (frame.shadow_far_bias.y <= 0.5) {
       lit = mix(lit, 1.0, smoothstep(0.8, 1.0, edge_n));
     }
@@ -716,7 +732,7 @@ float sun_shadow_fast_1tap(highp vec3 p, mediump vec3 n) {
 }
 
 float sun_shadow(highp vec3 p, vec3 n, bool allow_pcss, bool fast_1tap) {
-  if (kMobileFast && !kThreeCascades) return sun_shadow_fast_1tap(p, n);
+  if (kMobileFast && !kThreeCascades) return sun_shadow_fast_1tap(p, n, fast_1tap);
   highp vec4 sc, sc2;
   highp float layer, layer2;
   float c_scale, fade_out, blend;

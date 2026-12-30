@@ -858,31 +858,26 @@ void Showroom::set_particles(const std::vector<world::ParticleSprite>& alpha,
 
 void Showroom::set_skidmarks(std::span<const world::SkidVertex> asphalt_tris,
                              std::span<const world::SkidVertex> rut_tris) {
-  skid_asphalt_count_ = 0;
-  skid_rut_count_ = 0;
+  const uint32_t prev_asphalt = skid_asphalt_count_, prev_rut = skid_rut_count_;
+  skid_asphalt_count_ = skid_rut_count_ = 0;
   if (!vfx_ready_ || !skid_asphalt_buf_.ready() || !skid_rut_buf_.ready()) return;
-
+  const float ox = float(world_origin_[0]), oz = float(world_origin_[1]);
   auto pack = [&](std::span<const world::SkidVertex> src, void* mapped) -> uint32_t {
     const uint32_t n = uint32_t(std::min(src.size(), size_t(kMaxSkidVerts)));
     auto* dst = static_cast<SkidGpuVertex*>(mapped);
     for (uint32_t i = 0; i < n; ++i) {
       const auto& v = src[i];
-      dst[i].pos[0] = float(double(v.pos[0]) - world_origin_[0]);
-      dst[i].pos[1] = v.pos[1];
-      dst[i].pos[2] = float(double(v.pos[2]) - world_origin_[1]);
-      dst[i].normal[0] = v.normal[0];
-      dst[i].normal[1] = v.normal[1];
-      dst[i].normal[2] = v.normal[2];
-      dst[i].uv[0] = v.uv[0];
-      dst[i].uv[1] = v.uv[1];
-      for (int c = 0; c < 4; ++c) dst[i].rgba[c] = v.rgba[c];
+      dst[i].pos[0] = v.pos[0] - ox, dst[i].pos[1] = v.pos[1], dst[i].pos[2] = v.pos[2] - oz;
+      std::memcpy(dst[i].normal, v.normal.data(), sizeof(dst[i].normal));
+      std::memcpy(dst[i].uv, v.uv.data(), sizeof(dst[i].uv));
+      std::memcpy(dst[i].rgba, v.rgba.data(), sizeof(dst[i].rgba));
     }
     return n;
   };
   skid_asphalt_count_ = pack(asphalt_tris, skid_asphalt_buf_.data());
   skid_rut_count_ = pack(rut_tris, skid_rut_buf_.data());
-  ++skid_asphalt_buf_.ver;
-  ++skid_rut_buf_.ver;
+  if (skid_asphalt_count_ > 0 || prev_asphalt > 0) ++skid_asphalt_buf_.ver;
+  if (skid_rut_count_ > 0 || prev_rut > 0) ++skid_rut_buf_.ver;
 }
 
 void Showroom::set_debris_mesh(const std::vector<world::DebrisVertex>& tris) {

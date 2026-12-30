@@ -137,7 +137,7 @@ void eval_car_paint_material(inout CarSurface s, uint flags, uint submat, vec4 d
   if ((flags & kFlagCutout) != 0u && t0.a < 0.063) discard;
 #endif
   vec3 texel = (flags & kFlagStripe) != 0u ? stripe_rgb : t0.rgb;
-  if (frame.fog_params.w < -0.5) {
+  if (kCarFm3Fm4 && frame.fog_params.w < -0.5) {
     // Retail FM3 shaders_v11::body/p0 ([47] PS): gamma-space PaintColor * PaintScale (0.60 metallic / 0.80 normal),
     // albedo = (1 - s0.a) * (PaintColor * PaintScale) + s0.rgb * s0.a.
     vec3 v11_paint_col = encode_srgb(paint_col);
@@ -265,7 +265,7 @@ vec3 eval_car_clearcoat_shading(inout CarSurface s, uint klass, uint flags, uint
   // FH2 XB1 basewaterbeading: upward-facing slope-masked clearcoat water droplets (ramp slope 2.45098)
   // with triplanar projection and per-cell Voronoi jitter so beads stay organic on hoods/roofs/fenders
   // without planar stretching, grid rows, or reversed-edge smoothstep UB.
-  if ((uint(frame.nextgen_flags.x + 0.5) & 4u) != 0u && frame.nextgen_weather2.y > 0.01 && !kMobileFast) {
+  if (kCarNextGen && (uint(frame.nextgen_flags.x + 0.5) & 4u) != 0u && frame.nextgen_weather2.y > 0.01 && !kMobileFast) {
     float ny_up = dot(n_coat, up);
     float bead_slope = clamp((ny_up - 0.35) * 2.45098, 0.0, 1.0);
     float bead_amt = bead_slope * frame.nextgen_weather2.y * s.coat_mask;
@@ -339,19 +339,20 @@ vec3 eval_car_clearcoat_shading(inout CarSurface s, uint klass, uint flags, uint
              (s.is_factory_matte ? mix(0.18, 0.65, clamp(p_fscl / 0.30, 0.0, 1.0)) : 1.0) * mat_cc_scale);
   float coat_env_lod = clamp((s.is_factory_matte ? 3.8 : ((klass == kCarbon && submat == 25u) ? 2.2 : 0.20)) +
                                  float(geom_spec_var) * 10.0, 0.0, 5.5);
-  vec3 raw_coat_env = env(r_coat, coat_env_lod);
-  if (klass == kCarbon && !(frame.fog_params.w < -0.5)) {
-    // Retail shaders_v16::carbon_fiber/p0 ([311] PS): Xenos UNORM [0,1] envSampler squared (<= 1.0 linear).
-    raw_coat_env = min(raw_coat_env, vec3(1.0));
+  vec3 coat_refl;
+  if (kMobileFast && is_inst && eye_dist > 45.0) {
+    coat_refl = mix(frame.ground_color.rgb, frame.sky_color.rgb, 0.35 + 0.65 * up_coat) * occ_refl * coat_env_scale;
+  } else {
+    vec3 raw_coat_env = env(r_coat, coat_env_lod);
+    if (klass == kCarbon && !(kCarFm3Fm4 && frame.fog_params.w < -0.5)) {
+      raw_coat_env = min(raw_coat_env, vec3(1.0));
+    }
+    coat_refl = raw_coat_env * frame.reflect_tint.rgb * occ_refl * coat_env_scale;
   }
-  vec3 coat_refl =
-      (kMobileFast && is_inst && eye_dist > 75.0)
-          ? (mix(frame.ground_color.rgb, frame.sky_color.rgb, 0.35 + 0.65 * up_coat) * occ_refl * coat_env_scale)
-          : (raw_coat_env * frame.reflect_tint.rgb * occ_refl * coat_env_scale);
-  if (frame.nextgen_flags.y >= 0.5 && !(frame.fog_params.w < -0.5)) {
+  if (kCarNextGen && frame.nextgen_flags.y >= 0.5 && !(kCarFm3Fm4 && frame.fog_params.w < -0.5)) {
     coat_refl = xb1_clamp_shadowed_ibl(coat_refl, lit, max(frame.nextgen_ibl_params.x, 0.05));
   }
-  if (frame.fog_params.w < -0.5 && klass == kPaint && !s.is_factory_matte) {
+  if (kCarFm3Fm4 && frame.fog_params.w < -0.5 && klass == kPaint && !s.is_factory_matte) {
     // Retail FM3 shaders_v11::body/p0 ([47] PS cases 10..20, 32..34) + Normal.xml/Metallic.xml + TrackSettings.xml:
     // Fresnel = clamp(max(0.15, pow(1 - N.V, 1.5)), 0.15, 1.0) * (1 - lum * 0.20) with Rec.709 c255=(0.2125,0.7154,0.0721),
     // SHEnvMap hemisphere = mix(SHEnvMapBottom=0.15, SHEnvMapTop=1.00, 0.5 + 0.5 * dot(N, up)) * PRT occlusion,
@@ -393,15 +394,16 @@ vec3 eval_car_clearcoat_shading(inout CarSurface s, uint klass, uint flags, uint
   vec3 coat_spec = (direct_col * (coat_ggx + xml_spec1) * nl_c * lit + dyn_spec_coat * coat_spec_scale) * s.coat_mask;
 
   float base_atten_direct = (1.0 - F_coat_v) * (1.0 - F_coat_l);
-  float base_atten_ibl = (frame.nextgen_flags.y >= 1.5) ? xb1_clearcoat_transmission(s.coat_mask, F_coat_v)
-                                                        : (1.0 - F_coat_v);
+  float base_atten_ibl = (kCarNextGen && frame.nextgen_flags.y >= 1.5)
+                             ? xb1_clearcoat_transmission(s.coat_mask, F_coat_v)
+                             : (1.0 - F_coat_v);
   float paint_drive_atten = (kDriveMode || frame.drive.w > 0.5) ? mix(0.89, 0.95, clamp(frame.sky_color.w, 0.0, 1.0)) : 1.0;
   vec3 basecoat = s.base * s.paint_scale * paint_drive_atten * diffuse_light * base_atten_ibl;
   if (s.paint_metallic > 0.01) {
     vec3 met_cube = (kMobileFast && !s.coat_uses_smooth_normal)
                         ? (coat_refl * (p_cube / max(coat_env_scale, 0.05)))
                         : (env(s.r, 3.4) * frame.reflect_tint.rgb * occ_refl * p_cube);
-    if (frame.nextgen_flags.y >= 0.5) {
+    if (kCarNextGen && frame.nextgen_flags.y >= 0.5) {
       met_cube = xb1_clamp_shadowed_ibl(met_cube, lit, max(frame.nextgen_ibl_params.x, 0.05));
     }
     vec4 ps_b = is_inst ? vec4(3.0, 12.0, 2.0, 4.0) : frame.paint_shader_b;

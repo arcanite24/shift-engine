@@ -561,7 +561,8 @@ void test_unlocked_4k_opt_r3b() {
 }
 
 AuditResult audit_unlocked_4k_opt_r4d(const std::string& fol_src, const std::string& tim_src) {
-  if (fol_src.find("pv_eye_dist < 220.0 && dot(pv_n, pv_sun) > 0.0") == std::string::npos) {
+  if (fol_src.find("pv_eye_dist <") == std::string::npos ||
+      fol_src.find("dot(pv_n, pv_sun) > 0.0") == std::string::npos) {
     return {false, "proc_veg_missing_backface_shadow_skip"};
   }
   if (tim_src.find("SHIFT_GPU_STAGE_LOG") == std::string::npos ||

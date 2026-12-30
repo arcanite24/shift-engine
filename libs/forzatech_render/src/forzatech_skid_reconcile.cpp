@@ -89,8 +89,10 @@ void reconcile_guest_skidmarks(const ShiftFrameDesc& frame, std::vector<world::S
   }
 
   diag.input_quad_count = frame.skid_quad_count;
-  out_asphalt_tris.reserve(static_cast<size_t>(frame.skid_quad_count) * 6u);
-  out_rut_tris.reserve(static_cast<size_t>(frame.skid_quad_count) * 6u);
+  const size_t want_asphalt = static_cast<size_t>(frame.skid_quad_count) * 6u;
+  if (out_asphalt_tris.capacity() < want_asphalt) out_asphalt_tris.reserve(want_asphalt);
+  const size_t want_rut = std::min<size_t>(frame.skid_quad_count, 256u) * 6u;
+  if (out_rut_tris.capacity() < want_rut) out_rut_tris.reserve(want_rut);
   for (uint32_t i = 0u; i < frame.skid_quad_count; ++i) {
     const ShiftSkidQuadState& q = frame.skid_quads[i];
     if (!is_finite_quad(q) || !edges_within_limit(q)) {
@@ -100,19 +102,20 @@ void reconcile_guest_skidmarks(const ShiftFrameDesc& frame, std::vector<world::S
     const std::array<float, 3> n = compute_upward_normal(q);
     const float avg_u = 0.25f * (q.v[0].u + q.v[1].u + q.v[2].u + q.v[3].u);
     const int col = std::clamp(static_cast<int>(std::floor(avg_u * 4.0f)), 0, 3);
-    world::SkidVertex sv[4] = {
-        make_vertex(q.v[0], n, col),
-        make_vertex(q.v[1], n, col),
-        make_vertex(q.v[2], n, col),
-        make_vertex(q.v[3], n, col),
-    };
+    const world::SkidVertex sv0 = make_vertex(q.v[0], n, col);
+    const world::SkidVertex sv1 = make_vertex(q.v[1], n, col);
+    const world::SkidVertex sv2 = make_vertex(q.v[2], n, col);
+    const world::SkidVertex sv3 = make_vertex(q.v[3], n, col);
     std::vector<world::SkidVertex>& dst = (col == 0) ? out_asphalt_tris : out_rut_tris;
-    dst.push_back(sv[0]);
-    dst.push_back(sv[1]);
-    dst.push_back(sv[2]);
-    dst.push_back(sv[0]);
-    dst.push_back(sv[2]);
-    dst.push_back(sv[3]);
+    const size_t base = dst.size();
+    dst.resize(base + 6u);
+    world::SkidVertex* out = dst.data() + base;
+    out[0] = sv0;
+    out[1] = sv1;
+    out[2] = sv2;
+    out[3] = sv0;
+    out[4] = sv2;
+    out[5] = sv3;
     if (col == 0) {
       ++diag.asphalt_quad_count;
     } else {
