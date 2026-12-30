@@ -1078,11 +1078,11 @@ class Renderer {
   bool rebuild_post_final_pipeline(std::string& error);
   bool update_compact_hdr_scene();
   bool create_modern_passes(std::string& error);
+  bool ensure_active_modern_pipelines(std::string& error);
   void destroy_modern_passes();
   void update_modern_descriptors();
   bool ensure_lut_image(uint32_t size, std::string& error);
-  // The shadow map (options_.shadow.size, or 1x1 without shadows) and its
-  // comparison sampler, made once; left in DEPTH_STENCIL_READ_ONLY_OPTIMAL.
+  // Shadow map (options_.shadow.size or 1x1) & comparison sampler, left in DEPTH_STENCIL_READ_ONLY_OPTIMAL.
   bool ensure_shadow_map(std::string& error);
   void record_post(VkCommandBuffer cmd, VkImageView final_view, VkPipeline pipe, float out_alpha,
                    VkPipeline inline_ui_pipe = VK_NULL_HANDLE, const float* inline_ui_xform = nullptr);

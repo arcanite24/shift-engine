@@ -11,6 +11,7 @@
 
 #include "forzatech_context_internal.h"
 #include "forzatech_hud.h"
+#include "forzatech_title_profile.h"
 #include "race/owt.h"
 #include "render/world_arena_swap_policy.h"
 #include "shift/catalog/racing_catalog.h"
@@ -118,11 +119,15 @@ const drive::Ground* ShiftRenderContext::poll_frame_world_stream(const ShiftFram
   double focus_x = frame.eye_d[0];
   double focus_z = frame.eye_d[2];
   double vel_x = 0.0, vel_z = 0.0;
-  if (frame.cars && frame.car_count > 0u) {
-    focus_x = frame.cars[0].position[0];
-    focus_z = frame.cars[0].position[2];
-    vel_x = double(frame.cars[0].velocity[0]);
-    vel_z = double(frame.cars[0].velocity[2]);
+  const ShiftGameplayPhase phase = shift::forzatech_render::resolve_gameplay_phase(frame, showroom_mode);
+  if (frame.cars && frame.car_count > 0u && phase != SHIFT_GAMEPLAY_PHASE_CUTSCENE) {
+    const double cx = frame.cars[0].position[0], cz = frame.cars[0].position[2];
+    if (std::hypot(focus_x - cx, focus_z - cz) <= 30.0) {
+      focus_x = cx;
+      focus_z = cz;
+      vel_x = double(frame.cars[0].velocity[0]);
+      vel_z = double(frame.cars[0].velocity[2]);
+    }
   }
   const bool wait_prerace_route = (frame.game_mode == 3u || frame.game_mode == 18u) && frame.race_started == 0u;
   shift::forzatech_render::sync_active_route(*this, frame.track_id, frame.game_mode, focus_x, focus_z,

@@ -269,12 +269,9 @@ bool decode_spectator_anim_tracks(std::span<const uint8_t> data, CrowdAnimTrackD
     out.bones[b].parent = int16_t(read_be16(bp + 0x28u));
   }
 
-  // Identity / static bind-pose clip (e.g. Stand_Idle_01.anim.bin).
-  if (static_off == 0u || bitw_off == 0u) {
-    out.num_frames = 1u;
-    out.keys.assign(nbones, CrowdAnimPoseKey{});
-    return true;
-  }
+  // Reject empty bind/T-pose clips (e.g. Stand_Idle_01.anim.bin where static_off==0 || bitw_off==0)
+  // so crowd builder selects a real animated clip instead of freezing spectators in T-pose.
+  if (static_off == 0u || bitw_off == 0u) return false;
   const size_t stream_base = size_t(static_off) + size_t(static_sz) + size_t(bitw_sz);
   if (masks_off >= p_len || stream_base + size_t(nframes) * size_t(frame_stride) > p_len) return false;
 

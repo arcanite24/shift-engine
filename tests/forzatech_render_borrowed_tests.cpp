@@ -1,6 +1,7 @@
 // Standalone borrowed-VkDevice smoke test for shift_forzatech_render shared library.
 #include <volk.h>
 
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -13,6 +14,7 @@
 #include <vector>
 
 #include "shift/forzatech_render_api.h"
+#include "shift/forzatech_ui4_stream_wire.h"
 
 namespace {
 
@@ -324,6 +326,153 @@ int check_player_motion_readback(VkDevice dev, VkDeviceMemory mv_mem, uint32_t w
   return 0;
 }
 
+std::vector<uint8_t> build_smoke_ui4_overlay_stream() {
+  std::vector<uint8_t> bytes;
+  auto append_pod = [&](const auto& pod) {
+    const auto* p = reinterpret_cast<const uint8_t*>(&pod);
+    bytes.insert(bytes.end(), p, p + sizeof(pod));
+  };
+  ShiftUi4CmdBeginPass bp{};
+  bp.hdr = {SHIFT_UI4_CMD_BEGIN_PASS, sizeof(bp)};
+  bp.gamma2_encode = 1u;
+  append_pod(bp);
+
+  struct OvVert32 {
+    float x, y, z;
+    uint32_t argb;
+    float u, v;
+    uint32_t pad[2];
+  };
+  const OvVert32 verts[4] = {
+      {0.0f, 0.0f, 0.0f, 0xFFFFFFFFu, 0.0f, 0.0f, {0u, 0u}},
+      {64.0f, 0.0f, 0.0f, 0xFFFFFFFFu, 1.0f, 0.0f, {0u, 0u}},
+      {0.0f, 64.0f, 0.0f, 0xFFFFFFFFu, 0.0f, 1.0f, {0u, 0u}},
+      {64.0f, 64.0f, 0.0f, 0xFFFFFFFFu, 1.0f, 1.0f, {0u, 0u}},
+  };
+  ShiftUi4CmdDrawOverlay ov{};
+  ov.hdr = {SHIFT_UI4_CMD_DRAW_OVERLAY, uint32_t(sizeof(ov) + sizeof(verts))};
+  ov.prim_type = 1u;
+  ov.vertex_count = 4u;
+  ov.vertex_stride = sizeof(OvVert32);
+  ov.transform[0] = ov.transform[5] = ov.transform[10] = ov.transform[15] = 1.0f;
+  ov.uv_scale[0] = ov.uv_scale[1] = 1.0f;
+  ov.diffuse_color[0] = ov.diffuse_color[1] = ov.diffuse_color[2] = ov.diffuse_color[3] = 1.0f;
+  ov.diffuse_color_weight = 1.0f;
+  ov.global_alpha = 1.0f;
+  append_pod(ov);
+  const auto* vp = reinterpret_cast<const uint8_t*>(verts);
+  bytes.insert(bytes.end(), vp, vp + sizeof(verts));
+
+  ShiftUi4CmdEndPass ep{};
+  ep.hdr = {SHIFT_UI4_CMD_END_PASS, sizeof(ep)};
+  append_pod(ep);
+  return bytes;
+}
+
+int verify_deferred_3d_init_phase1_hud_then_3d(HostVulkan& host, uint32_t w, uint32_t h, VkFormat fmt) {
+  char err[512]{};
+  ShiftBorrowedVulkanDesc desc = make_borrowed_desc(host);
+  desc.enabled_features |= SHIFT_VK_FEAT_DEFER_3D_INIT;
+  ShiftRenderContext* dctx = nullptr;
+  if (shift_render_create(&desc, &dctx, err, sizeof(err)) != 0 || !dctx) {
+    std::fprintf(stderr, "FAIL: SHIFT_VK_FEAT_DEFER_3D_INIT create failed: %s\n", err);
+    return 20;
+  }
+  TargetObjects dtgt{};
+  if (!dtgt.create(host, w, h, fmt)) {
+    shift_render_destroy(dctx);
+    return 21;
+  }
+  const std::vector<uint8_t> ui4_bytes = build_smoke_ui4_overlay_stream();
+  std::atomic<bool> phase2_done{false};
+  std::atomic<int32_t> phase2_rc{0};
+  std::string phase2_err;
+  // Replicate early opening_movie.user_skipped: Phase-2 prewarm_ex runs concurrently on a background
+  // thread while the swap thread submits real UI4 streams + hud_only_diff_mode=1 frames on the same ctx.
+  std::thread phase2_thread([&]() {
+    char perr[512]{};
+    const int32_t rc = shift_render_prewarm_ex(dctx, w, h, uint32_t(fmt), 1u, perr, sizeof(perr));
+    phase2_err = perr;
+    phase2_rc.store(rc, std::memory_order_release);
+    phase2_done.store(true, std::memory_order_release);
+  });
+
+  int32_t ui4_fail = 0;
+  uint64_t frames_run = 0u;
+  const auto t0 = std::chrono::steady_clock::now();
+  while (!phase2_done.load(std::memory_order_acquire) || frames_run < 4u) {
+    if (std::chrono::steady_clock::now() - t0 > std::chrono::seconds(20)) {
+      ui4_fail = 24;
+      break;
+    }
+    ShiftUi4FixedFuncCommandStream stream{};
+    stream.abi_version = SHIFT_UI4_STREAM_ABI_VERSION;
+    stream.frame_index = frames_run + 1u;
+    stream.canvas_width = w;
+    stream.canvas_height = h;
+    stream.command_count = 3u;
+    stream.command_bytes = ui4_bytes.data();
+    stream.command_bytes_size = uint32_t(ui4_bytes.size());
+    if (shift_render_submit_ui4_stream(dctx, &stream, err, sizeof(err)) != 0) {
+      ui4_fail = 22;
+      break;
+    }
+    vkResetCommandBuffer(dtgt.cmd, 0);
+    vkResetFences(host.device, 1, &dtgt.fence);
+    VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    vkBeginCommandBuffer(dtgt.cmd, &bi);
+    ShiftFrameDesc f1{};
+    f1.frame_seq = frames_run + 1u;
+    f1.hud_only_diff_mode = 1u;
+    f1.dt_sec = 0.016f;
+    ShiftRenderTargetDesc rt{};
+    rt.cmd = dtgt.cmd;
+    rt.color_image = reinterpret_cast<ShiftVkObject>(dtgt.color_img);
+    rt.color_view = reinterpret_cast<ShiftVkObject>(dtgt.color_view);
+    rt.color_format = uint32_t(fmt);
+    rt.color_final_layout = uint32_t(VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    rt.width = w, rt.height = h;
+    ShiftRenderFrameOutput out{};
+    const int32_t rc1 = shift_render_record_frame(dctx, &f1, &rt, &out, err, sizeof(err));
+    vkEndCommandBuffer(dtgt.cmd);
+    if (rc1 != 0) {
+      ui4_fail = 22;
+      break;
+    }
+    VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+    si.commandBufferCount = 1, si.pCommandBuffers = &dtgt.cmd;
+    {
+      std::lock_guard<std::mutex> ql(host.queue_mutex[0]);
+      if (vkQueueSubmit(host.queue0, 1, &si, dtgt.fence) != VK_SUCCESS) {
+        ui4_fail = 25;
+        break;
+      }
+    }
+    vkWaitForFences(host.device, 1, &dtgt.fence, VK_TRUE, UINT64_MAX);
+    ++frames_run;
+    if (frames_run >= 64u && phase2_done.load(std::memory_order_acquire)) break;
+  }
+  phase2_thread.join();
+  {
+    std::lock_guard<std::mutex> ql(host.queue_mutex[0]);
+    vkQueueWaitIdle(host.queue0);
+  }
+  dtgt.destroy(host.device);
+  shift_render_destroy(dctx);
+  if (ui4_fail != 0) {
+    std::fprintf(stderr, "FAIL: Concurrent Phase-1 UI4 failed (rc=%d): %s\n", ui4_fail, err);
+    return ui4_fail;
+  }
+  if (phase2_rc.load(std::memory_order_acquire) != 0) {
+    std::fprintf(stderr, "FAIL: Concurrent Phase-2 prewarm failed: %s\n", phase2_err.c_str());
+    return 23;
+  }
+  std::printf("deferred-3d-init GPU test: concurrent Phase-1 UI4 (%llu frames) + Phase-2 prewarm PASS\n",
+              static_cast<unsigned long long>(frames_run));
+  return 0;
+}
+
 int verify_player_motion_pass_gpu(HostVulkan& host, uint32_t w, uint32_t h, VkFormat fmt) {
   const std::filesystem::path fh1_root =
       std::getenv("SHIFT_TEST_FH1_GAME_ROOT")
@@ -540,7 +689,8 @@ int main() {
   if (vkQueueWaitIdle(host.queue0) != VK_SUCCESS) return 9;
   tgt.destroy(host.device);
   const int pm_rc = verify_player_motion_pass_gpu(host, kW, kH, kFmt);
+  const int d3_rc = (pm_rc == 0) ? verify_deferred_3d_init_phase1_hud_then_3d(host, kW, kH, kFmt) : pm_rc;
   host.destroy();
-  if (pm_rc != 0) return pm_rc;
+  if (d3_rc != 0) return d3_rc;
   return (non_zero > (kW * kH) / 4u && out.depth_image != 0u && out.output_is_pre_gamma_sqrt == 1u) ? 0 : 10;
 }

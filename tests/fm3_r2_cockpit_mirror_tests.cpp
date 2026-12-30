@@ -96,6 +96,19 @@ void test_cockpit_exterior_partition_unit() {
       [](const std::string&) { return false; });
   check(fh1_split.cockpit_only_parts.empty() && fh1_split.exterior_only_parts.empty(),
         "FM3-R2 FH1/FH2 guard: real LOD0 body interior is preserved untouched");
+
+  // VIP_Viper_13 headlight split + case-insensitive exterior dedup (headlightL + headlightl -> 1 exterior draw).
+  const std::vector<FakePart> viper_cp = {{"headlightL", false}, {"headlightR", false}, {"hooda", false}};
+  const std::vector<FakePart> viper_ext = {
+      {"headlightL", false}, {"headlightl", false}, {"headlightR", false}, {"hooda", false}};
+  const std::set<std::string> viper_body = {"body", "glasslhl", "glassrhl"};
+  const auto vsplit = carview::partition_cockpit_exterior_parts(
+      viper_cp, &viper_ext, viper_body, viper_body, [](const FakePart& p) { return p.is_placeholder; },
+      [](const std::string&) { return false; });
+  check(vsplit.cockpit_only_parts.size() == 2u && vsplit.exterior_only_parts.size() == 2u,
+        "BUG2A-HL-SPLIT: headlightL/R split to exterior .carbin LOD1+lights.xds and duplicate headlightl is deduped");
+  check(vsplit.shared_cockpit_parts.size() == 1u && vsplit.shared_cockpit_parts[0] == "hooda",
+        "BUG2A-HL-SPLIT-NC: hooda stays in shared_cockpit_parts at full LOD0");
 }
 
 std::array<double, 3> cross3(const std::array<double, 3>& a, const std::array<double, 3>& b) {

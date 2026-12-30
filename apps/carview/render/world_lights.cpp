@@ -386,8 +386,23 @@ void ingest_world_coll_obj_lights_text(const void* host_key, std::string_view sv
       const size_t t1 = sv.find('"', t0);
       if (t1 == std::string_view::npos) break;
       pos = t1 + 1u;
-      const std::string type_lo = shift::core::lower_ascii(sv.substr(t0, t1 - t0));
-      if (type_lo.find("streetlight") == std::string::npos && type_lo.find("lamppost") == std::string::npos) continue;
+      const std::string_view type_sv = sv.substr(t0, t1 - t0);
+      auto has_ci = [](std::string_view hay, std::string_view needle) {
+        if (needle.size() > hay.size()) return false;
+        for (size_t i = 0u; i + needle.size() <= hay.size(); ++i) {
+          bool ok = true;
+          for (size_t j = 0u; j < needle.size(); ++j) {
+            if (std::tolower(static_cast<unsigned char>(hay[i + j])) != static_cast<unsigned char>(needle[j])) {
+              ok = false;
+              break;
+            }
+          }
+          if (ok) return true;
+        }
+        return false;
+      };
+      if (!has_ci(type_sv, "streetlight") && !has_ci(type_sv, "lamppost")) continue;
+      const std::string type_lo = shift::core::lower_ascii(type_sv);
 
       const size_t pos_tag = sv.find("<Pos ", pos);
       if (pos_tag == std::string_view::npos || pos_tag - pos > 256u) continue;

@@ -625,7 +625,8 @@ void ForzaTechWorldLife::push_world_anim(const ShiftFrameDesc& frame, const driv
     had_runtime_pgeos_ = has_runtime_pgeos, last_runtime_pgeo_sig_ = rt_sig, last_runtime_pgeo_count_ = rt_obj_count,
     pgeo_pulse_accum_s_ = 0.0f;
     const auto tp0 = WorldLifeTiming::Clock::now();
-    scene.set_pgeo_instances(pgeo_insts_);
+    scene.set_pgeo_instances(pgeo_insts_, frame.gameplay_phase == SHIFT_GAMEPLAY_PHASE_CUTSCENE ||
+                                              (frame.post_fx_flags & SHIFT_POST_FX_CAMERA_CUT) != 0u);
     if (wt) wt->pg += WorldLifeTiming::ms(tp0, WorldLifeTiming::Clock::now()), wt->ni = pgeo_insts_.size();
   }
   const auto td0 = WorldLifeTiming::Clock::now();

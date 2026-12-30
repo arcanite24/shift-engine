@@ -299,6 +299,17 @@ bool parse_interior_final_scale_xml(std::string_view xml, float& out) {
   return true;
 }
 
+static bool parse_glass_color_rgb(std::string_view xml, const std::string& xml_low, std::string_view tech,
+                                  std::array<float, 4>& out_rgba) {
+  const std::string_view blk = find_technique_block(xml, xml_low, tech);
+  if (blk.empty()) return false;
+  const std::string low = shift::core::lower_ascii(blk);
+  std::array<float, 3> rgb{out_rgba[0], out_rgba[1], out_rgba[2]};
+  if (!find_tag_rgb(blk, low, "GlassColor", rgb)) return false;
+  out_rgba[0] = rgb[0], out_rgba[1] = rgb[1], out_rgba[2] = rgb[2];
+  return true;
+}
+
 bool parse_car_shader_settings_xml(std::string_view xml, CarShaderOverrides& out) {
   const std::string xml_low = shift::core::lower_ascii(xml);
   bool any = false;
@@ -384,28 +395,13 @@ bool parse_car_shader_settings_xml(std::string_view xml, CarShaderOverrides& out
   any |= parse_technique_scalar(xml, xml_low, "glass", {"FresnelIndex"}, out.glass_fresnel_index);
   any |= parse_technique_scalar(xml, xml_low, "frontwindow", {"WindshieldReflectionScale"},
                                 out.windshield_reflection_scale);
-  any |= parse_technique_scalar(xml, xml_low, "textured_reflector", {"PaintScale", "ReflectionScale"},
-                                out.textured_reflector_scale);
-  if (const std::string_view gblk = find_technique_block(xml, xml_low, "glass"); !gblk.empty()) {
-    const std::string g_low = shift::core::lower_ascii(gblk);
-    std::array<float, 3> rgb{out.glass_color[0], out.glass_color[1], out.glass_color[2]};
-    if (find_tag_rgb(gblk, g_low, "GlassColor", rgb)) {
-      out.glass_color[0] = rgb[0];
-      out.glass_color[1] = rgb[1];
-      out.glass_color[2] = rgb[2];
-      any = true;
-    }
-  }
-  if (const std::string_view lgblk = find_technique_block(xml, xml_low, "lights_glass"); !lgblk.empty()) {
-    const std::string lg_low = shift::core::lower_ascii(lgblk);
-    std::array<float, 3> rgb{out.lights_glass_color[0], out.lights_glass_color[1], out.lights_glass_color[2]};
-    if (find_tag_rgb(lgblk, lg_low, "GlassColor", rgb)) {
-      out.lights_glass_color[0] = rgb[0];
-      out.lights_glass_color[1] = rgb[1];
-      out.lights_glass_color[2] = rgb[2];
-      any = true;
-    }
-  }
+  if (parse_technique_scalar(xml, xml_low, "textured_reflector", {"PaintScale", "ReflectionScale"},
+                             out.textured_reflector_scale))
+    out.has_textured_reflector_scale = true, any = true;
+  if (parse_technique_scalar(xml, xml_low, "plastic2", {"PaintScale"}, out.plastic2_paint_scale))
+    out.has_plastic2_paint_scale = true, any = true;
+  any |= parse_glass_color_rgb(xml, xml_low, "glass", out.glass_color);
+  any |= parse_glass_color_rgb(xml, xml_low, "lights_glass", out.lights_glass_color);
   any |= parse_lamp_glass_block(xml, xml_low, "lights_glass", out.lights_glass);
   any |= parse_lamp_glass_block(xml, xml_low, "lights_gls_noemit", out.lights_gls_noemit);
   any |= parse_lamp_glass_block(xml, xml_low, "lights_gls_taillight2S", out.lights_gls_taillight2s);

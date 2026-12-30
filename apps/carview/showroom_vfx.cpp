@@ -22,13 +22,9 @@
 #include "cars/mods.h"
 #include "fh1data/archive.h"
 #include "fh1data/xds.h"
-
 namespace carview {
-
 std::filesystem::path resolve_world_game_root(const void* host_key);
-
 namespace {
-
 bool load_retail_treadmark(const std::filesystem::path& game_root, fh1::RgbaImage& out) {
   if (game_root.empty()) return false;
   std::error_code ec;
@@ -980,7 +976,7 @@ void Showroom::set_debris_mesh(const std::vector<world::DebrisVertex>& tris) {
   ++debris_buf_.ver;
 }
 
-void Showroom::set_pgeo_instances(const std::vector<world::AnimatedPgeoInstance>& instances) {
+void Showroom::set_pgeo_instances(const std::vector<world::AnimatedPgeoInstance>& instances, bool burst_uploads) {
   pgeo_active_draws_.clear();
   if (!vfx_ready_ || instances.empty()) return;
   auto fast_snorm8 = [](float x) noexcept -> int8_t {
@@ -995,7 +991,8 @@ void Showroom::set_pgeo_instances(const std::vector<world::AnimatedPgeoInstance>
     if (!inst.obj || inst.submesh_index >= inst.obj->submeshes.size()) continue;
     auto it = pgeo_gpu_meshes_.find(inst.variant_key);
     if (it == pgeo_gpu_meshes_.end()) {
-      if (!inst.is_daytime_beam && new_pgeo_uploads >= 1) continue;
+      if (!burst_uploads && !inst.is_daytime_beam && new_pgeo_uploads >= 1) continue;
+      if (new_pgeo_uploads >= 16) continue;
       ++new_pgeo_uploads;
       const auto& sm = inst.obj->submeshes[inst.submesh_index];
       if (sm.indices.size() < 3u) continue;
@@ -1031,15 +1028,15 @@ void Showroom::set_pgeo_instances(const std::vector<world::AnimatedPgeoInstance>
         const float v_ang = std::atan2(pz, px);
         const int band = int(std::floor((v_ang + 3.14159265f) / 6.28318530f * 12.0f)) + int(v_h * 4.0f);
         std::array<uint8_t, 4> rgba{220, 220, 220, 255};
-        if (pgeo_tex_set != VK_NULL_HANDLE || expect_tex) {
+        if (pgeo_tex_set != VK_NULL_HANDLE || expect_tex)
           rgba = {255, 255, 255, 255};
-        } else if (inst.is_balloon_flame) {
+        else if (inst.is_balloon_flame)
           rgba = {255, 180, 52, 170};
-        } else if (inst.is_balloon_basket) {
+        else if (inst.is_balloon_basket)
           rgba = (v_h < 0.11f) ? std::array<uint8_t, 4>{154, 108, 62, 255} : std::array<uint8_t, 4>{76, 70, 64, 255};
-        } else if (is_beam) {
+        else if (is_beam)
           rgba = {inst.primary_rgb[0], inst.primary_rgb[1], inst.primary_rgb[2], 48};
-        } else {
+        else {
           const auto& col =
               (v_h < 0.14f && inst.category == world::AnimatedPgeoCategory::kBalloon)
                   ? std::array<uint8_t, 3>{152, 108, 64}
@@ -1090,6 +1087,7 @@ void Showroom::set_pgeo_instances(const std::vector<world::AnimatedPgeoInstance>
       ad.skin_vb = showroom_skinned_pgeo::upload(
           this, r_.allocator_, &it->second, inst.obj->submeshes[inst.submesh_index], inst.skin_bones,
           inst.skin_bone_count, r_.frame_slot(), &ad.skin_radius, ad.skin_center);
+      if (!ad.skin_vb) continue;  // Never draw a static T-pose fallback when skinning fails.
     }
     std::memcpy(ad.model, inst.model, sizeof ad.model), pgeo_active_draws_.push_back(ad);
   }

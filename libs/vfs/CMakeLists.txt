@@ -1,5 +1,6 @@
 add_library(shift_vfs STATIC
   src/vfs.cpp
+  src/directory_mount.cpp
   src/vfs_disc2_mount.cpp
   src/codecs.cpp
   src/positioned_reader.cpp

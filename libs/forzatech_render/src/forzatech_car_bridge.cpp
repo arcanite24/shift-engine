@@ -259,14 +259,17 @@ void ShiftRenderContext::build_car_poses(const ShiftFrameDesc& frame, std::strin
       }
       if (src.has_paint_override) {
         const std::array<float, 3> rgb{src.paint_rgb[0], src.paint_rgb[1], src.paint_rgb[2]};
+        const std::array<float, 3> srgb{src.stripe_rgb[0], src.stripe_rgb[1], src.stripe_rgb[2]};
         const int8_t pref_stripe = (src.has_stripe_override == 2u) ? 1 : (src.has_stripe_override == 1u ? 0 : -1);
+        const bool has_srgb = (src.has_stripe_override == 2u);
         if (asset_idx != last_paint_asset || rgb != last_paint_rgb || src.paint_finish != last_paint_finish ||
-            src.has_stripe_override != last_paint_stripe) {
-          scene->set_player_body_paint(asset_idx, rgb, map_paint_finish(src.paint_finish), pref_stripe);
-          last_paint_asset = asset_idx;
-          last_paint_rgb = rgb;
-          last_paint_finish = src.paint_finish;
-          last_paint_stripe = src.has_stripe_override;
+            src.has_stripe_override != last_paint_stripe || src.reserved_v12 != last_paint_oem_seq ||
+            (has_srgb && srgb != last_paint_stripe_rgb)) {
+          scene->set_player_body_paint(asset_idx, rgb, map_paint_finish(src.paint_finish), pref_stripe,
+                                       has_srgb ? &srgb : nullptr, src.reserved_v12);
+          last_paint_asset = asset_idx, last_paint_rgb = rgb, last_paint_stripe_rgb = srgb;
+          last_paint_finish = src.paint_finish, last_paint_stripe = src.has_stripe_override;
+          last_paint_oem_seq = src.reserved_v12;
         }
       }
     }

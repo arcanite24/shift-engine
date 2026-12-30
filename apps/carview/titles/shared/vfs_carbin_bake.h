@@ -37,10 +37,12 @@ void append_vfs_oem_colours(std::span<const shift::catalog::CatalogPaintSwatch> 
                             const std::set<std::string>* available_textures = nullptr);
 void add_vfs_color_override(VfsCarPaint& paint, std::span<const cars::bake::Colour> colours, int sequence,
                             std::string_view xml);
-size_t vfs_oem_colour_index(const cars::bake::CarInfo& car, const std::array<float, 3>& rgb, int8_t prefer_stripe = -1);
+size_t vfs_oem_colour_index(const cars::bake::CarInfo& car, const std::array<float, 3>& rgb, int8_t prefer_stripe = -1,
+                            const std::array<float, 3>* stripe_rgb = nullptr, uint8_t oem_color_seq = 0u);
 std::array<float, 3> vfs_oem_linear_rgb(const cars::bake::Colour& colour);
 void apply_vfs_body_paint(Showroom& showroom, const std::array<float, 3>& rgb, cars::PaintFinish finish,
-                          int8_t prefer_stripe = -1);
+                          int8_t prefer_stripe = -1, const std::array<float, 3>* stripe_rgb = nullptr,
+                          uint8_t oem_color_seq = 0u);
 
 void store_vfs_car_paint(const SceneHost* host, size_t asset, VfsCarPaint paint);
 void clear_vfs_car_paint(const SceneHost* host);

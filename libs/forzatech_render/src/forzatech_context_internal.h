@@ -2,7 +2,7 @@
 #pragma once
 
 #include <array>
-#include <filesystem>
+#include <atomic>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -64,9 +64,11 @@ struct ShiftRenderContext {
   world::PostZoneBlender zone_blender;
   world::ColorLutBlender lut_blender;
   world::ColorLut16 last_lut_target = world::ColorLut16::identity();
+  std::atomic<bool> vfs_mounted{false};
+  std::atomic<bool> hud_mounted{false};
   bool content_mounted = false;
   bool scene_initialized = false;
-  bool world_loaded = false;
+  std::atomic<bool> world_loaded{false};
   bool world_static_only = false;
   bool has_sync_stream_focus = false;
   double last_sync_stream_x = 0.0;
@@ -106,6 +108,7 @@ struct ShiftRenderContext {
   std::unique_ptr<shift::forzatech_render::ForzaTechFmvBridge> fmv;
   std::unique_ptr<shift::forzatech_render::ForzaTechHud> hud;
   std::unique_ptr<carview::ShiftFixedFuncUiExecutor> ui4_ff_executor;
+  VkPipelineCache ui4_pipeline_cache = VK_NULL_HANDLE;
   std::unique_ptr<shift::forzatech_render::ForzaTechUi4CustomBridge> ui4_custom_bridge;
   ShiftUi4FixedFuncCommandStream pending_ui4_stream{};
   std::vector<uint8_t> pending_ui4_bytes;
@@ -198,8 +201,10 @@ struct ShiftRenderContext {
   std::unordered_map<uint64_t, drive::CarDamageState> car_damage_by_stable_id;
   std::unordered_map<uint64_t, std::shared_ptr<carview::CarVoxelDamagePayload>> car_voxel_damage_by_stable_id;
   std::array<float, 3> last_paint_rgb{-1.0f, -1.0f, -1.0f};
+  std::array<float, 3> last_paint_stripe_rgb{-1.0f, -1.0f, -1.0f};
   uint8_t last_paint_finish = 255u;
   uint8_t last_paint_stripe = 255u;
+  uint8_t last_paint_oem_seq = 255u;
   std::vector<carview::GpuCarPose> pose_scratch;
   std::vector<carview::CheckpointArchGpuPose> checkpoint_scratch;
   std::vector<carview::WorldMarkerGpuPose> world_marker_scratch;

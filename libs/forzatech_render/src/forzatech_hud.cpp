@@ -542,6 +542,50 @@ void ForzaTechHud::build_and_push(const ShiftFrameDesc& frame, uint32_t target_w
   renderer.set_ui(list_.items());
 }
 
+void ForzaTechHud::build_and_push_nametags_only(const ShiftFrameDesc& frame, uint32_t target_w, uint32_t target_h,
+                                                carview::Renderer& renderer) {
+  const bool eligible = frame.hud && frame.hud->enabled && frame.hud->blips && frame.hud->blip_count > 0u &&
+                        !frame.is_paused && !frame.is_rewinding && target_w > 0u && target_h > 0u &&
+                        game_id_ != "fm3" && game_id_ != "fm4";
+  if (!eligible) {
+    if (!last_ui_empty_) {
+      renderer.set_ui({});
+      last_ui_empty_ = true;
+      hud_cache_.valid = false;
+    }
+    return;
+  }
+  const float w = float(target_w);
+  const float h = float(target_h);
+  const float s = std::min(w / 1280.0f, h / 720.0f);
+  list_.clear();
+  retail_.draw_world_nametags(list_, *frame.hud, frame, w, h, s);
+  for (auto& patch : carview::ui::atlas_take_dirty_patches()) {
+    renderer.ui_atlas_put(patch.x, patch.y, patch.w, patch.h, std::move(patch.rgba));
+  }
+  hud_cache_.valid = false;
+  if (list_.items().empty()) {
+    if (!last_ui_empty_) {
+      renderer.set_ui({});
+      last_ui_empty_ = true;
+    }
+    return;
+  }
+  last_ui_empty_ = false;
+  for (uint32_t i = 0u; i < std::min(frame.hud->blip_count, 32u); ++i) {
+    const auto& b = frame.hud->blips[i];
+    if (b.label[0] != '\0' && b.kind != 0u && b.kind != 3u) {
+      if (last_logged_nametag_ != b.label) {
+        last_logged_nametag_ = b.label;
+        std::fprintf(stderr, "ft: nametags_only emitted items=%zu first='%s' kind=%u blips=%u\n", list_.items().size(),
+                     b.label, unsigned(b.kind), frame.hud->blip_count);
+      }
+      break;
+    }
+  }
+  renderer.set_ui(list_.items());
+}
+
 bool ForzaTechHud::render_custom_map_rgba(double focus_x, double focus_z, float heading_rad, double range_m,
                                           uint32_t dim, std::vector<uint8_t>& out_rgba,
                                           std::span<const CustomMapBlip> blips,

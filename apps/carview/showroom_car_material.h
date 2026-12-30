@@ -35,6 +35,10 @@ void configure_opaque_draw(std::string_view technique, std::string_view part_nam
                            const cars::CarShaderOverrides& overrides, uint32_t& flags, float& submat_id,
                            ShowroomPush& push, const cars::ShaderSettingsSet* settings = nullptr);
 
+// Configures kLamp sub-material ID and retail shaders_v16 PaintScale (textured_reflector, drl*, head_light).
+void configure_lamp_draw(std::string_view technique, const cars::CarShaderOverrides& overrides, float& submat_id,
+                         ShowroomPush& push);
+
 // Evaluates active lamp emission for `channel` and writes emissive tint + flag into `push`.
 void apply_lamp_emission(drive::LampChannel channel, const drive::LampShaderVectors& vectors,
                          const drive::LampColorTable& colors, ShowroomPush& push);

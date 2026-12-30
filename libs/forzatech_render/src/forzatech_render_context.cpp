@@ -224,6 +224,7 @@ void ShiftRenderContext::update_tod_and_lut(const ShiftFrameDesc& frame, const f
 }
 
 bool ShiftRenderContext::ensure_scene_initialized(std::string& error) {
+  if (!carview::BorrowedVulkanBridge::ensure_3d_passes_initialized(renderer, error)) return false;
   if (scene_initialized) return true;
   if (!scene) return error = "SceneHost not created", false;
   if (!scene->init(error)) return false;
@@ -266,6 +267,7 @@ SHIFT_RENDER_API void shift_render_destroy(ShiftRenderContext* ctx) {
     owned->ui4_ff_executor->shutdown();
     owned->ui4_ff_executor.reset();
   }
+  carview::BorrowedVulkanBridge::destroy_ui4_pipeline_cache(owned->renderer, owned->ui4_pipeline_cache);
   if (owned->scene) {
     owned->scene->shutdown_async_world_stream();
     owned->scene->shutdown();
@@ -330,7 +332,8 @@ SHIFT_RENDER_API int32_t shift_render_prime_spawn(ShiftRenderContext* ctx, const
   const bool need_prime = ctx->world_static_only || !ctx->has_sync_stream_focus ||
                           std::hypot(focus_x - ctx->last_sync_stream_x, focus_z - ctx->last_sync_stream_z) > 250.0 ||
                           ctx->is_prime_spawn_busy();
-  if (!ctx->world_loaded || !shift::core::iequals_ascii(ctx->active_world_name, want_world)) {
+  if (!ctx->world_loaded.load(std::memory_order_acquire) ||
+      !shift::core::iequals_ascii(ctx->active_world_name, want_world)) {
     if (!ctx->open_world_internal(want_world, focus_x, focus_z, /*static_preload_only=*/false, err)) {
       return copy_error(err, err_buf, err_cap), -2;
     }
@@ -347,7 +350,7 @@ SHIFT_RENDER_API int32_t shift_render_prime_spawn(ShiftRenderContext* ctx, const
     if (swapped) ctx->world_life.on_world_stream_swapped(*ctx->scene);
     world_ready = have_world_chunks() && !ctx->scene->is_async_world_streaming();
   } else {
-    world_ready = ctx->world_loaded && have_world_chunks();
+    world_ready = ctx->world_loaded.load(std::memory_order_acquire) && have_world_chunks();
   }
   if (!car_ready) car_ready = try_ready_car();
   const bool is_ready = world_ready && car_ready;
@@ -377,14 +380,10 @@ int32_t record_hud_only_diff_frame(ShiftRenderContext& ctx, const ShiftFrameDesc
                                    ShiftNativeCpuBreakdown& cpu_ms, ShiftRenderFrameOutput* out_info, char* err_buf,
                                    size_t err_cap) {
   std::string err;
-  ctx.renderer.set_ui({});
-  carview::FrameConstants fc{};
   ShiftRenderFrameOutput info{};
-  if (!carview::BorrowedVulkanBridge::record_borrowed_frame(ctx.renderer, ctx.lum, target, fc, false, true, info,
-                                                            err)) {
-    copy_error(err, err_buf, err_cap);
-    return -2;
-  }
+  // Pure target clear: never touch Renderer::ui_ready_/ui_items_/color_format_/pipeline_cache_
+  // so concurrent Phase-2 mount_content/prewarm_ex runs 100% data-race-free.
+  carview::BorrowedVulkanBridge::record_clear_only_frame(ctx.lum, target, info);
   if (ctx.has_pending_ui4_stream && !ctx.flush_pending_ui4_stream(target, err, frame.hud)) {
     copy_error(err, err_buf, err_cap);
     return -3;
@@ -478,7 +477,7 @@ SHIFT_RENDER_API int32_t shift_render_record_frame(ShiftRenderContext* ctx, cons
   shift::forzatech_render::capture_parity_frame_meta(*ctx, *frame);
   ShiftNativeCpuBreakdown cpu_ms{};
   if (frame->hud_only_diff_mode == 1u &&
-      (ctx->has_pending_ui4_stream || !ctx->world_loaded || frame->car_count == 0u)) {
+      (ctx->has_pending_ui4_stream || !ctx->world_loaded.load(std::memory_order_acquire) || frame->car_count == 0u)) {
     return record_hud_only_diff_frame(*ctx, *frame, *target, t_start, cpu_ms, out_info, err_buf, err_cap);
   }
   std::string err;
@@ -486,7 +485,8 @@ SHIFT_RENDER_API int32_t shift_render_record_frame(ShiftRenderContext* ctx, cons
     copy_error(err, err_buf, err_cap);
     return -2;
   }
-  if (ctx->world_static_only && !ctx->world_loaded && ctx->content_mounted && !ctx->active_world_name.empty()) {
+  if (ctx->world_static_only && !ctx->world_loaded.load(std::memory_order_acquire) && ctx->content_mounted &&
+      !ctx->active_world_name.empty()) {
     (void)ctx->open_world_internal(ctx->active_world_name, 0.0, 0.0, /*static_preload_only=*/false, err);
   }
   float vp_f[16]{};
@@ -538,7 +538,13 @@ SHIFT_RENDER_API int32_t shift_render_record_frame(ShiftRenderContext* ctx, cons
     }
   }
   ctx->last_frame_dt_sec = (std::isfinite(frame->dt_sec) && frame->dt_sec > 0.0f) ? frame->dt_sec : (1.0f / 60.0f);
-  if (frame->hud_only_diff_mode == 2u || ctx->has_pending_ui4_stream) {
+  if (ctx->has_pending_ui4_stream) {
+    if (ctx->hud && frame->hud && !ctx->showroom_mode) {
+      ctx->hud->build_and_push_nametags_only(*frame, target->width, target->height, ctx->renderer);
+    } else {
+      ctx->renderer.set_ui({});
+    }
+  } else if (frame->hud_only_diff_mode == 2u) {
     ctx->renderer.set_ui({});
   } else if (ctx->hud) {
     ctx->hud->build_and_push(*frame, target->width, target->height, ctx->renderer);
@@ -586,24 +592,34 @@ bool ShiftRenderContext::flush_pending_ui4_stream(const ShiftRenderTargetDesc& t
   if (!ui4_custom_bridge) {
     ui4_custom_bridge = std::make_unique<shift::forzatech_render::ForzaTechUi4CustomBridge>();
   }
-  ui4_ff_executor->set_vfs(&vfs);
-  ui4_ff_executor->set_fm4_alpha_sq(game_id == "fm4");
-  ui4_ff_executor->set_vfont_straight_grad_clamp(game_id == "fh2" || title_id == SHIFT_TITLE_FH2);
+  const bool vfs_ok = vfs_mounted.load(std::memory_order_acquire);
+  const bool hud_ok = hud_mounted.load(std::memory_order_acquire);
+  const shift::vfs::VirtualFileSystem* ui_vfs = vfs_ok ? &vfs : nullptr;
+  const bool is_fm4 = vfs_ok && (game_id == "fm4");
+  const bool is_fh2 = vfs_ok && (game_id == "fh2" || title_id == SHIFT_TITLE_FH2);
+  ui4_ff_executor->set_vfs(ui_vfs);
+  ui4_ff_executor->set_fm4_alpha_sq(is_fm4);
+  ui4_ff_executor->set_vfont_straight_grad_clamp(is_fh2);
   ui4_custom_bridge->set_frame_context(last_world_pos, last_hud_heading_rad, last_frame_dt_sec, hud_state);
-  ui4_custom_bridge->attach(*ui4_ff_executor, &vfs, hud.get());
-  const bool default_gamma2 = (game_id != "fm3");
-  const bool default_fm3_snap = (game_id == "fm3" || game_id == "fm4");
+  ui4_custom_bridge->attach(*ui4_ff_executor, ui_vfs, hud_ok ? hud.get() : nullptr);
+  bool default_gamma2 = true;
+  bool default_fm3_snap = false;
+  if (vfs_ok) {
+    default_gamma2 = (game_id != "fm3");
+    default_fm3_snap = (game_id == "fm3" || game_id == "fm4");
+  }
   ShiftUi4FixedFuncCommandStream st = pending_ui4_stream;
   st.command_bytes = pending_ui4_bytes.empty() ? nullptr : pending_ui4_bytes.data();
   st.command_bytes_size = static_cast<uint32_t>(pending_ui4_bytes.size());
   if (ui4_ff_executor->is_initialized() ||
-      carview::BorrowedVulkanBridge::init_ui4_ff_executor(renderer, *ui4_ff_executor, error)) {
+      carview::BorrowedVulkanBridge::init_ui4_ff_executor(renderer, *ui4_ff_executor, ui4_pipeline_cache, error)) {
     ui4_custom_bridge->prewarm_map(*ui4_ff_executor, st.canvas_width ? st.canvas_width : 1280u,
                                    st.canvas_height ? st.canvas_height : 720u);
   }
-  const bool ok = carview::BorrowedVulkanBridge::record_ui4_ff_stream(
-      renderer, *ui4_ff_executor, target, st, ++ui4_stream_frame_seq, default_gamma2, default_fm3_snap, error);
-  if (ok && scene && player_stable_id != 0u) {
+  const bool ok = carview::BorrowedVulkanBridge::record_ui4_ff_stream(renderer, *ui4_ff_executor, ui4_pipeline_cache,
+                                                                      target, st, ++ui4_stream_frame_seq,
+                                                                      default_gamma2, default_fm3_snap, error);
+  if (ok && scene && hud_ok && player_stable_id != 0u) {
     if (const uint64_t gid = ui4_ff_executor->last_digital_gauge_rtt_id(); gid != 0u) {
       if (const auto* rtt = ui4_ff_executor->find_rtt_target(gid); rtt && rtt->color_view) {
         if (auto it = car_asset_by_stable_id.find(player_stable_id); it != car_asset_by_stable_id.end()) {

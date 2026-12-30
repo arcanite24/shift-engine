@@ -371,7 +371,9 @@ void test_fm4_cockpit_autovista_and_ai_paint_contracts() {
         "W5-HS03: world shaders render LogLuv HDRI Homespace in world space with real depth and shadow reception");
   check(
       shift::core::read_text_file(root / "libs/cars/src/bake.cpp", bake_cpp) &&
-          bake_cpp.find("t == \"plastic\" || t == \"dullplastic\" || t == \"plastic2\"") != std::string::npos,
+          (bake_cpp.find("t == \"plastic\" || t == \"dullplastic\" || t == \"plastic2\"") != std::string::npos ||
+           bake_cpp.find("(t == \"plastic\" && role != Role::kCockpit) || t == \"dullplastic\" || t == \"plastic2\"") !=
+               std::string::npos),
       "W5-458: unprefixed plastic/dullplastic/plastic2/grille1..3 route to kOpaque baseSampler (not cockpit interior)");
   check(shift::core::read_text_file(root / "libs/forzatech_render/src/forzatech_car_bridge.cpp", cb_cpp) &&
             cb_cpp.find("dst.has_paint_override = (src.has_paint_override != 0u);") != std::string::npos &&

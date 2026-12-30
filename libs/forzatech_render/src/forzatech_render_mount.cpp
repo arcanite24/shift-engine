@@ -115,7 +115,7 @@ bool ShiftRenderContext::open_world_internal(const std::string& world_name, doub
     sky_model = world::create_sky_lighting_model(manifest, nullptr, world::IblTodPreset::kNoon, nullptr);
     sky_sample = sky_model->evaluate(12.5f);
     (void)scene->upload_sky_dome(sky_sample, error);
-    world_loaded = false;
+    world_loaded.store(false, std::memory_order_release);
     world_static_only = true;
     return true;
   }
@@ -145,7 +145,7 @@ bool ShiftRenderContext::open_world_internal(const std::string& world_name, doub
     }
     new_backend = std::move(ow);
   }
-  if (world_loaded) {
+  if (world_loaded.load(std::memory_order_acquire)) {
     renderer.wait_idle();
     trim_cached_car_assets_for_world_switch();
   }
@@ -198,8 +198,12 @@ bool ShiftRenderContext::open_world_internal(const std::string& world_name, doub
   }
   world_life.init(vfs, manifest.world_name, default_world_name, showroom_mode, has_tod ? &tod_system : nullptr,
                   &backend->lighting(), *scene, game_id);
-  if (hud) hud->init(vfs, manifest.world_name, default_world_name, manifest.mlp_stem, game_id);
-  world_loaded = true;
+  if (hud) {
+    hud_mounted.store(false, std::memory_order_release);
+    hud->init(vfs, manifest.world_name, default_world_name, manifest.mlp_stem, game_id);
+    hud_mounted.store(true, std::memory_order_release);
+  }
+  world_loaded.store(true, std::memory_order_release);
   world_static_only = static_preload_only && !is_circuit;
   return true;
 }
@@ -243,6 +247,9 @@ SHIFT_RENDER_API int32_t shift_render_mount_content(ShiftRenderContext* ctx, con
   ctx->title_id =
       shift::forzatech_render::resolve_title_id(ctx->vfs, mount->title_id, mount->game_id, mount->world_name);
   ctx->game_id = shift::forzatech_render::title_id_to_game_id(ctx->title_id);
+  // Publish VFS immediately (<10 ms with lazy DirectoryMount) so concurrent Title Screen UI4
+  // frames resolve fonts/textures/pressstart.wmv while Phase-2 3D world/shader init runs below.
+  ctx->vfs_mounted.store(true, std::memory_order_release);
   const auto layout = ::ft360::forza360_layout_for_id(ctx->game_id);
   ctx->default_world_name = shift::core::lower_ascii(layout.default_track);
   ctx->active_world_name = ctx->default_world_name;

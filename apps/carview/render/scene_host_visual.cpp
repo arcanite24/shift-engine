@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <memory>
 
 #include "render/material_lighting_ubo.h"
@@ -113,16 +114,19 @@ void SceneHost::clear_car_livery(size_t asset_index) {
   slot.custom_livery_rgba.clear();
   slot.custom_livery_fmt = cars::bake::TextureFormat::kRgba8;
   slot.custom_livery_w = slot.custom_livery_h = 0;
+  const std::array<float, 3>* srgb_ptr = slot.has_body_paint_stripe_rgb ? &slot.body_paint_stripe_rgb : nullptr;
   if (primary_ && primary_asset_idx_ == asset_index) {
     primary_->clear_custom_livery();
     if (slot.has_body_paint_override)
-      apply_vfs_body_paint(*primary_, slot.body_paint_rgb, slot.body_paint_finish, slot.body_paint_prefer_stripe);
+      apply_vfs_body_paint(*primary_, slot.body_paint_rgb, slot.body_paint_finish, slot.body_paint_prefer_stripe,
+                           srgb_ptr, slot.body_paint_oem_seq);
   }
   for (auto& g : slot.guests) {
     if (g) {
       g->clear_custom_livery();
       if (slot.has_body_paint_override)
-        apply_vfs_body_paint(*g, slot.body_paint_rgb, slot.body_paint_finish, slot.body_paint_prefer_stripe);
+        apply_vfs_body_paint(*g, slot.body_paint_rgb, slot.body_paint_finish, slot.body_paint_prefer_stripe, srgb_ptr,
+                             slot.body_paint_oem_seq);
     }
   }
 }
@@ -188,15 +192,25 @@ void build_rearview_mirror_camera(const drive::Vehicle& car, float aspect, float
 }
 
 void SceneHost::set_player_body_paint(size_t asset_index, const std::array<float, 3>& rgb, cars::PaintFinish finish,
-                                      int8_t prefer_stripe) {
+                                      int8_t prefer_stripe, const std::array<float, 3>* stripe_rgb,
+                                      uint8_t oem_color_seq) {
   if (asset_index >= cars_.size()) return;
   auto& slot = cars_[asset_index];
   slot.has_body_paint_override = true;
   slot.body_paint_rgb = rgb;
   slot.body_paint_finish = finish;
   slot.body_paint_prefer_stripe = prefer_stripe;
-  if (!primary_ || primary_asset_idx_ != asset_index || slot.has_custom_livery) return;
-  apply_vfs_body_paint(*primary_, rgb, finish, prefer_stripe);
+  slot.body_paint_oem_seq = oem_color_seq;
+  slot.has_body_paint_stripe_rgb = (stripe_rgb != nullptr);
+  if (stripe_rgb) slot.body_paint_stripe_rgb = *stripe_rgb;
+  if (!primary_ || primary_asset_idx_ != asset_index || slot.has_custom_livery) {
+    if (slot.has_custom_livery) {
+      std::fprintf(stderr, "ft: body_paint skipped (has_custom_livery=1) asset=%zu media=%s pref=%d seq=%u\n",
+                   asset_index, slot.stats.media_name.c_str(), int(prefer_stripe), unsigned(oem_color_seq));
+    }
+    return;
+  }
+  apply_vfs_body_paint(*primary_, rgb, finish, prefer_stripe, stripe_rgb, oem_color_seq);
 }
 
 size_t SceneHost::configure_guest_instance_paint(size_t asset_index, const Showroom& guest, const GpuCarPose& ci,

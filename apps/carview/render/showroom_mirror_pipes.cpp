@@ -159,8 +159,8 @@ void create_mirror_world_pipes(VkDevice device, VkPipelineCache cache, VkPipelin
     const VkSpecializationMapEntry alpha_map[4] = {
         {0, offsetof(AlphaSpecData, linear_out), sizeof(VkBool32)},
         {1, offsetof(AlphaSpecData, rev_z), sizeof(VkBool32)},
-        {3, offsetof(AlphaSpecData, env_probe), sizeof(VkBool32)},
-        {6, offsetof(AlphaSpecData, pass_mode), sizeof(int32_t)},
+        {6, offsetof(AlphaSpecData, env_probe), sizeof(VkBool32)},
+        {7, offsetof(AlphaSpecData, pass_mode), sizeof(int32_t)},
     };
     const VkSpecializationInfo alpha_spec{4, alpha_map, sizeof(alpha_data), &alpha_data};
 

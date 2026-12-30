@@ -20,6 +20,7 @@
 #include "shift/core/string_utils.h"
 #include "shift/vfs/vfs.h"
 #include "titles/shared/vfs_car_shared_cache.h"
+#include "titles/shared/vfs_carbin_bake.h"
 #include "world/fm4_circuit_manifest.h"
 #include "world/vfx.h"
 #include "world/vfx_vfs_loader.h"
@@ -474,10 +475,41 @@ int run_full_corpus_gate() {
   return g_fail == 0 ? 0 : 1;
 }
 
+void test_viper_oem_stripe_selection() {
+  // Bug 2A (#92): VIP_Viper_13 Combo_Colors stripe selection (Seq 6 plain, Seq 7 nodamageblack, Seq 8 nodamagegrey).
+  cars::bake::CarInfo viper{};
+  auto mk_col = [](int seq, uint32_t rgb, bool stripe, uint32_t srgb, const char* tex) {
+    cars::bake::Colour c{};
+    c.id = c.sequence = seq, c.rgb = rgb, c.has_stripe = stripe, c.stripe_rgb = srgb;
+    c.atlas_lod0 = tex, c.atlas_lod = tex;
+    return c;
+  };
+  viper.colours = {mk_col(6, 0xfdcf03u, false, 0u, "nodamage_lod0.xds"),
+                   mk_col(7, 0xfdcf03u, true, 0x030405u, "nodamageblack_lod0.xds"),
+                   mk_col(8, 0xfdcf03u, true, 0x333134u, "nodamagegrey_lod0.xds")};
+  const std::array<float, 3> yel{253.0f / 255.0f, 207.0f / 255.0f, 3.0f / 255.0f};
+  const std::array<float, 3> blk{3.0f / 255.0f, 4.0f / 255.0f, 5.0f / 255.0f};
+  const std::array<float, 3> gry{51.0f / 255.0f, 49.0f / 255.0f, 52.0f / 255.0f};
+  check(carview::vfs_oem_colour_index(viper, yel, 1, &blk) == 1u,
+        "BUG2A-STRIPE: VIP_Viper_13 yellow+black stripe selects Seq 7 (nodamageblack_lod0.xds)");
+  check(carview::vfs_oem_colour_index(viper, yel, 1, &gry) == 2u,
+        "BUG2A-STRIPE-NC1: VIP_Viper_13 yellow+grey stripe selects Seq 8 (nodamagegrey_lod0.xds)");
+  check(carview::vfs_oem_colour_index(viper, yel, 0, nullptr) == 0u,
+        "BUG2A-STRIPE-NC2: prefer_stripe=0 selects unstriped Seq 6 (nodamage_lod0.xds)");
+  check(carview::vfs_oem_colour_index(viper, yel, -1, nullptr, 7u) == 1u,
+        "BUG2A-SEQ: guest CCar+12276 oem_color_seq=7 + yellow RGB selects Seq 7 (nodamageblack_lod0.xds)");
+  check(carview::vfs_oem_colour_index(viper, yel, -1, nullptr, 6u) == 0u,
+        "BUG2A-SEQ-NC1: guest oem_color_seq=6 + yellow RGB selects unstriped Seq 6");
+  const std::array<float, 3> custom_blue{16.0f / 255.0f, 80.0f / 255.0f, 224.0f / 255.0f};
+  check(carview::vfs_oem_colour_index(viper, custom_blue, -1, nullptr, 7u) == SIZE_MAX,
+        "BUG2A-SEQ-NC2: custom Paint Shop repaint ignores stale oem_color_seq=7 when RGB diverges");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
   test_unit_and_negative_controls();
+  test_viper_oem_stripe_selection();
   for (int i = 1; i < argc; ++i) {
     if (std::string_view(argv[i]) == "--corpus") {
       const int rc = run_full_corpus_gate();

@@ -250,6 +250,7 @@ void assign_subsection_slots(cars::bake::Subsection& s, cars::bake::Role role, c
       }
       break;
     case cars::bake::MaterialClass::kGauge:
+      if (t == "digital_gauge" || t == "cockpit_digital_gauge") break;
       if (t.find("gauge_emissive") != std::string::npos && own.count("interior_emissive_lod0.xds")) {
         s.slots[1] = "car:interior_emissive_lod0.xds";
       } else {
@@ -257,7 +258,8 @@ void assign_subsection_slots(cars::bake::Subsection& s, cars::bake::Role role, c
       }
       break;
     case cars::bake::MaterialClass::kLamp:
-      s.slots[1] = own_ref("lights_s_lod0.xds", "lights_lod0.xds", "lights.xds");
+      s.slots[1] = (s.lod == 0) ? own_ref("lights_s_lod0.xds", "lights_lod0.xds", "lights.xds")
+                                : own_ref("lights.xds", "lights_lod0.xds", "lights_s_lod0.xds");
       break;
     case cars::bake::MaterialClass::kCarbon:
       s.slots[1] = "shared:carbonfiber.xds";
@@ -265,11 +267,15 @@ void assign_subsection_slots(cars::bake::Subsection& s, cars::bake::Role role, c
     case cars::bake::MaterialClass::kGlass:
       if (shift::core::istarts_with_ascii(t, "detail_glass_") || shift::core::istarts_with_ascii(t, "lights_gls_") ||
           t == "lights_glass" || t == "light_glass") {
-        s.slots[1] = own_ref("lights_s_lod0.xds", "lights_lod0.xds", "lights.xds");
+        s.slots[1] = (s.lod == 0) ? own_ref("lights_s_lod0.xds", "lights_lod0.xds", "lights.xds")
+                                  : own_ref("lights.xds", "lights_lod0.xds", "lights_s_lod0.xds");
       }
       break;
     default:
-      if (t == "numplate") s.slots[1] = own_ref("lights_s_lod0.xds", "lights_lod0.xds", "lights.xds");
+      if (t == "numplate") {
+        s.slots[1] = (s.lod == 0) ? own_ref("lights_s_lod0.xds", "lights_lod0.xds", "lights.xds")
+                                  : own_ref("lights.xds", "lights_lod0.xds", "lights_s_lod0.xds");
+      }
       if (t == "bumper_frame") s.slots[1] = "shared:bumper_frame.xds";
       if (t == "grille1" || t == "grille1_alpha" || t == "grille1_alpha_s_lod0") {
         s.slots[1] = "shared:grille1_alpha.xds";

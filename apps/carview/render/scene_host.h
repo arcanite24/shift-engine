@@ -146,7 +146,7 @@ class SceneHost {
   void set_spectator_mesh(std::span<const world::SpectatorVertex> verts,
                           std::span<const std::array<float, 4>> shadow_discs,
                           uint32_t visible_spectators = ~uint32_t(0u));
-  void set_pgeo_instances(const std::vector<world::AnimatedPgeoInstance>& instances);
+  void set_pgeo_instances(const std::vector<world::AnimatedPgeoInstance>& instances, bool burst_uploads = false);
   void set_debris_mesh(std::span<const world::DebrisVertex> tris);
 
   bool load_showcase_pgeo_model(const shift::vfs::VirtualFileSystem& vfs, std::string_view pgeo_stem,
@@ -194,7 +194,8 @@ class SceneHost {
   void clear_car_digital_gauge(size_t asset_index);
   const std::vector<cars::bake::LiveryPlane>* car_livery_planes(size_t asset_index) const;
   void set_player_body_paint(size_t asset_index, const std::array<float, 3>& rgb,
-                             cars::PaintFinish finish = cars::PaintFinish::kMetallic, int8_t prefer_stripe = -1);
+                             cars::PaintFinish finish = cars::PaintFinish::kMetallic, int8_t prefer_stripe = -1,
+                             const std::array<float, 3>* stripe_rgb = nullptr, uint8_t oem_color_seq = 0u);
   void set_car_voxel_damage(size_t asset_index, const struct CarVoxelDamagePayload& dmg);
   bool has_car_livery(size_t asset_index) const {
     return asset_index < cars_.size() && cars_[asset_index].has_custom_livery;
@@ -236,6 +237,9 @@ class SceneHost {
     std::array<float, 3> body_paint_rgb{0.92f, 0.80f, 0.10f};
     cars::PaintFinish body_paint_finish = cars::PaintFinish::kMetallic;
     int8_t body_paint_prefer_stripe = -1;
+    uint8_t body_paint_oem_seq = 0u;
+    bool has_body_paint_stripe_rgb = false;
+    std::array<float, 3> body_paint_stripe_rgb{};
     bool has_voxel_damage = false;
     std::shared_ptr<CarVoxelDamagePayload> voxel_damage;
     bool has_digital_gauge = false;

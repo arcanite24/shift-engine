@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <map>
 #include <mutex>
@@ -379,14 +380,41 @@ void add_vfs_color_override(VfsCarPaint& paint, std::span<const cars::bake::Colo
   }
 }
 
-size_t vfs_oem_colour_index(const cars::bake::CarInfo& car, const std::array<float, 3>& rgb, int8_t prefer_stripe) {
+size_t vfs_oem_colour_index(const cars::bake::CarInfo& car, const std::array<float, 3>& rgb, int8_t prefer_stripe,
+                            const std::array<float, 3>* stripe_rgb, uint8_t oem_color_seq) {
   const uint32_t packed = pack_vfs_paint_rgb(rgb);
+  const auto near_rgb = [](uint32_t a, uint32_t b, int tol) {
+    return std::abs(int((a >> 16u) & 0xffu) - int((b >> 16u) & 0xffu)) <= tol &&
+           std::abs(int((a >> 8u) & 0xffu) - int((b >> 8u) & 0xffu)) <= tol &&
+           std::abs(int(a & 0xffu) - int(b & 0xffu)) <= tol;
+  };
+  if (oem_color_seq != 0u && prefer_stripe < 0) {
+    for (size_t i = 0; i < car.colours.size(); ++i)
+      if (car.colours[i].sequence == int(oem_color_seq) && near_rgb(car.colours[i].rgb, packed, 2)) return i;
+  }
   if (prefer_stripe >= 0) {
     const bool want = prefer_stripe > 0;
-    const auto exact = std::find_if(car.colours.begin(), car.colours.end(), [packed, want](const auto& colour) {
-      return colour.rgb == packed && colour.has_stripe == want;
-    });
-    if (exact != car.colours.end()) return size_t(exact - car.colours.begin());
+    for (int tol : {0, 2}) {
+      if (want && stripe_rgb != nullptr) {
+        const uint32_t ps = pack_vfs_paint_rgb(*stripe_rgb);
+        size_t best_i = SIZE_MAX;
+        int best_d = 1 << 30;
+        for (size_t i = 0; i < car.colours.size(); ++i) {
+          const auto& c = car.colours[i];
+          if (!near_rgb(c.rgb, packed, tol) || !c.has_stripe) continue;
+          const int dr = int((c.stripe_rgb >> 16u) & 0xffu) - int((ps >> 16u) & 0xffu);
+          const int dg = int((c.stripe_rgb >> 8u) & 0xffu) - int((ps >> 8u) & 0xffu);
+          const int db = int(c.stripe_rgb & 0xffu) - int(ps & 0xffu);
+          const int d2 = dr * dr + dg * dg + db * db;
+          if (d2 < best_d) best_d = d2, best_i = i;
+        }
+        if (best_i != SIZE_MAX) return best_i;
+      }
+      const auto exact = std::find_if(car.colours.begin(), car.colours.end(), [&](const auto& colour) {
+        return near_rgb(colour.rgb, packed, tol) && colour.has_stripe == want;
+      });
+      if (exact != car.colours.end()) return size_t(exact - car.colours.begin());
+    }
   }
   const auto it = std::find_if(car.colours.begin(), car.colours.end(),
                                [packed](const auto& colour) { return colour.rgb == packed; });
@@ -408,9 +436,16 @@ std::array<float, 3> vfs_oem_linear_rgb(const cars::bake::Colour& colour) {
 }
 
 void apply_vfs_body_paint(Showroom& showroom, const std::array<float, 3>& rgb, cars::PaintFinish finish,
-                          int8_t prefer_stripe) {
-  const size_t index = vfs_oem_colour_index(showroom.car(), rgb, prefer_stripe);
-  if (index != SIZE_MAX && (showroom.car().has_race_livery || finish == cars::PaintFinish::kMetallic ||
+                          int8_t prefer_stripe, const std::array<float, 3>* stripe_rgb, uint8_t oem_color_seq) {
+  const size_t index = vfs_oem_colour_index(showroom.car(), rgb, prefer_stripe, stripe_rgb, oem_color_seq);
+  const bool has_alt_atlas = index != SIZE_MAX && !showroom.colours()[index].atlas_lod0.empty() &&
+                             showroom.colours()[index].atlas_lod0 != "nodamage_lod0.xds" &&
+                             showroom.colours()[index].atlas_lod0 != "nodamage.xds";
+  const char* atlas_name = (index != SIZE_MAX) ? showroom.colours()[index].atlas_lod0.c_str() : "<custom>";
+  std::fprintf(stderr, "ft: body_paint car=%s rgb=(%.3f,%.3f,%.3f) fin=%d pref=%d seq=%u -> idx=%zu atlas=%s\n",
+               showroom.car().media_name.c_str(), rgb[0], rgb[1], rgb[2], int(finish), int(prefer_stripe),
+               unsigned(oem_color_seq), index, atlas_name);
+  if (index != SIZE_MAX && (has_alt_atlas || showroom.car().has_race_livery || finish == cars::PaintFinish::kMetallic ||
                             (finish == cars::PaintFinish::kNormal && !showroom.colours()[index].metallic))) {
     showroom.preview_colour(index);
     return;
@@ -433,66 +468,34 @@ std::vector<std::array<float, 3>> Showroom::exhaust_tips_local() const {
 
 void Showroom::reset_car_load_state() {
   clear_showroom_damage_morphs(this);
-  vertices_.clear();
-  indices_.clear();
-  uploaded_triangle_count_ = 0;
-  uploaded_vertex_count_ = 0;
-  cached_exhaust_tips_local_.clear();
-  have_cached_exhaust_tips_ = false;
-  draws_.clear();
-  far_draws_.clear();
+  vertices_.clear(), indices_.clear(), draws_.clear(), far_draws_.clear();
+  uploaded_triangle_count_ = uploaded_vertex_count_ = 0;
+  cached_exhaust_tips_local_.clear(), have_cached_exhaust_tips_ = false;
   for (float& c : camber_rad_) c = 0.0f;
-  pending_wheel_ = -1;
-  pending_spins_ = false;
-  pending_rotor_ = false;
-  textures_.clear();
-  texture_by_key_.clear();
-  descriptor_by_textures_.clear();
-  drawn_parts_.clear();
-  skipped_parts_.clear();
+  pending_wheel_ = -1, pending_spins_ = pending_rotor_ = false;
+  textures_.clear(), texture_by_key_.clear(), descriptor_by_textures_.clear();
+  drawn_parts_.clear(), skipped_parts_.clear();
   {
     std::lock_guard<std::mutex> lock(notes_mutex_);
     notes_.clear();
   }
-  have_bounds_ = false;
-  have_drive_lod1_ = false;
-  bounds_min_ = {};
-  bounds_max_ = {};
+  have_bounds_ = have_drive_lod1_ = false;
+  bounds_min_ = {}, bounds_max_ = {};
   for (auto& rig : cockpit_rigs_) rig = {};
-  gauge_calibration_ = {};
-  car_shader_overrides_ = {};
-  active_paint_params_ = {};
-  car_has_crush_weights_ = false;
-  has_blur_rim_mesh_ = false;
-  has_car_dirt_mask_ = false;
-  stock_rim_rgb_[0] = 0.68f;
-  stock_rim_rgb_[1] = 0.70f;
-  stock_rim_rgb_[2] = 0.74f;
-  has_stock_rim_rgb_ = false;
-  stripped_baked_driver_ = false;
-  baked_driver_min_ = {0.0f, 0.0f, 0.0f};
-  baked_driver_max_ = {0.0f, 0.0f, 0.0f};
-  driver_hands_offset_ = {0.0f, 0.0f, 0.0f};
-  driver_hands_scale_ = 1.0f;
-  car_attribs_wheel_pos_ = {0.0f, 0.0f, 0.0f};
-  car_attribs_wheel_rot_rad_ = 0.0f;
-  cockpit_wheel_pos_offset_ = {0.0f, 0.0f, 0.0f};
-  cockpit_wheel_rot_offset_rad_ = 0.0f;
+  gauge_calibration_ = {}, car_shader_overrides_ = {}, active_paint_params_ = {};
+  car_has_crush_weights_ = has_blur_rim_mesh_ = has_car_dirt_mask_ = has_stock_rim_rgb_ = stripped_baked_driver_ =
+      false;
+  stock_rim_rgb_[0] = 0.68f, stock_rim_rgb_[1] = 0.70f, stock_rim_rgb_[2] = 0.74f;
+  baked_driver_min_ = baked_driver_max_ = driver_hands_offset_ = car_attribs_wheel_pos_ =
+      cockpit_wheel_pos_offset_ = {0.0f, 0.0f, 0.0f};
+  driver_hands_scale_ = 1.0f, car_attribs_wheel_rot_rad_ = cockpit_wheel_rot_offset_rad_ = 0.0f;
   mirror_origins_ = {std::array<float, 3>{-0.95f, 0.95f, 0.25f}, std::array<float, 3>{0.0f, 1.18f, 0.25f},
                      std::array<float, 3>{0.95f, 0.95f, 0.25f}};
   mirror_origin_valid_ = {false, false, false};
-  dmg_front_bumper_detached_ = false;
-  dmg_rear_bumper_detached_ = false;
-  dmg_left_mirror_detached_ = false;
-  dmg_right_mirror_detached_ = false;
-  dmg_wing_detached_ = false;
-  for (int k = 0; k < 5; ++k) {
-    detached_part_flying_[k] = false;
-    identity(detached_part_xform_[k]);
-  }
-  dmg_hood_ajar_ = 0.0f;
-  articulated_panels_ = {0.0f, 0.0f, 0.0f, 0.0f};
-  stock_ = nullptr;
+  dmg_front_bumper_detached_ = dmg_rear_bumper_detached_ = dmg_left_mirror_detached_ = dmg_right_mirror_detached_ =
+      dmg_wing_detached_ = false;
+  for (int k = 0; k < 5; ++k) detached_part_flying_[k] = false, identity(detached_part_xform_[k]);
+  dmg_hood_ajar_ = 0.0f, articulated_panels_ = {0.0f, 0.0f, 0.0f, 0.0f}, stock_ = nullptr;
   for (int i = 0; i < 4; ++i) {
     stripe_[i] = 1.0f;
     paint_two_tone_[i] = 0.0f;
@@ -617,10 +620,11 @@ bool Showroom::assemble_body_and_cockpit_draws(const std::string& car_name, cons
       if (!placeholder(p)) ext_real.insert(lower_ascii(p.name));
     }
     std::vector<std::string> ext_parts;
+    std::set<std::string> ext_added;
     for (const auto& p : exterior->parts) {
       const std::string n = lower_ascii(p.name);
       if (n == "wheel" || iends_with_ascii(n, "_mid") || iends_with_ascii(n, "_max") || placeholder(p) ||
-          is_part_hidden(n, ext_real, options_, stock_, desired_exhaust_letter)) {
+          is_part_hidden(n, ext_real, options_, stock_, desired_exhaust_letter) || !ext_added.insert(n).second) {
         continue;
       }
       ext_parts.push_back(p.name);

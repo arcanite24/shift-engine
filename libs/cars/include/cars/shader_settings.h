@@ -156,7 +156,10 @@ struct CarShaderOverrides {
   std::array<float, 4> glass_color{0.08f, 0.09f, 0.10f, 0.25f};
   float windshield_reflection_scale = 1.0f;
   std::array<float, 4> lights_glass_color{1.0f, 1.0f, 1.0f, 0.25f};
-  float textured_reflector_scale = 1.0f;
+  bool has_textured_reflector_scale = false;
+  float textured_reflector_scale = 0.30f;
+  bool has_plastic2_paint_scale = false;
+  float plastic2_paint_scale = 0.75f;
   LampGlassParams lights_glass;
   LampGlassParams lights_gls_noemit;
   LampGlassParams lights_gls_taillight2s;

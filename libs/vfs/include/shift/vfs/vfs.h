@@ -96,12 +96,20 @@ class DirectoryMount final : public IMountSource {
                        std::string* error = nullptr) const override;
 
   const std::filesystem::path& root() const { return root_; }
-  size_t file_count() const { return files_.size(); }
+  size_t file_count() const;
 
  private:
+  void ensure_indexed() const;
+  std::optional<std::filesystem::path> resolve_rel(std::string_view normalized_rel) const;
+  std::optional<std::filesystem::path> resolve_dir(std::string_view normalized_dir) const;
+
   std::filesystem::path root_;
-  std::unordered_map<std::string, std::filesystem::path> files_;
-  std::vector<std::string> sorted_keys_;
+  mutable std::mutex index_mu_;
+  mutable bool indexed_ = false;
+  mutable std::unordered_map<std::string, std::filesystem::path> files_;
+  mutable std::unordered_map<std::string, std::optional<std::filesystem::path>> resolve_cache_;
+  mutable std::unordered_map<std::string, std::unordered_map<std::string, std::filesystem::path>> dir_entries_cache_;
+  mutable std::vector<std::string> sorted_keys_;
   std::shared_ptr<PositionedFilePool> handle_pool_;
 };
 

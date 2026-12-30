@@ -1,10 +1,13 @@
 // Borrowed-VkDevice 2D UI rendering pass (inline inside record_post or standalone pass).
 #include "borrowed_renderer.h"
+#include "render/ui4_ff_executor.h"
 #include "renderer_internal.h"
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <filesystem>
 
 #include "ui_fast_frag_spv.h"
 #include "ui_fast_vert_spv.h"
@@ -415,6 +418,98 @@ bool BorrowedVulkanBridge::record_hud_overlay(Renderer& r, const ShiftRenderTarg
                 VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
                 VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
                 VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+  return true;
+}
+
+bool BorrowedVulkanBridge::record_clear_only_frame(const LumReadbackState& lum, const ShiftRenderTargetDesc& target,
+                                                   ShiftRenderFrameOutput& out) {
+  auto cmd = reinterpret_cast<VkCommandBuffer>(target.cmd);
+  auto img = reinterpret_cast<VkImage>(target.color_image);
+  auto view = reinterpret_cast<VkImageView>(target.color_view);
+  const auto final_layout = static_cast<VkImageLayout>(target.color_final_layout);
+  image_barrier(cmd, img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
+                VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE,
+                VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+  VkRenderingAttachmentInfo color{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+  color.imageView = view;
+  color.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+  color.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+  color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+  VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
+  ri.renderArea = {{0, 0}, {target.width, target.height}};
+  ri.layerCount = 1;
+  ri.colorAttachmentCount = 1;
+  ri.pColorAttachments = &color;
+  vkCmdBeginRendering(cmd, &ri);
+  vkCmdEndRendering(cmd);
+  image_barrier(cmd, img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, final_layout,
+                VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+                VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+  out.adapted_luminance = lum.last_luminance;
+  out.output_is_pre_gamma_sqrt = 1u;
+  return true;
+}
+
+bool BorrowedVulkanBridge::init_ui4_ff_executor(Renderer& r, ShiftFixedFuncUiExecutor& exec, VkPipelineCache& ui4_cache,
+                                                std::string& error) {
+  if (exec.is_initialized()) return true;
+  if (!r.device_ || !r.physical_ || !r.allocator_ || !r.queue_) {
+    error = "BorrowedVulkanBridge::init_ui4_ff_executor renderer not initialized";
+    return false;
+  }
+  if (!exec.init(r.device_, r.physical_, r.allocator_, r.queue_, r.queue_family_, VK_FORMAT_A2B10G10R10_UNORM_PACK32,
+                 error, &r.queue_mutex_)) {
+    return false;
+  }
+  const auto hooks = get_borrowed_queue_hooks(&r);
+  exec.set_queue_lock_hooks({hooks.user, hooks.lock, hooks.unlock});
+  // Keep UI4 on its own private VkPipelineCache so concurrent Phase-2 vkMergePipelineCaches /
+  // vkGetPipelineCacheData on r.pipeline_cache_ never violates Vulkan external-sync rules.
+  if (!ui4_cache) {
+    VkPipelineCacheCreateInfo pci{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
+    (void)vkCreatePipelineCache(r.device_, &pci, nullptr, &ui4_cache);
+  }
+  exec.set_pipeline_cache(ui4_cache);
+  return true;
+}
+
+void BorrowedVulkanBridge::destroy_ui4_pipeline_cache(Renderer& r, VkPipelineCache& ui4_cache) {
+  if (ui4_cache && r.device_) vkDestroyPipelineCache(r.device_, ui4_cache, nullptr);
+  ui4_cache = VK_NULL_HANDLE;
+}
+
+bool BorrowedVulkanBridge::record_ui4_ff_stream(Renderer& r, ShiftFixedFuncUiExecutor& exec, VkPipelineCache& ui4_cache,
+                                                const ShiftRenderTargetDesc& target,
+                                                const ShiftUi4FixedFuncCommandStream& stream, uint64_t frame_index,
+                                                bool default_gamma2, bool default_fm3_snap, std::string& error) {
+  if (!init_ui4_ff_executor(r, exec, ui4_cache, error)) return false;
+  auto cmd = reinterpret_cast<VkCommandBuffer>(target.cmd);
+  auto img = reinterpret_cast<VkImage>(target.color_image);
+  auto view = reinterpret_cast<VkImageView>(target.color_view);
+  const VkFormat fmt =
+      target.color_format ? static_cast<VkFormat>(target.color_format) : VK_FORMAT_A2B10G10R10_UNORM_PACK32;
+  const auto final_layout = static_cast<VkImageLayout>(target.color_final_layout);
+
+  VkImageLayout layout = final_layout;
+  VkPipelineStageFlags2 stage = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+  VkAccessFlags2 access = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
+  if (!exec.execute_stream(cmd, img, view, fmt, layout, stage, access, target.width, target.height, frame_index, stream,
+                           default_gamma2, default_fm3_snap, &error)) {
+    return false;
+  }
+  if (layout != final_layout) {
+    image_barrier(cmd, img, VK_IMAGE_ASPECT_COLOR_BIT, layout, final_layout, stage, access,
+                  VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT);
+  }
+  if (const char* dump_dir = std::getenv("SHIFT_UI4_ORACLE_DUMP_DIR"); dump_dir && dump_dir[0] != '\0') {
+    const uint64_t oracle_frame = (stream.frame_index != 0u) ? stream.frame_index : frame_index;
+    std::string oracle_err;
+    if (!exec.dump_stream_oracle_frame(std::filesystem::path(dump_dir), oracle_frame, stream, default_gamma2,
+                                       default_fm3_snap, &oracle_err)) {
+      std::fprintf(stderr, "[ui4-oracle] dump_stream_oracle_frame failed: %s\n", oracle_err.c_str());
+    }
+  }
   return true;
 }
 

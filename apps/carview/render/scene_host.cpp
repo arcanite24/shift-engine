@@ -246,7 +246,9 @@ bool SceneHost::ensure_primary_car_active(size_t asset_index) {
   ShowroomOptions opt{};
   opt.game_root = resolve_world_game_root(this);
   opt.visual.show_roll_cage = (slot.upgrade_flags & 1u) != 0u;
-  const size_t colour = vfs_oem_colour_index(slot.bakes->car.car, slot.body_paint_rgb, slot.body_paint_prefer_stripe);
+  const std::array<float, 3>* srgb_ptr = slot.has_body_paint_stripe_rgb ? &slot.body_paint_stripe_rgb : nullptr;
+  const size_t colour = vfs_oem_colour_index(slot.bakes->car.car, slot.body_paint_rgb, slot.body_paint_prefer_stripe,
+                                             srgb_ptr, slot.body_paint_oem_seq);
   if (slot.has_body_paint_override && colour != SIZE_MAX) opt.colour = colour;
   const VfsCarPaintScope paint_scope(opt, this, asset_index);
   std::string err;
@@ -266,7 +268,8 @@ bool SceneHost::ensure_primary_car_active(size_t asset_index) {
   primary_asset_idx_ = asset_index;
   primary_->set_draw_car(true);
   if (slot.has_body_paint_override && !slot.has_custom_livery) {
-    apply_vfs_body_paint(*primary_, slot.body_paint_rgb, slot.body_paint_finish, slot.body_paint_prefer_stripe);
+    apply_vfs_body_paint(*primary_, slot.body_paint_rgb, slot.body_paint_finish, slot.body_paint_prefer_stripe,
+                         srgb_ptr, slot.body_paint_oem_seq);
   }
   if (slot.has_custom_livery && !slot.custom_livery_rgba.empty()) {
     std::string lerr;
@@ -591,8 +594,8 @@ void SceneHost::set_spectator_mesh(std::span<const world::SpectatorVertex> verts
   if (primary_) primary_->set_external_spectator_mesh(verts, shadow_discs);
 }
 
-void SceneHost::set_pgeo_instances(const std::vector<world::AnimatedPgeoInstance>& instances) {
-  if (primary_) primary_->set_pgeo_instances(instances);
+void SceneHost::set_pgeo_instances(const std::vector<world::AnimatedPgeoInstance>& instances, bool burst_uploads) {
+  if (primary_) primary_->set_pgeo_instances(instances, burst_uploads);
 }
 
 void SceneHost::set_debris_mesh(std::span<const world::DebrisVertex> tris) {

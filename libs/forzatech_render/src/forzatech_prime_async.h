@@ -270,7 +270,7 @@ inline bool step_async_prime_spawn(ShiftRenderContext& ctx, const std::string& w
 #ifdef __ANDROID__
     // Release cold CPU render-unit cache and unreferenced textures before a teleport re-prime
     // to prevent double-peaking unified RAM on 8 GB Android handhelds.
-    if (ctx.world_loaded && !ctx.world_static_only) {
+    if (ctx.world_loaded.load(std::memory_order_acquire) && !ctx.world_static_only) {
       if (auto cache = ctx.scene->shared_render_cache()) cache->clear();
       sr->set_world_texture_budget(sr->world_texture_budget());
     }
@@ -337,7 +337,7 @@ inline bool step_async_prime_spawn(ShiftRenderContext& ctx, const std::string& w
     st.begin_ms = std::chrono::duration<double, std::milli>(st.swap_t0 - begin_t0).count();
     // On live-gameplay re-primes, yield ctx_mutex_ between small batches of texture uploads so
     // SUBMISSION_WORKER does not stall ~40 ms on teleport swaps; cold boot uploads in one shot.
-    if (ctx.world_loaded && !ctx.world_static_only) {
+    if (ctx.world_loaded.load(std::memory_order_acquire) && !ctx.world_static_only) {
       st.pending_tex_upload = true;
       return true;
     }

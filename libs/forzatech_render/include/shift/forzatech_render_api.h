@@ -135,7 +135,7 @@ typedef struct ShiftCarState {
   uint8_t driver_hands_mode;        // 0 = Race (red gloves / Driver02), 1 = Free Roam (bare / Driver01), 2 = Rally
   uint8_t has_stripe_override;      // 0 = auto, 1 = unstriped, 2 = striped (stripe_rgb valid)
   uint8_t car_upgrade_flags;        // SHIFT_CAR_UPGRADE_* bitmask (0 = stock/unset; ABI v25 compatible)
-  uint8_t reserved_v12;
+  uint8_t reserved_v12;             // Optional OEM Combo_Colors.Sequence (0 = unset, 1..255; ABI v30 compatible)
   float stripe_rgb[3];
   ShiftWheelState wheels[4];
   uint32_t bone_offset;  // Autovista *_SLOD first bone index into ShiftFrameDesc::anim_bones (ABI v26+).

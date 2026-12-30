@@ -15,13 +15,23 @@
 #include <vector>
 
 namespace carview {
+namespace {
+std::mutex& borrowed_pipeline_cache_mutex() {
+  static std::mutex m;
+  return m;
+}
+}  // namespace
 
 void Renderer::save_pipeline_cache(bool) const {
   if (!device_ || !pipeline_cache_ || options_.pipeline_cache_path.empty()) return;
+  std::vector<uint8_t> data;
   size_t bytes = 0;
-  if (vkGetPipelineCacheData(device_, pipeline_cache_, &bytes, nullptr) != VK_SUCCESS || bytes == 0u) return;
-  std::vector<uint8_t> data(bytes);
-  if (vkGetPipelineCacheData(device_, pipeline_cache_, &bytes, data.data()) != VK_SUCCESS || bytes == 0u) return;
+  {
+    std::lock_guard<std::mutex> lock(borrowed_pipeline_cache_mutex());
+    if (vkGetPipelineCacheData(device_, pipeline_cache_, &bytes, nullptr) != VK_SUCCESS || bytes == 0u) return;
+    data.resize(bytes);
+    if (vkGetPipelineCacheData(device_, pipeline_cache_, &bytes, data.data()) != VK_SUCCESS || bytes == 0u) return;
+  }
   std::error_code ec;
   const std::filesystem::path dst(options_.pipeline_cache_path);
   if (dst.has_parent_path()) std::filesystem::create_directories(dst.parent_path(), ec);
@@ -83,6 +93,7 @@ bool Renderer::compile_pipelines_parallel(const std::vector<std::function<VkResu
       if (c) valid_subs.push_back(c);
     }
     if (pipeline_cache_ && !valid_subs.empty()) {
+      std::lock_guard<std::mutex> lock(borrowed_pipeline_cache_mutex());
       (void)vkMergePipelineCaches(device_, pipeline_cache_, uint32_t(valid_subs.size()), valid_subs.data());
     }
     for (VkPipelineCache c : valid_subs) vkDestroyPipelineCache(device_, c, nullptr);

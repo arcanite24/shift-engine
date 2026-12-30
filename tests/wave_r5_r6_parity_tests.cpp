@@ -25,6 +25,7 @@
 #include "fm3_material_resolve.h"
 #include "render/car_driver_attribs.h"
 #include "render/world_lights.h"
+#include "shift/core/io_utils.h"
 #include "shift/forzatech_render_api.h"
 #include "shift/vfs/vfs.h"
 #include "showroom.h"
@@ -654,6 +655,79 @@ void test_pass_a_skinbin_nan_and_fiesta_needle_units() {
          "NC-PASSA-5-XML: empty ShaderSettings leaves gauge_needle_emissive_scale unset at default 1.0");
 }
 
+void test_bug1_cockpit_plastic_and_bug2_detail_glass_clear() {
+  using cars::classify;
+  using cars::bake::MaterialClass;
+  using cars::bake::Role;
+  // Bug 1B (#74): Cockpit "plastic" must route to kInterior (not exterior kOpaque) while exterior "plastic" stays kOpaque.
+  expect(classify("plastic", false, Role::kCockpit) == MaterialClass::kInterior,
+         "BUG1B: Role::kCockpit bare plastic routes to MaterialClass::kInterior");
+  expect(classify("plastic", false, Role::kExterior) == MaterialClass::kOpaque &&
+             classify("plastic", false, Role::kLod0) == MaterialClass::kOpaque,
+         "BUG1B-NC: Role::kExterior/kLod0 bare plastic remains MaterialClass::kOpaque (preserves FM4 FER_F142_10 fix)");
+  // Bug 2A (#75/#83): Retail detail_glass_clear.fxobj Pass 0 samples LightsSampler directly -> push.params[3] > 0.01.
+  cars::CarShaderOverrides ov{};
+  uint32_t flags = 0u;
+  bool is_cover = false;
+  carview::ShowroomPush push{};
+  carview::configure_lamp_cover_draw("detail_glass_clear", "headlight_l", ov, flags, is_cover, push);
+  expect(is_cover && push.params[3] >= 0.80f,
+         "BUG2A: detail_glass_clear enables retail LightsSampler multiplicative path (push.params[3] >= 0.80)");
+
+  // Bug 2A (#83): VIP_Viper_13 retail ShaderSettings.xml <plastic2><PaintScale=0.40> + <textured_reflector> + drlwhite.
+  const char* kViperXml =
+      "<ShaderSettings><plastic2><PaintScale value=\"0.400000\"/></plastic2>"
+      "<textured_reflector><PaintScale value=\"0.280000\"/></textured_reflector></ShaderSettings>";
+  cars::CarShaderOverrides vov{};
+  expect(cars::parse_car_shader_settings_xml(kViperXml, vov) && vov.has_plastic2_paint_scale &&
+             std::fabs(vov.plastic2_paint_scale - 0.40f) < 1e-4f && vov.has_textured_reflector_scale &&
+             std::fabs(vov.textured_reflector_scale - 0.28f) < 1e-4f,
+         "BUG2A-XML: parses per-car plastic2 and textured_reflector PaintScale overrides");
+  cars::ShaderSettingsSet sh_set{};
+  sh_set.has_plastic2_paint_scale = true;
+  sh_set.plastic2_paint_scale = 0.75f;
+  float submat = 0.0f;
+  carview::ShowroomPush p2_push{};
+  carview::configure_opaque_draw("plastic2", "hooda", vov, flags, submat, p2_push, &sh_set);
+  expect(std::fabs(p2_push.tint[0] - 0.40f) < 1e-4f,
+         "BUG2A-P2: per-car plastic2 PaintScale=0.40 overrides Shared Normal.xml 0.75");
+  carview::ShowroomPush p2_def{};
+  carview::configure_opaque_draw("plastic2", "hooda", ov, flags, submat, p2_def, &sh_set);
+  expect(std::fabs(p2_def.tint[0] - 0.75f) < 1e-4f,
+         "BUG2A-P2-NC: cars without plastic2 override fall back to Shared Normal.xml 0.75");
+  float tr_sm = 0.0f, drl_sm = 0.0f;
+  carview::ShowroomPush tr_push{}, drl_push{};
+  carview::configure_lamp_draw("textured_reflector", ov, tr_sm, tr_push);
+  carview::configure_lamp_draw("drlwhite", ov, drl_sm, drl_push);
+  expect(
+      tr_sm == 34.0f && std::fabs(tr_push.params[3] - 0.30f) < 1e-4f && drl_sm == 35.0f,
+      "BUG2A-HL: textured_reflector->submat 34 (PaintScale=0.30) and drlwhite->submat 35 (LightsSampler.a LED mask)");
+  std::string gl_lamp, sr_frag;
+  const std::filesystem::path root = std::filesystem::path(__FILE__).parent_path().parent_path();
+  expect(
+      shift::core::read_text_file(root / "apps/carview/shaders/car_families/car_glass_lamp_family.glsl", gl_lamp) &&
+          gl_lamp.find("is_v16_refl_or_drl && submat == 35u") != std::string::npos &&
+          gl_lamp.find("draw_tint.rgb * em_mask") != std::string::npos &&
+          gl_lamp.find("return s.base * (tr_ps * diffuse_light + 0.90 * tr_env) + s.emissive;") != std::string::npos &&
+          shift::core::read_text_file(root / "apps/carview/shaders/showroom_frag.glsl", sr_frag) &&
+          sr_frag.find("eval_car_v16_refl_drl_shading(") != std::string::npos,
+      "BUG2A-GLSL: shaders_v16 [369]/[392] LightsSampler.rgb-tinted env and LightsSampler.a DRL LED mask wired");
+  std::string ctx_src;
+  const bool read_ctx =
+      shift::core::read_text_file(root / "libs/forzatech_render/src/forzatech_render_context.cpp", ctx_src);
+  const size_t pos_ui4 = read_ctx ? ctx_src.find("if (ctx->has_pending_ui4_stream)") : std::string::npos;
+  const size_t pos_mode2 = read_ctx ? ctx_src.find("else if (frame->hud_only_diff_mode == 2u)") : std::string::npos;
+  const size_t pos_tag =
+      read_ctx ? ctx_src.find("build_and_push_nametags_only(*frame, target->width") : std::string::npos;
+  expect(pos_ui4 != std::string::npos && pos_mode2 != std::string::npos && pos_tag != std::string::npos &&
+             pos_ui4 < pos_tag && pos_tag < pos_mode2,
+         "BUG2A-TAG: has_pending_ui4_stream nametags run BEFORE hud_only_diff_mode == 2u clear (Stage 4 FLYNT fix)");
+  std::string vfs_bake_src;
+  expect(shift::core::read_text_file(root / "apps/carview/titles/shared/vfs_carbin_bake.cpp", vfs_bake_src) &&
+             vfs_bake_src.find("(s.lod == 0) ? own_ref(\"lights_s_lod0.xds\"") != std::string::npos,
+         "BUG2A-LOD1-LIGHTS: vfs_carbin_bake selects lights.xds for LOD1+ lamp subsections instead of lights_lod0.xds");
+}
+
 }  // namespace
 
 int main() {
@@ -665,6 +739,7 @@ int main() {
   test_fh2_r5c_motion_blur_re_parity();
   test_misc_plastic2_and_fiesta_contracts();
   test_pass_a_skinbin_nan_and_fiesta_needle_units();
+  test_bug1_cockpit_plastic_and_bug2_detail_glass_clear();
   if (g_failures > 0) {
     std::fprintf(stderr, "wave_r5_r6_parity_tests: %d failure(s)\n", g_failures);
     return 1;

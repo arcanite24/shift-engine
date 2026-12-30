@@ -80,6 +80,9 @@ void Renderer::set_graphics_settings(const modern::GraphicsSettings& g) {
       std::string serr;
       (void)scene_.on_scene_format_changed(serr);
     }
+  } else if (modern_ready_ && device_) {
+    std::string perr;
+    (void)ensure_active_modern_pipelines(perr);
   }
 }
 
@@ -103,6 +106,10 @@ void Renderer::set_inspector_preview(bool active, InspectorView view) {
   inspector_active_ = active;
   inspector_view_ = view;
   if (!active) inspector_has_rgba_ = false;
+  if (active && modern_ready_ && device_ && !inspector_pipe_) {
+    std::string perr;
+    (void)ensure_active_modern_pipelines(perr);
+  }
 }
 
 void Renderer::set_hiz_preview_view(VkImageView view) {
@@ -149,6 +156,56 @@ bool Renderer::take_inspector_preview(std::vector<uint8_t>& rgba, uint32_t& widt
   inspector_has_rgba_ = false;
   return true;
 }
+
+namespace {
+
+std::function<VkResult(VkPipelineCache)> make_modern_fs_pipe_task(VkDevice device, VkShaderModule shared_vert,
+                                                                  const uint32_t* frag_code, size_t frag_bytes,
+                                                                  VkPipelineLayout layout, VkFormat fmt,
+                                                                  VkPipeline* dst,
+                                                                  const VkSpecializationInfo* frag_spec = nullptr) {
+  return [device, shared_vert, frag_code, frag_bytes, layout, fmt, dst, frag_spec](VkPipelineCache cache) -> VkResult {
+    VkShaderModuleCreateInfo finfo{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+    finfo.codeSize = frag_bytes, finfo.pCode = frag_code;
+    VkShaderModule frag = VK_NULL_HANDLE;
+    VkResult res = vkCreateShaderModule(device, &finfo, nullptr, &frag);
+    if (res != VK_SUCCESS) return res;
+    const VkPipelineShaderStageCreateInfo stages[2] = {{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0,
+                                                        VK_SHADER_STAGE_VERTEX_BIT, shared_vert, "main", nullptr},
+                                                       {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0,
+                                                        VK_SHADER_STAGE_FRAGMENT_BIT, frag, "main", frag_spec}};
+    VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+    VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
+    ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    VkPipelineViewportStateCreateInfo vp{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
+    vp.viewportCount = vp.scissorCount = 1;
+    VkPipelineRasterizationStateCreateInfo rs{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
+    rs.polygonMode = VK_POLYGON_MODE_FILL, rs.cullMode = VK_CULL_MODE_NONE, rs.lineWidth = 1.0f;
+    VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
+    ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+    VkPipelineDepthStencilStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+    VkPipelineColorBlendAttachmentState att{};
+    att.colorWriteMask =
+        VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+    VkPipelineColorBlendStateCreateInfo bl{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
+    bl.attachmentCount = 1, bl.pAttachments = &att;
+    const VkDynamicState dstates[2] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+    VkPipelineDynamicStateCreateInfo dy{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
+    dy.dynamicStateCount = 2, dy.pDynamicStates = dstates;
+    const VkFormat color_fmt = fmt;
+    VkPipelineRenderingCreateInfo rend{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
+    rend.colorAttachmentCount = 1, rend.pColorAttachmentFormats = &color_fmt;
+    VkGraphicsPipelineCreateInfo pi{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+    pi.pNext = &rend, pi.stageCount = 2, pi.pStages = stages, pi.pVertexInputState = &vi, pi.pInputAssemblyState = &ia;
+    pi.pViewportState = &vp, pi.pRasterizationState = &rs, pi.pMultisampleState = &ms, pi.pDepthStencilState = &ds;
+    pi.pColorBlendState = &bl, pi.pDynamicState = &dy, pi.layout = layout;
+    res = vkCreateGraphicsPipelines(device, cache, 1, &pi, nullptr, dst);
+    vkDestroyShaderModule(device, frag, nullptr);
+    return res;
+  };
+}
+
+}  // namespace
 
 bool Renderer::create_modern_passes(std::string& error) {
   if (modern_ready_) return true;
@@ -347,74 +404,12 @@ bool Renderer::create_modern_passes(std::string& error) {
   }
 
   std::vector<std::function<VkResult(VkPipelineCache)>> tasks;
-  tasks.reserve(12);
+  tasks.reserve(10);
   auto queue_fs_pipe = [&](const uint32_t* frag_code, size_t frag_bytes, VkPipelineLayout layout, VkFormat fmt,
                            VkPipeline& out, const VkSpecializationInfo* frag_spec = nullptr) {
-    VkPipeline* dst = &out;
-    tasks.emplace_back([this, shared_vert, frag_code, frag_bytes, layout, fmt, dst, frag_spec](VkPipelineCache cache) -> VkResult {
-      VkShaderModuleCreateInfo finfo{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-      finfo.codeSize = frag_bytes;
-      finfo.pCode = frag_code;
-      VkShaderModule frag = VK_NULL_HANDLE;
-      VkResult res = vkCreateShaderModule(device_, &finfo, nullptr, &frag);
-      if (res != VK_SUCCESS) return res;
-      const VkPipelineShaderStageCreateInfo stages[2] = {
-          {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, shared_vert,
-           "main", nullptr},
-          {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, frag, "main",
-           frag_spec}};
-      VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
-      VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
-      ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
-      VkPipelineViewportStateCreateInfo vp{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
-      vp.viewportCount = vp.scissorCount = 1;
-      VkPipelineRasterizationStateCreateInfo rs{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
-      rs.polygonMode = VK_POLYGON_MODE_FILL;
-      rs.cullMode = VK_CULL_MODE_NONE;
-      rs.lineWidth = 1.0f;
-      VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
-      ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
-      VkPipelineDepthStencilStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
-      VkPipelineColorBlendAttachmentState att{};
-      att.colorWriteMask =
-          VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
-      VkPipelineColorBlendStateCreateInfo bl{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
-      bl.attachmentCount = 1;
-      bl.pAttachments = &att;
-      const VkDynamicState dstates[2] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
-      VkPipelineDynamicStateCreateInfo dy{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
-      dy.dynamicStateCount = 2;
-      dy.pDynamicStates = dstates;
-      const VkFormat color_fmt = fmt;
-      VkPipelineRenderingCreateInfo rend{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
-      rend.colorAttachmentCount = 1;
-      rend.pColorAttachmentFormats = &color_fmt;
-      VkGraphicsPipelineCreateInfo pi{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
-      pi.pNext = &rend;
-      pi.stageCount = 2;
-      pi.pStages = stages;
-      pi.pVertexInputState = &vi;
-      pi.pInputAssemblyState = &ia;
-      pi.pViewportState = &vp;
-      pi.pRasterizationState = &rs;
-      pi.pMultisampleState = &ms;
-      pi.pDepthStencilState = &ds;
-      pi.pColorBlendState = &bl;
-      pi.pDynamicState = &dy;
-      pi.layout = layout;
-      res = vkCreateGraphicsPipelines(device_, cache, 1, &pi, nullptr, dst);
-      vkDestroyShaderModule(device_, frag, nullptr);
-      return res;
-    });
+    tasks.push_back(
+        make_modern_fs_pipe_task(device_, shared_vert, frag_code, frag_bytes, layout, fmt, &out, frag_spec));
   };
-  queue_fs_pipe(kSsao_frag_spv, sizeof(kSsao_frag_spv), ssao_layout_, VK_FORMAT_R8G8B8A8_UNORM, ssao_pipe_);
-  queue_fs_pipe(kSscs_frag_spv, sizeof(kSscs_frag_spv), sscs_layout_, VK_FORMAT_R8_UNORM, sscs_pipe_);
-  queue_fs_pipe(kSsr_frag_spv, sizeof(kSsr_frag_spv), ssr_layout_, VK_FORMAT_R16G16B16A16_SFLOAT, ssr_pipe_);
-  queue_fs_pipe(kVolumetric_frag_spv, sizeof(kVolumetric_frag_spv), vol_layout_, VK_FORMAT_R16G16B16A16_SFLOAT,
-                vol_pipe_);
-  queue_fs_pipe(kMblur_tile_frag_spv, sizeof(kMblur_tile_frag_spv), mblur_tile_layout_, VK_FORMAT_R16G16_SFLOAT,
-                mblur_tile_pipe_);
-  queue_fs_pipe(kFxaa_frag_spv, sizeof(kFxaa_frag_spv), fxaa_layout_, VK_FORMAT_R8G8B8A8_UNORM, fxaa_pipe_);
 #ifdef __ANDROID__
   const VkBool32 kUpscaleFastCasVal = VK_TRUE;
 #else
@@ -444,10 +439,6 @@ bool Renderer::create_modern_passes(std::string& error) {
   }
   queue_fs_pipe(kMotion_vectors_frag_spv, sizeof(kMotion_vectors_frag_spv), motion_layout_,
                 VK_FORMAT_R16G16B16A16_SFLOAT, motion_pipe_);
-  queue_fs_pipe(kTemporal_upscale_frag_spv, sizeof(kTemporal_upscale_frag_spv), temporal_layout_,
-                VK_FORMAT_R8G8B8A8_UNORM, temporal_pipe_);
-  queue_fs_pipe(kInspector_preview_frag_spv, sizeof(kInspector_preview_frag_spv), inspector_layout_,
-                VK_FORMAT_R8G8B8A8_UNORM, inspector_pipe_);
   queue_fs_pipe(kHdr_output_frag_spv, sizeof(kHdr_output_frag_spv), hdr_layout_, VK_FORMAT_R8G8B8A8_UNORM,
                 hdr_pipe_sdr_);
   if (color_format_ != VK_FORMAT_R8G8B8A8_UNORM) {
@@ -464,7 +455,54 @@ bool Renderer::create_modern_passes(std::string& error) {
   }
   hdr_swap_fmt_ = color_format_;
   modern_ready_ = true;
-  return true;
+  return ensure_active_modern_pipelines(error);
+}
+
+bool Renderer::ensure_active_modern_pipelines(std::string& error) {
+  if (!modern_ready_ || !device_) return true;
+  const bool need_ssao = (graphics_.ssao != modern::SsaoQuality::kOff) && !ssao_pipe_;
+  const bool need_sscs = (graphics_.contact_shadows != modern::ContactShadows::kOff) && !sscs_pipe_;
+  const bool need_ssr = (graphics_.ssr != modern::SsrQuality::kOff) && !ssr_pipe_;
+  const bool need_vol = (graphics_.volumetric_fog != modern::VolumetricFog::kOff) && !vol_pipe_;
+  const bool need_mblur = (graphics_.velocity_blur == modern::VelocityBlur::kLow ||
+                           graphics_.velocity_blur == modern::VelocityBlur::kHigh) &&
+                          !mblur_tile_pipe_;
+  const bool need_fxaa = (graphics_.aa == modern::AaMode::kFxaaWorld || graphics_.aa == modern::AaMode::kFxaaAll ||
+                          graphics_.aa == modern::AaMode::kSmaa) &&
+                         !fxaa_pipe_;
+  const bool need_temp = (graphics_.aa == modern::AaMode::kTaa || static_cast<int>(graphics_.nextgen.hdr_aa) == 2 ||
+                          active_upscaler().temporal) &&
+                         !temporal_pipe_;
+  const bool need_insp = inspector_active_ && !inspector_pipe_;
+  if (!need_ssao && !need_sscs && !need_ssr && !need_vol && !need_mblur && !need_fxaa && !need_temp && !need_insp) {
+    return true;
+  }
+  VkShaderModule shared_vert = VK_NULL_HANDLE;
+  VkShaderModuleCreateInfo vinfo{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+  vinfo.codeSize = sizeof(kPost_vert_spv), vinfo.pCode = kPost_vert_spv;
+  VK_TRY(vkCreateShaderModule(device_, &vinfo, nullptr, &shared_vert), "modern lazy vert");
+  std::vector<std::function<VkResult(VkPipelineCache)>> tasks;
+  auto q = [&](const uint32_t* spv, size_t sz, VkPipelineLayout lay, VkFormat fmt, VkPipeline& out) {
+    tasks.push_back(make_modern_fs_pipe_task(device_, shared_vert, spv, sz, lay, fmt, &out));
+  };
+  if (need_ssao) q(kSsao_frag_spv, sizeof(kSsao_frag_spv), ssao_layout_, VK_FORMAT_R8G8B8A8_UNORM, ssao_pipe_);
+  if (need_sscs) q(kSscs_frag_spv, sizeof(kSscs_frag_spv), sscs_layout_, VK_FORMAT_R8_UNORM, sscs_pipe_);
+  if (need_ssr) q(kSsr_frag_spv, sizeof(kSsr_frag_spv), ssr_layout_, VK_FORMAT_R16G16B16A16_SFLOAT, ssr_pipe_);
+  if (need_vol)
+    q(kVolumetric_frag_spv, sizeof(kVolumetric_frag_spv), vol_layout_, VK_FORMAT_R16G16B16A16_SFLOAT, vol_pipe_);
+  if (need_mblur)
+    q(kMblur_tile_frag_spv, sizeof(kMblur_tile_frag_spv), mblur_tile_layout_, VK_FORMAT_R16G16_SFLOAT,
+      mblur_tile_pipe_);
+  if (need_fxaa) q(kFxaa_frag_spv, sizeof(kFxaa_frag_spv), fxaa_layout_, VK_FORMAT_R8G8B8A8_UNORM, fxaa_pipe_);
+  if (need_temp)
+    q(kTemporal_upscale_frag_spv, sizeof(kTemporal_upscale_frag_spv), temporal_layout_, VK_FORMAT_R8G8B8A8_UNORM,
+      temporal_pipe_);
+  if (need_insp)
+    q(kInspector_preview_frag_spv, sizeof(kInspector_preview_frag_spv), inspector_layout_, VK_FORMAT_R8G8B8A8_UNORM,
+      inspector_pipe_);
+  const bool ok = compile_pipelines_parallel(tasks, error);
+  vkDestroyShaderModule(device_, shared_vert, nullptr);
+  return ok;
 }
 
 void Renderer::destroy_modern_passes() {

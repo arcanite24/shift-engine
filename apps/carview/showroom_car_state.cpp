@@ -289,16 +289,18 @@ void Showroom::add_model(const bake::Model& model, const std::vector<std::string
       }
       const bool is_cp_solid = klass == MaterialClass::kInterior &&
                                is_flat_interior_technique(technique, shader_settings_.is_v11_shader_profile);
-      std::string slot1 =
-          is_cp_solid ? std::string() : (is_cockpit_badge_or_refl ? std::string("car:interior_lod0.xds") : s.slots[1]);
+      const bool is_dig_gauge = (technique == "digital_gauge" || technique == "cockpit_digital_gauge");
+      std::string slot1 = (is_cp_solid || is_dig_gauge)
+                              ? std::string()
+                              : (is_cockpit_badge_or_refl ? std::string("car:interior_lod0.xds") : s.slots[1]);
       if (slot1.empty()) {
         const std::string pname_l = lower(part.name);
         if (d.is_blur_rim) {
           slot1 = "wheel:wheel0.xds";
         } else if (klass == MaterialClass::kGauge && technique.find("gauge_emissive") != std::string::npos) {
           slot1 = "car:interior_emissive_lod0.xds";
-        } else if ((klass == MaterialClass::kInterior && !is_cp_solid) || klass == MaterialClass::kGauge ||
-                   is_cockpit_chrome) {
+        } else if ((klass == MaterialClass::kInterior && !is_cp_solid) ||
+                   (klass == MaterialClass::kGauge && !is_dig_gauge) || is_cockpit_chrome) {
           slot1 = "car:interior_lod0.xds";
         } else if (klass == MaterialClass::kLamp ||
                    (klass == MaterialClass::kGlass && is_lamp_glass_slot1_technique(technique))) {
@@ -322,23 +324,15 @@ void Showroom::add_model(const bake::Model& model, const std::vector<std::string
           slot1 = "car:wood.xds";
         }
       }
-      // Retail exterior `interior` technique (seats, cabin tub on LOD0-5) samples the car's
-      // main exterior atlas (`nodamage.xds`), never `interior_lod0.xds` (which is authored
-      // only for `_cockpit.carbin` and caused pale/white seat & mannequin texels on traffic
-      // cars like VW_Beetle_04). Override cached v3 .shiftbake slot1 bindings as well.
-      if (klass == MaterialClass::kInterior && technique == "interior" && model.role != Role::kCockpit) {
+      // Retail exterior `interior` samples nodamage.xds, never interior_lod0.xds.
+      if (klass == MaterialClass::kInterior && technique == "interior" && model.role != Role::kCockpit)
         slot1 = "@atlas";
-      }
-      if ((options_.is_traffic || !has_drivable_mesh_) && is_driver_seat && technique == "body") {
-        klass = MaterialClass::kInterior;
-        slot1 = "@atlas";
-      }
+      if ((options_.is_traffic || !has_drivable_mesh_) && is_driver_seat && technique == "body")
+        klass = MaterialClass::kInterior, slot1 = "@atlas";
       d.is_headlight_paint = (technique == "headlight_paint" || technique == "headlight_paint_lod0");
-      // Pre-register wheel0..3.xds speed-tier blur textures when present in the wheel pack.
       if (d.is_blur_rim) {
-        for (const char* wtex : {"wheel:wheel0.xds", "wheel:wheel1.xds", "wheel:wheel2.xds", "wheel:wheel3.xds"}) {
+        for (const char* wtex : {"wheel:wheel0.xds", "wheel:wheel1.xds", "wheel:wheel2.xds", "wheel:wheel3.xds"})
           (void)texture_index(wtex, pack, s.lod == 0, /*optional=*/true);
-        }
       }
       // Glass techniques never sample the body atlas (FORMAT-CARS, Paint):
       // an opaque glass draw (the windscreen's black_glass band) is a flat
@@ -372,10 +366,12 @@ void Showroom::add_model(const bake::Model& model, const std::vector<std::string
           d.stripe_able =
               !race_liv && (s.technique == "body" || s.technique == "body_2" || s.technique == "stripe_badge");
           if (s.technique == "stripe_badge") flags |= kFlagCutout;
-          if (colour->has_stripe && d.stripe_able) {
+          const bool alt_stripe_atlas = !colour->atlas_lod0.empty() && colour->atlas_lod0 != "nodamage_lod0.xds" &&
+                                        colour->atlas_lod0 != "nodamage.xds";
+          if (colour->has_stripe && d.stripe_able && !alt_stripe_atlas) {
             flags |= kFlagStripe;
-            stripe_[0] = srgb_to_linear(float((colour->stripe_rgb >> 16) & 0xFF) / 255.0f);
-            stripe_[1] = srgb_to_linear(float((colour->stripe_rgb >> 8) & 0xFF) / 255.0f);
+            stripe_[0] = srgb_to_linear(float((colour->stripe_rgb >> 16) & 0xFF) / 255.0f),
+            stripe_[1] = srgb_to_linear(float((colour->stripe_rgb >> 8) & 0xFF) / 255.0f),
             stripe_[2] = srgb_to_linear(float(colour->stripe_rgb & 0xFF) / 255.0f);
           }
         }
@@ -692,7 +688,7 @@ void Showroom::add_model(const bake::Model& model, const std::vector<std::string
             technique == "carbon_fiber_no_env")
           submat_id = 25.0f;
       } else if (klass == MaterialClass::kLamp) {
-        if (technique == "head_light") submat_id = 32.0f;
+        configure_lamp_draw(technique, car_shader_overrides_, submat_id, d.push);
       } else if (klass == MaterialClass::kInterior) {
         configure_interior_draw(technique, car_shader_overrides_, submat_id, d.push, &shader_settings_);
       } else if (klass == MaterialClass::kOpaque) {
@@ -705,25 +701,24 @@ void Showroom::add_model(const bake::Model& model, const std::vector<std::string
       d.has_stock_livery = (livery != UINT32_MAX);
       d.stock_flags = flags;
       for (int k = 0; k < 4; ++k) d.stock_tint[k] = d.push.tint[k];
-      d.textures = {t0 == UINT32_MAX ? 0u : t0, t1 == UINT32_MAX ? 0u : t1,
-                    livery == UINT32_MAX ? 1u : livery, t_nrm, t_dmg};
+      d.textures = {t0 == UINT32_MAX ? 0u : t0, t1 == UINT32_MAX ? 0u : t1, livery == UINT32_MAX ? 1u : livery, t_nrm,
+                    (submat_id == 16.0f && t_dmg == UINT32_MAX) ? (UINT32_MAX - 1u) : t_dmg};
       d.glass = (klass == MaterialClass::kGlass) || d.is_blur_rim;
       d.part_name = lower(part.name);
       std::memcpy(d.rest_model, d.push.model, sizeof d.rest_model);
       if (d.wheel < 0 && d.cockpit_role < 0) {
-        if (d.part_name.rfind("bumperf", 0) == 0) {
+        if (d.part_name.rfind("bumperf", 0) == 0)
           d.anim_part = 3;
-        } else if (d.part_name.rfind("bumperr", 0) == 0) {
+        else if (d.part_name.rfind("bumperr", 0) == 0)
           d.anim_part = 4;
-        } else if (d.part_name == "mirrorl" || d.part_name.rfind("mirrorl", 0) == 0) {
+        else if (d.part_name == "mirrorl" || d.part_name.rfind("mirrorl", 0) == 0)
           d.anim_part = 5;
-        } else if (d.part_name == "mirrorr" || d.part_name.rfind("mirrorr", 0) == 0) {
+        else if (d.part_name == "mirrorr" || d.part_name.rfind("mirrorr", 0) == 0)
           d.anim_part = 6;
-        } else if (d.part_name.rfind("hood", 0) == 0) {
+        else if (d.part_name.rfind("hood", 0) == 0)
           d.anim_part = 11;
-        } else if (d.part_name.rfind("wing", 0) == 0) {
+        else if (d.part_name.rfind("wing", 0) == 0)
           d.anim_part = 12;
-        }
       }
       if (is_far_sub) {
         if (klass != MaterialClass::kInterior && klass != MaterialClass::kGauge && klass != MaterialClass::kCaliper) {
@@ -1368,7 +1363,10 @@ void Showroom::preview_colour(size_t index) {
     d.push.tint[3] = pscale;
     d.push.params[3] = 0.0f;
     flags = c.metallic ? (flags | kFlagMetallic) : (flags & ~kFlagMetallic);
-    flags = (c.has_stripe && d.stripe_able && !is_race_liv) ? (flags | kFlagStripe) : (flags & ~kFlagStripe);
+    const bool alt_stripe_atlas =
+        !c.atlas_lod0.empty() && c.atlas_lod0 != "nodamage_lod0.xds" && c.atlas_lod0 != "nodamage.xds";
+    flags = (c.has_stripe && d.stripe_able && !is_race_liv && !alt_stripe_atlas) ? (flags | kFlagStripe)
+                                                                                 : (flags & ~kFlagStripe);
     flags = is_race_liv ? (flags | kFlagRaceLivery) : (flags & ~kFlagRaceLivery);
     d.push.params[1] = float(flags);
   }

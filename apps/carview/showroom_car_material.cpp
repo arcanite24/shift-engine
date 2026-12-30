@@ -92,7 +92,7 @@ void configure_lamp_cover_draw(std::string_view technique, std::string_view part
   flags |= kFlagCover;
   is_cover = true;
   std::memcpy(push.tint, c, sizeof c);
-  if (is_lights_gls) {
+  if (is_lights_gls || is_detail_glass) {
     const cars::LampGlassParams lg = resolve_lights_gls_params(technique, overrides);
     push.params[3] = std::clamp(lg.glass_max_opacity, 0.80f, 0.94f);
     push.tint[3] = std::clamp(lg.paint_scale, 0.10f, 1.50f);
@@ -248,9 +248,14 @@ void configure_opaque_draw(std::string_view technique, std::string_view part_nam
     if (technique == "matte_colors" && overrides.has_matte_paint_scale) {
       const float ms = std::clamp(overrides.matte_paint_scale, 0.02f, 1.50f);
       push.tint[0] = push.tint[1] = push.tint[2] = ms;
-    } else if (technique == "plastic2" && settings && settings->has_plastic2_paint_scale) {
-      const float ps = std::clamp(settings->plastic2_paint_scale, 0.02f, 1.50f);
-      push.tint[0] = push.tint[1] = push.tint[2] = ps;
+    } else if (technique == "plastic2") {
+      if (overrides.has_plastic2_paint_scale) {
+        const float ps = std::clamp(overrides.plastic2_paint_scale, 0.02f, 1.50f);
+        push.tint[0] = push.tint[1] = push.tint[2] = ps;
+      } else if (settings && settings->has_plastic2_paint_scale) {
+        const float ps = std::clamp(settings->plastic2_paint_scale, 0.02f, 1.50f);
+        push.tint[0] = push.tint[1] = push.tint[2] = ps;
+      }
     }
   } else if (technique == "black_glass") {
     submat_id = 30.0f;
@@ -280,6 +285,22 @@ void configure_opaque_draw(std::string_view technique, std::string_view part_nam
              part_name_l.find("chassis") != std::string_view::npos ||
              part_name_l.find("engine_bay") != std::string_view::npos) {
     submat_id = 18.0f;
+  }
+}
+
+void configure_lamp_draw(std::string_view technique, const cars::CarShaderOverrides& overrides, float& submat_id,
+                         ShowroomPush& push) {
+  if (technique == "head_light") {
+    submat_id = 32.0f;
+  } else if (technique == "textured_reflector") {
+    // Retail shaders_v16 [369] + Shared Normal.xml <textured_reflector>: PaintScale=0.30, CubeScale=0.90.
+    submat_id = 34.0f;
+    push.params[3] =
+        std::clamp(overrides.has_textured_reflector_scale ? overrides.textured_reflector_scale : 0.30f, 0.05f, 1.50f);
+  } else if (starts_with_sv(technique, "drl")) {
+    // Retail shaders_v16 [392] <drlwhite> et al.: LightsSampler.a masks LED emission; LightsSampler.rgb tints env.
+    submat_id = 35.0f;
+    push.params[3] = 0.30f;
   }
 }
 

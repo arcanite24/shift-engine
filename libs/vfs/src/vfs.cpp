@@ -33,23 +33,6 @@ uint32_t rd_u32_be(const uint8_t* p) {
   return (uint32_t(p[0]) << 24) | (uint32_t(p[1]) << 16) | (uint32_t(p[2]) << 8) | uint32_t(p[3]);
 }
 
-bool eq_ci(std::string_view a, std::string_view b) {
-  if (a.size() != b.size()) return false;
-  for (size_t i = 0; i < a.size(); ++i) {
-    if (std::tolower(static_cast<unsigned char>(a[i])) != std::tolower(static_cast<unsigned char>(b[i]))) {
-      return false;
-    }
-  }
-  return true;
-}
-
-std::string lower_ascii(std::string_view s) {
-  std::string out;
-  out.reserve(s.size());
-  for (unsigned char c : s) out.push_back(static_cast<char>(std::tolower(c)));
-  return out;
-}
-
 bool is_stfs_magic_bytes(const uint8_t bytes[4]) {
   return std::memcmp(bytes, "CON ", 4) == 0 || std::memcmp(bytes, "LIVE", 4) == 0 ||
          std::memcmp(bytes, "PIRS", 4) == 0;
@@ -142,104 +125,7 @@ const char* to_string(MountLayer layer) {
   return "unknown";
 }
 
-// ---- DirectoryMount ----
-
-std::shared_ptr<DirectoryMount> DirectoryMount::open(const fs::path& root, std::string* error) {
-  std::error_code ec;
-  if (root.empty() || !fs::is_directory(root, ec)) {
-    if (error) *error = "directory does not exist: " + root.string();
-    return nullptr;
-  }
-  auto m = std::make_shared<DirectoryMount>();
-  m->root_ = root;
-  m->handle_pool_ = std::make_shared<PositionedFilePool>(16u);
-  for (auto it = fs::recursive_directory_iterator(root, fs::directory_options::skip_permission_denied, ec);
-       !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
-    std::error_code fec;
-    if (!it->is_regular_file(fec)) continue;
-    const fs::path rel = fs::relative(it->path(), root, fec);
-    if (fec) continue;
-    std::string key = normalize_vpath(rel.generic_string());
-    if (key.empty()) continue;
-    m->files_[key] = it->path();
-  }
-  m->sorted_keys_.reserve(m->files_.size());
-  for (const auto& [k, _] : m->files_) m->sorted_keys_.push_back(k);
-  std::sort(m->sorted_keys_.begin(), m->sorted_keys_.end());
-  return m;
-}
-
-std::string DirectoryMount::describe() const { return "dir:" + root_.string(); }
-
-bool DirectoryMount::exists(std::string_view normalized_rel) const {
-  return files_.find(std::string(normalized_rel)) != files_.end();
-}
-
-bool DirectoryMount::read_file(std::string_view normalized_rel, std::vector<uint8_t>& out, std::string* error) const {
-  auto it = files_.find(std::string(normalized_rel));
-  if (it == files_.end()) {
-    if (error) *error = "not found in directory mount: " + std::string(normalized_rel);
-    return false;
-  }
-  std::ifstream f(it->second, std::ios::binary | std::ios::ate);
-  if (!f) {
-    if (error) *error = "cannot open file: " + it->second.string();
-    return false;
-  }
-  const std::streamoff sz = f.tellg();
-  if (sz < 0) {
-    if (error) *error = "cannot stat file: " + it->second.string();
-    return false;
-  }
-  out.resize(static_cast<size_t>(sz));
-  if (sz == 0) return true;
-  f.seekg(0, std::ios::beg);
-  if (!f.read(reinterpret_cast<char*>(out.data()), sz)) {
-    if (error) *error = "read failed: " + it->second.string();
-    return false;
-  }
-  return true;
-}
-
-std::vector<std::string> DirectoryMount::list_files(std::string_view normalized_prefix) const {
-  std::vector<std::string> out;
-  for (const auto& k : sorted_keys_) {
-    if (starts_with_prefix(k, normalized_prefix)) out.push_back(k);
-  }
-  return out;
-}
-
-std::optional<fs::path> DirectoryMount::host_path(std::string_view normalized_rel) const {
-  auto it = files_.find(std::string(normalized_rel));
-  if (it == files_.end()) return std::nullopt;
-  return it->second;
-}
-
-std::optional<uint64_t> DirectoryMount::file_size(std::string_view normalized_rel) const {
-  auto it = files_.find(std::string(normalized_rel));
-  if (it == files_.end()) return std::nullopt;
-  std::error_code ec;
-  const uint64_t sz = fs::file_size(it->second, ec);
-  if (ec) return std::nullopt;
-  return sz;
-}
-
-bool DirectoryMount::read_file_range(std::string_view normalized_rel, uint64_t offset, size_t length,
-                                     std::vector<uint8_t>& out, std::string* error) const {
-  auto it = files_.find(std::string(normalized_rel));
-  if (it == files_.end()) {
-    if (error) *error = "not found in directory mount: " + std::string(normalized_rel);
-    return false;
-  }
-  auto reader = handle_pool_ ? handle_pool_->get_or_open(it->second, error) : nullptr;
-  if (!reader) return false;
-  if (offset > reader->file_size() || length > reader->file_size() - offset) {
-    if (error) *error = "range out of bounds";
-    return false;
-  }
-  out.resize(length);
-  return length == 0u || reader->read_at(offset, out.data(), length);
-}
+// DirectoryMount is implemented lazily in directory_mount.cpp.
 
 // ---- ZipArchiveMount ----
 

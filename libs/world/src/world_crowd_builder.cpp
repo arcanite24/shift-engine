@@ -112,18 +112,25 @@ std::vector<ResolvedCrowdClass> resolve_classes(const SpectatorCatalog& cat) {
     dst.ox = cc.offset_x;
     dst.oy = cc.offset_y;
     dst.oz = cc.offset_z;
+    const size_t want_bones = dst.is_sit ? SpectatorCatalog::kSitBoneCount : SpectatorCatalog::kStandBoneCount;
+    auto is_playable = [want_bones](const SpectatorAnimClip& cl) {
+      return cl.tracks && cl.tracks->valid() && cl.tracks->num_frames > 1u && cl.tracks->num_bones == want_bones;
+    };
     auto add_clips = [&](const std::vector<std::string>& names, std::vector<const SpectatorAnimClip*>& vec) {
       for (const auto& an : names) {
         const auto it = cat.anim_clips.find(shift::core::lower_ascii(an));
-        if (it != cat.anim_clips.end()) vec.push_back(&it->second);
+        if (it != cat.anim_clips.end() && is_playable(it->second)) vec.push_back(&it->second);
       }
     };
     add_clips(cc.cheer_anims, dst.cheer);
     add_clips(cc.idle_anims, dst.idle);
     if (dst.cheer.empty() && dst.idle.empty()) {
-      const char* fb = dst.is_sit ? "sit_idle_01" : "stand_idle_01";
-      const auto it = cat.anim_clips.find(fb);
-      if (it != cat.anim_clips.end()) dst.idle.push_back(&it->second);
+      for (const auto& [name, clip] : cat.anim_clips) {
+        if (is_playable(clip)) {
+          dst.idle.push_back(&clip);
+          break;
+        }
+      }
     }
   }
   return out;

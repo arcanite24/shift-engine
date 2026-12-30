@@ -195,8 +195,12 @@ void main() {
     bool fast_car_sh = kIsInstPass || kMobileFast;
     float raw_lit = (shadow_scale > 0.001 && ndl > 0.0) ? drive_shadow(v_position, n_geom, fast_car_sh) : 1.0;
     lit = mix(1.0, mix(1.0, raw_lit, smoothstep(0.01, 0.10, ndl)), shadow_scale);
-    if (kCarNextGen && (uint(frame.nextgen_flags.x + 0.5) & 32u) != 0u && frame.nextgen_weather2.z > 0.001)
-      lit *= xb1_eval_cloud_shadow(v_position.xz, eye_dist, frame.env_basis_x.w, vec2(frame.env_basis_y.w, frame.env_basis_z.w), frame.nextgen_weather2.z, (uint(frame.nextgen_flags.x + 0.5) & 64u) != 0u);
+    if (kCarNextGen && (uint(frame.nextgen_flags.x + 0.5) & 32u) != 0u && frame.nextgen_weather2.z > 0.001) {
+      highp vec2 wxz = xb1_world_xz(v_position, frame.env_basis_x.xyz, frame.env_basis_z.xyz, frame.nextgen_world_xz.xy);
+      lit *= xb1_eval_cloud_shadow(wxz, eye_dist, frame.env_basis_x.w, vec2(frame.env_basis_y.w, frame.env_basis_z.w),
+                                   frame.nextgen_weather2.z, frame.nextgen_world_xz.z, frame.nextgen_world_xz.w,
+                                   (uint(frame.nextgen_flags.x + 0.5) & 64u) != 0u);
+    }
     float sh_u = clamp(0.5 + 0.5 * dot(s.n, up), 0.0, 1.0);
     float sh_t = (kMobileFast ? (sh_u * sh_u) : pow(sh_u, 1.85)) * 0.56;
     float car_ibl_amb = (frame.sun_color.w >= 0.0 ? clamp(frame.car_light_top.w, 0.55, car_is_fm4 ? 2.50 : 1.45) : 1.0) *
@@ -351,6 +355,8 @@ void main() {
                                        dyn_spec_std, draw_tint, draw.params.w);
   } else if (kCarFm3Fm4 && kAllowOpaqueMats && frame.fog_params.w < -0.5 && klass == kLamp && submat == 32u) {
     colour = eval_car_v11_headlight_shading(s, key, geom_spec_var, lit, occlusion, diffuse_light, direct_col, dyn_spec_coat);
+  } else if (kAllowOpaqueMats && !(frame.fog_params.w < -0.5) && klass == kLamp && (submat == 34u || submat == 35u)) {
+    colour = eval_car_v16_refl_drl_shading(s, draw.params.w, geom_spec_var_raw, occ_refl, diffuse_light);
   } else {
     mediump float omv_std = 1.0 - s.nv;
     mediump float omv_std2 = omv_std * omv_std;

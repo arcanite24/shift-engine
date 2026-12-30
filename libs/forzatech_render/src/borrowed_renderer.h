@@ -34,6 +34,7 @@ class BorrowedVulkanBridge {
 
   static bool init_borrowed(Renderer& r, const ShiftBorrowedVulkanDesc& desc, LumReadbackState& lum,
                             std::string& error);
+  static bool ensure_3d_passes_initialized(Renderer& r, std::string& error);
   static void shutdown_lum_readback(Renderer& r, LumReadbackState& lum);
   static bool blit_rgba_to_target(Renderer& r, FmvBlitState& state, const uint8_t* rgba, uint32_t src_w, uint32_t src_h,
                                   const ShiftRenderTargetDesc& target, std::string& error);
@@ -48,14 +49,19 @@ class BorrowedVulkanBridge {
   static void sync_stepped_motion_history(Renderer& r, bool stepped, float saved_prev_vp[16],
                                           Renderer::MotionSceneState& saved_prev_scene, bool& saved_valid,
                                           float saved_post_prev_vp[16], bool& saved_post_valid);
+  static bool record_clear_only_frame(const LumReadbackState& lum, const ShiftRenderTargetDesc& target,
+                                      ShiftRenderFrameOutput& out);
   static bool record_borrowed_frame(Renderer& r, LumReadbackState& lum, const ShiftRenderTargetDesc& target,
                                     const FrameConstants& fc, bool want_motion_vectors, bool hud_only_diff,
                                     ShiftRenderFrameOutput& out, std::string& error);
   static bool record_hud_overlay(Renderer& r, const ShiftRenderTargetDesc& target, std::string& error);
-  static bool init_ui4_ff_executor(Renderer& r, ShiftFixedFuncUiExecutor& exec, std::string& error);
-  static bool record_ui4_ff_stream(Renderer& r, ShiftFixedFuncUiExecutor& exec, const ShiftRenderTargetDesc& target,
-                                   const ShiftUi4FixedFuncCommandStream& stream, uint64_t frame_index,
-                                   bool default_gamma2, bool default_fm3_snap, std::string& error);
+  static bool init_ui4_ff_executor(Renderer& r, ShiftFixedFuncUiExecutor& exec, VkPipelineCache& ui4_cache,
+                                   std::string& error);
+  static void destroy_ui4_pipeline_cache(Renderer& r, VkPipelineCache& ui4_cache);
+  static bool record_ui4_ff_stream(Renderer& r, ShiftFixedFuncUiExecutor& exec, VkPipelineCache& ui4_cache,
+                                   const ShiftRenderTargetDesc& target, const ShiftUi4FixedFuncCommandStream& stream,
+                                   uint64_t frame_index, bool default_gamma2, bool default_fm3_snap,
+                                   std::string& error);
   static bool readback_resolved_depth(Renderer& r, uint32_t& out_w, uint32_t& out_h, std::vector<float>& out_raw_depth,
                                       std::string& error);
   static bool render_car_thumbnail_hdr(Renderer& r, class Showroom& sr, uint32_t width, uint32_t height,

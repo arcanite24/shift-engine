@@ -65,6 +65,11 @@ class ForzaTechHud {
 
   void build_and_push(const ShiftFrameDesc& frame, uint32_t target_w, uint32_t target_h, carview::Renderer& renderer);
 
+  // Draws only 3D-projected driver nametags (retail CPresentationView::RenderDriverLabels)
+  // when Anark UI4 owns the 2D HUD stream so rival tags (e.g. FLYNT) still render above cars.
+  void build_and_push_nametags_only(const ShiftFrameDesc& frame, uint32_t target_w, uint32_t target_h,
+                                    carview::Renderer& renderer);
+
   using CustomMapBlip = shift::forzatech_render::CustomMapBlip;
 
   bool has_roads() const { return roads_loaded_ || !cached_race_route_.empty(); }
@@ -138,6 +143,7 @@ class ForzaTechHud {
   uint64_t route_gen_ = 0u;
   HudBuildCacheKey hud_cache_{};
   bool last_ui_empty_ = false;
+  std::string last_logged_nametag_;
   float prev_rpm_ = 0.0f;
   float rpm_rate_ = 0.0f;
   float abs_flash_ = 0.0f;

@@ -753,7 +753,7 @@ class Showroom {
   // Dynamic lit 3D smashable debris mesh (game frame, rendered via world_opaque_).
   void set_debris_mesh(const std::vector<world::DebrisVertex>& tris);
   // Rigid animated .pgeo props rendered from static pre-baked GPU VB/IB instances.
-  void set_pgeo_instances(const std::vector<world::AnimatedPgeoInstance>& instances);
+  void set_pgeo_instances(const std::vector<world::AnimatedPgeoInstance>& instances, bool burst_uploads = false);
   // Runs 3D Spectators.zip skeletal FK + skinning + shadow-disc staging off the Vulkan
   // command-recording critical path (safe to run concurrently with UI4 HUD construction).
   void prepare_spectators();

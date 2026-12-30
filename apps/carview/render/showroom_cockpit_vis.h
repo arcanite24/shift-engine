@@ -37,15 +37,17 @@ struct CockpitExteriorSplit {
   std::set<std::string> split_lower_names;        // lower-case names handled by the split (skip in stand-ins)
 };
 
-// Returns true for cabin-interior parts that have distinct high-detail first-person meshes
-// in `_cockpit.carbin` vs dark low-detail exterior shells in `.carbin` (e.g. FM3 `interior`,
-// `seatL`/`seatR`, `steering_wheel`), while keeping shared LOD0 exterior bodywork/glass/mirrors
-// (`hooda`, `glassF`, `glassLF`/`glassRF`, `mirrorL`/`mirrorR`) at full LOD0 in all views.
+// Returns true for parts authored in `_cockpit.carbin` that have distinct exterior counterparts
+// in `.carbin`: cabin-interior meshes (`interior`, `seatL`/`seatR`, `steering_wheel`) and
+// headlamp housings (`headlightL`/`headlightR`, where retail exterior driving renders `.carbin`
+// LOD1 + `lights.xds`, e.g. VIP_Viper_13's black DRL strip + ribbed bezel vs white `lights_LOD0.xds`),
+// while keeping shared LOD0 bodywork/glass/mirrors (`hooda`, `glassF`, `mirrorL`/`mirrorR`) at LOD0.
 inline bool is_cabin_interior_split_part(std::string_view lower_name) {
   return lower_name == "interior" || lower_name.rfind("interior", 0) == 0 || lower_name == "dash" ||
          lower_name.rfind("dash", 0) == 0 || lower_name == "console" || lower_name.rfind("console", 0) == 0 ||
          lower_name == "cockpit" || lower_name.rfind("cockpit", 0) == 0 || lower_name == "steering_wheel" ||
-         lower_name == "seatl" || lower_name == "seatr" || lower_name.rfind("seat", 0) == 0;
+         lower_name == "seatl" || lower_name == "seatr" || lower_name.rfind("seat", 0) == 0 ||
+         lower_name == "headlightl" || lower_name == "headlightr";
 }
 
 // Partitions real cockpit parts that are absent from `body_real` into:
@@ -91,10 +93,12 @@ CockpitExteriorSplit partition_cockpit_exterior_parts(
     out.shared_cockpit_parts.push_back(p.name);
   }
   if (exterior_parts && !out.split_lower_names.empty()) {
+    std::set<std::string> added_ext;
     for (const auto& ep : *exterior_parts) {
       if (is_placeholder(ep)) continue;
       const std::string n = shift::core::lower_ascii(ep.name);
-      if (out.split_lower_names.count(n) != 0u) out.exterior_only_parts.push_back(ep.name);
+      if (out.split_lower_names.count(n) != 0u && added_ext.insert(n).second)
+        out.exterior_only_parts.push_back(ep.name);
     }
   }
   return out;

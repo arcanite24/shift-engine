@@ -613,7 +613,9 @@ void test_race_minimap_purple_rival_and_linear_upload_contract() {
             bridge_src.find("/*is_srgb=*/true") != std::string::npos &&
             bridge_src.find("place_ui4_map_into_canvas") == std::string::npos,
         "custom bridge tags map linear (is_srgb=false), movie sRGB (is_srgb=true), and drops dead canvas copy");
-  check(io_src.find("const bool eff_srgb = has_dyn ? dyn_srgb : (ref.kind == 5u);") != std::string::npos,
+  check(io_src.find("const bool eff_srgb = has_dyn ? dyn_srgb : (ref.kind == 5u);") != std::string::npos ||
+            io_src.find("const bool eff_srgb = has_dyn ? dyn_srgb : (ref.kind == 5u || ref.kind == 6u);") !=
+                std::string::npos,
         "ui4_ff_executor_io honors dynamic_textures_.is_srgb (no double-linearization on bridge map)");
   check(hud_src.find("build_ahead_race_route(cached_race_route_, focus_x, focus_z, ahead_route)") != std::string::npos,
         "render_custom_map_rgba splits ahead race <Group name=\"route\"> segment");

@@ -31,6 +31,7 @@ typedef enum ShiftBorrowedVkFeatureBits {
   SHIFT_VK_FEAT_DRAW_INDIRECT_COUNT = 1u << 4,  // Vk1.2 drawIndirectCount
   SHIFT_VK_FEAT_VRS = 1u << 5,                  // VK_KHR_fragment_shading_rate
   SHIFT_VK_FEAT_RAY_QUERY = 1u << 6,            // BDA + AS + RayQuery + descriptorIndexing
+  SHIFT_VK_FEAT_DEFER_3D_INIT = 1u << 7,        // Phase-1 fast UI4+FMV create; defer 3D passes to mount/prewarm
 } ShiftBorrowedVkFeatureBits;
 
 typedef enum ShiftLiveryFormat {

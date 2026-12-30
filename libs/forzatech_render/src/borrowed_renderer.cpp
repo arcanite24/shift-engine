@@ -294,16 +294,23 @@ bool BorrowedVulkanBridge::init_borrowed(Renderer& r, const ShiftBorrowedVulkanD
   pool.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
   pool.queueFamilyIndex = r.queue_family_;
   VK_TRY(vkCreateCommandPool(r.device_, &pool, nullptr, &r.pool_), "vkCreateCommandPool(borrowed)");
-  if (!r.create_pipeline(r.scene_format(), error)) return false;
-  if (!r.create_post(error)) return false;
-  if (!r.create_modern_passes(error)) return false;
-  if (!r.ensure_shadow_map(error)) return false;
+  if ((feat & SHIFT_VK_FEAT_DEFER_3D_INIT) == 0u) {
+    if (!ensure_3d_passes_initialized(r, error)) return false;
+  }
   VkQueryPool slot_pools[Renderer::kFramesInFlight]{};
   borrowed_timing::init_query_pools(r.physical_, r.device_, r.queue_family_, props, r.device_info_.has_timestamps,
                                     r.timestamp_ns_, slot_pools, Renderer::kFramesInFlight, Renderer::kTimestamps);
   for (uint32_t i = 0u; i < Renderer::kFramesInFlight; ++i) r.slots_[i].timestamps = slot_pools[i];
   r.gpu_timing_ = r.gpu_frame_timing_ = r.device_info_.has_timestamps;
   init_lum_readback(r, lum);
+  return true;
+}
+
+bool BorrowedVulkanBridge::ensure_3d_passes_initialized(Renderer& r, std::string& error) {
+  if (!r.pipeline_ && !r.create_pipeline(r.scene_format(), error)) return false;
+  if (!r.post_final_ && !r.create_post(error)) return false;
+  if (!r.modern_ready_ && !r.create_modern_passes(error)) return false;
+  if (!r.shadow_map_.view && !r.ensure_shadow_map(error)) return false;
   return true;
 }
 
@@ -326,13 +333,14 @@ bool BorrowedVulkanBridge::ensure_target_format_and_size(Renderer& r, uint32_t w
   }
   if (format != VK_FORMAT_UNDEFINED && format != r.color_format_) {
     if (r.ui_ready_) std::fprintf(stderr, "ft: fmt change %d->%d\n", int(r.color_format_), int(format));
-    r.wait_idle(), r.color_format_ = format;
+    if (r.hdr_.view || r.ui_ready_) r.wait_idle();
+    r.color_format_ = format;
     if (!r.rebuild_post_final_pipeline(error) || (r.ui_ready_ && !r.create_ui(error))) return false;
   }
   if (r.target_width_ != width || r.target_height_ != height || r.targets_dirty_ || !r.hdr_.view) {
     const auto t0 = std::chrono::steady_clock::now();
     if (r.ui_ready_) std::fprintf(stderr, "ft: tgt %ux%u->%ux%u\n", r.target_width_, r.target_height_, width, height);
-    r.wait_idle();
+    if (r.hdr_.view || r.ui_ready_) r.wait_idle();
     if (!r.create_targets(width, height, error)) return false;
     r.targets_dirty_ = false;
     borrowed_timing::maybe_log_slow_borrowed_frame(borrowed_timing::elapsed_ms_since(t0), 0.0, width, height, format);
@@ -430,26 +438,16 @@ bool BorrowedVulkanBridge::record_borrowed_frame(Renderer& r, LumReadbackState& 
                                                  const ShiftRenderTargetDesc& target, const FrameConstants& fc,
                                                  bool want_motion_vectors, bool hud_only_diff,
                                                  ShiftRenderFrameOutput& out, std::string& error) {
-  r.render_thread_ = std::this_thread::get_id();
-  const VkFormat fmt = target.color_format ? static_cast<VkFormat>(target.color_format) : r.color_format_;
-  sync_motion_targets(r, want_motion_vectors, hud_only_diff);
-  if (!ensure_target_format_and_size(r, target.width, target.height, fmt, error)) return false;
-
-  r.slot_ = static_cast<uint32_t>(r.frames_submitted_ % r.frames_in_flight_);
-  const uint32_t cur_slot = r.slot_;
-  auto& fs = r.slots_[cur_slot];
-  const bool slot_ready_for_timing = borrowed_timing::try_collect_slot(
-      r.device_, fs.timestamps, fs.mark_end, fs.labels, r.timestamp_ns_, fs.timed, r.gpu_frame_ms_, r.slot_stages_);
-  lum.last_luminance = read_lum_slot(lum, cur_slot);
-
   auto cmd = reinterpret_cast<VkCommandBuffer>(target.cmd);
   auto img = reinterpret_cast<VkImage>(target.color_image);
   auto view = reinterpret_cast<VkImageView>(target.color_view);
   const auto final_layout = static_cast<VkImageLayout>(target.color_final_layout);
   if (hud_only_diff) {
+    // Fast Phase-1 / UI4-only path: never touch 3D targets, pipelines, or slot timing so
+    // background Phase-2 init_3d_passes/mount_content/prewarm runs completely contention-free.
     VkPipeline ui_pipe = VK_NULL_HANDLE;
     float xform[4]{};
-    const bool has_ui = r.prepare_ui_draw(cmd, ui_pipe, target.width, target.height, xform);
+    const bool has_ui = r.ui_ready_ && r.prepare_ui_draw(cmd, ui_pipe, target.width, target.height, xform);
     image_barrier(cmd, img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
                   VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE,
                   VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
@@ -475,13 +473,22 @@ bool BorrowedVulkanBridge::record_borrowed_frame(Renderer& r, LumReadbackState& 
                   VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
                   VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
                   VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
-    ++r.frames_submitted_;
-    r.frames_done_ =
-        (r.frames_submitted_ > r.frames_in_flight_ + 1u) ? (r.frames_submitted_ - r.frames_in_flight_ - 1u) : 0u;
     out.adapted_luminance = lum.last_luminance;
     out.output_is_pre_gamma_sqrt = 1u;
     return true;
   }
+  r.render_thread_ = std::this_thread::get_id();
+  if (!ensure_3d_passes_initialized(r, error)) return false;
+  const VkFormat fmt = target.color_format ? static_cast<VkFormat>(target.color_format) : r.color_format_;
+  sync_motion_targets(r, want_motion_vectors, false);
+  if (!ensure_target_format_and_size(r, target.width, target.height, fmt, error)) return false;
+
+  r.slot_ = static_cast<uint32_t>(r.frames_submitted_ % r.frames_in_flight_);
+  const uint32_t cur_slot = r.slot_;
+  auto& fs = r.slots_[cur_slot];
+  const bool slot_ready_for_timing = borrowed_timing::try_collect_slot(
+      r.device_, fs.timestamps, fs.mark_end, fs.labels, r.timestamp_ns_, fs.timed, r.gpu_frame_ms_, r.slot_stages_);
+  lum.last_luminance = read_lum_slot(lum, cur_slot);
   r.mark_labels_.clear();
   r.ts_pool_ = (slot_ready_for_timing && fs.timestamps != VK_NULL_HANDLE) ? fs.timestamps : VK_NULL_HANDLE;
   r.timing_ = r.gpu_timing_ && r.ts_pool_ != VK_NULL_HANDLE;
@@ -535,55 +542,6 @@ bool BorrowedVulkanBridge::record_borrowed_frame(Renderer& r, LumReadbackState& 
   out.output_is_pre_gamma_sqrt = 1u;
   out.gpu_frame_ms = (r.gpu_frame_ms_ >= 0.0) ? static_cast<float>(r.gpu_frame_ms_) : 0.0f;
   borrowed_timing::copy_passes_to_abi(r.slot_stages_, out.gpu_passes, out.gpu_pass_count);
-  return true;
-}
-
-bool BorrowedVulkanBridge::init_ui4_ff_executor(Renderer& r, ShiftFixedFuncUiExecutor& exec, std::string& error) {
-  if (exec.is_initialized()) return true;
-  if (!r.device_ || !r.physical_ || !r.allocator_ || !r.queue_) {
-    error = "BorrowedVulkanBridge::init_ui4_ff_executor renderer not initialized";
-    return false;
-  }
-  if (!exec.init(r.device_, r.physical_, r.allocator_, r.queue_, r.queue_family_, r.color_format_, error,
-                 &r.queue_mutex_)) {
-    return false;
-  }
-  const auto hooks = get_borrowed_queue_hooks(&r);
-  exec.set_queue_lock_hooks({hooks.user, hooks.lock, hooks.unlock});
-  exec.set_pipeline_cache(r.pipeline_cache_);
-  return true;
-}
-
-bool BorrowedVulkanBridge::record_ui4_ff_stream(Renderer& r, ShiftFixedFuncUiExecutor& exec,
-                                                const ShiftRenderTargetDesc& target,
-                                                const ShiftUi4FixedFuncCommandStream& stream, uint64_t frame_index,
-                                                bool default_gamma2, bool default_fm3_snap, std::string& error) {
-  if (!init_ui4_ff_executor(r, exec, error)) return false;
-  auto cmd = reinterpret_cast<VkCommandBuffer>(target.cmd);
-  auto img = reinterpret_cast<VkImage>(target.color_image);
-  auto view = reinterpret_cast<VkImageView>(target.color_view);
-  const VkFormat fmt = target.color_format ? static_cast<VkFormat>(target.color_format) : r.color_format_;
-  const auto final_layout = static_cast<VkImageLayout>(target.color_final_layout);
-
-  VkImageLayout layout = final_layout;
-  VkPipelineStageFlags2 stage = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-  VkAccessFlags2 access = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
-  if (!exec.execute_stream(cmd, img, view, fmt, layout, stage, access, target.width, target.height, frame_index, stream,
-                           default_gamma2, default_fm3_snap, &error)) {
-    return false;
-  }
-  if (layout != final_layout) {
-    image_barrier(cmd, img, VK_IMAGE_ASPECT_COLOR_BIT, layout, final_layout, stage, access,
-                  VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT);
-  }
-  if (const char* dump_dir = std::getenv("SHIFT_UI4_ORACLE_DUMP_DIR"); dump_dir && dump_dir[0] != '\0') {
-    const uint64_t oracle_frame = (stream.frame_index != 0u) ? stream.frame_index : frame_index;
-    std::string oracle_err;
-    if (!exec.dump_stream_oracle_frame(std::filesystem::path(dump_dir), oracle_frame, stream, default_gamma2,
-                                       default_fm3_snap, &oracle_err)) {
-      std::fprintf(stderr, "[ui4-oracle] dump_stream_oracle_frame failed: %s\n", oracle_err.c_str());
-    }
-  }
   return true;
 }
 

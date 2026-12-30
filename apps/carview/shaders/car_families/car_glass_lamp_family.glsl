@@ -241,10 +241,11 @@ void eval_car_lamp_material(inout CarSurface s, uint flags, uint submat, vec4 dr
   s.base = (flags & kFlagSlot1) != 0u ? t1.rgb : t0.rgb;
   bool lamp_emissive = (flags & kFlagLampEmissive) != 0u;
   bool is_v11_headlight = (frame.fog_params.w < -0.5) && (submat == 32u);
+  bool is_v16_refl_or_drl = !(frame.fog_params.w < -0.5) && (submat == 34u || submat == 35u);
   s.reflectivity = lamp_emissive ? 0.30 : (is_v11_headlight ? 0.15 : 0.14);
   s.gloss = lamp_emissive ? 0.85 : (is_v11_headlight ? 0.90 : 0.62);
   s.metal = lamp_emissive ? 0.50 : (is_v11_headlight ? 0.0 : 0.35);
-  if (!lamp_emissive && !is_v11_headlight) s.base *= 0.78;
+  if (!lamp_emissive && !is_v11_headlight && !is_v16_refl_or_drl) s.base *= 0.78;
   float lamp_alive = 1.0;
   if (!kIsInstPass && (flags & kFlagInstanced) == 0u) {
     if (has_voxel_dmg_frag) {
@@ -278,6 +279,12 @@ void eval_car_lamp_material(inout CarSurface s, uint flags, uint submat, vec4 dr
     }
   }
   if ((flags & kFlagLampEmissive) != 0u) {
+    if (is_v16_refl_or_drl && submat == 35u) {
+      // Retail shaders_v16 [392] PS: emissive = DRLWhiteColor * dynamicLights2.z * LightsSampler.a (LED dot mask).
+      float em_mask = ((flags & kFlagSlot1) != 0u) ? t1.a : 1.0;
+      s.emissive = draw_tint.rgb * em_mask * (kLinearOut ? 1.0 : 0.95) * lamp_alive;
+      return;
+    }
     float peak = max(s.base.r, max(s.base.g, s.base.b));
     float lens_detail = mix(0.12, 1.0, smoothstep(0.02, 0.55, peak));
     float ang = 0.65 + 0.35 * pow(s.nv, 0.85);
@@ -289,4 +296,13 @@ void eval_car_lamp_material(inout CarSurface s, uint flags, uint submat, vec4 dr
     if (is_red_lamp) lamp_tint.gb *= 0.10;
     s.emissive = lamp_tint * lens_detail * ang * (kLinearOut ? lamp_hdr_gain : 0.95) * lamp_alive;
   }
+}
+
+vec3 eval_car_v16_refl_drl_shading(CarSurface s, float paint_scale, highp float geom_spec_var_raw, float occ_refl,
+                                   vec3 diffuse_light) {
+  // Retail shaders_v16 [369] textured_reflector & [392] drlwhite:
+  // LightsSampler.rgb multiplies both PaintScale diffuse and CubeScale(0.90) envCube (zero white Fresnel on dark bezels).
+  float tr_ps = (paint_scale > 0.01) ? paint_scale : 0.30;
+  vec3 tr_env = env(s.r, clamp(float(geom_spec_var_raw) * 8.0, 0.0, 4.0)) * frame.reflect_tint.rgb * occ_refl;
+  return s.base * (tr_ps * diffuse_light + 0.90 * tr_env) + s.emissive;
 }
