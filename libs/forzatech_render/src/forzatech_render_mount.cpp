@@ -177,10 +177,9 @@ bool ShiftRenderContext::open_world_internal(const std::string& world_name, doub
     sr->set_dynamic_cubemap_enabled(dyn_cube);
   }
   has_fm4_tod_lighting_override = false;
-  if (const auto* rs =
-          tod_system.sky_assets.loaded() ? &tod_system.sky_assets : (sky_assets.loaded() ? &sky_assets : nullptr)) {
-    (void)scene->upload_sky_assets(rs, error);
-  }
+  const auto* rs =
+      tod_system.sky_assets.loaded() ? &tod_system.sky_assets : (sky_assets.loaded() ? &sky_assets : nullptr);
+  (void)scene->upload_sky_assets(rs, error);
   (void)scene->upload_sky_dome(sky_sample, error);
   if (!static_preload_only || is_circuit) {
     if (has_prepared_circuit) {

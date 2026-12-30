@@ -434,20 +434,22 @@ bool apply_xb1_post_grading_and_exposure(const Renderer* owner, VkCommandBuffer 
                                          bool& lut_needs_init, bool no_gamma_sqrt, bool enable_full_grading,
                                          bool auto_exposure, float push_abc[4], float push_def[4], float push_keys[4],
                                          float push_ev[4], uint32_t& out_lut_size) {
-  if (!enable_full_grading || no_gamma_sqrt) return false;
-  const bool cockpit = is_cockpit_camera_active(owner);
-  const Xb1ExposureProfile prof = xb1_exposure_profile(cockpit, /*is_night=*/false);
-  push_abc[0] = prof.hable[0];
-  push_abc[1] = prof.hable[1];
-  push_abc[2] = prof.hable[2];
-  push_abc[3] = prof.white;
-  push_def[0] = prof.hable[3];
-  push_def[1] = prof.hable[4];
-  push_def[2] = prof.hable[5];
-  if (auto_exposure) push_def[3] = prof.exposure;
-  for (int i = 0; i < 4; ++i) {
-    push_keys[i] = prof.exp_keys[i];
-    push_ev[i] = prof.exp_ev[i];
+  if (!enable_full_grading) return false;
+  if (!no_gamma_sqrt) {
+    const bool cockpit = is_cockpit_camera_active(owner);
+    const Xb1ExposureProfile prof = xb1_exposure_profile(cockpit, /*is_night=*/false);
+    push_abc[0] = prof.hable[0];
+    push_abc[1] = prof.hable[1];
+    push_abc[2] = prof.hable[2];
+    push_abc[3] = prof.white;
+    push_def[0] = prof.hable[3];
+    push_def[1] = prof.hable[4];
+    push_def[2] = prof.hable[5];
+    if (auto_exposure) push_def[3] = prof.exposure;
+    for (int i = 0; i < 4; ++i) {
+      push_keys[i] = prof.exp_keys[i];
+      push_ev[i] = prof.exp_ev[i];
+    }
   }
   const Xb1Lut8Params lp{dev, alloc, cache, smp, lut_img, lut_ext, lut_needs_init, 0.0f, query_xb1_weather_blend(owner),
                          0.0f};

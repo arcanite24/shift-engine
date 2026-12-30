@@ -521,8 +521,8 @@ void test_fm3_r3e_foliage_and_tonemap_contracts() {
   check(pvert.find("mix(p.exp_keys.z, p.exp_keys.w, t_lum) / 255.0") != std::string::npos,
         "FM3-R3e: post_composite.vert interpolates DarkCurveWhitePoint..LightCurveWhitePoint by lum_adapt");
   const std::string rpost = read_repo_file("apps/carview/renderer_post.cpp");
-  check(rpost.find("s.output_no_gamma_sqrt ? 0.0f : std::clamp((s.exp_keys[2] - 13.0f)") != std::string::npos,
-        "FM3-R3e: renderer_post.cpp guards FH1 cockpit_w band against FM3 exp_keys[2]");
+  check(rpost.find("(!s.output_no_gamma_sqrt && detail::is_cockpit_camera_active(this))") != std::string::npos,
+        "FM3-R3e: renderer_post.cpp guards FH1 cockpit_w band against FM3 output_no_gamma_sqrt");
 }
 
 void test_car_streamer_eviction_forget_regression() {

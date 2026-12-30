@@ -436,15 +436,20 @@ void test_dual_headlights_and_rotor_bias() {
 
 void test_car_headlight_paint_decode_contract() {
   const auto check_src = [](const std::string& src) {
-    return src.find("hl_sum * hl_night * 0.20;") != std::string::npos &&
-           src.find("ndl_hl * ndl_hl * ndl_hl * ndl_hl") != std::string::npos &&
-           src.find("hl_sum * hl_night * 0.85;") == std::string::npos;
+    const bool has_c111 =
+        src.find("hl_sum * hl_night * 0.20;") != std::string::npos ||
+        src.find("eval_car_headlight_beams(s, n_geom, hl_count) * hl_night * 0.20;") != std::string::npos;
+    return has_c111 && src.find("ndl_hl * ndl_hl * ndl_hl * ndl_hl") != std::string::npos &&
+           src.find("hl_sum * hl_night * 0.85;") == std::string::npos &&
+           src.find("* hl_night * 0.85;") == std::string::npos;
   };
-  const std::filesystem::path p =
-      std::filesystem::path(__FILE__).parent_path().parent_path() / "apps/carview/shaders/showroom_frag.glsl";
-  std::ifstream in(p, std::ios::binary);
+  const std::filesystem::path sh_dir =
+      std::filesystem::path(__FILE__).parent_path().parent_path() / "apps/carview/shaders";
   std::ostringstream ss;
-  ss << in.rdbuf();
+  for (const char* rel : {"showroom_frag.glsl", "car_families/car_glass_lamp_family.glsl"}) {
+    std::ifstream in(sh_dir / rel, std::ios::binary);
+    ss << in.rdbuf() << '\n';
+  }
   check(check_src(ss.str()), "showroom_frag.glsl uses retail c111.y=0.20 and pow(NdotL, 4.0) for car headlights");
   check(!check_src("diffuse_light += hl_sum * hl_night * 0.85;"),
         "NC: inflated 0.85 headlight car diffuse must fail contract");

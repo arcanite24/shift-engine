@@ -155,7 +155,8 @@ vec4 eval_world_terrain_road_family(uint blend, uint flags, uint mat_idx, uvec4 
   float layer_a_luma = 0.0, layer_b_luma = 0.0, layer_c_luma = 0.0;
   uint wmf_hi = wmeta.z;
   bool is_fm4 = kWorldFm3Fm4 && ((wmf_hi & kWmfHiFm4Circuit) != 0u);
-  bool is_fm3 = kWorldFm3Fm4 && ((frame.fog_params.w < -0.5) || is_fm4);
+  bool fm3_srgb_rt = kWorldFm3Fm4 && (frame.fog_params.w < -0.5);
+  bool is_fm3 = kWorldFm3Fm4 && (fm3_srgb_rt || is_fm4);
   bool fm3_direct = is_fm3;
   float road_spec_mod = 1.0;
   float road_noise_luma = -1.0;
@@ -961,7 +962,9 @@ vec4 eval_world_terrain_road_family(uint blend, uint flags, uint mat_idx, uvec4 
   if (kWorldNextGen) {
     wet_res = xb1_eval_world_wetness(world_xz, n, n_geom, up, is_road_pix, spec_mask);
     if (wet_res.m_damp > 0.001 && !is_driver_pix && (flags & kFlagBillboard) == 0u) {
-      albedo_shaded *= (1.0 - 0.80 * wet_res.m_damp);
+      float damp_atten = 1.0 - 0.80 * wet_res.m_damp;
+      albedo_shaded = fm3_srgb_rt ? fm3_lin_to_srgb(fm3_srgb_to_lin(albedo_shaded) * damp_atten)
+                                  : (albedo_shaded * damp_atten);
       n = wet_res.wet_normal;
     }
   }
@@ -969,15 +972,22 @@ vec4 eval_world_terrain_road_family(uint blend, uint flags, uint mat_idx, uvec4 
       kWorldNextGen && is_road_pix && (wet_res.m_wet > 0.001 || wet_res.m_puddle > 0.001) && !is_driver_pix &&
       (flags & kFlagBillboard) == 0u;
   mediump vec3 colour = albedo_shaded * light * draw.up.w;
-  if (kWorldNextGen && frame.nextgen_flags.z >= 0.5 && !is_fm3 &&
+  if (kWorldNextGen && frame.nextgen_flags.z >= 0.5 &&
       (is_3d_tree || (is_foliage_mat && !is_bb_shadow && !is_flag_cloth))) {
     // Shadow-coupled backlit SSS: sample real CSM visibility even for 3D trees & back-facing leaves (0 tunnel glow).
     float fol_sss_vis = shade;
     if (shadow_scale > 0.001 && (is_3d_tree || ndl <= 0.0)) {
       fol_sss_vis = mix(1.0, sun_shadow(v_position, up, false, true), shadow_scale);
     }
-    colour += xb1_foliage_backlit_sss(albedo_shaded, n, sun, sun_col, fol_sss_vis, frame.nextgen_ibl_params.y) *
-              (ao * tree_ao * draw.up.w);
+    if (fm3_srgb_rt) {
+      vec3 sss_lin = xb1_foliage_backlit_sss(fm3_srgb_to_lin(albedo_shaded), n, sun, fm3_srgb_to_lin(sun_col),
+                                             fol_sss_vis, frame.nextgen_ibl_params.y) *
+                     (ao * tree_ao * draw.up.w);
+      colour = fm3_lin_to_srgb(fm3_srgb_to_lin(colour) + sss_lin);
+    } else {
+      colour += xb1_foliage_backlit_sss(albedo_shaded, n, sun, sun_col, fol_sss_vis, frame.nextgen_ibl_params.y) *
+                (ao * tree_ao * draw.up.w);
+    }
   }
 
   // Per-material Blinn-Phong sun specular: H_ROAD asphalt glossiness & SpecularMap modulation,
@@ -1025,12 +1035,21 @@ vec4 eval_world_terrain_road_family(uint blend, uint flags, uint mat_idx, uvec4 
       mediump float fres_refl = (0.15 + 0.65 * (omv_r * omv_r * omv_r)) * refl_mask *
                                 clamp(refl_strength * 0.42, 0.12, 0.85);
       if (kWorldNextGen && frame.nextgen_flags.y >= 0.5) {
-        env_refl = xb1_clamp_shadowed_ibl(env_refl, shade, max(frame.nextgen_ibl_params.x, 0.05));
+        vec3 env_eval = fm3_srgb_rt ? fm3_srgb_to_lin(env_refl) : env_refl;
+        env_eval = xb1_clamp_shadowed_ibl(env_eval, shade, max(frame.nextgen_ibl_params.x, 0.05));
         float g_aa = xb1_grad_spec_aa(clamp(refl_strength * 0.5, 0.05, 1.0), n, max(frame.nextgen_ibl_params.w, 0.05));
         fres_refl = xb1_lagarde_fresnel(0.04, g_aa, nv_r) * refl_mask * clamp(refl_strength * 0.85, 0.18, 1.0);
+        mediump vec3 satin_sheen = hemi_amb * (0.06 + 0.06 * up_fac) * refl_mask;
+        if (fm3_srgb_rt) {
+          colour = fm3_lin_to_srgb(fm3_srgb_to_lin(colour) +
+                                   (env_eval * fres_refl + fm3_srgb_to_lin(satin_sheen) * ao) * draw.up.w);
+        } else {
+          colour += (env_eval * fres_refl + satin_sheen * ao) * draw.up.w;
+        }
+      } else {
+        mediump vec3 satin_sheen = hemi_amb * (0.06 + 0.06 * up_fac) * refl_mask;
+        colour += (env_refl * fres_refl + satin_sheen * ao) * draw.up.w;
       }
-      mediump vec3 satin_sheen = hemi_amb * (0.06 + 0.06 * up_fac) * refl_mask;
-      colour += (env_refl * fres_refl + satin_sheen * ao) * draw.up.w;
     }
   }
   if (ndl > 0.0 && (!kMobileFast || shade > 0.001) && (flags & kFlagBillboard) == 0u) {
@@ -1193,6 +1212,7 @@ vec4 eval_world_terrain_road_family(uint blend, uint flags, uint mat_idx, uvec4 
     vec3 wet_env = (frame.shadow_far_bias.z > 0.5 && (!kMobileFast || eye_dist < 65.0))
                        ? sanitize_hdr(textureLod(environment, render_to_game_dir(r_w), wet_mip).rgb, 32.0)
                        : mix(gnd_col, sky_col, smoothstep(-0.08, 0.45, dot(r_w, up))) * ibl_amb;
+    if (fm3_srgb_rt) wet_env = fm3_srgb_to_lin(wet_env);
     if (frame.nextgen_flags.y >= 0.5) {
       wet_env = xb1_clamp_shadowed_ibl(wet_env, shade, max(frame.nextgen_ibl_params.x, 0.05));
     }
@@ -1203,13 +1223,14 @@ vec4 eval_world_terrain_road_family(uint blend, uint flags, uint mat_idx, uvec4 
         vec2 ssr_uv = vec2(ssr_clip.xy / ssr_clip.w) * 0.5 + 0.5 + wet_res.ripple_xy * 0.018;
         if (ssr_uv.x > 0.001 && ssr_uv.x < 0.999 && ssr_uv.y > 0.001 && ssr_uv.y < 0.999) {
           vec4 ssr_tap = textureLod(xb1_ssr_prefiltered, ssr_uv, clamp(wet_mip * 0.75, 0.0, 4.0));
+          vec3 ssr_rgb = fm3_srgb_rt ? fm3_srgb_to_lin(max(ssr_tap.rgb, vec3(0.0))) : max(ssr_tap.rgb, vec3(0.0));
           float ssr_w = clamp(ssr_tap.a * rt_refl_mag * max(wet_res.m_wet, wet_res.m_puddle), 0.0, 1.0);
-          wet_env = wet_env * (1.0 - ssr_w) + max(ssr_tap.rgb, vec3(0.0)) * (rt_refl_mag * max(wet_res.m_wet, wet_res.m_puddle));
+          wet_env = wet_env * (1.0 - ssr_w) + ssr_rgb * (rt_refl_mag * max(wet_res.m_wet, wet_res.m_puddle));
         }
       }
     }
     float wet_fres = xb1_lagarde_fresnel(wet_res.f0, wet_res.gloss, nv_w);
-    colour += wet_env * wet_fres * draw.up.w;
+    vec3 wet_add_lin = wet_env * wet_fres * draw.up.w;
     if (ndl > 0.0) {
       highp vec3 h_wet = safe_half_vec(vec3(view), vec3(sun));
       highp float nh_w = clamp(dot(vec3(n), h_wet), 0.0, 1.0);
@@ -1219,8 +1240,10 @@ vec4 eval_world_terrain_road_family(uint blend, uint flags, uint mat_idx, uvec4 
       }
       highp float w_norm = clamp((w_pow + 2.0) * 0.0397887, 0.1, 48.0);
       highp float spec_w = min(safe_spec_pow(nh_w, w_pow) * w_norm * float(wet_fres), 16.0);
-      colour += sun_col * float(spec_w) * ndl * shade * draw.up.w;
+      vec3 wet_sun_lin = fm3_srgb_rt ? fm3_srgb_to_lin(sun_col) : sun_col;
+      wet_add_lin += wet_sun_lin * float(spec_w) * ndl * shade * draw.up.w;
     }
+    colour = fm3_srgb_rt ? fm3_lin_to_srgb(fm3_srgb_to_lin(colour) + wet_add_lin) : (colour + wet_add_lin);
     if (kEnableSsr) {
       // Pre-forward SSR already evaluated road puddles; keep post-SSR gloss <= 0.22 to prevent double-reflection
       // or ocean-wave perturbation on road surfaces (fallback <= 0.80 only if pre-forward SSR is disabled).

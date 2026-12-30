@@ -41,6 +41,7 @@ struct Xb1BloomParams {
   float large_scale = 1.7f;
   float persist_decay = 0.0f;
   float persist_sub = 0.002f;
+  bool fm3_srgb_in = false;
 };
 
 // Executes the full 4-stage XB1 dual-band bloom pipeline and blits the combined output
@@ -52,7 +53,7 @@ bool record_xb1_bloom_if_active(const Renderer* owner, VkCommandBuffer cmd, VkDe
                                 VkPipelineCache cache, VkSampler smp, VkImageView hdr_v, VkImageView lum_v,
                                 VkImage dst_img, uint32_t dst_w, uint32_t dst_h, uint32_t rw, uint32_t rh,
                                 uint32_t slot, float uv_sc, bool auto_exp, float exposure, const float keys[4],
-                                const float ev[4], float persist_decay);
+                                const float ev[4], float persist_decay, bool fm3_srgb_in = false);
 
 void destroy_xb1_bloom(const Renderer* owner);
 

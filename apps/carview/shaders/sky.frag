@@ -99,11 +99,37 @@ mediump vec3 encode_srgb(mediump vec3 c) {
   return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), c));
 }
 
-mediump vec3 out_rgb(mediump vec3 c) {
+mediump vec3 out_rgb(mediump vec3 c, bool fm3_srgb_rt) {
   c = mix(c, vec3(0.0), isnan(c));
   c = mix(c, vec3(0.0), isinf(c));
   c = clamp(c, vec3(0.0), vec3(64.0));
-  return kLinearOut ? c : encode_srgb(c);
+  if (!kLinearOut) return encode_srgb(c);
+  return fm3_srgb_rt ? pow(max(c, vec3(0.0)), vec3(1.0 / 2.2)) : c;
+}
+
+float xb1_sky_hash21(highp vec2 p) {
+  highp vec3 q = fract(vec3(p.xyx) * 0.1031);
+  q += dot(q, q.yzx + 33.33);
+  return float(fract((q.x + q.y) * q.z));
+}
+
+float xb1_sky_noise(highp vec2 p) {
+  highp vec2 i = floor(p);
+  highp vec2 f = fract(p);
+  highp vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(mix(xb1_sky_hash21(i), xb1_sky_hash21(i + vec2(1.0, 0.0)), float(u.x)),
+             mix(xb1_sky_hash21(i + vec2(0.0, 1.0)), xb1_sky_hash21(i + vec2(1.0, 1.0)), float(u.x)), float(u.y));
+}
+
+float xb1_sky_fbm(highp vec2 p) {
+  float v = 0.0;
+  float a = 0.5;
+  for (int i = 0; i < 4; ++i) {
+    v += a * xb1_sky_noise(p);
+    p = p * 2.04 + vec2(13.7, 7.1);
+    a *= 0.5;
+  }
+  return v;
 }
 
 // FH2 Xbox One physical Rayleigh + Cornette-Shanks Mie sky (blob_119 + blob_264/265 integral LUT):
@@ -177,6 +203,7 @@ void main() {
   int atmo_bits = int(sky.fog_scatter_range.z + 0.5);
   int atmo_tier = atmo_bits & 3;
   bool is_cube_sky = (atmo_bits & 4) != 0;
+  bool is_fm3_srgb_rt = (atmo_bits & 8) != 0 && (atmo_tier >= 1);
   highp float sun_sc_cached = -1.0;
   vec3 base_lin_rgb = vec3(0.0);
   if (mode == 0 || mode == 2) {
@@ -233,7 +260,7 @@ void main() {
       float sky_sat = clamp(sky.close_back_dense_col.w, 0.0, 2.0);
       float sky_luma = dot(lin_rgb, vec3(0.2126, 0.7152, 0.0722));
       lin_rgb = max(mix(vec3(sky_luma), lin_rgb, sky_sat), vec3(0.0));
-      out_color = vec4(out_rgb(lin_rgb), 1.0);
+      out_color = vec4(out_rgb(lin_rgb, is_fm3_srgb_rt), 1.0);
       return;
     }
   }
@@ -461,6 +488,45 @@ void main() {
         }
       }
       }
+    } else if (atmo_tier >= 1 && V.y > -0.01) {
+      // FM3/FM4 circuit tracks without realtimesky.zip textures: clean-room 4-layer XB1 dynamic clouds
+      // driven by CloudDefinitions.xml speeds (0.2, 0.3, 1.0, 0.7), cloud_layer_w, storm darkening,
+      // and ApplyCubemapSettings aerial perspective.
+      highp vec2 dome_uv = V.xz / (max(V.y, 0.0) + 0.16);
+      float h_fade = smoothstep(-0.01, 0.22, V.y);
+      float sun_dot = clamp(dot(V, sun_u), 0.0, 1.0);
+      float sun_wrap = clamp(dot(V, sun_u) * 0.5 + 0.5, 0.0, 1.0);
+      float day_vis = smoothstep(-0.08, 0.16, sun_u.y);
+      float storm_dk = clamp(xb1.moon_mie.w, 0.20, 1.0);
+      vec3 sky_sc = (mode == 2) ? base_lin_rgb : (xb1.sky_fog_col.rgb * float(sky.sun_dir.w));
+      float sky_ill = clamp(dot(sky_sc, vec3(0.2126, 0.7152, 0.0722)) * 3.5, 0.015, 1.5);
+
+      float n0 = xb1_sky_fbm(dome_uv * 1.10 + vec2(xb1.cloud_speeds.x * 8.0, xb1.cloud_speeds.x * 5.0));
+      float n1 = xb1_sky_fbm(dome_uv * 0.72 + vec2(xb1.cloud_speeds.y * 6.0, -xb1.cloud_speeds.y * 4.0) + vec2(11.3, 3.7));
+      float n2 = xb1_sky_fbm(dome_uv * 0.48 + vec2(-xb1.cloud_speeds.z * 5.0, xb1.cloud_speeds.z * 4.0) + vec2(23.1, 17.9));
+      float n3 = xb1_sky_fbm(dome_uv * 0.34 + vec2(xb1.cloud_speeds.w * 4.0, xb1.cloud_speeds.w * 3.0) + vec2(5.9, 31.4));
+
+      float weights[4] = float[4](xb1.cloud_layer_w.x, xb1.cloud_layer_w.y, xb1.cloud_layer_w.z, xb1.cloud_layer_w.w);
+      float fields[4] = float[4](smoothstep(0.46, 0.80, n0) * 0.42,
+                                 smoothstep(0.44, 0.78, n1) * 0.65,
+                                 smoothstep(0.42, 0.76, n2) * 0.82,
+                                 smoothstep(0.40, 0.74, n3) * 0.92);
+      for (int li = 0; li < 4; ++li) {
+        float wl = clamp(weights[li], 0.0, 1.0);
+        float ml = fields[li];
+        float fl = clamp(2.0 * (2.0 * wl - (1.0 - ml)), 0.0, 1.0);
+        float op = clamp(ml * (fl * fl * (3.0 - 2.0 * fl)) * h_fade, 0.0, 1.0);
+        if (op > 0.002) {
+          float depth_l = float(li) * 0.25;
+          vec3 amb_c = mix(vec3(0.42, 0.47, 0.54), vec3(0.24, 0.27, 0.32), depth_l) * mix(0.08, 1.0, day_vis);
+          vec3 sun_c = vec3(1.15, 1.06, 0.94) * (day_vis * (0.35 + 0.65 * sun_wrap + 0.55 * pow(sun_dot, 6.0) * (1.0 - 0.5 * ml)));
+          vec3 bot2 = xb1.cloud_bot2_col.rgb * xb1.cloud_bot2_col.w * pow(sun_dot, max(xb1.cloud_bot2_p.x, 0.5));
+          vec3 lit_c = (amb_c + sun_c + bot2) * (sky_ill * storm_dk);
+          vec3 layer_premul = xb1_apply_cloud_aerial(lit_c, sky_sc, V.y, op, is_cube_sky);
+          acc_premul = layer_premul + acc_premul * (1.0 - op);
+          acc_a = op + acc_a * (1.0 - op);
+        }
+      }
     }
 
     // 6. Sky horizon fog skirt (SPEC-SKY-AND-TOD §3.7, WLD-11):
@@ -488,12 +554,12 @@ void main() {
     vec3 combined = acc_premul + base_lin_rgb * (1.0 - acc_a);
     float c_luma = dot(combined, vec3(0.2126, 0.7152, 0.0722));
     combined = max(mix(vec3(c_luma), combined, sky_sat), vec3(0.0));
-    out_color = vec4(out_rgb(combined), 1.0);
+    out_color = vec4(out_rgb(combined, is_fm3_srgb_rt), 1.0);
     return;
   }
   vec3 straight_rgb = acc_a > 1e-4 ? (acc_premul / acc_a) : vec3(0.0);
   float acc_luma = dot(straight_rgb, vec3(0.2126, 0.7152, 0.0722));
   straight_rgb = max(mix(vec3(acc_luma), straight_rgb, sky_sat), vec3(0.0));
-  vec3 enc = out_rgb(straight_rgb);
-  out_color = vec4(enc * acc_a + out_rgb(sun_add_lin * (1.0 - acc_a)), acc_a);
+  vec3 enc = out_rgb(straight_rgb, is_fm3_srgb_rt);
+  out_color = vec4(enc * acc_a + out_rgb(sun_add_lin * (1.0 - acc_a), is_fm3_srgb_rt), acc_a);
 }

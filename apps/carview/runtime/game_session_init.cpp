@@ -366,7 +366,7 @@ bool GameSession::init_gpu_and_ui(int& out_exit_code) {
   (void)sys.gpu_host.upload_environment_cubemap(vfs, backend->manifest().cubemap_vpath, sky_sample, err);
   const world::RealTimeSkyAssets* active_sky =
       tod_system.sky_assets.loaded() ? &tod_system.sky_assets : (sky_assets.loaded() ? &sky_assets : nullptr);
-  if (active_sky) (void)sys.gpu_host.upload_sky_assets(active_sky, err);
+  (void)sys.gpu_host.upload_sky_assets(active_sky, err);
   return true;
 }
 

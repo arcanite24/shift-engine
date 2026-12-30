@@ -164,6 +164,12 @@ void sync_nextgen_frame_uniforms(const void* owner_key, ShowroomFrame& f, const 
   const NextGenWeatherRuntime w =
       modern::step_nextgen_weather_for(owner_key, f.env_basis_x[3], ng, f.key_light[1], indoor_showroom, tunnel_blend);
   pack_nextgen_frame_uniforms(f, ng, &w, world_origin_xz, world_transform);
+  if (indoor_showroom) {
+    // Indoor venues keep sky_hidden_ active; clear atmosphere bits so static indoor sky/backdrop domes stay intact.
+    const uint32_t m = uint32_t(f.nextgen_flags[0] + 0.5f) &
+                       ~uint32_t(modern::kNextGenBitAtmosphere | modern::kNextGenBitAtmoNightRainbow);
+    f.nextgen_flags[0] = float(m);
+  }
   if (lamps && ng.pbr_ibl >= modern::PbrIblQuality::kFull) {
     f.nextgen_radiosity[0] = std::clamp(std::max(lamps->dynamic_lights_2[0], lamps->dynamic_lights_2[1]), 0.0f, 1.0f);
     f.nextgen_radiosity[1] =

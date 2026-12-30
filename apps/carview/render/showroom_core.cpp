@@ -244,21 +244,24 @@ void clear_showroom_side_tables(const void* showroom, const Renderer* r) {
   modern::reset_nextgen_weather_for(showroom);
   modern::reset_weather_vfx_for(showroom);
   world_draw_grid::erase(showroom);
-  pgeo_tex_async::clear_owner(showroom);
+}
+void destroy_xb1_showroom_passes(const void* showroom, const Renderer* r) {
+  detail::destroy_xb1_sky(showroom);
+  detail::destroy_xb1_sky(r);
+  detail::destroy_xb1_ssr(r);
+  detail::destroy_xb1_rain(r);
 }
 }  // namespace
 
 Showroom::~Showroom() {
   clear_showroom_side_tables(this, &r_);
+  pgeo_tex_async::clear_owner(this);
   clear_smash_hide_state();
   clear_world_cutout_cache();
   VkDevice d = r_.device_;
   if (!d) return;
   if (!skip_wait_idle_on_destroy_) r_.wait_idle();
-  detail::destroy_xb1_sky(this);
-  detail::destroy_xb1_sky(&r_);
-  detail::destroy_xb1_ssr(&r_);
-  detail::destroy_xb1_rain(&r_);
+  destroy_xb1_showroom_passes(this, &r_);
   rt_pipeline_.reset();
   rt_scene_.reset();
   drop_pending_world();

@@ -381,15 +381,46 @@ vec3 eval_car_clearcoat_shading(inout CarSurface s, uint klass, uint flags, uint
     vec3 v11_refl = (kMobileFast && is_inst && eye_dist > 75.0)
                         ? (mix(frame.ground_color.rgb, frame.sky_color.rgb, 0.35 + 0.65 * up_coat) * v11_env_scale)
                         : (env(r_coat, v11_lod) * frame.reflect_tint.rgb * v11_env_scale);
+    if (kCarNextGen && frame.nextgen_flags.y >= 0.5) {
+      vec3 v11_refl_lin = pow(max(v11_refl, vec3(0.0)), vec3(2.2));
+      v11_refl_lin = xb1_clamp_shadowed_ibl(v11_refl_lin, lit, max(frame.nextgen_ibl_params.x, 0.05));
+      v11_refl = pow(max(v11_refl_lin, vec3(0.0)), vec3(1.0 / 2.2));
+    }
     // PaintScale (0.60 metallic / 0.80 normal) already folded into paint half of s.base in eval_car_paint_material.
     vec3 v11_base = s.base * diffuse_light;
     highp float v11_rdotl = clamp(dot(r_coat, key), 0.0, 1.0);
-    highp float v11_p1 = spec_aa_power(75.0, geom_spec_var);
+    highp float v11_p1 = (kCarNextGen && frame.nextgen_flags.y >= 0.5)
+                             ? xb1_grad_spec_aa_pow(75.0, n_coat, max(frame.nextgen_ibl_params.w, 0.05))
+                             : spec_aa_power(75.0, geom_spec_var);
     float v11_sp1 = float(safe_spec_pow(v11_rdotl, v11_p1)) * 1.40;
     float v11_sp2 = (s.paint_metallic > 0.01) ? (float(safe_spec_pow(v11_rdotl, 4.0)) * 4.00 * 0.35) : 0.0;
     vec3 v11_spec = (direct_col * v11_sp1 + s.base * direct_col * v11_sp2) * nl_c * lit * s.coat_mask +
                     dyn_spec_coat * s.coat_mask;
-    return v11_base + v11_fres * v11_refl + v11_spec + s.emissive;
+    vec3 v11_out = v11_base + v11_fres * v11_refl + v11_spec + s.emissive;
+    if (kCarNextGen && frame.nextgen_flags.y >= 1.5 && s.paint_metallic > 0.01 && !kEnvProbe && !kMobileFast) {
+      vec3 an_f = abs(s.n);
+      highp vec2 fuv = (an_f.y >= an_f.x && an_f.y >= an_f.z) ? v_local_pos.xz
+                     : (an_f.x >= an_f.z)                     ? v_local_pos.zy
+                                                              : v_local_pos.xy;
+      highp vec2 fip = floor(fuv * 140.0);
+      float fh1 = fract(sin(dot(fip, vec2(127.1, 311.7))) * 43758.5453);
+      float fh2 = fract(sin(dot(fip, vec2(269.5, 183.3))) * 43758.5453);
+      vec2 fgrad = (vec2(fh1, fh2) - vec2(0.5)) * 0.56;
+      vec3 n_flake = normalize(s.n + T_frame * fgrad.x + B_frame * fgrad.y);
+      vec3 r_flake = reflect(-view, n_flake);
+      float nv_f = clamp(dot(n_flake, view), 0.0, 1.0);
+      float flake_g_aa = xb1_grad_spec_aa(0.62, n_flake, max(frame.nextgen_ibl_params.w, 0.05));
+      float flake_mip = xb1_pbr_gloss_to_cube_mip(flake_g_aa);
+      vec3 flake_env_lin = pow(max(env(r_flake, flake_mip) * frame.reflect_tint.rgb * v11_env_scale, vec3(0.0)), vec3(2.2));
+      flake_env_lin = xb1_clamp_shadowed_ibl(flake_env_lin, lit, max(frame.nextgen_ibl_params.x, 0.05));
+      float f_flake = xb1_lagarde_fresnel(0.18, flake_g_aa, nv_f);
+      float flake_amt = clamp(max(s.flake_boost, 0.45) * clamp(frame.mat_car_scales.y, 0.0, 2.5), 0.0, 1.5);
+      vec3 base_lin = pow(max(s.base, vec3(0.0)), vec3(2.2));
+      vec3 flake_add_lin = mix(base_lin, vec3(0.95), 0.35) * flake_env_lin * (f_flake * flake_amt * 0.24) *
+                           s.paint_metallic * xb1_clearcoat_transmission(s.coat_mask, v11_fres);
+      v11_out = pow(max(pow(max(v11_out, vec3(0.0)), vec3(2.2)) + flake_add_lin, vec3(0.0)), vec3(1.0 / 2.2));
+    }
+    return v11_out;
   }
 
   float coat_rough = s.is_factory_matte ? 0.32 : ((klass == kCarbon && submat == 25u) ? 0.16 : 0.065);

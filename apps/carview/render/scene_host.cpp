@@ -200,8 +200,9 @@ bool SceneHost::upload_sky_dome(const world::SkyLightingSample& sky, std::string
 }
 
 bool SceneHost::upload_sky_assets(const world::RealTimeSkyAssets* assets, std::string& error) {
-  if (!primary_ || !assets || !assets->loaded()) return true;
-  return primary_->upload_sky(*assets, error);
+  if (!primary_) return true;
+  static const world::RealTimeSkyAssets kEmptySky{};
+  return primary_->upload_sky((assets && assets->loaded()) ? *assets : kEmptySky, error);
 }
 
 bool SceneHost::register_car_bakes(cars::bake::Bake car, cars::bake::Bake wheel, cars::bake::Bake tyre,

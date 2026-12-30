@@ -26,8 +26,11 @@ inline bool audit_fm3_driver_shader_source(std::string_view world_terrain_glsl, 
     out_err = "world_terrain_road_family.glsl missing if (is_driver_pix) block";
     return false;
   }
-  const std::string_view blk =
-      world_terrain_glsl.substr(drv_pos, std::min<size_t>(4800u, world_terrain_glsl.size() - drv_pos));
+  const size_t raw_len = std::min<size_t>(4800u, world_terrain_glsl.size() - drv_pos);
+  const size_t end_if = world_terrain_glsl.find("#endif", drv_pos);
+  const size_t blk_len =
+      (end_if != std::string_view::npos && (end_if - drv_pos) < raw_len) ? (end_if - drv_pos) : raw_len;
+  const std::string_view blk = world_terrain_glsl.substr(drv_pos, blk_len);
   if (blk.find("if (is_fm3)") == std::string_view::npos) {
     out_err = "is_driver_pix missing FM3 Apendages*.fxobj branch (crushes FM3 gloves with FH1 linear-HDR 0.10/0.23)";
     return false;

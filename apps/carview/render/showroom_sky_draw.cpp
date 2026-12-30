@@ -370,7 +370,16 @@ void Showroom::fill_sky_uniforms(const ShowroomFrame& view_frame, SkyUniforms& u
   }
   fill_sky_cloud_and_fog_uniforms(t, scroll_st, sky_has_textures_, u);
   const auto& ng = r_.graphics_settings().nextgen;
-  u.fog_scatter_range[2] = float(uint8_t(ng.atmosphere));
+  const uint32_t atmo_tier = uint32_t(uint8_t(ng.atmosphere));
+  const uint32_t fm3_bit = (atmo_tier >= 1u && t.fog_linear_mode) ? 8u : 0u;
+  if (fm3_bit != 0u) {
+    // FM3 fog_color/fog_scatter arrive in FM3 gamma space; linearize for physical sky horizon & aerial blends.
+    for (int i = 0; i < 3; ++i) {
+      u.fog_color[i] = std::pow(std::max(u.fog_color[i], 0.0f), 2.2f);
+      u.fog_scatter[i] = std::pow(std::max(u.fog_scatter[i], 0.0f), 2.2f);
+    }
+  }
+  u.fog_scatter_range[2] = float(atmo_tier | fm3_bit);
   u.fog_scatter_range[3] = (ng.atmosphere >= modern::AtmosphereQuality::kFull)
                                ? modern::query_nextgen_weather_for(this).rainbow_intensity
                                : 0.0f;
@@ -397,12 +406,20 @@ void Showroom::record_sky_before(VkCommandBuffer cmd) {
   sp.sampler = sky_samp;
   sp.active = (ng.atmosphere != modern::AtmosphereQuality::kRetail);
   sp.is_moon = tod_state_.is_moon;
-  sp.tod_hours = tod_state_.tod_sec / 3600.0f;
+  float eff_tod_hours = tod_state_.tod_sec / 3600.0f;
+  if ((tod_state_.fog_linear_mode || tod_state_.fm4_car_lighting) && tod_state_.tod_sec <= 1.0f) {
+    // FM3/FM4 circuit tracks often omit 24h tod_sec; map sun elevation cleanly to solar hour [6.0..12.5h] or night.
+    eff_tod_hours = (tod_state_.sun_dir[1] <= -0.05f)
+                        ? 0.0f
+                        : (6.0f + 6.5f * std::clamp(tod_state_.sun_dir[1] / 0.78f, 0.0f, 1.0f));
+  }
+  sp.tod_hours = eff_tod_hours;
   sp.real_time_sec = tod_real_time_;
   for (int i = 0; i < 3; ++i) {
     sp.sun_dir[i] = tod_state_.sun_dir[size_t(i)];
     sp.moon_dir[i] = tod_state_.is_moon ? tod_state_.sun_object_dir[size_t(i)] : -tod_state_.sun_dir[size_t(i)];
-    sp.fog_color[i] = tod_state_.fog_color[size_t(i)];
+    const float fc = std::max(tod_state_.fog_color[size_t(i)], 0.0f);
+    sp.fog_color[i] = tod_state_.fog_linear_mode ? std::pow(fc, 2.2f) : fc;
   }
   if (!tod_state_.is_moon) sp.moon_dir[1] = std::max(sp.moon_dir[1], 0.15f);
   sp.storm_weight = std::clamp(wrt.rain_intensity, 0.0f, 1.0f);
@@ -491,6 +508,7 @@ void Showroom::record_sky_before(VkCommandBuffer cmd) {
 
 void Showroom::record_sky_draw(VkCommandBuffer cmd) {
   if (!sky_ready_ || !sky_ubo_.ready()) return;
+  if (!sky_has_textures_ && r_.graphics_settings().nextgen.atmosphere == modern::AtmosphereQuality::kRetail) return;
   const int disc = tod_state_.is_moon ? (1 + tod_moon_phase_) : 0;
   const bool need_stars = (star_count_ > 0 && tod_state_.star_fade > 0.005f);
   const uint32_t base_slot = r_.frame_slot() * 2u;

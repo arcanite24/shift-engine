@@ -896,9 +896,16 @@ void main() {
     vec3 bloom_rgb = ((flags & 1u) != 0u) ? texture(aux, clamp(v_uv, vec2(0.001), vec2(0.999))).rgb : vec3(0.0);
     bloom_rgb = mix(bloom_rgb, vec3(0.0), isnan(bloom_rgb));
     bloom_rgb = mix(bloom_rgb, vec3(0.0), isinf(bloom_rgb));
-    if ((flags & 32u) != 0u && (flags & 16u) == 0u) {
-      vec3 ray_lin = (ray_accum * opt.sun_color.rgb) * (ray_accum * opt.sun_color.rgb) * exp_scale;
-      c_lin += clamp(bloom_rgb, vec3(0.0), vec3(32.0)) + ray_lin;
+    if ((flags & 32u) != 0u) {
+      if ((flags & 16u) != 0u) {
+        // FM3 sRGB-in-linear RT: stage to linear before adding linear dual-band bloom, then re-encode cleanly.
+        vec3 base_lin = pow(max(c_lin, vec3(0.0)), vec3(2.2));
+        vec3 ray_lin = (ray_accum * opt.sun_color.rgb) * (ray_accum * opt.sun_color.rgb);
+        c_lin = pow(max(base_lin + clamp(bloom_rgb, vec3(0.0), vec3(32.0)) + ray_lin, vec3(0.0)), vec3(1.0 / 2.2));
+      } else {
+        vec3 ray_lin = (ray_accum * opt.sun_color.rgb) * (ray_accum * opt.sun_color.rgb) * exp_scale;
+        c_lin += clamp(bloom_rgb, vec3(0.0), vec3(32.0)) + ray_lin;
+      }
     } else {
       vec3 bloom_sqrt = sqrt(clamp(bloom_rgb, vec3(0.0), vec3(16.0)));
       vec3 combined_sqrt = bloom_sqrt + ray_accum * opt.sun_color.rgb;
@@ -942,13 +949,16 @@ void main() {
   // post-tonemap C_tm space; user .cube mod LUTs (flag bit 8) index in perceptual gamma-2.0 sqrt(t) space.
   if ((flags & 2u) != 0u && opt.modern_p.z > 0.001) {
     vec3 c_clamped = clamp(t, vec3(0.0), vec3(1.0));
-    if ((flags & 8u) != 0u) {
+    float lut_n = max(opt.modern_p.y, 2.0);
+    float lut_m = opt.vig_top_rot.w > 1.5 ? opt.vig_top_rot.w : lut_n;
+    vec2 lut_ab = no_gamma_sqrt ? vec2((lut_n - 1.0) / lut_m, 0.5 / lut_m) : v_post_lut;
+    if ((flags & 8u) != 0u && !no_gamma_sqrt) {
       vec3 t_perc = sqrt(c_clamped);
-      vec3 uvw = t_perc * v_post_lut.x + vec3(v_post_lut.y);
+      vec3 uvw = t_perc * lut_ab.x + vec3(lut_ab.y);
       vec3 lut_perc = clamp(texture(lut3d, uvw).rgb, vec3(0.0), vec3(1.0));
       t = mix(t, lut_perc * lut_perc, clamp(opt.modern_p.z, 0.0, 1.0));
     } else {
-      vec3 uvw = c_clamped * v_post_lut.x + vec3(v_post_lut.y);
+      vec3 uvw = c_clamped * lut_ab.x + vec3(lut_ab.y);
       vec3 lut_lin = clamp(texture(lut3d, uvw).rgb, vec3(0.0), vec3(1.0));
       t = mix(t, lut_lin, clamp(opt.modern_p.z, 0.0, 1.0));
     }

@@ -185,8 +185,8 @@
       "max_func_loc": 250
     },
     "apps/carview/renderer_post.cpp": {
-      "max_loc": 926,
-      "max_func_loc": 400
+      "max_loc": 925,
+      "max_func_loc": 399
     },
     "apps/carview/renderer_resources.cpp": {
       "max_loc": 1029,

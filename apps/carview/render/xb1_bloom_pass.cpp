@@ -443,8 +443,9 @@ bool record_xb1_dual_band_bloom(const Renderer* owner, VkCommandBuffer cmd, cons
   vkUpdateDescriptorSets(p.device, 4u, ew, 0u, nullptr);
 
   const float decay = st.old_valid ? std::clamp(p.persist_decay, 0.0f, 0.70f) : 0.0f;
+  const uint32_t exp_flags = (p.auto_exposure ? 1u : 0u) | (p.fm3_srgb_in ? 2u : 0u);
   ExtractCb ecb{{p.small_cutoff, 16.0f, decay, p.persist_sub},
-                {p.exposure, p.auto_exposure ? 1.0f : 0.0f, p.uv_scale, 0.0f},
+                {p.exposure, float(exp_flags), p.uv_scale, 0.0f},
                 {p.exp_keys[0], p.exp_keys[1], p.exp_keys[2], p.exp_keys[3]},
                 {p.exp_ev[0], p.exp_ev[1], p.exp_ev[2], p.exp_ev[3]}};
   barrier_2d(cmd, st.hot.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
@@ -502,7 +503,7 @@ bool record_xb1_bloom_if_active(const Renderer* owner, VkCommandBuffer cmd, VkDe
                                 VkPipelineCache cache, VkSampler smp, VkImageView hdr_v, VkImageView lum_v,
                                 VkImage dst_img, uint32_t dst_w, uint32_t dst_h, uint32_t rw, uint32_t rh,
                                 uint32_t slot, float uv_sc, bool auto_exp, float exposure, const float keys[4],
-                                const float ev[4], float persist_decay) {
+                                const float ev[4], float persist_decay, bool fm3_srgb_in) {
   Xb1BloomParams p{};
   p.device = dev;
   p.allocator = alloc;
@@ -517,8 +518,11 @@ bool record_xb1_bloom_if_active(const Renderer* owner, VkCommandBuffer cmd, VkDe
   p.render_h = rh;
   p.frame_slot = slot;
   p.uv_scale = uv_sc;
-  p.auto_exposure = auto_exp;
-  p.exposure = exposure;
+  // FM3 sRGB-in-linear RT uses DarkCurve/LightCurve white/black points in exp_keys/exp_ev rather than EV stops;
+  // stage hdr_src to linear in xb1_bloom_extract.comp with unit linear exposure so highlights bloom accurately.
+  p.fm3_srgb_in = fm3_srgb_in;
+  p.auto_exposure = fm3_srgb_in ? false : auto_exp;
+  p.exposure = fm3_srgb_in ? 1.0f : exposure;
   for (int i = 0; i < 4; ++i) {
     p.exp_keys[i] = keys[i];
     p.exp_ev[i] = ev[i];

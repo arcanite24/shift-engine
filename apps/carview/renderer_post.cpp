@@ -596,8 +596,7 @@ void Renderer::record_post(VkCommandBuffer cmd, VkImageView final_view, VkPipeli
                               : graphics_.ssao == modern::SsaoQuality::kHigh  ? 0.88f
                               : graphics_.ssao == modern::SsaoQuality::kUltra ? 0.96f
                                                                               : 0.0f;
-    const bool xb1_lut =
-        (uint8_t(graphics_.nextgen.bloom_grading) >= 2u) && !s.output_no_gamma_sqrt && graphics_.lut.empty();
+    const bool xb1_lut = (uint8_t(graphics_.nextgen.bloom_grading) >= 2u) && graphics_.lut.empty();
     set4(u.modern_p, ao_strength, xb1_lut ? 16.0f : float(lut_image_size_),
          xb1_lut ? std::max(lut_strength_, 1.0f) : lut_strength_, out_alpha);
     const bool sscs_on = !rt_active && modern_ready_ && sscs_pipe_ &&
@@ -798,11 +797,11 @@ void Renderer::record_post(VkCommandBuffer cmd, VkImageView final_view, VkPipeli
                   VK_ACCESS_2_TRANSFER_WRITE_BIT, read_stage, read);
   }
   const float xb1_persist = std::clamp(finite_or(s.bloom_persist, 0.0f), 0.0f, 0.85f);
-  if (s.bloom && ng_bg >= 1u && !s.output_no_gamma_sqrt && bloom_b_[0].image &&
+  if (s.bloom && ng_bg >= 1u && bloom_b_[0].image &&
       detail::record_xb1_bloom_if_active(this, cmd, device_, allocator_, pipeline_cache_, post_sampler_, hdr_.view,
                                          lum_adapt_[1].view, bloom_b_[0].image, bloom_w_[0], bloom_h_[0], render_width_,
                                          render_height_, slot_, vp_uv_sc, s.auto_exposure, push.def[3], push.exp_keys,
-                                         push.exp_ev, xb1_persist)) {
+                                         push.exp_ev, xb1_persist, s.output_no_gamma_sqrt)) {
     flags |= 32u;
     push.bloom[2] = float(flags);
     bloom_prev_valid_ = true, bloom_zero_cleared_ = false, mark(cmd, "bloom");

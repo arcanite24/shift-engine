@@ -1,5 +1,14 @@
 // Retail FH1 world foliage family: kind-7 TREE_BILLBOARD, kind-2 CProceduralVegetation, and mobile coverage.
 #ifndef OPAQUE_NO_DISCARD
+vec3 eval_world_billboard_nextgen_sss(vec3 bb_albedo, vec3 bb_n, vec3 bb_up, vec3 bb_sun, vec3 bb_sun_col,
+                                      float bb_slope_sh) {
+  float bb_sh_scale = frame.sun_color.w >= 0.0 ? clamp(frame.sun_color.w, 0.0, 1.0) : clamp(frame.shadow.z, 0.0, 1.0);
+  float bb_sh = (bb_sh_scale > 0.001) ? mix(1.0, sun_shadow(v_position, bb_up, false, true), bb_sh_scale) : 1.0;
+  return xb1_foliage_backlit_sss(bb_albedo, bb_n, bb_sun, bb_sun_col, bb_slope_sh * bb_sh,
+                                 frame.nextgen_ibl_params.y) *
+         draw.up.w;
+}
+
 vec4 eval_world_tree_billboard(vec4 early_cutout_t, float early_a2c_alpha) {
     vec3 bb_up = draw.up.xyz;
     vec3 bb_sun = draw.sun.xyz;
@@ -29,11 +38,7 @@ vec4 eval_world_tree_billboard(vec4 early_cutout_t, float early_a2c_alpha) {
                               : mix(bb_gnd_col, bb_sky_col, 0.5 + 0.5 * dot(bb_n, bb_up));
     mediump vec3 bb_col = bb_albedo * (bb_sun_col * (bb_ndl * bb_slope_sh) + bb_amb) * draw.up.w;
     if (kWorldNextGen && frame.nextgen_flags.z >= 0.5) {
-      float bb_sh_scale = frame.sun_color.w >= 0.0 ? clamp(frame.sun_color.w, 0.0, 1.0) : clamp(frame.shadow.z, 0.0, 1.0);
-      float bb_sh = (bb_sh_scale > 0.001) ? mix(1.0, sun_shadow(v_position, bb_up, false, true), bb_sh_scale) : 1.0;
-      bb_col += xb1_foliage_backlit_sss(bb_albedo, bb_n, bb_sun, bb_sun_col, bb_slope_sh * bb_sh,
-                                        frame.nextgen_ibl_params.y) *
-                draw.up.w;
+      bb_col += eval_world_billboard_nextgen_sss(bb_albedo, bb_n, bb_up, bb_sun, bb_sun_col, bb_slope_sh);
     }
     bb_col = apply_haze_dir(bb_col, bb_eye_dist, -bb_view, bb_up, bb_sun);
     return vec4(out_rgb(bb_col), early_a2c_alpha);

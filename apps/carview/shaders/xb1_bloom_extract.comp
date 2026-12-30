@@ -15,7 +15,7 @@ layout(set = 0, binding = 3, rgba16f) writeonly uniform image2D hot_out;
 
 layout(push_constant) uniform ExtractCB {
   vec4 params;    // x=small_cutoff(0.9), y=hot_cap(16.0), z=persist_decay, w=persist_sub
-  vec4 exp_cfg;   // x=exposure_bias_or_scale, y=flags(bit0=auto_exp), z=uv_scale, w=unused
+  vec4 exp_cfg;   // x=exposure_bias_or_scale, y=flags(bit0=auto_exp, bit1=fm3_srgb_in), z=uv_scale, w=unused
   vec4 exp_keys;  // 0..255 luminance keys
   vec4 exp_ev;    // EV curve values
 } u;
@@ -59,12 +59,20 @@ void main() {
   vec2 q_step = inv_dst * (0.25 * uv_sc);
 
   // 4-bilinear-tap 4x4 box downsample covering the full 4x4 source footprint.
-  vec3 avg = vec3(0.0);
-  avg += safe_rgb(textureLod(hdr_src, clamp(center_uv + vec2(-q_step.x, -q_step.y), vec2(0.0), vec2(uv_sc)), 0.0).rgb);
-  avg += safe_rgb(textureLod(hdr_src, clamp(center_uv + vec2( q_step.x, -q_step.y), vec2(0.0), vec2(uv_sc)), 0.0).rgb);
-  avg += safe_rgb(textureLod(hdr_src, clamp(center_uv + vec2(-q_step.x,  q_step.y), vec2(0.0), vec2(uv_sc)), 0.0).rgb);
-  avg += safe_rgb(textureLod(hdr_src, clamp(center_uv + vec2( q_step.x,  q_step.y), vec2(0.0), vec2(uv_sc)), 0.0).rgb);
-  avg *= 0.25;
+  // When bit1 (fm3_srgb_in) is set, stage FM3's sRGB-in-linear RT taps into linear space before averaging/thresholding.
+  uint cfg_flags = uint(u.exp_cfg.y + 0.5);
+  bool fm3_srgb_in = (cfg_flags & 2u) != 0u;
+  vec3 s0 = safe_rgb(textureLod(hdr_src, clamp(center_uv + vec2(-q_step.x, -q_step.y), vec2(0.0), vec2(uv_sc)), 0.0).rgb);
+  vec3 s1 = safe_rgb(textureLod(hdr_src, clamp(center_uv + vec2( q_step.x, -q_step.y), vec2(0.0), vec2(uv_sc)), 0.0).rgb);
+  vec3 s2 = safe_rgb(textureLod(hdr_src, clamp(center_uv + vec2(-q_step.x,  q_step.y), vec2(0.0), vec2(uv_sc)), 0.0).rgb);
+  vec3 s3 = safe_rgb(textureLod(hdr_src, clamp(center_uv + vec2( q_step.x,  q_step.y), vec2(0.0), vec2(uv_sc)), 0.0).rgb);
+  if (fm3_srgb_in) {
+    s0 = pow(max(s0, vec3(0.0)), vec3(2.2));
+    s1 = pow(max(s1, vec3(0.0)), vec3(2.2));
+    s2 = pow(max(s2, vec3(0.0)), vec3(2.2));
+    s3 = pow(max(s3, vec3(0.0)), vec3(2.2));
+  }
+  vec3 avg = (s0 + s1 + s2 + s3) * 0.25;
 
   float exp_scale = eval_exp_scale();
   vec3 exposed = avg * exp_scale;

@@ -275,7 +275,7 @@ inline void verify_inflight_wiring_contracts(CheckFn&& check) {
                 .find("if (cached_map_exec_ == &exec && cached_map_view_ != VK_NULL_HANDLE) return;") !=
             std::string::npos,
         "ForzaTechUi4CustomBridge::prewarm_map is single-shot (zero per-frame cache thrash)");
-  check(read_src("libs/forzatech_render/src/borrowed_renderer.cpp").find("set_queue_lock_hooks(") != std::string::npos,
+  check(read_src("libs/forzatech_render/src/borrowed_ui_pass.cpp").find("set_queue_lock_hooks(") != std::string::npos,
         "BorrowedVulkanBridge::init_ui4_ff_executor wires host BorrowedQueueHooks into ShiftFixedFuncUiExecutor");
   check(read_src("libs/forzatech_render/src/forzatech_parity_dump.cpp").find("ScopedQueueLock qlock") !=
             std::string::npos,

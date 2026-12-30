@@ -650,13 +650,13 @@ void Showroom::record_offscreen_view(VkCommandBuffer cmd, VkImageView color_view
   const bool is_cubemap = (w == h && vw == 0u && vh == 0u);
   if (vw == 0) vw = w;
   if (vh == 0) vh = h;
-  const uint32_t slot = r_.frame_slot();
-  const uint32_t vidx = std::min(env_view_cursor_++, kMaxEnvViews - 1u);
+  const uint32_t slot = r_.frame_slot(), vidx = std::min(env_view_cursor_++, kMaxEnvViews - 1u);
   const uint32_t ring_idx = slot * kMaxEnvViews + vidx;
   env_frame_set_ = env_frame_sets_[slot][vidx];
   // Write view UBO and single-pass mode-2 sky UBO into persistently mapped per-view ring slots (zero barriers).
   write_frame_ubo(env_frame_buffer_, ring_idx, view_frame);
-  if (sky_ready_ && env_sky_pipe_base_ && env_sky_sets_[0] && env_sky_ubo_.ready()) {
+  const bool sky_on = sky_has_textures_ || uint8_t(r_.graphics_settings().nextgen.atmosphere) > 0u;
+  if (sky_ready_ && sky_on && env_sky_pipe_base_ && env_sky_sets_[0] && env_sky_ubo_.ready()) {
     SkyUniforms u{};
     fill_sky_uniforms(view_frame, u);
     if (is_cubemap && tod_active_) {
@@ -1164,7 +1164,7 @@ void Showroom::record_offscreen_view(VkCommandBuffer cmd, VkImageView color_view
     }
   }
   // 3. Real-time sky AFTER opaque world & cars (Early-Z rejects occluded pixels) — single-pass mode 2.
-  if (sky_ready_ && env_sky_pipe_base_ && env_sky_sets_[0] && env_sky_ubo_.ready()) {
+  if (sky_ready_ && sky_on && env_sky_pipe_base_ && env_sky_sets_[0] && env_sky_ubo_.ready()) {
     const int disc = tod_state_.is_moon ? (1 + tod_moon_phase_) : 0;
     const uint32_t sky_off = uint32_t(env_sky_ubo_.offset(ring_idx));
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, env_sky_pipe_base_);
