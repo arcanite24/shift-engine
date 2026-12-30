@@ -85,7 +85,7 @@ void BorrowedVulkanBridge::init_lum_readback(Renderer& r, LumReadbackState& lum)
 }
 
 void BorrowedVulkanBridge::apply_quality_preset(modern::GraphicsSettings& g, uint8_t preset, uint8_t rt_mode,
-                                                uint32_t /*msaa*/) {
+                                                uint32_t msaa) {
   g = modern::GraphicsSettings{};
   g.scale = 0, g.aa = modern::AaMode::kOff, g.frame_gen = modern::FrameGen::kOff, g.hdr = false;
   g.texture_cap = modern::TextureCap::kFull;
@@ -149,6 +149,22 @@ void BorrowedVulkanBridge::apply_quality_preset(modern::GraphicsSettings& g, uin
   }
   if (preset == SHIFT_RENDER_QUALITY_NEXTGEN) {
     g.nextgen = modern::default_full_nextgen(kMobile);
+  }
+  if (msaa > 0u) {
+    g.msaa = modern::clamp_msaa(msaa);
+  } else if (preset == SHIFT_RENDER_QUALITY_NEXTGEN && !kMobile) {
+    g.msaa = 4u;
+  } else if (preset == SHIFT_RENDER_QUALITY_RETAIL) {
+    g.msaa = 2u;
+  }
+  if (g.nextgen.hdr_aa == modern::HdrAaMode::kTaaNative) {
+    g.aa = modern::AaMode::kTaa;
+  } else if (g.nextgen.hdr_aa == modern::HdrAaMode::kUpscalerNativeAa) {
+    const bool temporal_up =
+        (g.upscaler == modern::Upscaler::kFsr2 || g.upscaler == modern::Upscaler::kFsr3 ||
+         g.upscaler == modern::Upscaler::kDlss || g.upscaler == modern::Upscaler::kMetalFxTemporal);
+    if (!temporal_up) g.upscaler = modern::Upscaler::kFsr2;
+    g.scale = 0;
   }
   g.rt_mode = (rt_mode == SHIFT_RENDER_RT_HYBRID)      ? rt::RtMode::kHybrid
               : (rt_mode == SHIFT_RENDER_RT_PATHTRACE) ? rt::RtMode::kPathTraced
@@ -231,7 +247,12 @@ bool BorrowedVulkanBridge::init_borrowed(Renderer& r, const ShiftBorrowedVulkanD
                       : 1.0f;
   r.options_ = Renderer::Options{};
   r.options_.ui_atlas_size = 4096u;
-  r.options_.msaa = modern::clamp_msaa(desc.msaa ? desc.msaa : 2u);
+#ifdef __ANDROID__
+  const uint32_t default_msaa = 2u;
+#else
+  const uint32_t default_msaa = (desc.quality_preset == SHIFT_RENDER_QUALITY_NEXTGEN) ? 4u : 2u;
+#endif
+  r.options_.msaa = modern::clamp_msaa(desc.msaa ? desc.msaa : default_msaa);
   r.options_.anisotropy = r.anisotropy_;
   r.options_.reverse_z = desc.reverse_z != 0u;
   r.options_.backface_cull = true;

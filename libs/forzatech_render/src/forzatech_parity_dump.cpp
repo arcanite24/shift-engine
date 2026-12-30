@@ -206,6 +206,27 @@ void collect_fog_c241_and_dynamic_lists(const ShiftRenderContext& ctx, ParityMan
   }
 }
 
+void copy_nextgen_manifest_fields(const carview::modern::NextGenGraphicsSettings& ng, const carview::Showroom* sr,
+                                  ParityManifestInput& in) {
+  in.nextgen_feature_mask = ng.feature_mask();
+  in.nextgen_weather_quality = static_cast<uint8_t>(ng.weather);
+  in.nextgen_weather_preset = static_cast<uint8_t>(ng.weather_preset);
+  in.nextgen_atmosphere_quality = static_cast<uint8_t>(ng.atmosphere);
+  in.nextgen_cloud_shadows = static_cast<uint8_t>(ng.cloud_shadows);
+  in.nextgen_pbr_ibl_quality = static_cast<uint8_t>(ng.pbr_ibl);
+  in.nextgen_foliage_quality = static_cast<uint8_t>(ng.foliage);
+  in.nextgen_hdr_aa_mode = static_cast<uint8_t>(ng.hdr_aa);
+  in.nextgen_bloom_grading_mode = static_cast<uint8_t>(ng.bloom_grading);
+  in.nextgen_headlight_shadows = static_cast<uint8_t>(ng.headlight_shadows);
+  in.nextgen_water_quality = static_cast<uint8_t>(ng.water);
+  in.nextgen_wetness_override = ng.wetness_override;
+  if (sr) {
+    const auto& sf = sr->frame();
+    std::memcpy(in.nextgen_weather_state, sf.nextgen_weather, sizeof(in.nextgen_weather_state));
+    std::memcpy(in.nextgen_weather_state2, sf.nextgen_weather2, sizeof(in.nextgen_weather_state2));
+  }
+}
+
 ParityManifestInput collect_manifest_input(const ShiftRenderContext& ctx) {
   ParityManifestInput in{};
   const auto& g = ctx.renderer.graphics_settings();
@@ -309,6 +330,7 @@ ParityManifestInput collect_manifest_input(const ShiftRenderContext& ctx) {
   in.velocity_blur_mode = static_cast<uint32_t>(g.velocity_blur);
   in.post_fx_flags = pm.post_fx_flags;
   in.motion_blur_strength = ps.motion_blur_strength;
+  copy_nextgen_manifest_fields(g.nextgen, sr, in);
   collect_fog_c241_and_dynamic_lists(ctx, in);
   return in;
 }

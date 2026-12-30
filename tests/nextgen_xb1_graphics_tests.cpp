@@ -4,10 +4,7 @@
 #include <string>
 #include <vector>
 
-#include "render/headlight_shadow_pass.h"
-#include "render/nextgen_atmo_math.h"
 #include "render/nextgen_frame_sync.h"
-#include "render/nextgen_pbr_math.h"
 #include "render/nextgen_settings.h"
 #include "render/showroom_frame_ubo.h"
 #include "render/weather_state.h"
@@ -144,61 +141,10 @@ void test_c_abi_v30_layout() {
   CHECK(desc.struct_size >= 56u && (desc.struct_size % 4u) == 0u);
 }
 
-void test_phase1_tonemap_msaa_bloom_and_pbr() {
-  // 1. Analytical quadratic inverse Hable round-trip accuracy < 1e-4 across HDR range.
-  const HableParams hp{};
-  const float test_vals[] = {0.0f, 0.01f, 0.18f, 0.5f, 1.0f, 2.5f, 6.0f, 10.5f};
-  for (float x : test_vals) {
-    const float y = hable_norm(x, hp);
-    const float x_rec = hable_inverse_analytical(y, hp);
-    CHECK(std::fabs(x_rec - x) < 1e-4f);
-  }
-
-  // 2. Perceptual Tonemap-Aware MSAA suppresses specular fireflies vs naive linear MSAA.
-  const float firefly_samples[4][3] = {
-      {0.05f, 0.05f, 0.05f},
-      {0.05f, 0.05f, 0.05f},
-      {0.05f, 0.05f, 0.05f},
-      {40.0f, 40.0f, 40.0f},
-  };
-  float linear_avg = (0.05f * 3.0f + 40.0f) * 0.25f;
-  float tm_resolved[3]{};
-  resolve_tonemap_msaa_4x(firefly_samples, hp, 1.0f, tm_resolved);
-  CHECK(tm_resolved[0] > 0.05f && tm_resolved[0] < 1.0f);
-  CHECK(tm_resolved[0] < linear_avg * 0.15f);
-
-  // 3. Hue-preserving luminance-capped dual-band bloom preserves chromaticity ratios on bright colored lamps.
-  const Xb1BloomParams bp{};
-  const float red_lamp[3] = {20.0f, 2.0f, 1.0f};
-  float bloom_out[3]{};
-  eval_xb1_dual_band_bloom_extract(red_lamp, 1.0f, bp, bloom_out);
-  CHECK(bloom_out[0] > bloom_out[1] * 4.0f);
-  CHECK(bloom_out[0] <= bp.small_cap * bp.small_scale + bp.large_cap * bp.large_scale * 0.25f + 1e-3f);
-  // Negative control: dim pixels below SmallCutoff=0.9 emit zero bloom.
-  const float dim_px[3] = {0.85f, 0.70f, 0.50f};
-  float dim_bloom[3]{};
-  eval_xb1_dual_band_bloom_extract(dim_px, 1.0f, bp, dim_bloom);
-  CHECK(dim_bloom[0] == 0.0f && dim_bloom[1] == 0.0f && dim_bloom[2] == 0.0f);
-
-  // 4. Shadowed specular IBL clamp + negative control (preserves Rec.709 hue, clamps shadowed glow to <= 0.22).
-  const float bright_sky_ibl[3] = {1.5f, 2.5f, 4.0f};
-  float sunlit_ibl[3]{};
-  float shadowed_ibl[3]{};
-  clamp_shadowed_ibl_luma(bright_sky_ibl, 1.0f, 0.22f, sunlit_ibl);
-  clamp_shadowed_ibl_luma(bright_sky_ibl, 0.0f, 0.22f, shadowed_ibl);
-  CHECK(near(sunlit_ibl[0], bright_sky_ibl[0]) && near(sunlit_ibl[2], bright_sky_ibl[2]));
-  const float sh_luma = shadowed_ibl[0] * 0.2125f + shadowed_ibl[1] * 0.7154f + shadowed_ibl[2] * 0.0721f;
-  CHECK(sh_luma <= 0.2205f);
-  // Negative control: verify chromaticity ratio B/R is preserved under clamp.
-  CHECK(near(shadowed_ibl[2] / shadowed_ibl[0], bright_sky_ibl[2] / bright_sky_ibl[0], 1e-3f));
-
-  // 5. Lagarde roughness-attenuated IBL Fresnel + Specular AA + clearcoat transmission energy conservation.
-  const float f_rough_graze = eval_lagarde_ibl_fresnel(0.04f, 0.10f, 0.0f);
-  const float f_gloss_graze = eval_lagarde_ibl_fresnel(0.04f, 0.90f, 0.0f);
-  CHECK(f_rough_graze < 0.10f && f_gloss_graze > 0.65f);
-  CHECK(eval_grad_specular_aa(0.8f, 0.5f, 1.0f) < 0.45f);
-  CHECK(near(eval_clearcoat_transmission(1.0f, 0.25f), 0.75f));
-}
+// Note (Slice 0): Dead C++ shader-mirror tests (nextgen_pbr_math, nextgen_atmo_math,
+// headlight_shadow_pass) were retired from this file because they did not execute real
+// GPU SPIR-V shaders. Live SPIR-V GPU probes and negative controls (ST-4..ST-6, NC-S4..NC-S7)
+// now live in tests/xb1_shader_probe_tests.cpp.
 
 void test_phase2_weather_wetness_puddles_and_beading() {
   // 1. Negative control: wetness == 0 is bit-identical to dry asphalt (albedo_scale=1.0, surf_gloss unchanged).
@@ -259,139 +205,6 @@ void test_phase2_weather_wetness_puddles_and_beading() {
   CHECK(parts.empty());
 }
 
-void test_phase3_sky_cloud_shadows_water_and_rainbow() {
-  const Xb1AtmosphereParams ap{};
-  const float view_up[3] = {0.0f, 0.7071f, 0.7071f};
-  const float sun_noon[3] = {0.0f, 0.866f, 0.5f};
-  const float sun_dawn[3] = {0.0f, 0.08f, 0.9968f};
-  const float sun_night[3] = {0.0f, -0.45f, 0.893f};
-
-  // 1. Dawn / Noon / Night Rayleigh+Mie sky energy & finite bounds.
-  float noon_rgb[3]{}, dawn_rgb[3]{}, night_rgb[3]{};
-  eval_xb1_rayleigh_mie_sky(view_up, sun_noon, ap, 2, false, 0.8f, noon_rgb);
-  eval_xb1_rayleigh_mie_sky(view_up, sun_dawn, ap, 2, false, 0.4f, dawn_rgb);
-  eval_xb1_rayleigh_mie_sky(view_up, sun_night, ap, 2, false, 0.05f, night_rgb);
-  // Noon zenith sky is blue-dominant (B > R) and brighter than night airglow.
-  CHECK(noon_rgb[2] > noon_rgb[0] * 1.4f);
-  CHECK(noon_rgb[2] > night_rgb[2] * 3.0f);
-  CHECK(night_rgb[2] > night_rgb[0] && night_rgb[2] > 0.01f);
-  CHECK(dawn_rgb[0] > 0.0f && std::isfinite(dawn_rgb[2]));
-
-  // 2. Cubemap glow clamp caps intense forward solar Mie spikes.
-  float raw_sun[3]{}, cube_sun[3]{};
-  eval_xb1_rayleigh_mie_sky(sun_noon, sun_noon, ap, 2, false, 0.8f, raw_sun);
-  eval_xb1_rayleigh_mie_sky(sun_noon, sun_noon, ap, 2, true, 0.8f, cube_sun);
-  CHECK(cube_sun[0] < raw_sun[0] && cube_sun[0] < 4.0f);
-
-  // 3. Post-storm rainbow peaks at ~41.3 deg anti-solar angle and is zero at solar/distant angles.
-  const float sun_low[3] = {0.0f, 0.2588f, 0.9659f};  // 15 deg elev
-  // Anti-solar direction is (0, -0.2588, -0.9659); offset +41.3 deg upward -> elev +26.3 deg, z=-cos(26.3)
-  const float view_bow[3] = {0.0f, 0.4431f, -0.8965f};
-  float bow_rgb[3]{}, miss_rgb[3]{};
-  eval_xb1_post_storm_rainbow(view_bow, sun_low, 1.0f, bow_rgb);
-  eval_xb1_post_storm_rainbow(sun_low, sun_low, 1.0f, miss_rgb);
-  CHECK((bow_rgb[0] + bow_rgb[1] + bow_rgb[2]) > 0.10f);
-  CHECK(miss_rgb[0] == 0.0f && miss_rgb[1] == 0.0f && miss_rgb[2] == 0.0f);
-
-  // 4. Projected cloud shadows + negative control (cloud_intensity == 0 returns exact 1.0 everywhere).
-  CHECK(near(eval_xb1_cloud_shadow(120.0f, -45.0f, 80.0f, 12.0f, 0.8f, 0.6f, 0.0f, true), 1.0f));
-  float min_vis = 1.0f;
-  for (int i = 0; i < 64; ++i) {
-    const float v = eval_xb1_cloud_shadow(float(i) * 45.0f, float(i) * 29.0f, 150.0f, 5.0f, 0.8f, 0.6f, 0.65f, true);
-    CHECK(v >= 0.25f && v <= 1.0f);
-    if (v < min_vis) min_vis = v;
-  }
-  CHECK(min_vis < 0.85f);  // Proves cloud patches actually cast visible shadows across world XZ.
-
-  // 5. Water 1D depth absorption absorbs red fastest (deep water has B > G > R).
-  float deep_abs[3]{};
-  eval_xb1_water_depth_absorption(1.0f, deep_abs);
-  CHECK(deep_abs[2] > deep_abs[1] && deep_abs[1] > deep_abs[0]);
-}
-
-void test_phase4_foliage_sss_and_wind() {
-  // 1. Root invariance negative control: y == 0 produces EXACT zero displacement at max storm wind.
-  const float root_pos[3] = {0.25f, 0.0f, -0.15f};
-  const float wind_dir[3] = {0.8f, 0.0f, 0.6f};
-  float root_out[3]{};
-  eval_xb1_wind_trunk_bend(root_pos, wind_dir, 4.3f, 0.7f, 1.0f, 0.08f, root_out);
-  CHECK(root_out[0] == root_pos[0] && root_out[1] == root_pos[1] && root_out[2] == root_pos[2]);
-
-  // 2. Length preservation: bent canopy vertex preserves exact radial length |out| == |orig| with real sway.
-  const float canopy_pos[3] = {0.5f, 8.0f, 0.3f};
-  float canopy_out[3]{};
-  eval_xb1_wind_trunk_bend(canopy_pos, wind_dir, 2.7f, 0.4f, 1.0f, 0.08f, canopy_out);
-  const float orig_len =
-      std::sqrt(canopy_pos[0] * canopy_pos[0] + canopy_pos[1] * canopy_pos[1] + canopy_pos[2] * canopy_pos[2]);
-  const float bent_len =
-      std::sqrt(canopy_out[0] * canopy_out[0] + canopy_out[1] * canopy_out[1] + canopy_out[2] * canopy_out[2]);
-  CHECK(near(bent_len, orig_len, 1e-4f));
-  const float move = std::fabs(canopy_out[0] - canopy_pos[0]) + std::fabs(canopy_out[2] - canopy_pos[2]);
-  CHECK(move > 0.01f);
-
-  // 3. Backlit SSS translucency + negative control (s_trans == 0 -> exact zero; green leaf backlit glows green).
-  const float leaf_alb[3] = {0.14f, 0.45f, 0.09f};
-  const float n_away[3] = {0.0f, 0.0f, -1.0f};
-  const float sun_fwd[3] = {0.0f, 0.0f, 1.0f};  // dot(-N, L) = +1.0 (pure backlight)
-  const float sun_col[3] = {2.0f, 1.9f, 1.7f};
-  float sss_on[3]{}, sss_off[3]{};
-  eval_xb1_foliage_backlit_sss(leaf_alb, n_away, sun_fwd, sun_col, 1.0f, 0.20f, sss_on);
-  eval_xb1_foliage_backlit_sss(leaf_alb, n_away, sun_fwd, sun_col, 1.0f, 0.0f, sss_off);
-  CHECK(sss_off[0] == 0.0f && sss_off[1] == 0.0f && sss_off[2] == 0.0f);
-  CHECK(sss_on[1] > sss_on[0] * 1.5f && sss_on[1] > sss_on[2] * 2.0f && sss_on[1] > 0.05f);
-}
-
-void test_phase5_headlight_spot_shadow_atlas() {
-  std::vector<HeadlightBeamDesc> beams(6);
-  for (uint32_t i = 0; i < 6; ++i) {
-    beams[i].origin = {float(i) * 4.0f, 0.7f, 0.0f};
-    beams[i].dir = {0.0f, -0.05f, 1.0f};
-    beams[i].range_m = 60.0f;
-    beams[i].fov_rad = 0.90f;
-    beams[i].power = 1.0f;
-    beams[i].is_player = (i < 2u);
-  }
-  const std::array<float, 3> eye{0.0f, 1.5f, -4.0f};
-  // 1. Quality tier caster selection caps: Off=0, PlayerOnly=2, PlayerAndNearest=4.
-  CHECK(select_headlight_shadow_tiles(HeadlightShadowsQuality::kOff, beams, eye).empty());
-  const auto p_tiles = select_headlight_shadow_tiles(HeadlightShadowsQuality::kPlayerOnly, beams, eye);
-  CHECK(p_tiles.size() == 2u && p_tiles[0].beam_index == 0u && p_tiles[1].beam_index == 1u);
-  const auto all_tiles = select_headlight_shadow_tiles(HeadlightShadowsQuality::kPlayerAndNearest, beams, eye);
-  CHECK(all_tiles.size() == 4u && all_tiles[3].tile_x == 1u && all_tiles[3].tile_y == 1u);
-
-  // 2. Spot-shadow PCF visibility + occluder negative control.
-  constexpr uint32_t kRes = 16u;
-  std::vector<float> clear_depth(kRes * kRes, 1.0f);
-  std::vector<float> blocked_depth(kRes * kRes, 0.40f);  // occluder wall closer than target point
-  const std::array<float, 3> road_pt{0.0f, 0.2f, 20.0f};
-  const float vis_clear = eval_headlight_spot_shadow_pcf(p_tiles[0], road_pt, clear_depth, kRes);
-  const float vis_blocked = eval_headlight_spot_shadow_pcf(p_tiles[0], road_pt, blocked_depth, kRes);
-  CHECK(near(vis_clear, 1.0f));
-  CHECK(vis_blocked < 0.1f);
-
-  // 3. Asymmetric retail cookie frustum (tan_x=2.2, tan_y=0.48, near=1.45m, far=60m) + occluder negative control.
-  HeadlightSpotShadowTile asym{};
-  asym.near_m = 1.45f;
-  asym.far_m = 60.0f;
-  build_headlight_spot_frustum_asym({0.0f, 0.7f, 0.0f}, {0.0f, 0.0f, 1.0f}, {0.0f, 1.0f, 0.0f}, asym.near_m, asym.far_m,
-                                    2.2f, 0.48f, asym.view_proj);
-  // Project an occluder car at 10m and a road target at 20m: occluder depth must be strictly smaller than target.
-  auto proj_z = [&](float z_m) {
-    const float* m = asym.view_proj;
-    const float cz = m[2] * 0.0f + m[6] * 0.7f + m[10] * z_m + m[14];
-    const float cw = m[3] * 0.0f + m[7] * 0.7f + m[11] * z_m + m[15];
-    return cz / cw;
-  };
-  CHECK(near(proj_z(1.45f), 0.0f, 1e-3f));
-  CHECK(near(proj_z(60.0f), 1.0f, 1e-3f));
-  const float z_occ = proj_z(10.0f);
-  const float z_road = proj_z(20.0f);
-  CHECK(z_occ > 0.0f && z_occ < z_road && z_road < 1.0f);
-  std::vector<float> occ_depth(kRes * kRes, z_occ);
-  CHECK(near(eval_headlight_spot_shadow_pcf(asym, {0.0f, 0.7f, 20.0f}, clear_depth, kRes), 1.0f));
-  CHECK(eval_headlight_spot_shadow_pcf(asym, {0.0f, 0.7f, 20.0f}, occ_depth, kRes) < 0.05f);
-}
-
 void test_fh1_preset_override_and_retail_negative_control() {
   NextGenGraphicsSettings storm_req{};
   storm_req.weather = WeatherQuality::kFull;
@@ -427,6 +240,15 @@ void test_fh1_preset_override_and_retail_negative_control() {
   ShowroomFrame f{};
   pack_nextgen_frame_uniforms(f, retail_forced);
   CHECK(f.nextgen_flags[0] == 0.0f && f.nextgen_weather[1] == 0.0f && f.nextgen_weather[2] == 0.0f);
+
+  // 4. Slice 0 P0 fix: NEXTGEN + apply_overrides=true preserves all unset Next-Gen tiers (no silent zeroing).
+  NextGenGraphicsSettings partial_req{};
+  partial_req.weather_preset = WeatherPreset::kRain;
+  partial_req.wetness_override = 0.5f;
+  const NextGenGraphicsSettings ng_ovr =
+      resolve_nextgen_for_native_preset(SHIFT_RENDER_QUALITY_NEXTGEN, true, false, partial_req);
+  CHECK(ng_ovr.feature_mask() == default_full_nextgen(false).feature_mask());
+  CHECK(ng_ovr.weather_preset == WeatherPreset::kRain && near(ng_ovr.wetness_override, 0.5f));
 }
 
 void test_phase2_indoor_showroom_and_tunnel_shelter() {
@@ -496,11 +318,7 @@ int main() {
   test_ultra_and_nextgen_presets();
   test_individual_granular_tiers_roundtrip();
   test_c_abi_v30_layout();
-  test_phase1_tonemap_msaa_bloom_and_pbr();
   test_phase2_weather_wetness_puddles_and_beading();
-  test_phase3_sky_cloud_shadows_water_and_rainbow();
-  test_phase4_foliage_sss_and_wind();
-  test_phase5_headlight_spot_shadow_atlas();
   test_fh1_preset_override_and_retail_negative_control();
   test_phase2_indoor_showroom_and_tunnel_shelter();
   if (g_failures == 0) {

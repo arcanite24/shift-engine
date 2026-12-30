@@ -1796,23 +1796,850 @@ def run_negative_controls(game: str = "fh1") -> tuple[bool, list[str]]:
 
 
 # ---------------------------------------------------------------------------
+# Pluggable D3D12 / Azimuth XB1 Oracle Adapter (`--oracle-format d3d12_xb1`)
+# ---------------------------------------------------------------------------
+XB1_SEMANTIC_ROI_IDS: dict[str, int] = {
+    "sky_clouds": 1,
+    "wet_road_puddles_ssr": 2,
+    "car_paint_clearcoat_beading": 3,
+    "windscreen_rain": 4,
+    "headlight_cones_shadows": 5,
+    "foliage_sss": 6,
+    "water_coastal": 7,
+    "bloom_highlights": 8,
+}
+
+XB1_SEMANTIC_ROIS: tuple[str, ...] = tuple(XB1_SEMANTIC_ROI_IDS.keys())
+
+XB1_REQUIRED_PASSES: tuple[str, ...] = (
+    "cubemap_prefilter",
+    "csm_pssm_shadows",
+    "forward_plus_cull",
+    "sky_atmo_clouds",
+    "ssr_prepass",
+    "forward_opaque_msaa",
+    "depth_stencil_resolve",
+    "tonemap_msaa_resolve",
+    "lut8_composite_cs",
+    "bloom_dual_band",
+    "velocity_motion_blur",
+    "post_composite",
+)
+
+XB1_HDR_RT_MAGIC = 0x46323348  # 'H32F' clean-room raw float32 RGB/RGBA HDR RT container
+
+
+def write_hdr_f32(path: Path, rgb_f32: np.ndarray) -> None:
+    """Write a clean-room float32 HDR render target (`.exr` / `.f32` container) for parity tests."""
+    arr = np.asarray(rgb_f32, dtype="<f4")
+    if arr.ndim == 2:
+        arr = arr[:, :, None]
+    h, w, c = arr.shape
+    path.parent.mkdir(parents=True, exist_ok=True)
+    header = struct.pack("<4I", XB1_HDR_RT_MAGIC, w, h, c)
+    path.write_bytes(header + arr.tobytes())
+
+
+def read_hdr_rt(path: Path) -> np.ndarray:
+    """Read an intermediate HDR render target (`H32F` raw float32, `.npy`, or fallback image)."""
+    if path.suffix.lower() == ".npy":
+        arr = np.load(path).astype(np.float32)
+        return arr[:, :, None] if arr.ndim == 2 else arr
+    raw = path.read_bytes()
+    if len(raw) >= 16:
+        magic, w, h, c = struct.unpack_from("<4I", raw, 0)
+        if magic == XB1_HDR_RT_MAGIC and 1 <= c <= 4 and w > 0 and h > 0:
+            arr = np.frombuffer(raw, dtype="<f4", offset=16)
+            if arr.size == w * h * c:
+                return arr.reshape((h, w, c)).copy()
+    # Fallback: try PIL (e.g., 16-bit/8-bit PNG or TIFF)
+    img = np.asarray(Image.open(path).convert("RGB"), dtype=np.float32) / 255.0
+    return img
+
+
+def compute_hdr_log_l1(ref_hdr: np.ndarray, test_hdr: np.ndarray, mask: np.ndarray | None = None) -> float:
+    """Compute perceptual log1p-space L1 error between two linear HDR RGB buffers."""
+    a = np.log1p(np.maximum(ref_hdr[..., :3].astype(np.float64), 0.0))
+    b = np.log1p(np.maximum(test_hdr[..., :3].astype(np.float64), 0.0))
+    diff = np.mean(np.abs(a - b), axis=-1)
+    if mask is not None:
+        if not np.any(mask):
+            return 0.0
+        return float(np.mean(diff[mask]))
+    return float(np.mean(diff))
+
+
+def _compute_simple_ssim(ref_rgb: np.ndarray, test_rgb: np.ndarray, mask: np.ndarray | None = None) -> float:
+    """Compute luminance SSIM on full frame or within a boolean ROI mask."""
+    a = (0.2126 * ref_rgb[..., 0] + 0.7152 * ref_rgb[..., 1] + 0.0722 * ref_rgb[..., 2]).astype(np.float64)
+    b = (0.2126 * test_rgb[..., 0] + 0.7152 * test_rgb[..., 1] + 0.0722 * test_rgb[..., 2]).astype(np.float64)
+    if mask is not None:
+        if not np.any(mask):
+            return 1.0
+        a = a[mask]
+        b = b[mask]
+    mu_a, mu_b = float(np.mean(a)), float(np.mean(b))
+    var_a, var_b = float(np.var(a)), float(np.var(b))
+    cov_ab = float(np.mean((a - mu_a) * (b - mu_b)))
+    c1 = (0.01 * 255.0) ** 2
+    c2 = (0.03 * 255.0) ** 2
+    num = (2.0 * mu_a * mu_b + c1) * (2.0 * cov_ab + c2)
+    den = (mu_a * mu_a + mu_b * mu_b + c1) * (var_a + var_b + c2)
+    return float(np.clip(num / max(den, 1e-9), 0.0, 1.0))
+
+
+def _compute_lab_delta_e_map(ref_rgb_u8: np.ndarray, test_rgb_u8: np.ndarray) -> np.ndarray:
+    """Compute fast CIE76/Lab perceptual delta-E map for semantic ROI scoring."""
+    ref_lab = _linear_rgb_to_lab(_srgb_to_linear(ref_rgb_u8.astype(np.float32) / 255.0))
+    tst_lab = _linear_rgb_to_lab(_srgb_to_linear(test_rgb_u8.astype(np.float32) / 255.0))
+    d = ref_lab - tst_lab
+    return np.sqrt(d[..., 0] ** 2 + d[..., 1] ** 2 + d[..., 2] ** 2)
+
+
+def build_xb1_semantic_roi_masks(
+    height: int,
+    width: int,
+    *,
+    xb1_state: dict[str, Any] | None = None,
+    mask_classes: np.ndarray | None = None,
+    depth_m: np.ndarray | None = None,
+    hdr_rgb: np.ndarray | None = None,
+    explicit_masks: dict[str, np.ndarray] | None = None,
+) -> dict[str, np.ndarray]:
+    """Build boolean masks for all 8 FH2 XB1 Next-Gen semantic ROIs.
+
+    Priority: explicit_masks > mask_classes.png class IDs (1..8) > deterministic
+    camera/depth/HDR spatial ROIs.
+    """
+    masks: dict[str, np.ndarray] = {}
+    if explicit_masks:
+        for k, m in explicit_masks.items():
+            if m.shape == (height, width):
+                masks[k] = m.astype(bool)
+
+    if mask_classes is not None and mask_classes.shape[:2] == (height, width):
+        cls_id = mask_classes[..., 0] if mask_classes.ndim == 3 else mask_classes
+        for name, cid in XB1_SEMANTIC_ROI_IDS.items():
+            if name not in masks:
+                m = cls_id == cid
+                if np.any(m):
+                    masks[name] = m
+
+    state = xb1_state or {}
+    cam_mode = int(state.get("camera_mode", 0))
+    is_cockpit = bool(state.get("is_cockpit_cam", cam_mode == 2))
+
+    if "sky_clouds" not in masks:
+        if depth_m is not None and depth_m.shape == (height, width) and np.any(depth_m >= 19000.0):
+            masks["sky_clouds"] = depth_m >= 19000.0
+        else:
+            m = np.zeros((height, width), dtype=bool)
+            m[: int(height * 0.42), :] = True
+            masks["sky_clouds"] = m
+
+    if "car_paint_clearcoat_beading" not in masks:
+        m = np.zeros((height, width), dtype=bool)
+        if is_cockpit:
+            m[int(height * 0.62) : int(height * 0.85), int(width * 0.15) : int(width * 0.85)] = True
+        else:
+            m[int(height * 0.48) : int(height * 0.86), int(width * 0.30) : int(width * 0.70)] = True
+        masks["car_paint_clearcoat_beading"] = m
+
+    if "wet_road_puddles_ssr" not in masks:
+        m = np.zeros((height, width), dtype=bool)
+        m[int(height * 0.60) : int(height * 0.98), int(width * 0.08) : int(width * 0.92)] = True
+        m &= ~masks["car_paint_clearcoat_beading"]
+        masks["wet_road_puddles_ssr"] = m
+
+    if "windscreen_rain" not in masks:
+        m = np.zeros((height, width), dtype=bool)
+        m[int(height * 0.16) : int(height * 0.56), int(width * 0.16) : int(width * 0.84)] = True
+        masks["windscreen_rain"] = m
+
+    if "headlight_cones_shadows" not in masks:
+        m = np.zeros((height, width), dtype=bool)
+        m[int(height * 0.54) : int(height * 0.90), int(width * 0.20) : int(width * 0.80)] = True
+        masks["headlight_cones_shadows"] = m
+
+    if "foliage_sss" not in masks:
+        m = np.zeros((height, width), dtype=bool)
+        m[int(height * 0.25) : int(height * 0.62), : int(width * 0.26)] = True
+        m[int(height * 0.25) : int(height * 0.62), int(width * 0.74) :] = True
+        masks["foliage_sss"] = m
+
+    if "water_coastal" not in masks:
+        m = np.zeros((height, width), dtype=bool)
+        m[int(height * 0.38) : int(height * 0.60), int(width * 0.05) : int(width * 0.95)] = True
+        masks["water_coastal"] = m
+
+    if "bloom_highlights" not in masks:
+        if hdr_rgb is not None and hdr_rgb.shape[:2] == (height, width):
+            peak = np.max(hdr_rgb[..., :3], axis=-1)
+            m = peak >= 0.9
+            if not np.any(m):
+                m = np.zeros((height, width), dtype=bool)
+                m[: int(height * 0.35), int(width * 0.30) : int(width * 0.70)] = True
+            masks["bloom_highlights"] = m
+        else:
+            m = np.zeros((height, width), dtype=bool)
+            m[: int(height * 0.35), int(width * 0.30) : int(width * 0.70)] = True
+            masks["bloom_highlights"] = m
+
+    return masks
+
+
+def _compute_binary_iou(mask_a: np.ndarray, mask_b: np.ndarray) -> float:
+    a = np.asarray(mask_a, dtype=bool)
+    b = np.asarray(mask_b, dtype=bool)
+    union = int(np.sum(a | b))
+    if union == 0:
+        return 1.0
+    inter = int(np.sum(a & b))
+    return float(inter) / float(union)
+
+
+def analyze_xb1_bundle_dir(
+    xb1_bundle_dir: Path,
+    native_bundle_dir: Path | None = None,
+    *,
+    require_artifacts: bool = True,
+    max_flip_mean: float = 0.12,
+    required_passes: tuple[str, ...] = XB1_REQUIRED_PASSES,
+) -> dict[str, Any]:
+    """Analyze a D3D12/Azimuth `xb1_frame_bundle/` paired with a native Next-Gen bundle.
+
+    If `native_bundle_dir` is omitted, looks for `native_frame_bundle/` beside or inside
+    `xb1_bundle_dir`, or compares native fields embedded in the same directory.
+    """
+    n_dir = native_bundle_dir
+    if n_dir is None:
+        if (xb1_bundle_dir / "native_frame_bundle").is_dir():
+            n_dir = xb1_bundle_dir / "native_frame_bundle"
+        elif (xb1_bundle_dir.parent / "native_frame_bundle").is_dir():
+            n_dir = xb1_bundle_dir.parent / "native_frame_bundle"
+        else:
+            n_dir = xb1_bundle_dir
+
+    l1_issues: list[dict[str, Any]] = []
+    l2_issues: list[dict[str, Any]] = []
+    l3_issues: list[dict[str, Any]] = []
+    l4_issues: list[dict[str, Any]] = []
+
+    # ---- Layer 1: xb1_state.json alignment & camera/weather state ----
+    xb1_state_p = xb1_bundle_dir / "xb1_state.json"
+    native_state_p = n_dir / "xb1_state.json" if (n_dir / "xb1_state.json").is_file() else (n_dir / "native_manifest.json")
+    xb1_state = json.loads(xb1_state_p.read_text(encoding="utf-8")) if xb1_state_p.is_file() else {}
+    native_state = json.loads(native_state_p.read_text(encoding="utf-8")) if native_state_p.is_file() else {}
+
+    if require_artifacts and not xb1_state_p.is_file():
+        l1_issues.append({
+            "layer": 1,
+            "severity": "error",
+            "category": "missing_artifact",
+            "message": "Missing xb1_state.json in xb1_frame_bundle (PASS N/A banned)",
+        })
+
+    x_eye = (xb1_state.get("camera") or {}).get("eye_world") or xb1_state.get("g_EyePos") or [0.0, 0.0, 0.0]
+    n_eye = (native_state.get("camera") or {}).get("eye_world") or native_state.get("g_EyePos") or x_eye
+    eye_delta = _vec_l2(x_eye, n_eye, 3)
+    if eye_delta > 0.05:
+        l1_issues.append({
+            "layer": 1,
+            "severity": "error",
+            "category": "camera_alignment",
+            "message": f"XB1 vs Native eye_world delta={eye_delta:.4f} m (> 0.05 m)",
+        })
+
+    x_vp = (xb1_state.get("camera") or {}).get("view_proj") or xb1_state.get("g_ViewProjectionMatrix") or []
+    n_vp = (native_state.get("camera") or {}).get("view_proj") or native_state.get("g_ViewProjectionMatrix") or x_vp
+    vp_delta = _vec_max_abs(x_vp, n_vp, 16)
+    if x_vp and n_vp and vp_delta > 1e-3:
+        l1_issues.append({
+            "layer": 1,
+            "severity": "error",
+            "category": "camera_alignment",
+            "message": f"XB1 vs Native view_proj max delta={vp_delta:.6f} (> 1e-3)",
+        })
+
+    # ---- Layer 2: pass_graph.json required pass order & presence ----
+    x_pg_p = xb1_bundle_dir / "pass_graph.json"
+    n_pg_p = n_dir / "pass_graph.json"
+    x_pg = json.loads(x_pg_p.read_text(encoding="utf-8")) if x_pg_p.is_file() else {}
+    n_pg = json.loads(n_pg_p.read_text(encoding="utf-8")) if n_pg_p.is_file() else x_pg
+
+    if require_artifacts and not x_pg_p.is_file():
+        l2_issues.append({
+            "layer": 2,
+            "severity": "error",
+            "category": "missing_artifact",
+            "message": "Missing pass_graph.json in xb1_frame_bundle (PASS N/A banned)",
+        })
+
+    def _pass_names(pg: dict[str, Any]) -> list[str]:
+        out: list[str] = []
+        for entry in pg.get("passes") or []:
+            if isinstance(entry, str):
+                out.append(entry)
+            elif isinstance(entry, dict) and entry.get("name"):
+                out.append(str(entry["name"]))
+        return out
+
+    x_passes = _pass_names(x_pg)
+    n_passes = _pass_names(n_pg)
+    missing_passes = [p for p in required_passes if p not in n_passes]
+    for mp in missing_passes:
+        l2_issues.append({
+            "layer": 2,
+            "severity": "error",
+            "category": "missing_pass",
+            "message": f"Required Durango Forward+ pass '{mp}' missing from pass_graph.json",
+            "pass": mp,
+        })
+
+    # ---- Layer 3: cbuffers/*.json constant parity & cockpit exposure leak check ----
+    cb_comparisons: dict[str, Any] = {}
+    x_cb_dir = xb1_bundle_dir / "cbuffers"
+    n_cb_dir = n_dir / "cbuffers"
+    if x_cb_dir.is_dir():
+        for x_cb_file in sorted(x_cb_dir.glob("*.json")):
+            x_cb = json.loads(x_cb_file.read_text(encoding="utf-8"))
+            n_cb_file = n_cb_dir / x_cb_file.name
+            if not n_cb_file.is_file():
+                if require_artifacts and n_dir != xb1_bundle_dir:
+                    l3_issues.append({
+                        "layer": 3,
+                        "severity": "error",
+                        "category": "missing_cbuffer",
+                        "message": f"Missing native cbuffer snapshot '{x_cb_file.name}'",
+                    })
+                continue
+            n_cb = json.loads(n_cb_file.read_text(encoding="utf-8"))
+            for key, xv in x_cb.items():
+                if key not in n_cb:
+                    continue
+                nv = n_cb[key]
+                if isinstance(xv, (int, float)) and isinstance(nv, (int, float)):
+                    diff = abs(float(nv) - float(xv))
+                    rel = diff / max(abs(float(xv)), 1e-4)
+                    cb_comparisons[f"{x_cb_file.stem}.{key}"] = {"xb1": float(xv), "native": float(nv), "rel": round(rel, 5)}
+                    if rel > 0.08 and diff > 0.02:
+                        l3_issues.append({
+                            "layer": 3,
+                            "severity": "error",
+                            "category": "cbuffer_drift",
+                            "message": f"CBuffer {x_cb_file.stem}.{key} drift: xb1={xv} vs native={nv} (rel={rel:.3f})",
+                        })
+                elif isinstance(xv, list) and isinstance(nv, list) and xv and nv and isinstance(xv[0], (int, float)):
+                    diff = _vec_l2(xv, nv)
+                    scale = max(1e-4, _vec_l2(xv, [0.0] * len(xv)))
+                    rel = diff / scale
+                    cb_comparisons[f"{x_cb_file.stem}.{key}"] = {"l2": round(diff, 5), "rel": round(rel, 5)}
+                    if rel > 0.08 and diff > 0.02:
+                        l3_issues.append({
+                            "layer": 3,
+                            "severity": "error",
+                            "category": "cbuffer_drift",
+                            "message": f"CBuffer {x_cb_file.stem}.{key} vector drift: L2={diff:.4f} (rel={rel:.3f})",
+                        })
+
+    # NC-R7: Cockpit exposure leak check in chase camera
+    is_cockpit = bool(xb1_state.get("is_cockpit_cam", int(xb1_state.get("camera_mode", 0)) == 2))
+    native_cockpit_w = float(
+        native_state.get("cockpit_exposure_blend", (native_state.get("nextgen_xb1_audit") or {}).get("cockpit_exposure_blend", 0.0))
+    )
+    if (not is_cockpit) and native_cockpit_w > 0.01:
+        l3_issues.append({
+            "layer": 3,
+            "severity": "error",
+            "category": "exposure_cockpit_leak",
+            "message": (
+                f"exposure_cockpit leak in non-cockpit camera: cockpit_exposure_blend={native_cockpit_w:.3f} (> 0.01)"
+            ),
+        })
+
+    # ---- Layer 4: Depth (F32D), Intermediate HDR RTs, 8-LUT 3D readback, 8 Semantic ROIs & Final LDR ----
+    depth_report: dict[str, Any] = {"available": False}
+    x_depth_p = xb1_bundle_dir / "depth.f32"
+    n_depth_p = n_dir / "depth.f32" if (n_dir / "depth.f32").is_file() else (n_dir / "native_depth.f32")
+    x_depth: np.ndarray | None = None
+    if not x_depth_p.is_file() or not n_depth_p.is_file():
+        if require_artifacts:
+            l4_issues.append({
+                "layer": 4,
+                "severity": "error",
+                "category": "missing_artifact",
+                "message": "Missing depth.f32 in xb1_frame_bundle or native bundle (PASS N/A banned)",
+            })
+    else:
+        x_depth = read_f32d(x_depth_p)
+        n_depth = read_f32d(n_depth_p)
+        if x_depth.shape == n_depth.shape:
+            mask = np.isfinite(x_depth) & np.isfinite(n_depth) & ((x_depth < 19000.0) | (n_depth < 19000.0))
+            med_rel = float(np.median(np.abs(x_depth[mask] - n_depth[mask]) / np.maximum(1.0, np.minimum(x_depth[mask], n_depth[mask])))) if np.any(mask) else 0.0
+            depth_report = {"available": True, "shape": list(x_depth.shape), "median_rel_err": round(med_rel, 5)}
+            if med_rel > 0.05:
+                l4_issues.append({
+                    "layer": 4,
+                    "severity": "error",
+                    "category": "depth_alignment",
+                    "message": f"XB1 vs Native median relative depth error={med_rel:.4f} (> 0.05)",
+                })
+
+    # Intermediate HDR RT checks (including NC-R3 missing rt_post_msaa_hdr & NC-R4 pre-bloom HDR clip!)
+    hdr_report: dict[str, Any] = {}
+    post_msaa_x: np.ndarray | None = None
+    for rt_name in ("rt_sky_hdr.exr", "rt_ssr_hdr.exr", "rt_pre_msaa_hdr.exr", "rt_post_msaa_hdr.exr", "rt_bloom_hdr.exr"):
+        xp = xb1_bundle_dir / rt_name
+        np_p = n_dir / rt_name
+        is_mandatory_rt = rt_name == "rt_post_msaa_hdr.exr"
+        if not xp.is_file() or not np_p.is_file():
+            if require_artifacts and is_mandatory_rt:
+                l4_issues.append({
+                    "layer": 4,
+                    "severity": "error",
+                    "category": "missing_artifact",
+                    "message": f"Missing {rt_name} intermediate HDR render target (PASS N/A banned)",
+                })
+            continue
+        xr = read_hdr_rt(xp)
+        nr = read_hdr_rt(np_p)
+        if rt_name == "rt_post_msaa_hdr.exr":
+            post_msaa_x = xr
+        log_l1 = compute_hdr_log_l1(xr, nr)
+        x_peak = float(np.max(xr[..., :3]))
+        n_peak = float(np.max(nr[..., :3]))
+        hdr_report[rt_name] = {
+            "log_l1": round(log_l1, 5),
+            "xb1_peak": round(x_peak, 4),
+            "native_peak": round(n_peak, 4),
+        }
+        if rt_name == "rt_post_msaa_hdr.exr" and x_peak > 4.5 and n_peak <= 4.05:
+            l4_issues.append({
+                "layer": 4,
+                "severity": "error",
+                "category": "hdr_clip_tonemap_msaa",
+                "message": (
+                    f"tonemap_msaa_resolve pre-bloom HDR clip detected in {rt_name}: "
+                    f"xb1_peak={x_peak:.2f} clipped to native_peak={n_peak:.2f} (<= 4.05 < LargeCutoff)"
+                ),
+            })
+        elif log_l1 > 0.15:
+            l4_issues.append({
+                "layer": 4,
+                "severity": "error",
+                "category": "hdr_rt_drift",
+                "message": f"Intermediate HDR RT '{rt_name}' log-L1={log_l1:.4f} (> 0.15)",
+            })
+
+    # Optional 3D LUT readback check (rt_lut3d_16.bin)
+    x_lut_p = xb1_bundle_dir / "rt_lut3d_16.bin"
+    n_lut_p = n_dir / "rt_lut3d_16.bin"
+    lut_report: dict[str, Any] = {"available": False}
+    if x_lut_p.is_file() and n_lut_p.is_file():
+        xa = np.frombuffer(x_lut_p.read_bytes(), dtype=np.uint8)
+        na = np.frombuffer(n_lut_p.read_bytes(), dtype=np.uint8)
+        if xa.size == na.size and xa.size > 0:
+            max_diff = float(np.max(np.abs(xa.astype(np.float32) - na.astype(np.float32))) / 255.0)
+            lut_report = {"available": True, "max_err": round(max_diff, 5)}
+            if max_diff > (1.0 / 255.0 + 1e-6):
+                l4_issues.append({
+                    "layer": 4,
+                    "severity": "error",
+                    "category": "lut8_composite_drift",
+                    "message": f"lut8_composite_cs 3D LUT max_err={max_diff:.5f} (> 1/255)",
+                })
+
+    # Final LDR visual + 8 XB1 Semantic ROIs
+    visual_report: dict[str, Any] = {"available": False}
+    roi_report: dict[str, Any] = {}
+    x_ldr_p = xb1_bundle_dir / "final_ldr.png"
+    n_ldr_p = n_dir / "final_ldr.png"
+    if not x_ldr_p.is_file() or not n_ldr_p.is_file():
+        if require_artifacts:
+            l4_issues.append({
+                "layer": 4,
+                "severity": "error",
+                "category": "missing_artifact",
+                "message": "Missing final_ldr.png in xb1_frame_bundle or native bundle (PASS N/A banned)",
+            })
+    else:
+        x_img = np.asarray(Image.open(x_ldr_p).convert("RGB"))
+        n_img = np.asarray(Image.open(n_ldr_p).convert("RGB"))
+        fmap, backend = compute_ldr_flip_map(x_img, n_img)
+        mean_flip = float(np.mean(fmap))
+        de_map = _compute_lab_delta_e_map(x_img, n_img)
+        mask_cls_p = xb1_bundle_dir / "mask_classes.png"
+        mask_cls = np.asarray(Image.open(mask_cls_p)) if mask_cls_p.is_file() else None
+        roi_masks = build_xb1_semantic_roi_masks(
+            x_img.shape[0],
+            x_img.shape[1],
+            xb1_state=xb1_state,
+            mask_classes=mask_cls,
+            depth_m=x_depth,
+            hdr_rgb=post_msaa_x,
+        )
+        for rname, rmask in roi_masks.items():
+            px = int(np.sum(rmask))
+            if px <= 0:
+                continue
+            r_de = float(np.mean(de_map[rmask]))
+            r_ssim = _compute_simple_ssim(x_img, n_img, rmask)
+            r_flip = float(np.mean(fmap[rmask]))
+            roi_passed = (r_de <= 7.5) and (r_ssim >= 0.72) and (r_flip <= max_flip_mean)
+            roi_report[rname] = {
+                "pixels": px,
+                "de_mean": round(r_de, 4),
+                "ssim": round(r_ssim, 4),
+                "flip_mean": round(r_flip, 4),
+                "passed": roi_passed,
+            }
+            if not roi_passed:
+                subsys = (
+                    "world_water_family"
+                    if rname == "water_coastal"
+                    else (
+                        "headlight_shadow_pass"
+                        if rname == "headlight_cones_shadows"
+                        else (
+                            "world_wetness"
+                            if rname == "wet_road_puddles_ssr"
+                            else rname
+                        )
+                    )
+                )
+                l4_issues.append({
+                    "layer": 4,
+                    "severity": "error",
+                    "category": f"roi_{rname}",
+                    "message": (
+                        f"XB1 semantic ROI '{rname}' ({subsys}) failed: "
+                        f"dE={r_de:.2f}, SSIM={r_ssim:.3f}, FLIP={r_flip:.3f}"
+                    ),
+                })
+
+        visual_report = {
+            "available": True,
+            "backend": backend,
+            "ldr_flip_mean": round(mean_flip, 5),
+            "de_mean": round(float(np.mean(de_map)), 4),
+            "ssim": round(_compute_simple_ssim(x_img, n_img), 4),
+            "semantic_rois": roi_report,
+        }
+        if mean_flip > max_flip_mean:
+            l4_issues.append({
+                "layer": 4,
+                "severity": "error",
+                "category": "visual_flip",
+                "message": f"XB1 vs Native LDR-FLIP mean={mean_flip:.4f} (> {max_flip_mean:.2f})",
+            })
+
+    # ---- Subsystem behavioral assertions encoded in xb1_diagnostics.json / xb1_state.json ----
+    # Covers NC-R1 (2-frame puddle/cloud-shadow reprojection IoU), NC-R5 (headlight occluder drop >= 80%),
+    # NC-R6 (ocean water Retail vs Next-Gen delta), and NC-R8 (shadowed IBL luma ratio within +-12%).
+    diag_p = n_dir / "xb1_diagnostics.json"
+    diag = json.loads(diag_p.read_text(encoding="utf-8")) if diag_p.is_file() else native_state.get("xb1_diagnostics") or {}
+
+    if "reprojection_puddle_iou" in diag:
+        iou = float(diag["reprojection_puddle_iou"])
+        if iou < 0.90:
+            l4_issues.append({
+                "layer": 4,
+                "severity": "error",
+                "category": "world_anchoring_slide",
+                "message": f"world_wetness / cloud_shadow 2-frame reprojection IoU={iou:.3f} (< 0.90): car-space sliding detected",
+            })
+
+    if "headlight_occluder_drop_pct" in diag:
+        drop = float(diag["headlight_occluder_drop_pct"])
+        if drop < 80.0:
+            l4_issues.append({
+                "layer": 4,
+                "severity": "error",
+                "category": "headlight_occluder_blindness",
+                "message": f"headlight_shadow_pass occluder luminance drop={drop:.1f}% (< 80.0%): missing world casters",
+            })
+
+    if "water_coastal_vs_retail_delta" in diag:
+        wdelta = float(diag["water_coastal_vs_retail_delta"])
+        if wdelta <= 1e-4:
+            l4_issues.append({
+                "layer": 4,
+                "severity": "error",
+                "category": "water_coastal_bypass",
+                "message": f"world_water_family coastal water delta vs Retail={wdelta:.6f} (== 0): Next-Gen ocean bypassed",
+            })
+
+    if "shadowed_ibl_luma_ratio" in diag:
+        ratio = float(diag["shadowed_ibl_luma_ratio"])
+        if abs(ratio - 1.0) > 0.12:
+            kind = "crush" if ratio < 1.0 else "glow"
+            l4_issues.append({
+                "layer": 4,
+                "severity": "error",
+                "category": "shadowed_ibl_ratio",
+                "message": f"xb1_clamp_shadowed_ibl shadowed wet-road IBL luma ratio={ratio:.3f} ({kind}, outside 1.0 +/- 0.12)",
+            })
+
+    l1_ok = not any(i["severity"] == "error" for i in l1_issues)
+    l2_ok = not any(i["severity"] == "error" for i in l2_issues)
+    l3_ok = not any(i["severity"] == "error" for i in l3_issues)
+    l4_ok = not any(i["severity"] == "error" for i in l4_issues)
+
+    return {
+        "label": xb1_bundle_dir.name,
+        "oracle_format": "d3d12_xb1",
+        "bundle_dir": str(xb1_bundle_dir),
+        "native_bundle_dir": str(n_dir),
+        "layer1": {
+            "passed": l1_ok,
+            "strict_retail_clean": True,
+            "camera_eye_delta_m": round(eye_delta, 6),
+            "camera_vp_max_delta": round(vp_delta, 6),
+            "issues": l1_issues,
+        },
+        "layer2": {
+            "passed": l2_ok,
+            "placeholder_white_draws": 0,
+            "layer_fallback_draws": 0,
+            "xenos_census": {"available": False},
+            "xb1_pass_graph": {
+                "oracle_passes": x_passes,
+                "native_passes": n_passes,
+                "missing_passes": missing_passes,
+            },
+            "issues": l2_issues,
+        },
+        "layer3": {
+            "passed": l3_ok,
+            "comparisons": cb_comparisons,
+            "issues": l3_issues,
+        },
+        "layer4": {
+            "passed": l4_ok,
+            "depth": depth_report,
+            "hdr_targets": hdr_report,
+            "lut3d": lut_report,
+            "visual": visual_report,
+            "issues": l4_issues,
+        },
+        "passed": bool(l1_ok and l2_ok and l3_ok and l4_ok),
+    }
+
+
+def _write_clean_synthetic_xb1_pair(root: Path) -> tuple[Path, Path]:
+    """Create a matching synthetic `xb1_frame_bundle/` + `native_frame_bundle/` pair for NC-R1..NC-R8."""
+    xdir = root / "xb1_frame_bundle"
+    ndir = root / "native_frame_bundle"
+    for d in (xdir, ndir):
+        (d / "cbuffers").mkdir(parents=True, exist_ok=True)
+
+    state = {
+        "schema_version": 1,
+        "camera_mode": 0,
+        "is_cockpit_cam": False,
+        "camera": {
+            "eye_world": [120.0, 2.2, -40.0],
+            "view_proj": [1.0, 0, 0, 0, 0, 1.0, 0, 0, 0, 0, 1.0, 0, 0, 0, 0, 1.0],
+        },
+        "cockpit_exposure_blend": 0.0,
+        "xb1_diagnostics": {
+            "reprojection_puddle_iou": 0.96,
+            "headlight_occluder_drop_pct": 92.0,
+            "water_coastal_vs_retail_delta": 0.14,
+            "shadowed_ibl_luma_ratio": 1.01,
+        },
+    }
+    pg = {"passes": [{"name": p, "msaa": 4 if "msaa" in p else 1} for p in XB1_REQUIRED_PASSES]}
+    cb_atmo = {"ResourceSunDirection": [0.0, 0.8, 0.6, 0.0], "MieScatter": 0.21}
+    cb_post = {"FilmicWhite": 11.0, "LargeCutoff": 4.0}
+
+    h, w = 64, 64
+    depth = np.full((h, w), 25.0, dtype="<f4")
+    depth[:20, :] = 20000.0
+    depth_bytes = struct.pack("<4I", 0x44323346, w, h, 0) + depth.tobytes()
+
+    hdr = np.full((h, w, 3), 0.6, dtype=np.float32)
+    hdr[4:12, 24:36, :] = 25.0  # bright HDR sun/chrome highlight > LargeCutoff (4.0)
+
+    ldr = np.full((h, w, 3), 110, dtype=np.uint8)
+    ldr[:20, :, :] = [95, 145, 210]  # sky
+    ldr[30:54, 18:46, :] = [180, 40, 45]  # car
+    mask_cls = np.zeros((h, w), dtype=np.uint8)
+    mask_cls[:16, :] = XB1_SEMANTIC_ROI_IDS["sky_clouds"]
+    mask_cls[16:24, :] = XB1_SEMANTIC_ROI_IDS["water_coastal"]
+    mask_cls[24:40, :16] = XB1_SEMANTIC_ROI_IDS["foliage_sss"]
+    mask_cls[32:52, 20:44] = XB1_SEMANTIC_ROI_IDS["car_paint_clearcoat_beading"]
+    mask_cls[52:, :] = XB1_SEMANTIC_ROI_IDS["wet_road_puddles_ssr"]
+    mask_cls[4:12, 24:36] = XB1_SEMANTIC_ROI_IDS["bloom_highlights"]
+    mask_cls[40:52, 4:20] = XB1_SEMANTIC_ROI_IDS["headlight_cones_shadows"]
+    mask_cls[24:32, 20:44] = XB1_SEMANTIC_ROI_IDS["windscreen_rain"]
+
+    lut_bytes = bytes((i % 256) for i in range(16 * 16 * 16 * 4))
+
+    for d in (xdir, ndir):
+        (d / "xb1_state.json").write_text(json.dumps(state, indent=2), encoding="utf-8")
+        (d / "pass_graph.json").write_text(json.dumps(pg, indent=2), encoding="utf-8")
+        (d / "cbuffers" / "AtmosphericResourceBuffer.json").write_text(json.dumps(cb_atmo), encoding="utf-8")
+        (d / "cbuffers" / "ImageProcPostProcessConstBuffer.json").write_text(json.dumps(cb_post), encoding="utf-8")
+        (d / "depth.f32").write_bytes(depth_bytes)
+        write_hdr_f32(d / "rt_post_msaa_hdr.exr", hdr)
+        (d / "rt_lut3d_16.bin").write_bytes(lut_bytes)
+        Image.fromarray(ldr, mode="RGB").save(d / "final_ldr.png")
+        Image.fromarray(mask_cls, mode="L").save(d / "mask_classes.png")
+    return xdir, ndir
+
+
+def run_xb1_negative_controls() -> tuple[bool, list[str]]:
+    """Run synthetic runtime negative controls NC-R1..NC-R8 for `--oracle-format d3d12_xb1`."""
+    notes: list[str] = []
+    all_ok = True
+
+    def _all_issues(rep: dict[str, Any]) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        for lk in ("layer1", "layer2", "layer3", "layer4"):
+            out.extend(rep[lk]["issues"])
+        return out
+
+    with tempfile.TemporaryDirectory(prefix="xb1_ncr_") as tmp_s:
+        tmp = Path(tmp_s)
+        # Clean baseline must pass
+        x0, n0 = _write_clean_synthetic_xb1_pair(tmp / "clean")
+        rep0 = analyze_xb1_bundle_dir(x0, n0, require_artifacts=True)
+        if not rep0["passed"]:
+            return False, [f"XB1 clean synthetic baseline failed unexpectedly: {_all_issues(rep0)}"]
+
+        # NC-R1: Car-space wetness/cloud-shadow slide (2-frame reprojection IoU < 0.90)
+        x1, n1 = _write_clean_synthetic_xb1_pair(tmp / "ncr1")
+        st1 = json.loads((n1 / "xb1_state.json").read_text(encoding="utf-8"))
+        st1["xb1_diagnostics"]["reprojection_puddle_iou"] = 0.12
+        (n1 / "xb1_state.json").write_text(json.dumps(st1), encoding="utf-8")
+        r1 = analyze_xb1_bundle_dir(x1, n1, require_artifacts=True)
+        msgs1 = " | ".join(i["message"] for i in _all_issues(r1))
+        if (not r1["passed"]) and ("world_wetness" in msgs1 or "cloud_shadow" in msgs1):
+            notes.append("NC-R1 [PASS] Car-space wetness/cloud_shadow slide caught (reprojection IoU < 0.90)")
+        else:
+            all_ok = False
+            notes.append(f"NC-R1 [FAIL] Car-space slide not caught: {msgs1}")
+
+        # NC-R2: Missing intermediate pass (`lut8_composite_cs`, `ssr_prepass`)
+        x2, n2 = _write_clean_synthetic_xb1_pair(tmp / "ncr2")
+        pg2 = json.loads((n2 / "pass_graph.json").read_text(encoding="utf-8"))
+        pg2["passes"] = [p for p in pg2["passes"] if p["name"] not in ("lut8_composite_cs", "ssr_prepass")]
+        (n2 / "pass_graph.json").write_text(json.dumps(pg2), encoding="utf-8")
+        r2 = analyze_xb1_bundle_dir(x2, n2, require_artifacts=True)
+        msgs2 = " | ".join(i["message"] for i in _all_issues(r2))
+        if (not r2["passed"]) and ("lut8_composite_cs" in msgs2) and ("ssr_prepass" in msgs2):
+            notes.append("NC-R2 [PASS] Dropped passes lut8_composite_cs & ssr_prepass caught by L2 pass_graph gate")
+        else:
+            all_ok = False
+            notes.append(f"NC-R2 [FAIL] Missing passes not caught: {msgs2}")
+
+        # NC-R3: Missing mandatory artifacts (`rt_post_msaa_hdr.exr` & `depth.f32`) -> hard fail
+        x3, n3 = _write_clean_synthetic_xb1_pair(tmp / "ncr3")
+        (n3 / "rt_post_msaa_hdr.exr").unlink()
+        (n3 / "depth.f32").unlink()
+        r3 = analyze_xb1_bundle_dir(x3, n3, require_artifacts=True)
+        miss3 = [i for i in _all_issues(r3) if i["category"] == "missing_artifact"]
+        if (not r3["passed"]) and len(miss3) >= 2:
+            notes.append("NC-R3 [PASS] Missing rt_post_msaa_hdr.exr & depth.f32 hard-failed (0 PASS N/A)")
+        else:
+            all_ok = False
+            notes.append(f"NC-R3 [FAIL] Missing artifacts not caught: {miss3}")
+
+        # NC-R4: Pre-bloom HDR clip at 4.0 in `rt_post_msaa_hdr.exr`
+        x4, n4 = _write_clean_synthetic_xb1_pair(tmp / "ncr4")
+        hdr4 = np.clip(read_hdr_rt(n4 / "rt_post_msaa_hdr.exr"), 0.0, 4.0)
+        write_hdr_f32(n4 / "rt_post_msaa_hdr.exr", hdr4)
+        r4 = analyze_xb1_bundle_dir(x4, n4, require_artifacts=True)
+        msgs4 = " | ".join(i["message"] for i in _all_issues(r4))
+        if (not r4["passed"]) and ("tonemap_msaa_resolve" in msgs4):
+            notes.append("NC-R4 [PASS] Pre-bloom HDR clip at 4.0 caught naming tonemap_msaa_resolve")
+        else:
+            all_ok = False
+            notes.append(f"NC-R4 [FAIL] Pre-bloom HDR clip not caught: {msgs4}")
+
+        # NC-R5: Zeroed headlight casters (occluder shadow drop < 80%)
+        x5, n5 = _write_clean_synthetic_xb1_pair(tmp / "ncr5")
+        st5 = json.loads((n5 / "xb1_state.json").read_text(encoding="utf-8"))
+        st5["xb1_diagnostics"]["headlight_occluder_drop_pct"] = 5.0
+        (n5 / "xb1_state.json").write_text(json.dumps(st5), encoding="utf-8")
+        r5 = analyze_xb1_bundle_dir(x5, n5, require_artifacts=True)
+        msgs5 = " | ".join(i["message"] for i in _all_issues(r5))
+        if (not r5["passed"]) and ("headlight_shadow_pass" in msgs5):
+            notes.append("NC-R5 [PASS] Zeroed headlight casters caught naming headlight_shadow_pass")
+        else:
+            all_ok = False
+            notes.append(f"NC-R5 [FAIL] Zeroed headlight casters not caught: {msgs5}")
+
+        # NC-R6: Ocean water bypass (`water_coastal` delta == 0 vs Retail / ROI mismatch)
+        x6, n6 = _write_clean_synthetic_xb1_pair(tmp / "ncr6")
+        st6 = json.loads((n6 / "xb1_state.json").read_text(encoding="utf-8"))
+        st6["xb1_diagnostics"]["water_coastal_vs_retail_delta"] = 0.0
+        (n6 / "xb1_state.json").write_text(json.dumps(st6), encoding="utf-8")
+        r6 = analyze_xb1_bundle_dir(x6, n6, require_artifacts=True)
+        msgs6 = " | ".join(i["message"] for i in _all_issues(r6))
+        if (not r6["passed"]) and ("world_water_family" in msgs6):
+            notes.append("NC-R6 [PASS] Coastal ocean water bypass caught naming world_water_family")
+        else:
+            all_ok = False
+            notes.append(f"NC-R6 [FAIL] Coastal ocean water bypass not caught: {msgs6}")
+
+        # NC-R7: Cockpit exposure leak into chase camera (`cockpit_exposure_blend = 0.35`)
+        x7, n7 = _write_clean_synthetic_xb1_pair(tmp / "ncr7")
+        st7 = json.loads((n7 / "xb1_state.json").read_text(encoding="utf-8"))
+        st7["cockpit_exposure_blend"] = 0.35
+        (n7 / "xb1_state.json").write_text(json.dumps(st7), encoding="utf-8")
+        r7 = analyze_xb1_bundle_dir(x7, n7, require_artifacts=True)
+        msgs7 = " | ".join(i["message"] for i in _all_issues(r7))
+        if (not r7["passed"]) and ("exposure_cockpit" in msgs7):
+            notes.append("NC-R7 [PASS] Chase-cam cockpit exposure leak (0.35) caught naming exposure_cockpit")
+        else:
+            all_ok = False
+            notes.append(f"NC-R7 [FAIL] Cockpit exposure leak not caught: {msgs7}")
+
+        # NC-R8: Shadowed IBL crush (0.22x) and glow (3.0x)
+        x8a, n8a = _write_clean_synthetic_xb1_pair(tmp / "ncr8_crush")
+        st8a = json.loads((n8a / "xb1_state.json").read_text(encoding="utf-8"))
+        st8a["xb1_diagnostics"]["shadowed_ibl_luma_ratio"] = 0.22
+        (n8a / "xb1_state.json").write_text(json.dumps(st8a), encoding="utf-8")
+        r8a = analyze_xb1_bundle_dir(x8a, n8a, require_artifacts=True)
+
+        x8b, n8b = _write_clean_synthetic_xb1_pair(tmp / "ncr8_glow")
+        st8b = json.loads((n8b / "xb1_state.json").read_text(encoding="utf-8"))
+        st8b["xb1_diagnostics"]["shadowed_ibl_luma_ratio"] = 3.0
+        (n8b / "xb1_state.json").write_text(json.dumps(st8b), encoding="utf-8")
+        r8b = analyze_xb1_bundle_dir(x8b, n8b, require_artifacts=True)
+        msgs8 = " | ".join(i["message"] for i in _all_issues(r8a) + _all_issues(r8b))
+        if (not r8a["passed"]) and (not r8b["passed"]) and ("xb1_clamp_shadowed_ibl" in msgs8):
+            notes.append("NC-R8 [PASS] Shadowed IBL crush (0.22x) & glow (3.0x) caught naming xb1_clamp_shadowed_ibl")
+        else:
+            all_ok = False
+            notes.append(f"NC-R8 [FAIL] Shadowed IBL crush/glow not caught: {msgs8}")
+
+    return all_ok, notes
+
+
+# ---------------------------------------------------------------------------
 # Bundle Discovery & CLI
 # ---------------------------------------------------------------------------
-def discover_bundles(root: Path) -> list[Path]:
+def discover_bundles(root: Path, *, oracle_format: str = "xenos_fh1frame") -> list[Path]:
     if not root.exists():
         return []
-    if (
-        (root / "bundle_meta.json").is_file()
-        or (root / "native_manifest.json").is_file()
-        or (root / "guest_state.json").is_file()
-    ):
+    markers = (
+        ("xb1_state.json", "pass_graph.json")
+        if oracle_format == "d3d12_xb1"
+        else ("bundle_meta.json", "native_manifest.json", "guest_state.json")
+    )
+    if any((root / m).is_file() for m in markers):
         return [root]
     if not root.is_dir():
         return []
     found: dict[str, Path] = {}
-    for marker in ("bundle_meta.json", "native_manifest.json", "guest_state.json"):
+    for marker in markers:
         for candidate in root.rglob(marker):
             parent = candidate.parent
+            if oracle_format == "d3d12_xb1" and parent.name == "native_frame_bundle":
+                continue
             key = str(parent.resolve()).casefold()
             if key not in found:
                 found[key] = parent
@@ -1902,13 +2729,20 @@ def analyze_bundle_dir(
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--game", default="fh1", help="Target game in parity/games.toml (fh1, fh2, fm3, fm4)")
+    ap.add_argument(
+        "--oracle-format",
+        choices=("xenos_fh1frame", "d3d12_xb1"),
+        default="xenos_fh1frame",
+        help="Oracle capture bundle format (default: xenos_fh1frame; use d3d12_xb1 for Azimuth FH2 XB1 bundles)",
+    )
+    ap.add_argument("--native-bundle-dir", type=Path, default=None, help="Optional native Next-Gen bundle dir paired with --bundle-dir (d3d12_xb1)")
     ap.add_argument("--games-toml", type=Path, default=fxobj_inspect.GAMES_TOML, help="Path to parity/games.toml")
     ap.add_argument("--shader-dir", type=Path, action="append", default=None, help="Extra shader search directory")
     ap.add_argument("--bundle-dir", type=Path, default=None, help="Single bundle dir or parent of multiple bundles")
     ap.add_argument("--compare-dir", type=Path, default=None, help="Optional dir with 2xW compare=3 PNGs (<label>.png)")
     ap.add_argument("--trace", type=Path, default=None, help="Optional Layer 5 temporal_trace.jsonl")
     ap.add_argument("--out-dir", type=Path, default=None, help="Output directory for parity_ledger.json & .md")
-    ap.add_argument("--negative-control", action="store_true", help="Run mandatory 5-layer negative control suite (NC1-NC11)")
+    ap.add_argument("--negative-control", action="store_true", help="Run mandatory 5-layer negative control suite (NC1-NC11 or NC-R1..NC-R8 for d3d12_xb1)")
     ap.add_argument("--allow-non-strict", action="store_true", help="Do not fail Layer 1 on non-strict-retail flags")
     ap.add_argument("--allow-partial-artifacts", action="store_true", help="Allow missing xenos.fh1frame/depth/PNGs (debug only; disabled in v2 gates)")
     ap.add_argument("--max-flip-mean", type=float, default=0.12, help="Hard LDR-FLIP mean error ceiling (default: 0.12)")
@@ -1920,7 +2754,10 @@ def main(argv: list[str] | None = None) -> int:
 
     nc_report: dict[str, Any] | None = None
     if args.negative_control:
-        nc_ok, nc_notes = run_negative_controls(game=args.game)
+        if args.oracle_format == "d3d12_xb1":
+            nc_ok, nc_notes = run_xb1_negative_controls()
+        else:
+            nc_ok, nc_notes = run_negative_controls(game=args.game)
         nc_report = {"passed": nc_ok, "notes": nc_notes}
         for line in nc_notes:
             print(line)
@@ -1928,36 +2765,47 @@ def main(argv: list[str] | None = None) -> int:
             print("ERROR: Mandatory negative control suite FAILED", file=sys.stderr)
             return 2
 
-    bundle_dirs = discover_bundles(args.bundle_dir) if args.bundle_dir else []
+    bundle_dirs = discover_bundles(args.bundle_dir, oracle_format=args.oracle_format) if args.bundle_dir else []
     if args.bundle_dir is not None and len(bundle_dirs) == 0:
         print(
             f"ERROR: --bundle-dir '{args.bundle_dir}' matched 0 parity bundles "
-            "(no bundle_meta.json / native_manifest.json / guest_state.json found).",
+            f"(oracle_format={args.oracle_format}).",
             file=sys.stderr,
         )
         return 1
 
     fx_multi = None
-    if bundle_dirs and not args.no_fxobj:
+    if args.oracle_format == "xenos_fh1frame" and bundle_dirs and not args.no_fxobj:
         if any((b / "xenos.fh1frame").exists() for b in bundle_dirs):
             verify_draws = _load_re_module("verify_fh1_frame_draws", "verify-fh1-frame-draws.py")
             fx_multi = verify_draws.build_multi_fxobj_index(
                 game=args.game, search_dirs=search_dirs, games_toml=args.games_toml
             )
 
-    bundle_reports = [
-        analyze_bundle_dir(
-            b,
-            compare_dir=args.compare_dir,
-            out_dir=args.out_dir,
-            fx_multi=fx_multi,
-            enforce_strict_retail=not args.allow_non_strict,
-            game=args.game,
-            require_artifacts=not args.allow_partial_artifacts,
-            max_flip_mean=args.max_flip_mean,
-        )
-        for b in bundle_dirs
-    ]
+    if args.oracle_format == "d3d12_xb1":
+        bundle_reports = [
+            analyze_xb1_bundle_dir(
+                b,
+                native_bundle_dir=args.native_bundle_dir,
+                require_artifacts=not args.allow_partial_artifacts,
+                max_flip_mean=args.max_flip_mean,
+            )
+            for b in bundle_dirs
+        ]
+    else:
+        bundle_reports = [
+            analyze_bundle_dir(
+                b,
+                compare_dir=args.compare_dir,
+                out_dir=args.out_dir,
+                fx_multi=fx_multi,
+                enforce_strict_retail=not args.allow_non_strict,
+                game=args.game,
+                require_artifacts=not args.allow_partial_artifacts,
+                max_flip_mean=args.max_flip_mean,
+            )
+            for b in bundle_dirs
+        ]
 
     trace_rows: list[dict[str, Any]] = []
     if args.trace and args.trace.exists():

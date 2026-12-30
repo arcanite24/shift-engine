@@ -17,6 +17,7 @@
 #include "render/pgeo_tex_async.h"
 #include "render/showroom_damage_deform.h"
 #include "render/showroom_driver_variants.h"
+#include "render/weather_state.h"
 #include "render/world_cubemap_upload.h"
 #include "render/world_draw_grid.h"
 #include "shift/core/string_utils.h"
@@ -231,6 +232,7 @@ void Showroom::destroy_sky_and_vfx_resources(VkDevice d) {
 Showroom::Showroom(Renderer& renderer) : r_(renderer) {}
 
 Showroom::~Showroom() {
+  modern::reset_nextgen_weather_for(this);
   world_draw_grid::erase(this);
   clear_smash_hide_state();
   clear_world_cutout_cache();

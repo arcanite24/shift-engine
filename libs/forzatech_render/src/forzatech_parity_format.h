@@ -70,6 +70,13 @@ inline void linearize_depth_buffer(std::span<const float> raw, float near_plane,
   }
 }
 
+inline bool any_nextgen_tier_active(const ParityManifestInput& in) {
+  return in.nextgen_feature_mask != 0u || in.nextgen_weather_quality != 0u || in.nextgen_atmosphere_quality != 0u ||
+         in.nextgen_cloud_shadows != 0u || in.nextgen_pbr_ibl_quality != 0u || in.nextgen_foliage_quality != 0u ||
+         in.nextgen_hdr_aa_mode != 0u || in.nextgen_bloom_grading_mode != 0u || in.nextgen_headlight_shadows != 0u ||
+         in.nextgen_water_quality != 0u || in.nextgen_wetness_override >= 0.0f;
+}
+
 inline bool is_strict_retail_clean(const ParityManifestInput& in, std::vector<std::string>& violations) {
   violations.clear();
   if (in.vrs_active) violations.emplace_back("vrs_active=true");
@@ -79,7 +86,42 @@ inline bool is_strict_retail_clean(const ParityManifestInput& in, std::vector<st
   if (in.vol_fog) violations.emplace_back("volumetric_fog=true");
   if (in.hex_tiling) violations.emplace_back("hex_tiling=true");
   if (in.rt_mode != 0u) violations.emplace_back("rt_mode!=0");
+  if (in.nextgen_feature_mask != 0u) violations.emplace_back("nextgen_feature_mask!=0");
+  if (in.nextgen_weather_quality != 0u) violations.emplace_back("nextgen_weather_quality!=0");
+  if (in.nextgen_atmosphere_quality != 0u) violations.emplace_back("nextgen_atmosphere_quality!=0");
+  if (in.nextgen_cloud_shadows != 0u) violations.emplace_back("nextgen_cloud_shadows!=0");
+  if (in.nextgen_pbr_ibl_quality != 0u) violations.emplace_back("nextgen_pbr_ibl_quality!=0");
+  if (in.nextgen_foliage_quality != 0u) violations.emplace_back("nextgen_foliage_quality!=0");
+  if (in.nextgen_hdr_aa_mode != 0u) violations.emplace_back("nextgen_hdr_aa_mode!=0");
+  if (in.nextgen_bloom_grading_mode != 0u) violations.emplace_back("nextgen_bloom_grading_mode!=0");
+  if (in.nextgen_headlight_shadows != 0u) violations.emplace_back("nextgen_headlight_shadows!=0");
+  if (in.nextgen_water_quality != 0u) violations.emplace_back("nextgen_water_quality!=0");
+  if (in.nextgen_wetness_override >= 0.0f) violations.emplace_back("nextgen_wetness_override>=0");
   return violations.empty();
+}
+
+inline void append_nextgen_xb1_audit_json(std::string& out, const ParityManifestInput& in) {
+  if (!any_nextgen_tier_active(in)) return;
+  out += "  \"nextgen_xb1_audit\": {\n";
+  out += "    \"feature_mask\": " + std::to_string(in.nextgen_feature_mask) + ",\n";
+  out += "    \"msaa\": " + std::to_string(in.msaa) + ",\n";
+  out += "    \"weather_quality\": " + std::to_string(unsigned(in.nextgen_weather_quality)) + ",\n";
+  out += "    \"weather_preset\": " + std::to_string(unsigned(in.nextgen_weather_preset)) + ",\n";
+  out += "    \"wetness_override\": ";
+  append_num(out, double(in.nextgen_wetness_override));
+  out += ",\n    \"weather_state\": ";
+  append_vec(out, in.nextgen_weather_state, 4u);
+  out += ",\n    \"weather_state2\": ";
+  append_vec(out, in.nextgen_weather_state2, 4u);
+  out += ",\n    \"atmosphere_quality\": " + std::to_string(unsigned(in.nextgen_atmosphere_quality)) + ",\n";
+  out += "    \"cloud_shadows\": " + std::to_string(unsigned(in.nextgen_cloud_shadows)) + ",\n";
+  out += "    \"pbr_ibl_quality\": " + std::to_string(unsigned(in.nextgen_pbr_ibl_quality)) + ",\n";
+  out += "    \"foliage_quality\": " + std::to_string(unsigned(in.nextgen_foliage_quality)) + ",\n";
+  out += "    \"hdr_aa_mode\": " + std::to_string(unsigned(in.nextgen_hdr_aa_mode)) + ",\n";
+  out += "    \"bloom_grading_mode\": " + std::to_string(unsigned(in.nextgen_bloom_grading_mode)) + ",\n";
+  out += "    \"headlight_shadows\": " + std::to_string(unsigned(in.nextgen_headlight_shadows)) + ",\n";
+  out += "    \"water_quality\": " + std::to_string(unsigned(in.nextgen_water_quality)) + "\n";
+  out += "  },\n";
 }
 
 inline void append_strict_and_camera_json(std::string& out, const ParityManifestInput& in, bool strict_ok,
@@ -303,6 +345,7 @@ inline std::string format_native_manifest_json(const ParityManifestInput& in) {
   out += "  \"world_name\": \"" + escape_json_str(in.world_name) + "\",\n";
   out += "  \"device_name\": \"" + escape_json_str(in.device_name) + "\",\n";
   append_strict_and_camera_json(out, in, strict_ok, violations);
+  append_nextgen_xb1_audit_json(out, in);
   append_lighting_json(out, in);
   append_entities_and_draws_json(out, in);
   out += "}\n";

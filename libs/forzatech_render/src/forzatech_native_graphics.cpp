@@ -177,6 +177,37 @@ void apply_granular_overrides(carview::modern::GraphicsSettings& g, const ShiftN
   g.rt_denoise = (desc.rt_denoise != 0u);
 }
 
+void apply_nextgen_partial_overrides(carview::modern::GraphicsSettings& g, const ShiftNativeGraphicsDesc& desc) {
+  if (desc.anisotropy > 0.0f) g.anisotropy = std::clamp(desc.anisotropy, 1.0f, 16.0f);
+  if (std::fabs(desc.mip_bias) > 1e-4f) g.mip_bias = std::clamp(desc.mip_bias, -2.0f, 0.5f);
+  if (desc.texture_cap != 0u) g.texture_cap = to_tex_cap(desc.texture_cap);
+  if (desc.ssao != 0u) g.ssao = to_ssao(desc.ssao);
+  if (desc.contact_shadows != 0u) g.contact_shadows = to_contact_shadows(desc.contact_shadows);
+  if (desc.ssr != 0u) g.ssr = to_ssr(desc.ssr);
+  if (desc.volumetric_fog != 0u) g.volumetric_fog = to_vol_fog(desc.volumetric_fog);
+  if (desc.shadow_pcss != 0u) g.shadow_pcss = to_shadow_pcss(desc.shadow_pcss);
+  if (desc.shadow_distance != 0u) g.shadow_distance = to_shadow_dist(desc.shadow_distance);
+  if (desc.velocity_blur != 0u && desc.velocity_blur <= 3u) g.velocity_blur = to_vel_blur(desc.velocity_blur);
+  if (desc.vrs != 0u) g.vrs = true;
+  if (desc.tonemapper != 0u) g.tonemapper = to_tonemapper(desc.tonemapper);
+  if (desc.model_lod != 0u) g.model_lod = to_lod_quality(desc.model_lod);
+  if (desc.draw_distance != 0u) g.draw_distance = to_lod_quality(desc.draw_distance);
+  if (desc.rt_bounces != 0u) g.rt_bounces = std::clamp(int(desc.rt_bounces), 1, 4);
+  if (desc.rt_spp != 0u) g.rt_spp = std::clamp(int(desc.rt_spp), 1, 4);
+}
+
+void wire_nextgen_hdr_aa(carview::modern::GraphicsSettings& g) {
+  if (g.nextgen.hdr_aa == carview::modern::HdrAaMode::kTaaNative) {
+    g.aa = carview::modern::AaMode::kTaa;
+  } else if (g.nextgen.hdr_aa == carview::modern::HdrAaMode::kUpscalerNativeAa) {
+    const bool temporal_up =
+        (g.upscaler == carview::modern::Upscaler::kFsr2 || g.upscaler == carview::modern::Upscaler::kFsr3 ||
+         g.upscaler == carview::modern::Upscaler::kDlss || g.upscaler == carview::modern::Upscaler::kMetalFxTemporal);
+    if (!temporal_up) g.upscaler = carview::modern::Upscaler::kFsr2;
+    g.scale = 0;
+  }
+}
+
 float model_lod_scale_for(const carview::modern::GraphicsSettings& g) {
   if (g.max_lod) return 1.80f;
   switch (g.model_lod) {
@@ -260,15 +291,22 @@ int32_t apply_native_graphics_desc(ShiftRenderContext* ctx, const ShiftNativeGra
   const uint64_t prev_shadow_view = carview::BorrowedVulkanBridge::shadow_view_handle(ctx->renderer);
   auto* sr = ctx->scene ? ctx->scene->showroom() : nullptr;
   const auto prev_cap = sr ? sr->texture_cap() : carview::modern::TextureCap::kFull;
+#ifdef __ANDROID__
+  constexpr bool kMobile = true;
+#else
+  constexpr bool kMobile = false;
+#endif
   const uint8_t base_preset =
       (desc.quality_preset == SHIFT_RENDER_QUALITY_CUSTOM) ? SHIFT_RENDER_QUALITY_HIGH : desc.quality_preset;
-  const uint32_t target_msaa = desc.msaa
-                                   ? uint32_t(desc.msaa)
-                                   : ((desc.quality_preset == SHIFT_RENDER_QUALITY_RETAIL && desc.apply_overrides == 0u)
-                                          ? 2u
-                                          : ctx->renderer.samples());
+  const uint32_t default_preset_msaa =
+      (desc.quality_preset == SHIFT_RENDER_QUALITY_RETAIL && desc.apply_overrides == 0u) ? 2u
+      : (desc.quality_preset == SHIFT_RENDER_QUALITY_NEXTGEN && !kMobile)                ? 4u
+                                                                                         : ctx->renderer.samples();
+  const uint32_t target_msaa = desc.msaa ? uint32_t(desc.msaa) : default_preset_msaa;
   carview::BorrowedVulkanBridge::apply_quality_preset(g, base_preset, desc.rt_mode, target_msaa);
-  if (desc.apply_overrides != 0u || desc.quality_preset == SHIFT_RENDER_QUALITY_CUSTOM) {
+  if (desc.quality_preset == SHIFT_RENDER_QUALITY_NEXTGEN) {
+    if (desc.apply_overrides != 0u) apply_nextgen_partial_overrides(g, desc);
+  } else if (desc.apply_overrides != 0u || desc.quality_preset == SHIFT_RENDER_QUALITY_CUSTOM) {
     apply_granular_overrides(g, desc);
   } else if (desc.quality_preset == SHIFT_RENDER_QUALITY_RETAIL) {
     // Allow Retail preset hardware tiers (e.g. Desktop Ultra) to upgrade LOD/draw-distance cleanly
@@ -277,15 +315,12 @@ int32_t apply_native_graphics_desc(ShiftRenderContext* ctx, const ShiftNativeGra
     if (desc.draw_distance > 0u) g.draw_distance = std::max(g.draw_distance, to_lod_quality(desc.draw_distance));
     if (desc.max_lod != 0u) g.max_lod = true;
   }
-#ifdef __ANDROID__
-  constexpr bool kMobile = true;
-#else
-  constexpr bool kMobile = false;
-#endif
   g.nextgen = carview::modern::resolve_nextgen_for_native_preset(desc.quality_preset, desc.apply_overrides != 0u,
                                                                  kMobile, unpack_requested_nextgen(desc));
-  if (g.nextgen.hdr_aa == carview::modern::HdrAaMode::kTaaNative) g.aa = carview::modern::AaMode::kTaa;
-  if (desc.velocity_blur <= 3u) g.velocity_blur = to_vel_blur(desc.velocity_blur);
+  wire_nextgen_hdr_aa(g);
+  if (desc.apply_overrides != 0u && desc.quality_preset != SHIFT_RENDER_QUALITY_NEXTGEN) {
+    if (desc.velocity_blur <= 3u) g.velocity_blur = to_vel_blur(desc.velocity_blur);
+  }
   if (desc.anisotropy > 0.0f) g.anisotropy = std::clamp(desc.anisotropy, 1.0f, 16.0f);
   if (std::fabs(desc.mip_bias) > 1e-4f || desc.apply_overrides != 0u) {
     g.mip_bias = std::clamp(desc.mip_bias, -2.0f, 0.5f);

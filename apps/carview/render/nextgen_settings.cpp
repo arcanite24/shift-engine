@@ -90,15 +90,29 @@ NextGenGraphicsSettings resolve_nextgen_for_native_preset(uint8_t quality_preset
                                                           const NextGenGraphicsSettings& requested) {
   // Quality preset 4 = SHIFT_RENDER_QUALITY_RETAIL: strictly zero Next-Gen overrides.
   if (quality_preset == 4u) return default_retail_nextgen();
-  // Quality preset 5 = SHIFT_RENDER_QUALITY_CUSTOM.
-  if (quality_preset == 5u || apply_overrides) return clamp_nextgen(requested);
-  // Quality preset 6 = SHIFT_RENDER_QUALITY_NEXTGEN: full tier + live weather/wetness controls.
+  // Quality preset 6 = SHIFT_RENDER_QUALITY_NEXTGEN: resolve full Next-Gen baseline BEFORE
+  // merging apply_overrides so overriding e.g. anisotropy/weather preserves all unset tiers.
   if (quality_preset == 6u) {
     NextGenGraphicsSettings ng = default_full_nextgen(mobile);
+    if (apply_overrides) {
+      if (requested.weather != WeatherQuality::kOff) ng.weather = requested.weather;
+      if (requested.atmosphere != AtmosphereQuality::kRetail) ng.atmosphere = requested.atmosphere;
+      if (requested.cloud_shadows != CloudShadowsQuality::kOff) ng.cloud_shadows = requested.cloud_shadows;
+      if (requested.pbr_ibl != PbrIblQuality::kRetail) ng.pbr_ibl = requested.pbr_ibl;
+      if (requested.foliage != FoliageQuality::kRetail) ng.foliage = requested.foliage;
+      if (requested.hdr_aa != HdrAaMode::kLinearMsaa) ng.hdr_aa = requested.hdr_aa;
+      if (requested.bloom_grading != BloomGradingMode::kRetail) ng.bloom_grading = requested.bloom_grading;
+      if (requested.headlight_shadows != HeadlightShadowsQuality::kOff) {
+        ng.headlight_shadows = requested.headlight_shadows;
+      }
+      if (requested.water != WaterQuality::kRetail) ng.water = requested.water;
+    }
     ng.weather_preset = requested.weather_preset;
     ng.wetness_override = requested.wetness_override;
     return clamp_nextgen(ng);
   }
+  // Quality preset 5 = SHIFT_RENDER_QUALITY_CUSTOM or explicit overrides on other non-Retail presets.
+  if (quality_preset == 5u || apply_overrides) return clamp_nextgen(requested);
   return default_retail_nextgen();
 }
 

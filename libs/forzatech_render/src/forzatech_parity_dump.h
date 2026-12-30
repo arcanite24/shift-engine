@@ -135,6 +135,21 @@ struct ParityManifestInput {
   uint32_t velocity_blur_mode = 0u;
   uint32_t post_fx_flags = 0u;
   float motion_blur_strength = 0.0f;
+  // Next-Gen XB1 (Durango ForzaTech) audit fields (all 0 / Off under Retail Pure).
+  uint32_t nextgen_feature_mask = 0u;
+  uint8_t nextgen_weather_quality = 0u;
+  uint8_t nextgen_weather_preset = 0u;
+  uint8_t nextgen_atmosphere_quality = 0u;
+  uint8_t nextgen_cloud_shadows = 0u;
+  uint8_t nextgen_pbr_ibl_quality = 0u;
+  uint8_t nextgen_foliage_quality = 0u;
+  uint8_t nextgen_hdr_aa_mode = 0u;
+  uint8_t nextgen_bloom_grading_mode = 0u;
+  uint8_t nextgen_headlight_shadows = 0u;
+  uint8_t nextgen_water_quality = 0u;
+  float nextgen_wetness_override = -1.0f;
+  float nextgen_weather_state[4]{};   // dampness, wetness, puddles, rain_intensity
+  float nextgen_weather_state2[4]{};  // raindrop_thresh, car_beading, cloud_shadow_intensity, wind_intensity
   std::vector<ParityCarEntry> cars;
   std::vector<ParityParticleEmitterEntry> particle_emitters;
   std::vector<ParityMinimapBlipEntry> minimap_ai_blips;

@@ -242,8 +242,7 @@ add_test(NAME event_skill_xp_tests COMMAND event_skill_xp_tests)
 add_executable(nextgen_xb1_graphics_tests nextgen_xb1_graphics_tests.cpp
                ../apps/carview/render/modern_core.cpp ../apps/carview/render/modern_settings.cpp
                ../apps/carview/render/nextgen_settings.cpp ../apps/carview/render/nextgen_frame_sync.cpp
-               ../apps/carview/render/nextgen_pbr_math.cpp ../apps/carview/render/nextgen_atmo_math.cpp ../apps/carview/render/weather_state.cpp
-               ../apps/carview/render/weather_vfx.cpp ../apps/carview/render/headlight_shadow_pass.cpp
+               ../apps/carview/render/weather_state.cpp ../apps/carview/render/weather_vfx.cpp
                ../apps/carview/rt_logic.cpp)
 target_include_directories(nextgen_xb1_graphics_tests PRIVATE ../apps/carview ../libs/forzatech_render/include ../libs/world/include ../libs/fh1data/include)
 target_link_libraries(nextgen_xb1_graphics_tests PRIVATE shift_core)
@@ -2141,3 +2140,26 @@ else()
   target_compile_options(shadow_stability_parity_tests PRIVATE -Wall -Wextra)
 endif()
 add_test(NAME shadow_stability_parity_tests COMMAND shadow_stability_parity_tests)
+
+if(SHIFT_BUILD_CARVIEW AND SHIFT_BUILD_FORZATECH_RENDER AND NOT EMSCRIPTEN)
+  add_executable(xb1_shader_probe_tests xb1_shader_probe_tests.cpp)
+  target_include_directories(xb1_shader_probe_tests PRIVATE
+    ../apps/carview
+    ../libs/forzatech_render/include
+    ../libs/forzatech_render/src)
+  target_link_libraries(xb1_shader_probe_tests PRIVATE
+    carview_render shift_forzatech_render shift_core shift_volk shift_vma)
+  if(WIN32)
+    add_custom_command(TARGET xb1_shader_probe_tests POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        $<TARGET_FILE:shift_forzatech_render>
+        $<TARGET_FILE_DIR:xb1_shader_probe_tests>)
+  endif()
+  if(MSVC)
+    target_compile_options(xb1_shader_probe_tests PRIVATE /W4)
+  else()
+    target_compile_options(xb1_shader_probe_tests PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME xb1_shader_probe_tests COMMAND xb1_shader_probe_tests)
+  set_tests_properties(xb1_shader_probe_tests PROPERTIES SKIP_RETURN_CODE 77)
+endif()

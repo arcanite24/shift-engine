@@ -1,0 +1,762 @@
+#!/usr/bin/env python3
+"""Clean-room FH2 Xbox One Static Parity Gate Runner (ST-1, ST-2, ST-3).
+
+Implements Section 3 of the FH2 XB1 Parity & Porting Master Plan:
+  - ST-1: Reachability & anti-theater auditor for Next-Gen C++ math/pass units
+          and packed-but-unread Next-Gen UBO slots (`ShowroomFrame::nextgen_*`).
+  - ST-2: GLSL UBO semantic binding auditor matching `frame.nextgen_*` reads
+          at `xb1_*` callsites against `showroom_frame_ubo.h` component tags.
+  - ST-3: `.fxb` curve bank numerical parity checker (`WeatherManager.fxb` 45
+          params + `TimeOfDay.fxb` 227 params) with `rel_err <= 1e-3` /
+          `abs_err <= 1e-4` thresholds.
+
+Reads retail files strictly read-only from `--xb1-mount` and writes clean-room
+JSON reports strictly to scratch `--out-dir` (e.g. `.local/parity-work/xb1-static/`).
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+from pathlib import Path
+from typing import Any
+
+THIS_DIR = Path(__file__).resolve().parent
+REPO_ROOT = THIS_DIR.parents[2]
+if str(THIS_DIR) not in sys.path:
+    sys.path.insert(0, str(THIS_DIR))
+
+import dxbc_inspect  # noqa: E402
+import fxb_parser  # noqa: E402
+import swatchbin_lut  # noqa: E402
+
+SHADER_SUFFIXES = {".glsl", ".frag", ".vert", ".comp"}
+CPP_SUFFIXES = {".cpp", ".cc", ".cxx", ".h", ".hpp", ".inl"}
+
+# Default UBO semantic tags (also parsed dynamically from showroom_frame_ubo.h comments)
+DEFAULT_UBO_SEMANTICS: dict[str, dict[str, str]] = {
+    "nextgen_flags": {"x": "feature_mask", "y": "pbr_ibl_tier", "z": "foliage_tier", "w": "water_tier"},
+    "nextgen_weather": {"x": "dampness", "y": "wetness", "z": "puddles", "w": "rain_intensity"},
+    "nextgen_weather2": {"x": "raindrop_thresh", "y": "car_beading", "z": "cloud_sh_int", "w": "wind_int"},
+    "nextgen_ibl_params": {"x": "max_cube_in_shadow", "y": "veg_sss", "z": "rt_refl", "w": "dry_wet_blend"},
+}
+
+# Allowed UBO semantic tags per GLSL formal parameter name role
+PARAM_ALLOWED_SEMANTICS: dict[str, set[str]] = {
+    "max_in_shadow": {"max_cube_in_shadow", "max_cubemap_in_shadow"},
+    "s_trans": {"veg_sss", "vegetation_translucency", "foliage_sss"},
+    "k_grad": {"spec_aa_k_grad", "k_grad", "specular_aa"},
+    "cloud_intensity": {"cloud_sh_int", "cloud_shadow_intensity"},
+    "raindrop_thresh": {"raindrop_thresh", "raindrop_threshold"},
+    "rt_refl": {"rt_refl", "rt_reflection", "realtime_reflection"},
+    "dry_wet_blend": {"dry_wet_blend"},
+    "car_beading": {"car_beading", "beading"},
+    "wind_intensity": {"wind_int", "wind_intensity"},
+    "dampness": {"dampness"},
+    "wetness": {"wetness"},
+    "puddles": {"puddles"},
+    "rain_intensity": {"rain_intensity"},
+}
+
+INDEX_TO_COMP = {0: "x", 1: "y", 2: "z", 3: "w"}
+
+
+def resolve_xb1_mount(mount_arg: Path) -> Path:
+    """Resolve extracted Spire 1.0.0.6 Mount directory from Mount or parent path."""
+    if (mount_arg / "forza_durango_release_final.exe").is_file() or (mount_arg / "media").is_dir():
+        return mount_arg
+    direct = mount_arg / "Mount"
+    if (direct / "forza_durango_release_final.exe").is_file() or (direct / "media").is_dir():
+        return direct
+    for child in sorted(mount_arg.glob("Spire_*")):
+        cand = child / "Mount"
+        if (cand / "forza_durango_release_final.exe").is_file() or (cand / "media").is_dir():
+            return cand
+    return mount_arg
+
+
+_C_COMMENT_RE = re.compile(
+    r'"(?:\\.|[^"\\])*"|//[^\n]*|/\*[\s\S]*?\*/',
+    re.MULTILINE,
+)
+
+
+def strip_c_comments(text: str) -> str:
+    """Strip C/C++/GLSL `/* ... */` and `// ...` comments while preserving line count."""
+    def _repl(m: re.Match[str]) -> str:
+        s = m.group(0)
+        if s.startswith('"'):
+            return s
+        return "\n" * s.count("\n")
+
+    return _C_COMMENT_RE.sub(_repl, text)
+
+
+def _iter_source_files(root: Path, suffixes: set[str]) -> list[Path]:
+    if not root.exists():
+        return []
+    files: list[Path] = []
+    for p in root.rglob("*"):
+        if not p.is_file():
+            continue
+        if "prebuilt" in p.parts or ".local" in p.parts or "build" in p.parts:
+            continue
+        if p.suffix.lower() in suffixes:
+            files.append(p)
+    files.sort()
+    return files
+
+
+# ---------------------------------------------------------------------------
+# ST-1: Reachability & Anti-Theater + Dead Next-Gen UBO Slot Auditor
+# ---------------------------------------------------------------------------
+_FUNC_DEF_RE = re.compile(
+    r"^[ \t]*(?:(?:inline|constexpr|static|virtual|explicit|const)\s+)*"
+    r"[A-Za-z_][\w:<>]*(?:[ \t]*[*&]+)?[ \t]+"
+    r"([A-Za-z_][A-Za-z0-9_:]*)[ \t]*\([^;{}]*\)[ \t]*(?:const[ \t]*)?(?:noexcept[ \t]*)?\{",
+    re.MULTILINE,
+)
+
+_CPP_KEYWORDS = {
+    "if", "for", "while", "switch", "catch", "else", "return", "sizeof", "alignof",
+    "decltype", "namespace", "struct", "class", "enum", "union", "case", "do",
+}
+
+
+def extract_public_cpp_functions(cpp_path: Path) -> list[dict[str, Any]]:
+    """Extract non-anonymous-namespace function definitions & their bodies from a C++ file."""
+    raw = cpp_path.read_text(encoding="utf-8", errors="replace")
+    clean = strip_c_comments(raw)
+
+    # Track anonymous namespace spans so internal helpers are ignored
+    anon_ranges: list[tuple[int, int]] = []
+    for m in re.finditer(r"\bnamespace\s*\{", clean):
+        depth = 1
+        idx = m.end()
+        while idx < len(clean) and depth > 0:
+            if clean[idx] == "{":
+                depth += 1
+            elif clean[idx] == "}":
+                depth -= 1
+            idx += 1
+        anon_ranges.append((m.start(), idx))
+
+    def _in_anon(pos: int) -> bool:
+        return any(a <= pos < b for a, b in anon_ranges)
+
+    funcs: list[dict[str, Any]] = []
+    for m in _FUNC_DEF_RE.finditer(clean):
+        if _in_anon(m.start()):
+            continue
+        full_name = m.group(1)
+        short_name = full_name.split("::")[-1]
+        if short_name in _CPP_KEYWORDS or short_name.startswith("~"):
+            continue
+        # Only top-level or namespace-level functions (brace depth outside function bodies <= 2)
+        prefix = clean[: m.start()]
+        # Skip method definitions inside class/struct bodies or nested lambdas by checking balanced brace depth
+        depth = prefix.count("{") - prefix.count("}")
+        # Allow namespace carview::modern { (depth 1 or 2)
+        if depth > 2:
+            continue
+        # Extract body
+        body_start = m.end()
+        bdepth = 1
+        idx = body_start
+        while idx < len(clean) and bdepth > 0:
+            if clean[idx] == "{":
+                bdepth += 1
+            elif clean[idx] == "}":
+                bdepth -= 1
+            idx += 1
+        body = clean[body_start : idx - 1]
+        line_no = clean[: m.start()].count("\n") + 1
+        funcs.append({
+            "name": short_name,
+            "qualified_name": full_name,
+            "file": cpp_path.as_posix(),
+            "line": line_no,
+            "body": body,
+        })
+    return funcs
+
+
+def parse_ubo_nextgen_semantics(ubo_header: Path) -> dict[str, dict[str, str]]:
+    """Parse `float nextgen_*[4]` fields and `// x ..., y ..., z ..., w ...` semantic comments."""
+    if not ubo_header.is_file():
+        return {k: dict(v) for k, v in DEFAULT_UBO_SEMANTICS.items()}
+    text = ubo_header.read_text(encoding="utf-8", errors="replace")
+    result: dict[str, dict[str, str]] = {}
+    # Match `float nextgen_<name>[4] = ...; // x ..., y ..., z ..., w ...` (spanning up to 2 lines)
+    pat = re.compile(
+        r"float\s+(nextgen_[A-Za-z0-9_]+)\s*\[\s*4\s*\][^;]*;\s*(?://([^\n]*))?",
+        re.MULTILINE,
+    )
+    for m in pat.finditer(text):
+        vec_name = m.group(1)
+        comment = (m.group(2) or "").strip()
+        comp_map = dict(DEFAULT_UBO_SEMANTICS.get(vec_name, {"x": "x", "y": "y", "z": "z", "w": "w"}))
+        if comment:
+            for part in comment.split(","):
+                toks = part.strip().split()
+                if len(toks) >= 2 and toks[0] in ("x", "y", "z", "w"):
+                    comp_map[toks[0]] = toks[1].strip(".,;:")
+        result[vec_name] = comp_map
+    return result or {k: dict(v) for k, v in DEFAULT_UBO_SEMANTICS.items()}
+
+
+def audit_st1_reachability_and_ubo(
+    repo_root: Path = REPO_ROOT,
+    *,
+    audited_rel_files: list[str] | None = None,
+) -> dict[str, Any]:
+    """ST-1: Detect dead Next-Gen C++ mirror functions and packed-but-unread Next-Gen UBO slots."""
+    render_dir = repo_root / "apps" / "carview" / "render"
+    if audited_rel_files is None:
+        patterns = ("nextgen_*.cpp", "weather_*.cpp", "headlight_shadow_*.cpp", "tonemap_msaa_*.cpp", "xb1_*.cpp")
+        target_files: list[Path] = []
+        seen: set[Path] = set()
+        for pat in patterns:
+            for p in sorted(render_dir.glob(pat)):
+                if p not in seen:
+                    seen.add(p)
+                    target_files.append(p)
+    else:
+        target_files = [repo_root / rel for rel in audited_rel_files if (repo_root / rel).is_file()]
+
+    # 1. Extract all public functions defined in audited Next-Gen C++ files
+    audited_funcs: list[dict[str, Any]] = []
+    audited_paths = {p.resolve() for p in target_files}
+    for fpath in target_files:
+        for fn in extract_public_cpp_functions(fpath):
+            fn["rel_file"] = fpath.relative_to(repo_root).as_posix()
+            audited_funcs.append(fn)
+
+    # 2. Collect all live runtime C++ texts (apps/ + libs/, excluding tests/ and excluding audited files)
+    runtime_texts: list[tuple[str, str]] = []
+    for sub in ("apps", "libs"):
+        for p in _iter_source_files(repo_root / sub, CPP_SUFFIXES):
+            if p.resolve() in audited_paths:
+                continue
+            # Exclude headers of the audited files themselves (declarations are not callers!)
+            if p.suffix.lower() in (".h", ".hpp") and (p.with_suffix(".cpp").resolve() in audited_paths):
+                continue
+            clean = strip_c_comments(p.read_text(encoding="utf-8", errors="replace"))
+            runtime_texts.append((p.relative_to(repo_root).as_posix(), clean))
+
+    test_texts: list[tuple[str, str]] = []
+    for p in _iter_source_files(repo_root / "tests", CPP_SUFFIXES):
+        clean = strip_c_comments(p.read_text(encoding="utf-8", errors="replace"))
+        test_texts.append((p.relative_to(repo_root).as_posix(), clean))
+
+    # 3. Direct runtime callers (from non-audited runtime files)
+    func_by_name: dict[str, dict[str, Any]] = {}
+    for fn in audited_funcs:
+        # Use unique key if overloaded
+        key = f"{fn['rel_file']}::{fn['qualified_name']}"
+        fn["key"] = key
+        func_by_name[key] = fn
+
+    directly_live: set[str] = set()
+    for fn in audited_funcs:
+        fname = fn["name"]
+        call_re = re.compile(rf"\b{re.escape(fname)}\s*\(")
+        callers = [rel for rel, txt in runtime_texts if fname in txt and call_re.search(txt)]
+        fn["runtime_callers"] = callers
+        fn["test_callers"] = [rel for rel, txt in test_texts if fname in txt and call_re.search(txt)]
+        if callers:
+            directly_live.add(fn["key"])
+
+    # 4. Transitive reachability within audited files (starting from directly_live roots)
+    reachable: set[str] = set(directly_live)
+    changed = True
+    while changed:
+        changed = False
+        for key in list(reachable):
+            body = func_by_name[key]["body"]
+            for other in audited_funcs:
+                if other["key"] in reachable:
+                    continue
+                if re.search(rf"\b{re.escape(other['name'])}\s*\(", body):
+                    reachable.add(other["key"])
+                    changed = True
+
+    dead_functions: list[dict[str, Any]] = []
+    live_functions: list[str] = []
+    for fn in audited_funcs:
+        if fn["key"] in reachable:
+            live_functions.append(f"{fn['rel_file']}:{fn['line']}:{fn['name']}")
+        else:
+            dead_functions.append({
+                "file": fn["rel_file"],
+                "line": fn["line"],
+                "symbol": fn["qualified_name"],
+                "short_name": fn["name"],
+                "tested_only_theater": len(fn["test_callers"]) > 0,
+                "test_callers": fn["test_callers"],
+            })
+
+    # 5. Next-Gen UBO slot usage audit (packed in C++ vs read in GLSL)
+    ubo_header = repo_root / "apps" / "carview" / "render" / "showroom_frame_ubo.h"
+    ubo_semantics = parse_ubo_nextgen_semantics(ubo_header)
+
+    # Scan C++ writes to `nextgen_*[0..3]`
+    cpp_packed: dict[str, set[str]] = {v: set() for v in ubo_semantics}
+    write_re = re.compile(r"\b(nextgen_[A-Za-z0-9_]+)\s*\[\s*([0-3])\s*\]\s*=")
+    for p in _iter_source_files(repo_root / "apps", {".cpp", ".h", ".hpp"}):
+        clean = strip_c_comments(p.read_text(encoding="utf-8", errors="replace"))
+        for m in write_re.finditer(clean):
+            vec, idx_s = m.group(1), m.group(2)
+            if vec in cpp_packed:
+                cpp_packed[vec].add(INDEX_TO_COMP[int(idx_s)])
+
+    # Scan GLSL reads of `frame.nextgen_*.[xyzw]` (also handle swizzles like `.xy`, `.rgb`, etc.)
+    glsl_read: dict[str, set[str]] = {v: set() for v in ubo_semantics}
+    read_re = re.compile(r"\bframe\s*\.\s*(nextgen_[A-Za-z0-9_]+)\s*\.\s*([xyzwrgba]{1,4})\b")
+    rgba_to_xyzw = {"r": "x", "g": "y", "b": "z", "a": "w", "x": "x", "y": "y", "z": "z", "w": "w"}
+    for p in _iter_source_files(repo_root / "apps" / "carview" / "shaders", SHADER_SUFFIXES):
+        clean = strip_c_comments(p.read_text(encoding="utf-8", errors="replace"))
+        for m in read_re.finditer(clean):
+            vec, swiz = m.group(1), m.group(2)
+            if vec in glsl_read:
+                for ch in swiz:
+                    glsl_read[vec].add(rgba_to_xyzw[ch])
+
+    unread_ubo_slots: list[dict[str, Any]] = []
+    for vec, comps in sorted(ubo_semantics.items()):
+        for comp in ("x", "y", "z", "w"):
+            if comp in cpp_packed.get(vec, set()) and comp not in glsl_read.get(vec, set()):
+                unread_ubo_slots.append({
+                    "slot": f"{vec}.{comp}",
+                    "vector": vec,
+                    "component": comp,
+                    "semantic": comps.get(comp, ""),
+                    "reason": f"Packed in C++ but never read in any GLSL shader under apps/carview/shaders/",
+                })
+
+    passed = (len(dead_functions) == 0) and (len(unread_ubo_slots) == 0)
+    return {
+        "check": "ST-1",
+        "passed": passed,
+        "audited_cpp_files": [p.relative_to(repo_root).as_posix() for p in target_files],
+        "live_function_count": len(live_functions),
+        "dead_function_count": len(dead_functions),
+        "dead_functions": dead_functions,
+        "unread_ubo_slot_count": len(unread_ubo_slots),
+        "unread_ubo_slots": unread_ubo_slots,
+    }
+
+
+# ---------------------------------------------------------------------------
+# ST-2: GLSL UBO Semantic Binding Auditor
+# ---------------------------------------------------------------------------
+_GLSL_XB1_DEF_RE = re.compile(
+    r"^[ \t]*(?:(?:highp|mediump|lowp)\s+)*[\w]+\s+(xb1_[A-Za-z0-9_]+)\s*\(([^)]*)\)\s*\{",
+    re.MULTILINE,
+)
+
+
+def _split_balanced_args(arg_str: str) -> list[str]:
+    args: list[str] = []
+    cur: list[str] = []
+    depth = 0
+    for ch in arg_str:
+        if ch == "," and depth == 0:
+            args.append("".join(cur).strip())
+            cur = []
+            continue
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+        cur.append(ch)
+    tail = "".join(cur).strip()
+    if tail:
+        args.append(tail)
+    return args
+
+
+def _parse_glsl_xb1_signatures(shaders_dir: Path) -> dict[str, list[str]]:
+    sigs: dict[str, list[str]] = {}
+    for p in _iter_source_files(shaders_dir, SHADER_SUFFIXES):
+        clean = strip_c_comments(p.read_text(encoding="utf-8", errors="replace"))
+        for m in _GLSL_XB1_DEF_RE.finditer(clean):
+            fname = m.group(1)
+            params_raw = m.group(2).strip()
+            params: list[str] = []
+            if params_raw and params_raw != "void":
+                for pdecl in params_raw.split(","):
+                    toks = pdecl.strip().split()
+                    if toks:
+                        params.append(toks[-1].strip("[]"))
+            sigs[fname] = params
+    return sigs
+
+
+def _find_call_arguments(clean_text: str, call_paren_idx: int) -> tuple[str, int] | None:
+    if call_paren_idx >= len(clean_text) or clean_text[call_paren_idx] != "(":
+        return None
+    depth = 1
+    idx = call_paren_idx + 1
+    while idx < len(clean_text) and depth > 0:
+        ch = clean_text[idx]
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+        idx += 1
+    if depth != 0:
+        return None
+    return clean_text[call_paren_idx + 1 : idx - 1], idx
+
+
+def audit_st2_ubo_semantic_bindings(
+    repo_root: Path = REPO_ROOT,
+    *,
+    shaders_dir: Path | None = None,
+    ubo_header: Path | None = None,
+) -> dict[str, Any]:
+    """ST-2: Verify every GLSL `xb1_*` callsite passing `frame.nextgen_*.*` matches semantic roles."""
+    sdir = shaders_dir or (repo_root / "apps" / "carview" / "shaders")
+    uhdr = ubo_header or (repo_root / "apps" / "carview" / "render" / "showroom_frame_ubo.h")
+    ubo_semantics = parse_ubo_nextgen_semantics(uhdr)
+    sigs = _parse_glsl_xb1_signatures(sdir)
+
+    call_re = re.compile(r"\b(xb1_[A-Za-z0-9_]+)\s*\(")
+    ubo_ref_re = re.compile(r"\bframe\s*\.\s*(nextgen_[A-Za-z0-9_]+)\s*\.\s*([xyzw])\b")
+
+    checked_bindings = 0
+    mismatches: list[dict[str, Any]] = []
+
+    for p in _iter_source_files(sdir, SHADER_SUFFIXES):
+        raw = p.read_text(encoding="utf-8", errors="replace")
+        clean = strip_c_comments(raw)
+        rel = p.relative_to(repo_root).as_posix() if p.is_relative_to(repo_root) else p.as_posix()
+
+        for m in call_re.finditer(clean):
+            fname = m.group(1)
+            if fname not in sigs:
+                continue
+            # Skip function definitions (preceded by a type token and followed by `{`)
+            paren_idx = m.end() - 1
+            parsed = _find_call_arguments(clean, paren_idx)
+            if parsed is None:
+                continue
+            arg_str, after_paren = parsed
+            rest = clean[after_paren:].lstrip()
+            if rest.startswith("{"):
+                continue
+
+            formal_params = sigs[fname]
+            actual_args = _split_balanced_args(arg_str)
+            line_no = clean[: m.start()].count("\n") + 1
+
+            for idx, arg_expr in enumerate(actual_args):
+                if idx >= len(formal_params):
+                    break
+                param_name = formal_params[idx]
+                allowed = PARAM_ALLOWED_SEMANTICS.get(param_name)
+                if not allowed:
+                    continue
+                for um in ubo_ref_re.finditer(arg_expr):
+                    vec, comp = um.group(1), um.group(2)
+                    sem = ubo_semantics.get(vec, {}).get(comp, "unknown")
+                    checked_bindings += 1
+                    if sem not in allowed:
+                        mismatches.append({
+                            "file": rel,
+                            "line": line_no,
+                            "callee": fname,
+                            "param_index": idx,
+                            "param_name": param_name,
+                            "ubo_slot": f"{vec}.{comp}",
+                            "ubo_semantic": sem,
+                            "expected_semantics": sorted(allowed),
+                            "expression": arg_expr,
+                            "message": (
+                                f"{rel}:{line_no}: {fname}(..., {param_name}={arg_expr}) binds "
+                                f"{vec}.{comp} (semantic '{sem}'), expected one of {sorted(allowed)}"
+                            ),
+                        })
+
+    return {
+        "check": "ST-2",
+        "passed": len(mismatches) == 0,
+        "indexed_xb1_functions": len(sigs),
+        "checked_bindings": checked_bindings,
+        "mismatch_count": len(mismatches),
+        "mismatches": mismatches,
+    }
+
+
+# ---------------------------------------------------------------------------
+# ST-3: `.fxb` Curve Bank Numerical Parity Checker
+# ---------------------------------------------------------------------------
+# Canonical tracked parameters checked across 48 ToD samples x 4 weather presets
+TRACKED_TOD_SCALAR_KEYS = (
+    "Atmosphere.RayleighScatter",
+    "Atmosphere.RayleighRedScale",
+    "Atmosphere.RayleighGreenScale",
+    "Atmosphere.RayleighBlueScale",
+    "Atmosphere.RayleighExtinction",
+    "Atmosphere.MieScatter",
+    "Atmosphere.MiePhase",
+    "Atmosphere.MieExtinction",
+    "Misc.VegetationTranslucency",
+    "Sun.Intensity",
+)
+
+
+def extract_current_shift_static_constants(repo_root: Path = REPO_ROOT) -> dict[str, float]:
+    """Read current hardcoded static XB1 defaults from `shift-engine` C++ sources for Slice 0 baseline."""
+    out: dict[str, float] = {}
+    atmo_h = repo_root / "apps" / "carview" / "render" / "nextgen_atmo_math.h"
+    if atmo_h.is_file():
+        txt = atmo_h.read_text(encoding="utf-8", errors="replace")
+        patterns = {
+            "Sun.Intensity": r"sun_intensity\s*=\s*([0-9.]+)f",
+            "Atmosphere.RayleighScatter": r"rayleigh_scatter\s*=\s*([0-9.]+)f",
+            "Atmosphere.RayleighExtinction": r"rayleigh_extinction\s*=\s*([0-9.]+)f",
+            "Atmosphere.MieScatter": r"mie_scatter\s*=\s*([0-9.]+)f",
+            "Atmosphere.MiePhase": r"mie_phase_g\s*=\s*([0-9.]+)f",
+            "Atmosphere.MieExtinction": r"mie_extinction\s*=\s*([0-9.]+)f",
+        }
+        for key, pat in patterns.items():
+            m = re.search(pat, txt)
+            if m:
+                out[key] = float(m.group(1))
+        m_rgb = re.search(r"rayleigh_rgb\[3\]\s*=\s*\{\s*([0-9.]+)f\s*,\s*([0-9.]+)f\s*,\s*([0-9.]+)f\s*\}", txt)
+        if m_rgb:
+            out["Atmosphere.RayleighRedScale"] = float(m_rgb.group(1))
+            out["Atmosphere.RayleighGreenScale"] = float(m_rgb.group(2))
+            out["Atmosphere.RayleighBlueScale"] = float(m_rgb.group(3))
+
+    sync_cpp = repo_root / "apps" / "carview" / "render" / "nextgen_frame_sync.cpp"
+    if sync_cpp.is_file():
+        txt = sync_cpp.read_text(encoding="utf-8", errors="replace")
+        m_veg = re.search(r"nextgen_ibl_params\[1\][^?]*\?\s*([0-9.]+)f", txt)
+        if m_veg:
+            out["Misc.VegetationTranslucency"] = float(m_veg.group(1))
+    return out
+
+
+def compare_curve_values(
+    reference_bank: fxb_parser.FxbBank,
+    candidate_eval_fn,
+    *,
+    keys: list[str] | tuple[str, ...] | None = None,
+    presets: list[str] | tuple[str, ...] = ("Clear", "Storm1", "Threatening", "Storm3"),
+    tod_samples: list[float] | None = None,
+    rel_tol: float = 1e-3,
+    abs_tol: float = 1e-4,
+) -> dict[str, Any]:
+    """Compare candidate `(tod_hours, preset) -> {key: val}` outputs against an `FxbBank`."""
+    if tod_samples is None:
+        tod_samples = [i * 0.5 for i in range(48)]  # 0.0 .. 23.5 h in 0.5 h steps
+    avail_presets = {p.casefold(): p for p in reference_bank.preset_names}
+    active_presets = [avail_presets[p.casefold()] for p in presets if p.casefold() in avail_presets]
+    if not active_presets:
+        active_presets = [reference_bank.primary_schema_name]
+
+    drifts: list[dict[str, Any]] = []
+    checked = 0
+    max_rel_err = 0.0
+    max_abs_err = 0.0
+
+    for preset in active_presets:
+        for tod_h in tod_samples:
+            ref_vals = reference_bank.evaluate(tod_h, preset)
+            cand_vals = candidate_eval_fn(tod_h, preset)
+            eval_keys = list(keys) if keys is not None else sorted(set(ref_vals) & set(cand_vals))
+            for k in eval_keys:
+                if k not in ref_vals or k not in cand_vals:
+                    continue
+                rv, cv = ref_vals[k], cand_vals[k]
+                if isinstance(rv, (int, float)) and isinstance(cv, (int, float)):
+                    checked += 1
+                    ae = abs(float(cv) - float(rv))
+                    re_val = ae / max(abs(float(rv)), 1e-6)
+                    max_abs_err = max(max_abs_err, ae)
+                    max_rel_err = max(max_rel_err, re_val)
+                    # Normalized [0,1] checks use abs_tol; general scalars use both rel_tol and abs_tol
+                    is_norm = 0.0 <= float(rv) <= 1.0
+                    failed = (ae > abs_tol) if is_norm else (re_val > rel_tol and ae > abs_tol)
+                    if failed:
+                        drifts.append({
+                            "key": k,
+                            "preset": preset,
+                            "tod_hours": tod_h,
+                            "expected": round(float(rv), 6),
+                            "actual": round(float(cv), 6),
+                            "abs_err": round(ae, 6),
+                            "rel_err": round(re_val, 6),
+                        })
+
+    # Summarize worst drift per key so reports stay concise and actionable
+    worst_by_key: dict[str, dict[str, Any]] = {}
+    for d in drifts:
+        k = d["key"]
+        if k not in worst_by_key or d["abs_err"] > worst_by_key[k]["abs_err"]:
+            worst_by_key[k] = d
+
+    return {
+        "check": "ST-3",
+        "passed": len(drifts) == 0 and checked > 0,
+        "bank_name": reference_bank.root_name,
+        "bank_param_count": reference_bank.param_count,
+        "presets_checked": active_presets,
+        "samples_checked": checked,
+        "drift_count": len(drifts),
+        "max_abs_err": round(max_abs_err, 6),
+        "max_rel_err": round(max_rel_err, 6),
+        "worst_drifts_by_key": sorted(worst_by_key.values(), key=lambda x: x["abs_err"], reverse=True),
+    }
+
+
+def audit_st3_fxb_curves(
+    xb1_mount: Path,
+    *,
+    repo_root: Path = REPO_ROOT,
+) -> dict[str, Any]:
+    """ST-3: Verify WeatherManager.fxb (45 params) + TimeOfDay.fxb (227 params) vs shift-engine constants."""
+    mount = resolve_xb1_mount(xb1_mount)
+    tod_path = mount / "media" / "timeofday" / "xboxone" / "TimeOfDay.fxb"
+    weather_path = mount / "media" / "weather" / "xboxone" / "WeatherManager.fxb"
+
+    report: dict[str, Any] = {
+        "check": "ST-3",
+        "mount": str(mount),
+        "tod_present": tod_path.is_file(),
+        "weather_present": weather_path.is_file(),
+        "passed": False,
+        "issues": [],
+    }
+
+    if not tod_path.is_file():
+        report["issues"].append(f"Missing TimeOfDay.fxb at {tod_path}")
+    else:
+        tod_bank = fxb_parser.parse_fxb_file(tod_path)
+        report["tod_summary"] = tod_bank.summary()
+        if tod_bank.param_count != 227:
+            report["issues"].append(f"Expected 227 TimeOfDay.fxb params, got {tod_bank.param_count}")
+        static_consts = extract_current_shift_static_constants(repo_root)
+        tod_cmp = compare_curve_values(
+            tod_bank,
+            lambda _tod, _preset: static_consts,
+            keys=[k for k in TRACKED_TOD_SCALAR_KEYS if k in static_consts],
+        )
+        report["tod_curve_parity"] = tod_cmp
+        if not tod_cmp["passed"]:
+            report["issues"].append(
+                f"TimeOfDay.fxb static constant drift across {len(tod_cmp['worst_drifts_by_key'])} key(s) "
+                f"(max_abs_err={tod_cmp['max_abs_err']}, max_rel_err={tod_cmp['max_rel_err']})"
+            )
+
+    if not weather_path.is_file():
+        report["issues"].append(f"Missing WeatherManager.fxb at {weather_path}")
+    else:
+        w_bank = fxb_parser.parse_fxb_file(weather_path)
+        report["weather_summary"] = w_bank.summary()
+        if w_bank.param_count != 45:
+            report["issues"].append(f"Expected 45 WeatherManager.fxb params, got {w_bank.param_count}")
+
+    report["passed"] = len(report["issues"]) == 0
+    return report
+
+
+def run_all_static_parity(
+    *,
+    repo_root: Path = REPO_ROOT,
+    xb1_mount: Path | None = None,
+    out_dir: Path | None = None,
+    scan_shaders_zip: bool = False,
+) -> dict[str, Any]:
+    """Run ST-1, ST-2, and (when --xb1-mount is supplied) ST-3 + DXBC/LUT inventories."""
+    st1 = audit_st1_reachability_and_ubo(repo_root)
+    st2 = audit_st2_ubo_semantic_bindings(repo_root)
+    result: dict[str, Any] = {
+        "schema_version": 1,
+        "repo_root": str(repo_root),
+        "st1": st1,
+        "st2": st2,
+    }
+
+    if xb1_mount is not None:
+        mount = resolve_xb1_mount(xb1_mount)
+        st3 = audit_st3_fxb_curves(mount, repo_root=repo_root)
+        result["st3"] = st3
+
+        assets: dict[str, Any] = {}
+        exe_path = mount / "forza_durango_release_final.exe"
+        if exe_path.is_file():
+            exe_rep = dxbc_inspect.scan_exe_dxbc_blobs(exe_path)
+            assets["exe_dxbc"] = {
+                "blob_count": exe_rep["blob_count"],
+                "stage_counts": exe_rep["stage_counts"],
+                "unique_cbuffer_count": exe_rep["unique_cbuffer_count"],
+                "unique_resource_binding_count": exe_rep["unique_resource_binding_count"],
+            }
+            if out_dir is not None:
+                out_dir.mkdir(parents=True, exist_ok=True)
+                (out_dir / "dxbc_exe_manifest.json").write_text(json.dumps(exe_rep, indent=2), encoding="utf-8")
+
+        szip_path = mount / "media" / "_library" / "Shaders.zip"
+        if scan_shaders_zip and szip_path.is_file():
+            zip_rep = dxbc_inspect.scan_shaders_zip(szip_path)
+            assets["shaders_zip"] = {
+                "shader_count": zip_rep["shader_count"],
+                "error_count": zip_rep["error_count"],
+                "ext_counts": zip_rep["ext_counts"],
+                "stage_counts": zip_rep["stage_counts"],
+            }
+            if out_dir is not None:
+                out_dir.mkdir(parents=True, exist_ok=True)
+                (out_dir / "dxbc_shaders_zip_manifest.json").write_text(json.dumps(zip_rep, indent=2), encoding="utf-8")
+
+        pzip_path = mount / "media" / "PostEffects.zip"
+        if pzip_path.is_file():
+            lut_rep = swatchbin_lut.scan_posteffects_luts(pzip_path)
+            assets["swatchbin_luts"] = {
+                "lut_count": lut_rep["lut_count"],
+                "names": [e["source"] for e in lut_rep["luts"]],
+            }
+            if out_dir is not None:
+                out_dir.mkdir(parents=True, exist_ok=True)
+                (out_dir / "swatchbin_luts_manifest.json").write_text(json.dumps(lut_rep, indent=2), encoding="utf-8")
+
+        result["xb1_assets"] = assets
+
+    gates_ok = st1["passed"] and st2["passed"] and (result.get("st3", {}).get("passed", True))
+    result["overall_passed"] = bool(gates_ok)
+
+    if out_dir is not None:
+        out_dir.mkdir(parents=True, exist_ok=True)
+        (out_dir / "xb1_static_parity_report.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
+
+    return result
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--repo-root", type=Path, default=REPO_ROOT, help="Path to shift-engine repository root")
+    ap.add_argument("--xb1-mount", type=Path, default=None, help="Path to extracted Spire 1.0.0.6 Mount directory")
+    ap.add_argument("--out-dir", type=Path, default=None, help="Scratch directory for JSON reports")
+    ap.add_argument("--scan-shaders-zip", action="store_true", help="Also scan all Shaders.zip material shaders")
+    ap.add_argument("--no-fail-exit", action="store_true", help="Exit 0 even when baseline gates are RED")
+    args = ap.parse_args(argv)
+
+    rep = run_all_static_parity(
+        repo_root=args.repo_root,
+        xb1_mount=args.xb1_mount,
+        out_dir=args.out_dir,
+        scan_shaders_zip=args.scan_shaders_zip,
+    )
+    print(json.dumps(rep, indent=2))
+    if args.no_fail_exit:
+        return 0
+    return 0 if rep["overall_passed"] else 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

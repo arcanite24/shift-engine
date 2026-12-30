@@ -72,7 +72,7 @@ typedef struct ShiftCarDamageDesc {
 
 typedef struct ShiftNativeGraphicsDesc {
   uint32_t struct_size;     // Must equal sizeof(ShiftNativeGraphicsDesc).
-  uint8_t quality_preset;   // ShiftRenderQualityPreset (0..4 preset base, 5 = custom).
+  uint8_t quality_preset;   // ShiftRenderQualityPreset (0..4 preset base, 5 = custom, 6 = next-gen).
   uint8_t apply_overrides;  // 0 = preset defaults only; 1 = apply granular fields below.
   uint8_t msaa;             // 1, 2, or 4 (0 = keep current).
   uint8_t shadow_cascades;  // 2 or 3 (0 = keep current).
@@ -88,7 +88,7 @@ typedef struct ShiftNativeGraphicsDesc {
   uint8_t shadow_distance;  // 0=Default, 1=Far, 2=Ultra.
   uint8_t velocity_blur;    // 0=Off, 1=SOTA Low (9-tap), 2=SOTA High (13-tap), 3=Retail (5-tap).
   uint8_t vrs;              // 0=Off, 1=On.
-  uint8_t tonemapper;       // 0=Hable, 1=ACES, 2=AgX, 3=Reinhard.
+  uint8_t tonemapper;       // 0=Hable, 1=AgX, 2=GTFilmic, 3=PbrNeutral.
   uint8_t car_detail;       // 0=Default, 1=Ultra.
   uint8_t hex_tiling;       // 0=Off, 1=On.
   uint8_t model_lod;        // 0=Low, 1=Med, 2=High, 3=Ultra.

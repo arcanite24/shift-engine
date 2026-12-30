@@ -112,9 +112,11 @@ NextGenGraphicsSettings default_retail_nextgen();
 NextGenGraphicsSettings default_full_nextgen(bool mobile = false);
 NextGenGraphicsSettings clamp_nextgen(NextGenGraphicsSettings s);
 // Resolves effective Next-Gen settings for ShiftNativeGraphicsDesc quality_preset (0..6):
-// Retail (4) unconditionally returns default_retail_nextgen(); Next-Gen (6) applies live
-// weather_preset & wetness_override unless apply_overrides is set; Custom (5) or apply_overrides
-// applies all requested granular tiers.
+// Retail (4) unconditionally returns default_retail_nextgen(); Next-Gen (6) starts from
+// default_full_nextgen(mobile) before merging any non-zero apply_overrides (so partial
+// overrides such as anisotropy or weather never silently wipe unset Next-Gen tiers) and
+// applies live weather_preset & wetness_override; Custom (5) or apply_overrides on other
+// non-Retail presets applies all requested granular tiers verbatim.
 NextGenGraphicsSettings resolve_nextgen_for_native_preset(uint8_t quality_preset, bool apply_overrides, bool mobile,
                                                           const NextGenGraphicsSettings& requested);
 

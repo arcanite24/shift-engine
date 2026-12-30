@@ -60,6 +60,11 @@ struct OwnerWeatherEntry {
   WeatherStateMachine sm{};
   float last_time_sec = -1.0f;
   carview::NextGenWeatherRuntime last_rt{};
+  NextGenGraphicsSettings last_ng{};
+  bool last_indoor = false;
+  float last_tunnel = 0.0f;
+  uint64_t step_count = 0u;
+  bool initialized = false;
 };
 
 std::mutex g_weather_mutex;
@@ -246,15 +251,35 @@ carview::NextGenWeatherRuntime step_nextgen_weather_for(const void* owner_key, f
                                                         bool indoor_showroom, float tunnel_blend) {
   std::lock_guard<std::mutex> lk(g_weather_mutex);
   OwnerWeatherEntry& e = g_weather_map[owner_key];
-  float dt = 0.0f;
-  if (e.last_time_sec >= 0.0f && time_sec >= e.last_time_sec) {
-    dt = std::min(time_sec - e.last_time_sec, 0.25f);
+  const float raw_dt = (e.initialized && time_sec >= e.last_time_sec) ? (time_sec - e.last_time_sec) : -1.0f;
+  if (e.initialized && std::fabs(time_sec - e.last_time_sec) <= 1e-6f) {
+    if (ng == e.last_ng && indoor_showroom == e.last_indoor && std::fabs(tunnel_blend - e.last_tunnel) <= 1e-4f) {
+      return e.last_rt;
+    }
+    if (ng.weather == WeatherQuality::kOff || ng.wetness_override != e.last_ng.wetness_override ||
+        ng.weather_preset != e.last_ng.weather_preset) {
+      e.sm.step(0.0f, ng, sun_elevation);
+    }
+    carview::NextGenWeatherRuntime rt = e.sm.runtime(ng);
+    carview::apply_weather_shelter(rt, indoor_showroom, tunnel_blend);
+    e.last_rt = rt;
+    e.last_ng = ng;
+    e.last_indoor = indoor_showroom;
+    e.last_tunnel = tunnel_blend;
+    g_latest_dry_wet_blend.store(e.last_rt.dry_wet_blend, std::memory_order_relaxed);
+    return e.last_rt;
   }
+  const float dt = (e.initialized && raw_dt > 1e-6f) ? std::min(raw_dt, 0.25f) : 0.0f;
   e.last_time_sec = time_sec;
+  e.initialized = true;
   e.sm.step(dt, ng, sun_elevation);
+  ++e.step_count;
   carview::NextGenWeatherRuntime rt = e.sm.runtime(ng);
   carview::apply_weather_shelter(rt, indoor_showroom, tunnel_blend);
   e.last_rt = rt;
+  e.last_ng = ng;
+  e.last_indoor = indoor_showroom;
+  e.last_tunnel = tunnel_blend;
   g_latest_dry_wet_blend.store(e.last_rt.dry_wet_blend, std::memory_order_relaxed);
   return e.last_rt;
 }
@@ -263,6 +288,17 @@ carview::NextGenWeatherRuntime query_nextgen_weather_for(const void* owner_key) 
   std::lock_guard<std::mutex> lk(g_weather_mutex);
   auto it = g_weather_map.find(owner_key);
   return (it != g_weather_map.end()) ? it->second.last_rt : carview::NextGenWeatherRuntime{};
+}
+
+uint64_t query_nextgen_weather_step_count(const void* owner_key) {
+  std::lock_guard<std::mutex> lk(g_weather_mutex);
+  auto it = g_weather_map.find(owner_key);
+  return (it != g_weather_map.end()) ? it->second.step_count : 0u;
+}
+
+size_t nextgen_weather_owner_count() {
+  std::lock_guard<std::mutex> lk(g_weather_mutex);
+  return g_weather_map.size();
 }
 
 float query_latest_dry_wet_blend() {
