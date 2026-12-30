@@ -409,6 +409,9 @@ void ShiftFixedFuncUiExecutor::exec_map_pass_end(VkCommandBuffer cmd, PassState&
   if (rt->color_view) {
     set_active_custom_view(6u, rt->color_view);
     set_persistent_custom_view(6u, rt->color_view);
+    if (active_map_rtt_id_ != 0u) {
+      external_textures_.erase(active_map_rtt_id_);
+    }
   }
   active_map_rtt_ = nullptr;
   active_map_rtt_id_ = 0u;

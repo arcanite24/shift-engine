@@ -21,11 +21,12 @@
 
 namespace ui4_test {
 
-inline void append_map_rtt_pass(std::vector<uint8_t>& buf, uint32_t& cmd_count, uint32_t dim, uint32_t color_argb) {
+inline void append_map_rtt_pass(std::vector<uint8_t>& buf, uint32_t& cmd_count, uint32_t dim, uint32_t color_argb,
+                                uint64_t rtt_stable_id = 0u) {
   ShiftUi4CmdMapPassBegin mp{};
   mp.hdr.opcode = static_cast<uint32_t>(SHIFT_UI4_CMD_MAP_PASS_BEGIN);
   mp.hdr.total_bytes = static_cast<uint32_t>(sizeof(mp));
-  mp.rtt_stable_id = 0u;  // Fallback key -> registered in active_views[6]
+  mp.rtt_stable_id = rtt_stable_id;
   mp.width = dim;
   mp.height = dim;
   mp.use_rtt = 1u;
@@ -59,16 +60,21 @@ inline void append_map_rtt_pass(std::vector<uint8_t>& buf, uint32_t& cmd_count, 
   ShiftUi4CmdMapPassEnd me{};
   me.hdr.opcode = static_cast<uint32_t>(SHIFT_UI4_CMD_MAP_PASS_END);
   me.hdr.total_bytes = static_cast<uint32_t>(sizeof(me));
+  me.rtt_stable_id = rtt_stable_id;
   append_bytes(buf, &me, sizeof(me));
   ++cmd_count;
 }
 
 inline std::array<uint8_t, 4> render_map_rtt_composite_px(carview::ShiftFixedFuncUiExecutor& exec, uint32_t color_argb,
-                                                          bool gamma2_encode, uint64_t fid) {
+                                                          bool gamma2_encode, uint64_t fid,
+                                                          uint64_t sample_stable_id = 0x2E001234ull,
+                                                          uint64_t map_rtt_id = 0u, bool emit_map_pass = true) {
   constexpr uint32_t kDim = 64u;
   std::vector<uint8_t> buf;
   uint32_t cmd_count = 0u;
-  append_map_rtt_pass(buf, cmd_count, kDim, color_argb);
+  if (emit_map_pass) {
+    append_map_rtt_pass(buf, cmd_count, kDim, color_argb, map_rtt_id);
+  }
 
   ShiftUi4CmdBeginPass bp{};
   bp.hdr.opcode = SHIFT_UI4_CMD_BEGIN_PASS;
@@ -100,8 +106,8 @@ inline std::array<uint8_t, 4> render_map_rtt_composite_px(carview::ShiftFixedFun
   dm.stage_count = 1u;
 
   ShiftUi4TexStageState st{};
-  st.tex.stable_id = 0x2E001234ull;  // Deliberately mismatched stable_id -> forces active_views[6] fallback
-  st.tex.kind = 6u;                  // map render texture
+  st.tex.stable_id = sample_stable_id;
+  st.tex.kind = 6u;  // map render texture
   st.tex.is_srgb = 0u;
   st.tex.width = kDim;
   st.tex.height = kDim;
@@ -162,6 +168,26 @@ inline void verify_ui4_map_fallback_and_vfont_fh2_parity(carview::ShiftFixedFunc
   // Negative control: non-gamma2 composite reads raw sqrt RTT value directly without PWL decode or second sqrt.
   check(lin_px[0] >= 250u && std::abs(int(lin_px[1]) - int(g2_px[1])) <= 12,
         "UI4 Map RTT fallback NC: non-gamma2 composite matches single-sqrt RTT channel without double-sqrt washout");
+
+  // 1b. Guest-authoritative MAP_PASS_* overrides stale external synthetic map texture under matching stable_id.
+  constexpr uint64_t kGuestMapRtId = 0x2E009999ull;
+  std::vector<uint8_t> stale_green(4u * 4u * 4u, 0u);
+  for (size_t i = 0u; i < 16u; ++i) {
+    stale_green[i * 4u + 1u] = 255u;
+    stale_green[i * 4u + 3u] = 255u;
+  }
+  check(exec.upload_external_rgba(kGuestMapRtId, 4u, 4u, stale_green),
+        "UI4 Map guest RTT override setup: upload synthetic green fallback");
+  // Negative control: omitting MAP_PASS_* samples the stale external green texture.
+  const auto nc_ext_px =
+      render_map_rtt_composite_px(exec, 0xFF0000FFu, true, 6402u, kGuestMapRtId, kGuestMapRtId, false);
+  check(nc_ext_px[1] >= 240u && nc_ext_px[0] <= 15u,
+        "UI4 Map guest RTT override NC: without MAP_PASS_*, UI4 samples stale synthetic external texture");
+  // Positive parity: guest MAP_PASS_* (red 0xFF0000FF) supersedes and clears stale external texture.
+  const auto guest_px = render_map_rtt_composite_px(exec, 0xFF0000FFu, true, 6403u, kGuestMapRtId, kGuestMapRtId, true);
+  check(guest_px[0] >= 240u && guest_px[1] <= 15u,
+        "UI4 Map guest RTT override: guest MAP_PASS_* supersedes stale synthetic external texture");
+  exec.unregister_external_texture(kGuestMapRtId);
 
   // 2. CR1Font drop-shadow offset scales by eff_scale / design_size (m+24 = 14.0).
   carview::Ui4VFontGpuCache vf_cache;
