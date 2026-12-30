@@ -65,6 +65,7 @@ struct ShiftRenderContext {
   world::ColorLutBlender lut_blender;
   world::ColorLut16 last_lut_target = world::ColorLut16::identity();
   bool content_mounted = false;
+  bool scene_initialized = false;
   bool world_loaded = false;
   bool world_static_only = false;
   bool has_sync_stream_focus = false;
@@ -193,7 +194,9 @@ struct ShiftRenderContext {
   std::vector<carview::WorldMarkerGpuPose> world_marker_scratch;
   std::vector<world::SkidVertex> line_scratch;
 
+  bool ensure_scene_initialized(std::string& error);
   void drain_one_baked_car(std::string& err);
+  void trim_cached_car_assets_for_world_switch();
   void evict_all_cached_car_assets();
   void cancel_prime_spawn();
   bool is_prime_spawn_busy() const;

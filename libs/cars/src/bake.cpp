@@ -89,11 +89,8 @@ bool matches_variant_suffix(std::string_view rest) {
   }
   return all_digits;
 }
-// A wheel or tyre pool's morph targets from its damage-tail block
-// (FORMAT-CARS, Damage tail): after the buffer id, per vertex one or two
-// targets of four half floats (a direction and a length, low half of each
-// big-endian word first): position = xyz x w in metres, about the part's
-// offset (not scaled by the half-extents as vertex positions are).
+// Wheel/tyre morph targets from damage-tail block (FORMAT-CARS): per vertex one or two
+// targets of 4 half-floats (dir + len, low half first); guard 0/0 FP16 NaN dirs at origin.
 std::vector<bake::MorphTarget> morph_targets(const fh1::CarbinPart& part, const fh1::CarbinDamageBlock& d,
                                              size_t vertices) {
   std::vector<bake::MorphTarget> out;
@@ -111,7 +108,9 @@ std::vector<bake::MorphTarget> morph_targets(const fh1::CarbinPart& part, const 
       const uint32_t w0 = load_be32(at), w1 = load_be32(at + 4);
       const float h[4] = {half_to_float(uint16_t(w0 & 0xFFFF)), half_to_float(uint16_t(w0 >> 16)),
                           half_to_float(uint16_t(w1 & 0xFFFF)), half_to_float(uint16_t(w1 >> 16))};
-      for (int a = 0; a < 3; ++a) out[t][v][size_t(a)] = h[a] * h[3] + part.bounds[size_t(a)];
+      const float len = std::isfinite(h[3]) ? h[3] : 0.0f;
+      for (int a = 0; a < 3; ++a)
+        out[t][v][size_t(a)] = ((len != 0.0f && std::isfinite(h[a])) ? h[a] * len : 0.0f) + part.bounds[size_t(a)];
     }
   return out;
 }

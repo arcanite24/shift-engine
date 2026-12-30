@@ -33,6 +33,7 @@ uint64_t hash_voxel_damage(const float* grid_8000, const std::array<float, 3>& b
 void clear_showroom_damage_morphs(const Showroom* owner);
 void record_showroom_part_morphs(const Showroom* owner, size_t vertex_offset, std::span<const cars::bake::Vertex> verts,
                                  std::span<const cars::bake::DamageVertex> dmg_verts, float tex_scale);
+void clone_showroom_vertex_morph(const Showroom* owner, uint32_t src_vertex, uint32_t dst_vertex);
 
 // Evaluates exact retail VS#0 10x10x10 trilinear damage lookup and 3D morph displacement
 // into `vertices`. Returns true when `vertices` was modified and needs GPU re-upload.

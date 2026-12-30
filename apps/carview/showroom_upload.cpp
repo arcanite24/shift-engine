@@ -9,6 +9,7 @@
 #include "render/mobile_circuit_budget.h"
 #include "render/particle_gpu_pool.h"
 #include "render/pgeo_tex_async.h"
+#include "render/showroom_damage_deform.h"
 #include "render/showroom_driver_variants.h"
 #include "render/spectator_gpu_buffer.h"
 #include "render/world_material_residency.h"
@@ -170,10 +171,7 @@ bool Showroom::upload(std::string& error) {
       auto append_baked_uv = [&](const Draw& src, bool bake0, bool bake1) {
         const bool need0 = bake0 && !is_id_uv(src.push.uv0);
         const bool need1 = bake1 && !is_id_uv(src.push.uv1);
-        if (!need0 && !need1) {
-          append_rebased(src);
-          return;
-        }
+        if (!need0 && !need1) return append_rebased(src);
         const uint32_t base_v = uint32_t(src.vertex_offset);
         std::unordered_map<uint32_t, uint32_t> remap;
         remap.reserve(src.index_count / 2u + 8u);
@@ -195,6 +193,7 @@ bool Showroom::upload(std::string& error) {
               v.uv1[1] = xform_u16(v.uv1[1], src.push.uv1[2], src.push.uv1[3]);
             }
             vertices_.push_back(v);
+            clone_showroom_vertex_morph(this, old_vi, it->second);
           }
           merged_indices.push_back(it->second);
         }

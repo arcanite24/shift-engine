@@ -1730,6 +1730,21 @@ add_test(NAME fm4_car_corpus_tests COMMAND fm4_car_corpus_tests)
 add_test(NAME fm4_car_corpus_corpus COMMAND fm4_car_corpus_tests --corpus)
 set_tests_properties(fm4_car_corpus_corpus PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600 LABELS corpus)
 
+add_executable(fm4_geometry_integrity_tests
+  fm4_geometry_integrity_tests.cpp
+  ../apps/carview/titles/shared/vfs_car_shared_cache.cpp)
+target_include_directories(fm4_geometry_integrity_tests PRIVATE
+  ../libs/forzatech_render/src)
+target_link_libraries(fm4_geometry_integrity_tests PRIVATE carview_render shift_cars shift_world shift_vfs shift_catalog shift_core fh1data)
+if(MSVC)
+  target_compile_options(fm4_geometry_integrity_tests PRIVATE /W4)
+else()
+  target_compile_options(fm4_geometry_integrity_tests PRIVATE -Wall -Wextra)
+endif()
+add_test(NAME fm4_geometry_integrity_tests COMMAND fm4_geometry_integrity_tests)
+add_test(NAME fm4_geometry_integrity_corpus COMMAND fm4_geometry_integrity_tests --corpus)
+set_tests_properties(fm4_geometry_integrity_corpus PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600 LABELS corpus)
+
 add_executable(fm4_auth_lighting_engine_tests
   fm4_auth_lighting_engine_tests.cpp
   ../libs/forzatech_render/src/forzatech_auth_lighting.cpp
@@ -1992,6 +2007,7 @@ set_tests_properties(fm3_r2_cockpit_mirror_corpus PROPERTIES SKIP_RETURN_CODE 77
 add_executable(fm3_r3_color_road_hud_tests
                fm3_r3_color_road_hud_tests.cpp
                ../apps/carview/showroom_car_material.cpp
+               ../apps/carview/titles/shared/vfs_car_shared_cache.cpp
                ../apps/carview/titles/shared/vfs_carbin_bake.cpp
                ../apps/carview/titles/shared/forzatech_car_filter.cpp
                ../apps/carview/runtime/asset_audit.cpp)

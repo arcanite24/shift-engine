@@ -42,6 +42,9 @@ void index_zip_textures(const shift::vfs::StreamingZipArchive& zip, std::unorder
 // Releases cached bundle texture entries associated with a closing archive pointer.
 void release_bundle_index(const shift::vfs::StreamingZipArchive* zip);
 
+// Pre-loads the bundle map once before parallel worker dispatch so worker lookups never contend.
+void prewarm_bundle_index(const BundleSource& src);
+
 // Returns true when `pvs_record` (or `.stx.bin` `hex_id`) exists inside any `*.bundle` / `*.stx.bin` member.
 bool has_bundle_record(const shift::vfs::StreamingZipArchive& zip, uint32_t pvs_record, bool& out_is_real_tex);
 bool has_bundle_record(const BundleSource& src, uint32_t pvs_record, bool& out_is_real_tex);

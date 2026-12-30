@@ -221,6 +221,14 @@ void release_bundle_index(const shift::vfs::StreamingZipArchive* zip) {
   cache().by_zip.erase(zip);
 }
 
+void prewarm_bundle_index(const BundleSource& src) {
+  if (src.zip) {
+    (void)get_or_load(*src.zip);
+  } else if (src.vfs && !src.track_dir.empty()) {
+    (void)get_or_load_vfs(*src.vfs, src.track_dir);
+  }
+}
+
 bool resolve_bundle_slot(const BundleSource& src, uint32_t pvs_record, uint32_t hex_id, std::string& out_hint,
                          bool& out_is_real_tex) {
   out_hint.clear();

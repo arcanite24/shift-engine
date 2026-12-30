@@ -16,6 +16,7 @@
 #include "shift/catalog/racing_catalog.h"
 #include "shift/core/string_utils.h"
 #include "titles/shared/forzatech_car_filter.h"
+#include "titles/shared/vfs_car_shared_cache.h"
 
 namespace carview {
 namespace {
@@ -202,7 +203,11 @@ std::vector<cars::bake::MorphTarget> decode_wheel_morphs(const fh1::CarbinPart& 
       const uint32_t w0 = be32(at), w1 = be32(at + 4);
       const float h[4] = {half_u16_to_f32(uint16_t(w0 & 0xFFFFu)), half_u16_to_f32(uint16_t(w0 >> 16u)),
                           half_u16_to_f32(uint16_t(w1 & 0xFFFFu)), half_u16_to_f32(uint16_t(w1 >> 16u))};
-      for (size_t a = 0; a < 3u; ++a) out[t][v][a] = h[a] * h[3] + part.bounds[a];
+      const float len = std::isfinite(h[3]) ? h[3] : 0.0f;
+      for (size_t a = 0; a < 3u; ++a) {
+        const float delta = (len != 0.0f && std::isfinite(h[a])) ? (h[a] * len) : 0.0f;
+        out[t][v][a] = delta + part.bounds[a];
+      }
     }
   }
   return out;
@@ -518,23 +523,20 @@ void populate_car_info_defaults(const VfsCarSource& src, const shift::catalog::I
   }
 }
 
-void load_vfs_paint_settings(const VfsCarSource& src, const VfsCarSource& shared,
-                             const shift::vfs::VirtualFileSystem& vfs, VfsCarBakeBundle& out) {
+void load_shared_shader_settings(const VfsCarSource& shared, const shift::vfs::VirtualFileSystem& vfs,
+                                 cars::ShaderSettingsSet& settings) {
   std::vector<uint8_t> bytes;
-  auto read_xml = [&](const VfsCarSource& source, const std::string& member) -> std::string_view {
-    bytes.clear();
-    if (!source.read_member(member, bytes, vfs)) return {};
-    return {reinterpret_cast<const char*>(bytes.data()), bytes.size()};
-  };
   auto read_shared_xml = [&](const std::string& member, std::string_view loose_fallback) -> std::string_view {
-    if (const std::string_view sv = read_xml(shared, member); !sv.empty()) return sv;
+    bytes.clear();
+    if (shared.read_member(member, bytes, vfs) && !bytes.empty()) {
+      return {reinterpret_cast<const char*>(bytes.data()), bytes.size()};
+    }
     bytes.clear();
     if (!loose_fallback.empty() && vfs.read_file(loose_fallback, bytes, nullptr) && !bytes.empty()) {
       return {reinterpret_cast<const char*>(bytes.data()), bytes.size()};
     }
     return {};
   };
-  auto& settings = out.paint.settings;
   if (const std::string_view normal_xml =
           read_shared_xml("ShaderSettings/Normal.xml", "media/cars/shadersettings/normal.xml");
       !normal_xml.empty()) {
@@ -549,6 +551,16 @@ void load_vfs_paint_settings(const VfsCarSource& src, const VfsCarSource& shared
       read_shared_xml("ShaderSettings/Metallic.xml", "media/cars/shadersettings/metallic.xml"), settings.metallic);
   settings.loaded_from_xml |= cars::parse_shader_settings_xml(
       read_shared_xml("ShaderSettings/Matte.xml", "media/cars/shadersettings/matte.xml"), settings.matte);
+}
+
+void load_vfs_car_paint_overrides(const VfsCarSource& src, const shift::vfs::VirtualFileSystem& vfs,
+                                  VfsCarBakeBundle& out) {
+  std::vector<uint8_t> bytes;
+  auto read_xml = [&](const VfsCarSource& source, const std::string& member) -> std::string_view {
+    bytes.clear();
+    if (!source.read_member(member, bytes, vfs)) return {};
+    return {reinterpret_cast<const char*>(bytes.data()), bytes.size()};
+  };
 
   constexpr std::string_view prefix = "colorshadersettings";
   constexpr std::string_view suffix = ".xml";
@@ -600,7 +612,7 @@ void load_vfs_paint_settings(const VfsCarSource& src, const VfsCarSource& shared
 
 bool build_car_bake_from_vfs(const shift::vfs::VirtualFileSystem& vfs, const shift::catalog::IRacingCatalog& catalog,
                              std::string_view requested_car, std::string_view default_car, bool prefer_slod,
-                             VfsCarBakeBundle& out, std::string& error) {
+                             VfsCarBakeBundle& out, std::string& error, bool include_cockpit) {
   out = {};
   VfsCarSource src;
   if (!resolve_car_source(vfs, catalog, requested_car, default_car, prefer_slod, src)) {
@@ -624,7 +636,7 @@ bool build_car_bake_from_vfs(const shift::vfs::VirtualFileSystem& vfs, const shi
     if (!shift::core::iends_with_ascii(base, ".carbin") || shift::core::istarts_with_ascii(base, "stripped_")) continue;
     if (shift::core::iends_with_ascii(base, "_cockpit.carbin") ||
         shift::core::iends_with_ascii(base, "_cockpit_s.carbin")) {
-      cockpit_later.push_back(m);
+      if (include_cockpit) cockpit_later.push_back(m);
     } else {
       exterior_first.push_back(m);
     }
@@ -652,24 +664,36 @@ bool build_car_bake_from_vfs(const shift::vfs::VirtualFileSystem& vfs, const shi
 
   populate_car_info_defaults(src, catalog, out.car, out.body_lift_y, out.half_extents);
 
-  // Load shared textures, tyre geometry/textures, and wheel from VFS (with graceful fallback).
-  VfsCarSource shared_src;
-  if (open_vfs_archive_or_dir(vfs, "media/cars", "shared", shared_src)) {
-    out.shared.kind = cars::bake::Kind::kShared;
-    decode_all_xds_into_bake(shared_src, vfs, out.shared, nullptr);
-  }
-  load_vfs_paint_settings(src, shared_src, vfs, out);
-  (void)load_wheel_or_tyre_from_vfs(vfs, cars::kTyreModel, true, out.tyre);
-  if (!load_wheel_or_tyre_from_vfs(vfs, cars::kTyreTextures, true, out.tyre_textures)) {
-    out.tyre_textures = out.tyre;
-  }
+  // Reuse session-cached shared textures, base ShaderSettings XMLs, and tyre bakes.
+  const auto cached_shared = get_or_build_vfs_car_shared_cache(vfs, [&vfs](VfsCarSharedPayload& p) {
+    VfsCarSource shared_src;
+    if (open_vfs_archive_or_dir(vfs, "media/cars", "shared", shared_src)) {
+      p.shared.kind = cars::bake::Kind::kShared;
+      decode_all_xds_into_bake(shared_src, vfs, p.shared, nullptr);
+    }
+    load_shared_shader_settings(shared_src, vfs, p.base_shader_settings);
+    (void)load_wheel_or_tyre_from_vfs(vfs, cars::kTyreModel, true, p.tyre);
+    if (!load_wheel_or_tyre_from_vfs(vfs, cars::kTyreTextures, true, p.tyre_textures)) {
+      p.tyre_textures = p.tyre;
+    }
+  });
+  out.shared = cached_shared->shared;
+  out.tyre = cached_shared->tyre;
+  out.tyre_textures = cached_shared->tyre_textures;
+  out.paint.settings = cached_shared->base_shader_settings;
+  load_vfs_car_paint_overrides(src, vfs, out);
+
+  auto load_cached_wheel = [&vfs](std::string_view stem, cars::bake::Bake& dst) {
+    return get_or_build_vfs_wheel_cache(
+        vfs, stem, false,
+        [&vfs, stem](cars::bake::Bake& b) { return load_wheel_or_tyre_from_vfs(vfs, stem, false, b); }, dst);
+  };
   if (!out.car.car.wheel_media.empty()) {
     if (out.stats.is_slod) {
-      out.stats.has_real_wheel_mesh =
-          load_wheel_or_tyre_from_vfs(vfs, out.car.car.wheel_media + "_slod", false, out.wheel);
+      out.stats.has_real_wheel_mesh = load_cached_wheel(out.car.car.wheel_media + "_slod", out.wheel);
     }
     if (!out.stats.has_real_wheel_mesh) {
-      out.stats.has_real_wheel_mesh = load_wheel_or_tyre_from_vfs(vfs, out.car.car.wheel_media, false, out.wheel);
+      out.stats.has_real_wheel_mesh = load_cached_wheel(out.car.car.wheel_media, out.wheel);
     }
   }
   if (!out.stats.has_real_wheel_mesh) {
@@ -679,7 +703,7 @@ bool build_car_bake_from_vfs(const shift::vfs::VirtualFileSystem& vfs, const shi
       const size_t sl = wf.find_last_of('/');
       const size_t dt = wf.find_last_of('.');
       if (sl != std::string::npos && dt != std::string::npos && dt > sl + 1u) {
-        if (load_wheel_or_tyre_from_vfs(vfs, wf.substr(sl + 1u, dt - sl - 1u), false, out.wheel)) {
+        if (load_cached_wheel(wf.substr(sl + 1u, dt - sl - 1u), out.wheel)) {
           out.stats.has_real_wheel_mesh = true;
           break;
         }

@@ -107,8 +107,9 @@ void test_m4_car_lru_eviction_contract() {
   check(bridge_src.find("evict_car_asset") != std::string::npos &&
             bridge_src.find("kMaxCachedSlodCarKeys") != std::string::npos,
         "M4: forzatech_car_bridge triggers GPU-side evict_car_asset and caps :slod assets");
-  check(mount_src.find("evict_all_cached_car_assets") != std::string::npos,
-        "M4: forzatech_render_mount evicts unreferenced car assets on world/showroom transition");
+  check(mount_src.find("trim_cached_car_assets_for_world_switch") != std::string::npos ||
+            mount_src.find("evict_all_cached_car_assets") != std::string::npos,
+        "M4: forzatech_render_mount trims/evicts excess car assets on world/showroom transition");
   check(lru_src.find("slot.guests.clear()") != std::string::npos &&
             lru_src.find("slot.bakes.reset()") != std::string::npos,
         "M4: scene_host_car_lru releases GPU Showroom guests and CPU bake bundles");

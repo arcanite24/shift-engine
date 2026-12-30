@@ -41,6 +41,7 @@ add_library(carview_render STATIC
   render/showroom_sky_draw.cpp
   showroom_lights.cpp
   showroom_world_stream.cpp
+  render/world_mesh_parallel_build.cpp
   showroom_world_gpu.cpp
   showroom_vfx.cpp
   showroom_actors.cpp
@@ -314,6 +315,7 @@ set(carview_sources
   titles/shared/world_backend_render_source.cpp
   render/world_chunk_cache.cpp
   render/scene_host_async_world.cpp
+  titles/shared/vfs_car_shared_cache.cpp
   titles/shared/vfs_carbin_bake.cpp
   titles/shared/vfs_carbin_procedural.cpp
   titles/shared/vfs_scene_assets.cpp

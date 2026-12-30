@@ -2,7 +2,9 @@
 
 #include "fh1data/worker_pool.h"
 #include "render/world_arena_swap_policy.h"
+#include "render/world_inline_upload.h"
 #include "render/world_material_residency.h"
+#include "render/world_mesh_parallel_build.h"
 #include "render/world_stream_metrics.h"
 #include "render/world_tangent_pack.h"
 #include "render/world_upload_scheduler.h"
@@ -27,486 +29,10 @@ bool texture_has_cutout_alpha(const bake::Texture& tex) {
   return world_material_residency::texture_has_cutout_alpha(tex);
 }
 
-size_t hash_world_vertex(const WorldVertex& v) {
-  // Mix all attributes, including UV seams on coincident world vertices.
-  static_assert(sizeof(WorldVertex) % sizeof(uint64_t) == 0);
-  uint64_t words[sizeof(WorldVertex) / sizeof(uint64_t)];
-  std::memcpy(words, &v, sizeof(v));
-  uint64_t hash = 0;
-  for (uint64_t word : words) hash = (hash ^ word) * 0x9e3779b97f4a7c15ull;
-  return size_t(hash ^ (hash >> 32));
-}
-
-void append_filtered_prop_spans(std::vector<gpuworld::PropSpan>& raw_prop_spans,
-                                std::vector<gpuworld::PropSpan>& out_spans) {
-  constexpr uint32_t kMaxSmashableSpanIndices = 3000u * 3u, kMaxOidSpanIndices = 32768u * 3u;
-  out_spans.reserve(raw_prop_spans.size());
-  for (auto& sp : raw_prop_spans) {
-    const bool has_oid = (sp.world_oid != 0xFFFFFFFFu);
-    const float ex = sp.bmax[0] - sp.bmin[0], ey = sp.bmax[1] - sp.bmin[1], ez = sp.bmax[2] - sp.bmin[2];
-    if (sp.index_count == 0 || sp.index_count > (has_oid ? kMaxOidSpanIndices : kMaxSmashableSpanIndices) ||
-        std::max(ex, ez) > (has_oid ? 160.0f : 14.0f) || ey > (has_oid ? 120.0f : 24.0f))
-      continue;
-    out_spans.push_back(std::move(sp));
-  }
-}
-
-// Textured world: sky dome first, then opaque, cutout, and blended draws.
 WorldGeometry build_textured_world(const WorldTriangles& world,
                                    std::unordered_map<uint32_t, bool>* cutout_cache = nullptr,
                                    std::mutex* cutout_cache_mutex = nullptr) {
-  WorldGeometry out;
-  out.textured = true;
-  out.textures = world.textures;
-  {
-    // Unit sky sphere centered on eye at far plane in world.vert.
-    WorldGeometry::Draw d;
-    d.first_index = 0;
-    constexpr int kRings = 12, kSegments = 24;
-    constexpr float kPi = 3.14159265358979f;
-    auto dir = [&](int ring, int seg) {
-      const float a = kPi * float(ring) / kRings - kPi / 2, b = 2 * kPi * float(seg) / kSegments;
-      return std::array<float, 3>{std::cos(a) * std::cos(b), std::sin(a), std::cos(a) * std::sin(b)};
-    };
-    auto vertex = [&](const std::array<float, 3>& p) {
-      WorldVertex v{};
-      for (int i = 0; i < 3; ++i) v.position[i] = p[size_t(i)];
-      out.indices.push_back(uint32_t(out.textured_vertices.size()));
-      out.textured_vertices.push_back(v);
-    };
-    for (int r = 0; r < kRings; ++r)
-      for (int s = 0; s < kSegments; ++s) {
-        const auto a = dir(r, s), b = dir(r + 1, s), c = dir(r + 1, s + 1), e = dir(r, s + 1);
-        vertex(a), vertex(b), vertex(c), vertex(a), vertex(c), vertex(e);
-      }
-    d.index_count = uint32_t(out.indices.size());
-    d.texture = kNoWorldTexture;
-    d.blend = 0;
-    d.push.params[0] = 0;
-    d.push.params[1] = 2;  // world.frag's kFlagSky
-    d.flags_u32 = 2u;
-    out.draws.push_back(d);
-  }
-  const size_t n = world.material.size();
-  std::vector<std::vector<uint32_t>> by_material(world.materials.size());
-  for (uint32_t t = 0; t < n; ++t)
-    if (world.material[t] < by_material.size()) by_material[world.material[t]].push_back(t);
-  std::vector<uint32_t> order(world.materials.size());
-  for (uint32_t i = 0; i < order.size(); ++i) order[i] = i;
-  std::stable_sort(order.begin(), order.end(),
-                   [&](uint32_t a, uint32_t b) { return world.materials[a].blend < world.materials[b].blend; });
-  out.textured_vertices.reserve(n * 3);
-  out.indices.reserve(n * 3);
-  // Split each material by ground cell (near_cell / far_cell; SHIFT_WORLD_CELL overrides).
-#ifdef __ANDROID__
-  float near_cell = 384, far_cell = 2048;
-#else
-  float near_cell = 256, far_cell = 1536;
-#endif
-  if (const char* e = std::getenv("SHIFT_WORLD_CELL")) std::sscanf(e, "%f %f", &near_cell, &far_cell);
-  near_cell = std::max(near_cell, 1.0f), far_cell = std::max(far_cell, 1.0f);
-  // Draws append vertices monotonically after the sky. A previous draw's indices are
-  // smaller than first_vertex, so both lookup tables can be reused without clearing.
-  const char* share_env = std::getenv("SHIFT_WORLD_SHARE");
-  const bool share = !(share_env && *share_env == '0');
-  const bool indexed = !world.corner_indices.empty();
-  const auto vertex_at = [&world, indexed](size_t corner) {
-    return indexed ? size_t(world.corner_indices[corner]) : corner;
-  };
-  std::vector<uint32_t> packed_index(indexed && share ? world.positions.size() : 0);
-  std::vector<uint32_t> slots;
-  // Per-Showroom cutout-alpha cache (skip solid opaque bark/rock billboard cards).
-  std::unordered_map<uint32_t, bool> local_cutout_cache;
-  std::unordered_map<uint32_t, bool>& cache_ref = cutout_cache ? *cutout_cache : local_cutout_cache;
-  {
-    std::unique_lock<std::mutex> lock;
-    if (cutout_cache_mutex) lock = std::unique_lock<std::mutex>(*cutout_cache_mutex);
-    for (const auto& wt : world.textures) {
-      if (!wt) continue;
-      cache_ref[wt->record] =
-          (wt->cutout_alpha >= 0) ? (wt->cutout_alpha != 0) : texture_has_cutout_alpha(wt->texture);
-    }
-  }
-  auto billboard_has_cutout = [&](uint32_t record) -> bool {
-    if (record == kNoWorldTexture) return false;
-    std::unique_lock<std::mutex> lock;
-    if (cutout_cache_mutex) lock = std::unique_lock<std::mutex>(*cutout_cache_mutex);
-    const auto it = cache_ref.find(record);
-    return it == cache_ref.end() ? true : it->second;
-  };
-  float max_prop_reach = Showroom::kPropReach;
-  std::vector<std::pair<int64_t, uint32_t>> cells;  // (cell, triangle), sorted by cell
-  for (uint32_t m : order) {
-    if (by_material[m].empty()) continue;
-    const auto& mat = world.materials[m];
-    const bool billboard = mat.layers == 4;
-    if (billboard && !billboard_has_cutout(mat.texture)) continue;
-    const bool fade_class = mat.fade != 0;
-    // Keep LOD prop cells 64 m (Early-Z) and tree billboards 96 m for tight culling.
-#if defined(__ANDROID__) || defined(__EMSCRIPTEN__)
-    constexpr float kFadePropCell = 96.0f;
-    constexpr float kFadeOneCell = 192.0f;
-    constexpr float kFadeCutoutCell = 96.0f;
-    constexpr float kStaticCutoutCell = 160.0f;
-    constexpr float kBillboardCellNear = 128.0f;
-    constexpr float kBillboardCellFar = 384.0f;
-    const bool is_cutout = !mat.far && !billboard && mat.blend == 1;
-    const float cell = mat.far
-                           ? far_cell
-                           : (billboard
-                                  ? kBillboardCellNear
-                                  : (is_cutout ? (mat.fade != 0 ? kFadeCutoutCell : kStaticCutoutCell)
-                                               : (mat.fade == 3 ? kFadeOneCell
-                                                                : (mat.fade != 0 ? kFadePropCell : near_cell))));
-#else
-    constexpr float kFadePropCell = 64.0f;
-    constexpr float kStaticCutoutCell = 128.0f;
-    constexpr float kBillboardCellNear = 96.0f;
-    constexpr float kBillboardCellFar = 96.0f;
-    const bool static_cutout = !mat.far && !billboard && mat.blend == 1;
-    const float cell = mat.far
-                           ? far_cell
-                           : (billboard ? kBillboardCellNear
-                                        : (mat.fade != 0 ? kFadePropCell
-                                                         : (static_cutout ? kStaticCutoutCell : near_cell)));
-#endif
-    cells.clear();
-    for (uint32_t t : by_material[m]) {
-      const auto& p = world.positions[vertex_at(size_t(t) * 3)];
-      // Bucket in world-absolute coords for stable d.key hashes; coalesce far Android billboards.
-      float tri_cell = cell;
-      int64_t tier_bit = 0;
-      if (billboard && kBillboardCellFar > kBillboardCellNear) {
-        const float d2_orig = p[0] * p[0] + p[2] * p[2];
-        if (d2_orig > 180.0f * 180.0f) {
-          tri_cell = kBillboardCellFar;
-          tier_bit = int64_t(1) << 42;
-        }
-      }
-      const int64_t cx = int64_t(std::floor((double(p[0]) + world.origin_x) / double(tri_cell)));
-      const int64_t cz = int64_t(std::floor((double(p[2]) + world.origin_z) / double(tri_cell)));
-      const uint32_t lid = (t < world.tri_pvs_lod.size()) ? world.tri_pvs_lod[t] : 0u;
-      const int64_t lod_bits = int64_t(lid & 0xFFFFFu) << 43;
-      cells.emplace_back(lod_bits | tier_bit | ((cx + (int64_t(1) << 20)) << 21) | (cz + (int64_t(1) << 20)), t);
-    }
-    std::stable_sort(cells.begin(), cells.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
-    // The flat colour of an untextured material: its triangles' surface class.
-    std::array<float, 3> tint{0.3f, 0.3f, 0.3f};
-    const uint8_t g = world.group[by_material[m][0]];
-    if (g < world.colours.size()) tint = world.colours[g];
-    for (size_t first = 0; first < cells.size();) {
-    size_t last = first;
-    while (last < cells.size() && cells[last].first == cells[first].first) ++last;
-    WorldGeometry::Draw d;
-    if (const uint32_t lid0 =
-            (cells[first].second < world.tri_pvs_lod.size()) ? world.tri_pvs_lod[cells[first].second] : 0u;
-        lid0 > 0u && lid0 < world.pvs_lods.size())
-      d.pvs_lod = world.pvs_lods[lid0];
-    d.first_index = uint32_t(out.indices.size());
-    d.cull = true;
-    for (int i = 0; i < 3; ++i) d.box_min[i] = 1e30f, d.box_max[i] = -1e30f;
-    float reach = 0;
-    float draw_prop_reach = 0;
-    const uint32_t first_vertex = uint32_t(out.textured_vertices.size());
-    if (share) {
-      size_t cap = 64;
-      while (cap < (last - first) * 6) cap <<= 1;
-      if (slots.size() < cap) slots.resize(cap);
-    }
-    // LED panels (anim_flag 2/3) reverse winding so they face the grid and light (Q74).
-    const bool normalize_ccw = (mat.blend == 0 && !mat.is_water && mat.anim_flag == 0 && !mat.is_grass && !billboard) ||
-                               ((mat.mat_consts.shader_flags & world::kWmfBuntingWave) != 0u);
-    const bool led_panel = mat.blend == 0 && (mat.anim_flag == 2 || mat.anim_flag == 3);
-    std::vector<gpuworld::PropSpan> raw_prop_spans;
-    int64_t cur_prop_qk = 0;
-    bool have_cur_prop = false;
-    const bool track_prop_spans = (!billboard && !mat.is_water && mat.blend != 3);
-    for (size_t j = first; j < last; ++j) {
-      const uint32_t t = cells[j].second;
-      const uint32_t tri_rel_idx = uint32_t(out.indices.size()) - d.first_index;
-      const uint32_t tri_oid = (t < world.tri_world_oid.size()) ? world.tri_world_oid[t] : 0xFFFFFFFFu;
-      const bool is_prop_tri =
-          track_prop_spans && t < world.instance.size() &&
-          ((t < world.group.size() && world.group[t] == uint8_t(world::Surface::kProp)) || tri_oid != 0xFFFFFFFFu);
-      if (is_prop_tri) {
-        const float gx = float(double(world.instance[t][0]) + world.origin_x), gy = world.instance[t][1],
-                    gz = float(double(world.instance[t][2]) + world.origin_z);
-        const int32_t tri_rmb = (t < world.tri_rmb_member.size()) ? world.tri_rmb_member[t] : -1;
-        const int64_t qk = (int64_t(std::llround(double(gx) * 100.0)) * 73856093ll) ^
-                           (int64_t(std::llround(double(gy) * 100.0)) * 19349663ll) ^
-                           (int64_t(std::llround(double(gz) * 100.0)) * 83492791ll) ^
-                           (int64_t(tri_rmb) * 2654435761ll) ^ (int64_t(tri_oid) * 40503ll);
-        if (!have_cur_prop || qk != cur_prop_qk ||
-            raw_prop_spans.back().rel_index_offset + raw_prop_spans.back().index_count != tri_rel_idx) {
-          gpuworld::PropSpan sp{};
-          sp.gx = gx;
-          sp.gy = gy;
-          sp.gz = gz;
-          sp.rmb_member = tri_rmb;
-          sp.world_oid = tri_oid;
-          sp.bmin[0] = sp.bmin[1] = sp.bmin[2] = 1e30f;
-          sp.bmax[0] = sp.bmax[1] = sp.bmax[2] = -1e30f;
-          sp.rel_index_offset = tri_rel_idx;
-          sp.index_count = 0;
-          raw_prop_spans.push_back(std::move(sp));
-          cur_prop_qk = qk;
-          have_cur_prop = true;
-        }
-        raw_prop_spans.back().index_count += 3;
-      } else {
-        have_cur_prop = false;
-      }
-      const size_t base = size_t(t) * 3;
-      const size_t c0 = vertex_at(base), c1 = vertex_at(base + 1), c2 = vertex_at(base + 2);
-      size_t corners[3] = {c0, c1, c2};
-      if (led_panel) {
-        corners[1] = c2;
-        corners[2] = c1;
-      } else if (normalize_ccw) {
-        const auto& p0 = world.positions[c0];
-        const auto& p1 = world.positions[c1];
-        const auto& p2 = world.positions[c2];
-        const float e1[3] = {p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]};
-        const float e2[3] = {p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]};
-        const float g_x = e1[1] * e2[2] - e1[2] * e2[1];
-        const float g_y = e1[2] * e2[0] - e1[0] * e2[2];
-        const float g_z = e1[0] * e2[1] - e1[1] * e2[0];
-        const float nx = world.normals[c0][0] + world.normals[c1][0] + world.normals[c2][0];
-        const float ny = world.normals[c0][1] + world.normals[c1][1] + world.normals[c2][1];
-        const float nz = world.normals[c0][2] + world.normals[c1][2] + world.normals[c2][2];
-        // Preserve winding when normals cancel; orient normal-less ground upward.
-        const bool have_n = (nx * nx + ny * ny + nz * nz) > 1e-4f;
-        const bool flip_for_n = have_n && (g_x * nx + g_y * ny + g_z * nz) < 0.0f;
-        const bool is_ground_tri = mat.far != 0 || g == uint8_t(world::Surface::kTerrain) ||
-                                   g == uint8_t(world::Surface::kRoad);
-        const bool flip_ground_no_n = !have_n && is_ground_tri && g_y < -1e-4f;
-        if (flip_for_n || flip_ground_no_n) {
-          corners[1] = c2;
-          corners[2] = c1;
-        }
-      }
-      // Precompute exact geometric face normal on CPU for zero-normal meshes (stride-16 foliage,
-      // bushes, flags) so world.frag never needs per-pixel dFdx/dFdy(v_position) derivatives.
-      float flat_n[3] = {0.0f, 0.0f, 0.0f};
-      bool need_flat_n = false;
-      if (!billboard) {
-        auto nlen2 = [&](size_t idx) {
-          const auto& nn = world.normals[idx];
-          return nn[0] * nn[0] + nn[1] * nn[1] + nn[2] * nn[2];
-        };
-        if (nlen2(c0) <= 1e-4f || nlen2(c1) <= 1e-4f || nlen2(c2) <= 1e-4f) {
-          const auto& p0 = world.positions[corners[0]];
-          const auto& p1 = world.positions[corners[1]];
-          const auto& p2 = world.positions[corners[2]];
-          const float e1[3] = {p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]};
-          const float e2[3] = {p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]};
-          const float gx = e1[1] * e2[2] - e1[2] * e2[1];
-          const float gy = e1[2] * e2[0] - e1[0] * e2[2];
-          const float gz = e1[0] * e2[1] - e1[1] * e2[0];
-          const float gl = std::sqrt(gx * gx + gy * gy + gz * gz);
-          if (gl > 1e-6f) {
-            flat_n[0] = gx / gl;
-            flat_n[1] = gy / gl;
-            flat_n[2] = gz / gl;
-            need_flat_n = true;
-          }
-        }
-      }
-      // Flat normals and billboard centres can differ per triangle. Prop spans
-      // also need bounds per instance even when their packed vertices match.
-      const bool reuse = indexed && share && !need_flat_n && !is_prop_tri && !(billboard && fade_class);
-      for (size_t c : corners) {
-        if (reuse && packed_index[c] >= first_vertex) {
-          out.indices.push_back(packed_index[c]);
-          continue;
-        }
-        WorldVertex v{};
-        for (int i = 0; i < 3; ++i) v.position[i] = world.positions[c][size_t(i)];
-        const auto& wn_src = world.normals[c];
-        const bool corner_zero_n =
-            need_flat_n && (wn_src[0] * wn_src[0] + wn_src[1] * wn_src[1] + wn_src[2] * wn_src[2]) <= 1e-4f;
-        for (int i = 0; i < 3; ++i) v.normal[i] = snorm8(corner_zero_n ? flat_n[i] : wn_src[size_t(i)]);
-        if (c < world.tangents.size()) {
-          v.centre[3] = pack_octahedral_tangent_s16(world.tangents[c][0], world.tangents[c][1], world.tangents[c][2]);
-          v.normal[3] = pack_tangent_sign_s8(world.tangents[c]);
-        }
-        for (int i = 0; i < 2; ++i) v.uv0[i] = world.uv0[c][size_t(i)], v.uv1[i] = world.uv1[c][size_t(i)];
-        if (c < world.uv2.size()) {
-          v.uv2[0] = float_to_half(world.uv2[c][0]);
-          v.uv2[1] = float_to_half(world.uv2[c][1]);
-        } else {
-          v.uv2[0] = float_to_half(world.uv1[c][0]);
-          v.uv2[1] = float_to_half(world.uv1[c][1]);
-        }
-        for (int i = 0; i < 4; ++i) v.colour[i] = world.vertex_colours[c][size_t(i)];
-        if (fade_class && t < world.instance.size()) {
-          const float dx = world.instance[t][0] - v.position[0];
-          const float dy = world.instance[t][1] - v.position[1];
-          const float dz = world.instance[t][2] - v.position[2];
-          v.centre[0] = int16_t(std::clamp(std::lround(dx * 10.0f), -32767L, 32767L));
-          v.centre[1] = int16_t(std::clamp(std::lround(dy * 10.0f), -32767L, 32767L));
-          v.centre[2] = int16_t(std::clamp(std::lround(dz * 10.0f), -32767L, 32767L));
-          const float dist_to_centre = std::sqrt(dx * dx + dy * dy + dz * dz);
-          if (std::isfinite(dist_to_centre)) draw_prop_reach = std::max(draw_prop_reach, dist_to_centre);
-        }
-        if (is_prop_tri) {
-          auto& sp = raw_prop_spans.back();
-          const float wx = float(double(v.position[0]) + world.origin_x);
-          const float wy = v.position[1];
-          const float wz = float(double(v.position[2]) + world.origin_z);
-          sp.bmin[0] = std::min(sp.bmin[0], wx);
-          sp.bmax[0] = std::max(sp.bmax[0], wx);
-          sp.bmin[1] = std::min(sp.bmin[1], wy);
-          sp.bmax[1] = std::max(sp.bmax[1], wy);
-          sp.bmin[2] = std::min(sp.bmin[2], wz);
-          sp.bmax[2] = std::max(sp.bmax[2], wz);
-        }
-        for (int i = 0; i < 3; ++i) {
-          d.box_min[i] = std::min(d.box_min[i], v.position[i]);
-          d.box_max[i] = std::max(d.box_max[i], v.position[i]);
-        }
-        // A tree sprite's corner sits up to |uv1.x| + |uv1.y| from its base.
-        if (billboard) reach = std::max(reach, std::fabs(v.uv1[0]) + std::fabs(v.uv1[1]));
-        if (!share) {
-          out.indices.push_back(uint32_t(out.textured_vertices.size()));
-          out.textured_vertices.push_back(v);
-          continue;
-        }
-        // Distinct source indices can still have identical packed attributes.
-        // Keep the first match in draw order, checking bytes for every hash collision.
-        size_t slot = hash_world_vertex(v) & (slots.size() - 1);
-        while (slots[slot] >= first_vertex && std::memcmp(&out.textured_vertices[slots[slot]], &v, sizeof(v)) != 0)
-          slot = (slot + 1) & (slots.size() - 1);
-        if (slots[slot] < first_vertex) {
-          slots[slot] = uint32_t(out.textured_vertices.size());
-          out.textured_vertices.push_back(v);
-        }
-        if (reuse) packed_index[c] = slots[slot];
-        out.indices.push_back(slots[slot]);
-      }
-      ++out.triangles;
-    }
-    if (!raw_prop_spans.empty()) append_filtered_prop_spans(raw_prop_spans, d.prop_spans);
-    for (int i = 0; i < 3; ++i) d.box_min[i] -= reach, d.box_max[i] += reach;
-    first = last;
-    d.index_count = uint32_t(out.indices.size()) - d.first_index;
-    d.texture = mat.texture;
-    d.blend = mat.blend;
-    d.decal = mat.decal;
-    for (int k = 0; k < 3; ++k) d.push.tint[k] = tint[size_t(k)];
-    d.push.tint[3] = 1;
-    d.push.params[0] = float(mat.blend | (mat.decal ? 4u : 0u));
-    // world.frag flags: 1 tex, 4 vblend, 8 splat, 16 decal, 32 billboard.
-    uint32_t flags = mat.texture != kNoWorldTexture ? 1 : 0;
-    if (flags && mat.layer_b != kNoWorldTexture) {
-      if (mat.layers == 1) {
-        flags |= 4;
-        d.texture_b = mat.layer_b;
-      } else if (mat.layers == 2 && mat.splat != kNoWorldTexture) {
-        flags |= 8;
-        d.texture_b = mat.layer_b;
-        d.splat = mat.splat;
-      }
-    } else if (flags && mat.blend == 3 && mat.layers == 1) {
-      // ADD_* waterfall ribbons without a slot-1 opacity map still set kFlagVertexBlend so
-      // world_frag.glsl scrolls waterfall foam UVs without affecting static DIFF_GLOW_* cards.
-      flags |= 4;
-    }
-    if (flags && mat.layers == 3) {
-      flags |= 16;
-      if (mat.splat != kNoWorldTexture) {
-        d.splat = mat.splat;
-        flags |= 2097152u;  // world.frag kFlagDecalNoise (H_VBLND_DECAL Noise_Sampler / Mask)
-      }
-    }
-    if (flags && mat.layers == 4) flags |= 32;  // tree sprite: turned to the camera in world.vert
-    if (mat.is_emissive_map == 2) {
-      // Dual _EMIS + _LM building prop: Light_Map (slot 7) in light_map, EmissiveMapSampler (slot 3) in layer_c.
-      if (mat.light_map != kNoWorldTexture) {
-        d.light_map = mat.light_map;
-        flags |= 2048u;  // kFlagLightMap
-      }
-      if (mat.layer_c != kNoWorldTexture) {
-        d.layer_c = mat.layer_c;
-        flags |= 8388608u;  // kFlagEmissiveMap
-      }
-    } else if (mat.light_map != kNoWorldTexture) {
-      d.light_map = mat.light_map;
-      flags |= mat.is_emissive_map ? 8388608u : 2048u;  // kFlagEmissiveMap (slot 3) vs kFlagLightMap (slot 7)
-    }
-    if (mat.normal_map != kNoWorldTexture) {
-      d.normal_map = mat.normal_map;
-      flags |= 4096u;  // world.frag kFlagNormalMap
-    }
-    if (mat.ao_map != kNoWorldTexture) d.ao_map = mat.ao_map, flags |= 8192u;
-    if (flags && mat.layer_c != kNoWorldTexture && mat.is_emissive_map != 2) d.layer_c = mat.layer_c, flags |= 16384u;
-    if (mat.is_water) {
-      flags |= 32768u;
-      if (mat.layer_b != kNoWorldTexture) d.texture_b = mat.layer_b;
-      if (mat.splat != kNoWorldTexture) d.splat = mat.splat, flags |= 2097152u;
-    }
-    if (mat.anim_flag == 1) {
-      flags |= 131072u;  // world.vert kFlagAnimFlag (waving cloth flag)
-    } else if ((mat.anim_flag == 2 || mat.anim_flag == 3) && (flags & 1u) != 0u) {
-      flags |= 1024u;  // animated unlit emissive LED display (2=countdown, 3=8x2 flipbook)
-      if (mat.layer_b != kNoWorldTexture) {
-        d.texture_b = mat.layer_b;
-        flags |= 4u;  // optional LED dot-matrix mask in layer_b
-      }
-    } else if (mat.anim_flag == 4) {
-      flags |= (131072u | 262144u);  // animated 3D tree foliage/trunk wind sway
-    } else if (mat.anim_flag == 5 && (flags & 1u) != 0u) {
-      flags |= 1024u;  // unlit textured circuit skybox (world_frag.glsl draw.tint.w < 0.0)
-    } else if ((mat.anim_flag == 6 || mat.anim_flag == 8) && (flags & 1u) != 0u) {
-      flags |= 65536u;  // painted circuit road stripes (6) or FM3 _NOLM_VCLR vertex-lit buildings (8)
-    }
-    if (mat.is_grass && mat.anim_flag == 0) flags |= 262144u;  // world.vert kFlagGrass
-    const bool road_modulate = (mat.is_road & 4u) != 0u;
-    if (mat.spec_map != kNoWorldTexture && !road_modulate) {
-      d.spec_map = mat.spec_map;
-      flags |= 524288u;  // world.frag kFlagSpecMap
-    }
-    if (mat.is_road) {
-      flags |= 1048576u;  // world.frag kFlagRoad
-      if ((mat.is_road & 2u) != 0u && mat.splat != kNoWorldTexture) {
-        d.splat = mat.splat;
-        flags |= 2097152u;  // world.frag kFlagAuxSplat (semantic intent in kWmfRoadNoise)
-      }
-      if (road_modulate && mat.spec_map != kNoWorldTexture) d.spec_map = mat.spec_map;
-    }
-    if (flags & 1u) std::memcpy(d.push.tint, mat.tiling.data(), sizeof d.push.tint);
-    // Distance cross-fade flags: 128 LOD00, 256 LOD02, 512 single-level prop.
-    if (!d.pvs_lod.valid() && mat.fade >= 1 && mat.fade <= 3) flags |= 64u << mat.fade;
-    d.push.params[1] = float(flags);
-    d.flags_u32 = flags;
-    // Pack far-ring (0..2) + c3.w emissive_force in [0, 0.45] for world_cull/world_vert.
-    d.push.params[2] = float(mat.far) + std::clamp(mat.emissive_force, 0.0f, 1.0f) * 0.45f;
-    if (flags & 16384u) {
-      d.push.params[3] = pack_half2x16_float(mat.tiling_c[0], mat.tiling_c[1]);
-    } else if ((flags & 16u) || (flags & 1048576u) || (flags & 2048u) || ((flags & 8388608u) && mat.interior) ||
-               (mat.decal_noise_c4[1] < -0.001f && !mat.is_road && !mat.is_water && mat.layers != 3 &&
-                mat.layers != 4)) {
-      d.push.params[3] = pack_half2x16_float(mat.decal_noise_c4[0], mat.decal_noise_c4[1]);
-    } else {
-      d.push.params[3] = 1.0f;
-    }
-    const float bdx = d.box_max[0] - d.box_min[0], bdy = d.box_max[1] - d.box_min[1], bdz = d.box_max[2] - d.box_min[2];
-    if (mat.anim_flag != 5 && mat.blend == 0 && !mat.far && mat.layers == 0 && bdy >= 200.0f &&
-        (bdx < 0.5f || bdz < 0.5f)) {
-      out.triangles -= (d.index_count / 3);
-      out.indices.resize(d.first_index);
-      continue;
-    }
-    d.mat_consts = mat.mat_consts;
-    d.cubemap = mat.cubemap;
-    d.prop_reach = draw_prop_reach;
-    if (!d.pvs_lod.valid() && (mat.fade == 1 || mat.fade == 2))
-      max_prop_reach = std::max(max_prop_reach, draw_prop_reach);
-    out.draws.push_back(d);
-    }
-  }
-  out.near_prop_reach = max_prop_reach;
-  return out;
+  return build_textured_world_parallel(world, cutout_cache, cutout_cache_mutex);
 }
 
 thread_local std::array<double, 2> g_set_world_origin{0.0, 0.0};
@@ -968,21 +494,14 @@ void Showroom::recycle_world_buffer(Renderer::Buffer buf, bool is_index) {
   {
     std::lock_guard<std::mutex> lock(world_buf_pool_mutex_);
     auto& pool = is_index ? free_world_ib_pool_ : free_world_vb_pool_;
-    if (pool.size() < 2u) {
-      pool.push_back(buf);
-      return;
-    }
-    // Keep the larger reusable buffers and drop the smallest excess buffer.
+    if (pool.size() < 2u) return pool.push_back(buf);
     size_t sm = 0;
-    for (size_t i = 1; i < pool.size(); ++i) {
+    for (size_t i = 1; i < pool.size(); ++i)
       if (pool[i].size < pool[sm].size) sm = i;
-    }
-    if (buf.size > pool[sm].size) {
-      drop = pool[sm];
-      pool[sm] = buf;
-    } else {
+    if (buf.size > pool[sm].size)
+      drop = pool[sm], pool[sm] = buf;
+    else
       drop = buf;
-    }
   }
   if (drop.buffer) r_.destroy_buffer(drop);
 }
@@ -993,37 +512,32 @@ void Showroom::drain_world_buffer_pool() {
     std::lock_guard<std::mutex> lock(world_buf_pool_mutex_);
     to_destroy.insert(to_destroy.end(), free_world_vb_pool_.begin(), free_world_vb_pool_.end());
     to_destroy.insert(to_destroy.end(), free_world_ib_pool_.begin(), free_world_ib_pool_.end());
-    free_world_vb_pool_.clear();
-    free_world_ib_pool_.clear();
+    free_world_vb_pool_.clear(), free_world_ib_pool_.clear();
   }
   for (auto& b : to_destroy) r_.destroy_buffer(b);
 }
 
 void Showroom::drop_pending_world() {
+  auto inl = world_inline_upload::cancel(this);
+  if (!inl.keep_alive.empty()) retire([b = std::move(inl.keep_alive)]() mutable { b.clear(); });
   if (!pending_world_) return;
   auto& p = *pending_world_;
   const bool had_fence = p.fence != VK_NULL_HANDLE;
   if (p.fence) {
-    if (vkGetFenceStatus(r_.device_, p.fence) != VK_SUCCESS) {
+    if (vkGetFenceStatus(r_.device_, p.fence) != VK_SUCCESS)
       vkWaitForFences(r_.device_, 1, &p.fence, VK_TRUE, UINT64_MAX);
-    }
-    vkDestroyFence(r_.device_, p.fence, nullptr);
-    p.fence = VK_NULL_HANDLE;
+    vkDestroyFence(r_.device_, p.fence, nullptr), p.fence = VK_NULL_HANDLE;
   }
-  const bool all_done = world_upload_scheduler::all_slices_submitted(this);
+  const bool all_done = world_upload_scheduler::all_slices_submitted(this) && !inl.was_active;
   world_upload_scheduler::clear_plan(this);
-  if (had_fence && all_done)  // only mark draws valid when all copy slices ran
+  if (had_fence && all_done)
     for (const auto& d : p.staged.draws)
       if (d.resident && arena_on()) arena_mark_draw_valid(d.key);
   world_release_draws(p.staged.draws);
   if (p.cmd) vkFreeCommandBuffers(r_.device_, r_.pool_, 1, &p.cmd);
-  // Its copy is done (the fence): the staging buffers, the worker's
-  // images not taken and buffers never swapped in go on the reaper.
   auto staged = std::make_shared<StagedWorld>(std::move(p.staged));
   reap([this, staged, v = p.vertices, i = p.indices]() mutable {
-    recycle_world_buffer(v, false);
-    recycle_world_buffer(i, true);
-    staged.reset();
+    recycle_world_buffer(v, false), recycle_world_buffer(i, true), staged.reset();
   });
   pending_world_.reset();
 }
@@ -1111,7 +625,7 @@ void Showroom::release_retired() {
 }
 
 void Showroom::stop_reaper() {
-  // The GPU is idle (the caller waited): what is retired can go now.
+  world_inline_upload::erase_host(this);
   std::vector<std::pair<uint64_t, std::function<void()>>> remaining;
   {
     std::lock_guard<std::mutex> rlock(retired_mutex_);
@@ -1120,17 +634,14 @@ void Showroom::stop_reaper() {
   for (auto& [tag, f] : remaining) f();
   {
     std::lock_guard<std::mutex> plock(world_pool_mutex_);
-    retired_sets_.clear();
-    retired_pool_sets_.clear();
-    free_world_sets_.clear();
+    retired_sets_.clear(), retired_pool_sets_.clear(), free_world_sets_.clear();
   }
   if (reaper_.joinable()) {
     {
       std::lock_guard<std::mutex> lock(reap_mutex_);
       reap_stop_ = true;
     }
-    reap_cv_.notify_one();
-    reaper_.join();
+    reap_cv_.notify_one(), reaper_.join();
   }
   drain_world_buffer_pool();
 }
@@ -1168,28 +679,51 @@ bool Showroom::submit_pending_world_upload(PendingWorld& p, bool allow_blocking_
              VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)
           : 0u;
   if (!arena) {
-    if (p.staged.device_vertices && p.staged.device_vertices->buffer && p.staged.device_vertices->size >= vb) {
-      p.vertices = *p.staged.device_vertices;
-      *p.staged.device_vertices = {};
-    } else if (!r_.create_buffer(vb, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | world_rt_flags,
-                                 VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, p.vertices)) {
-      error = "world buffers";
-      return false;
+    if (p.staged.device_vertices && p.staged.device_vertices->buffer && p.staged.device_vertices->size >= vb)
+      p.vertices = *p.staged.device_vertices, *p.staged.device_vertices = {};
+    else if (!r_.create_buffer(vb,
+                               VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | world_rt_flags,
+                               VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, p.vertices))
+      return error = "world buffers", false;
+    if (p.staged.device_indices && p.staged.device_indices->buffer && p.staged.device_indices->size >= ib)
+      p.indices = *p.staged.device_indices, *p.staged.device_indices = {};
+    else if (!r_.create_buffer(ib, VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | world_rt_flags,
+                               VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, p.indices))
+      return error = "world buffers", false;
+  }
+  const bool use_xfer = world_upload_scheduler::use_async_world_transfer(r_.transfer_queue_);
+  auto record_fenced_tex = [this](VkCommandBuffer cmd, StagedWorld& st) {
+    for (size_t k = 0; k < st.textures.size() && k < st.texel_ranges.size(); ++k) {
+      const auto& t = st.textures[k];
+      if (!t || !st.texel_ranges[k].second) continue;
+      {
+        std::lock_guard<std::mutex> lock(world_textures_mutex_);
+        if (world_textures_.count(t->record)) continue;
+      }
+      std::string why;
+      Renderer::Image* made = st.images && k < st.images->size() ? &(*st.images)[k] : nullptr;
+      const uint32_t skip = k < st.texel_skips.size() ? st.texel_skips[k] : 0u;
+      if (!begin_world_texture(*t, st.texels->buffer, st.texel_ranges[k].first, st.texel_ranges[k].second, skip, cmd,
+                               made, why))
+        add_note("world texture " + t->texture.name + ": " + why);
     }
-    if (p.staged.device_indices && p.staged.device_indices->buffer && p.staged.device_indices->size >= ib) {
-      p.indices = *p.staged.device_indices;
-      *p.staged.device_indices = {};
-    } else if (!r_.create_buffer(ib, VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | world_rt_flags,
-                                 VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, p.indices)) {
-      error = "world buffers";
-      return false;
-    }
+  };
+  if (arena && !allow_blocking_reset && !use_xfer && world_inline_upload::enabled()) {
+    std::vector<WorldGpu::Copy> slice_v, slice_i;
+    (void)world_upload_scheduler::begin_plan(this, std::move(arena_vertex_copies), std::move(arena_index_copies), false,
+                                             slice_v, slice_i);
+    std::function<void(VkCommandBuffer)> tex_cb;
+    if (fenced)
+      tex_cb = [this, record_fenced_tex](VkCommandBuffer cmd) {
+        if (pending_world_ && pending_world_->staged.texels) record_fenced_tex(cmd, pending_world_->staged);
+      };
+    world_inline_upload::enqueue(this, p.staged.vertices, p.staged.indices, p.staged.texels, std::move(slice_v),
+                                 std::move(slice_i), std::move(tex_cb));
+    return true;
   }
   if (vkAllocateCommandBuffers(r_.device_, &alloc, &p.cmd) != VK_SUCCESS ||
-      vkCreateFence(r_.device_, &fence, nullptr, &p.fence) != VK_SUCCESS) {
-    error = "world buffers";
-    return false;
-  }
+      vkCreateFence(r_.device_, &fence, nullptr, &p.fence) != VK_SUCCESS)
+    return error = "world buffers", false;
   VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
   begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
   vkBeginCommandBuffer(p.cmd, &begin);
@@ -1204,27 +738,10 @@ bool Showroom::submit_pending_world_upload(PendingWorld& p, bool allow_blocking_
     vkCmdCopyBuffer(p.cmd, p.staged.indices->buffer, p.indices.buffer, 1, &i);
     stream_metrics::record_non_arena_copy(this, uint64_t(vb), uint64_t(ib), uint32_t(p.staged.draws.size()));
   }
-  if (fenced) {
-    const auto& st = p.staged;
-    for (size_t k = 0; k < st.textures.size() && k < st.texel_ranges.size(); ++k) {
-      const auto& t = st.textures[k];
-      if (!t || !st.texel_ranges[k].second) continue;
-      {
-        std::lock_guard<std::mutex> lock(world_textures_mutex_);
-        if (world_textures_.count(t->record)) continue;
-      }
-      std::string why;
-      Renderer::Image* made = st.images && k < st.images->size() ? &(*st.images)[k] : nullptr;
-      const uint32_t skip = k < st.texel_skips.size() ? st.texel_skips[k] : 0u;
-      if (!begin_world_texture(*t, st.texels->buffer, st.texel_ranges[k].first, st.texel_ranges[k].second, skip,
-                               p.cmd, made, why))
-        add_note("world texture " + t->texture.name + ": " + why);  // drawn flat
-    }
-  }
+  if (fenced) record_fenced_tex(p.cmd, p.staged);
   vkEndCommandBuffer(p.cmd);
   VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
   submit.commandBufferCount = 1, submit.pCommandBuffers = &p.cmd;
-  const bool use_xfer = world_upload_scheduler::use_async_world_transfer(r_.transfer_queue_);
   VkQueue dst_q = use_xfer ? r_.transfer_queue_ : r_.queue_;
   std::mutex& dst_m = use_xfer ? r_.transfer_queue_mutex_ : r_.queue_mutex_;
   const VkResult submitted = world_upload_timing::submit_pending_cmd_timed(
@@ -1265,7 +782,7 @@ bool Showroom::begin_world(StagedWorld staged, std::string& error) {
       p->deferred_arena_place, had_world_before, arena_reset, p->staged.arena && arena_on(), world_draws_.empty(),
       p->staged.vertices && p->staged.indices, !p->staged.draws.empty());
   pending_world_ = std::move(p);
-  if (!pending_world_->fence) evict_world_textures();
+  if (!pending_world_->fence && !world_inline_upload::is_active(this)) evict_world_textures();
   if (need_immediate_swap) (void)poll_world(true, nullptr);
   return true;
 }
@@ -1277,11 +794,19 @@ bool Showroom::poll_world(bool wait, bool* swapped) {
   auto& p = *pending_world_;
   if (p.deferred_arena_place) {
     std::string sub_err;
-    if (!submit_pending_world_upload(p, wait, sub_err)) {
-      add_note("world deferred upload: " + sub_err), drop_pending_world();
-      return false;
-    }
+    if (!submit_pending_world_upload(p, wait, sub_err))
+      return add_note("world deferred upload: " + sub_err), drop_pending_world(), false;
     if (p.deferred_arena_place) return true;
+  }
+  if (p.staged.arena && arena_on() && world_inline_upload::is_active(this)) {
+    bool inline_ready = true;
+    world_inline_upload::RetireBuffers keep;
+    if (!world_inline_upload::poll(
+            this, wait, r_.frames_submitted(), [this](const auto& fn) { return r_.submit_once(fn); },
+            [this]() { r_.wait_idle(); }, *gpu_world_, inline_ready, keep))
+      return drop_pending_world(), false;
+    if (!keep.empty()) retire([b = std::move(keep)]() mutable { b.clear(); });
+    if (!inline_ready) return true;
   }
   if (p.fence) {
     const VkResult status = vkGetFenceStatus(r_.device_, p.fence);

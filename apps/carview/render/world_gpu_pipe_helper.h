@@ -2,8 +2,71 @@
 #pragma once
 
 #include <volk.h>
+#include <cstddef>
+#include <cstdint>
+#include <mutex>
+#include <unordered_map>
+
+#include "render_modern.h"
 
 namespace carview::world_gpu_detail {
+
+struct HorizonTitleRegistry {
+  std::mutex mutex;
+  std::unordered_map<const void*, bool> horizon_only;
+};
+
+inline HorizonTitleRegistry& horizon_title_registry() {
+  static HorizonTitleRegistry reg;
+  return reg;
+}
+
+inline void set_horizon_title_only(const void* renderer_key, bool on) {
+  auto& reg = horizon_title_registry();
+  std::lock_guard<std::mutex> lock(reg.mutex);
+  reg.horizon_only[renderer_key] = on;
+}
+
+inline bool is_horizon_title_only(const void* renderer_key) {
+  auto& reg = horizon_title_registry();
+  std::lock_guard<std::mutex> lock(reg.mutex);
+  const auto it = reg.horizon_only.find(renderer_key);
+  return it != reg.horizon_only.end() && it->second;
+}
+
+inline bool nextgen_world_features_enabled(const modern::NextGenGraphicsSettings& ng) {
+  return ng.weather != modern::WeatherQuality::kOff || ng.cloud_shadows != modern::CloudShadowsQuality::kOff ||
+         ng.pbr_ibl != modern::PbrIblQuality::kRetail || ng.foliage != modern::FoliageQuality::kRetail ||
+         ng.headlight_shadows != modern::HeadlightShadowsQuality::kOff || ng.water != modern::WaterQuality::kRetail;
+}
+
+struct WorldGpuSpec {
+  VkBool32 linear_out, reverse_z, mobile_fast, enable_pcss, enable_hex, enable_car_detail, env_probe;
+  int32_t world_pass_mode;
+  VkBool32 three_cascades, enable_ssr, day_only, vert_opaque_only, vert_cutout_only;
+  VkBool32 enable_fm3_fm4, enable_nextgen;
+};
+
+inline constexpr VkSpecializationMapEntry kVertSpecEntries[4] = {
+    {1, offsetof(WorldGpuSpec, reverse_z), sizeof(VkBool32)},
+    {2, offsetof(WorldGpuSpec, mobile_fast), sizeof(VkBool32)},
+    {10, offsetof(WorldGpuSpec, vert_opaque_only), sizeof(VkBool32)},
+    {11, offsetof(WorldGpuSpec, vert_cutout_only), sizeof(VkBool32)},
+};
+
+inline constexpr VkSpecializationMapEntry kFragSpecEntries[11] = {
+    {0, offsetof(WorldGpuSpec, linear_out), sizeof(VkBool32)},
+    {2, offsetof(WorldGpuSpec, mobile_fast), sizeof(VkBool32)},
+    {3, offsetof(WorldGpuSpec, enable_pcss), sizeof(VkBool32)},
+    {4, offsetof(WorldGpuSpec, enable_hex), sizeof(VkBool32)},
+    {6, offsetof(WorldGpuSpec, env_probe), sizeof(VkBool32)},
+    {7, offsetof(WorldGpuSpec, world_pass_mode), sizeof(int32_t)},
+    {8, offsetof(WorldGpuSpec, three_cascades), sizeof(VkBool32)},
+    {9, offsetof(WorldGpuSpec, enable_ssr), sizeof(VkBool32)},
+    {12, offsetof(WorldGpuSpec, day_only), sizeof(VkBool32)},
+    {13, offsetof(WorldGpuSpec, enable_fm3_fm4), sizeof(VkBool32)},
+    {14, offsetof(WorldGpuSpec, enable_nextgen), sizeof(VkBool32)},
+};
 
 struct GfxPipeBase {
   VkDevice device = VK_NULL_HANDLE;

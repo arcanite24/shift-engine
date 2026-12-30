@@ -323,8 +323,13 @@ SHIFT_RENDER_API int32_t shift_render_car_thumbnail_rgba(ShiftRenderContext* ctx
                                                          uint8_t* out_rgba, size_t out_rgba_bytes, char* err_buf,
                                                          size_t err_cap) {
   using namespace shift::forzatech_render;
-  if (!ctx || !ctx->scene || !ctx->scene->showroom() || !desc || !out_rgba) {
+  std::string err;
+  if (!ctx || !ctx->scene || !desc || !out_rgba) {
     copy_error_str("invalid argument to shift_render_car_thumbnail_rgba", err_buf, err_cap);
+    return -1;
+  }
+  if (!ctx->ensure_scene_initialized(err) || !ctx->scene->showroom()) {
+    copy_error_str(err.empty() ? "scene init failed" : err, err_buf, err_cap);
     return -1;
   }
   if (desc->struct_size != sizeof(ShiftCarThumbnailDesc)) {
@@ -336,7 +341,6 @@ SHIFT_RENDER_API int32_t shift_render_car_thumbnail_rgba(ShiftRenderContext* ctx
     copy_error_str("invalid thumbnail dimensions or output buffer too small", err_buf, err_cap);
     return -3;
   }
-  std::string err;
   ThumbnailCameraSpec cam{};
   if (!build_thumbnail_camera_vp(*desc, ctx->renderer.reverse_z(), cam, ctx->title_id)) {
     copy_error_str("failed to build thumbnail camera view-projection", err_buf, err_cap);

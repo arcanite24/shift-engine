@@ -115,12 +115,10 @@ void apply_car_wheels(Showroom& sr, const GpuCarPose& pose) {
         const float bx = gw.local_centre[0];
         const float by = cp * my + sp * mz + lift;
         const float bz = sp * my - cp * mz;
-        if (std::isfinite(bx) && std::isfinite(by) && std::isfinite(bz) &&
-            std::fabs(bx - centres[size_t(c)][0]) < 0.25f && std::fabs(by - centres[size_t(c)][1]) < 0.35f &&
-            std::fabs(bz - centres[size_t(c)][2]) < 0.25f) {
-          wp[c].centre[0] = bx;
-          wp[c].centre[1] = by;
-          wp[c].centre[2] = bz;
+        if (std::isfinite(bx) && std::isfinite(by) && std::isfinite(bz)) {
+          wp[c].centre[0] = centres[size_t(c)][0] + std::clamp(bx - centres[size_t(c)][0], -0.25f, 0.25f);
+          wp[c].centre[1] = centres[size_t(c)][1] + std::clamp(by - centres[size_t(c)][1], -0.35f, 0.35f);
+          wp[c].centre[2] = centres[size_t(c)][2] + std::clamp(bz - centres[size_t(c)][2], -0.25f, 0.25f);
         }
       } else {
         wp[c].centre[1] = gw.local_centre[1];

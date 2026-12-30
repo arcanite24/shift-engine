@@ -76,9 +76,10 @@ struct VfsCarBakeBundle {
 
 // Loads a ForzaTech car (.zip or loose directory under media/cars/) plus wheel, tyre,
 // and Shared.zip textures directly from `vfs` into a Showroom-ready Bake bundle.
+// Set `include_cockpit = false` for non-player AI/traffic cars to skip inflating *_cockpit.carbin.
 bool build_car_bake_from_vfs(const shift::vfs::VirtualFileSystem& vfs, const shift::catalog::IRacingCatalog& catalog,
                              std::string_view requested_car, std::string_view default_car, bool prefer_slod,
-                             VfsCarBakeBundle& out, std::string& error);
+                             VfsCarBakeBundle& out, std::string& error, bool include_cockpit = true);
 
 // Builds a procedural GT race-car Bake bundle (body + 4 wheels + 4 brake rotors)
 // for non-ForzaTech cartridges (e.g. demo_arcade) with zero external car archives.

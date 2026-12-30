@@ -20,6 +20,7 @@
 #include "render/shadow_tree_policy.h"
 #include "render/showroom_studio_lighting.h"
 #include "render/showroom_vfs_assets.h"
+#include "render/world_gpu_pipe_helper.h"
 #include "render/world_lights.h"
 #include "shift/catalog/racing_catalog.h"
 #include "shift/core/string_utils.h"
@@ -48,6 +49,31 @@ std::string resolve_circuit_cubemap(const shift::vfs::VirtualFileSystem& vfs, co
   return vfs.exists(resolved_cm) ? resolved_cm : std::string("media/tracks/staticcarcubemap.xpr");
 }
 
+void load_open_world_tod_and_lights(ShiftRenderContext& ctx, const world::WorldManifest& manifest) {
+  const std::string td = "media/tracks/" + shift::core::lower_ascii(manifest.world_name);
+  const std::string fb = "media/tracks/" + ctx.default_world_name;
+  if (ctx.tod_system.load_from_vfs(ctx.vfs, td, nullptr) || ctx.tod_system.load_from_vfs(ctx.vfs, fb, nullptr)) {
+    ctx.has_tod = true;
+    ctx.has_tod_lut = !ctx.tod_system.zones.luts.empty();
+  }
+  shift::forzatech_render::load_disc_color_luts(ctx.vfs, td, ctx.default_world_name, *ctx.scene, ctx.has_disc_lut);
+  ctx.scene->set_external_post_lut_active(ctx.has_tod_lut);
+  if (!ctx.tod_system.sky_assets.loaded() && !ctx.sky_assets.loaded()) {
+    (void)ctx.sky_assets.load_from_vfs(ctx.vfs, "media/realtimesky.zip", nullptr);
+  }
+  std::vector<uint8_t> cb, gb;
+  const bool gc = ctx.vfs.read_file(td + "/ribbon_00/collobjs.xml", cb, nullptr) ||
+                  ctx.vfs.read_file(fb + "/ribbon_00/collobjs.xml", cb, nullptr);
+  const bool gg = ctx.vfs.read_file(td + "/ribbon_00/gameobjs.xml", gb, nullptr) ||
+                  ctx.vfs.read_file(fb + "/ribbon_00/gameobjs.xml", gb, nullptr);
+  if (gc || gg) {
+    auto sv = [](const std::vector<uint8_t>& v, bool ok) {
+      return ok ? std::string_view(reinterpret_cast<const char*>(v.data()), v.size()) : std::string_view{};
+    };
+    carview::ingest_world_coll_obj_lights_text(ctx.scene.get(), sv(cb, gc), sv(gb, gg));
+  }
+}
+
 }  // namespace
 
 bool ShiftRenderContext::open_world_internal(const std::string& world_name, double focus_x, double focus_z,
@@ -56,19 +82,36 @@ bool ShiftRenderContext::open_world_internal(const std::string& world_name, doub
     error = "content not mounted";
     return false;
   }
+  if (!ensure_scene_initialized(error)) return false;
   cancel_prime_spawn();
   scene->shutdown_async_world_stream();
-  if (world_loaded) {
-    renderer.wait_idle();
-    evict_all_cached_car_assets();
-  }
   bool is_showroom = false;
   auto manifest = shift::forzatech_render::select_world_manifest(game_id, world_name, is_showroom, active_tod_index);
+  const bool is_circuit = (manifest.kind == world::WorldKind::kCircuit);
+  const std::string target_world = world_name.empty() ? default_world_name : world_name;
+  const std::string target_ribbon = manifest.ribbon_name.empty() ? "ribbon_00" : manifest.ribbon_name;
+  // Honor static_preload_only for circuits so cold boot before Title Screen never
+  // synchronously parses & GPU-uploads a full circuit track only to discard it.
+  if (is_circuit && static_preload_only) {
+    active_route = 0;
+    showroom_mode = is_showroom;
+    active_world_name = target_world;
+    active_ribbon_name = target_ribbon;
+    sky_model = world::create_sky_lighting_model(manifest, nullptr, world::IblTodPreset::kNoon, nullptr);
+    sky_sample = sky_model->evaluate(12.5f);
+    (void)scene->upload_sky_dome(sky_sample, error);
+    world_loaded = false;
+    world_static_only = true;
+    return true;
+  }
+  if (world_loaded) {
+    renderer.wait_idle();
+    trim_cached_car_assets_for_world_switch();
+  }
   const double rad = static_preload_only ? 0.0 : (is_showroom ? 200.0 : std::min(stream_radius_m, 180.0));
   const double fx = (focus_x != 0.0 || focus_z != 0.0) ? focus_x : double(manifest.default_spawn[0]);
   const double fz = (focus_x != 0.0 || focus_z != 0.0) ? focus_z : double(manifest.default_spawn[2]);
 
-  const bool is_circuit = (manifest.kind == world::WorldKind::kCircuit);
   if (is_circuit) {
     auto cb = std::make_unique<world::CircuitTrackBackend>();
     if (!cb->open_from_vfs(vfs, manifest, 0u, &error)) {
@@ -93,30 +136,7 @@ bool ShiftRenderContext::open_world_internal(const std::string& world_name, doub
   has_tod = has_tod_lut = has_disc_lut = false;
   lut_zone_initialized = cockpit_exp_initialized = false;
   last_lut_zone = -1;
-  if (!is_showroom && !is_circuit) {
-    const std::string td = "media/tracks/" + shift::core::lower_ascii(manifest.world_name);
-    const std::string fb = "media/tracks/" + default_world_name;
-    if (tod_system.load_from_vfs(vfs, td, nullptr) || tod_system.load_from_vfs(vfs, fb, nullptr)) {
-      has_tod = true;
-      has_tod_lut = !tod_system.zones.luts.empty();
-    }
-    shift::forzatech_render::load_disc_color_luts(vfs, td, default_world_name, *scene, has_disc_lut);
-    scene->set_external_post_lut_active(has_tod_lut);
-    if (!tod_system.sky_assets.loaded() && !sky_assets.loaded()) {
-      (void)sky_assets.load_from_vfs(vfs, "media/realtimesky.zip", nullptr);
-    }
-    std::vector<uint8_t> cb, gb;
-    const bool gc = vfs.read_file(td + "/ribbon_00/collobjs.xml", cb, nullptr) ||
-                    vfs.read_file(fb + "/ribbon_00/collobjs.xml", cb, nullptr);
-    const bool gg = vfs.read_file(td + "/ribbon_00/gameobjs.xml", gb, nullptr) ||
-                    vfs.read_file(fb + "/ribbon_00/gameobjs.xml", gb, nullptr);
-    if (gc || gg) {
-      auto sv = [](const std::vector<uint8_t>& v, bool ok) {
-        return ok ? std::string_view(reinterpret_cast<const char*>(v.data()), v.size()) : std::string_view{};
-      };
-      carview::ingest_world_coll_obj_lights_text(scene.get(), sv(cb, gc), sv(gb, gg));
-    }
-  }
+  if (!is_showroom && !is_circuit) load_open_world_tod_and_lights(*this, manifest);
   sky_model = world::create_sky_lighting_model(backend->manifest(), &backend->lighting(), world::IblTodPreset::kNoon,
                                                has_tod ? &tod_system : nullptr);
   sky_sample = sky_model->evaluate(12.5f);
@@ -230,7 +250,20 @@ SHIFT_RENDER_API int32_t shift_render_mount_content(ShiftRenderContext* ctx, con
   ctx->scene->set_vfs(&ctx->vfs);
   if (ctx->livery) ctx->livery->set_vfs(&ctx->vfs);
   ctx->content_mounted = true;
+  // Set horizon_only BEFORE initializing SceneHost so FM3/FM4 compile pipelines ONCE.
+  const bool horizon_only = (ctx->title_id == SHIFT_TITLE_FH1 || ctx->title_id == SHIFT_TITLE_FH2);
+  const bool was_init = ctx->scene_initialized;
+  const bool prev_horizon = carview::world_gpu_detail::is_horizon_title_only(&ctx->renderer);
+  carview::world_gpu_detail::set_horizon_title_only(&ctx->renderer, horizon_only);
+  if (!ctx->ensure_scene_initialized(err)) {
+    shift::forzatech_render::copy_error_str(err, err_buf, err_cap);
+    return -5;
+  }
   if (auto* sr = ctx->scene->showroom()) {
+    if (was_init && prev_horizon != horizon_only) {
+      std::string pipe_err;
+      (void)sr->rebuild_msaa_pipelines(pipe_err);
+    }
     carview::shadow_tree::set_tree_crown_cap_enabled(sr, ctx->title_id != SHIFT_TITLE_FH2);
     std::string cl_err;
     (void)carview::upload_carlights_from_vfs(*sr, ctx->vfs, cl_err);

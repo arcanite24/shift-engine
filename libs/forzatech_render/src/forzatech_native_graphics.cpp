@@ -9,6 +9,7 @@
 #include "borrowed_renderer.h"
 #include "forzatech_context_internal.h"
 #include "forzatech_hud.h"
+#include "render/world_gpu_pipe_helper.h"
 #include "render_modern.h"
 
 namespace shift::forzatech_render {
@@ -242,7 +243,8 @@ int32_t apply_native_graphics_desc(ShiftRenderContext* ctx, const ShiftNativeGra
   auto g = ctx->renderer.graphics_settings();
   auto spec_mask_of = [](const carview::modern::GraphicsSettings& gs) -> uint32_t {
     return ((gs.shadow_pcss != carview::modern::ShadowPcss::kOff) ? 1u : 0u) | (gs.hex_tiling ? 2u : 0u) |
-           (gs.car_detail ? 4u : 0u) | ((gs.ssr != carview::modern::SsrQuality::kOff) ? 8u : 0u);
+           (gs.car_detail ? 4u : 0u) | ((gs.ssr != carview::modern::SsrQuality::kOff) ? 8u : 0u) |
+           (carview::world_gpu_detail::nextgen_world_features_enabled(gs.nextgen) ? 16u : 0u);
   };
   const uint32_t prev_spec_mask = spec_mask_of(g);
   const auto prev_scene_fmt = ctx->renderer.scene_format();
@@ -253,8 +255,12 @@ int32_t apply_native_graphics_desc(ShiftRenderContext* ctx, const ShiftNativeGra
   const auto prev_cap = sr ? sr->texture_cap() : carview::modern::TextureCap::kFull;
   const uint8_t base_preset =
       (desc.quality_preset == SHIFT_RENDER_QUALITY_CUSTOM) ? SHIFT_RENDER_QUALITY_HIGH : desc.quality_preset;
-  const uint32_t req_msaa = desc.msaa ? uint32_t(desc.msaa) : ctx->renderer.samples();
-  carview::BorrowedVulkanBridge::apply_quality_preset(g, base_preset, desc.rt_mode, req_msaa);
+  const uint32_t target_msaa = desc.msaa
+                                   ? uint32_t(desc.msaa)
+                                   : ((desc.quality_preset == SHIFT_RENDER_QUALITY_RETAIL && desc.apply_overrides == 0u)
+                                          ? 2u
+                                          : ctx->renderer.samples());
+  carview::BorrowedVulkanBridge::apply_quality_preset(g, base_preset, desc.rt_mode, target_msaa);
   if (desc.apply_overrides != 0u || desc.quality_preset == SHIFT_RENDER_QUALITY_CUSTOM) {
     apply_granular_overrides(g, desc);
   }
@@ -293,9 +299,9 @@ int32_t apply_native_graphics_desc(ShiftRenderContext* ctx, const ShiftNativeGra
   }
 
   bool pipelines_rebuilt = (ctx->renderer.scene_format() != prev_scene_fmt);
-  if (desc.msaa > 0u && uint32_t(desc.msaa) != ctx->renderer.samples()) {
+  if (target_msaa > 0u && target_msaa != ctx->renderer.samples()) {
     ctx->renderer.wait_idle();
-    if (!ctx->renderer.set_msaa(uint32_t(desc.msaa), err) || (sr && !sr->rebuild_msaa_pipelines(err))) {
+    if (!ctx->renderer.set_msaa(target_msaa, err) || (sr && !sr->rebuild_msaa_pipelines(err))) {
       copy_gfx_error(err, err_buf, err_cap);
       return -2;
     }

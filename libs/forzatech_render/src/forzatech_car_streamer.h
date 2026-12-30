@@ -48,7 +48,11 @@ class AsyncCarStreamer {
     fallback_media_ = fallback_media.empty() ? "cor_corrado_95" : std::move(fallback_media);
     stopping_ = false;
     const size_t hw = std::thread::hardware_concurrency();
+#ifdef __ANDROID__
     const size_t worker_count = std::clamp<size_t>(hw / 4u, 2u, 4u);
+#else
+    const size_t worker_count = std::clamp<size_t>(hw / 2u, 2u, 8u);
+#endif
     workers_.reserve(worker_count);
     for (size_t i = 0; i < worker_count; ++i) {
       workers_.emplace_back([this]() { worker_loop(); });
@@ -173,8 +177,9 @@ class AsyncCarStreamer {
       res.upgrade_flags = job.upgrade_flags;
       std::string err;
       if (vfs && catalog) {
+        const bool include_cockpit = job.for_player || job.prefer_slod;
         res.ok = carview::build_car_bake_from_vfs(*vfs, *catalog, job.media_name, fallback_media, job.prefer_slod,
-                                                  res.bundle, err);
+                                                  res.bundle, err, include_cockpit);
       }
       if (res.ok && !job.for_player && renderer != nullptr) {
         auto gs = std::make_unique<carview::Showroom>(*renderer);

@@ -45,9 +45,11 @@ bool map_gauge_format(uint32_t fmt, cars::bake::TextureFormat& out) {
 #ifdef __ANDROID__
 constexpr size_t kMaxCachedCarAssetKeys = 10u;
 constexpr size_t kMaxCachedSlodCarKeys = 5u;
+constexpr size_t kRetainCarAssetKeysOnWorldSwitch = 4u;
 #else
 constexpr size_t kMaxCachedCarAssetKeys = 32u;
 constexpr size_t kMaxCachedSlodCarKeys = 12u;
+constexpr size_t kRetainCarAssetKeysOnWorldSwitch = 16u;
 #endif
 
 void touch_car_lru(std::unordered_map<std::string, uint64_t>& lru, uint64_t& tick, const std::string& key) {
@@ -55,7 +57,7 @@ void touch_car_lru(std::unordered_map<std::string, uint64_t>& lru, uint64_t& tic
 }
 
 std::string build_car_cache_key(const ShiftRenderContext& ctx, const ShiftCarState& cs,
-                                std::string* out_media = nullptr) {
+                                std::string* out_media = nullptr, bool force_full_cockpit = false) {
   std::string media = cs.media_name[0] ? std::string(cs.media_name) : std::string();
   if (media.empty() && ctx.catalog && cs.car_id > 0) {
     if (const auto* entry = ctx.catalog->find_car(cs.car_id)) media = entry->media_name;
@@ -63,7 +65,8 @@ std::string build_car_cache_key(const ShiftRenderContext& ctx, const ShiftCarSta
   if (media.empty()) media = ctx.fallback_car_media;
   if (out_media) *out_media = media;
   const uint8_t upg = cs.car_upgrade_flags & SHIFT_CAR_UPGRADE_ROLL_CAGE;
-  return shift::core::lower_ascii(media) + (cs.prefer_slod ? ":slod" : ":hi") + (upg != 0u ? ":cage" : "");
+  const char* variant = cs.prefer_slod ? ":slod" : ((cs.is_player != 0u || force_full_cockpit) ? ":hi" : ":ext");
+  return shift::core::lower_ascii(media) + variant + (upg != 0u ? ":cage" : "");
 }
 
 void mark_active_car_keys(ShiftRenderContext& ctx, const ShiftFrameDesc& frame) {
@@ -74,8 +77,18 @@ void mark_active_car_keys(ShiftRenderContext& ctx, const ShiftFrameDesc& frame) 
     const std::string active_key = build_car_cache_key(ctx, frame.cars[i]);
     if (ctx.car_asset_by_key.count(active_key) != 0u) {
       touch_car_lru(ctx.car_asset_lru_tick, ctx.car_lru_tick, active_key);
+      ctx.active_car_keys_this_frame.push_back(active_key);
+    } else if (frame.cars[i].is_player == 0u && frame.cars[i].prefer_slod == 0u) {
+      const std::string hi_key = build_car_cache_key(ctx, frame.cars[i], nullptr, /*force_full_cockpit=*/true);
+      if (ctx.car_asset_by_key.count(hi_key) != 0u) {
+        touch_car_lru(ctx.car_asset_lru_tick, ctx.car_lru_tick, hi_key);
+        ctx.active_car_keys_this_frame.push_back(hi_key);
+        continue;
+      }
+      ctx.active_car_keys_this_frame.push_back(active_key);
+    } else {
+      ctx.active_car_keys_this_frame.push_back(active_key);
     }
-    ctx.active_car_keys_this_frame.push_back(active_key);
   }
 }
 
@@ -180,11 +193,31 @@ void ShiftRenderContext::drain_one_baked_car(std::string& err) {
   }
 }
 
+void ShiftRenderContext::trim_cached_car_assets_for_world_switch() {
+  car_asset_fast_cache.clear();
+  active_car_keys_this_frame.clear();
+  while (car_asset_by_key.size() > kRetainCarAssetKeysOnWorldSwitch) {
+    std::string victim_key;
+    uint64_t oldest_tick = UINT64_MAX;
+    for (const auto& [k, _idx] : car_asset_by_key) {
+      const auto it = car_asset_lru_tick.find(k);
+      const uint64_t t = (it != car_asset_lru_tick.end()) ? it->second : 0u;
+      if (t < oldest_tick) {
+        oldest_tick = t;
+        victim_key = k;
+      }
+    }
+    if (victim_key.empty()) break;
+    evict_one_car_key(*this, victim_key);
+  }
+}
+
 void ShiftRenderContext::build_car_poses(const ShiftFrameDesc& frame, std::string& err) {
   mark_active_car_keys(*this, frame);
   const ShiftGameplayPhase phase = shift::forzatech_render::resolve_gameplay_phase(frame, showroom_mode);
-  const bool burst_drain = (phase == SHIFT_GAMEPLAY_PHASE_PRERACE_GRID);
-  const uint32_t max_drain = burst_drain ? std::clamp(frame.car_count, 1u, 16u) : 1u;
+  const bool burst_drain = (phase == SHIFT_GAMEPLAY_PHASE_PRERACE_GRID || phase == SHIFT_GAMEPLAY_PHASE_SHOWROOM ||
+                            phase == SHIFT_GAMEPLAY_PHASE_CUTSCENE);
+  const uint32_t max_drain = burst_drain ? std::clamp(frame.car_count, 2u, 16u) : 4u;
   for (uint32_t d = 0u; d < max_drain; ++d) drain_one_baked_car(err);
   if ((frame.frame_flags & SHIFT_FRAME_FLAG_AUTH_DIGITAL_GAUGES) != 0u) {
     scene->clear_cockpit_gauge_3d();
@@ -356,11 +389,22 @@ size_t ShiftRenderContext::resolve_car_asset(const ShiftCarState& cs, std::strin
   }
   std::string media;
   const std::string key = build_car_cache_key(*this, cs, &media);
-  if (auto it = car_asset_by_key.find(key); it != car_asset_by_key.end()) {
-    touch_car_lru(car_asset_lru_tick, car_lru_tick, key);
-    car_asset_by_stable_id[cs.stable_id] = it->second;
-    if (cs.stable_id != 0u) car_asset_fast_cache[cs.stable_id] = {cs.car_id, cs.prefer_slod, upg, it->second};
-    return it->second;
+  auto hit_key = [&](const std::string& k) -> size_t {
+    if (auto it = car_asset_by_key.find(k); it != car_asset_by_key.end()) {
+      touch_car_lru(car_asset_lru_tick, car_lru_tick, k);
+      car_asset_by_stable_id[cs.stable_id] = it->second;
+      if (cs.stable_id != 0u) car_asset_fast_cache[cs.stable_id] = {cs.car_id, cs.prefer_slod, upg, it->second};
+      return it->second;
+    }
+    return SIZE_MAX;
+  };
+  if (const size_t idx = hit_key(key); idx != SIZE_MAX) return idx;
+  // Non-player AI cars can reuse an already-resident full-cockpit (:hi) bake of the same model.
+  if (cs.is_player == 0u && cs.prefer_slod == 0u) {
+    if (const size_t idx = hit_key(build_car_cache_key(*this, cs, nullptr, /*force_full_cockpit=*/true));
+        idx != SIZE_MAX) {
+      return idx;
+    }
   }
   if (content_mounted && catalog) {
     car_streamer.enqueue(key, media, cs.prefer_slod != 0u, cs.is_player != 0u, upg);

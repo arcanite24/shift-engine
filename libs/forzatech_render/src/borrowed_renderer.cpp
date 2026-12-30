@@ -133,8 +133,11 @@ void BorrowedVulkanBridge::apply_quality_preset(modern::GraphicsSettings& g, uin
     g.hex_tiling = true, g.shadow_pcss = modern::ShadowPcss::kHigh;
     g.ssr = modern::SsrQuality::kHalf, g.volumetric_fog = modern::VolumetricFog::kQuarter;
   }
-  if (is_ultra || (preset == SHIFT_RENDER_QUALITY_RETAIL && !kMobile)) {
+  if (is_ultra) {
     g.anisotropy = 16.0f, g.model_lod = g.draw_distance = modern::LodQuality::kUltra, g.car_detail = g.max_lod = true;
+  } else if (preset == SHIFT_RENDER_QUALITY_RETAIL && !kMobile) {
+    g.anisotropy = 8.0f, g.model_lod = g.draw_distance = modern::LodQuality::kHigh;
+    g.car_detail = false, g.max_lod = false;
   } else if (preset == SHIFT_RENDER_QUALITY_HIGH) {
     g.anisotropy = kMobile ? 8.0f : 16.0f, g.model_lod = g.draw_distance = modern::LodQuality::kHigh;
     g.car_detail = !kMobile, g.max_lod = false;
@@ -228,7 +231,7 @@ bool BorrowedVulkanBridge::init_borrowed(Renderer& r, const ShiftBorrowedVulkanD
                       : 1.0f;
   r.options_ = Renderer::Options{};
   r.options_.ui_atlas_size = 4096u;
-  r.options_.msaa = modern::clamp_msaa(desc.msaa ? desc.msaa : 4u);
+  r.options_.msaa = modern::clamp_msaa(desc.msaa ? desc.msaa : 2u);
   r.options_.anisotropy = r.anisotropy_;
   r.options_.reverse_z = desc.reverse_z != 0u;
   r.options_.backface_cull = true;

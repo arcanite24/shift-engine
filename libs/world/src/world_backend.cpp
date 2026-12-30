@@ -10,6 +10,7 @@
 #include <limits>
 #include <unordered_set>
 
+#include "circuit_rmb_parallel.h"
 #include "fh1data/archive.h"
 #include "fh1data/bytes.h"
 #include "fm3_material_resolve.h"
@@ -2714,26 +2715,25 @@ bool CircuitTrackBackend::open_from_vfs(const shift::vfs::VirtualFileSystem& vfs
           inst_by_member[pvs_table_.fm3_instances[idx].member].push_back(idx);
       }
     }
-    size_t total_visual_tris = 0;
     const size_t max_circuit_tris = is_fm4 ? 0u : 3500000u, max_placed_per_model = is_fm4 ? SIZE_MAX : 256u;
-    for (const auto& m : rmb_list) {
+    const world_bundle::BundleSource bsrc{bin_zip_.get(), vfs_, track_dir};
+    world_bundle::prewarm_bundle_index(bsrc);
+    auto decode_one = [this, &vfs, &rmb_list, &inst_by_member, &bsrc, use_fm3_instances, default_negate_z,
+                       max_circuit_tris, max_placed_per_model, have_col](size_t idx, CircuitRmbWorkOut& out) {
+      const std::string& m = rmb_list[idx];
       const bool is_sky = (m.find(".sky.") != std::string::npos);
       const uint32_t model_num = parse_rmb_model_number(m);
       const std::vector<size_t>* inst_list = nullptr;
       if (use_fm3_instances && !is_sky) {
         auto it = inst_by_member.find(static_cast<uint16_t>(model_num));
-        if (it == inst_by_member.end() || it->second.empty()) continue;
+        if (it == inst_by_member.end() || it->second.empty()) return;
         inst_list = &it->second;
       }
-
       std::vector<uint8_t> bytes;
-      if (!read_circuit_rmb_with_patch_override(vfs, bin_zip_.get(), manifest_, loose_basename_map_, m, bytes)) {
-        continue;
-      }
+      if (!read_circuit_rmb_with_patch_override(vfs, bin_zip_.get(), manifest_, loose_basename_map_, m, bytes)) return;
       fh1::RenderModel rmb;
-      if (!fh1::parse_render_model(bytes, rmb, nullptr)) continue;
+      if (!fh1::parse_render_model(bytes, rmb, nullptr)) return;
       ensure_rmb_materials_parsed(bytes, rmb, zip_tex_map_);
-
       bool has_any_verts = false;
       for (const auto& o : rmb.objects) {
         if (o.vertex_count > 0 && !o.submeshes.empty()) {
@@ -2741,21 +2741,21 @@ bool CircuitTrackBackend::open_from_vfs(const shift::vfs::VirtualFileSystem& vfs
           break;
         }
       }
-      if (!has_any_verts) continue;
-
-      const world_bundle::BundleSource bsrc{bin_zip_.get(), vfs_, track_dir};
+      if (!has_any_verts) return;
       if (is_sky) {
         append_rmb_visual_batches(rmb, bytes, m, default_negate_z, manifest_.is_showroom, nullptr, &pvs_table_,
-                                  &fallback_pvs_tex_ids_, zip_tex_map_, bsrc, visual_batches_, bounds_,
-                                  total_visual_tris, /*max_tris=*/0, &lighting_);
-        ++rmb_loaded_;
-      } else if (inst_list != nullptr) {
+                                  &fallback_pvs_tex_ids_, zip_tex_map_, bsrc, out.batches, out.bounds, out.visual_tris,
+                                  /*max_tris=*/0, &lighting_);
+        out.loaded = true;
+        return;
+      }
+      if (inst_list != nullptr) {
         size_t placed_emitted = 0;
         bool added_scenery = false;
         for (size_t inst_idx : *inst_list) {
           const auto& inst = pvs_table_.fm3_instances[inst_idx];
           if (!inst.is_world_origin && placed_emitted >= max_placed_per_model) break;
-          if (!inst.is_world_origin && max_circuit_tris > 0u && total_visual_tris >= max_circuit_tris) break;
+          if (!inst.is_world_origin && max_circuit_tris > 0u && out.visual_tris >= max_circuit_tris) break;
           if (!std::isfinite(inst.position[0]) || !std::isfinite(inst.position[1]) || !std::isfinite(inst.position[2]))
             continue;
           fh1::Placement pl{};
@@ -2772,42 +2772,42 @@ bool CircuitTrackBackend::open_from_vfs(const shift::vfs::VirtualFileSystem& vfs
                              L[0][1] * (L[1][0] * L[2][2] - L[1][2] * L[2][0]) +
                              L[0][2] * (L[1][0] * L[2][1] - L[1][1] * L[2][0]);
           if (std::fabs(det) < 1e-4) continue;
-          const size_t batch_start = visual_batches_.size();
+          const size_t batch_start = out.batches.size();
           append_rmb_visual_batches(rmb, bytes, m, /*negate_z=*/false, manifest_.is_showroom, &pl, &pvs_table_,
-                                    &fallback_pvs_tex_ids_, zip_tex_map_, bsrc, visual_batches_, bounds_,
-                                    total_visual_tris, inst.is_world_origin ? 0u : max_circuit_tris, &lighting_);
-          for (size_t bi = batch_start; bi < visual_batches_.size(); ++bi) {
-            auto& b = visual_batches_[bi];
+                                    &fallback_pvs_tex_ids_, zip_tex_map_, bsrc, out.batches, out.bounds,
+                                    out.visual_tris, inst.is_world_origin ? 0u : max_circuit_tris, &lighting_);
+          for (size_t bi = batch_start; bi < out.batches.size(); ++bi) {
+            auto& b = out.batches[bi];
             b.world_oid = uint32_t(inst_idx);
             if (inst.is_world_origin) b.material_flags &= ~kMatProp, b.has_placement_origin = false;
           }
           if (!inst.is_world_origin) ++placed_emitted;
           if (inst.is_world_origin && !added_scenery) {
-            append_rmb_triangles(rmb, /*negate_z=*/true, scenery_, bounds_);
+            append_rmb_triangles(rmb, /*negate_z=*/true, out.scenery, out.bounds);
             added_scenery = true;
           }
         }
-        ++rmb_loaded_;
-      } else {
-        // Fallback path when FPVS 0x18 instance table is absent.
-        const float cx = 0.5f * (rmb.box_min[0] + rmb.box_max[0]);
-        const float cy = 0.5f * (rmb.box_min[1] + rmb.box_max[1]);
-        const float cz = 0.5f * (rmb.box_min[2] + rmb.box_max[2]);
-        const float dx = std::fabs(rmb.box_max[0] - rmb.box_min[0]);
-        const float dy = std::fabs(rmb.box_max[1] - rmb.box_min[1]);
-        const float dz = std::fabs(rmb.box_max[2] - rmb.box_min[2]);
-        const bool origin_prop_template = (cx * cx + cz * cz < 4.0f) && (dx < 24.0f && dz < 24.0f && dy < 35.0f) &&
-                                          (std::fabs(cy) < 20.0f);
-        if ((!manifest_.is_showroom || have_col) && origin_prop_template) continue;
-
-        append_rmb_visual_batches(rmb, bytes, m, default_negate_z, manifest_.is_showroom, nullptr, &pvs_table_,
-                                  &fallback_pvs_tex_ids_, zip_tex_map_, bsrc, visual_batches_, bounds_,
-                                  total_visual_tris, /*max_tris=*/0, &lighting_);
-        append_rmb_triangles(rmb, default_negate_z, scenery_, bounds_);
-        ++rmb_loaded_;
+        out.loaded = true;
+        return;
       }
-      if (max_rmb_models > 0 && rmb_loaded_ >= max_rmb_models) break;
-    }
+      // Fallback path when FPVS 0x18 instance table is absent.
+      const float cx = 0.5f * (rmb.box_min[0] + rmb.box_max[0]);
+      const float cy = 0.5f * (rmb.box_min[1] + rmb.box_max[1]);
+      const float cz = 0.5f * (rmb.box_min[2] + rmb.box_max[2]);
+      const float dx = std::fabs(rmb.box_max[0] - rmb.box_min[0]);
+      const float dy = std::fabs(rmb.box_max[1] - rmb.box_min[1]);
+      const float dz = std::fabs(rmb.box_max[2] - rmb.box_min[2]);
+      const bool origin_prop_template =
+          (cx * cx + cz * cz < 4.0f) && (dx < 24.0f && dz < 24.0f && dy < 35.0f) && (std::fabs(cy) < 20.0f);
+      if ((!manifest_.is_showroom || have_col) && origin_prop_template) return;
+      append_rmb_visual_batches(rmb, bytes, m, default_negate_z, manifest_.is_showroom, nullptr, &pvs_table_,
+                                &fallback_pvs_tex_ids_, zip_tex_map_, bsrc, out.batches, out.bounds, out.visual_tris,
+                                /*max_tris=*/0, &lighting_);
+      append_rmb_triangles(rmb, default_negate_z, out.scenery, out.bounds);
+      out.loaded = true;
+    };
+    parallel_decode_circuit_rmbs(rmb_list.size(), max_rmb_models, max_circuit_tris, decode_one, visual_batches_,
+                                 scenery_, bounds_, rmb_loaded_);
     if (is_fm4) filter_fm4_active_skybox_batches(visual_batches_, lighting_);
   }
   // 7. Compute floor_y_ & showroom spawn.

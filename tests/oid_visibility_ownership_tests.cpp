@@ -152,7 +152,8 @@ void test_structural_contracts_and_negative_controls() {
   check(!neg3.ok && neg3.offending_object == "missing_instant_gpu_oid_sync",
         "negative control 3: missing GPU OID sync must fail naming missing_instant_gpu_oid_sync");
 
-  const std::string stream_src = read_repo_text("apps/carview/showroom_world_stream.cpp");
+  const std::string stream_src = read_repo_text("apps/carview/showroom_world_stream.cpp") + "\n" +
+                                 read_repo_text("apps/carview/render/world_mesh_parallel_build.cpp");
   check(!stream_src.empty(), "read showroom_world_stream.cpp");
   const auto r4 = audit_prop_span_oid_propagation(stream_src, async_src);
   check(r4.ok,
@@ -266,7 +267,7 @@ AuditResult audit_incremental_oid_no_stream_cancel_storm(const std::string& race
 AuditResult audit_bounded_prop_spans_and_cache_accounting(const std::string& stream_src, const std::string& cache_src) {
   const size_t fn = stream_src.find("void append_filtered_prop_spans(");
   if (fn == std::string::npos) return {false, "append_filtered_prop_spans_missing"};
-  const size_t fn_end = stream_src.find("WorldGeometry build_textured_world(", fn);
+  const size_t fn_end = stream_src.find("WorldGeometry build_textured_world", fn);
   const std::string body = (fn_end != std::string::npos) ? stream_src.substr(fn, fn_end - fn) : stream_src.substr(fn);
   if (body.find("kMaxOidSpanIndices") == std::string::npos) {
     return {false, "unbounded_prop_span_memory_leak"};
@@ -281,7 +282,8 @@ AuditResult audit_bounded_prop_spans_and_cache_accounting(const std::string& str
 void test_oid_hitch_free_and_bounded_memory_contracts() {
   const std::string race_src = read_repo_text("libs/forzatech_render/src/forzatech_race_helpers.cpp");
   const std::string async_src = read_repo_text("libs/world/src/open_world_async_streamer.cpp");
-  const std::string stream_src = read_repo_text("apps/carview/showroom_world_stream.cpp");
+  const std::string stream_src = read_repo_text("apps/carview/showroom_world_stream.cpp") + "\n" +
+                                 read_repo_text("apps/carview/render/world_mesh_parallel_build.cpp");
   const std::string cache_src = read_repo_text("apps/carview/render/world_chunk_cache.cpp");
 
   const auto r1 = audit_incremental_oid_no_stream_cancel_storm(race_src, async_src);

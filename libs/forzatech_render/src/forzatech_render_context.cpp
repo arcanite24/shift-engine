@@ -28,8 +28,10 @@
 #include "render/showroom_studio_lighting.h"
 #include "render/tod_post_sync.h"
 #include "render/ui4_ff_executor.h"
+#include "render/world_gpu_pipe_helper.h"
 #include "shift/core/string_utils.h"
 #include "titles/shared/ui4_ff_forzatech_codecs.h"
+#include "titles/shared/vfs_car_shared_cache.h"
 #include "world/sky_lighting.h"
 #include "world/tod_posteffects.h"
 #include "world/world_backend.h"
@@ -221,6 +223,16 @@ void ShiftRenderContext::update_tod_and_lut(const ShiftFrameDesc& frame, const f
   renderer.set_post_settings(ps);
 }
 
+bool ShiftRenderContext::ensure_scene_initialized(std::string& error) {
+  if (scene_initialized) return true;
+  if (!scene) return error = "SceneHost not created", false;
+  if (!scene->init(error)) return false;
+  scene_initialized = true;
+  shift::forzatech_render::sync_graphics_lod_state(this, /*update_stream_radius=*/true);
+  if (sky_model) (void)scene->upload_sky_dome(sky_sample, error);
+  return true;
+}
+
 extern "C" {
 
 SHIFT_RENDER_API int32_t shift_render_create(const ShiftBorrowedVulkanDesc* vk_desc, ShiftRenderContext** out_ctx,
@@ -234,17 +246,12 @@ SHIFT_RENDER_API int32_t shift_render_create(const ShiftBorrowedVulkanDesc* vk_d
     copy_error(err, err_buf, err_cap);
     return -3;
   }
+  // Defer SceneHost::init() until shift_render_mount_content() resolves title_id (or first
+  // draw/prewarm) so FM3/FM4 never compile world pipelines twice at boot.
   ctx->scene = std::make_unique<carview::SceneHost>(ctx->renderer);
-  if (!ctx->scene->init(err)) {
-    carview::BorrowedVulkanBridge::shutdown_lum_readback(ctx->renderer, ctx->lum);
-    copy_error(err, err_buf, err_cap);
-    return -4;
-  }
-  shift::forzatech_render::sync_graphics_lod_state(ctx.get(), /*update_stream_radius=*/true);
   ctx->sky_model = world::create_sky_lighting_model(world::make_fh1_colorado_manifest(), nullptr,
                                                     world::IblTodPreset::kNoon, nullptr);
   ctx->sky_sample = ctx->sky_model->evaluate(12.5f);
-  (void)ctx->scene->upload_sky_dome(ctx->sky_sample, err);
   *out_ctx = ctx.release();
   return 0;
 }
@@ -254,6 +261,7 @@ SHIFT_RENDER_API void shift_render_destroy(ShiftRenderContext* ctx) {
   std::unique_ptr<ShiftRenderContext> owned(ctx);
   owned->cancel_prime_spawn();
   owned->car_streamer.stop();
+  carview::clear_vfs_car_shared_cache(&owned->vfs);
   if (owned->ui4_ff_executor) {
     owned->ui4_ff_executor->shutdown();
     owned->ui4_ff_executor.reset();
@@ -264,6 +272,7 @@ SHIFT_RENDER_API void shift_render_destroy(ShiftRenderContext* ctx) {
     owned->scene.reset();
   }
   if (owned->fmv) owned->fmv->shutdown_gpu(owned->renderer);
+  carview::world_gpu_detail::set_horizon_title_only(&owned->renderer, false);
   carview::BorrowedVulkanBridge::shutdown_lum_readback(owned->renderer, owned->lum);
 }
 
@@ -277,6 +286,10 @@ SHIFT_RENDER_API int32_t shift_render_prewarm_ex(ShiftRenderContext* ctx, uint32
                                                  size_t err_cap) {
   if (!ctx) return -1;
   std::string err;
+  if (!ctx->ensure_scene_initialized(err)) {
+    copy_error(err, err_buf, err_cap);
+    return -3;
+  }
   const auto fmt = color_format ? static_cast<VkFormat>(color_format) : VK_FORMAT_A2B10G10R10_UNORM_PACK32;
   if (!carview::BorrowedVulkanBridge::prewarm_targets_ex(ctx->renderer, width, height, fmt, want_motion_vectors != 0u,
                                                          err)) {
@@ -295,6 +308,7 @@ SHIFT_RENDER_API int32_t shift_render_prime_spawn(ShiftRenderContext* ctx, const
   if (out_ready) *out_ready = 0u;
   if (!ctx || !ctx->scene || !ctx->content_mounted) return -1;
   std::string err;
+  if (!ctx->ensure_scene_initialized(err)) return copy_error(err, err_buf, err_cap), -2;
   const auto try_ready_car = [&]() -> bool {
     if (player_car_id <= 0 && (!player_media_name || !*player_media_name)) return true;
     ShiftCarState cs{};
@@ -468,6 +482,13 @@ SHIFT_RENDER_API int32_t shift_render_record_frame(ShiftRenderContext* ctx, cons
     return record_hud_only_diff_frame(*ctx, *frame, *target, t_start, cpu_ms, out_info, err_buf, err_cap);
   }
   std::string err;
+  if (!ctx->ensure_scene_initialized(err)) {
+    copy_error(err, err_buf, err_cap);
+    return -2;
+  }
+  if (ctx->world_static_only && !ctx->world_loaded && ctx->content_mounted && !ctx->active_world_name.empty()) {
+    (void)ctx->open_world_internal(ctx->active_world_name, 0.0, 0.0, /*static_preload_only=*/false, err);
+  }
   float vp_f[16]{};
   for (int i = 0; i < 16; ++i) vp_f[i] = float(frame->view_proj_d[i]);
   ctx->update_tod_and_lut(*frame, vp_f);

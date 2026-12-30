@@ -23,6 +23,7 @@ struct RestMorphVertex {
 
 struct ShowroomMorphStore {
   std::vector<RestMorphVertex> verts;
+  std::unordered_map<uint32_t, size_t> index_to_slot;
   uint64_t applied_hash = 0u;
   bool applied_active = false;
   uint32_t detached_mask = 0u;
@@ -107,8 +108,23 @@ void record_showroom_part_morphs(const Showroom* owner, size_t vertex_offset, st
     }
     rm.tex_scale = tex_scale;
     rm.rest_light_w = verts[i].lighting[3];
+    ptr->index_to_slot[rm.index] = ptr->verts.size();
     ptr->verts.push_back(rm);
   }
+}
+
+void clone_showroom_vertex_morph(const Showroom* owner, uint32_t src_vertex, uint32_t dst_vertex) {
+  if (!owner || src_vertex == dst_vertex) return;
+  std::lock_guard<std::mutex> lk(g_morph_mu);
+  auto it = g_morphs.find(owner);
+  if (it == g_morphs.end() || !it->second) return;
+  ShowroomMorphStore& st = *it->second;
+  auto sit = st.index_to_slot.find(src_vertex);
+  if (sit == st.index_to_slot.end() || sit->second >= st.verts.size()) return;
+  RestMorphVertex copy = st.verts[sit->second];
+  copy.index = dst_vertex;
+  st.index_to_slot[dst_vertex] = st.verts.size();
+  st.verts.push_back(copy);
 }
 
 bool apply_showroom_voxel_damage(const Showroom* owner, const CarVoxelDamagePayload& payload,
