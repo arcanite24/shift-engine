@@ -115,12 +115,16 @@ void ShiftFixedFuncUiExecutor::destroy_map_pass() {
     for (auto& [k, p] : map_pipelines_) {
       if (p) vkDestroyPipeline(device_, p, nullptr);
     }
+    for (auto& [k, s] : map_bias_samplers_) {
+      if (s) vkDestroySampler(device_, s, nullptr);
+    }
     if (map_sampler_) vkDestroySampler(device_, map_sampler_, nullptr);
     if (map_layout_) vkDestroyPipelineLayout(device_, map_layout_, nullptr);
     if (map_vert_) vkDestroyShaderModule(device_, map_vert_, nullptr);
     if (map_frag_) vkDestroyShaderModule(device_, map_frag_, nullptr);
   }
   map_pipelines_.clear();
+  map_bias_samplers_.clear();
   map_sampler_ = VK_NULL_HANDLE;
   map_layout_ = VK_NULL_HANDLE;
   map_vert_ = VK_NULL_HANDLE;
@@ -128,6 +132,38 @@ void ShiftFixedFuncUiExecutor::destroy_map_pass() {
   active_map_rtt_id_ = 0u;
   active_map_rtt_ = nullptr;
   active_map_inline_ = false;
+}
+
+VkSampler ShiftFixedFuncUiExecutor::get_or_create_map_sampler(float mip_lod_bias) {
+  if (!device_ || std::fabs(mip_lod_bias) < 0.01f) return map_sampler_ ? map_sampler_ : sampler_linear_;
+  const int32_t key = static_cast<int32_t>(std::lround(mip_lod_bias * 8.0f));
+  if (key == 0) return map_sampler_ ? map_sampler_ : sampler_linear_;
+  if (auto it = map_bias_samplers_.find(key); it != map_bias_samplers_.end()) return it->second;
+  VkPhysicalDeviceFeatures dev_feats{};
+  VkPhysicalDeviceProperties dev_props{};
+  if (phys_) {
+    vkGetPhysicalDeviceFeatures(phys_, &dev_feats);
+    vkGetPhysicalDeviceProperties(phys_, &dev_props);
+  }
+  const float max_bias = (dev_props.limits.maxSamplerLodBias > 0.0f) ? dev_props.limits.maxSamplerLodBias : 4.0f;
+  VkSamplerCreateInfo msci{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+  msci.magFilter = VK_FILTER_LINEAR;
+  msci.minFilter = VK_FILTER_LINEAR;
+  msci.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+  msci.addressModeU = msci.addressModeV = msci.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+  msci.mipLodBias = std::clamp(float(key) / 8.0f, -max_bias, max_bias);
+  msci.minLod = 0.0f;
+  msci.maxLod = 1.0f;
+  if (dev_feats.samplerAnisotropy && dev_props.limits.maxSamplerAnisotropy >= 2.0f) {
+    msci.anisotropyEnable = VK_TRUE;
+    msci.maxAnisotropy = std::min(8.0f, dev_props.limits.maxSamplerAnisotropy);
+  }
+  VkSampler smp = VK_NULL_HANDLE;
+  if (vkCreateSampler(device_, &msci, nullptr, &smp) != VK_SUCCESS) {
+    return map_sampler_ ? map_sampler_ : sampler_linear_;
+  }
+  map_bias_samplers_.emplace(key, smp);
+  return smp;
 }
 
 VkPipeline ShiftFixedFuncUiExecutor::get_or_create_map_pipeline(VkFormat color_fmt, VkFormat ds_fmt,
@@ -245,8 +281,16 @@ void ShiftFixedFuncUiExecutor::exec_map_pass_begin(VkCommandBuffer cmd, uint32_t
   }
   end_active_pass(cmd, ps);
   const uint64_t rtt_id = mp.rtt_stable_id ? mp.rtt_stable_id : 0x4D41505041535301ull;
-  const uint32_t rw = mp.width ? mp.width : (stream_cw ? stream_cw : 1280u);
-  const uint32_t rh = mp.height ? mp.height : (stream_ch ? stream_ch : 720u);
+  const uint32_t base_w = mp.width ? mp.width : (stream_cw ? stream_cw : 1280u);
+  const uint32_t base_h = mp.height ? mp.height : (stream_ch ? stream_ch : 720u);
+  const uint32_t ref_cw = stream_cw ? stream_cw : 1280u;
+  const uint32_t ref_ch = stream_ch ? stream_ch : 720u;
+  const uint32_t rw = (target_w > ref_cw && ref_cw > 0u)
+                          ? std::max(base_w, uint32_t(std::lround(double(base_w) * double(target_w) / double(ref_cw))))
+                          : base_w;
+  const uint32_t rh = (target_h > ref_ch && ref_ch > 0u)
+                          ? std::max(base_h, uint32_t(std::lround(double(base_h) * double(target_h) / double(ref_ch))))
+                          : base_h;
   auto [it, ins] = rtt_group_map_.emplace(rtt_id, next_rtt_group_id_);
   if (ins) ++next_rtt_group_id_;
   Ui4RttTarget* rt = rtt_.acquire(it->second, rw, rh, error, slot);
@@ -257,7 +301,7 @@ void ShiftFixedFuncUiExecutor::exec_map_pass_begin(VkCommandBuffer cmd, uint32_t
   active_map_inline_ = false;
   active_map_rtt_id_ = rtt_id;
   active_map_rtt_ = rt;
-  ps = {true,  true,  rtt_id, rt, rt->color_format, rt->stencil_format, rw, rh, rw, rh, 0u, false, false,
+  ps = {true,  true,  rtt_id, rt, rt->color_format, rt->stencil_format, rw, rh, base_w, base_h, 0u, false, false,
         false, false, false,  1u};
   in_render_pass_ = true;
   ++stats_.passes_executed;
@@ -299,7 +343,13 @@ void ShiftFixedFuncUiExecutor::exec_map_draw(VkCommandBuffer cmd, uint32_t slot,
   VkImageView tex_view = ((md.shader_mode == 2u || md.shader_mode == 3u || md.shader_mode == 4u) && md.tex.kind != 0u)
                              ? resolve_texture_view(md.tex, inline_path, true, &is_pwl_srgb)
                              : white_tex_.view;
-  VkSampler map_smp = map_sampler_ ? map_sampler_ : sampler_linear_;
+  const float sx = float(ps.width) / float(std::max(1u, ps.canvas_w));
+  const float sy = float(ps.height) / float(std::max(1u, ps.canvas_h));
+  const float min_scale = std::min(sx, sy);
+  // Short 2-mip map icon sheets (MapIconSheet[Small].xds, smallest mip >= 256) preserve guest mip
+  // selection under resolution scaling via +log2(scale) LOD bias, matching Xenos scaled RTTs.
+  const float icon_lod_bias = (md.shader_mode == 2u && min_scale > 1.01f) ? std::log2(min_scale) : 0.0f;
+  VkSampler map_smp = get_or_create_map_sampler(icon_lod_bias);
   VkImageView bind_view = tex_view ? tex_view : white_tex_.view;
   VkDescriptorSet dset = ui4_ff_exec_cache::find_samp_desc(this, slot, map_smp, bind_view);
   if (!dset) {
@@ -308,10 +358,10 @@ void ShiftFixedFuncUiExecutor::exec_map_draw(VkCommandBuffer cmd, uint32_t slot,
   }
   if (!dset) return;
 
-  const float sx = active_map_inline_ ? (float(ps.width) / float(std::max(1u, ps.canvas_w))) : 1.0f;
-  const float sy = active_map_inline_ ? (float(ps.height) / float(std::max(1u, ps.canvas_h))) : 1.0f;
   const float vx = std::clamp(active_map_viewport_[0] * sx, 0.0f, float(ps.width));
   const float vy = std::clamp(active_map_viewport_[1] * sy, 0.0f, float(ps.height));
+  const float base_vw = (active_map_viewport_[2] > 1.0f) ? active_map_viewport_[2] : float(std::max(1u, ps.canvas_w));
+  const float base_vh = (active_map_viewport_[3] > 1.0f) ? active_map_viewport_[3] : float(std::max(1u, ps.canvas_h));
   const float vw = (active_map_viewport_[2] > 1.0f)
                        ? std::clamp(active_map_viewport_[2] * sx, 1.0f, float(ps.width) - vx)
                        : float(ps.width);
@@ -328,8 +378,10 @@ void ShiftFixedFuncUiExecutor::exec_map_draw(VkCommandBuffer cmd, uint32_t slot,
   pc.shader_mode = md.shader_mode;
   pc.is_pwl_srgb = is_pwl_srgb ? 1u : 0u;
   pc.chunk_alpha = md.chunk_alpha;
-  pc.half_px_x = 1.0f / std::max(vw, 1.0f);
-  pc.half_px_y = 1.0f / std::max(vh, 1.0f);
+  // Retail Xenos D3D9 half-pixel center offset is in guest viewport pixels (base_vw, base_vh),
+  // matching ui4_apply_d3d9_half_pixel_to_vulkan and Xenos resolution scaling.
+  pc.half_px_x = 1.0f / std::max(base_vw, 1.0f);
+  pc.half_px_y = 1.0f / std::max(base_vh, 1.0f);
 
   vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
   vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, map_layout_, 0u, 1u, &dset, 0u, nullptr);

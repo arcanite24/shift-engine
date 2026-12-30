@@ -22,22 +22,23 @@ namespace fh1 {
 struct VFontVertex {
   float x = 0, y = 0;  // em, from the pen (the record's offset applied), y up
   float u = 0, v = 0;
-  float sign = 1;      // +1 inside the outline, -1 the outer skirt
+  float sign = 1;  // +1 inside the outline, -1 the outer skirt
 };
 
 struct VFontGlyph {
   uint32_t code_point = 0;
   float advance = 0;  // em
   std::vector<VFontVertex> vertices;
-  std::vector<uint16_t> indices;  // a triangle list into vertices
+  std::vector<uint16_t> indices;                     // a triangle list into vertices
   float min_x = 0, min_y = 0, max_x = 0, max_y = 0;  // the mesh's box, em
 };
 
 struct VFont {
-  float space_width = 0.25f;  // em
-  float baseline_offset = 0;  // em
-  uint32_t ascent = 0, descent = 0, em_size = 1;  // font units (Windows ascent, descent)
-  int32_t line_top = 0, line_bottom = 0;          // CAFF metrics m+56 / m+60 signed line bounds
+  float space_width = 0.25f;                        // em
+  float design_size = 14.0f;                        // CAFF metrics m+24 design size
+  float baseline_offset = 0;                        // em
+  uint32_t ascent = 0, descent = 0, em_size = 1;    // font units (Windows ascent, descent)
+  int32_t line_top = 0, line_bottom = 0;            // CAFF metrics m+56 / m+60 signed line bounds
   std::unordered_map<uint32_t, VFontGlyph> glyphs;  // by code point
   const VFontGlyph* find(uint32_t code_point) const;
   // The top of the inside triangles of `H` (or of `0`), em: the cap height.

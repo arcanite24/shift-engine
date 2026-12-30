@@ -76,7 +76,9 @@ namespace {
 uint32_t be32(std::span<const uint8_t> b, size_t at) {
   return uint32_t(b[at]) << 24 | uint32_t(b[at + 1]) << 16 | uint32_t(b[at + 2]) << 8 | uint32_t(b[at + 3]);
 }
-uint16_t be16(std::span<const uint8_t> b, size_t at) { return uint16_t(b[at] << 8 | b[at + 1]); }
+uint16_t be16(std::span<const uint8_t> b, size_t at) {
+  return uint16_t(b[at] << 8 | b[at + 1]);
+}
 float bef(std::span<const uint8_t> b, size_t at) {
   const uint32_t u = be32(b, at);
   float f;
@@ -123,6 +125,8 @@ bool parse_vfont(std::span<const uint8_t> b, VFont& out, std::string* error) {
   if (m + 72 > d.size() || r + 40 * count > d.size()) return fail(error, "metrics or records out of range");
   const size_t vertex_count = be32(d, m + 12), index_count = be32(d, m + 16);
   out.space_width = bef(d, m + 20);
+  out.design_size = bef(d, m + 24);
+  if (!(out.design_size > 0.0f) || !std::isfinite(out.design_size)) out.design_size = 14.0f;
   out.baseline_offset = bef(d, m + 28);
   out.ascent = be32(d, m + 36);
   out.descent = be32(d, m + 40);
@@ -174,8 +178,8 @@ float vfont_coverage(float u, float v, float dudx, float dudy, float dvdx, float
   return std::clamp(0.5f - g / len, 0.0f, 1.0f);
 }
 
-void rasterize_vfont_glyph(const VFontGlyph& glyph, float k, float pen_x, float pen_y, std::vector<uint8_t>& out,
-                           int w, int h) {
+void rasterize_vfont_glyph(const VFontGlyph& glyph, float k, float pen_x, float pen_y, std::vector<uint8_t>& out, int w,
+                           int h) {
   const size_t n_px = size_t(w) * size_t(h);
   out.assign(n_px, 0);
   if (n_px == 0) return;

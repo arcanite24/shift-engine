@@ -15,6 +15,7 @@
 #include "render/ui4_ff_math.h"
 #include "render/ui4_ff_vfont_gpu.h"
 #include "ui4_ff_fm3_vfont_checks.h"
+#include "ui4_ff_map_vfont_checks.h"
 
 namespace ui4_test {
 
@@ -269,6 +270,7 @@ inline void verify_ui4_xenos_pwl_and_box_centering(carview::ShiftFixedFuncUiExec
         "UI4 PWL B (B-btn red): GPU matches Xenos PWL sign inversion (R darker, G/B +8+ brighter vs IEC 2.4 NC)");
 
   verify_ui4_vfont_tracking_and_coarse_grad(check);
+  verify_ui4_map_fallback_and_vfont_fh2_parity(exec, check);
 }
 
 }  // namespace ui4_test

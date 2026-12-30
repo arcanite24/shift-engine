@@ -42,6 +42,7 @@ Ui4AssetCodecs make_forzatech_ui4_asset_codecs() {
     if (!fh1::parse_vfont(raw, parsed, nullptr) || parsed.glyphs.empty()) return false;
     out_font = {};
     out_font.space_width = parsed.space_width;
+    if (parsed.design_size > 0.0f) out_font.design_size = parsed.design_size;
     if (parsed.em_size > 0u && parsed.line_top > parsed.line_bottom) {
       out_font.ascent_em = float(parsed.line_top) / float(parsed.em_size);
       out_font.line_height_em = float(parsed.line_top - parsed.line_bottom) / float(parsed.em_size);

@@ -457,6 +457,7 @@ void ShiftFixedFuncUiExecutor::exec_draw_text(VkCommandBuffer cmd, uint32_t slot
   pc.params[0] = ps.gamma2_encode ? 1.0f : 0.0f;
   pc.params[1] = 1.0f / 512.0f;
   pc.params[2] = text_revz ? 1.0f : 0.0f;
+  pc.params[3] = vfont_straight_grad_clamp_ ? 1.0f : 0.0f;
 
   if (!apply_dynamic_viewport_scissor(cmd, trs, ps)) return;
   vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);

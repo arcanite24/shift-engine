@@ -237,14 +237,16 @@ struct TextPassDesc {
   std::array<float, 4> rgba{};
 };
 
-std::vector<TextPassDesc> build_text_effect_passes(const ShiftUi4CmdDrawText& cmd, bool gamma2_encode) {
+std::vector<TextPassDesc> build_text_effect_passes(const ShiftUi4CmdDrawText& cmd, bool gamma2_encode,
+                                                   float shadow_scale) {
   // Main text uses Xenos 4-segment PWL; drop-shadow & outline keep IEC 61966-2-1 (#518).
   const auto fill_rgba = decode_text_argb(cmd.color_argb, gamma2_encode, true);
   const auto shadow_rgba = decode_text_argb(cmd.effects.shadow_argb, gamma2_encode, false);
   const auto outline_rgba = decode_text_argb(cmd.effects.outline_argb, gamma2_encode, false);
   std::vector<TextPassDesc> passes;
   if (cmd.effects.shadow_enabled != 0u) {
-    passes.push_back({cmd.effects.shadow_offset[0], cmd.effects.shadow_offset[1], shadow_rgba});
+    passes.push_back(
+        {cmd.effects.shadow_offset[0] * shadow_scale, cmd.effects.shadow_offset[1] * shadow_scale, shadow_rgba});
   }
   if (cmd.effects.outline_enabled != 0u && cmd.effects.outline_thickness > 0.05f) {
     const float r = cmd.effects.outline_thickness;
@@ -530,7 +532,10 @@ bool Ui4VFontGpuCache::build_text_mesh(const ShiftUi4CmdDrawText& cmd, std::stri
   const float start_y =
       compute_vfont_start_y(cmd, vf, size_px, ascent_px, line_h, box_h, lines.size(), y_up, fm3_text_origin);
 
-  const auto passes = build_text_effect_passes(cmd, gamma2_encode);
+  // Retail CR1Font drop-shadow multiplies shadow_offset by font->scale_x/y = eff_scale / design_size (CAFF m+24).
+  const float design_size = (vf && vf->design_size > 0.0f) ? vf->design_size : 14.0f;
+  const float shadow_scale = y_up ? (eff_scale / design_size) : 1.0f;
+  const auto passes = build_text_effect_passes(cmd, gamma2_encode, shadow_scale);
   for (const auto& pass : passes) {
     const bool is_main_pass = (pass.ox == 0.0f && pass.oy == 0.0f);
     for (size_t li = 0; li < lines.size(); ++li) {

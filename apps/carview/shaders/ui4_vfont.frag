@@ -8,7 +8,7 @@ layout(location = 2) in vec4 v_color;
 
 layout(push_constant) uniform Ui4VFontPush {
   mat4 mvp;
-  vec4 params;  // (.x = gamma2_encode [1=FH1/FH2, 0=FM3], .y = alpha_clip, .zw = reserved)
+  vec4 params;  // (.x = gamma2_encode [1=FH1/FH2, 0=FM3], .y = alpha_clip, .z = fm3_revz, .w = straight_grad_clamp)
 } pc;
 
 layout(set = 0, binding = 0) uniform sampler2D tex_cjk_atlas;
@@ -25,6 +25,10 @@ void main() {
     // Xenos getGradients computes 2x2 coarse quad derivatives (dFdxCoarse/dFdyCoarse) of g = sign * (u^2 - v).
     float g = v_sign * (v_uv.x * v_uv.x - v_uv.y);
     vec2 dg = vec2(dFdxCoarse(g), dFdyCoarse(g));
+    // Retail FH2 VectorFont PS clamps coarse gradients to [-1, 1] on straight-edge triangles (u == 0).
+    if (pc.params.w > 0.5 && v_uv.x == 0.0) {
+      dg = clamp(dg, vec2(-1.0), vec2(1.0));
+    }
     float grad_len = length(dg);
     cov = (grad_len > 1e-6) ? clamp(0.5 - g / grad_len, 0.0, 1.0) : ((g <= 0.0) ? 1.0 : 0.0);
   }

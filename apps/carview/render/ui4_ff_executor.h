@@ -112,6 +112,8 @@ class ShiftFixedFuncUiExecutor {
   void set_pipeline_cache(VkPipelineCache cache);
   void set_fm4_alpha_sq(bool enable) { fm4_alpha_sq_ = enable; }
   bool fm4_alpha_sq() const { return fm4_alpha_sq_; }
+  void set_vfont_straight_grad_clamp(bool enable) { vfont_straight_grad_clamp_ = enable; }
+  bool vfont_straight_grad_clamp() const { return vfont_straight_grad_clamp_; }
   void set_inline_custom_map_quad(VkImageView view, float x, float y, float w, float h, float alpha = 1.0f);
   void set_custom_callbacks(Ui4FfCustomCallbacks cbs) { custom_cbs_ = std::move(cbs); }
   Ui4VFontGpuCache& vfont_cache() { return vfont_cache_; }
@@ -259,6 +261,7 @@ class ShiftFixedFuncUiExecutor {
   bool init_map_pass(std::string& error);
   void destroy_map_pass();
   VkPipeline get_or_create_map_pipeline(VkFormat color_fmt, VkFormat ds_fmt, uint8_t blend_mode);
+  VkSampler get_or_create_map_sampler(float mip_lod_bias);
   void exec_map_pass_begin(VkCommandBuffer cmd, uint32_t slot, uint32_t ds_idx, VkImage main_image,
                            VkImageView main_view, VkFormat main_format, VkImageLayout& main_layout,
                            VkPipelineStageFlags2& last_stage, VkAccessFlags2& last_access, uint32_t target_w,
@@ -289,6 +292,7 @@ class ShiftFixedFuncUiExecutor {
   bool msaa2_supported_ = false;
   bool bc_supported_ = false;
   bool fm4_alpha_sq_ = false;
+  bool vfont_straight_grad_clamp_ = false;
   VkShaderModule ff_vert_ = VK_NULL_HANDLE;
   VkShaderModule ff_frag_ = VK_NULL_HANDLE;
   VkShaderModule ov_vert_ = VK_NULL_HANDLE;
@@ -305,6 +309,7 @@ class ShiftFixedFuncUiExecutor {
   VkShaderModule map_frag_ = VK_NULL_HANDLE;
   VkPipelineLayout map_layout_ = VK_NULL_HANDLE;
   VkSampler map_sampler_ = VK_NULL_HANDLE;
+  std::unordered_map<int32_t, VkSampler> map_bias_samplers_;
   std::unordered_map<uint64_t, VkPipeline> map_pipelines_;
   std::array<float, 16> active_map_view_proj_{};
   std::array<float, 6> active_map_viewport_{};

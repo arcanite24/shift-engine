@@ -69,7 +69,7 @@ VkImageView resolve_custom_view_ref(const ShiftUi4TextureRef& ref, bool pass_gam
   bool dyn_srgb = false;
   const bool has_dyn = lookup_dynamic_tex_srgb(dyn_map, ref.stable_id, from_id, resolved, dyn_srgb);
   if (out_is_pwl_srgb) {
-    const bool eff_srgb = has_dyn ? dyn_srgb : (ref.kind == 5u);
+    const bool eff_srgb = has_dyn ? dyn_srgb : (ref.kind == 5u || ref.kind == 6u);
     *out_is_pwl_srgb = (ref.is_srgb != 0u) || (pass_gamma2 && eff_srgb);
   }
   return resolved;

@@ -567,6 +567,7 @@ bool ShiftRenderContext::flush_pending_ui4_stream(const ShiftRenderTargetDesc& t
   }
   ui4_ff_executor->set_vfs(&vfs);
   ui4_ff_executor->set_fm4_alpha_sq(game_id == "fm4");
+  ui4_ff_executor->set_vfont_straight_grad_clamp(game_id == "fh2" || title_id == SHIFT_TITLE_FH2);
   ui4_custom_bridge->set_frame_context(last_world_pos, last_hud_heading_rad, last_frame_dt_sec, hud_state);
   ui4_custom_bridge->attach(*ui4_ff_executor, &vfs, hud.get());
   const bool default_gamma2 = (game_id != "fm3");

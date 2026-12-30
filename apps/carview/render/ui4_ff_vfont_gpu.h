@@ -38,6 +38,7 @@ struct Ui4VectorGlyph {
 
 struct Ui4VectorFont {
   float space_width = 0.25f;
+  float design_size = 14.0f;     // CAFF m+24 design size (CR1Font scale = eff_scale / design_size)
   float ascent_em = 0.85f;       // CAFF m+56 / em_size
   float line_height_em = 1.18f;  // (CAFF m+56 - m+60) / em_size
   std::unordered_map<uint32_t, Ui4VectorGlyph> glyphs;
