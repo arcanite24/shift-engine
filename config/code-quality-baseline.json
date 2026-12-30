@@ -289,7 +289,7 @@
       "max_func_loc": 280
     },
     "apps/carview/showroom_world_stream.cpp": {
-      "max_loc": 923,
+      "max_loc": 922,
       "max_func_loc": 246,
       "raw_new_delete": 10
     },

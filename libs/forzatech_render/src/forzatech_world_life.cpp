@@ -140,7 +140,8 @@ void ForzaTechWorldLife::init(const shift::vfs::VirtualFileSystem& vfs, const st
     std::string atlas_err;
     vfx_atlas_ready_ = scene.init_particle_atlas(&vfx_lib_, atlas_err);
     session_vfx_vfs_ = &vfs, session_vfx_mounts_ = vfs.mount_count(), session_vfx_loaded_ = vfx_atlas_ready_;
-  }
+  } else
+    world::refresh_particle_library_world_from_vfs(vfx_lib_, vfs, world_name, default_world);
   particle_sys_.set_library(&vfx_lib_);
   if (!showroom_mode && !media_dir.empty() && !world_dir.empty())
     smash_world_.set_active_route(0), smash_loaded_ = smash_world_.load(media_dir, world_dir, nullptr);

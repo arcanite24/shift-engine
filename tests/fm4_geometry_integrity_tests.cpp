@@ -21,6 +21,8 @@
 #include "shift/vfs/vfs.h"
 #include "titles/shared/vfs_car_shared_cache.h"
 #include "world/fm4_circuit_manifest.h"
+#include "world/vfx.h"
+#include "world/vfx_vfs_loader.h"
 #include "world/world_backend.h"
 
 namespace {
@@ -289,6 +291,26 @@ void test_unit_and_negative_controls() {
     check(build_calls == 1 && p1 && p1.get() == p2.get() && p1->base_shader_settings.loaded_from_xml,
           "R5: get_or_build_vfs_car_shared_cache builds shared/tyre payload once per VFS");
     carview::clear_vfs_car_shared_cache(&dummy_vfs);
+  }
+
+  // R5 unit test: refresh_particle_library_world_from_vfs updates is_rally & per-world ribbon XMLs cleanly.
+  {
+    auto mem = std::make_shared<shift::vfs::MemoryMount>("vfx_refresh_test");
+    mem->add_text(
+        "media/tracks/colorado/ribbon_00/particleemitters.xml",
+        "<ParticleEmitters><Emitter name=\"e1\" effect=\"smoke\" x=\"1\" y=\"2\" z=\"3\"/></ParticleEmitters>");
+    mem->add_text("media/tracks/coloradodirt/ribbon_00/particleemitters.xml",
+                  "<ParticleEmitters><Emitter name=\"e1\" effect=\"dust\" x=\"4\" y=\"5\" z=\"6\"/>"
+                  "<Emitter name=\"e2\" effect=\"dust\" x=\"7\" y=\"8\" z=\"9\"/></ParticleEmitters>");
+    shift::vfs::VirtualFileSystem vfs;
+    vfs.mount(mem, shift::vfs::MountLayer::kBaseDisc);
+    world::ParticleLibrary lib;
+    world::refresh_particle_library_world_from_vfs(lib, vfs, "colorado", "colorado");
+    check(!lib.is_rally_world(), "R5 VFX refresh: colorado is_rally=false");
+    const uint64_t g1 = lib.generation();
+    world::refresh_particle_library_world_from_vfs(lib, vfs, "coloradodirt", "colorado");
+    check(lib.is_rally_world() && lib.generation() > g1,
+          "R5 VFX refresh: coloradodirt flips is_rally=true and bumps generation");
   }
 
   // Real mounted regression probe (runs in default ctest when FM4 disc is present):

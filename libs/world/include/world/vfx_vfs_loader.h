@@ -30,6 +30,11 @@ bool load_particle_library_from_vfs(ParticleLibrary& lib, const shift::vfs::Virt
                                     std::string_view world_name, std::string_view default_world,
                                     std::string* error = nullptr);
 
+// Refreshes per-world rally flag and Ribbon_00 SmashableEffects/ParticleEmitters XMLs on an
+// already-loaded session ParticleLibrary without re-reading media/effects.zip or rebuilding atlases.
+void refresh_particle_library_world_from_vfs(ParticleLibrary& lib, const shift::vfs::VirtualFileSystem& vfs,
+                                             std::string_view world_name, std::string_view default_world);
+
 // Parses FM3 classic Media/Effects/particles.xml (<particles><glass>/<smoke>/<spark>)
 // into named `fm3_*` ParticleEffectDef entries with 2x2 smoke.dds UV quadrants.
 bool parse_fm3_classic_particles_xml(std::string_view xml, ParticleLibrary& lib);

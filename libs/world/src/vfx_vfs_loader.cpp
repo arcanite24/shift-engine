@@ -36,6 +36,7 @@ struct ParticleLibraryVfsAccess {
   static auto& smashable_effects(ParticleLibrary& lib) { return lib.smashable_effects_; }
   static auto& world_emitters(ParticleLibrary& lib) { return lib.world_emitters_; }
   static auto& backfire_config(ParticleLibrary& lib) { return lib.backfire_config_; }
+  static void set_rally_world(ParticleLibrary& lib, bool rally_world) { lib.rally_world_ = rally_world; }
   static void bump_generation(ParticleLibrary& lib) { lib.bump_generation(); }
 };
 
@@ -530,20 +531,7 @@ bool load_particle_library_from_vfs(ParticleLibrary& lib, const shift::vfs::Virt
   }
 
   // 3. Ribbon_00 SmashableEffects.xml & ParticleEmitters.xml + audio/BackfireTimerConfig.xml.
-  auto read_ribbon = [&](std::string_view fname) -> std::string {
-    for (const std::string& w : {w_low, fb_low}) {
-      if (w.empty()) continue;
-      std::string txt = read_vfs_text(vfs, "media/tracks/" + w + "/ribbon_00/" + std::string(fname));
-      if (!txt.empty()) return txt;
-    }
-    return {};
-  };
-  if (const std::string se = read_ribbon("smashableeffects.xml"); !se.empty()) {
-    parse_smashable_effects_xml(se, ParticleLibraryVfsAccess::smashable_effects(lib));
-  }
-  if (const std::string pe = read_ribbon("particleemitters.xml"); !pe.empty()) {
-    parse_particle_emitters_xml(pe, ParticleLibraryVfsAccess::world_emitters(lib));
-  }
+  refresh_particle_library_world_from_vfs(lib, vfs, world_name, default_world);
   if (const std::string bf = read_vfs_text(vfs, "media/audio/backfiretimerconfig.xml"); !bf.empty()) {
     parse_backfire_timer_config_xml(bf, ParticleLibraryVfsAccess::backfire_config(lib));
   }
@@ -554,6 +542,35 @@ bool load_particle_library_from_vfs(ParticleLibrary& lib, const shift::vfs::Virt
   }
   ParticleLibraryVfsAccess::bump_generation(lib);
   return !effects.empty();
+}
+
+void refresh_particle_library_world_from_vfs(ParticleLibrary& lib, const shift::vfs::VirtualFileSystem& vfs,
+                                             std::string_view world_name, std::string_view default_world) {
+  const std::string w_low = shift::core::lower_ascii(world_name);
+  const std::string fb_low =
+      shift::core::lower_ascii(default_world.empty() ? std::string_view("colorado") : default_world);
+  const bool is_rally =
+      (w_low.find("coloradodirt") != std::string::npos || w_low.find("1600_pri_65") != std::string::npos);
+  ParticleLibraryVfsAccess::set_rally_world(lib, is_rally);
+  auto& smash = ParticleLibraryVfsAccess::smashable_effects(lib);
+  auto& emitters = ParticleLibraryVfsAccess::world_emitters(lib);
+  smash.clear();
+  emitters.clear();
+  auto read_ribbon = [&](std::string_view fname) -> std::string {
+    for (const std::string& w : {w_low, fb_low}) {
+      if (w.empty()) continue;
+      std::string txt = read_vfs_text(vfs, "media/tracks/" + w + "/ribbon_00/" + std::string(fname));
+      if (!txt.empty()) return txt;
+    }
+    return {};
+  };
+  if (const std::string se = read_ribbon("smashableeffects.xml"); !se.empty()) {
+    parse_smashable_effects_xml(se, smash);
+  }
+  if (const std::string pe = read_ribbon("particleemitters.xml"); !pe.empty()) {
+    parse_particle_emitters_xml(pe, emitters);
+  }
+  ParticleLibraryVfsAccess::bump_generation(lib);
 }
 
 }  // namespace world

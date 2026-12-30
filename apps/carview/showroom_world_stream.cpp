@@ -134,11 +134,7 @@ bool Showroom::set_world(WorldGeometry geometry, std::string& error) {
     set_monolithic_world_stage_hint(true);
     const bool staged_ok = stage_world(std::move(geometry), st, error, origin_x, origin_z);
     set_monolithic_world_stage_hint(false);
-    if (!staged_ok) return false;
-    world_release_draws(world_draws_), world_draws_.clear();
-    const bool ok = begin_world(std::move(st), error) && poll_world(true, nullptr);
-    drop_fading_world(true);
-    return ok;
+    return staged_ok ? set_world(std::move(st), error) : false;
   }
   world_origin_[0] = origin_x;
   world_origin_[1] = origin_z;
@@ -896,7 +892,10 @@ bool Showroom::poll_world(bool wait, bool* swapped) {
 }
 
 bool Showroom::set_world(StagedWorld staged, std::string& error) {
-  return begin_world(std::move(staged), error) && poll_world(true, nullptr);
+  r_.wait_idle(), ++world_frame_, drop_pending_world(), drop_fading_world(true);
+  if (staged.arena && arena_on()) world_release_draws(world_draws_), world_draws_.clear();
+  const bool ok = begin_world(std::move(staged), error) && poll_world(true, nullptr);
+  return drop_fading_world(true), ok;
 }
 
 void Showroom::drop_fading_world(bool now) {
