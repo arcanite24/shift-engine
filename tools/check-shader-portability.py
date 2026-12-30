@@ -65,6 +65,8 @@ ALLOWED_SPEC_IDS = {
     10: "kCarPassMode",
     11: "kDriveMode",
     12: "kWorldDayOnly",
+    13: "kEnableFm3Fm4",
+    14: "kEnableNextGen",
 }
 
 # SPIR-V constants

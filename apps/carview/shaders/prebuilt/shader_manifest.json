@@ -16,7 +16,9 @@
       9,
       10,
       11,
-      12
+      12,
+      13,
+      14
     ],
     "point_list_allowed": false
   },
@@ -53,7 +55,7 @@
     {
       "name": "world_frag.glsl",
       "kind": "header",
-      "lines": 168,
+      "lines": 172,
       "uses_bda": false,
       "notes": []
     },
@@ -1136,7 +1138,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 108440,
+      "spirv_bytes": 109104,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -1158,6 +1160,11 @@
         {
           "id": 3,
           "name": "kEnablePcss",
+          "default": false
+        },
+        {
+          "id": 4,
+          "name": "kEnableHexTiling",
           "default": false
         }
       ],
@@ -2326,7 +2333,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 294892,
+      "spirv_bytes": 296680,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -2379,6 +2386,16 @@
           "id": 12,
           "name": "kWorldDayOnly",
           "default": false
+        },
+        {
+          "id": 13,
+          "name": "kEnableFm3Fm4",
+          "default": true
+        },
+        {
+          "id": 14,
+          "name": "kEnableNextGen",
+          "default": true
         }
       ],
       "bindings": [
@@ -2610,7 +2627,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 253884,
+      "spirv_bytes": 255672,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -2663,6 +2680,16 @@
           "id": 12,
           "name": "kWorldDayOnly",
           "default": false
+        },
+        {
+          "id": 13,
+          "name": "kEnableFm3Fm4",
+          "default": true
+        },
+        {
+          "id": 14,
+          "name": "kEnableNextGen",
+          "default": true
         }
       ],
       "bindings": [
@@ -3947,7 +3974,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 2264,
+      "spirv_bytes": 2592,
       "local_size": null,
       "push_constant_bytes": 80,
       "spec_constants": [],
@@ -4279,7 +4306,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 383128,
+      "spirv_bytes": 393584,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -4327,6 +4354,16 @@
           "id": 12,
           "name": "kWorldDayOnly",
           "default": false
+        },
+        {
+          "id": 13,
+          "name": "kEnableFm3Fm4",
+          "default": true
+        },
+        {
+          "id": 14,
+          "name": "kEnableNextGen",
+          "default": true
         }
       ],
       "bindings": [
@@ -4678,7 +4715,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 389172,
+      "spirv_bytes": 401108,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -4726,6 +4763,16 @@
           "id": 12,
           "name": "kWorldDayOnly",
           "default": false
+        },
+        {
+          "id": 13,
+          "name": "kEnableFm3Fm4",
+          "default": true
+        },
+        {
+          "id": 14,
+          "name": "kEnableNextGen",
+          "default": true
         }
       ],
       "bindings": [
@@ -4970,7 +5017,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 220528,
+      "spirv_bytes": 234256,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -5018,6 +5065,16 @@
           "id": 12,
           "name": "kWorldDayOnly",
           "default": false
+        },
+        {
+          "id": 13,
+          "name": "kEnableFm3Fm4",
+          "default": true
+        },
+        {
+          "id": 14,
+          "name": "kEnableNextGen",
+          "default": true
         }
       ],
       "bindings": [
@@ -5149,7 +5206,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 217140,
+      "spirv_bytes": 229388,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -5197,6 +5254,16 @@
           "id": 12,
           "name": "kWorldDayOnly",
           "default": false
+        },
+        {
+          "id": 13,
+          "name": "kEnableFm3Fm4",
+          "default": true
+        },
+        {
+          "id": 14,
+          "name": "kEnableNextGen",
+          "default": true
         }
       ],
       "bindings": [
