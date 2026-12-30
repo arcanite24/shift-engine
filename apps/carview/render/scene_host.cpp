@@ -153,6 +153,9 @@ void apply_player_car_frame(Showroom& sr, const GpuCarPose& p0, float real_time_
 
 }  // namespace
 
+void record_scene_weather_poses(Showroom* sr, const std::array<float, 3>& eye, std::span<const GpuCarPose> cars,
+                                float time_sec, bool indoor);
+
 SceneHost::SceneHost(Renderer& renderer) : r_(renderer), cockpit_gauge_(renderer) {}
 
 SceneHost::~SceneHost() {
@@ -411,16 +414,7 @@ void SceneHost::set_frame_state(const float view_proj[16], const std::array<floa
   else
     apply_material_lighting_to_tod(eff_tod, tod_state != nullptr);
   grading_.update(r_, dt, sky, showroom_interior_ ? nullptr : tod_state);
-  const bool has_c0 = !cars.empty();
-  const std::array<float, 3> c0_p =
-      has_c0 ? std::array<float, 3>{float(cars[0].position.x), float(cars[0].position.y), float(cars[0].position.z)}
-             : std::array<float, 3>{};
-  const std::array<float, 4> c0_q =
-      has_c0 ? std::array<float, 4>{float(cars[0].orientation.x), float(cars[0].orientation.y),
-                                    float(cars[0].orientation.z), float(cars[0].orientation.w)}
-             : std::array<float, 4>{0, 0, 0, 1};
-  modern::record_weather_vfx_pose(primary_.get(), eye, has_c0, c0_p, c0_q, has_c0 ? cars[0].speed_norm * 75.0f : 0.0f,
-                                  real_time_sec, showroom_interior_, primary_->tunnel_blend());
+  record_scene_weather_poses(primary_.get(), eye, cars, real_time_sec, showroom_interior_);
   double M_d[16]{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
   double M_inv_d[16]{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
   float M_inv[16];
@@ -562,10 +556,10 @@ void SceneHost::set_particles(std::span<const world::ParticleSprite> alpha_parti
                               std::span<const std::string> used_textures, float near_plane, bool cockpit_camera) {
   if (!primary_ || !vfx_initialized_) return;
   alpha_part_scratch_.assign(alpha_particles.begin(), alpha_particles.end());
-  modern::append_weather_vfx_for_owner(primary_.get(), r_.graphics_settings().nextgen, cockpit_camera,
-                                       alpha_part_scratch_);
-  add_part_scratch_.assign(add_particles.begin(), add_particles.end());
   part_tex_scratch_.assign(used_textures.begin(), used_textures.end());
+  modern::append_weather_vfx_for_owner(primary_.get(), r_.graphics_settings().nextgen, cockpit_camera,
+                                       alpha_part_scratch_, &part_tex_scratch_);
+  add_part_scratch_.assign(add_particles.begin(), add_particles.end());
   primary_->set_particles(alpha_part_scratch_, add_part_scratch_, part_tex_scratch_,
                           near_plane > 0.01f ? near_plane : 0.25f, cockpit_camera);
 }

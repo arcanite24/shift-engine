@@ -1,5 +1,5 @@
 #include "render/tonemap_msaa_pass.h"
-#include "render/xb1_sky_pass.h"
+#include "render/xb1_rain_vfx_pass.h"
 #include "renderer_internal.h"
 
 #include <algorithm>
@@ -201,7 +201,8 @@ void Renderer::record_scene(VkCommandBuffer cmd, VkImage final_image, VkImageVie
        graphics_.contact_shadows != modern::ContactShadows::kOff || graphics_.ssr != modern::SsrQuality::kOff ||
        graphics_.volumetric_fog != modern::VolumetricFog::kOff ||
        graphics_.velocity_blur != modern::VelocityBlur::kOff ||
-       graphics_.nextgen.atmosphere >= modern::AtmosphereQuality::kFull || active_upscaler().temporal ||
+       graphics_.nextgen.atmosphere >= modern::AtmosphereQuality::kFull ||
+       graphics_.nextgen.weather >= modern::WeatherQuality::kDynamicPuddles || active_upscaler().temporal ||
        active_frame_gen() == modern::FrameGen::kMetalFx || inspector_active_ || options_.post.backdrop_blur ||
        mb_needs_depth || (options_.post.dof && options_.post.dof_max_blur > 0.005f) ||
        (options_.post.god_rays && options_.post.sun_visibility > 0.01f && options_.post.god_ray_strength > 0.005f) ||
@@ -411,12 +412,9 @@ void Renderer::record_scene(VkCommandBuffer cmd, VkImage final_image, VkImageVie
   }
   const bool rt_active = post && (active_rt_mode() != rt::RtMode::kOff) && bool(scene_.record_rt);
   if (post && !rt_active) {
-    if (need_depth_resolve)
-      detail::record_xb1_rainbow(this, cmd, device_, pipeline_cache_, post_depth_sampler_, scene_format(), hdr_.image,
-                                 hdr_.view, depth_res_view, aw, ah, slot_, options_.reverse_z, cam_near_);
-    image_barrier(cmd, hdr_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, color_stage, color_write, hdr_rd,
-                  VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+    detail::finish_xb1_hdr_scene(this, cmd, device_, allocator_, pipeline_cache_, post_sampler_, post_depth_sampler_,
+                                 scene_format(), hdr_.image, hdr_.view, depth_res_view, aw, ah, slot_,
+                                 options_.reverse_z, cam_near_, need_depth_resolve);
     record_ssao(cmd);
     record_sscs(cmd);
     record_ssr(cmd);
@@ -922,11 +920,9 @@ void Renderer::record_scene_pre_metalfx(VkCommandBuffer cmd, const FrameConstant
   }
   const bool rt_active = (active_rt_mode() != rt::RtMode::kOff) && bool(scene_.record_rt);
   if (!rt_active) {
-    detail::record_xb1_rainbow(this, cmd, device_, pipeline_cache_, post_depth_sampler_, scene_format(), hdr_.image,
-                               hdr_.view, depth_res_view, aw, ah, slot_, options_.reverse_z, cam_near_);
-    image_barrier(cmd, hdr_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, color_stage, color_write, hdr_rd,
-                  VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+    detail::finish_xb1_hdr_scene(this, cmd, device_, allocator_, pipeline_cache_, post_sampler_, post_depth_sampler_,
+                                 scene_format(), hdr_.image, hdr_.view, depth_res_view, aw, ah, slot_,
+                                 options_.reverse_z, cam_near_, true);
     record_ssao(cmd);
     record_sscs(cmd);
     record_ssr(cmd);

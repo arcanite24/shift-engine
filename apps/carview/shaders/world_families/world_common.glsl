@@ -108,6 +108,7 @@ struct WorldMaterialGpu {
 layout(std430, set = 0, binding = 12) readonly buffer WorldMaterials { WorldMaterialGpu world_materials[]; };
 layout(set = 0, binding = 13) uniform samplerCube world_cubemaps[4];
 layout(set = 0, binding = 14) uniform sampler2DShadow headlight_shadow_atlas;
+layout(set = 0, binding = 15) uniform sampler2D xb1_ssr_prefiltered;
 
 const uint kWmfSpecIsNormB = 1u << 0u, kWmfSplatGreen = 1u << 1u, kWmfFoliage = 1u << 2u,
            kWmfNm1Only = 1u << 3u, kWmfWaterCube = 1u << 4u, kWmfRoadModulate = 1u << 9u,

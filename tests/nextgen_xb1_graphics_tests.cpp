@@ -187,21 +187,31 @@ void test_phase2_weather_wetness_puddles_and_beading() {
   CHECK(eval_xb1_wiper_clear_mask(0.5f, 0.5f, 0.30f, 0.8f) > 0.5f);
   CHECK(eval_xb1_wiper_clear_mask(0.5f, 0.5f, 1.50f, 0.8f) == 0.0f);  // in SweepDelay window
 
-  // 6. GPU rain streaks & wet wheel spray emitter + dry negative control.
+  // 6. Multi-car wet wheel spray emitter (player + AI) with valid mist texture handle + dry negative control.
+  //    (Falling rain streaks migrated to GPU compute/render in xb1_rain_vfx_pass & verified in xb1_shader_probe_tests.)
   std::vector<world::ParticleSprite> parts;
+  std::vector<std::string> tex_names = {"spark_additive.xds", "water_spray_mist.xds"};
   WeatherVfxContext vctx{};
   vctx.has_car = true;
   vctx.car_speed_mps = 35.0f;
   vctx.time_sec = 4.2f;
+  vctx.car_count = 2u;
+  vctx.cars[0] = {{0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 1.0f}, {1.0f, 0.0f, 0.0f}, 35.0f, true};
+  vctx.cars[1] = {{4.0f, 0.0f, 15.0f}, {0.0f, 0.0f, 1.0f}, {1.0f, 0.0f, 0.0f}, 30.0f, false};
   carview::NextGenWeatherRuntime wet_rt{};
   wet_rt.wetness = 0.85f;
+  wet_rt.wet_kickup_intensity = 0.90f;
+  wet_rt.mist_opacity = 0.85f;
   wet_rt.rain_intensity = 0.90f;
   wet_rt.wind_intensity = 0.85f;
-  append_nextgen_weather_particles(ng, wet_rt, vctx, parts);
-  CHECK(parts.size() > 100u);
+  append_nextgen_weather_particles(ng, wet_rt, vctx, parts, &tex_names);
+  CHECK(parts.size() >= 16u);  // player + AI car rear-wheel spray puffs
+  for (const auto& sp : parts) {
+    CHECK(!sp.ext.untextured && sp.texture_slot == 1u);  // resolved water_spray_mist.xds, never uninitialized slot 0
+  }
   parts.clear();
   carview::NextGenWeatherRuntime dry_rt{};
-  append_nextgen_weather_particles(ng, dry_rt, vctx, parts);
+  append_nextgen_weather_particles(ng, dry_rt, vctx, parts, &tex_names);
   CHECK(parts.empty());
 }
 
@@ -269,14 +279,14 @@ void test_phase2_indoor_showroom_and_tunnel_shelter() {
   storm_rt.dry_wet_blend = 1.0f;
   storm_rt.rainbow_intensity = 0.70f;
 
-  // 1. Negative control: outdoor storm produces > 100 rain + spray particles.
+  // 1. Negative control: outdoor storm produces rear-tyre spray particles (falling rain runs on GPU).
   WeatherVfxContext ctx{};
   ctx.has_car = true;
   ctx.car_speed_mps = 35.0f;
   ctx.time_sec = 5.0f;
   std::vector<world::ParticleSprite> outdoor_parts;
   append_nextgen_weather_particles(storm_ng, storm_rt, ctx, outdoor_parts);
-  CHECK(outdoor_parts.size() > 100u);
+  CHECK(outdoor_parts.size() >= 10u);
 
   // 2. Indoor Showroom / Dak's Garage shelter: 100% dry, zero puddles, zero rain streaks, zero spray.
   NextGenWeatherRuntime showroom_rt = storm_rt;

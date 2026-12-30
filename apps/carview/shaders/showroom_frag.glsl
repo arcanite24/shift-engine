@@ -334,7 +334,8 @@ void main() {
 #ifndef SHOWROOM_OPAQUE_NO_DISCARD
   } else if (kIsGlassAdd || ((kIsGlassBlend || kCarPassMode == 0) && klass == kGlass)) {
     colour = eval_car_glass_shading(s, flags, submat, draw_tint, t1, has_voxel_dmg_frag, kIsGlassAdd, geom_spec_var,
-                                    occlusion, lit, sun_hemi, diffuse_light, dyn_spec_coat, key, direct_col);
+                                    occlusion, lit, sun_hemi, diffuse_light, dyn_spec_coat, key, direct_col, T_frame,
+                                    B_frame);
 #endif
   } else if (kAllowOpaqueMats && s.is_clearcoat) {
     colour = eval_car_clearcoat_shading(s, klass, flags, submat, n_smooth, view, key, h, up, T_frame, B_frame,

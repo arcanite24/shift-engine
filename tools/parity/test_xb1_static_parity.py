@@ -408,19 +408,221 @@ class StaticParityNegativeControlsTests(unittest.TestCase):
         self.assertIn("Atmosphere.MieScatter", drifted_keys)
         self.assertIn("Misc.VegetationTranslucency", drifted_keys)
 
+    def test_st3_xb1_sky_pass_curve_extractor_and_drift_detection(self):
+        """ST-3 Slice 2: Validate xb1_sky_pass.cpp PresetCurves extractor + knot & 48h coarse-knot negative controls."""
+        # Build synthetic TimeOfDay.fxb with a sharp dawn ramp between 4h (0.0) -> 5h (1.0) -> 12h (1.0)
+        raw_tod = fxb_parser.build_synthetic_fxb(
+            "TimeOfDay",
+            float_params={
+                "Atmosphere.SunIntensity": [(0.0, 0.0), (0.5, 30.0), (1.0, 0.0)],
+                "Atmosphere.RayleighScatter": [(0.0, 0.1), (0.5, 0.2), (1.0, 0.1)],
+                "Atmosphere.MieScatter": [(0.0, 0.05), (0.5, 0.02), (1.0, 0.05)],
+            },
+            presets={
+                "Clear": {
+                    "Atmosphere.SunIntensity": [(0.0, 0.0), (0.5, 30.0), (1.0, 0.0)],
+                    "Atmosphere.RayleighScatter": [(0.0, 0.1), (0.5, 0.2), (1.0, 0.1)],
+                    "Atmosphere.MieScatter": [(0.0, 0.05), (0.5, 0.02), (1.0, 0.05)],
+                },
+                "Threatening": {
+                    "Atmosphere.SunIntensity": [(0.0, 0.0), (0.5, 20.0), (1.0, 0.0)],
+                    "Atmosphere.RayleighScatter": [(0.0, 0.1), (0.5, 0.25), (1.0, 0.1)],
+                    "Atmosphere.MieScatter": [(0.0, 0.08), (0.5, 0.04), (1.0, 0.08)],
+                },
+                "Storm1": {
+                    "Atmosphere.SunIntensity": [(0.0, 1.0), (0.5, 11.0), (1.0, 1.0)],
+                    "Atmosphere.RayleighScatter": [(0.0, 0.5), (0.5, 0.8), (1.0, 0.5)],
+                    "Atmosphere.MieScatter": [(0.0, 0.2), (0.5, 0.5), (1.0, 0.2)],
+                },
+                "Storm3": {
+                    "Atmosphere.SunIntensity": [(0.0, 1.0), (0.5, 2.5), (1.0, 1.0)],
+                    "Atmosphere.RayleighScatter": [(0.0, 0.15), (0.5, 0.15), (1.0, 0.15)],
+                    "Atmosphere.MieScatter": [(0.0, 0.2), (0.5, 0.5), (1.0, 0.2)],
+                },
+            },
+        )
+        bank = fxb_parser.parse_fxb_bytes(raw_tod)
+
+        with tempfile.TemporaryDirectory(prefix="xb1_st3_sky_") as tmp:
+            root = Path(tmp)
+            rdir = root / "apps" / "carview" / "render"
+            rdir.mkdir(parents=True)
+            sky_cpp = rdir / "xb1_sky_pass.cpp"
+            sky_cpp.write_text(
+                "constexpr int kKnots = 3;\n"
+                "constexpr float kHours[kKnots] = {0.0f, 12.0f, 24.0f};\n"
+                "struct PresetCurves {\n"
+                "  float sun_int[kKnots];\n"
+                "  float r_scat[kKnots];\n"
+                "  float m_scat[kKnots];\n"
+                "  float cloud_darken;\n"
+                "};\n"
+                "constexpr PresetCurves kClearCurves = {\n"
+                "  {0.0f, 30.0f, 0.0f},\n"
+                "  {0.1f, 0.2f, 0.1f},\n"
+                "  {0.05f, 0.02f, 0.05f},\n"
+                "  1.0f,\n"
+                "};\n"
+                "constexpr PresetCurves kThreatCurves = {\n"
+                "  {0.0f, 20.0f, 0.0f},\n"
+                "  {0.1f, 0.25f, 0.1f},\n"
+                "  {0.08f, 0.04f, 0.08f},\n"
+                "  0.72f,\n"
+                "};\n"
+                "constexpr PresetCurves kStorm1Curves = {\n"
+                "  {1.0f, 11.0f, 1.0f},\n"
+                "  {0.5f, 0.8f, 0.5f},\n"
+                "  {0.2f, 0.5f, 0.2f},\n"
+                "  0.58f,\n"
+                "};\n"
+                "constexpr PresetCurves kStorm3Curves = {\n"
+                "  {1.0f, 2.5f, 1.0f},\n"
+                "  {0.15f, 0.15f, 0.15f},\n"
+                "  {0.2f, 0.5f, 0.2f},\n"
+                "  0.38f,\n"
+                "};\n",
+                encoding="utf-8",
+            )
+            extracted = xb1_static_parity.extract_xb1_sky_pass_curves(root)
+            self.assertIsNotNone(extracted)
+            keys = ("Atmosphere.SunIntensity", "Atmosphere.RayleighScatter", "Atmosphere.MieScatter")
+            ok_rep = xb1_static_parity.compare_curve_values(
+                bank, extracted["eval_fn"], keys=keys, require_all_keys=True
+            )
+            self.assertTrue(ok_rep["passed"], ok_rep)
+
+            # Negative control: perturb kClearCurves Atmosphere.MieScatter noon knot (+0.02)
+            sky_cpp.write_text(
+                sky_cpp.read_text(encoding="utf-8").replace("{0.05f, 0.02f, 0.05f}", "{0.05f, 0.04f, 0.05f}"),
+                encoding="utf-8",
+            )
+            bad_ext = xb1_static_parity.extract_xb1_sky_pass_curves(root)
+            bad_rep = xb1_static_parity.compare_curve_values(
+                bank, bad_ext["eval_fn"], keys=keys, require_all_keys=True
+            )
+            self.assertFalse(bad_rep["passed"])
+            self.assertEqual([d["key"] for d in bad_rep["worst_drifts_by_key"]], ["Atmosphere.MieScatter"])
+
+    def test_st3_weather_state_curve_extractor_and_negative_controls(self):
+        """ST-3 Slice 3: Validate weather_state.cpp WeatherManager.fxb curves, cubic splines, drift & missing-key NCs."""
+        raw_w = fxb_parser.build_synthetic_fxb(
+            "WeatherManager",
+            float_params={
+                "RoadWetten.Wetness": [(0.0, 0.0), (0.5, 1.0), (1.0, 5.0)],
+                "Road.Raindrops": [(0.0, 1.0), (0.5, 0.261), (1.0, 0.25)],
+                "Windscreen.SweepDuration": [(0.0, 1.2), (1.0, 1.2)],
+                "Windscreen.SweepDelay": [(0.0, 0.5), (1.0, 0.5)],
+                "PostProcess.DryWetBlend": [(0.0, 0.0), (0.75, 0.0), (1.0, 1.0)],
+                "Rain.ParticleWidth": [(0.0, 0.88), (1.0, 0.88)],
+                "Wind.Intensity": [(0.0, 0.4), (1.0, 1.0)],
+            },
+        )
+        w_bank = fxb_parser.parse_fxb_bytes(raw_w)
+        keys = (
+            "RoadWetten.Wetness",
+            "Road.Raindrops",
+            "Windscreen.SweepDuration",
+            "Windscreen.SweepDelay",
+            "PostProcess.DryWetBlend",
+            "Rain.ParticleWidth",
+            "Wind.Intensity",
+        )
+        u_grid = [i / 20.0 for i in range(21)]
+
+        with tempfile.TemporaryDirectory(prefix="xb1_st3_weather_") as tmp:
+            root = Path(tmp)
+            rdir = root / "apps" / "carview" / "render"
+            rdir.mkdir(parents=True)
+            w_cpp = rdir / "weather_state.cpp"
+            w_cpp.write_text(
+                "struct Knot { float t; float v; };\n"
+                "constexpr Knot kRoadWettenWetness[] = {{0.0f, 0.0f}, {0.5f, 1.0f}, {1.0f, 5.0f}};\n"
+                "constexpr Knot kRoadRaindrops[] = {{0.0f, 1.0f}, {0.5f, 0.261f}, {1.0f, 0.25f}};\n"
+                "constexpr float kWindscreenSweepDuration = 1.2f;\n"
+                "constexpr float kWindscreenSweepDelay = 0.5f;\n"
+                "// FXB: PostProcess.DryWetBlend\n"
+                "constexpr Knot kCustomBlendCurve[] = {{0.0f, 0.0f}, {0.75f, 0.0f}, {1.0f, 1.0f}};\n"
+                "constexpr float kRainParticleWidth = 0.88f;\n"
+                "constexpr Knot kWindIntensity[] = {{0.0f, 0.4f}, {1.0f, 1.0f}};\n"
+                "// Also verify 5-tuple cubic spline parsing:\n"
+                "constexpr float kRoadDryingPuddles[1][5] = {{1.0f, 0.0f, 0.0f, 9.0f, 0.0f}};\n",
+                encoding="utf-8",
+            )
+            ext = xb1_static_parity.extract_weather_state_curves(root)
+            self.assertIn("RoadDrying.Puddles", ext["curves"])
+            self.assertEqual(ext["curves"]["RoadDrying.Puddles"].interp_mode, 1)
+            self.assertAlmostEqual(ext["curves"]["RoadDrying.Puddles"].evaluate(0.5), 4.5, places=5)
+
+            ok_rep = xb1_static_parity.compare_curve_values(
+                w_bank,
+                ext["eval_fn"],
+                keys=keys,
+                presets=(w_bank.primary_schema_name,),
+                t_norm_samples=u_grid,
+                require_all_keys=True,
+            )
+            self.assertTrue(ok_rep["passed"], ok_rep)
+
+            # Negative control 1: drift Road.Raindrops tail + Windscreen.SweepDuration
+            w_cpp.write_text(
+                w_cpp.read_text(encoding="utf-8")
+                .replace("{1.0f, 0.25f}", "{1.0f, 0.0f}")
+                .replace("kWindscreenSweepDuration = 1.2f", "kWindscreenSweepDuration = 1.5f"),
+                encoding="utf-8",
+            )
+            bad_ext = xb1_static_parity.extract_weather_state_curves(root)
+            bad_rep = xb1_static_parity.compare_curve_values(
+                w_bank,
+                bad_ext["eval_fn"],
+                keys=keys,
+                presets=(w_bank.primary_schema_name,),
+                t_norm_samples=u_grid,
+                require_all_keys=True,
+            )
+            self.assertFalse(bad_rep["passed"])
+            drifted = {d["key"] for d in bad_rep["worst_drifts_by_key"]}
+            self.assertIn("Road.Raindrops", drifted)
+            self.assertIn("Windscreen.SweepDuration", drifted)
+
+            # Negative control 2: missing key MUST NOT be silently skipped
+            w_cpp.write_text(
+                w_cpp.read_text(encoding="utf-8").replace(
+                    "// FXB: PostProcess.DryWetBlend\nconstexpr Knot kCustomBlendCurve[] = {{0.0f, 0.0f}, {0.75f, 0.0f}, {1.0f, 1.0f}};\n",
+                    "",
+                ),
+                encoding="utf-8",
+            )
+            miss_ext = xb1_static_parity.extract_weather_state_curves(root)
+            miss_rep = xb1_static_parity.compare_curve_values(
+                w_bank,
+                miss_ext["eval_fn"],
+                keys=keys,
+                presets=(w_bank.primary_schema_name,),
+                t_norm_samples=u_grid,
+                require_all_keys=True,
+            )
+            self.assertFalse(miss_rep["passed"])
+            self.assertIn("PostProcess.DryWetBlend", miss_rep["missing_keys"])
+
     def test_live_shift_engine_slice0_baseline_detects_known_bugs(self):
-        """Honest Slice 0 baseline verification: ST-1 & ST-2 catch real current bugs in shift-engine."""
+        """Honest baseline verification: ST-1 & ST-2 catch real remaining bugs in shift-engine."""
         st1 = xb1_static_parity.audit_st1_reachability_and_ubo(REPO_ROOT)
         dead_files = {d["file"] for d in st1["dead_functions"]}
         unread_slots = {u["slot"] for u in st1["unread_ubo_slots"]}
-        # Current Slice 0 repo still has dead mirrors & unread nextgen_ibl_params.z until Slices 2-5 retire them.
+        # Guard on remaining pre-retirement files/slots so Slice 2-5 retirements pass cleanly.
         if (REPO_ROOT / "apps/carview/render/nextgen_atmo_math.cpp").is_file():
             self.assertIn("apps/carview/render/nextgen_atmo_math.cpp", dead_files)
         if (REPO_ROOT / "apps/carview/render/nextgen_pbr_math.cpp").is_file():
             self.assertIn("apps/carview/render/nextgen_pbr_math.cpp", dead_files)
         if (REPO_ROOT / "apps/carview/render/headlight_shadow_pass.cpp").is_file():
             self.assertIn("apps/carview/render/headlight_shadow_pass.cpp", dead_files)
-        self.assertIn("nextgen_ibl_params.z", unread_slots)
+        shader_texts = "\n".join(
+            p.read_text(encoding="utf-8", errors="replace")
+            for p in (REPO_ROOT / "apps/carview/shaders").rglob("*")
+            if p.is_file() and p.suffix in {".glsl", ".frag", ".vert", ".comp"}
+        )
+        if "nextgen_ibl_params.z" not in shader_texts:
+            self.assertIn("nextgen_ibl_params.z", unread_slots)
 
         st2 = xb1_static_parity.audit_st2_ubo_semantic_bindings(REPO_ROOT)
         self.assertGreater(st2["checked_bindings"], 0)

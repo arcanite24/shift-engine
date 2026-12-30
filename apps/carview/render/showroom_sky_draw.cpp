@@ -1,6 +1,8 @@
 #include "render/weather_state.h"
 #include "render/world_lights.h"
+#include "render/xb1_rain_vfx_pass.h"
 #include "render/xb1_sky_pass.h"
+#include "render/xb1_ssr_pass.h"
 #include "showroom_internal.h"
 #include "world/open_world_async_streamer.h"
 
@@ -417,6 +419,64 @@ void Showroom::record_sky_before(VkCommandBuffer cmd) {
     rbs.sun_dir[i] = u.sun_dir[i];
   }
   detail::set_xb1_rainbow_state(&r_, rbs);
+
+  // Slice 3: Pre-Forward 3-Stage SSR (blob_205) + GPU Rain state handoff.
+  const float rx_l =
+      std::sqrt(u.cam_right[0] * u.cam_right[0] + u.cam_right[1] * u.cam_right[1] + u.cam_right[2] * u.cam_right[2]);
+  const float ry_l = std::sqrt(u.cam_up[0] * u.cam_up[0] + u.cam_up[1] * u.cam_up[1] + u.cam_up[2] * u.cam_up[2]);
+  detail::Xb1SsrFrameConfig scfg{};
+  scfg.active = (ng.weather >= modern::WeatherQuality::kDynamicPuddles) && !hub_room_active_ &&
+                (wrt.rt_reflection > 0.005f) && r_.post();
+  scfg.proj_inv_x = (rx_l > 0.05f) ? rx_l : 1.0f;
+  scfg.proj_inv_y = (ry_l > 0.05f) ? ry_l : 0.5625f;
+  scfg.near_plane = 0.25f;
+  scfg.reverse_z = r_.reverse_z();
+  scfg.rt_refl_mag = scfg.active ? wrt.rt_reflection : 0.0f;
+  detail::set_xb1_ssr_config(&r_, scfg);
+  const VkSampler lin_smp = r_.post_sampler_ ? r_.post_sampler_ : sky_samp;
+  const VkSampler dep_smp = r_.post_depth_sampler_ ? r_.post_depth_sampler_ : sky_samp;
+  const uint32_t slot = r_.frame_slot();
+  const detail::Xb1SsrPrepassParams ssrp{r_.device_,
+                                         r_.allocator_,
+                                         r_.pipeline_cache(),
+                                         lin_smp,
+                                         dep_smp,
+                                         r_.active_render_width(),
+                                         r_.active_render_height(),
+                                         slot,
+                                         scfg};
+  if (detail::record_xb1_ssr_prepass(&r_, cmd, ssrp)) {
+    const VkImageView live_ssr = detail::query_xb1_ssr_view(&r_);
+    if (live_ssr && slot < Renderer::kFramesInFlight) {
+      VkDescriptorImageInfo si{sampler_, live_ssr, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+      VkWriteDescriptorSet sw[2]{};
+      uint32_t swn = 0u;
+      for (VkDescriptorSet ds : {frame_sets_dip_[slot], frame_sets_fullbeam_[slot]}) {
+        if (!ds) continue;
+        sw[swn++] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,    nullptr, ds,      15u,    0u, 1u,
+                     VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &si,     nullptr, nullptr};
+      }
+      if (swn > 0u) vkUpdateDescriptorSets(r_.device_, swn, sw, 0u, nullptr);
+    }
+  }
+
+  detail::Xb1RainFrameState rain_st{};
+  const float eff_rain = wrt.rain_intensity * std::clamp(1.0f - tunnel_blend_ * 1.4f, 0.0f, 1.0f);
+  rain_st.active = (ng.weather >= modern::WeatherQuality::kFull) && !hub_room_active_ && (eff_rain > 0.01f);
+  rain_st.cockpit_camera = cockpit_camera_active_;
+  std::memcpy(rain_st.view_proj, frame_.view_projection, sizeof(rain_st.view_proj));
+  for (int i = 0; i < 3; ++i) {
+    rain_st.eye_pos[i] = frame_.eye[i];
+    rain_st.sun_dir[i] = u.sun_dir[i];
+    rain_st.light_rgb[i] =
+        tod_state_.sun_color[size_t(i)] * 0.45f + tod_state_.ambient_color[size_t(i)] * 0.75f + 0.12f;
+  }
+  rain_st.wind_xz[0] = 1.6f * wrt.wind_intensity;
+  rain_st.wind_xz[1] = 0.9f * wrt.wind_intensity;
+  rain_st.eff_rain = eff_rain;
+  rain_st.emission_rate = wrt.rain_emission_rate;
+  rain_st.time_sec = tod_real_time_;
+  detail::set_xb1_rain_state(&r_, rain_st);
 }
 
 void Showroom::record_sky_draw(VkCommandBuffer cmd) {

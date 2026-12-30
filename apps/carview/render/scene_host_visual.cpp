@@ -8,6 +8,7 @@
 
 #include "render/material_lighting_ubo.h"
 #include "render/scene_host.h"
+#include "render/weather_vfx.h"
 #include "showroom.h"
 #include "titles/shared/vfs_carbin_bake.h"
 
@@ -291,6 +292,29 @@ bool apply_scene_visual_overrides(SceneHost& host, const cars::VisualSetup& vis,
     sr->set_paint_spec(effective);
   }
   return true;
+}
+
+void record_scene_weather_poses(Showroom* sr, const std::array<float, 3>& eye, std::span<const GpuCarPose> cars,
+                                float time_sec, bool indoor) {
+  if (!sr) return;
+  const bool has_c0 = !cars.empty();
+  const auto c0_p =
+      has_c0 ? std::array<float, 3>{float(cars[0].position.x), float(cars[0].position.y), float(cars[0].position.z)}
+             : std::array<float, 3>{};
+  const auto c0_q = has_c0 ? std::array<float, 4>{float(cars[0].orientation.x), float(cars[0].orientation.y),
+                                                  float(cars[0].orientation.z), float(cars[0].orientation.w)}
+                           : std::array<float, 4>{0, 0, 0, 1};
+  std::vector<modern::WeatherSprayCarPose> ai;
+  for (size_t i = 1; i < cars.size() && ai.size() + 1 < modern::WeatherVfxContext::kMaxSprayCars; ++i) {
+    if (cars[i].fade_alpha <= 0.05f || cars[i].speed_norm <= 0.08f) continue;
+    ai.push_back(
+        modern::make_spray_car_pose({float(cars[i].position.x), float(cars[i].position.y), float(cars[i].position.z)},
+                                    {float(cars[i].orientation.x), float(cars[i].orientation.y),
+                                     float(cars[i].orientation.z), float(cars[i].orientation.w)},
+                                    cars[i].speed_norm * 75.0f, false));
+  }
+  modern::record_weather_vfx_pose(sr, eye, has_c0, c0_p, c0_q, has_c0 ? cars[0].speed_norm * 75.0f : 0.0f, time_sec,
+                                  indoor, sr->tunnel_blend(), ai);
 }
 
 }  // namespace carview

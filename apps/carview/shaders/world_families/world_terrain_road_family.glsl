@@ -843,10 +843,13 @@ vec4 eval_world_terrain_road_family(uint blend, uint flags, uint mat_idx, uvec4 
     }
   }
   mediump vec3 light;
+  highp vec2 world_xz = vec2(0.0);
+  if (kWorldNextGen) {
+    world_xz = xb1_world_xz(v_position, frame.env_basis_x.xyz, frame.env_basis_z.xyz, frame.nextgen_world_xz.xy);
+  }
   if (kWorldNextGen && (uint(frame.nextgen_flags.x + 0.5) & 32u) != 0u && frame.nextgen_weather2.z > 0.001 && !is_driver_pix) {
     bool dual_cs = (uint(frame.nextgen_flags.x + 0.5) & 64u) != 0u;
-    highp vec2 wxz = xb1_world_xz(v_position, frame.env_basis_x.xyz, frame.env_basis_z.xyz, frame.nextgen_world_xz.xy);
-    shade *= xb1_eval_cloud_shadow(wxz, eye_dist, frame.env_basis_x.w, vec2(frame.env_basis_y.w, frame.env_basis_z.w),
+    shade *= xb1_eval_cloud_shadow(world_xz, eye_dist, frame.env_basis_x.w, vec2(frame.env_basis_y.w, frame.env_basis_z.w),
                                    frame.nextgen_weather2.z, frame.nextgen_world_xz.z, frame.nextgen_world_xz.w, dual_cs);
   }
   if (is_fm3 && !is_driver_pix) {
@@ -951,16 +954,20 @@ vec4 eval_world_terrain_road_family(uint blend, uint flags, uint mat_idx, uvec4 
   wet_res.m_damp = 0.0;
   wet_res.m_wet = 0.0;
   wet_res.m_puddle = 0.0;
-  wet_res.f0 = 0.04;
+  wet_res.f0 = 0.045594;
   wet_res.gloss = 0.0;
   wet_res.wet_normal = n;
+  wet_res.ripple_xy = vec2(0.0);
   if (kWorldNextGen) {
-    wet_res = xb1_eval_world_wetness(v_position, n, n_geom, up, is_road_pix, spec_mask);
+    wet_res = xb1_eval_world_wetness(world_xz, n, n_geom, up, is_road_pix, spec_mask);
     if (wet_res.m_damp > 0.001 && !is_driver_pix && (flags & kFlagBillboard) == 0u) {
       albedo_shaded *= (1.0 - 0.80 * wet_res.m_damp);
       n = wet_res.wet_normal;
     }
   }
+  bool xb1_wet_road_unified =
+      kWorldNextGen && is_road_pix && (wet_res.m_wet > 0.001 || wet_res.m_puddle > 0.001) && !is_driver_pix &&
+      (flags & kFlagBillboard) == 0u;
   mediump vec3 colour = albedo_shaded * light * draw.up.w;
   if (kWorldNextGen && is_3d_tree && frame.nextgen_flags.z >= 0.5) {
     colour += xb1_foliage_backlit_sss(albedo_shaded, n, sun, sun_col, shade, frame.nextgen_ibl_params.y) *
@@ -1021,7 +1028,7 @@ vec4 eval_world_terrain_road_family(uint blend, uint flags, uint mat_idx, uvec4 
     }
   }
   if (ndl > 0.0 && (!kMobileFast || shade > 0.001) && (flags & kFlagBillboard) == 0u) {
-    if (is_road_pix) {
+    if (is_road_pix && !xb1_wet_road_unified) {
       if (is_fm3) {
         // Retail FM3 road_blnd_2 / road_blnd_diff_spec_3 specular (PS c223/c224 + TimeGain.w).
         highp vec3 n_hp = n;
@@ -1169,30 +1176,48 @@ vec4 eval_world_terrain_road_family(uint blend, uint flags, uint mat_idx, uvec4 
       }
     }
   }
-  if (kWorldNextGen && (wet_res.m_wet > 0.001 || wet_res.m_puddle > 0.001) && !is_driver_pix && (flags & kFlagBillboard) == 0u) {
+  if (xb1_wet_road_unified) {
+    // Verified FH2 XB1 diff1norm1_road single unified PBR specular + Pre-Forward SSR (t60) evaluation:
+    // zero double-counted dry+wet specular; exact XB1 log2 cubemap mip curve & RealTimeReflection blend.
     float nv_w = clamp(dot(n, view), 0.0, 1.0);
     vec3 r_w = reflect(-view, n);
     float r_w_up = dot(r_w, up);
     if (r_w_up < 0.03) r_w = normalize(r_w + up * (0.03 - r_w_up));
-    float wet_mip = clamp((1.0 - wet_res.gloss) * 4.5, 0.15, 4.5);
+    float wet_mip = xb1_gloss_to_cube_mip(wet_res.gloss);
     vec3 wet_env = (frame.shadow_far_bias.z > 0.5 && (!kMobileFast || eye_dist < 65.0))
                        ? sanitize_hdr(textureLod(environment, render_to_game_dir(r_w), wet_mip).rgb, 32.0)
                        : mix(gnd_col, sky_col, smoothstep(-0.08, 0.45, dot(r_w, up))) * ibl_amb;
     if (frame.nextgen_flags.y >= 0.5) {
       wet_env = xb1_clamp_shadowed_ibl(wet_env, shade, max(frame.nextgen_ibl_params.x, 0.05));
     }
+    float rt_refl_mag = clamp(frame.nextgen_ibl_params.z, 0.0, 1.0);
+    if (!kEnvProbe && rt_refl_mag > 0.005) {
+      highp vec4 ssr_clip = frame.view_projection * vec4(v_position, 1.0);
+      if (ssr_clip.w > 0.05) {
+        vec2 ssr_uv = vec2(ssr_clip.xy / ssr_clip.w) * 0.5 + 0.5 + wet_res.ripple_xy * 0.018;
+        if (ssr_uv.x > 0.001 && ssr_uv.x < 0.999 && ssr_uv.y > 0.001 && ssr_uv.y < 0.999) {
+          vec4 ssr_tap = textureLod(xb1_ssr_prefiltered, ssr_uv, clamp(wet_mip * 0.75, 0.0, 4.0));
+          float ssr_w = clamp(ssr_tap.a * rt_refl_mag * max(wet_res.m_wet, wet_res.m_puddle), 0.0, 1.0);
+          wet_env = wet_env * (1.0 - ssr_w) + max(ssr_tap.rgb, vec3(0.0)) * (rt_refl_mag * max(wet_res.m_wet, wet_res.m_puddle));
+        }
+      }
+    }
     float wet_fres = xb1_lagarde_fresnel(wet_res.f0, wet_res.gloss, nv_w);
-    float wet_blend = clamp(max(wet_res.m_wet * 0.55, wet_res.m_puddle), 0.0, 1.0);
-    colour += wet_env * (wet_fres * wet_blend) * draw.up.w;
+    colour += wet_env * wet_fres * draw.up.w;
     if (ndl > 0.0) {
-      vec3 h_wet = safe_half_vec(view, sun);
-      highp float nh_w = clamp(dot(n, h_wet), 0.0, 1.0);
-      highp float w_pow = mix(36.0, 220.0, wet_res.m_puddle);
-      colour += sun_col * float(safe_spec_pow(nh_w, w_pow)) * (wet_fres * wet_blend * 1.4) * ndl * shade * draw.up.w;
+      highp vec3 h_wet = safe_half_vec(vec3(view), vec3(sun));
+      highp float nh_w = clamp(dot(vec3(n), h_wet), 0.0, 1.0);
+      highp float w_pow = min(xb1_gloss_to_spec_power(wet_res.gloss), 4096.0);
+      highp float w_norm = clamp((w_pow + 2.0) * 0.0397887, 0.1, 48.0);
+      highp float spec_w = min(safe_spec_pow(nh_w, w_pow) * w_norm * float(wet_fres), 16.0);
+      colour += sun_col * float(spec_w) * ndl * shade * draw.up.w;
     }
     if (kEnableSsr) {
-      float p_ssr = smoothstep(0.15, 0.70, wet_res.m_puddle);
-      surf_gloss = mix(max(surf_gloss, 0.28 * wet_res.m_wet), 0.95, p_ssr);
+      // Pre-forward SSR already evaluated road puddles; keep post-SSR gloss <= 0.22 to prevent double-reflection
+      // or ocean-wave perturbation on road surfaces (fallback <= 0.80 only if pre-forward SSR is disabled).
+      surf_gloss = (rt_refl_mag > 0.005) ? min(surf_gloss, 0.22)
+                                         : mix(max(surf_gloss, 0.28 * wet_res.m_wet), 0.80,
+                                               smoothstep(0.15, 0.70, wet_res.m_puddle));
     }
   }
   if (is_fm3 && fm3_rdedg_mask >= 0.0) {

@@ -171,13 +171,13 @@ void main() {
   vec3 P = view_pos_from_depth(v_uv, d_c);
   vec3 V = normalize(-P);
   vec3 N = reconstruct_view_normal(v_uv, P, d_c);
-  // Subtle animated meter-scale wave ripples on flat horizontal low-roughness water pixels
-  // (water writes gloss > 0.60 and faces world-up regardless of camera pitch; car clearcoat <= 0.58 is untouched).
+  // Subtle animated meter-scale wave ripples strictly on water surfaces (gloss > 0.86);
+  // never perturb wet road puddles (which use pre-forward SSR + world-XZ raindrop ripples) or car clearcoat.
   vec3 world_up_v = cross(pc.world_z.xyz, pc.world_x.xyz);
   float wu_len = length(world_up_v);
   world_up_v = wu_len > 1e-4 ? (world_up_v / wu_len) : vec3(0.0, 1.0, 0.0);
   float world_up_dot = dot(N, world_up_v);
-  float water_mask = smoothstep(0.60, 0.78, gloss) * smoothstep(0.72, 0.90, world_up_dot) *
+  float water_mask = smoothstep(0.86, 0.94, gloss) * smoothstep(0.72, 0.90, world_up_dot) *
                      smoothstep(3.5, 8.0, d_c) * (1.0 - smoothstep(220.0, 420.0, d_c));
   if (water_mask > 0.005) {
     float wt = pc.hiz_params.w * 1.1;

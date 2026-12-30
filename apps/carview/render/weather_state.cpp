@@ -8,6 +8,133 @@
 namespace carview::modern {
 namespace {
 
+struct FxbLinKey {
+  float t;
+  float v;
+};
+struct FxbCubicSeg {
+  float t_end;
+  float a;
+  float b;
+  float c;
+  float d;
+};
+
+template <size_t N>
+float eval_fxb_lin(const FxbLinKey (&keys)[N], float t_in) {
+  const float t = std::clamp(t_in, 0.0f, 1.0f);
+  if (t <= keys[0].t) return keys[0].v;
+  for (size_t i = 0; i + 1 < N; ++i) {
+    if (t <= keys[i + 1].t) {
+      const float span = keys[i + 1].t - keys[i].t;
+      if (span <= 1e-7f) return keys[i + 1].v;
+      return keys[i].v + (keys[i + 1].v - keys[i].v) * ((t - keys[i].t) / span);
+    }
+  }
+  return keys[N - 1].v;
+}
+
+template <size_t N>
+float eval_fxb_cubic(const FxbCubicSeg (&segs)[N], float t_in) {
+  const float t = std::clamp(t_in, 0.0f, 1.0f);
+  float t_prev = 0.0f;
+  for (size_t i = 0; i < N; ++i) {
+    const auto& s = segs[i];
+    if (t <= s.t_end || i + 1 == N) {
+      const float dt = std::max(0.0f, std::min(t, s.t_end) - t_prev);
+      return ((s.a * dt + s.b) * dt + s.c) * dt + s.d;
+    }
+    t_prev = s.t_end;
+  }
+  return segs[N - 1].d;
+}
+
+// Verified Spire 1.0.0.6 WeatherManager.fxb curves (parsed by ST-3 static parity gate).
+// FXB: RoadWetten.Dampness
+constexpr FxbLinKey kRoadWettenDampness[] = {{0.0f, 0.0f}, {1.0f, 20.0f}};
+// FXB: RoadWetten.Wetness
+constexpr FxbLinKey kRoadWettenWetness[] = {{0.0f, 0.0f}, {0.48530579f, 1.0f}, {1.0f, 5.0f}};
+// FXB: RoadWetten.Puddles
+constexpr FxbLinKey kRoadWettenPuddles[] = {{0.0f, 0.0f}, {0.45115170f, 3.666667f}, {1.0f, 9.0f}};
+// FXB: RoadWetten.RealTimeReflection
+constexpr FxbLinKey kRoadWettenRealTimeReflection[] = {{0.0f, 0.0f}, {0.10007940f, 1.0f}, {1.0f, 1.0f}};
+// FXB: RoadDrying.Dampness
+constexpr FxbLinKey kRoadDryingDampness[] = {{0.0f, 0.0f}, {1.0f, 20.0f}};
+// FXB: RoadDrying.Wetness
+constexpr FxbCubicSeg kRoadDryingWetness[] = {
+    {0.37755570f, 7.0811014f, 6.8281336f, 0.0f, 0.0f},
+    {0.40501693f, -19.452030f, 12.732669f, 8.1841984f, 1.3544432f},
+    {0.44256106f, -31.052790f, 11.189074f, 8.8395004f, 1.5883905f},
+    {0.50000000f, -44.235275f, 7.7427545f, 9.5483561f, 1.9343902f},
+    {0.55743897f, -44.236198f, -0.12019747f, 10.0f, 2.5f},
+    {0.59498298f, -31.048779f, -7.6917472f, 9.5483551f, 3.0656102f},
+    {0.62244421f, -19.467468f, -11.129468f, 8.8395023f, 3.4116087f},
+    {1.00000000f, 7.0811148f, -14.848675f, 8.1842022f, 3.6455562f},
+};
+// FXB: RoadDrying.Puddles
+constexpr FxbCubicSeg kRoadDryingPuddles[] = {
+    {0.37755570f, 12.745995f, 12.290634f, 0.0f, 0.0f},
+    {0.40501693f, -35.038250f, 22.919830f, 14.731558f, 2.4379976f},
+    {0.44256106f, -55.890743f, 20.140064f, 15.911102f, 2.8591030f},
+    {0.50000000f, -79.623421f, 13.936956f, 17.187040f, 3.4819024f},
+    {0.55743897f, -79.620277f, -0.21676560f, 18.0f, 4.5f},
+    {0.59498298f, -55.928436f, -13.842872f, 17.187040f, 5.5180979f},
+    {0.62244421f, -34.937298f, -20.037355f, 15.911104f, 6.1408963f},
+    {1.00000000f, 12.745981f, -26.727598f, 14.731563f, 6.5620008f},
+};
+// FXB: RoadDrying.RealTimeReflection
+constexpr FxbLinKey kRoadDryingRealTimeReflection[] = {{0.0f, 0.0f}, {0.09610802f, 1.0f}, {1.0f, 1.0f}};
+// FXB: Road.Raindrops
+constexpr FxbLinKey kRoadRaindrops[] = {
+    {0.0f, 1.0f},
+    {0.02065131f, 0.6833333f},
+    {0.08022240f, 0.45f},
+    {0.14932489f, 0.35f},
+    {0.23510720f, 0.2944444f},
+    {0.37648931f, 0.2611111f},
+    {0.49757490f, 0.2611111f},
+    {1.0f, 0.25f},
+};
+// FXB: Track.DiffuseScale
+constexpr FxbLinKey kTrackDiffuseScale[] = {{0.0f, 1.0f}, {1.0f, 0.78f}};
+// FXB: Track.DiffuseScaleHighGloss
+constexpr FxbLinKey kTrackDiffuseScaleHighGloss[] = {{0.0f, 1.0f}, {1.0f, 0.85f}};
+// FXB: Track.GlossScale
+constexpr FxbLinKey kTrackGlossScale[] = {{0.0f, 1.0f}, {1.0f, 3.5f}};
+// FXB: Windscreen.Intensity
+constexpr FxbLinKey kWindscreenIntensity[] = {{0.0f, 0.0f}, {1.0f, 0.30f}};
+// FXB: Windscreen.SweepDuration
+constexpr float kWindscreenSweepDuration = 1.2f;
+// FXB: Windscreen.SweepDelay
+constexpr float kWindscreenSweepDelay = 0.5f;
+// FXB: Windscreen.DryingSpeed
+constexpr float kWindscreenDryingSpeed = 0.25f;
+// FXB: Windscreen.DryingBandSize
+constexpr float kWindscreenDryingBandSize = 0.30f;
+// FXB: Windscreen.ReflectionIntensity
+constexpr FxbLinKey kWindscreenReflectionIntensity[] = {
+    {0.0f, 0.9888889f}, {0.36980310f, 1.0f}, {0.57221007f, 0.0f}, {1.0f, 0.0f}};
+// FXB: Car.BeadingIntensity
+constexpr FxbLinKey kCarBeadingIntensity[] = {{0.0f, 0.0f}, {1.0f, 1.0f}};
+// FXB: Rain.ParticleEmissionRate
+constexpr FxbLinKey kRainParticleEmissionRate[] = {
+    {0.0f, 0.0f}, {0.16600481f, 0.38f}, {0.35345510f, 0.65f}, {0.82684672f, 1.0f}, {1.0f, 1.0f}};
+// FXB: Rain.ParticleOpacity
+constexpr FxbLinKey kRainParticleOpacity[] = {{0.0f, 1.0f}, {1.0f, 1.0f}};
+// FXB: Rain.ParticleLength
+constexpr FxbLinKey kRainParticleLength[] = {{0.0f, 1.0f}, {1.0f, 1.0f}};
+// FXB: Rain.ParticleWidth
+constexpr FxbLinKey kRainParticleWidth[] = {{0.0f, 0.88f}, {1.0f, 0.88f}};
+// FXB: Rain.WetKickupIntensity
+constexpr FxbLinKey kRainWetKickupIntensity[] = {{0.0f, 0.0f}, {0.58776808f, 0.0f}, {1.0f, 1.0f}};
+// FXB: Rain.MistOpacity
+constexpr FxbLinKey kRainMistOpacity[] = {{0.0f, 0.0f}, {1.0f, 1.0f}};
+// FXB: PostProcess.DryWetBlend
+constexpr FxbLinKey kPostProcessDryWetBlend[] = {
+    {0.0f, 0.0f}, {0.75f, 0.0f}, {0.80460691f, 0.06666667f}, {0.93884033f, 0.91666669f}, {1.0f, 1.0f}};
+// FXB: Wind.Intensity
+constexpr FxbLinKey kWindIntensity[] = {{0.0f, 0.4f}, {1.0f, 1.0f}};
+
 float approach(float cur, float target, float rate_up, float rate_down, float dt) {
   if (cur < target) return std::min(cur + rate_up * dt, target);
   if (cur > target) return std::max(cur - rate_down * dt, target);
@@ -71,6 +198,34 @@ std::unordered_map<const void*, OwnerWeatherEntry> g_weather_map;
 
 }  // namespace
 
+Xb1WeatherCurveSample eval_xb1_weather_curves(float wet_t, bool drying) {
+  const float t = std::clamp(wet_t, 0.0f, 1.0f);
+  Xb1WeatherCurveSample s{};
+  s.road_dampness = drying ? eval_fxb_lin(kRoadDryingDampness, t) : eval_fxb_lin(kRoadWettenDampness, t);
+  s.road_wetness = drying ? eval_fxb_cubic(kRoadDryingWetness, t) : eval_fxb_lin(kRoadWettenWetness, t);
+  s.road_puddles = drying ? eval_fxb_cubic(kRoadDryingPuddles, t) : eval_fxb_lin(kRoadWettenPuddles, t);
+  s.rt_reflection =
+      drying ? eval_fxb_lin(kRoadDryingRealTimeReflection, t) : eval_fxb_lin(kRoadWettenRealTimeReflection, t);
+  s.road_raindrops_tau = eval_fxb_lin(kRoadRaindrops, t);
+  s.track_diffuse_scale = eval_fxb_lin(kTrackDiffuseScale, t);
+  s.track_diffuse_high_g = eval_fxb_lin(kTrackDiffuseScaleHighGloss, t);
+  s.track_gloss_scale = eval_fxb_lin(kTrackGlossScale, t);
+  s.windscreen_intensity = eval_fxb_lin(kWindscreenIntensity, t);
+  s.windscreen_refl = eval_fxb_lin(kWindscreenReflectionIntensity, t);
+  s.car_beading_intensity = eval_fxb_lin(kCarBeadingIntensity, t);
+  s.rain_emission_rate = eval_fxb_lin(kRainParticleEmissionRate, t) * eval_fxb_lin(kRainParticleOpacity, t) *
+                         eval_fxb_lin(kRainParticleLength, t) * (eval_fxb_lin(kRainParticleWidth, t) / 0.88f);
+  s.rain_wet_kickup = eval_fxb_lin(kRainWetKickupIntensity, t);
+  s.rain_mist_opacity = eval_fxb_lin(kRainMistOpacity, t);
+  s.post_dry_wet_blend = eval_fxb_lin(kPostProcessDryWetBlend, t);
+  s.wind_intensity = eval_fxb_lin(kWindIntensity, t);
+  (void)kWindscreenSweepDuration;
+  (void)kWindscreenSweepDelay;
+  (void)kWindscreenDryingSpeed;
+  (void)kWindscreenDryingBandSize;
+  return s;
+}
+
 void WeatherStateMachine::reset(WeatherPhase p) {
   phase = p;
   phase_timer_sec = 0.0f;
@@ -78,6 +233,8 @@ void WeatherStateMachine::reset(WeatherPhase p) {
   post_storm_sec = 0.0f;
   wiper_timer_sec = 0.0f;
   const PhaseTargets t = targets_for_phase(p);
+  env_wetness = t.wet;
+  is_drying = false;
   dampness = t.damp;
   wetness = t.wet;
   puddles = t.puddle;
@@ -111,6 +268,8 @@ void WeatherStateMachine::step(float dt_sec, const NextGenGraphicsSettings& ng, 
     // Manual override converges crisply (immediate when dt==0, fast ramp when stepping).
     const float fast = (dt <= 0.0f) ? 100.0f : 4.0f;
     const float step_dt = (dt <= 0.0f) ? 1.0f : dt;
+    is_drying = (w < env_wetness);
+    env_wetness = approach(env_wetness, w, fast, fast, step_dt);
     dampness = approach(dampness, tgt.damp, fast, fast, step_dt);
     wetness = approach(wetness, tgt.wet, fast, fast, step_dt);
     puddles = approach(puddles, tgt.puddle, fast, fast, step_dt);
@@ -145,9 +304,13 @@ void WeatherStateMachine::step(float dt_sec, const NextGenGraphicsSettings& ng, 
   }
 
   tgt = targets_for_phase(phase);
-  // Verified wetten/dry ordering:
+  // Verified WeatherManager.fxb wetten/dry speeds & ordering:
+  //   EnvironmentWetness: WettenSpeed=0.02/s, DryingSpeed=0.01222/s.
   //   Wettening: dampness leads wetness leads puddles.
   //   Drying: rain stops fastest, then wetness, then dampness; puddles linger longest.
+  is_drying = (tgt.wet < env_wetness);
+  env_wetness = approach(env_wetness, tgt.wet, Xb1WeatherManagerConstants::kEnvWettenSpeed,
+                         Xb1WeatherManagerConstants::kEnvDryingSpeed, dt);
   dampness = approach(dampness, tgt.damp, 0.045f, 0.014f, dt);
   wetness = approach(wetness, tgt.wet, 0.032f, 0.018f, dt);
   puddles = approach(puddles, tgt.puddle, 0.022f, 0.009f, dt);
@@ -171,14 +334,26 @@ void WeatherStateMachine::step(float dt_sec, const NextGenGraphicsSettings& ng, 
 carview::NextGenWeatherRuntime WeatherStateMachine::runtime(const NextGenGraphicsSettings& ng) const {
   carview::NextGenWeatherRuntime r{};
   if (ng.weather != WeatherQuality::kOff) {
+    const float curve_t = std::clamp(std::max(env_wetness, std::max(wetness, puddles * 0.85f)), 0.0f, 1.0f);
+    const Xb1WeatherCurveSample c = eval_xb1_weather_curves(curve_t, is_drying);
     r.dampness = std::clamp(dampness, 0.0f, 1.0f);
     r.wetness = std::clamp(wetness, 0.0f, 1.0f);
     r.puddles = (ng.weather >= WeatherQuality::kDynamicPuddles) ? std::clamp(puddles, 0.0f, 1.0f) : 0.0f;
     r.rain_intensity = (ng.weather >= WeatherQuality::kFull) ? std::clamp(rain_intensity, 0.0f, 1.0f) : 0.0f;
-    r.raindrop_thresh = 1.0f - r.rain_intensity;
+    r.raindrop_thresh =
+        (r.rain_intensity > 0.01f) ? eval_xb1_weather_curves(r.rain_intensity, is_drying).road_raindrops_tau : 1.0f;
     r.car_beading = (ng.weather >= WeatherQuality::kFull) ? std::clamp(car_beading, 0.0f, 1.0f) : 0.0f;
-    r.rt_reflection = std::clamp(std::max(r.wetness, r.puddles * 1.15f), 0.0f, 1.0f);
-    r.dry_wet_blend = std::clamp(r.wetness * 0.85f + r.rain_intensity * 0.15f, 0.0f, 1.0f);
+    r.rt_reflection = (ng.weather >= WeatherQuality::kDynamicPuddles) ? std::clamp(c.rt_reflection, 0.0f, 1.0f) : 0.0f;
+    r.dry_wet_blend = std::clamp(c.post_dry_wet_blend, 0.0f, 1.0f);
+    r.rain_emission_rate = (ng.weather >= WeatherQuality::kFull) ? (c.rain_emission_rate * r.rain_intensity) : 0.0f;
+    r.wet_kickup_intensity = (ng.weather >= WeatherQuality::kFull) ? c.rain_wet_kickup : 0.0f;
+    r.mist_opacity = (ng.weather >= WeatherQuality::kFull) ? c.rain_mist_opacity : 0.0f;
+    r.windscreen_intensity = (ng.weather >= WeatherQuality::kFull)
+                                 ? (c.windscreen_intensity * std::max(r.rain_intensity, r.car_beading))
+                                 : 0.0f;
+    r.windscreen_refl = c.windscreen_refl;
+    r.track_diffuse_scale = c.track_diffuse_scale;
+    r.track_gloss_scale = c.track_gloss_scale;
     r.rainbow_intensity =
         (ng.atmosphere >= AtmosphereQuality::kFull) ? std::clamp(rainbow_intensity, 0.0f, 1.0f) : 0.0f;
   }
@@ -211,9 +386,9 @@ RoadWetnessEval eval_xb1_road_wetness(float base_noise_01, float height_01, floa
   out.m_puddle = std::clamp((nh - 0.20f) / 0.80f, 0.0f, 1.0f) * p_in * std::clamp(geom_ny, 0.0f, 1.0f);
   // Porosity darkening: 80% max darkening on fully saturated damp asphalt.
   out.albedo_scale = 1.0f - 0.80f * out.m_damp;
-  // Optical F0 & gloss transition: dry -> wet film (0.01791 / 0.40) -> puddle IOR 1.333 (0.02037 / 1.00).
-  const float f0_wet = 0.04559f + (0.01791f - 0.04559f) * out.m_wet;
-  out.f0 = f0_wet + (0.02037f - f0_wet) * out.m_puddle;
+  // Optical F0 & gloss transition: dry -> wet film (0.017909 / 0.40) -> puddle IOR 1.333 (0.020373 / 1.00).
+  const float f0_wet = 0.045594f + (0.017909f - 0.045594f) * out.m_wet;
+  out.f0 = f0_wet + (0.020373f - f0_wet) * out.m_puddle;
   const float g_wet = out.gloss + (0.40f - out.gloss) * out.m_wet;
   out.gloss = g_wet + (1.00f - g_wet) * out.m_puddle;
   // Drive Hi-Z SSR / RT reflection gloss channel up to 0.95 on standing puddles.

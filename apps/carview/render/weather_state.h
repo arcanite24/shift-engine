@@ -18,12 +18,51 @@ enum class WeatherPhase : uint8_t {
   kStorm = 4,
 };
 
+struct Xb1WeatherCurveSample {
+  // RoadWetten / RoadDrying curves (WeatherManager.fxb raw magnitudes).
+  float road_dampness = 0.0f;          // [0 -> 10 -> 20]
+  float road_wetness = 0.0f;           // Wetten [0 -> 1.11 -> 5.0], Drying [0 -> 2.5 -> 5.0]
+  float road_puddles = 0.0f;           // Wetten [0 -> 4.14 -> 9.0], Drying [0 -> 4.5 -> 9.0]
+  float rt_reflection = 0.0f;          // [0 -> 1.0 -> 1.0]
+  float road_raindrops_tau = 1.0f;     // [1.0 -> 0.261 -> 0.25]
+  float track_diffuse_scale = 1.0f;    // [1.0 -> 0.89 -> 0.78]
+  float track_diffuse_high_g = 1.0f;   // [1.0 -> 0.925 -> 0.85]
+  float track_gloss_scale = 1.0f;      // [1.0 -> 2.25 -> 3.5]
+  float windscreen_intensity = 0.0f;   // [0.0 -> 0.15 -> 0.30]
+  float windscreen_refl = 0.989f;      // [0.989 -> 0.357 -> 0.0]
+  float car_beading_intensity = 0.0f;  // [0.0 -> 0.5 -> 1.0]
+  float rain_emission_rate = 0.0f;     // [0.0 -> 0.758 -> 1.0]
+  float rain_wet_kickup = 0.0f;        // [0.0 -> 0.0 -> 1.0]
+  float rain_mist_opacity = 0.0f;      // [0.0 -> 0.5 -> 1.0]
+  float post_dry_wet_blend = 0.0f;     // [0.0 -> 0.0 -> 1.0]
+  float wind_intensity = 0.4f;         // [0.4 -> 0.7 -> 1.0]
+};
+
+// Verified WeatherManager.fxb scalar constants.
+struct Xb1WeatherManagerConstants {
+  static constexpr float kEnvWettenSpeed = 0.02f;
+  static constexpr float kEnvDryingSpeed = 0.01222f;
+  static constexpr float kAtmoChangeDelayMin = 150.0f;
+  static constexpr float kAtmoChangeDelayMax = 210.0f;
+  static constexpr float kAtmoChangeSpeed = 0.01f;
+  static constexpr float kWindscreenSweepDuration = 1.2f;
+  static constexpr float kWindscreenSweepDelay = 0.5f;
+  static constexpr float kWindscreenDryingSpeed = 0.25f;
+  static constexpr float kWindscreenDryingBandSize = 0.30f;
+  static constexpr float kCarBeadingSpeed = 1.0f;
+};
+
+// Evaluates verified Spire 1.0.0.6 WeatherManager.fxb 45-param curves at normalized wetness t in [0..1].
+Xb1WeatherCurveSample eval_xb1_weather_curves(float wet_t, bool drying);
+
 struct WeatherStateMachine {
   WeatherPhase phase = WeatherPhase::kClear;
   float phase_timer_sec = 0.0f;
   float change_delay_sec = 180.0f;  // Verified WeatherManager.fxb range: 150..210 s
   float post_storm_sec = 0.0f;
   float wiper_timer_sec = 0.0f;
+  float env_wetness = 0.0f;  // Normalized WeatherManager.fxb EnvironmentWetness [0..1]
+  bool is_drying = false;
 
   // 4-channel surface accumulation state [0..1].
   float dampness = 0.0f;

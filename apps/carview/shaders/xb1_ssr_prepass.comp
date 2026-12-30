@@ -1,0 +1,219 @@
+#version 450
+// FH2 Xbox One (Durango ForzaTech) Pre-Forward 3-Stage SSR Pass (blob_205 equivalent).
+// Marches previous-frame resolved linear HDR color + depth across 3 coarse-to-fine depth-tolerance
+// stages and outputs premultiplied vec4(rgb * fade, fade) for Forward+ wet road sampling (t60).
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform sampler2D prev_hdr;
+layout(set = 0, binding = 1) uniform sampler2D prev_depth;
+layout(set = 0, binding = 2, rgba16f) uniform writeonly image2D out_ssr;
+layout(set = 0, binding = 3, r32f) uniform writeonly image2D out_depth;
+
+layout(push_constant) uniform SsrPrepassPc {
+  vec4 proj_params;   // x = 1/P00, y = 1/P11, z = near, w = reverse_z (>0.5)
+  vec4 dims_params;   // x = out_w, y = out_h, z = max_dist, w = rt_refl_mag
+  vec4 stage_params;  // x = coarse_steps, y = mid_steps, z = fine_steps, w = thick_scale
+  vec4 up_mode;       // xyz = world_up in view space, w = mode (0=ssr, 1=copy_depth_r)
+} pc;
+
+bool is_sky_z(float z) {
+  return (pc.proj_params.w > 0.5) ? (z <= 1e-6) : (z >= 0.999999);
+}
+
+float linear_depth(float z) {
+  float n = max(pc.proj_params.z, 0.05);
+  if (pc.proj_params.w > 0.5) {
+    return n / max(z, 1e-6);
+  }
+  return n / max(1.0 - z, 1e-6);
+}
+
+vec3 view_pos_from_uv(vec2 uv, float d) {
+  vec2 ndc = uv * 2.0 - 1.0;
+  return vec3(ndc.x * pc.proj_params.x * d, ndc.y * pc.proj_params.y * d, -d);
+}
+
+vec2 project_view_to_uv(vec3 p) {
+  float inv_z = 1.0 / max(-p.z, 1e-4);
+  vec2 ndc = vec2(p.x / max(pc.proj_params.x, 1e-4), p.y / max(pc.proj_params.y, 1e-4)) * inv_z;
+  return ndc * 0.5 + 0.5;
+}
+
+vec3 reconstruct_normal(vec2 uv, vec3 P, float d_c, vec2 texel) {
+  float d_l = linear_depth(textureLod(prev_depth, clamp(uv - vec2(texel.x, 0.0), vec2(0.001), vec2(0.999)), 0.0).r);
+  float d_r = linear_depth(textureLod(prev_depth, clamp(uv + vec2(texel.x, 0.0), vec2(0.001), vec2(0.999)), 0.0).r);
+  float d_u = linear_depth(textureLod(prev_depth, clamp(uv - vec2(0.0, texel.y), vec2(0.001), vec2(0.999)), 0.0).r);
+  float d_d = linear_depth(textureLod(prev_depth, clamp(uv + vec2(0.0, texel.y), vec2(0.001), vec2(0.999)), 0.0).r);
+  vec3 dx = (abs(d_r - d_c) < abs(d_l - d_c))
+                ? (view_pos_from_uv(uv + vec2(texel.x, 0.0), d_r) - P)
+                : (P - view_pos_from_uv(uv - vec2(texel.x, 0.0), d_l));
+  vec3 dy = (abs(d_d - d_c) < abs(d_u - d_c))
+                ? (view_pos_from_uv(uv + vec2(0.0, texel.y), d_d) - P)
+                : (P - view_pos_from_uv(uv - vec2(0.0, texel.y), d_u));
+  vec3 n = cross(dy, dx);
+  float l2 = dot(n, n);
+  if (l2 < 1e-10) return normalize(pc.up_mode.xyz + vec3(0.0, 1e-4, 0.0));
+  n *= inversesqrt(l2);
+  if (dot(n, -P) < 0.0) n = -n;
+  return n;
+}
+
+void main() {
+  ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+  ivec2 sz = ivec2(int(pc.dims_params.x + 0.5), int(pc.dims_params.y + 0.5));
+  if (px.x >= sz.x || px.y >= sz.y) return;
+
+  vec2 inv_sz = 1.0 / max(vec2(sz), vec2(1.0));
+  vec2 uv = (vec2(px) + 0.5) * inv_sz;
+
+  if (pc.up_mode.w > 0.5) {
+    vec4 hdr_c = max(textureLod(prev_hdr, uv, 0.0), vec4(0.0));
+    float z = textureLod(prev_depth, uv, 0.0).r;
+    imageStore(out_ssr, px, vec4(clamp(hdr_c.rgb, vec3(0.0), vec3(64.0)), 1.0));
+    imageStore(out_depth, px, vec4(z, 0.0, 0.0, 1.0));
+    return;
+  }
+
+  float mag = clamp(pc.dims_params.w, 0.0, 1.0);
+  if (mag <= 0.001) {
+    imageStore(out_ssr, px, vec4(0.0));
+    return;
+  }
+
+  float z_c = textureLod(prev_depth, uv, 0.0).r;
+  if (is_sky_z(z_c)) {
+    imageStore(out_ssr, px, vec4(0.0));
+    return;
+  }
+  float d_c = linear_depth(z_c);
+  if (d_c > 320.0) {
+    imageStore(out_ssr, px, vec4(0.0));
+    return;
+  }
+
+  vec3 P = view_pos_from_uv(uv, d_c);
+  vec3 V = normalize(-P);
+  vec3 N = reconstruct_normal(uv, P, d_c, inv_sz);
+  vec3 R = reflect(-V, N);
+
+  float back_fade = 1.0 - smoothstep(-0.08, 0.28, R.z);
+  if (back_fade <= 0.005) {
+    imageStore(out_ssr, px, vec4(0.0));
+    return;
+  }
+
+  float max_dist = max(pc.dims_params.z, 8.0);
+  float near_p = max(pc.proj_params.z, 0.05);
+  if (R.z > 1e-4) {
+    max_dist = min(max_dist, max((-near_p * 1.15 - P.z) / R.z, 0.0));
+  }
+  if (max_dist < 0.25) {
+    imageStore(out_ssr, px, vec4(0.0));
+    return;
+  }
+
+  int coarse_n = clamp(int(pc.stage_params.x + 0.5), 4, 32);
+  int mid_n = clamp(int(pc.stage_params.y + 0.5), 2, 16);
+  int fine_n = clamp(int(pc.stage_params.z + 0.5), 2, 12);
+  float thick = max(pc.stage_params.w, 0.25);
+
+  vec3 ray_orig = P + N * clamp(0.03 + d_c * 0.003, 0.03, 0.28);
+  float dt1 = max_dist / float(coarse_n);
+  float t_prev = 0.0;
+  float t_hit = -1.0;
+  vec2 hit_uv = vec2(0.0);
+
+  // Stage 1: Coarse linear march (blob_205 stage 0 depth tolerance).
+  for (int i = 1; i <= coarse_n; ++i) {
+    float t = dt1 * float(i);
+    vec3 Q = ray_orig + R * t;
+    if (Q.z >= -near_p) break;
+    vec2 quv = project_view_to_uv(Q);
+    if (quv.x <= 0.0 || quv.x >= 1.0 || quv.y <= 0.0 || quv.y >= 1.0) break;
+    float qz = textureLod(prev_depth, quv, 0.0).r;
+    if (!is_sky_z(qz)) {
+      float scene_d = linear_depth(qz);
+      float ray_d = -Q.z;
+      float diff = ray_d - scene_d;
+      float tol = max(ray_d * 0.09, 0.50) * thick + dt1 * 0.75;
+      if (diff > 0.0 && diff < tol) {
+        t_hit = t;
+        hit_uv = quv;
+        break;
+      }
+    }
+    t_prev = t;
+  }
+
+  if (t_hit < 0.0) {
+    imageStore(out_ssr, px, vec4(0.0));
+    return;
+  }
+
+  // Stage 2: Medium refinement across [t_prev, t_hit] (blob_205 stage 1 depth tolerance).
+  float lo = t_prev;
+  float hi = t_hit;
+  float dt2 = (hi - lo) / float(mid_n);
+  for (int j = 1; j <= mid_n; ++j) {
+    float t = lo + dt2 * float(j);
+    vec3 Q = ray_orig + R * t;
+    vec2 quv = project_view_to_uv(Q);
+    if (quv.x <= 0.0 || quv.x >= 1.0 || quv.y <= 0.0 || quv.y >= 1.0) break;
+    float qz = textureLod(prev_depth, quv, 0.0).r;
+    if (!is_sky_z(qz)) {
+      float scene_d = linear_depth(qz);
+      float ray_d = -Q.z;
+      float diff = ray_d - scene_d;
+      float tol = max(ray_d * 0.04, 0.22) * thick + dt2;
+      if (diff > 0.0 && diff < tol) {
+        hi = t;
+        hit_uv = quv;
+        break;
+      }
+    }
+    lo = t;
+  }
+
+  // Stage 3: Fine binary refinement (blob_205 stage 2 tight depth tolerance).
+  for (int k = 0; k < fine_n; ++k) {
+    float mid_t = 0.5 * (lo + hi);
+    vec3 Q = ray_orig + R * mid_t;
+    vec2 quv = project_view_to_uv(Q);
+    if (quv.x <= 0.0 || quv.x >= 1.0 || quv.y <= 0.0 || quv.y >= 1.0) {
+      hi = mid_t;
+      continue;
+    }
+    float qz = textureLod(prev_depth, quv, 0.0).r;
+    float scene_d = is_sky_z(qz) ? 1e6 : linear_depth(qz);
+    float ray_d = -Q.z;
+    if (ray_d > scene_d) {
+      hi = mid_t;
+      hit_uv = quv;
+    } else {
+      lo = mid_t;
+    }
+  }
+
+  // Final tight hit validation & blob_205 edge/ray/view fade into premultiplied vec4(rgb*fade, fade).
+  vec3 Qf = ray_orig + R * hi;
+  vec2 fuv = clamp(hit_uv, vec2(0.001), vec2(0.999));
+  float fz = textureLod(prev_depth, fuv, 0.0).r;
+  if (is_sky_z(fz)) {
+    imageStore(out_ssr, px, vec4(0.0));
+    return;
+  }
+  float fdiff = (-Qf.z) - linear_depth(fz);
+  float ftol = max((-Qf.z) * 0.045, 0.25) * thick;
+  if (fdiff < -ftol || fdiff > ftol * 2.5) {
+    imageStore(out_ssr, px, vec4(0.0));
+    return;
+  }
+
+  float ray_fade = 1.0 - smoothstep(0.65, 1.0, hi / max_dist);
+  float edge_x = smoothstep(0.0, 0.08, fuv.x) * (1.0 - smoothstep(0.92, 1.0, fuv.x));
+  float edge_y = smoothstep(0.0, 0.08, fuv.y) * (1.0 - smoothstep(0.92, 1.0, fuv.y));
+  float view_fade = 1.0 - smoothstep(140.0, 320.0, d_c);
+  float fade = clamp(ray_fade * edge_x * edge_y * view_fade * back_fade * mag, 0.0, 1.0);
+  vec3 hit_rgb = clamp(max(textureLod(prev_hdr, fuv, 0.0).rgb, vec3(0.0)), vec3(0.0), vec3(32.0));
+  imageStore(out_ssr, px, vec4(hit_rgb * fade, fade));
+}

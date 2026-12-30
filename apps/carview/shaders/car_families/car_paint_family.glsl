@@ -262,29 +262,32 @@ vec3 eval_car_clearcoat_shading(inout CarSurface s, uint klass, uint flags, uint
                                 highp float geom_spec_var, float ndl, float nh, float lit, float occ_refl,
                                 vec3 diffuse_light, vec3 direct_col, vec3 dyn_spec_coat, bool kIsInstPass) {
   vec3 n_coat = s.coat_uses_smooth_normal ? n_smooth : s.n;
-  // FH2 XB1 basewaterbeading: upward-facing slope-masked clearcoat water droplets (ramp slope 2.45098)
-  // with triplanar projection and per-cell Voronoi jitter so beads stay organic on hoods/roofs/fenders
-  // without planar stretching, grid rows, or reversed-edge smoothstep UB.
+  // FH2 XB1 basewaterbeading: exact verified upward mask sat(N_geom.y + 0.934) * 2.45098
+  // + time/speed-animated raindrop normal streaks sin(drop*100 + anim_t*6.630434) scaled by Car.BeadingIntensity.
   if (kCarNextGen && (uint(frame.nextgen_flags.x + 0.5) & 4u) != 0u && frame.nextgen_weather2.y > 0.01 && !kMobileFast) {
     float ny_up = dot(n_coat, up);
-    float bead_slope = clamp((ny_up - 0.35) * 2.45098, 0.0, 1.0);
+    float bead_slope = clamp(clamp(ny_up + 0.934, 0.0, 1.0) * 2.45098, 0.0, 1.0);
     float bead_amt = bead_slope * frame.nextgen_weather2.y * s.coat_mask;
     if (bead_amt > 0.02) {
       vec3 an_b = abs(n_coat);
       highp vec2 buv = (an_b.y >= an_b.x && an_b.y >= an_b.z) ? v_local_pos.xz
                      : (an_b.x >= an_b.z)                     ? v_local_pos.zy
                                                               : v_local_pos.xy;
-      highp vec2 bp = buv * 52.0;
+      highp float spd = clamp(frame.cockpit_mfd.x, 0.0, 1.0);
+      highp float anim_t = frame.env_basis_x.w * (1.0 + 2.5 * spd);
+      highp vec2 flow = vec2(0.0, anim_t * (0.35 + 1.45 * spd));
+      highp vec2 bp = buv * 48.0 - flow;
       highp vec2 ip = floor(bp);
       highp vec2 fp = fract(bp);
       highp float h1 = fract(sin(dot(ip, vec2(127.1, 311.7))) * 43758.5453);
       highp float h2 = fract(sin(dot(ip, vec2(269.5, 183.3))) * 43758.5453);
-      highp vec2 jitter = (vec2(h1, h2) - vec2(0.5)) * 0.44;
+      highp vec2 jitter = (vec2(h1, h2) - vec2(0.5)) * 0.42;
       highp vec2 cell = fp - vec2(0.5) - jitter;
-      highp float r_max = mix(0.11, 0.21, h2);
-      highp float rad = length(cell);
-      float drop = (1.0 - smoothstep(r_max * 0.25, r_max, rad)) * step(0.42, h1) * bead_amt;
-      vec2 grad = vec2(cell / max(r_max, 0.05)) * (drop * 0.28);
+      highp float r_max = mix(0.11, 0.22, h2);
+      highp float rad = length(vec2(cell.x, cell.y * mix(1.0, 0.58, spd)));
+      float drop = (1.0 - smoothstep(r_max * 0.20, r_max, rad)) * step(0.38, h1);
+      float streak_pulse = 0.65 + 0.35 * sin(drop * 100.0 + anim_t * 6.630434 + h2 * 6.283185);
+      vec2 grad = vec2(cell / max(r_max, 0.05)) * (drop * streak_pulse * bead_amt * 0.30);
       n_coat = normalize(n_coat + T_frame * grad.x + B_frame * grad.y);
     }
   }

@@ -19,6 +19,13 @@ struct NextGenWeatherRuntime {
   float rt_reflection = 0.0f;
   float dry_wet_blend = 0.0f;
   float rainbow_intensity = 0.0f;
+  float rain_emission_rate = 0.0f;
+  float wet_kickup_intensity = 0.0f;
+  float mist_opacity = 0.0f;
+  float windscreen_intensity = 0.0f;
+  float windscreen_refl = 0.989f;
+  float track_diffuse_scale = 1.0f;
+  float track_gloss_scale = 1.0f;
 };
 
 void apply_weather_shelter(NextGenWeatherRuntime& w, bool indoor_showroom, float tunnel_blend);

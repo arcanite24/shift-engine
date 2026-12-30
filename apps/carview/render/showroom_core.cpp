@@ -3,7 +3,9 @@
 #include "render/particle_gpu_pool.h"
 #include "render/showroom_skinned_pgeo.h"
 #include "render/spectator_gpu_buffer.h"
+#include "render/xb1_rain_vfx_pass.h"
 #include "render/xb1_sky_pass.h"
+#include "render/xb1_ssr_pass.h"
 #include "showroom_internal.h"
 
 #include <algorithm>
@@ -19,6 +21,7 @@
 #include "render/showroom_damage_deform.h"
 #include "render/showroom_driver_variants.h"
 #include "render/weather_state.h"
+#include "render/weather_vfx.h"
 #include "render/world_cubemap_upload.h"
 #include "render/world_draw_grid.h"
 #include "shift/core/string_utils.h"
@@ -239,6 +242,7 @@ void clear_showroom_side_tables(const void* showroom, const Renderer* r) {
   detail::set_cockpit_camera_active(r, false);
   detail::set_xb1_weather_owner(r, nullptr);
   modern::reset_nextgen_weather_for(showroom);
+  modern::reset_weather_vfx_for(showroom);
   world_draw_grid::erase(showroom);
   pgeo_tex_async::clear_owner(showroom);
 }
@@ -253,6 +257,8 @@ Showroom::~Showroom() {
   if (!skip_wait_idle_on_destroy_) r_.wait_idle();
   detail::destroy_xb1_sky(this);
   detail::destroy_xb1_sky(&r_);
+  detail::destroy_xb1_ssr(&r_);
+  detail::destroy_xb1_rain(&r_);
   rt_pipeline_.reset();
   rt_scene_.reset();
   drop_pending_world();

@@ -21,6 +21,13 @@ void apply_weather_shelter(NextGenWeatherRuntime& w, bool indoor_showroom, float
     w.rt_reflection = 0.0f;
     w.dry_wet_blend = 0.0f;
     w.rainbow_intensity = 0.0f;
+    w.rain_emission_rate = 0.0f;
+    w.wet_kickup_intensity = 0.0f;
+    w.mist_opacity = 0.0f;
+    w.windscreen_intensity = 0.0f;
+    w.windscreen_refl = 0.989f;
+    w.track_diffuse_scale = 1.0f;
+    w.track_gloss_scale = 1.0f;
     return;
   }
   const float t = std::clamp(tunnel_blend, 0.0f, 1.0f);
@@ -38,6 +45,10 @@ void apply_weather_shelter(NextGenWeatherRuntime& w, bool indoor_showroom, float
   w.car_beading *= (0.35f + 0.65f * open_sky);
   w.rt_reflection *= (0.25f + 0.75f * open_sky);
   w.dry_wet_blend *= (0.25f + 0.75f * open_sky);
+  w.rain_emission_rate *= std::clamp(1.0f - t * 1.4f, 0.0f, 1.0f);
+  w.wet_kickup_intensity *= (0.20f + 0.80f * open_sky);
+  w.mist_opacity *= open_sky;
+  w.windscreen_intensity *= std::clamp(1.0f - t * 1.4f, 0.0f, 1.0f);
 }
 
 void pack_nextgen_frame_uniforms(ShowroomFrame& f, const modern::NextGenGraphicsSettings& ng,
@@ -80,11 +91,16 @@ void pack_nextgen_frame_uniforms(ShowroomFrame& f, const modern::NextGenGraphics
     w.rain_intensity = (ng.weather >= modern::WeatherQuality::kFull && wet > 0.4f)
                            ? std::clamp((wet - 0.3f) / 0.7f, 0.0f, 1.0f)
                            : 0.0f;
-    w.raindrop_thresh = 1.0f - w.rain_intensity;
+    w.raindrop_thresh = 1.0f - 0.75f * w.rain_intensity;
     w.car_beading = (ng.weather >= modern::WeatherQuality::kFull) ? wet : 0.0f;
-    w.rt_reflection = std::clamp(wet * 1.1f, 0.0f, 1.0f);
-    w.dry_wet_blend = wet;
-    w.wind_intensity = 0.4f + 0.6f * w.rain_intensity;
+    w.rt_reflection = (wet > 0.001f) ? std::clamp(wet * 2.0f, 0.0f, 1.0f) : 0.0f;
+    w.dry_wet_blend = std::clamp((wet - 0.5f) * 2.0f, 0.0f, 1.0f);
+    w.wind_intensity = 0.4f + 0.6f * wet;
+    w.rain_emission_rate = w.rain_intensity;
+    w.wet_kickup_intensity = std::clamp((wet - 0.5f) * 2.0f, 0.0f, 1.0f);
+    w.mist_opacity = wet;
+    w.windscreen_intensity = 0.30f * wet;
+    w.windscreen_refl = std::clamp(0.989f * (1.0f - wet), 0.0f, 1.0f);
   }
   if (ng.cloud_shadows != modern::CloudShadowsQuality::kOff && w.cloud_shadow_intensity <= 0.0f) {
     w.cloud_shadow_intensity = (ng.cloud_shadows == modern::CloudShadowsQuality::kDualLayer) ? 0.42f : 0.30f;

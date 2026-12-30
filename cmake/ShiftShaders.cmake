@@ -29,6 +29,7 @@ function(shift_ensure_carview_shaders out_generated_dir out_headers_var)
     world_tree_gpu.vert world_cull.comp tree_cull.comp hiz_gen.comp hiz_gen_r32.comp
     post.vert post_composite.vert post.frag msaa_tonemap_resolve.frag bloom_down.frag bloom_up.frag
     xb1_lut8_composite.comp xb1_bloom_extract.comp xb1_bloom_blur15.comp xb1_bloom_large.comp
+    xb1_ssr_prepass.comp xb1_rain_particles.comp xb1_rain_particles.vert xb1_rain_particles.frag xb1_rain_upsample.frag
     ssao.frag sscs.frag ssr.frag volumetric.frag
     fxaa.frag upscale.frag motion_vectors.frag car_motion.frag mblur_tile.frag temporal_upscale.frag
     inspector_preview.frag hdr_output.frag shadow.frag

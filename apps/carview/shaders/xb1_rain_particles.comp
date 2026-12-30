@@ -1,0 +1,75 @@
+#version 450
+// FH2 Xbox One GPU Rain Particle Simulation CS (blob_276 equivalent).
+// Simulates camera-wrapped GPU rain streaks with wind drift, cockpit cabin exclusion, and tunnel fade.
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+struct RainDropGpu {
+  vec4 pos_len;    // xyz render-space pos, w streak length (m)
+  vec4 vel_alpha;  // xyz velocity (m/s), w alpha [0..1]
+};
+
+layout(std430, set = 0, binding = 0) writeonly buffer RainDrops {
+  RainDropGpu drops[];
+};
+
+layout(push_constant) uniform RainSimPc {
+  vec4 eye_time;    // xyz eye_pos, w time_sec
+  vec4 wind_rain;   // x wind_x, y fall_speed, z wind_z, w eff_rain
+  vec4 flags_cnt;   // x count, y cockpit_cam, z streak_len, w emission_rate
+} pc;
+
+float hash_u(uint x) {
+  x ^= x >> 16u;
+  x *= 0x7feb352du;
+  x ^= x >> 15u;
+  x *= 0x846ca68bu;
+  x ^= x >> 16u;
+  return float(x & 0x00ffffffu) * (1.0 / 16777216.0);
+}
+
+void main() {
+  uint idx = gl_GlobalInvocationID.x;
+  uint cnt = uint(pc.flags_cnt.x + 0.5);
+  if (idx >= cnt) return;
+
+  float eff_rain = clamp(pc.wind_rain.w, 0.0, 1.0);
+  float emit = clamp(pc.flags_cnt.w, 0.0, 1.0);
+  float active_frac = float(idx) / max(float(cnt), 1.0);
+  if (eff_rain <= 0.01 || active_frac > max(emit, eff_rain)) {
+    drops[idx].pos_len = vec4(0.0);
+    drops[idx].vel_alpha = vec4(0.0);
+    return;
+  }
+
+  float hx = hash_u(idx * 3u + 1u);
+  float hy = hash_u(idx * 3u + 2u);
+  float hz = hash_u(idx * 3u + 3u);
+  float h_var = hash_u(idx * 7u + 13u);
+
+  const float kBoxHalfXz = 22.0;
+  const float kBoxHeight = 14.0;
+  float fall = max(pc.wind_rain.y, 8.0) * (0.85 + 0.30 * h_var);
+  vec3 vel = vec3(pc.wind_rain.x, -fall, pc.wind_rain.z);
+
+  float t = pc.eye_time.w;
+  float wx = fract(hx + (vel.x * t) / (2.0 * kBoxHalfXz));
+  float wy = fract(hy + (fall * t) / kBoxHeight);
+  float wz = fract(hz + (vel.z * t) / (2.0 * kBoxHalfXz));
+
+  vec3 pos = vec3(pc.eye_time.x + (wx * 2.0 - 1.0) * kBoxHalfXz,
+                  pc.eye_time.y + (1.0 - wy) * kBoxHeight - 3.5,
+                  pc.eye_time.z + (wz * 2.0 - 1.0) * kBoxHalfXz);
+
+  // Exclude rain streaks inside cockpit cabin when cockpit camera is active.
+  float alpha = (0.14 + 0.14 * h_var) * eff_rain;
+  if (pc.flags_cnt.y > 0.5) {
+    vec2 d_xz = pos.xz - pc.eye_time.xz;
+    if (dot(d_xz, d_xz) < 4.84) {
+      alpha = 0.0;
+    }
+  }
+
+  float slen = max(pc.flags_cnt.z, 0.30) * (0.75 + 0.50 * h_var);
+  drops[idx].pos_len = vec4(pos, slen);
+  drops[idx].vel_alpha = vec4(vel, alpha);
+}

@@ -73,6 +73,8 @@ add_library(shift_forzatech_render SHARED
   "${_cv}/render/nextgen_frame_sync.cpp"
   "${_cv}/render/nextgen_pbr_math.cpp"
   "${_cv}/render/xb1_sky_pass.cpp"
+  "${_cv}/render/xb1_ssr_pass.cpp"
+  "${_cv}/render/xb1_rain_vfx_pass.cpp"
   "${_cv}/render/weather_state.cpp"
   "${_cv}/render/weather_vfx.cpp"
   "${_cv}/render/headlight_shadow_pass.cpp"

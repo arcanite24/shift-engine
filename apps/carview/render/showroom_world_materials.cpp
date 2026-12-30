@@ -134,26 +134,31 @@ void Showroom::write_world_mat_bindings(VkDescriptorSet dst, VkImageView fallbac
     HeadlightShadowGpu::descriptor_for_renderer(&r_, hl_samp, hl_view);
   }
   VkDescriptorImageInfo hl_info{hl_samp, hl_view, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
-  VkWriteDescriptorSet w[3]{};
-  w[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-  w[0].dstSet = dst;
-  w[0].dstBinding = 12u;
-  w[0].descriptorCount = 1u;
-  w[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-  w[0].pBufferInfo = &mat_info;
-  w[1] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-  w[1].dstSet = dst;
-  w[1].dstBinding = 13u;
-  w[1].descriptorCount = WorldMaterialTable::kMaxWorldCubemaps;
-  w[1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-  w[1].pImageInfo = cube_infos.data();
-  w[2] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-  w[2].dstSet = dst;
-  w[2].dstBinding = 14u;
-  w[2].descriptorCount = 1u;
-  w[2].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-  w[2].pImageInfo = &hl_info;
-  vkUpdateDescriptorSets(r_.device_, hl_view ? 3u : 2u, w, 0u, nullptr);
+  const VkImageView ssr_view = gpu_textures_.size() > 1 ? gpu_textures_[1].view : VK_NULL_HANDLE;
+  VkDescriptorImageInfo ssr_info{sampler_, ssr_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+  VkWriteDescriptorSet w[4]{};
+  uint32_t wn = 0u;
+  w[wn] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+  w[wn].dstSet = dst, w[wn].dstBinding = 12u, w[wn].descriptorCount = 1u;
+  w[wn].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, w[wn].pBufferInfo = &mat_info;
+  ++wn;
+  w[wn] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+  w[wn].dstSet = dst, w[wn].dstBinding = 13u, w[wn].descriptorCount = WorldMaterialTable::kMaxWorldCubemaps;
+  w[wn].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, w[wn].pImageInfo = cube_infos.data();
+  ++wn;
+  if (hl_view) {
+    w[wn] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+    w[wn].dstSet = dst, w[wn].dstBinding = 14u, w[wn].descriptorCount = 1u;
+    w[wn].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, w[wn].pImageInfo = &hl_info;
+    ++wn;
+  }
+  if (ssr_view) {
+    w[wn] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+    w[wn].dstSet = dst, w[wn].dstBinding = 15u, w[wn].descriptorCount = 1u;
+    w[wn].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, w[wn].pImageInfo = &ssr_info;
+    ++wn;
+  }
+  vkUpdateDescriptorSets(r_.device_, wn, w, 0u, nullptr);
 }
 
 void Showroom::refresh_world_cubemap_descriptors() {

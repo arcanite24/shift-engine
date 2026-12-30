@@ -493,8 +493,9 @@ def audit_st2_ubo_semantic_bindings(
 # ---------------------------------------------------------------------------
 # ST-3: `.fxb` Curve Bank Numerical Parity Checker
 # ---------------------------------------------------------------------------
-# Canonical tracked parameters checked across 48 ToD samples x 4 weather presets
-TRACKED_TOD_SCALAR_KEYS = (
+# Canonical tracked TimeOfDay.fxb atmosphere & SkyFog curves (Slice 2: xb1_sky_pass.cpp)
+TRACKED_TOD_ATMO_KEYS = (
+    "Atmosphere.SunIntensity",
     "Atmosphere.RayleighScatter",
     "Atmosphere.RayleighRedScale",
     "Atmosphere.RayleighGreenScale",
@@ -503,19 +504,195 @@ TRACKED_TOD_SCALAR_KEYS = (
     "Atmosphere.MieScatter",
     "Atmosphere.MiePhase",
     "Atmosphere.MieExtinction",
-    "Misc.VegetationTranslucency",
-    "Sun.Intensity",
+    "Atmosphere.CubemapTweak.GlobalScale",
+    "SkyFog.Density",
+    "SkyFog.NearDistance",
 )
+
+TRACKED_TOD_SCALAR_KEYS = TRACKED_TOD_ATMO_KEYS + (
+    "Misc.VegetationTranslucency",
+)
+
+SKY_PRESET_FIELD_TO_FXB: dict[str, str] = {
+    "sun_int": "Atmosphere.SunIntensity",
+    "r_scat": "Atmosphere.RayleighScatter",
+    "r_red": "Atmosphere.RayleighRedScale",
+    "r_grn": "Atmosphere.RayleighGreenScale",
+    "r_blu": "Atmosphere.RayleighBlueScale",
+    "r_ext": "Atmosphere.RayleighExtinction",
+    "m_scat": "Atmosphere.MieScatter",
+    "m_phase": "Atmosphere.MiePhase",
+    "m_ext": "Atmosphere.MieExtinction",
+    "cube_scale": "Atmosphere.CubemapTweak.GlobalScale",
+    "fog_dens": "SkyFog.Density",
+    "fog_near": "SkyFog.NearDistance",
+}
+
+SKY_PRESET_VAR_TO_NAME: dict[str, str] = {
+    "kClearCurves": "Clear",
+    "kThreatCurves": "Threatening",
+    "kStorm1Curves": "Storm1",
+    "kStorm3Curves": "Storm3",
+}
+
+# Canonical tracked WeatherManager.fxb curves (Slice 3: weather_state.cpp)
+TRACKED_WEATHER_CURVE_KEYS = (
+    "RoadWetten.Dampness",
+    "RoadWetten.Wetness",
+    "RoadWetten.Puddles",
+    "RoadWetten.RealTimeReflection",
+    "RoadDrying.Dampness",
+    "RoadDrying.Wetness",
+    "RoadDrying.Puddles",
+    "RoadDrying.RealTimeReflection",
+    "Road.Raindrops",
+    "Windscreen.SweepDuration",
+    "Windscreen.SweepDelay",
+    "Windscreen.DryingBandSize",
+    "Windscreen.DryingSpeed",
+    "Windscreen.Intensity",
+    "Windscreen.ReflectionIntensity",
+    "Car.BeadingIntensity",
+    "Rain.MistOpacity",
+    "Rain.ParticleEmissionRate",
+    "Rain.ParticleLength",
+    "Rain.ParticleOpacity",
+    "Rain.ParticleWidth",
+    "Rain.WetKickupIntensity",
+    "PostProcess.DryWetBlend",
+    "Wind.Intensity",
+)
+
+WEATHER_IDENT_TO_FXB: dict[str, str] = {
+    "roadwettendampness": "RoadWetten.Dampness",
+    "wettendampness": "RoadWetten.Dampness",
+    "roadwettenwetness": "RoadWetten.Wetness",
+    "wettenwetness": "RoadWetten.Wetness",
+    "roadwettenpuddles": "RoadWetten.Puddles",
+    "wettenpuddles": "RoadWetten.Puddles",
+    "roadwettenrealtimereflection": "RoadWetten.RealTimeReflection",
+    "roadwettenrtreflection": "RoadWetten.RealTimeReflection",
+    "roadwettenrtrefl": "RoadWetten.RealTimeReflection",
+    "wettenrealtimereflection": "RoadWetten.RealTimeReflection",
+    "wettenrtrefl": "RoadWetten.RealTimeReflection",
+    "roaddryingdampness": "RoadDrying.Dampness",
+    "dryingdampness": "RoadDrying.Dampness",
+    "roaddryingwetness": "RoadDrying.Wetness",
+    "dryingwetness": "RoadDrying.Wetness",
+    "roaddryingpuddles": "RoadDrying.Puddles",
+    "dryingpuddles": "RoadDrying.Puddles",
+    "roaddryingrealtimereflection": "RoadDrying.RealTimeReflection",
+    "roaddryingrtreflection": "RoadDrying.RealTimeReflection",
+    "roaddryingrtrefl": "RoadDrying.RealTimeReflection",
+    "dryingrealtimereflection": "RoadDrying.RealTimeReflection",
+    "dryingrtrefl": "RoadDrying.RealTimeReflection",
+    "roadraindrops": "Road.Raindrops",
+    "raindrops": "Road.Raindrops",
+    "raindropthresh": "Road.Raindrops",
+    "raindropthreshold": "Road.Raindrops",
+    "windscreensweepduration": "Windscreen.SweepDuration",
+    "wipersweepduration": "Windscreen.SweepDuration",
+    "sweepduration": "Windscreen.SweepDuration",
+    "windscreensweepdelay": "Windscreen.SweepDelay",
+    "wipersweepdelay": "Windscreen.SweepDelay",
+    "sweepdelay": "Windscreen.SweepDelay",
+    "windscreendryingbandsize": "Windscreen.DryingBandSize",
+    "wiperdryingbandsize": "Windscreen.DryingBandSize",
+    "dryingbandsize": "Windscreen.DryingBandSize",
+    "windscreendryingspeed": "Windscreen.DryingSpeed",
+    "wiperdryingspeed": "Windscreen.DryingSpeed",
+    "dryingspeed": "Windscreen.DryingSpeed",
+    "windscreenintensity": "Windscreen.Intensity",
+    "windscreenreflectionintensity": "Windscreen.ReflectionIntensity",
+    "windscreenreflintensity": "Windscreen.ReflectionIntensity",
+    "carbeadingintensity": "Car.BeadingIntensity",
+    "beadingintensity": "Car.BeadingIntensity",
+    "rainmistopacity": "Rain.MistOpacity",
+    "mistopacity": "Rain.MistOpacity",
+    "rainparticleemissionrate": "Rain.ParticleEmissionRate",
+    "rainemissionrate": "Rain.ParticleEmissionRate",
+    "particleemissionrate": "Rain.ParticleEmissionRate",
+    "rainparticlelength": "Rain.ParticleLength",
+    "particlelength": "Rain.ParticleLength",
+    "rainparticleopacity": "Rain.ParticleOpacity",
+    "particleopacity": "Rain.ParticleOpacity",
+    "rainparticlewidth": "Rain.ParticleWidth",
+    "particlewidth": "Rain.ParticleWidth",
+    "rainwetkickupintensity": "Rain.WetKickupIntensity",
+    "wetkickupintensity": "Rain.WetKickupIntensity",
+    "tyresprayintensity": "Rain.WetKickupIntensity",
+    "postprocessdrywetblend": "PostProcess.DryWetBlend",
+    "drywetblend": "PostProcess.DryWetBlend",
+    "windintensity": "Wind.Intensity",
+    "trackdiffusescale": "Track.DiffuseScale",
+    "trackdiffusescalehighgloss": "Track.DiffuseScaleHighGloss",
+    "trackglossscale": "Track.GlossScale",
+}
+
+_FLOAT_LIT_RE = re.compile(r"[-+]?(?:\d+\.\d*|\.\d+|\d+)(?:[eE][-+]?\d+)?f?")
+
+
+def _extract_braced_block(text: str, open_idx: int) -> tuple[str, int] | None:
+    if open_idx < 0 or open_idx >= len(text) or text[open_idx] != "{":
+        return None
+    depth = 1
+    idx = open_idx + 1
+    while idx < len(text) and depth > 0:
+        ch = text[idx]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+        idx += 1
+    if depth != 0:
+        return None
+    return text[open_idx + 1 : idx - 1], idx
+
+
+def _parse_float_list(body: str) -> list[float]:
+    out: list[float] = []
+    for tok in body.split(","):
+        s = tok.strip()
+        if not s:
+            continue
+        if s.endswith(("f", "F")):
+            s = s[:-1]
+        out.append(float(s))
+    return out
+
+
+def _extract_top_level_braced_items(block: str) -> list[str]:
+    items: list[str] = []
+    idx = 0
+    while idx < len(block):
+        if block[idx] == "{":
+            res = _extract_braced_block(block, idx)
+            if res is None:
+                break
+            inner, idx = res
+            items.append(inner)
+        else:
+            idx += 1
+    return items
+
+
+def _normalize_weather_ident(ident: str) -> str:
+    s = ident.strip()
+    if len(s) >= 2 and s[0] == "k" and s[1].isupper():
+        s = s[1:]
+    if s.startswith("k_"):
+        s = s[2:]
+    return re.sub(r"[^a-z0-9]", "", s.lower())
 
 
 def extract_current_shift_static_constants(repo_root: Path = REPO_ROOT) -> dict[str, float]:
-    """Read current hardcoded static XB1 defaults from `shift-engine` C++ sources for Slice 0 baseline."""
+    """Read legacy/static XB1 defaults from `shift-engine` C++ sources (e.g. `nextgen_frame_sync.cpp`)."""
     out: dict[str, float] = {}
     atmo_h = repo_root / "apps" / "carview" / "render" / "nextgen_atmo_math.h"
     if atmo_h.is_file():
         txt = atmo_h.read_text(encoding="utf-8", errors="replace")
         patterns = {
-            "Sun.Intensity": r"sun_intensity\s*=\s*([0-9.]+)f",
+            "Atmosphere.SunIntensity": r"sun_intensity\s*=\s*([0-9.]+)f",
             "Atmosphere.RayleighScatter": r"rayleigh_scatter\s*=\s*([0-9.]+)f",
             "Atmosphere.RayleighExtinction": r"rayleigh_extinction\s*=\s*([0-9.]+)f",
             "Atmosphere.MieScatter": r"mie_scatter\s*=\s*([0-9.]+)f",
@@ -541,6 +718,242 @@ def extract_current_shift_static_constants(repo_root: Path = REPO_ROOT) -> dict[
     return out
 
 
+def extract_xb1_sky_pass_curves(repo_root: Path = REPO_ROOT) -> dict[str, Any] | None:
+    """Extract live piecewise-linear `TimeOfDay.fxb` atmosphere curves from `xb1_sky_pass.cpp`."""
+    sky_cpp = repo_root / "apps" / "carview" / "render" / "xb1_sky_pass.cpp"
+    if not sky_cpp.is_file():
+        return None
+    clean = strip_c_comments(sky_cpp.read_text(encoding="utf-8", errors="replace"))
+
+    m_hours = re.search(r"constexpr\s+float\s+kHours\s*\[[^\]]*\]\s*=\s*\{([^}]+)\}\s*;", clean)
+    if not m_hours:
+        return None
+    knot_hours = _parse_float_list(m_hours.group(1))
+    if len(knot_hours) < 2:
+        return None
+
+    m_struct = re.search(r"\bstruct\s+PresetCurves\s*\{", clean)
+    if not m_struct:
+        return None
+    struct_blk = _extract_braced_block(clean, m_struct.end() - 1)
+    if struct_blk is None:
+        return None
+    array_fields = re.findall(r"\bfloat\s+([A-Za-z_][A-Za-z0-9_]*)\s*\[[^\]]+\]\s*;", struct_blk[0])
+    field_keys = [SKY_PRESET_FIELD_TO_FXB[f] for f in array_fields if f in SKY_PRESET_FIELD_TO_FXB]
+
+    preset_curves: dict[str, dict[str, list[float]]] = {}
+    for var_name, preset_name in SKY_PRESET_VAR_TO_NAME.items():
+        m_var = re.search(rf"\bPresetCurves\s+{re.escape(var_name)}\s*=\s*\{{", clean)
+        if not m_var:
+            continue
+        blk = _extract_braced_block(clean, m_var.end() - 1)
+        if blk is None:
+            continue
+        arr_strs = _extract_top_level_braced_items(blk[0])
+        if len(arr_strs) < len(field_keys):
+            continue
+        cmap: dict[str, list[float]] = {}
+        for idx, fxb_key in enumerate(field_keys):
+            vals = _parse_float_list(arr_strs[idx])
+            if len(vals) == len(knot_hours):
+                cmap[fxb_key] = vals
+        if cmap:
+            preset_curves[preset_name] = cmap
+
+    if not preset_curves:
+        return None
+
+    static_extras = extract_current_shift_static_constants(repo_root)
+
+    def _sample_curve(vals: list[float], hour: float) -> float:
+        hr = hour % 24.0
+        if hr < 0.0:
+            hr += 24.0
+        for i in range(len(knot_hours) - 1):
+            if knot_hours[i] <= hr <= knot_hours[i + 1]:
+                span = max(knot_hours[i + 1] - knot_hours[i], 1e-4)
+                t = (hr - knot_hours[i]) / span
+                return vals[i] + (vals[i + 1] - vals[i]) * t
+        return vals[0]
+
+    def _eval(tod_hours: float, preset: str) -> dict[str, float]:
+        out: dict[str, float] = {}
+        if "Misc.VegetationTranslucency" in static_extras:
+            out["Misc.VegetationTranslucency"] = static_extras["Misc.VegetationTranslucency"]
+        p_lookup = {k.casefold(): v for k, v in preset_curves.items()}
+        cmap = p_lookup.get(preset.casefold()) or preset_curves.get("Clear") or next(iter(preset_curves.values()))
+        for fxb_key, vals in cmap.items():
+            out[fxb_key] = _sample_curve(vals, tod_hours)
+        return out
+
+    keys_parsed = sorted({k for cmap in preset_curves.values() for k in cmap})
+    return {
+        "source_file": sky_cpp.relative_to(repo_root).as_posix() if sky_cpp.is_relative_to(repo_root) else sky_cpp.as_posix(),
+        "knot_hours": knot_hours,
+        "presets": sorted(preset_curves.keys()),
+        "keys": keys_parsed,
+        "eval_fn": _eval,
+    }
+
+
+def _parse_cpp_weather_curve_initializer(init_text: str) -> fxb_parser.FloatCurve | None:
+    """Parse a C++ `{ {t, v}, ... }` or `{ {t_end, a, b, c, d}, ... }` initializer into a FloatCurve."""
+    # Unwrap outer `{{ ... }}` used by std::array
+    stripped = init_text.strip()
+    items = _extract_top_level_braced_items(stripped)
+    if len(items) == 1 and "{" in items[0]:
+        items = _extract_top_level_braced_items(items[0])
+    if not items:
+        return None
+    tuples: list[tuple[float, ...]] = []
+    for item in items:
+        if "{" in item:
+            return None
+        try:
+            nums = _parse_float_list(item)
+        except ValueError:
+            return None
+        if nums:
+            tuples.append(tuple(nums))
+    if not tuples:
+        return None
+    widths = {len(t) for t in tuples}
+    if widths == {2}:
+        return fxb_parser.FloatCurve(0, tuple(tuples))
+    if widths == {5}:
+        return fxb_parser.FloatCurve(1, tuple(tuples))
+    return None
+
+
+def extract_weather_state_curves(repo_root: Path = REPO_ROOT) -> dict[str, Any]:
+    """Extract `WeatherManager.fxb` curves & constants from `apps/carview/render/weather_state.{h,cpp}`."""
+    weather_cpp = repo_root / "apps" / "carview" / "render" / "weather_state.cpp"
+    weather_h = repo_root / "apps" / "carview" / "render" / "weather_state.h"
+    src_paths = [p for p in (weather_h, weather_cpp) if p.is_file()]
+
+    curves: dict[str, fxb_parser.FloatCurve] = {}
+    explicit_keys: set[str] = set()
+    inferred_keys: set[str] = set()
+
+    # 1. Explicit `// FXB: <ParamName>` tagged declarations OR canonical constexpr arrays/scalars
+    fxb_tag_re = re.compile(r"//\s*FXB\s*:\s*([A-Za-z0-9_.]+)")
+    arr_decl_re = re.compile(
+        r"\b(?:constexpr|static\s+const)\s+[^;=]+?\b([A-Za-z_][A-Za-z0-9_]*)\s*(?:\[[^\]]*\])*\s*=\s*\{",
+        re.MULTILINE,
+    )
+    scalar_decl_re = re.compile(
+        r"\b(?:constexpr|static\s+const)\s+(?:float|double)\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*"
+        r"([-+]?(?:\d+\.\d*|\.\d+|\d+)(?:[eE][-+]?\d+)?)f?\s*;",
+        re.MULTILINE,
+    )
+
+    for path in src_paths:
+        raw = path.read_text(encoding="utf-8", errors="replace")
+        raw_lines = raw.splitlines()
+        clean = strip_c_comments(raw)
+
+        def _tag_for_line(line_no: int) -> str | None:
+            for ln in (line_no - 1, line_no - 2):
+                if 0 <= ln < len(raw_lines):
+                    mt = fxb_tag_re.search(raw_lines[ln])
+                    if mt:
+                        return mt.group(1)
+            return None
+
+        for m in arr_decl_re.finditer(clean):
+            ident = m.group(1)
+            line_no = clean[: m.start()].count("\n") + 1
+            fxb_key = _tag_for_line(line_no) or WEATHER_IDENT_TO_FXB.get(_normalize_weather_ident(ident))
+            if not fxb_key:
+                continue
+            blk = _extract_braced_block(clean, m.end() - 1)
+            if blk is None:
+                continue
+            parsed = _parse_cpp_weather_curve_initializer(blk[0])
+            if parsed is not None:
+                curves[fxb_key] = parsed
+                explicit_keys.add(fxb_key)
+
+        for m in scalar_decl_re.finditer(clean):
+            ident = m.group(1)
+            line_no = clean[: m.start()].count("\n") + 1
+            fxb_key = _tag_for_line(line_no) or WEATHER_IDENT_TO_FXB.get(_normalize_weather_ident(ident))
+            if not fxb_key or fxb_key in explicit_keys:
+                continue
+            val = float(m.group(2))
+            curves[fxb_key] = fxb_parser.FloatCurve(0, ((0.0, val), (1.0, val)))
+            explicit_keys.add(fxb_key)
+
+    # 2. Fallback inline extraction for pre-Slice-3 / inline formulas in weather_state.cpp
+    if weather_cpp.is_file():
+        clean_cpp = strip_c_comments(weather_cpp.read_text(encoding="utf-8", errors="replace"))
+
+        # eval_xb1_wiper_clear_mask inline constants
+        m_wiper = re.search(r"\beval_xb1_wiper_clear_mask\s*\([^)]*\)\s*\{", clean_cpp)
+        if m_wiper:
+            wblk = _extract_braced_block(clean_cpp, m_wiper.end() - 1)
+            if wblk is not None:
+                wbody = wblk[0]
+                m_cyc = re.search(r"\bcycle\s*=\s*([0-9.]+)f?\s*;", wbody)
+                m_dur = re.search(r"\bif\s*\(\s*t\s*>\s*([0-9.]+)f?\s*\)", wbody)
+                if m_dur and "Windscreen.SweepDuration" not in curves:
+                    dur = float(m_dur.group(1))
+                    curves["Windscreen.SweepDuration"] = fxb_parser.FloatCurve(0, ((0.0, dur), (1.0, dur)))
+                    inferred_keys.add("Windscreen.SweepDuration")
+                if m_cyc and m_dur and "Windscreen.SweepDelay" not in curves:
+                    delay = round(float(m_cyc.group(1)) - float(m_dur.group(1)), 6)
+                    curves["Windscreen.SweepDelay"] = fxb_parser.FloatCurve(0, ((0.0, delay), (1.0, delay)))
+                    inferred_keys.add("Windscreen.SweepDelay")
+                m_band = re.search(r"\bdist\s*/\s*([0-9.]+)f?", wbody)
+                if m_band and "Windscreen.DryingBandSize" not in curves:
+                    band = float(m_band.group(1))
+                    curves["Windscreen.DryingBandSize"] = fxb_parser.FloatCurve(0, ((0.0, band), (1.0, band)))
+                    inferred_keys.add("Windscreen.DryingBandSize")
+
+        # Inline pre-Slice-3 linear runtime formulas (honestly detects drift until replaced with .fxb curves)
+        if "Road.Raindrops" not in curves and re.search(r"\braindrop_thresh\s*=\s*1\.0f?\s*-\s*r\.rain_intensity\s*;", clean_cpp):
+            curves["Road.Raindrops"] = fxb_parser.FloatCurve(0, ((0.0, 1.0), (1.0, 0.0)))
+            inferred_keys.add("Road.Raindrops")
+
+        if "RoadWetten.RealTimeReflection" not in curves and re.search(
+            r"\brt_reflection\s*=\s*std::clamp\s*\(\s*std::max\s*\(\s*r\.wetness", clean_cpp
+        ):
+            curves["RoadWetten.RealTimeReflection"] = fxb_parser.FloatCurve(0, ((0.0, 0.0), (1.0, 1.0)))
+            inferred_keys.add("RoadWetten.RealTimeReflection")
+
+        if "PostProcess.DryWetBlend" not in curves and re.search(
+            r"\bdry_wet_blend\s*=\s*std::clamp\s*\(\s*r\.wetness\s*\*\s*0\.85f?\s*\+\s*r\.rain_intensity\s*\*\s*0\.15f?",
+            clean_cpp,
+        ):
+            curves["PostProcess.DryWetBlend"] = fxb_parser.FloatCurve(0, ((0.0, 0.0), (1.0, 1.0)))
+            inferred_keys.add("PostProcess.DryWetBlend")
+
+        m_wind = re.search(r"\btgt\.wind\s*=\s*([0-9.]+)f?\s*\+\s*([0-9.]+)f?\s*\*\s*tgt\.rain\s*;", clean_cpp)
+        if m_wind and "Wind.Intensity" not in curves:
+            w0, ws = float(m_wind.group(1)), float(m_wind.group(2))
+            curves["Wind.Intensity"] = fxb_parser.FloatCurve(0, ((0.0, w0), (1.0, w0 + ws)))
+            inferred_keys.add("Wind.Intensity")
+
+        if "Car.BeadingIntensity" not in curves and re.search(
+            r"\bcar_beading\s*=\s*approach\s*\(\s*car_beading\s*,\s*tgt\.wet\b", clean_cpp
+        ):
+            curves["Car.BeadingIntensity"] = fxb_parser.FloatCurve(0, ((0.0, 0.0), (1.0, 1.0)))
+            inferred_keys.add("Car.BeadingIntensity")
+
+    def _eval(u_norm: float, _preset: str = "") -> dict[str, float]:
+        return {k: c.evaluate(u_norm) for k, c in curves.items()}
+
+    return {
+        "source_files": [
+            p.relative_to(repo_root).as_posix() if p.is_relative_to(repo_root) else p.as_posix() for p in src_paths
+        ],
+        "curves": curves,
+        "explicit_keys": sorted(explicit_keys),
+        "inferred_keys": sorted(inferred_keys),
+        "eval_fn": _eval,
+    }
+
+
 def compare_curve_values(
     reference_bank: fxb_parser.FxbBank,
     candidate_eval_fn,
@@ -548,29 +961,41 @@ def compare_curve_values(
     keys: list[str] | tuple[str, ...] | None = None,
     presets: list[str] | tuple[str, ...] = ("Clear", "Storm1", "Threatening", "Storm3"),
     tod_samples: list[float] | None = None,
+    t_norm_samples: list[float] | None = None,
     rel_tol: float = 1e-3,
     abs_tol: float = 1e-4,
+    require_all_keys: bool = False,
 ) -> dict[str, Any]:
-    """Compare candidate `(tod_hours, preset) -> {key: val}` outputs against an `FxbBank`."""
-    if tod_samples is None:
-        tod_samples = [i * 0.5 for i in range(48)]  # 0.0 .. 23.5 h in 0.5 h steps
+    """Compare candidate `(sample, preset) -> {key: val}` outputs against an `FxbBank`."""
+    use_t_norm = t_norm_samples is not None
+    sample_grid = list(t_norm_samples) if use_t_norm else (
+        list(tod_samples) if tod_samples is not None else [i * 0.5 for i in range(48)]
+    )
     avail_presets = {p.casefold(): p for p in reference_bank.preset_names}
     active_presets = [avail_presets[p.casefold()] for p in presets if p.casefold() in avail_presets]
     if not active_presets:
         active_presets = [reference_bank.primary_schema_name]
 
     drifts: list[dict[str, Any]] = []
+    missing_keys: set[str] = set()
     checked = 0
     max_rel_err = 0.0
     max_abs_err = 0.0
 
     for preset in active_presets:
-        for tod_h in tod_samples:
-            ref_vals = reference_bank.evaluate(tod_h, preset)
-            cand_vals = candidate_eval_fn(tod_h, preset)
+        for sample_val in sample_grid:
+            if use_t_norm:
+                ref_vals = reference_bank.evaluate(0.0, preset, t_norm=sample_val)
+            else:
+                ref_vals = reference_bank.evaluate(sample_val, preset)
+            cand_vals = candidate_eval_fn(sample_val, preset)
             eval_keys = list(keys) if keys is not None else sorted(set(ref_vals) & set(cand_vals))
             for k in eval_keys:
-                if k not in ref_vals or k not in cand_vals:
+                if k not in ref_vals:
+                    continue
+                if k not in cand_vals:
+                    if require_all_keys:
+                        missing_keys.add(k)
                     continue
                 rv, cv = ref_vals[k], cand_vals[k]
                 if isinstance(rv, (int, float)) and isinstance(cv, (int, float)):
@@ -583,15 +1008,19 @@ def compare_curve_values(
                     is_norm = 0.0 <= float(rv) <= 1.0
                     failed = (ae > abs_tol) if is_norm else (re_val > rel_tol and ae > abs_tol)
                     if failed:
-                        drifts.append({
+                        entry: dict[str, Any] = {
                             "key": k,
                             "preset": preset,
-                            "tod_hours": tod_h,
                             "expected": round(float(rv), 6),
                             "actual": round(float(cv), 6),
                             "abs_err": round(ae, 6),
                             "rel_err": round(re_val, 6),
-                        })
+                        }
+                        if use_t_norm:
+                            entry["t_norm"] = round(float(sample_val), 6)
+                        else:
+                            entry["tod_hours"] = sample_val
+                        drifts.append(entry)
 
     # Summarize worst drift per key so reports stay concise and actionable
     worst_by_key: dict[str, dict[str, Any]] = {}
@@ -602,11 +1031,12 @@ def compare_curve_values(
 
     return {
         "check": "ST-3",
-        "passed": len(drifts) == 0 and checked > 0,
+        "passed": len(drifts) == 0 and len(missing_keys) == 0 and checked > 0,
         "bank_name": reference_bank.root_name,
         "bank_param_count": reference_bank.param_count,
         "presets_checked": active_presets,
         "samples_checked": checked,
+        "missing_keys": sorted(missing_keys),
         "drift_count": len(drifts),
         "max_abs_err": round(max_abs_err, 6),
         "max_rel_err": round(max_rel_err, 6),
@@ -619,7 +1049,7 @@ def audit_st3_fxb_curves(
     *,
     repo_root: Path = REPO_ROOT,
 ) -> dict[str, Any]:
-    """ST-3: Verify WeatherManager.fxb (45 params) + TimeOfDay.fxb (227 params) vs shift-engine constants."""
+    """ST-3: Verify TimeOfDay.fxb (227 params) vs xb1_sky_pass.cpp and WeatherManager.fxb (45 params) vs weather_state.cpp."""
     mount = resolve_xb1_mount(xb1_mount)
     tod_path = mount / "media" / "timeofday" / "xboxone" / "TimeOfDay.fxb"
     weather_path = mount / "media" / "weather" / "xboxone" / "WeatherManager.fxb"
@@ -640,18 +1070,61 @@ def audit_st3_fxb_curves(
         report["tod_summary"] = tod_bank.summary()
         if tod_bank.param_count != 227:
             report["issues"].append(f"Expected 227 TimeOfDay.fxb params, got {tod_bank.param_count}")
-        static_consts = extract_current_shift_static_constants(repo_root)
-        tod_cmp = compare_curve_values(
-            tod_bank,
-            lambda _tod, _preset: static_consts,
-            keys=[k for k in TRACKED_TOD_SCALAR_KEYS if k in static_consts],
-        )
-        report["tod_curve_parity"] = tod_cmp
-        if not tod_cmp["passed"]:
-            report["issues"].append(
-                f"TimeOfDay.fxb static constant drift across {len(tod_cmp['worst_drifts_by_key'])} key(s) "
-                f"(max_abs_err={tod_cmp['max_abs_err']}, max_rel_err={tod_cmp['max_rel_err']})"
+
+        sky_curves = extract_xb1_sky_pass_curves(repo_root)
+        if sky_curves is not None:
+            report["tod_source"] = {
+                "file": sky_curves["source_file"],
+                "knot_hours": sky_curves["knot_hours"],
+                "presets": sky_curves["presets"],
+                "keys": sky_curves["keys"],
+            }
+            # 1. Exact knot-hour verification at xb1_sky_pass.cpp's declared kHours (< 24h)
+            knot_hours_eval = [h for h in sky_curves["knot_hours"] if h < 24.0]
+            knot_cmp = compare_curve_values(
+                tod_bank,
+                sky_curves["eval_fn"],
+                keys=TRACKED_TOD_ATMO_KEYS,
+                tod_samples=knot_hours_eval,
+                require_all_keys=True,
             )
+            report["tod_knot_parity"] = knot_cmp
+            if not knot_cmp["passed"]:
+                report["issues"].append(
+                    f"xb1_sky_pass.cpp TimeOfDay.fxb knot drift across {len(knot_cmp['worst_drifts_by_key'])} key(s), "
+                    f"missing={len(knot_cmp['missing_keys'])} "
+                    f"(max_abs_err={knot_cmp['max_abs_err']}, max_rel_err={knot_cmp['max_rel_err']})"
+                )
+
+            # 2. Full 48-sample (0.0h..23.5h @ 0.5h) ST-3 curve parity check
+            tod_cmp = compare_curve_values(
+                tod_bank,
+                sky_curves["eval_fn"],
+                keys=TRACKED_TOD_SCALAR_KEYS,
+                require_all_keys=True,
+            )
+            report["tod_curve_parity"] = tod_cmp
+            if not tod_cmp["passed"]:
+                report["issues"].append(
+                    f"xb1_sky_pass.cpp 48-sample TimeOfDay.fxb curve drift across "
+                    f"{len(tod_cmp['worst_drifts_by_key'])} key(s), missing={len(tod_cmp['missing_keys'])} "
+                    f"(max_abs_err={tod_cmp['max_abs_err']}, max_rel_err={tod_cmp['max_rel_err']})"
+                )
+        else:
+            static_consts = extract_current_shift_static_constants(repo_root)
+            tod_cmp = compare_curve_values(
+                tod_bank,
+                lambda _tod, _preset: static_consts,
+                keys=TRACKED_TOD_SCALAR_KEYS,
+                require_all_keys=True,
+            )
+            report["tod_curve_parity"] = tod_cmp
+            if not tod_cmp["passed"]:
+                report["issues"].append(
+                    f"TimeOfDay.fxb static constant drift across {len(tod_cmp['worst_drifts_by_key'])} key(s), "
+                    f"missing={len(tod_cmp['missing_keys'])} "
+                    f"(max_abs_err={tod_cmp['max_abs_err']}, max_rel_err={tod_cmp['max_rel_err']})"
+                )
 
     if not weather_path.is_file():
         report["issues"].append(f"Missing WeatherManager.fxb at {weather_path}")
@@ -660,6 +1133,36 @@ def audit_st3_fxb_curves(
         report["weather_summary"] = w_bank.summary()
         if w_bank.param_count != 45:
             report["issues"].append(f"Expected 45 WeatherManager.fxb params, got {w_bank.param_count}")
+
+        w_extracted = extract_weather_state_curves(repo_root)
+        report["weather_source"] = {
+            "files": w_extracted["source_files"],
+            "explicit_keys": w_extracted["explicit_keys"],
+            "inferred_keys": w_extracted["inferred_keys"],
+        }
+        # Include Track.* keys when defined in C++, plus all 24 mandatory Slice 3 weather keys
+        extra_track = [
+            k for k in ("Track.DiffuseScale", "Track.DiffuseScaleHighGloss", "Track.GlossScale")
+            if k in w_extracted["curves"]
+        ]
+        w_keys = list(TRACKED_WEATHER_CURVE_KEYS) + extra_track
+        w_samples = [i / 40.0 for i in range(41)]
+        w_cmp = compare_curve_values(
+            w_bank,
+            w_extracted["eval_fn"],
+            keys=w_keys,
+            presets=(w_bank.primary_schema_name,),
+            t_norm_samples=w_samples,
+            require_all_keys=True,
+        )
+        report["weather_curve_parity"] = w_cmp
+        if not w_cmp["passed"]:
+            report["issues"].append(
+                f"weather_state.cpp WeatherManager.fxb parity RED: "
+                f"{len(w_cmp['worst_drifts_by_key'])} drifted key(s), "
+                f"{len(w_cmp['missing_keys'])} missing key(s) "
+                f"(max_abs_err={w_cmp['max_abs_err']}, max_rel_err={w_cmp['max_rel_err']})"
+            )
 
     report["passed"] = len(report["issues"]) == 0
     return report

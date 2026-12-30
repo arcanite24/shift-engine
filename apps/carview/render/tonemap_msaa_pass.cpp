@@ -11,7 +11,9 @@
 #include "post_vert_spv.h"
 #include "render/xb1_bloom_pass.h"
 #include "render/xb1_lut8_grading_pass.h"
+#include "render/xb1_rain_vfx_pass.h"
 #include "render/xb1_sky_pass.h"
+#include "render/xb1_ssr_pass.h"
 
 namespace carview::detail {
 namespace {
@@ -303,6 +305,8 @@ void destroy_tonemap_msaa(const Renderer* owner) {
   destroy_xb1_bloom(owner);
   destroy_xb1_lut8(owner);
   destroy_xb1_sky(owner);
+  destroy_xb1_ssr(owner);
+  destroy_xb1_rain(owner);
 }
 
 }  // namespace carview::detail
