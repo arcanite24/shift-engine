@@ -995,7 +995,7 @@ void Showroom::set_pgeo_instances(const std::vector<world::AnimatedPgeoInstance>
     if (!inst.obj || inst.submesh_index >= inst.obj->submeshes.size()) continue;
     auto it = pgeo_gpu_meshes_.find(inst.variant_key);
     if (it == pgeo_gpu_meshes_.end()) {
-      if (new_pgeo_uploads >= 1) continue;
+      if (!inst.is_daytime_beam && new_pgeo_uploads >= 1) continue;
       ++new_pgeo_uploads;
       const auto& sm = inst.obj->submeshes[inst.submesh_index];
       if (sm.indices.size() < 3u) continue;
@@ -1066,7 +1066,7 @@ void Showroom::set_pgeo_instances(const std::vector<world::AnimatedPgeoInstance>
       gpu_mesh.bounds_radius = std::sqrt(max_r2) + 0.5f,
       gpu_mesh.alpha_blend = inst.is_balloon_flame || is_beam || sm.alpha_blend;
       gpu_mesh.is_balloon_flame = inst.is_balloon_flame, gpu_mesh.is_stage_light_beam = is_beam,
-      gpu_mesh.tex_set = pgeo_tex_set;
+      gpu_mesh.is_daytime_beam = inst.is_daytime_beam, gpu_mesh.tex_set = pgeo_tex_set;
       auto upload_pgeo_buf = [&](const void* src, VkDeviceSize bytes, VkBufferUsageFlags usage, auto& dst) -> bool {
         void* p = nullptr;
         if (!r_.create_buffer(bytes, usage, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
@@ -1344,7 +1344,7 @@ void Showroom::record_debris_pass(VkCommandBuffer cmd, bool blended) {
     VkBuffer bound_vb = VK_NULL_HANDLE;
     for (const auto& ad : pgeo_active_draws_) {
       if (!ad.mesh || ad.mesh->index_count == 0) continue;
-      if (hide_day_beams && ad.mesh->is_stage_light_beam) continue;
+      if (hide_day_beams && ad.mesh->is_stage_light_beam && !ad.mesh->is_daytime_beam) continue;
       const bool use_alpha = ad.mesh->alpha_blend && alpha_pipe;
       // WLD-05: Opaque rigid .pgeo props render pre-sky; alpha-blended balloon flames and
       // festival searchlights render post-sky so the opaque sky pass never overwrites them.
@@ -1386,7 +1386,9 @@ void Showroom::record_debris_pass(VkCommandBuffer cmd, bool blended) {
       ppc.params[0] = is_beam ? 3.0f : (use_alpha ? 2.0f : 0.0f);  // kAdditive beams, kAlpha flames, kOpaque props
       ppc.params[1] = has_tex ? 1.0f : 65536.0f;
       ppc.params[3] = is_beam ? 2.0f : 1.0f;  // 2.0 = retail PS f43ab9ca7d lit volumetric light cone
-      ppc.uv1[3] = is_beam ? (pc.uv1[3] * std::clamp((frame_.sky_color[3] - 0.08f) / 0.28f, 0.0f, 1.0f)) : pc.uv1[3];
+      ppc.uv1[3] = (is_beam && !ad.mesh->is_daytime_beam)
+                       ? (pc.uv1[3] * std::clamp((frame_.sky_color[3] - 0.08f) / 0.28f, 0.0f, 1.0f))
+                       : pc.uv1[3];
       if (ad.mesh->is_balloon_flame)
         ppc.tint[0] = ppc.tint[1] = ad.pulse, ppc.tint[2] = ppc.tint[3] = 1.0f;
       else if (has_tex)

@@ -442,7 +442,7 @@ class AnimatedWorldSystem {
     std::array<float, 3> bounds_center{0.0f, 0.0f, 0.0f};
     float bounds_height = 1.0f, pulse = 1.0f;
     AnimatedPgeoCategory category = AnimatedPgeoCategory::kBalloon;
-    bool is_balloon_flame = false, is_balloon_basket = false, is_stage_light_beam = false;
+    bool is_balloon_flame = false, is_balloon_basket = false, is_stage_light_beam = false, is_daytime_beam = false;
     uint64_t variant_key = 0, instance_id = 0;
     const void* skin_bones = nullptr;  // optional pointer to packed PgeoBone32[skin_bone_count]
     uint16_t skin_bone_count = 0;

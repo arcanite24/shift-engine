@@ -1582,7 +1582,7 @@ class Showroom {
     Renderer::Buffer vb, ib;
     uint32_t vertex_count = 0, index_count = 0;
     float bounds_radius = 12.0f;
-    bool alpha_blend = false, is_balloon_flame = false, is_stage_light_beam = false;
+    bool alpha_blend = false, is_balloon_flame = false, is_stage_light_beam = false, is_daytime_beam = false;
     VkDescriptorSet tex_set = VK_NULL_HANDLE;
   };
   struct ActivePgeoDraw {

@@ -33,6 +33,29 @@ std::string normalize_effect_key(const char* raw, size_t max_len) {
   return out;
 }
 
+const world::ParticleEffectDef* lookup_effect_or_composite(const world::ParticleLibrary& lib, const std::string& key) {
+  if (key.empty()) return nullptr;
+  if (const auto* def = lib.find_effect(key)) return def;
+  for (const std::string& sub : world::resolve_composite_effect(&lib, key)) {
+    if (const auto* cdef = lib.find_effect(sub)) return cdef;
+  }
+  return nullptr;
+}
+
+// Retail CParticleSystemManagerNew::CreateUniqueEmitter formats cloned runtime emitter keys as
+// "%s%d" using a monotonic ID (e.g. "AMB_Ground_Flare23", "AMB_Ground_Flare_Initial_Glow25",
+// "AMB_Ground_Flare_128", "Backfire17"). Always try exact XML names first so real numbered XMLs
+// ("dust1", "amb_ground_flare_1") never collide, then strip trailing digits right-to-left.
+const world::ParticleEffectDef* resolve_guest_effect_def(const world::ParticleLibrary& lib, const std::string& key) {
+  if (const auto* exact = lookup_effect_or_composite(lib, key)) return exact;
+  std::string cand = key;
+  while (cand.size() > 1u && std::isdigit(static_cast<unsigned char>(cand.back())) != 0) {
+    cand.pop_back();
+    if (const auto* def = lookup_effect_or_composite(lib, cand)) return def;
+  }
+  return nullptr;
+}
+
 uint16_t intern_tex_slot(const std::string& tex_name, std::unordered_map<std::string, uint16_t>& slot_map,
                          std::vector<std::string>& used_textures) {
   if (tex_name.empty()) return 0u;
@@ -278,22 +301,7 @@ void reconcile_guest_particles(const world::ParticleLibrary& lib, const ShiftFra
       def = dit->second;
     } else {
       const std::string key = normalize_effect_key(em.effect_name, sizeof(em.effect_name));
-      def = key.empty() ? nullptr : lib.find_effect(key);
-      if (!def && !key.empty()) {
-        for (const std::string& sub : world::resolve_composite_effect(&lib, key)) {
-          if (const auto* cdef = lib.find_effect(sub)) {
-            def = cdef;
-            break;
-          }
-        }
-      }
-      if (!def && key.rfind("amb_ground_flare_", 0u) == 0u) {
-        def = lib.find_effect("amb_ground_flare");
-      }
-      if (!def && key.size() > 8u && key.rfind("backfire", 0u) == 0u &&
-          std::all_of(key.begin() + 8, key.end(), [](unsigned char c) { return std::isdigit(c) != 0; })) {
-        def = lib.find_effect("backfire");
-      }
+      def = resolve_guest_effect_def(lib, key);
       if (def_cache.size() > 512u) def_cache.clear();
       def_cache.emplace(std::string(raw_sv), def);
     }

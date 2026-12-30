@@ -738,6 +738,46 @@ void test_particle_library_reload_invalidates_def_cache() {
   }
 }
 
+void test_checkpoint_flare_unique_emitters() {
+  world::ParticleLibrary lib;
+  const char* const fx[][3] = {
+      {"amb_ground_flare", "gr_smokeflare_diff.xds", "AMB_Ground_Flare23"},
+      {"amb_ground_flare_1", "gr_smokeflare_1_diff.xds", "AMB_Ground_Flare_128"},
+      {"amb_ground_flare_sparks", "gr_flare_sparks.xds", "AMB_Ground_Flare_Sparks26"},
+      {"amb_ground_flare_linger", "gr_flare_linger.xds", "AMB_Ground_Flare_Linger24"},
+  };
+  ShiftParticleEmitterState ems[5]{};
+  ShiftParticleState ps[5]{};
+  for (uint32_t i = 0u; i < 5u; ++i) {
+    if (i < 4u) {
+      world::ParticleEffectDef d{};
+      d.name = fx[i][0];
+      d.texture_name = fx[i][1];
+      d.additive = (i == 2u);
+      lib.add_effect(d);
+    }
+    std::snprintf(ems[i].effect_name, sizeof(ems[i].effect_name), "%s", i < 4u ? fx[i][2] : "NonExistent_Flare99");
+    ems[i].first_particle = i;
+    ems[i].particle_count = 1u;
+    ps[i] = {{float(i) * 3.0f, 2.0f, 0.0f}, {0.0f, 0.0f, 0.0f}, 1.0f, 1.0f, 0.25f, 1.0f, 0.0f, 0.0f};
+  }
+  ShiftFrameDesc f{};
+  f.frame_flags = SHIFT_FRAME_FLAG_AUTH_PARTICLES;
+  f.particle_emitters = ems;
+  f.particle_emitter_count = 5u;
+  f.particles = ps;
+  f.particle_count = 5u;
+  std::vector<world::ParticleSprite> alpha, add;
+  std::vector<std::string> tex;
+  ParticleReconcileDiag diag{};
+  reconcile_guest_particles(lib, f, {0.0f, 1.0f, -5.0f}, alpha, add, tex, &diag);
+  if (alpha.size() != 3u || add.size() != 1u) fail_msg("cp_flare_route", "expected 3 alpha + 1 additive");
+  for (const char* need : {"gr_smokeflare_diff.xds", "gr_smokeflare_1_diff.xds", "gr_flare_sparks.xds"})
+    if (std::find(tex.begin(), tex.end(), need) == tex.end()) fail_msg("cp_flare_tex", need);
+  if (diag.unresolved_effect_count != 1u || diag.unresolved_effects != std::vector<std::string>{"nonexistent_flare99"})
+    fail_msg("NC_cp_flare_unknown", "unknown suffixed flare must fail loudly");
+}
+
 }  // namespace
 
 int main() {
@@ -750,6 +790,7 @@ int main() {
   test_mounted_fm3_and_fh2_vfs_particles();
   test_pass_d_auth_particles_collision_and_debris_contract();
   test_particle_library_reload_invalidates_def_cache();
+  test_checkpoint_flare_unique_emitters();
   if (g_fails > 0) {
     std::fprintf(stderr, "particles_ownership_tests FAILED (%d failures)\n", g_fails);
     return 1;

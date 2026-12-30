@@ -219,6 +219,8 @@ void test_retail_kind4_pgeo_corpus_contract() {
       "anim_farm_windmillmetal.pgeo",
       "anim_airwalker_001.pgeo",
       "anim_showcase_event_helicopter_race_2.pgeo",
+      "anim_gply_laser_checkpoint.pgeo",
+      "anim_gply_final_laser.pgeo",
   };
   for (const char* target : required_assets) {
     const fh1::ArchiveMember* found = nullptr;
@@ -648,6 +650,115 @@ void test_world_kind4_fairground_textures() {
   }
 }
 
+void test_checkpoint_laser_daytime_and_dedup() {
+  auto make_laser = [](const char* name) {
+    world::AnimatedPgeoObject o = make_dummy_pgeo(name, world::AnimatedPgeoCategory::kStageLight, 2);
+    o.submeshes[0].additive_beam = false;  // opaque projector pod
+    o.submeshes[1].additive_beam = true;   // 614m-757m additive laser card
+    return o;
+  };
+  world::SpectatorCatalog cat;
+  cat.pgeo_objects.push_back(make_laser("ANIM_GPLY_Laser_Checkpoint"));
+  cat.pgeo_objects.push_back(make_laser("ANIM_GPLY_Final_Laser"));
+  world::AnimatedPgeoObject stage =
+      make_dummy_pgeo("ANIM_MainStage_Lasers", world::AnimatedPgeoCategory::kStageLight, 2);
+  stage.submeshes[0].additive_beam = false;
+  stage.submeshes[1].additive_beam = true;
+  cat.pgeo_objects.push_back(stage);
+
+  // 1. Live guest animated_objects path: checkpoint laser beams are daytime-visible; pods stay opaque;
+  //    night-only stage searchlight beams keep is_daytime_beam == false (negative control).
+  ShiftAnimatedObjectState aos[2]{};
+  std::snprintf(aos[0].pgeo_name, sizeof(aos[0].pgeo_name), "ANIM_GPLY_Laser_Checkpoint");
+  aos[0].instance_id = 0x5001ull;
+  aos[0].pos[0] = 100.0;
+  aos[0].pos[1] = 12.0;
+  aos[0].pos[2] = -250.0;
+  aos[0].scale = 1.0f;
+  aos[0].quat[3] = 1.0f;
+
+  std::snprintf(aos[1].pgeo_name, sizeof(aos[1].pgeo_name), "ANIM_MainStage_Lasers");
+  aos[1].instance_id = 0x5002ull;
+  aos[1].pos[0] = 200.0;
+  aos[1].pos[1] = 15.0;
+  aos[1].pos[2] = -300.0;
+  aos[1].scale = 1.0f;
+  aos[1].quat[3] = 1.0f;
+
+  // Also include an active checkpoint on the same frame to verify deduplication (no double beacons).
+  ShiftCheckpointState cp{};
+  cp.center[0] = 100.0f;
+  cp.center[1] = 12.0f;
+  cp.center[2] = -250.0f;
+  cp.indicator_a[0] = 92.0f;
+  cp.indicator_a[1] = 12.0f;
+  cp.indicator_a[2] = -250.0f;
+  cp.indicator_b[0] = 108.0f;
+  cp.indicator_b[1] = 12.0f;
+  cp.indicator_b[2] = -250.0f;
+  cp.indicator_count = 2u;
+  cp.is_active = 1u;
+
+  ShiftFrameDesc f{};
+  f.frame_flags = SHIFT_FRAME_FLAG_AUTH_ANIM_PGEO;
+  f.animated_objects = aos;
+  f.animated_object_count = 2u;
+  f.checkpoints = &cp;
+  f.checkpoint_count = 1u;
+
+  std::vector<world::AnimatedPgeoInstance> insts;
+  reconcile_runtime_pgeos(cat, f, nullptr, insts);
+  if (insts.size() != 4u) {
+    fail_msg("cp_dedup_count",
+             "expected 4 submesh instances (2 cp + 2 stage, deduped), got " + std::to_string(insts.size()));
+    return;
+  }
+  // Checkpoint pod (opaque) vs beam (daytime additive).
+  if (insts[0].is_stage_light_beam || insts[0].is_daytime_beam) {
+    fail_msg("cp_pod_opaque", "checkpoint projector pod must stay opaque (not additive/daytime beam)");
+  }
+  if (!insts[1].is_stage_light_beam || !insts[1].is_daytime_beam) {
+    fail_msg("cp_beam_daytime",
+             "ANIM_GPLY_Laser_Checkpoint additive beam must set is_stage_light_beam && is_daytime_beam");
+  }
+  // NEGATIVE CONTROL: night-only festival stage laser MUST NOT set is_daytime_beam!
+  if (!insts[3].is_stage_light_beam || insts[3].is_daytime_beam) {
+    fail_msg("NC_stage_night_only", "ANIM_MainStage_Lasers must keep is_daytime_beam == false");
+  }
+
+  // 2. Fallback frame.checkpoints path when no guest laser is in animated_objects (e.g. finish gate).
+  ShiftCheckpointState fin = cp;
+  fin.is_finish = 1u;
+  ShiftFrameDesc f_fb{};
+  f_fb.frame_flags = SHIFT_FRAME_FLAG_AUTH_ANIM_PGEO;
+  f_fb.checkpoints = &fin;
+  f_fb.checkpoint_count = 1u;
+  reconcile_runtime_pgeos(cat, f_fb, nullptr, insts);
+  if (insts.size() != 4u) {
+    fail_msg("cp_fallback_finish",
+             "expected 4 instances (2 beacons x 2 submeshes), got " + std::to_string(insts.size()));
+  } else if (insts[0].is_stage_light_beam || insts[0].is_daytime_beam || !insts[1].is_stage_light_beam ||
+             !insts[1].is_daytime_beam) {
+    fail_msg("cp_fallback_flags", "fallback finish laser pod/beam flags wrong");
+  }
+
+  // NEGATIVE CONTROL: inactive checkpoint emits 0 instances.
+  fin.is_active = 0u;
+  reconcile_runtime_pgeos(cat, f_fb, nullptr, insts);
+  if (!insts.empty()) fail_msg("NC_cp_inactive", "inactive checkpoint must emit 0 instances");
+
+  // 3. Showroom VFX daytime draw guard contract + negative control.
+  const std::filesystem::path vfx_path =
+      std::filesystem::path(__FILE__).parent_path().parent_path() / "apps" / "carview" / "showroom_vfx.cpp";
+  std::ifstream ifs(vfx_path, std::ios::binary);
+  const std::string vfx_src((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+  if (vfx_src.find("is_daytime_beam") == std::string::npos ||
+      vfx_src.find("hide_day_beams && ad.mesh->is_stage_light_beam && !ad.mesh->is_daytime_beam") ==
+          std::string::npos) {
+    fail_msg("cp_vfx_daytime_guard", "showroom_vfx.cpp must exempt is_daytime_beam from hide_day_beams cull");
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -658,6 +769,7 @@ int main() {
   test_gap3_retail_additive_beam_flag();
   test_gap4_skinned_pgeo_decoding_and_skinning();
   test_world_kind4_fairground_textures();
+  test_checkpoint_laser_daytime_and_dedup();
   if (g_fails > 0) {
     std::fprintf(stderr, "pgeo_anim_ownership_tests FAILED (%d failures)\n", g_fails);
     return 1;

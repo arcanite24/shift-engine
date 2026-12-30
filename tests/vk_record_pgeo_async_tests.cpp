@@ -174,7 +174,7 @@ AuditResult audit_round6_upload_scheduler_and_table(const std::string& sched_src
 
 AuditResult audit_round7_festival_hub_opts(const std::string& vfx_src, const std::string& sh_src,
                                            const std::string& dr_src, const std::string& wg_src) {
-  if (vfx_src.find("if (new_pgeo_uploads >= 1) continue;") == std::string::npos) {
+  if (vfx_src.find("new_pgeo_uploads >= 1) continue;") == std::string::npos) {
     return {false, "pgeo_upload_cap_not_1"};
   }
   if (vfx_src.find("particle_gpu_pool_->append_run(is_additive, false, run_start, run_count") == std::string::npos) {

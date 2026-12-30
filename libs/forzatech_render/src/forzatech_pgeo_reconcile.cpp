@@ -67,6 +67,11 @@ const CachedPgeoMeta& cached_pgeo_meta(const world::AnimatedPgeoObject& obj) {
   return it->second;
 }
 
+bool is_gameplay_checkpoint_laser_name(std::string_view name) {
+  return shift::core::icontains_ascii(name, "gply_laser_checkpoint") ||
+         shift::core::icontains_ascii(name, "gply_final_laser");
+}
+
 void emit_runtime_pgeo_quat(const world::AnimatedPgeoObject* obj, double px, double py, double pz,
                             const float quat_xyzw[4], float scale, const std::array<uint8_t, 3>& rgb, bool is_beam,
                             uint64_t vkey_base, float real_t, std::vector<world::AnimatedPgeoInstance>& out,
@@ -126,8 +131,17 @@ void emit_runtime_pgeo_quat(const world::AnimatedPgeoObject* obj, double px, dou
     tz -= double(m20 * vtx_cx + m21 * vtx_cy + m22 * vtx_cz);
   }
 
+  const bool is_gameplay_laser = is_beam || is_gameplay_checkpoint_laser_name(obj->name);
+  bool has_explicit_beam_submesh = false;
+  for (const auto& sm : obj->submeshes) {
+    if (sm.additive_beam) {
+      has_explicit_beam_submesh = true;
+      break;
+    }
+  }
   for (size_t si = 0; si < obj->submeshes.size(); ++si) {
     if (filter_mesh_group >= 0 && obj->submeshes[si].mesh_group != filter_mesh_group) continue;
+    const bool sub_is_beam = obj->submeshes[si].additive_beam || (is_beam && !has_explicit_beam_submesh);
     world::AnimatedPgeoInstance inst{};
     inst.obj = obj;
     inst.submesh_index = si;
@@ -150,8 +164,9 @@ void emit_runtime_pgeo_quat(const world::AnimatedPgeoObject* obj, double px, dou
     inst.bounds_center = {0.0f, 0.0f, 0.0f};
     inst.bounds_height = vtx_h;
     inst.pulse = pulse_val;
-    inst.category = is_beam ? world::AnimatedPgeoCategory::kStageLight : obj->category;
-    inst.is_stage_light_beam = is_beam || obj->submeshes[si].additive_beam;
+    inst.category = sub_is_beam ? world::AnimatedPgeoCategory::kStageLight : obj->category;
+    inst.is_stage_light_beam = sub_is_beam;
+    inst.is_daytime_beam = sub_is_beam && is_gameplay_laser;
     inst.variant_key = vkey_base ^ uint64_t(si);
     inst.instance_id = instance_id;
     if (obj->submeshes[si].is_skinned && skin_bones && skin_bone_count > 0u) {
@@ -299,7 +314,17 @@ void reconcile_runtime_pgeos(const world::SpectatorCatalog& cat, const ShiftFram
   if (auth_guest) {
     out.clear();
   }
-  if (frame.checkpoints && frame.checkpoint_count > 0u) {
+  bool has_guest_checkpoint_laser = false;
+  if (frame.animated_objects && frame.animated_object_count > 0u) {
+    for (uint32_t i = 0; i < frame.animated_object_count; ++i) {
+      const auto& ao = frame.animated_objects[i];
+      if (ao.pgeo_name[0] != '\0' && is_gameplay_checkpoint_laser_name(ao.pgeo_name)) {
+        has_guest_checkpoint_laser = true;
+        break;
+      }
+    }
+  }
+  if (!has_guest_checkpoint_laser && frame.checkpoints && frame.checkpoint_count > 0u) {
     thread_local PgeoLookupCache cp_cache;
     thread_local CheckpointHeightCache cp_heights;
     const auto* cp_obj = cp_cache.resolve(cat, "anim_gply_laser_checkpoint");
