@@ -1020,7 +1020,7 @@ vec4 eval_world_terrain_road_family(uint blend, uint flags, uint mat_idx, uvec4 
                                 clamp(refl_strength * 0.42, 0.12, 0.85);
       if (kWorldNextGen && frame.nextgen_flags.y >= 0.5) {
         env_refl = xb1_clamp_shadowed_ibl(env_refl, shade, max(frame.nextgen_ibl_params.x, 0.05));
-        float g_aa = xb1_grad_spec_aa(clamp(refl_strength * 0.5, 0.05, 1.0), n, max(frame.nextgen_ibl_params.y, 0.5));
+        float g_aa = xb1_grad_spec_aa(clamp(refl_strength * 0.5, 0.05, 1.0), n, max(frame.nextgen_ibl_params.w, 0.05));
         fres_refl = xb1_lagarde_fresnel(0.04, g_aa, nv_r) * refl_mask * clamp(refl_strength * 0.85, 0.18, 1.0);
       }
       mediump vec3 satin_sheen = hemi_amb * (0.06 + 0.06 * up_fac) * refl_mask;
@@ -1208,6 +1208,9 @@ vec4 eval_world_terrain_road_family(uint blend, uint flags, uint mat_idx, uvec4 
       highp vec3 h_wet = safe_half_vec(vec3(view), vec3(sun));
       highp float nh_w = clamp(dot(vec3(n), h_wet), 0.0, 1.0);
       highp float w_pow = min(xb1_gloss_to_spec_power(wet_res.gloss), 4096.0);
+      if (frame.nextgen_flags.y >= 0.5) {
+        w_pow = xb1_grad_spec_aa_pow(w_pow, n, max(frame.nextgen_ibl_params.w, 0.05));
+      }
       highp float w_norm = clamp((w_pow + 2.0) * 0.0397887, 0.1, 48.0);
       highp float spec_w = min(safe_spec_pow(nh_w, w_pow) * w_norm * float(wet_fres), 16.0);
       colour += sun_col * float(spec_w) * ndl * shade * draw.up.w;

@@ -342,7 +342,7 @@ void Showroom::write_frame_ubo(MappedRing& ring, uint32_t slot, const ShowroomFr
   copy.cockpit_mfd_ext[3] = std::clamp(lamp_vectors_.dynamic_lights_2[0], 0.0f, 1.0f);
   copy.env_basis_y[3] = wind_dir_[0], copy.env_basis_z[3] = wind_dir_[1];
   sync_nextgen_frame_uniforms(this, copy, r_.graphics_settings().nextgen, hub_room_active_ || sky_hidden_,
-                              tunnel_blend_, world_origin_, world_transform_);
+                              tunnel_blend_, world_origin_, world_transform_, &lamp_vectors_);
   for (int r = 0; r < 3; ++r) {
     for (int k = 0; k < 4; ++k) {
       copy.region_two_tone[r][k] = region_two_tone_[r][k];

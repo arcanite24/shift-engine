@@ -242,9 +242,10 @@ add_test(NAME event_skill_xp_tests COMMAND event_skill_xp_tests)
 add_executable(nextgen_xb1_graphics_tests nextgen_xb1_graphics_tests.cpp
                ../apps/carview/render/modern_core.cpp ../apps/carview/render/modern_settings.cpp
                ../apps/carview/render/nextgen_settings.cpp ../apps/carview/render/nextgen_frame_sync.cpp
+               ../apps/carview/render/xb1_tod_curves.cpp
                ../apps/carview/render/weather_state.cpp ../apps/carview/render/weather_vfx.cpp
                ../apps/carview/rt_logic.cpp)
-target_include_directories(nextgen_xb1_graphics_tests PRIVATE ../apps/carview ../libs/forzatech_render/include ../libs/world/include ../libs/fh1data/include)
+target_include_directories(nextgen_xb1_graphics_tests PRIVATE ../apps/carview ../libs/forzatech_render/include ../libs/world/include ../libs/fh1data/include ../libs/drive/include)
 target_link_libraries(nextgen_xb1_graphics_tests PRIVATE shift_core)
 add_test(NAME nextgen_xb1_graphics_tests COMMAND nextgen_xb1_graphics_tests)
 
@@ -2143,7 +2144,7 @@ add_test(NAME shadow_stability_parity_tests COMMAND shadow_stability_parity_test
 
 if(SHIFT_BUILD_CARVIEW AND SHIFT_BUILD_FORZATECH_RENDER AND NOT EMSCRIPTEN)
   add_executable(xb1_shader_probe_tests xb1_shader_probe_tests.cpp xb1_slice1_post_probes.cpp xb1_slice2_sky_probes.cpp
-                                        xb1_slice3_weather_probes.cpp)
+                                        xb1_slice3_weather_probes.cpp xb1_slice4_pbr_probes.cpp)
   target_include_directories(xb1_shader_probe_tests PRIVATE
     ${CMAKE_BINARY_DIR}/generated/carview_shaders
     ../apps/carview

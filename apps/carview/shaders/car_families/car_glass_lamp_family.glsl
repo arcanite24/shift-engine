@@ -220,7 +220,14 @@ vec3 eval_car_glass_shading(inout CarSurface s, uint flags, uint submat, vec4 dr
   float glass_env_mip = (kCarNextGen && submat == 20u && frame.shadow_far_bias.z > 0.5)
                             ? clamp(float(geom_spec_var) * 2.0, 0.0, 1.0)
                             : clamp(float(geom_spec_var) * 8.0, 0.0, 3.0);
+  if (kCarNextGen && frame.nextgen_flags.y >= 0.5 && !cockpit_interior_glass && !(frame.fog_params.w < -0.5)) {
+    float g_glass_aa = xb1_grad_spec_aa(0.95, s.n, max(frame.nextgen_ibl_params.w, 0.05));
+    glass_env_mip = max(glass_env_mip, xb1_pbr_gloss_to_cube_mip(g_glass_aa));
+  }
   vec3 raw_glass_env = env(s.r, glass_env_mip);
+  if (kCarNextGen && frame.nextgen_flags.y >= 0.5 && !cockpit_interior_glass && !(frame.fog_params.w < -0.5)) {
+    raw_glass_env = xb1_clamp_shadowed_ibl(raw_glass_env, lit, max(frame.nextgen_ibl_params.x, 0.05));
+  }
   if (drive_ext_glass) raw_glass_env = raw_glass_env / (vec3(1.0) + raw_glass_env * 0.08);
   float glass_occ = mix(0.72, 1.0, occlusion) * mix(0.78, 1.0, lit);
   vec3 glass_refl = raw_glass_env * frame.reflect_tint.rgb * glass_occ * glass_refl_damp;

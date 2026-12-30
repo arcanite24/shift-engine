@@ -321,16 +321,25 @@ vec3 eval_car_clearcoat_shading(inout CarSurface s, uint klass, uint flags, uint
   float coat_fres_v = (!kMobileFast && !s.is_factory_matte && (kDriveMode || frame.drive.w > 0.5))
                           ? pow(max(omv_c, 0.0), 4.5)
                           : (omv_c2 * omv_c2 * omv_c);
-  // Retail shaders_v16::carbon_fiber/p0 ([311] PS case 18): FresnelScalar multiplies the entire
-  // Schlick Fresnel term F = saturate((F0 + (1 - F0)*(1 - N.V)^5) * FresnelScalar) (0.0156..0.15).
-  float F_coat_v = (klass == kCarbon)
-                       ? (clamp((F0_coat + (1.0 - F0_coat) * coat_fres_v) * p_fscl, 0.0, 0.90) * s.coat_mask)
-                       : (clamp(F0_coat + (1.0 - F0_coat) * p_fscl * coat_fres_v, F0_coat, 0.90) * s.coat_mask);
-  float F_coat_l = (klass == kCarbon)
-                       ? (clamp((F0_coat + (1.0 - F0_coat) * (oml_c2 * oml_c2 * oml_c)) * p_fscl, 0.0, 0.90) *
-                          s.coat_mask)
-                       : (clamp(F0_coat + (1.0 - F0_coat) * p_fscl * (oml_c2 * oml_c2 * oml_c), F0_coat, 0.90) *
-                          s.coat_mask);
+  // Separate unmasked clearcoat Fresnel F_coat_v_raw from s.coat_mask so Lobe 2 transmission
+  // T = 1.0 - s.coat_mask * F_coat_v_raw is strictly energy-conserving (fixes coat_mask^2 attenuation error).
+  float coat_gloss_aa = s.is_factory_matte ? 0.35 : ((klass == kCarbon && submat == 25u) ? 0.65 : 0.94);
+  if (kCarNextGen && frame.nextgen_flags.y >= 0.5 && !(kCarFm3Fm4 && frame.fog_params.w < -0.5)) {
+    coat_gloss_aa = xb1_grad_spec_aa(coat_gloss_aa, n_coat, max(frame.nextgen_ibl_params.w, 0.05));
+  }
+  float F_coat_v_raw = (klass == kCarbon)
+                           ? clamp((F0_coat + (1.0 - F0_coat) * coat_fres_v) * p_fscl, 0.0, 0.90)
+                           : ((kCarNextGen && frame.nextgen_flags.y >= 0.5 && !s.is_factory_matte &&
+                               !(kCarFm3Fm4 && frame.fog_params.w < -0.5))
+                                  ? clamp(xb1_lagarde_fresnel(F0_coat, coat_gloss_aa, nv_c) *
+                                              mix(1.0, p_fscl, clamp(coat_fres_v, 0.0, 1.0)),
+                                          F0_coat, 0.90)
+                                  : clamp(F0_coat + (1.0 - F0_coat) * p_fscl * coat_fres_v, F0_coat, 0.90));
+  float F_coat_l_raw = (klass == kCarbon)
+                           ? clamp((F0_coat + (1.0 - F0_coat) * (oml_c2 * oml_c2 * oml_c)) * p_fscl, 0.0, 0.90)
+                           : clamp(F0_coat + (1.0 - F0_coat) * p_fscl * (oml_c2 * oml_c2 * oml_c), F0_coat, 0.90);
+  float F_coat_v = F_coat_v_raw * s.coat_mask;
+  float F_coat_l = F_coat_l_raw * s.coat_mask;
   float up_coat = smoothstep(0.0, 0.60, dot(n_coat, up));
   float mat_cc_scale = (klass == kPaint && !s.is_factory_matte) ? clamp(frame.mat_car_scales.x, 0.4, 1.8) : 1.0;
   // Retail shaders_v16::carbon_fiber/p0 ([311] PS case 5): r1.w = v_prt_sh.x * FresnelScalar * reflectionScaler
@@ -390,7 +399,9 @@ vec3 eval_car_clearcoat_shading(inout CarSurface s, uint klass, uint flags, uint
   float xml_spec1 = 0.0;
   if (!is_inst && klass != kCarbon && frame.paint_shader_a.w > 0.001) {
     highp float p1_raw = clamp(frame.paint_shader_d.z, 8.0, 256.0);
-    highp float p1_aa = spec_aa_power(p1_raw, geom_spec_var);
+    highp float p1_aa = (kCarNextGen && frame.nextgen_flags.y >= 0.5)
+                            ? xb1_grad_spec_aa_pow(p1_raw, n_coat, max(frame.nextgen_ibl_params.w, 0.05))
+                            : spec_aa_power(p1_raw, geom_spec_var);
     highp float p1_e = clamp((p1_aa + 2.0) / (p1_raw + 2.0), 0.30, 1.0);
     xml_spec1 = float(safe_spec_pow(nh_c, p1_aa) * p1_e) * frame.paint_shader_a.w * 0.35;
   }
@@ -398,7 +409,7 @@ vec3 eval_car_clearcoat_shading(inout CarSurface s, uint klass, uint flags, uint
 
   float base_atten_direct = (1.0 - F_coat_v) * (1.0 - F_coat_l);
   float base_atten_ibl = (kCarNextGen && frame.nextgen_flags.y >= 1.5)
-                             ? xb1_clearcoat_transmission(s.coat_mask, F_coat_v)
+                             ? xb1_clearcoat_transmission(s.coat_mask, F_coat_v_raw)
                              : (1.0 - F_coat_v);
   float paint_drive_atten = (kDriveMode || frame.drive.w > 0.5) ? mix(0.89, 0.95, clamp(frame.sky_color.w, 0.0, 1.0)) : 1.0;
   vec3 basecoat = s.base * s.paint_scale * paint_drive_atten * diffuse_light * base_atten_ibl;
@@ -430,6 +441,29 @@ vec3 eval_car_clearcoat_shading(inout CarSurface s, uint klass, uint flags, uint
       float glint = eval_multiscale_flake(v_local_pos, s.n, h, T_frame, B_frame, 220.0, frame.phase_b_params.x);
       basecoat += flake_tint * direct_col * glint * (s.flake_boost * clamp(frame.mat_car_scales.y, 0.0, 2.5)) * ndl *
                   lit * s.paint_metallic * base_atten_direct;
+    }
+    // FH2 XB1 Lobe 2 metallic micro-flake IBL: tangent-space (T,B,N) flake normal perturbation sampled at
+    // FlakeGloss exact log2 mip with PaintFlakeF0, FlakeAmount & energy-conserving base_atten_ibl.
+    if (kCarNextGen && frame.nextgen_flags.y >= 1.5 && !kEnvProbe && !kMobileFast) {
+      vec3 an_f = abs(s.n);
+      highp vec2 fuv = (an_f.y >= an_f.x && an_f.y >= an_f.z) ? v_local_pos.xz
+                     : (an_f.x >= an_f.z)                     ? v_local_pos.zy
+                                                              : v_local_pos.xy;
+      highp vec2 fip = floor(fuv * 140.0);
+      float fh1 = fract(sin(dot(fip, vec2(127.1, 311.7))) * 43758.5453);
+      float fh2 = fract(sin(dot(fip, vec2(269.5, 183.3))) * 43758.5453);
+      vec2 fgrad = (vec2(fh1, fh2) - vec2(0.5)) * 0.56;
+      vec3 n_flake = normalize(s.n + T_frame * fgrad.x + B_frame * fgrad.y);
+      vec3 r_flake = reflect(-view, n_flake);
+      float nv_f = clamp(dot(n_flake, view), 0.0, 1.0);
+      float flake_g_aa = xb1_grad_spec_aa(0.62, n_flake, max(frame.nextgen_ibl_params.w, 0.05));
+      float flake_mip = xb1_pbr_gloss_to_cube_mip(flake_g_aa);
+      vec3 flake_env = env(r_flake, flake_mip) * frame.reflect_tint.rgb * occ_refl * p_cube;
+      flake_env = xb1_clamp_shadowed_ibl(flake_env, lit, max(frame.nextgen_ibl_params.x, 0.05));
+      float f_flake = xb1_lagarde_fresnel(0.18, flake_g_aa, nv_f);
+      float flake_amt = clamp(max(s.flake_boost, 0.45) * clamp(frame.mat_car_scales.y, 0.0, 2.5), 0.0, 1.5);
+      basecoat += flake_tint * flake_env * (f_flake * flake_amt * 0.28 * paint_drive_atten) * s.paint_metallic *
+                  base_atten_ibl;
     }
   }
   return basecoat + F_coat_v * coat_refl + coat_spec + s.emissive;

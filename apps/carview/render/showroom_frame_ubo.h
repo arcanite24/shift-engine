@@ -57,7 +57,7 @@ struct ShowroomFrame {
   float rim_tint_dirt[4] = {1.0f, 1.0f, 1.0f, 0.0f};      // rim_tint.rgb, bit0=dirt_mask bit1=crush_weights
   float dyn_light_pos[6][4] = {};                         // xyz render-space pos, w radius (m)
   float dyn_light_col[6][4] = {};                         // rgb linear HDR color * intensity, w spec_scale
-  float dyn_light_meta[4] = {0.0f, 0.0f, 0.0f, 0.0f};     // active count, rotor_front, rotor_rear, unused
+  float dyn_light_meta[4] = {0.0f, 0.0f, 0.0f, 0.0f};     // active count, rotor_front, rotor_rear, countdown_led_sec
   float mat_foliage_water[4] = {1.0f, 1.0f, 1.0f, 1.0f};  // rgb foliage SSS scale, w water foam scale
   float mat_water_deep[4] = {0.00121f, 0.00121f, 0.00182f, 0.0f};     // rgb deep water, w active (>0.5)
   float mat_water_shallow[4] = {0.04971f, 0.05448f, 0.06480f, 1.0f};  // rgb shallow water, w night emissive scale
@@ -79,9 +79,10 @@ struct ShowroomFrame {
   float nextgen_weather[4] = {0.0f, 0.0f, 0.0f, 0.0f};   // x dampness, y wetness, z puddles, w rain_intensity
   float nextgen_weather2[4] = {1.0f, 0.0f, 0.0f, 0.4f};  // x raindrop_thresh, y car_beading, z cloud_sh_int, w wind_int
   float nextgen_ibl_params[4] = {0.0f, 0.0f, 0.0f,
-                                 0.0f};                  // x max_cube_in_shadow, y veg_sss, z rt_refl, w dry_wet_blend
+                                 0.0f};                  // x max_cube_in_shadow, y veg_sss, z rt_refl, w spec_aa_k_grad
   float nextgen_world_xz[4] = {0.0f, 0.0f, 0.0f, 0.0f};  // x world_ox, y world_oz, z cloud_sh_blend, w cloud_sh_at_cam
+  float nextgen_radiosity[4] = {0.0f, 0.0f, 0.0f, 0.0f};  // x head, y tail, z ind_l, w ind_r
 };
-static_assert(sizeof(ShowroomFrame) == 1664);
+static_assert(sizeof(ShowroomFrame) == 1680);
 
 }  // namespace carview

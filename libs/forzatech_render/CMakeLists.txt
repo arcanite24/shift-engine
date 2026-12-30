@@ -71,7 +71,7 @@ add_library(shift_forzatech_render SHARED
   "${_cv}/render/modern_settings.cpp"
   "${_cv}/render/nextgen_settings.cpp"
   "${_cv}/render/nextgen_frame_sync.cpp"
-  "${_cv}/render/nextgen_pbr_math.cpp"
+  "${_cv}/render/xb1_tod_curves.cpp"
   "${_cv}/render/xb1_sky_pass.cpp"
   "${_cv}/render/xb1_ssr_pass.cpp"
   "${_cv}/render/xb1_rain_vfx_pass.cpp"

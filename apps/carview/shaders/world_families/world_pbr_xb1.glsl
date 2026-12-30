@@ -1,13 +1,15 @@
 // FH2 Xbox One (Durango ForzaTech) clean-room PBR & IBL shading helpers.
 // Strictly opt-in via frame.nextgen_flags (zero behavioral change when Next-Gen PBR tier is Retail/Off).
 
-// Shadowed specular IBL luminance clamp preserving Rec.709 hue:
-//   luma = dot(rgb, (0.2125, 0.7154, 0.0721)) + 1e-4
-//   out  = mix(rgb * clamp(1 / luma, 0, 1) * max_in_shadow, rgb, shadow_vis)
+// Shadowed specular IBL luminance clamp preserving Rec.709 hue (monotonic upper clamp):
+//   luma  = dot(rgb, (0.2125, 0.7154, 0.0721)) + 1e-4
+//   scale = min(1.0, max_in_shadow / luma)
+//   out   = mix(rgb * scale, rgb, shadow_vis)
 vec3 xb1_clamp_shadowed_ibl(vec3 env_rgb, float shadow_vis, float max_in_shadow) {
-  float luma = dot(max(env_rgb, vec3(0.0)), vec3(0.2125, 0.7154, 0.0721)) + 0.0001;
-  vec3 norm_rgb = max(env_rgb, vec3(0.0)) * clamp(1.0 / luma, 0.0, 1.0);
-  return mix(norm_rgb * max(max_in_shadow, 0.0), max(env_rgb, vec3(0.0)), clamp(shadow_vis, 0.0, 1.0));
+  vec3 e = max(env_rgb, vec3(0.0));
+  float luma = dot(e, vec3(0.2125, 0.7154, 0.0721)) + 0.0001;
+  float scale = min(1.0, max(max_in_shadow, 0.0) / luma);
+  return mix(e * scale, e, clamp(shadow_vis, 0.0, 1.0));
 }
 
 // Lagarde roughness-attenuated IBL Fresnel: f0 + (max(f0, 0.75 * gloss) - f0) * (1 - N.V)^5.
@@ -17,15 +19,67 @@ float xb1_lagarde_fresnel(float f0, float gloss, float ndotv) {
   return f0 + (max(f0, 0.75 * clamp(gloss, 0.0, 1.0)) - f0) * (omv2 * omv2 * omv);
 }
 
-// Screen-space normal-gradient Specular AA suppressing distant micro-detail shimmer.
-float xb1_grad_spec_aa(float gloss, vec3 n_world, float k_grad) {
-  float grad_l = max(length(dFdx(n_world)), length(dFdy(n_world)));
-  return clamp(gloss, 0.0, 1.0) * (1.0 - clamp(grad_l * k_grad, 0.0, 1.0));
+// Exact FH2 XB1 normal-gradient Specular AA cap on Blinn-Phong exponent:
+//   g = max(max(|dFdxFine(N)|), max(|dFdyFine(N)|))
+//   max_spec_pow_aa = GradientSpecAmount / max(g * g, 1e-8)
+highp float xb1_grad_spec_aa_pow(highp float spec_pow, vec3 n_world, float k_grad) {
+  vec3 dx = abs(dFdxFine(n_world));
+  vec3 dy = abs(dFdyFine(n_world));
+  float g = max(max(dx.x, max(dx.y, dx.z)), max(dy.x, max(dy.y, dy.z)));
+  float g2 = max(g * g, 1e-8);
+  highp float max_pow = max(k_grad, 1e-4) / g2;
+  return min(spec_pow, max(max_pow, 1.0));
 }
 
-// Energy-conserving dual-lobe clearcoat transmission attenuating underlying metallic basecoat.
+// Screen-space normal-gradient Specular AA in XB1 gloss space [0..1].
+float xb1_grad_spec_aa(float gloss, vec3 n_world, float k_grad) {
+  float gc = clamp(gloss, 0.0, 1.0);
+  highp float raw_pow = exp2(1.0 + 13.684211 * gc) * 4.0;
+  highp float aa_pow = xb1_grad_spec_aa_pow(raw_pow, n_world, k_grad);
+  float aa_g = (log2(max(aa_pow * 0.25, 2.0)) - 1.0) / 13.684211;
+  return clamp(min(gc, aa_g), 0.0, 1.0);
+}
+
+// Exact XB1 log2 specular cubemap mip curve:
+//   mip = 1 - 0.5 * log2(min(1, exp2(1 + 13.684211 * g) * 2^-14)) - smoothstep(0.95, 1, g)
+float xb1_pbr_gloss_to_cube_mip(float g) {
+  float gc = clamp(g, 0.0, 1.0);
+  float term = min(1.0, exp2(1.0 + 13.684211 * gc) * 0.00006103515625);
+  return clamp(1.0 - 0.5 * log2(max(term, 1e-6)) - smoothstep(0.95, 1.0, gc), 0.0, 6.0);
+}
+
+// Energy-conserving dual-lobe clearcoat transmission attenuating underlying metallic basecoat:
+//   T = 1.0 - coat_mask * F_coat (fed unmasked F_coat to avoid coat_mask^2 attenuation error).
 float xb1_clearcoat_transmission(float coat_mask, float f_coat) {
   return clamp(1.0 - clamp(coat_mask, 0.0, 1.0) * clamp(f_coat, 0.0, 1.0), 0.0, 1.0);
+}
+
+// Spatial car-body lamp RadiosityMap bounce (replaces kLamp self-brighten hack):
+// active head/tail-brake/indicator channels illuminate adjacent fenders & bumpers in car-local coords.
+vec3 xb1_eval_car_radiosity(vec3 local_pos, vec3 n_local, vec3 base_rgb, vec4 lamp_intensities) {
+  float head_i = clamp(lamp_intensities.x, 0.0, 1.5);
+  float tail_i = clamp(lamp_intensities.y, 0.0, 1.5);
+  float ind_l = clamp(lamp_intensities.z, 0.0, 1.5);
+  float ind_r = clamp(lamp_intensities.w, 0.0, 1.5);
+  if ((head_i + tail_i + ind_l + ind_r) <= 0.005) return vec3(0.0);
+  float ax = abs(local_pos.x);
+  // 3-channel spatial masks anchored to front headlight pods (-z), rear tail/brake pods (+z), and corners.
+  float m_head = exp(-dot(vec3(ax - 0.64, (local_pos.y - 0.60) * 1.4, local_pos.z + 1.88),
+                          vec3(ax - 0.64, (local_pos.y - 0.60) * 1.4, local_pos.z + 1.88)) * 3.8) *
+                 smoothstep(1.15, 1.55, -local_pos.z) * (0.45 + 0.55 * clamp(-n_local.z * 0.5 + 0.5, 0.0, 1.0));
+  float m_tail = exp(-dot(vec3(ax - 0.64, (local_pos.y - 0.72) * 1.4, local_pos.z - 1.88),
+                          vec3(ax - 0.64, (local_pos.y - 0.72) * 1.4, local_pos.z - 1.88)) * 3.8) *
+                 smoothstep(1.15, 1.55, local_pos.z) * (0.45 + 0.55 * clamp(n_local.z * 0.5 + 0.5, 0.0, 1.0));
+  float corner_z = max(smoothstep(1.25, 1.75, local_pos.z), smoothstep(1.25, 1.75, -local_pos.z));
+  float il_x = local_pos.x + 0.72;
+  float ir_x = local_pos.x - 0.72;
+  float ind_y = local_pos.y - 0.66;
+  float m_ind_l = exp(-(il_x * il_x) * 6.5 - (ind_y * ind_y) * 5.0) * corner_z;
+  float m_ind_r = exp(-(ir_x * ir_x) * 6.5 - (ind_y * ind_y) * 5.0) * corner_z;
+  vec3 tint_head = vec3(1.00, 0.94, 0.84) * (m_head * head_i * 0.42);
+  vec3 tint_tail = vec3(1.00, 0.12, 0.06) * (m_tail * tail_i * 0.48);
+  vec3 tint_ind = vec3(1.00, 0.52, 0.06) * ((m_ind_l * ind_l + m_ind_r * ind_r) * 0.36);
+  return max(base_rgb, vec3(0.06)) * (tint_head + tint_tail + tint_ind);
 }
 
 float xb1_cloud_hash21(vec2 p) {

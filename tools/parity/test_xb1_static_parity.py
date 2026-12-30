@@ -503,6 +503,93 @@ class StaticParityNegativeControlsTests(unittest.TestCase):
             self.assertFalse(bad_rep["passed"])
             self.assertEqual([d["key"] for d in bad_rep["worst_drifts_by_key"]], ["Atmosphere.MieScatter"])
 
+    def test_st3_prefers_xb1_tod_curves_cpp_and_maps_veg_trans(self):
+        """ST-3 Slice 4: Prefer xb1_tod_curves.cpp over xb1_sky_pass.cpp and validate per-preset veg_trans."""
+        raw_tod = fxb_parser.build_synthetic_fxb(
+            "TimeOfDay",
+            float_params={
+                "Atmosphere.SunIntensity": [(0.0, 0.0), (0.5, 30.0), (1.0, 0.0)],
+                "Misc.VegetationTranslucency": [(0.0, 0.20), (1.0, 0.20)],
+            },
+            presets={
+                "Clear": {
+                    "Atmosphere.SunIntensity": [(0.0, 0.0), (0.5, 30.0), (1.0, 0.0)],
+                    "Misc.VegetationTranslucency": [(0.0, 0.20), (1.0, 0.20)],
+                },
+                "Threatening": {
+                    "Atmosphere.SunIntensity": [(0.0, 0.0), (0.5, 20.0), (1.0, 0.0)],
+                    "Misc.VegetationTranslucency": [(0.0, 0.25), (1.0, 0.25)],
+                },
+                "Storm1": {
+                    "Atmosphere.SunIntensity": [(0.0, 1.0), (0.5, 11.0), (1.0, 1.0)],
+                    "Misc.VegetationTranslucency": [(0.0, 0.25), (1.0, 0.25)],
+                },
+                "Storm3": {
+                    "Atmosphere.SunIntensity": [(0.0, 1.0), (0.5, 2.5), (1.0, 1.0)],
+                    "Misc.VegetationTranslucency": [(0.0, 0.25), (1.0, 0.25)],
+                },
+            },
+        )
+        bank = fxb_parser.parse_fxb_bytes(raw_tod)
+
+        with tempfile.TemporaryDirectory(prefix="xb1_st3_tod_curves_") as tmp:
+            root = Path(tmp)
+            rdir = root / "apps" / "carview" / "render"
+            rdir.mkdir(parents=True)
+            # Legacy sky pass without kHours/PresetCurves + static fallback in nextgen_frame_sync.cpp
+            (rdir / "xb1_sky_pass.cpp").write_text("// delegates to xb1_tod_curves.cpp\n", encoding="utf-8")
+            (rdir / "nextgen_frame_sync.cpp").write_text(
+                "f.nextgen_ibl_params[1] = ok ? 0.20f : 0.0f;\n", encoding="utf-8"
+            )
+            tod_cpp = rdir / "xb1_tod_curves.cpp"
+            tod_cpp.write_text(
+                "constexpr int kKnots = 3;\n"
+                "constexpr float kHours[kKnots] = {0.0f, 12.0f, 24.0f};\n"
+                "struct PresetCurves {\n"
+                "  float sun_int[kKnots];\n"
+                "  float unmapped_aux[kKnots];\n"
+                "  float veg_trans[kKnots];\n"
+                "  float cloud_darken;\n"
+                "};\n"
+                "constexpr PresetCurves kClearCurves = {\n"
+                "  {0.0f, 30.0f, 0.0f}, {0.0f, 0.0f, 0.0f}, {0.20f, 0.20f, 0.20f}, 1.0f,\n"
+                "};\n"
+                "constexpr PresetCurves kThreatCurves = {\n"
+                "  {0.0f, 20.0f, 0.0f}, {0.0f, 0.0f, 0.0f}, {0.25f, 0.25f, 0.25f}, 0.72f,\n"
+                "};\n"
+                "constexpr PresetCurves kStorm1Curves = {\n"
+                "  {1.0f, 11.0f, 1.0f}, {0.0f, 0.0f, 0.0f}, {0.25f, 0.25f, 0.25f}, 0.58f,\n"
+                "};\n"
+                "constexpr PresetCurves kStorm3Curves = {\n"
+                "  {1.0f, 2.5f, 1.0f}, {0.0f, 0.0f, 0.0f}, {0.25f, 0.25f, 0.25f}, 0.38f,\n"
+                "};\n",
+                encoding="utf-8",
+            )
+            ext = xb1_static_parity.extract_xb1_sky_pass_curves(root)
+            self.assertIsNotNone(ext)
+            self.assertEqual(ext["source_file"], "apps/carview/render/xb1_tod_curves.cpp")
+            self.assertIn("Misc.VegetationTranslucency", ext["keys"])
+            keys = ("Atmosphere.SunIntensity", "Misc.VegetationTranslucency")
+            ok_rep = xb1_static_parity.compare_curve_values(
+                bank, ext["eval_fn"], keys=keys, require_all_keys=True
+            )
+            self.assertTrue(ok_rep["passed"], ok_rep)
+
+            # Negative control: regress Storm1 veg_trans from 0.25f to 0.20f
+            tod_cpp.write_text(
+                tod_cpp.read_text(encoding="utf-8").replace(
+                    "{1.0f, 11.0f, 1.0f}, {0.0f, 0.0f, 0.0f}, {0.25f, 0.25f, 0.25f}",
+                    "{1.0f, 11.0f, 1.0f}, {0.0f, 0.0f, 0.0f}, {0.20f, 0.20f, 0.20f}",
+                ),
+                encoding="utf-8",
+            )
+            bad_ext = xb1_static_parity.extract_xb1_sky_pass_curves(root)
+            bad_rep = xb1_static_parity.compare_curve_values(
+                bank, bad_ext["eval_fn"], keys=keys, require_all_keys=True
+            )
+            self.assertFalse(bad_rep["passed"])
+            self.assertEqual([d["key"] for d in bad_rep["worst_drifts_by_key"]], ["Misc.VegetationTranslucency"])
+
     def test_st3_weather_state_curve_extractor_and_negative_controls(self):
         """ST-3 Slice 3: Validate weather_state.cpp WeatherManager.fxb curves, cubic splines, drift & missing-key NCs."""
         raw_w = fxb_parser.build_synthetic_fxb(
@@ -605,34 +692,22 @@ class StaticParityNegativeControlsTests(unittest.TestCase):
             self.assertIn("PostProcess.DryWetBlend", miss_rep["missing_keys"])
 
     def test_live_shift_engine_slice0_baseline_detects_known_bugs(self):
-        """Honest baseline verification: ST-1 & ST-2 catch real remaining bugs in shift-engine."""
+        """Honest live repo regression guard: ST-1 unread slots == 0, ST-2 passed == True, remaining dead mirrors tracked."""
         st1 = xb1_static_parity.audit_st1_reachability_and_ubo(REPO_ROOT)
         dead_files = {d["file"] for d in st1["dead_functions"]}
         unread_slots = {u["slot"] for u in st1["unread_ubo_slots"]}
-        # Guard on remaining pre-retirement files/slots so Slice 2-5 retirements pass cleanly.
+        # Guard on remaining pre-retirement files so Slice 5 retirement passes cleanly.
         if (REPO_ROOT / "apps/carview/render/nextgen_atmo_math.cpp").is_file():
             self.assertIn("apps/carview/render/nextgen_atmo_math.cpp", dead_files)
         if (REPO_ROOT / "apps/carview/render/nextgen_pbr_math.cpp").is_file():
             self.assertIn("apps/carview/render/nextgen_pbr_math.cpp", dead_files)
         if (REPO_ROOT / "apps/carview/render/headlight_shadow_pass.cpp").is_file():
             self.assertIn("apps/carview/render/headlight_shadow_pass.cpp", dead_files)
-        shader_texts = "\n".join(
-            p.read_text(encoding="utf-8", errors="replace")
-            for p in (REPO_ROOT / "apps/carview/shaders").rglob("*")
-            if p.is_file() and p.suffix in {".glsl", ".frag", ".vert", ".comp"}
-        )
-        if "nextgen_ibl_params.z" not in shader_texts:
-            self.assertIn("nextgen_ibl_params.z", unread_slots)
+        self.assertEqual(unread_slots, set(), st1["unread_ubo_slots"])
 
         st2 = xb1_static_parity.audit_st2_ubo_semantic_bindings(REPO_ROOT)
         self.assertGreater(st2["checked_bindings"], 0)
-        # Verify ST-2 catches the known k_grad mixup if still present in world_terrain_road_family.glsl
-        road_txt = (REPO_ROOT / "apps/carview/shaders/world_families/world_terrain_road_family.glsl").read_text(
-            encoding="utf-8", errors="replace"
-        )
-        if "xb1_grad_spec_aa(" in road_txt and "frame.nextgen_ibl_params.y" in road_txt:
-            self.assertFalse(st2["passed"])
-            self.assertTrue(any(m["param_name"] == "k_grad" and m["ubo_slot"] == "nextgen_ibl_params.y" for m in st2["mismatches"]))
+        self.assertTrue(st2["passed"], st2)
 
 
 if __name__ == "__main__":

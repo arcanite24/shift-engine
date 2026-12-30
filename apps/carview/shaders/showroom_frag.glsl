@@ -362,9 +362,12 @@ void main() {
     mediump float omv_std = 1.0 - s.nv;
     mediump float omv_std2 = omv_std * omv_std;
     mediump float omv_std5 = omv_std2 * omv_std2 * omv_std;
+    mediump float std_gloss_aa = (kCarNextGen && frame.nextgen_flags.y >= 0.5 && !(kCarFm3Fm4 && frame.fog_params.w < -0.5))
+                                     ? xb1_grad_spec_aa(s.gloss, s.n, max(frame.nextgen_ibl_params.w, 0.05))
+                                     : s.gloss;
     mediump float fresnel = (klass == kInterior && submat == 31u)
                                 ? ((0.3086 + (1.0 - 0.3086) * omv_std5) * 0.20)
-                                : ((kCarNextGen && frame.nextgen_flags.y >= 0.5) ? xb1_lagarde_fresnel(s.reflectivity, s.gloss, s.nv)
+                                : ((kCarNextGen && frame.nextgen_flags.y >= 0.5) ? xb1_lagarde_fresnel(s.reflectivity, std_gloss_aa, s.nv)
                                                                                  : (s.reflectivity + (max(s.gloss, s.reflectivity) - s.reflectivity) * omv_std5));
     mediump vec3 specular_colour = mix(vec3(fresnel), s.base * mix(0.5, 1.0, fresnel), s.metal);
     mediump float env_gain = mix(0.12, 1.0, s.gloss * s.gloss);
@@ -397,7 +400,9 @@ void main() {
       if (s.is_matte_paint && !kIsInstPass && (flags & kFlagInstanced) == 0u) {
         spec_exp = clamp(frame.paint_shader_b.y, 4.0, 64.0); spec_gain = clamp(frame.paint_shader_b.x * 0.14, 0.08, 0.48);
       }
-      highp float spec_exp_aa = spec_aa_power(spec_exp, geom_spec_var);
+      highp float spec_exp_aa = (kCarNextGen && frame.nextgen_flags.y >= 0.5 && !(kCarFm3Fm4 && frame.fog_params.w < -0.5))
+                                    ? xb1_grad_spec_aa_pow(spec_exp, s.n, max(frame.nextgen_ibl_params.w, 0.05))
+                                    : spec_aa_power(spec_exp, geom_spec_var);
       mediump float spec_pow_v = float(safe_spec_pow(nh, spec_exp_aa));
       mediump vec3 highlight =
           ((klass == kChrome && submat == 24u) || (flags & kFlagGrille) != 0u)
@@ -426,7 +431,24 @@ void main() {
     colour = apply_car_haze_dir(colour, eye_dist, -view, up, key, haze_alpha, is_add_pass);
 #endif
   }
-  if (kCarNextGen && frame.nextgen_flags.y >= 1.5 && klass == kLamp && max(s.emissive.r, max(s.emissive.g, s.emissive.b)) > 0.01) colour += s.base * s.emissive * 0.15;
+  // FH2 XB1 spatial car-body lamp RadiosityMap bounce (replaces fake kLamp * 0.15 self-brighten):
+  // active head/tail-brake/indicator lamps illuminate adjacent fenders & bumpers in car-local coords.
+  if (kCarNextGen && frame.nextgen_flags.y >= 1.5 && (klass == kPaint || klass == kOpaque || klass == kCarbon)) {
+    vec4 lamp_rad = vec4(0.0);
+    if (kIsInstPass || (!kIsPlayerDrive && (flags & kFlagInstanced) != 0u)) {
+      vec3 h12 = max(car_instances[v_instance].lamp_rgb[12].rgb,
+                     max(car_instances[v_instance].lamp_rgb[13].rgb, car_instances[v_instance].lamp_rgb[14].rgb));
+      vec3 tb = max(car_instances[v_instance].lamp_rgb[1].rgb, car_instances[v_instance].lamp_rgb[2].rgb * 0.5);
+      vec3 il = car_instances[v_instance].lamp_rgb[6].rgb;
+      vec3 ir = car_instances[v_instance].lamp_rgb[7].rgb;
+      lamp_rad = vec4(max(h12.r, max(h12.g, h12.b)), max(tb.r, max(tb.g, tb.b)),
+                      max(il.r, max(il.g, il.b)), max(ir.r, max(ir.g, ir.b)));
+    } else {
+      lamp_rad = frame.nextgen_radiosity.xyzw;
+      lamp_rad.x = max(lamp_rad.x, clamp(frame.cockpit_mfd_ext.w, 0.0, 1.0));
+    }
+    colour += xb1_eval_car_radiosity(v_local_pos, n_geom, s.base, lamp_rad);
+  }
   colour *= frame.options.x;
   float out_a = s.alpha;
   bool post_premul = false;

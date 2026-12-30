@@ -46,6 +46,7 @@ layout(set = 0, binding = 0) uniform Frame {
   vec4 nextgen_weather2;
   vec4 nextgen_ibl_params;
   vec4 nextgen_world_xz;
+  vec4 nextgen_radiosity;
 } frame;
 
 struct DrawGpu {

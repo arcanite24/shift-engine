@@ -298,14 +298,13 @@ void test_nc_s5_shadowed_ibl_monotonicity() {
   std::string diag;
   const bool caught_crush = detect_shadowed_ibl_crush_nc_s5(in_luma, broken_luma, 0.22f, diag);
   check(caught_crush && diag.find("darkened below threshold") != std::string::npos,
-        "NC-S5: detector catches current world_pbr_xb1.glsl 4.5x dark reflection crush (0.15 -> 0.033)");
-  std::printf("[EXPECTED_RED_BASELINE][Slice 4 open] world_pbr_xb1.glsl shadowed IBL: %s\n", diag.c_str());
+        "NC-S5: detector catches synthetic 4.5x dark reflection crush (0.15 -> 0.033)");
 
   float fixed_out[3]{};
   eval_monotonic_shadowed_ibl_ref(dark_refl, 0.0f, 0.22f, fixed_out);
   const float fixed_luma = fixed_out[0] * 0.2125f + fixed_out[1] * 0.7154f + fixed_out[2] * 0.0721f;
   check(!detect_shadowed_ibl_crush_nc_s5(in_luma, fixed_luma, 0.22f, diag),
-        "NC-S5: monotonic upper clamp preserves dark reflections (luma=0.15 <= 0.22)");
+        "NC-S5 HARD PASS: monotonic upper clamp preserves dark reflections (luma=0.15 <= 0.22)");
 }
 
 void test_live_dll_preset_and_manifest_contract(ui4_test::HeadlessVk& vk) {
@@ -685,6 +684,7 @@ void test_st4_st6_gpu_tonemap_msaa_and_nc_s4(ui4_test::HeadlessVk& vk) {
 void test_slice1_lut8_bloom_and_exposure_probes(ui4_test::HeadlessVk& vk, int& fail_count);
 void test_slice2_sky_cloud_and_rainbow_probes(ui4_test::HeadlessVk& vk, int& fail_count);
 void test_slice3_weather_ssr_and_rain_probes(ui4_test::HeadlessVk& vk, int& fail_count);
+void test_slice4_pbr_clearcoat_flake_and_radiosity_probes(ui4_test::HeadlessVk& vk, int& fail_count);
 
 int main() {
   test_st5_preset_matrix_and_nc_s6_s7();
@@ -701,10 +701,11 @@ int main() {
   test_slice1_lut8_bloom_and_exposure_probes(vk, g_fail);
   test_slice2_sky_cloud_and_rainbow_probes(vk, g_fail);
   test_slice3_weather_ssr_and_rain_probes(vk, g_fail);
+  test_slice4_pbr_clearcoat_flake_and_radiosity_probes(vk, g_fail);
   vk.shutdown();
 
   if (g_fail == 0) {
-    std::printf("xb1_shader_probe_tests: ALL PASSED (Slice 0+1+2+3 GPU probes + NC-S4/S5/S6/S7/R1/R2/R7 verified)\n");
+    std::printf("xb1_shader_probe_tests: ALL PASSED (Slice 0+1+2+3+4 GPU probes + NC-S4/S5/S6/S7/R1/R2/R7 verified)\n");
     return 0;
   }
   std::fprintf(stderr, "xb1_shader_probe_tests: %d FAILURE(S)\n", g_fail);

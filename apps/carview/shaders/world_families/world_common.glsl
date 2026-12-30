@@ -94,8 +94,9 @@ layout(set = 0, binding = 0) uniform Frame {
   highp vec4 nextgen_flags;      // x feature_mask, y pbr_ibl_tier, z foliage_tier, w water_tier
   vec4 nextgen_weather;          // x dampness, y wetness, z puddles, w rain_intensity
   vec4 nextgen_weather2;         // x raindrop_thresh, y car_beading, z cloud_sh_int, w wind_int
-  vec4 nextgen_ibl_params;       // x max_cube_in_shadow, y veg_sss, z rt_refl, w dry_wet_blend
+  vec4 nextgen_ibl_params;       // x max_cube_in_shadow, y veg_sss, z rt_refl, w spec_aa_k_grad
   highp vec4 nextgen_world_xz;   // x world_ox, y world_oz, z cloud_sh_blend, w cloud_sh_at_cam
+  vec4 nextgen_radiosity;        // x head, y tail, z ind_l, w ind_r
 } frame;
 layout(set = 0, binding = 1) uniform samplerCube environment;
 layout(set = 0, binding = 2) uniform sampler2DArrayShadow shadow_map;

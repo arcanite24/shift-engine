@@ -526,6 +526,7 @@ SKY_PRESET_FIELD_TO_FXB: dict[str, str] = {
     "cube_scale": "Atmosphere.CubemapTweak.GlobalScale",
     "fog_dens": "SkyFog.Density",
     "fog_near": "SkyFog.NearDistance",
+    "veg_trans": "Misc.VegetationTranslucency",
 }
 
 SKY_PRESET_VAR_TO_NAME: dict[str, str] = {
@@ -719,27 +720,44 @@ def extract_current_shift_static_constants(repo_root: Path = REPO_ROOT) -> dict[
 
 
 def extract_xb1_sky_pass_curves(repo_root: Path = REPO_ROOT) -> dict[str, Any] | None:
-    """Extract live piecewise-linear `TimeOfDay.fxb` atmosphere curves from `xb1_sky_pass.cpp`."""
-    sky_cpp = repo_root / "apps" / "carview" / "render" / "xb1_sky_pass.cpp"
-    if not sky_cpp.is_file():
-        return None
-    clean = strip_c_comments(sky_cpp.read_text(encoding="utf-8", errors="replace"))
+    """Extract live piecewise-linear `TimeOfDay.fxb` atmosphere curves from `xb1_tod_curves.cpp` (or `xb1_sky_pass.cpp`)."""
+    candidates = (
+        repo_root / "apps" / "carview" / "render" / "xb1_tod_curves.cpp",
+        repo_root / "apps" / "carview" / "render" / "xb1_sky_pass.cpp",
+    )
+    sky_cpp: Path | None = None
+    clean = ""
+    knot_hours: list[float] = []
+    array_fields: list[str] = []
+    for cand in candidates:
+        if not cand.is_file():
+            continue
+        txt = strip_c_comments(cand.read_text(encoding="utf-8", errors="replace"))
+        m_hours = re.search(r"constexpr\s+float\s+kHours\s*\[[^\]]*\]\s*=\s*\{([^}]+)\}\s*;", txt)
+        m_struct = re.search(r"\bstruct\s+PresetCurves\s*\{", txt)
+        if not m_hours or not m_struct:
+            continue
+        kh = _parse_float_list(m_hours.group(1))
+        struct_blk = _extract_braced_block(txt, m_struct.end() - 1)
+        if len(kh) < 2 or struct_blk is None:
+            continue
+        af = re.findall(r"\bfloat\s+([A-Za-z_][A-Za-z0-9_]*)\s*\[[^\]]+\]\s*;", struct_blk[0])
+        if not af:
+            continue
+        sky_cpp = cand
+        clean = txt
+        knot_hours = kh
+        array_fields = af
+        break
 
-    m_hours = re.search(r"constexpr\s+float\s+kHours\s*\[[^\]]*\]\s*=\s*\{([^}]+)\}\s*;", clean)
-    if not m_hours:
-        return None
-    knot_hours = _parse_float_list(m_hours.group(1))
-    if len(knot_hours) < 2:
+    if sky_cpp is None:
         return None
 
-    m_struct = re.search(r"\bstruct\s+PresetCurves\s*\{", clean)
-    if not m_struct:
-        return None
-    struct_blk = _extract_braced_block(clean, m_struct.end() - 1)
-    if struct_blk is None:
-        return None
-    array_fields = re.findall(r"\bfloat\s+([A-Za-z_][A-Za-z0-9_]*)\s*\[[^\]]+\]\s*;", struct_blk[0])
-    field_keys = [SKY_PRESET_FIELD_TO_FXB[f] for f in array_fields if f in SKY_PRESET_FIELD_TO_FXB]
+    indexed_fields = [
+        (idx, SKY_PRESET_FIELD_TO_FXB[f])
+        for idx, f in enumerate(array_fields)
+        if f in SKY_PRESET_FIELD_TO_FXB
+    ]
 
     preset_curves: dict[str, dict[str, list[float]]] = {}
     for var_name, preset_name in SKY_PRESET_VAR_TO_NAME.items():
@@ -750,10 +768,10 @@ def extract_xb1_sky_pass_curves(repo_root: Path = REPO_ROOT) -> dict[str, Any] |
         if blk is None:
             continue
         arr_strs = _extract_top_level_braced_items(blk[0])
-        if len(arr_strs) < len(field_keys):
+        if len(arr_strs) < len(array_fields):
             continue
         cmap: dict[str, list[float]] = {}
-        for idx, fxb_key in enumerate(field_keys):
+        for idx, fxb_key in indexed_fields:
             vals = _parse_float_list(arr_strs[idx])
             if len(vals) == len(knot_hours):
                 cmap[fxb_key] = vals
@@ -1079,19 +1097,25 @@ def audit_st3_fxb_curves(
                 "presets": sky_curves["presets"],
                 "keys": sky_curves["keys"],
             }
-            # 1. Exact knot-hour verification at xb1_sky_pass.cpp's declared kHours (< 24h)
+            # 1. Exact knot-hour verification at declared kHours (< 24h)
             knot_hours_eval = [h for h in sky_curves["knot_hours"] if h < 24.0]
+            knot_keys = (
+                TRACKED_TOD_SCALAR_KEYS
+                if "Misc.VegetationTranslucency" in sky_curves["keys"]
+                else TRACKED_TOD_ATMO_KEYS
+            )
             knot_cmp = compare_curve_values(
                 tod_bank,
                 sky_curves["eval_fn"],
-                keys=TRACKED_TOD_ATMO_KEYS,
+                keys=knot_keys,
                 tod_samples=knot_hours_eval,
                 require_all_keys=True,
             )
             report["tod_knot_parity"] = knot_cmp
+            src_name = Path(sky_curves["source_file"]).name
             if not knot_cmp["passed"]:
                 report["issues"].append(
-                    f"xb1_sky_pass.cpp TimeOfDay.fxb knot drift across {len(knot_cmp['worst_drifts_by_key'])} key(s), "
+                    f"{src_name} TimeOfDay.fxb knot drift across {len(knot_cmp['worst_drifts_by_key'])} key(s), "
                     f"missing={len(knot_cmp['missing_keys'])} "
                     f"(max_abs_err={knot_cmp['max_abs_err']}, max_rel_err={knot_cmp['max_rel_err']})"
                 )
@@ -1106,7 +1130,7 @@ def audit_st3_fxb_curves(
             report["tod_curve_parity"] = tod_cmp
             if not tod_cmp["passed"]:
                 report["issues"].append(
-                    f"xb1_sky_pass.cpp 48-sample TimeOfDay.fxb curve drift across "
+                    f"{src_name} 48-sample TimeOfDay.fxb curve drift across "
                     f"{len(tod_cmp['worst_drifts_by_key'])} key(s), missing={len(tod_cmp['missing_keys'])} "
                     f"(max_abs_err={tod_cmp['max_abs_err']}, max_rel_err={tod_cmp['max_rel_err']})"
                 )

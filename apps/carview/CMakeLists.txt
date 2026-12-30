@@ -55,7 +55,7 @@ add_library(carview_render STATIC
   render/modern_settings.cpp
   render/nextgen_settings.cpp
   render/nextgen_frame_sync.cpp
-  render/nextgen_pbr_math.cpp
+  render/xb1_tod_curves.cpp
   render/xb1_sky_pass.cpp
   render/xb1_ssr_pass.cpp
   render/xb1_rain_vfx_pass.cpp

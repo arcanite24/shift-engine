@@ -1,6 +1,8 @@
 // Packs FH2 XB1 Next-Gen feature flags and runtime weather/IBL state into ShowroomFrame UBO.
 #include "render/nextgen_frame_sync.h"
+#include "drive/lamps.h"
 #include "render/weather_state.h"
+#include "render/xb1_tod_curves.h"
 
 #include <algorithm>
 #include <cmath>
@@ -61,6 +63,7 @@ void pack_nextgen_frame_uniforms(ShowroomFrame& f, const modern::NextGenGraphics
       f.nextgen_weather[k] = 0.0f;
       f.nextgen_ibl_params[k] = 0.0f;
       f.nextgen_world_xz[k] = 0.0f;
+      f.nextgen_radiosity[k] = 0.0f;
     }
     f.nextgen_weather2[0] = 1.0f;
     f.nextgen_weather2[1] = 0.0f;
@@ -117,11 +120,14 @@ void pack_nextgen_frame_uniforms(ShowroomFrame& f, const modern::NextGenGraphics
       (ng.cloud_shadows != modern::CloudShadowsQuality::kOff) ? std::clamp(w.cloud_shadow_intensity, 0.0f, 1.0f) : 0.0f;
   f.nextgen_weather2[3] = std::clamp(w.wind_intensity, 0.1f, 2.0f);
 
-  // Verified FH2 XB1 defaults: MaxCubemapInShadow = 0.22 (luma clamp in shadow),
-  // Misc.VegetationTranslucency = 0.20 (TimeOfDay.fxb).
+  // Verified FH2 XB1 defaults: MaxCubemapInShadow = 0.22 (monotonic upper clamp in shadow),
+  // Misc.VegetationTranslucency = 0.20 (Clear) / 0.25 (Storm) from TimeOfDay.fxb,
+  // RealTimeReflection from WeatherManager.fxb, and dedicated GradientSpecAmount (spec_aa_k_grad).
+  const detail::Xb1TodAtmoSample tod_s = detail::eval_xb1_tod_atmosphere(12.0f, w.rain_intensity, 0.0f);
   f.nextgen_ibl_params[0] = (ng.pbr_ibl >= modern::PbrIblQuality::kShadowClampFresnel) ? 0.22f : 0.0f;
-  f.nextgen_ibl_params[1] = (ng.foliage >= modern::FoliageQuality::kBacklitSss) ? 0.20f : 0.0f;
+  f.nextgen_ibl_params[1] = (ng.foliage >= modern::FoliageQuality::kBacklitSss) ? tod_s.veg_translucency : 0.0f;
   f.nextgen_ibl_params[2] = std::clamp(w.rt_reflection, 0.0f, 1.0f);
+  f.nextgen_ibl_params[3] = (ng.pbr_ibl >= modern::PbrIblQuality::kShadowClampFresnel) ? 0.50f : 0.0f;
 
   // True world-space XZ origin (wrapped modulo TimeOfDay.fxb Clouds.Shadows.Size = 5866.3169 m)
   // so cloud shadows & road puddles remain 100% world-anchored when driving/rotating.
@@ -150,7 +156,7 @@ void pack_nextgen_frame_uniforms(ShowroomFrame& f, const modern::NextGenGraphics
 
 void sync_nextgen_frame_uniforms(const void* owner_key, ShowroomFrame& f, const modern::NextGenGraphicsSettings& ng,
                                  bool indoor_showroom, float tunnel_blend, const double* world_origin_xz,
-                                 const float* world_transform) {
+                                 const float* world_transform, const drive::LampShaderVectors* lamps) {
   if (!ng.any_active()) {
     pack_nextgen_frame_uniforms(f, ng, nullptr, nullptr, nullptr);
     return;
@@ -158,6 +164,15 @@ void sync_nextgen_frame_uniforms(const void* owner_key, ShowroomFrame& f, const 
   const NextGenWeatherRuntime w =
       modern::step_nextgen_weather_for(owner_key, f.env_basis_x[3], ng, f.key_light[1], indoor_showroom, tunnel_blend);
   pack_nextgen_frame_uniforms(f, ng, &w, world_origin_xz, world_transform);
+  if (lamps && ng.pbr_ibl >= modern::PbrIblQuality::kFull) {
+    f.nextgen_radiosity[0] = std::clamp(std::max(lamps->dynamic_lights_2[0], lamps->dynamic_lights_2[1]), 0.0f, 1.0f);
+    f.nextgen_radiosity[1] =
+        std::clamp(std::max(lamps->dynamic_lights_amount[0], lamps->dynamic_lights_3[2] * 0.45f), 0.0f, 1.0f);
+    f.nextgen_radiosity[2] = std::clamp(lamps->dynamic_lights_amount[2], 0.0f, 1.0f);
+    f.nextgen_radiosity[3] = std::clamp(lamps->dynamic_lights_amount[3], 0.0f, 1.0f);
+  } else {
+    for (int k = 0; k < 4; ++k) f.nextgen_radiosity[k] = 0.0f;
+  }
 }
 
 }  // namespace carview
