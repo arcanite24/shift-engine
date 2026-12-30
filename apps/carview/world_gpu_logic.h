@@ -331,8 +331,29 @@ struct FlatSlotCache {
 // so near opaque occluders emit ahead of MIDDIST/UberLOD and minimize bindless divergence.
 void sort_draw_table(std::vector<DrawGpu>& rows);
 
+// Maps draw-distance quality tier (0=Low, 1=Medium, 2=High/Retail, 3=Ultra) and max_lod
+// to the squared OBB distance multiplier consumed by world_cull.comp and Showroom::near_lod_beyond().
+// 1.0 = exact retail FH2 PVS distances; < 1.0 extends LOD0/1/2 distances outward.
+inline float pvs_lod_dist_sq_mul(uint8_t draw_distance_tier, bool max_lod,
+#ifdef __ANDROID__
+                                 bool mobile = true
+#else
+                                 bool mobile = false
+#endif
+) {
+  if (mobile) {
+    if (max_lod || draw_distance_tier >= 3u) return 1.0f;
+    if (draw_distance_tier == 2u) return 1.5625f;
+    return (draw_distance_tier == 1u) ? 2.0f : 2.56f;
+  }
+  if (max_lod) return 1.0f / (1.65f * 1.65f);
+  if (draw_distance_tier >= 3u) return 1.0f / (1.35f * 1.35f);
+  if (draw_distance_tier == 2u) return 1.0f;
+  return (draw_distance_tier == 1u) ? (1.0f / (0.85f * 0.85f)) : (1.0f / (0.70f * 0.70f));
+}
+
 inline void compute_cull_lod_bands(bool has_world_fade, const float world_fade[4], float prop_reach, float lod_reach,
-                                   float dist_mul, float out_lod_bands[4]) {
+                                   float dist_mul, float out_lod_bands[4], float pvs_dist_sq_mul = 0.0f) {
   if (has_world_fade) {
     if (world_fade[1] > 0.0f) {
       const float margin = prop_reach + 1.0f;
@@ -362,11 +383,15 @@ inline void compute_cull_lod_bands(bool has_world_fade, const float world_fade[4
       out_lod_bands[1] = edge_end + kConservativeReach;
     }
   }
+  if (pvs_dist_sq_mul > 0.01f) {
+    out_lod_bands[2] = pvs_dist_sq_mul;
+  } else {
 #ifdef __ANDROID__
-  out_lod_bands[2] = 1.75f;
+    out_lod_bands[2] = 1.5625f;
 #else
-  out_lod_bands[2] = 1.0f;
+    out_lod_bands[2] = 1.0f;
 #endif
+  }
 }
 
 }  // namespace carview::gpuworld

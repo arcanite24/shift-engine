@@ -1198,12 +1198,8 @@ void WorldGpu::record_cull(VkCommandBuffer cmd, const gpuworld::CullView& view) 
                          : gs.draw_distance == modern::LodQuality::kMedium ? 0.80f
                          : gs.draw_distance == modern::LodQuality::kUltra  ? 1.35f
                                                                            : 1.0f;
-  gpuworld::compute_cull_lod_bands(has_world_fade_, world_fade_, prop_reach_, view.lod_reach, dist_mul, u.lod_bands);
-#ifdef __ANDROID__
-  u.lod_bands[2] = 2.0f;  // Hand distant 3D props/trees smoothly to authored retail LOD1/LOD2/billboards.
-#else
-  u.lod_bands[2] = 1.0f;
-#endif
+  gpuworld::compute_cull_lod_bands(has_world_fade_, world_fade_, prop_reach_, view.lod_reach, dist_mul, u.lod_bands,
+                                   gpuworld::pvs_lod_dist_sq_mul(uint8_t(gs.draw_distance), gs.max_lod));
   vkCmdUpdateBuffer(cmd, s.cull_ubo.buffer, 0, sizeof u, &u);
   vkCmdFillBuffer(cmd, s.counts.buffer, 0, kCountsBytes, 0);
   const bool use_indirect_count = r_.draw_indirect_count_supported();

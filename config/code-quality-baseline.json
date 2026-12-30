@@ -335,8 +335,8 @@
       "duplicate_helpers": 1
     },
     "apps/carview/world_gpu.cpp": {
-      "max_loc": 1497,
-      "max_func_loc": 200
+      "max_loc": 1493,
+      "max_func_loc": 196
     },
     "apps/carview/world_view.cpp": {
       "max_loc": 1450,

@@ -67,7 +67,7 @@ PvsLodSpec build_pvs_lod_spec(const fh1::PvsObjectTable& pvs_table, uint32_t obj
   return out;
 }
 
-bool evaluate_pvs_lod_spec(const PvsLodSpec& spec, const std::array<float, 3>& eye_game) {
+bool evaluate_pvs_lod_spec(const PvsLodSpec& spec, const std::array<float, 3>& eye_game, float dist_sq_mul) {
   const uint32_t pf = spec.pvs_flags;
   if ((pf & 1u) == 0u || (pf & pvs_flags::kBypassLod) != 0u) return true;
   if ((pf & pvs_flags::kLodMask) == 0u) return true;
@@ -86,7 +86,8 @@ bool evaluate_pvs_lod_spec(const PvsLodSpec& spec, const std::array<float, 3>& e
   const float e0 = std::max(std::fabs(dx * a0[0] + dy * a0[1] + dz * a0[2]) - spec.obb_half_ext[0], 0.0f);
   const float e1 = std::max(std::fabs(dx * a1[0] + dy * a1[1] + dz * a1[2]) - spec.obb_half_ext[1], 0.0f);
   const float e2 = std::max(std::fabs(dx * a2[0] + dy * a2[1] + dz * a2[2]) - spec.obb_half_ext[2], 0.0f);
-  const float dist_sq = e0 * e0 + e1 * e1 + e2 * e2;
+  const float mul = (dist_sq_mul > 0.01f) ? dist_sq_mul : 1.0f;
+  const float dist_sq = (e0 * e0 + e1 * e1 + e2 * e2) * mul;
 
   if (dist_sq < spec.d0_sq) return (pf & pvs_flags::kLod0) != 0u;
   if (dist_sq < spec.d1_sq) return (pf & pvs_flags::kLod1) != 0u;

@@ -178,12 +178,12 @@ void apply_granular_overrides(carview::modern::GraphicsSettings& g, const ShiftN
 }
 
 float model_lod_scale_for(const carview::modern::GraphicsSettings& g) {
-  if (g.max_lod) return 1.8f;
+  if (g.max_lod) return 1.80f;
   switch (g.model_lod) {
     case carview::modern::LodQuality::kLow:
-      return 0.55f;
+      return 0.65f;
     case carview::modern::LodQuality::kMedium:
-      return 0.80f;
+      return 0.85f;
     case carview::modern::LodQuality::kUltra:
       return 1.45f;
     default:
@@ -205,35 +205,42 @@ void sync_graphics_lod_state(ShiftRenderContext* ctx, bool update_stream_radius)
     }
 #ifdef __ANDROID__
     if (g.max_lod || g.draw_distance == carview::modern::LodQuality::kUltra) {
-      ctx->scene->set_world_fade(200.0f, 45.0f, 520.0f, 640.0f);
-      if (update_stream_radius) ctx->stream_radius_m = 520.0;
+      ctx->scene->set_world_fade(240.0f, 50.0f, 560.0f, 680.0f);
+      if (update_stream_radius) ctx->stream_radius_m = 560.0;
     } else if (g.draw_distance == carview::modern::LodQuality::kHigh) {
-      ctx->scene->set_world_fade(125.0f, 30.0f, 330.0f, 410.0f);
-      if (update_stream_radius) ctx->stream_radius_m = 340.0;
+      ctx->scene->set_world_fade(150.0f, 35.0f, 360.0f, 440.0f);
+      if (update_stream_radius) ctx->stream_radius_m = 360.0;
     } else if (g.draw_distance == carview::modern::LodQuality::kMedium) {
-      ctx->scene->set_world_fade(85.0f, 22.0f, 225.0f, 285.0f);
-      if (update_stream_radius) ctx->stream_radius_m = 240.0;
+      ctx->scene->set_world_fade(100.0f, 25.0f, 240.0f, 300.0f);
+      if (update_stream_radius) ctx->stream_radius_m = 250.0;
     } else {
-      ctx->scene->set_world_fade(65.0f, 18.0f, 180.0f, 235.0f);
-      if (update_stream_radius) ctx->stream_radius_m = 200.0;
+      ctx->scene->set_world_fade(75.0f, 20.0f, 190.0f, 245.0f);
+      if (update_stream_radius) ctx->stream_radius_m = 210.0;
     }
 #else
+    // Calibrated against retail FH2 Anthem/TrackSettings.xml (screenAreaDistances mainScene="350.0"):
+    // High matches retail 350 m primary detail range; Ultra/max_lod extends smoothly beyond retail.
     if (g.max_lod || g.draw_distance == carview::modern::LodQuality::kUltra) {
-      ctx->scene->set_world_fade(420.0f, 80.0f, 1050.0f, 1250.0f);
-      if (update_stream_radius) ctx->stream_radius_m = 900.0;
+      ctx->scene->set_world_fade(480.0f, 90.0f, 1100.0f, 1320.0f);
+      if (update_stream_radius) ctx->stream_radius_m = 950.0;
     } else if (g.draw_distance == carview::modern::LodQuality::kHigh) {
-      ctx->scene->set_world_fade(240.0f, 50.0f, 760.0f, 880.0f);
-      if (update_stream_radius) ctx->stream_radius_m = 650.0;
+      ctx->scene->set_world_fade(350.0f, 60.0f, 820.0f, 960.0f);
+      if (update_stream_radius) ctx->stream_radius_m = 750.0;
     } else if (g.draw_distance == carview::modern::LodQuality::kMedium) {
-      ctx->scene->set_world_fade(150.0f, 35.0f, 580.0f, 680.0f);
-      if (update_stream_radius) ctx->stream_radius_m = 500.0;
+      ctx->scene->set_world_fade(220.0f, 45.0f, 620.0f, 740.0f);
+      if (update_stream_radius) ctx->stream_radius_m = 560.0;
     } else {
-      ctx->scene->set_world_fade(100.0f, 25.0f, 400.0f, 480.0f);
-      if (update_stream_radius) ctx->stream_radius_m = 380.0;
+      ctx->scene->set_world_fade(140.0f, 30.0f, 440.0f, 540.0f);
+      if (update_stream_radius) ctx->stream_radius_m = 420.0;
     }
 #endif
   }
+#ifdef __ANDROID__
   ctx->car_streamer.set_prefer_lod1(!g.max_lod && g.model_lod < carview::modern::LodQuality::kUltra);
+#else
+  // Desktop Retail/High/Ultra use full retail LOD0 cars; only Medium/Low prefer LOD1.
+  ctx->car_streamer.set_prefer_lod1(!g.max_lod && g.model_lod <= carview::modern::LodQuality::kMedium);
+#endif
 }
 
 int32_t apply_native_graphics_desc(ShiftRenderContext* ctx, const ShiftNativeGraphicsDesc& desc, char* err_buf,
@@ -263,6 +270,12 @@ int32_t apply_native_graphics_desc(ShiftRenderContext* ctx, const ShiftNativeGra
   carview::BorrowedVulkanBridge::apply_quality_preset(g, base_preset, desc.rt_mode, target_msaa);
   if (desc.apply_overrides != 0u || desc.quality_preset == SHIFT_RENDER_QUALITY_CUSTOM) {
     apply_granular_overrides(g, desc);
+  } else if (desc.quality_preset == SHIFT_RENDER_QUALITY_RETAIL) {
+    // Allow Retail preset hardware tiers (e.g. Desktop Ultra) to upgrade LOD/draw-distance cleanly
+    // while keeping zero-initialized ShiftNativeGraphicsDesc{} at the Retail High baseline.
+    if (desc.model_lod > 0u) g.model_lod = std::max(g.model_lod, to_lod_quality(desc.model_lod));
+    if (desc.draw_distance > 0u) g.draw_distance = std::max(g.draw_distance, to_lod_quality(desc.draw_distance));
+    if (desc.max_lod != 0u) g.max_lod = true;
   }
 #ifdef __ANDROID__
   constexpr bool kMobile = true;

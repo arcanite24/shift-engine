@@ -37,6 +37,7 @@
 #include "world/world_backend.h"
 #include "world/world_pvs.h"
 #include "world_backend_lod.h"
+#include "world_pvs_lod_order0_checks.h"
 
 namespace {
 
@@ -789,11 +790,8 @@ int main() {
   test_authored_night_lights_and_live_reflection_gain();
   test_tod_post_sync_zone_fog_and_helpers();
   test_ocean_horizon_fade_and_vfs_carlights();
-
-  if (g_failures > 0) {
-    std::fprintf(stderr, "graphics_shared_core_tests: %d failure(s)\n", g_failures);
-    return 1;
-  }
-  std::printf("graphics_shared_core_tests: ALL PASSED\n");
-  return 0;
+  StubWorldBackend pvs_backend;
+  test_pvs_lod_order0::run_checks(pvs_backend, [](bool ok, const char* msg) { check(ok, msg, __LINE__); });
+  if (g_failures > 0) return std::fprintf(stderr, "graphics_shared_core_tests: %d failure(s)\n", g_failures), 1;
+  return std::printf("graphics_shared_core_tests: ALL PASSED\n"), 0;
 }

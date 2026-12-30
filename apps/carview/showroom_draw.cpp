@@ -1517,8 +1517,7 @@ void Showroom::record_world_blended(VkCommandBuffer cmd) {
   }
 }
 
-// The camera's eye in the scenery's frame (the transform is a rotation and
-// a translation).
+// The camera's eye in the scenery's frame (the transform is a rotation and a translation).
 std::array<float, 3> Showroom::eye_in_scenery(const float transform[16]) const {
   const float e[3] = {frame_.eye[0] - transform[12], frame_.eye[1] - transform[13], frame_.eye[2] - transform[14]};
   std::array<float, 3> out{};
@@ -1529,8 +1528,9 @@ std::array<float, 3> Showroom::eye_in_scenery(const float transform[16]) const {
 // Culls a draw by its retail 4-tier OBB PVS-LOD spec or legacy prop LOD00 band.
 bool Showroom::near_lod_beyond(const WorldGeometry::Draw& d, const std::array<float, 3>& eye) const {
   if (d.pvs_lod.valid())
-    return !world::evaluate_pvs_lod_spec(d.pvs_lod,
-                                         {float(world_origin_[0] + eye[0]), eye[1], float(world_origin_[1] + eye[2])});
+    return !world::evaluate_pvs_lod_spec(
+        d.pvs_lod, {float(world_origin_[0] + eye[0]), eye[1], float(world_origin_[1] + eye[2])},
+        gpuworld::pvs_lod_dist_sq_mul(uint8_t(r_.graphics_settings().draw_distance), r_.graphics_settings().max_lod));
   if ((uint32_t(std::lround(d.push.params[1])) & 128u) == 0 || world_fade_[1] <= 0) return false;
   float d2 = 0;
   for (int i = 0; i < 3; ++i) {

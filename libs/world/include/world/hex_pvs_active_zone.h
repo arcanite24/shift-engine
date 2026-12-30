@@ -37,7 +37,8 @@ struct ActiveZoneRing {
 PvsLodSpec build_pvs_lod_spec(const fh1::PvsObjectTable& pvs_table, uint32_t obj_id, const fh1data::PvszPlacement& pl);
 
 // Exact CPU mirror of world_cull.comp::pvs_lod_visible() for deterministic verification.
-bool evaluate_pvs_lod_spec(const PvsLodSpec& spec, const std::array<float, 3>& eye_game);
+// `dist_sq_mul` scales squared OBB distance (1.0 = exact retail PVS distances; < 1.0 extends LOD range).
+bool evaluate_pvs_lod_spec(const PvsLodSpec& spec, const std::array<float, 3>& eye_game, float dist_sq_mul = 1.0f);
 
 // Selects the exact active hex zone (ring 0) via HexGrid::lookup_zone() plus its immediate
 // 1-ring border neighbors (ring 1) for seamless streaming transitions, retiring 7-ring unions.

@@ -90,11 +90,40 @@ void test_pvs_lod_spec_parity() {
   }
 }
 
+void test_pvs_lod_dist_scale_and_negative_control() {
+  // Retail FH2 road/building chunk: d0=100m, d1=1000m, d2=5000m, OBB half-extent=0 at origin.
+  world::PvsLodSpec lod0{};
+  lod0.d0_sq = 100.0f * 100.0f;
+  lod0.d1_sq = 1000.0f * 1000.0f;
+  lod0.d2_sq = 5000.0f * 5000.0f;
+  lod0.pvs_flags = world::pvs_flags::kLod0 | world::pvs_flags::kCullPastD2 | 1u;
+
+  world::PvsLodSpec lod1 = lod0;
+  lod1.pvs_flags = world::pvs_flags::kLod1 | world::pvs_flags::kCullPastD2 | 1u;
+
+  // At 120 m: retail 1.0x transitions to LOD1; Ultra (1.35x -> mul = 1/1.35^2) keeps LOD0 visible!
+  const std::array<float, 3> eye_120m{120.0f, 0.0f, 0.0f};
+  check(!world::evaluate_pvs_lod_spec(lod0, eye_120m, 1.0f), "1.0x retail culls LOD0 at 120m");
+  check(world::evaluate_pvs_lod_spec(lod1, eye_120m, 1.0f), "1.0x retail shows LOD1 at 120m");
+  const float ultra_mul = 1.0f / (1.35f * 1.35f);
+  check(world::evaluate_pvs_lod_spec(lod0, eye_120m, ultra_mul), "1.35x Ultra keeps LOD0 visible at 120m");
+  check(!world::evaluate_pvs_lod_spec(lod1, eye_120m, ultra_mul), "1.35x Ultra keeps LOD1 culled at 120m");
+
+  // Negative control: pre-fix max(mul, 1.0) clamp would collapse ultra_mul to 1.0 and prematurely cull LOD0.
+  const float clamped_mul = std::max(ultra_mul, 1.0f);
+  check(!world::evaluate_pvs_lod_spec(lod0, eye_120m, clamped_mul),
+        "negative control: clamping mul>=1.0 fails to extend LOD0");
+
+  // Zero/unset multiplier safely defaults to exact 1.0x retail.
+  check(!world::evaluate_pvs_lod_spec(lod0, eye_120m, 0.0f), "0.0 mul falls back to 1.0x retail");
+}
+
 }  // namespace
 
 int main() {
   test_zero_based_model_obbs();
   test_pvs_lod_spec_parity();
+  test_pvs_lod_dist_scale_and_negative_control();
   if (g_fail != 0) {
     std::fprintf(stderr, "world_pvs_lod_tests: %d failure(s)\n", g_fail);
     return 1;

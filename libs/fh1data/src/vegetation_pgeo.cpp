@@ -158,10 +158,11 @@ bool parse_veg_tables(std::span<const uint8_t> d, size_t& cur, ParsedVegData& vg
     sp.max_w = load_bef32(&d[cur + 0x04u]);
     sp.min_h = load_bef32(&d[cur + 0x08u]);
     sp.max_h = load_bef32(&d[cur + 0x0Cu]);
+    // Retail 44-byte VegSpecies UV rect is stored as (u0, u1, v1, v0), matching kind-7 atlas_rect.
     sp.u0 = load_bef32(&d[cur + 0x10u]);
-    sp.v0 = load_bef32(&d[cur + 0x14u]);
-    sp.u1 = load_bef32(&d[cur + 0x18u]);
-    sp.v1 = load_bef32(&d[cur + 0x1Cu]);
+    sp.u1 = load_bef32(&d[cur + 0x14u]);
+    sp.v1 = load_bef32(&d[cur + 0x18u]);
+    sp.v0 = load_bef32(&d[cur + 0x1Cu]);
     sp.batch_idx = load_be32(&d[cur + 0x28u]);
   }
 

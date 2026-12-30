@@ -97,7 +97,7 @@ bool pvs_lod_visible(DrawPvsLodGpu spec, vec3 eye_scenery) {
   const uint pf = floatBitsToUint(spec.half_ext_flags.w);
   if ((pf & 1u) == 0u || (pf & 0x80000000u) != 0u) return true;
   if ((pf & 0x3800u) == 0u) return true;
-  const float d2 = pvs_lod_dist_sq(spec, eye_scenery) * max(p.lod_bands.z, 1.0);
+  const float d2 = pvs_lod_dist_sq(spec, eye_scenery) * (p.lod_bands.z > 0.01 ? p.lod_bands.z : 1.0);
   if (d2 < spec.center_d0sq.w) return (pf & 0x0800u) != 0u;
   if (d2 < spec.axis0_d1sq.w) return (pf & 0x1000u) != 0u;
   if (d2 < spec.axis1_d2sq.w) return (pf & 0x2000u) != 0u;
@@ -114,7 +114,7 @@ bool pvs_lod_crossfade(DrawPvsLodGpu spec, vec3 eye_scenery, out uint fade_mode,
   const float d0_sq = spec.center_d0sq.w;
   const float d1_sq = spec.axis0_d1sq.w;
   const float d2_sq = spec.axis1_d2sq.w;
-  const float d2_val = pvs_lod_dist_sq(spec, eye_scenery) * max(p.lod_bands.z, 1.0);
+  const float d2_val = pvs_lod_dist_sq(spec, eye_scenery) * (p.lod_bands.z > 0.01 ? p.lod_bands.z : 1.0);
   const float d0 = sqrt(max(d0_sq, 0.0));
   const float d1 = sqrt(max(d1_sq, 0.0));
   const float d2 = sqrt(max(d2_sq, 0.0));

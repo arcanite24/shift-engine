@@ -401,6 +401,7 @@ void append_batch_triangles(const world::WorldVisualBatch& b, uint32_t mat_idx, 
     }
     if (out.tri_pvs_lod.size() < out.material.size()) out.tri_pvs_lod.resize(out.material.size(), 0u);
   }
+  const bool track_pvs_lod = (pvs_lod_idx != 0u) || !out.tri_pvs_lod.empty();
   remap.assign(b.vertices.size(), UINT32_MAX);
   for (size_t t = 0; t < tri_count; ++t) {
     const uint32_t i0 = b.indices[t * 3u + 0u];
@@ -450,7 +451,7 @@ void append_batch_triangles(const world::WorldVisualBatch& b, uint32_t mat_idx, 
     out.instance.push_back(inst_pos);
     out.tri_rmb_member.push_back(b.rmb_member);
     out.tri_world_oid.push_back(b.world_oid);
-    if (!out.tri_pvs_lod.empty()) out.tri_pvs_lod.push_back(pvs_lod_idx);
+    if (track_pvs_lod) out.tri_pvs_lod.push_back(pvs_lod_idx);
     ++out_tris;
     if (is_led_panel || b.anim_flag == 5u) {
       // Emit both windings for unlit emissive LED displays (START gantry & Bose mainstage)
@@ -463,7 +464,7 @@ void append_batch_triangles(const world::WorldVisualBatch& b, uint32_t mat_idx, 
       out.instance.push_back(inst_pos);
       out.tri_rmb_member.push_back(b.rmb_member);
       out.tri_world_oid.push_back(b.world_oid);
-      if (!out.tri_pvs_lod.empty()) out.tri_pvs_lod.push_back(pvs_lod_idx);
+      if (track_pvs_lod) out.tri_pvs_lod.push_back(pvs_lod_idx);
       ++out_tris;
     }
   }
